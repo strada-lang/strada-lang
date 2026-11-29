@@ -5678,6 +5678,18 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        /* join(SEP) / join(SEP, ()): no list (the parser drops `()` from
+         * arguments), so "" after SEP is evaluated, as compiled and Perl.
+         * It used to reach the user-function lookup: "Undefined function: join". */
+        if (strcmp(name, "join") == 0 && argc == 1 && resolve_vm_func_idx(ctx, "join") < 0) {
+            compile_expr(ctx, ast_arr_get(args, 0));
+            vm_chunk_emit(ctx->chunk, OP_POP);
+            size_t eidx = vm_chunk_add_str_const(ctx->chunk, "");
+            vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)eidx);
+            break;
+        }
+
         /* Built-in: join() */
         if (strcmp(name, "join") == 0 && argc >= 2) {
             /* join(SEP, LIST): array values flatten, every other argument

@@ -1,0 +1,17 @@
+# EXPECT: [] [] [] sep [] 1
+# join(SEP) and join(SEP, ()) are "" with SEP evaluated, as in Perl. The VM
+# threw "Undefined function: join" (the parser drops `()` from arguments,
+# so the call reached the VM compiler with one argument).
+func sep() str { print("sep "); return "-"; }
+func main() int {
+    my $n = 0;
+    my @e = ();
+    print("[" . join(",", ()) . "] ");
+    print("[" . join(",") . "] ");
+    print("[" . join(",", @e) . "] ");
+    my $j = join(sep());
+    print("[" . $j . "] ");
+    my $k = join(sprintf("%d", $n++));
+    say($n);
+    return 0;
+}

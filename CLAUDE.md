@@ -941,7 +941,7 @@ depends on `vm.h` (its `__C__` blocks include it). VM stack-value convention: **
 - `vm_hash_fn_n` ends with murmur3's 32-bit mixer. Index positions are `hash & mask`, and djb2 values of keys differing only at the end sat in neighbouring positions: linear probing ran about 7 probes per new key. Every VM hash value comes from this function (constant strings too), so nothing else changed.
 - A collection skips the finalizer scan when no function name contains `DESTROY` (`VMProgram.destroy_funcs`, counted in `vm_program_add_func`, so `__modwrap` wrappers count).
 - `join` on an untied array in a program without overloads is `vm_join_plain` (strings copied from their values; the old path malloc'd a copy of every element). `keys`, `join` and `x` have JIT helpers (`vm_jit_h_hash_keys`, `vm_jit_h_join`, `vm_jit_h_str_repeat`; a tied container or a program with overloads bails to the interpreter). Before, the first of them in a function sent the rest of the call to the interpreter until the next backward jump.
-- Found on the way, not fixed: `join(",", ())` in the VM throws "Undefined function: join" (compiled gives "").
+- Found on the way, fixed 2026-11-29: `join(",", ())` / `join(SEP)` in the VM threw "Undefined function: join" (the parser drops `()` from arguments, so the call had one argument). It is now "" after SEP is evaluated, as compiled and Perl (test `t/bugfix_tests/vm_join_without_list.strada`).
 - Test: `interpreter/test/test_vm_perf_c20f.strada`.
 
 **VM performance, round 7 (2026-11-29)**: round5 -23%, oop -18%, gc -3%, hotpaths -3%, exceptions -2%, sort -1.5% (scaled instruction counts; compiled unchanged). Only `interpreter/`; details in CLAUDE_DEEP_DIVE.md.
