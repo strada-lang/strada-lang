@@ -1,0 +1,37 @@
+# BUILTIN_CTOR_NEW: values are not shared with their sources, defaults are not
+# shared between objects, and list contexts around an inlined constructor.
+package P;
+has rw int $id = 0;
+has rw $tag;
+has rw str $name = "anon";
+
+package main;
+
+func two() { return ("a", "b"); }
+func mk() { return P::new("id", 9); }
+
+func main() int {
+    my $s = "abc";
+    my $k = P::new("id", 1, "tag", $s);
+    $s .= "x"; say($k->tag());
+    chop($s); chop($s); say($k->tag() . " " . $s);
+    substr($s, 0, 1, "Z"); say($k->tag() . " " . $s);
+    $s =~ s/b/Q/; say($k->tag() . " " . $s);
+    my $big = 1 << 55;
+    my $o = P::new("id", $big);
+    $big += 1; say($o->id() . " " . $big);
+    my $big2 = 1 << 55;
+    my $o2 = P::new("id", 1, "tag", $big2);
+    $big2++; say($o2->tag() . " " . $big2);
+    my $a = P::new(); my $b = P::new();
+    $a->{"name"} .= "x"; say($a->name() . " " . $b->name());
+    chop($a->{"name"}); $a->{"name"} =~ s/a/E/; say($a->name() . " " . $b->name() . " " . P::new()->name());
+    my @o = (P::new("id", 1), two());
+    my $n = two();
+    say(scalar(@o) . " " . $n);
+    my @m = (mk(), mk());
+    say(scalar(@m) . " " . $m[1]->id());
+    my $t = P::new("tag", P::new("id", 4));
+    say($t->tag()->id());
+    return 0;
+}

@@ -3028,6 +3028,49 @@ the VM stack in memory). Measured by dumping the JIT buffer and `offs[]`
 for one chunk and attributing callgrind's per-address counts
 (`--dump-instr=yes`) to the op ranges.
 
+## VM performance, round 8: generated constructors at the call site (2026-11-29)
+
+`Pkg::new("k1", v1, ...)` whose target is the generated constructor
+(`flush_has_constructor` in Parser.strada) compiles to `PUSH_INT desc;
+v1..vn; BUILTIN BUILTIN_CTOR_NEW` (`try_inline_ctor` in vm_compiler.c). The
+VMCtorDesc (`VMProgram.ctor_descs`) is read off the generated body itself, so
+the two cannot drift: statements 0-2 must be `my %self`, `my $__i`, the
+pairs `while`; the last `return bless(\%self, "Pkg")`; in between only
+`$self{A} = $self{A} // LITERAL` (step DEFAULT when A is not a call key,
+IF_UNDEF when it is), `if (!exists(%self, A)) { throw }` (A must be present,
+else no inline) and `if (defined($self{A})) { $self{A} = int($self{A}) | 0 +
+$self{A} }` (CAST_INT / CAST_NUM). Any other statement keeps the call.
+
+Entries are placed at compile time: the call's distinct keys in order (a
+repeated key keeps its first position and takes the last value, as the
+`while` loop's hash stores do), then the defaulted keys in step order. The
+builtin appends them to a new hash of exactly that size (inline storage up
+to 4 keys), interns keys through `VM.str_intern_cache` as
+`OP_HASH_SET_CONST` does (no interning while worker VMs exist), fills the
+values, runs the steps by entry index, and blesses through
+`vm_bless_class`. Casts follow `OP_CAST_INT` (an `INT64` cell is kept;
+pointers through `vm_to_int_ov`) and `OP_ADD` with the int 0
+(`vm_slow_bin_arith`); a weak reference counts as undef when its target is
+gone, as `OP_DEFINED` decides.
+
+Not inlined: a program with `use overload` (casts could run `0+`), any
+before/after/around on a method named `new` (`vm_ast_has_new_modifier`:
+the wrappers are built after the functions compile), a non-literal default
+(`[]`, expressions, `-1`, one-character strings with `has_char_code`), a
+required attribute the call leaves out (the call throws, with its frame in
+the trace), a key that is not a string literal, a value that may be a list
+(`vm_array_flatten_kind`, or a user call `vm_ucall_kind` 1/2), more than 64
+pairs, `Pkg->new(...)`, and anything outside whole-program compiles
+(`g_vm_whole_program`: REPL and lib/Eval can redefine `new`).
+
+Per object (`Point::new("x", i % 100, "y", (i + 1) % 100)`, 100k-iteration
+loop): 2503 -> 1125 instructions; compiled 280. bench_oop (scaled) 535M ->
+280M (-48%). What remains is allocation and GC freeing of the objects, the
+two values' arithmetic and the loop. A first version sized the hash as
+pairs + steps (6 for Point): past the 4 inline entries it calloc'd an entry
+array and an index, and it looked each key up on every step (1734
+instructions in the builtin alone).
+
 ## Lazy `//g` match state (2026-11-19)
 
 Reported from Perla (`strada-bugs/001`): `strada_regex_match_global` built

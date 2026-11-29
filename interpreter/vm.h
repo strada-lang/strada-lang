@@ -665,6 +665,8 @@ enum {
     BUILTIN_CLOSURE_ARGS_FLAT, /* (args, closure, mask): the arguments flagged in mask spread when the closure takes a list */
     BUILTIN_CTOR_PAIRS,   /* (%self, @args): a generated constructor's named arguments in one pass;
                            * pushes 1, or 0 (nothing stored) when a key is not a plain string */
+    BUILTIN_CTOR_NEW,     /* (desc, v1..vn): Pkg::new("k1", v1, ...) of a generated constructor
+                           * built in one step (VMCtorDesc; vm_compiler.c try_inline_ctor) */
 };
 
 /* Heap object type tag */
@@ -1034,6 +1036,28 @@ typedef struct {
     char *method;
 } VMOverload;
 
+/* A call Pkg::new("k1", v1, ...) of a generated constructor whose
+ * defaults are literals, built by BUILTIN_CTOR_NEW: the call's keys in
+ * order, then the constructor's steps in its own order. */
+typedef struct {
+    VMValue def;      /* literal default (VM_CTOR_DEFAULT / _IF_UNDEF) */
+    uint16_t slot;    /* entry index in the new hash */
+    uint8_t op;
+} VMCtorStep;
+enum { VM_CTOR_DEFAULT = 1,   /* key not given: store def */
+       VM_CTOR_IF_UNDEF,      /* key given: def when the value is undef */
+       VM_CTOR_CAST_INT,      /* int(value) when defined */
+       VM_CTOR_CAST_NUM };    /* 0 + value when defined */
+typedef struct {
+    char *cls;
+    int npairs;
+    uint16_t *pair_slot;      /* call argument pair i -> entry index (a repeated key: the same) */
+    int nkeys;                /* entries of the new hash: the call's keys, then defaulted ones */
+    VMValue *keys;            /* permanent strings (VMConstString layout) */
+    int nsteps;
+    VMCtorStep *steps;
+} VMCtorDesc;
+
 /* Method modifier (before/after/around) */
 typedef struct {
     char *class_name;
@@ -1101,6 +1125,8 @@ typedef struct {
     VMChunk *funcs;
     size_t func_count;
     size_t destroy_funcs;   /* functions named ...DESTROY: 0 lets a collection skip the finalizer scan */
+    VMCtorDesc *ctor_descs;  /* BUILTIN_CTOR_NEW call sites */
+    int ctor_desc_count;
     size_t func_cap;
     char **func_names;
     uint32_t *fn_index;      /* open-addressed name -> func idx + 1 (0 = empty);
@@ -1353,6 +1379,7 @@ void vm_array_set(VMArray *a, int64_t idx, VMValue v);
 
 /* VMHash API */
 VMHash *vm_hash_new(int cap);
+VMValue vm_const_str_new(const char *s, size_t len);
 void vm_hash_free(VMHash *h);
 void vm_hash_set(VMHash *h, const char *key, VMValue v);
 VMValue vm_hash_get(VMHash *h, const char *key);

@@ -258,6 +258,10 @@ typedef struct {
  * run_vm_program): the compiled backend's static call checks apply. Eval and
  * the REPL keep Perl's leniency (extra arguments are ignored). */
 int g_vm_whole_program = 0;
+/* the program's functions, for try_inline_ctor */
+static StradaValue *g_vm_ast_funcs = NULL;
+static int g_vm_ast_func_count = 0;
+static int g_vm_ctor_inline_off = 0;
 
 /* set per program by vm_compile_program (vm_ast_uses_introspect) */
 static int g_vm_no_tail_calls = 0;
@@ -480,6 +484,8 @@ static const char *file_my_lexical_key(const char *name) {
 }
 
 static void reset_compiler_globals(void) {
+    g_vm_ast_funcs = NULL;
+    g_vm_ast_func_count = 0;
     for (int i = 0; i < g_our_count; i++) {
         free(g_our_vars[i]);
     }
@@ -1673,6 +1679,222 @@ static void compile_list_src(CompCtx *ctx, StradaValue *e);
 static int vm_is_hash_sigil_node(StradaValue *e);
 static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem);
 static int vm_ucall_kind(CompCtx *ctx, StradaValue *n);
+
+/* ===== Generated constructors at the call site (BUILTIN_CTOR_NEW) =====
+ * Pkg::new("k1", v1, ...) whose target is the constructor Parser.strada
+ * generates for `has` attributes (flush_has_constructor) is built in one
+ * step when every key is a string literal, no value can be a list, every
+ * default in the constructor is a literal, and no required attribute is
+ * left out. The steps are read from the generated code itself, so any
+ * shape this does not recognize keeps the call. */
+
+static StradaValue *ctor_n(StradaValue *n) {
+    n = ast_deref(n);
+    return (n && !STRADA_IS_TAGGED_INT(n) && n->type == STRADA_HASH) ? n : NULL;
+}
+static int ctor_is(StradaValue *n, int t) { return n && (int)ast_int(n, "type") == t; }
+
+/* $self{"NAME"} -> NAME */
+static const char *ctor_self_key(StradaValue *n) {
+    n = ctor_n(n);
+    if (!ctor_is(n, NI_HASH_ACCESS)) return NULL;
+    StradaValue *h = ctor_n(ast_get(n, "hash")), *k = ctor_n(ast_get(n, "key"));
+    if (!ctor_is(h, NI_VARIABLE) || strcmp(ast_str(h, "name"), "self") != 0) return NULL;
+    if (!ctor_is(k, NI_STR_LITERAL)) return NULL;
+    return ast_str(k, "value");
+}
+
+static int ctor_literal(StradaValue *n, VMValue *out) {
+    n = ctor_n(n);
+    if (ctor_is(n, NI_INT_LITERAL)) {
+        StradaValue *lv = ast_get(n, "value");
+        if (lv && !STRADA_IS_TAGGED_INT(lv) && lv->type == STRADA_STR) {
+            const char *t = lv->value.pv;
+            size_t tl = t ? strlen(t) : 0;
+            if (tl == 0 || tl > 15) return 0;
+            for (size_t q = 0; q < tl; q++) if (t[q] < '0' || t[q] > '9') return 0;
+        }
+        int64_t iv = ast_int(n, "value");
+        if (iv < -(1LL << 40) || iv > (1LL << 40)) return 0;
+        *out = VM_MAKE_INT(iv);
+        return 1;
+    }
+    if (ctor_is(n, NI_NUM_LITERAL)) {
+        StradaValue *v = ast_get(n, "value");
+        double d;
+        if (v && !STRADA_IS_TAGGED_INT(v)) {
+            if (v->type == STRADA_STR && v->value.pv) d = strtod(v->value.pv, NULL);
+            else d = strada_to_num(v);
+        } else {
+            d = (double)ast_int(n, "value");
+        }
+        *out = VM_MAKE_FLOAT(d);
+        return 1;
+    }
+    if (ctor_is(n, NI_STR_LITERAL) && (int)ast_int(n, "has_char_code") != 1) {
+        size_t vl = 0;
+        const char *v = ast_str_len(n, "value", &vl);
+        *out = vm_const_str_new(v ? v : "", v ? vl : 0);
+        return 1;
+    }
+    return 0;
+}
+
+static int ctor_name_in(const char **names, int n, const char *nm) {
+    for (int i = 0; i < n; i++) if (strcmp(names[i], nm) == 0) return i;
+    return -1;
+}
+
+static int try_inline_ctor(CompCtx *ctx, int fidx, StradaValue *args, int argc) {
+    if (!g_vm_whole_program || g_prog_has_overloads || g_vm_ctor_inline_off || !g_vm_ast_funcs) return 0;
+    if (argc % 2 != 0 || argc > 128) return 0;
+    const char *cname = ctx->prog->funcs[fidx].name;
+    if (!cname) return 0;
+    StradaValue *fn = NULL;
+    for (int i = 0; i < g_vm_ast_func_count; i++) {
+        StradaValue *f = ctor_n(ast_arr_get(g_vm_ast_funcs, i));
+        if (!f || strcmp(ast_str(f, "name"), cname) != 0) continue;
+        if (fn) return 0;
+        fn = f;
+    }
+    if (!fn || (int)ast_int(fn, "is_synthesized") != 1 || strcmp(ast_str(fn, "bare_name"), "new") != 0) return 0;
+
+    /* entries of the new hash: the call's distinct keys in order, then
+     * the defaulted ones; present[] holds them, slot = position */
+    const char *present[200];
+    size_t present_len[200];
+    int npresent = 0;
+    uint16_t pair_slot[64];
+    for (int i = 0; i < argc; i += 2) {
+        StradaValue *k = ctor_n(ast_arr_get(args, i)), *v = ctor_n(ast_arr_get(args, i + 1));
+        if (!ctor_is(k, NI_STR_LITERAL) || !v || ctor_is(v, NI_SPREAD)) return 0;
+        size_t kl = 0;
+        const char *ks = ast_str_len(k, "value", &kl);
+        if (!ks || strlen(ks) != kl) return 0;
+        if (vm_array_flatten_kind(ctx, v) >= 1) return 0;
+        int uk = vm_ucall_kind(ctx, v);
+        if (uk == 1 || uk == 2) return 0;
+        int at = ctor_name_in(present, npresent, ks);
+        if (at < 0) { at = npresent; present[npresent] = ks; present_len[npresent] = kl; npresent++; }
+        pair_slot[i / 2] = (uint16_t)at;
+    }
+
+    StradaValue *body = ctor_n(ast_get(fn, "body"));
+    if (!body) return 0;
+    StradaValue *stmts = ast_get(body, "statements");
+    int count = (int)ast_int(body, "statement_count");
+    if (count < 4) return 0;
+    StradaValue *s0 = ctor_n(ast_arr_get(stmts, 0)), *s1 = ctor_n(ast_arr_get(stmts, 1));
+    StradaValue *s2 = ctor_n(ast_arr_get(stmts, 2)), *sl = ctor_n(ast_arr_get(stmts, count - 1));
+    if (!ctor_is(s0, NI_VAR_DECL) || strcmp(ast_str(s0, "name"), "self") != 0) return 0;
+    if (!ctor_is(s1, NI_VAR_DECL) || strcmp(ast_str(s1, "name"), "__i") != 0) return 0;
+    if (!ctor_is(s2, NI_WHILE_STMT) || !ctor_is(sl, NI_RETURN_STMT)) return 0;
+    StradaValue *bl = ctor_n(ast_get(sl, "value"));
+    if (!ctor_is(bl, NI_CALL) || strcmp(ast_str(bl, "name"), "bless") != 0 || (int)ast_int(bl, "arg_count") != 2) return 0;
+    StradaValue *bcls = ctor_n(ast_arr_get(ast_get(bl, "args"), 1));
+    if (!ctor_is(bcls, NI_STR_LITERAL)) return 0;
+    const char *cls = ast_str(bcls, "value");
+    if (!cls || !cls[0]) return 0;
+
+    VMCtorStep steps[400];
+    int nsteps = 0;
+    int ok = 1;
+    for (int i = 3; ok && i < count - 1; i++) {
+        StradaValue *st = ctor_n(ast_arr_get(stmts, i));
+        if (nsteps >= 400 || npresent >= 200) { ok = 0; break; }
+        if (ctor_is(st, NI_EXPR_STMT)) {
+            /* $self{A} = $self{A} // LITERAL */
+            StradaValue *as = ctor_n(ast_get(st, "expr"));
+            StradaValue *rhs = as ? ctor_n(ast_get(as, "value")) : NULL;
+            const char *a = ctor_is(as, NI_ASSIGN) && strcmp(ast_str(as, "op"), "=") == 0 ? ctor_self_key(ast_get(as, "target")) : NULL;
+            const char *b = ctor_is(rhs, NI_BINARY_OP) && strcmp(ast_str(rhs, "op"), "//") == 0 ? ctor_self_key(ast_get(rhs, "left")) : NULL;
+            VMValue dv;
+            if (!a || !b || strcmp(a, b) != 0 || !ctor_literal(ast_get(rhs, "right"), &dv)) { ok = 0; break; }
+            int at = ctor_name_in(present, npresent, a);
+            steps[nsteps].def = dv;
+            if (at >= 0) {
+                steps[nsteps].op = VM_CTOR_IF_UNDEF;
+            } else {
+                steps[nsteps].op = VM_CTOR_DEFAULT;
+                at = npresent;
+                present[npresent] = a; present_len[npresent] = strlen(a); npresent++;
+            }
+            steps[nsteps].slot = (uint16_t)at;
+            nsteps++;
+            continue;
+        }
+        if (ctor_is(st, NI_IF_STMT) && (int)ast_int(st, "elsif_count") == 0 && !ctor_n(ast_get(st, "else_block"))) {
+            StradaValue *c = ctor_n(ast_get(st, "condition"));
+            if (ctor_is(c, NI_UNARY_OP) && strcmp(ast_str(c, "op"), "!") == 0) {
+                /* if (!exists(%self, A)) { throw ... }: A must be there */
+                StradaValue *ex = ctor_n(ast_get(c, "operand"));
+                StradaValue *ea = ex ? ast_get(ex, "args") : NULL;
+                StradaValue *e1 = ea ? ctor_n(ast_arr_get(ea, 1)) : NULL;
+                if (!ctor_is(ex, NI_CALL) || strcmp(ast_str(ex, "name"), "exists") != 0 ||
+                    (int)ast_int(ex, "arg_count") != 2 || !ctor_is(e1, NI_STR_LITERAL) ||
+                    ctor_name_in(present, npresent, ast_str(e1, "value")) < 0) { ok = 0; break; }
+                continue;
+            }
+            if (ctor_is(c, NI_CALL) && strcmp(ast_str(c, "name"), "defined") == 0 && (int)ast_int(c, "arg_count") == 1) {
+                /* if (defined($self{A})) { $self{A} = int($self{A}) | 0 + $self{A}; } */
+                const char *a = ctor_self_key(ast_arr_get(ast_get(c, "args"), 0));
+                StradaValue *tb = ctor_n(ast_get(st, "then_block"));
+                StradaValue *es = (tb && (int)ast_int(tb, "statement_count") == 1) ? ctor_n(ast_arr_get(ast_get(tb, "statements"), 0)) : NULL;
+                StradaValue *as = ctor_is(es, NI_EXPR_STMT) ? ctor_n(ast_get(es, "expr")) : NULL;
+                StradaValue *rhs = as ? ctor_n(ast_get(as, "value")) : NULL;
+                const char *t = ctor_is(as, NI_ASSIGN) && strcmp(ast_str(as, "op"), "=") == 0 ? ctor_self_key(ast_get(as, "target")) : NULL;
+                if (!a || !t || strcmp(a, t) != 0 || !rhs) { ok = 0; break; }
+                int op = 0;
+                if (ctor_is(rhs, NI_CALL) && strcmp(ast_str(rhs, "name"), "int") == 0 && (int)ast_int(rhs, "arg_count") == 1) {
+                    const char *r = ctor_self_key(ast_arr_get(ast_get(rhs, "args"), 0));
+                    if (r && strcmp(r, a) == 0) op = VM_CTOR_CAST_INT;
+                } else if (ctor_is(rhs, NI_BINARY_OP) && strcmp(ast_str(rhs, "op"), "+") == 0) {
+                    StradaValue *l = ctor_n(ast_get(rhs, "left"));
+                    const char *r = ctor_self_key(ast_get(rhs, "right"));
+                    if (ctor_is(l, NI_INT_LITERAL) && ast_int(l, "value") == 0 && r && strcmp(r, a) == 0) op = VM_CTOR_CAST_NUM;
+                }
+                if (!op) { ok = 0; break; }
+                int at = ctor_name_in(present, npresent, a);
+                if (at >= 0) {
+                    steps[nsteps].def = VM_UNDEF_VAL;
+                    steps[nsteps].op = (uint8_t)op;
+                    steps[nsteps].slot = (uint16_t)at;
+                    nsteps++;
+                }
+                continue;
+            }
+        }
+        ok = 0;
+    }
+    if (!ok) {
+        for (int i = 0; i < nsteps; i++) {
+            if (VM_IS_PTR(steps[i].def) && VM_PTR_TYPE(steps[i].def) == VM_OBJ_STR)
+                free((char*)VM_TO_PTR(steps[i].def) - offsetof(VMConstString, str));
+        }
+        return 0;
+    }
+
+    VMProgram *p = ctx->prog;
+    p->ctor_descs = realloc(p->ctor_descs, (size_t)(p->ctor_desc_count + 1) * sizeof(VMCtorDesc));
+    VMCtorDesc *d = &p->ctor_descs[p->ctor_desc_count];
+    d->cls = strdup(cls);
+    d->npairs = argc / 2;
+    d->pair_slot = malloc((size_t)(d->npairs > 0 ? d->npairs : 1) * sizeof(uint16_t));
+    memcpy(d->pair_slot, pair_slot, (size_t)d->npairs * sizeof(uint16_t));
+    d->nkeys = npresent;
+    d->keys = malloc((size_t)(npresent > 0 ? npresent : 1) * sizeof(VMValue));
+    for (int i = 0; i < npresent; i++) d->keys[i] = vm_const_str_new(present[i], present_len[i]);
+    d->nsteps = nsteps;
+    d->steps = malloc((size_t)(nsteps > 0 ? nsteps : 1) * sizeof(VMCtorStep));
+    memcpy(d->steps, steps, (size_t)nsteps * sizeof(VMCtorStep));
+    emit_push_int(ctx->chunk, p->ctor_desc_count);
+    p->ctor_desc_count++;
+    for (int i = 1; i < argc; i += 2) compile_expr(ctx, ast_arr_get(args, i));
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CTOR_NEW);
+    vm_chunk_emit(ctx->chunk, (uint8_t)(argc / 2 + 1));
+    return 1;
+}
 static int compile_ucall_as_list(CompCtx *ctx, StradaValue *expr);
 static void compile_expr_in_ctx(CompCtx *ctx, StradaValue *expr, int call_ctx);
 static void compile_block(CompCtx *ctx, StradaValue *block);
@@ -6820,6 +7042,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        if (try_inline_ctor(ctx, fidx, args, argc)) break;
         VMChunk *callee = &ctx->prog->funcs[fidx];
         vm_ucall_args_mark(ctx, node);   /* arguments that are calls: list context */
         if (callee->is_async) {
@@ -11615,6 +11838,33 @@ static int vm_ast_uses_introspect(StradaValue *v, int depth) {
     return 0;
 }
 
+/* Any before/after/around on a method named "new": generated
+ * constructors are then never built at the call site (the modifier
+ * wrappers are made after the functions compile). */
+static int vm_ast_has_new_modifier(StradaValue *ast) {
+    StradaValue *pm = ast_deref(ast_get(ast, "method_modifiers"));
+    if (pm && !STRADA_IS_TAGGED_INT(pm) && pm->type == STRADA_ARRAY) {
+        for (size_t i = 0; i < pm->value.av->size; i++) {
+            StradaValue *m = ast_deref(strada_array_get(pm->value.av, (int64_t)i));
+            if (m && !STRADA_IS_TAGGED_INT(m) && m->type == STRADA_HASH && strcmp(ast_str(m, "method_name"), "new") == 0) return 1;
+        }
+    }
+    StradaValue *pk = ast_deref(ast_get(ast, "packages"));
+    if (pk && !STRADA_IS_TAGGED_INT(pk) && pk->type == STRADA_ARRAY) {
+        for (size_t i = 0; i < pk->value.av->size; i++) {
+            StradaValue *pg = ast_deref(strada_array_get(pk->value.av, (int64_t)i));
+            if (!pg || STRADA_IS_TAGGED_INT(pg) || pg->type != STRADA_HASH) continue;
+            StradaValue *ms = ast_deref(ast_get(pg, "modifiers"));
+            if (!ms || STRADA_IS_TAGGED_INT(ms) || ms->type != STRADA_ARRAY) continue;
+            for (size_t j = 0; j < ms->value.av->size; j++) {
+                StradaValue *m = ast_deref(strada_array_get(ms->value.av, (int64_t)j));
+                if (m && !STRADA_IS_TAGGED_INT(m) && m->type == STRADA_HASH && strcmp(ast_str(m, "method"), "new") == 0) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 VMProgram *vm_compile_program(StradaValue *ast) {
     g_vm_structs = ast_get(ast, "structs");
     g_vm_src_file = ast_str(ast, "source_file");
@@ -11657,6 +11907,9 @@ VMProgram *vm_compile_program(StradaValue *ast) {
 
     StradaValue *funcs = ast_get(ast, "functions");
     int func_count = (int)ast_int(ast, "function_count");
+    g_vm_ast_funcs = funcs;
+    g_vm_ast_func_count = func_count;
+    g_vm_ctor_inline_off = vm_ast_has_new_modifier(ast);
 
     StradaValue *inherits = ast_get(ast, "inherits");
 

@@ -952,6 +952,10 @@ depends on `vm.h` (its `__C__` blocks include it). VM stack-value convention: **
 - Found, not changed: a `num` getter over a slot holding "2.5q" gives "2.5" in the VM and "2.5q" compiled.
 - Test: `interpreter/test/test_vm_perf_c20g.strada`.
 
+**VM performance, round 8 (2026-11-29)**: oop -48% (scaled instruction counts; compiled unchanged). Only `interpreter/`; details in CLAUDE_DEEP_DIVE.md.
+- `Pkg::new("k", v, ...)` of a generated constructor is built at the call site by one `BUILTIN_CTOR_NEW` (`try_inline_ctor` in vm_compiler.c, `VMProgram.ctor_descs`): the steps (literal defaults, int/num conversion, required checks, bless) are read from the generated `new` itself, and the entry positions are fixed at compile time. Anything else keeps the call: non-literal defaults, a missing required attribute, overloads in the program, a modifier on any `new`, non-literal keys, list values, REPL/eval compiles. Per object 2503 -> 1125 instructions (compiled 280).
+- Tests: `interpreter/test/test_vm_perf_c20h.strada`, `test_vm_ctor_inline_values.strada` (sources mutated after construction, defaulted strings changed per object, list contexts).
+
 ## Language Features Reference
 
 ### Namespaces

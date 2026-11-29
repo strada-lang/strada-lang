@@ -1252,20 +1252,27 @@ size_t vm_chunk_add_str_const_len(VMChunk *c, const char *s, size_t len) {
     c->str_consts[c->str_const_count] = copy;
     c->str_const_lens[c->str_const_count] = len;
 
+    c->str_const_vals[c->str_const_count] = vm_const_str_new(copy, len);
+    return c->str_const_count++;
+}
+
+/* A permanent string in the layout of a string constant (hash in front);
+ * freed with free((char*)ptr - offsetof(VMConstString, str)). */
+VMValue vm_const_str_new(const char *s, size_t len) {
     VMConstString *cs = malloc(offsetof(VMConstString, str) + sizeof(VMString) + len + 1);
-    cs->hash = vm_hash_fn_n(copy, len);
+    cs->hash = vm_hash_fn_n(s, len);
     cs->_pad = 0;
     cs->str.hdr.obj_type = VM_OBJ_STR;
     cs->str.hdr.gc_marked = 1;
     cs->str.hdr.gc_immortal = 2;
     int nonascii = 0;
-    cs->str.hdr.is_utf8 = (uint8_t)(vm_utf8_is_valid_str(copy, len, &nonascii) && nonascii);
+    cs->str.hdr.is_utf8 = (uint8_t)(vm_utf8_is_valid_str(s, len, &nonascii) && nonascii);
     cs->str.hdr.gc_finalized = 0;
     cs->str.hdr.gc_next = NULL;
     cs->str.len = (uint32_t)len;
-    memcpy(cs->str.data, copy, len + 1);
-    c->str_const_vals[c->str_const_count] = VM_MAKE_PTR(&cs->str);
-    return c->str_const_count++;
+    if (len > 0) memcpy(cs->str.data, s, len);
+    cs->str.data[len] = '\0';
+    return VM_MAKE_PTR(&cs->str);
 }
 
 size_t vm_chunk_add_str_const(VMChunk *c, const char *s) {
@@ -1405,6 +1412,16 @@ void vm_chunk_free_jit(VMChunk *c) {
 
 void vm_program_free(VMProgram *p) {
     if (!p || __sync_sub_and_fetch(&p->refcount, 1) > 0) return;
+    for (int i = 0; i < p->ctor_desc_count; i++) {
+        VMCtorDesc *d = &p->ctor_descs[i];
+        #define VM_CTOR_FREE_STR(V) do { if (VM_IS_PTR(V) && VM_PTR_TYPE(V) == VM_OBJ_STR) \
+            free((char*)VM_TO_PTR(V) - offsetof(VMConstString, str)); } while (0)
+        for (int j = 0; j < d->nkeys; j++) VM_CTOR_FREE_STR(d->keys[j]);
+        for (int j = 0; j < d->nsteps; j++) VM_CTOR_FREE_STR(d->steps[j].def);
+        #undef VM_CTOR_FREE_STR
+        free(d->keys); free(d->pair_slot); free(d->steps); free(d->cls);
+    }
+    free(p->ctor_descs);
     for (size_t i = 0; i < p->func_count; i++) {
         vm_chunk_free_jit(&p->funcs[i]);
         free(p->funcs[i].code); free(p->funcs[i].dt_code); free(p->funcs[i].dt_aux);
@@ -9311,6 +9328,107 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
             }
             SP_PUSH(VM_MAKE_INT(ok));
+            break;
+        }
+        case BUILTIN_CTOR_NEW: {
+            /* Pkg::new("k1", v1, ...) of a generated constructor, as its
+             * code does it: the pairs in order, then per attribute its
+             * literal default (`$self{a} // DEFAULT`) and its int/num
+             * conversion when defined, then bless. Entry positions are
+             * fixed at compile time (the hash is new and the keys known). */
+            VMProgram *cp = vm->program;
+            int di_ = argc >= 1 ? (int)vm_to_int(args[0]) : -1;
+            if (di_ < 0 || di_ >= cp->ctor_desc_count || argc != cp->ctor_descs[di_].npairs + 1) {
+                SP_PUSH(VM_UNDEF_VAL);
+                break;
+            }
+            VMCtorDesc *cd = &cp->ctor_descs[di_];
+            vm->stack_top = sp;
+            vm->gc_pause++;
+            VMHash *ch = vm_hash_new(cd->nkeys);
+            uint32_t pid = cp->prog_id;
+            for (int i = 0; i < cd->nkeys; i++) {
+                VMString *kstr = VM_AS_STR(cd->keys[i]);
+                uint32_t kh = ((const VMConstString*)((const char*)kstr - offsetof(VMConstString, str)))->hash;
+                VMHashEntry *e = vm_hash_append_slot(ch, kh);
+                /* the key interned as OP_HASH_SET_CONST does it */
+                uint32_t cidx = (uint32_t)(((uintptr_t)kstr >> 4) & 127);
+                const char *ikey = NULL;
+                if (vm->is_worker_vm || vm->workers_head) {
+                    /* threads: no interning (vm_intern_hash_key) */
+                } else if (vm->str_intern_cache[cidx].kstr == kstr && vm->str_intern_cache[cidx].prog_id == pid) {
+                    ikey = vm->str_intern_cache[cidx].ikey;
+                } else if (kstr->len <= VM_KEY_INTERN_MAXLEN) {
+                    ikey = vm_intern_hash_key(vm, kstr->data, kstr->len, kh);
+                    if (ikey) {
+                        vm->str_intern_cache[cidx].kstr = kstr;
+                        vm->str_intern_cache[cidx].prog_id = pid;
+                        vm->str_intern_cache[cidx].ikey = ikey;
+                    }
+                }
+                if (ikey) { e->key = (char*)ikey; e->key_interned = 1; }
+                else {
+                    char *k = malloc(kstr->len + 1);
+                    memcpy(k, kstr->data, kstr->len + 1);
+                    e->key = k; e->key_interned = 0;
+                }
+                e->value = VM_UNDEF_VAL;
+                e->hash = kh;
+                e->keylen = kstr->len;
+                e->key_bytes = (uint8_t)!kstr->hdr.is_utf8;
+                e->occupied = 1;
+                ch->size++;
+            }
+            VMHashEntry *ents = ch->entries;
+            for (int i = 0; i < cd->npairs; i++) {
+                VMValue *slot = &ents[cd->pair_slot[i]].value;
+                vm_val_free(slot);
+                *slot = args[1 + i];
+            }
+            for (int i = 0; i < cd->nsteps; i++) {
+                VMCtorStep *st = &cd->steps[i];
+                VMValue *slot = &ents[st->slot].value;
+                if (st->op == VM_CTOR_DEFAULT) { *slot = st->def; continue; }
+                VMValue v = *slot;
+                int undef = VM_IS_UNDEF(v);
+                if (!undef && vm->has_weakrefs && VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_WEAKREF)
+                    undef = VM_IS_UNDEF(vm_unwrap_weak_gc(vm, v, NULL, 0));
+                if (st->op == VM_CTOR_IF_UNDEF) {
+                    if (undef) { vm_val_free(slot); *slot = st->def; }
+                } else if (!undef && st->op == VM_CTOR_CAST_INT) {
+                    /* OP_CAST_INT */
+                    if (VM_IS_INT(v)) continue;
+                    int64_t iv;
+                    if (VM_IS_PTR(v)) {
+                        if (VM_PTR_TYPE(v) == VM_OBJ_INT64) continue;
+                        iv = vm_to_int_ov(vm, v, 0);
+                    } else {
+                        iv = vm_to_int(v);
+                    }
+                    vm_val_free(slot);
+                    *slot = VM_MAKE_INT(iv);
+                } else if (!undef && st->op == VM_CTOR_CAST_NUM) {
+                    /* OP_ADD of the int 0 and the value */
+                    if (VM_IS_INT(v) || VM_IS_FLOAT(v)) continue;
+                    VMValue r = VM_IS_PTR(v) ? vm_slow_bin_arith(vm, 0, VM_MAKE_INT(0), v) : VM_MAKE_INT(0);
+                    vm_val_free(slot);
+                    *slot = r;
+                }
+            }
+            {
+                const char *cls_i = NULL;
+                uint32_t cid = vm_bless_class(vm, cd->cls, &cls_i);
+                ch->class_name = (char*)cls_i;
+                ch->class_id = cid;
+                ch->class_prog_id = cp->prog_id;
+            }
+            vm->gc_pause--;
+            stack = vm->stack; RELOAD();
+            if (vm->has_pending_exc) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
+            SP_PUSH(VM_MAKE_PTR(ch));
             break;
         }
         case BUILTIN_CLOSURE_ARGS_FLAT: {
