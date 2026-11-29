@@ -1,5 +1,5 @@
 # Instruction counts for t/bench_gate.sh. Regenerate with: t/bench_gate.sh --update
-# commit: c4425a5
+# commit: 96c4a01 + uncommitted changes
 # host: x86_64, gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39
 # c: = compiled at -O2, full benchmark.  v: = VM, scaled copy.  A VM line
 # ending in FAIL is a benchmark the VM cannot run under callgrind: not gated.
@@ -24,24 +24,24 @@ c:bench_sprintf 8586183717
 c:bench_startup 504641
 c:bench_strings 972659840
 c:bench_utf8 3091804962
-v:bench_array_hash 247194418
-v:bench_binary 391388619
-v:bench_binary_trees 3570866242
-v:bench_closures 265833809
-v:bench_compute 8437814001
-v:bench_data 650371898
-v:bench_exceptions 338484684
-v:bench_functions 419564105
-v:bench_gc 3284542175
-v:bench_hotpaths 3496396930
-v:bench_interp 23627552955
-v:bench_json 4484589547
-v:bench_oop 675083271
-v:bench_pipeline 2225323639
-v:bench_regex 1032079851
-v:bench_round5 22548027489
-v:bench_sort 966183008
-v:bench_sprintf 1339460959
-v:bench_startup 2505905
-v:bench_strings 202355755
-v:bench_utf8 566704718
+v:bench_array_hash 221414994
+v:bench_binary 381324983
+v:bench_binary_trees 3420659819
+v:bench_closures 263910441
+v:bench_compute 8437816874
+v:bench_data 565052959
+v:bench_exceptions 335345842
+v:bench_functions 419567407
+v:bench_gc 2841989059
+v:bench_hotpaths 3461308555
+v:bench_interp 12193482685
+v:bench_json 4465088490
+v:bench_oop 656307936
+v:bench_pipeline 2128403814
+v:bench_regex 951658536
+v:bench_round5 13238184884
+v:bench_sort 923149560
+v:bench_sprintf 1333152452
+v:bench_startup 2505888
+v:bench_strings 197272561
+v:bench_utf8 529408042

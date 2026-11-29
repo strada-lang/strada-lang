@@ -1,0 +1,47 @@
+# VM performance, round 6: a `.` chain of 3+ operands in one pass
+# (OP_CONCAT_N), join without a copy per element, keys/join/x in JIT code,
+# the hash mixer (index positions), no finalizer scan without DESTROY.
+# Output must match the compiled backend.
+func concat_part() void {
+    my str $a = "alpha"; my int $n = 42; my num $f = 1.5; my $u; my @arr = (1,2); my %h = (k => 1);
+    my str $w = "\x{263A}";
+    say("a: ${a}, n: ${n}, f: ${f}!");
+    say("x" . $n . "y" . $f . "z" . $u . "w");
+    say(length("" . "" . ""));
+    say("q" . "" . "");
+    say("[" . $w . "]" . length("[" . $w . "]"));
+    my $r = "r" . \@arr . "-";
+    say(substr($r, 0, 7));
+    say("a" . ("b" . ("c" . "d")) . "e");
+    my $big = 2 ** 70; say("big " . $big . " " . -0.0 . " " . (9**20));
+    my $long = "p" x 3000; say(length($long . "a" . $long . "b"));
+    my $c = 0; my $s = "m" . ($c++) . "-" . ($c++) . "-" . ($c++); say($s);
+
+}
+func join_part() void {
+    my @a = ("x", 1, 2.5, undef, "\x{263A}", [1]);
+    my $j = join("-", @a); say(substr($j, 0, 16) . " " . length($j) > 0);
+    say(join(",", ("one")) . "|" . join("\x{263A}", ("a","b")));
+    my @big; for my $i (0..999) { push(@big, $i * 1.5); } my $bj = join(",", @big); say(length($bj) . " " . substr($bj, -20));
+    my @s; for my $i (0..2999) { push(@s, "s" . $i); } say(length(join("", @s)));
+    my %h = (a => 1, b => 2, c => 3); my $n = 0;
+    for my $r (1..3) { foreach my $k (keys(%h)) { $n++; } }
+    say($n . " " . join(",", sort(keys(%h))));
+    say(("ab" x 3) . "|" . ("x" x 0) . "|" . (5 x 2) . "|" . ("\x{263A}" x 2));
+
+}
+func hash_part() void {
+    my %h;
+    for my $i (0..4999) { $h{"row" . $i} = $i; }
+    my $sum = 0;
+    for my $i (0..4999) { $sum += $h{"row" . $i}; }
+    for my $i (0..2499) { delete($h{"row" . ($i * 2)}); }
+    my @k = keys(%h);
+    say(scalar(@k) . " " . $sum . " " . $k[0] . " " . $k[-1] . " " . (exists($h{"row1"}) ? 1 : 0) . (exists($h{"row2"}) ? 1 : 0));
+}
+func main() int {
+    concat_part();
+    join_part();
+    hash_part();
+    return 0;
+}

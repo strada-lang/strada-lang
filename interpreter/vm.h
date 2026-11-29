@@ -272,6 +272,10 @@ typedef enum {
     OP_JMP_IF_INT_LOCAL,     /* u16 slot, u16 off — jump if locals[slot] is an integer or undef
                               * (skips an `int` parameter's conversion prologue; JIT-compiled) */
 
+    OP_CONCAT_N,             /* u8 n — pop n operands, push their concatenation in one
+                              * allocation (a `.` chain of 3+ operands; never emitted in
+                              * programs with overloads) */
+
     OP_OPCODE_COUNT     /* must be last */
 } StradaOpcode;
 
@@ -1087,6 +1091,7 @@ typedef struct {
 typedef struct {
     VMChunk *funcs;
     size_t func_count;
+    size_t destroy_funcs;   /* functions named ...DESTROY: 0 lets a collection skip the finalizer scan */
     size_t func_cap;
     char **func_names;
     uint32_t *fn_index;      /* open-addressed name -> func idx + 1 (0 = empty);

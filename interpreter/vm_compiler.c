@@ -1577,6 +1577,21 @@ static void compile_viv_target_container(CompCtx *ctx, StradaValue *target, Stra
  * overload is seen as its string (programs without overloads pay nothing). */
 static int g_prog_has_overloads = 0;
 
+/* The operands of a `.` chain, left to right, through nested `.` on either
+ * side (concatenation of plain strings is associative). 0 when there are
+ * more than max. */
+static int collect_concat_leaves(StradaValue *node, StradaValue **out, int *n, int max) {
+    StradaValue *nd = ast_deref(node);
+    if (nd && !STRADA_IS_TAGGED_INT(nd) && (int)ast_int(nd, "type") == NI_BINARY_OP &&
+        ast_op_code(nd) == OP_AST_CONCAT && ast_int(nd, "list_or_empty") != 1) {
+        return collect_concat_leaves(ast_get(nd, "left"), out, n, max) &&
+               collect_concat_leaves(ast_get(nd, "right"), out, n, max);
+    }
+    if (*n >= max) return 0;
+    out[(*n)++] = node;
+    return 1;
+}
+
 static int ast_program_has_overloads(StradaValue *ast) {
     StradaValue *packages = ast_deref(ast_get(ast, "packages"));
     if (packages && !STRADA_IS_TAGGED_INT(packages) && packages->type == STRADA_ARRAY) {
@@ -4208,6 +4223,22 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             compile_expr(ctx, ast_get(node, "right"));
             patch_u16(ctx, patch, (uint16_t)ctx->chunk->code_len);
             break;
+        }
+
+        /* A `.` chain of three or more operands (interpolation desugars to
+         * these): OP_CONCAT_N builds the result in one pass. Pairwise
+         * OP_CONCAT made an intermediate string per operand, garbage for the
+         * collector. Programs with overloads keep the pairwise path, which
+         * dispatches `.` and `""`. */
+        if (op == OP_AST_CONCAT && !g_prog_has_overloads) {
+            StradaValue *leaves[255];
+            int nl = 0;
+            if (collect_concat_leaves(node, leaves, &nl, 255) && nl >= 3) {
+                for (int li = 0; li < nl; li++) compile_expr(ctx, leaves[li]);
+                vm_chunk_emit(ctx->chunk, OP_CONCAT_N);
+                vm_chunk_emit(ctx->chunk, (uint8_t)nl);
+                break;
+            }
         }
 
         StradaValue *lnode = ast_get(node, "left");

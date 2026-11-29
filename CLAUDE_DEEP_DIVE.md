@@ -2936,6 +2936,56 @@ Compiled literal `s///` and `$&` (follow-up, same day): `strada_subst_sv_cnt` (t
 - The previous match's captures are materialized only when that match had groups (`ovec_count > 1`) and `last_regex_captures` is not current. Materializing on every call made a loop of literal `s///` 44% more instructions; now it is about 9%.
 Test: `t/bugfix_tests/subst_literal_sets_amp.strada`.
 
+## VM performance, round 6 (2026-11-29)
+
+Scaled instruction counts (`t/bench_gate.sh`), before -> after:
+
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| interp | 23628M | 12193M | -48% |
+| round5 | 22548M | 13238M | -41% |
+| gc | 3285M | 2842M | -13% |
+| data | 650M | 565M | -13% |
+| array_hash | 247M | 221M | -10% |
+| regex | 1032M | 952M | -8% |
+| utf8 | 567M | 529M | -7% |
+| sort | 966M | 923M | -4% |
+| pipeline | 2225M | 2128M | -4% |
+| binary_trees | 3571M | 3421M | -4% |
+| oop | 675M | 656M | -3% |
+| everything else | | | within 1% |
+
+Where the time was (callgrind on a `-g` copy of vm.c linked against the
+`interp_*.o` objects):
+- **interp**: 23% `vm_jit_h_concat` plus about 35% in malloc/free and the
+  collector: `"a: ${s1}, b: ${s2}"` built five intermediate strings.
+- **round5**: `join` malloc'd and copied every element (20k joins of 1000
+  strings), and the first `keys(%h)` in `main` sent the rest of the call to
+  the interpreter (the JIT's `default:` bails at that instruction; OSR only
+  re-enters at a backward jump).
+- **gc / data / array_hash**: insert probes in `vm_hash_slot_idx_nh` and
+  `vm_hash_append_slot` (the index is at most half full, so this was
+  clustering, not load).
+- **interp / binary_trees / oop**: `vm_collect_finalizer_items` walked every
+  object on every collection in programs without a DESTROY.
+
+`OP_CONCAT_N` (u8 n): operands as OP_CONCAT's generic path renders them (a
+string's bytes with its length, anything else `vm_to_cstr`; UTF-8 if any
+pointer operand has the flag); empty and one-ASCII-byte results use the
+shared singletons. Non-string operands are rendered into a 2 KB stack arena,
+or again in the copy pass when it is full (a text the value itself owns is
+used in place). Nested `.` on either side is flattened (associative for
+plain strings), at most 255 operands; `list_or_empty` nodes are left alone.
+The same "no overloads in this program" rule as `is_self_concat_chain`
+applies, including its limit: an object from an earlier lib/Eval session
+with a `.` overload is not dispatched in a session that has none.
+
+To find which opcodes make the JIT bail, build a copy of vm.c with a
+`fprintf` in `vm_jit_compile_chunk_locked`'s `default:` case (opcode names
+from the vm.h enum) and run the scaled benchmarks; after this round only
+`OP_STR_REPEAT`, `OP_HASH_KEYS` and `OP_ARRAY_JOIN` appeared, and they are
+now compiled.
+
 ## Lazy `//g` match state (2026-11-19)
 
 Reported from Perla (`strada-bugs/001`): `strada_regex_match_global` built

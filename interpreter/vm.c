@@ -806,6 +806,11 @@ static void vm_array_unshift(VMArray *a, VMValue v) {
 static uint32_t vm_hash_fn_n(const char *key, size_t len) {
     uint32_t h = 5381;
     for (size_t i = 0; i < len; i++) h = ((h << 5) + h) ^ (uint8_t)key[i];
+    /* Finish with murmur3's mixer: index positions are `hash & mask`, and
+     * keys that differ only at the end ("row1", "row2", ...) gave djb2
+     * values in neighbouring positions, so linear probing ran through long
+     * clusters (about 7 probes per new key in bench_gc). */
+    h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; h ^= h >> 16;
     return h;
 }
 
@@ -1380,6 +1385,7 @@ VMChunk *vm_program_add_func(VMProgram *p, const char *name) {
     size_t idx = p->func_count++;
     p->funcs[idx] = vm_chunk_new(name);
     p->func_names[idx] = strdup(name);
+    if (strstr(name, "DESTROY")) p->destroy_funcs++;   /* also ...DESTROY__modwrap */
     if (!p->fn_index || (p->func_count * 2 + 2) > p->fn_index_cap) vm_fn_index_rebuild(p);
     else vm_fn_index_insert(p, idx);
     return &p->funcs[idx];
@@ -2034,6 +2040,9 @@ static int vm_find_destroy_cached(VM *vm, const char *cname) {
 static size_t vm_collect_finalizer_items(VM *vm, VMFinalizerItem **out_items, int only_unmarked) {
     *out_items = NULL;
     if (!vm || !vm->program) return 0;
+    /* No class has a DESTROY: nothing to find, and the walk over every
+     * object was 3-4% of allocation-heavy programs. */
+    if (vm->program->destroy_funcs == 0) return 0;
     VMFinalizerItem *items = NULL;
     size_t count = 0, cap = 0;
     for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) {
@@ -12788,6 +12797,7 @@ static void vm_chunk_build_dt_locked(VMChunk *c, const void * const *dt) {
         case OP_CALL_CLOSURE:
         case OP_LOAD_CAPTURE_VAR:
         case OP_SPRINTF:
+        case OP_CONCAT_N:
         case OP_DYN_METHOD_CALL:
             if (pos + 1 <= clen) { ins->flags = code[pos]; pos += 1; }
             break;
@@ -13176,6 +13186,164 @@ static VMValue vm_op_bytes(VMValue v) {
     else { char buf[64]; blen = strlen(vm_to_cstr(v, buf, 64)); }
     vm_temp_free(&v);
     return VM_MAKE_INT((int64_t)blen);
+}
+
+/* join(SEP, items[0..n)) when no operand needs overload dispatch (the
+ * program has no overloads) and the array is not tied. Strings are copied
+ * straight from their values; other items are rendered with vm_bytes_view,
+ * into `arena` while it has room and again in the copy pass otherwise. The
+ * interpreter used to malloc a copy of every item. */
+static VMValue vm_join_plain(VMValue sep, const VMValue *items, int n) {
+    char sepbuf[64];
+    size_t sep_len = 0;
+    const char *sep_str = vm_bytes_view(sep, sepbuf, sizeof(sepbuf), &sep_len);
+    int out_u8 = (n > 1) ? vm_is_utf8(sep) : 0;
+    char arena[4096];
+    size_t arena_used = 0;
+    const char *ptr_stk[256];
+    uint32_t len_stk[256];
+    const char **ptr = (n > 256) ? malloc((size_t)n * sizeof(char*)) : ptr_stk;
+    uint32_t *len = (n > 256) ? malloc((size_t)n * sizeof(uint32_t)) : len_stk;
+    size_t total = (n > 1) ? sep_len * (size_t)(n - 1) : 0;
+    for (int i = 0; i < n; i++) {
+        VMValue it = items[i];
+        if (VM_IS_PTR(it)) {
+            enum VMObjType t = VM_PTR_TYPE(it);
+            if (t == VM_OBJ_STR) {
+                VMString *vs = VM_AS_STR(it);
+                if (vs->hdr.is_utf8) out_u8 = 1;
+                ptr[i] = vs->data; len[i] = vs->len; total += vs->len; continue;
+            }
+            if (t == VM_OBJ_STRBUF) {
+                VMStrBuf *sb = VM_AS_STRBUF(it);
+                if (sb->hdr.is_utf8) out_u8 = 1;
+                ptr[i] = sb->data ? sb->data : ""; len[i] = (uint32_t)sb->len; total += sb->len; continue;
+            }
+        }
+        char tmp[64];
+        size_t elen = 0;
+        const char *cs = vm_bytes_view(it, tmp, sizeof(tmp), &elen);
+        if (cs < tmp || cs >= tmp + sizeof(tmp)) ptr[i] = cs;   /* text the value owns */
+        else if (arena_used + elen <= sizeof(arena)) {
+            memcpy(arena + arena_used, cs, elen);
+            ptr[i] = arena + arena_used;
+            arena_used += elen;
+        } else ptr[i] = NULL;
+        len[i] = (uint32_t)elen;
+        total += elen;
+    }
+    VMString *vs = vm_str_alloc(total);
+    if (out_u8) vs->hdr.is_utf8 = 1;
+    vs->len = (uint32_t)total;
+    char *w = vs->data;
+    for (int i = 0; i < n; i++) {
+        if (i > 0 && sep_len > 0) { memcpy(w, sep_str, sep_len); w += sep_len; }
+        if (!len[i]) continue;
+        const char *cs = ptr[i];
+        char tmp[64];
+        size_t elen = 0;
+        if (!cs) cs = vm_bytes_view(items[i], tmp, sizeof(tmp), &elen);
+        memcpy(w, cs, len[i]);
+        w += len[i];
+    }
+    *w = '\0';
+    if (ptr != ptr_stk) free((void*)ptr);
+    if (len != len_stk) free(len);
+    return VM_MAKE_PTR(vs);
+}
+
+/* STR x COUNT once overloads are ruled out (OP_STR_REPEAT). */
+static VMValue vm_str_repeat(VMValue str, VMValue count) {
+    char buf[256];
+    const char *s;
+    size_t slen;
+    if (VM_IS_PTR(str) && VM_PTR_TYPE(str) == VM_OBJ_STR) {
+        s = VM_AS_STR(str)->data; slen = VM_AS_STR(str)->len;
+    } else if (VM_IS_PTR(str) && VM_PTR_TYPE(str) == VM_OBJ_STRBUF) {
+        s = VM_AS_STRBUF(str)->data; slen = VM_AS_STRBUF(str)->len;
+    } else {
+        s = vm_to_cstr(str, buf, sizeof(buf)); slen = strlen(s);
+    }
+    int64_t n = vm_to_int(count);
+    if (n <= 0 || slen == 0) return vm_make_str_flag("", 0, vm_is_utf8(str));
+    if ((uint64_t)n > (256ULL * 1024 * 1024) / slen) {
+        fprintf(stderr, "VM error: string repeat overflow\n");
+        return vm_str("");
+    }
+    size_t total = slen * (size_t)n;
+    VMString *vs = malloc(sizeof(VMString) + total + 1);
+    vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR);
+    if (vm_is_utf8(str)) vs->hdr.is_utf8 = 1;
+    vs->len = (uint32_t)total;
+    for (int64_t i = 0; i < n; i++) memcpy(vs->data + (size_t)i * slen, s, slen);
+    vs->data[total] = 0;
+    return VM_MAKE_PTR(vs);
+}
+
+/* The concatenation of parts[0..n) as one new string (OP_CONCAT_N), with
+ * OP_CONCAT's rules for each operand: a string's bytes, anything else its
+ * vm_to_cstr form; UTF-8 if any operand is. Never emitted in programs with
+ * overloads, so no operand needs `.` or `""` dispatch. Non-string operands
+ * are rendered once into `arena` while it has room, else rendered again in
+ * the copy pass (the same text both times). */
+static VMValue vm_concat_n(VMValue *parts, int n) {
+    char arena[2048];
+    size_t arena_used = 0;
+    const char *ptr[256];
+    uint32_t len[256];
+    size_t total = 0;
+    int u8 = 0;
+    for (int i = 0; i < n; i++) {
+        VMValue v = parts[i];
+        if (VM_IS_PTR(v)) {
+            VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+            if (h->is_utf8) u8 = 1;
+            enum VMObjType t = VM_PTR_TYPE(v);
+            if (t == VM_OBJ_STR) { ptr[i] = VM_AS_STR(v)->data; len[i] = VM_AS_STR(v)->len; total += len[i]; continue; }
+            if (t == VM_OBJ_STRBUF) {
+                VMStrBuf *sb = VM_AS_STRBUF(v);
+                ptr[i] = sb->data ? sb->data : ""; len[i] = (uint32_t)sb->len; total += len[i]; continue;
+            }
+        }
+        if (VM_IS_UNDEF(v)) { ptr[i] = ""; len[i] = 0; continue; }
+        char tb[256];
+        const char *cs = vm_to_cstr(v, tb, sizeof(tb));
+        size_t cl = strlen(cs);
+        if (cs < tb || cs >= tb + sizeof(tb)) { ptr[i] = cs; }   /* text the value owns */
+        else if (arena_used + cl + 1 <= sizeof(arena)) {
+            memcpy(arena + arena_used, cs, cl + 1);
+            ptr[i] = arena + arena_used;
+            arena_used += cl + 1;
+        } else ptr[i] = NULL;                       /* render again below */
+        len[i] = (uint32_t)cl;
+        total += cl;
+    }
+    if (total == 0) return vm_get_empty_str(u8);
+    if (total == 1) {
+        for (int i = 0; i < n; i++) {
+            if (len[i] == 1) {
+                char tb[256];
+                const char *cs = ptr[i] ? ptr[i] : vm_to_cstr(parts[i], tb, sizeof(tb));
+                unsigned char ch = (unsigned char)cs[0];
+                if (ch < 128) return vm_get_ascii_str(ch, u8);
+                break;
+            }
+        }
+    }
+    VMString *r = vm_str_alloc(total);
+    if (u8) r->hdr.is_utf8 = 1;
+    r->len = (uint32_t)total;
+    char *w = r->data;
+    for (int i = 0; i < n; i++) {
+        if (!len[i]) continue;
+        const char *cs = ptr[i];
+        char tb[256];
+        if (!cs) cs = vm_to_cstr(parts[i], tb, sizeof(tb));
+        memcpy(w, cs, len[i]);
+        w += len[i];
+    }
+    *w = '\0';
+    return VM_MAKE_PTR(r);
 }
 
 /* sprintf with its argc arguments at vm->stack[vm->stack_top .. +argc)
@@ -15179,6 +15347,52 @@ static __attribute__((noinline)) int vm_jit_h_array_push(VM *vm, const VMInsn *d
     return vm_jit_op_step(vm, di);
 }
 
+/* keys(%h) on a plain hash; a tied hash runs in the interpreter */
+static __attribute__((noinline)) int vm_jit_h_hash_keys(VM *vm, const VMInsn *di) {
+    size_t sp = vm->stack_top;
+    VMValue hash = vm->stack[sp - 1];
+    if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
+        VMHash *h = VM_AS_HASH(hash);
+        if (!VM_IS_UNDEF(h->tied_obj)) return vm_jit_bail_here(vm, di);
+        h->iter_pos = 0;
+        vm->stack[sp - 1] = VM_MAKE_PTR(vm_hash_keys(h));
+    } else {
+        vm->stack[sp - 1] = VM_MAKE_PTR(vm_array_new(0));
+    }
+    return VM_JIT_OK;
+}
+
+/* join on a plain array in a program without overloads */
+static __attribute__((noinline)) int vm_jit_h_join(VM *vm, const VMInsn *di) {
+    size_t sp = vm->stack_top;
+    VMValue arr = vm->stack[sp - 1], sep = vm->stack[sp - 2];
+    if (vm->program->overload_count > 0 || !VM_IS_PTR(arr) || VM_PTR_TYPE(arr) != VM_OBJ_ARRAY ||
+        !VM_IS_UNDEF(VM_AS_ARRAY(arr)->tied_obj)) return vm_jit_bail_here(vm, di);
+    VMValue r = vm_join_plain(sep, VM_AS_ARRAY(arr)->items, VM_AS_ARRAY(arr)->size);
+    vm->stack[sp - 2] = r;
+    vm->stack_top = sp - 1;
+    return VM_JIT_OK;
+}
+
+/* x in a program without overloads */
+static __attribute__((noinline)) int vm_jit_h_str_repeat(VM *vm, const VMInsn *di) {
+    if (vm->program->overload_count > 0) return vm_jit_bail_here(vm, di);
+    size_t sp = vm->stack_top;
+    VMValue r = vm_str_repeat(vm->stack[sp - 2], vm->stack[sp - 1]);
+    vm->stack[sp - 2] = r;
+    vm->stack_top = sp - 1;
+    return VM_JIT_OK;
+}
+
+static __attribute__((noinline)) int vm_jit_h_concat_n(VM *vm, const VMInsn *di) {
+    size_t sp = vm->stack_top;
+    int n = di->flags;
+    VMValue r = vm_concat_n(&vm->stack[sp - n], n);
+    vm->stack[sp - n] = r;
+    vm->stack_top = sp - n + 1;
+    return VM_JIT_OK;
+}
+
 static __attribute__((noinline)) int vm_jit_h_concat(VM *vm, const VMInsn *di) {
     size_t sp = vm->stack_top;
     VMValue a = vm->stack[sp - 2], b = vm->stack[sp - 1];
@@ -16824,6 +17038,18 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_SPRINTF:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_sprintf);
             break;
+        case OP_CONCAT_N:
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_concat_n);
+            break;
+        case OP_HASH_KEYS:
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_hash_keys);
+            break;
+        case OP_ARRAY_JOIN:
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_join);
+            break;
+        case OP_STR_REPEAT:
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_str_repeat);
+            break;
         case OP_MAP_PUSH:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_map_push);
             break;
@@ -17369,7 +17595,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_INIT_GLOBAL);
             DT(OP_PUSH_I8);
             DT(OP_PUSH_I32);
-            DT(OP_CAST_INT); DT(OP_JMP_IF_INT_LOCAL);
+            DT(OP_CAST_INT); DT(OP_JMP_IF_INT_LOCAL); DT(OP_CONCAT_N);
             DT(OP_CAST_NUM);
             DT(OP_CAST_ASSIGN_INT);
             DT(OP_CAST_ASSIGN_NUM);
@@ -19994,6 +20220,13 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             arr = SP_POP();
         }
+        if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY &&
+            VM_IS_UNDEF(VM_AS_ARRAY(arr)->tied_obj) && vm->program->overload_count == 0) {
+            VMValue jr = vm_join_plain(sep, VM_AS_ARRAY(arr)->items, VM_AS_ARRAY(arr)->size);
+            vm_val_free(&sep);
+            SP_PUSH(jr);
+            DISPATCH();
+        }
         char sepbuf[64];
         size_t sep_len = 0;
         const char *sep_str = vm_bytes_view(sep, sepbuf, sizeof(sepbuf), &sep_len);
@@ -20806,34 +21039,10 @@ L_resume_frame_ready:;
         VM_TRY_BIN_OV("x");
         VM_STR_OV_PAIR();
         VMValue str = a, count = b;
-        char buf[256];
-        const char *s;
-        size_t slen;
-        if (VM_IS_PTR(str) && VM_PTR_TYPE(str) == VM_OBJ_STR) {
-            s = VM_AS_STR(str)->data; slen = VM_AS_STR(str)->len;
-        } else if (VM_IS_PTR(str) && VM_PTR_TYPE(str) == VM_OBJ_STRBUF) {
-            s = VM_AS_STRBUF(str)->data; slen = VM_AS_STRBUF(str)->len;
-        } else {
-            s = vm_to_cstr(str, buf, sizeof(buf)); slen = strlen(s);
-        }
-        int64_t n = vm_to_int(count);
+        VMValue rep = vm_str_repeat(str, count);
         vm_temp_free(&count);
-        if (n <= 0 || slen == 0) {
-            SP_PUSH(vm_make_str_flag("", 0, vm_is_utf8(str)));
-        } else if ((uint64_t)n > (256ULL * 1024 * 1024) / slen) {
-            fprintf(stderr, "VM error: string repeat overflow\n");
-            SP_PUSH(vm_str(""));
-        } else {
-            size_t total = slen * (size_t)n;
-            VMString *vs = malloc(sizeof(VMString) + total + 1);
-            vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR);
-            if (vm_is_utf8(str)) vs->hdr.is_utf8 = 1;
-            vs->len = (uint32_t)total;
-            for (int64_t i = 0; i < n; i++) memcpy(vs->data + (size_t)i * slen, s, slen);
-            vs->data[total] = 0;
-            SP_PUSH(VM_MAKE_PTR(vs));
-        }
         vm_temp_free(&str);
+        SP_PUSH(rep);
         DISPATCH();
     }
 
@@ -22953,6 +23162,14 @@ L_resume_frame_ready:;
         double r = pow(na, nb);
         SP_PUSH(VM_MAKE_FLOAT(r));
         vm_temp_free(&a); vm_temp_free(&b);
+        DISPATCH();
+    }
+
+    CASE(OP_CONCAT_N): {
+        int n = di->flags;
+        VMValue r = vm_concat_n(&stack[sp - n], n);
+        sp -= n;
+        SP_PUSH(r);
         DISPATCH();
     }
 
