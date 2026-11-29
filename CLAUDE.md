@@ -944,6 +944,14 @@ depends on `vm.h` (its `__C__` blocks include it). VM stack-value convention: **
 - Found on the way, not fixed: `join(",", ())` in the VM throws "Undefined function: join" (compiled gives "").
 - Test: `interpreter/test/test_vm_perf_c20f.strada`.
 
+**VM performance, round 7 (2026-11-29)**: round5 -23%, oop -18%, gc -3%, hotpaths -3%, exceptions -2%, sort -1.5% (scaled instruction counts; compiled unchanged). Only `interpreter/`; details in CLAUDE_DEEP_DIVE.md.
+- A generated constructor's named-argument loop runs as one `BUILTIN_CTOR_PAIRS` (the VM compiler finds the `while ($__i + 1 < scalar(@args))` loop in a synthesized `new`, `CompCtx.is_synth_ctor`); the loop stays behind it for keys that are not plain strings.
+- Object class names are one process-wide copy per name (`vm_cls_intern`, never freed): bless no longer strdups and objects no longer free them; every object `class_name` must point into that pool (clones share the pointer). `VMProgram.class_names` holds the shared copies and compares pointers; `VM.bless_cache` skips the lookups for a repeated class name.
+- A zero-argument method call that resolves to a plain accessor reads the slot without a frame. `vm_chunk_accessor` recognizes the threaded code `LOAD_LOCAL 0; HASH_GET_CONST k; [CAST_INT|CAST_NUM]; RETURN` with one fixed parameter (`VMChunk.acc_state`/`acc_cast`/`acc_kidx`), which is what `has` getters compile to; overrides and modifiers resolve to other functions, so they never match. The read falls back to the call for a tied object, a weak reference in the slot, or a value the cast would change. JIT: the native call-site-cache path calls `vm_jit_acc_read` for such callees (checked before "callee compiled", since accessors read this way are never compiled).
+- Interned hash keys are stored as permanent strings (the `VMConstString` layout), so `keys()` returns them without a copy (`vm_hash_keys`).
+- Found, not changed: a `num` getter over a slot holding "2.5q" gives "2.5" in the VM and "2.5q" compiled.
+- Test: `interpreter/test/test_vm_perf_c20g.strada`.
+
 ## Language Features Reference
 
 ### Namespaces

@@ -551,6 +551,7 @@ typedef struct {
     size_t tail_call_end;
     size_t ucall_end;         /* code_len right after the last direct user-function call was emitted */
     const char *func_name;
+    int is_synth_ctor;        /* compiling a generated constructor (Parser.strada's has/new) */
     const char *cur_package;  /* enclosing package for unqualified-call fallback */
     int errors;
     LoopCtx *loop_ctx;
@@ -9223,6 +9224,35 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
 
     int type = (int)ast_int(node, "type");
 
+    /* A generated constructor's named-argument loop
+     *   while ($__i + 1 < scalar(@args)) { $self{$args[$__i]} = $args[$__i + 1]; $__i = $__i + 2; }
+     * runs as one BUILTIN_CTOR_PAIRS; the loop itself stays behind it for
+     * a key that is not a plain string. */
+    if (type == NI_WHILE_STMT && ctx->is_synth_ctor == 1) {
+        StradaValue *wc = ast_deref(ast_get(node, "condition"));
+        StradaValue *wl = (wc && !STRADA_IS_TAGGED_INT(wc)) ? ast_deref(ast_get(wc, "left")) : NULL;
+        StradaValue *wll = (wl && !STRADA_IS_TAGGED_INT(wl)) ? ast_deref(ast_get(wl, "left")) : NULL;
+        int ss = ctx_find_local_sigil(ctx, "self", '%');
+        int as = ctx_find_local_sigil(ctx, "args", '@');
+        if (wll && !STRADA_IS_TAGGED_INT(wll) && (int)ast_int(wll, "type") == NI_VARIABLE &&
+            strcmp(ast_str(wll, "name"), "__i") == 0 && ss >= 0 && as >= 0) {
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)ss);
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)as);
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_CTOR_PAIRS);
+            vm_chunk_emit(ctx->chunk, 2);
+            vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+            size_t cp_skip = emit_patch_u16(ctx);
+            ctx->is_synth_ctor = 2;   /* the loop itself compiles normally */
+            compile_stmt(ctx, node);
+            ctx->is_synth_ctor = 1;
+            patch_u16(ctx, cp_skip, (uint16_t)ctx->chunk->code_len);
+            return;
+        }
+    }
+
     switch (type) {
     case NI_EXPR_STMT: {
         compile_void_expr(ctx, ast_get(node, "expr"));
@@ -10788,6 +10818,10 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
     chunk->ret_never_list = (int)ast_int(func_node, "ret_never_list") == 1;
     chunk->is_async = ((int)ast_int(func_node, "type") == NI_ASYNC_FUNC);
     int is_synth = (int)ast_int(func_node, "is_synthesized");
+    {
+        const char *bn = ast_str(func_node, "bare_name");
+        ctx.is_synth_ctor = is_synth == 1 && bn && strcmp(bn, "new") == 0;
+    }
     StradaValue *params = ast_get(func_node, "params");
     int param_count = (int)ast_int(func_node, "param_count");
     int fixed_params = 0;

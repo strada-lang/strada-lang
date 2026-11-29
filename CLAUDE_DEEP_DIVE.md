@@ -2986,6 +2986,48 @@ from the vm.h enum) and run the scaled benchmarks; after this round only
 `OP_STR_REPEAT`, `OP_HASH_KEYS` and `OP_ARRAY_JOIN` appeared, and they are
 now compiled.
 
+## VM performance, round 7 (2026-11-29)
+
+Scaled counts (`t/bench_gate.sh`): round5 13238M -> 10248M (-23%), oop
+656M -> 535M (-18%), gc -3%, hotpaths -3%, exceptions -2%, sort -1.5%,
+everything else within 1%.
+
+Measured per operation (callgrind on small loops, 100k iterations):
+
+| | VM before | VM after | compiled -O2 |
+|---|---|---|---|
+| `Point::new("x", i, "y", i)` | 3250 | 2630 | 280 |
+| `$p->x()` | 230 | 196 | 38 |
+
+Where the constructor time is now: the generated body is about 50 ops per
+object (defaults `$self{k} = $self{k} // D`, `defined`/`int` conversions for
+typed attributes, bless), each 10-40 instructions in JIT code; variadic
+argument packing about 230; the hash inserts with key interning about 190
+each. The rest of the gap to compiled is the compiled backend's inline
+constructor, which builds the hash at the call site.
+
+The accessor path first went through `vm_jit_mcall_step` for every call
+and was slower than the JIT's native frame push (55M -> 74M instructions on
+the loop): accessors read this way never get compiled, so the native path's
+`jit_state == 2` check always failed. The accessor check sits before that
+check and calls the small `vm_jit_acc_read`. An inline-size hash (no index)
+is scanned directly: `vm_hash_probe_first` returns `entries[0]` for those, so
+the second attribute always missed.
+
+Interned keys: `vm_intern_hash_key` allocates a `VMConstString` (hash,
+immortal header, data) and hands out its data; `vm_free` frees the
+containing block. `keys()` returns `&cs->str` unless the entry's key is
+bytes (`key_bytes`) and the shared string is UTF-8.
+
+Function calls (not changed this round): `fib` costs about 100 instructions
+per call in JIT code, against about 10 compiled. By op, amortized per call:
+CALL 17 (x2 per non-leaf), RETURN 10.5, SUB_LOCAL_I32 8 (x2), ADD 8,
+LT_LOCAL_I32_JMP_F 9.5, the `int` parameter check 7, LOAD_LOCAL 5. Each is
+already short; the gap is the stack machine itself (every value goes through
+the VM stack in memory). Measured by dumping the JIT buffer and `offs[]`
+for one chunk and attributing callgrind's per-address counts
+(`--dump-instr=yes`) to the op ranges.
+
 ## Lazy `//g` match state (2026-11-19)
 
 Reported from Perla (`strada-bugs/001`): `strada_regex_match_global` built

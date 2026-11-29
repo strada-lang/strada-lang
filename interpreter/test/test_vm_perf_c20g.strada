@@ -1,0 +1,71 @@
+# VM performance, round 7: generated constructors fill their named
+# arguments in one builtin (BUILTIN_CTOR_PAIRS), bless reuses one shared
+# class-name copy (vm_cls_intern, per-VM bless cache), zero-argument calls of
+# plain accessors read the slot without a frame (VMChunk.acc_state), and
+# keys() returns interned key strings without copying them.
+# Output must match the compiled backend.
+package P;
+has rw int $x = 0;
+has rw str $name (required);
+has ro num $f = 1.5;
+package A;
+has rw int $n = 1;
+has rw str $s = "x";
+has rw num $f = 1.5;
+has rw $any;
+has ro int $lazy = 42 (lazy);
+func plain($self) { return $self->{"n"}; }
+package B;
+extends A;
+func n($self) int { return 100 + $self->{"n"}; }
+package C;
+extends A;
+before "s" func($self) { say("[before s]"); }
+package main;
+
+func ctor_part() void {
+    my $a = P::new("name", "n1", "x", "7z", "f", "2.25x");
+    say($a->name() . " " . $a->x() . " " . $a->f());
+    my $b = P::new(name => "n2");
+    say($b->name() . " " . $b->x() . " " . $b->f());
+    my $c = "P"->new("name", "n3", "x", 3.9);
+    say($c->name() . " " . $c->x());
+    my $d = P::new(5, 6, "name", "n4");
+    say($d->name() . " " . (defined($d->{"5"}) ? $d->{"5"} : "u"));
+    my $e = P::new("name", "a", "name", "b"); say($e->name());
+    try { P::new("x", 1); } catch ($err) { say("err: " . $err); }
+    my @kv = ("name", "n5", "x", 9); my $g = P::new(@kv); say($g->name() . $g->x());
+}
+
+func accessor_part() void {
+    my $a = A::new("n", 5, "s", "hi", "any", [1,2]);
+    say($a->n() . " " . $a->s() . " " . $a->f() . " " . ref($a->any()) . " " . $a->lazy());
+    $a->{"n"} = "7z"; say($a->n());
+    $a->{"n"} = 2.9; say($a->n());
+    $a->{"f"} = 3; say($a->f());
+    $a->set_n(9); say($a->n() . " " . $a->plain());
+    my $b = B::new("n", 1); say($b->n() . " " . $b->s());
+    my $c = C::new(); say($c->s());
+    my @objs = ($a, $b, $c, $a, $b);
+    my $t = 0; foreach my $o (@objs) { $t += $o->n(); } say($t);
+    my $w = A::new("any", "z"); my $r = [1]; $w->{"any"} = $r; core::weaken($w->{"any"}); say(ref($w->any()));
+    my $h = {}; bless($h, "A"); say(defined($h->any()) ? "def" : "undef"); say($h->n());
+    for my $i (1..3) { say($a->n() + $i); }
+}
+func keys_part() void {
+    my %h = ("a" => 1, "b" => 2, "\x{263A}" => 3, "long_key_name_here" => 4);
+    my @k = sort(keys(%h)); say(join(",", @k) . " " . length($k[3]));
+    foreach my $k (keys(%h)) { $k .= "!"; } say(join(",", sort(keys(%h))));
+    my @k2 = keys(%h); $k2[0] .= "x"; chop($k2[1]); say(scalar(grep { length($_) } @k2) . " " . join(",", sort(keys(%h))));
+    my $x = (keys(%h))[0]; $x =~ s/./Z/; say(join(",", sort(keys(%h))));
+    my $raw = core::pack("C*", 0xE2, 0x98, 0xBA); my %b; $b{$raw} = 1; my @bk = keys(%b); say(length($bk[0]) . " " . (utf8::is_utf8($bk[0]) ? "u" : "b"));
+    my %c; $c{"\x{263A}"} = 1; my @ck = keys(%c); say(length($ck[0]) . " " . (utf8::is_utf8($ck[0]) ? "u" : "b"));
+    my $n = 0; for my $i (1..1000) { my %t = (q => 1, r => 2); foreach my $k (keys(%t)) { $n += length($k); } } say($n);
+}
+
+func main() int {
+    ctor_part();
+    accessor_part();
+    keys_part();
+    return 0;
+}

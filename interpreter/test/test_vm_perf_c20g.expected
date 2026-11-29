@@ -1,0 +1,29 @@
+n1 7 2.25
+n2 0 1.5
+n3 3
+n4 6
+b
+err: Missing required attribute 'name' for P::new
+n59
+5 hi 1.5 ARRAY 42
+7
+2
+3
+9 9
+101 x
+[before s]
+x
+221
+ARRAY
+undef
+0
+10
+11
+12
+a,b,long_key_name_here,☺ 1
+a,b,long_key_name_here,☺
+3 a,b,long_key_name_here,☺
+a,b,long_key_name_here,☺
+3 u
+1 u
+2000

@@ -663,6 +663,8 @@ enum {
     BUILTIN_UCALL_APPEND,      /* (dst, r): BUILTIN_UCALL_ITEM + OP_ARRAY_EXTEND in one: the noted list's elements, or r as one item; yields dst */
     BUILTIN_SCALAR_OF,         /* (v): scalar(f()): an array's count, a hash's key count, anything else itself */
     BUILTIN_CLOSURE_ARGS_FLAT, /* (args, closure, mask): the arguments flagged in mask spread when the closure takes a list */
+    BUILTIN_CTOR_PAIRS,   /* (%self, @args): a generated constructor's named arguments in one pass;
+                           * pushes 1, or 0 (nothing stored) when a key is not a plain string */
 };
 
 /* Heap object type tag */
@@ -1006,6 +1008,13 @@ typedef struct {
     int ret_never_list;    /* every `return` is one plain value (the parser's ret_never_list): callers need no list check */
     int return_type;
     int int_only;
+    /* A plain accessor: the whole body is `return $_[0]->{CONST}` with an
+     * optional int/num cast (vm_chunk_accessor). 0 = not checked yet,
+     * 1 = accessor, 2 = not one. Zero-argument method calls that resolve
+     * to one read the slot without a frame. */
+    uint8_t acc_state;
+    uint8_t acc_cast;      /* 0 none, 1 OP_CAST_INT, 2 OP_CAST_NUM */
+    uint16_t acc_kidx;     /* str_const index of the key */
     char *name;
     /* Closure info */
     int capture_count;
@@ -1259,6 +1268,9 @@ typedef struct VM {
     uint8_t pending_call_context;
     uint64_t dyn_spread_mask;   /* set by BUILTIN_DYN_SPREAD_MASK, consumed by the next OP_DYN_METHOD_CALL */
     VMValue list_ret;           /* the list the last list-form `return` handed to a list caller (BUILTIN_RET_LIST); read and cleared by the BUILTIN_UCALL_* that follows the call */
+    /* bless: class name text -> (shared name, class id), checked with strcmp
+     * (vm_bless_class); the text is usually the same constant string */
+    struct { const char *src; const char *cls; uint32_t pid, cid; } bless_cache[16];
     uint8_t list_ret_set;       /* 1 a list, 2 nothing (`return;`) */
     /* Thread safety + per-VM caches */
     pthread_t owner_thread;

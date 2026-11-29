@@ -291,7 +291,6 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
         VMArray *a = (VMArray*)hdr;
         if (a->items != a->inline_items) free(a->items);
         free(a->holes);
-        free(a->class_name);
         break;
     }
     case VM_OBJ_HASH: {
@@ -306,13 +305,11 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
         }
         free(h->index);
         h->index = NULL;
-        free(h->class_name);
         break;
     }
     case VM_OBJ_CLOSURE: {
         VMClosure *c = (VMClosure*)hdr;
         free(c->captures);
-        free(c->class_name);
         break;
     }
     case VM_OBJ_FILEHANDLE: {
@@ -342,7 +339,6 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
     case VM_OBJ_SREF: {
         VMScalarRef *sr = (VMScalarRef*)hdr;
         free(sr->global_name);
-        free(sr->class_name);
         break;
     }
     default:
@@ -712,7 +708,6 @@ void vm_array_free(VMArray *a) {
     if (a) {
         if (a->items != a->inline_items) free(a->items);
         free(a->holes);
-        free(a->class_name);
         free(a);
     }
 }
@@ -818,6 +813,7 @@ static uint32_t vm_hash_fn(const char *key) {
     return vm_hash_fn_n(key, key ? strlen(key) : 0);
 }
 
+static int vm_utf8_is_valid_str(const char *s, size_t len, int *out_nonascii);
 static const char *vm_intern_hash_key(VM *vm, const char *key, size_t klen, uint32_t hash) {
     if (!vm || vm->is_worker_vm || vm->workers_head || klen > VM_KEY_INTERN_MAXLEN) return NULL;
     if (!vm->key_intern) {
@@ -831,8 +827,24 @@ static const char *vm_intern_hash_key(VM *vm, const char *key, size_t klen, uint
         char *existing = vm->key_intern[idx].key;
         if (!existing) {
             if (vm->key_intern_count >= VM_KEY_INTERN_MAX) return NULL;
-            char *copy = malloc(klen + 1);
-            if (!copy) return NULL;
+            /* The key's bytes live in a permanent VM string (the layout of a
+             * string constant), so keys() can return that string instead of
+             * a copy (vm_hash_keys). The table hands out its data. */
+            VMConstString *cs = malloc(offsetof(VMConstString, str) + sizeof(VMString) + klen + 1);
+            if (!cs) return NULL;
+            cs->hash = hash;
+            cs->_pad = 0;
+            cs->str.hdr.obj_type = VM_OBJ_STR;
+            cs->str.hdr.gc_marked = 1;
+            cs->str.hdr.gc_immortal = 2;
+            {
+                int nonascii = 0;
+                cs->str.hdr.is_utf8 = (uint8_t)(vm_utf8_is_valid_str(key, klen, &nonascii) && nonascii);
+            }
+            cs->str.hdr.gc_finalized = 0;
+            cs->str.hdr.gc_next = NULL;
+            cs->str.len = (uint32_t)klen;
+            char *copy = cs->str.data;
             if (klen > 0) memcpy(copy, key, klen);
             copy[klen] = '\0';
             vm->key_intern[idx].key = copy;
@@ -927,7 +939,6 @@ void vm_hash_free(VMHash *h) {
     }
     if (h->entries != h->inline_entries) free(h->entries);
     free(h->index);
-    if (h->class_name) free(h->class_name);
     free(h);
 }
 
@@ -1171,8 +1182,16 @@ static inline VMValue vm_hash_make_key_str(const char *key, size_t len) {
 VMArray *vm_hash_keys(VMHash *h) {
     VMArray *keys = vm_array_new(h->size > 0 ? h->size : 8);
     for (int i = 0; i < h->capacity; i++)
-        if (h->entries[i].occupied == 1)
-            vm_array_push(keys, vm_hash_make_key_str_b(h->entries[i].key, h->entries[i].keylen, h->entries[i].key_bytes));
+        if (h->entries[i].occupied == 1) {
+            VMHashEntry *e = &h->entries[i];
+            if (e->key_interned) {
+                /* the interned key is a permanent string: no copy (unless
+                 * this entry's key is bytes and the shared string UTF-8) */
+                VMString *ks = (VMString*)(e->key - offsetof(VMString, data));
+                if (!(e->key_bytes && ks->hdr.is_utf8)) { vm_array_push(keys, VM_MAKE_PTR(ks)); continue; }
+            }
+            vm_array_push(keys, vm_hash_make_key_str_b(e->key, e->keylen, e->key_bytes));
+        }
     return keys;
 }
 
@@ -1272,11 +1291,65 @@ VMProgram *vm_program_new(void) {
     return p;
 }
 
-static uint32_t vm_program_intern_class(VMProgram *p, const char *cls) {
+/* Class names of blessed objects: one copy per name for the whole process,
+ * never freed, so an object's class_name points here and is neither copied
+ * on bless nor freed with the object (every bless used to strdup it). Names
+ * are few; a program that blesses into ever-new generated names keeps them,
+ * as Perl keeps its stashes. */
+static pthread_mutex_t g_cls_mutex = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { uint32_t hash; const char *name; } VMClsSlot;
+static VMClsSlot *g_cls_tab = NULL;
+static uint32_t g_cls_cap = 0, g_cls_count = 0;
+
+static const char *vm_cls_intern(const char *s) {
+    if (!s) return NULL;
+    size_t len = strlen(s);
+    uint32_t h = vm_hash_fn_n(s, len);
+    pthread_mutex_lock(&g_cls_mutex);
+    if ((g_cls_count + 1) * 2 > g_cls_cap) {
+        uint32_t ncap = g_cls_cap ? g_cls_cap * 2 : 64;
+        VMClsSlot *nt = calloc(ncap, sizeof(VMClsSlot));
+        if (!nt) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+        for (uint32_t i = 0; i < g_cls_cap; i++) {
+            if (!g_cls_tab[i].name) continue;
+            uint32_t j = g_cls_tab[i].hash & (ncap - 1);
+            while (nt[j].name) j = (j + 1) & (ncap - 1);
+            nt[j] = g_cls_tab[i];
+        }
+        free(g_cls_tab);
+        g_cls_tab = nt;
+        g_cls_cap = ncap;
+    }
+    uint32_t j = h & (g_cls_cap - 1);
+    while (g_cls_tab[j].name) {
+        if (g_cls_tab[j].hash == h && strcmp(g_cls_tab[j].name, s) == 0) {
+            const char *r = g_cls_tab[j].name;
+            pthread_mutex_unlock(&g_cls_mutex);
+            return r;
+        }
+        j = (j + 1) & (g_cls_cap - 1);
+    }
+    char *copy = malloc(len + 1);
+    if (!copy) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+    memcpy(copy, s, len + 1);
+    g_cls_tab[j].hash = h;
+    g_cls_tab[j].name = copy;
+    g_cls_count++;
+    pthread_mutex_unlock(&g_cls_mutex);
+    return copy;
+}
+
+/* The program's integer id for a class (1-based; 0 for no class), and the
+ * shared copy of its name in *out. The program's table holds the shared
+ * copies, so it compares pointers. */
+static uint32_t vm_program_intern_class_p(VMProgram *p, const char *cls, const char **out) {
+    if (out) *out = NULL;
     if (!p || !cls || !cls[0]) return 0;
+    const char *ic = vm_cls_intern(cls);
+    if (out) *out = ic;
     pthread_mutex_lock(&p->class_mutex);
     for (uint32_t i = 0; i < p->class_count; i++) {
-        if (strcmp(p->class_names[i], cls) == 0) {
+        if (p->class_names[i] == ic) {
             pthread_mutex_unlock(&p->class_mutex);
             return i + 1;
         }
@@ -1286,9 +1359,29 @@ static uint32_t vm_program_intern_class(VMProgram *p, const char *cls) {
         p->class_names = realloc(p->class_names, p->class_cap * sizeof(char*));
     }
     uint32_t id = p->class_count + 1;
-    p->class_names[p->class_count++] = strdup(cls);
+    p->class_names[p->class_count++] = (char*)ic;
     pthread_mutex_unlock(&p->class_mutex);
     return id;
+}
+
+static uint32_t vm_bless_class(VM *vm, const char *cname, const char **cls_out) {
+    VMProgram *p = vm->program;
+    unsigned slot = (unsigned)(((uintptr_t)cname >> 4) & 15);
+    if (vm->bless_cache[slot].src == cname && vm->bless_cache[slot].pid == p->prog_id &&
+        strcmp(vm->bless_cache[slot].cls, cname) == 0) {
+        *cls_out = vm->bless_cache[slot].cls;
+        return vm->bless_cache[slot].cid;
+    }
+    uint32_t cid = vm_program_intern_class_p(p, cname, cls_out);
+    vm->bless_cache[slot].src = cname;
+    vm->bless_cache[slot].cls = *cls_out;
+    vm->bless_cache[slot].pid = p->prog_id;
+    vm->bless_cache[slot].cid = cid;
+    return cid;
+}
+
+static uint32_t vm_program_intern_class(VMProgram *p, const char *cls) {
+    return vm_program_intern_class_p(p, cls, NULL);
 }
 
 void vm_program_retain(VMProgram *p) {
@@ -1370,7 +1463,7 @@ void vm_program_free(VMProgram *p) {
         }
         free(p->dl_handles);
     }
-    for (uint32_t i = 0; i < p->class_count; i++) free(p->class_names[i]);
+    /* class_names[] entries are the shared copies (vm_cls_intern) */
     free(p->class_names);
     pthread_mutex_destroy(&p->class_mutex);
     free(p);
@@ -2292,7 +2385,8 @@ static void vm_pools_free_all(VM *vm) {
     }
     if (vm->key_intern) {
         for (uint32_t i = 0; i < vm->key_intern_cap; i++) {
-            free(vm->key_intern[i].key);
+            if (vm->key_intern[i].key)
+                free((char*)vm->key_intern[i].key - offsetof(VMString, data) - offsetof(VMConstString, str));
         }
         free(vm->key_intern);
         vm->key_intern = NULL;
@@ -3790,6 +3884,66 @@ static int vm_find_method(VMProgram *prog, const char *class_name, const char *m
     return -1;
 }
 
+/* Is `c` a plain accessor (see VMChunk.acc_state)? Decided once from its
+ * threaded code: LOAD_LOCAL 0; HASH_GET_CONST k; [CAST_INT|CAST_NUM]; RETURN,
+ * one fixed parameter. Generated `has` getters compile to exactly that. */
+static int vm_chunk_accessor(VMChunk *c) {
+    if (__builtin_expect(c->acc_state != 0, 1)) return c->acc_state == 1;
+    const VMInsn *d = c->dt_code;
+    if (!d || c->dt_len < 3) return 0;          /* not decoded yet: ask again later */
+    int st = 2;
+    if (!c->has_variadic && c->fixed_param_count == 1 && c->capture_count == 0 &&
+        d[0].op == OP_LOAD_LOCAL && d[0].a == 0 && d[1].op == OP_HASH_GET_CONST &&
+        d[1].a < c->str_const_count && c->str_const_vals) {
+        size_t r = 2;
+        uint8_t cast = 0;
+        if (d[2].op == OP_CAST_INT) { cast = 1; r = 3; }
+        else if (d[2].op == OP_CAST_NUM) { cast = 2; r = 3; }
+        if (r < c->dt_len && d[r].op == OP_RETURN) {
+            c->acc_cast = cast;
+            c->acc_kidx = d[1].a;
+            st = 1;
+        }
+    }
+    c->acc_state = (uint8_t)st;
+    return st == 1;
+}
+
+/* The accessor's result for object h, or 0 when the ordinary call must run
+ * (tied object, weak reference in the slot, a value the cast would change). */
+static inline int vm_accessor_read(VMChunk *c, VMHash *h, VMValue *out) {
+    if (!VM_IS_UNDEF(h->tied_obj)) return 0;
+    VMString *kstr = VM_AS_STR(c->str_const_vals[c->acc_kidx]);
+    uint32_t kh = ((const VMConstString*)((const char*)kstr - offsetof(VMConstString, str)))->hash;
+    VMValue v = VM_UNDEF_VAL;
+    uint32_t klen = kstr->len;
+    if (!h->index) {
+        /* inline-size hash: a short scan (objects with a few attributes) */
+        for (int i = 0; i < h->used; i++) {
+            VMHashEntry *e = &h->entries[i];
+            if (e->hash == kh && e->occupied == 1 && e->keylen == klen &&
+                (e->key == kstr->data || memcmp(e->key, kstr->data, klen) == 0)) {
+                v = e->value;
+                break;
+            }
+        }
+    } else {
+        VMHashEntry *e = vm_hash_probe_first(h, kh);
+        if (e && e->occupied == 1 && e->hash == kh && e->keylen == klen &&
+            memcmp(e->key, kstr->data, klen) == 0) {
+            v = e->value;
+        } else {
+            VMValue *slot = vm_hash_slot_ptr_nh(h, kstr->data, klen, kh);
+            if (slot) v = *slot;
+        }
+    }
+    if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_WEAKREF) return 0;
+    if (c->acc_cast == 1 && !VM_IS_INT(v)) return 0;
+    if (c->acc_cast == 2 && !VM_IS_FLOAT(v)) return 0;
+    *out = vm_val_copy(v);
+    return 1;
+}
+
 /* Cached method lookup — uses hash of class+method strings */
 static int vm_find_method_cached(VM *vm, const char *class_name, const char *method) {
     uint32_t h = vm_hash_fn(class_name) ^ (vm_hash_fn(method) * 2246822519u);
@@ -4202,7 +4356,7 @@ static VMValue sv_to_vm_container(StradaValue *c, const char *cls, int depth) {
     if (c->type == STRADA_ARRAY) {
         StradaArray *av = c->value.av;
         VMArray *va = vm_array_new((int)(av ? av->size : 0) + 1);
-        if (cls) va->class_name = strdup(cls);
+        if (cls) va->class_name = (char*)vm_cls_intern(cls);
         vm_conv_put(&g_conv_s2v, c, (uintptr_t)VM_MAKE_PTR(va));
         if (av) {
             for (size_t i = 0; i < av->size; i++)
@@ -4212,7 +4366,7 @@ static VMValue sv_to_vm_container(StradaValue *c, const char *cls, int depth) {
     }
     StradaHash *hv = c->value.hv;
     VMHash *h = vm_hash_new(16);
-    if (cls) h->class_name = strdup(cls);
+    if (cls) h->class_name = (char*)vm_cls_intern(cls);
     vm_conv_put(&g_conv_s2v, c, (uintptr_t)VM_MAKE_PTR(h));
     if (hv && hv->entries) {
         /* entries[] is initialized only up to next_slot (the append
@@ -4283,8 +4437,7 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
             if (ectx && ectx->vm == g_active_vm && ectx->vcl) {
                 if (sv->meta && sv->meta->blessed_package &&
                     (!ectx->vcl->class_name || strcmp(ectx->vcl->class_name, sv->meta->blessed_package) != 0)) {
-                    free(ectx->vcl->class_name);
-                    ectx->vcl->class_name = strdup(sv->meta->blessed_package);
+                    ectx->vcl->class_name = (char*)vm_cls_intern(sv->meta->blessed_package);
                 }
                 return VM_MAKE_PTR(ectx->vcl);
             }
@@ -4457,7 +4610,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
     case VM_OBJ_ARRAY: {
         VMArray *oa = VM_AS_ARRAY(v);
         VMArray *na = vm_array_new(oa->cap > 8 ? oa->cap : 8);
-        if (oa->class_name) na->class_name = strdup(oa->class_name);
+        na->class_name = oa->class_name;
         VMValue out = VM_MAKE_PTR(na);
         vm_clone_map_put(m, v, out);
         if (!VM_IS_UNDEF(oa->tied_obj) && vm) {
@@ -4494,7 +4647,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
     case VM_OBJ_HASH: {
         VMHash *oh = VM_AS_HASH(v);
         VMHash *nh = vm_hash_new(oh->capacity > 16 ? oh->capacity : 16);
-        if (oh->class_name) nh->class_name = strdup(oh->class_name);
+        nh->class_name = oh->class_name;
         VMValue out = VM_MAKE_PTR(nh);
         vm_clone_map_put(m, v, out);
         if (!VM_IS_UNDEF(oh->tied_obj) && vm) {
@@ -4538,7 +4691,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
     case VM_OBJ_SREF: {
         VMScalarRef *sr = VM_AS_SREF(v);
         VMScalarRef *nsr = vm_sref_alloc();
-        if (sr->class_name) nsr->class_name = strdup(sr->class_name);
+        nsr->class_name = sr->class_name;
         VMCell *nc = vm_cell_alloc();
         nc->val = VM_UNDEF_VAL;
         nsr->cell = VM_MAKE_PTR(nc);
@@ -9127,6 +9280,37 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_ARRAY && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_ARRAY(sv0)->size));
             else if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_HASH && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_HASH(sv0)->size));
             else SP_PUSH(vm_val_copy(sv0));
+            break;
+        }
+        case BUILTIN_CTOR_PAIRS: {
+            /* the named-argument loop of a generated constructor:
+             * $self{$args[$i]} = $args[$i + 1] from $i = size % 2 */
+            int ok = 0;
+            VMValue hv0 = argc >= 1 ? args[0] : VM_UNDEF_VAL, av0 = argc >= 2 ? args[1] : VM_UNDEF_VAL;
+            if (VM_IS_PTR(hv0) && VM_PTR_TYPE(hv0) == VM_OBJ_HASH && VM_IS_UNDEF(VM_AS_HASH(hv0)->tied_obj) &&
+                VM_IS_PTR(av0) && VM_PTR_TYPE(av0) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(av0)->tied_obj) &&
+                !VM_AS_ARRAY(av0)->holes) {
+                VMHash *ch = VM_AS_HASH(hv0);
+                VMArray *ca = VM_AS_ARRAY(av0);
+                int n = ca->size;
+                ok = 1;
+                for (int i = n % 2; i + 1 < n; i += 2) {
+                    VMValue k = ca->items[i];
+                    if (!(VM_IS_PTR(k) && VM_PTR_TYPE(k) == VM_OBJ_STR)) { ok = 0; break; }
+                }
+                if (ok) {
+                    for (int i = n % 2; i + 1 < n; i += 2) {
+                        VMString *kstr = VM_AS_STR(ca->items[i]);
+                        uint32_t kh = (kstr->hdr.gc_immortal == 2)
+                                      ? ((const VMConstString*)((const char*)kstr - offsetof(VMConstString, str)))->hash
+                                      : vm_hash_fn_n(kstr->data, kstr->len);
+                        g_vm_key_bytes_hint = kstr->hdr.is_utf8 ? NULL : kstr->data;
+                        vm_hash_set_nh(ch, kstr->data, kstr->len, kh, vm_val_copy(ca->items[i + 1]));
+                        g_vm_key_bytes_hint = NULL;
+                    }
+                }
+            }
+            SP_PUSH(VM_MAKE_INT(ok));
             break;
         }
         case BUILTIN_CLOSURE_ARGS_FLAT: {
@@ -15037,6 +15221,16 @@ static __attribute__((noinline)) int vm_jit_tail_call_slow(VM *vm, const VMInsn 
 
 /* Returns 3 if native callee set up cleanly (callee->jit_code ready in *out_callee),
  * 0 if fully executed & result pushed, 1 to bail to interpreter, 2 on exception. */
+/* JIT method call that hit the call-site cache on a plain accessor:
+ * self (a blessed hash) is at stack[sp - 1]. 0 = done, 1 = make the call. */
+static __attribute__((noinline)) int vm_jit_acc_read(VM *vm, VMChunk *callee, size_t sp) {
+    VMValue av;
+    if (!vm_accessor_read(callee, VM_AS_HASH(vm->stack[sp - 1]), &av)) return 1;
+    vm->pending_call_context = 0;
+    vm->stack[sp - 1] = av;
+    return 0;
+}
+
 static __attribute__((noinline)) int vm_jit_mcall_step(VM *vm, const VMInsn *di, int allow_field, VMChunk **out_callee) {
     uint16_t midx = di->a;
     int argc = di->flags;
@@ -15126,6 +15320,13 @@ L_jit_mcall_fidx:
             return VM_JIT_INTERP;
         }
         vm_chunk_ensure_dt(vm->program, callee, dtp);
+    }
+    if (argc == 0 && h && vm_chunk_accessor(callee)) {
+        VMValue av;
+        if (vm_accessor_read(callee, h, &av)) {
+            vm->stack[sp - 1] = av;
+            return VM_JIT_OK;
+        }
     }
     if (__builtin_expect(callee->jit_state == 0 && ++callee->jit_hot >= JIT_HOT_THRESHOLD, 0)) {
         vm_jit_try_compile(vm->program, callee);
@@ -15477,10 +15678,10 @@ static __attribute__((noinline)) int vm_jit_h_hash_bless(VM *vm, const VMInsn *d
     if (!(VM_IS_PTR(cn) && VM_PTR_TYPE(cn) == VM_OBJ_STR)) return vm_jit_bail_here(vm, di);
     const char *cname = VM_AS_STR(cn)->data;
     if (cname[0]) {
-        uint32_t cid = vm_program_intern_class(vm->program, cname);
+        const char *cls_i = NULL;
+        uint32_t cid = vm_bless_class(vm, cname, &cls_i);
         VMHash *h = VM_AS_HASH(hash);
-        free(h->class_name);
-        h->class_name = strdup(cname);
+        h->class_name = (char*)cls_i;
         h->class_id = cid;
         h->class_prog_id = vm->program->prog_id;
     }
@@ -16790,6 +16991,21 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_rr(b, 1, 0x69, JR_RAX, JR_RAX); jb_u32(b, (uint32_t)sizeof(VMChunk));
             jb_mem(b, 1, 0x03, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, funcs)); /* rax = callee */
 
+            uint32_t j_acc_done = 0;
+            if (argc == 0) {
+                /* a plain accessor (VMChunk.acc_state): read the slot in C,
+                 * no frame; anything unusual takes the step helper */
+                jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, acc_state)); jb_u8(b, 1);
+                uint32_t j_not_acc = jb_jcc_placeholder(b, 0x85);
+                jb_mov_rr(b, JR_RSI, JR_RAX);
+                jb_mov_rr(b, JR_RDI, JR_RBX);
+                jb_mov_rr(b, JR_RDX, JR_R15);
+                jb_call_c(b, (void *)vm_jit_acc_read);
+                jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
+                j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
+                j_acc_done = jb_jmp_placeholder(b);
+                jb_patch_here(b, j_not_acc);
+            }
             jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, jit_state)); jb_u8(b, 2);
             j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
             jb_mem(b, 0, 0x83, 7, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic)); jb_u8(b, 0);
@@ -16881,6 +17097,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_patch_here(b, j_native_ok);
             jb_patch_here(b, j_done_ok);
             jb_patch_here(b, j_fast_done);
+            if (j_acc_done) jb_patch_here(b, j_acc_done);
             break;
         }
 
@@ -21081,35 +21298,32 @@ L_resume_frame_ready:;
         char cbuf[128];
         const char *cname = vm_to_cstr(cn, cbuf, sizeof(cbuf));
         if (VM_IS_PTR(hash) && cname[0]) {
-            uint32_t cid = vm_program_intern_class(vm->program, cname);
+            const char *cls_i = NULL;
+            uint32_t cid = vm_bless_class(vm, cname, &cls_i);
             uint32_t pid = vm->program->prog_id;
             switch (VM_PTR_TYPE(hash)) {
             case VM_OBJ_HASH: {
                 VMHash *h = VM_AS_HASH(hash);
-                free(h->class_name);
-                h->class_name = strdup(cname);
+                h->class_name = (char*)cls_i;
                 h->class_id = cid;
                 h->class_prog_id = pid;
                 break;
             }
             case VM_OBJ_ARRAY: {
                 VMArray *a = VM_AS_ARRAY(hash);
-                free(a->class_name);
-                a->class_name = strdup(cname);
+                a->class_name = (char*)cls_i;
                 a->class_id = cid;
                 a->class_prog_id = pid;
                 break;
             }
             case VM_OBJ_SREF: {
                 VMScalarRef *sr = VM_AS_SREF(hash);
-                free(sr->class_name);
-                sr->class_name = strdup(cname);
+                sr->class_name = (char*)cls_i;
                 break;
             }
             case VM_OBJ_CLOSURE: {
                 VMClosure *c = VM_AS_CLOSURE(hash);
-                free(c->class_name);
-                c->class_name = strdup(cname);
+                c->class_name = (char*)cls_i;
                 break;
             }
             case VM_OBJ_NATIVE_SV: {
@@ -21575,6 +21789,13 @@ L_resume_frame_ready:;
                 if (__builtin_expect(!__atomic_load_n(&callee->dt_code, __ATOMIC_ACQUIRE) ||
                                      callee->dt_code_len_src != callee->code_len, 0)) {
                     vm_chunk_ensure_dt(vm->program, callee, dt_ptr);
+                }
+                if (argc == 0 && h && vm_chunk_accessor(callee)) {
+                    VMValue av;
+                    if (vm_accessor_read(callee, h, &av)) {
+                        stack[sp - 1] = av;
+                        DISPATCH();
+                    }
                 }
                 if (__builtin_expect(vm->frame_count >= vm->frame_cap, 0)) {
                     vm->stack_top = sp;
@@ -23635,10 +23856,8 @@ for (int i = 0; i < cb->var_count; i++) {
                 }
                 const char *bpkg = strada_blessed_name_cstr(sv_vars[i]);
                 if (bpkg && (!vh->class_name || strcmp(vh->class_name, bpkg) != 0)) {
-                    free(vh->class_name);
-                    vh->class_name = strdup(bpkg);
+                    vh->class_name = (char*)vm_cls_intern(bpkg);
                 } else if (!bpkg && vh->class_name) {
-                    free(vh->class_name);
                     vh->class_name = NULL;
                 }
                 *dst = orig_vars[i];
