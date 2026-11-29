@@ -4558,11 +4558,23 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
             # Receiver is either $self in a package method or a variable whose
             # known class resolves the non-lazy, non-overridden attribute.
             my int $is_accessor = 0;
-            if (resolve_inline_call_attr($cg, $expr)) {
+            my scalar $acc_attr = resolve_inline_call_attr($cg, $expr);
+            if ($acc_attr) {
                 $is_accessor = 1;
             }
 
             if ($is_accessor == 1) {
+                # `has int` / `has num`: the getter's conversion (a raw
+                # $obj->{k} store may hold anything; the call converts)
+                my int $acc_ty = $acc_attr->{"attr_type"} + 0;
+                my str $acc_close = "";
+                if ($acc_ty == TYPE_NUM()) {
+                    emit($cg, "strada_attr_num_value(");
+                    $acc_close = ")";
+                } elsif ($acc_ty == TYPE_INT()) {
+                    emit($cg, "strada_attr_int_value(");
+                    $acc_close = ")";
+                }
                 my scalar $meth_target = $expr->{"base_object"};
                 if (!$meth_target) {
                     $meth_target = $obj;
@@ -4591,6 +4603,7 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
                         emit($cg, ", " . c_str_lit($method) . ", " . $self_acc_hash . "u)");
                     }
                 }
+                emit($cg, $acc_close);
                 return;
             }
         }

@@ -1,0 +1,26 @@
+# EXPECT: 2.5 7 | 2.5 7 | 0 0 | 3 2 | num | 4.25 9
+# A `has num` / `has int` getter returns a number however the slot was
+# written: an inlined read ($o->v() on a variable of known class, or
+# $self->v() in a method) converts as the getter function does. Inlined
+# reads returned the raw slot ("2.5q", undef, 2.9, a reference) while a
+# dynamic call and the VM converted.
+package N;
+has rw num $v;
+has rw int $i;
+func both(scalar $self) str { return $self->v() . " " . $self->i(); }
+package main;
+func main() int {
+    my $o = N::new();
+    $o->{"v"} = "2.5q"; $o->{"i"} = "7x";
+    my $m = "v"; my $mi = "i";
+    my $u = N::new();
+    my $c = N::new();
+    $c->{"v"} = 3; $c->{"i"} = 2.9;
+    my $r = N::new();
+    $r->{"v"} = [1];
+    my $s = N::new("v", 4.25, "i", 9);
+    say($o->v() . " " . $o->i() . " | " . $o->$m() . " " . $o->$mi() . " | " .
+        $u->v() . " " . $u->i() . " | " . $c->both() . " | " .
+        (ref($r->v()) ? "ref" : "num") . " | " . $s->v() . " " . $s->i());
+    return 0;
+}

@@ -3069,6 +3069,22 @@ STRADA_HOT_INLINE StradaValue* strada_attr_fetch_owned(StradaValue *sv, StradaAt
     if (!e) strada_attr_site_miss(sv, site, key, key_len, hash);
     return strada_hv_fetch_owned_ph_len(sv, key, key_len, hash);
 }
+/* An inlined `has num` / `has int` accessor read where a value is wanted
+ * converts as the getter does (a num/int function's return: undef is 0,
+ * "2.5q" is 2.5, 2.9 into int is 2). A slot that already holds a plain value
+ * of the type is returned as it is. Takes ownership of V. */
+STRADA_HOT_INLINE StradaValue* strada_attr_num_value(StradaValue *v) {
+    if (__builtin_expect(v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_NUM && !v->meta, 1)) return v;
+    StradaValue *r = strada_new_num(v ? strada_to_num(v) : 0.0);
+    if (v) strada_decref(v);
+    return r;
+}
+STRADA_HOT_INLINE StradaValue* strada_attr_int_value(StradaValue *v) {
+    if (__builtin_expect(STRADA_IS_TAGGED_INT(v), 1)) return v;
+    StradaValue *r = strada_new_int(v ? strada_to_int(v) : 0);
+    if (v) strada_decref(v);
+    return r;
+}
 STRADA_HOT_INLINE void strada_hv_store_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash, StradaValue *val);
 /* Store of any value: a hit swaps the slot's value. A reference (it may
  * create a cycle the hash must be told about) and every other special case
