@@ -432,6 +432,9 @@ func _is_unsafe_path(str $name) int {
     if (length($name) == 0) {
         return 1;
     }
+    if (index($name, core::byte(0)) >= 0) {
+        return 1;
+    }
     if (substr($name, 0, 1) eq "/" || substr($name, 0, 1) eq "\\") {
         return 1;
     }

@@ -225,6 +225,8 @@ __C__ {
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
+#include <pthread.h>
+#include <stdint.h>
 
 typedef struct {
     int socket_fd;
@@ -237,6 +239,69 @@ typedef struct {
     int wait_ms_set; /* 0 = use the process default (ssl::set_default_timeout) */
     int last_timed_out; /* 1 if last read/wait gave up due to timeout */
 } SSLConnection;
+
+typedef struct {
+    SSLConnection *ptr;
+    uint32_t gen;
+} SSLHandleSlot;
+
+static pthread_mutex_t ssl_htable_mu = PTHREAD_MUTEX_INITIALIZER;
+static SSLHandleSlot *ssl_htable = NULL;
+static size_t ssl_htable_cap = 0;
+
+static int64_t ssl_handle_alloc(SSLConnection *c) {
+    if (!c) return 0;
+    pthread_mutex_lock(&ssl_htable_mu);
+    size_t idx = ssl_htable_cap;
+    for (size_t i = 0; i < ssl_htable_cap; i++) {
+        if (ssl_htable[i].ptr == NULL) { idx = i; break; }
+    }
+    if (idx == ssl_htable_cap) {
+        size_t new_cap = ssl_htable_cap ? ssl_htable_cap * 2 : 64;
+        if (new_cap > 0x7FFFFFFFU) { pthread_mutex_unlock(&ssl_htable_mu); return 0; }
+        SSLHandleSlot *nt = (SSLHandleSlot *)realloc(ssl_htable, new_cap * sizeof(SSLHandleSlot));
+        if (!nt) { pthread_mutex_unlock(&ssl_htable_mu); return 0; }
+        memset(nt + ssl_htable_cap, 0, (new_cap - ssl_htable_cap) * sizeof(SSLHandleSlot));
+        ssl_htable = nt;
+        ssl_htable_cap = new_cap;
+    }
+    uint32_t gen = ssl_htable[idx].gen + 1;
+    if (gen == 0) gen = 1;
+    ssl_htable[idx].gen = gen;
+    ssl_htable[idx].ptr = c;
+    pthread_mutex_unlock(&ssl_htable_mu);
+    return ((int64_t)gen << 32) | (int64_t)(uint32_t)(idx + 1);
+}
+
+static SSLConnection *ssl_handle_lookup(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&ssl_htable_mu);
+    SSLConnection *c = (idx < ssl_htable_cap && ssl_htable[idx].gen == gen) ? ssl_htable[idx].ptr : NULL;
+    pthread_mutex_unlock(&ssl_htable_mu);
+    return c;
+}
+
+static SSLConnection *ssl_handle_remove(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&ssl_htable_mu);
+    SSLConnection *c = NULL;
+    if (idx < ssl_htable_cap && ssl_htable[idx].gen == gen) {
+        c = ssl_htable[idx].ptr;
+        ssl_htable[idx].ptr = NULL;
+        ssl_htable[idx].gen++;
+        if (ssl_htable[idx].gen == 0) ssl_htable[idx].gen = 1;
+    }
+    pthread_mutex_unlock(&ssl_htable_mu);
+    return c;
+}
 
 static int ssl_initialized = 0;
 #ifdef __TINYC__
@@ -560,7 +625,7 @@ func connect_impl(str $host, int $port, int $verify) int {
                                 free(conn);
                             } else {
                                 strada_decref(result);
-                                result = strada_new_int((int64_t)(intptr_t)conn);
+                                result = strada_new_int(ssl_handle_alloc(conn));
                             }
                         }
                     }
@@ -651,7 +716,7 @@ func server(int $port, str $cert_file, str $key_file, int $backlog = 0) int {
                         free(conn);
                     } else {
                         strada_decref(result);
-                        result = strada_new_int((int64_t)(intptr_t)conn);
+                        result = strada_new_int(ssl_handle_alloc(conn));
                     }
                 }
             }
@@ -713,7 +778,7 @@ func server_host(str $host, int $port, str $cert_file, str $key_file, int $backl
                 conn->ctx = ctx;
                 conn->socket_fd = lfd;
                 strada_decref(result);
-                result = strada_new_int((int64_t)(intptr_t)conn);
+                result = strada_new_int(ssl_handle_alloc(conn));
             }
         }
         free(host_str);
@@ -727,7 +792,7 @@ func server_host(str $host, int $port, str $cert_file, str $key_file, int $backl
 func accept(int $server) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *server_conn = (SSLConnection*)(intptr_t)strada_to_int(server);
+        SSLConnection *server_conn = ssl_handle_lookup(strada_to_int(server));
         if (server_conn && server_conn->is_server) {
             struct sockaddr_in client_addr;
             socklen_t addr_len = sizeof(client_addr);
@@ -754,7 +819,7 @@ func accept(int $server) int {
                             free(conn);
                         } else {
                             strada_decref(result);
-                            result = strada_new_int((int64_t)(intptr_t)conn);
+                            result = strada_new_int(ssl_handle_alloc(conn));
                         }
                     }
                 }
@@ -768,7 +833,7 @@ func accept(int $server) int {
 func read(int $conn, int $max_len) str {
     my str $result = "";
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         int64_t max64 = strada_to_int(max_len);
         if (c && c->ssl && max64 > 0) {
             int max = (max64 > 0x40000000LL) ? 0x40000000 : (int)max64;
@@ -795,8 +860,9 @@ func read(int $conn, int $max_len) str {
 func readline(int $conn, int $max_len) str {
     my str $result = "";
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         int64_t max64 = strada_to_int(max_len);
+        if (max64 > 0x40000000) max64 = 0x40000000;
         if (c && c->ssl && max64 > 0) {
             size_t cap = (max64 < 4096) ? (size_t)max64 + 1 : 4096;
             char *buffer = malloc(cap);
@@ -807,6 +873,7 @@ func readline(int $conn, int $max_len) str {
                     int n = ssl_read_retry(c, &ch, 1);
                     if (n <= 0) break;
                     if ((size_t)(pos + 2) > cap) {
+                        if (cap > SIZE_MAX / 2) break;
                         size_t ncap = cap * 2;
                         char *nb = realloc(buffer, ncap);
                         if (!nb) break;
@@ -830,7 +897,7 @@ func readline(int $conn, int $max_len) str {
 func write(int $conn, str $data) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (!c || !c->ssl) {
             strada_decref(result);
             result = strada_new_int(-1);
@@ -852,7 +919,7 @@ func write(int $conn, str $data) int {
 func read_binary(int $conn, int $max_len) str {
     my str $result = "";
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         int64_t max64 = strada_to_int(max_len);
         if (c && c->ssl && max64 > 0) {
             int max = (max64 > 0x40000000LL) ? 0x40000000 : (int)max64;
@@ -879,7 +946,7 @@ func read_binary(int $conn, int $max_len) str {
 func write_binary(int $conn, str $data) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (!c || !c->ssl) {
             strada_decref(result);
             result = strada_new_int(-1);
@@ -902,7 +969,7 @@ func write_binary(int $conn, str $data) int {
 func set_timeout(int $conn, int $ms) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c) {
             int64_t v = strada_to_int(ms);
             if (v > 2147483647LL) v = 2147483647LL;
@@ -935,7 +1002,7 @@ func set_default_timeout(int $ms) int {
 # Close SSL connection
 func close(int $conn) void {
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_remove(strada_to_int(conn));
         if (c) {
             if (c->ssl) {
                 SSL_shutdown(c->ssl);
@@ -978,7 +1045,7 @@ func peer_cert(int $conn) str {
     my str $result = "";
     __C__ {
         char cert_buf[1024];
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->ssl) {
             X509 *cert = SSL_get_peer_certificate(c->ssl);
             strada_decref(result);
@@ -998,7 +1065,7 @@ func peer_cert(int $conn) str {
 func get_version(int $conn) str {
     my str $result = "";
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         strada_decref(result);
         if (!c || !c->ssl) {
             result = strada_new_str("Not connected");
@@ -1013,7 +1080,7 @@ func get_version(int $conn) str {
 func cipher(int $conn) str {
     my str $result = "";
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         strada_decref(result);
         if (!c || !c->ssl) {
             result = strada_new_str("Not connected");
@@ -1028,7 +1095,7 @@ func cipher(int $conn) str {
 func fd(int $conn) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         strada_decref(result);
         if (!c) {
             result = strada_new_int(-1);
@@ -1043,13 +1110,19 @@ func fd(int $conn) int {
 func verify(int $conn) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         strada_decref(result);
         if (!c || !c->ssl) {
             result = strada_new_int(-1);
         } else {
-            long r = SSL_get_verify_result(c->ssl);
-            result = strada_new_int((r == X509_V_OK) ? 0 : (int)r);
+            X509 *peer = SSL_get_peer_certificate(c->ssl);
+            if (!peer) {
+                result = strada_new_int(-1);
+            } else {
+                X509_free(peer);
+                long r = SSL_get_verify_result(c->ssl);
+                result = strada_new_int((r == X509_V_OK) ? 0 : (int)r);
+            }
         }
     }
     return $result;
@@ -1153,7 +1226,7 @@ func attach_fd(int $fd, int $verify, str $host) int {
                             c->is_server = 0;
                             c->borrowed_fd = 1;   /* owned by the Strada socket SV */
                             strada_decref(result);
-                            result = strada_new_int((int64_t)(intptr_t)c);
+                            result = strada_new_int(ssl_handle_alloc(c));
                         }
                     }
                 }
@@ -1168,7 +1241,7 @@ func attach_fd(int $fd, int $verify, str $host) int {
 func attach_server_fd(int $server, int $fd) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *srv = (SSLConnection*)(intptr_t)strada_to_int(server);
+        SSLConnection *srv = ssl_handle_lookup(strada_to_int(server));
         int64_t fd64 = strada_to_int(fd);
         if (srv && srv->ctx && fd64 >= 0 && fd64 <= INT_MAX) {
             int raw_fd = (int)fd64;
@@ -1189,7 +1262,7 @@ func attach_server_fd(int $server, int $fd) int {
                     c->ctx = NULL;   /* owned by the server handle */
                     c->is_server = 1;
                     strada_decref(result);
-                    result = strada_new_int((int64_t)(intptr_t)c);
+                    result = strada_new_int(ssl_handle_alloc(c));
                 }
             }
         }
@@ -1202,7 +1275,7 @@ func attach_server_fd(int $server, int $fd) int {
 func handshake_step(int $conn) int {
     my int $result = 0 - 1;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->ssl) {
             int r = SSL_do_handshake(c->ssl);
             int code = -1;
@@ -1225,7 +1298,7 @@ func handshake_step(int $conn) int {
 func want(int $conn) int {
     my int $result = 1;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->last_want == 2) {
             strada_decref(result);
             result = strada_new_int(2);
@@ -1239,7 +1312,7 @@ func want(int $conn) int {
 func try_read(int $conn, int $max_len) str {
     my scalar $result = undef;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         int64_t max64 = strada_to_int(max_len);
         if (!c || !c->ssl || max64 <= 0) {
             strada_decref(result);
@@ -1282,7 +1355,7 @@ func try_read(int $conn, int $max_len) str {
 func try_write(int $conn, str $data) int {
     my int $result = 0 - 1;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->ssl) {
             size_t len = 0;
             StradaValue *owned = NULL;
@@ -1321,7 +1394,7 @@ func try_write(int $conn, str $data) int {
 func try_accept_fd(int $server) int {
     my int $result = 0 - 1;
     __C__ {
-        SSLConnection *srv = (SSLConnection*)(intptr_t)strada_to_int(server);
+        SSLConnection *srv = ssl_handle_lookup(strada_to_int(server));
         if (srv) {
             int fl = fcntl(srv->socket_fd, F_GETFL, 0);
             if (!(fl & O_NONBLOCK)) fcntl(srv->socket_fd, F_SETFL, fl | O_NONBLOCK);
@@ -1339,7 +1412,7 @@ func try_accept_fd(int $server) int {
 func timed_out(int $conn) int {
     my int $result = 0;
     __C__ {
-        SSLConnection *c = (SSLConnection*)(intptr_t)strada_to_int(conn);
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->last_timed_out) {
             strada_decref(result);
             result = strada_new_int(1);

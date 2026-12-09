@@ -347,12 +347,13 @@ private func jit_escape_c_keyword(str $name) str {
     return $name;
 }
 
-# Detect stradac path
+# Detect stradac path (never prefer untrusted CWD ./stradac over PATH/install)
 private func detect_stradac() str {
     my int $exists = 0;
 
-    if (core::is_file("./stradac") == 1) {
-        return "./stradac";
+    my str $env_bin = "" . core::getenv("STRADAC");
+    if (length($env_bin) > 0 && core::is_file($env_bin) == 1) {
+        return $env_bin;
     }
 
     __C__ {
@@ -369,12 +370,25 @@ private func detect_stradac() str {
         return "/usr/bin/stradac";
     }
 
+    # Check alongside the running executable (e.g. in-tree builds) without trusting CWD
+    my str $self_exe = "" . core::realpath("/proc/self/exe");
+    if (length($self_exe) > 0) {
+        my str $self_dir = core::dirname($self_exe);
+        if (core::is_file($self_dir . "/stradac") == 1) {
+            return $self_dir . "/stradac";
+        }
+    }
+
+    if (("" . core::getenv("STRADA_ALLOW_CWD_BIN")) eq "1" && core::is_file("./stradac") == 1) {
+        return "./stradac";
+    }
+
     return "";
 }
 
 # Detect runtime path
 private func detect_runtime() str {
-    if (core::is_file("./runtime/strada_runtime_tcc.h") == 1) {
+    if (("" . core::getenv("STRADA_ALLOW_CWD_BIN")) eq "1" && core::is_file("./runtime/strada_runtime_tcc.h") == 1) {
         return "./runtime";
     }
 

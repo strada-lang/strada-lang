@@ -43,12 +43,16 @@ static char *_bf_strip_leading(const char *s) {
     return strdup(s);
 }
 
+#define BF_MAX_DIGITS 10000000
+
 /* Add two digit strings (absolute values). Caller must free result. */
 static char *_bf_add(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
     size_t max = (la > lb) ? la : lb;
+    if (max > BF_MAX_DIGITS) return NULL;
     char *result = (char *)malloc(max + 2);
+    if (!result) return NULL;
     int carry = 0;
     size_t ri = 0;
     size_t ia = la;
@@ -75,7 +79,9 @@ static char *_bf_add(const char *a, const char *b) {
 static char *_bf_sub(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
+    if (la > BF_MAX_DIGITS) return NULL;
     char *result = (char *)malloc(la + 1);
+    if (!result) return NULL;
     int borrow = 0;
     size_t ri = 0;
     size_t ia = la;
@@ -104,8 +110,11 @@ static char *_bf_sub(const char *a, const char *b) {
 static char *_bf_mul(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
+    if (la == 0 || lb == 0) return strdup("0");
+    if (la > BF_MAX_DIGITS || lb > BF_MAX_DIGITS || la > BF_MAX_DIGITS - lb) return NULL;
     size_t rlen = la + lb;
     int *digits = (int *)calloc(rlen, sizeof(int));
+    if (!digits) return NULL;
 
     for (size_t i = 0; i < la; i++) {
         for (size_t j = 0; j < lb; j++) {
@@ -122,6 +131,7 @@ static char *_bf_mul(const char *a, const char *b) {
     while (top > 0 && digits[top] == 0) top--;
 
     char *result = (char *)malloc(top + 2);
+    if (!result) { free(digits); return NULL; }
     for (size_t i = 0; i <= top; i++) {
         result[i] = '0' + digits[top - i];
     }
@@ -143,24 +153,30 @@ static char *_bf_divmod(const char *a, const char *b, char **rem) {
     }
 
     size_t la = strlen(a);
+    if (la > BF_MAX_DIGITS) return NULL;
     char *quotient = (char *)malloc(la + 1);
+    if (!quotient) return NULL;
     size_t qi = 0;
     char *current = strdup("0");
+    if (!current) { free(quotient); return NULL; }
 
     for (size_t i = 0; i < la; i++) {
         size_t cl = strlen(current);
         char *next = (char *)malloc(cl + 2);
+        if (!next) { free(current); free(quotient); return NULL; }
         memcpy(next, current, cl);
         next[cl] = a[i];
         next[cl + 1] = '\0';
         free(current);
         current = _bf_strip_leading(next);
         free(next);
+        if (!current) { free(quotient); return NULL; }
 
         int count = 0;
         while (_bf_cmp(current, b) >= 0) {
             char *tmp = _bf_sub(current, b);
             free(current);
+            if (!tmp) { free(quotient); return NULL; }
             current = tmp;
             count++;
         }
@@ -182,7 +198,9 @@ static char *_bf_divmod(const char *a, const char *b, char **rem) {
 /* Pad a digit string with trailing zeros. Caller must free result. */
 static char *_bf_pad_right(const char *s, size_t n) {
     size_t l = strlen(s);
+    if (n > BF_MAX_DIGITS || l > BF_MAX_DIGITS - n) return NULL;
     char *result = (char *)malloc(l + n + 1);
+    if (!result) return NULL;
     memcpy(result, s, l);
     for (size_t i = 0; i < n; i++) result[l + i] = '0';
     result[l + n] = '\0';
@@ -192,6 +210,10 @@ static char *_bf_pad_right(const char *s, size_t n) {
 /* Strip trailing zeros from mantissa. Returns new mantissa (caller frees).
    Adjusts *scale accordingly. */
 static char *_bf_normalize(const char *m, int64_t *scale) {
+    if (!m) {
+        *scale = 0;
+        return strdup("0");
+    }
     size_t l = strlen(m);
     if (l == 0 || strcmp(m, "0") == 0) {
         *scale = 0;
@@ -203,6 +225,7 @@ static char *_bf_normalize(const char *m, int64_t *scale) {
         (*scale)--;
     }
     char *result = (char *)malloc(end + 1);
+    if (!result) return NULL;
     memcpy(result, m, end);
     result[end] = '\0';
     return result;
@@ -702,20 +725,21 @@ func div_precision(scalar $self, scalar $other, int $prec) scalar {
         char *b_str = strada_to_str(mb);
         int64_t precision = strada_to_int(prec);
         if (precision < 0) precision = 0;
+        if (precision > BF_MAX_DIGITS) precision = BF_MAX_DIGITS;
 
         /* value = (ma * 10^-ea) / (mb * 10^-eb). For a quotient with
            exactly `precision` fractional digits compute
            floor(ma * 10^k / mb) with k = precision - ea + eb; when k < 0
-           scale the divisor up instead. */
-        int64_t k = precision - strada_to_int(ea) + strada_to_int(eb);
+           scale the divisor up instead. Use __int128 to avoid signed overflow. */
+        __int128 k128 = (__int128)precision - (__int128)strada_to_int(ea) + (__int128)strada_to_int(eb);
         char *extended = NULL;
         char *divisor = NULL;
-        if (k >= 0) {
-            extended = _bf_pad_right(a_str, (size_t)k);
+        if (k128 >= 0 && k128 <= BF_MAX_DIGITS) {
+            extended = _bf_pad_right(a_str, (size_t)k128);
             divisor = strdup(b_str);
-        } else {
+        } else if (k128 < 0 && -k128 <= BF_MAX_DIGITS) {
             extended = strdup(a_str);
-            divisor = _bf_pad_right(b_str, (size_t)(-k));
+            divisor = _bf_pad_right(b_str, (size_t)(-k128));
         }
         char *q = (extended && divisor) ? _bf_divmod(extended, divisor, NULL) : NULL;
 

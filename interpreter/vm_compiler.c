@@ -4900,6 +4900,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        if (argc > 255) {
+            fprintf(stderr, "VM compile error (line %d): too many arguments to method '%s' (%d > 255)\n",
+                    (int)ast_int(node, "line"), method ? method : "", argc);
+            ctx->errors++;
+            vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+            break;
+        }
         /* Push self first, then args */
         compile_expr(ctx, base_obj);
         for (int i = 0; i < argc; i++) {
@@ -5021,6 +5028,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        if (argc > 255) {
+            fprintf(stderr, "VM compile error (line %d): too many arguments to closure call (%d > 255)\n",
+                    (int)ast_int(node, "line"), argc);
+            ctx->errors++;
+            vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+            break;
+        }
         for (int i = 0; i < argc; i++) {
             compile_expr(ctx, ast_arr_get(args, i));
         }
@@ -6340,6 +6354,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
             if (bid == -2) break;
             if (bid >= 0) {
+                if (argc > 255) {
+                    fprintf(stderr, "VM compile error (line %d): too many arguments to '%s' (%d > 255)\n",
+                            (int)ast_int(node, "line"), name ? name : "", argc);
+                    ctx->errors++;
+                    vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                    break;
+                }
                 for (int i = 0; i < argc; i++) {
                     compile_expr(ctx, ast_arr_get(args, i));
                 }
@@ -6428,6 +6449,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             else if (strcmp(fn, "memcpy") == 0) bid = BUILTIN_C_MEMCPY;
             else if (strcmp(fn, "memset") == 0) bid = BUILTIN_C_MEMSET;
             if (bid >= 0) {
+                if (argc > 255) {
+                    fprintf(stderr, "VM compile error (line %d): too many arguments to '%s' (%d > 255)\n",
+                            (int)ast_int(node, "line"), name ? name : "", argc);
+                    ctx->errors++;
+                    vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                    break;
+                }
                 for (int i = 0; i < argc; i++) compile_expr(ctx, ast_arr_get(args, i));
                 vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)bid);
@@ -6993,6 +7021,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 native = vm_find_native(ctx->prog, normalized);
             }
             if (native) {
+                if (argc > 255) {
+                    fprintf(stderr, "VM compile error (line %d): too many arguments to native '%s' (%d > 255)\n",
+                            (int)ast_int(node, "line"), name ? name : "", argc);
+                    ctx->errors++;
+                    vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                    break;
+                }
                 /* Emit native call */
                 int native_idx = (int)(native - ctx->prog->natives);
                 for (int i = 0; i < argc; i++) {
@@ -7132,6 +7167,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             fprintf(stderr, "VM compile error (line %d): too many arguments to '%s': expected %d, got %d\n",
                     (int)ast_int(node, "line"), callee->name, callee->fixed_param_count, argc);
             ctx->errors++;
+        }
+        if (argc > 255) {
+            fprintf(stderr, "VM compile error (line %d): too many arguments to '%s' (%d > 255)\n",
+                    (int)ast_int(node, "line"), name ? name : "", argc);
+            ctx->errors++;
+            vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+            break;
         }
         for (int i = 0; i < argc; i++) {
             compile_expr(ctx, ast_arr_get(args, i));

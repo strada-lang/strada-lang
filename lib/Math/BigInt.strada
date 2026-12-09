@@ -37,12 +37,16 @@ static char *_bi_strip(const char *s) {
     return strdup(s);
 }
 
+#define BI_MAX_DIGITS 10000000
+
 /* Add two digit strings (absolute values). Caller must free result. */
 static char *_bi_add(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
     size_t max = (la > lb) ? la : lb;
+    if (max > BI_MAX_DIGITS) return NULL;
     char *result = (char *)malloc(max + 2);
+    if (!result) return NULL;
     int carry = 0;
     size_t ri = 0;
     size_t ia = la;
@@ -70,7 +74,9 @@ static char *_bi_add(const char *a, const char *b) {
 static char *_bi_sub(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
+    if (la > BI_MAX_DIGITS) return NULL;
     char *result = (char *)malloc(la + 1);
+    if (!result) return NULL;
     int borrow = 0;
     size_t ri = 0;
     size_t ia = la;
@@ -100,8 +106,11 @@ static char *_bi_sub(const char *a, const char *b) {
 static char *_bi_mul(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
+    if (la == 0 || lb == 0) return strdup("0");
+    if (la > BI_MAX_DIGITS || lb > BI_MAX_DIGITS || la > BI_MAX_DIGITS - lb) return NULL;
     size_t rlen = la + lb;
     int *digits = (int *)calloc(rlen, sizeof(int));
+    if (!digits) return NULL;
 
     for (size_t i = 0; i < la; i++) {
         for (size_t j = 0; j < lb; j++) {
@@ -120,6 +129,7 @@ static char *_bi_mul(const char *a, const char *b) {
     while (top > 0 && digits[top] == 0) top--;
 
     char *result = (char *)malloc(top + 2);
+    if (!result) { free(digits); return NULL; }
     for (size_t i = 0; i <= top; i++) {
         result[i] = '0' + digits[top - i];
     }
@@ -141,28 +151,34 @@ static char *_bi_divmod(const char *a, const char *b, char **rem) {
     }
 
     size_t la = strlen(a);
+    if (la > BI_MAX_DIGITS) return NULL;
     char *quotient = (char *)malloc(la + 1);
+    if (!quotient) return NULL;
     size_t qi = 0;
 
     /* current = running remainder as digit string */
     char *current = strdup("0");
+    if (!current) { free(quotient); return NULL; }
 
     for (size_t i = 0; i < la; i++) {
         /* current = current * 10 + a[i] */
         size_t cl = strlen(current);
         char *next = (char *)malloc(cl + 2);
+        if (!next) { free(current); free(quotient); return NULL; }
         memcpy(next, current, cl);
         next[cl] = a[i];
         next[cl + 1] = '\0';
         free(current);
         current = _bi_strip(next);
         free(next);
+        if (!current) { free(quotient); return NULL; }
 
         /* Trial: how many times does b fit into current? */
         int count = 0;
         while (_bi_cmp(current, b) >= 0) {
             char *tmp = _bi_sub(current, b);
             free(current);
+            if (!tmp) { free(quotient); return NULL; }
             current = tmp;
             count++;
         }

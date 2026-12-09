@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <stdint.h>
+#include <pthread.h>
 #include <libusb-1.0/libusb.h>
 
 /* Include Strada runtime for StradaValue type */
@@ -151,6 +153,69 @@ StradaValue* strada_usb_get_device_list(void) {
 
 /* ===== Device Open/Close ===== */
 
+typedef struct {
+    libusb_device_handle *ptr;
+    uint32_t gen;
+} UsbHandleSlot;
+
+static pthread_mutex_t usb_htable_mu = PTHREAD_MUTEX_INITIALIZER;
+static UsbHandleSlot *usb_htable = NULL;
+static size_t usb_htable_cap = 0;
+
+static int64_t usb_handle_alloc(libusb_device_handle *h) {
+    if (!h) return 0;
+    pthread_mutex_lock(&usb_htable_mu);
+    size_t idx = usb_htable_cap;
+    for (size_t i = 0; i < usb_htable_cap; i++) {
+        if (usb_htable[i].ptr == NULL) { idx = i; break; }
+    }
+    if (idx == usb_htable_cap) {
+        size_t new_cap = usb_htable_cap ? usb_htable_cap * 2 : 16;
+        if (new_cap > 0x7FFFFFFFU) { pthread_mutex_unlock(&usb_htable_mu); return 0; }
+        UsbHandleSlot *nt = (UsbHandleSlot *)realloc(usb_htable, new_cap * sizeof(UsbHandleSlot));
+        if (!nt) { pthread_mutex_unlock(&usb_htable_mu); return 0; }
+        memset(nt + usb_htable_cap, 0, (new_cap - usb_htable_cap) * sizeof(UsbHandleSlot));
+        usb_htable = nt;
+        usb_htable_cap = new_cap;
+    }
+    uint32_t gen = usb_htable[idx].gen + 1;
+    if (gen == 0) gen = 1;
+    usb_htable[idx].gen = gen;
+    usb_htable[idx].ptr = h;
+    pthread_mutex_unlock(&usb_htable_mu);
+    return ((int64_t)gen << 32) | (int64_t)(uint32_t)(idx + 1);
+}
+
+static libusb_device_handle *usb_handle_lookup(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&usb_htable_mu);
+    libusb_device_handle *p = (idx < usb_htable_cap && usb_htable[idx].gen == gen) ? usb_htable[idx].ptr : NULL;
+    pthread_mutex_unlock(&usb_htable_mu);
+    return p;
+}
+
+static libusb_device_handle *usb_handle_remove(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&usb_htable_mu);
+    libusb_device_handle *p = NULL;
+    if (idx < usb_htable_cap && usb_htable[idx].gen == gen) {
+        p = usb_htable[idx].ptr;
+        usb_htable[idx].ptr = NULL;
+        usb_htable[idx].gen++;
+        if (usb_htable[idx].gen == 0) usb_htable[idx].gen = 1;
+    }
+    pthread_mutex_unlock(&usb_htable_mu);
+    return p;
+}
+
 /* Open device by VID:PID
  * Returns device handle (as int) or 0 on failure */
 StradaValue* strada_usb_open_device(StradaValue *vid_sv, StradaValue *pid_sv) {
@@ -166,7 +231,7 @@ StradaValue* strada_usb_open_device(StradaValue *vid_sv, StradaValue *pid_sv) {
         return strada_new_int(0);
     }
 
-    return strada_new_int((int64_t)(intptr_t)handle);
+    return strada_new_int(usb_handle_alloc(handle));
 }
 
 /* Open device by bus and address
@@ -200,12 +265,12 @@ StradaValue* strada_usb_open_device_by_path(StradaValue *bus_sv, StradaValue *ad
     }
 
     libusb_free_device_list(list, 1);
-    return strada_new_int((int64_t)(intptr_t)handle);
+    return strada_new_int(usb_handle_alloc(handle));
 }
 
 /* Close device handle */
 void strada_usb_close(StradaValue *handle_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_remove(strada_to_int(handle_sv));
     if (handle) {
         libusb_close(handle);
     }
@@ -216,7 +281,7 @@ void strada_usb_close(StradaValue *handle_sv) {
 /* Claim interface for exclusive use
  * Returns 0 on success, negative error code on failure */
 StradaValue* strada_usb_claim_interface(StradaValue *handle_sv, StradaValue *iface_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int iface = (int)strada_to_int(iface_sv);
 
     if (!handle) {
@@ -228,7 +293,7 @@ StradaValue* strada_usb_claim_interface(StradaValue *handle_sv, StradaValue *ifa
 
 /* Release interface */
 StradaValue* strada_usb_release_interface(StradaValue *handle_sv, StradaValue *iface_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int iface = (int)strada_to_int(iface_sv);
 
     if (!handle) {
@@ -240,7 +305,7 @@ StradaValue* strada_usb_release_interface(StradaValue *handle_sv, StradaValue *i
 
 /* Detach kernel driver from interface (Linux only) */
 StradaValue* strada_usb_detach_kernel_driver(StradaValue *handle_sv, StradaValue *iface_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int iface = (int)strada_to_int(iface_sv);
 
     if (!handle) {
@@ -252,7 +317,7 @@ StradaValue* strada_usb_detach_kernel_driver(StradaValue *handle_sv, StradaValue
 
 /* Check if kernel driver is active on interface */
 StradaValue* strada_usb_kernel_driver_active(StradaValue *handle_sv, StradaValue *iface_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int iface = (int)strada_to_int(iface_sv);
 
     if (!handle) {
@@ -264,7 +329,7 @@ StradaValue* strada_usb_kernel_driver_active(StradaValue *handle_sv, StradaValue
 
 /* Set auto-detach kernel driver mode */
 StradaValue* strada_usb_set_auto_detach(StradaValue *handle_sv, StradaValue *enable_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int enable = (int)strada_to_int(enable_sv);
 
     if (!handle) {
@@ -281,7 +346,7 @@ StradaValue* strada_usb_set_auto_detach(StradaValue *handle_sv, StradaValue *ena
  * Returns: data string on read, bytes transferred count on write */
 StradaValue* strada_usb_bulk_transfer(StradaValue *handle_sv, StradaValue *endpoint_sv,
                                        StradaValue *data_sv, StradaValue *timeout_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     unsigned char endpoint = (unsigned char)strada_to_int(endpoint_sv);
     int timeout = (int)strada_to_int(timeout_sv);
 
@@ -338,7 +403,7 @@ StradaValue* strada_usb_bulk_transfer(StradaValue *handle_sv, StradaValue *endpo
 /* Interrupt transfer */
 StradaValue* strada_usb_interrupt_transfer(StradaValue *handle_sv, StradaValue *endpoint_sv,
                                             StradaValue *data_sv, StradaValue *timeout_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     unsigned char endpoint = (unsigned char)strada_to_int(endpoint_sv);
     int timeout = (int)strada_to_int(timeout_sv);
 
@@ -400,7 +465,7 @@ StradaValue* strada_usb_control_transfer(StradaValue *handle_sv,
                                           StradaValue *index_sv,
                                           StradaValue *data_sv,
                                           StradaValue *timeout_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     uint8_t request_type = (uint8_t)strada_to_int(request_type_sv);
     uint8_t request = (uint8_t)strada_to_int(request_sv);
     uint16_t value = (uint16_t)strada_to_int(value_sv);
@@ -456,7 +521,7 @@ StradaValue* strada_usb_control_transfer(StradaValue *handle_sv,
 /* Get device descriptor
  * Returns hash with device info */
 StradaValue* strada_usb_get_device_descriptor(StradaValue *handle_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     if (!handle) {
         return strada_new_undef();
     }
@@ -499,7 +564,7 @@ StradaValue* strada_usb_get_device_descriptor(StradaValue *handle_sv) {
 
 /* Get string descriptor */
 StradaValue* strada_usb_get_string_descriptor(StradaValue *handle_sv, StradaValue *index_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int64_t index = strada_to_int(index_sv);
 
     if (!handle || index <= 0 || index > 255) {
@@ -519,7 +584,7 @@ StradaValue* strada_usb_get_string_descriptor(StradaValue *handle_sv, StradaValu
 /* Get configuration descriptor
  * Returns hash with configuration info */
 StradaValue* strada_usb_get_config_descriptor(StradaValue *handle_sv, StradaValue *config_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int config_index = (int)strada_to_int(config_sv);
 
     if (!handle) {
@@ -610,7 +675,7 @@ StradaValue* strada_usb_get_config_descriptor(StradaValue *handle_sv, StradaValu
 
 /* Get active configuration */
 StradaValue* strada_usb_get_configuration(StradaValue *handle_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     if (!handle) {
         return strada_new_int(LIBUSB_ERROR_INVALID_PARAM);
     }
@@ -625,7 +690,7 @@ StradaValue* strada_usb_get_configuration(StradaValue *handle_sv) {
 
 /* Set configuration */
 StradaValue* strada_usb_set_configuration(StradaValue *handle_sv, StradaValue *config_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int config = (int)strada_to_int(config_sv);
 
     if (!handle) {
@@ -639,7 +704,7 @@ StradaValue* strada_usb_set_configuration(StradaValue *handle_sv, StradaValue *c
 StradaValue* strada_usb_set_interface_alt_setting(StradaValue *handle_sv,
                                                     StradaValue *iface_sv,
                                                     StradaValue *alt_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     int iface = (int)strada_to_int(iface_sv);
     int alt = (int)strada_to_int(alt_sv);
 
@@ -652,7 +717,7 @@ StradaValue* strada_usb_set_interface_alt_setting(StradaValue *handle_sv,
 
 /* Clear halt/stall on endpoint */
 StradaValue* strada_usb_clear_halt(StradaValue *handle_sv, StradaValue *endpoint_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     unsigned char endpoint = (unsigned char)strada_to_int(endpoint_sv);
 
     if (!handle) {
@@ -664,7 +729,7 @@ StradaValue* strada_usb_clear_halt(StradaValue *handle_sv, StradaValue *endpoint
 
 /* Reset device */
 StradaValue* strada_usb_reset_device(StradaValue *handle_sv) {
-    libusb_device_handle *handle = (libusb_device_handle *)(intptr_t)strada_to_int(handle_sv);
+    libusb_device_handle *handle = usb_handle_lookup(strada_to_int(handle_sv));
     if (!handle) {
         return strada_new_int(LIBUSB_ERROR_INVALID_PARAM);
     }

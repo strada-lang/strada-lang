@@ -39,6 +39,7 @@ my int  $g_tt_cache_epoch = 0;    # incremented by Template::clear_cache()
 
 # Check if path has any '..' segment
 func _has_dotdot_segment(str $name) int {
+    if (index($name, core::byte(0)) >= 0) { return 1; }
     if ($name eq "..") { return 1; }
     if (length($name) >= 3) {
         if (substr($name, 0, 3) eq "../" || substr($name, 0, 3) eq "..\\") { return 1; }

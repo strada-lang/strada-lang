@@ -684,7 +684,7 @@ StradaValue* strada_perl5_get_scalar_sv(StradaValue *name_sv) {
     }
 
     char *orig_name = strada_to_str(name_sv);
-    const char *name = orig_name;
+    const char *name = orig_name ? orig_name : "";
 
     /* Skip the sigil if present */
     if (name[0] == '$') {
@@ -743,6 +743,9 @@ char* strada_perl5_eval_raw(const char *code) {
     if (!my_perl) {
         return strdup("Error: Perl not initialized");
     }
+    if (!code) {
+        return strdup("");
+    }
 
     char *ret = NULL;
     dSP;
@@ -773,7 +776,7 @@ char* strada_perl5_eval_raw(const char *code) {
 
 /* Execute Perl code (no return value) - raw C types */
 void strada_perl5_run_raw(const char *code) {
-    if (!my_perl) {
+    if (!my_perl || !code) {
         return;
     }
     dSP;
@@ -869,6 +872,9 @@ void strada_perl5_add_inc_raw(const char *path) {
 char* strada_perl5_call_str_raw(const char *sub_name, const char *arg) {
     if (!my_perl) {
         return strdup("Error: Perl not initialized");
+    }
+    if (!sub_name) {
+        return strdup("");
     }
 
     dSP;

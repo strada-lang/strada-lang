@@ -347,6 +347,7 @@ __C__ {
 #include <ctype.h>
 #include <limits.h>
 #include <errno.h>
+#include <pthread.h>
 
 /* strdup/strtok_r come from <string.h> and strcasecmp/strncasecmp from
    <strings.h>. strada_runtime.h already defines _GNU_SOURCE before it
@@ -396,6 +397,73 @@ typedef struct DbiHandle {
     int refcount;
     struct DbiStatement *sth_head;
 } DbiHandle;
+
+typedef struct {
+    void *ptr;
+    uint32_t gen;
+    uint8_t kind; /* 1 = DbiHandle, 2 = DbiStatement */
+} DbiPtrSlot;
+
+static pthread_mutex_t dbi_htable_mu = PTHREAD_MUTEX_INITIALIZER;
+static DbiPtrSlot *dbi_htable = NULL;
+static size_t dbi_htable_cap = 0;
+
+static int64_t dbi_handle_alloc(void *ptr, uint8_t kind) {
+    if (!ptr) return 0;
+    pthread_mutex_lock(&dbi_htable_mu);
+    size_t idx = dbi_htable_cap;
+    for (size_t i = 0; i < dbi_htable_cap; i++) {
+        if (dbi_htable[i].ptr == NULL) { idx = i; break; }
+    }
+    if (idx == dbi_htable_cap) {
+        size_t new_cap = dbi_htable_cap ? dbi_htable_cap * 2 : 32;
+        if (new_cap > 0x7FFFFFFFU) { pthread_mutex_unlock(&dbi_htable_mu); return 0; }
+        DbiPtrSlot *nt = (DbiPtrSlot *)realloc(dbi_htable, new_cap * sizeof(DbiPtrSlot));
+        if (!nt) { pthread_mutex_unlock(&dbi_htable_mu); return 0; }
+        memset(nt + dbi_htable_cap, 0, (new_cap - dbi_htable_cap) * sizeof(DbiPtrSlot));
+        dbi_htable = nt;
+        dbi_htable_cap = new_cap;
+    }
+    uint32_t gen = dbi_htable[idx].gen + 1;
+    if (gen == 0) gen = 1;
+    dbi_htable[idx].gen = gen;
+    dbi_htable[idx].kind = kind;
+    dbi_htable[idx].ptr = ptr;
+    pthread_mutex_unlock(&dbi_htable_mu);
+    return ((int64_t)gen << 32) | (int64_t)(uint32_t)(idx + 1);
+}
+
+static void *dbi_handle_lookup(int64_t h, uint8_t kind) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&dbi_htable_mu);
+    void *p = (idx < dbi_htable_cap && dbi_htable[idx].gen == gen && dbi_htable[idx].kind == kind)
+        ? dbi_htable[idx].ptr : NULL;
+    pthread_mutex_unlock(&dbi_htable_mu);
+    return p;
+}
+
+static void *dbi_handle_remove(int64_t h, uint8_t kind) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&dbi_htable_mu);
+    void *p = NULL;
+    if (idx < dbi_htable_cap && dbi_htable[idx].gen == gen && dbi_htable[idx].kind == kind) {
+        p = dbi_htable[idx].ptr;
+        dbi_htable[idx].ptr = NULL;
+        dbi_htable[idx].kind = 0;
+        dbi_htable[idx].gen++;
+        if (dbi_htable[idx].gen == 0) dbi_htable[idx].gen = 1;
+    }
+    pthread_mutex_unlock(&dbi_htable_mu);
+    return p;
+}
 
 /* Statement handle structure */
 typedef struct DbiStatement {
@@ -2461,7 +2529,7 @@ func connect(str $dsn, str $username, str $password) scalar {
         char *pass_str = strada_to_str(pass_s);
         DbiHandle *dbh = dbi_connect_raw(dsn_str, user_str, pass_str, 1, 1);
         strada_decref(dbh_ptr);  /* Free old value before reassign */
-        dbh_ptr = strada_new_int((int64_t)(intptr_t)dbh);
+        dbh_ptr = strada_new_int(dbi_handle_alloc(dbh, 1));
         free(dsn_str);
         free(user_str);
         free(pass_str);
@@ -2512,7 +2580,7 @@ func connect_attrs(str $dsn, str $username, str $password, scalar $attrs) scalar
         err_buf[0] = '\0';
         DbiHandle *dbh = dbi_connect_raw_ex(dsn_str, user_str, pass_str, ac, pe, re, err_buf, sizeof(err_buf));
         strada_decref(dbh_ptr);  /* Free old value before reassign */
-        dbh_ptr = strada_new_int((int64_t)(intptr_t)dbh);
+        dbh_ptr = strada_new_int(dbi_handle_alloc(dbh, 1));
         free(dsn_str);
         free(user_str);
         free(pass_str);
@@ -2544,8 +2612,8 @@ func disconnect(scalar $dbh) void {
     my int $handle = $dbh->{"_ptr"};
     if ($handle != 0) {
         __C__ {
-            DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(handle);
-            dbi_disconnect(h);
+            DbiHandle *h = (DbiHandle *)dbi_handle_remove(strada_to_int(handle), 1);
+            if (h) dbi_disconnect(h);
         }
         $dbh->{"_ptr"} = 0;
         $dbh->{"connected"} = 0;
@@ -2562,7 +2630,7 @@ func prepare(scalar $dbh, str $sql) scalar {
     my int $sth_ptr = 0;
 
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         char *sql_str = strada_to_str(sql);
         int saved_raise = h ? h->raise_error : 0;
         if (h) h->raise_error = 0;
@@ -2573,7 +2641,7 @@ func prepare(scalar $dbh, str $sql) scalar {
             strada_throw(h->error_msg);
         }
         strada_decref(sth_ptr);  /* Free old value before reassign */
-        sth_ptr = strada_new_int((int64_t)(intptr_t)sth);
+        sth_ptr = strada_new_int(dbi_handle_alloc(sth, 2));
     }
 
     if ($sth_ptr == 0) {
@@ -2602,7 +2670,7 @@ func _bind_params(int $sth_ptr, scalar $params) void {
         my int $idx = $i + 1;
 
         __C__ {
-            DbiStatement *sth = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+            DbiStatement *sth = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
             int index = (int)strada_to_int(idx);
             dbi_bind_value(sth, index, val);
         }
@@ -2623,7 +2691,7 @@ func execute(scalar $sth, scalar $params) int {
         my int $nbind = scalar($params);
         my int $count_ok = 1;
         __C__ {
-            DbiStatement *sc = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+            DbiStatement *sc = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
             int have = (int)strada_to_int(nbind);
             if (sc && sc->dbh && have != sc->num_params) {
                 char ebuf[160];
@@ -2640,7 +2708,7 @@ func execute(scalar $sth, scalar $params) int {
     }
 
     __C__ {
-        DbiStatement *s = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *s = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         dbi_clear_bindings(s);
     }
 
@@ -2648,7 +2716,7 @@ func execute(scalar $sth, scalar $params) int {
 
     my int $result = 0;
     __C__ {
-        DbiStatement *s2 = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *s2 = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         strada_decref(result);  /* Free old value before reassign */
         result = strada_new_int(dbi_execute_raw(s2));
     }
@@ -2690,7 +2758,7 @@ func fetchrow_array(scalar $sth) scalar {
     my int $col_count = 0;
 
     __C__ {
-        DbiStatement *s = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *s = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         strada_decref(rc);
         strada_decref(col_count);
         rc = strada_new_int(dbi_step(s));
@@ -2711,7 +2779,7 @@ func fetchrow_array(scalar $sth) scalar {
         my str $str_val = "";
 
         __C__ {
-            DbiStatement *s = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+            DbiStatement *s = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
             int idx = (int)strada_to_int(i);
             int nul = dbi_column_is_null(s, idx);
             int ctype = nul ? 0 : dbi_column_type(s, idx);
@@ -2763,7 +2831,7 @@ func fetchrow_hashref(scalar $sth) scalar {
     my int $col_count = 0;
 
     __C__ {
-        DbiStatement *s = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *s = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         strada_decref(rc);
         strada_decref(col_count);
         rc = strada_new_int(dbi_step(s));
@@ -2785,7 +2853,7 @@ func fetchrow_hashref(scalar $sth) scalar {
         my str $str_val = "";
 
         __C__ {
-            DbiStatement *s = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+            DbiStatement *s = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
             int idx = (int)strada_to_int(i);
             int nul = dbi_column_is_null(s, idx);
             int ctype = nul ? 0 : dbi_column_type(s, idx);
@@ -2894,7 +2962,7 @@ func begin_work(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_begin_work(h));
     }
@@ -2909,7 +2977,7 @@ func commit(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_commit(h));
     }
@@ -2924,7 +2992,7 @@ func rollback(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_rollback(h));
     }
@@ -2937,7 +3005,7 @@ func quote(scalar $dbh, scalar $value) str {
     my str $result = "";
     my int $nul_err = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         StradaValue *fetched = NULL;
         StradaValue *eff = value;
         /* Unwrap tied scalars once before undef/byte inspection so FETCH is
@@ -2986,7 +3054,7 @@ func quote_identifier(scalar $dbh, str $name) str {
     my str $result = "";
     my int $nul_err = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         StradaValue *owned = NULL;
         StradaValue *src = name;
         if (!name || STRADA_IS_TAGGED_INT(name) || name->type != STRADA_STR
@@ -3023,7 +3091,7 @@ func last_insert_id(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_last_insert_id(h));
     }
@@ -3039,7 +3107,7 @@ func errstr(scalar $dbh) str {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my str $result = "";
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_str(dbi_errstr(h));
     }
@@ -3054,7 +3122,7 @@ func err(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_err(h));
     }
@@ -3068,7 +3136,7 @@ func set_raise_error(scalar $dbh, int $flag) void {
     }
     my int $dbh_ptr = $dbh->{"_ptr"};
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         dbi_set_raise_error(h, (int)strada_to_int(flag));
     }
 }
@@ -3083,7 +3151,7 @@ func finish(scalar $sth) void {
         return;  # Already freed
     }
     __C__ {
-        DbiStatement *stmt = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *stmt = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         dbi_finish(stmt);
     }
     $sth->{"_executed"} = 0;
@@ -3099,9 +3167,11 @@ func _destroy_st(scalar $sth) void {
         return;
     }
     __C__ {
-        DbiStatement *stmt = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
-        dbi_finish(stmt);
-        dbi_free_statement(stmt);
+        DbiStatement *stmt = (DbiStatement *)dbi_handle_remove(strada_to_int(sth_ptr), 2);
+        if (stmt) {
+            dbi_finish(stmt);
+            dbi_free_statement(stmt);
+        }
     }
     $sth->{"_ptr"} = 0;
 }
@@ -3114,7 +3184,7 @@ func rows(scalar $sth) int {
     my int $sth_ptr = $sth->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiStatement *stmt = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *stmt = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         strada_decref(result);
         result = strada_new_int(dbi_rows(stmt));
     }
@@ -3130,7 +3200,7 @@ func column_names(scalar $sth) scalar {
     my int $sth_ptr = $sth->{"_ptr"};
     my int $col_count = 0;
     __C__ {
-        DbiStatement *stmt = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+        DbiStatement *stmt = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
         strada_decref(col_count);
         col_count = strada_new_int(dbi_column_count(stmt));
     }
@@ -3140,7 +3210,7 @@ func column_names(scalar $sth) scalar {
     while ($i < $col_count) {
         my str $name = "";
         __C__ {
-            DbiStatement *stmt = (DbiStatement *)(intptr_t)strada_to_int(sth_ptr);
+            DbiStatement *stmt = (DbiStatement *)dbi_handle_lookup(strada_to_int(sth_ptr), 2);
             int idx = (int)strada_to_int(i);
             char *n = dbi_column_name(stmt, idx);
             strada_decref(name);
@@ -3162,7 +3232,7 @@ func ping(scalar $dbh) int {
     my int $dbh_ptr = $dbh->{"_ptr"};
     my int $result = 0;
     __C__ {
-        DbiHandle *h = (DbiHandle *)(intptr_t)strada_to_int(dbh_ptr);
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_ping(h));
     }

@@ -265,7 +265,72 @@ __C__ {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <pthread.h>
 #include <libusb-1.0/libusb.h>
+
+typedef struct {
+    libusb_device_handle *ptr;
+    uint32_t gen;
+} UsbModHandleSlot;
+
+static pthread_mutex_t usb_mod_htable_mu = PTHREAD_MUTEX_INITIALIZER;
+static UsbModHandleSlot *usb_mod_htable = NULL;
+static size_t usb_mod_htable_cap = 0;
+
+static int64_t usb_mod_handle_alloc(libusb_device_handle *h) {
+    if (!h) return 0;
+    pthread_mutex_lock(&usb_mod_htable_mu);
+    size_t idx = usb_mod_htable_cap;
+    for (size_t i = 0; i < usb_mod_htable_cap; i++) {
+        if (usb_mod_htable[i].ptr == NULL) { idx = i; break; }
+    }
+    if (idx == usb_mod_htable_cap) {
+        size_t new_cap = usb_mod_htable_cap ? usb_mod_htable_cap * 2 : 16;
+        if (new_cap > 0x7FFFFFFFU) { pthread_mutex_unlock(&usb_mod_htable_mu); return 0; }
+        UsbModHandleSlot *nt = (UsbModHandleSlot *)realloc(usb_mod_htable, new_cap * sizeof(UsbModHandleSlot));
+        if (!nt) { pthread_mutex_unlock(&usb_mod_htable_mu); return 0; }
+        memset(nt + usb_mod_htable_cap, 0, (new_cap - usb_mod_htable_cap) * sizeof(UsbModHandleSlot));
+        usb_mod_htable = nt;
+        usb_mod_htable_cap = new_cap;
+    }
+    uint32_t gen = usb_mod_htable[idx].gen + 1;
+    if (gen == 0) gen = 1;
+    usb_mod_htable[idx].gen = gen;
+    usb_mod_htable[idx].ptr = h;
+    pthread_mutex_unlock(&usb_mod_htable_mu);
+    return ((int64_t)gen << 32) | (int64_t)(uint32_t)(idx + 1);
+}
+
+static libusb_device_handle *usb_mod_handle_lookup(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&usb_mod_htable_mu);
+    libusb_device_handle *p = (idx < usb_mod_htable_cap && usb_mod_htable[idx].gen == gen) ? usb_mod_htable[idx].ptr : NULL;
+    pthread_mutex_unlock(&usb_mod_htable_mu);
+    return p;
+}
+
+static libusb_device_handle *usb_mod_handle_remove(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&usb_mod_htable_mu);
+    libusb_device_handle *p = NULL;
+    if (idx < usb_mod_htable_cap && usb_mod_htable[idx].gen == gen) {
+        p = usb_mod_htable[idx].ptr;
+        usb_mod_htable[idx].ptr = NULL;
+        usb_mod_htable[idx].gen++;
+        if (usb_mod_htable[idx].gen == 0) usb_mod_htable[idx].gen = 1;
+    }
+    pthread_mutex_unlock(&usb_mod_htable_mu);
+    return p;
+}
 
 /* Global libusb context */
 static libusb_context *usb_ctx = NULL;
@@ -437,7 +502,7 @@ func open_device(int $vid, int $pid) int {
 
             libusb_device_handle *handle = libusb_open_device_with_vid_pid(usb_ctx, v, p);
             strada_decref(result);
-            result = strada_new_int((int64_t)(intptr_t)handle);
+            result = strada_new_int(usb_mod_handle_alloc(handle));
         }
     }
     return $result;
@@ -470,7 +535,7 @@ func open_device_by_path(int $bus, int $addr) int {
             }
             libusb_free_device_list(list, 1);
             strada_decref(result);
-            result = strada_new_int((int64_t)(intptr_t)handle);
+            result = strada_new_int(usb_mod_handle_alloc(handle));
         }
         }
     }
@@ -480,7 +545,7 @@ func open_device_by_path(int $bus, int $addr) int {
 # Close device handle
 func close(int $handle) void {
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_remove(strada_to_int(handle));
         if (h) {
             libusb_close(h);
         }
@@ -494,7 +559,7 @@ func close(int $handle) void {
 func claim_interface(int $handle, int $iface) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int ifa = (int)strada_to_int(iface);
         if (!h) {
             strada_decref(result);
@@ -511,7 +576,7 @@ func claim_interface(int $handle, int $iface) int {
 func release_interface(int $handle, int $iface) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int ifa = (int)strada_to_int(iface);
         if (!h) {
             strada_decref(result);
@@ -528,7 +593,7 @@ func release_interface(int $handle, int $iface) int {
 func detach_kernel_driver(int $handle, int $iface) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int ifa = (int)strada_to_int(iface);
         if (!h) {
             strada_decref(result);
@@ -545,7 +610,7 @@ func detach_kernel_driver(int $handle, int $iface) int {
 func kernel_driver_active(int $handle, int $iface) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int ifa = (int)strada_to_int(iface);
         if (!h) {
             strada_decref(result);
@@ -562,7 +627,7 @@ func kernel_driver_active(int $handle, int $iface) int {
 func set_auto_detach(int $handle, int $enable) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int en = (int)strada_to_int(enable);
         if (!h) {
             strada_decref(result);
@@ -582,7 +647,7 @@ func set_auto_detach(int $handle, int $enable) int {
 func bulk_write(int $handle, int $endpoint, str $data, int $timeout) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         unsigned char ep = (unsigned char)strada_to_int(endpoint);
         StradaValue *owned = NULL;
         int length = 0;
@@ -611,7 +676,7 @@ func bulk_write(int $handle, int $endpoint, str $data, int $timeout) int {
 func bulk_read(int $handle, int $endpoint, int $max_len, int $timeout) str {
     my str $result = "";
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         unsigned char ep = (unsigned char)(strada_to_int(endpoint) | 0x80);
         int64_t maxlen64 = strada_to_int(max_len);
         int tm = (int)strada_to_int(timeout);
@@ -647,7 +712,7 @@ func bulk_read(int $handle, int $endpoint, int $max_len, int $timeout) str {
 func interrupt_write(int $handle, int $endpoint, str $data, int $timeout) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         unsigned char ep = (unsigned char)strada_to_int(endpoint);
         StradaValue *owned = NULL;
         int length = 0;
@@ -675,7 +740,7 @@ func interrupt_write(int $handle, int $endpoint, str $data, int $timeout) int {
 func interrupt_read(int $handle, int $endpoint, int $max_len, int $timeout) str {
     my str $result = "";
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         unsigned char ep = (unsigned char)(strada_to_int(endpoint) | 0x80);
         int64_t maxlen64 = strada_to_int(max_len);
         int tm = (int)strada_to_int(timeout);
@@ -711,7 +776,7 @@ func interrupt_read(int $handle, int $endpoint, int $max_len, int $timeout) str 
 func control_write(int $handle, int $request_type, int $request, int $value, int $idx, str $data, int $timeout) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         uint8_t rt = (uint8_t)strada_to_int(request_type);
         uint8_t req = (uint8_t)strada_to_int(request);
         uint16_t val = (uint16_t)strada_to_int(value);
@@ -737,7 +802,7 @@ func control_write(int $handle, int $request_type, int $request, int $value, int
 func control_read(int $handle, int $request_type, int $request, int $value, int $idx, int $max_len, int $timeout) str {
     my str $result = "";
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         uint8_t rt = (uint8_t)(strada_to_int(request_type) | 0x80);
         uint8_t req = (uint8_t)strada_to_int(request);
         uint16_t val = (uint16_t)strada_to_int(value);
@@ -787,7 +852,7 @@ func last_transfer_length() int {
 func get_device_descriptor(int $handle) hash {
     my hash %result;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         if (h) {
             libusb_device *dev = libusb_get_device(h);
             struct libusb_device_descriptor desc;
@@ -827,7 +892,7 @@ func get_device_descriptor(int $handle) hash {
 func get_string_descriptor(int $handle, int $idx) str {
     my str $result = "";
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int index = (int)strada_to_int(idx);
 
         strada_decref(result);
@@ -851,7 +916,7 @@ func get_string_descriptor(int $handle, int $idx) str {
 func get_config_descriptor(int $handle, int $config_index) hash {
     my hash %result;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int cfg_idx = (int)strada_to_int(config_index);
 
         if (h) {
@@ -940,7 +1005,7 @@ func get_config_descriptor(int $handle, int $config_index) hash {
 func get_configuration(int $handle) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         if (!h) {
             strada_decref(result);
             result = strada_new_int(LIBUSB_ERROR_INVALID_PARAM);
@@ -963,7 +1028,7 @@ func get_configuration(int $handle) int {
 func set_configuration(int $handle, int $config) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int cfg = (int)strada_to_int(config);
         if (!h) {
             strada_decref(result);
@@ -980,7 +1045,7 @@ func set_configuration(int $handle, int $config) int {
 func set_interface_alt_setting(int $handle, int $iface, int $alt) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         int ifa = (int)strada_to_int(iface);
         int a = (int)strada_to_int(alt);
         if (!h) {
@@ -998,7 +1063,7 @@ func set_interface_alt_setting(int $handle, int $iface, int $alt) int {
 func clear_halt(int $handle, int $endpoint) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         unsigned char ep = (unsigned char)strada_to_int(endpoint);
         if (!h) {
             strada_decref(result);
@@ -1015,7 +1080,7 @@ func clear_halt(int $handle, int $endpoint) int {
 func reset_device(int $handle) int {
     my int $result = 0;
     __C__ {
-        libusb_device_handle *h = (libusb_device_handle *)(intptr_t)strada_to_int(handle);
+        libusb_device_handle *h = usb_mod_handle_lookup(strada_to_int(handle));
         if (!h) {
             strada_decref(result);
             result = strada_new_int(LIBUSB_ERROR_INVALID_PARAM);

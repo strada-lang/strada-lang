@@ -443,16 +443,31 @@ func auth_plain(scalar $self, str $username, str $password) int {
     return ($code == 235);
 }
 
+# Reject angle brackets, whitespace, NUL, and control chars in SMTP envelope addresses
+private func _is_safe_envelope_addr(str $addr) int {
+    if (SMTP::_has_crlf($addr)) { return 0; }
+    my int $n = core::byte_length($addr);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $b = core::get_byte($addr, $i);
+        if ($b <= 32 || $b == 127 || $b == 60 || $b == 62) {
+            return 0;
+        }
+        $i++;
+    }
+    return 1;
+}
+
 # MAIL FROM - specify sender
 func mail(scalar $self, str $from) int {
-    if (SMTP::_has_crlf($from)) { return 0; }
+    if (!SMTP::_is_safe_envelope_addr($from)) { return 0; }
     my int $code = SMTP::command($self, "MAIL FROM:<" . $from . ">");
     return ($code == 250);
 }
 
 # RCPT TO - specify recipient (call multiple times for multiple recipients)
 func rcpt_to(scalar $self, str $recipient) int {
-    if (SMTP::_has_crlf($recipient)) { return 0; }
+    if (!SMTP::_is_safe_envelope_addr($recipient)) { return 0; }
     my int $code = SMTP::command($self, "RCPT TO:<" . $recipient . ">");
     return ($code == 250 || $code == 251);
 }
@@ -490,7 +505,7 @@ func noop(scalar $self) int {
 
 # VRFY - verify address (often disabled on servers)
 func verify(scalar $self, str $address) int {
-    if (SMTP::_has_crlf($address)) { return 0; }
+    if (!SMTP::_is_safe_envelope_addr($address)) { return 0; }
     my int $code = SMTP::command($self, "VRFY " . $address);
     return ($code == 250 || $code == 251 || $code == 252);
 }

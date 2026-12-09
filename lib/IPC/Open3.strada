@@ -234,25 +234,26 @@ func open3(str $cmd) hash {
     my int $pid = core::fork();
 
     if ($pid == 0) {
-        # Child process
-
+        # Child process: move child-side pipe fds out of 0..2 so dup2 cannot clobber them
         core::close_fd($stdin_pipe[1]);
-        if ($stdin_pipe[0] != 0) {
-            core::dup2($stdin_pipe[0], 0);
-            core::close_fd($stdin_pipe[0]);
-        }
-
         core::close_fd($stdout_pipe[0]);
-        if ($stdout_pipe[1] != 1) {
-            core::dup2($stdout_pipe[1], 1);
-            core::close_fd($stdout_pipe[1]);
-        }
-
         core::close_fd($stderr_pipe[0]);
-        if ($stderr_pipe[1] != 2) {
-            core::dup2($stderr_pipe[1], 2);
-            core::close_fd($stderr_pipe[1]);
-        }
+
+        my int $c_in = $stdin_pipe[0];
+        my int $c_out = $stdout_pipe[1];
+        my int $c_err = $stderr_pipe[1];
+        my array @tmp_low = ();
+        while ($c_in >= 0 && $c_in < 3) { push(@tmp_low, $c_in); $c_in = core::dup($c_in); }
+        while ($c_out >= 0 && $c_out < 3) { push(@tmp_low, $c_out); $c_out = core::dup($c_out); }
+        while ($c_err >= 0 && $c_err < 3) { push(@tmp_low, $c_err); $c_err = core::dup($c_err); }
+        foreach my int $lfd (@tmp_low) { core::close_fd($lfd); }
+
+        core::dup2($c_in, 0);
+        core::close_fd($c_in);
+        core::dup2($c_out, 1);
+        core::close_fd($c_out);
+        core::dup2($c_err, 2);
+        core::close_fd($c_err);
 
         core::exec($cmd);
         core::_exit(127);
@@ -303,19 +304,22 @@ func open2(str $cmd) hash {
     my int $pid = core::fork();
 
     if ($pid == 0) {
-        # Child process
+        # Child process: move child-side pipe fds out of 0..2 so dup2 cannot clobber them
         core::close_fd($stdin_pipe[1]);
-        if ($stdin_pipe[0] != 0) {
-            core::dup2($stdin_pipe[0], 0);
-            core::close_fd($stdin_pipe[0]);
-        }
-
         core::close_fd($stdout_pipe[0]);
-        core::dup2($stdout_pipe[1], 1);
-        core::dup2($stdout_pipe[1], 2);  # stderr -> stdout
-        if ($stdout_pipe[1] != 1 && $stdout_pipe[1] != 2) {
-            core::close_fd($stdout_pipe[1]);
-        }
+
+        my int $c_in = $stdin_pipe[0];
+        my int $c_out = $stdout_pipe[1];
+        my array @tmp_low = ();
+        while ($c_in >= 0 && $c_in < 3) { push(@tmp_low, $c_in); $c_in = core::dup($c_in); }
+        while ($c_out >= 0 && $c_out < 3) { push(@tmp_low, $c_out); $c_out = core::dup($c_out); }
+        foreach my int $lfd (@tmp_low) { core::close_fd($lfd); }
+
+        core::dup2($c_in, 0);
+        core::close_fd($c_in);
+        core::dup2($c_out, 1);
+        core::dup2($c_out, 2);  # stderr -> stdout
+        core::close_fd($c_out);
 
         core::exec($cmd);
         core::_exit(127);

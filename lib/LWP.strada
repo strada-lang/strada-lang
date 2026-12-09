@@ -1330,8 +1330,10 @@ func _do_single_request(str $method, str $url, str $body, hash %options) hash {
     my hash %response = ();
     $response{"success"} = 0;
 
-    if (LWP::_has_crlf($method) || LWP::_has_crlf($url)) {
-        $response{"error"} = "Invalid CR/LF in HTTP request";
+    if (LWP::_has_crlf($method) || LWP::_has_crlf($url) ||
+        index($method, " ") >= 0 || index($method, "\t") >= 0 || index($method, core::byte(0)) >= 0 ||
+        index($url, " ") >= 0 || index($url, "\t") >= 0 || index($url, core::byte(0)) >= 0) {
+        $response{"error"} = "Invalid characters in HTTP request";
         return %response;
     }
     if (LWP::_has_valid_scheme($url) == 0 && $url =~ /^[a-zA-Z][a-zA-Z0-9+.-]*:/) {
@@ -1498,6 +1500,14 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $resp{"error"} = "Unsupported redirect URL scheme";
                     return %resp;
                 }
+                my int $same_orig = LWP::_same_origin($cur_url, $next_url);
+                if (core::byte_length($cur_body) > 0 &&
+                    substr(lc($cur_url), 0, 8) eq "https://" &&
+                    substr(lc($next_url), 0, 7) eq "http://") {
+                    $resp{"success"} = 0;
+                    $resp{"error"} = "Refusing to forward request body across HTTPS-to-HTTP redirect";
+                    return %resp;
+                }
                 %cur_opts = LWP::_redirect_options(%cur_opts, $cur_url, $next_url);
                 $cur_url = $next_url;
                 my str $uc_method = uc($cur_method);
@@ -1505,6 +1515,9 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $cur_method = "GET";
                     $cur_body = "";
                 } else if (($st == 301 || $st == 302) && $uc_method eq "POST") {
+                    $cur_method = "GET";
+                    $cur_body = "";
+                } else if (!$same_orig && core::byte_length($cur_body) > 0) {
                     $cur_method = "GET";
                     $cur_body = "";
                 }

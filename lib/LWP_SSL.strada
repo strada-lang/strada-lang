@@ -1132,7 +1132,7 @@ func build_request(str $method, str $host, str $path, str $body, hash %options) 
         my array @hkeys = keys($custom_headers);
         my int $i = 0;
         while ($i < scalar(@hkeys)) {
-            my str $hname = replace(LWP_SSL::_strip_crlf($hkeys[$i]), ":", "");
+            my str $hname = replace_all(LWP_SSL::_strip_crlf($hkeys[$i]), ":", "");
             my str $hval = LWP_SSL::_strip_crlf("" . $custom_headers->{$hkeys[$i]});
             $request = $request . $hname . ": " . $hval . "\r\n";
             $i++;
@@ -1407,8 +1407,10 @@ func do_https_request(str $host, int $port, str $request, int $max_header_bytes 
 func _do_single_request(str $method, str $url, str $body, hash %options) hash {
     my hash %err_resp = ();
     $err_resp{"success"} = 0;
-    if (LWP_SSL::_has_crlf($method) || LWP_SSL::_has_crlf($url)) {
-        $err_resp{"error"} = "Invalid CR/LF in HTTP request";
+    if (LWP_SSL::_has_crlf($method) || LWP_SSL::_has_crlf($url) ||
+        index($method, " ") >= 0 || index($method, "\t") >= 0 || index($method, core::byte(0)) >= 0 ||
+        index($url, " ") >= 0 || index($url, "\t") >= 0 || index($url, core::byte(0)) >= 0) {
+        $err_resp{"error"} = "Invalid characters in HTTP request";
         return %err_resp;
     }
     if (defined($options{"user_agent"}) && LWP_SSL::_has_crlf("" . $options{"user_agent"})) {
@@ -1495,6 +1497,15 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $resp{"error"} = "Unsupported redirect URL scheme";
                     return %resp;
                 }
+                my int $same_orig = LWP_SSL::_same_origin($cur_url, $next_url);
+                # Refuse HTTPS -> HTTP downgrade when carrying a non-empty request body
+                if (core::byte_length($cur_body) > 0 &&
+                    substr(lc($cur_url), 0, 8) eq "https://" &&
+                    substr(lc($next_url), 0, 7) eq "http://") {
+                    $resp{"success"} = 0;
+                    $resp{"error"} = "Refusing to forward request body across HTTPS-to-HTTP redirect";
+                    return %resp;
+                }
                 %cur_opts = LWP_SSL::_redirect_options(%cur_opts, $cur_url, $next_url);
                 $cur_url = $next_url;
                 my str $uc_method = uc($cur_method);
@@ -1502,6 +1513,9 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $cur_method = "GET";
                     $cur_body = "";
                 } else if (($st == 301 || $st == 302) && $uc_method eq "POST") {
+                    $cur_method = "GET";
+                    $cur_body = "";
+                } else if (!$same_orig && core::byte_length($cur_body) > 0) {
                     $cur_method = "GET";
                     $cur_body = "";
                 }

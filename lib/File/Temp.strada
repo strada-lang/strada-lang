@@ -44,15 +44,13 @@ func tmpdir() str {
 private func random_chars(int $n) str {
     my str $set = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
     my str $bytes = core::random_bytes($n);
+    if (core::byte_length($bytes) < $n) {
+        throw "File::Temp: failed to obtain cryptographically secure random bytes";
+    }
     my str $out = "";
     my int $i = 0;
     while ($i < $n) {
-        my int $b = 0;
-        if ($i < core::byte_length($bytes)) {
-            $b = core::get_byte($bytes, $i);
-        } else {
-            $b = int(math::rand() * 256);
-        }
+        my int $b = core::get_byte($bytes, $i);
         $out = $out . substr($set, $b % 63, 1);
         $i++;
     }

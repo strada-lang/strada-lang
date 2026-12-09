@@ -176,6 +176,8 @@ __C__ {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <pthread.h>
 #include <libtcc.h>
 #include <dlfcn.h>
 
@@ -305,6 +307,69 @@ static void libtcc_add_runtime_symbols(TCCState *s) {
     #undef ADD_SYM
     dlclose(handle);
 }
+
+typedef struct {
+    TCCState *ptr;
+    uint32_t gen;
+} TccHandleSlot;
+
+static pthread_mutex_t tcc_htable_mu = PTHREAD_MUTEX_INITIALIZER;
+static TccHandleSlot *tcc_htable = NULL;
+static size_t tcc_htable_cap = 0;
+
+static int64_t tcc_handle_alloc(TCCState *s) {
+    if (!s) return 0;
+    pthread_mutex_lock(&tcc_htable_mu);
+    size_t idx = tcc_htable_cap;
+    for (size_t i = 0; i < tcc_htable_cap; i++) {
+        if (tcc_htable[i].ptr == NULL) { idx = i; break; }
+    }
+    if (idx == tcc_htable_cap) {
+        size_t new_cap = tcc_htable_cap ? tcc_htable_cap * 2 : 16;
+        if (new_cap > 0x7FFFFFFFU) { pthread_mutex_unlock(&tcc_htable_mu); return 0; }
+        TccHandleSlot *nt = (TccHandleSlot *)realloc(tcc_htable, new_cap * sizeof(TccHandleSlot));
+        if (!nt) { pthread_mutex_unlock(&tcc_htable_mu); return 0; }
+        memset(nt + tcc_htable_cap, 0, (new_cap - tcc_htable_cap) * sizeof(TccHandleSlot));
+        tcc_htable = nt;
+        tcc_htable_cap = new_cap;
+    }
+    uint32_t gen = tcc_htable[idx].gen + 1;
+    if (gen == 0) gen = 1;
+    tcc_htable[idx].gen = gen;
+    tcc_htable[idx].ptr = s;
+    pthread_mutex_unlock(&tcc_htable_mu);
+    return ((int64_t)gen << 32) | (int64_t)(uint32_t)(idx + 1);
+}
+
+static TCCState *tcc_handle_lookup(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&tcc_htable_mu);
+    TCCState *s = (idx < tcc_htable_cap && tcc_htable[idx].gen == gen) ? tcc_htable[idx].ptr : NULL;
+    pthread_mutex_unlock(&tcc_htable_mu);
+    return s;
+}
+
+static TCCState *tcc_handle_remove(int64_t h) {
+    if (h <= 0) return NULL;
+    uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)((uint64_t)h >> 32);
+    if (raw_idx == 0 || gen == 0) return NULL;
+    size_t idx = (size_t)(raw_idx - 1);
+    pthread_mutex_lock(&tcc_htable_mu);
+    TCCState *s = NULL;
+    if (idx < tcc_htable_cap && tcc_htable[idx].gen == gen) {
+        s = tcc_htable[idx].ptr;
+        tcc_htable[idx].ptr = NULL;
+        tcc_htable[idx].gen++;
+        if (tcc_htable[idx].gen == 0) tcc_htable[idx].gen = 1;
+    }
+    pthread_mutex_unlock(&tcc_htable_mu);
+    return s;
+}
 }
 
 # Create new TCC compilation state
@@ -316,7 +381,7 @@ func state_new() int {
             tcc_set_error_func(s, NULL, libtcc_error_handler);
             libtcc_error_msg[0] = '\0';
         }
-        state = strada_new_int((int64_t)(intptr_t)s);
+        state = strada_new_int(tcc_handle_alloc(s));
     }
     return $state;
 }
@@ -324,7 +389,7 @@ func state_new() int {
 # Delete TCC state and free memory
 func state_delete(int $state) void {
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_remove(strada_to_int(state));
         if (s) tcc_delete(s);
     }
 }
@@ -333,7 +398,7 @@ func state_delete(int $state) void {
 func output_memory(int $state) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         if (s) {
             result = strada_new_int(tcc_set_output_type(s, TCC_OUTPUT_MEMORY) == 0 ? 1 : 0);
         }
@@ -345,7 +410,7 @@ func output_memory(int $state) int {
 func include_path(int $state, str $path) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *p = strada_to_str(path);
         if (s && p) {
             result = strada_new_int(tcc_add_include_path(s, p) == 0 ? 1 : 0);
@@ -359,7 +424,7 @@ func include_path(int $state, str $path) int {
 func lib_path(int $state, str $path) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *p = strada_to_str(path);
         if (s && p) {
             result = strada_new_int(tcc_add_library_path(s, p) == 0 ? 1 : 0);
@@ -373,7 +438,7 @@ func lib_path(int $state, str $path) int {
 func add_lib(int $state, str $name) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *n = strada_to_str(name);
         if (s && n) {
             result = strada_new_int(tcc_add_library(s, n) == 0 ? 1 : 0);
@@ -388,7 +453,7 @@ func define(int $state, str $name, str $value) void {
     my str $name_s = "" . $name;
     my str $value_s = "" . $value;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *n = strada_to_str(name_s);
         char *v = strada_to_str(value_s);
         if (s && n) {
@@ -403,7 +468,7 @@ func define(int $state, str $name, str $value) void {
 func compile(int $state, str $code) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *c = strada_to_str(code);
         libtcc_error_msg[0] = '\0';
         if (s && c) {
@@ -419,7 +484,7 @@ func compile(int $state, str $code) int {
 func link(int $state) int {
     my int $result = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         if (s) {
             /* Add all runtime symbols */
             libtcc_add_runtime_symbols(s);
@@ -436,7 +501,7 @@ func link(int $state) int {
 func symbol(int $state, str $name) int {
     my int $ptr = 0;
     __C__ {
-        TCCState *s = (TCCState*)(intptr_t)strada_to_int(state);
+        TCCState *s = tcc_handle_lookup(strada_to_int(state));
         char *n = strada_to_str(name);
         if (s && n) {
             void *sym = tcc_get_symbol(s, n);
