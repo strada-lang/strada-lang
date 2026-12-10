@@ -1,0 +1,33 @@
+# EXPECT: [a] 1 x|[b] 2 x|r=3.50|r=1.00|ok 6|100%|n=7|
+# sprintf with a literal format keeps one format value and parsed plan per
+# call site, and literal arguments are per-site values. Both are made
+# outside an open request arena (arena_end would neutralize them).
+func line(str $t, int $i) str {
+    return sprintf("[%s] %d %s", $t, $i, "x");
+}
+
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    out(line("a", 1));
+    core::arena_begin();
+    out(line("b", 2));
+    my $r = sprintf("r=%.2f", 3.5);
+    out($r);
+    core::arena_end();
+    out(sprintf("r=%.2f", 1));
+    my int $tot = 0;
+    my int $i = 0;
+    while ($i < 3) {
+        core::arena_begin();
+        $tot += length(sprintf("%s", "ab"));
+        core::arena_end();
+        $i++;
+    }
+    out("ok " . $tot);
+    out(sprintf("%d%%", 100));
+    my $f = "n=%d";
+    out(sprintf($f, 7));
+    return 0;
+}

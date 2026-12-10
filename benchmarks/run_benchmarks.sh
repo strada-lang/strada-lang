@@ -134,8 +134,9 @@ lang_enabled() {
 # Compile all Strada benchmarks
 echo -e "${CYAN}Compiling Strada benchmarks...${RESET}"
 for bench in $BENCHMARKS; do
-    # bench_oop_so loads a class from a shared library — build it first
-    if [ "$bench" = "bench_oop_so" ] && [ ! -f bench_oop_so_lib.so ]; then
+    # bench_oop_so loads a class from a shared library — build it first, every
+    # run: a library left by an older compiler would be measured instead.
+    if [ "$bench" = "bench_oop_so" ]; then
         $STRADA --shared bench_oop_so_lib.strada -o bench_oop_so_lib.so 2>/dev/null
     fi
     echo -n "  $bench.strada ... "

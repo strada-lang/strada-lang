@@ -1,0 +1,36 @@
+# EXPECT: 9007199254740993|9007199254740991|3|6|-9223372036854775716|9223372036854775716|10|7|
+# `my int $n; $n += EXPR` with an untyped EXPR: an integer value adds as an
+# integer that wraps at 64 bits, as an int-typed EXPR does (the double route
+# rounded above 2^53); a non-integer value still takes the double route.
+func id($v) { return $v; }
+
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    my int $n = 9007199254740992;
+    $n += id(1);
+    out($n);
+    $n -= id(2);
+    out($n);
+    my int $m = 1;
+    $m += id("2.9");
+    out($m);
+    $m *= id(2);
+    out($m);
+    my int $big = 9223372036854775800;
+    $big += id(100);
+    out($big);
+    my int $neg = -9223372036854775800;
+    $neg -= id(100);
+    out($neg);
+    my int $s = 0;
+    my @a = (1, 2, 3, 4);
+    foreach my $x (@a) { $s += $x; }
+    out($s);
+    my %h = ("k" => 7);
+    my int $t = 0;
+    $t += $h{"k"};
+    out($t);
+    return 0;
+}

@@ -1470,6 +1470,29 @@ func expr_refs_var_name(scalar $node, str $vname) int {
     return 0;
 }
 
+# `my int $n; $n op= EXPR` with an untyped EXPR (a call, an element, a
+# boxed variable): integer arithmetic when the value is an integer
+# (strada_int_arith_sv), else the double route as before.
+func int_ca_sv_rhs(scalar $cg, scalar $rhs) int {
+    if ($cg->{"has_overloads"} != 0) { return 0; }
+    if (expr_is_num_typed($cg, $rhs) == 1) { return 0; }
+    my int $t = $rhs->{"type"};
+    if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_BINARY_OP()) { return 0; }
+    if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $rhs) == 1) { return 0; }
+    if ($t == NODE_METHOD_CALL() && is_inline_num_accessor_call($cg, $rhs) == 1) { return 0; }
+    return 1;
+}
+
+func emit_int_ca_sv(scalar $cg, str $var, scalar $rhs, int $opn) void {
+    my str $fn = "strada_int_arith_sv(";
+    if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $rhs) == 1) {
+        $fn = "strada_int_arith_sv_take(";
+    }
+    emit($cg, "(" . $var . " = " . $fn . $var . ", ");
+    gen_expression($cg, $rhs);
+    emit($cg, ", " . $opn . "))");
+}
+
 func gen_assign_node(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
@@ -3218,6 +3241,8 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         emit($cg, "(" . $ca_uvn . " = (int64_t)((uint64_t)" . $ca_uvn . " + (uint64_t)(");
                         emit_int_operand($cg, $expr->{"value"});
                         emit($cg, ")))");
+                    } elsif (int_ca_sv_rhs($cg, $expr->{"value"}) == 1) {
+                        emit_int_ca_sv($cg, $ca_uvn, $expr->{"value"}, 0);
                     } else {
                         # `my int $c = 3; $c += 1.5`: compute in num, then
                         # truncate (the right side used to be truncated first).
@@ -3301,6 +3326,8 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         emit($cg, "(" . $ca_uvn2 . " = (int64_t)((uint64_t)" . $ca_uvn2 . " - (uint64_t)(");
                         emit_int_operand($cg, $expr->{"value"});
                         emit($cg, ")))");
+                    } elsif (int_ca_sv_rhs($cg, $expr->{"value"}) == 1) {
+                        emit_int_ca_sv($cg, $ca_uvn2, $expr->{"value"}, 1);
                     } else {
                         # `my int $c = 3; $c -= 1.5`: compute in num, then
                         # truncate (the right side used to be truncated first).
@@ -3383,6 +3410,8 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         emit($cg, "(" . $ca_uvn3 . " = (int64_t)((uint64_t)" . $ca_uvn3 . " * (uint64_t)(");
                         emit_int_operand($cg, $expr->{"value"});
                         emit($cg, ")))");
+                    } elsif (int_ca_sv_rhs($cg, $expr->{"value"}) == 1) {
+                        emit_int_ca_sv($cg, $ca_uvn3, $expr->{"value"}, 2);
                     } else {
                         # `my int $c = 3; $c *= 1.5`: compute in num, then
                         # truncate (the right side used to be truncated first).
@@ -3974,21 +4003,30 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
                 my int $cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"left"}) == 1;
                 my int $cr = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"right"}) == 1;
                 my int $ti_push = cleanup_push_useful($cg);
+                # An operand is held on the cleanup stack only while
+                # something after it can throw: the right operand, or the
+                # operator itself (overloads, tied FETCH).
+                my int $ti_opthrow = 0;
+                if ($cg->{"has_overloads"} != 0 || $cg->{"uses_tie"} != 0) { $ti_opthrow = 1; }
+                my int $ti_pl = 0;
+                if ($ti_push == 1 && $cl == 1 && ($ti_opthrow == 1 || expr_cannot_throw($cg, $expr->{"right"}) == 0)) { $ti_pl = 1; }
+                my int $ti_pr = 0;
+                if ($ti_push == 1 && $cr == 1 && $ti_opthrow == 1) { $ti_pr = 1; }
                 emit($cg, "({ StradaValue *" . $tl . " = ");
                 gen_expression($cg, $expr->{"left"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
+                if ($ti_pl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
                 emit($cg, "StradaValue *" . $tr . " = ");
                 gen_expression($cg, $expr->{"right"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
+                if ($ti_pr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
                 emit($cg, "StradaValue *__ti_res" . $uid . " = strada_sv_add(" . $tl . ", " . $tr . "); ");
                 if ($cr == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
+                    if ($ti_pr == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tr . ")) strada_decref(" . $tr . "); "); }
                 }
                 if ($cl == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
+                    if ($ti_pl == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tl . ")) strada_decref(" . $tl . "); "); }
                 }
                 emit($cg, "__ti_res" . $uid . "; })");
@@ -4016,21 +4054,30 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
                 my int $cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"left"}) == 1;
                 my int $cr = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"right"}) == 1;
                 my int $ti_push = cleanup_push_useful($cg);
+                # An operand is held on the cleanup stack only while
+                # something after it can throw: the right operand, or the
+                # operator itself (overloads, tied FETCH).
+                my int $ti_opthrow = 0;
+                if ($cg->{"has_overloads"} != 0 || $cg->{"uses_tie"} != 0) { $ti_opthrow = 1; }
+                my int $ti_pl = 0;
+                if ($ti_push == 1 && $cl == 1 && ($ti_opthrow == 1 || expr_cannot_throw($cg, $expr->{"right"}) == 0)) { $ti_pl = 1; }
+                my int $ti_pr = 0;
+                if ($ti_push == 1 && $cr == 1 && $ti_opthrow == 1) { $ti_pr = 1; }
                 emit($cg, "({ StradaValue *" . $tl . " = ");
                 gen_expression($cg, $expr->{"left"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
+                if ($ti_pl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
                 emit($cg, "StradaValue *" . $tr . " = ");
                 gen_expression($cg, $expr->{"right"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
+                if ($ti_pr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
                 emit($cg, "StradaValue *__ti_res" . $uid . " = strada_sv_sub(" . $tl . ", " . $tr . "); ");
                 if ($cr == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
+                    if ($ti_pr == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tr . ")) strada_decref(" . $tr . "); "); }
                 }
                 if ($cl == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
+                    if ($ti_pl == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tl . ")) strada_decref(" . $tl . "); "); }
                 }
                 emit($cg, "__ti_res" . $uid . "; })");
@@ -4058,21 +4105,30 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
                 my int $cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"left"}) == 1;
                 my int $cr = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"right"}) == 1;
                 my int $ti_push = cleanup_push_useful($cg);
+                # An operand is held on the cleanup stack only while
+                # something after it can throw: the right operand, or the
+                # operator itself (overloads, tied FETCH).
+                my int $ti_opthrow = 0;
+                if ($cg->{"has_overloads"} != 0 || $cg->{"uses_tie"} != 0) { $ti_opthrow = 1; }
+                my int $ti_pl = 0;
+                if ($ti_push == 1 && $cl == 1 && ($ti_opthrow == 1 || expr_cannot_throw($cg, $expr->{"right"}) == 0)) { $ti_pl = 1; }
+                my int $ti_pr = 0;
+                if ($ti_push == 1 && $cr == 1 && $ti_opthrow == 1) { $ti_pr = 1; }
                 emit($cg, "({ StradaValue *" . $tl . " = ");
                 gen_expression($cg, $expr->{"left"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
+                if ($ti_pl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
                 emit($cg, "StradaValue *" . $tr . " = ");
                 gen_expression($cg, $expr->{"right"});
                 emit($cg, "; ");
-                if ($ti_push == 1 && $cr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
+                if ($ti_pr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
                 emit($cg, "StradaValue *__ti_res" . $uid . " = strada_sv_mul(" . $tl . ", " . $tr . "); ");
                 if ($cr == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
+                    if ($ti_pr == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tr . ")) strada_decref(" . $tr . "); "); }
                 }
                 if ($cl == 1) {
-                    if ($ti_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
+                    if ($ti_pl == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
                     else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tl . ")) strada_decref(" . $tl . "); "); }
                 }
                 emit($cg, "__ti_res" . $uid . "; })");
@@ -9406,8 +9462,11 @@ func gen_expression(scalar $cg, scalar $expr) void {
         $cg->{"try_finally_blocks"} = \@new_try_finally_blocks;
         $cg->{"try_local_marks"} = \@new_try_local_marks;
         $cg->{"has_local"} = 0;
-        $cg->{"int_vars"} = {};
-        $cg->{"num_vars"} = {};
+        # Captured `int`/`num` variables keep their type inside the closure
+        # (reads take the integer paths, writes convert as in the enclosing
+        # function). Parameters and locals of the closure clear their names.
+        $cg->{"int_vars"} = copy_type_map($saved_int_vars);
+        $cg->{"num_vars"} = copy_type_map($saved_num_vars);
         $cg->{"unboxed_int_vars"} = {};
         $cg->{"unboxed_num_vars"} = {};
         $cg->{"safe_str_vars"} = {};
@@ -9480,6 +9539,8 @@ func gen_expression(scalar $cg, scalar $expr) void {
             my str $ap_c = escape_c_keyword($ap->{"name"});
             my str $ap_sig = "" . $ap->{"sigil"};
             $cg->{"func_locals_seen"}->{$ap_c} = 1;
+            $cg->{"int_vars"}->{$ap_c} = "";
+            $cg->{"num_vars"}->{$ap_c} = "";
             if ($ap->{"param_type"} == TYPE_INT()) {
                 $cg->{"int_vars"}->{$ap_c} = 1;
             } elsif ($ap->{"param_type"} == TYPE_NUM()) {

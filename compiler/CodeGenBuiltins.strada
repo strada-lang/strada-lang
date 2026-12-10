@@ -4226,6 +4226,21 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
     return 0;
 }
 
+# The C string literal (with quotes) codegen writes for a plain string
+# literal node: the inside of its STRADA_NEW_STR_LIT(...). "" if the node
+# compiles to anything else.
+func str_lit_c_text(scalar $cg, scalar $node) str {
+    my scalar $saved_sb = $cg->{"output_sb"};
+    $cg->{"output_sb"} = sb_new();
+    gen_expression($cg, $node);
+    my str $c = sb_to_string($cg->{"output_sb"});
+    $cg->{"output_sb"} = $saved_sb;
+    my str $pre = "STRADA_NEW_STR_LIT(";
+    if (index($c, $pre) != 0) { return ""; }
+    if (substr($c, length($c) - 1, 1) ne ")") { return ""; }
+    return substr($c, length($pre), length($c) - length($pre) - 1);
+}
+
 func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
 
         if ($name eq "sys::dir_exists") {
@@ -5127,23 +5142,70 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
 
             emit($cg, "(({ ");
 
-            # Generate temp vars for each argument and push owned-temps
-            # to the cleanup stack so a throwing stringify overload
-            # (dispatched inside strada_sprintf_sv) doesn't leak the
-            # prior args.
+            # A literal format uses a per-site format value and parsed plan
+            # (strada_sprintf_site); literal arguments are per-site values.
+            # An owned argument goes on the cleanup stack only when something
+            # after it can throw: a later argument, or (with overloads or
+            # tie in the program) the formatting itself.
+            my scalar $spf_a0 = $args->[0];
+            my int $spf_site = 0;
+            my str $spf_fmt_lit = "";
+            if ($spf_a0->{"type"} == NODE_STR_LITERAL() && !$spf_a0->{"is_regex"}) {
+                $spf_fmt_lit = str_lit_c_text($cg, $spf_a0);
+                if (length($spf_fmt_lit) > 0) { $spf_site = 1; }
+            }
+            my int $spf_call_throws = 0;
+            if ($cg->{"has_overloads"} != 0 || $cg->{"uses_tie"} != 0) { $spf_call_throws = 1; }
+            my array @spf_owned = ();
+            my array @spf_pushed = ();
             my int $i = 0;
             while ($i < $arg_count) {
+                my int $own = 0;
+                my int $psh = 0;
+                if ($i == 0 && $spf_site == 1) {
+                    $own = 0;
+                } elsif ($i > 0 && $args->[$i]->{"type"} == NODE_STR_LITERAL() && !$args->[$i]->{"is_regex"} && length(str_lit_c_text($cg, $args->[$i])) > 0) {
+                    $own = 0;
+                } elsif (needs_temp_cleanup($cg, $args->[$i]) == 1) {
+                    $own = 1;
+                    $psh = $spf_call_throws;
+                    my int $j = $i + 1;
+                    while ($j < $arg_count && $psh == 0) {
+                        if (expr_cannot_throw($cg, $args->[$j]) == 0) { $psh = 1; }
+                        $j = $j + 1;
+                    }
+                }
+                push(@spf_owned, $own);
+                push(@spf_pushed, $psh);
+                $i = $i + 1;
+            }
+            $i = 0;
+            while ($i < $arg_count) {
+                if ($i > 0 || $spf_site == 0) {
                 emit($cg, "StradaValue *__sprintf_arg" . $i . " = ");
-                gen_expression($cg, $args->[$i]);
+                if ($i > 0 && $spf_owned[$i] == 0 && $args->[$i]->{"type"} == NODE_STR_LITERAL() && !$args->[$i]->{"is_regex"} && length(str_lit_c_text($cg, $args->[$i])) > 0) {
+                    my int $lsid = $cg->{"tmp_counter"} + 0;
+                    $cg->{"tmp_counter"} = $lsid + 1;
+                    emit($cg, "({ static StradaValue *__spl_" . $lsid . "; STRADA_STR_LIT_SITE(&__spl_" . $lsid . ", " . str_lit_c_text($cg, $args->[$i]) . "); })");
+                } else {
+                    gen_expression($cg, $args->[$i]);
+                }
                 emit($cg, "; ");
-                if (needs_temp_cleanup($cg, $args->[$i]) == 1) {
+                if ($spf_pushed[$i] == 1) {
                     emit($cg, "strada_cleanup_push(__sprintf_arg" . $i . "); ");
+                }
                 }
                 $i = $i + 1;
             }
 
-            # Call sprintf_sv with the temp vars
-            emit($cg, "StradaValue *__sprintf_res = strada_sprintf_sv(__sprintf_arg0, " . ($arg_count - 1));
+            if ($spf_site == 1) {
+                my int $spsid = $cg->{"tmp_counter"} + 0;
+                $cg->{"tmp_counter"} = $spsid + 1;
+                emit($cg, "static StradaSprintfSite __spfs_" . $spsid . "; ");
+                emit($cg, "StradaValue *__sprintf_res = strada_sprintf_site(&__spfs_" . $spsid . ", " . $spf_fmt_lit . ", sizeof(" . $spf_fmt_lit . ") - 1, " . ($arg_count - 1));
+            } else {
+                emit($cg, "StradaValue *__sprintf_res = strada_sprintf_sv(__sprintf_arg0, " . ($arg_count - 1));
+            }
             $i = 1;
             while ($i < $arg_count) {
                 emit($cg, ", __sprintf_arg" . $i);
@@ -5154,14 +5216,14 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
             # Pop pushed args (reverse order) then decref.
             $i = $arg_count - 1;
             while ($i >= 0) {
-                if (needs_temp_cleanup($cg, $args->[$i]) == 1) {
+                if ($spf_pushed[$i] == 1) {
                     emit($cg, "strada_cleanup_pop(); ");
                 }
                 $i = $i - 1;
             }
             $i = 0;
             while ($i < $arg_count) {
-                if (needs_temp_cleanup($cg, $args->[$i]) == 1) {
+                if ($spf_owned[$i] == 1) {
                     emit($cg, "strada_decref(__sprintf_arg" . $i . "); ");
                 }
                 $i = $i + 1;

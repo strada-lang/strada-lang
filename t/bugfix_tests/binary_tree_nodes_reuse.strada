@@ -1,0 +1,32 @@
+# EXPECT: 262143|131071|1023|ok|
+# Small array literals reuse freed blocks (per-size free lists); nodes built
+# after a large tree is freed, inside and outside a request arena, and grown
+# past their literal size must all behave.
+func build(int $d) scalar {
+    if ($d == 0) { return [undef, undef]; }
+    return [build($d - 1), build($d - 1)];
+}
+func check(scalar $n) int {
+    if (!defined($n->[0])) { return 1; }
+    return 1 + check($n->[0]) + check($n->[1]);
+}
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    my $t = build(17);
+    out(check($t));
+    $t = undef;
+    $t = build(16);
+    out(check($t));
+    core::arena_begin();
+    my $u = build(9);
+    out(check($u));
+    core::arena_end();
+    my $g = [1, 2];
+    push(@{$g}, 3, 4, 5, 6, 7, 8, 9, 10);
+    my $h = [7];
+    unshift(@{$h}, 6);
+    if (scalar(@{$g}) == 10 && $g->[9] == 10 && $h->[0] == 6 && $h->[1] == 7) { out("ok"); } else { out("bad"); }
+    return 0;
+}

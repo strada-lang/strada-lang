@@ -614,6 +614,41 @@ func ret_norm_kind_of(int $rt) int {
 # ($rv, owned) say whether it is a list or one value, or "" when
 # nothing is needed. By the function's return type and the form the parser
 # stamped on the return (ast_return_form).
+# 1 when return-path cleanup code only releases `int` variables (and pops
+# cleanup slots): releasing an integer runs no DESTROY, so nothing can throw
+# while the return value is held and it needs no in-flight slot.
+func ret_cleanup_int_only(scalar $cg, str $code) int {
+    my int $pos = 0;
+    my int $n = length($code);
+    while ($pos < $n) {
+        # (two-argument index on the rest: the frozen bootstrap ignores
+        # index's third argument)
+        my int $semi = index(substr($code, $pos, $n - $pos), ";");
+        if ($semi < 0) { $semi = $n; } else { $semi = $semi + $pos; }
+        my int $st_lo = $pos;
+        my int $st_hi = $semi;
+        while ($st_lo < $st_hi && index(" \t\n", substr($code, $st_lo, 1)) >= 0) { $st_lo = $st_lo + 1; }
+        while ($st_hi > $st_lo && index(" \t\n", substr($code, $st_hi - 1, 1)) >= 0) { $st_hi = $st_hi - 1; }
+        $pos = $semi + 1;
+        if ($st_hi > $st_lo) {
+            my str $st = substr($code, $st_lo, $st_hi - $st_lo);
+            if ($st ne "strada_cleanup_pop()") {
+                my str $nm = "";
+                if (index($st, "strada_param_release(") == 0) {
+                    $nm = substr($st, 21, length($st) - 22);
+                } elsif (index($st, "strada_decref(") == 0) {
+                    $nm = substr($st, 14, length($st) - 15);
+                } else {
+                    return 0;
+                }
+                if (substr($st, length($st) - 1, 1) ne ")") { return 0; }
+                if (("" . $cg->{"int_vars"}->{$nm}) ne "1") { return 0; }
+            }
+        }
+    }
+    return 1;
+}
+
 func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
     my int $rn_kind = $cg->{"ret_norm_kind"} + 0;
     if ($rn_kind == 0) { return ""; }
@@ -3203,12 +3238,16 @@ func gen_statement(scalar $cg, scalar $stmt) void {
             scope_emit_all_cleanup($cg);
             my str $ret_cleanup_c = sb_to_string($cg->{"output_sb"});
             $cg->{"output_sb"} = $ret_saved_sb;
-            if (index($ret_cleanup_c, ";") >= 0) {
+            if (index($ret_cleanup_c, ";") >= 0 && ret_cleanup_int_only($cg, $ret_cleanup_c) == 1) {
+                emit($cg, $ret_cleanup_c);
+            } elsif (index($ret_cleanup_c, ";") >= 0) {
+                # A tagged integer needs no slot (it is never freed); the
+                # value is not changed by the cleanup, so push and pop agree.
                 emit_indent($cg);
-                emit($cg, "strada_inflight_push(" . $ret_var . ");\n");
+                emit($cg, "strada_inflight_push_rv(" . $ret_var . ");\n");
                 emit($cg, $ret_cleanup_c);
                 emit_indent($cg);
-                emit($cg, "strada_inflight_pop();\n");
+                emit($cg, "strada_inflight_pop_rv(" . $ret_var . ");\n");
             }
             if ($cg->{"has_local"} == 1) {
                 emit_indent($cg);
@@ -3624,14 +3663,17 @@ func gen_statement(scalar $cg, scalar $stmt) void {
             emit_indent($cg);
 
             if (length($catch_type) > 0) {
-                # Typed catch clause
+                # Typed catch clause (per-clause isa cache, strada_isa_cs)
+                my int $isa_id = $cg->{"tmp_counter"} + 0;
+                $cg->{"tmp_counter"} = $isa_id + 1;
                 if ($c == 0) {
-                    emit($cg, "if (strada_isa(__strada_exc, \"");
+                    emit($cg, "if (");
                 } else {
-                    emit($cg, "} else if (strada_isa(__strada_exc, \"");
+                    emit($cg, "} else if (");
                 }
+                emit($cg, "({ static StradaIsaSite __isas_" . $isa_id . "; strada_isa_cs(__strada_exc, \"");
                 emit($cg, $catch_type);
-                emit($cg, "\")) {\n");
+                emit($cg, "\", &__isas_" . $isa_id . "); })) {\n");
             } else {
                 # Catch-all clause
                 $has_catchall = 1;

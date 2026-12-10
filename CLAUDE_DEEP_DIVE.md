@@ -3520,3 +3520,33 @@ Performance rules learned the hard way (b942d9b doubled bench_binary_trees):
   refcount 1, so the cycle collector never sees a candidate.
 - Measure with instruction counts against a baseline worktree before pushing
   (`benchmarks/`, all of them; the regression showed in one of 22).
+
+## Compiled performance round (2026-12-10)
+
+Instruction counts (callgrind, `-O2`, against the commit before):
+
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| closures | 1,230,625,570 | 1,092,537,629 | -11.2% |
+| binary_trees | 4,055,598,944 | 2,589,564,576 | -36.1% |
+| oop_so | 3,078,960,268 | 2,549,624,522 | -17.2% |
+| sprintf | 8,569,681,315 | 6,708,679,716 | -21.7% |
+| exceptions | 1,623,311,225 | 1,178,971,068 | -27.4% |
+
+Where the time went, and what changed:
+
+- **Parameter release buffered cycle roots.** Every non-int parameter is increfed at entry and decref'd at return; the decref leaves `rc > 0`, which is the cycle collector's "candidate root" path. A recursive tree walk buffered every node it visited, then the collector scanned them. `strada_param_release` (header inline) is a plain decrement while other references remain (single-threaded, refcounted values), the rule `STRADA_CL_UNPIN` already used for closures. `emit_param_cleanup_lifo` emits it (modes 0 and 2).
+- **Small arrays.** `array_free_backbone` keeps blocks of capacity 1..8 (inline elements) on per-capacity free lists linked through `av->elements` (`array_compact_free[]`, cap `STRADA_ARRAY_COMPACT_POOL` = 16384 each), single-threaded only; `strada_array_new_cap` pops from them and resets elements/capacity/size/head/refcount. `strada_array_pool_cleanup` frees them.
+- **Out-of-line hot calls.** `strada_deref_array` (plain REF to an untied ARRAY) and `strada_closure_call0/1/2` (direct path when the arity matches) are header inlines behind function-like macros. The runtime keeps the exported symbols: the definitions are written `StradaArray* (strada_deref_array)(StradaValue *ref)`, which the macro does not expand, and an external `extern` redeclaration still compiles.
+- **Returns.** `ret_cleanup_int_only` (CodeGenStmt) recognizes a return cleanup made only of `strada_cleanup_pop()` and releases of `int` variables; such a return needs no inflight slot. Others use `strada_inflight_push_rv`/`pop_rv`, which skip tagged ints.
+- **Exceptions.** `strada_throw_value` used to `strada_to_str` the thrown value (an object's `""` overload or a `Pkg=HASH(0x..)` string) on every throw. It now sets `strada_exception_value`, frees the old message and leaves `strada_exception_msg` NULL; every reader (runtime, codegen, Perla) uses the message only when the value is NULL. The uncaught path builds the text. Typed catch emits `strada_isa_cs` with a function-scope `static StradaIsaSite`: hit when the object's `blessed_package` pointer (sticky interned) and `strada_mc_cache_gen` match the site's; `inherit()` and method registration bump the generation. Threaded programs call `strada_isa`.
+- **bless.** `strada_bless` interned the package name under the OOP lock on every call; a file-scope `bless_last_pkg` skips that for a repeat of the same name (single-threaded). Cleared by `strada_oop_cleanup` because the registry it points into is freed at exit.
+- **sprintf.** A literal format compiles to `strada_sprintf_site(&site, LIT, len, n, args...)`; the site holds the format value and the parsed `SpfPlan` (built by `spf_plan_build`, installed by CAS; the loser frees its copy), skipping the format-hash lookup. Literal string arguments are `STRADA_STR_LIT_SITE(&slot, LIT)`: one immortal value per site, created with `cur_arena` set to NULL so a request arena cannot neutralize it at `arena_end`. Owned arguments are pushed on the cleanup stack only when some later argument can throw or the program uses overloads or tie (`@spf_pushed`).
+- **int compound assignment.** `$i += $v` on an unboxed int with an untyped RHS went through `strada_to_num` and a saturating conversion. `int_ca_sv_rhs` picks `emit_int_ca_sv`, which calls `strada_int_arith_sv[_take]`: a tagged-int RHS is a wrapping uint64 add/sub/mul (the VM wraps too), anything else keeps the old double route. Not used when the program has overloads, the RHS is num-typed, a literal/binary op, or an unboxed variable.
+- **Generic `+ - *`.** The left operand goes on the cleanup stack only when the right operand can throw (`expr_cannot_throw`, which now accepts `/` by a nonzero literal) or the program has overloads/tie; the right operand only in the overload/tie case.
+- **Closures.** Anonymous functions start from a copy of the enclosing `int_vars`/`num_vars` (`copy_type_map`), so captured `int` variables keep int arithmetic; each closure parameter clears both entries first, so a parameter shadowing an int variable is not treated as int.
+- `benchmarks/run_benchmarks.sh` rebuilds `bench_oop_so_lib.so` on every run (a stale library from an older compiler measured the old code).
+
+Not done: a shared immortal undef for new array/hash leaf slots (`\$a[0]` must refer to the slot's own value); rewriting `$x = $x + y` into `+=` (the user's rule: performance is the programmer's choice, and `+=` is the cheap spelling); removing the scalar-context check on `int` method calls (about 5 instructions); changing bench_binary_trees to one arena (moves the gate baseline); the `setjmp` in try.
+
+Bootstrap trap: the frozen bootstrap compiles `index($s, $t, $pos)` as `index($s, $t)`. The first version of `ret_cleanup_int_only` advanced with the three-argument form and hung stage 1 of a full `make` (100% CPU). Search `substr($s, $pos, $n - $pos)` instead.

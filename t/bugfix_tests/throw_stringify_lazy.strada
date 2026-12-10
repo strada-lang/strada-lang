@@ -1,0 +1,54 @@
+# EXPECT: caught Boom|calls 0|text boom!|calls 1|typed Child|plain Base|after inherit Late|done|
+# A thrown value is not stringified at the throw (Perl: die keeps the value;
+# its "" overload runs when the text is read). Typed catch clauses cache
+# their class test per clause; inherit() at run time must still be seen.
+package Boom;
+our int $calls = 0;
+func new() scalar { my hash %s; return bless(\%s, "Boom"); }
+func str_of(scalar $self, scalar $o, scalar $sw) str { $calls = $calls + 1; return "boom!"; }
+func count() int { return $calls; }
+use overload '""' => "str_of";
+
+package Base;
+func new() scalar { my hash %s; return bless(\%s, "Base"); }
+package Child;
+extends Base;
+func new() scalar { my hash %s; return bless(\%s, "Child"); }
+package Late;
+func new() scalar { my hash %s; return bless(\%s, "Late"); }
+
+package main;
+
+func classify(scalar $v) str {
+    try {
+        throw $v;
+    } catch (Child $e) {
+        return "typed Child";
+    } catch (Base $e) {
+        return "plain Base";
+    } catch ($e) {
+        return "other";
+    }
+    return "none";
+}
+
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    try {
+        throw Boom::new();
+    } catch (Boom $e) {
+        out("caught " . ref($e));
+        out("calls " . Boom::count());
+        out("text " . $e);
+        out("calls " . Boom::count());
+    }
+    out(classify(Child::new()));
+    out(classify(Base::new()));
+    my $r = classify(Late::new());
+    inherit("Late", "Base");
+    if (classify(Late::new()) eq "plain Base") { out("after inherit Late"); } else { out("stale " . $r); }
+    out("done");
+    return 0;
+}

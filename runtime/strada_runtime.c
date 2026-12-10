@@ -4082,10 +4082,29 @@ static inline StradaValue **array_grow_elems(StradaArray *av, size_t newcap) {
     return sr_xrealloc(av->elements, newcap * sizeof(StradaValue*));
 }
 
-/* Free an array backbone: a compact block is a single free(); otherwise the
- * separately-allocated elements buffer is freed first. */
+/* Free lists of compact blocks, one per capacity 1..STRADA_ARRAY_COMPACT_MAX
+ * (single-threaded only; linked through av->elements). Small array literals
+ * ([a, b] tree nodes) are made and dropped in bulk, and malloc/free of their
+ * blocks was about a quarter of binary_trees. Each list holds at most
+ * STRADA_ARRAY_COMPACT_POOL blocks (16384 two-slot blocks are 896 KB). */
+#define STRADA_ARRAY_COMPACT_POOL 16384
+static StradaArray *array_compact_free[STRADA_ARRAY_COMPACT_MAX + 1];
+static int array_compact_free_n[STRADA_ARRAY_COMPACT_MAX + 1];
+
+/* Free an array backbone: a compact block is a single free() (or goes on its
+ * free list); otherwise the separately-allocated elements buffer is freed first. */
 static inline void array_free_backbone(StradaArray *av) {
-    if (!array_elems_inline(av)) free(av->elements);
+    if (!array_elems_inline(av)) {
+        free(av->elements);
+    } else if (!strada_threading_active && av->capacity >= 1
+               && av->capacity <= STRADA_ARRAY_COMPACT_MAX
+               && array_compact_free_n[av->capacity] < STRADA_ARRAY_COMPACT_POOL) {
+        size_t c = av->capacity;
+        av->elements = (StradaValue **)array_compact_free[c];
+        array_compact_free[c] = av;
+        array_compact_free_n[c]++;
+        return;
+    }
     free(av);
 }
 
@@ -4094,6 +4113,14 @@ static void strada_array_pool_cleanup(void) {
         array_free_backbone(strada_array_pool[i]);
     }
     strada_array_pool_count = 0;
+    for (int c = 1; c <= STRADA_ARRAY_COMPACT_MAX; c++) {
+        while (array_compact_free[c]) {
+            StradaArray *av = array_compact_free[c];
+            array_compact_free[c] = (StradaArray *)av->elements;
+            free(av);
+        }
+        array_compact_free_n[c] = 0;
+    }
 }
 
 StradaArray* strada_array_new(void) {
@@ -4123,6 +4150,17 @@ StradaArray* strada_array_new(void) {
  * allocation, so growth/free/pool paths are unchanged. */
 StradaArray* strada_array_new_cap(size_t cap) {
     if (cap < 1) cap = 1;
+    if (cap <= STRADA_ARRAY_COMPACT_MAX && !strada_threading_active && array_compact_free[cap]) {
+        StradaArray *av = array_compact_free[cap];
+        array_compact_free[cap] = (StradaArray *)av->elements;
+        array_compact_free_n[cap]--;
+        av->elements = (StradaValue **)((char *)av + sizeof(StradaArray));
+        av->capacity = cap;
+        av->size = 0;
+        av->head = 0;
+        av->refcount = 1;
+        return av;
+    }
     if (!strada_threading_active && strada_array_pool_count > 0) {
         StradaArray *av = strada_array_pool[--strada_array_pool_count];
         av->size = 0;
@@ -10129,9 +10167,23 @@ static void spf_op_spec(const SpfOp *op, char *spec) {
     *o = '\0';
 }
 
+static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
+                                                StradaValue **arg_arr,
+                                                int collected,
+                                                SpfPlan **site_plan);
 static StradaValue* strada_sprintf_sv_args(StradaValue *format_sv,
                                            StradaValue **arg_arr,
                                            int collected) {
+    return strada_sprintf_sv_args_site(format_sv, arg_arr, collected, NULL);
+}
+
+/* site_plan: a call site's own plan slot (strada_sprintf_site; the format
+ * there is a fixed literal), so the plan is found without hashing the
+ * format. Site plans are built once and kept for the life of the process. */
+static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
+                                                StradaValue **arg_arr,
+                                                int collected,
+                                                SpfPlan **site_plan) {
     char _tb[256];
     size_t format_len = 0;
     char *owned_fmt = NULL;
@@ -10220,15 +10272,30 @@ static StradaValue* strada_sprintf_sv_args(StradaValue *format_sv,
         const char *f = format_sv->value.pv;
         uint32_t flen = (uint32_t)STRADA_STR_BYTELEN(format_sv);
         if (flen == 0 && f[0]) flen = (uint32_t)strlen(f);
-        uint32_t h = 5381 ^ flen;
-        uint32_t hn = flen < 32 ? flen : 32;   /* memcmp verifies the rest */
-        for (uint32_t fi = 0; fi < hn; fi++) h = ((h << 5) + h) ^ (uint8_t)f[fi];
-        SpfPlan **slot = &spf_plan_tab[h & (SPF_PLAN_SLOTS - 1)];
-        SpfPlan *pl = *slot;
-        if (!pl || pl->hash != h || pl->len != flen || memcmp(pl->fmt, f, flen) != 0) {
-            SpfPlan *np = spf_plan_build(f, flen, h);
-            if (np) { spf_plan_free(pl); *slot = np; pl = np; }
-            else pl = NULL;
+        SpfPlan *pl = site_plan ? __atomic_load_n(site_plan, __ATOMIC_ACQUIRE) : NULL;
+        if (site_plan && !pl) {
+            SpfPlan *np = spf_plan_build(f, flen, 0);
+            if (np) {
+                SpfPlan *expect = NULL;
+                if (__atomic_compare_exchange_n(site_plan, &expect, np, 0,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    pl = np;
+                } else {
+                    spf_plan_free(np);
+                    pl = expect;
+                }
+            }
+        } else if (!site_plan) {
+            uint32_t h = 5381 ^ flen;
+            uint32_t hn = flen < 32 ? flen : 32;   /* memcmp verifies the rest */
+            for (uint32_t fi = 0; fi < hn; fi++) h = ((h << 5) + h) ^ (uint8_t)f[fi];
+            SpfPlan **slot = &spf_plan_tab[h & (SPF_PLAN_SLOTS - 1)];
+            pl = *slot;
+            if (!pl || pl->hash != h || pl->len != flen || memcmp(pl->fmt, f, flen) != 0) {
+                SpfPlan *np = spf_plan_build(f, flen, h);
+                if (np) { spf_plan_free(pl); *slot = np; pl = np; }
+                else pl = NULL;
+            }
         }
         if (pl && pl->simple) {
             int declined = 0;
@@ -11135,6 +11202,72 @@ StradaValue* strada_sprintf_sv(StradaValue *format_sv, int arg_count, ...) {
     }
     StradaValue *res = strada_sprintf_sv_args(format_sv, arg_arr, collected);
     strada_cleanup_drain_to(cmark);
+    return res;
+}
+
+/* A literal at a call site as one immortal string value, made on first use
+ * and kept in *slot. Made outside any open request arena (arena_end would
+ * neutralize it). Immortal strings are never changed in place (refcount 2). */
+StradaValue* strada_str_lit_site(StradaValue **slot, const char *s, size_t len) {
+    StradaValue *sv = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (sv) return sv;
+#ifdef STRADA_ARENA
+    StradaArena *saved_arena = cur_arena;
+    cur_arena = NULL;
+#endif
+    StradaValue *nv = strada_new_str_lit(s, len);
+#ifdef STRADA_ARENA
+    cur_arena = saved_arena;
+#endif
+    STRADA_MAKE_IMMORTAL_SV(nv);
+    StradaValue *expect = NULL;
+    if (!__atomic_compare_exchange_n(slot, &expect, nv, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* Another thread installed one first; nobody has seen ours. */
+        nv->flags &= (uint16_t)~STRADA_SVf_IMMORTAL;
+        nv->refcount = 1;
+        strada_decref(nv);
+        return expect;
+    }
+    return nv;
+}
+
+/* sprintf with a literal format: the site holds the format value and its
+ * parsed plan. Arguments as strada_sprintf_sv. */
+StradaValue* strada_sprintf_site(StradaSprintfSite *site, const char *fmt, size_t fmt_len,
+                                 int arg_count, ...) {
+    StradaValue *format_sv = strada_str_lit_site_il(&site->fmt, fmt, fmt_len);
+    StradaValue *arg_arr[256];
+    int collected = 0;
+    int cmark = strada_cleanup_mark();
+    {
+        va_list collect;
+        va_start(collect, arg_count);
+        for (int i = 0; i < arg_count && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); i++) {
+            StradaValue *a = va_arg(collect, StradaValue*);
+            if (a && !STRADA_IS_TAGGED_INT(a) && a->type == STRADA_ARRAY) {
+                if (SV_IS_TIED(a)) {
+                    int64_t n = strada_tied_array_fetchsize(a);
+                    for (int64_t j = 0; j < n && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); j++) {
+                        StradaValue *el = strada_tied_array_fetch(a, j);
+                        if (el && !STRADA_IS_TAGGED_INT(el)) strada_cleanup_push(el);
+                        arg_arr[collected++] = el ? el : strada_undef_static();
+                    }
+                } else {
+                    StradaArray *av = a->value.av;
+                    int n = av ? (int)strada_array_length(av) : 0;
+                    for (int j = 0; j < n && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); j++) {
+                        arg_arr[collected++] = strada_array_get(av, j);
+                    }
+                }
+            } else {
+                arg_arr[collected++] = a;
+            }
+        }
+        va_end(collect);
+    }
+    StradaValue *res = strada_sprintf_sv_args_site(format_sv, arg_arr, collected,
+                                                   (SpfPlan **)&site->plan);
+    if (strada_cleanup_mark() != cmark) strada_cleanup_drain_to(cmark);
     return res;
 }
 
@@ -13193,22 +13326,22 @@ void strada_throw_value(StradaValue *sv) {
     strada_regex_clear_subject_len();
     strada_snapshot_exception_trace();
 
-    /* Protect sv across strada_to_str(sv): a "" overload method may throw or
-     * re-enter exception state before returning. */
-    strada_inflight_push(sv);
-    char *msg = strada_to_str(sv);
-    strada_inflight_pop();
+    /* The value is the exception; its text is made only when something
+     * needs it (an uncaught throw below). Stringifying every thrown object
+     * here cost an snprintf per throw (Perl does not stringify at die
+     * either, so a "" overload runs when the text is read). Readers of
+     * strada_exception_msg use it only when strada_exception_value is
+     * NULL, so the message is cleared rather than left stale. */
 
     /* Detach old globals before decref/free in case DESTROY inspects/throws. */
     StradaValue *old_ev = strada_exception_value;
     strada_exception_value = sv;  /* Caller transfers ownership of sv */
+    char *old_msg = strada_exception_msg;
+    strada_exception_msg = NULL;
+    free(old_msg);
     if (old_ev) {
         strada_decref(old_ev);
     }
-
-    char *old_msg = strada_exception_msg;
-    strada_exception_msg = msg ? msg : strdup("");
-    free(old_msg);
 
     if (strada_in_try_block()) {
         int saved_td = strada_try_depth;
@@ -13245,7 +13378,10 @@ void strada_throw_value(StradaValue *sv) {
         }
         longjmp(strada_try_slot_at(saved_td - 1)->buf, 1);
     } else {
-        fprintf(stderr, "Uncaught exception: %s\n", strada_exception_msg ? strada_exception_msg : "(unknown)");
+        /* sv stays owned by strada_exception_value while a "" overload runs. */
+        char *msg = strada_to_str(sv);
+        strada_exception_msg = msg ? msg : strdup("");
+        fprintf(stderr, "Uncaught exception: %s\n", strada_exception_msg);
         strada_print_stack_trace(stderr);
         exit(1);
     }
@@ -20850,14 +20986,14 @@ StradaValue* strada_closure_call(StradaValue *closure, int argc, ...) {
      && !((StradaClosure *)(closure)->value.ptr)->is_void \
      && ((StradaClosure *)(closure)->value.ptr)->func_ptr)
 #define STRADA_CL_ARG(a) ((a) ? (a) : strada_undef_static())
-StradaValue* strada_closure_call0(StradaValue *closure) {
+StradaValue* (strada_closure_call0)(StradaValue *closure) {
     if (STRADA_CL_FAST(closure, 0)) {
         StradaClosure *cl = (StradaClosure *)closure->value.ptr;
         return ((StradaValue *(*)(StradaValue ***))cl->func_ptr)(cl->captures);
     }
     return strada_closure_call_argv(closure, 0, NULL);
 }
-StradaValue* strada_closure_call1(StradaValue *closure, StradaValue *a0) {
+StradaValue* (strada_closure_call1)(StradaValue *closure, StradaValue *a0) {
     if (STRADA_CL_FAST(closure, 1)) {
         StradaClosure *cl = (StradaClosure *)closure->value.ptr;
         return ((StradaValue *(*)(StradaValue ***, StradaValue *))cl->func_ptr)(cl->captures, STRADA_CL_ARG(a0));
@@ -20865,7 +21001,7 @@ StradaValue* strada_closure_call1(StradaValue *closure, StradaValue *a0) {
     StradaValue *argv[1] = { a0 };
     return strada_closure_call_argv(closure, 1, argv);
 }
-StradaValue* strada_closure_call2(StradaValue *closure, StradaValue *a0, StradaValue *a1) {
+StradaValue* (strada_closure_call2)(StradaValue *closure, StradaValue *a0, StradaValue *a1) {
     if (STRADA_CL_FAST(closure, 2)) {
         StradaClosure *cl = (StradaClosure *)closure->value.ptr;
         return ((StradaValue *(*)(StradaValue ***, StradaValue *, StradaValue *))cl->func_ptr)(
@@ -28437,7 +28573,7 @@ StradaValue* strada_deref_hash_value(StradaValue *ref) {
     return strada_empty_hash_static();
 }
 
-StradaArray* strada_deref_array(StradaValue *ref) {
+StradaArray* (strada_deref_array)(StradaValue *ref) {
     /* Get array from array reference for $ref->[index] */
     if (!ref || STRADA_IS_TAGGED_INT(ref)) return NULL;
 
@@ -31439,6 +31575,8 @@ static int oop_attr_class_count = 0;
 
 static OopPackage **oop_packages = NULL;  /* dynamic array of pointers */
 static int oop_package_count = 0;
+/* strada_bless's last class (see there); cleared with the registry. */
+static const char *bless_last_pkg = NULL;
 static int oop_package_cap = 0;
 
 /* Grow an inner dynamic array. Returns the new cap (>= needed); aborts on OOM.
@@ -31614,6 +31752,7 @@ static void strada_oop_cleanup(void) {
     oop_package_count = 0;
     oop_package_cap = 0;
     oop_attr_class_count = 0;
+    bless_last_pkg = NULL;
     __atomic_store_n(&oop_initialized, 0, __ATOMIC_RELEASE);
 }
 
@@ -31758,13 +31897,25 @@ StradaValue* strada_bless(StradaValue *ref, const char *package) {
                 (void*)ref, package, SV_BLESSED(ref) ? SV_BLESSED(ref) : "NULL");
     }
 
-    /* Initialize OOP system if needed */
-    oop_lock();
-    if (!__atomic_load_n(&oop_initialized, __ATOMIC_ACQUIRE)) strada_oop_init();
+    /* Last class blessed into (single-threaded only): a repeated class name
+     * skips the registry lookup and the intern-table probe. The cached
+     * pointer is a sticky intern and packages are never removed, so it
+     * stays valid; the name is compared by content because `package` may
+     * be a reused buffer. */
+    const char *interned = NULL;
+    if (!strada_threading_active && bless_last_pkg && strcmp(bless_last_pkg, package) == 0) {
+        interned = bless_last_pkg;
+    } else {
+        /* Initialize OOP system if needed */
+        oop_lock();
+        if (!__atomic_load_n(&oop_initialized, __ATOMIC_ACQUIRE)) strada_oop_init();
 
-    /* Ensure package exists in registry */
-    oop_get_or_create_package(package);
-    oop_unlock();
+        /* Ensure package exists in registry */
+        oop_get_or_create_package(package);
+        oop_unlock();
+        interned = strada_intern_str_sticky(package);
+        if (!strada_threading_active) bless_last_pkg = interned;
+    }
 
     /* Free old blessed_package if exists (skip release when immortal/cached) */
     if (SV_BLESSED(ref) && !ref->meta->blessed_immortal) {
@@ -31774,7 +31925,7 @@ StradaValue* strada_bless(StradaValue *ref, const char *package) {
     /* Set the blessed package — interned STICKY: pointer-identity-keyed
      * dispatch caches require class-name pointers to be stable forever. */
     StradaMetadata *meta = strada_ensure_meta(ref);
-    meta->blessed_package = strada_intern_str_sticky(package);
+    meta->blessed_package = (char *)interned;
     meta->blessed_immortal = 1;
 
     if (oop_attr_class_count > 0) oop_intern_obj_attr_keys(ref, package);

@@ -1,0 +1,33 @@
+# EXPECT: 7|8|2.5|12|-3|41|
+# A captured `int` (or `num`) variable keeps its type inside a closure: a
+# write there converts like a write in the enclosing function (it stored
+# the text "7abc"), and arithmetic on it takes the integer path.
+func make_adder(int $base) scalar {
+    my int $bias = $base * 2;
+    return fn (int $x) int { return $x + $bias; };
+}
+
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    my int $c = 0;
+    my $set = fn ($v) { $c = $v; };
+    $set->("7abc");
+    out($c);
+    my $bump = fn () int { $c = $c + 1; return $c; };
+    out($bump->());
+    my num $n = 0;
+    my $setn = fn ($v) { $n = $v; };
+    $setn->("2.5xyz");
+    out($n);
+    my $add = make_adder(5);
+    out($add->(2));
+    # a closure parameter of the same name is its own (untyped) variable
+    my $shadow = fn ($c) { return $c; };
+    out($shadow->(-3));
+    my int $k = 40;
+    my $inc = fn () { my $k = 1; return $k; };
+    out($k + $inc->());
+    return 0;
+}

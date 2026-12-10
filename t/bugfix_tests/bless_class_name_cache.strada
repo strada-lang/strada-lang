@@ -1,0 +1,28 @@
+# EXPECT: A B A C C|A::hi B::hi|3|
+# strada_bless remembers the last class name; a changing name (including a
+# reused buffer from a variable) must bless into the right class.
+package A;
+func hi(scalar $s) str { return "A::hi"; }
+package B;
+func hi(scalar $s) str { return "B::hi"; }
+package main;
+
+# (one output line: the bugfix runner compares stdout with the EXPECT text)
+func out(scalar $s) void { print($s . "|"); }
+
+func main() int {
+    my @names = ("A", "B", "A", "C", "C");
+    my @got = ();
+    foreach my $n (@names) {
+        my $cls = "" . $n;
+        my $o = bless({}, $cls);
+        push(@got, ref($o));
+    }
+    out(join(" ", @got));
+    out(bless({}, "A")->hi() . " " . bless([], "B")->hi());
+    my int $cnt = 0;
+    my $i = 0;
+    while ($i < 3) { my $o = bless({ "i" => $i }, $i % 2 == 0 ? "A" : "B"); $cnt = $cnt + 1; $i = $i + 1; }
+    out($cnt);
+    return 0;
+}

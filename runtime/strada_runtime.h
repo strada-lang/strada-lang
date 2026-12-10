@@ -971,6 +971,25 @@ void strada_printf_list(StradaValue *all);  /* printf(LIST): optional leading fi
 StradaHash *strada_hash_iter_reset(StradaHash *hv);  /* keys()/values(): reset each() */
 StradaValue *strada_scalar_ctx(StradaValue *sv);   /* scalar(X): count of an array/aref, else X */
 int64_t strada_num_to_i64_sat(double d);  /* NaN -> 0, out of range saturates */
+/* `my int $n; $n += EXPR` with an untyped EXPR: an integer value is
+ * integer arithmetic that wraps at 64 bits, like an int-typed EXPR and like
+ * the VM (the double route rounded above 2^53); any other value takes the
+ * double route and saturates, as before. The _take form releases an owned
+ * EXPR. */
+static inline int64_t strada_int_arith_sv(int64_t a, StradaValue *b, int op) {
+    if (STRADA_IS_TAGGED_INT(b)) {
+        uint64_t ua = (uint64_t)a, ub = (uint64_t)STRADA_TAGGED_INT_VAL(b);
+        return (int64_t)(op == 0 ? ua + ub : op == 1 ? ua - ub : ua * ub);
+    }
+    double bd = strada_to_num(b);
+    return strada_num_to_i64_sat(op == 0 ? (double)a + bd : op == 1 ? (double)a - bd : (double)a * bd);
+}
+static inline int64_t strada_int_arith_sv_take(int64_t a, StradaValue *b, int op) {
+    if (STRADA_IS_TAGGED_INT(b)) return strada_int_arith_sv(a, b, op);
+    int64_t r = strada_int_arith_sv(a, b, op);
+    strada_decref(b);
+    return r;
+}
 int64_t strada_str_to_i64(const char *p);
 int strada_to_bool(StradaValue *sv);
 
@@ -1382,6 +1401,27 @@ void strada_cleanup_restore(int mark); /* Restore to depth (no decref) */
 void strada_cleanup_drain_to(int mark); /* Drain to depth (with decref) */
 void strada_inflight_push(StradaValue *sv);
 void strada_inflight_pop(void);
+/* Return-path forms: a tagged integer is never freed, so it needs no slot. */
+static inline void strada_inflight_push_rv(StradaValue *sv) {
+    if (!STRADA_IS_TAGGED_INT(sv)) strada_inflight_push(sv);
+}
+static inline void strada_inflight_pop_rv(StradaValue *sv) {
+    if (!STRADA_IS_TAGGED_INT(sv)) strada_inflight_pop();
+}
+/* Literal at a call site as one immortal string value (made on first use).
+ * Used for sprintf formats and literal sprintf arguments. */
+StradaValue* strada_str_lit_site(StradaValue **slot, const char *s, size_t len);
+static inline StradaValue* strada_str_lit_site_il(StradaValue **slot, const char *s, size_t len) {
+    StradaValue *sv = STRADA_STATIC_PTR_LOAD(slot);
+    return sv ? sv : strada_str_lit_site(slot, s, len);
+}
+#define STRADA_STR_LIT_SITE(slot, LIT) strada_str_lit_site_il((slot), (LIT), sizeof(LIT) - 1)
+typedef struct StradaSprintfSite {
+    StradaValue *fmt;   /* the literal format, immortal */
+    void *plan;         /* its parsed plan (runtime-private) */
+} StradaSprintfSite;
+StradaValue* strada_sprintf_site(StradaSprintfSite *site, const char *fmt, size_t fmt_len,
+                                 int arg_count, ...);
 StradaValue *strada_mortal(StradaValue *sv);
 StradaValue *strada_mortal_copy(StradaValue *sv);
 size_t strada_tmps_mark(void);
@@ -1667,6 +1707,21 @@ StradaValue* strada_deref_inc(StradaValue *ref, int64_t delta, int is_prefix); /
 StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value, int sigil); /* %{$ref} = LIST, @{$ref} = LIST */
 StradaHash* strada_deref_hash(StradaValue *ref);      /* For $ref->{key} */
 StradaArray* strada_deref_array(StradaValue *ref);    /* For $ref->[index] */
+/* Fast path for $ref->[i]: a plain (not slot, not tied) reference to an
+ * array. Everything else goes to the out-of-line function, which keeps its
+ * exported name (written `(strada_deref_array)(...)` to bypass the macro). */
+static inline StradaArray* strada_deref_array_il(StradaValue *ref) {
+    if (ref && !STRADA_IS_TAGGED_INT(ref) && ref->type == STRADA_REF
+        && !(ref->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) {
+        StradaValue *t = ref->value.rv;
+        if (t && !STRADA_IS_TAGGED_INT(t) && t->type == STRADA_ARRAY
+            && (!t->meta || !t->meta->is_tied)) {
+            return t->value.av;
+        }
+    }
+    return (strada_deref_array)(ref);
+}
+#define strada_deref_array(r) strada_deref_array_il(r)
 StradaValue* strada_deref_hash_value(StradaValue *ref);  /* deref_hash() builtin */
 StradaValue* strada_deref_array_value(StradaValue *ref); /* deref_array() builtin */
 StradaValue* strada_anon_hash(int count, ...);        /* { key => val, ... } */
@@ -1708,6 +1763,38 @@ typedef struct StradaCallSite {
     int8_t has_mod;    /* 1 = method has modifiers in its MRO (skip fast path) */
 } StradaCallSite;
 extern uint32_t strada_mc_cache_gen;
+/* Per-site cache for a literal-class isa test (typed catch): the last
+ * blessed-package pointer seen and its answer, valid while
+ * strada_mc_cache_gen is unchanged (inherit() bumps it). */
+typedef struct StradaIsaSite {
+    const char *pkg;
+    uint32_t gen;
+    int result;
+} StradaIsaSite;
+int strada_isa(StradaValue *obj, const char *package);
+static inline int strada_isa_cs(StradaValue *obj, const char *package, StradaIsaSite *site) {
+    const char *bp = (obj && !STRADA_IS_TAGGED_INT(obj) && obj->meta) ? obj->meta->blessed_package : NULL;
+    if (bp && !strada_threading_active) {
+        if (site->pkg == bp && site->gen == strada_mc_cache_gen) return site->result;
+        int r = strada_isa(obj, package);
+        site->pkg = bp; site->gen = strada_mc_cache_gen; site->result = r;
+        return r;
+    }
+    return strada_isa(obj, package);
+}
+/* Release of a function parameter's entry reference at return. While other
+ * references remain this is a plain decrement, as STRADA_CL_UNPIN does for a
+ * called closure: the entry incref and this release cancel out, so the value
+ * is not offered to the cycle collector as a candidate root on every call
+ * (a recursive tree walk buffered every node it visited). */
+static inline void strada_param_release(StradaValue *v) {
+    if (!v || STRADA_IS_TAGGED_INT(v)) return;
+    if (!strada_threading_active && v->refcount > 1 && !STRADA_SV_IS_NONRC(v)) {
+        v->refcount--;
+        return;
+    }
+    strada_decref(v);
+}
 StradaValue* strada_method_call_cs(StradaValue *obj, const char *method, StradaValue *args, unsigned int method_hash, StradaCallSite *cs);
 STRADA_HOT_INLINE StradaValue* strada_method_call_cs0_il(StradaValue *obj, const char *method,
                                                          unsigned int method_hash, StradaCallSite *cs) {
@@ -1828,6 +1915,43 @@ StradaValue* strada_closure_call1(StradaValue *closure, StradaValue *a0);
 StradaValue* strada_closure_call2(StradaValue *closure, StradaValue *a0, StradaValue *a1);
 StradaValue* strada_closure_call3(StradaValue *closure, StradaValue *a0, StradaValue *a1, StradaValue *a2);
 StradaValue* strada_closure_call4(StradaValue *closure, StradaValue *a0, StradaValue *a1, StradaValue *a2, StradaValue *a3);
+/* Inline fast path of strada_closure_call0..4: a plain closure whose
+ * parameter count matches is called directly (no call into the runtime);
+ * anything else goes to the out-of-line function, which keeps its exported
+ * name (written `(strada_closure_callN)(...)` to bypass the macro). */
+#define STRADA_CL_FAST_IL(c, n) \
+    ((c) && !STRADA_IS_TAGGED_INT(c) && (c)->type == STRADA_CLOSURE && (c)->value.ptr \
+     && ((StradaClosure *)(c)->value.ptr)->param_count == (n) \
+     && !((StradaClosure *)(c)->value.ptr)->is_variadic \
+     && !((StradaClosure *)(c)->value.ptr)->is_func_ref \
+     && !((StradaClosure *)(c)->value.ptr)->is_void \
+     && ((StradaClosure *)(c)->value.ptr)->func_ptr)
+#define STRADA_CL_ARG_IL(a) ((a) ? (a) : strada_undef_static())
+static inline StradaValue* strada_closure_call0_il(StradaValue *c) {
+    if (STRADA_CL_FAST_IL(c, 0)) {
+        StradaClosure *cl = (StradaClosure *)c->value.ptr;
+        return ((StradaValue *(*)(StradaValue ***))cl->func_ptr)(cl->captures);
+    }
+    return (strada_closure_call0)(c);
+}
+static inline StradaValue* strada_closure_call1_il(StradaValue *c, StradaValue *a0) {
+    if (STRADA_CL_FAST_IL(c, 1)) {
+        StradaClosure *cl = (StradaClosure *)c->value.ptr;
+        return ((StradaValue *(*)(StradaValue ***, StradaValue *))cl->func_ptr)(cl->captures, STRADA_CL_ARG_IL(a0));
+    }
+    return (strada_closure_call1)(c, a0);
+}
+static inline StradaValue* strada_closure_call2_il(StradaValue *c, StradaValue *a0, StradaValue *a1) {
+    if (STRADA_CL_FAST_IL(c, 2)) {
+        StradaClosure *cl = (StradaClosure *)c->value.ptr;
+        return ((StradaValue *(*)(StradaValue ***, StradaValue *, StradaValue *))cl->func_ptr)(
+            cl->captures, STRADA_CL_ARG_IL(a0), STRADA_CL_ARG_IL(a1));
+    }
+    return (strada_closure_call2)(c, a0, a1);
+}
+#define strada_closure_call0(c) strada_closure_call0_il(c)
+#define strada_closure_call1(c, a0) strada_closure_call1_il(c, a0)
+#define strada_closure_call2(c, a0, a1) strada_closure_call2_il(c, a0, a1)
 /* The same, holding a reference to the closure for the duration of the call. */
 StradaValue* strada_closure_call0_pin(StradaValue *closure);
 StradaValue* strada_closure_call1_pin(StradaValue *closure, StradaValue *a0);
