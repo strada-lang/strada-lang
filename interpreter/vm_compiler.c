@@ -2664,6 +2664,8 @@ static void compile_array_init_expr(CompCtx *ctx, StradaValue *node, StradaValue
             one = 1;
         } else if (init_type == NI_TERNARY) {
             one = (vm_array_flatten_kind(ctx, init) == 0);
+        } else if (init_type == NI_UNDEF) {
+            one = 1;   /* my @a = (undef): one element (Perl) */
         }
         if (one) {
             vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);

@@ -1,0 +1,61 @@
+# EXPECT: x,3,1,1,-1,7,8,[],S,L,R,1,1,3,6,9,-1,0,0,y,2,1,T,3,z,1,w,1,1,2,1
+# An undef literal stored into a container ([undef], {k => undef}, $a[i] = undef)
+# is the shared immortal undef (compiled). Every way of changing an element in
+# place must leave other undefs alone. Also: my @a = (undef) / @a = undef is a
+# one-element array (Perl); it was a plain undef on both backends.
+func chk(str $what) void {
+    my @probe; my $u = $probe[5]; my @fresh = ([undef])->[0];
+    my $bad = "";
+    if (defined($u)) { $bad = $bad . " probe=" . $u; }
+    my $x; if (defined($x)) { $bad = $bad . " my=" . $x; }
+    if (length($bad) > 0) { say("CORRUPT after " . $what . ":" . $bad); exit(1); }
+}
+func main() int {
+    my @n; my $none = $n[99];
+    my @a; my %h; my @log = ();
+    $a[0] = undef; $a[0] .= "x"; chk(".= elem"); push(@log, $a[0]);
+    $a[1] = undef; $a[1] += 3; chk("+= elem"); push(@log, $a[1]);
+    $a[2] = undef; $a[2]++; chk("++ elem"); push(@log, $a[2]);
+    $a[3] = undef; ++$a[3]; chk("pre++"); push(@log, $a[3]);
+    $a[4] = undef; $a[4]--; chk("--"); push(@log, $a[4]);
+    $a[5] = undef; $a[5] //= 7; chk("//="); push(@log, $a[5]);
+    $a[6] = undef; $a[6] ||= 8; chk("||="); push(@log, $a[6]);
+    $a[7] = undef; $a[7] x= 2; chk("x="); push(@log, "[" . $a[7] . "]");
+    $a[8] = undef; chomp($a[8]); chk("chomp");
+    $a[9] = undef; chop($a[9]); chk("chop");
+    $a[10] = undef; $a[10] =~ s/^/S/; chk("s///"); push(@log, $a[10]);
+    $a[11] = undef; $a[11] =~ tr/a/b/; chk("tr");
+    $a[12] = undef; substr($a[12], 0, 0) = "L"; chk("lvalue substr"); push(@log, $a[12]);
+    $a[13] = undef; substr($a[13], 0, 0, "R"); chk("4-arg substr"); push(@log, $a[13]);
+    $a[14] = undef; push(@{$a[14]}, 1); chk("autoviv push"); push(@log, scalar(@{$a[14]}));
+    $a[15] = undef; $a[15]{k} = 1; chk("autoviv hash"); push(@log, $a[15]{k});
+    $a[16] = undef; $a[16][2] = 1; chk("autoviv array"); push(@log, scalar(@{$a[16]}));
+    $a[17] = undef; foreach my $e (@a[17]) { $e = 5; } chk("foreach alias");
+    $a[18] = undef; foreach (@a) { } $_ = 1 for ($a[18]); chk("for modifier alias");
+    $a[19] = undef;
+    $a[20] = undef; $a[20] |= 6; chk("|="); push(@log, $a[20]);
+    $a[21] = undef; $a[21] **= 2; chk("**=");
+    $a[22] = undef; $a[22] <<= 1; chk("<<=");
+    $a[23] = undef; my $r = \$a[23]; $$r = 9; chk("elem ref"); push(@log, $a[23]);
+    $a[24] = undef; $a[24] -= 1; chk("-="); push(@log, $a[24]);
+    $a[25] = undef; $a[25] *= 2; chk("*="); push(@log, $a[25]);
+    $a[26] = undef; $a[26] /= 1; chk("/="); push(@log, $a[26]);
+    $h{a} = undef; $h{a} .= "y"; chk("hash .="); push(@log, $h{a});
+    $h{b} = undef; $h{b} += 2; chk("hash +="); push(@log, $h{b});
+    $h{c} = undef; $h{c}++; chk("hash ++"); push(@log, $h{c});
+    $h{d} = undef; $h{d} =~ s/^/T/; chk("hash s///"); push(@log, $h{d});
+    $h{e} = undef; push(@{$h{e}}, 1); chk("hash autoviv push");
+    $h{f} = undef; $h{f}{g} = 1; chk("hash autoviv");
+    $h{g} = undef; chomp($h{g}); chk("hash chomp");
+    $h{i} = undef; $h{i} //= 3; chk("hash //="); push(@log, $h{i});
+    my @m = (undef, undef); @m = map { $_ . "m" } @m; chk("map");
+    my @g = (undef, undef); $_ .= "z" foreach @g; chk("foreach .="); push(@log, $g[0]);
+    my @s = (undef, undef); $_++ foreach @s; chk("foreach ++"); push(@log, $s[1]);
+    my @q = (undef); for my $e (@q) { $e .= "w"; } chk("for my .="); push(@log, $q[0]);
+    my $sc = undef; $sc .= "v"; chk("scalar .="); my $sd = undef; $sd++; chk("scalar ++");
+    my $se = undef; $se =~ s/^/V/; chk("scalar s///");
+    my @q1 = (undef); push(@log, scalar(@q1)); my @q2 = undef; push(@log, scalar(@q2));
+    push(@q1, 1); push(@log, scalar(@q1)); my @q3; @q3 = undef; push(@log, scalar(@q3));
+    say(join(",", @log));
+    return 0;
+}

@@ -6149,6 +6149,11 @@ func gen_expression(scalar $cg, scalar $expr) void {
 
     # Undef literal
     if ($type == NODE_UNDEF()) {
+        if ($expr->{"in_container"}) {
+            # stored into a container: the shared immortal undef
+            emit($cg, "strada_undef_static()");
+            return;
+        }
         emit($cg, "strada_new_undef()");
         return;
     }

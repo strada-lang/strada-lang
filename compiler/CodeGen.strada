@@ -2778,6 +2778,12 @@ func is_scalar_expr(scalar $expr) int {
         return 0;
     }
 
+    # undef is one value: my @a = (undef) has one element (Perl); it made
+    # @a a plain undef, so a later push was lost
+    if ($type == NODE_UNDEF()) {
+        return 1;
+    }
+
     # Literal values
     if ($type == NODE_INT_LITERAL() || $type == NODE_NUM_LITERAL() || $type == NODE_STR_LITERAL()) {
         return 1;

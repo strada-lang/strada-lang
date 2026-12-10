@@ -1030,6 +1030,9 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
         $node->{"value"} = ast_regex_value($value);
         if ($target) {
             my int $asg_tt = $target->{"type"};
+            if ($asg_tt == NODE_SUBSCRIPT() || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()) {
+                ast_mark_container_undef($value);
+            }
             if (($asg_tt == NODE_VARIABLE() && $target->{"sigil"} eq "$") || $asg_tt == NODE_SUBSCRIPT()
                 || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()) {
                 $node->{"value"} = ast_scalar_ctx_value($node->{"value"});
@@ -1178,6 +1181,7 @@ func ast_new_anon_hash() scalar {
 
 # Add pair to anonymous hash (string key)
 func ast_add_hash_pair(scalar $hash_node, str $key, scalar $value) void {
+    ast_mark_container_undef($value);
     my scalar $keys = $hash_node->{"keys"};
     my scalar $values = $hash_node->{"values"};
     my scalar $key_exprs = $hash_node->{"key_exprs"};
@@ -1189,6 +1193,7 @@ func ast_add_hash_pair(scalar $hash_node, str $key, scalar $value) void {
 
 # Add pair to anonymous hash (expression key, e.g. $var => value)
 func ast_add_hash_pair_expr(scalar $hash_node, scalar $key_expr, scalar $value) void {
+    ast_mark_container_undef($value);
     my scalar $keys = $hash_node->{"keys"};
     my scalar $values = $hash_node->{"values"};
     my scalar $key_exprs = $hash_node->{"key_exprs"};
@@ -1225,9 +1230,19 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
         ast_add_array_elem($arr_node, $pe->[1]);
         return;
     }
+    ast_mark_container_undef($elem);
     my scalar $elems = $arr_node->{"elements"};
     push($elems, $elem);
     $arr_node->{"element_count"} = $arr_node->{"element_count"} + 1;
+}
+
+# An `undef` literal stored straight into a container ([undef, undef],
+# {k => undef}, $a[i] = undef): the compiled code stores the shared
+# immortal undef instead of allocating one (2026-12-10). Paths that change
+# an element in place copy a shared value first (as they must for the
+# shared undef that out-of-range reads already store: $a[0] = $b[99]).
+func ast_mark_container_undef(scalar $v) void {
+    if ($v && ($v->{"type"} + 0) == NODE_UNDEF()) { $v->{"in_container"} = 1; }
 }
 
 # Create field access node (obj->field)
