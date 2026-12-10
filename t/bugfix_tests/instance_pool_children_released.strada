@@ -1,0 +1,41 @@
+# EXPECT: d1|d2|4|7|full|ok|
+# VM-SKIP: the VM runs DESTROY at collection time, not at the last reference
+# Objects of a class without DESTROY go back to the class's instance pool
+# when freed. Their attribute values are released at that moment (a child
+# object's DESTROY runs, a string or array is freed), a reused object takes
+# the new constructor's values, and a full pool (256) frees normally.
+
+package Child;
+has ro str $tag;
+func DESTROY(scalar $self) void { print($self->tag() . "|"); }
+
+package Holder;
+has rw scalar $item;
+has rw int $n = 0;
+
+package main;
+
+func main() int {
+    my scalar $h = Holder::new("item", Child::new("tag", "d1"), "n", 1);
+    $h = undef;
+    my scalar $h2 = Holder::new("item", Child::new("tag", "d2"), "n", 2);
+    $h2 = undef;
+    my scalar $h3 = Holder::new("item", [1, 2, 3, 4], "n", 3);
+    print(scalar(@{$h3->item()}) . "|");
+    my scalar $h4 = Holder::new("item", "x", "n", 7);
+    print($h4->n() . "|");
+    my array @many;
+    my int $i = 0;
+    while ($i < 600) { push(@many, Holder::new("item", "s" . $i, "n", $i)); $i++; }
+    @many = ();
+    $i = 0;
+    my int $bad = 0;
+    while ($i < 600) {
+        my scalar $o = Holder::new("item", "t" . $i, "n", $i);
+        if ($o->item() ne "t" . $i || $o->n() != $i) { $bad++; }
+        $i++;
+    }
+    print(($bad == 0 ? "full" : "bad") . "|");
+    say("ok|");
+    return 0;
+}

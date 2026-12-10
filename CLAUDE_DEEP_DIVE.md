@@ -3568,3 +3568,23 @@ Shared undef, measured: with the two `strada_new_undef()` of `[undef, undef]` in
 **Shared undef (done the same day).** `ast_mark_container_undef` flags an `undef` literal that is an element of a list/array literal, a hash-literal value, or the value of an element `=`; `gen_expression` emits `strada_undef_static()` for it. The VM ignores the flag. Before the change, a test stored the shared undef with `$a[i] = $b[99]` (an out-of-range read returns it) and ran every in-place element operation, checking after each that a fresh `my $x` and an out-of-range read were still undef: all passed on both backends, so the change needed no runtime work. The same test with `undef` literals is `t/bugfix_tests/shared_undef_in_containers.strada`. Measured: bench_binary_trees 2,589,564,612 -> 2,190,146,524. Also fixed: `my @a = (undef)` was a plain undef (`is_scalar_expr` did not count NODE_UNDEF; VM `compile_array_init_expr`).
 
 Bootstrap trap: the frozen bootstrap compiles `index($s, $t, $pos)` as `index($s, $t)`. The first version of `ret_cleanup_int_only` advanced with the three-argument form and hung stage 1 of a full `make` (100% CPU). Search `substr($s, $pos, $n - $pos)` instead.
+
+## Class-instance pool, cheaper free and reuse (2026-12-10)
+
+bench_oop: 558,759,323 -> 486,859,644 instructions (-12.9%); no other benchmark moved by more than 0.6%. Runtime only (`runtime/strada_runtime.c`).
+
+Profile before: about 465 instructions per object (create, one method call, free), a third of it in `strada_free_value` and the pool push. Changes:
+
+- **Pool lookup remembers its last hit** (`strada_instance_pool_last`). `strada_instance_pool_cleanup` sets every pool's `pkg` to NULL, so a stale pointer simply misses.
+- **`has_no_destroy_cached` tries its last hit first** (`no_destroy_last`, an index checked against `no_destroy_count`, which `method_cache_invalidate` zeroes).
+- **Pooled constructors no longer release the old slot values.** The pool always leaves `strada_undef_static()` (or NULL) in every slot it parks, so the `strada_decref` of each slot in `strada_new_blessed_{1,2,3}attr_hv_take`'s pooled path did nothing (3.6M calls in bench_oop).
+- **Push checks split** into `strada_instance_pool_ok` (meta fields as one combined test: the three flag bytes, the six pointers OR'd, `regex_pos`; hash not shared; pool exists and has room) and `strada_instance_pool_store` (release values, park). The checks `strada_free_value` already made (type, blessed package, no DESTROY, not destroying, no `ext_destroy`, no destroy hook, single-threaded, not draining) are not repeated.
+
+Tried and dropped (bench gate):
+- Splitting `strada_free_value` into a small front (pool case) and a `noinline` slow part. bench_oop -2% more, but every other free paid an extra call: 16 of 42 benchmarks +1-4%.
+- Trying the pool from `strada_decref`'s drop to zero, before `strada_free_value`: slower on every benchmark measured, bench_oop included.
+- Forcing `has_no_destroy_cached` inline: about 0.3% on benchmarks that free many plain values.
+
+Ideas not done: one check of `$self` per method instead of per attribute read (about 4% of bench_oop; needs proof nothing between the reads changes the object); slot caches for literal-key reads of plain hashes (`$self->{"n"}`, Perl-style classes such as bench_oop_so's); escape analysis for objects that never leave a block (the only route to Go's numbers on bench_oop).
+
+Test: `t/bugfix_tests/instance_pool_children_released.strada` (a pooled object's values are released when it is freed, reuse takes the new values, a full pool frees normally; VM-SKIP, since the VM runs DESTROY at collection time).

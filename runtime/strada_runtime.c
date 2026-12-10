@@ -868,9 +868,19 @@ typedef struct {
 static StradaInstancePool strada_instance_pools[STRADA_INSTANCE_POOL_TABLE_SIZE];
 static int strada_instance_pool_draining = 0;
 
+/* Last pool found (single-threaded use only, like the pools themselves).
+ * strada_instance_pool_cleanup sets every pkg to NULL, so a stale entry
+ * simply misses. */
+static StradaInstancePool *strada_instance_pool_last;
+
 static StradaInstancePool *strada_instance_pool_lookup(const char *pkg) {
+    StradaInstancePool *last = strada_instance_pool_last;
+    if (last && last->pkg == pkg) return last;
     for (int i = 0; i < STRADA_INSTANCE_POOL_TABLE_SIZE; i++) {
-        if (strada_instance_pools[i].pkg == pkg) return &strada_instance_pools[i];
+        if (strada_instance_pools[i].pkg == pkg) {
+            strada_instance_pool_last = &strada_instance_pools[i];
+            return &strada_instance_pools[i];
+        }
     }
     return NULL;
 }
@@ -887,40 +897,56 @@ static StradaInstancePool *strada_instance_pool_get_or_create(const char *pkg) {
     return NULL;  /* Table full — degrade to normal free */
 }
 
-/* Returns 1 if pooled (caller skips the rest of strada_free_value),
- * 0 if not pooled (caller frees normally). */
-static int strada_instance_pool_push(StradaValue *sv) {
-    if (strada_threading_active || strada_instance_pool_draining) return 0;
+/* The pool functions below assume their caller (strada_free_value) has
+ * checked: a STRADA_HASH with a blessed package
+ * that has no DESTROY, not destroying, no ext_destroy, no destroy hook,
+ * single-threaded, not draining. */
+
+/* The object-side half of the push checks, without side effects: 1 when
+ * sv may go into its class pool and the pool has room. */
+static inline int strada_instance_pool_ok(StradaValue *sv) {
     /* Perla registers a destroy hook that does per-object bookkeeping
      * (removing from a global blessed registry, dispatching user DESTROYs
      * via its own method table). Skipping the hook would leave stale
-     * registry entries pointing at recycled SVs. Disable pooling whenever
-     * any destroy hook is installed. */
-    if (strada_destroy_hook || strada_no_pool) return 0;
-    if (sv->type != STRADA_HASH) return 0;
+     * registry entries pointing at recycled SVs; the caller checks
+     * strada_destroy_hook. */
+    if (strada_no_pool) return 0;
     StradaMetadata *m = sv->meta;
-    if (!m || !m->blessed_package) return 0;
-    if (m->is_tied || m->is_weak || m->is_hash_locked || m->is_destroying) return 0;
-    if (m->tied_obj || m->struct_name || m->locked_keys) return 0;
-    if (m->glob_scalar_slot || m->tied_cache || m->tied_each_key) return 0;
-    if (m->ext_destroy) return 0;
-    /* Skip if any non-pkg metadata is set (overload tables, regex pos, etc.) */
-    if (m->regex_pos != -1) return 0;
+    if ((m->is_tied | m->is_weak | m->is_hash_locked) ||
+        ((uintptr_t)m->tied_obj | (uintptr_t)m->struct_name | (uintptr_t)m->locked_keys |
+         (uintptr_t)m->glob_scalar_slot | (uintptr_t)m->tied_cache |
+         (uintptr_t)m->tied_each_key) || m->regex_pos != -1)
+        return 0;
     StradaHash *hv = sv->value.hv;
     if (!hv || hv->refcount > 1) return 0;
     StradaInstancePool *p = strada_instance_pool_get_or_create(m->blessed_package);
-    if (!p || p->count >= STRADA_INSTANCE_POOL_SIZE) return 0;
+    return p && p->count < STRADA_INSTANCE_POOL_SIZE;
+}
+
+/* Park sv in its class pool; strada_instance_pool_ok(sv) must be true.
+ * Returns 0 (sv not pooled, refcount 0) if the pool filled meanwhile. */
+static int strada_instance_pool_store(StradaValue *sv) {
+    StradaHash *hv = sv->value.hv;
+    StradaInstancePool *p = strada_instance_pool_get_or_create(sv->meta->blessed_package);
     /* Release child values immediately (so closures, handles, cycles aren't
      * pinned in the pool), keeping key slots intact with undef_static() for
      * shape reuse on pop. Hold sv non-zero while decref'ing children in case
      * destruction allocates/frees instances of the same class. */
     sv->flags |= STRADA_SVf_POOLED;
     sv->refcount = 2;
-    for (size_t i = 0; i < hv->next_slot; i++) {
-        if (hv->entries[i].key && hv->entries[i].value) {
-            StradaValue *old = hv->entries[i].value;
-            hv->entries[i].value = strada_undef_static();
-            if (!STRADA_IS_TAGGED_INT(old)) strada_decref(old);
+    StradaValue *undef_s = strada_undef_static();
+    StradaHashEntry *ents = hv->entries;
+    size_t n = hv->next_slot;
+    for (size_t i = 0; i < n; i++) {
+        StradaValue *old = ents[i].value;
+        if (old && ents[i].key) {
+            ents[i].value = undef_s;
+            if (!STRADA_IS_TAGGED_INT(old)) {
+                strada_decref(old);
+                /* A child's destruction may have changed the hash. */
+                ents = hv->entries;
+                n = hv->next_slot;
+            }
         }
     }
     hv->iter_index = 0;
@@ -931,6 +957,12 @@ static int strada_instance_pool_push(StradaValue *sv) {
     }
     p->slots[p->count++] = sv;
     return 1;
+}
+
+/* Returns 1 if pooled (caller skips the rest of strada_free_value),
+ * 0 if not pooled (caller frees normally). */
+static int strada_instance_pool_push(StradaValue *sv) {
+    return strada_instance_pool_ok(sv) && strada_instance_pool_store(sv);
 }
 
 /* Pop one pooled instance for the given package. Returns NULL when the
@@ -17793,7 +17825,8 @@ void strada_free_value(StradaValue *sv) {
     /* Class-instance pool fast path: a directly-blessed hash with a
      * pkg known to have no DESTROY, no weak/tied/locked state, and
      * nothing in meta but the bless tag can be parked in the per-class
-     * pool and reused by the next Pkg::new with the same shape. */
+     * pool and reused by the next Pkg::new with the same shape.
+     * strada_instance_pool_push relies on these checks. */
     int did_forget_weak = 0;
     if (!skip_destroy && !strada_destroy_hook && sv->type == STRADA_HASH && sv->meta && sv->meta->blessed_package &&
         !sv->meta->ext_destroy && !strada_threading_active && !strada_instance_pool_draining &&
@@ -27311,7 +27344,6 @@ StradaValue* strada_new_blessed_1attr_hv_take(
         if (pooled) {
             StradaHash *phv = pooled->value.hv;
             if (phv->num_entries == 1 && phv->entries[0].key == k1) {
-                strada_decref(phv->entries[0].value);
                 phv->entries[0].value = v1;
                 return pooled;
             }
@@ -27372,9 +27404,7 @@ StradaValue* strada_new_blessed_2attr_hv_take(
             if (phv->num_entries == 2 &&
                 phv->entries[0].key == k1 &&
                 phv->entries[1].key == k2) {
-                strada_decref(phv->entries[0].value);
                 phv->entries[0].value = v1;
-                strada_decref(phv->entries[1].value);
                 phv->entries[1].value = v2;
                 return pooled;
             }
@@ -27503,11 +27533,8 @@ StradaValue* strada_new_blessed_3attr_hv_take(
                 phv->entries[0].key == k1 &&
                 phv->entries[1].key == k2 &&
                 phv->entries[2].key == k3) {
-                strada_decref(phv->entries[0].value);
                 phv->entries[0].value = v1;
-                strada_decref(phv->entries[1].value);
                 phv->entries[1].value = v2;
-                strada_decref(phv->entries[2].value);
                 phv->entries[2].value = v3;
                 return pooled;
             }
@@ -33553,11 +33580,16 @@ const char* strada_get_method_package(void) {
 #define NO_DESTROY_CACHE_SIZE 64
 static const char *no_destroy_cache[NO_DESTROY_CACHE_SIZE];
 static int no_destroy_count = 0;
+static int no_destroy_last = 0;
 
 static int has_no_destroy_cached(const char *pkg) {
-    /* Pointer comparison only — interned strings have unique pointers */
-    for (int i = 0; i < no_destroy_count; i++) {
-        if (no_destroy_cache[i] == pkg) return 1;
+    /* Pointer comparison only — interned strings have unique pointers.
+     * no_destroy_count == 0 (method_cache_invalidate) empties the cache,
+     * last hit included. */
+    int n = no_destroy_count;
+    if (n > 0 && no_destroy_last < n && no_destroy_cache[no_destroy_last] == pkg) return 1;
+    for (int i = 0; i < n; i++) {
+        if (no_destroy_cache[i] == pkg) { no_destroy_last = i; return 1; }
     }
     return 0;
 }
