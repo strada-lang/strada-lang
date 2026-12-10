@@ -612,6 +612,12 @@ the small-hash pool) says the header owns that inline storage:
 because a separately allocated index or entries array may sit right after
 the header with some allocators (2026-11-21).
 
+Handle names (2026-12-10): `meta->struct_name` is normally a `strdup`'d
+string, but StringBuilders share one static string, `strada_sb_kind`. That
+makes the `sb::` handle check (`strada_sb_handle_ok`) a pointer compare,
+with a `strcmp` fallback for copied names. Free `struct_name` only through
+`strada_struct_name_free`, which skips the static string.
+
 ### Leak Test Suite
 
 Run leak tests with: `./t/leak_tests/run_leak_tests.sh` (117 tests, incl. `test_threads_cycles` — multithreaded cycle collection)

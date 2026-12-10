@@ -8057,8 +8057,18 @@ static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8
         frame = &vm->frames[vm->frame_count - 1]; \
         sp = vm->stack_top; \
     } while(0)
-        VMValue args_stk[16];
-        for (int i = 0; i < 16; i++) args_stk[i] = VM_UNDEF_VAL;
+        VMValue args_stk[16] __attribute__((aligned(16)));
+        /* Slots past argc read as undef (VM_UNDEF_VAL is 0). Eight 16-byte
+         * stores: gcc turns a memset or a loop here into `rep stos`, which
+         * costs a builtin call about 20 instructions. */
+        {
+            _Static_assert(VM_UNDEF_VAL == 0 && sizeof(VMValue) == 8, "args_stk zeroing assumes 8-byte undef 0");
+            typedef unsigned long long vm_z2 __attribute__((vector_size(16)));
+            vm_z2 *z = (vm_z2 *)(void *)args_stk;
+            const vm_z2 zero = {0, 0};
+            z[0] = zero; z[1] = zero; z[2] = zero; z[3] = zero;
+            z[4] = zero; z[5] = zero; z[6] = zero; z[7] = zero;
+        }
         VMValue *args = (argc > 16) ? malloc((size_t)argc * sizeof(VMValue)) : args_stk;
         for (int i = argc - 1; i >= 0; i--) {
             args[i] = SP_POP();

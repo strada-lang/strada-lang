@@ -566,6 +566,13 @@ static void strada_meta_pool_cleanup(void) {
 #define SV_BLESSED(sv) ((!STRADA_IS_TAGGED_INT(sv) && (sv)->meta) ? (sv)->meta->blessed_package : NULL)
 #endif
 #define SV_STRUCT_NAME(sv) ((!STRADA_IS_TAGGED_INT(sv) && (sv)->meta) ? (sv)->meta->struct_name : NULL)
+/* StringBuilders share this one name string instead of a strdup'd copy, so
+ * the sb:: handle check is a pointer compare (strada_handle_is). Anything that
+ * frees meta->struct_name must go through strada_struct_name_free. */
+static char strada_sb_kind[] = "StringBuilder";
+static inline void strada_struct_name_free(char *p) {
+    if (p != strada_sb_kind) free(p);
+}
 #define SV_TIED_OBJ(sv) ((!STRADA_IS_TAGGED_INT(sv) && (sv)->meta) ? (sv)->meta->tied_obj : NULL)
 
 /* Forward declaration — defined in async section below */
@@ -17828,7 +17835,7 @@ void strada_free_value(StradaValue *sv) {
                 free(sv->value.ptr);
             }
             if (SV_STRUCT_NAME(sv)) {
-                free(sv->meta->struct_name);
+                strada_struct_name_free(sv->meta->struct_name);
             }
             break;
         case STRADA_CPOINTER: {
@@ -17872,7 +17879,7 @@ void strada_free_value(StradaValue *sv) {
              * is recycled into meta_pool with the leaked name pointer
              * still attached. */
             if (SV_STRUCT_NAME(sv)) {
-                free(sv->meta->struct_name);
+                strada_struct_name_free(sv->meta->struct_name);
                 sv->meta->struct_name = NULL;
             }
             break;
@@ -18601,7 +18608,7 @@ static void cc_free_shell(StradaValue *sv) {
         case STRADA_CSTRUCT:
             if (sv->value.ptr) free(sv->value.ptr);
             if (SV_STRUCT_NAME(sv)) {
-                free(sv->meta->struct_name);
+                strada_struct_name_free(sv->meta->struct_name);
                 sv->meta->struct_name = NULL;
             }
             break;
@@ -18639,7 +18646,7 @@ static void cc_free_shell(StradaValue *sv) {
                 sv->value.ptr = NULL;
             }
             if (SV_STRUCT_NAME(sv)) {
-                free(sv->meta->struct_name);
+                strada_struct_name_free(sv->meta->struct_name);
                 sv->meta->struct_name = NULL;
             }
             break;
@@ -19117,7 +19124,7 @@ static void arena_release_backbone(StradaValue *sv) {
             break;
         case STRADA_CSTRUCT:
             if (sv->value.ptr) free(sv->value.ptr);
-            if (SV_STRUCT_NAME(sv)) free(sv->meta->struct_name);
+            if (SV_STRUCT_NAME(sv)) strada_struct_name_free(sv->meta->struct_name);
             break;
         case STRADA_CPOINTER: {
             const char *sn = SV_STRUCT_NAME(sv);
@@ -19145,7 +19152,7 @@ static void arena_release_backbone(StradaValue *sv) {
                     }
                 }
             }
-            if (SV_STRUCT_NAME(sv)) { free(sv->meta->struct_name); sv->meta->struct_name = NULL; }
+            if (SV_STRUCT_NAME(sv)) { strada_struct_name_free(sv->meta->struct_name); sv->meta->struct_name = NULL; }
             break;
         }
         case STRADA_CLOSURE:
@@ -21032,9 +21039,9 @@ StradaValue* strada_thread_create(StradaValue *closure) {
 /* A thread/mutex/cond builtin must get its own handle kind: they all are
  * CPOINTERs, and a StringBuilder or a mutex passed to thread::join was
  * reinterpreted as the wrong struct (hangs, heap over-reads, wrong frees). */
-static int strada_handle_is(StradaValue *v, const char *kind) {
+static inline int strada_handle_is(StradaValue *v, const char *kind) {
     const char *sn = SV_STRUCT_NAME(v);
-    return sn && strcmp(sn, kind) == 0;
+    return sn && (sn == kind || strcmp(sn, kind) == 0);
 }
 
 StradaValue* strada_thread_join(StradaValue *thread_val) {
@@ -26814,7 +26821,7 @@ StradaValue* strada_sb_new(void) {
     sv->type = STRADA_CPOINTER;
     sv->refcount = 1;
     sv->value.ptr = sb;
-    strada_ensure_meta(sv)->struct_name = strdup("StringBuilder");
+    strada_ensure_meta(sv)->struct_name = strada_sb_kind;
     sv->struct_size = sizeof(StradaStringBuilder);
     return sv;
 }
@@ -26836,13 +26843,39 @@ StradaValue* strada_sb_new_cap(StradaValue *capacity) {
     sv->type = STRADA_CPOINTER;
     sv->refcount = 1;
     sv->value.ptr = sb;
-    strada_ensure_meta(sv)->struct_name = strdup("StringBuilder");
+    strada_ensure_meta(sv)->struct_name = strada_sb_kind;
     sv->struct_size = sizeof(StradaStringBuilder);
     return sv;
 }
 
+/* sb:: handle check: a builder made by sb::new carries strada_sb_kind itself,
+ * so the hot case is one pointer compare; a copied name (clone) compares the
+ * text out of line. Callers have already checked tagged int and CPOINTER. */
+static __attribute__((noinline, cold)) int strada_sb_kind_slow(StradaValue *v) {
+    const char *sn = SV_STRUCT_NAME(v);
+    return sn && strcmp(sn, strada_sb_kind) == 0;
+}
+static inline int strada_sb_handle_ok(StradaValue *v) {
+    if (__builtin_expect(v->meta && v->meta->struct_name == strada_sb_kind, 1)) return 1;
+    return strada_sb_kind_slow(v);
+}
+/* Make room for LEN more bytes plus the NUL (doubling); aborts on overflow. */
+static __attribute__((noinline)) void strada_sb_grow(StradaStringBuilder *sb, size_t len) {
+    if (len > SIZE_MAX - sb->length - 1) {
+        fprintf(stderr, "strada: StringBuilder capacity overflow\n");
+        abort();
+    }
+    size_t need = sb->length + len + 1;
+    while (need > sb->capacity) {
+        size_t next_cap = (sb->capacity > SIZE_MAX / 2) ? need : sb->capacity * 2;
+        if (next_cap < need) next_cap = need;
+        sb->buffer = sr_xrealloc(sb->buffer, next_cap);
+        sb->capacity = next_cap;
+    }
+}
+
 void strada_sb_append(StradaValue *sb_val, StradaValue *str_val) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder")) return;
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val)) return;
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (!sb) return;
 
@@ -26853,19 +26886,8 @@ void strada_sb_append(StradaValue *sb_val, StradaValue *str_val) {
     const char *str = strada_sv_raw_bytes_flags(str_val, _tb, sizeof(_tb), &len, &owned, &u8);
     if (u8) sb->utf8 = 1;
 
-    if (len > SIZE_MAX - sb->length - 1) {
-        free(owned);
-        fprintf(stderr, "strada: StringBuilder capacity overflow\n");
-        abort();
-    }
-    size_t need = sb->length + len + 1;
-    /* Grow buffer if needed (double capacity) */
-    while (need > sb->capacity) {
-        size_t next_cap = (sb->capacity > SIZE_MAX / 2) ? need : sb->capacity * 2;
-        if (next_cap < need) next_cap = need;
-        sb->buffer = sr_xrealloc(sb->buffer, next_cap);
-        sb->capacity = next_cap;
-    }
+    /* capacity > length always (room for the NUL), so this cannot wrap */
+    if (__builtin_expect(len >= sb->capacity - sb->length, 0)) strada_sb_grow(sb, len);
 
     if (len > 0) memcpy(sb->buffer + sb->length, str, len);
     sb->length += len;
@@ -26874,24 +26896,13 @@ void strada_sb_append(StradaValue *sb_val, StradaValue *str_val) {
 }
 
 void strada_sb_append_str(StradaValue *sb_val, const char *str) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder") || !str) return;
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val) || !str) return;
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (!sb) return;
 
     size_t len = strlen(str);
-    if (len > SIZE_MAX - sb->length - 1) {
-        fprintf(stderr, "strada: StringBuilder capacity overflow\n");
-        abort();
-    }
-    size_t need = sb->length + len + 1;
-
-    /* Grow buffer if needed (double capacity) */
-    while (need > sb->capacity) {
-        size_t next_cap = (sb->capacity > SIZE_MAX / 2) ? need : sb->capacity * 2;
-        if (next_cap < need) next_cap = need;
-        sb->buffer = sr_xrealloc(sb->buffer, next_cap);
-        sb->capacity = next_cap;
-    }
+    /* capacity > length always (room for the NUL), so this cannot wrap */
+    if (__builtin_expect(len >= sb->capacity - sb->length, 0)) strada_sb_grow(sb, len);
 
     memcpy(sb->buffer + sb->length, str, len);
     sb->length += len;
@@ -26899,7 +26910,7 @@ void strada_sb_append_str(StradaValue *sb_val, const char *str) {
 }
 
 StradaValue* strada_sb_to_string(StradaValue *sb_val) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder")) return strada_new_str("");
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val)) return strada_new_str("");
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (!sb) return strada_new_str("");
 
@@ -26909,7 +26920,7 @@ StradaValue* strada_sb_to_string(StradaValue *sb_val) {
 }
 
 StradaValue* strada_sb_length(StradaValue *sb_val) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder")) return strada_new_int(0);
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val)) return strada_new_int(0);
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (!sb) return strada_new_int(0);
 
@@ -26917,7 +26928,7 @@ StradaValue* strada_sb_length(StradaValue *sb_val) {
 }
 
 void strada_sb_clear(StradaValue *sb_val) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder")) return;
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val)) return;
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (!sb) return;
 
@@ -26927,7 +26938,7 @@ void strada_sb_clear(StradaValue *sb_val) {
 }
 
 void strada_sb_free(StradaValue *sb_val) {
-    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_handle_is(sb_val, "StringBuilder")) return;
+    if (!sb_val || STRADA_IS_TAGGED_INT(sb_val) || sb_val->type != STRADA_CPOINTER || !strada_sb_handle_ok(sb_val)) return;
     StradaStringBuilder *sb = (StradaStringBuilder*)sb_val->value.ptr;
     if (sb) {
         free(sb->buffer);
@@ -27521,7 +27532,7 @@ static void strada_release_payload(StradaValue *sv) {
         case STRADA_CSTRUCT:
             if (old_ptr) free(old_ptr);
             if (SV_STRUCT_NAME(sv)) {
-                free(sv->meta->struct_name);
+                strada_struct_name_free(sv->meta->struct_name);
                 sv->meta->struct_name = NULL;
             }
             break;
@@ -27559,7 +27570,7 @@ static void strada_release_payload(StradaValue *sv) {
                     }
                 }
             }
-            if (sn_owned) free(sn_owned);
+            if (sn_owned) strada_struct_name_free(sn_owned);
             break;
         }
         case STRADA_CLOSURE:

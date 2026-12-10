@@ -197,8 +197,8 @@ int main(void) {
     strada_decref(strada_tie_scalar(tref, "R13UsbTie", 0));
     strada_decref(tref);
 
-    void *fake_handle = (void *)0x1234;
-    StradaValue *hv = strada_new_int((int64_t)(intptr_t)fake_handle);
+    /* Handles are opaque table ids; register a fake device pointer. */
+    StradaValue *hv = strada_new_int(usb_handle_alloc((libusb_device_handle *)0x1234));
     StradaValue *z = strada_new_int(0);
     StradaValue *ep_out = strada_new_int(1);
 

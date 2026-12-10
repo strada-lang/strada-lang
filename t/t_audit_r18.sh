@@ -193,8 +193,9 @@ func main() int {
     }
     my int \$mode_ok = 0;
     __C__ {
-        typedef struct { int socket_fd; SSL *ssl; SSL_CTX *ctx; } R18SSLHead;
-        R18SSLHead *c = (R18SSLHead *)(intptr_t)strada_to_int(conn);
+        /* Handles are opaque table ids: look the connection up the way the
+         * library does (ssl is compiled from source into this file). */
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->ctx) {
             long m = SSL_CTX_get_mode(c->ctx);
             if (m & SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER) {
@@ -213,7 +214,7 @@ func main() int {
     return 0;
 }
 EOF
-    l3_out=$("$PROJECT_DIR/strada" -O0 -L "$PROJECT_DIR/lib" "$r18_dir/l3_ssl.strada" $STRADA_SSL_LIBS -o "$r18_dir/l3_ssl" 2>&1 \
+    l3_out=$("$PROJECT_DIR/strada" -O0 --no-use-artifacts -L "$PROJECT_DIR/lib" "$r18_dir/l3_ssl.strada" $STRADA_SSL_LIBS -o "$r18_dir/l3_ssl" 2>&1 \
         && timeout 20 "$r18_dir/l3_ssl" 2>&1)
     l3_rc=$?
     [ "$l3_rc" -eq 0 ] && printf '%s\n' "$l3_out" | grep -qx "L3_SSL_OK"
