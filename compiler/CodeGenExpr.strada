@@ -530,6 +530,64 @@ func emit_subst_r_end(scalar $cg) void {
     emit($cg, "if (__subst_cnt == 0) { StradaValue *__subst_cp = strada_clone(__subst_tv); strada_decref(__subst_tv); __subst_tv = __subst_cp; } __subst_tv; })");
 }
 
+# \$a[i], \$r->[i] (1) and \$h{k}, \$r->{k} (2): a reference that aliases
+# the element (strada_elem_ref_av / _hv). The container autovivifies as for
+# an element store.
+func elem_ref_node_kind(scalar $t) int {
+    if (!$t) { return 0; }
+    my int $tt = $t->{"type"} + 0;
+    if ($tt == NODE_SUBSCRIPT() || $tt == NODE_DEREF_ARRAY()) { return 1; }
+    if ($tt == NODE_HASH_ACCESS() || $tt == NODE_DEREF_HASH()) { return 2; }
+    return 0;
+}
+
+func gen_elem_ref(scalar $cg, scalar $tgt) void {
+    my int $kind = elem_ref_node_kind($tgt);
+    my int $tt = $tgt->{"type"} + 0;
+    my scalar $cont = $tgt->{"ref"};
+    if ($tt == NODE_SUBSCRIPT()) { $cont = $tgt->{"array"}; }
+    if ($tt == NODE_HASH_ACCESS()) { $cont = $tgt->{"hash"}; }
+    my scalar $sub = $tgt->{"index"};
+    if ($kind == 2) { $sub = $tgt->{"key"}; }
+    my int $want = 2;
+    if ($kind == 2) { $want = 1; }
+    my int $cont_cl = 0;
+    if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $cont) == 1 && autoviv_link_type($cont) == 0) { $cont_cl = 1; }
+    my int $sub_cl = 0;
+    if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sub) == 1) { $sub_cl = 1; }
+    my int $chain = autoviv_chain_needs_cleanup($cg, $cont);
+    my int $do_push = cleanup_push_useful($cg);
+    my int $uid = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $uid + 1;
+    my str $cv = "__er_c" . $uid;
+    my str $kv = "__er_k" . $uid;
+    emit($cg, "({ ");
+    if ($chain == 1) { emit($cg, "int __av_mk_" . $uid . " = strada_cleanup_mark(); "); }
+    emit($cg, "StradaValue *" . $cv . " = ");
+    gen_assign_container_marked($cg, $cont, $want, $chain);
+    emit($cg, "; ");
+    if ($do_push == 1 && $cont_cl == 1) { emit($cg, "strada_cleanup_push(" . $cv . "); "); }
+    emit($cg, "StradaValue *" . $kv . " = ");
+    gen_expression($cg, $sub);
+    emit($cg, "; ");
+    if ($do_push == 1 && $sub_cl == 1) { emit($cg, "strada_cleanup_push(" . $kv . "); "); }
+    if ($kind == 2) {
+        emit($cg, "StradaValue *__er_r" . $uid . " = strada_elem_ref_hv(" . $cv . ", " . $kv . "); ");
+    } else {
+        emit($cg, "StradaValue *__er_r" . $uid . " = strada_elem_ref_av(" . $cv . ", strada_to_int(" . $kv . ")); ");
+    }
+    if ($sub_cl == 1) {
+        if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $kv . "); "); }
+        else { emit($cg, "strada_decref(" . $kv . "); "); }
+    }
+    if ($cont_cl == 1) {
+        if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(" . $cv . "); "); }
+        else { emit($cg, "strada_decref(" . $cv . "); "); }
+    }
+    if ($chain == 1) { emit($cg, "strada_cleanup_drain_to(__av_mk_" . $uid . "); "); }
+    emit($cg, "__er_r" . $uid . "; })");
+}
+
 func gen_assign_container(scalar $cg, scalar $node, int $want) void {
     if (autoviv_link_type($node) == 1) {
         $cg->{"autoviv"} = $want;
@@ -1493,11 +1551,42 @@ func emit_int_ca_sv(scalar $cg, str $var, scalar $rhs, int $opn) void {
     emit($cg, ", " . $opn . "))");
 }
 
+# `$x = $x + E;` / `$x = E + $x;` / `$x = $x - E;` / `$x = $x * E;` / `$x = E * $x;`
+# as a statement, on an unboxed int variable, is `$x op= E;` (2026-12-10,
+# the user's request): the compound form takes the integer path for an
+# untyped E (about 3.6x fewer instructions). Same result, overflow
+# included (both wrap). E must not change $x or anything else
+# (hca_rhs_pure: no calls that could, no tie or overloads in the program).
+func self_arith_to_compound(scalar $cg, scalar $expr) void {
+    my scalar $tg = $expr->{"target"};
+    my scalar $v = $expr->{"value"};
+    if (!$tg || !$v) { return; }
+    if (($tg->{"type"} + 0) != NODE_VARIABLE() || ("" . $tg->{"sigil"}) ne "$") { return; }
+    if (($v->{"type"} + 0) != NODE_BINARY_OP()) { return; }
+    my str $bo = "" . $v->{"op"};
+    if ($bo ne "+" && $bo ne "-" && $bo ne "*") { return; }
+    my str $tn = "" . $tg->{"name"};
+    if (is_unboxed_int($cg, escape_c_keyword($tn)) != 1 || is_unboxed_var_node($cg, $tg) != 1) { return; }
+    my scalar $vl = $v->{"left"};
+    my scalar $vr = $v->{"right"};
+    my scalar $other = 0;
+    if ($vl && ($vl->{"type"} + 0) == NODE_VARIABLE() && ("" . $vl->{"sigil"}) eq "$" && ("" . $vl->{"name"}) eq $tn) {
+        $other = $vr;
+    } elsif ($bo ne "-" && $vr && ($vr->{"type"} + 0) == NODE_VARIABLE() && ("" . $vr->{"sigil"}) eq "$" && ("" . $vr->{"name"}) eq $tn) {
+        $other = $vl;
+    }
+    if (!$other) { return; }
+    if (hca_rhs_pure($cg, $other, 0) != 1) { return; }
+    $expr->{"op"} = $bo . "=";
+    $expr->{"value"} = $other;
+}
+
 func gen_assign_node(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
     my int $is_void = 0;
     if (($expr->{"is_void_stmt"} + 0) == 1) { $is_void = 1; }
+    if ($is_void == 1 && ("" . $expr->{"op"}) eq "=") { self_arith_to_compound($cg, $expr); }
         my str $op = $expr->{"op"};
         my scalar $target = $expr->{"target"};
         my int $target_type = $target->{"type"};
@@ -5774,6 +5863,11 @@ func cg_ucall_kind(scalar $cg, scalar $n) int {
     if ($uk_t == NODE_METHOD_CALL()) {
         my str $uk_m = "" . $n->{"method"};
         if ($uk_m eq "isa" || $uk_m eq "can") { return 0; }
+        # every method of this name returns one value: nothing to check
+        if (($cg->{"method_single_off"} + 0) == 0 && has_method_modifier($cg, $uk_m) == 0) {
+            my scalar $uk_ms = $cg->{"method_single"};
+            if ($uk_ms && ("" . $uk_ms->{$uk_m}) eq "1") { return 0; }
+        }
         return 1;
     }
     if ($uk_t == NODE_DYN_METHOD_CALL() || $uk_t == NODE_SUPER_CALL() || $uk_t == NODE_CLOSURE_CALL()) { return 1; }
@@ -7628,6 +7722,8 @@ func gen_expression(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $expr->{"target"});
                 emit($cg, ")");
             }
+        } elsif ($ref_type eq "$" && ($cg->{"uses_tie"} + 0) == 0 && elem_ref_node_kind($expr->{"target"}) > 0) {
+            gen_elem_ref($cg, $expr->{"target"});
         } else {
             # \"lit", \(f()), \[...]: the target is an owned temporary, so the
             # new reference takes it over. strada_new_ref() increfs, which

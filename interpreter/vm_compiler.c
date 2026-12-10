@@ -2412,6 +2412,7 @@ static void emit_default_scalar_init(CompCtx *ctx, int64_t var_type) {
     }
 }
 
+static void compile_viv_container(CompCtx *ctx, StradaValue *cont, int cont_is_ref, int want_hash);
 static void compile_live_scalar_ref(CompCtx *ctx, StradaValue *target) {
     ctx->has_non_scalar = 1;
     StradaValue *t = ast_deref(target);
@@ -2444,6 +2445,22 @@ static void compile_live_scalar_ref(CompCtx *ctx, StradaValue *target) {
         } else {
             compile_expr(ctx, t);
             vm_chunk_emit(ctx->chunk, OP_HASH_REF);
+            return;
+        }
+    }
+    /* \$a[i], \$r->[i], \$h{k}, \$r->{k}: writes through the reference
+     * reach the element (BUILTIN_ELEM_SREF); the container autovivifies as
+     * for an element store. Programs that use tie keep the copy. */
+    {
+        int eh = 0;
+        StradaValue *ec = NULL, *ei = NULL;
+        if (!g_vm_uses_tie && t && !STRADA_IS_TAGGED_INT(t) && extract_cont_idx(t, &eh, &ec, &ei)) {
+            int ent = (int)ast_int(t, "type");
+            compile_viv_container(ctx, ec, ent == NI_DEREF_HASH || ent == NI_DEREF_ARRAY, eh);
+            compile_idx_expr(ctx, ei, eh);
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_ELEM_SREF);
+            vm_chunk_emit(ctx->chunk, 2);
             return;
         }
     }

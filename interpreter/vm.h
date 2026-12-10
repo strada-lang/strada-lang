@@ -667,6 +667,8 @@ enum {
                            * pushes 1, or 0 (nothing stored) when a key is not a plain string */
     BUILTIN_CTOR_NEW,     /* (desc, v1..vn): Pkg::new("k1", v1, ...) of a generated constructor
                            * built in one step (VMCtorDesc; vm_compiler.c try_inline_ctor) */
+    BUILTIN_ELEM_SREF,    /* (container, idx|key): \$a[i] / \$h{k}: a scalar reference whose writes
+                           * also store into the element (VMScalarRef.elem_mode) */
 };
 
 /* Heap object type tag */
@@ -825,6 +827,14 @@ typedef struct {
     VMValue cell;      /* VM_OBJ_CELL holding target value (when global_name == NULL) */
     char *global_name; /* non-NULL when referencing an `our` global */
     char *class_name;  /* blessed package name (NULL if unblessed) */
+    /* \$a[i] / \$h{k} (2026-12-10): a write through the reference is also
+     * stored into the element (vm_sref_elem_writeback), as the compiled
+     * backend aliases the element's value. */
+    int elem_mode;     /* 0 plain, 1 array element, 2 hash element */
+    int64_t elem_idx;  /* array index (elem_mode 1) */
+    VMValue elem_cont; /* the array / hash (elem_mode 1, 2) */
+    char *elem_key;    /* hash key bytes (elem_mode 2, malloc'd) */
+    size_t elem_klen;
 } VMScalarRef;
 static inline VMScalarRef *VM_AS_SREF(VMValue v) { return (VMScalarRef*)VM_TO_PTR(v); }
 

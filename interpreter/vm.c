@@ -339,6 +339,9 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
     case VM_OBJ_SREF: {
         VMScalarRef *sr = (VMScalarRef*)hdr;
         free(sr->global_name);
+        free(sr->elem_key);
+        sr->elem_key = NULL;
+        sr->elem_mode = 0;
         break;
     }
     default:
@@ -1142,6 +1145,19 @@ static VMValue vm_hash_get_n(VMHash *h, const char *key, size_t keylen) {
 
 VMValue vm_hash_get(VMHash *h, const char *key) {
     return vm_hash_get_n(h, key, key ? strlen(key) : 0);
+}
+
+/* \$a[i] / \$h{k}: after a write into the reference's cell, store the
+ * new value into the element too (BUILTIN_ELEM_SREF). */
+static void vm_sref_elem_writeback(VMScalarRef *sr) {
+    if (!sr->elem_mode || !VM_IS_PTR(sr->cell) || VM_PTR_TYPE(sr->cell) != VM_OBJ_CELL) return;
+    if (!VM_IS_PTR(sr->elem_cont)) return;
+    VMValue v = VM_AS_CELL(sr->cell)->val;
+    if (sr->elem_mode == 1 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_ARRAY) {
+        vm_array_set(VM_AS_ARRAY(sr->elem_cont), sr->elem_idx, vm_val_copy(v));
+    } else if (sr->elem_mode == 2 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH && sr->elem_key) {
+        vm_hash_set_n(VM_AS_HASH(sr->elem_cont), sr->elem_key, sr->elem_klen, vm_val_copy(v));
+    }
 }
 
 static VMValue vm_hash_delete_ret_n(VMHash *h, const char *key, size_t keylen) {
@@ -1983,6 +1999,7 @@ static void vm_gc_mark_all(VM *vm) {
         case VM_OBJ_SREF: {
             VMScalarRef *sr = (VMScalarRef*)obj;
             vm_gc_mark_val(sr->cell, &work, &wlen, &wcap);
+            if (sr->elem_mode) vm_gc_mark_val(sr->elem_cont, &work, &wlen, &wcap);
             break;
         }
         case VM_OBJ_TIED_SCALAR: {
@@ -6478,6 +6495,7 @@ static void vm_sref_store_val(VM *vm, VMValue ref, VMValue newv) {
             } else {
                 vm_temp_free(&old_cv);
                 VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                vm_sref_elem_writeback(sr);
             }
         }
     } else if (VM_IS_PTR(ref) && VM_PTR_TYPE(ref) == VM_OBJ_CELL) {
@@ -9662,6 +9680,62 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
             }
             SP_PUSH(res);
+            break;
+        }
+        case BUILTIN_ELEM_SREF: {
+            /* \$a[i] / \$h{k}: a scalar reference to the element's value;
+             * writes through it store into the element as well. A missing
+             * element is created (Perl). */
+            VMValue ec = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            VMValue cur = VM_UNDEF_VAL;
+            int mode = 0;
+            int64_t eidx = 0;
+            char *ekey = NULL;
+            size_t eklen = 0;
+            if (argc >= 2 && VM_IS_PTR(ec) && VM_PTR_TYPE(ec) == VM_OBJ_ARRAY) {
+                VMArray *ea = VM_AS_ARRAY(ec);
+                eidx = vm_to_int(args[1]);
+                if (eidx < 0) {
+                    int64_t orig = eidx;
+                    eidx += (int64_t)ea->size;
+                    if (eidx < 0) {
+                        char mb[128];
+                        snprintf(mb, sizeof(mb), "Modification of non-creatable array value attempted, subscript %lld", (long long)orig);
+                        throw_exc = vm_str(mb);
+                        goto L_builtin_throw_exc;
+                    }
+                }
+                if (VM_IS_UNDEF(ea->tied_obj)) {
+                    if (eidx >= (int64_t)ea->size) vm_array_set(ea, eidx, VM_UNDEF_VAL);
+                    cur = vm_array_get(ea, eidx);
+                    mode = 1;
+                }
+            } else if (argc >= 2 && VM_IS_PTR(ec) && VM_PTR_TYPE(ec) == VM_OBJ_HASH) {
+                VMHash *eh = VM_AS_HASH(ec);
+                if (VM_IS_UNDEF(eh->tied_obj)) {
+                    char kb[64];
+                    const char *ks = vm_bytes_view(args[1], kb, sizeof(kb), &eklen);
+                    ekey = malloc(eklen + 1);
+                    if (ekey) {
+                        memcpy(ekey, ks, eklen);
+                        ekey[eklen] = 0;
+                        if (!vm_hash_slot_ptr_n(eh, ekey, eklen)) vm_hash_set_n(eh, ekey, eklen, VM_UNDEF_VAL);
+                        cur = vm_hash_get_n(eh, ekey, eklen);
+                        mode = 2;
+                    }
+                }
+            }
+            VMCell *ecell = vm_cell_alloc();
+            ecell->val = vm_val_copy(cur);
+            VMScalarRef *esr = vm_sref_alloc();
+            esr->cell = VM_MAKE_PTR(ecell);
+            esr->global_name = NULL;
+            esr->elem_mode = mode;
+            esr->elem_idx = eidx;
+            esr->elem_cont = mode ? ec : VM_UNDEF_VAL;
+            esr->elem_key = ekey;
+            esr->elem_klen = eklen;
+            SP_PUSH(VM_MAKE_PTR(esr));
             break;
         }
         case BUILTIN_LIST_LAST: {
@@ -12872,6 +12946,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         } else {
                             vm_temp_free(&old_cv);
                             VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                            vm_sref_elem_writeback(sr);
                         }
                     }
                 } else if (VM_IS_PTR(refv) && VM_PTR_TYPE(refv) == VM_OBJ_CELL) {
@@ -21717,6 +21792,7 @@ L_resume_frame_ready:;
                 } else {
                     vm_temp_free(&old_cv);
                     VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                    vm_sref_elem_writeback(sr);
                 }
             }
         } else if (VM_IS_PTR(r) && VM_PTR_TYPE(r) == VM_OBJ_CELL) {

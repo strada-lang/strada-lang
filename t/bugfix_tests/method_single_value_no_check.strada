@@ -1,0 +1,30 @@
+# EXPECT: 6 7 9|3 3|a b c|2 x
+# A method call needs no list check when every method of that name returns
+# one value (declared int/num/str/void, or never a list); a name that some
+# class implements with `return @list` keeps it: in scalar context that
+# call is the count, in a list its elements.
+package Shape;
+has rw int $w = 1;
+func area(scalar $self) int { return $self->w() * 2; }
+func twice(scalar $self) int { return $self->area() + 1; }
+func items(scalar $self) int { return 3; }
+func name(scalar $self) { return "x"; }
+package Bag;
+func new() scalar { my hash %s; return bless(\%s, "Bag"); }
+func items(scalar $self) { my @l = ("a", "b", "c"); return @l; }
+func name(scalar $self) { return "bag"; }
+package main;
+func use_it(scalar $s) int { return $s->area() + 3; }
+func main() int {
+    my $s = Shape::new(w => 3);
+    my @out = ();
+    push(@out, join(" ", $s->area(), $s->twice(), use_it($s)));
+    my @objs = ($s, Bag::new());
+    my $n0 = $objs[0]->items(); my $n1 = $objs[1]->items();
+    push(@out, $n0 . " " . $n1);
+    my @l = ($objs[1]->items());
+    push(@out, join(" ", @l));
+    push(@out, scalar(@objs) . " " . $objs[0]->name());
+    say(join("|", @out));
+    return 0;
+}

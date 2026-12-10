@@ -1,0 +1,29 @@
+# EXPECT: 10,11,12,13,u,u,17|14 15 18 19 20 21 9|undef ok|5|died
+# \$a[i] / \$h{k} / \$r->[i] / \$r->{k} refer to the element: a write
+# through the reference changes it (Perl). An integer element got a detached
+# copy (compiled) and the VM copied every element; a missing element is
+# created; \$h{a}{b} is \($h{a}{b}) (it parsed as (\$h{a})->{b}); a
+# reference to a missing element no longer points at the shared undef.
+func bump($r) { $$r = $$r + 1; }
+func main() int {
+    my @a = (1, undef, "s", 2.5);
+    ${\$a[0]} = 10; ${\$a[1]} = 11; ${\$a[2]} = 12; ${\$a[3]} = 13;
+    my %h = (k => 1); ${\$h{k}} = 14; ${\$h{new}} = 15;
+    my $r = \$a[6]; $$r = 16;
+    ${\$a[-1]} = 17;
+    my $ar = [5, 6]; ${\$ar->[1]} = 18;
+    my $hr = {x => 1}; ${\$hr->{x}} = 19;
+    my %n; ${\$n{a}{b}} = 20;
+    my $u; ${\$u->[2]} = 21;
+    my @c = (7); bump(\$c[0]); bump(\$c[0]);
+    my @out = ();
+    push(@out, join(",", map { defined($_) ? $_ : "u" } @a));
+    push(@out, $h{k} . " " . $h{new} . " " . $ar->[1] . " " . $hr->{x} . " " . $n{a}{b} . " " . $u->[2] . " " . $c[0]);
+    my @z; my $zr = \$z[0]; $$zr = 5; my $other;
+    push(@out, defined($other) ? "corrupt" : "undef ok");
+    push(@out, $z[0]);
+    try { my $bad = \$a[-100]; push(@out, "no error"); }
+    catch ($x) { push(@out, index("" . $x, "non-creatable") >= 0 ? "died" : "" . $x); }
+    say(join("|", @out));
+    return 0;
+}

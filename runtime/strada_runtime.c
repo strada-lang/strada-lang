@@ -28256,6 +28256,98 @@ StradaValue* strada_new_ref(StradaValue *target, char ref_type) {
 }
 
 /* Take-ownership variant: caller donates the target (no incref) */
+/* \$a[i] / \$h{k} (2026-12-10): a reference to the element itself, so a
+ * write through it changes the element (Perl). The slot must hold a value
+ * of its own first: a tagged int has no heap object (strada_new_ref boxed a
+ * detached copy), an empty or missing slot reads as the shared immortal
+ * undef, and an immortal value is shared by everything holding it. Such a
+ * slot gets a fresh value with the same content; a missing element is
+ * created (Perl autovivifies the slot). Tied and key-locked containers keep
+ * the old behaviour (a reference to the fetched value). */
+static StradaValue *elem_ref_container(StradaValue *c, int want_type) {
+    int depth = 0;
+    while (c && !STRADA_IS_TAGGED_INT(c) && c->type == STRADA_REF) {
+        if (++depth > 1024) strada_die("Circular reference in deref");
+        c = strada_is_slot_ref(c) ? (c->value.ptr ? *(StradaValue**)c->value.ptr : NULL)
+                                  : c->value.rv;
+    }
+    if (!c || STRADA_IS_TAGGED_INT(c) || (int)c->type != want_type) return NULL;
+    return c;
+}
+
+static StradaValue *elem_heap_int(int64_t v) {
+    /* strada_new_int would hand back a tagged int: a heap value is wanted */
+    StradaValue *n = strada_value_alloc();
+    n->type = STRADA_INT;
+    n->refcount = 1;
+    n->value.iv = v;
+    return n;
+}
+
+static StradaValue *elem_own_value(StradaValue *e) {
+    if (!e) return strada_new_undef();
+    if (STRADA_IS_TAGGED_INT(e)) return elem_heap_int(STRADA_TAGGED_INT_VAL(e));
+    switch (e->type) {
+    case STRADA_UNDEF: return strada_new_undef();
+    case STRADA_INT: return elem_heap_int(e->value.iv);
+    case STRADA_NUM: return strada_new_num(e->value.nv);
+    case STRADA_STR:
+        if (!e->meta)
+            return strada_new_str_len_utf8_flag(e->value.pv ? e->value.pv : "",
+                                                e->value.pv ? STRADA_STR_BYTELEN(e) : 0,
+                                                (e->flags & STRADA_SVf_UTF8) != 0);
+        break;
+    default: break;
+    }
+    return NULL;   /* keep the shared value */
+}
+
+static int elem_needs_own(StradaValue *e) {
+    return !e || STRADA_IS_TAGGED_INT(e) || STRADA_SV_IS_NONRC(e);
+}
+
+StradaValue* strada_elem_ref_av(StradaValue *c, int64_t idx) {
+    StradaValue *csv = elem_ref_container(c, STRADA_ARRAY);
+    if (!csv) return strada_new_ref_take(strada_new_undef(), '$');
+    StradaArray *av = csv->value.av;
+    if (!av || STRADA_AV_DYING(av) || (csv->meta && csv->meta->is_tied))
+        return strada_new_ref(strada_array_get(av, idx), '$');
+    int64_t orig = idx;
+    if (idx < 0) {
+        idx += (int64_t)av->size;
+        if (idx < 0)
+            strada_die("Modification of non-creatable array value attempted, subscript %lld", (long long)orig);
+    }
+    StradaValue *e = ((size_t)idx < av->size) ? av->elements[av->head + idx] : NULL;
+    if (elem_needs_own(e)) {
+        StradaValue *fresh = elem_own_value(e);
+        if (fresh) {
+            strada_array_set(av, idx, fresh);
+            strada_decref(fresh);
+            e = fresh;
+        }
+    }
+    return strada_new_ref(e, '$');
+}
+
+StradaValue* strada_elem_ref_hv(StradaValue *c, StradaValue *key) {
+    StradaValue *csv = elem_ref_container(c, STRADA_HASH);
+    if (!csv) return strada_new_ref_take(strada_new_undef(), '$');
+    if (csv->meta && (csv->meta->is_tied || csv->meta->is_hash_locked))
+        return strada_new_ref_take(strada_hv_fetch_owned_sv(csv, key), '$');
+    StradaHash *hv = csv->value.hv;
+    StradaValue *e = strada_hash_get_sv(hv, key);
+    if (elem_needs_own(e)) {
+        StradaValue *fresh = elem_own_value(e == strada_undef_static() ? NULL : e);
+        if (fresh) {
+            strada_hash_set_sv(hv, key, fresh);
+            strada_decref(fresh);
+            e = fresh;
+        }
+    }
+    return strada_new_ref(e, '$');
+}
+
 StradaValue* strada_new_ref_take(StradaValue *target, char ref_type) {
     if (!target) return strada_new_undef();
     if (strada_ref_wraps_container_kind(target, ref_type)) return target;

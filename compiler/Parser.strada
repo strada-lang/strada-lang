@@ -1882,7 +1882,9 @@ func parse_primary(scalar $parser) scalar {
             }
             return ast_new_ref(ast_new_func_ref($rf_name), "&");
         }
-        my scalar $target = parse_primary($parser);
+        # \ applies to the whole postfix chain (Perl): \$h{a}{b} is
+        # \($h{a}{b}), not (\$h{a})->{b}
+        my scalar $target = parse_postfix($parser, parse_primary($parser));
 
         # Determine reference type from target
         my str $ref_type = "$";
@@ -8647,6 +8649,8 @@ func flush_has_constructor(scalar $program, str $pkg) void {
 
     # Generate: func new(scalar ...@args) scalar { ... }
     my scalar $ctor = ast_new_function($new_name, TYPE_SCALAR());
+    # it returns the blessed object: one value (callers need no list check)
+    $ctor->{"ret_never_list"} = 1;
     $ctor->{"package"} = $pkg;
     $ctor->{"bare_name"} = "new";
     $ctor->{"is_synthesized"} = 1;
