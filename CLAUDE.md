@@ -1320,6 +1320,11 @@ Go-package-archive-style separate compilation, fully automatic:
   preferred, source fallback) — main no longer needs to `use` everything
   its modules use. Object paths are realpath-canonicalized for dedup so an
   explicit CLI `.o` plus a metadata-resolved one don't double-link.
+- **No link_lib probes for objects (2026-12-11)**: before a link the driver test-links
+  each `link_lib` library (`cc -x c - -lNAME`, a link ccache cannot cache, about
+  30 ms each) to drop the ones not installed. `-M` and `--object` builds link nothing,
+  so they skip it; the program that links the object still probes. A DBI/ssl module
+  rebuild went 0.35 s -> 0.24 s (evilcrm: 48 modules, 5 probes each).
 - **Artifact codegen**: `-M` objects are built `-fno-lto` (LTO bitcode made
   every consumer link re-run a ~25s LTO pass) and `-fPIC` (same artifact
   links into executables and `--shared` libraries).

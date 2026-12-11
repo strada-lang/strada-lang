@@ -1531,9 +1531,13 @@ func main() int {
     }
 
     # link_lib deps: availability-filter each (a multi-driver module declares
-    # all backends even when only some are installed).
+    # all backends even when only some are installed). An object build (-M,
+    # --object) links nothing, so it skips the probes: each is a test link
+    # ccache cannot cache (5 per module in a DBI/ssl program, 0.15 s; 2026-12-11).
     my str $llibs = marker_payload($gen, "__STRADA_LINK_LIBS__" . $COLON);
-    if (length($llibs) > 0) {
+    if (length($llibs) > 0 && $OBJECT_ONLY == 1) {
+        info("link_libs: " . $llibs . " (object build: not probed)");
+    } elsif (length($llibs) > 0) {
         info("link_libs: " . $llibs);
         # If this build pulls in OpenSSL (ssl/crypto declared via link_lib), add
         # OpenSSL's configured -L dirs (the -L tokens of STRADA_SSL_LIBS) so a

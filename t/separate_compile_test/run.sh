@@ -670,6 +670,24 @@ t26_out=""
 "$STRADA" -O0 -M P.strada >"$WORK/t26.log" 2>&1 && "$STRADA" -O0 -M Q.strada >>"$WORK/t26.log" 2>&1 \
     && "$STRADA" -O0 main.strada -o m >>"$WORK/t26.log" 2>&1 && t26_out="$(./m 2>/dev/null)"
 [ "$t26_out" = "60 30" ] && pass "same-named file-level my in two module objects" || fail "same-named file-level my in two module objects" "out='${t26_out}' $(grep -m1 -i 'duplicate' "$WORK/t26.log")"
+
+# --- T27: -M does not probe link_lib libraries (an object links nothing);
+# the program that links the object still does (it warns for a missing one).
+D27="$WORK/t27"
+mkdir -p "$D27"
+cd "$D27"
+printf 'package LL;\nlink_lib "strada_no_such_lib_t27";\nfunc v() int { return 7; }\n' > LL.strada
+printf 'use lib ".";\nuse LL;\nfunc main() int { say(LL::v()); return 0; }\n' > main.strada
+t27_out=""
+"$STRADA" -O0 -M LL.strada >"$WORK/t27m.log" 2>&1
+t27_mrc=$?
+"$STRADA" -O0 main.strada -o m >"$WORK/t27p.log" 2>&1 && t27_out="$(./m 2>/dev/null)"
+if [ $t27_mrc -eq 0 ] && [ -f LL.o ] && ! grep -q 'skipping -lstrada_no_such_lib_t27' "$WORK/t27m.log" \
+   && grep -q 'skipping -lstrada_no_such_lib_t27' "$WORK/t27p.log" && [ "$t27_out" = "7" ]; then
+    pass "-M skips link_lib probes; the linking build still probes"
+else
+    fail "-M skips link_lib probes; the linking build still probes" "rc=$t27_mrc out='$t27_out' M: $(cat "$WORK/t27m.log" | head -2) P: $(head -2 "$WORK/t27p.log")"
+fi
 cd "$WORK/proj"
 
 # --- Summary --------------------------------------------------------------
