@@ -954,6 +954,10 @@ func build_gcc_flags() array {
         @f = (@f, "-Wno-unused-but-set-variable");
         @f = (@f, "-Wno-clobbered");
         @f = (@f, "-Wno-misleading-indentation");
+        # gcc collects its own garbage more often: same code, about the same
+        # time, much lower peak on large generated C (the compiler's own
+        # Combined.c at -O1: 4.4 GB -> 2.5 GB).
+        @f = (@f, "--param", "ggc-min-expand=20", "--param", "ggc-min-heapsize=32768");
     }
     if ($IS_DARWIN == 1) { @f = (@f, "-Wno-unused-value"); }
     my int $egf = 0;

@@ -60,6 +60,20 @@ an implicit `int` → truncated pointer → a compiler that crashes at run time)
 and falls back to gcc `-O0` on any tcc/link failure. If you see "tcc build
 failed -- falling back", add the named prototype to `strada_runtime_tcc.h`.
 
+**Build memory (2026-12-11)**: the final `./stradac` builds at `-O0` (`STRADAC_OPT`,
+Makefile). gcc `-O1` on the generated `Combined.c` took 7.4 min and peaked
+at 4.4 GB (Claude Code's low-memory reaper killed a gate there); `-O0` takes
+about 15 s and 0.6 GB, and a full `make` peaks at 0.80 GB. The `-O0` stradac is
+about 35% slower on its own 60k-line source and no slower in practice on small
+programs; its output is byte-identical. `make STRADAC_OPT=-O1` builds the faster
+compiler. Every gcc call that compiles generated C (the stradac and
+interpreter front-end builds, and the driver's builds of user programs) passes
+`--param ggc-min-expand=20 --param ggc-min-heapsize=32768`: gcc then collects
+its own garbage more often, with the same machine code and about the same time
+(`-O1` on `Combined.c`: 4.4 GB -> 2.5 GB; the interpreter front end at `-O1`:
+0.92 GB -> 0.59 GB). The cause of the size is a few enormous generated
+functions (`gen_expression` was 750 KB of C).
+
 **`QUICK` environment variable (opt-in; unset/empty/`0` = off)** — test-suite
 shortcuts that change *what gets exercised*, so they are never the default:
 
@@ -181,8 +195,10 @@ Your Strada Programs
 **Bootstrap memory fix (2026-11-18)**: the stage-1 compiler (the bootstrap's C
 for the compiler, built with tcc) leaked so much that compiling
 `Combined.strada` peaked near 5 GB; Claude Code's low-memory reaper killed
-background builds. Its peak is now 0.77 GB (a full `make` peaks at 0.76 GB);
-the self-built `./stradac` needs 0.74 GB. Stage 1 produces a byte-identical `Combined.c`. Changes in
+background builds. Its peak is now 0.77 GB; the self-built `./stradac`
+needs 0.78 GB. (A note here used to say a full `make` peaked at 0.76 GB: that
+was measured with the gcc step served from ccache. Uncached, gcc `-O1` on
+`Combined.c` peaked at 4.4 GB; see "Build memory" above.) Stage 1 produces a byte-identical `Combined.c`. Changes in
 `bootstrap/codegen.c` (ownership fixes only, no language changes):
 - Every declared local owns its value: a borrowed initializer is increfed
   (`gen_decl_init`), and untracked declarations are recorded (`is_struct ==

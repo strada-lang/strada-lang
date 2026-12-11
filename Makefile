@@ -146,14 +146,21 @@ endif
 FAST_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) -O0
 
 # Optimization level for the FINAL self-hosting compiler (stage 2 / ./stradac).
-# The 4.6MB generated Combined.c contains one ~1.3MB dispatch function
-# (gen_expression/gen_statement) on which gcc -O2 is pathological: that single
-# function alone is ~86s of the ~149s -O2 build. The compiler is allocation/IO-
-# bound, not a tight-loop workload, so -O2 buys little here — -O1 cuts the final
-# gcc pass to ~60s (~2.5x) with negligible effect on stradac's own throughput.
+# Default -O0 (2026-12-11). The generated Combined.c has single functions of
+# 0.5-0.75 MB of C (gen_expression, gen_statement, gen_assign_node); gcc -O1 on
+# it took 7.4 min and peaked at 4.4 GB (2.5 GB with GCC_LOWMEM below), enough
+# for Claude Code's low-memory reaper to kill builds. -O0 takes ~15 s and
+# 0.6 GB; the resulting stradac is ~35% slower on its own 60k-line source
+# (4.8 s -> 6.5 s) and no slower in practice on small programs, where gcc on
+# the generated C dominates. Generated C is byte-identical either way. For a
+# faster compiler (release / install builds): make STRADAC_OPT=-O1.
 # Only the compiler binary is affected: the runtime (strada_runtime.o) and all
-# user programs still build at $(CFLAGS)/-O2. DEV=1 keeps -O0 (fastest).
-STRADAC_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(if $(filter -O0,$(OPT_FLAGS)),-O0,-O1)
+# user programs still build at $(CFLAGS)/-O2.
+STRADAC_OPT ?= -O0
+# gcc collects its own garbage more often (same output, same time): -O1 on
+# Combined.c peaked at 4.4 GB without these, 2.5 GB with them. GCC-only.
+GCC_LOWMEM = $(if $(CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
+STRADAC_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)) $(GCC_LOWMEM)
 
 # Throwaway compiler builds via tcc.
 #
@@ -346,7 +353,7 @@ stradac: $(COMPILER_DIR)/Combined.c $(RUNTIME_OBJ)
 	@# so the one-step form re-ran the full gcc pass on every unchanged rebuild.
 	$(CC) $(STRADAC_CFLAGS) -Wno-unused-function -c $(COMPILER_DIR)/Combined.c -o $(COMPILER_DIR)/Combined.o -I$(RUNTIME_DIR)
 	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $(COMPILER_DIR)/Combined.o $(RUNTIME_OBJ) $(LDFLAGS)
-	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(if $(filter -O0,$(OPT_FLAGS)),-O0,-O1))"
+	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)))"
 
 # The `strada` driver is itself a Strada program (tools/strada-driver.strada),
 # behind the thin `strada` bash shim. Built directly with the freshly-built

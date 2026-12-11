@@ -88,7 +88,11 @@ INTERP_FRONT_OPT ?= -O0
 else
 INTERP_FRONT_OPT ?= -O1
 endif
-INTERP_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(INTERP_FRONT_OPT)
+# gcc collects its own garbage more often (same output, ~same time): the -O1
+# front end peaked at 0.92 GB without these, 0.59 GB with them. GCC-only.
+INTERP_CC_IS_CLANG := $(shell $(CC) --version 2>&1 | grep -qi clang && echo 1)
+INTERP_LOWMEM = $(if $(INTERP_CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
+INTERP_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(INTERP_FRONT_OPT) $(INTERP_LOWMEM)
 
 # Build the interpreter executable (bytecode VM). Each source is compiled to
 # its own object (interp_*.o) so `make -j` compiles them in parallel and ccache
