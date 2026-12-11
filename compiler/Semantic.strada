@@ -2824,6 +2824,662 @@ func sem_strong_copy_walk(scalar $n, scalar $seen) void {
     }
 }
 
+# Split out of analyze_expression (keeps gcc's memory per function down).
+func analyze_expression_anon_func(scalar $ctx, scalar $expr, int $line) void {
+    my scalar $af_saved_func = $ctx->{"current_func"};
+    my str $af_saved_pkg = "" . $ctx->{"cur_pkg"};
+    if (is_valid_node($af_saved_func) == 1) {
+        if (length("" . $expr->{"file"}) == 0) {
+            $expr->{"file"} = $af_saved_func->{"file"};
+        }
+        $expr->{"from_use"} = $af_saved_func->{"from_use"};
+        if (length("" . $expr->{"package"}) == 0) {
+            $expr->{"package"} = $af_saved_func->{"package"};
+        }
+    }
+    if (length("" . $expr->{"package"}) > 0) {
+        $ctx->{"cur_pkg"} = "" . $expr->{"package"};
+    }
+    if (length("" . $expr->{"name"}) == 0) {
+        $expr->{"name"} = "<closure>";
+    }
+    $ctx->{"current_func"} = $expr;
+    my scalar $af_outer = $ctx->{"scope"};
+    $ctx->{"scope"} = scope_new($af_outer);
+    $ctx->{"scope"}->{"is_param_scope"} = 1;
+    my scalar $af_params = $expr->{"params"};
+    my hash %af_seen = ();
+    my hash %af_seen_bare = ();
+    my int $af_pi = 0;
+    while ($af_pi < $expr->{"param_count"}) {
+        my scalar $af_p = $af_params->[$af_pi];
+        my str $af_pname = $af_p->{"name"};
+        my str $af_key = $af_p->{"sigil"} . $af_pname;
+        my int $af_pl = ast_get_line($af_p);
+        if ($af_pl <= 0) { $af_pl = $line; }
+        if ($af_seen{$af_key} == 1) {
+            semantic_error($ctx, "duplicate parameter '" . $af_key . "'", $af_pl);
+        } elsif ($af_seen_bare{$af_pname} == 1) {
+            semantic_error($ctx, "parameter '" . $af_key . "' conflicts with another parameter named '" . $af_pname . "'", $af_pl);
+        } else {
+            $af_seen{$af_key} = 1;
+            $af_seen_bare{$af_pname} = 1;
+        }
+        if (($af_p->{"has_default"} + 0) == 1 && is_valid_node($af_p->{"default"}) == 1) {
+            analyze_expression($ctx, $af_p->{"default"});
+        }
+        if ($af_pname eq "_" && ("" . $af_p->{"sigil"}) eq "@") {
+            # implicit @_ of `func { ... }`: C name __args_ (as `_` it
+            # would hide $_)
+            scope_add_var($ctx->{"scope"}, "@:_", "@", $af_p->{"param_type"}, ast_get_line($af_p));
+            $ctx->{"scope"}->{"vars"}->{"@:_"}->{"c_name"} = "__args_";
+            $af_p->{"orig_name"} = "_";
+            $af_p->{"name"} = "__args_";
+            $af_pi = $af_pi + 1;
+            next;
+        }
+        my str $af_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $af_pname);
+        scope_add_var($ctx->{"scope"}, $af_pname, $af_p->{"sigil"}, $af_p->{"param_type"}, ast_get_line($af_p));
+        if (length($af_calias) > 0) {
+            $af_p->{"orig_name"} = $af_pname;
+            $af_p->{"name"} = $af_calias;
+            $ctx->{"scope"}->{"vars"}->{$af_pname}->{"c_name"} = $af_calias;
+        }
+        $af_pi = $af_pi + 1;
+    }
+    if (is_valid_node($expr->{"body"}) == 1) {
+        analyze_block($ctx, $expr->{"body"});
+    }
+    $ctx->{"scope"} = $af_outer;
+    $ctx->{"current_func"} = $af_saved_func;
+    $ctx->{"cur_pkg"} = $af_saved_pkg;
+    return;
+}
+
+# Split out of analyze_expression (keeps gcc's memory per function down).
+func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
+    # Constant / enum value reference (e.g., Color::RED without parens)
+    if ($expr->{"is_constant"} == 1) {
+        return;
+    }
+    my str $name = $expr->{"name"};
+    my scalar $args = $expr->{"args"};
+    my int $arg_count = $expr->{"arg_count"};
+    if ($ctx->{"strict_types"} == 1) {
+        sem_check_typed_push($ctx, $expr, ast_get_line($expr));
+    }
+
+    # Resolve unqualified calls imported via `use Module qw(names);`
+    if (index($name, "::") < 0 && defined($ctx->{"qw_imports"})) {
+        my str $imp_pkg = "main";
+        my scalar $cur_fn_q = $ctx->{"current_func"};
+        if ($cur_fn_q) {
+            my str $cfp = "" . $cur_fn_q->{"package"};
+            if (length($cfp) > 0) {
+                $imp_pkg = $cfp;
+            }
+        } elsif (length("" . $ctx->{"cur_pkg"}) > 0) {
+            $imp_pkg = "" . $ctx->{"cur_pkg"};
+        }
+        my str $qw_target = "" . $ctx->{"qw_imports"}->{$imp_pkg . "::" . $name};
+        if (length($qw_target) > 0) {
+            $name = $qw_target;
+            $expr->{"name"} = $qw_target;
+        }
+    }
+
+    # reverse(...) as the argument of a builtin that takes a string is in
+    # scalar context: length(reverse($s)), lc(reverse(...)), scalar(...)
+    if ($arg_count >= 1 && ($name eq "length" || $name eq "lc" || $name eq "uc" || $name eq "lcfirst" ||
+        $name eq "ucfirst" || $name eq "ord" || $name eq "scalar" || $name eq "quotemeta" ||
+        $name eq "substr" || $name eq "index" || $name eq "rindex" || $name eq "core::length")) {
+        sem_rev_scalar($args->[0]);
+        if ($arg_count >= 2 && ($name eq "index" || $name eq "rindex")) { sem_rev_scalar($args->[1]); }
+    }
+
+    # Constant-fold ord("literal"): rewrite the call node in place into
+    # an int literal, so character-code comparisons can be WRITTEN as
+    # `$code == ord("#")` (readable) yet compile to a plain integer
+    # compare with every int-literal optimization (tagged ints, int
+    # conditions). ASCII first byte only -- for multi-byte UTF-8 the
+    # runtime ord() decodes the codepoint, so leave those to runtime.
+    if ($name eq "ord" && $arg_count == 1) {
+        my scalar $ord_arg = $args->[0];
+        if ($ord_arg->{"type"} == NODE_STR_LITERAL()) {
+            my str $ord_sval = $ord_arg->{"value"};
+            if (length($ord_sval) > 0) {
+                my int $ord_code = char_at($ord_sval, 0);
+                if ($ord_code > 0 && $ord_code < 128) {
+                    $expr->{"type"} = NODE_INT_LITERAL();
+                    $expr->{"value"} = $ord_code;
+                    return;
+                }
+            }
+        }
+    }
+
+    # refto($var) is \$var: a reference to the variable itself, so a write
+    # through it changes $var (it used to reference a copy of the value).
+    if ($name eq "refto" && $arg_count == 1) {
+        my scalar $rt_arg = $args->[0];
+        if (is_valid_node($rt_arg) == 1 && $rt_arg->{"type"} == NODE_VARIABLE()) {
+            $expr->{"type"} = NODE_REF();
+            $expr->{"target"} = $rt_arg;
+            $expr->{"ref_type"} = "" . $rt_arg->{"sigil"};
+            analyze_expression($ctx, $expr);
+            return;
+        }
+    }
+
+    # Record tie usage on the context: the codegen's condition-level
+    # hash-fetch CSE is only sound when no hash in the program can be
+    # tied (a tied FETCH is observable per-mention).
+    if ($name eq "tie" || $name eq "core::tie" || $name eq "sys::tie") {
+        $ctx->{"uses_tie"} = 1;
+    }
+    # A program that can start threads (thread::, the async pool) gets
+    # interpreter-lock handover checks in its loops (gil_poll_prefix).
+    if (index($name, "thread::") == 0 || index($name, "async::") == 0) {
+        $ctx->{"uses_threads"} = 1;
+    }
+    # bare `&f` passes the caller's @_; where there is none (main, a
+    # function with a parameter list) it passes nothing (Perl: empty)
+    if (($expr->{"amp_call"} + 0) == 1) {
+        my scalar $amp_lk = scope_lookup_var_sigil($ctx->{"scope"}, "_", "@");
+        if (($amp_lk->{"found"} + 0) != 1) {
+            my array @amp_none = ();
+            $expr->{"args"} = \@amp_none;
+            $expr->{"arg_count"} = 0;
+            $args = $expr->{"args"};
+            $arg_count = 0;
+        }
+    }
+    # a function that asks for its calling context: callers set it
+    # (otherwise only `dynamic` functions get it)
+    if ($name eq "core::wantarray" || $name eq "sys::wantarray" || $name eq "wantarray" ||
+        $name eq "core::wanthash" || $name eq "sys::wanthash" || $name eq "wanthash") {
+        if (is_valid_node($ctx->{"current_func"}) == 1) { $ctx->{"current_func"}->{"uses_wantarray"} = 1; }
+    }
+    if ($name eq "weaken" || $name eq "core::weaken" || $name eq "sys::weaken") {
+        $ctx->{"uses_weaken"} = 1;
+    }
+
+    if ($ctx->{"strict_types"} == 1 && $arg_count > 0) {
+        sem_check_ctor_args($ctx, $expr, $line);
+    }
+
+    # Check if builtin (builtins hash stores 1 for each builtin)
+    my int $is_builtin = $ctx->{"builtins"}->{$name};
+    if ($is_builtin == 1) {
+        # Builtin - analyze arguments
+        for (my int $i = 0; $i < $arg_count; $i = $i + 1) {
+            analyze_expression($ctx, $args->[$i]);
+        }
+        return;
+    }
+
+    # Convert Package::func (and nested A::B::func) to A_B_func for lookup
+    # Module functions are registered as Package::func, so try all forms
+    my str $lookup_name = $name;
+    my int $colon_idx = index($name, "::");
+    my str $all_us_name = $name;
+    if ($colon_idx >= 0) {
+        my int $rci = index($all_us_name, "::");
+        while ($rci >= 0) {
+            $all_us_name = substr($all_us_name, 0, $rci) . "_" . substr($all_us_name, $rci + 2, length($all_us_name) - $rci - 2);
+            $rci = index($all_us_name, "::");
+        }
+        my scalar $fn_info_us = $ctx->{"functions"}->{$all_us_name};
+        if ($fn_info_us->{"is_registered"} == 1) {
+            $lookup_name = $all_us_name;
+        } else {
+            my int $last_col = rindex($name, "::");
+            if ($last_col > 0) {
+                my str $q_pkg = substr($name, 0, $last_col);
+                my str $q_fn = substr($name, $last_col + 2, length($name) - $last_col - 2);
+                # Support modules whose package statement uses underscores
+                # (`package Digest_SHA;` inside `lib/Digest/SHA.strada`,
+                # registered by load_module as `Digest_SHA::hmac_sha256_hex`)
+                my str $c_q_pkg = $q_pkg;
+                my int $qci = index($c_q_pkg, "::");
+                while ($qci >= 0) {
+                    $c_q_pkg = substr($c_q_pkg, 0, $qci) . "_" . substr($c_q_pkg, $qci + 2, length($c_q_pkg) - $qci - 2);
+                    $qci = index($c_q_pkg, "::");
+                }
+                my str $hybrid_name = $c_q_pkg . "::" . $q_fn;
+                my scalar $fn_info_hyb = $ctx->{"functions"}->{$hybrid_name};
+                if ($fn_info_hyb->{"is_registered"} == 1) {
+                    $lookup_name = $hybrid_name;
+                } elsif ($q_pkg eq "main") {
+                    # Also support main::func() calling a top-level main function
+                    # (rewrite call name to bare $q_fn since top-level main functions
+                    # are emitted in C without a `main_` prefix!)
+                    my scalar $fn_info_main = $ctx->{"functions"}->{$q_fn};
+                    if ($fn_info_main->{"is_registered"} == 1) {
+                        $lookup_name = $q_fn;
+                        $name = $q_fn;
+                        $expr->{"name"} = $q_fn;
+                    }
+                }
+            }
+        }
+    } else {
+        # Name has no ::, but might be Package_func format from ::func() calls
+        # Try to find Package::func format in registry
+        # Since package names can contain underscores (e.g., Sysync_Token),
+        # try all possible underscore positions as the separator
+        my int $found_colon = 0;
+        my int $us_idx = index($name, "_");
+        while ($us_idx > 0 && $found_colon == 0) {
+            my str $pkg_part = substr($name, 0, $us_idx);
+            my str $func_part = substr($name, $us_idx + 1, length($name) - $us_idx - 1);
+            if (length($pkg_part) > 0 && length($func_part) > 0) {
+                my str $colon_name = $pkg_part . "::" . $func_part;
+                my scalar $fn_info_colon = $ctx->{"functions"}->{$colon_name};
+                if ($fn_info_colon->{"is_registered"} == 1) {
+                    $lookup_name = $colon_name;
+                    $found_colon = 1;
+                }
+            }
+            if ($found_colon == 0) {
+                # Try next underscore position
+                my int $next_idx = index(substr($name, $us_idx + 1, length($name) - $us_idx - 1), "_");
+                if ($next_idx >= 0) {
+                    $us_idx = $us_idx + 1 + $next_idx;
+                } else {
+                    $us_idx = -1;  # No more underscores
+                }
+            }
+        }
+        # `::func()` inside a nested package (`package N::B;`) arrives as
+        # `N_B_func`, but a `use`d module registers it as `N::B::func`:
+        # no single underscore split above can rebuild two `::`. Strip
+        # the current package's C prefix and retry with its real name.
+        if ($found_colon == 0 && $ctx->{"functions"}->{$name}->{"is_registered"} != 1) {
+            my str $rel_pkg = "" . $ctx->{"eval_package"};
+            if (length($rel_pkg) == 0 && $ctx->{"current_func"}) {
+                $rel_pkg = "" . $ctx->{"current_func"}->{"package"};
+            }
+            if (length($rel_pkg) == 0) { $rel_pkg = "" . $ctx->{"cur_pkg"}; }
+            if (index($rel_pkg, "::") > 0) {
+                my str $rel_c = $rel_pkg;
+                my int $rel_ci = index($rel_c, "::");
+                while ($rel_ci >= 0) {
+                    $rel_c = substr($rel_c, 0, $rel_ci) . "_" . substr($rel_c, $rel_ci + 2, length($rel_c) - $rel_ci - 2);
+                    $rel_ci = index($rel_c, "::");
+                }
+                my int $rel_plen = length($rel_c) + 1;
+                if (length($name) > $rel_plen && substr($name, 0, $rel_plen) eq $rel_c . "_") {
+                    my str $rel_name = $rel_pkg . "::" . substr($name, $rel_plen, length($name) - $rel_plen);
+                    if ($ctx->{"functions"}->{$rel_name}->{"is_registered"} == 1) {
+                        $lookup_name = $rel_name;
+                    }
+                }
+            }
+        }
+    }
+
+    # Check if user-defined function
+    # Registered functions have is_registered = 1
+    my scalar $fn_info = $ctx->{"functions"}->{$lookup_name};
+    my int $is_reg = $fn_info->{"is_registered"};
+    if ($is_reg == 0) {
+        # Not found - try package-prefixed name if we're in a package
+        if ($colon_idx < 0) {
+            my scalar $cur_fn = $ctx->{"current_func"};
+            my str $pkg = "" . $ctx->{"eval_package"};
+            if (length($pkg) == 0) {
+                if ($cur_fn) {
+                    $pkg = "" . $cur_fn->{"package"};
+                }
+            }
+            if (length($pkg) == 0) {
+                $pkg = "" . $ctx->{"cur_pkg"};
+            }
+            if (length($pkg) > 0 && $pkg ne "main") {
+                # Convert :: to _ in package name for underscore format lookup
+                my str $c_pkg = $pkg;
+                my int $ci = index($c_pkg, "::");
+                while ($ci >= 0) {
+                    $c_pkg = substr($c_pkg, 0, $ci) . "_" . substr($c_pkg, $ci + 2, length($c_pkg) - $ci - 2);
+                    $ci = index($c_pkg, "::");
+                }
+                # Try package-prefixed name with underscore (Package_func format)
+                my str $prefixed_name = $c_pkg . "_" . $name;
+                my scalar $fn_info_pkg = $ctx->{"functions"}->{$prefixed_name};
+                if ($fn_info_pkg->{"is_registered"} == 1) {
+                    # Found it! Update for continued validation
+                    $lookup_name = $prefixed_name;
+                    $fn_info = $fn_info_pkg;
+                    $is_reg = 1;
+                }
+                # Also try Package::func format (functions from modules)
+                # Use original $pkg (not $c_pkg) to preserve :: in nested packages
+                # e.g., Strada::Interpreter::func_name, not Strada_Interpreter::func_name
+                if ($is_reg == 0) {
+                    my str $colon_name = $pkg . "::" . $name;
+                    my scalar $fn_info_colon = $ctx->{"functions"}->{$colon_name};
+                    if ($fn_info_colon->{"is_registered"} == 1) {
+                        $lookup_name = $colon_name;
+                        $fn_info = $fn_info_colon;
+                        $is_reg = 1;
+                    }
+                }
+            }
+            if ($is_reg == 0 && $name eq "abs") {
+                # Perl builtin abs() (a user function of that name wins,
+                # e.g. Math::BigInt::abs inside its package)
+                $expr->{"name"} = "math::abs";
+                for (my int $ai = 0; $ai < $arg_count; $ai = $ai + 1) {
+                    analyze_expression($ctx, $args->[$ai]);
+                }
+                return;
+            }
+            if ($is_reg == 0 && ($name eq "wantarray" || $name eq "wanthash")) {
+                # Perl's bare wantarray() (a user function of that name wins)
+                $expr->{"name"} = "core::" . $name;
+                return;
+            }
+            if ($is_reg == 0 && ($name eq "hex" || $name eq "oct")) {
+                # Perl builtins hex()/oct(): used when no user function of
+                # that name exists (a user-defined hex() takes precedence)
+                $expr->{"name"} = "core::" . $name;
+                for (my int $hi = 0; $hi < $arg_count; $hi = $hi + 1) {
+                    analyze_expression($ctx, $args->[$hi]);
+                }
+                return;
+            }
+            if ($is_reg == 0) {
+                semantic_error($ctx, "undefined function '" . $name . "'", $line);
+            }
+        } else {
+            # Qualified call `Pkg::func()` to a user package (not a builtin
+            # namespace, not `-M` separate-compile mode where undeclared
+            # cross-module calls emit auto-externs, not an inline `Pkg::new`
+            # constructor on a known package, and not defined in a top-level
+            # __C__ block): report undefined function!
+            my str $first_ns = substr($name, 0, $colon_idx);
+            my int $skip_qual_err = 0;
+            my int $lcol2 = rindex($name, "::");
+            if ($lcol2 > 0) {
+                my str $npkg = substr($name, 0, $lcol2);
+                my str $nfn = substr($name, $lcol2 + 2, length($name) - $lcol2 - 2);
+                my str $c_npkg = $npkg;
+                my int $nci = index($c_npkg, "::");
+                while ($nci >= 0) {
+                    $c_npkg = substr($c_npkg, 0, $nci) . "_" . substr($c_npkg, $nci + 2, length($c_npkg) - $nci - 2);
+                    $nci = index($c_npkg, "::");
+                }
+                my int $pkg_is_known = 0;
+                if ($ctx->{"known_packages"}->{$npkg} == 1 || $ctx->{"known_packages"}->{$c_npkg} == 1) {
+                    $pkg_is_known = 1;
+                }
+                if ($nfn eq "new" && $pkg_is_known == 1) {
+                    # A package without a constructor: `Pkg::new(k => v, ...)`
+                    # is inlined as a blessed hash, which needs key/value
+                    # pairs. Anything else (an odd argument count, like the
+                    # inherited-ctor call `Kid::new("x")`) linked against a
+                    # missing Pkg_new.
+                    my int $nw_spread = 0;
+                    for (my int $nwi = 0; $nwi < $arg_count; $nwi = $nwi + 1) {
+                        if ($args->[$nwi]->{"type"} == NODE_SPREAD()) { $nw_spread = 1; }
+                    }
+                    if ($nw_spread == 1 || ($arg_count % 2) == 0) {
+                        $skip_qual_err = 1;
+                    }
+                }
+                # Library/submodule files without main() (e.g. Build.strada
+                # included by pacco.strada) may call sibling packages resolved
+                # by the host program.
+                if ($ctx->{"has_main"} != 1 && $pkg_is_known == 0) {
+                    $skip_qual_err = 1;
+                    # resolved by the host at link/load time: codegen must
+                    # declare it (`extern StradaValue* Pkg_f();`), or C
+                    # assumes `int` and truncates the returned pointer
+                    # (crashed --shared plugins calling host functions)
+                    my str $hx_blobs = "" . $ctx->{"c_blocks_str"};
+                    if (length($hx_blobs) == 0 || index($hx_blobs, $all_us_name) < 0) {
+                        $expr->{"host_extern"} = 1;
+                    }
+                }
+            }
+            if (sem_is_builtin_namespace($first_ns) == 0 && $ctx->{"module_only_mode"} != 1 && $skip_qual_err == 0) {
+                my str $c_blobs = $ctx->{"c_blocks_str"};
+                if (length($c_blobs) == 0 || index($c_blobs, $all_us_name) < 0) {
+                    semantic_error($ctx, "undefined function '" . $name . "'", $line);
+                }
+            }
+        }
+        if ($is_reg == 0) {
+            for (my int $i = 0; $i < $arg_count; $i = $i + 1) {
+                analyze_expression($ctx, $args->[$i]);
+            }
+            return;
+        }
+    }
+
+    # the function this call resolved to, for the type checks
+    if ($fn_info->{"is_registered"} == 1) {
+        $expr->{"sem_fn_key"} = $lookup_name;
+        $expr->{"sem_fn_pkg"} = "" . $fn_info->{"package"};
+    }
+
+    if ($fn_info->{"is_private"} == 1) {
+        my str $callee_pkg = "" . $fn_info->{"package"};
+        if (length($callee_pkg) == 0) { $callee_pkg = "main"; }
+        my str $caller_pkg = "main";
+        my scalar $cur_f = $ctx->{"current_func"};
+        if (is_valid_node($cur_f) == 1) {
+            my str $cp = "" . $cur_f->{"package"};
+            if (length($cp) > 0) { $caller_pkg = $cp; }
+        }
+        my int $priv_ok = 0;
+        if ($caller_pkg eq $callee_pkg) {
+            if ($caller_pkg eq "main") {
+                my int $cfu = $ctx->{"cur_from_use"} + 0;
+                if (is_valid_node($cur_f) == 1) { $cfu = $cur_f->{"from_use"} + 0; }
+                if ($cfu == ($fn_info->{"from_use"} + 0)) {
+                    my str $cfk_m = "" . $ctx->{"cur_file"};
+                    if (is_valid_node($cur_f) == 1 && length("" . $cur_f->{"file"}) > 0) {
+                        $cfk_m = "" . $cur_f->{"file"};
+                    }
+                    if ($cfu == 0 || $cfk_m eq ("" . $fn_info->{"file"})) {
+                        $priv_ok = 1;
+                    }
+                }
+            } else {
+                $priv_ok = 1;
+            }
+        }
+        if ($priv_ok == 0) {
+            semantic_error($ctx, "cannot call private function '" . $name . "' from outside package '" . $callee_pkg . "'", $line);
+        }
+    }
+
+    my int $expected = $fn_info->{"param_count"};
+    my int $actual = $expr->{"arg_count"};
+
+    # Check if any argument is a spread operator
+    my int $has_spread = 0;
+    for (my int $s = 0; $s < $actual; $s = $s + 1) {
+        if ($args->[$s]->{"type"} == NODE_SPREAD()) {
+            $has_spread = 1;
+        }
+    }
+
+    # Skip arg count validation when spread is present (count unknown at compile time)
+    if ($has_spread == 0) {
+        # Count required parameters (those without defaults, excluding variadic params)
+        my int $required = 0;
+        my scalar $params = $fn_info->{"params"};
+        for (my int $i = 0; $i < $expected; $i = $i + 1) {
+            my scalar $param = $params->[$i];
+            my int $has_def = $param->{"has_default"};
+            my int $is_variadic = $param->{"is_variadic"};
+            # Variadic params are optional (can have 0 items)
+            if ($has_def == 0 && $is_variadic == 0) {
+                $required = $required + 1;
+            }
+        }
+
+        if ($actual < $required) {
+            semantic_error($ctx, "too few arguments to '" . $name . "': expected " . $required . ", got " . $actual, $line);
+        }
+        if ($actual > $expected) {
+            # Check if function is variadic
+            my int $is_var = $fn_info->{"is_variadic"};
+            if ($is_var == 0) {
+                semantic_error($ctx, "too many arguments to '" . $name . "': expected " . $expected . ", got " . $actual, $line);
+            }
+        }
+    }
+
+    # Analyze arguments (args is already declared above)
+    for (my int $i = 0; $i < $actual; $i = $i + 1) {
+        analyze_expression($ctx, $args->[$i]);
+        # Stage-0 type check: scalar parameters with a declared type.
+        # Parameters are exempt from runtime coercion (borrowed values),
+        # so a mismatch here is the highest-signal site of the four.
+        if ($ctx->{"strict_types"} == 1 && $has_spread == 0 && $i < $expected) {
+            my scalar $cparam = $fn_info->{"params"}->[$i];
+            if ($cparam->{"is_variadic"} != 1) {
+                my str $psigil = $cparam->{"sigil"};
+                if ($psigil eq "$") {
+                    my int $ptype = $cparam->{"param_type"};
+                    my int $atype = stage0_expr_type($ctx, $args->[$i]);
+                    if (sem_types_ok($ctx, $ptype, $atype) == 0) {
+                        my int $argno = $i + 1;
+                        sem_type_diag($ctx, "argument " . $argno . " to '" . $name
+                            . "': expected " . ast_data_type_name($ptype)
+                            . ", got " . ast_data_type_name($atype), $line);
+                    }
+                } elsif (($psigil eq "@" || $psigil eq "%") && $cparam->{"elem_type"} + 0 > 0) {
+                    my scalar $carg = $args->[$i];
+                    if (is_valid_node($carg) == 1 && (($carg->{"type"} == NODE_VARIABLE() && ("" . $carg->{"sigil"}) eq $psigil) || $carg->{"type"} == NODE_CALL())) {
+                        my int $want_et = sem_node_et($ctx, $cparam, "elem_type", "elem_class");
+                        my int $have_et = sem_src_elem_type($ctx, $carg, $psigil);
+                        if ($have_et > 0 && $have_et != $want_et && sem_et_compat($ctx, $want_et, $have_et) == 0) {
+                            my int $cargno = $i + 1;
+                            sem_type_diag($ctx, "argument " . $cargno . " to '" . $name
+                                . "': expected " . sem_elem_type_name($ctx, $psigil, $want_et)
+                                . ", got " . sem_elem_type_name($ctx, $psigil, $have_et), $line);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return;
+}
+
+# Split out of analyze_expression (keeps gcc's memory per function down).
+func analyze_expression_assign(scalar $ctx, scalar $expr) void {
+    {
+        my scalar $rvt = $expr->{"target"};
+        if (is_valid_node($rvt) == 1) {
+            my int $rvtt = $rvt->{"type"};
+            if (($rvtt == NODE_VARIABLE() && ("" . $rvt->{"sigil"}) eq "$") || $rvtt == NODE_HASH_ACCESS() ||
+                $rvtt == NODE_SUBSCRIPT() || $rvtt == NODE_DEREF_HASH() || $rvtt == NODE_DEREF_ARRAY()) {
+                sem_rev_scalar($expr->{"value"});
+            }
+        }
+    }
+    {
+        my scalar $ltt = $expr->{"target"};
+        if (is_valid_node($ltt) == 1 && ("" . $expr->{"op"}) eq "=" && ("" . $ltt->{"sigil"}) eq "@" &&
+            ($ltt->{"type"} == NODE_VARIABLE() || $ltt->{"type"} == NODE_DEREF_SCALAR())) {
+            sem_tern_as_lists($expr->{"value"});
+        }
+    }
+    analyze_expression($ctx, $expr->{"target"});
+    analyze_expression($ctx, $expr->{"value"});
+    if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1) {
+        my int $cat = $expr->{"target"}->{"type"};
+        if ((($cat == NODE_VARIABLE() && ("" . $expr->{"target"}->{"sigil"}) eq "$") || $cat == NODE_HASH_ACCESS()
+             || $cat == NODE_SUBSCRIPT() || $cat == NODE_DEREF_HASH() || $cat == NODE_DEREF_ARRAY())
+            && sem_call_returns_array($ctx, $expr->{"value"}) == 1) {
+            $expr->{"value"} = sem_scalar_of($expr->{"value"});
+        }
+    }
+    # `$h{n} = @a` / `$a[0] = @{$r}`: an array assigned to an element is
+    # its count (Perl; it stored the array reference)
+    if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 && is_valid_node($expr->{"value"}) == 1) {
+        my int $et = $expr->{"target"}->{"type"};
+        my scalar $ev = $expr->{"value"};
+        if (($et == NODE_HASH_ACCESS() || $et == NODE_SUBSCRIPT() || $et == NODE_DEREF_HASH() || $et == NODE_DEREF_ARRAY())
+            && ($ev->{"type"} == NODE_VARIABLE() || $ev->{"type"} == NODE_DEREF_SCALAR()) && ("" . $ev->{"sigil"}) eq "@") {
+            $expr->{"value"} = sem_scalar_of($ev);
+        }
+    }
+    # `$n = keys(%h)` / `$h{n} = split(...)`: keys/values/split in scalar
+    # context are counts (Perl)
+    if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
+        sem_is_count_in_scalar_call($ctx, $expr->{"value"}) == 1) {
+        my scalar $ct = $expr->{"target"};
+        my int $ctt = $ct->{"type"};
+        if (($ctt == NODE_VARIABLE() && ("" . $ct->{"sigil"}) eq "$") || $ctt == NODE_HASH_ACCESS() ||
+            $ctt == NODE_SUBSCRIPT() || $ctt == NODE_DEREF_HASH() || $ctt == NODE_DEREF_ARRAY()) {
+            $expr->{"value"} = sem_scalar_of($expr->{"value"});
+        }
+    }
+    # `@a = deref_array($r)` / `%h = deref_hash($r)` copy like
+    # `@{$r}` / `%{$r}` (see the declaration form).
+    if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
+        $expr->{"target"}->{"type"} == NODE_VARIABLE() &&
+        is_valid_node($expr->{"value"}) == 1 && $expr->{"value"}->{"type"} == NODE_CALL()) {
+        my str $dts = "" . $expr->{"target"}->{"sigil"};
+        my str $dvn = "" . $expr->{"value"}->{"name"};
+        my scalar $dva = $expr->{"value"}->{"args"};
+        if ((($dts eq "@" && $dvn eq "deref_array") || ($dts eq "%" && $dvn eq "deref_hash"))
+            && $dva && size($dva) == 1) {
+            $expr->{"value"} = ast_new_deref_scalar($dva->[0], $dts);
+        }
+    }
+    # `$n = @{$r}` / `$n = @$r`: the count, like `$n = @a` (it used to
+    # alias the referenced array).
+    if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
+        is_valid_node($expr->{"value"}) == 1 &&
+        $expr->{"value"}->{"type"} == NODE_DEREF_SCALAR() && ("" . $expr->{"value"}->{"sigil"}) eq "@") {
+        my scalar $dt = $expr->{"target"};
+        my int $dtt = $dt->{"type"};
+        # (element targets keep the array, like `$h{k} = @a`)
+        if ($dtt == NODE_VARIABLE() && ("" . $dt->{"sigil"}) eq "$") {
+            $expr->{"value"} = sem_scalar_of($expr->{"value"});
+        }
+    }
+    if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
+        sem_check_elem_assign($ctx, $expr);
+    }
+    # Stage-0 type check: plain `=` to a declared scalar variable.
+    # Compound ops (+=, .=, ...) keep their own operand semantics.
+    if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
+        my scalar $tgt = $expr->{"target"};
+        if ($tgt->{"type"} == NODE_VARIABLE()) {
+            my str $tsigil = $tgt->{"sigil"};
+            if ($tsigil eq "$") {
+                my str $t_orig = "" . $tgt->{"orig_name"};
+                if (length($t_orig) == 0) { $t_orig = "" . $tgt->{"name"}; }
+                my scalar $lk = scope_lookup_var_sigil($ctx->{"scope"}, $t_orig, "$");
+                if ($lk->{"found"} == 1) {
+                    my int $dtype = sem_scalar_decl_type($ctx, $lk->{"info"}, $t_orig, ast_get_line($tgt));
+                    my int $atype = stage0_expr_type($ctx, $expr->{"value"});
+                    if (sem_types_ok($ctx, $dtype, $atype) == 0) {
+                        # Assign nodes don't always carry a line — fall
+                        # back to the target, then the value expression.
+                        my int $aline = ast_get_line($expr);
+                        if ($aline == 0) { $aline = ast_get_line($tgt); }
+                        if ($aline == 0) { $aline = ast_get_line($expr->{"value"}); }
+                        sem_type_diag($ctx, "assigning a " . ast_data_type_name($atype)
+                            . " value to '$" . $t_orig . "' (declared "
+                            . ast_data_type_name($dtype) . ")", $aline);
+                    }
+                }
+            }
+        }
+    }
+    return;
+}
+
 func analyze_expression(scalar $ctx, scalar $expr) void {
     if (is_valid_node($expr) == 0) {
         return;
@@ -2866,73 +3522,7 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
     # checks validate against the closure's return type rather than an enclosing
     # void function!) and preserve semantic errors collected inside its body.
     if ($node_type == NODE_ANON_FUNC()) {
-        my scalar $af_saved_func = $ctx->{"current_func"};
-        my str $af_saved_pkg = "" . $ctx->{"cur_pkg"};
-        if (is_valid_node($af_saved_func) == 1) {
-            if (length("" . $expr->{"file"}) == 0) {
-                $expr->{"file"} = $af_saved_func->{"file"};
-            }
-            $expr->{"from_use"} = $af_saved_func->{"from_use"};
-            if (length("" . $expr->{"package"}) == 0) {
-                $expr->{"package"} = $af_saved_func->{"package"};
-            }
-        }
-        if (length("" . $expr->{"package"}) > 0) {
-            $ctx->{"cur_pkg"} = "" . $expr->{"package"};
-        }
-        if (length("" . $expr->{"name"}) == 0) {
-            $expr->{"name"} = "<closure>";
-        }
-        $ctx->{"current_func"} = $expr;
-        my scalar $af_outer = $ctx->{"scope"};
-        $ctx->{"scope"} = scope_new($af_outer);
-        $ctx->{"scope"}->{"is_param_scope"} = 1;
-        my scalar $af_params = $expr->{"params"};
-        my hash %af_seen = ();
-        my hash %af_seen_bare = ();
-        my int $af_pi = 0;
-        while ($af_pi < $expr->{"param_count"}) {
-            my scalar $af_p = $af_params->[$af_pi];
-            my str $af_pname = $af_p->{"name"};
-            my str $af_key = $af_p->{"sigil"} . $af_pname;
-            my int $af_pl = ast_get_line($af_p);
-            if ($af_pl <= 0) { $af_pl = $line; }
-            if ($af_seen{$af_key} == 1) {
-                semantic_error($ctx, "duplicate parameter '" . $af_key . "'", $af_pl);
-            } elsif ($af_seen_bare{$af_pname} == 1) {
-                semantic_error($ctx, "parameter '" . $af_key . "' conflicts with another parameter named '" . $af_pname . "'", $af_pl);
-            } else {
-                $af_seen{$af_key} = 1;
-                $af_seen_bare{$af_pname} = 1;
-            }
-            if (($af_p->{"has_default"} + 0) == 1 && is_valid_node($af_p->{"default"}) == 1) {
-                analyze_expression($ctx, $af_p->{"default"});
-            }
-            if ($af_pname eq "_" && ("" . $af_p->{"sigil"}) eq "@") {
-                # implicit @_ of `func { ... }`: C name __args_ (as `_` it
-                # would hide $_)
-                scope_add_var($ctx->{"scope"}, "@:_", "@", $af_p->{"param_type"}, ast_get_line($af_p));
-                $ctx->{"scope"}->{"vars"}->{"@:_"}->{"c_name"} = "__args_";
-                $af_p->{"orig_name"} = "_";
-                $af_p->{"name"} = "__args_";
-                $af_pi = $af_pi + 1;
-                next;
-            }
-            my str $af_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $af_pname);
-            scope_add_var($ctx->{"scope"}, $af_pname, $af_p->{"sigil"}, $af_p->{"param_type"}, ast_get_line($af_p));
-            if (length($af_calias) > 0) {
-                $af_p->{"orig_name"} = $af_pname;
-                $af_p->{"name"} = $af_calias;
-                $ctx->{"scope"}->{"vars"}->{$af_pname}->{"c_name"} = $af_calias;
-            }
-            $af_pi = $af_pi + 1;
-        }
-        if (is_valid_node($expr->{"body"}) == 1) {
-            analyze_block($ctx, $expr->{"body"});
-        }
-        $ctx->{"scope"} = $af_outer;
-        $ctx->{"current_func"} = $af_saved_func;
-        $ctx->{"cur_pkg"} = $af_saved_pkg;
+        analyze_expression_anon_func($ctx, $expr, $line);
         return;
     }
 
@@ -2948,477 +3538,7 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
 
     # Function call
     if ($node_type == NODE_CALL()) {
-        # Constant / enum value reference (e.g., Color::RED without parens)
-        if ($expr->{"is_constant"} == 1) {
-            return;
-        }
-        my str $name = $expr->{"name"};
-        my scalar $args = $expr->{"args"};
-        my int $arg_count = $expr->{"arg_count"};
-        if ($ctx->{"strict_types"} == 1) {
-            sem_check_typed_push($ctx, $expr, ast_get_line($expr));
-        }
-
-        # Resolve unqualified calls imported via `use Module qw(names);`
-        if (index($name, "::") < 0 && defined($ctx->{"qw_imports"})) {
-            my str $imp_pkg = "main";
-            my scalar $cur_fn_q = $ctx->{"current_func"};
-            if ($cur_fn_q) {
-                my str $cfp = "" . $cur_fn_q->{"package"};
-                if (length($cfp) > 0) {
-                    $imp_pkg = $cfp;
-                }
-            } elsif (length("" . $ctx->{"cur_pkg"}) > 0) {
-                $imp_pkg = "" . $ctx->{"cur_pkg"};
-            }
-            my str $qw_target = "" . $ctx->{"qw_imports"}->{$imp_pkg . "::" . $name};
-            if (length($qw_target) > 0) {
-                $name = $qw_target;
-                $expr->{"name"} = $qw_target;
-            }
-        }
-
-        # reverse(...) as the argument of a builtin that takes a string is in
-        # scalar context: length(reverse($s)), lc(reverse(...)), scalar(...)
-        if ($arg_count >= 1 && ($name eq "length" || $name eq "lc" || $name eq "uc" || $name eq "lcfirst" ||
-            $name eq "ucfirst" || $name eq "ord" || $name eq "scalar" || $name eq "quotemeta" ||
-            $name eq "substr" || $name eq "index" || $name eq "rindex" || $name eq "core::length")) {
-            sem_rev_scalar($args->[0]);
-            if ($arg_count >= 2 && ($name eq "index" || $name eq "rindex")) { sem_rev_scalar($args->[1]); }
-        }
-
-        # Constant-fold ord("literal"): rewrite the call node in place into
-        # an int literal, so character-code comparisons can be WRITTEN as
-        # `$code == ord("#")` (readable) yet compile to a plain integer
-        # compare with every int-literal optimization (tagged ints, int
-        # conditions). ASCII first byte only -- for multi-byte UTF-8 the
-        # runtime ord() decodes the codepoint, so leave those to runtime.
-        if ($name eq "ord" && $arg_count == 1) {
-            my scalar $ord_arg = $args->[0];
-            if ($ord_arg->{"type"} == NODE_STR_LITERAL()) {
-                my str $ord_sval = $ord_arg->{"value"};
-                if (length($ord_sval) > 0) {
-                    my int $ord_code = char_at($ord_sval, 0);
-                    if ($ord_code > 0 && $ord_code < 128) {
-                        $expr->{"type"} = NODE_INT_LITERAL();
-                        $expr->{"value"} = $ord_code;
-                        return;
-                    }
-                }
-            }
-        }
-
-        # refto($var) is \$var: a reference to the variable itself, so a write
-        # through it changes $var (it used to reference a copy of the value).
-        if ($name eq "refto" && $arg_count == 1) {
-            my scalar $rt_arg = $args->[0];
-            if (is_valid_node($rt_arg) == 1 && $rt_arg->{"type"} == NODE_VARIABLE()) {
-                $expr->{"type"} = NODE_REF();
-                $expr->{"target"} = $rt_arg;
-                $expr->{"ref_type"} = "" . $rt_arg->{"sigil"};
-                analyze_expression($ctx, $expr);
-                return;
-            }
-        }
-
-        # Record tie usage on the context: the codegen's condition-level
-        # hash-fetch CSE is only sound when no hash in the program can be
-        # tied (a tied FETCH is observable per-mention).
-        if ($name eq "tie" || $name eq "core::tie" || $name eq "sys::tie") {
-            $ctx->{"uses_tie"} = 1;
-        }
-        # A program that can start threads (thread::, the async pool) gets
-        # interpreter-lock handover checks in its loops (gil_poll_prefix).
-        if (index($name, "thread::") == 0 || index($name, "async::") == 0) {
-            $ctx->{"uses_threads"} = 1;
-        }
-        # bare `&f` passes the caller's @_; where there is none (main, a
-        # function with a parameter list) it passes nothing (Perl: empty)
-        if (($expr->{"amp_call"} + 0) == 1) {
-            my scalar $amp_lk = scope_lookup_var_sigil($ctx->{"scope"}, "_", "@");
-            if (($amp_lk->{"found"} + 0) != 1) {
-                my array @amp_none = ();
-                $expr->{"args"} = \@amp_none;
-                $expr->{"arg_count"} = 0;
-                $args = $expr->{"args"};
-                $arg_count = 0;
-            }
-        }
-        # a function that asks for its calling context: callers set it
-        # (otherwise only `dynamic` functions get it)
-        if ($name eq "core::wantarray" || $name eq "sys::wantarray" || $name eq "wantarray" ||
-            $name eq "core::wanthash" || $name eq "sys::wanthash" || $name eq "wanthash") {
-            if (is_valid_node($ctx->{"current_func"}) == 1) { $ctx->{"current_func"}->{"uses_wantarray"} = 1; }
-        }
-        if ($name eq "weaken" || $name eq "core::weaken" || $name eq "sys::weaken") {
-            $ctx->{"uses_weaken"} = 1;
-        }
-
-        if ($ctx->{"strict_types"} == 1 && $arg_count > 0) {
-            sem_check_ctor_args($ctx, $expr, $line);
-        }
-
-        # Check if builtin (builtins hash stores 1 for each builtin)
-        my int $is_builtin = $ctx->{"builtins"}->{$name};
-        if ($is_builtin == 1) {
-            # Builtin - analyze arguments
-            for (my int $i = 0; $i < $arg_count; $i = $i + 1) {
-                analyze_expression($ctx, $args->[$i]);
-            }
-            return;
-        }
-
-        # Convert Package::func (and nested A::B::func) to A_B_func for lookup
-        # Module functions are registered as Package::func, so try all forms
-        my str $lookup_name = $name;
-        my int $colon_idx = index($name, "::");
-        my str $all_us_name = $name;
-        if ($colon_idx >= 0) {
-            my int $rci = index($all_us_name, "::");
-            while ($rci >= 0) {
-                $all_us_name = substr($all_us_name, 0, $rci) . "_" . substr($all_us_name, $rci + 2, length($all_us_name) - $rci - 2);
-                $rci = index($all_us_name, "::");
-            }
-            my scalar $fn_info_us = $ctx->{"functions"}->{$all_us_name};
-            if ($fn_info_us->{"is_registered"} == 1) {
-                $lookup_name = $all_us_name;
-            } else {
-                my int $last_col = rindex($name, "::");
-                if ($last_col > 0) {
-                    my str $q_pkg = substr($name, 0, $last_col);
-                    my str $q_fn = substr($name, $last_col + 2, length($name) - $last_col - 2);
-                    # Support modules whose package statement uses underscores
-                    # (`package Digest_SHA;` inside `lib/Digest/SHA.strada`,
-                    # registered by load_module as `Digest_SHA::hmac_sha256_hex`)
-                    my str $c_q_pkg = $q_pkg;
-                    my int $qci = index($c_q_pkg, "::");
-                    while ($qci >= 0) {
-                        $c_q_pkg = substr($c_q_pkg, 0, $qci) . "_" . substr($c_q_pkg, $qci + 2, length($c_q_pkg) - $qci - 2);
-                        $qci = index($c_q_pkg, "::");
-                    }
-                    my str $hybrid_name = $c_q_pkg . "::" . $q_fn;
-                    my scalar $fn_info_hyb = $ctx->{"functions"}->{$hybrid_name};
-                    if ($fn_info_hyb->{"is_registered"} == 1) {
-                        $lookup_name = $hybrid_name;
-                    } elsif ($q_pkg eq "main") {
-                        # Also support main::func() calling a top-level main function
-                        # (rewrite call name to bare $q_fn since top-level main functions
-                        # are emitted in C without a `main_` prefix!)
-                        my scalar $fn_info_main = $ctx->{"functions"}->{$q_fn};
-                        if ($fn_info_main->{"is_registered"} == 1) {
-                            $lookup_name = $q_fn;
-                            $name = $q_fn;
-                            $expr->{"name"} = $q_fn;
-                        }
-                    }
-                }
-            }
-        } else {
-            # Name has no ::, but might be Package_func format from ::func() calls
-            # Try to find Package::func format in registry
-            # Since package names can contain underscores (e.g., Sysync_Token),
-            # try all possible underscore positions as the separator
-            my int $found_colon = 0;
-            my int $us_idx = index($name, "_");
-            while ($us_idx > 0 && $found_colon == 0) {
-                my str $pkg_part = substr($name, 0, $us_idx);
-                my str $func_part = substr($name, $us_idx + 1, length($name) - $us_idx - 1);
-                if (length($pkg_part) > 0 && length($func_part) > 0) {
-                    my str $colon_name = $pkg_part . "::" . $func_part;
-                    my scalar $fn_info_colon = $ctx->{"functions"}->{$colon_name};
-                    if ($fn_info_colon->{"is_registered"} == 1) {
-                        $lookup_name = $colon_name;
-                        $found_colon = 1;
-                    }
-                }
-                if ($found_colon == 0) {
-                    # Try next underscore position
-                    my int $next_idx = index(substr($name, $us_idx + 1, length($name) - $us_idx - 1), "_");
-                    if ($next_idx >= 0) {
-                        $us_idx = $us_idx + 1 + $next_idx;
-                    } else {
-                        $us_idx = -1;  # No more underscores
-                    }
-                }
-            }
-            # `::func()` inside a nested package (`package N::B;`) arrives as
-            # `N_B_func`, but a `use`d module registers it as `N::B::func`:
-            # no single underscore split above can rebuild two `::`. Strip
-            # the current package's C prefix and retry with its real name.
-            if ($found_colon == 0 && $ctx->{"functions"}->{$name}->{"is_registered"} != 1) {
-                my str $rel_pkg = "" . $ctx->{"eval_package"};
-                if (length($rel_pkg) == 0 && $ctx->{"current_func"}) {
-                    $rel_pkg = "" . $ctx->{"current_func"}->{"package"};
-                }
-                if (length($rel_pkg) == 0) { $rel_pkg = "" . $ctx->{"cur_pkg"}; }
-                if (index($rel_pkg, "::") > 0) {
-                    my str $rel_c = $rel_pkg;
-                    my int $rel_ci = index($rel_c, "::");
-                    while ($rel_ci >= 0) {
-                        $rel_c = substr($rel_c, 0, $rel_ci) . "_" . substr($rel_c, $rel_ci + 2, length($rel_c) - $rel_ci - 2);
-                        $rel_ci = index($rel_c, "::");
-                    }
-                    my int $rel_plen = length($rel_c) + 1;
-                    if (length($name) > $rel_plen && substr($name, 0, $rel_plen) eq $rel_c . "_") {
-                        my str $rel_name = $rel_pkg . "::" . substr($name, $rel_plen, length($name) - $rel_plen);
-                        if ($ctx->{"functions"}->{$rel_name}->{"is_registered"} == 1) {
-                            $lookup_name = $rel_name;
-                        }
-                    }
-                }
-            }
-        }
-
-        # Check if user-defined function
-        # Registered functions have is_registered = 1
-        my scalar $fn_info = $ctx->{"functions"}->{$lookup_name};
-        my int $is_reg = $fn_info->{"is_registered"};
-        if ($is_reg == 0) {
-            # Not found - try package-prefixed name if we're in a package
-            if ($colon_idx < 0) {
-                my scalar $cur_fn = $ctx->{"current_func"};
-                my str $pkg = "" . $ctx->{"eval_package"};
-                if (length($pkg) == 0) {
-                    if ($cur_fn) {
-                        $pkg = "" . $cur_fn->{"package"};
-                    }
-                }
-                if (length($pkg) == 0) {
-                    $pkg = "" . $ctx->{"cur_pkg"};
-                }
-                if (length($pkg) > 0 && $pkg ne "main") {
-                    # Convert :: to _ in package name for underscore format lookup
-                    my str $c_pkg = $pkg;
-                    my int $ci = index($c_pkg, "::");
-                    while ($ci >= 0) {
-                        $c_pkg = substr($c_pkg, 0, $ci) . "_" . substr($c_pkg, $ci + 2, length($c_pkg) - $ci - 2);
-                        $ci = index($c_pkg, "::");
-                    }
-                    # Try package-prefixed name with underscore (Package_func format)
-                    my str $prefixed_name = $c_pkg . "_" . $name;
-                    my scalar $fn_info_pkg = $ctx->{"functions"}->{$prefixed_name};
-                    if ($fn_info_pkg->{"is_registered"} == 1) {
-                        # Found it! Update for continued validation
-                        $lookup_name = $prefixed_name;
-                        $fn_info = $fn_info_pkg;
-                        $is_reg = 1;
-                    }
-                    # Also try Package::func format (functions from modules)
-                    # Use original $pkg (not $c_pkg) to preserve :: in nested packages
-                    # e.g., Strada::Interpreter::func_name, not Strada_Interpreter::func_name
-                    if ($is_reg == 0) {
-                        my str $colon_name = $pkg . "::" . $name;
-                        my scalar $fn_info_colon = $ctx->{"functions"}->{$colon_name};
-                        if ($fn_info_colon->{"is_registered"} == 1) {
-                            $lookup_name = $colon_name;
-                            $fn_info = $fn_info_colon;
-                            $is_reg = 1;
-                        }
-                    }
-                }
-                if ($is_reg == 0 && $name eq "abs") {
-                    # Perl builtin abs() (a user function of that name wins,
-                    # e.g. Math::BigInt::abs inside its package)
-                    $expr->{"name"} = "math::abs";
-                    for (my int $ai = 0; $ai < $arg_count; $ai = $ai + 1) {
-                        analyze_expression($ctx, $args->[$ai]);
-                    }
-                    return;
-                }
-                if ($is_reg == 0 && ($name eq "wantarray" || $name eq "wanthash")) {
-                    # Perl's bare wantarray() (a user function of that name wins)
-                    $expr->{"name"} = "core::" . $name;
-                    return;
-                }
-                if ($is_reg == 0 && ($name eq "hex" || $name eq "oct")) {
-                    # Perl builtins hex()/oct(): used when no user function of
-                    # that name exists (a user-defined hex() takes precedence)
-                    $expr->{"name"} = "core::" . $name;
-                    for (my int $hi = 0; $hi < $arg_count; $hi = $hi + 1) {
-                        analyze_expression($ctx, $args->[$hi]);
-                    }
-                    return;
-                }
-                if ($is_reg == 0) {
-                    semantic_error($ctx, "undefined function '" . $name . "'", $line);
-                }
-            } else {
-                # Qualified call `Pkg::func()` to a user package (not a builtin
-                # namespace, not `-M` separate-compile mode where undeclared
-                # cross-module calls emit auto-externs, not an inline `Pkg::new`
-                # constructor on a known package, and not defined in a top-level
-                # __C__ block): report undefined function!
-                my str $first_ns = substr($name, 0, $colon_idx);
-                my int $skip_qual_err = 0;
-                my int $lcol2 = rindex($name, "::");
-                if ($lcol2 > 0) {
-                    my str $npkg = substr($name, 0, $lcol2);
-                    my str $nfn = substr($name, $lcol2 + 2, length($name) - $lcol2 - 2);
-                    my str $c_npkg = $npkg;
-                    my int $nci = index($c_npkg, "::");
-                    while ($nci >= 0) {
-                        $c_npkg = substr($c_npkg, 0, $nci) . "_" . substr($c_npkg, $nci + 2, length($c_npkg) - $nci - 2);
-                        $nci = index($c_npkg, "::");
-                    }
-                    my int $pkg_is_known = 0;
-                    if ($ctx->{"known_packages"}->{$npkg} == 1 || $ctx->{"known_packages"}->{$c_npkg} == 1) {
-                        $pkg_is_known = 1;
-                    }
-                    if ($nfn eq "new" && $pkg_is_known == 1) {
-                        # A package without a constructor: `Pkg::new(k => v, ...)`
-                        # is inlined as a blessed hash, which needs key/value
-                        # pairs. Anything else (an odd argument count, like the
-                        # inherited-ctor call `Kid::new("x")`) linked against a
-                        # missing Pkg_new.
-                        my int $nw_spread = 0;
-                        for (my int $nwi = 0; $nwi < $arg_count; $nwi = $nwi + 1) {
-                            if ($args->[$nwi]->{"type"} == NODE_SPREAD()) { $nw_spread = 1; }
-                        }
-                        if ($nw_spread == 1 || ($arg_count % 2) == 0) {
-                            $skip_qual_err = 1;
-                        }
-                    }
-                    # Library/submodule files without main() (e.g. Build.strada
-                    # included by pacco.strada) may call sibling packages resolved
-                    # by the host program.
-                    if ($ctx->{"has_main"} != 1 && $pkg_is_known == 0) {
-                        $skip_qual_err = 1;
-                        # resolved by the host at link/load time: codegen must
-                        # declare it (`extern StradaValue* Pkg_f();`), or C
-                        # assumes `int` and truncates the returned pointer
-                        # (crashed --shared plugins calling host functions)
-                        my str $hx_blobs = "" . $ctx->{"c_blocks_str"};
-                        if (length($hx_blobs) == 0 || index($hx_blobs, $all_us_name) < 0) {
-                            $expr->{"host_extern"} = 1;
-                        }
-                    }
-                }
-                if (sem_is_builtin_namespace($first_ns) == 0 && $ctx->{"module_only_mode"} != 1 && $skip_qual_err == 0) {
-                    my str $c_blobs = $ctx->{"c_blocks_str"};
-                    if (length($c_blobs) == 0 || index($c_blobs, $all_us_name) < 0) {
-                        semantic_error($ctx, "undefined function '" . $name . "'", $line);
-                    }
-                }
-            }
-            if ($is_reg == 0) {
-                for (my int $i = 0; $i < $arg_count; $i = $i + 1) {
-                    analyze_expression($ctx, $args->[$i]);
-                }
-                return;
-            }
-        }
-
-        # the function this call resolved to, for the type checks
-        if ($fn_info->{"is_registered"} == 1) {
-            $expr->{"sem_fn_key"} = $lookup_name;
-            $expr->{"sem_fn_pkg"} = "" . $fn_info->{"package"};
-        }
-
-        if ($fn_info->{"is_private"} == 1) {
-            my str $callee_pkg = "" . $fn_info->{"package"};
-            if (length($callee_pkg) == 0) { $callee_pkg = "main"; }
-            my str $caller_pkg = "main";
-            my scalar $cur_f = $ctx->{"current_func"};
-            if (is_valid_node($cur_f) == 1) {
-                my str $cp = "" . $cur_f->{"package"};
-                if (length($cp) > 0) { $caller_pkg = $cp; }
-            }
-            my int $priv_ok = 0;
-            if ($caller_pkg eq $callee_pkg) {
-                if ($caller_pkg eq "main") {
-                    my int $cfu = $ctx->{"cur_from_use"} + 0;
-                    if (is_valid_node($cur_f) == 1) { $cfu = $cur_f->{"from_use"} + 0; }
-                    if ($cfu == ($fn_info->{"from_use"} + 0)) {
-                        my str $cfk_m = "" . $ctx->{"cur_file"};
-                        if (is_valid_node($cur_f) == 1 && length("" . $cur_f->{"file"}) > 0) {
-                            $cfk_m = "" . $cur_f->{"file"};
-                        }
-                        if ($cfu == 0 || $cfk_m eq ("" . $fn_info->{"file"})) {
-                            $priv_ok = 1;
-                        }
-                    }
-                } else {
-                    $priv_ok = 1;
-                }
-            }
-            if ($priv_ok == 0) {
-                semantic_error($ctx, "cannot call private function '" . $name . "' from outside package '" . $callee_pkg . "'", $line);
-            }
-        }
-
-        my int $expected = $fn_info->{"param_count"};
-        my int $actual = $expr->{"arg_count"};
-
-        # Check if any argument is a spread operator
-        my int $has_spread = 0;
-        for (my int $s = 0; $s < $actual; $s = $s + 1) {
-            if ($args->[$s]->{"type"} == NODE_SPREAD()) {
-                $has_spread = 1;
-            }
-        }
-
-        # Skip arg count validation when spread is present (count unknown at compile time)
-        if ($has_spread == 0) {
-            # Count required parameters (those without defaults, excluding variadic params)
-            my int $required = 0;
-            my scalar $params = $fn_info->{"params"};
-            for (my int $i = 0; $i < $expected; $i = $i + 1) {
-                my scalar $param = $params->[$i];
-                my int $has_def = $param->{"has_default"};
-                my int $is_variadic = $param->{"is_variadic"};
-                # Variadic params are optional (can have 0 items)
-                if ($has_def == 0 && $is_variadic == 0) {
-                    $required = $required + 1;
-                }
-            }
-
-            if ($actual < $required) {
-                semantic_error($ctx, "too few arguments to '" . $name . "': expected " . $required . ", got " . $actual, $line);
-            }
-            if ($actual > $expected) {
-                # Check if function is variadic
-                my int $is_var = $fn_info->{"is_variadic"};
-                if ($is_var == 0) {
-                    semantic_error($ctx, "too many arguments to '" . $name . "': expected " . $expected . ", got " . $actual, $line);
-                }
-            }
-        }
-
-        # Analyze arguments (args is already declared above)
-        for (my int $i = 0; $i < $actual; $i = $i + 1) {
-            analyze_expression($ctx, $args->[$i]);
-            # Stage-0 type check: scalar parameters with a declared type.
-            # Parameters are exempt from runtime coercion (borrowed values),
-            # so a mismatch here is the highest-signal site of the four.
-            if ($ctx->{"strict_types"} == 1 && $has_spread == 0 && $i < $expected) {
-                my scalar $cparam = $fn_info->{"params"}->[$i];
-                if ($cparam->{"is_variadic"} != 1) {
-                    my str $psigil = $cparam->{"sigil"};
-                    if ($psigil eq "$") {
-                        my int $ptype = $cparam->{"param_type"};
-                        my int $atype = stage0_expr_type($ctx, $args->[$i]);
-                        if (sem_types_ok($ctx, $ptype, $atype) == 0) {
-                            my int $argno = $i + 1;
-                            sem_type_diag($ctx, "argument " . $argno . " to '" . $name
-                                . "': expected " . ast_data_type_name($ptype)
-                                . ", got " . ast_data_type_name($atype), $line);
-                        }
-                    } elsif (($psigil eq "@" || $psigil eq "%") && $cparam->{"elem_type"} + 0 > 0) {
-                        my scalar $carg = $args->[$i];
-                        if (is_valid_node($carg) == 1 && (($carg->{"type"} == NODE_VARIABLE() && ("" . $carg->{"sigil"}) eq $psigil) || $carg->{"type"} == NODE_CALL())) {
-                            my int $want_et = sem_node_et($ctx, $cparam, "elem_type", "elem_class");
-                            my int $have_et = sem_src_elem_type($ctx, $carg, $psigil);
-                            if ($have_et > 0 && $have_et != $want_et && sem_et_compat($ctx, $want_et, $have_et) == 0) {
-                                my int $cargno = $i + 1;
-                                sem_type_diag($ctx, "argument " . $cargno . " to '" . $name
-                                    . "': expected " . sem_elem_type_name($ctx, $psigil, $want_et)
-                                    . ", got " . sem_elem_type_name($ctx, $psigil, $have_et), $line);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        analyze_expression_call($ctx, $expr, $line);
         return;
     }
 
@@ -3467,109 +3587,7 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
 
     # Assignment
     if ($node_type == NODE_ASSIGN()) {
-        {
-            my scalar $rvt = $expr->{"target"};
-            if (is_valid_node($rvt) == 1) {
-                my int $rvtt = $rvt->{"type"};
-                if (($rvtt == NODE_VARIABLE() && ("" . $rvt->{"sigil"}) eq "$") || $rvtt == NODE_HASH_ACCESS() ||
-                    $rvtt == NODE_SUBSCRIPT() || $rvtt == NODE_DEREF_HASH() || $rvtt == NODE_DEREF_ARRAY()) {
-                    sem_rev_scalar($expr->{"value"});
-                }
-            }
-        }
-        {
-            my scalar $ltt = $expr->{"target"};
-            if (is_valid_node($ltt) == 1 && ("" . $expr->{"op"}) eq "=" && ("" . $ltt->{"sigil"}) eq "@" &&
-                ($ltt->{"type"} == NODE_VARIABLE() || $ltt->{"type"} == NODE_DEREF_SCALAR())) {
-                sem_tern_as_lists($expr->{"value"});
-            }
-        }
-        analyze_expression($ctx, $expr->{"target"});
-        analyze_expression($ctx, $expr->{"value"});
-        if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1) {
-            my int $cat = $expr->{"target"}->{"type"};
-            if ((($cat == NODE_VARIABLE() && ("" . $expr->{"target"}->{"sigil"}) eq "$") || $cat == NODE_HASH_ACCESS()
-                 || $cat == NODE_SUBSCRIPT() || $cat == NODE_DEREF_HASH() || $cat == NODE_DEREF_ARRAY())
-                && sem_call_returns_array($ctx, $expr->{"value"}) == 1) {
-                $expr->{"value"} = sem_scalar_of($expr->{"value"});
-            }
-        }
-        # `$h{n} = @a` / `$a[0] = @{$r}`: an array assigned to an element is
-        # its count (Perl; it stored the array reference)
-        if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 && is_valid_node($expr->{"value"}) == 1) {
-            my int $et = $expr->{"target"}->{"type"};
-            my scalar $ev = $expr->{"value"};
-            if (($et == NODE_HASH_ACCESS() || $et == NODE_SUBSCRIPT() || $et == NODE_DEREF_HASH() || $et == NODE_DEREF_ARRAY())
-                && ($ev->{"type"} == NODE_VARIABLE() || $ev->{"type"} == NODE_DEREF_SCALAR()) && ("" . $ev->{"sigil"}) eq "@") {
-                $expr->{"value"} = sem_scalar_of($ev);
-            }
-        }
-        # `$n = keys(%h)` / `$h{n} = split(...)`: keys/values/split in scalar
-        # context are counts (Perl)
-        if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
-            sem_is_count_in_scalar_call($ctx, $expr->{"value"}) == 1) {
-            my scalar $ct = $expr->{"target"};
-            my int $ctt = $ct->{"type"};
-            if (($ctt == NODE_VARIABLE() && ("" . $ct->{"sigil"}) eq "$") || $ctt == NODE_HASH_ACCESS() ||
-                $ctt == NODE_SUBSCRIPT() || $ctt == NODE_DEREF_HASH() || $ctt == NODE_DEREF_ARRAY()) {
-                $expr->{"value"} = sem_scalar_of($expr->{"value"});
-            }
-        }
-        # `@a = deref_array($r)` / `%h = deref_hash($r)` copy like
-        # `@{$r}` / `%{$r}` (see the declaration form).
-        if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
-            $expr->{"target"}->{"type"} == NODE_VARIABLE() &&
-            is_valid_node($expr->{"value"}) == 1 && $expr->{"value"}->{"type"} == NODE_CALL()) {
-            my str $dts = "" . $expr->{"target"}->{"sigil"};
-            my str $dvn = "" . $expr->{"value"}->{"name"};
-            my scalar $dva = $expr->{"value"}->{"args"};
-            if ((($dts eq "@" && $dvn eq "deref_array") || ($dts eq "%" && $dvn eq "deref_hash"))
-                && $dva && size($dva) == 1) {
-                $expr->{"value"} = ast_new_deref_scalar($dva->[0], $dts);
-            }
-        }
-        # `$n = @{$r}` / `$n = @$r`: the count, like `$n = @a` (it used to
-        # alias the referenced array).
-        if ($expr->{"op"} eq "=" && is_valid_node($expr->{"target"}) == 1 &&
-            is_valid_node($expr->{"value"}) == 1 &&
-            $expr->{"value"}->{"type"} == NODE_DEREF_SCALAR() && ("" . $expr->{"value"}->{"sigil"}) eq "@") {
-            my scalar $dt = $expr->{"target"};
-            my int $dtt = $dt->{"type"};
-            # (element targets keep the array, like `$h{k} = @a`)
-            if ($dtt == NODE_VARIABLE() && ("" . $dt->{"sigil"}) eq "$") {
-                $expr->{"value"} = sem_scalar_of($expr->{"value"});
-            }
-        }
-        if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
-            sem_check_elem_assign($ctx, $expr);
-        }
-        # Stage-0 type check: plain `=` to a declared scalar variable.
-        # Compound ops (+=, .=, ...) keep their own operand semantics.
-        if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
-            my scalar $tgt = $expr->{"target"};
-            if ($tgt->{"type"} == NODE_VARIABLE()) {
-                my str $tsigil = $tgt->{"sigil"};
-                if ($tsigil eq "$") {
-                    my str $t_orig = "" . $tgt->{"orig_name"};
-                    if (length($t_orig) == 0) { $t_orig = "" . $tgt->{"name"}; }
-                    my scalar $lk = scope_lookup_var_sigil($ctx->{"scope"}, $t_orig, "$");
-                    if ($lk->{"found"} == 1) {
-                        my int $dtype = sem_scalar_decl_type($ctx, $lk->{"info"}, $t_orig, ast_get_line($tgt));
-                        my int $atype = stage0_expr_type($ctx, $expr->{"value"});
-                        if (sem_types_ok($ctx, $dtype, $atype) == 0) {
-                            # Assign nodes don't always carry a line — fall
-                            # back to the target, then the value expression.
-                            my int $aline = ast_get_line($expr);
-                            if ($aline == 0) { $aline = ast_get_line($tgt); }
-                            if ($aline == 0) { $aline = ast_get_line($expr->{"value"}); }
-                            sem_type_diag($ctx, "assigning a " . ast_data_type_name($atype)
-                                . " value to '$" . $t_orig . "' (declared "
-                                . ast_data_type_name($dtype) . ")", $aline);
-                        }
-                    }
-                }
-            }
-        }
+        analyze_expression_assign($ctx, $expr);
         return;
     }
 
@@ -3920,6 +3938,526 @@ func scope_check_param_redecl(scalar $ctx, scalar $current_scope, str $name, str
     }
 }
 
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_var_decl(scalar $ctx, scalar $stmt, int $line) void {
+    my str $name = $stmt->{"name"};
+    my str $sigil = $stmt->{"sigil"};
+    my int $var_type = $stmt->{"var_type"};
+    # `my $x = ();` - an empty list in scalar context is undef.
+    if ($sigil eq "$" && $stmt->{"init"} && $stmt->{"init"}->{"is_empty_list"}) {
+        $stmt->{"init"} = ast_new_undef();
+    }
+    # `my @a = (0) x 10`: in list context a parenthesized left side of
+    # `x` is a list, repeated.
+    if ($sigil eq "@" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_BINARY_OP()
+        && $stmt->{"init"}->{"op"} eq "x" && $stmt->{"init"}->{"left"}->{"in_parens"}
+        && !$stmt->{"init"}->{"left"}->{"is_list"}) {
+        my scalar $xl = ast_new_anon_array();
+        $xl->{"is_list"} = 1;
+        ast_add_array_elem($xl, $stmt->{"init"}->{"left"});
+        $stmt->{"init"}->{"left"} = $xl;
+    }
+    if ($sigil eq "@") { sem_tern_as_lists($stmt->{"init"}); }
+    # `my @a = deref_array($r)` / `my %h = deref_hash($r)` copy like
+    # `@{$r}` / `%{$r}` (they used to alias the referenced container).
+    if (($sigil eq "@" || $sigil eq "%") && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_CALL()) {
+        my str $dcn = "" . $stmt->{"init"}->{"name"};
+        my scalar $dca = $stmt->{"init"}->{"args"};
+        if ((($sigil eq "@" && $dcn eq "deref_array") || ($sigil eq "%" && $dcn eq "deref_hash"))
+            && $dca && size($dca) == 1) {
+            $stmt->{"init"} = ast_new_deref_scalar($dca->[0], $sigil);
+        }
+    }
+    # `my int $n = arr()` / `my $n = grep {...} @x`: an array value in
+    # scalar context is its count (it used to store the array reference,
+    # or 0 / the address after int coercion).
+    if ($sigil eq "@" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_REGEX_MATCH()) {
+        $stmt->{"init"}->{"list_ctx"} = 1;   # my @m = $s =~ /(\d+)/g
+    }
+    if ($sigil eq "$" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_CALL() && $stmt->{"init"}->{"name"} eq "splice") {
+        $stmt->{"init"}->{"scalar_ctx"} = 1;
+    }
+    if ($sigil eq "$") { sem_rev_scalar($stmt->{"init"}); }
+    # `my $n = keys %h` / values / split: a count in scalar context (Perl)
+    if ($sigil eq "$" && $stmt->{"init"} && sem_is_count_in_scalar_call($ctx, $stmt->{"init"}) == 1) {
+        $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
+    }
+    if ($sigil eq "$" && $stmt->{"init"} && sem_call_returns_array($ctx, $stmt->{"init"}) == 1) {
+        $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
+    }
+    if ($sigil eq "$" && $stmt->{"init"} && sem_is_array_value($ctx, $stmt->{"init"}) == 1) {
+        my int $iit = $stmt->{"init"}->{"type"};
+        # `my $n = @{$r}` / `@$r`: the count, like `my $n = @a` (it
+        # used to alias the referenced array).
+        if ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $iit == NODE_GREP() || $iit == NODE_MAP()
+            || $iit == NODE_DEREF_SCALAR()) {
+            $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
+        }
+    }
+
+    # Check for redeclaration in current scope
+    my scalar $current_scope = $ctx->{"scope"};
+    my scalar $scope_vars = $current_scope->{"vars"};
+    # `my %t; my @t;` (Perl): the same name with another sigil is a
+    # separate variable. It is kept under the sigil-qualified key, with
+    # its own C name (the two would collide in C).
+    my int $other_sigil = 0;
+    if (exists($scope_vars->{$name}) && !exists($scope_vars->{$sigil . ":" . $name})
+        && ("" . $scope_vars->{$name}->{"sigil"}) ne $sigil && $scope_vars->{$name}->{"is_global"} != 1) {
+        $other_sigil = 1;
+    }
+    if ($other_sigil == 0 && (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name}))) {
+        my scalar $prev_info = $scope_vars->{$name};
+        if (!defined($prev_info)) {
+            $prev_info = $scope_vars->{$sigil . ":" . $name};
+        }
+        my int $prev_line = $prev_info->{"line"};
+        semantic_error($ctx, "variable '" . $sigil . $name . "' already declared in this scope (previous declaration at line " . $prev_line . ")", $line);
+    }
+    scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
+
+    my str $c_alias = sem_alloc_local_cname($ctx, $current_scope, $name);
+    if (length($c_alias) == 0 && $other_sigil == 0 && sem_local_hides_func($ctx, $name) == 1) {
+        # `my $cnt = cnt();`: in C the local would hide the function
+        $c_alias = $name . "__fnv";
+    }
+    if ($other_sigil == 1) {
+        my str $sg_tag = "s";
+        if ($sigil eq "@") { $sg_tag = "a"; }
+        if ($sigil eq "%") { $sg_tag = "h"; }
+        $c_alias = $name . "__sg" . $sg_tag;
+    }
+    my scalar $init_expr = $stmt->{"init"};
+    my int $init_before = 0;
+    if (length($c_alias) > 0 && is_valid_node($init_expr) == 1 && $init_expr->{"type"} != NODE_ANON_FUNC()) {
+        $init_before = 1;
+        if (is_valid_node($stmt->{"initial_capacity"}) == 1) {
+            analyze_expression($ctx, $stmt->{"initial_capacity"});
+        }
+        analyze_expression($ctx, $init_expr);
+    }
+
+    # Add variable to scope
+    my str $add_key = $name;
+    if ($other_sigil == 1) { $add_key = $sigil . ":" . $name; }
+    scope_add_var($current_scope, $add_key, $sigil, $var_type, $line);
+    if ($stmt->{"elem_type"} + 0 > 0) {
+        $current_scope->{"vars"}->{$add_key}->{"elem_type"} = sem_node_et($ctx, $stmt, "elem_type", "elem_class");
+    }
+    if ($sigil eq "$" && $ctx->{"strict_types"} == 1 && is_valid_node($init_expr) == 1) {
+        my str $init_cls = sem_value_class($ctx, $init_expr);
+        sem_note_obj_class($ctx, $current_scope, $add_key, $init_cls, $ctx->{"recv_exact"} + 0);
+    }
+    if (length($c_alias) > 0) {
+        $stmt->{"orig_name"} = $name;
+        $stmt->{"name"} = $c_alias;
+        $current_scope->{"vars"}->{$add_key}->{"c_name"} = $c_alias;
+    }
+
+    if ($init_before == 0) {
+        # Analyze optional initial_capacity expression if present
+        if (is_valid_node($stmt->{"initial_capacity"}) == 1) {
+            analyze_expression($ctx, $stmt->{"initial_capacity"});
+        }
+        # Analyze initializer if present
+        if (is_valid_node($init_expr) == 1) {
+            analyze_expression($ctx, $init_expr);
+        }
+    }
+    if (is_valid_node($init_expr) == 1) {
+        # Stage-0 type check (scalar declarations only — array/hash
+        # initializers are flattening lists with their own semantics).
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
+            my int $atype = stage0_expr_type($ctx, $init_expr);
+            if (sem_types_ok($ctx, $var_type, $atype) == 0) {
+                sem_type_diag($ctx, "initializing '" . $sigil . $name . "' (declared "
+                    . ast_data_type_name($var_type) . ") with a "
+                    . ast_data_type_name($atype) . " value", $line);
+            }
+        }
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "@" && $stmt->{"elem_type"} + 0 > 0) {
+            sem_check_elem_value($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, "@", $line);
+        }
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "%" && $stmt->{"elem_type"} + 0 > 0) {
+            sem_check_hash_literal($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, $line);
+        }
+    }
+    return;
+}
+
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_our_decl(scalar $ctx, scalar $stmt, int $line) void {
+    my str $name = $stmt->{"name"};
+    my str $sigil = $stmt->{"sigil"};
+    my int $var_type = $stmt->{"var_type"};
+    my str $opkg = "" . $ctx->{"cur_pkg"};
+    if (length($opkg) == 0) { $opkg = "main"; }
+    my str $our_key = sem_our_key($opkg, $sigil, $name);
+    my str $our_cname = sem_our_cname($opkg, $sigil, $name);
+
+    my scalar $current_scope = $ctx->{"scope"};
+    my str $our_shadow = sem_alloc_local_cname($ctx, $current_scope, $name);
+    if (length($our_shadow) > 0) {
+        my int $sid = ($ctx->{"local_shadow_id"} + 0);
+        $our_cname = $our_cname . "__lsh" . $sid;
+    }
+    $stmt->{"orig_name"} = $name;
+    $stmt->{"our_key"} = $our_key;
+    $stmt->{"name"} = $our_cname;
+
+    # Add variable to scope keyed by sigil:name so `our $x`, `our @x`,
+    # `our %x` in the same function/block never clobber one another.
+    my str $skey = $sigil . ":" . $name;
+    scope_add_var($current_scope, $skey, $sigil, $var_type, $line);
+    my scalar $oinfo = $current_scope->{"vars"}->{$skey};
+    $oinfo->{"is_our"} = 1;
+    $oinfo->{"c_name"} = $our_cname;
+    $oinfo->{"our_key"} = $our_key;
+    if ($stmt->{"elem_type"} + 0 > 0) {
+        $oinfo->{"elem_type"} = sem_node_et($ctx, $stmt, "elem_type", "elem_class");
+    }
+
+    # Analyze initializer if present
+    sem_scalar_decl_count($ctx, $stmt);
+    if ($sigil eq "@") { sem_tern_as_lists($stmt->{"init"}); }
+    my scalar $init_expr = $stmt->{"init"};
+    if (is_valid_node($init_expr) == 1) {
+        analyze_expression($ctx, $init_expr);
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
+            my int $our_atype = stage0_expr_type($ctx, $init_expr);
+            if (sem_types_ok($ctx, $var_type, $our_atype) == 0) {
+                sem_type_diag($ctx, "initializing '$" . $name . "' (declared "
+                    . ast_data_type_name($var_type) . ") with a "
+                    . ast_data_type_name($our_atype) . " value", $line);
+            }
+        }
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "@" && $stmt->{"elem_type"} + 0 > 0) {
+            sem_check_elem_value($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, "@", $line);
+        }
+        if ($ctx->{"strict_types"} == 1 && $sigil eq "%" && $stmt->{"elem_type"} + 0 > 0) {
+            sem_check_hash_literal($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, $line);
+        }
+    }
+    return;
+}
+
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_local_decl(scalar $ctx, scalar $stmt, int $line) void {
+    my str $name = $stmt->{"name"};
+    my str $sigil = $stmt->{"sigil"};
+    if ($stmt->{"is_hash_elem"} == 1) {
+        my scalar $hk = $stmt->{"hash_key"};
+        if (is_valid_node($hk) == 1) {
+            analyze_expression($ctx, $hk);
+        }
+        if (index($name, "::") < 0) {
+            my scalar $hlk = scope_lookup_var_sigil($ctx->{"scope"}, $name, "%");
+            if ($hlk->{"found"} == 0) {
+                semantic_error($ctx, "undefined variable '%" . $name . "'", $line);
+            } else {
+                scope_mark_used_sigil($ctx->{"scope"}, $name, "%");
+                my scalar $hvinfo = $hlk->{"info"};
+                if ($hvinfo->{"is_global"} == 1 && defined($hvinfo->{"decls"})) {
+                    my scalar $hd = resolve_global_decl_node($ctx, $hvinfo, $name, $line, "%");
+                    if (is_valid_node($hd) == 1) {
+                        $stmt->{"name"} = $hd->{"name"};
+                        if (length("" . $hd->{"our_key"}) > 0) {
+                            $stmt->{"our_key"} = $hd->{"our_key"};
+                        }
+                    } else {
+                        semantic_error($ctx, "undefined variable '%" . $name . "'", $line);
+                    }
+                } else {
+                    if (length("" . $hvinfo->{"c_name"}) > 0) {
+                        $stmt->{"name"} = $hvinfo->{"c_name"};
+                    }
+                    if (length("" . $hvinfo->{"our_key"}) > 0) {
+                        $stmt->{"our_key"} = $hvinfo->{"our_key"};
+                    }
+                }
+            }
+        }
+    } else {
+        if (index($name, "::") < 0 && $name ne "_" && $name ne "/" && $name ne "\\" && $name ne "," && $name ne "\"") {
+            my scalar $lk = scope_lookup_var_sigil($ctx->{"scope"}, $name, $sigil);
+            if ($lk->{"found"} == 0) {
+                semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
+            } else {
+                my scalar $vinfo = $lk->{"info"};
+                if ($vinfo->{"is_global"} == 1 && defined($vinfo->{"decls"})) {
+                    my scalar $ld = resolve_global_decl_node($ctx, $vinfo, $name, $line, $sigil);
+                    if (is_valid_node($ld) == 0) {
+                        semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
+                    } elsif ($ld->{"type"} != NODE_OUR_DECL()) {
+                        semantic_error($ctx, "Can't localize lexical variable " . $sigil . $name, $line);
+                    } else {
+                        scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
+                        $stmt->{"name"} = $ld->{"name"};
+                        $stmt->{"our_key"} = $ld->{"our_key"};
+                    }
+                } else {
+                    if ($vinfo->{"is_our"} != 1) {
+                        semantic_error($ctx, "Can't localize lexical variable " . $sigil . $name, $line);
+                    } else {
+                        if (length("" . $vinfo->{"c_name"}) > 0) {
+                            $stmt->{"name"} = $vinfo->{"c_name"};
+                        }
+                        if (length("" . $vinfo->{"our_key"}) > 0) {
+                            $stmt->{"our_key"} = $vinfo->{"our_key"};
+                        }
+                    }
+                    scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
+                }
+            }
+        }
+    }
+    my scalar $init_expr = $stmt->{"init"};
+    if (is_valid_node($init_expr) == 1) {
+        analyze_expression($ctx, $init_expr);
+        if ($ctx->{"strict_types"} == 1 && $stmt->{"is_hash_elem"} != 1 && index($name, "::") < 0 && ($sigil eq "@" || $sigil eq "%")) {
+            my int $loc_et = sem_name_elem_type($ctx, $name, $sigil, $line);
+            if ($loc_et > 0 && $sigil eq "@") {
+                sem_check_elem_value($ctx, $loc_et, $init_expr, $name, "@", $line);
+            }
+            if ($loc_et > 0 && $sigil eq "%") {
+                sem_check_hash_literal($ctx, $loc_et, $init_expr, $name, $line);
+            }
+        }
+    }
+    return;
+}
+
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_destructure(scalar $ctx, scalar $stmt, int $line) void {
+    my scalar $vars = $stmt->{"vars"};
+    my int $var_count = $stmt->{"var_count"};
+    my int $is_decl = $stmt->{"is_decl"};
+    my scalar $current_scope = $ctx->{"scope"};
+    my scalar $scope_vars = $current_scope->{"vars"};
+
+    # Analyze initializer before registering new declaration bindings so
+    # `my ($a, $b) = ($b, $a);` resolves RHS against outer scope cleanly.
+    my scalar $init_expr = $stmt->{"init"};
+    if (is_valid_node($init_expr) == 1 && $init_expr->{"type"} == NODE_REGEX_MATCH()) {
+        $init_expr->{"list_ctx"} = 1;   # my ($a, $b) = $s =~ /(.)(.)/
+    }
+    if (is_valid_node($init_expr) == 1) {
+        analyze_expression($ctx, $init_expr);
+    }
+
+    # Register all variables if this is a declaration; otherwise validate existing targets
+    if ($is_decl == 1) {
+        my int $i = 0;
+        while ($i < $var_count) {
+            my scalar $var = $vars->[$i];
+            my str $name = $var->{"name"};
+            my str $sigil = $var->{"sigil"};
+            my int $var_type = $var->{"var_type"};
+
+            # Check for redeclaration in current scope
+            if (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name})) {
+                my scalar $prev_info = $scope_vars->{$name};
+                if (!defined($prev_info)) {
+                    $prev_info = $scope_vars->{$sigil . ":" . $name};
+                }
+                my int $prev_line = $prev_info->{"line"};
+                semantic_error($ctx, "variable '" . $sigil . $name . "' already declared in this scope (previous declaration at line " . $prev_line . ")", $line);
+            }
+            scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
+
+            my str $d_calias = sem_alloc_local_cname($ctx, $current_scope, $name);
+            # Add variable to scope
+            scope_add_var($current_scope, $name, $sigil, $var_type, $line);
+            if (length($d_calias) > 0) {
+                $var->{"orig_name"} = $name;
+                $var->{"name"} = $d_calias;
+                $current_scope->{"vars"}->{$name}->{"c_name"} = $d_calias;
+            }
+            $i = $i + 1;
+        }
+    } else {
+        my int $i = 0;
+        while ($i < $var_count) {
+            my scalar $var = $vars->[$i];
+            my str $name = $var->{"name"};
+            my str $sigil = $var->{"sigil"};
+            my int $vline = ast_get_line($var);
+            if ($vline <= 0) { $vline = $line; }
+            my scalar $dlk = scope_lookup_var_sigil($current_scope, $name, $sigil);
+            if ($dlk->{"found"} == 0) {
+                semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
+            } else {
+                scope_mark_used_sigil($current_scope, $name, $sigil);
+                $var->{"orig_name"} = $name;
+                $var->{"name"} = sem_resolve_vinfo_cname($ctx, $dlk->{"info"}, $name, $vline, $sigil);
+            }
+            $i = $i + 1;
+        }
+    }
+    return;
+}
+
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
+    my scalar $ret_val = $stmt->{"value"};
+    # A bare `return;` from a hash function returns an empty hash.
+    if (is_valid_node($ret_val) == 0) {
+        my scalar $bcur = $ctx->{"current_func"};
+        if ($bcur && $bcur->{"return_type"} == TYPE_HASH()) {
+            $ret_val = ast_new_anon_hash();
+            $stmt->{"value"} = $ret_val;
+        }
+    }
+    # `return ();` - an empty list: an empty hash/array for container
+    # returns, nothing for void, undef for scalar returns (it used to
+    # return an empty HASH ref).
+    if (is_valid_node($ret_val) == 1 && $ret_val->{"is_empty_list"}) {
+        my scalar $ecur = $ctx->{"current_func"};
+        my int $ert = TYPE_SCALAR();
+        if ($ecur) { $ert = $ecur->{"return_type"}; }
+        if ($ert == TYPE_HASH()) {
+            $ret_val->{"is_empty_list"} = 0;
+        } elsif ($ert == TYPE_VOID()) {
+            $stmt->{"value"} = 0;
+            $ret_val = 0;
+        } elsif ($ert != TYPE_ARRAY() && $ert != TYPE_DYNAMIC()) {
+            $ret_val = ast_new_undef();
+            $stmt->{"value"} = $ret_val;
+        }
+    }
+    if (is_valid_node($ret_val) == 1) {
+        # `return @a` from an int/num function returns the count.
+        my scalar $rcur = $ctx->{"current_func"};
+        # One plain value from an array function is a one-item list
+        # (it was returned as the bare value: `my $n = f()` counted 0).
+        if ($rcur && $rcur->{"return_type"} == TYPE_ARRAY() && ast_is_plain_value($ret_val) == 1) {
+            my scalar $one_lst = ast_new_anon_array();
+            $one_lst->{"is_list"} = 1;
+            $one_lst->{"line"} = $ret_val->{"line"};
+            ast_add_array_elem($one_lst, $ret_val);
+            $ret_val = $one_lst;
+            $stmt->{"value"} = $ret_val;
+        }
+        if ($rcur) {
+            my int $rrt = $rcur->{"return_type"} + 0;
+            if ($rrt != TYPE_ARRAY() && $rrt != TYPE_HASH() && $rrt != TYPE_DYNAMIC() && $rrt != TYPE_VOID()) {
+                sem_rev_scalar($ret_val);
+                # return C ? X : (): the `()` branch is undef, as a bare
+                # `return ()` is here; in an int/num function an array
+                # branch is its count, as a bare `return @a` is.
+                if ($ret_val->{"type"} == NODE_TERNARY()) {
+                    if ($rrt == TYPE_INT() || $rrt == TYPE_NUM()) {
+                        ast_tern_scalar($ret_val, 1);
+                    } else {
+                        sem_tern_empty_undef($ret_val);
+                    }
+                }
+            }
+        }
+        if ($rcur && ($rcur->{"return_type"} == TYPE_INT() || $rcur->{"return_type"} == TYPE_NUM()) && sem_is_array_value($ctx, $ret_val) == 1) {
+            $ret_val = sem_scalar_of($ret_val);
+            $stmt->{"value"} = $ret_val;
+        }
+        analyze_expression($ctx, $ret_val);
+        my scalar $cur = $ctx->{"current_func"};
+        if ($cur) {
+            my int $rtype = $cur->{"return_type"};
+            if ($rtype == TYPE_VOID()) {
+                semantic_error($ctx, "cannot return a value from void function '" . $cur->{"name"} . "'", $line);
+            } elsif ($ctx->{"strict_types"} == 1 && $rtype != TYPE_DYNAMIC()) {
+                # Stage-0 type check: returned value vs declared return type.
+                my int $atype = stage0_expr_type($ctx, $ret_val);
+                if (sem_types_ok($ctx, $rtype, $atype) == 0) {
+                    sem_type_diag($ctx, "returning a " . ast_data_type_name($atype)
+                        . " value from '" . sem_fn_display("" . $cur->{"package"}, "" . $cur->{"name"}) . "' (declared to return "
+                        . ast_data_type_name($rtype) . ")", $line);
+                }
+                my int $ret_et = sem_node_et($ctx, $cur, "return_elem_type", "return_elem_class");
+                if ($ret_et > 0 && ($rtype == TYPE_ARRAY() || $rtype == TYPE_HASH())) {
+                    my str $ret_sig = "@";
+                    if ($rtype == TYPE_HASH()) { $ret_sig = "%"; }
+                    $ctx->{"elem_where"} = "the result of '" . sem_fn_display("" . $cur->{"package"}, "" . $cur->{"name"}) . "' (declared to return "
+                        . sem_elem_type_name($ctx, $ret_sig, $ret_et) . ")";
+                    if ($rtype == TYPE_ARRAY()) {
+                        sem_check_elem_value($ctx, $ret_et, $ret_val, "", "@", $line);
+                    } else {
+                        sem_check_hash_literal($ctx, $ret_et, $ret_val, "", $line);
+                    }
+                    $ctx->{"elem_where"} = "";
+                }
+            }
+        }
+    }
+    return;
+}
+
+# Split out of analyze_statement (keeps gcc's memory per function down).
+func analyze_statement_foreach_stmt(scalar $ctx, scalar $stmt, int $line) void {
+    # foreach (C ? LIST : LIST): the chosen branch's elements; a scalar
+    # branch is one item (it iterated zero times).
+    sem_tern_as_lists($stmt->{"array"});
+    if (is_valid_node($stmt->{"array"}) == 1) {
+        analyze_expression($ctx, $stmt->{"array"});
+    }
+    my scalar $fe_old_scope = $ctx->{"scope"};
+    $ctx->{"scope"} = scope_new($fe_old_scope);
+
+    my scalar $fe_decl = $stmt->{"var_decl"};
+    # `foreach (LIST)` / `foreach $_ (LIST)`: the loop aliases the global
+    # $_ (Perl), so functions called from the body see the element. It
+    # goes through the existing-variable path (assign per iteration,
+    # write back, restore after the loop) instead of a fresh local.
+    if (is_valid_node($fe_decl) == 1 && ("" . $fe_decl->{"name"}) eq "_" && ("" . $fe_decl->{"sigil"}) eq "$") {
+        $stmt->{"var_decl"} = 0;
+        $stmt->{"var_name"} = "_";
+        $fe_decl = 0;
+    }
+    if (is_valid_node($fe_decl) == 1) {
+        my str $fe_vname = $fe_decl->{"name"};
+        my str $fe_sigil = $fe_decl->{"sigil"};
+        my int $fe_vtype = $fe_decl->{"var_type"};
+        my str $fe_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $fe_vname);
+        scope_add_var($ctx->{"scope"}, $fe_vname, $fe_sigil, $fe_vtype, $line);
+        scope_mark_used_sigil($ctx->{"scope"}, $fe_vname, $fe_sigil);
+        if ($ctx->{"strict_types"} == 1) {
+            my scalar $fe_src = $stmt->{"array"};
+            if (is_valid_node($fe_src) == 1 && (($fe_src->{"type"} == NODE_VARIABLE() && ("" . $fe_src->{"sigil"}) eq "@") || $fe_src->{"type"} == NODE_CALL())) {
+                my int $fe_et = sem_src_elem_type($ctx, $fe_src, "@");
+                if ($fe_sigil eq "$") { sem_note_obj_class($ctx, $ctx->{"scope"}, $fe_vname, sem_et_class($ctx, $fe_et), 0); }
+                if ($fe_et > 0 && sem_et_compat($ctx, $fe_vtype, $fe_et) == 0) {
+                    sem_type_diag($ctx, "loop variable '$" . $fe_vname . "' (declared "
+                        . ast_data_type_name($fe_vtype) . ") iterates over " . sem_src_display($ctx, $fe_src, "@")
+                        . " (declared " . sem_elem_type_name($ctx, "@", $fe_et) . ")", $line);
+                }
+            }
+        }
+        if (length($fe_calias) > 0) {
+            $fe_decl->{"orig_name"} = $fe_vname;
+            $fe_decl->{"name"} = $fe_calias;
+            $stmt->{"orig_var_name"} = $fe_vname;
+            $stmt->{"var_name"} = $fe_calias;
+            $ctx->{"scope"}->{"vars"}->{$fe_vname}->{"c_name"} = $fe_calias;
+        }
+    } else {
+        my str $fe_existing = "" . $stmt->{"var_name"};
+        if (length($fe_existing) > 0) {
+            my scalar $fe_lk = scope_lookup_var_sigil($ctx->{"scope"}, $fe_existing, "$");
+            if ($fe_lk->{"found"} == 0) {
+                semantic_error($ctx, "undefined variable '$" . $fe_existing . "'", $line);
+            } else {
+                scope_mark_used_sigil($ctx->{"scope"}, $fe_existing, "$");
+                $stmt->{"orig_var_name"} = $fe_existing;
+                $stmt->{"var_name"} = sem_resolve_vinfo_cname($ctx, $fe_lk->{"info"}, $fe_existing, $line, "$");
+            }
+        }
+    }
+
+    analyze_block($ctx, $stmt->{"body"});
+    scope_check_unused($ctx, $ctx->{"scope"});
+    $ctx->{"scope"} = $fe_old_scope;
+    return;
+}
+
 func analyze_statement(scalar $ctx, scalar $stmt) void {
     my int $node_type = $stmt->{"type"};
     my int $line = ast_get_line($stmt);
@@ -3927,148 +4465,7 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
 
     # Variable declaration
     if ($node_type == NODE_VAR_DECL()) {
-        my str $name = $stmt->{"name"};
-        my str $sigil = $stmt->{"sigil"};
-        my int $var_type = $stmt->{"var_type"};
-        # `my $x = ();` - an empty list in scalar context is undef.
-        if ($sigil eq "$" && $stmt->{"init"} && $stmt->{"init"}->{"is_empty_list"}) {
-            $stmt->{"init"} = ast_new_undef();
-        }
-        # `my @a = (0) x 10`: in list context a parenthesized left side of
-        # `x` is a list, repeated.
-        if ($sigil eq "@" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_BINARY_OP()
-            && $stmt->{"init"}->{"op"} eq "x" && $stmt->{"init"}->{"left"}->{"in_parens"}
-            && !$stmt->{"init"}->{"left"}->{"is_list"}) {
-            my scalar $xl = ast_new_anon_array();
-            $xl->{"is_list"} = 1;
-            ast_add_array_elem($xl, $stmt->{"init"}->{"left"});
-            $stmt->{"init"}->{"left"} = $xl;
-        }
-        if ($sigil eq "@") { sem_tern_as_lists($stmt->{"init"}); }
-        # `my @a = deref_array($r)` / `my %h = deref_hash($r)` copy like
-        # `@{$r}` / `%{$r}` (they used to alias the referenced container).
-        if (($sigil eq "@" || $sigil eq "%") && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_CALL()) {
-            my str $dcn = "" . $stmt->{"init"}->{"name"};
-            my scalar $dca = $stmt->{"init"}->{"args"};
-            if ((($sigil eq "@" && $dcn eq "deref_array") || ($sigil eq "%" && $dcn eq "deref_hash"))
-                && $dca && size($dca) == 1) {
-                $stmt->{"init"} = ast_new_deref_scalar($dca->[0], $sigil);
-            }
-        }
-        # `my int $n = arr()` / `my $n = grep {...} @x`: an array value in
-        # scalar context is its count (it used to store the array reference,
-        # or 0 / the address after int coercion).
-        if ($sigil eq "@" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_REGEX_MATCH()) {
-            $stmt->{"init"}->{"list_ctx"} = 1;   # my @m = $s =~ /(\d+)/g
-        }
-        if ($sigil eq "$" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_CALL() && $stmt->{"init"}->{"name"} eq "splice") {
-            $stmt->{"init"}->{"scalar_ctx"} = 1;
-        }
-        if ($sigil eq "$") { sem_rev_scalar($stmt->{"init"}); }
-        # `my $n = keys %h` / values / split: a count in scalar context (Perl)
-        if ($sigil eq "$" && $stmt->{"init"} && sem_is_count_in_scalar_call($ctx, $stmt->{"init"}) == 1) {
-            $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
-        }
-        if ($sigil eq "$" && $stmt->{"init"} && sem_call_returns_array($ctx, $stmt->{"init"}) == 1) {
-            $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
-        }
-        if ($sigil eq "$" && $stmt->{"init"} && sem_is_array_value($ctx, $stmt->{"init"}) == 1) {
-            my int $iit = $stmt->{"init"}->{"type"};
-            # `my $n = @{$r}` / `@$r`: the count, like `my $n = @a` (it
-            # used to alias the referenced array).
-            if ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $iit == NODE_GREP() || $iit == NODE_MAP()
-                || $iit == NODE_DEREF_SCALAR()) {
-                $stmt->{"init"} = sem_scalar_of($stmt->{"init"});
-            }
-        }
-
-        # Check for redeclaration in current scope
-        my scalar $current_scope = $ctx->{"scope"};
-        my scalar $scope_vars = $current_scope->{"vars"};
-        # `my %t; my @t;` (Perl): the same name with another sigil is a
-        # separate variable. It is kept under the sigil-qualified key, with
-        # its own C name (the two would collide in C).
-        my int $other_sigil = 0;
-        if (exists($scope_vars->{$name}) && !exists($scope_vars->{$sigil . ":" . $name})
-            && ("" . $scope_vars->{$name}->{"sigil"}) ne $sigil && $scope_vars->{$name}->{"is_global"} != 1) {
-            $other_sigil = 1;
-        }
-        if ($other_sigil == 0 && (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name}))) {
-            my scalar $prev_info = $scope_vars->{$name};
-            if (!defined($prev_info)) {
-                $prev_info = $scope_vars->{$sigil . ":" . $name};
-            }
-            my int $prev_line = $prev_info->{"line"};
-            semantic_error($ctx, "variable '" . $sigil . $name . "' already declared in this scope (previous declaration at line " . $prev_line . ")", $line);
-        }
-        scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
-
-        my str $c_alias = sem_alloc_local_cname($ctx, $current_scope, $name);
-        if (length($c_alias) == 0 && $other_sigil == 0 && sem_local_hides_func($ctx, $name) == 1) {
-            # `my $cnt = cnt();`: in C the local would hide the function
-            $c_alias = $name . "__fnv";
-        }
-        if ($other_sigil == 1) {
-            my str $sg_tag = "s";
-            if ($sigil eq "@") { $sg_tag = "a"; }
-            if ($sigil eq "%") { $sg_tag = "h"; }
-            $c_alias = $name . "__sg" . $sg_tag;
-        }
-        my scalar $init_expr = $stmt->{"init"};
-        my int $init_before = 0;
-        if (length($c_alias) > 0 && is_valid_node($init_expr) == 1 && $init_expr->{"type"} != NODE_ANON_FUNC()) {
-            $init_before = 1;
-            if (is_valid_node($stmt->{"initial_capacity"}) == 1) {
-                analyze_expression($ctx, $stmt->{"initial_capacity"});
-            }
-            analyze_expression($ctx, $init_expr);
-        }
-
-        # Add variable to scope
-        my str $add_key = $name;
-        if ($other_sigil == 1) { $add_key = $sigil . ":" . $name; }
-        scope_add_var($current_scope, $add_key, $sigil, $var_type, $line);
-        if ($stmt->{"elem_type"} + 0 > 0) {
-            $current_scope->{"vars"}->{$add_key}->{"elem_type"} = sem_node_et($ctx, $stmt, "elem_type", "elem_class");
-        }
-        if ($sigil eq "$" && $ctx->{"strict_types"} == 1 && is_valid_node($init_expr) == 1) {
-            my str $init_cls = sem_value_class($ctx, $init_expr);
-            sem_note_obj_class($ctx, $current_scope, $add_key, $init_cls, $ctx->{"recv_exact"} + 0);
-        }
-        if (length($c_alias) > 0) {
-            $stmt->{"orig_name"} = $name;
-            $stmt->{"name"} = $c_alias;
-            $current_scope->{"vars"}->{$add_key}->{"c_name"} = $c_alias;
-        }
-
-        if ($init_before == 0) {
-            # Analyze optional initial_capacity expression if present
-            if (is_valid_node($stmt->{"initial_capacity"}) == 1) {
-                analyze_expression($ctx, $stmt->{"initial_capacity"});
-            }
-            # Analyze initializer if present
-            if (is_valid_node($init_expr) == 1) {
-                analyze_expression($ctx, $init_expr);
-            }
-        }
-        if (is_valid_node($init_expr) == 1) {
-            # Stage-0 type check (scalar declarations only — array/hash
-            # initializers are flattening lists with their own semantics).
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
-                my int $atype = stage0_expr_type($ctx, $init_expr);
-                if (sem_types_ok($ctx, $var_type, $atype) == 0) {
-                    sem_type_diag($ctx, "initializing '" . $sigil . $name . "' (declared "
-                        . ast_data_type_name($var_type) . ") with a "
-                        . ast_data_type_name($atype) . " value", $line);
-                }
-            }
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "@" && $stmt->{"elem_type"} + 0 > 0) {
-                sem_check_elem_value($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, "@", $line);
-            }
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "%" && $stmt->{"elem_type"} + 0 > 0) {
-                sem_check_hash_literal($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, $line);
-            }
-        }
+        analyze_statement_var_decl($ctx, $stmt, $line);
         return;
     }
 
@@ -4112,213 +4509,19 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
 
     # Our declaration (package-scoped global via global registry)
     if ($node_type == NODE_OUR_DECL()) {
-        my str $name = $stmt->{"name"};
-        my str $sigil = $stmt->{"sigil"};
-        my int $var_type = $stmt->{"var_type"};
-        my str $opkg = "" . $ctx->{"cur_pkg"};
-        if (length($opkg) == 0) { $opkg = "main"; }
-        my str $our_key = sem_our_key($opkg, $sigil, $name);
-        my str $our_cname = sem_our_cname($opkg, $sigil, $name);
-
-        my scalar $current_scope = $ctx->{"scope"};
-        my str $our_shadow = sem_alloc_local_cname($ctx, $current_scope, $name);
-        if (length($our_shadow) > 0) {
-            my int $sid = ($ctx->{"local_shadow_id"} + 0);
-            $our_cname = $our_cname . "__lsh" . $sid;
-        }
-        $stmt->{"orig_name"} = $name;
-        $stmt->{"our_key"} = $our_key;
-        $stmt->{"name"} = $our_cname;
-
-        # Add variable to scope keyed by sigil:name so `our $x`, `our @x`,
-        # `our %x` in the same function/block never clobber one another.
-        my str $skey = $sigil . ":" . $name;
-        scope_add_var($current_scope, $skey, $sigil, $var_type, $line);
-        my scalar $oinfo = $current_scope->{"vars"}->{$skey};
-        $oinfo->{"is_our"} = 1;
-        $oinfo->{"c_name"} = $our_cname;
-        $oinfo->{"our_key"} = $our_key;
-        if ($stmt->{"elem_type"} + 0 > 0) {
-            $oinfo->{"elem_type"} = sem_node_et($ctx, $stmt, "elem_type", "elem_class");
-        }
-
-        # Analyze initializer if present
-        sem_scalar_decl_count($ctx, $stmt);
-        if ($sigil eq "@") { sem_tern_as_lists($stmt->{"init"}); }
-        my scalar $init_expr = $stmt->{"init"};
-        if (is_valid_node($init_expr) == 1) {
-            analyze_expression($ctx, $init_expr);
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
-                my int $our_atype = stage0_expr_type($ctx, $init_expr);
-                if (sem_types_ok($ctx, $var_type, $our_atype) == 0) {
-                    sem_type_diag($ctx, "initializing '$" . $name . "' (declared "
-                        . ast_data_type_name($var_type) . ") with a "
-                        . ast_data_type_name($our_atype) . " value", $line);
-                }
-            }
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "@" && $stmt->{"elem_type"} + 0 > 0) {
-                sem_check_elem_value($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, "@", $line);
-            }
-            if ($ctx->{"strict_types"} == 1 && $sigil eq "%" && $stmt->{"elem_type"} + 0 > 0) {
-                sem_check_hash_literal($ctx, sem_node_et($ctx, $stmt, "elem_type", "elem_class"), $init_expr, $name, $line);
-            }
-        }
+        analyze_statement_our_decl($ctx, $stmt, $line);
         return;
     }
 
     # Dynamic localization: local $our_var = expr; or local $hash{key} = expr;
     if ($node_type == NODE_LOCAL_DECL()) {
-        my str $name = $stmt->{"name"};
-        my str $sigil = $stmt->{"sigil"};
-        if ($stmt->{"is_hash_elem"} == 1) {
-            my scalar $hk = $stmt->{"hash_key"};
-            if (is_valid_node($hk) == 1) {
-                analyze_expression($ctx, $hk);
-            }
-            if (index($name, "::") < 0) {
-                my scalar $hlk = scope_lookup_var_sigil($ctx->{"scope"}, $name, "%");
-                if ($hlk->{"found"} == 0) {
-                    semantic_error($ctx, "undefined variable '%" . $name . "'", $line);
-                } else {
-                    scope_mark_used_sigil($ctx->{"scope"}, $name, "%");
-                    my scalar $hvinfo = $hlk->{"info"};
-                    if ($hvinfo->{"is_global"} == 1 && defined($hvinfo->{"decls"})) {
-                        my scalar $hd = resolve_global_decl_node($ctx, $hvinfo, $name, $line, "%");
-                        if (is_valid_node($hd) == 1) {
-                            $stmt->{"name"} = $hd->{"name"};
-                            if (length("" . $hd->{"our_key"}) > 0) {
-                                $stmt->{"our_key"} = $hd->{"our_key"};
-                            }
-                        } else {
-                            semantic_error($ctx, "undefined variable '%" . $name . "'", $line);
-                        }
-                    } else {
-                        if (length("" . $hvinfo->{"c_name"}) > 0) {
-                            $stmt->{"name"} = $hvinfo->{"c_name"};
-                        }
-                        if (length("" . $hvinfo->{"our_key"}) > 0) {
-                            $stmt->{"our_key"} = $hvinfo->{"our_key"};
-                        }
-                    }
-                }
-            }
-        } else {
-            if (index($name, "::") < 0 && $name ne "_" && $name ne "/" && $name ne "\\" && $name ne "," && $name ne "\"") {
-                my scalar $lk = scope_lookup_var_sigil($ctx->{"scope"}, $name, $sigil);
-                if ($lk->{"found"} == 0) {
-                    semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
-                } else {
-                    my scalar $vinfo = $lk->{"info"};
-                    if ($vinfo->{"is_global"} == 1 && defined($vinfo->{"decls"})) {
-                        my scalar $ld = resolve_global_decl_node($ctx, $vinfo, $name, $line, $sigil);
-                        if (is_valid_node($ld) == 0) {
-                            semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
-                        } elsif ($ld->{"type"} != NODE_OUR_DECL()) {
-                            semantic_error($ctx, "Can't localize lexical variable " . $sigil . $name, $line);
-                        } else {
-                            scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
-                            $stmt->{"name"} = $ld->{"name"};
-                            $stmt->{"our_key"} = $ld->{"our_key"};
-                        }
-                    } else {
-                        if ($vinfo->{"is_our"} != 1) {
-                            semantic_error($ctx, "Can't localize lexical variable " . $sigil . $name, $line);
-                        } else {
-                            if (length("" . $vinfo->{"c_name"}) > 0) {
-                                $stmt->{"name"} = $vinfo->{"c_name"};
-                            }
-                            if (length("" . $vinfo->{"our_key"}) > 0) {
-                                $stmt->{"our_key"} = $vinfo->{"our_key"};
-                            }
-                        }
-                        scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
-                    }
-                }
-            }
-        }
-        my scalar $init_expr = $stmt->{"init"};
-        if (is_valid_node($init_expr) == 1) {
-            analyze_expression($ctx, $init_expr);
-            if ($ctx->{"strict_types"} == 1 && $stmt->{"is_hash_elem"} != 1 && index($name, "::") < 0 && ($sigil eq "@" || $sigil eq "%")) {
-                my int $loc_et = sem_name_elem_type($ctx, $name, $sigil, $line);
-                if ($loc_et > 0 && $sigil eq "@") {
-                    sem_check_elem_value($ctx, $loc_et, $init_expr, $name, "@", $line);
-                }
-                if ($loc_et > 0 && $sigil eq "%") {
-                    sem_check_hash_literal($ctx, $loc_et, $init_expr, $name, $line);
-                }
-            }
-        }
+        analyze_statement_local_decl($ctx, $stmt, $line);
         return;
     }
 
     # Destructuring assignment: my ($a, $b, $c) = expr; or ($a, $b) = expr;
     if ($node_type == NODE_DESTRUCTURE()) {
-        my scalar $vars = $stmt->{"vars"};
-        my int $var_count = $stmt->{"var_count"};
-        my int $is_decl = $stmt->{"is_decl"};
-        my scalar $current_scope = $ctx->{"scope"};
-        my scalar $scope_vars = $current_scope->{"vars"};
-
-        # Analyze initializer before registering new declaration bindings so
-        # `my ($a, $b) = ($b, $a);` resolves RHS against outer scope cleanly.
-        my scalar $init_expr = $stmt->{"init"};
-        if (is_valid_node($init_expr) == 1 && $init_expr->{"type"} == NODE_REGEX_MATCH()) {
-            $init_expr->{"list_ctx"} = 1;   # my ($a, $b) = $s =~ /(.)(.)/
-        }
-        if (is_valid_node($init_expr) == 1) {
-            analyze_expression($ctx, $init_expr);
-        }
-
-        # Register all variables if this is a declaration; otherwise validate existing targets
-        if ($is_decl == 1) {
-            my int $i = 0;
-            while ($i < $var_count) {
-                my scalar $var = $vars->[$i];
-                my str $name = $var->{"name"};
-                my str $sigil = $var->{"sigil"};
-                my int $var_type = $var->{"var_type"};
-
-                # Check for redeclaration in current scope
-                if (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name})) {
-                    my scalar $prev_info = $scope_vars->{$name};
-                    if (!defined($prev_info)) {
-                        $prev_info = $scope_vars->{$sigil . ":" . $name};
-                    }
-                    my int $prev_line = $prev_info->{"line"};
-                    semantic_error($ctx, "variable '" . $sigil . $name . "' already declared in this scope (previous declaration at line " . $prev_line . ")", $line);
-                }
-                scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
-
-                my str $d_calias = sem_alloc_local_cname($ctx, $current_scope, $name);
-                # Add variable to scope
-                scope_add_var($current_scope, $name, $sigil, $var_type, $line);
-                if (length($d_calias) > 0) {
-                    $var->{"orig_name"} = $name;
-                    $var->{"name"} = $d_calias;
-                    $current_scope->{"vars"}->{$name}->{"c_name"} = $d_calias;
-                }
-                $i = $i + 1;
-            }
-        } else {
-            my int $i = 0;
-            while ($i < $var_count) {
-                my scalar $var = $vars->[$i];
-                my str $name = $var->{"name"};
-                my str $sigil = $var->{"sigil"};
-                my int $vline = ast_get_line($var);
-                if ($vline <= 0) { $vline = $line; }
-                my scalar $dlk = scope_lookup_var_sigil($current_scope, $name, $sigil);
-                if ($dlk->{"found"} == 0) {
-                    semantic_error($ctx, "undefined variable '" . $sigil . $name . "'", $line);
-                } else {
-                    scope_mark_used_sigil($current_scope, $name, $sigil);
-                    $var->{"orig_name"} = $name;
-                    $var->{"name"} = sem_resolve_vinfo_cname($ctx, $dlk->{"info"}, $name, $vline, $sigil);
-                }
-                $i = $i + 1;
-            }
-        }
+        analyze_statement_destructure($ctx, $stmt, $line);
         return;
     }
 
@@ -4347,95 +4550,7 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
 
     # Return statement
     if ($node_type == NODE_RETURN_STMT()) {
-        my scalar $ret_val = $stmt->{"value"};
-        # A bare `return;` from a hash function returns an empty hash.
-        if (is_valid_node($ret_val) == 0) {
-            my scalar $bcur = $ctx->{"current_func"};
-            if ($bcur && $bcur->{"return_type"} == TYPE_HASH()) {
-                $ret_val = ast_new_anon_hash();
-                $stmt->{"value"} = $ret_val;
-            }
-        }
-        # `return ();` - an empty list: an empty hash/array for container
-        # returns, nothing for void, undef for scalar returns (it used to
-        # return an empty HASH ref).
-        if (is_valid_node($ret_val) == 1 && $ret_val->{"is_empty_list"}) {
-            my scalar $ecur = $ctx->{"current_func"};
-            my int $ert = TYPE_SCALAR();
-            if ($ecur) { $ert = $ecur->{"return_type"}; }
-            if ($ert == TYPE_HASH()) {
-                $ret_val->{"is_empty_list"} = 0;
-            } elsif ($ert == TYPE_VOID()) {
-                $stmt->{"value"} = 0;
-                $ret_val = 0;
-            } elsif ($ert != TYPE_ARRAY() && $ert != TYPE_DYNAMIC()) {
-                $ret_val = ast_new_undef();
-                $stmt->{"value"} = $ret_val;
-            }
-        }
-        if (is_valid_node($ret_val) == 1) {
-            # `return @a` from an int/num function returns the count.
-            my scalar $rcur = $ctx->{"current_func"};
-            # One plain value from an array function is a one-item list
-            # (it was returned as the bare value: `my $n = f()` counted 0).
-            if ($rcur && $rcur->{"return_type"} == TYPE_ARRAY() && ast_is_plain_value($ret_val) == 1) {
-                my scalar $one_lst = ast_new_anon_array();
-                $one_lst->{"is_list"} = 1;
-                $one_lst->{"line"} = $ret_val->{"line"};
-                ast_add_array_elem($one_lst, $ret_val);
-                $ret_val = $one_lst;
-                $stmt->{"value"} = $ret_val;
-            }
-            if ($rcur) {
-                my int $rrt = $rcur->{"return_type"} + 0;
-                if ($rrt != TYPE_ARRAY() && $rrt != TYPE_HASH() && $rrt != TYPE_DYNAMIC() && $rrt != TYPE_VOID()) {
-                    sem_rev_scalar($ret_val);
-                    # return C ? X : (): the `()` branch is undef, as a bare
-                    # `return ()` is here; in an int/num function an array
-                    # branch is its count, as a bare `return @a` is.
-                    if ($ret_val->{"type"} == NODE_TERNARY()) {
-                        if ($rrt == TYPE_INT() || $rrt == TYPE_NUM()) {
-                            ast_tern_scalar($ret_val, 1);
-                        } else {
-                            sem_tern_empty_undef($ret_val);
-                        }
-                    }
-                }
-            }
-            if ($rcur && ($rcur->{"return_type"} == TYPE_INT() || $rcur->{"return_type"} == TYPE_NUM()) && sem_is_array_value($ctx, $ret_val) == 1) {
-                $ret_val = sem_scalar_of($ret_val);
-                $stmt->{"value"} = $ret_val;
-            }
-            analyze_expression($ctx, $ret_val);
-            my scalar $cur = $ctx->{"current_func"};
-            if ($cur) {
-                my int $rtype = $cur->{"return_type"};
-                if ($rtype == TYPE_VOID()) {
-                    semantic_error($ctx, "cannot return a value from void function '" . $cur->{"name"} . "'", $line);
-                } elsif ($ctx->{"strict_types"} == 1 && $rtype != TYPE_DYNAMIC()) {
-                    # Stage-0 type check: returned value vs declared return type.
-                    my int $atype = stage0_expr_type($ctx, $ret_val);
-                    if (sem_types_ok($ctx, $rtype, $atype) == 0) {
-                        sem_type_diag($ctx, "returning a " . ast_data_type_name($atype)
-                            . " value from '" . sem_fn_display("" . $cur->{"package"}, "" . $cur->{"name"}) . "' (declared to return "
-                            . ast_data_type_name($rtype) . ")", $line);
-                    }
-                    my int $ret_et = sem_node_et($ctx, $cur, "return_elem_type", "return_elem_class");
-                    if ($ret_et > 0 && ($rtype == TYPE_ARRAY() || $rtype == TYPE_HASH())) {
-                        my str $ret_sig = "@";
-                        if ($rtype == TYPE_HASH()) { $ret_sig = "%"; }
-                        $ctx->{"elem_where"} = "the result of '" . sem_fn_display("" . $cur->{"package"}, "" . $cur->{"name"}) . "' (declared to return "
-                            . sem_elem_type_name($ctx, $ret_sig, $ret_et) . ")";
-                        if ($rtype == TYPE_ARRAY()) {
-                            sem_check_elem_value($ctx, $ret_et, $ret_val, "", "@", $line);
-                        } else {
-                            sem_check_hash_literal($ctx, $ret_et, $ret_val, "", $line);
-                        }
-                        $ctx->{"elem_where"} = "";
-                    }
-                }
-            }
-        }
+        analyze_statement_return_stmt($ctx, $stmt, $line);
         return;
     }
 
@@ -4537,68 +4652,7 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
 
     # Foreach statement: foreach [my type $var | $var] (@array) { body }
     if ($node_type == NODE_FOREACH_STMT()) {
-        # foreach (C ? LIST : LIST): the chosen branch's elements; a scalar
-        # branch is one item (it iterated zero times).
-        sem_tern_as_lists($stmt->{"array"});
-        if (is_valid_node($stmt->{"array"}) == 1) {
-            analyze_expression($ctx, $stmt->{"array"});
-        }
-        my scalar $fe_old_scope = $ctx->{"scope"};
-        $ctx->{"scope"} = scope_new($fe_old_scope);
-
-        my scalar $fe_decl = $stmt->{"var_decl"};
-        # `foreach (LIST)` / `foreach $_ (LIST)`: the loop aliases the global
-        # $_ (Perl), so functions called from the body see the element. It
-        # goes through the existing-variable path (assign per iteration,
-        # write back, restore after the loop) instead of a fresh local.
-        if (is_valid_node($fe_decl) == 1 && ("" . $fe_decl->{"name"}) eq "_" && ("" . $fe_decl->{"sigil"}) eq "$") {
-            $stmt->{"var_decl"} = 0;
-            $stmt->{"var_name"} = "_";
-            $fe_decl = 0;
-        }
-        if (is_valid_node($fe_decl) == 1) {
-            my str $fe_vname = $fe_decl->{"name"};
-            my str $fe_sigil = $fe_decl->{"sigil"};
-            my int $fe_vtype = $fe_decl->{"var_type"};
-            my str $fe_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $fe_vname);
-            scope_add_var($ctx->{"scope"}, $fe_vname, $fe_sigil, $fe_vtype, $line);
-            scope_mark_used_sigil($ctx->{"scope"}, $fe_vname, $fe_sigil);
-            if ($ctx->{"strict_types"} == 1) {
-                my scalar $fe_src = $stmt->{"array"};
-                if (is_valid_node($fe_src) == 1 && (($fe_src->{"type"} == NODE_VARIABLE() && ("" . $fe_src->{"sigil"}) eq "@") || $fe_src->{"type"} == NODE_CALL())) {
-                    my int $fe_et = sem_src_elem_type($ctx, $fe_src, "@");
-                    if ($fe_sigil eq "$") { sem_note_obj_class($ctx, $ctx->{"scope"}, $fe_vname, sem_et_class($ctx, $fe_et), 0); }
-                    if ($fe_et > 0 && sem_et_compat($ctx, $fe_vtype, $fe_et) == 0) {
-                        sem_type_diag($ctx, "loop variable '$" . $fe_vname . "' (declared "
-                            . ast_data_type_name($fe_vtype) . ") iterates over " . sem_src_display($ctx, $fe_src, "@")
-                            . " (declared " . sem_elem_type_name($ctx, "@", $fe_et) . ")", $line);
-                    }
-                }
-            }
-            if (length($fe_calias) > 0) {
-                $fe_decl->{"orig_name"} = $fe_vname;
-                $fe_decl->{"name"} = $fe_calias;
-                $stmt->{"orig_var_name"} = $fe_vname;
-                $stmt->{"var_name"} = $fe_calias;
-                $ctx->{"scope"}->{"vars"}->{$fe_vname}->{"c_name"} = $fe_calias;
-            }
-        } else {
-            my str $fe_existing = "" . $stmt->{"var_name"};
-            if (length($fe_existing) > 0) {
-                my scalar $fe_lk = scope_lookup_var_sigil($ctx->{"scope"}, $fe_existing, "$");
-                if ($fe_lk->{"found"} == 0) {
-                    semantic_error($ctx, "undefined variable '$" . $fe_existing . "'", $line);
-                } else {
-                    scope_mark_used_sigil($ctx->{"scope"}, $fe_existing, "$");
-                    $stmt->{"orig_var_name"} = $fe_existing;
-                    $stmt->{"var_name"} = sem_resolve_vinfo_cname($ctx, $fe_lk->{"info"}, $fe_existing, $line, "$");
-                }
-            }
-        }
-
-        analyze_block($ctx, $stmt->{"body"});
-        scope_check_unused($ctx, $ctx->{"scope"});
-        $ctx->{"scope"} = $fe_old_scope;
+        analyze_statement_foreach_stmt($ctx, $stmt, $line);
         return;
     }
 

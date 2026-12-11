@@ -1249,6 +1249,899 @@ func parse_anon_hash_entry(scalar $parser, scalar $anon) void {
     }
 }
 
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_interp_string(scalar $parser, scalar $tok) scalar {
+    parser_advance($parser);
+    my scalar $parts = $tok->{"parts"};
+    my scalar $vars = $tok->{"vars"};
+    my int $num_vars = $tok->{"var_count"};
+
+    # Start with the first part
+    my scalar $result = ast_new_str_literal($parts->[0]);
+
+    # Alternate: interpolated variable or expression, then next part
+    my int $i = 0;
+    while ($i < $num_vars) {
+        my str $vname = $vars->[$i];
+        my scalar $interp_node = 0;
+        if (parser_is_simple_ident($vname) == 1) {
+            $interp_node = ast_new_variable($vname, "$");
+        } else {
+            my array @itoks_list = lex_tokenize_file($vname, $parser->{"filename"});
+            my scalar $itoks = \@itoks_list;
+            my int $base_line = $tok->{"line"} + 0;
+            # the ${...}'s own line (a heredoc body starts below the token)
+            my scalar $vlines = $tok->{"var_lines"};
+            if ($vlines && size($vlines) > $i && ($vlines->[$i] + 0) > 0) { $base_line = $vlines->[$i] + 0; }
+            if ($base_line > 1) {
+                my int $ti = 0;
+                my int $tc = size($itoks);
+                while ($ti < $tc) {
+                    $itoks->[$ti]->{"line"} = ($itoks->[$ti]->{"line"} + 0) + $base_line - 1;
+                    $ti = $ti + 1;
+                }
+            }
+            my scalar $iparser = parser_new($itoks);
+            parser_set_filename($iparser, $parser->{"filename"});
+            $iparser->{"const_names"} = $parser->{"const_names"};
+            $iparser->{"current_package"} = $parser->{"current_package"};
+            $iparser->{"structs"} = $parser->{"structs"};
+            if (parser_check($iparser, "EOF")) {
+                parser_error($iparser, "empty \${...} interpolation");
+            }
+            $interp_node = parse_expression($iparser);
+            if (!parser_check($iparser, "EOF")) {
+                my scalar $ibad = parser_current($iparser);
+                parser_error($parser, "unexpected " . friendly_token($ibad->{"type"}, $ibad->{"value"}) . " in \${...} string interpolation");
+            }
+        }
+        $result = ast_new_binary_op(".", $result, $interp_node);
+
+        # Concatenate next string part
+        my scalar $part_node = ast_new_str_literal($parts->[$i + 1]);
+        $result = ast_new_binary_op(".", $result, $part_node);
+
+        $i = $i + 1;
+    }
+
+    return $result;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_dunder_package(scalar $parser) scalar {
+    my int $pkg_line = parser_current_line($parser);
+    parser_advance($parser);
+
+    # Check for __PACKAGE__::funcname - compile-time resolution
+    if (parser_check($parser, "DOUBLE_COLON")) {
+        parser_advance($parser);
+        my scalar $func_tok = parser_current($parser);
+        parser_expect_ident_like($parser);
+        my str $func_name = $func_tok->{"value"};
+
+        # Build qualified name using compile-time package
+        my str $pkg = $parser->{"current_package"};
+        if (length($pkg) > 0 && $pkg ne "main") {
+            # Convert Package::Sub to Package_Sub for C function name
+            my str $sanitized = "";
+            my int $i = 0;
+            my int $plen = length($pkg);
+            while ($i < $plen) {
+                my str $ch = substr($pkg, $i, 1);
+                if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
+                    $sanitized = $sanitized . "_";
+                    $i = $i + 2;
+                } else {
+                    $sanitized = $sanitized . $ch;
+                    $i = $i + 1;
+                }
+            }
+            $func_name = $sanitized . "_" . $func_name;
+        }
+
+        # Must be followed by function call
+        if (!parser_check($parser, "LPAREN")) {
+            parser_error($parser, "expected ( after __PACKAGE__::" . $func_tok->{"value"});
+        }
+        parser_advance($parser);
+        my scalar $call = ast_new_call($func_name);
+        ast_set_line($call, $pkg_line);
+
+        # Parse arguments (with spread operator support)
+        if (!parser_check($parser, "RPAREN")) {
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $arg = parse_expression($parser);
+                ast_add_arg($call, $arg);
+            }
+
+            while (parser_check($parser, "COMMA")) {
+                parser_advance($parser);
+                if (parser_check($parser, "ELLIPSIS")) {
+                    parser_advance($parser);
+                    my scalar $spread_target = parse_expression($parser);
+                    my scalar $spread = ast_new_spread($spread_target);
+                    ast_add_arg($call, $spread);
+                } else {
+                    my scalar $next_arg = parse_expression($parser);
+                    ast_add_arg($call, $next_arg);
+                }
+            }
+        }
+
+        parser_expect($parser, "RPAREN");
+        return $call;
+    }
+
+    # Plain __PACKAGE__: the package this code is written in, known now.
+    # (The runtime's "current package" is set once, for main, so reading it
+    # at run time answered "main" from inside any package.)
+    my scalar $dp_node = ast_new_dunder_package();
+    my str $dp_pkg = $parser->{"current_package"};
+    if (length($dp_pkg) == 0) { $dp_pkg = "main"; }
+    $dp_node->{"package"} = $dp_pkg;
+    return $dp_node;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_double_colon(scalar $parser) scalar {
+    my int $pkg_line = parser_current_line($parser);
+    parser_advance($parser);
+
+    my scalar $func_tok = parser_current($parser);
+    parser_expect_ident_like($parser);
+    my str $func_name = $func_tok->{"value"};
+
+    # Build qualified name using compile-time package
+    my str $pkg = $parser->{"current_package"};
+    if (length($pkg) > 0 && $pkg ne "main") {
+        # Convert Package::Sub to Package_Sub for C function name
+        my str $sanitized = "";
+        my int $i = 0;
+        my int $plen = length($pkg);
+        while ($i < $plen) {
+            my str $ch = substr($pkg, $i, 1);
+            if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
+                $sanitized = $sanitized . "_";
+                $i = $i + 2;
+            } else {
+                $sanitized = $sanitized . $ch;
+                $i = $i + 1;
+            }
+        }
+        $func_name = $sanitized . "_" . $func_name;
+    }
+
+    # Must be followed by function call
+    if (!parser_check($parser, "LPAREN")) {
+        parser_error($parser, "expected ( after ::" . $func_tok->{"value"});
+    }
+    parser_advance($parser);
+    my scalar $call = ast_new_call($func_name);
+    ast_set_line($call, $pkg_line);
+
+    # Parse arguments (with spread operator support)
+    if (!parser_check($parser, "RPAREN")) {
+        if (parser_check($parser, "ELLIPSIS")) {
+            parser_advance($parser);
+            my scalar $spread_target = parse_expression($parser);
+            my scalar $spread = ast_new_spread($spread_target);
+            ast_add_arg($call, $spread);
+        } else {
+            my scalar $arg = parse_expression($parser);
+            ast_add_arg($call, $arg);
+        }
+
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $next_arg = parse_expression($parser);
+                ast_add_arg($call, $next_arg);
+            }
+        }
+    }
+
+    parser_expect($parser, "RPAREN");
+    return $call;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_dollar(scalar $parser) scalar {
+    my int $var_line = parser_current_line($parser);
+    parser_advance($parser);
+
+    # $0 — program name (variable that maps to getprocname/setprocname)
+    if (parser_check($parser, "INT_LITERAL")) {
+        my scalar $num_tok = parser_current($parser);
+        my int $cap_num = $num_tok->{"value"} + 0;
+        if ($cap_num == 0) {
+            parser_advance($parser);
+            my scalar $pn_var = ast_new_variable("__program_name", "$");
+            ast_set_line($pn_var, $var_line);
+            return $pn_var;
+        }
+        # $1-$9 capture variables
+        if ($cap_num >= 1 && $cap_num <= 9) {
+            parser_advance($parser);
+            my scalar $cap_node = ast_new_capture_var($cap_num);
+            ast_set_line($cap_node, $var_line);
+            return $cap_node;
+        }
+    }
+
+    # Special variables: $! (errno), $? (child status), $0 (program name)
+    if (parser_check($parser, "NOT")) {
+        # $! — errno string
+        parser_advance($parser);
+        my scalar $errno_call = ast_new_call("core::strerror");
+        my scalar $errno_arg = ast_new_call("core::errno");
+        ast_add_arg($errno_call, $errno_arg);
+        ast_set_line($errno_call, $var_line);
+        return $errno_call;
+    }
+    if (parser_check($parser, "QUESTION")) {
+        # $? — last child exit status (stored in global)
+        parser_advance($parser);
+        my scalar $cs_var = ast_new_variable("__child_status", "$");
+        ast_set_line($cs_var, $var_line);
+        return $cs_var;
+    }
+
+    # ${ EXPR } — braced scalar dereference (`${$ref}`, `${$h{"r"}}`),
+    # the scalar counterpart of @{...} and %{...}. `${name}` with a bare
+    # identifier is just the variable $name.
+    if (parser_check($parser, "LBRACE")) {
+        parser_advance($parser);
+        if (parser_check($parser, "IDENT")) {
+            my scalar $bv_tok = parser_current($parser);
+            my scalar $bv_next = parser_peek($parser);
+            if ($bv_next->{"type"} eq "RBRACE") {
+                parser_advance($parser);
+                parser_advance($parser);
+                my scalar $bv_var = ast_new_variable($bv_tok->{"value"}, "$");
+                ast_set_line($bv_var, $var_line);
+                return $bv_var;
+            }
+        }
+        my scalar $bd_expr = parse_expression($parser);
+        parser_expect($parser, "RBRACE");
+        my scalar $bd_deref = ast_new_deref_scalar($bd_expr, "$");
+        ast_set_line($bd_deref, $var_line);
+        return $bd_deref;
+    }
+
+    # Check for $$var or $${expr} scalar dereference syntax
+    if (parser_check($parser, "DOLLAR")) {
+        parser_advance($parser);
+
+        # Check for $${expr} syntax
+        if (parser_check($parser, "LBRACE")) {
+            parser_advance($parser);
+            my scalar $ref_expr = parse_expression($parser);
+            parser_expect($parser, "RBRACE");
+            my scalar $deref = ast_new_deref_scalar($ref_expr, "$");
+            ast_set_line($deref, $var_line);
+            return $deref;
+        }
+
+        # Simple $$var syntax
+        my str $ref_name = parse_var_name($parser);
+        my scalar $ref_var = ast_new_variable($ref_name, "$");
+        ast_set_line($ref_var, $var_line);
+        my scalar $deref = ast_new_deref_scalar($ref_var, "$");
+        ast_set_line($deref, $var_line);
+        return $deref;
+    }
+
+    my str $var_name = parse_var_name($parser);
+
+    # Check for arrow dereference
+    if (parser_check($parser, "ARROW")) {
+        my scalar $var = ast_new_variable($var_name, "$");
+        ast_set_line($var, $var_line);
+        return parse_postfix($parser, $var);
+    }
+
+    # Check for hash access $var{key} - Perl style: accesses %var
+    if (parser_check($parser, "LBRACE")) {
+        parser_advance($parser);
+        my scalar $key = parse_hash_key_expr($parser, 0);
+        parser_expect($parser, "RBRACE");
+        my scalar $var = ast_new_variable($var_name, "%");
+        ast_set_line($var, $var_line);
+        my scalar $access = ast_new_hash_access($var, $key);
+        ast_set_line($access, $var_line);
+        return $access;
+    }
+
+    # Check for array access $var[idx] - Perl style: accesses @var
+    if (parser_check($parser, "LBRACKET")) {
+        parser_advance($parser);
+        my scalar $idx = parse_expression($parser);
+        parser_expect($parser, "RBRACKET");
+        my scalar $var = ast_new_variable($var_name, "@");
+        ast_set_line($var, $var_line);
+        my scalar $sub = ast_new_subscript($var, $idx);
+        ast_set_line($sub, $var_line);
+        return $sub;
+    }
+
+    my scalar $var = ast_new_variable($var_name, "$");
+    ast_set_line($var, $var_line);
+    return $var;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_lparen(scalar $parser) scalar {
+    parser_advance($parser);
+    
+    # Empty () - an empty list. It stays an (empty) NODE_ANON_HASH node so
+    # `my %h = ()` / `@a = ()` / `%h = ()` keep their dedicated
+    # clear/empty-init paths, and carries is_empty_list for everything
+    # else: dropped from lists and call arguments (ast_add_array_elem /
+    # ast_add_arg), an empty array as a list value, undef as a scalar.
+    if (parser_check($parser, "RPAREN")) {
+        parser_advance($parser);
+        my scalar $empty_list = ast_new_anon_hash();
+        $empty_list->{"is_empty_list"} = 1;
+        return $empty_list;
+    }
+    
+    my scalar $first = parse_expression($parser);
+    
+    # Check if this is an array literal (has comma)
+    if (parser_check($parser, "COMMA")) {
+        my scalar $arr = ast_new_anon_array();
+        # Parenthesized list `(a, b)` — flattens in list context (unlike a
+        # bracketed `[a, b]` array ref). See ast_new_anon_array / the list
+        # flatten path in CodeGenExpr.
+        $arr->{"is_list"} = 1;
+        ast_add_array_elem($arr, $first);
+        
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) {
+                # Trailing comma allowed
+                last;
+            }
+            my scalar $elem = parse_expression($parser);
+            ast_add_array_elem($arr, $elem);
+        }
+        parser_expect($parser, "RPAREN");
+        return $arr;
+    }
+    
+    # Single expression in parens
+    parser_expect($parser, "RPAREN");
+    $first->{"in_parens"} = 1;
+    # `($x) = LIST` is a list assignment (first element), not `$x = LIST`
+    # (which in Strada gives the count for an array).
+    if (parser_check($parser, "ASSIGN")) {
+        my int $pt = $first->{"type"};
+        if ($pt == NODE_VARIABLE() || $pt == NODE_SUBSCRIPT() || $pt == NODE_HASH_ACCESS() ||
+            $pt == NODE_DEREF_HASH() || $pt == NODE_DEREF_ARRAY()) {
+            my scalar $one = ast_new_anon_array();
+            $one->{"is_list"} = 1;
+            ast_add_array_elem($one, $first);
+            return $one;
+        }
+    }
+    return $first;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_at(scalar $parser) scalar {
+    my int $var_line = parser_current_line($parser);
+    parser_advance($parser);
+
+    # Check for @{expr} dereference syntax
+    if (parser_check($parser, "LBRACE")) {
+        parser_advance($parser);
+        my scalar $ref_expr = parse_expression($parser);
+        parser_expect($parser, "RBRACE");
+        my scalar $deref = ast_new_deref_scalar($ref_expr, "@");
+        ast_set_line($deref, $var_line);
+        return $deref;
+    }
+
+    # Check for @$var or @${expr} array dereference
+    if (parser_check($parser, "DOLLAR")) {
+        parser_advance($parser);
+
+        if (parser_check($parser, "LBRACE")) {
+            parser_advance($parser);
+            my scalar $ref_expr = parse_expression($parser);
+            parser_expect($parser, "RBRACE");
+            my scalar $deref = ast_new_deref_scalar($ref_expr, "@");
+            ast_set_line($deref, $var_line);
+            return $deref;
+        }
+
+        my str $ref_name = parse_var_name($parser);
+        my scalar $ref_var = ast_new_variable($ref_name, "$");
+        ast_set_line($ref_var, $var_line);
+        my scalar $deref = ast_new_deref_scalar($ref_var, "@");
+        ast_set_line($deref, $var_line);
+        return $deref;
+    }
+
+    my str $arr_name = parse_var_name($parser);
+    my scalar $var = ast_new_variable($arr_name, "@");
+    ast_set_line($var, $var_line);
+    return $var;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_percent(scalar $parser) scalar {
+    my int $var_line = parser_current_line($parser);
+    parser_advance($parser);
+
+    # Check for %{expr} dereference syntax
+    if (parser_check($parser, "LBRACE")) {
+        parser_advance($parser);
+        my scalar $ref_expr = parse_expression($parser);
+        parser_expect($parser, "RBRACE");
+        my scalar $deref = ast_new_deref_scalar($ref_expr, "%");
+        ast_set_line($deref, $var_line);
+        return $deref;
+    }
+
+    # Check for %$var or %${expr} hash dereference
+    if (parser_check($parser, "DOLLAR")) {
+        parser_advance($parser);
+
+        if (parser_check($parser, "LBRACE")) {
+            parser_advance($parser);
+            my scalar $ref_expr = parse_expression($parser);
+            parser_expect($parser, "RBRACE");
+            my scalar $deref = ast_new_deref_scalar($ref_expr, "%");
+            ast_set_line($deref, $var_line);
+            return $deref;
+        }
+
+        my str $ref_name = parse_var_name($parser);
+        my scalar $ref_var = ast_new_variable($ref_name, "$");
+        ast_set_line($ref_var, $var_line);
+        my scalar $deref = ast_new_deref_scalar($ref_var, "%");
+        ast_set_line($deref, $var_line);
+        return $deref;
+    }
+
+    my str $hash_name = parse_var_name($parser);
+    my scalar $var = ast_new_variable($hash_name, "%");
+    ast_set_line($var, $var_line);
+    return $var;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_backslash(scalar $parser) scalar {
+    parser_advance($parser);
+    # \&f / \&Pkg::f: a code reference (a bare &f is a call, as in Perl)
+    if (parser_check($parser, "AMPERSAND")) {
+        parser_advance($parser);
+        my scalar $rf_tok = parser_current($parser);
+        parser_expect_ident_like($parser);
+        my str $rf_name = $rf_tok->{"value"};
+        while (parser_check($parser, "DOUBLE_COLON")) {
+            parser_advance($parser);
+            my scalar $rf_seg = parser_current($parser);
+            parser_expect_ident_like($parser);
+            $rf_name = $rf_name . "::" . $rf_seg->{"value"};
+        }
+        return ast_new_ref(ast_new_func_ref($rf_name), "&");
+    }
+    # \ applies to the whole postfix chain (Perl): \$h{a}{b} is
+    # \($h{a}{b}), not (\$h{a})->{b}
+    my scalar $target = parse_postfix($parser, parse_primary($parser));
+
+    # Determine reference type from target
+    my str $ref_type = "$";
+    if ($target->{"type"} == NODE_VARIABLE()) {
+        $ref_type = $target->{"sigil"};
+    } elsif ($target->{"type"} == NODE_FUNC_REF()) {
+        $ref_type = "&";
+    }
+
+    return ast_new_ref($target, $ref_type);
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_map(scalar $parser) scalar {
+    my int $map_line = parser_current_line($parser);
+    parser_advance($parser);
+    parser_expect($parser, "LBRACE");
+    my scalar $block = ast_new_block();
+
+    # Parse block body - can be statements or bare expression
+    while (!parser_check($parser, "RBRACE") && !parser_check($parser, "EOF")) {
+        if (parser_check($parser, "MY") || (parser_check($parser, "IDENT") && parser_current($parser)->{"value"} eq "local") ||
+            parser_check($parser, "IF") || parser_check($parser, "UNLESS") ||
+            parser_check($parser, "WHILE") || parser_check($parser, "UNTIL") ||
+            parser_check($parser, "FOR") || parser_check($parser, "FOREACH") ||
+            parser_check($parser, "RETURN") || parser_check($parser, "LAST") ||
+            parser_check($parser, "NEXT") || parser_check($parser, "REDO") ||
+            parser_check($parser, "TRY") || parser_check($parser, "THROW") ||
+            parser_check($parser, "GOTO") || parser_check($parser, "SWITCH")) {
+            ast_add_statement($block, parse_statement($parser));
+            next;
+        }
+        my scalar $expr = parse_expression($parser);
+        # Check if this is a full statement (with ;) or bare expression
+        if (parser_check($parser, "SEMI")) {
+            parser_advance($parser);
+            ast_add_statement($block, ast_new_expr_stmt(ast_regex_value($expr)));
+        } elsif (parser_check($parser, "RBRACE")) {
+            # Bare expression at end of block (e.g., map { $_ => 1 })
+            ast_add_statement($block, ast_new_expr_stmt(ast_regex_value($expr)));
+        } else {
+            parser_error($parser, "expected ; or } in map block");
+        }
+    }
+    parser_expect($parser, "RBRACE");
+
+    # Parse the array expression
+    my scalar $array_expr = parse_list_op_operand($parser);
+    my scalar $map_node = ast_new_map($block, $array_expr);
+    ast_set_line($map_node, $map_line);
+    return $map_node;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_grep(scalar $parser) scalar {
+    my int $grep_line = parser_current_line($parser);
+    parser_advance($parser);
+    parser_expect($parser, "LBRACE");
+    my scalar $block = ast_new_block();
+
+    # Parse block body - can be statements or bare expression
+    while (!parser_check($parser, "RBRACE") && !parser_check($parser, "EOF")) {
+        if (parser_check($parser, "MY") || (parser_check($parser, "IDENT") && parser_current($parser)->{"value"} eq "local") ||
+            parser_check($parser, "IF") || parser_check($parser, "UNLESS") ||
+            parser_check($parser, "WHILE") || parser_check($parser, "UNTIL") ||
+            parser_check($parser, "FOR") || parser_check($parser, "FOREACH") ||
+            parser_check($parser, "RETURN") || parser_check($parser, "LAST") ||
+            parser_check($parser, "NEXT") || parser_check($parser, "REDO") ||
+            parser_check($parser, "TRY") || parser_check($parser, "THROW") ||
+            parser_check($parser, "GOTO") || parser_check($parser, "SWITCH")) {
+            ast_add_statement($block, parse_statement($parser));
+            next;
+        }
+        my scalar $expr = parse_expression($parser);
+        if (parser_check($parser, "SEMI")) {
+            parser_advance($parser);
+            ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
+        } elsif (parser_check($parser, "RBRACE")) {
+            ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
+        } else {
+            parser_error($parser, "expected ; or } in grep block");
+        }
+    }
+    parser_expect($parser, "RBRACE");
+
+    # Parse the array expression
+    my scalar $array_expr = parse_list_op_operand($parser);
+    my scalar $grep_node = ast_new_grep($block, $array_expr);
+    ast_set_line($grep_node, $grep_line);
+    return $grep_node;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_double_colon2(scalar $parser) scalar {
+    my int $pkg_line = parser_current_line($parser);
+    parser_advance($parser);  # consume DOT
+    parser_advance($parser);  # consume DOUBLE_COLON
+
+    my scalar $func_tok = parser_current($parser);
+    parser_expect_ident_like($parser);
+    my str $func_name = $func_tok->{"value"};
+
+    # Build qualified name using compile-time package
+    my str $pkg = $parser->{"current_package"};
+    if (length($pkg) > 0 && $pkg ne "main") {
+        # Convert Package::Sub to Package_Sub for C function name
+        my str $sanitized = "";
+        my int $i = 0;
+        my int $plen = length($pkg);
+        while ($i < $plen) {
+            my str $ch = substr($pkg, $i, 1);
+            if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
+                $sanitized = $sanitized . "_";
+                $i = $i + 2;
+            } else {
+                $sanitized = $sanitized . $ch;
+                $i = $i + 1;
+            }
+        }
+        $func_name = $sanitized . "_" . $func_name;
+    }
+
+    # Must be followed by function call
+    if (!parser_check($parser, "LPAREN")) {
+        parser_error($parser, "expected ( after .::" . $func_tok->{"value"});
+    }
+    parser_advance($parser);
+    my scalar $call = ast_new_call($func_name);
+    ast_set_line($call, $pkg_line);
+
+    # Parse arguments (with spread operator support)
+    if (!parser_check($parser, "RPAREN")) {
+        if (parser_check($parser, "ELLIPSIS")) {
+            parser_advance($parser);
+            my scalar $spread_target = parse_expression($parser);
+            my scalar $spread = ast_new_spread($spread_target);
+            ast_add_arg($call, $spread);
+        } else {
+            my scalar $arg = parse_expression($parser);
+            ast_add_arg($call, $arg);
+        }
+
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $next_arg = parse_expression($parser);
+                ast_add_arg($call, $next_arg);
+            }
+        }
+    }
+
+    parser_expect($parser, "RPAREN");
+    return $call;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_next_tok(scalar $parser, scalar $tok) scalar {
+    my str $name = "async";
+    my int $call_line = $tok->{"line"};
+    parser_advance($parser);  # consume ASYNC
+
+    # Now handle like an IDENT with DOUBLE_COLON
+    while (parser_check($parser, "DOUBLE_COLON")) {
+        parser_advance($parser);
+        my scalar $part_tok = parser_current($parser);
+        parser_expect_ident_like($parser);
+        $name = $name . "::" . $part_tok->{"value"};
+    }
+
+    # Should be followed by function call
+    if (parser_check($parser, "LPAREN")) {
+        parser_advance($parser);
+        my scalar $call = ast_new_call($name);
+        ast_set_line($call, $call_line);
+
+        if (!parser_check($parser, "RPAREN")) {
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $arg = parse_expression($parser);
+                ast_add_arg($call, $arg);
+            }
+
+            while (parser_check($parser, "COMMA")) {
+                parser_advance($parser);
+                if (parser_check($parser, "ELLIPSIS")) {
+                    parser_advance($parser);
+                    my scalar $spread_target = parse_expression($parser);
+                    my scalar $spread = ast_new_spread($spread_target);
+                    ast_add_arg($call, $spread);
+                } else {
+                    my scalar $next_arg = parse_expression($parser);
+                    ast_add_arg($call, $next_arg);
+                }
+            }
+        }
+
+        parser_expect($parser, "RPAREN");
+        return $call;
+    }
+
+    if (parser_check_class_arrow($parser) == 1) {
+        return ast_new_str_literal($name);
+    }
+
+    # async::something without () - treat as variable (shouldn't happen normally)
+    return ast_new_variable($name, "$");
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_lparen2(scalar $parser, int $call_line, str $name) scalar {
+    parser_advance($parser);
+    my scalar $call = ast_new_call($name);
+    ast_set_line($call, $call_line);
+
+    # Parse arguments (with spread operator support)
+    if (!parser_check($parser, "RPAREN")) {
+        # Check for spread operator
+        if (parser_check($parser, "ELLIPSIS")) {
+            parser_advance($parser);
+            my scalar $spread_target = parse_expression($parser);
+            my scalar $spread = ast_new_spread($spread_target);
+            ast_add_arg($call, $spread);
+        } else {
+            my scalar $arg = parse_expression($parser);
+            ast_add_arg($call, $arg);
+        }
+
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            # Check for spread operator
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $next_arg = parse_expression($parser);
+                ast_add_arg($call, $next_arg);
+            }
+        }
+    }
+
+    parser_expect($parser, "RPAREN");
+
+    # split(PATTERN) splits $_
+    if ($name eq "split" && $call->{"arg_count"} == 1) {
+        ast_add_arg($call, ast_new_variable("_", "$"));
+    }
+    # Builtins that default to $_ when called with no args
+    if ($call->{"arg_count"} == 0) {
+        if (parser_is_topic_builtin($name) == 1) {
+            ast_add_arg($call, ast_new_variable("_", "$"));
+        }
+        # shift()/pop() with empty parens default to @_
+        if ($name eq "shift" || $name eq "pop") {
+            ast_add_arg($call, ast_new_variable("_", "@"));
+        }
+        # split() is split(" ", $_)
+        if ($name eq "split") {
+            ast_add_arg($call, ast_new_str_literal(" "));
+            ast_add_arg($call, ast_new_variable("_", "$"));
+        }
+    }
+
+    return $call;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_super(scalar $parser, int $call_line) scalar {
+    parser_advance($parser);
+    my scalar $method_tok = parser_current($parser);
+    parser_expect_ident_like($parser);
+    my str $method_name = $method_tok->{"value"};
+
+    # SUPER::method must be followed by ()
+    if (!parser_check($parser, "LPAREN")) {
+        parser_error($parser, "expected ( after SUPER::" . $method_name);
+    }
+    parser_advance($parser);
+    my scalar $super_call = ast_new_super_call($method_name);
+    ast_set_line($super_call, $call_line);
+
+    # Parse arguments (with spread operator support)
+    if (!parser_check($parser, "RPAREN")) {
+        # Check for spread operator
+        if (parser_check($parser, "ELLIPSIS")) {
+            parser_advance($parser);
+            my scalar $spread_target = parse_expression($parser);
+            my scalar $spread = ast_new_spread($spread_target);
+            ast_add_arg($super_call, $spread);
+        } else {
+            my scalar $arg = parse_expression($parser);
+            ast_add_arg($super_call, $arg);
+        }
+
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            # Check for spread operator
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($super_call, $spread);
+            } else {
+                my scalar $next_arg = parse_expression($parser);
+                ast_add_arg($super_call, $next_arg);
+            }
+        }
+    }
+
+    parser_expect($parser, "RPAREN");
+    return $super_call;
+}
+
+# Split out of parse_primary (keeps gcc's memory per function down).
+func parse_primary_double_colon3(scalar $parser, int $call_line, str $name) scalar {
+    while (parser_check($parser, "DOUBLE_COLON")) {
+        parser_advance($parser);
+        my scalar $next_tok = parser_current($parser);
+        parser_expect_ident_like($parser);
+        $name = $name . "::" . $next_tok->{"value"};
+    }
+
+    # Check for function call
+    if (parser_check($parser, "LPAREN")) {
+        parser_advance($parser);
+        my scalar $call = ast_new_call($name);
+        ast_set_line($call, $call_line);
+
+        # Parse arguments (with spread operator support)
+        if (!parser_check($parser, "RPAREN")) {
+            # Check for spread operator
+            if (parser_check($parser, "ELLIPSIS")) {
+                parser_advance($parser);
+                my scalar $spread_target = parse_expression($parser);
+                my scalar $spread = ast_new_spread($spread_target);
+                ast_add_arg($call, $spread);
+            } else {
+                my scalar $arg = parse_expression($parser);
+                ast_add_arg($call, $arg);
+            }
+
+            while (parser_check($parser, "COMMA")) {
+                parser_advance($parser);
+                # Check for spread operator
+                if (parser_check($parser, "ELLIPSIS")) {
+                    parser_advance($parser);
+                    my scalar $spread_target = parse_expression($parser);
+                    my scalar $spread = ast_new_spread($spread_target);
+                    ast_add_arg($call, $spread);
+                } else {
+                    my scalar $next_arg = parse_expression($parser);
+                    ast_add_arg($call, $next_arg);
+                }
+            }
+        }
+
+        parser_expect($parser, "RPAREN");
+        return $call;
+    }
+
+    if (parser_check_class_arrow($parser) == 1) {
+        return ast_new_str_literal($name);
+    }
+
+    # Pkg::NAME for a `const` declared in a package: consts are C
+    # globals named by their bare name (it emitted an undeclared
+    # `Pkg_NAME` identifier).
+    my int $qc_i = rindex($name, "::");
+    if ($qc_i > 0) {
+        my str $qc_base = substr($name, $qc_i + 2, length($name) - $qc_i - 2);
+        my str $qc_pkg = substr($name, 0, $qc_i);
+        my int $qc_is_enum = 0;
+        if (defined($parser->{"enum_type_names"}) && $parser->{"enum_type_names"}->{$qc_pkg}) { $qc_is_enum = 1; }
+        if ($qc_is_enum == 0 && $parser->{"const_names"}->{$qc_base}) {
+            my scalar $qc_var = ast_new_variable($qc_base, "$");
+            ast_set_line($qc_var, $call_line);
+            # the declaring package: Semantic / the VM pick that
+            # package's const when several share the name
+            $qc_var->{"const_pkg"} = $qc_pkg;
+            return $qc_var;
+        }
+    }
+    # Qualified name without parens - treat as constant (e.g., enum value)
+    # Create a 0-arg call node, codegen will handle it as a constant
+    my scalar $const_ref = ast_new_call($name);
+    $const_ref->{"is_constant"} = 1;
+    ast_set_line($const_ref, $call_line);
+    return $const_ref;
+}
+
 func parse_primary(scalar $parser) scalar {
     my scalar $tok = parser_current($parser);
     my str $type = $tok->{"type"};
@@ -1300,60 +2193,7 @@ func parse_primary(scalar $parser) scalar {
 
     # Interpolated string - build concatenation chain
     if ($type eq "INTERP_STRING") {
-        parser_advance($parser);
-        my scalar $parts = $tok->{"parts"};
-        my scalar $vars = $tok->{"vars"};
-        my int $num_vars = $tok->{"var_count"};
-
-        # Start with the first part
-        my scalar $result = ast_new_str_literal($parts->[0]);
-
-        # Alternate: interpolated variable or expression, then next part
-        my int $i = 0;
-        while ($i < $num_vars) {
-            my str $vname = $vars->[$i];
-            my scalar $interp_node = 0;
-            if (parser_is_simple_ident($vname) == 1) {
-                $interp_node = ast_new_variable($vname, "$");
-            } else {
-                my array @itoks_list = lex_tokenize_file($vname, $parser->{"filename"});
-                my scalar $itoks = \@itoks_list;
-                my int $base_line = $tok->{"line"} + 0;
-                # the ${...}'s own line (a heredoc body starts below the token)
-                my scalar $vlines = $tok->{"var_lines"};
-                if ($vlines && size($vlines) > $i && ($vlines->[$i] + 0) > 0) { $base_line = $vlines->[$i] + 0; }
-                if ($base_line > 1) {
-                    my int $ti = 0;
-                    my int $tc = size($itoks);
-                    while ($ti < $tc) {
-                        $itoks->[$ti]->{"line"} = ($itoks->[$ti]->{"line"} + 0) + $base_line - 1;
-                        $ti = $ti + 1;
-                    }
-                }
-                my scalar $iparser = parser_new($itoks);
-                parser_set_filename($iparser, $parser->{"filename"});
-                $iparser->{"const_names"} = $parser->{"const_names"};
-                $iparser->{"current_package"} = $parser->{"current_package"};
-                $iparser->{"structs"} = $parser->{"structs"};
-                if (parser_check($iparser, "EOF")) {
-                    parser_error($iparser, "empty \${...} interpolation");
-                }
-                $interp_node = parse_expression($iparser);
-                if (!parser_check($iparser, "EOF")) {
-                    my scalar $ibad = parser_current($iparser);
-                    parser_error($parser, "unexpected " . friendly_token($ibad->{"type"}, $ibad->{"value"}) . " in \${...} string interpolation");
-                }
-            }
-            $result = ast_new_binary_op(".", $result, $interp_node);
-
-            # Concatenate next string part
-            my scalar $part_node = ast_new_str_literal($parts->[$i + 1]);
-            $result = ast_new_binary_op(".", $result, $part_node);
-
-            $i = $i + 1;
-        }
-
-        return $result;
+        return parse_primary_interp_string($parser, $tok);
     }
 
     # qw() - quote words, returns anonymous array of strings
@@ -1397,149 +2237,12 @@ func parse_primary(scalar $parser) scalar {
 
     # __PACKAGE__ - returns current package name OR compile-time qualified call
     if ($type eq "DUNDER_PACKAGE") {
-        my int $pkg_line = parser_current_line($parser);
-        parser_advance($parser);
-
-        # Check for __PACKAGE__::funcname - compile-time resolution
-        if (parser_check($parser, "DOUBLE_COLON")) {
-            parser_advance($parser);
-            my scalar $func_tok = parser_current($parser);
-            parser_expect_ident_like($parser);
-            my str $func_name = $func_tok->{"value"};
-
-            # Build qualified name using compile-time package
-            my str $pkg = $parser->{"current_package"};
-            if (length($pkg) > 0 && $pkg ne "main") {
-                # Convert Package::Sub to Package_Sub for C function name
-                my str $sanitized = "";
-                my int $i = 0;
-                my int $plen = length($pkg);
-                while ($i < $plen) {
-                    my str $ch = substr($pkg, $i, 1);
-                    if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
-                        $sanitized = $sanitized . "_";
-                        $i = $i + 2;
-                    } else {
-                        $sanitized = $sanitized . $ch;
-                        $i = $i + 1;
-                    }
-                }
-                $func_name = $sanitized . "_" . $func_name;
-            }
-
-            # Must be followed by function call
-            if (!parser_check($parser, "LPAREN")) {
-                parser_error($parser, "expected ( after __PACKAGE__::" . $func_tok->{"value"});
-            }
-            parser_advance($parser);
-            my scalar $call = ast_new_call($func_name);
-            ast_set_line($call, $pkg_line);
-
-            # Parse arguments (with spread operator support)
-            if (!parser_check($parser, "RPAREN")) {
-                if (parser_check($parser, "ELLIPSIS")) {
-                    parser_advance($parser);
-                    my scalar $spread_target = parse_expression($parser);
-                    my scalar $spread = ast_new_spread($spread_target);
-                    ast_add_arg($call, $spread);
-                } else {
-                    my scalar $arg = parse_expression($parser);
-                    ast_add_arg($call, $arg);
-                }
-
-                while (parser_check($parser, "COMMA")) {
-                    parser_advance($parser);
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($call, $spread);
-                    } else {
-                        my scalar $next_arg = parse_expression($parser);
-                        ast_add_arg($call, $next_arg);
-                    }
-                }
-            }
-
-            parser_expect($parser, "RPAREN");
-            return $call;
-        }
-
-        # Plain __PACKAGE__: the package this code is written in, known now.
-        # (The runtime's "current package" is set once, for main, so reading it
-        # at run time answered "main" from inside any package.)
-        my scalar $dp_node = ast_new_dunder_package();
-        my str $dp_pkg = $parser->{"current_package"};
-        if (length($dp_pkg) == 0) { $dp_pkg = "main"; }
-        $dp_node->{"package"} = $dp_pkg;
-        return $dp_node;
+        return parse_primary_dunder_package($parser);
     }
 
     # ::func() - shorthand for __PACKAGE__::func()
     if ($type eq "DOUBLE_COLON") {
-        my int $pkg_line = parser_current_line($parser);
-        parser_advance($parser);
-
-        my scalar $func_tok = parser_current($parser);
-        parser_expect_ident_like($parser);
-        my str $func_name = $func_tok->{"value"};
-
-        # Build qualified name using compile-time package
-        my str $pkg = $parser->{"current_package"};
-        if (length($pkg) > 0 && $pkg ne "main") {
-            # Convert Package::Sub to Package_Sub for C function name
-            my str $sanitized = "";
-            my int $i = 0;
-            my int $plen = length($pkg);
-            while ($i < $plen) {
-                my str $ch = substr($pkg, $i, 1);
-                if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
-                    $sanitized = $sanitized . "_";
-                    $i = $i + 2;
-                } else {
-                    $sanitized = $sanitized . $ch;
-                    $i = $i + 1;
-                }
-            }
-            $func_name = $sanitized . "_" . $func_name;
-        }
-
-        # Must be followed by function call
-        if (!parser_check($parser, "LPAREN")) {
-            parser_error($parser, "expected ( after ::" . $func_tok->{"value"});
-        }
-        parser_advance($parser);
-        my scalar $call = ast_new_call($func_name);
-        ast_set_line($call, $pkg_line);
-
-        # Parse arguments (with spread operator support)
-        if (!parser_check($parser, "RPAREN")) {
-            if (parser_check($parser, "ELLIPSIS")) {
-                parser_advance($parser);
-                my scalar $spread_target = parse_expression($parser);
-                my scalar $spread = ast_new_spread($spread_target);
-                ast_add_arg($call, $spread);
-            } else {
-                my scalar $arg = parse_expression($parser);
-                ast_add_arg($call, $arg);
-            }
-
-            while (parser_check($parser, "COMMA")) {
-                parser_advance($parser);
-                if (parser_check($parser, "ELLIPSIS")) {
-                    parser_advance($parser);
-                    my scalar $spread_target = parse_expression($parser);
-                    my scalar $spread = ast_new_spread($spread_target);
-                    ast_add_arg($call, $spread);
-                } else {
-                    my scalar $next_arg = parse_expression($parser);
-                    ast_add_arg($call, $next_arg);
-                }
-            }
-        }
-
-        parser_expect($parser, "RPAREN");
-        return $call;
+        return parse_primary_double_colon($parser);
     }
 
     # .::func() - alternate shorthand for __PACKAGE__::func()
@@ -1548,70 +2251,7 @@ func parse_primary(scalar $parser) scalar {
         my scalar $peek_tok = parser_peek($parser);
         my str $peek_type = $peek_tok->{"type"};
         if ($peek_type eq "DOUBLE_COLON") {
-            my int $pkg_line = parser_current_line($parser);
-            parser_advance($parser);  # consume DOT
-            parser_advance($parser);  # consume DOUBLE_COLON
-
-            my scalar $func_tok = parser_current($parser);
-            parser_expect_ident_like($parser);
-            my str $func_name = $func_tok->{"value"};
-
-            # Build qualified name using compile-time package
-            my str $pkg = $parser->{"current_package"};
-            if (length($pkg) > 0 && $pkg ne "main") {
-                # Convert Package::Sub to Package_Sub for C function name
-                my str $sanitized = "";
-                my int $i = 0;
-                my int $plen = length($pkg);
-                while ($i < $plen) {
-                    my str $ch = substr($pkg, $i, 1);
-                    if ($ch eq ":" && $i + 1 < $plen && substr($pkg, $i + 1, 1) eq ":") {
-                        $sanitized = $sanitized . "_";
-                        $i = $i + 2;
-                    } else {
-                        $sanitized = $sanitized . $ch;
-                        $i = $i + 1;
-                    }
-                }
-                $func_name = $sanitized . "_" . $func_name;
-            }
-
-            # Must be followed by function call
-            if (!parser_check($parser, "LPAREN")) {
-                parser_error($parser, "expected ( after .::" . $func_tok->{"value"});
-            }
-            parser_advance($parser);
-            my scalar $call = ast_new_call($func_name);
-            ast_set_line($call, $pkg_line);
-
-            # Parse arguments (with spread operator support)
-            if (!parser_check($parser, "RPAREN")) {
-                if (parser_check($parser, "ELLIPSIS")) {
-                    parser_advance($parser);
-                    my scalar $spread_target = parse_expression($parser);
-                    my scalar $spread = ast_new_spread($spread_target);
-                    ast_add_arg($call, $spread);
-                } else {
-                    my scalar $arg = parse_expression($parser);
-                    ast_add_arg($call, $arg);
-                }
-
-                while (parser_check($parser, "COMMA")) {
-                    parser_advance($parser);
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($call, $spread);
-                    } else {
-                        my scalar $next_arg = parse_expression($parser);
-                        ast_add_arg($call, $next_arg);
-                    }
-                }
-            }
-
-            parser_expect($parser, "RPAREN");
-            return $call;
+            return parse_primary_double_colon2($parser);
         }
     }
 
@@ -1630,212 +2270,17 @@ func parse_primary(scalar $parser) scalar {
 
     # Variable or function call
     if ($type eq "DOLLAR") {
-        my int $var_line = parser_current_line($parser);
-        parser_advance($parser);
-
-        # $0 — program name (variable that maps to getprocname/setprocname)
-        if (parser_check($parser, "INT_LITERAL")) {
-            my scalar $num_tok = parser_current($parser);
-            my int $cap_num = $num_tok->{"value"} + 0;
-            if ($cap_num == 0) {
-                parser_advance($parser);
-                my scalar $pn_var = ast_new_variable("__program_name", "$");
-                ast_set_line($pn_var, $var_line);
-                return $pn_var;
-            }
-            # $1-$9 capture variables
-            if ($cap_num >= 1 && $cap_num <= 9) {
-                parser_advance($parser);
-                my scalar $cap_node = ast_new_capture_var($cap_num);
-                ast_set_line($cap_node, $var_line);
-                return $cap_node;
-            }
-        }
-
-        # Special variables: $! (errno), $? (child status), $0 (program name)
-        if (parser_check($parser, "NOT")) {
-            # $! — errno string
-            parser_advance($parser);
-            my scalar $errno_call = ast_new_call("core::strerror");
-            my scalar $errno_arg = ast_new_call("core::errno");
-            ast_add_arg($errno_call, $errno_arg);
-            ast_set_line($errno_call, $var_line);
-            return $errno_call;
-        }
-        if (parser_check($parser, "QUESTION")) {
-            # $? — last child exit status (stored in global)
-            parser_advance($parser);
-            my scalar $cs_var = ast_new_variable("__child_status", "$");
-            ast_set_line($cs_var, $var_line);
-            return $cs_var;
-        }
-
-        # ${ EXPR } — braced scalar dereference (`${$ref}`, `${$h{"r"}}`),
-        # the scalar counterpart of @{...} and %{...}. `${name}` with a bare
-        # identifier is just the variable $name.
-        if (parser_check($parser, "LBRACE")) {
-            parser_advance($parser);
-            if (parser_check($parser, "IDENT")) {
-                my scalar $bv_tok = parser_current($parser);
-                my scalar $bv_next = parser_peek($parser);
-                if ($bv_next->{"type"} eq "RBRACE") {
-                    parser_advance($parser);
-                    parser_advance($parser);
-                    my scalar $bv_var = ast_new_variable($bv_tok->{"value"}, "$");
-                    ast_set_line($bv_var, $var_line);
-                    return $bv_var;
-                }
-            }
-            my scalar $bd_expr = parse_expression($parser);
-            parser_expect($parser, "RBRACE");
-            my scalar $bd_deref = ast_new_deref_scalar($bd_expr, "$");
-            ast_set_line($bd_deref, $var_line);
-            return $bd_deref;
-        }
-
-        # Check for $$var or $${expr} scalar dereference syntax
-        if (parser_check($parser, "DOLLAR")) {
-            parser_advance($parser);
-
-            # Check for $${expr} syntax
-            if (parser_check($parser, "LBRACE")) {
-                parser_advance($parser);
-                my scalar $ref_expr = parse_expression($parser);
-                parser_expect($parser, "RBRACE");
-                my scalar $deref = ast_new_deref_scalar($ref_expr, "$");
-                ast_set_line($deref, $var_line);
-                return $deref;
-            }
-
-            # Simple $$var syntax
-            my str $ref_name = parse_var_name($parser);
-            my scalar $ref_var = ast_new_variable($ref_name, "$");
-            ast_set_line($ref_var, $var_line);
-            my scalar $deref = ast_new_deref_scalar($ref_var, "$");
-            ast_set_line($deref, $var_line);
-            return $deref;
-        }
-
-        my str $var_name = parse_var_name($parser);
-
-        # Check for arrow dereference
-        if (parser_check($parser, "ARROW")) {
-            my scalar $var = ast_new_variable($var_name, "$");
-            ast_set_line($var, $var_line);
-            return parse_postfix($parser, $var);
-        }
-
-        # Check for hash access $var{key} - Perl style: accesses %var
-        if (parser_check($parser, "LBRACE")) {
-            parser_advance($parser);
-            my scalar $key = parse_hash_key_expr($parser, 0);
-            parser_expect($parser, "RBRACE");
-            my scalar $var = ast_new_variable($var_name, "%");
-            ast_set_line($var, $var_line);
-            my scalar $access = ast_new_hash_access($var, $key);
-            ast_set_line($access, $var_line);
-            return $access;
-        }
-
-        # Check for array access $var[idx] - Perl style: accesses @var
-        if (parser_check($parser, "LBRACKET")) {
-            parser_advance($parser);
-            my scalar $idx = parse_expression($parser);
-            parser_expect($parser, "RBRACKET");
-            my scalar $var = ast_new_variable($var_name, "@");
-            ast_set_line($var, $var_line);
-            my scalar $sub = ast_new_subscript($var, $idx);
-            ast_set_line($sub, $var_line);
-            return $sub;
-        }
-
-        my scalar $var = ast_new_variable($var_name, "$");
-        ast_set_line($var, $var_line);
-        return $var;
+        return parse_primary_dollar($parser);
     }
 
     # Array variable or @{expr} dereference
     if ($type eq "AT") {
-        my int $var_line = parser_current_line($parser);
-        parser_advance($parser);
-
-        # Check for @{expr} dereference syntax
-        if (parser_check($parser, "LBRACE")) {
-            parser_advance($parser);
-            my scalar $ref_expr = parse_expression($parser);
-            parser_expect($parser, "RBRACE");
-            my scalar $deref = ast_new_deref_scalar($ref_expr, "@");
-            ast_set_line($deref, $var_line);
-            return $deref;
-        }
-
-        # Check for @$var or @${expr} array dereference
-        if (parser_check($parser, "DOLLAR")) {
-            parser_advance($parser);
-
-            if (parser_check($parser, "LBRACE")) {
-                parser_advance($parser);
-                my scalar $ref_expr = parse_expression($parser);
-                parser_expect($parser, "RBRACE");
-                my scalar $deref = ast_new_deref_scalar($ref_expr, "@");
-                ast_set_line($deref, $var_line);
-                return $deref;
-            }
-
-            my str $ref_name = parse_var_name($parser);
-            my scalar $ref_var = ast_new_variable($ref_name, "$");
-            ast_set_line($ref_var, $var_line);
-            my scalar $deref = ast_new_deref_scalar($ref_var, "@");
-            ast_set_line($deref, $var_line);
-            return $deref;
-        }
-
-        my str $arr_name = parse_var_name($parser);
-        my scalar $var = ast_new_variable($arr_name, "@");
-        ast_set_line($var, $var_line);
-        return $var;
+        return parse_primary_at($parser);
     }
 
     # Hash variable or %{expr} dereference
     if ($type eq "PERCENT") {
-        my int $var_line = parser_current_line($parser);
-        parser_advance($parser);
-
-        # Check for %{expr} dereference syntax
-        if (parser_check($parser, "LBRACE")) {
-            parser_advance($parser);
-            my scalar $ref_expr = parse_expression($parser);
-            parser_expect($parser, "RBRACE");
-            my scalar $deref = ast_new_deref_scalar($ref_expr, "%");
-            ast_set_line($deref, $var_line);
-            return $deref;
-        }
-
-        # Check for %$var or %${expr} hash dereference
-        if (parser_check($parser, "DOLLAR")) {
-            parser_advance($parser);
-
-            if (parser_check($parser, "LBRACE")) {
-                parser_advance($parser);
-                my scalar $ref_expr = parse_expression($parser);
-                parser_expect($parser, "RBRACE");
-                my scalar $deref = ast_new_deref_scalar($ref_expr, "%");
-                ast_set_line($deref, $var_line);
-                return $deref;
-            }
-
-            my str $ref_name = parse_var_name($parser);
-            my scalar $ref_var = ast_new_variable($ref_name, "$");
-            ast_set_line($ref_var, $var_line);
-            my scalar $deref = ast_new_deref_scalar($ref_var, "%");
-            ast_set_line($deref, $var_line);
-            return $deref;
-        }
-
-        my str $hash_name = parse_var_name($parser);
-        my scalar $var = ast_new_variable($hash_name, "%");
-        ast_set_line($var, $var_line);
-        return $var;
+        return parse_primary_percent($parser);
     }
     
     # $#array / $#{expr} / $#$ref: the last index, scalar(@array) - 1
@@ -1867,34 +2312,7 @@ func parse_primary(scalar $parser) scalar {
 
     # Reference operator
     if ($type eq "BACKSLASH") {
-        parser_advance($parser);
-        # \&f / \&Pkg::f: a code reference (a bare &f is a call, as in Perl)
-        if (parser_check($parser, "AMPERSAND")) {
-            parser_advance($parser);
-            my scalar $rf_tok = parser_current($parser);
-            parser_expect_ident_like($parser);
-            my str $rf_name = $rf_tok->{"value"};
-            while (parser_check($parser, "DOUBLE_COLON")) {
-                parser_advance($parser);
-                my scalar $rf_seg = parser_current($parser);
-                parser_expect_ident_like($parser);
-                $rf_name = $rf_name . "::" . $rf_seg->{"value"};
-            }
-            return ast_new_ref(ast_new_func_ref($rf_name), "&");
-        }
-        # \ applies to the whole postfix chain (Perl): \$h{a}{b} is
-        # \($h{a}{b}), not (\$h{a})->{b}
-        my scalar $target = parse_postfix($parser, parse_primary($parser));
-
-        # Determine reference type from target
-        my str $ref_type = "$";
-        if ($target->{"type"} == NODE_VARIABLE()) {
-            $ref_type = $target->{"sigil"};
-        } elsif ($target->{"type"} == NODE_FUNC_REF()) {
-            $ref_type = "&";
-        }
-
-        return ast_new_ref($target, $ref_type);
+        return parse_primary_backslash($parser);
     }
     
     # Anonymous hash { }
@@ -1978,60 +2396,7 @@ func parse_primary(scalar $parser) scalar {
     
     # Parenthesized expression, array literal (1, 2, 3), or empty ()
     if ($type eq "LPAREN") {
-        parser_advance($parser);
-        
-        # Empty () - an empty list. It stays an (empty) NODE_ANON_HASH node so
-        # `my %h = ()` / `@a = ()` / `%h = ()` keep their dedicated
-        # clear/empty-init paths, and carries is_empty_list for everything
-        # else: dropped from lists and call arguments (ast_add_array_elem /
-        # ast_add_arg), an empty array as a list value, undef as a scalar.
-        if (parser_check($parser, "RPAREN")) {
-            parser_advance($parser);
-            my scalar $empty_list = ast_new_anon_hash();
-            $empty_list->{"is_empty_list"} = 1;
-            return $empty_list;
-        }
-        
-        my scalar $first = parse_expression($parser);
-        
-        # Check if this is an array literal (has comma)
-        if (parser_check($parser, "COMMA")) {
-            my scalar $arr = ast_new_anon_array();
-            # Parenthesized list `(a, b)` — flattens in list context (unlike a
-            # bracketed `[a, b]` array ref). See ast_new_anon_array / the list
-            # flatten path in CodeGenExpr.
-            $arr->{"is_list"} = 1;
-            ast_add_array_elem($arr, $first);
-            
-            while (parser_check($parser, "COMMA")) {
-                parser_advance($parser);
-                if (parser_check($parser, "RPAREN")) {
-                    # Trailing comma allowed
-                    last;
-                }
-                my scalar $elem = parse_expression($parser);
-                ast_add_array_elem($arr, $elem);
-            }
-            parser_expect($parser, "RPAREN");
-            return $arr;
-        }
-        
-        # Single expression in parens
-        parser_expect($parser, "RPAREN");
-        $first->{"in_parens"} = 1;
-        # `($x) = LIST` is a list assignment (first element), not `$x = LIST`
-        # (which in Strada gives the count for an array).
-        if (parser_check($parser, "ASSIGN")) {
-            my int $pt = $first->{"type"};
-            if ($pt == NODE_VARIABLE() || $pt == NODE_SUBSCRIPT() || $pt == NODE_HASH_ACCESS() ||
-                $pt == NODE_DEREF_HASH() || $pt == NODE_DEREF_ARRAY()) {
-                my scalar $one = ast_new_anon_array();
-                $one->{"is_list"} = 1;
-                ast_add_array_elem($one, $first);
-                return $one;
-            }
-        }
-        return $first;
+        return parse_primary_lparen($parser);
     }
     
     # Handle async:: namespace (async is a keyword, but async::func is a namespace call)
@@ -2039,59 +2404,7 @@ func parse_primary(scalar $parser) scalar {
         # Check if next token is DOUBLE_COLON - if so, this is a namespace call
         my scalar $next_tok = parser_peek($parser);
         if ($next_tok->{"type"} eq "DOUBLE_COLON") {
-            my str $name = "async";
-            my int $call_line = $tok->{"line"};
-            parser_advance($parser);  # consume ASYNC
-
-            # Now handle like an IDENT with DOUBLE_COLON
-            while (parser_check($parser, "DOUBLE_COLON")) {
-                parser_advance($parser);
-                my scalar $part_tok = parser_current($parser);
-                parser_expect_ident_like($parser);
-                $name = $name . "::" . $part_tok->{"value"};
-            }
-
-            # Should be followed by function call
-            if (parser_check($parser, "LPAREN")) {
-                parser_advance($parser);
-                my scalar $call = ast_new_call($name);
-                ast_set_line($call, $call_line);
-
-                if (!parser_check($parser, "RPAREN")) {
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($call, $spread);
-                    } else {
-                        my scalar $arg = parse_expression($parser);
-                        ast_add_arg($call, $arg);
-                    }
-
-                    while (parser_check($parser, "COMMA")) {
-                        parser_advance($parser);
-                        if (parser_check($parser, "ELLIPSIS")) {
-                            parser_advance($parser);
-                            my scalar $spread_target = parse_expression($parser);
-                            my scalar $spread = ast_new_spread($spread_target);
-                            ast_add_arg($call, $spread);
-                        } else {
-                            my scalar $next_arg = parse_expression($parser);
-                            ast_add_arg($call, $next_arg);
-                        }
-                    }
-                }
-
-                parser_expect($parser, "RPAREN");
-                return $call;
-            }
-
-            if (parser_check_class_arrow($parser) == 1) {
-                return ast_new_str_literal($name);
-            }
-
-            # async::something without () - treat as variable (shouldn't happen normally)
-            return ast_new_variable($name, "$");
+            return parse_primary_next_tok($parser, $tok);
         }
         # Fall through - ASYNC not followed by :: is handled elsewhere (in parse_unary for await, parse_program for async func)
     }
@@ -2133,185 +2446,17 @@ func parse_primary(scalar $parser) scalar {
 
         # Check for function call
         if (parser_check($parser, "LPAREN")) {
-            parser_advance($parser);
-            my scalar $call = ast_new_call($name);
-            ast_set_line($call, $call_line);
-
-            # Parse arguments (with spread operator support)
-            if (!parser_check($parser, "RPAREN")) {
-                # Check for spread operator
-                if (parser_check($parser, "ELLIPSIS")) {
-                    parser_advance($parser);
-                    my scalar $spread_target = parse_expression($parser);
-                    my scalar $spread = ast_new_spread($spread_target);
-                    ast_add_arg($call, $spread);
-                } else {
-                    my scalar $arg = parse_expression($parser);
-                    ast_add_arg($call, $arg);
-                }
-
-                while (parser_check($parser, "COMMA")) {
-                    parser_advance($parser);
-                    # Check for spread operator
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($call, $spread);
-                    } else {
-                        my scalar $next_arg = parse_expression($parser);
-                        ast_add_arg($call, $next_arg);
-                    }
-                }
-            }
-
-            parser_expect($parser, "RPAREN");
-
-            # split(PATTERN) splits $_
-            if ($name eq "split" && $call->{"arg_count"} == 1) {
-                ast_add_arg($call, ast_new_variable("_", "$"));
-            }
-            # Builtins that default to $_ when called with no args
-            if ($call->{"arg_count"} == 0) {
-                if (parser_is_topic_builtin($name) == 1) {
-                    ast_add_arg($call, ast_new_variable("_", "$"));
-                }
-                # shift()/pop() with empty parens default to @_
-                if ($name eq "shift" || $name eq "pop") {
-                    ast_add_arg($call, ast_new_variable("_", "@"));
-                }
-                # split() is split(" ", $_)
-                if ($name eq "split") {
-                    ast_add_arg($call, ast_new_str_literal(" "));
-                    ast_add_arg($call, ast_new_variable("_", "$"));
-                }
-            }
-
-            return $call;
+            return parse_primary_lparen2($parser, $call_line, $name);
         }
 
         # Check for SUPER::method() call
         if ($name eq "SUPER" && parser_check($parser, "DOUBLE_COLON")) {
-            parser_advance($parser);
-            my scalar $method_tok = parser_current($parser);
-            parser_expect_ident_like($parser);
-            my str $method_name = $method_tok->{"value"};
-
-            # SUPER::method must be followed by ()
-            if (!parser_check($parser, "LPAREN")) {
-                parser_error($parser, "expected ( after SUPER::" . $method_name);
-            }
-            parser_advance($parser);
-            my scalar $super_call = ast_new_super_call($method_name);
-            ast_set_line($super_call, $call_line);
-
-            # Parse arguments (with spread operator support)
-            if (!parser_check($parser, "RPAREN")) {
-                # Check for spread operator
-                if (parser_check($parser, "ELLIPSIS")) {
-                    parser_advance($parser);
-                    my scalar $spread_target = parse_expression($parser);
-                    my scalar $spread = ast_new_spread($spread_target);
-                    ast_add_arg($super_call, $spread);
-                } else {
-                    my scalar $arg = parse_expression($parser);
-                    ast_add_arg($super_call, $arg);
-                }
-
-                while (parser_check($parser, "COMMA")) {
-                    parser_advance($parser);
-                    # Check for spread operator
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($super_call, $spread);
-                    } else {
-                        my scalar $next_arg = parse_expression($parser);
-                        ast_add_arg($super_call, $next_arg);
-                    }
-                }
-            }
-
-            parser_expect($parser, "RPAREN");
-            return $super_call;
+            return parse_primary_super($parser, $call_line);
         }
 
         # Check for qualified name (Package::func)
         if (parser_check($parser, "DOUBLE_COLON")) {
-            while (parser_check($parser, "DOUBLE_COLON")) {
-                parser_advance($parser);
-                my scalar $next_tok = parser_current($parser);
-                parser_expect_ident_like($parser);
-                $name = $name . "::" . $next_tok->{"value"};
-            }
-
-            # Check for function call
-            if (parser_check($parser, "LPAREN")) {
-                parser_advance($parser);
-                my scalar $call = ast_new_call($name);
-                ast_set_line($call, $call_line);
-
-                # Parse arguments (with spread operator support)
-                if (!parser_check($parser, "RPAREN")) {
-                    # Check for spread operator
-                    if (parser_check($parser, "ELLIPSIS")) {
-                        parser_advance($parser);
-                        my scalar $spread_target = parse_expression($parser);
-                        my scalar $spread = ast_new_spread($spread_target);
-                        ast_add_arg($call, $spread);
-                    } else {
-                        my scalar $arg = parse_expression($parser);
-                        ast_add_arg($call, $arg);
-                    }
-
-                    while (parser_check($parser, "COMMA")) {
-                        parser_advance($parser);
-                        # Check for spread operator
-                        if (parser_check($parser, "ELLIPSIS")) {
-                            parser_advance($parser);
-                            my scalar $spread_target = parse_expression($parser);
-                            my scalar $spread = ast_new_spread($spread_target);
-                            ast_add_arg($call, $spread);
-                        } else {
-                            my scalar $next_arg = parse_expression($parser);
-                            ast_add_arg($call, $next_arg);
-                        }
-                    }
-                }
-
-                parser_expect($parser, "RPAREN");
-                return $call;
-            }
-
-            if (parser_check_class_arrow($parser) == 1) {
-                return ast_new_str_literal($name);
-            }
-
-            # Pkg::NAME for a `const` declared in a package: consts are C
-            # globals named by their bare name (it emitted an undeclared
-            # `Pkg_NAME` identifier).
-            my int $qc_i = rindex($name, "::");
-            if ($qc_i > 0) {
-                my str $qc_base = substr($name, $qc_i + 2, length($name) - $qc_i - 2);
-                my str $qc_pkg = substr($name, 0, $qc_i);
-                my int $qc_is_enum = 0;
-                if (defined($parser->{"enum_type_names"}) && $parser->{"enum_type_names"}->{$qc_pkg}) { $qc_is_enum = 1; }
-                if ($qc_is_enum == 0 && $parser->{"const_names"}->{$qc_base}) {
-                    my scalar $qc_var = ast_new_variable($qc_base, "$");
-                    ast_set_line($qc_var, $call_line);
-                    # the declaring package: Semantic / the VM pick that
-                    # package's const when several share the name
-                    $qc_var->{"const_pkg"} = $qc_pkg;
-                    return $qc_var;
-                }
-            }
-            # Qualified name without parens - treat as constant (e.g., enum value)
-            # Create a 0-arg call node, codegen will handle it as a constant
-            my scalar $const_ref = ast_new_call($name);
-            $const_ref->{"is_constant"} = 1;
-            ast_set_line($const_ref, $call_line);
-            return $const_ref;
+            return parse_primary_double_colon3($parser, $call_line, $name);
         }
 
         # Check if it's a declared const name
@@ -2471,43 +2616,7 @@ func parse_primary(scalar $parser) scalar {
 
     # map { block } @array - transforms each element using $_
     if ($type eq "MAP") {
-        my int $map_line = parser_current_line($parser);
-        parser_advance($parser);
-        parser_expect($parser, "LBRACE");
-        my scalar $block = ast_new_block();
-
-        # Parse block body - can be statements or bare expression
-        while (!parser_check($parser, "RBRACE") && !parser_check($parser, "EOF")) {
-            if (parser_check($parser, "MY") || (parser_check($parser, "IDENT") && parser_current($parser)->{"value"} eq "local") ||
-                parser_check($parser, "IF") || parser_check($parser, "UNLESS") ||
-                parser_check($parser, "WHILE") || parser_check($parser, "UNTIL") ||
-                parser_check($parser, "FOR") || parser_check($parser, "FOREACH") ||
-                parser_check($parser, "RETURN") || parser_check($parser, "LAST") ||
-                parser_check($parser, "NEXT") || parser_check($parser, "REDO") ||
-                parser_check($parser, "TRY") || parser_check($parser, "THROW") ||
-                parser_check($parser, "GOTO") || parser_check($parser, "SWITCH")) {
-                ast_add_statement($block, parse_statement($parser));
-                next;
-            }
-            my scalar $expr = parse_expression($parser);
-            # Check if this is a full statement (with ;) or bare expression
-            if (parser_check($parser, "SEMI")) {
-                parser_advance($parser);
-                ast_add_statement($block, ast_new_expr_stmt(ast_regex_value($expr)));
-            } elsif (parser_check($parser, "RBRACE")) {
-                # Bare expression at end of block (e.g., map { $_ => 1 })
-                ast_add_statement($block, ast_new_expr_stmt(ast_regex_value($expr)));
-            } else {
-                parser_error($parser, "expected ; or } in map block");
-            }
-        }
-        parser_expect($parser, "RBRACE");
-
-        # Parse the array expression
-        my scalar $array_expr = parse_list_op_operand($parser);
-        my scalar $map_node = ast_new_map($block, $array_expr);
-        ast_set_line($map_node, $map_line);
-        return $map_node;
+        return parse_primary_map($parser);
     }
 
     # sort { $a <=> $b } @array - sorts array using comparator block
@@ -2564,41 +2673,7 @@ func parse_primary(scalar $parser) scalar {
 
     # grep { block } @array - filters array elements using $_
     if ($type eq "GREP") {
-        my int $grep_line = parser_current_line($parser);
-        parser_advance($parser);
-        parser_expect($parser, "LBRACE");
-        my scalar $block = ast_new_block();
-
-        # Parse block body - can be statements or bare expression
-        while (!parser_check($parser, "RBRACE") && !parser_check($parser, "EOF")) {
-            if (parser_check($parser, "MY") || (parser_check($parser, "IDENT") && parser_current($parser)->{"value"} eq "local") ||
-                parser_check($parser, "IF") || parser_check($parser, "UNLESS") ||
-                parser_check($parser, "WHILE") || parser_check($parser, "UNTIL") ||
-                parser_check($parser, "FOR") || parser_check($parser, "FOREACH") ||
-                parser_check($parser, "RETURN") || parser_check($parser, "LAST") ||
-                parser_check($parser, "NEXT") || parser_check($parser, "REDO") ||
-                parser_check($parser, "TRY") || parser_check($parser, "THROW") ||
-                parser_check($parser, "GOTO") || parser_check($parser, "SWITCH")) {
-                ast_add_statement($block, parse_statement($parser));
-                next;
-            }
-            my scalar $expr = parse_expression($parser);
-            if (parser_check($parser, "SEMI")) {
-                parser_advance($parser);
-                ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
-            } elsif (parser_check($parser, "RBRACE")) {
-                ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
-            } else {
-                parser_error($parser, "expected ; or } in grep block");
-            }
-        }
-        parser_expect($parser, "RBRACE");
-
-        # Parse the array expression
-        my scalar $array_expr = parse_list_op_operand($parser);
-        my scalar $grep_node = ast_new_grep($block, $array_expr);
-        ast_set_line($grep_node, $grep_line);
-        return $grep_node;
+        return parse_primary_grep($parser);
     }
 
     # Anonymous function: func/fn (params) { body }
@@ -4412,6 +4487,210 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
     return $mr_stmt;
 }
 
+# Split out of parse_statement (keeps gcc's memory per function down).
+func parse_statement_last(scalar $parser, int $stmt_line) scalar {
+    parser_advance($parser);
+    my str $label = "";
+    my scalar $label_tok = parser_current($parser);
+    if ($label_tok->{"type"} eq "IDENT") {
+        $label = $label_tok->{"value"};
+        parser_advance($parser);
+    }
+    # Check for statement modifier: last if/unless $cond;
+    my scalar $last_cur = parser_current($parser);
+    if ($last_cur->{"type"} eq "IF") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $last_node = ast_new_last($label);
+        ast_set_line($last_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $last_node);
+        my scalar $last_if = ast_new_if_stmt($mod_cond, $mod_block);
+        ast_set_line($last_if, $stmt_line);
+        return $last_if;
+    }
+    if ($last_cur->{"type"} eq "UNLESS") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $last_node = ast_new_last($label);
+        ast_set_line($last_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $last_node);
+        my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
+        my scalar $last_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        ast_set_line($last_unless, $stmt_line);
+        return $last_unless;
+    }
+    parser_expect($parser, "SEMI");
+    my scalar $last_stmt = ast_new_last($label);
+    ast_set_line($last_stmt, $stmt_line);
+    return $last_stmt;
+}
+
+# Split out of parse_statement (keeps gcc's memory per function down).
+func parse_statement_next(scalar $parser, int $stmt_line) scalar {
+    parser_advance($parser);
+    my str $label = "";
+    my scalar $label_tok = parser_current($parser);
+    if ($label_tok->{"type"} eq "IDENT") {
+        $label = $label_tok->{"value"};
+        parser_advance($parser);
+    }
+    # Check for statement modifier: next if/unless $cond;
+    my scalar $next_cur = parser_current($parser);
+    if ($next_cur->{"type"} eq "IF") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $next_node = ast_new_next($label);
+        ast_set_line($next_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $next_node);
+        my scalar $next_if = ast_new_if_stmt($mod_cond, $mod_block);
+        ast_set_line($next_if, $stmt_line);
+        return $next_if;
+    }
+    if ($next_cur->{"type"} eq "UNLESS") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $next_node = ast_new_next($label);
+        ast_set_line($next_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $next_node);
+        my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
+        my scalar $next_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        ast_set_line($next_unless, $stmt_line);
+        return $next_unless;
+    }
+    parser_expect($parser, "SEMI");
+    my scalar $next_stmt = ast_new_next($label);
+    ast_set_line($next_stmt, $stmt_line);
+    return $next_stmt;
+}
+
+# Split out of parse_statement (keeps gcc's memory per function down).
+func parse_statement_redo(scalar $parser, int $stmt_line) scalar {
+    parser_advance($parser);
+    my str $label = "";
+    my scalar $label_tok = parser_current($parser);
+    if ($label_tok->{"type"} eq "IDENT") {
+        $label = $label_tok->{"value"};
+        parser_advance($parser);
+    }
+    # Check for statement modifier: redo if/unless $cond;
+    my scalar $redo_cur = parser_current($parser);
+    if ($redo_cur->{"type"} eq "IF") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $redo_node = ast_new_redo($label);
+        ast_set_line($redo_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $redo_node);
+        my scalar $redo_if = ast_new_if_stmt($mod_cond, $mod_block);
+        ast_set_line($redo_if, $stmt_line);
+        return $redo_if;
+    }
+    if ($redo_cur->{"type"} eq "UNLESS") {
+        parser_advance($parser);
+        my scalar $mod_cond = parse_expression($parser);
+        parser_expect($parser, "SEMI");
+        my scalar $redo_node = ast_new_redo($label);
+        ast_set_line($redo_node, $stmt_line);
+        my scalar $mod_block = ast_new_block();
+        $mod_block->{"is_modifier_block"} = 1;
+        ast_add_statement($mod_block, $redo_node);
+        my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
+        my scalar $redo_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        ast_set_line($redo_unless, $stmt_line);
+        return $redo_unless;
+    }
+    parser_expect($parser, "SEMI");
+    my scalar $redo_stmt = ast_new_redo($label);
+    ast_set_line($redo_stmt, $stmt_line);
+    return $redo_stmt;
+}
+
+# Split out of parse_statement (keeps gcc's memory per function down).
+func parse_statement_try(scalar $parser, int $stmt_line) scalar {
+    parser_advance($parser);
+    my scalar $try_block = parse_block($parser);
+
+    # Parse one or more catch clauses
+    my array @catch_clauses = ();
+    my int $has_catchall = 0;
+
+    while (parser_check($parser, "CATCH")) {
+        parser_advance($parser);
+        parser_expect($parser, "LPAREN");
+
+        my str $catch_type = "";
+
+        # Check for typed catch: catch (TypeName $var) or catch (Pkg::Sub::Err $var)
+        # Any IDENT before $var is the exception type name (optionally :: qualified).
+        if (parser_check($parser, "IDENT")) {
+            my scalar $type_tok = parser_current($parser);
+            parser_advance($parser);
+            $catch_type = $type_tok->{"value"};
+            while (parser_check($parser, "DOUBLE_COLON")) {
+                parser_advance($parser);
+                my scalar $part_tok = parser_current($parser);
+                parser_expect_ident_like($parser);
+                $catch_type = $catch_type . "::" . $part_tok->{"value"};
+            }
+        }
+
+        # Now parse the variable: $var
+        parser_expect($parser, "DOLLAR");
+        my str $catch_var = parse_var_name($parser);
+        parser_expect($parser, "RPAREN");
+
+        my scalar $catch_block = parse_block($parser);
+
+        # Validate: catch-all must be last
+        if ($has_catchall == 1) {
+            parser_error($parser, "catch-all clause must be last; additional catch clauses are unreachable");
+        }
+
+        if (length($catch_type) == 0) {
+            $has_catchall = 1;
+        }
+
+        my scalar $clause = ast_new_catch_clause($catch_type, $catch_var, $catch_block);
+        push(@catch_clauses, $clause);
+    }
+
+    # Optional finally clause (contextual keyword — `finally` stays a
+    # valid identifier everywhere else).
+    my scalar $finally_block = 0;
+    if (parser_check($parser, "IDENT")) {
+        my scalar $fin_tok = parser_current($parser);
+        if ($fin_tok->{"value"} eq "finally") {
+            parser_advance($parser);
+            $finally_block = parse_block($parser);
+        }
+    }
+
+    if (size(@catch_clauses) == 0 && !$finally_block) {
+        parser_error($parser, "try block requires at least one catch clause (or a finally block)");
+    }
+
+    my scalar $try_stmt = ast_new_try_catch($try_block, \@catch_clauses);
+    if ($finally_block) {
+        $try_stmt->{"finally_block"} = $finally_block;
+    }
+    ast_set_line($try_stmt, $stmt_line);
+    return $try_stmt;
+}
+
 func parse_statement(scalar $parser) scalar {
     my int $stmt_line = parser_current_line($parser);
     my scalar $tok = parser_current($parser);
@@ -4544,205 +4823,21 @@ func parse_statement(scalar $parser) scalar {
     }
 
     if ($type eq "LAST") {
-        parser_advance($parser);
-        my str $label = "";
-        my scalar $label_tok = parser_current($parser);
-        if ($label_tok->{"type"} eq "IDENT") {
-            $label = $label_tok->{"value"};
-            parser_advance($parser);
-        }
-        # Check for statement modifier: last if/unless $cond;
-        my scalar $last_cur = parser_current($parser);
-        if ($last_cur->{"type"} eq "IF") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $last_node = ast_new_last($label);
-            ast_set_line($last_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $last_node);
-            my scalar $last_if = ast_new_if_stmt($mod_cond, $mod_block);
-            ast_set_line($last_if, $stmt_line);
-            return $last_if;
-        }
-        if ($last_cur->{"type"} eq "UNLESS") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $last_node = ast_new_last($label);
-            ast_set_line($last_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $last_node);
-            my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
-            my scalar $last_unless = ast_new_if_stmt($neg_cond, $mod_block);
-            ast_set_line($last_unless, $stmt_line);
-            return $last_unless;
-        }
-        parser_expect($parser, "SEMI");
-        my scalar $last_stmt = ast_new_last($label);
-        ast_set_line($last_stmt, $stmt_line);
-        return $last_stmt;
+        return parse_statement_last($parser, $stmt_line);
     }
 
     if ($type eq "NEXT") {
-        parser_advance($parser);
-        my str $label = "";
-        my scalar $label_tok = parser_current($parser);
-        if ($label_tok->{"type"} eq "IDENT") {
-            $label = $label_tok->{"value"};
-            parser_advance($parser);
-        }
-        # Check for statement modifier: next if/unless $cond;
-        my scalar $next_cur = parser_current($parser);
-        if ($next_cur->{"type"} eq "IF") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $next_node = ast_new_next($label);
-            ast_set_line($next_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $next_node);
-            my scalar $next_if = ast_new_if_stmt($mod_cond, $mod_block);
-            ast_set_line($next_if, $stmt_line);
-            return $next_if;
-        }
-        if ($next_cur->{"type"} eq "UNLESS") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $next_node = ast_new_next($label);
-            ast_set_line($next_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $next_node);
-            my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
-            my scalar $next_unless = ast_new_if_stmt($neg_cond, $mod_block);
-            ast_set_line($next_unless, $stmt_line);
-            return $next_unless;
-        }
-        parser_expect($parser, "SEMI");
-        my scalar $next_stmt = ast_new_next($label);
-        ast_set_line($next_stmt, $stmt_line);
-        return $next_stmt;
+        return parse_statement_next($parser, $stmt_line);
     }
 
     if ($type eq "REDO") {
-        parser_advance($parser);
-        my str $label = "";
-        my scalar $label_tok = parser_current($parser);
-        if ($label_tok->{"type"} eq "IDENT") {
-            $label = $label_tok->{"value"};
-            parser_advance($parser);
-        }
-        # Check for statement modifier: redo if/unless $cond;
-        my scalar $redo_cur = parser_current($parser);
-        if ($redo_cur->{"type"} eq "IF") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $redo_node = ast_new_redo($label);
-            ast_set_line($redo_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $redo_node);
-            my scalar $redo_if = ast_new_if_stmt($mod_cond, $mod_block);
-            ast_set_line($redo_if, $stmt_line);
-            return $redo_if;
-        }
-        if ($redo_cur->{"type"} eq "UNLESS") {
-            parser_advance($parser);
-            my scalar $mod_cond = parse_expression($parser);
-            parser_expect($parser, "SEMI");
-            my scalar $redo_node = ast_new_redo($label);
-            ast_set_line($redo_node, $stmt_line);
-            my scalar $mod_block = ast_new_block();
-            $mod_block->{"is_modifier_block"} = 1;
-            ast_add_statement($mod_block, $redo_node);
-            my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
-            my scalar $redo_unless = ast_new_if_stmt($neg_cond, $mod_block);
-            ast_set_line($redo_unless, $stmt_line);
-            return $redo_unless;
-        }
-        parser_expect($parser, "SEMI");
-        my scalar $redo_stmt = ast_new_redo($label);
-        ast_set_line($redo_stmt, $stmt_line);
-        return $redo_stmt;
+        return parse_statement_redo($parser, $stmt_line);
     }
 
     # try { ... } catch ($e) { ... }
     # try { ... } catch (TypeName $e) { ... } catch ($e) { ... }
     if ($type eq "TRY") {
-        parser_advance($parser);
-        my scalar $try_block = parse_block($parser);
-
-        # Parse one or more catch clauses
-        my array @catch_clauses = ();
-        my int $has_catchall = 0;
-
-        while (parser_check($parser, "CATCH")) {
-            parser_advance($parser);
-            parser_expect($parser, "LPAREN");
-
-            my str $catch_type = "";
-
-            # Check for typed catch: catch (TypeName $var) or catch (Pkg::Sub::Err $var)
-            # Any IDENT before $var is the exception type name (optionally :: qualified).
-            if (parser_check($parser, "IDENT")) {
-                my scalar $type_tok = parser_current($parser);
-                parser_advance($parser);
-                $catch_type = $type_tok->{"value"};
-                while (parser_check($parser, "DOUBLE_COLON")) {
-                    parser_advance($parser);
-                    my scalar $part_tok = parser_current($parser);
-                    parser_expect_ident_like($parser);
-                    $catch_type = $catch_type . "::" . $part_tok->{"value"};
-                }
-            }
-
-            # Now parse the variable: $var
-            parser_expect($parser, "DOLLAR");
-            my str $catch_var = parse_var_name($parser);
-            parser_expect($parser, "RPAREN");
-
-            my scalar $catch_block = parse_block($parser);
-
-            # Validate: catch-all must be last
-            if ($has_catchall == 1) {
-                parser_error($parser, "catch-all clause must be last; additional catch clauses are unreachable");
-            }
-
-            if (length($catch_type) == 0) {
-                $has_catchall = 1;
-            }
-
-            my scalar $clause = ast_new_catch_clause($catch_type, $catch_var, $catch_block);
-            push(@catch_clauses, $clause);
-        }
-
-        # Optional finally clause (contextual keyword — `finally` stays a
-        # valid identifier everywhere else).
-        my scalar $finally_block = 0;
-        if (parser_check($parser, "IDENT")) {
-            my scalar $fin_tok = parser_current($parser);
-            if ($fin_tok->{"value"} eq "finally") {
-                parser_advance($parser);
-                $finally_block = parse_block($parser);
-            }
-        }
-
-        if (size(@catch_clauses) == 0 && !$finally_block) {
-            parser_error($parser, "try block requires at least one catch clause (or a finally block)");
-        }
-
-        my scalar $try_stmt = ast_new_try_catch($try_block, \@catch_clauses);
-        if ($finally_block) {
-            $try_stmt->{"finally_block"} = $finally_block;
-        }
-        ast_set_line($try_stmt, $stmt_line);
-        return $try_stmt;
+        return parse_statement_try($parser, $stmt_line);
     }
 
     # throw $expr;

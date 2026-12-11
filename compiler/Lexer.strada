@@ -3911,6 +3911,262 @@ func lex_hd_find_line_end(str $source, int $src_len, int $scan_pos) scalar {
     return \%st;
 }
 
+# Split out of lex_next_token (keeps gcc's memory per function down).
+func lex_next_token_ident_start(scalar $lexer, int $token_line, int $saved_after_member_arrow, int $saved_after_arrow, int $saved_after_sigil) scalar {
+    my str $text = lex_read_identifier($lexer);
+
+    # Check for quote-like operators: qw(), q(), qq()
+    # Skip after sigils ($q, @q, %q), arrows/namespaces ($obj->q(), Pkg::q()),
+    # or value-ending tokens (binary expression position).
+    if ($saved_after_sigil == 0 && $saved_after_arrow == 0 && $lexer->{"after_value"} == 0) {
+    if ($text eq "qw" || $text eq "q" || $text eq "qq") {
+        my int $ws_pos = $lexer->{"pos"};
+        my int $ws_line = $lexer->{"line"};
+        my int $ws_col = $lexer->{"column"};
+        lex_skip_whitespace($lexer);
+        my int $had_ws = 0;
+        if ($lexer->{"pos"} > $ws_pos) {
+            $had_ws = 1;
+        }
+        my int $delim = lex_current_code($lexer);
+        if (lex_is_q_delim($lexer, $had_ws, $delim) == 1) {
+            if ($text eq "qw") {
+                return lex_read_qw($lexer, $token_line);
+            } elsif ($text eq "q") {
+                return lex_read_q_string($lexer, $token_line, 0);
+            } else {
+                return lex_read_q_string($lexer, $token_line, 1);
+            }
+        }
+        $lexer->{"pos"} = $ws_pos;
+        $lexer->{"line"} = $ws_line;
+        $lexer->{"column"} = $ws_col;
+    }
+    }
+
+    # __C__ { ... } - raw C code block
+    if ($text eq "__C__" && $saved_after_sigil == 0 && $saved_after_arrow == 0 && $saved_after_member_arrow == 0) {
+        return lex_read_c_block($lexer, $token_line);
+    }
+
+    my str $type = "IDENT";
+    if ($saved_after_member_arrow == 0) {
+        $type = lex_keyword_or_ident($text);
+    }
+
+    # A word immediately followed by '::' is a namespace qualifier
+    # (e.g. str::replace), never a keyword — demote to IDENT so type
+    # keywords like 'str' can name builtin namespaces.
+    # ...except __PACKAGE__: `__PACKAGE__::func()` is resolved against the
+    # current package by the parser, which needs the DUNDER_PACKAGE token
+    # (demoted, it became a call to a function literally named
+    # __PACKAGE___func: a link error).
+    if (lex_current_code($lexer) == ':' && lex_peek_code($lexer, 1) == ':' && $type ne "DUNDER_PACKAGE") {
+        $type = "IDENT";
+    }
+
+    # A statement-modifier or condition keyword is followed by an operand,
+    # so a `/` there starts a regex: `say("m") if /b/;`.
+    if ($saved_after_member_arrow == 0 && $saved_after_arrow == 0 && $saved_after_sigil == 0 &&
+        ($type eq "IF" || $type eq "ELSIF" || $type eq "UNLESS" || $type eq "WHILE" || $type eq "UNTIL" || $type eq "RETURN")) {
+        $lexer->{"expect_regex"} = 1;
+    }
+
+    my hash %token = ();
+    $token{"type"} = $type;
+    $token{"value"} = $text;
+    $token{"line"} = $token_line;
+    $token{"is_word"} = 1;
+    return \%token;
+}
+
+# Split out of lex_next_token (keeps gcc's memory per function down).
+func lex_next_token_code2(scalar $lexer, str $source, int $token_col, int $token_line) scalar {
+    # Check for heredoc: <<IDENT, <<'IDENT', <<"IDENT"
+    # Only valid when previous token does not end a value expression (`$x<<SHIFT` is LSHIFT).
+    my int $pos_save = $lexer->{"pos"};
+    lex_advance($lexer);
+    lex_advance($lexer);
+    my int $hd_code = lex_current_code($lexer);
+    # Perl heredocs: <<EOT, <<"EOT", <<'EOT', <<\EOT (literal), << "EOT"
+    # (spaces before a quoted delimiter), and the indented forms <<~EOT /
+    # <<~"EOT" / <<~'EOT' (the terminator's indentation is removed from
+    # every body line).
+    my int $is_heredoc = 0;
+    my int $hd_quoted = 0;
+    my int $hd_indent = 0;
+    if ($lexer->{"after_value"} == 0) {
+        my int $hp = $lexer->{"pos"};
+        my int $hsrc_len = $lexer->{"length"};
+        if ($hd_code == '~') { $hd_indent = 1; $hp = $hp + 1; }
+        my int $hq_c = 0;
+        if ($hp < $hsrc_len) { $hq_c = char_at($source, $hp); }
+        my int $hp2 = $hp;
+        while ($hp2 < $hsrc_len && (char_at($source, $hp2) == ' ' || char_at($source, $hp2) == '\t')) { $hp2 = $hp2 + 1; }
+        my int $hq_c2 = 0;
+        if ($hp2 < $hsrc_len) { $hq_c2 = char_at($source, $hp2); }
+        if (($hq_c >= 'A' && $hq_c <= 'Z') || ($hq_c >= 'a' && $hq_c <= 'z') || $hq_c == '_') {
+            $is_heredoc = 1;
+        } elsif ($hq_c == '\\' && $hp + 1 < $hsrc_len) {
+            my int $bsn = char_at($source, $hp + 1);
+            if (($bsn >= 'A' && $bsn <= 'Z') || ($bsn >= 'a' && $bsn <= 'z') || $bsn == '_') {
+                $is_heredoc = 1;
+                $hd_quoted = '\'';
+                $hp = $hp + 1;
+                $hd_code = 0;
+            }
+        } elsif ($hq_c2 == '\'' || $hq_c2 == '"') {
+            $is_heredoc = 1;
+            $hd_quoted = $hq_c2;
+            $hp = $hp2;
+        }
+        if ($is_heredoc == 1) {
+            while ($lexer->{"pos"} < $hp) { lex_advance($lexer); }
+            if ($hd_quoted != 0 && $hd_code != 0) { lex_advance($lexer); }
+        }
+    }
+
+    if ($is_heredoc == 1) {
+        # Read delimiter: an identifier, or anything up to the closing quote
+        my str $delim = "";
+        my int $dc = lex_current_code($lexer);
+        if ($hd_quoted != 0 && $hd_code != 0) {
+            while (!lex_at_end($lexer) && $dc != $hd_quoted && $dc != '\n') {
+                $delim = $delim . chr($dc);
+                lex_advance($lexer);
+                $dc = lex_current_code($lexer);
+            }
+            if (lex_current_code($lexer) != $hd_quoted) {
+                lex_error($lexer, "Unterminated heredoc delimiter quote", $token_line, $token_col);
+            }
+            lex_advance($lexer);
+        } else {
+            while (($dc >= 'A' && $dc <= 'Z') || ($dc >= 'a' && $dc <= 'z') || ($dc >= '0' && $dc <= '9') || $dc == '_') {
+                $delim = $delim . chr($dc);
+                lex_advance($lexer);
+                $dc = lex_current_code($lexer);
+            }
+        }
+        # Keep lexing the remainder of the opening line (e.g. `<<EOT . " world";`
+        # or `say(<<EOT);` or multiple heredocs on one line): scan forward from
+        # the newline at the end of the opening line (or from heredoc_resume_pos
+        # if an earlier heredoc on this same line already scanned its body) and
+        # record heredoc_resume_pos/heredoc_resume_line so when the lexer hits
+        # the opening line's '\n' it jumps past the heredoc terminator.
+        my int $src_len = $lexer->{"length"};
+        my int $scan_pos = $lexer->{"heredoc_resume_pos"};
+        my int $scan_line = $lexer->{"heredoc_resume_line"};
+        if ($scan_pos == 0) {
+            my scalar $hd_end = lex_hd_find_line_end($source, $src_len, $lexer->{"pos"});
+            $scan_pos = $hd_end->{"pos"};
+            my int $extra_lines = $hd_end->{"extra_lines"};
+            if ($scan_pos >= $src_len) {
+                lex_error($lexer, "Unterminated heredoc (missing '" . $delim . "')", $token_line, $token_col);
+            }
+            $scan_pos = $scan_pos + 1;
+            $scan_line = $lexer->{"line"} + 1 + $extra_lines;
+        }
+        # Read lines until we find the delimiter on its own line (for <<~,
+        # after optional leading whitespace). Every body line keeps its
+        # newline, as in Perl: <<EOT with one line "x" is "x\n".
+        my array @hd_lines = ();
+        my int $found = 0;
+        my str $hd_term_indent = "";
+        while ($scan_pos < $src_len) {
+            my int $lstart = $scan_pos;
+            while ($scan_pos < $src_len && char_at($source, $scan_pos) != '\n') {
+                $scan_pos = $scan_pos + 1;
+            }
+            my int $lend = $scan_pos;
+            my str $hd_line = substr_bytes($source, $lstart, $lend - $lstart);
+            if ($scan_pos < $src_len && char_at($source, $scan_pos) == '\n') {
+                $scan_pos = $scan_pos + 1;
+                $scan_line = $scan_line + 1;
+            }
+            if ($hd_line eq $delim) {
+                $found = 1;
+                last;
+            }
+            if ($hd_indent == 1) {
+                my int $wi = 0;
+                my int $hl_len = bytes($hd_line);
+                while ($wi < $hl_len && (char_at($hd_line, $wi) == ' ' || char_at($hd_line, $wi) == '\t')) { $wi = $wi + 1; }
+                if (substr_bytes($hd_line, $wi, $hl_len - $wi) eq $delim) {
+                    $hd_term_indent = substr_bytes($hd_line, 0, $wi);
+                    $found = 1;
+                    last;
+                }
+            }
+            push(@hd_lines, $hd_line);
+        }
+        if ($found == 0) {
+            lex_error($lexer, "Unterminated heredoc (missing '" . $delim . "')", $token_line, $token_col);
+        }
+        $lexer->{"heredoc_resume_pos"} = $scan_pos;
+        $lexer->{"heredoc_resume_line"} = $scan_line;
+
+        my scalar $body_sb = sb_new();
+        my int $ti_len = bytes($hd_term_indent);
+        my int $hli = 0;
+        my int $hln = size(@hd_lines);
+        while ($hli < $hln) {
+            my str $bl = $hd_lines[$hli];
+            if ($hd_indent == 1 && $ti_len > 0) {
+                my int $bl_len = bytes($bl);
+                if ($bl_len >= $ti_len && substr_bytes($bl, 0, $ti_len) eq $hd_term_indent) {
+                    $bl = substr_bytes($bl, $ti_len, $bl_len - $ti_len);
+                } else {
+                    # a line of only whitespace (or empty) may be shorter (Perl)
+                    my int $bw = 0;
+                    while ($bw < $bl_len && (char_at($bl, $bw) == ' ' || char_at($bl, $bw) == '\t')) { $bw = $bw + 1; }
+                    if ($bw == $bl_len) {
+                        $bl = "";
+                    } else {
+                        my int $hd_bad_n = $hli + 1;
+                        my int $hd_bad_line = $token_line + 1 + $hli;
+                        lex_error($lexer, "Indentation on line " . $hd_bad_n . " of here-doc doesn't match delimiter", $hd_bad_line, 1);
+                    }
+                }
+            }
+            sb_append($body_sb, $bl);
+            sb_append($body_sb, "\n");
+            $hli = $hli + 1;
+        }
+        my str $body = sb_to_string($body_sb);
+        # Single-quoted heredoc (<<'EOT', $hd_quoted == '\'') stays literal.
+        # Bare <<EOT and double-quoted <<"EOT" are "double-quoted": run the
+        # body through the same escape + ${...} interpolation machinery as a
+        # "..." string, by scanning a sub-lexer over the collected body.
+        if ($hd_quoted != '\'') {
+            my scalar $hd_sub = lex_new($body);
+            $hd_sub->{"file"} = $lexer->{"file"};
+            # body lines are the source lines after the <<TAG line
+            $hd_sub->{"line"} = $token_line + 1;
+            return lex_dq_content($hd_sub, 0, $token_line);
+        }
+        my hash %token = ();
+        $token{"type"} = "STR_LITERAL";
+        $token{"value"} = $body;
+        $token{"line"} = $token_line;
+        return \%token;
+    }
+
+    # Not a heredoc — check <<= before <<
+    if (lex_current_code($lexer) == '=') {
+        lex_advance($lexer);
+        my hash %token = ();
+        $token{"type"} = "LSHIFT_ASSIGN";
+        $token{"value"} = "<<=";
+        $token{"line"} = $token_line;
+        return \%token;
+    }
+    my hash %token = ();
+    $token{"type"} = "LSHIFT";
+    $token{"value"} = "<<";
+    $token{"line"} = $token_line;
+    return \%token;
+}
+
 func lex_next_token(scalar $lexer) scalar {
     # tokens of an #include'd file come first
     my scalar $ppq = $lexer->{"pp_pending"};
@@ -4076,71 +4332,7 @@ func lex_next_token(scalar $lexer) scalar {
 
     # Identifiers and keywords
     if (($code >= 'a' && $code <= 'z') || ($code >= 'A' && $code <= 'Z') || $code == '_') {
-        my str $text = lex_read_identifier($lexer);
-
-        # Check for quote-like operators: qw(), q(), qq()
-        # Skip after sigils ($q, @q, %q), arrows/namespaces ($obj->q(), Pkg::q()),
-        # or value-ending tokens (binary expression position).
-        if ($saved_after_sigil == 0 && $saved_after_arrow == 0 && $lexer->{"after_value"} == 0) {
-        if ($text eq "qw" || $text eq "q" || $text eq "qq") {
-            my int $ws_pos = $lexer->{"pos"};
-            my int $ws_line = $lexer->{"line"};
-            my int $ws_col = $lexer->{"column"};
-            lex_skip_whitespace($lexer);
-            my int $had_ws = 0;
-            if ($lexer->{"pos"} > $ws_pos) {
-                $had_ws = 1;
-            }
-            my int $delim = lex_current_code($lexer);
-            if (lex_is_q_delim($lexer, $had_ws, $delim) == 1) {
-                if ($text eq "qw") {
-                    return lex_read_qw($lexer, $token_line);
-                } elsif ($text eq "q") {
-                    return lex_read_q_string($lexer, $token_line, 0);
-                } else {
-                    return lex_read_q_string($lexer, $token_line, 1);
-                }
-            }
-            $lexer->{"pos"} = $ws_pos;
-            $lexer->{"line"} = $ws_line;
-            $lexer->{"column"} = $ws_col;
-        }
-        }
-
-        # __C__ { ... } - raw C code block
-        if ($text eq "__C__" && $saved_after_sigil == 0 && $saved_after_arrow == 0 && $saved_after_member_arrow == 0) {
-            return lex_read_c_block($lexer, $token_line);
-        }
-
-        my str $type = "IDENT";
-        if ($saved_after_member_arrow == 0) {
-            $type = lex_keyword_or_ident($text);
-        }
-
-        # A word immediately followed by '::' is a namespace qualifier
-        # (e.g. str::replace), never a keyword — demote to IDENT so type
-        # keywords like 'str' can name builtin namespaces.
-        # ...except __PACKAGE__: `__PACKAGE__::func()` is resolved against the
-        # current package by the parser, which needs the DUNDER_PACKAGE token
-        # (demoted, it became a call to a function literally named
-        # __PACKAGE___func: a link error).
-        if (lex_current_code($lexer) == ':' && lex_peek_code($lexer, 1) == ':' && $type ne "DUNDER_PACKAGE") {
-            $type = "IDENT";
-        }
-
-        # A statement-modifier or condition keyword is followed by an operand,
-        # so a `/` there starts a regex: `say("m") if /b/;`.
-        if ($saved_after_member_arrow == 0 && $saved_after_arrow == 0 && $saved_after_sigil == 0 &&
-            ($type eq "IF" || $type eq "ELSIF" || $type eq "UNLESS" || $type eq "WHILE" || $type eq "UNTIL" || $type eq "RETURN")) {
-            $lexer->{"expect_regex"} = 1;
-        }
-
-        my hash %token = ();
-        $token{"type"} = $type;
-        $token{"value"} = $text;
-        $token{"line"} = $token_line;
-        $token{"is_word"} = 1;
-        return \%token;
+        return lex_next_token_ident_start($lexer, $token_line, $saved_after_member_arrow, $saved_after_arrow, $saved_after_sigil);
     }
 
     # Numbers
@@ -4365,189 +4557,7 @@ func lex_next_token(scalar $lexer) scalar {
 
     # << — left shift or heredoc
     if ($code == '<' && $code2 == '<') {
-        # Check for heredoc: <<IDENT, <<'IDENT', <<"IDENT"
-        # Only valid when previous token does not end a value expression (`$x<<SHIFT` is LSHIFT).
-        my int $pos_save = $lexer->{"pos"};
-        lex_advance($lexer);
-        lex_advance($lexer);
-        my int $hd_code = lex_current_code($lexer);
-        # Perl heredocs: <<EOT, <<"EOT", <<'EOT', <<\EOT (literal), << "EOT"
-        # (spaces before a quoted delimiter), and the indented forms <<~EOT /
-        # <<~"EOT" / <<~'EOT' (the terminator's indentation is removed from
-        # every body line).
-        my int $is_heredoc = 0;
-        my int $hd_quoted = 0;
-        my int $hd_indent = 0;
-        if ($lexer->{"after_value"} == 0) {
-            my int $hp = $lexer->{"pos"};
-            my int $hsrc_len = $lexer->{"length"};
-            if ($hd_code == '~') { $hd_indent = 1; $hp = $hp + 1; }
-            my int $hq_c = 0;
-            if ($hp < $hsrc_len) { $hq_c = char_at($source, $hp); }
-            my int $hp2 = $hp;
-            while ($hp2 < $hsrc_len && (char_at($source, $hp2) == ' ' || char_at($source, $hp2) == '\t')) { $hp2 = $hp2 + 1; }
-            my int $hq_c2 = 0;
-            if ($hp2 < $hsrc_len) { $hq_c2 = char_at($source, $hp2); }
-            if (($hq_c >= 'A' && $hq_c <= 'Z') || ($hq_c >= 'a' && $hq_c <= 'z') || $hq_c == '_') {
-                $is_heredoc = 1;
-            } elsif ($hq_c == '\\' && $hp + 1 < $hsrc_len) {
-                my int $bsn = char_at($source, $hp + 1);
-                if (($bsn >= 'A' && $bsn <= 'Z') || ($bsn >= 'a' && $bsn <= 'z') || $bsn == '_') {
-                    $is_heredoc = 1;
-                    $hd_quoted = '\'';
-                    $hp = $hp + 1;
-                    $hd_code = 0;
-                }
-            } elsif ($hq_c2 == '\'' || $hq_c2 == '"') {
-                $is_heredoc = 1;
-                $hd_quoted = $hq_c2;
-                $hp = $hp2;
-            }
-            if ($is_heredoc == 1) {
-                while ($lexer->{"pos"} < $hp) { lex_advance($lexer); }
-                if ($hd_quoted != 0 && $hd_code != 0) { lex_advance($lexer); }
-            }
-        }
-
-        if ($is_heredoc == 1) {
-            # Read delimiter: an identifier, or anything up to the closing quote
-            my str $delim = "";
-            my int $dc = lex_current_code($lexer);
-            if ($hd_quoted != 0 && $hd_code != 0) {
-                while (!lex_at_end($lexer) && $dc != $hd_quoted && $dc != '\n') {
-                    $delim = $delim . chr($dc);
-                    lex_advance($lexer);
-                    $dc = lex_current_code($lexer);
-                }
-                if (lex_current_code($lexer) != $hd_quoted) {
-                    lex_error($lexer, "Unterminated heredoc delimiter quote", $token_line, $token_col);
-                }
-                lex_advance($lexer);
-            } else {
-                while (($dc >= 'A' && $dc <= 'Z') || ($dc >= 'a' && $dc <= 'z') || ($dc >= '0' && $dc <= '9') || $dc == '_') {
-                    $delim = $delim . chr($dc);
-                    lex_advance($lexer);
-                    $dc = lex_current_code($lexer);
-                }
-            }
-            # Keep lexing the remainder of the opening line (e.g. `<<EOT . " world";`
-            # or `say(<<EOT);` or multiple heredocs on one line): scan forward from
-            # the newline at the end of the opening line (or from heredoc_resume_pos
-            # if an earlier heredoc on this same line already scanned its body) and
-            # record heredoc_resume_pos/heredoc_resume_line so when the lexer hits
-            # the opening line's '\n' it jumps past the heredoc terminator.
-            my int $src_len = $lexer->{"length"};
-            my int $scan_pos = $lexer->{"heredoc_resume_pos"};
-            my int $scan_line = $lexer->{"heredoc_resume_line"};
-            if ($scan_pos == 0) {
-                my scalar $hd_end = lex_hd_find_line_end($source, $src_len, $lexer->{"pos"});
-                $scan_pos = $hd_end->{"pos"};
-                my int $extra_lines = $hd_end->{"extra_lines"};
-                if ($scan_pos >= $src_len) {
-                    lex_error($lexer, "Unterminated heredoc (missing '" . $delim . "')", $token_line, $token_col);
-                }
-                $scan_pos = $scan_pos + 1;
-                $scan_line = $lexer->{"line"} + 1 + $extra_lines;
-            }
-            # Read lines until we find the delimiter on its own line (for <<~,
-            # after optional leading whitespace). Every body line keeps its
-            # newline, as in Perl: <<EOT with one line "x" is "x\n".
-            my array @hd_lines = ();
-            my int $found = 0;
-            my str $hd_term_indent = "";
-            while ($scan_pos < $src_len) {
-                my int $lstart = $scan_pos;
-                while ($scan_pos < $src_len && char_at($source, $scan_pos) != '\n') {
-                    $scan_pos = $scan_pos + 1;
-                }
-                my int $lend = $scan_pos;
-                my str $hd_line = substr_bytes($source, $lstart, $lend - $lstart);
-                if ($scan_pos < $src_len && char_at($source, $scan_pos) == '\n') {
-                    $scan_pos = $scan_pos + 1;
-                    $scan_line = $scan_line + 1;
-                }
-                if ($hd_line eq $delim) {
-                    $found = 1;
-                    last;
-                }
-                if ($hd_indent == 1) {
-                    my int $wi = 0;
-                    my int $hl_len = bytes($hd_line);
-                    while ($wi < $hl_len && (char_at($hd_line, $wi) == ' ' || char_at($hd_line, $wi) == '\t')) { $wi = $wi + 1; }
-                    if (substr_bytes($hd_line, $wi, $hl_len - $wi) eq $delim) {
-                        $hd_term_indent = substr_bytes($hd_line, 0, $wi);
-                        $found = 1;
-                        last;
-                    }
-                }
-                push(@hd_lines, $hd_line);
-            }
-            if ($found == 0) {
-                lex_error($lexer, "Unterminated heredoc (missing '" . $delim . "')", $token_line, $token_col);
-            }
-            $lexer->{"heredoc_resume_pos"} = $scan_pos;
-            $lexer->{"heredoc_resume_line"} = $scan_line;
-
-            my scalar $body_sb = sb_new();
-            my int $ti_len = bytes($hd_term_indent);
-            my int $hli = 0;
-            my int $hln = size(@hd_lines);
-            while ($hli < $hln) {
-                my str $bl = $hd_lines[$hli];
-                if ($hd_indent == 1 && $ti_len > 0) {
-                    my int $bl_len = bytes($bl);
-                    if ($bl_len >= $ti_len && substr_bytes($bl, 0, $ti_len) eq $hd_term_indent) {
-                        $bl = substr_bytes($bl, $ti_len, $bl_len - $ti_len);
-                    } else {
-                        # a line of only whitespace (or empty) may be shorter (Perl)
-                        my int $bw = 0;
-                        while ($bw < $bl_len && (char_at($bl, $bw) == ' ' || char_at($bl, $bw) == '\t')) { $bw = $bw + 1; }
-                        if ($bw == $bl_len) {
-                            $bl = "";
-                        } else {
-                            my int $hd_bad_n = $hli + 1;
-                            my int $hd_bad_line = $token_line + 1 + $hli;
-                            lex_error($lexer, "Indentation on line " . $hd_bad_n . " of here-doc doesn't match delimiter", $hd_bad_line, 1);
-                        }
-                    }
-                }
-                sb_append($body_sb, $bl);
-                sb_append($body_sb, "\n");
-                $hli = $hli + 1;
-            }
-            my str $body = sb_to_string($body_sb);
-            # Single-quoted heredoc (<<'EOT', $hd_quoted == '\'') stays literal.
-            # Bare <<EOT and double-quoted <<"EOT" are "double-quoted": run the
-            # body through the same escape + ${...} interpolation machinery as a
-            # "..." string, by scanning a sub-lexer over the collected body.
-            if ($hd_quoted != '\'') {
-                my scalar $hd_sub = lex_new($body);
-                $hd_sub->{"file"} = $lexer->{"file"};
-                # body lines are the source lines after the <<TAG line
-                $hd_sub->{"line"} = $token_line + 1;
-                return lex_dq_content($hd_sub, 0, $token_line);
-            }
-            my hash %token = ();
-            $token{"type"} = "STR_LITERAL";
-            $token{"value"} = $body;
-            $token{"line"} = $token_line;
-            return \%token;
-        }
-
-        # Not a heredoc — check <<= before <<
-        if (lex_current_code($lexer) == '=') {
-            lex_advance($lexer);
-            my hash %token = ();
-            $token{"type"} = "LSHIFT_ASSIGN";
-            $token{"value"} = "<<=";
-            $token{"line"} = $token_line;
-            return \%token;
-        }
-        my hash %token = ();
-        $token{"type"} = "LSHIFT";
-        $token{"value"} = "<<";
-        $token{"line"} = $token_line;
-        return \%token;
+        return lex_next_token_code2($lexer, $source, $token_col, $token_line);
     }
 
     # >>=

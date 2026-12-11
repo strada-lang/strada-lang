@@ -71,8 +71,14 @@ interpreter front-end builds, and the driver's builds of user programs) passes
 `--param ggc-min-expand=20 --param ggc-min-heapsize=32768`: gcc then collects
 its own garbage more often, with the same machine code and about the same time
 (`-O1` on `Combined.c`: 4.4 GB -> 2.5 GB; the interpreter front end at `-O1`:
-0.92 GB -> 0.59 GB). The cause of the size is a few enormous generated
-functions (`gen_expression` was 750 KB of C).
+0.92 GB -> 0.59 GB). The largest dispatch functions were split the same day
+(170 helpers named `<function>_<branch>`, e.g. `gen_expression_regex_subst`,
+`gen_binop_node_op_add`, `gen_builtin_g4_sprintf`): the largest generated
+function went from 750 KB of C to 205 KB, gcc `-O0` on `Combined.c` from 15 s to
+9 s, `-O1` from 442 s to 355 s, with unchanged compiler output. The `-O1` peak
+barely moved (4.4 -> 4.1 GB): gcc holds the whole translation unit's optimized
+bodies at once, so only compiling the compiler as several C files would lower
+it. Keep new code out of the big chains: add a helper per branch.
 
 **`QUICK` environment variable (opt-in; unset/empty/`0` = off)** — test-suite
 shortcuts that change *what gets exercised*, so they are never the default:
