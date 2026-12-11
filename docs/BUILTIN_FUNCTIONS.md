@@ -201,7 +201,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::kill(pid, sig)` | `int, int → int` | kill(2): send signal number `sig` to `pid`; 0 on success. |
 | `core::killpg(pgid, sig)` | `int, int → int` | killpg(2). |
 | `core::exit(code)` | `int → void` | Run END blocks then exit(code). |
-| `core::_exit(code)` | `int → void` | _exit(2); skips END blocks. |
+| `core::_exit(code)` | `int → void` | _exit(2): leaves at once. END blocks and destructors do not run and buffered output is not written. For a forked child that must not repeat the parent's cleanup (see `Parallel::Fork`). |
 | `core::exit_status(status)` | `int → int` | WEXITSTATUS-equivalent extraction. |
 | `core::getpid()` | `→ int` | Current process id. |
 | `core::getppid()` | `→ int` | Parent process id. |

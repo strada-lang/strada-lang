@@ -474,6 +474,10 @@ test_output_contains "$EXAMPLES_DIR/test_exception_chain.strada" "test_exception
 # Test: List:: helpers (reduce/any/all/first/sum/min/max/uniq/zip/pairs)
 test_output_contains "$EXAMPLES_DIR/test_list_util.strada" "test_list_util" "1..23" "List utilities"
 
+# Test: Parallel::Fork (jobs in child processes: values, objects and
+# exceptions come back; map; freeze/thaw)
+test_output_contains "$EXAMPLES_DIR/test_parallel_fork.strada" "test_parallel_fork" "1..33" "Parallel::Fork" 60
+
 # Test: try/catch/finally semantics (normal, caught, unmatched-rethrow,
 # catch-throws, no-catch, return-crossing, loop next/last)
 test_output_contains "$EXAMPLES_DIR/test_finally.strada" "test_finally" "All finally tests passed" "try/finally"

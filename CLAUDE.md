@@ -770,6 +770,30 @@ Gotchas:
 - **`lib/Test.strada`** — TAP-emitting test framework: `Test::ok/nok/is/isnt/is_num/like/unlike/pass/fail/skip/diag/plan`, `Test::done_testing()` returns the exit code. Runs under any TAP harness (`prove`).
 - **`lib/List.strada`** — List::Util-style helpers: `reduce/any/all/none/first/sum/product/min/max/minstr/maxstr/uniq/zip/pairs`.
 - **`lib/Exception.strada`** — chainable exceptions (see Error chaining above).
+- **`lib/Parallel/Fork.strada`** (2026-12-11) — jobs in forked child processes:
+  `Parallel::Fork::run($fn, ARGS)`, `start(...)` -> job with `result()` / `pid()` /
+  `kill()`, `map($fn, \@items, $workers)` (results in input order, items split by
+  stride over `core::nproc()` workers), and `freeze` / `thaw`. The result (or the
+  thrown value) comes back through a pipe in the module's own tagged,
+  length-prefixed byte format: undef, int, num (`%.17g`), byte strings and
+  character strings (tag `T`, restored with `pack("U0a*")`: a pipe returns
+  bytes, and a 2-character string would come back as 4), array/hash/scalar
+  references and blessed values (class name, re-blessed in the parent, so typed
+  `catch` matches a child's exception). Not JSON: `JSON::encode` writes an
+  object as the text `Class=HASH(0x..)`. A closure, filehandle or other handle
+  throws "cannot send a ..."; no reference identity is kept (a shared value
+  arrives as two copies, a cycle hits the 400-level depth limit and throws),
+  because `int($ref)` is not an address for blessed values compiled and not a
+  real address in the VM. The child leaves with `core::_exit` after writing
+  its frame, so END blocks and the parent's destructors do not run twice, and
+  `start` flushes STDOUT/STDERR before `fork`. The parent closes each pipe's
+  write end before the next fork (a later child would keep it open and the
+  read would never end) and reads to end of file before `waitpid`. A job's
+  arguments are passed with an explicit spread (`$fn->(...@a)`): `$fn->(@{$r})`
+  into a closure with fixed parameters passes the count compiled and the array
+  in the VM. `core::_exit` was compiled-only until this change (VM:
+  `BUILTIN_CORE__EXIT`). Tests: `examples/test_parallel_fork.strada` (33 checks,
+  in `t/t_core.sh` and the parity run), `t/bugfix_tests/parallel_fork_child_exits_once.strada`.
 - **`lib/Async/Scope.strada`**, **`lib/Async/Actor.strada`** — structured concurrency + actors (see Async/Await).
 
 **Perl-compatible modules (2026-11-20)**: `Getopt::Long` (rewritten to Perl's

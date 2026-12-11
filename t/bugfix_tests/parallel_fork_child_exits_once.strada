@@ -1,0 +1,44 @@
+# EXPECT: before|42|child-destroyed=0|fds-same=1|END
+# A Parallel::Fork job's child process leaves with core::_exit: the program's END
+# blocks and the destructors of the parent's objects must not run a second
+# time in the child, and output buffered before the fork must be written
+# once. Collecting a job closes its pipe and reaps the child.
+use lib "lib";
+use Parallel::Fork;
+
+package Guard;
+has rw str $path = "";
+func DESTROY(scalar $self) void {
+    my scalar $fh = core::open($self->path(), "a");
+    say($fh, "destroyed in " . core::getpid());
+    core::close($fh);
+}
+
+package main;
+
+END { print("END"); }
+
+# The lowest free descriptor: unchanged when nothing leaked.
+func next_fd() int {
+    my scalar $p = core::pipe();
+    core::close_fd($p->[0]);
+    core::close_fd($p->[1]);
+    return $p->[0];
+}
+
+func main() int {
+    my str $log = "/tmp/strada_parallel_once_" . core::getpid() . ".log";
+    core::spew($log, "");
+    my scalar $g = Guard::new(path => $log);
+    my int $fds = next_fd();
+    print("before|");
+    my scalar $v = Parallel::Fork::run(func () { return 42; });
+    my array @sq = Parallel::Fork::map(func ($x) { return $x; }, [1, 2, 3, 4], 2);
+    print($v . "|");
+    # $g is still alive here: anything in the log was written by a child.
+    print("child-destroyed=" . (length(core::slurp($log)) > 0 ? 1 : 0) . "|");
+    print("fds-same=" . (next_fd() == $fds ? 1 : 0) . "|");
+    $g->set_path("/dev/null");
+    core::unlink($log);
+    return 0;
+}

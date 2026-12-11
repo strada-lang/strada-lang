@@ -10560,6 +10560,10 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             exit(code);
             break;
         }
+        case BUILTIN_CORE__EXIT: {
+            _exit(argc >= 1 ? (int)vm_to_int(args[0]) : 0);
+            break;
+        }
         case BUILTIN_CORE_SLEEP: {
             if (argc >= 1) {
                 unsigned sec = (unsigned)vm_to_int(args[0]);

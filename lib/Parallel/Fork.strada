@@ -1,0 +1,458 @@
+=head1 NAME
+
+Parallel::Fork - run functions in child processes and get their results back
+
+=head1 SYNOPSIS
+
+    use Parallel::Fork;
+
+    # One job: run it in a child process, wait, get what it returned.
+    my $report = Parallel::Fork::run(func () {
+        return Report::new(name => "q3", total => crunch());
+    });
+    say($report->total());                 # a real Report object
+
+    # Several jobs at once.
+    my $a = Parallel::Fork::start(func ($n) { return fib($n); }, 30);
+    my $b = Parallel::Fork::start(func ($n) { return fib($n); }, 31);
+    say($a->result() + $b->result());
+
+    # A parallel map: results in input order.
+    my @sizes = Parallel::Fork::map(func ($path) { return count_lines($path); }, \@paths);
+
+=head1 DESCRIPTION
+
+Each job runs in a forked child process, so jobs run on separate CPU cores
+at full single-thread speed and nothing needs a lock. The child starts as a
+copy of the parent: it sees every variable the parent had at that moment.
+What it changes stays in the child; only the value the function returns
+comes back.
+
+The result travels through a pipe. These kinds of value can be returned (and
+thrown): undef, integers, numbers, strings (character and byte strings,
+any bytes), array and hash references, references to scalars and to
+references, and objects (blessed hashes, arrays and scalar references),
+nested to any depth up to 400 levels. An object arrives as an object of the
+same class, with the same fields.
+
+Returning anything else is an error in the caller, not a silent undef: a
+closure, a filehandle, a socket and other handles cannot leave the process
+that made them. A value that is referenced twice inside the result arrives
+as two separate copies, and a structure that refers back to itself is
+reported as too deeply nested.
+
+=head1 FUNCTIONS
+
+=head2 Parallel::Fork::run($fn, ARGS...)
+
+Runs C<< $fn->(ARGS) >> in a child process, waits for it and returns its
+result. The same as C<< Parallel::Fork::start($fn, ARGS)->result() >>.
+
+=head2 Parallel::Fork::start($fn, ARGS...)
+
+Starts C<< $fn->(ARGS) >> in a child process and returns a job at once.
+The function is called in scalar context: to return a list, return a
+reference to an array.
+
+=head2 $job->result()
+
+Waits for the job and returns what its function returned. If the function
+threw, C<result> throws the same value here (an exception object arrives as
+an object of its class, so a typed C<catch> matches). If the child died
+without a result (killed by a signal, or it called C<core::exit>), C<result>
+throws a message saying so. Calling C<result> again returns the same value
+or throws the same error.
+
+=head2 $job->pid()
+
+The child's process id.
+
+=head2 $job->kill($signal)
+
+Sends the child a signal (default 15, SIGTERM). C<result> then reports the
+death.
+
+=head2 Parallel::Fork::map($fn, \@items, $workers)
+
+Calls C<< $fn->($item) >> for every item and returns the results as an array
+in the order of the items. The items are split between C<$workers> child
+processes (default: C<core::nproc()>, and never more than there are items);
+worker number W takes items W, W + workers, W + 2 * workers and so on. If any
+call throws, C<map> waits for all workers and then throws the first error in
+worker order.
+
+=head2 Parallel::Fork::freeze($value), Parallel::Fork::thaw($bytes)
+
+The encoding used for results: C<freeze> gives a byte string, C<thaw> gives
+the value back. Useful for saving a structure with its objects to a file or
+sending it over a socket. C<thaw> throws on bytes that C<freeze> did not
+make.
+
+=head1 NOTES
+
+The child leaves with C<core::_exit> when its function returns: the
+program's C<END> blocks and the destructors of the parent's objects do not
+run a second time in the child, and output the parent had buffered is
+written once (C<start> flushes STDOUT and STDERR before it forks). An object
+the job returns has its C<DESTROY> run in the parent, as for any object.
+
+Database handles, sockets and open files are shared with the child at the
+operating-system level. Do not use a parent's database connection in a job:
+open a new one inside the function.
+
+Start jobs before the program starts threads: in the child only the thread
+that called C<start> exists.
+
+=cut
+
+package Parallel::Fork;
+version "1.0.0";
+
+# ---------------------------------------------------------------- encoding
+#
+# A value is written as bytes; every length is a byte count.
+#   U                 undef
+#   I<digits>;        integer
+#   N<text>;          number (%.17g, or Inf / -Inf / NaN)
+#   S<len>:<bytes>    byte string
+#   T<len>:<bytes>    character string (the bytes are its UTF-8)
+#   A<n>:             array reference, then n values
+#   H<n>:             hash reference, then n (key string, value) pairs
+#   R                 reference to the value that follows
+#   B<len>:<class>    the A / H / R value that follows is blessed into class
+# A frame is "SPAR1" + "V" (a result) or "E" (a thrown value) + the value
+# + "." so that a cut-off frame is never taken for a result.
+
+const int MAX_DEPTH = 400;
+
+private func enc_str(scalar $sb, scalar $s) void {
+    my int $blen = core::byte_length($s);
+    if (length($s) != $blen) {
+        sb::append($sb, "T" . $blen . ":");
+    } else {
+        sb::append($sb, "S" . $blen . ":");
+    }
+    sb::append($sb, $s);
+}
+
+private func enc_value(scalar $sb, scalar $v, int $depth) void {
+    if ($depth > MAX_DEPTH) {
+        throw "Parallel::Fork: value is nested more than " . MAX_DEPTH . " levels deep (or refers to itself)";
+    }
+    my str $t = typeof($v);
+    if ($t eq "undef") { sb::append($sb, "U"); return; }
+    if ($t eq "int") { sb::append($sb, "I" . $v . ";"); return; }
+    if ($t eq "num") {
+        my str $text = core::sprintf("%.17g", $v);
+        sb::append($sb, "N" . $text . ";");
+        return;
+    }
+    if ($t eq "str") { enc_str($sb, $v); return; }
+    my str $kind = $t;
+    if ($t eq "ref") { $kind = reftype($v); }
+    if ($t eq "array") { $kind = "ARRAY"; }
+    if ($t eq "hash") { $kind = "HASH"; }
+    if ($kind ne "ARRAY" && $kind ne "HASH" && $kind ne "SCALAR" && $kind ne "REF") {
+        my str $what = $kind;
+        if ($kind eq "CODE" || $kind eq "code") { $what = "function"; }
+        throw "Parallel::Fork: cannot send a " . lc($what) . " to another process";
+    }
+    my scalar $class = blessed($v);
+    if (defined($class) && "" . $class ne "") {
+        my str $cn = "" . $class;
+        sb::append($sb, "B" . core::byte_length($cn) . ":" . $cn);
+    }
+    if ($kind eq "ARRAY") {
+        my int $n = scalar(@{$v});
+        sb::append($sb, "A" . $n . ":");
+        my int $i = 0;
+        while ($i < $n) {
+            enc_value($sb, $v->[$i], $depth + 1);
+            $i = $i + 1;
+        }
+        return;
+    }
+    if ($kind eq "HASH") {
+        my array @ks = keys(%{$v});
+        sb::append($sb, "H" . scalar(@ks) . ":");
+        foreach my $k (@ks) {
+            enc_str($sb, $k);
+            enc_value($sb, $v->{$k}, $depth + 1);
+        }
+        return;
+    }
+    sb::append($sb, "R");
+    enc_value($sb, $$v, $depth + 1);
+}
+
+func freeze(scalar $value) str {
+    my scalar $sb = sb::new();
+    enc_value($sb, $value, 0);
+    # Bytes, whatever mix of character and byte strings went in.
+    return core::pack("a*", sb::to_string($sb));
+}
+
+private func dec_fail(scalar $st, str $why) void {
+    throw "Parallel::Fork: damaged data at byte " . $st->{"pos"} . " (" . $why . ")";
+}
+
+# The integer between the current position and $stop (one character).
+private func dec_count(scalar $st, str $stop) int {
+    my str $buf = $st->{"buf"};
+    my int $p = $st->{"pos"};
+    my int $e = index($buf, $stop, $p);
+    if ($e < 0 || $e == $p || $e - $p > 20) { dec_fail($st, "bad length"); }
+    my str $digits = substr($buf, $p, $e - $p);
+    if ($digits !~ /^[0-9]+$/) { dec_fail($st, "bad length"); }
+    $st->{"pos"} = $e + 1;
+    return int($digits);
+}
+
+private func dec_bytes(scalar $st, int $n) str {
+    my int $p = $st->{"pos"};
+    if ($p + $n > $st->{"len"}) { dec_fail($st, "cut off"); }
+    $st->{"pos"} = $p + $n;
+    return substr($st->{"buf"}, $p, $n);
+}
+
+private func dec_value(scalar $st, int $depth) scalar {
+    if ($depth > MAX_DEPTH) { dec_fail($st, "nested too deeply"); }
+    if ($st->{"pos"} >= $st->{"len"}) { dec_fail($st, "cut off"); }
+    my str $tag = substr($st->{"buf"}, $st->{"pos"}, 1);
+    $st->{"pos"} = $st->{"pos"} + 1;
+    if ($tag eq "U") { return undef; }
+    if ($tag eq "I" || $tag eq "N") {
+        my str $buf = $st->{"buf"};
+        my int $p = $st->{"pos"};
+        my int $e = index($buf, ";", $p);
+        if ($e < 0 || $e == $p || $e - $p > 40) { dec_fail($st, "bad number"); }
+        my str $text = substr($buf, $p, $e - $p);
+        $st->{"pos"} = $e + 1;
+        if ($tag eq "I") {
+            if ($text !~ /^-?[0-9]+$/) { dec_fail($st, "bad integer"); }
+            return $text + 0;
+        }
+        my num $d = $text + 0.0;
+        return $d;
+    }
+    if ($tag eq "S") {
+        my int $n = dec_count($st, ":");
+        return dec_bytes($st, $n);
+    }
+    if ($tag eq "T") {
+        my int $n = dec_count($st, ":");
+        return core::pack("U0a*", dec_bytes($st, $n));
+    }
+    if ($tag eq "A") {
+        my int $n = dec_count($st, ":");
+        my array @out = ();
+        my int $i = 0;
+        while ($i < $n) {
+            push(@out, dec_value($st, $depth + 1));
+            $i = $i + 1;
+        }
+        return \@out;
+    }
+    if ($tag eq "H") {
+        my int $n = dec_count($st, ":");
+        my hash %out = ();
+        my int $i = 0;
+        while ($i < $n) {
+            my scalar $k = dec_value($st, $depth + 1);
+            if (typeof($k) ne "str") { dec_fail($st, "hash key is not a string"); }
+            $out{$k} = dec_value($st, $depth + 1);
+            $i = $i + 1;
+        }
+        return \%out;
+    }
+    if ($tag eq "R") {
+        my scalar $inner = dec_value($st, $depth + 1);
+        return \$inner;
+    }
+    if ($tag eq "B") {
+        my int $n = dec_count($st, ":");
+        my str $class = dec_bytes($st, $n);
+        if ($class eq "") { dec_fail($st, "empty class name"); }
+        my scalar $body = dec_value($st, $depth + 1);
+        if (ref($body) eq "") { dec_fail($st, "blessed value is not a reference"); }
+        return bless($body, $class);
+    }
+    dec_fail($st, "unknown tag");
+    return undef;
+}
+
+func thaw(scalar $bytes) scalar {
+    my str $buf = core::pack("a*", $bytes);
+    my hash %st = ("buf" => $buf, "pos" => 0, "len" => core::byte_length($buf));
+    my scalar $v = dec_value(\%st, 0);
+    if ($st{"pos"} != $st{"len"}) { dec_fail(\%st, "extra bytes"); }
+    return $v;
+}
+
+# ---------------------------------------------------------------- processes
+
+private func frame(str $status, scalar $value) str {
+    return "SPAR1" . $status . freeze($value) . ".";
+}
+
+# The child's side: run the job, write one frame, leave without running the
+# parent's END blocks and destructors a second time.
+private func child_main(int $wfd, scalar $fn, scalar $args) void {
+    my str $out = "";
+    try {
+        # An explicit spread: the arguments fill the function's parameters.
+        my array @call_args = @{$args};
+        my scalar $r = $fn->(...@call_args);
+        $out = frame("V", $r);
+    } catch ($e) {
+        try {
+            $out = frame("E", $e);
+        } catch ($e2) {
+            $out = frame("E", "" . $e2);
+        }
+    }
+    core::write_fd($wfd, $out);
+    core::close_fd($wfd);
+    core::flush(STDOUT);
+    core::flush(STDERR);
+    core::_exit(0);
+}
+
+private func start_job(scalar $fn, scalar $args) scalar {
+    # Output buffered before the fork would otherwise be written by both.
+    core::flush(STDOUT);
+    core::flush(STDERR);
+    my scalar $pipe = core::pipe();
+    if (!defined($pipe) || ref($pipe) ne "ARRAY") { throw "Parallel::Fork: cannot create a pipe"; }
+    my int $rfd = $pipe->[0];
+    my int $wfd = $pipe->[1];
+    my int $pid = core::fork();
+    if ($pid < 0) {
+        core::close_fd($rfd);
+        core::close_fd($wfd);
+        throw "Parallel::Fork: fork failed";
+    }
+    if ($pid == 0) {
+        core::close_fd($rfd);
+        child_main($wfd, $fn, $args);
+    }
+    # Closed here at once: a later child must not inherit this write end,
+    # or this job's pipe would never reach end of file.
+    core::close_fd($wfd);
+    my hash %job = ("pid" => $pid, "fd" => $rfd, "state" => 0, "value" => undef);
+    return bless(\%job, "Parallel::Fork::Job");
+}
+
+func start(scalar $fn, scalar ...@args) scalar {
+    my array @copy = @args;
+    return start_job($fn, \@copy);
+}
+
+func run(scalar $fn, scalar ...@args) scalar {
+    my array @copy = @args;
+    my scalar $job = start_job($fn, \@copy);
+    return $job->result();
+}
+
+func map(scalar $fn, scalar $items, int $workers = 0) array {
+    my int $n = scalar(@{$items});
+    my array @results = ();
+    if ($n == 0) { return @results; }
+    my int $w = $workers;
+    if ($w <= 0) { $w = core::nproc(); }
+    if ($w < 1) { $w = 1; }
+    if ($w > $n) { $w = $n; }
+    my array @jobs = ();
+    my int $k = 0;
+    while ($k < $w) {
+        my int $first = $k;
+        push(@jobs, start_job(func () {
+            my array @part = ();
+            my int $i = $first;
+            while ($i < $n) {
+                my scalar $one = $fn->($items->[$i]);
+                push(@part, $one);
+                $i = $i + $w;
+            }
+            return \@part;
+        }, []));
+        $k = $k + 1;
+    }
+    # Every worker is collected (and reaped) before an error is reported.
+    my int $failed = 0;
+    my scalar $error = undef;
+    $k = 0;
+    while ($k < $w) {
+        try {
+            my scalar $part = $jobs[$k]->result();
+            if (ref($part) ne "ARRAY") { throw "Parallel::Fork: a map worker returned no result list"; }
+            my int $j = 0;
+            my int $i = $k;
+            while ($i < $n) {
+                $results[$i] = $part->[$j];
+                $j = $j + 1;
+                $i = $i + $w;
+            }
+        } catch ($e) {
+            if ($failed == 0) { $failed = 1; $error = $e; }
+        }
+        $k = $k + 1;
+    }
+    if ($failed == 1) { throw $error; }
+    return @results;
+}
+
+package Parallel::Fork::Job;
+
+func pid(scalar $self) int {
+    return $self->{"pid"};
+}
+
+func kill(scalar $self, int $signal = 15) int {
+    if ($self->{"state"} != 0) { return 0; }
+    return core::kill($self->{"pid"}, $signal);
+}
+
+# state: 0 running, 1 finished with a value, 2 finished with an error
+func result(scalar $self) scalar {
+    if ($self->{"state"} == 0) {
+        # Read to end of file first: a child with more than a pipe buffer
+        # of result is still writing, and must not be waited for yet.
+        my str $buf = core::read_all_fd($self->{"fd"});
+        core::close_fd($self->{"fd"});
+        my int $st = core::waitpid($self->{"pid"}, 0);
+        my int $blen = core::byte_length($buf);
+        my str $status = "";
+        if ($blen >= 7 && substr($buf, 0, 5) eq "SPAR1" && substr($buf, $blen - 1, 1) eq ".") {
+            $status = substr($buf, 5, 1);
+        }
+        if ($status eq "V" || $status eq "E") {
+            try {
+                $self->{"value"} = Parallel::Fork::thaw(substr($buf, 6, $blen - 7));
+                $self->{"state"} = $status eq "V" ? 1 : 2;
+            } catch ($e) {
+                $self->{"value"} = $e;
+                $self->{"state"} = 2;
+            }
+        } else {
+            my int $sig = $st & 127;
+            my str $why = "exited with status " . (($st >> 8) & 255);
+            if ($sig != 0) { $why = "was killed by signal " . $sig; }
+            $self->{"value"} = "Parallel::Fork: child process " . $self->{"pid"} . " " . $why . " without returning a result";
+            $self->{"state"} = 2;
+        }
+    }
+    if ($self->{"state"} == 2) { throw $self->{"value"}; }
+    return $self->{"value"};
+}
+
+# A job dropped without result(): do not leak the pipe or leave a zombie
+# when the child has already finished.
+func DESTROY(scalar $self) void {
+    if ($self->{"state"} == 0) {
+        $self->{"state"} = 2;
+        $self->{"value"} = "Parallel::Fork: job was dropped";
+        core::close_fd($self->{"fd"});
+        core::waitpid($self->{"pid"}, 1);
+    }
+}

@@ -1258,6 +1258,30 @@ func main() int {
   `weaken` in the import list.
 - **Carp**: `croak` and `carp` report the caller's file and line.
 
+**Parallel::Fork** runs functions in child processes, which is how to use
+several CPU cores (threads take turns under a global lock):
+
+```strada
+use Parallel::Fork;
+
+my $obj = Parallel::Fork::run(func () { return Report::new(total => crunch()); });
+my $job = Parallel::Fork::start(func ($n) { return fib($n); }, 30);   # returns at once
+my $v = $job->result();                                               # waits
+my @out = Parallel::Fork::map(func ($x) { return work($x); }, \@items);   # input order
+```
+
+- The child is a copy of the parent: it sees the parent's variables, and its
+  changes stay in the child. Only the returned value comes back.
+- Returnable: undef, numbers, strings (any bytes), array/hash references,
+  references to scalars, and objects (they arrive as objects of the same
+  class), nested. Returning a closure or a filehandle throws in the caller.
+- The function is called in scalar context: return `\@list`, not `@list`.
+- A `throw` in the job is thrown by `result()` / `run` / `map` in the parent;
+  an exception object keeps its class, so `catch (MyError $e)` matches.
+- `map` takes an optional worker count (default `core::nproc()`).
+- Open database connections inside the job, not before it.
+- `Parallel::Fork::freeze($v)` / `thaw($bytes)` are the encoding on its own.
+
 ---
 
 ## Magic namespaces

@@ -6229,6 +6229,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             else if (strcmp(fn, "is_file") == 0) bid = BUILTIN_FILE_TEST_F;
             else if (strcmp(fn, "unlink") == 0) bid = BUILTIN_CORE_UNLINK;
             else if (strcmp(fn, "exit") == 0) bid = BUILTIN_CORE_EXIT;
+            else if (strcmp(fn, "_exit") == 0) bid = BUILTIN_CORE__EXIT;
             /* sleep, usleep: handled by generic runtime bridge so signals dispatch
              * and return values match compiled Strada */
             else if (strcmp(fn, "getpid") == 0) bid = BUILTIN_CORE_GETPID;

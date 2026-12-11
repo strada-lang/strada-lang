@@ -669,6 +669,8 @@ enum {
                            * built in one step (VMCtorDesc; vm_compiler.c try_inline_ctor) */
     BUILTIN_ELEM_SREF,    /* (container, idx|key): \$a[i] / \$h{k}: a scalar reference whose writes
                            * also store into the element (VMScalarRef.elem_mode) */
+    BUILTIN_CORE__EXIT,   /* (code): core::_exit: leave at once: no END blocks, no finalizers,
+                           * no stdio flush (a forked child that must not repeat the parent's) */
 };
 
 /* Heap object type tag */

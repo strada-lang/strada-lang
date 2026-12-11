@@ -1,0 +1,195 @@
+# Parallel::Fork: run functions in child processes and get their results back.
+# Prints TAP-style lines; t/t_core.sh checks for the final "1..N" line and
+# t/examples_parity.sh compares compiled and VM output.
+
+use lib "lib";
+use Parallel::Fork;
+
+package Report;
+has rw str $name = "";
+has rw int $total = 0;
+has rw scalar $items;
+
+func describe(scalar $self) str {
+    return $self->name() . ":" . ($self->total() + 1) . ":" . join(",", @{$self->items()});
+}
+
+package Pair;
+
+func new(scalar $a, scalar $b) scalar {
+    my array @d = ($a, $b);
+    return bless(\@d, "Pair");
+}
+
+func sum(scalar $self) int {
+    return $self->[0] + $self->[1];
+}
+
+package JobError;
+has ro str $message = "";
+has ro int $code = 0;
+
+package main;
+
+our int $tests = 0;
+our int $counter = 0;
+
+func ok(int $cond, str $what) void {
+    $tests = $tests + 1;
+    say(($cond ? "ok " : "not ok ") . $tests . " - " . $what);
+}
+
+func fib(int $n) int {
+    if ($n < 2) { return $n; }
+    return fib($n - 1) + fib($n - 2);
+}
+
+# What a failing call threw, as text ("" when it did not throw).
+func thrown(scalar $fn) str {
+    my str $msg = "";
+    try {
+        $fn->();
+    } catch ($e) {
+        $msg = "" . $e;
+    }
+    return $msg;
+}
+
+func main() int {
+    # --- plain values
+    ok(Parallel::Fork::run(func () { return 6 * 7; }) == 42, "an integer comes back");
+    ok(Parallel::Fork::run(func ($a, $b) { return $a . "-" . $b; }, "x", 9) eq "x-9", "arguments reach the job");
+
+    my scalar $u = Parallel::Fork::run(func () { return undef; });
+    my scalar $e = Parallel::Fork::run(func () { return ""; });
+    ok(!defined($u) && defined($e) && $e eq "", "undef and the empty string stay different");
+
+    my scalar $n = Parallel::Fork::run(func () { return 0.1; });
+    my scalar $big = Parallel::Fork::run(func () { return 9223372036854775807; });
+    my scalar $inf = Parallel::Fork::run(func () { return 9 ** 9 ** 9; });
+    ok($n == 0.1 && typeof($n) eq "num" && $big == 9223372036854775807 && typeof($big) eq "int" && $inf == 9 ** 9 ** 9,
+       "numbers keep their value and kind");
+
+    my scalar $ns = Parallel::Fork::run(func () { return "0042"; });
+    ok($ns eq "0042" && typeof($ns) eq "str", "a numeric string stays a string");
+
+    # --- strings: characters and bytes
+    my scalar $chars = Parallel::Fork::run(func () { return "\x{263A}x\x{E9}"; });
+    ok(length($chars) == 3 && core::byte_length($chars) == 6 && $chars eq "\x{263A}x\x{E9}", "a character string keeps its length");
+
+    my str $bytes_in = "a" . core::byte(0) . "b" . core::byte(255) . core::byte(0xE2) . "z";
+    my scalar $bytes = Parallel::Fork::run(func () { return $bytes_in; });
+    ok(length($bytes) == 6 && $bytes eq $bytes_in && core::get_byte($bytes, 1) == 0 && core::get_byte($bytes, 3) == 255,
+       "a byte string with NUL and high bytes is unchanged");
+
+    my scalar $long = Parallel::Fork::run(func () { return "0123456789" x 100000; });
+    ok(length($long) == 1000000 && substr($long, 999990, 10) eq "0123456789", "a result larger than a pipe buffer");
+
+    # --- structures
+    my scalar $tree = Parallel::Fork::run(func () {
+        my hash %h = ("list" => [1, [2, 3], { "k" => "v" }], "none" => undef, "caf\x{E9}" => "key");
+        return \%h;
+    });
+    ok(ref($tree) eq "HASH" && $tree->{"list"}->[1]->[1] == 3 && $tree->{"list"}->[2]->{"k"} eq "v"
+       && exists($tree->{"none"}) && !defined($tree->{"none"}) && $tree->{"caf\x{E9}"} eq "key",
+       "nested arrays and hashes");
+
+    my scalar $sref = Parallel::Fork::run(func () { my str $s = "inner"; return \$s; });
+    my scalar $rref = Parallel::Fork::run(func () { my array @a = (4, 5); my scalar $r = \@a; return \$r; });
+    ok(ref($sref) eq "SCALAR" && $$sref eq "inner" && ref($rref) eq "REF" && $$rref->[1] == 5, "references to scalars and to references");
+
+    # --- objects
+    my scalar $rep = Parallel::Fork::run(func () {
+        return Report::new(name => "squares", total => 98, items => [3, 5, 8]);
+    });
+    ok(ref($rep) eq "Report" && $rep->isa("Report") && $rep->describe() eq "squares:99:3,5,8", "an object arrives as an object");
+    $rep->set_total(5);
+    ok($rep->total() == 5, "its accessors and setters work");
+
+    my scalar $objs = Parallel::Fork::run(func () {
+        return { "pair" => Pair::new(20, 22), "reports" => [Report::new(name => "a"), Report::new(name => "b")] };
+    });
+    ok($objs->{"pair"}->sum() == 42 && ref($objs->{"pair"}) eq "Pair" && $objs->{"reports"}->[1]->name() eq "b",
+       "objects inside structures, and an array-based object");
+
+    # --- isolation
+    $counter = 1;
+    my scalar $seen = Parallel::Fork::run(func () { $counter = $counter + 10; return $counter; });
+    ok($seen == 11 && $counter == 1, "the job sees the parent's variables; its changes stay in the child");
+
+    # --- several jobs at once
+    my scalar $j1 = Parallel::Fork::start(func ($k) { return fib($k); }, 20);
+    my scalar $j2 = Parallel::Fork::start(func ($k) { return fib($k); }, 21);
+    ok($j1->pid() != $j2->pid() && $j1->pid() != core::getpid(), "each job has its own process");
+    ok($j2->result() == 10946 && $j1->result() == 6765, "results can be collected in any order");
+    ok($j1->result() == 6765, "result() again gives the same value");
+
+    # --- errors
+    ok(thrown(func () { Parallel::Fork::run(func () { throw "boom"; }); }) eq "boom", "a thrown string is thrown in the caller");
+
+    my str $typed = "";
+    try {
+        Parallel::Fork::run(func () { throw JobError::new(message => "no rows", code => 7); });
+    } catch (JobError $err) {
+        $typed = $err->message() . "/" . $err->code();
+    } catch ($other) {
+        $typed = "untyped";
+    }
+    ok($typed eq "no rows/7", "an exception object is caught by class");
+
+    my scalar $bad = Parallel::Fork::start(func () { throw "twice"; });
+    ok(thrown(func () { $bad->result(); }) eq "twice" && thrown(func () { $bad->result(); }) eq "twice", "result() again throws the same error");
+
+    ok(index(thrown(func () { Parallel::Fork::run(func () { return func () { return 1; }; }); }), "cannot send a function") >= 0,
+       "returning a function is an error");
+    ok(index(thrown(func () { Parallel::Fork::run(func () { return [core::open("/dev/null", "r")]; }); }), "cannot send a filehandle") >= 0,
+       "returning a filehandle is an error");
+
+    ok(index(thrown(func () { Parallel::Fork::run(func () { core::kill(core::getpid(), 9); return 1; }); }), "was killed by signal 9 without returning a result") >= 0,
+       "a killed child is reported");
+    ok(index(thrown(func () { Parallel::Fork::run(func () { core::_exit(3); return 1; }); }), "exited with status 3 without returning a result") >= 0,
+       "a child that exits early is reported");
+
+    my scalar $slow = Parallel::Fork::start(func () { core::sleep(30); return 1; });
+    $slow->kill();
+    ok(index(thrown(func () { $slow->result(); }), "was killed by signal 15") >= 0, "kill() stops a job");
+
+    ok(index(thrown(func () {
+        Parallel::Fork::run(func () { my hash %loop = (); $loop{"self"} = \%loop; return \%loop; });
+    }), "nested more than 400 levels deep") >= 0, "a structure that refers to itself is an error");
+
+    # --- map
+    my array @in = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    my array @sq = Parallel::Fork::map(func ($v) { return $v * $v; }, \@in, 3);
+    ok(join(",", @sq) eq "1,4,9,16,25,36,49,64,81,100", "map returns results in input order");
+
+    my array @few = Parallel::Fork::map(func ($v) { return "<" . $v . ">"; }, ["a", "b"], 8);
+    my array @none = Parallel::Fork::map(func ($v) { return $v; }, [], 4);
+    my array @dflt = Parallel::Fork::map(func ($v) { return $v + 1; }, [1, 2, 3]);
+    ok(join("", @few) eq "<a><b>" && scalar(@none) == 0 && join(",", @dflt) eq "2,3,4", "map with more workers than items, no items, default workers");
+
+    my array @pids = Parallel::Fork::map(func ($v) { return core::getpid(); }, [1, 2, 3, 4], 2);
+    ok($pids[0] == $pids[2] && $pids[1] == $pids[3] && $pids[0] != $pids[1] && $pids[0] != core::getpid(), "map shares the items between its workers");
+
+    my array @objs = Parallel::Fork::map(func ($v) { return Report::new(name => "r" . $v, total => $v); }, [1, 2, 3], 2);
+    ok($objs[2]->name() eq "r3" && $objs[0]->total() == 1, "map returns objects");
+
+    ok(thrown(func () {
+        my array @r = Parallel::Fork::map(func ($v) { if ($v == 3) { throw "item " . $v; } return $v; }, [1, 2, 3, 4], 2);
+    }) eq "item 3", "an error in a map call is thrown in the caller");
+
+    # --- freeze / thaw
+    my scalar $orig = { "s" => "\x{263A}", "o" => Pair::new(1, 2), "l" => [undef, 1.5, "x"] };
+    my str $frozen = Parallel::Fork::freeze($orig);
+    my scalar $copy = Parallel::Fork::thaw($frozen);
+    ok(length($frozen) == core::byte_length($frozen) && length($copy->{"s"}) == 1 && $copy->{"o"}->sum() == 3
+       && !defined($copy->{"l"}->[0]) && $copy->{"l"}->[1] == 1.5,
+       "freeze gives bytes and thaw gives the value back");
+    ok(index(thrown(func () { Parallel::Fork::thaw("S99:short"); }), "damaged data") >= 0
+       && index(thrown(func () { Parallel::Fork::thaw("I12;junk"); }), "damaged data") >= 0
+       && index(thrown(func () { Parallel::Fork::thaw(""); }), "damaged data") >= 0,
+       "thaw rejects damaged data");
+
+    say("1.." . $tests);
+    return 0;
+}
