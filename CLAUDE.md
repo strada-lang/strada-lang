@@ -208,6 +208,26 @@ reuse unchanged LTRANS partitions. Cache: `$STRADA_LTO_CACHE_DIR`, default
 `STRADA_LTO_CACHE=0` disables it. GCC 13 (this dev box) is unaffected, so
 the GCC 15 path was tested with a fake compiler reporting version 15.
 
+**Library-loading programs link the runtime's native code (2026-12-11)**: a
+program the driver links with `-rdynamic` (it uses `import_lib`, `dlopen`,
+`tie` or the VM) exports every runtime function, so an `-O2` LTO link
+against the runtime's bitcode recompiled the WHOLE runtime: about 10 s on
+the 2-core dev box for any such program, a hello world included
+(strada-driver's own `-O2` build 15.7 s -> 7.8 s with the change). Those
+links now use `runtime/strada_runtime_native.o`, `strada_runtime.o` without
+its `.gnu.lto_*` sections (`objcopy`; the Makefile makes it next to the
+runtime object, `make install` installs it, and the driver's
+`runtime_native_obj` remakes it when missing or older, falling back to the
+bitcode object with an info line). The program's own code is still LTO
+compiled; only the runtime is no longer inlined into it. Instruction counts,
+benchmarks built as `-rdynamic` hosts, native against bitcode runtime:
+bench_oop_so +2.1%, bench_binary_trees +3.7%, bench_hotpaths +0.5%, bench_oop -0.7%,
+bench_closures -1.0%. Large programs gain little: Cannoli's link is
+dominated by its own 4.8 MB of C (135 s -> 133 s). Dropping LTO altogether
+for such programs is slower for large ones: LTO partitions the program's own
+code over the cores (Cannoli 157 s with LTO, 189 s without). Ordinary
+programs keep the bitcode runtime. Test: `t/native_runtime_link_test/run.sh`.
+
 **`-fno-lto` at `-O0`/`-O1`/`-Os` (fast dev links, 2026-06)**: the precompiled `runtime.o` is built `-ffat-lto-objects` (native code **and** LTO bitcode) so `-O2+` user builds can cross-inline it. But that bitcode means the *linker* invokes the LTO plugin (`lto1`) even on a non-optimizing `-O0` build — ~0.55s of pure overhead. So at non-LTO opt levels the driver now passes `-fno-lto` explicitly, making the link use the runtime's native code instead: a small/dev build's link drops ~0.57s → ~0.03s (`strada -O0 hello`: 0.59s → 0.04s, competitive with `go build`). No effect on `-O2+` (which still LTO). The link, not stradac or even gcc's compile, was the dominant cost of small builds.
 
 **`--tcc` (fast compile)**: Compiles the generated program with `tcc` (the Tiny C Compiler — ~10x faster than gcc, especially on large programs, at the cost of unoptimized output) and links the resulting object with `$CC`. Two constraints force this split: tcc can't parse the system headers the main runtime header pulls in (so the generated C's `#include` is swapped to the stripped `runtime/strada_runtime_tcc.h`, the same header the JIT uses), and tcc's own linker can't relocate the gcc-built runtime object — so `$CC` links the tcc-produced object against the full (gcc-built) runtime. Runtime features are fully preserved; only the program's own code is unoptimized. Good for edit/run iteration. Applies to executables and `--shared` (tcc compiles a PIC object, `$CC` links the .so — plus a `$CC`-compiled constructor shim, because tcc SILENTLY DROPS `__attribute__((constructor))` and the .so's `__strada_init_globals` would otherwise never run at dlopen: globals undef, OOP dispatch broken, build still succeeds; regression test `t/tcc_shared_test/run.sh`); `--object`/`--static-lib`/`--static` ignore it with a warning and compile with `$CC` (their outputs must match the gcc-built runtime ABI / bundle the runtime from source). `runtime/strada_runtime_tcc.h` must stay struct-for-struct in sync with `strada_runtime.h` (it shares the runtime ABI at run time).

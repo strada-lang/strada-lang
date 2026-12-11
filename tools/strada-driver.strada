@@ -896,6 +896,37 @@ func compile_c_obj_atomic(str $src, str $obj, str $label, int $use_lto, array @e
     }
 }
 
+# A program that loads libraries (import_lib, dlopen, tie, the VM) links with
+# -rdynamic, which exports every runtime function. Linked against the
+# runtime's LTO bitcode, the -O2 link then recompiles the whole runtime:
+# about 10 s on a 2-core box for any such program (2026-12-11). These programs
+# link the runtime's native code instead: strada_runtime_native.o, a copy of
+# strada_runtime.o without its .gnu.lto_* sections. The Makefile makes it;
+# it is made here when missing or older than strada_runtime.o. The program's
+# own code is still LTO-compiled; the runtime is no longer inlined into it
+# (instruction counts: bench_oop_so +2.1%, see CLAUDE.md).
+func runtime_native_obj() str {
+    my str $nat = $RUNTIME_DIR . "/strada_runtime_native.o";
+    if (-f $nat && core::file_mtime($nat) >= core::file_mtime($RUNTIME_OBJ)) { return $nat; }
+    if (have_cmd("objcopy") == 1) {
+        my str $tmp = $nat . ".tmp." . core::getpid();
+        my array @oc = ("objcopy", "--wildcard", "-R", ".gnu.lto_*", $RUNTIME_OBJ, $tmp);
+        if (run_argv(@oc) == 0 && core::rename($tmp, $nat) == 0) { return $nat; }
+        core::unlink($tmp);
+    }
+    info("no native runtime object (" . $nat . "): linking the runtime's LTO bitcode");
+    return $RUNTIME_OBJ;
+}
+
+func flags_have_lto(array @flags) int {
+    my int $i = 0;
+    while ($i < size(@flags)) {
+        if (sw($flags[$i], "-flto")) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
 func build_runtime() void {
     my array @empty = ();
     compile_c_obj_atomic($RUNTIME_SRC, $RUNTIME_OBJ, "runtime", 1, @empty);
@@ -2035,12 +2066,14 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
             }
             $efi = $efi + 1;
         }
+        my str $link_rt = $RUNTIME_OBJ;
         if ($has_vm_obj == 1 || gen_c_contains($cfile, "dlopen") == 1 || gen_c_contains($cfile, "strada_dl_open") == 1
             || gen_c_contains($cfile, "strada_tie_hash") == 1) {
             $rdynamic = "-rdynamic";
             info("FFI/import_lib detected, using -rdynamic");
             $gcsec = "";
             info("dlopen host: disabling --gc-sections (full runtime export)");
+            if (flags_have_lto(@gcc_flags) == 1) { $link_rt = runtime_native_obj(); }
         }
         info("Compiling " . $cfile . " -> " . $output);
         if ($TCC_MODE == 1) {
@@ -2055,7 +2088,7 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
             @c2 = (@c2, "-o", $output);
             @c2 = (@c2, @xobjs);
             @c2 = (@c2, @extra_files);
-            if ($skip_runtime == 0) { @c2 = (@c2, $RUNTIME_OBJ); }
+            if ($skip_runtime == 0) { @c2 = (@c2, $link_rt); }
             @c2 = (@c2, "-I" . $RUNTIME_DIR);
             @c2 = (@c2, @include_flags);
             @c2 = (@c2, @DLOPEN_LIBS);
@@ -2103,7 +2136,7 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
             @c2 = (@c2, $output);
             @c2 = (@c2, $genobj);
             @c2 = (@c2, @extra_files);
-            @c2 = (@c2, $RUNTIME_OBJ);
+            @c2 = (@c2, $link_rt);
             @c2 = (@c2, "-I" . $RUNTIME_DIR);
             @c2 = (@c2, @include_flags);
             @c2 = (@c2, @DLOPEN_LIBS);

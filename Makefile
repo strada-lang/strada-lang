@@ -226,6 +226,7 @@ STRADAC = ./stradac
 RUNTIME_SRC = $(RUNTIME_DIR)/strada_runtime.c
 RUNTIME_HDR = $(RUNTIME_DIR)/strada_runtime.h
 RUNTIME_OBJ = $(RUNTIME_DIR)/strada_runtime.o
+RUNTIME_NATIVE_OBJ = $(RUNTIME_DIR)/strada_runtime_native.o
 RUNTIME_TCC_OBJ = $(RUNTIME_DIR)/strada_runtime_tcc.o
 VM_RT_OBJ = $(RUNTIME_DIR)/vm.o
 VM_COMP_RT_OBJ = $(RUNTIME_DIR)/vm_compiler.o
@@ -282,6 +283,10 @@ $(VENDOR_PCRE2_LIB): $(wildcard $(VENDOR_PCRE2_DIR)/src/*.c) $(VENDOR_PCRE2_DIR)
 $(RUNTIME_OBJ): $(RUNTIME_SRC) $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
 	@echo "=== Building pre-compiled runtime ==="
 	$(CC) $(CFLAGS) $(RUNTIME_LTO_FLAGS) $(MM_DEFINES) $(if $(filter 1,$(HAVE_PCRE2)),-DHAVE_PCRE2 $(PCRE2_CFLAGS)) $(if $(filter 1,$(HAVE_LIBFFI)),-DHAVE_LIBFFI $(FFI_CFLAGS)) -c $(RUNTIME_SRC) -I$(RUNTIME_DIR) -o $(RUNTIME_OBJ)
+	@# Native code only (no LTO bitcode), for programs linked with -rdynamic:
+	@# see runtime_native_obj in tools/strada-driver.strada.
+	@rm -f $(RUNTIME_NATIVE_OBJ)
+	-$(if $(RUNTIME_LTO_FLAGS),objcopy --wildcard -R '.gnu.lto_*' $(RUNTIME_OBJ) $(RUNTIME_NATIVE_OBJ))
 
 $(VM_RT_OBJ): interpreter/vm.c interpreter/vm.h interpreter/vm_generic_builtins.inc $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
 	@echo "=== Building pre-compiled VM runtime ==="
@@ -742,6 +747,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	install -m 644 runtime/strada_runtime.c $(INSTALL_LIB)/runtime/
 	install -m 644 runtime/strada_runtime.h $(INSTALL_LIB)/runtime/
 	install -m 644 runtime/strada_runtime.o $(INSTALL_LIB)/runtime/
+	@if [ -f runtime/strada_runtime_native.o ]; then install -m 644 runtime/strada_runtime_native.o $(INSTALL_LIB)/runtime/; fi
 	install -m 644 runtime/vm.o $(INSTALL_LIB)/runtime/
 	install -m 644 runtime/vm_compiler.o $(INSTALL_LIB)/runtime/
 	mkdir -p $(INSTALL_LIB)/interpreter
@@ -863,7 +869,7 @@ uninstall:
 # Clean build artifacts
 clean:
 	rm -f $(RUNTIME_DIR)/test_runtime
-	rm -f $(RUNTIME_OBJ)
+	rm -f $(RUNTIME_OBJ) $(RUNTIME_NATIVE_OBJ)
 	rm -f $(VM_RT_OBJ) $(VM_COMP_RT_OBJ)
 	rm -f $(RUNTIME_DIR)/_rt_base.o
 	rm -f $(RUNTIME_TCC_OBJ)
