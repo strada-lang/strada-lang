@@ -84,7 +84,7 @@ The self-hosting compiler is written in Strada. This is where all development ha
 
 **Total: ~37,100 lines of Strada**
 
-The self-hosting compiler is combined into a single `Combined.strada` file during build. The bootstrap compiler compiles that to `Combined_stage1.c`, which is built into a throwaway stage-1 compiler (`stradac_stage1`); the stage-1 compiler then recompiles `Combined.strada` to `Combined.c`, which is compiled and linked into the final `./stradac`.
+The self-hosting compiler is combined into a single `Combined.strada` file during build. The bootstrap compiler compiles that to `Combined_stage1.c`, which is built into a throwaway stage-1 compiler (`stradac_stage1`); the stage-1 compiler then recompiles `Combined.strada` into 25 C files (`compiler/shards/shard_NN.c`, with `--split-dir compiler/shards --split-main`), which are compiled in parallel at `-O0` (`STRADAC_OPT`; `make STRADAC_OPT=-O1` for a faster compiler) and linked into the final `./stradac`. A shard whose C did not change keeps its object, so an edit recompiles only the shards holding the changed functions. `compiler/Combined.c` (one file) is still made for `make quick` and `make update-bootstrap`.
 
 ### 3. Runtime Library (`runtime/`)
 
@@ -545,8 +545,10 @@ make
 #   c. Compile Combined.strada to Combined_stage1.c using bootstrap
 #   d. Build the throwaway stage-1 compiler (stradac_stage1) from it
 #      (with tcc when tcc is installed, otherwise $(CC) -O0)
-#   e. Stage 1 recompiles Combined.strada to Combined.c
-#   f. Compile Combined.c (gcc -O1) + link with the runtime into ./stradac
+#   e. Stage 1 recompiles Combined.strada into 25 C files
+#      (compiler/shards/shard_NN.c, --split-dir --split-main)
+#   f. Compile the shards in parallel (gcc -O0, STRADAC_OPT) + link with
+#      the runtime into ./stradac
 #   g. Build the strada-driver binary behind the ./strada shim,
 #      then the tools (tools/) and libraries (lib/)
 
@@ -625,7 +627,7 @@ The self-hosting compiler applies several automatic optimizations during code ge
 - **Int parameter skip**: Parameters declared as `int` skip `strada_incref`/`strada_decref`/`strada_cleanup_push`/`strada_cleanup_pop` since tagged integers are immortal (~8 fewer overhead calls per int-param function invocation).
 - **Function return type tracking**: `expr_is_int_typed()` consults a `func_ret_int` lookup table to recognize `NODE_CALL` expressions that return `int`, enabling tagged int arithmetic for call results (e.g., `$sum += add3($a, $b, $c)`).
 - **Int parameter type tracking**: Parameters declared as `int` are added to `int_vars`, so int arithmetic within the function body uses the direct tagged int path.
-- **LTO at -O2+**: The `strada` driver adds `-flto` at `-O2` and above, and `-march=native` at `-O3`/`-Ofast`. LTO enables GCC to inline runtime functions (e.g., `strada_incref`, `strada_decref`, `strada_to_int`) across translation units, dramatically improving function call performance.
+- **LTO at -O2+**: The `strada` driver adds `-flto` at `-O2` and above, and `-march=native` at `-O3`/`-Ofast`. LTO enables GCC to inline runtime functions (e.g., `strada_incref`, `strada_decref`, `strada_to_int`) across translation units, dramatically improving function call performance. A program that loads libraries (`import_lib`, `dlopen`, `tie`, the VM) is linked with `-rdynamic`, which exports every runtime function; it links the runtime's native code (`runtime/strada_runtime_native.o`, the runtime object without its LTO bitcode), since an LTO link would recompile the whole exported runtime (about 10 s). Its own code is still LTO-compiled.
 
 ## Future Improvements
 
@@ -661,7 +663,8 @@ strada/
 │   ├── CodeGenStmt.strada     # Statement codegen
 │   ├── Main.strada     # Entry point
 │   ├── Combined.strada # Combined source (generated)
-│   └── Combined.c      # Compiled to C (generated)
+│   ├── shards/         # Compiler C as 25 files + objects (generated)
+│   └── Combined.c      # One-file C, for make quick (generated)
 │
 ├── interpreter/        # Bytecode VM interpreter
 │   ├── Main.strada    # Driver (REPL + file execution)
@@ -714,5 +717,5 @@ make test-selfhost
 If the self-hosting compiler has issues:
 
 1. Compare output with bootstrap: `make run-bootstrap PROG=x`
-2. Check generated C code in `compiler/Combined.c`
+2. Check generated C code in `compiler/shards/shard_NN.c` (`compiler/Combined.c` after `make quick`)
 3. Add debug output with `say()` in compiler source

@@ -26,6 +26,7 @@ make                              # build compiler, runtime, tools, and librarie
 ./strada -w --strict-types app.strada
 ./strada -O0 --no-lto -g -c app.strada  # useful diagnostic build; keep generated C
 ./strada --tcc app.strada         # compile with tcc: fastest build, unoptimized code
+./strada -O0 --split-main app.strada  # large program: C in up to 25 files, compiled in parallel
 ./strada --repl                   # full-language JIT REPL
 ./strada --help                   # current driver options
 ```

@@ -2355,6 +2355,7 @@ expr            := assignment | ternary | logical | comparison | arithmetic
 | `-O LEVEL` | Set gcc optimization level (0, 1, 2, 3, s, fast; default 2). -O2+ enables -flto; -O3/-Ofast adds -march=native |
 | `--no-lto` | Disable link-time optimization |
 | `--tcc` | Compile with tcc (fast, unoptimized), link with the C compiler |
+| `--split-main` | Write the C as up to 25 files and compile them in parallel (executables and `--shared`; not with `--tcc`, `-c`, `--object`, `--static-lib`, `--static`, `-M`). A shard whose C is unchanged keeps its object, so a rebuild after a small edit recompiles only some files. Use it for programs without file-level variables or `__C__` blocks outside functions |
 | `--check` | Syntax/semantic check only; no output |
 | `--strict-types` | Stage-0 gradual type checking (warnings only) |
 | `use strict "types";` (in the source) | The same checks as errors for that file, plus `array<T>` / `hash<T>` element types |

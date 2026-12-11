@@ -3622,3 +3622,22 @@ shards live in `scratch_path(input, ".shards")` with a `flags.stamp` (compiler,
 flags, includes, defines, runtime header and stradac mtimes); a changed stamp
 deletes every shard object. `compile_shards` (strada-driver.strada) compiles
 the shards whose `.o` is missing in parallel (nproc, at most 16).
+
+## Native runtime for library-loading programs (2026-12-11)
+
+The driver links a program with `-rdynamic` when the generated C mentions
+`dlopen`, `strada_dl_open` or `strada_tie_hash`, or a VM object is linked
+in. `-rdynamic` exports every symbol, so with `strada_runtime.o`'s LTO
+bitcode the `-O2` link keeps and recompiles the whole runtime (about 10 s on
+two cores, any program size). For those links the driver passes
+`runtime/strada_runtime_native.o` instead (`runtime_native_obj`,
+`flags_have_lto` in tools/strada-driver.strada): `objcopy --wildcard -R
+'.gnu.lto_*'` of the runtime object, i.e. the native code of the fat object.
+The Makefile makes it in the `$(RUNTIME_OBJ)` rule; the driver remakes it
+(temp file + rename) when missing or older than `strada_runtime.o`, and
+falls back to the bitcode object if objcopy is missing or fails. The
+program's code is still LTO-compiled (partitioned over the cores), but
+runtime functions are no longer inlined into it. Turning LTO off for these
+programs instead would be slower for large ones (Cannoli 157 s with LTO, 189
+s without), since one gcc process compiles the whole program. Numbers in
+CLAUDE.md. Test: `t/native_runtime_link_test/run.sh`.
