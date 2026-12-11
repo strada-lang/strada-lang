@@ -77,6 +77,9 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
 - **--tcc**
   Compile the generated program with **tcc** (the Tiny C Compiler) instead of gcc and link the object with the C compiler. Much faster compilation (especially on large programs), at the cost of unoptimized output — good for fast edit/run iteration. Full runtime features are preserved. Requires `tcc` in `PATH`.
 
+- **--split-main**
+  Write the generated C as up to 25 files (`shard_00.c` with `main()`, the globals and start-up code; the other functions bucketed by a hash of their name) and compile them in parallel, one C compiler per CPU. Each C compiler process needs a fraction of the memory one large file needs, and a rebuild recompiles only the files whose functions changed. Works for executables and `--shared` libraries, at any optimization level; the shards are kept in a private scratch directory. A function with a `__C__` block stays in `shard_00.c`. A program that uses `import_lib` is built as one file (with a warning). Cannot be combined with `--tcc`, `-c`, `--object`, `--static-lib`, `--static` or `-M`.
+
 - **-D***NAME*[**=***value*]
   Define a preprocessor macro (e.g. `-DHAVE_MYSQL`): it is visible to `#ifdef`/`#ifndef` conditionals in Strada source and is passed through to the C compiler. Repeatable.
 

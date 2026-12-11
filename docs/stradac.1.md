@@ -63,6 +63,12 @@ The compiler is self-hosting - it is written in Strada itself.
 - **--check**
   Syntax/semantic check only: no C output is written and *output.c* may be omitted. All errors found are reported. Exit status 0 if clean.
 
+- **--split-dir** *DIR*
+  Write the C as `DIR/shard_00.c` .. `DIR/shard_24.c` (empty shards are not written; `DIR/shards.txt` lists the files) instead of one file; the output file gets only the link markers. Functions of packages other than main are bucketed by package. Ignored for programs that `import_lib` a library and for `-M`. The driver uses it for `--shared` libraries of 128 KB or more and for `--split-main`.
+
+- **--split-main**
+  With `--split-dir`: also spread package main's functions over the shards, bucketed by a hash of the function name. `main()`, functions with a `__C__` block and functions from `use`d modules stay in `shard_00.c`. An error without `--split-dir`.
+
 - **--stack-trace**, **--no-stack-trace**
   Force stack-trace support on or off in the generated code. The default is auto-detected from the program's use of `try`/`throw`/`caller`.
 

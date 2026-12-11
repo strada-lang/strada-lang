@@ -37,6 +37,7 @@ our int $SHARED_LIB = 0;
 our str $ACTIVE_SHARD_DIR = "";
 our int $STATIC_LIB = 0;
 our int $TCC_MODE = 0;
+our int $SPLIT_MAIN = 0;
 our int $OBJECT_ONLY = 0;
 our int $OBJECT_FULL = 0;
 our int $MODULE_ONLY_MODE = 0;
@@ -493,6 +494,7 @@ func parse_args(array @av) void {
         elsif ($a eq "--static") { $STATIC_LINK = 1; $i = $i + 1; }
         elsif ($a eq "--static-lib") { $STATIC_LIB = 1; $i = $i + 1; }
         elsif ($a eq "--tcc") { $TCC_MODE = 1; $i = $i + 1; }
+        elsif ($a eq "--split-main") { $SPLIT_MAIN = 1; $i = $i + 1; }
         elsif ($a eq "--object") { $OBJECT_ONLY = 1; $i = $i + 1; }
         elsif ($a eq "--object-full") { $OBJECT_ONLY = 1; $OBJECT_FULL = 1; $i = $i + 1; }
         elsif ($a eq "-M") {
@@ -594,6 +596,8 @@ func usage() void {
     say("  --static-lib        Build a static library (.a)");
     say("  --static            Build a fully static executable (no dynamic libs)");
     say("  -M [TARGET]         Module-only compile (sibling .o for separate compilation)");
+    say("  --split-main        Write the C as up to 25 files and compile them in parallel");
+    say("                      (less gcc memory per file; executables and --shared)");
     say("");
     say("Optimization:");
     say("  -O LEVEL            0,1,2,3,s,fast  [default: 2; -O2+ enables LTO]");
@@ -1381,43 +1385,62 @@ func main() int {
 
     info("Compiling " . $actual_input . " -> " . $cfile);
     $ACTIVE_SHARD_DIR = "";
-    if ($SHARED_LIB == 1 && $TCC_MODE == 0 && $KEEP_C == 0
+    if ($SPLIT_MAIN == 1) {
+        my str $sm_bad = "";
+        if ($TCC_MODE == 1) { $sm_bad = "--tcc"; }
+        elsif ($KEEP_C == 1) { $sm_bad = "-c"; }
+        elsif ($OBJECT_ONLY == 1) { $sm_bad = "--object"; }
+        elsif ($STATIC_LIB == 1) { $sm_bad = "--static-lib"; }
+        elsif ($STATIC_LINK == 1) { $sm_bad = "--static"; }
+        elsif ($MODULE_ONLY_MODE == 1) { $sm_bad = "-M"; }
+        if (length($sm_bad) > 0) { error("--split-main cannot be used with " . $sm_bad); }
+    }
+    my int $want_shards = 0;
+    if ($SPLIT_MAIN == 1) {
+        $want_shards = 1;
+    } elsif ($SHARED_LIB == 1 && $TCC_MODE == 0 && $KEEP_C == 0
         && size(@EXTRA_C_FILES) == 0 && size(@EXTRA_O_FILES) == 0 && size(@EXTRA_A_FILES) == 0
         && env("STRADA_NO_SHARDS") ne "1") {
         my scalar $ist = core::stat($actual_input);
-        if (defined($ist) && ($ist->{"size"} + 0) >= 131072) {
-            my str $sdir = scratch_path($input, ".shards");
-            if (length($sdir) > 0) {
-                core::mkdir($sdir, 448);
-                my scalar $dst = core::lstat($sdir);
-                if (defined($dst) && (($dst->{"mode"} & 61440) == 16384) && $dst->{"uid"} == core::getuid()) {
-                    my str $stamp_path = $sdir . "/flags.stamp";
-                    my str $stamp = join(" ", @CC) . "\n" . join(" ", @gcc_flags) . "\n"
-                        . join(" ", @include_flags) . "\n"
-                        . join(" ", @PP_DEFINES) . "\n"
-                        . core::file_mtime($RUNTIME_DIR . "/strada_runtime.h") . "\n"
-                        . core::file_mtime($STRADAC) . "\n";
-                    my int $stamp_ok = 0;
-                    if (-f $stamp_path) {
-                        if (core::slurp($stamp_path) eq $stamp) { $stamp_ok = 1; }
-                    }
-                    if ($stamp_ok == 0 || $user_include_count > 0) {
-                        my int $wi = 0;
-                        while ($wi <= 64) {
-                            my str $wtag = ($wi < 10) ? ("0" . $wi) : ("" . $wi);
-                            core::unlink($sdir . "/shard_" . $wtag . ".o");
-                            $wi = $wi + 1;
-                        }
-                        if ($stamp_ok == 0) {
-                            core::spew($stamp_path, $stamp);
-                        }
-                    }
-                    core::unlink($sdir . "/shards.txt");
-                    $ACTIVE_SHARD_DIR = $sdir;
-                    @sc = (@sc, "--split-dir", $sdir);
+        if (defined($ist) && ($ist->{"size"} + 0) >= 131072) { $want_shards = 1; }
+    }
+    if ($want_shards == 1) {
+        my str $sdir = scratch_path($input, ".shards");
+        if (length($sdir) > 0) {
+            core::mkdir($sdir, 448);
+            my scalar $dst = core::lstat($sdir);
+            if (defined($dst) && (($dst->{"mode"} & 61440) == 16384) && $dst->{"uid"} == core::getuid()) {
+                my str $stamp_path = $sdir . "/flags.stamp";
+                my str $stamp = join(" ", @CC) . "\n" . join(" ", @gcc_flags) . "\n"
+                    . $SHARED_LIB . $SPLIT_MAIN . "\n"
+                    . join(" ", @include_flags) . "\n"
+                    . join(" ", @PP_DEFINES) . "\n"
+                    . core::file_mtime($RUNTIME_DIR . "/strada_runtime.h") . "\n"
+                    . core::file_mtime($STRADAC) . "\n";
+                my int $stamp_ok = 0;
+                if (-f $stamp_path) {
+                    if (core::slurp($stamp_path) eq $stamp) { $stamp_ok = 1; }
                 }
+                if ($stamp_ok == 0 || $user_include_count > 0) {
+                    my int $wi = 0;
+                    while ($wi <= 64) {
+                        my str $wtag = ($wi < 10) ? ("0" . $wi) : ("" . $wi);
+                        core::unlink($sdir . "/shard_" . $wtag . ".o");
+                        $wi = $wi + 1;
+                    }
+                    if ($stamp_ok == 0) {
+                        core::spew($stamp_path, $stamp);
+                    }
+                }
+                core::unlink($sdir . "/shards.txt");
+                $ACTIVE_SHARD_DIR = $sdir;
+                @sc = (@sc, "--split-dir", $sdir);
+                if ($SPLIT_MAIN == 1) { @sc = (@sc, "--split-main"); }
             }
         }
+    }
+    if ($SPLIT_MAIN == 1 && length($ACTIVE_SHARD_DIR) == 0) {
+        warn("--split-main: no private scratch directory for the shards; building one C file");
     }
     if ($VERBOSE == 1) { @sc = (@sc, "-v"); }
     @sc = (@sc, $actual_input);
@@ -1427,6 +1450,10 @@ func main() int {
     # collector), so nothing is set in the environment here.
     my int $sc_rc = run_argv(@sc);
     if ($sc_rc != 0) { error("Strada compilation failed"); }
+    if ($SPLIT_MAIN == 1 && length($ACTIVE_SHARD_DIR) > 0 && shards_active() == 0) {
+        # stradac writes one C file for programs that import_lib a library
+        warn("--split-main: this program is built as one C file (it uses import_lib)");
+    }
 
     # ---- Extract link metadata markers from the generated C ----
     my str $gen = "";
@@ -1679,6 +1706,111 @@ func archive_vm_mask(str $path) int {
     return $mask;
 }
 
+# The C shards of this build (--split-dir; shards.txt lists them), if any.
+func shards_active() int {
+    if (length($ACTIVE_SHARD_DIR) > 0 && (-f ($ACTIVE_SHARD_DIR . "/shards.txt"))) { return 1; }
+    return 0;
+}
+
+func shard_c_files() array {
+    my array @files = ();
+    my array @slines = split("\n", core::slurp($ACTIVE_SHARD_DIR . "/shards.txt"));
+    my int $si = 0;
+    while ($si < size(@slines)) {
+        my str $sc_path = trim($slines[$si]);
+        if (length($sc_path) > 0) { push(@files, $sc_path); }
+        $si = $si + 1;
+    }
+    return @files;
+}
+
+# The generated C contains NEEDLE: the C file, or any shard when sharded
+# (the C file is then only a stub with the link markers).
+func gen_c_contains(str $cfile, str $needle) int {
+    if (file_contains($cfile, $needle) == 1) { return 1; }
+    if (shards_active() == 1) {
+        my array @files = shard_c_files();
+        my int $fi = 0;
+        while ($fi < size(@files)) {
+            if (file_contains($files[$fi], $needle) == 1) { return 1; }
+            $fi = $fi + 1;
+        }
+    }
+    return 0;
+}
+
+# Compile the shards whose object is missing (the compiler removes a shard's
+# object when it rewrites the shard), in parallel; returns every object.
+func compile_shards(int $pic, array @gcc_flags, array @include_flags) array {
+    my array @slines = shard_c_files();
+    my array @sobjs = ();
+    my array @todo_srcs = ();
+    my array @todo_objs = ();
+    my int $si = 0;
+    while ($si < size(@slines)) {
+        my str $sc_path = $slines[$si];
+        my str $so_path = substr($sc_path, 0, length($sc_path) - 2) . ".o";
+        push(@sobjs, $so_path);
+        if (!(-f $so_path)) {
+            inject_c_defines($sc_path);
+            push(@todo_srcs, $sc_path);
+            push(@todo_objs, $so_path);
+        }
+        $si = $si + 1;
+    }
+    my int $ntodo = size(@todo_srcs);
+    if ($ntodo > 0) {
+        my int $njobs = 0 + trim(core::qx("nproc 2>/dev/null"));
+        if ($njobs < 1) { $njobs = 2; }
+        if ($njobs > 16) { $njobs = 16; }
+        info("Compiling " . $ntodo . "/" . size(@sobjs) . " C shards (" . $njobs . " parallel jobs)");
+        my array @pids = ();
+        my int $fail = 0;
+        my int $ti = 0;
+        while ($ti < $ntodo) {
+            while (size(@pids) >= $njobs) {
+                my int $wp = shift(@pids);
+                if (core::waitpid($wp, 0) != 0) { $fail = 1; }
+            }
+            my str $tsrc = $todo_srcs[$ti];
+            my str $tobj = $todo_objs[$ti];
+            my array @c1 = ();
+            @c1 = (@c1, @CC);
+            @c1 = (@c1, "-c");
+            if ($pic == 1) { @c1 = (@c1, "-fPIC"); }
+            @c1 = (@c1, @gcc_flags);
+            @c1 = (@c1, "-o", $tobj, $tsrc, "-I" . $RUNTIME_DIR);
+            @c1 = (@c1, @include_flags);
+            if ($VERBOSE == 1) {
+                say($CYAN . "$" . $NC . " " . join(" ", @c1));
+            }
+            my int $pid = core::fork();
+            if ($pid == 0) {
+                my int $rc = core::system_argv($c1[0], @c1);
+                core::_exit($rc == 0 ? 0 : 1);
+            } elsif ($pid < 0) {
+                if (run_argv(@c1) != 0) { $fail = 1; }
+            } else {
+                push(@pids, $pid);
+            }
+            $ti = $ti + 1;
+        }
+        while (size(@pids) > 0) {
+            my int $wp = shift(@pids);
+            if (core::waitpid($wp, 0) != 0) { $fail = 1; }
+        }
+        if ($fail != 0) {
+            # a failed compile may leave a partial object behind
+            my int $ui = 0;
+            while ($ui < $ntodo) { core::unlink($todo_objs[$ui]); $ui = $ui + 1; }
+            error("C compilation failed");
+        }
+    } else {
+        info("All " . size(@sobjs) . " C shards up to date");
+    }
+    return @sobjs;
+}
+
 func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
              array @link_flags, array @extra_files, int $skip_runtime) void {
     if ($SHARED_LIB == 1) {
@@ -1688,69 +1820,8 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
         info("Compiling " . $cfile . " -> " . $output . " (shared library)");
         if ($TCC_MODE == 1) {
             link_shared_tcc($cfile, $output, @include_flags, @link_flags, @extra_files);
-        } elsif (length($ACTIVE_SHARD_DIR) > 0 && (-f ($ACTIVE_SHARD_DIR . "/shards.txt"))) {
-            my array @slines = split("\n", core::slurp($ACTIVE_SHARD_DIR . "/shards.txt"));
-            my array @sobjs = ();
-            my array @todo_srcs = ();
-            my array @todo_objs = ();
-            my int $si = 0;
-            while ($si < size(@slines)) {
-                my str $sc_path = trim($slines[$si]);
-                if (length($sc_path) > 0) {
-                    my str $so_path = substr($sc_path, 0, length($sc_path) - 2) . ".o";
-                    push(@sobjs, $so_path);
-                    if (!(-f $so_path)) {
-                        inject_c_defines($sc_path);
-                        push(@todo_srcs, $sc_path);
-                        push(@todo_objs, $so_path);
-                    }
-                }
-                $si = $si + 1;
-            }
-            my int $ntodo = size(@todo_srcs);
-            if ($ntodo > 0) {
-                my int $njobs = 0 + trim(core::qx("nproc 2>/dev/null"));
-                if ($njobs < 1) { $njobs = 2; }
-                if ($njobs > 16) { $njobs = 16; }
-                info("Compiling " . $ntodo . "/" . size(@sobjs) . " C shards (" . $njobs . " parallel jobs)");
-                my array @pids = ();
-                my int $fail = 0;
-                my int $ti = 0;
-                while ($ti < $ntodo) {
-                    while (size(@pids) >= $njobs) {
-                        my int $wp = shift(@pids);
-                        if (core::waitpid($wp, 0) != 0) { $fail = 1; }
-                    }
-                    my str $tsrc = $todo_srcs[$ti];
-                    my str $tobj = $todo_objs[$ti];
-                    my array @c1 = ();
-                    @c1 = (@c1, @CC);
-                    @c1 = (@c1, "-c", "-fPIC");
-                    @c1 = (@c1, @gcc_flags);
-                    @c1 = (@c1, "-o", $tobj, $tsrc, "-I" . $RUNTIME_DIR);
-                    @c1 = (@c1, @include_flags);
-                    if ($VERBOSE == 1) {
-                        say($CYAN . "$" . $NC . " " . join(" ", @c1));
-                    }
-                    my int $pid = core::fork();
-                    if ($pid == 0) {
-                        my int $rc = core::system_argv($c1[0], @c1);
-                        core::_exit($rc == 0 ? 0 : 1);
-                    } elsif ($pid < 0) {
-                        if (run_argv(@c1) != 0) { $fail = 1; }
-                    } else {
-                        push(@pids, $pid);
-                    }
-                    $ti = $ti + 1;
-                }
-                while (size(@pids) > 0) {
-                    my int $wp = shift(@pids);
-                    if (core::waitpid($wp, 0) != 0) { $fail = 1; }
-                }
-                if ($fail != 0) { error("C compilation failed"); }
-            } else {
-                info("All " . size(@sobjs) . " C shards up to date");
-            }
+        } elsif (shards_active() == 1) {
+            my array @sobjs = compile_shards(1, @gcc_flags, @include_flags);
             my array @c2 = ();
             @c2 = (@c2, @CC);
             @c2 = (@c2, "-shared", "-fPIC");
@@ -1964,8 +2035,8 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
             }
             $efi = $efi + 1;
         }
-        if ($has_vm_obj == 1 || file_contains($cfile, "dlopen") == 1 || file_contains($cfile, "strada_dl_open") == 1
-            || file_contains($cfile, "strada_tie_hash") == 1) {
+        if ($has_vm_obj == 1 || gen_c_contains($cfile, "dlopen") == 1 || gen_c_contains($cfile, "strada_dl_open") == 1
+            || gen_c_contains($cfile, "strada_tie_hash") == 1) {
             $rdynamic = "-rdynamic";
             info("FFI/import_lib detected, using -rdynamic");
             $gcsec = "";
@@ -1974,6 +2045,23 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
         info("Compiling " . $cfile . " -> " . $output);
         if ($TCC_MODE == 1) {
             link_exe_tcc($cfile, $output, $rdynamic, @include_flags, @link_flags, @extra_files, $skip_runtime);
+        } elsif (shards_active() == 1) {
+            my array @xobjs = compile_shards(0, @gcc_flags, @include_flags);
+            my array @c2 = ();
+            @c2 = (@c2, @CC);
+            if (length($rdynamic) > 0) { @c2 = (@c2, $rdynamic); }
+            @c2 = (@c2, @gcc_flags);
+            if (length($gcsec) > 0) { @c2 = (@c2, $gcsec); }
+            @c2 = (@c2, "-o", $output);
+            @c2 = (@c2, @xobjs);
+            @c2 = (@c2, @extra_files);
+            if ($skip_runtime == 0) { @c2 = (@c2, $RUNTIME_OBJ); }
+            @c2 = (@c2, "-I" . $RUNTIME_DIR);
+            @c2 = (@c2, @include_flags);
+            @c2 = (@c2, @DLOPEN_LIBS);
+            @c2 = (@c2, "-lm", "-lpthread");
+            @c2 = (@c2, @link_flags);
+            if (run_argv(@c2) != 0) { error("link failed"); }
         } elsif ($skip_runtime == 1) {
             inject_c_defines($cfile);
             my array @cmd = ();

@@ -94,7 +94,16 @@ shards on 2 cores. The `-O1` compiler compiles its own source in 5.2 s, the
 `-O0` one in 7.4 s. A shard is rewritten only when its content changes, so a
 compiler edit recompiles only the shards that hold changed functions.
 `compiler/Combined.c` (one file) is now made only for `make quick` and
-`make update-bootstrap`. Bootstrap trap found on the way: the frozen bootstrap
+`make update-bootstrap`. stradac rejects `--split-main` without `--split-dir`.
+The driver takes `strada --split-main` for any program (executables and
+`--shared`, any `-O`): it passes `--split-dir <scratch>.shards --split-main`,
+compiles the shards in parallel (`compile_shards`, shared with the automatic
+large-`--shared` sharding) and links them; a shard whose content is unchanged
+keeps its object. Errors with `--tcc`, `-c`, `--object`, `--static-lib`,
+`--static`, `-M`; a program that uses `import_lib` is built as one file with a
+warning (stradac drops `--split-dir` for it). Scans of the generated C for
+link decisions (`dlopen`, tie) read the shards too (`gen_c_contains`). Test:
+`t/split_main_test/run.sh`. Bootstrap trap found on the way: the frozen bootstrap
 passes `split`'s pattern and string to the runtime swapped, so
 `shard_c_idents` (CodeGen.strada) probes the order once (`split(",", "a,b")`).
 
@@ -168,6 +177,7 @@ Memory-management features (compile-time, default on): cycle collector (`--with/
 ./strada --shared mylib.strada  # Create shared library (mylib.so)
 ./strada --static-lib mylib.strada  # Create static library (mylib.a)
 ./strada --tcc input.strada     # Compile with tcc (fast, unoptimized), link with $CC
+./strada --split-main input.strada  # Write the C as up to 25 files, compile them in parallel
 ./strada --full-profile input.strada  # Line-level profiling (writes strada-prof.out)
 
 # Optimization levels (passed through to gcc)

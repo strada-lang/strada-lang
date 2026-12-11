@@ -811,6 +811,10 @@ func main() int {
         print_usage();
         return 1;
     }
+    if ($split_main == 1 && length($split_dir) == 0) {
+        warn("stradac: --split-main needs --split-dir DIR");
+        return 1;
+    }
 
     if ($verbose == 1) {
         say("Strada Compiler (Self-Hosting)");

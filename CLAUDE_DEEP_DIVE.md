@@ -3616,4 +3616,9 @@ modules, extern and async functions, any function with a `__C__` block, every
 function of a package that has one of those, and (without `--split-main`)
 package main. `--split-main` buckets package main's functions by
 `main::NAME`; the Makefile builds `./stradac` this way. The driver uses plain
-`--split-dir` for `--shared` builds of sources over 128 KB.
+`--split-dir` for `--shared` builds of sources over 128 KB, and
+`--split-dir --split-main` for `strada --split-main` (executables too). Its
+shards live in `scratch_path(input, ".shards")` with a `flags.stamp` (compiler,
+flags, includes, defines, runtime header and stradac mtimes); a changed stamp
+deletes every shard object. `compile_shards` (strada-driver.strada) compiles
+the shards whose `.o` is missing in parallel (nproc, at most 16).
