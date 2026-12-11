@@ -309,13 +309,27 @@ int strada_hv_has_plain_key(StradaValue *sv, const char *key, uint32_t key_len, 
 }
 
 void strada_attr_store_miss(StradaValue *sv, StradaAttrSite *site, const char *key, uint32_t key_len, unsigned int hash, StradaValue *val) {
-    StradaHash *hv = NULL;
-    StradaHashEntry *e = attr_plain_entry(sv, key, key_len, hash, &hv);
-    if (hv && !e && val) {
-        /* A new key in a plain hash: insert it under the interned string. */
+    StradaValue *m = strada_hv_unwrap_meta_sv(sv);
+    if (val && m && !STRADA_IS_TAGGED_INT(m) && m->type == STRADA_HASH && m->value.hv
+        && !(m->meta && (m->meta->is_tied || m->meta->is_hash_locked))) {
+        /* A plain hash: store under the interned key string. One probe does
+         * both cases: an existing key keeps its own key string (and its
+         * value is replaced, as an ordinary store would), a new key is
+         * inserted as the interned string. The site learns a new key's
+         * index from where it landed (the last entry), with no second probe
+         * (literal-key stores into fresh hashes are the common case here:
+         * constructors, records). */
+        StradaHash *hv = m->value.hv;
         if (!site->ss) site->ss = strada_intern_attr_ss(key, hash);
         if (!STRADA_IS_TAGGED_INT(val)) strada_incref(val);
         strada_hash_set_ss_take(hv, site->ss, val);
+        size_t last = hv->next_slot;
+        if (last > 0 && hv->entries[last - 1].key == site->ss) {
+            site->idx = (uint32_t)(last - 1);
+            site->skip = 0;
+            site->fails = 0;
+            return;
+        }
         strada_attr_site_learn(sv, site, key, key_len, hash);
         return;
     }
@@ -427,7 +441,7 @@ static inline int hv_ent_in_block(StradaHash *hv) {
                                              + HASH_SMALL_BUCKETS * sizeof(uint32_t));
 }
 
-static inline uint32_t hash_get_slot(StradaHash *hv) {
+static inline __attribute__((always_inline)) uint32_t hash_get_slot(StradaHash *hv) {
     /* An emptied hash starts its entries over (the array and its free list
      * otherwise kept the peak size forever); a large array is shrunk. */
     if (__builtin_expect(hv->num_entries == 0 && hv->next_slot > 0, 0)) {
@@ -19204,7 +19218,7 @@ void strada_gc_mutex_lock(pthread_mutex_t *mtx) {
  * leak one ref — documented) and without running DESTROY. The SV struct itself is
  * reclaimed when the arena blocks are freed. Mirrors strada_free_value's per-type
  * cleanup minus the child decrefs. */
-static void arena_release_backbone(StradaValue *sv) {
+static inline __attribute__((always_inline)) void arena_release_backbone(StradaValue *sv) {
     if (STRADA_SV_IS_NONRC(sv)) return;
 #ifdef STRADA_CYCLE_GC
     if (!cc_self_collecting

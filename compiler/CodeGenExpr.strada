@@ -673,7 +673,7 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
             }
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hset_h, ");
-            emit_hv_store_key($cg, $key_expr->{"value"});
+            emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
                 emit($cg, "strada_cleanup_pop(); ");
@@ -767,7 +767,7 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
             emit($cg, "; ");
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hset_h, ");
-            emit_hv_store_key($cg, $key_expr->{"value"});
+            emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", ");
             gen_expression($cg, $val);
             emit($cg, "); })");
@@ -872,7 +872,7 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
             }
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hst_c, ");
-            emit_hv_store_key($cg, $key_expr->{"value"});
+            emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
                 emit($cg, "strada_cleanup_pop(); ");
@@ -961,7 +961,7 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
             }
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hst_ref, ");
-            emit_hv_store_key($cg, $key_expr->{"value"});
+            emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", ");
             gen_expression($cg, $val);
             emit($cg, "); ");
@@ -1347,7 +1347,7 @@ func gen_assign_hash_slice(scalar $cg, scalar $expr, scalar $target) void {
                     if ($hl_item->{"type"} == NODE_STR_LITERAL() && str_has_nul($hl_item->{"value"}) == 0) {
                         emit_hv_store_open($cg, $hl_item->{"value"});
                         emit($cg, "__shs_src, ");
-                        emit_hv_store_key($cg, $hl_item->{"value"});
+                        emit_hv_store_key_s($cg, $hl_item->{"value"});
                         emit($cg, ", (__shs_rav && __shs_j < (int64_t)__shs_rav->size) ? strada_array_get(__shs_rav, __shs_j) : strada_undef_static()); __shs_j++; ");
                     } else {
                         my int $hl_k_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $hl_item) == 1;

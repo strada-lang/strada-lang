@@ -3588,3 +3588,15 @@ Tried and dropped (bench gate):
 Ideas not done: one check of `$self` per method instead of per attribute read (about 4% of bench_oop; needs proof nothing between the reads changes the object); slot caches for literal-key reads of plain hashes (`$self->{"n"}`, Perl-style classes such as bench_oop_so's); escape analysis for objects that never leave a block (the only route to Go's numbers on bench_oop).
 
 Test: `t/bugfix_tests/instance_pool_children_released.strada` (a pooled object's values are released when it is freed, reuse takes the new values, a full pool frees normally; VM-SKIP, since the VM runs DESTROY at collection time).
+
+## Slot cache for literal-key hash access (2026-12-10)
+
+Every ASCII literal-key read or store of a hash (`$h{"k"}`, `$r->{"k"}`, and the store forms, including hash-variable stores) goes through the attribute slot cache that `has` accessors already used: `emit_hash_fetch_literal` emits `strada_attr_fetch_owned`, and `emit_hv_store_open` + `emit_hv_store_key_s` emit `strada_attr_store` (CodeGen.strada). The site is a function-scope static made inline as `({ static StradaAttrSite __hks; &__hks; })` (`emit_hv_site_key`), so the emit helpers keep their call shape. `emit_hv_store_key` (no site) remains for the `has` setter paths, which declare their own site. Non-ASCII keys keep `strada_hv_fetch_owned` / `strada_hv_store`.
+
+How it hits for Perl-style classes (`$self->{"n"}` built by `$self{"n"} = ...` in a hand-written `new`): a store that misses on a plain hash (`strada_attr_store_miss`) stores under the interned key string (`strada_hash_set_ss_take`, one probe; a new key is the last entry, so the site learns the index without a second probe). Later reads compare `entries[idx].key` with the interned pointer. Keys that were not inserted through a site (a parser, `%h = (...)`, `{...}` literals) never hit: the site learns, fails, and backs off (1, 3, ... 255 misses); a site in back-off now goes straight to the ordinary fetch/store before touching the cache (`site->skip` checked first in `strada_attr_fetch_owned` / `strada_attr_store`), which kept bench_json within 0.2%.
+
+Results (callgrind, -O2): bench_oop_so 2,569,025,765 -> 2,350,897,008 (-8.5%); bench_round5 -3.2%, bench_json -1.2%, no benchmark in the gate increased. Less than the 20-30% first estimated: the old single-probe fetch was already cheap when the first probe hit, and `bump` spends most of its time on parameter refcounting, the cleanup push and the generic add.
+
+Inlining trap found on the way: the new `strada_hash_set_ss_take` caller made gcc stop inlining `hash_get_slot` (several callers) and `arena_release_backbone` (one caller), +2.4% on bench_gc. Both are now `always_inline`.
+
+Test: `t/bugfix_tests/literal_key_slot_cache.strada` (two layouts through one site, delete and re-add, missing key, hash variable, reference and weak values, tied hash, many objects).

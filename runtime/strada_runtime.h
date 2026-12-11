@@ -3185,14 +3185,21 @@ STRADA_HOT_INLINE int64_t strada_attr_fetch_int(StradaValue *sv, StradaAttrSite 
     strada_attr_site_miss(sv, site, key, key_len, hash);
     return strada_hv_fetch_int_ph_len(sv, key, key_len, hash);
 }
+/* Also used for every ASCII literal-key read of a plain hash ($h{"k"},
+ * $r->{"k"}). A site that is backing off (keys not interned: a hash built by
+ * a parser, a layout that changes) goes straight to the ordinary fetch. */
 STRADA_HOT_INLINE StradaValue* strada_attr_fetch_owned(StradaValue *sv, StradaAttrSite *site, const char *key, uint32_t key_len, unsigned int hash) {
+    if (__builtin_expect(site->skip != 0, 0)) {
+        site->skip--;
+        return strada_hv_fetch_owned_ph_len(sv, key, key_len, hash);
+    }
     StradaHashEntry *e = strada_attr_entry(sv, site);
     if (__builtin_expect(e != NULL && e->value != NULL, 1)) {
         StradaValue *ev = e->value;
         strada_incref(ev);
         return ev;
     }
-    if (!e) strada_attr_site_miss(sv, site, key, key_len, hash);
+    if (!e) strada_attr_site_learn(sv, site, key, key_len, hash);
     return strada_hv_fetch_owned_ph_len(sv, key, key_len, hash);
 }
 /* An inlined `has num` / `has int` accessor read where a value is wanted
@@ -3216,6 +3223,11 @@ STRADA_HOT_INLINE void strada_hv_store_ph_len(StradaValue *sv, const char *key, 
  * create a cycle the hash must be told about) and every other special case
  * take the ordinary store. */
 STRADA_HOT_INLINE void strada_attr_store(StradaValue *sv, StradaAttrSite *site, const char *key, uint32_t key_len, unsigned int hash, StradaValue *val) {
+    if (__builtin_expect(site->skip != 0, 0)) {
+        site->skip--;
+        strada_hv_store_ph_len(sv, key, key_len, hash, val);
+        return;
+    }
     StradaHashEntry *e = strada_attr_entry(sv, site);
     if (__builtin_expect(e != NULL, 1)) {
         if (__builtin_expect(val != NULL && (STRADA_IS_TAGGED_INT(val)
@@ -3226,8 +3238,6 @@ STRADA_HOT_INLINE void strada_attr_store(StradaValue *sv, StradaAttrSite *site, 
             if (old) strada_decref(old);
             return;
         }
-    } else if (site->skip) {
-        site->skip--;
     } else {
         strada_attr_store_miss(sv, site, key, key_len, hash, val);
         return;

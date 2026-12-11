@@ -1431,7 +1431,7 @@ func gen_statement(scalar $cg, scalar $stmt) void {
                     if ($lp == 1 && $lv_cl == 1) { emit($cg, "strada_cleanup_push(__lv); "); }
                     emit_hv_store_open($cg, $key_expr->{"value"});
                     emit($cg, "__lh, ");
-                    emit_hv_store_key($cg, $key_expr->{"value"});
+                    emit_hv_store_key_s($cg, $key_expr->{"value"});
                     emit($cg, ", __lv);");
                     if ($lv_cl == 1) {
                         if ($lp == 1) { emit($cg, " strada_cleanup_pop_decref(__lv);"); }

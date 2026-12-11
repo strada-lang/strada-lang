@@ -1,0 +1,79 @@
+# EXPECT: 1,2|2,1|9|u|5|7|r|x|w0|a=1|T:a|sum=499500|ok|
+# Literal-key reads and stores of plain hashes go through a per-site slot
+# cache (strada_attr_fetch_owned / strada_attr_store). One site sees hashes
+# with different layouts, deleted and re-added keys, a missing key, a key
+# whose value is a reference, a weak entry, and a tied hash; every result is
+# what an ordinary lookup gives.
+
+package TieH;
+func TIEHASH(str $class) scalar { my hash %s = (); return bless(\%s, $class); }
+func FETCH(scalar $self, scalar $k) scalar { return "T:" . $k; }
+func STORE(scalar $self, scalar $k, scalar $v) void { $self->{"last"} = $k . "=" . $v; }
+func EXISTS(scalar $self, scalar $k) int { return 1; }
+func DELETE(scalar $self, scalar $k) scalar { return undef; }
+func CLEAR(scalar $self) void { }
+func FIRSTKEY(scalar $self) scalar { return undef; }
+func NEXTKEY(scalar $self, scalar $k) scalar { return undef; }
+
+package main;
+
+func get_a(scalar $h) scalar { return $h->{"a"}; }
+func set_a(scalar $h, scalar $v) void { $h->{"a"} = $v; }
+
+func main() int {
+    # Same site, two layouts: a before b, b before a.
+    my scalar $p = {};
+    set_a($p, 1); $p->{"b"} = 2;
+    my scalar $q = {};
+    $q->{"b"} = 1; set_a($q, 2);
+    print(get_a($p) . "," . $p->{"b"} . "|" . get_a($q) . "," . $q->{"b"} . "|");
+
+    # Delete then re-add moves the key to another entry.
+    delete $p->{"a"};
+    set_a($p, 9);
+    print(get_a($p) . "|");
+
+    # Missing key reads undef, and does not create it.
+    my scalar $r = { "z" => 1 };
+    print((defined(get_a($r)) ? "d" : "u") . "|");
+    print((exists($r->{"a"}) ? "e" : "") . "5|");
+
+    # A local hash variable.
+    my hash %h = ();
+    $h{"a"} = 7;
+    print($h{"a"} . "|");
+
+    # A reference value, then a weak one.
+    my scalar $target = [1];
+    set_a($p, $target);
+    print((ref(get_a($p)) eq "ARRAY" ? "r" : "?") . "|");
+    set_a($p, "x");
+    print(get_a($p) . "|");
+    {
+        my scalar $t2 = { "k" => 1 };
+        set_a($p, $t2);
+        core::weaken($p->{"a"});
+    }
+    print("w" . (defined(get_a($p)) ? "1" : "0") . "|");
+
+    # A tied hash: STORE and FETCH run.
+    my hash %th;
+    tie(%th, "TieH");
+    my scalar $tr = \%th;
+    set_a($tr, 1);
+    print(tied(%th)->{"last"} . "|");
+    print(get_a($tr) . "|");
+
+    # Many objects built the same way: every read hits.
+    my int $sum = 0;
+    my int $i = 0;
+    while ($i < 1000) {
+        my scalar $o = {};
+        set_a($o, $i);
+        $o->{"n"} = 1;
+        $sum += get_a($o);
+        $i++;
+    }
+    say("sum=" . $sum . "|ok|");
+    return 0;
+}

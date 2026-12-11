@@ -326,9 +326,9 @@ func emit_hash_fetch_literal(scalar $cg, scalar $hash_expr, str $key_val, int $n
         if ($hl_push == 1) { emit($cg, "strada_cleanup_push(__hl_tmp); "); }
         emit($cg, "StradaValue *__hl_res = ");
         if ($ascii == 1) {
-            emit($cg, "strada_hv_fetch_owned_ph_len(__hl_tmp, ");
-            gen_str_literal_c($cg, $key_val);
-            emit($cg, ", " . bytes($key_val) . "u, " . djb2_hash_32($key_val) . "u)");
+            emit($cg, "strada_attr_fetch_owned(__hl_tmp, ");
+            emit_hv_site_key($cg, $key_val);
+            emit($cg, ")");
         } else {
             emit($cg, "strada_hv_fetch_owned(__hl_tmp, ");
             gen_str_literal_c($cg, $key_val);
@@ -341,11 +341,11 @@ func emit_hash_fetch_literal(scalar $cg, scalar $hash_expr, str $key_val, int $n
         }
     } else {
         if ($ascii == 1) {
-            emit($cg, "strada_hv_fetch_owned_ph_len(");
+            emit($cg, "strada_attr_fetch_owned(");
             gen_expression($cg, $hash_expr);
             emit($cg, ", ");
-            gen_str_literal_c($cg, $key_val);
-            emit($cg, ", " . bytes($key_val) . "u, " . djb2_hash_32($key_val) . "u)");
+            emit_hv_site_key($cg, $key_val);
+            emit($cg, ")");
         } else {
             emit($cg, "strada_hv_fetch_owned(");
             gen_expression($cg, $hash_expr);
@@ -356,11 +356,32 @@ func emit_hash_fetch_literal(scalar $cg, scalar $hash_expr, str $key_val, int $n
     }
 }
 
+# A literal-key store: emit_hv_store_open, the hash expression, ", ",
+# emit_hv_store_key_s, ", ", the value, ")". An ASCII key gets a slot cache
+# (strada_attr_store, a StradaAttrSite per site): plain hashes built the same
+# way keep a key at the same entry index, and keys inserted here are the
+# interned strings the cache compares by pointer.
 func emit_hv_store_open(scalar $cg, str $key_val) void {
     if (key_is_hashable_ascii($key_val) == 1) {
-        emit($cg, "strada_hv_store_ph_len(");
+        emit($cg, "strada_attr_store(");
     } else {
         emit($cg, "strada_hv_store(");
+    }
+}
+
+# Site and key arguments of strada_attr_fetch_owned / strada_attr_store for
+# an ASCII literal key: a function-scope static site per use.
+func emit_hv_site_key(scalar $cg, str $key_val) void {
+    emit($cg, "({ static StradaAttrSite __hks; &__hks; }), ");
+    gen_str_literal_c($cg, $key_val);
+    emit($cg, ", " . bytes($key_val) . "u, " . djb2_hash_32($key_val) . "u");
+}
+
+func emit_hv_store_key_s(scalar $cg, str $key_val) void {
+    if (key_is_hashable_ascii($key_val) == 1) {
+        emit_hv_site_key($cg, $key_val);
+    } else {
+        gen_str_literal_c($cg, $key_val);
     }
 }
 
@@ -8769,7 +8790,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
         if ($key_is_lit == 1) {
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hca_h, ");
-            emit_hv_store_key($cg, $key_expr->{"value"});
+            emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", __hca_rhs); ");
         } else {
             emit($cg, "strada_hv_store_sv(__hca_h, __hca_k, __hca_rhs); ");
@@ -8879,7 +8900,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     if ($key_is_lit == 1) {
         emit_hv_store_open($cg, $key_expr->{"value"});
         emit($cg, "__hca_h, ");
-        emit_hv_store_key($cg, $key_expr->{"value"});
+        emit_hv_store_key_s($cg, $key_expr->{"value"});
         emit($cg, ", __hca_new); ");
     } else {
         emit($cg, "strada_hv_store_sv(__hca_h, __hca_k, __hca_new); ");
