@@ -409,6 +409,7 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"module_only_mode"} = 0;
     $cg{"module_target"} = "";
     $cg{"split_dir"} = "";
+    $cg{"split_main"} = 0;
     $cg{"split_includes"} = "";
     $cg{"split_ext_globals"} = "";
     $cg{"split_common_decls"} = "";
@@ -3129,6 +3130,20 @@ func ae_str_before(str $a, str $b) int {
     return 0;
 }
 
+# The C identifiers (and other words) of a shard body. The frozen bootstrap
+# passes split's two arguments to the runtime in the wrong order, and the
+# stage-1 compiler it builds writes the compiler's own shards (make), so the
+# order is probed once: split(",", "a,b") has 2 items when it is right.
+func shard_c_idents(str $body) array {
+    my array @probe = split(",", "a,b");
+    if (size(@probe) == 2) {
+        my array @words = split("[^A-Za-z0-9_]+", $body);
+        return @words;
+    }
+    my array @swapped = split($body, "[^A-Za-z0-9_]+");
+    return @swapped;
+}
+
 func write_shard_if_changed(str $path, str $content) void {
     my int $same = 0;
     my int $fd = core::open_fd($path, "r");
@@ -3282,7 +3297,7 @@ func get_output(scalar $cg) str {
                 my str $spath = $split_dir . "/shard_" . $tag . ".c";
                 if ($bucket_cnt[$bi] > 0) {
                     my str $bbody = sb_to_string($bucket_sbs[$bi]);
-                    my array @toks = split("[^A-Za-z0-9_]+", $bbody);
+                    my array @toks = shard_c_idents($bbody);
                     my hash %seen_id = ();
                     my array @used_globs = ();
                     my array @used_fns = ();

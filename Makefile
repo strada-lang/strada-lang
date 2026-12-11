@@ -146,7 +146,9 @@ endif
 FAST_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) -O0
 
 # Optimization level for the FINAL self-hosting compiler (stage 2 / ./stradac).
-# Default -O0 (2026-12-11). The generated Combined.c has single functions of
+# Default -O0 (2026-12-11). The compiler is now built from shards (see the
+# stage-2 rule below): -O1 peaks at ~0.53 GB per gcc and takes ~5.5 min on 2
+# cores. History: the generated Combined.c had single functions of
 # 0.5-0.75 MB of C (gen_expression, gen_statement, gen_assign_node); gcc -O1 on
 # it took 7.4 min and peaked at 4.4 GB (2.5 GB with GCC_LOWMEM below), enough
 # for Claude Code's low-memory reaper to kill builds. -O0 takes ~15 s and
@@ -341,19 +343,44 @@ endif
 
 stage1: stradac_stage1
 
-# Stage 2: Self-hosting compiler recompiles itself (with proper cleanup)
-$(COMPILER_DIR)/Combined.c: $(COMPILER_DIR)/Combined.strada stradac_stage1
-	@echo "=== Stage 2: Self-hosting compiler recompiles itself ==="
-	./stradac_stage1 --no-gc $(COMPILER_DIR)/Combined.strada $(COMPILER_DIR)/Combined.c
+# Stage 2: Self-hosting compiler recompiles itself, as up to 25 C files
+# (2026-12-11). `--split-dir DIR --split-main` writes shard_00.c (main(),
+# globals, init) and shard_01..24.c, bucketing functions by a hash of their
+# name; a shard file is rewritten only when its content changes, so after a
+# compiler edit only the shards holding changed functions recompile. One gcc
+# pass on the whole 10 MB Combined.c peaked at 4.1 GB at -O1; a shard peaks
+# around 0.55 GB. shards.txt lists the shard files of this build.
+STRADAC_SHARD_DIR = $(COMPILER_DIR)/shards
+STRADAC_LEVEL = $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT))
+# Objects live in a directory named by the opt level, so switching
+# STRADAC_OPT never reuses objects built at another level.
+STRADAC_OBJ_DIR = $(STRADAC_SHARD_DIR)/obj$(STRADAC_LEVEL)
+STRADAC_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 
-# Build the final self-hosting compiler executable
-stradac: $(COMPILER_DIR)/Combined.c $(RUNTIME_OBJ)
-	@echo "=== Building self-hosting compiler executable ==="
-	@# Compile and link separately: ccache never caches a command that links,
-	@# so the one-step form re-ran the full gcc pass on every unchanged rebuild.
-	$(CC) $(STRADAC_CFLAGS) -Wno-unused-function -c $(COMPILER_DIR)/Combined.c -o $(COMPILER_DIR)/Combined.o -I$(RUNTIME_DIR)
-	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $(COMPILER_DIR)/Combined.o $(RUNTIME_OBJ) $(LDFLAGS)
-	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)))"
+$(STRADAC_SHARD_DIR)/shards.txt: $(COMPILER_DIR)/Combined.strada stradac_stage1
+	@echo "=== Stage 2: Self-hosting compiler recompiles itself (sharded C) ==="
+	@mkdir -p $(STRADAC_SHARD_DIR)
+	./stradac_stage1 --no-gc --split-dir $(STRADAC_SHARD_DIR) --split-main $(COMPILER_DIR)/Combined.strada $(STRADAC_SHARD_DIR)/stub.c
+
+# Single-file C of the compiler (update-bootstrap needs it).
+$(COMPILER_DIR)/Combined.c: $(COMPILER_DIR)/Combined.strada stradac
+	./stradac --no-gc $(COMPILER_DIR)/Combined.strada $(COMPILER_DIR)/Combined.c
+
+# Build the final self-hosting compiler executable: compile the shards in
+# parallel (a sub-make, since the shard list is known only after stage 2),
+# then link. Compile and link are separate commands so ccache can cache the
+# compiles.
+stradac: $(STRADAC_SHARD_DIR)/shards.txt $(RUNTIME_OBJ)
+	@echo "=== Building self-hosting compiler executable ($(STRADAC_LEVEL), $(STRADAC_JOBS) jobs) ==="
+	@$(MAKE) --no-print-directory -j$(STRADAC_JOBS) stradac-shard-objs
+	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $$(sed 's|.*/\(shard_[0-9]*\)\.c$$|$(STRADAC_OBJ_DIR)/\1.o|' $(STRADAC_SHARD_DIR)/shards.txt) $(RUNTIME_OBJ) $(LDFLAGS)
+	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(STRADAC_LEVEL))"
+
+STRADAC_SHARD_OBJS = $(patsubst $(STRADAC_SHARD_DIR)/%.c,$(STRADAC_OBJ_DIR)/%.o,$(shell cat $(STRADAC_SHARD_DIR)/shards.txt 2>/dev/null))
+stradac-shard-objs: $(STRADAC_SHARD_OBJS)
+$(STRADAC_OBJ_DIR)/%.o: $(STRADAC_SHARD_DIR)/%.c $(RUNTIME_DIR)/strada_runtime.h
+	@mkdir -p $(STRADAC_OBJ_DIR)
+	$(CC) $(STRADAC_CFLAGS) -Wno-unused-function -c $< -o $@ -I$(RUNTIME_DIR)
 
 # The `strada` driver is itself a Strada program (tools/strada-driver.strada),
 # behind the thin `strada` bash shim. Built directly with the freshly-built
@@ -399,7 +426,7 @@ selfhost: stradac
 
 # Update the bootstrap with the current self-hosting compiler output
 # Run this after making changes to the compiler and verifying they work
-update-bootstrap: stradac
+update-bootstrap: stradac $(COMPILER_DIR)/Combined.c
 	@echo "=== Updating bootstrap with current stage 2 output ==="
 	cp $(COMPILER_DIR)/Combined.c $(BOOTSTRAP_DIR)/Combined.c
 	@cd $(BOOTSTRAP_DIR) && bash ../scripts/split-bootstrap.sh
@@ -841,7 +868,8 @@ clean:
 	rm -f $(RUNTIME_DIR)/_rt_base.o
 	rm -f $(RUNTIME_TCC_OBJ)
 	rm -f $(BOOTSTRAP_DIR)/*.o $(BOOTSTRAP_DIR)/stradac
-	rm -f $(COMPILER_DIR)/Combined.strada $(COMPILER_DIR)/Combined.c $(COMPILER_DIR)/Combined_stage1.c
+	rm -f $(COMPILER_DIR)/Combined.strada $(COMPILER_DIR)/Combined.c $(COMPILER_DIR)/Combined_stage1.c $(COMPILER_DIR)/Combined.o
+	rm -rf compiler/shards
 	rm -f $(COMPILER_DIR)/*.o
 	rm -f stradac_stage1
 	rm -f $(EXAMPLES_DIR)/*.c $(EXAMPLES_DIR)/*.o

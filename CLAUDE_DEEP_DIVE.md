@@ -3600,3 +3600,20 @@ Results (callgrind, -O2): bench_oop_so 2,569,025,765 -> 2,350,897,008 (-8.5%); b
 Inlining trap found on the way: the new `strada_hash_set_ss_take` caller made gcc stop inlining `hash_get_slot` (several callers) and `arena_release_backbone` (one caller), +2.4% on bench_gc. Both are now `always_inline`.
 
 Test: `t/bugfix_tests/literal_key_slot_cache.strada` (two layouts through one site, delete and re-add, missing key, hash variable, reference and weak values, tied hash, many objects).
+
+## Sharded C output (`--split-dir`, `--split-main`, 2026-12-11)
+
+`stradac --split-dir DIR` writes `DIR/shard_00.c` (preamble, globals, `main()`,
+init, OOP registration, anonymous functions) and `shard_01..24.c`, and returns a
+stub for the output file. Functions are collected per function in
+`gen_program` (CodeGenStmt.strada: `split_fn_codes`, `split_fn_pkgs` = bucket
+key, `split_fn_c0` = must stay in shard 0) and bucketed in `get_output`
+(CodeGen.strada) by `djb2_hash_32(key) % 24`. Each shard gets a header with only
+the prototypes, globals, auto-externs and anonymous-function prototypes its body
+mentions (`shard_c_idents` + the `split_*_map` tables); `write_shard_if_changed`
+keeps unchanged files' mtimes. Pinned to shard 0: `main`, functions from `use`d
+modules, extern and async functions, any function with a `__C__` block, every
+function of a package that has one of those, and (without `--split-main`)
+package main. `--split-main` buckets package main's functions by
+`main::NAME`; the Makefile builds `./stradac` this way. The driver uses plain
+`--split-dir` for `--shared` builds of sources over 128 KB.

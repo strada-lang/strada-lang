@@ -399,7 +399,7 @@ func ast_needs_stack_trace(scalar $ast) int {
     return 0;
 }
 
-func compile(str $source, str $filename, int $debug_info, int $show_timing, int $show_warnings, int $strict_types, int $enable_profiling, int $enable_stack_trace, int $full_profile, scalar $lib_paths, scalar $lib_paths_low, scalar $implicit_objs, scalar $implicit_archs, scalar $implicit_libs, int $module_only_mode, str $module_target, int $check_only, scalar $pp_defines, str $output_file, int $verbose, str $split_dir, scalar $gil_cfg) str {
+func compile(str $source, str $filename, int $debug_info, int $show_timing, int $show_warnings, int $strict_types, int $enable_profiling, int $enable_stack_trace, int $full_profile, scalar $lib_paths, scalar $lib_paths_low, scalar $implicit_objs, scalar $implicit_archs, scalar $implicit_libs, int $module_only_mode, str $module_target, int $check_only, scalar $pp_defines, str $output_file, int $verbose, str $split_dir, scalar $gil_cfg, int $split_main) str {
     my num $t0 = 0.0;
     my num $t1 = 0.0;
 
@@ -466,6 +466,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
     $ast->{"module_only_mode"} = $module_only_mode;
     $ast->{"module_target"} = $module_target;
     $ast->{"split_dir"} = $split_dir;
+    $ast->{"split_main"} = $split_main;
     $ast->{"gil_off"} = $gil_cfg->{"off"} + 0;
     $ast->{"gil_interval_us"} = $gil_cfg->{"interval_us"} + 0;
     $ast->{"gil_polls"} = $gil_cfg->{"polls"} + 0;
@@ -617,6 +618,7 @@ func main() int {
     my int $module_only_mode = 0;
     my str $module_target = "";
     my str $split_dir = "";
+    my int $split_main = 0;
     # Start from 0 — @ARGV excludes program name (Perl-style)
     # For bootstrap compatibility, also skip if ARGV[0] looks like program name
     my int $i = 0;
@@ -783,6 +785,11 @@ func main() int {
         } elsif ($arg eq "--split-dir") {
             $i = $i + 1;
             if ($i < $arg_count) { $split_dir = $ARGV[$i]; }
+        } elsif ($arg eq "--split-main") {
+            # With --split-dir: spread package main's functions over the
+            # shards too (by function name). For programs with no file-level
+            # variables and no __C__ blocks outside functions (the compiler).
+            $split_main = 1;
         } elsif ($arg eq "-h" || $arg eq "--help") {
             print_usage();
             return 0;
@@ -857,7 +864,7 @@ func main() int {
     # Compile (pass lib paths, CLI-implicit imports, and module-only settings)
     my str $diag_name = $input_file;
     if (length($source_name) > 0) { $diag_name = $source_name; }
-    my str $code = compile($source, $diag_name, $debug_info, $show_timing, $show_warnings, $strict_types, $enable_profiling, $enable_stack_trace, $full_profile, \@lib_paths, \@lib_paths_low, \@implicit_objs, \@implicit_archs, \@implicit_libs, $module_only_mode, $module_target, $check_only, \@pp_defines, $output_file, $verbose, $split_dir, \%gil_cfg);
+    my str $code = compile($source, $diag_name, $debug_info, $show_timing, $show_warnings, $strict_types, $enable_profiling, $enable_stack_trace, $full_profile, \@lib_paths, \@lib_paths_low, \@implicit_objs, \@implicit_archs, \@implicit_libs, $module_only_mode, $module_target, $check_only, \@pp_defines, $output_file, $verbose, $split_dir, \%gil_cfg, $split_main);
 
     if ($check_only == 1) {
         return 0;

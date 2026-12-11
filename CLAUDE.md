@@ -77,8 +77,26 @@ its own garbage more often, with the same machine code and about the same time
 function went from 750 KB of C to 205 KB, gcc `-O0` on `Combined.c` from 15 s to
 9 s, `-O1` from 442 s to 355 s, with unchanged compiler output. The `-O1` peak
 barely moved (4.4 -> 4.1 GB): gcc holds the whole translation unit's optimized
-bodies at once, so only compiling the compiler as several C files would lower
-it. Keep new code out of the big chains: add a helper per branch.
+bodies at once. Keep new code out of the big chains: add a helper per branch.
+
+**The compiler is built as 25 C files (2026-12-11)**: stage 2 runs
+`stradac_stage1 --split-dir compiler/shards --split-main` and the Makefile
+compiles the shards in parallel (`STRADAC_JOBS`, default nproc; a sub-make,
+since the shard list is in `compiler/shards/shards.txt`), objects in
+`compiler/shards/obj<level>/`. `--split-main` lets the existing `--split-dir`
+sharding (made for large `--shared` libraries) move package main's functions
+out of `shard_00` and bucket them by a hash of the function name; without it
+every package-main function stays in `shard_00`, as before. Use it only for
+programs without file-level variables or `__C__` blocks outside functions.
+`shard_00` keeps `main()`, the globals and init. Uncached `-O1` build: 335 s,
+largest gcc 0.53 GB (single file: 355 s, 4.1 GB); `-O0`: about 11 s for the
+shards on 2 cores. The `-O1` compiler compiles its own source in 5.2 s, the
+`-O0` one in 7.4 s. A shard is rewritten only when its content changes, so a
+compiler edit recompiles only the shards that hold changed functions.
+`compiler/Combined.c` (one file) is now made only for `make quick` and
+`make update-bootstrap`. Bootstrap trap found on the way: the frozen bootstrap
+passes `split`'s pattern and string to the runtime swapped, so
+`shard_c_idents` (CodeGen.strada) probes the order once (`split(",", "a,b")`).
 
 **`QUICK` environment variable (opt-in; unset/empty/`0` = off)** — test-suite
 shortcuts that change *what gets exercised*, so they are never the default:

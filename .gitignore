@@ -121,3 +121,4 @@ runtime/perla_stash.c
 *.smeta
 __pycache__/
 lib/strada_config.inc
+compiler/shards/

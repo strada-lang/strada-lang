@@ -6420,6 +6420,7 @@ func gen_program(scalar $cg, scalar $program) void {
     if (defined($program->{"split_dir"}) && length("" . $program->{"split_dir"}) > 0
         && ($program->{"import_lib_count"} + 0) == 0 && $cg->{"module_only_mode"} == 0) {
         $cg->{"split_dir"} = "" . $program->{"split_dir"};
+        $cg->{"split_main"} = $program->{"split_main"} + 0;
     }
 
     # Store method modifiers
@@ -7189,6 +7190,7 @@ func gen_program(scalar $cg, scalar $program) void {
     my array @split_codes = ();
     my array @split_pkgs = ();
     my array @split_c0 = ();
+    my array @split_keys = ();
 
     $i = 0;
     while ($i < $program->{"function_count"}) {
@@ -7222,14 +7224,23 @@ func gen_program(scalar $cg, scalar $program) void {
         if ($doing_split == 1 && $emitted_fn == 1) {
             my str $fcode = sb_to_string($cg->{"output_sb"});
             my int $is_c0 = 0;
+            my int $in_main = 0;
+            if (length($fn_pkg) == 0 || $fn_pkg eq "main") { $in_main = 1; }
+            my str $bkey = $fn_pkg;
             if (($fn->{"from_use"} + 0) != 0 || $fn->{"name"} eq "main"
                 || $fn_type == NODE_EXTERN_FUNC() || $fn_type == NODE_ASYNC_FUNC()
-                || length($fn_pkg) == 0 || $fn_pkg eq "main"
                 || index($fcode, "/* Begin __C__ block */") >= 0) {
                 $is_c0 = 1;
+            } elsif ($in_main == 1) {
+                # --split-main: bucket package main's functions by name.
+                if (($cg->{"split_main"} + 0) == 1) {
+                    $bkey = "main::" . $fn->{"name"};
+                } else {
+                    $is_c0 = 1;
+                }
             }
             push(@split_codes, $fcode);
-            push(@split_pkgs, $fn_pkg);
+            push(@split_pkgs, $bkey);
             push(@split_c0, $is_c0);
             sb_clear($cg->{"output_sb"});
         }
