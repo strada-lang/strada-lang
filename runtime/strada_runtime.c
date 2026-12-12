@@ -31603,6 +31603,7 @@ StradaValue* strada_setproctitle(StradaValue *title_val) {
         /* Keep our own reference: valgrind does not count libc's `environ` as
          * a root at exit, so without this the copy is reported as lost. */
         strada_moved_environ = moved;
+        (void)strada_moved_environ;   /* kept reachable for leak checkers; clang: set but not used */
         strada_environ_moved = 1;
     }
 

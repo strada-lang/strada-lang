@@ -132,8 +132,10 @@ endif
 # GCC-specific flags (not available on clang/macOS)
 CFLAGS_GCC = -Wno-unused-but-set-variable
 # Detect compiler and set appropriate flags
+# clang: the generated C writes conditions as ((a == b)), which clang reports
+# as -Wparentheses-equality.
 ifeq ($(CC_IS_CLANG),1)
-CFLAGS = $(CFLAGS_BASE)
+CFLAGS = $(CFLAGS_BASE) -Wno-parentheses-equality
 else
 CFLAGS = $(CFLAGS_BASE) $(CFLAGS_GCC)
 endif

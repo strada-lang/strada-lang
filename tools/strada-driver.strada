@@ -993,6 +993,9 @@ func build_gcc_flags() array {
         # time, much lower peak on large generated C (the compiler's own
         # Combined.c at -O1: 4.4 GB -> 2.5 GB).
         @f = (@f, "--param", "ggc-min-expand=20", "--param", "ggc-min-heapsize=32768");
+    } else {
+        # the generated C writes conditions as ((a == b))
+        @f = (@f, "-Wno-parentheses-equality");
     }
     if ($IS_DARWIN == 1) { @f = (@f, "-Wno-unused-value"); }
     my int $egf = 0;

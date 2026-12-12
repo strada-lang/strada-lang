@@ -24,7 +24,7 @@ UNAME_S := $(shell uname -s)
 CFLAGS = -O2 -I$(RUNTIME_DIR)
 # macOS clang emits -Wunused-value noise on generated statement expressions.
 ifeq ($(UNAME_S),Darwin)
-CFLAGS += -Wno-unused-value
+CFLAGS += -Wno-unused-value -Wno-parentheses-equality
 endif
 LDFLAGS = -rdynamic -ldl -lm -lpthread
 
