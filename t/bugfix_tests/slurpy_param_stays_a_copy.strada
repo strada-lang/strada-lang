@@ -1,0 +1,95 @@
+# EXPECT: 1,2,3 a=1,b=2 | 6 3 ab | odd many | 1,2,3 a=1,b=2 | 1,2,3 a=1,b=2
+# An `array @p` / `hash %p` parameter is a copy of the arguments (Perl).
+# When a function only reads the parameter the compiler hands the caller's
+# array or hash over without copying (slurpy pass-through, 2026-12-12), and
+# a hash is copied once instead of being turned into pairs and back. Every
+# way of changing the parameter must still leave the caller's data alone,
+# and the read-only functions must see the right values.
+func show_a(array @x) str { return join(",", @x); }
+func show_h(hash %x) str { return join(",", map { $_ . "=" . $x{$_} } sort(keys(%x))); }
+
+# --- writers: each must work on a copy
+func w_push(array @p) int { push(@p, 9); return scalar(@p); }
+func w_elem(array @p) int { $p[0] = 99; return 1; }
+func w_assign(array @p) int { @p = (7); return 1; }
+func w_shift(array @p) scalar { return shift(@p); }
+func w_alias(array @p) int { foreach my $v (@p) { $v = $v * 10; } return 1; }
+func w_topic(array @p) int { foreach (@p) { $_ = 0; } return 1; }
+func w_map(array @p) int { my @r = map { $_ = 5; $_ } @p; return scalar(@r); }
+func w_ref(array @p) int { my $r = \@p; $r->[1] = 42; return 1; }
+func w_closure(array @p) int { my $f = func () { $p[2] = 0; return 1; }; return $f->(); }
+func w_sort(array @p) int { @p = reverse(@p); return 1; }
+func w_incr(array @p) int { $p[0]++; return 1; }
+func w_subst(array @p) int { $p[0] =~ s/1/x/; return 1; }
+func w_ret(array @p) array { return @p; }
+func w_splice(array @p) int { splice(@p, 0, 1); return 1; }
+func h_store(hash %p) int { $p{"a"} = 100; return 1; }
+func h_new(hash %p) int { $p{"z"} = 1; return 1; }
+func h_delete(hash %p) int { delete($p{"a"}); return 1; }
+func h_clear(hash %p) int { %p = (); return 1; }
+func h_ref(hash %p) int { my $r = \%p; $r->{"b"} = 0; return 1; }
+func h_nested(hash %p) int { $p{"n"}{"deep"} = 1; return 1; }
+func h_closure(hash %p) int { my $f = func () { $p{"a"} = 5; return 1; }; return $f->(); }
+func h_each(hash %p) int { my ($k, $v) = each(%p); return 1; }
+func h_incr(hash %p) int { $p{"a"}++; $p{"b"} .= "x"; return 1; }
+
+# --- readers: may use the caller's container directly
+func r_sum(array @p) int { my int $t = 0; foreach my $v (@p) { $t += $v; } return $t; }
+func r_count(int $skip, array @p) int { return scalar(@p); }
+func r_keys(hash %p) str { return join("", sort(keys(%p))); }
+func r_get(str $k, hash %p) scalar { return $p{$k}; }
+func r_chain(hash %p) str { return r_keys(%p); }
+func only_one(int $x) int { return $x; }
+
+package K;
+func new() scalar { my %s = (); return bless(\%s, "K"); }
+func opts(scalar $self, hash %o) int { return scalar(keys(%o)); }
+
+package main;
+func died(scalar $fn) str {
+    my str $r = "fine";
+    try { $fn->(); } catch ($e) {
+        if (index("" . $e, "Odd name/value argument") >= 0) { $r = "odd"; }
+        if (index("" . $e, "Too many arguments") >= 0) { $r = "many"; }
+    }
+    return $r;
+}
+
+func main() int {
+    my array @a = (1, 2, 3);
+    my hash %h = ("a" => 1, "b" => 2);
+    my scalar $ar = \@a;
+    my scalar $hr = \%h;
+
+    w_push(@a); w_elem(@a); w_assign(@a); w_shift(@a); w_alias(@a); w_topic(@a); w_map(@a);
+    w_ref(@a); w_closure(@a); w_sort(@a); w_incr(@a); w_subst(@a); w_splice(@a);
+    my array @back = w_ret(@a);
+    $back[0] = 77;
+    foreach my $bv (w_ret(@a)) { $bv = 0; }
+    h_store(%h); h_new(%h); h_delete(%h); h_clear(%h); h_ref(%h); h_nested(%h); h_closure(%h); h_each(%h); h_incr(%h);
+    my str $s1 = show_a(@a) . " " . show_h(%h);
+
+    my str $s2 = r_sum(@a) . " " . r_count(0, @a) . " " . r_keys(%h);
+    if (r_get("b", %h) != 2 || r_chain(%h) ne "ab" || r_sum(@{$ar}) != 6 || r_keys(%{$hr}) ne "ab") { $s2 = "reader failed"; }
+
+    my scalar $o = K::new();
+    my array @three = (1, 2, 3);
+    my str $s3 = died(func () { $o->opts(@three); }) . " " . died(func () { only_one(@three); });
+    if (died(func () { r_keys(@three); }) ne "odd" || $o->opts(%h) != 2) { $s3 = "odd check failed"; }
+
+    # through references: the same rules
+    w_push(@{$ar}); w_elem(@{$ar}); w_alias(@{$ar}); h_store(%{$hr}); h_clear(%{$hr}); h_incr(%{$hr});
+    my str $s4 = show_a(@a) . " " . show_h(%h);
+
+    # a reader's caller may change its own data afterwards
+    my int $before = r_sum(@a);
+    push(@a, 4);
+    pop(@a);
+    $h{"c"} = 3;
+    delete($h{"c"});
+    my str $s5 = show_a(@a) . " " . show_h(%h);
+    if ($before != 6) { $s5 = "sum changed"; }
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5);
+    return 0;
+}

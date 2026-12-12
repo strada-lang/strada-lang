@@ -2855,6 +2855,7 @@ void strada_args_push_raw(StradaArray *dst, StradaValue *raw);
 void strada_args_fit(StradaValue *args, int min, int max, const char *name);
 void strada_args_fit_n(int64_t got, int min, int max, const char *name);
 StradaValue* strada_array_tail(StradaValue *args, int from);
+StradaValue* strada_slurpy_hash(StradaValue *sl, const char *name, int ro);
 static inline StradaValue* strada_ucall_item(StradaValue *v) {
     if (v == NULL || STRADA_IS_TAGGED_INT(v)) return v;
     if (__builtin_expect(v->type == STRADA_ARRAY || v->type == STRADA_HASH || v->type == STRADA_UNDEF, 0))

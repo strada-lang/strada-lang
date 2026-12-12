@@ -872,7 +872,14 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
         if ($stmt->{"init"}) {
             emit($cg, " = ");
             my scalar $init = $stmt->{"init"};
-            if ($init->{"type"} == NODE_ANON_HASH() && $init->{"pair_count"} == 0) {
+            if ($stmt->{"sl_hash_src"} && $init->{"type"} == NODE_ANON_ARRAY() && ($init->{"element_count"} + 0) == 1) {
+                # A `hash %p` parameter: the arguments as pairs, or one whole
+                # hash the caller passed through (copied once; used as it is
+                # when this function only reads it: slurpy_param_info).
+                emit($cg, "strada_slurpy_hash(");
+                gen_expression($cg, $init->{"elements"}->[0]);
+                emit($cg, ", " . c_str_lit("" . $stmt->{"sl_fname"}) . ", " . ($stmt->{"sl_ro"} + 0) . ")");
+            } elsif ($init->{"type"} == NODE_ANON_HASH() && $init->{"pair_count"} == 0) {
                 emit($cg, "strada_new_hash()");
             } else {
                 my int $init_type = $init->{"type"};
@@ -4092,6 +4099,9 @@ func gen_statement_switch(scalar $cg, scalar $stmt) void {
 }
 
 func gen_statement(scalar $cg, scalar $stmt) void {
+    # The odd-count check of a `hash %p` parameter: strada_slurpy_hash makes
+    # it (see the declaration that follows).
+    if ($stmt->{"sl_check"}) { return; }
     # Emit #line directive for source-level debugging
     emit_line_for_stmt($cg, $stmt);
 

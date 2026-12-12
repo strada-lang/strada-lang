@@ -1329,8 +1329,13 @@ my scalar $f = func ($a, $b) { return $a . $b; };
 $f->(@m);             # $a and $b are @m's two elements
 ```
 
-Flattening copies the elements on every call. In a hot loop, or for a large
-array, pass a reference (`$log->add(\@m)`) and take a `scalar` parameter.
+Flattening copies the elements on every call. Compiled code skips the copy
+for a direct call to a function that only reads its `array @p` / `hash %p`
+parameter when you pass it one whole array or hash (`total(@nums)`,
+`lookup("k", %opts)`). In every other case (methods, closures, a function
+that changes the parameter, several list arguments) the copy is made: in a
+hot loop, or for a large array, pass a reference (`$log->add(\@m)`) and
+take a `scalar` parameter.
 
 
 ### Anonymous Arrays

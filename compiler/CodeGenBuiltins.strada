@@ -10900,6 +10900,30 @@ func gen_user_call(scalar $cg, scalar $expr, str $name) void {
             }
         }
 
+        # Slurpy pass-through (2026-12-12): the only argument reaching a
+        # final `hash %p` is one whole hash, or the only one reaching a
+        # final `array @p` that the function only reads is one whole array.
+        # It is handed over as it is: the callee copies a hash once
+        # (strada_slurpy_hash) unless it only reads it, and reads the
+        # caller's array directly. Only for functions compiled here
+        # (slurpy_pass), in programs without tie.
+        if ($func_info && $is_variadic_call == 1 && $has_spread == 0 && $variadic_param_idx >= 0
+            && $arg_count == $variadic_param_idx + 1 && length("" . $func_info->{"slurpy_pass"}) > 0
+            && ($cg->{"uses_tie"} + 0) == 0) {
+            my scalar $pt_arg = $args->[$variadic_param_idx];
+            my int $pt_t = $pt_arg->{"type"};
+            my int $pt_ok = 0;
+            if ($pt_t == NODE_VARIABLE() || $pt_t == NODE_DEREF_SCALAR()) {
+                my str $pt_sig = "" . $pt_arg->{"sigil"};
+                if ($func_info->{"slurpy_pass"} eq "h" && $pt_sig eq "%") { $pt_ok = 1; }
+                if ($func_info->{"slurpy_pass"} eq "a" && $pt_sig eq "@" && ($func_info->{"slurpy_ro"} + 0) == 1) { $pt_ok = 1; }
+            }
+            if ($pt_ok == 1) {
+                gen_user_call_plain($cg, $expr, $dyn_ctx, $is_dynamic_call, $arg_count, $args, $func_info, $c_name);
+                return;
+            }
+        }
+
         # Variadic call or spread call: pack args into array at call site
         if ($is_variadic_call == 1 || $has_spread == 1) {
             gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, $args, $func_info, $c_name, 0);

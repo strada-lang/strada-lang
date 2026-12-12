@@ -716,7 +716,13 @@ stamp in `docs/ai.html`); users then run
 republish after doc or skill changes.
 
 The skill uses the open Agent Skills format, so the same folder works in
-OpenAI Codex (`~/.agents/skills/` or a repo's `.agents/skills/`). The site's
+OpenAI Codex (`~/.agents/skills/` or a repo's `.agents/skills/`). Google
+Antigravity (2026-12-12, checked with agy 1.5.13): `agy plugin install
+<site>/claude/plugins/strada` converts the Claude Code plugin (it lands in
+`~/.gemini/config/plugins/strada`); `agy plugin validate` rejects the plugin
+and the marketplace as they are (no `plugin.json` at the root), and
+`agy plugin install strada@strada-lang/...` is not accepted, so the page
+tells users to clone the site repo and install the directory. The site's
 one page for all assistants is `docs/ai.html` (Claude Code, Codex, the Claude
 apps, and other tools via `claude/strada/reference/language.md`, which is
 served as raw Markdown because it has no front matter); `docs/claude.html` is
@@ -1734,6 +1740,43 @@ skip)` (`VMChunk.required_param_count`) and calls through `OP_CALL_SPREAD`.
 `OP_DYN_METHOD_CALL` spread for every callee when their mask is nonzero and
 check the count (`vm_args_fit_msg`). There is no fast path yet for a
 function call whose argument is a user call: it always packs.
+
+**Slurpy pass-through (2026-12-12, the user's request: remove the copy
+cost).** Compiled, direct function calls only, for functions compiled in the
+same unit (`slurpy_pass` in the function info), in programs without `tie`:
+when the only argument that reaches the slurpy parameter is one whole
+container (`%h` / `%{$r}` for `hash %p`; `@a` / `@{$r}` for `array @p`),
+the call is an ordinary call that passes the container itself.
+- `hash %p`: the callee's `my hash %p = (@__sl_p)` is one runtime call,
+  `strada_slurpy_hash(sl, name, ro)` (the parser flags the two prelude
+  statements `sl_check` / `sl_hash_src`; `gen_statement` skips the first):
+  the pair list is checked and built as before; a hash is copied once
+  (`strada_hash_from_ref`), or used as it is when the function only reads it.
+- `array @p`: passed through only when the function only reads it.
+- "Only reads it" is `slurpy_param_info` / `sl_unsafe` (CodeGen.strada),
+  stamped at `codegen_register_function`. It refuses on anything not known
+  to be a read: any `__C__` block, an anonymous function or `local` that
+  mentions the parameter, the parameter anywhere in the target of `=` /
+  `op=` / `s///` / `tr///` / `\`, `++`/`--`, a non-declaring list
+  assignment, `return @p` (the caller would get its own array back),
+  `foreach` over it with a loop variable the body writes (or the implicit
+  `$_`), `map`/`grep`/`sort` over it whose block writes `$_`, the mutating
+  builtins (push/pop/shift/unshift/splice/delete/reserve/chomp/chop/each/
+  tie/untie/weaken/bless/4-argument substr/lock_keys), and the whole
+  container handed to a builtin outside a short read-only list. A new
+  write form in the language must be added to `sl_unsafe`.
+- Visible difference from a true copy (accepted by the user): a read-only
+  callee sees a change the caller's container gets while the callee is
+  still running (through a global, say).
+- Methods, closures, imported libraries and the VM always copy.
+- Instructions per call at `-O2` (old rule / new rule before this / now):
+  read-only array of 10: 119 / 1148 / 119; read-only hash of 5: 45 / 6388 /
+  310; writing array: 112 / 1136 / 1136; writing hash: 103 / 6472 / 2023.
+  The 310 is fixed overhead (two cleanup-stack slots, the helper call, an
+  incref/decref), not copying.
+- Test: `t/bugfix_tests/slurpy_param_stays_a_copy.strada` (23 ways of
+  writing the parameter leave the caller's data alone; readers; the odd and
+  too-many errors).
 
 **Migration.** Call sites were swept with a temporary reporting compiler
 before the change. The forms that mean the same under both rules: a

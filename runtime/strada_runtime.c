@@ -33655,6 +33655,38 @@ StradaValue* strada_array_tail(StradaValue *args, int from) {
     return out;
 }
 
+/* The value of a `hash %p` parameter (compiled functions; the VM runs the
+ * parser's statements instead). SL is what the caller passed in the slurpy
+ * slot (borrowed):
+ *   - the flat argument list: an odd count is Perl's "Odd name/value
+ *     argument" error, otherwise a new hash of the pairs;
+ *   - one whole hash, handed over as it is by a caller that passed nothing
+ *     else there (gen_user_call's slurpy pass-through): copied once, or,
+ *     when the function only reads the parameter (RO), used directly.
+ * Returns an owned hash. */
+StradaValue* strada_slurpy_hash(StradaValue *sl, const char *name, int ro) {
+    StradaValue *h = sl;
+    int depth = 0;
+    while (h && !STRADA_IS_TAGGED_INT(h) && h->type == STRADA_REF && !strada_is_slot_ref(h) && depth++ < 8)
+        h = h->value.rv;
+    if (h && !STRADA_IS_TAGGED_INT(h) && h->type == STRADA_HASH) {
+        if (ro && !(h->meta && h->meta->is_tied) && !(h->flags & STRADA_SVf_IMMORTAL)) {
+            strada_incref(h);
+            return h;
+        }
+        return strada_hash_from_ref(h);
+    }
+    StradaArray *av = (sl && !STRADA_IS_TAGGED_INT(sl)) ? strada_deref_array(sl) : NULL;
+    if (av && (av->size & 1)) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "Odd name/value argument for subroutine '%s'", name ? name : "?");
+        strada_throw(buf);
+    }
+    if (!sl || STRADA_IS_TAGGED_INT(sl)) return strada_new_hash();
+    strada_incref(sl);
+    return strada_hash_from_flat_array(sl);
+}
+
 /* Entry points that objects built by the compilers of 2026-11-26 (commits
  * 70b665c..ae9f7ba) refer to. Those compilers asked the dispatch whether a
  * method was declared `array`; the rule is now carried by the value. Kept

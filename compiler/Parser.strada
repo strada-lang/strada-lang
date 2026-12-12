@@ -964,11 +964,16 @@ func parser_slurpy_params(scalar $fn, str $shown_name) void {
     ast_add_statement($sl_then, ast_new_throw(ast_new_str_literal("Odd name/value argument for subroutine '" . $shown_name . "'")));
     my scalar $sl_if = ast_new_if_stmt($sl_cond, $sl_then);
     ast_set_line($sl_if, $sl_line);
+    # compiled code makes the check and the hash in one runtime call
+    # (strada_slurpy_hash, see CodeGenStmt); the VM runs these statements
+    $sl_if->{"sl_check"} = 1;
     my scalar $sl_list = ast_new_anon_array();
     $sl_list->{"is_list"} = 1;
     ast_add_array_elem($sl_list, ast_new_variable($sl_aname, "@"));
     my scalar $sl_decl = ast_new_var_decl($sl_hname, TYPE_HASH(), "%");
     $sl_decl->{"init"} = $sl_list;
+    $sl_decl->{"sl_hash_src"} = 1;
+    $sl_decl->{"sl_fname"} = $shown_name;
     if ($sl_et > 0) {
         $sl_decl->{"elem_type"} = $sl_et;
         if (length($sl_ec) > 0) { $sl_decl->{"elem_class"} = $sl_ec; }
