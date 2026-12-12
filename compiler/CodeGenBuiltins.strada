@@ -9513,7 +9513,7 @@ func arg_is_trivially_pure(scalar $cg, scalar $expr) int {
     my int $t = $expr->{"type"};
     if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() ||
         $t == NODE_STR_LITERAL() || $t == NODE_UNDEF() ||
-        $t == NODE_ANON_FUNC()) {
+        $t == NODE_ANON_FUNC() || $t == NODE_C_TEMP()) {
         return 1;
     }
     if ($t == NODE_VARIABLE() && $expr->{"sigil"} eq "$" &&
@@ -9753,7 +9753,139 @@ func gen_user_call_is_extern(scalar $cg, int $arg_count, scalar $args, scalar $f
 }
 
 # Split out of gen_user_call (keeps gcc's memory per function down).
-func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_call, int $variadic_param_idx, int $is_variadic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name) void {
+# Perl argument passing (2026-12-12): can this argument of a user call be a
+# list? 0 = one value (a reference too); 1 = a list by its form (@a, %h,
+# @{...}, a list literal, a range or slice, map/grep/sort, split/keys/...,
+# a call to a function declared `array`, an explicit ...spread); 2 = the
+# result of a user function, method or closure call, a list only if its
+# `return` was one (known when it has run). Looks only: it changes nothing
+# on the node (array_flatten_kind does).
+func arg_list_cap(scalar $cg, scalar $arg) int {
+    if (!$arg) { return 0; }
+    my int $lc_t = $arg->{"type"};
+    if ($lc_t == NODE_C_TEMP()) {
+        if ($arg->{"ct_cand"}) { return 2; }
+        return 0;
+    }
+    if ($lc_t == NODE_SPREAD()) { return 1; }
+    if (($lc_t == NODE_VARIABLE() || $lc_t == NODE_DEREF_SCALAR()) && ($arg->{"sigil"} eq "@" || $arg->{"sigil"} eq "%")) { return 1; }
+    if ($lc_t == NODE_ANON_ARRAY() && $arg->{"is_list"} == 1) { return 1; }
+    if ($lc_t == NODE_ANON_HASH() && $arg->{"is_empty_list"}) { return 1; }
+    if ($lc_t == NODE_RANGE() || $lc_t == NODE_ARRAY_SLICE() || $lc_t == NODE_HASH_SLICE()) { return 1; }
+    if ($lc_t == NODE_MAP() || $lc_t == NODE_GREP() || $lc_t == NODE_SORT()) { return 1; }
+    if ($lc_t == NODE_BINARY_OP()) {
+        if ($arg->{"list_or_empty"} || sem_is_or_empty($arg) == 1) { return 1; }
+        if ($arg->{"op"} eq "x" && $arg->{"left"}->{"type"} == NODE_ANON_ARRAY() && $arg->{"left"}->{"is_list"}) { return 1; }
+        return 0;
+    }
+    if ($lc_t == NODE_TERNARY()) {
+        if ($arg->{"list_tern"} || tern_branch_is_list($cg, $arg) == 1) { return 1; }
+        return 0;
+    }
+    if ($lc_t == NODE_METHOD_CALL() || $lc_t == NODE_DYN_METHOD_CALL() || $lc_t == NODE_SUPER_CALL() || $lc_t == NODE_CLOSURE_CALL()) {
+        if (cg_ucall_kind($cg, $arg) == 0) { return 0; }
+        return 2;
+    }
+    if ($lc_t == NODE_CALL()) {
+        if ($arg->{"scalar_ctx"}) { return 0; }
+        my str $lc_nm = "" . $arg->{"name"};
+        if (length($lc_nm) > 6 && substr($lc_nm, 0, 6) eq "core::") {
+            $lc_nm = "sys::" . substr($lc_nm, 6, length($lc_nm) - 6);
+        }
+        if ($lc_nm eq "split" || $lc_nm eq "keys" || $lc_nm eq "values" || $lc_nm eq "reverse"
+            || $lc_nm eq "sys::split" || $lc_nm eq "sys::keys" || $lc_nm eq "sys::values" || $lc_nm eq "sys::reverse"
+            || $lc_nm eq "sort" || $lc_nm eq "nsort" || $lc_nm eq "captures" || $lc_nm eq "glob" || $lc_nm eq "sys::unpack") {
+            return 1;
+        }
+        my int $lc_rt = resolve_call_return_type($cg, $arg->{"name"});
+        if ($lc_rt == TYPE_ARRAY()) { return 1; }
+        if ($lc_rt == TYPE_DYNAMIC()) { return 2; }
+        if (($lc_rt == TYPE_SCALAR() || $lc_rt == TYPE_HASH()) && cg_ucall_kind($cg, $arg) == 1) { return 2; }
+    }
+    return 0;
+}
+
+# The parameters before a slurpy one that have no default: the fewest items
+# a call must supply.
+func call_required_count(scalar $func_info, int $fixed_n) int {
+    my int $rq_n = 0;
+    my scalar $rq_params = $func_info->{"params"};
+    my int $rq_i = 0;
+    while ($rq_i < $fixed_n) {
+        if ($rq_params->[$rq_i]->{"has_default"} != 1) { $rq_n = $rq_i + 1; }
+        $rq_i = $rq_i + 1;
+    }
+    return $rq_n;
+}
+
+# A call whose only possibly-list arguments are results of user calls. The
+# arguments that take scalar parameters are evaluated once into C
+# temporaries; if one of the calls returned a list the arguments are packed
+# and handed out (the flat path), otherwise the ordinary call is made.
+func gen_user_call_cand(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_call, int $variadic_param_idx, int $is_variadic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name) void {
+    my int $cc_zone = $arg_count;
+    my int $cc_fixed = $func_info->{"param_count"} + 0;
+    if ($is_variadic_call == 1) {
+        $cc_fixed = $variadic_param_idx;
+        if ($cc_fixed < 0) { $cc_fixed = 0; }
+        if ($cc_zone > $cc_fixed) { $cc_zone = $cc_fixed; }
+    }
+    my str $cc_tm = next_tmps_var($cg);
+    my str $cc_uid = substr($cc_tm, 5, length($cc_tm) - 5);
+    my array @cc_nodes = ();
+    my str $cc_test = "";
+    emit($cg, "({ size_t " . $cc_tm . " = strada_tmps_mark(); ");
+    my int $cc_i = 0;
+    while ($cc_i < $arg_count) {
+        my scalar $cc_arg = $args->[$cc_i];
+        if ($cc_i >= $cc_zone) {
+            push(@cc_nodes, $cc_arg);
+            $cc_i = $cc_i + 1;
+            next;
+        }
+        my str $cc_name = "__ca" . $cc_uid . "_" . $cc_i;
+        my int $cc_cap = arg_list_cap($cg, $cc_arg);
+        emit($cg, "StradaValue *" . $cc_name . " = ");
+        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $cc_arg) == 1 && expr_is_always_tagged_int($cg, $cc_arg) == 0) {
+            emit($cg, "strada_mortal(");
+            gen_expression($cg, $cc_arg);
+            emit($cg, "); ");
+        } elsif ($cg->{"cleanup_enabled"} == 1 && arg_is_trivially_pure($cg, $cc_arg) == 0 && expr_is_always_tagged_int($cg, $cc_arg) == 0) {
+            emit($cg, "strada_mortal_copy(");
+            gen_expression($cg, $cc_arg);
+            emit($cg, "); ");
+        } else {
+            gen_expression($cg, $cc_arg);
+            emit($cg, "; ");
+        }
+        my scalar $cc_node = ast_new_node(NODE_C_TEMP());
+        $cc_node->{"c_name"} = $cc_name;
+        if ($cc_cap == 2) {
+            $cc_node->{"ct_cand"} = 1;
+            if (length($cc_test) > 0) { $cc_test = $cc_test . " || "; }
+            $cc_test = $cc_test . "strada_arg_is_list(" . $cc_name . ")";
+        }
+        push(@cc_nodes, $cc_node);
+        $cc_i = $cc_i + 1;
+    }
+    emit($cg, "StradaValue *__cr" . $cc_uid . " = __builtin_expect(" . $cc_test . ", 0) ? ");
+    gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, \@cc_nodes, $func_info, $c_name, 1);
+    emit($cg, " : ");
+    my int $cc_min = call_required_count($func_info, $cc_fixed);
+    if ($arg_count < $cc_min || ($is_variadic_call == 0 && $arg_count > $cc_fixed)) {
+        # no list among them: the count is the one written, and it is wrong
+        my int $cc_max = $cc_fixed;
+        if ($is_variadic_call == 1) { $cc_max = -1; }
+        emit($cg, "(strada_args_fit_n(" . $arg_count . ", " . $cc_min . ", " . $cc_max . ", " . c_str_lit("" . $expr->{"name"}) . "), strada_undef_static())");
+    } elsif ($is_variadic_call == 1) {
+        gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, \@cc_nodes, $func_info, $c_name, 0);
+    } else {
+        gen_user_call_plain($cg, $expr, $dyn_ctx, $is_dynamic_call, $arg_count, \@cc_nodes, $func_info, $c_name);
+    }
+    emit($cg, "; strada_tmps_free(" . $cc_tm . "); __cr" . $cc_uid . "; })");
+}
+
+func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_call, int $variadic_param_idx, int $is_variadic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name, int $flat_all) void {
     if ($variadic_param_idx < 0) {
         $variadic_param_idx = 0;
     }
@@ -9769,7 +9901,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
     my str $va_tm = next_tmps_var($cg);
     emit($cg, "({ size_t " . $va_tm . " = strada_tmps_mark(); ");
     my int $va_fixed_count = 0;
-    if ($is_variadic_call == 1) {
+    if ($is_variadic_call == 1 && $flat_all == 0) {
         $va_fixed_count = $variadic_param_idx;
     }
     my int $f_i = 0;
@@ -9825,7 +9957,35 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
     my int $a = $va_fixed_count;
     while ($a < $arg_count) {
         my scalar $arg = $args->[$a];
-        if (hash_list_arg($arg)) {
+        # An argument that fills scalar parameters (the flat path): a list
+        # by its form is spread, a user call's result is spread if it is a
+        # list, anything else is one item. The arguments of a slurpy
+        # parameter keep the variadic rule below.
+        my int $fa_mode = 0;
+        if ($flat_all == 1 && ($is_variadic_call == 0 || $a < $variadic_param_idx)) {
+            my int $fa_cap = arg_list_cap($cg, $arg);
+            if ($fa_cap == 0) { $fa_mode = 1; }
+            elsif ($fa_cap == 2) { $fa_mode = 2; }
+        }
+        if ($fa_mode == 2) {
+            if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $arg) == 1 && expr_is_always_tagged_int($cg, $arg) == 0) {
+                emit($cg, "{ StradaValue *__raw = strada_mortal(");
+                gen_expression($cg, $arg);
+                emit($cg, "); strada_args_push_raw(strada_deref_array(__va_arr), __raw); } ");
+            } else {
+                emit($cg, "strada_args_push_raw(strada_deref_array(__va_arr), ");
+                gen_expression($cg, $arg);
+                emit($cg, "); ");
+            }
+        } elsif ($fa_mode == 1) {
+            if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $arg) == 1) {
+                emit($cg, "strada_array_push_take(strada_deref_array(__va_arr), ");
+            } else {
+                emit($cg, "strada_array_push(strada_deref_array(__va_arr), ");
+            }
+            gen_expression($cg, $arg);
+            emit($cg, "); ");
+        } elsif (hash_list_arg($arg)) {
             # f(%h) / f(...%h): the hash's key/value pairs
             emit_hash_pairs_append($cg, "strada_deref_array(__va_arr)", hash_list_arg($arg));
         } elsif ($arg->{"type"} == NODE_SPREAD()) {
@@ -9862,10 +10022,18 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
         $a = $a + 1;
     }
 
-    if ($is_variadic_call == 0 && $func_info) {
-        # Spread call to a fixed-arity function: unpack __va_arr into positional params
+    if (($is_variadic_call == 0 || $flat_all == 1) && $func_info) {
+        # The flat argument list is handed out: the scalar parameters take
+        # the items in order, a slurpy parameter the rest. A list that does
+        # not fit is an error (Perl).
         my int $fpc = $func_info->{"param_count"} + 0;
+        my int $fl_max = $fpc;
+        if ($is_variadic_call == 1) {
+            $fpc = $variadic_param_idx;
+            $fl_max = -1;
+        }
         my scalar $fparams = $func_info->{"params"};
+        emit($cg, "strada_args_fit(__va_arr, " . call_required_count($func_info, $fpc) . ", " . $fl_max . ", " . c_str_lit("" . $expr->{"name"}) . "); ");
         emit($cg, "StradaArray *__va_av = strada_deref_array(__va_arr); ");
         for (my int $fp = 0; $fp < $fpc; $fp = $fp + 1) {
             my scalar $fparam = $fparams->[$fp];
@@ -9896,6 +10064,9 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
                 emit($cg, "strada_stack_line_il(" . $__cl_linesp . "); ");
             }
         }
+        if ($is_variadic_call == 1 && $fpc > 0) {
+            emit($cg, "StradaValue *__va_tail = strada_mortal(strada_array_tail(__va_arr, " . $fpc . ")); ");
+        }
         if ($returns_void == 0) {
             emit($cg, "StradaValue *__va_result = ");
         }
@@ -9903,6 +10074,10 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
         for (my int $fp2 = 0; $fp2 < $fpc; $fp2 = $fp2 + 1) {
             if ($fp2 > 0) { emit($cg, ", "); }
             emit($cg, "__sp_p" . $fp2);
+        }
+        if ($is_variadic_call == 1) {
+            if ($fpc > 0) { emit($cg, ", __va_tail"); }
+            else { emit($cg, "__va_arr"); }
         }
         emit($cg, "); ");
         emit($cg, "strada_tmps_free(" . $va_tm . "); ");
@@ -10695,12 +10870,63 @@ func gen_user_call(scalar $cg, scalar $expr, str $name) void {
             }
         }
 
+        # Perl argument passing: an argument that fills scalar parameters
+        # may be a list. One that is a list by its form sends the call down
+        # the flat path; one that is the result of a user call is checked
+        # when it has run (gen_user_call_cand).
+        if ($func_info) {
+            my int $pf_zone = $arg_count;
+            if ($is_variadic_call == 1) {
+                my int $pf_vi = $variadic_param_idx;
+                if ($pf_vi < 0) { $pf_vi = 0; }
+                if ($pf_zone > $pf_vi) { $pf_zone = $pf_vi; }
+            }
+            my int $pf_static = 0;
+            my int $pf_cand = 0;
+            my int $pf_i = 0;
+            while ($pf_i < $pf_zone) {
+                my int $pf_cap = arg_list_cap($cg, $args->[$pf_i]);
+                if ($pf_cap == 1) { $pf_static = 1; }
+                elsif ($pf_cap == 2) { $pf_cand = 1; }
+                $pf_i = $pf_i + 1;
+            }
+            if ($pf_static == 1) {
+                gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, $args, $func_info, $c_name, 1);
+                return;
+            }
+            if ($pf_cand == 1) {
+                gen_user_call_cand($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, $args, $func_info, $c_name);
+                return;
+            }
+        }
+
         # Variadic call or spread call: pack args into array at call site
         if ($is_variadic_call == 1 || $has_spread == 1) {
-            gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, $args, $func_info, $c_name);
+            gen_user_call_is_variadic_call($cg, $expr, $dyn_ctx, $is_dynamic_call, $variadic_param_idx, $is_variadic_call, $arg_count, $args, $func_info, $c_name, 0);
             return;
         }
 
+        gen_user_call_plain($cg, $expr, $dyn_ctx, $is_dynamic_call, $arg_count, $args, $func_info, $c_name);
+        return;
+}
+
+# The ordinary call: every argument is one value and takes its parameter.
+func gen_user_call_plain(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name) void {
+        # Every argument here is one item, so the count is the one written.
+        # (Semantic reports it when it can see that; an argument such as a
+        # runtime builtin call is only known here to be one value.)
+        if ($func_info && ($func_info->{"is_variadic"} + 0) != 1 && ($func_info->{"is_extern"} + 0) != 1
+            && ($func_info->{"return_type"} + 0) > 0 && reftype($func_info->{"params"}) eq "ARRAY") {
+            my int $pl_pc = $func_info->{"param_count"} + 0;
+            my int $pl_min = call_required_count($func_info, $pl_pc);
+            my int $pl_line = $expr->{"line"} + 0;
+            if ($arg_count > $pl_pc) {
+                die($cg->{"filename"} . ":" . $pl_line . ": error: too many arguments to '" . $expr->{"name"} . "': expected " . $pl_pc . ", got " . $arg_count);
+            }
+            if ($arg_count < $pl_min) {
+                die($cg->{"filename"} . ":" . $pl_line . ": error: too few arguments to '" . $expr->{"name"} . "': expected " . $pl_min . ", got " . $arg_count);
+            }
+        }
         # Check if any arguments need temp cleanup or LTR evaluation order
         # (hoist only up to $last_impure_idx when impure args exist)
         my int $needs_temps = 0;

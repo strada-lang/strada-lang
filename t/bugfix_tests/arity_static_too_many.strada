@@ -1,0 +1,9 @@
+# COMPILE-ERROR: too many arguments to 'one'
+# VM-COMPILE-ERROR: too many arguments to 'one'
+# Too many arguments, each of them one value, to a function without a
+# slurpy parameter: known when compiling.
+func one(int $a) int { return $a; }
+func main() int {
+    say(one(1, 2));
+    return 0;
+}

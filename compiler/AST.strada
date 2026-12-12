@@ -94,6 +94,7 @@ func NODE_LOCAL_DECL() int { return 135; }
 func NODE_CAPTURE_VAR() int { return 136; }
 func NODE_DYN_METHOD_CALL() int { return 137; }
 func NODE_DO_EXPR() int { return 138; }         # value-producing do { } block
+func NODE_C_TEMP() int { return 139; }          # codegen only: a C temporary that already holds an argument (c_name)
 
 # Type constants
 func TYPE_INT() int { return 1; }

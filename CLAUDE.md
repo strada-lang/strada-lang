@@ -1661,6 +1661,96 @@ runs Strada code. Runtime only (`strada_gil_*` / `gil_*` in strada_runtime.c):
   Use ThreadSanitizer: build the runtime and the generated C with
   `-fsanitize=thread` and run under `setarch -R`.
 
+### Perl argument passing (2026-12-12, the user's decision: "follow Perl fully")
+
+**The rule (both backends).** The arguments of every call (function, method,
+closure, method called by name) are one flat list. An array or hash
+argument contributes its elements / pairs; so do a list literal, range,
+slice, `map`/`grep`/`sort`, `split`/`keys`/`values`/`reverse`/`sort`, a call
+to a function declared `array`, an explicit `...spread`, and the result of a
+user function, method or closure call whose `return` was a list. A scalar (a
+reference too) is one item; so is the result of a runtime builtin
+(`core::x()`). Scalar parameters take the items in order. A final
+`array @p` takes the rest and a final `hash %p` takes them as pairs: both
+are COPIES and must be the last parameter (one only; anything else is a
+parse error that says to pass a reference). A list that does not fit is an
+error: "Too many arguments for subroutine 'f' (got 3; expected 2)", "Too
+few arguments ...", "Odd name/value argument for subroutine 'f'" (Perl's
+texts); at compile time when every argument is one value, at run time
+otherwise. `f(...@a)` is the same as `f(@a)` (it used to fill and drop).
+Before this, a fixed parameter received a list argument whole.
+
+**Not changed:** a method or closure call whose arguments are all single
+values and too few leaves the missing parameters undef (Perl would die);
+`main(int $argc, array @argv)` receives the argument array itself
+(`parser_slurpy_params` skips `main`); `@_`-form functions; `extern` C
+functions.
+
+**Front end (shared by both backends).** `parser_slurpy_params`
+(Parser.strada, after a function's body is parsed; named functions,
+anonymous ones, before/after/around hooks): a final `array @p` is marked
+`is_variadic` (+ `slurpy`), so every existing variadic path applies. A final
+`hash %p` becomes the variadic parameter `...@__sl_p` (`slurpy_hash`,
+`sl_elem_type`) and the body starts with
+`if (scalar(@__sl_p) % 2 == 1) { throw "Odd name/value argument ..."; }
+my hash %p = (@__sl_p);`. `parser_container_param_last` is the parse error.
+Semantic: `sem_arg_single` says an argument is certainly one item; the
+"too few / too many arguments" errors are raised only when every argument
+is (`sem_args_all_single`); strict-types argument checks apply up to the
+first argument that may be a list, and check an array/hash argument's
+element type against the slurpy parameter's.
+
+**Compiled.** `arg_list_cap` (CodeGenBuiltins.strada; looks only, unlike
+`array_flatten_kind`): 0 one value, 1 a list by its form, 2 the result of a
+user call (`cg_ucall_kind` 1). `gen_user_call` looks at the arguments that
+fill scalar parameters (all of them, or those before the slurpy one):
+- none can be a list: the call is generated as before (`gen_user_call_plain`;
+  it also raises the located count error Semantic could not, e.g. when an
+  argument is a builtin call). Generated C for such calls is unchanged.
+- one is a list by form: the flat path, `gen_user_call_is_variadic_call`
+  with `flat_all` 1. Every argument is packed into `__va_arr`
+  (`strada_args_push_raw` for user-call results), `strada_args_fit` checks
+  the count, the scalar parameters are read from it (defaults for missing
+  ones) and a slurpy parameter gets `strada_array_tail`.
+- only user-call results can be lists: `gen_user_call_cand` evaluates the
+  arguments once into C temporaries (`NODE_C_TEMP` nodes, a codegen-only
+  AST node) and tests `strada_arg_is_list` on them; a list takes the flat
+  path, otherwise the ordinary call is made. So `f(g())` costs one type
+  check when g returns one value.
+Methods: `method_spread_mask` / `strada_pack_args_cand` mark list arguments
+as before; `oop_resolve_spread` now spreads for every method (it did only
+for list-taking ones) and checks the count against `strada_method_arity`
+(emitted next to `strada_method_register`; -1 = no upper limit).
+Devirtualized calls are not used when an argument can be a list. Closures:
+`strada_closure_call_lists` always spreads and checks `param_count` /
+`fixed_params`. Runtime: `strada_args_fit`, `strada_args_fit_n`,
+`strada_array_tail`, `strada_args_push_raw`, `strada_arg_is_list`.
+
+**VM.** `vm_arg_list_cap` mirrors `arg_list_cap`. A function call with a
+possibly-list argument in the scalar-parameter zone packs the arguments
+(`compile_list_src` + `OP_ARRAY_EXTEND`), runs `BUILTIN_ARGS_FIT(args, fidx,
+skip)` (`VMChunk.required_param_count`) and calls through `OP_CALL_SPREAD`.
+`BUILTIN_METHOD_ARGS_FLAT`, `BUILTIN_CLOSURE_ARGS_FLAT` and
+`OP_DYN_METHOD_CALL` spread for every callee when their mask is nonzero and
+check the count (`vm_args_fit_msg`). There is no fast path yet for a
+function call whose argument is a user call: it always packs.
+
+**Migration.** Call sites were swept with a temporary reporting compiler
+before the change. The forms that mean the same under both rules: a
+`scalar` parameter with `\@a` / `\%h` for anything that is not last, is
+modified by the callee, or is large; the value first and the list last
+(`List::Util::first_idx($value, @list)`); `@{$r}` instead of `$r` into an
+array parameter. The frozen bootstrap is unaffected: `compiler/*.strada`
+has no array or hash parameters. Old objects: a library built by an older
+compiler passes arrays whole to `array @p` parameters; rebuild libraries.
+Tests: `t/arg_rules_test/run.sh` (1354 calls generated with their Perl
+twin, expected output from Perl 5.38; compiled, VM, VM without JIT),
+`t/bugfix_tests/arity_vm_r20.strada`, `arity_static_too_many.strada`,
+`spread_into_fixed_params.strada`, `method_call_scalar_and_args.strada`.
+Found on the way: gcc needs gigabytes for one function with 1354 `try`
+blocks (the generator writes groups of 20 per function), and the frozen
+bootstrap rejects `?:` in some compiler-source positions (use if/else).
+
 ### Variadic Functions and Spread
 
 ```strada
@@ -1687,7 +1777,7 @@ produced garbage when the callee read it as a scalar). Regression:
 `examples/spread_operator.strada`.
 
 Limits: spread is a *call-argument* form only — `(0, ...@a, 9)` in a list
-literal is a parse error. Spread into a **fixed-arity** function fills the
+literal is a parse error. (Since 2026-12-12 a list that does not fit is an error, see above.) Spread into a **fixed-arity** function fills the
 parameters in order (missing ones 0 / undef, extra elements dropped; test
 `t/bugfix_tests/spread_into_fixed_params.strada`). An older note here said it
 reached gcc as "too few arguments"; that was no longer true by 2026-11-26.
@@ -1970,7 +2060,8 @@ compiler:
   - **Compiled: the caller reads by context.** `cg_ucall_kind` (0 not a user call or cannot be a list: builtins by the absence of `sem_fn_key`, functions declared int/num/str/void, `isa`/`can`; 1 methods, closure calls, functions declared scalar/dynamic/hash; 2 functions declared `array`; 3 a scalar-typed user function whose every `return` is one value, `ret_never_list`, stamped by `parse_function` and carried in the function info and `VMChunk.ret_never_list`: its callers emit no wrapper or check at all). The node's `uc_ctx` is set by the consumer before it is generated: 1 a list item (`array_flatten_kind`; `strada_ucall_item` passes a reference or plain value through untouched, no temporary one-item array, and the appending code tests it with `strada_ucall_is_list` instead of `strada_sv_is_array_or_aref`: `flat_pred_name`), 2 the consumer reads the raw result (arguments, `return f()`, a statement, foreach via `strada_ucall_foreach`), 3 an array target (`strada_ucall_array`: a fresh list is taken, a shared one copied, a value is one element), 4 a hash target (`strada_ucall_hash`); unset means one value is wanted and the hook at the top of `gen_expression` wraps the call in `strada_ucall_scalar` (count, or last item). `ucall_mark_list_source` marks list assignments; the same hook marks `map`/`grep`/`sort` input and `sort(...)`/`reverse(...)` arguments, and the arguments of every user call. `scalar(f())` reads f in scalar context. In a program where a function outside package main uses `wantarray` (`ctx_methods`), method and closure calls set the call context around the call.
   - **Arguments.** A call as an argument of a user call is made in list context and passed as it came back: a variadic function flattens it; a method or closure that takes a list gets it spread (`method_cand_mask` + `strada_pack_args_cand`, which looks at the values; `strada_method_call_cs_sp` keeps the call-site cache when nothing turned out to be a list; closures: `strada_closure_call_lists`, also for `$f->(@a)`, which used to pass the array whole); a fixed parameter receives it whole (kept: Perl would flatten it into `@_`).
   - **VM: the callee decides by its frame's call context.** A list-form return compiles to `BUILTIN_RET_LIST(v, kind[, tail])`: a scalar caller gets the count / last item / undef; a list caller gets the list, noted in `VM.list_ret` (an array `return $ref` hands back looks the same). A call in a list position is compiled with `OP_SET_CALL_CTX 1` (`uc_ctx`/`uc_list`/`uc_arg` on the node, hook at the top of `compile_expr`; `uc_pass` = 255, inherit, for `return f()`) and its result goes through `BUILTIN_UCALL_ITEM` (list item; the peephole in `vm_chunk_emit` fuses `UCALL_ITEM` + `OP_ARRAY_EXTEND` into `BUILTIN_UCALL_APPEND`, which pushes a single value without a temporary array), `BUILTIN_UCALL_ARRAY` (`compile_ucall_as_list`: array initializers, foreach, destructuring, map/grep/sort input), `BUILTIN_UCALL_ARG` (an argument of a function) or `BUILTIN_UCALL_IS` (an argument of a method or closure: joins the spread mask; `BUILTIN_CLOSURE_ARGS_FLAT`). One-value returns emit nothing. Functions declared `array` / `hash` use `BUILTIN_RET_LIST` for every return. `vm_ucall_kind` mirrors `cg_ucall_kind`; a name that resolved to a function but compiled as a builtin is detected by `ucall_end`. Tied `SPLICE` is called in list context.
-  - **Kept, on purpose**: a fixed parameter (`scalar $x`, `array @a`) receives a list argument whole; a function declared `array` that returns a reference still returns that array's list; `my %h = f()` accepts a hash reference; a bare hash from `return %h` read as a scalar stays the hash (Perl: a count); falling off the end of a function returns undef (one item in a list), not the value of the last statement; `return (a, f())` read as a scalar gives the last element, not f in scalar context.
+  - **Superseded 2026-12-12** for arguments: see "Perl argument passing" under Variadic Functions and Spread (every call flattens its arguments; `array @p` / `hash %p` are slurpy).
+  - **Kept, on purpose**: (the first item is no longer true, see the line above) a fixed parameter (`scalar $x`, `array @a`) receives a list argument whole; a function declared `array` that returns a reference still returns that array's list; `my %h = f()` accepts a hash reference; a bare hash from `return %h` read as a scalar stays the hash (Perl: a count); falling off the end of a function returns undef (one item in a list), not the value of the last statement; `return (a, f())` read as a scalar gives the last element, not f in scalar context.
   - **Cost** (instruction counts against e718a46, the commit before this work): about 5 instructions per dynamic call in scalar context (the callee's and the caller's type checks); functions declared int/num/str, never-list functions and their callers are unchanged; bench_closures +2.6%, bench_oop +1.5%, every other benchmark within 0.3%. As first pushed (b942d9b) a call returning a reference into a list built a temporary one-item array: bench_binary_trees +131% compiled and 4x in the VM, fixed the same day. VM: a loop of nothing but `[ $o->m(), $o->m() ]` is about 1.35x slower than before. Run the benchmarks against a baseline worktree before pushing a change to call or return paths.
   - **Old objects**: the entry points the 70b665c..ae9f7ba compilers emitted (`strada_method_call_lst`, `strada_ret_list_arm`, ...) remain as plain-call stubs. An object built by an older compiler returns un-normalized values: its `return @x` arrives as a reference and is read as one value by a new caller. Rebuild libraries.
   - Tests: `t/return_rules_test/run.sh` (778 cases generated with their Perl twins; expected output is Perl 5.38's; compiled, VM, VM without JIT), `t/bugfix_tests/method_call_in_list_flattens.strada`, `method_call_scalar_and_args.strada`, `array_call_in_scalar_is_count.strada`, `list_result_is_copied.strada`, `examples/test_array_from_scalar_call.strada`.

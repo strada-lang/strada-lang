@@ -959,6 +959,7 @@ func register_functions(scalar $ctx, scalar $ast) void {
             # Register function
             my hash %info = ();
             $info{"is_registered"} = 1;  # Marker to distinguish from unfound
+            $info{"ret_never_list"} = $fn->{"ret_never_list"};
             $info{"return_type"} = $fn->{"return_type"};
             $info{"param_count"} = $fn->{"param_count"};
             $info{"params"} = $fn->{"params"};
@@ -2196,6 +2197,71 @@ func sem_node_one_value(scalar $ctx, scalar $pa, int $in_list) int {
     return 1;
 }
 
+# Perl argument passing: is this argument certainly ONE item of the
+# argument list? (A list -- @a, %h, a list operator, a call that may return
+# one -- can supply any number of parameters, so the count and the positions
+# of the arguments are known only when every argument is single.)
+func sem_arg_single(scalar $ctx, scalar $sa) int {
+    if (is_valid_node($sa) == 0) { return 0; }
+    my int $st = $sa->{"type"};
+    if ($st == NODE_INT_LITERAL() || $st == NODE_NUM_LITERAL() || $st == NODE_STR_LITERAL() || $st == NODE_UNDEF()) { return 1; }
+    if ($st == NODE_REF() || $st == NODE_ANON_FUNC() || $st == NODE_FUNC_REF()) { return 1; }
+    if ($st == NODE_VARIABLE()) {
+        if (("" . $sa->{"sigil"}) eq "$") { return 1; }
+        return 0;
+    }
+    if ($st == NODE_HASH_ACCESS() || $st == NODE_SUBSCRIPT() || $st == NODE_DEREF_HASH() || $st == NODE_DEREF_ARRAY()) { return 1; }
+    if ($st == NODE_DEREF_SCALAR()) {
+        if (("" . $sa->{"sigil"}) eq "$") { return 1; }
+        return 0;
+    }
+    if ($st == NODE_ANON_ARRAY()) {
+        if ($sa->{"is_list"}) { return 0; }
+        return 1;
+    }
+    if ($st == NODE_ANON_HASH()) {
+        if ($sa->{"is_empty_list"}) { return 0; }
+        return 1;
+    }
+    if ($st == NODE_BINARY_OP()) {
+        my str $sop = "" . $sa->{"op"};
+        if ($sop eq "x" || $sop eq "//" || $sop eq "||" || $sop eq "&&") { return 0; }
+        return 1;
+    }
+    if ($st == NODE_UNARY_OP()) { return 1; }
+    if ($st == NODE_TERNARY()) {
+        if (sem_arg_single($ctx, $sa->{"true_expr"}) == 1 && sem_arg_single($ctx, $sa->{"false_expr"}) == 1) { return 1; }
+        return 0;
+    }
+    if ($st == NODE_CALL()) {
+        if ($sa->{"scalar_ctx"}) { return 1; }
+        my scalar $sfi = sem_call_fn_info($ctx, $sa);
+        if ($sfi && $sfi->{"is_registered"} == 1) {
+            my int $srt = $sfi->{"return_type"};
+            if ($srt == TYPE_INT() || $srt == TYPE_NUM() || $srt == TYPE_STR() || $srt == TYPE_VOID()) { return 1; }
+            if ($srt == TYPE_SCALAR() && $sfi->{"ret_never_list"} == 1) { return 1; }
+            return 0;
+        }
+        my str $snm = "" . $sa->{"name"};
+        if ($snm eq "length" || $snm eq "defined" || $snm eq "scalar" || $snm eq "ref" || $snm eq "uc" || $snm eq "lc"
+            || $snm eq "ucfirst" || $snm eq "lcfirst" || $snm eq "substr" || $snm eq "index" || $snm eq "rindex"
+            || $snm eq "join" || $snm eq "sprintf" || $snm eq "int" || $snm eq "ord" || $snm eq "chr" || $snm eq "size"
+            || $snm eq "exists" || $snm eq "abs" || $snm eq "trim" || $snm eq "blessed" || $snm eq "typeof"
+            || $snm eq "bless" || $snm eq "clone" || $snm eq "hex" || $snm eq "oct") { return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+func sem_args_all_single(scalar $ctx, scalar $args, int $argc) int {
+    my int $asi = 0;
+    while ($asi < $argc) {
+        if (sem_arg_single($ctx, $args->[$asi]) == 0) { return 0; }
+        $asi = $asi + 1;
+    }
+    return 1;
+}
+
 func sem_args_positional(scalar $ctx, scalar $args, int $argc) int {
     my int $pi = 0;
     while ($pi < $argc) {
@@ -3307,8 +3373,11 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
         }
     }
 
-    # Skip arg count validation when spread is present (count unknown at compile time)
-    if ($has_spread == 0) {
+    # The count is known at compile time only when every argument is one
+    # item (Perl: a list argument supplies any number of parameters; a list
+    # that does not fit is a run-time error).
+    my int $args_single = sem_args_all_single($ctx, $args, $actual);
+    if ($has_spread == 0 && $args_single == 1) {
         # Count required parameters (those without defaults, excluding variadic params)
         my int $required = 0;
         my scalar $params = $fn_info->{"params"};
@@ -3335,16 +3404,28 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
     }
 
     # Analyze arguments (args is already declared above)
+    # The parameter an argument goes to is known up to the first argument
+    # that may be a list (Perl: a list supplies any number of parameters).
+    my int $pos_known = 1;
     for (my int $i = 0; $i < $actual; $i = $i + 1) {
         analyze_expression($ctx, $args->[$i]);
+        my int $this_single = sem_arg_single($ctx, $args->[$i]);
         # Stage-0 type check: scalar parameters with a declared type.
         # Parameters are exempt from runtime coercion (borrowed values),
         # so a mismatch here is the highest-signal site of the four.
-        if ($ctx->{"strict_types"} == 1 && $has_spread == 0 && $i < $expected) {
-            my scalar $cparam = $fn_info->{"params"}->[$i];
-            if ($cparam->{"is_variadic"} != 1) {
-                my str $psigil = $cparam->{"sigil"};
-                if ($psigil eq "$") {
+        if ($ctx->{"strict_types"} == 1 && $has_spread == 0 && $pos_known == 1 && $expected > 0) {
+            my int $pidx = $i;
+            my scalar $last_param = $fn_info->{"params"}->[$expected - 1];
+            my int $in_range = 1;
+            if ($pidx >= $expected) {
+                # past the scalar parameters: an item of the slurpy one
+                $pidx = $expected - 1;
+                if ($last_param->{"is_variadic"} != 1) { $in_range = 0; }
+            }
+            my scalar $cparam = $fn_info->{"params"}->[$pidx];
+            my str $psigil = $cparam->{"sigil"};
+            if ($in_range == 1 && $psigil eq "$" && $cparam->{"is_variadic"} != 1) {
+                if ($this_single == 1) {
                     my int $ptype = $cparam->{"param_type"};
                     my int $atype = stage0_expr_type($ctx, $args->[$i]);
                     if (sem_types_ok($ctx, $ptype, $atype) == 0) {
@@ -3353,21 +3434,34 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
                             . "': expected " . ast_data_type_name($ptype)
                             . ", got " . ast_data_type_name($atype), $line);
                     }
-                } elsif (($psigil eq "@" || $psigil eq "%") && $cparam->{"elem_type"} + 0 > 0) {
-                    my scalar $carg = $args->[$i];
-                    if (is_valid_node($carg) == 1 && (($carg->{"type"} == NODE_VARIABLE() && ("" . $carg->{"sigil"}) eq $psigil) || $carg->{"type"} == NODE_CALL())) {
-                        my int $want_et = sem_node_et($ctx, $cparam, "elem_type", "elem_class");
-                        my int $have_et = sem_src_elem_type($ctx, $carg, $psigil);
-                        if ($have_et > 0 && $have_et != $want_et && sem_et_compat($ctx, $want_et, $have_et) == 0) {
-                            my int $cargno = $i + 1;
-                            sem_type_diag($ctx, "argument " . $cargno . " to '" . $name
-                                . "': expected " . sem_elem_type_name($ctx, $psigil, $want_et)
-                                . ", got " . sem_elem_type_name($ctx, $psigil, $have_et), $line);
-                        }
+                }
+            } elsif ($in_range == 1) {
+                # the slurpy parameter: an array / hash argument's element
+                # type against the parameter's (`hash %p` is `...@__sl_p`
+                # by now; the parser kept its element type)
+                my str $sl_sigil = $psigil;
+                my str $sl_etf = "elem_type";
+                my str $sl_ecf = "elem_class";
+                if (length("" . $cparam->{"slurpy_hash"}) > 0) {
+                    $sl_sigil = "%";
+                    $sl_etf = "sl_elem_type";
+                    $sl_ecf = "sl_elem_class";
+                }
+                my scalar $carg = $args->[$i];
+                if ($cparam->{$sl_etf} + 0 > 0 && is_valid_node($carg) == 1
+                    && (($carg->{"type"} == NODE_VARIABLE() && ("" . $carg->{"sigil"}) eq $sl_sigil) || $carg->{"type"} == NODE_CALL())) {
+                    my int $want_et = sem_node_et($ctx, $cparam, $sl_etf, $sl_ecf);
+                    my int $have_et = sem_src_elem_type($ctx, $carg, $sl_sigil);
+                    if ($have_et > 0 && $have_et != $want_et && sem_et_compat($ctx, $want_et, $have_et) == 0) {
+                        my int $cargno = $i + 1;
+                        sem_type_diag($ctx, "argument " . $cargno . " to '" . $name
+                            . "': expected " . sem_elem_type_name($ctx, $sl_sigil, $want_et)
+                            . ", got " . sem_elem_type_name($ctx, $sl_sigil, $have_et), $line);
                     }
                 }
             }
         }
+        if ($this_single == 0) { $pos_known = 0; }
     }
     return;
 }

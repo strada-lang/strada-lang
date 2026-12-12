@@ -33217,14 +33217,67 @@ static int oop_fn_takes_list(StradaMethod func) {
     return 0;
 }
 
-/* Spread ARGS (consumed) when TAKES_LIST, else clear its mark. */
-static StradaValue *oop_resolve_spread(StradaValue *args, int takes_list) {
-    if (!STRADA_ARGS_HAVE_SPREAD(args)) return args;
-    if (takes_list) {
-        StradaValue *sp = strada_args_spread(args);
-        if (sp) { strada_decref(args); return sp; }
+/* The parameter counts of methods without a slurpy parameter (not counting
+ * the invocant): recorded at init (strada_method_arity), read only when a
+ * call's argument list was flattened, to check that it fits (Perl). */
+typedef struct { StradaMethod fn; int min, max; } OopArity;
+static OopArity *oop_arity_tab = NULL;
+static size_t oop_arity_cap = 0, oop_arity_n = 0;
+
+static size_t oop_arity_slot(OopArity *tab, size_t cap, StradaMethod fn) {
+    size_t i = (((uintptr_t)fn) >> 4) * 2654435761u & (cap - 1);
+    while (tab[i].fn && tab[i].fn != fn) i = (i + 1) & (cap - 1);
+    return i;
+}
+
+void strada_method_arity(StradaMethod func, int min, int max) {
+    if (!func) return;
+    oop_lock();
+    if ((oop_arity_n + 1) * 2 > oop_arity_cap) {
+        size_t ncap = oop_arity_cap ? oop_arity_cap * 2 : 64;
+        OopArity *nt = calloc(ncap, sizeof(OopArity));
+        for (size_t i = 0; i < oop_arity_cap; i++)
+            if (oop_arity_tab[i].fn) nt[oop_arity_slot(nt, ncap, oop_arity_tab[i].fn)] = oop_arity_tab[i];
+        free(oop_arity_tab);
+        oop_arity_tab = nt;
+        oop_arity_cap = ncap;
     }
-    args->flags &= (uint16_t)~STRADA_SVf_SPREAD_ARGS;
+    size_t s = oop_arity_slot(oop_arity_tab, oop_arity_cap, func);
+    if (!oop_arity_tab[s].fn) oop_arity_n++;
+    oop_arity_tab[s].fn = func;
+    oop_arity_tab[s].min = min;
+    oop_arity_tab[s].max = max;
+    oop_unlock();
+}
+
+/* caller holds oop_lock */
+static int oop_fn_arity(StradaMethod func, int *min, int *max) {
+    if (!func || !oop_arity_cap) return 0;
+    size_t s = oop_arity_slot(oop_arity_tab, oop_arity_cap, func);
+    if (!oop_arity_tab[s].fn) return 0;
+    *min = oop_arity_tab[s].min;
+    *max = oop_arity_tab[s].max;
+    return 1;
+}
+
+/* Spread the marked arguments of ARGS (consumed): Perl flattens the
+ * arguments of every call. When the method has no slurpy parameter
+ * (HAVE_ARITY) the flattened list must fit its parameters. */
+static StradaValue *oop_resolve_spread(StradaValue *args, int have_arity, int min, int max,
+                                       const char *pkg, const char *method) {
+    if (!STRADA_ARGS_HAVE_SPREAD(args)) return args;
+    StradaValue *sp = strada_args_spread(args);
+    if (sp) { strada_decref(args); args = sp; }
+    else args->flags &= (uint16_t)~STRADA_SVf_SPREAD_ARGS;
+    if (have_arity && args && !STRADA_IS_TAGGED_INT(args) && args->type == STRADA_ARRAY && args->value.av) {
+        int64_t got = (int64_t)args->value.av->size;
+        if (got < (int64_t)min || (max >= 0 && got > (int64_t)max)) {
+            char name[320];
+            snprintf(name, sizeof(name), "%s::%s", pkg ? pkg : "?", method ? method : "?");
+            strada_decref(args);
+            strada_args_fit_n(got, min, max, name);
+        }
+    }
     return args;
 }
 
@@ -33233,18 +33286,20 @@ StradaValue* strada_method_call_spread(StradaValue *obj, const char *method, Str
         const char *pkg = SV_BLESSED(obj);
         char *pkg_owned = NULL;
         if (!pkg && obj->type == STRADA_STR) { pkg_owned = strada_to_str(obj); pkg = pkg_owned; }   /* Pkg->m(...) */
-        int takes_list = 0;
+        int have_arity = 0, amin = 0, amax = 0;
+        char pkg_name[256];
+        pkg_name[0] = '\0';
         if (pkg) {
+            snprintf(pkg_name, sizeof(pkg_name), "%s", pkg);
             oop_lock();
             StradaMethod fn = oop_lookup_method(pkg, method);
-            if (!fn) fn = oop_lookup_method(pkg, "AUTOLOAD");
-            takes_list = oop_fn_takes_list(fn);
+            if (fn) have_arity = oop_fn_arity(fn, &amin, &amax);
             oop_unlock();
         }
         if (pkg_owned) free(pkg_owned);
-        args = oop_resolve_spread(args, takes_list);
+        args = oop_resolve_spread(args, have_arity, amin, amax, pkg_name, method);
     } else if (STRADA_ARGS_HAVE_SPREAD(args)) {
-        args = oop_resolve_spread(args, 0);
+        args = oop_resolve_spread(args, 0, 0, 0, NULL, method);
     }
     return strada_method_call(obj, method, args);
 }
@@ -33252,18 +33307,17 @@ StradaValue* strada_method_call_spread(StradaValue *obj, const char *method, Str
 StradaValue* strada_super_call_spread(StradaValue *obj, const char *from_package,
                                       const char *method, StradaValue *args) {
     if (STRADA_ARGS_HAVE_SPREAD(args)) {
-        int takes_list = 0;
+        int have_arity = 0, amin = 0, amax = 0;
         if (method && from_package) {
             oop_lock();
             if (!__atomic_load_n(&oop_initialized, __ATOMIC_ACQUIRE)) strada_oop_init();
             OopPackage *pkg = oop_find_package(from_package);
             StradaMethod fn = NULL;
             for (int i = 0; pkg && i < pkg->parent_count && !fn; i++) fn = oop_lookup_method(pkg->parents[i], method);
-            for (int i = 0; pkg && i < pkg->parent_count && !fn; i++) fn = oop_lookup_method(pkg->parents[i], "AUTOLOAD");
-            takes_list = oop_fn_takes_list(fn);
+            if (fn) have_arity = oop_fn_arity(fn, &amin, &amax);
             oop_unlock();
         }
-        args = oop_resolve_spread(args, takes_list);
+        args = oop_resolve_spread(args, have_arity, amin, amax, "SUPER", method);
     }
     return strada_super_call(obj, from_package, method, args);
 }
@@ -33507,11 +33561,22 @@ StradaValue* strada_pack_args_cand(uint64_t cand, uint64_t mask, int count, ...)
  * gets the arguments flagged in `mask`, and those in `cand` that turned out
  * to be lists, spread; any other closure gets every argument whole. */
 StradaValue* strada_closure_call_lists(StradaValue *closure, StradaValue *args_sv, uint64_t mask, uint64_t cand) {
-    if (closure && !STRADA_IS_TAGGED_INT(closure) && closure->type == STRADA_CLOSURE && closure->value.ptr
-        && ((StradaClosure *)closure->value.ptr)->is_variadic) {
+    /* Perl flattens the arguments of every call: a closure with a slurpy
+     * parameter takes the rest, one without must be given a list that fits. */
+    if (closure && !STRADA_IS_TAGGED_INT(closure) && closure->type == STRADA_CLOSURE && closure->value.ptr) {
+        StradaClosure *cl = (StradaClosure *)closure->value.ptr;
         strada_args_mark_dyn(args_sv, cand, mask);
         StradaValue *sp = strada_args_spread(args_sv);
         if (sp) {
+            if (!cl->is_func_ref && cl->param_count >= 0) {
+                int64_t got = (int64_t)sp->value.av->size;
+                int cmin = cl->is_variadic ? cl->fixed_params : cl->param_count;
+                int cmax = cl->is_variadic ? -1 : cl->param_count;
+                if (got < (int64_t)cmin || (cmax >= 0 && got > (int64_t)cmax)) {
+                    strada_decref(sp);
+                    strada_args_fit_n(got, cmin, cmax, "__ANON__");
+                }
+            }
             strada_cleanup_push(sp);
             StradaValue *r = strada_closure_call_array(closure, sp);
             strada_cleanup_pop_decref(sp);
@@ -33519,6 +33584,75 @@ StradaValue* strada_closure_call_lists(StradaValue *closure, StradaValue *args_s
         }
     }
     return strada_closure_call_array(closure, args_sv);
+}
+
+/* ---- Perl argument passing: the flat argument list (see strada_runtime.h) ---- */
+int strada_arg_is_list_slow(StradaValue *v) {
+    if (v == &__strada_empty_ret) return 1;
+    if (!v || STRADA_IS_TAGGED_INT(v)) return 0;
+    return (v->type == STRADA_ARRAY || v->type == STRADA_HASH) && !SV_BLESSED(v)
+        && !(v->meta && v->meta->is_tied);
+}
+
+/* Append the raw result of a user call to the argument list: nothing for
+ * the empty return, the elements of a bare array, the pairs of a bare hash,
+ * the value itself otherwise. RAW is borrowed. */
+void strada_args_push_raw(StradaArray *dst, StradaValue *raw) {
+    if (!dst) return;
+    if (raw == &__strada_empty_ret) return;
+    if (raw && !STRADA_IS_TAGGED_INT(raw) && strada_arg_is_list_slow(raw)) {
+        if (raw->type == STRADA_ARRAY) {
+            StradaArray *ea = raw->value.av;
+            if (ea) for (size_t j = 0; j < ea->size; j++) strada_array_push(dst, ea->elements[ea->head + j]);
+        } else {
+            StradaValue *kv = strada_hash_to_flat_array(raw);
+            if (kv && !STRADA_IS_TAGGED_INT(kv) && kv->type == STRADA_ARRAY && kv->value.av) {
+                StradaArray *ka = kv->value.av;
+                for (size_t j = 0; j < ka->size; j++) strada_array_push(dst, ka->elements[ka->head + j]);
+            }
+            if (kv) strada_decref(kv);
+        }
+        return;
+    }
+    strada_array_push(dst, raw ? raw : strada_undef_static());
+}
+
+/* The messages are Perl's (signatures): "Too many arguments for subroutine
+ * 'f' (got 3; expected 2)", "... expected at most 2", "Too few arguments
+ * ... expected at least 1". MAX < 0: no upper limit (a slurpy parameter). */
+void strada_args_fit_n(int64_t got, int min, int max, const char *name) {
+    char buf[512];
+    if (max >= 0 && got > (int64_t)max) {
+        snprintf(buf, sizeof(buf), "Too many arguments for subroutine '%s' (got %lld; expected %s%d)",
+                 name ? name : "?", (long long)got, (min < max) ? "at most " : "", max);
+        strada_throw(buf);
+    }
+    if (got < (int64_t)min) {
+        snprintf(buf, sizeof(buf), "Too few arguments for subroutine '%s' (got %lld; expected %s%d)",
+                 name ? name : "?", (long long)got, (max < 0 || min < max) ? "at least " : "", min);
+        strada_throw(buf);
+    }
+}
+
+void strada_args_fit(StradaValue *args, int min, int max, const char *name) {
+    int64_t got = 0;
+    if (args && !STRADA_IS_TAGGED_INT(args)) {
+        StradaArray *av = strada_deref_array(args);
+        if (av) got = (int64_t)av->size;
+    }
+    if ((max >= 0 && got > (int64_t)max) || got < (int64_t)min) strada_args_fit_n(got, min, max, name);
+}
+
+/* A new array (owned) of the items of ARGS from index FROM on: what a
+ * slurpy parameter receives after the scalar parameters took theirs. */
+StradaValue* strada_array_tail(StradaValue *args, int from) {
+    StradaValue *out = strada_new_array();
+    if (!args || STRADA_IS_TAGGED_INT(args)) return out;
+    StradaArray *av = strada_deref_array(args);
+    if (!av) return out;
+    for (size_t i = (from > 0) ? (size_t)from : 0; i < av->size; i++)
+        strada_array_push(out->value.av, av->elements[av->head + i]);
+    return out;
 }
 
 /* Entry points that objects built by the compilers of 2026-11-26 (commits

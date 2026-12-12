@@ -543,7 +543,9 @@ my $np = pair();                   # count (or last item); [pair()] keeps the li
 my array @r = get_ref();           # ONE element when get_ref() returns a reference; @{get_ref()} copies
 my ($p, $q) = (pair())[0, 1];      # list slice
 my array @one = $aref;             # ONE element; copy with @{$aref}
-# $obj->m(@a) and $f->(@a) spread @a into a variadic or @_-form callee (an `array` parameter gets it whole)
+# Arguments are one flat list (Perl): f(@a), $obj->m(@a), $f->(@a) hand @a's elements to the parameters.
+# `array @p` / `hash %p` (last parameter only) takes the rest, as a copy; f(\@a) passes the array as ONE argument.
+# A list that does not fit dies: "Too many arguments ..." / "Too few arguments ..."
 
 # Array capacity (performance optimization)
 reserve(@arr, 1000);  # pre-allocate capacity

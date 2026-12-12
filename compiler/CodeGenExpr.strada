@@ -5350,6 +5350,16 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
                     if (length($resolved_fn) > 0 && has_method_modifier($cg, $method) == 1) {
                         $resolved_fn = "";
                     }
+                    # Perl argument passing: an argument that may be a list
+                    # moves the others, so the call is dispatched (its pack
+                    # is spread and its count checked there).
+                    if (length($resolved_fn) > 0) {
+                        my int $dv_lc = 0;
+                        while ($dv_lc < $arg_count) {
+                            if (arg_list_cap($cg, $args->[$dv_lc]) != 0) { $resolved_fn = ""; last; }
+                            $dv_lc = $dv_lc + 1;
+                        }
+                    }
                     my scalar $rf_i = 0;
                     if (length($resolved_fn) > 0) {
                         $rf_i = $cg->{"functions"}->{$resolved_fn};
@@ -9924,6 +9934,10 @@ func gen_expression_range(scalar $cg, scalar $expr) void {
 func gen_expression(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
+    if ($type == NODE_C_TEMP()) {
+        emit($cg, "" . $expr->{"c_name"});
+        return;
+    }
 
     # The list a builtin works on (map/grep/sort input, sort(...),
     # reverse(...)) may be a call: it is read as a list, as a new array.

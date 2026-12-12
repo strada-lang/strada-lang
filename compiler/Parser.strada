@@ -912,10 +912,107 @@ func parse_type(scalar $parser) int {
 # Expression Parsing (Precedence Climbing)
 # ============================================================
 
+# Perl's slurpy parameters (2026-12-12). An `array @p` or `hash %p` parameter
+# takes all the remaining arguments, so it must be the last one
+# (parser_container_param_last reports one that is not).
+#   array @p : marked variadic. The callee receives a new array of the
+#              remaining arguments, as for `...@p`.
+#   hash %p  : becomes the variadic parameter `...@__sl_p`, and the body
+#              starts with
+#                  if (scalar(@__sl_p) % 2 == 1) { throw "Odd name/value argument ..."; }
+#                  my hash %p = (@__sl_p);
+# Done on the AST, so both backends, method wrappers, closures and the
+# export metadata see an ordinary variadic function.
+func parser_slurpy_params(scalar $fn, str $shown_name) void {
+    my int $sl_count = $fn->{"param_count"} + 0;
+    if ($sl_count == 0) { return; }
+    # main(int $argc, array @argv): the runtime hands it the argument array
+    # itself; it is not called with a list
+    if ($shown_name eq "main") { return; }
+    my scalar $sl_params = $fn->{"params"};
+    my scalar $sl_last = $sl_params->[$sl_count - 1];
+    my str $sl_sigil = "" . $sl_last->{"sigil"};
+    if ($sl_sigil eq "@") {
+        if (($sl_last->{"is_variadic"} + 0) != 1) {
+            $sl_last->{"is_variadic"} = 1;
+            $sl_last->{"slurpy"} = 1;
+            $fn->{"is_variadic"} = 1;
+        }
+        return;
+    }
+    if ($sl_sigil ne "%") { return; }
+    my str $sl_hname = "" . $sl_last->{"name"};
+    my str $sl_aname = "__sl_" . $sl_hname;
+    my int $sl_et = $sl_last->{"elem_type"} + 0;
+    my str $sl_ec = "" . $sl_last->{"elem_class"};
+    $sl_last->{"slurpy_hash"} = $sl_hname;
+    $sl_last->{"sl_elem_type"} = $sl_et;
+    $sl_last->{"sl_elem_class"} = $sl_ec;
+    $sl_last->{"name"} = $sl_aname;
+    $sl_last->{"sigil"} = "@";
+    $sl_last->{"param_type"} = TYPE_SCALAR();
+    $sl_last->{"elem_type"} = 0;
+    $sl_last->{"is_variadic"} = 1;
+    $fn->{"is_variadic"} = 1;
+    my scalar $sl_body = $fn->{"body"};
+    if (!$sl_body) { return; }
+    my int $sl_line = ast_get_line($fn);
+    my scalar $sl_len = ast_new_call("scalar");
+    ast_add_arg($sl_len, ast_new_variable($sl_aname, "@"));
+    my scalar $sl_cond = ast_new_binary_op("==", ast_new_binary_op("%", $sl_len, ast_new_int_literal(2)), ast_new_int_literal(1));
+    my scalar $sl_then = ast_new_block();
+    ast_add_statement($sl_then, ast_new_throw(ast_new_str_literal("Odd name/value argument for subroutine '" . $shown_name . "'")));
+    my scalar $sl_if = ast_new_if_stmt($sl_cond, $sl_then);
+    ast_set_line($sl_if, $sl_line);
+    my scalar $sl_list = ast_new_anon_array();
+    $sl_list->{"is_list"} = 1;
+    ast_add_array_elem($sl_list, ast_new_variable($sl_aname, "@"));
+    my scalar $sl_decl = ast_new_var_decl($sl_hname, TYPE_HASH(), "%");
+    $sl_decl->{"init"} = $sl_list;
+    if ($sl_et > 0) {
+        $sl_decl->{"elem_type"} = $sl_et;
+        if (length($sl_ec) > 0) { $sl_decl->{"elem_class"} = $sl_ec; }
+    }
+    ast_set_line($sl_decl, $sl_line);
+    my scalar $sl_new = ast_new_block();
+    ast_set_line($sl_new, ast_get_line($sl_body));
+    ast_add_statement($sl_new, $sl_if);
+    ast_add_statement($sl_new, $sl_decl);
+    my scalar $sl_old = $sl_body->{"statements"};
+    my int $sl_n = $sl_body->{"statement_count"} + 0;
+    my int $sl_k = 0;
+    while ($sl_k < $sl_n) {
+        ast_add_statement($sl_new, $sl_old->[$sl_k]);
+        $sl_k = $sl_k + 1;
+    }
+    $fn->{"body"} = $sl_new;
+}
+
+# Called when another parameter follows: the ones so far may not include an
+# array or hash parameter.
+func parser_container_param_last(scalar $parser, scalar $fn) void {
+    my int $cl_count = $fn->{"param_count"} + 0;
+    if ($cl_count == 0) { return; }
+    my scalar $cl_prev = $fn->{"params"}->[$cl_count - 1];
+    my str $cl_sigil = "" . $cl_prev->{"sigil"};
+    if (($cl_sigil eq "@" || $cl_sigil eq "%") && ($cl_prev->{"is_variadic"} + 0) != 1) {
+        my str $cl_kind = "hash";
+        my str $cl_how = "\\%h";
+        if ($cl_sigil eq "@") {
+            $cl_kind = "array";
+            $cl_how = "\\@a";
+        }
+        parser_error($parser, "the " . $cl_kind . " parameter " . $cl_sigil . $cl_prev->{"name"}
+            . " takes all the remaining arguments, so it must be the last parameter; to pass a whole "
+            . $cl_kind . " here, declare a scalar parameter and pass a reference (" . $cl_how . ")");
+    }
+}
+
 # One anonymous-function parameter: [TYPE] [...] SIGIL NAME. `...@rest`
 # (last parameter only) collects the remaining arguments, like a named
 # function's variadic parameter.
 func parse_anon_param(scalar $parser, scalar $anon) void {
+    parser_container_param_last($parser, $anon);
     my int $af_var = 0;
     if (parser_check($parser, "ELLIPSIS")) { parser_advance($parser); $af_var = 1; }
     my scalar $af_peek = parser_current($parser);
@@ -1072,6 +1169,7 @@ func parse_anon_func(scalar $parser, int $line) scalar {
     $parser->{"fn_ret_dyn"} = 2;
     if ($anon->{"return_type"} == TYPE_SCALAR() || $anon->{"return_type"} == TYPE_DYNAMIC()) { $parser->{"fn_ret_dyn"} = 1; }
     $anon->{"body"} = parse_block($parser);
+    parser_slurpy_params($anon, "__ANON__");
     $parser->{"fn_ret_dyn"} = $anon_outer_dyn;
     if ($parser->{"c_ret_seen"}) { $anon->{"c_block_returns"} = 1; }
     $parser->{"c_ret_seen"} = $anon_outer_cret;
@@ -5316,6 +5414,7 @@ func parse_function(scalar $parser) scalar {
             if ($is_variadic == 1 && parser_check($parser, "COMMA")) {
                 parser_error($parser, "variadic parameter must be the last parameter");
             }
+            if (parser_check($parser, "COMMA")) { parser_container_param_last($parser, $fn); }
 
             if (parser_check($parser, "COMMA")) {
                 parser_advance($parser);
@@ -5354,6 +5453,7 @@ func parse_function(scalar $parser) scalar {
     $parser->{"fn_ret_dyn"} = 2;
     if ($ret_type == TYPE_SCALAR() || $ret_type == TYPE_DYNAMIC()) { $parser->{"fn_ret_dyn"} = 1; }
     $fn->{"body"} = parse_block($parser);
+    parser_slurpy_params($fn, "" . $fn->{"name"});
     $parser->{"fn_ret_dyn"} = $outer_ret_dyn;
     # Every `return` of this scalar-typed function is one plain value: a
     # call to it can never yield a list, so callers need no check
@@ -8965,6 +9065,7 @@ func parse_method_modifier(scalar $parser, scalar $program, str $mod_type) void 
     # Parse body
     my scalar $body = parse_block($parser);
     $fn->{"body"} = $body;
+    parser_slurpy_params($fn, $mod_func_name);
     $fn->{"package"} = $pkg;
     $fn->{"is_synthesized"} = 1;
     ast_add_function($program, $fn);

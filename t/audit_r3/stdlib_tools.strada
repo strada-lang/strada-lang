@@ -158,7 +158,7 @@ func test_dbi() int {
 }
 
 func test_lwp() int {
-    my hash %bad_scheme = LWP::do_request("GET", "ftp://example.com/file", "", {});
+    my hash %bad_scheme = LWP::do_request("GET", "ftp://example.com/file", "");
     if ($bad_scheme{"success"} == 1 || length($bad_scheme{"error"}) == 0) {
         say("FAIL LWP did not reject non-http scheme");
         return 1;
@@ -189,7 +189,7 @@ func test_lwp() int {
         core::exit(0);
     }
     core::socket_close($srv);
-    my hash %res1 = LWP::do_request("GET", "http://127.0.0.1:" . $port . "/", "", {"timeout" => 2});
+    my hash %res1 = LWP::do_request("GET", "http://127.0.0.1:" . $port . "/", "", "timeout" => 2);
     my hash %res2 = LWP_SSL::do_http_request("127.0.0.1", $port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 8192, 65536, "GET", 2000);
     core::waitpid($pid, 0);
     if ($res1{"success"} == 1 || length($res1{"error"}) == 0) {

@@ -1,12 +1,24 @@
-# EXPECT: 8 3 1 6
-# `f(...@a)` into a function with a fixed parameter list fills the
-# parameters in order: missing ones are 0 / undef, extra elements are
-# dropped. (An old note said this reached gcc as "too few arguments".)
+# EXPECT: 8 6 few many dflt
+# `f(...@a)` into a function with a fixed parameter list hands the items to
+# the parameters in order, as `f(@a)` does (Perl). A list that does not fit
+# is an error: "Too few arguments" / "Too many arguments" (2026-12-12;
+# before, missing parameters were 0 / undef and extra items were dropped).
+# A parameter with a default may be left out.
 func f(int $a, int $b, int $c) int { return $a + $b + $c; }
+func g(int $a, str $b = "dflt") str { return $b; }
+func how(scalar $fn) str {
+    my str $r = "fits";
+    try { $fn->(); } catch ($e) {
+        if (index("" . $e, "Too few arguments") >= 0) { $r = "few"; }
+        if (index("" . $e, "Too many arguments") >= 0) { $r = "many"; }
+    }
+    return $r;
+}
 func main() int {
     my array @v = (1, 2);
-    my array @one = (1);
+    my array @three = (1, 2, 3);
     my array @four = (1, 2, 3, 4);
-    say(f(5, ...@v) . " " . f(...@v) . " " . f(...@one) . " " . f(...@four));
+    my array @one = (1);
+    say(f(5, ...@v) . " " . f(...@three) . " " . how(func () { f(...@v); }) . " " . how(func () { f(...@four); }) . " " . g(...@one));
     return 0;
 }

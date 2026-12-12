@@ -2234,6 +2234,29 @@ func gen_method_wrappers_for_pkg(scalar $cg, scalar $sb, str $pkg, scalar $pkg_i
         if ($m->{"is_variadic"} == 1) {
             sb_append($sb, "    strada_method_mark_list(__wrap_" . $func_name . ");\n");
         }
+        # A call whose arguments were flattened (Perl) must supply a list
+        # that fits the parameters. Counts leave out $self; a slurpy
+        # parameter has no upper limit (-1).
+        if (($m->{"param_count"} + 0) >= 2) {
+            my scalar $ar_params = $m->{"params"};
+            my int $ar_last = $m->{"param_count"} - 1;
+            my int $ar_max = $ar_last;
+            if ($m->{"is_variadic"} == 1) {
+                $ar_last = ($m->{"variadic_param_idx"} + 0) - 1;
+                $ar_max = -1;
+            }
+            my int $ar_min = 0;
+            my int $ar_i = 1;
+            while ($ar_i <= $ar_last) {
+                if ($ar_params->[$ar_i]->{"has_default"} != 1) { $ar_min = $ar_i; }
+                $ar_i = $ar_i + 1;
+            }
+            if ($ar_min > 0 || $ar_max >= 0) {
+                sb_append($sb, "    strada_method_arity(__wrap_" . $func_name . ", " . $ar_min . ", " . $ar_max . ");\n");
+            }
+        } elsif (($m->{"param_count"} + 0) == 1 && $m->{"is_variadic"} != 1) {
+            sb_append($sb, "    strada_method_arity(__wrap_" . $func_name . ", 0, 0);\n");
+        }
         $i = $i + 1;
     }
 

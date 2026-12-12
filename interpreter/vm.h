@@ -671,6 +671,9 @@ enum {
                            * also store into the element (VMScalarRef.elem_mode) */
     BUILTIN_CORE__EXIT,   /* (code): core::_exit: leave at once: no END blocks, no finalizers,
                            * no stdio flush (a forked child that must not repeat the parent's) */
+    BUILTIN_ARGS_FIT,     /* (args, fidx, skip): Perl argument passing: the flattened argument list
+                           * must fit the function's parameters (SKIP of them are not in the list:
+                           * 1 for a method's invocant); throws "Too many/few arguments"; yields args */
 };
 
 /* Heap object type tag */
@@ -1019,6 +1022,8 @@ typedef struct {
     int is_async;          /* async func: calls return a future */
     int has_variadic;
     int arity_known;       /* fixed_param_count/has_variadic come from a declared parameter list */
+    int required_param_count; /* the scalar parameters up to the last one without a default: the
+                               * fewest items a flattened argument list must supply (BUILTIN_ARGS_FIT) */
     int ret_never_list;    /* every `return` is one plain value (the parser's ret_never_list): callers need no list check */
     int return_type;
     int int_only;

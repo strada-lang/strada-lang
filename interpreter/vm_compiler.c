@@ -3984,6 +3984,46 @@ static int vm_ucall_kind(CompCtx *ctx, StradaValue *n) {
     return 0;
 }
 
+/* Perl argument passing (compiled arg_list_cap): can this argument of a
+ * user call be a list? 0 one value; 1 a list by its form; 2 the result of
+ * a user call, a list only if its `return` was one. Looks only. */
+static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
+    a = ast_deref(a);
+    if (!a || STRADA_IS_TAGGED_INT(a) || a->type != STRADA_HASH) return 0;
+    int t = (int)ast_int(a, "type");
+    if (t == NI_SPREAD) return 1;
+    if (t == NI_VARIABLE || t == NI_DEREF_SCALAR) {
+        const char *sig = ast_str(a, "sigil");
+        return (sig && (sig[0] == '@' || sig[0] == '%')) ? 1 : 0;
+    }
+    if (t == NI_ANON_ARRAY) return (int)ast_int(a, "is_list") == 1 ? 1 : 0;
+    if (vm_is_empty_list_node(a)) return 1;
+    if (t == NI_RANGE || t == NI_ARRAY_SLICE || t == NI_HASH_SLICE) return 1;
+    if (t == NI_MAP || t == NI_GREP || t == NI_SORT) return 1;
+    if (t == NI_BINARY_OP) {
+        if (ast_int(a, "list_or_empty") == 1) return 1;
+        const char *oop = ast_str(a, "op");
+        if (oop && (strcmp(oop, "//") == 0 || strcmp(oop, "||") == 0) && vm_is_empty_list_node(ast_get(a, "right"))) return 1;
+        return 0;
+    }
+    if (t == NI_TERNARY) return (ast_int(a, "list_tern") == 1 || vm_tern_branch_is_list(ctx, a)) ? 1 : 0;
+    if (t == NI_METHOD_CALL || t == NI_DYN_METHOD_CALL || t == NI_SUPER_CALL || t == NI_CLOSURE_CALL)
+        return vm_ucall_kind(ctx, a) == 1 ? 2 : 0;
+    if (t == NI_CALL) {
+        if ((int)ast_int(a, "scalar_ctx") == 1) return 0;
+        const char *nm = ast_str(a, "name");
+        if (!nm) return 0;
+        const char *cn = nm;
+        if (strncmp(nm, "core::", 6) == 0 || strncmp(nm, "sys::", 5) == 0) cn = strchr(nm, ':') + 2;
+        if (strcmp(cn, "split") == 0 || strcmp(cn, "keys") == 0 || strcmp(cn, "values") == 0 || strcmp(cn, "reverse") == 0
+            || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0) return 1;
+        int uk = vm_ucall_kind(ctx, a);
+        if (uk == 2) return 1;
+        if (uk == 1) return 2;
+    }
+    return 0;
+}
+
 /* Arguments of a user call are a list (Perl): an argument that is itself a
  * call is made in list context and passed as it came back. A variadic
  * callee flattens it (vm_array_flatten_kind takes over), a fixed parameter
@@ -5114,6 +5154,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 inner.chunk->has_variadic = 1;
             } else {
                 fixed_params++;
+                if ((int)ast_int(param, "has_default") != 1) inner.chunk->required_param_count = fixed_params;
             }
         }
         inner.chunk->fixed_param_count = fixed_params;
@@ -7154,6 +7195,16 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 break;
             }
         }
+        /* Perl argument passing: an argument that fills scalar parameters
+         * may be a list; the arguments are then packed flat, checked
+         * against the parameters and handed out (OP_CALL_SPREAD). */
+        int flat_zone = callee->has_variadic ? callee->fixed_param_count : argc;
+        int args_flat = 0;
+        if (callee->arity_known) {
+            for (int i = 0; i < argc && i < flat_zone; i++) {
+                if (vm_arg_list_cap(ctx, ast_arr_get(args, i)) != 0) { args_flat = 1; need_spread = 1; break; }
+            }
+        }
 
         if (need_spread) {
             vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
@@ -7169,10 +7220,24 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                            vm_array_flatten_kind(ctx, arg) >= 1) {
                     compile_list_src(ctx, arg);
                     vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+                } else if (args_flat && i < flat_zone && vm_arg_list_cap(ctx, arg) != 0 &&
+                           vm_array_flatten_kind(ctx, arg) >= 1) {
+                    compile_list_src(ctx, arg);
+                    vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
                 } else {
                     compile_expr(ctx, arg);
                     vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
                 }
+            }
+            if (callee->arity_known && argc <= 255) {
+                /* a list that does not fit the parameters is an error (Perl) */
+                vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+                vm_chunk_emit_i64(ctx->chunk, fidx);
+                vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+                vm_chunk_emit_i64(ctx->chunk, 0);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_ARGS_FIT);
+                vm_chunk_emit(ctx->chunk, 3);
             }
             emit_call_context(ctx, expr_call_ctx);
             vm_chunk_emit(ctx->chunk, OP_CALL_SPREAD);
@@ -11139,6 +11204,7 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
             chunk->has_variadic = 1;
         } else {
             fixed_params++;
+            if ((int)ast_int(param, "has_default") != 1) chunk->required_param_count = fixed_params;
         }
     }
     chunk->fixed_param_count = fixed_params;
@@ -12066,7 +12132,10 @@ VMProgram *vm_compile_program(StradaValue *ast) {
             const char *psig = ast_str(fp, "sigil");
             int is_va = (int)ast_int(fp, "is_variadic");
             if (is_va || (is_synth && psig[0] == '@')) fc->has_variadic = 1;
-            else ffixed++;
+            else {
+                ffixed++;
+                if ((int)ast_int(fp, "has_default") != 1) fc->required_param_count = ffixed;
+            }
         }
         fc->fixed_param_count = ffixed;
         fc->arity_known = 1;
@@ -12244,27 +12313,32 @@ VMProgram *vm_compile_program(StradaValue *ast) {
             size_t pidx = vm_chunk_add_str_const(mchunk, (ipkg && ipkg[0]) ? ipkg : "main");
             vm_chunk_emit(mchunk, OP_PUSH_STR);
             vm_chunk_emit_u16(mchunk, (uint16_t)pidx);
-            vm_chunk_emit(mchunk, OP_NEW_ARRAY);
-            vm_chunk_emit_u32(mchunk, 1);
+            int iargc = 1;
             {
-                /* `use Mod qw(a b);`: import(PKG, LIST) gets the list (Perl) */
+                /* `use Mod qw(a b);`: import(PKG, LIST) gets the list (Perl):
+                 * each name is an argument (the list parameter is slurpy) */
                 StradaValue *iargs = ast_deref(ast_get(ci, "args"));
                 if (iargs && !STRADA_IS_TAGGED_INT(iargs) && iargs->type == STRADA_ARRAY) {
-                    for (size_t ia = 0; ia < iargs->value.av->size; ia++) {
+                    for (size_t ia = 0; ia < iargs->value.av->size && iargc < 250; ia++) {
                         StradaValue *aw = strada_array_get(iargs->value.av, (int64_t)ia);
                         char *aws = strada_to_str(aw);
                         size_t awi = vm_chunk_add_str_const(mchunk, aws ? aws : "");
                         free(aws);
-                        vm_chunk_emit(mchunk, OP_DUP);
                         vm_chunk_emit(mchunk, OP_PUSH_STR);
                         vm_chunk_emit_u16(mchunk, (uint16_t)awi);
-                        vm_chunk_emit(mchunk, OP_ARRAY_PUSH);
+                        iargc++;
                     }
                 }
             }
+            if (!prog->funcs[ifidx].has_variadic && prog->funcs[ifidx].arity_known && iargc > prog->funcs[ifidx].fixed_param_count) {
+                /* an import() that declares no list parameter gets the package only */
+                for (int ix = prog->funcs[ifidx].fixed_param_count > 1 ? prog->funcs[ifidx].fixed_param_count : 1; ix < iargc; ix++)
+                    vm_chunk_emit(mchunk, OP_POP);
+                iargc = prog->funcs[ifidx].fixed_param_count > 1 ? prog->funcs[ifidx].fixed_param_count : 1;
+            }
             vm_chunk_emit(mchunk, OP_CALL);
             vm_chunk_emit_u16(mchunk, (uint16_t)ifidx);
-            vm_chunk_emit(mchunk, 2);
+            vm_chunk_emit(mchunk, (uint8_t)iargc);
             vm_chunk_emit(mchunk, OP_POP);
             nemit++;
         }

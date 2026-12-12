@@ -9,7 +9,7 @@ func und() { return undef; }
 func noret() { my $x = 1; }
 func cmade() { my scalar $r = undef; __C__ { strada_decref(r); r = strada_new_array(); strada_array_push_take(r->value.av, strada_new_int(7)); strada_array_push_take(r->value.av, strada_new_int(8)); } return $r; }
 func take(array @a) int { return scalar(@a); }
-func one(scalar $v) str { return defined($v) ? (length(ref($v)) > 0 ? ref($v) : "" . $v) : "u"; }
+func one { my $v = shift; return defined($v) ? (length(ref($v)) > 0 ? ref($v) : "" . $v) : "u"; }
 func cnt(scalar ...@r) int { return scalar(@r); }
 func pass() { return lst(); }
 func typed() array { return (7, 8, 9); }

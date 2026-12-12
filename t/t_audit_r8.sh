@@ -82,7 +82,7 @@ else
 fi
 
 # 7. R8-VM6: -e mixed our / func / use + top-level statements in VM
-e_prog='use lib "lib"; use List::Util; our int $e_mul = 3; func e_fn(int $x) int { return $x * $e_mul; } my int $s = List::Util::sum([3, 4]); say("E_OK:" . e_fn(14) . ":" . $s);'
+e_prog='use lib "lib"; use List::Util; our int $e_mul = 3; func e_fn(int $x) int { return $x * $e_mul; } my int $s = List::Util::sum(3, 4); say("E_OK:" . e_fn(14) . ":" . $s);'
 e_vm_out=$(cd "$PROJECT_DIR" && timeout 15 "$PROJECT_DIR/interpreter/strada-interp" -e "$e_prog" 2>&1) && e_vm_rc=0 || e_vm_rc=$?
 if [ "$e_vm_rc" -eq 0 ] && [ "$e_vm_out" = "E_OK:42:7" ]; then
     aud_r8_record 0 "R8-VM6 -e mixed our/func/use + statements (VM)" ""

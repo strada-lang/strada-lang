@@ -1,9 +1,15 @@
-# COMPILE-ERROR: too many arguments to 'sum'
-# VM-COMPILE-ERROR: too many arguments to 'sum'
-# Too many arguments to a function with a fixed parameter list (the VM used
-# to drop the extras: sum(1, 2, 3) into `array @n` returned 0).
+# EXPECT: 6 0 too-many
+# An `array @n` parameter takes all the arguments (Perl, 2026-12-12):
+# sum(1, 2, 3) is 6. (Before, it was "too many arguments": the parameter
+# took one array. Earlier still the VM dropped the extras and returned 0.)
+# Too many plain arguments to a function without such a parameter are still
+# a compile error; a list that turns out too long is a run-time one.
 func sum(array @n) int { my int $t = 0; foreach my int $x (@n) { $t += $x; } return $t; }
+func one(int $a) int { return $a; }
 func main() int {
-    say(sum(1, 2, 3));
+    my array @two = (1, 2);
+    my str $r = "fits";
+    try { one(@two); } catch ($e) { if (index("" . $e, "Too many arguments") >= 0) { $r = "too-many"; } }
+    say(sum(1, 2, 3) . " " . sum() . " " . $r);
     return 0;
 }

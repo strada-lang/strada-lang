@@ -4364,6 +4364,10 @@ func gen_function_main_import_call_count(scalar $cg, int $main_import_call_count
             }
         }
         my str $imp_rt = "" . $cg->{"all_func_names"}->{$call_fn};
+        # import(str $pkg, array @list): the list is a slurpy parameter, and
+        # a slurpy function is not in all_func_names with its return type
+        my scalar $imp_fi = $cg->{"functions"}->{$call_fn};
+        if ($imp_fi && ($imp_fi->{"return_type"} + 0) == TYPE_VOID()) { $imp_rt = "" . TYPE_VOID(); }
         if (length($imp_rt) > 0 && ($imp_rt + 0) == TYPE_VOID()) {
             emit($cg, "        " . $call_fn . "(__imp_pkg, __imp_args);\n");
         } else {

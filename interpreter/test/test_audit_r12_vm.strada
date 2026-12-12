@@ -37,7 +37,7 @@ func main() int {
     say("VM1=" . $g_boot . "," . $g_beg);
 
     # R12-VM3 & R12-VM10: map local cleanup & array flattening
-    say("VM3_10=" . use_map([1, 2]));
+    say("VM3_10=" . use_map(1, 2));
 
     # R12-VM4: numeric coercion & div
     my scalar $h1 = {};
@@ -75,7 +75,7 @@ func main() int {
 
     # R12-VM11: anon func with array param
     my scalar $afn = func(array @arr) int { return scalar(@arr); };
-    say("VM11=" . $afn->([10, 20, 30]));
+    say("VM11=" . $afn->(10, 20, 30));
 
     # R12-VM12: calling a non-code value dies (Perl, catchable) & C-style for shared var
     my scalar $nf = 42;

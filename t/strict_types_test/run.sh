@@ -649,7 +649,7 @@ func main() int {
     return 0;
 }
 SRC
-GCOK_EXPECT="1,2,3 scalar g! d a,b 1,2 1 2 later,decl,s main,m2 m 1 2 2 2 3"
+GCOK_EXPECT="1,2,3 scalar g! d a,b 1,2 1 2 later,decl,s main,m2 m 1 4 2 2 3"
 "$STRADA" gcok.strada -o gcok 2>gcok.err
 check "same-named globals compile and run" "$GCOK_EXPECT" "$(./gcok 2>&1; cat gcok.err)"
 

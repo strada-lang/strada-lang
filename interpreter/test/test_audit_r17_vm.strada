@@ -38,7 +38,8 @@ func DESTROY(scalar $self) void { $dtor_count = $dtor_count + 1; }
 
 package main;
 
-func box_fn(array @pa, hash %ph) str {
+func box_fn(scalar $hr, array @pa) str {
+    my hash %ph = %{$hr};
     my scalar $c = func () str {
         @pa = ("P1", "P2");
         %ph = ("pk" => "pv");
@@ -92,7 +93,7 @@ func main() int {
     };
     @la = ("0");
     $lf->();
-    say("B5=" . join(",", @la) . "|" . $lh{"b"} . "|" . box_fn(["z"], {"z" => 0}));
+    say("B5=" . join(",", @la) . "|" . $lh{"b"} . "|" . box_fn({"z" => 0}, "z"));
 
     # B7: non-decl destructure triggers STORE on tied scalars
     my scalar $d1 = "";

@@ -1962,6 +1962,7 @@ StradaValue* strada_closure_call3_pin(StradaValue *closure, StradaValue *a0, Str
 StradaValue* strada_closure_call4_pin(StradaValue *closure, StradaValue *a0, StradaValue *a1, StradaValue *a2, StradaValue *a3);
 StradaValue* strada_closure_call_array(StradaValue *closure, StradaValue *args_sv);
 StradaValue* strada_closure_call_lists(StradaValue *closure, StradaValue *args_sv, uint64_t mask, uint64_t cand);
+void strada_method_arity(StradaMethod func, int min, int max);
 StradaValue* strada_closure_set_variadic(StradaValue *closure, int fixed_params);
 StradaValue* strada_foreach_list_take(StradaValue *v);
 StradaValue* strada_reverse_list1(StradaValue *sv);
@@ -2835,6 +2836,25 @@ static inline StradaValue* strada_ucall_scalar(StradaValue *v) {
         return strada_ucall_scalar_slow(v);
     return v;
 }
+/* ---- Perl argument passing (2026-12-12) ----
+ * A call's arguments are one flat list. When an argument may be a list the
+ * call site packs every argument into one array (strada_args_push_raw for
+ * the result of a user call: its elements when it returned a list, itself
+ * otherwise), checks that the list fits the parameters (strada_args_fit) and
+ * hands the items out. */
+int strada_arg_is_list_slow(StradaValue *v);
+/* Is the raw result of a user call a list (a bare array or hash, or the
+ * empty return)? A reference is one value. */
+static inline int strada_arg_is_list(StradaValue *v) {
+    if (v == NULL || STRADA_IS_TAGGED_INT(v)) return 0;
+    if (__builtin_expect(v->type == STRADA_ARRAY || v->type == STRADA_HASH || v->type == STRADA_UNDEF, 0))
+        return strada_arg_is_list_slow(v);
+    return 0;
+}
+void strada_args_push_raw(StradaArray *dst, StradaValue *raw);
+void strada_args_fit(StradaValue *args, int min, int max, const char *name);
+void strada_args_fit_n(int64_t got, int min, int max, const char *name);
+StradaValue* strada_array_tail(StradaValue *args, int from);
 static inline StradaValue* strada_ucall_item(StradaValue *v) {
     if (v == NULL || STRADA_IS_TAGGED_INT(v)) return v;
     if (__builtin_expect(v->type == STRADA_ARRAY || v->type == STRADA_HASH || v->type == STRADA_UNDEF, 0))

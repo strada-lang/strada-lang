@@ -1267,34 +1267,71 @@ Declaring the return type `array` documents that a function returns a list
 and lets `use strict "types"` check its elements; it is not what makes the
 result flatten.
 
-Two things differ from Perl. A parameter declared `scalar $x` or `array @a`
-receives a list argument whole (Perl would flatten it into `@_`); only a
-variadic parameter or the `@_` form gets the elements. And a function
-declared `array` that returns a reference still returns that array's
-elements.
+One thing differs from Perl: a function declared `array` that returns a
+reference still returns that array's elements.
 
-Method and closure calls spread list arguments into a callee that takes a
-list (a variadic one, or the no-parens `@_` form), exactly as function calls
-do; an argument that is itself a call counts when it returned a list:
+### Arguments are one flat list (Perl)
+
+The arguments of every call (function, method, closure) are flattened into
+one list before the parameters receive them. An array or hash argument
+contributes its elements or key/value pairs, and so does a list literal, a
+range, a slice, `map`/`grep`/`sort`, `keys`/`values`/`split`, and a call that
+returned a list. A scalar is one item, and a reference is a scalar.
+
+```strada
+func two($a, $b)            { ... }   # exactly two items
+func named($a, $b = "dflt") { ... }   # one or two
+func rest($first, array @more) { ... }  # one, then everything else (a copy)
+func opts($name, hash %o)      { ... }  # one, then key/value pairs (a copy)
+
+my array @p = (1, 2);
+two(@p);              # $a = 1, $b = 2
+two(@p, 3);           # dies: Too many arguments for subroutine 'two' (got 3; expected 2)
+two(\@p, 3);          # $a = the array reference, $b = 3
+rest(@p);             # $first = 1, @more = (2)
+rest("x", [1, 2]);    # @more holds ONE item, the reference
+opts("n", %h);        # %o is a copy of %h
+opts("n", depth => 2, wide => 1);
+opts("n", $href);     # dies: Odd name/value argument for subroutine 'opts'
+```
+
+- An `array @p` or `hash %p` parameter takes all the remaining arguments,
+  so it must be the last parameter and there can be only one. Anything else
+  is a compile error. It is the same as `...@p`.
+- The parameter is a **copy**: `push(@p, ...)` or `$o{"k"} = ...` in the
+  callee does not change the caller's array or hash. To let a function
+  change the caller's data, or to pass two arrays, or to pass a large one
+  without copying it, take a reference:
+  `func add_header(scalar $res, str $name) { $res->{"h"}->{$name} = 1; }`,
+  called `add_header(\%res, "X")`.
+- A list that does not fit the scalar parameters is an error, at run time
+  when the argument is a list and at compile time when every argument is a
+  single value: `Too many arguments ...`, `Too few arguments ...`.
+- `f(...@a)` (an explicit spread) is the same as `f(@a)`.
+- `main(int $argc, array @argv)` is the exception: it receives the argument
+  array itself.
+- The result of a runtime builtin (`core::readdir(...)`, `core::stat(...)`)
+  is one argument. Assign it to an array first to pass its elements.
+- A method or closure called with single-value arguments and too few of
+  them leaves the missing parameters undef (no error); too few after a list
+  was flattened is an error.
 
 ```strada
 func add { my $self = shift; return scalar(@_); }        # @_ form
 func one(scalar $self, array @items) int { return scalar(@items); }
 
 $log->add(@m, "z");   # 3 arguments when @m has 2 elements
-$log->one(@m);        # an `array` parameter receives @m whole
+$log->one(@m);        # @items is a copy of @m
+$log->one(\@m);       # @items has one item: the reference
 $log->add($o->items());   # spreads the list items() returned
 
-my scalar $f = func { return scalar(@_); };
-$f->(@m);             # 2: a closure with @_ gets the elements too
+my scalar $f = func ($a, $b) { return $a . $b; };
+$f->(@m);             # $a and $b are @m's two elements
 ```
 
-Spreading copies the elements on every call. In a hot loop, pass a reference
-(`$log->add(\@m)`) or declare the parameter `array @items`: both hand the
-array over without copying.
+Flattening copies the elements on every call. In a hot loop, or for a large
+array, pass a reference (`$log->add(\@m)`) and take a `scalar` parameter.
 
-To pass an array's elements as separate *function arguments*, use the spread
-operator `...@array` (see Variadic Functions).
 
 ### Anonymous Arrays
 

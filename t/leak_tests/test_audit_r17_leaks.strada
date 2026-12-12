@@ -18,7 +18,8 @@ struct R17LkCS {
     num n;
 }
 
-func box_arr_hash(array @pa, hash %ph) str {
+func box_arr_hash(scalar $hr, array @pa) str {
+    my hash %ph = %{$hr};
     my scalar $c = func () str {
         @pa = ("A", "B");
         %ph = ("k" => "v");
@@ -77,7 +78,7 @@ func main() int {
     };
     @la = ("0");
     $lf->();
-    if (box_arr_hash(["z"], {"z" => 0}) ne "A,B:v") { return 3; }
+    if (box_arr_hash({"z" => 0}, "z") ne "A,B:v") { return 3; }
     my ($hd, @rest) = ("H", "r1", "r2");
     my scalar $rf = func () int { @rest = ("r3"); return size(@rest); };
     if ($rf->() != 1 || $lh{"b"} ne "2" || $hd ne "H") { return 4; }

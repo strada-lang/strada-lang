@@ -729,6 +729,15 @@ func process(hash %options) void {
 }
 ```
 
+An array or hash parameter takes all the remaining arguments, as in Perl
+(`sum(1, 2, 3)`, `sum(@list)`, `process(verbose => 1)`, `process(%opts)`), and
+receives a copy. It must be the last parameter. Arguments are flattened
+before the parameters receive them, so `f(@pair)` fills two scalar
+parameters; a list that does not fit is a "Too many arguments" / "Too few
+arguments" error. To pass an array or hash as one argument, or to let the
+function change it, pass a reference (`\@list`, `\%opts`) to a `scalar`
+parameter.
+
 ### 7.3 Return Values
 
 ```strada

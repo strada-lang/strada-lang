@@ -146,7 +146,8 @@ func test_b4_tied_or_dor() void {
     untie($t);
 }
 
-func box_param_helper(array @pa, hash %ph) scalar {
+func box_param_helper(scalar $hr, array @pa) scalar {
+    my hash %ph = %{$hr};
     my scalar $cl = func () str {
         push(@pa, "c");
         @pa = (@pa, "r");
@@ -160,7 +161,8 @@ func box_param_helper(array @pa, hash %ph) scalar {
     return $res . "|" . join(",", @pa) . "|" . $ph{"inside"};
 }
 
-async func box_async_fn(array @aa, hash %hh) str {
+async func box_async_fn(scalar $hr, array @aa) str {
+    my hash %hh = %{$hr};
     my scalar $inner = func () str {
         @aa = ("async_a");
         %hh = ("ak" => "7");
@@ -191,7 +193,7 @@ func test_b5_array_hash_boxing() void {
     # 2. Function parameters boxed when captured
     my array @a_in = ("ignore");
     my hash %h_in = ("z" => 0);
-    my str $pr = box_param_helper(@a_in, %h_in);
+    my str $pr = box_param_helper(\%h_in, @a_in);
     check($pr eq "x,c,r|12|x,c,r|12", "B5 array & hash param closure capture boxing got=" . $pr);
 
     # 3. Destructured slurp @rest and %hrest boxed when captured
@@ -207,7 +209,7 @@ func test_b5_array_hash_boxing() void {
           "B5 destructured slurp @rest/%hrest boxing");
 
     # 4. Async func parameter boxing
-    my str $ares = await box_async_fn(["u"], {"v" => 1});
+    my str $ares = await box_async_fn({"v" => 1}, "u");
     check($ares eq "async_a:7", "B5 async array/hash param boxing got=" . $ares);
 }
 

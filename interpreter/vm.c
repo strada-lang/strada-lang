@@ -8061,6 +8061,23 @@ static __attribute__((noinline)) StradaValue *vm_substr_replace_guarded(StradaVa
     return res;
 }
 
+/* Perl's messages for an argument list that does not fit (the runtime's
+ * strada_args_fit_n). NULL when it fits; otherwise a per-thread buffer. */
+static const char *vm_args_fit_msg(int64_t got, int min, int max, const char *name) {
+    static __thread char buf[512];
+    if (max >= 0 && got > (int64_t)max) {
+        snprintf(buf, sizeof(buf), "Too many arguments for subroutine '%s' (got %lld; expected %s%d)",
+                 name, (long long)got, (min < max) ? "at most " : "", max);
+        return buf;
+    }
+    if (got < (int64_t)min) {
+        snprintf(buf, sizeof(buf), "Too few arguments for subroutine '%s' (got %lld; expected %s%d)",
+                 name, (long long)got, (max < 0 || min < max) ? "at least " : "", min);
+        return buf;
+    }
+    return NULL;
+}
+
 static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8_t argc, VMValue *out_throw) {
     VMValue *stack = vm->stack;
     size_t sp = vm->stack_top;
@@ -9543,11 +9560,15 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
              * closure gets them whole (compiled strada_closure_call_lists). */
             VMValue res = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             VMArray *in = (argc >= 3 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) ? VM_AS_ARRAY(args[0]) : NULL;
+            /* Perl flattens the arguments of every call (2026-12-12): the
+             * list must then fit a closure without a slurpy parameter. */
             int takes_list = 0;
+            int clo_fi = -1;
             if (in && VM_IS_PTR(args[1]) && VM_PTR_TYPE(args[1]) == VM_OBJ_CLOSURE) {
                 int cfi = VM_AS_CLOSURE(args[1])->func_idx;
-                if (cfi >= 0 && (size_t)cfi < vm->program->func_count && vm->program->funcs[cfi].has_variadic) takes_list = 1;
+                if (cfi >= 0 && (size_t)cfi < vm->program->func_count) { takes_list = 1; clo_fi = cfi; }
             }
+            if (takes_list && (uint64_t)vm_to_int(args[2]) == 0) takes_list = 0;
             if (takes_list) {
                 uint64_t mask = (uint64_t)vm_to_int(args[2]);
                 vm->stack_top = sp;
@@ -9569,8 +9590,32 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 vm->gc_pause--;
                 stack = vm->stack; RELOAD();
                 res = VM_MAKE_PTR(out);
+                VMChunk *cch = &vm->program->funcs[clo_fi];
+                {
+                    const char *why = vm_args_fit_msg(out->size, cch->required_param_count,
+                                                      cch->has_variadic ? -1 : cch->fixed_param_count, "__ANON__");
+                    if (why) { throw_exc = vm_str(why); goto L_builtin_throw_exc; }
+                }
             }
             SP_PUSH(res);
+            break;
+        }
+        case BUILTIN_ARGS_FIT: {
+            VMValue av = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            int64_t ffi = argc >= 2 ? vm_to_int(args[1]) : -1;
+            int skip = argc >= 3 ? (int)vm_to_int(args[2]) : 0;
+            if (ffi >= 0 && (size_t)ffi < vm->program->func_count && VM_IS_PTR(av) && VM_PTR_TYPE(av) == VM_OBJ_ARRAY) {
+                VMChunk *fch = &vm->program->funcs[ffi];
+                if (fch->arity_known) {
+                    int fmin = fch->required_param_count - skip;
+                    if (fmin < 0) fmin = 0;
+                    const char *why = vm_args_fit_msg(VM_AS_ARRAY(av)->size, fmin,
+                                                      fch->has_variadic ? -1 : fch->fixed_param_count - skip,
+                                                      fch->name ? fch->name : "?");
+                    if (why) { throw_exc = vm_str(why); goto L_builtin_throw_exc; }
+                }
+            }
+            SP_PUSH(av);
             break;
         }
         case BUILTIN_UCALL_APPEND: {
@@ -9656,7 +9701,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     mfi = vm_find_method_cached(vm, cls, mname);
                     if (mfi < 0) mfi = vm_find_method_cached(vm, cls, "AUTOLOAD");
                 }
-                if (mfi >= 0 && (size_t)mfi < vm->program->func_count && vm->program->funcs[mfi].has_variadic) {
+                if (mfi >= 0 && (size_t)mfi < vm->program->func_count && (uint64_t)vm_to_int(args[3]) != 0) {
                     uint64_t mask = (uint64_t)vm_to_int(args[3]);
                     vm->stack_top = sp;
                     vm->gc_pause++;
@@ -9677,6 +9722,16 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     vm->gc_pause--;
                     stack = vm->stack; RELOAD();
                     res = VM_MAKE_PTR(out);
+                    /* the flattened list must fit the method's parameters */
+                    VMChunk *mch = &vm->program->funcs[mfi];
+                    if (mch->arity_known && mch->fixed_param_count >= 1) {
+                        int mmin = mch->required_param_count - 1;
+                        if (mmin < 0) mmin = 0;
+                        char mfull[320];
+                        snprintf(mfull, sizeof(mfull), "%s::%s", cls ? cls : "?", mname);
+                        const char *why = vm_args_fit_msg(out->size, mmin, mch->has_variadic ? -1 : mch->fixed_param_count - 1, mfull);
+                        if (why) { throw_exc = vm_str(why); goto L_builtin_throw_exc; }
+                    }
                 }
             }
             SP_PUSH(res);
@@ -22385,8 +22440,22 @@ L_resume_frame_ready:;
             if (!dcls && VM_IS_PTR(dself) && VM_PTR_TYPE(dself) == VM_OBJ_STR) dcls = VM_AS_STR(dself)->data;
             int dfi = dcls ? vm_find_method_cached(vm, dcls, mcall_dyn_buf) : -1;
             if (dcls && dfi < 0) dfi = vm_find_method_cached(vm, dcls, "AUTOLOAD");
-            if (dargc > 0 && dargc <= 60 && dfi >= 0 && (size_t)dfi < vm->program->func_count && vm->program->funcs[dfi].has_variadic) {
+            /* Perl flattens the arguments of every call (2026-12-12); the
+             * list must fit a method without a slurpy parameter. */
+            if (dargc > 0 && dargc <= 60 && dfi >= 0 && (size_t)dfi < vm->program->func_count) {
                 VMValue dtmp[60];
+                VMArray *dkv[60];
+                /* the pairs of hash arguments are built while everything is
+                 * still on the stack, with the collector paused */
+                vm->stack_top = sp;
+                vm->gc_pause++;
+                for (int ai = 0; ai < dargc; ai++) {
+                    VMValue hv = stack[sp - dargc + ai];
+                    dkv[ai] = NULL;
+                    if (((dmask >> ai) & 1) && VM_IS_PTR(hv) && VM_PTR_TYPE(hv) == VM_OBJ_HASH && vm_obj_class_name(hv) == NULL)
+                        dkv[ai] = vm_hash_to_flat_kv(vm, VM_AS_HASH(hv));
+                }
+                stack = vm->stack;
                 for (int ai = dargc - 1; ai >= 0; ai--) dtmp[ai] = stack[--sp];
                 int dn = 0;
                 for (int ai = 0; ai < dargc; ai++) {
@@ -22394,11 +22463,23 @@ L_resume_frame_ready:;
                     if (((dmask >> ai) & 1) && VM_IS_PTR(it) && VM_PTR_TYPE(it) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(it)->tied_obj)) {
                         VMArray *ea = VM_AS_ARRAY(it);
                         for (int j = 0; j < ea->size; j++) { SP_PUSH(ea->items[j]); dn++; }
+                    } else if (dkv[ai]) {
+                        for (int j = 0; j < dkv[ai]->size; j++) { SP_PUSH(dkv[ai]->items[j]); dn++; }
                     } else {
                         SP_PUSH(it); dn++;
                     }
                 }
+                vm->gc_pause--;
                 mcall_argc = dn;
+                VMChunk *dch = &vm->program->funcs[dfi];
+                if (dch->arity_known && dch->fixed_param_count >= 1) {
+                    int dmin = dch->required_param_count - 1;
+                    if (dmin < 0) dmin = 0;
+                    char dfull[320];
+                    snprintf(dfull, sizeof(dfull), "%s::%s", dcls ? dcls : "?", mcall_dyn_buf);
+                    const char *dwhy = vm_args_fit_msg(dn, dmin, dch->has_variadic ? -1 : dch->fixed_param_count - 1, dfull);
+                    if (dwhy) { vm->stack_top = sp; throw_exc = vm_str(dwhy); goto L_vm_throw_exc; }
+                }
             }
         }
         goto L_do_op_method_call;
