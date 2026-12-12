@@ -5594,13 +5594,34 @@ func extern_split_body(scalar $fn, str $c_pkg) scalar {
     if ($xb_public == 0) { $xb_bare = $xb_bare . "__xbody"; }
     my str $xb_name = $xb_bare;
     if (length($c_pkg) > 0) { $xb_name = $c_pkg . "_" . $xb_bare; }
+    # The argument rules of every function (parser_slurpy_params): a final
+    # `array @p` / `hash %p` takes the remaining arguments. Applied before
+    # the split, so the body function and the forwarding extern agree; the C
+    # wrapper passes its StradaValue* argument on in that slot (an array is
+    # the list of items, a hash is taken by strada_slurpy_hash).
+    parser_slurpy_params($fn, "" . $fn->{"name"});
     my scalar $impl = ast_new_function($xb_name, $fn->{"return_type"});
     if (length($c_pkg) > 0) { $impl->{"bare_name"} = $xb_bare; }
     my scalar $xb_params = $fn->{"params"};
     my int $xb_i = 0;
     while ($xb_i < $fn->{"param_count"}) {
         my scalar $xb_p = $xb_params->[$xb_i];
-        ast_add_param($impl, ast_new_param($xb_p->{"name"}, $xb_p->{"param_type"}, $xb_p->{"sigil"}));
+        my scalar $xb_np = ast_new_param($xb_p->{"name"}, $xb_p->{"param_type"}, $xb_p->{"sigil"});
+        if (($xb_p->{"is_variadic"} + 0) == 1) {
+            $xb_np->{"is_variadic"} = 1;
+            $impl->{"is_variadic"} = 1;
+            if ($xb_p->{"slurpy"}) { $xb_np->{"slurpy"} = 1; }
+            if (length("" . $xb_p->{"slurpy_hash"}) > 0) {
+                $xb_np->{"slurpy_hash"} = "" . $xb_p->{"slurpy_hash"};
+                $xb_np->{"sl_elem_type"} = $xb_p->{"sl_elem_type"};
+                $xb_np->{"sl_elem_class"} = $xb_p->{"sl_elem_class"};
+            }
+        }
+        if ($xb_p->{"elem_type"} + 0 > 0) {
+            $xb_np->{"elem_type"} = $xb_p->{"elem_type"};
+            if (length("" . $xb_p->{"elem_class"}) > 0) { $xb_np->{"elem_class"} = "" . $xb_p->{"elem_class"}; }
+        }
+        ast_add_param($impl, $xb_np);
         $xb_i = $xb_i + 1;
     }
     $impl->{"body"} = $fn->{"body"};

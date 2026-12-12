@@ -678,6 +678,7 @@ StradaValue* strada_new_str(const char *s);
 StradaValue* strada_new_dualvar(int64_t iv, const char *s);  /* String + numeric override (e.g. $!) */
 StradaValue* strada_new_str_take(char *s);  /* Take ownership of string */
 StradaValue* strada_new_str_len(const char *s, size_t len);  /* Binary-safe string */
+StradaValue* strada_new_str_len_ascii(const char *s, size_t len);  /* caller knows it is 7-bit ASCII */
 StradaValue* strada_new_str_lit(const char *s, size_t len);  /* String literal (UTF-8 char-flagged when valid UTF-8) */
 StradaValue* strada_new_str_len_utf8(const char *s, size_t len);  /* Set SVf_UTF8 flag */
 StradaValue* strada_new_str_charflag(const char *s, const char *flag_src); /* UTF-8 flag iff flag_src is valid UTF-8 */

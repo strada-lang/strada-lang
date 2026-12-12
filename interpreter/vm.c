@@ -6361,7 +6361,10 @@ static int64_t vm_to_int_vm(VM *vm, VMValue v) {
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_ARRAY && vm) {
         VMArray *a = VM_AS_ARRAY(v);
         if (!VM_IS_UNDEF(a->tied_obj)) return vm_tied_array_fetchsize(vm, a->tied_obj);
-        return a->size;
+        /* An array value in numeric context is a reference: its address
+         * ([1] == [2] was true). `@a` as a numeric operand is written as
+         * scalar(@a) by the parser (ast_num_operand). */
+        return vm_to_int(v);
     }
     return vm_to_int(v);
 }
@@ -6400,7 +6403,7 @@ static double vm_to_num_vm(VM *vm, VMValue v) {
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_ARRAY && vm) {
         VMArray *a = VM_AS_ARRAY(v);
         if (!VM_IS_UNDEF(a->tied_obj)) return (double)vm_tied_array_fetchsize(vm, a->tied_obj);
-        return (double)a->size;
+        return vm_to_num(v);
     }
     return vm_to_num(v);
 }

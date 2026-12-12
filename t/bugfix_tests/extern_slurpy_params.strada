@@ -1,0 +1,19 @@
+# EXPECT: 3 2 0 y n=1 4
+# `extern func` with a body follows the argument rules of every other
+# function (Perl, 2026-12-12): a final `array @p` / `hash %p` takes the
+# remaining arguments. It was left out of the change: count_items(4, 5) was
+# "too many arguments" and a list argument was spread over the one array
+# parameter.
+package Lib;
+extern func count_items(array @items) int { return scalar(@items); }
+extern func get_opt(str $k, hash %o) str { return "" . $o{$k}; }
+extern func tagged(str $tag, array @rest) str { return $tag . "=" . scalar(@rest); }
+package main;
+extern func main_count(array @items) int { return scalar(@items); }
+func main() int {
+    my array @a = (1, 2, 3);
+    my hash %h = ("x" => "y");
+    say(Lib::count_items(@a) . " " . Lib::count_items(4, 5) . " " . Lib::count_items() . " " . Lib::get_opt("x", %h)
+        . " " . Lib::tagged("n", [1, 2]) . " " . main_count(@a, 9));
+    return 0;
+}

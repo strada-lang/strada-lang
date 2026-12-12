@@ -1,0 +1,32 @@
+# EXPECT: died null {"n":"p","items":[1,2]} [null,{"n":"q","items":[]}] {"a":1}
+# JSON::encode of an object follows Perl's JSON: it is an error unless asked
+# for ("encountered object ..."). It used to write the text
+# "Class=HASH(0x...)". encode_opts takes allow_blessed (null) and
+# convert_blessed (the object's TO_JSON method; an object without one is
+# null with allow_blessed, an error otherwise).
+use lib "lib";
+use JSON;
+
+package Plain;
+has rw str $n = "";
+
+package Rich;
+has rw str $n = "";
+has rw scalar $items;
+func TO_JSON(scalar $self) scalar { return { "n" => $self->n(), "items" => $self->items() }; }
+
+package main;
+func main() int {
+    my scalar $plain = Plain::new(n => "x");
+    my scalar $rich = Rich::new(n => "p", items => [1, 2]);
+    my str $r1 = "encoded";
+    try { my str $t = JSON::encode($plain); $r1 = "encoded " . $t; } catch ($e) {
+        if (index("" . $e, "encountered object") >= 0) { $r1 = "died"; } else { $r1 = "other: " . $e; }
+    }
+    my str $r2 = JSON::encode_opts($plain, { "allow_blessed" => 1 });
+    my str $r3 = JSON::encode_opts($rich, { "convert_blessed" => 1 });
+    my str $r4 = JSON::encode_opts([$plain, Rich::new(n => "q", items => [])], { "convert_blessed" => 1, "allow_blessed" => 1 });
+    my str $r5 = JSON::encode({ "a" => 1 });
+    say($r1 . " " . $r2 . " " . $r3 . " " . $r4 . " " . $r5);
+    return 0;
+}

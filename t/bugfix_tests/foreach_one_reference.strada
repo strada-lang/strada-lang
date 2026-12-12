@@ -1,0 +1,20 @@
+# EXPECT: 1:ARRAY 1:HASH 1:ARRAY 1:CODE 2
+# `foreach my $r ([1, 2])` iterates once with the reference (Perl). The VM
+# iterated over the referenced array's elements. `[...]`, `{...}`, `\@x` and
+# an anonymous function in the parentheses are one item each.
+func main() int {
+    my array @src = (7, 8);
+    my str $out = "";
+    my int $n = 0;
+    foreach my $r ([1, 2]) { $n++; $out = $out . $n . ":" . ref($r) . " "; }
+    $n = 0;
+    foreach my $r ({ "a" => 1, "b" => 2 }) { $n++; $out = $out . $n . ":" . ref($r) . " "; }
+    $n = 0;
+    foreach my $r (\@src) { $n++; $out = $out . $n . ":" . ref($r) . " "; }
+    $n = 0;
+    foreach my $r (func () { return 1; }) { $n++; $out = $out . $n . ":" . ref($r) . " "; }
+    $n = 0;
+    foreach my $r ([1, 2], [3]) { $n++; }
+    say($out . $n);
+    return 0;
+}

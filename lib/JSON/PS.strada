@@ -308,6 +308,9 @@ func looks_like_num(str $s) int {
 }
 
 # Encode any value to JSON
+our int $ps_allow_blessed = 0;
+our int $ps_convert_blessed = 0;
+
 func do_encode(scalar $value, int $canonical, int $depth) str {
     # Prevent infinite recursion
     if ($depth > 512) {
@@ -337,6 +340,27 @@ func do_encode(scalar $value, int $canonical, int $depth) str {
 
     if (JSON::PS::is_bool($value)) {
         return $value ? "true" : "false";
+    }
+
+    # An object (Perl's JSON): what its TO_JSON method returns with
+    # convert_blessed, null with allow_blessed, otherwise an error. It used
+    # to be written as the text "Class=HASH(0x...)".
+    my scalar $obj_class = blessed($value);
+    if (defined($obj_class) && "" . $obj_class ne "") {
+        if ($ps_convert_blessed == 1 && $value->can("TO_JSON")) {
+            return JSON::PS::do_encode($value->TO_JSON(), $canonical, $depth + 1);
+        }
+        # an object that says how it is written as a string (a "" overload)
+        # is that string: its text is not the default Class=KIND(0x...) form
+        my str $obj_text = "" . $value;
+        my str $obj_dflt = "" . $obj_class . "=";
+        if (substr($obj_text, 0, length($obj_dflt)) ne $obj_dflt || index($obj_text, "(0x") < 0) {
+            return "\"" . JSON::PS::escape_str($obj_text) . "\"";
+        }
+        if ($ps_allow_blessed == 1) {
+            return "null";
+        }
+        throw "encountered object '" . $value . "', but neither allow_blessed, convert_blessed nor allow_tags settings are enabled (or TO_JSON/FREEZE method missing)";
     }
 
     # Check what type of reference it is
@@ -406,17 +430,24 @@ func do_encode(scalar $value, int $canonical, int $depth) str {
 
 # Public encode function - simple version
 func encode(scalar $value) str {
+    local $ps_allow_blessed = 0;
+    local $ps_convert_blessed = 0;
     return JSON::PS::do_encode($value, 0, 0);
 }
 
-# Public encode function with options
+# Public encode function with options: "canonical", and for objects
+# "allow_blessed" (null) and "convert_blessed" (the TO_JSON method).
 func encode_opts(scalar $value, scalar $options) str {
     my int $canonical = 0;
+    local $ps_allow_blessed = 0;
+    local $ps_convert_blessed = 0;
 
     if (defined($options)) {
         if (defined($options->{"canonical"})) {
             $canonical = $options->{"canonical"};
         }
+        if ($options->{"allow_blessed"}) { $ps_allow_blessed = 1; }
+        if ($options->{"convert_blessed"}) { $ps_convert_blessed = 1; }
     }
 
     return JSON::PS::do_encode($value, $canonical, 0);

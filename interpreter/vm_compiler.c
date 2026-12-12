@@ -2571,6 +2571,46 @@ static int vm_has_empty_list_branch(StradaValue *n) {
     if ((int)ast_int(n, "type") != NI_TERNARY) return 0;
     return vm_has_empty_list_branch(ast_get(n, "true_expr")) || vm_has_empty_list_branch(ast_get(n, "false_expr"));
 }
+/* `return @a` / `return C ? X : @a` from an int/num function: an array named
+ * by its sigil is its count. A VM array value does not say whether the
+ * source named an array or held a reference (whose number is its address),
+ * so the count is taken here, from the form. */
+static int vm_node_named_array(StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    int t = (int)ast_int(n, "type");
+    if (t != NI_VARIABLE && t != NI_DEREF_SCALAR) return 0;
+    const char *sg = ast_str(n, "sigil");
+    return sg && sg[0] == '@';
+}
+static int vm_has_named_array_branch(StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    if (vm_node_named_array(n)) return 1;
+    if ((int)ast_int(n, "type") != NI_TERNARY || ast_int(n, "list_tern") == 1) return 0;
+    return vm_has_named_array_branch(ast_get(n, "true_expr")) || vm_has_named_array_branch(ast_get(n, "false_expr"));
+}
+static void compile_num_ret(CompCtx *ctx, StradaValue *n) {
+    StradaValue *d = ast_deref(n);
+    if (vm_is_empty_list_node(d)) {
+        vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+    } else if (vm_node_named_array(d)) {
+        compile_expr(ctx, n);
+        vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);
+    } else if (vm_has_named_array_branch(d) || vm_has_empty_list_branch(d)) {
+        compile_expr(ctx, ast_get(d, "condition"));
+        vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
+        size_t else_patch = emit_patch_u16(ctx);
+        compile_num_ret(ctx, ast_get(d, "true_expr"));
+        vm_chunk_emit(ctx->chunk, OP_JMP);
+        size_t end_patch = emit_patch_u16(ctx);
+        patch_u16(ctx, else_patch, (uint16_t)ctx->chunk->code_len);
+        compile_num_ret(ctx, ast_get(d, "false_expr"));
+        patch_u16(ctx, end_patch, (uint16_t)ctx->chunk->code_len);
+    } else {
+        compile_expr_in_ctx(ctx, n, 0);
+    }
+}
 /* The value of such an expression where an array is wanted: `()` is an
  * empty array, any other branch its ordinary value. */
 static void compile_empty_list_as(CompCtx *ctx, StradaValue *n, int as_undef) {
@@ -9909,6 +9949,12 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
             ret_type != AST_TYPE_ARRAY && ret_type != AST_TYPE_HASH_RET) {
             /* return () from a scalar function: undef (compiled Semantic) */
             val = NULL;
+        } else if ((ret_type == 1 || ret_type == 2) && vm_has_named_array_branch(rvd)) {
+            compile_num_ret(ctx, val);
+            emit_scalar_type_coerce(ctx, ret_type);
+            emit_try_unwind_for_return(ctx);
+            vm_chunk_emit(ctx->chunk, OP_RETURN);
+            break;
         } else if (ret_type != AST_TYPE_ARRAY && ret_type != AST_TYPE_HASH_RET && ret_type != 7 && ret_type != 25 /* void, dynamic */
                    && vm_has_empty_list_branch(rvd)) {
             /* return C ? X : () from a scalar function: the `()` branch is

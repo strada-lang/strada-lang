@@ -703,6 +703,11 @@ func ast_new_foreach_stmt(scalar $var_decl, str $var_name, scalar $array_expr, s
         if ($fe_kind == NODE_VARIABLE() && $array_expr->{"sigil"} eq "$") { $fe_scalar = 1; }
         if ($fe_kind == NODE_HASH_ACCESS() || $fe_kind == NODE_SUBSCRIPT() || $fe_kind == NODE_DEREF_HASH() || $fe_kind == NODE_DEREF_ARRAY()) { $fe_scalar = 1; }
         if ($fe_kind == NODE_BINARY_OP() && $array_expr->{"op"} ne "..") { $fe_scalar = 1; }
+        # A reference is one item (Perl): foreach my $r ([1, 2]) runs once.
+        # The VM iterated over the referenced array's elements.
+        if ($fe_kind == NODE_ANON_ARRAY() && !$array_expr->{"is_list"}) { $fe_scalar = 1; }
+        if ($fe_kind == NODE_ANON_HASH() && !$array_expr->{"is_empty_list"}) { $fe_scalar = 1; }
+        if ($fe_kind == NODE_REF() || $fe_kind == NODE_ANON_FUNC() || $fe_kind == NODE_FUNC_REF()) { $fe_scalar = 1; }
         if ($fe_scalar == 1) {
             my scalar $fe_list = ast_new_anon_array();
             $fe_list->{"is_list"} = 1;
@@ -752,7 +757,28 @@ func ast_new_expr_stmt(scalar $expr) scalar {
 }
 
 # Create binary operation
+# An array named by its sigil (`@a`, `@{$r}`, `@$r`) as a numeric operand is
+# its element count. Written as scalar(...) here, so the count never
+# depends on what the value looks like at run time: in the VM an array held
+# in a scalar is the same kind of value, and a reference in numeric context
+# must be its address ([1] == [2] was true there).
+func ast_num_operand(scalar $operand) scalar {
+    if (!$operand) { return $operand; }
+    my int $no_t = $operand->{"type"};
+    if ($no_t != NODE_VARIABLE() && $no_t != NODE_DEREF_SCALAR()) { return $operand; }
+    if ("" . $operand->{"sigil"} ne "@") { return $operand; }
+    my scalar $no_cnt = ast_new_call("scalar");
+    ast_add_arg($no_cnt, $operand);
+    $no_cnt->{"line"} = $operand->{"line"};
+    return $no_cnt;
+}
+
 func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
+    if ($op eq "+" || $op eq "-" || $op eq "*" || $op eq "/" || $op eq "%" || $op eq "**" || $op eq "=="
+        || $op eq "!=" || $op eq "<" || $op eq "<=" || $op eq ">" || $op eq ">=" || $op eq "<=>") {
+        $left = ast_num_operand($left);
+        $right = ast_num_operand($right);
+    }
     if ($op eq "+" || $op eq "-" || $op eq "*" || $op eq "/" || $op eq "%" || $op eq "**" || $op eq "=="
         || $op eq "!=" || $op eq "<" || $op eq "<=" || $op eq ">" || $op eq ">=" || $op eq "<=>" || $op eq "."
         || $op eq "eq" || $op eq "ne" || $op eq "lt" || $op eq "gt" || $op eq "le" || $op eq "ge" || $op eq "cmp") {
@@ -1027,6 +1053,9 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
     $node->{"op"} = $op;
     $node->{"target"} = $target;
     $node->{"value"} = $value;
+    if ($op eq "+=" || $op eq "-=" || $op eq "*=" || $op eq "/=" || $op eq "%=" || $op eq "**=") {
+        $node->{"value"} = ast_num_operand($value);
+    }
     if ($op eq "=") {
         $node->{"value"} = ast_regex_value($value);
         if ($target) {

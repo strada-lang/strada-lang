@@ -26,9 +26,12 @@ func main() int {
         say("FAIL: JSON::encode scalar ref got '" . $je . "'");
         $fail++;
     }
-    my str $jbe = JSON::encode($jobj);
-    if (substr($jbe, 0, 1) ne '"') {
-        say("FAIL: JSON::encode blessed should stringify got '" . $jbe . "'");
+    # an object without a "" overload is an error (Perl's JSON; it was
+    # written as the text "SomeClass=HASH(0x..)" until 2026-12-12)
+    my str $jbe = "no error";
+    try { $jbe = JSON::encode($jobj); } catch ($jerr) { $jbe = "" . $jerr; }
+    if (index($jbe, "encountered object") < 0) {
+        say("FAIL: JSON::encode blessed should be an error, got '" . $jbe . "'");
         $fail++;
     }
 

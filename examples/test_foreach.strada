@@ -55,7 +55,7 @@ func main() int {
 
     # Test 4: Foreach with anonymous array
     say("Test 4: foreach with anonymous array");
-    foreach my str $fruit (["apple", "banana", "cherry"]) {
+    foreach my str $fruit ("apple", "banana", "cherry") {
         say("  fruit = " . $fruit);
     }
     say("");

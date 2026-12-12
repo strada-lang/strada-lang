@@ -44,6 +44,10 @@ Semantics match JSON::PS:
 
 =item * unblessed arrayrefs -> arrays; scalar refs encode their target
 
+=item * an object is an error ("encountered object ..."), as in Perl's JSON,
+unless C<encode_opts> is given C<allow_blessed> (it encodes as null) or
+C<convert_blessed> (it encodes what the object's C<TO_JSON> method returns)
+
 =item * C<undef> -> null; null -> C<undef>; true/false -> 1/0
 
 =item * numeric-looking strings encode unquoted (JSON::PS compatibility)
@@ -107,6 +111,10 @@ typedef struct {
     int oom;
     JsonOrder **orders;
     size_t orders_len, orders_cap;
+    int has_hi;            /* a byte >= 0x80 was written (only string text can hold one) */
+    int allow_blessed;     /* an object encodes as null */
+    int final_pass;        /* objects were already converted by JSON::objects_tree */
+    int need_walk;         /* an object was met before that conversion */
 } JsonB;
 
 static void jb_free_order(JsonOrder *o) {
@@ -148,52 +156,66 @@ static int jb_grow(JsonB *b, size_t need) {
     b->buf = nb; b->cap = ncap;
     return 1;
 }
-static void jb_put(JsonB *b, const char *s, size_t n) {
-    if (!jb_grow(b, n)) return;
+static inline void jb_put(JsonB *b, const char *s, size_t n) {
+    if (__builtin_expect(b->len + n + 1 > b->cap, 0)) { if (!jb_grow(b, n)) return; }
     memcpy(b->buf + b->len, s, n);
     b->len += n;
 }
-static void jb_putc(JsonB *b, char c) {
-    if (!jb_grow(b, 1)) return;
+static inline void jb_putc(JsonB *b, char c) {
+    if (__builtin_expect(b->len + 2 > b->cap, 0)) { if (!jb_grow(b, 1)) return; }
     b->buf[b->len++] = c;
 }
 
-/* Escape ASCII control chars 0x00..0x1F (\b, \f, \n, \r, \t, \u00XX) plus " and \. */
+/* 1 for the bytes a JSON string must escape: 0x00..0x1F, '"' and '\\'. */
+static const unsigned char jb_esc_tab[256] = {
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0
+};
+
+/* Escape ASCII control chars 0x00..0x1F (\b, \f, \n, \r, \t, \u00XX) plus " and \.
+ * The text between two escapes is copied in one piece: room for the whole
+ * string and its quotes is reserved once, and only an escape (which makes
+ * the output longer than the input) checks the capacity again. */
 static void jb_put_escaped(JsonB *b, const char *s, size_t n) {
     static const char hex[] = "0123456789abcdef";
-    jb_putc(b, '"');
-    size_t run = 0;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char uc = (unsigned char)s[i];
-        if (uc == '"' || uc == '\\' || uc < 0x20) {
-            if (run) jb_put(b, s + i - run, run);
-            run = 0;
-            switch (uc) {
-                case '"':  jb_put(b, "\\\"", 2); break;
-                case '\\': jb_put(b, "\\\\", 2); break;
-                case '\b': jb_put(b, "\\b", 2);  break;
-                case '\f': jb_put(b, "\\f", 2);  break;
-                case '\n': jb_put(b, "\\n", 2);  break;
-                case '\r': jb_put(b, "\\r", 2);  break;
-                case '\t': jb_put(b, "\\t", 2);  break;
-                default: {
-                    char uesc[6];
-                    uesc[0] = '\\';
-                    uesc[1] = 'u';
-                    uesc[2] = '0';
-                    uesc[3] = '0';
-                    uesc[4] = hex[(uc >> 4) & 0x0F];
-                    uesc[5] = hex[uc & 0x0F];
-                    jb_put(b, uesc, 6);
-                    break;
-                }
-            }
-        } else {
-            run++;
+    if (!jb_grow(b, n + 2)) return;
+    b->buf[b->len++] = '"';
+    const unsigned char *p = (const unsigned char *)s;
+    const unsigned char *end = p + n;
+    unsigned char hi = 0;
+    while (p < end) {
+        const unsigned char *run = p;
+        while (p < end && !jb_esc_tab[*p]) { hi |= *p; p++; }
+        if (p > run) {
+            /* never past the reservation: escapes before this run grew it */
+            memcpy(b->buf + b->len, run, (size_t)(p - run));
+            b->len += (size_t)(p - run);
+        }
+        if (p >= end) break;
+        unsigned char uc = *p++;
+        /* an escape is up to 6 bytes; keep room for the rest and the quote */
+        if (!jb_grow(b, (size_t)(end - p) + 8)) return;
+        char *o = b->buf + b->len;
+        o[0] = '\\';
+        switch (uc) {
+            case '"':  o[1] = '"';  b->len += 2; break;
+            case '\\': o[1] = '\\'; b->len += 2; break;
+            case '\b': o[1] = 'b';  b->len += 2; break;
+            case '\f': o[1] = 'f';  b->len += 2; break;
+            case '\n': o[1] = 'n';  b->len += 2; break;
+            case '\r': o[1] = 'r';  b->len += 2; break;
+            case '\t': o[1] = 't';  b->len += 2; break;
+            default:
+                o[1] = 'u'; o[2] = '0'; o[3] = '0';
+                o[4] = hex[(uc >> 4) & 0x0F];
+                o[5] = hex[uc & 0x0F];
+                b->len += 6;
+                break;
         }
     }
-    if (run) jb_put(b, s + n - run, run);
-    jb_putc(b, '"');
+    if (hi & 0x80) b->has_hi = 1;
+    b->buf[b->len++] = '"';
 }
 
 static int json_snap_keycmp(const void *a, const void *b) {
@@ -211,6 +233,7 @@ static int json_snap_keycmp(const void *a, const void *b) {
     return 0;
 }
 
+static StradaValue* json_str_bytes(StradaValue *v, const char **out_s, size_t *out_n);
 static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth);
 
 static StradaValue* json_str_bytes(StradaValue *v, const char **out_s, size_t *out_n) {
@@ -349,6 +372,35 @@ static void json_enc_hash(JsonB *b, StradaHash *hv, int canonical, int depth) {
     jb_putc(b, '}');
 }
 
+/* An object (Perl's JSON): null with allow_blessed, otherwise an error. It
+ * used to be written as the text "Class=HASH(0x...)". TO_JSON
+ * conversion (convert_blessed) is done by JSON::objects_tree, in Strada. */
+static void json_enc_blessed(JsonB *b, StradaValue *obj, int canonical, int depth) {
+    /* an object that says how it is written as a string (a "" overload)
+     * is that string */
+    StradaValue *ov = strada_overload_stringify(obj);
+    if (ov) {
+        strada_cleanup_push(ov);
+        const char *os = "";
+        size_t on = 0;
+        StradaValue *owned = json_str_bytes(ov, &os, &on);
+        jb_put_escaped(b, os, on);
+        if (owned) strada_decref(owned);
+        strada_cleanup_pop_decref(ov);
+        return;
+    }
+    /* Anything else is decided after JSON::objects_tree (Strada) has had
+     * the value: under strada-interp the overloads and methods belong to
+     * the VM, where this C code cannot see them. */
+    if (!b->final_pass) { b->need_walk = 1; return; }
+    if (b->allow_blessed) { jb_put(b, "null", 4); return; }
+    char *shown = strada_to_str(obj);
+    char msg[512];
+    snprintf(msg, sizeof(msg), "encountered object '%s', but neither allow_blessed, convert_blessed nor allow_tags settings are enabled (or TO_JSON/FREEZE method missing)", shown ? shown : "?");
+    free(shown);
+    strada_throw(msg);
+}
+
 static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth) {
     if (depth > 512) { jb_put(b, "null", 4); return; }   /* RFC 8259 / depth cap */
     if (!v) { jb_put(b, "null", 4); return; }
@@ -438,6 +490,7 @@ static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth) {
              * else (incl. blessed objects, matching ref()'s class-name
              * return making JSON::PS take the scalar path) stringifies. */
             int blessed = (v->meta && v->meta->blessed_package) ? 1 : 0;
+            if (blessed) { json_enc_blessed(b, v, canonical, depth); return; }
             if (!blessed) {
                 StradaValue *t = strada_is_slot_ref(v)
                     ? (v->value.ptr ? *(StradaValue **)v->value.ptr : NULL)
@@ -445,11 +498,7 @@ static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth) {
                 if (t) {
                     if (!STRADA_IS_TAGGED_INT(t)) {
                         if (t->meta && t->meta->blessed_package) {
-                            const char *ts = "";
-                            size_t tn = 0;
-                            StradaValue *owned = json_str_bytes(t, &ts, &tn);
-                            jb_put_escaped(b, ts, tn);
-                            if (owned) strada_decref(owned);
+                            json_enc_blessed(b, t, canonical, depth);
                             return;
                         }
                         if (t->meta && t->meta->is_tied) {
@@ -482,11 +531,11 @@ static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth) {
             break;
         }
         case STRADA_HASH:
-            if (v->meta && v->meta->blessed_package) break;
+            if (v->meta && v->meta->blessed_package) { json_enc_blessed(b, v, canonical, depth); return; }
             json_enc_hash(b, v->value.hv, canonical, depth);
             return;
         case STRADA_ARRAY: {
-            if (v->meta && v->meta->blessed_package) break;
+            if (v->meta && v->meta->blessed_package) { json_enc_blessed(b, v, canonical, depth); return; }
             jb_putc(b, '[');
             StradaArray *av = v->value.av;
             size_t n = av ? strada_array_length(av) : 0;
@@ -887,8 +936,10 @@ static void jb_free_all(JsonB *b) {
     b->buf = NULL;
 }
 
-static StradaValue* strada_json_encode_c(StradaValue *v, int canonical) {
+static StradaValue* strada_json_encode_c(StradaValue *v, int canonical, int blessed_flags) {
     JsonB b = {0};
+    b.allow_blessed = (blessed_flags & 1) ? 1 : 0;
+    b.final_pass = (blessed_flags & 4) ? 1 : 0;
     int mark = strada_cleanup_mark();
     jmp_buf *tb = STRADA_TRY_PUSH();
     if (tb) {
@@ -905,8 +956,13 @@ static StradaValue* strada_json_encode_c(StradaValue *v, int canonical) {
     } else {
         json_enc(&b, v, canonical, 0);
     }
+    if (b.need_walk) { jb_free_all(&b); return strada_new_undef(); }
     if (b.oom) { jb_free_all(&b); return strada_new_str(""); }
-    StradaValue *out = jp_make_str_sv(b.buf ? b.buf : "", b.len);
+    /* Only string text can put a byte >= 0x80 into the output, and
+     * jb_put_escaped notes it: pure ASCII needs neither the scan for high
+     * bytes nor the one that sets the ASCII flag. */
+    StradaValue *out = b.has_hi ? jp_make_str_sv(b.buf ? b.buf : "", b.len)
+                                : strada_new_str_len_ascii(b.buf ? b.buf : "", b.len);
     jb_free_all(&b);
     return out;
 }
@@ -964,29 +1020,103 @@ func last_error() str {
 
 # Encode a Strada data structure to a JSON string.
 func encode(scalar $value) str {
+    my scalar $out = undef;
+    __C__ {
+        StradaValue *__tmp = strada_json_encode_c(value, 0, 0);
+        strada_decref(out);
+        out = __tmp;
+    }
+    if (!defined($out)) { return JSON::encode_objects($value, 0, 0, 0); }
+    return $out;
+}
+
+# Second pass, after the C encoder met an object: convert the objects in
+# Strada (objects_tree), then encode with what is left decided in C.
+func encode_objects(scalar $value, int $canonical, int $blessed_flags, int $convert) str {
+    my scalar $walked = JSON::objects_tree($value, $convert, 0);
+    my int $final_flags = $blessed_flags + 4;
     my str $out = "";
     __C__ {
-        StradaValue *__tmp = strada_json_encode_c(value, 0);
+        StradaValue *__tmp = strada_json_encode_c(walked, (int)strada_to_int(canonical), (int)strada_to_int(final_flags));
         strada_decref(out);
         out = __tmp;
     }
     return $out;
 }
 
-# Encode with options. Supports "canonical" (sort object keys).
+# The value with its objects replaced by what the encoder writes for them:
+# with $convert, what an object's TO_JSON method returns (converted in
+# turn); otherwise the string of an object that has a "" overload (its text
+# is not the default Class=KIND(0x...) form). Any other object stays, for
+# the encoder to refuse or write as null. A container without such an
+# object is returned as it is; one with is rebuilt. Runs only after the C
+# encoder met an object it could not write itself.
+func objects_tree(scalar $value, int $convert, int $depth) scalar {
+    if ($depth > 512 || !defined($value)) { return $value; }
+    my scalar $cls = blessed($value);
+    if (defined($cls) && "" . $cls ne "") {
+        if ($convert == 1 && $value->can("TO_JSON")) {
+            return JSON::objects_tree($value->TO_JSON(), $convert, $depth + 1);
+        }
+        my str $text = "" . $value;
+        my str $dflt = "" . $cls . "=";
+        if (substr($text, 0, length($dflt)) ne $dflt || index($text, "(0x") < 0) { return $text; }
+        return $value;
+    }
+    my str $kind = ref($value);
+    if ($kind eq "ARRAY") {
+        my int $n = scalar(@{$value});
+        my scalar $copy = undef;
+        my int $i = 0;
+        while ($i < $n) {
+            my scalar $old = $value->[$i];
+            my scalar $new = JSON::objects_tree($old, $convert, $depth + 1);
+            if (!defined($copy) && ref($old) ne "" && (ref($new) eq "" || $old != $new)) {
+                $copy = [@{$value}];
+            }
+            if (defined($copy)) { $copy->[$i] = $new; }
+            $i = $i + 1;
+        }
+        if (defined($copy)) { return $copy; }
+        return $value;
+    }
+    if ($kind eq "HASH") {
+        my scalar $hcopy = undef;
+        foreach my $k (keys(%{$value})) {
+            my scalar $hold = $value->{$k};
+            my scalar $hnew = JSON::objects_tree($hold, $convert, $depth + 1);
+            if (ref($hold) ne "" && (ref($hnew) eq "" || $hold != $hnew)) {
+                if (!defined($hcopy)) { $hcopy = { %{$value} }; }
+                $hcopy->{$k} = $hnew;
+            }
+        }
+        if (defined($hcopy)) { return $hcopy; }
+        return $value;
+    }
+    return $value;
+}
+
+# Encode with options: "canonical" (sort object keys), and for objects
+# "allow_blessed" (encode as null) and "convert_blessed" (encode what the
+# object's TO_JSON method returns). Without them an object is an error.
 func encode_opts(scalar $value, scalar $options) str {
     my int $canonical = 0;
+    my int $blessed_flags = 0;
+    my int $convert = 0;
     if (defined($options)) {
         if (defined($options->{"canonical"})) {
             $canonical = $options->{"canonical"};
         }
+        if ($options->{"allow_blessed"}) { $blessed_flags = $blessed_flags + 1; }
+        if ($options->{"convert_blessed"}) { $convert = 1; }
     }
-    my str $out = "";
+    my scalar $out = undef;
     __C__ {
-        StradaValue *__tmp = strada_json_encode_c(value, (int)strada_to_int(canonical));
+        StradaValue *__tmp = strada_json_encode_c(value, (int)strada_to_int(canonical), (int)strada_to_int(blessed_flags));
         strada_decref(out);
         out = __tmp;
     }
+    if (!defined($out)) { return JSON::encode_objects($value, $canonical, $blessed_flags, $convert); }
     return $out;
 }
 

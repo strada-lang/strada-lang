@@ -1485,6 +1485,18 @@ StradaValue* strada_new_str_len(const char *s, size_t len) {
     return sv;
 }
 
+/* A string the caller knows is pure 7-bit ASCII: no scan to find out.
+ * (lib/JSON's encoder tracks that while it escapes.) */
+StradaValue* strada_new_str_len_ascii(const char *s, size_t len) {
+    if (len > UINT32_MAX) strada_str_oom_abort(len);
+    StradaValue *sv = strada_value_alloc();
+    sv->type = STRADA_STR;
+    sv->refcount = 1;
+    sv->value.pv = ss_alloc_pv((s && len > 0) ? s : "", (s && len > 0) ? len : 0);
+    strada_str_set_len_flags(sv, (s && len > 0) ? len : 0, STRADA_SVf_ASCII);
+    return sv;
+}
+
 /* Build a UTF-8 char-oriented string (mirrors Perl's SVf_UTF8 flag).
  * length() and substr() etc. count Unicode codepoints rather than bytes
  * on the returned value. Used by Encode::decode("UTF-8", ...) and
@@ -3018,6 +3030,9 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
         case STRADA_STR:
             return sv->value.pv ? strada_str_to_i64(sv->value.pv) : 0;
         case STRADA_ARRAY:
+            /* an object held as a bare blessed container is a reference: its
+             * address (two different objects compared equal with ==) */
+            if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
             return (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
                 ? strada_av_size_sv(sv)
                 : (int64_t)strada_array_length(sv->value.av);
@@ -3030,6 +3045,7 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
              * $ref + 0 was the address, so `my int $id = $obj` lost it). */
             return sv->value.rv ? (int64_t)(intptr_t)sv->value.rv : 0;
         case STRADA_HASH:
+            if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
             return sv->value.hv ? (int64_t)sv->value.hv->num_entries : 0;
         case STRADA_CLOSURE:
             return (int64_t)(intptr_t)sv;
@@ -3188,12 +3204,15 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
         case STRADA_STR:
             return sv->value.pv ? perl_atof(sv->value.pv) : 0.0;
         case STRADA_ARRAY:
+            if (SV_BLESSED(sv)) return (double)(intptr_t)sv;
             return (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
                 ? (double)strada_av_size_sv(sv)
                 : (double)strada_array_length(sv->value.av);
         case STRADA_HASH:
             /* %h in numeric context is its key count (Perl >= 5.26; the VM
-             * agrees). It was 1 for every hash, even an empty one. */
+             * agrees). It was 1 for every hash, even an empty one. An object
+             * held as a bare blessed hash is a reference: its address. */
+            if (SV_BLESSED(sv)) return (double)(intptr_t)sv;
             return sv->value.hv ? (double)sv->value.hv->num_entries : 0.0;
         case STRADA_REF:
             if (strada_overload_numeric_hook) {

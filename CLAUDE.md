@@ -1778,6 +1778,53 @@ the call is an ordinary call that passes the container itself.
   writing the parameter leave the caller's data alone; readers; the odd and
   too-many errors).
 
+**Follow-up fixes (2026-12-12).**
+- `extern func` with a body gets slurpy parameters too (`extern_split_body`
+  runs `parser_slurpy_params` before the split and copies the flags to the
+  body function). It had been left out: `count_items(4, 5)` was "too many
+  arguments". Test: `t/bugfix_tests/extern_slurpy_params.strada`.
+- `foreach my $r ([1, 2])` runs once (`ast_new_foreach_stmt` wraps `[...]`,
+  `{...}`, `\X` and an anonymous function in a one-item list, as it did
+  scalars). The VM iterated over the referenced array. Test:
+  `foreach_one_reference.strada`.
+- **A reference in numeric context is its address, whatever it refers to.**
+  Compiled: a bare blessed ARRAY/HASH (what generated constructors make) was
+  its element/key count in `strada_to_int` / `strada_to_num`, so two objects
+  of a `has` class with the same number of attributes were `==`. VM: an
+  array value was its size (`vm_to_int_vm` / `vm_to_num_vm`), so `[1] ==
+  [2]` was true. The count of `@a` / `@{$r}` as an operand of
+  `+ - * / % ** == != < <= > >= <=>` and of `+= -= *= /= %= **=` is now
+  written as `scalar(...)` by the parser (`ast_num_operand`, AST.strada),
+  so it never depends on the run-time value. Test:
+  `reference_identity.strada`.
+- **`JSON::encode` of an object without a `""` overload is an error**
+  (Perl's JSON text: "encountered object '...', but neither allow_blessed,
+  convert_blessed nor allow_tags settings are enabled ..."), in `JSON` and
+  `JSON::PS`. It wrote the text `Class=HASH(0x..)`. An object WITH a `""`
+  overload is still its string (kept: three audit cycles test it; Perl
+  would die). `encode_opts` takes `allow_blessed` (null) and
+  `convert_blessed` (the object's `TO_JSON` method). The C encoder writes
+  what it can itself (a `""` overload the runtime knows); for any other
+  object it returns undef (`need_walk`) and `JSON::encode_objects` runs
+  `JSON::objects_tree` in Strada (TO_JSON, string overloads: under
+  strada-interp those belong to the VM and C cannot see them), then
+  encodes again with flag 4 (`final_pass`), where an object left over is
+  null or the error. A document without objects pays nothing. Tests:
+  `json_encode_object.strada`, `json_ps_encode_object.strada`.
+- In the VM, `return @a` / `return C ? X : @a` from an `int`/`num` function
+  takes the count from the form (`compile_num_ret`), since the run-time
+  value no longer gives it.
+- **JSON encoder speed (same day)**: -30.2% instructions on a 42 KB
+  document (536.6M -> 374.6M for 200 encodes; bench_json -9.3% compiled,
+  -3.8% VM), output byte-identical. `jb_put_escaped` reserves the string's
+  length once and copies the text between escapes in one piece
+  (`jb_esc_tab`); `jb_put`/`jb_putc` are inline with a capacity fast path;
+  the encoder notes a byte >= 0x80 (`has_hi`; only string text can hold
+  one) and builds a pure-ASCII result with the new runtime
+  `strada_new_str_len_ascii` (no scan). Not done: the final copy of the
+  buffer into the result string, number formatting, per-element cleanup
+  pushes.
+
 **Migration.** Call sites were swept with a temporary reporting compiler
 before the change. The forms that mean the same under both rules: a
 `scalar` parameter with `\@a` / `\%h` for anything that is not last, is
