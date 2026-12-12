@@ -4,6 +4,13 @@
 #ifndef STRADA_VM_H
 #define STRADA_VM_H
 
+/* memmem: glibc before 2.31 or so declares it only under _GNU_SOURCE, and
+ * these must be set before the first system header. Without the
+ * declaration memmem is an implicit int function and its result is cut to
+ * 32 bits. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif

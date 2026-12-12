@@ -4140,7 +4140,7 @@ static void cache_evict_stale(const char *cache_dir) {
     while ((ent = readdir(d)) && checked < 100) {
         size_t nlen = strlen(ent->d_name);
         if (nlen < 4 || strcmp(ent->d_name + nlen - 3, ".so") != 0) continue;
-        char full[600];
+        char full[1024];
         snprintf(full, sizeof(full), "%s/%s", cache_dir, ent->d_name);
         struct stat st;
         if (stat(full, &st) == 0 && st.st_atime < cutoff) {
