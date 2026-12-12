@@ -16,6 +16,27 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define STRADA_PLATFORM_IOS 1
+#endif
+#endif
+
+#ifdef __ANDROID__
+#define STRADA_PLATFORM_ANDROID 1
+#endif
+
+#if !defined(STRADA_PLATFORM_ANDROID)
+#define STRADA_HAVE_EXECINFO 1
+#endif
+#if !defined(STRADA_PLATFORM_IOS)
+#define STRADA_HAVE_SUBPROCESS 1
+#endif
+#if !defined(STRADA_PLATFORM_IOS) && !defined(STRADA_PLATFORM_ANDROID)
+#define STRADA_HAVE_UCONTEXT 1
+#endif
+#if !defined(STRADA_PLATFORM_ANDROID) || (defined(__ANDROID_API__) && __ANDROID_API__ >= 28)
+#define STRADA_HAVE_GLOB 1
 #endif
 
 /* Unified header support for TCC (--tcc, JIT-with-tcc, stage1 bootstrap) */
@@ -54,7 +75,9 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <dlfcn.h>
+#ifdef STRADA_HAVE_EXECINFO
 #include <execinfo.h>
+#endif
 #include <ctype.h>
 #include <pthread.h>
 #include <termios.h>

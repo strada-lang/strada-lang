@@ -78,7 +78,9 @@ StradaValue **strada_topic_slot(void) { return &strada_topic_tls; }
 #include <signal.h>
 #include <dirent.h>
 #include <libgen.h>
+#ifdef STRADA_HAVE_GLOB
 #include <glob.h>
+#endif
 #include <fnmatch.h>
 #include <pwd.h>
 #include <grp.h>
@@ -2795,7 +2797,11 @@ static void strada_close_fh_meta(FILE *fh) {
     }
     switch (meta->fh_type) {
         case FH_PIPE:
+#ifdef STRADA_HAVE_SUBPROCESS
             pclose(fh);
+#else
+            fclose(fh);
+#endif
             break;
         case FH_MEMREAD:
             fclose(fh);
@@ -20115,10 +20121,14 @@ StradaValue* strada_c_call(const char *func_name, StradaValue **args, int arg_co
         return strada_new_int(result);
     }
     else if (strcmp(func_name, "system") == 0 && arg_count == 1) {
+#ifdef STRADA_HAVE_SUBPROCESS
         char _tb[256];
         const char *cmd = strada_to_str_buf(args[0], _tb, sizeof(_tb));
         int result = system(cmd);
         return strada_new_int(result);
+#else
+        return strada_new_int(-1);
+#endif
     }
     
     /* Unknown function */
@@ -20144,6 +20154,7 @@ void strada_stacktrace(void) {
         return;
     }
 
+#ifdef STRADA_HAVE_EXECINFO
     size = backtrace(array, 20);
     strings = backtrace_symbols(array, size);
     
@@ -20155,6 +20166,10 @@ void strada_stacktrace(void) {
     }
     
     free(strings);
+#else
+    (void)array; (void)size; (void)strings;
+    fprintf(stderr, "\nStack trace: (unavailable on this platform)\n");
+#endif
 }
 
 void strada_backtrace(void) {
@@ -20190,6 +20205,7 @@ char* strada_stacktrace_str(void) {
         return out;
     }
 
+#ifdef STRADA_HAVE_EXECINFO
     size = backtrace(array, 20);
     strings = backtrace_symbols(array, size);
 
@@ -20222,9 +20238,14 @@ char* strada_stacktrace_str(void) {
 
     free(strings);
     return result;
+#else
+    (void)array; (void)size; (void)strings;
+    return strdup("Stack trace: (unavailable on this platform)\n");
+#endif
 }
 
 const char* strada_caller(int level) {
+#ifdef STRADA_HAVE_EXECINFO
     void *array[20];
     size_t size;
     char **strings;
@@ -20244,6 +20265,9 @@ const char* strada_caller(int level) {
         free(strings);
         return result;
     }
+#else
+    (void)level;
+#endif
     
     return "unknown";
 }
@@ -30657,6 +30681,7 @@ char* strada_num_to_cstr(double n) {
 /* ===== PROCESS CONTROL ===== */
 
 StradaValue* strada_fork(void) {
+#ifdef STRADA_HAVE_SUBPROCESS
     /* Fork process, returns child PID to parent, 0 to child, -1 on error.
      * Flush all buffered output streams first (as Perl does): otherwise a
      * child that exits normally would flush the buffer it inherited from the
@@ -30664,6 +30689,10 @@ StradaValue* strada_fork(void) {
     fflush(NULL);
     pid_t pid = fork();
     return strada_new_int(pid);
+#else
+    errno = ENOSYS;
+    return strada_new_int(-1);
+#endif
 }
 
 StradaValue* strada_wait(void) {
@@ -31213,14 +31242,20 @@ StradaValue* strada_close_fd(StradaValue *fd_val) {
 
 StradaValue* strada_exec(StradaValue *cmd_val) {
     /* Execute command, replacing current process */
+#ifdef STRADA_HAVE_SUBPROCESS
     char *cmd = strada_to_str(cmd_val);
     execlp("/bin/sh", "sh", "-c", cmd, (char*)NULL);
     /* If we get here, exec failed */
     free(cmd);
+#else
+    (void)cmd_val;
+    errno = ENOSYS;
+#endif
     return strada_new_int(-1);
 }
 
 StradaValue* strada_exec_argv(StradaValue *program, StradaValue *args_arr) {
+#ifdef STRADA_HAVE_SUBPROCESS
     /* Execute with explicit program and argv array */
     char *prog = strada_to_str(program);
 
@@ -31248,10 +31283,15 @@ StradaValue* strada_exec_argv(StradaValue *program, StradaValue *args_arr) {
     }
     free(argv);
     free(prog);
+#else
+    (void)program; (void)args_arr;
+    errno = ENOSYS;
+#endif
     return strada_new_int(-1);
 }
 
 StradaValue* strada_system(StradaValue *cmd_val) {
+#ifdef STRADA_HAVE_SUBPROCESS
     /* Run command via shell and wait for completion (like Perl's system()) */
     /* Returns -1 on fork failure, otherwise the exit status */
     char *cmd = strada_to_str(cmd_val);
@@ -31289,9 +31329,15 @@ StradaValue* strada_system(StradaValue *cmd_val) {
      * Previously we returned WEXITSTATUS directly, so `system("false") >> 8`
      * gave 0 instead of 1 — broke `$rc >> 8` patterns in real Perl code. */
     return strada_new_int(status);
+#else
+    (void)cmd_val;
+    errno = ENOSYS;
+    return strada_new_int(-1);
+#endif
 }
 
 StradaValue* strada_system_argv(StradaValue *program, StradaValue *args_arr) {
+#ifdef STRADA_HAVE_SUBPROCESS
     /* Run program with explicit argv and wait for completion */
     char *prog = strada_to_str(program);
 
@@ -31341,6 +31387,11 @@ StradaValue* strada_system_argv(StradaValue *program, StradaValue *args_arr) {
         return strada_new_int(128 + WTERMSIG(status));
     }
     return strada_new_int(-1);
+#else
+    (void)program; (void)args_arr;
+    errno = ENOSYS;
+    return strada_new_int(-1);
+#endif
 }
 
 StradaValue* strada_read_fd(StradaValue *fd_val, StradaValue *size_val) {
@@ -34554,7 +34605,9 @@ StradaValue* strada_glob(StradaValue *pattern_val) {
      * the results. POSIX glob() takes a single pattern; iterate per
      * whitespace-separated chunk and accumulate. */
     const char *p = pattern;
+#ifdef STRADA_HAVE_GLOB
     int flags = GLOB_TILDE;
+#endif
     while (*p) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
@@ -34577,6 +34630,7 @@ StradaValue* strada_glob(StradaValue *pattern_val) {
         if (!expanded) continue;
         for (size_t ei = 0; ei < expanded_count; ei++) {
             const char *one_pat = expanded[ei];
+#ifdef STRADA_HAVE_GLOB
             if (strada_pattern_has_meta(one_pat)) {
                 glob_t gb;
                 memset(&gb, 0, sizeof(gb));
@@ -34591,6 +34645,9 @@ StradaValue* strada_glob(StradaValue *pattern_val) {
                 /* No glob meta — Perl returns the literal text. */
                 strada_array_push_take(arr->value.av, strada_new_str(one_pat));
             }
+#else
+            strada_array_push_take(arr->value.av, strada_new_str(one_pat));
+#endif
             free(expanded[ei]);
         }
         free(expanded);
@@ -34840,6 +34897,7 @@ StradaValue* strada_mkdtemp(StradaValue *template) {
 /* ===== COMMAND EXECUTION (popen) ===== */
 
 StradaValue* strada_popen(StradaValue *cmd, StradaValue *mode) {
+#ifdef STRADA_HAVE_SUBPROCESS
     char _tb[256];
     const char *c = strada_to_str_buf(cmd, _tb, sizeof(_tb));
     char _tb2[256];
@@ -34850,9 +34908,15 @@ StradaValue* strada_popen(StradaValue *cmd, StradaValue *mode) {
 
     fh_meta_add(fp, FH_PIPE);
     return strada_new_filehandle(fp);
+#else
+    (void)cmd; (void)mode;
+    errno = ENOSYS;
+    return strada_new_undef();
+#endif
 }
 
 StradaValue* strada_pclose(StradaValue *fh) {
+#ifdef STRADA_HAVE_SUBPROCESS
     if (!fh || STRADA_IS_TAGGED_INT(fh) || fh->type != STRADA_FILEHANDLE || !fh->value.fh) {
         return strada_new_int(-1);
     }
@@ -34863,6 +34927,11 @@ StradaValue* strada_pclose(StradaValue *fh) {
     int status = pclose(fp);
     io_block_leave(fh);
     return strada_new_int(WEXITSTATUS(status));
+#else
+    (void)fh;
+    errno = ENOSYS;
+    return strada_new_int(-1);
+#endif
 }
 
 /* Run command and capture stdout (like Perl's qx// or backticks) */
@@ -34872,6 +34941,7 @@ StradaValue* strada_pclose(StradaValue *fh) {
 int strada_last_qx_status = 0;
 
 StradaValue* strada_qx(StradaValue *cmd) {
+#ifdef STRADA_HAVE_SUBPROCESS
     char _tb[256];
     const char *c = strada_to_str_buf(cmd, _tb, sizeof(_tb));
     FILE *fp = popen(c, "r");
@@ -34920,6 +34990,12 @@ StradaValue* strada_qx(StradaValue *cmd) {
     StradaValue *result = strada_new_str_len(buf, len);
     free(buf);
     return result;
+#else
+    (void)cmd;
+    strada_last_qx_status = -1;
+    errno = ENOSYS;
+    return strada_new_str("");
+#endif
 }
 
 /* Aliases for bootstrap compiler compatibility (sys::foo -> sys_foo) */
@@ -40306,7 +40382,7 @@ StradaValue* strada_tied(StradaValue *ref) {
     return strada_new_undef();
 }
 
-#ifdef STRADA_RC_TRACE
+#if defined(STRADA_RC_TRACE) && defined(STRADA_HAVE_EXECINFO)
 #include <execinfo.h>
 StradaValue *strada_trace_sv = NULL;
 void strada_rc_trace(StradaValue *sv, const char *op, void *ra) {
@@ -40343,7 +40419,9 @@ void strada_rc_trace(StradaValue *sv, const char *op, void *ra) {
 #include <sys/eventfd.h>
 #endif
 #include <netinet/tcp.h>
+#ifdef STRADA_HAVE_UCONTEXT
 #include <ucontext.h>
+#endif
 
 /* ---- Backend abstraction (evb_*) -----------------------------------
  * Two readiness backends behind one internal API:
@@ -40964,6 +41042,7 @@ StradaValue* strada_io_wait_async(StradaValue *fd, StradaValue *mask, StradaValu
  * v1 restriction: suspending while inside try{} is refused (yield returns
  * -1 and the library throws) — the try/cleanup stacks are per-OS-thread.
  * Coroutines must be resumed only on the thread that created them. */
+#ifdef STRADA_HAVE_UCONTEXT
 #define STRADA_CORO_STACK_SIZE (256 * 1024)
 
 typedef struct StradaCoro {
@@ -41781,6 +41860,26 @@ StradaValue* strada_coro_free(StradaValue *handle) {
     }
     return strada_new_int(0);
 }
+#else
+int strada_coro_in_task(void) { return 0; }
+StradaValue* strada_coro_create(StradaValue *closure) {
+    (void)closure;
+    strada_throw("coroutines require POSIX ucontext (unavailable on this platform)");
+    return strada_new_int(0);
+}
+StradaValue* strada_coro_resume(StradaValue *handle) { (void)handle; return strada_new_int(3); }
+StradaValue* strada_coro_yield_io(StradaValue *fd, StradaValue *mask, StradaValue *timeout_ms) {
+    (void)fd; (void)mask; (void)timeout_ms;
+    return strada_new_int(0);
+}
+StradaValue* strada_coro_state(StradaValue *handle) { (void)handle; return strada_new_int(3); }
+StradaValue* strada_coro_wait_fd(StradaValue *handle) { (void)handle; return strada_new_int(-1); }
+StradaValue* strada_coro_wait_mask(StradaValue *handle) { (void)handle; return strada_new_str(""); }
+StradaValue* strada_coro_wait_timeout(StradaValue *handle) { (void)handle; return strada_new_int(0); }
+StradaValue* strada_coro_error(StradaValue *handle) { (void)handle; return strada_new_undef(); }
+StradaValue* strada_coro_result(StradaValue *handle) { (void)handle; return strada_new_undef(); }
+StradaValue* strada_coro_free(StradaValue *handle) { (void)handle; return strada_new_int(0); }
+#endif /* STRADA_HAVE_UCONTEXT */
 
 /* Monotonic clock for the loop's timer heap */
 StradaValue* strada_mono_ms(void) {
