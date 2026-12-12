@@ -36,10 +36,10 @@ func main() int {
     # Encoding arrays
     say("--- Encoding Arrays ---");
     my array @numbers = (1, 2, 3, 4, 5);
-    say("Numbers: " . JSON::encode(@numbers));
+    say("Numbers: " . JSON::encode(\@numbers));
 
     my array @mixed = ("apple", 42, 3.14, "banana");
-    say("Mixed:   " . JSON::encode(@mixed));
+    say("Mixed:   " . JSON::encode(\@mixed));
 
     say("");
 

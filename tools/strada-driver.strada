@@ -443,7 +443,7 @@ func setup() void {
 # Argument parsing
 # ---------------------------------------------------------------------------
 
-func need_arg(array @av, int $i, int $n, str $a) str {
+func need_arg(int $i, int $n, str $a, array @av) str {
     if ($i + 1 >= $n) { error("Option " . $a . " requires an argument"); }
     return $av[$i + 1];
 }
@@ -485,8 +485,8 @@ func parse_args(array @av) void {
             }
         } elsif ($a eq "-c") { $KEEP_C = 1; $i = $i + 1; }
         elsif ($a eq "-r" || $a eq "--run") { $RUN_AFTER = 1; $i = $i + 1; }
-        elsif ($a eq "-o") { $OUTPUT_FILE = need_arg(@av, $i, $n, $a); $i = $i + 2; }
-        elsif ($a eq "-O") { $OPT_LEVEL = need_arg(@av, $i, $n, $a); $i = $i + 2; }
+        elsif ($a eq "-o") { $OUTPUT_FILE = need_arg($i, $n, $a, @av); $i = $i + 2; }
+        elsif ($a eq "-O") { $OPT_LEVEL = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "-O")) { $OPT_LEVEL = substr($a, 2, length($a) - 2); $i = $i + 1; }
         elsif ($a eq "-g") { $DEBUG_SYMBOLS = 1; $i = $i + 1; }
         elsif ($a eq "--c-debug") { $C_DEBUG_SYMBOLS = 1; $i = $i + 1; }
@@ -524,31 +524,31 @@ func parse_args(array @av) void {
         elsif ($a eq "--no-stack-trace") { $NO_STACK_TRACE = 1; $i = $i + 1; }
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
         elsif ($a eq "--gil-polls") { $GIL_POLLS = 1; $i = $i + 1; }
-        elsif ($a eq "--gil-interval-us") { $GIL_INTERVAL_US = need_arg(@av, $i, $n, $a); $i = $i + 2; }
+        elsif ($a eq "--gil-interval-us") { $GIL_INTERVAL_US = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--gil-interval-us=")) { $GIL_INTERVAL_US = substr($a, 18, length($a) - 18); $i = $i + 1; }
         elsif ($a eq "--check-cleanup") { $CHECK_CLEANUP = 1; $i = $i + 1; }
         elsif ($a eq "--check-cleanup=warn") { $CHECK_CLEANUP = 1; $CHECK_CLEANUP_WARN = 1; $i = $i + 1; }
         elsif ($a eq "--no-gc") { $RT_NO_GC = 1; $i = $i + 1; }
         elsif ($a eq "--no-pool") { $RT_NO_POOL = 1; $i = $i + 1; }
         elsif ($a eq "--debug-bless") { $RT_DEBUG_BLESS = 1; $i = $i + 1; }
-        elsif ($a eq "--exit-task-wait-ms") { $RT_EXIT_WAIT_MS = need_arg(@av, $i, $n, $a); $i = $i + 2; }
+        elsif ($a eq "--exit-task-wait-ms") { $RT_EXIT_WAIT_MS = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--exit-task-wait-ms=")) { $RT_EXIT_WAIT_MS = substr($a, 20, length($a) - 20); $i = $i + 1; }
         elsif ($a eq "--use-artifacts") { core::setenv("STRADA_USE_ARTIFACTS", "1"); $i = $i + 1; }
         elsif ($a eq "--no-use-artifacts") { core::setenv("STRADA_USE_ARTIFACTS", "0"); $i = $i + 1; }
-        elsif ($a eq "--import-lib") { @IMPLICIT_IMPORT_LIBS = (@IMPLICIT_IMPORT_LIBS, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
-        elsif ($a eq "-LL") { @LIB_PATHS_LOW = (@LIB_PATHS_LOW, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
+        elsif ($a eq "--import-lib") { @IMPLICIT_IMPORT_LIBS = (@IMPLICIT_IMPORT_LIBS, need_arg($i, $n, $a, @av)); $i = $i + 2; }
+        elsif ($a eq "-LL") { @LIB_PATHS_LOW = (@LIB_PATHS_LOW, need_arg($i, $n, $a, @av)); $i = $i + 2; }
         elsif (sw($a, "-LL")) { @LIB_PATHS_LOW = (@LIB_PATHS_LOW, substr($a, 3, length($a) - 3)); $i = $i + 1; }
-        elsif ($a eq "-L") { @LIB_PATHS = (@LIB_PATHS, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
+        elsif ($a eq "-L") { @LIB_PATHS = (@LIB_PATHS, need_arg($i, $n, $a, @av)); $i = $i + 2; }
         elsif (sw($a, "-L")) { @LIB_PATHS = (@LIB_PATHS, substr($a, 2, length($a) - 2)); $i = $i + 1; }
-        elsif ($a eq "-l") { @LINK_LIBS = (@LINK_LIBS, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
+        elsif ($a eq "-l") { @LINK_LIBS = (@LINK_LIBS, need_arg($i, $n, $a, @av)); $i = $i + 2; }
         elsif (sw($a, "-l")) { @LINK_LIBS = (@LINK_LIBS, substr($a, 2, length($a) - 2)); $i = $i + 1; }
-        elsif ($a eq "-I") { @INCLUDE_PATHS = (@INCLUDE_PATHS, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
+        elsif ($a eq "-I") { @INCLUDE_PATHS = (@INCLUDE_PATHS, need_arg($i, $n, $a, @av)); $i = $i + 2; }
         elsif (sw($a, "-I")) { @INCLUDE_PATHS = (@INCLUDE_PATHS, substr($a, 2, length($a) - 2)); $i = $i + 1; }
-        elsif ($a eq "-D") { @PP_DEFINES = (@PP_DEFINES, need_arg(@av, $i, $n, $a)); $i = $i + 2; }
+        elsif ($a eq "-D") { @PP_DEFINES = (@PP_DEFINES, need_arg($i, $n, $a, @av)); $i = $i + 2; }
         elsif (sw($a, "-D")) { @PP_DEFINES = (@PP_DEFINES, substr($a, 2, length($a) - 2)); $i = $i + 1; }
         elsif ($a eq "-pthread") { @EXTRA_GCC_FLAGS = (@EXTRA_GCC_FLAGS, "-pthread"); @EXTRA_LINK_FLAGS = (@EXTRA_LINK_FLAGS, "-pthread"); $i = $i + 1; }
         elsif (sw($a, "-Wl,")) { @EXTRA_LINK_FLAGS = (@EXTRA_LINK_FLAGS, $a); $i = $i + 1; }
-        elsif ($a eq "-isystem") { my str $isys = need_arg(@av, $i, $n, $a); @EXTRA_INCLUDE_FLAGS = (@EXTRA_INCLUDE_FLAGS, "-isystem", $isys); $i = $i + 2; }
+        elsif ($a eq "-isystem") { my str $isys = need_arg($i, $n, $a, @av); @EXTRA_INCLUDE_FLAGS = (@EXTRA_INCLUDE_FLAGS, "-isystem", $isys); $i = $i + 2; }
         elsif (sw($a, "-isystem")) { @EXTRA_INCLUDE_FLAGS = (@EXTRA_INCLUDE_FLAGS, "-isystem", substr($a, 8, length($a) - 8)); $i = $i + 1; }
         elsif (sw($a, "-f") || $a eq "-pipe" || sw($a, "-m")) {
             @EXTRA_GCC_FLAGS = (@EXTRA_GCC_FLAGS, $a);
@@ -560,7 +560,7 @@ func parse_args(array @av) void {
         elsif ($a eq "-v" || $a eq "--verbose") { $VERBOSE = 1; $i = $i + 1; }
         elsif ($a eq "-h" || $a eq "--help") { usage(); }
         elsif ($a eq "--repl") { $REPL_MODE = 1; $i = $i + 1; }
-        elsif ($a eq "--script") { $SCRIPT_FILE = need_arg(@av, $i, $n, $a); $i = $i + 2; }
+        elsif ($a eq "--script") { $SCRIPT_FILE = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--compiler=") || $a eq "--chunked") { @JIT_PASSTHROUGH = (@JIT_PASSTHROUGH, $a); $i = $i + 1; }
         elsif ($a eq "--doc") {
             # everything after --doc belongs to stradadoc (topic and its own
@@ -1651,7 +1651,7 @@ func main() int {
     }
 
     # ---- Step 2: link / archive ----
-    do_link($cfile, $output, @gcc_flags, @include_flags, @link_flags, @extra_files, $skip_runtime);
+    do_link($cfile, $output, \@gcc_flags, \@include_flags, \@link_flags, \@extra_files, $skip_runtime);
 
     if ($VERBOSE == 1) { say($GREEN . "Created:" . $NC . " " . $output); }
 
@@ -1776,7 +1776,9 @@ func gen_c_contains(str $cfile, str $needle) int {
 
 # Compile the shards whose object is missing (the compiler removes a shard's
 # object when it rewrites the shard), in parallel; returns every object.
-func compile_shards(int $pic, array @gcc_flags, array @include_flags) array {
+func compile_shards(int $pic, scalar $gcc_flags_ref, scalar $include_flags_ref) array {
+    my array @gcc_flags = @{$gcc_flags_ref};
+    my array @include_flags = @{$include_flags_ref};
     my array @slines = shard_c_files();
     my array @sobjs = ();
     my array @todo_srcs = ();
@@ -1846,17 +1848,21 @@ func compile_shards(int $pic, array @gcc_flags, array @include_flags) array {
     return @sobjs;
 }
 
-func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
-             array @link_flags, array @extra_files, int $skip_runtime) void {
+func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_flags_ref,
+             scalar $link_flags_ref, scalar $extra_files_ref, int $skip_runtime) void {
+    my array @gcc_flags = @{$gcc_flags_ref};
+    my array @include_flags = @{$include_flags_ref};
+    my array @link_flags = @{$link_flags_ref};
+    my array @extra_files = @{$extra_files_ref};
     if ($SHARED_LIB == 1) {
         if ($STATIC_LINK == 1) { error("Cannot use --shared and --static together"); }
         if ($STATIC_LIB == 1) { error("Cannot use --shared and --static-lib together"); }
         if ($OBJECT_ONLY == 1) { error("Cannot use --shared and --object together"); }
         info("Compiling " . $cfile . " -> " . $output . " (shared library)");
         if ($TCC_MODE == 1) {
-            link_shared_tcc($cfile, $output, @include_flags, @link_flags, @extra_files);
+            link_shared_tcc($cfile, $output, \@include_flags, \@link_flags, \@extra_files);
         } elsif (shards_active() == 1) {
-            my array @sobjs = compile_shards(1, @gcc_flags, @include_flags);
+            my array @sobjs = compile_shards(1, \@gcc_flags, \@include_flags);
             my array @c2 = ();
             @c2 = (@c2, @CC);
             @c2 = (@c2, "-shared", "-fPIC");
@@ -2081,9 +2087,9 @@ func do_link(str $cfile, str $output, array @gcc_flags, array @include_flags,
         }
         info("Compiling " . $cfile . " -> " . $output);
         if ($TCC_MODE == 1) {
-            link_exe_tcc($cfile, $output, $rdynamic, @include_flags, @link_flags, @extra_files, $skip_runtime);
+            link_exe_tcc($cfile, $output, $rdynamic, \@include_flags, \@link_flags, \@extra_files, $skip_runtime);
         } elsif (shards_active() == 1) {
-            my array @xobjs = compile_shards(0, @gcc_flags, @include_flags);
+            my array @xobjs = compile_shards(0, \@gcc_flags, \@include_flags);
             my array @c2 = ();
             @c2 = (@c2, @CC);
             if (length($rdynamic) > 0) { @c2 = (@c2, $rdynamic); }
@@ -2221,8 +2227,11 @@ func tcc_compile_obj(str $cfile, int $pic, array @include_flags) str {
     return $tccobj;
 }
 
-func link_shared_tcc(str $cfile, str $output, array @include_flags,
-                     array @link_flags, array @extra_files) void {
+func link_shared_tcc(str $cfile, str $output, scalar $include_flags_ref,
+                     scalar $link_flags_ref, scalar $extra_files_ref) void {
+    my array @include_flags = @{$include_flags_ref};
+    my array @link_flags = @{$link_flags_ref};
+    my array @extra_files = @{$extra_files_ref};
     info("TCC mode: tcc compiles, the C compiler links");
     my str $ctorshim = "";
     if (file_contains($cfile, "static void __strada_init_globals(void) {") == 1) {
@@ -2255,8 +2264,11 @@ func link_shared_tcc(str $cfile, str $output, array @include_flags,
     if (run_argv(@cmd) != 0) { error("link failed"); }
 }
 
-func link_exe_tcc(str $cfile, str $output, str $rdynamic, array @include_flags,
-                  array @link_flags, array @extra_files, int $skip_runtime) void {
+func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_ref,
+                  scalar $link_flags_ref, scalar $extra_files_ref, int $skip_runtime) void {
+    my array @include_flags = @{$include_flags_ref};
+    my array @link_flags = @{$link_flags_ref};
+    my array @extra_files = @{$extra_files_ref};
     info("TCC mode: tcc compiles, the C compiler links");
     my str $tccobj = tcc_compile_obj($cfile, 0, @include_flags);
     my array @cmd = ();

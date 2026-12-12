@@ -48,7 +48,7 @@ check_not() {
 cat > ok.strada <<'SRC'
 use strict "types";
 
-func total(array<int> @prices, num $tax) num {
+func total(num $tax, array<int> @prices) num {
     my int $sum = 0;
     foreach my int $p (@prices) { $sum += $p; }
     return $sum * (1 + $tax);
@@ -78,7 +78,7 @@ func main() int {
     my int $loose = $any;
     my array @plain = (1, "two");
     push(@list, shift(@list));
-    say(total(@list, $in + 0));
+    say(total($in + 0, @list));
     say($half . " " . $age{"bob"} . " " . $names[1] . " " . $w{"a"} . " " . first_name(%nm) . " " . $ratio . " " . $loose . " " . scalar(@plain));
     return 0;
 }
@@ -91,7 +91,7 @@ check "typed program output"          "2 41 b 1.5 ann 5 0 2" "$(./ok)"
 cat > bad.strada <<'SRC'
 use strict "types";
 
-func total(array<int> @prices, num $tax) num {
+func total(num $tax, array<int> @prices) num {
     my int $sum = 0;
     foreach my str $p (@prices) { $sum += 1; }
     return "x";
@@ -108,7 +108,7 @@ func main() int {
     my str $in = "0.5";
     my int $n = $in;
     $n = 1.5;
-    say(total(@names, $in));
+    say(total($in, @names));
     push(@list, @names);
     @list = (1, "two");
     my str $s = $list[0];
@@ -126,8 +126,8 @@ check "hash element"          "bad.strada:15: error: storing a str value in '%ag
 check "num does not become int" "bad.strada:16: error: initializing '\$half' (declared int) with a num value" "$out"
 check "str into int"          "bad.strada:18: error: initializing '\$n' (declared int) with a str value" "$out"
 check "assignment narrowing"  "bad.strada:19: error: assigning a num value to '\$n' (declared int)" "$out"
-check "array argument"        "bad.strada:20: error: argument 1 to 'total': expected array<int>, got array<str>" "$out"
-check "scalar argument"       "bad.strada:20: error: argument 2 to 'total': expected num, got str" "$out"
+check "array argument"        "bad.strada:20: error: argument 2 to 'total': expected array<int>, got array<str>" "$out"
+check "scalar argument"       "bad.strada:20: error: argument 1 to 'total': expected num, got str" "$out"
 check "push of a typed array" "bad.strada:21: error: putting the elements of '@names' (array<str>) into '@list'" "$out"
 check "list assignment"       "bad.strada:22: error: storing a str value in '@list'" "$out"
 check "element read is typed" "bad.strada:23: error: initializing '\$s' (declared str) with a int value" "$out"

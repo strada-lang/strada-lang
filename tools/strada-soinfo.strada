@@ -260,7 +260,7 @@ func format_params(str $params) str {
 }
 
 # Generate example call code
-func generate_example(str $name, hash %info, str $lib_var) str {
+func generate_example(str $name, str $lib_var, hash %info) str {
     my str $ret = $info{"return"};
     my str $params = $info{"params"};
     my str $dollar = chr(36);
@@ -306,7 +306,7 @@ func generate_example(str $name, hash %info, str $lib_var) str {
 }
 
 # Generate example call code from export info
-func generate_example_from_export(str $name, hash %info, str $lib_var) str {
+func generate_example_from_export(str $name, str $lib_var, hash %info) str {
     my str $ret = $info{"return"};
     my int $param_count = $info{"param_count"};
     my str $dollar = chr(36);
@@ -852,11 +852,11 @@ func main(int $argc, array @argv) int {
 
             if ($is_strada_lib && exists(%export_funcs, $name)) {
                 my scalar $info = $export_funcs{$name};
-                my str $example = generate_example_from_export($name, %{$info}, chr(36) . "lib");
+                my str $example = generate_example_from_export($name, chr(36) . "lib", %{$info});
                 print($example);
             } elsif (exists(%source_funcs, $name)) {
                 my scalar $info = $source_funcs{$name};
-                my str $example = generate_example($name, %{$info}, chr(36) . "lib");
+                my str $example = generate_example($name, chr(36) . "lib", %{$info});
                 print($example);
             } else {
                 # Generic example without type info

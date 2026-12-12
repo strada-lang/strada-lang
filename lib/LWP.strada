@@ -209,11 +209,11 @@ Check if a URL is reachable (HEAD request).
         say("API is up!");
     }
 
-=head2 get_header(%response, $name)
+=head2 get_header(\%response, $name)
 
 Get a response header value (case-insensitive).
 
-    my str $type = LWP::get_header(%resp, "Content-Type");
+    my str $type = LWP::get_header(\%resp, "Content-Type");
 
 =head1 URL FUNCTIONS
 
@@ -253,11 +253,11 @@ Build a query string from a hash.
 For more control, use the UserAgent functions:
 
     my hash %ua = LWP::UserAgent_new();
-    LWP::UserAgent_set_agent(%ua, "MyApp/2.0");
-    LWP::UserAgent_set_header(%ua, "Accept", "application/json");
+    LWP::UserAgent_set_agent(\%ua, "MyApp/2.0");
+    LWP::UserAgent_set_header(\%ua, "Accept", "application/json");
 
-    my hash %resp = LWP::UserAgent_get(%ua, $url);
-    my hash %resp = LWP::UserAgent_post(%ua, $url, $data);
+    my hash %resp = LWP::UserAgent_get(\%ua, $url);
+    my hash %resp = LWP::UserAgent_post(\%ua, $url, $data);
 
 =head1 EXAMPLE
 
@@ -745,7 +745,7 @@ func _same_origin(str $u1, str $u2) int {
 }
 
 # Internal: strip Authorization/Cookie/Proxy-Authorization when redirecting cross-origin
-func _redirect_options(hash %orig, str $prev_url, str $next_url) hash {
+func _redirect_options(str $prev_url, str $next_url, hash %orig) hash {
     my int $same = LWP::_same_origin($prev_url, $next_url);
     if ($same) {
         return %orig;
@@ -1508,7 +1508,7 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $resp{"error"} = "Refusing to forward request body across HTTPS-to-HTTP redirect";
                     return %resp;
                 }
-                %cur_opts = LWP::_redirect_options(%cur_opts, $cur_url, $next_url);
+                %cur_opts = LWP::_redirect_options($cur_url, $next_url, %cur_opts);
                 $cur_url = $next_url;
                 my str $uc_method = uc($cur_method);
                 if ($st == 303 && $uc_method ne "GET" && $uc_method ne "HEAD") {
@@ -1629,11 +1629,11 @@ func is_reachable(str $url) int {
 }
 
 # Get response header value
-func get_header(hash %response, str $name) str {
-    if (!defined($response{"headers"})) {
+func get_header(scalar $response, str $name) str {
+    if (!defined($response->{"headers"})) {
         return "";
     }
-    my scalar $headers = $response{"headers"};
+    my scalar $headers = $response->{"headers"};
     my str $lc_name = lc($name);
     if (defined($headers->{$lc_name})) {
         return $headers->{$lc_name};
@@ -1650,31 +1650,31 @@ func UserAgent_new() hash {
     return %ua;
 }
 
-func UserAgent_set_agent(hash %ua, str $agent) void {
-    $ua{"user_agent"} = $agent;
+func UserAgent_set_agent(scalar $ua, str $agent) void {
+    $ua->{"user_agent"} = $agent;
 }
 
-func UserAgent_set_timeout(hash %ua, int $timeout) void {
-    $ua{"timeout"} = $timeout;
+func UserAgent_set_timeout(scalar $ua, int $timeout) void {
+    $ua->{"timeout"} = $timeout;
 }
 
-func UserAgent_set_header(hash %ua, str $name, str $value) void {
-    my scalar $headers = $ua{"default_headers"};
+func UserAgent_set_header(scalar $ua, str $name, str $value) void {
+    my scalar $headers = $ua->{"default_headers"};
     $headers->{$name} = $value;
 }
 
-func UserAgent_get(hash %ua, str $url) hash {
+func UserAgent_get(scalar $ua, str $url) hash {
     my hash %options = ();
-    $options{"user_agent"} = $ua{"user_agent"};
-    $options{"headers"} = $ua{"default_headers"};
-    $options{"timeout"} = $ua{"timeout"};
+    $options{"user_agent"} = $ua->{"user_agent"};
+    $options{"headers"} = $ua->{"default_headers"};
+    $options{"timeout"} = $ua->{"timeout"};
     return LWP::do_request("GET", $url, "", %options);
 }
 
-func UserAgent_post(hash %ua, str $url, str $data) hash {
+func UserAgent_post(scalar $ua, str $url, str $data) hash {
     my hash %options = ();
-    $options{"user_agent"} = $ua{"user_agent"};
-    $options{"headers"} = $ua{"default_headers"};
-    $options{"timeout"} = $ua{"timeout"};
+    $options{"user_agent"} = $ua->{"user_agent"};
+    $options{"headers"} = $ua->{"default_headers"};
+    $options{"timeout"} = $ua->{"timeout"};
     return LWP::do_request("POST", $url, $data, %options);
 }

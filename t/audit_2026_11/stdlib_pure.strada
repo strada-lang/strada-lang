@@ -83,7 +83,7 @@ func main(int $argc, array @argv) int {
 
     # 5. List::Util::last_idx
     my array @lu = (10, 20, 30);
-    check(List::Util::last_idx(@lu, 20) == 1, "List::Util::last_idx((10,20,30), 20) == 1");
+    check(List::Util::last_idx(20, @lu) == 1, "List::Util::last_idx((10,20,30), 20) == 1");
 
     # 6. YAML
     check(YAML::ltrim("   \thello") eq "hello", "YAML::ltrim");

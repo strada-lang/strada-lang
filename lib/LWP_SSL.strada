@@ -132,11 +132,11 @@ Simple content fetch - returns just the body or empty string on error.
 
 Check if a URL is reachable (HEAD request).
 
-=head2 get_header(%response, $name)
+=head2 get_header(\%response, $name)
 
 Get a response header value (case-insensitive).
 
-    my str $type = LWP_SSL::get_header(%resp, "Content-Type");
+    my str $type = LWP_SSL::get_header(\%resp, "Content-Type");
 
 =head1 LOW-LEVEL REQUEST
 
@@ -674,7 +674,7 @@ func _same_origin(str $u1, str $u2) int {
 }
 
 # Internal: strip Authorization/Cookie/Proxy-Authorization when redirecting cross-origin
-func _redirect_options(hash %orig, str $prev_url, str $next_url) hash {
+func _redirect_options(str $prev_url, str $next_url, hash %orig) hash {
     my int $same = LWP_SSL::_same_origin($prev_url, $next_url);
     if ($same) {
         return %orig;
@@ -1506,7 +1506,7 @@ func do_request(str $method, str $url, str $body, hash %options) hash {
                     $resp{"error"} = "Refusing to forward request body across HTTPS-to-HTTP redirect";
                     return %resp;
                 }
-                %cur_opts = LWP_SSL::_redirect_options(%cur_opts, $cur_url, $next_url);
+                %cur_opts = LWP_SSL::_redirect_options($cur_url, $next_url, %cur_opts);
                 $cur_url = $next_url;
                 my str $uc_method = uc($cur_method);
                 if ($st == 303 && $uc_method ne "GET" && $uc_method ne "HEAD") {
@@ -1627,11 +1627,11 @@ func is_reachable(str $url) int {
 }
 
 # Get response header value
-func get_header(hash %response, str $name) str {
-    if (!defined($response{"headers"})) {
+func get_header(scalar $response, str $name) str {
+    if (!defined($response->{"headers"})) {
         return "";
     }
-    my scalar $headers = $response{"headers"};
+    my scalar $headers = $response->{"headers"};
     my str $lc_name = lc($name);
     if (defined($headers->{$lc_name})) {
         return $headers->{$lc_name};

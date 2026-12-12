@@ -31,7 +31,7 @@ func add_interest(scalar $self, num $rate) void {
 package main;
 
 # Element types work in parameters and return types too.
-func total(array<int> @prices, num $tax) num {
+func total(num $tax, array<int> @prices) num {
     my int $sum = 0;
     foreach my int $p (@prices) { $sum += $p; }
     return $sum * (1 + $tax);
@@ -91,7 +91,7 @@ func main() int {
     push(@prices, 40);
     $prices[0] = 5;
     my int $first = $prices[0];          # an element read is an int
-    say("prices: " . join(",", @prices) . " first=" . $first . " total=" . total(@prices, 0.5));
+    say("prices: " . join(",", @prices) . " first=" . $first . " total=" . total(0.5, @prices));
 
     # push(@prices, "forty");            # would not compile
     # my str $s = $prices[0];            # would not compile: the element is an int
@@ -103,7 +103,7 @@ func main() int {
 
     my array<str> @words = ("road", "strada", "via");
     say("longest: " . longest(@words));
-    # total(@words, 0.1);                # would not compile: array<str> for array<int>
+    # total(0.1, @words);                # would not compile: array<str> for array<int>
 
     # ---- hashes with an element type ----------------------------------
     my hash<str, num> %scores = ("ann" => 9.5, "bob" => 7);   # 7 is an int: fine for num

@@ -18,8 +18,8 @@ List::Util - Common list utility functions
     my array @sorted = List::Util::sort_num(@nums);  # (1, 1, 2, 3, 4, 5, 6, 9)
     my array @reversed = List::Util::reverse(@nums);
 
-    my int $found = List::Util::first_idx(@nums, 5);  # 4
-    my int $has_five = List::Util::contains(@nums, 5);  # 1
+    my int $found = List::Util::first_idx(5, @nums);  # 4
+    my int $has_five = List::Util::contains(5, @nums);  # 1
 
 =head1 DESCRIPTION
 
@@ -84,31 +84,31 @@ Returns a two-element array with (min, max). Returns empty array for empty list.
 
 =over 4
 
-=item B<first_idx(@list, $value)>
+=item B<first_idx($value, @list)>
 
 Returns the index of the first occurrence of C<$value>, or -1 if not found.
 
-    my int $idx = List::Util::first_idx(@names, "Alice");
+    my int $idx = List::Util::first_idx("Alice", @names);
 
-=item B<last_idx(@list, $value)>
+=item B<last_idx($value, @list)>
 
 Returns the index of the last occurrence of C<$value>, or -1 if not found.
 
-    my int $idx = List::Util::last_idx(@items, "end");
+    my int $idx = List::Util::last_idx("end", @items);
 
-=item B<contains(@list, $value)>
+=item B<contains($value, @list)>
 
 Returns 1 if C<$value> is in the list, 0 otherwise.
 
-    if (List::Util::contains(@valid, $input)) {
+    if (List::Util::contains($input, @valid)) {
         say("Valid input");
     }
 
-=item B<count(@list, $value)>
+=item B<count($value, @list)>
 
 Returns the number of times C<$value> appears in the list.
 
-    my int $n = List::Util::count(@letters, "a");
+    my int $n = List::Util::count("a", @letters);
 
 =back
 
@@ -198,11 +198,11 @@ Returns all but the first C<$n> elements.
 
     my array @rest = List::Util::drop(5, @items);
 
-=item B<slice(@list, $start, $end)>
+=item B<slice($start, $end, @list)>
 
 Returns elements from index C<$start> to C<$end> (inclusive).
 
-    my array @middle = List::Util::slice(@list, 2, 5);
+    my array @middle = List::Util::slice(2, 5, @list);
 
 =back
 
@@ -217,11 +217,11 @@ Returns an array of two-element arrays from consecutive pairs.
     my array @pairs = List::Util::pairs(@list);
     # (1, 2, 3, 4) -> ([1,2], [3,4])
 
-=item B<zip(@list1, @list2)>
+=item B<zip(\@list1, \@list2)>
 
 Returns an array interleaving elements from both lists.
 
-    my array @zipped = List::Util::zip(@a, @b);
+    my array @zipped = List::Util::zip(\@a, \@b);
     # (1, 2, 3), (a, b, c) -> (1, a, 2, b, 3, c)
 
 =back
@@ -364,7 +364,7 @@ func minmax(array @list) array {
 # ============================================================
 
 # first_idx - Return index of first occurrence, -1 if not found
-func first_idx(array @list, scalar $value) int {
+func first_idx(scalar $value, array @list) int {
     my int $len = scalar(@list);
     for (my int $i = 0; $i < $len; $i++) {
         if ($list[$i] == $value) {
@@ -375,7 +375,7 @@ func first_idx(array @list, scalar $value) int {
 }
 
 # first_idx_str - Return index of first string match, -1 if not found
-func first_idx_str(array @list, str $value) int {
+func first_idx_str(str $value, array @list) int {
     my int $len = scalar(@list);
     for (my int $i = 0; $i < $len; $i++) {
         if ($list[$i] eq $value) {
@@ -386,7 +386,7 @@ func first_idx_str(array @list, str $value) int {
 }
 
 # last_idx - Return index of last occurrence, -1 if not found
-func last_idx(array @list, scalar $value) int {
+func last_idx(scalar $value, array @list) int {
     my int $len = scalar(@list);
     my int $i = $len - 1;
     while ($i >= 0) {
@@ -399,7 +399,7 @@ func last_idx(array @list, scalar $value) int {
 }
 
 # last_idx_str - Return index of last string match, -1 if not found
-func last_idx_str(array @list, str $value) int {
+func last_idx_str(str $value, array @list) int {
     my int $len = scalar(@list);
     my int $i = $len - 1;
     while ($i >= 0) {
@@ -412,23 +412,23 @@ func last_idx_str(array @list, str $value) int {
 }
 
 # contains - Return 1 if value is in list, 0 otherwise
-func contains(array @list, scalar $value) int {
-    if (List::Util::first_idx(@list, $value) >= 0) {
+func contains(scalar $value, array @list) int {
+    if (List::Util::first_idx($value, @list) >= 0) {
         return 1;
     }
     return 0;
 }
 
 # contains_str - Return 1 if string is in list, 0 otherwise
-func contains_str(array @list, str $value) int {
-    if (List::Util::first_idx_str(@list, $value) >= 0) {
+func contains_str(str $value, array @list) int {
+    if (List::Util::first_idx_str($value, @list) >= 0) {
         return 1;
     }
     return 0;
 }
 
 # count - Return number of occurrences of value
-func count(array @list, scalar $value) int {
+func count(scalar $value, array @list) int {
     my int $n = 0;
     my int $len = scalar(@list);
     for (my int $i = 0; $i < $len; $i++) {
@@ -440,7 +440,7 @@ func count(array @list, scalar $value) int {
 }
 
 # count_str - Return number of occurrences of string value
-func count_str(array @list, str $value) int {
+func count_str(str $value, array @list) int {
     my int $n = 0;
     my int $len = scalar(@list);
     for (my int $i = 0; $i < $len; $i++) {
@@ -602,7 +602,7 @@ func drop(int $n, array @list) array {
 }
 
 # slice - Return elements from start to end (inclusive)
-func slice(array @list, int $start, int $end) array {
+func slice(int $start, int $end, array @list) array {
     my array @result = ();
     my int $len = scalar(@list);
     if ($start < 0) {
@@ -637,20 +637,20 @@ func pairs(array @list) array {
 }
 
 # zip - Interleave elements from two arrays
-func zip(array @a, array @b) array {
+func zip(scalar $list1, scalar $list2) array {
     my array @result = ();
-    my int $len_a = scalar(@a);
-    my int $len_b = scalar(@b);
+    my int $len_a = scalar(@{$list1});
+    my int $len_b = scalar(@{$list2});
     my int $max_len = $len_a;
     if ($len_b > $max_len) {
         $max_len = $len_b;
     }
     for (my int $i = 0; $i < $max_len; $i++) {
         if ($i < $len_a) {
-            push(@result, $a[$i]);
+            push(@result, $list1->[$i]);
         }
         if ($i < $len_b) {
-            push(@result, $b[$i]);
+            push(@result, $list2->[$i]);
         }
     }
     return @result;

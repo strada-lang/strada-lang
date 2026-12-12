@@ -42,12 +42,12 @@ func main() int {
         say("");
 
         # Show some headers
-        my str $content_type = LWP::get_header(%response, "Content-Type");
+        my str $content_type = LWP::get_header(\%response, "Content-Type");
         if (length($content_type) > 0) {
             say("Content-Type: " . $content_type);
         }
 
-        my str $server = LWP::get_header(%response, "Server");
+        my str $server = LWP::get_header(\%response, "Server");
         if (length($server) > 0) {
             say("Server: " . $server);
         }

@@ -202,7 +202,7 @@ func test_user_agent() int {
     }
     say("  UserAgent creation: OK");
 
-    LWP::UserAgent_set_agent(%ua, "MyApp/2.0");
+    LWP::UserAgent_set_agent(\%ua, "MyApp/2.0");
     if ($ua{"user_agent"} ne "MyApp/2.0") {
         say("FAIL: user agent not set");
         return 1;

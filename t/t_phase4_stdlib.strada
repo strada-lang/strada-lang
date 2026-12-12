@@ -53,12 +53,12 @@ func test_lwp() void {
             "X-Keep" => "yes"
         }
     );
-    my hash %xorg = LWP::_redirect_options(%orig_opts, "http://a.example/p", "http://b.example/q");
+    my hash %xorg = LWP::_redirect_options("http://a.example/p", "http://b.example/q", %orig_opts);
     my scalar $xh = $xorg{"headers"};
     ok(!defined($xh->{"Authorization"}) && !defined($xh->{"Cookie"}) && !defined($xh->{"Proxy-Authorization"}), "LWP cross-origin redirect strips sensitive headers");
     ok(defined($xh->{"X-Keep"}) && $xh->{"X-Keep"} eq "yes", "LWP cross-origin redirect keeps non-sensitive headers");
 
-    my hash %same = LWP::_redirect_options(%orig_opts, "http://a.example/p", "http://a.example/r");
+    my hash %same = LWP::_redirect_options("http://a.example/p", "http://a.example/r", %orig_opts);
     my scalar $sh = $same{"headers"};
     ok(defined($sh->{"Authorization"}) && defined($sh->{"Cookie"}), "LWP same-origin redirect keeps auth and cookie");
 }
@@ -261,7 +261,7 @@ func test_numeric_list_datetime() void {
 
     my array @a1 = ("a", "b");
     my array @a2 = (1, 2);
-    my array @z = List::Util::zip(@a1, @a2);
+    my array @z = List::Util::zip(\@a1, \@a2);
     ok(size(@z) == 4 && $z[0] eq "a" && $z[1] == 1 && $z[2] eq "b" && $z[3] == 2, "List::Util::zip");
 
     my scalar $dt = DateTime::make_utc(2026, 1, 15, 12, 0, 0);
