@@ -33207,9 +33207,9 @@ StradaValue* strada_super_call(StradaValue *obj, const char *from_package,
  * A call such as $obj->m(@a) marks its pack (strada_pack_args_spread) and
  * comes here instead of the ordinary dispatch. The wrappers of methods that
  * take a list (variadic, or the `@_` form) are recorded at init
- * (strada_method_mark_list); when the call resolves to one, the marked
- * arguments are spread, otherwise the pack goes on whole. Ordinary calls
- * never reach any of this. */
+ * (strada_method_mark_list). Since 2026-12-12 every method call spreads its
+ * list arguments (Perl argument passing), so nothing reads the record any
+ * more; it is kept because generated code still calls the function. */
 static StradaMethod *oop_list_fns = NULL;
 static size_t oop_list_fn_count = 0, oop_list_fn_cap = 0;
 
@@ -33225,15 +33225,6 @@ void strada_method_mark_list(StradaMethod func) {
     }
     oop_list_fns[oop_list_fn_count++] = func;
     oop_unlock();
-}
-
-/* caller holds oop_lock */
-static int oop_fn_takes_list(StradaMethod func) {
-    if (!func) return 0;
-    for (size_t i = 0; i < oop_list_fn_count; i++) {
-        if (oop_list_fns[i] == func) return 1;
-    }
-    return 0;
 }
 
 /* The parameter counts of methods without a slurpy parameter (not counting
