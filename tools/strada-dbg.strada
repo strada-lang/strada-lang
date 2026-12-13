@@ -1,0 +1,194 @@
+package main;
+
+/*
+ * strada-dbg — Standalone Strada Debugger launcher.
+ * Written in Strada: locates libstrada_dbg.so and strada_lldb.py / strada_gdb.py,
+ * selects LLDB or GDB automatically (or via --lldb / --gdb), and execs the
+ * debugger with the StradaValue pretty-printer loaded.
+ */
+
+__C__ {
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <libgen.h>
+#include <sys/utsname.h>
+#include <limits.h>
+
+static int _which_exists(const char *cmd) {
+    if (!cmd || !*cmd) return 0;
+    const char *path = getenv("PATH");
+    if (!path) return 0;
+    char *copy = strdup(path);
+    if (!copy) return 0;
+    char *save = NULL;
+    char *tok = strtok_r(copy, ":", &save);
+    int found = 0;
+    while (tok) {
+        char candidate[PATH_MAX];
+        snprintf(candidate, sizeof(candidate), "%s/%s", tok, cmd);
+        if (access(candidate, X_OK) == 0) {
+            found = 1;
+            break;
+        }
+        tok = strtok_r(NULL, ":", &save);
+    }
+    free(copy);
+    return found;
+}
+}
+
+func _realpath(str $p) str {
+    my str $out = $p;
+    __C__ {
+        const char *ps = strada_to_str(p);
+        char resolved[PATH_MAX];
+        if (ps && realpath(ps, resolved)) {
+            out = strada_new_str(resolved);
+        }
+    }
+    return $out;
+}
+
+func _dirname(str $p) str {
+    my str $out = ".";
+    __C__ {
+        const char *ps = strada_to_str(p);
+        if (ps && *ps) {
+            char *copy = strdup(ps);
+            if (copy) {
+                char *d = dirname(copy);
+                out = strada_new_str(d ? d : ".");
+                free(copy);
+            }
+        }
+    }
+    return $out;
+}
+
+func _file_exists(str $p) int {
+    my int $ok = 0;
+    __C__ {
+        const char *ps = strada_to_str(p);
+        if (ps && access(ps, F_OK) == 0) ok = strada_new_int(1);
+    }
+    return $ok;
+}
+
+func _uname_s() str {
+    my str $sys = "";
+    __C__ {
+        struct utsname u;
+        if (uname(&u) == 0) sys = strada_new_str(u.sysname);
+    }
+    return $sys;
+}
+
+func _has_exe(str $name) int {
+    my int $ok = 0;
+    __C__ {
+        ok = strada_new_int(_which_exists(strada_to_str(name)));
+    }
+    return $ok;
+}
+
+func _exec_debugger(str $bin, array @args) int {
+    __C__ {
+        size_t n = args->value.av ? args->value.av->size : 0;
+        char **argv_c = (char **)calloc(n + 2, sizeof(char *));
+        if (!argv_c) return strada_new_int(1);
+        const char *b = strada_to_str(bin);
+        argv_c[0] = (char *)b;
+        for (size_t i = 0; i < n; i++) {
+            StradaValue *el = strada_array_get(args->value.av, (int64_t)i);
+            argv_c[i + 1] = (char *)strada_to_str(el);
+        }
+        argv_c[n + 1] = NULL;
+        execvp(b, argv_c);
+        perror(b);
+        free(argv_c);
+    }
+    return 127;
+}
+
+func _resolve_tools_dir(str $argv0) str {
+    my str $home = core::getenv("STRADA_HOME");
+    if (length($home) > 0 && _file_exists($home . "/tools/strada_lldb.py")) {
+        return $home . "/tools";
+    }
+    my str $exe_real = _realpath($argv0);
+    my str $script_dir = _dirname($exe_real);
+    my str $parent_dir = _dirname($script_dir);
+    my array @candidates = (
+        $parent_dir . "/tools",
+        $script_dir,
+        $parent_dir . "/lib/strada/tools",
+        "/usr/local/lib/strada/tools"
+    );
+    my int $i = 0;
+    while ($i < scalar(@candidates)) {
+        my str $d = $candidates[$i];
+        if (_file_exists($d . "/strada_lldb.py")) {
+            return $d;
+        }
+        $i = $i + 1;
+    }
+    return "";
+}
+
+func main(int $argc, array @argv) int {
+    my str $argv0 = scalar(@argv) > 0 ? $argv[0] : "strada-dbg";
+    my str $tools_dir = _resolve_tools_dir($argv0);
+    if (length($tools_dir) == 0) {
+        warn("strada-dbg: cannot locate strada_lldb.py / strada_gdb.py\n");
+        return 1;
+    }
+
+    my str $backend = "";
+    my array @pass_args = ();
+    my int $i = 1;
+    if ($i < scalar(@argv)) {
+        if ($argv[$i] eq "--lldb") {
+            $backend = "lldb";
+            $i = $i + 1;
+        } elsif ($argv[$i] eq "--gdb") {
+            $backend = "gdb";
+            $i = $i + 1;
+        }
+    }
+    while ($i < scalar(@argv)) {
+        push(@pass_args, $argv[$i]);
+        $i = $i + 1;
+    }
+
+    if (length($backend) == 0) {
+        my str $os = _uname_s();
+        if ($os eq "Darwin" && _has_exe("lldb")) {
+            $backend = "lldb";
+        } elsif (_has_exe("gdb")) {
+            $backend = "gdb";
+        } elsif (_has_exe("lldb")) {
+            $backend = "lldb";
+        } else {
+            warn("strada-dbg: neither lldb nor gdb found in PATH\n");
+            return 1;
+        }
+    }
+
+    my array @dbg_args = ();
+    if ($backend eq "lldb") {
+        push(@dbg_args, "-o");
+        push(@dbg_args, "command script import " . $tools_dir . "/strada_lldb.py");
+    } else {
+        push(@dbg_args, "-ex");
+        push(@dbg_args, "source " . $tools_dir . "/strada_gdb.py");
+    }
+    my int $j = 0;
+    while ($j < scalar(@pass_args)) {
+        push(@dbg_args, $pass_args[$j]);
+        $j = $j + 1;
+    }
+
+    return _exec_debugger($backend, @dbg_args);
+}

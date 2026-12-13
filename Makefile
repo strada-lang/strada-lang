@@ -550,12 +550,12 @@ test-suite: stradac $(RUNTIME_OBJ)
 # DEV=1 skips the profile-report tools (strada-proftext, strada-profhtml) since
 # they're slow to build and rarely needed during iterative development.
 ifeq ($(DEV),1)
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-dbg
 else
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml tools/strada-dbg
 endif
 
-tools: $(TOOL_BINS)
+tools: $(TOOL_BINS) tools/libstrada_dbg.so
 	@echo ""
 	@echo "✓ Tools built in tools/"
 
@@ -609,6 +609,14 @@ tools/strada-proftext: tools/strada-proftext.strada stradac
 tools/strada-profhtml: tools/strada-profhtml.strada stradac
 	@echo "Building strada-profhtml (profile HTML report)..."
 	@./strada tools/strada-profhtml.strada -o tools/strada-profhtml
+
+tools/strada-dbg: tools/strada-dbg.strada stradac
+	@echo "Building strada-dbg..."
+	@./strada tools/strada-dbg.strada -o tools/strada-dbg
+
+tools/libstrada_dbg.so: tools/strada_dbg_fmt.strada strada-driver stradac $(RUNTIME_OBJ)
+	@echo "Building libstrada_dbg.so (Strada debugger formatter)..."
+	@./strada --shared tools/strada_dbg_fmt.strada -o tools/libstrada_dbg.so $$(./strada --embed-ldflags)
 
 # =============================================================================
 # Library Targets
@@ -805,11 +813,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@mkdir -p $(INSTALL_LIB)/tools
 	@if [ -f tools/strada_lldb.py ]; then install -m 644 tools/strada_lldb.py $(INSTALL_LIB)/tools/strada_lldb.py; fi
 	@if [ -f tools/strada_gdb.py ]; then install -m 644 tools/strada_gdb.py $(INSTALL_LIB)/tools/strada_gdb.py; fi
-	@if [ -f tools/strada-dbg ]; then \
-	    sed -e 's|STRADA_HOME="$${STRADA_HOME:-$$PARENT_DIR}"|STRADA_HOME="$${STRADA_HOME:-$(INSTALL_LIB)}"|' \
-	        tools/strada-dbg > $(INSTALL_BIN)/strada-dbg && \
-	    chmod 755 $(INSTALL_BIN)/strada-dbg; \
-	fi
+	@if [ -f tools/libstrada_dbg.so ]; then install -m 755 tools/libstrada_dbg.so $(INSTALL_LIB)/tools/libstrada_dbg.so; fi
 	@# Also install stradapp to lib dir (strada wrapper looks for it there)
 	@if [ -x tools/stradapp ]; then \
 	    install -m 755 tools/stradapp $(INSTALL_LIB)/stradapp; \
@@ -895,7 +899,7 @@ clean:
 	rm -rf build/*
 	rm -f stradac
 	rm -f strada-driver strada-driver.tmp.c
-	rm -f $(TOOL_BINS)
+	rm -f $(TOOL_BINS) tools/libstrada_dbg.so
 	rm -f lib/readline.so lib/readline/readline.o
 	rm -f lib/DBI.o lib/DBI.so lib/crypt.o lib/crypt.so
 	rm -f lib/ssl.o lib/ssl.so

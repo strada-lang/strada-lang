@@ -1,0 +1,684 @@
+package StradaDbgFmt;
+
+/*
+ * Strada Runtime Value Formatter Shared Library (libstrada_dbg.so)
+ *
+ * Exports a C ABI function `strada_dbg_format_value(...)` loaded by the minimal
+ * LLDB/GDB Python shims (`strada_lldb.py` and `strada_gdb.py`).
+ * All StradaValue decoding, type dispatch, cycle detection, truncation,
+ * blessed package annotation, and text formatting live here in Strada.
+ */
+
+__C__ {
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+typedef int (*strada_dbg_read_fn)(void *ud, uint64_t addr, int len, unsigned char *buf);
+
+static strada_dbg_read_fn g_dbg_reader = NULL;
+static void *g_dbg_ud = NULL;
+
+/* Offset array indices matching strada_lldb.py / strada_gdb.py */
+enum {
+    OFF_SV_TYPE = 0,
+    OFF_SV_FLAGS = 1,
+    OFF_SV_VALUE = 2,
+    OFF_SV_STRUCT_SIZE = 3,
+    OFF_SV_META = 4,
+    OFF_ARR_ELEMENTS = 5,
+    OFF_ARR_SIZE = 6,
+    OFF_ARR_HEAD = 7,
+    OFF_HASH_ENTRIES = 8,
+    OFF_HASH_NUM_ENTRIES = 9,
+    OFF_HASH_NEXT_SLOT = 10,
+    OFF_ENT_SIZE = 11,
+    OFF_ENT_KEY = 12,
+    OFF_ENT_VALUE = 13,
+    OFF_STR_LEN = 14,
+    OFF_STR_DATA = 15,
+    OFF_META_STRUCT_NAME = 16,
+    OFF_META_BLESSED_PKG = 17,
+    OFF_CLS_PARAM_COUNT = 18,
+    OFF_CLS_CAPTURE_COUNT = 19,
+    OFF_COUNT = 20
+};
+
+/* Forward declaration of Strada entry point generated from func format_value */
+StradaValue* StradaDbgFmt_format_value(StradaValue* addr_sv, StradaValue* cfg_sv, StradaValue* seen_sv, StradaValue* depth_sv);
+
+static int _dbg_read(uint64_t addr, int len, unsigned char *buf) {
+    if (!g_dbg_reader || addr == 0 || len <= 0) return 0;
+    return g_dbg_reader(g_dbg_ud, addr, len, buf);
+}
+
+static uint16_t _unpack_u16(const unsigned char *b, int be) {
+    if (be) return ((uint16_t)b[0] << 8) | (uint16_t)b[1];
+    return ((uint16_t)b[1] << 8) | (uint16_t)b[0];
+}
+
+static uint32_t _unpack_u32(const unsigned char *b, int be) {
+    if (be) return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+    return ((uint32_t)b[3] << 24) | ((uint32_t)b[2] << 16) | ((uint32_t)b[1] << 8) | (uint32_t)b[0];
+}
+
+static uint64_t _unpack_u64(const unsigned char *b, int be) {
+    uint64_t v = 0;
+    if (be) {
+        for (int i = 0; i < 8; i++) v = (v << 8) | (uint64_t)b[i];
+    } else {
+        for (int i = 7; i >= 0; i--) v = (v << 8) | (uint64_t)b[i];
+    }
+    return v;
+}
+
+int strada_dbg_format_value(
+    uint64_t addr,
+    int ptr_size,
+    int big_endian,
+    const int *offsets,
+    int num_offsets,
+    int max_depth,
+    int max_items,
+    strada_dbg_read_fn reader,
+    void *ud,
+    char *out_buf,
+    int out_cap
+) {
+    if (!out_buf || out_cap <= 0) return -1;
+    out_buf[0] = '\0';
+    if (!reader) {
+        snprintf(out_buf, (size_t)out_cap, "<no reader>");
+        return (int)strlen(out_buf);
+    }
+
+    strada_dbg_read_fn prev_reader = g_dbg_reader;
+    void *prev_ud = g_dbg_ud;
+    g_dbg_reader = reader;
+    g_dbg_ud = ud;
+
+    /* Default offsets matching 64-bit Strada ABI if caller provides fewer */
+    int def_off[OFF_COUNT] = {
+        0, 2, 8, 8 + ptr_size, 8 + ptr_size * 2,
+        0, ptr_size, ptr_size * 3 + 4,
+        0, ptr_size * 3, ptr_size * 5,
+        ptr_size * 2 + 8, 0, ptr_size,
+        8, 12,
+        0, ptr_size,
+        ptr_size, ptr_size + 4
+    };
+    StradaValue *off_arr = strada_new_array();
+    for (int i = 0; i < OFF_COUNT; i++) {
+        int v = (offsets && i < num_offsets && offsets[i] >= 0) ? offsets[i] : def_off[i];
+        strada_array_push(off_arr->value.av, strada_new_int((int64_t)v));
+    }
+
+    StradaValue *cfg = strada_new_hash();
+    strada_hash_set(cfg->value.hv, "psize", strada_new_int((int64_t)(ptr_size == 4 ? 4 : 8)));
+    strada_hash_set(cfg->value.hv, "be", strada_new_int((int64_t)(big_endian ? 1 : 0)));
+    strada_hash_set(cfg->value.hv, "max_depth", strada_new_int((int64_t)(max_depth > 0 ? max_depth : 4)));
+    strada_hash_set(cfg->value.hv, "max_items", strada_new_int((int64_t)(max_items > 0 ? max_items : 16)));
+    strada_hash_set(cfg->value.hv, "off", off_arr);
+
+    StradaValue *addr_sv = strada_new_int((int64_t)addr);
+    StradaValue *seen_sv = strada_new_hash();
+    StradaValue *depth_sv = strada_new_int(0);
+
+    StradaValue *res = StradaDbgFmt_format_value(addr_sv, cfg, seen_sv, depth_sv);
+    const char *s = strada_to_str(res);
+    int n = 0;
+    if (s) {
+        size_t slen = strlen(s);
+        size_t copy = slen < (size_t)(out_cap - 1) ? slen : (size_t)(out_cap - 1);
+        memcpy(out_buf, s, copy);
+        out_buf[copy] = '\0';
+        n = (int)copy;
+    }
+
+    strada_decref(res);
+    strada_decref(depth_sv);
+    strada_decref(seen_sv);
+    strada_decref(addr_sv);
+    strada_decref(cfg);
+    strada_decref(off_arr);
+
+    g_dbg_reader = prev_reader;
+    g_dbg_ud = prev_ud;
+    return n;
+}
+}
+
+func _addr_add(int $base, int $off) int {
+    my int $res = 0;
+    __C__ {
+        uint64_t b = (uint64_t)strada_to_int(base);
+        int64_t o = strada_to_int(off);
+        res = strada_new_int((int64_t)(b + (uint64_t)o));
+    }
+    return $res;
+}
+
+func _is_tagged(int $addr) int {
+    my int $res = 0;
+    __C__ {
+        uint64_t a = (uint64_t)strada_to_int(addr);
+        res = strada_new_int((a & 1ULL) ? 1 : 0);
+    }
+    return $res;
+}
+
+func _decode_tagged(int $addr, int $psize) int {
+    my int $res = 0;
+    __C__ {
+        uint64_t a = (uint64_t)strada_to_int(addr);
+        int64_t ps = strada_to_int(psize);
+        int64_t v = 0;
+        if (ps == 4) {
+            uint32_t u = (uint32_t)((a >> 1) & 0x7FFFFFFFULL);
+            v = (u & 0x40000000U) ? (int64_t)((int32_t)(u | 0x80000000U)) : (int64_t)u;
+        } else {
+            uint64_t u = (a >> 1) & 0x7FFFFFFFFFFFFFFFULL;
+            v = (u & 0x4000000000000000ULL) ? (int64_t)(u | 0x8000000000000000ULL) : (int64_t)u;
+        }
+        res = strada_new_int(v);
+    }
+    return $res;
+}
+
+func _hex_addr(int $addr) str {
+    my str $res = "0x0";
+    __C__ {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(uint64_t)strada_to_int(addr));
+        res = strada_new_str(buf);
+    }
+    return $res;
+}
+
+func _mem_can_read(int $addr, int $len) int {
+    my int $ok = 0;
+    __C__ {
+        uint64_t a = (uint64_t)strada_to_int(addr);
+        int ln = (int)strada_to_int(len);
+        unsigned char buf[128];
+        if (ln > 0 && ln <= (int)sizeof(buf)) {
+            ok = strada_new_int(_dbg_read(a, ln, buf) ? 1 : 0);
+        }
+    }
+    return $ok;
+}
+
+func _mem_u16(int $addr, int $be) int {
+    my int $res = -1;
+    __C__ {
+        unsigned char b[2];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 2, b)) {
+            res = strada_new_int((int64_t)_unpack_u16(b, (int)strada_to_int(be)));
+        }
+    }
+    return $res;
+}
+
+func _mem_u32(int $addr, int $be) int {
+    my int $res = -1;
+    __C__ {
+        unsigned char b[4];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 4, b)) {
+            res = strada_new_int((int64_t)_unpack_u32(b, (int)strada_to_int(be)));
+        }
+    }
+    return $res;
+}
+
+func _mem_i32(int $addr, int $be) int {
+    my int $res = 0;
+    __C__ {
+        unsigned char b[4];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 4, b)) {
+            uint32_t u = _unpack_u32(b, (int)strada_to_int(be));
+            res = strada_new_int((int64_t)(int32_t)u);
+        }
+    }
+    return $res;
+}
+
+func _mem_i64(int $addr, int $be) int {
+    my int $res = 0;
+    __C__ {
+        unsigned char b[8];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 8, b)) {
+            res = strada_new_int((int64_t)_unpack_u64(b, (int)strada_to_int(be)));
+        }
+    }
+    return $res;
+}
+
+func _mem_u64_str(int $addr, int $be) str {
+    my str $res = "0";
+    __C__ {
+        unsigned char b[8];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 8, b)) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%llu", (unsigned long long)_unpack_u64(b, (int)strada_to_int(be)));
+            res = strada_new_str(buf);
+        }
+    }
+    return $res;
+}
+
+func _mem_f64_str(int $addr, int $be) str {
+    my str $res = "0";
+    __C__ {
+        unsigned char b[8];
+        if (_dbg_read((uint64_t)strada_to_int(addr), 8, b)) {
+            uint64_t u = _unpack_u64(b, (int)strada_to_int(be));
+            double d = 0.0;
+            memcpy(&d, &u, sizeof(double));
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%g", d);
+            res = strada_new_str(buf);
+        }
+    }
+    return $res;
+}
+
+func _mem_ptr(int $addr, int $psize, int $be) int {
+    my int $res = 0;
+    __C__ {
+        unsigned char b[8];
+        int ps = (int)strada_to_int(psize);
+        int be_i = (int)strada_to_int(be);
+        if (ps == 4) {
+            if (_dbg_read((uint64_t)strada_to_int(addr), 4, b)) {
+                res = strada_new_int((int64_t)(uint64_t)_unpack_u32(b, be_i));
+            }
+        } else {
+            if (_dbg_read((uint64_t)strada_to_int(addr), 8, b)) {
+                res = strada_new_int((int64_t)_unpack_u64(b, be_i));
+            }
+        }
+    }
+    return $res;
+}
+
+func _mem_bytes(int $addr, int $count) array {
+    my array @bytes = ();
+    __C__ {
+        int cnt = (int)strada_to_int(count);
+        if (cnt > 0 && cnt <= 2048) {
+            unsigned char *buf = (unsigned char *)malloc((size_t)cnt);
+            if (buf) {
+                if (_dbg_read((uint64_t)strada_to_int(addr), cnt, buf)) {
+                    for (int i = 0; i < cnt; i++) {
+                        strada_array_push(bytes->value.av, strada_new_int((int64_t)buf[i]));
+                    }
+                }
+                free(buf);
+            }
+        }
+    }
+    return @bytes;
+}
+
+func _mem_cstr(int $addr, int $max_len) str {
+    my str $res = "";
+    __C__ {
+        uint64_t a = (uint64_t)strada_to_int(addr);
+        int ml = (int)strada_to_int(max_len);
+        if (a && ml > 0) {
+            if (ml > 512) ml = 512;
+            char buf[513];
+            int n = 0;
+            /* Read in chunks until NUL or read failure */
+            while (n < ml) {
+                int step = (ml - n) > 16 ? 16 : (ml - n);
+                unsigned char tmp[16];
+                if (!_dbg_read(a + (uint64_t)n, step, tmp)) {
+                    /* Fall back to byte-by-byte near page end */
+                    unsigned char ch = 0;
+                    if (!_dbg_read(a + (uint64_t)n, 1, &ch) || ch == 0) break;
+                    buf[n++] = (char)ch;
+                } else {
+                    int done = 0;
+                    for (int i = 0; i < step; i++) {
+                        if (tmp[i] == 0) { done = 1; break; }
+                        buf[n++] = (char)tmp[i];
+                    }
+                    if (done) break;
+                }
+            }
+            buf[n] = '\0';
+            res = strada_new_str(buf);
+        }
+    }
+    return $res;
+}
+
+func _format_escaped_bytes(scalar $bytes, int $truncated) str {
+    my str $out = "\"";
+    my int $n = scalar(@{$bytes});
+    my int $i = 0;
+    my str $hex = "0123456789abcdef";
+    while ($i < $n) {
+        my int $b = $bytes->[$i];
+        if ($b == 34) {
+            $out = $out . "\\\"";
+        } elsif ($b == 92) {
+            $out = $out . "\\\\";
+        } elsif ($b == 10) {
+            $out = $out . "\\n";
+        } elsif ($b == 13) {
+            $out = $out . "\\r";
+        } elsif ($b == 9) {
+            $out = $out . "\\t";
+        } elsif ($b >= 32 && $b < 127) {
+            $out = $out . chr($b);
+        } elsif ($b >= 0xC2 && $b <= 0xF4) {
+            # Pass valid multi-byte UTF-8 sequences through verbatim
+            my int $seq_len = 0;
+            if ($b >= 0xC2 && $b <= 0xDF && $i + 1 < $n) {
+                my int $b1 = $bytes->[$i + 1];
+                if (($b1 & 0xC0) == 0x80) { $seq_len = 2; }
+            } elsif ($b >= 0xE0 && $b <= 0xEF && $i + 2 < $n) {
+                my int $b1 = $bytes->[$i + 1];
+                my int $b2 = $bytes->[$i + 2];
+                if (($b1 & 0xC0) == 0x80 && ($b2 & 0xC0) == 0x80) { $seq_len = 3; }
+            } elsif ($b >= 0xF0 && $b <= 0xF4 && $i + 3 < $n) {
+                my int $b1 = $bytes->[$i + 1];
+                my int $b2 = $bytes->[$i + 2];
+                my int $b3 = $bytes->[$i + 3];
+                if (($b1 & 0xC0) == 0x80 && ($b2 & 0xC0) == 0x80 && ($b3 & 0xC0) == 0x80) { $seq_len = 4; }
+            }
+            if ($seq_len > 0) {
+                my int $k = 0;
+                while ($k < $seq_len) {
+                    $out = $out . chr($bytes->[$i + $k]);
+                    $k = $k + 1;
+                }
+                $i = $i + $seq_len - 1;
+            } else {
+                my int $hi = ($b >> 4) & 0xF;
+                my int $lo = $b & 0xF;
+                $out = $out . "\\x" . substr($hex, $hi, 1) . substr($hex, $lo, 1);
+            }
+        } else {
+            my int $hi = ($b >> 4) & 0xF;
+            my int $lo = $b & 0xF;
+            $out = $out . "\\x" . substr($hex, $hi, 1) . substr($hex, $lo, 1);
+        }
+        $i = $i + 1;
+    }
+    if ($truncated) {
+        return $out . "...\"";
+    }
+    return $out . "\"";
+}
+
+func _read_strada_string(int $ss_addr, scalar $cfg, int $max_bytes) str {
+    if ($ss_addr == 0) {
+        return "\"\"";
+    }
+    my array @off = @{$cfg->{"off"}};
+    my int $be = $cfg->{"be"};
+    my int $ln = _mem_u32(_addr_add($ss_addr, $off[14]), $be);
+    if ($ln <= 0) {
+        return "\"\"";
+    }
+    my int $take = $ln;
+    if ($take > $max_bytes) { $take = $max_bytes; }
+    my array @raw = _mem_bytes(_addr_add($ss_addr, $off[15]), $take);
+    if (scalar(@raw) < $take) {
+        return "\"<unreadable>\"";
+    }
+    return _format_escaped_bytes(\@raw, $ln > $max_bytes);
+}
+
+func format_value(int $addr, scalar $cfg, scalar $seen, int $depth) str {
+    if ($addr == 0) {
+        return "undef";
+    }
+
+    my int $psize = $cfg->{"psize"};
+    my int $be = $cfg->{"be"};
+    my int $max_depth = $cfg->{"max_depth"};
+    my int $max_items = $cfg->{"max_items"};
+    my array @off = @{$cfg->{"off"}};
+
+    # Tagged integer (bit 0 == 1)
+    if (_is_tagged($addr)) {
+        return "" . _decode_tagged($addr, $psize);
+    }
+
+    my str $addr_key = "" . $addr;
+    if (defined($seen->{$addr_key}) && $seen->{$addr_key} == 1) {
+        return "<cycle " . _hex_addr($addr) . ">";
+    }
+
+    if (!_mem_can_read($addr, 8 + $psize * 3)) {
+        return "<invalid " . _hex_addr($addr) . ">";
+    }
+
+    my int $sv_type = _mem_u16(_addr_add($addr, $off[0]), $be);
+    my int $sv_flags = _mem_u16(_addr_add($addr, $off[1]), $be);
+    my int $val_off = _addr_add($addr, $off[2]);
+    my int $meta_addr = _mem_ptr(_addr_add($addr, $off[4]), $psize, $be);
+
+    my str $blessed_pkg = "";
+    if ($meta_addr != 0) {
+        my int $pkg_ptr = _mem_ptr(_addr_add($meta_addr, $off[17]), $psize, $be);
+        if ($pkg_ptr != 0) {
+            $blessed_pkg = _mem_cstr($pkg_ptr, 96);
+        }
+    }
+
+    # STRADA_UNDEF = 0
+    if ($sv_type == 0) {
+        return "undef";
+    }
+
+    # STRADA_INT = 1 (SVF_UV = 32, SVF_BOOL = 64)
+    if ($sv_type == 1) {
+        if ($sv_flags & 64) {
+            my int $iv = _mem_i64($val_off, $be);
+            if ($iv != 0) { return "true"; }
+            return "false";
+        }
+        if ($sv_flags & 32) {
+            return _mem_u64_str($val_off, $be);
+        }
+        return "" . _mem_i64($val_off, $be);
+    }
+
+    # STRADA_NUM = 2
+    if ($sv_type == 2) {
+        return _mem_f64_str($val_off, $be);
+    }
+
+    # STRADA_STR = 3
+    if ($sv_type == 3) {
+        my int $pv = _mem_ptr($val_off, $psize, $be);
+        if ($pv == 0) {
+            return "\"\"";
+        }
+        my int $slen = _mem_ptr(_addr_add($addr, $off[3]), $psize, $be);
+        my int $max_len = $max_items * 6;
+        if ($max_len < 96) { $max_len = 96; }
+        my int $take = $slen;
+        if ($take <= 0) { return "\"\""; }
+        if ($take > $max_len) { $take = $max_len; }
+        my array @raw = _mem_bytes($pv, $take);
+        if (scalar(@raw) < $take) {
+            return "<str " . _hex_addr($pv) . ">";
+        }
+        return _format_escaped_bytes(\@raw, $slen > $max_len);
+    }
+
+    # STRADA_ARRAY = 4
+    if ($sv_type == 4) {
+        my int $av = _mem_ptr($val_off, $psize, $be);
+        my str $res = "[]";
+        if ($av == 0) {
+            $res = "[]";
+        } elsif ($depth >= $max_depth) {
+            my int $sz = _mem_ptr(_addr_add($av, $off[6]), $psize, $be);
+            $res = "[... (" . $sz . " items)]";
+        } else {
+            $seen->{$addr_key} = 1;
+            my int $elems_ptr = _mem_ptr(_addr_add($av, $off[5]), $psize, $be);
+            my int $sz = _mem_ptr(_addr_add($av, $off[6]), $psize, $be);
+            my int $head = _mem_ptr(_addr_add($av, $off[7]), $psize, $be);
+            my int $count = $sz;
+            if ($count > $max_items) { $count = $max_items; }
+            my array @parts = ();
+            my int $i = 0;
+            while ($i < $count) {
+                my int $el_addr = 0;
+                if ($elems_ptr != 0) {
+                    $el_addr = _mem_ptr(_addr_add($elems_ptr, ($head + $i) * $psize), $psize, $be);
+                }
+                push(@parts, format_value($el_addr, $cfg, $seen, $depth + 1));
+                $i = $i + 1;
+            }
+            if ($sz > $count) {
+                push(@parts, "... (+" . ($sz - $count) . " more)");
+            }
+            $seen->{$addr_key} = 0;
+            $res = "[" . join(", ", @parts) . "]";
+        }
+        if (length($blessed_pkg) > 0) {
+            return "bless(" . $res . ", \"" . $blessed_pkg . "\")";
+        }
+        return $res;
+    }
+
+    # STRADA_HASH = 5
+    if ($sv_type == 5) {
+        my int $hv = _mem_ptr($val_off, $psize, $be);
+        my str $res = "{}";
+        if ($hv == 0) {
+            $res = "{}";
+        } elsif ($depth >= $max_depth) {
+            my int $nent = _mem_ptr(_addr_add($hv, $off[9]), $psize, $be);
+            $res = "{... (" . $nent . " keys)}";
+        } else {
+            $seen->{$addr_key} = 1;
+            my int $entries_ptr = _mem_ptr(_addr_add($hv, $off[8]), $psize, $be);
+            my int $nent = _mem_ptr(_addr_add($hv, $off[9]), $psize, $be);
+            my int $nslot = _mem_ptr(_addr_add($hv, $off[10]), $psize, $be);
+            my array @parts = ();
+            my int $shown = 0;
+            my int $limit_slots = $max_items * 4 + 32;
+            if ($nslot < $limit_slots) { $limit_slots = $nslot; }
+            my int $s = 0;
+            while ($s < $limit_slots) {
+                if ($shown >= $max_items) { last; }
+                my int $eaddr = _addr_add($entries_ptr, $s * $off[11]);
+                my int $kptr = 0;
+                if ($entries_ptr != 0) {
+                    $kptr = _mem_ptr(_addr_add($eaddr, $off[12]), $psize, $be);
+                }
+                if ($kptr != 0) {
+                    my int $vptr = _mem_ptr(_addr_add($eaddr, $off[13]), $psize, $be);
+                    my str $kstr = _read_strada_string($kptr, $cfg, 96);
+                    my str $vstr = format_value($vptr, $cfg, $seen, $depth + 1);
+                    push(@parts, $kstr . " => " . $vstr);
+                    $shown = $shown + 1;
+                }
+                $s = $s + 1;
+            }
+            if ($nent > $shown) {
+                push(@parts, "... (+" . ($nent - $shown) . " more)");
+            }
+            $seen->{$addr_key} = 0;
+            $res = "{" . join(", ", @parts) . "}";
+        }
+        if (length($blessed_pkg) > 0) {
+            return "bless(" . $res . ", \"" . $blessed_pkg . "\")";
+        }
+        return $res;
+    }
+
+    # STRADA_REF = 6 (SVF_SLOT_REF = 512, SVF_CELL_REF = 1024)
+    if ($sv_type == 6) {
+        if ($depth >= $max_depth) {
+            my str $res = "\\<ref>";
+            if (length($blessed_pkg) > 0) {
+                return "bless(" . $res . ", \"" . $blessed_pkg . "\")";
+            }
+            return $res;
+        }
+        $seen->{$addr_key} = 1;
+        my int $inner = 0;
+        if ($sv_flags & (512 | 1024)) {
+            my int $slot_ptr = _mem_ptr($val_off, $psize, $be);
+            if ($slot_ptr != 0) {
+                $inner = _mem_ptr($slot_ptr, $psize, $be);
+            }
+        } else {
+            $inner = _mem_ptr($val_off, $psize, $be);
+        }
+        my str $inner_str = format_value($inner, $cfg, $seen, $depth + 1);
+        $seen->{$addr_key} = 0;
+        if (length($blessed_pkg) > 0) {
+            return "bless(" . $inner_str . ", \"" . $blessed_pkg . "\")";
+        }
+        return "\\" . $inner_str;
+    }
+
+    # STRADA_FILEHANDLE = 7
+    if ($sv_type == 7) {
+        return "<filehandle " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_REGEX = 8
+    if ($sv_type == 8) {
+        return "<regex " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_SOCKET = 9
+    if ($sv_type == 9) {
+        return "<socket " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_CSTRUCT = 10
+    if ($sv_type == 10) {
+        my str $sname = "";
+        if ($meta_addr != 0) {
+            my int $sp = _mem_ptr(_addr_add($meta_addr, $off[16]), $psize, $be);
+            if ($sp != 0) { $sname = _mem_cstr($sp, 64); }
+        }
+        if (length($sname) == 0) { $sname = "unknown"; }
+        return "<cstruct:" . $sname . " " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_CPOINTER = 11
+    if ($sv_type == 11) {
+        return "<cpointer " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_CLOSURE = 12
+    if ($sv_type == 12) {
+        my int $cptr = _mem_ptr($val_off, $psize, $be);
+        if ($cptr != 0) {
+            my int $pc = _mem_i32(_addr_add($cptr, $off[18]), $be);
+            my int $cc = _mem_i32(_addr_add($cptr, $off[19]), $be);
+            return "<closure(params=" . $pc . ", captures=" . $cc . ")>";
+        }
+        return "<closure>";
+    }
+    # STRADA_FUTURE = 13
+    if ($sv_type == 13) {
+        return "<future " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_CHANNEL = 14
+    if ($sv_type == 14) {
+        return "<channel " . _hex_addr(_mem_ptr($val_off, $psize, $be)) . ">";
+    }
+    # STRADA_ATOMIC = 15
+    if ($sv_type == 15) {
+        return "<atomic " . _mem_i64($val_off, $be) . ">";
+    }
+    # STRADA_CELL = 16
+    if ($sv_type == 16) {
+        my int $inner = _mem_ptr($val_off, $psize, $be);
+        return "cell(" . format_value($inner, $cfg, $seen, $depth + 1) . ")";
+    }
+
+    return "<StradaValue type=" . $sv_type . " @" . _hex_addr($addr) . ">";
+}
