@@ -802,6 +802,14 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@for tool in $(patsubst tools/%,%,$(TOOL_BINS)); do \
 	    install -m 755 tools/$$tool $(INSTALL_BIN)/$$tool; \
 	done
+	@mkdir -p $(INSTALL_LIB)/tools
+	@if [ -f tools/strada_lldb.py ]; then install -m 644 tools/strada_lldb.py $(INSTALL_LIB)/tools/strada_lldb.py; fi
+	@if [ -f tools/strada_gdb.py ]; then install -m 644 tools/strada_gdb.py $(INSTALL_LIB)/tools/strada_gdb.py; fi
+	@if [ -f tools/strada-dbg ]; then \
+	    sed -e 's|STRADA_HOME="$${STRADA_HOME:-$$PARENT_DIR}"|STRADA_HOME="$${STRADA_HOME:-$(INSTALL_LIB)}"|' \
+	        tools/strada-dbg > $(INSTALL_BIN)/strada-dbg && \
+	    chmod 755 $(INSTALL_BIN)/strada-dbg; \
+	fi
 	@# Also install stradapp to lib dir (strada wrapper looks for it there)
 	@if [ -x tools/stradapp ]; then \
 	    install -m 755 tools/stradapp $(INSTALL_LIB)/stradapp; \
@@ -861,6 +869,7 @@ uninstall:
 	rm -f $(INSTALL_BIN)/stradapp
 	rm -f $(INSTALL_BIN)/strada-proftext
 	rm -f $(INSTALL_BIN)/strada-profhtml
+	rm -f $(INSTALL_BIN)/strada-dbg
 	rm -f $(INSTALL_BIN)/strada-interp
 	rm -rf $(INSTALL_LIB)
 	rm -rf $(INSTALL_DOC)

@@ -1,0 +1,46 @@
+#!/bin/sh
+# Standalone Strada Debugger wrapper that loads StradaValue pretty-printers
+# into LLDB (macOS / BSD) or GDB (Linux) automatically.
+set -e
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PARENT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+STRADA_HOME="${STRADA_HOME:-$PARENT_DIR}"
+
+if [ -f "$STRADA_HOME/tools/strada_lldb.py" ]; then
+    TOOLS_DIR="$STRADA_HOME/tools"
+elif [ -f "$SCRIPT_DIR/strada_lldb.py" ]; then
+    TOOLS_DIR="$SCRIPT_DIR"
+else
+    echo "strada-dbg: cannot locate strada_lldb.py / strada_gdb.py" >&2
+    exit 1
+fi
+
+BACKEND=""
+if [ "${1:-}" = "--lldb" ]; then
+    BACKEND="lldb"
+    shift
+elif [ "${1:-}" = "--gdb" ]; then
+    BACKEND="gdb"
+    shift
+fi
+
+if [ -z "$BACKEND" ]; then
+    OS=$(uname -s 2>/dev/null || echo "")
+    if [ "$OS" = "Darwin" ] && command -v lldb >/dev/null 2>&1; then
+        BACKEND="lldb"
+    elif command -v gdb >/dev/null 2>&1; then
+        BACKEND="gdb"
+    elif command -v lldb >/dev/null 2>&1; then
+        BACKEND="lldb"
+    else
+        echo "strada-dbg: neither lldb nor gdb found in PATH" >&2
+        exit 1
+    fi
+fi
+
+if [ "$BACKEND" = "lldb" ]; then
+    exec lldb -o "command script import $TOOLS_DIR/strada_lldb.py" "$@"
+else
+    exec gdb -ex "source $TOOLS_DIR/strada_gdb.py" "$@"
+fi
