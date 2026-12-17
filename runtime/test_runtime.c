@@ -18,6 +18,7 @@
 /* test_runtime.c - Test the Strada runtime */
 #include "strada_runtime.h"
 #include <assert.h>
+#include <errno.h>
 #include <unistd.h>
 #include <signal.h>
 #include <arpa/inet.h>
@@ -1598,7 +1599,142 @@ int main() {
     test_r13_runtime();
     test_r14_runtime();
     test_r17_runtime();
-    
+
+    /* Security audit regression tests */
+    {
+        printf("\nTesting security audit fixes...\n");
+
+        /* 1. Format string allowlist in strada_sprintf */
+        int dummy = 42;
+        StradaValue *bad_fmt1 = strada_sprintf("%In", &dummy);
+        assert(strcmp(bad_fmt1->value.pv, "") == 0);
+        strada_decref(bad_fmt1);
+        StradaValue *bad_fmt2 = strada_sprintf("%Zn", &dummy);
+        assert(strcmp(bad_fmt2->value.pv, "") == 0);
+        strada_decref(bad_fmt2);
+        StradaValue *good_fmt = strada_sprintf("ok:%d:%s", 7, "hi");
+        assert(strcmp(good_fmt->value.pv, "ok:7:hi") == 0);
+        strada_decref(good_fmt);
+
+        /* 2. strada_signal rejects tagged ints and typed CPOINTERs */
+        StradaValue *sig_int = strada_new_str("USR1");
+        StradaValue *bad_sig1 = strada_signal(sig_int, strada_new_int(0x1234));
+        assert(bad_sig1->type == STRADA_UNDEF);
+        strada_decref(bad_sig1);
+        StradaValue *sb_typed = strada_sb_new();
+        StradaValue *bad_sig2 = strada_signal(sig_int, sb_typed);
+        assert(bad_sig2->type == STRADA_UNDEF);
+        strada_decref(bad_sig2);
+        strada_decref(sb_typed);
+        strada_decref(sig_int);
+
+        /* 3. Strict POSIX ID validation (never coerces invalid values to 0/root) */
+        StradaValue *s_root = strada_new_str("root");
+        StradaValue *s_bad = strada_new_str("100abc");
+        StradaValue *s_undef = strada_new_undef();
+        StradaValue *s_neg1 = strada_new_int(-1);
+        StradaValue *s_huge = strada_new_int(4294967296LL);
+        errno = 0;
+        StradaValue *r_su1 = strada_setuid(s_root);
+        assert(strada_to_int(r_su1) == -1 && errno == EINVAL);
+        strada_decref(r_su1);
+        errno = 0;
+        StradaValue *r_su2 = strada_setuid(s_undef);
+        assert(strada_to_int(r_su2) == -1 && errno == EINVAL);
+        strada_decref(r_su2);
+        errno = 0;
+        StradaValue *r_su3 = strada_setuid(s_neg1);
+        assert(strada_to_int(r_su3) == -1 && errno == EINVAL);
+        strada_decref(r_su3);
+        errno = 0;
+        StradaValue *r_su4 = strada_setuid(s_huge);
+        assert(strada_to_int(r_su4) == -1);
+        strada_decref(r_su4);
+        StradaValue *p_non = strada_new_str("/nonexistent_sec_audit_path");
+        errno = 0;
+        StradaValue *r_ch1 = strada_chown(p_non, s_bad, s_neg1);
+        assert(strada_to_int(r_ch1) == -1 && errno == EINVAL);
+        strada_decref(r_ch1);
+        errno = 0;
+        StradaValue *r_sg = strada_setgroups(s_undef);
+        assert(strada_to_int(r_sg) == -1 && errno == EINVAL);
+        strada_decref(r_sg);
+        strada_decref(p_non);
+        strada_decref(s_huge);
+        strada_decref(s_neg1);
+        strada_decref(s_undef);
+        strada_decref(s_bad);
+        strada_decref(s_root);
+
+        /* 4. Embedded NUL rejection in strada_path_buf, strada_mkstemp, strada_popen */
+        StradaValue *nul_path = strada_new_str_len("/tmp/foo\0barXXXXXX", 18);
+        char pbuf[256];
+        errno = 0;
+        const char *res_p = strada_path_buf(nul_path, pbuf, sizeof(pbuf));
+        assert(strcmp(res_p, "") == 0 && errno == ENOENT);
+        errno = 0;
+        StradaValue *mks = strada_mkstemp(nul_path);
+        assert(mks->type == STRADA_UNDEF && errno == EINVAL);
+        strada_decref(mks);
+        StradaValue *rmode = strada_new_str("r");
+        errno = 0;
+        StradaValue *pop = strada_popen(nul_path, rmode);
+        assert(pop->type == STRADA_UNDEF && errno == EINVAL);
+        strada_decref(pop);
+        strada_decref(rmode);
+        strada_decref(nul_path);
+
+        /* 5. strada_unpack high-bit bytes (UBSan-clean N/V/n/v) and cstruct wrapping bounds */
+        unsigned char raw4[4] = { 0x80, 0xFF, 0x01, 0x02 };
+        StradaValue *b4 = strada_new_str_len((const char *)raw4, 4);
+        StradaValue *up_N = strada_unpack("N", b4);
+        StradaValue *up_N0 = strada_array_get(up_N->value.av, 0);
+        assert(strada_to_int(up_N0) == (int64_t)0x80FF0102u);
+        strada_decref(up_N0);
+        strada_decref(up_N);
+        StradaValue *up_V = strada_unpack("V", b4);
+        StradaValue *up_V0 = strada_array_get(up_V->value.av, 0);
+        assert(strada_to_int(up_V0) == (int64_t)0x0201FF80u);
+        strada_decref(up_V0);
+        strada_decref(up_V);
+        strada_decref(b4);
+        StradaValue *cs = strada_cstruct_new("AuditCS", 16);
+        uint32_t cval = 0xDEADBEEFu;
+        strada_cstruct_set_field(cs, "f", SIZE_MAX - 2, &cval, 4);
+        assert(strada_cstruct_get_field(cs, "f", SIZE_MAX - 2, 4) == NULL);
+        strada_decref(cs);
+
+        /* 6. strada_read_file_n huge request uses chunked growth without 1GB alloc */
+        FILE *tf = tmpfile();
+        assert(tf != NULL);
+        fwrite("hello", 1, 5, tf);
+        rewind(tf);
+        StradaValue *tfh = strada_new_filehandle(tf);
+        StradaValue *rfn = strada_read_file_n(tfh, 1000000000LL);
+        assert(rfn->type == STRADA_STR && strada_str_len(rfn) == 5 && memcmp(rfn->value.pv, "hello", 5) == 0);
+        strada_decref(rfn);
+        strada_decref(tfh);
+
+        /* 7. Pure-C re-entrant strada_dirname / strada_basename */
+        StradaValue *p1 = strada_new_str("/a/b/");
+        StradaValue *d1 = strada_dirname(p1);
+        StradaValue *bn1 = strada_basename(p1);
+        assert(strcmp(d1->value.pv, "/a") == 0 && strcmp(bn1->value.pv, "b") == 0);
+        strada_decref(d1); strada_decref(bn1); strada_decref(p1);
+        StradaValue *p2 = strada_new_str("");
+        StradaValue *d2 = strada_dirname(p2);
+        StradaValue *bn2 = strada_basename(p2);
+        assert(strcmp(d2->value.pv, ".") == 0 && strcmp(bn2->value.pv, ".") == 0);
+        strada_decref(d2); strada_decref(bn2); strada_decref(p2);
+        StradaValue *p3 = strada_new_str("/");
+        StradaValue *d3 = strada_dirname(p3);
+        StradaValue *bn3 = strada_basename(p3);
+        assert(strcmp(d3->value.pv, "/") == 0 && strcmp(bn3->value.pv, "/") == 0);
+        strada_decref(d3); strada_decref(bn3); strada_decref(p3);
+
+        printf("Security audit C tests passed.\n");
+    }
+
     printf("=== All tests completed ===\n");
     
     return 0;

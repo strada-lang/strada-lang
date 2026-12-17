@@ -1,0 +1,130 @@
+# EXPECT: ok
+# VM-SKIP: tests compiled C runtime (strada_substr_replace overload re-entrancy and C runtime guards)
+# Regression tests for runtime security audit fixes (branch security/runtime-audit):
+# re-entrancy UAF hardening across sprintf, concat, nsort, index, substr,
+# hash compound ops, deref_set, and method modifiers; signal validation;
+# POSIX ID validation; dirname/basename; unpack high-bit shifts; brace expansion.
+
+package MutStr;
+func new($val, $cb) {
+    my %h = ("val" => $val, "cb" => $cb);
+    return bless(\%h, "MutStr");
+}
+func as_str($self) {
+    my $fn = $self->{"cb"};
+    if (defined($fn)) {
+        $fn->($self);
+    }
+    return $self->{"val"};
+}
+func as_num($self) {
+    my $fn = $self->{"cb"};
+    if (defined($fn)) {
+        $fn->($self);
+    }
+    return 7;
+}
+use overload '""' => "as_str", "0+" => "as_num";
+
+package ModObj;
+has rw int $v;
+func bump(scalar $self, int $d) int {
+    $self->set_v($self->v() + $d);
+    return $self->v();
+}
+before "bump" func(scalar $self, int $d) void {
+    $self->set_v($self->v() + 1);
+}
+after "bump" func(scalar $self, int $d) void {
+    $self->set_v($self->v() + 2);
+}
+
+package main;
+func main() int {
+    # 1. sprintf re-entrancy (dynamic format + slot mutation + plan cache)
+    my str $dyn_fmt = "%s:%s";
+    my scalar $m1 = MutStr::new("B", func($s) { $dyn_fmt = "changed"; });
+    my str $s1 = sprintf($dyn_fmt, "A", $m1);
+    if ($s1 ne "A:B") { die("sprintf re-entrancy 1 failed: " . $s1); }
+
+    my scalar $m2 = MutStr::new("Z", func($s) {
+        my str $tmp = sprintf("%s-%s", "X", "Y");
+    });
+    my str $s2 = sprintf("%s:%s", "P", $m2);
+    if ($s2 ne "P:Z") { die("sprintf re-entrancy 2 failed: " . $s2); }
+
+    # 2. concat_sv / concat_multi re-entrancy
+    my str $base = "hello";
+    my scalar $mc = MutStr::new("_world", func($s) { $base = "wiped"; });
+    my str $c1 = $base . $mc;
+    if ($c1 ne "hello_world") { die("concat_sv re-entrancy failed: " . $c1); }
+
+    my str $p = "left";
+    my scalar $mc2 = MutStr::new("right", func($s) { $p = "mutated"; });
+    my str $c2 = $p . "-" . $mc2;
+    if ($c2 ne "left-right") { die("concat_multi re-entrancy failed: " . $c2); }
+
+    # 3. nsort re-entrancy (callback shrinks source array)
+    my array @arr = ();
+    push(@arr, 9);
+    push(@arr, MutStr::new("7", func($s) { @arr = (); }));
+    push(@arr, 1);
+    my array @sorted = nsort(@arr);
+    if (scalar(@sorted) != 3) { die("nsort re-entrancy length failed"); }
+
+    # 4. index and substr re-entrancy
+    my str $hay = "abcXYZ";
+    my scalar $mi = MutStr::new("XYZ", func($s) { $hay = "gone"; });
+    if (index($hay, $mi) != 3) { die("index re-entrancy failed"); }
+
+    my str $subsrc = "abcdef";
+    my scalar $ms = MutStr::new("ZZ", func($s) { $subsrc = "short"; });
+    substr($subsrc, 1, 2, $ms);
+    if ($subsrc ne "aZZdef") { die("substr re-entrancy failed: " . $subsrc); }
+
+    # 5. Hash compound assignment re-entrancy on key/value
+    my hash %h = ("k" => 10);
+    my str $hk = "k";
+    my scalar $mh = MutStr::new("5", func($s) { $hk = "other"; delete($h{"k"}); });
+    $h{$hk} += $mh;
+    if ($h{"k"} != 17) { die("hash compound re-entrancy failed: " . $h{"k"}); }
+
+    # 6. Deref assignment safety
+    my scalar $val = "orig";
+    my scalar $r = \$val;
+    $$r = "updated";
+    if ($val ne "updated") { die("deref_set failed"); }
+
+    # 7. Method modifiers keeping $self alive across before/after
+    my scalar $mo = ModObj::new("v" => 10);
+    my int $ret = $mo->bump(5);
+    if ($ret != 16 || $mo->v() != 18) { die("method modifiers failed"); }
+
+    # 8. Signal handler validation (rejects integer pointer, accepts IGNORE/DEFAULT/sub)
+    my scalar $bad_sig = core::signal("USR1", 123456);
+    if (defined($bad_sig)) { die("signal accepted tagged int"); }
+    core::signal("USR1", "IGNORE");
+    core::signal("USR1", func($s) {});
+    core::signal("USR1", "DEFAULT");
+
+    # 9. Strict POSIX ID validation (never coerces invalid values to 0/root)
+    if (core::setuid("root") != -1) { die("setuid accepted 'root'"); }
+    if (core::setuid(undef) != -1) { die("setuid accepted undef"); }
+    if (core::setuid(-1) != -1) { die("setuid accepted -1"); }
+    if (core::chown("/nonexistent_audit_file_xyz", "nobody", -1) != -1) {
+        die("chown accepted 'nobody'");
+    }
+
+    # 10. dirname/basename edge cases & unpack high-bit shifts
+    if (core::dirname("/usr/local/") ne "/usr") { die("dirname failed"); }
+    if (core::basename("/usr/local/") ne "local") { die("basename failed"); }
+    if (core::dirname("") ne ".") { die("dirname empty failed"); }
+    my array @u = core::unpack("N", core::pack("N", 2147483649));
+    if ($u[0] != 2147483649) { die("unpack high-bit N failed: " . $u[0]); }
+
+    # 11. Brace expansion in glob handles expansion cleanly
+    my array @g = core::glob("/nonexistent_dir_xyz/{a,b}{1,2}");
+
+    say("ok");
+    return 0;
+}

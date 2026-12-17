@@ -126,15 +126,18 @@ static size_t strada_default_hash_capacity = 32;
 
 /* ===== HASH TABLE OPTIMIZATIONS ===== */
 
-/* Round up to next power of 2 (assumes n > 0) */
+/* Round up to next power of 2 (handles 0 and huge sizes safely without wrap) */
 static inline size_t strada_next_pow2(size_t n) {
+    if (n <= 1) return 1;
+    size_t max_pow2 = ((size_t)1 << (sizeof(size_t) * 8 - 1));
+    if (n >= max_pow2) return max_pow2;
     n--;
     n |= n >> 1;
     n |= n >> 2;
     n |= n >> 4;
     n |= n >> 8;
     n |= n >> 16;
-    n |= n >> 32;
+    if (sizeof(size_t) > 4) n |= n >> 32;
     return n + 1;
 }
 
@@ -324,14 +327,25 @@ void strada_attr_store_miss(StradaValue *sv, StradaAttrSite *site, const char *k
         StradaHash *hv = m->value.hv;
         if (!site->ss) site->ss = strada_intern_attr_ss(key, hash);
         if (!STRADA_IS_TAGGED_INT(val)) strada_incref(val);
-        strada_hash_set_ss_take(hv, site->ss, val);
-        size_t last = hv->next_slot;
-        if (last > 0 && hv->entries[last - 1].key == site->ss) {
-            site->idx = (uint32_t)(last - 1);
-            site->skip = 0;
-            site->fails = 0;
-            return;
+        int cm = strada_cleanup_mark();
+        strada_incref(m);
+        strada_cleanup_push(m);
+        if (sv && !STRADA_IS_TAGGED_INT(sv) && sv != m) {
+            strada_incref(sv);
+            strada_cleanup_push(sv);
         }
+        strada_hash_set_ss_take(hv, site->ss, val);
+        if (!m->meta || !(m->meta->is_tied || m->meta->is_hash_locked)) {
+            size_t last = hv->next_slot;
+            if (last > 0 && hv->entries[last - 1].key == site->ss) {
+                site->idx = (uint32_t)(last - 1);
+                site->skip = 0;
+                site->fails = 0;
+                strada_cleanup_drain_to(cm);
+                return;
+            }
+        }
+        strada_cleanup_drain_to(cm);
         strada_attr_site_learn(sv, site, key, key_len, hash);
         return;
     }
@@ -405,12 +419,19 @@ StradaString *ss_new(const char *s, uint32_t len, uint32_t hash) {
     if (!strada_threading_active && len <= SS_POOL_DATA_MAX && ss_pool_count > 0) {
         ss = ss_pool_stack[--ss_pool_count];
     } else {
-        ss = malloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + len + 1);
+        if ((size_t)len > SIZE_MAX - sizeof(StradaString) - 1) {
+            fprintf(stderr, "strada: string allocation overflow (%u bytes)\n", len);
+            abort();
+        }
+        ss = sr_xmalloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + (size_t)len + 1);
     }
     ss->refcount = 1;
     ss->hash = hash;
     ss->len = len;
-    memcpy(ss->data, s, len);
+    if (len > 0) {
+        if (s) memcpy(ss->data, s, len);
+        else memset(ss->data, 0, len);
+    }
     ss->data[len] = '\0';
     return ss;
 }
@@ -421,7 +442,11 @@ static inline StradaString *ss_new_uninit(uint32_t len) {
     if (!strada_threading_active && len <= SS_POOL_DATA_MAX && ss_pool_count > 0) {
         ss = ss_pool_stack[--ss_pool_count];
     } else {
-        ss = malloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + len + 1);
+        if ((size_t)len > SIZE_MAX - sizeof(StradaString) - 1) {
+            fprintf(stderr, "strada: string allocation overflow (%u bytes)\n", len);
+            abort();
+        }
+        ss = sr_xmalloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + (size_t)len + 1);
     }
     ss->refcount = 1;
     ss->hash = 0;
@@ -1147,41 +1172,52 @@ static StradaValue* strada_empty_array_static(void) {
      * onto @$x for a string $x) used to fill it, and the elements then showed
      * up in every other failed deref. If anything got in, start a new one
      * (the old one is immortal, so borrowers still holding it stay valid). */
-    if (__strada_empty_array_static && __strada_empty_array_static->value.av &&
-        __strada_empty_array_static->value.av->size > 0) {
-        __strada_empty_array_static = NULL;
+    StradaValue *cur = __atomic_load_n(&__strada_empty_array_static, __ATOMIC_ACQUIRE);
+    if (cur && cur->value.av && cur->value.av->size > 0) {
+        __atomic_store_n(&__strada_empty_array_static, NULL, __ATOMIC_RELEASE);
+        cur = NULL;
     }
-    if (!__strada_empty_array_static) {
+    if (!cur) {
 #ifdef STRADA_ARENA
         StradaArena *saved_arena = cur_arena;
         cur_arena = NULL;
 #endif
-        __strada_empty_array_static = strada_new_array();
-        STRADA_MAKE_IMMORTAL_SV(__strada_empty_array_static);
+        cur = strada_new_array();
+        STRADA_MAKE_IMMORTAL_SV(cur);
 #ifdef STRADA_ARENA
         cur_arena = saved_arena;
 #endif
+        StradaValue *expected = NULL;
+        if (!__atomic_compare_exchange_n(&__strada_empty_array_static, &expected, cur, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            /* Another thread initialized it first; keep cur immortal or reuse expected */
+            cur = expected;
+        }
     }
-    return __strada_empty_array_static;
+    return cur;
 }
 
 static StradaValue* strada_empty_hash_static(void) {
-    if (__strada_empty_hash_static && __strada_empty_hash_static->value.hv &&
-        __strada_empty_hash_static->value.hv->num_entries > 0) {
-        __strada_empty_hash_static = NULL;
+    StradaValue *cur = __atomic_load_n(&__strada_empty_hash_static, __ATOMIC_ACQUIRE);
+    if (cur && cur->value.hv && cur->value.hv->num_entries > 0) {
+        __atomic_store_n(&__strada_empty_hash_static, NULL, __ATOMIC_RELEASE);
+        cur = NULL;
     }
-    if (!__strada_empty_hash_static) {
+    if (!cur) {
 #ifdef STRADA_ARENA
         StradaArena *saved_arena = cur_arena;
         cur_arena = NULL;
 #endif
-        __strada_empty_hash_static = strada_new_hash();
-        STRADA_MAKE_IMMORTAL_SV(__strada_empty_hash_static);
+        cur = strada_new_hash();
+        STRADA_MAKE_IMMORTAL_SV(cur);
 #ifdef STRADA_ARENA
         cur_arena = saved_arena;
 #endif
+        StradaValue *expected = NULL;
+        if (!__atomic_compare_exchange_n(&__strada_empty_hash_static, &expected, cur, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            cur = expected;
+        }
     }
-    return __strada_empty_hash_static;
+    return cur;
 }
 
 StradaValue* strada_new_int(int64_t i) {
@@ -1883,7 +1919,6 @@ static inline void cc_safepoint(void) {
 }
 static void cc_thread_register(void);    /* a mutator thread begins Strada execution */
 static void cc_thread_unregister(void);  /* ...and ends for good */
-static int  cc_thread_is_registered(void);
 static void cc_stw_blocking_enter(void);     /* about to block in a syscall -> count as safe */
 static void cc_stw_blocking_leave(void);     /* returned from a block -> re-park if GC active */
 static void cc_stw_blocking_leave_mutex(pthread_mutex_t *mtx);
@@ -1891,7 +1926,6 @@ static void cc_stw_blocking_leave_mutex(pthread_mutex_t *mtx);
 /* No-op stubs so the thread/blocking call sites compile with the collector off. */
 static inline void cc_thread_register(void)   {}
 static inline void cc_thread_unregister(void) {}
-static inline int  cc_thread_is_registered(void) { return 0; }
 static inline void cc_stw_blocking_enter(void)    {}
 static inline void cc_stw_blocking_leave(void)    {}
 static inline void cc_stw_blocking_leave_mutex(pthread_mutex_t *mtx) { (void)mtx; }
@@ -2156,7 +2190,7 @@ void strada_decref(StradaValue *sv) {
         if (new_rc == 0) {
             if (strada_free_depth >= STRADA_FREE_MAX_DEPTH) {
 #ifdef STRADA_CYCLE_GC
-                if (!cc_self_collecting && cc_is_cyclic_type(sv->type)) cc_forget(sv);
+                if (!cc_self_collecting) cc_forget(sv);
 #endif
                 strada_free_queue_push(sv);
                 return;
@@ -2195,7 +2229,7 @@ void strada_decref(StradaValue *sv) {
     if (new_rc == 0) {
         if (strada_free_depth >= STRADA_FREE_MAX_DEPTH) {
 #ifdef STRADA_CYCLE_GC
-            if (!cc_self_collecting && cc_is_cyclic_type(sv->type)) cc_forget(sv);
+            if (!cc_self_collecting) cc_forget(sv);
 #endif
             strada_free_queue_push(sv);
             return;
@@ -2392,13 +2426,13 @@ static int weak_registry_atexit_registered = 0;
 
 /* Register a weak reference in the registry */
 static void weak_registry_register(StradaValue *target, StradaValue *weak_ref) {
-    weak_registry_has_entries = 1;
+    unsigned int idx = weak_hash_ptr(target);
+    pthread_mutex_lock(&weak_registry_mutex);
     if (!weak_registry_atexit_registered) {
         weak_registry_atexit_registered = 1;
         atexit(strada_weak_registry_cleanup);
     }
-    unsigned int idx = weak_hash_ptr(target);
-    pthread_mutex_lock(&weak_registry_mutex);
+    __atomic_store_n(&weak_registry_has_entries, 1, __ATOMIC_RELEASE);
 
     /* Find or create bucket for this target */
     StradaWeakBucket *bucket = weak_registry[idx];
@@ -2473,7 +2507,9 @@ void strada_weak_registry_remove_target(StradaValue *target) {
                     if (entry->weak_ref->flags & STRADA_SVf_CELL_REF) {
                         entry->weak_ref->type = STRADA_UNDEF;
                         entry->weak_ref->flags &= (uint16_t)~STRADA_SVf_CELL_REF;
-                        entry->weak_ref->struct_size = 0;
+                        if (!(entry->weak_ref->flags & STRADA_SVf_CC_BUFFERED)) {
+                            entry->weak_ref->struct_size = 0;
+                        }
                         if (entry->weak_ref->meta) {
                             entry->weak_ref->meta->is_weak = 0;
                         }
@@ -2568,6 +2604,11 @@ void strada_weaken(StradaValue **ref_ptr) {
         weak_ref->value.rv = ref;
         const char *bp = SV_BLESSED(ref);
         StradaMetadata *wm = strada_ensure_meta(weak_ref);
+        if (!wm) {
+            weak_ref->value.rv = NULL;
+            strada_decref(weak_ref);
+            return;
+        }
         if (bp) {
             wm->blessed_package = strada_intern_pkg_name(bp);
             wm->blessed_immortal = 1;
@@ -2597,6 +2638,11 @@ void strada_weaken(StradaValue **ref_ptr) {
             weak_ref->value.rv = target;
             const char *bp = SV_BLESSED(ref);
             StradaMetadata *wm = strada_ensure_meta(weak_ref);
+            if (!wm) {
+                weak_ref->value.rv = NULL;
+                strada_decref(weak_ref);
+                return;
+            }
             if (bp) {
                 wm->blessed_package = strada_intern_pkg_name(bp);
                 wm->blessed_immortal = 1;
@@ -2610,8 +2656,10 @@ void strada_weaken(StradaValue **ref_ptr) {
              * Ensure blessed_package is sticky-interned (immortal) so clearing
              * it on target death never leaks. */
             StradaMetadata *m = strada_ensure_meta(ref);
+            if (!m) return;
             if (m->blessed_package && !m->blessed_immortal) {
                 char *sticky = strada_intern_pkg_name(m->blessed_package);
+                if (sticky != m->blessed_package) strada_intern_release(m->blessed_package);
                 m->blessed_package = sticky;
                 m->blessed_immortal = 1;
             }
@@ -2763,7 +2811,7 @@ static void strada_memwrite_ref_assign(StradaValue *ref, char *buf, size_t sz, i
                 strada_tied_scalar_store(target, new_str);
                 strada_cleanup_pop_decref(new_str);
                 return;
-            } else if (STRADA_SV_IS_NONRC(target) || ARENA_OWNS(target)) {
+            } else if (STRADA_SV_IS_NONRC(target) || ARENA_OWNS(target) || target->refcount > 1) {
                 if (!STRADA_SV_IS_NONRC(ref) && !ARENA_OWNS(ref)) {
                     ref->value.rv = strada_new_str_len(src, sz);
                     strada_decref(target);
@@ -2821,7 +2869,22 @@ static void strada_close_fh_meta(FILE *fh) {
             free(meta);
             if (ref) {
                 strada_cleanup_push(ref);
-                strada_memwrite_ref_assign(ref, mbuf, msz, 1);
+                if (strada_free_depth > 0) {
+                    if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+                        strada_memwrite_ref_assign(ref, mbuf, msz, 1);
+                        STRADA_TRY_POP();
+                    } else {
+                        STRADA_TRY_POP();
+                        StradaValue *e = strada_get_exception();
+                        strada_clear_exception();
+                        if (!strada_deferred_destroy_exc && e && !STRADA_IS_TAGGED_INT(e)) {
+                            strada_incref(e);
+                            strada_deferred_destroy_exc = e;
+                        }
+                    }
+                } else {
+                    strada_memwrite_ref_assign(ref, mbuf, msz, 1);
+                }
                 strada_cleanup_pop_decref(ref);
             } else {
                 free(mbuf);
@@ -2881,13 +2944,28 @@ void strada_weaken_hv_entry(StradaHash *hv, const char *key) {
  * byte was truncated, weakening a different entry). */
 void strada_weaken_hv_entry_sv(StradaHash *hv, StradaValue *key_sv) {
     if (!hv || !key_sv) return;
-    StradaValue *ks = strada_to_str_sv(key_sv);
-    if (!ks) return;
+    if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+    else hv->refcount++;
+    StradaValue *ks = NULL;
+    if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+        ks = strada_to_str_sv(key_sv);
+        STRADA_TRY_POP();
+    } else {
+        STRADA_TRY_POP();
+        strada_free_hash(hv);
+        strada_throw_value(strada_get_exception());
+        return;
+    }
+    if (!ks) {
+        strada_free_hash(hv);
+        return;
+    }
     strada_cleanup_push(ks);
     const char *kp = (!STRADA_IS_TAGGED_INT(ks) && ks->value.pv) ? ks->value.pv : "";
     size_t kl = (!STRADA_IS_TAGGED_INT(ks) && ks->type == STRADA_STR && ks->value.pv) ? STRADA_STR_BYTELEN(ks) : strlen(kp);
     strada_weaken_hv_entry_len(hv, kp, (uint32_t)kl);
     strada_cleanup_pop_decref(ks);
+    strada_free_hash(hv);
 }
 
 static void strada_weaken_hv_entry_len(StradaHash *hv, const char *key, uint32_t key_len) {
@@ -2974,16 +3052,28 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
      * (most SVs aren't tied) — one mem load + one branch on the fast path. */
     if (__builtin_expect(depth < 8 && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
-        strada_cleanup_push(fetched);
+        if (fetched) strada_cleanup_push(fetched);
         int64_t r = strada_to_int_d(fetched, depth + 1);
-        strada_cleanup_pop_decref(fetched);
+        strada_cleanup_drain_to(cm);
         return r;
     }
+    int blessed_pinned = 0;
+    int blessed_cmark = 0;
     if (__builtin_expect(depth < 8 && SV_BLESSED(sv) != NULL, 0)) {
+        blessed_cmark = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
+        blessed_pinned = 1;
         if (strada_overload_numeric_hook) {
             double d = 0.0;
-            if (strada_overload_numeric_hook(sv, &d)) return (int64_t)d;
+            if (strada_overload_numeric_hook(sv, &d)) {
+                strada_cleanup_drain_to(blessed_cmark);
+                return strada_num_to_i64_sat(d);
+            }
         }
         if (__atomic_load_n(&oop_any_numeric_overloads, __ATOMIC_ACQUIRE)) {
             const char *bp = SV_BLESSED(sv);
@@ -2992,24 +3082,26 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
                 StradaValue *args = strada_pack_args(0);
                 strada_cleanup_push(args);
                 StradaValue *res = fn(sv, args);
-                strada_cleanup_pop();
-                if (args) strada_decref(args);
                 if (res == sv) {
                     strada_decref(res);
                 } else if (!res) {
+                    strada_cleanup_drain_to(blessed_cmark);
                     return 0;
                 } else if (STRADA_IS_TAGGED_INT(res)) {
+                    strada_cleanup_drain_to(blessed_cmark);
                     return STRADA_TAGGED_INT_VAL(res);
                 } else {
                     int64_t r;
                     if (res->type == STRADA_INT) r = res->value.iv;
-                    else if (res->type == STRADA_NUM) r = (int64_t)res->value.nv;
+                    else if (res->type == STRADA_NUM) r = strada_num_to_i64_sat(res->value.nv);
                     else {
                         strada_cleanup_push(res);
                         r = strada_to_int_d(res, depth + 1);
-                        strada_cleanup_pop();
+                        strada_cleanup_drain_to(blessed_cmark);
+                        return r;
                     }
                     strada_decref(res);
+                    strada_cleanup_drain_to(blessed_cmark);
                     return r;
                 }
             }
@@ -3020,47 +3112,68 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
      * address was used instead. */
     if (__builtin_expect(depth < 8 && SV_BLESSED(sv) != NULL &&
                          __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0)) {
+        if (!blessed_pinned) {
+            blessed_cmark = strada_cleanup_mark();
+            strada_incref(sv);
+            strada_cleanup_push(sv);
+            blessed_pinned = 1;
+        }
         StradaValue *sres = strada_overload_stringify(sv);
         if (sres) {
             strada_cleanup_push(sres);
             int64_t r = strada_to_int_d(sres, depth + 1);
-            strada_cleanup_pop_decref(sres);
+            strada_cleanup_drain_to(blessed_cmark);
             return r;
         }
     }
+    int64_t out = 0;
     switch (sv->type) {
         case STRADA_INT:
-            return sv->value.iv;
+            out = sv->value.iv;
+            break;
         case STRADA_NUM:
-            return strada_num_to_i64_sat(sv->value.nv);
+            out = strada_num_to_i64_sat(sv->value.nv);
+            break;
         case STRADA_STR:
-            return sv->value.pv ? strada_str_to_i64(sv->value.pv) : 0;
+            out = sv->value.pv ? strada_str_to_i64(sv->value.pv) : 0;
+            break;
         case STRADA_ARRAY:
             /* an object held as a bare blessed container is a reference: its
              * address (two different objects compared equal with ==) */
-            if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
-            return (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
+            if (SV_BLESSED(sv)) out = (int64_t)(intptr_t)sv;
+            else out = (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
                 ? strada_av_size_sv(sv)
                 : (int64_t)strada_array_length(sv->value.av);
+            break;
         case STRADA_REF:
             if (strada_overload_numeric_hook) {
                 double d = 0.0;
-                if (strada_overload_numeric_hook(sv, &d)) return (int64_t)d;
+                if (strada_overload_numeric_hook(sv, &d)) {
+                    out = strada_num_to_i64_sat(d);
+                    break;
+                }
             }
             /* The address, as in numeric context (int($ref) was 0 while
              * $ref + 0 was the address, so `my int $id = $obj` lost it). */
-            return sv->value.rv ? (int64_t)(intptr_t)sv->value.rv : 0;
+            out = sv->value.rv ? (int64_t)(intptr_t)sv->value.rv : 0;
+            break;
         case STRADA_HASH:
-            if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
-            return sv->value.hv ? (int64_t)sv->value.hv->num_entries : 0;
+            if (SV_BLESSED(sv)) out = (int64_t)(intptr_t)sv;
+            else out = sv->value.hv ? (int64_t)sv->value.hv->num_entries : 0;
+            break;
         case STRADA_CLOSURE:
-            return (int64_t)(intptr_t)sv;
+            out = (int64_t)(intptr_t)sv;
+            break;
         case STRADA_CPOINTER:
-            return (int64_t)(intptr_t)sv->value.ptr;
+            out = (int64_t)(intptr_t)sv->value.ptr;
+            break;
         case STRADA_UNDEF:
         default:
-            return 0;
+            out = 0;
+            break;
     }
+    if (blessed_pinned) strada_cleanup_drain_to(blessed_cmark);
+    return out;
 }
 
 int64_t strada_to_int(StradaValue *sv) {
@@ -3153,16 +3266,28 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
     }
     if (__builtin_expect(depth < 8 && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
         if (fetched) strada_cleanup_push(fetched);
         double r = strada_to_num_d(fetched, depth + 1);
-        if (fetched) strada_cleanup_pop_decref(fetched);
+        strada_cleanup_drain_to(cm);
         return r;
     }
+    int blessed_pinned = 0;
+    int blessed_cmark = 0;
     if (__builtin_expect(depth < 8 && SV_BLESSED(sv) != NULL, 0)) {
+        blessed_cmark = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
+        blessed_pinned = 1;
         if (strada_overload_numeric_hook) {
             double d = 0.0;
-            if (strada_overload_numeric_hook(sv, &d)) return d;
+            if (strada_overload_numeric_hook(sv, &d)) {
+                strada_cleanup_drain_to(blessed_cmark);
+                return d;
+            }
         }
         if (__atomic_load_n(&oop_any_numeric_overloads, __ATOMIC_ACQUIRE)) {
             const char *bp = SV_BLESSED(sv);
@@ -3171,16 +3296,15 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
                 StradaValue *args = strada_pack_args(0);
                 strada_cleanup_push(args);
                 StradaValue *res = fn(sv, args);
-                strada_cleanup_pop();
-                if (args) strada_decref(args);
                 if (res == sv) {
                     strada_decref(res);
                 } else if (!res) {
+                    strada_cleanup_drain_to(blessed_cmark);
                     return 0.0;
                 } else {
                     strada_cleanup_push(res);
                     double r = strada_to_num_d(res, depth + 1);
-                    strada_cleanup_pop_decref(res);
+                    strada_cleanup_drain_to(blessed_cmark);
                     return r;
                 }
             }
@@ -3191,60 +3315,82 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
      * address was used instead. */
     if (__builtin_expect(depth < 8 && SV_BLESSED(sv) != NULL &&
                          __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0)) {
+        if (!blessed_pinned) {
+            blessed_cmark = strada_cleanup_mark();
+            strada_incref(sv);
+            strada_cleanup_push(sv);
+            blessed_pinned = 1;
+        }
         StradaValue *sres = strada_overload_stringify(sv);
         if (sres) {
             strada_cleanup_push(sres);
             double r = strada_to_num_d(sres, depth + 1);
-            strada_cleanup_pop_decref(sres);
+            strada_cleanup_drain_to(blessed_cmark);
             return r;
         }
     }
+    double out = 0.0;
     switch (sv->type) {
         case STRADA_INT:
             /* UV-flagged ints reinterpret the bit pattern as unsigned. */
             if (sv->flags & STRADA_SVf_UV)
-                return (double)(uint64_t)sv->value.iv;
-            return (double)sv->value.iv;
+                out = (double)(uint64_t)sv->value.iv;
+            else
+                out = (double)sv->value.iv;
+            break;
         case STRADA_NUM:
-            return sv->value.nv;
+            out = sv->value.nv;
+            break;
         case STRADA_STR:
-            return sv->value.pv ? perl_atof(sv->value.pv) : 0.0;
+            out = sv->value.pv ? perl_atof(sv->value.pv) : 0.0;
+            break;
         case STRADA_ARRAY:
-            if (SV_BLESSED(sv)) return (double)(intptr_t)sv;
-            return (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
+            if (SV_BLESSED(sv)) out = (double)(intptr_t)sv;
+            else out = (sv->meta && sv->meta->is_tied && sv->meta->tied_obj && depth < 8)
                 ? (double)strada_av_size_sv(sv)
                 : (double)strada_array_length(sv->value.av);
+            break;
         case STRADA_HASH:
             /* %h in numeric context is its key count (Perl >= 5.26; the VM
              * agrees). It was 1 for every hash, even an empty one. An object
              * held as a bare blessed hash is a reference: its address. */
-            if (SV_BLESSED(sv)) return (double)(intptr_t)sv;
-            return sv->value.hv ? (double)sv->value.hv->num_entries : 0.0;
+            if (SV_BLESSED(sv)) out = (double)(intptr_t)sv;
+            else out = sv->value.hv ? (double)sv->value.hv->num_entries : 0.0;
+            break;
         case STRADA_REF:
             if (strada_overload_numeric_hook) {
                 double d = 0.0;
-                if (strada_overload_numeric_hook(sv, &d)) return d;
+                if (strada_overload_numeric_hook(sv, &d)) {
+                    out = d;
+                    break;
+                }
             }
             /* Refs in numeric context: return the address (as a double).
              * Perl semantics — `$h1 == $h2` compares addresses, so two
              * distinct hashrefs must compare unequal. Previously returning
              * 1.0 meant ALL refs compared equal numerically. */
-            return sv->value.rv ? (double)(intptr_t)sv->value.rv : 0.0;
+            out = sv->value.rv ? (double)(intptr_t)sv->value.rv : 0.0;
+            break;
         case STRADA_CLOSURE:
             /* Numeric context on a closure ref — Perl returns the address
              * of the underlying CV so `\\&fn1 == \\&fn2` is false for
              * distinct subs. Without this, all coderefs numified to 0
              * and `==` reported them all equal. */
-            return (double)(intptr_t)sv;
+            out = (double)(intptr_t)sv;
+            break;
         case STRADA_CPOINTER:
             /* Same idea for CPOINTER — perla stores Perl `\\&sub` refs as
              * CPOINTER wrapping the C function pointer. Use that pointer
              * value so distinct subs compare unequal. */
-            return (double)(intptr_t)sv->value.ptr;
+            out = (double)(intptr_t)sv->value.ptr;
+            break;
         case STRADA_UNDEF:
         default:
-            return 0.0;
+            out = 0.0;
+            break;
     }
+    if (blessed_pinned) strada_cleanup_drain_to(blessed_cmark);
+    return out;
 }
 
 double strada_to_num(StradaValue *sv) {
@@ -3261,7 +3407,7 @@ void strada_cstr_free(char *s) {
 
 /* strada_to_str — returns strdup'd char* for backward compatibility.
  * Caller MUST free() the result. Used by __C__ blocks and bootstrap. */
-char* strada_to_str(StradaValue *sv) {
+static char* strada_to_str_d(StradaValue *sv, int depth) {
     /* Stack scratch, NOT static: the buffer is formatted then strdup'd, and
      * a shared static raced under threads (two threads stringifying ints
      * concurrently interleaved in the buffer before the copy — silently
@@ -3271,30 +3417,34 @@ char* strada_to_str(StradaValue *sv) {
         strada_fast_itoa(STRADA_TAGGED_INT_VAL(sv), buf);
         return strdup(buf);
     }
-    if (__builtin_expect(sv && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
+    if (__builtin_expect(depth < 8 && sv && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
         if (fetched) strada_cleanup_push(fetched);
-        char *r = strada_to_str(fetched);
-        if (fetched) strada_cleanup_pop_decref(fetched);
+        char *r = strada_to_str_d(fetched, depth + 1);
+        strada_cleanup_drain_to(cm);
         return r;
     }
     if (!sv) return strdup("");
 
     /* Dispatch '""' overload for blessed refs, directly-blessed HASH/ARRAY,
      * and blessed filehandles. */
-    if (__builtin_expect(__atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0) && SV_BLESSED(sv)) {
+    if (__builtin_expect(depth < 8 && __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0) && SV_BLESSED(sv)) {
         const char *bp = SV_BLESSED(sv);
         if (bp) {
             StradaMethod fn = strada_overload_lookup(bp, "\"\"");
             if (fn) {
+                int cm = strada_cleanup_mark();
+                strada_incref(sv);
+                strada_cleanup_push(sv);
                 StradaValue *args = strada_pack_args(0);
                 /* Push so a throwing stringify overload doesn't leak
                  * the pack_args array via longjmp. */
                 strada_cleanup_push(args);
                 StradaValue *result = fn(sv, args);
-                strada_cleanup_pop();
-                if (args) strada_decref(args);
                 char *out = NULL;
                 if (result) {
                     if (STRADA_IS_TAGGED_INT(result)) {
@@ -3319,6 +3469,7 @@ char* strada_to_str(StradaValue *sv) {
                 } else {
                     out = strdup("");
                 }
+                strada_cleanup_drain_to(cm);
                 return out;
             }
         }
@@ -3567,8 +3718,120 @@ static const char *itoa_buf_bounded(int64_t v, char *buf, size_t buflen) {
     return buf;
 }
 
+static const char* strada_sv_raw_bytes(StradaValue *sv, char *tb, size_t tbsz, size_t *len_out, char **owned_out);
+
+static char* strada_to_cstr_no_nul(StradaValue *sv) {
+    if (!sv) { errno = EINVAL; return NULL; }
+    if (STRADA_IS_TAGGED_INT(sv)) {
+        char buf[32];
+        size_t n = strada_fast_itoa(STRADA_TAGGED_INT_VAL(sv), buf);
+        char *r = (char *)malloc(n + 1);
+        if (r) { memcpy(r, buf, n); r[n] = '\0'; }
+        return r;
+    }
+    char tb[256];
+    size_t len = 0;
+    char *owned = NULL;
+    const char *s = strada_sv_raw_bytes(sv, tb, sizeof(tb), &len, &owned);
+    if (!s || (len > 0 && memchr(s, '\0', len) != NULL)) {
+        free(owned);
+        errno = EINVAL;
+        return NULL;
+    }
+    if (owned) return owned;
+    char *r = (char *)malloc(len + 1);
+    if (r) {
+        if (len > 0) memcpy(r, s, len);
+        r[len] = '\0';
+    }
+    return r;
+}
+
+static int strada_parse_posix_id_d(StradaValue *sv, int allow_neg1, int64_t *out, int depth) {
+    if (!sv || !out || depth > 8) { errno = EINVAL; return 0; }
+    if (STRADA_IS_TAGGED_INT(sv)) {
+        int64_t v = STRADA_TAGGED_INT_VAL(sv);
+        if (v >= 0 && v < (int64_t)UINT32_MAX) { *out = v; return 1; }
+        if (allow_neg1 && v == -1) { *out = -1; return 1; }
+        errno = EINVAL;
+        return 0;
+    }
+    if (sv->meta && sv->meta->is_tied && sv->meta->tied_obj
+        && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
+        StradaValue *f = strada_tied_scalar_fetch(sv);
+        if (f) strada_cleanup_push(f);
+        int ok = strada_parse_posix_id_d(f, allow_neg1, out, depth + 1);
+        strada_cleanup_drain_to(cm);
+        return ok;
+    }
+    if (sv->type == STRADA_INT) {
+        if (sv->flags & STRADA_SVf_UV) {
+            uint64_t uv = (uint64_t)sv->value.iv;
+            if (uv < (uint64_t)UINT32_MAX) { *out = (int64_t)uv; return 1; }
+            errno = EINVAL;
+            return 0;
+        }
+        int64_t v = sv->value.iv;
+        if (v >= 0 && v < (int64_t)UINT32_MAX) { *out = v; return 1; }
+        if (allow_neg1 && v == -1) { *out = -1; return 1; }
+        errno = EINVAL;
+        return 0;
+    }
+    if (sv->type == STRADA_NUM) {
+        double d = sv->value.nv;
+        if (isnan(d) || isinf(d) || floor(d) != d) { errno = EINVAL; return 0; }
+        if (d >= 0.0 && d < (double)UINT32_MAX) { *out = (int64_t)d; return 1; }
+        if (allow_neg1 && d == -1.0) { *out = -1; return 1; }
+        errno = EINVAL;
+        return 0;
+    }
+    if (sv->type == STRADA_STR && sv->value.pv) {
+        size_t len = STRADA_STR_BYTELEN(sv);
+        const char *p = sv->value.pv;
+        if (len == 0 && p[0] != '\0') len = strlen(p);
+        if (len == 0 || memchr(p, '\0', len) != NULL) { errno = EINVAL; return 0; }
+        const char *endp = p + len;
+        while (p < endp && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p >= endp) { errno = EINVAL; return 0; }
+        int neg = 0;
+        if (*p == '-') {
+            if (!allow_neg1) { errno = EINVAL; return 0; }
+            neg = 1;
+            p++;
+        } else if (*p == '+') {
+            p++;
+        }
+        if (p >= endp || *p < '0' || *p > '9') { errno = EINVAL; return 0; }
+        uint64_t acc = 0;
+        while (p < endp && *p >= '0' && *p <= '9') {
+            acc = acc * 10u + (uint64_t)(*p - '0');
+            if (acc > (uint64_t)UINT32_MAX) { errno = ERANGE; return 0; }
+            p++;
+        }
+        while (p < endp && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p != endp) { errno = EINVAL; return 0; }
+        if (neg) {
+            if (acc != 1) { errno = EINVAL; return 0; }
+            *out = -1;
+            return 1;
+        }
+        if (acc >= (uint64_t)UINT32_MAX) { errno = ERANGE; return 0; }
+        *out = (int64_t)acc;
+        return 1;
+    }
+    errno = EINVAL;
+    return 0;
+}
+
+static int strada_parse_posix_id(StradaValue *sv, int allow_neg1, int64_t *out) {
+    return strada_parse_posix_id_d(sv, allow_neg1, out, 0);
+}
+
 const char *strada_path_buf(StradaValue *sv, char *buf, size_t buflen);
-const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
+static const char *strada_to_str_buf_d(StradaValue *sv, char *buf, size_t buflen, int depth) {
     if (!sv || !buf || buflen == 0) return "";
     if (STRADA_IS_TAGGED_INT(sv)) {
         itoa_buf_bounded(STRADA_TAGGED_INT_VAL(sv), buf, buflen);
@@ -3578,14 +3841,16 @@ const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
      * (strada_to_str dispatches FETCH too; this is the buf-based twin used by
      * sprintf %s and other formatters.) Copy into buf so the fetched SV can be
      * released without dangling the returned pointer. */
-    if (__builtin_expect(sv->meta && sv->meta->is_tied && sv->meta->tied_obj
+    if (__builtin_expect(depth < 8 && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
         const char *fs = "";
         if (fetched) {
             strada_cleanup_push(fetched);
-            fs = strada_to_str_buf(fetched, buf, buflen);
-            strada_cleanup_pop();
+            fs = strada_to_str_buf_d(fetched, buf, buflen, depth + 1);
         }
         if (!fs) fs = "";
         if (fs != buf) {
@@ -3594,27 +3859,25 @@ const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
             memcpy(buf, fs, n);
             buf[n] = '\0';
         }
-        if (fetched) strada_decref(fetched);
+        strada_cleanup_drain_to(cm);
         return buf;
     }
     /* Dispatch '""' overload for blessed refs and directly-blessed HASH/ARRAY.
      * Gated on a global flag so this adds nothing when no class has registered
      * a stringify overload. */
-    if (__builtin_expect(__atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0) && SV_BLESSED(sv)) {
+    if (__builtin_expect(depth < 8 && __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE), 0) && SV_BLESSED(sv)) {
         const char *bp = SV_BLESSED(sv);
         if (bp) {
             StradaMethod fn = strada_overload_lookup(bp, "\"\"");
             if (fn) {
+                int cm = strada_cleanup_mark();
+                strada_incref(sv);
+                strada_cleanup_push(sv);
                 StradaValue *args = strada_pack_args(0);
                 /* Push so a throwing stringify overload doesn't leak
                  * the pack_args array via longjmp. */
                 strada_cleanup_push(args);
                 StradaValue *result = fn(sv, args);
-                strada_cleanup_pop();
-                if (args) strada_decref(args);
-                /* Copy the result's text into our caller's buffer, since we'll
-                 * decref the result before returning. Avoid re-dispatching the
-                 * overload on result by handling its type inline. */
                 if (result) {
                     if (STRADA_IS_TAGGED_INT(result)) {
                         itoa_buf_bounded(STRADA_TAGGED_INT_VAL(result), buf, buflen);
@@ -3639,6 +3902,7 @@ const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
                 } else {
                     buf[0] = '\0';
                 }
+                strada_cleanup_drain_to(cm);
                 return buf;
             }
         }
@@ -3684,6 +3948,14 @@ const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
         default:
             return "";
     }
+}
+
+char* strada_to_str(StradaValue *sv) {
+    return strada_to_str_d(sv, 0);
+}
+
+const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
+    return strada_to_str_buf_d(sv, buf, buflen, 0);
 }
 
 /* Extract raw bytes + true byte length (+ optional UTF-8 flag) without a
@@ -3799,34 +4071,42 @@ static const char* strada_sv_raw_bytes(StradaValue *sv, char *tb, size_t tbsz, s
     return strada_sv_raw_bytes_impl(sv, tb, tbsz, len_out, owned_out, NULL, 0);
 }
 
-int strada_to_bool(StradaValue *sv) {
+static int strada_to_bool_d(StradaValue *sv, int depth) {
     if (STRADA_IS_TAGGED_INT(sv)) return STRADA_TAGGED_INT_VAL(sv) != 0;
     if (!sv) return 0;
-    if (__builtin_expect(sv->meta && sv->meta->is_tied && sv->meta->tied_obj
+    if (__builtin_expect(depth < 8 && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(sv);
+        strada_cleanup_push(sv);
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
         int r = 0;
         if (fetched) {
             strada_cleanup_push(fetched);
-            r = strada_to_bool(fetched);
-            strada_cleanup_pop();
-            strada_decref(fetched);
+            r = strada_to_bool_d(fetched, depth + 1);
         }
+        strada_cleanup_drain_to(cm);
         return r;
     }
     const char *bp = SV_BLESSED(sv);
     if (bp) {
         /* A dead weak ref (referent already freed) has value.rv == NULL -> false */
         if (sv->type == STRADA_REF && !strada_is_slot_ref(sv) && sv->value.rv == NULL) return 0;
-        if (strada_overload_bool_hook) {
-            int b = strada_overload_bool_hook(sv);
-            if (b >= 0) return b;
-        }
-        if (strada_overload_lookup(bp, "bool")) {
-            StradaValue *r = strada_overload_unary(sv, "bool");
-            int b = (r == sv) ? 1 : strada_to_bool(r);
-            if (r) strada_decref(r);
-            return b;
+        if (depth < 8) {
+            if (strada_overload_bool_hook) {
+                int b = strada_overload_bool_hook(sv);
+                if (b >= 0) return b;
+            }
+            if (strada_overload_lookup(bp, "bool")) {
+                int cm = strada_cleanup_mark();
+                strada_incref(sv);
+                strada_cleanup_push(sv);
+                StradaValue *r = strada_overload_unary(sv, "bool");
+                if (r && !STRADA_IS_TAGGED_INT(r)) strada_cleanup_push(r);
+                int b = (r == sv) ? 1 : strada_to_bool_d(r, depth + 1);
+                strada_cleanup_drain_to(cm);
+                return b;
+            }
         }
         /* Blessed objects without a `bool` overload are always truthy, even if empty {} / [] */
         return 1;
@@ -3852,11 +4132,12 @@ int strada_to_bool(StradaValue *sv) {
             }
             return sv->value.av && strada_array_length(sv->value.av) > 0;
         case STRADA_HASH:
-            if (sv->meta && sv->meta->is_tied && sv->meta->tied_obj) {
+            if (depth < 8 && sv->meta && sv->meta->is_tied && sv->meta->tied_obj) {
                 StradaValue *sc = strada_tied_hash_scalar(sv);
                 if (sc) {
-                    int b = strada_to_bool(sc);
-                    strada_decref(sc);
+                    strada_cleanup_push(sc);
+                    int b = strada_to_bool_d(sc, depth + 1);
+                    strada_cleanup_pop_decref(sc);
                     return b;
                 }
                 StradaValue *fk = strada_tied_hash_firstkey(sv);
@@ -3887,6 +4168,10 @@ int strada_to_bool(StradaValue *sv) {
     }
 }
 
+int strada_to_bool(StradaValue *sv) {
+    return strada_to_bool_d(sv, 0);
+}
+
 int strada_to_bool_take(StradaValue *sv) {
     if (STRADA_IS_TAGGED_INT(sv)) return STRADA_TAGGED_INT_VAL(sv) != 0;
     if (!sv) return 0;
@@ -3915,8 +4200,21 @@ int strada_sv_strcmp(StradaValue *a, StradaValue *b) {
     size_t al = 0, bl = 0;
     char *oa = NULL, *ob = NULL;
     int cmark = strada_cleanup_mark();
+    if (a && !STRADA_IS_TAGGED_INT(a)) {
+        strada_incref(a);
+        strada_cleanup_push(a);
+    }
     const char *pa = a ? strada_sv_raw_bytes(a, ba, sizeof(ba), &al, &oa) : "";
-    if (oa) strada_cleanup_push(strada_cstruct_guard(oa));
+    if (oa) {
+        strada_cleanup_push(strada_cstruct_guard(oa));
+    } else if (pa != ba && al > 0 && b && !STRADA_IS_TAGGED_INT(b) &&
+               (SV_NEEDS_STR_DISPATCH(b) || (b->meta && b->meta->is_tied))) {
+        oa = (char *)sr_xmalloc(al + 1);
+        memcpy(oa, pa, al);
+        oa[al] = '\0';
+        pa = oa;
+        strada_cleanup_push(strada_cstruct_guard(oa));
+    }
     const char *pb = b ? strada_sv_raw_bytes(b, bb, sizeof(bb), &bl, &ob) : "";
     int c = strada_cmp_mem(pa ? pa : "", al, pb ? pb : "", bl);
     free(ob);
@@ -4003,8 +4301,11 @@ StradaValue* strada_postincr(StradaValue **pv) {
         *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) + 1);
         return old;  /* tagged ints need no refcounting */
     }
-    if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
+    if (old->meta && old->meta->is_tied && old->meta->tied_obj
+        && old->type != STRADA_HASH && old->type != STRADA_ARRAY) {
         int cmark = strada_cleanup_mark();
+        strada_incref(old);
+        strada_cleanup_push(old);
         StradaValue *fetched = strada_tied_scalar_fetch(old);
         strada_cleanup_push(fetched);
         StradaValue *nv = strada_inc_value(fetched, 1);
@@ -4018,9 +4319,10 @@ StradaValue* strada_postincr(StradaValue **pv) {
     strada_cleanup_push(old);
     StradaValue *nv = strada_inc_value(old, 1);
     strada_cleanup_pop();
+    StradaValue *cur = *pv;
     *pv = nv;
-    strada_decref(old);  /* pv no longer references old */
-    return old;          /* refcount 1 for return value, caller owns it */
+    if (cur) strada_decref(cur);  /* pv no longer references old/cur */
+    return old;                   /* refcount >= 1 for return value, caller owns it */
 }
 
 StradaValue* strada_postdecr(StradaValue **pv) {
@@ -4030,8 +4332,11 @@ StradaValue* strada_postdecr(StradaValue **pv) {
         *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) - 1);
         return old;
     }
-    if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
+    if (old->meta && old->meta->is_tied && old->meta->tied_obj
+        && old->type != STRADA_HASH && old->type != STRADA_ARRAY) {
         int cmark = strada_cleanup_mark();
+        strada_incref(old);
+        strada_cleanup_push(old);
         StradaValue *fetched = strada_tied_scalar_fetch(old);
         strada_cleanup_push(fetched);
         StradaValue *nv = strada_inc_value(fetched, -1);
@@ -4045,8 +4350,9 @@ StradaValue* strada_postdecr(StradaValue **pv) {
     strada_cleanup_push(old);
     StradaValue *nv = strada_inc_value(old, -1);
     strada_cleanup_pop();
+    StradaValue *cur = *pv;
     *pv = nv;
-    strada_decref(old);
+    if (cur) strada_decref(cur);
     return old;
 }
 
@@ -4060,22 +4366,29 @@ StradaValue* strada_preincr(StradaValue **pv) {
         *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) + 1);
         return *pv;
     }
-    if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
+    if (old->meta && old->meta->is_tied && old->meta->tied_obj
+        && old->type != STRADA_HASH && old->type != STRADA_ARRAY) {
         int cmark = strada_cleanup_mark();
+        strada_incref(old);
+        strada_cleanup_push(old);
         StradaValue *fetched = strada_tied_scalar_fetch(old);
         strada_cleanup_push(fetched);
         StradaValue *nv = strada_inc_value(fetched, 1);
         strada_cleanup_push(nv);
         strada_tied_scalar_store(old, nv);
+        StradaValue *ret = strada_tied_scalar_fetch(old);
         strada_cleanup_drain_to(cmark);
-        return strada_tied_scalar_fetch(old);
+        return ret;
     }
+    int cmark = strada_cleanup_mark();
+    strada_incref(old);
+    strada_cleanup_push(old);
     StradaValue *nv = strada_inc_value(old, 1);
+    StradaValue *cur = *pv;
     *pv = nv;
     strada_incref(nv);
-    strada_cleanup_push(nv);
-    strada_decref(old);
-    strada_cleanup_pop();
+    if (cur) strada_decref(cur);
+    strada_cleanup_drain_to(cmark);
     return nv;
 }
 
@@ -4089,22 +4402,29 @@ StradaValue* strada_predecr(StradaValue **pv) {
         *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) - 1);
         return *pv;
     }
-    if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
+    if (old->meta && old->meta->is_tied && old->meta->tied_obj
+        && old->type != STRADA_HASH && old->type != STRADA_ARRAY) {
         int cmark = strada_cleanup_mark();
+        strada_incref(old);
+        strada_cleanup_push(old);
         StradaValue *fetched = strada_tied_scalar_fetch(old);
         strada_cleanup_push(fetched);
         StradaValue *nv = strada_inc_value(fetched, -1);
         strada_cleanup_push(nv);
         strada_tied_scalar_store(old, nv);
+        StradaValue *ret = strada_tied_scalar_fetch(old);
         strada_cleanup_drain_to(cmark);
-        return strada_tied_scalar_fetch(old);
+        return ret;
     }
+    int cmark = strada_cleanup_mark();
+    strada_incref(old);
+    strada_cleanup_push(old);
     StradaValue *nv = strada_inc_value(old, -1);
+    StradaValue *cur = *pv;
     *pv = nv;
     strada_incref(nv);
-    strada_cleanup_push(nv);
-    strada_decref(old);
-    strada_cleanup_pop();
+    if (cur) strada_decref(cur);
+    strada_cleanup_drain_to(cmark);
     return nv;
 }
 
@@ -4331,7 +4651,9 @@ StradaValue* strada_array_copy(StradaValue *src) {
     if (!src || STRADA_IS_TAGGED_INT(src)) return dst;
     /* Follow reference chain to find the array */
     StradaValue *current = src;
+    int depth = 0;
     while (current && !STRADA_IS_TAGGED_INT(current) && current->type == STRADA_REF) {
+        if (++depth > 1024) strada_die("Circular reference in array copy");
         current = strada_is_slot_ref(current)
             ? (current->value.ptr ? *(StradaValue**)current->value.ptr : NULL)
             : current->value.rv;
@@ -4570,7 +4892,9 @@ StradaValue* strada_array_get_safe(StradaValue *arr, int64_t idx) {
 
     /* Handle array reference or direct array */
     StradaValue *actual = arr;
+    int depth = 0;
     while (actual && !STRADA_IS_TAGGED_INT(actual) && actual->type == STRADA_REF) {
+        if (++depth > 1024) strada_die("Circular reference in array access");
         actual = strada_is_slot_ref(actual)
             ? (actual->value.ptr ? *(StradaValue**)actual->value.ptr : NULL)
             : actual->value.rv;
@@ -4611,6 +4935,11 @@ void strada_array_set(StradaArray *av, int64_t idx, StradaValue *sv) {
     if (idx < 0) return;
 
     size_t uidx = (size_t)idx;
+    size_t max_elems = SIZE_MAX / sizeof(StradaValue*);
+    if (uidx >= max_elems - av->head) {
+        fprintf(stderr, "strada: array index overflow\n");
+        abort();
+    }
 
     /* Extend array if necessary */
     while (av->head + uidx >= av->capacity) {
@@ -4619,7 +4948,6 @@ void strada_array_set(StradaArray *av, int64_t idx, StradaValue *sv) {
             memmove(av->elements, av->elements + av->head, av->size * sizeof(StradaValue*));
             av->head = 0;
         } else {
-            size_t max_elems = SIZE_MAX / sizeof(StradaValue*);
             if (av->capacity > max_elems / 2) {
                 fprintf(stderr, "strada: array capacity overflow\n");
                 abort();
@@ -4760,7 +5088,9 @@ int64_t strada_size(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
 
     /* Handle references by dereferencing */
+    int depth = 0;
     while (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_REF) {
+        if (++depth > 1024) strada_die("Circular reference in size");
         sv = strada_is_slot_ref(sv)
             ? (sv->value.ptr ? *(StradaValue**)sv->value.ptr : NULL)
             : sv->value.rv;
@@ -5106,8 +5436,15 @@ StradaValue* strada_nsort(StradaValue *arr) {
     }
 
     size_t n = av->size;
+    if (!flat_owner) {
+        flat_owner = strada_new_array();
+        for (size_t i = 0; i < n; i++) {
+            strada_array_push(flat_owner->value.av, av->elements[av->head + i]);
+        }
+        av = flat_owner->value.av;
+    }
     StradaNumSortDecor *d = (StradaNumSortDecor *)sr_xmalloc(n * sizeof(StradaNumSortDecor));
-    if (flat_owner) strada_cleanup_push(flat_owner);
+    strada_cleanup_push(flat_owner);
     if (setjmp(*STRADA_TRY_PUSH()) == 0) {
         for (size_t i = 0; i < n; i++) {
             StradaValue *el = av->elements[av->head + i];
@@ -5146,7 +5483,9 @@ StradaValue* strada_range(StradaValue *start, StradaValue *end) {
      * longer than the end. (It used to numify both ends: ("a".."e") was (0).) */
     if (start && !STRADA_IS_TAGGED_INT(start) && start->type == STRADA_STR && start->value.pv &&
         start->value.pv[0] && !perl_looks_like_number_c(start->value.pv)) {
+        int cmark = strada_cleanup_mark();
         StradaValue *result = strada_new_array();
+        strada_cleanup_push(result);
         StradaArray *av = result->value.av;
         StradaValue *esv = strada_to_str_sv(end);
         strada_cleanup_push(esv);
@@ -5164,7 +5503,8 @@ StradaValue* strada_range(StradaValue *start, StradaValue *end) {
             if (STRADA_IS_TAGGED_INT(cur) || cur->type != STRADA_STR) break;
         }
         strada_decref(cur);
-        strada_cleanup_pop_decref(esv);
+        strada_incref(result);
+        strada_cleanup_drain_to(cmark);
         return result;
     }
     int64_t start_val = strada_to_int(start);
@@ -5549,11 +5889,13 @@ static void hv_release_storage_and_struct(StradaHash *hv) {
 StradaHash* strada_hash_new_presized(int capacity) {
     StradaHash *hv;
     /* With open addressing (50% load factor), need at least 2x capacity for buckets */
-    int min_buckets = capacity * 2;
+    if (capacity <= 0) capacity = 2;
+    size_t cap_u = (size_t)capacity;
+    if (cap_u > STRADA_MAX_HASH_RESERVE) cap_u = STRADA_MAX_HASH_RESERVE;
+    size_t min_buckets = cap_u * 2;
     if (min_buckets < 4) min_buckets = 4;
-    /* Round up to next power of 2 */
-    int nbuckets = 4;
-    while (nbuckets < min_buckets) nbuckets *= 2;
+    size_t nbuckets = strada_next_pow2(min_buckets);
+    if (nbuckets > (size_t)INT_MAX) nbuckets = (size_t)1 << 30;
 
     if (nbuckets <= HASH_SMALL_BUCKETS && !strada_threading_active && !strada_no_pool && hash_pool_small_count > 0) {
         hv = hash_pool_small[--hash_pool_small_count];
@@ -5565,7 +5907,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
                                          + HASH_SMALL_BUCKETS * sizeof(uint32_t));
         hv->capacity = HASH_COMPACT_ENTRIES;
         memset(hv->hash_index, 0xFF, nbuckets * sizeof(uint32_t));
-        hv->num_buckets = nbuckets;
+        hv->num_buckets = (int)nbuckets;
         hv->num_entries = 0;
         hv->num_tombstones = 0;
         hv->next_slot = 0;
@@ -5582,7 +5924,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
     if (nbuckets <= HASH_SMALL_BUCKETS) {
         size_t idx_size = HASH_SMALL_BUCKETS * sizeof(uint32_t);
         size_t ent_size = HASH_COMPACT_ENTRIES * sizeof(StradaHashEntry);
-        char *block = malloc(sizeof(StradaHash) + idx_size + ent_size);
+        char *block = sr_xmalloc(sizeof(StradaHash) + idx_size + ent_size);
         hv = (StradaHash*)block;
         hv->compact_alloc = 1;
         hv->hash_index = (uint32_t*)(block + sizeof(StradaHash));
@@ -5590,7 +5932,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
         hv->capacity = HASH_COMPACT_ENTRIES;
         memset(hv->hash_index, 0xFF, nbuckets * sizeof(uint32_t));
         memset(hv->entries, 0, ent_size);
-        hv->num_buckets = nbuckets;
+        hv->num_buckets = (int)nbuckets;
         hv->num_entries = 0;
         hv->num_tombstones = 0;
         hv->next_slot = 0;
@@ -5602,8 +5944,8 @@ StradaHash* strada_hash_new_presized(int capacity) {
     }
 
     /* Large presized hash — separate allocations */
-    hv = malloc(sizeof(StradaHash));
-    strada_hash_init(hv, nbuckets);
+    hv = sr_xmalloc(sizeof(StradaHash));
+    strada_hash_init(hv, (int)nbuckets);
     return hv;
 }
 
@@ -6056,13 +6398,14 @@ static StradaValue* autoviv_container_cstr(StradaValue *sv, const char *key, int
     unsigned int hash = strada_hash_string(key);
     uint32_t key_len = (uint32_t)strlen(key);
     uint32_t pos = hash & (hv->num_buckets - 1);
+    int iters = 0;
 
     while (1) {
         uint32_t idx = hv->hash_index[pos];
         if (idx == HASH_EMPTY) break;
         if (idx != HASH_TOMBSTONE) {
             StradaHashEntry *e = &hv->entries[idx];
-            if (e->key->hash == hash && e->key->len == key_len && memcmp(e->key->data, key, key_len) == 0) {
+            if (e->key && e->key->hash == hash && e->key->len == key_len && memcmp(e->key->data, key, key_len) == 0) {
                 StradaValue *val = e->value;
                 if (!autoviv_container_matches(val, want_array)) {
                     StradaValue *fresh = want_array ? strada_new_array() : strada_new_hash();
@@ -6073,6 +6416,7 @@ static StradaValue* autoviv_container_cstr(StradaValue *sv, const char *key, int
             }
         }
         pos = (pos + 1) & (hv->num_buckets - 1);
+        if (++iters > (int)hv->num_buckets) break;
     }
 
     if (__builtin_expect(msv->meta && msv->meta->is_hash_locked, 0)) {
@@ -6287,12 +6631,29 @@ static inline const char *sv_key_extract_buf(StradaValue *key_sv,
 
 StradaValue* strada_hash_delete_take_sv(StradaHash *hv, StradaValue *key_sv) {
     if (!hv || !key_sv) return strada_undef_static();
+    int key_hook = (!STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv));
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
-    const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    const char *key;
+    if (key_hook) {
+        if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+        else hv->refcount++;
+        if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+            key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+            STRADA_TRY_POP();
+        } else {
+            STRADA_TRY_POP();
+            strada_free_hash(hv);
+            strada_throw_value(strada_get_exception());
+            return strada_undef_static();
+        }
+    } else {
+        key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    }
     StradaValue *v = key ? strada_hash_delete_take_len(hv, key, key_sz) : strada_undef_static();
     if (key_alloc) free(key_alloc);
+    if (key_hook) strada_free_hash(hv);
     return v;
 }
 
@@ -6305,27 +6666,49 @@ static StradaValue* autoviv_container_sv(StradaValue *sv, StradaValue *key_sv, i
     if (msv->meta && msv->meta->is_tied) {
         return autoviv_tied_hash(msv, NULL, key_sv, want_array);
     }
-    StradaHash *hv = strada_deref_hash(msv);
-    if (!hv) return strada_undef_static();
+    if (!strada_deref_hash(msv)) return strada_undef_static();
+    int cmark = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
     if (__builtin_expect(msv->meta && msv->meta->is_hash_locked, 0)) {
-        if (!strada_hv_check_lock_sv(msv, key_sv)) return strada_undef_static();
+        if (!strada_hv_check_lock_sv(msv, key_sv)) {
+            strada_cleanup_drain_to(cmark);
+            return strada_undef_static();
+        }
     }
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
     const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
-    if (!key) { if (key_alloc) free(key_alloc); return strada_undef_static(); }
-    StradaValue **slot = strada_hv_fetch_lvalue_len(hv, key, key_sz, 1);
-    if (key_alloc) free(key_alloc);
-    if (!slot) return strada_undef_static();
+    if (!key) {
+        if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cmark);
+        return strada_undef_static();
+    }
+    if (key_alloc) strada_cleanup_push(strada_cstruct_guard(key_alloc));
+    if (msv->meta && msv->meta->is_tied) {
+        StradaValue *ksv = strada_new_str_len(key, key_sz);
+        strada_cleanup_push(ksv);
+        StradaValue *tr = autoviv_tied_hash(msv, NULL, ksv, want_array);
+        strada_cleanup_drain_to(cmark);
+        return tr;
+    }
+    StradaHash *hv = strada_deref_hash(msv);
+    StradaValue **slot = hv ? strada_hv_fetch_lvalue_len(hv, key, key_sz, 1) : NULL;
+    if (!slot) {
+        strada_cleanup_drain_to(cmark);
+        return strada_undef_static();
+    }
     StradaValue *val = *slot;
     int ok = autoviv_container_matches(val, want_array);
     if (!ok) {
         StradaValue *fresh = want_array ? strada_new_array() : strada_new_hash();
         *slot = fresh;
         if (val) strada_decref(val);
+        strada_cleanup_drain_to(cmark);
         return fresh;
     }
+    strada_cleanup_drain_to(cmark);
     return val;
 }
 StradaValue* strada_autoviv_hash_sv(StradaValue *sv, StradaValue *key_sv) { return autoviv_container_sv(sv, key_sv, 0); }
@@ -6335,28 +6718,83 @@ StradaValue **strada_hv_fetch_lvalue_sv_key(StradaValue *sv, StradaValue *key_sv
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return NULL;
     if (msv->meta && msv->meta->is_tied) return NULL;   /* tied -> caller uses fetch/store */
+    int cmark = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
     if (autoviv && __builtin_expect(msv->meta && msv->meta->is_hash_locked, 0)) {
-        if (!strada_hv_check_lock_sv(msv, key_sv)) return NULL;
+        if (!strada_hv_check_lock_sv(msv, key_sv)) {
+            strada_cleanup_drain_to(cmark);
+            return NULL;
+        }
     }
-    StradaHash *hv = strada_deref_hash(msv);
-    if (!hv) return NULL;
+    if (!strada_deref_hash(msv)) {
+        strada_cleanup_drain_to(cmark);
+        return NULL;
+    }
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
     const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);   /* STR key: no strdup */
-    if (!key) { if (key_alloc) free(key_alloc); return NULL; }
-    StradaValue **slot = strada_hv_fetch_lvalue_len(hv, key, key_sz, autoviv);  /* ss_new copies key */
+    if (!key) {
+        if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cmark);
+        return NULL;
+    }
+    if (msv->meta && msv->meta->is_tied) {
+        if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cmark);
+        return NULL;
+    }
+    StradaHash *hv = strada_deref_hash(msv);
+    StradaValue **slot = hv ? strada_hv_fetch_lvalue_len(hv, key, key_sz, autoviv) : NULL;  /* ss_new copies key */
     if (key_alloc) free(key_alloc);
+    strada_cleanup_drain_to(cmark);
     return slot;
 }
+
+static void strada_hash_set_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash, StradaValue *sv);
+static inline StradaValue* strada_hash_get_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash);
+static StradaValue* strada_hash_delete_take_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash);
 
 void strada_hash_set_sv(StradaHash *hv, StradaValue *key_sv, StradaValue *sv) {
     if (!hv) return;
     strada_mark_if_self_ref_hv(hv, sv);
+    int key_hook = (key_sv && !STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv));
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
-    const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    const char *key;
+    if (key_hook) {
+        int cm = strada_cleanup_mark();
+        if (sv && !STRADA_IS_TAGGED_INT(sv)) {
+            strada_incref(sv);
+            strada_cleanup_push(sv);
+        }
+        if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+        else hv->refcount++;
+        if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+            key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+            STRADA_TRY_POP();
+        } else {
+            STRADA_TRY_POP();
+            strada_free_hash(hv);
+            strada_cleanup_drain_to(cm);
+            strada_throw_value(strada_get_exception());
+            return;
+        }
+        if (!key) {
+            if (key_alloc) free(key_alloc);
+            strada_free_hash(hv);
+            strada_cleanup_drain_to(cm);
+            return;
+        }
+        strada_hash_set_with_hash_len(hv, key, (uint32_t)key_sz, strada_hash_bytes(key, key_sz), sv);
+        if (key_alloc) free(key_alloc);
+        strada_free_hash(hv);
+        strada_cleanup_drain_to(cm);
+        return;
+    }
+    key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
     if (!key) { if (key_alloc) free(key_alloc); return; }
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
@@ -6429,10 +6867,34 @@ void strada_hash_set_sv(StradaHash *hv, StradaValue *key_sv, StradaValue *sv) {
 
 StradaValue* strada_hash_get_sv(StradaHash *hv, StradaValue *key_sv) {
     if (!hv) return strada_undef_static();
+    int key_hook = (key_sv && !STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv));
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
-    const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    const char *key;
+    if (key_hook) {
+        if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+        else hv->refcount++;
+        if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+            key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+            STRADA_TRY_POP();
+        } else {
+            STRADA_TRY_POP();
+            strada_free_hash(hv);
+            strada_throw_value(strada_get_exception());
+            return strada_undef_static();
+        }
+        if (!key) {
+            if (key_alloc) free(key_alloc);
+            strada_free_hash(hv);
+            return strada_undef_static();
+        }
+        StradaValue *r = strada_hash_get_with_hash_len(hv, key, (uint32_t)key_sz, strada_hash_bytes(key, key_sz));
+        if (key_alloc) free(key_alloc);
+        strada_free_hash(hv);
+        return r;
+    }
+    key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
     if (!key) { if (key_alloc) free(key_alloc); return strada_undef_static(); }
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
@@ -6607,18 +7069,26 @@ int strada_hv_check_lock(StradaValue *sv, const char *key) {
 int strada_hv_check_lock_sv(StradaValue *sv, StradaValue *key_sv) {
     sv = strada_hv_unwrap_meta_sv(sv);
     if (!sv || !sv->meta || !sv->meta->is_hash_locked) return 1;
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
     char key_buf[SV_KEYBUF_LEN];
     char *key_alloc = NULL;
     size_t key_sz = 0;
     const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
-    if (!key) { if (key_alloc) free(key_alloc); return 1; }
+    if (!key) {
+        if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cm);
+        return 1;
+    }
     StradaHash *hv = strada_deref_hash(sv);
     unsigned int hash = strada_hash_bytes(key, key_sz);
     if (hv && hash_lvalue_slot(hv, key, (uint32_t)key_sz, hash) != NULL) {
         if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cm);
         return 1;
     }
-    StradaArray *ak = (StradaArray *)sv->meta->locked_keys;
+    StradaArray *ak = (sv->meta && sv->meta->locked_keys) ? (StradaArray *)sv->meta->locked_keys : NULL;
     if (ak) {
         for (size_t i = 0; i < ak->size; i++) {
             StradaValue *e = ak->elements[ak->head + i];
@@ -6626,6 +7096,7 @@ int strada_hv_check_lock_sv(StradaValue *sv, StradaValue *key_sv) {
                 size_t elen = STRADA_STR_BYTELEN(e);
                 if (elen == key_sz && memcmp(e->value.pv, key, key_sz) == 0) {
                     if (key_alloc) free(key_alloc);
+                    strada_cleanup_drain_to(cm);
                     return 1;
                 }
             }
@@ -6636,11 +7107,11 @@ int strada_hv_check_lock_sv(StradaValue *sv, StradaValue *key_sv) {
              "Attempt to access disallowed key '%s' in a restricted hash",
              key);
     if (key_alloc) free(key_alloc);
+    strada_cleanup_drain_to(cm);
     strada_die("%s", msg);
     return 0;
 }
 
-static void strada_hash_set_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash, StradaValue *sv);
 static void strada_hv_compound_len(StradaValue *sv, const char *key, size_t key_sz, unsigned int hash,
                                    StradaValue *rhs, int op);
 void strada_hv_compound_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash,
@@ -6674,20 +7145,39 @@ static void strada_hv_compound_len(StradaValue *sv, const char *key, size_t key_
     if (!slot) {
         /* Missing key: combine against undef, insert once (reusing the
          * already-computed hash for the probe). */
+        int cm = strada_cleanup_mark();
+        strada_incref(msv);
+        strada_cleanup_push(msv);
         StradaValue *nv = hv_compound_noninplace(NULL, rhs, op);
         strada_cleanup_push(nv);
-        strada_hash_set_with_hash_len(hv, key, key_len, hash, nv);
-        strada_cleanup_pop_decref(nv);
+        if (__builtin_expect(msv->meta && msv->meta->is_tied, 0)) {
+            StradaValue *ksv = strada_new_str_len(key, key_sz);
+            strada_cleanup_push(ksv);
+            strada_tied_hash_store_sv(msv, ksv, nv);
+        } else {
+            StradaHash *cur_hv = strada_deref_hash(msv);
+            if (cur_hv) strada_hash_set_with_hash_len(cur_hv, key, key_len, hash, nv);
+        }
+        strada_cleanup_drain_to(cm);
         return;
     }
     StradaValue *old = *slot;
     if (sv_has_reentrant_hook(rhs) || sv_has_reentrant_hook(old)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(msv);
+        strada_cleanup_push(msv);
         if (old) { strada_incref(old); strada_cleanup_push(old); }
         StradaValue *nv = hv_compound_noninplace(old, rhs, op);
         strada_cleanup_push(nv);
-        strada_hash_set_with_hash_len(hv, key, key_len, hash, nv);
-        strada_cleanup_pop_decref(nv);
-        if (old) strada_cleanup_pop_decref(old);
+        if (__builtin_expect(msv->meta && msv->meta->is_tied, 0)) {
+            StradaValue *ksv = strada_new_str_len(key, key_sz);
+            strada_cleanup_push(ksv);
+            strada_tied_hash_store_sv(msv, ksv, nv);
+        } else {
+            StradaHash *cur_hv = strada_deref_hash(msv);
+            if (cur_hv) strada_hash_set_with_hash_len(cur_hv, key, key_len, hash, nv);
+        }
+        strada_cleanup_drain_to(cm);
         return;
     }
     if (op == '.') {
@@ -6709,19 +7199,36 @@ void strada_hv_compound(StradaValue *sv, const char *key, StradaValue *rhs, int 
 
 void strada_hv_compound_sv(StradaValue *sv, StradaValue *key_sv, StradaValue *rhs, int op) {
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
+    int cm = strada_cleanup_mark();
+    if (key_sv && !STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv)) {
+        if (sv && !STRADA_IS_TAGGED_INT(sv)) { strada_incref(sv); strada_cleanup_push(sv); }
+        if (rhs && !STRADA_IS_TAGGED_INT(rhs)) { strada_incref(rhs); strada_cleanup_push(rhs); }
+    }
     const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
-    if (!key) { if (key_alloc) free(key_alloc); return; }
+    if (!key) {
+        if (key_alloc) free(key_alloc);
+        strada_cleanup_drain_to(cm);
+        return;
+    }
     if (key_alloc) {
         StradaValue *ksv = strada_new_str_len(key, key_sz);
         free(key_alloc);
         strada_cleanup_push(ksv);
         strada_hv_compound_len(sv, ksv->value.pv, key_sz, strada_hash_bytes(ksv->value.pv, key_sz), rhs, op);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
+        return;
+    }
+    if (key != key_buf && sv_has_reentrant_hook(rhs)) {
+        StradaValue *ksv = strada_new_str_len(key, key_sz);
+        strada_cleanup_push(ksv);
+        strada_hv_compound_len(sv, ksv->value.pv, key_sz, strada_hash_bytes(ksv->value.pv, key_sz), rhs, op);
+        strada_cleanup_drain_to(cm);
         return;
     }
     strada_hv_compound_len(sv, key, key_sz, strada_hash_bytes(key, key_sz), rhs, op);
+    strada_cleanup_drain_to(cm);
 }
 
 /* Single-pass array-element compound assignment: $a[i] op= rhs.
@@ -6737,13 +7244,15 @@ void strada_array_compound(StradaValue *arr_sv, int64_t idx, StradaValue *rhs, i
     if (!arr_sv || STRADA_IS_TAGGED_INT(arr_sv)) return;
     StradaValue *tsv = strada_av_unwrap_tied(arr_sv);
     if (__builtin_expect(tsv != NULL, 0)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(tsv);
+        strada_cleanup_push(tsv);
         StradaValue *old = strada_tied_array_fetch(tsv, idx);
         strada_cleanup_push(old);
         StradaValue *nv = hv_compound_noninplace(old, rhs, op);
         strada_cleanup_push(nv);
         strada_tied_array_store(tsv, idx, nv);
-        strada_cleanup_pop_decref(nv);
-        strada_cleanup_pop_decref(old);
+        strada_cleanup_drain_to(cm);
         return;
     }
     StradaArray *av = strada_deref_array(arr_sv);
@@ -6753,21 +7262,38 @@ void strada_array_compound(StradaValue *arr_sv, int64_t idx, StradaValue *rhs, i
     if ((size_t)idx >= av->size) {
         /* Past the end: combine against undef, store once (set extends
          * and fills the gap with NULL holes). */
+        int cm = strada_cleanup_mark();
+        strada_incref(arr_sv);
+        strada_cleanup_push(arr_sv);
         StradaValue *nv = hv_compound_noninplace(NULL, rhs, op);
         strada_cleanup_push(nv);
-        strada_array_set(av, idx, nv);  /* increfs nv */
-        strada_cleanup_pop_decref(nv);
+        StradaValue *cur_t = strada_av_unwrap_tied(arr_sv);
+        if (cur_t) {
+            strada_tied_array_store(cur_t, idx, nv);
+        } else {
+            StradaArray *cur_av = strada_deref_array(arr_sv);
+            if (cur_av) strada_array_set(cur_av, idx, nv);  /* increfs nv */
+        }
+        strada_cleanup_drain_to(cm);
         return;
     }
     StradaValue **slot = &av->elements[av->head + (size_t)idx];
     StradaValue *old = *slot;  /* may be NULL (hole) — treated as undef */
     if (sv_has_reentrant_hook(rhs) || sv_has_reentrant_hook(old)) {
+        int cm = strada_cleanup_mark();
+        strada_incref(arr_sv);
+        strada_cleanup_push(arr_sv);
         if (old) { strada_incref(old); strada_cleanup_push(old); }
         StradaValue *nv = hv_compound_noninplace(old, rhs, op);
         strada_cleanup_push(nv);
-        strada_array_set(av, idx, nv);
-        strada_cleanup_pop_decref(nv);
-        if (old) strada_cleanup_pop_decref(old);
+        StradaValue *cur_t = strada_av_unwrap_tied(arr_sv);
+        if (cur_t) {
+            strada_tied_array_store(cur_t, idx, nv);
+        } else {
+            StradaArray *cur_av = strada_deref_array(arr_sv);
+            if (cur_av) strada_array_set(cur_av, idx, nv);
+        }
+        strada_cleanup_drain_to(cm);
         return;
     }
     if (op == '.') {
@@ -6784,10 +7310,35 @@ void strada_array_compound(StradaValue *arr_sv, int64_t idx, StradaValue *rhs, i
 
 int strada_hash_exists_sv(StradaHash *hv, StradaValue *key_sv) {
     if (!hv) return 0;
+    int key_hook = (key_sv && !STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv));
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
-    const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    const char *key;
+    if (key_hook) {
+        if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+        else hv->refcount++;
+        if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+            key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+            STRADA_TRY_POP();
+        } else {
+            STRADA_TRY_POP();
+            strada_free_hash(hv);
+            strada_throw_value(strada_get_exception());
+            return 0;
+        }
+        if (!key) {
+            if (key_alloc) free(key_alloc);
+            strada_free_hash(hv);
+            return 0;
+        }
+        unsigned int hash = strada_hash_bytes(key, key_sz);
+        int r = hash_lvalue_slot(hv, key, (uint32_t)key_sz, hash) != NULL ? 1 : 0;
+        if (key_alloc) free(key_alloc);
+        strada_free_hash(hv);
+        return r;
+    }
+    key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
     if (!key) { if (key_alloc) free(key_alloc); return 0; }
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
@@ -6821,10 +7372,35 @@ int strada_hash_exists_sv(StradaHash *hv, StradaValue *key_sv) {
 
 void strada_hash_delete_sv(StradaHash *hv, StradaValue *key_sv) {
     if (!hv) return;
+    int key_hook = (key_sv && !STRADA_IS_TAGGED_INT(key_sv) && SV_NEEDS_STR_DISPATCH(key_sv));
     char key_buf[SV_KEYBUF_LEN];
-    char *key_alloc;
+    char *key_alloc = NULL;
     size_t key_sz = 0;
-    const char *key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+    const char *key;
+    if (key_hook) {
+        if (strada_threading_active) __sync_add_and_fetch(&hv->refcount, 1);
+        else hv->refcount++;
+        if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+            key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
+            STRADA_TRY_POP();
+        } else {
+            STRADA_TRY_POP();
+            strada_free_hash(hv);
+            strada_throw_value(strada_get_exception());
+            return;
+        }
+        if (!key) {
+            if (key_alloc) free(key_alloc);
+            strada_free_hash(hv);
+            return;
+        }
+        StradaValue *old = strada_hash_delete_take_with_hash_len(hv, key, (uint32_t)key_sz, strada_hash_bytes(key, key_sz));
+        if (key_alloc) free(key_alloc);
+        strada_free_hash(hv);
+        if (old) strada_decref(old);
+        return;
+    }
+    key = sv_key_extract_buf(key_sv, key_buf, sizeof(key_buf), &key_alloc, &key_sz);
     if (!key) { if (key_alloc) free(key_alloc); return; }
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
@@ -7139,6 +7715,9 @@ static StradaValue* strada_hash_delete_take_with_hash_len(StradaHash *hv, const 
 StradaValue* strada_hv_fetch_owned_concat(StradaValue *sv, const char *prefix, size_t prefix_len, StradaValue *suffix) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return strada_undef_static();
+    int cm = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
     char key_buf[256];
     char *heap_key = NULL;
     size_t key_len = 0;
@@ -7150,19 +7729,27 @@ StradaValue* strada_hv_fetch_owned_concat(StradaValue *sv, const char *prefix, s
         if (heap_key) { free(heap_key); heap_key = NULL; }
         strada_cleanup_push(ksv);
         StradaValue *res = strada_tied_hash_fetch_sv(msv, ksv);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return res;
     }
 
     StradaValue *result = strada_hash_get_with_hash_len(strada_deref_hash(msv), key, (uint32_t)key_len, hash);
     if (heap_key) free(heap_key);
     strada_incref(result);
+    strada_cleanup_drain_to(cm);
     return result;
 }
 
 void strada_hv_store_concat(StradaValue *sv, const char *prefix, size_t prefix_len, StradaValue *suffix, StradaValue *value) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return;
+    int cm = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
+    if (value && !STRADA_IS_TAGGED_INT(value)) {
+        strada_incref(value);
+        strada_cleanup_push(value);
+    }
     char key_buf[256];
     char *heap_key = NULL;
     size_t key_len = 0;
@@ -7174,7 +7761,7 @@ void strada_hv_store_concat(StradaValue *sv, const char *prefix, size_t prefix_l
         if (heap_key) { free(heap_key); heap_key = NULL; }
         strada_cleanup_push(ksv);
         strada_tied_hash_store_sv(msv, ksv, value);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return;
     }
     if (__builtin_expect(msv->meta && msv->meta->is_hash_locked, 0)) {
@@ -7184,17 +7771,25 @@ void strada_hv_store_concat(StradaValue *sv, const char *prefix, size_t prefix_l
         if (strada_hv_check_lock_sv(msv, ksv)) {
             strada_hash_set_with_hash_len(strada_deref_hash(msv), ksv->value.pv, (uint32_t)key_len, hash, value);
         }
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return;
     }
 
     hash_set_with_hash_len_core(strada_deref_hash(msv), key, (uint32_t)key_len, hash, value, heap_key);
+    strada_cleanup_drain_to(cm);
 }
 
 void strada_hv_compound_concat(StradaValue *sv, const char *prefix, size_t prefix_len,
                                StradaValue *suffix, StradaValue *rhs, int op) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return;
+    int cm = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
+    if (rhs && !STRADA_IS_TAGGED_INT(rhs)) {
+        strada_incref(rhs);
+        strada_cleanup_push(rhs);
+    }
     char key_buf[256];
     char *heap_key = NULL;
     size_t key_len = 0;
@@ -7202,6 +7797,7 @@ void strada_hv_compound_concat(StradaValue *sv, const char *prefix, size_t prefi
     const char *key = build_concat_key_buf(prefix, prefix_len, suffix, key_buf, sizeof(key_buf), &heap_key, &key_len, &hash);
     if (!key) {
         if (heap_key) free(heap_key);
+        strada_cleanup_drain_to(cm);
         return;
     }
     if (heap_key) {
@@ -7209,15 +7805,19 @@ void strada_hv_compound_concat(StradaValue *sv, const char *prefix, size_t prefi
         free(heap_key);
         strada_cleanup_push(ksv);
         strada_hv_compound_len(msv, ksv->value.pv, key_len, hash, rhs, op);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return;
     }
     strada_hv_compound_len(msv, key, key_len, hash, rhs, op);
+    strada_cleanup_drain_to(cm);
 }
 
 void strada_hv_delete_concat(StradaValue *sv, const char *prefix, size_t prefix_len, StradaValue *suffix) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return;
+    int cm = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
     char key_buf[256];
     char *heap_key = NULL;
     size_t key_len = 0;
@@ -7229,18 +7829,22 @@ void strada_hv_delete_concat(StradaValue *sv, const char *prefix, size_t prefix_
         if (heap_key) { free(heap_key); heap_key = NULL; }
         strada_cleanup_push(ksv);
         strada_tied_hash_delete_sv(msv, ksv);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return;
     }
 
     StradaValue *old = strada_hash_delete_take_with_hash_len(strada_deref_hash(msv), key, (uint32_t)key_len, hash);
     if (heap_key) free(heap_key);
+    strada_cleanup_drain_to(cm);
     if (old) strada_decref(old);
 }
 
 StradaValue* strada_hv_delete_take_concat(StradaValue *sv, const char *prefix, size_t prefix_len, StradaValue *suffix) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (!msv) return strada_undef_static();
+    int cm = strada_cleanup_mark();
+    strada_incref(msv);
+    strada_cleanup_push(msv);
     char key_buf[256];
     char *heap_key = NULL;
     size_t key_len = 0;
@@ -7252,12 +7856,13 @@ StradaValue* strada_hv_delete_take_concat(StradaValue *sv, const char *prefix, s
         if (heap_key) { free(heap_key); heap_key = NULL; }
         strada_cleanup_push(ksv);
         StradaValue *res = strada_tied_hash_delete_take_sv(msv, ksv);
-        strada_cleanup_pop_decref(ksv);
+        strada_cleanup_drain_to(cm);
         return res;
     }
 
     StradaValue *res = strada_hash_delete_take_with_hash_len(strada_deref_hash(msv), key, (uint32_t)key_len, hash);
     if (heap_key) free(heap_key);
+    strada_cleanup_drain_to(cm);
     return res;
 }
 
@@ -7292,6 +7897,9 @@ StradaArray* strada_hash_keys(StradaHash *hv) {
 StradaArray* strada_hash_keys_sv(StradaValue *sv) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (msv && msv->meta && msv->meta->tied_obj) {
+        int cm = strada_cleanup_mark();
+        strada_incref(msv);
+        strada_cleanup_push(msv);
         StradaValue *arr_sv = strada_new_array();
         StradaArray *av = arr_sv->value.av;
         strada_cleanup_push(arr_sv);
@@ -7308,12 +7916,12 @@ StradaArray* strada_hash_keys_sv(StradaValue *sv) {
             strada_cleanup_pop_decref(cur);
             cur = NULL;
             strada_array_push_take(av, k_sv);
+            if (!msv->meta || !msv->meta->tied_obj) break;
             cur = strada_tied_hash_nextkey_sv(msv, k_sv);
         }
         if (cur) strada_decref(cur);
         arr_sv->value.av = NULL;
-        strada_cleanup_pop();
-        strada_decref(arr_sv);
+        strada_cleanup_drain_to(cm);
         return av;
     }
     /* Untied path. */
@@ -7393,52 +8001,75 @@ void strada_av_push_list_sv(StradaValue *sv, StradaValue *list, int at_front) {
 int strada_array_assign_if_tied(StradaValue *target, StradaValue *newval) {
     StradaValue *t = strada_av_unwrap_tied(target);
     if (!t || !SV_TIED_OBJ(t)) return 0;
+    int cm = strada_cleanup_mark();
+    strada_incref(t);
+    strada_cleanup_push(t);
     strada_cleanup_push(newval);
-    strada_tied_array_clear(t);
+    StradaValue *snap_sv = NULL;
     StradaArray *src = strada_deref_array(newval);
     if (src && src->size > 0) {
+        snap_sv = strada_new_array();
+        strada_cleanup_push(snap_sv);
+        for (size_t i = 0; i < src->size; i++) {
+            StradaValue *el = src->elements[src->head + i];
+            strada_array_push(snap_sv->value.av, el ? el : strada_undef_static());
+        }
+        src = snap_sv->value.av;
+    }
+    strada_tied_array_clear(t);
+    if (src && src->size > 0 && t->meta && t->meta->is_tied && t->meta->tied_obj) {
         StradaValue *obj = t->meta->tied_obj;
+        strada_incref(obj);
+        strada_cleanup_push(obj);
         int has_ext = strada_method_can_hook ? strada_method_can_hook(obj, "EXTEND")
                                              : strada_can(obj, "EXTEND");
         if (has_ext) {
             StradaValue *r = strada_tied_method_call(obj, "EXTEND", 1, STRADA_MAKE_TAGGED_INT((int64_t)src->size));
             if (r) strada_decref(r);
         }
+        strada_cleanup_pop_decref(obj);
     }
     for (size_t i = 0; src && i < src->size; i++) {
+        if (!t->meta || !t->meta->is_tied || !t->meta->tied_obj) break;
         StradaValue *el = src->elements[src->head + i];
         strada_tied_array_store(t, (int64_t)i, el ? el : strada_undef_static());
     }
-    strada_cleanup_pop_decref(newval);
+    strada_cleanup_drain_to(cm);
     return 1;
 }
 
 int strada_hash_assign_if_tied(StradaValue *target, StradaValue *newval) {
     StradaValue *t = strada_tied_target(target);
     if (!t || t->type != STRADA_HASH) return 0;
+    int cm = strada_cleanup_mark();
+    strada_incref(t);
+    strada_cleanup_push(t);
     strada_cleanup_push(newval);
     strada_tied_hash_clear(t);
     StradaHash *src = strada_deref_hash(newval);
-    if (src) {
+    if (src && t->meta && t->meta->is_tied && t->meta->tied_obj) {
         StradaArray *ks = strada_hash_keys(src);
         StradaValue *ks_sv = strada_new_array_from_av(ks);
         strada_cleanup_push(ks_sv);
         for (size_t i = 0; ks && i < ks->size; i++) {
+            if (!t->meta || !t->meta->is_tied || !t->meta->tied_obj) break;
             StradaValue *k = ks->elements[ks->head + i];
             StradaValue *v = strada_hv_fetch_owned_sv(newval, k);
             strada_cleanup_push(v);
             strada_tied_hash_store_sv(t, k, v);
             strada_cleanup_pop_decref(v);
         }
-        strada_cleanup_pop_decref(ks_sv);
     }
-    strada_cleanup_pop_decref(newval);
+    strada_cleanup_drain_to(cm);
     return 1;
 }
 
 StradaValue* strada_hash_each_sv(StradaValue *sv) {
     StradaValue *unwrapped = strada_hv_unwrap_meta_sv(sv);
     if (unwrapped && unwrapped->meta && unwrapped->meta->tied_obj) {
+        int cm = strada_cleanup_mark();
+        strada_incref(unwrapped);
+        strada_cleanup_push(unwrapped);
         StradaValue *key_sv;
         if (!unwrapped->meta->tied_each_started) {
             /* First iteration */
@@ -7450,6 +8081,7 @@ StradaValue* strada_hash_each_sv(StradaValue *sv) {
             /* Exhausted: reset state, return empty. */
             strada_tied_each_reset(unwrapped);
             if (key_sv) strada_decref(key_sv);
+            strada_cleanup_drain_to(cm);
             return strada_new_array();
         }
         StradaValue *pair = strada_new_array();
@@ -7458,17 +8090,24 @@ StradaValue* strada_hash_each_sv(StradaValue *sv) {
         strada_array_push_take(pair_av, key_sv);
         strada_cleanup_push(pair);
         StradaValue *k_sv = strada_to_str_sv(key_sv);
-        if (unwrapped->meta->tied_each_key) {
-            StradaValue *old_tek = unwrapped->meta->tied_each_key;
-            unwrapped->meta->tied_each_key = NULL;
-            strada_decref(old_tek);
+        strada_cleanup_push(k_sv);
+        if (unwrapped->meta) {
+            if (unwrapped->meta->tied_each_key) {
+                StradaValue *old_tek = unwrapped->meta->tied_each_key;
+                unwrapped->meta->tied_each_key = NULL;
+                strada_decref(old_tek);
+            }
+            strada_incref(k_sv);
+            unwrapped->meta->tied_each_key = k_sv;
+            unwrapped->meta->tied_each_started = 1;
         }
-        unwrapped->meta->tied_each_key = k_sv;
-        unwrapped->meta->tied_each_started = 1;
-        StradaValue *val = strada_tied_hash_fetch_sv(unwrapped, k_sv);
+        StradaValue *val = (unwrapped->meta && unwrapped->meta->tied_obj)
+            ? strada_tied_hash_fetch_sv(unwrapped, k_sv)
+            : strada_new_undef();
         if (val) strada_array_push_take(pair_av, val);
         else     strada_array_push_take(pair_av, strada_new_undef());
-        strada_cleanup_pop();
+        strada_incref(pair);
+        strada_cleanup_drain_to(cm);
         return pair;
     }
     /* Untied: delegate to existing strada_hash_each. */
@@ -7481,6 +8120,9 @@ StradaValue* strada_hash_each_sv(StradaValue *sv) {
 StradaArray* strada_hash_values_sv(StradaValue *sv) {
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (msv && msv->meta && msv->meta->tied_obj) {
+        int cm = strada_cleanup_mark();
+        strada_incref(msv);
+        strada_cleanup_push(msv);
         StradaValue *arr_sv = strada_new_array();
         StradaArray *av = arr_sv->value.av;
         strada_cleanup_push(arr_sv);
@@ -7493,16 +8135,21 @@ StradaArray* strada_hash_values_sv(StradaValue *sv) {
             strada_cleanup_pop_decref(cur);
             cur = NULL;
             strada_cleanup_push(k_sv);
+            if (!msv->meta || !msv->meta->tied_obj) {
+                strada_cleanup_pop_decref(k_sv);
+                break;
+            }
             StradaValue *val = strada_tied_hash_fetch_sv(msv, k_sv);
             if (val) strada_array_push_take(av, val);
             else     strada_array_push_take(av, strada_new_undef());
-            cur = strada_tied_hash_nextkey_sv(msv, k_sv);
+            if (msv->meta && msv->meta->tied_obj) {
+                cur = strada_tied_hash_nextkey_sv(msv, k_sv);
+            }
             strada_cleanup_pop_decref(k_sv);
         }
         if (cur) strada_decref(cur);
         arr_sv->value.av = NULL;
-        strada_cleanup_pop();
-        strada_decref(arr_sv);
+        strada_cleanup_drain_to(cm);
         return av;
     }
     StradaHash *hv = strada_deref_hash(msv ? msv : sv);
@@ -7527,8 +8174,13 @@ StradaArray* strada_hash_values(StradaHash *hv) {
 void strada_hash_reserve(StradaHash *hv, size_t capacity) {
     if (!hv || capacity == 0) return;
     if (capacity > STRADA_MAX_HASH_RESERVE) capacity = STRADA_MAX_HASH_RESERVE;
+    if (capacity > SIZE_MAX / 2) capacity = SIZE_MAX / 2;
 
     size_t num_buckets = strada_next_pow2(capacity * 2);
+    if (num_buckets > SIZE_MAX / sizeof(StradaHashEntry)) {
+        fprintf(stderr, "strada: hash reserve overflow\n");
+        abort();
+    }
     if (num_buckets <= hv->num_buckets) return;
 
     hv->num_buckets = num_buckets;
@@ -7763,6 +8415,13 @@ StradaValue* strada_concat_sv(StradaValue *a, StradaValue *b) {
      * sees the FETCH result rather than the placeholder undef. */
     int cmark = strada_cleanup_mark();
     int pushed_cleanup = 0;
+    if (a && !STRADA_IS_TAGGED_INT(a) && b && !STRADA_IS_TAGGED_INT(b) &&
+        (SV_NEEDS_STR_DISPATCH(b) || SV_BLESSED(b) || b->type == STRADA_HASH ||
+         b->type == STRADA_ARRAY || b->type == STRADA_REF)) {
+        strada_incref(a);
+        strada_cleanup_push(a);
+        pushed_cleanup = 1;
+    }
     StradaValue *a_fetched = NULL;
     StradaValue *b_fetched = NULL;
     if (a && !STRADA_IS_TAGGED_INT(a) && a->meta && a->meta->is_tied && a->meta->tied_obj
@@ -7789,6 +8448,9 @@ StradaValue* strada_concat_sv(StradaValue *a, StradaValue *b) {
     size_t len_b = 0;
     char buf_b[32];
     StradaValue *sv_b = NULL;
+    int a_may_dispatch = (a && !STRADA_IS_TAGGED_INT(a) &&
+        (SV_NEEDS_STR_DISPATCH(a) || SV_BLESSED(a) || a->type == STRADA_HASH ||
+         a->type == STRADA_ARRAY || (a->type == STRADA_REF && a->value.ptr)));
 
     if (STRADA_IS_TAGGED_INT(b)) {
         len_b = strada_fast_itoa(STRADA_TAGGED_INT_VAL(b), buf_b);
@@ -7796,9 +8458,11 @@ StradaValue* strada_concat_sv(StradaValue *a, StradaValue *b) {
     } else if (b) {
         if ((SV_IS_TIED(b) && b->type != STRADA_HASH && b->type != STRADA_ARRAY) ||
             (b->type == STRADA_REF && b->value.ptr) || SV_BLESSED(b) || b->type == STRADA_HASH ||
-            b->type == STRADA_FILEHANDLE || b->type == STRADA_CLOSURE || b->type == STRADA_CPOINTER) {
-            /* Tied scalars, blessed overloads, refs, hashes, handles, closures/cpointers:
-             * use strada_to_str_sv so embedded NUL bytes and SVf_UTF8 are preserved. */
+            b->type == STRADA_FILEHANDLE || b->type == STRADA_CLOSURE || b->type == STRADA_CPOINTER ||
+            (b->type == STRADA_STR && a_may_dispatch)) {
+            /* Tied scalars, blessed overloads, refs, hashes, handles, closures/cpointers
+             * (and STR when operand a can dispatch back into Strada): use strada_to_str_sv
+             * so embedded NUL bytes, SVf_UTF8, and string lifetime are preserved. */
             sv_b = strada_to_str_sv(b);
             if (sv_b) {
                 strada_cleanup_push(sv_b);
@@ -7870,13 +8534,12 @@ StradaValue* strada_concat_sv(StradaValue *a, StradaValue *b) {
     }
 
     /* Single allocation directly into StradaString */
-    size_t total64 = len_a + len_b;
-    if (total64 > UINT32_MAX) {
+    if (len_b > SIZE_MAX - len_a || len_a + len_b > UINT32_MAX) {
         if (pushed_cleanup) strada_cleanup_drain_to(cmark);
         fprintf(stderr, "strada: string concat exceeds 4GB limit\n");
         abort();
     }
-    uint32_t total = (uint32_t)total64;
+    uint32_t total = (uint32_t)(len_a + len_b);
     StradaString *ss = ss_new_uninit(total);
     if (len_a > 0) memcpy(ss->data, str_a, len_a);
     if (len_b > 0) memcpy(ss->data + len_a, str_b, len_b);
@@ -7981,13 +8644,12 @@ StradaValue* strada_concat_cstr_sv(const char *prefix, size_t prefix_len, Strada
      * combined length > UINT32_MAX wrapped `total` to a small value, undersized
      * the allocation, and the memcpy overran the heap. Mirrors the in-place
      * concat helpers' 4GB guard. */
-    size_t total64 = prefix_len + len_b;
-    if (total64 > UINT32_MAX) {
+    if (len_b > SIZE_MAX - prefix_len || prefix_len + len_b > UINT32_MAX) {
         if (pushed_cleanup) strada_cleanup_drain_to(cmark);
         fprintf(stderr, "strada: string concat exceeds 4GB limit\n");
         abort();
     }
-    uint32_t total = (uint32_t)total64;
+    uint32_t total = (uint32_t)(prefix_len + len_b);
     StradaString *ss = ss_new_uninit(total);
     if (prefix_len > 0) memcpy(ss->data, prefix, prefix_len);
     if (len_b > 0) memcpy(ss->data + prefix_len, str_b, len_b);
@@ -8072,13 +8734,12 @@ StradaValue* strada_concat_sv_cstr(StradaValue *a, const char *suffix, size_t su
         }
     }
 
-    size_t total64 = len_a + suffix_len;
-    if (total64 > UINT32_MAX) {
+    if (suffix_len > SIZE_MAX - len_a || len_a + suffix_len > UINT32_MAX) {
         if (pushed_cleanup) strada_cleanup_drain_to(cmark);
         fprintf(stderr, "strada: string concat exceeds 4GB limit\n");
         abort();
     }
-    uint32_t total = (uint32_t)total64;
+    uint32_t total = (uint32_t)(len_a + suffix_len);
     StradaString *ss = ss_new_uninit(total);
     if (len_a > 0) memcpy(ss->data, str_a, len_a);
     if (suffix_len > 0) memcpy(ss->data + len_a, suffix, suffix_len);
@@ -8112,13 +8773,13 @@ StradaValue* strada_concat_sv_cstr(StradaValue *a, const char *suffix, size_t su
 static StradaValue* strada_str_append_in_place(StradaValue *a, const char *str_b, size_t len_b,
                                                int is_self_alias, uint16_t b_flags, int b_utf8) {
     size_t len_a = STRADA_STR_BYTELEN(a);
-    size_t new_len = len_a + len_b;
-    if (new_len > UINT32_MAX) {
+    if (len_b > SIZE_MAX - len_a || len_a + len_b > UINT32_MAX) {
         fprintf(stderr,
-                "strada: string concat exceeds 4GB limit (%zu + %zu = %zu)\n",
-                len_a, len_b, new_len);
+                "strada: string concat exceeds 4GB limit (%zu + %zu)\n",
+                len_a, len_b);
         abort();
     }
+    size_t new_len = len_a + len_b;
     int was_ascii = STRADA_STR_IS_ASCII(a);
     int b_is_ascii = (b_flags & STRADA_SVf_ASCII) != 0;
     uint16_t sflags = (uint16_t)((was_ascii && b_is_ascii) ? STRADA_SVf_ASCII : 0);
@@ -8142,8 +8803,17 @@ static StradaValue* strada_str_append_in_place(StradaValue *a, const char *str_b
     size_t alias_offset = aliases_a ? (size_t)(str_b - (const char *)ss->data) : 0;
     size_t new_cap = len_a < 64 ? 128 : len_a * 2;
     if (new_cap < new_len + 1) new_cap = new_len + 1;
+    if (new_cap > SIZE_MAX - sizeof(StradaString)) {
+        fprintf(stderr, "strada: string concat exceeds allocation limit (%zu)\n", new_cap);
+        abort();
+    }
     utf8_cache_invalidate_pv(ss->data);
-    ss = realloc(ss, sizeof(StradaString) + new_cap);
+    StradaString *nss = realloc(ss, sizeof(StradaString) + new_cap);
+    if (!nss) {
+        fprintf(stderr, "strada: out of memory in string concat (%zu bytes)\n", new_cap);
+        abort();
+    }
+    ss = nss;
     if (aliases_a) str_b = (const char *)ss->data + alias_offset;
     if (len_b > 0) memcpy(ss->data + len_a, str_b, len_b);
     ss->data[new_len] = '\0';
@@ -8375,7 +9045,9 @@ StradaValue* strada_concat_multi(int nparts, ...) {
     typedef struct {
         const char *p;
         size_t len;
+        StradaValue *sv;       /* raw va_arg SV when kind == 1 */
         StradaValue *fetched;  /* tied FETCH result — decref'd after the copy */
+        int kind;
         int ascii;
         int utf8;
         char buf[40];
@@ -8393,17 +9065,17 @@ StradaValue* strada_concat_multi(int nparts, ...) {
 
     va_list ap;
     va_start(ap, nparts);
-    size_t total = 0;
-    int all_ascii = 1;
-    int any_utf8 = 0;
+    int any_dispatch = 0;
     for (int i = 0; i < nparts; i++) {
         CMPart *pt = &parts[i];
         pt->fetched = NULL;
+        pt->sv = NULL;
         pt->ascii = 1;
         pt->utf8 = 0;
         pt->p = "";
         pt->len = 0;
         int kind = va_arg(ap, int);
+        pt->kind = kind;
         if (kind != 1) {
             pt->p = va_arg(ap, const char *);
             pt->len = va_arg(ap, size_t);
@@ -8413,6 +9085,35 @@ StradaValue* strada_concat_multi(int nparts, ...) {
             }
         } else {
             StradaValue *v = va_arg(ap, StradaValue *);
+            pt->sv = v;
+            if (v && !STRADA_IS_TAGGED_INT(v) &&
+                (SV_IS_TIED(v) || SV_BLESSED(v) || v->type == STRADA_HASH ||
+                 v->type == STRADA_ARRAY || (v->type == STRADA_REF && v->value.ptr) ||
+                 v->type == STRADA_FILEHANDLE || v->type == STRADA_CLOSURE ||
+                 v->type == STRADA_CPOINTER)) {
+                any_dispatch = 1;
+            }
+        }
+    }
+    va_end(ap);
+
+    if (any_dispatch) {
+        for (int i = 0; i < nparts; i++) {
+            if (parts[i].kind == 1 && parts[i].sv && !STRADA_IS_TAGGED_INT(parts[i].sv)) {
+                strada_incref(parts[i].sv);
+                strada_cleanup_push(parts[i].sv);
+                pushed_cleanup = 1;
+            }
+        }
+    }
+
+    size_t total = 0;
+    int all_ascii = 1;
+    int any_utf8 = 0;
+    for (int i = 0; i < nparts; i++) {
+        CMPart *pt = &parts[i];
+        if (pt->kind == 1) {
+            StradaValue *v = pt->sv;
             if (v && !STRADA_IS_TAGGED_INT(v) && v->meta && v->meta->is_tied && v->meta->tied_obj
                 && v->type != STRADA_HASH && v->type != STRADA_ARRAY) {
                 pt->fetched = strada_tied_scalar_fetch(v);
@@ -8427,10 +9128,24 @@ StradaValue* strada_concat_multi(int nparts, ...) {
                 pt->p = pt->buf;
             } else if (v) {
                 if (v->type == STRADA_STR && v->value.pv && !SV_BLESSED(v)) {
-                    pt->p = v->value.pv;
-                    pt->len = STRADA_STR_BYTELEN(v);
-                    pt->ascii = STRADA_STR_IS_ASCII(v) ? 1 : 0;
-                    pt->utf8 = STRADA_STR_IS_UTF8(v) ? 1 : 0;
+                    if (any_dispatch) {
+                        StradaValue *sv_keep = strada_to_str_sv(v);
+                        if (sv_keep) {
+                            strada_cleanup_push(sv_keep);
+                            pushed_cleanup = 1;
+                            if (!STRADA_IS_TAGGED_INT(sv_keep) && sv_keep->type == STRADA_STR && sv_keep->value.pv) {
+                                pt->p = sv_keep->value.pv;
+                                pt->len = STRADA_STR_BYTELEN(sv_keep);
+                                pt->ascii = STRADA_STR_IS_ASCII(sv_keep) ? 1 : 0;
+                                pt->utf8 = STRADA_STR_IS_UTF8(sv_keep) ? 1 : 0;
+                            }
+                        }
+                    } else {
+                        pt->p = v->value.pv;
+                        pt->len = STRADA_STR_BYTELEN(v);
+                        pt->ascii = STRADA_STR_IS_ASCII(v) ? 1 : 0;
+                        pt->utf8 = STRADA_STR_IS_UTF8(v) ? 1 : 0;
+                    }
                 } else if (v->type == STRADA_INT) {
                     if (v->flags & STRADA_SVf_UV)
                         pt->len = (size_t)snprintf(pt->buf, sizeof(pt->buf), "%llu", (unsigned long long)(uint64_t)v->value.iv);
@@ -8468,9 +9183,13 @@ StradaValue* strada_concat_multi(int nparts, ...) {
         }
         if (!pt->ascii) all_ascii = 0;
         if (pt->utf8) any_utf8 = 1;
+        if (pt->len > SIZE_MAX - total) {
+            if (pushed_cleanup) strada_cleanup_drain_to(cmark);
+            fprintf(stderr, "strada: string concat exceeds size limit\n");
+            abort();
+        }
         total += pt->len;
     }
-    va_end(ap);
 
     /* StradaString.len is uint32_t — abort cleanly rather than truncate
      * (mirrors the concat/join 4GB guards). */
@@ -8878,11 +9597,17 @@ StradaValue* strada_substr_bytes(StradaValue *str, int64_t offset, int64_t lengt
 StradaValue* strada_substr_replace(StradaValue *str, int64_t offset, int64_t length,
                                     StradaValue *repl, StradaValue **out_removed) {
     int cmark = strada_cleanup_mark();
+    if (str && !STRADA_IS_TAGGED_INT(str)) {
+        strada_incref(str);
+        strada_cleanup_push(str);
+    }
+    if (repl && !STRADA_IS_TAGGED_INT(repl)) {
+        strada_incref(repl);
+        strada_cleanup_push(repl);
+    }
     if (str && !STRADA_IS_TAGGED_INT(str) && str->meta
         && str->meta->is_tied && str->meta->tied_obj
         && str->type != STRADA_HASH && str->type != STRADA_ARRAY) {
-        strada_incref(str);
-        strada_cleanup_push(str);
         StradaValue *str_fetched = strada_tied_scalar_fetch(str);
         if (str_fetched) strada_cleanup_push(str_fetched);
         str = str_fetched;
@@ -8901,12 +9626,21 @@ StradaValue* strada_substr_replace(StradaValue *str, int64_t offset, int64_t len
     char *owned_s = NULL;
     int src_utf8 = 0;
     int src_ascii = 1;
+    int repl_may_dispatch = (repl && !STRADA_IS_TAGGED_INT(repl) &&
+        (SV_NEEDS_STR_DISPATCH(repl) || SV_BLESSED(repl) || (repl->meta && repl->meta->is_tied)));
     if (str && !STRADA_IS_TAGGED_INT(str) && str->type == STRADA_STR && str->value.pv && !SV_NEEDS_STR_DISPATCH(str)) {
         s = str->value.pv;
         byte_len = STRADA_STR_BYTELEN(str);
         if (byte_len == 0 && s[0] != '\0') byte_len = strlen(s);
         src_utf8 = STRADA_STR_IS_UTF8(str) ? 1 : 0;
         src_ascii = STRADA_STR_IS_ASCII(str) ? 1 : (strada_detect_ascii_flag(s, byte_len) != 0);
+        if (repl_may_dispatch && byte_len > 0) {
+            owned_s = (char *)sr_xmalloc(byte_len + 1);
+            memcpy(owned_s, s, byte_len);
+            owned_s[byte_len] = '\0';
+            s = owned_s;
+            strada_cleanup_push(strada_cstruct_guard(owned_s));
+        }
     } else {
         s = strada_sv_raw_bytes(str, _tb, sizeof(_tb), &byte_len, &owned_s);
         if (owned_s) strada_cleanup_push(strada_cstruct_guard(owned_s));
@@ -8978,6 +9712,12 @@ StradaValue* strada_substr_replace(StradaValue *str, int64_t offset, int64_t len
 
     size_t removed_len = end_byte - start_byte;
     size_t suffix_len = byte_len - end_byte;
+    if (rlen > SIZE_MAX - 1 - start_byte || start_byte + rlen > SIZE_MAX - 1 - suffix_len
+        || start_byte + rlen + suffix_len > UINT32_MAX) {
+        strada_cleanup_drain_to(cmark);
+        fprintf(stderr, "strada: substr_replace exceeds 4GB limit\n");
+        abort();
+    }
     size_t new_len = start_byte + rlen + suffix_len;
     char *buf = (char *)malloc(new_len + 1);
     if (!buf) {
@@ -9097,6 +9837,10 @@ int64_t strada_index_sv(StradaValue *haystack_sv, const char *needle) {
 int64_t strada_index_sv2(StradaValue *haystack_sv, StradaValue *needle_sv, int64_t offset) {
     if (!haystack_sv || !needle_sv) return -1;
     int cmark = strada_cleanup_mark();
+    if (!STRADA_IS_TAGGED_INT(needle_sv)) {
+        strada_incref(needle_sv);
+        strada_cleanup_push(needle_sv);
+    }
     if (!STRADA_IS_TAGGED_INT(haystack_sv) && haystack_sv->meta
         && haystack_sv->meta->is_tied && haystack_sv->meta->tied_obj
         && haystack_sv->type != STRADA_HASH && haystack_sv->type != STRADA_ARRAY) {
@@ -9109,6 +9853,8 @@ int64_t strada_index_sv2(StradaValue *haystack_sv, StradaValue *needle_sv, int64
     const char *haystack;
     size_t haystack_len;
     int haystack_is_ascii = 0;
+    int needle_may_dispatch = (!STRADA_IS_TAGGED_INT(needle_sv) &&
+        (SV_NEEDS_STR_DISPATCH(needle_sv) || SV_BLESSED(needle_sv) || (needle_sv->meta && needle_sv->meta->is_tied)));
     /* Char-oriented iff substr would treat this string as characters, i.e.
      * non-ASCII AND UTF-8-flagged AND valid UTF-8. Mirrors strada_substr's
      * model so index offsets are in the same unit substr expects (see the
@@ -9123,6 +9869,13 @@ int64_t strada_index_sv2(StradaValue *haystack_sv, StradaValue *needle_sv, int64
         haystack_char_oriented = (!haystack_is_ascii
             && STRADA_STR_IS_UTF8(haystack_sv)
             && utf8_is_valid(haystack, haystack_len));
+        if (needle_may_dispatch && haystack_len > 0) {
+            haystack_tmp = (char *)sr_xmalloc(haystack_len + 1);
+            memcpy(haystack_tmp, haystack, haystack_len);
+            haystack_tmp[haystack_len] = '\0';
+            haystack = haystack_tmp;
+            strada_cleanup_push(strada_cstruct_guard(haystack_tmp));
+        }
     } else if (!STRADA_IS_TAGGED_INT(haystack_sv) && haystack_sv && (haystack_sv->type == STRADA_REF || SV_BLESSED(haystack_sv))
                && !SV_NEEDS_STR_DISPATCH(haystack_sv)) {
         haystack_tmp = strada_to_str(haystack_sv);
@@ -9215,6 +9968,12 @@ int strada_index_offset(const char *haystack, const char *needle, int offset) {
 int64_t strada_byte_index(StradaValue *haystack_sv, StradaValue *needle_sv, int64_t offset) {
     if (!haystack_sv || !needle_sv) return -1;
     int cmark = strada_cleanup_mark();
+    if (!STRADA_IS_TAGGED_INT(needle_sv)) {
+        strada_incref(needle_sv);
+        strada_cleanup_push(needle_sv);
+    }
+    int needle_may_dispatch = (!STRADA_IS_TAGGED_INT(needle_sv) &&
+        (SV_NEEDS_STR_DISPATCH(needle_sv) || SV_BLESSED(needle_sv) || (needle_sv->meta && needle_sv->meta->is_tied)));
     char _hb[256];
     char _nb[256];
     char *haystack_tmp = NULL;
@@ -9226,6 +9985,13 @@ int64_t strada_byte_index(StradaValue *haystack_sv, StradaValue *needle_sv, int6
         haystack = haystack_sv->value.pv;
         haystack_len = STRADA_STR_BYTELEN(haystack_sv);
         if (haystack_len == 0 && haystack[0] != '\0') haystack_len = strlen(haystack);
+        if (needle_may_dispatch && haystack_len > 0) {
+            haystack_tmp = (char *)sr_xmalloc(haystack_len + 1);
+            memcpy(haystack_tmp, haystack, haystack_len);
+            haystack_tmp[haystack_len] = '\0';
+            haystack = haystack_tmp;
+            strada_cleanup_push(strada_cstruct_guard(haystack_tmp));
+        }
     } else if (!STRADA_IS_TAGGED_INT(haystack_sv) && (haystack_sv->type == STRADA_REF || SV_BLESSED(haystack_sv))
                && !SV_NEEDS_STR_DISPATCH(haystack_sv)) {
         haystack_tmp = strada_to_str(haystack_sv);
@@ -9606,22 +10372,22 @@ StradaValue* strada_readline(void) {
     return r;
 }
 
-/* Reject format strings containing %n — the only directive that writes
- * through the format string. Bare %, %%, %s/%d/etc are scanned but allowed.
- * This is defense-in-depth: codegen normally emits a literal format from
- * source, but printf($user) would otherwise pass attacker data to vprintf. */
+/* Allowlist format string validator: only permit standard printf directives
+ * (flags, width, precision, standard length modifiers, and safe conversion
+ * specifiers). Rejects %n/%N and unknown flags/length modifiers (such as glibc
+ * %In, %Zn, %w32n) that denylists miss. */
 static int _strada_format_safe(const char *format) {
     if (!format) return 0;
     for (const char *p = format; *p; p++) {
         if (*p != '%') continue;
         p++;
-        if (*p == '\0') break;
+        if (*p == '\0') return 0;
         if (*p == '%') continue;  /* %% literal */
         /* Skip optional positional argument N$ */
         const char *q = p;
         while (*q >= '0' && *q <= '9') q++;
         if (q > p && *q == '$') p = q + 1;
-        /* Skip flags */
+        /* Skip standard flags only */
         while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' || *p == '\'') p++;
         /* Skip width (digits or * or *N$) */
         if (*p == '*') {
@@ -9644,10 +10410,22 @@ static int _strada_format_safe(const char *format) {
                 while (*p >= '0' && *p <= '9') p++;
             }
         }
-        /* Skip length modifiers (h, hh, l, ll, j, z, t, L, q) */
-        while (*p == 'h' || *p == 'l' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'L' || *p == 'q') p++;
-        if (*p == 'n' || *p == 'N') return 0;
-        if (*p == '\0') break;
+        /* Skip standard length modifiers (h, hh, l, ll, j, z, t, L, q) */
+        if (*p == 'h' || *p == 'l') {
+            char m = *p++;
+            if (*p == m) p++;
+        } else if (*p == 'j' || *p == 'z' || *p == 't' || *p == 'L' || *p == 'q') {
+            p++;
+        }
+        /* Strict allowlist of safe conversion specifiers */
+        switch (*p) {
+            case 'd': case 'i': case 'u': case 'o': case 'x': case 'X':
+            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+            case 'a': case 'A': case 'c': case 's': case 'p':
+                break;
+            default:
+                return 0;
+        }
     }
     return 1;
 }
@@ -10261,7 +11039,24 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
     const char *format = format_sv ? strada_sv_raw_bytes(format_sv, _tb, sizeof(_tb), &format_len, &owned_fmt) : NULL;
     if (!format) { free(owned_fmt); return strada_new_str(""); }
     int cmark = strada_cleanup_mark();
+    if (!site_plan && !owned_fmt && format != _tb && format_len > 0) {
+        if (format_len < sizeof(_tb)) {
+            memcpy(_tb, format, format_len);
+            _tb[format_len] = '\0';
+            format = _tb;
+        } else {
+            owned_fmt = (char *)malloc(format_len + 1);
+            if (!owned_fmt) return strada_new_str("");
+            memcpy(owned_fmt, format, format_len);
+            owned_fmt[format_len] = '\0';
+            format = owned_fmt;
+        }
+    }
     if (owned_fmt) strada_cleanup_push(strada_cstruct_guard(owned_fmt));
+    if (format_sv && !STRADA_IS_TAGGED_INT(format_sv)) {
+        strada_incref(format_sv);
+        strada_cleanup_push(format_sv);
+    }
 
     /* Growable heap output buffer — the old fixed 64KB stack buffer
      * silently truncated wider results (e.g. `%99999d`, long %s args).
@@ -10284,6 +11079,9 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
      * No throw point exists between its malloc and the converge free. */
     char *spec_res = NULL;
 
+    SpfPlan *active_tab_pl = NULL;
+    SpfPlan **active_tab_slot = NULL;
+
 /* NB: macro-locals use the spg_ prefix, NOT a leading double underscore.
  * `__used` (and friends like `__unused`) are reserved identifiers that macOS's
  * <sys/cdefs.h> actually #defines (`#define __used __attribute__((__used__))`),
@@ -10292,8 +11090,21 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
 #define SPRINTF_GROW(n) do { \
         size_t spg_need = (size_t)(n); \
         size_t spg_used = (size_t)(out - buffer); \
+        if (spg_need > SIZE_MAX - 1 - spg_used || spg_used + spg_need + 1 > (size_t)UINT32_MAX) { \
+            if (active_tab_pl) { \
+                STRADA_TRY_POP(); \
+                if (!*active_tab_slot) *active_tab_slot = active_tab_pl; \
+                else spf_plan_free(active_tab_pl); \
+                active_tab_pl = NULL; \
+            } \
+            strada_cleanup_drain_to(cmark); \
+            free(spec_res); \
+            return strada_new_str(""); \
+        } \
         if (spg_used + spg_need + 1 > buf_cap) { \
-            while (spg_used + spg_need + 1 > buf_cap) buf_cap *= 2; \
+            while (spg_used + spg_need + 1 > buf_cap) { \
+                buf_cap = (buf_cap > SIZE_MAX / 2) ? (spg_used + spg_need + 1) : (buf_cap * 2); \
+            } \
             char *spg_nb; \
             if (buf_guard) { \
                 spg_nb = realloc(buffer, buf_cap); \
@@ -10302,12 +11113,30 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
                 if (spg_nb) memcpy(spg_nb, buffer, spg_used); \
             } \
             if (!spg_nb) { \
+                if (active_tab_pl) { \
+                    STRADA_TRY_POP(); \
+                    if (!*active_tab_slot) *active_tab_slot = active_tab_pl; \
+                    else spf_plan_free(active_tab_pl); \
+                    active_tab_pl = NULL; \
+                } \
                 strada_cleanup_drain_to(cmark); \
                 free(spec_res); \
                 return strada_new_str(""); \
             } \
             if (!buf_guard) { \
                 buf_guard = (StradaValue*)malloc(sizeof(StradaValue)); \
+                if (!buf_guard) { \
+                    free(spg_nb); \
+                    if (active_tab_pl) { \
+                        STRADA_TRY_POP(); \
+                        if (!*active_tab_slot) *active_tab_slot = active_tab_pl; \
+                        else spf_plan_free(active_tab_pl); \
+                        active_tab_pl = NULL; \
+                    } \
+                    strada_cleanup_drain_to(cmark); \
+                    free(spec_res); \
+                    return strada_new_str(""); \
+                } \
                 buf_guard->flags = 0; \
                 buf_guard->struct_size = 0; \
                 buf_guard->meta = NULL; \
@@ -10344,6 +11173,7 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
         uint32_t flen = (uint32_t)STRADA_STR_BYTELEN(format_sv);
         if (flen == 0 && f[0]) flen = (uint32_t)strlen(f);
         SpfPlan *pl = site_plan ? __atomic_load_n(site_plan, __ATOMIC_ACQUIRE) : NULL;
+        SpfPlan **tab_slot = NULL;
         if (site_plan && !pl) {
             SpfPlan *np = spf_plan_build(f, flen, 0);
             if (np) {
@@ -10360,16 +11190,27 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
             uint32_t h = 5381 ^ flen;
             uint32_t hn = flen < 32 ? flen : 32;   /* memcmp verifies the rest */
             for (uint32_t fi = 0; fi < hn; fi++) h = ((h << 5) + h) ^ (uint8_t)f[fi];
-            SpfPlan **slot = &spf_plan_tab[h & (SPF_PLAN_SLOTS - 1)];
-            pl = *slot;
+            tab_slot = &spf_plan_tab[h & (SPF_PLAN_SLOTS - 1)];
+            pl = *tab_slot;
             if (!pl || pl->hash != h || pl->len != flen || memcmp(pl->fmt, f, flen) != 0) {
                 SpfPlan *np = spf_plan_build(f, flen, h);
-                if (np) { spf_plan_free(pl); *slot = np; pl = np; }
+                if (np) { spf_plan_free(pl); *tab_slot = np; pl = np; }
                 else pl = NULL;
             }
+            if (pl) *tab_slot = NULL; /* detach across arg evaluation */
         }
         if (pl && pl->simple) {
             int declined = 0;
+            int spf_threw = 0;
+            if (tab_slot) {
+                active_tab_pl = pl;
+                active_tab_slot = tab_slot;
+                if (setjmp(*STRADA_TRY_PUSH()) != 0) {
+                    STRADA_TRY_POP();
+                    spf_threw = 1;
+                    goto spf_plan_done;
+                }
+            }
             for (int oi = 0; oi < pl->nops && !declined; oi++) {
                 const SpfOp *op = &pl->ops[oi];
                 switch (op->kind) {
@@ -10429,6 +11270,17 @@ static StradaValue* strada_sprintf_sv_args_site(StradaValue *format_sv,
                         break;
                     }
                 }
+            }
+            if (tab_slot) STRADA_TRY_POP();
+        spf_plan_done:
+            if (tab_slot) {
+                active_tab_pl = NULL;
+                active_tab_slot = NULL;
+                if (!*tab_slot) *tab_slot = pl;
+                else spf_plan_free(pl);
+            }
+            if (spf_threw) {
+                strada_throw_value(strada_get_exception());
             }
             if (!declined) {
                 goto spf_finalize;
@@ -11262,10 +12114,19 @@ StradaValue* strada_sprintf_sv(StradaValue *format_sv, int arg_count, ...) {
                     StradaArray *av = a->value.av;
                     int n = av ? (int)strada_array_length(av) : 0;
                     for (int j = 0; j < n && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); j++) {
-                        arg_arr[collected++] = strada_array_get(av, j);
+                        StradaValue *el = strada_array_get(av, j);
+                        if (el && !STRADA_IS_TAGGED_INT(el)) {
+                            strada_incref(el);
+                            strada_cleanup_push(el);
+                        }
+                        arg_arr[collected++] = el;
                     }
                 }
             } else {
+                if (a && !STRADA_IS_TAGGED_INT(a)) {
+                    strada_incref(a);
+                    strada_cleanup_push(a);
+                }
                 arg_arr[collected++] = a;
             }
         }
@@ -11327,10 +12188,19 @@ StradaValue* strada_sprintf_site(StradaSprintfSite *site, const char *fmt, size_
                     StradaArray *av = a->value.av;
                     int n = av ? (int)strada_array_length(av) : 0;
                     for (int j = 0; j < n && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); j++) {
-                        arg_arr[collected++] = strada_array_get(av, j);
+                        StradaValue *el = strada_array_get(av, j);
+                        if (el && !STRADA_IS_TAGGED_INT(el)) {
+                            strada_incref(el);
+                            strada_cleanup_push(el);
+                        }
+                        arg_arr[collected++] = el;
                     }
                 }
             } else {
+                if (a && !STRADA_IS_TAGGED_INT(a)) {
+                    strada_incref(a);
+                    strada_cleanup_push(a);
+                }
                 arg_arr[collected++] = a;
             }
         }
@@ -11365,10 +12235,19 @@ StradaValue* strada_sprintf_sv_arr(StradaValue *format_sv, StradaValue *args_sv)
                     StradaArray *iav = e->value.av;
                     int m = iav ? (int)strada_array_length(iav) : 0;
                     for (int j = 0; j < m && collected < (int)(sizeof(arg_arr)/sizeof(arg_arr[0])); j++) {
-                        arg_arr[collected++] = strada_array_get(iav, j);
+                        StradaValue *el = strada_array_get(iav, j);
+                        if (el && !STRADA_IS_TAGGED_INT(el)) {
+                            strada_incref(el);
+                            strada_cleanup_push(el);
+                        }
+                        arg_arr[collected++] = el;
                     }
                 }
             } else {
+                if (e && !STRADA_IS_TAGGED_INT(e)) {
+                    strada_incref(e);
+                    strada_cleanup_push(e);
+                }
                 arg_arr[collected++] = e;
             }
         }
@@ -11600,16 +12479,17 @@ StradaValue* strada_read_file(StradaValue *fh) {
     }
 
     /* Read entire file (binary-safe) */
-    fseek(fh->value.fh, 0, SEEK_END);
+    if (fseek(fh->value.fh, 0, SEEK_END) != 0) return strada_new_undef();
     long size = ftell(fh->value.fh);
-    fseek(fh->value.fh, 0, SEEK_SET);
+    if (fseek(fh->value.fh, 0, SEEK_SET) != 0) return strada_new_undef();
     
-    if (size < 0 || size == LONG_MAX) {
+    if (size < 0 || size == LONG_MAX || (uint64_t)size > UINT32_MAX) {
         return strada_new_undef();
     }
     
-    char *content = sr_xmalloc(size + 1);
-    size_t read_size = fread(content, 1, size, fh->value.fh);
+    char *content = malloc((size_t)size + 1);
+    if (!content) return strada_new_undef();
+    size_t read_size = fread(content, 1, (size_t)size, fh->value.fh);
     content[read_size] = '\0';
     
     StradaValue *result = strada_new_str_len(content, read_size);
@@ -11666,6 +12546,19 @@ StradaValue* strada_read_line_max(StradaValue *fh, StradaValue *max_sv) {
         int slurp = 0;
         strada_get_irs(&irs, &irs_len, &slurp);
         int custom_irs = (!slurp && irs && irs_len > 0 && !(irs_len == 1 && irs[0] == '\n'));
+        char irs_stack[128];
+        char *irs_heap = NULL;
+        if (custom_irs) {
+            if (irs_len <= sizeof(irs_stack)) {
+                memcpy(irs_stack, irs, irs_len);
+                irs = irs_stack;
+            } else {
+                irs_heap = (char *)malloc(irs_len);
+                if (!irs_heap) return strada_new_undef();
+                memcpy(irs_heap, irs, irs_len);
+                irs = irs_heap;
+            }
+        }
         if (!slurp && !custom_irs && max == 0) {
             /* the common <$fh>: getline() finds the newline with memchr over
              * stdio's buffer (the getc loop below costs ~12 instructions per
@@ -11673,13 +12566,15 @@ StradaValue* strada_read_line_max(StradaValue *fh, StradaValue *max_sv) {
             char *gl = NULL;
             size_t glcap = 0;
             FILE *glf = fh->value.fh;
-            /* A pipe, terminal or FIFO can block: hand the lock over. glf is
-             * not touched after getline returns (another thread may have
-             * closed the handle; fclose waits for the stream lock). */
+            /* Retain glf while un-GIL'd across blocking getline so a concurrent
+             * close() cannot destroy the FILE* underneath us. */
             int gl_blk = fh_may_block(glf);
+            int gl_ret = (gl_blk && strada_threading_active) ? 1 : 0;
+            if (gl_ret) shared_handle_retain(glf);
             if (gl_blk) io_block_enter(fh);
             ssize_t gn = getline(&gl, &glcap, glf);
             if (gl_blk) io_block_leave(fh);
+            if (gl_ret && shared_handle_release(glf)) strada_close_fh_meta(glf);
             if (gn < 0) { free(gl); return strada_new_undef(); }
             if (gn > 0 && gl[gn - 1] == '\n') gn--;
             if ((size_t)gn > UINT32_MAX) { free(gl); strada_str_oom_abort((size_t)gn); }
@@ -11690,19 +12585,21 @@ StradaValue* strada_read_line_max(StradaValue *fh, StradaValue *max_sv) {
         size_t cap = 4096;
         size_t len = 0;
         char *buf = (char*)malloc(cap);
-        if (!buf) return strada_new_undef();
+        if (!buf) { free(irs_heap); return strada_new_undef(); }
         int c = 0;
         FILE *fp = fh->value.fh;
-        /* irs points at this thread's own record separator; fh is pinned */
         int rl_blk = fh_may_block(fp);
+        int rl_ret = (rl_blk && strada_threading_active) ? 1 : 0;
+        if (rl_ret) shared_handle_retain(fp);
         if (rl_blk) io_block_enter(fh);
         flockfile(fp);
         while ((max == 0 || len < max) && (c = getc_unlocked(fp)) != EOF) {
             if (!slurp && !custom_irs && c == '\n') break;
             if (len + 1 >= cap) {
+                if (cap > SIZE_MAX / 2) { funlockfile(fp); if (rl_blk) io_block_leave(fh); if (rl_ret && shared_handle_release(fp)) strada_close_fh_meta(fp); free(irs_heap); free(buf); return strada_new_undef(); }
                 cap *= 2;
                 char *nb = (char*)realloc(buf, cap);
-                if (!nb) { funlockfile(fp); if (rl_blk) io_block_leave(fh); free(buf); return strada_new_undef(); }
+                if (!nb) { funlockfile(fp); if (rl_blk) io_block_leave(fh); if (rl_ret && shared_handle_release(fp)) strada_close_fh_meta(fp); free(irs_heap); free(buf); return strada_new_undef(); }
                 buf = nb;
             }
             buf[len++] = (char)c;
@@ -11712,6 +12609,8 @@ StradaValue* strada_read_line_max(StradaValue *fh, StradaValue *max_sv) {
         }
         funlockfile(fp);
         if (rl_blk) io_block_leave(fh);
+        if (rl_ret && shared_handle_release(fp)) strada_close_fh_meta(fp);
+        free(irs_heap);
         if (len == 0 && (slurp || custom_irs || c == EOF)) {
             free(buf);
             return strada_new_undef();
@@ -11870,10 +12769,34 @@ StradaValue* strada_read_file_n(StradaValue *fh, int64_t n) {
         return strada_new_undef();
     }
     if (n <= 0) return strada_new_str("");
-    char *buf = sr_xmalloc((size_t)n + 1);
-    size_t got = fread(buf, 1, (size_t)n, fh->value.fh);
-    buf[got] = '\0';
-    StradaValue *result = strada_new_str_len(buf, got);
+    uint64_t want = (uint64_t)n;
+    if (want > (uint64_t)UINT32_MAX) want = (uint64_t)UINT32_MAX;
+    size_t cap = want < 65536 ? (size_t)want + 1 : 65536;
+    char *buf = malloc(cap);
+    if (!buf) return strada_new_undef();
+    size_t total = 0;
+    while ((uint64_t)total < want) {
+        size_t left = (size_t)(want - (uint64_t)total);
+        if (total + 1 >= cap) {
+            size_t next_cap = (cap > SIZE_MAX / 2) ? (size_t)want + 1 : cap * 2;
+            if (next_cap > (size_t)want + 1) next_cap = (size_t)want + 1;
+            if (next_cap <= cap) break;
+            char *nb = realloc(buf, next_cap);
+            if (!nb) {
+                free(buf);
+                return strada_new_undef();
+            }
+            buf = nb;
+            cap = next_cap;
+        }
+        size_t room = cap - 1 - total;
+        size_t chunk = (left < room) ? left : room;
+        size_t got = fread(buf + total, 1, chunk, fh->value.fh);
+        total += got;
+        if (got < chunk) break;
+    }
+    buf[total] = '\0';
+    StradaValue *result = strada_new_str_len(buf, total);
     free(buf);
     return result;
 }
@@ -11884,14 +12807,19 @@ StradaValue* strada_read_file_n(StradaValue *fh, int64_t n) {
 static int64_t strada_fwrite_sv_impl(StradaValue *fh, StradaValue *data, int64_t n, int has_limit) {
     if (!fh || STRADA_IS_TAGGED_INT(fh) || fh->type != STRADA_FILEHANDLE || !fh->value.fh) return 0;
     if (has_limit && n <= 0) return 0;
+    int cm = strada_cleanup_mark();
+    strada_incref(fh);
+    strada_cleanup_push(fh);
     char _tb[128];
     size_t len = 0;
     char *owned = NULL;
     const char *bytes = data ? strada_sv_raw_bytes(data, _tb, sizeof(_tb), &len, &owned) : "";
     if (!bytes) len = 0;
     if (has_limit && (uint64_t)n < (uint64_t)len) len = (size_t)n;
-    size_t written = len > 0 ? fwrite(bytes, 1, len, fh->value.fh) : 0;
+    FILE *fp = (fh->type == STRADA_FILEHANDLE) ? fh->value.fh : NULL;
+    size_t written = (len > 0 && fp) ? fwrite(bytes, 1, len, fp) : 0;
     free(owned);
+    strada_cleanup_drain_to(cm);
     return (int64_t)written;
 }
 
@@ -12128,14 +13056,20 @@ void strada_spew_fh(StradaValue *fh_sv, StradaValue *content_sv) {
         return;
     }
 
-    FILE *f = fh_sv->value.fh;
+    int cm = strada_cleanup_mark();
+    strada_incref(fh_sv);
+    strada_cleanup_push(fh_sv);
     char _tb[256];
     size_t len = 0;
     char *owned = NULL;
     const char *content = strada_sv_raw_bytes(content_sv, _tb, sizeof(_tb), &len, &owned);
-    if (len > 0) fwrite(content, 1, len, f);
-    strada_fh_writeback_sync(f);
+    FILE *f = (fh_sv->type == STRADA_FILEHANDLE) ? fh_sv->value.fh : NULL;
+    if (f) {
+        if (len > 0) fwrite(content, 1, len, f);
+        strada_fh_writeback_sync(f);
+    }
     free(owned);
+    strada_cleanup_drain_to(cm);
 }
 
 /* Write content to a raw file descriptor (binary-safe, retries on EINTR) */
@@ -12523,6 +13457,7 @@ StradaValue* strada_dumper_str(StradaValue *sv) {
     size_t cap = 256;
     size_t len = 0;
     char *buf = malloc(cap);
+    if (!buf) return strada_new_str("");
     buf[0] = '\0';
 
     StradaValue *path[STRADA_DEEP_STRUCT_MAX_DEPTH];
@@ -13546,9 +14481,9 @@ void strada_die_sv(StradaValue *msg) {
     } else {
         heap_buf = (char*)malloc(out_len + 1);
         if (!heap_buf) {
-            out_len = sizeof(stack_buf) - 1;
-            memcpy(stack_buf, raw_msg, out_len);
-            stack_buf[out_len] = '\0';
+            size_t cpy = (blen < sizeof(stack_buf) - 1) ? blen : (sizeof(stack_buf) - 1);
+            if (cpy > 0) memcpy(stack_buf, raw_msg, cpy);
+            stack_buf[cpy] = '\0';
         } else {
             if (blen > 0) memcpy(heap_buf, raw_msg, blen);
             if (lsz > 0) memcpy(heap_buf + blen, locbuf, lsz);
@@ -13774,6 +14709,10 @@ StradaValue* strada_socket_create(void) {
 
     // Allocate buffered socket structure
     StradaSocketBuffer *buf = malloc(sizeof(StradaSocketBuffer));
+    if (!buf) {
+        close(sockfd);
+        return strada_new_undef();
+    }
     buf->fd = sockfd;
     buf->read_pos = 0;
     buf->read_len = 0;
@@ -13915,6 +14854,10 @@ StradaValue* strada_socket_accept(StradaValue *sock) {
 
     // Allocate buffered socket structure for client
     StradaSocketBuffer *buf = malloc(sizeof(StradaSocketBuffer));
+    if (!buf) {
+        close(client_fd);
+        return strada_new_undef();
+    }
     buf->fd = client_fd;
     buf->read_pos = 0;
     buf->read_len = 0;
@@ -14134,6 +15077,10 @@ StradaValue* strada_socket_server_host(const char *host, int port, int backlog) 
     if (fd < 0) return strada_new_undef();
 
     StradaSocketBuffer *buf = malloc(sizeof(StradaSocketBuffer));
+    if (!buf) {
+        close(fd);
+        return strada_new_undef();
+    }
     buf->fd = fd;
     buf->read_pos = 0;
     buf->read_len = 0;
@@ -14174,16 +15121,30 @@ StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms) {
         return strada_new_array();
     }
 
-    int count = (int)arr->size;
-
-    if (count == 0) {
+    size_t count_sz = arr->size;
+    if (count_sz == 0) {
         return strada_new_array();
+    }
+    if (count_sz > (size_t)INT_MAX) count_sz = (size_t)INT_MAX;
+    int count = (int)count_sz;
+
+    /* Snapshot and pin all socket elements before releasing the GIL in poll(). */
+    StradaValue **snap = (StradaValue **)sr_xmalloc((size_t)count * sizeof(StradaValue *));
+    for (int i = 0; i < count; i++) {
+        snap[i] = arr->elements[arr->head + i];
+        if (snap[i] && !STRADA_IS_TAGGED_INT(snap[i])) strada_incref(snap[i]);
     }
 
     struct pollfd stack_pfds[64];
     struct pollfd *pfds = (count <= 64)
         ? stack_pfds : (struct pollfd *)malloc((size_t)count * sizeof(struct pollfd));
-    if (!pfds) return strada_new_array();
+    if (!pfds) {
+        for (int i = 0; i < count; i++) {
+            if (snap[i] && !STRADA_IS_TAGGED_INT(snap[i])) strada_decref(snap[i]);
+        }
+        free(snap);
+        return strada_new_array();
+    }
 
     nfds_t active_fds = 0;
     int any_buffered = 0;
@@ -14194,7 +15155,7 @@ StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms) {
         pfds[i].fd = -1;
         pfds[i].events = POLLIN;
         pfds[i].revents = 0;
-        StradaValue *sock = arr->elements[arr->head + i];
+        StradaValue *sock = snap[i];
         if (sock && !STRADA_IS_TAGGED_INT(sock) && sock->type == STRADA_SOCKET && sock->value.sock) {
             if (sock->value.sock->read_len > sock->value.sock->read_pos) {
                 any_buffered = 1;
@@ -14208,6 +15169,10 @@ StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms) {
 
     if (active_fds == 0 && !any_buffered) {
         if (pfds != stack_pfds) free(pfds);
+        for (int i = 0; i < count; i++) {
+            if (snap[i] && !STRADA_IS_TAGGED_INT(snap[i])) strada_decref(snap[i]);
+        }
+        free(snap);
         return strada_new_array();
     }
 
@@ -14226,7 +15191,7 @@ StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms) {
 
     if (result > 0 || any_buffered) {
         for (int i = 0; i < count; i++) {
-            StradaValue *sock = arr->elements[arr->head + i];
+            StradaValue *sock = snap[i];
             if (sock && !STRADA_IS_TAGGED_INT(sock) && sock->type == STRADA_SOCKET && sock->value.sock) {
                 int buf_ready = (sock->value.sock->read_len > sock->value.sock->read_pos);
                 int fd_ready = (result > 0 && pfds[i].fd >= 0
@@ -14239,6 +15204,10 @@ StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms) {
     }
 
     if (pfds != stack_pfds) free(pfds);
+    for (int i = 0; i < count; i++) {
+        if (snap[i] && !STRADA_IS_TAGGED_INT(snap[i])) strada_decref(snap[i]);
+    }
+    free(snap);
     return ready;
 }
 
@@ -14285,25 +15254,39 @@ StradaValue* strada_select_fds(StradaValue *fds, int timeout_ms) {
     if (!arr) {
         return strada_new_array();
     }
-    int count = (int)arr->size;
-
-    if (count == 0) {
+    size_t count_sz = arr->size;
+    if (count_sz == 0) {
         return strada_new_array();
+    }
+    if (count_sz > (size_t)INT_MAX) count_sz = (size_t)INT_MAX;
+    int count = (int)count_sz;
+
+    int cm = strada_cleanup_mark();
+    StradaValue *snap = strada_new_array();
+    strada_cleanup_push(snap);
+    for (int i = 0; i < count; i++) {
+        strada_array_push(snap->value.av, arr->elements[arr->head + i]);
     }
 
     struct pollfd stack_pfds[64];
     struct pollfd *pfds = (count <= 64)
         ? stack_pfds : (struct pollfd *)malloc((size_t)count * sizeof(struct pollfd));
-    if (!pfds) return strada_new_array();
+    if (!pfds) {
+        strada_cleanup_drain_to(cm);
+        return strada_new_array();
+    }
+    if (pfds != stack_pfds) {
+        strada_cleanup_push(strada_cstruct_guard(pfds));
+    }
 
     nfds_t active_fds = 0;
 
-    /* Add all fds to the pollfd array */
+    /* Add all fds to the pollfd array (from pinned snapshot) */
     for (int i = 0; i < count; i++) {
         pfds[i].fd = -1;
         pfds[i].events = POLLIN;
         pfds[i].revents = 0;
-        StradaValue *fdval = arr->elements[arr->head + i];
+        StradaValue *fdval = snap->value.av->elements[i];
         if (fdval) {
             int fd = (!STRADA_IS_TAGGED_INT(fdval) && fdval->type == STRADA_SOCKET && fdval->value.sock)
                 ? fdval->value.sock->fd : (int)strada_to_int(fdval);
@@ -14315,7 +15298,7 @@ StradaValue* strada_select_fds(StradaValue *fds, int timeout_ms) {
     }
 
     if (active_fds == 0) {
-        if (pfds != stack_pfds) free(pfds);
+        strada_cleanup_drain_to(cm);
         return strada_new_array();
     }
 
@@ -14339,7 +15322,7 @@ StradaValue* strada_select_fds(StradaValue *fds, int timeout_ms) {
         }
     }
 
-    if (pfds != stack_pfds) free(pfds);
+    strada_cleanup_drain_to(cm);
     return ready;
 }
 
@@ -14370,6 +15353,10 @@ StradaValue* strada_udp_socket(void) {
     setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     StradaSocketBuffer *buf = malloc(sizeof(StradaSocketBuffer));
+    if (!buf) {
+        close(sockfd);
+        return strada_new_undef();
+    }
     buf->fd = sockfd;
     buf->read_pos = 0;
     buf->read_len = 0;
@@ -14440,6 +15427,7 @@ StradaValue* strada_udp_recvfrom(StradaValue *sock, int max_len) {
     char *buffer = malloc(cap + 1);
     if (!buffer) return strada_new_undef();
     struct sockaddr_storage sender_addr;
+    memset(&sender_addr, 0, sizeof(sender_addr));
     socklen_t sender_len = sizeof(sender_addr);
 
     int udp_fd = sock->value.sock->fd;
@@ -14465,7 +15453,7 @@ StradaValue* strada_udp_recvfrom(StradaValue *sock, int max_len) {
     char ip_str[INET6_ADDRSTRLEN];
     ip_str[0] = '\0';
     int sport = 0;
-    if (sender_addr.ss_family == AF_INET6) {
+    if (sender_addr.ss_family == AF_INET6 && sender_len >= (socklen_t)sizeof(struct sockaddr_in6)) {
         struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&sender_addr;
         sport = ntohs(s6->sin6_port);
         if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
@@ -14475,7 +15463,7 @@ StradaValue* strada_udp_recvfrom(StradaValue *sock, int max_len) {
         } else {
             inet_ntop(AF_INET6, &s6->sin6_addr, ip_str, sizeof(ip_str));
         }
-    } else {
+    } else if (sender_addr.ss_family == AF_INET && sender_len >= (socklen_t)sizeof(struct sockaddr_in)) {
         struct sockaddr_in *s4 = (struct sockaddr_in *)&sender_addr;
         sport = ntohs(s4->sin_port);
         inet_ntop(AF_INET, &s4->sin_addr, ip_str, sizeof(ip_str));
@@ -15914,8 +16902,22 @@ static char* pcre2_do_substitute_len2(const char *str, size_t subject_length, in
     }
 
     /* Allocate output buffer and run substitute for real */
+    if (outlength >= SIZE_MAX - 1) {
+        free(processed_repl);
+        strada_md_release(match_data);
+        strada_regex_subject_utf8 = saved_subj_utf8;
+        if (out_len) *out_len = subject_length;
+        return regex_dup_len(str, slen);
+    }
     outlength += 1; /* for null terminator */
     PCRE2_UCHAR *output = malloc(outlength);
+    if (!output) {
+        free(processed_repl);
+        strada_md_release(match_data);
+        strada_regex_subject_utf8 = saved_subj_utf8;
+        if (out_len) *out_len = subject_length;
+        return regex_dup_len(str, slen);
+    }
 
     /* Remove OVERFLOW_LENGTH for the real call */
     sub_options &= ~PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
@@ -15938,6 +16940,11 @@ static char* pcre2_do_substitute_len2(const char *str, size_t subject_length, in
 
     /* pcre2_substitute outputs a null-terminated string, outlength = number of code units written (not including null) */
     char *result = malloc(outlength + 1);
+    if (!result) {
+        free(output);
+        if (out_len) *out_len = subject_length;
+        return regex_dup_len(str, slen);
+    }
     memcpy(result, output, outlength);
     result[outlength] = '\0';
     free(output);
@@ -16289,7 +17296,9 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
             : strada_new_str_len(src, src_len);
     }
 
-    size_t buf_cap = src_len * 2 + 256;
+    size_t buf_cap = (src_len <= 1073741824ULL) ? (src_len * 2 + 256) : (src_len + 256);
+    if (buf_cap > UINT32_MAX) buf_cap = UINT32_MAX;
+    if (buf_cap < 256) buf_cap = 256;
     char *buf = sr_xmalloc(buf_cap);
     StradaValue *buf_guard = strada_cstruct_guard(buf);
     strada_cleanup_push(buf_guard);
@@ -16306,8 +17315,13 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
 
         /* Append pre-match text */
         size_t pre_len = (size_t)(mstart - (int64_t)offset);
-        if (bpos + pre_len + 1 >= buf_cap) {
-            buf_cap = (bpos + pre_len) * 2 + 256;
+        if (pre_len > SIZE_MAX - 1 - bpos || bpos + pre_len > UINT32_MAX) {
+            strada_cleanup_drain_to(0);
+            strada_str_oom_abort(UINT32_MAX);
+        }
+        if (bpos + pre_len + 1 > buf_cap) {
+            size_t need = bpos + pre_len;
+            buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
             char *nb = realloc(buf, buf_cap);
             if (!nb) {
                 buf_guard->value.ptr = NULL;
@@ -16330,8 +17344,16 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
         const char *repl = rsv ? strada_sv_raw_bytes_flags(rsv, _rtb, sizeof(_rtb), &rlen, &repl_owned, &ru8) : "";
         if (!repl) { repl = ""; rlen = 0; }
         if (ru8) any_repl_utf8 = 1;
-        if (bpos + rlen + 1 >= buf_cap) {
-            buf_cap = (bpos + rlen) * 2 + 256;
+        if (rlen > SIZE_MAX - 1 - bpos || bpos + rlen > UINT32_MAX) {
+            free(repl_owned);
+            buf_guard->value.ptr = NULL;
+            strada_cleanup_pop_decref(buf_guard);
+            free(buf);
+            strada_str_oom_abort(UINT32_MAX);
+        }
+        if (bpos + rlen + 1 > buf_cap) {
+            size_t need = bpos + rlen;
+            buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
             char *nb = realloc(buf, buf_cap);
             if (!nb) {
                 buf_guard->value.ptr = NULL;
@@ -16352,8 +17374,15 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
 
     /* Append remainder */
     size_t rem = (src_len >= offset) ? src_len - offset : 0;
-    if (bpos + rem + 1 >= buf_cap) {
-        buf_cap = (bpos + rem) * 2 + 256;
+    if (rem > SIZE_MAX - 1 - bpos || bpos + rem > UINT32_MAX) {
+        buf_guard->value.ptr = NULL;
+        strada_cleanup_pop_decref(buf_guard);
+        free(buf);
+        strada_str_oom_abort(UINT32_MAX);
+    }
+    if (bpos + rem + 1 > buf_cap) {
+        size_t need = bpos + rem;
+        buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
         char *nb = realloc(buf, buf_cap);
         if (!nb) {
             buf_guard->value.ptr = NULL;
@@ -16620,7 +17649,9 @@ static char* regex_preprocess_pattern(const char *pattern, const char *flags) {
 
     /* Allocate buffer (worst case: \s becomes 13 chars "[ \t\n\r\f\v]") */
     size_t len = strlen(pattern);
+    if (len > (SIZE_MAX - 1) / 15) return NULL;
     char *result = malloc(len * 15 + 1);
+    if (!result) return NULL;
     char *out = result;
 
     int escaped = 0;
@@ -16794,8 +17825,9 @@ static regex_t *regex_cache_compile_posix(const char *pattern, const char *flags
     if (cached) return cached;
 
     char *processed = regex_preprocess_pattern(pattern, flags);
+    if (!processed) return NULL;
     regex_t rx;
-    int result = regcomp(&rx, processed, cflags);
+    int result = regcomp(&rx, processed[0] ? processed : "a{0}", cflags);
     free(processed);
     if (result != 0) return NULL;
 
@@ -16815,11 +17847,17 @@ static void regex_cache_cleanup(void) {
 }
 
 StradaValue* strada_regex_compile(const char *pattern, const char *flags) {
+    if (!pattern) return strada_new_undef();
     regex_t *rx = malloc(sizeof(regex_t));
+    if (!rx) return strada_new_undef();
     int cflags = regex_get_cflags(flags);
     char *processed = regex_preprocess_pattern(pattern, flags);
+    if (!processed) {
+        free(rx);
+        return strada_new_undef();
+    }
 
-    int result = regcomp(rx, processed, cflags);
+    int result = regcomp(rx, processed[0] ? processed : "a{0}", cflags);
     free(processed);
     if (result != 0) {
         free(rx);
@@ -16968,7 +18006,9 @@ int strada_regex_match_with_capture(const char *str, const char *pattern, const 
 
     size_t subject_len = strada_regex_subject_length(str);
     size_t nmatch = rx->re_nsub + 1;
+    if (nmatch > SIZE_MAX / sizeof(regmatch_t)) return 0;
     regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
+    if (!matches) return 0;
 
     int matched = (regexec(rx, str, nmatch, matches, 0) == 0);
     if (matched) {
@@ -16994,7 +18034,9 @@ int strada_regex_match_global(const char *str, const char *pattern, const char *
     if (*pos > subject_len) return 0;
 
     size_t nmatch = rx->re_nsub + 1;
+    if (nmatch > SIZE_MAX / sizeof(regmatch_t)) return 0;
     regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
+    if (!matches) return 0;
     int eflags = (*pos > 0) ? REG_NOTBOL : 0;
     int matched = (regexec(rx, str + *pos, nmatch, matches, eflags) == 0);
     if (matched) {
@@ -17410,7 +18452,9 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
     StradaArray *rarr = replacements->value.av;
     if (marr->size == 0) return strada_regex_new_capture(src, src_len);
 
-    size_t buf_cap = src_len * 2 + 256;
+    size_t buf_cap = (src_len <= 1073741824ULL) ? (src_len * 2 + 256) : (src_len + 256);
+    if (buf_cap > UINT32_MAX) buf_cap = UINT32_MAX;
+    if (buf_cap < 256) buf_cap = 256;
     char *buf = sr_xmalloc(buf_cap);
     StradaValue *buf_guard = strada_cstruct_guard(buf);
     strada_cleanup_push(buf_guard);
@@ -17426,8 +18470,15 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
         if (mstart < (int64_t)offset || mend < mstart || (size_t)mend > src_len) continue;
 
         size_t pre_len = (size_t)(mstart - (int64_t)offset);
-        if (bpos + pre_len + 1 >= buf_cap) {
-            buf_cap = (bpos + pre_len) * 2 + 256;
+        if (pre_len > SIZE_MAX - 1 - bpos || bpos + pre_len > UINT32_MAX) {
+            buf_guard->value.ptr = NULL;
+            strada_cleanup_pop_decref(buf_guard);
+            free(buf);
+            strada_str_oom_abort(UINT32_MAX);
+        }
+        if (bpos + pre_len + 1 > buf_cap) {
+            size_t need = bpos + pre_len;
+            buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
             buf = sr_xrealloc(buf, buf_cap);
             buf_guard->value.ptr = buf;
         }
@@ -17442,8 +18493,16 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
         const char *repl = rsv ? strada_sv_raw_bytes_flags(rsv, _rtb, sizeof(_rtb), &rlen, &repl_owned, &ru8) : "";
         if (!repl) { repl = ""; rlen = 0; }
         if (ru8) any_repl_utf8 = 1;
-        if (bpos + rlen + 1 >= buf_cap) {
-            buf_cap = (bpos + rlen) * 2 + 256;
+        if (rlen > SIZE_MAX - 1 - bpos || bpos + rlen > UINT32_MAX) {
+            free(repl_owned);
+            buf_guard->value.ptr = NULL;
+            strada_cleanup_pop_decref(buf_guard);
+            free(buf);
+            strada_str_oom_abort(UINT32_MAX);
+        }
+        if (bpos + rlen + 1 > buf_cap) {
+            size_t need = bpos + rlen;
+            buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
             buf = sr_xrealloc(buf, buf_cap);
             buf_guard->value.ptr = buf;
         }
@@ -17455,8 +18514,15 @@ StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, St
     }
 
     size_t rem = (src_len >= offset) ? src_len - offset : 0;
-    if (bpos + rem + 1 >= buf_cap) {
-        buf_cap = (bpos + rem) * 2 + 256;
+    if (rem > SIZE_MAX - 1 - bpos || bpos + rem > UINT32_MAX) {
+        buf_guard->value.ptr = NULL;
+        strada_cleanup_pop_decref(buf_guard);
+        free(buf);
+        strada_str_oom_abort(UINT32_MAX);
+    }
+    if (bpos + rem + 1 > buf_cap) {
+        size_t need = bpos + rem;
+        buf_cap = (need <= (SIZE_MAX - 256) / 2) ? (need * 2 + 256) : (need + 1);
         buf = sr_xrealloc(buf, buf_cap);
         buf_guard->value.ptr = buf;
     }
@@ -17537,7 +18603,9 @@ StradaArray* strada_regex_capture(const char *str, const char *pattern) {
     if (!rx) return captures;
 
     size_t nmatch = rx->re_nsub + 1;
+    if (nmatch > SIZE_MAX / sizeof(regmatch_t)) return captures;
     regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
+    if (!matches) return captures;
 
     if (regexec(rx, str, nmatch, matches, 0) == 0) {
         for (size_t i = 0; i < nmatch; i++) {
@@ -17791,6 +18859,8 @@ static void cc_reclaim_watch_end(CCReclaimWatch *watch) {
 }
 #endif
 
+static void strada_channel_destroy_raw(StradaChannel *ch);
+
 static StradaValue* strada_run_destroy_guarded(StradaValue *obj) {
     char *prev_exc_msg = strada_exception_msg;
     StradaValue *prev_exc_val = strada_exception_value;
@@ -17936,14 +19006,12 @@ void strada_free_value(StradaValue *sv) {
      * other mutator threads freeing buffered candidates while a collector is
      * waiting in cc_stw must still drop their cc_roots slot under cc_stw_mutex,
      * otherwise the collector wakes and walks a freed root pointer. */
-    if (!did_forget_weak && !cc_self_collecting
-        && (sv->type == STRADA_ARRAY || sv->type == STRADA_HASH || sv->type == STRADA_REF
-            || sv->type == STRADA_CLOSURE || sv->type == STRADA_CELL))
+    if (!did_forget_weak && !cc_self_collecting)
         cc_forget(sv);
 #endif
 
     /* Notify any weak references pointing to this value BEFORE freeing */
-    if (!did_forget_weak && weak_registry_has_entries)
+    if (!did_forget_weak && __atomic_load_n(&weak_registry_has_entries, __ATOMIC_ACQUIRE))
         strada_weak_registry_remove_target(sv);
 
     if (sv->meta && sv->meta->blessed_package) {
@@ -18148,27 +19216,7 @@ void strada_free_value(StradaValue *sv) {
             break;
         case STRADA_CHANNEL:
             if (sv->value.ptr && shared_handle_release(sv->value.ptr)) {
-                StradaChannel *ch = (StradaChannel*)sv->value.ptr;
-                /* Close channel first to wake any waiting threads */
-                pthread_mutex_lock(&ch->mutex);
-                ch->closed = 1;
-                pthread_cond_broadcast(&ch->not_empty);
-                pthread_cond_broadcast(&ch->not_full);
-                pthread_mutex_unlock(&ch->mutex);
-
-                /* Free all queued items */
-                StradaChannelNode *node = ch->head;
-                while (node) {
-                    StradaChannelNode *next = node->next;
-                    if (node->value) strada_decref(node->value);
-                    free(node);
-                    node = next;
-                }
-
-                pthread_mutex_destroy(&ch->mutex);
-                pthread_cond_destroy(&ch->not_empty);
-                pthread_cond_destroy(&ch->not_full);
-                free(ch);
+                strada_channel_destroy_raw((StradaChannel*)sv->value.ptr);
             }
             break;
         case STRADA_ATOMIC:
@@ -18363,9 +19411,8 @@ static void cc_collectwhite_enqueue(StradaValue *s);
 static inline void cc_work_push(StradaValue *sv) {
     if (cc_work_len == cc_work_cap) {
         size_t nc = cc_work_cap ? cc_work_cap * 2 : 256;
-        StradaValue **p = (StradaValue **)realloc(cc_work, nc * sizeof(StradaValue *));
-        if (!p) return;
-        cc_work = p;
+        if (nc > SIZE_MAX / sizeof(StradaValue *)) { fprintf(stderr, "strada: cc_work overflow\n"); abort(); }
+        cc_work = (StradaValue **)sr_xrealloc(cc_work, nc * sizeof(StradaValue *));
         cc_work_cap = nc;
     }
     cc_work[cc_work_len++] = sv;
@@ -18374,9 +19421,8 @@ static inline void cc_work_push(StradaValue *sv) {
 static inline void cc_black_work_push(StradaValue *sv) {
     if (cc_black_work_len == cc_black_work_cap) {
         size_t nc = cc_black_work_cap ? cc_black_work_cap * 2 : 256;
-        StradaValue **p = (StradaValue **)realloc(cc_black_work, nc * sizeof(StradaValue *));
-        if (!p) return;
-        cc_black_work = p;
+        if (nc > SIZE_MAX / sizeof(StradaValue *)) { fprintf(stderr, "strada: cc_black_work overflow\n"); abort(); }
+        cc_black_work = (StradaValue **)sr_xrealloc(cc_black_work, nc * sizeof(StradaValue *));
         cc_black_work_cap = nc;
     }
     cc_black_work[cc_black_work_len++] = sv;
@@ -18497,6 +19543,7 @@ typedef struct {
     StradaArray **avs; size_t nav, cav;
     StradaHash  **hvs; size_t nhv, chv;
     StradaValue **dsvs; size_t ndsv, cdsv;
+    StradaCustomClosureBox **boxes; size_t nbox, cbox;
 } CCDeferred;
 static CCDeferred cc_deferred = {0};
 
@@ -18504,9 +19551,9 @@ static void cc_def_sv(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
     if (cc_deferred.nsv == cc_deferred.csv) {
         size_t nc = cc_deferred.csv ? cc_deferred.csv * 2 : 16;
-        StradaValue **p = (StradaValue **)realloc(cc_deferred.svs, nc * sizeof(StradaValue *));
-        if (!p) return;
-        cc_deferred.svs = p; cc_deferred.csv = nc;
+        if (nc > SIZE_MAX / sizeof(StradaValue *)) { fprintf(stderr, "strada: cc_deferred overflow\n"); abort(); }
+        cc_deferred.svs = (StradaValue **)sr_xrealloc(cc_deferred.svs, nc * sizeof(StradaValue *));
+        cc_deferred.csv = nc;
     }
     cc_deferred.svs[cc_deferred.nsv++] = sv;
 }
@@ -18514,9 +19561,9 @@ static void cc_def_dsv(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
     if (cc_deferred.ndsv == cc_deferred.cdsv) {
         size_t nc = cc_deferred.cdsv ? cc_deferred.cdsv * 2 : 16;
-        StradaValue **p = (StradaValue **)realloc(cc_deferred.dsvs, nc * sizeof(StradaValue *));
-        if (!p) return;
-        cc_deferred.dsvs = p; cc_deferred.cdsv = nc;
+        if (nc > SIZE_MAX / sizeof(StradaValue *)) { fprintf(stderr, "strada: cc_deferred overflow\n"); abort(); }
+        cc_deferred.dsvs = (StradaValue **)sr_xrealloc(cc_deferred.dsvs, nc * sizeof(StradaValue *));
+        cc_deferred.cdsv = nc;
     }
     cc_deferred.dsvs[cc_deferred.ndsv++] = sv;
 }
@@ -18524,9 +19571,9 @@ static void cc_def_av(StradaArray *av) {
     if (!av) return;
     if (cc_deferred.nav == cc_deferred.cav) {
         size_t nc = cc_deferred.cav ? cc_deferred.cav * 2 : 16;
-        StradaArray **p = (StradaArray **)realloc(cc_deferred.avs, nc * sizeof(StradaArray *));
-        if (!p) return;
-        cc_deferred.avs = p; cc_deferred.cav = nc;
+        if (nc > SIZE_MAX / sizeof(StradaArray *)) { fprintf(stderr, "strada: cc_deferred overflow\n"); abort(); }
+        cc_deferred.avs = (StradaArray **)sr_xrealloc(cc_deferred.avs, nc * sizeof(StradaArray *));
+        cc_deferred.cav = nc;
     }
     cc_deferred.avs[cc_deferred.nav++] = av;
 }
@@ -18534,11 +19581,21 @@ static void cc_def_hv(StradaHash *hv) {
     if (!hv) return;
     if (cc_deferred.nhv == cc_deferred.chv) {
         size_t nc = cc_deferred.chv ? cc_deferred.chv * 2 : 16;
-        StradaHash **p = (StradaHash **)realloc(cc_deferred.hvs, nc * sizeof(StradaHash *));
-        if (!p) return;
-        cc_deferred.hvs = p; cc_deferred.chv = nc;
+        if (nc > SIZE_MAX / sizeof(StradaHash *)) { fprintf(stderr, "strada: cc_deferred overflow\n"); abort(); }
+        cc_deferred.hvs = (StradaHash **)sr_xrealloc(cc_deferred.hvs, nc * sizeof(StradaHash *));
+        cc_deferred.chv = nc;
     }
     cc_deferred.hvs[cc_deferred.nhv++] = hv;
+}
+static void cc_def_cbox(StradaCustomClosureBox *box) {
+    if (!box) return;
+    if (cc_deferred.nbox == cc_deferred.cbox) {
+        size_t nc = cc_deferred.cbox ? cc_deferred.cbox * 2 : 16;
+        if (nc > SIZE_MAX / sizeof(StradaCustomClosureBox *)) { fprintf(stderr, "strada: cc_deferred overflow\n"); abort(); }
+        cc_deferred.boxes = (StradaCustomClosureBox **)sr_xrealloc(cc_deferred.boxes, nc * sizeof(StradaCustomClosureBox *));
+        cc_deferred.cbox = nc;
+    }
+    cc_deferred.boxes[cc_deferred.nbox++] = box;
 }
 static void cc_run_one_destroy(StradaValue *obj) {
     if (!obj || STRADA_IS_TAGGED_INT(obj) || !obj->meta || SV_IS_WEAK(obj)) return;
@@ -18585,7 +19642,7 @@ static StradaValue* cc_drain_followup_collect(StradaValue *pending_exc, StradaVa
 }
 
 static void cc_drain_deferred(CCDeferred *d) {
-    if (!d->nsv && !d->nav && !d->nhv && !d->ndsv) return;
+    if (!d->nsv && !d->nav && !d->nhv && !d->ndsv && !d->nbox) return;
     int had_destroy = (d->ndsv > 0);
     if (had_destroy) cc_destroy_depth++;
     strada_free_depth++;
@@ -18604,9 +19661,11 @@ static void cc_drain_deferred(CCDeferred *d) {
             cc_reclaim_watch_begin(&watch, d->dsvs, alive, d->ndsv);
         }
     }
+    for (size_t i = 0; i < d->nbox; i++) strada_custom_closure_box_release(d->boxes[i]);
     for (size_t i = 0; i < d->nsv; i++) strada_decref(d->svs[i]);
     for (size_t i = 0; i < d->nav; i++) strada_free_array(d->avs[i]);
     for (size_t i = 0; i < d->nhv; i++) strada_free_hash(d->hvs[i]);
+    free(d->boxes);
     free(d->svs);
     free(d->avs);
     free(d->hvs);
@@ -18730,7 +19789,7 @@ static void cc_defer_tied_children(StradaValue *sv) {
 static void cc_free_shell(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
     cc_reclaim_mark_freed(sv);
-    if (weak_registry_has_entries) strada_weak_registry_remove_target(sv);
+    if (__atomic_load_n(&weak_registry_has_entries, __ATOMIC_ACQUIRE)) strada_weak_registry_remove_target(sv);
     if (SV_IS_WEAK(sv) && sv->type == STRADA_REF && sv->value.rv) strada_weak_registry_unregister(sv);
     if (sv->meta && sv->meta->is_tied) {
         if (sv->meta->tied_obj) cc_def_sv(sv->meta->tied_obj);
@@ -18786,7 +19845,7 @@ static void cc_free_shell(StradaValue *sv) {
             if (sv->value.ptr) {
                 StradaClosure *cl = (StradaClosure *)sv->value.ptr;
                 if (cl->param_count == -4 && cl->func_ptr) {
-                    strada_custom_closure_box_release((StradaCustomClosureBox *)cl->func_ptr);
+                    cc_def_cbox((StradaCustomClosureBox *)cl->func_ptr);
                 }
                 if (cl->captures) {
                     free(cl->captures);
@@ -18968,9 +20027,6 @@ static void cc_thread_unregister(void) {
     pthread_cond_broadcast(&cc_stw_cond);   /* a waiting collector may now hit its target */
     pthread_mutex_unlock(&cc_stw_mutex);
 }
-static int cc_thread_is_registered(void) {
-    return cc_self_registered;
-}
 /* Slow path of inline cc_safepoint: a collect was requested while we ran Strada
  * code. Park (counted safe) until it finishes. */
 static void cc_safepoint_slow(void) {
@@ -19149,10 +20205,12 @@ static void cc_atexit(void) {
     strada_global_registry_cleanup();
     cc_enabled = 1;
     cc_collect();                              /* final sweep of outstanding cycles */
+    if (strada_threading_active) pthread_mutex_lock(&cc_stw_mutex);
     cc_enabled = 0;
     free(cc_roots); cc_roots = NULL; cc_roots_cap = cc_roots_len = 0;
     free(cc_work); cc_work = NULL; cc_work_cap = cc_work_len = 0;
     free(cc_black_work); cc_black_work = NULL; cc_black_work_cap = cc_black_work_len = 0;
+    if (strada_threading_active) pthread_mutex_unlock(&cc_stw_mutex);
 }
 
 static int cc_possible_root_buf(StradaValue *sv) {
@@ -19238,28 +20296,59 @@ void strada_gc_mutex_lock(pthread_mutex_t *mtx) {
 
 /* ===== Request arena teardown + control (STRADA_ARENA) ===== */
 #ifdef STRADA_ARENA
+typedef struct {
+    StradaValue **svs; size_t nsv, csv;
+    StradaArray **avs; size_t nav, cav;
+    StradaCustomClosureBox **boxes; size_t nbox, cbox;
+} ArenaDeferred;
+
+static void arena_def_sv(ArenaDeferred *d, StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || STRADA_SV_IS_NONRC(sv) || ARENA_OWNS(sv)) return;
+    if (d->nsv == d->csv) {
+        size_t nc = d->csv ? d->csv * 2 : 16;
+        d->svs = (StradaValue **)sr_xrealloc(d->svs, nc * sizeof(StradaValue *));
+        d->csv = nc;
+    }
+    d->svs[d->nsv++] = sv;
+}
+static void arena_def_av(ArenaDeferred *d, StradaArray *av) {
+    if (!av) return;
+    if (d->nav == d->cav) {
+        size_t nc = d->cav ? d->cav * 2 : 16;
+        d->avs = (StradaArray **)sr_xrealloc(d->avs, nc * sizeof(StradaArray *));
+        d->cav = nc;
+    }
+    d->avs[d->nav++] = av;
+}
+static void arena_def_cbox(ArenaDeferred *d, StradaCustomClosureBox *box) {
+    if (!box) return;
+    if (d->nbox == d->cbox) {
+        size_t nc = d->cbox ? d->cbox * 2 : 16;
+        d->boxes = (StradaCustomClosureBox **)sr_xrealloc(d->boxes, nc * sizeof(StradaCustomClosureBox *));
+        d->cbox = nc;
+    }
+    d->boxes[d->nbox++] = box;
+}
+
 /* Release one arena value's BACKBONE storage (and meta) without decref'ing its
  * StradaValue* children (other arena values free themselves; persistent children
  * leak one ref — documented) and without running DESTROY. The SV struct itself is
  * reclaimed when the arena blocks are freed. Mirrors strada_free_value's per-type
  * cleanup minus the child decrefs. */
-static inline __attribute__((always_inline)) void arena_release_backbone(StradaValue *sv) {
+static inline __attribute__((always_inline)) void arena_release_backbone(StradaValue *sv, ArenaDeferred *def) {
     if (STRADA_SV_IS_NONRC(sv)) return;
 #ifdef STRADA_CYCLE_GC
-    if (!cc_self_collecting
-        && (sv->type == STRADA_ARRAY || sv->type == STRADA_HASH || sv->type == STRADA_REF
-            || sv->type == STRADA_CLOSURE || sv->type == STRADA_CELL))
+    if (!cc_self_collecting)
         cc_forget(sv);
 #endif
-    if (weak_registry_has_entries) strada_weak_registry_remove_target(sv);
+    if (__atomic_load_n(&weak_registry_has_entries, __ATOMIC_ACQUIRE)) strada_weak_registry_remove_target(sv);
     if (SV_IS_WEAK(sv) && sv->type == STRADA_REF && !(sv->flags & STRADA_SVf_SLOT_REF) && sv->value.rv)
         strada_weak_registry_unregister(sv);
-    /* Release tied_obj reference. cur_arena stays set to `a` throughout
-     * strada_arena_end()'s loop so ARENA_OWNS(tied_obj) is true when tied_obj
-     * was allocated in this arena (preventing premature free + double-free)
-     * while persistent tied_objs are decref'd normally. */
+    /* Defer non-arena tied_obj / cell / closure-box / meta decrefs until
+     * after all arena blocks are neutralized and cur_arena is popped, so
+     * re-entrant DESTROY or thrown exceptions cannot corrupt teardown. */
     if (sv->meta && sv->meta->is_tied) {
-        if (sv->meta->tied_obj) strada_decref(sv->meta->tied_obj);
+        if (sv->meta->tied_obj) arena_def_sv(def, sv->meta->tied_obj);
         sv->meta->tied_obj = NULL;
         sv->meta->is_tied = 0;
     }
@@ -19302,7 +20391,7 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
         case STRADA_REF:
             if (sv->flags & STRADA_SVf_CELL_REF) {
                 if (!SV_IS_WEAK(sv) && sv->value.ptr) {
-                    strada_cell_release((StradaValue **)sv->value.ptr);
+                    arena_def_sv(def, STRADA_CELL_SV_FROM_SLOT((StradaValue **)sv->value.ptr));
                 }
             }
             break;  /* rv is a child */
@@ -19355,8 +20444,8 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
                     if (shared_handle_release(sv->value.ptr)) {
                         StradaValue *tres = NULL, *tcls = NULL;
                         strada_thread_detach_raw((StradaThread *)sv->value.ptr, &tres, &tcls);
-                        if (tres) strada_decref(tres);
-                        if (tcls) strada_decref(tcls);
+                        if (tres) arena_def_sv(def, tres);
+                        if (tcls) arena_def_sv(def, tcls);
                     }
                 }
             }
@@ -19367,7 +20456,7 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
             if (sv->value.ptr) {
                 StradaClosure *cl = (StradaClosure*)sv->value.ptr;
                 if (cl->param_count == -4 && cl->func_ptr) {
-                    strada_custom_closure_box_release((StradaCustomClosureBox *)cl->func_ptr);
+                    arena_def_cbox(def, (StradaCustomClosureBox *)cl->func_ptr);
                 }
                 if (cl->captures && cl->capture_count >= 0 && cl->capture_count < 10000) {
                     for (int i = 0; i < cl->capture_count; i++) {
@@ -19408,22 +20497,22 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
         if (sv->meta->glob_scalar_slot) {
             StradaValue *gs = sv->meta->glob_scalar_slot;
             sv->meta->glob_scalar_slot = NULL;
-            strada_decref(gs);
+            arena_def_sv(def, gs);
         }
         if (sv->meta->tied_cache) {
             StradaValue *tc = sv->meta->tied_cache;
             sv->meta->tied_cache = NULL;
-            strada_decref(tc);
+            arena_def_sv(def, tc);
         }
         if (sv->meta->locked_keys) {
             StradaArray *lk = (StradaArray *)sv->meta->locked_keys;
             sv->meta->locked_keys = NULL;
-            strada_free_array(lk);
+            arena_def_av(def, lk);
         }
         if (sv->meta->tied_each_key) {
             StradaValue *tek = sv->meta->tied_each_key;
             sv->meta->tied_each_key = NULL;
-            strada_decref(tek);
+            arena_def_sv(def, tek);
         }
         sv->meta->tied_each_started = 0;
         sv->meta->is_hash_locked = 0;
@@ -19446,22 +20535,19 @@ void strada_arena_begin(void) {
 
 void strada_arena_end(void) {
     StradaArena *a = cur_arena;
-    if (!a) return;
-    /* Keep cur_arena == a during backbone teardown so ARENA_OWNS() still claims
-     * arena-allocated tied_objs / caches, while arena_teardown prevents any
-     * nested allocations from mutating a->blocks during the walk. */
+    if (!a || arena_teardown > 0) return;
+    ArenaDeferred def = {0};
     arena_teardown++;
     for (ArenaBlock *b = a->blocks; b; b = b->next) {
         for (size_t i = 0; i < b->used; i++) {
             StradaValue *sv = &b->slots[i];
-            arena_release_backbone(sv);
+            arena_release_backbone(sv, &def);
             sv->flags = (uint16_t)(STRADA_SVf_ARENA | STRADA_SVf_POOLED);
             sv->refcount = 2;
             sv->type = STRADA_UNDEF;
             sv->meta = NULL;
         }
     }
-    arena_teardown--;
     cur_arena = a->parent;
     /* Retain blocks on the reuse free-list instead of freeing — see
      * arena_block_freelist. Their slots stay valid memory for any escaped refs. */
@@ -19473,6 +20559,31 @@ void strada_arena_end(void) {
         b = n;
     }
     free(a);
+    arena_teardown--;
+
+    if (def.nsv || def.nav || def.nbox) {
+        strada_free_depth++;
+        for (size_t i = 0; i < def.nbox; i++) strada_custom_closure_box_release(def.boxes[i]);
+        for (size_t i = 0; i < def.nsv; i++) strada_decref(def.svs[i]);
+        for (size_t i = 0; i < def.nav; i++) strada_free_array(def.avs[i]);
+        free(def.boxes);
+        free(def.svs);
+        free(def.avs);
+        strada_free_depth--;
+        if (strada_free_depth == 0) {
+            while (strada_free_queue_len > 0) {
+                StradaValue *pending = strada_free_queue[--strada_free_queue_len];
+                strada_free_depth++;
+                strada_free_value(pending);
+                strada_free_depth--;
+            }
+            if (strada_deferred_destroy_exc) {
+                StradaValue *exc = strada_deferred_destroy_exc;
+                strada_deferred_destroy_exc = NULL;
+                strada_throw_value(exc);
+            }
+        }
+    }
 }
 
 int strada_arena_active(void) { return cur_arena != NULL; }
@@ -19561,7 +20672,9 @@ StradaValue* strada_call_named_guarded(StradaValue *name_sv, StradaValue *arg_sv
     StradaValue *out = strada_new_array();
     char *name = strada_to_str(name_sv);
     void *sym = NULL;
-    if (name && name[0]) {
+    /* Restrict dynamic self-symbol lookup to the internal parser recovery
+     * target ("parse_function"); never invoke arbitrary process/libc symbols. */
+    if (name && strcmp(name, "parse_function") == 0) {
         void *self = dlopen(NULL, RTLD_LAZY);
         if (self) {
             sym = dlsym(self, name);
@@ -19588,6 +20701,7 @@ StradaValue* strada_call_named_guarded(StradaValue *name_sv, StradaValue *arg_sv
         strada_local_restore_to(lm);
         strada_cleanup_drain_to(cm);
         error = strada_get_exception();
+        strada_clear_exception();
     }
     if (error) {
         strada_array_push_take(out->value.av, strada_new_int(0));
@@ -19642,8 +20756,9 @@ StradaValue* strada_dl_call_int(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_int: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             StradaValue *v = strada_array_get(arr->value.av, i);
             a[i] = strada_to_int(v);
         }
@@ -19683,8 +20798,9 @@ StradaValue* strada_dl_call_num(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 5; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 5) strada_throw("dl_call_num: too many arguments (max 5)");
+        for (int i = 0; i < arg_count; i++) {
             StradaValue *v = strada_array_get(arr->value.av, i);
             a[i] = strada_to_num(v);
         }
@@ -19734,8 +20850,9 @@ StradaValue* strada_dl_call_void(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_void: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             StradaValue *v = strada_array_get(arr->value.av, i);
             a[i] = strada_to_int(v);
         }
@@ -19829,8 +20946,9 @@ StradaValue* strada_dl_call_int_sv(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_int_sv: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             a[i] = strada_array_get(arr->value.av, i);
         }
     } else if (arr && (STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_UNDEF)) {   /* a plain int is an odd pointer: test it before ->type */
@@ -19869,8 +20987,9 @@ StradaValue* strada_dl_call_str_sv(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_str_sv: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             a[i] = strada_array_get(arr->value.av, i);
         }
     } else if (arr && (STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_UNDEF)) {   /* a plain int is an odd pointer: test it before ->type */
@@ -19915,8 +21034,9 @@ StradaValue* strada_dl_call_void_sv(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_void_sv: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             a[i] = strada_array_get(arr->value.av, i);
         }
     } else if (arr && (STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_UNDEF)) {   /* a plain int is an odd pointer: test it before ->type */
@@ -19954,8 +21074,9 @@ StradaValue* strada_dl_call_sv(StradaValue *func_ptr, StradaValue *args) {
     StradaValue *arr = strada_unwrap_ref_safe(args);
 
     if (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_ARRAY) {
-        arg_count = strada_array_length(arr->value.av);
-        for (int i = 0; i < arg_count && i < 10; i++) {
+        arg_count = (int)strada_array_length(arr->value.av);
+        if (arg_count > 10) strada_throw("dl_call_sv: too many arguments (max 10)");
+        for (int i = 0; i < arg_count; i++) {
             a[i] = strada_array_get(arr->value.av, i);
         }
     } else if (arr && (STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_UNDEF)) {   /* a plain int is an odd pointer: test it before ->type */
@@ -20161,11 +21282,12 @@ void strada_stacktrace(void) {
     fprintf(stderr, "\nStack trace:\n");
     fprintf(stderr, "============\n");
     
-    for (size_t i = 0; i < size; i++) {
-        fprintf(stderr, "#%zu  %s\n", i, strings[i]);
+    if (strings) {
+        for (size_t i = 0; i < size; i++) {
+            fprintf(stderr, "#%zu  %s\n", i, strings[i] ? strings[i] : "?");
+        }
+        free(strings);
     }
-    
-    free(strings);
 #else
     (void)array; (void)size; (void)strings;
     fprintf(stderr, "\nStack trace: (unavailable on this platform)\n");
@@ -20208,12 +21330,15 @@ char* strada_stacktrace_str(void) {
 #ifdef STRADA_HAVE_EXECINFO
     size = backtrace(array, 20);
     strings = backtrace_symbols(array, size);
+    if (!strings) {
+        return strdup("Stack trace: (symbols unavailable)\n");
+    }
 
     /* Calculate total size needed. The "#N  " prefix is at most ~24 chars
      * (decimal of size_t is at most 20 digits), plus '#' + 2 spaces + '\n'. */
     size_t total_len = 32; /* header */
     for (size_t i = 0; i < size; i++) {
-        total_len += strlen(strings[i]) + 32;
+        total_len += (strings[i] ? strlen(strings[i]) : 1) + 32;
     }
 
     char *result = malloc(total_len + 1);
@@ -20229,7 +21354,7 @@ char* strada_stacktrace_str(void) {
     p += n;
 
     for (size_t i = 0; i < size; i++) {
-        n = snprintf(p, (size_t)(end - p), "#%zu  %s\n", i, strings[i]);
+        n = snprintf(p, (size_t)(end - p), "#%zu  %s\n", i, strings[i] ? strings[i] : "?");
         if (n < 0) break;
         if (n >= end - p) { p += (end - p); break; }
         p += n;
@@ -20261,7 +21386,11 @@ const char* strada_caller(int level) {
 #else
         static __thread char result[256];
 #endif
-        snprintf(result, sizeof(result), "%s", strings[level]);
+        if (strings && strings[level]) {
+            snprintf(result, sizeof(result), "%s", strings[level]);
+        } else {
+            snprintf(result, sizeof(result), "unknown");
+        }
         free(strings);
         return result;
     }
@@ -20412,8 +21541,9 @@ void strada_cstruct_set_field(StradaValue *sv, const char *field, size_t offset,
      * wrote out of bounds. */
     size_t cap = STRADA_STR_BYTELEN(sv);
     if (offset > cap || size > cap - offset) return;
+    if (size > 0 && !value) return;
 
-    memcpy((char*)sv->value.ptr + offset, value, size);
+    if (size > 0) memcpy((char*)sv->value.ptr + offset, value, size);
 }
 
 void* strada_cstruct_get_field(StradaValue *sv, const char *field, size_t offset, size_t size) {
@@ -21275,7 +22405,7 @@ StradaValue* strada_thread_join(StradaValue *thread_val) {
         return strada_new_undef();
     }
 
-    StradaThread *st = (StradaThread *)thread_val->value.ptr;
+    StradaThread *st = (StradaThread *)__atomic_exchange_n(&thread_val->value.ptr, NULL, __ATOMIC_ACQ_REL);
     if (!st) return strada_new_undef();
     pthread_mutex_lock(&st->mu);
     int det_state = st->detached;
@@ -21286,7 +22416,6 @@ StradaValue* strada_thread_join(StradaValue *thread_val) {
     if (det_state != 0) {
         return strada_new_undef();
     }
-    thread_val->value.ptr = NULL;  /* Mark as consumed before releasing GIL */
     shared_handle_retain(st);      /* Keep st alive across cc_blocking_enter */
 
     cc_blocking_enter();              /* counts as safe while blocked in join */
@@ -21320,11 +22449,10 @@ StradaValue* strada_thread_detach(StradaValue *thread_val) {
         return strada_new_int(-1);
     }
 
-    StradaThread *st = (StradaThread *)thread_val->value.ptr;
+    StradaThread *st = (StradaThread *)__atomic_exchange_n(&thread_val->value.ptr, NULL, __ATOMIC_ACQ_REL);
     if (!st) return strada_new_int(-1);
 
     int rc = 0;
-    thread_val->value.ptr = NULL;  /* Ownership transferred */
     if (shared_handle_release(st)) {
         rc = strada_thread_detach_raw(st, NULL, NULL);
     }
@@ -21389,9 +22517,8 @@ StradaValue* strada_mutex_destroy(StradaValue *mutex_val) {
     if (!mutex_val || STRADA_IS_TAGGED_INT(mutex_val) || mutex_val->type != STRADA_CPOINTER || !strada_handle_is(mutex_val, "Mutex")) {
         return strada_new_int(-1);
     }
-    StradaMutex *m = (StradaMutex *)mutex_val->value.ptr;
+    StradaMutex *m = (StradaMutex *)__atomic_exchange_n(&mutex_val->value.ptr, NULL, __ATOMIC_ACQ_REL);
     if (!m) return strada_new_int(-1);
-    mutex_val->value.ptr = NULL;  /* Mark as destroyed */
     int rc = 0;
     if (shared_handle_release(m)) {
         rc = pthread_mutex_destroy(&m->mutex);
@@ -21462,9 +22589,8 @@ StradaValue* strada_cond_destroy(StradaValue *cond_val) {
     if (!cond_val || STRADA_IS_TAGGED_INT(cond_val) || cond_val->type != STRADA_CPOINTER || !strada_handle_is(cond_val, "Cond")) {
         return strada_new_int(-1);
     }
-    StradaCond *c = (StradaCond *)cond_val->value.ptr;
+    StradaCond *c = (StradaCond *)__atomic_exchange_n(&cond_val->value.ptr, NULL, __ATOMIC_ACQ_REL);
     if (!c) return strada_new_int(-1);
-    cond_val->value.ptr = NULL;  /* Mark as destroyed */
     int rc = 0;
     if (shared_handle_release(c)) {
         rc = pthread_cond_destroy(&c->cond);
@@ -21707,6 +22833,8 @@ static void strada_pool_onexit(int status, void *arg) {
         _exit(status);
     }
 }
+#else
+void strada_set_exit_task_wait_ms(long ms) { (void)ms; }
 #endif
 
 static pthread_mutex_t strada_pool_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -21727,9 +22855,22 @@ void strada_pool_init(int num_workers) {
     if (num_workers <= 0) {
         num_workers = STRADA_DEFAULT_POOL_SIZE;
     }
+    if (num_workers > 1024) {
+        num_workers = 1024;
+    }
 
     StradaThreadPool *pool = malloc(sizeof(StradaThreadPool));
-    pool->worker_count = num_workers;
+    if (!pool) {
+        pthread_mutex_unlock(&strada_pool_lifecycle_mutex);
+        return;
+    }
+    pool->workers = malloc(sizeof(pthread_t) * (size_t)num_workers);
+    if (!pool->workers) {
+        free(pool);
+        pthread_mutex_unlock(&strada_pool_lifecycle_mutex);
+        return;
+    }
+    pool->worker_count = 0;
     pool->running = 1;
     pool->queue_head = NULL;
     pool->queue_tail = NULL;
@@ -21740,10 +22881,24 @@ void strada_pool_init(int num_workers) {
     pthread_cond_init(&pool->queue_cond, NULL);
     pthread_cond_init(&pool->empty_cond, NULL);
 
-    pool->workers = malloc(sizeof(pthread_t) * num_workers);
+    int spawned = 0;
     for (int i = 0; i < num_workers; i++) {
-        pthread_create(&pool->workers[i], NULL, strada_pool_worker, pool);
+        if (pthread_create(&pool->workers[spawned], NULL, strada_pool_worker, pool) == 0) {
+            spawned++;
+        } else {
+            break;
+        }
     }
+    if (spawned == 0) {
+        pthread_mutex_destroy(&pool->queue_mutex);
+        pthread_cond_destroy(&pool->queue_cond);
+        pthread_cond_destroy(&pool->empty_cond);
+        free(pool->workers);
+        free(pool);
+        pthread_mutex_unlock(&strada_pool_lifecycle_mutex);
+        return;
+    }
+    pool->worker_count = spawned;
 
     __atomic_store_n(&strada_thread_pool, pool, __ATOMIC_RELEASE);
 
@@ -21819,6 +22974,10 @@ void strada_pool_submit(StradaFuture *future) {
     }
 
     StradaTask *task = malloc(sizeof(StradaTask));
+    if (!task) {
+        pthread_mutex_unlock(&strada_pool_lifecycle_mutex);
+        return;
+    }
     task->closure = future->closure;
     task->future = future;
     task->next = NULL;
@@ -21845,6 +23004,10 @@ void strada_pool_submit(StradaFuture *future) {
  * destruction will run the matching decref on f->closure. */
 StradaValue* strada_future_new(StradaValue *closure) {
     StradaFuture *f = malloc(sizeof(StradaFuture));
+    if (!f) {
+        if (closure) strada_decref(closure);
+        return strada_new_undef();
+    }
     f->result = NULL;
     f->error = NULL;
     f->closure = closure;
@@ -21883,6 +23046,10 @@ StradaValue* strada_future_await(StradaValue *future) {
     }
 
     StradaFuture *f = (StradaFuture*)future->value.ptr;
+    if (!f) return strada_new_undef();
+    /* Pin StradaFuture across cc_blocking_enter so dropping the caller's SV
+     * inside the task or another thread cannot destroy f while awaiting it. */
+    __atomic_add_fetch(&f->internal_refs, 1, __ATOMIC_ACQUIRE);
 
     pthread_mutex_lock(&f->mutex);
     while (f->state == FUTURE_PENDING || f->state == FUTURE_RUNNING) {
@@ -21894,7 +23061,12 @@ StradaValue* strada_future_await(StradaValue *future) {
     StradaFutureState state = f->state;
     StradaValue *result = f->result;
     StradaValue *error = f->error;
+    if (state != FUTURE_CANCELLED) {
+        if (error) strada_incref(error);
+        else if (result) strada_incref(result);
+    }
     pthread_mutex_unlock(&f->mutex);
+    strada_future_unref(f);
 
     /* Handle different states */
     if (state == FUTURE_CANCELLED) {
@@ -21903,18 +23075,10 @@ StradaValue* strada_future_await(StradaValue *future) {
     }
 
     if (error) {
-        /* The future still owns f->error and will decref it when freed.
-         * strada_throw_value takes ownership of the value passed to it
-         * (no incref on its side) — so we must incref here to keep both
-         * sides balanced. */
-        strada_incref(error);
         strada_throw_value(error);
         return strada_new_undef();
     }
 
-    if (result) {
-        strada_incref(result);  /* Return a reference that the caller owns */
-    }
     return result ? result : strada_new_undef();
 }
 
@@ -21933,6 +23097,8 @@ StradaValue* strada_future_await_timeout(StradaValue *future, int64_t timeout_ms
     }
 
     StradaFuture *f = (StradaFuture*)future->value.ptr;
+    if (!f) return strada_new_undef();
+    __atomic_add_fetch(&f->internal_refs, 1, __ATOMIC_ACQUIRE);
 
     /* Calculate deadline */
     if (timeout_ms < 0) timeout_ms = 0;
@@ -21955,6 +23121,7 @@ StradaValue* strada_future_await_timeout(StradaValue *future, int64_t timeout_ms
             /* Only this wait gives up: the task keeps running and a later
              * await / timeout still gets its result. */
             pthread_mutex_unlock(&f->mutex);
+            strada_future_unref(f);
             strada_throw("Future timed out");
             return strada_new_undef();
         }
@@ -21963,7 +23130,12 @@ StradaValue* strada_future_await_timeout(StradaValue *future, int64_t timeout_ms
     StradaFutureState state = f->state;
     StradaValue *result = f->result;
     StradaValue *error = f->error;
+    if (state != FUTURE_CANCELLED) {
+        if (error) strada_incref(error);
+        else if (result) strada_incref(result);
+    }
     pthread_mutex_unlock(&f->mutex);
+    strada_future_unref(f);
 
     if (state == FUTURE_CANCELLED) {
         strada_throw("Future was cancelled");
@@ -21971,17 +23143,10 @@ StradaValue* strada_future_await_timeout(StradaValue *future, int64_t timeout_ms
     }
 
     if (error) {
-        /* See strada_future_await: incref before transferring to
-         * strada_throw_value so the future's own decref doesn't
-         * double-free. */
-        strada_incref(error);
         strada_throw_value(error);
         return strada_new_undef();
     }
 
-    if (result) {
-        strada_incref(result);
-    }
     return result ? result : strada_new_undef();
 }
 
@@ -22059,6 +23224,15 @@ StradaValue* strada_future_all(StradaValue *futures_ref) {
     }
 
     size_t count = arr->size;
+    if (count == 0) return strada_new_array();
+
+    /* Snapshot and pin all future elements before awaiting (callbacks /
+     * other threads could mutate the caller's array mid-loop). */
+    StradaValue *snap = strada_new_array();
+    strada_cleanup_push(snap);
+    for (size_t i = 0; i < count; i++) {
+        strada_array_push(snap->value.av, arr->elements[arr->head + i]);
+    }
 
     /* Create result array */
     StradaValue *results = strada_new_array();
@@ -22069,12 +23243,13 @@ StradaValue* strada_future_all(StradaValue *futures_ref) {
 
     /* Await each future in order */
     for (size_t i = 0; i < count; i++) {
-        StradaValue *future = arr->elements[arr->head + i];
+        StradaValue *future = snap->value.av->elements[i];
         StradaValue *result = strada_future_await(future);
         strada_array_push_take(results->value.av, result);
     }
 
-    strada_cleanup_pop();
+    strada_cleanup_pop(); /* results */
+    strada_cleanup_pop_decref(snap);
     return results;
 }
 
@@ -22092,18 +23267,29 @@ StradaValue* strada_future_race(StradaValue *futures_ref) {
 
     if (count == 0) return strada_new_undef();
 
+    StradaValue *snap = strada_new_array();
+    strada_cleanup_push(snap);
+    for (size_t i = 0; i < count; i++) {
+        strada_array_push(snap->value.av, arr->elements[arr->head + i]);
+    }
+
     /* Poll until one completes */
     while (1) {
         for (size_t i = 0; i < count; i++) {
-            StradaValue *future = arr->elements[arr->head + i];
+            StradaValue *future = snap->value.av->elements[i];
             if (strada_future_is_done(future)) {
                 /* Cancel the others */
                 for (size_t j = 0; j < count; j++) {
                     if (j != i) {
-                        strada_future_cancel(arr->elements[arr->head + j]);
+                        strada_future_cancel(snap->value.av->elements[j]);
                     }
                 }
-                return strada_future_await(future);
+                strada_incref(future);
+                strada_cleanup_pop_decref(snap);
+                strada_cleanup_push(future);
+                StradaValue *res = strada_future_await(future);
+                strada_cleanup_pop_decref(future);
+                return res;
             }
         }
         /* Small sleep to avoid busy-waiting */
@@ -22169,6 +23355,28 @@ static void strada_select_wake(void) {
     }
 }
 
+static void strada_channel_destroy_raw(StradaChannel *ch) {
+    if (!ch) return;
+    pthread_mutex_lock(&ch->mutex);
+    ch->closed = 1;
+    pthread_cond_broadcast(&ch->not_empty);
+    pthread_cond_broadcast(&ch->not_full);
+    pthread_mutex_unlock(&ch->mutex);
+
+    StradaChannelNode *node = ch->head;
+    while (node) {
+        StradaChannelNode *next = node->next;
+        if (node->value) strada_decref(node->value);
+        free(node);
+        node = next;
+    }
+
+    pthread_mutex_destroy(&ch->mutex);
+    pthread_cond_destroy(&ch->not_empty);
+    pthread_cond_destroy(&ch->not_full);
+    free(ch);
+}
+
 void strada_channel_send(StradaValue *channel, StradaValue *value) {
     if (!channel || STRADA_IS_TAGGED_INT(channel) || channel->type != STRADA_CHANNEL) {
         strada_throw("channel::send: invalid channel");
@@ -22176,12 +23384,20 @@ void strada_channel_send(StradaValue *channel, StradaValue *value) {
     }
 
     StradaChannel *ch = (StradaChannel*)channel->value.ptr;
+    if (!ch) {
+        strada_throw("channel::send: invalid channel");
+        return;
+    }
+    shared_handle_retain(ch);
+    if (value && !STRADA_IS_TAGGED_INT(value)) strada_incref(value);
 
     pthread_mutex_lock(&ch->mutex);
 
     /* Check if closed */
     if (ch->closed) {
         pthread_mutex_unlock(&ch->mutex);
+        if (value && !STRADA_IS_TAGGED_INT(value)) strada_decref(value);
+        if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
         strada_throw("channel::send: channel is closed");
         return;
     }
@@ -22196,14 +23412,22 @@ void strada_channel_send(StradaValue *channel, StradaValue *value) {
     /* Check again after waking (might have been closed) */
     if (ch->closed) {
         pthread_mutex_unlock(&ch->mutex);
+        if (value && !STRADA_IS_TAGGED_INT(value)) strada_decref(value);
+        if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
         strada_throw("channel::send: channel is closed");
         return;
     }
 
     /* Create new node */
     StradaChannelNode *node = malloc(sizeof(StradaChannelNode));
-    node->value = value;
-    strada_incref(value);
+    if (!node) {
+        pthread_mutex_unlock(&ch->mutex);
+        if (value && !STRADA_IS_TAGGED_INT(value)) strada_decref(value);
+        if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
+        strada_throw("channel::send: out of memory");
+        return;
+    }
+    node->value = value;  /* ownership of the incref'd value transfers to node */
     node->next = NULL;
 
     /* Add to tail */
@@ -22219,6 +23443,7 @@ void strada_channel_send(StradaValue *channel, StradaValue *value) {
     /* Signal waiting receivers */
     pthread_cond_signal(&ch->not_empty);
     pthread_mutex_unlock(&ch->mutex);
+    if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
     strada_select_wake();   /* after releasing ch->mutex (lock order) */
 }
 
@@ -22230,6 +23455,11 @@ StradaValue* strada_channel_recv(StradaValue *channel) {
     }
 
     StradaChannel *ch = (StradaChannel*)channel->value.ptr;
+    if (!ch) {
+        strada_throw("channel::recv: invalid channel");
+        return strada_new_undef();
+    }
+    shared_handle_retain(ch);
 
     pthread_mutex_lock(&ch->mutex);
 
@@ -22243,6 +23473,7 @@ StradaValue* strada_channel_recv(StradaValue *channel) {
     /* If closed and empty, return undef */
     if (ch->head == NULL && ch->closed) {
         pthread_mutex_unlock(&ch->mutex);
+        if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
         return strada_new_undef();
     }
 
@@ -22260,6 +23491,7 @@ StradaValue* strada_channel_recv(StradaValue *channel) {
     /* Signal waiting senders */
     pthread_cond_signal(&ch->not_full);
     pthread_mutex_unlock(&ch->mutex);
+    if (shared_handle_release(ch)) strada_channel_destroy_raw(ch);
 
     return value;
 }
@@ -22271,6 +23503,7 @@ int strada_channel_try_send(StradaValue *channel, StradaValue *value) {
     }
 
     StradaChannel *ch = (StradaChannel*)channel->value.ptr;
+    if (!ch) return 0;
 
     pthread_mutex_lock(&ch->mutex);
 
@@ -22288,6 +23521,10 @@ int strada_channel_try_send(StradaValue *channel, StradaValue *value) {
 
     /* Create new node */
     StradaChannelNode *node = malloc(sizeof(StradaChannelNode));
+    if (!node) {
+        pthread_mutex_unlock(&ch->mutex);
+        return 0;
+    }
     node->value = value;
     strada_incref(value);
     node->next = NULL;
@@ -22433,6 +23670,11 @@ StradaValue* strada_channel_select(StradaValue *channels_ref, StradaValue *timeo
         strada_array_push_take(out->value.av, strada_new_undef());
         return out;
     }
+    size_t count = chans->size;
+    StradaValue *snap = strada_new_array();
+    for (size_t i = 0; i < count; i++) {
+        strada_array_push(snap->value.av, chans->elements[chans->head + i]);
+    }
     int64_t timeout_ms = -1;
     if (timeout_ms_sv && !(STRADA_IS_TAGGED_INT(timeout_ms_sv) == 0
                            && timeout_ms_sv->type == STRADA_UNDEF)) {
@@ -22450,12 +23692,13 @@ StradaValue* strada_channel_select(StradaValue *channels_ref, StradaValue *timeo
     __atomic_add_fetch(&strada_select_waiters, 1, __ATOMIC_SEQ_CST);
     for (;;) {
         int all_closed = 1;
-        for (size_t i = 0; i < chans->size; i++) {
+        for (size_t i = 0; i < count; i++) {
             int closed_empty = 0;
-            StradaValue *v = strada_channel_poll_one(chans->elements[chans->head + i], &closed_empty);
+            StradaValue *v = strada_channel_poll_one(snap->value.av->elements[i], &closed_empty);
             if (v) {
                 __atomic_sub_fetch(&strada_select_waiters, 1, __ATOMIC_SEQ_CST);
                 pthread_mutex_unlock(&strada_select_mutex);
+                strada_decref(snap);
                 strada_array_push_take(out->value.av, strada_new_int((int64_t)i));
                 strada_array_push_take(out->value.av, v);
                 return out;
@@ -22465,6 +23708,7 @@ StradaValue* strada_channel_select(StradaValue *channels_ref, StradaValue *timeo
         if (all_closed) {
             __atomic_sub_fetch(&strada_select_waiters, 1, __ATOMIC_SEQ_CST);
             pthread_mutex_unlock(&strada_select_mutex);
+            strada_decref(snap);
             strada_array_push_take(out->value.av, strada_new_int(-2));
             strada_array_push_take(out->value.av, strada_new_undef());
             return out;
@@ -22489,6 +23733,7 @@ StradaValue* strada_channel_select(StradaValue *channels_ref, StradaValue *timeo
                 || (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
                 __atomic_sub_fetch(&strada_select_waiters, 1, __ATOMIC_SEQ_CST);
                 pthread_mutex_unlock(&strada_select_mutex);
+                strada_decref(snap);
                 strada_array_push_take(out->value.av, strada_new_int(-1));
                 strada_array_push_take(out->value.av, strada_new_undef());
                 return out;
@@ -22549,7 +23794,8 @@ StradaValue* strada_async_cancelled(void) {
 
 typedef struct {
     StradaValue *fn;
-    StradaArray *items;
+    StradaValue **snapshot;
+    size_t count;
     StradaValue **results;        /* one slot per item, written once */
     volatile int64_t next;        /* shared work index */
     volatile int abort;           /* set on first error */
@@ -22561,12 +23807,12 @@ static void strada_map_work_loop(StradaMapJob *job) {
     for (;;) {
         if (job->abort) break;
         int64_t i = __sync_fetch_and_add(&job->next, 1);
-        if (i >= (int64_t)job->items->size) break;
+        if (i < 0 || (size_t)i >= job->count) break;
         StradaValue * volatile result = NULL;
         int cm = strada_cleanup_mark();
         int lm = strada_local_depth_get();
         if (setjmp(*STRADA_TRY_PUSH()) == 0) {
-            result = strada_closure_call(job->fn, 1, job->items->elements[job->items->head + i]);
+            result = strada_closure_call(job->fn, 1, job->snapshot[i]);
             STRADA_TRY_POP();
             job->results[i] = (StradaValue *)result;
         } else {
@@ -22603,7 +23849,7 @@ static void *strada_map_worker(void *arg) {
  * parallel; returns results in input order. Work-sharing via a shared
  * atomic index (long items don't stall short ones). The first exception
  * aborts remaining work (in-flight items finish) and rethrows in the
- * caller. The input array must not be mutated during the call. */
+ * caller. */
 StradaValue* strada_async_map(StradaValue *fn, StradaValue *items_ref, StradaValue *workers_sv) {
     StradaArray *items = strada_deref_array(items_ref);
     if (!items || items->size == 0) return strada_new_array();
@@ -22612,26 +23858,39 @@ StradaValue* strada_async_map(StradaValue *fn, StradaValue *items_ref, StradaVal
         strada_throw("async::map: first argument must be a function");
         return strada_new_array();
     }
+    size_t count = items->size;
     int64_t nworkers = workers_sv ? strada_to_int(workers_sv) : 0;
     if (nworkers <= 0) nworkers = 4;
-    if (nworkers > (int64_t)items->size) nworkers = (int64_t)items->size;
+    if (nworkers > (int64_t)count) nworkers = (int64_t)count;
     if (nworkers > 64) nworkers = 64;
 
-    StradaValue **results = calloc(items->size, sizeof(StradaValue *));
-    if (!results) {
+    StradaValue **snapshot = malloc(count * sizeof(StradaValue *));
+    StradaValue **results = calloc(count, sizeof(StradaValue *));
+    if (!snapshot || !results) {
+        free(snapshot);
+        free(results);
         strada_throw("async::map: out of memory");
         return strada_new_array();
     }
 
-    /* Same switch as thread::create: atomic refcounts etc. BEFORE spawn. */
+    /* Same switch as thread::create: atomic refcounts etc. BEFORE spawn.
+     * Keep caller registered permanently once threading is active so STW GC
+     * never misses the caller while any spawned tasks/threads remain alive. */
     if (!strada_threading_active) strada_threading_active = 1;
     strada_gil_activate();
-    int was_registered = cc_thread_is_registered();
-    if (!was_registered) cc_thread_register();   /* count the caller as a mutator */
+    cc_thread_register();
+
+    strada_incref(fn);
+    for (size_t i = 0; i < count; i++) {
+        StradaValue *el = items->elements[items->head + i];
+        if (el && !STRADA_IS_TAGGED_INT(el)) strada_incref(el);
+        snapshot[i] = el;
+    }
 
     StradaMapJob job;
     job.fn = fn;
-    job.items = items;
+    job.snapshot = snapshot;
+    job.count = count;
     job.results = results;
     job.next = 0;
     job.abort = 0;
@@ -22653,11 +23912,16 @@ StradaValue* strada_async_map(StradaValue *fn, StradaValue *items_ref, StradaVal
         for (int64_t w = 0; w < spawned; w++) pthread_join(tids[w], NULL);
         cc_blocking_leave();
     }
-    if (!was_registered) cc_thread_unregister();
     pthread_mutex_destroy(&job.err_mutex);
 
+    for (size_t i = 0; i < count; i++) {
+        if (snapshot[i] && !STRADA_IS_TAGGED_INT(snapshot[i])) strada_decref(snapshot[i]);
+    }
+    free(snapshot);
+    strada_decref(fn);
+
     if (job.error) {
-        for (size_t i = 0; i < items->size; i++)
+        for (size_t i = 0; i < count; i++)
             if (job.results[i]) strada_decref(job.results[i]);
         free(job.results);
         /* Rethrow the first worker error in the caller (value-preserving).
@@ -22667,7 +23931,7 @@ StradaValue* strada_async_map(StradaValue *fn, StradaValue *items_ref, StradaVal
         return strada_new_array();   /* unreachable */
     }
     StradaValue *out = strada_new_array();
-    for (size_t i = 0; i < items->size; i++) {
+    for (size_t i = 0; i < count; i++) {
         if (job.results[i]) strada_array_push_take(out->value.av, job.results[i]);
         else strada_array_push_take(out->value.av, strada_new_undef());
     }
@@ -25823,8 +27087,8 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
                         length = (c == 's') ? (int64_t)(int16_t)v : (int64_t)v;
                         len_bytes = 2;
                     } break;
-                case 'n': if (pos + 2 <= data_len) { length = (u[pos] << 8) | u[pos+1]; len_bytes = 2; } break;
-                case 'v': if (pos + 2 <= data_len) { length = (u[pos+1] << 8) | u[pos]; len_bytes = 2; } break;
+                case 'n': if (pos + 2 <= data_len) { length = ((uint16_t)u[pos] << 8) | (uint16_t)u[pos+1]; len_bytes = 2; } break;
+                case 'v': if (pos + 2 <= data_len) { length = ((uint16_t)u[pos+1] << 8) | (uint16_t)u[pos]; len_bytes = 2; } break;
                 case 'i': case 'I':
                 case 'l': case 'L':
                     if (pos + 4 <= data_len) {
@@ -25934,9 +27198,9 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
                 for (int i = 0; i < actual && pos + 2 <= data_len; i++) {
                     uint16_t uv;
                     if (endian == 1) {
-                        uv = ((uint8_t)data[pos] << 8) | (uint8_t)data[pos+1];
+                        uv = (uint16_t)(((uint32_t)(uint8_t)data[pos] << 8) | (uint32_t)(uint8_t)data[pos+1]);
                     } else if (endian == 2) {
-                        uv = (uint8_t)data[pos] | ((uint8_t)data[pos+1] << 8);
+                        uv = (uint16_t)((uint32_t)(uint8_t)data[pos] | ((uint32_t)(uint8_t)data[pos+1] << 8));
                     } else {
                         memcpy(&uv, data + pos, 2);
                     }
@@ -25950,7 +27214,7 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
             case 'n': {  /* Unsigned short, network (big) endian */
                 int actual = (count < 0) ? (int)((data_len - pos) / 2) : count;
                 for (int i = 0; i < actual && pos + 2 <= data_len; i++) {
-                    uint16_t val = ((uint8_t)data[pos] << 8) | (uint8_t)data[pos + 1];
+                    uint16_t val = (uint16_t)(((uint32_t)(uint8_t)data[pos] << 8) | (uint32_t)(uint8_t)data[pos + 1]);
                     pos += 2;
                     strada_array_push_take(result->value.av, strada_new_int(bang ? (int64_t)(int16_t)val : (int64_t)val));
                 }
@@ -25960,7 +27224,7 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
             case 'v': {  /* Unsigned short, little endian */
                 int actual = (count < 0) ? (int)((data_len - pos) / 2) : count;
                 for (int i = 0; i < actual && pos + 2 <= data_len; i++) {
-                    uint16_t val = (uint8_t)data[pos] | ((uint8_t)data[pos + 1] << 8);
+                    uint16_t val = (uint16_t)((uint32_t)(uint8_t)data[pos] | ((uint32_t)(uint8_t)data[pos + 1] << 8));
                     pos += 2;
                     strada_array_push_take(result->value.av, strada_new_int(bang ? (int64_t)(int16_t)val : (int64_t)val));
                 }
@@ -25998,10 +27262,10 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
             case 'N': {  /* Unsigned long, network (big) endian */
                 int actual = (count < 0) ? (int)((data_len - pos) / 4) : count;
                 for (int i = 0; i < actual && pos + 4 <= data_len; i++) {
-                    uint32_t val = ((uint8_t)data[pos] << 24) |
-                                   ((uint8_t)data[pos + 1] << 16) |
-                                   ((uint8_t)data[pos + 2] << 8) |
-                                   (uint8_t)data[pos + 3];
+                    uint32_t val = ((uint32_t)(uint8_t)data[pos] << 24) |
+                                   ((uint32_t)(uint8_t)data[pos + 1] << 16) |
+                                   ((uint32_t)(uint8_t)data[pos + 2] << 8) |
+                                   (uint32_t)(uint8_t)data[pos + 3];
                     pos += 4;
                     strada_array_push_take(result->value.av, strada_new_int(bang ? (int64_t)(int32_t)val : (int64_t)val));
                 }
@@ -26011,10 +27275,10 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
             case 'V': {  /* Unsigned long, little endian */
                 int actual = (count < 0) ? (int)((data_len - pos) / 4) : count;
                 for (int i = 0; i < actual && pos + 4 <= data_len; i++) {
-                    uint32_t val = (uint8_t)data[pos] |
-                                   ((uint8_t)data[pos + 1] << 8) |
-                                   ((uint8_t)data[pos + 2] << 16) |
-                                   ((uint8_t)data[pos + 3] << 24);
+                    uint32_t val = (uint32_t)(uint8_t)data[pos] |
+                                   ((uint32_t)(uint8_t)data[pos + 1] << 8) |
+                                   ((uint32_t)(uint8_t)data[pos + 2] << 16) |
+                                   ((uint32_t)(uint8_t)data[pos + 3] << 24);
                     pos += 4;
                     strada_array_push_take(result->value.av, strada_new_int(bang ? (int64_t)(int32_t)val : (int64_t)val));
                 }
@@ -26072,8 +27336,9 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
             case 'a':    /* ASCII string, null included */
             case 'A':    /* ASCII string, trailing whitespace/nulls stripped */
             case 'Z': {  /* NUL-terminated string, content up to first NUL */
-                size_t str_len = (count < 0) ? (data_len - pos) : (size_t)count;
-                if (pos + str_len > data_len) str_len = data_len - pos;
+                size_t remain_s = (pos < data_len) ? (data_len - pos) : 0;
+                size_t str_len = (count < 0) ? remain_s : (size_t)count;
+                if (str_len > remain_s) str_len = remain_s;
 
                 char *str = malloc(str_len + 1);
                 if (!str) break;
@@ -26115,7 +27380,7 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
                  * malloc (memory-exhaustion DoS / NULL-deref on OOM). The decode
                  * loop is already bounded by the data, so no output is lost. */
                 size_t remain_u = (pos < data_len) ? (data_len - pos) : 0;
-                size_t hex_avail = remain_u * 2;
+                size_t hex_avail = (remain_u > SIZE_MAX / 2) ? SIZE_MAX : remain_u * 2;
                 size_t hex_count = (count < 0) ? hex_avail : (size_t)count;
                 if (hex_count > hex_avail) hex_count = hex_avail;
                 size_t bytes_needed = (hex_count + 1) / 2;
@@ -26151,7 +27416,7 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
                  * what the remaining data can supply so a huge repeat count can't
                  * exhaust memory / NULL-deref on OOM. */
                 size_t remain_b = (pos < data_len) ? (data_len - pos) : 0;
-                size_t bit_avail = remain_b * 8;
+                size_t bit_avail = (remain_b > SIZE_MAX / 8) ? SIZE_MAX : remain_b * 8;
                 size_t bit_count = (count < 0) ? bit_avail : (size_t)count;
                 if (bit_count > bit_avail) bit_count = bit_avail;
                 size_t bytes_needed = (bit_count + 7) / 8;
@@ -27188,11 +28453,18 @@ const char* strada_typeof(StradaValue *sv) {
         static STRADA_TLS int tdepth = 0;
         if (tdepth < 8) {
             tdepth++;
-            StradaValue *fv = strada_tied_scalar_fetch(sv);
-            const char *r = strada_typeof(fv);
-            strada_decref(fv);
-            tdepth--;
-            return r;
+            if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+                StradaValue *fv = strada_tied_scalar_fetch(sv);
+                const char *r = strada_typeof(fv);
+                strada_decref(fv);
+                STRADA_TRY_POP();
+                tdepth--;
+                return r;
+            } else {
+                STRADA_TRY_POP();
+                tdepth--;
+                strada_throw_value(strada_get_exception());
+            }
         }
     }
 
@@ -28113,11 +29385,18 @@ const char* strada_reftype(StradaValue *ref) {
         static STRADA_TLS int rdepth = 0;
         if (rdepth < 8) {
             rdepth++;
-            StradaValue *fv = strada_tied_scalar_fetch(ref);
-            const char *r = strada_reftype(fv);
-            strada_decref(fv);
-            rdepth--;
-            return r;
+            if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+                StradaValue *fv = strada_tied_scalar_fetch(ref);
+                const char *r = strada_reftype(fv);
+                strada_decref(fv);
+                STRADA_TRY_POP();
+                rdepth--;
+                return r;
+            } else {
+                STRADA_TRY_POP();
+                rdepth--;
+                strada_throw_value(strada_get_exception());
+            }
         }
     }
 
@@ -28493,16 +29772,46 @@ StradaValue* strada_deref_set(StradaValue *ref, StradaValue *new_value) {
         StradaValue *old = *slot;
         if (old && !STRADA_IS_TAGGED_INT(old) && SV_IS_TIED(old)
             && old->type != STRADA_HASH && old->type != STRADA_ARRAY) {
+            int cm = strada_cleanup_mark();
+            strada_incref(old);
+            strada_cleanup_push(old);
             StradaValue *val = new_value ? new_value : strada_undef_static();
+            int pinned_val = (!STRADA_IS_TAGGED_INT(val) && val != strada_undef_static());
+            if (pinned_val) {
+                strada_incref(val);
+                strada_cleanup_push(val);
+            }
             strada_tied_scalar_store(old, val);
+            strada_cleanup_pop_decref(old);
+            if (pinned_val) {
+                if (val->refcount == 1) {
+                    strada_cleanup_pop();
+                    strada_mortal(val);
+                } else {
+                    strada_cleanup_drain_to(cm);
+                }
+            } else {
+                strada_cleanup_drain_to(cm);
+            }
             return val;
         }
         StradaValue *ret = new_value ? new_value : strada_undef_static();
-        if (!STRADA_IS_TAGGED_INT(ret) && ret != strada_undef_static()) {
-            strada_incref(ret);
+        int pinned_ret = (!STRADA_IS_TAGGED_INT(ret) && ret != strada_undef_static());
+        if (pinned_ret) {
+            strada_incref(ret); /* for *slot */
+            strada_incref(ret); /* pin across decref(old) */
+            strada_cleanup_push(ret);
         }
         *slot = ret;
         if (old) strada_decref(old);
+        if (pinned_ret) {
+            if (ret->refcount == 1) {
+                strada_cleanup_pop();
+                strada_mortal(ret);
+            } else {
+                strada_cleanup_pop_decref(ret);
+            }
+        }
         return ret;
     }
 
@@ -28515,6 +29824,10 @@ StradaValue* strada_deref_set(StradaValue *ref, StradaValue *new_value) {
     }
     if (STRADA_IS_TAGGED_INT(target) || STRADA_SV_IS_NONRC(target) || ARENA_OWNS(target)) {
         /* Old target was tagged int or immortal sentinel — replace with heap SV */
+        if (SV_IS_WEAK(ref)) {
+            strada_weak_registry_unregister(ref);
+            if (ref->meta) ref->meta->is_weak = 0;
+        }
         StradaValue *old_t = target;
         target = strada_value_alloc();
         target->type = STRADA_UNDEF;
@@ -28640,6 +29953,10 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
         if (!target || STRADA_IS_TAGGED_INT(target)) return strada_deref_set(ref, value);
     }
 
+    if (STRADA_SV_IS_NONRC(target) || ARENA_OWNS(target)) {
+        return target;
+    }
+
     /* What the RHS really is, looking through one reference. */
     StradaValue *rv = strada_unwrap_ref_safe(value);
     int rhs_type = (rv && !STRADA_IS_TAGGED_INT(rv)) ? (int)rv->type : -1;
@@ -28657,8 +29974,9 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             strada_cleanup_push(fresh);
             strada_tied_hash_clear(target);
             StradaHash *fhv = fresh->value.hv;
-            if (fhv) {
+            if (fhv && SV_IS_TIED(target) && SV_TIED_OBJ(target)) {
                 for (size_t i = 0; i < fhv->next_slot; i++) {
+                    if (!SV_IS_TIED(target) || !SV_TIED_OBJ(target)) break;
                     if (fhv->entries[i].key) {
                         StradaValue *k_sv = strada_new_str_share_key(&fhv->entries[i]);
                         strada_cleanup_push(k_sv);
@@ -28690,8 +30008,9 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             strada_cleanup_push(fresh);
             strada_tied_array_clear(target);
             StradaArray *fav = fresh->value.av;
-            if (fav) {
+            if (fav && SV_IS_TIED(target) && SV_TIED_OBJ(target)) {
                 for (size_t i = 0; i < fav->size; i++) {
+                    if (!SV_IS_TIED(target) || !SV_TIED_OBJ(target)) break;
                     StradaValue *el = fav->elements[fav->head + i];
                     strada_tied_array_store(target, (int64_t)i, el ? el : strada_undef_static());
                 }
@@ -28773,38 +30092,26 @@ StradaArray* (strada_deref_array)(StradaValue *ref) {
          * Re-materializes on every call so subsequent FETCHes see
          * updated tied state. */
         if (current->meta && current->meta->is_tied) {
-            StradaArray *cache = current->value.av;
-            if (cache) {
-                /* Detach elements before decref so re-entrant DESTROY never sees stale cache slots. */
-                if (cache->size > 0) {
-                    StradaValue *old_arr = strada_new_array();
-                    for (size_t i = 0; i < cache->size; i++) {
-                        StradaValue *e = cache->elements[cache->head + i];
-                        cache->elements[cache->head + i] = NULL;
-                        if (e) strada_array_push_take(old_arr->value.av, e);
-                    }
-                    cache->size = 0;
-                    cache->head = 0;
-                    strada_cleanup_push(old_arr);
-                    while (old_arr->value.av->size > 0) {
-                        size_t idx = old_arr->value.av->head + --old_arr->value.av->size;
-                        StradaValue *e = old_arr->value.av->elements[idx];
-                        old_arr->value.av->elements[idx] = NULL;
-                        if (e) strada_decref(e);
-                    }
-                    strada_cleanup_pop_decref(old_arr);
-                } else {
-                    cache->size = 0;
-                    cache->head = 0;
-                }
+            if (current->value.av) {
+                int cm = strada_cleanup_mark();
+                strada_incref(current);
+                strada_cleanup_push(current);
+                StradaValue *tmp = strada_new_array();
+                strada_cleanup_push(tmp);
                 int64_t n = strada_tied_array_fetchsize(current);
                 for (int64_t i = 0; i < n; i++) {
                     StradaValue *v = strada_tied_array_fetch(current, i);
-                    strada_array_push_take(cache, v ? v : strada_new_undef());
+                    strada_array_push_take(tmp->value.av, v ? v : strada_new_undef());
                 }
+                if (current->type == STRADA_ARRAY && current->value.av) {
+                    StradaArray *old_av = current->value.av;
+                    current->value.av = tmp->value.av;
+                    tmp->value.av = old_av;
+                }
+                strada_cleanup_drain_to(cm);
             }
         }
-        return current->value.av;
+        return (current->type == STRADA_ARRAY) ? current->value.av : NULL;
     }
 
     return NULL;
@@ -29094,6 +30401,9 @@ StradaValue* strada_hash_from_flat_array(StradaValue *arr) {
         return result;
     }
 
+    StradaValue *pairs = strada_new_array();
+    strada_cleanup_push(pairs);
+
     /* Check if this is an array-of-pairs: [[k,v], [k,v], ...] */
     /* Pairs may be STRADA_ARRAY directly or STRADA_REF to an array */
     if (src->size > 0 && src->elements[src->head]) {
@@ -29111,12 +30421,6 @@ StradaValue* strada_hash_from_flat_array(StradaValue *arr) {
                 if (elem && !STRADA_IS_TAGGED_INT(elem) && elem->type == STRADA_ARRAY) {
                     pair_av = elem->value.av;
                 }
-                /* If this element is itself a *list of pairs* (e.g. produced by a
-                 * ternary or function call inside a `(k=>v, EXPR, k=>v)` literal
-                 * where EXPR returns several key/value pairs), splat those pairs
-                 * into the outer hash rather than treating the whole list as one
-                 * key/value with a stringified-array key. Detection: pair_av's
-                 * first element is itself a 2+-elem array (ref or direct). */
                 int is_nested_pair_list = 0;
                 if (pair_av && pair_av->size > 0) {
                     StradaValue *inner_first = strada_unwrap_ref_safe(pair_av->elements[pair_av->head]);
@@ -29136,31 +30440,53 @@ StradaValue* strada_hash_from_flat_array(StradaValue *arr) {
                             sub_av = sub->value.av;
                         }
                         if (sub_av && sub_av->size >= 2) {
-                            strada_hash_set_sv(result->value.hv, sub_av->elements[sub_av->head], sub_av->elements[sub_av->head + 1]);
+                            StradaValue *k = sub_av->elements[sub_av->head];
+                            StradaValue *v = sub_av->elements[sub_av->head + 1];
+                            if (k) {
+                                strada_array_push(pairs->value.av, k);
+                                strada_array_push(pairs->value.av, v ? v : strada_undef_static());
+                            }
                         }
                     }
                 } else if (pair_av && pair_av->size >= 2) {
-                    strada_hash_set_sv(result->value.hv, pair_av->elements[pair_av->head], pair_av->elements[pair_av->head + 1]);
+                    StradaValue *k = pair_av->elements[pair_av->head];
+                    StradaValue *v = pair_av->elements[pair_av->head + 1];
+                    if (k) {
+                        strada_array_push(pairs->value.av, k);
+                        strada_array_push(pairs->value.av, v ? v : strada_undef_static());
+                    }
                 }
             }
+            StradaArray *pav = pairs->value.av;
+            for (size_t i = 0; i + 1 < pav->size; i += 2) {
+                strada_hash_set_sv(result->value.hv, pav->elements[pav->head + i], pav->elements[pav->head + i + 1]);
+            }
+            strada_cleanup_pop_decref(pairs);
             strada_cleanup_pop();
             strada_cleanup_pop_decref(arr);
             return result;
         }
     }
 
-    /* Iterate in pairs: [0]=key, [1]=val, [2]=key, [3]=val, ... */
+    /* Snapshot flat [key, val, ...] pairs before strada_hash_set_sv so key
+     * stringify overloads cannot mutate src mid-loop. */
     for (size_t i = 0; i + 1 < src->size; i += 2) {
         StradaValue *key = src->elements[src->head + i];
         StradaValue *val = src->elements[src->head + i + 1];
-
         if (key) {
-            /* strada_hash_set_sv already calls strada_incref on the value */
-            strada_hash_set_sv(result->value.hv, key, val);
+            strada_array_push(pairs->value.av, key);
+            strada_array_push(pairs->value.av, val ? val : strada_undef_static());
+        }
+    }
+    {
+        StradaArray *pav = pairs->value.av;
+        for (size_t i = 0; i + 1 < pav->size; i += 2) {
+            strada_hash_set_sv(result->value.hv, pav->elements[pav->head + i], pav->elements[pav->head + i + 1]);
         }
     }
 
-    /* Free the input array since we're consuming it */
+    /* Free the input array and pair snapshot */
+    strada_cleanup_pop_decref(pairs);
     strada_cleanup_pop();
     strada_cleanup_pop_decref(arr);
 
@@ -29283,8 +30609,8 @@ StradaValue* strada_args_spread(StradaValue *args) {
     if (!args || STRADA_IS_TAGGED_INT(args) || !(args->flags & STRADA_SVf_SPREAD_ARGS)) return NULL;
     if (args->type != STRADA_ARRAY || !args->value.av) return NULL;
     StradaArray *av = args->value.av;
-    StradaValue *mv = av->elements[av->head + av->size];
-    uint64_t mask = STRADA_IS_TAGGED_INT(mv) ? (uint64_t)STRADA_TAGGED_INT_VAL(mv) : 0;
+    StradaValue *mv = (av->head + av->size < av->capacity) ? av->elements[av->head + av->size] : NULL;
+    uint64_t mask = (mv && STRADA_IS_TAGGED_INT(mv)) ? (uint64_t)STRADA_TAGGED_INT_VAL(mv) : 0;
     StradaValue *out = strada_new_array();
     for (size_t i = 0; i < av->size; i++) {
         StradaValue *el = av->elements[av->head + i];
@@ -29292,7 +30618,8 @@ StradaValue* strada_args_spread(StradaValue *args) {
         if (spread && el == &__strada_empty_ret) continue;   /* a call that returned nothing */
         /* an array or hash variable arrives as a reference to its container */
         StradaValue *ct = el;
-        if (spread && ct && !STRADA_IS_TAGGED_INT(ct) && ct->type == STRADA_REF && !SV_BLESSED(ct) && ct->value.rv)
+        if (spread && ct && !STRADA_IS_TAGGED_INT(ct) && ct->type == STRADA_REF && !SV_BLESSED(ct)
+            && !strada_is_slot_ref(ct) && ct->value.rv)
             ct = ct->value.rv;
         int plain = spread && ct && !STRADA_IS_TAGGED_INT(ct) && !SV_BLESSED(ct) && !(ct->meta && ct->meta->is_tied);
         if (plain && ct->type == STRADA_ARRAY && ct->value.av) {
@@ -31048,23 +32375,27 @@ StradaValue* strada_signal(StradaValue *sig_name, StradaValue *handler) {
     }
 
     int is_ign = 0;
-    intptr_t fp_val = 0;
     void *cptr_fp = NULL;
     int is_closure = 0;
-    if (h && STRADA_IS_TAGGED_INT(h)) {
-        fp_val = (intptr_t)strada_to_int(h);
-    } else if (h && h->type == STRADA_STR) {
-        char _tb2[256];
-        const char *action = strada_to_str_buf(h, _tb2, sizeof(_tb2));
-        if (strcmp(action, "IGNORE") == 0 || strcmp(action, "SIG_IGN") == 0) {
-            is_ign = 1;
+    int is_str = 0;
+    int is_undef = (!h || (!STRADA_IS_TAGGED_INT(h) && h->type == STRADA_UNDEF));
+    if (!is_undef) {
+        if (STRADA_IS_TAGGED_INT(h)) {
+            return strada_new_undef();
+        } else if (h->type == STRADA_STR) {
+            char _tb2[256];
+            const char *action = strada_to_str_buf(h, _tb2, sizeof(_tb2));
+            if (strcmp(action, "IGNORE") == 0 || strcmp(action, "SIG_IGN") == 0) {
+                is_ign = 1;
+            }
+            is_str = 1;
+        } else if (h->type == STRADA_CLOSURE) {
+            is_closure = 1;
+        } else if (h->type == STRADA_CPOINTER && !SV_STRUCT_NAME(h)) {
+            cptr_fp = h->value.ptr;
+        } else {
+            return strada_new_undef();
         }
-    } else if (h && h->type == STRADA_CLOSURE) {
-        is_closure = 1;
-    } else if (h && h->type == STRADA_CPOINTER) {
-        cptr_fp = h->value.ptr;
-    } else if (h && h->type != STRADA_UNDEF) {
-        cptr_fp = strada_to_pointer(h);
     }
 
     pthread_mutex_lock(&strada_signal_mutex);
@@ -31072,23 +32403,12 @@ StradaValue* strada_signal(StradaValue *sig_name, StradaValue *handler) {
     void *old_handler = strada_signal_handlers[signum];
     StradaValue *old_closure = strada_signal_closures[signum];
 
-    if (!h || (!STRADA_IS_TAGGED_INT(h) && h->type == STRADA_UNDEF)) {
+    if (is_undef) {
         strada_sig_pending[signum] = 0;
         strada_signal_handlers[signum] = NULL;
         strada_signal_closures[signum] = NULL;
         strada_install_sig_action(signum, SIG_DFL);
-    } else if (STRADA_IS_TAGGED_INT(h)) {
-        if (fp_val == 0) {
-            strada_sig_pending[signum] = 0;
-            strada_signal_handlers[signum] = NULL;
-            strada_signal_closures[signum] = NULL;
-            strada_install_sig_action(signum, SIG_DFL);
-        } else {
-            strada_signal_handlers[signum] = (void *)fp_val;
-            strada_signal_closures[signum] = NULL;
-            strada_install_sig_action(signum, strada_signal_wrapper);
-        }
-    } else if (h->type == STRADA_STR) {
+    } else if (is_str) {
         strada_sig_pending[signum] = 0;
         strada_signal_handlers[signum] = NULL;
         strada_signal_closures[signum] = NULL;
@@ -31257,7 +32577,8 @@ StradaValue* strada_exec(StradaValue *cmd_val) {
 StradaValue* strada_exec_argv(StradaValue *program, StradaValue *args_arr) {
 #ifdef STRADA_HAVE_SUBPROCESS
     /* Execute with explicit program and argv array */
-    char *prog = strada_to_str(program);
+    char *prog = strada_to_cstr_no_nul(program);
+    if (!prog) return strada_new_int(-1);
 
     /* Count args */
     StradaArray *args = strada_deref_array(args_arr);
@@ -31270,9 +32591,24 @@ StradaValue* strada_exec_argv(StradaValue *program, StradaValue *args_arr) {
 
     /* Build argv array */
     size_t argc = args->size;
+    if (argc > SIZE_MAX / sizeof(char*) - 1) {
+        free(prog);
+        errno = ENOMEM;
+        return strada_new_int(-1);
+    }
     char **argv = malloc((argc + 1) * sizeof(char*));
+    if (!argv) {
+        free(prog);
+        return strada_new_int(-1);
+    }
     for (size_t i = 0; i < argc; i++) {
-        argv[i] = strada_to_str(args->elements[args->head + i]);
+        argv[i] = strada_to_cstr_no_nul(args->elements[args->head + i]);
+        if (!argv[i]) {
+            while (i > 0) free(argv[--i]);
+            free(argv);
+            free(prog);
+            return strada_new_int(-1);
+        }
     }
     argv[argc] = NULL;
 
@@ -31338,36 +32674,62 @@ StradaValue* strada_system(StradaValue *cmd_val) {
 
 StradaValue* strada_system_argv(StradaValue *program, StradaValue *args_arr) {
 #ifdef STRADA_HAVE_SUBPROCESS
-    /* Run program with explicit argv and wait for completion */
-    char *prog = strada_to_str(program);
+    /* Run program with explicit argv and wait for completion; materialize
+     * prog and argv before fork() so child calls only exec/exit. */
+    char *prog = strada_to_cstr_no_nul(program);
+    if (!prog) return strada_new_int(-1);
+
+    StradaArray *args = strada_deref_array(args_arr);
+    size_t argc = args ? args->size : 0;
+    char **argv = NULL;
+    if (args) {
+        if (argc > SIZE_MAX / sizeof(char*) - 1) {
+            free(prog);
+            errno = ENOMEM;
+            return strada_new_int(-1);
+        }
+        argv = malloc((argc + 1) * sizeof(char*));
+        if (!argv) {
+            free(prog);
+            return strada_new_int(-1);
+        }
+        for (size_t i = 0; i < argc; i++) {
+            argv[i] = strada_to_cstr_no_nul(args->elements[args->head + i]);
+            if (!argv[i]) {
+                while (i > 0) free(argv[--i]);
+                free(argv);
+                free(prog);
+                return strada_new_int(-1);
+            }
+        }
+        argv[argc] = NULL;
+    }
 
     fflush(NULL);  /* flush pending output before the child writes to the same handles */
     pid_t pid = fork();
     if (pid == -1) {
+        if (argv) {
+            for (size_t i = 0; i < argc; i++) free(argv[i]);
+            free(argv);
+        }
         free(prog);
         return strada_new_int(-1);
     }
 
     if (pid == 0) {
-        /* Child process - memory will be cleaned up by OS on exec/exit */
-        StradaArray *args = strada_deref_array(args_arr);
-        if (!args) {
+        if (!argv) {
             execlp(prog, prog, (char*)NULL);
             _exit(127);
         }
-
-        size_t argc = args->size;
-        char **argv = malloc((argc + 1) * sizeof(char*));
-        for (size_t i = 0; i < argc; i++) {
-            argv[i] = strada_to_str(args->elements[args->head + i]);
-        }
-        argv[argc] = NULL;
-
         execvp(prog, argv);
         _exit(127);  /* exec failed */
     }
 
-    /* Parent: wait for child and clean up */
+    /* Parent: free materialized argv and wait for child */
+    if (argv) {
+        for (size_t i = 0; i < argc; i++) free(argv[i]);
+        free(argv);
+    }
     free(prog);
     int status = 0;
     pid_t wrc;
@@ -31604,33 +32966,50 @@ StradaValue* strada_getprocname(void) {
 static char **strada_orig_argv = NULL;
 static int strada_orig_argc = 0;
 static char *strada_argv_end = NULL;
+static pthread_mutex_t strada_proctitle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void strada_init_proctitle(int argc, char **argv) {
     /* Call this from main() to enable setproctitle */
+    pthread_mutex_lock(&strada_proctitle_mutex);
     strada_orig_argc = argc;
     strada_orig_argv = argv;
-    if (argc > 0) {
-        /* Find end of argv/environ area */
-        strada_argv_end = argv[0];
-        for (int i = 0; i < argc; i++) {
-            if (argv[i]) {
-                char *end = argv[i] + strlen(argv[i]) + 1;
-                if (end > strada_argv_end) strada_argv_end = end;
+    strada_argv_end = NULL;
+    if (argc > 0 && argv && argv[0]) {
+        /* Only include contiguous argv/environ strings so an already-moved
+         * environ does not inflate the writable region past argv[0]. */
+        char *end = argv[0] + strlen(argv[0]) + 1;
+        for (int i = 1; i < argc; i++) {
+            if (argv[i] == end) {
+                end = argv[i] + strlen(argv[i]) + 1;
+            } else {
+                break;
             }
         }
-        /* Also check environ */
         extern char **environ;
-        for (char **env = environ; *env; env++) {
-            char *end = *env + strlen(*env) + 1;
-            if (end > strada_argv_end) strada_argv_end = end;
+        if (environ) {
+            for (char **env = environ; *env; env++) {
+                if (*env == end) {
+                    end = *env + strlen(*env) + 1;
+                } else {
+                    break;
+                }
+            }
         }
+        strada_argv_end = end;
     }
+    pthread_mutex_unlock(&strada_proctitle_mutex);
 }
 
 StradaValue* strada_setproctitle(StradaValue *title_val) {
     /* Set the full process title (shown in ps -f) */
-    /* This overwrites argv[0] and potentially more */
-    if (!strada_orig_argv || strada_orig_argc == 0) {
+    char _tb[256];
+    const char *title = strada_to_str_buf(title_val, _tb, sizeof(_tb));
+    if (!title) title = "";
+
+    pthread_mutex_lock(&strada_proctitle_mutex);
+    if (!strada_orig_argv || strada_orig_argc <= 0 || !strada_orig_argv[0]
+        || !strada_argv_end || strada_argv_end <= strada_orig_argv[0] + 1) {
+        pthread_mutex_unlock(&strada_proctitle_mutex);
         return strada_new_int(-1);
     }
 
@@ -31644,10 +33023,18 @@ StradaValue* strada_setproctitle(StradaValue *title_val) {
         size_t n = 0;
         while (environ && environ[n]) n++;
         char **moved = malloc((n + 1) * sizeof(char *));
-        if (!moved) return strada_new_int(-1);
+        if (!moved) {
+            pthread_mutex_unlock(&strada_proctitle_mutex);
+            return strada_new_int(-1);
+        }
         for (size_t i = 0; i < n; i++) {
             moved[i] = strdup(environ[i]);
-            if (!moved[i]) { while (i > 0) free(moved[--i]); free(moved); return strada_new_int(-1); }
+            if (!moved[i]) {
+                while (i > 0) free(moved[--i]);
+                free(moved);
+                pthread_mutex_unlock(&strada_proctitle_mutex);
+                return strada_new_int(-1);
+            }
         }
         moved[n] = NULL;
         environ = moved;
@@ -31658,9 +33045,7 @@ StradaValue* strada_setproctitle(StradaValue *title_val) {
         strada_environ_moved = 1;
     }
 
-    char _tb[256];
-    const char *title = strada_to_str_buf(title_val, _tb, sizeof(_tb));
-    size_t max_len = strada_argv_end - strada_orig_argv[0] - 1;
+    size_t max_len = (size_t)(strada_argv_end - strada_orig_argv[0] - 1);
     size_t title_len = strlen(title);
 
     if (title_len > max_len) {
@@ -31674,6 +33059,7 @@ StradaValue* strada_setproctitle(StradaValue *title_val) {
     for (int i = 1; i < strada_orig_argc; i++) {
         strada_orig_argv[i] = NULL;
     }
+    pthread_mutex_unlock(&strada_proctitle_mutex);
 
     return strada_new_int(0);
 }
@@ -31789,8 +33175,19 @@ static int oop_package_cap = 0;
  * index. Aborting cleanly here removes that wild write.
  * Pointer parameter is updated in place via the realloc. */
 static int oop_grow(void **arr, int *cap, int needed, size_t elem_size) {
-    int new_cap = *cap == 0 ? 8 : *cap * 2;
-    while (new_cap < needed) new_cap *= 2;
+    if (needed <= 0) return *cap;
+    int new_cap = *cap <= 0 ? 8 : *cap;
+    while (new_cap < needed) {
+        if (new_cap > INT_MAX / 2) {
+            new_cap = needed;
+            break;
+        }
+        new_cap *= 2;
+    }
+    if (elem_size > 0 && (size_t)new_cap > SIZE_MAX / elem_size) {
+        fprintf(stderr, "strada: OOP table allocation overflow\n");
+        exit(1);
+    }
     void *nv = realloc(*arr, (size_t)new_cap * elem_size);
     if (!nv) { fprintf(stderr, "strada: out of memory growing OOP table\n"); exit(1); }
     *arr = nv;
@@ -32552,13 +33949,15 @@ StradaValue* strada_overload_binary(StradaValue *left, StradaValue *right, const
 StradaValue* strada_overload_unary(StradaValue *operand, const char *op) {
     const char *obp = (!operand || STRADA_IS_TAGGED_INT(operand)) ? NULL : SV_BLESSED(operand);
     if (operand && obp) {
+        int cm = strada_cleanup_mark();
+        strada_incref(operand);
+        strada_cleanup_push(operand);
         StradaMethod func = strada_overload_lookup(obp, op);
         if (func) {
             StradaValue *args = strada_new_array();
             strada_cleanup_push(args);
             StradaValue *result = func(operand, args);
-            strada_cleanup_pop();
-            strada_decref(args);
+            strada_cleanup_drain_to(cm);
             return result;
         }
         /* Autogenerated (perlovload): neg as 0 - x, abs as x or neg(x), from
@@ -32569,28 +33968,34 @@ StradaValue* strada_overload_unary(StradaValue *operand, const char *op) {
                  * (or `<=>`) deciding the sign; numification otherwise */
                 int is_neg;
                 StradaValue *zero0 = strada_new_int(0);
+                strada_cleanup_push(zero0);
                 if (strada_overload_lookup(obp, "<")) {
                     StradaValue *lt = strada_overload_binary(operand, zero0, "<");
+                    strada_cleanup_push(lt);
                     is_neg = strada_to_bool(lt);
-                    strada_decref(lt);
+                    strada_cleanup_pop_decref(lt);
                 } else if (strada_overload_lookup(obp, "<=>")) {
                     StradaValue *cr = strada_overload_binary(operand, zero0, "<=>");
+                    strada_cleanup_push(cr);
                     is_neg = strada_to_num(cr) < 0;
-                    strada_decref(cr);
+                    strada_cleanup_pop_decref(cr);
                 } else {
                     is_neg = strada_to_num(operand) < 0;
                 }
-                strada_decref(zero0);
+                strada_cleanup_pop_decref(zero0);
                 if (!is_neg) {
                     strada_incref(operand);
+                    strada_cleanup_drain_to(cm);
                     return operand;
                 }
             }
             StradaValue *zero = strada_new_int(0);
+            strada_cleanup_push(zero);
             StradaValue *r = strada_overload_binary(zero, operand, "-");
-            strada_decref(zero);
+            strada_cleanup_drain_to(cm);
             return r;
         }
+        strada_cleanup_drain_to(cm);
     }
     return NULL;
 }
@@ -32834,6 +34239,10 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
         fprintf(stderr, "Error: method call with no method name\n");
         exit(1);
     }
+    int cm = strada_cleanup_mark();
+    if (args) {
+        strada_cleanup_push(args);
+    }
     /* Catchable, as in Perl (a server must survive a bad call); this used to
      * print and exit(1), and called an int "undefined". */
     if (!obj || STRADA_IS_TAGGED_INT(obj)) {
@@ -32842,16 +34251,8 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
         else snprintf(_m, sizeof(_m), "Can't call method \"%s\" on an undefined value", method);
         strada_throw(_m);
     }
-
-    /* If the dispatched user method throws (longjmp), every fall-through
-     * `strada_decref(args)` below is skipped and the pack_args array
-     * leaks. Push args onto the cleanup stack so the surrounding
-     * try/catch's strada_cleanup_drain_to() releases it on the
-     * exception path. Every normal-exit path below balances with
-     * strada_cleanup_pop() so the push/pop accounting stays correct. */
-    if (args) {
-        strada_cleanup_push(args);
-    }
+    strada_incref(obj);
+    strada_cleanup_push(obj);
 
     /* Allow string values as class names for static method calls (e.g., TIEHASH) */
     const char *pkg_name = NULL;
@@ -32895,7 +34296,7 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
         } else {
             result = strada_new_int(0);
         }
-        if (args) { strada_cleanup_pop(); strada_decref(args); }
+        strada_cleanup_drain_to(cm);
         return result;
     }
 
@@ -32916,7 +34317,7 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
         } else {
             result = strada_new_int(0);
         }
-        if (args) { strada_cleanup_pop(); strada_decref(args); }
+        strada_cleanup_drain_to(cm);
         return result;
     }
 
@@ -32963,9 +34364,7 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
              * longjmp skipping the matching decref below. */
             strada_cleanup_push(new_args);
             StradaValue *result = autoload(obj, new_args);
-            strada_cleanup_pop();
-            strada_decref(new_args);
-            if (args) { strada_cleanup_pop(); strada_decref(args); }
+            strada_cleanup_drain_to(cm);
             return result;
         }
         char _m[512];
@@ -33071,7 +34470,7 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
                 strada_cleanup_pop();
             }
 
-            if (args) { strada_cleanup_pop(); strada_decref(args); }
+            strada_cleanup_drain_to(cm);
             return result;
         }
     }
@@ -33085,10 +34484,7 @@ static StradaValue* method_call_impl(StradaValue *obj, const char *method,
     oop_unlock();
     StradaValue *result = func(obj, args);
     /* Pair with strada_cleanup_push at top of method_call. */
-    if (args) {
-        strada_cleanup_pop();
-        strada_decref(args);
-    }
+    strada_cleanup_drain_to(cm);
     return result;
 }
 
@@ -33183,14 +34579,13 @@ StradaValue* strada_super_call(StradaValue *obj, const char *from_package,
         fprintf(stderr, "Error: Invalid SUPER:: call\n");
         exit(1);
     }
+    if (args) {
+        strada_cleanup_push(args);
+    }
     if (!obj || STRADA_IS_TAGGED_INT(obj)) {
         char _m[512];
         snprintf(_m, sizeof(_m), "Can't call SUPER::%s on a non-object", method);
         strada_throw(_m);
-    }
-
-    if (args) {
-        strada_cleanup_push(args);
     }
 
     if (!SV_BLESSED(obj)) {   /* obj guaranteed heap by the guard above */
@@ -34353,6 +35748,7 @@ StradaValue* strada_gethostbyname_all(StradaValue *hostname_val) {
 StradaValue* strada_gethostname(void) {
     char hostname[256];
     if (gethostname(hostname, sizeof(hostname)) == 0) {
+        hostname[sizeof(hostname) - 1] = '\0';
         return strada_new_str(hostname);
     }
     return strada_new_undef();
@@ -34364,32 +35760,34 @@ StradaValue* strada_getaddrinfo_first(StradaValue *hostname_val, StradaValue *se
     char _tb2[256];
     const char *service = strada_to_str_buf(service_val, _tb2, sizeof(_tb2));
 
-    struct addrinfo hints, *res;
+    struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;        /* IPv4 or IPv6 */
     hints.ai_socktype = SOCK_STREAM;
 
-    io_block_enter(hostname_val);
     if (strada_threading_active && service_val && !STRADA_IS_TAGGED_INT(service_val)) strada_incref(service_val);
+    io_block_enter(hostname_val);
     int status = getaddrinfo(hostname, service[0] ? service : NULL, &hints, &res);
     io_block_leave(hostname_val);
     if (strada_threading_active && service_val && !STRADA_IS_TAGGED_INT(service_val)) strada_decref(service_val);
-    if (status != 0) {
+    if (status != 0 || !res) {
+        if (res) freeaddrinfo(res);
         return strada_new_undef();
     }
 
     char ipstr[INET6_ADDRSTRLEN];
     ipstr[0] = '\0';
-    if (res->ai_family == AF_INET6) {
+    int ok = 0;
+    if (res->ai_family == AF_INET6 && res->ai_addr && res->ai_addrlen >= sizeof(struct sockaddr_in6)) {
         struct sockaddr_in6 *ipv6 = (struct sockaddr_in6 *)res->ai_addr;
-        inet_ntop(AF_INET6, &(ipv6->sin6_addr), ipstr, sizeof(ipstr));
-    } else {
+        if (inet_ntop(AF_INET6, &(ipv6->sin6_addr), ipstr, sizeof(ipstr))) ok = 1;
+    } else if (res->ai_family == AF_INET && res->ai_addr && res->ai_addrlen >= sizeof(struct sockaddr_in)) {
         struct sockaddr_in *ipv4 = (struct sockaddr_in *)res->ai_addr;
-        inet_ntop(AF_INET, &(ipv4->sin_addr), ipstr, sizeof(ipstr));
+        if (inet_ntop(AF_INET, &(ipv4->sin_addr), ipstr, sizeof(ipstr))) ok = 1;
     }
 
     freeaddrinfo(res);
-    return strada_new_str(ipstr);
+    return ok ? strada_new_str(ipstr) : strada_new_undef();
 }
 
 /* ===== PATH FUNCTIONS ===== */
@@ -34423,16 +35821,42 @@ StradaValue* sys_mkdir(StradaValue *path_val, StradaValue *mode_val) {
 
 StradaValue* strada_dirname(StradaValue *path_val) {
     char *path = strada_to_str(path_val);
-    char *dir = dirname(path);
-    StradaValue *result = strada_new_str(dir);
+    if (!path || path[0] == '\0') {
+        free(path);
+        return strada_new_str(".");
+    }
+    size_t len = strlen(path);
+    while (len > 0 && path[len - 1] == '/') len--;
+    if (len == 0) {
+        free(path);
+        return strada_new_str("/");
+    }
+    while (len > 0 && path[len - 1] != '/') len--;
+    if (len == 0) {
+        free(path);
+        return strada_new_str(".");
+    }
+    while (len > 0 && path[len - 1] == '/') len--;
+    StradaValue *result = (len == 0) ? strada_new_str("/") : strada_new_str_len(path, len);
     free(path);
     return result;
 }
 
 StradaValue* strada_basename(StradaValue *path_val) {
     char *path = strada_to_str(path_val);
-    char *base = basename(path);
-    StradaValue *result = strada_new_str(base);
+    if (!path || path[0] == '\0') {
+        free(path);
+        return strada_new_str(".");
+    }
+    size_t end = strlen(path);
+    while (end > 0 && path[end - 1] == '/') end--;
+    if (end == 0) {
+        free(path);
+        return strada_new_str("/");
+    }
+    size_t start = end;
+    while (start > 0 && path[start - 1] != '/') start--;
+    StradaValue *result = strada_new_str_len(path + start, end - start);
     free(path);
     return result;
 }
@@ -34474,8 +35898,10 @@ static char** strada_brace_expand_rec(const char *pat, size_t *count_out, int re
         char **out = (char**)malloc(2 * sizeof(char*));
         if (!out) return NULL;
         out[0] = strdup(pat);
+        if (!out[0]) { free(out); return NULL; }
         out[1] = NULL;
         *count_out = 1;
+        (*total_out)++;
         return out;
     }
     /* Find matching `}` for `open`. */
@@ -34493,8 +35919,10 @@ static char** strada_brace_expand_rec(const char *pat, size_t *count_out, int re
         char **out = (char**)malloc(2 * sizeof(char*));
         if (!out) return NULL;
         out[0] = strdup(pat);
+        if (!out[0]) { free(out); return NULL; }
         out[1] = NULL;
         *count_out = 1;
+        (*total_out)++;
         return out;
     }
     /* Split content between open+1 and close on top-level commas. */
@@ -34509,8 +35937,10 @@ static char** strada_brace_expand_rec(const char *pat, size_t *count_out, int re
         char **out = (char**)malloc(2 * sizeof(char*));
         if (!out) return NULL;
         out[0] = strdup(pat);
+        if (!out[0]) { free(out); return NULL; }
         out[1] = NULL;
         *count_out = 1;
+        (*total_out)++;
         return out;
     }
     const char *seg = open + 1;
@@ -34536,8 +35966,10 @@ static char** strada_brace_expand_rec(const char *pat, size_t *count_out, int re
         char **out = (char**)malloc(2 * sizeof(char*));
         if (!out) return NULL;
         out[0] = strdup(pat);
+        if (!out[0]) { free(out); return NULL; }
         out[1] = NULL;
         *count_out = 1;
+        (*total_out)++;
         return out;
     }
     /* For each part, recursively expand: prefix + part + suffix. */
@@ -34545,6 +35977,8 @@ static char** strada_brace_expand_rec(const char *pat, size_t *count_out, int re
     char **out = (char**)malloc((out_cap + 1) * sizeof(char*));
     if (!out) { free(part_starts); free(part_lens); return NULL; }
     for (size_t i = 0; i < parts_n; i++) {
+        if (*total_out >= STRADA_BRACE_MAX_RESULTS || out_n >= STRADA_BRACE_MAX_RESULTS) break;
+        if (part_lens[i] > SIZE_MAX - prefix_len - suffix_len - 1) continue;
         size_t sub_len = prefix_len + part_lens[i] + suffix_len + 1;
         char *sub = (char*)malloc(sub_len);
         if (!sub) continue;
@@ -34858,9 +36292,7 @@ StradaValue* strada_tmpfile(void) {
 }
 
 StradaValue* strada_mkstemp(StradaValue *template) {
-    char *tmp = strada_to_str(template);
-    char *tmpl = strdup(tmp);
-    free(tmp);
+    char *tmpl = strada_to_cstr_no_nul(template);
     if (!tmpl) return strada_new_undef();
 
     int fd = mkstemp(tmpl);
@@ -34878,9 +36310,7 @@ StradaValue* strada_mkstemp(StradaValue *template) {
 }
 
 StradaValue* strada_mkdtemp(StradaValue *template) {
-    char *tmp = strada_to_str(template);
-    char *tmpl = strdup(tmp);
-    free(tmp);
+    char *tmpl = strada_to_cstr_no_nul(template);
     if (!tmpl) return strada_new_undef();
 
     char *result = mkdtemp(tmpl);
@@ -34898,12 +36328,17 @@ StradaValue* strada_mkdtemp(StradaValue *template) {
 
 StradaValue* strada_popen(StradaValue *cmd, StradaValue *mode) {
 #ifdef STRADA_HAVE_SUBPROCESS
-    char _tb[256];
-    const char *c = strada_to_str_buf(cmd, _tb, sizeof(_tb));
-    char _tb2[256];
-    const char *m = strada_to_str_buf(mode, _tb2, sizeof(_tb2));
+    char *c = strada_to_cstr_no_nul(cmd);
+    char *m = strada_to_cstr_no_nul(mode);
+    if (!c || !m) {
+        free(c);
+        free(m);
+        return strada_new_undef();
+    }
 
     FILE *fp = popen(c, m);
+    free(c);
+    free(m);
     if (!fp) return strada_new_undef();
 
     fh_meta_add(fp, FH_PIPE);
@@ -34926,7 +36361,10 @@ StradaValue* strada_pclose(StradaValue *fh) {
     io_block_enter(fh);   /* pclose waits for the child to exit */
     int status = pclose(fp);
     io_block_leave(fh);
-    return strada_new_int(WEXITSTATUS(status));
+    if (status == -1) return strada_new_int(-1);
+    if (WIFEXITED(status)) return strada_new_int(WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) return strada_new_int(128 + WTERMSIG(status));
+    return strada_new_int(-1);
 #else
     (void)fh;
     errno = ENOSYS;
@@ -34942,9 +36380,13 @@ int strada_last_qx_status = 0;
 
 StradaValue* strada_qx(StradaValue *cmd) {
 #ifdef STRADA_HAVE_SUBPROCESS
-    char _tb[256];
-    const char *c = strada_to_str_buf(cmd, _tb, sizeof(_tb));
+    char *c = strada_to_cstr_no_nul(cmd);
+    if (!c) {
+        strada_last_qx_status = -1;
+        return strada_new_str("");
+    }
     FILE *fp = popen(c, "r");
+    free(c);
     if (!fp) {
         strada_last_qx_status = -1;
         return strada_new_str("");
@@ -35022,18 +36464,22 @@ StradaValue* strada_ftruncate(StradaValue *fd, StradaValue *length) {
 StradaValue* strada_chown(StradaValue *path, StradaValue *uid, StradaValue *gid) {
     char _tb[PATH_MAX];
     const char *p = strada_path_buf(path, _tb, sizeof(_tb));
-    uid_t u = (uid_t)strada_to_int(uid);
-    gid_t g = (gid_t)strada_to_int(gid);
-    int result = chown(p, u, g);
+    int64_t u64 = 0, g64 = 0;
+    if (!strada_parse_posix_id(uid, 1, &u64) || !strada_parse_posix_id(gid, 1, &g64)) {
+        return strada_new_int(-1);
+    }
+    int result = chown(p, (uid_t)u64, (gid_t)g64);
     return strada_new_int(result);
 }
 
 StradaValue* strada_lchown(StradaValue *path, StradaValue *uid, StradaValue *gid) {
     char _tb[PATH_MAX];
     const char *p = strada_path_buf(path, _tb, sizeof(_tb));
-    uid_t u = (uid_t)strada_to_int(uid);
-    gid_t g = (gid_t)strada_to_int(gid);
-    int result = lchown(p, u, g);
+    int64_t u64 = 0, g64 = 0;
+    if (!strada_parse_posix_id(uid, 1, &u64) || !strada_parse_posix_id(gid, 1, &g64)) {
+        return strada_new_int(-1);
+    }
+    int result = lchown(p, (uid_t)u64, (gid_t)g64);
     return strada_new_int(result);
 }
 
@@ -35045,9 +36491,11 @@ StradaValue* strada_fchmod(StradaValue *fd, StradaValue *mode) {
 
 StradaValue* strada_fchown(StradaValue *fd, StradaValue *uid, StradaValue *gid) {
     int f = (int)strada_to_int(fd);
-    uid_t u = (uid_t)strada_to_int(uid);
-    gid_t g = (gid_t)strada_to_int(gid);
-    return strada_new_int(fchown(f, u, g));
+    int64_t u64 = 0, g64 = 0;
+    if (!strada_parse_posix_id(uid, 1, &u64) || !strada_parse_posix_id(gid, 1, &g64)) {
+        return strada_new_int(-1);
+    }
+    return strada_new_int(fchown(f, (uid_t)u64, (gid_t)g64));
 }
 
 StradaValue* strada_utime(StradaValue *path, StradaValue *atime, StradaValue *mtime) {
@@ -35108,35 +36556,43 @@ StradaValue* strada_setpgrp(void) {
 /* ===== USER/GROUP ID CONTROL ===== */
 
 StradaValue* strada_setuid(StradaValue *uid) {
-    uid_t u = (uid_t)strada_to_int(uid);
-    return strada_new_int(setuid(u));
+    int64_t u64 = 0;
+    if (!strada_parse_posix_id(uid, 0, &u64)) return strada_new_int(-1);
+    return strada_new_int(setuid((uid_t)u64));
 }
 
 StradaValue* strada_setgid(StradaValue *gid) {
-    gid_t g = (gid_t)strada_to_int(gid);
-    return strada_new_int(setgid(g));
+    int64_t g64 = 0;
+    if (!strada_parse_posix_id(gid, 0, &g64)) return strada_new_int(-1);
+    return strada_new_int(setgid((gid_t)g64));
 }
 
 StradaValue* strada_seteuid(StradaValue *uid) {
-    uid_t u = (uid_t)strada_to_int(uid);
-    return strada_new_int(seteuid(u));
+    int64_t u64 = 0;
+    if (!strada_parse_posix_id(uid, 0, &u64)) return strada_new_int(-1);
+    return strada_new_int(seteuid((uid_t)u64));
 }
 
 StradaValue* strada_setegid(StradaValue *gid) {
-    gid_t g = (gid_t)strada_to_int(gid);
-    return strada_new_int(setegid(g));
+    int64_t g64 = 0;
+    if (!strada_parse_posix_id(gid, 0, &g64)) return strada_new_int(-1);
+    return strada_new_int(setegid((gid_t)g64));
 }
 
 StradaValue* strada_setreuid(StradaValue *ruid, StradaValue *euid) {
-    uid_t r = (uid_t)strada_to_int(ruid);
-    uid_t e = (uid_t)strada_to_int(euid);
-    return strada_new_int(setreuid(r, e));
+    int64_t r64 = 0, e64 = 0;
+    if (!strada_parse_posix_id(ruid, 1, &r64) || !strada_parse_posix_id(euid, 1, &e64)) {
+        return strada_new_int(-1);
+    }
+    return strada_new_int(setreuid((uid_t)r64, (uid_t)e64));
 }
 
 StradaValue* strada_setregid(StradaValue *rgid, StradaValue *egid) {
-    gid_t r = (gid_t)strada_to_int(rgid);
-    gid_t e = (gid_t)strada_to_int(egid);
-    return strada_new_int(setregid(r, e));
+    int64_t r64 = 0, e64 = 0;
+    if (!strada_parse_posix_id(rgid, 1, &r64) || !strada_parse_posix_id(egid, 1, &e64)) {
+        return strada_new_int(-1);
+    }
+    return strada_new_int(setregid((gid_t)r64, (gid_t)e64));
 }
 
 /* ===== ADDITIONAL SOCKET OPERATIONS ===== */
@@ -35169,17 +36625,30 @@ StradaValue* strada_setsockopt(StradaValue *sock, StradaValue *level, StradaValu
 
 /* ---- supplementary groups (dropping privileges) ---- */
 StradaValue* strada_initgroups(StradaValue *user, StradaValue *gid) {
-    char ub[256];
-    const char *u = strada_to_str_buf(user, ub, sizeof(ub));
-    return strada_new_int(initgroups(u ? u : "", (gid_t)strada_to_int(gid)));
+    int64_t g64 = 0;
+    if (!strada_parse_posix_id(gid, 0, &g64)) return strada_new_int(-1);
+    char *u = strada_to_cstr_no_nul(user);
+    if (!u) return strada_new_int(-1);
+    int r = initgroups(u, (gid_t)g64);
+    free(u);
+    return strada_new_int(r);
 }
 
 StradaValue* strada_setgroups(StradaValue *gids) {
     StradaArray *av = strada_deref_array(gids);
-    size_t n = av ? av->size : 0;
+    if (!av) { errno = EINVAL; return strada_new_int(-1); }
+    size_t n = av->size;
+    if (n > SIZE_MAX / sizeof(gid_t)) { errno = EINVAL; return strada_new_int(-1); }
     gid_t *list = n > 0 ? malloc(n * sizeof(gid_t)) : NULL;
     if (n > 0 && !list) return strada_new_int(-1);
-    for (size_t i = 0; i < n; i++) list[i] = (gid_t)strada_to_int(strada_array_get(av, (int64_t)i));
+    for (size_t i = 0; i < n; i++) {
+        int64_t g64 = 0;
+        if (!strada_parse_posix_id(strada_array_get(av, (int64_t)i), 0, &g64)) {
+            free(list);
+            return strada_new_int(-1);
+        }
+        list[i] = (gid_t)g64;
+    }
     int r = setgroups(n, list);
     free(list);
     return strada_new_int(r);
@@ -35407,12 +36876,12 @@ StradaValue* strada_shutdown(StradaValue *sock, StradaValue *how) {
 
 /* Build a {addr, port} hash from a sockaddr — IPv4, IPv6, or an IPv4-mapped
  * IPv6 address (reported as a dotted-quad so dual-stack peers look like v4). */
-static StradaValue* strada_sockaddr_hash(struct sockaddr_storage *ss) {
+static StradaValue* strada_sockaddr_hash(struct sockaddr_storage *ss, socklen_t len) {
     StradaValue *result = strada_new_hash();
     char ip_str[INET6_ADDRSTRLEN];
     ip_str[0] = '\0';
     int port = 0;
-    if (ss->ss_family == AF_INET6) {
+    if (ss->ss_family == AF_INET6 && len >= (socklen_t)sizeof(struct sockaddr_in6)) {
         struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
         port = ntohs(s6->sin6_port);
         if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
@@ -35422,7 +36891,7 @@ static StradaValue* strada_sockaddr_hash(struct sockaddr_storage *ss) {
         } else {
             inet_ntop(AF_INET6, &s6->sin6_addr, ip_str, sizeof(ip_str));
         }
-    } else {
+    } else if (ss->ss_family == AF_INET && len >= (socklen_t)sizeof(struct sockaddr_in)) {
         struct sockaddr_in *s4 = (struct sockaddr_in *)ss;
         port = ntohs(s4->sin_port);
         inet_ntop(AF_INET, &s4->sin_addr, ip_str, sizeof(ip_str));
@@ -35435,23 +36904,25 @@ static StradaValue* strada_sockaddr_hash(struct sockaddr_storage *ss) {
 StradaValue* strada_getpeername(StradaValue *sock) {
     int s = strada_extract_fd(sock);
     struct sockaddr_storage addr;
+    memset(&addr, 0, sizeof(addr));
     socklen_t len = sizeof(addr);
 
     if (getpeername(s, (struct sockaddr*)&addr, &len) < 0) {
         return strada_new_undef();
     }
-    return strada_sockaddr_hash(&addr);
+    return strada_sockaddr_hash(&addr, len);
 }
 
 StradaValue* strada_getsockname(StradaValue *sock) {
     int s = strada_extract_fd(sock);
     struct sockaddr_storage addr;
+    memset(&addr, 0, sizeof(addr));
     socklen_t len = sizeof(addr);
 
     if (getsockname(s, (struct sockaddr*)&addr, &len) < 0) {
         return strada_new_undef();
     }
-    return strada_sockaddr_hash(&addr);
+    return strada_sockaddr_hash(&addr, len);
 }
 
 StradaValue* strada_inet_pton(StradaValue *af, StradaValue *src) {
@@ -35552,19 +37023,33 @@ StradaValue* strada_poll(StradaValue *fds, StradaValue *timeout) {
     StradaValue *arr = strada_unwrap_ref_safe(fds);
     if (!arr || STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_ARRAY) return strada_new_int(-1);
 
-    nfds_t nfds = (nfds_t)strada_array_length(arr->value.av);
+    size_t n_sz = strada_array_length(arr->value.av);
+    if (n_sz > SIZE_MAX / sizeof(struct pollfd)) return strada_new_int(-1);
+    nfds_t nfds = (nfds_t)n_sz;
     int cm = strada_cleanup_mark();
+    strada_incref(arr);
+    strada_cleanup_push(arr);
+    StradaValue *snap = strada_new_array();
+    strada_cleanup_push(snap);
+    for (nfds_t i = 0; i < nfds; i++) {
+        strada_array_push(snap->value.av, strada_array_get(arr->value.av, (int64_t)i));
+    }
     struct pollfd *pfds = calloc(nfds > 0 ? nfds : 1, sizeof(struct pollfd));
-    if (!pfds) return strada_new_int(-1);
+    if (!pfds) {
+        strada_cleanup_drain_to(cm);
+        return strada_new_int(-1);
+    }
     strada_cleanup_push(strada_cstruct_guard(pfds));
 
     for (nfds_t i = 0; i < nfds; i++) {
-        StradaValue *entry = strada_poll_entry(strada_array_get(arr->value.av, i));
+        StradaValue *entry = strada_poll_entry(snap->value.av->elements[i]);
         if (entry) {
             StradaValue *fd_val = strada_hash_get(entry->value.hv, "fd");
             StradaValue *ev_val = strada_hash_get(entry->value.hv, "events");
             pfds[i].fd = fd_val ? strada_extract_fd(fd_val) : -1;
             pfds[i].events = ev_val ? (short)strada_to_int(ev_val) : POLLIN;
+        } else {
+            pfds[i].fd = -1;
         }
     }
 
@@ -35577,9 +37062,9 @@ StradaValue* strada_poll(StradaValue *fds, StradaValue *timeout) {
     cc_blocking_leave();
     strada_dispatch_signals();
 
-    /* Update revents in original array */
+    /* Update revents in snapshotted entries */
     for (nfds_t i = 0; i < nfds; i++) {
-        StradaValue *entry = strada_poll_entry(strada_array_get(arr->value.av, i));
+        StradaValue *entry = strada_poll_entry(snap->value.av->elements[i]);
         if (entry) {
             strada_hash_set_take(entry->value.hv, "revents", strada_new_int(pfds[i].revents));
         }
@@ -35591,16 +37076,30 @@ StradaValue* strada_poll(StradaValue *fds, StradaValue *timeout) {
 
 /* ===== RANDOM SEEDING ===== */
 
+static int strada_read_urandom_full(uint8_t *buf, size_t n);
+
 StradaValue* strada_srand(StradaValue *seed) {
-    unsigned int s = (!seed || (!STRADA_IS_TAGGED_INT(seed) && seed->type == STRADA_UNDEF))
-        ? (unsigned int)time(NULL) : (unsigned int)strada_to_int(seed);
+    unsigned int s = 0;
+    if (!seed || (!STRADA_IS_TAGGED_INT(seed) && seed->type == STRADA_UNDEF)) {
+        if (strada_read_urandom_full((uint8_t *)&s, sizeof(s)) != 0) {
+            s = (unsigned int)time(NULL) ^ ((unsigned int)getpid() << 16);
+        }
+    } else {
+        s = (unsigned int)strada_to_int(seed);
+    }
     srand(s);
     return strada_new_int(1);
 }
 
 StradaValue* strada_srandom(StradaValue *seed) {
-    unsigned int s = (!seed || (!STRADA_IS_TAGGED_INT(seed) && seed->type == STRADA_UNDEF))
-        ? (unsigned int)time(NULL) : (unsigned int)strada_to_int(seed);
+    unsigned int s = 0;
+    if (!seed || (!STRADA_IS_TAGGED_INT(seed) && seed->type == STRADA_UNDEF)) {
+        if (strada_read_urandom_full((uint8_t *)&s, sizeof(s)) != 0) {
+            s = (unsigned int)time(NULL) ^ ((unsigned int)getpid() << 16);
+        }
+    } else {
+        s = (unsigned int)strada_to_int(seed);
+    }
     srandom(s);
     return strada_new_int(1);
 }
@@ -35618,7 +37117,11 @@ StradaValue* strada_libc_random(void) {
  * Returns empty string on failure
  */
 static int strada_read_urandom_full(uint8_t *buf, size_t n) {
-    int fd = open("/dev/urandom", O_RDONLY);
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open("/dev/urandom", flags);
     if (fd < 0) return -1;
     size_t got = 0;
     while (got < n) {
@@ -35639,10 +37142,11 @@ static int strada_read_urandom_full(uint8_t *buf, size_t n) {
 }
 
 StradaValue* strada_random_bytes_hex(StradaValue *num_bytes_sv) {
-    int num_bytes = (int)strada_to_int(num_bytes_sv);
-    if (num_bytes <= 0 || num_bytes > 1024) {
+    int64_t req = strada_to_int(num_bytes_sv);
+    if (req <= 0 || req > 1024) {
         return strada_new_str("");
     }
+    int num_bytes = (int)req;
 
     uint8_t *buffer = malloc(num_bytes);
     char *hex = malloc(num_bytes * 2 + 1);
@@ -35676,10 +37180,11 @@ StradaValue* strada_random_bytes_hex(StradaValue *num_bytes_sv) {
  * Returns empty string on failure
  */
 StradaValue* strada_random_bytes(StradaValue *num_bytes_sv) {
-    int num_bytes = (int)strada_to_int(num_bytes_sv);
-    if (num_bytes <= 0 || num_bytes > 1024) {
+    int64_t req = strada_to_int(num_bytes_sv);
+    if (req <= 0 || req > 1024) {
         return strada_new_str_len("", 0);
     }
+    int num_bytes = (int)req;
 
     uint8_t *buffer = malloc(num_bytes);
     if (!buffer) {
@@ -35712,7 +37217,8 @@ StradaValue* strada_sigprocmask(StradaValue *how, StradaValue *set) {
         }
     }
 
-    int result = sigprocmask(h, &sigset, &oldset);
+    int result = pthread_sigmask(h, &sigset, &oldset);
+    if (result != 0) { errno = result; result = -1; }
     return strada_new_int(result);
 }
 
@@ -35840,20 +37346,31 @@ StradaValue* strada_getlogin(void) {
 }
 
 StradaValue* strada_getgroups(void) {
-    int ngroups = getgroups(0, NULL);
-    if (ngroups < 0) return strada_new_undef();
+    for (int attempt = 0; attempt < 5; attempt++) {
+        int ngroups = getgroups(0, NULL);
+        if (ngroups < 0) return strada_new_undef();
+        if (ngroups == 0) return strada_new_array();
 
-    gid_t *groups = malloc(ngroups * sizeof(gid_t));
-    if (!groups) return strada_new_undef();
+        gid_t *groups = malloc((size_t)ngroups * sizeof(gid_t));
+        if (!groups) return strada_new_undef();
 
-    ngroups = getgroups(ngroups, groups);
-
-    StradaValue *result = strada_new_array();
-    for (int i = 0; i < ngroups; i++) {
-        strada_array_push_take(result->value.av, strada_new_int(groups[i]));
+        int actual = getgroups(ngroups, groups);
+        if (actual >= 0) {
+            StradaValue *result = strada_new_array();
+            for (int i = 0; i < actual; i++) {
+                strada_array_push_take(result->value.av, strada_new_int(groups[i]));
+            }
+            free(groups);
+            return result;
+        }
+        int saved_err = errno;
+        free(groups);
+        if (saved_err != EINVAL) {
+            errno = saved_err;
+            return strada_new_undef();
+        }
     }
-    free(groups);
-    return result;
+    return strada_new_undef();
 }
 
 /* ===== RESOURCE/PRIORITY ===== */
@@ -36072,8 +37589,13 @@ StradaValue* strada_atof(StradaValue *str) {
 
 StradaValue* strada_ttyname(StradaValue *fd) {
     int f = strada_to_int(fd);
-    char *name = ttyname(f);
-    if (!name) return strada_new_undef();
+    char name[256];
+    int rc = ttyname_r(f, name, sizeof(name));
+    if (rc != 0) {
+        errno = rc;
+        return strada_new_undef();
+    }
+    name[sizeof(name) - 1] = '\0';
     return strada_new_str(name);
 }
 
@@ -36745,7 +38267,7 @@ static StradaValue* strada_ar_find_meta(const unsigned char *buf, uint64_t sz) {
 StradaValue* strada_read_meta_section(StradaValue *path_sv) {
     if (!path_sv || STRADA_IS_TAGGED_INT(path_sv)) return strada_new_str("");
 #if defined(__linux__) || defined(__APPLE__)
-    char *path = strada_to_str(path_sv);
+    char *path = strada_to_cstr_no_nul(path_sv);
     if (!path) return strada_new_str("");
     FILE *f = fopen(path, "rb");
     free(path);
@@ -36848,10 +38370,11 @@ typedef struct ProfileStack {
     double child_time;         /* Time spent in child functions */
 } ProfileStack;
 
+static pthread_mutex_t profile_mutex = PTHREAD_MUTEX_INITIALIZER;
 static ProfileEntry profile_entries[PROFILE_MAX_FUNCS];
 static int profile_entry_count = 0;
-static ProfileStack profile_stack[PROFILE_MAX_STACK];
-static int profile_stack_depth = 0;
+static STRADA_TLS ProfileStack profile_stack[PROFILE_MAX_STACK];
+static STRADA_TLS int profile_stack_depth = 0;
 static int profile_initialized = 0;
 
 /* Get high-resolution time */
@@ -36861,19 +38384,19 @@ static double profile_get_time(void) {
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* Find or create profile entry for function */
-static int profile_find_or_create(const char *name) {
+/* Find or create profile entry for function (caller must hold profile_mutex) */
+static int profile_find_or_create_locked(const char *name) {
     /* Linear search - fine for typical function counts */
     for (int i = 0; i < profile_entry_count; i++) {
         if (profile_entries[i].name == name ||
-            (profile_entries[i].name && strcmp(profile_entries[i].name, name) == 0)) {
+            (profile_entries[i].name && name && strcmp(profile_entries[i].name, name) == 0)) {
             return i;
         }
     }
 
     /* Create new entry */
     if (profile_entry_count >= PROFILE_MAX_FUNCS) {
-        fprintf(stderr, "Warning: profile table full, ignoring function %s\n", name);
+        fprintf(stderr, "Warning: profile table full, ignoring function %s\n", name ? name : "(null)");
         return -1;
     }
 
@@ -36888,41 +38411,47 @@ static int profile_find_or_create(const char *name) {
 }
 
 void strada_profile_init(void) {
+    pthread_mutex_lock(&profile_mutex);
     profile_entry_count = 0;
-    profile_stack_depth = 0;
     profile_initialized = 1;
     memset(profile_entries, 0, sizeof(profile_entries));
+    pthread_mutex_unlock(&profile_mutex);
+    profile_stack_depth = 0;
     memset(profile_stack, 0, sizeof(profile_stack));
 }
 
 void strada_profile_enter(const char *func_name) {
-    if (!profile_initialized) return;
-
-    int idx = profile_find_or_create(func_name);
-    if (idx < 0) return;
+    if (!__atomic_load_n(&profile_initialized, __ATOMIC_ACQUIRE)) return;
 
     double now = profile_get_time();
 
-    /* Push onto call stack */
-    if (profile_stack_depth < PROFILE_MAX_STACK) {
+    pthread_mutex_lock(&profile_mutex);
+    int idx = profile_find_or_create_locked(func_name);
+    if (idx < 0) {
+        pthread_mutex_unlock(&profile_mutex);
+        return;
+    }
+    profile_entries[idx].call_count++;
+    profile_entries[idx].start_time = now;
+    profile_entries[idx].active = 1;
+    pthread_mutex_unlock(&profile_mutex);
+
+    /* Push onto thread-local call stack */
+    if (profile_stack_depth >= 0 && profile_stack_depth < PROFILE_MAX_STACK) {
         profile_stack[profile_stack_depth].func_idx = idx;
         profile_stack[profile_stack_depth].start_time = now;
         profile_stack[profile_stack_depth].child_time = 0.0;
         profile_stack_depth++;
     }
-
-    profile_entries[idx].call_count++;
-    profile_entries[idx].start_time = now;
-    profile_entries[idx].active = 1;
 }
 
 void strada_profile_exit(const char *func_name) {
     (void)func_name;  /* Currently unused - exit uses stack frame index */
-    if (!profile_initialized || profile_stack_depth == 0) return;
+    if (!__atomic_load_n(&profile_initialized, __ATOMIC_ACQUIRE) || profile_stack_depth <= 0) return;
 
     double now = profile_get_time();
 
-    /* Pop from stack */
+    /* Pop from thread-local stack */
     profile_stack_depth--;
     ProfileStack *frame = &profile_stack[profile_stack_depth];
     int idx = frame->func_idx;
@@ -36930,9 +38459,13 @@ void strada_profile_exit(const char *func_name) {
     double elapsed = now - frame->start_time;
     double self_time = elapsed - frame->child_time;
 
-    profile_entries[idx].total_time += elapsed;
-    profile_entries[idx].self_time += self_time;
-    profile_entries[idx].active = 0;
+    pthread_mutex_lock(&profile_mutex);
+    if (idx >= 0 && idx < profile_entry_count) {
+        profile_entries[idx].total_time += elapsed;
+        profile_entries[idx].self_time += self_time;
+        profile_entries[idx].active = 0;
+    }
+    pthread_mutex_unlock(&profile_mutex);
 
     /* Add our time to parent's child_time */
     if (profile_stack_depth > 0) {
@@ -36950,7 +38483,11 @@ static int profile_compare(const void *a, const void *b) {
 }
 
 void strada_profile_report(void) {
-    if (!profile_initialized || profile_entry_count == 0) return;
+    pthread_mutex_lock(&profile_mutex);
+    if (!profile_initialized || profile_entry_count == 0) {
+        pthread_mutex_unlock(&profile_mutex);
+        return;
+    }
 
     /* Sort entries by self_time */
     qsort(profile_entries, profile_entry_count, sizeof(ProfileEntry), profile_compare);
@@ -36999,6 +38536,7 @@ void strada_profile_report(void) {
     fprintf(stderr, "║ Total: %.4f seconds, %lu function calls, %d unique functions            ║\n",
             total_time, (unsigned long)total_calls, profile_entry_count);
     fprintf(stderr, "╚══════════════════════════════════════════════════════════════════════════════╝\n");
+    pthread_mutex_unlock(&profile_mutex);
 }
 
 /* ============================================================
@@ -37034,18 +38572,50 @@ typedef struct FPFileInfo {
     int max_line;            /* Highest line number seen */
 } FPFileInfo;
 
+static pthread_mutex_t fp_mutex = PTHREAD_MUTEX_INITIALIZER;
 static FPFileInfo fp_files[FP_MAX_FILES];
 static int fp_file_count = 0;
 static FPFuncEntry fp_funcs[FP_MAX_FUNCS];
 static int fp_func_count = 0;
-static FPStackFrame fp_stack[FP_MAX_STACK];
-static int fp_stack_top = 0;
+static STRADA_TLS FPStackFrame fp_stack[FP_MAX_STACK];
+static STRADA_TLS int fp_stack_top = 0;
 static int fp_initialized = 0;
 static int fp_active = 0;
-static const char *fp_output_file = NULL;
-static int fp_last_file_id = -1;
-static int fp_last_line_no = -1;
-static uint64_t fp_last_time_ns = 0;
+static char *fp_output_file = NULL;
+static int fp_atexit_registered = 0;
+static STRADA_TLS int fp_last_file_id = -1;
+static STRADA_TLS int fp_last_line_no = -1;
+static STRADA_TLS uint64_t fp_last_time_ns = 0;
+
+static void fp_cleanup_atexit(void) {
+    pthread_mutex_lock(&fp_mutex);
+    if (fp_output_file) {
+        free(fp_output_file);
+        fp_output_file = NULL;
+    }
+    for (int i = 0; i < fp_file_count; i++) {
+        if (fp_files[i].lines) {
+            free(fp_files[i].lines);
+            fp_files[i].lines = NULL;
+        }
+    }
+    fp_file_count = 0;
+    pthread_mutex_unlock(&fp_mutex);
+}
+
+static void fp_set_output_file_locked(const char *output_file) {
+    const char *src = (output_file && output_file[0]) ? output_file : "strada-prof.out";
+    char *dup = strdup(src);
+    if (fp_output_file) {
+        free(fp_output_file);
+        fp_output_file = NULL;
+    }
+    fp_output_file = dup;
+    if (!fp_atexit_registered) {
+        fp_atexit_registered = 1;
+        atexit(fp_cleanup_atexit);
+    }
+}
 
 static uint64_t fp_get_time_ns(void) {
     struct timespec ts;
@@ -37059,6 +38629,7 @@ void strada_full_profile_init(const char *output_file) {
      * (~1 MB per file). Without this, calling
      * core::full_profile_start more than once during a program run
      * leaked a multi-MB buffer per restart. */
+    pthread_mutex_lock(&fp_mutex);
     if (fp_initialized) {
         for (int i = 0; i < fp_file_count; i++) {
             if (fp_files[i].lines) {
@@ -37071,35 +38642,49 @@ void strada_full_profile_init(const char *output_file) {
     fp_file_count = 0;
     memset(fp_funcs, 0, sizeof(fp_funcs));
     fp_func_count = 0;
+    fp_set_output_file_locked(output_file);
+    fp_initialized = 1;
+    __atomic_store_n(&fp_active, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&fp_mutex);
+
     memset(fp_stack, 0, sizeof(fp_stack));
     fp_stack_top = 0;
     fp_last_file_id = -1;
     fp_last_line_no = -1;
     fp_last_time_ns = 0;
-    fp_output_file = output_file ? output_file : "strada-prof.out";
-    fp_initialized = 1;
-    fp_active = 1;
 }
 
 int strada_full_profile_register_file(const char *filename) {
+    pthread_mutex_lock(&fp_mutex);
     if (fp_file_count >= FP_MAX_FILES) {
+        pthread_mutex_unlock(&fp_mutex);
         fprintf(stderr, "Warning: full profiler exceeded max files (%d)\n", FP_MAX_FILES);
+        return -1;
+    }
+    FPLineEntry *lines = (FPLineEntry *)calloc(FP_MAX_LINES, sizeof(FPLineEntry));
+    if (!lines) {
+        pthread_mutex_unlock(&fp_mutex);
         return -1;
     }
     int id = fp_file_count++;
     fp_files[id].filename = filename;
-    fp_files[id].lines = (FPLineEntry *)calloc(FP_MAX_LINES, sizeof(FPLineEntry));
+    fp_files[id].lines = lines;
     fp_files[id].max_line = 0;
+    pthread_mutex_unlock(&fp_mutex);
     return id;
 }
 
 void strada_full_profile_line(int file_id, int line_no) {
-    if (!fp_active) return;
-    if (file_id < 0 || file_id >= fp_file_count) return;
+    if (!__atomic_load_n(&fp_active, __ATOMIC_ACQUIRE)) return;
     if (line_no < 0 || line_no >= FP_MAX_LINES) return;
 
     uint64_t now = fp_get_time_ns();
 
+    pthread_mutex_lock(&fp_mutex);
+    if (!fp_active || file_id < 0 || file_id >= fp_file_count) {
+        pthread_mutex_unlock(&fp_mutex);
+        return;
+    }
     /* Accumulate time to the previous line */
     if (fp_last_file_id >= 0 && fp_last_file_id < fp_file_count &&
         fp_last_line_no >= 0 && fp_last_line_no < FP_MAX_LINES &&
@@ -37116,21 +38701,30 @@ void strada_full_profile_line(int file_id, int line_no) {
     if (line_no > fp_files[file_id].max_line) {
         fp_files[file_id].max_line = line_no;
     }
+    pthread_mutex_unlock(&fp_mutex);
 }
 
 void strada_full_profile_enter(const char *func_name) {
-    if (!fp_active) return;
+    if (!__atomic_load_n(&fp_active, __ATOMIC_ACQUIRE)) return;
 
+    uint64_t now = fp_get_time_ns();
+
+    pthread_mutex_lock(&fp_mutex);
+    if (!fp_active) {
+        pthread_mutex_unlock(&fp_mutex);
+        return;
+    }
     /* Find or create func entry */
     int idx = -1;
     for (int i = 0; i < fp_func_count; i++) {
-        if (fp_funcs[i].name == func_name || strcmp(fp_funcs[i].name, func_name) == 0) {
+        if (fp_funcs[i].name == func_name || (fp_funcs[i].name && func_name && strcmp(fp_funcs[i].name, func_name) == 0)) {
             idx = i;
             break;
         }
     }
     if (idx < 0) {
         if (fp_func_count >= FP_MAX_FUNCS) {
+            pthread_mutex_unlock(&fp_mutex);
             return; /* silently drop */
         }
         idx = fp_func_count++;
@@ -37140,18 +38734,19 @@ void strada_full_profile_enter(const char *func_name) {
         fp_funcs[idx].exclusive_time_ns = 0;
     }
     fp_funcs[idx].call_count++;
+    pthread_mutex_unlock(&fp_mutex);
 
-    /* Push stack frame */
-    if (fp_stack_top < FP_MAX_STACK) {
+    /* Push thread-local stack frame */
+    if (fp_stack_top >= 0 && fp_stack_top < FP_MAX_STACK) {
         fp_stack[fp_stack_top].func_idx = idx;
-        fp_stack[fp_stack_top].enter_time_ns = fp_get_time_ns();
+        fp_stack[fp_stack_top].enter_time_ns = now;
         fp_stack[fp_stack_top].child_time_ns = 0;
         fp_stack_top++;
     }
 }
 
 void strada_full_profile_exit(const char *func_name) {
-    if (!fp_active) return;
+    if (!__atomic_load_n(&fp_active, __ATOMIC_ACQUIRE)) return;
     if (fp_stack_top <= 0) return;
 
     (void)func_name;
@@ -37163,10 +38758,12 @@ void strada_full_profile_exit(const char *func_name) {
     uint64_t exclusive = elapsed - frame->child_time_ns;
 
     int idx = frame->func_idx;
+    pthread_mutex_lock(&fp_mutex);
     if (idx >= 0 && idx < fp_func_count) {
         fp_funcs[idx].inclusive_time_ns += elapsed;
         fp_funcs[idx].exclusive_time_ns += exclusive;
     }
+    pthread_mutex_unlock(&fp_mutex);
 
     /* Add elapsed to parent's child_time_ns */
     if (fp_stack_top > 0) {
@@ -37175,22 +38772,31 @@ void strada_full_profile_exit(const char *func_name) {
 }
 
 void strada_full_profile_start(const char *output_file) {
-    if (!fp_initialized) {
+    pthread_mutex_lock(&fp_mutex);
+    int inited = fp_initialized;
+    if (inited) {
+        fp_set_output_file_locked(output_file);
+        __atomic_store_n(&fp_active, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&fp_mutex);
+    if (!inited) {
         strada_full_profile_init(output_file);
-    } else {
-        fp_output_file = output_file ? output_file : "strada-prof.out";
-        fp_active = 1;
     }
 }
 
 void strada_full_profile_stop(void) {
-    if (!fp_active) return;
+    if (!__atomic_load_n(&fp_active, __ATOMIC_ACQUIRE)) return;
 
+    uint64_t now = fp_get_time_ns();
+    pthread_mutex_lock(&fp_mutex);
+    if (!fp_active) {
+        pthread_mutex_unlock(&fp_mutex);
+        return;
+    }
     /* Flush final line timing */
     if (fp_last_file_id >= 0 && fp_last_file_id < fp_file_count &&
         fp_last_line_no >= 0 && fp_last_line_no < FP_MAX_LINES &&
         fp_files[fp_last_file_id].lines) {
-        uint64_t now = fp_get_time_ns();
         uint64_t elapsed = now - fp_last_time_ns;
         fp_files[fp_last_file_id].lines[fp_last_line_no].total_time_ns += elapsed;
         fp_files[fp_last_file_id].lines[fp_last_line_no].call_count++;
@@ -37198,12 +38804,17 @@ void strada_full_profile_stop(void) {
     fp_last_file_id = -1;
     fp_last_line_no = -1;
 
-    fp_active = 0;
+    __atomic_store_n(&fp_active, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&fp_mutex);
     strada_full_profile_write();
 }
 
 void strada_full_profile_write(void) {
-    if (!fp_output_file) return;
+    pthread_mutex_lock(&fp_mutex);
+    if (!fp_output_file) {
+        pthread_mutex_unlock(&fp_mutex);
+        return;
+    }
 
     /* Check if there's any data to write */
     int has_data = 0;
@@ -37213,11 +38824,15 @@ void strada_full_profile_write(void) {
             if (fp_files[i].max_line > 0) { has_data = 1; break; }
         }
     }
-    if (!has_data) return;
+    if (!has_data) {
+        pthread_mutex_unlock(&fp_mutex);
+        return;
+    }
 
     FILE *f = fopen(fp_output_file, "wb");
     if (!f) {
         fprintf(stderr, "Warning: could not open profile output file '%s'\n", fp_output_file);
+        pthread_mutex_unlock(&fp_mutex);
         return;
     }
 
@@ -37283,6 +38898,7 @@ void strada_full_profile_write(void) {
 
     fclose(f);
     fprintf(stderr, "Full profile data written to %s\n", fp_output_file);
+    pthread_mutex_unlock(&fp_mutex);
 }
 
 /* ============================================================
@@ -37877,6 +39493,8 @@ typedef struct StradaFFICallback {
     int nargs;
     char retsig;                       /* v i 3 d p */
     StradaValue *strada_closure;       /* incref'd */
+    int active_calls;                  /* guarded by strada_ffi_registry_mutex */
+    int pending_free;                  /* deferred free requested while in-flight */
     struct StradaFFICallback *next;
 } StradaFFICallback;
 
@@ -37893,13 +39511,19 @@ static void strada_ffi_free_cb(StradaFFICallback *cb) {
 }
 
 static void strada_ffi_atexit(void) {
+    pthread_mutex_lock(&strada_ffi_registry_mutex);
     StradaFFICallback *cb = strada_ffi_registry;
+    strada_ffi_registry = NULL;
+    pthread_mutex_unlock(&strada_ffi_registry_mutex);
     while (cb) {
         StradaFFICallback *next = cb->next;
-        strada_ffi_free_cb(cb);
+        if (cb->active_calls == 0) {
+            strada_ffi_free_cb(cb);
+        } else {
+            cb->pending_free = 1;
+        }
         cb = next;
     }
-    strada_ffi_registry = NULL;
 }
 
 /* "int" -> 'i', etc. Returns 0 on unknown name. */
@@ -37939,47 +39563,78 @@ static void strada_ffi_handler(ffi_cif *cif, void *ret, void **args, void *user_
 }
 static void strada_ffi_handler_run(ffi_cif *cif, void *ret, void **args, void *user_data) {
     (void)cif;
-    StradaFFICallback *cb = (StradaFFICallback *)user_data;
-    int cm = strada_cleanup_mark();
-    StradaValue *argv[STRADA_FFI_MAX_ARGS];
-    for (int i = 0; i < cb->nargs; i++) {
-        switch (cb->argsig[i]) {
-            case 'i': argv[i] = strada_new_int(*(int64_t *)args[i]); break;
-            case '3': argv[i] = strada_new_int((int64_t)*(int32_t *)args[i]); break;
-            case 'd': argv[i] = strada_new_num(*(double *)args[i]); break;
-            case 'p': argv[i] = strada_new_int((int64_t)(intptr_t)*(void **)args[i]); break;
-            case 's': {
-                const char *s = *(const char **)args[i];
-                argv[i] = s ? strada_new_str(s) : strada_new_undef();
-                break;
+    StradaFFICallback * volatile cb = (StradaFFICallback *)user_data;
+    pthread_mutex_lock(&strada_ffi_registry_mutex);
+    cb->active_calls++;
+    pthread_mutex_unlock(&strada_ffi_registry_mutex);
+
+    int volatile cm = strada_cleanup_mark();
+    int volatile lm = strada_local_depth_get();
+    jmp_buf * volatile jb = STRADA_TRY_PUSH();
+    if (!jb || setjmp(*jb) == 0) {
+        StradaValue *argv[STRADA_FFI_MAX_ARGS];
+        for (int i = 0; i < cb->nargs; i++) {
+            switch (cb->argsig[i]) {
+                case 'i': argv[i] = strada_new_int(*(int64_t *)args[i]); break;
+                case '3': argv[i] = strada_new_int((int64_t)*(int32_t *)args[i]); break;
+                case 'd': argv[i] = strada_new_num(*(double *)args[i]); break;
+                case 'p': argv[i] = strada_new_int((int64_t)(intptr_t)*(void **)args[i]); break;
+                case 's': {
+                    const char *s = *(const char **)args[i];
+                    argv[i] = s ? strada_new_str(s) : strada_new_undef();
+                    break;
+                }
+                default:  argv[i] = strada_new_undef(); break;
             }
-            default:  argv[i] = strada_new_undef(); break;
+            strada_cleanup_push(argv[i]);
         }
-        strada_cleanup_push(argv[i]);
-    }
-    StradaValue *result = NULL;
-    switch (cb->nargs) {
-        case 0: result = strada_closure_call(cb->strada_closure, 0); break;
-        case 1: result = strada_closure_call(cb->strada_closure, 1, argv[0]); break;
-        case 2: result = strada_closure_call(cb->strada_closure, 2, argv[0], argv[1]); break;
-        case 3: result = strada_closure_call(cb->strada_closure, 3, argv[0], argv[1], argv[2]); break;
-        case 4: result = strada_closure_call(cb->strada_closure, 4, argv[0], argv[1], argv[2], argv[3]); break;
-        case 5: result = strada_closure_call(cb->strada_closure, 5, argv[0], argv[1], argv[2], argv[3], argv[4]); break;
-        case 6: result = strada_closure_call(cb->strada_closure, 6, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]); break;
-        case 7: result = strada_closure_call(cb->strada_closure, 7, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]); break;
-        default: result = strada_closure_call(cb->strada_closure, 8, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]); break;
-    }
-    if (result) strada_cleanup_push(result);
-    switch (cb->retsig) {
-        case 'i': *(int64_t *)ret = strada_to_int(result); break;
-        /* Integral returns narrower than ffi_arg must be written widened
-         * (libffi contract). */
-        case '3': *(ffi_arg *)ret = (ffi_arg)(int32_t)strada_to_int(result); break;
-        case 'd': *(double *)ret = strada_to_num(result); break;
-        case 'p': *(void **)ret = (void *)(intptr_t)strada_to_int(result); break;
-        case 'v': default: break;
+        StradaValue *result = NULL;
+        switch (cb->nargs) {
+            case 0: result = strada_closure_call(cb->strada_closure, 0); break;
+            case 1: result = strada_closure_call(cb->strada_closure, 1, argv[0]); break;
+            case 2: result = strada_closure_call(cb->strada_closure, 2, argv[0], argv[1]); break;
+            case 3: result = strada_closure_call(cb->strada_closure, 3, argv[0], argv[1], argv[2]); break;
+            case 4: result = strada_closure_call(cb->strada_closure, 4, argv[0], argv[1], argv[2], argv[3]); break;
+            case 5: result = strada_closure_call(cb->strada_closure, 5, argv[0], argv[1], argv[2], argv[3], argv[4]); break;
+            case 6: result = strada_closure_call(cb->strada_closure, 6, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]); break;
+            case 7: result = strada_closure_call(cb->strada_closure, 7, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]); break;
+            default: result = strada_closure_call(cb->strada_closure, 8, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]); break;
+        }
+        if (result) strada_cleanup_push(result);
+        switch (cb->retsig) {
+            case 'i': *(int64_t *)ret = strada_to_int(result); break;
+            /* Integral returns narrower than ffi_arg must be written widened
+             * (libffi contract). */
+            case '3': *(ffi_arg *)ret = (ffi_arg)(int32_t)strada_to_int(result); break;
+            case 'd': *(double *)ret = strada_to_num(result); break;
+            case 'p': *(void **)ret = (void *)(intptr_t)strada_to_int(result); break;
+            case 'v': default: break;
+        }
+        if (jb) STRADA_TRY_POP();
+    } else {
+        if (jb) STRADA_TRY_POP();
+        strada_local_restore_to(lm);
+        strada_clear_exception();
+        switch (cb->retsig) {
+            case 'i': *(int64_t *)ret = 0; break;
+            case '3': *(ffi_arg *)ret = 0; break;
+            case 'd': *(double *)ret = 0.0; break;
+            case 'p': *(void **)ret = NULL; break;
+            case 'v': default: break;
+        }
     }
     strada_cleanup_drain_to(cm);
+
+    int do_free = 0;
+    pthread_mutex_lock(&strada_ffi_registry_mutex);
+    cb->active_calls--;
+    if (cb->pending_free && cb->active_calls == 0) {
+        do_free = 1;
+    }
+    pthread_mutex_unlock(&strada_ffi_registry_mutex);
+    if (do_free) {
+        strada_ffi_free_cb(cb);
+    }
 }
 
 StradaValue* strada_ffi_callback_new(StradaValue *closure, StradaValue *ret_sv, StradaValue *args_sv) {
@@ -38086,6 +39741,11 @@ StradaValue* strada_ffi_callback_free(StradaValue *cb_sv) {
         if ((*link)->code_ptr == code) {
             StradaFFICallback *cb = *link;
             *link = cb->next;
+            if (cb->active_calls > 0) {
+                cb->pending_free = 1;
+                pthread_mutex_unlock(&strada_ffi_registry_mutex);
+                return strada_new_int(1);
+            }
             pthread_mutex_unlock(&strada_ffi_registry_mutex);
             strada_ffi_free_cb(cb);
             return strada_new_int(1);
@@ -38473,6 +40133,12 @@ StradaValue* strada_array_splice_sv(StradaValue *arr_sv, int64_t offset, int64_t
     }
 
     /* Calculate new size */
+    if (repl_count > INT64_MAX - (size - length)) {
+        strada_cleanup_pop_decref(result);
+        if (repl_tmp) strada_cleanup_pop_decref(repl_tmp);
+        if (need_target_pin) strada_cleanup_pop_decref(target_sv);
+        strada_throw("Array splice size overflow");
+    }
     int64_t new_size = size - length + repl_count;
     int64_t diff = repl_count - length;
 
@@ -39654,26 +41320,52 @@ static int64_t tied_av_norm_idx(StradaValue *sv, int64_t idx) {
 
 StradaValue* strada_tied_array_fetch(StradaValue *sv, int64_t idx) {
     if (!sv || !SV_TIED_OBJ(sv)) return strada_new_undef();
-    if (idx < 0 && (idx = tied_av_norm_idx(sv, idx)) < 0) return strada_new_undef();
-    StradaValue *idx_sv = STRADA_MAKE_TAGGED_INT(idx);
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
+    if (idx < 0 && (idx = tied_av_norm_idx(sv, idx)) < 0) {
+        strada_cleanup_drain_to(cm);
+        return strada_new_undef();
+    }
+    if (!SV_TIED_OBJ(sv)) {
+        strada_cleanup_drain_to(cm);
+        return strada_new_undef();
+    }
+    StradaValue *idx_sv = strada_new_int(idx);
+    strada_cleanup_push(idx_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "FETCH", 1, idx_sv);
+    strada_cleanup_drain_to(cm);
     return result ? result : strada_new_undef();
 }
 
 void strada_tied_array_store(StradaValue *sv, int64_t idx, StradaValue *val) {
     if (!sv || STRADA_IS_TAGGED_INT(sv) || !SV_TIED_OBJ(sv)) return;
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
+    if (val && !STRADA_IS_TAGGED_INT(val)) {
+        strada_incref(val);
+        strada_cleanup_push(val);
+    }
     if (idx < 0) {
         int64_t orig = idx;
         if ((idx = tied_av_norm_idx(sv, idx)) < 0) {
             char msg[96];
             snprintf(msg, sizeof msg, "Modification of non-creatable array value attempted, subscript %lld", (long long)orig);
             strada_throw(msg);
+            strada_cleanup_drain_to(cm);
             return;
         }
     }
-    StradaValue *idx_sv = STRADA_MAKE_TAGGED_INT(idx);
+    if (!SV_TIED_OBJ(sv)) {
+        strada_cleanup_drain_to(cm);
+        return;
+    }
+    StradaValue *idx_sv = strada_new_int(idx);
+    strada_cleanup_push(idx_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "STORE", 2, idx_sv, val ? val : strada_undef_static());
     if (result) strada_decref(result);
+    strada_cleanup_drain_to(cm);
 }
 
 int64_t strada_tied_array_fetchsize(StradaValue *sv) {
@@ -39690,9 +41382,11 @@ int64_t strada_tied_array_fetchsize(StradaValue *sv) {
 
 void strada_tied_array_storesize(StradaValue *sv, int64_t n) {
     if (!sv || !SV_TIED_OBJ(sv)) return;
-    StradaValue *n_sv = STRADA_MAKE_TAGGED_INT(n);
+    StradaValue *n_sv = strada_new_int(n);
+    strada_cleanup_push(n_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "STORESIZE", 1, n_sv);
     if (result) strada_decref(result);
+    strada_cleanup_pop_decref(n_sv);
 }
 
 StradaValue* strada_tied_array_pop(StradaValue *sv) {
@@ -39721,6 +41415,9 @@ int64_t strada_tied_array_push(StradaValue *sv, StradaValue *vals_array) {
             strada_array_push(args_av, el ? el : strada_undef_static());
         }
     }
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
     StradaValue *result;
     if (strada_method_dispatch_hook) {
         strada_cleanup_push(args_arr);
@@ -39729,9 +41426,12 @@ int64_t strada_tied_array_push(StradaValue *sv, StradaValue *vals_array) {
     } else {
         result = strada_method_call(sv->meta->tied_obj, "PUSH", args_arr);
     }
-    strada_cleanup_push(result);
-    int64_t n = strada_to_int(result);
-    strada_cleanup_pop_decref(result);
+    int64_t n = 0;
+    if (result) {
+        strada_cleanup_push(result);
+        n = strada_to_int(result);
+    }
+    strada_cleanup_drain_to(cm);
     return n;
 }
 
@@ -39749,6 +41449,9 @@ int64_t strada_tied_array_unshift(StradaValue *sv, StradaValue *vals_array) {
             strada_array_push(args_av, el ? el : strada_undef_static());
         }
     }
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
     StradaValue *result;
     if (strada_method_dispatch_hook) {
         strada_cleanup_push(args_arr);
@@ -39757,9 +41460,12 @@ int64_t strada_tied_array_unshift(StradaValue *sv, StradaValue *vals_array) {
     } else {
         result = strada_method_call(sv->meta->tied_obj, "UNSHIFT", args_arr);
     }
-    strada_cleanup_push(result);
-    int64_t n = strada_to_int(result);
-    strada_cleanup_pop_decref(result);
+    int64_t n = 0;
+    if (result) {
+        strada_cleanup_push(result);
+        n = strada_to_int(result);
+    }
+    strada_cleanup_drain_to(cm);
     return n;
 }
 
@@ -39965,17 +41671,24 @@ void strada_tied_array_clear(StradaValue *sv) {
     if (!sv || !SV_TIED_OBJ(sv)) return;
     StradaValue *obj = sv->meta->tied_obj;
     if (!obj || STRADA_IS_TAGGED_INT(obj)) return;
+    int cm = strada_cleanup_mark();
+    strada_incref(sv);
+    strada_cleanup_push(sv);
+    strada_incref(obj);
+    strada_cleanup_push(obj);
     int has_clear = strada_method_can_hook ? strada_method_can_hook(obj, "CLEAR")
                                            : strada_can(obj, "CLEAR");
     if (has_clear) {
         StradaValue *result = strada_tied_method_call(obj, "CLEAR", 0);
         if (result) strada_decref(result);
+        strada_cleanup_drain_to(cm);
         return;
     }
     int has_ss = strada_method_can_hook ? strada_method_can_hook(obj, "STORESIZE")
                                         : strada_can(obj, "STORESIZE");
     if (has_ss) {
         strada_tied_array_storesize(sv, 0);
+        strada_cleanup_drain_to(cm);
         return;
     }
     StradaValue *targets[2];
@@ -39986,15 +41699,30 @@ void strada_tied_array_clear(StradaValue *sv) {
         StradaValue *tsv = targets[ti];
         if (tsv && !STRADA_IS_TAGGED_INT(tsv) && tsv->type == STRADA_ARRAY && tsv->value.av) {
             StradaArray *av = tsv->value.av;
-            for (size_t i = 0; i < av->size; i++) {
-                StradaValue *el = av->elements[av->head + i];
-                if (el) strada_decref(el);
-                av->elements[av->head + i] = NULL;
+            if (av->size > 0) {
+                StradaValue *old_arr = strada_new_array();
+                for (size_t i = 0; i < av->size; i++) {
+                    StradaValue *el = av->elements[av->head + i];
+                    av->elements[av->head + i] = NULL;
+                    if (el) strada_array_push_take(old_arr->value.av, el);
+                }
+                av->size = 0;
+                av->head = 0;
+                strada_cleanup_push(old_arr);
+                while (old_arr->value.av->size > 0) {
+                    size_t idx = old_arr->value.av->head + --old_arr->value.av->size;
+                    StradaValue *el = old_arr->value.av->elements[idx];
+                    old_arr->value.av->elements[idx] = NULL;
+                    if (el) strada_decref(el);
+                }
+                strada_cleanup_pop_decref(old_arr);
+            } else {
+                av->size = 0;
+                av->head = 0;
             }
-            av->size = 0;
-            av->head = 0;
         }
     }
+    strada_cleanup_drain_to(cm);
 }
 
 /* Internal helper: invoke ClassName->METHOD(@args). Routes through the
@@ -40123,11 +41851,11 @@ StradaValue* strada_tie_scalar(StradaValue *ref, const char *classname, int argc
         if (strada_is_slot_ref(ref)) {
             StradaValue **slot = (StradaValue **)ref->value.ptr;
             if (!slot) { strada_cleanup_pop_decref(tied_obj); return strada_new_undef(); }
-            if (!*slot || STRADA_IS_TAGGED_INT(*slot) || (*slot)->refcount > 1) {
+            if (!*slot || STRADA_IS_TAGGED_INT(*slot) || STRADA_SV_IS_NONRC(*slot) || (*slot)->refcount > 1) {
                 StradaValue *fresh = strada_new_undef();
                 StradaValue *old_slot = *slot;
                 *slot = fresh;
-                if (old_slot) strada_decref(old_slot);
+                if (old_slot && !STRADA_IS_TAGGED_INT(old_slot)) strada_decref(old_slot);
             }
             target = *slot;
         } else {
@@ -40390,7 +42118,9 @@ void strada_rc_trace(StradaValue *sv, const char *op, void *ra) {
     int n = backtrace(bt, 6);
     char **syms = backtrace_symbols(bt, n);
     fprintf(stderr, "[rc] %s rc_now=%d ra=%p :: %s | %s | %s\n", op, sv->refcount, ra,
-            n > 2 ? syms[2] : "?", n > 3 ? syms[3] : "?", n > 4 ? syms[4] : "?");
+            (syms && n > 2 && syms[2]) ? syms[2] : "?",
+            (syms && n > 3 && syms[3]) ? syms[3] : "?",
+            (syms && n > 4 && syms[4]) ? syms[4] : "?");
     free(syms);
 }
 #endif
@@ -40526,10 +42256,15 @@ static int evb_create(void) {
     pthread_mutex_lock(&evb_sets_mu);
     for (int i = 0; i < EVB_MAX_SETS; i++) {
         if (!evb_sets[i].used) {
+            struct pollfd *fds = malloc(16 * sizeof(struct pollfd));
+            if (!fds) {
+                pthread_mutex_unlock(&evb_sets_mu);
+                return -1;
+            }
             evb_sets[i].used = 1;
             evb_sets[i].n = 0;
             evb_sets[i].cap = 16;
-            evb_sets[i].fds = malloc(16 * sizeof(struct pollfd));
+            evb_sets[i].fds = fds;
             pthread_mutex_unlock(&evb_sets_mu);
             return i;
         }
@@ -40547,67 +42282,112 @@ static short evb_to_poll(int m) {
 
 static int evb_ctl(int set, int op_add, int fd, int mask) {
     (void)op_add;
-    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) return -1;
+    pthread_mutex_lock(&evb_sets_mu);
+    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) {
+        pthread_mutex_unlock(&evb_sets_mu);
+        return -1;
+    }
     EvbPollset *ps = &evb_sets[set];
     for (int i = 0; i < ps->n; i++) {
         if (ps->fds[i].fd == fd) {           /* mod */
             ps->fds[i].events = evb_to_poll(mask);
+            pthread_mutex_unlock(&evb_sets_mu);
             return 0;
         }
     }
     if (ps->n >= ps->cap) {                  /* add */
-        ps->cap *= 2;
-        ps->fds = realloc(ps->fds, (size_t)ps->cap * sizeof(struct pollfd));
+        int ncap = ps->cap * 2;
+        if (ncap <= ps->cap || (size_t)ncap > SIZE_MAX / sizeof(struct pollfd)) {
+            pthread_mutex_unlock(&evb_sets_mu);
+            return -1;
+        }
+        struct pollfd *nfds = realloc(ps->fds, (size_t)ncap * sizeof(struct pollfd));
+        if (!nfds) {
+            pthread_mutex_unlock(&evb_sets_mu);
+            return -1;
+        }
+        ps->fds = nfds;
+        ps->cap = ncap;
     }
     ps->fds[ps->n].fd = fd;
     ps->fds[ps->n].events = evb_to_poll(mask);
     ps->fds[ps->n].revents = 0;
     ps->n++;
+    pthread_mutex_unlock(&evb_sets_mu);
     return 0;
 }
 
 static int evb_del(int set, int fd) {
-    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) return -1;
+    pthread_mutex_lock(&evb_sets_mu);
+    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) {
+        pthread_mutex_unlock(&evb_sets_mu);
+        return -1;
+    }
     EvbPollset *ps = &evb_sets[set];
     for (int i = 0; i < ps->n; i++) {
         if (ps->fds[i].fd == fd) {
             ps->fds[i] = ps->fds[ps->n - 1];
             ps->n--;
+            pthread_mutex_unlock(&evb_sets_mu);
             return 0;
         }
     }
+    pthread_mutex_unlock(&evb_sets_mu);
     return -1;
 }
 
 static int evb_wait(int set, EvbEvent *out, int max, int timeout_ms) {
-    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) return -1;
+    pthread_mutex_lock(&evb_sets_mu);
+    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) {
+        pthread_mutex_unlock(&evb_sets_mu);
+        return -1;
+    }
     EvbPollset *ps = &evb_sets[set];
+    int nfds = ps->n;
+    struct pollfd stack_fds[64];
+    struct pollfd *fds = (nfds <= 64) ? stack_fds : malloc((size_t)nfds * sizeof(struct pollfd));
+    if (!fds) {
+        pthread_mutex_unlock(&evb_sets_mu);
+        return -1;
+    }
+    if (nfds > 0) memcpy(fds, ps->fds, (size_t)nfds * sizeof(struct pollfd));
+    pthread_mutex_unlock(&evb_sets_mu);
+
     cc_blocking_enter();
-    int rc = poll(ps->fds, (nfds_t)ps->n, timeout_ms);
+    int rc = poll(fds, (nfds_t)nfds, timeout_ms);
     cc_blocking_leave();
-    if (rc <= 0) return rc;
+    if (rc <= 0) {
+        if (fds != stack_fds) free(fds);
+        return rc;
+    }
     int n = 0;
-    for (int i = 0; i < ps->n && n < max; i++) {
-        short re = ps->fds[i].revents;
+    for (int i = 0; i < nfds && n < max; i++) {
+        short re = fds[i].revents;
         if (!re) continue;
         int m = 0;
         if (re & POLLIN) m |= EVB_R;
         if (re & POLLOUT) m |= EVB_W;
         if (re & (POLLERR | POLLNVAL | POLLHUP)) m |= EVB_E;
         if (re & POLLHUP) m |= EVB_R;
-        out[n].fd = ps->fds[i].fd;
+        out[n].fd = fds[i].fd;
         out[n].mask = m;
         n++;
     }
+    if (fds != stack_fds) free(fds);
     return n;
 }
 
 static void evb_close(int set) __attribute__((unused));
 static void evb_close(int set) {
-    if (set < 0 || set >= EVB_MAX_SETS || !evb_sets[set].used) return;
-    free(evb_sets[set].fds);
-    evb_sets[set].fds = NULL;
-    evb_sets[set].used = 0;
+    pthread_mutex_lock(&evb_sets_mu);
+    if (set >= 0 && set < EVB_MAX_SETS && evb_sets[set].used) {
+        free(evb_sets[set].fds);
+        evb_sets[set].fds = NULL;
+        evb_sets[set].n = 0;
+        evb_sets[set].cap = 0;
+        evb_sets[set].used = 0;
+    }
+    pthread_mutex_unlock(&evb_sets_mu);
 }
 
 #endif /* backend select */
@@ -40630,21 +42410,38 @@ static int evb_wake_new(void) {
     int p[2];
     if (pipe(p) == 0) {
         int fl = fcntl(p[0], F_GETFL, 0);
-        fcntl(p[0], F_SETFL, fl | O_NONBLOCK);
+        if (fl >= 0) fcntl(p[0], F_SETFL, fl | O_NONBLOCK);
+        fcntl(p[0], F_SETFD, FD_CLOEXEC);
         fl = fcntl(p[1], F_GETFL, 0);
-        fcntl(p[1], F_SETFL, fl | O_NONBLOCK);
+        if (fl >= 0) fcntl(p[1], F_SETFL, fl | O_NONBLOCK);
+        fcntl(p[1], F_SETFD, FD_CLOEXEC);
         rfd = p[0];
         wfd = p[1];
     }
 #endif
     if (rfd >= 0) {
         pthread_mutex_lock(&evb_wakes_mu);
-        if (evb_wake_count < EVB_MAX_WAKES) {
+        int placed = 0;
+        for (int i = 0; i < evb_wake_count; i++) {
+            if (fcntl(evb_wakes[i].rfd, F_GETFD) < 0 && errno == EBADF) {
+                evb_wakes[i].rfd = rfd;
+                evb_wakes[i].wfd = wfd;
+                placed = 1;
+                break;
+            }
+        }
+        if (!placed && evb_wake_count < EVB_MAX_WAKES) {
             evb_wakes[evb_wake_count].rfd = rfd;
             evb_wakes[evb_wake_count].wfd = wfd;
             evb_wake_count++;
+            placed = 1;
         }
         pthread_mutex_unlock(&evb_wakes_mu);
+        if (!placed) {
+            if (wfd != rfd && wfd >= 0) close(wfd);
+            close(rfd);
+            return -1;
+        }
     }
     return rfd;
 }
@@ -40855,7 +42652,7 @@ typedef struct StradaIoWait {
     int fd;
     int mask;
     int64_t deadline_ms;        /* monotonic ms; 0 = none */
-    StradaValue *future_sv;     /* poller-owned ref */
+    StradaFuture *future;       /* poller-owned internal ref */
     struct StradaIoWait *next;
 } StradaIoWait;
 
@@ -40873,7 +42670,11 @@ static int64_t ev_now_ms(void) {
 }
 
 static void io_wait_complete(StradaIoWait *w, const char *what) {
-    StradaFuture *f = (StradaFuture *)w->future_sv->value.ptr;
+    StradaFuture *f = w->future;
+    int took = 0;
+    if (strada_gil_on && !gil_i_hold()) { gil_take(); took = 1; }
+    cc_stw_blocking_leave();
+
     pthread_mutex_lock(&f->mutex);
     if (f->state == FUTURE_PENDING || f->state == FUTURE_RUNNING) {
         f->result = strada_new_str(what);
@@ -40881,13 +42682,17 @@ static void io_wait_complete(StradaIoWait *w, const char *what) {
         pthread_cond_broadcast(&f->cond);
     }
     pthread_mutex_unlock(&f->mutex);
-    strada_decref(w->future_sv);
+    strada_future_unref(f);
+
+    cc_stw_blocking_enter();
+    if (took) gil_drop();
     free(w);
 }
 
 static void *io_poller_main(void *arg) {
     (void)arg;
     cc_thread_register();
+    cc_stw_blocking_enter();
     StradaIoWait *active = NULL;
     for (;;) {
         /* Pull in new requests */
@@ -40928,9 +42733,7 @@ static void *io_poller_main(void *arg) {
         }
 
         EvbEvent evs[64];
-        cc_blocking_enter();
         int n = evb_wait(io_poller_set, evs, 64, timeout);
-        cc_blocking_leave();
 
         now = ev_now_ms();
         for (int i = 0; i < n; i++) {
@@ -40981,20 +42784,35 @@ static void *io_poller_main(void *arg) {
     return NULL;
 }
 
-static void io_poller_ensure(void) {
+static int io_poller_ensure(void) {
     if (!strada_threading_active) strada_threading_active = 1;
     strada_gil_activate();
     cc_thread_register();
     pthread_mutex_lock(&io_poller_mu);
     if (!io_poller_started) {
-        io_poller_set = evb_create();
-        io_poller_wake = evb_wake_new();
-        evb_ctl(io_poller_set, 1, io_poller_wake, EVB_R);
-        pthread_create(&io_poller_tid, NULL, io_poller_main, NULL);
+        int s = evb_create();
+        int wk = evb_wake_new();
+        if (s < 0 || wk < 0 || evb_ctl(s, 1, wk, EVB_R) < 0) {
+            if (wk >= 0) close(wk);
+            if (s >= 0) evb_close(s);
+            pthread_mutex_unlock(&io_poller_mu);
+            return 0;
+        }
+        io_poller_set = s;
+        io_poller_wake = wk;
+        if (pthread_create(&io_poller_tid, NULL, io_poller_main, NULL) != 0) {
+            close(wk);
+            evb_close(s);
+            io_poller_set = -1;
+            io_poller_wake = -1;
+            pthread_mutex_unlock(&io_poller_mu);
+            return 0;
+        }
         pthread_detach(io_poller_tid);
         io_poller_started = 1;
     }
     pthread_mutex_unlock(&io_poller_mu);
+    return 1;
 }
 
 /* async::io_wait(fd_or_sock, "r"/"w"/"rw" [, timeout_ms]) -> future.
@@ -41002,7 +42820,7 @@ static void io_poller_ensure(void) {
  * "error". Completion happens on a dedicated poller thread; pool worker
  * threads never block on socket readiness. */
 StradaValue* strada_io_wait_async(StradaValue *fd, StradaValue *mask, StradaValue *timeout_ms) {
-    io_poller_ensure();
+    int ok = io_poller_ensure();
 
     int fd_num = ev_resolve_fd(fd);
     int64_t t = strada_to_int(timeout_ms);
@@ -41010,22 +42828,33 @@ StradaValue* strada_io_wait_async(StradaValue *fd, StradaValue *mask, StradaValu
     unsigned int wmask = evb_mask_from_str(ms);
     free(ms);
 
-    StradaFuture *f = malloc(sizeof(StradaFuture));
+    StradaFuture *f = (StradaFuture *)sr_xmalloc(sizeof(StradaFuture));
     memset(f, 0, sizeof(*f));
     f->state = FUTURE_PENDING;
-    f->internal_refs = 1;
+    f->internal_refs = 2;                 /* 1 for sv + 1 for poller */
     pthread_mutex_init(&f->mutex, NULL);
     pthread_cond_init(&f->cond, NULL);
     StradaValue *sv = strada_value_alloc();
     sv->type = STRADA_FUTURE;
-    sv->refcount = 2;                     /* caller + poller */
+    sv->refcount = 1;
     sv->value.ptr = f;
 
-    StradaIoWait *w = malloc(sizeof(StradaIoWait));
+    StradaIoWait *w = ok ? (StradaIoWait *)malloc(sizeof(StradaIoWait)) : NULL;
+    if (!w) {
+        f->internal_refs = 1;
+        f->result = strada_new_str("error");
+        f->state = FUTURE_COMPLETED;
+        return sv;
+    }
     w->fd = fd_num;
-    w->mask = wmask;
-    w->deadline_ms = t > 0 ? ev_now_ms() + t : 0;
-    w->future_sv = sv;
+    w->mask = (int)wmask;
+    if (t > 0) {
+        int64_t now = ev_now_ms();
+        w->deadline_ms = (t > INT64_MAX - now) ? INT64_MAX : (now + t);
+    } else {
+        w->deadline_ms = 0;
+    }
+    w->future = f;
 
     pthread_mutex_lock(&io_poller_mu);
     w->next = io_poller_incoming;
@@ -41054,6 +42883,8 @@ typedef struct StradaCoro {
     StradaValue *closure;
     StradaValue *result;
     int state;                  /* 0=ready 1=running 2=suspended 3=done */
+    int busy;                   /* 1 while strada_coro_resume is in flight */
+    pthread_t owner_tid;        /* creating thread (resume thread-affinity) */
     int wait_fd;                /* -1 = timer-only */
     char wait_mask[4];
     int64_t wait_timeout_ms;
@@ -41311,7 +43142,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
         }
         if (saved_ld > c->local_save_cap) {
             c->local_save_cap = saved_ld;
-            c->local_save = realloc(c->local_save,
+            c->local_save = (StradaLocalSave *)sr_xrealloc(c->local_save,
                                     (size_t)c->local_save_cap * sizeof(StradaLocalSave));
         }
         memcpy(c->local_save, strada_local_stack,
@@ -41326,7 +43157,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     c->host_topic = NULL;
     if (strada_pending_cleanup_count > c->cleanup_save_cap) {
         c->cleanup_save_cap = strada_pending_cleanup_count;
-        c->cleanup_save = realloc(c->cleanup_save,
+        c->cleanup_save = (StradaValue **)sr_xrealloc(c->cleanup_save,
                                   (size_t)c->cleanup_save_cap * sizeof(StradaValue *));
     }
     memcpy(c->cleanup_save, strada_pending_cleanup,
@@ -41336,7 +43167,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     strada_pending_cleanup_overflow = 0;
     if (strada_call_depth + 1 > c->frames_save_cap) {
         c->frames_save_cap = strada_call_depth + 1;
-        c->frames_save = realloc(c->frames_save,
+        c->frames_save = (StradaStackFrame *)sr_xrealloc(c->frames_save,
                                  (size_t)c->frames_save_cap * sizeof(StradaStackFrame));
     }
     if (strada_call_depth > 0) {
@@ -41347,7 +43178,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     c->overflow_saved = strada_call_overflow;
     if (strada_try_depth > c->try_save_cap) {
         c->try_save_cap = strada_try_depth;
-        c->try_save = realloc(c->try_save,
+        c->try_save = (StradaTryContext *)sr_xrealloc(c->try_save,
                               (size_t)c->try_save_cap * sizeof(StradaTryContext));
     }
     if (strada_try_depth > 0)
@@ -41355,7 +43186,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     c->try_saved = strada_try_depth;
     if (strada_inflight_depth > c->inflight_save_cap) {
         c->inflight_save_cap = strada_inflight_depth;
-        c->inflight_save = realloc(c->inflight_save,
+        c->inflight_save = (StradaInflightEntry *)sr_xrealloc(c->inflight_save,
                                    (size_t)c->inflight_save_cap * sizeof(StradaInflightEntry));
     }
     if (strada_inflight_depth > 0 && c->inflight_save) {
@@ -41380,10 +43211,9 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     c->exc_trace_saved = strada_exception_trace; strada_exception_trace = NULL;
     c->exc_snap_depth_saved = strada_exc_snapshot_depth;
     if (strada_exc_snapshot_depth > 0) {
-        c->exc_snap_saved = malloc((size_t)(strada_exc_snapshot_depth + 1) * sizeof(StradaStackFrame));
-        if (c->exc_snap_saved)
-            memcpy(c->exc_snap_saved, strada_exc_snapshot,
-                   (size_t)(strada_exc_snapshot_depth + 1) * sizeof(StradaStackFrame));
+        c->exc_snap_saved = (StradaStackFrame *)sr_xmalloc((size_t)(strada_exc_snapshot_depth + 1) * sizeof(StradaStackFrame));
+        memcpy(c->exc_snap_saved, strada_exc_snapshot,
+               (size_t)(strada_exc_snapshot_depth + 1) * sizeof(StradaStackFrame));
     }
     strada_exc_snapshot_depth = 0;
     return local_rc;
@@ -41487,27 +43317,43 @@ static StradaCoro *strada_coro_handle_remove(int64_t h) {
 }
 
 StradaValue* strada_coro_create(StradaValue *closure) {
-    StradaCoro *c = calloc(1, sizeof(StradaCoro));
+    StradaCoro *c = (StradaCoro *)calloc(1, sizeof(StradaCoro));
+    if (!c) return strada_new_int(0);
     c->cleanup_save_cap = 16;
-    c->cleanup_save = malloc(16 * sizeof(StradaValue *));
+    c->cleanup_save = (StradaValue **)malloc(16 * sizeof(StradaValue *));
     c->frames_save_cap = 16;
-    c->frames_save = malloc(16 * sizeof(StradaStackFrame));
+    c->frames_save = (StradaStackFrame *)malloc(16 * sizeof(StradaStackFrame));
+    if (!c->cleanup_save || !c->frames_save) {
+        free(c->cleanup_save);
+        free(c->frames_save);
+        free(c);
+        return strada_new_int(0);
+    }
     long ps = sysconf(_SC_PAGESIZE);
     size_t page_sz = (ps > 0) ? (size_t)ps : 4096;
     size_t mmap_sz = STRADA_CORO_STACK_SIZE + page_sz;
     void *base = mmap(NULL, mmap_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED) {
-        base = NULL;
-        c->stack = malloc(STRADA_CORO_STACK_SIZE);
-    } else {
-        mprotect(base, page_sz, PROT_NONE);
-        c->stack_mmap = base;
-        c->stack_mmap_size = mmap_sz;
-        c->stack = (char *)base + page_sz;
+        free(c->cleanup_save);
+        free(c->frames_save);
+        free(c);
+        return strada_new_int(0);
     }
+    if (mprotect(base, page_sz, PROT_NONE) != 0) {
+        munmap(base, mmap_sz);
+        free(c->cleanup_save);
+        free(c->frames_save);
+        free(c);
+        return strada_new_int(0);
+    }
+    c->stack_mmap = base;
+    c->stack_mmap_size = mmap_sz;
+    c->stack = (char *)base + page_sz;
     c->closure = closure;
     strada_incref(closure);
     c->state = 0;
+    c->busy = 0;
+    c->owner_tid = pthread_self();
     c->wait_fd = -1;
     /* macOS deprecates ucontext, which still backs stackful coroutines. */
 #if defined(__APPLE__) && defined(__clang__)
@@ -41539,23 +43385,30 @@ StradaValue* strada_coro_create(StradaValue *closure) {
 StradaValue* strada_coro_resume(StradaValue *handle) {
     StradaCoro *c = strada_coro_handle_lookup(strada_to_int(handle));
     if (!c || c->state == 3) return strada_new_int(3);
-    if (c->state == 1) strada_throw("coro_resume: cannot resume an already running coroutine");
+    if (!pthread_equal(c->owner_tid, pthread_self())) {
+        strada_throw("coro_resume: coroutine resumed on a different thread");
+    }
+    if (c->busy || c->state == 1) {
+        strada_throw("coro_resume: cannot resume an already running coroutine");
+    }
     int prev_state = c->state;
     StradaCoro *prev = strada_current_coro;
     strada_current_coro = c;
+    c->busy = 1;
     c->state = 1;
     c->entry_try_depth = strada_try_depth;
 
     StradaValue *swap_err = NULL;
     int host_ld = strada_local_depth;
-    StradaLocalSave *host_lstash = host_ld > 0 ? malloc((size_t)host_ld * sizeof(StradaLocalSave)) : NULL;
+    StradaLocalSave *host_lstash = host_ld > 0 ? (StradaLocalSave *)sr_xmalloc((size_t)host_ld * sizeof(StradaLocalSave)) : NULL;
     if (host_lstash) {
         if (coro_local_suspend(strada_local_stack, host_ld, &swap_err) != 0) {
             free(host_lstash);
             c->state = prev_state;
+            c->busy = 0;
             strada_current_coro = prev;
             if (swap_err) strada_throw_value(swap_err);
-            return strada_new_int(c->state);
+            return strada_new_int(prev_state);
         }
         memcpy(host_lstash, strada_local_stack, (size_t)host_ld * sizeof(StradaLocalSave));
     }
@@ -41565,26 +43418,26 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
      * resumes stash into stack-locals, so resume-inside-coro is safe). */
     int host_cc = strada_pending_cleanup_count;
     int host_co_cleanup = strada_pending_cleanup_overflow;
-    StradaValue **host_cstash = host_cc > 0 ? malloc((size_t)host_cc * sizeof(StradaValue *)) : NULL;
+    StradaValue **host_cstash = host_cc > 0 ? (StradaValue **)sr_xmalloc((size_t)host_cc * sizeof(StradaValue *)) : NULL;
     if (host_cstash) memcpy(host_cstash, strada_pending_cleanup, (size_t)host_cc * sizeof(StradaValue *));
     int host_cd = strada_call_depth;
     int host_co = strada_call_overflow;
-    StradaStackFrame *host_fstash = host_cd > 0 ? malloc((size_t)(host_cd + 1) * sizeof(StradaStackFrame)) : NULL;
+    StradaStackFrame *host_fstash = host_cd > 0 ? (StradaStackFrame *)sr_xmalloc((size_t)(host_cd + 1) * sizeof(StradaStackFrame)) : NULL;
     if (host_fstash) memcpy(host_fstash, strada_call_stack, (size_t)(host_cd + 1) * sizeof(StradaStackFrame));
     int host_td = strada_try_depth;
-    StradaTryContext *host_tstash = host_td > 0 ? malloc((size_t)host_td * sizeof(StradaTryContext)) : NULL;
+    StradaTryContext *host_tstash = host_td > 0 ? (StradaTryContext *)sr_xmalloc((size_t)host_td * sizeof(StradaTryContext)) : NULL;
     if (host_tstash) try_stack_copy_out(host_tstash, host_td);
     char *host_exc_msg = strada_exception_msg; strada_exception_msg = NULL;
     StradaValue *host_exc_val = strada_exception_value; strada_exception_value = NULL;
     char *host_exc_trace = strada_exception_trace; strada_exception_trace = NULL;
     int host_exc_snap_d = strada_exc_snapshot_depth;
     StradaStackFrame *host_exc_snap = host_exc_snap_d > 0
-        ? malloc((size_t)(host_exc_snap_d + 1) * sizeof(StradaStackFrame)) : NULL;
+        ? (StradaStackFrame *)sr_xmalloc((size_t)(host_exc_snap_d + 1) * sizeof(StradaStackFrame)) : NULL;
     if (host_exc_snap) memcpy(host_exc_snap, strada_exc_snapshot, (size_t)(host_exc_snap_d + 1) * sizeof(StradaStackFrame));
     strada_exc_snapshot_depth = 0;
     int host_id = strada_inflight_depth;
     StradaInflightEntry *host_istash = host_id > 0
-        ? (StradaInflightEntry *)malloc((size_t)host_id * sizeof(StradaInflightEntry)) : NULL;
+        ? (StradaInflightEntry *)sr_xmalloc((size_t)host_id * sizeof(StradaInflightEntry)) : NULL;
     if (host_istash) {
         memcpy(host_istash, strada_inflight_base(), (size_t)host_id * sizeof(StradaInflightEntry));
     }
@@ -41718,11 +43571,13 @@ restore_host:
         strada_local_depth = host_ld;
     }
 
+    int final_state = c->state;
+    c->busy = 0;
     strada_current_coro = prev;
     if (swap_err) {
         strada_throw_value(swap_err);
     }
-    return strada_new_int(c->state);
+    return strada_new_int(final_state);
 }
 
 /* Called from inside a coroutine: park until fd readiness/timeout.
@@ -41806,7 +43661,7 @@ StradaValue* strada_coro_free(StradaValue *handle) {
     int64_t h = strada_to_int(handle);
     StradaCoro *c = strada_coro_handle_lookup(h);
     if (c) {
-        if (c->state == 1 || c == strada_current_coro) {
+        if (c->busy || c->state == 1 || c == strada_current_coro) {
             strada_throw("coro_free: cannot free an active running coroutine");
         }
         c = strada_coro_handle_remove(h);
@@ -41924,6 +43779,10 @@ StradaValue* strada_socket_try_connect(StradaValue *host, StradaValue *port) {
     strada_fd_set_nosigpipe(fd);
 
     StradaSocketBuffer *buf = malloc(sizeof(StradaSocketBuffer));
+    if (!buf) {
+        close(fd);
+        return strada_new_undef();
+    }
     buf->fd = fd;
     buf->read_pos = 0;
     buf->read_len = 0;
@@ -42048,26 +43907,28 @@ StradaValue* strada_socket_try_readline_max(StradaValue *sock, StradaValue *max_
  * resolved address in numeric form (or undef). Numeric input resolves
  * instantly, but callers should fast-path it themselves. */
 typedef struct {
-    StradaValue *future_sv;
+    StradaFuture *future;
     char *host;
 } StradaResolveJob;
 
 static void *resolve_main(void *arg) {
     StradaResolveJob *job = (StradaResolveJob *)arg;
-    cc_thread_register();
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     char ip[NI_MAXHOST];
     int ok = 0;
-    if (getaddrinfo(job->host, NULL, &hints, &res) == 0 && res) {
+    if (getaddrinfo(job->host ? job->host : "", NULL, &hints, &res) == 0 && res) {
         if (getnameinfo(res->ai_addr, res->ai_addrlen, ip, sizeof(ip),
                         NULL, 0, NI_NUMERICHOST) == 0)
             ok = 1;
         freeaddrinfo(res);
     }
-    StradaFuture *f = (StradaFuture *)job->future_sv->value.ptr;
+
+    gil_thread_begin();
+    cc_thread_register();
+    StradaFuture *f = job->future;
     pthread_mutex_lock(&f->mutex);
     if (f->state == FUTURE_PENDING || f->state == FUTURE_RUNNING) {
         f->result = ok ? strada_new_str(ip) : strada_new_undef();
@@ -42075,11 +43936,12 @@ static void *resolve_main(void *arg) {
         pthread_cond_broadcast(&f->cond);
     }
     pthread_mutex_unlock(&f->mutex);
-    strada_decref(job->future_sv);
+    strada_future_unref(f);
     free(job->host);
     free(job);
     strada_thread_state_cleanup();
     cc_thread_unregister();
+    gil_thread_end();
     return NULL;
 }
 
@@ -42088,19 +43950,25 @@ StradaValue* strada_resolve_async(StradaValue *host) {
     strada_gil_activate();
     cc_thread_register();
 
-    StradaFuture *f = malloc(sizeof(StradaFuture));
+    StradaFuture *f = (StradaFuture *)sr_xmalloc(sizeof(StradaFuture));
     memset(f, 0, sizeof(*f));
     f->state = FUTURE_PENDING;
-    f->internal_refs = 1;
+    f->internal_refs = 2;                 /* 1 for sv + 1 for resolver thread */
     pthread_mutex_init(&f->mutex, NULL);
     pthread_cond_init(&f->cond, NULL);
     StradaValue *sv = strada_value_alloc();
     sv->type = STRADA_FUTURE;
-    sv->refcount = 2;                  /* caller + resolver thread */
+    sv->refcount = 1;
     sv->value.ptr = f;
 
-    StradaResolveJob *job = malloc(sizeof(StradaResolveJob));
-    job->future_sv = sv;
+    StradaResolveJob *job = (StradaResolveJob *)malloc(sizeof(StradaResolveJob));
+    if (!job) {
+        f->internal_refs = 1;
+        f->result = strada_new_undef();
+        f->state = FUTURE_COMPLETED;
+        return sv;
+    }
+    job->future = f;
     job->host = strada_to_str(host);
 
     pthread_t tid;
@@ -42109,7 +43977,7 @@ StradaValue* strada_resolve_async(StradaValue *host) {
         f->result = strada_new_undef();
         f->state = FUTURE_COMPLETED;
         pthread_mutex_unlock(&f->mutex);
-        strada_decref(sv);
+        strada_future_unref(f);
         free(job->host);
         free(job);
         return sv;
@@ -42218,12 +44086,33 @@ StradaArray* strada_regex_split_limit(const char *str, const char *pattern, int 
  * evil.sh after passing a .png check, CWE-158). Such a path is replaced by ""
  * so every syscall fails with ENOENT, as Perl's open/stat/unlink do. */
 const char *strada_path_buf(StradaValue *sv, char *buf, size_t buflen) {
-    const char *p = strada_to_str_buf(sv, buf, buflen);
-    if (p && sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_STR && p == sv->value.pv) {
-        size_t n = STRADA_STR_BYTELEN(sv);
-        if (n > 0 && memchr(p, '\0', n) != NULL) { errno = ENOENT; return ""; }
+    if (!sv || !buf || buflen == 0) { errno = ENOENT; return ""; }
+    if (STRADA_IS_TAGGED_INT(sv)) {
+        itoa_buf_bounded(STRADA_TAGGED_INT_VAL(sv), buf, buflen);
+        return buf;
     }
-    return p;
+    size_t n = 0;
+    char *owned = NULL;
+    const char *p = strada_sv_raw_bytes(sv, buf, buflen, &n, &owned);
+    if (!p) { free(owned); errno = ENOENT; return ""; }
+    if (n > 0 && memchr(p, '\0', n) != NULL) {
+        free(owned);
+        errno = ENOENT;
+        return "";
+    }
+    if (n >= buflen) {
+        free(owned);
+        errno = ENAMETOOLONG;
+        return "";
+    }
+    if (owned || p != buf) {
+        if (n > 0) memcpy(buf, p, n);
+        buf[n] = '\0';
+        free(owned);
+        return buf;
+    }
+    buf[n] = '\0';
+    return buf;
 }
 
 
@@ -42451,8 +44340,15 @@ StradaValue *strada_int_arith_slow(StradaValue *l, StradaValue *r, int op) {
         if (op == '+') return strada_int128_result(a + b);
         if (op == '-') return strada_int128_result(a - b);
         if (op == '*') {
-            /* |a|,|b| < 2^64, so the product fits in 128 bits */
-            return strada_int128_result(a * b);
+            int neg = (a < 0) != (b < 0);
+            unsigned __int128 ua = (a < 0) ? (unsigned __int128)(-(a + 1)) + 1u : (unsigned __int128)a;
+            unsigned __int128 ub = (b < 0) ? (unsigned __int128)(-(b + 1)) + 1u : (unsigned __int128)b;
+            unsigned __int128 prod = ua * ub;
+            if (prod <= (unsigned __int128)UINT64_MAX && (!neg || prod <= (unsigned __int128)INT64_MAX + 1u)) {
+                return strada_int128_result(neg ? -(__int128)prod : (__int128)prod);
+            }
+            double d = (double)prod;
+            return strada_new_num(neg ? -d : d);
         }
     }
     double x = strada_to_num(l), y = strada_to_num(r);
