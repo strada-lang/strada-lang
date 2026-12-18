@@ -1,0 +1,35 @@
+# Leak test: values held for a statement (strada_hold) are released when the
+# statement is left by an exception -- thrown by an overload handler or by a
+# call in a sibling operand -- and when it completes. See "Operand holding in
+# generated code" in CLAUDE.md.
+package M;
+func new($val, $boom) { my %h = ("val" => $val, "boom" => $boom); return bless(\%h, "M"); }
+func as_str($self) { if ($self->{"boom"}) { throw "boom"; } return $self->{"val"}; }
+use overload '""' => "as_str";
+package main;
+func risky(int $n) str { if ($n % 3 == 0) { throw "call-boom"; } return "r" . $n; }
+func main() int {
+    my array @a = ("e" . "0", "e" . "1", "e" . "2");
+    my scalar $cap = "c" . "ap";
+    my scalar $touch = func () int { $cap = $cap . "."; return 1; };
+    my scalar $bad = M::new("x", 1);
+    my scalar $good = M::new("y", 0);
+    my int $caught = 0;
+    my int $ok = 0;
+    my int $i = 0;
+    while ($i < 2000) {
+        try {
+            my str $t = $a[$i % 3] . "-" . $good . "-" . risky($i);
+            if ($a[($i + 1) % 3] ne risky($i + 1)) { $ok++; }
+            my str $u = $cap . $bad;
+            $ok += 100;
+        } catch ($e) {
+            $caught++;
+        }
+        $a[$i % 3] = "e" . ($i % 7) . $good;
+        $i++;
+    }
+    $touch->();
+    say($caught . " " . $ok . " " . length($cap));
+    return 0;
+}

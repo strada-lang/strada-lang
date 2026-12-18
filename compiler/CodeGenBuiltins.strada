@@ -193,7 +193,13 @@ func gen_array_target(scalar $cg, scalar $arg) void {
     }
     if ($k == 2) {
         my str $cn = escape_c_keyword($inner->{"name"});
-        emit($cg, "strada_autoviv_slot_array((StradaValue **)&" . scalar_var_c_ref($cg, $inner->{"name"}, $cn) . ")");
+        my str $at_ref = scalar_var_c_ref($cg, $inner->{"name"}, $cn);
+        if (hold_wanted($cg, $inner) == 1 && hold_var_ref($at_ref) == 1) {
+            $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+            emit($cg, "strada_hold_il(strada_autoviv_slot_array((StradaValue **)&" . $at_ref . "))");
+            return;
+        }
+        emit($cg, "strada_autoviv_slot_array((StradaValue **)&" . $at_ref . ")");
         return;
     }
     gen_expression($cg, $arg);
@@ -252,7 +258,7 @@ func gen_utf8_slot_op(scalar $cg, str $slot_fn, str $rt_fn, scalar $arg0, int $h
             return;
         }
         emit($cg, $slot_fn . "((StradaValue **)&(");
-        gen_expression($cg, $arg0);
+        gen_lvalue_expr($cg, $arg0);
         emit($cg, ")");
         if ($has_fail_ok == 1) {
             emit($cg, ", (int)");
@@ -1314,7 +1320,7 @@ func gen_builtin_g1_tie(scalar $cg, scalar $expr) int {
             emit($cg, "strada_tie_global_scalar(" . c_str_lit($tie_global_key) . ", ");
         } elsif ($tie_by_slot == 1) {
             emit($cg, $tie_fn . "((StradaValue **)&(");
-            gen_expression($cg, $args->[0]);
+            gen_lvalue_expr($cg, $args->[0]);
             emit($cg, "), ");
         } elsif ($tie_t0 == 1) {
             emit($cg, $tie_fn . "(__tie_t0, ");
@@ -1365,7 +1371,7 @@ func gen_builtin_g1_tie(scalar $cg, scalar $expr) int {
         emit($cg, "strada_tie_global_scalar(" . c_str_lit($tie_global_key) . ", ");
     } elsif ($tie_by_slot == 1) {
         emit($cg, $tie_fn . "((StradaValue **)&(");
-        gen_expression($cg, $args->[0]);
+        gen_lvalue_expr($cg, $args->[0]);
         emit($cg, "), ");
     } else {
         emit($cg, $tie_fn . "(");

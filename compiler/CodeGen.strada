@@ -3645,6 +3645,572 @@ func ast_has_expr_stmt_block(scalar $n) int {
     return 0;
 }
 
+# Operand holding.
+#
+# Generated C reads a variable's or element's value as a borrowed pointer.
+# If code that runs later in the same statement assigns that variable or
+# changes that container, the value is freed while the C still points at it.
+# Two kinds of code can do that:
+#   - a call in another operand (`$a[0] eq f()`, `$h{k} = f()`): any program;
+#   - a conversion that runs Strada code (an overloaded object, a tied
+#     variable): programs with `use overload` or tie (hold_mode).
+# A read at risk is emitted as strada_hold(V): one more reference, dropped by
+# the strada_tmps_free that ends the statement (function, loop or block
+# mark). What can be at risk: a captured variable (cell or capture slot), the
+# global $_, an array element, a dereference, an autovivifying container
+# step. A plain local or parameter cannot be reached by other code.
+#   - hold_mode: every such read is held.
+#   - otherwise hold_scan_block marks (hold_need) the reads that have a user
+#     call elsewhere in the same expression, before the function is
+#     generated. A read that is an argument of a call is at risk only from
+#     calls in that call's other arguments: the callee owns its parameters.
+# Statements without such a call compile exactly as before.
+func hold_wanted(scalar $cg, scalar $expr) int {
+    if (($cg->{"fn_has_tmps_mark"} + 0) != 1) { return 0; }
+    if ($cg->{"in_extern"}) { return 0; }
+    if (($cg->{"hold_off"} + 0) > 0) { return 0; }
+    if ($expr->{"hold_need"}) { return 1; }
+    return 0;
+}
+
+# 1 for the C form of a variable that other code can assign: a shared cell
+# or capture slot, or the global topic.
+func hold_var_ref(str $c_ref) int {
+    if ($c_ref eq "_") { return 1; }
+    if (length($c_ref) > 2 && substr($c_ref, 0, 2) eq "(*") { return 1; }
+    return 0;
+}
+
+# An expression emitted where C needs the variable itself (its address is
+# taken, or it is assigned): no hold wrapper.
+func gen_lvalue_expr(scalar $cg, scalar $node) void {
+    $cg->{"hold_off"} = $cg->{"hold_off"} + 1;
+    gen_expression($cg, $node);
+    $cg->{"hold_off"} = $cg->{"hold_off"} - 1;
+}
+
+# The C calls for a function's, loop's or block's release mark. A function
+# with holds uses the inline forms (an empty release is one compare); other
+# functions keep the calls they always had.
+func tm_mark(scalar $cg) str {
+    if (($cg->{"fn_holds"} + 0) == 1) { return "strada_tmps_mark_il()"; }
+    return "strada_tmps_mark()";
+}
+
+func tm_free(scalar $cg) str {
+    if (($cg->{"fn_holds"} + 0) == 1) { return "strada_tmps_free_il"; }
+    return "strada_tmps_free";
+}
+
+func hold_is_stmt_type(int $t) int {
+    if ($t == NODE_VAR_DECL() || $t == NODE_IF_STMT() || $t == NODE_WHILE_STMT() || $t == NODE_FOR_STMT()
+        || $t == NODE_RETURN_STMT() || $t == NODE_EXPR_STMT() || $t == NODE_LAST() || $t == NODE_NEXT()
+        || $t == NODE_TRY_CATCH() || $t == NODE_THROW() || $t == NODE_LABEL() || $t == NODE_GOTO()
+        || $t == NODE_FOREACH_STMT() || $t == NODE_SWITCH() || $t == NODE_C_BLOCK() || $t == NODE_CATCH_CLAUSE()
+        || $t == NODE_DESTRUCTURE() || $t == NODE_DO_WHILE_STMT() || $t == NODE_CONST_DECL()
+        || $t == NODE_OUR_DECL() || $t == NODE_REDO() || $t == NODE_LOCAL_DECL()) {
+        return 1;
+    }
+    return 0;
+}
+
+# A node that runs code this function does not see: a call to a user
+# function, method or closure, or an await (other tasks run).
+func hold_is_call(scalar $cg, scalar $n, int $t) int {
+    if ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL()
+        || $t == NODE_CLOSURE_CALL() || $t == NODE_AWAIT()) {
+        return 1;
+    }
+    if ($t == NODE_CALL()) {
+        if (length("" . $n->{"sem_fn_key"}) > 0) { return 1; }
+        if (resolve_callee_func_info($cg, "" . $n->{"name"})) { return 1; }
+    }
+    return 0;
+}
+
+# 1 when evaluating or converting this node can, by itself, run code in a
+# hold_mode program: reading a variable or element may FETCH (tie), and any
+# value that is not a plain number may be an object whose conversion runs
+# an overload. A builtin call converts its arguments. `int` / `num`
+# variables hold plain numbers.
+func hold_is_active_leaf(scalar $cg, scalar $n, int $t) int {
+    if ($t == NODE_VARIABLE()) {
+        my int $vt = $n->{"var_type"} + 0;
+        if ($vt == TYPE_INT() || $vt == TYPE_NUM() || $vt >= 10) { return 0; }
+        return 1;
+    }
+    if ($t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_HASH()
+        || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_SCALAR() || $t == NODE_CALL()
+        || $t == NODE_READLINE() || $t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) {
+        return 1;
+    }
+    # a bare /re/ (a pattern argument of split and the like) that names a
+    # variable: that variable is converted where the pattern is built
+    if ($t == NODE_STR_LITERAL() && $n->{"is_regex"} && regex_pattern_has_interp("" . $n->{"value"}) == 1) {
+        return 1;
+    }
+    return hold_regex_interp($n, $t);
+}
+
+# 1 for a match or substitution whose pattern or replacement text names a
+# variable: that variable is converted when the regex runs, and it is not a
+# node of its own. The unit stands for an operand BESIDE the target, so the
+# target does not exclude it (hold_mark).
+func hold_regex_interp(scalar $n, int $t) int {
+    if ($t != NODE_REGEX_MATCH() && $t != NODE_REGEX_SUBST()) { return 0; }
+    if (regex_pattern_has_interp("" . $n->{"pattern"}) == 1) { return 1; }
+    if ($t == NODE_REGEX_SUBST() && regex_pattern_has_interp("" . $n->{"replacement"}) == 1) { return 1; }
+    return 0;
+}
+
+# The unit this node itself adds to hold_calls: 1 for a user call; in a
+# hold_mode program also 1 for an active leaf, unless the node was marked
+# hn_z (it is only stored into or passed on, never converted).
+func hold_self_unit(scalar $cg, scalar $n, int $t) int {
+    if (hold_is_call($cg, $n, $t) == 1) { return 1; }
+    if (($cg->{"hold_mode"} + 0) != 1) { return 0; }
+    if ($n->{"hn_z"}) { return 0; }
+    return hold_is_active_leaf($cg, $n, $t);
+}
+
+# The target of `=` is written, not converted: the element node and the
+# container it names add no unit (the subscript still does).
+func hold_zero_target(scalar $n) void {
+    my int $guard = 0;
+    my scalar $cur = $n;
+    while ($cur && reftype($cur) eq "HASH" && $guard < 64) {
+        my int $t = $cur->{"type"} + 0;
+        if ($t == NODE_VARIABLE()) {
+            $cur->{"hn_z"} = 1;
+            return;
+        }
+        if ($t == NODE_SUBSCRIPT()) { $cur->{"hn_z"} = 1; $cur = $cur->{"array"}; }
+        elsif ($t == NODE_HASH_ACCESS()) { $cur->{"hn_z"} = 1; $cur = $cur->{"hash"}; }
+        elsif ($t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) { $cur->{"hn_z"} = 1; $cur = $cur->{"ref"}; }
+        else { return; }
+        $guard = $guard + 1;
+    }
+}
+
+# Number of units in the subtree (remembered on the node as count + 1): the
+# code that can run while the expression is evaluated. In a program without
+# overloads or tie these are the user calls; in a hold_mode program also the
+# active leaves. The body of an anonymous function is not part of the
+# expression that creates it.
+func hold_calls(scalar $cg, scalar $n) int {
+    if (!$n) { return 0; }
+    my str $rt = reftype($n);
+    my int $total = 0;
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            $total = $total + hold_calls($cg, $n->[$ai]);
+            $ai = $ai + 1;
+        }
+        return $total;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my scalar $memo = $n->{"hn_c"};
+    if (defined($memo)) { return $memo - 1; }
+    my scalar $tp = $n->{"type"};
+    if (defined($tp)) {
+        my int $ti = $tp + 0;
+        if ($ti == NODE_ANON_FUNC()) {
+            $n->{"hn_c"} = 1;
+            return 0;
+        }
+        if (($cg->{"hold_mode"} + 0) == 1) {
+            if ($ti == NODE_ASSIGN() && ("" . $n->{"op"}) eq "=") {
+                hold_zero_target($n->{"target"});
+            }
+        }
+        $total = hold_self_unit($cg, $n, $ti);
+    }
+    # mark before descending: a node reached again through a link counts once
+    $n->{"hn_c"} = 1;
+    my array @hc_klist = keys(%{$n});
+    my scalar $hc_ks = \@hc_klist;
+    my int $kn = size($hc_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$hc_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") {
+            $total = $total + hold_calls($cg, $v);
+        }
+        $k = $k + 1;
+    }
+    $n->{"hn_c"} = $total + 1;
+    return $total;
+}
+
+# 1 when this variable node will (probably) be emitted as a shared cell or
+# capture slot: decides whether the function needs the release mark. Never 0
+# for a variable that is one, except a name both captured and redeclared in
+# one closure.
+func hold_var_likely(scalar $cg, scalar $n) int {
+    my str $name = "" . $n->{"name"};
+    if ($name eq "_") { return 1; }
+    if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
+    my str $c_name = escape_c_keyword($name);
+    my scalar $cand = $cg->{"cand_boxed_vars"};
+    if ($cand && defined($cand->{$c_name})) { return 1; }
+    if (($cg->{"hold_in_anon"} + 0) == 1) {
+        if (str_contains_name("" . $cg->{"anon_param_str"}, $name)) { return 0; }
+        my scalar $decls = $cg->{"hold_decls"};
+        if ($decls && defined($decls->{$name})) { return 0; }
+        return 1;
+    }
+    return 0;
+}
+
+# Mark the reads at risk in one expression. $avail: the calls that can run
+# between a read here and its use (see above). Returns the number of marks
+# that will lead to a strada_hold.
+func hold_mark(scalar $cg, scalar $n, int $avail) int {
+    if (!$n) { return 0; }
+    my str $rt = reftype($n);
+    my int $marks = 0;
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            $marks = $marks + hold_mark($cg, $n->[$ai], $avail);
+            $ai = $ai + 1;
+        }
+        return $marks;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if ($n->{"hn_m"}) { return 0; }
+    my int $child_avail = $avail;
+    my scalar $tp = $n->{"type"};
+    if (defined($tp)) {
+        my int $ti = $tp + 0;
+        if ($ti == NODE_ANON_FUNC()) { return 0; }
+        if ($ti == NODE_BLOCK()) { return hold_scan_block($cg, $n); }
+        if (hold_is_stmt_type($ti) == 1) { return hold_scan_stmt($cg, $n); }
+        if (hold_is_call($cg, $n, $ti) == 1) {
+            $child_avail = hold_calls($cg, $n) - 1;
+        } else {
+            # this node's own unit is not "other code" for what is under it
+            # (an interpolating regex is: see hold_regex_interp)
+            if (hold_regex_interp($n, $ti) == 0) {
+                $child_avail = $avail - hold_self_unit($cg, $n, $ti);
+            }
+        }
+        if (hold_is_call($cg, $n, $ti) == 0 && $avail - hold_calls($cg, $n) > 0) {
+            if ($ti == NODE_SUBSCRIPT() || $ti == NODE_DEREF_ARRAY() || $ti == NODE_DEREF_SCALAR()) {
+                $n->{"hold_need"} = 1;
+                $marks = $marks + 1;
+            } elsif ($ti == NODE_HASH_ACCESS() || $ti == NODE_DEREF_HASH()) {
+                # held only as a step of an autovivifying chain; counted by
+                # the element node it is the container of (below)
+                $n->{"hold_need"} = 1;
+            } elsif ($ti == NODE_VARIABLE()) {
+                $n->{"hold_need"} = 1;
+                if (hold_var_likely($cg, $n) == 1) { $marks = $marks + 1; }
+            }
+        }
+    }
+    if ($child_avail <= 0 && hold_calls($cg, $n) == 0) { return $marks; }
+    if (defined($tp)) {
+        my int $pt = $tp + 0;
+        my scalar $hstep = 0;
+        if ($pt == NODE_HASH_ACCESS()) { $hstep = $n->{"hash"}; }
+        elsif ($pt == NODE_SUBSCRIPT()) { $hstep = $n->{"array"}; }
+        elsif ($pt == NODE_DEREF_HASH() || $pt == NODE_DEREF_ARRAY()) { $hstep = $n->{"ref"}; }
+        if ($hstep && reftype($hstep) eq "HASH") {
+            my int $st = $hstep->{"type"} + 0;
+            if (($st == NODE_HASH_ACCESS() || $st == NODE_DEREF_HASH()) && $child_avail - hold_calls($cg, $hstep) > 0) {
+                $marks = $marks + 1;
+            }
+        }
+    }
+    $n->{"hn_m"} = 1;
+    my array @hm_klist = keys(%{$n});
+    my scalar $hm_ks = \@hm_klist;
+    my int $kn = size($hm_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$hm_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") {
+            $marks = $marks + hold_mark($cg, $v, $child_avail);
+        }
+        $k = $k + 1;
+    }
+    $n->{"hn_m"} = 0;
+    return $marks;
+}
+
+# One child of a statement node: a body, a nested statement, or an
+# expression (its own scope).
+func hold_scan_child(scalar $cg, scalar $v) int {
+    if (!$v) { return 0; }
+    my str $rt = reftype($v);
+    my int $marks = 0;
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($v);
+        while ($ai < $an) {
+            $marks = $marks + hold_scan_child($cg, $v->[$ai]);
+            $ai = $ai + 1;
+        }
+        return $marks;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my scalar $tp = $v->{"type"};
+    if (!defined($tp)) { return hold_scan_stmt($cg, $v); }
+    my int $ti = $tp + 0;
+    if ($ti == NODE_ANON_FUNC()) { return 0; }
+    if ($ti == NODE_BLOCK()) { return hold_scan_block($cg, $v); }
+    if (hold_is_stmt_type($ti) == 1) { return hold_scan_stmt($cg, $v); }
+    my int $calls = hold_calls($cg, $v);
+    if ($calls == 0) { return 0; }
+    return hold_mark($cg, $v, $calls);
+}
+
+func hold_scan_stmt(scalar $cg, scalar $stn) int {
+    if (!$stn || reftype($stn) ne "HASH") { return 0; }
+    if ($stn->{"hn_s"}) { return 0; }
+    $stn->{"hn_s"} = 1;
+    my int $marks = 0;
+    my array @hs_klist = keys(%{$stn});
+    my scalar $hs_ks = \@hs_klist;
+    my int $kn = size($hs_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $stn->{$hs_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") {
+            $marks = $marks + hold_scan_child($cg, $v);
+        }
+        $k = $k + 1;
+    }
+    return $marks;
+}
+
+func hold_scan_block(scalar $cg, scalar $block) int {
+    if (!$block || reftype($block) ne "HASH") { return 0; }
+    return hold_scan_child($cg, $block->{"statements"});
+}
+
+# Names declared with `my` in a closure body (its own locals, not captures).
+func hold_collect_decls(scalar $n, scalar $out) void {
+    if (!$n) { return; }
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            hold_collect_decls($n->[$ai], $out);
+            $ai = $ai + 1;
+        }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    my scalar $tp = $n->{"type"};
+    if (defined($tp)) {
+        my int $ti = $tp + 0;
+        if ($ti == NODE_ANON_FUNC()) { return; }
+        if ($ti == NODE_VAR_DECL()) { $out->{"" . $n->{"name"}} = 1; }
+    }
+    my array @hd_klist = keys(%{$n});
+    my scalar $hd_ks = \@hd_klist;
+    my int $kn = size($hd_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$hd_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") {
+            hold_collect_decls($v, $out);
+        }
+        $k = $k + 1;
+    }
+}
+
+# 1 when generating $node as a container emits a hold (see hold_wanted).
+func hold_emits(scalar $cg, scalar $node) int {
+    if (!$node || hold_wanted($cg, $node) == 0) { return 0; }
+    my int $t = $node->{"type"} + 0;
+    if ($t == NODE_VARIABLE()) {
+        my str $name = "" . $node->{"name"};
+        if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
+        my str $c_name = escape_c_keyword($name);
+        if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
+        return hold_var_ref(scalar_var_c_ref($cg, $name, $c_name));
+    }
+    if ($t == NODE_SUBSCRIPT() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_SCALAR()
+        || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_HASH()) {
+        return 1;
+    }
+    return 0;
+}
+
+# `CONT[IDX] = VALUE;` / `CONT{KEY} = VALUE;` as a statement, where CONT
+# is held and VALUE or the subscript runs other code: that code may replace
+# the container, and the store belongs in the new one (Perl evaluates the
+# right side and the subscript before it looks the container up). They are
+# evaluated into C temporaries first; the assignment is then generated with
+# those in their place. Returns 1 when it generated the statement.
+func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) int {
+    if ($expr->{"pre_busy"}) { return 0; }
+    if (($cg->{"fn_holds"} + 0) != 1 || $cg->{"in_extern"}) { return 0; }
+    if (($expr->{"is_void_stmt"} + 0) != 1) { return 0; }
+    # `=` only: a compound operator reads its left side first (Perl), so
+    # `$a[0] .= f()` changes the element the array had before f() ran.
+    if (("" . $expr->{"op"}) ne "=") { return 0; }
+    my scalar $cont = 0;
+    my str $kf = "index";
+    if ($target_type == NODE_SUBSCRIPT()) { $cont = $target->{"array"}; }
+    elsif ($target_type == NODE_HASH_ACCESS()) { $cont = $target->{"hash"}; $kf = "key"; }
+    elsif ($target_type == NODE_DEREF_ARRAY()) { $cont = $target->{"ref"}; }
+    elsif ($target_type == NODE_DEREF_HASH()) { $cont = $target->{"ref"}; $kf = "key"; }
+    else { return 0; }
+    if (!$cont || hold_emits($cg, $cont) == 0) { return 0; }
+    my scalar $val = $expr->{"value"};
+    my scalar $key = $target->{$kf};
+    my int $pre_v = 0;
+    my int $pre_k = 0;
+    if ($val && reftype($val) eq "HASH") {
+        if (hold_calls($cg, $val) > 0) { $pre_v = 1; }
+        elsif (($cg->{"hold_mode"} + 0) == 1 && arg_is_trivially_pure($cg, $val) == 0) { $pre_v = 1; }
+    }
+    if ($key && reftype($key) eq "HASH") {
+        if (hold_calls($cg, $key) > 0) { $pre_k = 1; }
+        elsif ($pre_v == 1 && arg_is_trivially_pure($cg, $key) == 0) { $pre_k = 1; }
+    }
+    if ($pre_v == 0 && $pre_k == 0) { return 0; }
+    my int $uid = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $uid + 1;
+    my int $do_push = cleanup_push_useful($cg);
+    my int $own_v = 0;
+    my int $own_k = 0;
+    emit($cg, "({ ");
+    # the subscript first, then the value: the order the ordinary element
+    # assignment uses for a subscript with effects
+    if ($pre_k == 1) {
+        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key) == 1) { $own_k = 1; }
+        emit($cg, "StradaValue *__pk_" . $uid . " = ");
+        gen_expression($cg, $key);
+        emit($cg, "; ");
+        if ($own_k == 1 && $do_push == 1) { emit($cg, "strada_cleanup_push(__pk_" . $uid . "); "); }
+        my scalar $kt = ast_new_node(NODE_C_TEMP());
+        $kt->{"c_name"} = "__pk_" . $uid;
+        $target->{$kf} = $kt;
+    }
+    if ($pre_v == 1) {
+        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $val) == 1) { $own_v = 1; }
+        emit($cg, "StradaValue *__pv_" . $uid . " = ");
+        gen_expression($cg, $val);
+        emit($cg, "; ");
+        if ($own_v == 1 && $do_push == 1) { emit($cg, "strada_cleanup_push(__pv_" . $uid . "); "); }
+        my scalar $vt = ast_new_node(NODE_C_TEMP());
+        $vt->{"c_name"} = "__pv_" . $uid;
+        $expr->{"value"} = $vt;
+    }
+    $expr->{"pre_busy"} = 1;
+    gen_expression($cg, $expr);
+    $expr->{"pre_busy"} = 0;
+    emit($cg, "; ");
+    if ($pre_v == 1) {
+        $expr->{"value"} = $val;
+        if ($own_v == 1) {
+            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__pv_" . $uid . "); "); }
+            else { emit($cg, "strada_decref(__pv_" . $uid . "); "); }
+        }
+    }
+    if ($pre_k == 1) {
+        $target->{$kf} = $key;
+        if ($own_k == 1) {
+            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__pk_" . $uid . "); "); }
+            else { emit($cg, "strada_decref(__pk_" . $uid . "); "); }
+        }
+    }
+    emit($cg, "})");
+    return 1;
+}
+
+# `$v += E;` / `-=` / `*=` on a variable other code can assign, in a program
+# with overloads or tie: the operation can run code that assigns $v (an
+# overloaded operator, an operand's conversion), and these three keep the
+# old value in a C local across it and release it afterwards (a second time,
+# if that code already did). Generated as `$v = $v OP E`: the old value is
+# then an operand like any other (held), and the store releases whatever the
+# variable holds at that point.
+func gen_assign_compound_held(scalar $cg, scalar $expr, scalar $target, int $target_type, str $op) int {
+    if ($expr->{"cx_busy"}) { return 0; }
+    if (($cg->{"hold_mode"} + 0) != 1 || $cg->{"in_extern"}) { return 0; }
+    if (($expr->{"is_void_stmt"} + 0) != 1) { return 0; }
+    if ($target_type != NODE_VARIABLE() || ("" . $target->{"sigil"}) ne "$") { return 0; }
+    # only the three whose code has that shape; the others convert the old
+    # value before the right side runs and are left as they were
+    if ($op ne "+=" && $op ne "-=" && $op ne "*=") { return 0; }
+    my int $ol = length($op);
+    my str $name = "" . $target->{"name"};
+    if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
+    my str $c_name = escape_c_keyword($name);
+    if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
+    if (is_unboxed_var_node($cg, $target) == 1) { return 0; }
+    if (hold_var_ref(scalar_var_c_ref($cg, $name, $c_name)) == 0) { return 0; }
+    my scalar $lcopy = ast_new_node(NODE_VARIABLE());
+    my array @cx_klist = keys(%{$target});
+    my scalar $cx_ks = \@cx_klist;
+    my int $kn = size($cx_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my str $ck = $cx_ks->[$k];
+        if ($ck ne "no_hold" && $ck ne "hn_z" && $ck ne "hn_c") { $lcopy->{$ck} = $target->{$ck}; }
+        $k = $k + 1;
+    }
+    # the old value is an operand now: held when the right side can run code
+    # (the pre-pass marked the target then)
+    if ($target->{"hold_need"}) { $lcopy->{"hold_need"} = 1; }
+    my scalar $bin = ast_new_node(NODE_BINARY_OP());
+    $bin->{"op"} = substr($op, 0, $ol - 1);
+    $bin->{"left"} = $lcopy;
+    $bin->{"right"} = $expr->{"value"};
+    $bin->{"line"} = $expr->{"line"};
+    my scalar $saved_val = $expr->{"value"};
+    $expr->{"cx_busy"} = 1;
+    # A tied variable keeps its own compound path (FETCH, then STORE).
+    my int $cx_tie = 0;
+    if (($cg->{"uses_tie"} + 0) == 1) {
+        $cx_tie = 1;
+        emit($cg, "({ if (strada_scalar_is_tied(" . scalar_var_c_ref($cg, $name, $c_name) . ")) { ");
+        gen_expression($cg, $expr);
+        emit($cg, "; } else { ");
+    }
+    $expr->{"op"} = "=";
+    $expr->{"value"} = $bin;
+    gen_expression($cg, $expr);
+    $expr->{"cx_busy"} = 0;
+    $expr->{"op"} = $op;
+    $expr->{"value"} = $saved_val;
+    if ($cx_tie == 1) { emit($cg, "; } })"); }
+    return 1;
+}
+
+# Called once per function, before its body is generated: decides whether
+# the function has the release mark (__fn_tmps_mark) and, outside hold_mode,
+# marks the reads to hold. Sets fn_holds.
+func fn_wants_tmps_mark(scalar $cg, scalar $body, int $is_anon) int {
+    $cg->{"fn_holds"} = 0;
+    if ($cg->{"in_extern"}) { return ast_has_expr_stmt_block($body); }
+    $cg->{"hold_in_anon"} = $is_anon;
+    if ($is_anon == 1) {
+        my hash %hw_decls = ();
+        hold_collect_decls($body, \%hw_decls);
+        $cg->{"hold_decls"} = \%hw_decls;
+    }
+    if (hold_scan_block($cg, $body) > 0) {
+        $cg->{"fn_holds"} = 1;
+        return 1;
+    }
+    return ast_has_expr_stmt_block($body);
+}
+
 func loop_tmps_current(scalar $cg) str {
     my scalar $stk = $cg->{"loop_tmps_marks"};
     if ($stk && size($stk) > 0) {
@@ -7314,6 +7880,26 @@ func cond_cse_collect(scalar $cg, scalar $expr) void {
 # Applies the hash-fetch CSE when safe, else delegates to emit_condition.
 # Expression-position conditions (ternaries) keep plain emit_condition.
 func emit_condition_cse(scalar $cg, scalar $expr) void {
+    if (($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1 && !$cg->{"in_extern"}) {
+        # The values a condition held are released before the branch is
+        # taken (a `next` in the body would skip a later release).
+        my int $hc_before = $cg->{"hold_count"} + 0;
+        my scalar $hc_saved_sb = $cg->{"output_sb"};
+        $cg->{"output_sb"} = sb_new();
+        emit_condition_cse_plain($cg, $expr);
+        my str $hc_text = sb_to_string($cg->{"output_sb"});
+        $cg->{"output_sb"} = $hc_saved_sb;
+        if (($cg->{"hold_count"} + 0) != $hc_before) {
+            emit($cg, "({ int __hold_c = (" . $hc_text . "); " . tm_free($cg) . "(" . loop_tmps_current($cg) . "); __hold_c; })");
+        } else {
+            emit($cg, $hc_text);
+        }
+        return;
+    }
+    emit_condition_cse_plain($cg, $expr);
+}
+
+func emit_condition_cse_plain(scalar $cg, scalar $expr) void {
     if ($cg->{"uses_tie"} == 1 || $cg->{"has_overloads"} == 1 || $cg->{"cleanup_enabled"} != 1) {
         emit_condition($cg, $expr, 0);
         return;

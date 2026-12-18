@@ -1,0 +1,41 @@
+# EXPECT: p1/3 p2/3 p1/3 p1/3 p2/3 x/4
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# A function converts its `int` / `num` parameters on entry, before it has
+# taken its own reference to the later ones. When the argument is an object
+# with a `0+` overload, that conversion runs Strada code, which can empty the
+# array another argument was read from: `g($obj, $a[1])` then took a
+# reference to a freed value. An argument read from an element or a shared
+# variable is held by the caller whenever another argument of the same call
+# can run code (see sec_operand_held_overload_tie).
+package M;
+func new($val, $cb) { my %h = ("val" => $val, "cb" => $cb); return bless(\%h, "M"); }
+func as_str($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"}; }
+func as_num($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"} + 0; }
+use overload '""' => "as_str", "0+" => "as_num";
+package K;
+func new() { my %s = (); return bless(\%s, "K"); }
+func m($self, $p, int $n) str { return "" . $p . "/" . $n; }
+package main;
+func f($p, int $n) str { return "" . $p . "/" . $n; }
+func g(int $n, $p) str { return "" . $p . "/" . $n; }
+func h($p, str $q) str { return "" . $p . "/" . $q; }
+func main() int {
+    my array @a = ("p" . "1", "p" . "2");
+    my scalar $m = M::new("3", func () { @a = (); });
+    my str $o = f($a[0], $m);
+    @a = ("p" . "1", "p" . "2");
+    $o = $o . " " . g($m, $a[1]);
+    @a = ("p" . "1", "p" . "2");
+    my scalar $k = K::new();
+    $o = $o . " " . $k->m($a[0], $m);
+    @a = ("p" . "1", "p" . "2");
+    $o = $o . " " . h($a[0], $m);
+    @a = ("p" . "1", "p" . "2");
+    my scalar $cl = func ($p, int $n) str { return "" . $p . "/" . $n; };
+    $o = $o . " " . $cl->($a[1], $m);
+    my scalar $objs = [K::new()];
+    my scalar $m2 = M::new("4", func () { $objs = []; });
+    $o = $o . " " . $objs->[0]->m("x", $m2);
+    say($o);
+    return 0;
+}

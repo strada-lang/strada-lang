@@ -55,6 +55,7 @@ our int $NO_STACK_TRACE = 0;
 our int $NO_GIL = 0;            # --no-gil
 our str $GIL_INTERVAL_US = "";  # --gil-interval-us N
 our int $GIL_POLLS = 0;         # --gil-polls
+our int $HOLD_OPERANDS = 0;     # --hold-operands
 our int $RT_NO_GC = 0;          # --no-gc
 our int $RT_NO_POOL = 0;        # --no-pool
 our int $RT_DEBUG_BLESS = 0;    # --debug-bless
@@ -524,6 +525,7 @@ func parse_args(array @av) void {
         elsif ($a eq "--no-stack-trace") { $NO_STACK_TRACE = 1; $i = $i + 1; }
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
         elsif ($a eq "--gil-polls") { $GIL_POLLS = 1; $i = $i + 1; }
+        elsif ($a eq "--hold-operands") { $HOLD_OPERANDS = 1; $i = $i + 1; }
         elsif ($a eq "--gil-interval-us") { $GIL_INTERVAL_US = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--gil-interval-us=")) { $GIL_INTERVAL_US = substr($a, 18, length($a) - 18); $i = $i + 1; }
         elsif ($a eq "--check-cleanup") { $CHECK_CLEANUP = 1; $i = $i + 1; }
@@ -632,6 +634,9 @@ func usage() void {
     say("                      the program must lock all shared data itself");
     say("  --gil-interval-us N Lock handover interval for a busy thread (default 5000)");
     say("  --gil-polls         Emit loop handover checks in a library built on its own");
+    say("  --hold-operands     Keep values read from shared variables and elements alive for the");
+    say("                      statement (automatic with use overload or tie; for a library");
+    say("                      whose callers pass it overloaded or tied values)");
     say("  -v, --verbose       Verbose output (show subcommands)");
     say("");
     say("Compile-time inputs:");
@@ -1144,6 +1149,7 @@ func main() int {
                 info("-M: compiling " . $f . " -> " . $sibo);
                 my array @cmd = ($SHIM, "-M", "--object", "-O", $OPT_LEVEL);
                 if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
+                if ($HOLD_OPERANDS == 1) { @cmd = (@cmd, "--hold-operands"); }
                 if ($DEBUG_SYMBOLS == 1) { @cmd = (@cmd, "-g"); }
                 if ($SHOW_WARNINGS == 1) { @cmd = (@cmd, "-w"); }
                 if ($STRICT_TYPES == 1) { @cmd = (@cmd, "--strict-types"); }
@@ -1353,6 +1359,7 @@ func main() int {
     if ($NO_GIL == 1) { @sc = (@sc, "--no-gil"); }
     if (length($GIL_INTERVAL_US) > 0) { @sc = (@sc, "--gil-interval-us", $GIL_INTERVAL_US); }
     if ($GIL_POLLS == 1) { @sc = (@sc, "--gil-polls"); }
+    if ($HOLD_OPERANDS == 1) { @sc = (@sc, "--hold-operands"); }
     if ($RT_NO_GC == 1) { @sc = (@sc, "--no-gc"); }
     if ($RT_NO_POOL == 1) { @sc = (@sc, "--no-pool"); }
     if ($RT_DEBUG_BLESS == 1) { @sc = (@sc, "--debug-bless"); }
@@ -1403,6 +1410,7 @@ func main() int {
     # Objects built with --gil-polls carry loop handover checks: keep them
     # apart from ones built without.
     if ($GIL_POLLS == 1) { $cache_key = $cache_key . "gp"; }
+    if ($HOLD_OPERANDS == 1) { $cache_key = $cache_key . "ho"; }
     core::setenv("STRADA_MODULE_CACHE_KEY", $cache_key);
     if ($MODULE_CACHE == 1) {
         $cache_dir = env("STRADA_MODULE_CACHE_DIR");
@@ -2329,6 +2337,7 @@ func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
         core::setenv("STRADA_DEPS_OUT", "");
         my array @cmd = ($SHIM, "-M", "--object");
         if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
+        if ($HOLD_OPERANDS == 1) { @cmd = (@cmd, "--hold-operands"); }
         my int $di = 0;
         while ($di < size(@PP_DEFINES)) { @cmd = (@cmd, "-D"); @cmd = (@cmd, $PP_DEFINES[$di]); $di = $di + 1; }
         my int $lpi = 0;

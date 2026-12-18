@@ -1,0 +1,91 @@
+# EXPECT: abcabc-b 1 abcabc|b | 12 8 20 | 2 0 2 | 0 0 | 2 0 | ne abcabc
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# An object with an overload, or a tied scalar, runs Strada code when it is
+# converted. That code can assign a variable or empty a container that the
+# same statement already read from. The runtime half of this was fixed
+# earlier (sec_operand_freed_by_overload); this is the half in generated
+# code: the C kept the old value, the old array or the old hash in a local
+# across the conversion. In a program with `use overload` or tie, such a
+# read keeps its value until the statement ends whenever another operand of
+# the statement can run code, and `$v += E;` on a shared variable is
+# generated as `$v = $v + E;`.
+package M;
+func new($val, $cb) { my %h = ("val" => $val, "cb" => $cb); return bless(\%h, "M"); }
+func as_str($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"}; }
+func as_num($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"} + 0; }
+use overload '""' => "as_str", "0+" => "as_num";
+
+package T;
+func TIESCALAR($class, $val, $cb) { my %h = ("val" => $val, "cb" => $cb); return bless(\%h, "T"); }
+func FETCH($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"}; }
+func STORE($self, $v) { $self->{"val"} = $v; }
+
+package main;
+func two($p, $q) str { return "" . $p . "|" . $q; }
+
+func main() int {
+    # a captured scalar next to an object that assigns it
+    my str $v = "abc" . "abc";
+    my scalar $m = M::new("b", func () { $v = "re" . "placed"; });
+    my str $s1 = $v . "-" . $m;
+    $v = "abc" . "abc";
+    $s1 = $s1 . " " . index($v, $m);
+    $v = "abc" . "abc";
+    $s1 = $s1 . " " . two($v, "" . $m);
+
+    # compound assignment on a captured variable
+    my scalar $n = "1" . "0";
+    my scalar $two = M::new("2", func () { $n = "9" . "9"; });
+    $n += $two;
+    my str $s2 = "" . $n;
+    $n = "1" . "0";
+    $n -= $two;
+    $s2 = $s2 . " " . $n;
+    $n = "1" . "0";
+    $n *= $two;
+    $s2 = $s2 . " " . $n;
+
+    # an array indexed by an object that empties it
+    my array @a = ("p" . "1", "p" . "2", "p" . "3");
+    my scalar $one = M::new("1", func () { @a = (); });
+    $a[$one] = "x" . "y";
+    my str $s3 = "" . scalar(@a);
+    @a = (1, 2, 3);
+    $a[$one]++;
+    $s3 = $s3 . " " . scalar(@a);
+    @a = ("p" . "1", "p" . "2");
+    my array @sl = @a[0, $one];
+    $s3 = $s3 . " " . scalar(@sl);
+
+    # a hash keyed by an object that empties it
+    my hash %h = ("k" => {"x" => 1}, "b" => 2);
+    my scalar $k = M::new("k", func () { %h = (); });
+    $h{$k}{"x"} = 2;
+    my str $s4 = "" . scalar(keys(%h));
+    %h = ("k" => 5, "b" => 2);
+    $h{$k} += 2;
+    $s4 = $s4 . " " . scalar(keys(%h));
+
+    # a tied scalar whose FETCH replaces a reference
+    my scalar $r = ["p" . "1", "p" . "2"];
+    my scalar $t;
+    tie($t, "T", "1", func () { $r = ["n" . "1", "n" . "2"]; });
+    $r->[$t] = "v" . "v";
+    my str $s5 = "" . scalar(@{$r});
+    my scalar $hr = {"k" => "p" . "1"};
+    my scalar $tk;
+    tie($tk, "T", "k", func () { $hr = {}; });
+    $hr->{$tk} .= "z";
+    $s5 = $s5 . " " . scalar(keys(%{$hr}));
+
+    # a tied scalar next to an element of an array its FETCH empties
+    my array @w = ("abc" . "abc", "q");
+    my scalar $tw;
+    tie($tw, "T", "b", func () { @w = (); });
+    my str $s6 = ($w[0] eq $tw) ? "eq" : "ne";
+    @w = ("abc" . "abc", "q");
+    $s6 = $s6 . " " . join("", $w[0], substr($tw, 1));
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6);
+    return 0;
+}

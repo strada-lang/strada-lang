@@ -1,0 +1,66 @@
+# EXPECT: eq ne 2 | p1|xy p1-xy | 7 2 | p1,xy p1 xy | kept 1 | n1 | 3
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# A value read from an array element, a dereference or a captured variable is
+# a borrowed pointer in the generated C. When another operand of the same
+# statement is a call, and that call empties the array or assigns the
+# variable, the value was freed while the C still pointed at it: `$a[0] eq
+# f()` compared freed memory. No overload or tie is needed for this. Such a
+# read now keeps its value until the statement ends (strada_hold), in any
+# program, wherever a call sits in a sibling operand.
+func two($p, $q) str { return "" . $p . "|" . $q; }
+
+func main() int {
+    my array @a = ("p" . "1", "p" . "2");
+    my scalar $wipe = func () str { @a = (); return "p" . "1"; };
+    my scalar $fill = func () int { @a = ("p" . "1", "p" . "2"); return 0; };
+
+    # comparisons, index
+    my str $s1 = ($a[0] eq $wipe->()) ? "eq" : "ne";
+    $fill->();
+    $s1 = $s1 . " " . (($a[1] lt $wipe->()) ? "lt" : "ne");
+    $fill->();
+    $s1 = $s1 . " " . index("xx" . $a[0], $wipe->());
+
+    # arguments of a call, join
+    $fill->();
+    my scalar $xy = func () str { @a = (); return "x" . "y"; };
+    my str $s2 = two($a[0], $xy->());
+    $fill->();
+    $s2 = $s2 . " " . join("-", $a[0], $xy->());
+
+    # numbers
+    my array @n = (5, 10);
+    my scalar $zero = func () int { @n = (); return 2; };
+    my int $n1 = $n[0] + $zero->();
+    @n = (5, 10);
+    my int $n2 = $zero->() + $n[1];
+    my str $s3 = $n1 . " " . $n2;
+
+    # through a reference, and sprintf
+    my scalar $r = ["p" . "1", "p" . "2"];
+    my scalar $swap = func () str { $r = ["n" . "1"]; return "x" . "y"; };
+    my str $s4 = join(",", $r->[0], $swap->());
+    $r = ["p" . "1", "p" . "2"];
+    $s4 = $s4 . " " . sprintf("%s %s", $r->[0], $swap->());
+
+    # a captured scalar
+    my str $v = "ke" . "pt";
+    my scalar $set = func () int { $v = "re" . "placed"; return 1; };
+    my str $s5 = two($v, $set->());
+    $s5 = ($s5 eq "kept|1") ? "kept 1" : $s5;
+
+    # a condition, and the value afterwards
+    my str $s6 = "";
+    if ($r->[0] ne $swap->()) { $s6 = $r->[0]; }
+
+    # a loop: the release runs every iteration
+    my int $hits = 0;
+    my array @w = ("a", "b", "c");
+    my scalar $same = func ($q) str { return $q; };
+    foreach my $i (0 .. 2) {
+        if ($w[$i] eq $same->($w[$i])) { $hits++; }
+    }
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $hits);
+    return 0;
+}

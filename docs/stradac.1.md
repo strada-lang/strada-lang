@@ -81,6 +81,12 @@ The compiler is self-hosting - it is written in Strada itself.
 - **--gil-polls**
   Emit the loop handover checks in a library built on its own (a program that starts threads gets them automatically).
 
+- **--hold-operands**
+  Keep every value read from a shared variable, an array element or a
+  dereference alive until its statement ends. Automatic in a program
+  with `use overload` or tie; use it for a library whose callers pass
+  it overloaded or tied values.
+
 - **--no-gc**
   The program starts with the cycle collector off. `core::gc_enable()` turns it on.
 

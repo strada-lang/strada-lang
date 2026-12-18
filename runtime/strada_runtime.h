@@ -1448,8 +1448,35 @@ StradaValue* strada_sprintf_site(StradaSprintfSite *site, const char *fmt, size_
                                  int arg_count, ...);
 StradaValue *strada_mortal(StradaValue *sv);
 StradaValue *strada_mortal_copy(StradaValue *sv);
+StradaValue *strada_hold(StradaValue *sv);
 size_t strada_tmps_mark(void);
 void strada_tmps_free(size_t mark);
+/* Inline forms for the function, loop and block marks of a function that
+ * holds operands (compiler: tm_mark / tm_free): the mark is one load, and a
+ * release with nothing to release is one compare. tcc-compiled code has no
+ * thread-local access and calls the functions. */
+#define STRADA_TMPS_INLINE_CAP 512
+#if defined(STRADA_TCC_COMPAT) || defined(__TINYC__) || defined(STRADA_TCC_MODE)
+#define strada_tmps_mark_il() strada_tmps_mark()
+#define strada_tmps_free_il(m) strada_tmps_free(m)
+#define strada_hold_il(sv) strada_hold(sv)
+#else
+#ifdef STRADA_NO_TLS
+extern size_t strada_tmps_sp;
+extern size_t strada_tmps_cap;
+extern StradaValue **strada_tmps_heap;
+extern StradaValue *strada_tmps_inline[STRADA_TMPS_INLINE_CAP];
+#else
+extern __thread size_t strada_tmps_sp;
+extern __thread size_t strada_tmps_cap;
+extern __thread StradaValue **strada_tmps_heap;
+extern __thread StradaValue *strada_tmps_inline[STRADA_TMPS_INLINE_CAP];
+#endif
+static inline size_t strada_tmps_mark_il(void) { return strada_tmps_sp; }
+static inline void strada_tmps_free_il(size_t mark) {
+    if (strada_tmps_sp > mark) strada_tmps_free(mark);
+}
+#endif
 
 /* Macros for try/catch - used by generated code */
 #ifdef STRADA_TCC_COMPAT
@@ -1821,6 +1848,17 @@ static inline void strada_param_release(StradaValue *v) {
     }
     strada_decref(v);
 }
+/* strada_hold (see the runtime) inline: the single-threaded push. */
+#if !(defined(STRADA_TCC_COMPAT) || defined(__TINYC__) || defined(STRADA_TCC_MODE))
+static inline StradaValue *strada_hold_il(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || STRADA_SV_IS_NONRC(sv)) return sv;
+    if (__builtin_expect(strada_threading_active || strada_tmps_sp >= strada_tmps_cap, 0)) return strada_hold(sv);
+    sv->refcount++;
+    (strada_tmps_heap ? strada_tmps_heap : strada_tmps_inline)[strada_tmps_sp++] =
+        (StradaValue *)((uintptr_t)sv | (uintptr_t)1);
+    return sv;
+}
+#endif
 StradaValue* strada_method_call_cs(StradaValue *obj, const char *method, StradaValue *args, unsigned int method_hash, StradaCallSite *cs);
 STRADA_HOT_INLINE StradaValue* strada_method_call_cs0_il(StradaValue *obj, const char *method,
                                                          unsigned int method_hash, StradaCallSite *cs) {

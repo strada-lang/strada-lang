@@ -608,7 +608,13 @@ func gen_assign_container(scalar $cg, scalar $node, int $want) void {
         if ($av_ok == 1) {
             my str $av_kind = "0";
             if ($want == 2) { $av_kind = "1"; }
-            emit($cg, "strada_autoviv_slot_ref((StradaValue **)&" . scalar_var_c_ref($cg, $avn, $avc) . ", " . $av_kind . ")");
+            my str $av_ref = scalar_var_c_ref($cg, $avn, $avc);
+            if (hold_wanted($cg, $node) == 1 && hold_var_ref($av_ref) == 1) {
+                $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+                emit($cg, "strada_hold_il(strada_autoviv_slot_ref((StradaValue **)&" . $av_ref . ", " . $av_kind . "))");
+                return;
+            }
+            emit($cg, "strada_autoviv_slot_ref((StradaValue **)&" . $av_ref . ", " . $av_kind . ")");
             return;
         }
     }
@@ -2840,6 +2846,10 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
         my str $op = $expr->{"op"};
         my scalar $target = $expr->{"target"};
         my int $target_type = $target->{"type"};
+        # an assignment target is written as the variable itself (no hold)
+        if ($target_type == NODE_VARIABLE()) { $target->{"no_hold"} = 1; }
+        if (gen_assign_pre($cg, $expr, $target, $target_type) == 1) { return; }
+        if (gen_assign_compound_held($cg, $expr, $target, $target_type, $op) == 1) { return; }
         if ($op eq "=") { ucall_mark_list_source($cg, $target, $expr->{"value"}); }
 
         if ($target_type == NODE_VARIABLE()) {
@@ -3097,7 +3107,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         if ($part->{"type"} == NODE_STR_LITERAL()) {
                             my str $cl = $part->{"value"};
                             emit($cg, "strada_concat_slot_inplace_cstr((StradaValue **)&(");
-                            gen_expression($cg, $target);
+                            gen_lvalue_expr($cg, $target);
                             emit($cg, "), ");
                             gen_str_literal_c($cg, $cl);
                             emit($cg, ", " . bytes($cl) . "); ");
@@ -3107,13 +3117,13 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                             emit($cg, "; ");
                             if ($sa_push == 1) { emit($cg, "strada_cleanup_push(__sa_tmp); "); }
                             emit($cg, "strada_concat_slot_inplace((StradaValue **)&(");
-                            gen_expression($cg, $target);
+                            gen_lvalue_expr($cg, $target);
                             emit($cg, "), __sa_tmp); ");
                             if ($sa_push == 1) { emit($cg, "strada_cleanup_pop_decref(__sa_tmp); } "); }
                             else { emit($cg, "strada_decref(__sa_tmp); } "); }
                         } else {
                             emit($cg, "strada_concat_slot_inplace((StradaValue **)&(");
-                            gen_expression($cg, $target);
+                            gen_lvalue_expr($cg, $target);
                             emit($cg, "), ");
                             gen_concat_operand($cg, $part);
                             emit($cg, "); ");
@@ -3930,7 +3940,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 my str $lit_val = $rhs_val->{"value"};
                 my int $lit_len = bytes($lit_val);
                 emit($cg, "strada_concat_slot_inplace_cstr((StradaValue **)&(");
-                gen_expression($cg, $target);
+                gen_lvalue_expr($cg, $target);
                 emit($cg, "), ");
                 gen_str_literal_c($cg, $lit_val);
                 emit($cg, ", " . $lit_len . ")");
@@ -3940,7 +3950,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 my str $lit_val = $rhs_val->{"value"};
                 my int $lit_len = bytes($lit_val);
                 emit($cg, "strada_concat_slot_inplace_cstr((StradaValue **)&(");
-                gen_expression($cg, $target);
+                gen_lvalue_expr($cg, $target);
                 emit($cg, "), ");
                 gen_str_literal_c($cg, $lit_val);
                 emit($cg, ", " . $lit_len . ")");
@@ -3953,14 +3963,14 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     emit($cg, "; ");
                     if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__rhs_tmp); "); }
                     emit($cg, "StradaValue *__dot_res = strada_concat_slot_inplace((StradaValue **)&(");
-                    gen_expression($cg, $target);
+                    gen_lvalue_expr($cg, $target);
                     emit($cg, "), __rhs_tmp); ");
                     if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__rhs_tmp); "); }
                     else { emit($cg, "strada_decref(__rhs_tmp); "); }
                     emit($cg, "__dot_res; })");
                 } else {
                     emit($cg, "strada_concat_slot_inplace((StradaValue **)&(");
-                    gen_expression($cg, $target);
+                    gen_lvalue_expr($cg, $target);
                     emit($cg, "), ");
                     gen_expression($cg, $rhs_val);
                     emit($cg, ")");
@@ -6194,6 +6204,18 @@ func gen_expression_do_expr(scalar $cg, scalar $expr) void {
         emit($cg, "int __local_do_mark_" . $do_id . " = strada_local_depth_get();\n");
         local_mark_push($cg, $cg->{"scope_depth"}, "__local_do_mark_" . $do_id);
     }
+    # The statements of the block release their held values down to the
+    # block's own mark: the statement the block is part of is still running.
+    my int $do_tm = 0;
+    if (($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1) {
+        $do_tm = 1;
+        emit_indent($cg);
+        emit($cg, "size_t __do_tm_" . $do_id . " = " . tm_mark($cg) . "; (void)__do_tm_" . $do_id . ";\n");
+        my hash %do_tm_ent = ();
+        $do_tm_ent{"depth"} = $cg->{"scope_depth"};
+        $do_tm_ent{"var"} = "__do_tm_" . $do_id;
+        push($cg->{"loop_tmps_marks"}, \%do_tm_ent);
+    }
     my scalar $do_saved_goto = goto_hoist_stmts_decls($cg, $do_stmts, $do_n);
     my int $di = 0;
     while ($di < $do_n) {
@@ -6217,6 +6239,11 @@ func gen_expression_do_expr(scalar $cg, scalar $expr) void {
         $di = $di + 1;
     }
     goto_hoist_restore($cg, $do_saved_goto);
+    if ($do_tm == 1) {
+        pop($cg->{"loop_tmps_marks"});
+        emit_indent($cg);
+        emit($cg, tm_free($cg) . "(__do_tm_" . $do_id . ");\n");
+    }
     # Scope cleanup (local decrefs) BEFORE yielding — the result is
     # already owned/incref'd so it survives.
     if ($do_has_local == 1) {
@@ -6398,6 +6425,12 @@ func gen_expression_regex_subst(scalar $cg, scalar $expr) void {
         emit($cg, "__subst_cnt = (int64_t)__re_matches->value.av->size; ");
         emit($cg, "if (__subst_cnt > 0) { StradaValue *__re_repls = strada_new_array(); ");
         if ($se_push == 1) { emit($cg, "strada_cleanup_push(__re_repls); "); }
+        # values the replacement expression held: released after each match
+        my int $se_tm = 0;
+        if (($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1) {
+            $se_tm = 1;
+            emit($cg, "size_t __re_tm = " . tm_mark($cg) . "; (void)__re_tm; ");
+        }
         emit($cg, "for (size_t __re_i = 0; __re_i < __re_matches->value.av->size; __re_i++) { ");
         emit($cg, "strada_set_captures_sv(__re_matches->value.av->elements[__re_matches->value.av->head + __re_i]); ");
         emit($cg, "StradaValue *__re_repl = ");
@@ -6407,6 +6440,7 @@ func gen_expression_regex_subst(scalar $cg, scalar $expr) void {
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $eval_expr) == 1) {
             emit($cg, "strada_decref(__re_repl); ");
         }
+        if ($se_tm == 1) { emit($cg, tm_free($cg) . "(__re_tm); "); }
         emit($cg, "} strada_regex_set_subject_for_sv(__subst_tv); StradaValue *__re_built = strada_regex_build_result(__re_src, __re_matches, __re_repls); strada_regex_clear_subject_len(); ");
         if ($se_push == 1) {
             emit($cg, "strada_cleanup_pop_decref(__re_repls); ");
@@ -6612,7 +6646,7 @@ func gen_expression_tr(scalar $cg, scalar $expr) void {
             emit($cg, "strada_tr_global(" . c_str_lit($tr_our) . ", " . $tr_s_c . ", " . $tr_p_c . ", " . $tr_f_c . ")");
         } else {
             emit($cg, "strada_tr_slot((StradaValue**)&(");
-            gen_expression($cg, $tr_target);
+            gen_lvalue_expr($cg, $tr_target);
             emit($cg, "), " . $tr_s_c . ", " . $tr_p_c . ", " . $tr_f_c . ")");
         }
         return;
@@ -6812,6 +6846,7 @@ func gen_expression_unary_op(scalar $cg, scalar $expr) void {
 
 # Split out of gen_expression (keeps gcc's memory per function down).
 func gen_expression_increment(scalar $cg, scalar $expr) void {
+    if ($expr->{"operand"} && $expr->{"operand"}->{"type"} == NODE_VARIABLE()) { $expr->{"operand"}->{"no_hold"} = 1; }
     my str $op = $expr->{"op"};
     my int $is_prefix = $expr->{"is_prefix"};
     my scalar $operand = $expr->{"operand"};
@@ -7623,7 +7658,7 @@ func gen_expression_ref(scalar $cg, scalar $expr) void {
         } else {
             # Unboxed local scalar variable reference \$var
             emit($cg, "strada_slot_ref_create((StradaValue**)&");
-            gen_expression($cg, $expr->{"target"});
+            gen_lvalue_expr($cg, $expr->{"target"});
             emit($cg, ")");
         }
     } elsif ($ref_type eq "$" && ($cg->{"uses_tie"} + 0) == 0 && elem_ref_node_kind($expr->{"target"}) > 0) {
@@ -8771,7 +8806,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         my int $mt_id = $cg->{"tmp_counter"} + 0;
         $cg->{"tmp_counter"} = $mt_id + 1;
         my str $m_tmark = "__map_tm_" . $mt_id;
-        emit($cg, "size_t " . $m_tmark . " = strada_tmps_mark(); (void)" . $m_tmark . "; ");
+        emit($cg, "size_t " . $m_tmark . " = " . tm_mark($cg) . "; (void)" . $m_tmark . "; ");
         my hash %mt_ent = ();
         $mt_ent{"depth"} = $cg->{"scope_depth"} + 1;
         $mt_ent{"var"} = $m_tmark;
@@ -8838,6 +8873,8 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         emit($cg, "strada_local_restore_to(" . $m_lmark . "); ");
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
+        # values the block's last expression held: released every iteration
+        if (($cg->{"fn_holds"} + 0) == 1) { emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . "); "); }
         pop($cg->{"loop_tmps_marks"});
     }
     scope_pop($cg);
@@ -8925,6 +8962,13 @@ func gen_expression_sort(scalar $cg, scalar $expr) void {
     # strada_sortbuf_new() in the runtime.
     emit($cg, "StradaValue *__bufsv_" . $sort_id . " = strada_sortbuf_new(__sort_len_" . $sort_id . "); strada_cleanup_push(__bufsv_" . $sort_id . "); ");
     emit($cg, "StradaValue **__buf_" . $sort_id . " = (StradaValue**)__bufsv_" . $sort_id . "->value.ptr; ");
+    my int $sort_tm = 0;
+    if (($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1) {
+        # values a comparison held are released after it (there are
+        # n log n comparisons)
+        $sort_tm = 1;
+        emit($cg, "size_t __sort_tm_" . $sort_id . " = " . tm_mark($cg) . "; (void)__sort_tm_" . $sort_id . "; ");
+    }
     emit($cg, "for (int __w_" . $sort_id . " = 1; __w_" . $sort_id . " < __sort_len_" . $sort_id . "; __w_" . $sort_id . " *= 2) { ");
     emit($cg, "for (int __lo_" . $sort_id . " = 0; __lo_" . $sort_id . " < __sort_len_" . $sort_id . "; __lo_" . $sort_id . " += __w_" . $sort_id . " + __w_" . $sort_id . ") { ");
     emit($cg, "int __mid_" . $sort_id . " = __lo_" . $sort_id . " + __w_" . $sort_id . "; if (__mid_" . $sort_id . " > __sort_len_" . $sort_id . ") __mid_" . $sort_id . " = __sort_len_" . $sort_id . "; ");
@@ -8975,6 +9019,7 @@ func gen_expression_sort(scalar $cg, scalar $expr) void {
         emit($cg, "strada_decref(__cmp_sv_" . $sort_id . "); ");
     }
     # __cmp <= 0 keeps the left run's element first → stable sort.
+    if ($sort_tm == 1) { emit($cg, tm_free($cg) . "(__sort_tm_" . $sort_id . "); "); }
     emit($cg, "if (__cmp_" . $sort_id . " <= 0) { __buf_" . $sort_id . "[__k_" . $sort_id . "++] = __src_" . $sort_id . "[__i_" . $sort_id . "++]; } ");
     emit($cg, "else { __buf_" . $sort_id . "[__k_" . $sort_id . "++] = __src_" . $sort_id . "[__j_" . $sort_id . "++]; } } ");
     emit($cg, "while (__i_" . $sort_id . " < __mid_" . $sort_id . ") { __buf_" . $sort_id . "[__k_" . $sort_id . "++] = __src_" . $sort_id . "[__i_" . $sort_id . "++]; } ");
@@ -9123,7 +9168,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
         my int $gt_id = $cg->{"tmp_counter"} + 0;
         $cg->{"tmp_counter"} = $gt_id + 1;
         my str $g_tmark = "__grep_tm_" . $gt_id;
-        emit($cg, "size_t " . $g_tmark . " = strada_tmps_mark(); (void)" . $g_tmark . "; ");
+        emit($cg, "size_t " . $g_tmark . " = " . tm_mark($cg) . "; (void)" . $g_tmark . "; ");
         my hash %gt_ent = ();
         $gt_ent{"depth"} = $cg->{"scope_depth"} + 1;
         $gt_ent{"var"} = $g_tmark;
@@ -9165,6 +9210,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
         emit($cg, "strada_local_restore_to(" . $g_lmark . "); ");
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
+        if (($cg->{"fn_holds"} + 0) == 1) { emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . "); "); }
         pop($cg->{"loop_tmps_marks"});
     }
     scope_pop($cg);
@@ -9406,7 +9452,10 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     $cg->{"goto_label_try_depths"} = {};
     $cg->{"local_marks"} = [];
     $cg->{"c_ret_is_sv"} = 1;
-    $cg->{"fn_has_tmps_mark"} = ast_has_expr_stmt_block($anon_body);
+    my int $saved_fn_holds = $cg->{"fn_holds"} + 0;
+    my int $saved_hold_in_anon = $cg->{"hold_in_anon"} + 0;
+    my scalar $saved_hold_decls = $cg->{"hold_decls"};
+    $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $anon_body, 1);
     $cg->{"loop_tmps_marks"} = [];
     $cg->{"label_tmps_marks"} = {};
     my hash %empty_anon_goto_pd = ();
@@ -9524,12 +9573,12 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
         $def = $def . "    int __fn_cmark = strada_cleanup_mark(); (void)__fn_cmark;\n";
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
-        $def = $def . "    size_t __fn_tmps_mark = strada_tmps_mark();\n    (void)__fn_tmps_mark;\n";
+        $def = $def . "    size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n    (void)__fn_tmps_mark;\n";
     }
     $def = $def . $body_content;
 
     if ($cg->{"fn_has_tmps_mark"} == 1) {
-        $def = $def . "    strada_tmps_free(__fn_tmps_mark);\n";
+        $def = $def . "    " . tm_free($cg) . "(__fn_tmps_mark);\n";
     }
     if ($cg->{"func_tracks_depth"} == 1) {
         $def = $def . "    strada_stack_pop_il();\n";
@@ -9608,6 +9657,9 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     $cg->{"local_marks"} = $saved_local_marks;
     $cg->{"c_ret_is_sv"} = $saved_c_ret_is_sv;
     $cg->{"fn_has_tmps_mark"} = $saved_fn_has_tmps_mark;
+    $cg->{"fn_holds"} = $saved_fn_holds;
+    $cg->{"hold_in_anon"} = $saved_hold_in_anon;
+    $cg->{"hold_decls"} = $saved_hold_decls;
     $cg->{"loop_tmps_marks"} = $saved_loop_tmps_marks;
     $cg->{"label_tmps_marks"} = $saved_label_tmps_marks;
 
@@ -9938,6 +9990,22 @@ func gen_expression(scalar $cg, scalar $expr) void {
         emit($cg, "" . $expr->{"c_name"});
         return;
     }
+    # A borrowed element or dereference in a hold-mode program: kept for the
+    # statement (the container can be changed by code a later operand runs).
+    # (A hash element is owned when read as a value and borrowed as a step of
+    # an autovivifying chain: $cg->{"autoviv"} is set for that.)
+    if (($type == NODE_SUBSCRIPT() || $type == NODE_DEREF_ARRAY() || $type == NODE_DEREF_SCALAR()
+         || (($type == NODE_HASH_ACCESS() || $type == NODE_DEREF_HASH()) && ($cg->{"autoviv"} + 0) >= 1))
+        && !$expr->{"hold_busy"} && hold_wanted($cg, $expr) == 1
+        && (($cg->{"autoviv"} + 0) >= 1 || needs_temp_cleanup($cg, $expr) == 0)) {
+        $expr->{"hold_busy"} = 1;
+        $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+        emit($cg, "strada_hold_il(");
+        gen_expression($cg, $expr);
+        emit($cg, ")");
+        $expr->{"hold_busy"} = 0;
+        return;
+    }
 
     # The list a builtin works on (map/grep/sort input, sort(...),
     # reverse(...)) may be a call: it is read as a list, as a new array.
@@ -10118,6 +10186,11 @@ func gen_expression(scalar $cg, scalar $expr) void {
             emit($cg, $cg->{"current_sort_a"});
         } elsif ($var_name eq "b" && $cg->{"in_sort_block"}) {
             emit($cg, $cg->{"current_sort_b"});
+        } elsif (!$expr->{"no_hold"} && hold_wanted($cg, $expr) == 1 && is_unboxed_int($cg, $c_var_name) == 0 && is_unboxed_num($cg, $c_var_name) == 0 && hold_var_ref(scalar_var_c_ref($cg, $var_name, $c_var_name)) == 1) {
+            # A variable other code can assign (captured, or the global $_):
+            # its value is kept for the statement.
+            $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+            emit($cg, "strada_hold_il(" . scalar_var_c_ref($cg, $var_name, $c_var_name) . ")");
         } else {
             if (("" . $expr->{"sigil"}) eq "$" && index($var_name, "::") < 0 && is_unboxed_int($cg, $c_var_name) == 1) {
                 emit($cg, "strada_new_int_il(" . $c_var_name . ")");

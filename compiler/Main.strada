@@ -470,6 +470,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
     $ast->{"gil_off"} = $gil_cfg->{"off"} + 0;
     $ast->{"gil_interval_us"} = $gil_cfg->{"interval_us"} + 0;
     $ast->{"gil_polls"} = $gil_cfg->{"polls"} + 0;
+    $ast->{"hold_operands"} = $gil_cfg->{"hold"} + 0;
     # Other runtime settings fixed at build time (main() applies them).
     $ast->{"rt_no_gc"} = $gil_cfg->{"no_gc"} + 0;
     $ast->{"rt_no_pool"} = $gil_cfg->{"no_pool"} + 0;
@@ -569,6 +570,7 @@ func print_usage() void {
     say("  --gil-interval-us N  Lock handover interval for a busy thread (default 5000)");
     say("  --gil-polls       Emit loop handover checks even if this file starts no thread");
     say("                    (for a library that a threaded program loads)");
+    say("  --hold-operands   Keep values read from shared variables and elements alive for\n                    the statement (automatic with use overload or tie)");
     say("  --no-gc           The program starts with the cycle collector off");
     say("                    (core::gc_enable() turns it on)");
     say("  --exit-task-wait-ms N  How long exit waits for running pool tasks (default 1000)");
@@ -600,6 +602,7 @@ func main() int {
     $gil_cfg{"off"} = 0;
     $gil_cfg{"interval_us"} = 0;
     $gil_cfg{"polls"} = 0;
+    $gil_cfg{"hold"} = 0;
     $gil_cfg{"no_gc"} = 0;
     $gil_cfg{"no_pool"} = 0;
     $gil_cfg{"debug_bless"} = 0;
@@ -667,6 +670,8 @@ func main() int {
             $gil_cfg{"off"} = 1;
         } elsif ($arg eq "--gil-polls") {
             $gil_cfg{"polls"} = 1;
+        } elsif ($arg eq "--hold-operands") {
+            $gil_cfg{"hold"} = 1;
         } elsif ($arg eq "--no-gc") {
             $gil_cfg{"no_gc"} = 1;
         } elsif ($arg eq "--no-pool") {

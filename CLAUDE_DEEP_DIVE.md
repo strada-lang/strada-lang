@@ -3670,3 +3670,84 @@ runtime work:
   the rest reach the runtime through the generic bridge. `x` in the VM has
   its own 256 MB limit, reported on stderr.
 
+## Operand holding in generated code (2026-12-18)
+
+The compiled backend passes values around as borrowed `StradaValue *`
+pointers wherever it can. That is sound only while nothing can release the
+storage the pointer came from. Two things can, inside one statement:
+
+- a user call in another operand (any program);
+- a conversion that runs Strada code: an overloaded object, a tied scalar
+  (programs with `use overload` or tie).
+
+**Mechanism.** `strada_hold(sv)` (runtime; `strada_hold_il` is the header
+inline) increments the refcount and pushes `sv | 1` on the mortal stack
+(`strada_tmps_*`), returning `sv` unchanged, so no ownership rule in the
+code generator changes: the value is still "borrowed" to whoever asked for
+it. `strada_tmps_free` releases an odd entry with `strada_param_release` (a
+plain decrement while other references remain, so a value that was only
+read is not buffered as a cycle-collector candidate). Real tagged integers
+are never pushed, so bit 0 is free. Try frames and coroutine switches
+already save and restore the mortal stack.
+
+**Where the release happens.** Functions that hold anything get
+`__fn_tmps_mark` (`fn_wants_tmps_mark` sets `fn_has_tmps_mark` and
+`fn_holds`); the existing loop, map and grep marks apply, and value-`do`
+blocks got one. `gen_statement` emits `strada_tmps_free_il(<innermost mark>)`
+after a statement that emitted a hold; `emit_condition_cse` wraps a
+condition that did in `({ int __hold_c = (COND); strada_tmps_free_il(M);
+__hold_c; })`. Expressions that run once per iteration inside a single
+statement have their own release: the step of a `for` loop (`STEP,
+strada_tmps_free_il(M)`), each `sort` comparison (`__sort_tm_N`), the last
+expression of a `map` / `grep` block (the block's mark), each `s///e`
+replacement (`__re_tm`); without it a sort of a million rows kept 40
+million entries until the statement ended. In a function with holds the
+marks use the inline forms
+(`tm_mark` / `tm_free`: one thread-local load, one compare); other functions
+keep the calls they had, so their C is unchanged.
+
+**Which reads.** `gen_expression` wraps NODE_SUBSCRIPT, NODE_DEREF_ARRAY,
+NODE_DEREF_SCALAR (when borrowed) and NODE_HASH_ACCESS / NODE_DEREF_HASH
+(only as an autovivifying step: `$cg->{"autoviv"}` is set) when
+`hold_wanted`; the NODE_VARIABLE branch wraps a variable whose C form is a
+cell, a capture slot or `_` (`hold_var_ref`). `gen_assign_container` and
+`gen_array_target` hold the container `strada_autoviv_slot_ref` /
+`_slot_array` return.
+
+**The static rule**, `hold_mark`. `hold_calls(N)` is the number of units of
+"code that can run" in a subtree (memo `hn_c` on the node): a user call
+counts 1 in any program; in a hold_mode program an active leaf also counts 1
+(`hold_is_active_leaf`: a variable that is not `int`/`num`, an element, a
+dereference, a slice, a builtin call, a readline, and a regex or bare
+`/re/` whose text names a variable: that variable is converted when the
+regex runs and is not a node of its own, so the unit stands for an operand
+beside the target and the target does not exclude it, `hold_regex_interp`). The body of an
+anonymous function is not part of the expression that creates it;
+map/grep/sort and `do` blocks are. The walk carries `avail`, the units that
+can run between a read here and its use: the expression's total at the
+root; at a user call the children get `units(call) - 1`; under any other
+node that counts itself, `avail - 1` (a node is not "other code" for what
+sits under it). A holdable node is marked when `avail - units(node) > 0`.
+`hold_zero_target` marks the target of `=` (`hn_z`): the element node and
+the container it names add no unit, since they are written, not converted.
+Statements inside expression blocks are scanned as statements of their own.
+The count of marks that will produce a hold decides whether the function
+needs the mark at all; variables are counted only when they are capture
+candidates (`cand_boxed_vars`), `$_`, or, in a closure, not its own
+parameters or `my` variables.
+
+Do not exempt a plain variable passed as an argument: a callee converts its
+`int`/`num` parameters on entry, in order, before taking its reference to
+the later parameters, so `g($obj, $a[1])` needs `$a[1]` held
+(`sec_typed_param_entry_conversion.strada`).
+
+**Verification method.** `t/operand_hold_matrix/gen.py` writes one program
+per (form, storage that is reassigned, trigger: plain call, overloaded
+object, tied scalar), 3,785 in all, and `t/operand_hold_matrix/run.sh` builds
+each with ASan + UBSan and `--no-pool` against a runtime built the same way
+(over an hour on two cores; not part of the suite). Run it when changing any of
+this: a missing hold is silent in an ordinary run. To check that
+holds do not break code generation in general, compile the whole corpus
+with `--hold-operands` and syntax-check the C (`gcc -fsyntax-only`): an
+lvalue emitted through `gen_expression` shows up as "lvalue required".
+

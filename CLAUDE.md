@@ -2550,16 +2550,119 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   the header wrappers -> `strada_hv_*_sv_guard`, which converts the key first;
   the access then applies to the hash the caller passed, so a store is lost
   if the key's code replaced the variable, where Perl stores into the new
-  hash). **Not fixed:** the same pattern wherever the CALLER holds the
-  borrowed value: generated code keeps an operand in a C local while a later
-  operand is converted (`$a[$obj]`, `$x . $obj` in a program with overloads,
-  `split`, `x`, hash slices), and the lvalue forms of hash access
-  (`$h{$obj}{k} = v`, `$h{$obj}++`, `$h{$obj} += n`, `push(@{$h{$obj}}, v)`)
-  return a slot inside a hash only the caller can keep alive. All of these
-  need the program's own overload/tie code to reassign an operand of the
-  expression it is called from; a plain function call in an operand is
-  already safe. Fixing them means holding borrowed operands in generated
-  code, in programs that use overloads or tie.
+  hash). The caller's side (generated code) is the next item.
+- **Operand holding in generated code (2026-12-18, second change).** The
+  same lifetime bug in the C the compiler writes, and it did NOT need
+  overloads or tie: generated code reads an array element, a dereference or
+  a captured variable as a borrowed pointer, and a CALL in another operand
+  of the same statement can free it. `$a[0] eq f()` where `f` empties `@a`
+  compared freed memory; `$a[0] = f()` / `$h{"k"} = f()` where `f` replaces
+  the container stored into a freed array or hash. Measured with 3,753
+  generated one-statement programs under ASan (form x what is reassigned x
+  trigger: plain call, overloaded object, tied scalar;
+  `t/operand_hold_matrix/run.sh`): 263 of 1,241 plain-call cases and 402 of
+  2,512 overload/tie cases read freed memory before; none after. (The
+  matrix has 3,785 programs now: two regex forms were added.) The earlier note here that "a plain function call in
+  an operand is already safe" was wrong (true for `.` only).
+  - **What is held.** A read at risk is emitted as `strada_hold_il(V)`: one
+    more reference, pushed on the mortal stack with bit 0 set and dropped by
+    the `strada_tmps_free` that ends the statement (function, loop or block
+    mark; conditions release before the branch, `emit_condition_cse`). An
+    expression that runs once per iteration inside one statement releases
+    per iteration too, so a long loop does not pile holds up: a `for`
+    loop's step, a `sort` comparison, the last expression of a `map` /
+    `grep` block, an `s///e` replacement. At
+    risk: a captured variable (cell or capture slot), the global `$_`, an
+    array element, a dereference, a step of an autovivifying chain, the
+    container an lvalue form writes to. A plain local or parameter is not:
+    no other code can reach it.
+  - **When.** Only when other code can run between the read and its use,
+    found by a pre-pass per function (`hold_scan_block` / `hold_mark` in
+    CodeGen.strada, which sets `hold_need` on the nodes). `hold_calls`
+    counts the units of such code in an expression: a user call (function,
+    method, closure, `await`) in any program; in a program with
+    `use overload` or tie (`hold_mode`) also every operand whose reading or
+    conversion can run code (a variable that is not `int`/`num`, an
+    element, a dereference, a builtin call, a regex whose text names a
+    variable). A read is held when
+    the expression has a unit outside the read itself and outside the nodes
+    it sits under. So `$x = $a[$i];`, `length($a[0])`, `f($t->[0])` and
+    `if ($a[$i] eq "lit")` hold nothing in any program; `$a[0] eq f()`
+    holds everywhere; `$acc + $vs[$i]` holds in a hold_mode program. A read
+    that is an argument of a user call is at risk only from the units in
+    that call's other arguments (the callee owns its parameters; it
+    converts an `int`/`num` parameter on entry, before it has taken its
+    reference to the later ones, which is why another argument that can run
+    code counts). The target of `=` is written, not converted: it and the
+    container it names add no unit, its subscript does. Statements without
+    such code compile exactly as before: the generated C of all 24
+    benchmarks and of 257 of 264 examples is byte-identical (of 28 Cannoli
+    source files that compile on their own, 6 changed, with 8 holds between
+    them).
+  - **Assignment order.** `CONT[i] = VALUE;` / `CONT{k} = VALUE;` as a
+    statement, when CONT is held and VALUE or the subscript contains a call
+    (or, in a hold_mode program, is not trivially pure): the subscript and
+    VALUE are evaluated first, then the container is looked up
+    (`gen_assign_pre`), so the store lands in the container the variable
+    holds afterwards, as in Perl. It was lost in the old one. Kept
+    difference: Strada evaluates the subscript before the value
+    (`$a[k()] = v()` runs k then v, before and after this change; Perl runs
+    v then k). Compound operators
+    keep left-first order (Perl too): `$a[0] .= f()` changes the element the
+    array had before `f` ran. `$v += E;` (also `-=`, `*=`) on a shared
+    variable in a hold_mode program is generated as `$v = $v + E;`
+    (`gen_assign_compound_held`): the compound paths released the old value
+    a second time when the operation's code had assigned `$v`.
+  - **Rules for new codegen.** A C expression that must be an lvalue (its
+    address is taken, or it is assigned) is emitted with `gen_lvalue_expr`,
+    or the node carries `no_hold`. A new construct that runs statements
+    inside an expression must push its own mark on `loop_tmps_marks` (map,
+    grep and value-`do` blocks do), or an inner statement releases the outer
+    statement's holds; one that evaluates an expression per iteration must
+    release per iteration (take a mark with `tm_mark`, release with
+    `tm_free`, as `gen_expression_sort` does).
+  - **`--hold-operands`** (stradac and the driver): the hold_mode rule for
+    a program without overloads or tie of its own, e.g. a library whose
+    callers pass it overloaded or tied values (the flags describe one
+    compile unit).
+  - **Cost.** Nothing where no hold is emitted, so the benchmark gate
+    cannot see it (no benchmark has the pattern or uses overloads). Where
+    one is: about 50 instructions per held read, release included. Measured
+    by hand (callgrind, `-O2`): a plain program whose loop is nothing but
+    the at-risk pattern +7.1%; a loop of overloaded operations on array
+    elements +2.6%; the benchmarks built with `--hold-operands`
+    (what they would cost if they used one overload or tie): binary_trees
+    0%, oop 0%, array_hash 0%, strings 0%, sort +0.8%, data +4.3%, closures
+    +5.4%. (Holding every borrowed read in such programs, the first
+    version, cost binary_trees +14.8%.) Compile time: the pre-pass adds
+    about 5% to stradac on its own source (6.9 s -> 7.2 s).
+  - **A value whose own conversion drops it.** An object's `""` / `0+`
+    handler can drop the last reference to the object itself (it empties
+    the array it lives in). The dispatch keeps the object alive while the
+    handler runs; nothing may touch it afterwards. Checked with 124
+    one-statement programs: `strada_substr` read the value's type again
+    after converting it (fixed: it decides before the conversion), and
+    `$v + $v` is held like any read with another operand beside it. Test:
+    `sec_value_drops_itself.strada`.
+  - **Not covered.** BEGIN/END blocks and file-level initializers (no
+    release mark there). A module linked from a prebuilt `.o` (`use Foo;`
+    resolved to an artifact, `import_object`, `import_lib`): hold_mode is
+    decided per compile unit, so a module built without overloads or tie
+    holds only by the call rule even when the program it is linked into has
+    them (build it with `--hold-operands`). A name both captured and redeclared in one
+    closure. `DESTROY` run by an assignment inside the same expression.
+    Another thread at a blocking builtin. Where code replaces a container
+    mid-statement, forms other than `=` (`++`, `push`, a subscript call in
+    a read, a nested chain) use the container as it was: the update goes to
+    the old container and is lost, without touching freed memory. The VM
+    (values are garbage collected, so nothing is freed early) still stores
+    `$a[0] = f()` into the container it read before the call.
+  - Tests: `t/bugfix_tests/sec_operand_held_across_call.strada`,
+    `sec_operand_held_overload_tie.strada`,
+    `sec_typed_param_entry_conversion.strada`,
+    `assign_rhs_before_container.strada` (each fails with the compiler
+    before this change, the third under ASan),
+    `t/leak_tests/test_operand_hold_throw.strada`.
 - **Known, not changed:** descriptors are not close-on-exec (a child run by
   `system`/`qx` inherits open files and sockets; Perl sets it above fd 2);
   hash keys use unkeyed djb2 (collision DoS; the compiler emits precomputed

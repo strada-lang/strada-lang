@@ -1826,7 +1826,7 @@ func gen_statement_while_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"label_tmps_marks"}->{$label} = $w_tmark;
         }
         emit_indent($cg);
-        emit($cg, "size_t " . $w_tmark . " = strada_tmps_mark(); (void)" . $w_tmark . ";\n");
+        emit($cg, "size_t " . $w_tmark . " = " . tm_mark($cg) . "; (void)" . $w_tmark . ";\n");
     }
 
     emit_indent($cg);
@@ -1961,7 +1961,7 @@ func gen_statement_do_while_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"label_tmps_marks"}->{$label} = $w_tmark;
         }
         emit_indent($cg);
-        emit($cg, "size_t " . $w_tmark . " = strada_tmps_mark(); (void)" . $w_tmark . ";\n");
+        emit($cg, "size_t " . $w_tmark . " = " . tm_mark($cg) . "; (void)" . $w_tmark . ";\n");
     }
 
     emit_indent($cg);
@@ -2134,6 +2134,7 @@ func gen_statement_for_stmt(scalar $cg, scalar $stmt) void {
 
     if ($stmt->{"update"}) {
         my scalar $update = $stmt->{"update"};
+        my int $upd_holds = $cg->{"hold_count"} + 0;
         if ($update->{"type"} == NODE_ASSIGN()) {
             $update->{"is_void_stmt"} = 1;
             gen_expression($cg, $update);
@@ -2146,6 +2147,10 @@ func gen_statement_for_stmt(scalar $cg, scalar $stmt) void {
             emit($cg, "; strada_decref(__upd_tmp); })");
         } else {
             gen_expression($cg, $update);
+        }
+        # values the step held: released every iteration
+        if (($cg->{"hold_count"} + 0) != $upd_holds && ($cg->{"fn_has_tmps_mark"} + 0) == 1) {
+            emit($cg, ", " . tm_free($cg) . "(" . loop_tmps_current($cg) . ")");
         }
     }
 
@@ -2164,7 +2169,7 @@ func gen_statement_for_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"label_tmps_marks"}->{$label} = $w_tmark;
         }
         emit_indent($cg);
-        emit($cg, "size_t " . $w_tmark . " = strada_tmps_mark(); (void)" . $w_tmark . ";\n");
+        emit($cg, "size_t " . $w_tmark . " = " . tm_mark($cg) . "; (void)" . $w_tmark . ";\n");
     }
 
     emit_indent($cg);
@@ -2538,7 +2543,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
                 $cg->{"label_tmps_marks"}->{$label} = $fr_tmark;
             }
             emit_indent($cg);
-            emit($cg, "size_t " . $fr_tmark . " = strada_tmps_mark(); (void)" . $fr_tmark . ";\n");
+            emit($cg, "size_t " . $fr_tmark . " = " . tm_mark($cg) . "; (void)" . $fr_tmark . ";\n");
         }
 
         emit_indent($cg);
@@ -2821,7 +2826,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"label_tmps_marks"}->{$label} = $fe_tmark;
         }
         emit_indent($cg);
-        emit($cg, "size_t " . $fe_tmark . " = strada_tmps_mark(); (void)" . $fe_tmark . ";\n");
+        emit($cg, "size_t " . $fe_tmark . " = " . tm_mark($cg) . "; (void)" . $fe_tmark . ";\n");
     }
 
     emit_indent($cg);
@@ -2998,7 +3003,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
                 }
                 if ($cg->{"fn_has_tmps_mark"} == 1) {
                     emit_indent($cg);
-                    emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+                    emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
                 }
                 emit_stack_pop($cg);
                 emit_indent($cg);
@@ -3024,7 +3029,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
                 }
                 if ($cg->{"fn_has_tmps_mark"} == 1) {
                     emit_indent($cg);
-                    emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+                    emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
                 }
                 emit_stack_pop($cg);
                 emit_indent($cg);
@@ -3042,7 +3047,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
             }
             if ($cg->{"fn_has_tmps_mark"} == 1) {
                 emit_indent($cg);
-                emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+                emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
             }
             emit_stack_pop($cg);
             emit_indent($cg);
@@ -3075,7 +3080,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
             }
             if ($cg->{"fn_has_tmps_mark"} == 1) {
                 emit_indent($cg);
-                emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+                emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
             }
             emit_stack_pop($cg);
             emit_indent($cg);
@@ -3097,7 +3102,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
             }
             if ($cg->{"fn_has_tmps_mark"} == 1) {
                 emit_indent($cg);
-                emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+                emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
             }
             emit_stack_pop($cg);
             emit_indent($cg);
@@ -3184,7 +3189,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+            emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
         }
         emit_stack_pop($cg);
         emit_indent($cg);
@@ -3207,7 +3212,7 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+            emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
         }
         emit_stack_pop($cg);
         emit_indent($cg);
@@ -3315,7 +3320,7 @@ func gen_statement_last(scalar $cg, scalar $stmt) void {
                 $ltmark = $ltms->{$label};
             }
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . $ltmark . ");\n");
+            emit($cg, tm_free($cg) . "(" . $ltmark . ");\n");
         }
         emit_indent($cg);
         emit($cg, "goto " . $label . "_break;\n");
@@ -3330,7 +3335,7 @@ func gen_statement_last(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
         }
         emit_indent($cg);
         emit($cg, "break;\n");
@@ -3360,7 +3365,7 @@ func gen_statement_next(scalar $cg, scalar $stmt) void {
                 $ltmark = $ltms->{$label};
             }
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . $ltmark . ");\n");
+            emit($cg, tm_free($cg) . "(" . $ltmark . ");\n");
         }
         emit_indent($cg);
         emit($cg, "goto " . $label . "_continue;\n");
@@ -3375,7 +3380,7 @@ func gen_statement_next(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
         }
         emit_indent($cg);
         emit($cg, "continue;\n");
@@ -3404,7 +3409,7 @@ func gen_statement_redo(scalar $cg, scalar $stmt) void {
                 $ltmark = $ltms->{$label};
             }
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . $ltmark . ");\n");
+            emit($cg, tm_free($cg) . "(" . $ltmark . ");\n");
         }
         emit_indent($cg);
         emit($cg, "goto " . $label . "_redo;\n");
@@ -3419,7 +3424,7 @@ func gen_statement_redo(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, "strada_tmps_free(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
         }
         my str $redo_lbl = $cg->{"current_redo_label"};
         emit_indent($cg);
@@ -3923,7 +3928,7 @@ func gen_statement_goto(scalar $cg, scalar $stmt) void {
             $gmark = loop_tmps_mark_for_depth($cg, $target_depth);
         }
         emit_indent($cg);
-        emit($cg, "strada_tmps_free(" . $gmark . ");\n");
+        emit($cg, tm_free($cg) . "(" . $gmark . ");\n");
     }
     emit_indent($cg);
     emit($cg, "goto " . $target . ";\n");
@@ -4098,7 +4103,25 @@ func gen_statement_switch(scalar $cg, scalar $stmt) void {
     return;
 }
 
+# A statement, followed by the release of the values it held (strada_hold;
+# see hold_wanted). Jump statements release on their
+# own paths (return, next, last) or through the try frame (throw).
 func gen_statement(scalar $cg, scalar $stmt) void {
+    if (($cg->{"fn_holds"} + 0) != 1) {
+        gen_statement_body($cg, $stmt);
+        return;
+    }
+    my int $hs_before = $cg->{"hold_count"} + 0;
+    gen_statement_body($cg, $stmt);
+    if (($cg->{"hold_count"} + 0) == $hs_before) { return; }
+    if (($cg->{"fn_has_tmps_mark"} + 0) != 1) { return; }
+    my int $hs_type = $stmt->{"type"};
+    if ($hs_type == NODE_RETURN_STMT() || $hs_type == NODE_LAST() || $hs_type == NODE_NEXT() || $hs_type == NODE_REDO() || $hs_type == NODE_GOTO() || $hs_type == NODE_THROW()) { return; }
+    emit_indent($cg);
+    emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
+}
+
+func gen_statement_body(scalar $cg, scalar $stmt) void {
     # The odd-count check of a `hash %p` parameter: strada_slurpy_hash makes
     # it (see the declaration that follows).
     if ($stmt->{"sl_check"}) { return; }
@@ -4465,7 +4488,7 @@ func gen_function_ends_with_return_else(scalar $cg, int $ret_type_id, str $name)
         emit($cg, "strada_local_restore_to(__local_saved_depth);\n");
     }
     if ($ret_type_id == TYPE_VOID() && $cg->{"fn_has_tmps_mark"} == 1) {
-        emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+        emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
     }
     if ($ret_type_id == TYPE_VOID() && $cg->{"func_tracks_depth"} == 1) {
         emit($cg, "strada_stack_pop_il();\n");
@@ -4475,7 +4498,7 @@ func gen_function_ends_with_return_else(scalar $cg, int $ret_type_id, str $name)
     if ($ret_type_id != TYPE_VOID()) {
         emit_param_cleanup_lifo($cg, 0, 1);
         if ($cg->{"fn_has_tmps_mark"} == 1) {
-            emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+            emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
         }
         if ($cg->{"func_tracks_depth"} == 1) {
             emit($cg, "strada_stack_pop_il();\n");
@@ -4873,11 +4896,11 @@ func gen_function(scalar $cg, scalar $fn) void {
             emit($cg, "int __local_saved_depth = strada_local_depth_get();\n");
             $cg->{"has_local"} = 1;
         }
-        $cg->{"fn_has_tmps_mark"} = ast_has_expr_stmt_block($body);
+        $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $body, 0);
         $cg->{"loop_tmps_marks"} = [];
         $cg->{"label_tmps_marks"} = {};
         if ($cg->{"fn_has_tmps_mark"} == 1) {
-            emit($cg, "    size_t __fn_tmps_mark = strada_tmps_mark();\n    (void)__fn_tmps_mark;\n");
+            emit($cg, "    size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n    (void)__fn_tmps_mark;\n");
         }
         my scalar $stmts = $body->{"statements"};
         prescan_goto_labels($cg, $stmts, 1, 0);
@@ -4891,7 +4914,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         goto_hoist_restore($cg, $main_saved_goto);
         scope_pop($cg);
         if ($cg->{"fn_has_tmps_mark"} == 1) {
-            emit($cg, "    strada_tmps_free(__fn_tmps_mark);\n");
+            emit($cg, "    " . tm_free($cg) . "(__fn_tmps_mark);\n");
         }
         if ($cg->{"func_tracks_depth"} == 1) {
             emit($cg, "    strada_stack_pop_il();\n");
@@ -4900,6 +4923,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         $cg->{"in_main"} = 0;
         $cg->{"func_tracks_depth"} = 0;
         $cg->{"fn_has_tmps_mark"} = 0;
+        $cg->{"fn_holds"} = 0;
         $cg->{"func_has_goto"} = 0;
         $cg->{"unboxed_int_vars"} = {};
         $cg->{"unboxed_num_vars"} = {};
@@ -5171,11 +5195,11 @@ func gen_function(scalar $cg, scalar $fn) void {
             emit($cg, "int __local_saved_depth = strada_local_depth_get();\n");
             $cg->{"has_local"} = 1;
         }
-        $cg->{"fn_has_tmps_mark"} = ast_has_expr_stmt_block($fn->{"body"});
+        $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $fn->{"body"}, 0);
         $cg->{"loop_tmps_marks"} = [];
         $cg->{"label_tmps_marks"} = {};
         if ($cg->{"fn_has_tmps_mark"} == 1) {
-            emit($cg, "size_t __fn_tmps_mark = strada_tmps_mark();\n(void)__fn_tmps_mark;\n");
+            emit($cg, "size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n(void)__fn_tmps_mark;\n");
         }
         my scalar $stmts = $body->{"statements"};
         prescan_goto_labels($cg, $stmts, 1, 0);
@@ -5214,6 +5238,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         $cg->{"current_fn_package"} = "";
         $cg->{"func_tracks_depth"} = 0;
         $cg->{"fn_has_tmps_mark"} = 0;
+        $cg->{"fn_holds"} = 0;
         $cg->{"func_has_goto"} = 0;
 
         # Clear func_params
@@ -5391,6 +5416,8 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     $cg->{"struct_vars"} = {};
     $cg->{"cand_boxed_vars"} = \%async_cand_boxed;
     $cg->{"active_boxed_vars"} = {};
+    my int $saved_async_fn_holds = $cg->{"fn_holds"} + 0;
+    $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $async_body, 0);
     $cg->{"func_locals_seen"} = {};
     $cg->{"label_depths"} = {};
     $cg->{"label_try_depths"} = {};
@@ -5407,7 +5434,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     scope_push($cg);
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         emit_indent($cg);
-        emit($cg, "size_t __fn_tmps_mark = strada_tmps_mark();\n");
+        emit($cg, "size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n");
         emit_indent($cg);
         emit($cg, "(void)__fn_tmps_mark;\n");
     }
@@ -5486,7 +5513,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         emit_indent($cg);
-        emit($cg, "strada_tmps_free(__fn_tmps_mark);\n");
+        emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
     }
     dedent($cg);
 
@@ -5534,6 +5561,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     $cg->{"func_tracks_depth"} = $saved_async_tracks_depth;
     $cg->{"struct_vars"} = $saved_async_struct_vars;
     $cg->{"cand_boxed_vars"} = $saved_async_cand_boxed;
+    $cg->{"fn_holds"} = $saved_async_fn_holds;
     $cg->{"active_boxed_vars"} = $saved_async_active_boxed;
     $cg->{"func_locals_seen"} = $saved_async_locals_seen;
     $cg->{"label_depths"} = $saved_async_label_depths;
@@ -6409,6 +6437,15 @@ func gen_program(scalar $cg, scalar $program) void {
     # ties a variable (tied FETCH is observable per-mention). Semantic
     # sets uses_tie on the program node.
     $cg->{"uses_tie"} = $program->{"uses_tie"};
+    # Operand holding (see hold_active in CodeGen.strada): on in a program
+    # whose values can run Strada code when converted (overloads, tie), or
+    # with --hold-operands.
+    $cg->{"hold_mode"} = 0;
+    if (($program->{"has_overloads"} + 0) != 0 || ($program->{"uses_tie"} + 0) == 1 || ($program->{"hold_operands"} + 0) == 1) {
+        $cg->{"hold_mode"} = 1;
+    }
+    $cg->{"hold_count"} = 0;
+    $cg->{"hold_off"} = 0;
     # --gil-polls forces the loop checks, for a library built on its own
     # that a threaded program will load.
     if ($program->{"uses_threads"} == 1 || $program->{"gil_polls"} == 1) {

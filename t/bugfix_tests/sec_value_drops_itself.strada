@@ -1,0 +1,59 @@
+# EXPECT: 1x x1 y 2 1 1 found n1 1 11 1 2 | 1x y 1 01 | 1x 2 1 | 1x 1
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# The value being converted is itself an object, and its own `""` / `0+`
+# overload drops the last reference to it (it empties the array it lives in,
+# or assigns the variable that holds it). The method call keeps the object
+# alive while the handler runs; afterwards nothing may touch it. `substr`
+# looked at it again (fixed in the runtime: strada_substr decides before the
+# conversion whether the value is a plain string), and `$v + $v` read it for
+# the second operand (held in generated code, like any read with another
+# operand beside it).
+package M;
+func new($val, $cb) { my %h = ("val" => $val, "cb" => $cb); return bless(\%h, "M"); }
+func as_str($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"}; }
+func as_num($self) { my $fn = $self->{"cb"}; $fn->(); return $self->{"val"} + 0; }
+use overload '""' => "as_str", "0+" => "as_num";
+
+package main;
+func main() int {
+    my array @va = ();
+    my scalar $put = func () int { @va = (); push(@va, M::new("1", func () { @va = (); })); return 0; };
+    my hash %hh = ("1" => "found");
+    my array @nn = ("n0", "n1");
+    my str $o = "";
+    $put->(); $o = $o . ($va[0] . "x");
+    $put->(); $o = $o . " " . ("x" . $va[0]);
+    $put->(); $o = $o . " " . (($va[0] eq "1") ? "y" : "n");
+    $put->(); $o = $o . " " . ($va[0] + 1);
+    $put->(); $o = $o . " " . length($va[0]);
+    $put->(); $o = $o . " " . substr($va[0], 0, 1);
+    $put->(); $o = $o . " " . $hh{$va[0]};
+    $put->(); $o = $o . " " . $nn[$va[0]];
+    $put->(); $o = $o . " " . sprintf("%s", $va[0]);
+    $put->(); $o = $o . " " . ($va[0] x 2);
+    $put->(); $o = $o . " " . uc($va[0]);
+    $put->(); my int $twice = $va[0] + $va[0]; $o = $o . " " . $twice;
+
+    # through a reference the handler replaces
+    my scalar $vr = [];
+    my scalar $putr = func () int { $vr = []; push(@{$vr}, M::new("1", func () { $vr = []; })); return 0; };
+    $putr->(); $o = $o . " | " . ($vr->[0] . "x");
+    $putr->(); $o = $o . " " . (($vr->[0] eq "1") ? "y" : "n");
+    $putr->(); $o = $o . " " . substr($vr->[0], 0, 1);
+    $putr->(); $o = $o . " " . index($vr->[0], "1") . "1";
+
+    # a captured scalar whose object assigns it
+    my scalar $v;
+    my scalar $putv = func () int { $v = M::new("1", func () { $v = "g" . "one"; }); return 0; };
+    $putv->(); $o = $o . " | " . ($v . "x");
+    $putv->(); $o = $o . " " . ($v + 1);
+    $putv->(); $o = $o . " " . substr($v, 0, 1);
+
+    # a hash element
+    my hash %vh = ();
+    my scalar $puth = func () int { %vh = (); $vh{"k"} = M::new("1", func () { %vh = (); }); return 0; };
+    $puth->(); $o = $o . " | " . ($vh{"k"} . "x");
+    $puth->(); $o = $o . " " . substr($vh{"k"}, 0, 1);
+    say($o);
+    return 0;
+}

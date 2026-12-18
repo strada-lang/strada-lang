@@ -8874,7 +8874,10 @@ StradaValue* strada_substr(StradaValue *str, int64_t offset, int64_t length) {
     char *owned = NULL;
     int src_utf8 = 0;
 
-    if (str && !STRADA_IS_TAGGED_INT(str) && str->type == STRADA_STR && str->value.pv && !SV_NEEDS_STR_DISPATCH(str)) {
+    /* Decided before the conversion below: an object's "" overload runs
+     * Strada code, which can drop the last reference to str itself. */
+    int plain_str = (str && !STRADA_IS_TAGGED_INT(str) && str->type == STRADA_STR && !SV_NEEDS_STR_DISPATCH(str));
+    if (plain_str && str->value.pv) {
         s = str->value.pv;
         byte_len = STRADA_STR_BYTELEN(str);  /* Binary-safe: masked struct_size */
         src_utf8 = (!STRADA_STR_IS_ASCII(str) && STRADA_STR_IS_UTF8(str)) ? 1 : 0;
@@ -8892,8 +8895,7 @@ StradaValue* strada_substr(StradaValue *str, int64_t offset, int64_t length) {
      * a single non-ASCII byte (e.g. IO::Socket::SSL::PublicSuffix's ~12k-line
      * embedded list with IDN comments) into 25+ minutes. Codepoint-indexing now
      * applies only to genuinely UTF-8-flagged strings. */
-    if (str && !STRADA_IS_TAGGED_INT(str) && str->type == STRADA_STR && !SV_NEEDS_STR_DISPATCH(str)
-        && (STRADA_STR_IS_ASCII(str) || !STRADA_STR_IS_UTF8(str))) {
+    if (plain_str && (STRADA_STR_IS_ASCII(str) || !STRADA_STR_IS_UTF8(str))) {
         size_t slen = STRADA_STR_BYTELEN(str);
         if (!strada_substr_span((int64_t)slen, offset, length, &offset, &length)) return strada_new_undef();
         return strada_new_str_len(s + offset, (size_t)length);
@@ -13449,11 +13451,12 @@ static void strada_inflight_drain_from(int min_try_depth) {
 /* Per-thread LIFO mortal temp stack: marks/frees owned call arguments and
  * expression temporaries across throws and coroutine switches without needing
  * explicit push/pop pairs for each temporary. */
-#define STRADA_TMPS_INLINE_CAP 512
-static STRADA_CLEANUP_TLS StradaValue *strada_tmps_inline[STRADA_TMPS_INLINE_CAP];
-static STRADA_CLEANUP_TLS StradaValue **strada_tmps_heap = NULL;
-static STRADA_CLEANUP_TLS size_t strada_tmps_cap = STRADA_TMPS_INLINE_CAP;
-static STRADA_CLEANUP_TLS size_t strada_tmps_sp = 0;
+/* STRADA_TMPS_INLINE_CAP is in the header (strada_hold_il) */
+STRADA_CLEANUP_TLS StradaValue *strada_tmps_inline[STRADA_TMPS_INLINE_CAP];
+STRADA_CLEANUP_TLS StradaValue **strada_tmps_heap = NULL;
+STRADA_CLEANUP_TLS size_t strada_tmps_cap = STRADA_TMPS_INLINE_CAP;
+/* not static: the header's inline mark, release and hold use these */
+STRADA_CLEANUP_TLS size_t strada_tmps_sp = 0;
 
 static inline StradaValue **strada_tmps_base(void) {
     return strada_tmps_heap ? strada_tmps_heap : strada_tmps_inline;
@@ -13507,12 +13510,38 @@ StradaValue *strada_mortal_copy(StradaValue *sv) {
     return sv;
 }
 
+/* Operand hold (compiler: hold_active in CodeGen.strada). Generated code
+ * that reads a value from storage other code can reach (a captured
+ * variable, an array element, a dereference) keeps one more reference on it
+ * until the statement ends, in programs where converting a value can run
+ * Strada code (overloads, tie): that code may assign the variable or change
+ * the container while the generated C still points at the old value.
+ * Returns sv unchanged, so the caller's ownership rules do not change.
+ * The entry is stored with bit 0 set (a real tagged integer is never
+ * pushed), which tells strada_tmps_free to release it the way
+ * strada_param_release does: a plain decrement while other references
+ * remain, so a value that was only read is not offered to the cycle
+ * collector as a candidate root. */
+StradaValue *strada_hold(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || STRADA_SV_IS_NONRC(sv)) return sv;
+    strada_incref(sv);
+    if (__builtin_expect(strada_tmps_sp >= strada_tmps_cap, 0)) {
+        strada_tmps_ensure_cap(strada_tmps_sp + 1);
+    }
+    strada_tmps_base()[strada_tmps_sp++] = (StradaValue *)((uintptr_t)sv | (uintptr_t)1);
+    return sv;
+}
+
 void strada_tmps_free(size_t mark) {
     while (strada_tmps_sp > mark) {
         StradaValue *sv = strada_tmps_base()[--strada_tmps_sp];
-        if (sv && !STRADA_IS_TAGGED_INT(sv)) {
-            strada_decref(sv);
+        if (!sv) continue;
+        if (STRADA_IS_TAGGED_INT(sv)) {
+            /* a strada_hold entry */
+            strada_param_release((StradaValue *)((uintptr_t)sv & ~(uintptr_t)1));
+            continue;
         }
+        strada_decref(sv);
     }
     strada_tmps_shrink_if_empty();
 }
@@ -42355,7 +42384,13 @@ StradaValue* strada_coro_free(StradaValue *handle) {
         if (c->state != 3 && c->tmps_save) {
             for (size_t i = c->tmps_saved; i > 0; i--) {
                 StradaValue *tsv = c->tmps_save[i - 1];
-                if (tsv && !STRADA_IS_TAGGED_INT(tsv)) strada_decref(tsv);
+                if (!tsv) continue;
+                if (STRADA_IS_TAGGED_INT(tsv)) {
+                    /* a strada_hold entry (see strada_tmps_free) */
+                    strada_param_release((StradaValue *)((uintptr_t)tsv & ~(uintptr_t)1));
+                    continue;
+                }
+                strada_decref(tsv);
             }
             c->tmps_saved = 0;
         }

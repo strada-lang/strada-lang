@@ -1,0 +1,49 @@
+# EXPECT: 1 xy | 2 v | 1 xy | 2 | xy | 1 x | 1
+# VM-SKIP: the VM still stores into the container it read before the call
+# In `CONTAINER[i] = VALUE;` the value and the subscript are evaluated before
+# the container is looked up (Perl). When VALUE is a call that replaces the
+# container, the element belongs in the new one. The compiled code read the
+# container first and stored into the old array or hash, which was then
+# freed: the store was lost (and, before the operand-hold fix, the memory
+# was read after it was freed). A compound operator reads its left side
+# first, in Perl too: `$c[0] .= f()` changes the element the array had
+# before f() ran, so the new array is untouched.
+func main() int {
+    my array @a = ("p1", "p2");
+    my scalar $fa = func () str { @a = (); return "xy"; };
+    $a[0] = $fa->();
+    my str $s1 = scalar(@a) . " " . $a[0];
+
+    my array @b = ("p1", "p2");
+    my scalar $fb = func () int { @b = (); return 1; };
+    $b[$fb->()] = "v";
+    my str $s2 = scalar(@b) . " " . $b[1];
+
+    my hash %h = ("k" => "p1", "j" => "p2");
+    my scalar $fh = func () str { %h = (); return "xy"; };
+    $h{"k"} = $fh->();
+    my str $s3 = scalar(keys(%h)) . " " . $h{"k"};
+
+    my scalar $r = {"k" => "p1"};
+    my scalar $fr = func () str { $r = {"z" => 1}; return "xy"; };
+    $r->{"k"} = $fr->();
+    my str $s4 = "" . scalar(keys(%{$r}));
+
+    my scalar $ar = ["p1"];
+    my scalar $far = func () str { $ar = ["n1", "n2"]; return "xy"; };
+    $ar->[0] = $far->();
+    my str $s5 = $ar->[0];
+
+    my array @c = ("p1", "p2");
+    my scalar $fc = func () str { @c = ("x"); return "yz"; };
+    $c[0] .= $fc->();
+    my str $s6 = scalar(@c) . " " . $c[0];
+
+    my hash %n = ("k" => {"x" => 1}, "j" => 2);
+    my scalar $fn = func () str { %n = (); return "v"; };
+    $n{"k"}{"x"} = $fn->();
+    my str $s7 = "" . scalar(keys(%n));
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $s7);
+    return 0;
+}
