@@ -1489,7 +1489,7 @@ func gen_builtin_g1_split(scalar $cg, scalar $expr) int {
         gen_expression($cg, $string_arg);
         emit($cg, "; ");
         if ($spl_sp == 1 && $spl_s_cl == 1) { emit($cg, "strada_cleanup_push(__split_str); "); }
-        emit($cg, "StradaValue *__split_psv = strada_to_str_sv(__split_pat); ");
+        emit($cg, "StradaValue *__split_psv = strada_split_pat_sv(__split_pat); ");
         if ($spl_sp == 1) { emit($cg, "strada_cleanup_push(__split_psv); "); }
         emit($cg, "const char *__pat_cstr = (__split_psv && !STRADA_IS_TAGGED_INT(__split_psv) && __split_psv->value.pv) ? __split_psv->value.pv : \"\"; ");
         emit($cg, "StradaValue *__split_ssv = strada_to_str_sv(__split_str); ");
@@ -1503,13 +1503,13 @@ func gen_builtin_g1_split(scalar $cg, scalar $expr) int {
                 gen_expression($cg, $limit_arg);
                 emit($cg, "; ");
                 if ($spl_sp == 1) { emit($cg, "strada_cleanup_push(__split_lim_sv); "); }
-                emit($cg, "int __split_lim = (int)strada_to_int(__split_lim_sv); ");
+                emit($cg, "int __split_lim = strada_clamp_int(strada_to_int(__split_lim_sv)); ");
                 if ($spl_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__split_lim_sv); "); }
                 else { emit($cg, "strada_decref(__split_lim_sv); "); }
             } else {
-                emit($cg, "int __split_lim = (int)strada_to_int(");
+                emit($cg, "int __split_lim = strada_clamp_int(strada_to_int(");
                 gen_expression($cg, $limit_arg);
-                emit($cg, "); ");
+                emit($cg, ")); ");
             }
             emit($cg, "StradaValue *__sv = strada_new_array_from_av(strada_regex_split_limit(__str_cstr, __pat_cstr, __split_lim)); ");
         } else {
@@ -3892,9 +3892,9 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
 
         if ($name eq "async::pool_init") {
             my scalar $args = $expr->{"args"};
-            emit($cg, "(strada_pool_init((int)");
+            emit($cg, "(strada_pool_init(strada_clamp_int(");
             emit_int_operand($cg, $args->[0]);
-            emit($cg, "), strada_undef_static())");
+            emit($cg, ")), strada_undef_static())");
             return 1;
         }
 
@@ -3958,9 +3958,9 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
             my scalar $args = $expr->{"args"};
             my int $arg_count = $expr->{"arg_count"};
             if ($arg_count > 0) {
-                emit($cg, "strada_channel_new((int)");
+                emit($cg, "strada_channel_new(strada_clamp_int(");
                 emit_int_operand($cg, $args->[0]);
-                emit($cg, ")");
+                emit($cg, "))");
             } else {
                 emit($cg, "strada_channel_new(0)");
             }
@@ -7098,9 +7098,9 @@ func gen_builtin_g6_udp_sendto(scalar $cg, scalar $expr) int {
     gen_expression($cg, $a2);
     my int $hpd14 = 0;
     if (($c2 == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd14 = 1; emit($cg, "; strada_cleanup_push(__us_c)"); }
-    emit($cg, "; char *__us_h = strada_to_str_ss(__us_c); int __us_r = strada_udp_sendto_sv(__us_a, __us_b, __us_h, ");
+    emit($cg, "; int __us_r = strada_udp_sendto_hsv(__us_a, __us_b, __us_c, ");
     emit_int_operand($cg, $args->[3]);
-    emit($cg, "); strada_cstr_free(__us_h); ");
+    emit($cg, "); ");
     if ($c0 == 1) { emit($cg, "" . cleanup_pd_str($hpd16, "__us_a") . ""); }
     if ($c1 == 1) { emit($cg, "" . cleanup_pd_str($hpd15, "__us_b") . ""); }
     if ($c2 == 1) { emit($cg, "" . cleanup_pd_str($hpd14, "__us_c") . ""); }
@@ -7386,9 +7386,9 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
             gen_expression($cg, $host_arg);
             my int $hpd24 = 0;
             if (($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $host_arg) == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd24 = 1; emit($cg, "; strada_cleanup_push(__sc_v)"); }
-            emit($cg, "; char *__sc_s = strada_to_str_ss(__sc_v); int64_t __sc_port = ");
+            emit($cg, "; int64_t __sc_port = ");
             emit_int_operand($cg, $args->[1]);
-            emit($cg, "; StradaValue *__sc_r = strada_socket_client(__sc_s, __sc_port); strada_cstr_free(__sc_s); ");
+            emit($cg, "; StradaValue *__sc_r = strada_socket_client_sv(__sc_v, __sc_port); ");
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $host_arg) == 1) {
                 emit($cg, "" . cleanup_pd_str($hpd24, "__sc_v") . "");
             }
@@ -7425,11 +7425,11 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
             gen_expression($cg, $host_arg);
             my int $hpd23 = 0;
             if (($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $host_arg) == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd23 = 1; emit($cg, "; strada_cleanup_push(__ssh_v)"); }
-            emit($cg, "; char *__ssh_s = strada_to_str_ss(__ssh_v); int64_t __ssh_port = ");
+            emit($cg, "; int64_t __ssh_port = ");
             emit_int_operand($cg, $args->[1]);
             emit($cg, "; int64_t __ssh_bl = ");
             emit_int_operand($cg, $args->[2]);
-            emit($cg, "; StradaValue *__ssh_r = strada_socket_server_host(__ssh_s, __ssh_port, __ssh_bl); strada_cstr_free(__ssh_s); ");
+            emit($cg, "; StradaValue *__ssh_r = strada_socket_server_host_sv(__ssh_v, __ssh_port, __ssh_bl); ");
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $host_arg) == 1) {
                 emit($cg, "" . cleanup_pd_str($hpd23, "__ssh_v") . "");
             }

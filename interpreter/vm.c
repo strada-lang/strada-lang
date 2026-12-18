@@ -449,6 +449,35 @@ static inline int vm_is_float_operand(VMValue v) {
     return 0;
 }
 
+/* The integer value of a string. A plain run of digits is parsed here; a
+ * float-shaped string ("1e3", "2.9", "5e-1") goes through strtod and is cut
+ * toward zero, as comparisons and arithmetic see it (and as compiled code
+ * does). With atoll alone "1e30" was 1 as an index or length while a bounds
+ * check compared it as 1e30. */
+static int64_t vm_cstr_to_int(const char *s) {
+    if (!s) return 0;
+    const char *p = s;
+    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+    uint64_t acc = 0;
+    int sat = 0;
+    const char *d0 = p;
+    while (*p >= '0' && *p <= '9') {
+        if (acc > (UINT64_MAX - 9) / 10) sat = 1; else acc = acc * 10 + (uint64_t)(*p - '0');
+        p++;
+    }
+    if ((*p == '.' && (p > d0 || (p[1] >= '0' && p[1] <= '9'))) || ((*p == 'e' || *p == 'E') && p > d0)) {
+        double dv = strtod(s, NULL);
+        if (!(dv == dv)) return 0;
+        if (dv >= 9223372036854775807.0) return INT64_MAX;
+        if (dv <= -9223372036854775808.0) return INT64_MIN;
+        return (int64_t)dv;
+    }
+    if (neg) return (sat || acc > (uint64_t)INT64_MAX + 1) ? INT64_MIN : (int64_t)(0 - acc);
+    return (sat || acc > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)acc;
+}
+
 static inline int64_t vm_to_int(VMValue v) {
     for (int depth = 0; depth < 16 && VM_IS_PTR(v); depth++) {
         enum VMObjType t = VM_PTR_TYPE(v);
@@ -465,8 +494,8 @@ static inline int64_t vm_to_int(VMValue v) {
         switch (VM_PTR_TYPE(v)) {
         case VM_OBJ_INT64: return VM_AS_INT64(v)->val;
         case VM_OBJ_UINT64: return (int64_t)VM_AS_UINT64(v)->val;
-        case VM_OBJ_STR: return atoll(VM_AS_STR(v)->data);
-        case VM_OBJ_STRBUF: return VM_AS_STRBUF(v)->data ? atoll(VM_AS_STRBUF(v)->data) : 0;
+        case VM_OBJ_STR: return vm_cstr_to_int(VM_AS_STR(v)->data);
+        case VM_OBJ_STRBUF: return VM_AS_STRBUF(v)->data ? vm_cstr_to_int(VM_AS_STRBUF(v)->data) : 0;
         /* a reference's numeric value is its address (as compiled code) */
         case VM_OBJ_ARRAY: return (int64_t)(intptr_t)VM_TO_PTR(v);
         case VM_OBJ_HASH: return (int64_t)(intptr_t)VM_TO_PTR(v);
@@ -674,10 +703,13 @@ static inline void vm_array_ensure_cap(VMArray *a, int new_cap) {
     VMValue *new_items;
     if (a->items == a->inline_items) {
         new_items = malloc((size_t)new_cap * sizeof(VMValue));
-        if (a->size > 0) memcpy(new_items, a->inline_items, (size_t)a->size * sizeof(VMValue));
+        if (new_items && a->size > 0) memcpy(new_items, a->inline_items, (size_t)a->size * sizeof(VMValue));
     } else {
         new_items = realloc(a->items, (size_t)new_cap * sizeof(VMValue));
     }
+    /* A size that came from data: the unchecked result was written through
+     * (memset at NULL + size * 8). The VM's rule for a failed allocation. */
+    if (!new_items) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
     if (new_cap > a->size) {
         memset(new_items + a->size, 0, (size_t)(new_cap - a->size) * sizeof(VMValue));
     }
@@ -703,6 +735,7 @@ VMArray *vm_array_new(int cap) {
     } else {
         a->cap = cap;
         a->items = calloc((size_t)cap, sizeof(VMValue));
+        if (!a->items) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
     }
     return a;
 }
@@ -717,6 +750,8 @@ void vm_array_free(VMArray *a) {
 
 void vm_array_push(VMArray *a, VMValue v) {
     if (a->size >= a->cap) {
+        /* sizes are int: growth stops short of overflowing one */
+        if (a->cap > INT_MAX / 2) { fprintf(stderr, "VM: array too large\n"); exit(1); }
         int new_cap = a->cap < 1024 ? a->cap * 2 : a->cap + a->cap / 2;
         if (new_cap < 8) new_cap = 8;
         vm_array_ensure_cap(a, new_cap);
@@ -8068,6 +8103,7 @@ static int vm_builtin_ov_kind(uint16_t bid) {
     case BUILTIN_REGEX_REPLACE: case BUILTIN_REGEX_REPLACE_ALL: case BUILTIN_REGEX_SUBST:
     case BUILTIN_CORE_QX: case BUILTIN_CORE_SYSTEM: case BUILTIN_CORE_EXEC:
     case BUILTIN_CORE_GETENV: case BUILTIN_CORE_SETENV:
+    case BUILTIN_SUBSTR_REPL:
         return 2;
     default:
         return 0;
@@ -8333,6 +8369,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 else if (strcmp(mode, "+>>") == 0) cmode = "a+";
                 else if (strcmp(mode, "+>") == 0) cmode = "w+";
                 FILE *fp = vm_path_has_nul(target) ? NULL : fopen(path, cmode);
+                strada_cloexec_fp(fp);   /* not inherited by exec'd programs (runtime: strada_cloexec_fd) */
                 if (fp) {
                     VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
                     vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
@@ -9128,6 +9165,10 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             int64_t n = argc >= 2 ? vm_to_int(args[1]) : 0;
             if (argc >= 1 && n > 0 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) {
                 VMArray *la = VM_AS_ARRAY(args[0]);
+                if (la->size > 0 && (uint64_t)n > ((uint64_t)1 << 28) / (uint64_t)la->size) {
+                    throw_exc = vm_str("List repeat result too large (more than 268435456 elements)");
+                    goto L_builtin_throw_exc;
+                }
                 for (int64_t r = 0; r < n; r++)
                     for (int i = 0; i < la->size; i++) vm_array_push(out, vm_val_copy(la->items[i]));
             }
@@ -10319,10 +10360,19 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (argc >= 2) {
                 int64_t from = vm_to_int(args[0]);
                 int64_t to = vm_to_int(args[1]);
-                int64_t count = to >= from ? to - from + 1 : 0;
-                VMArray *arr = vm_array_new(count > 0 ? (int)count : 8);
-                for (int64_t i = from; i <= to; i++) {
-                    vm_array_push(arr, VM_MAKE_INT(i));
+                /* The count in unsigned arithmetic: `to - from + 1` and the
+                 * `i <= to` loop both overflowed at INT64_MAX (a 3-item
+                 * range pushed until memory ran out). A list of more than
+                 * 2^28 integers is a bound that came from data: a catchable
+                 * error, as in compiled code. */
+                uint64_t ucount = to >= from ? (uint64_t)to - (uint64_t)from + 1 : 0;
+                if (to >= from && (ucount == 0 || ucount > ((uint64_t)1 << 28))) {
+                    throw_exc = vm_str("Range too large for a list (more than 268435456 elements)");
+                    goto L_builtin_throw_exc;
+                }
+                VMArray *arr = vm_array_new(ucount > 0 ? (int)ucount : 8);
+                for (uint64_t ri = 0; ri < ucount; ri++) {
+                    vm_array_push(arr, VM_MAKE_INT((int64_t)((uint64_t)from + ri)));
                 }
                 SP_PUSH(VM_MAKE_PTR(arr));
             } else SP_PUSH(VM_MAKE_PTR(vm_array_new(8)));
@@ -10754,7 +10804,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_DIRNAME: {
-            if (argc >= 1) {
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                /* a NUL byte in the path: the runtime splits the whole string */
+                StradaValue *p0 = vm_to_sv(args[0]);
+                StradaValue *pr = strada_dirname(p0);
+                strada_decref(p0);
+                SP_PUSH(sv_to_vm(pr));
+                strada_decref(pr);
+            } else if (argc >= 1) {
                 char buf[512];
                 const char *p = vm_to_cstr(args[0], buf, 512);
                 char *tmp = strdup(p);
@@ -10765,7 +10822,13 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_BASENAME: {
-            if (argc >= 1) {
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                StradaValue *p0 = vm_to_sv(args[0]);
+                StradaValue *pr = strada_basename(p0);
+                strada_decref(p0);
+                SP_PUSH(sv_to_vm(pr));
+                strada_decref(pr);
+            } else if (argc >= 1) {
                 char buf[512];
                 const char *p = vm_to_cstr(args[0], buf, 512);
                 char *tmp = strdup(p);
@@ -10947,6 +11010,19 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_WAITPID: {
             if (argc >= 1) {
                 int status = 0;
+                /* a pid that is not a whole number was 0, "any child in my
+                 * group" (the runtime's rule: strada_waitpid) */
+                if (VM_IS_PTR(args[0]) && (VM_PTR_TYPE(args[0]) == VM_OBJ_STR || VM_PTR_TYPE(args[0]) == VM_OBJ_STRBUF)) {
+                    char pb[64];
+                    const char *ps = vm_to_cstr(args[0], pb, sizeof(pb));
+                    const char *pe = ps;
+                    while (*pe == ' ' || (*pe >= '\t' && *pe <= '\r')) pe++;
+                    if (*pe == '-') pe++;
+                    const char *pd = pe;
+                    while (*pe >= '0' && *pe <= '9') pe++;
+                    while (*pe == ' ' || (*pe >= '\t' && *pe <= '\r')) pe++;
+                    if (pe == pd || *pe != 0) { errno = EINVAL; SP_PUSH(VM_MAKE_INT(-1)); break; }
+                } else if (VM_IS_UNDEF(args[0])) { errno = EINVAL; SP_PUSH(VM_MAKE_INT(-1)); break; }
                 pid_t target_pid = (pid_t)vm_to_int(args[0]);
                 int options = (argc >= 2) ? (int)vm_to_int(args[1]) : 0;
                 vm->stack_top = sp;
@@ -10962,8 +11038,10 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     stack = vm->stack; RELOAD();
                     if (__th) goto L_builtin_throw_exc;
                 }
-                int64_t res = (pid == -1) ? -1 : ((pid == 0) ? 0 : (int64_t)status);
-                SP_PUSH(VM_MAKE_INT(res));
+                /* WNOHANG and nothing to reap: undef (0 in a number), so
+                 * defined() tells it from a clean exit status (compiled too) */
+                if (pid == 0) SP_PUSH(VM_UNDEF_VAL);
+                else SP_PUSH(VM_MAKE_INT((pid == -1) ? -1 : (int64_t)status));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
@@ -10996,6 +11074,8 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_PIPE: {
             int fds[2];
             if (pipe(fds) == 0) {
+                strada_cloexec_fd(fds[0]);
+                strada_cloexec_fd(fds[1]);
                 VMArray *arr = vm_array_new(2);
                 vm_array_push(arr, VM_MAKE_INT(fds[0]));
                 vm_array_push(arr, VM_MAKE_INT(fds[1]));
@@ -11005,7 +11085,15 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         }
         case BUILTIN_CORE_DUP2: {
             if (argc >= 2) {
-                SP_PUSH(VM_MAKE_INT(dup2((int)vm_to_int(args[0]), (int)vm_to_int(args[1]))));
+                /* through the runtime: descriptors are whole numbers there
+                 * (dup2("abc", 7) copied standard input) */
+                StradaValue *d0 = vm_to_sv(args[0]);
+                StradaValue *d1 = vm_to_sv(args[1]);
+                StradaValue *dr = strada_dup2(d0, d1);
+                strada_decref(d0);
+                strada_decref(d1);
+                SP_PUSH(dr ? sv_to_vm(dr) : VM_MAKE_INT(-1));
+                if (dr) strada_decref(dr);
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
@@ -11323,6 +11411,8 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
 
         /* === Socket/networking === */
         case BUILTIN_CORE_SOCKET_CLIENT: {
+            /* a host name with a NUL byte is refused (C stops at the NUL) */
+            if (argc >= 1 && vm_str_has_nul(args[0])) { errno = EINVAL; SP_PUSH(VM_UNDEF_VAL); break; }
             char hbuf[256];
             const char *host_raw = vm_to_cstr(args[0], hbuf, 256);
             char *host_copy = strdup(host_raw ? host_raw : "");
@@ -11347,6 +11437,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_SOCKET_SERVER_HOST: {
+            if (argc >= 2 && vm_str_has_nul(args[0])) { errno = EINVAL; SP_PUSH(VM_UNDEF_VAL); break; }
             if (argc >= 2) {
                 char hbuf[256];
                 const char *host = vm_to_cstr(args[0], hbuf, 256);
@@ -11428,6 +11519,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_UDP_SENDTO: {
+            if (argc >= 3 && vm_str_has_nul(args[2])) { errno = EINVAL; SP_PUSH(VM_MAKE_INT(-1)); break; }
             StradaValue *sock = vm_to_sv(args[0]);
             char dbuf[4096], hbuf[256];
             size_t dlen = 0;
@@ -13767,9 +13859,11 @@ static VMValue vm_op_split(VMValue str, VMValue delim) {
     char sbuf[256], pbuf[256];
     size_t slen = 0;
     const char *s = vm_bytes_view(str, sbuf, sizeof(sbuf), &slen);
-    const char *pat = vm_to_cstr(delim, pbuf, sizeof(pbuf));
-    if (!(pat[0] == ' ' && pat[1] == '\0') && !vm_rx_has_meta(pat, strlen(pat))) {
-        VMArray *lres = vm_split_literal(s, slen, vm_is_utf8(str), pat, strlen(pat));
+    /* the separator's bytes and length: strlen made "\0" the empty separator */
+    size_t plen = 0;
+    const char *pat = vm_bytes_view(delim, pbuf, sizeof(pbuf), &plen);
+    if (!(plen == 1 && pat[0] == ' ') && !vm_rx_has_meta(pat, plen)) {
+        VMArray *lres = vm_split_literal(s, slen, vm_is_utf8(str), pat, plen);
         vm_val_free(&str); vm_val_free(&delim);
         return VM_MAKE_PTR(lres);
     }
@@ -13871,7 +13965,13 @@ static VMValue vm_str_repeat(VMValue str, VMValue count) {
     int64_t n = vm_to_int(count);
     if (n <= 0 || slen == 0) return vm_make_str_flag("", 0, vm_is_utf8(str));
     if ((uint64_t)n > (256ULL * 1024 * 1024) / slen) {
-        fprintf(stderr, "VM error: string repeat overflow\n");
+        /* catchable, as in compiled code (it printed to stderr and gave "") */
+        if (g_active_vm && !g_active_vm->has_pending_exc) {
+            g_active_vm->pending_exc = vm_str("String repeat result too long (the VM's limit is 256 MB)");
+            g_active_vm->has_pending_exc = 1;
+        } else {
+            fprintf(stderr, "VM error: string repeat overflow\n");
+        }
         return vm_str("");
     }
     size_t total = slen * (size_t)n;
@@ -16002,6 +16102,7 @@ static __attribute__((noinline)) int vm_jit_h_str_repeat(VM *vm, const VMInsn *d
     VMValue r = vm_str_repeat(vm->stack[sp - 2], vm->stack[sp - 1]);
     vm->stack[sp - 2] = r;
     vm->stack_top = sp - 1;
+    if (vm->has_pending_exc) return VM_JIT_EXC;
     return VM_JIT_OK;
 }
 
@@ -21443,7 +21544,7 @@ L_resume_frame_ready:;
 
     CASE(OP_STR_SPLIT_LIMIT): {
         VMValue str = SP_POP(), delim = SP_POP(), limit_v = SP_POP();
-        int limit = (int)vm_to_int(limit_v);
+        int limit = strada_clamp_int(vm_to_int(limit_v));   /* cut to int, 2**32+1 was 1 */
         char sbuf[256], pbuf[256];
         size_t slen = 0;
         const char *s = vm_bytes_view(str, sbuf, sizeof(sbuf), &slen);
@@ -21684,6 +21785,7 @@ L_resume_frame_ready:;
         vm_temp_free(&count);
         vm_temp_free(&str);
         SP_PUSH(rep);
+        VM_CHECK_EXC();
         DISPATCH();
     }
 

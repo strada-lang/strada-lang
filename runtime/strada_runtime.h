@@ -659,6 +659,8 @@ struct StradaHash {
                                  * hash_index from entries[]; when 0, hash_linear_find
                                  * short-circuits (clean hashes never need a full scan). */
     uint8_t compact_alloc;      /* header allocated with inline index and entry storage */
+    uint8_t seeded;             /* positions come from a keyed hash of the key bytes (a hash
+                                 * that saw a long probe run: see strada_hv_keyed in the runtime) */
 };
 
 /* Mark a hash's index as possibly out-of-sync with entries[]. Subsequent
@@ -2199,6 +2201,17 @@ StradaValue* strada_socket_server(int port);
 StradaValue* strada_socket_server_backlog(int port, int backlog);
 StradaValue* strada_socket_server_host(const char *host, int port, int backlog);
 StradaValue* strada_socket_client(const char *host, int port);
+StradaValue* strada_socket_client_sv(StradaValue *host, int port);
+int strada_cloexec_fd(int fd);      /* mark fd > 2 close-on-exec; returns fd */
+StradaValue *strada_split_pat_sv(StradaValue *pat);   /* split() separator: NUL bytes kept as \\x00 */
+/* A 64-bit count for a C `int` parameter: clamped, not cut. (int)4294967297
+ * was 1: a channel of capacity 1, a pool of one worker. */
+static inline int strada_clamp_int(int64_t v) {
+    return v > 2147483647 ? 2147483647 : (v < -2147483647 - 1 ? -2147483647 - 1 : (int)v);
+}
+void strada_cloexec_fp(FILE *fp);
+StradaValue* strada_socket_server_host_sv(StradaValue *host, int port, int backlog);
+int strada_udp_sendto_hsv(StradaValue *sock, StradaValue *data, StradaValue *host, int port);
 StradaValue* strada_unix_server(StradaValue *path, StradaValue *backlog); /* AF_UNIX listen */
 StradaValue* strada_unix_client(StradaValue *path);                      /* AF_UNIX connect */
 StradaValue* strada_initgroups(StradaValue *user, StradaValue *gid);

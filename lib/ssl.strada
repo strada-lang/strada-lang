@@ -550,7 +550,7 @@ func connect_impl(str $host, int $port, int $verify) int {
             if (getaddrinfo(clean_host, port_buf, &hints, &res) == 0 && res) {
                 int timeout_ms = ssl_default_wait_ms;
                 for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
-                    int fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+                    int fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol); strada_cloexec_fd(fd);
                     if (fd < 0) continue;
                     int fl = fcntl(fd, F_GETFL, 0);
                     int ok = 0;
@@ -692,7 +692,7 @@ func server(int $port, str $cert_file, str $key_file, int $backlog = 0) int {
                 SSL_CTX_free(conn->ctx);
                 free(conn);
             } else {
-                conn->socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+                conn->socket_fd = socket(AF_INET, SOCK_STREAM, 0); strada_cloexec_fd(conn->socket_fd);
                 if (conn->socket_fd < 0) {
                     SSL_CTX_free(conn->ctx);
                     free(conn);
@@ -796,7 +796,7 @@ func accept(int $server) int {
         if (server_conn && server_conn->is_server) {
             struct sockaddr_in client_addr;
             socklen_t addr_len = sizeof(client_addr);
-            int client_fd = accept(server_conn->socket_fd, (struct sockaddr*)&client_addr, &addr_len);
+            int client_fd = accept(server_conn->socket_fd, (struct sockaddr*)&client_addr, &addr_len); strada_cloexec_fd(client_fd);
             if (client_fd >= 0) {
                 SSLConnection *conn = malloc(sizeof(SSLConnection));
                 if (!conn) {
@@ -1398,7 +1398,7 @@ func try_accept_fd(int $server) int {
         if (srv) {
             int fl = fcntl(srv->socket_fd, F_GETFL, 0);
             if (!(fl & O_NONBLOCK)) fcntl(srv->socket_fd, F_SETFL, fl | O_NONBLOCK);
-            int cfd = accept(srv->socket_fd, NULL, NULL);
+            int cfd = accept(srv->socket_fd, NULL, NULL); strada_cloexec_fd(cfd);
             if (cfd >= 0) {
                 strada_decref(result);
                 result = strada_new_int(cfd);

@@ -1,0 +1,35 @@
+# EXPECT: 60000 60000 60000 has gone 7
+# VM-SKIP: the VM's own hash table is not changed yet (the same keys still take quadratic time there)
+# Keys with the same hash value. The hash of a key (djb2) is public and easy
+# to collide: "Ez" and "FY" hash alike, and so does every string built from
+# those two blocks. 60,000 such keys all started their probe at one place,
+# so each insert walked every key before it: about 12 seconds here, and four
+# times that for twice the keys. A hash whose insert needs a long probe now
+# places its keys by a keyed hash (SipHash-1-3 under a random per-process
+# key); the same load takes a few hundredths of a second.
+func main() int {
+    my hash %h = ();
+    my int $n = 0;
+    my int $bits = 16;
+    while ($n < 60000) {
+        my str $k = "";
+        my int $b = 0;
+        while ($b < $bits) {
+            if ((($n >> $b) & 1) == 1) { $k .= "FY"; } else { $k .= "Ez"; }
+            $b++;
+        }
+        $h{$k} = $n;
+        $n++;
+    }
+    my int $found = 0;
+    foreach my $k (keys(%h)) { if (exists($h{$k})) { $found++; } }
+    my str $first = "Ez" x 16;
+    my str $s = $n . " " . scalar(keys(%h)) . " " . $found . " " . (exists($h{$first}) ? "has" : "no");
+    delete($h{$first});
+    $s = $s . " " . (exists($h{$first}) ? "still" : "gone");
+    # an ordinary hash next to it is unaffected
+    my hash %o = ("a" => 1, "b" => 2, "c" => 4);
+    $s = $s . " " . ($o{"a"} + $o{"b"} + $o{"c"});
+    say($s);
+    return 0;
+}

@@ -1,0 +1,43 @@
+# EXPECT: 42 43 | kept kept | undef found | undef undef none
+# VM-SKIP: c::callback, c::memset and core::dl_sym are compiled-runtime entry points
+# Second security pass, FFI and raw memory (2026-12-18):
+# - a c::callback that frees itself while it runs (a one-shot callback) was
+#   released under its own handler, which then returned through the freed
+#   trampoline; it is parked until no call is inside it;
+# - c::memset / c::memcpy with a negative length (a size computed from data)
+#   wrote SIZE_MAX bytes; a negative length is refused;
+# - core::dl_sym takes the whole symbol name and refuses a NUL byte
+#   ("system\0junk" resolved system);
+# - core::caller takes its level as a 64-bit number (2**40 was level 0).
+our $cb = 0;
+func main() int {
+    $cb = c::callback(func ($a) { c::callback_free($cb); return $a + 1; }, "int", "int");
+    my str $s1 = "" . core::dl_call_int($cb, [41]);
+    my scalar $cb2 = c::callback(func ($a) { return $a + 2; }, "int", "int");
+    $s1 = $s1 . " " . core::dl_call_int($cb2, [41]);
+    c::callback_free($cb2);
+
+    my scalar $p = c::alloc(16);
+    c::memset($p, 65, 16);
+    my int $neg = 0 - 1;
+    c::memset($p, 0, $neg);
+    my str $s2 = (c::read_int8($p) == 65) ? "kept" : "wiped";
+    my scalar $q = c::alloc(16);
+    c::memset($q, 66, 16);
+    c::memcpy($q, $p, $neg);
+    $s2 = $s2 . " " . ((c::read_int8($q) == 66) ? "kept" : "copied");
+    c::free($p);
+    c::free($q);
+
+    my scalar $h = core::dl_open("libc.so.6");
+    my str $s3 = (defined(core::dl_sym($h, "getpid" . core::byte(0) . "junk")) ? "resolved" : "undef")
+        . " " . (defined(core::dl_sym($h, "getpid")) ? "found" : "undef");
+
+    my scalar $far = core::caller(1099511627776);
+    my scalar $neg_lvl = core::caller(0 - 9223372036854775807);
+    my scalar $here = core::caller(0);
+    my str $s4 = (defined($far) ? "frame" : "undef") . " " . (defined($neg_lvl) ? "frame" : "undef") . " " . (defined($here) ? $here->{"function"} : "none");
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4);
+    return 0;
+}

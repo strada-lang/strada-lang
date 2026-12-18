@@ -8750,6 +8750,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         $map_el_is_owned = 1;
     }
     if ($map_is_range == 1) {
+        emit($cg, "if (__map_re_" . $map_id . " == INT64_MAX && __map_rs_" . $map_id . " <= __map_re_" . $map_id . ") strada_throw(\"Range iterator outside integer range\"); ");
         emit($cg, "for (int64_t __map_i_" . $map_id . " = __map_rs_" . $map_id . "; __map_i_" . $map_id . " <= __map_re_" . $map_id . "; __map_i_" . $map_id . "++) { ");
         emit($cg, "StradaValue *" . $map_el_var . " = strada_new_int_il(__map_i_" . $map_id . "); ");
     } elsif ($cg->{"uses_tie"} == 1) {
@@ -9112,6 +9113,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
         $grep_el_is_owned = 1;
     }
     if ($grep_is_range == 1) {
+        emit($cg, "if (__grep_re_" . $grep_id . " == INT64_MAX && __grep_rs_" . $grep_id . " <= __grep_re_" . $grep_id . ") strada_throw(\"Range iterator outside integer range\"); ");
         emit($cg, "for (int64_t __grep_i_" . $grep_id . " = __grep_rs_" . $grep_id . "; __grep_i_" . $grep_id . " <= __grep_re_" . $grep_id . "; __grep_i_" . $grep_id . "++) { ");
         emit($cg, "StradaValue *" . $grep_el_var . " = strada_new_int_il(__grep_i_" . $grep_id . "); ");
     } elsif ($cg->{"uses_tie"} == 1) {

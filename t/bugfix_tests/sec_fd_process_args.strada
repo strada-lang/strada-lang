@@ -1,0 +1,62 @@
+# EXPECT: -1 -1 -1 -1 yes | 11 1 few 0 | refused | 6 10 c.txt /a/b | 0 256 yes -1 | -1 undef 0 | refused refused
+# Second security pass, system arguments (2026-12-18):
+# - a file descriptor is a whole number: close_fd(undef) closed standard input,
+#   dup2("abc", 7) copied it;
+# - every descriptor the runtime opens above standard error is close-on-exec:
+#   a program started by qx/system/exec/popen no longer inherits the caller's
+#   files, pipes and sockets (core::fcntl($fd, 2, 0) clears the flag);
+# - core::signal refuses a number as a handler (it was taken as an address);
+# - basename/dirname of a string with a NUL byte work on the whole string;
+# - setrlimit keeps a limit whose key is missing (it became "no limit") and
+#   refuses a value that is not a number;
+# - waitpid refuses a pid that is not a number (it was 0, "any child in my
+#   group"); with WNOHANG and nothing to reap the result is undef, so defined()
+#   tells it from the status 0 of a clean exit;
+# - a host name with a NUL byte is refused (it was cut at the NUL).
+func main() int {
+    my scalar $u;
+    my str $s1 = core::close_fd($u) . " " . core::close_fd("") . " " . core::close_fd("x") . " " . core::dup2("abc", 7)
+        . " " . (core::fcntl(0, 1, 0) >= 0 ? "yes" : "no");
+
+    # a child sees the same number of descriptors whether or not this
+    # program holds a pipe and two more open files
+    my str $count_cmd = "ls /proc/self/fd 2>/dev/null | wc -l";
+    my int $seen_before = core::qx($count_cmd) + 0;
+    my scalar $p = core::pipe();
+    my str $s2 = "" . core::fcntl($p->[0], 1, 0) . core::fcntl($p->[1], 1, 0);
+    my scalar $fh = core::open("/dev/null", "r");
+    my scalar $fh2 = core::open("/dev/null", "r");
+    $s2 = $s2 . " " . core::fcntl($fh, 1, 0);
+    my int $seen_after = core::qx($count_cmd) + 0;
+    $s2 = $s2 . " " . ($seen_after == $seen_before ? "few" : "many");
+    core::close($fh2);
+    core::fcntl($p->[0], 2, 0);
+    $s2 = $s2 . " " . core::fcntl($p->[0], 1, 0);
+    core::close_fd($p->[0]);
+    core::close_fd($p->[1]);
+    core::close($fh);
+
+    my str $s3 = defined(core::signal("USR1", 12345)) ? "set" : "refused";
+
+    my str $n = "ok.txt" . core::byte(0) . "/../secret";
+    my str $s4 = length(core::basename($n)) . " " . length(core::dirname($n)) . " " . core::basename("/a/b/c.txt") . " " . core::dirname("/a/b/c.txt");
+
+    my scalar $before = core::getrlimit(7);
+    my int $rc = core::setrlimit(7, {"cur" => 256});
+    my scalar $after = core::getrlimit(7);
+    my str $s5 = $rc . " " . $after->{"cur"} . " " . ($after->{"max"} == $before->{"max"} ? "yes" : "no") . " " . core::setrlimit(7, {"cur" => "lots"});
+
+    my str $s6 = "" . core::waitpid("abc", 0);
+    my int $pid = core::fork();
+    if ($pid == 0) { core::usleep(300000); core::_exit(0); }
+    my scalar $w = core::waitpid($pid, 1);
+    $s6 = $s6 . " " . (defined($w) ? "defined" : "undef") . " " . ($w + 0);
+    core::waitpid($pid, 0);
+
+    my str $host = "localhost" . core::byte(0) . ".example";
+    my str $s7 = (defined(core::socket_client($host, 1)) ? "connected" : "refused")
+        . " " . (defined(core::socket_server_host($host, 0, 5)) ? "bound" : "refused");
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $s7);
+    return 0;
+}

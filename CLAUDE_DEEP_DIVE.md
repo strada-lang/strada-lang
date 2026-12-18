@@ -3751,3 +3751,23 @@ holds do not break code generation in general, compile the whole corpus
 with `--hold-operands` and syntax-check the C (`gcc -fsyntax-only`): an
 lvalue emitted through `gen_expression` shows up as "lvalue required".
 
+## Keyed hash positions and close-on-exec (2026-12-18)
+
+See CLAUDE.md "Third pass" under "Runtime security audit". Two rules for
+runtime work that follow from it:
+
+- **Probe loops.** Every loop that looks a key up in `hash_index` starts at
+  `HV_POS0(hv, hash, key, len) & mask`, never at `hash & mask`: a hash in
+  `seeded` mode places keys by `strada_hv_keyed` (SipHash-1-3, random
+  per-process key). The header's inline first-probe code may keep
+  `hash & mask` only because it concludes nothing from a miss and falls back
+  to the runtime. `strada_hv_make_seeded` (called by `HV_SEED_CHECK` after an
+  insert that probed more than `HV_SEED_PROBES` slots) sets the flag and
+  rebuilds the index. Check a change with a runtime built
+  `-DSTRADA_HV_FORCE_SEEDED` and the whole suite.
+- **Descriptors.** Anything that creates a descriptor calls
+  `strada_cloexec_fd(fd)` or `strada_cloexec_fp(fp)`, or opens with
+  `O_CLOEXEC`. A descriptor NUMBER coming from a Strada value goes through
+  `strada_fd_num` (or `strada_extract_fd` / `ev_resolve_fd`, which accept
+  handles), never `strada_to_int`.
+

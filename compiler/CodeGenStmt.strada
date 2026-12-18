@@ -2527,6 +2527,11 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"func_locals_seen"}->{$var_name} = 1;
         }
 
+        # a range that ends at the largest integer: `i <= end` is always
+        # true and `i++` overflows (Perl: "Range iterator outside integer
+        # range")
+        emit_indent($cg);
+        emit($cg, "if (__fr_end_" . $foreach_id . " == INT64_MAX && __fr_start_" . $foreach_id . " <= __fr_end_" . $foreach_id . ") strada_throw(\"Range iterator outside integer range\");\n");
         emit_indent($cg);
         emit($cg, "for (int64_t __fr_i_" . $foreach_id . " = __fr_start_" . $foreach_id . "; (" . $fe_gilp . "__fr_i_" . $foreach_id . " <= __fr_end_" . $foreach_id . "); __fr_i_" . $foreach_id . "++) {\n");
         indent($cg);
@@ -6118,6 +6123,13 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
                 emit($cg, "    int __local_saved_depth = strada_local_depth_get();\n");
                 $cg->{"has_local"} = 1;
             }
+            # held operands are released per statement (see hold_wanted)
+            $cg->{"loop_tmps_marks"} = [];
+            $cg->{"label_tmps_marks"} = {};
+            $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $begin_body, 0);
+            if ($cg->{"fn_has_tmps_mark"} == 1) {
+                emit($cg, "    size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n    (void)__fn_tmps_mark;\n");
+            }
             my scalar $begin_saved_goto = goto_hoist_stmts_decls($cg, $begin_stmts, $begin_stmt_count);
             my int $bs = 0;
             while ($bs < $begin_stmt_count) {
@@ -6125,6 +6137,11 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
                 $bs = $bs + 1;
             }
             goto_hoist_restore($cg, $begin_saved_goto);
+            if ($cg->{"fn_has_tmps_mark"} == 1) {
+                emit($cg, "    " . tm_free($cg) . "(__fn_tmps_mark);\n");
+            }
+            $cg->{"fn_has_tmps_mark"} = 0;
+            $cg->{"fn_holds"} = 0;
             scope_pop($cg);
             if ($cg->{"has_local"} == 1) {
                 emit($cg, "    strada_local_restore_to(__local_saved_depth);\n");
@@ -6185,6 +6202,13 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
                 emit($cg, "    int __local_saved_depth = strada_local_depth_get();\n");
                 $cg->{"has_local"} = 1;
             }
+            # held operands are released per statement (see hold_wanted)
+            $cg->{"loop_tmps_marks"} = [];
+            $cg->{"label_tmps_marks"} = {};
+            $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $end_body, 0);
+            if ($cg->{"fn_has_tmps_mark"} == 1) {
+                emit($cg, "    size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n    (void)__fn_tmps_mark;\n");
+            }
             my scalar $end_saved_goto = goto_hoist_stmts_decls($cg, $end_stmts, $end_stmt_count);
             my int $es = 0;
             while ($es < $end_stmt_count) {
@@ -6192,6 +6216,11 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
                 $es = $es + 1;
             }
             goto_hoist_restore($cg, $end_saved_goto);
+            if ($cg->{"fn_has_tmps_mark"} == 1) {
+                emit($cg, "    " . tm_free($cg) . "(__fn_tmps_mark);\n");
+            }
+            $cg->{"fn_has_tmps_mark"} = 0;
+            $cg->{"fn_holds"} = 0;
             scope_pop($cg);
             if ($cg->{"has_local"} == 1) {
                 emit($cg, "    strada_local_restore_to(__local_saved_depth);\n");
@@ -6446,6 +6475,25 @@ func gen_program(scalar $cg, scalar $program) void {
     }
     $cg->{"hold_count"} = 0;
     $cg->{"hold_off"} = 0;
+    # A program with a DESTROY method (or one that links code it cannot
+    # see): dropping a value can run code, so an assignment or a removing
+    # builtin inside an expression counts as code beside the other operands
+    # (hold_self_unit).
+    $cg->{"prog_has_destroy"} = 0;
+    if (($program->{"import_object_count"} + 0) > 0 || ($program->{"import_archive_count"} + 0) > 0 || ($program->{"import_lib_count"} + 0) > 0) {
+        $cg->{"prog_has_destroy"} = 1;
+    }
+    my scalar $hd_funcs = $program->{"functions"};
+    my int $hd_n = $program->{"function_count"} + 0;
+    my int $hd_i = 0;
+    while ($hd_funcs && $hd_i < $hd_n) {
+        my str $hd_name = "" . $hd_funcs->[$hd_i]->{"name"};
+        my int $hd_len = length($hd_name);
+        if ($hd_name eq "DESTROY" || ($hd_len > 9 && substr($hd_name, $hd_len - 9, 9) eq "::DESTROY") || ($hd_len > 8 && substr($hd_name, $hd_len - 8, 8) eq "_DESTROY")) {
+            $cg->{"prog_has_destroy"} = 1;
+        }
+        $hd_i = $hd_i + 1;
+    }
     # --gil-polls forces the loop checks, for a library built on its own
     # that a threaded program will load.
     if ($program->{"uses_threads"} == 1 || $program->{"gil_polls"} == 1) {

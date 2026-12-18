@@ -90,7 +90,7 @@ are based on POSIX threads underneath.
 | `async::cancel(future)` | `scalar → undef` | Request cancellation (cooperative: the task sees it through `async::cancelled()` / `async::sleep`). Returns undef. |
 | `async::is_cancelled(future)` | `scalar → int` | 1 if cancellation has been requested. |
 | `async::is_done(future)` | `scalar → int` | 1 if future has completed (success or failure). |
-| `async::pool_init(n)` | `int → void` | Initialize the thread pool with n workers. |
+| `async::pool_init(n)` | `int → void` | Initialize the thread pool with n workers. n is capped at 256. |
 | `async::pool_shutdown()` | `→ void` | Drain pending work and shut down the pool. |
 | `async::spawn(fn)` | `scalar → scalar` | Run a closure as a pool future (function form of `async func`). |
 | `async::sleep(ms)` | `int → int` | Cancellation-aware sleep: 1 = slept fully, 0 = woken early by `async::cancel` on this task. |
@@ -101,7 +101,7 @@ are based on POSIX threads underneath.
 
 | Function | Signature | Description |
 |---|---|---|
-| `async::channel(capacity)` | `int → scalar` | Create a buffered channel. capacity 0 = unbuffered. |
+| `async::channel(capacity)` | `int → scalar` | Create a buffered channel. capacity 0 = unbuffered. The capacity is a 64-bit count (clamped, not cut to 32 bits). |
 | `async::send(ch, value)` | `scalar, any → int` | Send value; blocks if channel is full. Returns 1 on success. |
 | `async::recv(ch)` | `scalar → any` | Receive a value; blocks if channel is empty. Returns undef on close. |
 | `async::try_send(ch, value)` | `scalar, any → int` | Non-blocking send; returns 0 if would block. |
@@ -109,7 +109,7 @@ are based on POSIX threads underneath.
 | `async::close(ch)` | `scalar → void` | Close channel; subsequent recv returns undef. |
 | `async::is_closed(ch)` | `scalar → int` | 1 if closed. |
 | `async::len(ch)` | `scalar → int` | Number of items currently in the channel. |
-| `async::select(\@chs, timeout_ms?)` | `array, int → array` | Block until any channel has a value; atomically dequeues. Returns `[index, value]`; index −1 = timeout, −2 = all closed and drained. |
+| `async::select(\@chs, timeout_ms?)` | `array, int → array` | Block until any channel has a value; atomically dequeues. Returns `[index, value]`; index −1 = timeout, −2 = all closed and drained. A negative timeout does not wait. |
 
 ### Mutexes
 
@@ -125,7 +125,7 @@ are based on POSIX threads underneath.
 
 | Function | Signature | Description |
 |---|---|---|
-| `thread::tls_set(name, val)` | `str, any → void` | Set a per-thread named value (isolated between threads; freed at thread exit). |
+| `thread::tls_set(name, val)` | `str, any → void` | Set a per-thread named value (isolated between threads; freed at thread exit). The name is binary-safe (a NUL byte is part of it). |
 | `thread::tls_get(name)` | `str → any` | Get this thread's value (undef if unset). |
 | `thread::tls_exists(name)` | `str → int` | 1 if set in this thread. |
 | `thread::tls_delete(name)` | `str → int` | Delete; returns 1 if it existed. |
@@ -154,8 +154,8 @@ are based on POSIX threads underneath.
 | `c::free(ptr)` | `scalar → void` | free() the pointer. |
 | `c::null()` | `→ scalar` | NULL pointer literal. |
 | `c::is_null(ptr)` | `scalar → int` | 1 if ptr is NULL. |
-| `c::memcpy(dst, src, n)` | `scalar, scalar, int → void` | Copy n bytes. |
-| `c::memset(ptr, byte, n)` | `scalar, int, int → void` | Fill n bytes with byte value. |
+| `c::memcpy(dst, src, n)` | `scalar, scalar, int → void` | Copy n bytes. A negative n copies nothing. |
+| `c::memset(ptr, byte, n)` | `scalar, int, int → void` | Fill n bytes with byte value. A negative n writes nothing. |
 | `c::ptr_add(ptr, offset)` | `scalar, int → scalar` | Pointer arithmetic: ptr + offset bytes. |
 | `c::ptr_to_str(ptr)` | `scalar → str` | Treat ptr as NUL-terminated C string; copy into a Strada str. |
 | `c::ptr_to_str_n(ptr, n)` | `scalar, int → str` | Copy n bytes starting at ptr. |
@@ -197,7 +197,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::system(cmd)` | `str → int` | Shell-out via /bin/sh -c; returns the raw wait status (exit code is `core::exit_status($st)` or `$st >> 8`). |
 | `core::system_argv(prog, \@argv)` | `str, array → int` | Run `prog` with an argv array (no shell; `argv[0]` is the program name). Returns the exit code directly. A program or argument that holds a NUL byte is refused (-1, EINVAL), as is such a command, name or value given to `system`, `exec`, `qx`, `popen`, `setenv`, `getenv`, `glob`, `mkstemp`, `dl_open` and `gethostbyname`. |
 | `core::wait()` | `→ int` | wait(2): blocks until any child exits; returns its pid, or -1 when there are no children. |
-| `core::waitpid(pid, flags)` | `int, int → int` | waitpid(2), but returns the child's raw exit **status** (exit code is `($st >> 8) & 255`), not its pid. With `flags` = 1 (WNOHANG) returns 0 while the child is still running; -1 on error. Use `core::wait()` to learn which child exited. |
+| `core::waitpid(pid, flags)` | `int, int → int` | waitpid(2), but returns the child's raw exit **status** (exit code is `($st >> 8) & 255`), not its pid. With `flags` = 1 (WNOHANG) returns 0 while the child is still running; -1 on error. Use `core::wait()` to learn which child exited. A pid that is not a whole number is refused (-1, EINVAL). With WNOHANG and no child to reap the result is **undef** (0 in a number): `defined()` tells it from the status 0 of a clean exit. |
 | `core::kill(pid, sig)` | `int, int → int` | kill(2): send signal number `sig` to `pid`; 0 on success. `pid` must be a whole number (negative: a process group); anything else is refused (-1, EINVAL). |
 | `core::killpg(pgid, sig)` | `int, int → int` | killpg(2). |
 | `core::exit(code)` | `int → void` | Run END blocks then exit(code). |
@@ -222,7 +222,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::getcwd()` | `→ str` | getcwd(3). |
 | `core::times()` | `→ hash` | CPU times: keys `utime`, `stime`, `cutime`, `cstime`, `ticks`. |
 | `core::getrlimit(resource)` | `int → hash` | getrlimit; returns hash with `cur` (soft) and `max` (hard). |
-| `core::setrlimit(resource, %limit)` | `int, hash → int` | setrlimit; `%limit` has keys `cur` and `max`. |
+| `core::setrlimit(resource, %limit)` | `int, hash → int` | setrlimit; `%limit` has keys `cur` and `max`. A key that is missing or undef keeps that limit; -1 means no limit; a value that is not a whole number is refused (-1). |
 | `core::getrusage(who)` | `int → hash` | getrusage; keys `utime_sec`, `utime_usec`, `stime_sec`, `stime_usec`, `maxrss`, `minflt`, `majflt`, `nvcsw`, `nivcsw`. |
 
 ### User / group
@@ -258,9 +258,9 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::open_str(content, mode)` | `str, str → scalar` | In-memory filehandle over a string; mode "r", "w" or "a". |
 | `core::fdopen_read(fd)` | `int → scalar` | Open fd for reading. |
 | `core::fdopen_write(fd)` | `int → scalar` | Open fd for writing. |
-| `core::close_fd(fd)` | `int → int` | close(2). |
+| `core::close_fd(fd)` | `int → int` | close(2). Every `fd` argument (`close_fd`, `read_fd`, `write_fd`, `dup`, `dup2`, `fsync`, `isatty`, ...) must be a whole number or a handle: undef, "" or a name is -1 (EBADF), never descriptor 0. |
 | `core::readline(fh [, max])` | `scalar, int → str` | Read one line, newline stripped (undef at EOF). With `max` > 0, returns at most `max` bytes; the rest of a longer line is returned by the next call (a truncated line has `byte_length == max`). |
-| `core::read_fd(fd, n)` | `int, int → str` | read(2) up to n bytes. |
+| `core::read_fd(fd, n)` | `int, int → str` | read(2) up to n bytes. One call returns at most what a single read gives; a size the machine cannot allocate falls back to a 1 MiB read. |
 | `core::read_all_fd(fd)` | `int → str` | Read until EOF. |
 | `core::read_byte(fd)` | `int → int` | Read one byte from a file descriptor (-1 on EOF). |
 | `core::write_fd(fd, data)` | `int, str → int` | write(2). |
@@ -282,7 +282,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::fgets(fh, max)` | `scalar, int → str` | Read up to max-1 bytes or through a newline (newline kept). |
 | `core::fputs(s, fh)` | `str, scalar → int` | Write string to fh. |
 | `core::dup(fd)` | `int → int` | dup(2). |
-| `core::pipe()` | `→ array` | Returns [read_fd, write_fd]. |
+| `core::pipe()` | `→ array` | Returns [read_fd, write_fd]. Both descriptors are close-on-exec, like every descriptor the runtime opens above 2: a program started by `system`/`qx`/`exec`/`popen` does not inherit them. `dup2` onto 0-2 is unaffected; to pass a descriptor on purpose clear the flag with `core::fcntl($fd, 2, 0)`. |
 | `core::socketpair()` | `→ array` | Connected Unix stream sockets as [fd0, fd1]; both ends read and write (`core::read_fd` / `core::write_fd`). undef on error. |
 | `core::popen(cmd, mode)` | `str, str → scalar` | popen(3); returns a filehandle. |
 | `core::pclose(fh)` | `scalar → int` | pclose(3): the command's exit status, 128 + N when signal N ended it, -1 on error. |
@@ -315,7 +315,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::file_size(path)` | `str → int` | Bytes; 0 if the file does not exist. |
 | `core::file_mtime(path)` | `str → int` | Modification time (epoch seconds); -1 on error. |
 | `core::file_ext(path)` | `str → str` | Filename extension (without leading "."). |
-| `core::basename(path)` | `str → str` | Basename (last path component). |
+| `core::basename(path)` | `str → str` | Basename (last path component). A path with a NUL byte is split on its whole length (`dirname` too). |
 | `core::dirname(path)` | `str → str` | Directory part of path. |
 | `core::path_join(@parts)` | `array → str` | Join the elements of one array (or array ref) with `/`. |
 | `core::realpath(path)` | `str → str` | Resolve symlinks, return absolute path. |
@@ -375,7 +375,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 
 | Function | Signature | Description |
 |---|---|---|
-| `core::socket_client(host, port)` | `str, int → scalar` | TCP connect. |
+| `core::socket_client(host, port)` | `str, int → scalar` | TCP connect. A host name with a NUL byte is refused (undef); so in `socket_server_host` and `udp_sendto`. |
 | `core::socket_server(port)` | `int → scalar` | TCP listen socket on every address (use `socket_server_host` to bind one). A port outside 0..65535 is refused (undef) by every socket call. |
 | `core::socket_server_backlog(port, backlog)` | `int, int → scalar` | TCP listen with explicit backlog. |
 | `core::socket_server_host(host, port, backlog)` | `str, int, int → scalar` | TCP listen bound to `host`. `""`/`"*"`/`"::"` → dual-stack; `"0.0.0.0"` → IPv4 wildcard; literal → its family. IPv6-aware. |
@@ -444,7 +444,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 
 | Function | Signature | Description |
 |---|---|---|
-| `core::signal(name, handler)` | `str, scalar → int` | Install signal handler. handler can be a code ref or "IGNORE"/"DEFAULT". |
+| `core::signal(name, handler)` | `str, scalar → int` | Install signal handler. handler can be a code ref or "IGNORE"/"DEFAULT". A number other than 0 is refused as a handler (it was taken as a function address). |
 | `core::raise(sig)` | `int → int` | raise(3). |
 | `core::sigprocmask(how, \@signals)` | `int, array → int` | sigprocmask(2) with an array of signal numbers; 0 on success. |
 
@@ -475,7 +475,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::free(\$var)` | `scalar → void` | Alias of `core::release` — does **not** free(3) a raw pointer; use `c::free(ptr)` for that. |
 | `core::dl_open(path)` | `str → scalar` | dlopen(3). |
 | `core::dl_close(handle)` | `scalar → int` | dlclose. |
-| `core::dl_sym(handle, name)` | `scalar, str → scalar` | dlsym. |
+| `core::dl_sym(handle, name)` | `scalar, str → scalar` | dlsym. The whole name is used; a NUL byte in it gives undef. |
 | `core::dl_error()` | `→ str` | dlerror. |
 | `core::dl_call_void(sym, \@args)` | `scalar, array → void` | Call a `void(int...)` function. |
 | `core::dl_call_int(sym, \@args)` | `scalar, array → int` | Call a `int(int...)` function. |

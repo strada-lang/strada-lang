@@ -1,0 +1,28 @@
+# EXPECT: [a-b-z|s1s2|] xyz aXYdef
+# print($fh, A, B, C) / say($fh, A, B) with three or more arguments: in the
+# VM each argument was printed on its own to the default output, so nothing
+# reached the handle (output meant for a file or a socket went to stdout).
+# The first argument is now read first and decides at run time, as with two
+# arguments. Also: 4-argument substr with an object as the replacement uses
+# its "" overload in the VM (it inserted the reference's text).
+package M;
+func new($v) { my %h = ("v" => $v); return bless(\%h, "M"); }
+func as_str($self) str { return "" . $self->{"v"}; }
+use overload '""' => "as_str";
+package main;
+func main() int {
+    my str $path = "/tmp/strada_vm_print_many_" . core::getpid() . ".txt";
+    my scalar $fh = core::open($path, "w");
+    print($fh, "a-", "b", "-z\n");
+    say($fh, "s1", "s2");
+    core::close($fh);
+    my str $body = core::slurp($path);
+    core::unlink($path);
+    $body =~ s/\n/|/g;
+    my str $plain = join("", "x", "y", "z");
+    my str $s = "abcdef";
+    my scalar $m = M::new("XY");
+    substr($s, 1, 2, $m);
+    say("[" . $body . "] " . $plain . " " . $s);
+    return 0;
+}

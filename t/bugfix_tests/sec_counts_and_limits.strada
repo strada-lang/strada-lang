@@ -1,0 +1,52 @@
+# EXPECT: long long 48 | bounded large 12 3 2 | 10 ok | 2 4 x|y|z | 1000 2 12 -7 | caught
+# Second security pass, counts and sizes that come from data (2026-12-18):
+# - unpack("w") / pack("w") refuse one number longer than 4096 groups (the
+#   conversion is quadratic: a megabyte of continuation bytes ran for hours);
+# - a range that ends at the largest integer, or would build more than 2^30
+#   (VM: 2^28) elements, is a catchable error;
+# - a count written in a format or template is capped, not overflowed;
+# - split keeps a NUL byte in a separator (it was the empty separator) and a
+#   LIMIT above 2^31 (it was cut to 32 bits);
+# - int("1e3") is 1000 on both backends (the VM read the leading digits);
+# - "abc" x N beyond the limit is a catchable error on both backends.
+func caught(scalar $fn) str {
+    my str $r = "ok";
+    try { $fn->(); } catch ($e) { $r = "" . $e; }
+    return $r;
+}
+func kind(str $msg) str {
+    if (index($msg, "too long") >= 0) { return "long"; }
+    if (index($msg, "Range iterator outside integer range") >= 0) { return "outside"; }
+    if (index($msg, "Range too large") >= 0) { return "large"; }
+    return $msg;
+}
+func main() int {
+    my str $long = (core::byte(0x81) x 5000) . core::byte(1);
+    my str $s1 = kind(caught(func () { my array @x = core::unpack("w", $long); }))
+        . " " . kind(caught(func () { my str $x = core::pack("w", "9" x 9000); }))
+        . " " . length(core::pack("w", "9" x 100));
+
+    my int $big = 9223372036854775807;
+    my int $c2 = 0;
+    foreach my $i (3 .. 5) { $c2 += $i; }
+    # compiled: an error before the loop starts; the VM counts the two items
+    my str $edge = caught(func () { my int $c = 0; foreach my $i (($big - 1) .. $big) { $c++; if ($c > 5) { throw "ran on"; } } if ($c == 2) { throw "two"; } });
+    if ($edge eq "two" || kind($edge) eq "outside") { $edge = "bounded"; }
+    my str $s2 = $edge
+        . " " . kind(caught(func () { my array @r = (1 .. 5000000000); }))
+        . " " . $c2 . " " . scalar(map { $_ } (1 .. 3)) . " " . scalar(grep { $_ > 1 } (1 .. 3));
+
+    my str $s3 = length(sprintf("%5d|%-3s|", 42, "a")) . " " . caught(func () { my str $s = sprintf("%99999999999999999999d", 1); $s = ""; });
+
+    my array @a = split(core::byte(0), "a" . core::byte(0) . "b");
+    my array @b = split(",", "a,b,c,d", 4294967298);
+    my array @c = split(core::byte(0), "x" . core::byte(0) . "y" . core::byte(0) . "z");
+    my str $s4 = scalar(@a) . " " . scalar(@b) . " " . join("|", @c);
+
+    my str $s5 = int("1e3") . " " . int("2.9") . " " . int("12abc") . " " . int("-7");
+
+    my str $s6 = (caught(func () { my str $x = "abc" x 3000000000; $x = ""; }) eq "ok") ? "ok" : "caught";
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6);
+    return 0;
+}

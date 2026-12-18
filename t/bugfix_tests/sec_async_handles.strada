@@ -1,0 +1,57 @@
+# EXPECT: map 4 | refused 2 | depth 6 | sent 2 | tls 0 1 | select -1 | awaited 7
+# VM-SKIP: the thread pool, futures and channels are the compiled runtime's (the VM hands its closures to them)
+# Second security pass, threads and async (2026-12-18):
+# - async::map works on the items it was given: a callback that pushes to the
+#   caller's array used to make the workers write past the result buffer;
+# - async::pool_shutdown from inside a pool task is an error (the worker
+#   joined itself and the pool was freed under it);
+# - a pool task that waits for another pool task adds a worker first: an
+#   async function awaiting itself hung at depth 5 with the 4 default workers;
+# - async::channel(N) and async::pool_init(N) take N as a 64-bit count
+#   (4294967297 was 1: the second send blocked forever);
+# - thread::tls_* key on the whole name, NUL bytes included;
+# - async::select with a negative timeout does not wait (it waited forever);
+# - a thread blocked in await keeps the future: another thread dropping the
+#   last reference freed it under the waiter.
+async func depth(int $n) int {
+    if ($n <= 0) { return 0; }
+    my int $r = await depth($n - 1);
+    return $r + 1;
+}
+
+func main() int {
+    my array @items = (1, 2, 3, 4);
+    my array @o = async::map(fn (int $x) int { if (scalar(@items) < 4000) { push(@items, $x); } return $x; }, \@items, 2);
+    my str $s1 = "map " . scalar(@o);
+
+    my scalar $f = async::spawn(fn () scalar { async::pool_shutdown(); return 1; });
+    my str $s2 = "ran";
+    try { my scalar $r = await $f; } catch ($e) { $s2 = "refused"; }
+    my scalar $g = async::spawn(fn () scalar { return 2; });
+    $s2 = $s2 . " " . (await $g);
+
+    my str $s3 = "depth " . (await depth(6));
+
+    my scalar $ch = async::channel(4294967297);
+    async::send($ch, 1);
+    async::send($ch, 2);
+    my str $s4 = "sent 2";
+
+    thread::tls_set("user" . core::byte(0) . "admin", "x");
+    my str $s5 = "tls " . thread::tls_exists("user") . " " . thread::tls_exists("user" . core::byte(0) . "admin");
+
+    my scalar $empty = async::channel();
+    my scalar $sel = async::select([$empty], -5);
+    my str $s6 = "select " . $sel->[0];
+
+    my scalar $slow = async::spawn(fn () scalar { core::usleep(200000); return 7; });
+    my scalar $got = 0;
+    my scalar $t = thread::create(func () { $got = await $slow; return 1; });
+    core::usleep(50000);
+    $slow = undef;
+    thread::join($t);
+    my str $s7 = "awaited " . $got;
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $s7);
+    return 0;
+}

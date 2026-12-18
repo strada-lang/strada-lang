@@ -3768,7 +3768,20 @@ func hold_regex_interp(scalar $n, int $t) int {
 # hn_z (it is only stored into or passed on, never converted).
 func hold_self_unit(scalar $cg, scalar $n, int $t) int {
     if (hold_is_call($cg, $n, $t) == 1) { return 1; }
-    if (($cg->{"hold_mode"} + 0) != 1) { return 0; }
+    if (($cg->{"hold_mode"} + 0) != 1) {
+        # dropping a value can run a DESTROY method
+        if (($cg->{"prog_has_destroy"} + 0) == 1) {
+            if ($t == NODE_ASSIGN()) { return 1; }
+            if ($t == NODE_CALL()) {
+                my str $dn = "" . $n->{"name"};
+                if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
+                    || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
     if ($n->{"hn_z"}) { return 0; }
     return hold_is_active_leaf($cg, $n, $t);
 }

@@ -5429,12 +5429,22 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 compile_say_arg(ctx, ast_arr_get(args, 1));
                 vm_chunk_emit(ctx->chunk, is_say ? OP_SAY_FH : OP_PRINT_FH);
             } else {
-                for (int ai = 0; ai < argc - 1; ai++) {
+                /* say($fh, A, B, ...) / print(A, B, C): the first argument is
+                 * read first and decides at run time, as with two arguments
+                 * (a handle: the rest goes to it; data: everything goes to
+                 * the default output). Each argument used to be printed on
+                 * its own to the default output, so three or more arguments
+                 * never reached the handle: output meant for a file or a
+                 * socket went to stdout. */
+                compile_say_arg(ctx, ast_arr_get(args, 0));
+                compile_say_arg(ctx, ast_arr_get(args, 1));
+                emit_str_ov(ctx);   /* each argument is its own string: no `.` overload between them */
+                for (int ai = 2; ai < argc; ai++) {
                     compile_say_arg(ctx, ast_arr_get(args, ai));
-                    vm_chunk_emit(ctx->chunk, OP_PRINT);
+                    emit_str_ov(ctx);
+                    vm_chunk_emit(ctx->chunk, OP_CONCAT);
                 }
-                compile_say_arg(ctx, ast_arr_get(args, argc - 1));
-                vm_chunk_emit(ctx->chunk, is_say ? OP_SAY : OP_PRINT);
+                vm_chunk_emit(ctx->chunk, is_say ? OP_SAY_FH : OP_PRINT_FH);
             }
             /* print/say return 1 (Perl, compiled backend) */
             vm_chunk_emit(ctx->chunk, OP_PUSH_INT);

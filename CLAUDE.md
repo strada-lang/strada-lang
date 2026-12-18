@@ -2595,10 +2595,13 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     reference to the later ones, which is why another argument that can run
     code counts). The target of `=` is written, not converted: it and the
     container it names add no unit, its subscript does. Statements without
-    such code compile exactly as before: the generated C of all 24
-    benchmarks and of 257 of 264 examples is byte-identical (of 28 Cannoli
-    source files that compile on their own, 6 changed, with 8 holds between
-    them).
+    such code compile exactly as before: with this change alone the
+    generated C of all 24 benchmarks and of 257 of 264 examples was
+    byte-identical (of 28 Cannoli source files that compile on their own, 6
+    changed, with 8 holds between them). The third pass (below) adds one
+    compare before every native range loop and new entry-point names, which
+    changes the C of 4 benchmarks and 27 more examples, with no holds in
+    any benchmark.
   - **Assignment order.** `CONT[i] = VALUE;` / `CONT{k} = VALUE;` as a
     statement, when CONT is held and VALUE or the subscript contains a call
     (or, in a hold_mode program, is not trivially pure): the subscript and
@@ -2663,12 +2666,111 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `assign_rhs_before_container.strada` (each fails with the compiler
     before this change, the third under ASan),
     `t/leak_tests/test_operand_hold_throw.strada`.
-- **Known, not changed:** descriptors are not close-on-exec (a child run by
-  `system`/`qx` inherits open files and sockets; Perl sets it above fd 2);
-  hash keys use unkeyed djb2 (collision DoS; the compiler emits precomputed
-  hashes); a range loop ending at INT64_MAX never ends; `unpack("w")` is
-  quadratic in the length of one number; sprintf/pack parse a count in the
-  FORMAT with `int` arithmetic (needs an attacker-written format).
+- **Third pass (2026-12-18): the items listed as "known, not changed", and
+  the parts of the runtime and VM that had not been read** (threads, async,
+  event loop, coroutines, FFI, raw memory, the VM's own handlers; four
+  parallel readers with reproducers under ASan). Tests:
+  `t/bugfix_tests/sec_fd_process_args.strada`, `sec_counts_and_limits.strada`,
+  `sec_hash_collision_flood.strada`, `sec_async_handles.strada`,
+  `sec_ffi_lengths_and_callbacks.strada`, `vm_print_many_args_to_handle.strada`.
+  - **Close-on-exec.** Every descriptor the runtime opens above 2 is marked
+    FD_CLOEXEC (`strada_cloexec_fd` / `_fp`; files, sockets, accepted
+    connections, pipes, socketpairs, dup, mkstemp, popen's end; the VM's own
+    open and pipe too), as Perl does with `$^F`. A program started by
+    `system`/`qx`/`exec`/`popen` no longer inherits them. `dup2` onto 0-2 is
+    unaffected (pipe + fork + dup2 + exec works). To pass one on purpose:
+    `core::fcntl($fd, 2, 0)`. A new place that opens a descriptor must call
+    the helper.
+  - **Hash flooding.** A key's place in a hash is its djb2 hash, which is
+    easy to collide ("Ez" and "FY", and every string built from them):
+    60,000 such keys took 11.7 s to insert, quadratic in the count. A hash
+    whose insert needs more than 1024 probes switches to keyed positions
+    (`seeded`: SipHash-1-3 of the key bytes under a random per-process key,
+    `strada_hv_keyed`); the same load takes 0.02 s. Entries keep their djb2
+    hash (the equality pre-check and the header's inline first-probe code,
+    which only ever concludes "found", still use it); only the start of the
+    probe run changes (`HV_POS0`, used by every probe loop in the runtime
+    and by `hash_rebuild_index`). An ordinary hash never switches and pays
+    one predictable branch per operation (bench_array_hash +0.80% and
+    bench_json +0.23% compiled, the only increases in the gate). The
+    threshold is 1024 because probe runs of ordinary data reach about 300
+    (measured over the benchmarks: sequential keys hash to overlapping
+    progressions); at 96 ordinary hashes switched and bench_array_hash cost
+    +8.4%. Keys built to stay just under it cost at most 1024 probes each:
+    linear in their number, where it was quadratic. Any new probe loop must start at
+    `HV_POS0(hv, hash, key, len) & mask`. Build the runtime with
+    `-DSTRADA_HV_FORCE_SEEDED` to make every hash keyed and run the suite:
+    that is how a missed loop shows. **The VM's own hash table (VMHash) is
+    not changed**: its fast paths and JIT code take an empty first slot as
+    proof of absence, so it needs its own design.
+  - **Descriptor numbers** are whole numbers (`strada_fd_num`; undef, "" or
+    a name is -1 / EBADF): `close_fd(undef)` used to close standard input.
+    32 call sites, the epoll and poll functions included.
+  - **Host names**: `socket_client`, `socket_server_host`, `udp_sendto`
+    refuse a NUL byte (new `_sv` / `_hsv` entry points that take the value;
+    generated code calls them). `dl_sym`, `getservbyname` too.
+  - **`core::signal`** refuses a number as a handler (it was taken as a
+    function address). `basename` / `dirname` split a string with a NUL byte
+    on its whole length. `setrlimit` keeps a limit whose key is missing (it
+    became "no limit") and refuses non-numbers. `waitpid` refuses a pid that
+    is not a number and returns **undef** for "WNOHANG, nothing to reap" (0
+    in a number as before, but `defined()` tells it from exit status 0).
+    `read_fd` of an unallocatable size falls back to a 1 MiB read instead of
+    returning "".
+  - **Counts from data.** `unpack("w")` / `pack("w")`: one number is at most
+    4096 groups (the conversion is quadratic). A range that ends at
+    INT64_MAX is "Range iterator outside integer range" (the loop never
+    ended; one compare before each native range loop), and a list range of
+    more than 2^30 elements (VM 2^28) is a catchable error. Counts written
+    in sprintf formats and pack templates are capped at 10^8. `split` keeps
+    a NUL in a run-time separator (`strada_split_pat_sv` writes it as
+    `\x00`; it was the empty separator) and clamps LIMIT
+    (`strada_clamp_int`, also for `async::channel` and `pool_init`:
+    4294967297 was 1). Poll/epoll timeouts are clamped, not cut.
+  - **Threads and async.** `await`, `recv`, `send` keep their future or
+    channel for the call, and `async::all` / `race` / `select` work on a
+    private list of their handles: another thread dropping the last
+    reference freed it under the waiter (a use-after-free; for a channel,
+    every thread stuck on a destroyed mutex). `async::map` works on a fixed
+    copy of its items (a callback that grew the array made the workers
+    write past the result buffer). `pool_shutdown` from a pool task is an
+    error. `pool_init` caps the count at 256 and counts only threads that
+    started. A pool task that waits for another adds a worker first, up to
+    256 (an async function awaiting itself hung at depth 5).
+    `thread::tls_*` names are binary-safe. `async::select` with a negative
+    timeout does not wait.
+  - **FFI.** A `c::callback` freed while it runs is parked until no call is
+    inside it (`strada_ffi_zombies`). `c::memset` / `c::memcpy` refuse a
+    negative length. `core::caller` takes a 64-bit level.
+  - **Event loop.** `socket_try_connect` checks its port;
+    `socket_try_recv` reads at most 1 MiB per call; the 128-bit multiply in
+    `strada_int_arith_slow` checks for overflow (2^64 x 2^64 came out
+    negative); green-task stacks are 2 MiB, paged in on use (256 KB ran out
+    inside the 1000-frame recursion limit).
+  - **Generated code.** BEGIN and END blocks hold operands too. In a program
+    with a DESTROY method (or one that links objects it cannot see), an
+    assignment or a removing builtin inside an expression counts as code
+    beside the other operands (`prog_has_destroy`, `hold_self_unit`).
+  - **VM.** Array allocations are checked; ranges and `(LIST) x N` are
+    bounded (catchable); a string becomes an integer the way compiled code
+    does it (`vm_cstr_to_int`: "1e3" is 1000; with `atoll` a bounds check
+    and the use disagreed); `"abc" x N` over the limit is catchable;
+    `print($fh, A, B, C)` with three or more arguments goes to the handle
+    (each argument used to go to the default output); 4-argument `substr`
+    uses a `""` overload; `dup2`, `waitpid`, `dirname`/`basename` follow
+    the runtime's rules.
+  - **Left as they are, on purpose:** the recursion limit and the VM's
+    value-stack limit end the process with a message (deliberate guards on
+    both backends, not memory errors). A receiver blocked on a channel
+    nobody else holds waits forever (it used to crash).
+  - `lib/ssl` marks its sockets close-on-exec too. The hash key is one per
+    process (weak globals), also when a static library bundles a second
+    copy of the runtime.
+  - **Still open:** the VM's hash table (above); file-level initializers
+    hold nothing (no release mark); an allocation failure in `ss_new` and a
+    few constructors is not checked; `strada_negate` of a string with a NUL
+    byte stops at it; an anonymous function inside a BEGIN block does not
+    link (found on the way, not a security matter).
 
 ### Stack Traces and Introspection
 
