@@ -1,0 +1,48 @@
+# EXPECT: vec [49.46.50.50.46.51.51.51 ] | substr 50 [] | fread 6 | rand 4096 8192 too-many | unpack 2147483649 4294967295
+# Lengths and counts that come from data.
+# - sprintf("%vd %vd", $one) read past an empty string for the missing
+#   argument: its length was never set.
+# - substr() of an object with a "" overload looked its temporary copy up in
+#   the character-offset cache and freed it without dropping the entry; the
+#   next copy at the same address got the old character count.
+# - core::fread($fh, N) allocated N bytes before reading: a length from a
+#   record header ended the process ("out of memory"), try/catch included.
+# - core::random_bytes(N) with N > 1024 returned "" (a caller that did not
+#   check used an empty token). It works up to 1 MiB and dies above.
+# - unpack("N") shifted a signed byte left by 24 (undefined when it is >= 128).
+package O;
+func new($v) { my %h = ("v" => $v); return bless(\%h, "O"); }
+func s($self) { return $self->{"v"}; }
+use overload '""' => "s";
+package main;
+func main() int {
+    my array @one = ("1.22.333");
+    my str $s2 = "vec [" . sprintf("%vd %vd", @one) . "]";
+    my int $i = 0;
+    my str $got = "";
+    while ($i < 40) {
+        my scalar $o1 = O::new(("\x{e9}" x 99) . "ab");          # 200 bytes, 101 characters
+        my str $t1 = substr($o1, 60, 30);
+        my scalar $o2 = O::new("\x{1F600}" x 50);                 # 200 bytes, 50 characters
+        my scalar $t2 = substr($o2, 60, 100);
+        $got = length("" . $o2) . " [" . (defined($t2) ? $t2 : "") . "]";
+        if ($got ne "50 []") { last; }
+        $i++;
+    }
+    my str $s3 = "substr " . $got;
+    my str $path = "/tmp/strada_sec_fread_" . core::getpid();
+    core::spew($path, "abcdef");
+    my scalar $fh = core::open($path, "r");
+    my str $f = "";
+    try { $f = "" . length(core::fread($fh, 4611686018427387903)); } catch ($e) { $f = "died"; }
+    core::close($fh);
+    core::unlink($path);
+    my str $s4 = "fread " . $f;
+    my str $rb = "";
+    try { $rb = "" . length(core::random_bytes(2000000)); } catch ($e) { $rb = "too-many"; }
+    my str $s5 = "rand " . core::byte_length(core::random_bytes(4096)) . " " . length(core::random_bytes_hex(4096)) . " " . $rb;
+    my array @u = core::unpack("NV", core::pack("NV", 2147483649, 4294967295));
+    my str $s6 = "unpack " . $u[0] . " " . $u[1];
+    say($s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6);
+    return 0;
+}

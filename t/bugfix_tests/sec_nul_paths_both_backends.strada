@@ -1,0 +1,23 @@
+# EXPECT: tests 0 0 0 0 | read undef | change -1 -1 -1 -1 -1 | still 1 x | good 1 1
+# A path whose bytes contain a NUL names no file: every file call fails, as
+# if the file did not exist. Compiled code has done that since 2026-11
+# (strada_path_buf). The VM's own handlers had the check only in open and
+# spew: -e, -f, -d, core::is_file, slurp, unlink, rename, mkdir, rmdir and
+# chmod worked on the part before the NUL, so "evil.sh\0.png" passed a
+# ".png" check and then named evil.sh.
+func main() int {
+    my str $real = "/tmp/strada_sec_nulp_" . core::getpid();
+    core::spew($real, "x");
+    my str $bad = $real . core::byte(0) . ".png";
+    my str $s1 = "tests " . ((-e $bad) ? 1 : 0) . " " . ((-f $bad) ? 1 : 0) . " " . ((-d $bad) ? 1 : 0)
+        . " " . (core::is_file($bad) ? 1 : 0);
+    my scalar $c = core::slurp($bad);
+    my str $s2 = "read " . (defined($c) ? "got" : "undef");
+    my str $s3 = "change " . core::unlink($bad) . " " . core::rename($bad, $real . ".moved") . " "
+        . core::mkdir("/tmp/strada_sec_nulp_d" . core::getpid() . core::byte(0) . "x", 448) . " "
+        . core::rmdir($bad) . " " . core::chmod($bad, 384);
+    my str $s4 = "still " . ((-e $real) ? 1 : 0) . " " . core::slurp($real);
+    my str $s5 = "good " . ((-f $real) ? 1 : 0) . " " . (core::unlink($real) == 0 ? 1 : 0);
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5);
+    return 0;
+}

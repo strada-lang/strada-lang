@@ -2482,6 +2482,91 @@ compiler:
     now match) and skips `test_ffi` (it uses `core::int_ptr`). It still gives
     108 pass / 12 skip.
 
+### Runtime security audit (2026-12-18)
+
+Threat model: a trusted program handling untrusted DATA (strings, lengths,
+counts, ids, names from files and the network). Found with ASan+UBSan builds
+of the runtime (`stradac --no-pool` so the pools do not hide frees); each
+item has a test, `t/bugfix_tests/sec_*.strada`.
+
+- **Ids are whole numbers** (`strada_sys_int_arg`, `strada_id_arg`): `setuid`,
+  `setgid`, `seteuid`, `setegid`, `setreuid`, `setregid`, `chown`, `lchown`,
+  `fchown`, `initgroups`, each element of `setgroups`, and the pid of `kill`.
+  A name, "", undef, 1.5 or 2**32 used to go through `strada_to_int` and
+  become 0: `setuid("nobody")` in a root daemon was `setuid(0)` and returned
+  success; `kill("abc", SIG)` signalled the caller's process group. Now -1
+  with errno EINVAL and no system call. -1 ("leave unchanged") is accepted
+  only by chown and the setre*id calls. `setgroups` of a non-array was
+  `setgroups(0, NULL)`.
+- **Strings for the C library hold no NUL byte** (`strada_sys_str_arg`): C
+  stops at the first NUL, so `"ls\0; rm x"` ran `ls`. `system`, `exec`, `qx`,
+  `popen`, `system_argv`/`exec_argv` (program and every argument), `setenv`,
+  `getenv`, `unsetenv`, `glob`, `mkstemp`, `mkdtemp`, `file_mtime`, `dl_open`,
+  `gethostbyname`, `socket_try_connect`, `initgroups` and
+  `strada_read_meta_section` now fail (EINVAL). `strada_path_buf` also checks
+  a tied scalar's or overloaded object's string (it only checked plain
+  strings), and such a value is no longer cut at 255 bytes as a command.
+  The VM's own `qx`/`system`/`exec`/`getenv`/`setenv` handlers follow the same
+  rule (`vm_str_has_nul`); VM `setenv` returns 0 / -1 (it returned undef).
+  In an id, white space around the digits is allowed (a pid file's "1234\\n").
+- **VM file calls refuse a NUL path** (`vm_path_cstr`): only `open` and `spew`
+  had the check. `-e`/`-f`/`-d`, `is_file`, `slurp`, `unlink`, `rename`,
+  `mkdir`, `rmdir`, `chdir`, `chmod`, `realpath`, `readlink`, `link`,
+  `symlink`, `truncate`, `access` and `opendir` used the part before the NUL
+  (compiled code has refused since 2026-11). Test:
+  `sec_nul_paths_both_backends.strada`.
+  Not covered: functions whose runtime entry takes `const char *`
+  (`socket_client`, `socket_server_host`, `udp_sendto`): generated code has
+  already cut the host name there.
+- **argv is built before `fork`** (`strada_argv_build`): `system_argv` used to
+  convert the arguments (which can run overload/tie code, and allocates) in
+  the child.
+- **`"abc" x N`** with `len * N == SIZE_MAX` allocated nothing and wrote
+  N copies (heap overflow). A result over 4 GB is a catchable error.
+- **`sprintf("%vd")` with no argument left** read past an empty string (the
+  length was uninitialized).
+- **`substr` of an overloaded/tied value** freed its temporary copy without
+  dropping it from the UTF-8 cursor cache (`substr_tmp_free`).
+- **`core::fread($fh, N)`** grows its buffer as it reads (it allocated N + 1
+  first: a length from a record header ended the process). VM too.
+- **`core::pclose`**: 128 + signal for a signalled child (it was 0).
+- **`getsockname`/`getpeername`**: addr "" and port 0 for a family that is not
+  IPv4/IPv6 (a Unix socket's path bytes, or stack bytes, were decoded as an
+  IPv4 address). Ports outside 0..65535 are refused (they wrapped).
+- **Brace expansion** counts every result against its 65536 cap ("{a,b}" 28
+  times ran for minutes).
+- **`core::random_bytes(n)`** with n > 1024 returned "": now up to 1 MiB, an
+  error above.
+- **Operands freed by another operand's code.** A tied scalar's FETCH or an
+  object's overload runs Strada code, which can assign the variable another
+  operand was read from; the runtime then read the freed value. Runtime
+  operations with two or more values pin them for the call when one can run
+  code (`SV_RUNS_CODE`, `sv_pin`; the public function is a small front for
+  `NAME__g`): `strada_concat_sv`, `strada_sv_strcmp`, `strada_index_sv2`,
+  `strada_rindex_sv`, `strada_byte_index`, `strada_substr_replace`, sprintf,
+  `strada_nsort` (sorts a copy), `strada_print_fh`/`say_fh`/`print_list` (the
+  handle), and the plain forms of hash access by a key with metadata:
+  `$h{$k}` read, `$h{$k} = v`, `exists`, `delete` (`STRADA_KEY_HAS_META` in
+  the header wrappers -> `strada_hv_*_sv_guard`, which converts the key first;
+  the access then applies to the hash the caller passed, so a store is lost
+  if the key's code replaced the variable, where Perl stores into the new
+  hash). **Not fixed:** the same pattern wherever the CALLER holds the
+  borrowed value: generated code keeps an operand in a C local while a later
+  operand is converted (`$a[$obj]`, `$x . $obj` in a program with overloads,
+  `split`, `x`, hash slices), and the lvalue forms of hash access
+  (`$h{$obj}{k} = v`, `$h{$obj}++`, `$h{$obj} += n`, `push(@{$h{$obj}}, v)`)
+  return a slot inside a hash only the caller can keep alive. All of these
+  need the program's own overload/tie code to reassign an operand of the
+  expression it is called from; a plain function call in an operand is
+  already safe. Fixing them means holding borrowed operands in generated
+  code, in programs that use overloads or tie.
+- **Known, not changed:** descriptors are not close-on-exec (a child run by
+  `system`/`qx` inherits open files and sockets; Perl sets it above fd 2);
+  hash keys use unkeyed djb2 (collision DoS; the compiler emits precomputed
+  hashes); a range loop ending at INT64_MAX never ends; `unpack("w")` is
+  quadratic in the length of one number; sprintf/pack parse a count in the
+  FORMAT with `int` arithmetic (needs an attacker-written format).
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

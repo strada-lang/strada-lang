@@ -1,0 +1,28 @@
+# EXPECT: pclose 137 3 | port undef undef | unix [] 0 [] 0 | brace 65536 fast
+# - core::pclose() reported a child ended by a signal as exit status 0. It
+#   now gives 128 + signal, as core::system_argv does.
+# - A port outside 0..65535 was taken modulo 65536: socket_server(83967)
+#   listened on 18431. It is refused.
+# - getsockname()/getpeername() decoded every address that is not IPv6 as
+#   IPv4: for a Unix socket the "address" and "port" were bytes of its path,
+#   or of the stack for an unbound one. Such a socket now has addr "" port 0.
+# - Brace expansion stops at its 65536-result cap; "{a,b}" 24 times took
+#   seconds and 28 times minutes, because only complete results were counted.
+func main() int {
+    my scalar $p1 = core::popen("kill -9 \$\$", "r");
+    my scalar $p2 = core::popen("exit 3", "r");
+    my str $s1 = "pclose " . core::pclose($p1) . " " . core::pclose($p2);
+    my scalar $srv = core::socket_server(83967);
+    my scalar $udp = core::udp_server(83968);
+    my str $s2 = "port " . (defined($srv) ? "bound" : "undef") . " " . (defined($udp) ? "bound" : "undef");
+    my scalar $pair = core::socketpair();
+    my scalar $n1 = core::getsockname($pair->[0]);
+    my scalar $n2 = core::getpeername($pair->[0]);
+    my str $s3 = "unix [" . $n1->{"addr"} . "] " . $n1->{"port"} . " [" . $n2->{"addr"} . "] " . $n2->{"port"};
+    my num $t0 = core::mono_ms();
+    my array @g = core::glob("/nonexistent_strada_sec/" . ("{a,b}" x 30));
+    my num $ms = core::mono_ms() - $t0;
+    my str $s4 = "brace " . scalar(@g) . " " . ($ms < 5000 ? "fast" : "slow " . $ms);
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4);
+    return 0;
+}

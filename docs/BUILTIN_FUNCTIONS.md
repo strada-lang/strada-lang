@@ -195,10 +195,10 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::fork()` | `→ int` | fork(2); returns child pid in parent, 0 in child, -1 on error. |
 | `core::exec(cmd)` | `str → int` | Replaces the current process with `/bin/sh -c cmd`; returns -1 only if the exec fails. |
 | `core::system(cmd)` | `str → int` | Shell-out via /bin/sh -c; returns the raw wait status (exit code is `core::exit_status($st)` or `$st >> 8`). |
-| `core::system_argv(prog, \@argv)` | `str, array → int` | Run `prog` with an argv array (no shell; `argv[0]` is the program name). Returns the exit code directly. |
+| `core::system_argv(prog, \@argv)` | `str, array → int` | Run `prog` with an argv array (no shell; `argv[0]` is the program name). Returns the exit code directly. A program or argument that holds a NUL byte is refused (-1, EINVAL), as is such a command, name or value given to `system`, `exec`, `qx`, `popen`, `setenv`, `getenv`, `glob`, `mkstemp`, `dl_open` and `gethostbyname`. |
 | `core::wait()` | `→ int` | wait(2): blocks until any child exits; returns its pid, or -1 when there are no children. |
 | `core::waitpid(pid, flags)` | `int, int → int` | waitpid(2), but returns the child's raw exit **status** (exit code is `($st >> 8) & 255`), not its pid. With `flags` = 1 (WNOHANG) returns 0 while the child is still running; -1 on error. Use `core::wait()` to learn which child exited. |
-| `core::kill(pid, sig)` | `int, int → int` | kill(2): send signal number `sig` to `pid`; 0 on success. |
+| `core::kill(pid, sig)` | `int, int → int` | kill(2): send signal number `sig` to `pid`; 0 on success. `pid` must be a whole number (negative: a process group); anything else is refused (-1, EINVAL). |
 | `core::killpg(pgid, sig)` | `int, int → int` | killpg(2). |
 | `core::exit(code)` | `int → void` | Run END blocks then exit(code). |
 | `core::_exit(code)` | `int → void` | _exit(2): leaves at once. END blocks and destructors do not run and buffered output is not written. For a forked child that must not repeat the parent's cleanup (see `Parallel::Fork`). |
@@ -231,17 +231,17 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 |---|---|---|
 | `core::getuid()` | `→ int` | Real user id. |
 | `core::geteuid()` | `→ int` | Effective user id. |
-| `core::setuid(uid)` | `int → int` | setuid(2). |
+| `core::setuid(uid)` | `int → int` | setuid(2). An id must be a whole number: a name, `""`, undef, a fraction or a value that does not fit is refused (-1, errno EINVAL) without calling the system. The same holds for every uid/gid argument below and for `chown`. |
 | `core::seteuid(uid)` | `int → int` | seteuid(2). |
-| `core::setreuid(real, eff)` | `int, int → int` | setreuid(2). |
+| `core::setreuid(real, eff)` | `int, int → int` | setreuid(2). -1 leaves an id unchanged. |
 | `core::getgid()` | `→ int` | Real group id. |
 | `core::getegid()` | `→ int` | Effective group id. |
 | `core::setgid(gid)` | `int → int` | setgid(2). |
 | `core::setegid(gid)` | `int → int` | setegid(2). |
-| `core::setregid(real, eff)` | `int, int → int` | setregid(2). |
+| `core::setregid(real, eff)` | `int, int → int` | setregid(2). -1 leaves an id unchanged. |
 | `core::getgroups()` | `→ array` | Supplementary groups. |
 | `core::initgroups(user, gid)` | `str, int → int` | initgroups(3): set the supplementary groups of `user` (call before `setgid`/`setuid` when dropping root). 0 / -1. |
-| `core::setgroups(\@gids)` | `array → int` | setgroups(2). `core::setgroups([])` clears the supplementary groups. 0 / -1. |
+| `core::setgroups(\@gids)` | `array → int` | setgroups(2). `core::setgroups([])` clears the supplementary groups; an argument that is not an array, or an element that is not a group id, is refused (-1, EINVAL). 0 / -1. |
 | `core::getpwuid(uid)` | `int → hash` | Password entry by uid: `name`, `passwd`, `uid`, `gid`, `gecos`, `dir`, `shell`. |
 | `core::getpwnam(name)` | `str → hash` | Password entry by name (same keys). |
 | `core::getgrgid(gid)` | `int → hash` | Group entry by gid: `name`, `passwd`, `gid`, `members`. |
@@ -285,7 +285,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::pipe()` | `→ array` | Returns [read_fd, write_fd]. |
 | `core::socketpair()` | `→ array` | Connected Unix stream sockets as [fd0, fd1]; both ends read and write (`core::read_fd` / `core::write_fd`). undef on error. |
 | `core::popen(cmd, mode)` | `str, str → scalar` | popen(3); returns a filehandle. |
-| `core::pclose(fh)` | `scalar → int` | pclose(3). |
+| `core::pclose(fh)` | `scalar → int` | pclose(3): the command's exit status, 128 + N when signal N ended it, -1 on error. |
 | `core::tmpfile()` | `→ scalar` | tmpfile(3) — auto-deleted filehandle. |
 | `core::mkstemp(template)` | `str → array` | mkstemp(3); returns [fd, actual_path]. |
 | `core::mkdtemp(template)` | `str → str` | mkdtemp(3); returns path. |
@@ -329,7 +329,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::mkfifo(path, mode)` | `str, int → int` | mkfifo(3): create a named pipe. 0 / -1. |
 | `core::chmod(path, mode)` | `str, int → int` | chmod(2). |
 | `core::fchmod(fd, mode)` | `int, int → int` | fchmod(2). |
-| `core::chown(path, uid, gid)` | `str, int, int → int` | chown(2). |
+| `core::chown(path, uid, gid)` | `str, int, int → int` | chown(2). -1 leaves an id unchanged; any other value that is not an id is refused (-1, EINVAL). |
 | `core::fchown(fd, uid, gid)` | `int, int, int → int` | fchown(2). |
 | `core::lchown(path, uid, gid)` | `str, int, int → int` | lchown(2). |
 | `core::access(path, mode)` | `str, int → int` | access(2). |
@@ -376,7 +376,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | Function | Signature | Description |
 |---|---|---|
 | `core::socket_client(host, port)` | `str, int → scalar` | TCP connect. |
-| `core::socket_server(port)` | `int → scalar` | TCP listen socket on every address (use `socket_server_host` to bind one). |
+| `core::socket_server(port)` | `int → scalar` | TCP listen socket on every address (use `socket_server_host` to bind one). A port outside 0..65535 is refused (undef) by every socket call. |
 | `core::socket_server_backlog(port, backlog)` | `int, int → scalar` | TCP listen with explicit backlog. |
 | `core::socket_server_host(host, port, backlog)` | `str, int, int → scalar` | TCP listen bound to `host`. `""`/`"*"`/`"::"` → dual-stack; `"0.0.0.0"` → IPv4 wildcard; literal → its family. IPv6-aware. |
 | `core::socket_accept(srv)` | `scalar → scalar` | Accept a connection (IPv6/IPv4). |
@@ -388,7 +388,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::socket_fd(sock)` | `scalar → int` | Underlying fd. |
 | `core::socket_set_nonblocking(sock, on)` | `scalar, int → int` | Set (1) or clear (0) O_NONBLOCK; 0 on success. |
 | `core::shutdown(fd, how)` | `int, int → int` | shutdown(2) on a socket fd (`core::socket_fd($sock)`); how ∈ {0,1,2}. |
-| `core::getsockname(fd)` | `int → hash` | Local address of a socket fd: hash with `addr`, `port`. |
+| `core::getsockname(fd)` | `int → hash` | Local address of a socket fd: hash with `addr`, `port` (`""` and 0 for a socket that is not IPv4 or IPv6, such as a Unix socket). |
 | `core::getpeername(fd)` | `int → hash` | Remote address of a socket fd: hash with `addr`, `port`. |
 | `core::getsockopt(fd, level, opt)` | `int, int, int → int` | getsockopt(2) on a socket fd. |
 | `core::setsockopt(fd, level, opt, val)` | `int, int, int, scalar → int` | setsockopt(2). A non-numeric `val` is the raw option bytes (Perl): `core::pack("qq", $sec, $usec)` for `SO_RCVTIMEO`/`SO_SNDTIMEO`, `core::pack("ii", 1, $secs)` for `SO_LINGER`. |
@@ -503,8 +503,8 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::set_byte(s, pos, val)` | `str, int, int → str` | Return s with byte at pos replaced. |
 | `core::read_byte(fd)` | `int → int` | Read one byte from a file descriptor. |
 | `core::hex(s)` | `str → int` | Parse hex string. |
-| `core::random_bytes(n)` | `int → str` | Cryptographic random bytes. |
-| `core::random_bytes_hex(n)` | `int → str` | Random bytes as hex. |
+| `core::random_bytes(n)` | `int → str` | Cryptographic random bytes, up to 1048576; more is an error. |
+| `core::random_bytes_hex(n)` | `int → str` | Random bytes as hex (2n characters), up to 1048576 bytes; more is an error. |
 | `core::uuid()` | `→ str` | Random (version 4) UUID, lower-case. |
 | `core::crc32(data)` | `str → int` | CRC-32 of the bytes (the zlib/PNG polynomial), 0 to 4294967295. |
 | `core::strerror(errno)` | `int → str` | Errno → message. |

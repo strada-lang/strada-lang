@@ -1,0 +1,81 @@
+# EXPECT: hello!_world | eq lt | 3 3 | aZZdef | A:B arg1:B:7 | 5 | 0 def ex 0 | pq
+# VM-SKIP: about value lifetimes in the compiled runtime; VM values are garbage collected
+# An operand whose string or number value runs Strada code (an object with an
+# overload, a tied scalar) can, in that code, assign the variable another
+# operand of the same operation was read from. The runtime still held the old
+# value, now freed, and read it: garbage output, or a crash. Each runtime
+# operation that takes two or more values now keeps them alive for the call
+# when one of them can run code: concatenation, string comparison,
+# index/rindex, 4-argument substr, sprintf, nsort, print/say to a handle,
+# and hash access with such a value as the key.
+package M;
+func new($val, $cb) { my %h = ("val" => $val, "cb" => $cb); return bless(\%h, "M"); }
+func as_str($self) { my $fn = $self->{"cb"}; if (defined($fn)) { $fn->(); } return $self->{"val"}; }
+func as_num($self) { my $fn = $self->{"cb"}; if (defined($fn)) { $fn->(); } return 7; }
+use overload '""' => "as_str", "0+" => "as_num";
+package T;
+func TIESCALAR($class, $cb) { my %h = ("cb" => $cb); return bless(\%h, "T"); }
+func FETCH($self) { my $fn = $self->{"cb"}; $fn->(); return "_world"; }
+func STORE($self, $v) { }
+package main;
+func main() int {
+    my str $base = "hello" . "!";
+    my scalar $t;
+    tie($t, "T", func () { $base = "wiped" . "x"; });
+    my str $s1 = $base . $t;
+
+    my str $x = "abc" . "d";
+    my scalar $m1 = M::new("abcd", func () { $x = "zz" . "z"; });
+    my str $y = "abc" . "c";
+    my scalar $m2 = M::new("abcd", func () { $y = "zz" . "z"; });
+    my str $s2 = ($x eq $m1 ? "eq" : "ne") . " " . ($y lt $m2 ? "lt" : "ge");
+
+    my str $hay = "abcXYZ" . "q";
+    my scalar $mi = M::new("XYZ", func () { $hay = "gone" . "x"; });
+    my str $h2 = "abcXYZ" . "q";
+    my scalar $mr = M::new("XYZ", func () { $h2 = "gone" . "x"; });
+    my str $s3 = index($hay, $mi) . " " . rindex($h2, $mr);
+
+    my str $sub = "abcdef";
+    my scalar $ms = M::new("ZZ", func () { $sub = "short" . "x"; });
+    substr($sub, 1, 2, $ms);
+    my str $s4 = $sub;
+
+    my str $fmt = "%s:%s" . "";
+    my scalar $mf = M::new("B", func () { $fmt = "changed" . "x"; });
+    my str $arg = "arg" . "1";
+    my scalar $ma = M::new("B", func () { $arg = "zap" . "x"; });
+    my str $s5 = sprintf($fmt, "A", $mf) . " " . sprintf("%s:%s:%d", $arg, $ma, $ma);
+
+    my array @arr = ();
+    push(@arr, 9);
+    push(@arr, M::new("7", func () { @arr = (); }));
+    push(@arr, 1); push(@arr, 5); push(@arr, 3);
+    my array @sorted = nsort(@arr);
+    my str $s6 = "" . scalar(@sorted);
+
+    my hash %h = ();
+    my scalar $k1 = M::new("key", func () { %h = (); });
+    $h{$k1} = "v" . "1";
+    my hash %g = ("n5" => "five" . "!");
+    my scalar $k2 = M::new("n5", func () { %g = (); });
+    my str $d = defined($g{$k2}) ? "def" : "undef";
+    my hash %e = ("n5" => 1);
+    my scalar $k3 = M::new("n5", func () { %e = (); });
+    my str $ex = exists($e{$k3}) ? "ex" : "nex";
+    my hash %dl = ("n5" => 1);
+    my scalar $k4 = M::new("n5", func () { %dl = (); });
+    delete($dl{$k4});
+    my str $s7 = scalar(keys(%h)) . " " . $d . " " . $ex . " " . scalar(keys(%dl));
+
+    my str $path = "/tmp/strada_sec_print_" . core::getpid();
+    my scalar $fh = core::open($path, "w");
+    my scalar $mp = M::new("q", func () { $fh = undef; });
+    print($fh, "p", $mp);
+    $fh = undef;
+    my str $s8 = core::slurp($path);
+    core::unlink($path);
+
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $s7 . " | " . $s8);
+    return 0;
+}

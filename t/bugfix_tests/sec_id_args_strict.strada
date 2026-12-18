@@ -1,0 +1,32 @@
+# EXPECT: ids -1 -1 -1 -1 -1 -1 -1 | pair -1 -1 | chown -1 -1 -1 22 | groups -1 -1 -1 | kill -1 -1 -1 22 | ok 0 0 0 0
+# A user, group or process id must be a whole number. A name ("nobody"), "",
+# undef or 2**32 went through strada_to_int and became 0: setuid("nobody")
+# in a root daemon was setuid(0) and returned success, kill("abc", SIG) was
+# kill(0, SIG) (the caller's own process group) and kill(4294967295, SIG)
+# was kill(-1, SIG). Such a value is now refused: -1 with errno EINVAL (22),
+# and the system call is not made. setgroups() of something that is not an
+# array was setgroups(0, NULL), which drops every supplementary group.
+func main() int {
+    my str $s1 = "ids " . core::setuid("nobody") . " " . core::setuid("") . " " . core::setuid(undef)
+        . " " . core::setuid(4294967296) . " " . core::setuid(1.5) . " " . core::setuid("65534x")
+        . " " . core::setgid("nogroup");
+    my str $s2 = "pair " . core::setreuid("nobody", "nobody") . " " . core::setregid("nogroup", 4294967296);
+    my str $path = "/tmp/strada_sec_id_" . core::getpid();
+    core::spew($path, "x");
+    my int $c1 = core::chown($path, "nobody", "nogroup");
+    my int $e1 = core::errno();
+    my str $s3 = "chown " . $c1 . " " . core::lchown($path, "www-data", 4294967296) . " "
+        . core::chown($path, undef, -1) . " " . $e1;
+    my array @bad = ("nogroup", 1);
+    my str $s4 = "groups " . core::setgroups(\@bad) . " " . core::setgroups(undef) . " " . core::initgroups("nobody", "nogroup");
+    my int $k1 = core::kill("abc", 0);
+    my int $e2 = core::errno();
+    my str $s5 = "kill " . $k1 . " " . core::kill(4294967295, 0) . " " . core::kill(undef, 0) . " " . $e2;
+    # what must keep working: -1 means "leave unchanged", a digit string is a number
+    # white space around the digits too (a pid read from a pid file)
+    my str $s6 = "ok " . core::chown($path, -1, -1) . " " . core::kill("" . core::getpid(), 0)
+        . " " . core::kill(" " . core::getpid() . "\n", 0) . " " . core::kill(core::getpid() + 0.0, 0);
+    core::unlink($path);
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6);
+    return 0;
+}

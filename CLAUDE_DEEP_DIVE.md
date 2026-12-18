@@ -3641,3 +3641,32 @@ runtime functions are no longer inlined into it. Turning LTO off for these
 programs instead would be slower for large ones (Cannoli 157 s with LTO, 189
 s without), since one gcc process compiles the whole program. Numbers in
 CLAUDE.md. Test: `t/native_runtime_link_test/run.sh`.
+
+## Runtime security audit (2026-12-18)
+
+See CLAUDE.md "Runtime security audit (2026-12-18)" for the list. Notes for
+runtime work:
+
+- **Sanitizer harness.** Build the runtime with `-fsanitize=address,undefined
+  -O1 -g` and the same `-D` flags as the Makefile rule, compile the program
+  with `stradac --no-pool prog.strada prog.c` and link the two. Without
+  `--no-pool` the SV, string, hash and array pools reuse freed blocks and
+  ASan sees nothing.
+- **System arguments.** A new runtime function that hands a string to libc
+  takes it through `strada_sys_str_arg` (owned plain string, NULL + EINVAL on
+  a NUL byte) or `strada_path_buf` (paths). The usual shape is a small front
+  that converts and calls the unchanged body, renamed `NAME__n`. An id or pid
+  goes through `strada_sys_int_arg` / `strada_id_arg`, never `strada_to_int`.
+- **`strada_die` formats nothing**: the format is the message unless it is
+  exactly `"%s"`. Build the text with `snprintf` first.
+- **Operand pins.** `SV_RUNS_CODE(sv)` is "has metadata and is tied or
+  blessed". A runtime function that reads one value, then converts another
+  that may run code, must hold the first: `int cm = strada_cleanup_mark();
+  sv_pin(a); ...; strada_cleanup_drain_to(cm);`, only on that branch. A
+  container that the code may empty in place (an array being sorted) needs a
+  copy, not a pin.
+- **VM.** `qx`, `system`, `exec`, `getenv`, `setenv` and `fread` are the VM's
+  own code (`vm_exec_builtin`); the id functions, `popen`, `glob`, sockets and
+  the rest reach the runtime through the generic bridge. `x` in the VM has
+  its own 256 MB limit, reported on stderr.
+

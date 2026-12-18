@@ -3424,6 +3424,14 @@ static int vm_path_has_nul(VMValue v) {
     const char *np = vm_bytes_view(v, nb, sizeof(nb), &nl);
     return np && nl > 0 && memchr(np, 0, nl) != NULL;
 }
+/* A path for a file system call: "" (so the call fails, errno ENOENT) when
+ * its bytes contain a NUL, as strada_path_buf in the runtime. The file tests,
+ * slurp, unlink, mkdir, rename and the others used vm_to_cstr and so worked
+ * on the part before the NUL ("evil.sh\0.png" passed a .png check). */
+static const char *vm_path_cstr(VMValue v, char *buf, size_t bufsz) {
+    if (vm_path_has_nul(v)) { errno = ENOENT; return ""; }
+    return vm_to_cstr(v, buf, bufsz);
+}
 
 /* The runtime's sprintf under a try frame; NULL if it threw. Kept out of
  * vm_sprintf so that function has no setjmp (see vm_substr_replace_guarded). */
@@ -7999,6 +8007,28 @@ static int vm_list_keys_stringify(VM *vm, VMArray *a) {
 /* How vm_exec_builtin converts a blessed argument in a program with
  * overloads: 0 = passed as is, 1 = numified (0+), 2 = stringified (""),
  * 3 = abs() (the "abs" / "-" overloads). */
+/* A command, variable name or value on its way to the C library: C stops at
+ * a NUL byte, so "ls\0; rm x" would run "ls" (see strada_sys_str_arg in the
+ * runtime). The VM's own handlers refuse such a string. */
+static int vm_str_has_nul(VMValue v) {
+    if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STR) {
+        VMString *s = VM_AS_STR(v);
+        return s->len > 0 && memchr(s->data, 0, s->len) != NULL;
+    }
+    if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STRBUF) {
+        return VM_AS_STRBUF(v)->len > 0 && memchr(VM_AS_STRBUF(v)->data, 0, VM_AS_STRBUF(v)->len) != NULL;
+    }
+    return 0;
+}
+/* The C string of a command or value. A string is used where it is; a number
+ * is formatted into a copy, which the caller frees through *owned. */
+static const char *vm_cmd_cstr(VMValue v, char **owned) {
+    char b[128];
+    *owned = NULL;
+    const char *s = vm_to_cstr(v, b, sizeof(b));
+    if (s == b) { *owned = strdup(b); return *owned ? *owned : ""; }
+    return s ? s : "";
+}
 static int vm_builtin_ov_kind(uint16_t bid) {
     if (bid >= VM_GENERIC_BID_BASE) {
         int gidx = bid - VM_GENERIC_BID_BASE;
@@ -8036,6 +8066,8 @@ static int vm_builtin_ov_kind(uint16_t bid) {
     case BUILTIN_CORE_QUOTEMETA: case BUILTIN_CORE_FNMATCH: case BUILTIN_CORE_FILE_EXT:
     case BUILTIN_STR_INDEX_3: case BUILTIN_STR_REPLACE_PLAIN: case BUILTIN_STR_REPLACE_FIRST:
     case BUILTIN_REGEX_REPLACE: case BUILTIN_REGEX_REPLACE_ALL: case BUILTIN_REGEX_SUBST:
+    case BUILTIN_CORE_QX: case BUILTIN_CORE_SYSTEM: case BUILTIN_CORE_EXEC:
+    case BUILTIN_CORE_GETENV: case BUILTIN_CORE_SETENV:
         return 2;
     default:
         return 0;
@@ -8597,12 +8629,25 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         if (n <= 0) {
                             SP_PUSH(vm_str(""));
                         } else {
-                            size_t want = (size_t)n;
-                            char *buf = malloc(want + 1);
+                            /* the buffer grows with what was read: a huge length
+                             * (from a record header) is not allocated up front */
+                            size_t want = (size_t)n, cap = want < 65536 ? want : 65536, got = 0;
+                            char *buf = malloc(cap + 1);
+                            while (buf) {
+                                size_t r = fread(buf + got, 1, cap - got, (FILE*)fh->fp);
+                                got += r;
+                                if (got >= want || r == 0) break;
+                                if (got == cap) {
+                                    size_t ncap = cap > want / 2 ? want : cap * 2;
+                                    char *nb = ncap < (size_t)UINT32_MAX ? realloc(buf, ncap + 1) : NULL;
+                                    if (!nb) { free(buf); buf = NULL; break; }
+                                    buf = nb;
+                                    cap = ncap;
+                                }
+                            }
                             if (!buf) {
                                 SP_PUSH(VM_UNDEF_VAL);
                             } else {
-                                size_t got = fread(buf, 1, want, (FILE*)fh->fp);
                                 buf[got] = '\0';
                                 SP_PUSH(VM_MAKE_STR_N(buf, got));
                                 free(buf);
@@ -8629,7 +8674,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_SLURP: {
             if (argc >= 1) {
                 char fbuf[256];
-                const char *path = vm_to_cstr(args[0], fbuf, 256);
+                const char *path = vm_path_cstr(args[0], fbuf, 256);
                 FILE *fp = fopen(path, "rb");
                 if (fp) {
                     struct stat st;
@@ -8702,7 +8747,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (argc >= 2 && !vm_path_has_nul(args[0])) {
                 char fbuf[256], dbuf[64];
                 size_t dlen = 0;
-                const char *path = vm_to_cstr(args[0], fbuf, sizeof(fbuf));
+                const char *path = vm_path_cstr(args[0], fbuf, sizeof(fbuf));
                 const char *data = vm_bytes_view(args[1], dbuf, sizeof(dbuf), &dlen);
                 FILE *fp = fopen(path, "wb");
                 if (fp) {
@@ -8714,9 +8759,12 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_QX: {
-            if (argc >= 1) {
-                char cbuf[1024];
-                const char *cmd = vm_to_cstr(args[0], cbuf, 1024);
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                errno = EINVAL;
+                SP_PUSH(vm_str(""));
+            } else if (argc >= 1) {
+                char *cmd_owned = NULL;
+                const char *cmd = vm_cmd_cstr(args[0], &cmd_owned);
                 int _prev_safe = vm_worker_enter_safe(vm);
                 strada_gil_release();   /* runs as long as the command does */
                 FILE *fp = popen(cmd, "r");
@@ -8740,6 +8788,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
                 strada_gil_acquire();
                 vm_worker_leave_safe(vm, _prev_safe);
+                free(cmd_owned);
                 if (out) {
                     SP_PUSH(VM_MAKE_STR_N(out, total));
                     free(out);
@@ -8750,20 +8799,27 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_SYSTEM: {
-            if (argc >= 1) {
-                char cbuf[1024];
-                const char *cmd = vm_to_cstr(args[0], cbuf, 1024);
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                errno = EINVAL;
+                SP_PUSH(VM_MAKE_INT(-1));
+            } else if (argc >= 1) {
+                char *cmd_owned = NULL;
+                const char *cmd = vm_cmd_cstr(args[0], &cmd_owned);
                 int _prev_safe = vm_worker_enter_safe(vm);
                 strada_gil_release();
                 int rc = system(cmd);
                 strada_gil_acquire();
                 vm_worker_leave_safe(vm, _prev_safe);
+                free(cmd_owned);
                 SP_PUSH(VM_MAKE_INT(WEXITSTATUS(rc)));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
         case BUILTIN_CORE_GETENV: {
-            if (argc >= 1) {
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                errno = EINVAL;
+                SP_PUSH(VM_UNDEF_VAL);
+            } else if (argc >= 1) {
                 char nbuf[256];
                 const char *name = vm_to_cstr(args[0], nbuf, 256);
                 char *val = getenv(name);
@@ -8772,13 +8828,19 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_SETENV: {
-            if (argc >= 2) {
-                char nbuf[256], vbuf[256];
+            /* 0 / -1 as compiled (it was undef); the value is not cut at 255 bytes */
+            if (argc >= 2 && (vm_str_has_nul(args[0]) || vm_str_has_nul(args[1]))) {
+                errno = EINVAL;
+                SP_PUSH(VM_MAKE_INT(-1));
+            } else if (argc >= 2) {
+                char nbuf[256];
                 const char *name = vm_to_cstr(args[0], nbuf, 256);
-                const char *val = vm_to_cstr(args[1], vbuf, 256);
-                setenv(name, val, 1);
-            }
-            SP_PUSH(VM_UNDEF_VAL);
+                char *val_owned = NULL;
+                const char *val = vm_cmd_cstr(args[1], &val_owned);
+                int rc = setenv(name, val, 1);
+                free(val_owned);
+                SP_PUSH(VM_MAKE_INT(rc));
+            } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
         case BUILTIN_CORE_TIME: {
@@ -10216,7 +10278,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_FILE_EXISTS: {
             if (argc >= 1) {
                 char buf[512];
-                const char *path = vm_to_cstr(args[0], buf, 512);
+                const char *path = vm_path_cstr(args[0], buf, 512);
                 SP_PUSH(VM_MAKE_INT(access(path, F_OK) == 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
@@ -10224,7 +10286,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_UNLINK: {
             if (argc >= 1) {
                 char buf[512];
-                const char *path = vm_to_cstr(args[0], buf, 512);
+                const char *path = vm_path_cstr(args[0], buf, 512);
                 SP_PUSH(VM_MAKE_INT(unlink(path)));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
@@ -10234,7 +10296,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_FILE_TEST_D: {
             if (argc >= 1) {
                 char buf[512];
-                const char *path = vm_to_cstr(args[0], buf, 512);
+                const char *path = vm_path_cstr(args[0], buf, 512);
                 struct stat st;
                 SP_PUSH(VM_MAKE_INT(stat(path, &st) == 0 && S_ISDIR(st.st_mode)));
             } else SP_PUSH(VM_MAKE_INT(0));
@@ -10269,7 +10331,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_FILE_TEST_F: {
             if (argc >= 1) {
                 char buf[512];
-                const char *path = vm_to_cstr(args[0], buf, 512);
+                const char *path = vm_path_cstr(args[0], buf, 512);
                 struct stat st;
                 SP_PUSH(VM_MAKE_INT(stat(path, &st) == 0 && S_ISREG(st.st_mode)));
             } else SP_PUSH(VM_MAKE_INT(0));
@@ -10659,7 +10721,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_CHDIR: {
             if (argc >= 1) {
                 char buf[512];
-                SP_PUSH(VM_MAKE_INT(chdir(vm_to_cstr(args[0], buf, 512))));
+                SP_PUSH(VM_MAKE_INT(chdir(vm_path_cstr(args[0], buf, 512))));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
@@ -10673,21 +10735,21 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (argc >= 1) {
                 char buf[512];
                 mode_t mode = argc >= 2 ? (mode_t)vm_to_int(args[1]) : 0755;
-                SP_PUSH(VM_MAKE_INT(mkdir(vm_to_cstr(args[0], buf, 512), mode)));
+                SP_PUSH(VM_MAKE_INT(mkdir(vm_path_cstr(args[0], buf, 512), mode)));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
         case BUILTIN_CORE_RMDIR: {
             if (argc >= 1) {
                 char buf[512];
-                SP_PUSH(VM_MAKE_INT(rmdir(vm_to_cstr(args[0], buf, 512))));
+                SP_PUSH(VM_MAKE_INT(rmdir(vm_path_cstr(args[0], buf, 512))));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
         case BUILTIN_CORE_RENAME: {
             if (argc >= 2) {
                 char obuf[512], nbuf[512];
-                SP_PUSH(VM_MAKE_INT(rename(vm_to_cstr(args[0], obuf, 512), vm_to_cstr(args[1], nbuf, 512))));
+                SP_PUSH(VM_MAKE_INT(rename(vm_path_cstr(args[0], obuf, 512), vm_path_cstr(args[1], nbuf, 512))));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
@@ -10729,14 +10791,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_CHMOD: {
             if (argc >= 2) {
                 char buf[512];
-                SP_PUSH(VM_MAKE_INT(chmod(vm_to_cstr(args[0], buf, 512), (mode_t)vm_to_int(args[1]))));
+                SP_PUSH(VM_MAKE_INT(chmod(vm_path_cstr(args[0], buf, 512), (mode_t)vm_to_int(args[1]))));
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }
         case BUILTIN_CORE_READDIR: {
             if (argc >= 1) {
                 char buf[512];
-                const char *path = vm_to_cstr(args[0], buf, 512);
+                const char *path = vm_path_cstr(args[0], buf, 512);
                 DIR *d = opendir(path);
                 VMArray *entries = vm_array_new(32);
                 if (d) {
@@ -10833,7 +10895,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (argc >= 1) {
                 char buf[512];
                 char resolved[PATH_MAX];
-                char *rp = realpath(vm_to_cstr(args[0], buf, 512), resolved);
+                char *rp = realpath(vm_path_cstr(args[0], buf, 512), resolved);
                 SP_PUSH(rp ? vm_str(rp) : VM_UNDEF_VAL);
             } else SP_PUSH(VM_UNDEF_VAL);
             break;
@@ -10841,21 +10903,21 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_LINK: {
             if (argc >= 2) {
                 char obuf[512], nbuf[512];
-                SP_PUSH(VM_MAKE_INT(link(vm_to_cstr(args[0], obuf, 512), vm_to_cstr(args[1], nbuf, 512)) == 0 ? 1 : 0));
+                SP_PUSH(VM_MAKE_INT(link(vm_path_cstr(args[0], obuf, 512), vm_path_cstr(args[1], nbuf, 512)) == 0 ? 1 : 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
         }
         case BUILTIN_CORE_SYMLINK: {
             if (argc >= 2) {
                 char obuf[512], nbuf[512];
-                SP_PUSH(VM_MAKE_INT(symlink(vm_to_cstr(args[0], obuf, 512), vm_to_cstr(args[1], nbuf, 512)) == 0 ? 1 : 0));
+                SP_PUSH(VM_MAKE_INT(symlink(vm_path_cstr(args[0], obuf, 512), vm_path_cstr(args[1], nbuf, 512)) == 0 ? 1 : 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
         }
         case BUILTIN_CORE_READLINK: {
             if (argc >= 1) {
                 char buf[512], rbuf[4096];
-                ssize_t len = readlink(vm_to_cstr(args[0], buf, 512), rbuf, sizeof(rbuf) - 1);
+                ssize_t len = readlink(vm_path_cstr(args[0], buf, 512), rbuf, sizeof(rbuf) - 1);
                 if (len >= 0) { rbuf[len] = '\0'; SP_PUSH(vm_str(rbuf)); }
                 else SP_PUSH(VM_UNDEF_VAL);
             } else SP_PUSH(VM_UNDEF_VAL);
@@ -11191,10 +11253,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_EXEC: {
-            if (argc >= 1) {
-                char buf[1024];
-                const char *cmd = vm_to_cstr(args[0], buf, 1024);
+            if (argc >= 1 && vm_str_has_nul(args[0])) {
+                errno = EINVAL;
+                SP_PUSH(VM_MAKE_INT(-1));
+            } else if (argc >= 1) {
+                char *cmd_owned = NULL;
+                const char *cmd = vm_cmd_cstr(args[0], &cmd_owned);
                 execlp("/bin/sh", "sh", "-c", cmd, NULL);
+                free(cmd_owned);
                 /* Only returns on error */
                 SP_PUSH(VM_MAKE_INT(-1));
             } else SP_PUSH(VM_MAKE_INT(-1));
@@ -11213,7 +11279,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_TRUNCATE: {
             if (argc >= 2) {
                 char buf[512];
-                SP_PUSH(VM_MAKE_INT(truncate(vm_to_cstr(args[0], buf, 512), (off_t)vm_to_int(args[1])) == 0 ? 1 : 0));
+                SP_PUSH(VM_MAKE_INT(truncate(vm_path_cstr(args[0], buf, 512), (off_t)vm_to_int(args[1])) == 0 ? 1 : 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
         }
@@ -11243,7 +11309,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_ACCESS: {
             if (argc >= 2) {
                 char buf[512];
-                SP_PUSH(VM_MAKE_INT(access(vm_to_cstr(args[0], buf, 512), (int)vm_to_int(args[1])) == 0 ? 1 : 0));
+                SP_PUSH(VM_MAKE_INT(access(vm_path_cstr(args[0], buf, 512), (int)vm_to_int(args[1])) == 0 ? 1 : 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
         }

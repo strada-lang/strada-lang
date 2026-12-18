@@ -3427,7 +3427,7 @@ static inline void strada_hv_delete(StradaValue *sv, const char *key) {
     strada_hash_delete(hv, key);
 }
 /* _sv inline wrappers: accept StradaValue* key directly */
-static inline void strada_hv_store_sv(StradaValue *sv, StradaValue *key, StradaValue *val) {
+static inline void strada_hv_store_sv_nk(StradaValue *sv, StradaValue *key, StradaValue *val) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { strada_tied_hash_store_sv(msv, key, val); return; }
@@ -3437,7 +3437,7 @@ static inline void strada_hv_store_sv(StradaValue *sv, StradaValue *key, StradaV
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
     strada_hash_set_sv(hv, key, val);
 }
-static inline StradaValue* strada_hv_fetch_owned_sv(StradaValue *sv, StradaValue *key) {
+static inline StradaValue* strada_hv_fetch_owned_sv_nk(StradaValue *sv, StradaValue *key) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { return strada_tied_hash_fetch_sv(msv, key); }
@@ -3446,14 +3446,14 @@ static inline StradaValue* strada_hv_fetch_owned_sv(StradaValue *sv, StradaValue
     strada_incref(result);
     return result;
 }
-static inline int strada_hv_exists_sv(StradaValue *sv, StradaValue *key) {
+static inline int strada_hv_exists_sv_nk(StradaValue *sv, StradaValue *key) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { return strada_tied_hash_exists_sv(msv, key); }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
     return strada_hash_exists_sv(hv, key);
 }
-static inline void strada_hv_delete_sv(StradaValue *sv, StradaValue *key) {
+static inline void strada_hv_delete_sv_nk(StradaValue *sv, StradaValue *key) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { strada_tied_hash_delete_sv(msv, key); return; }
@@ -3463,7 +3463,7 @@ static inline void strada_hv_delete_sv(StradaValue *sv, StradaValue *key) {
 /* Tied-aware variant of strada_hash_delete_take_sv: returns the deleted
  * value (caller owns). For tied hashes, FETCH-then-DELETE through the
  * tied vtable so user-defined DELETE handlers still fire. */
-static inline StradaValue* strada_hv_delete_take_sv(StradaValue *sv, StradaValue *key) {
+static inline StradaValue* strada_hv_delete_take_sv_nk(StradaValue *sv, StradaValue *key) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) {
@@ -3471,6 +3471,36 @@ static inline StradaValue* strada_hv_delete_take_sv(StradaValue *sv, StradaValue
     }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
     return strada_hash_delete_take_sv(hv, key);
+}
+
+
+/* A key with metadata may be a tied scalar or an object whose "" overload
+ * runs Strada code: take the guarded path (hv_key_guard in the runtime). */
+#define STRADA_KEY_HAS_META(k) (__builtin_expect((k) && !STRADA_IS_TAGGED_INT(k) && (k)->meta != NULL, 0))
+void strada_hv_store_sv_guard(StradaValue *sv, StradaValue *key, StradaValue *val);
+static inline void strada_hv_store_sv(StradaValue *sv, StradaValue *key, StradaValue *val) {
+    if (STRADA_KEY_HAS_META(key)) { strada_hv_store_sv_guard(sv, key, val); return; }
+    strada_hv_store_sv_nk(sv, key, val);
+}
+StradaValue* strada_hv_fetch_owned_sv_guard(StradaValue *sv, StradaValue *key);
+static inline StradaValue* strada_hv_fetch_owned_sv(StradaValue *sv, StradaValue *key) {
+    if (STRADA_KEY_HAS_META(key)) return strada_hv_fetch_owned_sv_guard(sv, key);
+    return strada_hv_fetch_owned_sv_nk(sv, key);
+}
+int strada_hv_exists_sv_guard(StradaValue *sv, StradaValue *key);
+static inline int strada_hv_exists_sv(StradaValue *sv, StradaValue *key) {
+    if (STRADA_KEY_HAS_META(key)) return strada_hv_exists_sv_guard(sv, key);
+    return strada_hv_exists_sv_nk(sv, key);
+}
+void strada_hv_delete_sv_guard(StradaValue *sv, StradaValue *key);
+static inline void strada_hv_delete_sv(StradaValue *sv, StradaValue *key) {
+    if (STRADA_KEY_HAS_META(key)) { strada_hv_delete_sv_guard(sv, key); return; }
+    strada_hv_delete_sv_nk(sv, key);
+}
+StradaValue* strada_hv_delete_take_sv_guard(StradaValue *sv, StradaValue *key);
+static inline StradaValue* strada_hv_delete_take_sv(StradaValue *sv, StradaValue *key) {
+    if (STRADA_KEY_HAS_META(key)) return strada_hv_delete_take_sv_guard(sv, key);
+    return strada_hv_delete_take_sv_nk(sv, key);
 }
 
 /* Concat key operations: build key from prefix + suffix in stack buffer (zero allocations) */

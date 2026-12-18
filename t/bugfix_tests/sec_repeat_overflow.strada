@@ -1,0 +1,16 @@
+# EXPECT: too-long ababab 0
+# VM-SKIP: the VM has its own 256 MB limit for x and reports it on stderr
+# "abc" x N with 3 * N == 2**64 - 1 passed the overflow test (N > SIZE_MAX /
+# len is false for an exact multiple), so the result buffer was malloc(0) and
+# the copy loop wrote the string N times past it: a heap overflow from a
+# repeat count taken from data. A result over 4 GB is now an error, raised
+# before anything is allocated.
+func main() int {
+    my str $r = "";
+    my int $n = 6148914691236517205;
+    try { my str $big = "abc" x $n; $r = "len " . length($big); } catch ($e) {
+        $r = index("" . $e, "too long") >= 0 ? "too-long" : "other: " . $e;
+    }
+    say($r . " " . ("ab" x 3) . " " . length("ab" x -5));
+    return 0;
+}

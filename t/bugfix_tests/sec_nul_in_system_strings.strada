@@ -1,0 +1,54 @@
+# EXPECT: mtime -1 | tmp undef undef | env -1 undef undef | run -1 -1 [] undef | argv -1 -1 | misc 0 undef undef | obj 0 0 -1 1 | long 306 | tied undef 0
+# C stops at a NUL byte, so a string holding one reached the system cut
+# short: "ls\0; rm x" ran "ls", "HOME\0x" read HOME, "/bin/echo\0zz" ran
+# /bin/echo. The path calls already refused such a value (strada_path_buf);
+# these did not: file_mtime, mkstemp, mkdtemp, setenv/getenv/unsetenv,
+# system, qx, popen, system_argv (program and arguments), glob, dl_open,
+# gethostbyname. They now fail (errno EINVAL) without calling out. The path
+# check itself was skipped for an object with a "" overload or a tied
+# scalar; and such a value was cut at 255 bytes as a command.
+package P;
+func new($v) { my %h = ("v" => $v); return bless(\%h, "P"); }
+func s($self) { return $self->{"v"}; }
+use overload '""' => "s";
+package TP;
+func TIESCALAR($class, $v) { my %h = ("v" => $v); return bless(\%h, "TP"); }
+func FETCH($self) { return $self->{"v"}; }
+func STORE($self, $v) { }
+package main;
+func u($v) str { return defined($v) ? "" . $v : "undef"; }
+func main() int {
+    my str $z = core::byte(0);
+    my str $dir = "/tmp/strada_sec_nul_" . core::getpid();
+    core::mkdir($dir, 448);
+    my str $real = $dir . "/real.txt";
+    core::spew($real, "x");
+    my str $s1 = "mtime " . core::file_mtime($real . $z . ".png");
+    my str $s2 = "tmp " . u(core::mkstemp($dir . "/aXXXXXX" . $z . "junk")) . " " . u(core::mkdtemp($dir . "/dXXXXXX" . $z . "junk"));
+    my str $s3 = "env " . core::setenv("STRADA_SEC_V" . $z . "X", "1") . " " . u(core::getenv("HOME" . $z . "x"))
+        . " " . u(core::getenv("STRADA_SEC_V"));
+    my scalar $ph = core::popen("true" . $z . "; false", "r");
+    my str $s4 = "run " . core::system("true" . $z . "; false") . " " . core::system("exit 0" . $z)
+        . " [" . core::qx("echo hi" . $z . "; echo there") . "] " . u($ph);
+    my array @args = ("echo", "a" . $z . "b");
+    my array @ok = ("true");
+    my str $s5 = "argv " . core::system_argv("/bin/echo", \@args) . " " . core::system_argv("/bin/true" . $z . "/nonexistent", \@ok);
+    my array @g = core::glob($dir . "/real.tx?" . $z . "zzz");
+    my str $s6 = "misc " . scalar(@g) . " " . u(core::dl_open("libm.so.6" . $z . "zzz")) . " " . u(core::gethostbyname("localhost" . $z . ".example"));
+    # an object as a path: the same rule
+    my scalar $o = P::new($real . $z . ".png");
+    my scalar $st = core::stat($o);
+    my scalar $tp;
+    tie($tp, "TP", $real . $z . ".png");
+    my scalar $tfh = core::open($tp, "r");
+    my str $s9 = "tied " . u($tfh) . " " . ((-e $tp) ? 1 : 0);
+    my str $s7 = "obj " . (core::is_file($o) ? 1 : 0) . " " . (defined($st) && scalar(keys(%{$st})) > 0 ? 1 : 0)
+        . " " . core::unlink($o) . " " . (core::is_file($real) ? 1 : 0);
+    # an object as a command: not cut at 255 bytes
+    my scalar $cmd = P::new("echo " . ("A" x 300) . "; echo TAIL");
+    my str $s8 = "long " . length(core::qx($cmd));
+    core::unlink($real);
+    core::rmdir($dir);
+    say($s1 . " | " . $s2 . " | " . $s3 . " | " . $s4 . " | " . $s5 . " | " . $s6 . " | " . $s7 . " | " . $s8 . " | " . $s9);
+    return 0;
+}
