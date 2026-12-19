@@ -2647,13 +2647,11 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     after converting it (fixed: it decides before the conversion), and
     `$v + $v` is held like any read with another operand beside it. Test:
     `sec_value_drops_itself.strada`.
-  - **Not covered.** BEGIN/END blocks and file-level initializers (no
-    release mark there). A module linked from a prebuilt `.o` (`use Foo;`
-    resolved to an artifact, `import_object`, `import_lib`): hold_mode is
-    decided per compile unit, so a module built without overloads or tie
-    holds only by the call rule even when the program it is linked into has
-    them (build it with `--hold-operands`). A name both captured and redeclared in one
-    closure. `DESTROY` run by an assignment inside the same expression.
+  - **Not covered.** (File-level initializers, prebuilt modules and DESTROY
+    in units the compiler cannot see were closed 2026-12-19: see "Fifth
+    pass" below.) An explicit `import_object` / `import_lib` /
+    `import_archive` of a unit built without `--hold-operands` in a program
+    with overloads or tie: the compiler warns, it cannot rebuild it.
     Another thread at a blocking builtin. Where code replaces a container
     mid-statement, forms other than `=` (`++`, `push`, a subscript call in
     a read, a nested chain) use the container as it was: the update goes to
@@ -2828,18 +2826,118 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     range of more than 2**26 strings is a catchable error (it returned the
     first 2**26 silently). A VM array store past INT_MAX/2 ends the process
     with a message (it was dropped silently).
-  - **Checked and not changed.** File-level initializers: no memory error
-    reproduces. What does show is evaluation order, in functions too:
+  - **Checked and not changed.** (The claim here that no memory error
+    reproduces in file-level initializers was wrong: `$va[0] eq f()` at
+    file level read freed memory. Fixed in the fifth pass.) What also shows is evaluation order, in functions too:
     `$a[0] . f()` where `f` empties `@a` gives "!" compiled (the call runs
     first, then the element is read) and the element's text in the VM and
     Perl. A thread joining itself returns undef, no leak. A throw inside a
     `c::callback` on a thread with no `try` is an uncaught exception (exit
     1). The recursion and VM value-stack limits and out-of-memory still end
-    the process (deliberate guards). Comparing a UV with an IV goes through
-    doubles on both backends (`9223372036854775808 <= 9223372036854775807`
-    is true; Perl compares exactly).
+    the process (deliberate guards). (Integer comparison through doubles
+    was fixed in the fifth pass.)
   - Tests: `vm_hash_collision_flood.strada`, `sec_hash_flood_clusters.strada`,
     `negate_string_with_nul.strada`, `range_ends_at_int_max.strada`.
+
+- **Fifth pass (2026-12-19): operand-holding gaps and exact integer
+  comparison.**
+  - **File-level initializers hold.** They run inside `main()` or the
+    library constructor, before any function's release mark exists, so
+    `my str $r = $va[0] eq f();` at file level read freed memory when `f`
+    emptied `@va` (a plain call, no overloads needed). `ginit_hold_begin` /
+    `ginit_hold_step` / `ginit_hold_end` (CodeGen.strada) scan the
+    initializers like a function body and, when one needs a hold, open a
+    block with its own mark, released after each initializer.
+  - **File-level `my` scalars are shared variables.** They are C globals
+    any function of the file can assign, but only cells, capture slots and
+    `$_` counted: `$gs eq clob()` in a function, with `clob` assigning
+    `$gs`, compared freed memory. `hold_var_shared` (which replaces the
+    direct `hold_var_ref` tests) also returns 1 for a name in
+    `file_my_vars` that no local hides (`func_locals_seen`). Not in the
+    matrix before: its victims were locals and `our` variables.
+  - **The DESTROY rule applies in hold_mode too.** An assignment or
+    removing builtin inside an expression counts as code beside the other
+    operands when a DESTROY may exist (`hold_self_unit`); a program with
+    overloads, tie or `--hold-operands` skipped that test.
+  - **A unit without `main()` assumes a DESTROY exists**
+    (`prog_has_destroy` for module-only and library units): it cannot see
+    the classes of the program that will use it.
+  - **Holding across compile units.** Export metadata gains `hold:1` (the
+    unit was built in hold_mode) and `ovl:1` (it defines overloads or uses
+    tie). A linked unit with `ovl:1` puts its consumer in hold_mode
+    (`art_ovl`). When the program needs holding and a `use Foo;` was
+    resolved to a sibling or cached object without `hold:1`, the compiler
+    lexes, parses and analyzes a second time with `require_hold` set
+    (Main.strada, `parse_with_imports_hold`); that pass accepts only
+    objects with `hold:1` (`artifact_hold_ok`) and takes the others from
+    source. The compiler prefixes the dependency list with `#hold`, and the
+    driver's cache warmer then builds those modules with `--hold-operands`
+    under KEY + "ho", where the second pass looks. An explicit
+    `import_object` / `import_lib` / `import_archive` without `hold:1` gets
+    a warning naming `--hold-operands`. A fresh sibling object passed over
+    in the second pass is named in one note ("compiled from source,
+    because their objects were built without --hold-operands ..."): such a
+    program recompiles those modules on every build until the objects are
+    rebuilt with the flag (or `--module-cache` is used). The bookkeeping is
+    one record, `$program->{"hold_state"}`, shared with every module
+    sub-program (`load_module`). In-process, not an environment variable:
+    the frozen bootstrap has no `core::setenv`.
+  - **"A name both captured and redeclared in one closure"** did not
+    reproduce in five shapes: a captured name is a boxed candidate of the
+    enclosing function (`cand_boxed_vars`), which `hold_var_likely` tests
+    first. Nothing changed for it.
+  - **Cost of the holding changes:** the generated C of all 24 benchmarks,
+    of `bench_oop_so_lib` built as a module and of 223 of 225 examples is
+    byte-identical (the two that differ use overloads or tie).
+  - **Integers compare exactly.** `== != < <= > >= <=>` of two values that
+    are not statically `int` compared doubles, so any two integers that
+    differ only below bit 53 were equal: `9223372036854775808 <=
+    9223372036854775807` was true, and so was `9007199254740993 ==
+    9007199254740992` for two untyped variables. A matrix of twelve values
+    through every operand form had 450 wrong cells compiled and 355 in the
+    VM; none now. Compiled: `gen_ncmp_exact` (CodeGen.strada) emits
+    `strada_num_lt(a, b)` and friends when both operands are values, and
+    `strada_num_lt_i(a, int64)` for a value against int-typed code
+    (`ncmp_operand_kind`). The header inlines (`STRADA_NCMP_DEF`: `NAME`,
+    `NAME_own` which also releases owned operands, `NAME_i`, `NAME_i_own`)
+    compare two tagged integers in their tagged form, with no conversion
+    to double, and call `strada_ncmp_slow` otherwise. That function first
+    settles two floats, a float against an integer below 2**53, and plain
+    integers or undef, then (`strada_ncmp_general`) two references or
+    objects by address (`ncmp_addr`: what `strada_to_num` returns for them,
+    without the call), then the general case: two integers (IV, UV,
+    integer-looking string) as 128-bit integers; an integer against a
+    double as Perl does (a whole-number double in the integer range is
+    that integer, anything else two doubles); pins its operands when one
+    can run code. An unsigned literal above INT64_MAX is
+    `strada_num_cmpu(a, U)`; as a double it is `(double)<digits>ULL` (it
+    was cast through int64 and came out negative). VM:
+    `vm_pair_ncmp` in the slow part of the compare opcodes, the JIT step
+    helper and `vm_slow_cmp_vals_lt`; fast paths (two inline ints, two
+    floats) untouched. Found on the way in the VM: `$v < 18446744073709551615`
+    as a condition was folded to `$v < -1` (`try_eval_const_ast` now
+    refuses a literal above INT64_MAX), and `-9223372036854775808` was a
+    float.
+  - `nsort` orders elements that are equal as doubles and at least 2**53
+    exactly (`strada_sort_cmp_num_decor`). Hex literals above INT64_MAX
+    (`0xFFFFFFFFFFFFFFFF`) are unsigned in comparisons on both backends (VM:
+    `vm_int_lit_big`; they were -1).
+  - **Cost** (callgrind, `-O2`, one-million-iteration loops of nothing but
+    the comparison, against bf9df60): two untyped integers -9.6%, two
+    floats -37.5%, integer against float -13.9%, value against a literal
+    -5.0%, numeric strings -40.7%, undef operands -37.8%, two objects
+    -25.2%, two references -25.9%, `<=>` in a value -22.8%,
+    `sort { $a <=> $b }` -3.9%; two call results (`f($x) < f($y)`) +1.0%,
+    the one shape measured higher. A first version cost objects +68%,
+    references +81% and integer-against-float +108%: keep the fast paths
+    of `strada_ncmp_slow` ahead of anything that calls out.
+  - **Still doubles, compiled only:** an operand that is statically `num`,
+    and inline arithmetic as an operand (`$x + 1 == $y`). The VM compares
+    those exactly, so the backends differ there.
+  - Tests: `t/bugfix_tests/sec_file_level_holds.strada`,
+    `sec_hold_destroy_with_overloads.strada`, `int_compare_exact.strada`,
+    `t/hold_artifact_test/run.sh`, `t/int_compare_test/run.sh` (expected
+    output from Perl 5.38; compiled, `-O2`, VM, VM without JIT).
 
 ### Stack Traces and Introspection
 

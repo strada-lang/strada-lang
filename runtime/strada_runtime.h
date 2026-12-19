@@ -1454,6 +1454,60 @@ static inline void strada_cleanup_push_v(StradaValue *sv) {
 static inline void strada_cleanup_pop_v(StradaValue *sv) {
     if (!STRADA_IS_TAGGED_INT(sv)) strada_cleanup_pop();
 }
+/* Numeric comparison, exact for integers (see strada_ncmp_slow in the
+ * runtime). Two tagged integers are compared here: their tagged forms order
+ * like their values. The slow functions return -1, 0, 1, or 2 for a NaN. */
+int strada_ncmp_slow(StradaValue *a, StradaValue *b);
+int strada_ncmp_slow_i(StradaValue *a, int64_t b);
+#define STRADA_BOTH_TAGGED(a, b) ((((uintptr_t)(a)) & ((uintptr_t)(b)) & 1u) != 0)
+/* NAME(a, b): two values. NAME_own(a, b, oa, ob): the same, and releases
+ * the operands flagged as owned temporaries (nothing to release when both
+ * are tagged integers). NAME_i(a, k) / NAME_i_own(a, k): a value against a
+ * C integer. TAGGED is the test on the tagged forms or values, SLOW the test
+ * on the slow functions' result c. */
+#define STRADA_NCMP_DEF(NAME, TAGOP, SLOW) \
+static inline int NAME(StradaValue *a, StradaValue *b) { \
+    if (STRADA_BOTH_TAGGED(a, b)) return (intptr_t)a TAGOP (intptr_t)b; \
+    int c = strada_ncmp_slow(a, b); \
+    return SLOW; \
+} \
+static inline int NAME##_own(StradaValue *a, StradaValue *b, int oa, int ob) { \
+    if (STRADA_BOTH_TAGGED(a, b)) return (intptr_t)a TAGOP (intptr_t)b; \
+    int c = strada_ncmp_slow(a, b); \
+    if (oa && !STRADA_IS_TAGGED_INT(a)) strada_decref(a); \
+    if (ob && !STRADA_IS_TAGGED_INT(b)) strada_decref(b); \
+    return SLOW; \
+} \
+static inline int NAME##_i(StradaValue *a, int64_t b) { \
+    if (STRADA_IS_TAGGED_INT(a)) return STRADA_TAGGED_INT_VAL(a) TAGOP b; \
+    int c = strada_ncmp_slow_i(a, b); \
+    return SLOW; \
+} \
+static inline int NAME##_i_own(StradaValue *a, int64_t b) { \
+    if (STRADA_IS_TAGGED_INT(a)) return STRADA_TAGGED_INT_VAL(a) TAGOP b; \
+    int c = strada_ncmp_slow_i(a, b); \
+    strada_decref(a); \
+    return SLOW; \
+}
+STRADA_NCMP_DEF(strada_num_eq, ==, c == 0)
+STRADA_NCMP_DEF(strada_num_ne, !=, c != 0)
+STRADA_NCMP_DEF(strada_num_lt, <, c == -1)
+STRADA_NCMP_DEF(strada_num_gt, >, c == 1)
+STRADA_NCMP_DEF(strada_num_le, <=, (unsigned)(c + 1) <= 1u)
+STRADA_NCMP_DEF(strada_num_ge, >=, (unsigned)c <= 1u)
+#undef STRADA_NCMP_DEF
+/* <=> : -1, 0 or 1 (0 for a NaN, as before) */
+static inline int strada_num_cmp3(StradaValue *a, StradaValue *b) {
+    if (STRADA_BOTH_TAGGED(a, b)) return ((intptr_t)a > (intptr_t)b) - ((intptr_t)a < (intptr_t)b);
+    int c = strada_ncmp_slow(a, b);
+    return c == 2 ? 0 : c;
+}
+/* a value against an unsigned literal above INT64_MAX: -1, 0, 1, or 2 */
+int strada_ncmp_slow_u(StradaValue *a, uint64_t b);
+static inline int strada_num_cmpu(StradaValue *a, uint64_t b) {
+    if (STRADA_IS_TAGGED_INT(a)) return -1;
+    return strada_ncmp_slow_u(a, b);
+}
 /* strada_autoviv_slot_ref with the usual case (the variable already holds a
  * value) decided here. */
 static inline StradaValue* strada_autoviv_slot_ref_il(StradaValue **slot, int want_array) {

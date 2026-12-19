@@ -452,41 +452,77 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
         }
         $cli_defs = \%dh;
     }
-    my array @tokens_list = lex_tokenize_file_defs($source, $filename, $cli_defs);
-    my scalar $tokens = \@tokens_list;
-    $t1 = core::hires_time();
-    if ($show_timing == 1) {
-        say("  Lexer:    " . ($t1 - $t0) . " seconds");
-    }
+    # Lex, parse and analyze. Done a second time, with require_hold set,
+    # when the program turns out to need operand holding (overloads, tie,
+    # --hold-operands, or a linked object that has them) and a `use` was
+    # resolved to a module object built without it: that pass takes such
+    # modules from source (Parser: artifact_hold_ok).
+    my scalar $ast = 0;
+    my int $hold_pass = 0;
+    while ($hold_pass < 2) {
+        my array @tokens_list = lex_tokenize_file_defs($source, $filename, $cli_defs);
+        my scalar $tokens = \@tokens_list;
+        $t1 = core::hires_time();
+        if ($show_timing == 1) {
+            say("  Lexer:    " . ($t1 - $t0) . " seconds");
+        }
 
-    # Parse (with optional library paths from -L and -LL flags, plus any
-    # implicit imports from CLI-passed .o/.a files)
-    $t0 = core::hires_time();
-    my scalar $ast = parse_with_implicit_imports($tokens, $filename, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs, $implicit_libs);
-    $ast->{"module_only_mode"} = $module_only_mode;
-    $ast->{"module_target"} = $module_target;
-    $ast->{"split_dir"} = $split_dir;
-    $ast->{"split_main"} = $split_main;
-    $ast->{"gil_off"} = $gil_cfg->{"off"} + 0;
-    $ast->{"gil_interval_us"} = $gil_cfg->{"interval_us"} + 0;
-    $ast->{"gil_polls"} = $gil_cfg->{"polls"} + 0;
-    $ast->{"hold_operands"} = $gil_cfg->{"hold"} + 0;
-    # Other runtime settings fixed at build time (main() applies them).
-    $ast->{"rt_no_gc"} = $gil_cfg->{"no_gc"} + 0;
-    $ast->{"rt_no_pool"} = $gil_cfg->{"no_pool"} + 0;
-    $ast->{"rt_debug_bless"} = $gil_cfg->{"debug_bless"} + 0;
-    $ast->{"rt_exit_wait_ms"} = $gil_cfg->{"exit_wait_ms"} + 0;
-    $t1 = core::hires_time();
-    if ($show_timing == 1) {
-        say("  Parser:   " . ($t1 - $t0) . " seconds");
-    }
+        # Parse (with optional library paths from -L and -LL flags, plus any
+        # implicit imports from CLI-passed .o/.a files)
+        $t0 = core::hires_time();
+        $ast = parse_with_imports_hold($tokens, $filename, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs, $implicit_libs, $hold_pass);
+        $ast->{"module_only_mode"} = $module_only_mode;
+        $ast->{"module_target"} = $module_target;
+        $ast->{"split_dir"} = $split_dir;
+        $ast->{"split_main"} = $split_main;
+        $ast->{"gil_off"} = $gil_cfg->{"off"} + 0;
+        $ast->{"gil_interval_us"} = $gil_cfg->{"interval_us"} + 0;
+        $ast->{"gil_polls"} = $gil_cfg->{"polls"} + 0;
+        $ast->{"hold_operands"} = $gil_cfg->{"hold"} + 0;
+        # Other runtime settings fixed at build time (main() applies them).
+        $ast->{"rt_no_gc"} = $gil_cfg->{"no_gc"} + 0;
+        $ast->{"rt_no_pool"} = $gil_cfg->{"no_pool"} + 0;
+        $ast->{"rt_debug_bless"} = $gil_cfg->{"debug_bless"} + 0;
+        $ast->{"rt_exit_wait_ms"} = $gil_cfg->{"exit_wait_ms"} + 0;
+        $t1 = core::hires_time();
+        if ($show_timing == 1) {
+            say("  Parser:   " . ($t1 - $t0) . " seconds");
+        }
 
-    # Semantic analysis (validates symbols, types, etc.)
-    $t0 = core::hires_time();
-    semantic_analyze($ast, $show_warnings, $strict_types);
-    $t1 = core::hires_time();
-    if ($show_timing == 1) {
-        say("  Semantic: " . ($t1 - $t0) . " seconds");
+        # Semantic analysis (validates symbols, types, etc.)
+        $t0 = core::hires_time();
+        semantic_analyze($ast, $show_warnings, $strict_types);
+        $t1 = core::hires_time();
+        if ($show_timing == 1) {
+            say("  Semantic: " . ($t1 - $t0) . " seconds");
+        }
+        my int $need_hold = 0;
+        if (($ast->{"has_overloads"} + 0) != 0 || ($ast->{"uses_tie"} + 0) == 1 || ($ast->{"hold_operands"} + 0) == 1
+            || ($ast->{"hold_state"}->{"ovl"} + 0) == 1) {
+            $need_hold = 1;
+        }
+        if ($need_hold == 1 && $hold_pass == 0 && ($ast->{"hold_state"}->{"nohold_auto"} + 0) > 0) {
+            $hold_pass = 1;
+        } else {
+            if ($need_hold == 1 && defined($ast->{"hold_state"}->{"nohold_list"})) {
+                my scalar $nh_list = $ast->{"hold_state"}->{"nohold_list"};
+                my int $nh_i = 0;
+                while ($nh_i < size(@{$nh_list})) {
+                    warn($filename . ": warning: " . $nh_list->[$nh_i] . " was built without --hold-operands, and this program uses overloads or tie: an overloaded or tied value passed into it can be used after it is freed. Rebuild it with --hold-operands.");
+                    $nh_i = $nh_i + 1;
+                }
+            }
+            if (length("" . $ast->{"hold_state"}->{"src_mods"}) > 0) {
+                warn($filename . ": note: compiled from source, because their objects were built without --hold-operands and this program uses overloads or tie:" . $ast->{"hold_state"}->{"src_mods"});
+            }
+            # The module-cache warmer builds this program's modules with
+            # --hold-operands when the list of them starts with "#hold".
+            my str $hold_deps_out = core::getenv("STRADA_DEPS_OUT");
+            if ($need_hold == 1 && length($hold_deps_out) > 0) {
+                spew($hold_deps_out, "#hold\n" . slurp($hold_deps_out));
+            }
+            $hold_pass = 2;
+        }
     }
 
     # Auto-detect stack trace mode from the parsed AST (including `use`d modules!)

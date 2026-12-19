@@ -7638,6 +7638,36 @@ static VMValue vm_from_int128(__int128 r) {
 }
 
 /* op_kind: 0 add, 1 sub, 2 mul. Returns 1 and *out when both are exact. */
+/* Numeric comparison of two values, exact for integers (the compiled
+ * runtime's strada_ncmp_slow): two integers (int, unsigned, an
+ * integer-looking string) compare as integers; an integer against a double
+ * that is a whole number in the integer range compares as integers (Perl);
+ * anything else as doubles. *c is -1, 0, 1, or 2 when a side is a NaN.
+ * Returns nonzero when a conversion threw. */
+static int vm_ncmp_id(__int128 i, double d) {
+    if (d != d) return 2;
+    if (d >= -9223372036854775808.0 && d < 18446744073709551616.0 && d == floor(d)) {
+        __int128 t = (d < 0) ? (__int128)(int64_t)d : (__int128)(uint64_t)d;
+        return (i > t) - (i < t);
+    }
+    double x = (double)i;
+    return x < d ? -1 : (x > d ? 1 : (x == d ? 0 : 2));
+}
+static int vm_pair_ncmp(VM *vm, VMValue a, VMValue b, int *c) {
+    __int128 x = 0, y = 0;
+    int ka = VM_IS_UNDEF(a) ? 0 : vm_exact_int_operand(a, &x);
+    int kb = VM_IS_UNDEF(b) ? 0 : vm_exact_int_operand(b, &y);
+    if (ka == 1 && kb == 1) { *c = (x > y) - (x < y); return 0; }
+    double na = 0.0, nb = 0.0;
+    if (vm_pair_to_num(vm, a, b, &na, &nb)) return 1;
+    if (ka == 1) *c = vm_ncmp_id(x, nb);
+    else if (kb == 1) { int r = vm_ncmp_id(y, na); *c = (r == 2) ? 2 : -r; }
+    else *c = na < nb ? -1 : (na > nb ? 1 : (na == nb ? 0 : 2));
+    return 0;
+}
+/* the C result of `X cmpop Y` for a three-way result c (2: a NaN) */
+#define VM_NCMP_RES(c, cmpop) ((c) == 2 ? (__builtin_nan("") cmpop __builtin_nan("")) : ((c) cmpop 0))
+
 static int vm_exact_int_arith(int op_kind, VMValue a, VMValue b, VMValue *out) {
     __int128 x = 0, y = 0, r = 0;
     int ka = vm_exact_int_operand(a, &x), kb = vm_exact_int_operand(b, &y);
@@ -7795,9 +7825,9 @@ static __attribute__((noinline)) int vm_slow_cmp_vals_lt(VM *vm, VMValue a, VMVa
         if (vm->has_pending_exc) return 0;
     }
     if (VM_IS_ANY_INT(a) && VM_IS_ANY_INT(b)) return VM_ANY_INT_VAL(a) < VM_ANY_INT_VAL(b);
-    double da = 0.0, db = 0.0;
-    if (vm_pair_to_num(vm, a, b, &da, &db)) return 0;
-    return da < db;
+    int nc = 0;
+    if (vm_pair_ncmp(vm, a, b, &nc)) return 0;
+    return nc == -1;
 }
 
 static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, VMValue rhs, uint8_t coerce, int is_sub) {
@@ -14917,13 +14947,13 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                 res = (op == OP_LT) ? (ia < ib) : (op == OP_LE) ? (ia <= ib) : (op == OP_GT) ? (ia > ib)
                     : (op == OP_GE) ? (ia >= ib) : (op == OP_EQ) ? (ia == ib) : (ia != ib);
             } else {
-                double da = 0.0, db = 0.0;
+                int nc = 0;
                 vm->stack_top = sp;
-                int pexc = vm_pair_to_num(vm, a, b, &da, &db);
+                int pexc = vm_pair_ncmp(vm, a, b, &nc);
                 stack = vm->stack; sp = vm->stack_top;
                 if (pexc) return VM_JIT_EXC;
-                res = (op == OP_LT) ? (da < db) : (op == OP_LE) ? (da <= db) : (op == OP_GT) ? (da > db)
-                    : (op == OP_GE) ? (da >= db) : (op == OP_EQ) ? (da == db) : (da != db);
+                res = (op == OP_LT) ? VM_NCMP_RES(nc, <) : (op == OP_LE) ? VM_NCMP_RES(nc, <=) : (op == OP_GT) ? VM_NCMP_RES(nc, >)
+                    : (op == OP_GE) ? VM_NCMP_RES(nc, >=) : (op == OP_EQ) ? VM_NCMP_RES(nc, ==) : VM_NCMP_RES(nc, !=);
             }
         }
         J_PUSH(VM_MAKE_INT_FAST(res));
@@ -19631,16 +19661,12 @@ L_resume_frame_ready:;
         if (VM_IS_ANY_INT(a) && VM_IS_ANY_INT(b)) { \
             res = (VM_ANY_INT_VAL(a) cmpop VM_ANY_INT_VAL(b)); \
         } else { \
-            double na = 0.0, nb = 0.0; \
-            if (VM_IS_PTR(a) || VM_IS_PTR(b)) { \
-                frame->ip = ip; vm->stack_top = sp; \
-                int pexc = vm_pair_to_num(vm, a, b, &na, &nb); \
-                stack = vm->stack; RELOAD(); \
-                if (__builtin_expect(pexc, 0)) { vm_temp_free(&a); vm_temp_free(&b); VM_CHECK_EXC(); } \
-            } else { \
-                na = vm_to_num(a); nb = vm_to_num(b); \
-            } \
-            res = (na cmpop nb); \
+            int nc = 0; \
+            frame->ip = ip; vm->stack_top = sp; \
+            int pexc = vm_pair_ncmp(vm, a, b, &nc); \
+            stack = vm->stack; RELOAD(); \
+            if (__builtin_expect(pexc, 0)) { vm_temp_free(&a); vm_temp_free(&b); VM_CHECK_EXC(); } \
+            res = VM_NCMP_RES(nc, cmpop); \
         } \
         SP_PUSH(VM_MAKE_INT(res)); \
         vm_temp_free(&a); vm_temp_free(&b); \
@@ -19791,16 +19817,12 @@ L_resume_frame_ready:;
             int64_t av = VM_ANY_INT_VAL(a), bv = VM_ANY_INT_VAL(b);
             cmp = av < bv ? -1 : (av > bv ? 1 : 0);
         } else {
-            double av = 0.0, bv = 0.0;
-            if (VM_IS_PTR(a) || VM_IS_PTR(b)) {
-                frame->ip = ip; vm->stack_top = sp;
-                int pexc = vm_pair_to_num(vm, a, b, &av, &bv);
-                stack = vm->stack; RELOAD();
-                if (__builtin_expect(pexc, 0)) { vm_temp_free(&a); vm_temp_free(&b); VM_CHECK_EXC(); }
-            } else {
-                av = vm_to_num(a); bv = vm_to_num(b);
-            }
-            cmp = av < bv ? -1 : (av > bv ? 1 : 0);
+            int nc = 0;
+            frame->ip = ip; vm->stack_top = sp;
+            int pexc = vm_pair_ncmp(vm, a, b, &nc);
+            stack = vm->stack; RELOAD();
+            if (__builtin_expect(pexc, 0)) { vm_temp_free(&a); vm_temp_free(&b); VM_CHECK_EXC(); }
+            cmp = (nc == 2) ? 0 : nc;
         }
         SP_PUSH(VM_MAKE_INT(cmp));
         vm_temp_free(&a); vm_temp_free(&b);              /* also fixes a string-operand leak */
@@ -24002,6 +24024,9 @@ L_resume_frame_ready:;
         if (__builtin_expect(VM_IS_FLOAT(v), 1)) { SP_PUSH(VM_MAKE_FLOAT(-VM_FLOAT_VAL(v))); DISPATCH(); }
         if (VM_IS_ANY_INT(v)) {
             SP_PUSH(VM_MAKE_INT((int64_t)(0ULL - (uint64_t)VM_ANY_INT_VAL(v))));
+        } else if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_UINT64 && VM_AS_UINT64(v)->val == ((uint64_t)1 << 63)) {
+            /* -9223372036854775808 is the smallest integer, not a float */
+            SP_PUSH(VM_MAKE_INT(INT64_MIN));
         } else if (VM_IS_PTR(v) && (VM_PTR_TYPE(v) == VM_OBJ_STR || VM_PTR_TYPE(v) == VM_OBJ_STRBUF)) {
             /* Perl string negation: -"foo" is "-foo", -"-foo" is "+foo",
              * numeric strings negate numerically (strada_negate) */

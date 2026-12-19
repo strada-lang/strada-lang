@@ -3589,6 +3589,32 @@ Ideas not done: one check of `$self` per method instead of per attribute read (a
 
 Test: `t/bugfix_tests/instance_pool_children_released.strada` (a pooled object's values are released when it is freed, reuse takes the new values, a full pool frees normally; VM-SKIP, since the VM runs DESTROY at collection time).
 
+## Exact integer comparison and holding across units (2026-12-19)
+
+**Comparison.** `gen_ncmp_exact($cg, $left, $right, $op)` is tried at the
+two places that used to emit `emit_num_operand(L) OP emit_num_operand(R)`
+(conditions in `emit_condition`, value context in `gen_binop_node`) after
+the both-`int` test. `ncmp_operand_kind` classifies each operand: 0 a C
+double (num literal, num-typed code, inline `+ - * / **`), 1 a value, 2 a C
+int64 (int-typed and not a call), 3 an unsigned literal above INT64_MAX.
+Pairs handled: value/value (`strada_num_OP`), value/int64
+(`strada_num_OP_i`, the operator mirrored when the int64 is on the left),
+anything/unsigned literal (`strada_num_cmpu`, or a constant for an int64).
+Operands are evaluated left to right into C temporaries; an owned
+temporary goes on the cleanup stack only when what follows can throw (the
+`+` path's rule). `<=>` uses `strada_num_cmp3`. The slow functions return
+-1, 0, 1 or 2 (a NaN): `<` is `== -1`, `<=` is `(unsigned)(c + 1) <= 1`,
+`>=` is `(unsigned)c <= 1`, `!=` is `!= 0`. Inside `strada_ncmp_slow` a
+heap NUM without metadata is read directly, so two floats cost one call
+where they cost two (`strada_to_num_impl` twice).
+
+**Holding across units.** See CLAUDE.md "Fifth pass". The second parse is a
+loop in `compile()` (Main.strada): pass 0 parses normally and counts
+auto-resolved objects without `hold:1` (`art_nohold_auto`, set by
+`note_artifact_hold` while `$program->{"auto_art"}` is 1); if the program
+needs holding and the count is not 0, pass 1 parses with `require_hold`.
+Semantic warnings of pass 0 are printed twice in that case.
+
 ## Slot cache for literal-key hash access (2026-12-10)
 
 Every ASCII literal-key read or store of a hash (`$h{"k"}`, `$r->{"k"}`, and the store forms, including hash-variable stores) goes through the attribute slot cache that `has` accessors already used: `emit_hash_fetch_literal` emits `strada_attr_fetch_owned`, and `emit_hv_store_open` + `emit_hv_store_key_s` emit `strada_attr_store` (CodeGen.strada). The site is a function-scope static made inline as `({ static StradaAttrSite __hks; &__hks; })` (`emit_hv_site_key`), so the emit helpers keep their call shape. `emit_hv_store_key` (no site) remains for the `has` setter paths, which declare their own site. Non-ASCII keys keep `strada_hv_fetch_owned` / `strada_hv_store`.

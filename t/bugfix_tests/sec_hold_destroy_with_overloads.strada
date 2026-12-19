@@ -1,0 +1,33 @@
+# EXPECT: n 0 n 2 1 2 N7
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# In a program with overloads (or tie, or built with --hold-operands) an
+# assignment inside an expression did not count as code beside the other
+# operands, although dropping the old value can run a DESTROY method: with
+# `$ar->[0] eq ($slot->{"o"} = "zz")` the destructor emptied the array and
+# the comparison read a freed string. The DESTROY rule now applies in such
+# programs too.
+package Num;
+func new($v) { my %h = ("v" => $v); return bless(\%h, "Num"); }
+func as_str($self) { return "N" . $self->{"v"}; }
+use overload '""' => "as_str";
+package D;
+our scalar $victim;
+func setv($v) void { $victim = $v; }
+func new() { my %h = (); return bless(\%h, "D"); }
+func DESTROY($self) { @{$victim} = (); }
+package main;
+func main() int {
+    my array @va = ("abc" . "abc", "q" . "q");
+    D::setv(\@va);
+    my scalar $ar = \@va;
+    my scalar $slot = { "o" => D::new() };
+    print((($ar->[0] eq ($slot->{"o"} = "zz")) ? "y" : "n") . " " . scalar(@va) . " ");
+    @va = ("abc" . "abc", "q" . "q");
+    $slot->{"o"} = D::new();
+    print((($ar->[0] eq ("" . delete($slot->{"o"}))) ? "y" : "n") . " " . scalar(@va) . " ");
+    @va = ("abc" . "abc", "q" . "q");
+    my array @objs = (D::new());
+    print(length($ar->[1] . (defined(pop(@objs)) ? "!" : "?")) . " " . scalar(@va) . " ");
+    say("" . Num::new(7));
+    return 0;
+}

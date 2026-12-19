@@ -609,7 +609,7 @@ func gen_assign_container(scalar $cg, scalar $node, int $want) void {
             my str $av_kind = "0";
             if ($want == 2) { $av_kind = "1"; }
             my str $av_ref = scalar_var_c_ref($cg, $avn, $avc);
-            if (hold_wanted($cg, $node) == 1 && hold_var_ref($av_ref) == 1) {
+            if (hold_wanted($cg, $node) == 1 && hold_var_shared($cg, $avc, $av_ref) == 1) {
                 $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
                 emit($cg, "strada_hold_il(strada_autoviv_slot_ref_il((StradaValue **)&" . $av_ref . ", " . $av_kind . "))");
                 return;
@@ -4327,7 +4327,7 @@ func gen_binop_node_op_ncmp(scalar $cg, scalar $expr) void {
         gen_expression($cg, $right);
         emit($cg, "; ");
         if ($sp_push == 1 && $right_needs_cleanup == 1) { emit($cg, "strada_cleanup_push(__sp_rv); "); }
-        emit($cg, "double __l = strada_to_num(__sp_lv); double __r = strada_to_num(__sp_rv); ");
+        emit($cg, "int __sp_c = strada_num_cmp3(__sp_lv, __sp_rv); ");
         if ($right_needs_cleanup == 1) {
             if ($sp_push == 1) { emit($cg, "strada_cleanup_pop_decref(__sp_rv); "); }
             else { emit($cg, "strada_decref(__sp_rv); "); }
@@ -4336,13 +4336,13 @@ func gen_binop_node_op_ncmp(scalar $cg, scalar $expr) void {
             if ($sp_push == 1) { emit($cg, "strada_cleanup_pop_decref(__sp_lv); "); }
             else { emit($cg, "strada_decref(__sp_lv); "); }
         }
-        emit($cg, "strada_new_int((__l < __r) ? -1 : ((__l > __r) ? 1 : 0)); })");
+        emit($cg, "strada_new_int(__sp_c); })");
     } else {
-        emit($cg, "strada_new_int(({ double __l = strada_to_num(");
+        emit($cg, "strada_new_int(({ StradaValue *__sp_lv = ");
         gen_expression($cg, $left);
-        emit($cg, "); double __r = strada_to_num(");
+        emit($cg, "; StradaValue *__sp_rv = ");
         gen_expression($cg, $right);
-        emit($cg, "); (__l < __r) ? -1 : ((__l > __r) ? 1 : 0); }))");
+        emit($cg, "; strada_num_cmp3(__sp_lv, __sp_rv); }))");
     }
 }
 
@@ -4707,9 +4707,17 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
                 $cmp_int = 1;
             }
             emit($cg, "strada_new_int(");
-            if ($cmp_int == 1) { emit_int_operand($cg, $expr->{"left"}); } else { emit_num_operand($cg, $expr->{"left"}); }
-            emit($cg, " " . $op . " ");
-            if ($cmp_int == 1) { emit_int_operand($cg, $expr->{"right"}); } else { emit_num_operand($cg, $expr->{"right"}); }
+            if ($cmp_int == 1) {
+                emit_int_operand($cg, $expr->{"left"});
+                emit($cg, " " . $op . " ");
+                emit_int_operand($cg, $expr->{"right"});
+            } elsif (gen_ncmp_exact($cg, $expr->{"left"}, $expr->{"right"}, $op) == 1) {
+                # values: integers compare exactly
+            } else {
+                emit_num_operand($cg, $expr->{"left"});
+                emit($cg, " " . $op . " ");
+                emit_num_operand($cg, $expr->{"right"});
+            }
             emit($cg, ")");
         } elsif ($op eq "&&") {
             # Perl-style && - return left if false, otherwise return right
@@ -10190,7 +10198,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
             emit($cg, $cg->{"current_sort_a"});
         } elsif ($var_name eq "b" && $cg->{"in_sort_block"}) {
             emit($cg, $cg->{"current_sort_b"});
-        } elsif (!$expr->{"no_hold"} && hold_wanted($cg, $expr) == 1 && is_unboxed_int($cg, $c_var_name) == 0 && is_unboxed_num($cg, $c_var_name) == 0 && hold_var_ref(scalar_var_c_ref($cg, $var_name, $c_var_name)) == 1) {
+        } elsif (!$expr->{"no_hold"} && hold_wanted($cg, $expr) == 1 && is_unboxed_int($cg, $c_var_name) == 0 && is_unboxed_num($cg, $c_var_name) == 0 && hold_var_shared($cg, $c_var_name, scalar_var_c_ref($cg, $var_name, $c_var_name)) == 1) {
             # A variable other code can assign (captured, or the global $_):
             # its value is kept for the statement.
             $cg->{"hold_count"} = $cg->{"hold_count"} + 1;

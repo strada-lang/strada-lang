@@ -1,0 +1,41 @@
+# EXPECT: n abcabc|xy y 2 n | n lt -1 n n local
+# VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
+# File-level `my` variables are C globals: any function of the file can
+# assign them. Two places read them as borrowed pointers without keeping the
+# value: a file-level initializer (it runs before any function's release
+# mark exists) and a function that reads a file-level scalar beside a call.
+# `$va[0] eq clob_a()` at file level and `$gs eq clob()` in a function
+# compared freed memory. Both now hold the value for the statement.
+my array @va = ("abc" . "abc", "q" . "q");
+my array @vb = ("abc" . "abc", "q" . "q");
+my scalar $vr = ["abc" . "abc", "q" . "q"];
+my hash %vh = ("k" => "abc" . "abc");
+my str $gs = "abc" . "abc";
+my scalar $gr = ["abc" . "abc"];
+func clob_a() str { @va = (); return "x" . "y"; }
+func clob_b() str { @vb = (); return "x" . "y"; }
+func clob_r() str { $vr = ["n" . "ew"]; return "x" . "y"; }
+func clob_h() str { %vh = (); return "x" . "y"; }
+func clob() str { $gs = "re" . "placed"; return "x" . "y"; }
+func clob_gr() str { $gr = ["n" . "ew"]; return "x" . "y"; }
+func two($p, $q) str { return "" . $p . "|" . $q; }
+my str $r1 = $va[0] eq clob_a() ? "y" : "n";
+my str $r2 = two($vb[0], clob_b());
+my str $r3 = $vr->[0] lt clob_r() ? "y" : "n";
+my scalar $r4 = [$vh{"k"}, clob_h()];
+my str $r5 = ($gs eq clob()) ? "y" : "n";
+
+func main() int {
+    print($r1 . " " . $r2 . " " . $r3 . " " . scalar(@{$r4}) . " " . $r5 . " | ");
+    $gs = "abc" . "abc";
+    print((($gs eq clob()) ? "y" : "n") . " ");
+    $gs = "abc" . "abc";
+    print((($gs lt clob()) ? "lt" : "ge") . " ");
+    $gs = "abc" . "abc";
+    print(index("zz" . $gs, clob()) . " ");
+    print((($gr->[0] eq clob_gr()) ? "y" : "n") . " ");
+    # a local of the same name hides the file-level variable
+    my str $gs = "loc" . "al";
+    say((($gs eq clob()) ? "y" : "n") . " " . $gs);
+    return 0;
+}

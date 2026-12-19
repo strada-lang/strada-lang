@@ -2307,6 +2307,19 @@ func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_
 func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
     my str $depscontent = core::slurp($deps_file);
     my array @deps = split("\n", $depscontent);
+    # "#hold" (written by the compiler's second pass): this program needs
+    # operand holding, so its modules are built with --hold-operands and kept
+    # under KEY + "ho", where that pass looks for them.
+    my int $w_hold = 0;
+    if ($HOLD_OPERANDS == 1) { $w_hold = 1; }
+    my int $whi = 0;
+    while ($whi < size(@deps)) {
+        if (trim($deps[$whi]) eq "#hold") {
+            if ($w_hold == 0) { $cache_key = $cache_key . "ho"; }
+            $w_hold = 1;
+        }
+        $whi = $whi + 1;
+    }
     # Reverse order (leaves first) so a parent's warm build sees fresh deps.
     my int $warmed = 0;
     my int $failed = 0;
@@ -2326,8 +2339,11 @@ func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
         # Skip when a fresh artifact already exists (sibling or cached).
         # at least as new as the source, to the nanosecond (see
         # artifact_is_fresh in the compiler)
+        # (a sibling built without holding was not used by a program
+        # that needs it: the cache copy is built anyway)
         if ((-f $sibo) && mtime_ns($dep) <= mtime_ns($sibo)
-            && core::file_mtime($STRADAC) <= core::file_mtime($sibo)) { next; }
+            && core::file_mtime($STRADAC) <= core::file_mtime($sibo)
+            && ($w_hold == 0 || $HOLD_OPERANDS == 1)) { next; }
         if ((-f $cache_o) && mtime_ns($dep) <= mtime_ns($cache_o)
             && core::file_mtime($STRADAC) <= core::file_mtime($cache_o)) { next; }
         my array @mk = ("mkdir", "-p", dirname_of($cache_o));
@@ -2337,7 +2353,7 @@ func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
         core::setenv("STRADA_DEPS_OUT", "");
         my array @cmd = ($SHIM, "-M", "--object");
         if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
-        if ($HOLD_OPERANDS == 1) { @cmd = (@cmd, "--hold-operands"); }
+        if ($w_hold == 1) { @cmd = (@cmd, "--hold-operands"); }
         my int $di = 0;
         while ($di < size(@PP_DEFINES)) { @cmd = (@cmd, "-D"); @cmd = (@cmd, $PP_DEFINES[$di]); $di = $di + 1; }
         my int $lpi = 0;

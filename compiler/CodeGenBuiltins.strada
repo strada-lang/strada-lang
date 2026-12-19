@@ -194,7 +194,7 @@ func gen_array_target(scalar $cg, scalar $arg) void {
     if ($k == 2) {
         my str $cn = escape_c_keyword($inner->{"name"});
         my str $at_ref = scalar_var_c_ref($cg, $inner->{"name"}, $cn);
-        if (hold_wanted($cg, $inner) == 1 && hold_var_ref($at_ref) == 1) {
+        if (hold_wanted($cg, $inner) == 1 && hold_var_shared($cg, $cn, $at_ref) == 1) {
             $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
             emit($cg, "strada_hold_il(strada_autoviv_slot_array((StradaValue **)&" . $at_ref . "))");
             return;

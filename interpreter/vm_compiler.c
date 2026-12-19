@@ -1027,6 +1027,32 @@ static inline void cf_free(VMConstFold *c) {
     c->kind = CF_NONE;
 }
 
+/* 1 when an integer literal's text is above INT64_MAX: a decimal one, or a
+ * hex one of up to 16 digits with the top bit set (the compiled backend's
+ * int_lit_kind). DEC gets its decimal text when it fits 64 bits, else the
+ * literal text itself. Such a literal is an unsigned integer or a float at
+ * run time (BUILTIN_NUMIFY_EXACT), never a wrapped int64. */
+static int vm_int_lit_big(const char *lt, char *dec, size_t dec_sz) {
+    size_t ll = lt ? strlen(lt) : 0;
+    if (ll == 0) return 0;
+    if (ll > 2 && lt[0] == '0' && (lt[1] == 'x' || lt[1] == 'X')) {
+        const char *h = lt + 2;
+        while (*h == '0' && h[1]) h++;
+        size_t hl = strlen(h);
+        for (size_t q = 0; q < hl; q++)
+            if (!((h[q] >= '0' && h[q] <= '9') || (h[q] >= 'a' && h[q] <= 'f') || (h[q] >= 'A' && h[q] <= 'F'))) return 0;
+        if (hl != 16 || !strchr("89abcdefABCDEF", h[0])) return 0;
+        snprintf(dec, dec_sz, "%llu", (unsigned long long)strtoull(h, NULL, 16));
+        return 1;
+    }
+    for (size_t q = 0; q < ll; q++) if (lt[q] < '0' || lt[q] > '9') return 0;
+    if (ll > 19 || (ll == 19 && strcmp(lt, "9223372036854775807") > 0)) {
+        snprintf(dec, dec_sz, "%s", lt);
+        return 1;
+    }
+    return 0;
+}
+
 static int try_eval_const_ast(StradaValue *node, VMConstFold *out, int depth) {
     memset(out, 0, sizeof(*out));
     if (depth > 32) return 0;
@@ -1034,6 +1060,14 @@ static int try_eval_const_ast(StradaValue *node, VMConstFold *out, int depth) {
     if (!node || STRADA_IS_TAGGED_INT(node)) return 0;
     int t = (int)ast_int(node, "type");
     if (t == NI_INT_LITERAL) {
+        /* a decimal literal above INT64_MAX is an unsigned integer or a
+         * float (BUILTIN_NUMIFY_EXACT at run time), not a wrapped int64:
+         * `$v < 18446744073709551615` was folded to `$v < -1` */
+        StradaValue *lv = ast_get(node, "value");
+        if (lv && !STRADA_IS_TAGGED_INT(lv) && lv->type == STRADA_STR && lv->value.pv) {
+            char bigdec[64];
+            if (vm_int_lit_big(lv->value.pv, bigdec, sizeof(bigdec))) return 0;
+        }
         out->kind = CF_INT;
         out->iv = ast_int(node, "value");
         return 1;
@@ -4355,12 +4389,9 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * UINT64_MAX), as in the compiled backend (int_lit_kind) */
         StradaValue *lv = ast_get(node, "value");
         if (lv && !STRADA_IS_TAGGED_INT(lv) && lv->type == STRADA_STR && lv->value.pv) {
-            const char *lt = lv->value.pv;
-            size_t ll = strlen(lt);
-            int digits = (ll > 0);
-            for (size_t q = 0; q < ll; q++) if (lt[q] < '0' || lt[q] > '9') digits = 0;
-            if (digits && (ll > 19 || (ll == 19 && strcmp(lt, "9223372036854775807") > 0))) {
-                size_t li = vm_chunk_add_str_const(ctx->chunk, lt);
+            char bigdec[64];
+            if (vm_int_lit_big(lv->value.pv, bigdec, sizeof(bigdec))) {
+                size_t li = vm_chunk_add_str_const(ctx->chunk, bigdec);
                 vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)li);
                 vm_chunk_emit(ctx->chunk, OP_BUILTIN);

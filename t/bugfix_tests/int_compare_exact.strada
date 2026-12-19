@@ -1,0 +1,52 @@
+# EXPECT: 0 1 1 0 | 0 1 -1 | 1 0 1 | 0 1 | 1 1 0 | -1 1 0 | 3 4
+# Numeric comparison of two integers is exact (Perl). It went through
+# doubles unless both operands were statically `int`, so integers that
+# differ only below bit 53 compared equal: 9223372036854775808 <=
+# 9223372036854775807 was true, and so was 9007199254740993 ==
+# 9007199254740992 for two untyped variables. Covers unsigned values above
+# INT64_MAX, integer-looking strings, a whole-number double against an
+# integer, literals, conditions and sort. Not covered, and still a
+# comparison of doubles in compiled code: an operand that is statically
+# `num`, or inline arithmetic (`$x + 1 == $y`).
+func big(int $i) scalar {
+    my array @t = (9223372036854775807, 9223372036854775808, 18446744073709551615, 9007199254740993);
+    return $t[$i];
+}
+func main() int {
+    my $iv = 9223372036854775807;
+    my $uv = 9223372036854775808;
+    my $a53 = 9007199254740992;
+    my $b53 = 9007199254740993;
+    # unsigned against signed, both ways
+    print((($uv <= $iv) ? 1 : 0) . " " . (($uv > $iv) ? 1 : 0) . " " . (($iv < $uv) ? 1 : 0) . " " . (($iv == $uv) ? 1 : 0) . " | ");
+    # two integers above 2**53
+    print((($a53 == $b53) ? 1 : 0) . " " . (($a53 < $b53) ? 1 : 0) . " " . ($a53 <=> $b53) . " | ");
+    # call results, elements and strings
+    my hash %h = ("m" => 18446744073709551615, "n" => 18446744073709551614);
+    print(((big(2) == $h{"m"}) ? 1 : 0) . " " . ((big(2) == $h{"n"}) ? 1 : 0) . " " . (("18446744073709551614" < "18446744073709551615") ? 1 : 0) . " | ");
+    # literals above INT64_MAX
+    print((($iv >= 9223372036854775808) ? 1 : 0) . " " . (($uv == 9223372036854775808) ? 1 : 0) . " | ");
+    # as conditions
+    my str $c = "";
+    if ($iv < $uv) { $c = $c . "1"; } else { $c = $c . "0"; }
+    $c = $c . " ";
+    if ($b53 != $a53) { $c = $c . "1"; } else { $c = $c . "0"; }
+    $c = $c . " ";
+    if (big(0) >= big(1)) { $c = $c . "1"; } else { $c = $c . "0"; }
+    print($c . " | ");
+    # a double that is a whole number is compared as that integer; one that
+    # is not, as a double
+    my $whole = 9007199254740992.0;
+    my $half = 2.5;
+    print(($whole <=> $b53) . " " . ($half <=> 2) . " " . (($whole == $a53) ? 0 : 1) . " | ");
+    # sort
+    my array @s = sort { $a <=> $b } (9007199254740993, 9223372036854775808, 9007199254740992, 9223372036854775807);
+    my int $p53 = 0; my int $p63 = 0; my int $k = 0;
+    while ($k < 4) {
+        if ($s[$k] == 9007199254740993) { $p53 = $k; }
+        if ($s[$k] == 9223372036854775808) { $p63 = $k; }
+        $k = $k + 1;
+    }
+    say(($p53 + 2) . " " . ($p63 + 1));
+    return 0;
+}

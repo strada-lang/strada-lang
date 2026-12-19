@@ -5138,6 +5138,7 @@ typedef struct {
     size_t orig_idx;
 } StradaNumSortDecor;
 
+static int strada_ncmp_slow__g(StradaValue *a, StradaValue *b);
 static int strada_sort_cmp_num_decor(const void *a, const void *b) {
     const StradaNumSortDecor *da = (const StradaNumSortDecor *)a;
     const StradaNumSortDecor *db = (const StradaNumSortDecor *)b;
@@ -5146,6 +5147,14 @@ static int strada_sort_cmp_num_decor(const void *a, const void *b) {
     int na = (da->num != da->num);
     int nb = (db->num != db->num);
     if (na != nb) return na ? 1 : -1;
+    /* equal as doubles, at a size where integers no longer fit one: order
+     * them exactly (values whose conversion runs code were converted once
+     * already and are left in their original order) */
+    if (!na && (da->num >= 9007199254740992.0 || da->num <= -9007199254740992.0)
+        && !SV_RUNS_CODE(da->sv) && !SV_RUNS_CODE(db->sv)) {
+        int c = strada_ncmp_slow__g(da->sv, db->sv);
+        if (c == -1 || c == 1) return c;
+    }
     if (da->orig_idx < db->orig_idx) return -1;
     if (da->orig_idx > db->orig_idx) return 1;
     return 0;
@@ -43633,6 +43642,147 @@ static int strada_exact_int_of(StradaValue *sv, __int128 *out) {
         return 1;
     }
     return 0;
+}
+
+/* ---- Numeric comparison, exact for integers (Perl) ----------------------
+ * Two integers (IV, UV, an integer-looking string) are compared as integers:
+ * through doubles, any two that differ only below bit 53 came out equal
+ * (9223372036854775808 <= 9223372036854775807 was true). An integer against
+ * a double follows Perl: a double that is a whole number in the integer
+ * range is compared as that integer, anything else as two doubles. Returns
+ * -1, 0, 1, or 2 when one side is a NaN (every ordered test is then false,
+ * != is true). Generated code reaches these through the strada_num_* inlines
+ * in the header, which settle two tagged integers themselves. */
+static inline int ncmp_kind(StradaValue *sv, __int128 *iv, double *dv) {
+    if (STRADA_IS_TAGGED_INT(sv)) { *iv = STRADA_TAGGED_INT_VAL(sv); return 1; }
+    if (!sv) { *iv = 0; return 1; }
+    if (!sv->meta) {
+        if (sv->type == STRADA_NUM) { *dv = sv->value.nv; return 0; }
+        if (sv->type == STRADA_UNDEF) { *iv = 0; return 1; }
+        if (sv->type == STRADA_INT) {
+            if (sv->flags & STRADA_SVf_UV) *iv = (__int128)(uint64_t)sv->value.iv;
+            else *iv = sv->value.iv;
+            return 1;
+        }
+        if (sv->type != STRADA_STR) { *dv = strada_to_num(sv); return 0; }
+    }
+    if (strada_exact_int_of(sv, iv)) return 1;
+    *dv = strada_to_num(sv);
+    return 0;
+}
+static inline int ncmp_dd(double x, double y) {
+    if (x < y) return -1;
+    if (x > y) return 1;
+    if (x == y) return 0;
+    return 2;
+}
+static inline int ncmp_id(__int128 i, double d) {
+    /* below 2**53 the integer is exact as a double */
+    if (i > -((__int128)1 << 53) && i < ((__int128)1 << 53)) return ncmp_dd((double)(int64_t)i, d);
+    if (d != d) return 2;
+    if (d >= -9223372036854775808.0 && d < 18446744073709551616.0 && d == floor(d)) {
+        __int128 t = (d < 0) ? (__int128)(int64_t)d : (__int128)(uint64_t)d;
+        return (i > t) - (i < t);
+    }
+    return ncmp_dd((double)i, d);
+}
+/* 1 (and its address) for a reference or object whose number is its
+ * address and whose conversion runs nothing: what strada_to_num gives for
+ * it, without the call. */
+static inline int ncmp_addr(StradaValue *sv, intptr_t *addr) {
+    StradaMetadata *m = sv->meta;
+    if (sv->type == STRADA_REF) {
+        if (__builtin_expect(strada_overload_numeric_hook != NULL, 0)) return 0;
+        if (m && (m->has_iv_override || m->is_tied
+                  || (m->blessed_package && (__atomic_load_n(&oop_any_numeric_overloads, __ATOMIC_ACQUIRE)
+                                             || __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE))))) return 0;
+        *addr = (intptr_t)sv->value.rv;
+        return 1;
+    }
+    if ((sv->type == STRADA_HASH || sv->type == STRADA_ARRAY) && m && m->blessed_package) {
+        if (__builtin_expect(strada_overload_numeric_hook != NULL, 0)) return 0;
+        if (m->has_iv_override || m->is_tied
+            || __atomic_load_n(&oop_any_numeric_overloads, __ATOMIC_ACQUIRE)
+            || __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE)) return 0;
+        *addr = (intptr_t)sv;
+        return 1;
+    }
+    return 0;
+}
+/* 1 (and the value) for a plain signed integer or undef */
+static inline int ncmp_i64(StradaValue *sv, int64_t *out) {
+    if (STRADA_IS_TAGGED_INT(sv)) { *out = STRADA_TAGGED_INT_VAL(sv); return 1; }
+    if (!sv) { *out = 0; return 1; }
+    if (sv->meta) return 0;
+    if (sv->type == STRADA_UNDEF) { *out = 0; return 1; }
+    if (sv->type == STRADA_INT && !(sv->flags & STRADA_SVf_UV)) { *out = sv->value.iv; return 1; }
+    return 0;
+}
+#define NCMP_PLAIN_NUM(sv) ((sv) && !STRADA_IS_TAGGED_INT(sv) && (sv)->type == STRADA_NUM && !(sv)->meta)
+#define NCMP_SMALL(i) ((i) > -((int64_t)1 << 53) && (i) < ((int64_t)1 << 53))
+static int strada_ncmp_slow__g(StradaValue *a, StradaValue *b) {
+    if (a && b && !STRADA_IS_TAGGED_INT(a) && !STRADA_IS_TAGGED_INT(b)) {
+        intptr_t pa = 0, pb = 0;
+        if (ncmp_addr(a, &pa) && ncmp_addr(b, &pb)) return (pa > pb) - (pa < pb);
+    }
+    __int128 ia = 0, ib = 0;
+    double da = 0, db = 0;
+    int ka = ncmp_kind(a, &ia, &da);
+    int kb = ncmp_kind(b, &ib, &db);
+    if (ka && kb) return (ia > ib) - (ia < ib);
+    if (!ka && !kb) return ncmp_dd(da, db);
+    if (ka) return ncmp_id(ia, db);
+    int r = ncmp_id(ib, da);
+    return r == 2 ? 2 : -r;
+}
+/* everything but the plain number pairs settled in strada_ncmp_slow; pins
+ * the operands while one of them can run Strada code (a blessed value does
+ * only once some class has an overload or something is tied: comparing two
+ * plain objects pins nothing) */
+static __attribute__((noinline)) int strada_ncmp_general(StradaValue *a, StradaValue *b) {
+    if (__builtin_expect((sv_code_values_exist || strada_overload_numeric_hook != NULL)
+                         && (SV_RUNS_CODE(a) || SV_RUNS_CODE(b)), 0)) {
+        int cm = strada_cleanup_mark();
+        sv_pin(a); sv_pin(b);
+        int r = strada_ncmp_slow__g(a, b);
+        strada_cleanup_drain_to(cm);
+        return r;
+    }
+    return strada_ncmp_slow__g(a, b);
+}
+int strada_ncmp_slow(StradaValue *a, StradaValue *b) {
+    /* two floats, or a small integer against a float: two doubles, and
+     * nothing can run */
+    if (STRADA_IS_TAGGED_INT(a)) {
+        int64_t i = STRADA_TAGGED_INT_VAL(a);
+        if (NCMP_PLAIN_NUM(b) && NCMP_SMALL(i)) return ncmp_dd((double)i, b->value.nv);
+    } else if (STRADA_IS_TAGGED_INT(b)) {
+        int64_t i = STRADA_TAGGED_INT_VAL(b);
+        if (NCMP_PLAIN_NUM(a) && NCMP_SMALL(i)) return ncmp_dd(a->value.nv, (double)i);
+    } else if (NCMP_PLAIN_NUM(a) && NCMP_PLAIN_NUM(b)) {
+        return ncmp_dd(a->value.nv, b->value.nv);
+    }
+    /* plain integers and undef (0) */
+    int64_t x = 0, y = 0;
+    if (ncmp_i64(a, &x) && ncmp_i64(b, &y)) return (x > y) - (x < y);
+    return strada_ncmp_general(a, b);
+}
+int strada_ncmp_slow_u(StradaValue *a, uint64_t b) {
+    __int128 ia = 0;
+    double da = 0;
+    if (ncmp_kind(a, &ia, &da)) return (ia > (__int128)b) - (ia < (__int128)b);
+    int r = ncmp_id((__int128)b, da);
+    return r == 2 ? 2 : -r;
+}
+int strada_ncmp_slow_i(StradaValue *a, int64_t b) {
+    if (NCMP_PLAIN_NUM(a) && NCMP_SMALL(b)) return ncmp_dd(a->value.nv, (double)b);
+    int64_t x = 0;
+    if (ncmp_i64(a, &x)) return (x > b) - (x < b);
+    __int128 ia = 0;
+    double da = 0;
+    if (ncmp_kind(a, &ia, &da)) return (ia > (__int128)b) - (ia < (__int128)b);
+    int r = ncmp_id((__int128)b, da);
+    return r == 2 ? 2 : -r;
 }
 
 static StradaValue *strada_int128_result(__int128 r) {

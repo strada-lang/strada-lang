@@ -489,6 +489,7 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"cand_boxed_vars"} = {}; # Candidate variables captured by nested closures in current function
     $cg{"active_boxed_vars"} = {}; # Active __cell_<name> variables in current lexical scope
     $cg{"file_globals"} = {};    # File-level my global C names
+    $cg{"file_my_vars"} = {};    # File-level `my` scalars (not consts): assignable by any function
     $cg{"try_depth"} = 0;        # Track nesting depth in try blocks (for proper cleanup on return)
     $cg{"catch_cleanup_count"} = 0;  # Track catch vars on cleanup stack (for proper cleanup on throw)
     # foreach lists currently on the cleanup stack (innermost last), with the
@@ -2565,17 +2566,17 @@ func emit_overload_binary_fallback(scalar $cg, str $op) void {
     } elsif ($op eq ".") {
         emit($cg, "strada_concat_sv(__ol_l, __ol_r)");
     } elsif ($op eq "==") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) == strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_eq(__ol_l, __ol_r))");
     } elsif ($op eq "!=") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) != strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_ne(__ol_l, __ol_r))");
     } elsif ($op eq "<") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) < strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_lt(__ol_l, __ol_r))");
     } elsif ($op eq ">") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) > strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_gt(__ol_l, __ol_r))");
     } elsif ($op eq "<=") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) <= strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_le(__ol_l, __ol_r))");
     } elsif ($op eq ">=") {
-        emit($cg, "strada_new_int(strada_to_num(__ol_l) >= strada_to_num(__ol_r))");
+        emit($cg, "strada_new_int(strada_num_ge(__ol_l, __ol_r))");
     } else {
         emit($cg, "strada_new_num(strada_to_num(__ol_l))");
     }
@@ -2585,7 +2586,7 @@ func emit_overload_binary_fallback(scalar $cg, str $op) void {
 func emit_overload_strcmp_fallback(scalar $cg, str $op) void {
     emit($cg, "({ ");
     if ($op eq "<=>") {
-        emit($cg, "double __nl = strada_to_num(__ol_l); double __nr = strada_to_num(__ol_r); int __r = (__nl < __nr) ? -1 : ((__nl > __nr) ? 1 : 0); ");
+        emit($cg, "int __r = strada_num_cmp3(__ol_l, __ol_r); ");
     } elsif ($op eq "eq" || $op eq "ne" || $op eq "lt" || $op eq "gt" || $op eq "le" || $op eq "ge" || $op eq "cmp") {
         emit($cg, "int __c = strada_sv_strcmp(__ol_l, __ol_r); ");
         if ($op eq "eq") {
@@ -3681,6 +3682,16 @@ func hold_var_ref(str $c_ref) int {
     return 0;
 }
 
+# 1 for a scalar variable other code can assign while this function runs: a
+# shared cell or capture slot, the global topic, or a file-level `my`
+# variable (a C global any function of the file can assign) that no local of
+# the same name hides.
+func hold_var_shared(scalar $cg, str $c_name, str $c_ref) int {
+    if (hold_var_ref($c_ref) == 1) { return 1; }
+    if (($cg->{"file_my_vars"}->{$c_name} + 0) == 1 && ($cg->{"func_locals_seen"}->{$c_name} + 0) == 0 && $c_ref eq $c_name) { return 1; }
+    return 0;
+}
+
 # An expression emitted where C needs the variable itself (its address is
 # taken, or it is assigned): no hold wrapper.
 func gen_lvalue_expr(scalar $cg, scalar $node) void {
@@ -3768,20 +3779,19 @@ func hold_regex_interp(scalar $n, int $t) int {
 # hn_z (it is only stored into or passed on, never converted).
 func hold_self_unit(scalar $cg, scalar $n, int $t) int {
     if (hold_is_call($cg, $n, $t) == 1) { return 1; }
-    if (($cg->{"hold_mode"} + 0) != 1) {
-        # dropping a value can run a DESTROY method
-        if (($cg->{"prog_has_destroy"} + 0) == 1) {
-            if ($t == NODE_ASSIGN()) { return 1; }
-            if ($t == NODE_CALL()) {
-                my str $dn = "" . $n->{"name"};
-                if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
-                    || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
-                    return 1;
-                }
+    # dropping a value can run a DESTROY method (in a hold_mode program too:
+    # an assignment is not an active leaf)
+    if (($cg->{"prog_has_destroy"} + 0) == 1) {
+        if ($t == NODE_ASSIGN()) { return 1; }
+        if ($t == NODE_CALL()) {
+            my str $dn = "" . $n->{"name"};
+            if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
+                || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
+                return 1;
             }
         }
-        return 0;
     }
+    if (($cg->{"hold_mode"} + 0) != 1) { return 0; }
     if ($n->{"hn_z"}) { return 0; }
     return hold_is_active_leaf($cg, $n, $t);
 }
@@ -3869,6 +3879,7 @@ func hold_var_likely(scalar $cg, scalar $n) int {
     my str $c_name = escape_c_keyword($name);
     my scalar $cand = $cg->{"cand_boxed_vars"};
     if ($cand && defined($cand->{$c_name})) { return 1; }
+    if (($cg->{"file_my_vars"}->{$c_name} + 0) == 1) { return 1; }
     if (($cg->{"hold_in_anon"} + 0) == 1) {
         if (str_contains_name("" . $cg->{"anon_param_str"}, $name)) { return 0; }
         my scalar $decls = $cg->{"hold_decls"};
@@ -4052,7 +4063,7 @@ func hold_emits(scalar $cg, scalar $node) int {
         if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
         my str $c_name = escape_c_keyword($name);
         if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
-        return hold_var_ref(scalar_var_c_ref($cg, $name, $c_name));
+        return hold_var_shared($cg, $c_name, scalar_var_c_ref($cg, $name, $c_name));
     }
     if ($t == NODE_SUBSCRIPT() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_SCALAR()
         || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_HASH()) {
@@ -4166,7 +4177,7 @@ func gen_assign_compound_held(scalar $cg, scalar $expr, scalar $target, int $tar
     my str $c_name = escape_c_keyword($name);
     if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
     if (is_unboxed_var_node($cg, $target) == 1) { return 0; }
-    if (hold_var_ref(scalar_var_c_ref($cg, $name, $c_name)) == 0) { return 0; }
+    if (hold_var_shared($cg, $c_name, scalar_var_c_ref($cg, $name, $c_name)) == 0) { return 0; }
     my scalar $lcopy = ast_new_node(NODE_VARIABLE());
     my array @cx_klist = keys(%{$target});
     my scalar $cx_ks = \@cx_klist;
@@ -4222,6 +4233,42 @@ func fn_wants_tmps_mark(scalar $cg, scalar $body, int $is_anon) int {
         return 1;
     }
     return ast_has_expr_stmt_block($body);
+}
+
+# File-level initializers run inside main() or the library constructor,
+# before any function-level release mark exists. Scans them like a function
+# body; when one needs a hold, opens a block with its own mark (released
+# after each initializer by ginit_hold_step, closed by ginit_hold_end).
+func ginit_hold_begin(scalar $cg, scalar $globals, int $count) int {
+    $cg->{"fn_holds"} = 0;
+    $cg->{"fn_has_tmps_mark"} = 0;
+    if ($cg->{"in_extern"}) { return 0; }
+    $cg->{"hold_in_anon"} = 0;
+    my int $marks = 0;
+    my int $g = 0;
+    while ($g < $count) {
+        my scalar $gv = $globals->[$g];
+        if (cg_skip_for_module($cg, $gv->{"from_use"}) == 0 && $gv->{"init"}) {
+            $marks = $marks + hold_scan_child($cg, $gv->{"init"});
+        }
+        $g = $g + 1;
+    }
+    if ($marks == 0) { return 0; }
+    $cg->{"fn_holds"} = 1;
+    $cg->{"fn_has_tmps_mark"} = 1;
+    $cg->{"loop_tmps_marks"} = [];
+    emit($cg, "    { size_t __fn_tmps_mark = strada_tmps_mark_il(); (void)__fn_tmps_mark;\n");
+    return 1;
+}
+
+func ginit_hold_step(scalar $cg, int $on) void {
+    if ($on == 1) { emit($cg, "    strada_tmps_free_il(__fn_tmps_mark);\n"); }
+}
+
+func ginit_hold_end(scalar $cg, int $on) void {
+    if ($on == 1) { emit($cg, "    strada_tmps_free_il(__fn_tmps_mark); }\n"); }
+    $cg->{"fn_holds"} = 0;
+    $cg->{"fn_has_tmps_mark"} = 0;
 }
 
 func loop_tmps_current(scalar $cg) str {
@@ -5685,7 +5732,11 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
         if (length($val) > 1) {
             $second = substr($val, 1, 1);
         }
-        if (substr($val, 0, 2) eq "0x" || substr($val, 0, 2) eq "0X" ||
+        if (int_lit_kind($val) == 1) {
+            # an unsigned literal above INT64_MAX, decimal or hex (as int64
+            # it was negative)
+            emit($cg, "((double)" . $val . "ULL)");
+        } elsif (substr($val, 0, 2) eq "0x" || substr($val, 0, 2) eq "0X" ||
             substr($val, 0, 2) eq "0o" || substr($val, 0, 2) eq "0O" ||
             substr($val, 0, 2) eq "0b" || substr($val, 0, 2) eq "0B") {
             # Cast hex/octal/binary to double
@@ -5771,6 +5822,194 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
             emit($cg, ")");
         }
     }
+}
+
+# Numeric comparison, exact for integers (strada_num_lt and friends in the
+# runtime header). How an operand reaches the comparison:
+#   0  as a C double (a num literal, num-typed code, inline arithmetic): the
+#      comparison stays a comparison of doubles
+#   1  as a value (StradaValue*): what emit_num_operand would convert with
+#      strada_to_num
+#   2  as a C int64 (int-typed code that is not a call)
+#   3  an unsigned literal above INT64_MAX
+func ncmp_operand_kind(scalar $cg, scalar $e) int {
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_NUM_LITERAL()) { return 0; }
+    if ($t != NODE_CALL() && $t != NODE_METHOD_CALL() && expr_is_int_typed($cg, $e) == 1) { return 2; }
+    if ($t == NODE_INT_LITERAL()) {
+        if (int_lit_kind("" . $e->{"value"}) == 1 && !exists($e->{"from_sq_str"})) { return 3; }
+        return 0;
+    }
+    if (expr_is_num_typed($cg, $e) == 1) { return 0; }
+    if ($t == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
+        my str $bop = "" . $e->{"op"};
+        if ($bop eq "+" || $bop eq "-" || $bop eq "*" || $bop eq "/" || $bop eq "**") { return 0; }
+        return 1;
+    }
+    if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $e) == 1) { return 0; }
+    if ($t == NODE_METHOD_CALL() && is_inline_num_accessor_call($cg, $e) == 1) { return 0; }
+    return 1;
+}
+
+func ncmp_fn_name(str $op) str {
+    if ($op eq "==") { return "strada_num_eq"; }
+    if ($op eq "!=") { return "strada_num_ne"; }
+    if ($op eq "<") { return "strada_num_lt"; }
+    if ($op eq ">") { return "strada_num_gt"; }
+    if ($op eq "<=") { return "strada_num_le"; }
+    if ($op eq ">=") { return "strada_num_ge"; }
+    return "strada_num_cmp3";
+}
+
+func ncmp_mirror_op(str $op) str {
+    if ($op eq "<") { return ">"; }
+    if ($op eq ">") { return "<"; }
+    if ($op eq "<=") { return ">="; }
+    if ($op eq ">=") { return "<="; }
+    return $op;
+}
+
+# LEFT OP RIGHT (== != < <= > >=) as a C int expression, when at least one
+# operand is a value and neither is a double: two values, or a value and an
+# int64. Operands are evaluated left to right. Returns 0 (nothing emitted)
+# for every other pair; the caller then compares doubles or int64s.
+func gen_ncmp_exact(scalar $cg, scalar $left, scalar $right, str $op) int {
+    my int $kl = ncmp_operand_kind($cg, $left);
+    my int $kr = ncmp_operand_kind($cg, $right);
+    if ($kl == 0 || $kr == 0) { return 0; }
+    if ($kl == 2 && $kr == 2) { return 0; }
+    if ($kl == 3 && $kr == 3) { return 0; }
+    my int $uid = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $uid + 1;
+    my int $nc_push = cleanup_push_useful($cg);
+    my int $nc_opthrow = 0;
+    if ($cg->{"has_overloads"} != 0 || $cg->{"uses_tie"} != 0) { $nc_opthrow = 1; }
+    if ($kl == 3 || $kr == 3) {
+        # an unsigned literal U above INT64_MAX: OTHER ? U is -1, 0 or 1 (2 a
+        # NaN); a literal on the left mirrors the operator
+        my scalar $uo = $left;
+        my str $uop = $op;
+        my str $ulit = "" . $right->{"value"};
+        my int $uk = $kl;
+        if ($kl == 3) { $uo = $right; $uop = ncmp_mirror_op($op); $ulit = "" . $left->{"value"}; $uk = $kr; }
+        my str $ucond = "__nc_c" . $uid . " == 0";
+        if ($uop eq "!=") { $ucond = "__nc_c" . $uid . " != 0"; }
+        if ($uop eq "<") { $ucond = "__nc_c" . $uid . " == -1"; }
+        if ($uop eq ">") { $ucond = "__nc_c" . $uid . " == 1"; }
+        if ($uop eq "<=") { $ucond = "(unsigned)(__nc_c" . $uid . " + 1) <= 1u"; }
+        if ($uop eq ">=") { $ucond = "(unsigned)__nc_c" . $uid . " <= 1u"; }
+        if ($uk == 2) {
+            # an int64 is always below it
+            emit($cg, "({ int64_t __nc_i" . $uid . " = ");
+            emit_int_operand($cg, $uo);
+            emit($cg, "; (void)__nc_i" . $uid . "; int __nc_c" . $uid . " = -1; (" . $ucond . "); })");
+            return 1;
+        }
+        my int $cu = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $uo) == 1;
+        my int $pu = 0;
+        if ($nc_push == 1 && $cu == 1 && $nc_opthrow == 1) { $pu = 1; }
+        emit($cg, "({ StradaValue *__nc_v" . $uid . " = ");
+        gen_expression($cg, $uo);
+        emit($cg, "; ");
+        if ($pu == 1) { emit($cg, "strada_cleanup_push(__nc_v" . $uid . "); "); }
+        emit($cg, "int __nc_c" . $uid . " = strada_num_cmpu(__nc_v" . $uid . ", " . $ulit . "ULL); ");
+        if ($pu == 1) { emit($cg, "strada_cleanup_pop_decref(__nc_v" . $uid . "); "); }
+        elsif ($cu == 1) { emit($cg, "if (!STRADA_IS_TAGGED_INT(__nc_v" . $uid . ")) strada_decref(__nc_v" . $uid . "); "); }
+        emit($cg, "(" . $ucond . "); })");
+        return 1;
+    }
+    my str $tl = "__nc_l" . $uid;
+    my str $tr = "__nc_r" . $uid;
+    my str $res = "__nc_res" . $uid;
+    if ($kl == 1 && $kr == 1) {
+        my int $cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $left) == 1;
+        my int $cr = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $right) == 1;
+        if ($cl == 0 && $cr == 0) {
+            emit($cg, "({ StradaValue *" . $tl . " = ");
+            gen_expression($cg, $left);
+            emit($cg, "; StradaValue *" . $tr . " = ");
+            gen_expression($cg, $right);
+            emit($cg, "; " . ncmp_fn_name($op) . "(" . $tl . ", " . $tr . "); })");
+            return 1;
+        }
+        my int $pl = 0;
+        if ($nc_push == 1 && $cl == 1 && ($nc_opthrow == 1 || expr_cannot_throw($cg, $right) == 0)) { $pl = 1; }
+        my int $pr = 0;
+        if ($nc_push == 1 && $cr == 1 && $nc_opthrow == 1) { $pr = 1; }
+        emit($cg, "({ StradaValue *" . $tl . " = ");
+        gen_expression($cg, $left);
+        emit($cg, "; ");
+        if ($pl == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
+        emit($cg, "StradaValue *" . $tr . " = ");
+        gen_expression($cg, $right);
+        emit($cg, "; ");
+        if ($pr == 1) { emit($cg, "strada_cleanup_push(" . $tr . "); "); }
+        if ($pl == 0 && $pr == 0) {
+            # nothing on the cleanup stack: the comparison releases the
+            # owned operands itself (and has nothing to release when both
+            # are tagged integers)
+            emit($cg, ncmp_fn_name($op) . "_own(" . $tl . ", " . $tr . ", " . $cl . ", " . $cr . "); })");
+            return 1;
+        }
+        emit($cg, "int " . $res . " = " . ncmp_fn_name($op) . "(" . $tl . ", " . $tr . "); ");
+        if ($cr == 1) {
+            if ($pr == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tr . "); "); }
+            else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tr . ")) strada_decref(" . $tr . "); "); }
+        }
+        if ($cl == 1) {
+            if ($pl == 1) { emit($cg, "strada_cleanup_pop_decref(" . $tl . "); "); }
+            else { emit($cg, "if (!STRADA_IS_TAGGED_INT(" . $tl . ")) strada_decref(" . $tl . "); "); }
+        }
+        emit($cg, $res . "; })");
+        return 1;
+    }
+    # a value and an int64
+    if ($kl == 1) {
+        my int $cv = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $left) == 1;
+        my int $pv = 0;
+        if ($nc_push == 1 && $cv == 1 && ($nc_opthrow == 1 || expr_cannot_throw($cg, $right) == 0)) { $pv = 1; }
+        emit($cg, "({ StradaValue *" . $tl . " = ");
+        gen_expression($cg, $left);
+        emit($cg, "; ");
+        if ($pv == 1) { emit($cg, "strada_cleanup_push(" . $tl . "); "); }
+        emit($cg, "int64_t " . $tr . " = ");
+        emit_int_operand($cg, $right);
+        emit($cg, "; ");
+        if ($cv == 0) {
+            emit($cg, ncmp_fn_name($op) . "_i(" . $tl . ", " . $tr . "); })");
+            return 1;
+        }
+        if ($pv == 0) {
+            emit($cg, ncmp_fn_name($op) . "_i_own(" . $tl . ", " . $tr . "); })");
+            return 1;
+        }
+        emit($cg, "int " . $res . " = " . ncmp_fn_name($op) . "_i(" . $tl . ", " . $tr . "); ");
+        emit($cg, "strada_cleanup_pop_decref(" . $tl . "); ");
+        emit($cg, $res . "; })");
+        return 1;
+    }
+    my int $cw = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $right) == 1;
+    my int $pw = 0;
+    if ($nc_push == 1 && $cw == 1 && $nc_opthrow == 1) { $pw = 1; }
+    my str $mfn = ncmp_fn_name(ncmp_mirror_op($op)) . "_i";
+    emit($cg, "({ int64_t " . $tl . " = ");
+    emit_int_operand($cg, $left);
+    emit($cg, "; StradaValue *" . $tr . " = ");
+    gen_expression($cg, $right);
+    emit($cg, "; ");
+    if ($cw == 0) {
+        emit($cg, $mfn . "(" . $tr . ", " . $tl . "); })");
+        return 1;
+    }
+    if ($pw == 0) {
+        emit($cg, $mfn . "_own(" . $tr . ", " . $tl . "); })");
+        return 1;
+    }
+    emit($cg, "strada_cleanup_push(" . $tr . "); ");
+    emit($cg, "int " . $res . " = " . $mfn . "(" . $tr . ", " . $tl . "); ");
+    emit($cg, "strada_cleanup_pop_decref(" . $tr . "); ");
+    emit($cg, $res . "; })");
+    return 1;
 }
 
 # Check whether $expr is a single-quoted char literal ('x') promoted in comparison
@@ -8043,6 +8282,8 @@ func emit_condition(scalar $cg, scalar $expr, int $group_cmp) void {
                     emit_int_operand($cg, $expr->{"left"});
                     emit($cg, " " . $op . " ");
                     emit_int_operand($cg, $expr->{"right"});
+                } elsif (gen_ncmp_exact($cg, $expr->{"left"}, $expr->{"right"}, $op) == 1) {
+                    # values: integers compare exactly
                 } else {
                     emit_num_operand($cg, $expr->{"left"});
                     emit($cg, " " . $op . " ");
