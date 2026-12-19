@@ -662,6 +662,10 @@ struct StradaHash {
     uint8_t seeded;             /* positions come from a keyed hash of the key bytes (a hash
                                  * that saw a long probe run: see strada_hv_keyed in the runtime) */
 };
+/* Start of a probe run (before masking) for C code that reads hash_index
+ * itself; see the definition. A keyed hash (seeded) keeps its keys away from
+ * `hash & mask`. */
+uint32_t strada_hv_pos0(const StradaHash *hv, uint32_t hash, const char *key, size_t len);
 
 /* Mark a hash's index as possibly out-of-sync with entries[]. Subsequent
  * probes will fall back to a linear scan + rebuild. Call this at the point

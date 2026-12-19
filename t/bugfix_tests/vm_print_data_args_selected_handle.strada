@@ -1,0 +1,18 @@
+# EXPECT: [pqrs|t] xy uvw
+# print/say with two or more data arguments go to the handle select() chose
+# (the VM wrote them to stdout).
+func main() int {
+    my str $b = "";
+    my scalar $m = core::open(\$b, "w");
+    my scalar $o = select($m);
+    print("p", "q");
+    say("r", "s");
+    print("t");
+    select($o);
+    core::close($m);
+    $b =~ s/\n/|/g;
+    print("[" . $b . "] ");
+    print("x", "y", " ");
+    say("u", "v", "w");
+    return 0;
+}

@@ -20088,10 +20088,23 @@ L_resume_frame_ready:;
                 }
                 str = SP_POP();
             }
-            vm_write_val(stdout, fhv, 0);
-            vm_write_val(stdout, str, 1);
-            fflush(stdout);
+            /* both are data for the DEFAULT output: the handle select()
+             * chose, as OP_PRINT / OP_SAY use (it was always stdout) */
+            VMFileHandle *dfh = NULL;
+            FILE *dfp = stdout;
+            if (VM_IS_PTR(vm->default_fh) && VM_PTR_TYPE(vm->default_fh) == VM_OBJ_FILEHANDLE) {
+                dfh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
+                dfp = (FILE*)dfh->fp;
+            }
+            vm_write_val(dfp, fhv, 0);
+            vm_write_val(dfp, str, 1);
+            if (dfp == stdout) fflush(stdout);
             vm_val_free(&str);
+            if (__builtin_expect(dfh && dfh->is_mem == 2 && VM_IS_PTR(dfh->mem_sref), 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_fh_sync_mem_sref(vm, dfh);
+                stack = vm->stack; RELOAD(); VM_CHECK_EXC();
+            }
         }
         DISPATCH();
     }
@@ -20143,10 +20156,23 @@ L_resume_frame_ready:;
                 }
                 str = SP_POP();
             }
-            vm_write_val(stdout, fhv, 0);
-            vm_write_val(stdout, str, 0);
-            fflush(stdout);
+            /* both are data for the DEFAULT output: the handle select()
+             * chose, as OP_PRINT / OP_SAY use (it was always stdout) */
+            VMFileHandle *dfh = NULL;
+            FILE *dfp = stdout;
+            if (VM_IS_PTR(vm->default_fh) && VM_PTR_TYPE(vm->default_fh) == VM_OBJ_FILEHANDLE) {
+                dfh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
+                dfp = (FILE*)dfh->fp;
+            }
+            vm_write_val(dfp, fhv, 0);
+            vm_write_val(dfp, str, 0);
+            if (dfp == stdout) fflush(stdout);
             vm_val_free(&str);
+            if (__builtin_expect(dfh && dfh->is_mem == 2 && VM_IS_PTR(dfh->mem_sref), 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_fh_sync_mem_sref(vm, dfh);
+                stack = vm->stack; RELOAD(); VM_CHECK_EXC();
+            }
         }
         DISPATCH();
     }

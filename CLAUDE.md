@@ -2700,7 +2700,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     linear in their number, where it was quadratic. Any new probe loop must start at
     `HV_POS0(hv, hash, key, len) & mask`. Build the runtime with
     `-DSTRADA_HV_FORCE_SEEDED` to make every hash keyed and run the suite:
-    that is how a missed loop shows. **The VM's own hash table (VMHash) is
+    that is how a missed loop shows. C code outside the runtime that walks
+    `hash_index` itself (Perla's `perla_stash` does, from `hash & mask`) must
+    start at `strada_hv_pos0(hv, hash, key, len)`: on a keyed hash its
+    lookups miss. **The VM's own hash table (VMHash) is
     not changed**: its fast paths and JIT code take an empty first slot as
     proof of absence, so it needs its own design.
   - **Descriptor numbers** are whole numbers (`strada_fd_num`; undef, "" or

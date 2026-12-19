@@ -569,6 +569,14 @@ static uint32_t strada_hv_keyed(const char *key, size_t len) {
     return (uint32_t)(h ^ (h >> 32));
 }
 
+/* For C code outside the runtime that walks a hash's index itself (Perla):
+ * the position a probe run for this key starts at, before masking. Such code
+ * must start here, not at `hash & mask`: a keyed hash keeps its keys
+ * elsewhere, and an empty slot at the djb2 position proves nothing. */
+uint32_t strada_hv_pos0(const StradaHash *hv, uint32_t hash, const char *key, size_t len) {
+    return hv->seeded ? strada_hv_keyed(key, len) : hash;
+}
+
 static void hash_rebuild_index(StradaHash *hv) {
     memset(hv->hash_index, 0xFF, hv->num_buckets * sizeof(uint32_t));
     hv->num_tombstones = 0;
