@@ -3601,6 +3601,17 @@ Inlining trap found on the way: the new `strada_hash_set_ss_take` caller made gc
 
 Test: `t/bugfix_tests/literal_key_slot_cache.strada` (two layouts through one site, delete and re-add, missing key, hash variable, reference and weak values, tied hash, many objects).
 
+**Follow-up (2026-12-19).** The back-off counter (`site->skip`) is read only
+after `strada_attr_entry` misses, in `strada_attr_fetch_owned` and
+`strada_attr_store`: a hit proves the entry holds the key, so the counter has
+nothing to add. A hit is two instructions shorter; a backing-off site runs the
+entry checks (about ten instructions) before its ordinary lookup. Stores keep
+an owned value on the cleanup stack with `strada_cleanup_push_v` /
+`strada_cleanup_pop_v`, which skip tagged integers, and the container of
+`$v->{k} = x` comes from the header inline `strada_autoviv_slot_ref_il`.
+Measured on bench_oop_so (2,379,174,819 instructions before): items 1 and 2
+together 2,175,440,102, with the counter change 2,123,307,101.
+
 ## Sharded C output (`--split-dir`, `--split-main`, 2026-12-11)
 
 `stradac --split-dir DIR` writes `DIR/shard_00.c` (preamble, globals, `main()`,

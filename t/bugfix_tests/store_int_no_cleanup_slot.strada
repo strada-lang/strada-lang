@@ -1,0 +1,99 @@
+# EXPECT: 3|x|caught:no|7|s|1|9|b1|b2|hit|500|
+# A literal-key hash store keeps an owned value on the cleanup stack only when
+# it is not a tagged integer; `$v->{k} = x` decides the "already a reference"
+# case inline; a slot-cache site that is backing off still hits when the entry
+# is where it was learned. Stores that throw (a tied STORE) with integer and
+# string values leave the cleanup stack balanced inside try.
+
+package Boom;
+func TIEHASH(str $class) scalar { my hash %s = (); return bless(\%s, $class); }
+func FETCH(scalar $self, scalar $k) scalar { return undef; }
+func STORE(scalar $self, scalar $k, scalar $v) void { throw "no"; }
+func EXISTS(scalar $self, scalar $k) int { return 0; }
+func DELETE(scalar $self, scalar $k) scalar { return undef; }
+func CLEAR(scalar $self) void { }
+func FIRSTKEY(scalar $self) scalar { return undef; }
+func NEXTKEY(scalar $self, scalar $k) scalar { return undef; }
+
+package Counter;
+func new(int $start) scalar {
+    my hash %self = ();
+    $self{"n"} = $start;
+    $self{"step"} = 1;
+    return bless(\%self, "Counter");
+}
+func bump(scalar $self) int {
+    $self->{"n"} = $self->{"n"} + $self->{"step"};
+    return $self->{"n"};
+}
+func label(scalar $self, str $s) void {
+    $self->{"name"} = $s . "";
+}
+
+package main;
+
+func read_a(scalar $h) scalar { return $h->{"a"}; }
+
+func main() int {
+    my scalar $c = Counter::new(1);
+    $c->bump();
+    print($c->bump() . "|");
+    $c->label("x");
+    print($c->{"name"} . "|");
+
+    # A store that throws, with an integer and then a string value.
+    my hash %th;
+    tie(%th, "Boom");
+    my str $msg = "";
+    my int $i = 0;
+    while ($i < 50) {
+        try { $th{"k"} = $i + 1; } catch ($e) { $msg = "" . $e; }
+        try { $th{"k"} = "s" . $i; } catch ($e) { $msg = "" . $e; }
+        $i = $i + 1;
+    }
+    print("caught:" . $msg . "|");
+
+    # Value of the assignment expression, integer and string.
+    my hash %h = ();
+    my int $x = ($h{"a"} = 7);
+    my str $y = ($h{"b"} = "s");
+    print($x . "|" . $y . "|");
+
+    # Autovivification through an undef scalar, then a second store.
+    my scalar $u;
+    $u->{"k"} = 1;
+    print($u->{"k"} . "|");
+    $u->{"k"} = 9;
+    print($u->{"k"} . "|");
+    my scalar $v = undef;
+    $v->{"p"} = "b1";
+    print($v->{"p"} . "|");
+    my scalar $w = { "p" => "old" };
+    $w->{"p"} = "b2";
+    print($w->{"p"} . "|");
+
+    # One read site: learn on $good, then many misses on hashes whose keys are
+    # not interned (the site backs off), then $good again must still be right.
+    my scalar $good = {};
+    $good->{"a"} = "hit";
+    read_a($good);
+    my int $j = 0;
+    while ($j < 40) {
+        my hash %o = ();
+        my str $kn = "a";
+        $o{$kn} = "other" . $j;
+        if (read_a(\%o) ne "other" . $j) { print("BAD|"); }
+        $j = $j + 1;
+    }
+    print(read_a($good) . "|");
+
+    # Many bumps: the stored integers never touch the cleanup stack.
+    my scalar $d = Counter::new(0);
+    my int $k = 0;
+    try {
+        while ($k < 500) { $d->bump(); $k = $k + 1; }
+    } catch ($e) { print("ERR|"); }
+    print($d->{"n"} . "|");
+    say("");
+    return 0;
+}

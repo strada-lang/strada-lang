@@ -34638,7 +34638,7 @@ static int has_no_destroy_cached(const char *pkg) {
      * no_destroy_count == 0 (method_cache_invalidate) empties the cache,
      * last hit included. */
     int n = no_destroy_count;
-    if (n > 0 && no_destroy_last < n && no_destroy_cache[no_destroy_last] == pkg) return 1;
+    if ((unsigned)no_destroy_last < (unsigned)n && no_destroy_cache[no_destroy_last] == pkg) return 1;
     for (int i = 0; i < n; i++) {
         if (no_destroy_cache[i] == pkg) { no_destroy_last = i; return 1; }
     }

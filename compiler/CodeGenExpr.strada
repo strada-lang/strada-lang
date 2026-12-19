@@ -611,10 +611,10 @@ func gen_assign_container(scalar $cg, scalar $node, int $want) void {
             my str $av_ref = scalar_var_c_ref($cg, $avn, $avc);
             if (hold_wanted($cg, $node) == 1 && hold_var_ref($av_ref) == 1) {
                 $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
-                emit($cg, "strada_hold_il(strada_autoviv_slot_ref((StradaValue **)&" . $av_ref . ", " . $av_kind . "))");
+                emit($cg, "strada_hold_il(strada_autoviv_slot_ref_il((StradaValue **)&" . $av_ref . ", " . $av_kind . "))");
                 return;
             }
-            emit($cg, "strada_autoviv_slot_ref((StradaValue **)&" . $av_ref . ", " . $av_kind . ")");
+            emit($cg, "strada_autoviv_slot_ref_il((StradaValue **)&" . $av_ref . ", " . $av_kind . ")");
             return;
         }
     }
@@ -675,14 +675,14 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hset_h, ");
             emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
         } elsif ($key_is_concat == 1) {
             my scalar $concat_right = $key_expr->{"right"};
@@ -706,7 +706,7 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit($cg, "strada_hv_store_concat(__hset_h, ");
             gen_str_literal_c($cg, $prefix_val);
@@ -714,7 +714,7 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
             if ($right_cleanup == 1) { emit($cg, "__ck_r"); } else { gen_expression($cg, $concat_right); }
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
             if ($right_cleanup == 1) {
                 if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ck_r); "); }
@@ -739,11 +739,11 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit($cg, "strada_hv_store_sv(__hset_h, __hset_k, __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
             if ($key_needs_cleanup == 1) {
                 if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__hset_k); "); }
@@ -874,14 +874,14 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit_hv_store_open($cg, $key_expr->{"value"});
             emit($cg, "__hst_c, ");
             emit_hv_store_key_s($cg, $key_expr->{"value"});
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
         } elsif ($key_is_concat == 1) {
             my scalar $concat_right = $key_expr->{"right"};
@@ -901,7 +901,7 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit($cg, "strada_hv_store_concat(__hst_c, ");
             gen_str_literal_c($cg, $prefix_val);
@@ -909,7 +909,7 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
             if ($right_cleanup == 1) { emit($cg, "__ck_r"); } else { gen_expression($cg, $concat_right); }
             emit($cg, ", __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
             if ($right_cleanup == 1) {
                 if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ck_r); "); }
@@ -930,11 +930,11 @@ func gen_assign_deref_hash(scalar $cg, scalar $expr, scalar $target) void {
                 emit($cg, "__hset_v = strada_copy_scalar_il(__hset_v); ");
             }
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_push(__hset_v); ");
+                emit($cg, "strada_cleanup_push_v(__hset_v); ");
             }
             emit($cg, "strada_hv_store_sv(__hst_c, __hset_k, __hset_v); ");
             if ($do_push == 1 && $v_owned == 1) {
-                emit($cg, "strada_cleanup_pop(); ");
+                emit($cg, "strada_cleanup_pop_v(__hset_v); ");
             }
             if ($key_needs_cleanup == 1) {
                 if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__hset_k); "); }
