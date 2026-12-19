@@ -663,25 +663,69 @@ static void hash_maybe_shrink_index(StradaHash *hv) {
  * rebuild the index, and return the entry slot. Returns -1 if not found.
  * Used by exists/delete/set's update-path to keep them consistent with
  * get when the open-addressed index is out of sync with the entries. */
-static int32_t hash_linear_find(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
-    if (!hv || hv->next_slot == 0) return -1;
-    /* Clean hashes never need a full scan — the probe sequence is canonical.
-     * The scan is purely a recovery mechanism for cross-boundary dispatch
-     * corruption (hash_index gets desynced from entries[]); skipping it
-     * here is what keeps hash_set on large hashes from going quadratic. */
-    if (!hv->index_dirty) return -1;
-    for (size_t i = 0; i < hv->next_slot; i++) {
-        StradaHashEntry *e = &hv->entries[i];
-        if (e->key && e->key->hash == hash && e->key->len == key_len &&
-            memcmp(e->key->data, key, key_len) == 0) {
-            hash_rebuild_index(hv);
-            return (int32_t)i;
+/* What a probe loop asks when its walk ends without the key.
+ *
+ * The loops start at the plain position (hash & mask) and do not look at
+ * hv->seeded: a key found on that walk is the key, in any hash. Only "not
+ * here" needs more, and only for a hash that is keyed (its entries sit on
+ * runs that start at strada_hv_keyed) or whose index may be out of step with
+ * its entries. Both are one test here, on the path that was already leaving
+ * the loop; an ordinary hash pays nothing on a hit.
+ *
+ * Returns the entry index (>= 0), -1 for "absent", or -2 for "absent, and
+ * the hash is keyed": an insert must then take its position from
+ * hash_keyed_ins_pos, not from the walk it just did. */
+static __attribute__((noinline, cold)) int32_t hash_absent_slow(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
+    if (hv->index_dirty && hv->next_slot) {
+        /* Recovery for cross-boundary dispatch corruption (hash_index out of
+         * step with entries[]). */
+        for (size_t i = 0; i < hv->next_slot; i++) {
+            StradaHashEntry *e = &hv->entries[i];
+            if (e->key && e->key->hash == hash && e->key->len == key_len &&
+                memcmp(e->key->data, key, key_len) == 0) {
+                hash_rebuild_index(hv);
+                return (int32_t)i;
+            }
         }
+        /* Not found: the flag stays set in case other keys are affected. The
+         * next hash_rebuild_index call clears it. */
     }
-    /* Linear scan came up empty — index wasn't corrupt for this key, but
-     * we leave the flag set in case other keys are affected. The next
-     * hash_rebuild_index call will clear it. */
-    return -1;
+    if (!hv->seeded) return -1;
+    if (!hv->num_buckets) return -2;
+    uint32_t mask = (uint32_t)hv->num_buckets - 1;
+    uint32_t pos = strada_hv_keyed(key, key_len) & mask;
+    for (size_t n = 0; n < hv->num_buckets; n++) {
+        uint32_t idx = hv->hash_index[pos];
+        if (idx == HASH_EMPTY) return -2;
+        if (idx != HASH_TOMBSTONE) {
+            StradaHashEntry *e = &hv->entries[idx];
+            if (e->key && e->key->hash == hash && e->key->len == key_len &&
+                memcmp(e->key->data, key, key_len) == 0) return (int32_t)idx;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return -2;
+}
+
+static inline __attribute__((always_inline)) int32_t hash_linear_find(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
+    if (__builtin_expect(!(hv->index_dirty | hv->seeded), 1)) return -1;
+    return hash_absent_slow(hv, key, key_len, hash);
+}
+
+/* Where a new key goes in a keyed hash: the first tombstone on its keyed
+ * run (high half, HASH_EMPTY when none) and the empty slot that ends the run
+ * (low half). Called only after hash_linear_find answered -2. */
+static __attribute__((noinline, cold)) uint64_t hash_keyed_ins_pos(StradaHash *hv, const char *key, uint32_t key_len) {
+    uint32_t mask = (uint32_t)hv->num_buckets - 1;
+    uint32_t pos = strada_hv_keyed(key, key_len) & mask;
+    uint32_t ft = HASH_EMPTY;
+    for (size_t n = 0; n < hv->num_buckets; n++) {
+        uint32_t idx = hv->hash_index[pos];
+        if (idx == HASH_EMPTY) break;
+        if (idx == HASH_TOMBSTONE && ft == HASH_EMPTY) ft = pos;
+        pos = (pos + 1) & mask;
+    }
+    return ((uint64_t)ft << 32) | pos;
 }
 
 void strada_hash_mark_index_dirty(StradaHash *hv) {
@@ -3075,7 +3119,7 @@ void strada_weaken_hv_entry_sv(StradaHash *hv, StradaValue *key_sv) {
 static void strada_weaken_hv_entry_len(StradaHash *hv, const char *key, uint32_t key_len) {
     if (!hv || !key) return;
     unsigned int hash = strada_hash_bytes(key, key_len);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
     while (1) {
         uint32_t idx = hv->hash_index[pos];
@@ -4716,7 +4760,7 @@ static StradaValue* strada_hash_delete_take_len(StradaHash *hv, const char *key,
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -5837,7 +5881,7 @@ void strada_hash_set(StradaHash *hv, const char *key, StradaValue *sv) {
 
     unsigned int hash = strada_hash_string(key);
     uint32_t key_len = (uint32_t)strlen(key);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
 
@@ -5857,6 +5901,7 @@ void strada_hash_set(StradaHash *hv, const char *key, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -5883,6 +5928,7 @@ void strada_hash_set(StradaHash *hv, const char *key, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -5916,7 +5962,7 @@ void strada_hash_set_take_ph_len(StradaHash *hv, const char *key, uint32_t key_l
     }
     strada_mark_if_self_ref_hv(hv, sv);
 
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
     while (1) {
@@ -5930,6 +5976,7 @@ void strada_hash_set_take_ph_len(StradaHash *hv, const char *key, uint32_t key_l
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -5954,6 +6001,7 @@ void strada_hash_set_take_ph_len(StradaHash *hv, const char *key, uint32_t key_l
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -5997,7 +6045,7 @@ StradaValue **strada_hv_fetch_lvalue_len(StradaHash *hv, const char *key, size_t
     if (!hv || !key) return NULL;
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
     while (1) {
@@ -6005,6 +6053,7 @@ StradaValue **strada_hv_fetch_lvalue_len(StradaHash *hv, const char *key, size_t
         if (idx == HASH_EMPTY) {
             int32_t slot = hash_linear_find(hv, key, key_len, hash);
             if (slot >= 0) return &hv->entries[slot].value;
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -6019,6 +6068,7 @@ StradaValue **strada_hv_fetch_lvalue_len(StradaHash *hv, const char *key, size_t
         if (iters > (int)hv->num_buckets) {
             int32_t slot = hash_linear_find(hv, key, key_len, hash);
             if (slot >= 0) return &hv->entries[slot].value;
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -6061,7 +6111,7 @@ void strada_hash_set_take(StradaHash *hv, const char *key, StradaValue *sv) {
 
     unsigned int hash = strada_hash_string(key);
     uint32_t key_len = (uint32_t)strlen(key);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
 
@@ -6076,6 +6126,7 @@ void strada_hash_set_take(StradaHash *hv, const char *key, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -6100,6 +6151,7 @@ void strada_hash_set_take(StradaHash *hv, const char *key, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -6129,7 +6181,7 @@ void strada_hash_set_ss_take(StradaHash *hv, StradaString *key_ss, StradaValue *
     }
     strada_mark_if_self_ref_hv(hv, sv);
 
-    uint32_t pos = HV_POS0(hv, key_ss->hash, key_ss->data, key_ss->len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(key_ss->hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
     while (1) {
@@ -6143,6 +6195,7 @@ void strada_hash_set_ss_take(StradaHash *hv, StradaString *key_ss, StradaValue *
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, (const char*)key_ss->data, key_ss->len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -6167,6 +6220,7 @@ void strada_hash_set_ss_take(StradaHash *hv, StradaString *key_ss, StradaValue *
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, (const char*)key_ss->data, key_ss->len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -6193,7 +6247,7 @@ StradaValue* strada_hash_get(StradaHash *hv, const char *key) {
 
     unsigned int hash = strada_hash_string(key);
     uint32_t key_len = (uint32_t)strlen(key);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -6379,7 +6433,7 @@ StradaValue* strada_autoviv_elem_array(StradaValue *arr_sv, int64_t idx) {
 int strada_hash_exists_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
     if (!hv || !key) return 0;
 
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -6414,7 +6468,7 @@ void strada_hash_delete(StradaHash *hv, const char *key) {
 
     unsigned int hash = strada_hash_string(key);
     uint32_t key_len = (uint32_t)strlen(key);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -6632,7 +6686,7 @@ void strada_hash_set_sv(StradaHash *hv, StradaValue *key_sv, StradaValue *sv) {
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
 
     int iters = 0;
@@ -6649,6 +6703,7 @@ void strada_hash_set_sv(StradaHash *hv, StradaValue *key_sv, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -6677,6 +6732,7 @@ void strada_hash_set_sv(StradaHash *hv, StradaValue *key_sv, StradaValue *sv) {
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -6709,7 +6765,7 @@ StradaValue* strada_hash_get_sv(StradaHash *hv, StradaValue *key_sv) {
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -6752,7 +6808,7 @@ StradaValue* strada_hash_get_sv(StradaHash *hv, StradaValue *key_sv) {
 static StradaValue** hash_lvalue_slot(StradaHash *hv, const char *key,
                                       uint32_t key_len, unsigned int hash) {
     if (!hv) return NULL;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
     while (1) {
         uint32_t idx = hv->hash_index[pos];
@@ -7064,7 +7120,7 @@ int strada_hash_exists_sv(StradaHash *hv, StradaValue *key_sv) {
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -7101,7 +7157,7 @@ void strada_hash_delete_sv(StradaHash *hv, StradaValue *key_sv) {
 
     unsigned int hash = strada_hash_bytes(key, key_sz);
     uint32_t key_len = (uint32_t)key_sz;
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
 
     while (1) {
@@ -7232,7 +7288,7 @@ StradaValue* strada_hash_get_with_hash(StradaHash *hv, const char *key, unsigned
     if (!hv || !key) return strada_undef_static();
 
     uint32_t key_len = (uint32_t)strlen(key);
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
     while (1) {
         uint32_t idx = hv->hash_index[pos];
@@ -7262,7 +7318,7 @@ StradaValue* strada_hash_get_with_hash(StradaHash *hv, const char *key, unsigned
 static inline StradaValue* strada_hash_get_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
     if (!hv || !key) return strada_undef_static();
 
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
     while (1) {
         uint32_t idx = hv->hash_index[pos];
@@ -7293,7 +7349,7 @@ static void hash_set_with_hash_len_core(StradaHash *hv, const char *key, uint32_
     }
     strada_mark_if_self_ref_hv(hv, sv);
 
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     uint32_t first_tombstone = HASH_EMPTY;
     int iters = 0;
     while (1) {
@@ -7309,6 +7365,7 @@ static void hash_set_with_hash_len_core(StradaHash *hv, const char *key, uint32_
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
         if (idx == HASH_TOMBSTONE) {
@@ -7337,6 +7394,7 @@ static void hash_set_with_hash_len_core(StradaHash *hv, const char *key, uint32_
                 if (old) strada_decref(old);
                 return;
             }
+            if (slot == -2) { uint64_t kp__ = hash_keyed_ins_pos(hv, key, key_len); pos = (uint32_t)kp__; first_tombstone = (uint32_t)(kp__ >> 32); }
             break;
         }
     }
@@ -7374,7 +7432,7 @@ StradaValue* strada_hash_get_with_hash_len_ext(StradaHash *hv, const char *key, 
 static StradaValue* strada_hash_delete_take_with_hash_len(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash) {
     if (!hv || !key) return strada_undef_static();
 
-    uint32_t pos = HV_POS0(hv, hash, key, key_len) & (hv->num_buckets - 1);
+    uint32_t pos = (uint32_t)(hash) & (hv->num_buckets - 1);
     int iters = 0;
     while (1) {
         uint32_t idx = hv->hash_index[pos];

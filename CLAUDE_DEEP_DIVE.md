@@ -3771,6 +3771,13 @@ runtime work that follow from it:
   `strada_fd_num` (or `strada_extract_fd` / `ev_resolve_fd`, which accept
   handles), never `strada_to_int`.
 
+Since 2026-12-19 the runtime's own lookup/store/delete loops do not start at
+`HV_POS0`: they walk from `hash & mask` and ask `hash_linear_find` when the
+walk ends without the key. For a keyed hash that probes the keyed run
+(`hash_absent_slow`) and answers -2 when the key is absent, after which an
+insert places the key with `hash_keyed_ins_pos`. Ordinary hashes pay for the
+keyed mode only on that path (one test of `index_dirty | seeded`).
+
 
 
 ### Keyed mode in the VM's hash table (2026-12-19)

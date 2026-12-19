@@ -2795,6 +2795,21 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     data has such inserts about 1% of the time; no benchmark hash switches
     (checked with `-DSTRADA_HV_TRACE_SWITCH`). The fast path is still one
     compare of the probe count (now against 128).
+  - **The keyed test sits on the "absent" path (2026-12-19, same day).** The
+    runtime's lookup, store and delete loops (19 of them) start at the plain
+    position and never read `hv->seeded`: a key found on that walk is the
+    key in any hash. Where the walk ends without it they already called
+    `hash_linear_find`; that is now one test of `index_dirty | seeded` and,
+    for a keyed hash, a probe of the keyed run (`hash_absent_slow`: entry
+    index, -1 absent, -2 absent in a keyed hash). An insert that gets -2
+    takes its position from `hash_keyed_ins_pos`; delete loops restart from
+    `HV_POS0`. So a hit costs an ordinary hash nothing: bench_array_hash
+    -1.33% and bench_json -0.93% against the commit before (array_hash is
+    0.54% under the baseline from before the security passes). A keyed hash
+    pays a short plain walk first; a 60,000-key flood times the same. Loops
+    that conclude "absent" without `hash_linear_find` (attribute sites,
+    multi-key constructors, the rebuild) still start at `HV_POS0`. A new
+    loop must do one or the other.
   - **Hooks for C code that owns its own hash loops (Perla).**
     `STRADA_HV_HAS_SEEDED` (feature macro), `strada_hv_pos0`,
     `strada_hv_note_probes(hv, iters)` (call when an insert or failed search
