@@ -489,7 +489,7 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"cand_boxed_vars"} = {}; # Candidate variables captured by nested closures in current function
     $cg{"active_boxed_vars"} = {}; # Active __cell_<name> variables in current lexical scope
     $cg{"file_globals"} = {};    # File-level my global C names
-    $cg{"file_my_vars"} = {};    # File-level `my` scalars (not consts): assignable by any function
+    $cg{"file_my_vars"} = {};    # File-level `my` variables (not consts): assignable by any function
     $cg{"try_depth"} = 0;        # Track nesting depth in try blocks (for proper cleanup on return)
     $cg{"catch_cleanup_count"} = 0;  # Track catch vars on cleanup stack (for proper cleanup on throw)
     # foreach lists currently on the cleanup stack (innermost last), with the
@@ -5843,12 +5843,113 @@ func ncmp_operand_kind(scalar $cg, scalar $e) int {
     if (expr_is_num_typed($cg, $e) == 1) { return 0; }
     if ($t == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
         my str $bop = "" . $e->{"op"};
-        if ($bop eq "+" || $bop eq "-" || $bop eq "*" || $bop eq "/" || $bop eq "**") { return 0; }
+        if ($bop eq "+" || $bop eq "-" || $bop eq "*") {
+            if (ncmp_xn_tree($cg, $e) == 1) { return 5; }
+            return 0;
+        }
+        if ($bop eq "/" || $bop eq "**") { return 0; }
         return 1;
     }
     if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $e) == 1) { return 0; }
     if ($t == NODE_METHOD_CALL() && is_inline_num_accessor_call($cg, $e) == 1) { return 0; }
     return 1;
+}
+
+# 1 for `+ - *` arithmetic (no overloads in the program) with no operand
+# that is statically a double: its result is an integer whenever its
+# operands are, so a comparison must not take it through a double. An
+# operand that is a double (a num literal or variable, `/`, `**`) makes the
+# whole expression one, as in Perl, and the double path is then exact.
+func ncmp_xn_tree(scalar $cg, scalar $e) int {
+    if ($e->{"type"} + 0 != NODE_BINARY_OP() || $cg->{"has_overloads"} != 0) { return 0; }
+    my str $bop = "" . $e->{"op"};
+    if ($bop ne "+" && $bop ne "-" && $bop ne "*") { return 0; }
+    if (ncmp_xn_leaf($cg, $e->{"left"}) == 0) { return 0; }
+    return ncmp_xn_leaf($cg, $e->{"right"});
+}
+
+func ncmp_xn_leaf(scalar $cg, scalar $e) int {
+    if (!$e || reftype($e) ne "HASH") { return 0; }
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_NUM_LITERAL()) { return 0; }
+    if ($t != NODE_CALL() && $t != NODE_METHOD_CALL() && expr_is_int_typed($cg, $e) == 1) { return 1; }
+    if ($t == NODE_INT_LITERAL()) {
+        if (int_lit_kind("" . $e->{"value"}) == 1 && !exists($e->{"from_sq_str"})) { return 1; }
+        return 0;
+    }
+    if (expr_is_num_typed($cg, $e) == 1) { return 0; }
+    if ($t == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
+        my str $bop = "" . $e->{"op"};
+        if ($bop eq "+" || $bop eq "-" || $bop eq "*") { return ncmp_xn_tree($cg, $e); }
+        if ($bop eq "/" || $bop eq "**") { return 0; }
+        return 1;
+    }
+    if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $e) == 1) { return 0; }
+    if ($t == NODE_METHOD_CALL() && is_inline_num_accessor_call($cg, $e) == 1) { return 0; }
+    return 1;
+}
+
+# An operand as a StradaXN (strada_runtime.h): an exact number that is an
+# int64, a uint64 above INT64_MAX or a double, with no boxed value.
+# Operands are evaluated left to right.
+func emit_xn_operand(scalar $cg, scalar $e) void {
+    my int $k = ncmp_operand_kind($cg, $e);
+    if ($k == 2) {
+        emit($cg, "strada_xn_i(");
+        emit_int_operand($cg, $e);
+        emit($cg, ")");
+        return;
+    }
+    if ($k == 3) {
+        emit($cg, "strada_xn_u(" . $e->{"value"} . "ULL)");
+        return;
+    }
+    if ($k == 0) {
+        emit($cg, "strada_xn_d(");
+        emit_num_operand($cg, $e);
+        emit($cg, ")");
+        return;
+    }
+    my int $uid = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $uid + 1;
+    if ($k == 5) {
+        my str $bop = "" . $e->{"op"};
+        my str $fn = "strada_xn_add";
+        if ($bop eq "-") { $fn = "strada_xn_sub"; }
+        if ($bop eq "*") { $fn = "strada_xn_mul"; }
+        emit($cg, "({ StradaXN __xa" . $uid . " = ");
+        emit_xn_operand($cg, $e->{"left"});
+        emit($cg, "; StradaXN __xb" . $uid . " = ");
+        emit_xn_operand($cg, $e->{"right"});
+        emit($cg, "; " . $fn . "(__xa" . $uid . ", __xb" . $uid . "); })");
+        return;
+    }
+    if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $e) == 1) {
+        my int $xp = 0;
+        if (cleanup_push_useful($cg) == 1 && $cg->{"uses_tie"} != 0) { $xp = 1; }
+        emit($cg, "({ StradaValue *__xv" . $uid . " = ");
+        gen_expression($cg, $e);
+        emit($cg, "; ");
+        if ($xp == 1) { emit($cg, "strada_cleanup_push(__xv" . $uid . "); "); }
+        emit($cg, "StradaXN __xn" . $uid . " = strada_xn_sv(__xv" . $uid . "); ");
+        if ($xp == 1) { emit($cg, "strada_cleanup_pop_decref(__xv" . $uid . "); "); }
+        else { emit($cg, "if (!STRADA_IS_TAGGED_INT(__xv" . $uid . ")) strada_decref(__xv" . $uid . "); "); }
+        emit($cg, "__xn" . $uid . "; })");
+        return;
+    }
+    emit($cg, "strada_xn_sv(");
+    gen_expression($cg, $e);
+    emit($cg, ")");
+}
+
+func ncmp_xn_fn(str $op) str {
+    if ($op eq "==") { return "strada_xn_eq"; }
+    if ($op eq "!=") { return "strada_xn_ne"; }
+    if ($op eq "<") { return "strada_xn_lt"; }
+    if ($op eq ">") { return "strada_xn_gt"; }
+    if ($op eq "<=") { return "strada_xn_le"; }
+    if ($op eq ">=") { return "strada_xn_ge"; }
+    return "";
 }
 
 func ncmp_fn_name(str $op) str {
@@ -5876,6 +5977,19 @@ func ncmp_mirror_op(str $op) str {
 func gen_ncmp_exact(scalar $cg, scalar $left, scalar $right, str $op) int {
     my int $kl = ncmp_operand_kind($cg, $left);
     my int $kr = ncmp_operand_kind($cg, $right);
+    if ($kl == 5 || $kr == 5) {
+        # arithmetic over values on one side: both sides as exact numbers
+        my str $xfn = ncmp_xn_fn($op);
+        if (length($xfn) == 0) { return 0; }
+        my int $xu = $cg->{"tmp_counter"} + 0;
+        $cg->{"tmp_counter"} = $xu + 1;
+        emit($cg, "({ StradaXN __xl" . $xu . " = ");
+        emit_xn_operand($cg, $left);
+        emit($cg, "; StradaXN __xr" . $xu . " = ");
+        emit_xn_operand($cg, $right);
+        emit($cg, "; " . $xfn . "(__xl" . $xu . ", __xr" . $xu . "); })");
+        return 1;
+    }
     if ($kl == 0 || $kr == 0) { return 0; }
     if ($kl == 2 && $kr == 2) { return 0; }
     if ($kl == 3 && $kr == 3) { return 0; }

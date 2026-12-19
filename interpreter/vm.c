@@ -1326,6 +1326,33 @@ static void vm_sref_elem_writeback(VMScalarRef *sr) {
     }
 }
 
+/* ...and before a read through it, take the value the element holds now:
+ * `$a[0] = 99` after `my $r = \$a[0]` shows in $$r, and two references to
+ * one element see each other's writes. A deleted key or an index past the
+ * end leaves the cell as it was. */
+static void vm_sref_elem_readsync(VMScalarRef *sr) {
+    if (!VM_IS_PTR(sr->cell) || VM_PTR_TYPE(sr->cell) != VM_OBJ_CELL) return;
+    if (!VM_IS_PTR(sr->elem_cont)) return;
+    VMValue cur;
+    if (sr->elem_mode == 1 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_ARRAY) {
+        VMArray *ea = VM_AS_ARRAY(sr->elem_cont);
+        if (sr->elem_idx < 0 || sr->elem_idx >= (int64_t)ea->size) return;
+        cur = ea->items[sr->elem_idx];
+    } else if (sr->elem_mode == 2 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH && sr->elem_key) {
+        VMValue *slot = vm_hash_slot_ptr_n(VM_AS_HASH(sr->elem_cont), sr->elem_key, sr->elem_klen);
+        if (!slot) return;
+        cur = *slot;
+    } else {
+        return;
+    }
+    VMValue old = VM_AS_CELL(sr->cell)->val;
+    if (memcmp(&old, &cur, sizeof(VMValue)) == 0) return;
+    if (VM_IS_PTR(cur) && (VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR || VM_PTR_TYPE(cur) == VM_OBJ_WEAKREF)) return;
+    VMValue nv = vm_val_copy(cur);
+    vm_temp_free(&old);
+    VM_AS_CELL(sr->cell)->val = nv;
+}
+
 static VMValue vm_hash_delete_ret_n(VMHash *h, const char *key, size_t keylen) {
     if (!h || !key) return VM_UNDEF_VAL;
     uint32_t klen = (uint32_t)keylen;
@@ -7640,16 +7667,11 @@ static VMValue vm_from_int128(__int128 r) {
 /* op_kind: 0 add, 1 sub, 2 mul. Returns 1 and *out when both are exact. */
 /* Numeric comparison of two values, exact for integers (the compiled
  * runtime's strada_ncmp_slow): two integers (int, unsigned, an
- * integer-looking string) compare as integers; an integer against a double
- * that is a whole number in the integer range compares as integers (Perl);
- * anything else as doubles. *c is -1, 0, 1, or 2 when a side is a NaN.
+ * integer-looking string) compare as integers; anything else as doubles
+ * (Perl takes a double for an integer only when it is whole and below
+ * 2**53, where the double comparison gives the same answer). *c is -1, 0, 1, or 2 when a side is a NaN.
  * Returns nonzero when a conversion threw. */
 static int vm_ncmp_id(__int128 i, double d) {
-    if (d != d) return 2;
-    if (d >= -9223372036854775808.0 && d < 18446744073709551616.0 && d == floor(d)) {
-        __int128 t = (d < 0) ? (__int128)(int64_t)d : (__int128)(uint64_t)d;
-        return (i > t) - (i < t);
-    }
     double x = (double)i;
     return x < d ? -1 : (x > d ? 1 : (x == d ? 0 : 2));
 }
@@ -7668,8 +7690,24 @@ static int vm_pair_ncmp(VM *vm, VMValue a, VMValue b, int *c) {
 /* the C result of `X cmpop Y` for a three-way result c (2: a NaN) */
 #define VM_NCMP_RES(c, cmpop) ((c) == 2 ? (__builtin_nan("") cmpop __builtin_nan("")) : ((c) cmpop 0))
 
+/* VM_AR_WRAP in op_kind: the result goes straight into OP_CAST_INT (an
+ * `int` variable, parameter or return value: int64 storage), so an integer
+ * result is the low 64 bits (compiled: emit_int_wrap_binop), not an unsigned
+ * integer or a double that the cast could no longer wrap. Slow paths only. */
+#define VM_AR_WRAP 8
+#define VM_AR_WRAP_NEXT(nx) (((nx)->op == OP_CAST_INT || (nx)->op == OP_CAST_ASSIGN_INT) ? VM_AR_WRAP : 0)
+static inline VMValue vm_int_wrap_op(int op_kind, uint64_t ux, uint64_t uy) {
+    return VM_MAKE_INT((int64_t)(op_kind == 0 ? ux + uy : op_kind == 1 ? ux - uy : ux * uy));
+}
+/* two inline ints whose product does not fit int64 */
+static __attribute__((noinline)) VMValue vm_mul_overflow(int64_t ia, int64_t ib, int wrap) {
+    if (wrap) return vm_int_wrap_op(2, (uint64_t)ia, (uint64_t)ib);
+    return vm_from_int128((__int128)ia * ib);
+}
 static int vm_exact_int_arith(int op_kind, VMValue a, VMValue b, VMValue *out) {
     __int128 x = 0, y = 0, r = 0;
+    int wrap = op_kind & VM_AR_WRAP;
+    op_kind &= ~VM_AR_WRAP;
     int ka = vm_exact_int_operand(a, &x), kb = vm_exact_int_operand(b, &y);
     if (ka == 0 || kb == 0) return 0;
     if (ka < 0 || kb < 0) {
@@ -7677,6 +7715,7 @@ static int vm_exact_int_arith(int op_kind, VMValue a, VMValue b, VMValue *out) {
         *out = VM_MAKE_FLOAT(op_kind == 0 ? da + db : op_kind == 1 ? da - db : da * db);
         return 1;
     }
+    if (wrap) { *out = vm_int_wrap_op(op_kind, (uint64_t)x, (uint64_t)y); return 1; }
     if (op_kind == 0) r = x + y;
     else if (op_kind == 1) r = x - y;
     else if (__builtin_mul_overflow(x, y, &r)) { *out = VM_MAKE_FLOAT((double)x * (double)y); return 1; }
@@ -7685,6 +7724,8 @@ static int vm_exact_int_arith(int op_kind, VMValue a, VMValue b, VMValue *out) {
 }
 
 static __attribute__((noinline)) VMValue vm_slow_bin_arith(VM *vm, int op_kind, VMValue a, VMValue b) {
+    int wrap = op_kind & VM_AR_WRAP;
+    op_kind &= ~VM_AR_WRAP;
     if (VM_IS_PTR(a) && vm_slow_unwrap_local(vm, &a)) return VM_UNDEF_VAL;
     if (VM_IS_PTR(b)) {
         if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
@@ -7703,11 +7744,12 @@ static __attribute__((noinline)) VMValue vm_slow_bin_arith(VM *vm, int op_kind, 
     }
     {
         VMValue ex = VM_UNDEF_VAL;
-        if (vm_exact_int_arith(op_kind, a, b, &ex)) return ex;
+        if (vm_exact_int_arith(op_kind | wrap, a, b, &ex)) return ex;
     }
     if (!vm_is_float_operand(a) && !vm_is_float_operand(b)) {
         int64_t ia = 0, ib = 0;
         if (vm_pair_to_int(vm, a, b, &ia, &ib)) return VM_UNDEF_VAL;
+        if (wrap) return vm_int_wrap_op(op_kind, (uint64_t)ia, (uint64_t)ib);
         __int128 r = (op_kind == 0) ? (__int128)ia + ib : (op_kind == 1) ? (__int128)ia - ib : (__int128)ia * ib;
         return vm_from_int128(r);
     }
@@ -7717,6 +7759,8 @@ static __attribute__((noinline)) VMValue vm_slow_bin_arith(VM *vm, int op_kind, 
 }
 
 static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue a, int32_t imm, int op_kind) {
+    int wrap = op_kind & VM_AR_WRAP;
+    op_kind &= ~VM_AR_WRAP;
     if (VM_IS_PTR(a) && vm_slow_unwrap_local(vm, &a)) return VM_UNDEF_VAL;
     const char *opstr = (op_kind == 0) ? "-" : (op_kind == 1) ? "+" : (op_kind == 2) ? "&" : "%";
     if (__builtin_expect(vm_obj_class_name(a) != NULL, 0)) {
@@ -7749,11 +7793,12 @@ static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue
     }
     {
         VMValue ex = VM_UNDEF_VAL;
-        if (vm_exact_int_arith(op_kind == 0 ? 1 : 0, a, VM_MAKE_INT((int64_t)imm), &ex)) return ex;
+        if (vm_exact_int_arith((op_kind == 0 ? 1 : 0) | wrap, a, VM_MAKE_INT((int64_t)imm), &ex)) return ex;
     }
     if (!vm_is_float_operand(a)) {
         int64_t ia = vm_to_int_vm(vm, a);
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
+        if (wrap) return vm_int_wrap_op(op_kind == 0 ? 1 : 0, (uint64_t)ia, (uint64_t)(int64_t)imm);
         __int128 r = (op_kind == 0) ? (__int128)ia - imm : (__int128)ia + imm;
         return vm_from_int128(r);
     }
@@ -7762,7 +7807,7 @@ static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue
     return VM_MAKE_FLOAT((op_kind == 0) ? (da - (double)imm) : (da + (double)imm));
 }
 
-static __attribute__((noinline)) VMValue vm_slow_add_locals(VM *vm, VMValue va, VMValue vb) {
+static __attribute__((noinline)) VMValue vm_slow_add_locals(VM *vm, VMValue va, VMValue vb, int wrap) {
     if (VM_IS_PTR(va)) {
         if (vm_slow_unwrap_local(vm, &va)) return VM_UNDEF_VAL;
     }
@@ -7778,14 +7823,71 @@ static __attribute__((noinline)) VMValue vm_slow_add_locals(VM *vm, VMValue va, 
         if (vm_try_bin_overload(vm, "+", va, vb, &ov)) return ov;
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
     }
+    {
+        /* integers add exactly: IV -> UV -> double (as vm_slow_bin_arith) */
+        VMValue ex = VM_UNDEF_VAL;
+        if (vm_exact_int_arith(0 | wrap, va, vb, &ex)) return ex;
+    }
     if (!vm_is_float_operand(va) && !vm_is_float_operand(vb)) {
         int64_t ia = 0, ib = 0;
         if (vm_pair_to_int(vm, va, vb, &ia, &ib)) return VM_UNDEF_VAL;
-        return VM_MAKE_INT((int64_t)((uint64_t)ia + (uint64_t)ib));
+        if (wrap) return vm_int_wrap_op(0, (uint64_t)ia, (uint64_t)ib);
+        return vm_from_int128((__int128)ia + ib);
     }
     double da = 0.0, db = 0.0;
     if (vm_pair_to_num(vm, va, vb, &da, &db)) return VM_UNDEF_VAL;
     return VM_MAKE_FLOAT(da + db);
+}
+
+/* ++ / -- of a plain integer value (inline, boxed int64 or unsigned):
+ * exact, IV -> UV -> double (Perl, compiled Strada). A variable declared
+ * `int` (int_decl: the instruction's flags, set from VMChunk.intop_pcs)
+ * is int64 storage and wraps. Returns 0 when v is not such a value. */
+static __attribute__((noinline)) int vm_int_step(VMValue v, int is_dec, int int_decl, VMValue *out) {
+    if (VM_IS_ANY_INT(v)) {
+        int64_t iv = VM_ANY_INT_VAL(v);
+        if (int_decl) *out = VM_MAKE_INT((int64_t)((uint64_t)iv + (is_dec ? -1ULL : 1ULL)));
+        else *out = vm_from_int128((__int128)iv + (is_dec ? -1 : 1));
+        return 1;
+    }
+    if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_UINT64) {
+        uint64_t uv = VM_AS_UINT64(v)->val;
+        if (int_decl) *out = VM_MAKE_INT((int64_t)(uv + (is_dec ? -1ULL : 1ULL)));
+        else *out = vm_from_int128((__int128)uv + (is_dec ? -1 : 1));
+        return 1;
+    }
+    return 0;
+}
+
+/* Unary minus of a value that is not an inline int, a float or an object
+ * with a usable overload (callers handle those): integers stay exact
+ * (-(-2**63) is the unsigned 2**63, -(2**63) is the smallest integer, a
+ * larger unsigned is a double), strings follow Perl (strada_negate).
+ * The caller keeps ownership of v. Can leave a pending exception. */
+static __attribute__((noinline)) VMValue vm_slow_negate(VM *vm, VMValue v) {
+    if (VM_IS_INT(v)) return vm_from_int128(-(__int128)VM_INT_VAL(v));
+    if (VM_IS_FLOAT(v)) return VM_MAKE_FLOAT(-VM_FLOAT_VAL(v));
+    if (VM_IS_ANY_INT(v)) return vm_from_int128(-(__int128)VM_ANY_INT_VAL(v));
+    if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_UINT64)
+        return vm_from_int128(-(__int128)VM_AS_UINT64(v)->val);
+    if (VM_IS_PTR(v) && (VM_PTR_TYPE(v) == VM_OBJ_STR || VM_PTR_TYPE(v) == VM_OBJ_STRBUF)) {
+        /* Perl string negation: -"foo" is "-foo", -"-foo" is "+foo",
+         * numeric strings negate numerically */
+        StradaValue *nsv = vm_to_sv(v);
+        StradaValue *nres = strada_negate(nsv);
+        strada_decref(nsv);
+        VMValue nvv = nres ? sv_to_vm(nres) : VM_UNDEF_VAL;
+        if (nres) strada_decref(nres);
+        return nvv;
+    }
+    if (VM_IS_PTR(v)) {
+        vm->gc_pause++;
+        double nv = vm_to_num_vm(vm, v);
+        vm->gc_pause--;
+        if (vm->has_pending_exc) return VM_UNDEF_VAL;
+        return VM_MAKE_FLOAT(-nv);
+    }
+    return VM_MAKE_INT(0);   /* undef */
 }
 
 static __attribute__((noinline)) int vm_slow_cmp_local_i32(VM *vm, VMValue v, int32_t imm, int is_le) {
@@ -8132,7 +8234,7 @@ static __attribute__((noinline)) void vm_tail_call_variadic_setup(VM *vm, VMChun
     *sp_io = base + (size_t)lcnt;
 }
 
-static __attribute__((noinline)) int vm_slow_incr_cmp_jmp(VM *vm, uint16_t slot, int kind, int32_t imm, uint16_t b_slot) {
+static __attribute__((noinline)) int vm_slow_incr_cmp_jmp(VM *vm, uint16_t slot, int kind, int32_t imm, uint16_t b_slot, int int_decl) {
     VMValue *cur_locals = vm->stack + vm->frames[vm->frame_count - 1].local_base;
     VMValue cur_v = cur_locals[slot];
     VMValue *islot = (VM_IS_PTR(cur_v) && VM_PTR_TYPE(cur_v) == VM_OBJ_CELL)
@@ -8161,8 +8263,9 @@ static __attribute__((noinline)) int vm_slow_incr_cmp_jmp(VM *vm, uint16_t slot,
         if (kind == 2) return vm_slow_cmp_vals_lt(vm, fv, cur_locals[b_slot]);
         return vm_slow_cmp_local_i32(vm, fv, imm, kind == 1);
     }
-    if (VM_IS_ANY_INT(*islot)) {
-        *islot = VM_MAKE_INT((int64_t)((uint64_t)VM_ANY_INT_VAL(*islot) + 1ULL));
+    VMValue stepped;
+    if (vm_int_step(*islot, 0, int_decl, &stepped)) {
+        *islot = stepped;
     } else {
         double n = vm_to_num(*islot) + 1.0;
         int was_float = VM_IS_FLOAT(*islot);
@@ -13787,6 +13890,20 @@ static void vm_chunk_build_dt_locked(VMChunk *c, const void * const *dt) {
     for (size_t i = 0; i < cnt; i++) {
         VMInsn *ins = &arr[i];
         switch (ins->op) {
+        case OP_INCR:
+        case OP_DECR:
+        case OP_POST_INCR:
+        case OP_POST_DECR:
+        case OP_INCR_LT_I32_JMP_T:
+        case OP_INCR_LE_I32_JMP_T:
+        case OP_INCR_LT_LOCAL_JMP_T:
+            /* ++ / -- of a variable declared `int`: wraps in the slow paths */
+            if (ins->a & VM_STEP_INT_DECL) { ins->a &= (uint16_t)~VM_STEP_INT_DECL; ins->flags = 1; }
+            break;
+        default:
+            break;
+        }
+        switch (ins->op) {
         case OP_JMP:
         case OP_JMP_IF_FALSE:
         case OP_JMP_IF_TRUE:
@@ -14691,8 +14808,9 @@ static __attribute__((noinline)) int vm_jit_incr_decr_slow(VM *vm, const VMInsn 
         return VM_JIT_OK;
     }
     VMValue old = *islot;
-    if (VM_IS_ANY_INT(old)) {
-        *islot = VM_MAKE_INT((int64_t)((uint64_t)VM_ANY_INT_VAL(old) + (is_dec ? -1ULL : 1ULL)));
+    VMValue stepped;
+    if (vm_int_step(old, is_dec, di->flags, &stepped)) {
+        *islot = stepped;
     } else if (!is_dec && VM_IS_PTR(old) && (VM_PTR_TYPE(old) == VM_OBJ_STR || VM_PTR_TYPE(old) == VM_OBJ_STRBUF)) {
         /* magic string ++ (as the interpreter loop) */
         StradaValue *isv = vm_to_sv(old);
@@ -14765,7 +14883,7 @@ static __attribute__((noinline)) int vm_jit_slow_cmp_jmp(VM *vm, const VMInsn *d
 
 static __attribute__((noinline)) int vm_jit_slow_incr_cmp_jmp(VM *vm, const VMInsn *di) {
     int kind = (di->op == OP_INCR_LT_I32_JMP_T) ? 0 : (di->op == OP_INCR_LE_I32_JMP_T) ? 1 : 2;
-    int r = vm_slow_incr_cmp_jmp(vm, di->a, kind, di->imm.i32.i0, di->b);
+    int r = vm_slow_incr_cmp_jmp(vm, di->a, kind, di->imm.i32.i0, di->b, di->flags);
     return vm->has_pending_exc ? -1 : r;
 }
 
@@ -14833,9 +14951,11 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         VMValue r;
         if (VM_BOTH_INT(a, b)) {
             int64_t ia = VM_INT_VAL(a), ib = VM_INT_VAL(b);
+            int64_t mr;
             if (okind == 0) r = VM_MAKE_INT(ia + ib);
             else if (okind == 1) r = VM_MAKE_INT(ia - ib);
-            else r = VM_MAKE_INT((int64_t)((uint64_t)ia * (uint64_t)ib));
+            else if (!__builtin_mul_overflow(ia, ib, &mr)) r = VM_MAKE_INT(mr);
+            else r = vm_mul_overflow(ia, ib, VM_AR_WRAP_NEXT(di + 1));
         } else if (!VM_IS_PTR(a) && !VM_IS_PTR(b)) {
             if (VM_IS_FLOAT(a) || VM_IS_FLOAT(b)) {
                 double da = VM_IS_FLOAT(a) ? VM_FLOAT_VAL(a) : (VM_IS_INT(a) ? (double)VM_INT_VAL(a) : 0.0);
@@ -14848,7 +14968,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
             }
         } else {
             vm->stack_top = sp;
-            r = vm_slow_bin_arith(vm, okind, a, b);
+            r = vm_slow_bin_arith(vm, okind | VM_AR_WRAP_NEXT(di + 1), a, b);
             stack = vm->stack; sp = vm->stack_top;
             if (vm->has_pending_exc) return VM_JIT_EXC;
         }
@@ -14997,21 +15117,13 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                 }
                 stack = vm->stack; sp = vm->stack_top;
             }
-            if (VM_IS_PTR(a)) {
-                vm->stack_top = sp; vm->gc_pause++;
-                if (vm_is_float_operand(a)) {
-                    double nv = vm_to_num_vm(vm, a);
-                    vm->gc_pause--; stack = vm->stack; sp = vm->stack_top;
-                    if (vm->has_pending_exc) return VM_JIT_EXC;
-                    J_PUSH(VM_MAKE_FLOAT(-nv));
-                } else {
-                    int64_t iv = vm_to_int_vm(vm, a);
-                    vm->gc_pause--; stack = vm->stack; sp = vm->stack_top;
-                    if (vm->has_pending_exc) return VM_JIT_EXC;
-                    J_PUSH(VM_MAKE_INT(-iv));
-                }
-            } else {
-                J_PUSH(vm_is_float_operand(a) ? VM_MAKE_FLOAT(-vm_to_num(a)) : VM_MAKE_INT(-vm_to_int(a)));
+            {
+                /* the interpreter's rules (exact integers, string negation) */
+                vm->stack_top = sp;
+                VMValue nr = vm_slow_negate(vm, a);
+                stack = vm->stack; sp = vm->stack_top;
+                if (vm->has_pending_exc) return VM_JIT_EXC;
+                J_PUSH(nr);
             }
         }
         break;
@@ -15031,7 +15143,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         int kind = (op == OP_SUB_LOCAL_I32) ? 0 : (op == OP_ADD_LOCAL_I32) ? 1 : (op == OP_BIT_AND_LOCAL_I32) ? 2 : 3;
         vm->stack_top = sp;
         VMValue lop = (kind == 2) ? locals[di->a] : vm_rawint_operand(vm, chunk, di->a, locals[di->a]);
-        VMValue r = vm_slow_local_imm_arith(vm, lop, di->imm.i32.i0, kind);
+        VMValue r = vm_slow_local_imm_arith(vm, lop, di->imm.i32.i0, kind | (kind < 2 ? VM_AR_WRAP_NEXT(di + 1) : 0));
         stack = vm->stack; sp = vm->stack_top;
         if (vm->has_pending_exc) return VM_JIT_EXC;
         J_PUSH(r);
@@ -15045,7 +15157,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         if (VM_IS_INT(r)) r = VM_MAKE_INT(VM_INT_VAL(r) + (int64_t)di->imm.i32.i1);
         else {
             vm->stack_top = sp;
-            r = vm_slow_local_imm_arith(vm, r, di->imm.i32.i1, 1);
+            r = vm_slow_local_imm_arith(vm, r, di->imm.i32.i1, 1 | VM_AR_WRAP_NEXT(di + 1));
             stack = vm->stack; sp = vm->stack_top;
             if (vm->has_pending_exc) return VM_JIT_EXC;
         }
@@ -15055,7 +15167,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_ADD_LOCALS: {
         vm->stack_top = sp;
         VMValue r = vm_slow_add_locals(vm, vm_rawint_operand(vm, chunk, di->a, locals[di->a]),
-                                       vm_rawint_operand(vm, chunk, di->b, locals[di->b]));
+                                       vm_rawint_operand(vm, chunk, di->b, locals[di->b]), VM_AR_WRAP_NEXT(di + 1));
         stack = vm->stack; sp = vm->stack_top;
         if (vm->has_pending_exc) return VM_JIT_EXC;
         J_PUSH(r);
@@ -15064,7 +15176,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_SUB_LOCALS:
     case OP_MUL_LOCALS: {
         vm->stack_top = sp;
-        VMValue r = vm_slow_bin_arith(vm, (op == OP_SUB_LOCALS) ? 1 : 2,
+        VMValue r = vm_slow_bin_arith(vm, ((op == OP_SUB_LOCALS) ? 1 : 2) | VM_AR_WRAP_NEXT(di + 1),
                                       vm_rawint_operand(vm, chunk, di->a, locals[di->a]),
                                       vm_rawint_operand(vm, chunk, di->b, locals[di->b]));
         stack = vm->stack; sp = vm->stack_top;
@@ -18833,7 +18945,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_local_imm_arith(vm, a, imm, 0);
+        VMValue res = vm_slow_local_imm_arith(vm, a, imm, 0 | VM_AR_WRAP_NEXT(ip));
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -18857,7 +18969,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_local_imm_arith(vm, a, imm, 1);
+        VMValue res = vm_slow_local_imm_arith(vm, a, imm, 1 | VM_AR_WRAP_NEXT(ip));
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -18900,7 +19012,7 @@ L_resume_frame_ready:;
             SP_PUSH(VM_MAKE_INT(VM_INT_VAL(res) + (int64_t)add_imm));
         } else {
             frame->ip = ip; vm->stack_top = sp;
-            res = vm_slow_local_imm_arith(vm, res, add_imm, 1);
+            res = vm_slow_local_imm_arith(vm, res, add_imm, 1 | VM_AR_WRAP_NEXT(ip));
             stack = vm->stack; RELOAD(); VM_CHECK_EXC();
             SP_PUSH(res);
         }
@@ -18923,7 +19035,7 @@ L_resume_frame_ready:;
             cond = (nv < (double)imm);
         } else {
             frame->ip = ip; vm->stack_top = sp;
-            cond = vm_slow_incr_cmp_jmp(vm, slot, 0, imm, 0);
+            cond = vm_slow_incr_cmp_jmp(vm, slot, 0, imm, 0, di->flags);
             stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         }
         if (__builtin_expect(cond, 1)) {
@@ -18963,7 +19075,7 @@ L_resume_frame_ready:;
             cond = (nv <= (double)imm);
         } else {
             frame->ip = ip; vm->stack_top = sp;
-            cond = vm_slow_incr_cmp_jmp(vm, slot, 1, imm, 0);
+            cond = vm_slow_incr_cmp_jmp(vm, slot, 1, imm, 0, di->flags);
             stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         }
         if (__builtin_expect(cond, 1)) {
@@ -18999,7 +19111,7 @@ L_resume_frame_ready:;
             cond = (nv < VM_INT_VAL(b));
         } else {
             frame->ip = ip; vm->stack_top = sp;
-            cond = vm_slow_incr_cmp_jmp(vm, sa, 2, 0, sb);
+            cond = vm_slow_incr_cmp_jmp(vm, sa, 2, 0, sb, di->flags);
             stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         }
         if (__builtin_expect(cond, 1)) {
@@ -19070,7 +19182,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_add_locals(vm, a, b);
+        VMValue res = vm_slow_add_locals(vm, a, b, VM_AR_WRAP_NEXT(ip));
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -19092,14 +19204,8 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        if (VM_IS_PTR(a) && vm_slow_unwrap_local(vm, &a)) { stack = vm->stack; RELOAD(); VM_CHECK_EXC(); }
-        if (VM_IS_PTR(b)) {
-            SP_PUSH(a); vm->stack_top = sp;
-            int exc = vm_slow_unwrap_local(vm, &b);
-            stack = vm->stack; RELOAD(); a = SP_POP();
-            if (exc) { VM_CHECK_EXC(); }
-        }
-        VMValue res = vm_slow_bin_arith(vm, 1, a, b);
+        /* vm_slow_bin_arith unwraps both operands itself */
+        VMValue res = vm_slow_bin_arith(vm, 1 | VM_AR_WRAP_NEXT(ip), a, b);
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -19117,7 +19223,7 @@ L_resume_frame_ready:;
             if (__builtin_expect(!__builtin_mul_overflow(VM_INT_VAL(a), VM_INT_VAL(b), &mr), 1)) {
                 SP_PUSH(VM_MAKE_INT(mr));
             } else {
-                SP_PUSH(vm_from_int128((__int128)VM_INT_VAL(a) * VM_INT_VAL(b)));
+                SP_PUSH(vm_mul_overflow(VM_INT_VAL(a), VM_INT_VAL(b), VM_AR_WRAP_NEXT(ip)));
             }
             DISPATCH();
         }
@@ -19126,14 +19232,8 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        if (VM_IS_PTR(a) && vm_slow_unwrap_local(vm, &a)) { stack = vm->stack; RELOAD(); VM_CHECK_EXC(); }
-        if (VM_IS_PTR(b)) {
-            SP_PUSH(a); vm->stack_top = sp;
-            int exc = vm_slow_unwrap_local(vm, &b);
-            stack = vm->stack; RELOAD(); a = SP_POP();
-            if (exc) { VM_CHECK_EXC(); }
-        }
-        VMValue res = vm_slow_bin_arith(vm, 2, a, b);
+        /* vm_slow_bin_arith unwraps both operands itself */
+        VMValue res = vm_slow_bin_arith(vm, 2 | VM_AR_WRAP_NEXT(ip), a, b);
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -19447,7 +19547,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_bin_arith(vm, 0, a, b);
+        VMValue res = vm_slow_bin_arith(vm, 0 | VM_AR_WRAP_NEXT(ip), a, b);
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -19474,7 +19574,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_bin_arith(vm, 1, a, b);
+        VMValue res = vm_slow_bin_arith(vm, 1 | VM_AR_WRAP_NEXT(ip), a, b);
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -19485,7 +19585,7 @@ L_resume_frame_ready:;
             if (__builtin_expect(!__builtin_mul_overflow(VM_INT_VAL(a), VM_INT_VAL(b), &mr), 1)) {
                 SP_PUSH(VM_MAKE_INT(mr));
             } else {
-                SP_PUSH(vm_from_int128((__int128)VM_INT_VAL(a) * VM_INT_VAL(b)));
+                SP_PUSH(vm_mul_overflow(VM_INT_VAL(a), VM_INT_VAL(b), VM_AR_WRAP_NEXT(ip)));
             }
             DISPATCH();
         }
@@ -19506,7 +19606,7 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         frame->ip = ip; vm->stack_top = sp;
-        VMValue res = vm_slow_bin_arith(vm, 2, a, b);
+        VMValue res = vm_slow_bin_arith(vm, 2 | VM_AR_WRAP_NEXT(ip), a, b);
         stack = vm->stack; RELOAD(); VM_CHECK_EXC();
         SP_PUSH(res); DISPATCH();
     }
@@ -20451,10 +20551,9 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             DISPATCH();
         }
-        if (VM_IS_ANY_INT(*islot)) {
-            *islot = vm_from_int128((__int128)VM_ANY_INT_VAL(*islot) + 1);
-        } else if (VM_IS_PTR(*islot) && VM_PTR_TYPE(*islot) == VM_OBJ_UINT64) {
-            *islot = vm_from_int128((__int128)VM_AS_UINT64(*islot)->val + 1);
+        VMValue stepped;
+        if (vm_int_step(*islot, 0, di->flags, &stepped)) {
+            *islot = stepped;
         } else if (VM_IS_PTR(*islot) && (VM_PTR_TYPE(*islot) == VM_OBJ_STR || VM_PTR_TYPE(*islot) == VM_OBJ_STRBUF)) {
             /* Perl's magic string increment ("az"++ is "ba") and numeric
              * strings, via the runtime's strada_inc_value */
@@ -20512,8 +20611,9 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             DISPATCH();
         }
-        if (VM_IS_ANY_INT(*dslot)) {
-            *dslot = VM_MAKE_INT((int64_t)((uint64_t)VM_ANY_INT_VAL(*dslot) - 1ULL));
+        VMValue stepped;
+        if (vm_int_step(*dslot, 1, di->flags, &stepped)) {
+            *dslot = stepped;
         } else {
             double n = vm_to_num(*dslot) - 1.0;
             int was_float = VM_IS_FLOAT(*dslot);
@@ -20564,10 +20664,9 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         VMValue old = *islot;
-        if (VM_IS_ANY_INT(old)) {
-            *islot = vm_from_int128((__int128)VM_ANY_INT_VAL(old) + 1);
-        } else if (VM_IS_PTR(old) && VM_PTR_TYPE(old) == VM_OBJ_UINT64) {
-            *islot = vm_from_int128((__int128)VM_AS_UINT64(old)->val + 1);
+        VMValue stepped;
+        if (vm_int_step(old, 0, di->flags, &stepped)) {
+            *islot = stepped;
         } else if (VM_IS_PTR(old) && (VM_PTR_TYPE(old) == VM_OBJ_STR || VM_PTR_TYPE(old) == VM_OBJ_STRBUF)) {
             /* magic string ++; the old string moves to the stack */
             StradaValue *isv = vm_to_sv(old);
@@ -20624,8 +20723,9 @@ L_resume_frame_ready:;
             DISPATCH();
         }
         VMValue old = *dslot;
-        if (VM_IS_ANY_INT(old)) {
-            *dslot = VM_MAKE_INT((int64_t)((uint64_t)VM_ANY_INT_VAL(old) - 1ULL));
+        VMValue stepped;
+        if (vm_int_step(old, 1, di->flags, &stepped)) {
+            *dslot = stepped;
         } else {
             double n = vm_to_num(old) - 1.0;
             int was_float = VM_IS_FLOAT(old);
@@ -22107,6 +22207,7 @@ L_resume_frame_ready:;
             if (sr->global_name) {
                 tv = vm_globals_get(vm, sr->global_name);
             } else if (VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL) {
+                if (__builtin_expect(sr->elem_mode != 0, 0)) vm_sref_elem_readsync(sr);
                 tv = VM_AS_CELL(sr->cell)->val;
             }
             if (__builtin_expect(VM_IS_PTR(tv) && VM_PTR_TYPE(tv) == VM_OBJ_TIED_SCALAR, 0)) {
@@ -24022,33 +24123,16 @@ L_resume_frame_ready:;
         }
         if (__builtin_expect(VM_IS_INT(v), 1)) { SP_PUSH(VM_MAKE_INT(-VM_INT_VAL(v))); DISPATCH(); }
         if (__builtin_expect(VM_IS_FLOAT(v), 1)) { SP_PUSH(VM_MAKE_FLOAT(-VM_FLOAT_VAL(v))); DISPATCH(); }
-        if (VM_IS_ANY_INT(v)) {
-            SP_PUSH(VM_MAKE_INT((int64_t)(0ULL - (uint64_t)VM_ANY_INT_VAL(v))));
-        } else if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_UINT64 && VM_AS_UINT64(v)->val == ((uint64_t)1 << 63)) {
-            /* -9223372036854775808 is the smallest integer, not a float */
-            SP_PUSH(VM_MAKE_INT(INT64_MIN));
-        } else if (VM_IS_PTR(v) && (VM_PTR_TYPE(v) == VM_OBJ_STR || VM_PTR_TYPE(v) == VM_OBJ_STRBUF)) {
-            /* Perl string negation: -"foo" is "-foo", -"-foo" is "+foo",
-             * numeric strings negate numerically (strada_negate) */
-            StradaValue *nsv = vm_to_sv(v);
-            StradaValue *nres = strada_negate(nsv);
-            strada_decref(nsv);
-            VMValue nvv = nres ? sv_to_vm(nres) : VM_UNDEF_VAL;
-            if (nres) strada_decref(nres);
-            vm_temp_free(&v);
-            SP_PUSH(nvv);
-        } else if (VM_IS_PTR(v)) {
+        {
+            /* boxed and unsigned integers (exact: IV -> UV -> double),
+             * strings, anything else through its number */
             frame->ip = ip; vm->stack_top = sp;
-            vm->gc_pause++;
-            double nv = vm_to_num_vm(vm, v);
-            vm->gc_pause--;
+            VMValue nres = vm_slow_negate(vm, v);
             stack = vm->stack; RELOAD();
             if (__builtin_expect(vm->has_pending_exc, 0)) { vm_temp_free(&v); VM_CHECK_EXC(); }
-            SP_PUSH(VM_MAKE_FLOAT(-nv));
-        } else {
-            SP_PUSH(VM_MAKE_FLOAT(-vm_to_num(v)));
+            vm_temp_free(&v);
+            SP_PUSH(nres);
         }
-        vm_temp_free(&v);
         DISPATCH();
     }
     CASE(OP_NOT): {

@@ -2845,8 +2845,7 @@ bench_data writes a fixed file (`/tmp/strada_bench_data.csv`), so never run two 
 Test: `interpreter/test/test_vm_perf_c20c.strada`.
 
 **Known parity gaps found here (not changed).**
-- Untyped `$a + $b` past int64 wraps in the VM (`vm_slow_add_locals`); compiled code promotes to UV/NV.
-- `++` / `+= 1` past int64: the interpreter promotes and the JIT's `vm_jit_incr_decr_slow` wraps, whatever the declared type. The opcodes do not carry the `int` declaration.
+- (Fixed 2026-12-19: untyped `+`, `++`, `--`, unary minus and JIT `*` past int64 promote in both JIT modes; a declared `int` wraps. See CLAUDE.md "Sixth pass".)
 - An `int` parameter given a value past int64 (or a float) differs from compiled.
 
 **Not yet done.**

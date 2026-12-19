@@ -1007,6 +1007,16 @@ static int ctx_is_rawint_param(CompCtx *ctx, StradaValue *node) {
     return sl >= 0 && sl < 256 && ctx->local_rawint[sl];
 }
 
+/* The slot operand of ++ / -- (OP_INCR, OP_DECR, OP_POST_INCR, OP_POST_DECR
+ * and the fused increment/compare/jump ops) on a variable declared `int`
+ * carries VM_STEP_INT_DECL: the decoder turns it into the instruction's
+ * flags, and the slow paths then wrap as int64 where an untyped variable
+ * promotes to an unsigned integer or a double. Slots are below 256. */
+static inline uint16_t ctx_step_slot(CompCtx *ctx, int slot) {
+    if (slot >= 0 && slot < 256 && ctx->local_types[slot] == 1) return (uint16_t)(slot | VM_STEP_INT_DECL);
+    return (uint16_t)slot;
+}
+
 enum { CF_NONE = 0, CF_INT = 1, CF_FLOAT = 2, CF_STR = 3 };
 
 typedef struct {
@@ -6232,7 +6242,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (strncmp(name, "core::", 6) == 0 || strncmp(name, "sys::", 5) == 0) {
             const char *fn = strncmp(name, "core::", 6) == 0 ? name + 6 : name + 5;
 
-            if (strcmp(fn, "arena_begin") == 0 || strcmp(fn, "arena_end") == 0) {
+            if (strcmp(fn, "arena_begin") == 0 || strcmp(fn, "arena_end") == 0 || strcmp(fn, "arena_end_release") == 0) {
                 for (int i = 0; i < argc; i++) {
                     compile_expr(ctx, ast_arr_get(args, i));
                     vm_chunk_emit(ctx->chunk, OP_POP);
@@ -7628,30 +7638,64 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             if (strcmp(op, "=") == 0) {
                 const char *prefix; StradaValue *suffix;
                 size_t kidx = 0;
-                if (target_type == NI_HASH_ACCESS && is_concat_key(idx_node, &prefix, &suffix)) {
-                    compile_viv_target_container(ctx, target, cont_node, is_hash);
-                    compile_expr(ctx, suffix);
+                /* A right side that calls something is evaluated first, into
+                 * the hidden local: the call may replace the container, and
+                 * the store belongs in the one the variable holds afterwards
+                 * (Perl evaluates the right side before the left; compiled
+                 * code does the same, gen_assign_pre). */
+                int rhs_first = vm_node_has_call(value, 0);
+                int key_kind = 2;   /* 0 concat key, 1 constant key, 2 computed */
+                if (target_type == NI_HASH_ACCESS && is_concat_key(idx_node, &prefix, &suffix)) key_kind = 0;
+                else if (is_hash && try_const_str_key(ctx, idx_node, &kidx)) key_kind = 1;
+                int k_slot = -1;
+                if (rhs_first) {
+                    /* the subscript, then the value, then the container:
+                     * the order compiled code uses (gen_assign_pre) */
+                    if (key_kind != 1) {
+                        char kbuf[32];
+                        snprintf(kbuf, sizeof(kbuf), "__asg_k%d", d);
+                        k_slot = ctx_get_or_add_local(ctx, kbuf, '$');
+                        if (key_kind == 0) compile_expr(ctx, suffix);
+                        else compile_idx_expr(ctx, idx_node, is_hash);
+                        emit_reset_store_local(ctx, k_slot);
+                    }
                     compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, OP_DUP);
                     emit_reset_store_local(ctx, v_slot);
+                }
+#define ASG_PUSH_KEY(GEN) do { \
+                    if (rhs_first) { \
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); \
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot); \
+                    } else { GEN; } } while (0)
+#define ASG_PUSH_VALUE() do { \
+                    if (rhs_first) { \
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); \
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot); \
+                    } else { \
+                        compile_expr(ctx, value); \
+                        vm_chunk_emit(ctx->chunk, OP_DUP); \
+                        emit_reset_store_local(ctx, v_slot); \
+                    } } while (0)
+                if (key_kind == 0) {
+                    compile_viv_target_container(ctx, target, cont_node, is_hash);
+                    ASG_PUSH_KEY(compile_expr(ctx, suffix));
+                    ASG_PUSH_VALUE();
                     size_t pidx = vm_chunk_add_str_const(ctx->chunk, prefix);
                     vm_chunk_emit(ctx->chunk, OP_HASH_SET_CONCAT);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)pidx);
-                } else if (is_hash && try_const_str_key(ctx, idx_node, &kidx)) {
+                } else if (key_kind == 1) {
                     compile_viv_target_container(ctx, target, cont_node, is_hash);
-                    compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, OP_DUP);
-                    emit_reset_store_local(ctx, v_slot);
+                    ASG_PUSH_VALUE();
                     vm_chunk_emit(ctx->chunk, OP_HASH_SET_CONST);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)kidx);
                 } else {
                     compile_viv_target_container(ctx, target, cont_node, is_hash);
-                    compile_idx_expr(ctx, idx_node, is_hash);
-                    compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, OP_DUP);
-                    emit_reset_store_local(ctx, v_slot);
+                    ASG_PUSH_KEY(compile_idx_expr(ctx, idx_node, is_hash));
+                    ASG_PUSH_VALUE();
                     vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_SET : OP_ARRAY_SET);
                 }
+#undef ASG_PUSH_KEY
+#undef ASG_PUSH_VALUE
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
             } else if (is_shortcircuit_assign(op)) {
@@ -8020,12 +8064,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             if (slot >= 0) {
                 if (is_pre) {
                     vm_chunk_emit(ctx->chunk, is_inc ? OP_INCR : OP_DECR);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                    vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                 } else {
                     vm_chunk_emit(ctx->chunk, is_inc ? OP_POST_INCR : OP_POST_DECR);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                    vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                 }
             } else {
                 int cap = ctx_resolve_capture(ctx, vname, sc);
@@ -9214,7 +9258,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                 if (slot >= 0) {
                     int is_inc = (strcmp(ast_str(expr, "op"), "++") == 0);
                     vm_chunk_emit(ctx->chunk, is_inc ? OP_INCR : OP_DECR);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                    vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                     return;
                 }
             }
@@ -9289,7 +9333,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                     if (strcmp(op, "=") == 0 && ctx->local_types[slot] == 1 && sc == '$' &&
                         is_self_unit_step(value, vname, '$', &is_inc)) {
                         vm_chunk_emit(ctx->chunk, is_inc ? OP_INCR : OP_DECR);
-                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                        vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                         return;
                     }
                     if (strcmp(op, "=") == 0) {
@@ -9335,7 +9379,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                             int32_t imm = 0;
                             if (ctx->local_types[slot] == 1 && try_const_int32(value, &imm) && imm == 1) {
                                 vm_chunk_emit(ctx->chunk, (cop == OP_ADD) ? OP_INCR : OP_DECR);
-                                vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                                vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                                 return;
                             }
                             compile_expr(ctx, value);
@@ -9363,7 +9407,10 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
             if (strcmp(op, "=") == 0) {
                 int is_hash = 0;
                 StradaValue *cont_node = NULL, *idx_node = NULL;
-                if (extract_cont_idx(t, &is_hash, &cont_node, &idx_node)) {
+                /* a right side that calls something takes the general path
+                 * below, which evaluates it before the container */
+                if (!vm_node_has_call(ast_get(expr, "value"), 0)
+                    && extract_cont_idx(t, &is_hash, &cont_node, &idx_node)) {
                     StradaValue *value = ast_get(expr, "value");
                     const char *prefix; StradaValue *suffix;
                     size_t kidx = 0;
@@ -10281,12 +10328,12 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
         if (can_fuse) {
             if (fuse_kind == 2) {
                 vm_chunk_emit(ctx->chunk, OP_INCR_LT_LOCAL_JMP_T);
-                vm_chunk_emit_u16(ctx->chunk, (uint16_t)fuse_slot);
+                vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, fuse_slot));
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)fuse_bslot);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)body_start);
             } else {
                 vm_chunk_emit(ctx->chunk, (fuse_kind == 0) ? OP_INCR_LT_I32_JMP_T : OP_INCR_LE_I32_JMP_T);
-                vm_chunk_emit_u16(ctx->chunk, (uint16_t)fuse_slot);
+                vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, fuse_slot));
                 vm_chunk_emit_u32(ctx->chunk, (uint32_t)fuse_imm);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)body_start);
             }

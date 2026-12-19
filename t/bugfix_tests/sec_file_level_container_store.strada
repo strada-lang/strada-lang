@@ -1,0 +1,31 @@
+# EXPECT: 7,200,300 | 7 z | 9,2 | 7
+# A store into a file-level array or hash whose right side calls a function
+# that replaces the container: `$a[0] = wa()` kept the pointer it read
+# before the call and stored into the freed container (a crash for the
+# hash). File-level `my @a` / `my %h` are C globals any function can
+# assign, so they count as shared variables for operand holding, as
+# file-level scalars already did: the right side is evaluated first and the
+# store goes to the container the variable holds afterwards (Perl). The VM
+# evaluated the container first and lost the store.
+my array @a;
+my hash %hh;
+my scalar $r;
+func wa() { @a = (100, 200, 300); return 7; }
+func wh() { %hh = ("k" => 50, "z" => 1); return 7; }
+func ra() { $r = [1, 2]; return 9; }
+func rn() { $r = {"a" => {"b" => 1}}; return 7; }
+func main() int {
+    @a = (1, 2, 3);
+    $a[0] = wa();
+    my str $o = join(",", @a);
+    %hh = ("k" => 5);
+    $hh{"k"} = wh();
+    $o = $o . " | " . $hh{"k"} . " " . join("", grep { $_ ne "k" } sort(keys(%hh)));
+    $r = [5, 6, 7];
+    $r->[0] = ra();
+    $o = $o . " | " . join(",", @{$r});
+    $r = {"a" => {"b" => 0}};
+    $r->{"a"}{"b"} = rn();
+    say($o . " | " . $r->{"a"}{"b"});
+    return 0;
+}

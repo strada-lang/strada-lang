@@ -534,9 +534,18 @@ A bump allocator for request-scoped `StradaValue` structs. `core::arena_begin()`
   is now the *fastest* config (0.807s), beating the per-short-lived-tree arena
   it currently uses. So the arena is now a viable bulk-free nursery for large
   request-scoped allocations, not just many small scopes.
-- **Remaining caveats**: an arena container referencing a *persistent* value
-  still leaks one ref on it; `DESTROY` is not run for arena objects;
-  single-threaded scope only (fits a preforking worker). Don't *use* (read) an
+- **DESTROY and outside references (2026-12-19)**: objects allocated in an
+  arena run `DESTROY` when it ends (a pass before anything is torn down,
+  skipped until some class registers a DESTROY method). An arena container
+  that holds a *persistent* value (one from outside the arena) keeps one
+  reference on it past `core::arena_end()` (unchanged);
+  `core::arena_end_release()` ends the arena and gives those references
+  back. The destructor pass needs the cycle collector compiled in. It is a separate call
+  because finding them means looking at every element of every arena
+  container: +12% instructions on bench_binary_trees, which is nothing but
+  arena teardown. Closure captures are not looked at. Test:
+  `t/bugfix_tests/arena_destroy_and_release.strada`.
+- **Remaining caveats**: single-threaded scope only (fits a preforking worker). Don't *use* (read) an
   escaped arena value after `arena_end` — only cleanup of it is made safe.
 - Build `./configure --without-arena` to compile it out.
 
@@ -2813,8 +2822,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `strada_hv_note_probes(hv, iters)` (call when an insert or failed search
     walked more than 128 probes; it may rebuild the index, so search again
     if `hv->seeded` changed), `strada_hv_make_seeded`, `strada_keyed_hash32`.
-    Perla's `perla_stash.c`/`.h` use them (edited 2026-12-19, uncommitted in
-    that repo).
+    Perla's `perla_stash.c`/`.h` use them (Perla commit `b7335f6`).
   - **A range ending at INT64_MAX** runs to it and stops (Perl). Compiled
     native range loops (`foreach`, `map`, `grep`) count iterations in an
     unsigned counter (`__fr_n_N`), so the loop variable never passes END;
@@ -2931,13 +2939,125 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     the one shape measured higher. A first version cost objects +68%,
     references +81% and integer-against-float +108%: keep the fast paths
     of `strada_ncmp_slow` ahead of anything that calls out.
-  - **Still doubles, compiled only:** an operand that is statically `num`,
-    and inline arithmetic as an operand (`$x + 1 == $y`). The VM compares
-    those exactly, so the backends differ there.
+  - (Superseded the same day, "Sixth pass" below: arithmetic operands are
+    exact, and an integer against a double compares as two doubles.)
   - Tests: `t/bugfix_tests/sec_file_level_holds.strada`,
     `sec_hold_destroy_with_overloads.strada`, `int_compare_exact.strada`,
     `t/hold_artifact_test/run.sh`, `t/int_compare_test/run.sh` (expected
     output from Perl 5.38; compiled, `-O2`, VM, VM without JIT).
+
+- **Sixth pass (2026-12-19): comparison operands, element references,
+  integer steps, file-level containers, library holding, arena, JIT.**
+  - **An integer against a double is two doubles** (runtime `ncmp_id`, VM
+    `vm_ncmp_id`). The fifth pass compared a whole-number double as that
+    integer, which is not Perl: Perl takes a double for an integer only when
+    it is whole and below 2**53, and there the double comparison gives the
+    same answer (`9007199254740992.0 == 9007199254740993` is true in Perl).
+    The matrix had no doubles; it has `num` rows now.
+  - **`+ - *` as an operand of a comparison is exact** (compiled; the VM
+    was). `$x + 1 == $y` computed the sum as a double. `ncmp_operand_kind`
+    returns 5 for such a tree when no leaf is statically a double
+    (`ncmp_xn_tree`); `gen_ncmp_exact` then compares two `StradaXN` values
+    (strada_runtime.h: an int64, a uint64 above INT64_MAX or a double, never
+    boxed; `strada_xn_add` / `_sub` / `_mul` promote IV -> UV -> double like
+    `strada_sv_add`, `emit_xn_operand` builds them, operands in source
+    order). A leaf that is a double makes the whole expression one, as
+    before. Cost (callgrind, 1M-iteration loops, against 99c41df):
+    `$x + 1 < $y` -19%, untyped floats `$f + $h < $g` -17%, `$k * $k <= $n`
+    with `$k - 1 == $i + 0` +2.0%, two floats `<` +1.4%, int against float
+    -8%. Still doubles on both backends: `/` and `**` (Perl keeps an exact
+    integer quotient or power an integer).
+  - **A reference to an element follows assignments to it.** `my $r =
+    \$a[0]; $a[0] = 99;` left `$$r` at the old value compiled (the store
+    replaces the slot's value), and two references to one element did not
+    share in the VM. Compiled: the reference is flagged
+    `STRADA_SVf_ELEM_REF` (bit 14 on a REF; SPREAD_ARGS on an ARRAY) and a
+    side table (`elem_ref_register`, keyed by the reference) holds its
+    container and index or key; `strada_deref`, `strada_deref_set` and
+    `strada_deref_inc` call `elem_ref_sync`, which points the reference at
+    the value the position holds now. Nothing on element stores and one
+    flag test where the slot-reference test already was. VM:
+    `vm_sref_elem_readsync` before `OP_DEREF_SCALAR` reads the cell.
+    `$$r = v` through such a reference is a store into the element
+    (`elem_ref_store`). It used to write v into the slot's value in place,
+    which also changed every variable sharing that value: `my $w = $a[0];
+    ${\$a[0]} = "c";` changed `$w` (compiled only; older than this pass).
+    Kept differences from Perl: after `shift` / `splice` / `unshift` the
+    reference follows the index, not the element that moved; a weakened
+    element reference does not follow; a container that holds a reference
+    to its own element is released when the collector frees the reference,
+    not as a plain cycle.
+  - **Integer steps (found with a 4,157-row overflow matrix).** Compiled:
+    `++$x;` / `--$x;` crossing 2**62 returned the new heap value without a
+    reference and the caller's release freed the variable's value (a
+    use-after-free; `strada_preincr` / `strada_predecr`). Element compound
+    assignment past int64 went through a double (`hv_compound_combine`:
+    `$h{p} += 1` at 2**63 did nothing); `-(-2**63)` was a double. An
+    integer-looking string operand of an element `+= -= *=` now stays an
+    integer (`strada_int_arith_slow`) where it was parsed as a double:
+    bench_data -6.3% compiled. VM (all in
+    slow paths): `$a + $b` on two locals wrapped; `--` wrapped at INT64_MIN
+    and sent a UV through a double; unary minus; JIT `++`; the fused
+    increment-compare-jump (a loop across 2**63 never ended); JIT `*`
+    overflow. A declared `int` variable still wraps in both modes: the step
+    opcodes carry `VM_STEP_INT_DECL` in their slot operand, and slow
+    arithmetic wraps when the next instruction is a cast to int
+    (`VM_AR_WRAP`). The slow paths of the fused subtract and multiply
+    (`OP_SUB_LOCALS`, `OP_MUL_LOCALS`) left a value on the stack when the
+    right operand was a string or large integer: `(1, $p - $q, 9)` with
+    `$q = "9"` was `(1, 9)`. Known VM differences left: `-$a` on an `int`
+    parameter holding INT64_MIN, and `int($a * $b)` / `my int $c = $u * $v`
+    past int64 (wraps in the VM, saturates compiled).
+  - **File-level arrays and hashes are shared variables** for operand
+    holding (`file_my_vars` has every file-level `my`, not only scalars):
+    `$a[0] = wa()` where `wa` assigns `@a` stored into the freed array, and
+    the same on a hash crashed. The hold matrix writes every `my` victim at
+    file level too (names starting with `fl`), 7,300 programs in all.
+  - **VM element assignment with a right side that calls something**
+    evaluates the subscript, then the value, then looks the container up
+    (`rhs_first` in the NI_ASSIGN case; the void path defers to it): the
+    order compiled code uses (`gen_assign_pre`), so `$r->[0] = f()` stores
+    into the container `$r` holds after `f`. (Perl runs the value before the
+    subscript; neither backend does.)
+  - **What Perl does when code replaces a container mid-statement** (checked
+    with a 23-case probe): only plain `=` writes to the new container;
+    compound operators, `++`, `push` / `unshift`, `delete` and reads use
+    the one the left side named before the other code ran. Both backends
+    agree with that now, except (a) compiled code evaluates a subscript
+    before the container (`$r->[k()] = 9`, `$r->[k()]` read: Perl uses the
+    old container, compiled the new; the VM follows Perl) and (b) a NAMED
+    container: `@a = LIST` gives the variable a new container on both
+    backends where Perl refills the same one, so `push(@a, f())` with `f`
+    assigning `@a` loses the pushed value and `my $r = \@a; @a = (9);`
+    leaves `$r` on the old contents. (b) is an open decision, not changed
+    here: making `@a = LIST` refill in place would also change programs
+    that keep a reference as a snapshot (`push(@rows, \@row); @row = ();`).
+  - **A unit without `main()` is built with operand holding**
+    (`hold_mode`, `hold:1` in its metadata): it cannot know whether the
+    program that links it has overloads or tie. An explicit `import_object`
+    / `import_lib` / `import_archive` of a default-built unit is therefore
+    safe, and a program with overloads no longer recompiles sibling module
+    objects from source. `--no-hold-operands` (stradac and the driver)
+    builds a unit without it; such an object gets the old treatment
+    (compiled from source by a program with overloads, a warning for an
+    explicit import). Cost: bench_oop_so with its library built this way
+    +0.11%.
+  - **Strada::JIT.** A file-level `our @x;` / `our %x;` without an
+    initializer replaced the global with an empty container in every unit
+    that declared it, so `our` arrays and hashes lost their contents on the
+    next eval (compiler: both file-level init paths now create the
+    container only while the global is undef). A tracked `my` that shares
+    its bare name with a session `our` gets an unpredictable C name
+    (`NAME__lsh<N>`): it is restored and saved with Strada statements
+    (`jit_name_is_our`). Tracked `my` variables live under `repl::my:NAME`,
+    apart from `our` variables of package repl. `reset()` deletes `our`
+    containers. The old "`@x` and `$x` are one variable" limit is gone.
+  - Tests: `t/bugfix_tests/sec_file_level_container_store.strada`,
+    `elem_ref_follows_assignment.strada`, `int_steps_past_limits.strada`,
+    `arena_destroy_and_release.strada`,
+    `interpreter/test/test_vm_int_overflow_paths.strada`,
+    `t/int_compare_test` (num and arithmetic rows), `t/hold_artifact_test`,
+    `t/audit_r20/jit_v5.strada`.
 
 ### Stack Traces and Introspection
 
@@ -3197,8 +3317,8 @@ runs on `strip_strings_and_comments()` output (heredoc bodies, strings,
 regexes blanked). A redeclared tracked `my` of the same type is restored
 first, so `my $n = $n * 2` sees the old `$n`. `reset()` no longer
 dlcloses: closures from earlier evals stay callable. `is_balanced()` is 0
-for input ending in a binary operator. Known limit: `@x` and `$x` are one
-variable (the compiler's symbol table is keyed by name, not sigil).
+for input ending in a binary operator. `my` and `our` variables of one name and different sigils are separate
+variables (2026-12-19, see "Sixth pass").
 
 **lib/Eval (Strada::Interpreter) notes (Audit 20 V5)**: every eval runs in a
 fresh VM seeded from / exported to the session store `%g_eval_vm_globals`.

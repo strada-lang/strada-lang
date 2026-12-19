@@ -1,13 +1,13 @@
-# EXPECT: 0 1 1 0 | 0 1 -1 | 1 0 1 | 0 1 | 1 1 0 | -1 1 0 | 3 4
+# EXPECT: 0 1 1 0 | 0 1 -1 | 1 0 1 | 0 1 | 1 1 0 | 0 1 0 | 3 4
 # Numeric comparison of two integers is exact (Perl). It went through
 # doubles unless both operands were statically `int`, so integers that
 # differ only below bit 53 compared equal: 9223372036854775808 <=
 # 9223372036854775807 was true, and so was 9007199254740993 ==
 # 9007199254740992 for two untyped variables. Covers unsigned values above
-# INT64_MAX, integer-looking strings, a whole-number double against an
-# integer, literals, conditions and sort. Not covered, and still a
-# comparison of doubles in compiled code: an operand that is statically
-# `num`, or inline arithmetic (`$x + 1 == $y`).
+# INT64_MAX, integer-looking strings, a double against an integer (two
+# doubles, as in Perl: 9007199254740992.0 == 9007199254740993), literals,
+# conditions and sort. Arithmetic as an operand (`$x + 1 == $y`) is in
+# t/int_compare_test.
 func big(int $i) scalar {
     my array @t = (9223372036854775807, 9223372036854775808, 18446744073709551615, 9007199254740993);
     return $t[$i];
@@ -34,8 +34,7 @@ func main() int {
     $c = $c . " ";
     if (big(0) >= big(1)) { $c = $c . "1"; } else { $c = $c . "0"; }
     print($c . " | ");
-    # a double that is a whole number is compared as that integer; one that
-    # is not, as a double
+    # a double against an integer: both as doubles
     my $whole = 9007199254740992.0;
     my $half = 2.5;
     print(($whole <=> $b53) . " " . ($half <=> 2) . " " . (($whole == $a53) ? 0 : 1) . " | ");

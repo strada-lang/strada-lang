@@ -988,6 +988,11 @@ typedef struct {
 } VMNativeSV;
 
 /* Pre-decoded fixed-width instruction for direct-threaded dispatch */
+/* Set in the bytecode slot operand of a ++ / -- instruction whose variable
+ * was declared `int` (vm_compiler.c ctx_step_slot); the decoder moves it to
+ * VMInsn.flags. Local slots are below 256. */
+#define VM_STEP_INT_DECL 0x8000
+
 typedef struct VMInsn {
     const void *handler; /* direct-threaded label pointer (NULL if non-GNU) */
     uint8_t op;          /* StradaOpcode */

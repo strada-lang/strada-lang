@@ -1,0 +1,105 @@
+# Integer overflow in the VM's slow paths. Untyped arithmetic promotes
+# int64 -> unsigned -> double (Perl, compiled Strada): `+` on two locals,
+# `++` / `--`, unary minus, `*` of two small ints, the fused for-loop step.
+# A variable declared `int` is int64 storage and wraps. Every function is
+# called a few thousand times first, so the same lines run in JIT code too.
+# Also: `-` and `*` on two locals with a string or unsigned right operand
+# used to drop the value next to them on the stack.
+
+func add2($a, $b) { return $a + $b; }
+func sub_s($a, $b) { return "T" . ($a - $b) . "U"; }
+func mul_s($a, $b) { return "T" . ($a * $b) . "U"; }
+func lst($p, $q) { my @z = (1, $p - $q, 9, $p * $q, 7); return join(",", @z); }
+func mul2($a, $b) { my $t = "<" . ($a * $b) . ">"; my $m = $a; $m *= $b; return $t . $m; }
+func neg1($a) { return -$a; }
+func neg2($a) { return "N" . (-(-$a)); }
+func pre_inc($a) { my $c = $a; ++$c; return $c; }
+func post_inc($a) { my $c = $a; my $o = $c++; return $o . "/" . $c; }
+func pre_dec($a) { my $c = $a; --$c; return $c; }
+func post_dec($a) { my $c = $a; my $o = $c--; return $o . "/" . $c; }
+func stmt_steps($a) { my $c = $a; $c++; $c++; my $d = $a; $d--; $d--; return $c . " " . $d; }
+func for_lt($x, $n) { my $k = 0; my $last = 0; for (my $i = $x; $i < $n; $i++) { $k++; $last = $i; } return $k . ":" . $last; }
+func while_inc($x, $n) { my $i = $x; my $k = 0; while ($k < $n) { $i++; $k++; } return $i; }
+func while_dec($x, $n) { my $i = $x; my $k = 0; while ($k < $n) { $i--; $k++; } return $i; }
+
+# declared int: wraps
+func i_steps(int $a) {
+    my int $c = $a; $c++; my int $d = $a; $d--;
+    my int $e = $a; my $o = $e++; my int $f = $a; my $q = $f--;
+    return $c . " " . $d . " " . $o . "/" . $e . " " . $q . "/" . $f;
+}
+func i_ops(int $a, int $b) {
+    my int $c = $a; $c += $b; my $s = "+=" . $c;
+    $c = $a; $c -= $b; $s = $s . " -=" . $c;
+    $c = $a; $c *= $b; $s = $s . " *=" . $c;
+    $c = $a; $c = $c + $b; $s = $s . " c+b=" . $c;
+    $c = $a; $c = $c - $b; $s = $s . " c-b=" . $c;
+    $c = $a; $c = $c * $b; $s = $s . " c*b=" . $c;
+    $c = $a; $c = $c + 1; $s = $s . " c+1=" . $c;
+    $c = $a; $c = $c - 1; $s = $s . " c-1=" . $c;
+    return $s;
+}
+func i_for(int $x, int $n) { my int $k = 0; for (my int $i = $x; $i < $n; $i++) { $k++; } return $k; }
+func i_loop(int $x, int $n) { my int $i = 0; while ($i < $n) { $x++; $i++; } return $x; }
+func i_loop_dec(int $x, int $n) { my int $i = 0; while ($i < $n) { $x--; $i++; } return $x; }
+
+# one slot, an `int` variable in one block and an untyped one in the next
+func reuse1($v) {
+    my $s = "";
+    { my int $i = $v; $i++; $s = $s . $i; }
+    { my $u = $v; $u++; $s = $s . " " . $u; }
+    return $s;
+}
+func reuse2($v) {
+    my $s = "";
+    { my $u = $v; $u--; $s = $s . $u; }
+    { my int $i = $v; $i--; $s = $s . " " . $i; }
+    return $s;
+}
+
+func warm() void {
+    my int $w = 0;
+    while ($w < 3000) {
+        my $t = add2($w, 3) . sub_s($w, 3) . mul_s($w, 3) . lst($w, 2) . mul2($w, 3) . neg1($w) . neg2($w);
+        $t = pre_inc($w) . post_inc($w) . pre_dec($w) . post_dec($w) . stmt_steps($w);
+        $t = for_lt($w, $w + 2) . while_inc($w, 2) . while_dec($w, 2);
+        $t = i_steps($w) . i_ops($w, 3) . i_for($w, $w + 2) . i_loop($w, 2) . i_loop_dec($w, 2);
+        $t = reuse1($w) . reuse2($w);
+        $w++;
+    }
+}
+
+func report(str $tag) void {
+    my $max = 9223372036854775807;
+    my $min = -9223372036854775807 - 1;
+    my $u63 = 9223372036854775808;
+    my $umax = 18446744073709551615;
+
+    say($tag . " add: " . add2($max, 1) . " " . add2($u63, $u63) . " " . add2($min, -1) . " " . add2($max, $max) . " " . add2($u63, -1) . " " . add2("5", 4));
+    say($tag . " sub/mul str: " . sub_s(10, "3") . " " . mul_s(10, "3") . " " . sub_s(10, "2.5") . " " . sub_s(10, $u63) . " " . mul_s(2, $u63) . " " . mul_s(1, $u63));
+    say($tag . " list: " . lst(5, "2") . " | " . lst($u63, 1) . " | " . lst(3, $u63));
+    say($tag . " mul: " . mul2(562949953421312, 562949953421312) . " " . mul2(3037000500, 3037000500) . " " . mul2(1099511627776, -1099511627776) . " " . mul2(4294967296, 2147483648) . " " . mul2(-4294967296, 2147483648));
+    say($tag . " neg: " . neg1($min) . " " . neg1($u63) . " " . neg1($umax) . " " . neg1($max) . " " . neg1("foo") . " " . neg1("-12") . " " . neg2($min) . " " . neg2($u63));
+    say($tag . " ++: " . pre_inc($max) . " " . pre_inc($u63) . " " . pre_inc($umax) . " " . post_inc($max) . " " . post_inc($u63) . " " . pre_inc("az") . " " . pre_inc(1.5));
+    say($tag . " --: " . pre_dec($min) . " " . pre_dec($u63) . " " . pre_dec($umax) . " " . post_dec($min) . " " . post_dec($u63) . " " . pre_dec("7") . " " . pre_dec(1.5));
+    say($tag . " stmt: " . stmt_steps($max) . " | " . stmt_steps($min) . " | " . stmt_steps($u63));
+    say($tag . " for: " . for_lt(9223372036854775800, 9223372036854775820) . " " . for_lt(9223372036854775805, $u63) . " " . for_lt($u63, 9223372036854775811));
+    say($tag . " while: " . while_inc(9223372036854775800, 20) . " " . while_dec(9223372036854775815, 20) . " " . while_dec(-9223372036854775800, 20) . " " . while_inc(18446744073709551610, 5));
+
+    say($tag . " int steps: " . i_steps($max) . " | " . i_steps($min) . " | " . i_steps(41));
+    say($tag . " int ops max,1: " . i_ops($max, 1));
+    say($tag . " int ops min,-1: " . i_ops($min, -1));
+    say($tag . " int ops min,1: " . i_ops($min, 1));
+    say($tag . " int ops 2^62,5: " . i_ops(4611686018427387904, 5));
+    say($tag . " int ops 2^49,2^49: " . i_ops(562949953421312, 562949953421312));
+    say($tag . " int ops 3037000500^2: " . i_ops(3037000500, 3037000500));
+    say($tag . " int loops: " . i_for(9223372036854775804, $max) . " " . i_loop(9223372036854775800, 20) . " " . i_loop_dec(-9223372036854775800, 20));
+    say($tag . " reuse: " . reuse1($max) . " | " . reuse2($min));
+}
+
+func main() int {
+    report("cold");
+    warm();
+    report("warm");
+    return 0;
+}

@@ -4750,9 +4750,12 @@ func gen_function(scalar $cg, scalar $fn) void {
                         # No initializer: still create the empty container, else
                         # the global never exists and push/element-set inside a
                         # function deref a NULL array and silently no-op.
-                        emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array());\n");
+                        # only while the global has no value: another unit that declares
+                        # the same variable (a later Strada::JIT snippet, a second
+                        # library) must not empty it
+                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
                     } elsif ($sigil eq "%" || $var_type == TYPE_HASH()) {
-                        emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash());\n");
+                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
                     } elsif ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $var_type == TYPE_STR()) {
                         # `our int $x;` holds its type's empty value, like `my int $x;`
                         my str $og_dflt = "STRADA_MAKE_TAGGED_INT(0)";
@@ -5651,7 +5654,7 @@ func gen_program_global_count(scalar $cg, scalar $program, int $global_count, in
         # Using #define with strada_new_* causes leaks since it creates new values on every use
         my str $gdecl_cname = escape_c_keyword($name);
         $cg->{"file_globals"}->{$gdecl_cname} = 1;
-        if ($gvar_type != NODE_CONST_DECL() && ("" . $gvar->{"sigil"}) eq "$") {
+        if ($gvar_type != NODE_CONST_DECL()) {
             $cg->{"file_my_vars"}->{$gdecl_cname} = 1;
         }
         if (length("" . $cg->{"split_dir"}) > 0) {
@@ -6592,6 +6595,14 @@ func gen_program(scalar $cg, scalar $program) void {
     # classes of the program that will use it: assume a DESTROY exists.
     if ($tu_has_main == 0 || $cg->{"module_only_mode"} == 1) {
         $cg->{"prog_has_destroy"} = 1;
+        # ...nor whether that program has overloads or tied variables, whose
+        # values run code when this unit converts them: hold operands, as a
+        # program with overloads does (--no-hold-operands turns this off;
+        # the metadata then lacks hold:1 and such a program will not link
+        # the object).
+        if (($program->{"hold_operands"} + 0) != 2) {
+            $cg->{"hold_mode"} = 1;
+        }
     }
     my int $tu_try = 0;
     if ($tu_has_main == 0 || $cg->{"module_only_mode"} == 1
@@ -8096,9 +8107,12 @@ func gen_global_constructor(scalar $cg) void {
                 } elsif ($sigil eq "@" || $var_type == TYPE_ARRAY()) {
                     # No initializer: create the empty container anyway (see the
                     # matching note in the main-prologue global init path).
-                    emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array());\n");
+                    # only while the global has no value: another unit that declares
+                    # the same variable (a later Strada::JIT snippet, a second
+                    # library) must not empty it
+                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
                 } elsif ($sigil eq "%" || $var_type == TYPE_HASH()) {
-                    emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash());\n");
+                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
                 } elsif ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $var_type == TYPE_STR()) {
                     # `our int $x;` holds its type's empty value, like `my int $x;`
                     my str $og_dflt = "STRADA_MAKE_TAGGED_INT(0)";

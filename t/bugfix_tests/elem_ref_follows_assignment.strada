@@ -1,0 +1,66 @@
+# EXPECT: 99 5 7 7 8 8 8x | w z z | 22 22 2 | e1 d2 yy yy! d1 d2 B2
+# A reference to an element sees a later assignment to the element (Perl):
+# after `my $r = \$a[0]; $a[0] = 99;` $$r is 99. Compiled code kept the
+# value the slot held when the reference was taken (an assignment puts a new
+# value in the slot); in the VM two references to one element did not see
+# each other's writes either. The runtime remembers the container and
+# position of such a reference (elem_ref_sync) and points it at the current
+# value on each dereference; the VM reads through the container. A deleted
+# key leaves the reference on the value it last saw. A write through the
+# reference is a store into the element (it used to change the slot's value
+# in place, and with it every variable sharing that value).
+package main;
+func main() int {
+    my array @a = (1, 2, 3);
+    my scalar $r = \$a[0];
+    $a[0] = 99;
+    my str $o = "" . $$r;
+    $$r = 5;
+    $o = $o . " " . $a[0];
+    my scalar $r2 = \$a[0];
+    $$r2 = 7;
+    $o = $o . " " . $$r . " " . $a[0];
+    $a[0] += 1;
+    $o = $o . " " . $$r . " " . $$r2;
+    $$r .= "x";
+    $o = $o . " " . $a[0];
+    my hash %h = ("k" => "v");
+    my scalar $hr = \$h{"k"};
+    $h{"k"} = "w";
+    $o = $o . " | " . $$hr;
+    $$hr = "z";
+    $o = $o . " " . $h{"k"};
+    delete($h{"k"});
+    $o = $o . " " . $$hr;
+    my scalar $ar = [10, 20];
+    my scalar $er = \$ar->[1];
+    $ar->[1] = 21;
+    $$er++;
+    $o = $o . " | " . $$er . " " . $ar->[1];
+    my scalar $nr = {"a" => {"b" => 1}};
+    my scalar $dr = \$nr->{"a"}{"b"};
+    $nr->{"a"}{"b"} = 2;
+    $o = $o . " " . $$dr;
+    # a write through the reference is a store into the element: a variable
+    # that shares the element's value keeps its own
+    my array @sa = ("e" . "1", "y" . "y");
+    my scalar $w = $sa[0];
+    my scalar $sr = \$sa[0];
+    $$sr = "c" . "c";
+    my scalar $y = "y" . "y";
+    $sa[1] = $y;
+    my scalar $sr1 = \$sa[1];
+    $$sr1 .= "!";
+    my scalar $r3 = \$sa[0];
+    my scalar $r4 = \$sa[0];
+    $$r3 = "d" . "1";
+    my str $t = $$r4;
+    $$r4 = "d" . "2";
+    $o = $o . " | " . $w . " " . $sa[0] . " " . $y . " " . $sa[1] . " " . $t . " " . $$r3;
+    my hash %nk = ("a" => "A" . "1", "a\0b" => "B" . "1");
+    my scalar $nr0 = \$nk{"a\0b"};
+    $nk{"a\0b"} = "B" . "2";
+    $nk{"a"} = "A" . "2";
+    say($o . " " . $$nr0);
+    return 0;
+}

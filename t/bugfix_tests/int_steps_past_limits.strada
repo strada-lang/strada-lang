@@ -1,0 +1,34 @@
+# EXPECT: 4611686018427387904 4611686018427387904 -4611686018427387905 | 9223372036854775809 9223372036854775808 1 | 9223372036854775808 -9223372036854775808 | 1,9
+# `++$x;` / `--$x;` as a statement crossing 2**62 (where integers stop
+# being stored in the pointer) handed back the new value without a
+# reference, and the caller's release freed the variable's value: the next
+# read printed garbage. Element compound assignment (`$h{k} += 1`,
+# `$a[0] -= $a[1]`) went through a double above int64 (2**63 + 1 stayed
+# 2**63); -(-2**63) was a double. VM: `(1, $p - $q, 9)` with a string or
+# large operand in `$q` lost its neighbour (the slow path of the fused
+# subtract left a value on the stack).
+func main() int {
+    my $a = 4611686018427387903;
+    ++$a;
+    my $b = 4611686018427387903;
+    $b++;
+    my $c = -4611686018427387904;
+    --$c;
+    my str $o = $a . " " . $b . " " . $c;
+    my hash %h = ("p" => 9223372036854775808, "q" => 9223372036854775807);
+    $h{"p"} += 1;
+    my array @e = (9223372036854775808, 9223372036854775807);
+    $e[0] -= $e[1];
+    my hash %g = ("p" => 9223372036854775807);
+    $g{"p"} += 1;
+    $o = $o . " | " . $h{"p"} . " " . $g{"p"} . " " . $e[0];
+    my $m = -9223372036854775807 - 1;
+    my $n = -$m;
+    my $n2 = -$n;
+    $o = $o . " | " . $n . " " . $n2;
+    my $p = 10;
+    my $q = "9";
+    my array @l = (1, $p - $q, 9);
+    say($o . " | " . $l[1] . "," . $l[2]);
+    return 0;
+}

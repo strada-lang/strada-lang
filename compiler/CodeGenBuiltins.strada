@@ -2898,6 +2898,10 @@ func gen_builtin_g2(scalar $cg, scalar $expr, str $name) int {
             emit($cg, "({ strada_arena_end(); (StradaValue*)NULL; })");
             return 1;
         }
+        if ($name eq "sys::arena_end_release") {
+            emit($cg, "({ strada_arena_end_release(); (StradaValue*)NULL; })");
+            return 1;
+        }
         if ($name eq "sys::arena_active") {
             emit($cg, "strada_new_int((int64_t)strada_arena_active())");
             return 1;

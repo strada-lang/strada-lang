@@ -108,6 +108,63 @@ def prog(perl):
     body.append('    $line = $line . ","; $j = $j + 1;')
     body.append('}')
     body.append('print($line . "\\n");')
+    # doubles: a `num` variable (Perl: a float literal) against every value
+    # through the value forms, an `int` variable and another `num`
+    DVALS = ['9007199254740992.0', '9007199254740993.0', '9223372036854775808.0', '-9223372036854775808.0',
+             '18446744073709551616.0', '1.5', '-1.0', '0.0', '4611686018427387904.0']
+    for di, dv in enumerate(DVALS):
+        body.append('$line = "num %d:"; $j = 0;' % di)
+        body.append('while ($j < %d) {' % N)
+        body.append('    %s $d = %s; my $v_j = $nv[$j]; %s $e = %s;' % ('my' if perl else 'my num', dv, 'my' if perl else 'my num', DVALS[(di + 1) % len(DVALS)]))
+        for op in OPS:
+            for a_, b_ in (('$d', '$v_j'), ('$v_j', '$d'), ('$d', '$nv[$j]'), ('$sv[$j]', '$d'), ('$d', 'getn($j)'), ('$d', '$e'),
+                           ('$d + 0.5', '$v_j'), ('$v_j', '$d * 1.0')):
+                e = '(%s %s %s)' % (a_, op, b_)
+                if op == '<=>':
+                    body.append('    $line = $line . " " . %s;' % e)
+                else:
+                    body.append('    $line = $line . (%s ? "1" : "0");' % e)
+        body.append('    if ($d < $v_j) { $line = $line . "L"; }')
+        body.append('    if ($v_j == $d) { $line = $line . "E"; }')
+        body.append('    if ($j < 10) {')
+        body.append('        %s $n = $nv[$j];' % ('my' if perl else 'my int'))
+        for op in OPS:
+            if op == '<=>':
+                body.append('        $line = $line . " " . ($d <=> $n) . " " . ($n <=> $d);')
+            else:
+                body.append('        $line = $line . (($d %s $n) ? "1" : "0") . (($n %s $d) ? "1" : "0");' % (op, op))
+        body.append('        if ($n < $d) { $line = $line . "l"; }')
+        body.append('    }')
+        body.append('    $line = $line . ","; $j = $j + 1;')
+        body.append('}')
+        body.append('print($line . "\\n");')
+    # arithmetic as an operand
+    AR = ['$v_i + 0', '$v_i + 1', '$v_i - 1', '$v_i * 1', '$v_i + $one', '1 + $v_i', '$nv[$i] - $one', '$v_i + $v_i - $v_i', '$sv[$i] + 0',
+          '-$v_i', '$v_i * 2 - $v_i']
+    # not here: `/` and `**` (doubles on both backends; Perl keeps an exact
+    # integer quotient or power an integer)
+    for ai, ae in enumerate(AR):
+        body.append('$i = 0;')
+        body.append('while ($i < %d) {' % N)
+        body.append('    $line = "arith %d " . $i . ":";' % ai)
+        body.append('    $j = 0;')
+        body.append('    while ($j < %d) {' % N)
+        body.append('        my $v_i = $nv[$i]; my $v_j = $nv[$j]; my $one = 1;')
+        for op in OPS:
+            for a_, b_ in ((ae, '$v_j'), ('$v_j', ae), (ae, '$v_j + 0'), (ae, '$sv[$j]')):
+                e = '(%s %s %s)' % (a_, op, b_)
+                if op == '<=>':
+                    body.append('        $line = $line . " " . %s;' % e)
+                else:
+                    body.append('        $line = $line . (%s ? "1" : "0");' % e)
+        body.append('        if (%s < $v_j) { $line = $line . "L"; }' % ae)
+        body.append('        if ($v_j == %s) { $line = $line . "E"; }' % ae)
+        body.append('        $line = $line . ",";')
+        body.append('        $j = $j + 1;')
+        body.append('    }')
+        body.append('    print($line . "\\n");')
+        body.append('    $i = $i + 1;')
+        body.append('}')
     # a hot loop, so that JIT-compiled code runs the same comparisons
     body.append('%s $acc = 0; %s $rep = 0;' % (('my', 'my') if perl else ('my int', 'my int')))
     body.append('while ($rep < 40) {')

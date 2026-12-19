@@ -186,6 +186,7 @@ static inline int64_t strada_floored_mod(int64_t a, int64_t b) {
 #define STRADA_SVf_CELL_REF     ((uint16_t)(1u << 10)) /* STRADA_REF: closure cell StradaValue** reference */
 /* bits 11-13: cycle-collector colour (BLACK=0 outside a collection); while
  * STRADA_SVf_CC_BUFFERED is set, struct_size holds the value's cc_roots index. */
+#define STRADA_SVf_ELEM_REF     ((uint16_t)(1u << 14)) /* STRADA_REF (shares the bit of the ARRAY-only SPREAD_ARGS): made by \\$a[i] / \\$h{k}; the runtime knows its container and position (elem_ref_sync) */
 #define STRADA_SVf_SPREAD_ARGS  ((uint16_t)(1u << 14)) /* ARRAY: a method-argument pack; a spread mask (tagged int) sits after its last element */
 #define STRADA_SVf_LIST_LAST    ((uint16_t)(1u << 15)) /* ARRAY: the result of `return (a, b, c)`: a scalar caller takes its last item (strada_ucall_scalar) */
 #define STRADA_SVf_LIST_TAIL    ((uint16_t)(1u << 5))  /* ARRAY (shares the bit of the INT-only STRADA_SVf_UV): with LIST_LAST, the scalar value is the tagged integer in the slot after the last element */
@@ -1070,6 +1071,7 @@ static inline void strada_gil_poll(void) {
 }
 void strada_arena_begin(void);           /* Start a request arena (bump region) */
 void strada_arena_end(void);             /* Free the current arena wholesale */
+void strada_arena_end_release(void);     /* ...and drop the references its containers hold on values outside it */
 int  strada_arena_active(void);          /* 1 if an arena is currently active */
 
 /* String comparison with C literals (no temporaries) */
@@ -1508,6 +1510,54 @@ static inline int strada_num_cmpu(StradaValue *a, uint64_t b) {
     if (STRADA_IS_TAGGED_INT(a)) return -1;
     return strada_ncmp_slow_u(a, b);
 }
+
+/* An exact number without a boxed value, for arithmetic that is an operand
+ * of a comparison (`$x + 1 == $y`): k 0 an int64 (i), 1 a uint64 above
+ * INT64_MAX (its bits in i), 2 a double (d). Integers stay integers through
+ * + - * and promote IV -> UV -> double on overflow, as strada_sv_add does;
+ * a comparison of two integers is exact, anything else compares doubles. */
+typedef struct { int64_t i; double d; int k; } StradaXN;
+StradaXN strada_xn_sv_slow(StradaValue *sv);
+StradaXN strada_xn_arith_slow(int op, StradaXN a, StradaXN b);
+int strada_xn_cmp_slow(StradaXN a, StradaXN b);
+static inline __attribute__((always_inline)) StradaXN strada_xn_i(int64_t v) { StradaXN x; x.i = v; x.d = 0; x.k = 0; return x; }
+static inline __attribute__((always_inline)) StradaXN strada_xn_u(uint64_t v) { StradaXN x; x.i = (int64_t)v; x.d = 0; x.k = (v > (uint64_t)INT64_MAX) ? 1 : 0; return x; }
+static inline __attribute__((always_inline)) StradaXN strada_xn_d(double v) { StradaXN x; x.i = 0; x.d = v; x.k = 2; return x; }
+static inline __attribute__((always_inline)) StradaXN strada_xn_sv(StradaValue *sv) {
+    if (__builtin_expect(STRADA_IS_TAGGED_INT(sv), 1)) return strada_xn_i(STRADA_TAGGED_INT_VAL(sv));
+    if (sv && sv->type == STRADA_NUM && !sv->meta) return strada_xn_d(sv->value.nv);
+    return strada_xn_sv_slow(sv);
+}
+#define STRADA_XN_ARITH(NAME, BUILTIN, OPCH, COP) \
+static inline __attribute__((always_inline)) StradaXN NAME(StradaXN a, StradaXN b) { \
+    if (__builtin_expect((a.k | b.k) == 0, 1)) { \
+        int64_t r; \
+        if (__builtin_expect(!BUILTIN(a.i, b.i, &r), 1)) return strada_xn_i(r); \
+    } else if (a.k != 1 && b.k != 1) { \
+        double p = a.k ? a.d : (double)a.i, q = b.k ? b.d : (double)b.i; \
+        return strada_xn_d(p COP q); \
+    } \
+    return strada_xn_arith_slow(OPCH, a, b); \
+}
+STRADA_XN_ARITH(strada_xn_add, __builtin_add_overflow, '+', +)
+STRADA_XN_ARITH(strada_xn_sub, __builtin_sub_overflow, '-', -)
+STRADA_XN_ARITH(strada_xn_mul, __builtin_mul_overflow, '*', *)
+#define STRADA_XN_CMP(NAME, COP, SLOWTEST) \
+static inline __attribute__((always_inline)) int NAME(StradaXN a, StradaXN b) { \
+    if (__builtin_expect((a.k | b.k) == 0, 1)) return a.i COP b.i; \
+    if (a.k != 1 && b.k != 1) { \
+        double p = a.k ? a.d : (double)a.i, q = b.k ? b.d : (double)b.i; \
+        return p COP q; \
+    } \
+    int c = strada_xn_cmp_slow(a, b); \
+    return SLOWTEST; \
+}
+STRADA_XN_CMP(strada_xn_eq, ==, c == 0)
+STRADA_XN_CMP(strada_xn_ne, !=, c != 0)
+STRADA_XN_CMP(strada_xn_lt, <, c == -1)
+STRADA_XN_CMP(strada_xn_gt, >, c == 1)
+STRADA_XN_CMP(strada_xn_le, <=, (unsigned)(c + 1) <= 1u)
+STRADA_XN_CMP(strada_xn_ge, >=, (unsigned)c <= 1u)
 /* strada_autoviv_slot_ref with the usual case (the variable already holds a
  * value) decided here. */
 static inline StradaValue* strada_autoviv_slot_ref_il(StradaValue **slot, int want_array) {

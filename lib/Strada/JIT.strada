@@ -255,12 +255,26 @@ private func jit_vk(str $type, str $name) str {
 }
 private func jit_vk_name(str $k) str { return substr($k, 1, length($k) - 1); }
 private func jit_vk_sigil(str $k) str { return substr($k, 0, 1); }
-# Global-registry key holding a tracked variable between evals: scalars keep
-# the historical "repl::NAME"; arrays / hashes are sigil-qualified.
+# Global-registry key holding a tracked `my` variable between evals:
+# "repl::my:NAME" for scalars, "repl::my:@NAME" / "repl::my:%NAME" for
+# containers. The "my:" part keeps it apart from an `our` variable of the
+# same name in package repl, whose key is "repl::NAME".
 private func jit_vk_reg(str $k) str {
     my str $sg = jit_vk_sigil($k);
-    if ($sg eq "$") { return "repl::" . jit_vk_name($k); }
-    return "repl::" . $sg . jit_vk_name($k);
+    if ($sg eq "$") { return "repl::my:" . jit_vk_name($k); }
+    return "repl::my:" . $sg . jit_vk_name($k);
+}
+# 1 when a session `our` variable (any sigil, any package) has this bare
+# name. The compiler then gives a tracked `my` of that name another C name
+# (NAME__lsh<N>, N not predictable), so it is restored and saved with
+# Strada statements instead of by C name.
+private func jit_name_is_our(str $name) int {
+    foreach my str $ok (keys(%g_our_decl_idx)) {
+        if ($ok =~ /::[\$\@\%]([A-Za-z_][A-Za-z0-9_]*)$/) {
+            if ($1 eq $name) { return 1; }
+        }
+    }
+    return 0;
 }
 # Tracked keys in declaration order: by name, then $ @ %.
 private func jit_vk_ordered() array {
@@ -2250,6 +2264,7 @@ private func generate_source(str $input) str {
     # Declare tracked variables as real C `my` locals in repl_eval() and restore
     # previously-saved values from the global registry (unless redeclared in $input).
     my str $restore_code = "";
+    my str $restore_strada = "";
     # C names follow declaration order: the tracked declarations below come
     # first; a variable the input redeclares itself (non-closure path) is
     # declared later, in the user's code
@@ -2298,7 +2313,14 @@ private func generate_source(str $input) str {
         if ($redecl == 1 && exists($g_prev_var_types{$vkey}) && $g_prev_var_types{$vkey} eq $type) {
             $restore = 1;
         }
-        if ($restore == 1) {
+        if ($restore == 1 && jit_name_is_our($vname) == 1) {
+            my str $skey = jit_vk_reg($vkey);
+            my str $sget = "core::global_get(\"" . $skey . "\")";
+            my str $sasg = "\$" . $vname . " = " . $sget;
+            if ($type eq "array") { $sasg = "@" . $vname . " = @{" . $sget . "}"; }
+            if ($type eq "hash") { $sasg = "%" . $vname . " = %{" . $sget . "}"; }
+            $restore_strada = $restore_strada . "    if (core::global_exists(\"" . $skey . "\")) { " . $sasg . "; }\n";
+        } elsif ($restore == 1) {
             my str $cname = $vk_cname{$vkey};
             my str $rkey = jit_vk_reg($vkey);
             $restore_code = $restore_code . "        if (strada_global_exists(strada_new_str(\"" . $rkey . "\"))) {\n";
@@ -2314,6 +2336,9 @@ private func generate_source(str $input) str {
         $src = $src . "    __C__ {\n";
         $src = $src . $restore_code;
         $src = $src . "    }\n\n";
+    }
+    if ($restore_strada ne "") {
+        $src = $src . $restore_strada . "\n";
     }
 
     $src = $src . "    # User code\n";
@@ -2555,6 +2580,13 @@ private func generate_source(str $input) str {
         my str $save_c = "";
         foreach my str $svk (jit_vk_ordered()) {
             my str $cv = $vk_cname{$svk};
+            if (jit_name_is_our(jit_vk_name($svk)) == 1) {
+                my str $sv_sg = jit_vk_sigil($svk);
+                my str $sv_val = "\$" . jit_vk_name($svk);
+                if ($sv_sg ne "$") { $sv_val = "\\" . $sv_sg . jit_vk_name($svk); }
+                $src = $src . "    core::global_set(\"" . jit_vk_reg($svk) . "\", " . $sv_val . ");\n";
+                next;
+            }
             $save_c = $save_c . "        strada_incref(" . $cv . ");\n";
             $save_c = $save_c . "        strada_global_set_cstr(\"" . jit_vk_reg($svk) . "\", " . $cv . ");\n";
         }
@@ -3473,8 +3505,10 @@ func reset() void {
     # `our` variables of the session (registry keys PKG::name)
     my array @our_keys = keys(%g_our_decl_idx);
     foreach my str $ok (@our_keys) {
-        if ($ok =~ /^(.*)::[\$\@\%]([A-Za-z_][A-Za-z0-9_]*)$/) {
-            core::global_delete($1 . "::" . $2);
+        if ($ok =~ /^(.*)::([\$\@\%])([A-Za-z_][A-Za-z0-9_]*)$/) {
+            # scalars live under PKG::name, containers under PKG::@name / PKG::%name
+            if ($2 eq "$") { core::global_delete($1 . "::" . $3); }
+            else { core::global_delete($1 . "::" . $2 . $3); }
         }
     }
     my int $vi = 0;

@@ -6,13 +6,14 @@
 # A module object built on its own has no overloads of its own, so it held
 # only by the call rule: `$hh{"" . $m} = $ar->[0]` in the module, with an
 # overloaded $m whose handler empties the array, stored a freed string.
+# A unit without main() (module object, library) is now built with holding
+# unless --no-hold-operands is given (`hold:1` in its metadata).
 # Checks:
-#   - a `use`d module whose sibling object was built without holding is
-#     compiled from source by a program that has overloads (the compiler's
-#     second pass), and the object is used again once it is built with
-#     --hold-operands (`hold:1` in its metadata);
+#   - a `use`d module whose sibling object was built with --no-hold-operands
+#     is compiled from source by a program that has overloads (the
+#     compiler's second pass), and a default-built object is used;
 #   - an explicit import_object of an object built without holding gets a
-#     warning naming --hold-operands, and none once it is built with it;
+#     warning naming --hold-operands, and none for a default-built one;
 #   - a module object that defines overloads (`ovl:1`) makes the program
 #     that links it hold;
 #   - a unit without main() assumes a DESTROY exists somewhere: an
@@ -65,31 +66,31 @@ defines_hstore() { grep -c 'Hm_hstore(StradaValue\* ar, StradaValue\* m) {' "$1"
 meta_has() { strings -a "$1" | grep -c "^$2\$"; }
 
 # 1. sibling object without holding: the program compiles the module itself
-"$STRADA" -M Hm.strada > m1.log 2>&1 || fail "module build: $(cat m1.log)"
+"$STRADA" -M --no-hold-operands Hm.strada > m1.log 2>&1 || fail "module build: $(cat m1.log)"
 [ -f Hm.o ] || fail "no Hm.o"
-[ "$(meta_has Hm.o hold:1)" = "0" ] || fail "plain module object says hold:1"
+[ "$(meta_has Hm.o hold:1)" = "0" ] || fail "module object built with --no-hold-operands says hold:1"
 "$STRADAC" main.strada main1.c > c1.log 2>&1 || fail "main (1): $(cat c1.log)"
 [ "$(defines_hstore main1.c)" = "1" ] || fail "program with overloads linked a module object built without holding"
 "$STRADA" -o main1 main.strada > b1.log 2>&1 || fail "main build (1): $(cat b1.log)"
 [ "$(./main1)" = "2=1" ] || fail "main output (1): $(./main1 2>&1)"
 echo "PASS module object without holding is not used by a program with overloads"
 
-# 2. the same module built with holding is used
-"$STRADA" -M --hold-operands Hm.strada > m2.log 2>&1 || fail "module build (hold): $(cat m2.log)"
-[ "$(meta_has Hm.o hold:1)" = "1" ] || fail "hold-built module object lacks hold:1"
+# 2. the same module built the default way (holding) is used
+"$STRADA" -M Hm.strada > m2.log 2>&1 || fail "module build (hold): $(cat m2.log)"
+[ "$(meta_has Hm.o hold:1)" = "1" ] || fail "default-built module object lacks hold:1"
 "$STRADAC" main.strada main2.c > c2.log 2>&1 || fail "main (2): $(cat c2.log)"
 [ "$(defines_hstore main2.c)" = "0" ] || fail "hold-built module object was not used"
 "$STRADA" -o main2 main.strada > b2.log 2>&1 || fail "main build (2): $(cat b2.log)"
 [ "$(./main2)" = "2=1" ] || fail "main output (2): $(./main2 2>&1)"
-echo "PASS module object built with --hold-operands is used"
+echo "PASS module object built the default way holds and is used"
 
 # 3. explicit import_object: warning without holding, none with it
 mkdir -p ex && cp Hm.strada ex/Hx.strada && sed -i 's/package Hm;/package Hx;/' ex/Hx.strada
 sed -e 's/^use Hm;$/import_object "Hx.o";/' -e "s|use lib \"$WORK\";|use lib \"$WORK/ex\";|" -e 's/Hm::hstore/Hx::hstore/' main.strada > mainx.strada
-( cd ex && "$STRADA" -M Hx.strada > ../m3.log 2>&1 ) || fail "Hx build: $(cat m3.log)"
+( cd ex && "$STRADA" -M --no-hold-operands Hx.strada > ../m3.log 2>&1 ) || fail "Hx build: $(cat m3.log)"
 "$STRADAC" mainx.strada mainx.c > c3.log 2>&1 || fail "mainx: $(cat c3.log)"
 grep -q "Hx.o was built without --hold-operands" c3.log || fail "no warning for an import_object built without holding: $(cat c3.log)"
-( cd ex && "$STRADA" -M --hold-operands Hx.strada > ../m3b.log 2>&1 ) || fail "Hx build (hold): $(cat m3b.log)"
+( cd ex && "$STRADA" -M Hx.strada > ../m3b.log 2>&1 ) || fail "Hx build (hold): $(cat m3b.log)"
 "$STRADAC" mainx.strada mainx.c > c3b.log 2>&1 || fail "mainx (hold): $(cat c3b.log)"
 grep -q "hold-operands" c3b.log && fail "warning for a hold-built import_object: $(cat c3b.log)"
 echo "PASS import_object without holding warns"
@@ -134,7 +135,7 @@ use Inner;
 package Outer;
 func run(scalar \$ar, scalar \$m) str { return "o" . Inner::keep(\$ar, \$m); }
 S
-( cd ne && "$STRADA" -M Inner.strada > ../m4b.log 2>&1 && "$STRADA" -M Outer.strada >> ../m4b.log 2>&1 ) || fail "nested module build: $(cat m4b.log)"
+( cd ne && "$STRADA" -M --no-hold-operands Inner.strada > ../m4b.log 2>&1 && "$STRADA" -M --no-hold-operands Outer.strada >> ../m4b.log 2>&1 ) || fail "nested module build: $(cat m4b.log)"
 sed -e "s|use lib \"$WORK\";|use lib \"$WORK/ne\";|" -e 's/^use Hm;$/use Outer;/' -e 's/Hm::hstore/Outer::run/' main.strada > mainne.strada
 "$STRADAC" mainne.strada mainne.c > c4b.log 2>&1 || fail "mainne: $(cat c4b.log)"
 grep -q 'Inner_keep(StradaValue\* ar, StradaValue\* m) {' mainne.c || fail "nested module object without holding was linked"

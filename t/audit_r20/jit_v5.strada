@@ -69,6 +69,31 @@ func main(int $argc, array @argv) int {
     ev_s("my \$jsg = \"s\";");
     check(ev_s("scalar(\@jsg) . \":\" . \$jsg") eq "3:s", "same name, different sigils across evals");
 
+    # `our` arrays and hashes keep their contents across evals (each new
+    # unit's init used to replace them with empty ones), next to an `our`
+    # scalar of the same name, and reset() drops them
+    ev_s("our \@joa = (1, 2, 3);");
+    check(ev_s("scalar(\@joa)") eq "3", "our array in a later eval");
+    ev_s("our \$joa = 5;");
+    ev_s("our \%joa = (\"k\", 9);");
+    check(ev_s("\$joa . scalar(\@joa) . \$joa[1] . \$joa{\"k\"}") eq "5329", "our \$ \@ % under one name");
+    check(ev_s("func joaf() { return \$joa . scalar(\@joa); } joaf()") eq "53", "our array in a later function");
+    # a tracked `my` that shares its name with an `our` (the compiler gives
+    # it another C name, which the restore code used to guess wrong)
+    ev_s("my \$jmo = 1;");
+    ev_s("our \@jmo = (8, 9);");
+    check(ev_s("\$jmo . \$jmo[1] . scalar(\@jmo)") eq "192", "my scalar and our array under one name");
+    ev_s("our \$jom = 1;");
+    ev_s("my \@jom = (8, 9);");
+    check(ev_s("\$jom . scalar(\@jom)") eq "12", "our scalar and my array under one name");
+    # the path taken when the input has a __C__ block
+    ev_s("my \$jcx = 5;");
+    ev_s("my \@jcx = (1, 2, 3);");
+    check(ev_s("__C__ { int q = 1; (void)q; } \$jcx = \$jcx + 1; push(\@jcx, 4); \$jcx . scalar(\@jcx)") eq "64", "same name, different sigils, __C__ path");
+    check(ev_s("\$jcx . scalar(\@jcx)") eq "64", "saved from the __C__ path");
+    Strada::JIT::reset();
+    check(core::global_exists("repl::\@joa") == 0, "reset() drops our arrays");
+
     if ($fails == 0) { say("AUDIT_R20_JIT_V5_OK"); }
     return $fails == 0 ? 0 : 1;
 }

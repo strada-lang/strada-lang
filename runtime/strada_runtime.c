@@ -924,6 +924,9 @@ typedef struct StradaArena {
 } StradaArena;
 static StradaArena *cur_arena = NULL;
 static int arena_teardown = 0;
+/* Set once any class registers a DESTROY method: until then strada_arena_end
+ * skips its destructor pass. */
+static int arena_any_destroy = 0;
 
 /* Reuse free-list of retired ArenaBlocks. arena_end returns blocks here
  * (neutralized, see strada_arena_end) instead of free()ing them: an arena
@@ -4292,8 +4295,13 @@ StradaValue* strada_preincr(StradaValue **pv) {
     }
     StradaValue *old = *pv;
     if (STRADA_IS_TAGGED_INT(old)) {
-        *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) + 1);
-        return *pv;
+        /* the caller owns the result: past the tagged range it is a heap
+         * value the variable holds too (it used to be handed back without
+         * a reference, and the caller's release freed the variable's value) */
+        StradaValue *tn = strada_new_int(STRADA_TAGGED_INT_VAL(old) + 1);
+        *pv = tn;
+        if (!STRADA_IS_TAGGED_INT(tn)) strada_incref(tn);
+        return tn;
     }
     if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
         int cmark = strada_cleanup_mark();
@@ -4321,8 +4329,13 @@ StradaValue* strada_predecr(StradaValue **pv) {
     }
     StradaValue *old = *pv;
     if (STRADA_IS_TAGGED_INT(old)) {
-        *pv = strada_new_int(STRADA_TAGGED_INT_VAL(old) - 1);
-        return *pv;
+        /* the caller owns the result: past the tagged range it is a heap
+         * value the variable holds too (it used to be handed back without
+         * a reference, and the caller's release freed the variable's value) */
+        StradaValue *tn = strada_new_int(STRADA_TAGGED_INT_VAL(old) - 1);
+        *pv = tn;
+        if (!STRADA_IS_TAGGED_INT(tn)) strada_incref(tn);
+        return tn;
     }
     if (old->meta && old->meta->is_tied && old->meta->tied_obj) {
         int cmark = strada_cleanup_mark();
@@ -6855,6 +6868,7 @@ static StradaValue* hv_compound_try_overload(StradaValue *old, StradaValue *rhs,
     return strada_overload_binary(old, rhs, op_str);
 }
 
+static StradaValue *strada_int128_result(__int128 r);
 static StradaValue* hv_compound_combine(StradaValue *old, StradaValue *rhs, int op) {
     StradaValue *ov = hv_compound_try_overload(old, rhs, op);
     if (ov) return ov;
@@ -6872,7 +6886,15 @@ static StradaValue* hv_compound_combine(StradaValue *old, StradaValue *rhs, int 
         if (r128 >= INT64_MIN && r128 <= INT64_MAX) {
             return strada_new_int((int64_t)r128);
         }
-        return strada_new_num((double)r128);
+        /* past int64: an unsigned integer while it fits, then a double
+         * (it went straight to a double: 2**63 + 1 stayed 2**63) */
+        return strada_int128_result(r128);
+    }
+    if (op != '/') {
+        /* an unsigned integer or an integer-looking string on either side
+         * stays exact; anything else is double arithmetic, as before */
+        return strada_int_arith_slow(old_undef ? STRADA_MAKE_TAGGED_INT(0) : old,
+                                     rhs ? rhs : STRADA_MAKE_TAGGED_INT(0), op);
     }
     double a = old_undef ? 0.0 : strada_to_num(old);
     double b = rhs ? strada_to_num(rhs) : 0.0;
@@ -18368,6 +18390,8 @@ static StradaValue* strada_run_destroy_guarded(StradaValue *obj) {
     return NULL;
 }
 
+static __attribute__((noinline, cold)) void elem_ref_forget(StradaValue *r);
+static __attribute__((noinline, cold)) int elem_ref_detach(StradaValue *r, StradaValue **cont, StradaValue **key);
 void strada_free_value(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
 
@@ -18505,6 +18529,7 @@ void strada_free_value(StradaValue *sv) {
             strada_free_hash(sv->value.hv);
             break;
         case STRADA_REF:
+            if (__builtin_expect((sv->flags & STRADA_SVf_ELEM_REF) != 0, 0)) elem_ref_forget(sv);
             /* Cell refs own a shared reference to the PerlaCell (unless weakened);
              * stack slot refs don't own anything. */
             if (sv->flags & STRADA_SVf_CELL_REF) {
@@ -19303,6 +19328,14 @@ static void cc_free_shell(StradaValue *sv) {
             break;
         }
         case STRADA_REF:                 /* rv / cell already collected or deferred */
+            if (sv->flags & STRADA_SVf_ELEM_REF) {
+                /* its table entry holds the container (and a key copy) */
+                StradaValue *ec = NULL, *ek = NULL;
+                if (elem_ref_detach(sv, &ec, &ek)) {
+                    cc_def_sv(ec);
+                    if (ek) cc_def_sv(ek);
+                }
+            }
             break;
         case STRADA_CELL:                /* value.rv already collected or deferred */
             sv->value.rv = NULL;
@@ -19825,6 +19858,7 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
             break;
         }
         case STRADA_REF:
+            if (sv->flags & STRADA_SVf_ELEM_REF) elem_ref_forget(sv);
             if (sv->flags & STRADA_SVf_CELL_REF) {
                 if (!SV_IS_WEAK(sv) && sv->value.ptr) {
                     strada_cell_release((StradaValue **)sv->value.ptr);
@@ -19969,13 +20003,92 @@ void strada_arena_begin(void) {
     cur_arena = a;
 }
 
-void strada_arena_end(void) {
+/* References an arena container holds on values OUTSIDE the arena (a
+ * persistent value stored into a request-local array, hash or reference):
+ * collected during the walk and released after it, so each such value loses
+ * the reference it was given. An arena value that died mid-arena never
+ * released its children (strada_free_value returns at once for it), so every
+ * container in the walk still owns one reference per element. */
+typedef struct { StradaValue **v; size_t n, cap; uintptr_t lo, span; StradaValue *undef; } ArenaKids;
+static __attribute__((noinline)) void arena_kid_slow(ArenaKids *k, StradaValue *c) {
+    if (!c || STRADA_SV_IS_NONRC(c) || arena_owns(c)) return;
+    if (k->n == k->cap) {
+        size_t nc = k->cap ? k->cap * 2 : 64;
+        StradaValue **nv = (StradaValue **)realloc(k->v, nc * sizeof(StradaValue *));
+        if (!nv) return;   /* out of memory: that reference leaks, as it always did */
+        k->v = nv; k->cap = nc;
+    }
+    k->v[k->n++] = c;
+}
+/* the usual children cost two compares: a tagged integer, a value inside
+ * the arena region, or the shared undef */
+static inline __attribute__((always_inline)) void arena_kid(ArenaKids *k, StradaValue *c) {
+    if (((uintptr_t)c & 1) || (uintptr_t)c - k->lo < k->span || c == k->undef) return;
+    arena_kid_slow(k, c);
+}
+static inline __attribute__((always_inline)) void arena_collect_kids(StradaValue *sv, ArenaKids *k) {
+    if (sv->type == STRADA_ARRAY) {
+        if (STRADA_SV_IS_NONRC(sv)) return;
+        StradaArray *av = sv->value.av;
+        if (av && av->refcount == 1 && av->elements) {
+            StradaValue **e = av->elements + av->head;
+            for (size_t i = 0, n = av->size; i < n; i++) arena_kid(k, e[i]);
+        }
+    } else if (sv->type == STRADA_HASH) {
+        if (STRADA_SV_IS_NONRC(sv)) return;
+        StradaHash *hv = sv->value.hv;
+        if (hv && hv->refcount == 1 && hv->entries) {
+            for (size_t i = 0; i < hv->next_slot; i++)
+                if (hv->entries[i].key) arena_kid(k, hv->entries[i].value);
+        }
+    } else if (sv->type == STRADA_REF) {
+        StradaValue *c = sv->value.rv;
+        if (((uintptr_t)c & 1) || (uintptr_t)c - k->lo < k->span) return;
+        if (STRADA_SV_IS_NONRC(sv) || SV_IS_WEAK(sv) || (sv->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) return;
+        arena_kid_slow(k, c);
+    }
+}
+
+static void arena_end_impl(int release) {
     StradaArena *a = cur_arena;
     if (!a) return;
     /* Keep cur_arena == a during backbone teardown so ARENA_OWNS() still claims
      * arena-allocated tied_objs / caches, while arena_teardown prevents any
      * nested allocations from mutating a->blocks during the walk. */
     arena_teardown++;
+    StradaValue *first_exc = NULL;
+#ifdef STRADA_CYCLE_GC
+    /* Destructors first, while every value is still whole. An object that
+     * died inside the arena never ran DESTROY (its free is deferred to this
+     * point); one still referenced from outside is about to become undef.
+     * Skipped until some class has a DESTROY method. What a destructor
+     * allocates is malloc'd (arena_teardown), so the walk below is over a
+     * fixed set of slots. */
+    if (arena_any_destroy || strada_destroy_hook) {
+        for (ArenaBlock *b = a->blocks; b; b = b->next) {
+            for (size_t i = 0; i < b->used; i++) {
+                StradaValue *sv = &b->slots[i];
+                if (STRADA_SV_IS_NONRC(sv) || !sv->meta || !cc_sv_may_have_destroy(sv)) continue;
+                sv->refcount++;
+                StradaValue *exc = strada_run_destroy_guarded(sv);
+                sv->refcount--;
+                if (exc) {
+                    if (!first_exc) first_exc = exc;
+                    else strada_decref(exc);
+                }
+            }
+        }
+    }
+#endif
+    ArenaKids kids = { NULL, 0, 0, (uintptr_t)arena_pool, (uintptr_t)(arena_pool_cur - arena_pool), strada_undef_static() };
+    if (!arena_pool) kids.span = 0;
+    /* core::arena_end_release(): a pass of its own, so the plain walk below
+     * stays as short as it was (the look at every element costs about 12%
+     * on a benchmark that is nothing but arena teardown) */
+    if (release) {
+        for (ArenaBlock *b = a->blocks; b; b = b->next)
+            for (size_t i = 0; i < b->used; i++) arena_collect_kids(&b->slots[i], &kids);
+    }
     for (ArenaBlock *b = a->blocks; b; b = b->next) {
         for (size_t i = 0; i < b->used; i++) {
             StradaValue *sv = &b->slots[i];
@@ -19998,13 +20111,24 @@ void strada_arena_end(void) {
         b = n;
     }
     free(a);
+    /* now that every arena value is inert: drop the references they held on
+     * outside values (this may free them and run their destructors) */
+    for (size_t i = 0; i < kids.n; i++) strada_decref(kids.v[i]);
+    free(kids.v);
+    if (first_exc) {
+        if (strada_deferred_destroy_exc) strada_decref(first_exc);
+        else strada_deferred_destroy_exc = first_exc;
+    }
 }
+void strada_arena_end(void) { arena_end_impl(0); }
+void strada_arena_end_release(void) { arena_end_impl(1); }
 
 int strada_arena_active(void) { return cur_arena != NULL; }
 
 #else  /* !STRADA_ARENA — no-op stubs */
 void strada_arena_begin(void) {}
 void strada_arena_end(void) {}
+void strada_arena_end_release(void) {}
 int  strada_arena_active(void) { return 0; }
 #endif /* STRADA_ARENA */
 
@@ -29091,6 +29215,194 @@ static int elem_needs_own(StradaValue *e) {
     return !e || STRADA_IS_TAGGED_INT(e) || STRADA_SV_IS_NONRC(e);
 }
 
+/* A reference made by \$a[i] / \$h{k} follows its position: `$a[0] = 99`
+ * after `my $r = \$a[0]` puts a new value in the slot, and $$r must then be
+ * 99 (Perl assigns into the element's own value; Strada replaces it). The
+ * reference keeps pointing at a value, as every other reference does, and
+ * this table remembers where it came from; the scalar dereference entry
+ * points (strada_deref, strada_deref_set, strada_deref_inc) first point it
+ * at the value the position holds now. Costs nothing for other references
+ * (one flag test where the slot-reference test already is) and nothing on
+ * element stores. Kept difference from Perl: after shift / splice / unshift
+ * the reference follows the index, not the element that moved; a deleted
+ * key or an index past the end leaves it on the value it last saw. */
+typedef struct { StradaValue *ref; StradaValue *cont; StradaValue *key; int64_t idx; } ElemRefEnt;
+static ElemRefEnt *elem_ref_tab = NULL;
+static size_t elem_ref_cap = 0, elem_ref_n = 0;
+static pthread_mutex_t elem_ref_mu = PTHREAD_MUTEX_INITIALIZER;
+static inline size_t elem_ref_h(StradaValue *r) { return (size_t)(((uintptr_t)r >> 4) * 0x9E3779B97F4A7C15ull); }
+static ElemRefEnt *elem_ref_find(StradaValue *r) {
+    if (!elem_ref_cap) return NULL;
+    size_t m = elem_ref_cap - 1, i = elem_ref_h(r) & m;
+    while (elem_ref_tab[i].ref) {
+        if (elem_ref_tab[i].ref == r) return &elem_ref_tab[i];
+        i = (i + 1) & m;
+    }
+    return NULL;
+}
+static void elem_ref_put(ElemRefEnt e) {
+    size_t m = elem_ref_cap - 1, i = elem_ref_h(e.ref) & m;
+    while (elem_ref_tab[i].ref) i = (i + 1) & m;
+    elem_ref_tab[i] = e;
+}
+/* remove r's entry; returns it (ref NULL when there was none) */
+static ElemRefEnt elem_ref_take(StradaValue *r) {
+    ElemRefEnt out = { NULL, NULL, NULL, 0 };
+    ElemRefEnt *e = elem_ref_find(r);
+    if (!e) return out;
+    out = *e;
+    size_t m = elem_ref_cap - 1, i = (size_t)(e - elem_ref_tab), j = i;
+    elem_ref_tab[i].ref = NULL;
+    elem_ref_n--;
+    for (;;) {
+        j = (j + 1) & m;
+        if (!elem_ref_tab[j].ref) break;
+        size_t k = elem_ref_h(elem_ref_tab[j].ref) & m;
+        if ((i <= j) ? (k <= i || k > j) : (k <= i && k > j)) {
+            elem_ref_tab[i] = elem_ref_tab[j];
+            elem_ref_tab[j].ref = NULL;
+            i = j;
+        }
+    }
+    return out;
+}
+static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, StradaValue *key) {
+    if (!r || STRADA_IS_TAGGED_INT(r) || r->type != STRADA_REF || SV_IS_WEAK(r)
+        || (r->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) return;
+    StradaValue *kcopy = NULL;
+    if (key) {
+        /* a private copy of the key's bytes (a NUL included) */
+        if (!STRADA_IS_TAGGED_INT(key) && key->type == STRADA_STR && key->value.pv && !key->meta) {
+            kcopy = strada_new_str_len(key->value.pv, STRADA_STR_BYTELEN(key));
+        } else {
+            char *ks = strada_to_str(key);
+            kcopy = strada_new_str(ks ? ks : "");
+            free(ks);
+        }
+    }
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt stale = elem_ref_take(r);
+    if ((elem_ref_n + 1) * 2 > elem_ref_cap) {
+        size_t ocap = elem_ref_cap, ncap = ocap ? ocap * 2 : 64;
+        ElemRefEnt *otab = elem_ref_tab;
+        elem_ref_tab = (ElemRefEnt *)calloc(ncap, sizeof(ElemRefEnt));
+        elem_ref_cap = ncap;
+        for (size_t i = 0; i < ocap; i++) if (otab[i].ref) elem_ref_put(otab[i]);
+        free(otab);
+    }
+    ElemRefEnt e = { r, cont, kcopy, idx };
+    strada_incref(cont);
+    elem_ref_put(e);
+    elem_ref_n++;
+    r->flags |= STRADA_SVf_ELEM_REF;
+    pthread_mutex_unlock(&elem_ref_mu);
+    if (stale.ref) { strada_decref(stale.cont); if (stale.key) strada_decref(stale.key); }
+}
+/* take r's entry out; the caller releases *cont and *key */
+static __attribute__((noinline, cold)) int elem_ref_detach(StradaValue *r, StradaValue **cont, StradaValue **key) {
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt e = elem_ref_take(r);
+    pthread_mutex_unlock(&elem_ref_mu);
+    r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
+    if (!e.ref) return 0;
+    *cont = e.cont; *key = e.key;
+    return 1;
+}
+/* the reference is going away */
+static __attribute__((noinline, cold)) void elem_ref_forget(StradaValue *r) {
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt e = elem_ref_take(r);
+    pthread_mutex_unlock(&elem_ref_mu);
+    r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
+    if (e.ref) { strada_decref(e.cont); if (e.key) strada_decref(e.key); }
+}
+static StradaValue *elem_own_value(StradaValue *e);
+static int elem_needs_own(StradaValue *e);
+/* point r at the value its position holds now */
+static __attribute__((noinline, cold)) void elem_ref_sync(StradaValue *r) {
+    /* a weakened reference owns no reference on its target: leave it */
+    if (SV_IS_WEAK(r)) return;
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(r);
+    if (!ep) {
+        r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
+        pthread_mutex_unlock(&elem_ref_mu);
+        return;
+    }
+    ElemRefEnt e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    StradaValue *c = e.cont, *cur = NULL;
+    if (!c || STRADA_IS_TAGGED_INT(c) || (c->meta && (c->meta->is_tied || c->meta->is_hash_locked))) return;
+    if (c->type == STRADA_ARRAY && !e.key) {
+        StradaArray *av = c->value.av;
+        if (!av || STRADA_AV_DYING(av) || e.idx < 0 || (size_t)e.idx >= av->size) return;
+        cur = av->elements[av->head + e.idx];
+        if (cur == r->value.rv) return;
+        if (elem_needs_own(cur)) {
+            StradaValue *fresh = elem_own_value(cur);
+            if (!fresh) return;
+            strada_array_set(av, e.idx, fresh);
+            strada_decref(fresh);
+            cur = fresh;
+        }
+    } else if (c->type == STRADA_HASH && e.key) {
+        StradaHash *hv = c->value.hv;
+        if (!hv || !strada_hash_exists_sv(hv, e.key)) return;
+        cur = strada_hash_get_sv(hv, e.key);
+        if (cur == r->value.rv) return;
+        if (elem_needs_own(cur)) {
+            StradaValue *fresh = elem_own_value(cur == strada_undef_static() ? NULL : cur);
+            if (!fresh) return;
+            strada_hash_set_sv(hv, e.key, fresh);
+            strada_decref(fresh);
+            cur = fresh;
+        }
+    } else {
+        return;
+    }
+    if (!cur || STRADA_IS_TAGGED_INT(cur)) return;
+    StradaValue *old = r->value.rv;
+    strada_incref(cur);
+    r->value.rv = cur;
+    if (old) strada_decref(old);
+}
+/* `$$r = v` through an element reference is `CONT[i] = v`: an ordinary
+ * store into the position, after which the reference points at what the
+ * slot holds. Writing v into the slot's current value in place (what a
+ * plain scalar reference does) would also change every variable that shares
+ * that value: `my $w = $a[0]; ${\$a[0]} = "c";` changed $w. Returns 0 when
+ * the position is gone (deleted key, index past the end, tied container):
+ * the caller then writes into the value the reference last saw. */
+static __attribute__((noinline, cold)) int elem_ref_store(StradaValue *r, StradaValue *nv) {
+    if (SV_IS_WEAK(r)) return 0;
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(r);
+    if (!ep) {
+        r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
+        pthread_mutex_unlock(&elem_ref_mu);
+        return 0;
+    }
+    ElemRefEnt e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    StradaValue *c = e.cont;
+    if (!c || STRADA_IS_TAGGED_INT(c) || (c->meta && (c->meta->is_tied || c->meta->is_hash_locked))) return 0;
+    if (!nv) nv = strada_undef_static();
+    if (c->type == STRADA_ARRAY && !e.key) {
+        StradaArray *av = c->value.av;
+        if (!av || STRADA_AV_DYING(av) || e.idx < 0 || (size_t)e.idx >= av->size) return 0;
+        strada_array_set(av, e.idx, nv);
+    } else if (c->type == STRADA_HASH && e.key) {
+        StradaHash *hv = c->value.hv;
+        if (!hv || !strada_hash_exists_sv(hv, e.key)) return 0;
+        strada_hash_set_sv(hv, e.key, nv);
+    } else {
+        return 0;
+    }
+    elem_ref_sync(r);
+    return 1;
+}
+#define ELEM_REF_SYNC(r) do { if (__builtin_expect(((r)->flags & STRADA_SVf_ELEM_REF) != 0, 0)) elem_ref_sync(r); } while (0)
+
 StradaValue* strada_elem_ref_av(StradaValue *c, int64_t idx) {
     StradaValue *csv = elem_ref_container(c, STRADA_ARRAY);
     if (!csv) return strada_new_ref_take(strada_new_undef(), '$');
@@ -29112,7 +29424,9 @@ StradaValue* strada_elem_ref_av(StradaValue *c, int64_t idx) {
             e = fresh;
         }
     }
-    return strada_new_ref(e, '$');
+    StradaValue *er = strada_new_ref(e, '$');
+    if (e && (size_t)idx < av->size) elem_ref_register(er, csv, idx, NULL);
+    return er;
 }
 
 StradaValue* strada_elem_ref_hv(StradaValue *c, StradaValue *key) {
@@ -29130,7 +29444,9 @@ StradaValue* strada_elem_ref_hv(StradaValue *c, StradaValue *key) {
             e = fresh;
         }
     }
-    return strada_new_ref(e, '$');
+    StradaValue *er = strada_new_ref(e, '$');
+    if (e && e != strada_undef_static()) elem_ref_register(er, csv, 0, key);
+    return er;
 }
 
 StradaValue* strada_new_ref_take(StradaValue *target, char ref_type) {
@@ -29169,6 +29485,7 @@ StradaValue* strada_deref(StradaValue *ref) {
             strada_incref(result);
             return result;
         }
+        ELEM_REF_SYNC(ref);
         StradaValue *result = ref->value.rv;
         if (!result) return strada_new_undef();  /* Weak ref target was freed */
         if (!STRADA_IS_TAGGED_INT(result) && SV_IS_TIED(result)
@@ -29207,6 +29524,9 @@ StradaValue* strada_deref_set(StradaValue *ref, StradaValue *new_value) {
         return ret;
     }
 
+    if (__builtin_expect((ref->flags & STRADA_SVf_ELEM_REF) != 0, 0)) {
+        if (elem_ref_store(ref, new_value) && ref->value.rv) return ref->value.rv;
+    }
     StradaValue *target = ref->value.rv;
     if (!target) return new_value ? new_value : strada_undef_static();
     if (!STRADA_IS_TAGGED_INT(target) && SV_IS_TIED(target)
@@ -33090,6 +33410,9 @@ void strada_method_register(const char *package, const char *name, StradaMethod 
 
     /* Invalidate method cache — method registration is rare, so full flush is fine */
     method_cache_invalidate();
+#ifdef STRADA_ARENA
+    if (name[0] == 'D' && strcmp(name, "DESTROY") == 0) arena_any_destroy = 1;
+#endif
 
     OopPackage *pkg = oop_get_or_create_package(package);
 
@@ -43676,14 +43999,10 @@ static inline int ncmp_dd(double x, double y) {
     if (x == y) return 0;
     return 2;
 }
+/* An integer against a double is two doubles (Perl: a double is compared as
+ * an integer only when it is a whole number below 2**53, and for those the
+ * double comparison gives the same answer). */
 static inline int ncmp_id(__int128 i, double d) {
-    /* below 2**53 the integer is exact as a double */
-    if (i > -((__int128)1 << 53) && i < ((__int128)1 << 53)) return ncmp_dd((double)(int64_t)i, d);
-    if (d != d) return 2;
-    if (d >= -9223372036854775808.0 && d < 18446744073709551616.0 && d == floor(d)) {
-        __int128 t = (d < 0) ? (__int128)(int64_t)d : (__int128)(uint64_t)d;
-        return (i > t) - (i < t);
-    }
     return ncmp_dd((double)i, d);
 }
 /* 1 (and its address) for a reference or object whose number is its
@@ -43719,7 +44038,6 @@ static inline int ncmp_i64(StradaValue *sv, int64_t *out) {
     return 0;
 }
 #define NCMP_PLAIN_NUM(sv) ((sv) && !STRADA_IS_TAGGED_INT(sv) && (sv)->type == STRADA_NUM && !(sv)->meta)
-#define NCMP_SMALL(i) ((i) > -((int64_t)1 << 53) && (i) < ((int64_t)1 << 53))
 static int strada_ncmp_slow__g(StradaValue *a, StradaValue *b) {
     if (a && b && !STRADA_IS_TAGGED_INT(a) && !STRADA_IS_TAGGED_INT(b)) {
         intptr_t pa = 0, pb = 0;
@@ -43751,14 +44069,14 @@ static __attribute__((noinline)) int strada_ncmp_general(StradaValue *a, StradaV
     return strada_ncmp_slow__g(a, b);
 }
 int strada_ncmp_slow(StradaValue *a, StradaValue *b) {
-    /* two floats, or a small integer against a float: two doubles, and
+    /* two floats, or an integer against a float: two doubles, and
      * nothing can run */
     if (STRADA_IS_TAGGED_INT(a)) {
         int64_t i = STRADA_TAGGED_INT_VAL(a);
-        if (NCMP_PLAIN_NUM(b) && NCMP_SMALL(i)) return ncmp_dd((double)i, b->value.nv);
+        if (NCMP_PLAIN_NUM(b)) return ncmp_dd((double)i, b->value.nv);
     } else if (STRADA_IS_TAGGED_INT(b)) {
         int64_t i = STRADA_TAGGED_INT_VAL(b);
-        if (NCMP_PLAIN_NUM(a) && NCMP_SMALL(i)) return ncmp_dd(a->value.nv, (double)i);
+        if (NCMP_PLAIN_NUM(a)) return ncmp_dd(a->value.nv, (double)i);
     } else if (NCMP_PLAIN_NUM(a) && NCMP_PLAIN_NUM(b)) {
         return ncmp_dd(a->value.nv, b->value.nv);
     }
@@ -43775,7 +44093,7 @@ int strada_ncmp_slow_u(StradaValue *a, uint64_t b) {
     return r == 2 ? 2 : -r;
 }
 int strada_ncmp_slow_i(StradaValue *a, int64_t b) {
-    if (NCMP_PLAIN_NUM(a) && NCMP_SMALL(b)) return ncmp_dd(a->value.nv, (double)b);
+    if (NCMP_PLAIN_NUM(a)) return ncmp_dd(a->value.nv, (double)b);
     int64_t x = 0;
     if (ncmp_i64(a, &x)) return (x > b) - (x < b);
     __int128 ia = 0;
@@ -43783,6 +44101,50 @@ int strada_ncmp_slow_i(StradaValue *a, int64_t b) {
     if (ncmp_kind(a, &ia, &da)) return (ia > (__int128)b) - (ia < (__int128)b);
     int r = ncmp_id((__int128)b, da);
     return r == 2 ? 2 : -r;
+}
+
+/* StradaXN (strada_runtime.h): the slow halves of its inlines. */
+static inline StradaXN xn_of_i128(__int128 r) {
+    StradaXN x;
+    x.d = 0;
+    if (r >= INT64_MIN && r <= INT64_MAX) { x.i = (int64_t)r; x.k = 0; }
+    else if (r > 0 && r <= (__int128)UINT64_MAX) { x.i = (int64_t)(uint64_t)r; x.k = 1; }
+    else { x.i = 0; x.d = (double)r; x.k = 2; }
+    return x;
+}
+static inline double xn_dbl(StradaXN a) {
+    return a.k == 2 ? a.d : (a.k == 1 ? (double)(uint64_t)a.i : (double)a.i);
+}
+static inline __int128 xn_i128(StradaXN a) {
+    return a.k == 1 ? (__int128)(uint64_t)a.i : (__int128)a.i;
+}
+StradaXN strada_xn_sv_slow(StradaValue *sv) {
+    __int128 iv = 0;
+    double dv = 0;
+    if (ncmp_kind(sv, &iv, &dv)) return xn_of_i128(iv);
+    StradaXN x;
+    x.i = 0; x.d = dv; x.k = 2;
+    return x;
+}
+StradaXN strada_xn_arith_slow(int op, StradaXN a, StradaXN b) {
+    if (a.k != 2 && b.k != 2) {
+        __int128 x = xn_i128(a), y = xn_i128(b), r;
+        if (op == '+') return xn_of_i128(x + y);
+        if (op == '-') return xn_of_i128(x - y);
+        if (!__builtin_mul_overflow(x, y, &r)) return xn_of_i128(r);
+    }
+    double p = xn_dbl(a), q = xn_dbl(b);
+    StradaXN o;
+    o.i = 0; o.k = 2;
+    o.d = (op == '+') ? p + q : (op == '-') ? p - q : p * q;
+    return o;
+}
+int strada_xn_cmp_slow(StradaXN a, StradaXN b) {
+    if (a.k != 2 && b.k != 2) {
+        __int128 x = xn_i128(a), y = xn_i128(b);
+        return (x > y) - (x < y);
+    }
+    return ncmp_dd(xn_dbl(a), xn_dbl(b));
 }
 
 static StradaValue *strada_int128_result(__int128 r) {
@@ -43804,7 +44166,7 @@ StradaValue *strada_negate(StradaValue *sv) {
             if (u == (uint64_t)1 << 63) return strada_new_int(INT64_MIN);
             return strada_new_num(-(double)u);
         }
-        if (sv->value.iv == INT64_MIN) return strada_new_num(9223372036854775808.0);
+        if (sv->value.iv == INT64_MIN) return strada_new_uint((uint64_t)1 << 63);
         return strada_new_int(-sv->value.iv);
     }
     if (sv->type == STRADA_STR && sv->value.pv && !(sv->meta && sv->meta->is_tied) && !SV_BLESSED(sv)) {

@@ -526,6 +526,7 @@ func parse_args(array @av) void {
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
         elsif ($a eq "--gil-polls") { $GIL_POLLS = 1; $i = $i + 1; }
         elsif ($a eq "--hold-operands") { $HOLD_OPERANDS = 1; $i = $i + 1; }
+        elsif ($a eq "--no-hold-operands") { $HOLD_OPERANDS = 2; $i = $i + 1; }
         elsif ($a eq "--gil-interval-us") { $GIL_INTERVAL_US = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--gil-interval-us=")) { $GIL_INTERVAL_US = substr($a, 18, length($a) - 18); $i = $i + 1; }
         elsif ($a eq "--check-cleanup") { $CHECK_CLEANUP = 1; $i = $i + 1; }
@@ -635,8 +636,10 @@ func usage() void {
     say("  --gil-interval-us N Lock handover interval for a busy thread (default 5000)");
     say("  --gil-polls         Emit loop handover checks in a library built on its own");
     say("  --hold-operands     Keep values read from shared variables and elements alive for the");
-    say("                      statement (automatic with use overload or tie; for a library");
-    say("                      whose callers pass it overloaded or tied values)");
+    say("                      statement (automatic with use overload or tie, and for a");
+    say("                      module object or library)");
+    say("  --no-hold-operands  Build a module object or library without it (a program with");
+    say("                      overloads or tie then compiles the module from source)");
     say("  -v, --verbose       Verbose output (show subcommands)");
     say("");
     say("Compile-time inputs:");
@@ -1150,6 +1153,7 @@ func main() int {
                 my array @cmd = ($SHIM, "-M", "--object", "-O", $OPT_LEVEL);
                 if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
                 if ($HOLD_OPERANDS == 1) { @cmd = (@cmd, "--hold-operands"); }
+                if ($HOLD_OPERANDS == 2) { @cmd = (@cmd, "--no-hold-operands"); }
                 if ($DEBUG_SYMBOLS == 1) { @cmd = (@cmd, "-g"); }
                 if ($SHOW_WARNINGS == 1) { @cmd = (@cmd, "-w"); }
                 if ($STRICT_TYPES == 1) { @cmd = (@cmd, "--strict-types"); }
@@ -1360,6 +1364,7 @@ func main() int {
     if (length($GIL_INTERVAL_US) > 0) { @sc = (@sc, "--gil-interval-us", $GIL_INTERVAL_US); }
     if ($GIL_POLLS == 1) { @sc = (@sc, "--gil-polls"); }
     if ($HOLD_OPERANDS == 1) { @sc = (@sc, "--hold-operands"); }
+    if ($HOLD_OPERANDS == 2) { @sc = (@sc, "--no-hold-operands"); }
     if ($RT_NO_GC == 1) { @sc = (@sc, "--no-gc"); }
     if ($RT_NO_POOL == 1) { @sc = (@sc, "--no-pool"); }
     if ($RT_DEBUG_BLESS == 1) { @sc = (@sc, "--debug-bless"); }

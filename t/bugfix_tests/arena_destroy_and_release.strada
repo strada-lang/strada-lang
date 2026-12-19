@@ -1,0 +1,38 @@
+# EXPECT: 5 1 1 outside | 5 1
+# VM-SKIP: the VM has no arena (values are garbage collected)
+# Objects allocated in a request arena run DESTROY when the arena ends (they
+# never did: an arena value's free is deferred to arena_end, which dropped
+# it without the destructor). core::arena_end_release() also gives back the
+# references the arena's containers held on values from outside it; plain
+# core::arena_end() leaves those references in place, as before (looking at
+# every element costs about 12% on a benchmark that is only arena teardown).
+package Res;
+our int $destroyed = 0;
+func new($name) { my hash %s = ("name" => $name); return bless(\%s, "Res"); }
+func DESTROY($self) void { $destroyed = $destroyed + 1; }
+func count() int { return $destroyed; }
+package main;
+func fill(scalar $big, scalar $keep) void {
+    my int $i = 0;
+    while ($i < 5) {
+        my scalar $o = Res::new("in" . $i);
+        my scalar $box = [$big, $keep, $o];
+        my scalar $hb = {"v" => $big, "k" => $keep};
+        my scalar $rr = \$big;
+        $i = $i + 1;
+    }
+}
+func main() int {
+    my scalar $keep = Res::new("outside");
+    my scalar $big = "persistent-" . ("x" x 20);
+    core::arena_begin();
+    fill($big, $keep);
+    core::arena_end_release();
+    my str $o = Res::count() . " " . refcount($big) . " " . refcount($keep) . " " . $keep->{"name"};
+    my int $before = refcount($big);
+    core::arena_begin();
+    fill($big, $keep);
+    core::arena_end();
+    say($o . " | " . (Res::count() - 5) . " " . ((refcount($big) > $before) ? 1 : 0));
+    return 0;
+}

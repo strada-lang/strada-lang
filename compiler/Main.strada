@@ -606,7 +606,8 @@ func print_usage() void {
     say("  --gil-interval-us N  Lock handover interval for a busy thread (default 5000)");
     say("  --gil-polls       Emit loop handover checks even if this file starts no thread");
     say("                    (for a library that a threaded program loads)");
-    say("  --hold-operands   Keep values read from shared variables and elements alive for\n                    the statement (automatic with use overload or tie)");
+    say("  --hold-operands   Keep values read from shared variables and elements alive for\n                    the statement (automatic with use overload or tie, and for a\n                    unit without main(): a module object or library)");
+    say("  --no-hold-operands  Build a module object or library without it (faster where\n                    its code reads elements beside calls; a program with overloads\n                    or tie then compiles the module from source instead)");
     say("  --no-gc           The program starts with the cycle collector off");
     say("                    (core::gc_enable() turns it on)");
     say("  --exit-task-wait-ms N  How long exit waits for running pool tasks (default 1000)");
@@ -708,6 +709,8 @@ func main() int {
             $gil_cfg{"polls"} = 1;
         } elsif ($arg eq "--hold-operands") {
             $gil_cfg{"hold"} = 1;
+        } elsif ($arg eq "--no-hold-operands") {
+            $gil_cfg{"hold"} = 2;
         } elsif ($arg eq "--no-gc") {
             $gil_cfg{"no_gc"} = 1;
         } elsif ($arg eq "--no-pool") {

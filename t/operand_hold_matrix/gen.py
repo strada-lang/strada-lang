@@ -9,6 +9,8 @@
 #   call_*  an ordinary closure call in another operand,
 #   ov_*    an object whose "" / 0+ overload runs the code,
 #   tie_*   a tied scalar whose FETCH runs it.
+# Every program whose victim is a `my` declaration is also written with that
+# declaration at file level (names starting with fl).
 # A missing hold shows only under AddressSanitizer: run.sh builds every
 # program with ASan + UBSan against a runtime compiled the same way.
 #
@@ -177,6 +179,7 @@ for cn, (decl, pre, whole, sl, clob, after) in HCONT.items():
     for fn, st in hforms.items():
         s = st.replace('E}', pre + '$m}').replace('F', pre).replace('S', sl).replace('W', whole)
         add('h_%s_%s' % (fn, cn), decl, clob, 'k', s + ' ' + after)
+total = 0
 for mode in ('ov', 'tie', 'call'):
     for (name, decl, clob, tv, stmt) in cases:
         if mode == 'call':
@@ -190,6 +193,15 @@ for mode in ('ov', 'tie', 'call'):
             src += '    my scalar $m = MutStr::new("%s", func() { %s });\n' % (tv, clob)
         else:
             src += '    my scalar $m;\n    tie($m, "TS", "%s", func() { %s });\n' % (tv, clob)
-        src += '    try {\n    ' + stmt + '\n    } catch ($e) { say("caught: " . $e); }\n    say("done");\n    return 0;\n}\n'
-        open(os.path.join(out, '%s_%s.strada' % (mode, name)), 'w').write(src)
-print(len(cases) * 3)
+        body = '    try {\n    ' + stmt + '\n    } catch ($e) { say("caught: " . $e); }\n    say("done");\n    return 0;\n}\n'
+        open(os.path.join(out, '%s_%s.strada' % (mode, name)), 'w').write(src + body)
+        total += 1
+        # the same program with the victim declared at file level (a C
+        # global any function can assign) instead of in main()
+        if decl.startswith('my '):
+            marker = 'func main() int {\n    ' + decl + '\n'
+            if marker in src:
+                fsrc = src.replace(marker, decl + '\nfunc main() int {\n')
+                open(os.path.join(out, 'fl%s_%s.strada' % (mode, name)), 'w').write(fsrc + body)
+                total += 1
+print(total)
