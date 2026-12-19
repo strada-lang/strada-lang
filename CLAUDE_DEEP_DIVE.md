@@ -3771,3 +3771,25 @@ runtime work that follow from it:
   `strada_fd_num` (or `strada_extract_fd` / `ev_resolve_fd`, which accept
   handles), never `strada_to_int`.
 
+
+
+### Keyed mode in the VM's hash table (2026-12-19)
+
+`VMHash.hk`: bit 0 = keyed, the other bits count inserts that walked a long
+run since the index was built. A keyed hash's `index` block is
+`{ 0, kx_mask, pending, kx[0..kx_mask] }` (`VMH_KX`, `VMH_KXMASK`,
+`VMH_PENDING`) and its `index_mask` is 0, so `vm_hash_probe_first`, the
+accessor read, the two `HASH_SET_CONST` fast paths and the JIT's inline probe
+all read `index[0]`, which names entry 0: a key compare that fails sends them
+to `vm_hash_slot_idx_nh`, whose loop notices `mask == 0` after its first miss
+and calls `vm_hash_keyed_find`. None of them can see an empty slot, which two
+of them read as "absent, append". Entries keep their unkeyed hash (the
+equality pre-check, the inline caches and copies into other hashes use it).
+`vm_hash_append_slot(h, hash)` has no key: for a keyed hash it records the
+claimed entry in `pending` (`vm_hash_keyed_claim`), and the next keyed lookup
+or insert places it by the key the caller wrote meanwhile
+(`vm_hash_keyed_flush`); `vm_hash_index_build` places every occupied entry
+and clears `pending`. After an insert that collided, the run length is
+`(ix - ix0) & mask`; over 128 it goes to `vm_hash_long_run`, which applies
+the runtime's two rules. A hash that shrinks back to inline size drops its
+index and stays flagged; the next index it builds is keyed.

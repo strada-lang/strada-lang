@@ -1,0 +1,172 @@
+# EXPECT: 1600 1600 1599 gone has 7 1600 3
+# The VM's hash table places a key by an unkeyed hash. These 1600 keys have
+# the same low 16 bits of it, so they all start at one index position: every
+# insert walked past all the earlier ones (30,000 such keys took 2 s). A hash
+# whose insert walks a long run now moves to positions from a keyed hash.
+# This checks the hash still works after the move (the fast paths and the JIT
+# read the old index fields: they must fall back, never answer "absent").
+func main() int {
+    my str $all = "k5dcf k66c1 k2b2e6 k7380a k7893e k7f111 k83bdc k83ff3 ka5eb4 kaa671 kc15fa kc4f69 kcd526 kdda5d " .
+        "kfafcd kfb047 k1244b0 k13e983 k16408a k166194 k1661d8 k167112 k16feaa k18624c k18b36c k197f4a " .
+        "k1ac6fd k1af407 k1cd178 k1d67c1 k1def99 k1f0d90 k1f79f2 k1fbe2c k24c1f2 k250a34 k2589ad k26ddce " .
+        "k28c212 k2994dc k2df654 k2e2546 k2fde90 k320052 k320fc7 k334ece k34e2b1 k38130e k3962da k3a3f21 " .
+        "k3fd641 k423fad k427ea5 k436b33 k43a600 k43a9e2 k4474a1 k45ae59 k461e56 k46435c k489ccf k4904ae " .
+        "k4c0362 k4c791d k4cabb8 k4cb121 k4d827e k4eb553 k4eb9f2 k4f39b1 k501055 k51d4b0 k5223bf k52affe " .
+        "k53880c k53cba2 k5479ba k575312 k586e8d k5902d6 k59988f k599b26 k5a6e2a k5ae08b k5bcb38 k5bce65 " .
+        "k5c1527 k5c2543 k5e65cb k5f9343 k5f9eab k61e7b4 k652367 k669080 k6717e3 k679aea k6993c8 k6a26ac " .
+        "k6af046 k6b9bfe k6c8916 k6d22bd k6dc46c k6e213b k6f01b5 k6f5820 k6fd4ba k712024 k725c45 k730c2d " .
+        "k730ebe k74d334 k751731 k751e70 k7566ff k75c760 k76bb67 k794f06 k79699c k7a15d9 k7af090 k7b3714 " .
+        "k7e229d k82d81d k835e33 k8381f2 k860d54 k865448 k865f92 k8666f9 k86cbdd k86d651 k87005d k871a61 " .
+        "k8726af k88a82e k8bbc26 k8ec8cf k8f3625 k913f77 k938f9f k93a790 k93b999 k942547 k94f44f k95b529 " .
+        "k962f7c k96fc78 k9798d4 k97eccf k999214 k99c0f3 k9b4bb8 k9bfcd4 k9c7c85 k9cd792 k9d6659 k9d8911 " .
+        "k9e41f1 k9ed58e k9fb176 ka131b9 ka14809 ka1ab7c ka1e559 ka2244a ka36ea4 ka36f7e ka63199 ka7337e " .
+        "ka764ad ka89c0c ka9507a ka9bc35 ka9ca99 kaa34ba kab844c kacb89b kae81db kae99a6 kafe9f7 kb09fb9 " .
+        "kb1fa3f kb4bf91 kb56798 kb6868a kb716d0 kb71c10 kb7c7f6 kb937da kbaae64 kbadad4 kbb0b06 kbc9d12 " .
+        "kbeea5e kbf6ae0 kc1c18c kc22114 kc31272 kc40805 kc5b631 kc5f163 kc6365d kc6eee4 kc898b8 kc9f710 " .
+        "kc9fc0b kca0679 kca33e0 kcc37ee kce884c kcfa191 kd071cf kd10213 kd261ad kd4c80e kdaa074 kdac572 " .
+        "kdad5bc kdb059b kdb2e27 kdb6a32 kdcdd5e kdcf885 kdd805f kde58eb kde90d2 ke0a72a ke261fc ke3397c " .
+        "ke407e5 ke4b98d ke54eaf ke5c9b3 ke60da0 ke68beb ke6d5b9 ke72edf ke747b5 keaf28c kebb583 kec4627 " .
+        "kec744c ked93bd kef02a7 kf1af64 kf1f7fe kf30497 kf32aff kf43912 kf4c5b0 kf56738 kf5efd4 kf970f4 " .
+        "kfba8e1 kfc56c1 kfd7cf8 kff404a k10060d7 k10065a0 k1006ff3 k1008683 k10229ca k102bfba k1061b1f " .
+        "k1064380 k107fd8c k1082101 k108aee8 k109126f k1097922 k10a660f k10cdfe3 k10ce952 k10e20ca k10f5513 " .
+        "k10f8ca1 k1110f17 k11130d1 k111bcef k112af63 k1139cb4 k114d263 k1166ec7 k116ea81 k1175401 k117db7f " .
+        "k11a2c33 k11aca54 k11e6659 k11ef0f1 k1212624 k12144de k1230265 k12345e1 k124d73f k1263137 k1287b47 " .
+        "k12896d4 k12b6c30 k12b9cd6 k12cf576 k12eabdc k12eccd9 k12f3719 k12f5362 k12ff74f k1306d99 k1310009 " .
+        "k1314c04 k132a9d5 k13303d7 k134c5e4 k134f029 k135eaf3 k1361a21 k1366205 k1370bed k13ab88a k13c65cc " .
+        "k13d1876 k13e3136 k140dc17 k141bbeb k142382c k143dc00 k144944b k145a053 k145bfca k1468f17 k14869ed " .
+        "k149ceaf k149ec69 k14b571e k14b9d26 k14cb0fe k14d72c1 k14ddaff k14e897a k14f5032 k14ff5c1 k150a57a " .
+        "k1510cd4 k1543faa k1544b49 k15524c7 k1556cf2 k155937d k15692b9 k157a95c k15b4f5b k15c83a9 k15ccd5f " .
+        "k15eebd0 k160bb3a k1612126 k1637179 k163744b k1639770 k1644716 k1645792 k164b8c3 k1653ac4 k1654f9b " .
+        "k166514f k166f474 k167ad1c k16b8e3f k16ec8c8 k16f0e78 k16f7e33 k16ff916 k17073c2 k17280b0 k175297c " .
+        "k175b29e k17620e0 k1762fb2 k17706c7 k1787278 k178a076 k1795487 k179a03e k17a0366 k17a0716 k17abc1f " .
+        "k17b1ec9 k17b5bc3 k17d1941 k17de59b k180ae37 k181751f k18201fc k1820359 k185d6ec k1868916 k186e605 " .
+        "k18878ba k1890a3f k18acd05 k18b6a82 k18caf5f k18d7a87 k190ce4f k1912683 k1919582 k193f1af k1965ad1 " .
+        "k196a0b4 k19732e2 k198011c k19818d8 k199cb9d k199fce5 k19b21a6 k19d9cfb k19da4d2 k19e1927 k19eedc3 " .
+        "k19ef9a5 k19f7c4d k19fc257 k1a05a27 k1a194bf k1a3c3c8 k1a3d764 k1a4efda k1a698da k1a6da94 k1a7e630 " .
+        "k1a84f23 k1a9df9f k1aa221a k1ab0307 k1ae08eb k1b034cd k1b13a80 k1b1b041 k1b2a779 k1b3e9b4 k1b5615e " .
+        "k1b6345e k1b77f65 k1b9d448 k1b9f343 k1ba57cb k1bd158d k1c0dd49 k1c16186 k1c25f9e k1c34e3b k1c4a2f7 " .
+        "k1c4f1c1 k1c5a2e2 k1c603f9 k1c75d87 k1c7905c k1c7bc7f k1c90b34 k1c9a12f k1ca51ad k1cbce39 k1ce7878 " .
+        "k1cf7169 k1cf8639 k1d0241e k1d2a953 k1d33302 k1d4aeee k1d4e996 k1d58190 k1d60213 k1d6493a k1d682b9 " .
+        "k1d8b8d4 k1d9bb7f k1dbd3e2 k1dd599c k1ddd8f4 k1de4bee k1deb522 k1df1186 k1e163e0 k1e20cb9 k1e40c80 " .
+        "k1e472c5 k1e81571 k1e8fef3 k1e97c5a k1e9909d k1ea134f k1ea8bea k1eaeb2c k1eb0697 k1eb3211 k1eb9847 " .
+        "k1edd953 k1ee6549 k1eee734 k1ef05ba k1ef6912 k1f025c5 k1f04eb4 k1f0de61 k1f11e92 k1f24304 k1f25590 " .
+        "k1f61d62 k1f69711 k1f7bffc k1f861d2 k1f91500 k1fd49c5 k1fd81c9 k1fda1ef k1fe5a81 k1fecc85 k1ff34ff " .
+        "k201cd43 k201e7bc k2021d75 k2027595 k202b4d8 k203d0e3 k2046d8f k20506c5 k2053dcc k207c6a7 k2094dbb " .
+        "k209d714 k20b61ba k20ce57f k20da21a k20ec5d2 k20ef25f k2105155 k2143a35 k2147989 k2152260 k2161301 " .
+        "k217bd14 k2181dea k2182546 k21895ed k218c4a4 k21a41ff k21c3145 k21dd6cd k21ea4dc k21eda05 k21f10d8 " .
+        "k21fde92 k2206448 k222018a k2222960 k225ce1e k22628d2 k2270105 k2274392 k2297873 k22d3be7 k22e238a " .
+        "k22f73b9 k22ff88d k2302d95 k2309f83 k230c555 k230d26b k2328896 k232c34e k234796c k235d55f k235fa33 " .
+        "k237a571 k23980d8 k23d7b49 k23dfc22 k2400009 k2413541 k2437a38 k24469e7 k244aff3 k244d71f k2453540 " .
+        "k2474844 k2499cae k24afde1 k24bb7a3 k24cd287 k24d92e4 k25076ca k250cb35 k2523317 k2529bb5 k254ae9a " .
+        "k2550c86 k256c533 k257d5d8 k257e433 k2586767 k2586964 k258dfba k25a0a9d k25b61f0 k25cdf93 k25dcb66 " .
+        "k25e6d0f k25f0c1a k25f1a7b k25f708c k26046c6 k2607064 k261dcf1 k2620649 k263f7c5 k264c87a k267594b " .
+        "k26813a7 k2683d83 k2684a51 k26b1565 k26cc3ea k26faaa3 k270293e k271fbe5 k2729573 k2747c0e k275394a " .
+        "k2757559 k276dfee k27aae8a k27d78f2 k27fb4cb k2800e52 k281823e k282362f k282725c k282d987 k282feba " .
+        "k2838513 k283ba3a k28499c3 k285309f k285c270 k285ea0d k286c96a k2874bc1 k287ee3d k28a7c1a k28b59e3 " .
+        "k28bf2dc k28cca48 k28ddf86 k28e5323 k29004ba k2901fa9 k291846e k291d448 k2925458 k2937313 k294bcc8 " .
+        "k294f757 k296284c k296bfde k29a36f7 k29a415e k29b677c k29bb0b7 k29bb398 k29ce41a k29d06e8 k2a01c6f " .
+        "k2a06a49 k2a1195e k2a22c67 k2a23c58 k2a26059 k2a383cb k2a3c3cc k2a530c8 k2a699a7 k2a6b6e2 k2a6f5cd " .
+        "k2a9f0ae k2ad27d9 k2ae11b3 k2b09034 k2b093e4 k2b140f2 k2b15519 k2b2a65c k2b314fb k2b481cd k2b57101 " .
+        "k2b66d4a k2b909e1 k2baf492 k2bb3244 k2bb6fe4 k2bbf02c k2bcd4e5 k2be60d7 k2c0202c k2c15e8e k2c25b19 " .
+        "k2c4b0d3 k2c4e84d k2c5c73a k2c61252 k2c73178 k2c7c557 k2ca1e19 k2cac863 k2cb70f7 k2cc4f4a k2d00df2 " .
+        "k2d230fa k2d2d346 k2d31cbd k2d56f98 k2d66523 k2d6e8d0 k2d74f13 k2da334c k2da9b72 k2e05313 k2e0d25a " .
+        "k2e25652 k2e43f8a k2e59f50 k2e5d3c8 k2e65b26 k2e81840 k2e83533 k2e90f5c k2e994fa k2eae62f k2eba5b0 " .
+        "k2ec1c7a k2ec6ddc k2ec8b78 k2eccabb k2ecd90d k2ed6db4 k2ee0762 k2eedb81 k2ef8bd9 k2ef99f0 k2f216e2 " .
+        "k2f242ed k2f39a19 k2f45c04 k2f4626b k2f4b8fa k2f4d2cf k2f5fc35 k2f63bb5 k2f65e2b k2f68377 k2f68850 " .
+        "k2f760b0 k2f81e34 k2f8f409 k2f9704c k2fb8ce6 k2fbc601 k2fbd464 k2fbffb3 k2fd1452 k2fe48e3 k2fe7e41 " .
+        "k2ff6db1 k3012169 k3013ff8 k3030319 k306734d k307bb23 k3096a45 k309e198 k30a3201 k30afe71 k30b1cf7 " .
+        "k30b8611 k30bc980 k30cd0f1 k30de137 k30e4274 k30e762f k30e8b44 k30edde9 k311a710 k3121436 k3125d5b " .
+        "k3131a4e k31469ef k3150617 k3159d18 k3169ead k3199ffb k319ee23 k31a22bf k31b292f k31b9589 k31ba8e7 " .
+        "k31cd430 k31d5590 k31e0646 k321986d k322f5e4 k3250322 k3257fda k325eedc k3261c04 k3273f15 k3291fb0 " .
+        "k3297b98 k329be04 k32c3038 k32c6b69 k32c7136 k32c8d27 k32edb6f k33083e6 k331611b k331f045 k3322e7b " .
+        "k3327ca6 k33393f1 k3346efc k334c3de k3359924 k335b39d k335b79b k3369a73 k336dd21 k3370651 k337fae5 " .
+        "k3383d63 k339b368 k339c76e k33b07a9 k33de5fd k33e7ea4 k33f026f k34016cd k340be0c k342c348 k3433607 " .
+        "k343f761 k3442bce k344dba9 k3460654 k3479167 k348ad99 k34a54df k34c3db0 k34dad81 k34e7aeb k34f992b " .
+        "k34f9b54 k350f625 k351013d k35234ed k352f950 k353f389 k3541983 k354d30e k354efa1 k35557f5 k3562d79 " .
+        "k357420b k3583c27 k35a0571 k35b0286 k35c3bca k35c5800 k35d3cd8 k360aecb k3619a7e k3624d24 k3655184 " .
+        "k365827c k3670a59 k3676267 k3695c43 k36b0b8b k36b5f6a k36bc7b2 k36e33f9 k36fd22e k3700129 k37001ca " .
+        "k37092f8 k371cabc k3727e75 k373b68c k373bb42 k373df91 k37465ea k3748da4 k3749bf5 k374baaf k37655ff " .
+        "k3768f58 k3769b64 k37703ca k3777891 k3777a41 k3786a4e k378b8f4 k378f9fb k3790272 k37b07c4 k37cbc0b " .
+        "k37f84f7 k37fb77c k3807e8f k380f0a6 k383523a k384d208 k385de82 k387a943 k387bcc6 k387fccf k388773b " .
+        "k3889566 k38a4624 k38ae5e8 k38c57f8 k38c6584 k38ca322 k38f8d2b k3908ed0 k3909511 k391216d k391b43a " .
+        "k3928fd5 k3945782 k395d6f1 k39ad7c3 k39b4ad3 k39be975 k39c5218 k39ddbd4 k39f04d9 k39f340c k3a14640 " .
+        "k3a268b7 k3a2a8c0 k3a5f30d k3a73791 k3a73c71 k3a78f35 k3a865d9 k3ab9ef7 k3ac86c6 k3acfcd9 k3aea38a " .
+        "k3aeea81 k3af8798 k3b01a83 k3b0a42d k3b10424 k3b14fc0 k3b1a691 k3b32259 k3b39db4 k3b482a5 k3b86938 " .
+        "k3b90e64 k3ba1564 k3bba0ba k3bbb244 k3bce5ee k3bee228 k3bf4f1c k3bf6ae9 k3c02e73 k3c04fa9 k3c0e57d " .
+        "k3c6d41b k3c6f68b k3c8fa56 k3c9f530 k3cb9865 k3cd078e k3ceae54 k3d3b4a9 k3d3c1f8 k3d3c323 k3d4a99f " .
+        "k3d735de k3d76fdc k3d8cd38 k3da0682 k3db5fae k3db8f7d k3dbc83b k3dbd1ba k3dd2e16 k3e1880d k3e2d6d5 " .
+        "k3e331d0 k3e5b390 k3e62e46 k3e6ca1a k3e94a7f k3e9c7dc k3ea6057 k3ebb3ab k3edb093 k3ee12c0 k3eeb51c " .
+        "k3efa658 k3f0532c k3f232aa k3f23ac5 k3f2b894 k3f2e13d k3f568c9 k3f6bd99 k3f72dc6 k3f774fa k3f92a1e " .
+        "k3fa8764 k3fc45b5 k3fe13d5 k3ff0149 k400dd4f k40126dd k4018033 k401b09d k402874b k405a42e k40611e9 " .
+        "k40636c4 k40664df k407f541 k4096914 k40a3ad7 k40a40ad k40b3dbc k40c04f6 k40c5187 k40ccd00 k40d374a " .
+        "k40d5f88 k40ea94f k40fadbe k4103518 k41122b6 k41249f8 k4139a16 k4142c3c k4147ff4 k41519ad k415c120 " .
+        "k4167071 k4180cdc k41816e2 k4197780 k419b4bd k41b3bb5 k41c05b3 k41c2633 k41d818c k41db6f0 k41dc17d " .
+        "k41e54df k41f1695 k41f97d4 k42087dc k4218e51 k421d3b5 k422e616 k422f364 k4239f81 k423e234 k4240870 " .
+        "k4246a55 k42598c9 k426ebb4 k428926a k42973fc k429c299 k42c9514 k42ec61a k42f1f06 k42fd2b0 k42fd7ba " .
+        "k430a9ff k4316cd9 k4365903 k437cf36 k437ea01 k4384078 k439d853 k43a1397 k43bbd14 k43c600d k43d3bda " .
+        "k43da721 k43f0271 k4401833 k4409513 k443223d k44521c8 k445dea3 k4465a58 k44731f0 k4484ac7 k4490111 " .
+        "k44a7421 k44ec934 k44f635f k450068c k4506960 k4516b04 k453bfec k455eca7 k457ec12 k458e12e k45a2fcc " .
+        "k45b1d9f k45b371e k45c0bca k45c7dd9 k45dc851 k45f6f38 k4616ade k461f57d k462cffa k4642ad1 k464ac47 " .
+        "k46557c3 k4656057 k466874f k467b27b k467d864 k4685be7 k46a4fca k46a6e73 k46b54c5 k46b65de k46dac48 " .
+        "k46ddb94 k46e16bf k46e1c4a k46e7169 k46e8cb0 k46f8890 k46fd60c k4717347 k4717a7c k472e6b1 k4736862 " .
+        "k4743dd8 k47506ca k4789fee k47b5bc4 k47bbb89 k47c4f50 k47ca90b k47deeeb k47e0846 k47e0959 k4810f43 " .
+        "k48151c1 k481b576 k4825297 k48495a0 k484d80b k4871303 k488b346 k488d3c3 k4896c13 k4897327 k489cf79 " .
+        "k48ab970 k48d71ec k48d7888 k48d8689 k48e36e2 k48f3c66 k48f5067 k4901c71 k49029e9 k4907936 k491e37c " .
+        "k4939934 k493fec1 k4954b3d k4958314 k495dc53 k497377c k4986ea5 k4993e92 k499d9fa k49acb9f k49dcab6 " .
+        "k49e7859 k4a00859 k4a1d56b k4a23df1 k4a5d5f8 k4a9195a k4a990fb k4aa603b k4ab3ee3 k4ac362c k4acd45e " .
+        "k4ad092e k4ae8208 k4b0377b k4b1e552 k4b67eea k4b68385 k4bca23a k4bce61e k4bdb043 k4be8c12 k4bebc57 " .
+        "k4bf3acb k4c00838 k4c081f0 k4c095ca k4c0cebf k4c30d10 k4c44f25 k4c494d4 k4c741c6 k4c83883 k4c9850b " .
+        "k4ca02a1 k4cb43d0 k4cbef32 k4cd9558 k4cdeeeb k4cdf8b0 k4d00492 k4d06074 k4d29c2f k4d4e92d k4d57491 " .
+        "k4d66814 k4d81c4f k4d84ebb k4d92226 k4db143f k4dc9b65 k4dda99d k4ddc095 k4dde529 k4de0ab7 k4dff2fd " .
+        "k4e0480e k4e04a70 k4e0df65 k4e3dbc2 k4e7084f k4e7142d k4e7b5c7 k4e83b66 k4e8a69a k4e8ce7a k4ec67bd " .
+        "k4f12d36 k4f2dbdd k4f2e92f k4f37b17 k4f43083 k4f55e2f k4f869d1 k4f907e1 k4fa6e3e k4fabb76 k4fc8564 " .
+        "k4fd8b00 k4fe3758 k4ff7e69 k4ffa577 k5002fba k50031cb k5029479 k5035dbc k503a68a k503fe71 k504d7a1 " .
+        "k504e9aa k506cb8a k50851bc k508f495 k509cc31 k50b2544 k50eeef2 k510397f k5107763 k51085c4 k5110cad " .
+        "k51141d0 k5127b1d k5133ec4 k51486c4 k5157687 k5158aeb k515fb41 k51a06fc k51ad7bf k51aeb97 k51b3afd " .
+        "k51be89f k51c6c82 k51d330b k51d3ada k51d8315 k51dc83b k51f7cee k51f87c5 k51f887d k5212557 k521d17a " .
+        "k5221cd5 k5233863 k523b823 k5243a9b k5252730 k526c3e0 k52947ef k52af7f3 k52b30f2 k530ac69 k5318b8c " .
+        "k532114f k5326d77 k533385a k533785b k535360f k536423a k53692d7 k5376dda k5383c5e k5383e7d k5394383 " .
+        "k53b4377 k53c4459 k53d1b97 k53e3507 k540556e k5411b37 k5418680 k542a242 k542e40a k543cb9a k543e29d " .
+        "k5460a4e k546722f k54680c4 k546eaee k546f4a1 k549b627 k54b0782 k54d3861 k54d658b k54e6bde k54fad08 " .
+        "k54fe914 k5503bb7 k5515c65 k554dd5c k5557013 k55725cb k5575f49 k557d8c3 k5599cef k55cc755 k55d6be9 " .
+        "k55dabb5 k55e4602 k55ec949 k56086d1 k5624fd0 k56489ab k5664a66 k5665090 k5666003 k5680a09 k569b235 " .
+        "k56a7f46 k56bee2d k56d1e79 k56df386 k56e618f k56fb82c k5708b54 k572a16b k572a6af k573d8fe k574f7a1 " .
+        "k576460f k576f92a k57753e2 k5783458 k57898b8 k57b7b9b k57b99ca k57c311c k57c69ad k57cd426 k57da024 " .
+        "k57fb726 k5802470 k580baa7 k58233d1 k5849472 k584f4ec k585b89d k585f1c4 k5867e4b k5870181 k5873833 " .
+        "k5873c57 k5875b41 k58851a7 k589d83e k589db76 k58aa45e k58ad8a5 k58b0170 k58b3361 k58c4515 k58c678c " .
+        "k58e3769 k58f777c k590eacf k590ebd3 k591e45e k591eec0 k592e098 k5936788 k59536e8 k5967248 k5996fc0 " .
+        "k59a6329 k59aef5c k59b1666 k59bc6b8 k59bcedc k59cc4b6 k59f750c k59f7def k5a1dd75 k5a21ca2 k5a23412 " .
+        "k5a24ada k5a3c242 k5a4db99 k5a64cbc k5a67d95 k5a712da k5a76e9b k5a846c1 k5a85b6a k5a8f3a7 k5a941c8 " .
+        "k5a97ef9 k5a9bd69 k5aa117b k5aaace1 k5aae089 k5ab325f k5abf227 k5ac6b79 k5b08ee9 k5b248ca k5b3f398 " .
+        "k5b4684d k5b468db k5b4cc96 k5b4dd94 k5b6f031 k5b8a54e k5b9ad56 k5ba3144 k5bb364d k5bbf784 k5bcb536 " .
+        "k5bd4d3d k5bd8088 k5bfee81 k5c06f34 k5c505a6 k5c8c7ba k5c8dd5f k5cab528 k5cc0809 k5cd279a k5cd9834 " .
+        "k5ce28fd k5ce551e k5ce696b k5d00f6f k5d066bb k5d2c9e7 k5d2e162 k5d4de06 k5d4ff0e k5d5b81f k5d6071b " .
+        "k5d65bbc k5d69e19 k5d7d834 k5d7e935 k5d81d0c k5d9dd2d k5daeb47 k5dbfbe6 k5dd3da3 k5de271a k5df0e67 " .
+        "k5e0f928 k5e179c3 k5e1d6fb k5e2dde9 k5e3022a k5e33a3d k5e69782 k5e80c0e k5e83a11 k5e918e2 k5e96680 " .
+        "k5eacd41 k5eb5105 k5ebafc2 k5ebe0a9 k5ec6d86 k5ee4955 k5eedc89 k5ef1175 k5ef552d k5efeb3d k5f1d579 " .
+        "k5f3cf9e k5f5519c k5f60249 k5f65d60 k5f6749a k5fb9c73 k5fbb21d k5fee722 k5ffdfe4 k601599c k601fba6 " .
+        "k6034823 k603b2a6 k604225d k6075a77 k607ea16 k60868aa k609dd15 k609eece k60ac4b5 k60af496 k60d2032 " .
+        "k60e04cc k60f1c63 k60fd681 k6140b1d k615912a k615d0b5 k616f728 k618bdde k61bf06d k61bfcae k61e4688 " .
+        "k621883b k622b1c2 k6232243 k623e7c2 k624e9df k6260bca k6273246 k629ee13 k62be552 k62ca975 k62da1f7 " .
+        "k62f4d2a k6309427 k630e92e k6318601 k631bd13 k6328538 k6344740 k6352389 k635cc59 k6363053 k636a40a " .
+        "k637fea7 k6389cd8 k63af93b k63b797c";
+    my array @ks = split(" ", $all);
+    my hash %h = ();
+    my int $i = 0;
+    foreach my $k (@ks) { $h{$k} = $i; $i++; }
+    my int $hit = 0; $i = 0;
+    foreach my $k (@ks) { if (exists($h{$k}) && $h{$k} == $i) { $hit++; } $i++; }
+    $h{"lit"} = 5;
+    $h{"lit"} += 2;
+    my int $lit = $h{"lit"};
+    delete($h{"lit"});
+    delete($h{$ks[7]});
+    my hash %c = %h;
+    $c{$ks[7]} = 1;
+    my int $n3 = 0;
+    $h{"a"} = 1; $h{"b"} = 2; $h{"c"} = 3;
+    foreach my $k ("a", "b", "c") { if ($h{$k} > 0) { $n3++; } delete($h{$k}); }
+    say(scalar(@ks) . " " . $hit . " " . scalar(keys(%h)) . " " . (exists($h{$ks[7]}) ? "has" : "gone") . " " .
+        (exists($h{$ks[8]}) ? "has" : "gone") . " " . $lit . " " . scalar(keys(%c)) . " " . $n3);
+    return 0;
+}

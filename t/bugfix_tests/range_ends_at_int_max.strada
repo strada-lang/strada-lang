@@ -1,0 +1,15 @@
+# EXPECT: 2 9223372036854775807 3 9223372036854775807 2 0 33 -3
+# A range that ends at the largest integer runs to it and stops (Perl). The
+# native loops tested `i <= end` and incremented past it: compiled code threw
+# "Range iterator outside integer range" and the VM never ended.
+func main() int {
+    my int $n = 0; my int $last = 0;
+    foreach my $i (9223372036854775806..9223372036854775807) { $n++; $last = $i; }
+    my array @m = map { $_ } (9223372036854775805..9223372036854775807);
+    my array @g = grep { $_ > 0 } (9223372036854775806..9223372036854775807);
+    my int $z = 0; foreach my $i (5..1) { $z++; }
+    my int $s = 0; foreach my $i (1..10) { next if $i == 3; last if $i == 9; $s += $i; }
+    my int $neg = 0; foreach my $i (-3..2) { $neg += $i; }
+    say($n . " " . $last . " " . scalar(@m) . " " . $m[2] . " " . scalar(@g) . " " . $z . " " . $s . " " . $neg);
+    return 0;
+}

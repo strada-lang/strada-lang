@@ -2703,9 +2703,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     that is how a missed loop shows. C code outside the runtime that walks
     `hash_index` itself (Perla's `perla_stash` does, from `hash & mask`) must
     start at `strada_hv_pos0(hv, hash, key, len)`: on a keyed hash its
-    lookups miss. **The VM's own hash table (VMHash) is
-    not changed**: its fast paths and JIT code take an empty first slot as
-    proof of absence, so it needs its own design.
+    lookups miss. (Superseded 2026-12-19, below: the VM's table is keyed
+    too.)
   - **Descriptor numbers** are whole numbers (`strada_fd_num`; undef, "" or
     a name is -1 / EBADF): `close_fd(undef)` used to close standard input.
     32 call sites, the epoll and poll functions included.
@@ -2769,11 +2768,63 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - `lib/ssl` marks its sockets close-on-exec too. The hash key is one per
     process (weak globals), also when a static library bundles a second
     copy of the runtime.
-  - **Still open:** the VM's hash table (above); file-level initializers
-    hold nothing (no release mark); an allocation failure in `ss_new` and a
-    few constructors is not checked; `strada_negate` of a string with a NUL
-    byte stops at it; an anonymous function inside a BEGIN block does not
-    link (found on the way, not a security matter).
+- **Fourth pass (2026-12-19): the items the third pass left open.**
+  - **VM hash table.** `VMHash` gets the same per-hash keyed mode (`seeded`).
+    Its fast paths and the JIT read `index[hash & index_mask]`, and two of
+    them take an empty slot as "absent, append". In keyed mode (bit 0 of
+    `hk`, a field in what was padding: the struct did not grow) the `index`
+    block is `{ 0, kx_mask, pending, kx[...] }` with `index_mask` 0: every
+    fast path lands on `index[0]` = entry 0, fails its key compare (or
+    rightly hits entry 0) and takes the slow path, which probes `kx` from
+    `strada_keyed_hash32` of the key bytes (`vm_hash_keyed_find`). No fast
+    path or JIT code changed. An ordinary hash pays one compare after a
+    first-probe miss (`vm_hash_slot_idx_nh`) and one after an insert that
+    collided (`vm_hash_append_slot`): bench_gc +0.5%, bench_oop +0.2% in the
+    VM. (A first version with extra struct fields and a counter in the probe
+    loop cost bench_gc +2.2%.) `vm_hash_append_slot` does not get the key:
+    a keyed hash records the claimed slot as `pending` and the next keyed
+    lookup or insert places it. 30,000 keys with the same low 16 hash bits:
+    1,969 ms before, 160 ms now. Build `vm.c` with
+    `-DSTRADA_HV_FORCE_SEEDED` to make every VM hash keyed. New internal code
+    must use `vm_hash_index_free` / `vm_hash_index_clear`, never `free(h->index)`.
+  - **Long runs as a rate.** Besides one insert over 1024 probes, a hash
+    moves to keyed positions when inserts that walked more than 128 probes
+    are more than one in eight since its index was last built, and at least
+    256 (`strada_hv_note_probes`, `long_runs` in `StradaHash`; VM the same).
+    That catches keys built in clusters that each stay under 1024. Ordinary
+    data has such inserts about 1% of the time; no benchmark hash switches
+    (checked with `-DSTRADA_HV_TRACE_SWITCH`). The fast path is still one
+    compare of the probe count (now against 128).
+  - **Hooks for C code that owns its own hash loops (Perla).**
+    `STRADA_HV_HAS_SEEDED` (feature macro), `strada_hv_pos0`,
+    `strada_hv_note_probes(hv, iters)` (call when an insert or failed search
+    walked more than 128 probes; it may rebuild the index, so search again
+    if `hv->seeded` changed), `strada_hv_make_seeded`, `strada_keyed_hash32`.
+    Perla's `perla_stash.c`/`.h` use them (edited 2026-12-19, uncommitted in
+    that repo).
+  - **A range ending at INT64_MAX** runs to it and stops (Perl). Compiled
+    native range loops (`foreach`, `map`, `grep`) count iterations in an
+    unsigned counter (`__fr_n_N`), so the loop variable never passes END;
+    only the full 2**64 span throws. The VM's range `foreach` tests once at
+    the top and then `$i >= end ? leave : $i++` at the bottom (same opcode
+    count per iteration); it never ended before. Test:
+    `t/bugfix_tests/range_ends_at_int_max.strada`.
+  - `-"foo\0bar"` keeps the bytes after the NUL (`strada_negate`). A string
+    range of more than 2**26 strings is a catchable error (it returned the
+    first 2**26 silently). A VM array store past INT_MAX/2 ends the process
+    with a message (it was dropped silently).
+  - **Checked and not changed.** File-level initializers: no memory error
+    reproduces. What does show is evaluation order, in functions too:
+    `$a[0] . f()` where `f` empties `@a` gives "!" compiled (the call runs
+    first, then the element is read) and the element's text in the VM and
+    Perl. A thread joining itself returns undef, no leak. A throw inside a
+    `c::callback` on a thread with no `try` is an uncaught exception (exit
+    1). The recursion and VM value-stack limits and out-of-memory still end
+    the process (deliberate guards). Comparing a UV with an IV goes through
+    doubles on both backends (`9223372036854775808 <= 9223372036854775807`
+    is true; Perl compares exactly).
+  - Tests: `vm_hash_collision_flood.strada`, `sec_hash_flood_clusters.strada`,
+    `negate_string_with_nul.strada`, `range_ends_at_int_max.strada`.
 
 ### Stack Traces and Introspection
 

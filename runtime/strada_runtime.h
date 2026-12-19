@@ -661,11 +661,19 @@ struct StradaHash {
     uint8_t compact_alloc;      /* header allocated with inline index and entry storage */
     uint8_t seeded;             /* positions come from a keyed hash of the key bytes (a hash
                                  * that saw a long probe run: see strada_hv_keyed in the runtime) */
+    uint32_t long_runs;         /* inserts since the last index rebuild that walked a long probe run */
 };
 /* Start of a probe run (before masking) for C code that reads hash_index
  * itself; see the definition. A keyed hash (seeded) keeps its keys away from
  * `hash & mask`. */
 uint32_t strada_hv_pos0(const StradaHash *hv, uint32_t hash, const char *key, size_t len);
+/* This runtime has keyed hashes (`seeded`, strada_hv_pos0, strada_hv_note_probes). */
+#define STRADA_HV_HAS_SEEDED 1
+/* Report the probes an insert done outside the runtime walked (call when it
+ * exceeds 128); switches the hash to keyed positions when it should. */
+void strada_hv_note_probes(StradaHash *hv, size_t iters);
+void strada_hv_make_seeded(StradaHash *hv);
+uint32_t strada_keyed_hash32(const char *key, size_t len);
 
 /* Mark a hash's index as possibly out-of-sync with entries[]. Subsequent
  * probes will fall back to a linear scan + rebuild. Call this at the point

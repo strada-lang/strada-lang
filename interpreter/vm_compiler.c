@@ -10434,6 +10434,12 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
         }
         vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
         size_t exit_patch = emit_patch_u16(ctx);
+        /* A range loop makes the test above once. Each iteration then ends
+         * with `$i >= end ? leave : $i++`, so the counter never passes END:
+         * with the test at the top, a range ending at the largest integer
+         * incremented past it and never ended. Same number of opcodes per
+         * iteration. */
+        if (fe_range) loop_top = ctx->chunk->code_len;
 
         /* Reset lexical loop var slot per iteration so closures get distinct cells */
         if (is_lex_var) {
@@ -10487,6 +10493,17 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
         } while (0)
         if (fe_alias) FE_WRITEBACK();
 
+        size_t fe_range_exit = 0;
+        if (fe_range) {
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)idx_slot);
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)arr_slot);
+            vm_chunk_emit(ctx->chunk, OP_GE);
+            vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+            fe_range_exit = emit_patch_u16(ctx);
+        }
+
         /* $i++ */
         vm_chunk_emit(ctx->chunk, OP_INCR);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)idx_slot);
@@ -10504,6 +10521,7 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
         (void)fe_after;
 
         patch_u16(ctx, exit_patch, (uint16_t)ctx->chunk->code_len);
+        if (fe_range) patch_u16(ctx, fe_range_exit, (uint16_t)ctx->chunk->code_len);
 
         for (int i = 0; i < lctx.break_count; i++) {
             patch_u16(ctx, lctx.break_patches[i], (uint16_t)fe_brk_target);

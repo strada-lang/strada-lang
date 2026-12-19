@@ -1,0 +1,11 @@
+# EXPECT: 8 6 -foo +ab
+# -"foo\0bar" is "-foo\0bar" (8 characters) and -"-ab\0cd" is "+ab\0cd":
+# negation of a word used strlen and cut the string at the NUL byte.
+func main() int {
+    my str $s = "foo\0bar";
+    my $n = -$s;
+    my str $t = "-ab\0cd";
+    my $m = -$t;
+    say(length($n) . " " . length($m) . " " . substr($n, 0, 4) . " " . substr($m, 0, 3));
+    return 0;
+}

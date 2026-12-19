@@ -941,6 +941,16 @@ struct VMHash {
     uint32_t grow_gen;   /* bumped on grow/delete/reset to invalidate global_ic */
     char *class_name;
     int iter_pos;       /* iteration position for each() */
+    /* Keyed mode: bit 0 of `hk` (the rest counts inserts that walked a long
+     * probe run since the index was built). A hash whose inserts walked long
+     * runs -- keys built to collide -- places its keys by a keyed hash of
+     * the key bytes (strada_keyed_hash32). Its `index` block is then
+     * { 0, kx_mask, kx[0..kx_mask] } with index_mask 0: every fast path and
+     * the JIT, which read index[hash & index_mask], land on index[0] = entry
+     * 0, fail their key compare (or rightly hit entry 0) and take the slow
+     * path, which probes kx. None of them can see an empty slot, which some
+     * read as "absent". (This field sits in what was padding.) */
+    uint32_t hk;
     VMValue tied_obj;   /* tie(): implementation object (0/undef = untied) */
     VMValue tied_last_key; /* tie(): last key returned by each() */
     VMHashEntry inline_entries[VM_HASH_INLINE_CAP];

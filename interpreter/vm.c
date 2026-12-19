@@ -108,6 +108,7 @@ static pthread_mutex_t g_cblock_jit_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void vm_regex_cache_free(VM *vm);
 static uint32_t vm_hash_fn_n(const char *key, size_t len);
+static inline void vm_hash_index_free(VMHash *h);
 static void vm_fn_index_insert(VMProgram *p, size_t idx);
 static void vm_fn_index_rebuild(VMProgram *p);
 
@@ -303,8 +304,7 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
             }
             if (h->entries != h->inline_entries) free(h->entries);
         }
-        free(h->index);
-        h->index = NULL;
+        vm_hash_index_free(h);
         break;
     }
     case VM_OBJ_CLOSURE: {
@@ -779,7 +779,9 @@ void vm_array_set(VMArray *a, int64_t idx, VMValue v) {
     /* Negative index counts from the end (mirrors vm_array_get). Without this,
      * $arr[-1] = v wrote at a->items[negative] — an out-of-bounds heap write. */
     if (idx < 0) { idx = (int64_t)a->size + idx; if (idx < 0) return; }
-    if (idx > (int64_t)(INT_MAX / 2)) return;
+    /* past what an array can hold: say so (the store used to be dropped
+     * without a word; growing the array itself ends the same way) */
+    if (idx > (int64_t)(INT_MAX / 2)) { fprintf(stderr, "VM: array index too large (%lld)\n", (long long)idx); exit(1); }
     int sidx = (int)idx;
     if (sidx >= a->cap) {
         int new_cap = a->cap;
@@ -906,16 +908,70 @@ static inline void key_free_entry(VMHashEntry *e) {
 static int vm_utf8_is_valid_str(const char *s, size_t len, int *out_nonascii);
 static inline VMValue vm_make_str_flag(const char *s, size_t len, int is_utf8);
 
-/* Rebuild index[] from the dense entries (NULL for inline-size hashes). */
+/* Probe-run limits, as in the compiled runtime (strada_hv_note_probes): one
+ * insert past VM_HASH_SEED_PROBES, or long runs on more than one insert in
+ * eight since the index was built, moves the hash to keyed positions. */
+#define VM_HASH_LONG_RUN 128
+#define VM_HASH_SEED_PROBES 1024
+#ifdef STRADA_HV_FORCE_SEEDED
+#define VM_HASH_SEEDED_AT_BIRTH 1
+#else
+#define VM_HASH_SEEDED_AT_BIRTH 0
+#endif
+
+#define VMH_SEEDED(h) ((h)->hk & 1u)
+/* index block of a keyed hash: { 0, kx_mask, pending, kx[...] }. `pending` is
+ * an entry vm_hash_append_slot handed out that is not in kx yet (its key is
+ * written by the caller after the slot is claimed), or -1: the next keyed
+ * lookup or insert places it. */
+#define VMH_KX(h) ((h)->index + 3)
+#define VMH_PENDING(h) ((h)->index[2])
+#define VMH_KXMASK(h) ((uint32_t)(h)->index[1])
+
+static inline void vm_hash_index_free(VMHash *h) {
+    free(h->index);
+    h->index = NULL; h->index_mask = 0;
+}
+
+/* Empty every index slot (the entries were just cleared). */
+static inline void vm_hash_index_clear(VMHash *h) {
+    if (!h->index) return;
+    if (VMH_SEEDED(h)) { VMH_PENDING(h) = -1; memset(VMH_KX(h), 0xff, (size_t)(VMH_KXMASK(h) + 1) * sizeof(int32_t)); }
+    else memset(h->index, 0xff, (size_t)(h->index_mask + 1) * sizeof(int32_t));
+}
+
+/* Rebuild the index from the dense entries (none for inline-size hashes). */
 static void vm_hash_index_build(VMHash *h) {
+    h->hk &= 1u;   /* long-run count starts again */
     if (h->capacity <= VM_HASH_INLINE_CAP) {
-        free(h->index);
-        h->index = NULL;
-        h->index_mask = 0;
+        vm_hash_index_free(h);
         return;
     }
     uint32_t isz = 8;
     while (isz < (uint32_t)h->capacity * 2) isz <<= 1;
+    if (__builtin_expect(VMH_SEEDED(h), 0)) {
+        if (!h->index || h->index_mask != 0 || VMH_KXMASK(h) + 1 != isz) {
+            free(h->index);
+            h->index = malloc(((size_t)isz + 3) * sizeof(int32_t));
+            if (!h->index) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+        }
+        h->index[0] = 0;                 /* what the fast paths read */
+        h->index[1] = (int32_t)(isz - 1);
+        h->index[2] = -1;
+        h->index_mask = 0;
+        int32_t *kx = VMH_KX(h);
+        uint32_t kmask = isz - 1;
+        memset(kx, 0xff, (size_t)isz * sizeof(int32_t));
+        h->index_fill = 0;
+        for (int i = 0; i < h->used; i++) {
+            if (h->entries[i].occupied != 1) continue;
+            uint32_t ix = strada_keyed_hash32(h->entries[i].key, h->entries[i].keylen) & kmask;
+            while (kx[ix] >= 0) ix = (ix + 1) & kmask;
+            kx[ix] = i;
+            h->index_fill++;
+        }
+        return;
+    }
     if (!h->index || h->index_mask + 1 != isz) {
         free(h->index);
         h->index = malloc((size_t)isz * sizeof(int32_t));
@@ -933,6 +989,64 @@ static void vm_hash_index_build(VMHash *h) {
     }
 }
 
+/* Move a hash to keyed positions. */
+static void vm_hash_make_seeded(VMHash *h) {
+    if (VMH_SEEDED(h) || !h->index) return;
+    h->hk |= 1u;
+    free(h->index);
+    h->index = NULL;
+    h->index_mask = 0;
+    vm_hash_index_build(h);
+}
+
+/* Lookup and placement in a keyed hash (out of line: ordinary hashes never
+ * come here). */
+static void vm_hash_keyed_flush(VMHash *h) {
+    int32_t pd = VMH_PENDING(h);
+    if (pd < 0) return;
+    VMH_PENDING(h) = -1;
+    if (h->entries[pd].occupied != 1) return;
+    if ((h->index_fill + 1) * 4 > (VMH_KXMASK(h) + 1) * 3) { vm_hash_index_build(h); return; }   /* the build places it */
+    int32_t *kx = VMH_KX(h);
+    uint32_t kmask = VMH_KXMASK(h);
+    uint32_t kix = strada_keyed_hash32(h->entries[pd].key, h->entries[pd].keylen) & kmask;
+    while (kx[kix] >= 0) kix = (kix + 1) & kmask;
+    kx[kix] = pd;
+    h->index_fill++;
+}
+static __attribute__((noinline)) int32_t vm_hash_keyed_find(VMHash *h, const char *key, size_t keylen, uint32_t hash) {
+    vm_hash_keyed_flush(h);
+    uint32_t klen = (uint32_t)keylen;
+    int32_t *kx = VMH_KX(h);
+    uint32_t kmask = VMH_KXMASK(h);
+    uint32_t kix = strada_keyed_hash32(key, keylen) & kmask;
+    for (;;) {
+        int32_t ei = kx[kix];
+        if (ei < 0) return -1;
+        VMHashEntry *e = &h->entries[ei];
+        if (e->occupied == 1 && e->hash == hash && e->keylen == klen && memcmp(e->key, key, klen) == 0)
+            return ei;
+        kix = (kix + 1) & kmask;
+    }
+}
+/* The slot DST was claimed for a new key the caller is about to write. */
+static __attribute__((noinline)) void vm_hash_keyed_claim(VMHash *h, int32_t dst) {
+    vm_hash_keyed_flush(h);
+    VMH_PENDING(h) = dst;
+}
+/* An insert walked a long run in an ordinary hash: count it, and move the
+ * hash to keyed positions when the runtime's rules say so. Returns 1 when it
+ * moved (the caller then places the new entry in the keyed index). */
+static __attribute__((noinline)) int vm_hash_long_run(VMHash *h, uint32_t run) {
+    uint32_t lr = (h->hk >> 1) + 1;
+    h->hk = (lr << 1) | (h->hk & 1u);
+    if (run > VM_HASH_SEED_PROBES || (lr > 256 && (size_t)lr * 8 > (size_t)h->size)) {
+        vm_hash_make_seeded(h);
+        return 1;
+    }
+    return 0;
+}
+
 VMHash *vm_hash_new(int cap) {
     int c = VM_HASH_INLINE_CAP;
     if (cap > VM_HASH_INLINE_CAP) {
@@ -946,6 +1060,7 @@ VMHash *vm_hash_new(int cap) {
     h->index = NULL;
     h->index_mask = 0;
     h->index_fill = 0;
+    h->hk = VM_HASH_SEEDED_AT_BIRTH;
     h->free_head = -1;
     h->class_id = 0;
     h->class_prog_id = 0;
@@ -976,7 +1091,7 @@ void vm_hash_free(VMHash *h) {
         }
     }
     if (h->entries != h->inline_entries) free(h->entries);
-    free(h->index);
+    vm_hash_index_free(h);
     free(h);
 }
 
@@ -990,7 +1105,7 @@ static void vm_hash_reset_storage(VMHash *h) {
     h->index_fill = 0;
     h->iter_pos = 0;
     h->grow_gen++;
-    if (h->index) memset(h->index, 0xff, (size_t)(h->index_mask + 1) * sizeof(int32_t));
+    vm_hash_index_clear(h);
 }
 
 /* Make room for one more entry: compact out deleted slots (order kept) or
@@ -1071,6 +1186,9 @@ static int32_t vm_hash_slot_idx_nh(VMHash *h, const char *key, size_t keylen, ui
         VMHashEntry *e = &h->entries[ei];
         if (e->occupied == 1 && e->hash == hash && e->keylen == klen && memcmp(e->key, key, klen) == 0)
             return ei;
+        /* a keyed hash (mask 0: index[0] is entry 0, never empty) is
+         * searched in its own index; tested only after a first miss */
+        if (__builtin_expect(mask == 0, 0)) return vm_hash_keyed_find(h, key, keylen, hash);
         ix = (ix + 1) & mask;
     }
 }
@@ -1101,9 +1219,22 @@ static VMHashEntry *vm_hash_append_slot(VMHash *h, uint32_t hash) {
         /* reused slots leave stale index entries behind: rebuild before
          * the index gets crowded (the new entry is indexed by the rebuild
          * only once it is occupied, so index it here after rebuilding) */
-        if ((h->index_fill + 1) * 4 > (h->index_mask + 1) * 3) vm_hash_index_build(h);
+        if ((h->index_fill + 1) * 4 > (h->index_mask + 1) * 3) {
+            /* a keyed hash always comes here (its index_mask is 0) */
+            if (VMH_SEEDED(h)) { vm_hash_keyed_claim(h, dst); return &h->entries[dst]; }
+            vm_hash_index_build(h);
+        }
         uint32_t ix = hash & h->index_mask;
-        while (h->index[ix] >= 0) ix = (ix + 1) & h->index_mask;
+        if (h->index[ix] >= 0) {
+            uint32_t ix0 = ix;
+            do { ix = (ix + 1) & h->index_mask; } while (h->index[ix] >= 0);
+            if (__builtin_expect(((ix - ix0) & h->index_mask) > VM_HASH_LONG_RUN, 0) &&
+                vm_hash_long_run(h, (ix - ix0) & h->index_mask)) {
+                /* keys built to collide: the hash moved to keyed positions */
+                vm_hash_keyed_claim(h, dst);
+                return &h->entries[dst];
+            }
+        }
         h->index[ix] = dst;
         h->index_fill++;
     }
@@ -1219,7 +1350,7 @@ static VMValue vm_hash_delete_ret_n(VMHash *h, const char *key, size_t keylen) {
         h->tombstones = 0;
         h->free_head = -1;
         h->index_fill = 0;
-        if (h->index) memset(h->index, 0xff, (size_t)(h->index_mask + 1) * sizeof(int32_t));
+        vm_hash_index_clear(h);
     }
     return old;
 }

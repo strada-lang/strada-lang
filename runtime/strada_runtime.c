@@ -580,6 +580,7 @@ uint32_t strada_hv_pos0(const StradaHash *hv, uint32_t hash, const char *key, si
 static void hash_rebuild_index(StradaHash *hv) {
     memset(hv->hash_index, 0xFF, hv->num_buckets * sizeof(uint32_t));
     hv->num_tombstones = 0;
+    hv->long_runs = 0;
     if (__builtin_expect(hv->seeded, 0)) {
         /* keyed positions (the test stays out of the ordinary loop below:
          * inside it, it cost 14M instructions on bench_array_hash) */
@@ -606,14 +607,38 @@ static void hash_rebuild_index(StradaHash *hv) {
     hv->index_dirty = 0;
 }
 
-/* An insert walked a long probe run: move this hash to keyed positions. */
-static void strada_hv_make_seeded(StradaHash *hv) {
+/* Move this hash to keyed positions (exported: Perla inserts with its own
+ * code and reports its probe counts through strada_hv_note_probes). */
+void strada_hv_make_seeded(StradaHash *hv) {
     if (hv->seeded || !hv->num_buckets) return;
     hv->seeded = 1;
     hash_rebuild_index(hv);
 }
+/* An insert walked more than HV_LONG_RUN probes. One run over HV_SEED_PROBES
+ * switches the hash. So does a hash where such inserts are common: keys
+ * built in clusters that each stay under HV_SEED_PROBES would otherwise cost
+ * hundreds of probes apiece for ever. Ordinary data has long runs on about
+ * 1% of its inserts (measured over the benchmarks); the rule wants more than
+ * one in eight since the index was last rebuilt, and at least 256 of them. */
+#define HV_LONG_RUN 128
+void strada_hv_note_probes(StradaHash *hv, size_t iters) {
+    if (hv->seeded) return;
+    if (iters > HV_SEED_PROBES) { strada_hv_make_seeded(hv); return; }
+    if (iters > HV_LONG_RUN) {
+        uint32_t lr = ++hv->long_runs;
+        if (lr > 256 && (size_t)lr * 8 > hv->num_entries) {
+#ifdef STRADA_HV_TRACE_SWITCH
+            fprintf(stderr, "HVSWITCH rate long_runs=%u entries=%zu\n", lr, hv->num_entries);
+#endif
+            strada_hv_make_seeded(hv);
+        }
+    }
+}
+/* A keyed hash of bytes under the process key, for other tables that take
+ * their keys from data (the VM's hashes). */
+uint32_t strada_keyed_hash32(const char *key, size_t len) { return strada_hv_keyed(key, len); }
 #define HV_SEED_CHECK(hv, iters) do { \
-    if (__builtin_expect((iters) > HV_SEED_PROBES, 0)) strada_hv_make_seeded(hv); } while (0)
+    if (__builtin_expect((iters) > HV_LONG_RUN, 0)) strada_hv_note_probes(hv, iters); } while (0)
 
 /* After a delete: a mostly-empty hash gives back its index (it never shrank:
  * a hash that once held a million keys kept a 2M-bucket index). Leaves an
@@ -5328,7 +5353,8 @@ StradaValue* strada_range(StradaValue *start, StradaValue *end) {
         const char *e = (esv && !STRADA_IS_TAGGED_INT(esv) && esv->value.pv) ? esv->value.pv : "";
         size_t elen = strlen(e);
         StradaValue *cur = strada_new_str(start->value.pv);
-        for (size_t guard = 0; guard < ((size_t)1 << 26); guard++) {
+        size_t guard = 0;
+        for (; guard < ((size_t)1 << 26); guard++) {
             const char *cp = cur->value.pv ? cur->value.pv : "";
             if (strlen(cp) > elen) break;
             strada_array_push(av, cur);
@@ -5340,6 +5366,11 @@ StradaValue* strada_range(StradaValue *start, StradaValue *end) {
         }
         strada_decref(cur);
         strada_cleanup_pop_decref(esv);
+        if (guard >= ((size_t)1 << 26)) {
+            /* it used to stop here and return the first 2**26 strings */
+            strada_decref(result);
+            strada_throw("Range too large for a list (more than 67108864 strings)");
+        }
         return result;
     }
     int64_t start_val = strada_to_int(start);
@@ -5653,7 +5684,7 @@ static inline void strada_hash_init(StradaHash *hv, size_t nbuckets) {
     hv->refcount = 1;
     hv->iter_index = 0;
     hv->index_dirty = 0;
-    hv->seeded = HV_SEEDED_AT_BIRTH;
+    hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0;
 }
 
 /* Register pool drains so valgrind sees them as freed at exit.
@@ -5756,7 +5787,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
         hv->refcount = 1;
         hv->iter_index = 0;
         hv->index_dirty = 0;
-        hv->seeded = HV_SEEDED_AT_BIRTH;
+        hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0;
         return hv;
     }
 
@@ -5782,7 +5813,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
         hv->refcount = 1;
         hv->iter_index = 0;
         hv->index_dirty = 0;
-        hv->seeded = HV_SEEDED_AT_BIRTH;
+        hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0;
         return hv;
     }
 
@@ -43571,16 +43602,17 @@ StradaValue *strada_negate(StradaValue *sv) {
     if (sv->type == STRADA_STR && sv->value.pv && !(sv->meta && sv->meta->is_tied) && !SV_BLESSED(sv)) {
         const char *p = sv->value.pv;
         if ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z') || p[0] == '_') {
-            size_t n = strlen(p);
+            /* the whole string, a NUL byte included (strlen cut it there) */
+            size_t n = SS_FROM_PV(p)->len;
             char *b = malloc(n + 2);
             if (!b) return strada_new_num(-strada_to_num(sv));
-            b[0] = '-'; memcpy(b + 1, p, n + 1);
-            StradaValue *r = strada_new_str(b);
+            b[0] = '-'; memcpy(b + 1, p, n); b[n + 1] = '\0';
+            StradaValue *r = strada_new_str_len_utf8_flag(b, n + 1, STRADA_STR_IS_UTF8(sv) ? 1 : 0);
             free(b);
             return r;
         }
         if ((p[0] == '-' || p[0] == '+') && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z') || p[1] == '_')) {
-            StradaValue *r = strada_new_str(p);
+            StradaValue *r = strada_new_str_len_utf8_flag(p, SS_FROM_PV(p)->len, STRADA_STR_IS_UTF8(sv) ? 1 : 0);
             if (r && !STRADA_IS_TAGGED_INT(r) && r->value.pv) r->value.pv[0] = (p[0] == '-') ? '+' : '-';
             return r;
         }

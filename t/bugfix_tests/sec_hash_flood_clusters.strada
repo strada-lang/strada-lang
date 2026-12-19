@@ -1,0 +1,26 @@
+# EXPECT: 40000 40000 39999 gone has 9
+# Keys built to collide in clusters of 500: no single insert walks the 1024
+# probes that move a hash to keyed positions, yet every insert walks hundreds.
+# A hash where such inserts are common (more than one in eight since the index
+# was last rebuilt) moves too. This checks it still works afterwards.
+func ckey(int $c, int $n) str {
+    my str $k = chr(97 + $c % 26) . chr(97 + int($c / 26));
+    my int $b = 0;
+    while ($b < 9) { if ((($n >> $b) & 1) == 1) { $k .= "FY"; } else { $k .= "Ez"; } $b++; }
+    return $k;
+}
+func main() int {
+    my hash %h = ();
+    my int $c = 0;
+    while ($c < 80) { my int $n = 0; while ($n < 500) { $h{ckey($c, $n)} = $c * 1000 + $n; $n++; } $c++; }
+    my int $hit = 0;
+    $c = 0;
+    while ($c < 80) { my int $n = 0; while ($n < 500) { if ($h{ckey($c, $n)} == $c * 1000 + $n) { $hit++; } $n++; } $c++; }
+    my int $all = scalar(keys(%h));
+    delete($h{ckey(3, 7)});
+    $h{"plain"} = 4;
+    $h{"plain"} += 5;
+    say($all . " " . $hit . " " . (scalar(keys(%h)) - 1) . " " . (exists($h{ckey(3, 7)}) ? "has" : "gone") . " " .
+        (exists($h{ckey(3, 8)}) ? "has" : "gone") . " " . $h{"plain"});
+    return 0;
+}

@@ -2527,13 +2527,17 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
             $cg->{"func_locals_seen"}->{$var_name} = 1;
         }
 
-        # a range that ends at the largest integer: `i <= end` is always
-        # true and `i++` overflows (Perl: "Range iterator outside integer
-        # range")
+        # The loop counts its iterations in an unsigned counter, so the loop
+        # variable never has to pass END: a range ending at the largest
+        # integer runs to it and stops (with `i <= end; i++` it never ended).
+        # Only the full 2**64 span cannot be counted (Perl: "Range iterator
+        # outside integer range").
         emit_indent($cg);
-        emit($cg, "if (__fr_end_" . $foreach_id . " == INT64_MAX && __fr_start_" . $foreach_id . " <= __fr_end_" . $foreach_id . ") strada_throw(\"Range iterator outside integer range\");\n");
+        emit($cg, "if (__fr_start_" . $foreach_id . " == INT64_MIN && __fr_end_" . $foreach_id . " == INT64_MAX) strada_throw(\"Range iterator outside integer range\");\n");
         emit_indent($cg);
-        emit($cg, "for (int64_t __fr_i_" . $foreach_id . " = __fr_start_" . $foreach_id . "; (" . $fe_gilp . "__fr_i_" . $foreach_id . " <= __fr_end_" . $foreach_id . "); __fr_i_" . $foreach_id . "++) {\n");
+        emit($cg, "uint64_t __fr_n_" . $foreach_id . " = (__fr_start_" . $foreach_id . " <= __fr_end_" . $foreach_id . ") ? (uint64_t)__fr_end_" . $foreach_id . " - (uint64_t)__fr_start_" . $foreach_id . " + 1 : 0;\n");
+        emit_indent($cg);
+        emit($cg, "for (int64_t __fr_i_" . $foreach_id . " = __fr_start_" . $foreach_id . "; (" . $fe_gilp . "__fr_n_" . $foreach_id . " != 0); __fr_n_" . $foreach_id . "--, __fr_i_" . $foreach_id . " = (int64_t)((uint64_t)__fr_i_" . $foreach_id . " + 1)) {\n");
         indent($cg);
         scope_push($cg);
         if ($cg->{"fn_has_tmps_mark"} == 1) {
