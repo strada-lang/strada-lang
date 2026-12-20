@@ -1,0 +1,1 @@
+| 1: top got-j1 D:j1 top got-j2 D:j2 after | 2: top1 D:t1 top2 D:t2 after | 3: top1 D:h1 top2 D:h2 after | 4: top0 D:l0 top1 D:l1 after | 5: did-n1 D:n1 skip D:n2 did-n3 D:n3 after | 6: took-r1 D:r1 back took-r2 D:r2 after | 7: top1 has-b2 D:b2 out1 top2 has-b1 D:b1 out2 after | 8: top1 swapped D:g1 top2 swapped D:g2 after 

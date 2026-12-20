@@ -3145,7 +3145,10 @@ Where deaths happen:
   only as an operand it stays, not found it is dead.
 - `OP_CLEAR_LOCALS` / `OP_RESET_LOCAL` (`vm_dz_clear_locals`) and `OP_RETURN`
   (`vm_dz_return`, after the result is on the caller's stack) destroy the
-  objects that sat in the slots directly, last declared first.
+  objects that sat in the slots directly, last declared first. One they
+  cannot decide on the spot (a container held it at some time) is queued
+  and both poll before they return, so the end of a loop body destroys
+  `my $job = shift(@queue)` before the next iteration starts.
 - The catch entry polls after the unwind.
 
 `vm_dz_kill`: `gc_finalized = 1`, `DESTROY`, then `vm_dz_release` gives back
@@ -3232,8 +3235,10 @@ late).
   `t/bugfix_tests/vm_destroy_at_last_reference.strada` (27 cases),
   `vm_destroy_nested_owners.strada` (20), `vm_destroy_across_frames.strada`
   (15), `vm_destroy_passed_on_and_dropped.strada` (3),
-  `vm_destroy_child_outlives_parent.strada` (2). The same programs are VM
-  tests (`interpreter/test/test_vm_destroy_*.strada`).
+  `vm_destroy_child_outlives_parent.strada` (2),
+  `vm_destroy_loop_scope.strada` (8). The same programs are VM tests
+  (`interpreter/test/test_vm_destroy_*.strada`). Timing rests on these
+  hand-written programs: the random test compares totals only.
 
 Differences that remain:
 
@@ -3280,7 +3285,7 @@ on an object still in use. Tools in `interpreter/test/dz_check/`:
 Run after any change to a store path, to the scans or to the frame handling
 in vm.c: both builds, JIT on and off, over `interpreter/test/*.strada`, the
 parity examples and `t/bugfix_tests/*.strada`, and a few hundred seeds of
-the random test. On 2026-12-20, on the final code: 0 failures over 625 programs per run (forced and unforced, JIT on and off) and over 300 random programs (1,250 seeds over the last three revisions), none of which ended with a `DESTROY` later than compiled code; a build with the child bound deliberately broken fails 16 of 120 random programs. A new place that writes a value into
+the random test. On 2026-12-20, on the final code: 0 failures over 627 programs per run (forced and unforced, JIT on and off) and over 600 random programs (1,550 seeds over the last revisions), none of which ended with a `DESTROY` later than compiled code; a build with the child bound deliberately broken fails 16 of 120 random programs; an AddressSanitizer build in forced mode is clean over the thread tests, these tests and 40 random programs (114 runs). A new place that writes a value into
 container storage must call `vm_dz_put` / `vm_dz_dec` (or `vm_dz_pin` its
 target); new JIT code that stores into a heap object natively must not be
 emitted when `prog->dtor_mode` is set (`OP_HASH_SET_CONST` and
@@ -3294,7 +3299,7 @@ without `vm_gc_init_hdr` must zero `d_own` and `d_flags`.
 | binary_trees | -1.97% | +11.3% |
 | closures | -0.74% | +35.1% |
 | data | +0.07% | +5.7% |
-| exceptions | +0.32% | +10.5% |
+| exceptions | +0.30% | +10.4% |
 | functions | 0.00% | +4.6% |
 | gc | +0.37% | +7.4% |
 | hotpaths | +0.23% | +10.6% |

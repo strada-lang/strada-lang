@@ -3532,6 +3532,10 @@ static __attribute__((noinline)) void vm_dz_clear_locals(VM *vm, VMValue *locals
         locals = vm->stack + lbase;      /* a DESTROY may have grown the stack */
     }
     vm_dz_lim_update(vm);
+    /* an object that could not be decided here (a container held it at
+     * some time, so it may be anywhere on the stack) dies now too, not one
+     * statement into what follows (the next loop iteration, say) */
+    if (direct && vm->dz_un_n && !vm->has_pending_exc) vm_dz_poll(vm);
 }
 
 /* A frame whose locals started at BASE has returned: it is popped and its

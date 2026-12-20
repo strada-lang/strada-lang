@@ -1,0 +1,49 @@
+# EXPECT: | 1: top got-j1 D:j1 top got-j2 D:j2 after | 2: top1 D:t1 top2 D:t2 after | 3: top1 D:h1 top2 D:h2 after | 4: top0 D:l0 top1 D:l1 after | 5: did-n1 D:n1 skip D:n2 did-n3 D:n3 after | 6: took-r1 D:r1 back took-r2 D:r2 after | 7: top1 has-b2 D:b2 out1 top2 has-b1 D:b1 out2 after | 8: top1 swapped D:g1 top2 swapped D:g2 after 
+# DESTROY at the last reference, sixth set: the end of a loop body. An
+# object that a container held at some time (taken out of a queue with
+# shift, a hash element moved into a variable) cannot be decided by the
+# short check at scope exit; it must still die there, before the next
+# iteration starts, and not one statement into it. Also `next`, a function
+# that takes one object out of a list per call, and nested blocks.
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package main;
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+func take_one(scalar $list) void { my $o = shift(@{$list}); ev("took-" . $o->name()); }
+func main() int {
+    my @q = (G::new("j1"), G::new("j2"));
+    ev("| 1:");
+    while (scalar(@q) > 0) { ev("top"); my $job = shift(@q); ev("got-" . $job->name()); }
+    ev("after");
+    ev("| 2:");
+    foreach my $i (1..2) { ev("top" . $i); my $p = G::new("t" . $i); my $r = $p; }
+    ev("after");
+    ev("| 3:");
+    my %h = ();
+    foreach my $i (1..2) { ev("top" . $i); $h{"k"} = G::new("h" . $i); my $x = delete($h{"k"}); }
+    ev("after");
+    ev("| 4:");
+    my $n = 0;
+    while ($n < 2) { ev("top" . $n); my @l = (G::new("l" . $n)); my $e = $l[0]; $n++; }
+    ev("after");
+    ev("| 5:");
+    my @q2 = (G::new("n1"), G::new("n2"), G::new("n3"));
+    while (scalar(@q2) > 0) { my $job = shift(@q2); if ($job->name() eq "n2") { ev("skip"); next; } ev("did-" . $job->name()); }
+    ev("after");
+    ev("| 6:");
+    my @q3 = (G::new("r1"), G::new("r2"));
+    take_one(\@q3); ev("back"); take_one(\@q3); ev("after");
+    ev("| 7:");
+    my @q4 = (G::new("b1"), G::new("b2"));
+    foreach my $i (1..2) { ev("top" . $i); { my $inner = pop(@q4); ev("has-" . $inner->name()); } ev("out" . $i); }
+    ev("after");
+    ev("| 8:");
+    my %reg = ("a" => G::new("g1"));
+    foreach my $i (1..2) { ev("top" . $i); my $cur = $reg{"a"}; $reg{"a"} = G::new("g" . ($i + 1)); ev("swapped"); }
+    ev("after");
+    say($log);
+    return 0;
+}
