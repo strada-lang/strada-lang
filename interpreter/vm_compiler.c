@@ -558,6 +558,7 @@ typedef struct {
     size_t ucall_end;         /* code_len right after the last direct user-function call was emitted */
     const char *func_name;
     int is_synth_ctor;        /* compiling a generated constructor (Parser.strada's has/new) */
+    uint8_t stmt_hid[256];    /* hidden locals (__x) the statement being compiled has used (g_prog_dtor) */
     const char *cur_package;  /* enclosing package for unqualified-call fallback */
     int errors;
     LoopCtx *loop_ctx;
@@ -869,6 +870,7 @@ static int ctx_add_local(CompCtx *ctx, const char *name, char sigil) {
         return 255;
     }
     int slot = ctx->local_count;
+    if (name[0] == '_' && name[1] == '_') ctx->stmt_hid[slot] = 1;
     if (ctx->local_names[slot]) free(ctx->local_names[slot]);
     ctx->local_names[slot] = strdup(name);
     ctx->local_sigils[slot] = sigil;
@@ -882,8 +884,10 @@ static int ctx_add_local(CompCtx *ctx, const char *name, char sigil) {
 
 static int ctx_get_or_add_local(CompCtx *ctx, const char *name, char sigil) {
     for (int i = ctx->local_count - 1; i >= 0; i--) {
-        if (ctx->local_sigils[i] == sigil && strcmp(ctx->local_names[i], name) == 0)
+        if (ctx->local_sigils[i] == sigil && strcmp(ctx->local_names[i], name) == 0) {
+            if (name[0] == '_' && name[1] == '_') ctx->stmt_hid[i] = 1;
             return i;
+        }
     }
     return ctx_add_local(ctx, name, sigil);
 }
@@ -1669,6 +1673,20 @@ static void compile_viv_target_container(CompCtx *ctx, StradaValue *target, Stra
  * then emit OP_STR_OV after their string operands so an object with a ""
  * overload is seen as its string (programs without overloads pay nothing). */
 static int g_prog_has_overloads = 0;
+/* The program defines a DESTROY: statements end with OP_DTOR_POLL, so the VM
+ * destroys an object when its last reference goes (vm_dz_* in vm.c). */
+static int g_prog_dtor = 0;
+static int ast_program_has_destroy(StradaValue *ast) {
+    StradaValue *fns = ast_deref(ast_get(ast, "functions"));
+    if (!fns || STRADA_IS_TAGGED_INT(fns) || fns->type != STRADA_ARRAY) return 0;
+    for (size_t i = 0; i < fns->value.av->size; i++) {
+        StradaValue *f = ast_deref(strada_array_get(fns->value.av, (int64_t)i));
+        if (!f || STRADA_IS_TAGGED_INT(f) || f->type != STRADA_HASH) continue;
+        const char *nm = ast_str(f, "name");
+        if (nm && strstr(nm, "DESTROY")) return 1;
+    }
+    return 0;
+}
 
 /* The operands of a `.` chain, left to right, through nested `.` on either
  * side (concatenation of plain strings is associative). 0 when there are
@@ -1761,6 +1779,7 @@ static void compile_split_pattern(CompCtx *ctx, StradaValue *pat) {
 static void compile_tr(CompCtx *ctx, StradaValue *node);
 static size_t add_pattern_const(CompCtx *ctx, const char *pattern, size_t pat_len, const char *flags);
 static void compile_stmt(CompCtx *ctx, StradaValue *node);
+static int vm_bless_arg_is_fresh(CompCtx *ctx, StradaValue *arg);
 static void compile_list_src(CompCtx *ctx, StradaValue *e);
 static int vm_is_hash_sigil_node(StradaValue *e);
 static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem);
@@ -5934,6 +5953,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             compile_expr(ctx, ast_arr_get(args, 0));
             compile_expr(ctx, ast_arr_get(args, 1));
             vm_chunk_emit(ctx->chunk, OP_HASH_BLESS);
+            if (g_prog_dtor && vm_bless_arg_is_fresh(ctx, ast_arr_get(args, 0))) vm_chunk_emit(ctx->chunk, OP_DZ_FRESH);
             break;
         }
 
@@ -7266,6 +7286,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)pidx);
                         vm_chunk_emit(ctx->chunk, OP_HASH_BLESS);
+                        if (g_prog_dtor) vm_chunk_emit(ctx->chunk, OP_DZ_FRESH);   /* the copy was made right here */
                         break;
                     }
                 }
@@ -9801,7 +9822,66 @@ static void vm_chunk_mark_line(VMChunk *c, int line) {
 }
 static const char *g_vm_src_file = NULL;
 
+/* bless(X, ...): was X allocated by this call of the function, for
+ * certain? A literal (`{...}`, `[...]`) or a reference to one of the
+ * function's own `my` arrays / hashes (its slot starts empty at every call,
+ * so the container in it was made during this one). OP_DZ_FRESH then tells
+ * the VM that no frame further down can hold the object. Anything else (a
+ * scalar that may have come from a parameter, a global) is not claimed. */
+static int vm_bless_arg_is_fresh(CompCtx *ctx, StradaValue *arg) {
+    arg = ast_deref(arg);
+    if (!arg || STRADA_IS_TAGGED_INT(arg) || arg->type != STRADA_HASH) return 0;
+    int t = (int)ast_int(arg, "type");
+    if (t == NI_ANON_HASH || t == NI_ANON_ARRAY) return 1;
+    if (t != NI_REF) return 0;
+    const char *rt = ast_str(arg, "ref_type");
+    if (!rt || !(strcmp(rt, "%") == 0 || strcmp(rt, "@") == 0 || strcmp(rt, "hash") == 0 || strcmp(rt, "array") == 0)) return 0;
+    StradaValue *tg = ast_deref(ast_get(arg, "target"));
+    if (!tg || STRADA_IS_TAGGED_INT(tg) || tg->type != STRADA_HASH || (int)ast_int(tg, "type") != NI_VARIABLE) return 0;
+    const char *vn = ast_str(tg, "name");
+    if (!vn || !vn[0]) return 0;
+    /* main(int $argc, array @argv) gets the argument array itself */
+    if (ctx->func_name && strcmp(ctx->func_name, "main") == 0) return 0;
+    char sg = (strcmp(rt, "%") == 0 || strcmp(rt, "hash") == 0) ? '%' : '@';
+    for (int i = ctx->local_count - 1; i >= 0; i--)
+        if (ctx->local_sigils[i] == sg && ctx->local_names[i] && strcmp(ctx->local_names[i], vn) == 0) return 1;
+    return 0;
+}
+
+static void compile_stmt_1(CompCtx *ctx, StradaValue *node);
 static void compile_stmt(CompCtx *ctx, StradaValue *node) {
+    if (!g_prog_dtor || ctx->is_synth_ctor != 0) { compile_stmt_1(ctx, node); return; }
+    uint8_t outer[256];
+    memcpy(outer, ctx->stmt_hid, sizeof(outer));
+    memset(ctx->stmt_hid, 0, sizeof(ctx->stmt_hid));
+    compile_stmt_1(ctx, node);
+    StradaValue *n = (node && !STRADA_IS_TAGGED_INT(node)) ? ast_deref(node) : NULL;
+    if (n && !STRADA_IS_TAGGED_INT(n) && n->type == STRADA_HASH && (int)ast_int(n, "type") != NI_RETURN_STMT) {
+        int st = (int)ast_int(n, "type");
+        /* The statement's own temporaries (hidden locals named __x) would
+         * keep what they hold alive until the block ends: empty them. Not
+         * one an enclosing statement was already using, and not a variable
+         * the statement declares, whatever its name (the parser makes
+         * some: @__wlN, %__ahlN). */
+        if (st != NI_DESTRUCTURE && st != NI_LOCAL_DECL) {
+            const char *dn = (st == NI_VAR_DECL || st == NI_OUR_DECL) ? ast_str(n, "name") : NULL;
+            int run = -1;
+            for (int sl = 0; sl <= 256; sl++) {
+                int hid = 0;
+                if (sl < 256 && ctx->stmt_hid[sl] && !outer[sl]) {
+                    const char *ln = ctx->local_names[sl];
+                    hid = sl >= ctx->local_count ||
+                          (ln && ln[0] == '_' && ln[1] == '_' && !(dn && strcmp(ln, dn) == 0));
+                }
+                if (hid && run < 0) run = sl;
+                if (!hid && run >= 0) { emit_clear_locals_range(ctx->chunk, run, sl); run = -1; }
+            }
+        }
+        vm_chunk_emit(ctx->chunk, OP_DTOR_POLL);
+    }
+    memcpy(ctx->stmt_hid, outer, sizeof(outer));   /* what the enclosing statement itself is using */
+}
+static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
     {
         StradaValue *ln_n = ast_deref(node);
         if (ln_n && !STRADA_IS_TAGGED_INT(ln_n) && ln_n->type == STRADA_HASH)
@@ -12294,6 +12374,8 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     VM *saved_vm = NULL;
     vm_gc_set_compiling_prog(prog, &saved_vm);
     g_prog_has_overloads = ast_program_has_overloads(ast);
+    { extern int g_vm_dz_force; g_prog_dtor = g_vm_whole_program ? (g_vm_dz_force || ast_program_has_destroy(ast)) : 0; }
+    prog->dtor_mode = g_prog_dtor;
     {
         StradaValue *qwi = ast_deref(ast_get(ast, "qw_imports"));
         g_qw_imports = (qwi && !STRADA_IS_TAGGED_INT(qwi) && qwi->type == STRADA_HASH) ? qwi : NULL;

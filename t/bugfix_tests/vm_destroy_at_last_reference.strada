@@ -1,0 +1,133 @@
+# EXPECT: | 1: in D:scope after | 2: D:ow1 after D:ow2 after2 | 3: in D:blk after | 4: D:ret-local got-ret-kept D:ret-kept after | 5: D:temp after | 6: arg-argtmp D:argtmp after | 8: stored D:hdel after | 9: D:hov after | 10: D:ac popped D:ap shifted D:as D:ac2 cleared | 11: in D:in-arr D:in-hash after | 12: in D:field after | 13: in D:deep after | 14: one left D:two after | 15: body1 D:it1 body2 D:it2 after | 16: D:unwind caught-boom after | 17: D:early after | 18: call-cap D:cap after | 19: set D:glob after | 20: built D:made D:made after | 21: D:w0 D:w1 after | 22: in D:scope still D:held after | 23: D:s1 spliced D:s0 D:s2 after | 24: D:hc after | 25: caught-exc D:exc after | 26: body D:thrower caught-from-destroy after | 27: D:lazarus kept-lazarus D:lazarus dropped | 28: D:d D:e D:c D:a D:b after end 
+# DESTROY runs when the last reference to an object goes, in the VM as in
+# compiled code (the VM used to run it when the collector next ran). 27
+# ways for the last reference to go: scope and block exit, overwrite, a
+# temporary, an argument, removal from a hash or array, a container that
+# dies with its scope, an object field, nesting, a loop variable, exception
+# unwinding, early return, a closure capture, a global, a list of results,
+# splice, hash clear, a thrown object, a DESTROY that throws inside try, an
+# object its DESTROY stores somewhere (destroyed again at the next death),
+# and the order inside nested containers (depth first). Each `| N:` group
+# must read the same compiled and in the VM, JIT on and off.
+# Not here, because the backends differ on purpose: a temporary inside one
+# expression (`f(G::new())->name()`), which compiled code destroys before
+# the statement ends and the VM, like Perl, at its end.
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+
+package R;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "R"); }
+func DESTROY(scalar $self) void {
+    main::ev("D:" . $self->{"n"});
+    if ($self->{"n"} eq "thrower") { throw "from-destroy"; }
+    if ($self->{"n"} eq "lazarus") { main::keep($self); }
+}
+
+package Holder;
+func new() scalar { my %s = (); return bless(\%s, "Holder"); }
+
+package main;
+
+our $gl;
+our $kept;
+func keep(scalar $v) void { $kept = $v; }
+func t_throwing() void { my $g = R::new("thrower"); ev("body"); }
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+
+func t_scope() void { my $g = G::new("scope"); ev("in"); }
+func t_ret() scalar { my $g = G::new("ret-local"); my $k = G::new("ret-kept"); return $k; }
+func t_arg(scalar $x) void { ev("arg-" . $x->name()); }
+func t_thrower() void { my $g = G::new("unwind"); throw "boom"; }
+func t_early(int $n) int { my $g = G::new("early"); if ($n > 0) { return 1; } ev("not reached"); return 0; }
+func mk() scalar { return G::new("made"); }
+
+func main() int {
+    ev("| 1:");
+    t_scope(); ev("after");
+
+    ev("| 2:");
+    my $a = G::new("ow1"); $a = G::new("ow2"); ev("after"); $a = undef; ev("after2");
+
+    ev("| 3:");
+    { my $b = G::new("blk"); ev("in"); } ev("after");
+
+    ev("| 4:");
+    my $k = t_ret(); ev("got-" . $k->name()); $k = undef; ev("after");
+
+    ev("| 5:");
+    G::new("temp"); ev("after");
+
+    ev("| 6:");
+    t_arg(G::new("argtmp")); ev("after");
+
+    ev("| 8:");
+    my %h = (); $h{"x"} = G::new("hdel"); ev("stored"); delete($h{"x"}); ev("after");
+
+    ev("| 9:");
+    $h{"y"} = G::new("hov"); $h{"y"} = 1; ev("after");
+
+    ev("| 10:");
+    my @arr = (); push(@arr, G::new("ap")); push(@arr, G::new("as")); push(@arr, G::new("ac"));
+    pop(@arr); ev("popped"); push(@arr, G::new("ac2")); shift(@arr); ev("shifted"); @arr = (); ev("cleared");
+
+    ev("| 11:");
+    { my %hh = (); $hh{"g"} = G::new("in-hash"); my @aa = (G::new("in-arr")); ev("in"); } ev("after");
+
+    ev("| 12:");
+    { my $o = Holder::new(); $o->{"g"} = G::new("field"); ev("in"); } ev("after");
+
+    ev("| 13:");
+    { my $o = Holder::new(); $o->{"l"} = [ { "g" => G::new("deep") } ]; ev("in"); } ev("after");
+
+    ev("| 14:");
+    my $p = G::new("two"); my $q = $p; $p = undef; ev("one left"); $q = undef; ev("after");
+
+    ev("| 15:");
+    foreach my $i (1..2) { my $g = G::new("it" . $i); ev("body" . $i); } ev("after");
+
+    ev("| 16:");
+    try { t_thrower(); } catch ($e) { ev("caught-" . $e); } ev("after");
+
+    ev("| 17:");
+    t_early(1); ev("after");
+
+    ev("| 18:");
+    { my $g = G::new("cap"); my $f = func () { return $g->name(); }; ev("call-" . $f->()); } ev("after");
+
+    ev("| 19:");
+    $gl = G::new("glob"); ev("set"); $gl = undef; ev("after");
+
+    ev("| 20:");
+    { my @l = (mk(), mk()); ev("built"); } ev("after");
+
+    ev("| 21:");
+    my $n = 0; while ($n < 2) { my $g = G::new("w" . $n); $n++; } ev("after");
+
+    ev("| 22:");
+    { my $g = G::new("held"); t_scope(); ev("still"); } ev("after");
+
+    ev("| 23:");
+    my @sp = (G::new("s0"), G::new("s1"), G::new("s2")); splice(@sp, 1, 1); ev("spliced"); @sp = (); ev("after");
+
+    ev("| 24:");
+    my %hc = ("a" => G::new("hc")); %hc = (); ev("after");
+
+    ev("| 25:");
+    try { throw G::new("exc"); } catch ($e) { ev("caught-" . $e->name()); } ev("after");
+
+    ev("| 26:");
+    try { t_throwing(); ev("not-reached"); } catch ($e) { ev("caught-" . $e); } ev("after");
+
+    ev("| 27:");
+    { my $z = R::new("lazarus"); } ev("kept-" . (defined($kept) ? $kept->{"n"} : "undef")); $kept = undef; ev("dropped");
+
+    ev("| 28:");
+    { my @l = (G::new("a"), G::new("b")); my %h2 = ("k" => G::new("c")); my $o = { "x" => G::new("d"), "y" => [G::new("e")] }; } ev("after");
+
+    ev("end");
+    say($log);
+    return 0;
+}

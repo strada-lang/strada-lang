@@ -618,6 +618,7 @@ func run_vm_program(scalar $program, str $script_name, scalar $argv, str $restor
             }
             if (entry) {
                 VM *vvm = vm_new(vprog);
+                vm_dz_enable(vvm);   /* DESTROY at the last reference, when the program defines one */
                 {
                     char *fn_c = strada_to_str(script_name);
                     vvm->script_name = fn_c;

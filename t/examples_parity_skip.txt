@@ -36,8 +36,8 @@ ps                           a ps utility: lists the host's running processes (P
 
 # Compiled-only features the VM cannot model (CLAUDE.md "VM limits")
 test_ffi                     core::int_ptr/num_ptr: raw pointers into variables are compiled-only
-full_oop_test                checks DESTROY counts right after scope exit and refcount(); the VM runs DESTROY at GC time (rest of the output matches)
-oop_stress_test              checks refcount() and DESTROY counts at scope exit; VM: tracing GC, DESTROY at GC time (rest matches)
+full_oop_test                checks refcount() values; the VM has no reference counts (its DESTROY checks pass since 2026-12-20)
+oop_stress_test              checks refcount() values; the VM has no reference counts (its DESTROY checks pass since 2026-12-20)
 test_free                    prints refcount() values; the VM has no reference counts (rest matches)
 test_weak_ref                prints refcount() of a weak ref target; the VM has no reference counts (rest matches)
 

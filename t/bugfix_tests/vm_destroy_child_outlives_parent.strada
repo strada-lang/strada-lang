@@ -1,0 +1,35 @@
+# EXPECT: | 1: in-take D:p a-kids-1-p.kid D:p.kid after | 2: D:q b-kids-q.kid D:q.kid after 
+# DESTROY at the last reference, fifth set: what an object holds can outlive
+# it in a frame the object is no longer in. In 1 the function takes the
+# object's list into a variable, then passes the object on and drops its own
+# copy in the same statement; the object dies two frames up, and the list
+# must be looked for where the object has EVER been, not only where it was
+# last. In 2 the list is returned out of the frame the object dies in.
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package P;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; $s{"list"} = [G::new($n . ".kid")]; return bless(\%s, "P"); }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package main;
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+func take(scalar $o, scalar $x) void { ev("in-take"); }
+func a() void {
+    my $p = P::new("p");
+    my $kids = $p->{"list"};
+    take($p, ($p = undef));
+    ev("a-kids-" . scalar(@{$kids}) . "-" . $kids->[0]->name());
+}
+func give(scalar $o) scalar { my $k = $o->{"list"}; return $k; }
+func b() void {
+    my $l = give(P::new("q"));
+    ev("b-kids-" . $l->[0]->name());
+}
+func main() int {
+    ev("| 1:"); a(); ev("after");
+    ev("| 2:"); b(); ev("after");
+    say($log);
+    return 0;
+}

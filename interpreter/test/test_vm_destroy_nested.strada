@@ -1,0 +1,87 @@
+# DESTROY at the last reference, second set (the same program as
+# t/bugfix_tests/vm_destroy_nested_owners.strada).
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+
+package Plain;
+func new() scalar { my %s = (); return bless(\%s, "Plain"); }
+func add(scalar $self, scalar $o) void { push(@{$self->{"items"}}, $o); }
+
+package main;
+our $log = "";
+our @gstack;
+func ev(str $s) void { $log = $log . $s . " "; }
+func pair() array { return (G::new("p1"), G::new("p2")); }
+func pass(scalar $o) scalar { return $o; }
+func build() scalar { my $o = Plain::new(); $o->{"items"} = []; $o->add(G::new("late")); return $o; }
+func deep(int $n) void { my $g = G::new("deep" . $n); if ($n > 0) { deep($n - 1); } ev("up" . $n); }
+func thrower(scalar $o) void { throw "x"; }
+func cmpf(scalar $x, scalar $y) int { my $t = G::new("cmp"); return $x <=> $y; }
+
+func main() int {
+    ev("| 1:");   # top-down plain container
+    { my %r = (); $r{"list"} = []; push(@{$r{"list"}}, G::new("topdown")); ev("in"); } ev("after");
+
+    ev("| 2:");   # holder object filled after construction
+    { my $h = build(); ev("in"); } ev("after");
+
+    ev("| 3:");   # list of results, first taken
+    { my ($a, $b) = pair(); ev("in"); } ev("after");
+
+    ev("| 4:");   # passed through a function
+    { my $x = pass(G::new("thru")); ev("in"); } ev("after");
+
+    ev("| 5:");   # recursion: one object per frame
+    deep(2); ev("after");
+
+    ev("| 6:");   # map builds objects, list dropped
+    { my @l = map { G::new("m" . $_) } (1..2); ev("in"); } ev("after");
+
+    ev("| 7:");   # foreach over a temporary list
+    foreach my $o (G::new("f1"), G::new("f2")) { ev("body-" . $o->name()); } ev("after");
+
+    ev("| 8:");   # sort comparator creating objects
+    { my @s = sort { cmpf($a, $b) } (2, 1); ev("sorted"); } ev("after");
+
+    ev("| 9:");   # object in a hash of a hash, built bottom-up
+    { my %in = ("g" => G::new("bottomup")); my %out = ("in" => \%in); ev("in"); } ev("after");
+
+    ev("| 10:");  # global array push / pop
+    push(@gstack, G::new("gs")); ev("pushed"); pop(@gstack); ev("after");
+
+    ev("| 11:");  # exception with an object argument in the thrower's frame
+    try { thrower(G::new("arg-exc")); } catch ($e) { ev("caught"); } ev("after");
+
+    ev("| 12:");  # ternary picks one, other dropped
+    { my $t = 1 ? G::new("pick") : G::new("other"); ev("in"); } ev("after");
+
+    ev("| 13:");  # reassigned in a loop
+    { my $cur = G::new("c0"); foreach my $i (1..2) { $cur = G::new("c" . $i); ev("set" . $i); } ev("loop-done"); } ev("after");
+
+    ev("| 14:");  # array element overwrite and undef
+    { my @a = (G::new("e0")); $a[0] = G::new("e1"); ev("over"); $a[0] = undef; ev("undef"); } ev("after");
+
+    ev("| 15:");  # nested closures
+    { my $g = G::new("cl"); my $f = func () { return func () { return $g->name(); }; }; my $in = $f->(); ev("call-" . $in->()); } ev("after");
+
+    ev("| 16:");  # shift from @_ style list, kept then dropped
+    { my @q = (G::new("q1"), G::new("q2")); my $first = shift(@q); ev("shifted"); $first = undef; ev("dropped"); } ev("after");
+
+    ev("| 17:");  # string built from a temporary
+    { my $s = "n=" . G::new("strtmp")->name(); ev($s); } ev("after");
+
+    ev("| 18:");  # hash slice delete
+    { my %h = ("a" => G::new("ha"), "b" => G::new("hb")); delete($h{"a"}); ev("deleted"); } ev("after");
+
+    ev("| 19:");  # copy of an array of objects
+    { my @src = (G::new("cp")); my @dst = @src; @src = (); ev("src-cleared"); } ev("after");
+
+    ev("| 20:");  # reference to a local array holding an object, returned
+    { my $r = [G::new("anon")]; my $r2 = $r; $r = undef; ev("one-left"); } ev("after");
+
+    ev("end");
+    say($log);
+    return 0;
+}

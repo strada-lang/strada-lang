@@ -185,14 +185,17 @@ void vm_gc_set_compiling_prog(VMProgram *prog, VM **saved_vm) {
 }
 
 static inline void vm_gc_init_hdr_cls(VMObjHeader *hdr, enum VMObjType type, uint8_t pclass) {
-    hdr->obj_type = (uint8_t)type;
-    hdr->gc_marked = 0;
-    hdr->is_utf8 = 0;
-    hdr->gc_finalized = 0;
-    hdr->pool_class = pclass;
+    {
+        /* the eight bytes before gc_next in one store: obj_type, gc_marked 0,
+         * gc_immortal 0, is_utf8 0, gc_finalized 0, pool_class, d_own 0,
+         * d_flags 0 (little-endian byte order, as every supported target) */
+        typedef uint64_t __attribute__((may_alias)) vm_u64a;
+        _Static_assert(offsetof(VMObjHeader, gc_next) == 8 && offsetof(VMObjHeader, pool_class) == 5, "VMObjHeader layout");
+        *(vm_u64a *)(void *)hdr = (uint64_t)(uint8_t)type;
+        hdr->pool_class = pclass;      /* (often not a constant: kept out of the wide store) */
+    }
     if (g_active_vm) {
         VM *avm = g_active_vm;
-        hdr->gc_immortal = 0;
         if (__builtin_expect(avm->is_worker_vm, 0)) pthread_mutex_lock(&avm->gc_mutex);
         hdr->gc_next = avm->gc_objects;
         avm->gc_objects = hdr;
@@ -213,6 +216,50 @@ static inline void vm_gc_init_hdr_cls(VMObjHeader *hdr, enum VMObjType type, uin
 
 void vm_gc_init_hdr(VMObjHeader *hdr, enum VMObjType type) {
     vm_gc_init_hdr_cls(hdr, type, VM_POOL_NONE);
+}
+
+/* DESTROY at the last reference: see "vm_dz" further down. These are the
+ * hooks the container code calls; they do nothing until a VM turns the
+ * mode on (g_vm_dz). */
+int g_vm_dz = 0;
+/* -DVM_DZ_FORCE: every program runs in this mode, DESTROY or not, so the
+ * test suites exercise the counts (use with -DVM_DZ_VERIFY) */
+#ifdef VM_DZ_FORCE
+int g_vm_dz_force = 1;
+#else
+int g_vm_dz_force = 0;
+#endif
+static VM *g_dz_vm = NULL;       /* the one VM that destroys at the last reference */
+static int g_dz_dead = 0;        /* a worker VM was created: the collector decides from now on */
+static int g_vm_created = 0;
+#define VM_DZ_TYPES ((1u << VM_OBJ_ARRAY) | (1u << VM_OBJ_HASH) | (1u << VM_OBJ_CLOSURE) | \
+                     (1u << VM_OBJ_SREF) | (1u << VM_OBJ_CELL))
+static void vm_dz_inc_s(VMValue v);
+static void vm_dz_dec_s(VMValue v);
+static void vm_dz_put_s(void *cont, VMValue v);
+static void vm_dz_pin(VMValue v);
+/* V is being stored into a heap slot nobody names (inc), into a slot of
+ * container CONT (put), or removed from a heap slot (dec). */
+static inline void vm_dz_inc(VMValue v) { if (__builtin_expect(g_vm_dz, 0) && VM_IS_PTR(v)) vm_dz_inc_s(v); }
+static inline void vm_dz_dec(VMValue v) { if (__builtin_expect(g_vm_dz, 0) && VM_IS_PTR(v)) vm_dz_dec_s(v); }
+static inline void vm_dz_put(void *cont, VMValue v) { if (__builtin_expect(g_vm_dz, 0) && VM_IS_PTR(v)) vm_dz_put_s(cont, v); }
+static void vm_dz_track_any(VMValue v);
+static inline void vm_dz_cell_set(VMValue cellv, VMValue nv) {
+    VMCell *c = (VMCell*)VM_TO_PTR(cellv);
+    if (__builtin_expect(g_vm_dz, 0)) { vm_dz_put(c, nv); vm_dz_dec(c->val); }
+    c->val = nv;
+}
+/* overwrite a counted heap slot of CONT */
+static inline void vm_dz_slot_set(void *cont, VMValue *slot, VMValue nv) {
+    if (__builtin_expect(g_vm_dz, 0)) { vm_dz_put(cont, nv); vm_dz_dec(*slot); }
+    *slot = nv;
+}
+static void vm_dz_swapped_s(void *a, void *b);
+/* two containers exchanged their contents: "holds a tracked object" goes
+ * with the contents (the one left with the old contents is usually a
+ * temporary, and its death releases them) */
+static inline void vm_dz_swapped(void *a, void *b) {
+    if (__builtin_expect(g_vm_dz, 0) && ((((VMObjHeader*)a)->d_flags | ((VMObjHeader*)b)->d_flags) & VM_DZ_TRACK)) vm_dz_swapped_s(a, b);
 }
 
 static inline VMObjHeader *vm_pool_pop(uint8_t pclass, size_t sz, enum VMObjType type, int zero_rest) {
@@ -758,7 +805,10 @@ void vm_array_free(VMArray *a) {
     }
 }
 
-void vm_array_push(VMArray *a, VMValue v) {
+/* COUNT 0: the caller is JIT code of a program that does not destroy at
+ * the last reference (VMProgram.dtor_mode 0), which never runs in a VM
+ * that does: no test of the mode at all. */
+static inline __attribute__((always_inline)) void vm_array_push_il(VMArray *a, VMValue v, const int count) {
     if (a->size >= a->cap) {
         /* sizes are int: growth stops short of overflowing one */
         if (a->cap > INT_MAX / 2) { fprintf(stderr, "VM: array too large\n"); exit(1); }
@@ -768,7 +818,12 @@ void vm_array_push(VMArray *a, VMValue v) {
     }
     if (a->holes) a->holes[a->size] = 0;
     a->items[a->size++] = v;
+    if (count) vm_dz_put(a, v);
 }
+void vm_array_push(VMArray *a, VMValue v) { vm_array_push_il(a, v, 1); }
+/* for a value that is certainly a number or a string (nothing to count),
+ * and for the callers that read the mode once themselves */
+static __attribute__((noinline)) void vm_array_push_nd(VMArray *a, VMValue v) { vm_array_push_il(a, v, 0); }
 
 static VMValue *vm_array_slot_ptr(VMArray *a, int64_t idx) {
     if (!a) return NULL;
@@ -810,8 +865,10 @@ void vm_array_set(VMArray *a, int64_t idx, VMValue v) {
         a->items[a->size++] = VM_UNDEF_VAL;
     }
     if (sidx >= a->size) a->size = sidx + 1;
+    else vm_dz_dec(a->items[sidx]);
     if (a->holes) a->holes[sidx] = 0;
     a->items[sidx] = v;
+    vm_dz_put(a, v);
 }
 
 /* Live references to array / hash elements (\$a[i]), so that pop, shift,
@@ -857,7 +914,7 @@ static void vm_elem_refs_moved(VMArray *a, int off, int removed, int inserted) {
                         if (memcmp(&old, &cur, sizeof(VMValue)) != 0) {
                             VMValue nv = vm_val_copy(cur);
                             vm_temp_free(&old);
-                            VM_AS_CELL(sr->cell)->val = nv;
+                            vm_dz_cell_set(sr->cell, nv);
                         }
                     }
                 }
@@ -878,6 +935,7 @@ static VMValue vm_array_pop(VMArray *a) {
     a->size--;
     if (a->holes) a->holes[a->size] = 0;
     VMValue v = a->items[a->size];
+    vm_dz_dec(v);
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_WEAKREF) return VM_AS_WEAKREF(v)->target;
     return v;
 }
@@ -892,6 +950,7 @@ static VMValue vm_array_shift(VMArray *a) {
         a->holes[a->size - 1] = 0;
     }
     a->size--;
+    vm_dz_dec(v);
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_WEAKREF) return VM_AS_WEAKREF(v)->target;
     return v;
 }
@@ -901,6 +960,7 @@ static void vm_array_unshift(VMArray *a, VMValue v) {
     vm_array_push(a, VM_UNDEF_VAL); /* ensure space */
     memmove(a->items + 1, a->items, (a->size - 1) * sizeof(VMValue));
     a->items[0] = v;
+    vm_dz_put(a, v);
     if (a->holes) {
         memmove(a->holes + 1, a->holes, (size_t)(a->size - 1));
         a->holes[0] = 0;
@@ -948,6 +1008,8 @@ static const char *vm_intern_hash_key(VM *vm, const char *key, size_t klen, uint
             cs->str.hdr.obj_type = VM_OBJ_STR;
             cs->str.hdr.gc_marked = 1;
             cs->str.hdr.gc_immortal = 2;
+            cs->str.hdr.d_own = 0;      /* (not built by vm_gc_init_hdr: the two vm_dz bytes must be 0) */
+            cs->str.hdr.d_flags = 0;
             {
                 int nonascii = 0;
                 cs->str.hdr.is_utf8 = (uint8_t)(vm_utf8_is_valid_str(key, klen, &nonascii) && nonascii);
@@ -1320,6 +1382,7 @@ static uint32_t vm_hash_set_nh_slot(VMHash *h, const char *key, size_t keylen, u
     uint32_t klen = (uint32_t)keylen;
     int32_t found = vm_hash_slot_idx_nh(h, key, keylen, hash);
     if (found >= 0) {
+        if (__builtin_expect(g_vm_dz, 0)) { vm_dz_put(h, v); vm_dz_dec(h->entries[found].value); }
         vm_val_free(&h->entries[found].value);
         h->entries[found].value = v;
         return (uint32_t)found;
@@ -1337,6 +1400,7 @@ static uint32_t vm_hash_set_nh_slot(VMHash *h, const char *key, size_t keylen, u
         e->key_interned = 0;
     }
     e->value = v;
+    vm_dz_put(h, v);
     e->hash = hash;
     e->keylen = klen;
     e->key_bytes = (uint8_t)(key == g_vm_key_bytes_hint);
@@ -1401,6 +1465,7 @@ static void vm_array_swap_storage(VMArray *a, VMArray *b) {
     int t = a->size; a->size = b->size; b->size = t;
     t = a->cap; a->cap = b->cap; b->cap = t;
     a->assign_gen++;
+    vm_dz_swapped(a, b);
 }
 static void vm_hash_swap_storage(VMHash *a, VMHash *b) {
     int ai = (a->entries == a->inline_entries), bi = (b->entries == b->inline_entries);
@@ -1420,6 +1485,7 @@ static void vm_hash_swap_storage(VMHash *a, VMHash *b) {
     a->grow_gen = g; b->grow_gen = g + 1;
     a->iter_pos = 0; b->iter_pos = 0;
     a->assign_gen++;
+    vm_dz_swapped(a, b);
 }
 
 /* \$a[i] / \$h{k}: after a write into the reference's cell, store the
@@ -1459,7 +1525,7 @@ static void vm_sref_elem_readsync(VMScalarRef *sr) {
     if (VM_IS_PTR(cur) && (VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR || VM_PTR_TYPE(cur) == VM_OBJ_WEAKREF)) return;
     VMValue nv = vm_val_copy(cur);
     vm_temp_free(&old);
-    VM_AS_CELL(sr->cell)->val = nv;
+    vm_dz_cell_set(sr->cell, nv);
 }
 
 static VMValue vm_hash_delete_ret_n(VMHash *h, const char *key, size_t keylen) {
@@ -1469,6 +1535,7 @@ static VMValue vm_hash_delete_ret_n(VMHash *h, const char *key, size_t keylen) {
     int32_t idx = vm_hash_slot_idx_nh(h, key, keylen, vm_hash_fn_n(key, klen));
     if (idx < 0) return VM_UNDEF_VAL;
     VMValue old = h->entries[idx].value;
+    vm_dz_dec(old);
     if (VM_IS_PTR(old) && VM_PTR_TYPE(old) == VM_OBJ_WEAKREF) old = VM_AS_WEAKREF(old)->target;
     key_free_entry(&h->entries[idx]);
     h->entries[idx].key = NULL;
@@ -1608,6 +1675,8 @@ VMValue vm_const_str_new(const char *s, size_t len) {
     cs->str.hdr.obj_type = VM_OBJ_STR;
     cs->str.hdr.gc_marked = 1;
     cs->str.hdr.gc_immortal = 2;
+    cs->str.hdr.d_own = 0;      /* (not built by vm_gc_init_hdr: the two vm_dz bytes must be 0) */
+    cs->str.hdr.d_flags = 0;
     int nonascii = 0;
     cs->str.hdr.is_utf8 = (uint8_t)(vm_utf8_is_valid_str(s, len, &nonascii) && nonascii);
     cs->str.hdr.gc_finalized = 0;
@@ -2062,6 +2131,12 @@ static VM *vm_new_base(VMProgram *prog) {
     pthread_cond_init(&vm->gc_parked_cond, NULL);
     pthread_mutex_init(&vm->globals_mutex, NULL);
     g_active_vm = vm;
+    g_vm_created++;
+    /* Another VM while one destroys at the last reference (a thread, a
+     * task, an eval session): values may now be reachable from a stack the
+     * polls do not scan, so the collector decides from here on. The root
+     * finishes the switch (vm_dz_off) in its own thread. */
+    if (g_dz_vm) { g_dz_dead = 1; g_vm_dz = 0; }
     return vm;
 }
 
@@ -2075,6 +2150,7 @@ static VM *vm_new_worker(VM *parent) {
     VM *root = (parent && parent->root_vm) ? parent->root_vm : parent;
     VM *vm = vm_new_base(root ? root->program : NULL);
     vm->is_worker_vm = 1;
+
     vm->gc_safe = 1;
     vm->gc_threshold = SIZE_MAX;
     vm->root_vm = root;
@@ -2521,6 +2597,1060 @@ static size_t vm_collect_finalizer_items(VM *vm, VMFinalizerItem **out_items, in
     return count;
 }
 
+
+/* ===== DESTROY at the last reference =====
+ *
+ * The VM does not count references: the collector owns memory and used to
+ * be the only thing that noticed an object had died. In a program that
+ * defines a DESTROY (vm->dz_on), two things together say when a tracked
+ * object is unreferenced:
+ *   - d_own, the number of HEAP slots holding it (array items, hash values,
+ *     cells, closure captures, a scalar reference's cell). Every store into
+ *     such a slot goes through vm_dz_put / vm_dz_inc, every removal through
+ *     vm_dz_dec. References from the stack (locals, arguments, operands)
+ *     are never counted.
+ *   - a scan of the VM stack and the VM's value registers, done only for
+ *     objects whose d_own is 0.
+ * Tracked = blessed, or a container that had a tracked value stored into
+ * it. An object that is not tracked dies with the collector, as before.
+ *
+ * What a mistake costs. The collector still owns memory, so nothing here
+ * can free anything. A missed "slot overwritten" or a missed decrement
+ * makes a DESTROY late (the collector runs it). A missed INCREMENT makes a
+ * DESTROY early, on an object still in use: build with -DVM_DZ_VERIFY to
+ * check every death with a mark pass and every count against the heap.
+ *
+ * Polls run only in the outermost run of the root VM (exec_base == 0,
+ * gc_pause == 0): inside a nested run C locals of the calling builtin hold
+ * values no scan can see. */
+#define VM_DZ_NOHOME ((size_t)-1)
+
+static void vm_dz_off(void);
+static void vm_dz_taint_up(VM *vm, VMObjHeader *c);
+static int vm_dz_on_stack_lo(VM *vm, VMObjHeader *h, size_t lo);
+static inline void vm_dz_lim_update(VM *vm) {
+    vm->dz_ret_lim = vm->dz_un_n ? (size_t)-1
+                   : (vm->dz_hm_n ? vm->dz_hm[vm->dz_hm_n - 1].home + 1 : 0);
+}
+
+/* The start of the frame that stack index IDX lies in. */
+static inline size_t vm_dz_frame_base_of(VM *vm, size_t idx) {
+    for (size_t k = vm->frame_count; k-- > 0; )
+        if (vm->frames[k].local_base <= idx) return vm->frames[k].local_base;
+    return 0;
+}
+
+/* FLO: no stack slot below this index holds H. Always the start of a frame
+ * (the running function moves values between its own slots freely), or 0
+ * for "unknown"; always 0 for an object that has VM_DZ_OWNED. */
+static void vm_dz_un_push2(VM *vm, VMObjHeader *h, size_t home, size_t flo, size_t fev) {
+    if (vm->dz_un_n >= vm->dz_un_cap) {
+        vm->dz_un_cap = vm->dz_un_cap ? vm->dz_un_cap * 2 : 32;
+        vm->dz_un = realloc(vm->dz_un, (size_t)vm->dz_un_cap * sizeof(VMDzEnt));
+    }
+    if (h->d_flags & VM_DZ_OWNED) { flo = 0; fev = 0; }
+    if (fev > flo) fev = flo;
+    vm->dz_un[vm->dz_un_n].h = h;
+    vm->dz_un[vm->dz_un_n].home = home;
+    vm->dz_un[vm->dz_un_n].flo = flo;
+    vm->dz_un[vm->dz_un_n].fev = fev;
+    vm->dz_un_n++;
+    h->d_flags |= VM_DZ_INZ;
+    vm->dz_ret_lim = (size_t)-1;
+}
+
+static inline void vm_dz_un_push(VM *vm, VMObjHeader *h, size_t home, size_t flo) { vm_dz_un_push2(vm, h, home, flo, flo); }
+
+static void vm_dz_hm_insert(VM *vm, VMObjHeader *h, size_t home, size_t fev) {
+    if (vm->dz_hm_n >= vm->dz_hm_cap) {
+        vm->dz_hm_cap = vm->dz_hm_cap ? vm->dz_hm_cap * 2 : 32;
+        vm->dz_hm = realloc(vm->dz_hm, (size_t)vm->dz_hm_cap * sizeof(VMDzEnt));
+    }
+    uint32_t i = vm->dz_hm_n;
+    while (i > 0 && vm->dz_hm[i - 1].home > home) { vm->dz_hm[i] = vm->dz_hm[i - 1]; i--; }
+    vm->dz_hm[i].h = h;
+    vm->dz_hm[i].home = home;
+    vm->dz_hm[i].flo = 0;
+    vm->dz_hm[i].fev = (h->d_flags & VM_DZ_OWNED) ? 0 : fev;
+    vm->dz_hm_n++;
+    h->d_flags |= VM_DZ_HOMED;
+}
+
+/* H's entry in dz_hm (its index + 1), or 0 */
+static uint32_t vm_dz_hm_find(VM *vm, VMObjHeader *h) {
+    uint32_t i = vm->dz_hm_n;
+    while (i > 0 && vm->dz_hm[i - 1].h != h) i--;
+    return i;
+}
+static void vm_dz_hm_remove(VM *vm, uint32_t i1) {
+    vm->dz_hm[i1 - 1].h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+    memmove(&vm->dz_hm[i1 - 1], &vm->dz_hm[i1], (size_t)(vm->dz_hm_n - i1) * sizeof(VMDzEnt));
+    vm->dz_hm_n--;
+}
+
+/* Local slot ABS (a stack index), which held H, is being overwritten or
+ * cleared, and H is homed. Nothing happens unless ABS is its home: the
+ * home is in the LOWEST frame holding the object (see vm_dz_poll), so
+ * losing a copy in a frame further up changes nothing. When the home
+ * goes, what is left of the object is in that frame or above. Returns 1
+ * when H was put on dz_un. */
+static __attribute__((noinline)) int vm_dz_home_lost(VM *vm, VMObjHeader *h, size_t abs) {
+    uint32_t i1 = vm_dz_hm_find(vm, h);
+    if (!i1) { h->d_flags &= (uint8_t)~VM_DZ_HOMED; return 0; }
+    size_t home = vm->dz_hm[i1 - 1].home, fev = vm->dz_hm[i1 - 1].fev;
+    if (home != abs && home < vm->stack_cap && vm->stack[home] == VM_MAKE_PTR(h)) return 0;
+    vm_dz_hm_remove(vm, i1);
+    if (h->d_own || (h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) return 0;
+    vm_dz_un_push2(vm, h, VM_DZ_NOHOME, vm_dz_frame_base_of(vm, home), fev);
+    return 1;
+}
+
+/* Frames from stack index BASE up are gone, and anything they held may now
+ * sit at BASE or above (a result, the arguments of a tail call, a caught
+ * exception): the homes in them are lost, and no entry can promise more
+ * than "not below BASE". */
+static __attribute__((noinline)) void vm_dz_frames_gone(VM *vm, size_t base) {
+    size_t fb = vm_dz_frame_base_of(vm, base);      /* the frame that now holds them */
+    while (vm->dz_hm_n > 0 && vm->dz_hm[vm->dz_hm_n - 1].home >= base) {
+        VMObjHeader *h = vm->dz_hm[--vm->dz_hm_n].h;
+        size_t fev = vm->dz_hm[vm->dz_hm_n].fev;
+        h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+        if (!h->d_own && !(h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) vm_dz_un_push2(vm, h, VM_DZ_NOHOME, fb, fev);
+    }
+    for (uint32_t i = 0; i < vm->dz_un_n; i++) {
+        if (vm->dz_un[i].flo > fb) vm->dz_un[i].flo = fb;
+        if (vm->dz_un[i].fev > fb) vm->dz_un[i].fev = fb;
+    }
+    vm_dz_lim_update(vm);
+}
+
+/* The same when the value went to C code (a nested run ended): it may be
+ * put anywhere on the stack next. */
+static __attribute__((noinline)) void vm_dz_frames_gone_c(VM *vm, size_t base) {
+    while (vm->dz_hm_n > 0 && vm->dz_hm[vm->dz_hm_n - 1].home >= base) {
+        VMObjHeader *h = vm->dz_hm[--vm->dz_hm_n].h;
+        h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+        if (!h->d_own && !(h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+    }
+    for (uint32_t i = 0; i < vm->dz_un_n; i++) { vm->dz_un[i].flo = 0; vm->dz_un[i].fev = 0; }
+    vm_dz_lim_update(vm);
+}
+
+/* The DESTROY of class CNAME (an interned class name), or -1. Class names
+ * are one pointer per name, so this is a pointer compare; the collector's
+ * cache (by text) is behind it. */
+static inline int vm_dz_destroy_of(VM *vm, const char *cname) {
+    VMProgram *p = vm->program;
+    uint32_t sl = (uint32_t)(((uintptr_t)cname >> 4) & 15);
+    if (__builtin_expect(vm->dz_cc[sl].cls == cname && vm->dz_cc[sl].funcs == p->func_count &&
+                         vm->dz_cc[sl].inherits == p->inherit_count, 1))
+        return vm->dz_cc[sl].fidx;
+    int fidx = vm_find_destroy_cached(vm, cname);
+    vm->dz_cc[sl].cls = cname;
+    vm->dz_cc[sl].funcs = p->func_count;
+    vm->dz_cc[sl].inherits = p->inherit_count;
+    vm->dz_cc[sl].fidx = fidx;
+    return fidx;
+}
+
+/* bless into a class that has a DESTROY (or, with FORCE, any object: a
+ * container that had a tracked value stored into it): its death is an
+ * event from now on */
+static void vm_dz_track_h(VM *vm, VMObjHeader *h) {
+    if (!vm->dz_on) return;
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1) || h->gc_immortal || (h->d_flags & VM_DZ_TRACK)) return;
+    h->d_flags |= VM_DZ_TRACK;
+    if (h->d_own == 0) { if (!(h->d_flags & (VM_DZ_INZ | VM_DZ_HOMED))) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0); }
+    else if (h->d_own != VM_DZ_PINNED) vm_dz_taint_up(vm, h);
+}
+static void vm_dz_track(VM *vm, VMValue v) {
+    if (!vm->dz_on || !VM_IS_PTR(v)) return;
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1) || h->gc_immortal || (h->d_flags & VM_DZ_TRACK)) return;
+    if (!g_vm_dz_force) {
+        const char *cname = vm_obj_class_name(v);
+        if (!cname || vm_dz_destroy_of(vm, cname) < 0) return;
+    }
+    h->d_flags |= VM_DZ_TRACK;
+    if (h->d_own == 0) { if (!(h->d_flags & (VM_DZ_INZ | VM_DZ_HOMED))) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0); }
+    else if (h->d_own != VM_DZ_PINNED) vm_dz_taint_up(vm, h);
+}
+
+static void vm_dz_track_any(VMValue v) { if (g_dz_vm) vm_dz_track(g_dz_vm, v); }
+static void vm_dz_forget(VMObjHeader *h);
+static void vm_dz_dec_s(VMValue v);
+/* The collector is about to free every object on DEAD (linked through
+ * gc_next; none is freed yet). The lists must forget them. A tracked
+ * container among them that never went through vm_dz_kill (part of a
+ * cycle, say) still counts as an owner of what it holds: give those
+ * references back, so a survivor is destroyed when its real last
+ * reference goes. (An untracked dead container is not looked at: it never
+ * held a tracked value, and looking would cost every collection.) */
+static void vm_dz_sweeping(VMObjHeader *dead) {
+    int give = 0;
+    for (VMObjHeader *o = dead; o; o = o->gc_next) {
+        if (__builtin_expect(o->d_flags != 0, 0)) {
+            if (o->d_flags & (VM_DZ_INZ | VM_DZ_HOMED)) vm_dz_forget(o);
+            if ((o->d_flags & (VM_DZ_TRACK | VM_DZ_GONE)) == VM_DZ_TRACK) give = 1;
+        }
+    }
+    if (!give || !g_vm_dz) return;
+    for (VMObjHeader *o = dead; o; o = o->gc_next) o->d_flags |= VM_DZ_STK;    /* here: "being freed" */
+#define VM_DZ_GIVE(V) do { VMValue gv_ = (V); \
+        if (VM_IS_PTR(gv_) && !(((VMObjHeader*)VM_TO_PTR(gv_))->d_flags & VM_DZ_STK)) vm_dz_dec_s(gv_); } while (0)
+    for (VMObjHeader *o = dead; o; o = o->gc_next) {
+        if ((o->d_flags & (VM_DZ_TRACK | VM_DZ_GONE)) != VM_DZ_TRACK) continue;
+        switch (o->obj_type) {
+        case VM_OBJ_ARRAY: {
+            VMArray *a = (VMArray*)o;
+            for (int i = 0; i < a->size; i++) VM_DZ_GIVE(a->items[i]);
+            break;
+        }
+        case VM_OBJ_HASH: {
+            VMHash *hh = (VMHash*)o;
+            for (int i = 0; i < hh->capacity; i++)
+                if (hh->entries[i].occupied == 1) VM_DZ_GIVE(hh->entries[i].value);
+            break;
+        }
+        case VM_OBJ_CLOSURE: {
+            VMClosure *c = (VMClosure*)o;
+            for (int i = 0; i < c->capture_count; i++) VM_DZ_GIVE(c->captures[i]);
+            break;
+        }
+        case VM_OBJ_CELL: VM_DZ_GIVE(((VMCell*)o)->val); break;
+        case VM_OBJ_SREF: VM_DZ_GIVE(((VMScalarRef*)o)->cell); break;
+        default: break;
+        }
+    }
+#undef VM_DZ_GIVE
+}
+
+/* the collector is freeing H */
+static void vm_dz_forget(VMObjHeader *h) {
+    VM *vm = g_dz_vm;
+    if (!vm) return;
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < vm->dz_un_n; i++) if (vm->dz_un[i].h != h) vm->dz_un[w++] = vm->dz_un[i];
+    vm->dz_un_n = w;
+    w = 0;
+    for (uint32_t i = 0; i < vm->dz_hm_n; i++) if (vm->dz_hm[i].h != h) vm->dz_hm[w++] = vm->dz_hm[i];
+    vm->dz_hm_n = w;
+    h->d_flags &= (uint8_t)~(VM_DZ_INZ | VM_DZ_HOMED);
+    if (!vm->dz_busy) vm_dz_lim_update(vm);
+}
+static void vm_dz_swapped_s(void *a, void *b) {
+    if (!g_dz_vm) return;
+    vm_dz_track_h(g_dz_vm, (VMObjHeader*)a);
+    vm_dz_track_h(g_dz_vm, (VMObjHeader*)b);
+}
+
+static __attribute__((noinline)) void vm_dz_inc_s(VMValue v) {
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1)) return;
+    h->d_flags |= (h->d_flags & VM_DZ_OWNED) ? VM_DZ_MULTI : VM_DZ_OWNED;
+    if (h->d_own != VM_DZ_PINNED) h->d_own++;
+}
+
+/* A tag of a container's address, kept in what it holds (VMArray.d_ptag,
+ * VMHash.d_ptag): when a container that is already inside another one
+ * becomes tracked, the one holding it is looked for on the stack by this
+ * tag and becomes tracked too (vm_dz_taint_up). Never 0. */
+static inline uint32_t vm_dz_ptag(const void *cont) {
+    uint32_t t = (uint32_t)((uintptr_t)cont >> 4);
+    return t ? t : 1;
+}
+
+/* C has just become tracked while a heap slot holds it. If nothing knows
+ * about the container holding it, C's death would go unnoticed when that
+ * one dies (`$self->{items} = []; ...; push(@{$self->{items}}, $obj)`:
+ * the array is marked when the object goes in, $self is not). The holder
+ * is usually on the stack right now ($self, the variable being filled):
+ * find it there by its tag and mark it, then its holder, and so on. Only
+ * objects found on the stack are touched, so a stale tag is harmless; a
+ * tag that happens to match another container only makes that one
+ * tracked, which costs time, nothing else. A holder that is not on the
+ * stack is left alone: what it holds is then destroyed by the collector. */
+static __attribute__((noinline)) void vm_dz_taint_up(VM *vm, VMObjHeader *c) {
+    for (int level = 0; level < 16; level++) {
+        uint32_t tag;
+        if (c->obj_type == VM_OBJ_ARRAY) tag = ((VMArray*)c)->d_ptag;
+        else if (c->obj_type == VM_OBJ_HASH) tag = ((VMHash*)c)->d_ptag;
+        else return;
+        if (!tag) return;
+        size_t top = vm->stack_top;
+        if (vm->frame_count) {
+            VMFrame *tf = &vm->frames[vm->frame_count - 1];
+            if (tf->chunk) {
+                size_t fend = tf->local_base + (size_t)(tf->chunk->local_count + 1);
+                if (fend > vm->stack_cap) fend = vm->stack_cap;
+                if (fend > top) top = fend;
+            }
+        }
+        VMObjHeader *p = NULL;
+        const VMValue *st = vm->stack;
+        for (size_t i = top; i-- > 0; ) {
+            VMValue v = st[i];
+            if ((uint32_t)(v >> 4) == tag && VM_IS_PTR(v) && vm_dz_ptag(VM_TO_PTR(v)) == tag) {
+                VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+                if (h != c && (h->obj_type == VM_OBJ_ARRAY || h->obj_type == VM_OBJ_HASH)) { p = h; break; }
+            }
+        }
+        if (!p || (p->d_flags & (VM_DZ_TRACK | VM_DZ_GONE)) || p->gc_immortal) return;
+        p->d_flags |= VM_DZ_TRACK;
+        if (p->d_own == 0) {
+            if (!(p->d_flags & (VM_DZ_INZ | VM_DZ_HOMED))) {
+                vm_dz_un_push(vm, p, VM_DZ_NOHOME, 0);
+            }
+            return;
+        }
+        c = p;
+    }
+}
+
+static __attribute__((noinline)) void vm_dz_put_s(void *cont, VMValue v) {
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1)) return;
+    h->d_flags |= (h->d_flags & VM_DZ_OWNED) ? VM_DZ_MULTI : VM_DZ_OWNED;
+    if (h->d_own != VM_DZ_PINNED) h->d_own++;
+    if (h->obj_type == VM_OBJ_ARRAY) ((VMArray*)h)->d_ptag = vm_dz_ptag(cont);
+    else if (h->obj_type == VM_OBJ_HASH) ((VMHash*)h)->d_ptag = vm_dz_ptag(cont);
+    VMObjHeader *c = (VMObjHeader*)cont;
+    if ((h->d_flags & VM_DZ_TRACK) && !(c->d_flags & VM_DZ_TRACK) && !c->gc_immortal) {
+        c->d_flags |= VM_DZ_TRACK;
+        if (!g_dz_vm || (c->d_flags & VM_DZ_GONE)) return;
+        if (c->d_own == 0) {
+            if (!(c->d_flags & (VM_DZ_INZ | VM_DZ_HOMED))) vm_dz_un_push(g_dz_vm, c, VM_DZ_NOHOME, 0);
+        } else if (c->d_own != VM_DZ_PINNED) {
+            vm_dz_taint_up(g_dz_vm, c);
+        }
+    }
+}
+
+static int g_dz_cascade = 0;   /* releasing a dead container: every child that reaches 0 is looked at */
+#ifdef VM_DZ_VERIFY
+static void vm_dz_fail(const char *what, VMObjHeader *h);
+#endif
+
+static __attribute__((noinline)) void vm_dz_dec_s(VMValue v) {
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1)) return;
+    if (h->d_own == VM_DZ_PINNED) return;
+    if (h->d_own == 0) {
+#ifdef VM_DZ_VERIFY
+        vm_dz_fail("count below zero", h);
+#endif
+        return;
+    }
+    if (--h->d_own == 0 && g_dz_vm &&
+        ((h->d_flags & VM_DZ_TRACK) || g_dz_cascade) &&
+        !(h->d_flags & (VM_DZ_INZ | VM_DZ_GONE)) && !h->gc_immortal) {
+        VM *vm = g_dz_vm;
+        if (h->d_flags & VM_DZ_HOMED) {
+            /* the last heap reference went: is it still in its slot? (a
+             * slot can change without an event, e.g. when a closure boxes
+             * the variable) */
+            uint32_t i1 = vm_dz_hm_find(vm, h);
+            if (i1 && vm->dz_hm[i1 - 1].home < vm->stack_cap && vm->stack[vm->dz_hm[i1 - 1].home] == VM_MAKE_PTR(h)) return;
+            if (i1) vm_dz_hm_remove(vm, i1); else h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+        }
+        if (g_dz_cascade) {
+            /* a child of a container that just died: vm_dz_kill looks at it next */
+            if (vm->dz_work_n >= vm->dz_work_cap) {
+                vm->dz_work_cap = vm->dz_work_cap ? vm->dz_work_cap * 2 : 64;
+                vm->dz_work = realloc(vm->dz_work, vm->dz_work_cap * sizeof(VMObjHeader*));
+            }
+            vm->dz_work[vm->dz_work_n++] = h;
+            return;
+        }
+        vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+    }
+}
+
+/* Never destroyed directly: something the scan cannot see may hold it. */
+static void vm_dz_pin(VMValue v) {
+    if (!g_vm_dz || !VM_IS_PTR(v)) return;
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if ((VM_DZ_TYPES >> h->obj_type) & 1) { h->d_own = VM_DZ_PINNED; h->d_flags |= VM_DZ_OWNED | VM_DZ_MULTI; }
+}
+
+/* Give back the heap references a dead container holds. The same edges as
+ * the marker's switch (vm_gc_mark_all); the ones not listed here (tied_obj,
+ * bound_arg, elem_cont, mem_sref) pin their target when stored. */
+static void vm_dz_release(VMObjHeader *h) {
+    h->d_flags |= VM_DZ_GONE;
+    g_dz_cascade++;
+    switch (h->obj_type) {
+    case VM_OBJ_ARRAY: {
+        VMArray *a = (VMArray*)h;
+        for (int i = 0; i < a->size; i++) vm_dz_dec(a->items[i]);
+        break;
+    }
+    case VM_OBJ_HASH: {
+        VMHash *hh = (VMHash*)h;
+        /* entries are appended: none past `used` */
+        int lim = (hh->used >= 0 && hh->used < hh->capacity) ? hh->used : hh->capacity;
+        for (int i = 0; i < lim; i++)
+            if (hh->entries[i].occupied == 1) vm_dz_dec(hh->entries[i].value);
+        break;
+    }
+    case VM_OBJ_CLOSURE: {
+        VMClosure *c = (VMClosure*)h;
+        for (int i = 0; i < c->capture_count; i++) vm_dz_dec(c->captures[i]);
+        break;
+    }
+    case VM_OBJ_CELL: vm_dz_dec(((VMCell*)h)->val); break;
+    case VM_OBJ_SREF: vm_dz_dec(((VMScalarRef*)h)->cell); break;
+    default: break;
+    }
+    g_dz_cascade--;
+}
+
+#ifdef VM_DZ_VERIFY
+static void vm_dz_fail(const char *what, VMObjHeader *h) {
+    const char *cn = h ? vm_obj_class_name(VM_MAKE_PTR(h)) : NULL;
+    fprintf(stderr, "VM_DZ_VERIFY: %s (object type %d, class %s, d_own %d, flags 0x%x)\n",
+            what, h ? (int)h->obj_type : -1, cn ? cn : "-", h ? (int)h->d_own : -1, h ? (unsigned)h->d_flags : 0u);
+    fflush(stderr);
+    abort();
+}
+
+/* Every heap edge the marker follows, counted per target, against d_own.
+ * A stored count below the true one is the unsafe direction and aborts;
+ * one above it only makes a DESTROY late and is counted. */
+typedef struct { VMObjHeader *h; uint32_t n; } VMDzAud;
+static VMDzAud *g_dz_aud = NULL;
+static size_t g_dz_aud_cap = 0;
+static uint64_t g_dz_aud_over = 0, g_dz_aud_runs = 0;
+static void vm_dz_aud_add(VMValue v, int pinned_edge) {
+    if (!VM_IS_PTR(v)) return;
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1)) return;
+    if (pinned_edge) {
+        if (h->d_own != VM_DZ_PINNED && !h->gc_immortal) vm_dz_fail("unpinned target of an uncounted edge", h);
+        return;
+    }
+    size_t m = g_dz_aud_cap - 1, i = ((uintptr_t)h >> 4) & m;
+    while (g_dz_aud[i].h && g_dz_aud[i].h != h) i = (i + 1) & m;
+    g_dz_aud[i].h = h;
+    g_dz_aud[i].n++;
+}
+static void vm_dz_audit(VM *vm) {
+    size_t nobj = 0;
+    for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) nobj++;
+    size_t cap = 64;
+    while (cap < nobj * 2 + 16) cap <<= 1;
+    free(g_dz_aud);
+    g_dz_aud = calloc(cap, sizeof(VMDzAud));
+    g_dz_aud_cap = cap;
+    g_dz_aud_runs++;
+    for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) {
+        if (o->d_flags & VM_DZ_GONE) continue;
+        switch (o->obj_type) {
+        case VM_OBJ_ARRAY: {
+            VMArray *a = (VMArray*)o;
+            vm_dz_aud_add(a->tied_obj, 1);
+            for (int i = 0; i < a->size; i++) vm_dz_aud_add(a->items[i], 0);
+            break;
+        }
+        case VM_OBJ_HASH: {
+            VMHash *hh = (VMHash*)o;
+            vm_dz_aud_add(hh->tied_obj, 1);
+            vm_dz_aud_add(hh->tied_last_key, 1);
+            for (int i = 0; i < hh->capacity; i++)
+                if (hh->entries[i].occupied == 1) vm_dz_aud_add(hh->entries[i].value, 0);
+            break;
+        }
+        case VM_OBJ_CLOSURE: {
+            VMClosure *c = (VMClosure*)o;
+            if (c->has_bound_arg) vm_dz_aud_add(c->bound_arg, 1);
+            for (int i = 0; i < c->capture_count; i++) vm_dz_aud_add(c->captures[i], 0);
+            break;
+        }
+        case VM_OBJ_CELL: vm_dz_aud_add(((VMCell*)o)->val, 0); break;
+        case VM_OBJ_SREF: {
+            VMScalarRef *sr = (VMScalarRef*)o;
+            vm_dz_aud_add(sr->cell, 0);
+            if (sr->elem_mode) vm_dz_aud_add(sr->elem_cont, 1);
+            break;
+        }
+        case VM_OBJ_TIED_SCALAR: vm_dz_aud_add(((VMTiedScalar*)o)->tied_obj, 1); break;
+        case VM_OBJ_FILEHANDLE: vm_dz_aud_add(((VMFileHandle*)o)->mem_sref, 1); break;
+        default: break;
+        }
+    }
+    for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) {
+        if (!((VM_DZ_TYPES >> o->obj_type) & 1) || o->d_own == VM_DZ_PINNED) continue;
+        size_t m = g_dz_aud_cap - 1, i = ((uintptr_t)o >> 4) & m;
+        while (g_dz_aud[i].h && g_dz_aud[i].h != o) i = (i + 1) & m;
+        uint32_t t = g_dz_aud[i].h ? g_dz_aud[i].n : 0;
+        if (o->d_own < t && t < VM_DZ_PINNED) {
+            fprintf(stderr, "VM_DZ_VERIFY: true heap references %u\n", t);
+            vm_dz_fail("count below the heap's", o);
+        }
+        if (o->d_own > t) {
+            g_dz_aud_over++;
+#ifdef VM_DZ_TRACE
+            fprintf(stderr, "[dz audit: count %d above the heap's %u: type %d flags 0x%x class %s]\n", (int)o->d_own, t, (int)o->obj_type,
+                    (unsigned)o->d_flags, vm_obj_class_name(VM_MAKE_PTR(o)) ? vm_obj_class_name(VM_MAKE_PTR(o)) : "-");
+#endif
+        }
+    }
+}
+#endif
+
+static inline void vm_dz_stk_val(VM *vm, VMValue v) {
+    if (!VM_IS_PTR(v)) return;
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if (!((VM_DZ_TYPES >> h->obj_type) & 1) || (h->d_flags & VM_DZ_STK)) return;
+    h->d_flags |= VM_DZ_STK;
+    if (vm->dz_stk_n >= vm->dz_stk_cap) {
+        vm->dz_stk_cap = vm->dz_stk_cap ? vm->dz_stk_cap * 2 : 64;
+        vm->dz_stk = realloc(vm->dz_stk, vm->dz_stk_cap * sizeof(VMObjHeader*));
+    }
+    vm->dz_stk[vm->dz_stk_n++] = h;
+}
+/* Flag every container the stack or a VM register refers to (VM_DZ_STK),
+ * once per poll: the children of a dying container are checked against it.
+ * Valid until the poll ends: a DESTROY runs above the stack as it is now
+ * and cannot change what is below. */
+static __attribute__((noinline)) void vm_dz_mark_stack(VM *vm) {
+    size_t top = vm->stack_top;
+    for (size_t k = 0; k < vm->frame_count; k++) {
+        VMFrame *f = &vm->frames[k];
+        if (f->closure) vm_dz_stk_val(vm, VM_MAKE_PTR(f->closure));
+        if (k + 1 == vm->frame_count && f->chunk) {
+            size_t fend = f->local_base + (size_t)(f->chunk->local_count + 1);
+            if (fend > vm->stack_cap) fend = vm->stack_cap;
+            if (fend > top) top = fend;
+        }
+    }
+    for (size_t i = 0; i < top; i++) vm_dz_stk_val(vm, vm->stack[i]);
+    for (int i = 0; i < vm->global_save_count; i++) {
+        vm_dz_stk_val(vm, vm->global_saves[i].saved_value);
+        if (vm->global_saves[i].is_hash_elem && vm->global_saves[i].hash)
+            vm_dz_stk_val(vm, VM_MAKE_PTR(vm->global_saves[i].hash));
+    }
+    vm_dz_stk_val(vm, vm->current_exception);
+    vm_dz_stk_val(vm, vm->pending_exc);
+    vm_dz_stk_val(vm, vm->default_fh);
+}
+
+/* H is unreferenced: run its DESTROY, then give back what it holds; a
+ * child that this leaves unreferenced dies next, before H's siblings
+ * (depth first, the order compiled code releases in).
+ * BLO: VM_DZ_NOBOUND when H has been in a heap slot at some time. Otherwise
+ * the lowest stack index H's children can be at: a child whose only holder
+ * ever was H (no VM_DZ_MULTI) can be reached only through H, so only by the
+ * frames H has EVER been in (VMDzEnt.fev: a frame may keep the child after
+ * it passed H on and dropped it) and the slot a result just went to. Such
+ * a child is looked for from BLO up; any other child on the whole stack. */
+#define VM_DZ_NOBOUND ((size_t)-1)
+static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
+    size_t base = vm->dz_work_n;
+    if (vm->dz_work_n >= vm->dz_work_cap) {
+        vm->dz_work_cap = vm->dz_work_cap ? vm->dz_work_cap * 2 : 64;
+        vm->dz_work = realloc(vm->dz_work, vm->dz_work_cap * sizeof(VMObjHeader*));
+    }
+    /* bit 0 of a work item: "reached only through single-holder containers
+     * from a root that was never in a heap slot" */
+    vm->dz_work[vm->dz_work_n++] = (VMObjHeader*)((uintptr_t)h0 | (blo != VM_DZ_NOBOUND ? 1u : 0u));
+    int first = 1;
+    while (vm->dz_work_n > base) {
+        uintptr_t item = (uintptr_t)vm->dz_work[--vm->dz_work_n];
+        VMObjHeader *h = (VMObjHeader*)(item & ~(uintptr_t)1);
+        int bnd = (int)(item & 1);
+        if (h->d_own || (h->d_flags & (VM_DZ_GONE | VM_DZ_INZ | VM_DZ_HOMED)) || h->gc_immortal) { first = 0; continue; }
+        if (!first) {
+            /* a child: alive if the stack still refers to it */
+            int on;
+            if (bnd) {
+                on = vm_dz_on_stack_lo(vm, h, blo);
+            } else if (!*stk_marked && vm->dz_child_scans < 8) {
+                /* the first few are looked for one at a time (a compare
+                 * per slot); after that every container the stack refers
+                 * to is flagged once */
+                vm->dz_child_scans++;
+                on = vm_dz_on_stack_lo(vm, h, 0);
+            } else {
+                if (!*stk_marked) { vm_dz_mark_stack(vm); *stk_marked = 1; }
+                on = (h->d_flags & VM_DZ_STK) != 0;
+            }
+            if (on) {
+                if (h->d_flags & VM_DZ_TRACK) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+                continue;
+            }
+            if ((h->obj_type == VM_OBJ_SREF && vm->has_weakrefs) ||
+                h == (VMObjHeader*)vm->globals || h == (VMObjHeader*)vm->topic_globals || h == (VMObjHeader*)vm->argv) continue;
+        }
+        first = 0;
+        if (vm->has_pending_exc) {
+            /* a DESTROY threw: this one waits for the next poll */
+            if (h->d_flags & VM_DZ_TRACK) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+            continue;
+        }
+#ifdef VM_DZ_VERIFY
+        {
+            pthread_mutex_lock(&vm->globals_mutex);
+            vm_gc_mark_all(vm);
+            pthread_mutex_unlock(&vm->globals_mutex);
+            int reach = h->gc_marked;
+            for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) o->gc_marked = 0;
+            if (reach) vm_dz_fail("destroying an object that is still reachable", h);
+            if (g_vm_dz && (g_dz_aud_runs < 200 || (vm->dz_stat_deaths & 63) == 0)) vm_dz_audit(vm);
+        }
+#endif
+        vm->dz_stat_deaths++;
+        if (!h->gc_finalized && h->obj_type != VM_OBJ_CELL) {
+            const char *cname = vm_obj_class_name(VM_MAKE_PTR(h));
+            int dfidx = cname ? vm_dz_destroy_of(vm, cname) : -1;
+            if (dfidx >= 0) {
+                h->gc_finalized = 1;
+                /* an exception from DESTROY goes to the code that dropped
+                 * the object, as in compiled code */
+                if (__builtin_expect(vm->has_exception || vm->has_pending_exc, 0)) {
+                    VMFinalizerItem it;
+                    it.obj = h;
+                    it.dfidx = dfidx;
+                    vm_run_destroy_batch_ex(vm, &it, 1, 1);
+                } else {
+                    /* vm_run_destroy_batch_ex for one object with nothing pending */
+                    int saved_trap = vm->trap_uncaught;
+                    uint8_t saved_ctx = vm->pending_call_context;
+                    size_t saved_sp = vm->stack_top;
+                    int saved_exc_top = vm->exc_top;
+                    VMValue self_val = VM_MAKE_PTR(h);
+                    vm->gc_pause++;
+                    vm->trap_uncaught = 1;
+                    vm->pending_call_context = 0;
+                    vm_execute_call(vm, dfidx, &self_val, 1);
+                    if (__builtin_expect(vm->has_exception, 0)) { vm->has_exception = 0; vm->current_exception = VM_UNDEF_VAL; }
+                    vm->stack_top = saved_sp;
+                    vm->exc_top = saved_exc_top;
+                    vm->trap_uncaught = saved_trap;
+                    vm->pending_call_context = saved_ctx;
+                    vm->gc_pause--;
+                }
+                if (h->d_own) {
+                    /* DESTROY stored it somewhere: it lives on, and is
+                     * destroyed again when that reference goes (as compiled) */
+                    h->gc_finalized = 0;
+                    continue;
+                }
+            }
+        }
+        size_t w0 = vm->dz_work_n;
+        vm_dz_release(h);
+        /* children were appended in order; the stack pops the last first */
+        for (size_t a = w0, b = vm->dz_work_n; a + 1 < b; a++, b--) {
+            VMObjHeader *t = vm->dz_work[a]; vm->dz_work[a] = vm->dz_work[b - 1]; vm->dz_work[b - 1] = t;
+        }
+        if (bnd) {
+            for (size_t a = w0; a < vm->dz_work_n; a++)
+                if (!(vm->dz_work[a]->d_flags & VM_DZ_MULTI))
+                    vm->dz_work[a] = (VMObjHeader*)((uintptr_t)vm->dz_work[a] | 1u);
+        }
+    }
+}
+
+/* Does a stack slot at index LO or above, a frame's closure field or a VM
+ * register refer to H? */
+static int vm_dz_on_stack_lo(VM *vm, VMObjHeader *h, size_t lo) {
+    VMValue c = VM_MAKE_PTR(h);
+    size_t top = vm->stack_top;
+    if (lo == VM_DZ_NOBOUND) lo = 0;
+    if (vm->frame_count) {
+        VMFrame *tf = &vm->frames[vm->frame_count - 1];
+        if (tf->chunk) {
+            size_t fend = tf->local_base + (size_t)(tf->chunk->local_count + 1);
+            if (fend > vm->stack_cap) fend = vm->stack_cap;
+            if (fend > top) top = fend;
+        }
+    }
+    const VMValue *st = vm->stack;
+    for (size_t i = top; i-- > lo; ) if (st[i] == c) return 1;
+    if (h->obj_type == VM_OBJ_CLOSURE) {
+        for (size_t k = 0; k < vm->frame_count; k++) if ((VMObjHeader*)vm->frames[k].closure == h) return 1;
+    }
+    for (int i = 0; i < vm->global_save_count; i++) {
+        if (vm->global_saves[i].saved_value == c) return 1;
+        if (vm->global_saves[i].is_hash_elem && (VMObjHeader*)vm->global_saves[i].hash == h) return 1;
+    }
+    return vm->current_exception == c || vm->pending_exc == c || vm->default_fh == c;
+}
+
+static inline void vm_dz_stk_done(VM *vm, int stk_marked) {
+    if (stk_marked) {
+        for (size_t i = 0; i < vm->dz_stk_n; i++) vm->dz_stk[i]->d_flags &= (uint8_t)~VM_DZ_STK;
+        vm->dz_stk_n = 0;
+    }
+}
+
+/* Is H held by something that is not a stack slot: a VM register, a saved
+ * `local` value, a frame's closure field? */
+static int vm_dz_in_register(VM *vm, VMObjHeader *h) {
+    VMValue c = VM_MAKE_PTR(h);
+    if (vm->current_exception == c || vm->pending_exc == c || vm->default_fh == c) return 1;
+    for (int gi = 0; gi < vm->global_save_count; gi++) {
+        if (vm->global_saves[gi].saved_value == c) return 1;
+        if (vm->global_saves[gi].is_hash_elem && (VMObjHeader*)vm->global_saves[gi].hash == h) return 1;
+    }
+    if (h->obj_type == VM_OBJ_CLOSURE)
+        for (size_t k = 0; k < vm->frame_count; k++) if ((VMObjHeader*)vm->frames[k].closure == h) return 1;
+    return 0;
+}
+
+/* Destroy every tracked object that nothing refers to any more. The caller
+ * has written vm->stack_top and the frame's ip, and must reload its cached
+ * stack pointers and check has_pending_exc afterwards (a DESTROY ran).
+ *
+ * Keeping the scans short. Looking at the whole stack for every death
+ * makes deep recursion quadratic, so the scan for an object WITHOUT
+ * VM_DZ_OWNED (no heap slot ever held it) is bounded from below:
+ *   - Such an object gets onto another frame's part of the stack in three
+ *     ways only: upward as an argument, downward as a result or as a thrown
+ *     value. Every downward move goes through vm_dz_return /
+ *     vm_dz_frames_gone while the object is on a list.
+ *   - A dz_un entry carries `flo`, the start of a frame: no slot below it
+ *     holds the object. It starts at the frame that allocated the object
+ *     (OP_DZ_FRESH; 0 = unknown, the whole stack) and is lowered to the
+ *     caller's frame when a frame ends.
+ *   - The scan runs upward from `flo` and takes the FIRST slot it finds,
+ *     which is in the lowest frame holding the object. If that is a local
+ *     slot it becomes the object's home (dz_hm), and from then on only
+ *     that slot matters: copies in frames further up (arguments passed
+ *     on, even after a frame in between dropped its own copy) can come
+ *     and go. When the home goes, what is left is in the home's frame
+ *     (the running one: a suspended frame changes nothing) or nowhere;
+ *     when that frame returns, only its result can still be the object.
+ *   - Bounds are frames, not slots: the running function copies values
+ *     between its own slots without the VM noticing.
+ * An object WITH VM_DZ_OWNED is looked for everywhere, and its home is just
+ * one of its slots. */
+#define VM_DZ_SMALL 4
+static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
+    if (vm->dz_busy || vm->exec_base != 0 || vm->gc_pause != 0 || !vm->dz_on) return;
+    if (__builtin_expect(g_dz_dead, 0)) { vm_dz_off(); return; }
+    size_t top = vm->stack_top;        /* end of the live stack: operands, and the running frame's locals */
+    size_t tlb = 0, tle = 0;           /* the running frame's local slots */
+    if (vm->frame_count) {
+        VMFrame *tf = &vm->frames[vm->frame_count - 1];
+        if (tf->chunk) {
+            tlb = tf->local_base;
+            tle = tlb + (size_t)(tf->chunk->local_count + 1);
+            if (tle > vm->stack_cap) tle = vm->stack_cap;
+            if (tle > top) top = tle;
+        }
+    }
+    if (vm->dz_un_n == 1) {
+        /* the usual case: one object, made by the running function (or
+         * returned to it) and now in one of its variables */
+        VMDzEnt *e = &vm->dz_un[0];
+        VMObjHeader *h = e->h;
+        if (h->d_own == 0 && !(h->d_flags & (VM_DZ_GONE | VM_DZ_OWNED)) && !h->gc_immortal && e->flo >= tlb && tle > tlb) {
+            const VMValue *st = vm->stack;
+            VMValue c = VM_MAKE_PTR(h);
+            for (size_t i = e->flo; i < top; i++) {
+                if (st[i] == c) {
+                    if (i >= tle) break;          /* an operand: the general path keeps it */
+                    h->d_flags &= (uint8_t)~VM_DZ_INZ;
+                    vm->dz_un_n = 0;
+                    vm_dz_hm_insert(vm, h, i, e->fev);
+                    vm_dz_lim_update(vm);
+                    return;
+                }
+            }
+        }
+    }
+    vm->dz_busy = 1;
+    vm->dz_stat_polls++;
+    vm->dz_child_scans = 0;
+    int stk_marked = 0;
+    while (vm->dz_un_n) {
+        /* 1: drop the entries that are held again, keep the ones still in
+         * the slot they were last seen in; up to VM_DZ_SMALL of the rest
+         * are looked for now, more in the next round */
+        uint32_t n = vm->dz_un_n, w = 0, need = 0;
+        int more = 0;
+        uint32_t ce[VM_DZ_SMALL];
+        VMValue cv[VM_DZ_SMALL];
+        size_t cidx[VM_DZ_SMALL];
+        size_t clo[VM_DZ_SMALL];
+        size_t lo = top;
+        for (uint32_t i = 0; i < n; i++) {
+            VMDzEnt e = vm->dz_un[i];
+            VMObjHeader *h = e.h;
+            /* (a scalar reference in a program with weak references is the
+             * collector's: it keeps one alive while its variable lives) */
+            if (h->d_own || (h->d_flags & VM_DZ_GONE) || h->gc_immortal ||
+                (h->obj_type == VM_OBJ_SREF && vm->has_weakrefs) ||
+                h == (VMObjHeader*)vm->globals || h == (VMObjHeader*)vm->topic_globals || h == (VMObjHeader*)vm->argv) {
+                h->d_flags &= (uint8_t)~VM_DZ_INZ;
+                continue;
+            }
+            if (e.home != VM_DZ_NOHOME && e.home < vm->stack_top && vm->stack[e.home] == VM_MAKE_PTR(h) &&
+                !(e.home >= tlb && e.home < tle)) {
+                /* still in the operand slot it was last seen in. (When
+                 * that slot has become a variable of the running function,
+                 * an argument that is now a parameter, it is looked for
+                 * again below and gets a home.) */
+                vm->dz_un[w++] = e;
+                continue;
+            }
+            if (need == VM_DZ_SMALL) { more = 1; vm->dz_un[w++] = e; continue; }
+            size_t flo = (h->d_flags & VM_DZ_OWNED) ? 0 : e.flo;
+            if (flo < lo) lo = flo;
+            ce[need] = w;
+            cv[need] = VM_MAKE_PTR(h);
+            cidx[need] = VM_DZ_NOHOME;
+            clo[need] = (h->d_flags & VM_DZ_OWNED) ? 0 : e.fev;
+            e.home = VM_DZ_NOHOME;
+            vm->dz_un[w++] = e;
+            need++;
+        }
+        vm->dz_un_n = w;
+        if (!need) break;
+        vm->dz_stat_scans++;
+        /* 2: the stack from the lowest bound up; the first slot found for
+         * an object is the lowest one holding it */
+        uint32_t nfound = 0;
+        {
+            const VMValue *st = vm->stack;
+            VMValue c0 = cv[0], c1 = need > 1 ? cv[1] : cv[0], c2 = need > 2 ? cv[2] : cv[0], c3 = need > 3 ? cv[3] : cv[0];
+            for (size_t i = lo; i < top; i++) {
+                VMValue v_ = st[i];
+                if (__builtin_expect(v_ == c0 || v_ == c1 || v_ == c2 || v_ == c3, 0)) {
+                    for (uint32_t k = 0; k < need; k++)
+                        if (v_ == cv[k] && cidx[k] == VM_DZ_NOHOME) { cidx[k] = i; nfound++; }
+                    if (nfound == need) break;
+                }
+            }
+        }
+        /* 3: found in a local slot: that is its home. Found as an operand,
+         * or held only by a frame's closure field or a register: it stays.
+         * Not found: dead. */
+        n = vm->dz_un_n; w = 0;
+        uint32_t ndead = 0, ck = 0;
+        VMObjHeader *dead[VM_DZ_SMALL];
+        size_t dlo[VM_DZ_SMALL];
+        for (uint32_t i = 0; i < n; i++) {
+            VMDzEnt e = vm->dz_un[i];
+            VMObjHeader *h = e.h;
+            if (!(ck < need && ce[ck] == i)) { vm->dz_un[w++] = e; continue; }
+            size_t idx = cidx[ck];
+            if (idx == VM_DZ_NOHOME) {
+                if (vm_dz_in_register(vm, h)) {
+                    e.flo = 0;
+                    e.fev = 0;
+                    vm->dz_un[w++] = e;
+                } else {
+                    h->d_flags &= (uint8_t)~VM_DZ_INZ;
+                    dlo[ndead] = (h->d_flags & VM_DZ_OWNED) ? VM_DZ_NOBOUND : clo[ck];
+                    dead[ndead++] = h;
+                }
+            } else if (!(h->d_flags & VM_DZ_TRACK)) {
+                h->d_flags &= (uint8_t)~VM_DZ_INZ;
+            } else {
+                /* a local slot of some frame? */
+                int is_local = 0;
+                for (size_t k = vm->frame_count; k-- > 0; ) {
+                    VMFrame *f = &vm->frames[k];
+                    if (f->local_base <= idx) {
+                        is_local = f->chunk && idx < f->local_base + (size_t)(f->chunk->local_count + 1);
+                        break;
+                    }
+                }
+                if (is_local) {
+                    h->d_flags &= (uint8_t)~VM_DZ_INZ;
+                    vm_dz_hm_insert(vm, h, idx, e.fev);
+                } else {
+                    e.home = idx;
+                    if (!(h->d_flags & VM_DZ_OWNED)) e.flo = vm_dz_frame_base_of(vm, idx);
+                    if (e.fev > e.flo) e.fev = e.flo;
+                    vm->dz_un[w++] = e;
+                }
+            }
+            ck++;
+        }
+        vm->dz_un_n = w;
+#ifdef VM_DZ_TRACE
+        fprintf(stderr, "[dz poll: need %u found %u dead %u, un %u hm %u top %zu sp %zu lo %zu]\n", need, nfound, ndead, vm->dz_un_n, vm->dz_hm_n, top, vm->stack_top, lo);
+#endif
+        if (!ndead && !more) break;
+        for (uint32_t i = 0; i < ndead; i++) {
+            if (vm->has_pending_exc) {
+                /* a DESTROY threw: the rest wait for the next poll */
+                if (!(dead[i]->d_flags & (VM_DZ_INZ | VM_DZ_GONE)) && dead[i]->d_own == 0) vm_dz_un_push(vm, dead[i], VM_DZ_NOHOME, 0);
+                continue;
+            }
+            vm_dz_kill(vm, dead[i], &stk_marked, dlo[i]);
+        }
+        if (vm->has_pending_exc) break;
+    }
+    vm_dz_stk_done(vm, stk_marked);
+    vm_dz_lim_update(vm);
+    vm->dz_busy = 0;
+}
+
+/* OP_CLEAR_LOCALS / OP_RESET_LOCAL in a dz VM: the end of a scope. An
+ * object whose home is one of the slots, and that nothing above refers
+ * to, is destroyed here, last declared first (as compiled code leaves a
+ * scope). The caller has written vm->stack_top and the frame's ip and
+ * checks has_pending_exc afterwards. */
+static __attribute__((noinline)) void vm_dz_clear_locals(VM *vm, VMValue *locals, int from, int lim) {
+    int direct = vm->exec_base == 0 && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead;
+    size_t lbase = (size_t)(locals - vm->stack);
+    for (int s = lim - 1; s >= from; s--) {
+        VMValue old = locals[s];
+        locals[s] = VM_UNDEF_VAL;
+        if (!VM_IS_PTR(old)) continue;
+        VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(old);
+        if (!(h->d_flags & VM_DZ_HOMED)) continue;
+        size_t abs = lbase + (size_t)s;
+        /* (vm_dz_home_lost, without the detour through dz_un when the
+         * object can be destroyed right here) */
+        uint32_t i1 = vm_dz_hm_find(vm, h);
+        if (!i1) { h->d_flags &= (uint8_t)~VM_DZ_HOMED; continue; }
+        size_t home = vm->dz_hm[i1 - 1].home, fev = vm->dz_hm[i1 - 1].fev;
+        if (home != abs && home < vm->stack_cap && vm->stack[home] == old) continue;    /* not its home */
+        vm_dz_hm_remove(vm, i1);
+        if (h->d_own || (h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) continue;             /* a heap slot holds it */
+        size_t hfb = home == abs ? lbase : vm_dz_frame_base_of(vm, home);
+        if (!direct || vm->has_pending_exc || (h->d_flags & VM_DZ_OWNED) || h->gc_immortal ||
+            (h->obj_type == VM_OBJ_SREF && vm->has_weakrefs) ||
+            /* its home was in this frame: only the rest of this frame can still hold it */
+            vm_dz_on_stack_lo(vm, h, hfb)) {
+            vm_dz_un_push2(vm, h, VM_DZ_NOHOME, hfb, fev);        /* the next poll looks */
+            continue;
+        }
+        int stk_marked = 0;
+        vm_dz_lim_update(vm);            /* (the DESTROY's own frame must not look like it holds one) */
+        vm->dz_busy = 1;
+        vm->dz_child_scans = 0;
+        vm_dz_kill(vm, h, &stk_marked, fev < hfb ? fev : hfb);
+        vm_dz_stk_done(vm, stk_marked);
+        vm->dz_busy = 0;
+        locals = vm->stack + lbase;      /* a DESTROY may have grown the stack */
+    }
+    vm_dz_lim_update(vm);
+}
+
+/* A frame whose locals started at BASE has returned: it is popped and its
+ * result is on the caller's stack (vm->stack_top is set). The objects that
+ * had their home in it die here, last declared first, unless the result is
+ * one of them. The caller checks has_pending_exc afterwards. */
+static __attribute__((noinline)) void vm_dz_return(VM *vm, size_t base) {
+    if (!(vm->exec_base == 0 && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead && !vm->has_pending_exc) || vm->stack_top == 0) {
+        vm_dz_frames_gone_c(vm, base);
+        vm_dz_poll(vm);
+        return;
+    }
+    size_t ri = vm->stack_top - 1;           /* the result's slot */
+    VMValue res = vm->stack[ri];
+    size_t cb = vm->frame_count ? vm->frames[vm->frame_count - 1].local_base : 0;   /* the caller's frame */
+    /* whatever the frame held can now be in the caller's frame, not lower */
+    for (uint32_t i = 0; i < vm->dz_un_n; i++) {
+        if (vm->dz_un[i].flo > cb) vm->dz_un[i].flo = cb;
+        if (vm->dz_un[i].fev > cb) vm->dz_un[i].fev = cb;
+    }
+    while (vm->dz_hm_n > 0 && vm->dz_hm[vm->dz_hm_n - 1].home >= base) {
+        VMObjHeader *h = vm->dz_hm[--vm->dz_hm_n].h;
+        size_t fev = vm->dz_hm[vm->dz_hm_n].fev;
+        h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+        if (h->d_own || (h->d_flags & (VM_DZ_GONE | VM_DZ_INZ))) continue;
+        if ((h->d_flags & VM_DZ_OWNED) || h->gc_immortal || vm->has_pending_exc ||
+            (h->obj_type == VM_OBJ_SREF && vm->has_weakrefs)) {
+            vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+            continue;
+        }
+        /* never in a heap slot, and no frame below its home's held it:
+         * all that held it is gone with the frame, except the result */
+        if (res == VM_MAKE_PTR(h)) {
+            vm_dz_un_push2(vm, h, ri, cb, fev);
+            continue;
+        }
+        if (vm_dz_in_register(vm, h)) {
+            vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
+            continue;
+        }
+        vm_dz_lim_update(vm);      /* (the DESTROY's own frame must not look like it holds one) */
+        int stk_marked = 0;
+        vm->dz_busy = 1;
+        vm->dz_child_scans = 0;
+        /* what it held with no other holder can be wherever it has ever
+         * been, or in the result's slot */
+        vm_dz_kill(vm, h, &stk_marked, fev < ri ? fev : ri);
+        vm_dz_stk_done(vm, stk_marked);
+        vm->dz_busy = 0;
+    }
+    vm_dz_lim_update(vm);
+    if (vm->dz_un_n) {
+        /* the usual constructor: the one object made in that frame is the
+         * result, nothing to look for */
+        uint32_t ok = 0;
+        for (uint32_t i = 0; i < vm->dz_un_n; i++) {
+            VMDzEnt *e = &vm->dz_un[i];
+            if (e->h->d_own != 0 || (e->h->d_flags & VM_DZ_GONE)) break;
+            if (VM_MAKE_PTR(e->h) == res) {
+                e->home = ri;
+                ok++;
+            } else if (e->home != VM_DZ_NOHOME && e->home < vm->stack_top && vm->stack[e->home] == VM_MAKE_PTR(e->h)) {
+                ok++;
+            } else break;
+        }
+        if (ok != vm->dz_un_n) vm_dz_poll(vm);
+    }
+}
+
+/* OP_DZ_FRESH: V was allocated by the running call of the function (the
+ * compiler saw `bless(\%local, ...)` or a literal) and no heap slot has
+ * held it: no frame below this one can hold it. */
+static void vm_dz_fresh(VM *vm, VMValue v) {
+    if (!vm->dz_on || !VM_IS_PTR(v) || !vm->frame_count) return;
+    VMObjHeader *h = (VMObjHeader*)VM_TO_PTR(v);
+    if ((h->d_flags & (VM_DZ_INZ | VM_DZ_OWNED)) != VM_DZ_INZ) return;
+    size_t fb = vm->frames[vm->frame_count - 1].local_base;
+    for (uint32_t i = vm->dz_un_n; i-- > 0; )
+        if (vm->dz_un[i].h == h) { if (vm->dz_un[i].flo < fb) { vm->dz_un[i].flo = fb; vm->dz_un[i].fev = fb; } return; }
+}
+
+/* A closure or scalar reference was just made by the running function.
+ * These are followed from birth, blessed or not: they hold the cells of
+ * captured variables, and a cell may get an object with a DESTROY long
+ * after the closure took it. An unfollowed closure that died would then
+ * still count as the cell's holder. */
+static void vm_dz_track_new(VMObjHeader *h) {
+    VM *vm = g_dz_vm;
+    if (!vm || !vm->dz_on) return;
+    vm_dz_track_h(vm, h);
+    vm_dz_fresh(vm, VM_MAKE_PTR(h));
+}
+
+void vm_dz_enable(VM *vm) {
+    if (!vm || vm->is_worker_vm || g_dz_dead || g_dz_vm || !vm->program || !vm->program->dtor_mode) return;
+    if (g_vm_created != 1) return;       /* only the first VM of the process: its objects are counted from birth */
+    vm->dz_on = 1;
+    g_dz_vm = vm;
+    g_vm_dz = 1;
+    if (vm->globals) vm_dz_pin(VM_MAKE_PTR(vm->globals));
+}
+
+/* A second VM that shares objects (a thread, a green task): from here on
+ * the collector decides, as before. */
+static void vm_dz_off(void) {
+    g_dz_dead = 1;
+    g_vm_dz = 0;
+    if (g_dz_vm) {
+        VM *vm = g_dz_vm;
+        vm->dz_on = 0;
+        for (uint32_t i = 0; i < vm->dz_un_n; i++) vm->dz_un[i].h->d_flags &= (uint8_t)~VM_DZ_INZ;
+        for (uint32_t i = 0; i < vm->dz_hm_n; i++) vm->dz_hm[i].h->d_flags &= (uint8_t)~VM_DZ_HOMED;
+        vm->dz_un_n = 0;
+        vm->dz_hm_n = 0;
+        vm->dz_ret_lim = 0;
+        g_dz_vm = NULL;
+    }
+}
+
 static __attribute__((noinline)) void vm_worker_park(VM *vm) {
     VM *root = (vm && vm->is_worker_vm) ? vm->root_vm : NULL;
     if (!root) return;
@@ -2690,6 +3820,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
     pthread_mutex_unlock(&vm->gc_mutex);
     vm_gc_stw_end(vm, stw);
 
+    if (__builtin_expect(g_dz_vm != NULL, 0)) vm_dz_sweeping(dead_list);   /* (also after g_vm_dz went off: the lists live until vm_dz_off) */
     while (dead_list) {
         VMObjHeader *next = dead_list->gc_next;
         vm_gc_free_one(vm, dead_list);
@@ -2759,6 +3890,19 @@ static void vm_pools_free_all(VM *vm) {
 void vm_free(VM *vm) {
     if (!vm) return;
     if (__sync_sub_and_fetch(&vm->refcount, 1) > 0) return;
+    if (vm == g_dz_vm) {
+#ifdef VM_DZ_TRACE
+        for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) {
+            const char *cn = ((VM_DZ_TYPES >> o->obj_type) & 1) ? vm_obj_class_name(VM_MAKE_PTR(o)) : NULL;
+            if ((cn || (o->d_flags & VM_DZ_TRACK)) && !(o->d_flags & VM_DZ_GONE) && !o->gc_finalized)
+                fprintf(stderr, "[dz at exit: %p type %d class %s own %d flags 0x%x]\n", (void*)o, (int)o->obj_type, cn ? cn : "-", (int)o->d_own, (unsigned)o->d_flags);
+        }
+#endif
+#ifdef VM_DZ_VERIFY
+        if (g_vm_dz && vm->frame_count == 0 && vm->gc_pause == 0) vm_dz_audit(vm);
+#endif
+        vm_dz_off();
+    }
     free(vm->cur_package);
     vm->cur_package = NULL;
     if (!vm->is_worker_vm && vm->program && vm->gc_objects && vm->frame_count == 0 && vm->exec_base == 0 &&
@@ -4766,7 +5910,7 @@ static VMValue sv_to_vm_container(StradaValue *c, const char *cls, int depth) {
     if (c->type == STRADA_ARRAY) {
         StradaArray *av = c->value.av;
         VMArray *va = vm_array_new((int)(av ? av->size : 0) + 1);
-        if (cls) va->class_name = (char*)vm_cls_intern(cls);
+        if (cls) { va->class_name = (char*)vm_cls_intern(cls); vm_dz_track_any(VM_MAKE_PTR(va)); }
         vm_conv_put(&g_conv_s2v, c, (uintptr_t)VM_MAKE_PTR(va));
         if (av) {
             for (size_t i = 0; i < av->size; i++)
@@ -4776,7 +5920,7 @@ static VMValue sv_to_vm_container(StradaValue *c, const char *cls, int depth) {
     }
     StradaHash *hv = c->value.hv;
     VMHash *h = vm_hash_new(16);
-    if (cls) h->class_name = (char*)vm_cls_intern(cls);
+    if (cls) { h->class_name = (char*)vm_cls_intern(cls); vm_dz_track_any(VM_MAKE_PTR(h)); }
     vm_conv_put(&g_conv_s2v, c, (uintptr_t)VM_MAKE_PTR(h));
     if (hv && hv->entries) {
         /* entries[] is initialized only up to next_slot (the append
@@ -5022,6 +6166,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
         VMArray *na = vm_array_new(oa->cap > 8 ? oa->cap : 8);
         na->class_name = oa->class_name;
         VMValue out = VM_MAKE_PTR(na);
+        if (na->class_name) vm_dz_track_any(out);
         vm_clone_map_put(m, v, out);
         if (!VM_IS_UNDEF(oa->tied_obj) && vm) {
             VMArray *src = vm_materialize_array(vm, oa);
@@ -5048,6 +6193,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
                         ev = VM_AS_WEAKREF(ev)->target;
                     }
                     na->items[i] = vm_clone_val_rec(vm, ev, m, depth + 1);
+                    vm_dz_put(na, na->items[i]);
                     if (vm && vm->has_pending_exc) return out;
                 }
             }
@@ -5059,6 +6205,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
         VMHash *nh = vm_hash_new(oh->capacity > 16 ? oh->capacity : 16);
         nh->class_name = oh->class_name;
         VMValue out = VM_MAKE_PTR(nh);
+        if (nh->class_name) vm_dz_track_any(out);
         vm_clone_map_put(m, v, out);
         if (!VM_IS_UNDEF(oh->tied_obj) && vm) {
             int has_fk = 0;
@@ -5105,6 +6252,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
         VMCell *nc = vm_cell_alloc();
         nc->val = VM_UNDEF_VAL;
         nsr->cell = VM_MAKE_PTR(nc);
+        vm_dz_put(nsr, nsr->cell);
         VMValue out = VM_MAKE_PTR(nsr);
         vm_clone_map_put(m, v, out);
         VMValue tv = VM_UNDEF_VAL;
@@ -5116,6 +6264,7 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
             tv = sr->cell;
         }
         nc->val = vm_clone_val_rec(vm, tv, m, depth + 1);
+        vm_dz_put(nc, nc->val);
         return out;
     }
     case VM_OBJ_CELL:
@@ -5423,6 +6572,9 @@ static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots
         vm_gc_collect(vm);
         vm->stack_top = saved_sp;
     }
+    /* the target was destroyed at its last reference (vm_dz_kill): gone,
+     * though the collector has not freed it yet */
+    if (VM_IS_PTR(wr->target) && (((VMObjHeader*)VM_TO_PTR(wr->target))->d_flags & VM_DZ_GONE)) wr->target = VM_UNDEF_VAL;
     return wr->target;
 }
 
@@ -6808,7 +7960,7 @@ static void vm_sref_store_val(VM *vm, VMValue ref, VMValue newv) {
                 vm->gc_pause--;
             } else {
                 vm_temp_free(&old_cv);
-                VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                vm_dz_cell_set(sr->cell, vm_val_copy(newv));
                 vm_sref_elem_writeback(sr);
             }
         }
@@ -6820,7 +7972,7 @@ static void vm_sref_store_val(VM *vm, VMValue ref, VMValue newv) {
             vm->gc_pause--;
         } else {
             vm_temp_free(&old_cv);
-            VM_AS_CELL(ref)->val = vm_val_copy(newv);
+            vm_dz_cell_set(ref, vm_val_copy(newv));
         }
     } else if (VM_IS_PTR(ref) && VM_PTR_TYPE(ref) == VM_OBJ_NATIVE_SV) {
         VMNativeSV *nsv = (VMNativeSV *)VM_TO_PTR(ref);
@@ -7705,7 +8857,7 @@ static __attribute__((noinline)) VMValue vm_slow_load_local_ptr(VM *vm, VMValue 
     return v;
 }
 
-static __attribute__((noinline)) void vm_slow_store_local(VM *vm, uint16_t slot, VMValue old, VMValue newv) {
+static inline __attribute__((always_inline)) void vm_slow_store_local_il(VM *vm, uint16_t slot, VMValue old, VMValue newv, const int dz) {
     if (__builtin_expect(vm->has_weakrefs && VM_IS_PTR(newv) && VM_PTR_TYPE(newv) == VM_OBJ_WEAKREF, 0)) {
         newv = vm_unwrap_weak_gc(vm, newv, &old, 1);
         old = vm->stack[vm->frames[vm->frame_count - 1].local_base + slot];
@@ -7717,6 +8869,7 @@ static __attribute__((noinline)) void vm_slow_store_local(VM *vm, uint16_t slot,
             vm_tied_scalar_store(vm, old_cell_val, newv);
             return;
         }
+        if (dz && __builtin_expect(g_vm_dz, 0)) { vm_dz_put(VM_TO_PTR(old), newv); vm_dz_dec(old_cell_val); }
         vm_temp_free(&old_cell_val);
         VM_AS_CELL(old)->val = newv;
         return;
@@ -7725,8 +8878,20 @@ static __attribute__((noinline)) void vm_slow_store_local(VM *vm, uint16_t slot,
         vm_tied_scalar_store(vm, old, newv);
         return;
     }
+    if (dz && VM_IS_PTR(old) && (((VMObjHeader*)VM_TO_PTR(old))->d_flags & VM_DZ_HOMED)) {
+        /* a homed object is being overwritten here: an event if this slot is its home */
+        vm_dz_home_lost(vm, (VMObjHeader*)VM_TO_PTR(old), (size_t)(cur_locals - vm->stack) + slot);
+        vm_dz_lim_update(vm);
+    }
     vm_temp_free(&old);
     cur_locals[slot] = newv;
+}
+static __attribute__((noinline)) void vm_slow_store_local(VM *vm, uint16_t slot, VMValue old, VMValue newv) {
+    vm_slow_store_local_il(vm, slot, old, newv, 1);
+}
+/* for JIT code of a program with dtor_mode 0 (see vm_array_push_il) */
+static __attribute__((noinline)) void vm_slow_store_local_nd(VM *vm, uint16_t slot, VMValue old, VMValue newv) {
+    vm_slow_store_local_il(vm, slot, old, newv, 0);
 }
 
 /* Exact integer arithmetic (the runtime's IV -> UV -> NV promotion):
@@ -8443,7 +9608,8 @@ static int vm_list_keys_stringify(VM *vm, VMArray *a) {
     vm->gc_pause++;
     for (int i = 0; i < a->size && !vm->has_pending_exc; i += 2) {
         if (vm_obj_class_name(a->items[i]) != NULL && vm_has_stringify(vm->program, a->items[i]))
-            a->items[i] = vm_stringify_ov(vm, a->items[i]);
+            vm_dz_dec(a->items[i]);
+            { a->items[i] = vm_stringify_ov(vm, a->items[i]); }
     }
     vm->gc_pause--;
     return vm->has_pending_exc;
@@ -8749,6 +9915,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                             fh->fp = fp;
                             fh->is_mem = 2;
                             fh->mem_sref = target;
+                            vm_dz_pin(target);
                             if (is_append && !VM_IS_UNDEF(cur)) {
                                 char dbuf[256];
                                 size_t dlen = 0;
@@ -9661,6 +10828,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 int64_t wi = vm_to_int(args[1]);
                 if (VM_IS_UNDEF(wa->tied_obj) && wi >= 0 && wi < wa->size) {
                     VMValue nv = vm_val_copy(args[2]);
+                    vm_dz_put(wa, nv); vm_dz_dec(wa->items[wi]);
                     vm_val_free(&wa->items[wi]);
                     wa->items[wi] = nv;
                     if (wa->holes) wa->holes[wi] = 0;
@@ -10023,17 +11191,18 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 VMValue *slot = &ents[cd->pair_slot[i]].value;
                 vm_val_free(slot);
                 *slot = args[1 + i];
+                vm_dz_put(ch, *slot);
             }
             for (int i = 0; i < cd->nsteps; i++) {
                 VMCtorStep *st = &cd->steps[i];
                 VMValue *slot = &ents[st->slot].value;
-                if (st->op == VM_CTOR_DEFAULT) { *slot = st->def; continue; }
+                if (st->op == VM_CTOR_DEFAULT) { *slot = st->def; vm_dz_put(ch, *slot); continue; }
                 VMValue v = *slot;
                 int undef = VM_IS_UNDEF(v);
                 if (!undef && vm->has_weakrefs && VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_WEAKREF)
                     undef = VM_IS_UNDEF(vm_unwrap_weak_gc(vm, v, NULL, 0));
                 if (st->op == VM_CTOR_IF_UNDEF) {
-                    if (undef) { vm_val_free(slot); *slot = st->def; }
+                    if (undef) { vm_dz_dec(*slot); vm_val_free(slot); *slot = st->def; vm_dz_put(ch, *slot); }
                 } else if (!undef && st->op == VM_CTOR_CAST_INT) {
                     /* OP_CAST_INT */
                     if (VM_IS_INT(v)) continue;
@@ -10044,12 +11213,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     } else {
                         iv = vm_to_int(v);
                     }
+                    vm_dz_dec(*slot);
                     vm_val_free(slot);
                     *slot = VM_MAKE_INT(iv);
                 } else if (!undef && st->op == VM_CTOR_CAST_NUM) {
                     /* OP_ADD of the int 0 and the value */
                     if (VM_IS_INT(v) || VM_IS_FLOAT(v)) continue;
                     VMValue r = VM_IS_PTR(v) ? vm_slow_bin_arith(vm, 0, VM_MAKE_INT(0), v) : VM_MAKE_INT(0);
+                    vm_dz_dec(*slot);
                     vm_val_free(slot);
                     *slot = r;
                 }
@@ -10060,6 +11231,16 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 ch->class_name = (char*)cls_i;
                 ch->class_id = cid;
                 ch->class_prog_id = cp->prog_id;
+                if (__builtin_expect(vm->dz_on, 0)) {
+                    uint32_t un0 = vm->dz_un_n;
+                    vm_dz_track(vm, VM_MAKE_PTR(ch));
+                    if (vm->dz_un_n > un0 && vm->frame_count) {
+                        /* made right here: no frame below can hold it (OP_DZ_FRESH) */
+                        size_t fb = vm->frames[vm->frame_count - 1].local_base;
+                        vm->dz_un[vm->dz_un_n - 1].flo = fb;
+                        vm->dz_un[vm->dz_un_n - 1].fev = fb;
+                    }
+                }
             }
             vm->gc_pause--;
             stack = vm->stack; RELOAD();
@@ -10306,12 +11487,16 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             }
             VMCell *ecell = vm_cell_alloc();
             ecell->val = vm_val_copy(cur);
+            vm_dz_put(ecell, ecell->val);
             VMScalarRef *esr = vm_sref_alloc();
             esr->cell = VM_MAKE_PTR(ecell);
+            vm_dz_put(esr, esr->cell);
+            if (__builtin_expect(g_vm_dz, 0)) vm_dz_track_new(&esr->hdr);
             esr->global_name = NULL;
             esr->elem_mode = mode;
             esr->elem_idx = eidx;
             esr->elem_cont = mode ? ec : VM_UNDEF_VAL;
+            vm_dz_pin(esr->elem_cont);
             esr->elem_key = ekey;
             esr->elem_klen = eklen;
             esr->er_prev = esr->er_next = NULL;
@@ -10796,7 +11981,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
                 VMArray *arr = vm_array_new(ucount > 0 ? (int)ucount : 8);
                 for (uint64_t ri = 0; ri < ucount; ri++) {
-                    vm_array_push(arr, VM_MAKE_INT((int64_t)((uint64_t)from + ri)));
+                    vm_array_push_nd(arr, VM_MAKE_INT((int64_t)((uint64_t)from + ri)));   /* (an integer: nothing to count) */
                 }
                 SP_PUSH(VM_MAKE_PTR(arr));
             } else SP_PUSH(VM_MAKE_PTR(vm_array_new(8)));
@@ -11039,6 +12224,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         vm_array_push(removed, vm_val_copy(arr->items[offset + i]));
                     }
                 }
+                if (__builtin_expect(g_vm_dz, 0)) { for (int64_t dzi = 0; dzi < length; dzi++) vm_dz_dec(arr->items[offset + dzi]); }
                 if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(arr, (int)offset, (int)length, repl_count);
                 /* Shift elements */
                 int64_t diff = (int64_t)repl_count - length;
@@ -11070,6 +12256,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 /* Insert replacements */
                 for (int i = 0; i < repl_count; i++) {
                     arr->items[offset + i] = vm_val_copy(repl_items[i]);
+                    vm_dz_put(arr, arr->items[offset + i]);
                     if (arr->holes) arr->holes[offset + i] = 0;
                 }
                 if (snap && snap != snap_buf) free(snap);
@@ -12200,17 +13387,20 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     if (VM_IS_UNDEF(obj)) { SP_PUSH(VM_UNDEF_VAL); break; }
                     if (tie_kind == 1) {
                         VM_AS_HASH(args[0])->tied_obj = obj;
+                        vm_dz_pin(obj);
                     } else if (tie_kind == 2) {
                         VM_AS_ARRAY(args[0])->tied_obj = obj;
+                        vm_dz_pin(obj);
                     } else {
                         VMScalarRef *sr = VM_AS_SREF(args[0]);
                         VMTiedScalar *ts = calloc(1, sizeof(VMTiedScalar));
                         vm_gc_init_hdr(&ts->hdr, VM_OBJ_TIED_SCALAR);
                         ts->tied_obj = obj;
+                        vm_dz_pin(obj);
                         if (sr->global_name) {
                             vm_globals_set(vm, sr->global_name, VM_MAKE_PTR(ts));
                         } else if (VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL) {
-                            VM_AS_CELL(sr->cell)->val = VM_MAKE_PTR(ts);
+                            vm_dz_cell_set(sr->cell, VM_MAKE_PTR(ts));
                         }
                     }
                     SP_PUSH(obj);
@@ -12246,7 +13436,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         VMValue cur = VM_AS_CELL(sr->cell)->val;
                         if (VM_IS_PTR(cur) && VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR) {
                             tobj = VM_AS_TIED_SCALAR(cur)->tied_obj;
-                            VM_AS_CELL(sr->cell)->val = VM_UNDEF_VAL;
+                            vm_dz_cell_set(sr->cell, VM_UNDEF_VAL);
                         }
                     }
                 }
@@ -12332,7 +13522,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             }
             if (r_arr) {
                 VMArray *ta = VM_AS_ARRAY(rt);
-                for (int i = 0; i < ta->size; i++) vm_val_free(&ta->items[i]);
+                for (int i = 0; i < ta->size; i++) { vm_dz_dec(ta->items[i]); vm_val_free(&ta->items[i]); }
                 ta->size = 0;
                 if (ta->holes) { free(ta->holes); ta->holes = NULL; }
                 for (int i = 0; src && i < src->size; i++) vm_array_push(ta, vm_val_copy(src->items[i]));
@@ -12341,7 +13531,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 for (int i = 0; i < th->capacity; i++) {
                     if (th->entries[i].occupied == 1) {
                         key_free_entry(&th->entries[i]);
-                        vm_val_free(&th->entries[i].value);
+                        vm_dz_dec(th->entries[i].value); vm_val_free(&th->entries[i].value);
                     }
                 }
                 vm_hash_reset_storage(th);
@@ -12412,7 +13602,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     for (int hi = 0; hi < oh->capacity; hi++) {
                         if (oh->entries[hi].occupied == 1) {
                             key_free_entry(&oh->entries[hi]);
-                            vm_val_free(&oh->entries[hi].value);
+                            vm_dz_dec(oh->entries[hi].value); vm_val_free(&oh->entries[hi].value);
                         }
                     }
                     vm_hash_reset_storage(oh);
@@ -12878,6 +14068,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     break;
                 }
                 VMArray *cp = vm_array_new(src->size > 0 ? src->size : 8);
+                const int dz_on = g_vm_dz;       /* (read once: this loop is the whole cost of `my @a = @b`) */
                 for (int i = 0; i < src->size; i++) {
                     VMValue ev = src->items[i];
                     if (vm->has_weakrefs && VM_IS_PTR(ev) && VM_PTR_TYPE(ev) == VM_OBJ_WEAKREF) {
@@ -12887,7 +14078,8 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         stack = vm->stack; RELOAD();
                         src = VM_AS_ARRAY(args[0]);
                     }
-                    vm_array_push(cp, vm_val_copy(ev));
+                    if (dz_on) vm_array_push(cp, vm_val_copy(ev));
+                    else vm_array_push_nd(cp, vm_val_copy(ev));
                 }
                 SP_PUSH(VM_MAKE_PTR(cp));
             } else if (argc >= 1 && !VM_IS_UNDEF(args[0])) {
@@ -13311,6 +14503,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         deleted = arr->items[idx];
                     }
                     if (!arr->holes) arr->holes = calloc((size_t)arr->cap, sizeof(uint8_t));
+                    vm_dz_dec(arr->items[idx]);
                     arr->items[idx] = VM_UNDEF_VAL;
                     arr->holes[idx] = 1;
                     if (idx == arr->size - 1) {
@@ -13397,6 +14590,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     if (dst->holes) memset(dst->holes, 0, (size_t)n);
                     for (int i = 0; i < n; i++) {
                         dst->items[i] = vm_val_copy(src_items[i]);
+                        vm_dz_put(dst, dst->items[i]);
                     }
                     dst->size = need;
                     if (snap && snap != sbuf) free(snap);
@@ -13608,7 +14802,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                             }
                         } else {
                             vm_temp_free(&old_cv);
-                            VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                            vm_dz_cell_set(sr->cell, vm_val_copy(newv));
                             vm_sref_elem_writeback(sr);
                         }
                     }
@@ -13630,7 +14824,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         }
                     } else {
                         vm_temp_free(&old_cv);
-                        VM_AS_CELL(refv)->val = vm_val_copy(newv);
+                        vm_dz_cell_set(refv, vm_val_copy(newv));
                     }
                 } else if (VM_IS_PTR(refv) && VM_PTR_TYPE(refv) == VM_OBJ_NATIVE_SV) {
                     StradaValue *nsv = ((VMNativeSV *)VM_TO_PTR(refv))->sv;
@@ -14156,18 +15350,22 @@ static VMClosure *vm_op_make_closure(VMChunk *chunk, VMValue *locals, const VMIn
             /* Check if already a cell (e.g., capturing from parent closure) */
             if (VM_IS_PTR(raw) && VM_PTR_TYPE(raw) == VM_OBJ_CELL) {
                 cl->captures[i] = raw;
+                vm_dz_put(cl, raw);
             } else if (outer_slots && outer_slots[i] != 0xFFFF) {
                 uint16_t os = outer_slots[i];
                 vm_temp_free(&raw);
                 if (os < (uint16_t)chunk->local_count &&
                     VM_IS_PTR(locals[os]) && VM_PTR_TYPE(locals[os]) == VM_OBJ_CELL) {
                     cl->captures[i] = locals[os];
+                    vm_dz_put(cl, locals[os]);
                 } else {
                     /* Box locals[os] directly to preserve VM_OBJ_WEAKREF / VM_OBJ_TIED_SCALAR */
                     VMCell *cell = vm_cell_alloc();
                     cell->val = (os < (uint16_t)chunk->local_count) ? locals[os] : VM_UNDEF_VAL;
+                    vm_dz_put(cell, cell->val);
                     VMValue cell_val = VM_MAKE_PTR(cell);
                     cl->captures[i] = cell_val;
+                    vm_dz_put(cl, cell_val);
                     if (os < (uint16_t)chunk->local_count) {
                         locals[os] = cell_val;
                     }
@@ -14176,10 +15374,13 @@ static VMClosure *vm_op_make_closure(VMChunk *chunk, VMValue *locals, const VMIn
                 /* Create a new cell for capture-by-reference */
                 VMCell *cell = vm_cell_alloc();
                 cell->val = raw;
+                vm_dz_put(cell, raw);
                 cl->captures[i] = VM_MAKE_PTR(cell);
+                vm_dz_put(cl, cl->captures[i]);
             }
         }
     }
+    if (__builtin_expect(g_vm_dz, 0)) vm_dz_track_new(&cl->hdr);
     return cl;
 }
 
@@ -14296,7 +15497,7 @@ static VMArray *vm_split_literal(const char *s, size_t slen, int u8, const char 
         const char *p = s, *end = s + slen, *f;
         while ((f = (dlen == 1) ? memchr(p, d[0], (size_t)(end - p))
                                 : ((size_t)(end - p) >= dlen ? memmem(p, (size_t)(end - p), d, dlen) : NULL)) != NULL) {
-            vm_array_push(res, vm_make_str_flag(p, (size_t)(f - p), u8));
+            vm_array_push_nd(res, vm_make_str_flag(p, (size_t)(f - p), u8));   /* (a string: nothing to count) */
             p = f + dlen;
         }
         vm_array_push(res, vm_make_str_flag(p, (size_t)(end - p), u8));
@@ -14918,12 +16119,25 @@ static __attribute__((noinline)) int vm_jit_store_local_slow(VM *vm, const VMIns
     VMFrame *f = &vm->frames[vm->frame_count - 1];
     VMValue newv = vm->stack[--vm->stack_top];
     VMValue old = vm->stack[f->local_base + di->a];
-    if ((!VM_IS_PTR(old) || (VM_PTR_TYPE(old) != VM_OBJ_CELL && VM_PTR_TYPE(old) != VM_OBJ_TIED_SCALAR)) &&
+    if ((!VM_IS_PTR(old) || (VM_PTR_TYPE(old) != VM_OBJ_CELL && VM_PTR_TYPE(old) != VM_OBJ_TIED_SCALAR &&
+                             !(((VMObjHeader*)VM_TO_PTR(old))->d_flags & VM_DZ_HOMED))) &&
         (!vm->has_weakrefs || !VM_IS_PTR(newv))) {
         vm->stack[f->local_base + di->a] = newv;
         return VM_JIT_OK;
     }
     vm_slow_store_local(vm, di->a, old, newv);
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
+}
+static __attribute__((noinline)) int vm_jit_store_local_slow_nd(VM *vm, const VMInsn *di) {
+    VMFrame *f = &vm->frames[vm->frame_count - 1];
+    VMValue newv = vm->stack[--vm->stack_top];
+    VMValue old = vm->stack[f->local_base + di->a];
+    if ((!VM_IS_PTR(old) || (VM_PTR_TYPE(old) != VM_OBJ_CELL && VM_PTR_TYPE(old) != VM_OBJ_TIED_SCALAR)) &&
+        (!vm->has_weakrefs || !VM_IS_PTR(newv))) {
+        vm->stack[f->local_base + di->a] = newv;
+        return VM_JIT_OK;
+    }
+    vm_slow_store_local_nd(vm, di->a, old, newv);
     return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
 }
 
@@ -15547,7 +16761,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
             VMHashEntry *e = vm_hash_probe_first(h, kh);
             if (__builtin_expect(e && e->occupied == 1 && e->hash == kh && e->keylen == kstr->len &&
                                  memcmp(e->key, kstr->data, kstr->len) == 0, 1)) {
-                e->value = v;
+                vm_dz_slot_set(h, &e->value, v);
             } else if (__builtin_expect(!e && (h->free_head >= 0 || h->used < h->capacity) &&
                                         !vm->is_worker_vm && !vm->workers_head, 1)) {
                 e = vm_hash_append_slot(h, kh);
@@ -15571,7 +16785,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                     k[kstr->len] = '\0';
                     e->key = k; e->key_interned = 0;
                 }
-                e->value = v; e->hash = kh; e->keylen = (uint32_t)kstr->len; e->occupied = 1; h->size++;
+                e->value = v; vm_dz_put(h, v); e->hash = kh; e->keylen = (uint32_t)kstr->len; e->occupied = 1; h->size++;
                 e->key_bytes = (uint8_t)!kstr->hdr.is_utf8;
             } else {
                 uint32_t hic = (uint32_t)(((uintptr_t)di >> 3) & 63);
@@ -15580,7 +16794,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                     h->entries[hs].occupied == 1 && h->entries[hs].hash == kh &&
                     h->entries[hs].keylen == kstr->len &&
                     memcmp(h->entries[hs].key, kstr->data, kstr->len) == 0) {
-                    h->entries[hs].value = v;
+                    vm_dz_slot_set(h, &h->entries[hs].value, v);
                     break;
                 }
                 uint32_t ins = vm_hash_set_nh_slot(h, kstr->data, kstr->len, kh, v);
@@ -15925,7 +17139,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                         frame->ip = (VMInsn *)di; vm->stack_top = sp; return VM_JIT_INTERP;
                     }
                     sp--;
-                    e->value = v;
+                    vm_dz_slot_set(gh, &e->value, v);
                     break;
                 }
             }
@@ -15937,7 +17151,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                 sp--;
                 vm->global_ic[ic_slot].ip = di; vm->global_ic[ic_slot].globals = gh;
                 vm->global_ic[ic_slot].gen = gh->grow_gen; vm->global_ic[ic_slot].slot = (uint32_t)idx;
-                gh->entries[idx].value = v;
+                vm_dz_slot_set(gh, &gh->entries[idx].value, v);
             } else {
                 sp--;
                 uint32_t ins = vm_hash_set_nh_slot(gh, nstr->data, nstr->len, ncs->hash, v);
@@ -16000,10 +17214,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         if (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_CELL) {
             VMValue old_cv = VM_AS_CELL(cv)->val;
             if (VM_IS_PTR(old_cv) && VM_PTR_TYPE(old_cv) == VM_OBJ_TIED_SCALAR) goto jit_step_bail;
-            VM_AS_CELL(cv)->val = J_POP();
+            vm_dz_cell_set(cv, J_POP());
         } else {
             if (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_TIED_SCALAR) goto jit_step_bail;
-            frame->closure->captures[idx] = J_POP();
+            vm_dz_slot_set(frame->closure, &frame->closure->captures[idx], J_POP());
         }
         break;
     }
@@ -16377,14 +17591,21 @@ static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
         }
     }
     size_t sb = vm->frames[vm->frame_count - 1].stack_base;
+    size_t dz_base = vm->frames[vm->frame_count - 1].local_base;
+    int dz_ret = __builtin_expect(dz_base < vm->dz_ret_lim, 0);
     vm->frame_count--;
     if (vm->frame_count == vm->jit_stop_base) {
+        if (dz_ret) vm_dz_frames_gone_c(vm, dz_base);   /* (the result goes to C code or the interpreter loop) */
         vm->jit_ret_val = res;
         vm->stack_top = sb;
         return 1; /* stop JIT execution */
     }
     vm->stack[sb] = res;
     vm->stack_top = sb + 1;
+    if (dz_ret) {
+        vm_dz_return(vm, dz_base);
+        if (vm->has_pending_exc) return VM_JIT_EXC;
+    }
     if (vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0) {
         vm_gc_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
@@ -16438,6 +17659,26 @@ static void jb_emit_op_helper(JitBuf *b, const VMInsn *di, const VMInsn *next_di
 }
 
 static int vm_jit_bail_here(VM *vm, const VMInsn *di);
+
+static __attribute__((noinline)) int vm_jit_h_dz_poll(VM *vm, const VMInsn *di) {
+    (void)di;
+    vm_dz_poll(vm);
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
+}
+static __attribute__((noinline)) int vm_jit_h_dz_fresh(VM *vm, const VMInsn *di) {
+    (void)di;
+    if (vm->stack_top > 0) vm_dz_fresh(vm, vm->stack[vm->stack_top - 1]);
+    return VM_JIT_OK;
+}
+static __attribute__((noinline)) int vm_jit_h_dz_clear(VM *vm, const VMInsn *di) {
+    VMFrame *f = &vm->frames[vm->frame_count - 1];
+    int lc = f->chunk->local_count;
+    int from = di->a, lim;
+    if (di->op == OP_RESET_LOCAL) lim = from <= lc ? from + 1 : from;
+    else { lim = lc; if (di->b < lim) lim = di->b; }
+    vm_dz_clear_locals(vm, vm->stack + f->local_base, from, lim);
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
+}
 
 static __attribute__((noinline)) int vm_jit_h_make_closure(VM *vm, const VMInsn *di) {
     VMFrame *f = &vm->frames[vm->frame_count - 1];
@@ -16518,6 +17759,17 @@ static __attribute__((noinline)) int vm_jit_h_array_push(VM *vm, const VMInsn *d
     VMValue arr = vm->stack[sp - 2];
     if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(arr)->tied_obj)) {
         vm_array_push(VM_AS_ARRAY(arr), vm->stack[sp - 1]);
+        vm->stack_top = sp - 2;
+        return VM_JIT_OK;
+    }
+    return vm_jit_op_step(vm, di);
+}
+/* the same for a program with dtor_mode 0 */
+static __attribute__((noinline)) int vm_jit_h_array_push_nd(VM *vm, const VMInsn *di) {
+    size_t sp = vm->stack_top;
+    VMValue arr = vm->stack[sp - 2];
+    if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(arr)->tied_obj)) {
+        vm_array_push_il(VM_AS_ARRAY(arr), vm->stack[sp - 1], 0);    /* (inlined: this is the hot path) */
         vm->stack_top = sp - 2;
         return VM_JIT_OK;
     }
@@ -16661,6 +17913,7 @@ static __attribute__((noinline)) int vm_jit_h_hash_bless(VM *vm, const VMInsn *d
         h->class_name = (char*)cls_i;
         h->class_id = cid;
         h->class_prog_id = vm->program->prog_id;
+        vm_dz_track(vm, hash);
     }
     vm->stack_top = sp - 1;   /* the hash stays on the stack */
     vm_val_free(&cn);
@@ -16701,7 +17954,7 @@ static __attribute__((noinline)) int vm_jit_h_sprintf(VM *vm, const VMInsn *di) 
 }
 
 /* map {...} result append: plain arrays and scalars; tied / native in the interpreter */
-static __attribute__((noinline)) int vm_jit_h_map_push(VM *vm, const VMInsn *di) {
+static inline __attribute__((always_inline)) int vm_jit_h_map_push_il(VM *vm, const VMInsn *di, const int count) {
     size_t sp = vm->stack_top;
     VMValue src = vm->stack[sp - 1], dst = vm->stack[sp - 2];
     if (!(VM_IS_PTR(dst) && VM_PTR_TYPE(dst) == VM_OBJ_ARRAY)) { vm->stack_top = sp - 2; return VM_JIT_OK; }
@@ -16710,15 +17963,18 @@ static __attribute__((noinline)) int vm_jit_h_map_push(VM *vm, const VMInsn *di)
         VMArray *sa = VM_AS_ARRAY(src);
         if (!VM_IS_UNDEF(sa->tied_obj)) return vm_jit_bail_here(vm, di);
         int ssz = sa->size;
-        for (int i = 0; i < ssz; i++) vm_array_push(da, vm_val_copy(sa->items[i]));
+        for (int i = 0; i < ssz; i++) vm_array_push_il(da, vm_val_copy(sa->items[i]), count);
     } else if (VM_IS_PTR(src) && VM_PTR_TYPE(src) == VM_OBJ_NATIVE_SV) {
         return vm_jit_bail_here(vm, di);
     } else {
-        vm_array_push(da, src);
+        vm_array_push_il(da, src, count);
     }
     vm->stack_top = sp - 2;
     return VM_JIT_OK;
 }
+static __attribute__((noinline)) int vm_jit_h_map_push(VM *vm, const VMInsn *di) { return vm_jit_h_map_push_il(vm, di, 1); }
+/* for a program with dtor_mode 0 (see vm_array_push_il) */
+static __attribute__((noinline)) int vm_jit_h_map_push_nd(VM *vm, const VMInsn *di) { return vm_jit_h_map_push_il(vm, di, 0); }
 
 /* delete $h{STRING}: untied hash; anything else in the interpreter */
 static __attribute__((noinline)) int vm_jit_h_hash_delete(VM *vm, const VMInsn *di) {
@@ -17150,6 +18406,12 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
             jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_CELL);        uint32_t j_cell = jb_jcc_placeholder(b, 0x84);
             jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_TIED_SCALAR); uint32_t j_tied = jb_jcc_placeholder(b, 0x84);
+            uint32_t j_dzh = 0;
+            if (prog->dtor_mode) {
+                /* an object known to sit in this slot: the store is an event */
+                jb_mem(b, 0, 0xF6, 0, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags)); jb_u8(b, VM_DZ_HOMED);
+                j_dzh = jb_jcc_placeholder(b, 0x85);
+            }
             jb_patch_here(b, j_ok0); jb_patch_here(b, j_ok1);
             jb_alu_ri32(b, 5, JR_R15, 1);
             jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, 0);
@@ -17157,10 +18419,11 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint32_t j_done = jb_jmp_placeholder(b);
 
             jb_patch_here(b, j_weak); jb_patch_here(b, j_cell); jb_patch_here(b, j_tied);
+            if (prog->dtor_mode) jb_patch_here(b, j_dzh);
             jb_sync_state(b, next_di);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
-            jb_call_c(b, (void *)vm_jit_store_local_slow);
+            jb_call_c(b, prog->dtor_mode ? (void *)vm_jit_store_local_slow : (void *)vm_jit_store_local_slow_nd);
             jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
             jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
             uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
@@ -17170,20 +18433,55 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             break;
         }
 
-        case OP_RESET_LOCAL: {
-            uint16_t slot = di->a;
-            if (slot <= (uint16_t)max_loc) {
-                jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)slot * 8); jb_u32(b, 0);
+        case OP_RESET_LOCAL:
+        case OP_CLEAR_LOCALS: {
+            uint16_t from = di->a, lim;
+            if (op == OP_RESET_LOCAL) {
+                lim = (from <= (uint16_t)max_loc) ? (uint16_t)(from + 1) : from;
+            } else {
+                lim = (uint16_t)max_loc;
+                if (di->b < lim) lim = di->b;
             }
+            if (!prog->dtor_mode || lim <= from || lim - from > 64) {
+                if (prog->dtor_mode && lim > from) { jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_clear); break; }
+                for (uint16_t s = from; s < lim; s++) {
+                    jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
+                }
+                break;
+            }
+            /* a slot holding an object known to sit there is an event:
+             * the helper does the whole range */
+            uint32_t j_ev[64];
+            int n_ev = 0;
+            for (uint16_t s = from; s < lim; s++) {
+                jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)s * 8);
+                jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
+                uint32_t j_zero = jb_jcc_placeholder(b, 0x84);
+                jb_mov_rr(b, JR_RCX, JR_RAX);
+                jb_shift_ri8(b, 1, 5, JR_RCX, 50);
+                uint32_t j_np = jb_jcc_placeholder(b, 0x85);
+                jb_mem(b, 0, 0xF6, 0, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags)); jb_u8(b, VM_DZ_HOMED);
+                j_ev[n_ev++] = jb_jcc_placeholder(b, 0x85);
+                jb_patch_here(b, j_np);
+                jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
+                jb_patch_here(b, j_zero);
+            }
+            uint32_t j_cdone = jb_jmp_placeholder(b);
+            for (int ei = 0; ei < n_ev; ei++) jb_patch_here(b, j_ev[ei]);
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_clear);
+            jb_patch_here(b, j_cdone);
             break;
         }
 
-        case OP_CLEAR_LOCALS: {
-            uint16_t lim = (uint16_t)max_loc;
-            if (di->b < lim) lim = di->b;
-            for (uint16_t s = di->a; s < lim; s++) {
-                jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
-            }
+        case OP_DZ_FRESH:
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_fresh);
+            break;
+
+        case OP_DTOR_POLL: {
+            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, dz_un_n)); jb_u8(b, 0);
+            uint32_t j_nopoll = jb_jcc_placeholder(b, 0x84);
+            jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_poll);
+            jb_patch_here(b, j_nopoll);
             break;
         }
 
@@ -17790,6 +19088,12 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
             jb_mem(b, 0, 0x3B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
             uint32_t j_tslow2 = jb_jcc_placeholder(b, 0x8F); /* jg */
+            uint32_t j_tslow_dz = 0;
+            if (prog->dtor_mode) {
+                jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+                jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
+                j_tslow_dz = jb_jcc_placeholder(b, 0x82);
+            }
 
             int clcnt = callee->local_count + 1;
             int pmax = clcnt;
@@ -17840,6 +19144,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
             jb_patch_here(b, j_tslow0); jb_patch_here(b, j_tslow1);
             jb_patch_here(b, j_tslow2); jb_patch_here(b, j_tslow3);
+            if (prog->dtor_mode) jb_patch_here(b, j_tslow_dz);
             jb_sync_state(b, di);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
@@ -17858,6 +19163,13 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
             jb_mem(b, 0, 0x3B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
             uint32_t j_slow0 = jb_jcc_placeholder(b, 0x8F); /* jg */
+            uint32_t j_slow_dz = 0;
+            if (prog->dtor_mode) {
+                /* a tracked object may sit in this frame (or is being looked for) */
+                jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+                jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
+                j_slow_dz = jb_jcc_placeholder(b, 0x82); /* jb */
+            }
             /* A try handler matters only if it belongs to this frame
              * (handler.frame_count >= frame_count, as vm_jit_return_slow pops). */
             jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, exc_top)); jb_u8(b, 0);
@@ -17908,6 +19220,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
             jb_patch_here(b, j_slow0);
             jb_patch_here(b, j_slow1);
+            if (prog->dtor_mode) jb_patch_here(b, j_slow_dz);
             jb_mem(b, 1, 0x89, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_rr(b, JR_RSI, JR_RAX);
@@ -18156,8 +19469,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_HASH_SET_CONST: {
             uint32_t hfails[20];
-            int nh = jb_emit_hash_primary_probe(b, di, c, -16, hfails);
+            int nh = prog->dtor_mode ? -1 : jb_emit_hash_primary_probe(b, di, c, -16, hfails);
             if (nh < 0) {
+                /* (a program that destroys at the last reference counts the
+                 * store: no native overwrite) */
                 jb_emit_step_helper(b, di, next_di, 1);
                 break;
             }
@@ -18209,7 +19524,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_emit_op_helper(b, di, next_di, vm_jit_h_new_container);
             break;
         case OP_ARRAY_PUSH:
-            jb_emit_op_helper(b, di, next_di, vm_jit_h_array_push);
+            jb_emit_op_helper(b, di, next_di, prog->dtor_mode ? vm_jit_h_array_push : vm_jit_h_array_push_nd);
             break;
         case OP_CONCAT:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_concat);
@@ -18248,7 +19563,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_emit_op_helper(b, di, next_di, vm_jit_h_str_repeat);
             break;
         case OP_MAP_PUSH:
-            jb_emit_op_helper(b, di, next_di, vm_jit_h_map_push);
+            jb_emit_op_helper(b, di, next_di, prog->dtor_mode ? vm_jit_h_map_push : vm_jit_h_map_push_nd);
             break;
         case OP_HASH_DELETE:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_hash_delete);
@@ -18417,6 +19732,12 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
              * (copied), tied scalars, weak refs, no closure -- through the
              * step helper. */
             uint16_t cidx = di->a;
+            if (op == OP_STORE_CAPTURE && prog->dtor_mode) {
+                /* the native store does not look at the NEW value, which
+                 * may be an object: the helper counts it */
+                jb_emit_step_helper(b, di, next_di, 0);
+                break;
+            }
             jb_mem(b, 1, 0x8B, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, closure));
             jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
             uint32_t j_s0 = jb_jcc_placeholder(b, 0x84);
@@ -18786,6 +20107,8 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_WEAKEN_SLOT);
             DT(OP_ISWEAK_SLOT);
             DT(OP_CLEAR_LOCALS);
+            DT(OP_DTOR_POLL);
+            DT(OP_DZ_FRESH);
             DT(OP_FIELD_ACCESS);
             DT(OP_MAP_PUSH);
             DT(OP_SET_CALL_CTX);
@@ -19047,6 +20370,26 @@ L_resume_frame_ready:;
 #endif
 
     CASE(OP_NOP): DISPATCH();
+
+    CASE(OP_DZ_FRESH): {
+        vm_dz_fresh(vm, stack[sp - 1]);
+        DISPATCH();
+    }
+
+    CASE(OP_DTOR_POLL): {
+#ifdef VM_DZ_VERIFY
+        { static uint32_t dz_vn = 0; if (vm->dz_on && g_vm_dz && vm->exec_base == 0 && vm->gc_pause == 0 && (++dz_vn % 61) == 0) vm_dz_audit(vm); }
+#endif
+        if (__builtin_expect(vm->dz_un_n != 0, 0)) {
+            frame->ip = ip;
+            vm->stack_top = sp;
+            vm_dz_poll(vm);
+            stack = vm->stack;
+            RELOAD();
+            VM_CHECK_EXC();
+        }
+        DISPATCH();
+    }
 
     CASE(OP_PUSH_INT): {
         SP_PUSH(VM_MAKE_INT(di->imm.i64));
@@ -19642,6 +20985,13 @@ L_resume_frame_ready:;
     CASE(OP_RESET_LOCAL): {
         uint16_t slot = di->a;
         if (slot <= (uint16_t)chunk->local_count) {
+            if (__builtin_expect(vm->dz_on, 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_dz_clear_locals(vm, locals, (int)slot, (int)slot + 1);
+                stack = vm->stack; RELOAD();
+                VM_CHECK_EXC();
+                DISPATCH();
+            }
             if (VM_IS_PTR(locals[slot]) && VM_PTR_TYPE(locals[slot]) == VM_OBJ_CELL) {
                 locals[slot] = VM_UNDEF_VAL;
             } else {
@@ -19659,7 +21009,8 @@ L_resume_frame_ready:;
         }
         VMValue old = locals[slot];
         VMValue newv = SP_POP();
-        if (__builtin_expect((!VM_IS_PTR(old) || (VM_PTR_TYPE(old) != VM_OBJ_CELL && VM_PTR_TYPE(old) != VM_OBJ_TIED_SCALAR)) &&
+        if (__builtin_expect((!VM_IS_PTR(old) || (VM_PTR_TYPE(old) != VM_OBJ_CELL && VM_PTR_TYPE(old) != VM_OBJ_TIED_SCALAR &&
+                                                  !(((VMObjHeader*)VM_TO_PTR(old))->d_flags & VM_DZ_HOMED))) &&
                              (!vm->has_weakrefs || !VM_IS_PTR(newv)), 1)) {
             locals[slot] = newv;
             DISPATCH();
@@ -20334,6 +21685,8 @@ L_resume_frame_ready:;
             frame = &vm->frames[vm->frame_count - 1];
         }
         size_t base = frame->stack_base;
+        /* (the frame is replaced: its arguments move down to `base`) */
+        if (__builtin_expect(frame->local_base < vm->dz_ret_lim, 0)) vm_dz_frames_gone(vm, frame->local_base < base ? frame->local_base : base);
         if (__builtin_expect(!callee->has_variadic, 1)) {
             int lcnt = callee->local_count + 1;
             int pmax = lcnt;
@@ -20410,15 +21763,29 @@ L_resume_frame_ready:;
             }
         }
         vm->frame_count--;
+        int dz_ret = __builtin_expect(frame->local_base < vm->dz_ret_lim, 0);
         if (__builtin_expect(vm->frame_count == vm->exec_base, 0)) {
+            if (dz_ret) vm_dz_frames_gone_c(vm, frame->local_base);
             vm->stack_top = frame->stack_base;
             vm->exec_base = saved_exec_base;
+            /* the program's entry function returned: what its locals held dies now */
+            if (__builtin_expect(dz_ret && vm->frame_count == 0 && !VM_IS_PTR(result), 0)) vm_dz_poll(vm);
             VM_EXEC_RETURN(result);
         }
         sp = frame->stack_base;
         stack[sp++] = result;
         frame = &vm->frames[vm->frame_count - 1];
         chunk = frame->chunk; ip = frame->ip; locals = stack + frame->local_base;
+        if (__builtin_expect(dz_ret, 0)) {
+            /* the frame's objects die before the caller goes on */
+            size_t dz_base = vm->frames[vm->frame_count].local_base;
+            frame->ip = ip;
+            vm->stack_top = sp;
+            vm_dz_return(vm, dz_base);
+            stack = vm->stack;
+            RELOAD();
+            VM_CHECK_EXC();
+        }
         VM_WORKER_SAFEPOINT(ip);
         if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) {
             frame->ip = ip;
@@ -21722,7 +23089,7 @@ L_resume_frame_ready:;
             if (__builtin_expect(e && e->occupied == 1 && e->hash == kh &&
                                  e->keylen == kstr->len &&
                                  memcmp(e->key, kstr->data, kstr->len) == 0, 1)) {
-                e->value = v;
+                vm_dz_slot_set(h, &e->value, v);
             } else if (__builtin_expect(!e && (h->free_head >= 0 || h->used < h->capacity) &&
                                         !vm->is_worker_vm && !vm->workers_head, 1)) {
                 e = vm_hash_append_slot(h, kh);
@@ -21750,7 +23117,7 @@ L_resume_frame_ready:;
                     e->key = k;
                     e->key_interned = 0;
                 }
-                e->value = v;
+                e->value = v; vm_dz_put(h, v);
                 e->hash = kh;
                 e->keylen = (uint32_t)kstr->len;
                 e->key_bytes = (uint8_t)!kstr->hdr.is_utf8;
@@ -21764,7 +23131,7 @@ L_resume_frame_ready:;
                     if (__builtin_expect(ce->occupied == 1 && ce->hash == kh &&
                                          ce->keylen == kstr->len &&
                                          memcmp(ce->key, kstr->data, kstr->len) == 0, 1)) {
-                        ce->value = v;
+                        vm_dz_slot_set(h, &ce->value, v);
                         DISPATCH();
                     }
                 }
@@ -22222,7 +23589,7 @@ L_resume_frame_ready:;
                     } else if (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_TIED_SCALAR) {
                         tied_target = cv;
                     } else {
-                        frame->closure->captures[store_idx] = updated;
+                        vm_dz_slot_set(frame->closure, &frame->closure->captures[store_idx], updated);
                     }
                 } else {
                     vm_temp_free(&updated);
@@ -22332,6 +23699,7 @@ L_resume_frame_ready:;
             }
             default: break;
             }
+            vm_dz_track(vm, hash);
         }
         SP_PUSH(hash); vm_val_free(&cn); DISPATCH();
     }
@@ -22351,11 +23719,14 @@ L_resume_frame_ready:;
         } else {
             VMCell *cell = vm_cell_alloc();
             cell->val = cur;
+            vm_dz_put(cell, cur);
             cell_val = VM_MAKE_PTR(cell);
             locals[slot] = cell_val;
         }
         VMScalarRef *sr = vm_sref_alloc();
         sr->cell = cell_val;
+        vm_dz_put(sr, cell_val);
+        if (__builtin_expect(g_vm_dz, 0)) vm_dz_track_new(&sr->hdr);
         sr->global_name = NULL;
         SP_PUSH(VM_MAKE_PTR(sr));
         DISPATCH();
@@ -22379,10 +23750,13 @@ L_resume_frame_ready:;
         } else {
             VMCell *cell = vm_cell_alloc();
             cell->val = v;
+            vm_dz_put(cell, v);
             cell_val = VM_MAKE_PTR(cell);
         }
         VMScalarRef *sr = vm_sref_alloc();
         sr->cell = cell_val;
+        vm_dz_put(sr, cell_val);
+        if (__builtin_expect(g_vm_dz, 0)) vm_dz_track_new(&sr->hdr);
         sr->global_name = NULL;
         SP_PUSH(VM_MAKE_PTR(sr));
         DISPATCH();
@@ -22495,7 +23869,7 @@ L_resume_frame_ready:;
                     VM_CHECK_EXC();
                 } else {
                     vm_temp_free(&old_cv);
-                    VM_AS_CELL(sr->cell)->val = vm_val_copy(newv);
+                    vm_dz_cell_set(sr->cell, vm_val_copy(newv));
                     vm_sref_elem_writeback(sr);
                 }
             }
@@ -22509,7 +23883,7 @@ L_resume_frame_ready:;
                 VM_CHECK_EXC();
             } else {
                 vm_temp_free(&old_cv);
-                VM_AS_CELL(r)->val = vm_val_copy(newv);
+                vm_dz_cell_set(r, vm_val_copy(newv));
             }
         } else if (VM_IS_PTR(r) && VM_PTR_TYPE(r) == VM_OBJ_NATIVE_SV) {
             VMNativeSV *nsv = (VMNativeSV *)VM_TO_PTR(r);
@@ -23627,7 +25001,7 @@ L_resume_frame_ready:;
                     VM_CHECK_EXC();
                     DISPATCH();
                 }
-                VM_AS_CELL(cv)->val = v;
+                vm_dz_cell_set(cv, v);
             } else if (__builtin_expect(VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_TIED_SCALAR, 0)) {
                 frame->ip = ip; vm->stack_top = sp;
                 vm_tied_scalar_store(vm, cv, v);
@@ -23635,7 +25009,7 @@ L_resume_frame_ready:;
                 VM_CHECK_EXC();
                 DISPATCH();
             } else {
-                frame->closure->captures[idx] = v;
+                vm_dz_slot_set(frame->closure, &frame->closure->captures[idx], v);
             }
         }
         DISPATCH();
@@ -23917,6 +25291,7 @@ L_resume_frame_ready:;
                 vm->exc_trace_keep = 1;
                 vm->exc_trace_keep_val = throw_exc;
                 vm->stack_top = base_sp;
+                if (__builtin_expect(vm->dz_on, 0)) vm_dz_frames_gone_c(vm, base_sp);
                 vm->exec_base = saved_exec_base;
                 VM_EXEC_RETURN(VM_UNDEF_VAL);
             }
@@ -23935,6 +25310,15 @@ L_resume_frame_ready:;
             vm->stack_top = sp;
             RELOAD();
             ip = eh_copy.catch_ip;
+            if (__builtin_expect(vm->dz_on, 0)) {
+                /* the unwound frames' objects die before the catch block runs */
+                vm_dz_frames_gone(vm, eh_copy.stack_base);     /* (the thrown value is now at that slot) */
+                frame->ip = ip;
+                vm_dz_poll(vm);
+                stack = vm->stack;
+                RELOAD();
+                VM_CHECK_EXC();
+            }
         } else if (vm->exec_base > 0) {
             size_t base_sp = vm->frames[vm->exec_base].stack_base;
             vm->gc_pause++;
@@ -23951,6 +25335,7 @@ L_resume_frame_ready:;
             vm->exc_trace_keep = 1;
             vm->exc_trace_keep_val = throw_exc;
             vm->stack_top = base_sp;
+            if (__builtin_expect(vm->dz_on, 0)) vm_dz_frames_gone_c(vm, base_sp);
             vm->exec_base = saved_exec_base;
             VM_EXEC_RETURN(VM_UNDEF_VAL);
         } else {
@@ -24070,7 +25455,7 @@ L_resume_frame_ready:;
                         VM_CHECK_EXC();
                         DISPATCH();
                     }
-                    e->value = v;
+                    vm_dz_slot_set(gh, &e->value, v);
                     DISPATCH();
                 }
             }
@@ -24088,7 +25473,7 @@ L_resume_frame_ready:;
                 vm->global_ic[ic_slot].globals = gh;
                 vm->global_ic[ic_slot].gen = gh->grow_gen;
                 vm->global_ic[ic_slot].slot = (uint32_t)idx;
-                gh->entries[idx].value = v;
+                vm_dz_slot_set(gh, &gh->entries[idx].value, v);
             } else {
                 uint32_t ins = vm_hash_set_nh_slot(gh, nstr->data, nstr->len, ncs->hash, v);
                 if (ins != UINT32_MAX) {
@@ -24548,7 +25933,7 @@ L_resume_frame_ready:;
                 VMWeakRef *wr = vm_weakref_alloc();
                 wr->target = *sp_slot;
                 wr->is_sref = (wt == VM_OBJ_SREF) ? 1 : 0;
-                *sp_slot = VM_MAKE_PTR(wr);
+                { VMValue dz_wold = *sp_slot; *sp_slot = VM_MAKE_PTR(wr); if (__builtin_expect(g_vm_dz, 0)) { ((VMObjHeader*)VM_TO_PTR(dz_wold))->d_flags |= VM_DZ_OWNED | VM_DZ_MULTI; if (sp_slot >= locals && sp_slot <= locals + chunk->local_count) { if (((VMObjHeader*)VM_TO_PTR(dz_wold))->d_flags & VM_DZ_HOMED) { vm_dz_home_lost(vm, (VMObjHeader*)VM_TO_PTR(dz_wold), (size_t)(sp_slot - stack)); vm_dz_lim_update(vm); } } else vm_dz_dec(dz_wold); } }
                 vm->has_weakrefs = 1;
                 did_weaken = 1;
             }
@@ -24647,6 +26032,13 @@ L_resume_frame_ready:;
         uint16_t to = di->b;
         uint16_t lim = (uint16_t)chunk->local_count;
         if (to < lim) lim = to;
+        if (__builtin_expect(vm->dz_on, 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            vm_dz_clear_locals(vm, locals, (int)from, (int)lim);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            DISPATCH();
+        }
         for (uint16_t s = from; s < lim; s++) {
             locals[s] = VM_UNDEF_VAL;
         }
@@ -24856,10 +26248,12 @@ for (int i = 0; i < cb->var_count; i++) {
                     while (ncap < n) ncap *= 2;
                     vm_array_ensure_cap(va, ncap);
                 }
+                if (__builtin_expect(g_vm_dz, 0)) { for (int k = 0; k < va->size; k++) vm_dz_dec(va->items[k]); }
                 va->size = n;
                 if (va->holes && n > 0) memset(va->holes, 0, (size_t)n);
                 for (int k = 0; k < n; k++) {
                     va->items[k] = sv_to_vm(strada_array_get(sav, (int64_t)k));
+                    vm_dz_put(va, va->items[k]);
                 }
                 *dst = orig_vars[i];
                 strada_decref(sv_vars[i]);
@@ -24873,7 +26267,7 @@ for (int i = 0; i < cb->var_count; i++) {
                 for (int k = 0; k < vh->capacity; k++) {
                     if (vh->entries[k].occupied == 1) {
                         key_free_entry(&vh->entries[k]);
-                        vm_val_free(&vh->entries[k].value);
+                        vm_dz_dec(vh->entries[k].value); vm_val_free(&vh->entries[k].value);
                     }
                 }
                 vm_hash_reset_storage(vh);

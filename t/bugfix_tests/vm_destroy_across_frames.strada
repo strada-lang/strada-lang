@@ -1,0 +1,59 @@
+# EXPECT: | 1: in D:p3 after | 2: in D:deepmade after | 3: top-upward back D:upward after | 4: param-dropped still D:held after | 5: D:pending pending7 after | 6: D:leaker got-1 D:leaker.kid after | 7: D:leaker got-1 D:leaker.kid after | 8: caught-thrown D:thrown after | 9: D:parent parent-undef kid-1 D:parent.kid after | 10: in D:looped after | 11: in D:whole D:whole.kid after | 12: D:shared parent-gone D:shared.kid after | 13: in D:viaclosure after | 14: one-left D:tern after | 15: caught still D:try after end 
+# DESTROY at the last reference, third set: values that move between call
+# frames. The VM looks for an unreferenced object only in the frame it was
+# last known in and that frame's caller (an object no container ever held
+# gets from frame to frame only as an argument, a result or a thrown value),
+# and for a child only where its one holder could have been; a full stack
+# scan per death made deep recursion quadratic. 15 ways for that shortcut to
+# be wrong: results passed down several frames, an argument passed up
+# several frames, a parameter the callee drops, an object waiting as an
+# argument while deeper calls run, a child returned from the frame its
+# parent dies in (directly, through a tail position, through a variable),
+# a thrown object, a child kept while the parent is dropped, closures, try.
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+
+package P;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; $s{"list"} = [G::new($n . ".kid")]; return bless(\%s, "P"); }
+func list(scalar $self) scalar { return $self->{"list"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+
+package main;
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+func pass(scalar $o) scalar { return $o; }
+func pass3(scalar $o) scalar { return pass(pass(pass($o))); }
+func mk(int $d) scalar { if ($d > 0) { return mk($d - 1); } return G::new("deepmade"); }
+func up(scalar $o, int $d) str { if ($d > 0) { return up($o, $d - 1); } ev("top-" . $o->name()); return "x"; }
+func drop_param(scalar $o) void { $o = undef; ev("param-dropped"); }
+func deep_stmt(int $d) int { my $t = 1; if ($d > 0) { $t = deep_stmt($d - 1); } my $u = $t + 1; return $u; }
+func two(scalar $a, int $n) str { return $a->name() . $n; }
+func leak() scalar { my $p = P::new("leaker"); return $p->list(); }
+func leak2() scalar { return leak(); }
+func leak3() scalar { my $l = leak2(); return $l; }
+func thrower(scalar $o, int $d) void { if ($d > 0) { thrower($o, $d - 1); } throw $o; }
+func keep_kid() scalar { my $p = P::new("parent"); my $k = $p->{"list"}; $p = undef; ev("parent-undef"); return $k; }
+func loop_pass(scalar $o) scalar { my $i = 0; while ($i < 3) { $o = pass($o); $i++; } return $o; }
+
+func main() int {
+    ev("| 1:");  { my $x = pass3(G::new("p3")); ev("in"); } ev("after");
+    ev("| 2:");  { my $x = mk(4); ev("in"); } ev("after");
+    ev("| 3:");  { my $x = G::new("upward"); up($x, 4); ev("back"); } ev("after");
+    ev("| 4:");  { my $x = G::new("held"); drop_param($x); ev("still"); } ev("after");
+    ev("| 5:");  ev(two(G::new("pending"), deep_stmt(5))); ev("after");
+    ev("| 6:");  { my $l = leak(); ev("got-" . scalar(@{$l})); } ev("after");
+    ev("| 7:");  { my $l = leak3(); ev("got-" . scalar(@{$l})); } ev("after");
+    ev("| 8:");  try { thrower(G::new("thrown"), 3); } catch ($e) { ev("caught-" . $e->name()); } ev("after");
+    ev("| 9:");  { my $k = keep_kid(); ev("kid-" . scalar(@{$k})); } ev("after");
+    ev("| 10:"); { my $x = loop_pass(G::new("looped")); ev("in"); } ev("after");
+    ev("| 11:"); { my $p = P::new("whole"); ev("in"); } ev("after");
+    ev("| 12:"); { my $p = P::new("shared"); my @keep = ($p->{"list"}); $p = undef; ev("parent-gone"); } ev("after");
+    ev("| 13:"); { my $f = func (scalar $o) scalar { return $o; }; my $x = $f->(G::new("viaclosure")); ev("in"); } ev("after");
+    ev("| 14:"); { my $x = G::new("tern"); my $y = 1 ? $x : undef; $x = undef; ev("one-left"); } ev("after");
+    ev("| 15:"); { my $x = G::new("try"); try { my $y = $x; throw "e"; } catch ($e) { ev("caught"); } ev("still"); } ev("after");
+    ev("end");
+    say($log);
+    return 0;
+}

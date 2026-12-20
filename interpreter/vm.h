@@ -283,6 +283,12 @@ typedef enum {
                               * allocation (a `.` chain of 3+ operands; never emitted in
                               * programs with overloads) */
 
+    OP_DTOR_POLL,            /* end of a statement in a program that defines DESTROY:
+                              * destroy tracked objects no longer referenced (vm_dz_poll) */
+    OP_DZ_FRESH,             /* (same programs, after a bless) the object on top of the stack
+                              * was allocated by this call of the function: no frame below
+                              * can hold it */
+
     OP_OPCODE_COUNT     /* must be last */
 } StradaOpcode;
 
@@ -710,8 +716,30 @@ typedef struct VMObjHeader {
     uint8_t is_utf8;
     uint8_t gc_finalized;
     uint8_t pool_class;  /* VM_POOL_* (>0 when slab-allocated/recyclable by root VM) */
+    uint8_t d_own;       /* DESTROY at the last reference: heap slots holding this object
+                          * (array items, hash values, cells, captures, scalar refs);
+                          * 255 = pinned (the collector decides). See vm_dz_* in vm.c */
+    uint8_t d_flags;     /* VM_DZ_* */
     struct VMObjHeader *gc_next;
 } VMObjHeader;
+
+enum {
+    VM_DZ_TRACK = 1,   /* blessed, or holds a tracked object: its death is an event */
+    VM_DZ_INZ   = 2,   /* in vm->dz_un (location unknown or an operand slot) */
+    VM_DZ_HOMED = 4,   /* in vm->dz_hm (sits in a local slot) */
+    VM_DZ_GONE  = 8,   /* dead: DESTROY ran (or none) and its children were released */
+    VM_DZ_MULTI = 16,  /* stored into a heap slot more than once: it may have (had)
+                        * several holders. Without this, the one container that ever
+                        * held it is the only way to it. */
+    VM_DZ_STK   = 64,  /* poll scratch: the stack refers to it (vm_dz_mark_stack) */
+    VM_DZ_OWNED = 128  /* a heap slot has held it at some time (or it is pinned, or was
+                        * weakened): it can be on the stack of any frame. An object
+                        * without this reaches another frame's stack only as an
+                        * argument (upward), a result or a thrown value (downward),
+                        * which is what lets the scans be bounded (see "Keeping the
+                        * scans short" above vm_dz_poll) */
+};
+#define VM_DZ_PINNED 255
 
 enum {
     VM_POOL_NONE = 0,
@@ -907,6 +935,8 @@ struct VMArray {
     uint32_t class_id;
     uint32_t class_prog_id;
     uint32_t assign_gen; /* whole-array assignments so far (BUILTIN_CONT_STAMP) */
+    uint32_t d_ptag;     /* vm_dz: a tag of the container this array was last stored into
+                          * (vm_dz_ptag; in what was padding). Meaningful only while d_own > 0 */
     VMValue tied_obj;   /* TIEARRAY implementation object (0/undef = untied) */
     char *class_name;   /* blessed package name (NULL if unblessed) */
     VMValue inline_items[VM_ARRAY_INLINE_CAP];
@@ -957,6 +987,7 @@ struct VMHash {
      * read as "absent". (This field sits in what was padding.) */
     uint32_t hk;
     uint32_t assign_gen; /* whole-hash assignments so far (BUILTIN_CONT_STAMP) */
+    uint32_t d_ptag;     /* as VMArray.d_ptag (in what was padding) */
     VMValue tied_obj;   /* tie(): implementation object (0/undef = untied) */
     VMValue tied_last_key; /* tie(): last key returned by each() */
     VMHashEntry inline_entries[VM_HASH_INLINE_CAP];
@@ -1169,6 +1200,7 @@ typedef struct {
 typedef struct {
     VMChunk *funcs;
     size_t func_count;
+    int dtor_mode;          /* compiled with OP_DTOR_POLL (the program defines a DESTROY) */
     size_t destroy_funcs;   /* functions named ...DESTROY: 0 lets a collection skip the finalizer scan */
     VMCtorDesc *ctor_descs;  /* BUILTIN_CTOR_NEW call sites */
     int ctor_desc_count;
@@ -1378,7 +1410,44 @@ typedef struct VM {
     void *rx_name_re;        /* pcre2_code with a name table, or NULL */
     char *rl_buf;            /* getline() buffer for <$fh> */
     size_t rl_cap;
+    /* DESTROY at the last reference (vm_dz_* in vm.c). Tracked objects no
+     * heap slot holds are in one of two lists: dz_hm, known to sit in a
+     * local slot (looked at again only when that slot is overwritten or its
+     * frame ends), and dz_un, everything else (looked at by every
+     * OP_DTOR_POLL). */
+    int dz_on;               /* this VM destroys at the last reference */
+    int dz_busy;             /* inside vm_dz_poll */
+    uint32_t dz_un_n;        /* JIT code reads this */
+    uint32_t dz_un_cap;
+    struct VMDzEnt *dz_un;
+    uint32_t dz_hm_n;
+    uint32_t dz_hm_cap;
+    struct VMDzEnt *dz_hm;   /* sorted by home */
+    size_t dz_ret_lim;       /* a frame whose local_base is below this must call
+                              * vm_dz_frame_exit when it ends (SIZE_MAX while dz_un
+                              * is not empty, else the largest home + 1, else 0) */
+    VMObjHeader **dz_work;   /* poll: children of dying containers still to look at */
+    size_t dz_work_n, dz_work_cap;
+    VMObjHeader **dz_stk;    /* poll: objects flagged VM_DZ_STK */
+    size_t dz_stk_n, dz_stk_cap;
+    uint32_t dz_child_scans; /* poll: children looked for one by one so far */
+    struct { const char *cls; size_t funcs; size_t inherits; int fidx; } dz_cc[16];   /* class -> its DESTROY */
+    uint64_t dz_stat_polls, dz_stat_scans, dz_stat_deaths;
 } VM;
+
+typedef struct VMDzEnt {
+    VMObjHeader *h;
+    size_t home;             /* stack index, or SIZE_MAX */
+    size_t flo;              /* dz_un: no stack slot below this index holds the object
+                              * (the start of a frame; 0 = unknown). Only for an object
+                              * without VM_DZ_OWNED. */
+    size_t fev;              /* the lowest `flo` the object has ever had: what it holds
+                              * with no other holder can be anywhere from here up */
+} VMDzEnt;
+
+/* 1 once a VM destroys at the last reference: heap stores keep d_own */
+extern int g_vm_dz;
+void vm_dz_enable(VM *vm);   /* call right after vm_new, before any code runs */
 
 /* Program API */
 void vm_chunk_free_jit(VMChunk *chunk);

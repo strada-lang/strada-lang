@@ -207,7 +207,7 @@ All 53 Perla tests pass in VM mode, matching the compiled path. This enables run
 
 ## Limitations
 
-- **DESTROY runs at GC time**, not when the last reference goes away (the VM uses a tracing GC).
+- **DESTROY timing.** A program run from a file that defines a `DESTROY` runs it when the object's last reference goes, as compiled code does (2026-12-20): scope and function exit, overwrite, removal from a container, a dying container's contents, exception unwinding. Three differences remain. (1) Inside one statement the VM waits for the end of the statement, where compiled code destroys at once (`G::new()->name()` and an element overwritten in the middle of an expression). (2) In the REPL, with `-e`, in eval sessions, and once a program starts a thread or task, `DESTROY` runs when the collector runs, as it always did there. (3) Objects in a reference cycle, the object behind a `tie`, and weakened scalar references are destroyed by the collector; an object dropped inside a sort comparator or a tie / overload handler is destroyed when the statement that called it ends. `refcount()` is not meaningful in the VM.
 - **Raw pointers into variables** (`core::int_ptr`, `core::num_ptr`) are compiled-only; the VM raises an error.
 - **`extern "C"` functions** cannot be called from the VM; the call raises an error. Use a `__C__` block.
 - **Performance is slower** than compiled execution. Against Perl 5.38 (2026-11-20, wall clock): 2-22x faster on calls, closures, objects and arithmetic (compute, functions, json, closures, oop, binary_trees); even on strings, utf8, sort and pipeline; slower on regex (4x: PCRE2's interpreter, built without its JIT, against Perl's engine), binary (`pack`/`unpack`, 1.8x), data (1.6x) and sprintf (1.2x).

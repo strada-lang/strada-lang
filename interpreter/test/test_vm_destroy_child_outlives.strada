@@ -1,0 +1,30 @@
+# DESTROY at the last reference, fifth set (the same program as
+# t/bugfix_tests/vm_destroy_child_outlives_parent.strada).
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package P;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; $s{"list"} = [G::new($n . ".kid")]; return bless(\%s, "P"); }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package main;
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+func take(scalar $o, scalar $x) void { ev("in-take"); }
+func a() void {
+    my $p = P::new("p");
+    my $kids = $p->{"list"};
+    take($p, ($p = undef));
+    ev("a-kids-" . scalar(@{$kids}) . "-" . $kids->[0]->name());
+}
+func give(scalar $o) scalar { my $k = $o->{"list"}; return $k; }
+func b() void {
+    my $l = give(P::new("q"));
+    ev("b-kids-" . $l->[0]->name());
+}
+func main() int {
+    ev("| 1:"); a(); ev("after");
+    ev("| 2:"); b(); ev("after");
+    say($log);
+    return 0;
+}

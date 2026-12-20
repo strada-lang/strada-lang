@@ -3070,6 +3070,268 @@ pairs + steps (6 for Point): past the 4 inline entries it calloc'd an entry
 array and an index, and it looked each key up on every step (1734
 instructions in the builtin alone).
 
+## VM: DESTROY at the last reference (2026-12-20)
+
+Until this change the VM ran `DESTROY` when its collector next ran: nothing in
+the VM counts references (a `VMValue` is a word that is copied freely, and the
+collector owns all memory). A program that defines a `DESTROY` now runs it when
+the object's last reference goes, as compiled code does. Only `interpreter/`
+changed; compiled programs are not affected (a compiled program that uses
+lib/Eval links the VM, so `lib/Eval.o` must be rebuilt for the new `vm.h`; the
+mode is off there).
+
+### When the mode is on
+
+- The program defines a function whose name contains `DESTROY`
+  (`ast_program_has_destroy`, vm_compiler.c: `g_prog_dtor`,
+  `VMProgram.dtor_mode`), it is a whole program run from a file
+  (`g_vm_whole_program`), and its VM is the first one of the process
+  (`vm_dz_enable`, called from `interpreter/Main.strada` right after `vm_new`).
+- Not in the REPL, `-e`, lib/Eval or Strada::JIT sessions, and not from the
+  moment a second VM exists (a thread, an async task, a green task, an eval:
+  `vm_new_base` sets `g_dz_dead`, and the root's next poll runs `vm_dz_off`).
+  In all of those the collector decides, as before.
+- A program without a `DESTROY` gets the bytecode it always got. Its JIT code
+  calls store helpers that do not test the mode at all
+  (`vm_jit_h_array_push_nd`, `vm_jit_store_local_slow_nd`); the other store
+  paths test one global, `g_vm_dz`.
+
+### How an object is found dead
+
+Two facts together say an object is unreferenced:
+
+1. `VMObjHeader.d_own` (one of the two bytes that used to be padding): the
+   number of HEAP slots that hold the object: array items, hash values, cells,
+   closure captures, a scalar reference's cell. Every store into such a slot
+   goes through `vm_dz_put` (count, and mark the container, below), `vm_dz_inc`,
+   `vm_dz_slot_set` or `vm_dz_cell_set`; every removal through `vm_dz_dec`. 255
+   means pinned: the collector decides (`vm_dz_pin`: the target of a tie, an
+   in-memory filehandle's variable, the container of an element reference).
+   References from the stack (locals, arguments, operands) are never counted.
+2. A scan of the VM stack and the VM's value registers (frame closures,
+   `global_saves`, `current_exception`, `pending_exc`, `default_fh`), done only
+   for objects whose `d_own` is 0.
+
+Only **tracked** objects are followed (`VM_DZ_TRACK` in `d_flags`, the other
+former padding byte): an object blessed into a class whose `DESTROY` resolves
+at that moment (`vm_dz_track`, called where a class is set), any array, hash
+or cell that had a tracked value stored into it (`vm_dz_put_s`), and every
+closure and scalar reference from the moment it is made (see below).
+Everything else dies with the collector, as before.
+
+A container that is already inside another one when it becomes tracked
+(`$self->{items} = []; ...; push(@{$self->{items}}, $obj)`) would leave its
+holder unmarked. Arrays and hashes therefore carry a tag of the container
+they were last stored into (`d_ptag`, in what was padding); `vm_dz_taint_up`
+looks for a container with that tag on the stack, marks it, and repeats from
+there. A holder that is not on the stack at that moment stays unmarked.
+
+A tracked object that no heap slot holds is in one of two per-VM lists:
+
+- `dz_hm` ("homed"): known to sit in local slot `home`, sorted by `home`. It is
+  not looked at again until that slot is overwritten or cleared
+  (`OP_STORE_LOCAL`, `OP_RESET_LOCAL`, `OP_CLEAR_LOCALS` test `VM_DZ_HOMED` on
+  the old value) or its frame ends (`frame->local_base < vm->dz_ret_lim` in
+  `OP_RETURN`, the tail call and the exception unwind).
+- `dz_un`: everything else (just blessed, just removed from a container, its
+  slot just went away, or sitting in an operand slot, which is remembered and
+  re-checked with one compare).
+
+Where deaths happen:
+
+- `OP_DTOR_POLL`, emitted after every statement of such a program
+  (`compile_stmt`), runs `vm_dz_poll` when `dz_un` is not empty: each entry is
+  looked for on the stack; found in a local slot it moves to `dz_hm`, found
+  only as an operand it stays, not found it is dead.
+- `OP_CLEAR_LOCALS` / `OP_RESET_LOCAL` (`vm_dz_clear_locals`) and `OP_RETURN`
+  (`vm_dz_return`, after the result is on the caller's stack) destroy the
+  objects that sat in the slots directly, last declared first.
+- The catch entry polls after the unwind.
+
+`vm_dz_kill`: `gc_finalized = 1`, `DESTROY`, then `vm_dz_release` gives back
+what the object holds. A child that this leaves unreferenced dies next, before
+the object's siblings (depth first, the order compiled code releases in).
+
+The compiler also empties each statement's own hidden locals (`__asg_v0`,
+`__fe_arr`, ...) at the end of the statement (`CompCtx.stmt_hid`): they kept
+what they held alive until the block ended.
+
+### Keeping the scans short
+
+A scan of the whole stack per death made deep recursion quadratic (200 frames
+with one destructible local each: 6.7x slower than before). The scan is
+bounded for an object WITHOUT `VM_DZ_OWNED` (no heap slot ever held it; the
+flag is also set by pinning and by `weaken`). Such an object gets onto another
+frame's part of the stack in three ways only: upward as an argument, downward
+as a result or as a thrown value. A suspended frame changes nothing; only the
+running function moves values, and it moves them between its own slots
+without the VM noticing, which is why every bound below is a frame, never a
+slot.
+
+- A `dz_un` entry carries `flo`, the start of a frame: no slot below it holds
+  the object. It is 0 (unknown: the whole stack) unless the compiler said the
+  object was allocated by the running call (`OP_DZ_FRESH`, emitted after
+  `bless` of a literal or of `\%local` / `\@local`, `vm_bless_arg_is_fresh`;
+  inline constructors, closures and scalar references say it themselves).
+  `flo` is lowered to the caller's frame at every return (`vm_dz_return`),
+  to the catching frame on unwind and on a tail call (`vm_dz_frames_gone`),
+  and to 0 when a value goes back to C code (`vm_dz_frames_gone_c`). Those
+  paths always run while `dz_un` is not empty (`dz_ret_lim` is then
+  `SIZE_MAX`).
+- `vm_dz_poll` scans upward from the smallest `flo` and takes the FIRST slot
+  it finds: that one is in the lowest frame holding the object. If it is a
+  local slot it becomes the home.
+- So a home is in the lowest frame holding the object. Losing a copy in a
+  frame further up is not an event (`vm_dz_home_lost` does nothing unless the
+  slot is the home; this is the case of a function that passes its parameter
+  on and drops its own copy in the same statement, `c($o, ($o = undef))`:
+  the object is then held above and below that frame but not by it). When
+  the home goes, what is left is in the home's frame or nowhere
+  (`vm_dz_clear_locals` looks at that one frame); when that frame returns,
+  only its result can still be the object (`vm_dz_return` looks at one slot).
+- `VM_DZ_MULTI`: the object was stored into a heap slot more than once. A
+  child WITHOUT it, of a dying parent without `VM_DZ_OWNED`, can be reached
+  only through that parent, so only by frames the parent has EVER been in
+  (a frame can take the child into a variable and then pass the parent on
+  and drop it) and at the slot a result just went to. Every entry therefore
+  also carries `fev`, the lowest `flo` it ever had, and the child is looked
+  for from there (`blo` in `vm_dz_kill`; passed on to its own single-holder
+  children). Any other child is looked for on the whole stack: one at a
+  time for the first eight of a poll, then through one flagging pass
+  (`vm_dz_mark_stack`, `VM_DZ_STK`).
+- An object WITH `VM_DZ_OWNED` is looked for everywhere, and its home is
+  just one of its slots.
+
+A new way for a value to reach another frame's stack without passing through
+a heap slot or one of the hooked paths would break this, and so would a
+`\%local` / `\@local` whose container was not made by the running call (the
+VM copies in `my %s = $ref`, where compiled code aliases; `main`'s `@argv`
+is the argument array itself and is excluded). Two earlier versions of the
+bound were wrong: "the frame it was last seen in, and that frame's caller"
+destroyed a live object in the `c($o, ($o = undef))` case (a reviewer's
+example found it; the test corpus had no such program), and bounding a
+child by where its parent was LAST destroyed a list a lower frame still
+held. Hence the random-program test below, and tests 4 and 5.
+
+Closures and scalar references are tracked from the moment they are made
+(`vm_dz_track_new`): they hold the cells of captured variables, and a cell
+can receive an object with a `DESTROY` long after the closure took it. An
+untracked closure that died would still count as the cell's holder (found
+by the random-program test: 2 of the first 60 programs destroyed one object
+late).
+
+### Behaviour (all checked against compiled code)
+
+- An object `DESTROY` stores somewhere lives on, and is destroyed again when
+  that reference goes (`gc_finalized` is reset).
+- An exception from `DESTROY` goes to the code that dropped the object,
+  inside or outside `try`.
+- Scope exit destroys in reverse declaration order; nested containers depth
+  first.
+- Tests, one expected line each for compiled, VM and VM without JIT:
+  `t/bugfix_tests/vm_destroy_at_last_reference.strada` (27 cases),
+  `vm_destroy_nested_owners.strada` (20), `vm_destroy_across_frames.strada`
+  (15), `vm_destroy_passed_on_and_dropped.strada` (3),
+  `vm_destroy_child_outlives_parent.strada` (2). The same programs are VM
+  tests (`interpreter/test/test_vm_destroy_*.strada`).
+
+Differences that remain:
+
+- **Inside one statement.** Deaths are found at the end of a statement, so an
+  object dropped in the middle of one (a temporary: `G::new()->name()`; an
+  element overwritten inside a larger expression, as
+  `t/bugfix_tests/sec_hold_destroy_with_overloads.strada` does) is destroyed
+  when the statement ends. Compiled code destroys it at once. For temporaries
+  the VM's timing is Perl's.
+- **Nested runs.** Inside a sort comparator, a tie or overload handler, a
+  `DESTROY` body or any other call made from C (`exec_base > 0` or
+  `gc_pause > 0`) nothing is destroyed: C locals of the calling builtin hold
+  values no scan can see. Those deaths happen at the next poll outside.
+- **A holder that is not on the stack** when a container inside it first
+  receives a tracked object (see `vm_dz_taint_up`), a class that gains a
+  `DESTROY` after its objects were blessed (a later `inherit()`), cycles,
+  pinned objects, weak scalar references, an object in more than 254 heap
+  slots, and programs with threads, tasks or eval sessions: the collector, as
+  before.
+- `refcount()` is still not meaningful in the VM.
+
+### What a mistake costs, and the checking tools
+
+The collector still owns memory and nothing here frees anything, so no
+mistake can corrupt memory. A missed "slot overwritten", a missed decrement
+or a stale `home` makes a `DESTROY` late (the collector runs it). A missed
+INCREMENT, or a scan that is bounded when it must not be, makes one early,
+on an object still in use. Tools in `interpreter/test/dz_check/`:
+
+- `build.sh OUT [-DVM_DZ_FORCE]` builds a checking interpreter
+  (`-DVM_DZ_VERIFY`): before every direct death a full mark pass must find
+  the object unreachable, and `vm_dz_audit` recomputes every object's heap
+  in-degree from the same edges the marker follows and compares it with
+  `d_own` (a stored count below the true one aborts; an uncounted edge whose
+  target is not pinned aborts). `-DVM_DZ_FORCE` turns the mode on for every
+  whole program and follows every blessed object, so programs without a
+  `DESTROY` exercise the counts and the scans.
+- `corpus.sh BIN FLAGS files...` runs programs under it and reports aborts.
+- `fuzz.sh BIN FROM TO` runs random programs (`gen.py SEED`) that move
+  objects between variables, parameters, results, containers, closures,
+  globals and exceptions; besides aborts it reports a program that ends with
+  fewer objects destroyed than made in the VM but not compiled (late).
+
+Run after any change to a store path, to the scans or to the frame handling
+in vm.c: both builds, JIT on and off, over `interpreter/test/*.strada`, the
+parity examples and `t/bugfix_tests/*.strada`, and a few hundred seeds of
+the random test. On 2026-12-20, on the final code: 0 failures over 625 programs per run (forced and unforced, JIT on and off) and over 300 random programs (1,250 seeds over the last three revisions), none of which ended with a `DESTROY` later than compiled code; a build with the child bound deliberately broken fails 16 of 120 random programs. A new place that writes a value into
+container storage must call `vm_dz_put` / `vm_dz_dec` (or `vm_dz_pin` its
+target); new JIT code that stores into a heap object natively must not be
+emitted when `prog->dtor_mode` is set (`OP_HASH_SET_CONST` and
+`OP_STORE_CAPTURE` go through their helpers there); an object header built
+without `vm_gc_init_hdr` must zero `d_own` and `d_flags`.
+
+### Cost (callgrind instruction counts, scaled benchmarks, against 3eaab10)
+
+| Benchmark (VM, scaled) | no `DESTROY` in the program | a `DESTROY` class and one live object in `main` |
+|---|---|---|
+| binary_trees | -1.97% | +11.3% |
+| closures | -0.74% | +35.1% |
+| data | +0.07% | +5.7% |
+| exceptions | +0.32% | +10.5% |
+| functions | 0.00% | +4.6% |
+| gc | +0.37% | +7.4% |
+| hotpaths | +0.23% | +10.6% |
+| oop | +0.52% | +12.6% |
+
+- The first column is what every program pays: one test of `g_vm_dz` on the
+  store paths the JIT does not specialize. binary_trees and closures are
+  below the old count because the object header is now written with one
+  store and `vm_array_push` is inlined into its JIT helper.
+- The second column is the mode itself, with nothing being destroyed: the
+  poll after every statement, the slot tests, no native `OP_HASH_SET_CONST` /
+  `OP_STORE_CAPTURE`, and the counts. closures stands out because every
+  closure is followed from birth (about 250 instructions each); with
+  closures followed only when they capture a tracked variable it was +11%,
+  at the price of a late `DESTROY` when the object reaches the captured
+  variable after the closure was made.
+- Each destroyed object costs about 750 instructions on top (tracking at
+  bless, finding its slot, the check at its death, the `DESTROY` call made
+  one at a time instead of in the collector's batch). What that is in
+  percent depends on how much else the program does per object:
+  bench_oop with an empty `DESTROY` on its hot class (120,000 objects, each
+  constructed inline, one method call, dropped): +28.6%. A function that
+  makes one such object through a hand-written constructor and recurses, 200
+  frames deep, 300 times (60,300 objects and nothing else; `deep_plain`,
+  with an array field `deep_field`): +50.9% / +48.2%. Before the scans were
+  bounded those two were +570% / +713%.
+- Measured against an interpreter built from 3eaab10's `interpreter/`
+  sources; the variants are in no benchmark file (a `ZGuard` class with an
+  empty `DESTROY` added to each scaled benchmark and one object held in
+  `main`).
+- `t/bench_gate.sh` (all 21 VM rows, against the committed baseline): none
+  over 1%; up: bench_oop +0.91%, bench_strings +0.68%; down: binary_trees
+  -1.97%, pipeline -1.81%, array_hash -0.88%, closures -0.75%. The compiled
+  rows do not move. Pushes of a value that is certainly a number or string
+  (`vm_array_push_nd`: ranges, `split`) and the array-copy loop skip the
+  mode test; without that bench_pipeline was +1.15%.
+
 ## Lazy `//g` match state (2026-11-19)
 
 Reported from Perla (`strada-bugs/001`): `strada_regex_match_global` built

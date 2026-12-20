@@ -1,0 +1,122 @@
+# DESTROY at the last reference (the same program as
+# t/bugfix_tests/vm_destroy_at_last_reference.strada, here so that both JIT
+# modes of the VM test runner cover it).
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+
+package R;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "R"); }
+func DESTROY(scalar $self) void {
+    main::ev("D:" . $self->{"n"});
+    if ($self->{"n"} eq "thrower") { throw "from-destroy"; }
+    if ($self->{"n"} eq "lazarus") { main::keep($self); }
+}
+
+package Holder;
+func new() scalar { my %s = (); return bless(\%s, "Holder"); }
+
+package main;
+
+our $gl;
+our $kept;
+func keep(scalar $v) void { $kept = $v; }
+func t_throwing() void { my $g = R::new("thrower"); ev("body"); }
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+
+func t_scope() void { my $g = G::new("scope"); ev("in"); }
+func t_ret() scalar { my $g = G::new("ret-local"); my $k = G::new("ret-kept"); return $k; }
+func t_arg(scalar $x) void { ev("arg-" . $x->name()); }
+func t_thrower() void { my $g = G::new("unwind"); throw "boom"; }
+func t_early(int $n) int { my $g = G::new("early"); if ($n > 0) { return 1; } ev("not reached"); return 0; }
+func mk() scalar { return G::new("made"); }
+
+func main() int {
+    ev("| 1:");
+    t_scope(); ev("after");
+
+    ev("| 2:");
+    my $a = G::new("ow1"); $a = G::new("ow2"); ev("after"); $a = undef; ev("after2");
+
+    ev("| 3:");
+    { my $b = G::new("blk"); ev("in"); } ev("after");
+
+    ev("| 4:");
+    my $k = t_ret(); ev("got-" . $k->name()); $k = undef; ev("after");
+
+    ev("| 5:");
+    G::new("temp"); ev("after");
+
+    ev("| 6:");
+    t_arg(G::new("argtmp")); ev("after");
+
+    ev("| 8:");
+    my %h = (); $h{"x"} = G::new("hdel"); ev("stored"); delete($h{"x"}); ev("after");
+
+    ev("| 9:");
+    $h{"y"} = G::new("hov"); $h{"y"} = 1; ev("after");
+
+    ev("| 10:");
+    my @arr = (); push(@arr, G::new("ap")); push(@arr, G::new("as")); push(@arr, G::new("ac"));
+    pop(@arr); ev("popped"); push(@arr, G::new("ac2")); shift(@arr); ev("shifted"); @arr = (); ev("cleared");
+
+    ev("| 11:");
+    { my %hh = (); $hh{"g"} = G::new("in-hash"); my @aa = (G::new("in-arr")); ev("in"); } ev("after");
+
+    ev("| 12:");
+    { my $o = Holder::new(); $o->{"g"} = G::new("field"); ev("in"); } ev("after");
+
+    ev("| 13:");
+    { my $o = Holder::new(); $o->{"l"} = [ { "g" => G::new("deep") } ]; ev("in"); } ev("after");
+
+    ev("| 14:");
+    my $p = G::new("two"); my $q = $p; $p = undef; ev("one left"); $q = undef; ev("after");
+
+    ev("| 15:");
+    foreach my $i (1..2) { my $g = G::new("it" . $i); ev("body" . $i); } ev("after");
+
+    ev("| 16:");
+    try { t_thrower(); } catch ($e) { ev("caught-" . $e); } ev("after");
+
+    ev("| 17:");
+    t_early(1); ev("after");
+
+    ev("| 18:");
+    { my $g = G::new("cap"); my $f = func () { return $g->name(); }; ev("call-" . $f->()); } ev("after");
+
+    ev("| 19:");
+    $gl = G::new("glob"); ev("set"); $gl = undef; ev("after");
+
+    ev("| 20:");
+    { my @l = (mk(), mk()); ev("built"); } ev("after");
+
+    ev("| 21:");
+    my $n = 0; while ($n < 2) { my $g = G::new("w" . $n); $n++; } ev("after");
+
+    ev("| 22:");
+    { my $g = G::new("held"); t_scope(); ev("still"); } ev("after");
+
+    ev("| 23:");
+    my @sp = (G::new("s0"), G::new("s1"), G::new("s2")); splice(@sp, 1, 1); ev("spliced"); @sp = (); ev("after");
+
+    ev("| 24:");
+    my %hc = ("a" => G::new("hc")); %hc = (); ev("after");
+
+    ev("| 25:");
+    try { throw G::new("exc"); } catch ($e) { ev("caught-" . $e->name()); } ev("after");
+
+    ev("| 26:");
+    try { t_throwing(); ev("not-reached"); } catch ($e) { ev("caught-" . $e); } ev("after");
+
+    ev("| 27:");
+    { my $z = R::new("lazarus"); } ev("kept-" . (defined($kept) ? $kept->{"n"} : "undef")); $kept = undef; ev("dropped");
+
+    ev("| 28:");
+    { my @l = (G::new("a"), G::new("b")); my %h2 = ("k" => G::new("c")); my $o = { "x" => G::new("d"), "y" => [G::new("e")] }; } ev("after");
+
+    ev("end");
+    say($log);
+    return 0;
+}

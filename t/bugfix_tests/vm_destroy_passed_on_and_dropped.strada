@@ -1,0 +1,29 @@
+# EXPECT: | 1: in-c c-dropped b-back a-still-x D:x after | 2: in-m m-dropped b2-back a2-still-y D:y after | 3: in-c c-dropped b-back a3-still-z D:z after 
+# DESTROY at the last reference, fourth set: a function that passes its
+# parameter on and drops its own copy in the same statement
+# (`c($o, ($o = undef))`, `$o->m(($o = undef))`). The object is then held
+# by the frame above and the frame below, not by the one in between, so
+# "the frames holding an object are a contiguous run" is false. An earlier
+# version of the VM's bounded scan relied on that and destroyed the object
+# while the caller two frames down still used it.
+package G;
+func new(str $n) scalar { my %s = (); $s{"n"} = $n; return bless(\%s, "G"); }
+func name(scalar $self) str { return $self->{"n"}; }
+func m(scalar $self, scalar $x) void { main::ev("in-m"); $self = undef; main::ev("m-dropped"); }
+func DESTROY(scalar $self) void { main::ev("D:" . $self->{"n"}); }
+package main;
+our $log = "";
+func ev(str $s) void { $log = $log . $s . " "; }
+func c(scalar $a, scalar $b) void { ev("in-c"); $a = undef; ev("c-dropped"); }
+func b(scalar $o) void { c($o, ($o = undef)); ev("b-back"); }
+func a() void { my $x = G::new("x"); b($x); ev("a-still-" . $x->name()); }
+func b2(scalar $o) void { $o->m(($o = undef)); ev("b2-back"); }
+func a2() void { my $y = G::new("y"); b2($y); ev("a2-still-" . $y->name()); }
+func a3() void { my $z; b($z = G::new("z")); ev("a3-still-" . $z->name()); }
+func main() int {
+    ev("| 1:"); a(); ev("after");
+    ev("| 2:"); a2(); ev("after");
+    ev("| 3:"); a3(); ev("after");
+    say($log);
+    return 0;
+}
