@@ -7796,12 +7796,44 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_GET : OP_ARRAY_GET);
 
+                /* A right side with effects may reassign the container
+                 * (`@a = LIST`): the update was computed from an element
+                 * that is gone, and is dropped (Perl). Note the container's
+                 * assignment count before and after. */
+                int stamp_chk = vm_node_has_effect(value, 0);
+                int s_slot = -1;
+                if (stamp_chk) {
+                    char sbuf[32];
+                    snprintf(sbuf, sizeof(sbuf), "__asg_s%d", d);
+                    s_slot = ctx_get_or_add_local(ctx, sbuf, '$');
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONT_STAMP);
+                    vm_chunk_emit(ctx->chunk, 1);
+                    emit_reset_store_local(ctx, s_slot);
+                }
+
                 /* Evaluate RHS once and apply compound op */
                 compile_expr(ctx, value);
                 int cop = compound_op_to_opcode(op);
                 if (cop >= 0) vm_chunk_emit(ctx->chunk, (uint8_t)cop);
 
                 emit_reset_store_local(ctx, v_slot);
+
+                size_t skip_store = 0;
+                if (stamp_chk) {
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONT_STAMP);
+                    vm_chunk_emit(ctx->chunk, 1);
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)s_slot);
+                    vm_chunk_emit(ctx->chunk, OP_EQ);
+                    vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
+                    skip_store = emit_patch_u16(ctx);
+                }
 
                 /* Store back into container[key/idx] */
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
@@ -7811,6 +7843,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_SET : OP_ARRAY_SET);
+                if (stamp_chk) patch_u16(ctx, skip_store, (uint16_t)ctx->chunk->code_len);
 
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);

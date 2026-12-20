@@ -10010,6 +10010,33 @@ func gen_expression(scalar $cg, scalar $expr) void {
         emit($cg, "" . $expr->{"c_name"});
         return;
     }
+    # `$r->[k()]` / `$r->{k()}` read: the reference is read (and held) before
+    # the subscript runs, so the element comes from the container $r named
+    # then, as in Perl, when k() assigns $r. (C does not order the two.)
+    if (($type == NODE_DEREF_ARRAY() || $type == NODE_DEREF_HASH()) && $in_extern == 0
+        && !$expr->{"cf_busy"} && ($cg->{"autoviv"} + 0) == 0 && ($cg->{"fn_holds"} + 0) == 1) {
+        my scalar $cf_ref = $expr->{"ref"};
+        my scalar $cf_key = $expr->{"index"};
+        if ($type == NODE_DEREF_HASH()) { $cf_key = $expr->{"key"}; }
+        if ($cf_ref && reftype($cf_ref) eq "HASH" && $cf_key && reftype($cf_key) eq "HASH"
+            && ($cf_ref->{"type"} + 0) == NODE_VARIABLE() && ("" . $cf_ref->{"sigil"}) eq "$"
+            && hold_calls($cg, $cf_key) > 0 && hold_emits($cg, $cf_ref) == 1) {
+            my int $cf_uid = $cg->{"tmp_counter"} + 0;
+            $cg->{"tmp_counter"} = $cf_uid + 1;
+            emit($cg, "({ StradaValue *__cf_r" . $cf_uid . " = ");
+            gen_expression($cg, $cf_ref);
+            emit($cg, "; ");
+            my scalar $cf_tmp = ast_new_node(NODE_C_TEMP());
+            $cf_tmp->{"c_name"} = "__cf_r" . $cf_uid;
+            $expr->{"ref"} = $cf_tmp;
+            $expr->{"cf_busy"} = 1;
+            gen_expression($cg, $expr);
+            $expr->{"cf_busy"} = 0;
+            $expr->{"ref"} = $cf_ref;
+            emit($cg, "; })");
+            return;
+        }
+    }
     # A borrowed element or dereference in a hold-mode program: kept for the
     # statement (the container can be changed by code a later operand runs).
     # (A hash element is owned when read as a value and borrowed as a step of

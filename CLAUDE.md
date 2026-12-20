@@ -3089,12 +3089,24 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     subscript and the value both have effects (`hca_rhs_pure` 0 for both);
     VM: `rhs_first` (value, then container, then subscript) when the value
     has a call, assignment or `++`. Everything else is generated as before.
-    The same sweep found no statement whose result changes. Left: when the
-    subscript's own code replaces the container variable
-    (`$r->[k()] = 9` with `k` assigning `$r`), compiled code uses the new
-    container, Perl and the VM the old one; and `$a[0] += f()` with `f`
-    assigning `@a` updates the refilled array where Perl's update is lost
-    (compiled `.=` there differs from the VM too).
+    The same sweep found no statement whose result changes.
+  - **Code that replaces the container a statement is working on** (second
+    commit of the day; 22 forms checked against Perl in
+    `t/bugfix_tests/container_replaced_mid_statement.strada`, all three
+    runs agree). `$r->[k()] = 9`, `$r->[k()]` and `delete($r->{k()})` with
+    `k` assigning `$r` use the container `$r` named before `k` ran:
+    compiled code reads the reference into a C temporary first
+    (`gen_assign_pre` `pre_c`, the `cf_busy` hook at the top of
+    `gen_expression`, `__del_h0` in `gen_builtin_g2_delete`; C does not
+    order a call's arguments, and gcc ran the subscript first). `$a[0] +=
+    f()` with `f` assigning `@a` drops its update, which was computed from
+    an element that is gone: compiled code asks `strada_av_elem_is` /
+    `strada_hv_elem_is` whether the slot still holds the value it read,
+    when the right side has effects; the VM compares the container's
+    `assign_gen` (bumped by the storage swap) before and after
+    (`BUILTIN_CONT_STAMP`). Kept difference: a right side that deletes just
+    that key (no reassignment) drops the update compiled and re-creates the
+    key in the VM.
   - **`/` and `**` keep exact integers** (Perl). Two integers whose
     quotient is exact give an integer when the dividend is above 2**53
     (`strada_xn_div` / `strada_xn_div_slow`; below that the double is the

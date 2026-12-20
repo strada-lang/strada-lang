@@ -1913,6 +1913,9 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
 /* `@a = LIST` / `%h = LIST`: the variable's container is refilled when
  * something else holds it, replaced otherwise (strada_runtime.c). */
 StradaValue *strada_container_assign_shared(StradaValue **slot, StradaValue *nv);
+int strada_av_elem_is(StradaValue *arr_sv, int64_t idx, StradaValue *old);   /* compound assignment: is the element still the one read? */
+int strada_hv_elem_is_sv(StradaValue *hv_sv, StradaValue *key, StradaValue *old);
+int strada_hv_elem_is(StradaValue *hv_sv, const char *key, uint32_t len, StradaValue *old);
 StradaValue *strada_global_assign_cont_cstr(const char *key, StradaValue *nv);
 static inline __attribute__((always_inline)) StradaValue *strada_container_assign(StradaValue **slot, StradaValue *nv) {
     StradaValue *old = *slot;

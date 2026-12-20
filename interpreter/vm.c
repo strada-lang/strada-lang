@@ -1400,6 +1400,7 @@ static void vm_array_swap_storage(VMArray *a, VMArray *b) {
     uint8_t *th = a->holes; a->holes = b->holes; b->holes = th;
     int t = a->size; a->size = b->size; b->size = t;
     t = a->cap; a->cap = b->cap; b->cap = t;
+    a->assign_gen++;
 }
 static void vm_hash_swap_storage(VMHash *a, VMHash *b) {
     int ai = (a->entries == a->inline_entries), bi = (b->entries == b->inline_entries);
@@ -1418,6 +1419,7 @@ static void vm_hash_swap_storage(VMHash *a, VMHash *b) {
     uint32_t g = (a->grow_gen > b->grow_gen ? a->grow_gen : b->grow_gen) + 1;
     a->grow_gen = g; b->grow_gen = g + 1;
     a->iter_pos = 0; b->iter_pos = 0;
+    a->assign_gen++;
 }
 
 /* \$a[i] / \$h{k}: after a write into the reference's cell, store the
@@ -10249,6 +10251,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
             }
             SP_PUSH(res);
+            break;
+        }
+        case BUILTIN_CONT_STAMP: {
+            VMValue cv = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            int64_t st = 0;
+            if (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_ARRAY) st = (int64_t)VM_AS_ARRAY(cv)->assign_gen;
+            else if (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_HASH) st = (int64_t)VM_AS_HASH(cv)->assign_gen;
+            SP_PUSH(VM_MAKE_INT(st));
             break;
         }
         case BUILTIN_ELEM_SREF: {

@@ -681,6 +681,9 @@ enum {
     BUILTIN_ARGS_FIT,     /* (args, fidx, skip): Perl argument passing: the flattened argument list
                            * must fit the function's parameters (SKIP of them are not in the list:
                            * 1 for a method's invocant); throws "Too many/few arguments"; yields args */
+    BUILTIN_CONT_STAMP,   /* (container): how many times the array / hash was reassigned whole
+                           * (`@a = LIST`): a compound assignment to an element drops its
+                           * update when this changed while its right side ran (Perl) */
 };
 
 /* Heap object type tag */
@@ -903,6 +906,7 @@ struct VMArray {
     int cap;
     uint32_t class_id;
     uint32_t class_prog_id;
+    uint32_t assign_gen; /* whole-array assignments so far (BUILTIN_CONT_STAMP) */
     VMValue tied_obj;   /* TIEARRAY implementation object (0/undef = untied) */
     char *class_name;   /* blessed package name (NULL if unblessed) */
     VMValue inline_items[VM_ARRAY_INLINE_CAP];
@@ -952,6 +956,7 @@ struct VMHash {
      * path, which probes kx. None of them can see an empty slot, which some
      * read as "absent". (This field sits in what was padding.) */
     uint32_t hk;
+    uint32_t assign_gen; /* whole-hash assignments so far (BUILTIN_CONT_STAMP) */
     VMValue tied_obj;   /* tie(): implementation object (0/undef = untied) */
     VMValue tied_last_key; /* tie(): last key returned by each() */
     VMHashEntry inline_entries[VM_HASH_INLINE_CAP];

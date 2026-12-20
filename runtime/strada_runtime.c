@@ -29710,6 +29710,40 @@ StradaValue* strada_deref_inc(StradaValue *ref, int64_t delta, int is_prefix) {
     return old_val;
 }
 
+static inline StradaValue *cont_inner_impl(StradaValue *v);
+#define cont_inner_fwd(v) cont_inner_impl(v)
+/* `CONT[i] OP= E` / `CONT{k} OP= E` after E ran: does the position still
+ * hold the value the update was computed from? When E reassigned the
+ * container it does not, and the update is dropped (Perl stores it into the
+ * old element's value, which nothing refers to any more). A tied container
+ * always says yes. */
+static inline int elem_undefish(StradaValue *v) {
+    return !v || (!STRADA_IS_TAGGED_INT(v) && v->type == STRADA_UNDEF);
+}
+int strada_av_elem_is(StradaValue *arr_sv, int64_t idx, StradaValue *old) {
+    StradaValue *c = cont_inner_fwd(arr_sv);
+    if (!c || STRADA_IS_TAGGED_INT(c) || c->type != STRADA_ARRAY || (c->meta && c->meta->is_tied)) return 1;
+    StradaArray *av = c->value.av;
+    if (!av) return 1;
+    if (idx < 0) idx += (int64_t)av->size;
+    StradaValue *cur = (idx >= 0 && (size_t)idx < av->size) ? av->elements[av->head + idx] : NULL;
+    return cur == old || (elem_undefish(cur) && elem_undefish(old));
+}
+int strada_hv_elem_is_sv(StradaValue *hv_sv, StradaValue *key, StradaValue *old) {
+    StradaValue *c = cont_inner_fwd(hv_sv);
+    if (!c || STRADA_IS_TAGGED_INT(c) || c->type != STRADA_HASH || (c->meta && c->meta->is_tied)) return 1;
+    StradaHash *hv = c->value.hv;
+    if (!hv) return 1;
+    StradaValue *cur = strada_hash_exists_sv(hv, key) ? strada_hash_get_sv(hv, key) : NULL;
+    return cur == old || (elem_undefish(cur) && elem_undefish(old));
+}
+int strada_hv_elem_is(StradaValue *hv_sv, const char *key, uint32_t len, StradaValue *old) {
+    StradaValue *k = strada_new_str_len(key, len);
+    int r = strada_hv_elem_is_sv(hv_sv, k, old);
+    strada_decref(k);
+    return r;
+}
+
 /* `@a = LIST` / `%h = LIST` on a named container refills it (Perl): a
  * reference taken earlier (`\@a`) and code that read the variable before a
  * call in the same statement see the new contents. The generated code used
@@ -29721,13 +29755,14 @@ StradaValue* strada_deref_inc(StradaValue *ref, int64_t delta, int is_prefix) {
  * the variable holds (borrowed). */
 /* the ARRAY / HASH value behind v: v itself, or what one plain reference
  * points at (an array variable usually holds a reference to its array) */
-static inline StradaValue *cont_inner(StradaValue *v) {
+static inline StradaValue *cont_inner_impl(StradaValue *v) {
     if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_REF
         && !(v->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF)) && !SV_IS_WEAK(v)
         && v->value.rv && !STRADA_IS_TAGGED_INT(v->value.rv))
         return v->value.rv;
     return v;
 }
+#define cont_inner(v) cont_inner_impl(v)
 static int container_refill(StradaValue *old, StradaValue *nv) {
     if (!nv || STRADA_IS_TAGGED_INT(nv) || old == nv) return 0;
     StradaValue *oi = cont_inner(old), *ni = cont_inner(nv);

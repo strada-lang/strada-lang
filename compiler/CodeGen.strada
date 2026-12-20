@@ -4135,6 +4135,21 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
         $vt->{"c_name"} = "__pv_" . $uid;
         $expr->{"value"} = $vt;
     }
+    # `$r->[k()] = v` / `$r->{k()} = v`: the reference is read (and held)
+    # before the subscript runs, so the store goes to the container $r named
+    # then, as in Perl, when k() assigns $r.
+    my int $pre_c = 0;
+    if ($pre_k == 1 && ($target_type == NODE_DEREF_ARRAY() || $target_type == NODE_DEREF_HASH())
+        && ($cont->{"type"} + 0) == NODE_VARIABLE() && ("" . $cont->{"sigil"}) eq "$") {
+        $pre_c = 1;
+        emit($cg, "StradaValue *__pc_" . $uid . " = ");
+        if ($target_type == NODE_DEREF_ARRAY()) { gen_assign_container($cg, $cont, 2); }
+        else { gen_assign_container($cg, $cont, 1); }
+        emit($cg, "; ");
+        my scalar $ct = ast_new_node(NODE_C_TEMP());
+        $ct->{"c_name"} = "__pc_" . $uid;
+        $target->{"ref"} = $ct;
+    }
     if ($pre_k == 1) {
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key) == 1) { $own_k = 1; }
         emit($cg, "StradaValue *__pk_" . $uid . " = ");
@@ -4149,6 +4164,7 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     gen_expression($cg, $expr);
     $expr->{"pre_busy"} = 0;
     emit($cg, "; ");
+    if ($pre_c == 1) { $target->{"ref"} = $cont; }
     if ($pre_k == 1) {
         $target->{$kf} = $key;
         if ($own_k == 1) {
@@ -10142,6 +10158,18 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     }
     emit($cg, "} ");
     if ($hca_push == 1) { emit($cg, "strada_cleanup_push(__hca_new); "); }
+    # (see gen_array_compound_assign: an update whose element is gone)
+    my int $hca_chk = 0;
+    if (hca_rhs_pure($cg, $rhs, 0) == 0) { $hca_chk = 1; }
+    if ($hca_chk == 1) {
+        if ($key_is_lit == 1) {
+            emit($cg, "if (strada_hv_elem_is(__hca_h, ");
+            gen_str_literal_c($cg, $key_expr->{"value"});
+            emit($cg, ", " . bytes($key_expr->{"value"}) . "u, __hca_old)) { ");
+        } else {
+            emit($cg, "if (strada_hv_elem_is_sv(__hca_h, __hca_k, __hca_old)) { ");
+        }
+    }
     if ($key_is_lit == 1) {
         emit_hv_store_open($cg, $key_expr->{"value"});
         emit($cg, "__hca_h, ");
@@ -10150,6 +10178,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     } else {
         emit($cg, "strada_hv_store_sv(__hca_h, __hca_k, __hca_new); ");
     }
+    if ($hca_chk == 1) { emit($cg, "} "); }
     if ($hca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
     if ($rhs_cleanup == 1) {
         if ($hca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
@@ -10370,11 +10399,18 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
     }
     emit($cg, "} ");
     if ($aca_push == 1) { emit($cg, "strada_cleanup_push(__aca_new); "); }
+    # A right side with effects may have reassigned the array: the update
+    # was computed from an element that is gone, and is dropped (Perl, where
+    # it lands in the old element's value).
+    my int $aca_chk = 0;
+    if (hca_rhs_pure($cg, $rhs, 0) == 0) { $aca_chk = 1; }
+    if ($aca_chk == 1) { emit($cg, "if (strada_av_elem_is(__aca_arr, __aca_idx, __aca_old)) { "); }
     if ($cg->{"uses_tie"} == 1) {
         emit($cg, "strada_av_store_sv(__aca_arr, __aca_idx, __aca_new); ");
     } else {
         emit($cg, "strada_array_set(strada_deref_array(__aca_arr), __aca_idx, __aca_new); ");
     }
+    if ($aca_chk == 1) { emit($cg, "} "); }
     if ($aca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
     if ($rhs_cleanup == 1) {
         if ($aca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }

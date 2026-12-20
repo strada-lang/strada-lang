@@ -2292,7 +2292,19 @@ func gen_builtin_g2_delete(scalar $cg, scalar $expr) int {
         emit($cg, "__del_v; })");
     } else {
         my int $key_needs_cleanup = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key_expr) == 1;
-        emit($cg, "({ StradaValue *__del_key = ");
+        # a key that calls something: the hash is read first (Perl), so the
+        # delete applies to the hash the expression named before the call
+        my scalar $del_h_orig = $hash_expr;
+        if ($hash_needs_cleanup == 0 && hold_calls($cg, $key_expr) > 0) {
+            emit($cg, "({ StradaValue *__del_h0 = ");
+            gen_expression($cg, $hash_expr);
+            emit($cg, "; StradaValue *__del_key = ");
+            my scalar $del_ct = ast_new_node(NODE_C_TEMP());
+            $del_ct->{"c_name"} = "__del_h0";
+            $hash_expr = $del_ct;
+        } else {
+            emit($cg, "({ StradaValue *__del_key = ");
+        }
         gen_expression($cg, $key_expr);
         emit($cg, "; ");
         if ($del_sp == 1 && $key_needs_cleanup == 1) { emit($cg, "strada_cleanup_push(__del_key); "); }

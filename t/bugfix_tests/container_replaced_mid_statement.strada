@@ -1,0 +1,49 @@
+# EXPECT: 1 new=7,200,300 old=1,2,3 ; 2 new=100,200,300 old=8,2,3 ; 3 new=100,200,300 old=17,2,3 ; 4 new=100,200,300 old=1,3,3 ; 5 new=100,200,300 old=1,9,3 ; 6 new=100,200,300 old=1,2,3,7 ; 7 new=7 old=1 ; 8 new=1 old=8 ; 9 new=7 old=5 ; 10 new=50 old=12 ; 11 v=2 ; 12 new=100,200,300 old=7,1,2,3 ; 13 s=8 new=100,200,300 old=2,2,3 ; 14 7,200,300 ; 15 100,200,300 ; 16 100,200,300,7 ; 17 k=7,z=1 ; 18 k=50,z=1 ; 19 new=7 old=3 ; 21 new=100,200,300 old=7,2,3 ; 22 new=7,8,300 old=1,2,3 ; 23 new=a,k old=a
+# What a statement does when code in it replaces the container it is working
+# on, checked against Perl 5.38 (22 forms). Only plain `=` reaches the new
+# container: its right side runs first. A compound operator, `++`, push /
+# unshift, a read, delete and a subscript that itself replaces the
+# container use the one named before that code ran; an update computed from
+# an element that is gone (`$a[0] += f()` with f assigning @a) is dropped.
+my scalar $r;
+my scalar $h;
+my scalar $old;
+my scalar $oldh;
+my array @a;
+my hash %hh;
+func ra() { $old = $r; $r = [100,200,300]; return 7; }
+func rh() { $oldh = $h; $h = {a => {b => 1}, k => 50}; return 7; }
+func ia() { $old = $r; $r = [100,200,300]; return 1; }
+func show($x) { return join(",", map { defined($_) ? $_ : "u" } @{$x}); }
+func rst() { $r = [1,2,3]; $h = {a => {b => 1}, k => 5}; return 0; }
+func wa() { @a = (100,200,300); return 7; }
+func wh() { %hh = (k => 50, z => 1); return 7; }
+func rn() { $old = $r; $r = [[10,20],[30,40]]; return 7; }
+func kh() { $oldh = $h; $h = {a => 1, k => 50}; return "k"; }
+func main() int {
+    my array @out = ();
+    rst(); $r->[0] = ra(); push(@out, "1 new=" . show($r) . " old=" . show($old));
+    rst(); $r->[0] += ra(); push(@out, "2 new=" . show($r) . " old=" . show($old));
+    rst(); $r->[0] .= ra(); push(@out, "3 new=" . show($r) . " old=" . show($old));
+    rst(); $r->[ia()]++; push(@out, "4 new=" . show($r) . " old=" . show($old));
+    rst(); $r->[ia()] = 9; push(@out, "5 new=" . show($r) . " old=" . show($old));
+    rst(); push(@{$r}, ra()); push(@out, "6 new=" . show($r) . " old=" . show($old));
+    rst(); $h->{"a"}{"b"} = rh(); push(@out, "7 new=" . $h->{"a"}{"b"} . " old=" . $oldh->{"a"}{"b"});
+    rst(); $h->{"a"}{"b"} += rh(); push(@out, "8 new=" . $h->{"a"}{"b"} . " old=" . $oldh->{"a"}{"b"});
+    rst(); $h->{"k"} = rh(); push(@out, "9 new=" . $h->{"k"} . " old=" . $oldh->{"k"});
+    rst(); $h->{"k"} += rh(); push(@out, "10 new=" . $h->{"k"} . " old=" . $oldh->{"k"});
+    rst(); my $v = $r->[ia()]; push(@out, "11 v=" . $v);
+    rst(); unshift(@{$r}, ra()); push(@out, "12 new=" . show($r) . " old=" . show($old));
+    rst(); my $s = $r->[0]++ + ra(); push(@out, "13 s=" . $s . " new=" . show($r) . " old=" . show($old));
+    @a = (1,2,3); $a[0] = wa(); push(@out, "14 " . join(",", @a));
+    @a = (1,2,3); $a[0] += wa(); push(@out, "15 " . join(",", @a));
+    @a = (1,2,3); push(@a, wa()); push(@out, "16 " . join(",", @a));
+    %hh = (k => 5); $hh{"k"} = wh(); push(@out, "17 " . join(",", map { $_ . "=" . $hh{$_} } sort(keys(%hh))));
+    %hh = (k => 5); $hh{"k"} += wh(); push(@out, "18 " . join(",", map { $_ . "=" . $hh{$_} } sort(keys(%hh))));
+    $r = [[1,2],[3,4]]; $r->[1][0] = rn(); push(@out, "19 new=" . $r->[1][0] . " old=" . $old->[1][0]);
+    rst(); $r->[0] = undef; $r->[0] //= ra(); push(@out, "21 new=" . show($r) . " old=" . show($old));
+    rst(); ($r->[0], $r->[1]) = (ra(), 8); push(@out, "22 new=" . show($r) . " old=" . show($old));
+    rst(); delete($h->{kh()}); push(@out, "23 new=" . join(",", sort(keys(%{$h}))) . " old=" . join(",", sort(keys(%{$oldh}))));
+    say(join(" ; ", @out));
+    return 0;
+}
