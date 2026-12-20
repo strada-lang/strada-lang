@@ -2525,6 +2525,22 @@ func parse_primary(scalar $parser) scalar {
         parser_error($parser, "unexpected 'fn' in expression context");
     }
 
+    # num() as a function call: the value as a double (the counterpart of
+    # int(); `/` and `**` keep exact integers, so this asks for the double)
+    if ($type eq "TYPE_NUM" && parser_peek($parser)->{"type"} eq "LPAREN") {
+        parser_advance($parser);
+        parser_advance($parser);
+        my scalar $ncall = ast_new_call("num");
+        if (!parser_check($parser, "RPAREN")) {
+            my scalar $narg = parse_expression($parser);
+            ast_add_arg($ncall, $narg);
+        } else {
+            ast_add_arg($ncall, ast_new_variable("_", "$"));
+        }
+        parser_expect($parser, "RPAREN");
+        return $ncall;
+    }
+
     # int() as a function call (Perl's truncate-toward-zero)
     if ($type eq "TYPE_INT" && parser_peek($parser)->{"type"} eq "LPAREN") {
         parser_advance($parser);  # consume TYPE_INT
@@ -3562,6 +3578,15 @@ func parse_assignment(scalar $parser) scalar {
             ($asg_t == NODE_CALL() && $left->{"name"} ne "substr" && $left->{"name"} ne "local" &&
              $left->{"is_constant"} != 1)) {
             parser_error($parser, "cannot assign to this expression (not a variable, element or slice)");
+        }
+        # `$v /= E` on a plain variable is `$v = $v / E` (as %= and **=
+        # below): one definition of `/`, which keeps an exact integer
+        # quotient an integer
+        if ($op eq "/=" && $left->{"type"} == NODE_VARIABLE() && ("" . $left->{"sigil"}) eq "$") {
+            my scalar $dcopy = ast_new_variable($left->{"name"}, $left->{"sigil"});
+            $dcopy->{"line"} = $left->{"line"};
+            $dcopy->{"column"} = $left->{"column"};
+            return ast_new_assign("=", $left, ast_new_binary_op("/", $dcopy, $right));
         }
         return ast_new_assign($op, $left, $right);
     }

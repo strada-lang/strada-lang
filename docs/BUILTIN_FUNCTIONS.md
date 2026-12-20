@@ -751,6 +751,7 @@ for binary data.
 |---|---|
 | `math::abs(n)` | Absolute value. |
 | `int(n)` | Truncate to integer. |
+| `num(n)` | The value as a floating-point number (`num($a) / $b` forces floating-point division). |
 | `chr(n)` | Codepoint → char. |
 | `ord(s)` | Char → codepoint. |
 | `core::hex(s)` | Parse hex string. |

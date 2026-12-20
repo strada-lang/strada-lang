@@ -41,12 +41,12 @@ func main(int $argc, array @argv) int {
         # R11-C1
         my array @ma = ("x_" . $i, "y_" . $i);
         my array @mo = map { @ma = (); $_ . "!"; } @ma;
-        if (size(@mo) != 2) { die("c1 map fail"); }
+        if (size(@mo) != 1) { die("c1 map fail"); }
         my array @ga = ("a", "bb_" . $i);
         my array @go = grep { @ga = (); length($_) > 1; } @ga;
-        if (size(@go) != 1) { die("c1 grep fail"); }
+        if (size(@go) != 0) { die("c1 grep fail"); }
         my array @sa = ("hello_" . ("x" x 24));
-        if (substr($sa[0], 0, 5, do { @sa = (); "Z"; }) ne "hello") { die("c1 substr fail"); }
+        if (substr($sa[0], 0, 5, do { @sa = (); "Z"; }) ne "") { die("c1 substr fail"); }
 
         # R11-C2
         my str $s2 = "abcdef";

@@ -1,0 +1,59 @@
+# EXPECT: 9,8 2 | 4,5,6 4,5 | 4,5,6,7 4 0 | b,c b,c,z 0 | 3 5,6 1 | 100,200,300,7 | 00 012
+# `@a = LIST` / `%h = LIST` refill the variable's own container (Perl): a
+# reference taken earlier sees the new contents, `@a = @b` still copies,
+# `%h = f(\%h)` works, `our` and file-level containers behave the same, and
+# push(@a, f()) keeps its value when f assigns @a. The variable used to get a
+# new container each time. Kept as a snapshot, `\@row` followed by `@row =
+# ()` now aliases one array (write `[@row]`); a `my` inside the loop is still
+# a new array per iteration. Checked against Perl 5.38.
+our array @og = (1, 2);
+my array @fg = (5, 6);
+my hash %fh = ("a" => 1);
+func getg() { return @fg; }
+func addh(scalar $h) hash { $h->{"z"} = 9; return %{$h}; }
+func wa() { @fg = (100, 200, 300); return 7; }
+func main() int {
+    my array @a = (1, 2, 3);
+    my scalar $r = \@a;
+    @a = (9, 8);
+    my str $o = join(",", @{$r}) . " " . scalar(@a);
+    my array @b = (4, 5);
+    @a = @b;
+    push(@a, 6);
+    $o = $o . " | " . join(",", @{$r}) . " " . join(",", @b);
+    @a = (@a, 7);
+    $o = $o . " | " . join(",", @{$r});
+    @a = @a;
+    $o = $o . " " . scalar(@{$r});
+    @a = ();
+    $o = $o . " " . scalar(@{$r});
+    my hash %h = ("k" => 1);
+    my scalar $hr = \%h;
+    %h = ("b" => 2, "c" => 3);
+    $o = $o . " | " . join(",", sort(keys(%{$hr})));
+    %h = addh(\%h);
+    $o = $o . " " . join(",", sort(keys(%{$hr})));
+    %h = ();
+    $o = $o . " " . scalar(keys(%{$hr}));
+    my scalar $gr = \@og;
+    @og = (7, 7, 7);
+    my scalar $fr = \@fg;
+    my array @c = getg();
+    @c = getg();
+    push(@c, 99);
+    $o = $o . " | " . scalar(@{$gr}) . " " . join(",", @fg);
+    @fg = (1);
+    $o = $o . " " . scalar(@{$fr});
+    @fg = (1, 2, 3);
+    push(@fg, wa());
+    $o = $o . " | " . join(",", @fg);
+    my array @rows = ();
+    my array @row = ();
+    my int $i = 0;
+    while ($i < 3) { push(@row, $i); push(@rows, \@row); @row = (); $i = $i + 1; }
+    my array @rows2 = ();
+    $i = 0;
+    while ($i < 3) { my array @rw = ($i); push(@rows2, \@rw); $i = $i + 1; }
+    say($o . " | " . scalar(@{$rows[0]}) . scalar(@{$rows[2]}) . " " . join("", map { $_->[0] } @rows2));
+    return 0;
+}

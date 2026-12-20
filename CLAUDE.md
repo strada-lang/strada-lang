@@ -537,13 +537,14 @@ A bump allocator for request-scoped `StradaValue` structs. `core::arena_begin()`
 - **DESTROY and outside references (2026-12-19)**: objects allocated in an
   arena run `DESTROY` when it ends (a pass before anything is torn down,
   skipped until some class registers a DESTROY method). An arena container
-  that holds a *persistent* value (one from outside the arena) keeps one
-  reference on it past `core::arena_end()` (unchanged);
-  `core::arena_end_release()` ends the arena and gives those references
-  back. The destructor pass needs the cycle collector compiled in. It is a separate call
-  because finding them means looking at every element of every arena
-  container: +12% instructions on bench_binary_trees, which is nothing but
-  arena teardown. Closure captures are not looked at. Test:
+  that holds a *persistent* value (one from outside the arena) gives that
+  reference back at `core::arena_end()` (2026-12-20, the user's decision;
+  on 12-19 only the separate `core::arena_end_release()` did, which stays
+  as an alias). Finding those references means looking at every element of
+  every arena container: +12% instructions on bench_binary_trees, which is
+  nothing but arena teardown; a program without an arena pays nothing. The
+  destructor pass needs the cycle collector compiled in. Closure captures
+  are not looked at. Test:
   `t/bugfix_tests/arena_destroy_and_release.strada`.
 - **Remaining caveats**: single-threaded scope only (fits a preforking worker). Don't *use* (read) an
   escaped arena value after `arena_end` — only cleanup of it is made safe.
@@ -3058,6 +3059,112 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `interpreter/test/test_vm_int_overflow_paths.strada`,
     `t/int_compare_test` (num and arithmetic rows), `t/hold_artifact_test`,
     `t/audit_r20/jit_v5.strada`.
+
+- **Seventh pass (2026-12-20): Perl's rules for containers, order, `/`, `**`,
+  element references and int conversion (the user's decisions).**
+  - **`@a = LIST` / `%h = LIST` refill the variable's container** (Perl).
+    The generated code gave the variable a new container, so `my $r = \@a;
+    @a = (9);` left `$r` on the old contents and `push(@a, f())` lost its
+    value when `f` assigned `@a`. Compiled: `strada_container_assign(&var,
+    new)` (header inline; `emit_container_replace` and the empty-list
+    forms) replaces as before when nothing else holds the container (the
+    variable's value and the array / hash behind it both at refcount 1:
+    nobody can tell the difference) and otherwise calls
+    `strada_container_assign_shared`, which refills the old array / hash
+    element by element (`container_refill`; code that read the variable
+    before a call may hold a pointer to its storage, so the storage must
+    stay). `our` containers: `strada_global_assign_cont_cstr`. VM:
+    `BUILTIN_TIE_ASSIGN` (already given the old container and the new list)
+    swaps the two objects' storage (`vm_array_swap_storage`,
+    `vm_hash_swap_storage`; either may be using inline storage) and yields
+    the old object; globals and captured containers go through it too. A
+    loop over an array that the body assigns ends there; `$a[k()] .= x`
+    with `k` emptying `@a` autovivifies into the same array; compiled `map`
+    / `grep` read the live length. Swept this repo, Cannoli, smacs and
+    bzmysqlproxy for code that kept `\@x` as a snapshot across a later `@x
+    = ...`: none (one test did). Write `[@row]` for a copy.
+  - **The right side of an element assignment runs before the subscript**
+    (Perl): `$b[$n++] = substr($s, $n, 1)` reads the old `$n`. Compiled:
+    `gen_assign_pre` evaluates the value into a C temporary first when the
+    subscript and the value both have effects (`hca_rhs_pure` 0 for both);
+    VM: `rhs_first` (value, then container, then subscript) when the value
+    has a call, assignment or `++`. Everything else is generated as before.
+    The same sweep found no statement whose result changes. Left: when the
+    subscript's own code replaces the container variable
+    (`$r->[k()] = 9` with `k` assigning `$r`), compiled code uses the new
+    container, Perl and the VM the old one; and `$a[0] += f()` with `f`
+    assigning `@a` updates the refilled array where Perl's update is lost
+    (compiled `.=` there differs from the VM too).
+  - **`/` and `**` keep exact integers** (Perl). Two integers whose
+    quotient is exact give an integer when the dividend is above 2**53
+    (`strada_xn_div` / `strada_xn_div_slow`; below that the double is the
+    same number and the code is what it was). An integer base that is not a
+    power of two, raised to a non-negative integer power, is an exact
+    integer when (bits in the base) * power <= 64 (`strada_xn_pow`):
+    `15 ** 16` is 6568408355712890625, `3 ** 40` a double, as in Perl. In
+    value context they are `strada_xn_box(...)` over the same StradaXN
+    operands comparisons use; `expr_is_num_typed` no longer calls `/` of
+    two int-typed operands a double. Element `/=` uses `strada_div_sv`;
+    `$v /= E` on a plain variable is `$v = $v / E` (parser). VM:
+    `vm_div_exact` / `vm_pow_exact` in the slow paths (inline integers are
+    below 2**53, so the fast path cannot be affected); the constant folder
+    leaves large quotients to run time.
+  - **`num(EXPR)`**: the value as a double, the counterpart of `int(EXPR)`
+    (parser: `num(` is a call; codegen `strada_new_num(emit_num_operand)`;
+    VM `OP_CAST_NUM`). A `num` target or operand also keeps `/` and `**` in
+    doubles: `my num $q = $a / $b`, `num($a) / $b`, `$a / 2.0`.
+  - **A double prints as `%.15g`** on both backends (Perl). A positive
+    whole-number double used to print as an integer (a rule from before
+    unsigned integers existed): `2**53` as a double is now
+    `9.00719925474099e+15`; exact integers (INT, unsigned) print in full.
+  - **Element references follow the element, not the position.**
+    `elem_ref_moved` (compiled; called from pop, shift, unshift, splice and
+    the refill when any element reference exists) and `vm_elem_refs_moved`
+    (VM; a list of live element references): a reference to a removed
+    element takes its value and stops following, the ones behind it get
+    their new index. Deleting a hash key does the same
+    (`elem_ref_key_gone`). A weakened element reference follows too. In the
+    VM, weakening one is a no-op (the element lives in its container).
+    Checked through `$$r`: `=`, `.=`, `x=`, `||=`, `+= *= --`, `s///`,
+    `tr///`, `chomp`, lvalue `substr`: none changes a variable that shares
+    the element's value.
+  - **One rule for integers going into `int` storage, on both backends.**
+    Untyped arithmetic promotes (IV -> unsigned -> double); storing the
+    result in an `int` converts it: an unsigned value keeps its bits, a
+    double saturates (NaN 0). Only arithmetic whose operands are both
+    int-typed, and compound operators on an `int` variable with an integer
+    right side, wrap at 64 bits. Compiled: `strada_int_arith_sv_slow` (a
+    large or unsigned right side wrapped through a double), `strada_neg_i64`
+    (`-$a` of an int-typed INT64_MIN as a value is the unsigned 2**63). VM:
+    arithmetic wraps only before `OP_CAST_ASSIGN_INT`, which the compiler
+    emits for int-typed `+ - *` into int storage (`vm_typed_int_arith`);
+    `vm_to_int` / `vm_d2i_sat` saturate (they gave 0); tied-scalar `++` /
+    `--` use `vm_int_step`.
+  - **A unit built with `--no-hold-operands`, imported explicitly into a
+    program with overloads or tie, is a compile error** (it was a warning).
+  - **Found by the gate.** The refill releases the old elements last, in
+    one step (`junk` in `container_refill`): dropping one can run a DESTROY
+    that throws, and a refill abandoned half-way leaked. In a program with
+    overloads, `/` and `**` on operands that may be objects go through
+    `gen_overloaded_binary`, whose fallbacks are `strada_div_sv` /
+    `strada_pow_sv` (they were doubles). The JIT's return fusion
+    (`jb_return_after`) accepts `OP_CAST_ASSIGN_INT` like `OP_CAST_INT`:
+    without that, VM bench_functions was +5%. `ncmp_xn_tree` gives up
+    past 40 levels (a chain of thousands of `+` doubled the compiler's
+    recursion depth).
+  - **`strada_ssl_native(handle)`** (lib/ssl.strada, a C symbol): the
+    connection struct behind an `ssl::` handle, for C code in other modules.
+    Handles have been table ids, not pointers, since 8e46d0e; Cannoli cast
+    them to pointers to reach the SSL_CTX and crashed on every TLS
+    listener.
+  - Tests: `t/bugfix_tests/container_assign_refills.strada`,
+    `assign_value_before_subscript.strada`, `div_pow_exact_and_num.strada`,
+    `elem_ref_follows_element.strada`, `int_storage_conversion.strada`;
+    expectations changed in `assign_rhs_before_container`,
+    `foreach_int_unboxed`, `sec_hold_destroy_with_overloads`,
+    `sec_operand_freed_by_overload`, `sec_operand_held_overload_tie`,
+    `arena_destroy_and_release`, `t/audit_r10`, `t/audit_r11`,
+    `t/hold_artifact_test`.
 
 ### Stack Traces and Introspection
 

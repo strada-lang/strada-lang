@@ -1015,13 +1015,19 @@ int64_t strada_num_to_i64_sat(double d);  /* NaN -> 0, out of range saturates */
  * the VM (the double route rounded above 2^53); any other value takes the
  * double route and saturates, as before. The _take form releases an owned
  * EXPR. */
+int64_t strada_int_arith_sv_slow(int64_t a, StradaValue *b, int op);
 static inline int64_t strada_int_arith_sv(int64_t a, StradaValue *b, int op) {
     if (STRADA_IS_TAGGED_INT(b)) {
         uint64_t ua = (uint64_t)a, ub = (uint64_t)STRADA_TAGGED_INT_VAL(b);
         return (int64_t)(op == 0 ? ua + ub : op == 1 ? ua - ub : ua * ub);
     }
-    double bd = strada_to_num(b);
-    return strada_num_to_i64_sat(op == 0 ? (double)a + bd : op == 1 ? (double)a - bd : (double)a * bd);
+    return strada_int_arith_sv_slow(a, b, op);
+}
+/* -x for an int-typed x as a value: -INT64_MIN is the unsigned 2**63 (it
+ * wrapped back to INT64_MIN; stored into an `int` it still is that). */
+static inline StradaValue *strada_neg_i64(int64_t x) {
+    if (__builtin_expect(x == INT64_MIN, 0)) return strada_new_uint((uint64_t)1 << 63);
+    return strada_new_int(-x);
 }
 static inline int64_t strada_int_arith_sv_take(int64_t a, StradaValue *b, int op) {
     if (STRADA_IS_TAGGED_INT(b)) return strada_int_arith_sv(a, b, op);
@@ -1542,6 +1548,19 @@ static inline __attribute__((always_inline)) StradaXN NAME(StradaXN a, StradaXN 
 STRADA_XN_ARITH(strada_xn_add, __builtin_add_overflow, '+', +)
 STRADA_XN_ARITH(strada_xn_sub, __builtin_sub_overflow, '-', -)
 STRADA_XN_ARITH(strada_xn_mul, __builtin_mul_overflow, '*', *)
+StradaXN strada_xn_div_slow(StradaXN a, StradaXN b);
+StradaXN strada_xn_pow(StradaXN a, StradaXN b);
+StradaValue *strada_xn_box(StradaXN x);
+StradaValue *strada_div_sv(StradaValue *l, StradaValue *r);   /* `/` on two values (Perl: exact integer quotients stay integers) */
+StradaValue *strada_pow_sv(StradaValue *l, StradaValue *r);   /* `**` on two values */
+static inline __attribute__((always_inline)) StradaXN strada_xn_div(StradaXN a, StradaXN b) {
+    if (a.k != 1 && b.k != 1
+        && (a.k == 2 || b.k == 2 || (uint64_t)(a.i + ((int64_t)1 << 53)) <= ((uint64_t)1 << 54))) {
+        double p = a.k ? a.d : (double)a.i, q = b.k ? b.d : (double)b.i;
+        return strada_xn_d(strada_num_div(p, q));
+    }
+    return strada_xn_div_slow(a, b);
+}
 #define STRADA_XN_CMP(NAME, COP, SLOWTEST) \
 static inline __attribute__((always_inline)) int NAME(StradaXN a, StradaXN b) { \
     if (__builtin_expect((a.k | b.k) == 0, 1)) return a.i COP b.i; \
@@ -1891,6 +1910,29 @@ StradaValue* strada_deref(StradaValue *ref);          /* $$ref - deref scalar re
 StradaValue* strada_deref_set(StradaValue *ref, StradaValue *new_value); /* deref_set($ref, $val) */
 StradaValue* strada_deref_inc(StradaValue *ref, int64_t delta, int is_prefix); /* $$ref++ / --$$ref */
 StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value, int sigil); /* %{$ref} = LIST, @{$ref} = LIST */
+/* `@a = LIST` / `%h = LIST`: the variable's container is refilled when
+ * something else holds it, replaced otherwise (strada_runtime.c). */
+StradaValue *strada_container_assign_shared(StradaValue **slot, StradaValue *nv);
+StradaValue *strada_global_assign_cont_cstr(const char *key, StradaValue *nv);
+static inline __attribute__((always_inline)) StradaValue *strada_container_assign(StradaValue **slot, StradaValue *nv) {
+    StradaValue *old = *slot;
+    /* a new value something else holds (`%h = $x->{k}`) is copied first:
+     * the variable must not become that container */
+    if (nv && !STRADA_IS_TAGGED_INT(nv)) {
+        StradaValue *nin = (nv->type == STRADA_REF && !(nv->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) ? nv->value.rv : NULL;
+        if (__builtin_expect(nv->refcount > 1 || (nin && !STRADA_IS_TAGGED_INT(nin) && nin->refcount > 1), 0))
+            return strada_container_assign_shared(slot, nv);
+    }
+    if (old && !STRADA_IS_TAGGED_INT(old)) {
+        /* shared: the variable's value, or the array / hash behind it */
+        StradaValue *in = (old->type == STRADA_REF && !(old->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) ? old->value.rv : NULL;
+        if (__builtin_expect(old->refcount > 1 || (in && !STRADA_IS_TAGGED_INT(in) && in->refcount > 1), 0))
+            return strada_container_assign_shared(slot, nv);
+    }
+    *slot = nv;
+    if (old) strada_decref(old);
+    return nv;
+}
 StradaHash* strada_deref_hash(StradaValue *ref);      /* For $ref->{key} */
 StradaArray* strada_deref_array(StradaValue *ref);    /* For $ref->[index] */
 /* Fast path for $ref->[i]: a plain (not slot, not tied) reference to an

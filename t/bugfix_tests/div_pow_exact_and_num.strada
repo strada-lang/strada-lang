@@ -1,0 +1,24 @@
+# EXPECT: 9007199254740993 3.5 3 -9007199254740993 3689348814741910323 9.00719925474099e+15 | 6568408355712890625 1.21576654590569e+19 1024 -27 17878103347812890625 0.5 | 9007199254740993 9007199254740993 9007199254740993 1 | 9.00719925474099e+15 9.00719925474099e+15 9.00719925474099e+15 7 4.5 | 9.00719925474099e+15 9007199254740992
+# `/` and `**` keep exact integers, as in Perl: two integers whose quotient
+# is exact give an integer when the dividend is above 2**53, and an integer
+# base (not a power of two) raised to a non-negative integer power is exact
+# when (bits in the base) * power <= 64. Both were always doubles. `/=` on a
+# variable or an element, and a quotient used as an operand of a comparison,
+# follow the same rule. num(EXPR) is the value as a double (the counterpart
+# of int()), and a `num` target or operand keeps the arithmetic in doubles.
+# A double prints as Perl prints it (%.15g): a whole-number double used to
+# print as an integer.
+func main() int {
+    my $a = 18014398509481986; my $b = 2;
+    my str $o = ($a / $b) . " " . (7 / 2) . " " . (6 / 2) . " " . (-18014398509481986 / 2) . " " . (18446744073709551615 / 5) . " " . (18014398509481987 / 2);
+    $o = $o . " | " . (15 ** 16) . " " . (3 ** 40) . " " . (2 ** 10) . " " . (-3 ** 3) . " " . (255 ** 8) . " " . (2 ** -1);
+    my $c = $a; $c /= $b;
+    my hash %h = ("k" => $a); $h{"k"} /= $b;
+    my array @e = ($a); $e[0] /= $b;
+    $o = $o . " | " . $c . " " . $h{"k"} . " " . $e[0] . " " . (($a / $b == 9007199254740993) ? 1 : 0);
+    my int $ia = 18014398509481986; my int $ib = 2; my num $nq = $ia / $ib;
+    $o = $o . " | " . (num($ia) / $ib) . " " . num($ia / $ib) . " " . $nq . " " . num(7) . " " . (num("3.5") + 1);
+    my $dbl = 9007199254740992.0; my $int53 = 9007199254740992;
+    say($o . " | " . $dbl . " " . $int53);
+    return 0;
+}

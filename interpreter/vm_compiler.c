@@ -1205,6 +1205,8 @@ static int try_eval_const_ast(StradaValue *node, VMConstFold *out, int depth) {
                 if (__builtin_mul_overflow(l.iv, r.iv, &res) || res < VM_INT_MIN || res > VM_INT_MAX) ok = 0;
                 break;
             case OP_AST_DIV:
+                /* above 2**53 an exact quotient is an integer: left to run time */
+                if (l.iv > ((int64_t)1 << 53) || l.iv < -((int64_t)1 << 53)) return 0;
                 if (r.iv != 0) {
                     out->kind = CF_FLOAT;
                     out->dv = (double)l.iv / (double)r.iv;
@@ -1327,7 +1329,9 @@ static int infer_expr_scalar_type(StradaValue *node) {
         if (op == OP_AST_DIV || op == OP_AST_POW) {
             int lt = infer_expr_scalar_type(ast_get(node, "left"));
             int rt = infer_expr_scalar_type(ast_get(node, "right"));
-            if (lt != 0 && rt != 0) return 2;
+            /* a double only when an operand is one: two integers can give
+             * an exact integer quotient or power */
+            if (lt != 0 && rt != 0 && (lt == 2 || rt == 2)) return 2;
             return 0;
         }
         if (op == OP_AST_BIT_AND || op == OP_AST_BIT_OR || op == OP_AST_BIT_XOR ||
@@ -1344,6 +1348,17 @@ static int infer_expr_scalar_type(StradaValue *node) {
         }
     }
     return 0;
+}
+
+/* + - * whose operands are both statically int: stored into an `int` it
+ * wraps at 64 bits (the cast after it is OP_CAST_ASSIGN_INT, which the
+ * arithmetic slow paths look for; on an integer it is OP_CAST_INT). */
+static int vm_typed_int_arith(CompCtx *ctx, StradaValue *node) {
+    node = ast_deref(node);
+    if (!node || STRADA_IS_TAGGED_INT(node) || (int)ast_int(node, "type") != NI_BINARY_OP) return 0;
+    int op = ast_op_code(node);
+    if (op != OP_AST_ADD && op != OP_AST_SUB && op != OP_AST_MUL) return 0;
+    return ctx_expr_is_int(ctx, node);
 }
 
 /* Coerce top-of-stack value to the declared scalar storage/return type (int or num).
@@ -1449,6 +1464,33 @@ static int vm_node_has_call(StradaValue *n, int depth) {
         if (!hv->entries[i].key || !c || STRADA_IS_TAGGED_INT(c)) continue;
         if (c->type == STRADA_REF || c->type == STRADA_HASH || c->type == STRADA_ARRAY)
             if (vm_node_has_call(c, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+/* a call, an assignment or ++/-- somewhere under n */
+static int vm_node_has_effect(StradaValue *n, int depth) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || depth > 2000) return 0;
+    if (n->type == STRADA_ARRAY) {
+        StradaArray *av = n->value.av;
+        for (size_t i = 0; av && i < av->size; i++)
+            if (vm_node_has_effect(av->elements[av->head + i], depth + 1)) return 1;
+        return 0;
+    }
+    if (n->type != STRADA_HASH) return 0;
+    if (strada_hash_get(n->value.hv, "type")) {
+        int t = (int)ast_int(n, "type");
+        if (t == NI_CALL || t == NI_METHOD_CALL || t == NI_CLOSURE_CALL || t == NI_SUPER_CALL || t == NI_DYN_METHOD_CALL
+            || t == NI_ASSIGN || t == NI_INCREMENT)
+            return 1;
+    }
+    StradaHash *hv = n->value.hv;
+    for (uint32_t i = 0; hv && i < hv->next_slot; i++) {
+        StradaValue *c = hv->entries[i].value;
+        if (!hv->entries[i].key || !c || STRADA_IS_TAGGED_INT(c)) continue;
+        if (c->type == STRADA_REF || c->type == STRADA_HASH || c->type == STRADA_ARRAY)
+            if (vm_node_has_effect(c, depth + 1)) return 1;
     }
     return 0;
 }
@@ -7057,6 +7099,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         if (strcmp(name, "nsort") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_NSORT); vm_chunk_emit(ctx->chunk, 1); break; }
         if ((strcmp(name, "cast_int") == 0 || strcmp(name, "int") == 0) && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_CAST_INT); break; }
+        if (strcmp(name, "num") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_CAST_NUM); break; }
         if (strcmp(name, "cast_num") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_CAST_NUM); break; }
         if (strcmp(name, "cast_str") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CAST_STR); vm_chunk_emit(ctx->chunk, 1); break; }
         if (strcmp(name, "byte_index") == 0 && (argc == 2 || argc == 3)) { for (int i = 0; i < argc; i++) compile_expr(ctx, ast_arr_get(args, i)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_BYTE_INDEX); vm_chunk_emit(ctx->chunk, (uint8_t)argc); break; }
@@ -7643,30 +7686,18 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                  * the store belongs in the one the variable holds afterwards
                  * (Perl evaluates the right side before the left; compiled
                  * code does the same, gen_assign_pre). */
-                int rhs_first = vm_node_has_call(value, 0);
+                int rhs_first = vm_node_has_effect(value, 0);
                 int key_kind = 2;   /* 0 concat key, 1 constant key, 2 computed */
                 if (target_type == NI_HASH_ACCESS && is_concat_key(idx_node, &prefix, &suffix)) key_kind = 0;
                 else if (is_hash && try_const_str_key(ctx, idx_node, &kidx)) key_kind = 1;
                 int k_slot = -1;
                 if (rhs_first) {
-                    /* the subscript, then the value, then the container:
-                     * the order compiled code uses (gen_assign_pre) */
-                    if (key_kind != 1) {
-                        char kbuf[32];
-                        snprintf(kbuf, sizeof(kbuf), "__asg_k%d", d);
-                        k_slot = ctx_get_or_add_local(ctx, kbuf, '$');
-                        if (key_kind == 0) compile_expr(ctx, suffix);
-                        else compile_idx_expr(ctx, idx_node, is_hash);
-                        emit_reset_store_local(ctx, k_slot);
-                    }
+                    /* Perl's order: the value, then the container, then
+                     * the subscript */
                     compile_expr(ctx, value);
                     emit_reset_store_local(ctx, v_slot);
                 }
-#define ASG_PUSH_KEY(GEN) do { \
-                    if (rhs_first) { \
-                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); \
-                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot); \
-                    } else { GEN; } } while (0)
+#define ASG_PUSH_KEY(GEN) do { (void)k_slot; GEN; } while (0)
 #define ASG_PUSH_VALUE() do { \
                     if (rhs_first) { \
                         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); \
@@ -7900,6 +7931,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)cap);
                         compile_expr(ctx, value);
                         vm_chunk_emit(ctx->chunk, (uint8_t)cop);
+                    } else if (strcmp(op, "=") == 0 && (vsigil[0] == '@' || vsigil[0] == '%')) {
+                        /* a captured container is refilled like any other */
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)cap);
+                        compile_assign_var_rhs(ctx, vsigil[0], value);
+                        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                        vm_chunk_emit_u16(ctx->chunk, BUILTIN_TIE_ASSIGN);
+                        vm_chunk_emit(ctx->chunk, 2);
                     } else if (strcmp(op, "=") == 0) {
                         compile_assign_var_rhs(ctx, vsigil[0], value);
                     } else {
@@ -7941,6 +7980,15 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
                         compile_expr(ctx, value);
                         vm_chunk_emit(ctx->chunk, (uint8_t)cop);
+                    } else if (strcmp(op, "=") == 0 && (vsigil[0] == '@' || vsigil[0] == '%')) {
+                        /* refill the global's container (BUILTIN_TIE_ASSIGN
+                         * yields the container to store back) */
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_GLOBAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
+                        compile_assign_var_rhs(ctx, vsigil[0], value);
+                        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                        vm_chunk_emit_u16(ctx->chunk, BUILTIN_TIE_ASSIGN);
+                        vm_chunk_emit(ctx->chunk, 2);
                     } else if (strcmp(op, "=") == 0) {
                         compile_assign_var_rhs(ctx, vsigil[0], value);
                     } else {
@@ -8031,9 +8079,18 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 }
             }
 
-            if (ctx->local_types[slot] != 0 &&
+            if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0 && vm_typed_int_arith(ctx, value)) {
+                vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+            } else if (ctx->local_types[slot] != 0 &&
                 (strcmp(op, "=") != 0 || infer_expr_scalar_type(value) != ctx->local_types[slot])) {
-                emit_scalar_type_coerce(ctx, ctx->local_types[slot]);
+                /* += -= *= on an `int` variable wrap at 64 bits (the cast the
+                 * arithmetic slow paths look for); with overloads in the
+                 * program the plain cast, which turns an object into its number */
+                if (ctx->local_types[slot] == 1 && !g_prog_has_overloads
+                    && (strcmp(op, "+=") == 0 || strcmp(op, "-=") == 0 || strcmp(op, "*=") == 0))
+                    vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+                else
+                    emit_scalar_type_coerce(ctx, ctx->local_types[slot]);
             }
             vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
@@ -9395,9 +9452,18 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                     } else {
                         compile_expr(ctx, value);
                     }
-                    if (ctx->local_types[slot] != 0 &&
+                    if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0 && vm_typed_int_arith(ctx, value)) {
+                        vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+                    } else if (ctx->local_types[slot] != 0 &&
                         (strcmp(op, "=") != 0 || infer_expr_scalar_type(value) != ctx->local_types[slot])) {
-                        emit_scalar_type_coerce(ctx, ctx->local_types[slot]);
+                        /* += -= *= on an `int` variable wrap at 64 bits (the cast the
+                 * arithmetic slow paths look for); with overloads in the
+                 * program the plain cast, which turns an object into its number */
+                if (ctx->local_types[slot] == 1 && !g_prog_has_overloads
+                    && (strcmp(op, "+=") == 0 || strcmp(op, "-=") == 0 || strcmp(op, "*=") == 0))
+                    vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+                else
+                    emit_scalar_type_coerce(ctx, ctx->local_types[slot]);
                     }
                     vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
@@ -9409,7 +9475,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                 StradaValue *cont_node = NULL, *idx_node = NULL;
                 /* a right side that calls something takes the general path
                  * below, which evaluates it before the container */
-                if (!vm_node_has_call(ast_get(expr, "value"), 0)
+                if (!vm_node_has_effect(ast_get(expr, "value"), 0)
                     && extract_cont_idx(t, &is_hash, &cont_node, &idx_node)) {
                     StradaValue *value = ast_get(expr, "value");
                     const char *prefix; StradaValue *suffix;
@@ -9788,7 +9854,9 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
             if (ltype != 0) emit_scalar_type_coerce(ctx, ltype);
         } else if (init && !STRADA_IS_TAGGED_INT(init)) {
             compile_expr(ctx, init);
-            if (ltype != 0 && infer_expr_scalar_type(init) != ltype) {
+            if (ltype == 1 && vm_typed_int_arith(ctx, init)) {
+                vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+            } else if (ltype != 0 && infer_expr_scalar_type(init) != ltype) {
                 emit_scalar_type_coerce(ctx, ltype);
             }
         } else if (ast_str(node, "struct_name") && ast_str(node, "struct_name")[0]) {
@@ -10096,7 +10164,8 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
                     break;
                 }
             }
-            emit_scalar_type_coerce(ctx, ret_type);
+            if (ret_type == 1 && vm_typed_int_arith(ctx, val)) vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+            else emit_scalar_type_coerce(ctx, ret_type);
             if (ret_type == AST_TYPE_ARRAY) emit_array_fn_ret(ctx, rform);
             if (ret_type == AST_TYPE_HASH_RET) {
                 /* a `hash` function called as a list item gives its pairs */

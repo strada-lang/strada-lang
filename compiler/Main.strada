@@ -508,8 +508,11 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
                 my scalar $nh_list = $ast->{"hold_state"}->{"nohold_list"};
                 my int $nh_i = 0;
                 while ($nh_i < size(@{$nh_list})) {
-                    warn($filename . ": warning: " . $nh_list->[$nh_i] . " was built without --hold-operands, and this program uses overloads or tie: an overloaded or tied value passed into it can be used after it is freed. Rebuild it with --hold-operands.");
+                    warn($filename . ": error: " . $nh_list->[$nh_i] . " was built without operand holding (--no-hold-operands, or an older compiler), and this program uses overloads or tie: an overloaded or tied value passed into it could be used after it is freed. Rebuild it (the default build holds operands).");
                     $nh_i = $nh_i + 1;
+                }
+                if ($nh_i > 0) {
+                    die("compilation failed: " . $nh_i . " imported unit(s) built without operand holding");
                 }
             }
             if (length("" . $ast->{"hold_state"}->{"src_mods"}) > 0) {

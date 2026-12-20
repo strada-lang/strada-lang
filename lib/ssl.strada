@@ -285,6 +285,14 @@ static SSLConnection *ssl_handle_lookup(int64_t h) {
     return c;
 }
 
+/* For C code in other modules (Cannoli sets ALPN, SNI and client-certificate
+ * options on the context): the connection struct behind a handle, whose
+ * first three members are { int socket_fd; SSL *ssl; SSL_CTX *ctx; }, or
+ * NULL for a handle that is not open. A handle is an id, not an address. */
+void *strada_ssl_native(int64_t handle) {
+    return (void *)ssl_handle_lookup(handle);
+}
+
 static SSLConnection *ssl_handle_remove(int64_t h) {
     if (h <= 0) return NULL;
     uint32_t raw_idx = (uint32_t)(h & 0xFFFFFFFFULL);

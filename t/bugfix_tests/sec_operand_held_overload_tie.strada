@@ -1,4 +1,4 @@
-# EXPECT: abcabc-b 1 abcabc|b | 12 8 20 | 2 0 2 | 0 0 | 2 0 | ne abcabc
+# EXPECT: abcabc-b 1 abcabc|b | 12 8 20 | 2 2 2 | 1 1 | 2 0 | ne abcabc
 # VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
 # An object with an overload, or a tied scalar, runs Strada code when it is
 # converted. That code can assign a variable or empty a container that the

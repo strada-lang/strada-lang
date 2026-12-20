@@ -1,0 +1,31 @@
+# EXPECT: 4611686018427387904 | 9223372036854775807 9223372036854775807 9223372036854775807 | -9223372036854775808 -4611686018427387904 9223372036854775807 9223372036854775807 -4611686018427387904 | 9223372036854775808 -9223372036854775807 3 | 9223372036854775808 4611686018427387904 | -9223372036854775808 9223372036854775807 -9223372036854775808 -1
+# One rule for a value going into `int` storage, on both backends: untyped
+# arithmetic promotes (unsigned, then double) and the store converts the
+# result (an unsigned value keeps its bits, a double saturates); only
+# arithmetic whose operands are both int-typed, and a compound operator on an
+# int variable with an integer right side, wrap at 64 bits. The VM wrapped
+# `my int $c = $u * $v`, gave 0 for int(1e30) and for an int parameter given
+# 1e19; compiled code saturated `$h *= $u` with a large integer $u and
+# wrapped `-$a` of an int-typed INT64_MIN used as a value.
+func rmul($a, $b) int { return $a * $b; }
+func ip(int $v) { return $v + 1; }
+func neg(int $a) { return -$a; }
+func tmul(int $a, int $b) int { return $a * $b; }
+func main() int {
+    my int $x = 4611686018427387904; my int $y = 5;
+    my int $c = $x * $y;
+    my $u = 4611686018427387904; my $v = 5;
+    my int $c2 = $u * $v;
+    my int $c3 = int($u * $v);
+    my $mn = -9223372036854775807 - 1; my $m1 = -1;
+    my int $d = $mn + $m1;
+    my int $e = $u + $u + $u;
+    my int $f = 0; $f = $u * $v;
+    my int $g = 1; $g += $u * 4;
+    my int $h = 3; $h *= $u;
+    my int $k = 9223372036854775807; $k++;
+    say($c . " | " . $c2 . " " . $c3 . " " . rmul($u, $v) . " | " . $d . " " . $e . " " . $f . " " . $g . " " . $h
+        . " | " . ip(1e19) . " " . ip(-1e19) . " " . ip(2.9) . " | " . neg($mn) . " " . tmul($x, $y)
+        . " | " . $k . " " . int(1e30) . " " . int(-1e30) . " " . int(18446744073709551615));
+    return 0;
+}

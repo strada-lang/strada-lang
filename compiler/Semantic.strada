@@ -348,6 +348,7 @@ func get_builtins() scalar {
     $b{"cast_num"} = 1;
     $b{"cast_str"} = 1;
     $b{"int"} = 1;
+    $b{"num"} = 1;
 
     # Reference functions
     $b{"clone"} = 1;
@@ -2493,6 +2494,7 @@ func stage0_expr_type(scalar $ctx, scalar $expr) int {
             || $name eq "byte_index" || $name eq "sys::byte_index" || $name eq "core::byte_index"
             || $name eq "ord" || $name eq "bytes" || $name eq "int"
             || $name eq "exists" || $name eq "defined") { return TYPE_INT(); }
+        if ($name eq "num") { return TYPE_NUM(); }
         if ($name eq "substr" || $name eq "join" || $name eq "uc" || $name eq "lc"
             || $name eq "ucfirst" || $name eq "lcfirst" || $name eq "trim"
             || $name eq "chr" || $name eq "sprintf") { return TYPE_STR(); }

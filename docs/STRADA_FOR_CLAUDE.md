@@ -92,11 +92,12 @@ The `dynamic` return type lets a function react to whether its result is being a
 
 ### Conversion
 
-Implicit coercions follow Perl's rules. `int()` is the only conversion *function* — `num(...)` and `str(...)` do **not** exist (`num`/`str` are type keywords, so calling them is a parse error). Convert with arithmetic, concatenation, or a typed declaration:
+Implicit coercions follow Perl's rules. `int(...)` and `num(...)` are the conversion *functions*; `str(...)` does **not** exist (`str` is a type keyword, so calling it is a parse error). Convert with those, concatenation, or a typed declaration:
 
 ```strada
 my int $i = int($str);     # parse string → int ("42abc" → 42)
-my num $n = $str + 0;      # parse string → number
+my num $n = num($str);     # parse string → floating-point number (also: $str + 0)
+my num $q = num($a) / $b;  # force floating-point division (see below)
 my str $s = "" . $i;       # number → string
 say(typeof($val));         # returns "int", "num", "str", "array", "hash", "ref", "undef", ... (any reference/object is "ref"; use ref() for ARRAY/HASH/class)
 ```
@@ -297,9 +298,12 @@ func main() int {
 - **Element types** are `int`, `num`, `str`, `scalar` or a class name. An
   element read (`$list[0]`, `$age{"k"}`, `shift(@list)`) has that type.
 - **Conversions:** `int` to `num` is implicit. `num` to `int` needs the
-  cast `int(...)`: `/` always gives a `num`, so integer division is written
-  `my int $days = int($diff / 86400);` (it truncates toward zero, as the
-  implicit conversion did). `%` is integer modulo and needs no cast. Text to
+  cast `int(...)`: `/` gives a `num` unless the quotient of two integers is
+  exact and large (as in Perl, `18014398509481986 / 2` stays an integer),
+  so integer division is written `my int $days = int($diff / 86400);` (it
+  truncates toward zero, as the implicit conversion did). `num(...)` asks
+  for a floating-point value: `num($a) / $b`. Likewise `**` of two integers
+  is an exact integer when it fits (`15 ** 16`). `%` is integer modulo and needs no cast. Text to
   a number needs arithmetic (`$s + 0`) or `int($s)`, and a number to text
   needs `"" . $n`. A one-character single-quoted literal fits both `int`
   (its character code) and `str`: `my int $c = '/';`.

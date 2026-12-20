@@ -1,4 +1,4 @@
-# EXPECT: n 0 n 2 1 2 N7
+# EXPECT: n 0 n 0 3 0 N7
 # VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
 # In a program with overloads (or tie, or built with --hold-operands) an
 # assignment inside an expression did not count as code beside the other

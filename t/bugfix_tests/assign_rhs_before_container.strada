@@ -1,4 +1,4 @@
-# EXPECT: 1 xy | 2 v | 1 xy | 2 | xy | 1 x | 1
+# EXPECT: 1 xy | 2 v | 1 xy | 2 | xy | 1 p1yz | 1
 # VM-SKIP: the VM still stores into the container it read before the call
 # In `CONTAINER[i] = VALUE;` the value and the subscript are evaluated before
 # the container is looked up (Perl). When VALUE is a call that replaces the

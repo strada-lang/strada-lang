@@ -1,0 +1,22 @@
+# EXPECT: vkvkvk 0,7,0 a,b 2
+# In `CONT[INDEX] = VALUE;` the value is evaluated before the subscript
+# (Perl): `$b[$n++] = substr($s, $n, 1)` reads the old $n. Both backends ran
+# the subscript first. Checked against Perl 5.38.
+my str $log = "";
+func k() int { $log = $log . "k"; return 1; }
+func v() int { $log = $log . "v"; return 7; }
+func main() int {
+    my array @a = (0, 0, 0);
+    $a[k()] = v();
+    my hash %h = ();
+    $h{"x" . k()} = v();
+    my int $n = 0;
+    my str $s = "abcdef";
+    my array @b = ();
+    $b[$n++] = substr($s, $n, 1);
+    $b[$n++] = substr($s, $n, 1);
+    my scalar $r = [0, 0];
+    $r->[k()] = v();
+    say($log . " " . join(",", @a) . " " . join(",", @b) . " " . $n);
+    return 0;
+}

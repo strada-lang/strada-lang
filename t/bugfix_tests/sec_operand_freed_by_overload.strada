@@ -1,4 +1,4 @@
-# EXPECT: hello!_world | eq lt | 3 3 | aZZdef | A:B arg1:B:7 | 5 | 0 def ex 0 | pq
+# EXPECT: hello!_world | eq lt | 3 3 | aZZdef | A:B arg1:B:7 | 5 | 1 undef nex 0 | pq
 # VM-SKIP: about value lifetimes in the compiled runtime; VM values are garbage collected
 # An operand whose string or number value runs Strada code (an object with an
 # overload, a tied scalar) can, in that code, assign the variable another

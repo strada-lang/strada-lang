@@ -5233,6 +5233,15 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
         
+        if ($name eq "num") {
+            # num(EXPR): the value as a double, the counterpart of int(EXPR)
+            my scalar $num_args = $expr->{"args"};
+            emit($cg, "strada_new_num(");
+            emit_num_operand($cg, $num_args->[0]);
+            emit($cg, ")");
+            return 1;
+        }
+
         if ($name eq "chr") {
             # Use strada_chr_sv for binary-safe chr that handles NUL bytes
             # Use emit_int_operand to avoid leaking memoria for integer literals

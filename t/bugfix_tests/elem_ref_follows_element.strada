@@ -1,0 +1,19 @@
+# EXPECT: 10 30 30 x 20 | 1,2,20,y,40 | 1,2,20,y z | 1,p,q,r,T,U dead | 1,2,3 old | 2
+# A reference to an element stays with that element when the array is
+# restructured (Perl): after shift / unshift / pop / splice the references
+# behind the change follow their elements, and a reference to a removed
+# element (also by `@a = LIST` or delete) keeps its value and no longer
+# touches the container. They used to follow the index. Checked against
+# Perl 5.38.
+func main() int {
+    my array @a = (10, 20, 30, 40); my scalar $r0 = \$a[0]; my scalar $r2 = \$a[2]; my scalar $r3 = \$a[3];
+    shift(@a); my str $o = $$r0 . " " . $$r2 . " " . $a[1]; $$r2 = "x"; $o = $o . " " . $a[1]; $$r0 = "gone"; $o = $o . " " . $a[0];
+    unshift(@a, 1, 2); $$r2 = "y"; $o = $o . " | " . join(",", @a);
+    pop(@a); $$r3 = "z"; $o = $o . " | " . join(",", @a) . " " . $$r3;
+    my array @b = (1, 2, 3, 4, 5); my scalar $s1 = \$b[1]; my scalar $s3 = \$b[3]; my scalar $s4 = \$b[4];
+    splice(@b, 1, 2, "p", "q", "r"); $$s3 = "T"; $$s4 = "U"; $$s1 = "dead"; $o = $o . " | " . join(",", @b) . " " . $$s1;
+    my array @c = (7, 8); my scalar $t = \$c[1]; @c = (1, 2, 3); $$t = "old"; $o = $o . " | " . join(",", @c) . " " . $$t;
+    my hash %h = ("k" => 1); my scalar $hr = \$h{"k"}; $h{"k"} = 2; delete($h{"k"}); $o = $o . " | " . $$hr;
+    say($o);
+    return 0;
+}

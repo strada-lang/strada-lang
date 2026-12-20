@@ -1320,10 +1320,12 @@ func expr_is_num_typed(scalar $cg, scalar $expr) int {
         if ($rn == 0) { $ri = expr_is_int_typed($cg, $expr->{"right"}); }
         if ($ln == 0 && $li == 0) { return 0; }
         if ($rn == 0 && $ri == 0) { return 0; }
-        if ($nop eq "/") { return 1; }
+        # (`/` of two int-typed operands is not statically a double: an
+        # exact quotient above 2**53 is an integer, as in Perl)
         if ($ln == 1 || $rn == 1) { return 1; }
         return 0;
     }
+    if ($nt == NODE_CALL() && ("" . $expr->{"name"}) eq "num") { return 1; }
     return 0;
 }
 
@@ -2546,11 +2548,11 @@ func emit_overload_binary_fallback(scalar $cg, str $op) void {
     } elsif ($op eq "*") {
         emit($cg, "strada_sv_mul(__ol_l, __ol_r)");
     } elsif ($op eq "/") {
-        emit($cg, "strada_safe_div(strada_to_num(__ol_l), strada_to_num(__ol_r))");
+        emit($cg, "strada_div_sv(__ol_l, __ol_r)");
     } elsif ($op eq "%") {
         emit($cg, "strada_safe_mod((int64_t)strada_to_int(__ol_l), (int64_t)strada_to_int(__ol_r))");
     } elsif ($op eq "**") {
-        emit($cg, "strada_new_num(pow(strada_to_num(__ol_l), strada_to_num(__ol_r)))");
+        emit($cg, "strada_pow_sv(__ol_l, __ol_r)");
     } elsif ($op eq "&") {
         emit($cg, "strada_new_int_il(strada_to_int(__ol_l) & strada_to_int(__ol_r))");
     } elsif ($op eq "|") {
@@ -4080,7 +4082,7 @@ func hold_emits(scalar $cg, scalar $node) int {
 # those in their place. Returns 1 when it generated the statement.
 func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) int {
     if ($expr->{"pre_busy"}) { return 0; }
-    if (($cg->{"fn_holds"} + 0) != 1 || $cg->{"in_extern"}) { return 0; }
+    if ($cg->{"in_extern"}) { return 0; }
     if (($expr->{"is_void_stmt"} + 0) != 1) { return 0; }
     # `=` only: a compound operator reads its left side first (Perl), so
     # `$a[0] .= f()` changes the element the array had before f() ran.
@@ -4092,18 +4094,28 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     elsif ($target_type == NODE_DEREF_ARRAY()) { $cont = $target->{"ref"}; }
     elsif ($target_type == NODE_DEREF_HASH()) { $cont = $target->{"ref"}; $kf = "key"; }
     else { return 0; }
-    if (!$cont || hold_emits($cg, $cont) == 0) { return 0; }
+    if (!$cont) { return 0; }
     my scalar $val = $expr->{"value"};
     my scalar $key = $target->{$kf};
     my int $pre_v = 0;
     my int $pre_k = 0;
-    if ($val && reftype($val) eq "HASH") {
-        if (hold_calls($cg, $val) > 0) { $pre_v = 1; }
-        elsif (($cg->{"hold_mode"} + 0) == 1 && arg_is_trivially_pure($cg, $val) == 0) { $pre_v = 1; }
+    if (($cg->{"fn_holds"} + 0) == 1 && hold_emits($cg, $cont) == 1) {
+        if ($val && reftype($val) eq "HASH") {
+            if (hold_calls($cg, $val) > 0) { $pre_v = 1; }
+            elsif (($cg->{"hold_mode"} + 0) == 1 && arg_is_trivially_pure($cg, $val) == 0) { $pre_v = 1; }
+        }
+        if ($key && reftype($key) eq "HASH") {
+            if (hold_calls($cg, $key) > 0) { $pre_k = 1; }
+            elsif ($pre_v == 1 && arg_is_trivially_pure($cg, $key) == 0) { $pre_k = 1; }
+        }
     }
-    if ($key && reftype($key) eq "HASH") {
-        if (hold_calls($cg, $key) > 0) { $pre_k = 1; }
-        elsif ($pre_v == 1 && arg_is_trivially_pure($cg, $key) == 0) { $pre_k = 1; }
+    # Order (Perl): the right side runs before the subscript. It matters
+    # only when both have effects (`$b[$n++] = substr($s, $n, 1)`,
+    # `$h{next()} = next()`); the value is then evaluated first, into a C
+    # temporary. Everything else is generated as before.
+    if ($pre_v == 0 && $val && reftype($val) eq "HASH" && $key && reftype($key) eq "HASH"
+        && hca_rhs_pure($cg, $key, 0) == 0 && hca_rhs_pure($cg, $val, 0) == 0) {
+        $pre_v = 1;
     }
     if ($pre_v == 0 && $pre_k == 0) { return 0; }
     my int $uid = $cg->{"tmp_counter"} + 0;
@@ -4112,18 +4124,7 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     my int $own_v = 0;
     my int $own_k = 0;
     emit($cg, "({ ");
-    # the subscript first, then the value: the order the ordinary element
-    # assignment uses for a subscript with effects
-    if ($pre_k == 1) {
-        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key) == 1) { $own_k = 1; }
-        emit($cg, "StradaValue *__pk_" . $uid . " = ");
-        gen_expression($cg, $key);
-        emit($cg, "; ");
-        if ($own_k == 1 && $do_push == 1) { emit($cg, "strada_cleanup_push(__pk_" . $uid . "); "); }
-        my scalar $kt = ast_new_node(NODE_C_TEMP());
-        $kt->{"c_name"} = "__pk_" . $uid;
-        $target->{$kf} = $kt;
-    }
+    # the value first, then the subscript (Perl's order)
     if ($pre_v == 1) {
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $val) == 1) { $own_v = 1; }
         emit($cg, "StradaValue *__pv_" . $uid . " = ");
@@ -4134,22 +4135,32 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
         $vt->{"c_name"} = "__pv_" . $uid;
         $expr->{"value"} = $vt;
     }
+    if ($pre_k == 1) {
+        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key) == 1) { $own_k = 1; }
+        emit($cg, "StradaValue *__pk_" . $uid . " = ");
+        gen_expression($cg, $key);
+        emit($cg, "; ");
+        if ($own_k == 1 && $do_push == 1) { emit($cg, "strada_cleanup_push(__pk_" . $uid . "); "); }
+        my scalar $kt = ast_new_node(NODE_C_TEMP());
+        $kt->{"c_name"} = "__pk_" . $uid;
+        $target->{$kf} = $kt;
+    }
     $expr->{"pre_busy"} = 1;
     gen_expression($cg, $expr);
     $expr->{"pre_busy"} = 0;
     emit($cg, "; ");
-    if ($pre_v == 1) {
-        $expr->{"value"} = $val;
-        if ($own_v == 1) {
-            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__pv_" . $uid . "); "); }
-            else { emit($cg, "strada_decref(__pv_" . $uid . "); "); }
-        }
-    }
     if ($pre_k == 1) {
         $target->{$kf} = $key;
         if ($own_k == 1) {
             if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__pk_" . $uid . "); "); }
             else { emit($cg, "strada_decref(__pk_" . $uid . "); "); }
+        }
+    }
+    if ($pre_v == 1) {
+        $expr->{"value"} = $val;
+        if ($own_v == 1) {
+            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__pv_" . $uid . "); "); }
+            else { emit($cg, "strada_decref(__pv_" . $uid . "); "); }
         }
     }
     emit($cg, "})");
@@ -5751,6 +5762,9 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
         }
     } elsif ($type == NODE_NUM_LITERAL()) {
         emit($cg, $expr->{"value"});
+    } elsif ($type == NODE_CALL() && ("" . $expr->{"name"}) eq "num" && $expr->{"arg_count"} + 0 == 1) {
+        # num(EXPR): EXPR as a double
+        emit_num_operand($cg, $expr->{"args"}->[0]);
     } elsif ($type == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
         # Inline arithmetic sub-expressions: emit C arithmetic directly,
         # skipping intermediate StradaValue creation
@@ -5841,13 +5855,15 @@ func ncmp_operand_kind(scalar $cg, scalar $e) int {
         return 0;
     }
     if (expr_is_num_typed($cg, $e) == 1) { return 0; }
-    if ($t == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
+    if ($t == NODE_CALL() && ("" . $e->{"name"}) eq "num") { return 0; }
+    if ($t == NODE_BINARY_OP()) {
         my str $bop = "" . $e->{"op"};
-        if ($bop eq "+" || $bop eq "-" || $bop eq "*") {
+        if ($bop eq "+" || $bop eq "-" || $bop eq "*" || $bop eq "/" || $bop eq "**") {
+            # (in a program with overloads the tree test admits only
+            # operands that cannot be objects)
             if (ncmp_xn_tree($cg, $e) == 1) { return 5; }
-            return 0;
+            if ($cg->{"has_overloads"} == 0) { return 0; }
         }
-        if ($bop eq "/" || $bop eq "**") { return 0; }
         return 1;
     }
     if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $e) == 1) { return 0; }
@@ -5861,11 +5877,23 @@ func ncmp_operand_kind(scalar $cg, scalar $e) int {
 # operand that is a double (a num literal or variable, `/`, `**`) makes the
 # whole expression one, as in Perl, and the double path is then exact.
 func ncmp_xn_tree(scalar $cg, scalar $e) int {
-    if ($e->{"type"} + 0 != NODE_BINARY_OP() || $cg->{"has_overloads"} != 0) { return 0; }
+    if ($e->{"type"} + 0 != NODE_BINARY_OP()) { return 0; }
     my str $bop = "" . $e->{"op"};
-    if ($bop ne "+" && $bop ne "-" && $bop ne "*") { return 0; }
-    if (ncmp_xn_leaf($cg, $e->{"left"}) == 0) { return 0; }
-    return ncmp_xn_leaf($cg, $e->{"right"});
+    if ($bop ne "+" && $bop ne "-" && $bop ne "*" && $bop ne "/" && $bop ne "**") { return 0; }
+    # in a program with overloads: only operands that cannot be objects
+    if ($cg->{"has_overloads"} != 0) {
+        if (could_be_blessed($e->{"left"}) == 1 && expr_is_int_typed($cg, $e->{"left"}) == 0) { return 0; }
+        if (could_be_blessed($e->{"right"}) == 1 && expr_is_int_typed($cg, $e->{"right"}) == 0) { return 0; }
+    }
+    # a very deep chain (1 + 1 + ... thousands of terms) keeps the old code:
+    # this walk would double the compiler's own recursion depth
+    my int $xd = $cg->{"xn_depth"} + 0;
+    if ($xd > 40) { return 0; }
+    $cg->{"xn_depth"} = $xd + 1;
+    my int $xr = ncmp_xn_leaf($cg, $e->{"left"});
+    if ($xr == 1) { $xr = ncmp_xn_leaf($cg, $e->{"right"}); }
+    $cg->{"xn_depth"} = $xd;
+    return $xr;
 }
 
 func ncmp_xn_leaf(scalar $cg, scalar $e) int {
@@ -5880,12 +5908,12 @@ func ncmp_xn_leaf(scalar $cg, scalar $e) int {
     if (expr_is_num_typed($cg, $e) == 1) { return 0; }
     if ($t == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
         my str $bop = "" . $e->{"op"};
-        if ($bop eq "+" || $bop eq "-" || $bop eq "*") { return ncmp_xn_tree($cg, $e); }
-        if ($bop eq "/" || $bop eq "**") { return 0; }
+        if ($bop eq "+" || $bop eq "-" || $bop eq "*" || $bop eq "/" || $bop eq "**") { return ncmp_xn_tree($cg, $e); }
         return 1;
     }
     if ($t == NODE_VARIABLE() && is_unboxed_var_node($cg, $e) == 1) { return 0; }
     if ($t == NODE_METHOD_CALL() && is_inline_num_accessor_call($cg, $e) == 1) { return 0; }
+    if ($t == NODE_CALL() && ("" . $e->{"name"}) eq "num") { return 0; }
     return 1;
 }
 
@@ -5917,6 +5945,8 @@ func emit_xn_operand(scalar $cg, scalar $e) void {
         my str $fn = "strada_xn_add";
         if ($bop eq "-") { $fn = "strada_xn_sub"; }
         if ($bop eq "*") { $fn = "strada_xn_mul"; }
+        if ($bop eq "/") { $fn = "strada_xn_div"; }
+        if ($bop eq "**") { $fn = "strada_xn_pow"; }
         emit($cg, "({ StradaXN __xa" . $uid . " = ");
         emit_xn_operand($cg, $e->{"left"});
         emit($cg, "; StradaXN __xb" . $uid . " = ");
@@ -10080,7 +10110,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
             emit($cg, "strada_decref(__hca_h); ");
         }
         if ($hca_av_cl == 1) { emit($cg, "strada_cleanup_drain_to(__hca_av_mk); "); }
-        emit($cg, "strada_throw(\"Illegal division by zero\"); } __hca_new = strada_safe_div(__hca_dl, __hca_dr); ");
+        emit($cg, "strada_throw(\"Illegal division by zero\"); } __hca_new = strada_div_sv(__hca_old, __hca_rhs); ");
     } else {
         emit($cg, "__hca_new = ");
         if ($op eq "+=") {
@@ -10308,7 +10338,7 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
             emit($cg, "strada_decref(__aca_arr); ");
         }
         if ($aca_av_cl == 1) { emit($cg, "strada_cleanup_drain_to(__aca_av_mk); "); }
-        emit($cg, "strada_throw(\"Illegal division by zero\"); } __aca_new = strada_safe_div(__aca_dl, __aca_dr); ");
+        emit($cg, "strada_throw(\"Illegal division by zero\"); } __aca_new = strada_div_sv(__aca_old, __aca_rhs); ");
     } else {
         emit($cg, "__aca_new = ");
         if ($op eq "+=") {

@@ -12,8 +12,8 @@
 #   - a `use`d module whose sibling object was built with --no-hold-operands
 #     is compiled from source by a program that has overloads (the
 #     compiler's second pass), and a default-built object is used;
-#   - an explicit import_object of an object built without holding gets a
-#     warning naming --hold-operands, and none for a default-built one;
+#   - an explicit import_object of an object built without holding is a
+#     compile error in such a program; a default-built one is accepted;
 #   - a module object that defines overloads (`ovl:1`) makes the program
 #     that links it hold;
 #   - a unit without main() assumes a DESTROY exists somewhere: an
@@ -88,12 +88,12 @@ echo "PASS module object built the default way holds and is used"
 mkdir -p ex && cp Hm.strada ex/Hx.strada && sed -i 's/package Hm;/package Hx;/' ex/Hx.strada
 sed -e 's/^use Hm;$/import_object "Hx.o";/' -e "s|use lib \"$WORK\";|use lib \"$WORK/ex\";|" -e 's/Hm::hstore/Hx::hstore/' main.strada > mainx.strada
 ( cd ex && "$STRADA" -M --no-hold-operands Hx.strada > ../m3.log 2>&1 ) || fail "Hx build: $(cat m3.log)"
-"$STRADAC" mainx.strada mainx.c > c3.log 2>&1 || fail "mainx: $(cat c3.log)"
-grep -q "Hx.o was built without --hold-operands" c3.log || fail "no warning for an import_object built without holding: $(cat c3.log)"
+"$STRADAC" mainx.strada mainx.c > c3.log 2>&1 && fail "a program with overloads linked an import_object built without holding"
+grep -q "Hx.o was built without operand holding" c3.log || fail "no error for an import_object built without holding: $(cat c3.log)"
 ( cd ex && "$STRADA" -M Hx.strada > ../m3b.log 2>&1 ) || fail "Hx build (hold): $(cat m3b.log)"
 "$STRADAC" mainx.strada mainx.c > c3b.log 2>&1 || fail "mainx (hold): $(cat c3b.log)"
 grep -q "hold-operands" c3b.log && fail "warning for a hold-built import_object: $(cat c3b.log)"
-echo "PASS import_object without holding warns"
+echo "PASS import_object without holding is refused"
 
 # 4. a module object with overloads makes its consumer hold
 mkdir -p ov

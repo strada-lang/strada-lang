@@ -847,6 +847,7 @@ typedef struct {
     VMValue elem_cont; /* the array / hash (elem_mode 1, 2) */
     char *elem_key;    /* hash key bytes (elem_mode 2, malloc'd) */
     size_t elem_klen;
+    void *er_prev, *er_next;  /* list of live element references (vm_elem_refs_moved) */
 } VMScalarRef;
 static inline VMScalarRef *VM_AS_SREF(VMValue v) { return (VMScalarRef*)VM_TO_PTR(v); }
 

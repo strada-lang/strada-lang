@@ -1,0 +1,21 @@
+# EXPECT: abc,heLLo,15,_YZ,qqq! | abc,hello,5,xyz,q | aBcz abc | nw keep
+# In-place operators through a reference to an element (chomp, s///, += *=
+# --, tr///, lvalue substr, x=, .=, ||=) change the element and not a
+# variable that shares its value; a weakened element reference still follows
+# an assignment to the element. Checked against Perl 5.38.
+func main() int {
+    my array @a = ("abc\n", "hello", "5", "xyz", "q");
+    my scalar $w0 = $a[0]; my scalar $w1 = $a[1]; my scalar $w2 = $a[2]; my scalar $w3 = $a[3]; my scalar $w4 = $a[4];
+    my scalar $r0 = \$a[0]; chomp($$r0);
+    my scalar $r1 = \$a[1]; $$r1 =~ s/l/L/g;
+    my scalar $r2 = \$a[2]; $$r2 += 3; $$r2 *= 2; $$r2--;
+    my scalar $r3 = \$a[3]; $$r3 =~ tr/x-z/X-Z/; substr($$r3, 0, 1) = "_";
+    my scalar $r4 = \$a[4]; $$r4 x= 3; $$r4 .= "!"; $$r4 ||= "n";
+    chomp($w0);
+    my str $o = (join(",", @a) . " | " . $w0 . "," . $w1 . "," . $w2 . "," . $w3 . "," . $w4 . " | ");
+    my hash %h = ("k" => "abc"); my scalar $hv = $h{"k"}; my scalar $hr = \$h{"k"}; $$hr =~ s/b/B/; $$hr .= "z";
+    $o = $o . $h{"k"} . " " . $hv . " | ";
+    my array @b = ("ke" . "ep"); my scalar $kp = $b[0]; my scalar $rw = \$b[0]; core::weaken($rw); $b[0] = "n" . "w";
+    say($o . (defined($$rw) ? $$rw : "undef") . " " . $kp);
+    return 0;
+}

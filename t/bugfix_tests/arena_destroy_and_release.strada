@@ -1,11 +1,10 @@
-# EXPECT: 5 1 1 outside | 5 1
+# EXPECT: 5 1 1 outside | 5 0
 # VM-SKIP: the VM has no arena (values are garbage collected)
 # Objects allocated in a request arena run DESTROY when the arena ends (they
 # never did: an arena value's free is deferred to arena_end, which dropped
-# it without the destructor). core::arena_end_release() also gives back the
-# references the arena's containers held on values from outside it; plain
-# core::arena_end() leaves those references in place, as before (looking at
-# every element costs about 12% on a benchmark that is only arena teardown).
+# it without the destructor), and the references the arena's containers held
+# on values from outside it are given back (each such value kept one
+# reference for ever). core::arena_end_release() is the same call.
 package Res;
 our int $destroyed = 0;
 func new($name) { my hash %s = ("name" => $name); return bless(\%s, "Res"); }
