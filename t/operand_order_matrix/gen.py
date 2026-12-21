@@ -93,6 +93,10 @@ $s = N(A) << N(B);
 @x = (N(A) .. N(B));
 foreach my $q (N(A) .. N(B)) { }
 $s = substr(A . "xyz", N(B), N(C));
+$s = substr(A . "xyz", N(B), N(C), D);
+$s = core::set_byte(A . "bc", N(B), N(C) + 64);
+$s = core::byte_substr(A . "bcdef", N(B), N(C));
+$hh{"p_" . A} = B;
 $s = index(A . "b", B);
 $s = index(A . "b", B, N(C));
 $s = rindex(A . "b", B);

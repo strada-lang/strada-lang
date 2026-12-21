@@ -8,7 +8,8 @@
 func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) void {
     my int $it = $init->{"type"};
     # our @a = f() / our %h = f(): the call's list
-    if (($sigil eq "@" || $sigil eq "%") && !$init->{"uc_ctx"} && cg_ucall_kind($cg, $init) != 0) {
+    if (($sigil eq "@" || $sigil eq "%") && !$init->{"uc_ctx"}
+        && (cg_ucall_kind($cg, $init) != 0 || ($sigil eq "%" && ucall_hash_source($cg, $init) == 1))) {
         $init->{"uc_list"} = 1;
         if ($sigil eq "@") { $init->{"uc_ctx"} = 3; } else { $init->{"uc_ctx"} = 4; }
     }
@@ -84,6 +85,15 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
         emit($cg, "; StradaArray *__ogi_av = strada_deref_array(__ogi_src); StradaValue *__ogi_na = strada_new_array(); if (__ogi_av) { for (size_t __ogi_i = 0; __ogi_i < __ogi_av->size; __ogi_i++) strada_array_push_take(__ogi_na->value.av, strada_copy_scalar_il(strada_array_get(__ogi_av, __ogi_i))); } ");
         if ($ogi_cl == 1) { emit($cg, "strada_decref(__ogi_src); "); }
         emit($cg, "__ogi_na; })");
+        return;
+    }
+    if ($is_hash_target == 1) {
+        # a hash from any other value: copied (strada_ucall_hash), see the
+        # `my hash` declaration path
+        emit($cg, "strada_ucall_hash(({ StradaValue *__hfv = ");
+        gen_expression($cg, $init);
+        if (needs_temp_cleanup($cg, $init) == 0) { emit($cg, "; strada_incref(__hfv)"); }
+        emit($cg, "; __hfv; }))");
         return;
     }
     if (needs_temp_cleanup($cg, $init) == 0) {
@@ -804,7 +814,7 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
     my str $sigil = $stmt->{"sigil"};
     my int $var_type = $stmt->{"var_type"};
     # my %h = f(): the call's pairs as a new hash (strada_ucall_hash)
-    if ($sigil eq "%" && $stmt->{"init"} && !$stmt->{"init"}->{"uc_ctx"} && cg_ucall_kind($cg, $stmt->{"init"}) != 0) {
+    if ($sigil eq "%" && $stmt->{"init"} && !$stmt->{"init"}->{"uc_ctx"} && ucall_hash_source($cg, $stmt->{"init"}) == 1) {
         $stmt->{"init"}->{"uc_ctx"} = 4;
         $stmt->{"init"}->{"uc_list"} = 1;
     }
@@ -909,19 +919,23 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                         emit($cg, ")");
                     }
                 } else {
+                    # Any other value: the hash it is or refers to, COPIED
+                    # unless it is a fresh hash nothing else holds
+                    # (strada_ucall_hash). `my %h = $r` / `$r // {}` /
+                    # `$o->cfg()` used to make %h the caller's hash itself.
                     # Set hash context for dynamic function calls
                     if ($init_type == NODE_CALL()) {
                         $cg->{"call_context"} = 2;
                     }
+                    emit($cg, "strada_ucall_hash(({ StradaValue *__hfv = ");
                     gen_expression($cg, $init);
                     if ($init_type == NODE_CALL()) {
                         $cg->{"call_context"} = 0;
                     }
-                    # Initializing from a borrowed value: incref to share ownership.
-                    # (%var / %{...} sources are copied above; owned temps like `our` already have +1 ref.)
                     if (needs_temp_cleanup($cg, $init) == 0) {
-                        emit($cg, "; strada_incref(" . $target_lval . ")");
+                        emit($cg, "; strada_incref(__hfv)");
                     }
+                    emit($cg, "; __hfv; }))");
                 }
             }
         } else {

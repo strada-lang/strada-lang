@@ -1534,6 +1534,19 @@ static inline __attribute__((always_inline)) StradaXN strada_xn_sv(StradaValue *
     if (sv && sv->type == STRADA_NUM && !sv->meta) return strada_xn_d(sv->value.nv);
     return strada_xn_sv_slow(sv);
 }
+#if defined(__TINYC__)
+/* tcc has no overflow builtins (it took `__builtin_add_overflow` for an
+ * undeclared function, so a program with `$x + 1 == $y` could not be built
+ * with tcc at all): two integers go to the runtime, which is exact. */
+#define STRADA_XN_ARITH(NAME, BUILTIN, OPCH, COP) \
+static inline StradaXN NAME(StradaXN a, StradaXN b) { \
+    if ((a.k | b.k) != 0 && a.k != 1 && b.k != 1) { \
+        double p = a.k ? a.d : (double)a.i, q = b.k ? b.d : (double)b.i; \
+        return strada_xn_d(p COP q); \
+    } \
+    return strada_xn_arith_slow(OPCH, a, b); \
+}
+#else
 #define STRADA_XN_ARITH(NAME, BUILTIN, OPCH, COP) \
 static inline __attribute__((always_inline)) StradaXN NAME(StradaXN a, StradaXN b) { \
     if (__builtin_expect((a.k | b.k) == 0, 1)) { \
@@ -1545,6 +1558,7 @@ static inline __attribute__((always_inline)) StradaXN NAME(StradaXN a, StradaXN 
     } \
     return strada_xn_arith_slow(OPCH, a, b); \
 }
+#endif
 STRADA_XN_ARITH(strada_xn_add, __builtin_add_overflow, '+', +)
 STRADA_XN_ARITH(strada_xn_sub, __builtin_sub_overflow, '-', -)
 STRADA_XN_ARITH(strada_xn_mul, __builtin_mul_overflow, '*', *)

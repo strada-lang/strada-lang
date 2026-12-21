@@ -800,13 +800,17 @@ func gen_assign_hash_access(scalar $cg, scalar $expr, scalar $target) void {
                 if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ck_r); })"); }
                 else { emit($cg, "strada_decref(__ck_r); })"); }
             } else {
+                # Perl's order: the value, then the key
+                ord_open2($cg, $val, $concat_right);
                 emit($cg, "strada_hv_store_concat(__hset_h, ");
                 gen_str_literal_c($cg, $prefix_val);
                 emit($cg, ", " . $prefix_len . ", ");
                 gen_expression($cg, $concat_right);
                 emit($cg, ", ");
                 gen_expression($cg, $val);
-                emit($cg, "); })");
+                emit($cg, ")");
+                ord_close($cg);
+                emit($cg, "; })");
             }
         } else {
             my int $key_needs_cleanup = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key_expr) == 1;
@@ -2026,11 +2030,14 @@ func gen_assign_node_variable2(scalar $cg, scalar $expr, scalar $target, int $is
             if (needs_temp_cleanup($cg, $val) == 1) { emit($cg, " strada_decref(__oh_src);"); }
             emit($cg, " __h; })");
         } elsif (needs_temp_cleanup($cg, $val) == 0) {
-            emit($cg, "({ StradaValue *__oh_b = ");
+            # any other value: copied unless fresh (strada_ucall_hash)
+            emit($cg, "strada_ucall_hash(({ StradaValue *__oh_b = ");
             gen_expression($cg, $val);
-            emit($cg, "; strada_incref(__oh_b); __oh_b; })");
+            emit($cg, "; strada_incref(__oh_b); __oh_b; }))");
         } else {
+            emit($cg, "strada_ucall_hash(");
             gen_expression($cg, $val);
+            emit($cg, ")");
         }
         if ($is_void == 0) {
             emit($cg, "; __oh_val = strada_global_assign_cont_cstr(" . c_str_lit($h_our_key) . ", __oh_val); strada_incref(__oh_val); __oh_val; })");
@@ -2086,7 +2093,8 @@ func gen_assign_node_variable2(scalar $cg, scalar $expr, scalar $target, int $is
         if (needs_temp_cleanup($cg, $val) == 0) {
             emit($cg, "; strada_incref(__new_h)");
         }
-        emit($cg, "; ");
+        # any other value: copied unless fresh (strada_ucall_hash)
+        emit($cg, "; __new_h = strada_ucall_hash(__new_h); ");
         emit_container_replace($cg, $target, "h");
     }
     return;
@@ -3572,12 +3580,15 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $target);
                 emit($cg, "; })");
             } else {
+                # the variable's value first, then the right side (C does
+                # not order the two operands of the operator)
+                emit($cg, "({ double __cnl = strada_to_num(");
                 gen_expression($cg, $target);
-                emit($cg, " = strada_new_num(strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, ") + ");
+                emit($cg, "); double __cnr = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, ")");
+                emit($cg, "; ");
+                gen_expression($cg, $target);
+                emit($cg, " = strada_new_num(__cnl + __cnr); })");
             }
             }
             } elsif ($op eq "-=") {
@@ -3656,12 +3667,15 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $target);
                 emit($cg, "; })");
             } else {
+                # the variable's value first, then the right side (C does
+                # not order the two operands of the operator)
+                emit($cg, "({ double __cnl = strada_to_num(");
                 gen_expression($cg, $target);
-                emit($cg, " = strada_new_num(strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, ") - ");
+                emit($cg, "); double __cnr = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, ")");
+                emit($cg, "; ");
+                gen_expression($cg, $target);
+                emit($cg, " = strada_new_num(__cnl - __cnr); })");
             }
             }
             } elsif ($op eq "*=") {
@@ -3741,12 +3755,15 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $target);
                 emit($cg, "; })");
             } else {
+                # the variable's value first, then the right side (C does
+                # not order the two operands of the operator)
+                emit($cg, "({ double __cnl = strada_to_num(");
                 gen_expression($cg, $target);
-                emit($cg, " = strada_new_num(strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, ") * ");
+                emit($cg, "); double __cnr = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, ")");
+                emit($cg, "; ");
+                gen_expression($cg, $target);
+                emit($cg, " = strada_new_num(__cnl * __cnr); })");
             }
             }
             } elsif ($op eq "/=") {
@@ -3800,12 +3817,13 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $target);
                 emit($cg, "; })");
             } else {
+                emit($cg, "({ double __cnl = strada_to_num(");
                 gen_expression($cg, $target);
-                emit($cg, " = strada_safe_div(strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, "), ");
+                emit($cg, "); double __cnr = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, ")");
+                emit($cg, "; ");
+                gen_expression($cg, $target);
+                emit($cg, " = strada_safe_div(__cnl, __cnr); })");
             }
             }
             } elsif ($op eq "&&=" || $op eq "||=" || $op eq "//=") {
@@ -6071,6 +6089,21 @@ func method_spread_mask(scalar $cg, scalar $pargs, int $first, int $pcount) int 
 # reads the call's list. An array target gets it as a new array (uc_ctx 3:
 # strada_ucall_array), a hash target as a new hash (uc_ctx 4:
 # strada_ucall_hash).
+# 1 when the result of $value, stored into a hash variable, must go through
+# strada_ucall_hash: a user call that can return a list, and ANY method or
+# closure call (one whose every method of that name returns a single value
+# has kind 0, but that value may be a reference to a hash someone else
+# holds: `my %h = $obj->config()` must copy it, not become it).
+func ucall_hash_source(scalar $cg, scalar $value) int {
+    if (!$value) { return 0; }
+    if (cg_ucall_kind($cg, $value) != 0) { return 1; }
+    my int $vt = $value->{"type"};
+    if ($vt == NODE_METHOD_CALL() || $vt == NODE_DYN_METHOD_CALL() || $vt == NODE_SUPER_CALL() || $vt == NODE_CLOSURE_CALL()) {
+        return 1;
+    }
+    return 0;
+}
+
 func ucall_mark_list_source(scalar $cg, scalar $target, scalar $value) void {
     if (!$target || !$value) { return; }
     my int $ml_t = $target->{"type"};
@@ -6078,7 +6111,9 @@ func ucall_mark_list_source(scalar $cg, scalar $target, scalar $value) void {
     my str $ml_sig = "" . $target->{"sigil"};
     if ($ml_sig ne "@" && $ml_sig ne "%") { return; }
     if ($value->{"uc_ctx"}) { return; }
-    if (cg_ucall_kind($cg, $value) == 0) { return; }
+    if (cg_ucall_kind($cg, $value) == 0) {
+        if ($ml_sig ne "%" || ucall_hash_source($cg, $value) == 0) { return; }
+    }
     $value->{"uc_list"} = 1;
     if ($ml_sig eq "@") { $value->{"uc_ctx"} = 3; }
     else { $value->{"uc_ctx"} = 4; }

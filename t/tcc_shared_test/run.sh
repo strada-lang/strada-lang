@@ -89,3 +89,34 @@ for extra in "" "-DPCRE2_SIZE=size_t"; do
     fi
 done
 echo "PASS strada_runtime.h under tcc with HAVE_PCRE2"
+
+# Exact arithmetic inside a comparison (`$x + 1 == $y`, StradaXN in the
+# header) uses overflow builtins that tcc does not have: the header has a
+# builtin-free form for tcc. Such a program used to be impossible to build
+# with tcc ("implicit declaration of function '__builtin_add_overflow'").
+cat > "$WORK/xn.strada" <<'XEOF'
+func u($v) { return $v; }
+func main() int {
+    my scalar $x = u(9223372036854775806);
+    my scalar $y = u(9223372036854775807);
+    my scalar $out = (($x + 1 == $y) ? "eq" : "ne") . " " . (($x + 2 > $y) ? "gt" : "le") . " "
+        . ((u(3) * u(4) - 2 == u(10)) ? "eq" : "ne") . " " . ((u(2.5) + u(1) < u(4)) ? "lt" : "ge");
+    say($out);
+    return 0;
+}
+XEOF
+if ! "$REPO_DIR/stradac" "$WORK/xn.strada" "$WORK/xn.c" > "$WORK/xn.log" 2>&1; then
+    echo "FAIL: xn.strada does not compile"; cat "$WORK/xn.log"; exit 1
+fi
+sed 's/^#include "strada_runtime\.h"/#include "strada_runtime_tcc.h"/' "$WORK/xn.c" > "$WORK/xn_tcc.c"
+if ! tcc -c "$WORK/xn_tcc.c" -I"$REPO_DIR/runtime" -o "$WORK/xn_tcc.o" 2> "$WORK/xn_tcc.log" || grep -q 'implicit declaration' "$WORK/xn_tcc.log"; then
+    echo "FAIL: exact-arithmetic comparison does not build with tcc"; head -5 "$WORK/xn_tcc.log"; exit 1
+fi
+if ! "$STRADA" --tcc -o "$WORK/xn_bin" "$WORK/xn.strada" > "$WORK/xn_bin.log" 2>&1; then
+    echo "FAIL: strada --tcc xn.strada"; cat "$WORK/xn_bin.log"; exit 1
+fi
+xn_out="$("$WORK/xn_bin")"
+if [ "$xn_out" != "eq gt eq lt" ]; then
+    echo "FAIL: exact arithmetic under tcc gave: $xn_out"; exit 1
+fi
+echo "PASS exact arithmetic comparisons build and run under tcc"

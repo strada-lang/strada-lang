@@ -3122,6 +3122,20 @@ static void compile_substr_replace(CompCtx *ctx, StradaValue *sargs, int sargc, 
         snprintf(nb, sizeof(nb), "%s%d", nm[i], d);
         slots[i] = ctx_get_or_add_local(ctx, nb, '$');
     }
+    /* A first argument that cannot be written to (a call, a literal, an
+     * expression) is a temporary: it is evaluated first, like any first
+     * argument (it used to run after the offset, length and replacement). */
+    StradaValue *sr_a0 = ast_deref(ast_arr_get(sargs, 0));
+    int sr_a0t = (sr_a0 && !STRADA_IS_TAGGED_INT(sr_a0)) ? (int)ast_int(sr_a0, "type") : 0;
+    int sr_plain = !(sr_a0t == NI_VARIABLE || sr_a0t == NI_SUBSCRIPT || sr_a0t == NI_HASH_ACCESS ||
+                     sr_a0t == NI_DEREF_ARRAY || sr_a0t == NI_DEREF_HASH || sr_a0t == NI_DEREF_SCALAR);
+    int sr_tslot = -1;
+    if (sr_plain) {
+        snprintf(nb, sizeof(nb), "__sr_t%d", d);
+        sr_tslot = ctx_get_or_add_local(ctx, nb, '$');
+        compile_expr(ctx, ast_arr_get(sargs, 0));
+        emit_reset_store_local(ctx, sr_tslot);
+    }
     compile_expr(ctx, ast_arr_get(sargs, 1));
     emit_reset_store_local(ctx, slots[0]);
     if (sargc >= 3) compile_expr(ctx, ast_arr_get(sargs, 2));
@@ -3132,7 +3146,13 @@ static void compile_substr_replace(CompCtx *ctx, StradaValue *sargs, int sargc, 
     int saved[4];
     memcpy(saved, g_sr_slots, sizeof(saved));
     memcpy(g_sr_slots, slots, sizeof(slots));
-    compile_in_place_str_op(ctx, ast_arr_get(sargs, 0), 2);
+    if (sr_plain) {
+        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+        vm_chunk_emit_u16(ctx->chunk, (uint16_t)sr_tslot);
+        emit_in_place_xform(ctx, 2);
+    } else {
+        compile_in_place_str_op(ctx, ast_arr_get(sargs, 0), 2);
+    }
     memcpy(g_sr_slots, saved, sizeof(saved));
     vm_chunk_emit(ctx->chunk, OP_POP);
     if (want_removed) {

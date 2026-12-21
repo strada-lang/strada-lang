@@ -1,0 +1,30 @@
+# EXPECT: call=bc:abcdefolR concat=it:eralR literal=it:R builtin=BC/abcdef:R void=abcdefR var=bc/aRdef:olR outside-threw=substr outside of string:abcR
+# 4-argument substr whose first argument cannot be written to (a call, an
+# expression, a literal): every argument is evaluated, in order, the range
+# is checked, and the result is the part the replacement would have
+# replaced. Compiled code never ran the replacement expression and did not
+# check the range; the VM ran the string last.
+my scalar $log = "";
+func t(str $n) str { $log = $log . $n; return $n; }
+func n(str $n, int $v) int { $log = $log . $n; return $v; }
+func take() str { my str $l = $log; $log = ""; return $l; }
+func main() int {
+    my scalar $out = "";
+    my scalar $s = substr(t("abcdef"), n("o", 1), n("l", 2), t("R"));
+    $out = $out . "call=" . $s . ":" . take() . " ";
+    $s = substr("lit" . t("eral"), 1, 2, t("R"));
+    $out = $out . "concat=" . $s . ":" . take() . " ";
+    $s = substr("literal", 1, 2, t("R"));
+    $out = $out . "literal=" . $s . ":" . take() . " ";
+    my str $v = "abcdef";
+    $s = substr(uc($v), 1, 2, t("R"));
+    $out = $out . "builtin=" . $s . "/" . $v . ":" . take() . " ";
+    substr(t("abcdef"), 1, 2, t("R"));
+    $out = $out . "void=" . take() . " ";
+    $s = substr($v, n("o", 1), n("l", 2), t("R"));
+    $out = $out . "var=" . $s . "/" . $v . ":" . take() . " ";
+    try { $s = substr(t("abc"), 10, 2, t("R")); $out = $out . "outside=" . $s; }
+    catch ($e) { $out = $out . "outside-threw=" . $e . ":" . take(); }
+    say($out);
+    return 0;
+}

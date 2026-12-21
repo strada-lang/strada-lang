@@ -871,7 +871,35 @@ func gen_builtin_g1_substr(scalar $cg, scalar $expr) int {
             emit($cg, "__sr_old; })");
             return 1;
         }
-        /* Other lvalue shapes fall through to non-mutating form */
+        # Not something that can be written to (a call, a literal, an
+        # expression): the string is a temporary. Every argument is still
+        # evaluated, in order, and the range is checked ("substr outside of
+        # string"); the result is the part the replacement would have
+        # replaced. (The replacement used to be dropped unevaluated.)
+        my int $tg_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $tgt) == 1;
+        emit($cg, "({ StradaValue *__sr_cur = ");
+        gen_expression($cg, $tgt);
+        emit($cg, "; ");
+        if ($sr_sp == 1 && $tg_cl == 1) { emit($cg, "strada_cleanup_push(__sr_cur); "); }
+        emit($cg, "int64_t __sr_off = ");
+        emit_int_operand($cg, $args->[1]);
+        emit($cg, "; int64_t __sr_len = ");
+        emit_int_operand($cg, $args->[2]);
+        emit($cg, "; StradaValue *__sr_rp = ");
+        gen_expression($cg, $args->[3]);
+        emit($cg, "; ");
+        if ($sr_sp == 1 && $rp_cl == 1) { emit($cg, "strada_cleanup_push(__sr_rp); "); }
+        emit($cg, "StradaValue *__sr_old = NULL; StradaValue *__sr_new = strada_substr_replace(__sr_cur, __sr_off, __sr_len, __sr_rp, &__sr_old); strada_decref(__sr_new); ");
+        if ($rp_cl == 1) {
+            if ($sr_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__sr_rp); "); }
+            else { emit($cg, "strada_decref(__sr_rp); "); }
+        }
+        if ($tg_cl == 1) {
+            if ($sr_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__sr_cur); "); }
+            else { emit($cg, "strada_decref(__sr_cur); "); }
+        }
+        emit($cg, "__sr_old; })");
+        return 1;
     }
     # 2-arg substr($s, $offset) means "to end of string". Passing
     # -1 here would be re-interpreted by strada_substr() as Perl's
@@ -895,6 +923,8 @@ func gen_builtin_g1_substr(scalar $cg, scalar $expr) int {
         emit_arg_release($cg, "__sub_v", 1, $sub_push);
         emit($cg, "__sub_r; })");
     } else {
+        if ($argc_sub > 2) { ord_open3($cg, $args->[0], $args->[1], $args->[2]); }
+        else { ord_open2($cg, $args->[0], $args->[1]); }
         emit($cg, "strada_substr(");
         gen_expression($cg, $args->[0]);
         emit($cg, ", ");
@@ -906,6 +936,7 @@ func gen_builtin_g1_substr(scalar $cg, scalar $expr) int {
             emit($cg, "INT64_MAX");
         }
         emit($cg, ")");
+        ord_close($cg);
     }
     return 1;
 }
@@ -1878,6 +1909,8 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 }
                 emit($cg, "); " . cleanup_pd_str($pdsubbv, "__subb_v") . "__subb_r; })");
             } else {
+                if ($expr->{"arg_count"} > 2) { ord_open3($cg, $args->[0], $args->[1], $args->[2]); }
+                else { ord_open2($cg, $args->[0], $args->[1]); }
                 emit($cg, "strada_substr_bytes(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
@@ -1889,6 +1922,7 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                     emit($cg, "-1");
                 }
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4255,11 +4289,11 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 gen_expression($cg, $args->[0]);
                 my int $hpd45 = 0;
                 if ((1) == 1 && cleanup_push_useful($cg) == 1) { $hpd45 = 1; emit($cg, "; strada_cleanup_push(__at_a)"); }
-                emit($cg, "; int64_t __at_r = strada_atomic_cas(__at_a, ");
+                emit($cg, "; int64_t __at_i1 = ");
                 emit_int_operand($cg, $args->[1]);
-                emit($cg, ", ");
+                emit($cg, "; int64_t __at_i2 = ");
                 emit_int_operand($cg, $args->[2]);
-                emit($cg, "); " . cleanup_pd_str($hpd45, "__at_a") . "strada_new_int(__at_r); })");
+                emit($cg, "; int64_t __at_r = strada_atomic_cas(__at_a, __at_i1, __at_i2); " . cleanup_pd_str($hpd45, "__at_a") . "strada_new_int(__at_r); })");
             } else {
                 ord_open3($cg, $args->[0], $args->[1], $args->[2]);
                 emit($cg, "strada_new_int(strada_atomic_cas(");
@@ -5423,11 +5457,11 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 gen_expression($cg, $a0);
                 my int $pdbbv = 0;
                 if ((1) == 1 && cleanup_push_useful($cg) == 1) { $pdbbv = 1; emit($cg, "; strada_cleanup_push(__bb_v)"); }
-                emit($cg, "; StradaValue *__bb_r = strada_set_byte(__bb_v, ");
+                emit($cg, "; int64_t __bb_i1 = ");
                 emit_int_operand($cg, $args->[1]);
-                emit($cg, ", ");
+                emit($cg, "; int64_t __bb_i2 = ");
                 emit_int_operand($cg, $args->[2]);
-                emit($cg, "); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
+                emit($cg, "; StradaValue *__bb_r = strada_set_byte(__bb_v, __bb_i1, __bb_i2); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
             } else {
                 ord_open3($cg, $a0, $args->[1], $args->[2]);
                 emit($cg, "strada_set_byte(");
@@ -5467,11 +5501,11 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 gen_expression($cg, $a0);
                 my int $pdbbv = 0;
                 if ((1) == 1 && cleanup_push_useful($cg) == 1) { $pdbbv = 1; emit($cg, "; strada_cleanup_push(__bb_v)"); }
-                emit($cg, "; StradaValue *__bb_r = strada_byte_substr(__bb_v, ");
+                emit($cg, "; int64_t __bb_i1 = ");
                 emit_int_operand($cg, $args->[1]);
-                emit($cg, ", ");
+                emit($cg, "; int64_t __bb_i2 = ");
                 emit_int_operand($cg, $args->[2]);
-                emit($cg, "); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
+                emit($cg, "; StradaValue *__bb_r = strada_byte_substr(__bb_v, __bb_i1, __bb_i2); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
             } else {
                 ord_open3($cg, $a0, $args->[1], $args->[2]);
                 emit($cg, "strada_byte_substr(");
@@ -7473,12 +7507,14 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
 
         # socket_server_backlog
         if ($name eq "sys::socket_server_backlog") {
-            emit($cg, "strada_socket_server_backlog(");
             my scalar $args = $expr->{"args"};
+            ord_open2($cg, $args->[0], $args->[1]);
+            emit($cg, "strada_socket_server_backlog(");
             emit_int_operand($cg, $args->[0]);
             emit($cg, ", ");
             emit_int_operand($cg, $args->[1]);
             emit($cg, ")");
+            ord_close($cg);
             return 1;
         }
 

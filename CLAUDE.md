@@ -1083,7 +1083,7 @@ depends on `vm.h` (its `__C__` blocks include it). VM stack-value convention: **
 - **Safety and the checking tools.** Nothing here frees memory (the collector still does), so a mistake cannot corrupt memory: a missed decrement is a late `DESTROY`, a missed increment or a wrongly bounded scan an early one. `interpreter/test/dz_check/`: `build.sh` makes a checking interpreter (`-DVM_DZ_VERIFY`: a mark pass before every death, every `d_own` against the heap's true in-degree; `-DVM_DZ_FORCE`: mode on for every program, every blessed object tracked), `corpus.sh` runs programs under it, `fuzz.sh` + `gen.py` run random programs that move objects between variables, parameters, results, containers, closures and exceptions. On 2026-12-20: 0 failures over 627 programs per run (forced / unforced, JIT on / off) and 600 random programs on the final code (1,550 seeds over its last revisions); AddressSanitizer clean over 114 runs. Rerun after touching a store path, the scans or frame handling in vm.c. A new store into container storage needs `vm_dz_put` / `vm_dz_dec`; new native JIT stores into heap objects must not be emitted when `prog->dtor_mode` is set; a header built without `vm_gc_init_hdr` must zero `d_own` / `d_flags`.
 - **Cost** (callgrind, scaled benchmarks, against 3eaab10). Programs without `DESTROY`: -2.0% to +0.5% on eight VM benchmarks measured by hand, and in `t/bench_gate.sh` nothing over 1% (up: bench_oop +0.91%, bench_strings +0.68%; down: binary_trees -1.97%, pipeline -1.81%): one flag test on the store paths the JIT does not specialize. With a `DESTROY` class defined and one live object in `main`, nothing dying: +4.6% to +12.6%, closures +35.1% (every closure is followed from birth). Each destroyed object adds about 750 instructions: bench_oop with an empty `DESTROY` on its hot class +28.6%; a function that only makes such an object and recurses, 200 deep, +51% (+570% before the scans were bounded).
 - Tests: `t/bugfix_tests/vm_destroy_at_last_reference.strada` (27 cases), `vm_destroy_nested_owners.strada` (20), `vm_destroy_across_frames.strada` (15), `vm_destroy_passed_on_and_dropped.strada` (3), `vm_destroy_child_outlives_parent.strada` (2), `vm_destroy_loop_scope.strada` (8), each one expected line for compiled, VM and VM without JIT; the same programs as `interpreter/test/test_vm_destroy_*.strada`. Three tests lost their `VM-SKIP` (`oop_weaken_destroy_overload`, `instance_pool_children_released`, `mem_simplify`).
-- Found on the way, not changed: `my %s = $hashref` aliases the caller's hash compiled and copies it in the VM.
+- Found on the way: `my %s = $hashref` aliased the caller's hash compiled and copied it in the VM. Compiled code copies since 2026-12-21 ("Ninth pass").
 
 ## Language Features Reference
 
@@ -3299,17 +3299,12 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     closure makes its victim a shared cell. None of the 288 benchmark and
     example programs generates different C from these two rules (HEAD
     against the commit before them). Compile time of the compiler's own
-    source for the whole pass: 8.04 s -> 8.28 s. `strada_runtime_tcc.h`
-    does not declare `StradaXN`, so a program whose comparison uses it
-    already fell back from tcc to gcc; an ordered `StradaXN` temporary
-    does the same.
-  - Found, not changed: 4-argument `substr` on something that is not a
-    variable (`substr(f(), 1, 2, g())`) never runs the replacement
-    expression compiled, and runs it in the VM; a builtin called with an
-    extra argument (`core::file_ext($p, extra())`) does not evaluate it
-    compiled and does in the VM.
-  - Still unordered: a few builtins that take two integer arguments after
-    an owned first one (`atomic_cas`, `set_byte`, `cstruct` field access).
+    source for the whole pass: 8.04 s -> 8.28 s. (A note here said
+    `strada_runtime_tcc.h` does not declare `StradaXN`; the header does,
+    what tcc lacked was the overflow builtins: see the ninth pass.)
+  - Found here and fixed in the ninth pass: 4-argument `substr` on
+    something that is not a variable, a builtin called with an extra
+    argument, and the builtins that were still unordered.
   - Bootstrap trap: `$last` is not a variable name the frozen bootstrap
     accepts.
   - **Cost.** None by construction (a temporary per operand, the same
@@ -3333,6 +3328,73 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     emitter); `t/operand_hold_matrix` gained the `inl_` / `inln_` trigger
     (2,442 more programs; `MATRIX_STRADAC=/path/to/stradac` runs the matrix
     with another compiler binary).
+
+- **Ninth pass (2026-12-21): hash copies, 4-argument substr, extra
+  arguments, the last unordered builtins, tcc.**
+  - **A hash variable given a value that holds a hash reference is a
+    COPY** (the user's decision). `my %h = $r`, `%h = $r`, `my %h =
+    $list[0]`, `my %h = $r // {}`, `my %h = \%other`, `my %h =
+    $obj->config()`, a `?:` or a value-`do` of those, for locals,
+    file-level and `our` hashes. Compiled code stored the reference itself
+    in the variable (`s = r; strada_incref(s)`), so `$h{x} = 1` changed
+    the caller's hash; the VM copied. The four fallbacks of the code
+    generator that took "any other value" as the hash (`my hash`
+    declaration, `%h = EXPR`, `our %h = EXPR` at file level and as an
+    assignment) now pass it through `strada_ucall_hash`: a fresh plain
+    hash nothing else holds is taken as it is (so is the target of a fresh
+    reference to one: no copy for `my %h = {...}` or a builtin's result),
+    a shared hash is copied, an array reference is read as pairs (the VM's
+    rule), anything else is an empty hash (an undef source used to make
+    the variable undef: a later store was lost). A method or closure call
+    is marked for the same helper also when its kind is 0
+    (`ucall_hash_source`). Not a parser rewrite to `%{EXPR}`: a first
+    version did that and missed `$r // {}`, `$r || {}`, `&&` and
+    value-`do`, and made `my %h = $aref_of_pairs` empty. Cost: one hash
+    copy where there was an alias; write `$r->{k}` to work on the caller's
+    hash. The generated C of 26 of 288 benchmark and example programs
+    changes (a `strada_ucall_hash` around a builtin's or literal's fresh
+    hash, which is taken without a copy). Outside sites (15 in Cannoli,
+    s4, evilcrm; `my hash %dev = $devices[$i]` in the usb examples): the
+    ones read are either read-only uses of the copy or calls to functions
+    declared `hash`, which already went through the helper.
+  - **4-argument `substr` on a temporary** (`substr(f(), 1, 2, g())`, a
+    literal, an expression): string, offset, length and replacement are
+    evaluated in that order, the range is checked ("substr outside of
+    string") and the result is the part the replacement would have
+    replaced. Compiled code fell through to 3-argument substr (no
+    replacement expression, no range error); the VM evaluated the string
+    last (`compile_substr_replace`: a first argument that is not a variable,
+    element or dereference is evaluated first, into `__sr_tN`).
+  - **Last unordered sites.** `set_byte`, `byte_substr`, `atomic_cas`
+    with an owned first argument (their two integers were arguments of
+    one C call), 3-argument `substr` / `substr_bytes` on a borrowed
+    string, `socket_server_backlog`, `$h{"lit" . KEY} = VALUE` (value,
+    then key) and `$x OP= E` on a boxed num variable
+    (`strada_new_num(strada_to_num(x) OP E)`: `x` is read first). The
+    `cstruct_*` blocks in the later handler groups are unreachable (the
+    g6 handlers take those names first).
+  - **Still open: `$x += f()` where `f` assigns `$x`** on an unboxed
+    `int` / `num` variable (a file-level or captured one: nothing else can
+    assign a plain local). The C is `x += f()`, whose order C does not
+    fix; gcc and clang both read `x` after the call (102 for 1.5 + 2 with
+    `f` storing 100, Perl's answer by accident), the VM reads it before
+    (3.5), and `/=` reads before on both. Belongs with the "Perl reads
+    operands late" decision.
+  - **tcc.** `strada_runtime_tcc.h` is a wrapper around
+    `strada_runtime.h` with `STRADA_TCC_MODE`; what broke tcc was
+    `__builtin_add_overflow` / `_sub_` / `_mul_` in `STRADA_XN_ARITH`
+    (tcc has no overflow builtins and took them for undeclared functions).
+    Under `__TINYC__` the three helpers go to `strada_xn_arith_slow` for
+    two integers. `make quick` and the stage-1 compiler had been falling
+    back to gcc `-O0` since the exact-comparison work (the compiler's own
+    source has such comparisons); they build with tcc again.
+  - Tests: `t/bugfix_tests/hash_from_reference_is_a_copy.strada`,
+    `substr_four_args_on_temporary.strada`,
+    `builtin_operands_in_order.strada`;
+    `t/leak_tests/test_hash_copy_substr_temp_extra_args.strada` (each new
+    path, with a throw from every argument); five more forms in
+    `t/operand_order_matrix`; `t/tcc_shared_test/run.sh` (exact arithmetic
+    under tcc).
 
 ### Stack Traces and Introspection
 

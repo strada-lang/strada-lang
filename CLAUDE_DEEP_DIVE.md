@@ -3207,8 +3207,8 @@ slot.
 
 A new way for a value to reach another frame's stack without passing through
 a heap slot or one of the hooked paths would break this, and so would a
-`\%local` / `\@local` whose container was not made by the running call (the
-VM copies in `my %s = $ref`, where compiled code aliases; `main`'s `@argv`
+`\%local` / `\@local` whose container was not made by the running call
+(`my %s = $ref` copies on both backends since 2026-12-21; `main`'s `@argv`
 is the argument array itself and is excluded). Two earlier versions of the
 bound were wrong: "the frame it was last seen in, and that frame's caller"
 destroyed a live object in the `c($o, ($o = undef))` case (a reviewer's

@@ -1,0 +1,38 @@
+# EXPECT: set_byte=aZc:abcpv set_byte-var=aZc:pv byte_substr=bcd:abcdefol substr=hij:iol cas=1:ed key-store=v:vk num+=3.5:a cstruct=7:ov
+# Builtins whose integer arguments were emitted into one C call after an
+# owned first argument (set_byte, byte_substr, atomic_cas), 3-argument
+# substr on a borrowed string, a hash store with a "prefix" . KEY key, and
+# compound assignment on a num variable: arguments run in source order
+# (gcc ran them right to left).
+my scalar $log = "";
+func t(str $n) str { $log = $log . $n; return $n; }
+func n(str $n, int $v) int { $log = $log . $n; return $v; }
+func f(str $n, num $v) num { $log = $log . $n; return $v; }
+func take() str { my str $l = $log; $log = ""; return $l; }
+func main() int {
+    my scalar $out = "";
+    my scalar $s = core::set_byte(t("abc"), n("p", 1), n("v", 90));
+    $out = $out . "set_byte=" . $s . ":" . take() . " ";
+    my str $b = "abc";
+    $s = core::set_byte($b, n("p", 1), n("v", 90));
+    $out = $out . "set_byte-var=" . $s . ":" . take() . " ";
+    $s = core::byte_substr(t("abcdef"), n("o", 1), n("l", 3));
+    $out = $out . "byte_substr=" . $s . ":" . take() . " ";
+    my array @y = ("abcdef", "ghijkl");
+    $s = substr($y[n("i", 1)], n("o", 1), n("l", 3));
+    $out = $out . "substr=" . $s . ":" . take() . " ";
+    my scalar $at = async::atomic(5);
+    $s = async::atomic_cas($at, n("e", 5), n("d", 9));
+    $out = $out . "cas=" . $s . ":" . take() . " ";
+    my hash %h = ();
+    $h{"p_" . t("k")} = t("v");
+    $out = $out . "key-store=" . $h{"p_k"} . ":" . take() . " ";
+    my num $x = 1.5;
+    $x += f("a", 2.0);
+    $out = $out . "num+=" . $x . ":" . take() . " ";
+    my scalar $st = core::cstruct_new(32);
+    core::cstruct_set_int($st, n("o", 0), n("v", 7));
+    $out = $out . "cstruct=" . core::cstruct_get_int($st, 0) . ":" . take();
+    say($out);
+    return 0;
+}

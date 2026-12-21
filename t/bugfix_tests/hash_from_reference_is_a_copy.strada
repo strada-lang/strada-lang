@@ -1,0 +1,43 @@
+# EXPECT: decl=a assign=a untyped=a elem=e field=in filelevel=a our=a ref=p ternary=a object=k call=g method=c method-assign=c undef=x copy=a,x
+# A hash variable initialized or assigned from one value that holds a hash
+# reference is a copy of that hash: `my %h = $r`, `%h = $r`, `my %h =
+# $list[0]`, `my %h = $o->{cfg}`, `my %h = \%other`, `my %h = $obj->cfg()`,
+# also for file-level and `our` hashes. Compiled code used to store the
+# reference itself in the variable, so writing to %h changed the caller's
+# hash (the VM copied). An undef value gives an empty hash that can be used.
+my hash %fh = ("f" => 1);
+our %oh = ("o" => 1);
+my scalar $G = {"g" => 1};
+package K;
+func new() scalar { my hash %s = ("cfg" => {"c" => 1}); return bless(\%s, "K"); }
+func cfg(scalar $self) scalar { return $self->{"cfg"}; }
+package main;
+func get() scalar { return $G; }
+func keys_of(scalar $r) str { return join(",", sort(keys(%{$r}))); }
+func main() int {
+    my scalar $out = "";
+    my scalar $r = {"a" => 1};
+    my hash %s1 = $r;            $s1{"x"} = 1;  $out = $out . "decl=" . keys_of($r) . " ";
+    my hash %s2; %s2 = $r;       $s2{"x"} = 1;  $out = $out . "assign=" . keys_of($r) . " ";
+    my %s3 = $r;                 $s3{"x"} = 1;  $out = $out . "untyped=" . keys_of($r) . " ";
+    my array @l = ({"e" => 1});
+    my hash %s4 = $l[0];         $s4{"x"} = 1;  $out = $out . "elem=" . keys_of($l[0]) . " ";
+    my scalar $o = {"h" => {"in" => 1}};
+    my hash %s5 = $o->{"h"};     $s5{"x"} = 1;  $out = $out . "field=" . keys_of($o->{"h"}) . " ";
+    %fh = $r;                    $fh{"x"} = 1;  $out = $out . "filelevel=" . keys_of($r) . " ";
+    %oh = $r;                    $oh{"x"} = 1;  $out = $out . "our=" . keys_of($r) . " ";
+    my hash %src = ("p" => 1);
+    my hash %s6 = \%src;         $s6{"x"} = 1;  $out = $out . "ref=" . join(",", sort(keys(%src))) . " ";
+    my hash %s7 = 1 ? $r : $o;   $s7{"x"} = 1;  $out = $out . "ternary=" . keys_of($r) . " ";
+    my scalar $obj = bless({"k" => 1}, "K2");
+    my hash %s8 = $obj;          $s8{"x"} = 1;  $out = $out . "object=" . keys_of($obj) . " ";
+    my hash %s9 = get();         $s9{"x"} = 1;  $out = $out . "call=" . keys_of($G) . " ";
+    my scalar $ko = K::new();
+    my hash %s10 = $ko->cfg();   $s10{"x"} = 1; $out = $out . "method=" . keys_of($ko->{"cfg"}) . " ";
+    my hash %s11; %s11 = $ko->cfg(); $s11{"x"} = 1; $out = $out . "method-assign=" . keys_of($ko->{"cfg"}) . " ";
+    my scalar $u;
+    my hash %s12 = $u;           $s12{"x"} = 1; $out = $out . "undef=" . join(",", sort(keys(%s12))) . " ";
+    $out = $out . "copy=" . join(",", sort(keys(%s1)));
+    say($out);
+    return 0;
+}

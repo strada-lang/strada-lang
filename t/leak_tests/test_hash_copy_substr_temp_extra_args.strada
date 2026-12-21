@@ -1,0 +1,36 @@
+my scalar $G = {"g" => 1};
+package K;
+func new() scalar { my hash %s = ("cfg" => {"c" => 1}); return bless(\%s, "K"); }
+func cfg(scalar $self) scalar { return $self->{"cfg"}; }
+package main;
+func get() scalar { return $G; }
+func boom(str $m) str { throw $m; }
+func t(str $n) str { return $n . "x"; }
+func main() int {
+    my int $i = 0;
+    while ($i < 50) {
+        my scalar $r = {"a" => 1, "b" => [1, 2]};
+        my scalar $u;
+        my hash %a = $r;
+        my hash %b = $r // {};
+        my hash %c = $u // {};
+        my hash %d = {"fresh" => 1};
+        my hash %e = get();
+        my scalar $o = K::new();
+        my hash %f = $o->cfg();
+        my hash %g; %g = $r; %g = $o->cfg(); %g = $u;
+        my scalar $pairs = ["k1", 1, "k2", 2];
+        my hash %h = $pairs;
+        my hash %j = "str" . $i;
+        my scalar $s = substr(t("abcdef"), 1, 2, t("R"));
+        $s = core::file_ext(t("a.txt"), t("X"));
+        try { $s = substr(t("abc"), 10, 2, t("R")); } catch ($e) { $s = $e; }
+        try { $s = substr(t("abc"), 1, 1, boom("b1")); } catch ($e) { $s = $e; }
+        try { my hash %k = boom("b2"); } catch ($e) { $s = $e; }
+        try { $s = core::file_ext(t("a.b"), boom("b3")); } catch ($e) { $s = $e; }
+        try { $s = core::set_byte(t("abc"), 1, length(boom("b4"))); } catch ($e) { $s = $e; }
+        $i++;
+    }
+    say("done");
+    return 0;
+}

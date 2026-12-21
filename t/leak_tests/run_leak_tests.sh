@@ -256,6 +256,7 @@ TESTS=(
     "test_audit_r19_eval_jit_leaks"
     "test_audit_r20_eval_jit_leaks"
     "test_operand_hold_throw"
+    "test_hash_copy_substr_temp_extra_args"
     "test_mem_simplify"
 )
 

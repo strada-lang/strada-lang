@@ -34935,6 +34935,15 @@ StradaValue* strada_ucall_hash(StradaValue *v) {
     if (v->type == STRADA_HASH && v->refcount == 1 && !v->meta && !(v->flags & STRADA_SVf_IMMORTAL)) return v;
     StradaValue *cv = strada_unwrap_ref_safe(v);
     int ctype = (cv && !STRADA_IS_TAGGED_INT(cv)) ? (int)cv->type : -1;
+    /* a reference nothing else holds, to a plain hash nothing else holds
+     * (`my %h = {...}`, a function that built a hash and returned \%it):
+     * the hash itself, no copy */
+    if (ctype == STRADA_HASH && cv != v && v->refcount == 1 && !v->meta && !strada_is_slot_ref(v) &&
+        cv->refcount == 1 && !cv->meta && !(cv->flags & STRADA_SVf_IMMORTAL) && !(v->flags & STRADA_SVf_IMMORTAL)) {
+        strada_incref(cv);
+        strada_decref(v);
+        return cv;
+    }
     if (ctype == STRADA_ARRAY) return strada_hash_from_flat_array(v);   /* consumes v */
     strada_cleanup_push(v);
     StradaValue *h = (ctype == STRADA_HASH) ? strada_hash_from_borrowed(v, ctype) : strada_new_hash();
