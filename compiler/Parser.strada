@@ -7315,6 +7315,9 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
             } elsif ($line eq "hold:1") {
                 # the unit was built with operand holding
                 $lib_info{"has_hold"} = 1;
+            } elsif ($line eq "ctxm:1") {
+                # a function outside package main asks for its call context
+                $lib_info{"has_ctxm"} = 1;
             } elsif ($line eq "ovl:1") {
                 # the unit defines overloads or uses tie
                 $lib_info{"has_ovl"} = 1;

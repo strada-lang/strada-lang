@@ -5801,6 +5801,64 @@ func gen_program_import_lib_count(scalar $cg, scalar $program, int $import_lib_c
     emit($cg, "\n");
 }
 
+# 1 when a linked unit has a function outside package main that asks for
+# its call context: its metadata carries ctxm:1, or (older units) one of
+# its package functions is declared `dynamic`.
+func units_want_ctx(scalar $units, int $unit_count) int {
+    my int $ui = 0;
+    while ($ui < $unit_count) {
+        my scalar $u_info = $units->[$ui];
+        if (($u_info->{"has_ctxm"} + 0) == 1) { return 1; }
+        my scalar $u_funcs = $u_info->{"functions"};
+        my int $u_fc = $u_info->{"function_count"};
+        my int $uf = 0;
+        while ($uf < $u_fc) {
+            my scalar $u_fn = $u_funcs->[$uf];
+            if ($u_fn->{"return_type"} == TYPE_DYNAMIC() && length("" . $u_fn->{"orig_method"}) > 0) { return 1; }
+            $uf = $uf + 1;
+        }
+        $ui = $ui + 1;
+    }
+    return 0;
+}
+
+# Devirtualization lookup entries for statically linked units: every
+# method-shaped function (package-qualified original name, at least the
+# invocant, not variadic) of a unit whose metadata carries modifier info,
+# and the unit's hooked method names (which block devirtualization by
+# name, as host modifiers do). A name the program already defines wins.
+func devirt_add_static_units(scalar $units, int $unit_count, scalar $all_names, scalar $mod_names) void {
+    my int $ui = 0;
+    while ($ui < $unit_count) {
+        my scalar $u_info = $units->[$ui];
+        if ($u_info->{"has_mod_info"} == 1) {
+            my scalar $u_funcs = $u_info->{"functions"};
+            my int $u_fc = $u_info->{"function_count"};
+            my int $uf = 0;
+            while ($uf < $u_fc) {
+                my scalar $u_fn = $u_funcs->[$uf];
+                my str $u_method = "" . $u_fn->{"orig_method"};
+                if (length($u_method) > 0 && $u_fn->{"is_variadic"} != 1 && $u_fn->{"param_count"} >= 1) {
+                    my str $u_name = sanitize_name($u_fn->{"name"});
+                    my str $u_existing = "" . $all_names->{$u_name};
+                    if (length($u_existing) == 0) {
+                        $all_names->{$u_name} = $u_fn->{"return_type"};
+                    }
+                }
+                $uf = $uf + 1;
+            }
+            my scalar $u_mods = $u_info->{"modified_methods"};
+            my int $u_mc = size($u_mods);
+            my int $um = 0;
+            while ($um < $u_mc) {
+                $mod_names->{$u_mods->[$um]} = 1;
+                $um = $um + 1;
+            }
+        }
+        $ui = $ui + 1;
+    }
+}
+
 # Split out of gen_program (keeps gcc's memory per function down).
 func gen_program_import_object_count(scalar $cg, scalar $program, int $import_object_count) void {
     my scalar $import_objects = $program->{"import_objects"};
@@ -6779,6 +6837,17 @@ func gen_program(scalar $cg, scalar $program) void {
             if (length($wm_pkg) > 0 && $wm_pkg ne "main") { $any_ctx_method = 1; }
         }
         $fni = $fni + 1;
+    }
+    # ... or does a linked unit have one (its metadata says so; a unit
+    # from before that line is asked for `dynamic` functions)? Without
+    # this a wantarray method reached through a prebuilt object always
+    # saw scalar context.
+    if ($any_ctx_method == 0) {
+        if (units_want_ctx($program->{"import_objects"}, $program->{"import_object_count"} + 0) == 1
+            || units_want_ctx($program->{"import_archives"}, $program->{"import_archive_count"} + 0) == 1
+            || units_want_ctx($program->{"import_libs"}, $program->{"import_lib_count"} + 0) == 1) {
+            $any_ctx_method = 1;
+        }
     }
     $cg->{"ctx_methods"} = $any_ctx_method;
 
@@ -7823,6 +7892,13 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         $oc_i = $oc_i + 1;
     }
     emit($cg, "modinfo:1\\n");
+    # ctxm:1: a function of this unit outside package main asks for its
+    # call context (wantarray). A program that links the unit then states
+    # the context on its method and closure calls, as it does for its own
+    # such functions.
+    if (($cg->{"ctx_methods"} + 0) == 1) {
+        emit($cg, "ctxm:1\\n");
+    }
     # hold:1 = built with operand holding; ovl:1 = defines overloads or
     # uses tie, so every unit linked with it must hold (Parser:
     # note_artifact_hold, artifact_hold_ok).
