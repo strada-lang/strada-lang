@@ -1670,18 +1670,21 @@ func gen_builtin_g1_exists(scalar $cg, scalar $expr) int {
         }
     } else {
         my int $key_needs_cleanup = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $ex_key_e) == 1;
-        emit($cg, "({ StradaValue *__ex_key = ");
-        gen_expression($cg, $ex_key_e);
-        emit($cg, "; ");
-        if ($ex_sp == 1 && $key_needs_cleanup == 1) { emit($cg, "strada_cleanup_push(__ex_key); "); }
+        # the container first, then the key (`exists($h{a()}{b()})`: a()
+        # runs before b())
+        emit($cg, "({ ");
         if ($ex_hash_cl == 1) {
             emit($cg, "StradaValue *__ex_h = ");
             gen_expression($cg, $ex_hash_e);
             emit($cg, "; ");
             if ($ex_sp == 1) { emit($cg, "strada_cleanup_push(__ex_h); "); }
+        }
+        emit($cg, "StradaValue *__ex_key = ");
+        gen_expression($cg, $ex_key_e);
+        emit($cg, "; ");
+        if ($ex_sp == 1 && $key_needs_cleanup == 1) { emit($cg, "strada_cleanup_push(__ex_key); "); }
+        if ($ex_hash_cl == 1) {
             emit($cg, "int __ex_res = strada_hv_exists_sv(__ex_h, __ex_key); ");
-            if ($ex_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__ex_h); "); }
-            else { emit($cg, "strada_decref(__ex_h); "); }
         } else {
             emit($cg, "int __ex_res = strada_hv_exists_sv(");
             gen_expression($cg, $ex_hash_e);
@@ -1690,6 +1693,10 @@ func gen_builtin_g1_exists(scalar $cg, scalar $expr) int {
         if ($key_needs_cleanup == 1) {
             if ($ex_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__ex_key); "); }
             else { emit($cg, "strada_decref(__ex_key); "); }
+        }
+        if ($ex_hash_cl == 1) {
+            if ($ex_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__ex_h); "); }
+            else { emit($cg, "strada_decref(__ex_h); "); }
         }
         emit($cg, "strada_new_int_il(__ex_res); })");
     }
@@ -1803,11 +1810,13 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 }
                 emit($cg, "; StradaValue *__ca_res = strada_char_at(__ca_a0, __ca_a1); strada_tmps_free(" . $ca_tm . "); __ca_res; })");
             } else {
+                ord_open2($cg, $ca_arg0, $ca_arg1);
                 emit($cg, "strada_char_at(");
                 gen_expression($cg, $ca_arg0);
                 emit($cg, ", ");
                 gen_expression($cg, $ca_arg1);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -1841,11 +1850,13 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 }
                 emit($cg, "; StradaValue *__ba_res = strada_byte_at(__ba_a0, __ba_a1); strada_tmps_free(" . $ba_tm . "); __ba_res; })");
             } else {
+                ord_open2($cg, $ba_arg0, $ba_arg1);
                 emit($cg, "strada_byte_at(");
                 gen_expression($cg, $ba_arg0);
                 emit($cg, ", ");
                 gen_expression($cg, $ba_arg1);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -1902,11 +1913,13 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($pdrsvv, "__rsv_v") . "strada_undef_static(); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "(strada_reserve_sv(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "), strada_undef_static())");
+                ord_close($cg);
             }
             return 1;
         }
@@ -2303,19 +2316,21 @@ func gen_builtin_g2_delete(scalar $cg, scalar $expr) int {
             $del_ct->{"c_name"} = "__del_h0";
             $hash_expr = $del_ct;
         } else {
-            emit($cg, "({ StradaValue *__del_key = ");
+            # the container first, then the key
+            emit($cg, "({ ");
+            if ($hash_needs_cleanup == 1) {
+                emit($cg, "StradaValue *__del_h = ");
+                gen_expression($cg, $hash_expr);
+                emit($cg, "; ");
+                if ($del_sp == 1) { emit($cg, "strada_cleanup_push(__del_h); "); }
+            }
+            emit($cg, "StradaValue *__del_key = ");
         }
         gen_expression($cg, $key_expr);
         emit($cg, "; ");
         if ($del_sp == 1 && $key_needs_cleanup == 1) { emit($cg, "strada_cleanup_push(__del_key); "); }
         if ($hash_needs_cleanup == 1) {
-            emit($cg, "StradaValue *__del_h = ");
-            gen_expression($cg, $hash_expr);
-            emit($cg, "; ");
-            if ($del_sp == 1) { emit($cg, "strada_cleanup_push(__del_h); "); }
             emit($cg, "StradaValue *__del_v = strada_hv_delete_take_sv(__del_h, __del_key); ");
-            if ($del_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__del_h); "); }
-            else { emit($cg, "strada_decref(__del_h); "); }
         } else {
             emit($cg, "StradaValue *__del_v = strada_hv_delete_take_sv((");
             gen_expression($cg, $hash_expr);
@@ -2324,6 +2339,10 @@ func gen_builtin_g2_delete(scalar $cg, scalar $expr) int {
         if ($key_needs_cleanup == 1) {
             if ($del_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__del_key); "); }
             else { emit($cg, "strada_decref(__del_key); "); }
+        }
+        if ($hash_needs_cleanup == 1) {
+            if ($del_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__del_h); "); }
+            else { emit($cg, "strada_decref(__del_h); "); }
         }
         emit($cg, "__del_v; })");
     }
@@ -3281,11 +3300,13 @@ func gen_builtin_g3_async_send(scalar $cg, scalar $expr) int {
         if ($send_c_cleanup == 1) { emit($cg, "strada_cleanup_pop_decref(__send_c); "); }
         emit($cg, "strada_undef_static(); })");
     } else {
+        ord_open2($cg, $args->[0], $args->[1]);
         emit($cg, "(strada_channel_send(");
         gen_expression($cg, $args->[0]);
         emit($cg, ", ");
         gen_expression($cg, $args->[1]);
         emit($cg, "), strada_undef_static())");
+        ord_close($cg);
     }
     return 1;
 }
@@ -4015,11 +4036,13 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit_arg_release($cg, "__ts_c", $ts_c_cl, $ts_push);
                 emit($cg, "strada_new_int(__ts_r); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "strada_new_int(strada_channel_try_send(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 gen_expression($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4142,11 +4165,13 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd4, "__at_a") . "strada_undef_static(); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "(strada_atomic_store(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "), strada_undef_static())");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4162,11 +4187,13 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd3, "__at_a") . "strada_new_int(__at_r); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "strada_new_int(strada_atomic_add(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4182,11 +4209,13 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd2, "__at_a") . "strada_new_int(__at_r); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "strada_new_int(strada_atomic_sub(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4232,6 +4261,7 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, "); " . cleanup_pd_str($hpd45, "__at_a") . "strada_new_int(__at_r); })");
             } else {
+                ord_open3($cg, $args->[0], $args->[1], $args->[2]);
                 emit($cg, "strada_new_int(strada_atomic_cas(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
@@ -4239,6 +4269,7 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -4762,11 +4793,13 @@ func gen_builtin_g4_math_pow(scalar $cg, scalar $expr) int {
         }
         emit($cg, "__pow_res; }))");
     } else {
+        ord_open2($cg, $arg0, $arg1);
         emit($cg, "strada_pow(");
         gen_expression($cg, $arg0);
         emit($cg, ", ");
         gen_expression($cg, $arg1);
         emit($cg, ")");
+        ord_close($cg);
     }
     return 1;
 }
@@ -5370,11 +5403,13 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($pdbbv, "__bb_v") . "strada_new_int(__bb_r); })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_new_int(strada_get_byte(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -5394,6 +5429,7 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, "); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
             } else {
+                ord_open3($cg, $a0, $args->[1], $args->[2]);
                 emit($cg, "strada_set_byte(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
@@ -5401,6 +5437,7 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -5436,6 +5473,7 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, "); " . cleanup_pd_str($pdbbv, "__bb_v") . "__bb_r; })");
             } else {
+                ord_open3($cg, $a0, $args->[1], $args->[2]);
                 emit($cg, "strada_byte_substr(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
@@ -5443,6 +5481,7 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[2]);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -5618,11 +5657,13 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
                 emit_arg_release($cg, "__sba_sb", $sb0_cleanup, $sba_push);
                 emit($cg, "strada_undef_static(); })");
             } else {
+                ord_open2($cg, $args->[0], $args->[1]);
                 emit($cg, "(strada_sb_append(");
                 gen_expression($cg, $args->[0]);
                 emit($cg, ", ");
                 gen_expression($cg, $args->[1]);
                 emit($cg, "), strada_undef_static())");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7495,11 +7536,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit($cg, "); " . cleanup_pd_str($hpd22, "__sr_s") . "__sr_r; })");
                 return 1;
             }
+            ord_open2($cg, $sr0, $args->[1]);
             emit($cg, "strada_socket_recv(");
             gen_expression($cg, $sr0);
             emit($cg, ", ");
             emit_int_operand($cg, $args->[1]);
             emit($cg, ")");
+            ord_close($cg);
             return 1;
         }
         
@@ -7522,11 +7565,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 if ($c1 == 1) { emit($cg, "strada_decref(__ss_b); "); }
                 emit($cg, "strada_new_int(__ss_r); })");
             } else {
+                ord_open2($cg, $a0, $a1);
                 emit($cg, "strada_new_int(strada_socket_send_sv(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 gen_expression($cg, $a1);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7556,11 +7601,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd1, "__sk_v") . "__sk_r; })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_socket_select(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7594,11 +7641,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd20, "__sk_v") . "__sk_r; })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_select_fds(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7616,11 +7665,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd19, "__sk_v") . "strada_new_int(__sk_r); })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_new_int(strada_socket_set_nonblocking(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7646,11 +7697,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd18, "__ub_v") . "strada_new_int(__ub_r); })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_new_int(strada_udp_bind(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "))");
+                ord_close($cg);
             }
             return 1;
         }
@@ -7677,11 +7730,13 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, "); " . cleanup_pd_str($hpd17, "__ur_v") . "__ur_r; })");
             } else {
+                ord_open2($cg, $a0, $args->[1]);
                 emit($cg, "strada_udp_recvfrom(");
                 gen_expression($cg, $a0);
                 emit($cg, ", ");
                 emit_int_operand($cg, $args->[1]);
                 emit($cg, ")");
+                ord_close($cg);
             }
             return 1;
         }
@@ -8677,11 +8732,13 @@ func gen_builtin_g8_idiv(scalar $cg, scalar $expr) int {
         }
         emit($cg, "__id_res; })");
     } else {
+        ord_open2($cg, $id_arg0, $id_arg1);
         emit($cg, "strada_idiv(");
         gen_expression($cg, $id_arg0);
         emit($cg, ", ");
         gen_expression($cg, $id_arg1);
         emit($cg, ")");
+        ord_close($cg);
     }
     return 1;
 }

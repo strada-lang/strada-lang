@@ -1,0 +1,39 @@
+# EXPECT: gone gone gone 1,2 other other,2 15 ab 1,10 5 4611686018427387909 6.5 6
+# `$h{k} OP= f()` / `$a[i] OP= f()` where f() deletes or replaces that
+# element: the update was computed from a value that is gone and is dropped
+# (Perl drops it for a deleted element). The VM used to store it, creating
+# the key again. A right side that does something else still updates.
+my hash %h = ();
+my array @a = ();
+my scalar $side = 0;
+func del_n() int { delete($h{"n"}); return 5; }
+func del_s() str { delete($h{"s"}); return "b"; }
+func del_r(scalar $x) int { delete($x->{"n"}); return 5; }
+func pop_a() int { pop(@a); return 5; }
+func set_n() int { $h{"n"} = "other"; return 5; }
+func set_a() int { $a[0] = "other"; return 5; }
+func touch() int { $side = $side + 1; return 5; }
+func touch_s() str { $side = $side + 1; return "b"; }
+func show(scalar $x, str $k) str { if (exists($x->{$k})) { return "" . $x->{$k}; } return "gone"; }
+
+func main() int {
+    my scalar $out = "";
+    # the right side deletes the element: the update is dropped
+    $h{"n"} = 10; $h{"n"} += del_n(); $out = $out . show(\%h, "n") . " ";
+    $h{"s"} = "a"; $h{"s"} .= del_s(); $out = $out . show(\%h, "s") . " ";
+    my scalar $hr = {"n" => 10}; $hr->{"n"} += del_r($hr); $out = $out . show($hr, "n") . " ";
+    @a = (1, 2, 3); $a[2] += pop_a(); $out = $out . join(",", @a) . " ";
+    # the right side replaces the element's value: dropped too
+    $h{"n"} = 10; $h{"n"} += set_n(); $out = $out . show(\%h, "n") . " ";
+    @a = (1, 2); $a[0] += set_a(); $out = $out . join(",", @a) . " ";
+    # the right side does something else: the update is applied
+    $h{"n"} = 10; $h{"n"} += touch(); $out = $out . show(\%h, "n") . " ";
+    $h{"s"} = "a"; $h{"s"} .= touch_s(); $out = $out . show(\%h, "s") . " ";
+    @a = (1, 2); $a[1] *= touch(); $out = $out . join(",", @a) . " ";
+    # a key that did not exist yet is created
+    delete($h{"new"}); $h{"new"} += touch(); $out = $out . show(\%h, "new") . " ";
+    $h{"big"} = 4611686018427387904; $h{"big"} += touch(); $out = $out . show(\%h, "big") . " ";
+    $h{"f"} = 1.5; $h{"f"} += touch(); $out = $out . show(\%h, "f") . " ";
+    say($out . $side);
+    return 0;
+}

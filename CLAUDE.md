@@ -2850,10 +2850,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     with a message (it was dropped silently).
   - **Checked and not changed.** (The claim here that no memory error
     reproduces in file-level initializers was wrong: `$va[0] eq f()` at
-    file level read freed memory. Fixed in the fifth pass.) What also shows is evaluation order, in functions too:
-    `$a[0] . f()` where `f` empties `@a` gives "!" compiled (the call runs
-    first, then the element is read) and the element's text in the VM and
-    Perl. A thread joining itself returns undef, no leak. A throw inside a
+    file level read freed memory. Fixed in the fifth pass.) (A note here said `$a[0] . f()`, with `f` emptying
+    `@a`, read the element after the call compiled and before it in the VM
+    and Perl. Compiled code has read it first since operand holding; the
+    claim about Perl was wrong, see "Eighth pass".) A thread joining itself returns undef, no leak. A throw inside a
     `c::callback` on a thread with no `try` is an uncaught exception (exit
     1). The recursion and VM value-stack limits and out-of-memory still end
     the process (deliberate guards). (Integer comparison through doubles
@@ -3117,9 +3117,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `strada_hv_elem_is` whether the slot still holds the value it read,
     when the right side has effects; the VM compares the container's
     `assign_gen` (bumped by the storage swap) before and after
-    (`BUILTIN_CONT_STAMP`). Kept difference: a right side that deletes just
-    that key (no reassignment) drops the update compiled and re-creates the
-    key in the VM.
+    (`BUILTIN_CONT_STAMP`). (A right side that deletes or replaces just
+    that element: the VM re-created the key until the eighth pass.)
   - **`/` and `**` keep exact integers** (Perl). Two integers whose
     quotient is exact give an integer when the dividend is above 2**53
     (`strada_xn_div` / `strada_xn_div_slow`; below that the double is the
@@ -3190,6 +3189,100 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `sec_operand_freed_by_overload`, `sec_operand_held_overload_tie`,
     `arena_destroy_and_release`, `t/audit_r10`, `t/audit_r11`,
     `t/hold_artifact_test`.
+
+- **Eighth pass (2026-12-20): operands run left to right.** C does not
+  order the arguments of a call or the operands of an operator, and gcc
+  runs them right to left (clang and tcc left to right, which is why the
+  suite never showed it). Wherever the code generator put two operands
+  into ONE C expression, the right one ran first under gcc:
+  `my @x = (a(), b(), c())` called c, b, a; so did `[...]`, `{k => a(),
+  j => b()}`, `fa() + fb()` on `int` / `num` functions, `$y[i()] . $y[j()]`,
+  string compares and `x` of element reads, `A .. B`, and builtin
+  arguments such as `substr($s, i(), j())`. `(shift(@q), shift(@q))` came
+  out reversed. Mostly in programs without `try` (the cleanup-stack paths
+  already used ordered temporaries). Found with three generated probes
+  (about 1,400 one-statement forms, each operand a function that logs its
+  name; gcc `-O0`, gcc `-O2`, clang and the VM compared). The VM was
+  already left to right.
+  - **Mechanism: `ord_open` / `ord_close`** (CodeGen.strada, "Operand
+    order"). A site that emits several operands into one C expression
+    brackets it and names the operands in the order they must run. When
+    the order can be observed (an operand that is not `hca_rhs_pure`, and
+    at least two operands that are not constants) the four operand
+    emitters (`gen_expression`, `emit_int_operand`, `emit_num_operand`,
+    `emit_xn_operand`) generate each named operand into a captured buffer
+    and emit a temporary's name in its place; `ord_close` writes
+    `({ T __oN_1 = LEFT; T __oN_2 = RIGHT; <the site's expression>; })`.
+    The operand's text is exactly what the site would have emitted, so its
+    C type (`StradaValue *`, `int64_t`, `double`, `StradaXN`), ownership
+    and holds are the site's own. No run-time cost; statements whose order
+    cannot be observed generate the C they did. About 75 sites use it:
+    list and hash literal constructors (`strada_anon_array_take` / `_owned`
+    / plain, `strada_anon_hash` / `_mask_ph`), native `+ - * & | ^`, int
+    and num comparisons, `/`, `**`, `strada_concat_sv`, `strada_sv_strcmp`,
+    element reads (`container, index`), ranges, and two- and three-argument
+    builtins.
+  - **Rules for new codegen.** Two operand emitters whose output lands in
+    one C expression (function arguments, `a OP b`) need `ord_open2` /
+    `ord_open3` / `ord_open($cg, \@nodes)` before the expression's first
+    emit and `ord_close` after its last. The bracketed text must be ONE C
+    expression with balanced parentheses, its operands must be values (not
+    assignment targets) that are evaluated unconditionally, and nothing
+    emitted before them inside the bracket may need to run first. A site
+    with its own temporaries must put a BORROWED operand in one too when a
+    later operand has its own (`gen_binop_node_left_is_temp`: the right
+    side was evaluated first whenever only it needed cleanup). Do not
+    wrap a site that already sequences owned operands with cleanup pushes:
+    the hoisted value would be evaluated before the push that protects it.
+    `ord_open1` hoists a single operand (unused so far).
+  - **Assignment order is Perl's: value, container, subscript.** The
+    inline element-store sites name `(value, index)`; `gen_assign_pre`
+    evaluates the chain that names the container before the last
+    subscript (`$h{a()}{b()} = c()` runs c, a, b; it ran c, b, a).
+  - **Nested reads.** `$h{a()}{b()}`, `exists(...)` and `delete(...)` of
+    it evaluate the inner container before the outer key (they ran b
+    first, under every C compiler: the key temporary was declared first).
+  - **Literals inside `try` programs** (`__aa_el` / `__ah_val` paths): a
+    borrowed non-constant element gets a temporary in its place too; it
+    used to be read inside the constructor call, after every owned one.
+  - **VM: a compound assignment whose right side deletes or replaces the
+    element drops its update** (`$h{n} += f()` with f deleting `$h{n}`),
+    as compiled code and Perl do; the VM stored it and re-created the key.
+    The element read before the right side is kept in a hidden local and
+    compared with the slot afterwards (`BUILTIN_VAL_SAME`: the same value
+    object, or both undef), next to the `BUILTIN_CONT_STAMP` test and only
+    when the right side has effects; not in a program with tie (the
+    second read would be a FETCH).
+  - **Not changed: Perl reads operands late.** In Perl an operand that is
+    a variable or element is an alias until the operator runs, so
+    `$a[0] . f()` with `f` assigning `$a[0]` gives the NEW value, and
+    `$a[0] + f()`, `($a[0], f())`, `$x == f()` likewise; where `f` frees
+    the element Perl reads freed memory (its stack is not reference
+    counted: `$a[0] . f()` with `f` emptying `@a` printed "!!"). Both
+    backends read an operand when it is evaluated, left to right, and keep
+    that value. The same goes for `$h{n} += f()` with `f` assigning
+    `$h{n}`: Perl adds to the new value, both backends drop the update.
+    A decision for the user, not made.
+  - Still unordered: a few builtins that take two integer arguments after
+    an owned first one (`atomic_cas`, `set_byte`, `cstruct` field access).
+  - Bootstrap trap: `$last` is not a variable name the frozen bootstrap
+    accepts.
+  - **Cost.** None by construction (a temporary per operand, the same
+    work in a fixed order). Four benchmarks contain ordered temporaries
+    (binary_trees, gc, hotpaths, oop); the gate shows nothing over 1%.
+    Compiled bench_json reads +0.95% in the gate and is not a cost: its
+    count takes one of a few fixed values depending on the PATH the binary
+    is run from (heap layout), for the old compiler too. The same two
+    binaries at six path lengths: identical three times (0.000%), the new
+    one 1.75% lower three times, 0.95% higher under the gate's path. When a
+    row of that benchmark moves by a round step, compare both builds at
+    several path lengths before believing it.
+  - Tests: `t/bugfix_tests/operands_run_left_to_right.strada` (52 forms,
+    a program without `try`), `operands_run_left_to_right_in_try_program.strada`,
+    `compound_assign_element_removed.strada`; `t/operand_order_matrix/run.sh`
+    (1,325 generated forms: gcc `-O0`, gcc `-O2`, clang when installed, VM,
+    VM without JIT must log the same order; not part of the suite, run it
+    after touching an operand emitter).
 
 ### Stack Traces and Introspection
 

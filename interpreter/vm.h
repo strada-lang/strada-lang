@@ -690,6 +690,9 @@ enum {
     BUILTIN_CONT_STAMP,   /* (container): how many times the array / hash was reassigned whole
                            * (`@a = LIST`): a compound assignment to an element drops its
                            * update when this changed while its right side ran (Perl) */
+    BUILTIN_VAL_SAME,     /* (a, b): 1 when both are the same value object (or both undef):
+                           * the element a compound assignment read is still the one in
+                           * the slot after its right side ran (not deleted, not replaced) */
 };
 
 /* Heap object type tag */

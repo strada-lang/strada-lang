@@ -396,6 +396,10 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     my hash %cg = ();
     # StringBuilder for O(1) amortized append (no O(n^2) string concat)
     $cg{"output_sb"} = sb_new();
+    my hash %ord_regs0 = ();
+    $cg{"ord_regs"} = \%ord_regs0;
+    $cg{"ord_depth"} = 0;
+    $cg{"ord_counter"} = 0;
     $cg{"preamble_content"} = "";  # Saved preamble when doing multi-phase
     $cg{"funcs_content"} = "";     # Saved funcs when doing multi-phase
     $cg{"oop_fwd_decls"} = "";     # OOP init forward declarations (generated after methods tracked)
@@ -3068,6 +3072,7 @@ func gen_str_cmp(scalar $cg, scalar $expr, str $op) void {
         }
         emit($cg, "strada_new_int(__cmp_res); })");
     } else {
+        ord_open2($cg, $left, $right);
         emit($cg, "({ int __cmp_res = strada_sv_strcmp(");
         gen_expression($cg, $left);
         emit($cg, ", ");
@@ -3075,6 +3080,7 @@ func gen_str_cmp(scalar $cg, scalar $expr, str $op) void {
         emit($cg, ") ");
         emit($cg, $cmp_op);
         emit($cg, "; strada_new_int(__cmp_res); })");
+        ord_close($cg);
     }
 }
 
@@ -4117,6 +4123,18 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
         && hca_rhs_pure($cg, $key, 0) == 0 && hca_rhs_pure($cg, $val, 0) == 0) {
         $pre_v = 1;
     }
+    # `$h{a()}{b()} = v`: the chain that names the container runs before
+    # the last subscript (a() before b()).
+    my str $cf = "ref";
+    if ($target_type == NODE_SUBSCRIPT()) { $cf = "array"; }
+    elsif ($target_type == NODE_HASH_ACCESS()) { $cf = "hash"; }
+    my int $chain_c = 0;
+    if (autoviv_link_type($cont) == 1 && autoviv_chain_needs_cleanup($cg, $cont) == 0
+        && $key && reftype($key) eq "HASH" && hca_rhs_pure($cg, $key, 0) == 0
+        && hca_rhs_pure($cg, $cont, 0) == 0) {
+        $chain_c = 1;
+        $pre_k = 1;
+    }
     if ($pre_v == 0 && $pre_k == 0) { return 0; }
     my int $uid = $cg->{"tmp_counter"} + 0;
     $cg->{"tmp_counter"} = $uid + 1;
@@ -4150,6 +4168,16 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
         $ct->{"c_name"} = "__pc_" . $uid;
         $target->{"ref"} = $ct;
     }
+    if ($pre_c == 0 && $chain_c == 1) {
+        $pre_c = 1;
+        emit($cg, "StradaValue *__pc_" . $uid . " = ");
+        if ($target_type == NODE_DEREF_ARRAY() || $target_type == NODE_SUBSCRIPT()) { gen_assign_container($cg, $cont, 2); }
+        else { gen_assign_container($cg, $cont, 1); }
+        emit($cg, "; ");
+        my scalar $cct = ast_new_node(NODE_C_TEMP());
+        $cct->{"c_name"} = "__pc_" . $uid;
+        $target->{$cf} = $cct;
+    }
     if ($pre_k == 1) {
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $key) == 1) { $own_k = 1; }
         emit($cg, "StradaValue *__pk_" . $uid . " = ");
@@ -4164,7 +4192,7 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     gen_expression($cg, $expr);
     $expr->{"pre_busy"} = 0;
     emit($cg, "; ");
-    if ($pre_c == 1) { $target->{"ref"} = $cont; }
+    if ($pre_c == 1) { $target->{$cf} = $cont; }
     if ($pre_k == 1) {
         $target->{$kf} = $key;
         if ($own_k == 1) {
@@ -5749,6 +5777,7 @@ func type_to_c(int $type) str {
 # Helper: emit a numeric operand efficiently
 # For literals, emit the value directly; otherwise use strada_to_num()
 func emit_num_operand(scalar $cg, scalar $expr) void {
+    if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 2) == 1) { return; } }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         my str $val = $expr->{"value"};
@@ -5786,25 +5815,31 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
         # skipping intermediate StradaValue creation
         my str $op = $expr->{"op"};
         if ($op eq "+" || $op eq "-" || $op eq "*") {
+            ord_open2($cg, $expr->{"left"}, $expr->{"right"});
             emit($cg, "(");
             emit_num_operand($cg, $expr->{"left"});
             emit($cg, " " . $op . " ");
             emit_num_operand($cg, $expr->{"right"});
             emit($cg, ")");
+            ord_close($cg);
         } elsif ($op eq "/") {
             # A double is wanted: divide directly (same zero check as
             # strada_safe_div, no boxed intermediate).
+            ord_open2($cg, $expr->{"left"}, $expr->{"right"});
             emit($cg, "strada_num_div(");
             emit_num_operand($cg, $expr->{"left"});
             emit($cg, ", ");
             emit_num_operand($cg, $expr->{"right"});
             emit($cg, ")");
+            ord_close($cg);
         } elsif ($op eq "**") {
+            ord_open2($cg, $expr->{"left"}, $expr->{"right"});
             emit($cg, "pow(");
             emit_num_operand($cg, $expr->{"left"});
             emit($cg, ", ");
             emit_num_operand($cg, $expr->{"right"});
             emit($cg, ")");
+            ord_close($cg);
         } else {
             # Non-inlineable op: fall through to generic handler
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr) == 1) {
@@ -5937,6 +5972,7 @@ func ncmp_xn_leaf(scalar $cg, scalar $e) int {
 # int64, a uint64 above INT64_MAX or a double, with no boxed value.
 # Operands are evaluated left to right.
 func emit_xn_operand(scalar $cg, scalar $e) void {
+    if ($e->{"ord_id"}) { if (ord_hoist($cg, $e, 3) == 1) { return; } }
     my int $k = ncmp_operand_kind($cg, $e);
     if ($k == 2) {
         emit($cg, "strada_xn_i(");
@@ -6334,14 +6370,17 @@ func is_int_wrap_binop(scalar $cg, scalar $e) int {
 }
 
 func emit_int_wrap_binop(scalar $cg, scalar $e) void {
+    ord_open2($cg, $e->{"left"}, $e->{"right"});
     emit($cg, "strada_new_int_il((int64_t)((uint64_t)(");
     emit_int_operand($cg, $e->{"left"});
     emit($cg, ") " . $e->{"op"} . " (uint64_t)(");
     emit_int_operand($cg, $e->{"right"});
     emit($cg, ")))");
+    ord_close($cg);
 }
 
 func emit_int_operand(scalar $cg, scalar $expr) void {
+    if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 1) == 1) { return; } }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         # Emit with an explicit 64-bit cast so the surrounding C arithmetic /
@@ -6381,18 +6420,22 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
                 emit_int_operand($cg, $expr->{"left"});
                 emit($cg, "; (int64_t)((uint64_t)__cse" . $cseid . " " . $op . " (uint64_t)__cse" . $cseid . "); })");
             } else {
+                ord_open2($cg, $expr->{"left"}, $expr->{"right"});
                 emit($cg, "((int64_t)((uint64_t)(");
                 emit_int_operand($cg, $expr->{"left"});
                 emit($cg, ") " . $op . " (uint64_t)(");
                 emit_int_operand($cg, $expr->{"right"});
                 emit($cg, ")))");
+                ord_close($cg);
             }
         } elsif ($op eq "&" || $op eq "|" || $op eq "^") {
+            ord_open2($cg, $expr->{"left"}, $expr->{"right"});
             emit($cg, "((int64_t)((uint64_t)(");
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, ") " . $op . " (uint64_t)(");
             emit_int_operand($cg, $expr->{"right"});
             emit($cg, ")))");
+            ord_close($cg);
         } elsif ($op eq "<<") {
             my int $uid = $cg->{"tmp_counter"} + 0;
             $cg->{"tmp_counter"} = $uid + 1;
@@ -8439,15 +8482,19 @@ func emit_condition(scalar $cg, scalar $expr, int $group_cmp) void {
                 if ($group_cmp == 1) { emit($cg, "("); }
                 # Use int64_t path when both sides are int-typed (preserves full 64-bit precision!)
                 if (expr_is_int_typed($cg, $expr->{"left"}) == 1 && expr_is_int_typed($cg, $expr->{"right"}) == 1) {
+                    ord_open2($cg, $expr->{"left"}, $expr->{"right"});
                     emit_int_operand($cg, $expr->{"left"});
                     emit($cg, " " . $op . " ");
                     emit_int_operand($cg, $expr->{"right"});
+                    ord_close($cg);
                 } elsif (gen_ncmp_exact($cg, $expr->{"left"}, $expr->{"right"}, $op) == 1) {
                     # values: integers compare exactly
                 } else {
+                    ord_open2($cg, $expr->{"left"}, $expr->{"right"});
                     emit_num_operand($cg, $expr->{"left"});
                     emit($cg, " " . $op . " ");
                     emit_num_operand($cg, $expr->{"right"});
+                    ord_close($cg);
                 }
                 if ($group_cmp == 1) { emit($cg, ")"); }
                 return;
@@ -9828,6 +9875,160 @@ func compound_overload_active(scalar $cg, scalar $target, scalar $rhs, str $op) 
 # must have no side effects (it runs before the slot is read). Literals,
 # plain variables, element reads with pure subscripts ($f[3], $h{"k"}) in a
 # program without tie, and pure integer arithmetic.
+# ---- Operand order ------------------------------------------------------
+# C does not order the arguments of a call or the operands of an operator,
+# and gcc runs them right to left: `(a(), b())`, `fa() + fb()` and
+# `$y[i()] . $y[j()]` called the right side first when both operands were
+# emitted into one C expression. A site that does that brackets the
+# expression with ord_open / ord_close and names its operands in the order
+# they must run. When that order can be observed (some operand runs code
+# and another is not a constant), each named operand is generated into a
+# C temporary, declared in order in front of the expression:
+#   ({ T __o7_1 = LEFT; T __o7_2 = RIGHT; f(__o7_1, __o7_2); })
+# The operand's text is whatever the site would have emitted in place, so
+# ownership and types are exactly the site's. No run-time cost.
+func ord_is_const(scalar $e) int {
+    if (!$e) { return 1; }
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_STR_LITERAL()
+        || $t == NODE_UNDEF() || $t == NODE_C_TEMP()) {
+        return 1;
+    }
+    return 0;
+}
+
+func ord_open(scalar $cg, scalar $ops) void {
+    my int $depth = $cg->{"ord_depth"} + 1;
+    $cg->{"ord_depth"} = $depth;
+    my hash %reg = ();
+    my hash %decls = ();
+    $reg{"id"} = 0;
+    $reg{"decls"} = \%decls;
+    my int $cnt = scalar(@{$ops});
+    my int $nonconst = 0;
+    my int $last_imp = -1;
+    my int $i = 0;
+    if ($cg->{"in_extern"} == 0) {
+        while ($i < $cnt) {
+            my scalar $o = $ops->[$i];
+            if (ord_is_const($o) == 0) {
+                $nonconst = $nonconst + 1;
+                if (hca_rhs_pure($cg, $o, 0) == 0) { $last_imp = $i; }
+            }
+            $i = $i + 1;
+        }
+    }
+    if ($last_imp >= 0 && ($nonconst >= 2 || $cg->{"ord_force"} == 1)) {
+        my int $id = $cg->{"ord_counter"} + 1;
+        $cg->{"ord_counter"} = $id;
+        $reg{"id"} = $id;
+        $reg{"ops"} = $ops;
+        $reg{"last"} = $last_imp;
+        $reg{"saved"} = $cg->{"output_sb"};
+        $i = 0;
+        while ($i <= $last_imp) {
+            my scalar $m = $ops->[$i];
+            if (ord_is_const($m) == 0) {
+                $m->{"ord_id"} = $id;
+                $m->{"ord_n"} = $i + 1;
+            }
+            $i = $i + 1;
+        }
+        $cg->{"output_sb"} = sb_new();
+    }
+    $cg->{"ord_regs"}->{"" . $depth} = \%reg;
+}
+
+# One operand that must run before the rest of the expression (the value
+# of an assignment: Perl runs the right side first).
+func ord_open1(scalar $cg, scalar $a) void {
+    my array @ops = ();
+    push(@ops, $a);
+    $cg->{"ord_force"} = 1;
+    ord_open($cg, \@ops);
+    $cg->{"ord_force"} = 0;
+}
+
+func ord_open2(scalar $cg, scalar $a, scalar $b) void {
+    my array @ops = ();
+    push(@ops, $a);
+    push(@ops, $b);
+    ord_open($cg, \@ops);
+}
+
+func ord_open3(scalar $cg, scalar $a, scalar $b, scalar $c) void {
+    my array @ops = ();
+    push(@ops, $a);
+    push(@ops, $b);
+    push(@ops, $c);
+    ord_open($cg, \@ops);
+}
+
+func ord_close(scalar $cg) void {
+    my int $depth = $cg->{"ord_depth"} + 0;
+    my scalar $reg = $cg->{"ord_regs"}->{"" . $depth};
+    $cg->{"ord_depth"} = $depth - 1;
+    my int $id = $reg->{"id"} + 0;
+    if ($id == 0) { return; }
+    my str $body = sb_to_string($cg->{"output_sb"});
+    $cg->{"output_sb"} = $reg->{"saved"};
+    my scalar $ops = $reg->{"ops"};
+    my scalar $decls = $reg->{"decls"};
+    my int $lim = $reg->{"last"} + 0;
+    my str $pre = "";
+    my int $i = 0;
+    while ($i <= $lim) {
+        my scalar $m = $ops->[$i];
+        if (ord_is_const($m) == 0) {
+            if (($m->{"ord_id"} + 0) == $id) { $m->{"ord_id"} = 0; }
+        }
+        my str $key = "" . ($i + 1);
+        if (exists($decls->{$key})) { $pre = $pre . $decls->{$key}; }
+        $i = $i + 1;
+    }
+    if (length($pre) == 0) {
+        emit($cg, $body);
+        return;
+    }
+    emit($cg, "({ " . $pre . $body . "; })");
+}
+
+# kind: 0 gen_expression, 1 emit_int_operand, 2 emit_num_operand,
+# 3 emit_xn_operand. Returns 1 when the operand was generated into a
+# temporary of the open region (its name is emitted in place).
+func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
+    my int $oid = $expr->{"ord_id"} + 0;
+    if ($oid == 0) { return 0; }
+    my int $depth = $cg->{"ord_depth"} + 0;
+    if ($depth <= 0) { $expr->{"ord_id"} = 0; return 0; }
+    my scalar $reg = $cg->{"ord_regs"}->{"" . $depth};
+    if (($reg->{"id"} + 0) != $oid) { return 0; }
+    my int $slot = $expr->{"ord_n"} + 0;
+    $expr->{"ord_id"} = 0;
+    my scalar $saved = $cg->{"output_sb"};
+    $cg->{"output_sb"} = sb_new();
+    my str $ctype = "StradaValue *";
+    if ($kind == 1) {
+        $ctype = "int64_t ";
+        emit_int_operand($cg, $expr);
+    } elsif ($kind == 2) {
+        $ctype = "double ";
+        emit_num_operand($cg, $expr);
+    } elsif ($kind == 3) {
+        $ctype = "StradaXN ";
+        emit_xn_operand($cg, $expr);
+    } else {
+        gen_expression($cg, $expr);
+    }
+    my str $text = sb_to_string($cg->{"output_sb"});
+    $cg->{"output_sb"} = $saved;
+    my str $name = "__o" . $oid . "_" . $slot;
+    $reg->{"decls"}->{"" . $slot} = $ctype . $name . " = " . $text . "; ";
+    emit($cg, $name);
+    return 1;
+}
+
+
 func hca_rhs_pure(scalar $cg, scalar $e, int $depth) int {
     if (arg_is_trivially_pure($cg, $e) == 1) { return 1; }
     if (!$e || $depth > 6 || $cg->{"uses_tie"} != 0 || $cg->{"has_overloads"} != 0) { return 0; }

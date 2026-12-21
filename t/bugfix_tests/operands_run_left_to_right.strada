@@ -1,0 +1,97 @@
+# EXPECT: list=abc aref=abc href=abc hash=ab nested=abcd typed=abc listrep=abc sort=abc map=abc destructure=ab slice==cdab values=1,!,new hvalues=hv,!,new incr=012 shift=12 int+=ab int-*=abc num+=ab num/=ab int/=ab int**=ab int%=ab int&=ab int<=ab num<=ab concat=ab elem.elem=ab elem.call=ab elem eq=ab elem cmp=ab elem x=ab elem+=ab elem**=ab int target=ab num target=ab condition=ab cmp arith=ab range=ab substr=ab pow=ab call=abc incr-elem=12 incr-sub=-1 chain read=ab chain exists=ab chain delete=ab chain store=cab aref chain read=ab aref chain store=cab href chain store=cab store=ba elem store=ba end
+# Operands run left to right. C does not order the arguments of a call or the
+# operands of an operator, and gcc runs them right to left: wherever the
+# compiler put two operands into one C expression (list and hash literals,
+# native int and num arithmetic, `.` / eq / cmp / x of element reads, ranges,
+# builtin arguments), `(a(), b())` called b first. Nested `$h{a()}{b()}` ran
+# b first by construction. Each label is followed by the order of the calls.
+# This program has no `try` anywhere (that selects the direct-argument paths).
+my scalar $log = "";
+my scalar $res = "";
+my array @g = (1, 2, 3, 4, 5, 6);
+my hash %gh = ("1" => {"1" => 7}, "k" => "hv");
+func S(str $n) str { $log = $log . $n; return "1"; }
+func I(str $n) int { $log = $log . $n; return 1; }
+func F(str $n) num { $log = $log . $n; return 1.5; }
+func three(scalar $x, scalar $y, scalar $z) str { return "" . $x . $y . $z; }
+func bump() str { $g[0] = "new"; $gh{"k"} = "new"; return "!"; }
+func out(str $label) void { $res = $res . $label . "=" . $log . " "; $log = ""; }
+func note(str $text) void { $res = $res . $text . " "; $log = ""; }
+
+func lists() void {
+    my array @x = (S("a"), S("b"), S("c")); out("list");
+    my scalar $r = [S("a"), S("b"), S("c")]; out("aref");
+    $r = {"p" => S("a"), "q" => S("b"), "s" => S("c")}; out("href");
+    my hash %hh = ("p" => S("a"), "q" => S("b")); out("hash");
+    $r = [S("a"), [S("b"), S("c")], {"k" => S("d")}]; out("nested");
+    @x = (I("a"), F("b"), S("c")); out("typed");
+    @x = (S("a"), S("b")) x I("c"); out("listrep");
+    @x = sort(S("a"), S("b"), S("c")); out("sort");
+    @x = map { $_ } (S("a"), S("b"), S("c")); out("map");
+    my ($u, $v) = (S("a"), S("b")); out("destructure");
+    my array @y = (1, 2, 3);
+    @y[I("a"), I("b") + 1] = (S("c"), S("d")); out("slice=");
+    @x = ($g[0], bump(), $g[0]); note("values=" . join(",", @x)); $g[0] = 1; $gh{"k"} = "hv";
+    $r = {"p" => $gh{"k"}, "q" => bump(), "s" => $gh{"k"}}; note("hvalues=" . $r->{"p"} . "," . $r->{"q"} . "," . $r->{"s"}); $gh{"k"} = "hv"; $g[0] = 1;
+    my int $i = 0;
+    @x = ($i++, $i++, $i++); note("incr=" . join("", @x));
+    my array @q = (1, 2, 3);
+    @x = (shift(@q), shift(@q)); note("shift=" . join("", @x));
+}
+
+func operators() void {
+    my scalar $s = I("a") + I("b"); out("int+");
+    $s = I("a") - I("b") * I("c"); out("int-*");
+    $s = F("a") + F("b"); out("num+");
+    $s = F("a") / F("b"); out("num/");
+    $s = I("a") / I("b"); out("int/");
+    $s = I("a") ** I("b"); out("int**");
+    $s = I("a") % I("b"); out("int%");
+    $s = I("a") & I("b"); out("int&");
+    $s = I("a") < I("b"); out("int<");
+    $s = F("a") < F("b"); out("num<");
+    $s = S("a") . S("b"); out("concat");
+    $s = $g[I("a")] . $g[I("b")]; out("elem.elem");
+    $s = $g[I("a")] . S("b"); out("elem.call");
+    $s = $g[I("a")] eq $g[I("b")]; out("elem eq");
+    $s = $g[I("a")] cmp $g[I("b")]; out("elem cmp");
+    $s = $g[I("a")] x $g[I("b")]; out("elem x");
+    $s = $g[I("a")] + $g[I("b")]; out("elem+");
+    $s = $g[I("a")] ** $g[I("b")]; out("elem**");
+    my int $n = I("a") + I("b"); out("int target");
+    my num $d = I("a") / I("b"); out("num target");
+    if (I("a") + I("b")) { $s = 1; } out("condition");
+    $s = (I("a") + 1 < I("b") * 2) ? 1 : 0; out("cmp arith");
+    my array @x = (I("a") .. I("b")); out("range");
+    $s = substr("abcdef", I("a"), I("b")); out("substr");
+    $s = math::pow(F("a"), F("b")); out("pow");
+    $s = three(S("a"), I("b"), F("c")); out("call");
+    my int $i = 0;
+    $s = $g[$i++] . $g[$i++]; note("incr-elem=" . $s);
+    $i = 0;
+    $s = ($i++) - ($i++); note("incr-sub=" . $s);
+}
+
+func chains() void {
+    my scalar $s = $gh{S("a")}{S("b")}; out("chain read");
+    $s = exists($gh{S("a")}{S("b")}); out("chain exists");
+    my hash %t = ("1" => {"1" => 7});
+    delete($t{S("a")}{S("b")}); out("chain delete");
+    $t{S("a")}{S("b")} = S("c"); out("chain store");
+    my scalar $ar = [[1, 2], [3, 4]];
+    $s = $ar->[I("a")][I("b")]; out("aref chain read");
+    $ar->[I("a")][I("b")] = I("c"); out("aref chain store");
+    my scalar $hr = {};
+    $hr->{S("a")}{S("b")} = S("c"); out("href chain store");
+    $t{S("a")} = S("b"); out("store");
+    my array @y = (1, 2, 3);
+    $y[I("a")] = I("b"); out("elem store");
+}
+
+func main() int {
+    lists();
+    operators();
+    chains();
+    say($res . "end");
+    return 0;
+}

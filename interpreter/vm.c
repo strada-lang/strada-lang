@@ -11446,6 +11446,12 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(VM_MAKE_INT(st));
             break;
         }
+        case BUILTIN_VAL_SAME: {
+            VMValue sa = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            VMValue sb = argc >= 2 ? args[1] : VM_UNDEF_VAL;
+            SP_PUSH(VM_MAKE_INT((sa == sb || (VM_IS_UNDEF(sa) && VM_IS_UNDEF(sb))) ? 1 : 0));
+            break;
+        }
         case BUILTIN_ELEM_SREF: {
             /* \$a[i] / \$h{k}: a scalar reference to the element's value;
              * writes through it store into the element as well. A missing

@@ -4103,3 +4103,51 @@ and clears `pending`. After an insert that collided, the run length is
 `(ix - ix0) & mask`; over 128 it goes to `vm_hash_long_run`, which applies
 the runtime's two rules. A hash that shrinks back to inline size drops its
 index and stays flagged; the next index it builds is keyed.
+
+## Operand order in generated C (2026-12-20)
+
+Strada evaluates operands left to right; C does not promise an order for
+the arguments of a call or the operands of an operator. gcc on x86-64 runs
+call arguments right to left; clang and tcc run them left to right. Any
+site of the code generator that emits two operand expressions into one C
+full expression therefore had its order chosen by the C compiler.
+
+`ord_open($cg, \@operands)` / `ord_close($cg)` (CodeGen.strada) fix a site
+without restructuring it:
+
+- `ord_open` decides whether the order is observable: at least one operand
+  for which `hca_rhs_pure` is 0 (it may run code: a call, `++`, `shift`,
+  anything at all in a program with overloads or tie) and at least two
+  operands that are not constants. If not, it records an inactive region
+  and the site's output is untouched.
+- Otherwise it marks every non-constant operand up to the last impure one
+  (`ord_id`, `ord_n` on the node) and redirects `output_sb` to a new
+  buffer.
+- The operand emitters start with `if ($expr->{"ord_id"}) ord_hoist(...)`:
+  for a node marked by the innermost open region, the operand is generated
+  into its own buffer by the SAME emitter the site called, the text
+  becomes the initializer of `__o<region>_<position>` (typed by emitter),
+  and the name is emitted in place. The mark is cleared first, so wrappers
+  that re-enter `gen_expression` on the same node (holds, `cf_busy`) run
+  normally inside the capture.
+- `ord_close` restores the buffer and emits
+  `({ <declarations in position order> <the site's text>; })`.
+
+Regions nest (a stack indexed by `ord_depth`); an operand marked for an
+outer region that is reached while an inner one is open is emitted in
+place.
+
+How the sites were found, and how to look again: generate programs where
+every operand is a call that appends its name to a log (`I("a")` int,
+`F("a")` num, `S("a")` str, an untyped one, `$y[I("a")]` for a borrowed
+operand, `$i++`, `shift(@q)`), one statement per function, in a program
+with and without `try`; build with gcc and with `CC=clang`, run in the VM,
+and compare the logs. gcc exposes every pair that sits in one argument
+list. For C operators (`a + b`, `a < b`) gcc's choice varies, so the
+operator emitters were read instead: every `emit_X_operand(left) ...
+emit_X_operand(right)` run without a `;` between them.
+
+Evaluation order of an assignment `CONT[SUB] = VALUE` is VALUE, the chain
+naming CONT, SUB (Perl). `gen_assign_pre` handles the cases where order is
+observable; the inline store sites name `(value, index)` to `ord_open2`.
+
