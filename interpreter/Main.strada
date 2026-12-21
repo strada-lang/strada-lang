@@ -686,6 +686,14 @@ func run_file_vm(str $filename, scalar $argv) int {
         $program->{"source_file"} = $filename;
     }
 
+    # A builtin called with more arguments than it takes is a compile error,
+    # as in the compiler. A program file or -e code; not the REPL, which
+    # does not hold the whole program.
+    if (defined($program) && vm_builtin_args_errors($program, $filename) > 0) {
+        core::chdir($saved_cwd);
+        return 1;
+    }
+
     # A file that says `use strict "types";` gets the compiler's semantic
     # pass in types-only mode: its type errors stop the program, and nothing
     # else it would report does (the VM accepts some programs the compiler
@@ -707,6 +715,19 @@ func run_file_vm(str $filename, scalar $argv) int {
     }
 
     return run_vm_program($program, $filename, $argv, $saved_cwd);
+}
+
+# Prints the errors of builtin_args_check (compiler/AST.strada) and returns
+# how many there were.
+func vm_builtin_args_errors(scalar $program, str $filename) int {
+    my scalar $bi_errs = builtin_args_check($program, $filename);
+    my int $bi_count = size($bi_errs);
+    my int $bi_i = 0;
+    while ($bi_i < $bi_count) {
+        say(STDERR, "" . $bi_errs->[$bi_i]);
+        $bi_i = $bi_i + 1;
+    }
+    return $bi_count;
 }
 
 func vm_program_has_strict(scalar $program) int {
@@ -843,6 +864,7 @@ func parse_eval_program(str $code) scalar {
 func run_eval_vm(str $code, scalar $argv) int {
     my scalar $program = parse_eval_program($code);
     if (!defined($program)) { return 0; }
+    if (defined($program) && vm_builtin_args_errors($program, "-e") > 0) { return 1; }
     return run_vm_program($program, "-e", $argv, "");
 }
 

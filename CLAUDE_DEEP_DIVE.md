@@ -4211,3 +4211,31 @@ Cost control in the VM compiler (found by the benchmark gate: bench_functions +1
 - `vm_lr_var_private`: a scalar local is private when its function is not a closure and no closure, reference, sort block or tie in the function's body or parameters names it (`vm_lr_name_shared`, the per-name form of `ast_may_box_locals`; "names" is a token search over every string under the boxing node, so regex text and `__C__` code count). A private variable is at risk only from a write in a later operand. `$sum += f($i)` on a private local is not hoisted: nothing can tell whether `$sum` was read before or after the call.
 - `vm_lr_begin` scans into a stack array and allocates its `VMLrState` only when it hoists. It used to `calloc` the 7 KB state for every operator, call and list: about 1M instructions of `memset` for a 50-line program.
 - `BUILTIN_ELEM_STATE` / `BUILTIN_ELEM_KEEPS` are `vm_elem_state_op`, outside `vm_exec_builtin`.
+
+### Builtin argument counts (2026-12-21)
+
+A builtin called with more arguments than it takes is a compile error on
+both backends; the rule and its limits are in CLAUDE.md ("Eleventh pass").
+
+- `builtin_max_args($name)` (compiler/AST.strada) gives the most
+  arguments a name reads, plus one, so an unknown name is 0. Names
+  are as the parser leaves them (`ast_normalize_call_name` has run), with
+  `core::` written `sys::`. It is a function, not a hash: one branch per
+  name length, and in it one `index(" a b c ", " NAME ")` per argument
+  count. A hash built at parser start cost every strada-interp run 4.5M
+  instructions.
+- `parser_note_call($parser, $call)` (Parser.strada), called after each of
+  the seven argument loops that parse `name(...)` and `inherit(...)`, pushes `[call, file]` on
+  `parser_bi($parser)->{"over"}` when the count is over the table's. The
+  record is one per program: `parse_program` puts it on the program node,
+  `load_module` hands it to the module's parser and sub-program, and the
+  sub-parsers for `${...}` and `s///e` take their parent's.
+- `builtin_args_check($program, $filename)` builds the set of the
+  program's own function names only when something was noted
+  (`bi_args_user_names`: a package function is stored as `PKG_name`, so
+  the package's C prefix is stripped) and returns the error texts.
+- To rebuild the table after adding builtins: compile `name(a1, ..., aN)`
+  for N = 1..8 with integer marker literals as arguments and look for the
+  markers in the generated C (a first argument of `$v`, `@a` and `%h` in
+  turn, since many handlers want a variable there). A handler that reads
+  an argument without an operand emitter still writes the literal.

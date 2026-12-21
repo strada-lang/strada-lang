@@ -165,7 +165,7 @@ func main(int $argc, array @argv) int {
     say("Directory listing: enabled");
     say("");
 
-    my scalar $server = sys::socket_server(0, $port);
+    my scalar $server = core::socket_server($port);
     if (!defined($server)) {
         say("Error: Could not bind to port " . $port);
         return 1;

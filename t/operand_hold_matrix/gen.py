@@ -99,7 +99,7 @@ numforms = {
  'pow': 'say(V ** M);', 'numeq': 'say(V == M ? 1 : 0);', 'numlt': 'say(M < V ? 1 : 0);', 'ncmp': 'say(V <=> M);', 'ncmp_r': 'say(M <=> V);',
  'band': 'say(V & M);', 'shl': 'say(V << M);', 'range': 'my array @rg = (M .. V); say(scalar(@rg));', 'neg': 'say(-V + -M);',
  'spfd': 'say(sprintf("%d %d", V, M));', 'chr': 'say(chr(V + 60) . chr(M + 60));', 'abs': 'say(abs(V) + abs(M));',
- 'int': 'say(int(V) + int(M));', 'max': 'say(V > M ? V : M);', 'nsort': 'my array @ns = nsort(V, M); say(scalar(@ns));',
+ 'int': 'say(int(V) + int(M));', 'max': 'say(V > M ? V : M);', 'nsort': 'my array @ns = nsort((V, M)); say(scalar(@ns));',
 }
 for vn, (decl, rd, clob) in NV.items():
     for fn, st in numforms.items():

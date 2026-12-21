@@ -1768,3 +1768,313 @@ func ast_return_form(scalar $v) int {
     }
     return 6;
 }
+
+# ============================================================
+# Builtin argument counts
+# ============================================================
+# A builtin given more arguments than it takes is a compile error on both
+# backends (Perl: "Too many arguments for ..."). The parser notes every call
+# written with more arguments than the table allows (parser_note_call) and
+# builtin_args_check reports them once the whole program is parsed, before
+# either backend sees it: the compiler calls it for every compile,
+# strada-interp for a program file.
+#
+# The table gives the most arguments each builtin reads; a builtin that
+# takes a list (print, push, join, sprintf, ...) has no entry and neither
+# has a name whose count is not known, so those are not checked. It was
+# made by compiling every name with 1 to 8 arguments and recording which
+# ones the code generator's handler read, then compared with the VM's
+# bridge table and docs/BUILTIN_FUNCTIONS.md. Names are as the parser
+# leaves them (aliases already normalized), with core:: written sys::.
+# When a builtin gains an argument, raise its count here.
+
+# Most arguments a builtin takes, plus 1; 0 = not a checked builtin. NAME is
+# the normalized call name (`core::` written `sys::`). Names are grouped by
+# length and argument count; no table is built, so a program start pays nothing.
+func builtin_max_args(str $name) int {
+    my int $n = length($name);
+    my str $k = " " . $name . " ";
+    if ($n == 2) {
+        if (index(" lc uc ", $k) >= 0) { return 2; }
+    }
+    elsif ($n == 3) {
+        if (index(" abs chr hex int num oct ord pop ", $k) >= 0) { return 2; }
+        if (index(" ref ", $k) >= 0) { return 2; }
+        if (index(" can isa ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 4) {
+        if (index(" chop each exit keys size tied trim ", $k) >= 0) { return 2; }
+        if (index(" dump spew ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 5) {
+        if (index(" bytes chomp clone deref lower ltrim nsort refto ", $k) >= 0) { return 2; }
+        if (index(" rtrim shift slurp untie upper ", $k) >= 0) { return 2; }
+        if (index(" bless match ", $k) >= 0) { return 3; }
+        if (index(" index split ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 6) {
+        if (index(" getpid ", $k) >= 0) { return 1; }
+        if (index(" caller dumper is_ref length sb_new scalar select typeof ", $k) >= 0) { return 2; }
+        if (index(" unlink values weaken ", $k) >= 0) { return 2; }
+        if (index(" delete exists repeat ", $k) >= 0) { return 3; }
+        if (index(" rindex ", $k) >= 0) { return 4; }
+        if (index(" substr ", $k) >= 0) { return 5; }
+    }
+    elsif ($n == 7) {
+        if (index(" c::null ", $k) >= 0) { return 1; }
+        if (index(" blessed c::free defined derefto lcfirst reftype sb_free sys::qx ", $k) >= 0) { return 2; }
+        if (index(" ucfirst ", $k) >= 0) { return 2; }
+        if (index(" byte_at capture char_at inherit reserve ", $k) >= 0) { return 3; }
+        if (index(" replace ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 8) {
+        if (index(" captures hash_new wanthash ", $k) >= 0) { return 1; }
+        if (index(" c::alloc cast_int cast_num cast_str close_fd refcount sb_clear sys::dup ", $k) >= 0) { return 2; }
+        if (index(" sys::eof sys::hex sys::oct ", $k) >= 0) { return 2; }
+        if (index(" hash_get is_refto readline write_fd ", $k) >= 0) { return 3; }
+        if (index(" hash_set ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 9) {
+        if (index(" sys::argv sys::fork sys::pipe sys::rand sys::time sys::uuid sys::wait wantarray ", $k) >= 0) { return 1; }
+        if (index(" math::abs math::cos math::exp math::log math::sin math::tan sb_length sys::atof ", $k) >= 0) { return 2; }
+        if (index(" sys::atoi sys::byte sys::exec sys::exit sys::free sys::glob sys::nice sys::stat ", $k) >= 0) { return 2; }
+        if (index(" sys::tell utf8::nfc utf8::nfd ", $k) >= 0) { return 2; }
+        if (index(" deref_set math::pow sb_append sys::dup2 sys::idiv sys::kill sys::link sys::open ", $k) >= 0) { return 3; }
+        if (index(" sys::poll sys::spew ", $k) >= 0) { return 3; }
+        if (index(" c::memcpy c::memset sys::seek ", $k) >= 0) { return 4; }
+        if (index(" sys::mmap ", $k) >= 0) { return 7; }
+    }
+    elsif ($n == 10) {
+        if (index(" math::rand stacktrace sys::clock sys::errno sys::nproc sys::pause sys::times sys::uname ", $k) >= 0) { return 1; }
+        if (index(" async::all async::len c::is_null deref_hash dumper_str math::acos math::asin math::atan ", $k) >= 0) { return 2; }
+        if (index(" math::cbrt math::ceil math::cosh math::fabs math::modf math::sinh math::sqrt math::tanh ", $k) >= 0) { return 2; }
+        if (index(" sys::_exit sys::alarm sys::chdir sys::close sys::crc32 sys::ctime sys::fgetc sys::flush ", $k) >= 0) { return 2; }
+        if (index(" sys::fsync sys::htonl sys::htons sys::lstat sys::ntohl sys::ntohs sys::raise sys::rmdir ", $k) >= 0) { return 2; }
+        if (index(" sys::sleep sys::slurp sys::srand sys::umask utf8::nfkc utf8::nfkd ", $k) >= 0) { return 2; }
+        if (index(" c::ptr_add c::realloc math::fmax math::fmin math::fmod sys::chmod sys::fgets sys::flock ", $k) >= 0) { return 3; }
+        if (index(" sys::fputc sys::fputs sys::fread sys::mkdir sys::mlock sys::popen ", $k) >= 0) { return 3; }
+        if (index(" async::map byte_index sys::chown sys::fcntl sys::ioctl sys::utime ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 11) {
+        if (index(" sys::getcwd sys::getgid sys::getpid sys::getuid sys::random sys::setsid ", $k) >= 0) { return 1; }
+        if (index(" async::lock async::race async::recv c::read_ptr deref_array math::floor math::frexp math::isinf ", $k) >= 0) { return 2; }
+        if (index(" math::isnan math::log10 math::round math::trunc set_package sys::caller sys::chroot sys::ferror ", $k) >= 0) { return 2; }
+        if (index(" sys::fileno sys::getenv sys::getsid sys::gmtime sys::is_dir sys::isatty sys::isweak sys::mktime ", $k) >= 0) { return 2; }
+        if (index(" sys::pclose sys::rewind sys::setgid sys::setuid sys::strtod sys::system sys::unlink sys::usleep ", $k) >= 0) { return 2; }
+        if (index(" sys::weaken utf8::valid ", $k) >= 0) { return 2; }
+        if (index(" async::send math::atan2 math::hypot math::ldexp sys::access sys::calloc sys::dl_sym sys::fchmod ", $k) >= 0) { return 3; }
+        if (index(" sys::killpg sys::mkfifo sys::munmap sys::rename sys::setenv sys::signal sys::strtol sys::unpack ", $k) >= 0) { return 3; }
+        if (index(" c::callback replace_all str_replace sys::fchown sys::fwrite sys::lchown sys::utimes ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 12) {
+        if (index(" async::mutex sys::environ sys::eventfd sys::getegid sys::geteuid sys::getpgrp sys::getppid sys::mono_ms ", $k) >= 0) { return 1; }
+        if (index(" sys::setpgrp sys::tmpfile thread::self ", $k) >= 0) { return 1; }
+        if (index(" async::close async::sleep async::spawn c::read_int8 sb_to_string sys::dirname sys::dl_open sys::getpgid ", $k) >= 0) { return 2; }
+        if (index(" sys::int_ptr sys::is_file sys::mkdtemp sys::mkstemp sys::num_ptr sys::opendir sys::readdir sys::release ", $k) >= 0) { return 2; }
+        if (index(" sys::setegid sys::seteuid sys::srandom sys::statvfs sys::str_ptr sys::tcdrain sys::ttyname thread::join ", $k) >= 0) { return 2; }
+        if (index(" utf8::decode utf8::encode ", $k) >= 0) { return 2; }
+        if (index(" c::write_ptr math::scalbn sys::fnmatch sys::munlock sys::read_fd sys::realloc sys::setpgid sys::spew_fd ", $k) >= 0) { return 3; }
+        if (index(" sys::spew_fh sys::symlink sys::tcflush sys::waitpid ", $k) >= 0) { return 3; }
+        if (index(" substr_bytes sys::open_fd sys::vec_get ", $k) >= 0) { return 4; }
+        if (index(" sys::vec_set ", $k) >= 0) { return 5; }
+    }
+    elsif ($n == 13) {
+        if (index(" c::sizeof_int c::sizeof_ptr sys::dl_error sys::gc_freed sys::getlogin sys::gil_info sys::wanthash ", $k) >= 0) { return 1; }
+        if (index(" async::atomic async::cancel async::unlock c::ptr_to_str c::read_float c::read_int16 c::read_int32 c::read_int64 ", $k) >= 0) { return 2; }
+        if (index(" c::str_to_ptr sys::basename sys::clearerr sys::close_fd sys::closedir sys::dl_close sys::file_ext sys::fstatvfs ", $k) >= 0) { return 2; }
+        if (index(" sys::getgrgid sys::getgrnam sys::getpwnam sys::getpwuid sys::ord_byte sys::readlink sys::realpath sys::slurp_fd ", $k) >= 0) { return 2; }
+        if (index(" sys::slurp_fh sys::strerror sys::unsetenv utf8::is_utf8 utf8::upgrade ", $k) >= 0) { return 2; }
+        if (index(" async::select c::write_int8 sys::difftime sys::get_byte sys::hash_get sys::open_str sys::readline sys::setregid ", $k) >= 0) { return 3; }
+        if (index(" sys::setreuid sys::shutdown sys::strftime sys::truncate sys::udp_bind sys::write_fd ", $k) >= 0) { return 3; }
+        if (index(" regex_replace sys::hash_set sys::set_byte ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 14) {
+        if (index(" c::sizeof_long named_captures stacktrace_str sys::arena_end sys::gc_enable sys::getgroups sys::term_cols sys::term_rows ", $k) >= 0) { return 1; }
+        if (index(" sys::wantarray ", $k) >= 0) { return 1; }
+        if (index(" async::channel async::is_done async::resolve c::read_double math::isfinite sys::coro_free sys::fdatasync sys::file_size ", $k) >= 0) { return 2; }
+        if (index(" sys::getrlimit sys::getrusage sys::inet_addr sys::inet_ntoa sys::localtime sys::nanosleep sys::quotemeta sys::read_byte ", $k) >= 0) { return 2; }
+        if (index(" sys::rewinddir sys::setgroups sys::socket_fd sys::tcgetattr thread::create thread::detach ", $k) >= 0) { return 2; }
+        if (index(" UNIVERSAL::can UNIVERSAL::isa async::timeout c::write_float c::write_int16 c::write_int32 c::write_int64 math::copysign ", $k) >= 0) { return 3; }
+        if (index(" sys::autoflush sys::epoll_del sys::ftruncate sys::inet_ntop sys::inet_pton sys::setrlimit ", $k) >= 0) { return 3; }
+        if (index(" async::io_wait sys::epoll_add sys::epoll_mod sys::tcsetattr ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 15) {
+        if (index(" sys::gc_collect sys::gc_disable sys::hires_time sys::socketpair sys::udp_socket sys::wantscalar ", $k) >= 0) { return 1; }
+        if (index(" async::try_lock async::try_recv sys::coro_error sys::coro_state sys::dir_exists sys::file_mtime sys::global_get sys::is_symlink ", $k) >= 0) { return 2; }
+        if (index(" sys::udp_server thread::tls_get ", $k) >= 0) { return 2; }
+        if (index(" async::try_send c::ptr_to_str_n c::write_double math::remainder sys::dl_call_sv sys::epoll_wait sys::global_set sys::initgroups ", $k) >= 0) { return 3; }
+        if (index(" sys::select_fds thread::tls_set utf8::downgrade utf8::normalize ", $k) >= 0) { return 3; }
+        if (index(" sys::byte_index sys::getsockopt ", $k) >= 0) { return 4; }
+        if (index(" sys::setsockopt sys::udp_sendto ", $k) >= 0) { return 5; }
+    }
+    elsif ($n == 16) {
+        if (index(" async::cancelled c::sizeof_size_t sys::arena_begin sys::gethostname sys::getprocname sys::global_keys sys::stack_trace thread::cond_new ", $k) >= 0) { return 1; }
+        if (index(" async::is_closed async::pool_init c::callback_free sys::byte_length sys::cfgetispeed sys::cfgetospeed sys::coro_create sys::coro_result ", $k) >= 0) { return 2; }
+        if (index(" sys::coro_resume sys::cstruct_ptr sys::exit_status sys::fdopen_read sys::file_exists sys::getpeername sys::getsockname sys::is_readable ", $k) >= 0) { return 2; }
+        if (index(" sys::is_writable sys::read_all_fd sys::setprocname sys::str_from_fh sys::unix_client ", $k) >= 0) { return 2; }
+        if (index(" sys::cfsetispeed sys::cfsetospeed sys::cstruct_new sys::dl_call_int sys::dl_call_num sys::dl_call_str sys::getaddrinfo sys::getpriority ", $k) >= 0) { return 3; }
+        if (index(" sys::ptr_set_int sys::ptr_set_num sys::sigprocmask sys::socket_recv sys::socket_send sys::system_argv sys::tv_interval sys::unix_server ", $k) >= 0) { return 3; }
+        if (index(" sys::byte_substr sys::serial_open sys::setpriority ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 17) {
+        if (index(" sys::arena_active sys::epoll_create sys::getproctitle sys::gettimeofday thread::mutex_new ", $k) >= 0) { return 1; }
+        if (index(" async::atomic_dec async::atomic_inc sys::clock_getres sys::coro_wait_fd sys::fdopen_write sys::gc_threshold sys::is_zero_size sys::random_bytes ", $k) >= 0) { return 2; }
+        if (index(" sys::readdir_full sys::readdir_next sys::setproctitle sys::socket_close sys::socket_flush ", $k) >= 0) { return 2; }
+        if (index(" async::atomic_add async::atomic_sub strada_dl_sym_raw sys::dl_call_void sys::udp_recvfrom thread::cond_wait ", $k) >= 0) { return 3; }
+        if (index(" async::atomic_cas regex_replace_all str_replace_first ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 18) {
+        if (index(" sys::memprof_reset ", $k) >= 0) { return 1; }
+        if (index(" async::atomic_load strada_dl_open_raw sys::base64_decode sys::base64_encode sys::clock_gettime sys::eventfd_drain sys::gethostbyname sys::global_delete ", $k) >= 0) { return 2; }
+        if (index(" sys::global_exists sys::is_executable sys::ptr_deref_int sys::ptr_deref_num sys::ptr_deref_str sys::socket_accept sys::socket_server thread::mutex_lock ", $k) >= 0) { return 2; }
+        if (index(" thread::tls_delete thread::tls_exists ", $k) >= 0) { return 2; }
+        if (index(" sys::array_reserve sys::getservbyname sys::socket_client sys::socket_select ", $k) >= 0) { return 3; }
+        if (index(" sys::coro_yield_io ", $k) >= 0) { return 4; }
+    }
+    elsif ($n == 19) {
+        if (index(" sys::gc_collections sys::memprof_enable sys::memprof_report sys::stacktrace_str ", $k) >= 0) { return 1; }
+        if (index(" async::is_cancelled strada_dl_close_raw sys::coro_wait_mask sys::eventfd_signal thread::cond_signal ", $k) >= 0) { return 2; }
+        if (index(" async::atomic_store sys::dl_call_int_sv sys::dl_call_str_sv ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 20) {
+        if (index(" async::pool_shutdown sys::exception_trace sys::memprof_disable sys::term_enable_raw ", $k) >= 0) { return 1; }
+        if (index(" async::mutex_destroy strada_file_mtime_ns sys::dl_call_version thread::cond_destroy thread::mutex_unlock ", $k) >= 0) { return 2; }
+        if (index(" sys::dl_call_void_sv sys::socket_try_recv sys::socket_try_send ", $k) >= 0) { return 3; }
+        if (index(" sys::cstruct_get_int sys::cstruct_get_num sys::cstruct_get_str ", $k) >= 0) { return 4; }
+        if (index(" sys::cstruct_set_int sys::cstruct_set_num sys::cstruct_set_str ", $k) >= 0) { return 5; }
+    }
+    elsif ($n == 21) {
+        if (index(" sys::term_disable_raw ", $k) >= 0) { return 1; }
+        if (index(" sys::random_bytes_hex thread::mutex_destroy thread::mutex_trylock ", $k) >= 0) { return 2; }
+    }
+    elsif ($n == 22) {
+        if (index(" sys::arena_end_release sys::full_profile_stop ", $k) >= 0) { return 1; }
+        if (index(" sys::coro_wait_timeout sys::gethostbyname_all sys::socket_try_accept thread::cond_broadcast ", $k) >= 0) { return 2; }
+    }
+    elsif ($n == 23) {
+        if (index(" sys::full_profile_start utf8::unicode_to_native ", $k) >= 0) { return 2; }
+        if (index(" sys::socket_try_connect ", $k) >= 0) { return 3; }
+        if (index(" sys::cstruct_get_double sys::cstruct_get_string sys::socket_server_host ", $k) >= 0) { return 4; }
+        if (index(" sys::cstruct_set_double sys::cstruct_set_string ", $k) >= 0) { return 5; }
+    }
+    elsif ($n == 24) {
+        if (index(" sys::get_recursion_limit ", $k) >= 0) { return 1; }
+        if (index(" strada_read_meta_section sys::dl_call_export_info sys::set_recursion_limit ", $k) >= 0) { return 2; }
+        if (index(" sys::socket_try_readline ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 25) {
+        if (index(" sys::socket_connect_check ", $k) >= 0) { return 2; }
+        if (index(" strada_call_named_guarded ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 26) {
+        if (index(" strada_dl_call_export_info sys::hash_default_capacity ", $k) >= 0) { return 2; }
+        if (index(" sys::socket_server_backlog ", $k) >= 0) { return 3; }
+    }
+    elsif ($n == 27) {
+        if (index(" sys::array_default_capacity ", $k) >= 0) { return 2; }
+        if (index(" sys::socket_set_nonblocking ", $k) >= 0) { return 3; }
+    }
+    return 0;
+}
+
+func bi_args_user_names(scalar $program) scalar {
+    my hash %names = ();
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"};
+    my int $fi = 0;
+    while ($fi < $fc) {
+        my str $fname = "" . $funcs->[$fi]->{"name"};
+        $names{$fname} = 1;
+        my int $cpos = rindex($fname, "::");
+        if ($cpos >= 0) { $names{substr($fname, $cpos + 2, length($fname) - $cpos - 2)} = 1; }
+        # a package's function is named PKG_name (`::` written `_`)
+        my str $fpkg = "" . $funcs->[$fi]->{"package"};
+        if (length($fpkg) > 0) {
+            my str $cpfx = "";
+            my int $pi = 0;
+            my int $pn = length($fpkg);
+            while ($pi < $pn) {
+                my str $pc = substr($fpkg, $pi, 1);
+                if ($pc eq ":") {
+                    $cpfx = $cpfx . "_";
+                    $pi = $pi + 2;
+                } else {
+                    $cpfx = $cpfx . $pc;
+                    $pi = $pi + 1;
+                }
+            }
+            $cpfx = $cpfx . "_";
+            my int $cl = length($cpfx);
+            if (length($fname) > $cl && substr($fname, 0, $cl) eq $cpfx) { $names{substr($fname, $cl, length($fname) - $cl)} = 1; }
+        }
+        $fi = $fi + 1;
+    }
+    my scalar $qwi = $program->{"qw_imports"};
+    if (defined($qwi) && reftype($qwi) eq "HASH") {
+        my array @qw_klist = keys(%{$qwi});
+        my scalar $qks = \@qw_klist;
+        my int $qn = size($qks);
+        my int $qi = 0;
+        while ($qi < $qn) {
+            my str $qk = "" . $qks->[$qi];
+            my int $qpos = rindex($qk, "::");
+            if ($qpos >= 0) { $qk = substr($qk, $qpos + 2, length($qk) - $qpos - 2); }
+            $names{$qk} = 1;
+            $qi = $qi + 1;
+        }
+    }
+    return \%names;
+}
+
+# One noted call ($rec: [call node, file]): an error text, or "" when the
+# program defines a function of that name or the call has a spread.
+func bi_args_call_error(scalar $ck, scalar $rec) str {
+    my scalar $call = $rec->[0];
+    my str $name = "" . $call->{"name"};
+    my str $key = $name;
+    if (length($name) > 6 && substr($name, 0, 6) eq "core::") { $key = "sys::" . substr($name, 6, length($name) - 6); }
+    my int $lim = builtin_max_args($key);
+    if ($lim == 0) { return ""; }
+    my int $most = $lim - 1;
+    my int $got = $call->{"arg_count"} + 0;
+    if ($got <= $most) { return ""; }
+    if ($ck->{"user"}->{$name}) { return ""; }
+    if ($ck->{"user"}->{$key}) { return ""; }
+    my scalar $args = $call->{"args"};
+    my int $ai = 0;
+    while ($ai < $got) {
+        my scalar $arg = $args->[$ai];
+        if (length(reftype($arg)) > 0 && defined($arg->{"type"}) && $arg->{"type"} == NODE_SPREAD()) { return ""; }
+        $ai = $ai + 1;
+    }
+    my str $shown = $name;
+    if (length($name) > 5 && substr($name, 0, 5) eq "sys::") { $shown = "core::" . substr($name, 5, length($name) - 5); }
+    my str $want = "expected " . $most;
+    if ($most > 0) { $want = "expected at most " . $most; }
+    my str $where = "" . $rec->[1];
+    if (length($where) == 0) { $where = "" . $ck->{"file"}; }
+    return $where . ":" . ($call->{"line"} + 0) . ": error: too many arguments to '" . $shown . "': " . $want . ", got " . $got;
+}
+
+# The errors (located texts, in source order) for builtin calls with more
+# arguments than the builtin takes; an empty list when there are none. The
+# parser noted the candidates (parser_note_call), so a program without one
+# costs nothing here.
+func builtin_args_check(scalar $program, str $filename) scalar {
+    my array @errs = ();
+    my scalar $bi = $program->{"bi"};
+    if (length(reftype($bi)) == 0) { return \@errs; }
+    my scalar $over = $bi->{"over"};
+    my int $on = size($over);
+    if ($on == 0) { return \@errs; }
+    my hash %ck = ();
+    $ck{"user"} = bi_args_user_names($program);
+    $ck{"file"} = $filename;
+    my int $oi = 0;
+    while ($oi < $on) {
+        my str $msg = bi_args_call_error(\%ck, $over->[$oi]);
+        if (length($msg) > 0) { push(@errs, $msg); }
+        $oi = $oi + 1;
+    }
+    return \@errs;
+}

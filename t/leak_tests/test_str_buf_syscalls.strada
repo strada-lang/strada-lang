@@ -12,7 +12,7 @@ func main() int {
     say("  getenv/setenv...");
     my int $i = 0;
     while ($i < $iterations) {
-        core::setenv("STRADA_LEAK_TEST", "value_" . $i, 1);
+        core::setenv("STRADA_LEAK_TEST", "value_" . $i);
         my str $val = core::getenv("STRADA_LEAK_TEST");
         if ($val ne "value_" . $i) {
             say("    FAIL: setenv/getenv");

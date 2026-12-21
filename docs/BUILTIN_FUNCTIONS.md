@@ -12,8 +12,8 @@ Bare built-ins (no namespace) and Perl-compatibility helpers are listed at the
 end.
 
 > **Source of truth** — this file is hand-maintained; the compiler is
-> authoritative. When adding a builtin, update all three compiler sites and
-> this doc: `compiler/CodeGenBuiltins.strada` (`if ($name eq "...")` branches
+> authoritative. When adding a builtin, update all three compiler sites, the
+> argument-count table (below) and this doc: `compiler/CodeGenBuiltins.strada` (`if ($name eq "...")` branches
 > do the actual codegen), `compiler/AST.strada` (`ast_normalize_call_name()`
 > for `re::`/`str::`/`sb::`/`core::` aliases), and `compiler/Semantic.strada`
 > (`get_builtins()` is only the semantic fast-path — unknown `ns::` names
@@ -22,6 +22,12 @@ end.
 > codegen branch claims is a located compile error, `unknown builtin function
 > 'core::name'`). `Async::*` actors/scopes additionally
 > live in `lib/Async/`.
+
+> **Argument counts** — a call with more arguments than the builtin takes is
+> a compile error on both backends (`too many arguments to 'core::file_ext':
+> expected at most 1, got 2`). The counts are the table in
+> `compiler/AST.strada` (`builtin_max_args`); a builtin that takes a
+> list has no entry. When a builtin gains an argument, raise its count there.
 
 > **Note on `sys::`** — `sys::` is the legacy alias for `core::` and still
 > compiles (the compiler normalizes `core::` to `sys::` internally), but new
@@ -63,6 +69,8 @@ All math functions take and return scalars (int or num). Most are libm wrappers.
 | `math::modf(x)` | `num → array` | Splits into integer and fractional parts: `[ipart, fpart]`. |
 | `math::pow(x, y)` | `num, num → num` | x^y. |
 | `math::rand()` | `→ num` | Random float in [0, 1). Seed with `core::srand(seed)`. |
+| `math::atan2(y, x)` | `num, num → num` | Arc tangent of y/x, by quadrant. |
+| `math::log10(x)` | `num → num` | Base-10 logarithm. |
 | `math::remainder(x, y)` | `num, num → num` | IEEE 754 remainder. |
 | `math::round(x)` | `num → num` | Round to nearest integer (away from zero on halfway). |
 | `math::scalbn(x, e)` | `num, int → num` | x × 2^e (integer exponent). |
@@ -120,6 +128,23 @@ are based on POSIX threads underneath.
 | `async::try_lock(mtx)` | `scalar → int` | Non-blocking lock; returns 0 if acquired, 16 (EBUSY) if the mutex is held (the `pthread_mutex_trylock` result). |
 | `async::unlock(mtx)` | `scalar → void` | Release the mutex. |
 | `async::mutex_destroy(mtx)` | `scalar → void` | Free mutex resources. |
+
+### Threads, mutexes, condition variables (thread::)
+
+| Function | Signature | Description |
+|---|---|---|
+| `thread::create(fn)` | `closure → scalar` | Start a thread running the closure; returns its handle. |
+| `thread::join(t)` | `scalar → any` | Wait for the thread; returns the closure's result. |
+| `thread::detach(t)` | `scalar → int` | Let the thread finish on its own. |
+| `thread::self()` | `→ int` | The calling thread's id. |
+| `thread::mutex_new()` | `→ scalar` | New mutex. |
+| `thread::mutex_lock(m)` / `thread::mutex_unlock(m)` | `scalar → int` | Lock (waits) / unlock. |
+| `thread::mutex_trylock(m)` | `scalar → int` | Lock without waiting; 0 on success. |
+| `thread::mutex_destroy(m)` | `scalar → int` | Free the mutex. |
+| `thread::cond_new()` | `→ scalar` | New condition variable. |
+| `thread::cond_wait(cv, m)` | `scalar, scalar → int` | Release `m`, wait for a signal, take `m` again. |
+| `thread::cond_signal(cv)` / `thread::cond_broadcast(cv)` | `scalar → int` | Wake one / every waiter. |
+| `thread::cond_destroy(cv)` | `scalar → int` | Free the condition variable. |
 
 ### Per-thread values (thread::)
 
@@ -254,7 +279,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 |---|---|---|
 | `core::open(path, mode)` | `str, str → scalar` | Open file; mode ∈ {"r","w","a","r+","w+","a+","<",">",">>","+<","+>"}. Returns filehandle, or undef on failure. `path` may be a `\$string` reference for in-memory I/O. |
 | `core::close(fh)` | `scalar → int` | Close filehandle. |
-| `core::open_fd(path, mode)` | `str, str → int` | open(2) a file and return the raw file descriptor (-1 on failure); mode ∈ {"r","w","a","rw","wx"}. |
+| `core::open_fd(path, mode[, perm])` | `str, str[, int] → int` | open(2) a file and return the raw file descriptor (-1 on failure); mode ∈ {"r","w","a","rw","wx"} ("wx" fails if the path exists or is a symlink). `perm` is the permission bits of a file the call creates, less the umask (`core::open_fd($p, "wx", 0600)`); without it "w"/"a"/"rw" create 0644 and "wx" 0600. An existing file keeps its permissions. |
 | `core::open_str(content, mode)` | `str, str → scalar` | In-memory filehandle over a string; mode "r", "w" or "a". |
 | `core::fdopen_read(fd)` | `int → scalar` | Open fd for reading. |
 | `core::fdopen_write(fd)` | `int → scalar` | Open fd for writing. |
@@ -317,7 +342,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::file_ext(path)` | `str → str` | Filename extension (without leading "."). |
 | `core::basename(path)` | `str → str` | Basename (last path component). A path with a NUL byte is split on its whole length (`dirname` too). |
 | `core::dirname(path)` | `str → str` | Directory part of path. |
-| `core::path_join(@parts)` | `array → str` | Join the elements of one array (or array ref) with `/`. |
+| `core::path_join(@parts)` | `list → str` | Join the parts with `/`: one array or array ref, or a list of arguments (`core::path_join($dir, "sub", $file)`). |
 | `core::realpath(path)` | `str → str` | Resolve symlinks, return absolute path. |
 | `core::readlink(path)` | `str → str` | readlink(2). |
 | `core::symlink(target, link)` | `str, str → int` | symlink(2). |
@@ -636,6 +661,28 @@ A count suffix (`N`) or `*` (consume all remaining) follows each code. Endiannes
 
 ---
 
+### Encoding and descriptors
+
+| Function | Signature | Description |
+|---|---|---|
+| `core::base64_encode(data)` | `str → str` | Base64 text of the bytes. |
+| `core::base64_decode(text)` | `str → str` | The bytes back. |
+| `core::dup2(oldfd, newfd)` | `int, int → int` | dup2(2). |
+| `core::oct(s)` | `str → int` | Number from octal text; `0x` / `0b` / `0o` prefixes are honoured. |
+
+### Memory: cycle collector and request arena
+
+| Function | Signature | Description |
+|---|---|---|
+| `core::gc_collect()` | `→ void` | Run the cycle collector now. |
+| `core::gc_enable()` / `core::gc_disable()` | `→ void` | Turn automatic cycle collection on / off. |
+| `core::gc_threshold(n)` | `int → void` | Candidate count that triggers a collection (default 10000; adapts upward while collections free nothing). |
+| `core::gc_collections()` / `core::gc_freed()` | `→ int` | Collections run / values freed so far. |
+| `core::arena_begin()` | `→ void` | Start a request arena: values allocated until `arena_end` are bump-allocated. Single-threaded scopes only. |
+| `core::arena_end()` | `→ void` | Reclaim the arena in one step. Objects allocated in it run `DESTROY`, and references its containers hold to values from outside are given back. Do not read an arena value afterwards. (`core::arena_end_release()` is an alias.) |
+| `core::arena_active()` | `→ int` | 1 while an arena is open. |
+| `core::exception_trace()` | `→ str` | The Strada call stack captured at the most recent `throw` in this thread. |
+
 ## utf8:: — Unicode / UTF-8
 
 | Function | Type | Description |
@@ -689,7 +736,7 @@ working as legacy aliases, but new code should use the qualified forms:
 | `core::deref(ref)` | `deref` | Dereference (language syntax `$$ref` preferred). |
 | `core::deref_array/deref_hash` | `deref_array`, `deref_hash` | Typed deref helpers. |
 | `core::deref_set(ref, v)` | `deref_set` | Set through a scalar ref. |
-| `core::refto(v)`, `core::is_refto(v, t)`, `core::derefto(ref, t)` | `refto`, `is_refto`, `derefto` | Reference helpers. |
+| `core::refto(v)`, `core::is_refto(v, t)`, `core::derefto(ref)` | `refto`, `is_refto`, `derefto` | Reference helpers. |
 | `core::is_ref(v)` | `is_ref` | Bool ref check. |
 | `core::refcount(v)` | `refcount` | Refcount introspection (debugging). |
 | `core::dumper(v)`, `core::dumper_str(v)` | `dumper`, `dumper_str` | Debug dump. |
@@ -777,7 +824,7 @@ for binary data.
 | `clone(ref)` | Deep clone. |
 | `reserve(@arr, n)` | Preallocate capacity (also spelled `core::array_reserve(@arr, n)`). |
 | `deref(ref)` | Dereference. |
-| `derefto(ref, type)` | Type-checked deref. |
+| `derefto(ref)` | Same as `deref(ref)`. |
 | `deref_array(ref)`, `deref_hash(ref)` | Typed deref helpers. |
 | `deref_set(ref, val)` | Set through a scalar ref. |
 
@@ -792,6 +839,11 @@ for binary data.
 | `delete($h{k})` | Remove key; returns its value. |
 | `hash_new()` | New empty hash. |
 | `hash_get(%h, k)`, `hash_set(%h, k, v)` | Direct accessors. |
+| `byte_at(s, i)` (`char_at`) | Byte value at byte index `i`. |
+| `byte_index(s, needle, pos)` | Byte position of `needle` at or after `pos`, or -1. |
+| `substr_bytes(s, off, len)` | Substring by byte offsets. |
+| `repeat(s, n)` | `s` repeated `n` times (same as `s x n`). |
+| `typeof(v)` | `"int"`, `"num"`, `"str"`, `"array"`, `"hash"`, `"ref"`, `"undef"`, ... |
 | `tie(var, "Class", ...)` | Tie variable to class. |
 | `untie(var)` | Remove tie. |
 | `tied(var)` | Currently tied object (or undef). |

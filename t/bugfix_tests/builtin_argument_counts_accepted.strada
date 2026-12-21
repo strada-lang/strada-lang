@@ -1,0 +1,23 @@
+# EXPECT: B|a-b-c|3|q|xb|2|userlen:ab,cd|ok
+# What the argument-count check for builtins must not reject: a builtin
+# that takes a list, every optional argument, and a program's own function that has a builtin's name with more parameters
+# (called through its package, which names the function on both backends).
+package T;
+func length(str $a, str $b) str { return "userlen:" . $a . "," . $b; }
+package main;
+func main() int {
+    my str $s = "ab";
+    my array @parts = ("a", "b", "c");
+    my array @o = ();
+    push(@o, uc(substr($s, 1, 1)));
+    push(@o, join("-", "a", "b", "c"));
+    push(@o, sprintf("%d", 1 + 2, 9, 9));
+    my str $w = "ab";
+    my str $old = substr($w, 0, 1, "x");
+    push(@o, "q", $w);
+    push(@o, index("abcb", "b", 2) - 1);
+    push(@o, T::length("ab", "cd"));
+    push(@o, "ok");
+    say(join("|", @o));
+    return 0;
+}

@@ -42,6 +42,46 @@ func parser_new(scalar $tokens) scalar {
     return \%parser;
 }
 
+# Builtin calls written with more arguments than the builtin takes are
+# noted while parsing and reported by builtin_args_check (AST.strada). The
+# record (the count table and the noted calls) is shared by the parsers of
+# one program: its modules and the sub-parsers of interpolated code.
+func parser_bi(scalar $parser) scalar {
+    my scalar $bi = $parser->{"bi"};
+    if (length(reftype($bi)) > 0) { return $bi; }
+    my hash %rec = ();
+    my array @over = ();
+    my hash %seen = ();
+    $rec{"over"} = \@over;
+    $rec{"seen"} = \%seen;
+    $parser->{"bi"} = \%rec;
+    return \%rec;
+}
+
+func parser_note_call(scalar $parser, scalar $call) void {
+    my int $got = $call->{"arg_count"} + 0;
+    if ($got == 0) { return; }
+    my scalar $bi = parser_bi($parser);
+    my str $name = "" . $call->{"name"};
+    # each distinct name is looked up once per program (stored plus 1)
+    my scalar $seen = $bi->{"seen"};
+    my int $lim = $seen->{$name} + 0;
+    if ($lim == 0) {
+        my str $key = $name;
+        if (length($name) > 6 && substr($name, 0, 6) eq "core::") { $key = "sys::" . substr($name, 6, length($name) - 6); }
+        $lim = builtin_max_args($key) + 1;
+        $seen->{$name} = $lim;
+    }
+    $lim = $lim - 1;
+    if ($lim == 0) { return; }
+    if ($got < $lim) { return; }
+    my array @rec = ();
+    push(@rec, $call);
+    push(@rec, "" . $parser->{"filename"});
+    my scalar $over = $bi->{"over"};
+    push($over, \@rec);
+}
+
 func parser_record_error(scalar $parser, str $msg) void {
     push(@{$parser->{"errors"}}, $msg);
 }
@@ -1385,6 +1425,7 @@ func parse_primary_interp_string(scalar $parser, scalar $tok) scalar {
                 }
             }
             my scalar $iparser = parser_new($itoks);
+            $iparser->{"bi"} = parser_bi($parser);
             parser_set_filename($iparser, $parser->{"filename"});
             $iparser->{"const_names"} = $parser->{"const_names"};
             $iparser->{"current_package"} = $parser->{"current_package"};
@@ -1477,6 +1518,7 @@ func parse_primary_dunder_package(scalar $parser) scalar {
         }
 
         parser_expect($parser, "RPAREN");
+        parser_note_call($parser, $call);
         return $call;
     }
 
@@ -1554,6 +1596,7 @@ func parse_primary_double_colon(scalar $parser) scalar {
     }
 
     parser_expect($parser, "RPAREN");
+    parser_note_call($parser, $call);
     return $call;
 }
 
@@ -2002,6 +2045,7 @@ func parse_primary_double_colon2(scalar $parser) scalar {
     }
 
     parser_expect($parser, "RPAREN");
+    parser_note_call($parser, $call);
     return $call;
 }
 
@@ -2051,6 +2095,7 @@ func parse_primary_next_tok(scalar $parser, scalar $tok) scalar {
         }
 
         parser_expect($parser, "RPAREN");
+        parser_note_call($parser, $call);
         return $call;
     }
 
@@ -2097,6 +2142,7 @@ func parse_primary_lparen2(scalar $parser, int $call_line, str $name) scalar {
     }
 
     parser_expect($parser, "RPAREN");
+    parser_note_call($parser, $call);
 
     # split(PATTERN) splits $_
     if ($name eq "split" && $call->{"arg_count"} == 1) {
@@ -2212,6 +2258,7 @@ func parse_primary_double_colon3(scalar $parser, int $call_line, str $name) scal
         }
 
         parser_expect($parser, "RPAREN");
+        parser_note_call($parser, $call);
         return $call;
     }
 
@@ -2659,6 +2706,7 @@ func parse_primary(scalar $parser) scalar {
                 }
             }
             parser_expect($parser, "RPAREN");
+            parser_note_call($parser, $call);
             return $call;
         }
         parser_error($parser, "expected ( after inherit");
@@ -3268,6 +3316,7 @@ func parse_regex_match(scalar $parser) scalar {
                     }
                 }
                 my scalar $repl_parser = parser_new($repl_tokens);
+                $repl_parser->{"bi"} = parser_bi($parser);
                 parser_set_filename($repl_parser, $parser->{"filename"});
                 $repl_parser->{"const_names"} = $parser->{"const_names"};
                 $repl_parser->{"current_package"} = $parser->{"current_package"};
@@ -6142,6 +6191,8 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     # Share the resolved-deps list so nested modules land in STRADA_DEPS_OUT
     $mod_program->{"dep_files"} = $program->{"dep_files"};
     $mod_program->{"hold_state"} = $program->{"hold_state"};
+    $mod_program->{"bi"} = $program->{"bi"};
+    $mod_parser->{"bi"} = $program->{"bi"};
     $mod_program->{"root_file"} = $program->{"root_file"};
     # Offset method modifier sequence numbers so modifier C names never collide across nested/sibling modules
     $mod_program->{"mod_seq_offset"} = $program->{"method_modifier_count"} + ($program->{"mod_seq_offset"} + 0);
@@ -9206,6 +9257,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     $hs_new{"require"} = $parser->{"require_hold"} + 0;
     $program->{"hold_state"} = \%hs_new;
     $program->{"pp_defines"} = $parser->{"pp_defines"};
+    $program->{"bi"} = parser_bi($parser);
 
     # Low-priority paths are consulted as a FALLBACK by find_module_file
     # during parsing (they are also appended to lib_paths after the parse,
@@ -9597,6 +9649,18 @@ func parse_with_imports_hold(scalar $tokens, str $filename, scalar $lib_paths, s
     parser_set_filename($parser, $filename);
     $parser->{"require_hold"} = $require_hold;
     my scalar $program = parse_program($parser, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs);
+    # A builtin called with more arguments than it takes (AST.strada)
+    my scalar $bi_errs = builtin_args_check($program, $filename);
+    my int $bi_count = size($bi_errs);
+    if ($bi_count > 0) {
+        my int $bi_i = 0;
+        while ($bi_i < $bi_count) {
+            warn($bi_errs->[$bi_i]);
+            $bi_i = $bi_i + 1;
+        }
+        if ($bi_count == 1) { die("compilation failed: 1 error"); }
+        die("compilation failed: " . $bi_count . " errors");
+    }
     # Apply CLI-implicit import_lib paths (`strada main.strada foo.so` or
     # `--import-lib foo.so`) here rather than inside parse_program — keeping
     # parse_program's signature stable so the interpreter and lib/Strada

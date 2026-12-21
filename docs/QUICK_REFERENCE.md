@@ -737,6 +737,11 @@ my scalar $fh = core::open("file.txt", "<");     # Read
 my scalar $fh = core::open("file.txt", ">");     # Write (truncate)
 my scalar $fh = core::open("file.txt", ">>");    # Append
 
+# Create a file with chosen permissions (raw descriptor; "wx" = must not exist)
+my int $fd = core::open_fd("secret.key", "wx", 0600);
+core::write_fd($fd, $data);
+core::close_fd($fd);
+
 # STDIN, STDOUT, STDERR barewords
 say(STDOUT, "to stdout");
 say(STDERR, "error output");

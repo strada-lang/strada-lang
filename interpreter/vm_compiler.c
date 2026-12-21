@@ -6989,7 +6989,18 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             else if (strcmp(fn, "quotemeta") == 0) bid = BUILTIN_CORE_QUOTEMETA;
             else if (strcmp(fn, "fnmatch") == 0) bid = BUILTIN_CORE_FNMATCH;
             else if (strcmp(fn, "file_ext") == 0) bid = BUILTIN_CORE_FILE_EXT;
-            else if (strcmp(fn, "path_join") == 0) bid = BUILTIN_CORE_PATH_JOIN;
+            else if (strcmp(fn, "path_join") == 0) {
+                bid = BUILTIN_CORE_PATH_JOIN;
+                /* several arguments, one of them a list: the parts are the
+                 * flattened list (compiled code packs them into [...]) */
+                if (argc > 1 && vm_args_have_flatten(ctx, args, argc, 0)) {
+                    compile_flat_arg_list(ctx, args, argc);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CORE_PATH_JOIN);
+                    vm_chunk_emit(ctx->chunk, 1);
+                    bid = -2;   /* emitted */
+                }
+            }
             else if (strcmp(fn, "getuid") == 0) bid = BUILTIN_CORE_GETUID;
             else if (strcmp(fn, "geteuid") == 0) bid = BUILTIN_CORE_GETEUID;
             else if (strcmp(fn, "getgid") == 0) bid = BUILTIN_CORE_GETGID;

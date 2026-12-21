@@ -3406,12 +3406,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `defined(a, extra)` as a condition, and builtins emitted natively as
     integers. The extra arguments run AFTER the builtin, so
     `core::exit(0, f())` never calls `f` (the VM evaluates them before).
-    Open (the user's decision): the VM evaluates extra arguments of
-    `core::` / `math::` builtins but throws "Undefined function: uc" at
-    run time for an extra argument to an unqualified builtin (`uc`, `lc`,
-    `length`, `chr`, `ord`, `abs`, `index`, `ucfirst`), where compiled
-    code evaluates it and goes on. Perl's rule is a compile error ("Too
-    many arguments for ..."); that needs an arity table on both backends.
+    Superseded 2026-12-21 ("Eleventh pass"): an extra argument to a
+    builtin is a compile error on both backends. This path remains for a
+    call the check leaves alone (below).
   - **Last unordered sites.** `set_byte`, `byte_substr`, `atomic_cas`
     with an owned first argument (their two integers were arguments of
     one C call), 3-argument `substr` / `substr_bytes` on a borrowed
@@ -3589,6 +3586,81 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     and `vm_destroy_child_outlives_parent` pass a copy
     (`c((do { $o; }), ($o = undef))`): a bare `$o` there now passes undef,
     as in Perl.
+
+- **Eleventh pass (2026-12-21): a builtin given too many arguments is a
+  compile error (the user's decision; Perl: "Too many arguments for ...").**
+  Compiled code evaluated the extra arguments and went on (ninth pass); the
+  VM threw "Undefined function: uc" at run time for unqualified builtins
+  and evaluated them for `core::` / `math::` ones. Now both report
+  `FILE:LINE: error: too many arguments to 'uc': expected at most 1, got 2`
+  (`expected 0` for a builtin without arguments), every such call of the
+  program in one run.
+  - **The table**: `builtin_max_args($name)` (compiler/AST.strada), 607
+    names with the most arguments each takes, written as a lookup
+    function (names grouped by length and count, found with `index` in
+    a literal). It was a hash built when the first parser started: 4.5M
+    instructions at every strada-interp start (VM bench_startup +185%,
+    the other VM benchmarks +1% to +2.5%); the function costs nothing
+    until a call is parsed. A builtin that takes a list
+    (`print`, `say`, `printf`, `sprintf`, `push`, `unshift`, `splice`,
+    `join`, `reverse`, `sort`, `die`, `warn`, `tie`, `core::pack`,
+    `core::path_join`) has no
+    entry and is not checked. Made by measurement, not by hand: every
+    builtin name was compiled with 1 to 8 arguments, once with a compiler
+    patched to log which arguments the handler generated and once with
+    marker literals looked for in the generated C; the two agreed on all
+    but a few names read by hand (`weaken`, the `hash_get` family), and
+    with the argument counts in `interpreter/vm_generic_builtins.inc`.
+    When a builtin gains an argument, raise its count in the table.
+  - **Where**: in the shared front end, so both backends have one rule.
+    The seven argument loops of the parser (`name(...)` and `inherit(...)`) call `parser_note_call`, which
+    notes a call written with more arguments than the table allows on a
+    record shared by the program's parsers (`parser_bi`: modules, `${...}`
+    interpolation, `s///e` replacements). `builtin_args_check($program,
+    $file)` turns the notes into errors once the whole program is parsed:
+    called from `parse_with_imports_hold` (every compile, `--check` too)
+    and from strada-interp for a program file and for `-e` code (not the
+    REPL or lib/Eval: they do not hold the whole program). `int(a, b)`,
+    `num(a, b)` and `scalar(a, b)` were already parse errors. A program without such
+    a call pays one hash lookup per call parsed (parse time of the
+    compiler's own source unchanged; a first version that walked the
+    finished tree added 22%).
+  - **Left alone**: a bare builtin name the program also defines as a
+    function in any package (`func trim($a, $b)`), and a call with an
+    explicit spread. Calls the parser builds itself are not noted.
+  - **Open, found on the way**: for a bare builtin name the program also
+    defines, compiled code calls the BUILTIN (for every name but `hex`,
+    `oct`, `abs`, `wantarray`, `wanthash`) and the VM calls the program's
+    function. Older than this work, not changed; it is why the check
+    leaves such calls alone, and where the ninth pass's evaluation of
+    extra arguments still applies.
+  - **Call sites it found** (all had an argument that was silently
+    ignored): `examples/static_file_server.strada` passed
+    `socket_server(0, $port)` and so listened on a random port;
+    `setenv(NAME, VALUE, 1)` in one example and one leak test. Outside
+    this repo: bz-strada `re::captures($s, $pat)`, sysync-strada
+    `core::open($file, 577, 420)`.
+  - **`core::path_join` takes a list** (found by the gate: the VM always
+    joined `path_join("a/", "b/", "c")` and accepted `path_join()`;
+    compiled code read the first argument only and rejected the empty
+    call). The compiled handler packs any argument count other than one
+    into a list literal for `strada_path_join`; the name has no table
+    entry. Test: `t/bugfix_tests/path_join_list_arguments.strada`.
+  - **`core::open_fd(path, mode, perm)`** (the user's request, after the
+    sysync finding): the optional third argument is the permission bits of
+    a file the call creates, less the umask, as in open(2) and Perl's
+    `sysopen` (`strada_open_fd_mode`; the VM reaches it through the bridge
+    table, where the two entries were added by hand because regenerating
+    `vm_generic_builtins.inc` today changes 20 unrelated lines). Without
+    it "w" / "a" / "rw" create 0644 and "wx" 0600, as before. A perm that
+    is not a whole number 0..07777, or one given with "r", is -1 / EINVAL
+    and nothing is created. Before, the only way to create a file with
+    chosen permissions in one step was to change the process-wide umask.
+    Test: `t/bugfix_tests/open_fd_permission.strada`.
+  - Tests: `t/bugfix_tests/builtin_extra_argument_is_error.strada`,
+    `builtin_extra_argument_all_reported.strada`,
+    `builtin_argument_counts_accepted.strada`
+    (`builtin_extra_argument_evaluated.strada` is gone).
 
 ### Stack Traces and Introspection
 

@@ -1,0 +1,16 @@
+# EXPECT: a/b/c||solo|x/y|x/y|r/x/y/z
+# core::path_join takes its parts as one array (or array reference) or as
+# a list of arguments. Compiled code read only the first argument of
+# path_join("a/", "b/", "c") and rejected path_join(); the VM took both.
+func main() int {
+    my array @p = ("x", "y");
+    my array @o = ();
+    push(@o, core::path_join("a/", "b/", "c"));
+    push(@o, core::path_join());
+    push(@o, core::path_join("solo"));
+    push(@o, core::path_join(@p));
+    push(@o, core::path_join(\@p));
+    push(@o, core::path_join("r", @p, "z"));
+    say(join("|", @o));
+    return 0;
+}

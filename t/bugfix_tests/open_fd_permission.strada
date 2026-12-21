@@ -1,0 +1,45 @@
+# EXPECT: w=640 wx=604 a=600 rw=660 dw=644 dwx=600 kept=640 r=-1 name=-1 big=-1 neg=-1 none=0
+# core::open_fd(path, mode, perm): the third argument is the permission
+# bits of a file the call creates (less the umask), as in open(2) and
+# Perl's sysopen. Without it "w" / "a" / "rw" create 0644 and "wx" 0600, as
+# before. An existing file keeps its permissions. A perm that is not a
+# whole number 0..07777, or one given with "r", is -1 and creates nothing.
+func perm_of(str $p) str {
+    my scalar $st = core::stat($p);
+    return sprintf("%o", $st->{"mode"} & 511);
+}
+func mk(str $p, str $mode, scalar $perm) str {
+    my int $fd = -1;
+    if (defined($perm)) { $fd = core::open_fd($p, $mode, $perm); }
+    else { $fd = core::open_fd($p, $mode); }
+    if ($fd < 0) { return "-1"; }
+    core::close_fd($fd);
+    return perm_of($p);
+}
+func main() int {
+    my str $d = "/tmp/strada_open_fd_perm_" . core::getpid();
+    core::mkdir($d, 448);
+    my int $old = core::umask(0);
+    my array @o = ();
+    push(@o, "w=" . mk($d . "/w", "w", 416));
+    push(@o, "wx=" . mk($d . "/wx", "wx", 388));
+    push(@o, "a=" . mk($d . "/a", "a", 384));
+    push(@o, "rw=" . mk($d . "/rw", "rw", 432));
+    push(@o, "dw=" . mk($d . "/dw", "w", undef));
+    push(@o, "dwx=" . mk($d . "/dwx", "wx", undef));
+    push(@o, "kept=" . mk($d . "/w", "w", 511));
+    push(@o, "r=" . mk($d . "/w", "r", 384));
+    push(@o, "name=" . mk($d . "/n1", "w", "rw-r--r--"));
+    push(@o, "big=" . mk($d . "/n2", "w", 4096));
+    push(@o, "neg=" . mk($d . "/n3", "w", -1));
+    my int $made = 0;
+    if (core::file_exists($d . "/n1") == 1) { $made++; }
+    if (core::file_exists($d . "/n2") == 1) { $made++; }
+    if (core::file_exists($d . "/n3") == 1) { $made++; }
+    push(@o, "none=" . $made);
+    core::umask($old);
+    foreach my $f ("w", "wx", "a", "rw", "dw", "dwx") { core::unlink($d . "/" . $f); }
+    core::rmdir($d);
+    say(join(" ", @o));
+    return 0;
+}

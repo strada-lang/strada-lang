@@ -32857,38 +32857,57 @@ StradaValue* strada_read_fd(StradaValue *fd_val, StradaValue *size_val) {
 }
 
 StradaValue* strada_open_fd(StradaValue *filename_val, StradaValue *mode_val) {
-    /* Open file and return raw file descriptor (int) */
+    return strada_open_fd_mode(filename_val, mode_val, NULL);
+}
+
+StradaValue* strada_open_fd_mode(StradaValue *filename_val, StradaValue *mode_val, StradaValue *perm_val) {
+    /* Open file and return raw file descriptor (int). perm_val: the
+     * permission bits a file this call creates gets (less the umask), like
+     * the third argument of open(2); NULL or undef = 0644, and 0600 for
+     * "wx". It must be a whole number 0..07777, and "r" (which creates
+     * nothing) takes none: otherwise -1 with EINVAL and no file is touched. */
     char _tb[PATH_MAX];
     const char *filename = strada_path_buf(filename_val, _tb, sizeof(_tb));
     char _tb2[256];
     const char *mode = strada_to_str_buf(mode_val, _tb2, sizeof(_tb2));
     int flags = O_RDONLY;
     int fd = -1;
+    int have_perm = 0;
+    int64_t perm64 = 0;
+    if (perm_val && (STRADA_IS_TAGGED_INT(perm_val) || perm_val->type != STRADA_UNDEF)) {
+        if (!strada_sys_int_arg(perm_val, 0, 07777, &perm64) || strcmp(mode, "r") == 0) {
+            errno = EINVAL;
+            return strada_new_int(-1);
+        }
+        have_perm = 1;
+    }
+    mode_t perm = have_perm ? (mode_t)perm64 : 0644;
 
     if (strcmp(mode, "w") == 0) {
         flags = O_WRONLY | O_CREAT | O_TRUNC;
-        fd = open(filename, flags | O_CLOEXEC, 0644);
+        fd = open(filename, flags | O_CLOEXEC, perm);
     } else if (strcmp(mode, "r") == 0) {
         flags = O_RDONLY;
         fd = open(filename, flags | O_CLOEXEC);
     } else if (strcmp(mode, "a") == 0) {
         flags = O_WRONLY | O_CREAT | O_APPEND;
-        fd = open(filename, flags | O_CLOEXEC, 0644);
+        fd = open(filename, flags | O_CLOEXEC, perm);
     } else if (strcmp(mode, "rw") == 0) {
         flags = O_RDWR | O_CREAT;
-        fd = open(filename, flags | O_CLOEXEC, 0644);
+        fd = open(filename, flags | O_CLOEXEC, perm);
     } else if (strcmp(mode, "wx") == 0) {
         /* Exclusive create: atomically fail (fd = -1, errno EEXIST) if the path
          * already exists OR is a symlink (O_EXCL + O_NOFOLLOW). For secure temp
          * files in a shared, world-writable /tmp: a pre-planted symlink/file is
-         * refused, never followed or overwritten. Private 0600 perms. Combined
+         * refused, never followed or overwritten. Private 0600 perms unless
+         * the caller gives others. Combined
          * with /tmp's sticky bit (no one else can unlink a file we own), this
          * defeats the symlink/TOCTOU clobber class. */
         int xflags = O_WRONLY | O_CREAT | O_EXCL;
 #ifdef O_NOFOLLOW
         xflags |= O_NOFOLLOW;
 #endif
-        fd = open(filename, xflags | O_CLOEXEC, 0600);
+        fd = open(filename, xflags | O_CLOEXEC, have_perm ? perm : (mode_t)0600);
     }
 
     return strada_new_int(fd);
@@ -36195,11 +36214,18 @@ StradaValue* strada_file_ext(StradaValue *path_val) {
 /* Join path components */
 StradaValue* strada_path_join(StradaValue *parts_val) {
     /* Guard before reading ->type: parts_val may be NULL or a tagged-int. */
-    if (!parts_val || STRADA_IS_TAGGED_INT(parts_val)) return strada_new_undef();
+    if (!parts_val) return strada_new_undef();
     /* Handle both arrays and references to arrays */
-    StradaValue *arr = strada_unwrap_ref_safe(parts_val);
+    StradaValue *arr = STRADA_IS_TAGGED_INT(parts_val) ? parts_val : strada_unwrap_ref_safe(parts_val);
     if (!arr || STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_ARRAY) {
-        return strada_new_undef();
+        /* one part that is not an array: path_join("solo") is "solo" and
+         * path_join(undef) is "", as in the VM (both were undef) */
+        if (!STRADA_IS_TAGGED_INT(parts_val) && parts_val->type == STRADA_UNDEF) return strada_new_str("");
+        StradaValue *one = strada_new_array();
+        strada_array_push(one->value.av, parts_val);
+        StradaValue *one_res = strada_path_join(one);
+        strada_decref(one);
+        return one_res;
     }
 
     StradaArray *av = arr->value.av;

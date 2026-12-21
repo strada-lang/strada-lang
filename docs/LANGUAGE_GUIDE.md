@@ -521,6 +521,72 @@ my str $border = "=-" x 20 . "=";
 | `-=` | Subtract and assign | `$x -= 3` |
 | `.=` | Concatenate and assign | `$s .= "!"` |
 
+### How an expression is evaluated
+
+These follow Perl, and are the same compiled and under `strada-interp`.
+
+- **Operands run left to right**: `f() + g()`, `(a(), b(), c())`,
+  `[a(), b()]`, `{k => a(), j => b()}` and builtin arguments call in the
+  order written.
+- **A variable or element operand is read when its operator runs**, after
+  the other operands of that operator. So it sees what a later operand
+  assigned:
+
+  ```strada
+  my int $x = 1;
+  func bump() int { $x = 10; return 5; }
+  say($x + bump());        # 15: $x is read after bump() ran
+  say(($x + 0) + bump());  # computed operands are taken where written
+  ```
+
+  The same holds for `$a[0] . f()`, `($h{"k"}, f())`, `g($x, f())` and a
+  method call's receiver (`$o->m(f())` uses what `f` left in `$o`).
+  Subscripts still run where they are written.
+- **Compound assignment reads its target after the right side**:
+  `$x += f()` adds to what `f` left in `$x`; `$h{"n"} .= f()` appends to
+  what `f` left in the element. If `f` removed the element or shifted or
+  refilled the container, the update is dropped.
+- **Element assignment** `CONT[SUB] = VALUE` evaluates VALUE, then the
+  expression naming the container, then the subscript:
+  `$b[$n++] = substr($s, $n, 1)` reads the old `$n` in `substr`.
+- **`@a = LIST` and `%h = LIST` refill the variable's own container**, so
+  a reference taken earlier sees the new contents:
+
+  ```strada
+  my array @row = (1, 2);
+  my scalar $r = \@row;
+  @row = (9);
+  say(scalar(@{$r}));      # 1
+  push(@rows, [@row]);     # [@row] is the way to keep a snapshot
+  ```
+- **`my %h = $ref` copies** the hash the reference points to (so does
+  `%h = $ref`, `my %h = $obj->config()`, `my %h = $r // {}`). Changing
+  `%h` does not change the caller's hash; write `$ref->{"k"} = ...` for
+  that.
+- **`\$a[0]` and `\$h{"k"}` alias the element**: assigning to the element
+  afterwards is visible through the reference, and a store through the
+  reference changes the element. After `shift` / `splice` the reference
+  stays with its element; a reference to a removed element keeps the value
+  it had.
+
+### Integers and floating point
+
+- Integer arithmetic that overflows 64 bits promotes, as in Perl: signed
+  to unsigned to floating point. An `int`-declared variable holds 64 bits:
+  arithmetic on `int`-typed operands wraps, an unsigned value stored in an
+  `int` keeps its bits, and a floating-point value saturates (NaN is 0).
+- `/` and `**` give an integer when the result is exact and too large for
+  a double to hold exactly; otherwise a floating-point number.
+  `num(EXPR)` forces floating point, `int(EXPR)` truncates.
+- Comparisons (`== != < <= > >= <=>`) are exact for integers of any size
+  (`9007199254740993 == 9007199254740992` is false). An integer against a
+  floating-point number compares as two floating-point numbers.
+- A floating-point number prints with 15 significant digits (`%.15g`):
+  `2 ** 53` is one and prints `9.00719925474099e+15`; the integer
+  `9007199254740992` prints in full.
+- A range may end at the largest integer; `foreach my $i (A .. B)` stops
+  there.
+
 ---
 
 ## Control Flow
@@ -1307,6 +1373,10 @@ opts("n", $href);     # dies: Odd name/value argument for subroutine 'opts'
 - A list that does not fit the scalar parameters is an error, at run time
   when the argument is a list and at compile time when every argument is a
   single value: `Too many arguments ...`, `Too few arguments ...`.
+- A builtin called with more arguments than it takes is a compile error,
+  compiled and under `strada-interp`: `uc($s, 1)` is
+  `too many arguments to 'uc': expected at most 1, got 2`. Builtins that take
+  a list (`print`, `push`, `join`, `sprintf`, ...) accept any number.
 - `f(...@a)` (an explicit spread) is the same as `f(@a)`.
 - `main(int $argc, array @argv)` is the exception: it receives the argument
   array itself.

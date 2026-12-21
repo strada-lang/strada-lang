@@ -1,0 +1,16 @@
+# COMPILE-ERROR: too many arguments to 'core::time': expected 0, got 1
+# VM-COMPILE-ERROR: too many arguments to 'lc': expected at most 1, got 2
+# Every builtin call with too many arguments is reported in one run, with
+# its own line: plain builtins, core:: and math:: ones, a call inside an
+# interpolated ${...} and one inside an s///e replacement. A builtin that
+# takes no argument says "expected 0".
+func main() int {
+    my str $s = "ab";
+    say(uc($s, 1));
+    say("x: ${length($s, 2)}");
+    $s =~ s/(a)/lc($1, 3)/e;
+    say(math::sqrt(16, 2));
+    say(substr($s, 0, 1, "q", 9));
+    say(core::time(5));
+    return 0;
+}

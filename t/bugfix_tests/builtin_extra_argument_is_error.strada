@@ -1,0 +1,11 @@
+# COMPILE-ERROR: too many arguments to 'core::file_ext': expected at most 1, got 2
+# VM-COMPILE-ERROR: too many arguments to 'core::file_ext': expected at most 1, got 2
+# A builtin called with more arguments than it takes is a compile error on
+# both backends (Perl: "Too many arguments for ..."). Compiled code used to
+# ignore the extra argument; the VM threw "Undefined function: uc" at run
+# time for the unqualified builtins.
+func next_id() int { return 7; }
+func main() int {
+    say(core::file_ext("a.txt", next_id()));
+    return 0;
+}

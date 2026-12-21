@@ -5291,8 +5291,24 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
 
+        # path_join(@parts) / path_join(\@parts), or the parts as a list:
+        # path_join("a", "b", @more) and path_join() (the VM always took
+        # these; compiled code read only the first argument).
         if ($name eq "sys::path_join") {
             my scalar $args = $expr->{"args"};
+            if ($expr->{"arg_count"} != 1) {
+                my scalar $pj_list = ast_new_anon_array();
+                my int $pj_i = 0;
+                my int $pj_n = $expr->{"arg_count"} + 0;
+                while ($pj_i < $pj_n) {
+                    ast_add_array_elem($pj_list, $args->[$pj_i]);
+                    $pj_i = $pj_i + 1;
+                }
+                my array @pj_args = ();
+                push(@pj_args, $pj_list);
+                gen_call_with_arg_cleanup($cg, "strada_path_join", \@pj_args, 1);
+                return 1;
+            }
             gen_call_with_arg_cleanup($cg, "strada_path_join", $args, 1);
             return 1;
         }
@@ -5990,7 +6006,13 @@ func gen_builtin_g5(scalar $cg, scalar $expr, str $name) int {
             return gen_builtin_g5_open($cg, $expr);
         }
 
+        # open_fd(path, mode[, perm]): perm = the permission bits of a
+        # file the call creates
         if ($name eq "sys::open_fd") {
+            if ($expr->{"arg_count"} == 3) {
+                gen_call_with_arg_cleanup($cg, "strada_open_fd_mode", $expr->{"args"}, 3);
+                return 1;
+            }
             gen_call_with_arg_cleanup($cg, "strada_open_fd", $expr->{"args"}, 2);
             return 1;
         }

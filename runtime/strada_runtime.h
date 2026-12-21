@@ -2561,6 +2561,7 @@ StradaValue* strada_system(StradaValue *cmd);
 StradaValue* strada_system_argv(StradaValue *program, StradaValue *args);
 StradaValue* strada_read_fd(StradaValue *fd, StradaValue *size);
 StradaValue* strada_open_fd(StradaValue *filename, StradaValue *mode);
+StradaValue* strada_open_fd_mode(StradaValue *filename, StradaValue *mode, StradaValue *perm);
 StradaValue* strada_write_fd(StradaValue *fd, StradaValue *data);
 StradaValue* strada_read_all_fd(StradaValue *fd);
 StradaValue* strada_fdopen_read(StradaValue *fd);

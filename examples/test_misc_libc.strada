@@ -98,7 +98,7 @@ func test_utime() int {
 }
 
 func test_getenv_setenv() int {
-    my int $r = sys::setenv("STRADA_TEST_VAR", "test_value", 1);
+    my int $r = sys::setenv("STRADA_TEST_VAR", "test_value");
     if ($r != 0) {
         say("FAIL: setenv() returned " . $r);
         return 1;

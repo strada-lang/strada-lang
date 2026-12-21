@@ -2,6 +2,56 @@
 
 ## Unreleased (since `0da0455`, 2026-06-09 → 2026-06-10)
 
+### December 2026: Perl's evaluation rules, exact integers, safer system calls
+
+Changes you may notice (details in docs/LANGUAGE_GUIDE.md, "How an
+expression is evaluated" and "Integers and floating point"):
+
+- **A builtin called with too many arguments is a compile error**
+  (2026-12-21), compiled and under `strada-interp`:
+  `too many arguments to 'uc': expected at most 1, got 2`. The extra
+  argument used to be ignored. Builtins that take a list (`print`, `push`,
+  `join`, `sprintf`, ...) are unaffected.
+- **`core::open_fd(path, mode, perm)`** (2026-12-21): the optional third
+  argument is the permission bits of a file the call creates, less the
+  umask, e.g. `core::open_fd($p, "wx", 0600)`.
+- **`core::path_join` takes its parts as a list** on both backends
+  (2026-12-21): `core::path_join($dir, "sub", $file)`. One array or array
+  reference still works. Compiled code used to read the first argument
+  only.
+- **Operands** (2026-12-20/21): they run left to right, and a variable or
+  element operand is read when its operator runs, so `$x + f()` sees what
+  `f` assigned to `$x`. `$x += f()` adds to what `f` left in `$x`.
+- **`@a = LIST` / `%h = LIST` refill the same container** (2026-12-20): a
+  reference taken before the assignment sees the new contents. Write
+  `[@row]` to keep a snapshot.
+- **`my %h = $ref` is a copy** (2026-12-21); compiled code used to alias
+  the caller's hash.
+- **Element assignment order** (2026-12-20): in `$a[SUB] = VALUE` the value
+  is evaluated before the subscript.
+- **Numbers** (2026-12-19/20): integers of any size compare exactly; `/`
+  and `**` keep an exact integer result that a double could not hold;
+  `num(EXPR)` forces floating point; a floating-point number prints with
+  15 significant digits (a large whole-number double used to print as an
+  integer).
+- **References to elements** (`\$a[0]`, `\$h{"k"}`) follow later
+  assignments to the element, and stay with the element across `shift` /
+  `splice` (2026-12-19/20).
+- **strada-interp runs `DESTROY` when the last reference goes**
+  (2026-12-20), as compiled code does, for a program run from a file.
+- **Request arena** (2026-12-19/20): objects allocated in an arena run
+  `DESTROY` at `core::arena_end()`.
+- **Arguments are one flat list** (2026-12-12): an array or hash argument
+  contributes its elements; a final `array @p` / `hash %p` parameter takes
+  the rest as a copy; a list that does not fit is an error.
+- **System calls check their arguments** (2026-12-18): a user or group id
+  that is not a whole number, or a path or command with a NUL byte, fails
+  with EINVAL where it used to be read as 0 or cut short; descriptors the
+  runtime opens are close-on-exec; hashes resist collision flooding.
+- **Linked units**: method calls into `import_object`, `import_archive`
+  and prebuilt `use` modules are direct calls where that is safe
+  (2026-12-21).
+
 ### What a call returns now follows Perl (2026-11-26)
 This replaces the two entries below about methods declared `array`.
 - What a call yields depends on the form of the `return` and on the caller's
