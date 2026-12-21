@@ -2228,7 +2228,7 @@ func gen_method_wrappers_for_pkg(scalar $cg, scalar $sb, str $pkg, scalar $pkg_i
 
     sb_append($sb, "/* OOP method registration initializer */\n");
     sb_append($sb, "static int __" . $c_pkg . "_oop_initialized = 0;\n");
-    sb_append($sb, "void __" . $c_pkg . "_oop_init(void) {\n");
+    sb_append($sb, "void " . oop_init_cname($cg, $c_pkg) . "(void) {\n");
     sb_append($sb, "    if (__" . $c_pkg . "_oop_initialized) return;\n");
     sb_append($sb, "    __" . $c_pkg . "_oop_initialized = 1;\n\n");
 

@@ -195,6 +195,37 @@ func collect_import_oop_inits(scalar $cg) scalar {
     return \@res;
 }
 
+# The C name of this unit's init function for a package (method, hook
+# and attribute registration). `__PKG_oop_init`, except in a program with
+# main() where a statically linked object defines the same package: both
+# units would define that symbol, the program's copy (weak, because of the
+# weak declaration for the import) lost at link time, and everything the
+# program adds to the class (methods, before/after/around hooks) was
+# silently never registered. The program's copy gets its own name there
+# and both are called.
+func oop_init_cname(scalar $cg, str $c_pkg) str {
+    my str $plain = "__" . $c_pkg . "_oop_init";
+    if (($cg->{"tu_has_main"} + 0) != 1 || ($cg->{"module_only_mode"} + 0) == 1) {
+        return $plain;
+    }
+    my scalar $clash = $cg->{"oop_init_clash"};
+    if (!defined($clash)) {
+        my hash %cl = ();
+        my scalar $imp = collect_import_oop_inits($cg);
+        my int $ci = 0;
+        while ($ci < size($imp)) {
+            $cl{"" . $imp->[$ci]} = 1;
+            $ci = $ci + 1;
+        }
+        $clash = \%cl;
+        $cg->{"oop_init_clash"} = $clash;
+    }
+    if (($clash->{$plain} + 0) == 1) {
+        return "__0own_" . $c_pkg . "_oop_init";
+    }
+    return $plain;
+}
+
 func resolve_var_decl_struct_name(scalar $cg, scalar $stmt) str {
     my str $var_st_name = "" . $stmt->{"struct_name"};
     if (length($var_st_name) == 0 && $stmt->{"init"}) {
@@ -4705,7 +4736,7 @@ func gen_function(scalar $cg, scalar $fn) void {
             while ($oop_i < $num_oop_pkgs) {
                 my str $oop_pkg = $oop_pkgs->[$oop_i];
                 my str $c_oop_pkg = sanitize_name($oop_pkg);
-                emit($cg, "    __" . $c_oop_pkg . "_oop_init();\n");
+                emit($cg, "    " . oop_init_cname($cg, $c_oop_pkg) . "();\n");
                 $oop_i = $oop_i + 1;
             }
             emit($cg, "\n");
@@ -7472,7 +7503,7 @@ func gen_program(scalar $cg, scalar $program) void {
         while ($fwd_i < $num_fwd_pkgs) {
             my str $fwd_pkg = $fwd_pkgs->[$fwd_i];
             my str $c_fwd_pkg = sanitize_name($fwd_pkg);
-            $fwd_decls = $fwd_decls . "void __" . $c_fwd_pkg . "_oop_init(void);\n";
+            $fwd_decls = $fwd_decls . "void " . oop_init_cname($cg, $c_fwd_pkg) . "(void);\n";
             $fwd_i = $fwd_i + 1;
         }
         $cg->{"oop_fwd_decls"} = $fwd_decls;
@@ -8124,7 +8155,7 @@ func gen_global_constructor(scalar $cg) void {
         while ($oop_i < $num_oop_pkgs) {
             my str $oop_pkg = $oop_pkgs->[$oop_i];
             my str $c_oop_pkg = sanitize_name($oop_pkg);
-            emit($cg, "    __" . $c_oop_pkg . "_oop_init();\n");
+            emit($cg, "    " . oop_init_cname($cg, $c_oop_pkg) . "();\n");
             $oop_i = $oop_i + 1;
         }
         emit($cg, "\n");
