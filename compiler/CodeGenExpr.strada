@@ -7317,16 +7317,155 @@ func gen_expression_call(scalar $cg, scalar $expr) void {
     # gen_call_with_arg_cleanup)
     $cg->{"builtin_call_line"} = $expr->{"line"} + 0;
     $cg->{"builtin_call_name"} = $name;
-    if (gen_builtin_g1($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g2($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g3($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g4($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g5($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g6($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g7($cg, $expr, $name) == 1) { return; }
-    if (gen_builtin_g8($cg, $expr, $name) == 1) { return; }
-    gen_user_call($cg, $expr, $name);
+    # A builtin given more arguments than it takes: its handler never looks
+    # at the extra ones, so `core::file_ext($p, next_id())` did not call
+    # next_id() (the VM evaluates every argument). When the last argument can
+    # run code, the handler's output is captured and the operand emitters
+    # stamp what they generate (bx_track); a trailing argument none of whose
+    # nodes was generated is then evaluated after the call, for its effect.
+    my scalar $bx_args = $expr->{"args"};
+    my int $bx_n = $expr->{"arg_count"} + 0;
+    my int $bx_on = 0;
+    if ($bx_n > 0 && $bx_args && $cg->{"in_extern"} == 0 && reftype($bx_args->[$bx_n - 1]) eq "HASH"
+        && bx_has_effect($bx_args->[$bx_n - 1], 0) == 1) {
+        $bx_on = 1;
+    }
+    if ($bx_on == 0) {
+        if (gen_builtin_any($cg, $expr, $name) == 1) { return; }
+        gen_user_call($cg, $expr, $name);
+        return;
+    }
+    my scalar $bx_saved = $cg->{"output_sb"};
+    my int $bx_c0 = $cg->{"gen_ctr"} + 1;
+    $cg->{"gen_ctr"} = $bx_c0;
+    $cg->{"bx_track"} = $cg->{"bx_track"} + 1;
+    $cg->{"output_sb"} = sb_new();
+    my int $bx_handled = gen_builtin_any($cg, $expr, $name);
+    if ($bx_handled == 0) { gen_user_call($cg, $expr, $name); }
+    my str $bx_body = sb_to_string($cg->{"output_sb"});
+    $cg->{"output_sb"} = $bx_saved;
+    $cg->{"bx_track"} = $cg->{"bx_track"} - 1;
+    my int $bx_first = $bx_n;
+    if ($bx_handled == 1) {
+        while ($bx_first > 0 && bx_touched($bx_args->[$bx_first - 1], $bx_c0, 0) == 0
+               && bx_has_effect($bx_args->[$bx_first - 1], 0) == 1) {
+            $bx_first = $bx_first - 1;
+        }
+    }
+    if ($bx_first >= $bx_n) {
+        emit($cg, $bx_body);
+        return;
+    }
+    my int $bx_uid = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $bx_uid + 1;
+    my int $bx_own = 0;
+    if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr) == 1 && cleanup_push_useful($cg) == 1) { $bx_own = 1; }
+    emit($cg, "({ StradaValue *__bxr" . $bx_uid . " = " . $bx_body . "; ");
+    if ($bx_own == 1) { emit($cg, "strada_cleanup_push(__bxr" . $bx_uid . "); "); }
+    my int $bx_i = $bx_first;
+    while ($bx_i < $bx_n) {
+        my scalar $bx_a = $bx_args->[$bx_i];
+        emit($cg, "{ StradaValue *__bxe = ");
+        gen_expression($cg, $bx_a);
+        emit($cg, "; ");
+        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $bx_a) == 1) { emit($cg, "strada_decref(__bxe); "); }
+        else { emit($cg, "(void)__bxe; "); }
+        emit($cg, "} ");
+        $bx_i = $bx_i + 1;
+    }
+    if ($bx_own == 1) { emit($cg, "strada_cleanup_pop(); "); }
+    emit($cg, "__bxr" . $bx_uid . "; })");
     return;
+}
+
+# The builtin handlers, in order. 1 when one of them generated the call.
+func gen_builtin_any(scalar $cg, scalar $expr, str $name) int {
+    if (gen_builtin_g1($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g2($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g3($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g4($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g5($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g6($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g7($cg, $expr, $name) == 1) { return 1; }
+    if (gen_builtin_g8($cg, $expr, $name) == 1) { return 1; }
+    return 0;
+}
+
+# 1 when evaluating the expression can do something: it contains a call,
+# an assignment, `++` / `--`, `s///` or `tr///`. (Not hca_rhs_pure: that
+# one calls `\$x`, an `our` variable or a captured variable impure, and a
+# builtin that takes such an argument by its form, like weaken or refcount,
+# never generates it as a value.)
+func bx_has_effect(scalar $n, int $depth) int {
+    if (!$n || $depth > 60) { return 0; }
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            if (bx_has_effect($n->[$ai], $depth + 1) == 1) { return 1; }
+            $ai = $ai + 1;
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if (defined($n->{"type"})) {
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_CALL() || $t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL()
+            || $t == NODE_CLOSURE_CALL() || $t == NODE_ASSIGN() || $t == NODE_INCREMENT()
+            || $t == NODE_REGEX_SUBST() || $t == NODE_TR()) {
+            return 1;
+        }
+        if ($t == NODE_ANON_FUNC()) { return 0; }
+    }
+    if ($n->{"bx_w"}) { return 0; }
+    $n->{"bx_w"} = 1;
+    my int $found = 0;
+    my array @be_klist = keys(%{$n});
+    my scalar $be_ks = \@be_klist;
+    my int $kn = size($be_ks);
+    my int $k = 0;
+    while ($k < $kn && $found == 0) {
+        my scalar $v = $n->{$be_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") { $found = bx_has_effect($v, $depth + 1); }
+        $k = $k + 1;
+    }
+    $n->{"bx_w"} = 0;
+    return $found;
+}
+
+# 1 when the node or anything under it was generated after stamp $c0 (see
+# gen_expression_call).
+func bx_touched(scalar $n, int $c0, int $depth) int {
+    if (!$n || $depth > 60) { return 0; }
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            if (bx_touched($n->[$ai], $c0, $depth + 1) == 1) { return 1; }
+            $ai = $ai + 1;
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if (($n->{"gen_stamp"} + 0) >= $c0) { return 1; }
+    if ($n->{"bx_w"}) { return 0; }
+    $n->{"bx_w"} = 1;
+    my int $found = 0;
+    my array @bx_klist = keys(%{$n});
+    my scalar $bx_ks = \@bx_klist;
+    my int $kn = size($bx_ks);
+    my int $k = 0;
+    while ($k < $kn && $found == 0) {
+        my scalar $v = $n->{$bx_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") { $found = bx_touched($v, $c0, $depth + 1); }
+        $k = $k + 1;
+    }
+    $n->{"bx_w"} = 0;
+    return $found;
 }
 
 # Split out of gen_expression (keeps gcc's memory per function down).
@@ -10136,6 +10275,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
         return;
     }
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 0) == 1) { return; } }
+    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     # `$r->[k()]` / `$r->{k()}` read: the reference is read (and held) before
     # the subscript runs, so the element comes from the container $r named
     # then, as in Perl, when k() assigns $r. (C does not order the two.)

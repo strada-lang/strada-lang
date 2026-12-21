@@ -400,6 +400,8 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"ord_regs"} = \%ord_regs0;
     $cg{"ord_depth"} = 0;
     $cg{"ord_counter"} = 0;
+    $cg{"bx_track"} = 0;
+    $cg{"gen_ctr"} = 0;
     $cg{"preamble_content"} = "";  # Saved preamble when doing multi-phase
     $cg{"funcs_content"} = "";     # Saved funcs when doing multi-phase
     $cg{"oop_fwd_decls"} = "";     # OOP init forward declarations (generated after methods tracked)
@@ -5940,6 +5942,7 @@ func type_to_c(int $type) str {
 # For literals, emit the value directly; otherwise use strada_to_num()
 func emit_num_operand(scalar $cg, scalar $expr) void {
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 2) == 1) { return; } }
+    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         my str $val = $expr->{"value"};
@@ -6135,6 +6138,7 @@ func ncmp_xn_leaf(scalar $cg, scalar $e) int {
 # Operands are evaluated left to right.
 func emit_xn_operand(scalar $cg, scalar $e) void {
     if ($e->{"ord_id"}) { if (ord_hoist($cg, $e, 3) == 1) { return; } }
+    if ($cg->{"bx_track"}) { $e->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $k = ncmp_operand_kind($cg, $e);
     if ($k == 2) {
         emit($cg, "strada_xn_i(");
@@ -6543,6 +6547,7 @@ func emit_int_wrap_binop(scalar $cg, scalar $e) void {
 
 func emit_int_operand(scalar $cg, scalar $expr) void {
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 1) == 1) { return; } }
+    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         # Emit with an explicit 64-bit cast so the surrounding C arithmetic /

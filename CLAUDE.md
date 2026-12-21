@@ -3365,6 +3365,29 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     replacement expression, no range error); the VM evaluated the string
     last (`compile_substr_replace`: a first argument that is not a variable,
     element or dereference is evaluated first, into `__sr_tN`).
+  - **A builtin given more arguments than it takes evaluates them**
+    (`core::file_ext($p, next_id())` calls `next_id()`), after the call's
+    own arguments. Handlers never look past their arity and there is no
+    arity table, so `gen_expression_call` detects it: when the last
+    argument has an effect (`bx_has_effect`: a call, assignment, `++`,
+    `s///`, `tr///`) the handler's output is captured while the four
+    operand emitters stamp the nodes they generate (`bx_track`,
+    `gen_stamp`); a trailing argument none of whose nodes was generated is
+    evaluated for effect in a statement expression around the call. A
+    sweep of 709 files (examples, benchmarks, tests, lib, tools, both
+    front ends) triggers it nowhere. NOT hca_rhs_pure as the test: it
+    calls `\$x` and `our` variables impure, and `weaken($x)` /
+    `refcount(\$o)` never generate their argument as a value (that first
+    version evaluated them a second time in 8 files). Not covered:
+    `defined(a, extra)` as a condition, and builtins emitted natively as
+    integers. The extra arguments run AFTER the builtin, so
+    `core::exit(0, f())` never calls `f` (the VM evaluates them before).
+    Open (the user's decision): the VM evaluates extra arguments of
+    `core::` / `math::` builtins but throws "Undefined function: uc" at
+    run time for an extra argument to an unqualified builtin (`uc`, `lc`,
+    `length`, `chr`, `ord`, `abs`, `index`, `ucfirst`), where compiled
+    code evaluates it and goes on. Perl's rule is a compile error ("Too
+    many arguments for ..."); that needs an arity table on both backends.
   - **Last unordered sites.** `set_byte`, `byte_substr`, `atomic_cas`
     with an owned first argument (their two integers were arguments of
     one C call), 3-argument `substr` / `substr_bytes` on a borrowed
@@ -3390,6 +3413,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     source has such comparisons); they build with tcc again.
   - Tests: `t/bugfix_tests/hash_from_reference_is_a_copy.strada`,
     `substr_four_args_on_temporary.strada`,
+    `builtin_extra_argument_evaluated.strada`,
     `builtin_operands_in_order.strada`;
     `t/leak_tests/test_hash_copy_substr_temp_extra_args.strada` (each new
     path, with a throw from every argument); five more forms in
