@@ -1,0 +1,75 @@
+# Leak test: devirtualized method calls into a statically linked object
+# (import_object). Direct calls with int, str, array, hash-reference and
+# void results; owned arguments (hash elements, concatenations); a throw
+# from the callee and from an argument while another owned argument is
+# held; a list result read as a scalar; the hooked method that stays
+# dispatched; and a hook plus a method the program adds to the imported
+# class. The companion object is pre-built by run_leak_tests.sh.
+
+use lib "t/leak_tests";
+import_object "test_import_object_devirt_obj.o";
+
+package LeakBox;
+
+before "label" func(scalar $self) void {
+    $self->{"seen"} = "label " . $self->{"n"};
+}
+
+func host_side(scalar $self, str $x) str {
+    return $x . "/" . $self->{"tag"};
+}
+
+package main;
+
+func boom(str $why) str {
+    throw "boom " . $why;
+}
+
+func main() int {
+    my scalar $c = LeakBox::new(0);
+    my hash %h = ("a" => "left", "b" => "right");
+    my int $i = 0;
+    my int $sum = 0;
+    while ($i < 5000) {
+        $sum = $c->bump();
+        $c->touch();
+        my str $s = $c->label();
+        my str $j = $c->join2($h{"a"}, $h{"b"} . $i);
+        my array @it = $c->items();
+        my int $cnt = $c->items();
+        my scalar $inf = $c->info();
+        $sum = $sum + $cnt + $inf->{"n"} + length($j) + scalar(@it);
+        $c->audited_add(1);
+        my str $hs = $c->host_side($h{"a"});
+        $i++;
+    }
+    say("sum=" . $sum);
+    say("label=" . $c->label());
+    say("hooks=" . LeakBox::hook_count());
+
+    my int $caught = 0;
+    $i = 0;
+    while ($i < 500) {
+        try {
+            $c->checked(0 - $i - 1);
+        } catch ($e) {
+            $caught++;
+        }
+        try {
+            my str $r = $c->join2($h{"a"} . "x", boom("arg" . $i));
+        } catch ($e) {
+            $caught++;
+        }
+        $i++;
+    }
+    say("caught=" . $caught);
+
+    $i = 0;
+    while ($i < 2000) {
+        my scalar $tmp = LeakBox::new($i);
+        $tmp->bump();
+        $i++;
+    }
+    say("done");
+    return 0;
+}

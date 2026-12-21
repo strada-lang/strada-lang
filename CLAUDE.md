@@ -1284,8 +1284,38 @@ constructor + `all_func_names` lookup), closing most of the former
 - Devirt eligibility (consumer side, `all_func_names` build in
   CodeGenStmt): lib has `modinfo:1` + function is method-shaped + method
   name not `mod:`-listed (and not host-modified). Old .so / old metadata
-  → no devirt, zero behavior change. `import_object`/`import_archive`
-  are not yet devirtualized (follow-up).
+  → no devirt, zero behavior change.
+- **Statically linked units (2026-12-21)**: `import_object`,
+  `import_archive` and a `use Mod;` resolved to a prebuilt `Mod.o` join
+  the same lookup (`devirt_add_static_units`, CodeGenStmt.strada), by the
+  same eligibility rule and with the unit's `mod:` names blocking by
+  name. No fingerprint guard: the code is linked in, and the metadata the
+  compiler read is that object's. Only in the program that holds
+  `main()`: a module or library built on its own cannot see a hook the
+  program or a sibling module adds, and its object is not rebuilt when
+  the unit it calls into gains one, so its calls stay dispatched. A call
+  that leaves a defaulted parameter out stays dispatched (as for
+  `import_lib`); constructors are not inlined across the boundary.
+  bench_oop_so with its library linked as `.o` or `.a`: -7.2%
+  instructions (2,001,972,746 -> 1,856,969,767). Found on the way, both
+  older than this change:
+  - **A program that reopens a package a linked object defines** (a
+    `before` hook, a method of its own) lost everything it added: both
+    units defined `__PKG_oop_init`, the program's copy was weak (the weak
+    declaration for the import came first) and the object's won. The
+    program's copy is now `__0own_PKG_oop_init` (`oop_init_cname`) and
+    both run. Not fixed: a unit WITHOUT `main()` that reopens an imported
+    package (the consumer derives the init name from the package name).
+  - **A `wantarray` method reached through a prebuilt object or a
+    shared library always saw scalar context**: `ctx_methods` looked only
+    at the program's own functions. Units now export `ctxm:1` when a
+    function outside package main asks for its context, and the consumer
+    turns `ctx_methods` on (`units_want_ctx`; for older units, when a
+    package function is declared `dynamic`). The other direction (a
+    prebuilt unit calling a method of the program that uses `wantarray`)
+    is not covered.
+  - Tests: `t/import_object_devirt_test/run.sh`,
+    `t/leak_tests/test_import_object_devirt.strada`.
 - Tests: `t/import_lib_devirt_test/run.sh` (direct-call shape, `mod:`
   gating, swap fallback incl. new-hook firing);
   `t/leak_tests/test_import_lib_devirt.strada` (valgrind, with companion

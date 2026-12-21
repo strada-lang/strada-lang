@@ -6853,6 +6853,20 @@ func gen_program(scalar $cg, scalar $program) void {
             $dvli = $dvli + 1;
         }
     }
+    # Statically linked units (import_object, import_archive, and a
+    # `use Mod;` resolved to a prebuilt Mod.o) join the lookup by the same
+    # rule. Their code is linked into this program, so the direct call
+    # needs no fingerprint guard: the metadata read here is the object's.
+    # Only in the program that holds main(): it sees every unit it links,
+    # so every hook on these methods. A module or library built on its own
+    # does not (the program, or a sibling module, may hook the method), and
+    # its object is not rebuilt when the unit it calls into gains a hook.
+    if ($tu_has_main == 1 && ($cg->{"module_only_mode"} + 0) != 1) {
+        devirt_add_static_units($program->{"import_objects"}, $program->{"import_object_count"} + 0,
+            \%all_func_names, \%lib_modified_methods);
+        devirt_add_static_units($program->{"import_archives"}, $program->{"import_archive_count"} + 0,
+            \%all_func_names, \%lib_modified_methods);
+    }
     $cg->{"lib_modified_methods"} = \%lib_modified_methods;
     $cg->{"all_func_names"} = \%all_func_names;
 

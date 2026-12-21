@@ -211,6 +211,7 @@ TESTS=(
     "test_topic_alias_leaks"
     "test_index_overload_throw"
     "test_import_lib_devirt"
+    "test_import_object_devirt"
     "test_arena_hardened"
     "test_encoding"
     "test_audit_2026_11_leaks"
@@ -280,6 +281,7 @@ cleanup_leak_runner() {
         rm -f "t/leak_tests/${t}"
     done
     rm -f "t/leak_tests/test_import_lib_devirt_lib.so"
+    rm -f "t/leak_tests/test_import_object_devirt_obj.o"
 }
 trap cleanup_leak_runner EXIT
 
@@ -335,6 +337,19 @@ run_one_leak() {
                 {
                     echo "----------------------------------------"
                     echo "FAIL: $test (companion .so build failed)"
+                    cat "$out_file"
+                } > "${out_file}.print"
+                mv "${out_file}.print" "$out_file"
+                echo 1 > "$rc_file"
+                return
+            fi
+            ;;
+        test_import_object_devirt)
+            if ! ./strada $LEAK_OPT_FLAG ${STRADA_LEAK_FLAGS:-} --object "t/leak_tests/test_import_object_devirt_obj.strada" \
+                    -o "t/leak_tests/test_import_object_devirt_obj.o" > "$out_file" 2>&1; then
+                {
+                    echo "----------------------------------------"
+                    echo "FAIL: $test (companion .o build failed)"
                     cat "$out_file"
                 } > "${out_file}.print"
                 mv "${out_file}.print" "$out_file"

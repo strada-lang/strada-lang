@@ -5458,7 +5458,7 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
                         $rf_i = $cg->{"functions"}->{$resolved_fn};
                         if ($rf_i && ($rf_i->{"is_variadic"} + 0) == 1) {
                             $resolved_fn = "";
-                        } elsif ($rf_i && ($rf_i->{"is_import_lib"} + 0) == 1 && $arg_count < ($rf_i->{"param_count"} + 0) - 1) {
+                        } elsif ($rf_i && (($rf_i->{"is_import_lib"} + 0) == 1 || ($rf_i->{"is_import_object"} + 0) == 1 || ($rf_i->{"is_import_archive"} + 0) == 1) && $arg_count < ($rf_i->{"param_count"} + 0) - 1) {
                             $resolved_fn = "";
                         }
                     }

@@ -1,0 +1,58 @@
+# Companion object for test_import_object_devirt.strada. The leak runner
+# pre-builds it:
+#   ./strada --object t/leak_tests/test_import_object_devirt_obj.strada \
+#       -o t/leak_tests/test_import_object_devirt_obj.o
+
+package LeakBox;
+
+our int $hooks = 0;
+
+func new(int $start) scalar {
+    my hash %self = ();
+    $self{"n"} = $start;
+    $self{"tag"} = "t" . $start;
+    return bless(\%self, "LeakBox");
+}
+
+func bump(scalar $self) int {
+    $self->{"n"} = $self->{"n"} + 1;
+    return $self->{"n"};
+}
+
+func label(scalar $self) str {
+    return "n is " . $self->{"n"};
+}
+
+func join2(scalar $self, str $a, str $b) str {
+    return $self->{"tag"} . ":" . $a . ":" . $b;
+}
+
+func items(scalar $self) array {
+    return ("a" . $self->{"n"}, "b", "c");
+}
+
+func info(scalar $self) scalar {
+    return { "n" => $self->{"n"}, "tag" => $self->{"tag"} };
+}
+
+func touch(scalar $self) void {
+    $self->{"n"} = $self->{"n"} + 0;
+}
+
+func checked(scalar $self, int $k) int {
+    if ($k < 0) { throw "negative " . $k; }
+    return $self->{"n"} + $k;
+}
+
+before "audited_add" func(scalar $self) void {
+    $hooks = $hooks + 1;
+}
+
+func audited_add(scalar $self, int $k) int {
+    $self->{"n"} = $self->{"n"} + $k;
+    return $self->{"n"};
+}
+
+func hook_count() int {
+    return $hooks;
+}
