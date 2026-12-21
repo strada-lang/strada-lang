@@ -1,0 +1,49 @@
+# EXPECT: [ayyayy][cyycyy][ayynyy][byy2][ayy1][ayy,ayy,byy][ayy,myy][1][ayyayy][ayyayy][ayykyy][ayyqyy][vyyvyy][vyywyy][pyypyy][ayybyy][ayyayyeyy]
+# An element read by one operand while a later operand of the same statement
+# removes or replaces it: `$a[0] . shift(@a)`, `$a[0] . ($a[0] = ...)`,
+# `($a[0], shift(@a), $a[0])`, `$r->[0] . ($r = [...])->[0]`. An assignment
+# or removing builtin inside an expression now counts as code beside the
+# other operands in every program (it did only where a DESTROY might exist),
+# so the element is held. Values are in source order, as in the VM.
+func fill(str $y) array { my array @r = ("a" . $y, "b" . $y, "c" . $y); return @r; }
+func run(str $y) str {
+    my scalar $out = "";
+    my array @a = fill($y);
+    my scalar $s = $a[0] . shift(@a); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = $a[2] . pop(@a); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = $a[0] . ($a[0] = "n" . $y); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    my array @sp = ();
+    $s = $a[1] . scalar(@sp = splice(@a, 0, 2)); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = $a[0] . scalar(@a = ("z" . $y)); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    my array @l = ($a[0], shift(@a), $a[0]); $out = $out . "[" . join(",", @l) . "]";
+    @a = fill($y);
+    @l = ($a[0], ($a[0] = "m" . $y)); $out = $out . "[" . join(",", @l) . "]";
+    @a = fill($y);
+    $s = $a[0] eq shift(@a); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = sprintf("%s%s", $a[0], shift(@a)); $out = $out . "[" . $s . "]";
+    my scalar $r = [fill($y)];
+    $s = $r->[0] . shift(@{$r}); $out = $out . "[" . $s . "]";
+    $r = [fill($y)];
+    $s = $r->[0] . ($r->[0] = "k" . $y); $out = $out . "[" . $s . "]";
+    $r = [fill($y)];
+    $s = $r->[0] . ($r = ["q" . $y])->[0]; $out = $out . "[" . $s . "]";
+    my hash %h = ("k" => "v" . $y);
+    $s = $h{"k"} . delete($h{"k"}); $out = $out . "[" . $s . "]";
+    %h = ("k" => "v" . $y);
+    $s = $h{"k"} . ($h{"k"} = "w" . $y); $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = ($a[0] = "p" . $y) . $a[0]; $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    $s = shift(@a) . $a[0]; $out = $out . "[" . $s . "]";
+    @a = fill($y);
+    my scalar $i = 0;
+    $s = $a[$i] . $a[$i++] . ($a[0] = "e" . $y); $out = $out . "[" . $s . "]";
+    return $out;
+}
+func main() int { say(run("yy")); return 0; }

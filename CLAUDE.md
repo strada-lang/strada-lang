@@ -2597,8 +2597,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `grep` block, an `s///e` replacement. At
     risk: a captured variable (cell or capture slot), the global `$_`, an
     array element, a dereference, a step of an autovivifying chain, the
-    container an lvalue form writes to. A plain local or parameter is not:
-    no other code can reach it.
+    container an lvalue form writes to. A plain local or parameter is at
+    risk only from an assignment in the same statement (2026-12-21, see
+    "Eighth pass": the original rule here, "no other code can reach it",
+    missed that).
   - **When.** Only when other code can run between the read and its use,
     found by a pre-pass per function (`hold_scan_block` / `hold_mark` in
     CodeGen.strada, which sets `hold_need` on the nodes). `hold_calls`
@@ -3215,8 +3217,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `({ T __oN_1 = LEFT; T __oN_2 = RIGHT; <the site's expression>; })`.
     The operand's text is exactly what the site would have emitted, so its
     C type (`StradaValue *`, `int64_t`, `double`, `StradaXN`), ownership
-    and holds are the site's own. No run-time cost; statements whose order
-    cannot be observed generate the C they did. About 75 sites use it:
+    and holds are the site's own. No run-time cost. `hca_rhs_pure` is
+    conservative, so more statements change their C than can show a
+    difference (`$a[$i + 1] . $b` with an untyped `$i`; every site in a
+    program with tie or overloads). About 75 sites use it:
     list and hash literal constructors (`strada_anon_array_take` / `_owned`
     / plain, `strada_anon_hash` / `_mask_ph`), native `+ - * & | ^`, int
     and num comparisons, `/`, `**`, `strada_concat_sv`, `strada_sv_strcmp`,
@@ -3263,6 +3267,47 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     that value. The same goes for `$h{n} += f()` with `f` assigning
     `$h{n}`: Perl adds to the new value, both backends drop the update.
     A decision for the user, not made.
+  - **A local assigned by another operand of the same statement is held**
+    (`hold_lw_scan` in the hold pre-pass, CodeGen.strada). `$x . ($x =
+    f())`, `($x, $x = ...)`, `sprintf("%s%s", $x, ($x = ...))`,
+    `$va[(@va = ()) ...]`: the read is a borrowed pointer and the
+    assignment frees what it points at. Operand holding had ruled plain
+    locals out ("no other code can reach it"); the statement itself can.
+    Every write to a variable inside an expression is collected (`=` and
+    compound operators on `$x` / `@a` / `%h`, `++` / `--`, `s///`,
+    `tr///`, list assignment), keyed by sigil and name (`@x` and `%x`
+    together: a hash slice names its hash with `@`); every read of such a
+    variable in the expression gets `hold_lw` + `hold_need` and is emitted
+    as `strada_hold_il(x)`, also where it is a container (`hold_emits`,
+    `gen_assign_container`, `gen_array_target`). A read inside the value
+    of the only write is consumed before the store (`$x = $x . "a"`) and
+    is left alone. Unboxed `int` / `num` locals have nothing to hold.
+  - **An assignment or removing builtin inside an expression is "code
+    beside the other operands" in every program** (`hold_self_unit`:
+    `=`, `delete`, `pop`, `shift`, `splice`, `undef`, `untie`, `release`,
+    `free`). It counted only where a DESTROY might exist, so
+    `$a[0] . shift(@a)` and `$a[0] . ($a[0] = f())` read a freed element
+    in a program without one.
+  - **How old these two were.** They needed no reordering: a new trigger
+    in the hold matrix (`inl_*` / `inln_*`: the clobber written as
+    `(do { ...; "v" })` in another operand, the victim a plain local) fails
+    566 of 2,450 cases with the compiler from before this pass, under gcc.
+    The first version of this pass (operands ordered, no local holds)
+    failed 188, 28 of them new: gcc's right-to-left order had been hiding
+    the left-operand cases and exposing the right-operand ones. The hold
+    matrix covered only closures, overloads and tie as triggers, and a
+    closure makes its victim a shared cell. None of the 288 benchmark and
+    example programs generates different C from these two rules (HEAD
+    against the commit before them). Compile time of the compiler's own
+    source for the whole pass: 8.04 s -> 8.28 s. `strada_runtime_tcc.h`
+    does not declare `StradaXN`, so a program whose comparison uses it
+    already fell back from tcc to gcc; an ordered `StradaXN` temporary
+    does the same.
+  - Found, not changed: 4-argument `substr` on something that is not a
+    variable (`substr(f(), 1, 2, g())`) never runs the replacement
+    expression compiled, and runs it in the VM; a builtin called with an
+    extra argument (`core::file_ext($p, extra())`) does not evaluate it
+    compiled and does in the VM.
   - Still unordered: a few builtins that take two integer arguments after
     an owned first one (`atomic_cas`, `set_byte`, `cstruct` field access).
   - Bootstrap trap: `$last` is not a variable name the frozen bootstrap
@@ -3279,10 +3324,15 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     several path lengths before believing it.
   - Tests: `t/bugfix_tests/operands_run_left_to_right.strada` (52 forms,
     a program without `try`), `operands_run_left_to_right_in_try_program.strada`,
-    `compound_assign_element_removed.strada`; `t/operand_order_matrix/run.sh`
-    (1,325 generated forms: gcc `-O0`, gcc `-O2`, clang when installed, VM,
-    VM without JIT must log the same order; not part of the suite, run it
-    after touching an operand emitter).
+    `compound_assign_element_removed.strada`,
+    `sec_local_assigned_in_statement.strada`,
+    `sec_container_changed_in_statement.strada`;
+    `t/operand_order_matrix/run.sh` (1,325 generated forms: gcc `-O0`, gcc
+    `-O2`, clang when installed, VM, VM without JIT must log the same
+    order; not part of the suite, run it after touching an operand
+    emitter); `t/operand_hold_matrix` gained the `inl_` / `inln_` trigger
+    (2,442 more programs; `MATRIX_STRADAC=/path/to/stradac` runs the matrix
+    with another compiler binary).
 
 ### Stack Traces and Introspection
 

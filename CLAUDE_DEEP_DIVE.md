@@ -3981,7 +3981,14 @@ storage the pointer came from. Two things can, inside one statement:
 
 - a user call in another operand (any program);
 - a conversion that runs Strada code: an overloaded object, a tied scalar
-  (programs with `use overload` or tie).
+  (programs with `use overload` or tie).;
+- (2026-12-21) the statement itself: an assignment, `shift`, `pop`,
+  `delete` or `splice` written in another operand (`$x . ($x = f())`,
+  `$a[0] . shift(@a)`). This is the one case where a PLAIN local is at
+  risk: `hold_lw_scan` marks every read of a variable that the same
+  expression writes, and `hold_self_unit` counts such a node as code
+  beside the other operands in every program. See "Eighth pass" in
+  CLAUDE.md; the matrix trigger is `inl_` / `inln_`.
 
 **Mechanism.** `strada_hold(sv)` (runtime; `strada_hold_il` is the header
 inline) increments the refcount and pushes `sv | 1` on the mortal stack

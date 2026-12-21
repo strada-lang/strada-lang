@@ -30,7 +30,7 @@ gcc $SAN -O1 $DEFS -c "$ROOT/runtime/strada_runtime.c" -I"$ROOT/runtime" -o "$OU
 
 one() {
     f="$1"; b="${f%.strada}"; n="$(basename "$b")"
-    if ! "$ROOT/stradac" --no-pool "$f" "$b.c" > /dev/null 2> "$b.cerr"; then
+    if ! "$STRADAC" --no-pool "$f" "$b.c" > /dev/null 2> "$b.cerr"; then
         echo "$n COMPILE $(head -1 "$b.cerr" | cut -c1-100)"; return
     fi
     # shellcheck disable=SC2086
@@ -49,7 +49,9 @@ one() {
     rm -f "$b.bin" "$b.c"
 }
 export -f one
-export ROOT OUT SAN
+# MATRIX_STRADAC: another compiler binary (to compare with an older one)
+STRADAC="${MATRIX_STRADAC:-$ROOT/stradac}"
+export ROOT OUT SAN STRADAC
 # shellcheck disable=SC2086
 ls "$OUT"/cases/$GLOB.strada | xargs -P "$JOBS" -I{} bash -c 'one {}' > "$OUT/results.txt"
 total=$(wc -l < "$OUT/results.txt")

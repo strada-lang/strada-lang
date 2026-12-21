@@ -3667,7 +3667,8 @@ func ast_has_expr_stmt_block(scalar $n) int {
 # the strada_tmps_free that ends the statement (function, loop or block
 # mark). What can be at risk: a captured variable (cell or capture slot), the
 # global $_, an array element, a dereference, an autovivifying container
-# step. A plain local or parameter cannot be reached by other code.
+# step. A plain local or parameter can be reached only by the statement
+# itself (an assignment in another operand): see hold_lw_scan.
 #   - hold_mode: every such read is held.
 #   - otherwise hold_scan_block marks (hold_need) the reads that have a user
 #     call elsewhere in the same expression, before the function is
@@ -3787,16 +3788,17 @@ func hold_regex_interp(scalar $n, int $t) int {
 # hn_z (it is only stored into or passed on, never converted).
 func hold_self_unit(scalar $cg, scalar $n, int $t) int {
     if (hold_is_call($cg, $n, $t) == 1) { return 1; }
-    # dropping a value can run a DESTROY method (in a hold_mode program too:
-    # an assignment is not an active leaf)
-    if (($cg->{"prog_has_destroy"} + 0) == 1) {
-        if ($t == NODE_ASSIGN()) { return 1; }
-        if ($t == NODE_CALL()) {
-            my str $dn = "" . $n->{"name"};
-            if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
-                || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
-                return 1;
-            }
+    # An assignment or a removing builtin inside an expression: it drops a
+    # value another operand may have read (`$a[0] . ($a[0] = f())`,
+    # `$a[0] . shift(@a)`), and dropping one can run a DESTROY method. In
+    # any program (it used to count only where a DESTROY might exist; the
+    # read then ran after the assignment under gcc, by accident).
+    if ($t == NODE_ASSIGN()) { return 1; }
+    if ($t == NODE_CALL()) {
+        my str $dn = "" . $n->{"name"};
+        if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
+            || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
+            return 1;
         }
     }
     if (($cg->{"hold_mode"} + 0) != 1) { return 0; }
@@ -3976,6 +3978,164 @@ func hold_mark(scalar $cg, scalar $n, int $avail) int {
     return $marks;
 }
 
+# ---- A local assigned by another operand of the same expression ---------
+# `$x . ($x = f())`, `($x, $x = ...)`, `sprintf("%s%s", $x, ($x = ...))`:
+# the read of $x is a borrowed pointer, and the assignment in a later
+# operand frees the value it points at. No other code can reach a plain
+# local, but the expression itself can. Such a read is marked hold_lw (and
+# hold_need) and emitted as strada_hold_il(x), like a shared variable.
+# A read inside the value of the only write to the variable is consumed
+# before that write stores (`$x = $x . "a"`): not marked.
+
+# The variable a node writes (`$x = ...`, `@a = ...`, `%h = ...`, `$x++`,
+# `$x =~ s///`), or 0. Variables are keyed by sigil and name.
+func hold_lw_target(scalar $n, int $ti) scalar {
+    my scalar $wr = 0;
+    my int $any_sigil = 0;
+    if ($ti == NODE_ASSIGN()) { $wr = $n->{"target"}; $any_sigil = 1; }
+    elsif ($ti == NODE_INCREMENT()) { $wr = $n->{"operand"}; }
+    elsif ($ti == NODE_REGEX_SUBST() || $ti == NODE_TR()) { $wr = $n->{"target"}; }
+    if ($wr && reftype($wr) eq "HASH" && defined($wr->{"type"}) && ($wr->{"type"} + 0) == NODE_VARIABLE()) {
+        if ($any_sigil == 1 || ("" . $wr->{"sigil"}) eq "$") { return $wr; }
+    }
+    return 0;
+}
+
+# `@x` and `%x` share a key: a hash slice names its hash with `@`.
+func hold_lw_key(scalar $var) str {
+    my str $sg = "" . $var->{"sigil"};
+    if ($sg ne "$") { $sg = "c"; }
+    return $sg . ":" . $var->{"name"};
+}
+
+# Count the writes to each plain scalar in the expression ($names: name ->
+# count; $wnodes: name -> the last write node seen).
+func hold_lw_collect(scalar $n, scalar $names, scalar $wnodes) void {
+    if (!$n) { return; }
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            hold_lw_collect($n->[$ai], $names, $wnodes);
+            $ai = $ai + 1;
+        }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    if ($n->{"hn_w"}) { return; }
+    my scalar $tp = $n->{"type"};
+    if (defined($tp)) {
+        my int $ti = $tp + 0;
+        if ($ti == NODE_ANON_FUNC()) { return; }
+        my scalar $wr = hold_lw_target($n, $ti);
+        if ($wr) {
+            my str $wn = hold_lw_key($wr);
+            $names->{$wn} = ($names->{$wn} + 0) + 1;
+            $wnodes->{$wn} = $n;
+        }
+        if ($ti == NODE_DESTRUCTURE() && ($n->{"is_decl"} + 0) == 0) {
+            my scalar $dvars = $n->{"vars"};
+            my int $dvn = $n->{"var_count"} + 0;
+            my int $dvi = 0;
+            while ($dvi < $dvn) {
+                my scalar $dv = $dvars->[$dvi];
+                if (reftype($dv) eq "HASH" && defined($dv->{"name"})) {
+                    my str $dn = "$:" . $dv->{"name"};
+                    # counted twice: no read of it in the expression is safe
+                    $names->{$dn} = ($names->{$dn} + 0) + 2;
+                }
+                $dvi = $dvi + 1;
+            }
+        }
+    }
+    $n->{"hn_w"} = 1;
+    my array @lw_klist = keys(%{$n});
+    my scalar $lw_ks = \@lw_klist;
+    my int $kn = size($lw_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$lw_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") { hold_lw_collect($v, $names, $wnodes); }
+        $k = $k + 1;
+    }
+    $n->{"hn_w"} = 0;
+}
+
+# Mark the reads. $inside: "|name|" for each variable whose single write
+# node the walk is under.
+func hold_lw_mark(scalar $n, scalar $names, scalar $wnodes, str $inside) int {
+    if (!$n) { return 0; }
+    my str $rt = reftype($n);
+    my int $marks = 0;
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) {
+            $marks = $marks + hold_lw_mark($n->[$ai], $names, $wnodes, $inside);
+            $ai = $ai + 1;
+        }
+        return $marks;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if ($n->{"hn_w"}) { return 0; }
+    my scalar $tp = $n->{"type"};
+    my scalar $skip = 0;
+    my str $in_here = $inside;
+    if (defined($tp)) {
+        my int $ti = $tp + 0;
+        if ($ti == NODE_ANON_FUNC()) { return 0; }
+        if ($ti == NODE_VARIABLE()) {
+            my str $vn = hold_lw_key($n);
+            my int $wc = $names->{$vn} + 0;
+            if ($wc >= 2 || ($wc == 1 && index($inside, "|" . $vn . "|") < 0)) {
+                $n->{"hold_need"} = 1;
+                $n->{"hold_lw"} = 1;
+                return 1;
+            }
+            return 0;
+        }
+        # the written variable itself is not a read
+        $skip = hold_lw_target($n, $ti);
+        if ($skip) {
+            my str $sn = hold_lw_key($skip);
+            if (($names->{$sn} + 0) == 1) { $in_here = $inside . "|" . $sn . "|"; }
+        }
+    }
+    $n->{"hn_w"} = 1;
+    my array @lm_klist = keys(%{$n});
+    my scalar $lm_ks = \@lm_klist;
+    my int $kn = size($lm_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$lm_ks->[$k]};
+        my str $vt = reftype($v);
+        if ($vt eq "ARRAY") {
+            $marks = $marks + hold_lw_mark($v, $names, $wnodes, $in_here);
+        } elsif ($vt eq "HASH") {
+            my int $is_target = 0;
+            if ($skip) {
+                if (("" . $v) eq ("" . $skip)) { $is_target = 1; }
+            }
+            if ($is_target == 0) { $marks = $marks + hold_lw_mark($v, $names, $wnodes, $in_here); }
+        }
+        $k = $k + 1;
+    }
+    $n->{"hn_w"} = 0;
+    return $marks;
+}
+
+func hold_lw_scan(scalar $cg, scalar $v) int {
+    my hash %names = ();
+    my hash %wnodes = ();
+    hold_lw_collect($v, \%names, \%wnodes);
+    my array @ls_klist = keys(%names);
+    my scalar $ls_ks = \@ls_klist;
+    if (size($ls_ks) == 0) { return 0; }
+    return hold_lw_mark($v, \%names, \%wnodes, "");
+}
+
 # One child of a statement node: a body, a nested statement, or an
 # expression (its own scope).
 func hold_scan_child(scalar $cg, scalar $v) int {
@@ -3998,9 +4158,10 @@ func hold_scan_child(scalar $cg, scalar $v) int {
     if ($ti == NODE_ANON_FUNC()) { return 0; }
     if ($ti == NODE_BLOCK()) { return hold_scan_block($cg, $v); }
     if (hold_is_stmt_type($ti) == 1) { return hold_scan_stmt($cg, $v); }
+    my int $lw = hold_lw_scan($cg, $v);
     my int $calls = hold_calls($cg, $v);
-    if ($calls == 0) { return 0; }
-    return hold_mark($cg, $v, $calls);
+    if ($calls == 0) { return $lw; }
+    return $lw + hold_mark($cg, $v, $calls);
 }
 
 func hold_scan_stmt(scalar $cg, scalar $stn) int {
@@ -4071,6 +4232,7 @@ func hold_emits(scalar $cg, scalar $node) int {
         if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
         my str $c_name = escape_c_keyword($name);
         if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
+        if (($node->{"hold_lw"} + 0) == 1) { return 1; }
         return hold_var_shared($cg, $c_name, scalar_var_c_ref($cg, $name, $c_name));
     }
     if ($t == NODE_SUBSCRIPT() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_SCALAR()

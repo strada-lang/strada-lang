@@ -1,0 +1,45 @@
+# EXPECT: [ayybyy][ayy,cyy][ayy,dyy][ayy,eyy][0][-1][ayyayy][ayyiyy-iyy-long-enough-to-be-on-the-heap][ayy|jyy|jyy][1][109][ayymyy][ayy,ayyzz,ayyzz][ayyayyq][2ARRAY(][nyynyy]
+# A plain local read by one operand and assigned by a later operand of the
+# same statement: `$x . ($x = f())`, `($x, $x = ...)`, `sprintf("%s%s", $x,
+# ($x = ...))`. The read is a borrowed pointer; the assignment freed the
+# value it pointed at (a use-after-free: run under AddressSanitizer to see
+# it; `sprintf` did this before operands were ordered, the others once they
+# ran left to right). Such a read is now held for the statement.
+func mk(str $t) str { return $t . "-" . $t . "-long-enough-to-be-on-the-heap"; }
+func run(str $y) str {
+    my scalar $out = "";
+    my scalar $x = "a" . $y;
+    my scalar $s = $x . ($x = "b" . $y); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    my array @l = ($x, ($x = "c" . $y)); $out = $out . "[" . join(",", @l) . "]";
+    $x = "a" . $y;
+    my scalar $r = [$x, $x = "d" . $y]; $out = $out . "[" . join(",", @{$r}) . "]";
+    $x = "a" . $y;
+    $r = {"p" => $x, "q" => ($x = "e" . $y)}; $out = $out . "[" . $r->{"p"} . "," . $r->{"q"} . "]";
+    $x = "a" . $y;
+    $s = $x eq ($x = "f" . $y); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = $x cmp ($x = "g" . $y); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = $x x length($x = "hh"); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = $x . mk($x = "i" . $y); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = join("|", $x, ($x = "j" . $y), $x); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = $x lt ($x = "k" . $y); $out = $out . "[" . $s . "]";
+    my scalar $n = 5 + length($y);
+    $s = $n + ($n = 100 + length($y)); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    $s = sprintf("%s%s", $x, ($x = "m" . $y)); $out = $out . "[" . $s . "]";
+    $x = "a" . $y;
+    @l = ($x, $x .= "zz", $x); $out = $out . "[" . join(",", @l) . "]";
+    $x = "a" . $y;
+    $s = $x . ($x .= "q"); $out = $out . "[" . $s . "]";
+    $x = [1, 2];
+    $s = scalar(@{$x}) . ($x = [3]); $out = $out . "[" . substr($s, 0, 7) . "]";
+    $x = "a" . $y;
+    $s = ($x = "n" . $y) . $x; $out = $out . "[" . $s . "]";
+    return $out;
+}
+func main() int { say(run("yy")); return 0; }

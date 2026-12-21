@@ -8,7 +8,9 @@
 # reassigns the storage it was read from. The trigger is
 #   call_*  an ordinary closure call in another operand,
 #   ov_*    an object whose "" / 0+ overload runs the code,
-#   tie_*   a tied scalar whose FETCH runs it.
+#   tie_*   a tied scalar whose FETCH runs it,
+#   inl_* / inln_*  an assignment written in another operand of the same
+#           statement, on a plain local (see the end of this file).
 # Every program whose victim is a `my` declaration is also written with that
 # declaration at file level (names starting with fl).
 # A missing hold shows only under AddressSanitizer: run.sh builds every
@@ -204,4 +206,25 @@ for mode in ('ov', 'tie', 'call'):
                 fsrc = src.replace(marker, decl + '\nfunc main() int {\n')
                 open(os.path.join(out, 'fl%s_%s.strada' % (mode, name)), 'w').write(fsrc + body)
                 total += 1
+# inl_* / inln_*: the trigger is an expression in the statement itself,
+# `(do { CLOBBER "value"; })`, and the victim is a plain local of main()
+# that nothing captures: only the statement's own operands can reassign it.
+# inl_ runs the statement inside `try`, inln_ in a program without any
+# `try` (the code generator takes different paths for the two).
+INL_SKIP = ('rx_dyn', 'spf_fmt')
+for (name, decl, clob, tv, stmt) in cases:
+    if '${m}' in stmt or 'each(' in stmt: continue
+    if any(('_%s_' % k) in ('_' + name + '_') for k in INL_SKIP): continue
+    inl = '(do { %s "%s"; })' % (clob, tv)
+    st2 = re.sub(r'\$m\b', lambda mo: inl, stmt)
+    head = HELP + 'func main() int {\n    ' + decl + '\n'
+    open(os.path.join(out, 'inl_%s.strada' % name), 'w').write(
+        head + '    try {\n    ' + st2 + '\n    } catch ($e) { say("caught: " . $e); }\n    say("done");\n    return 0;\n}\n')
+    total += 1
+    # 4-argument substr throws by design once the victim is replaced by a
+    # shorter string: only in the `try` variant
+    if name.startswith('s_sub4_'): continue
+    open(os.path.join(out, 'inln_%s.strada' % name), 'w').write(
+        head + '    ' + st2 + '\n    say("done");\n    return 0;\n}\n')
+    total += 1
 print(total)

@@ -611,7 +611,7 @@ func gen_assign_container(scalar $cg, scalar $node, int $want) void {
             my str $av_kind = "0";
             if ($want == 2) { $av_kind = "1"; }
             my str $av_ref = scalar_var_c_ref($cg, $avn, $avc);
-            if (hold_wanted($cg, $node) == 1 && hold_var_shared($cg, $avc, $av_ref) == 1) {
+            if (hold_wanted($cg, $node) == 1 && (($node->{"hold_lw"} + 0) == 1 || hold_var_shared($cg, $avc, $av_ref) == 1)) {
                 $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
                 emit($cg, "strada_hold_il(strada_autoviv_slot_ref_il((StradaValue **)&" . $av_ref . ", " . $av_kind . "))");
                 return;
@@ -10324,9 +10324,10 @@ func gen_expression(scalar $cg, scalar $expr) void {
             emit($cg, $cg->{"current_sort_a"});
         } elsif ($var_name eq "b" && $cg->{"in_sort_block"}) {
             emit($cg, $cg->{"current_sort_b"});
-        } elsif (!$expr->{"no_hold"} && hold_wanted($cg, $expr) == 1 && is_unboxed_int($cg, $c_var_name) == 0 && is_unboxed_num($cg, $c_var_name) == 0 && hold_var_shared($cg, $c_var_name, scalar_var_c_ref($cg, $var_name, $c_var_name)) == 1) {
-            # A variable other code can assign (captured, or the global $_):
-            # its value is kept for the statement.
+        } elsif (!$expr->{"no_hold"} && hold_wanted($cg, $expr) == 1 && is_unboxed_int($cg, $c_var_name) == 0 && is_unboxed_num($cg, $c_var_name) == 0 && (($expr->{"hold_lw"} + 0) == 1 || hold_var_shared($cg, $c_var_name, scalar_var_c_ref($cg, $var_name, $c_var_name)) == 1)) {
+            # A variable other code can assign (captured, or the global $_),
+            # or a local another operand of this expression assigns
+            # (hold_lw): its value is kept for the statement.
             $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
             emit($cg, "strada_hold_il(" . scalar_var_c_ref($cg, $var_name, $c_var_name) . ")");
         } else {
