@@ -1,4 +1,4 @@
-# EXPECT: n abcabc|xy y 2 n | n lt -1 n n local
+# EXPECT: n |xy y 2 n | n lt -1 n n local
 # VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
 # File-level `my` variables are C globals: any function of the file can
 # assign them. Two places read them as borrowed pointers without keeping the

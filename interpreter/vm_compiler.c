@@ -586,6 +586,9 @@ typedef struct {
     void *scope_nodes[VM_MAX_GOTO_SCOPE];
     int scope_saved_lc[VM_MAX_GOTO_SCOPE];
     int scope_depth;
+    StradaValue *lr_body;     /* this function's body and parameters (vm_lr_name_shared) */
+    StradaValue *lr_params;
+    int lr_depth;             /* hidden locals in use by late-read operand lists (vm_late_read) */
 } CompCtx;
 
 static inline void ctx_push_scope(CompCtx *ctx, void *scope_node, int saved_lc) {
@@ -2745,7 +2748,7 @@ static void compile_empty_list_as_array(CompCtx *ctx, StradaValue *n) {
     compile_empty_list_as(ctx, n, 0);
 }
 
-static void compile_array_init_expr(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
+static void compile_array_init_expr_inner(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
     int init_type = (init && !STRADA_IS_TAGGED_INT(init)) ? (int)ast_int(init, "type") : 0;
     if (init_type == NI_READLINE && compile_readline_list(ctx, init)) return;
     if (init_type == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, init);   /* flags `A // ()` */
@@ -2892,7 +2895,7 @@ static int compile_readline_list(CompCtx *ctx, StradaValue *init) {
     return 1;
 }
 
-static void compile_hash_init_expr(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
+static void compile_hash_init_expr_inner(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
     if (init && !STRADA_IS_TAGGED_INT(init) && (int)ast_int(init, "type") != 0) {
         init = ast_deref(init);
         int init_type = (int)ast_int(init, "type");
@@ -2959,6 +2962,22 @@ static void compile_hash_init_expr(CompCtx *ctx, StradaValue *node, StradaValue 
         vm_chunk_emit(ctx->chunk, OP_NEW_HASH);
         vm_chunk_emit_u32(ctx->chunk, cap > 0 ? (uint32_t)cap : 4);
     }
+}
+
+/* an initializer list is walked by these, not by compile_expr: its
+ * operands get their late reads here */
+typedef struct VMLrState VMLrState;
+static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node);
+static void vm_lr_end(CompCtx *ctx, VMLrState *st);
+static void compile_array_init_expr(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
+    VMLrState *lrs = vm_lr_begin(ctx, init);
+    compile_array_init_expr_inner(ctx, node, init, shallow_copy);
+    vm_lr_end(ctx, lrs);
+}
+static void compile_hash_init_expr(CompCtx *ctx, StradaValue *node, StradaValue *init, int shallow_copy) {
+    VMLrState *lrs = vm_lr_begin(ctx, init);
+    compile_hash_init_expr_inner(ctx, node, init, shallow_copy);
+    vm_lr_end(ctx, lrs);
 }
 
 static void compile_assign_var_rhs(CompCtx *ctx, char sigil, StradaValue *value) {
@@ -4395,6 +4414,466 @@ static int vm_node_is_container(StradaValue *n) {
     return sg && (sg[0] == '@' || sg[0] == '%');
 }
 
+/* ===== Late operand read =====
+ * Perl reads an operand that is a variable or an element when the operator
+ * runs, not where it is written: `$x . f()` with f assigning $x gives the
+ * new value, and so do `$a[0] + f()`, `($h{k}, f())` and `g($x, f())`. The
+ * stack machine reads an operand when it is compiled, so for an operator,
+ * call or list literal that has such an operand in front of one with
+ * effects, every other operand up to the last one with effects is
+ * evaluated first, in order, into a hidden local, and stands in the
+ * operand list as that local. The element's own subscripts are evaluated
+ * where they are written, the same way. Nothing changes for an operand
+ * list without that shape. (Compiled code: ord_auto_ops / ord_hoist in
+ * CodeGen.strada.) */
+#define VM_LR_MAX 64
+typedef struct {
+    StradaValue *owner;      /* the hash node that holds the operand, or NULL */
+    const char *key;         /* its field */
+    StradaArray *arr;        /* or the array that holds it */
+    size_t idx;
+    StradaValue *orig;       /* the operand, while a stand-in is in its place */
+    StradaValue *synth;
+    int list;                /* 1: a list consumer reads this operand */
+} VMLrOp;
+
+static StradaValue *vm_lr_get(VMLrOp *o) {
+    if (o->arr) return o->idx < o->arr->size ? o->arr->elements[o->arr->head + o->idx] : NULL;
+    StradaValue *h = ast_deref(o->owner);
+    if (!h || STRADA_IS_TAGGED_INT(h) || h->type != STRADA_HASH) return NULL;
+    return strada_hash_get(h->value.hv, o->key);
+}
+
+static void vm_lr_swap_in(VMLrOp *o, StradaValue *synth) {
+    o->orig = vm_lr_get(o);
+    o->synth = synth;
+    if (o->arr) {
+        o->arr->elements[o->arr->head + o->idx] = synth;
+    } else {
+        strada_incref(o->orig);
+        strada_hash_set(ast_deref(o->owner)->value.hv, o->key, synth);
+    }
+}
+
+static void vm_lr_swap_out(VMLrOp *o) {
+    if (!o->synth) return;
+    if (o->arr) {
+        o->arr->elements[o->arr->head + o->idx] = o->orig;
+    } else {
+        strada_hash_set(ast_deref(o->owner)->value.hv, o->key, o->orig);
+        strada_decref(o->orig);
+    }
+    strada_decref(o->synth);
+    o->synth = NULL;
+}
+
+static int vm_lr_is_const(StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 1;
+    int t = (int)ast_int(n, "type");
+    return t == NI_INT_LITERAL || t == NI_NUM_LITERAL || t == NI_STR_LITERAL || t == NI_UNDEF;
+}
+
+/* the variable at the bottom of $a[i] / $h{k}{j} / $r->[i]{k}, or NULL */
+static StradaValue *vm_lr_root(StradaValue *n) {
+    for (int guard = 0; guard < 64; guard++) {
+        n = ast_deref(n);
+        if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return NULL;
+        int t = (int)ast_int(n, "type");
+        if (t == NI_VARIABLE) return n;
+        if (t == NI_SUBSCRIPT) n = ast_get(n, "array");
+        else if (t == NI_HASH_ACCESS) n = ast_get(n, "hash");
+        else if (t == NI_DEREF_ARRAY || t == NI_DEREF_HASH) n = ast_get(n, "ref");
+        else return NULL;
+    }
+    return NULL;
+}
+
+/* 1 a scalar variable, 2 an element of a variable, 0 anything else */
+static int vm_lr_late_form(StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    int t = (int)ast_int(n, "type");
+    if (t == NI_VARIABLE) {
+        const char *sg = ast_str(n, "sigil");
+        return (!sg[0] || sg[0] == '$') ? 1 : 0;
+    }
+    if (t != NI_SUBSCRIPT && t != NI_HASH_ACCESS && t != NI_DEREF_ARRAY && t != NI_DEREF_HASH) return 0;
+    return vm_lr_root(n) ? 2 : 0;
+}
+
+/* Does any text under n name `name` as an identifier? (Variable nodes,
+ * regex and replacement text, __C__ code: every string of the subtree.) */
+static int vm_lr_mentions(StradaValue *n, const char *name, int depth) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n)) return 0;
+    if (depth > 200) return 1;
+    if (n->type == STRADA_STR) return vm_code_names_ident(n->value.pv, name);
+    if (n->type == STRADA_ARRAY) {
+        StradaArray *av = n->value.av;
+        for (size_t i = 0; av && i < av->size; i++)
+            if (vm_lr_mentions(av->elements[av->head + i], name, depth + 1)) return 1;
+        return 0;
+    }
+    if (n->type != STRADA_HASH || !n->value.hv) return 0;
+    StradaHash *hv = n->value.hv;
+    for (size_t i = 0; i < hv->next_slot; i++)
+        if (hv->entries[i].key && vm_lr_mentions(hv->entries[i].value, name, depth + 1)) return 1;
+    return 0;
+}
+
+/* Can code outside the running expression reach the local `name`? Only
+ * through one of the forms ast_may_box_locals looks for (a closure, a
+ * reference, a sort block, tie) that names it. */
+static int vm_lr_name_shared(StradaValue *n, const char *name, int depth) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n)) return 0;
+    if (depth > 200) return 1;
+    if (n->type == STRADA_ARRAY) {
+        StradaArray *av = n->value.av;
+        for (size_t i = 0; av && i < av->size; i++)
+            if (vm_lr_name_shared(av->elements[av->head + i], name, depth + 1)) return 1;
+        return 0;
+    }
+    if (n->type != STRADA_HASH || !n->value.hv) return 0;
+    int type = (int)ast_int(n, "type");
+    int boxes = (type == NI_ANON_FUNC || type == NI_ASYNC_FUNC || type == NI_REF || type == NI_SORT);
+    if (type == NI_UNARY_OP) {
+        const char *op = ast_str(n, "op");
+        if (op && op[0] == '\\') boxes = 1;
+    } else if (type == NI_CALL) {
+        const char *cn = ast_str(n, "name");
+        if (cn && (strcmp(cn, "tie") == 0 || strcmp(cn, "refto") == 0)) boxes = 1;
+    }
+    if (boxes) return vm_lr_mentions(n, name, depth + 1);
+    StradaHash *hv = n->value.hv;
+    for (size_t i = 0; i < hv->next_slot; i++)
+        if (hv->entries[i].key && vm_lr_name_shared(hv->entries[i].value, name, depth + 1)) return 1;
+    return 0;
+}
+
+/* A scalar variable only the running expression itself can write: a local
+ * slot of a named function that no closure, reference, sort block or tie
+ * names. */
+static int vm_lr_var_private(CompCtx *ctx, StradaValue *var) {
+    const char *name = ast_str(var, "name");
+    if (find_local_var_slot(ctx, var) < 0 || ctx->is_closure) return 0;
+    if (!ctx->may_box_locals) return 1;
+    if (!ctx->lr_body) return 0;
+    return !vm_lr_name_shared(ctx->lr_body, name, 0) && !vm_lr_name_shared(ctx->lr_params, name, 0);
+}
+
+/* Can code in the operands behind position `from` change scalar variable
+ * `var`? A private local can only be written by the expression itself. */
+static int vm_lr_var_at_risk(CompCtx *ctx, StradaValue *var, VMLrOp *ops, int n, int from) {
+    const char *name = ast_str(var, "name");
+    if (!vm_lr_var_private(ctx, var)) return 1;
+    for (int i = from; i < n; i++)
+        if (vm_node_writes_var(vm_lr_get(&ops[i]), name, 0)) return 1;
+    return 0;
+}
+
+static StradaValue *vm_lr_var_node(const char *name, char sigil) {
+    StradaValue *h = strada_new_hash();
+    char sg[2] = { sigil, 0 };
+    strada_hash_set_take(h->value.hv, "type", strada_new_int(NI_VARIABLE));
+    strada_hash_set_take(h->value.hv, "name", strada_new_str(name));
+    strada_hash_set_take(h->value.hv, "sigil", strada_new_str(sg));
+    return h;
+}
+
+static int ctx_expr_is_int(CompCtx *ctx, StradaValue *node);
+
+/* Evaluate the operand in *o now, into a new hidden local, and leave that
+ * local in its place. */
+static void vm_lr_hoist(CompCtx *ctx, VMLrOp *o) {
+    StradaValue *op = vm_lr_get(o);
+    char nm[32];
+    int as_list = o->list && vm_arg_list_cap(ctx, op) != 0;
+    snprintf(nm, sizeof(nm), as_list ? "__lra%d" : "__lr%d", ctx->lr_depth++);
+    if (as_list) {
+        /* the operand's items, as the list consumer would have taken them */
+        StradaValue *ln = strada_new_hash();
+        StradaValue *el = strada_new_array();
+        strada_array_push(el->value.av, op);
+        strada_hash_set_take(ln->value.hv, "type", strada_new_int(NI_ANON_ARRAY));
+        strada_hash_set_take(ln->value.hv, "elements", el);
+        strada_hash_set_take(ln->value.hv, "element_count", strada_new_int(1));
+        strada_hash_set_take(ln->value.hv, "is_list", strada_new_int(1));
+        compile_expr(ctx, ln);
+        strada_decref(ln);
+        int slot = ctx_get_or_add_local(ctx, nm, '@');
+        emit_reset_store_local(ctx, slot);
+        vm_lr_swap_in(o, vm_lr_var_node(nm, '@'));
+        return;
+    }
+    int is_int = ctx_expr_is_int(ctx, op);
+    compile_expr(ctx, op);
+    int slot = ctx_get_or_add_local(ctx, nm, '$');
+    if (slot >= 0 && slot < 256) ctx->local_types[slot] = is_int ? 1 : 0;
+    emit_reset_store_local(ctx, slot);
+    vm_lr_swap_in(o, vm_lr_var_node(nm, '$'));
+}
+
+/* builtins whose arguments are not all plain values evaluated once */
+static int vm_lr_skip_builtin(const char *nm, int argc) {
+    static const char *const skip[] = {
+        "pop", "shift", "splice", "delete", "exists", "defined", "chomp", "chop", "each", "keys",
+        "values", "tie", "tied", "untie", "undef", "scalar", "map", "grep", "sort", "nsort",
+        "weaken", "isweak", "reserve", "array_reserve", "lock_keys", "wantarray", "refcount",
+        "int_ptr", "num_ptr", "free", "release", "local", "reverse", "__strong_copy", "deref_set",
+        "bless", "die", NULL };
+    const char *cn = nm;
+    if (strncmp(nm, "core::", 6) == 0 || strncmp(nm, "sys::", 5) == 0) cn = strchr(nm, ':') + 2;
+    for (int i = 0; skip[i]; i++) if (strcmp(cn, skip[i]) == 0) return 1;
+    if (strcmp(cn, "substr") == 0 && argc >= 4) return 1;
+    return 0;
+}
+
+/* builtins that take a list after their first `skip` arguments; -1: every
+ * argument is one value */
+static int vm_lr_builtin_list_from(const char *nm) {
+    if (strcmp(nm, "push") == 0 || strcmp(nm, "unshift") == 0) return 1;
+    if (strcmp(nm, "join") == 0 || strcmp(nm, "sprintf") == 0 || strcmp(nm, "pack") == 0
+        || strcmp(nm, "core::sprintf") == 0 || strcmp(nm, "core::pack") == 0) return 1;
+    if (strcmp(nm, "printf") == 0) return 1;
+    if (strcmp(nm, "print") == 0 || strcmp(nm, "say") == 0) return 0;
+    return -1;
+}
+
+static int vm_lr_add(VMLrOp *ops, int n, StradaValue *owner, const char *key, StradaArray *arr, size_t idx, int list) {
+    if (n >= VM_LR_MAX) return n + 1;
+    memset(&ops[n], 0, sizeof(ops[n]));
+    ops[n].owner = owner; ops[n].key = key; ops[n].arr = arr; ops[n].idx = idx; ops[n].list = list;
+    return n + 1;
+}
+
+/* the leaves of a chain of `.`, as operands */
+static int vm_lr_concat_leaves(StradaValue *node, VMLrOp *ops, int n, int depth) {
+    static const char *const sides[2] = { "left", "right" };
+    for (int s = 0; s < 2; s++) {
+        StradaValue *c = ast_deref(ast_get(node, sides[s]));
+        if (c && !STRADA_IS_TAGGED_INT(c) && c->type == STRADA_HASH && depth < 200
+            && (int)ast_int(c, "type") == NI_BINARY_OP && strcmp(ast_str(c, "op"), ".") == 0
+            && ast_int(c, "list_or_empty") == 0)
+            n = vm_lr_concat_leaves(c, ops, n, depth + 1);
+        else
+            n = vm_lr_add(ops, n, node, sides[s], NULL, 0, 0);
+        if (n > VM_LR_MAX) return n;
+    }
+    return n;
+}
+
+/* Collect the operands of node in the order they run. Returns the count,
+ * 0 when node is not an operator, call or list literal. */
+static int vm_lr_ops(CompCtx *ctx, StradaValue *node, VMLrOp *ops) {
+    int t = (int)ast_int(node, "type");
+    int n = 0;
+    if (t == NI_BINARY_OP) {
+        const char *op = ast_str(node, "op");
+        if (ast_int(node, "list_or_empty") == 1) return 0;
+        if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0 || strcmp(op, "//") == 0 || strcmp(op, "=~") == 0
+            || strcmp(op, "!~") == 0 || strcmp(op, "and") == 0 || strcmp(op, "or") == 0 || strcmp(op, "xor") == 0)
+            return 0;
+        if (strcmp(op, ".") == 0) return vm_lr_concat_leaves(node, ops, 0, 0);
+        /* (LIST) x N repeats a list: its left side is not one value */
+        if (strcmp(op, "x") == 0 && vm_arg_list_cap(ctx, ast_get(node, "left")) != 0) return 0;
+        n = vm_lr_add(ops, n, node, "left", NULL, 0, 0);
+        n = vm_lr_add(ops, n, node, "right", NULL, 0, 0);
+        return n;
+    }
+    if (t == NI_RANGE) {
+        n = vm_lr_add(ops, n, node, "start", NULL, 0, 0);
+        n = vm_lr_add(ops, n, node, "end", NULL, 0, 0);
+        return n;
+    }
+    StradaValue *list = NULL;
+    int from = 0, list_from = 0;
+    if (t == NI_CALL) {
+        const char *nm = ast_str(node, "name");
+        list = ast_deref(ast_get(node, "args"));
+        if (!nm[0] || !list || STRADA_IS_TAGGED_INT(list) || list->type != STRADA_ARRAY) return 0;
+        if (!ctx->prog || resolve_vm_func_idx(ctx, nm) < 0) {
+            if (vm_lr_skip_builtin(nm, (int)list->value.av->size)) return 0;
+            if (strcmp(nm, "push") == 0 || strcmp(nm, "unshift") == 0) from = 1;
+            list_from = vm_lr_builtin_list_from(nm);
+            if (list_from < 0) list_from = 1 << 30;
+        }
+    } else if (t == NI_METHOD_CALL || t == NI_DYN_METHOD_CALL) {
+        /* the receiver is the first operand: `$o->m(($o = X::new()))` calls
+         * m on the new object (Perl). A receiver that is not a variable or
+         * an element runs first, as before: nothing is done for the call. */
+        /* (the call is compiled from base_object) */
+        const char *rk = "base_object";
+        StradaValue *recv = ast_deref(ast_get(node, rk));
+        if (!recv || STRADA_IS_TAGGED_INT(recv) || recv->type != STRADA_HASH) { rk = "object"; recv = ast_deref(ast_get(node, rk)); }
+        if (!recv || STRADA_IS_TAGGED_INT(recv) || recv->type != STRADA_HASH) return 0;
+        if (!vm_lr_late_form(recv)) {
+            if (vm_node_has_effect(recv, 0)) return 0;
+        } else {
+            n = vm_lr_add(ops, n, node, rk, NULL, 0, 0);
+        }
+        list = ast_deref(ast_get(node, "args"));
+    } else if (t == NI_CLOSURE_CALL || t == NI_SUPER_CALL) {
+        list = ast_deref(ast_get(node, "args"));
+    } else if (t == NI_ANON_ARRAY) {
+        list = ast_deref(ast_get(node, "elements"));
+    } else if (t == NI_ANON_HASH) {
+        StradaValue *kx = ast_deref(ast_get(node, "key_exprs"));
+        StradaValue *vs = ast_deref(ast_get(node, "values"));
+        if (!vs || STRADA_IS_TAGGED_INT(vs) || vs->type != STRADA_ARRAY) return 0;
+        size_t cnt = vs->value.av->size;
+        for (size_t i = 0; i < cnt; i++) {
+            if (kx && !STRADA_IS_TAGGED_INT(kx) && kx->type == STRADA_ARRAY && i < kx->value.av->size) {
+                StradaValue *k = ast_deref(strada_array_get(kx->value.av, i));
+                if (k && !STRADA_IS_TAGGED_INT(k) && k->type == STRADA_HASH)
+                    n = vm_lr_add(ops, n, NULL, NULL, kx->value.av, i, 0);
+            }
+            n = vm_lr_add(ops, n, NULL, NULL, vs->value.av, i, 0);
+            if (n > VM_LR_MAX) return n;
+        }
+        return n;
+    } else {
+        return 0;
+    }
+    if (!list || STRADA_IS_TAGGED_INT(list) || list->type != STRADA_ARRAY) return 0;
+    size_t cnt = list->value.av->size;
+    if (t == NI_METHOD_CALL || t == NI_DYN_METHOD_CALL || t == NI_CLOSURE_CALL || t == NI_SUPER_CALL || t == NI_ANON_ARRAY)
+        list_from = 0;
+    for (size_t i = (size_t)from; i < cnt; i++) {
+        n = vm_lr_add(ops, n, NULL, NULL, list->value.av, i, (int)i >= list_from ? 1 : 0);
+        if (n > VM_LR_MAX) return n;
+    }
+    return n;
+}
+
+struct VMLrState {
+    VMLrOp ops[VM_LR_MAX];
+    VMLrOp subs[VM_LR_MAX];
+    int n, nsub, saved_depth;
+    StradaValue *node;
+};
+
+static int is_shortcircuit_assign(const char *op);
+
+/* Prepare node's operand list for late reads: evaluate what must run first
+ * into hidden locals and put those in the operands' places. Returns the
+ * state to hand to vm_lr_end after node has been compiled, or NULL when
+ * node needs nothing (the usual case). */
+static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node) {
+    node = ast_deref(node);
+    if (!node || STRADA_IS_TAGGED_INT(node) || node->type != STRADA_HASH) return NULL;
+    if (ast_int(node, "lr_busy") != 0) return NULL;
+    int t = (int)ast_int(node, "type");
+    if (t == NI_ASSIGN) {
+        /* `$x OP= E` with effects in E: E runs before $x is read */
+        const char *op = ast_str(node, "op");
+        StradaValue *tg = ast_deref(ast_get(node, "target"));
+        if (!op[0] || strcmp(op, "=") == 0 || is_shortcircuit_assign(op)) return NULL;
+        if (!tg || STRADA_IS_TAGGED_INT(tg) || tg->type != STRADA_HASH) return NULL;
+        int tt = (int)ast_int(tg, "type");
+        const char *sg = ast_str(tg, "sigil");
+        if ((tt != NI_VARIABLE && tt != NI_DEREF_SCALAR) || (sg[0] && sg[0] != '$')) return NULL;
+        if (!vm_node_has_effect(ast_get(node, "value"), 0)) return NULL;
+        /* a target nothing but this statement can write is the same before and after E */
+        if (tt == NI_VARIABLE && vm_lr_var_private(ctx, tg)
+            && !vm_node_writes_var(ast_get(node, "value"), ast_str(tg, "name"), 0)) return NULL;
+        VMLrState *st = malloc(sizeof(*st));
+        if (!st) return NULL;
+        st->node = node;
+        st->saved_depth = ctx->lr_depth;
+        memset(&st->ops[0], 0, sizeof(st->ops[0]));
+        st->ops[0].owner = node; st->ops[0].key = "value";
+        st->n = 1; st->nsub = 0;
+        vm_lr_hoist(ctx, &st->ops[0]);
+        strada_hash_set(node->value.hv, "lr_busy", STRADA_MAKE_TAGGED_INT(1));
+        return st;
+    }
+    if (t != NI_BINARY_OP && t != NI_RANGE && t != NI_CALL && t != NI_METHOD_CALL && t != NI_DYN_METHOD_CALL
+        && t != NI_CLOSURE_CALL && t != NI_SUPER_CALL && t != NI_ANON_ARRAY && t != NI_ANON_HASH) return NULL;
+    /* the scan works on the stack (vm_lr_add clears each entry it fills);
+     * the state is allocated only when something is hoisted: this runs for
+     * every operator, call and list of a program */
+    VMLrOp scan[VM_LR_MAX];
+    VMLrState *st = NULL;
+    VMLrOp *ops = scan;
+    int n = vm_lr_ops(ctx, node, ops);
+    if (n < 2 || n > VM_LR_MAX) return NULL;
+    /* cheap first: an operand that could be read late, not in last place */
+    int first = -1;
+    for (int i = 0; i < n - 1; i++)
+        if (vm_lr_late_form(vm_lr_get(&ops[i]))) { first = i; break; }
+    if (first < 0) return NULL;
+    int last = -1;
+    for (int i = n - 1; i > first; i--)
+        if (vm_node_has_effect(vm_lr_get(&ops[i]), 0)) { last = i; break; }
+    if (last < 0) return NULL;
+    /* is there an operand in front of `last` whose late read can differ? */
+    uint8_t late[VM_LR_MAX];
+    int any = 0;
+    for (int i = 0; i < last; i++) {
+        StradaValue *o = ast_deref(vm_lr_get(&ops[i]));
+        int lf = vm_lr_late_form(o);
+        late[i] = 0;
+        if (lf == 1) late[i] = vm_lr_var_at_risk(ctx, o, ops, n, i + 1) ? 1 : 2;   /* 2: stays as it is */
+        else if (lf == 2) late[i] = 1;
+        if (late[i] == 1) any = 1;
+    }
+    if (!any) return NULL;
+    st = malloc(sizeof(*st));
+    if (!st) return NULL;
+    memcpy(st->ops, scan, (size_t)n * sizeof(VMLrOp));
+    ops = st->ops;
+    st->node = node;
+    st->n = last + 1;
+    st->nsub = 0;
+    st->saved_depth = ctx->lr_depth;
+    for (int i = 0; i <= last; i++) {
+        StradaValue *o = ast_deref(vm_lr_get(&ops[i]));
+        if (vm_lr_is_const(o)) continue;
+        if (i < last && late[i] == 2) continue;
+        if (i < last && late[i] == 1) {
+            /* the element's subscripts run here; the element is read later */
+            StradaValue *e = o;
+            for (int guard = 0; guard < 64 && e; guard++) {
+                int et = (int)ast_int(e, "type");
+                const char *sk = NULL, *nk = NULL;
+                if (et == NI_SUBSCRIPT) { sk = "index"; nk = "array"; }
+                else if (et == NI_HASH_ACCESS) { sk = "key"; nk = "hash"; }
+                else if (et == NI_DEREF_ARRAY) { sk = "index"; nk = "ref"; }
+                else if (et == NI_DEREF_HASH) { sk = "key"; nk = "ref"; }
+                else break;
+                StradaValue *sub = ast_deref(ast_get(e, sk));
+                if (sub && !vm_lr_is_const(sub) && st->nsub < VM_LR_MAX) {
+                    int keep = 0;
+                    if (vm_lr_late_form(sub) == 1 && !vm_lr_var_at_risk(ctx, sub, ops, n, i + 1)) keep = 1;
+                    if (!keep) {
+                        VMLrOp *so = &st->subs[st->nsub++];
+                        memset(so, 0, sizeof(*so));
+                        so->owner = e; so->key = sk;
+                        vm_lr_hoist(ctx, so);
+                    }
+                }
+                e = ast_deref(ast_get(e, nk));
+                if (!e || STRADA_IS_TAGGED_INT(e) || e->type != STRADA_HASH) break;
+            }
+            continue;
+        }
+        vm_lr_hoist(ctx, &ops[i]);
+    }
+    strada_hash_set(node->value.hv, "lr_busy", STRADA_MAKE_TAGGED_INT(1));
+    return st;
+}
+
+static void vm_lr_end(CompCtx *ctx, VMLrState *st) {
+    if (!st) return;
+    strada_hash_set(st->node->value.hv, "lr_busy", STRADA_MAKE_TAGGED_INT(0));
+    for (int i = 0; i < st->n; i++) vm_lr_swap_out(&st->ops[i]);
+    for (int i = 0; i < st->nsub; i++) vm_lr_swap_out(&st->subs[i]);
+    ctx->lr_depth = st->saved_depth;
+    free(st);
+}
+
 static void compile_expr(CompCtx *ctx, StradaValue *node) {
     if (!node || STRADA_IS_TAGGED_INT(node)) {
         vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
@@ -4404,6 +4883,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
     if (!node || STRADA_IS_TAGGED_INT(node)) {
         vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
         return;
+    }
+    if (node->type == STRADA_HASH && ast_int(node, "uc_busy") == 0) {
+        VMLrState *lrs = vm_lr_begin(ctx, node);
+        if (lrs) {
+            compile_expr(ctx, node);
+            vm_lr_end(ctx, lrs);
+            return;
+        }
     }
 
     /* The result of a call to a user function, method or closure is read by
@@ -5321,6 +5808,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         inner.chunk->fixed_param_count = fixed_params;
         inner.may_box_locals = ast_may_box_locals(body, 0) || ast_may_box_locals(params, 0);
+        inner.lr_body = body; inner.lr_params = params;
         emit_param_defaults(&inner, params, param_count, 0, inner_func_idx);
         /* `int` parameters are converted once at entry, like named functions */
         for (int i = 0; i < param_count; i++) {
@@ -7830,6 +8318,33 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 compile_idx_expr(ctx, idx_node, is_hash);
                 emit_reset_store_local(ctx, k_slot);
 
+                /* A right side with effects runs before the element is
+                 * read (Perl: the target is the element itself, so
+                 * `$h{n} += f()` adds to what f left there). The update is
+                 * dropped when f removed the element, or moved or refilled
+                 * the container's elements (BUILTIN_ELEM_KEEPS; compiled:
+                 * strada_av_elem_keeps). Not in a program with tie, where
+                 * the element is read first, as before. */
+                int late = vm_node_has_effect(value, 0) && !g_vm_uses_tie;
+                int s_slot = -1, r_slot = -1;
+                if (late) {
+                    char sbuf[32], rbuf[32];
+                    snprintf(sbuf, sizeof(sbuf), "__asg_s%d", d);
+                    snprintf(rbuf, sizeof(rbuf), "__asg_r%d", d);
+                    s_slot = ctx_get_or_add_local(ctx, sbuf, '$');
+                    r_slot = ctx_get_or_add_local(ctx, rbuf, '$');
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_ELEM_STATE);
+                    vm_chunk_emit(ctx->chunk, 2);
+                    emit_reset_store_local(ctx, s_slot);
+                    compile_expr(ctx, value);
+                    emit_reset_store_local(ctx, r_slot);
+                }
+
                 /* Fetch current element */
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
@@ -7837,70 +8352,31 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_GET : OP_ARRAY_GET);
 
-                /* A right side with effects may reassign the container
-                 * (`@a = LIST`): the update was computed from an element
-                 * that is gone, and is dropped (Perl). Note the container's
-                 * assignment count before and after. */
-                int stamp_chk = vm_node_has_effect(value, 0);
-                int s_slot = -1;
-                /* ... or delete or replace just that element: same rule (the
-                 * compiled strada_hv_elem_is / strada_av_elem_is). Not in a
-                 * program with tie: the second read would be a FETCH. */
-                int same_chk = stamp_chk && !g_vm_uses_tie;
-                int o_slot = -1;
-                if (same_chk) {
-                    char obuf[32];
-                    snprintf(obuf, sizeof(obuf), "__asg_o%d", d);
-                    o_slot = ctx_get_or_add_local(ctx, obuf, '$');
-                    vm_chunk_emit(ctx->chunk, OP_DUP);
-                    emit_reset_store_local(ctx, o_slot);
-                }
-                if (stamp_chk) {
-                    char sbuf[32];
-                    snprintf(sbuf, sizeof(sbuf), "__asg_s%d", d);
-                    s_slot = ctx_get_or_add_local(ctx, sbuf, '$');
-                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
-                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
-                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONT_STAMP);
-                    vm_chunk_emit(ctx->chunk, 1);
-                    emit_reset_store_local(ctx, s_slot);
-                }
-
                 /* Evaluate RHS once and apply compound op */
-                compile_expr(ctx, value);
+                if (late) {
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                } else {
+                    compile_expr(ctx, value);
+                }
                 int cop = compound_op_to_opcode(op);
                 if (cop >= 0) vm_chunk_emit(ctx->chunk, (uint8_t)cop);
 
                 emit_reset_store_local(ctx, v_slot);
 
                 size_t skip_store = 0;
-                if (stamp_chk) {
-                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
-                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
-                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONT_STAMP);
-                    vm_chunk_emit(ctx->chunk, 1);
-                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)s_slot);
-                    vm_chunk_emit(ctx->chunk, OP_EQ);
-                    vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
-                    skip_store = emit_patch_u16(ctx);
-                }
-                size_t skip_store2 = 0;
-                if (same_chk) {
+                if (late) {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
-                    vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_GET : OP_ARRAY_GET);
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
-                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)o_slot);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)s_slot);
                     vm_chunk_emit(ctx->chunk, OP_BUILTIN);
-                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_VAL_SAME);
-                    vm_chunk_emit(ctx->chunk, 2);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_ELEM_KEEPS);
+                    vm_chunk_emit(ctx->chunk, 3);
                     vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
-                    skip_store2 = emit_patch_u16(ctx);
+                    skip_store = emit_patch_u16(ctx);
                 }
 
                 /* Store back into container[key/idx] */
@@ -7911,8 +8387,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_SET : OP_ARRAY_SET);
-                if (stamp_chk) patch_u16(ctx, skip_store, (uint16_t)ctx->chunk->code_len);
-                if (same_chk) patch_u16(ctx, skip_store2, (uint16_t)ctx->chunk->code_len);
+                if (late) patch_u16(ctx, skip_store, (uint16_t)ctx->chunk->code_len);
 
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
@@ -9399,6 +9874,18 @@ static int is_self_unit_step(StradaValue *value, const char *vname, char vsigil,
 }
 
 static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
+    {
+        /* (late operand reads: see vm_lr_begin) */
+        StradaValue *lrn = ast_deref(expr);
+        if (lrn && !STRADA_IS_TAGGED_INT(lrn) && lrn->type == STRADA_HASH) {
+            VMLrState *lrs = vm_lr_begin(ctx, lrn);
+            if (lrs) {
+                compile_void_expr(ctx, expr);
+                vm_lr_end(ctx, lrs);
+                return;
+            }
+        }
+    }
     expr = ast_deref(expr);
     if (expr && !STRADA_IS_TAGGED_INT(expr)) {
         int etype = (int)ast_int(expr, "type");
@@ -11643,6 +12130,7 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
         fn_body = NULL;
     }
     ctx.may_box_locals = ast_may_box_locals(fn_body, 0) || ast_may_box_locals(params, 0);
+    ctx.lr_body = fn_body; ctx.lr_params = params;
     prescan_vm_labels(&ctx, fn_body, 0, 0);
     if (fn_body) compile_block(&ctx, fn_body);
 

@@ -693,6 +693,11 @@ enum {
     BUILTIN_VAL_SAME,     /* (a, b): 1 when both are the same value object (or both undef):
                            * the element a compound assignment read is still the one in
                            * the slot after its right side ran (not deleted, not replaced) */
+    BUILTIN_ELEM_STATE,   /* (container, key): (assign_gen << 1) | exists, taken before the right
+                           * side of a compound assignment with effects runs */
+    BUILTIN_ELEM_KEEPS,   /* (container, key, state): 1 when the update still has an element to
+                           * go to: the container's elements were not moved or refilled, and an
+                           * element that existed still does */
 };
 
 /* Heap object type tag */
@@ -937,7 +942,7 @@ struct VMArray {
     int cap;
     uint32_t class_id;
     uint32_t class_prog_id;
-    uint32_t assign_gen; /* whole-array assignments so far (BUILTIN_CONT_STAMP) */
+    uint32_t assign_gen; /* whole-array assignments, shifts, unshifts and splices so far (BUILTIN_ELEM_STATE) */
     uint32_t d_ptag;     /* vm_dz: a tag of the container this array was last stored into
                           * (vm_dz_ptag; in what was padding). Meaningful only while d_own > 0 */
     VMValue tied_obj;   /* TIEARRAY implementation object (0/undef = untied) */

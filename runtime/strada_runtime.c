@@ -4660,6 +4660,7 @@ StradaValue* strada_array_pop(StradaArray *av) {
 
 StradaValue* strada_array_shift(StradaArray *av) {
     if (!av || av->size == 0) return strada_new_undef();
+    av->move_gen++;
     ELEM_REF_MOVED(av, 0, 1, 0);
     StradaValue *result = av->elements[av->head];
     av->elements[av->head] = NULL;
@@ -4671,6 +4672,7 @@ StradaValue* strada_array_shift(StradaArray *av) {
 void strada_array_unshift(StradaArray *av, StradaValue *sv) {
     if (!av || STRADA_AV_DYING(av)) return;
     strada_mark_if_self_ref_av(av, sv);
+    av->move_gen++;
     ELEM_REF_MOVED(av, 0, 0, 1);
 
     if (av->head > 0) {
@@ -29737,6 +29739,61 @@ int strada_hv_elem_is_sv(StradaValue *hv_sv, StradaValue *key, StradaValue *old)
     StradaValue *cur = strada_hash_exists_sv(hv, key) ? strada_hash_get_sv(hv, key) : NULL;
     return cur == old || (elem_undefish(cur) && elem_undefish(old));
 }
+/* Compound assignment whose right side runs code (`$a[0] += f()`). Perl's
+ * target is the element itself: an assignment to it by f is seen (the
+ * update adds to the new value), and an update to an element f removed
+ * goes nowhere. Here the element is read after f has run, and the update
+ * is dropped when the element was there and is gone, or when f moved the
+ * container's elements (shift, unshift, splice) or refilled it (`@a =
+ * LIST`). The state taken before f: (move_gen << 1) | exists. Anything
+ * that is not a plain container always keeps the update. */
+static inline StradaValue *elem_state_cont(StradaValue *sv, StradaType want) {
+    StradaValue *c = cont_inner_fwd(sv);
+    if (!c || STRADA_IS_TAGGED_INT(c) || c->type != want || (c->meta && c->meta->is_tied)) return NULL;
+    return c;
+}
+uint64_t strada_av_elem_state(StradaValue *arr_sv, int64_t idx) {
+    StradaValue *c = elem_state_cont(arr_sv, STRADA_ARRAY);
+    StradaArray *av = c ? c->value.av : NULL;
+    if (!av) return 1;
+    if (idx < 0) idx += (int64_t)av->size;
+    return ((uint64_t)av->move_gen << 1) | ((idx >= 0 && (size_t)idx < av->size) ? 1 : 0);
+}
+int strada_av_elem_keeps(StradaValue *arr_sv, int64_t idx, uint64_t st) {
+    StradaValue *c = elem_state_cont(arr_sv, STRADA_ARRAY);
+    StradaArray *av = c ? c->value.av : NULL;
+    if (!av) return 1;
+    if ((uint32_t)(st >> 1) != av->move_gen) return 0;
+    if (!(st & 1)) return 1;
+    if (idx < 0) idx += (int64_t)av->size;
+    return idx >= 0 && (size_t)idx < av->size;
+}
+uint64_t strada_hv_elem_state_sv(StradaValue *hv_sv, StradaValue *key) {
+    StradaValue *c = elem_state_cont(hv_sv, STRADA_HASH);
+    StradaHash *hv = c ? c->value.hv : NULL;
+    if (!hv) return 1;
+    return ((uint64_t)hv->move_gen << 1) | (strada_hash_exists_sv(hv, key) ? 1 : 0);
+}
+int strada_hv_elem_keeps_sv(StradaValue *hv_sv, StradaValue *key, uint64_t st) {
+    StradaValue *c = elem_state_cont(hv_sv, STRADA_HASH);
+    StradaHash *hv = c ? c->value.hv : NULL;
+    if (!hv) return 1;
+    if ((uint32_t)(st >> 1) != hv->move_gen) return 0;
+    if (!(st & 1)) return 1;
+    return strada_hash_exists_sv(hv, key) ? 1 : 0;
+}
+uint64_t strada_hv_elem_state(StradaValue *hv_sv, const char *key, uint32_t len) {
+    StradaValue *k = strada_new_str_len(key, len);
+    uint64_t r = strada_hv_elem_state_sv(hv_sv, k);
+    strada_decref(k);
+    return r;
+}
+int strada_hv_elem_keeps(StradaValue *hv_sv, const char *key, uint32_t len, uint64_t st) {
+    StradaValue *k = strada_new_str_len(key, len);
+    int r = strada_hv_elem_keeps_sv(hv_sv, k, st);
+    strada_decref(k);
+    return r;
+}
 int strada_hv_elem_is(StradaValue *hv_sv, const char *key, uint32_t len, StradaValue *old) {
     StradaValue *k = strada_new_str_len(key, len);
     int r = strada_hv_elem_is_sv(hv_sv, k, old);
@@ -29790,6 +29847,7 @@ static int container_refill(StradaValue *old, StradaValue *nv) {
         StradaArray *oa = oi->value.av, *na = ni->value.av;
         if (!oa || !na || oa == na || STRADA_AV_DYING(oa)) { strada_decref(junk); return 0; }
         size_t n = oa->size;
+        oa->move_gen++;
         ELEM_REF_MOVED(oa, 0, n, 0);
         for (size_t i = 0; i < n; i++) {
             StradaValue *e = oa->elements[oa->head + i];
@@ -29805,6 +29863,7 @@ static int container_refill(StradaValue *old, StradaValue *nv) {
     } else {
         StradaHash *oh = oi->value.hv, *nh = ni->value.hv;
         if (!oh || !nh || oh == nh) { strada_decref(junk); return 0; }
+        oh->move_gen++;
         for (size_t i = 0; i < oh->next_slot; i++) {
             if (oh->entries[i].key && oh->entries[i].value) strada_array_push(junk->value.av, oh->entries[i].value);
         }
@@ -40172,6 +40231,7 @@ StradaValue* strada_array_splice_sv(StradaValue *arr_sv, int64_t offset, int64_t
     int64_t new_size = size - length + repl_count;
     int64_t diff = repl_count - length;
 
+    av->move_gen++;
     ELEM_REF_MOVED(av, (size_t)(offset - (int64_t)av->head), (size_t)length, (size_t)repl_count);
     /* Decref removed elements */
     for (int64_t i = 0; i < length; i++) {

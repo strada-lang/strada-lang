@@ -4169,3 +4169,45 @@ Evaluation order of an assignment `CONT[SUB] = VALUE` is VALUE, the chain
 naming CONT, SUB (Perl). `gen_assign_pre` handles the cases where order is
 observable; the inline store sites name `(value, index)` to `ord_open2`.
 
+### Late operand read (2026-12-21)
+
+Perl reads a variable or element operand when the operator runs. Both backends do now; the user-facing rule and the list of differences are in CLAUDE.md ("Tenth pass").
+
+**Compiled.** The ordering region is opened for every operator, call and list literal by the emitters themselves:
+
+```
+gen_expression(E)            E = `$gs . fS()`
+  ord_auto_open(E)           ops = ord_auto_ops(E) = [$gs, fS()]; ord_open(ops)
+  gen_expression(E)          (re-entered; E.ord_auto is set)
+    site: "StradaValue *__concat_l = " gen(left)  -> ord_hoist: late form, i < last: NOT hoisted, text stays
+          "StradaValue *__concat_r = " gen(right) -> ord_hoist: hoisted, emits "__o7_2"
+  ord_auto_close(E)          ({ StradaValue *__o7_2 = fS(); ({ StradaValue *__concat_l = gs; StradaValue *__concat_r = __o7_2; ... }); })
+```
+
+- `ord_hoist` looks for the operand's region up the region stack (an operand claimed by an enclosing region is generated inside regions the site opens itself; `ord_open` does not re-claim a node that already has an `ord_id`).
+- `ord_late_parts` gives the subscripts of a late element operand the region's id, the operand's slot and `ord_sub` = their depth in the chain; their temporaries are named `__o<id>_<slot>s<k>` and are appended to the slot's declarations, so `$a[ix()] . f()` is `({ int64_t __o3_1s1 = ix(); StradaValue *__o3_2 = f(); concat(a[__o3_1s1], __o3_2); })`. The type of the temporary is the type of the emitter the element's own code calls for the subscript.
+- `ord_reuse`: a hoisted operand keeps `ord_tmp` / `ord_tmp_id` / `ord_tmp_kind` until its region closes; a second emission through the same kind of emitter writes the name again. Needed by `gen_user_call_cand`, which writes the arguments once per alternative; without it the second alternative evaluated the argument again and the first temporary leaked (found by `t/bugfix_tests/mem_simplify.strada`).
+- An owned temporary (kind 0, `needs_temp_cleanup`) in a program where pushes are useful, with an operand with effects still to come, is declared as `T x = ...; strada_cleanup_push(x);` and `ord_close` appends one `strada_cleanup_pop();` per push after the declarations: a throw from a later operand releases it, and the site then owns it as it always did.
+- A site that generates an operand with effects WITHOUT an operand emitter (the `{...}` literal in a `try` program walks a value that is itself a literal by hand) leaves it in the expression, where operands behind it must not overtake it. `ord_close` sees it (the node still carries the region's `ord_id`) and writes the temporaries of every later slot back in place (`ord_subst` of the name by the text it was declared with: `ord_tmp_text`), so those operands run in the site's own order, as before regions were automatic; nothing is read late in that expression. Found by form 107 of `t/operand_order_matrix`. The two receiver nodes of a method call (`object`, `base_object`: only one is generated) are exempt (`ord_opt`).
+- What may not be wrapped: a builtin whose argument is a target (`push`'s first, `chomp`, 4-argument `substr`), a block (`map`, `grep`, `sort`) or a test of existence. `ord_auto_skip_builtin` lists them. Only an operand with effects is ever moved, so a pure argument of an unlisted builtin is generated exactly as before.
+
+**Compound assignment on an element** (`gen_hash_compound_assign`, `gen_array_compound_assign`), right side with effects, no tie in the program: container and subscript, then `uint64_t st = strada_av_elem_state(arr, idx)`, then the right side, then the fetch of the old value (its text is generated where it always was, into a buffer, and written out after the right side), the operation, and `if (strada_av_elem_keeps(arr, idx, st)) store`. The state is `(move_gen << 1) | exists`. A pure right side keeps the single-lookup paths.
+
+**VM.** The stack machine has no way to move code, so the operands that must run first are compiled first and the AST is edited for the duration of the node's compilation:
+
+```
+compile_expr(E)                         E = `$a[0] . f()`
+  st = vm_lr_begin(ctx, E)              ops = [$a[0], f()]; $a[0] is an element -> at risk; last effect = 1
+    vm_lr_hoist(ops[1])                 compile f(); STORE __lr0; E.right = variable node __lr0
+    E.lr_busy = 1
+  compile_expr(E)                       compiles `$a[0] . $__lr0` the usual way
+  vm_lr_end(ctx, st)                    E.right = f() again; lr_depth restored
+```
+
+A list-valued operand of a list consumer (`vm_arg_list_cap != 0`: a user call's result, a range, `map`) is compiled as a one-item list node into an array hidden local, and stands in the list as `@__lraN`, so it contributes the same items. Hidden locals are numbered by nesting depth (`CompCtx.lr_depth`) and reused by sibling expressions; they are statement temporaries (`stmt_hid`). A scalar variable is left alone when nothing can change it: a local of a function without closures or references (`may_box_locals`) that no later operand writes. The state is heap-allocated only when a node qualifies.
+
+Cost control in the VM compiler (found by the benchmark gate: bench_functions +1.25%, bench_closures +1.49%, bench_oop +1.42% in the first version):
+
+- `vm_lr_var_private`: a scalar local is private when its function is not a closure and no closure, reference, sort block or tie in the function's body or parameters names it (`vm_lr_name_shared`, the per-name form of `ast_may_box_locals`; "names" is a token search over every string under the boxing node, so regex text and `__C__` code count). A private variable is at risk only from a write in a later operand. `$sum += f($i)` on a private local is not hoisted: nothing can tell whether `$sum` was read before or after the call.
+- `vm_lr_begin` scans into a stack array and allocates its `VMLrState` only when it hoists. It used to `calloc` the 7 KB state for every operator, call and list: about 1M instructions of `memset` for a 50-line program.
+- `BUILTIN_ELEM_STATE` / `BUILTIN_ELEM_KEEPS` are `vm_elem_state_op`, outside `vm_exec_builtin`.

@@ -9,9 +9,9 @@ package main;
 our $log = "";
 func ev(str $s) void { $log = $log . $s . " "; }
 func c(scalar $a, scalar $b) void { ev("in-c"); $a = undef; ev("c-dropped"); }
-func b(scalar $o) void { c($o, ($o = undef)); ev("b-back"); }
+func b(scalar $o) void { c((do { $o; }), ($o = undef)); ev("b-back"); }
 func a() void { my $x = G::new("x"); b($x); ev("a-still-" . $x->name()); }
-func b2(scalar $o) void { $o->m(($o = undef)); ev("b2-back"); }
+func b2(scalar $o) void { (do { $o; })->m(($o = undef)); ev("b2-back"); }
 func a2() void { my $y = G::new("y"); b2($y); ev("a2-still-" . $y->name()); }
 func a3() void { my $z; b($z = G::new("z")); ev("a3-still-" . $z->name()); }
 func main() int {

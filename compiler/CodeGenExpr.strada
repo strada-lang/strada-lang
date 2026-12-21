@@ -2429,12 +2429,13 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         return;
     }
     my str $our_ov_op = compound_overload_active($cg, $target, $expr->{"value"}, $op);
-    emit($cg, "({ StradaValue *__our_old = strada_global_get_cstr(" . c_str_lit($our_ca_key) . "); ");
-    if ($our_push == 1) { emit($cg, "strada_cleanup_push(__our_old); "); }
-    emit($cg, "StradaValue *__our_rhs = ");
+    # the right side runs before the variable is read (Perl)
+    emit($cg, "({ StradaValue *__our_rhs = ");
     gen_expression($cg, $expr->{"value"});
     emit($cg, "; ");
     if ($our_push == 1 && $our_rhs_cl == 1) { emit($cg, "strada_cleanup_push(__our_rhs); "); }
+    emit($cg, "StradaValue *__our_old = strada_global_get_cstr(" . c_str_lit($our_ca_key) . "); ");
+    if ($our_push == 1) { emit($cg, "strada_cleanup_push(__our_old); "); }
     emit($cg, "StradaValue *__our_new = NULL; ");
     if (length($our_ov_op) > 0) {
         emit($cg, "__our_new = strada_overload_binary(__our_old, __our_rhs, \"" . $our_ov_op . "\"); ");
@@ -2532,12 +2533,13 @@ func gen_assign_node_variable3(scalar $cg, scalar $rhs_val, scalar $target, int 
     my int $dot_rhs_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $rhs_val) == 1 && expr_is_always_tagged_int($cg, $rhs_val) == 0;
     my str $dot_tcname = escape_c_keyword($target->{"name"});
     my str $dot_tref = scalar_var_c_ref($cg, $target->{"name"}, $dot_tcname);
-    emit($cg, "({ StradaValue *__dot_l = " . $dot_tref . "; strada_incref(__dot_l); ");
-    if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_l); "); }
-    emit($cg, "StradaValue *__dot_r = ");
+    # the right side runs before the variable is read (Perl)
+    emit($cg, "({ StradaValue *__dot_r = ");
     gen_expression($cg, $rhs_val);
     emit($cg, "; ");
     if ($dot_push == 1 && $dot_rhs_cl == 1) { emit($cg, "strada_cleanup_push(__dot_r); "); }
+    emit($cg, "StradaValue *__dot_l = " . $dot_tref . "; strada_incref(__dot_l); ");
+    if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_l); "); }
     emit($cg, "StradaValue *__dot_res = strada_concat_sv(__dot_l, __dot_r); ");
     if ($dot_rhs_cl == 1) {
         if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dot_r); "); }
@@ -3506,6 +3508,9 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
             if ($op eq "+=") {
             if ($target_type == NODE_VARIABLE() && is_unboxed_var_node($cg, $target) == 1) {
                 my str $ca_uvn = escape_c_keyword($target->{"name"});
+                # the right side runs before the variable is read (C does
+                # not order `x = x OP f()`)
+                ord_open1($cg, $expr->{"value"});
                 if (is_unboxed_int($cg, $ca_uvn) == 1) {
                     if ($is_void == 0) { emit($cg, "strada_new_int_il("); }
                     if (expr_is_int_typed($cg, $expr->{"value"}) == 1) {
@@ -3529,6 +3534,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     emit($cg, ")");
                     if ($is_void == 0) { emit($cg, ")"); }
                 }
+                ord_close($cg);
             } else {
             # Check for int arithmetic path (preserves 64-bit precision and avoids heap double)
             my int $use_int = 0;
@@ -3536,11 +3542,11 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 $use_int = 1;
             }
             if ($use_int == 1 && $cg->{"cleanup_enabled"} == 1) {
-                emit($cg, "({ int64_t __ca_l = strada_to_int(");
-                gen_expression($cg, $target);
-                emit($cg, "); int64_t __ca_r = ");
+                emit($cg, "({ int64_t __ca_r = ");
                 emit_int_operand($cg, $expr->{"value"});
-                emit($cg, "; StradaValue *__old = ");
+                emit($cg, "; int64_t __ca_l = strada_to_int(");
+                gen_expression($cg, $target);
+                emit($cg, "); StradaValue *__old = ");
                 gen_expression($cg, $target);
                 emit($cg, "; ");
                 gen_expression($cg, $target);
@@ -3551,11 +3557,11 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 && $cg->{"has_overloads"} == 0
                 && length("" . $cg->{"num_vars"}->{escape_c_keyword($target->{"name"})}) > 0) {
                 # num-declared target: in-place store (see strada_num_set_inplace)
-                emit($cg, "({ double __ca_l = strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, "); double __ca_r = ");
+                emit($cg, "({ double __ca_r = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, "; ");
+                emit($cg, "; double __ca_l = strada_to_num(");
+                gen_expression($cg, $target);
+                emit($cg, "); ");
                 gen_expression($cg, $target);
                 emit($cg, " = strada_num_set_inplace(");
                 gen_expression($cg, $target);
@@ -3594,6 +3600,9 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
             } elsif ($op eq "-=") {
             if ($target_type == NODE_VARIABLE() && is_unboxed_var_node($cg, $target) == 1) {
                 my str $ca_uvn2 = escape_c_keyword($target->{"name"});
+                # the right side runs before the variable is read (C does
+                # not order `x = x OP f()`)
+                ord_open1($cg, $expr->{"value"});
                 if (is_unboxed_int($cg, $ca_uvn2) == 1) {
                     if ($is_void == 0) { emit($cg, "strada_new_int_il("); }
                     if (expr_is_int_typed($cg, $expr->{"value"}) == 1) {
@@ -3617,17 +3626,18 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     emit($cg, ")");
                     if ($is_void == 0) { emit($cg, ")"); }
                 }
+                ord_close($cg);
             } else {
             my int $use_int2 = 0;
             if ($target_type == NODE_VARIABLE() && expr_is_int_typed($cg, $target) == 1) {
                 $use_int2 = 1;
             }
             if ($use_int2 == 1 && $cg->{"cleanup_enabled"} == 1) {
-                emit($cg, "({ int64_t __ca_l = strada_to_int(");
-                gen_expression($cg, $target);
-                emit($cg, "); int64_t __ca_r = ");
+                emit($cg, "({ int64_t __ca_r = ");
                 emit_int_operand($cg, $expr->{"value"});
-                emit($cg, "; StradaValue *__old = ");
+                emit($cg, "; int64_t __ca_l = strada_to_int(");
+                gen_expression($cg, $target);
+                emit($cg, "); StradaValue *__old = ");
                 gen_expression($cg, $target);
                 emit($cg, "; ");
                 gen_expression($cg, $target);
@@ -3638,11 +3648,11 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 && $cg->{"has_overloads"} == 0
                 && length("" . $cg->{"num_vars"}->{escape_c_keyword($target->{"name"})}) > 0) {
                 # num-declared target: in-place store (see strada_num_set_inplace)
-                emit($cg, "({ double __ca_l = strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, "); double __ca_r = ");
+                emit($cg, "({ double __ca_r = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, "; ");
+                emit($cg, "; double __ca_l = strada_to_num(");
+                gen_expression($cg, $target);
+                emit($cg, "); ");
                 gen_expression($cg, $target);
                 emit($cg, " = strada_num_set_inplace(");
                 gen_expression($cg, $target);
@@ -3681,6 +3691,9 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
             } elsif ($op eq "*=") {
             if ($target_type == NODE_VARIABLE() && is_unboxed_var_node($cg, $target) == 1) {
                 my str $ca_uvn3 = escape_c_keyword($target->{"name"});
+                # the right side runs before the variable is read (C does
+                # not order `x = x OP f()`)
+                ord_open1($cg, $expr->{"value"});
                 if (is_unboxed_int($cg, $ca_uvn3) == 1) {
                     if ($is_void == 0) { emit($cg, "strada_new_int_il("); }
                     if (expr_is_int_typed($cg, $expr->{"value"}) == 1) {
@@ -3704,6 +3717,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     emit($cg, ")");
                     if ($is_void == 0) { emit($cg, ")"); }
                 }
+                ord_close($cg);
             } else {
             # Mirrors -=: int fast path keeps 64-bit ints, else boxed num
             my int $use_int3 = 0;
@@ -3711,11 +3725,11 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 $use_int3 = 1;
             }
             if ($use_int3 == 1 && $cg->{"cleanup_enabled"} == 1) {
-                emit($cg, "({ int64_t __ca_l = strada_to_int(");
-                gen_expression($cg, $target);
-                emit($cg, "); int64_t __ca_r = ");
+                emit($cg, "({ int64_t __ca_r = ");
                 emit_int_operand($cg, $expr->{"value"});
-                emit($cg, "; StradaValue *__old = ");
+                emit($cg, "; int64_t __ca_l = strada_to_int(");
+                gen_expression($cg, $target);
+                emit($cg, "); StradaValue *__old = ");
                 gen_expression($cg, $target);
                 emit($cg, "; ");
                 gen_expression($cg, $target);
@@ -3726,11 +3740,11 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 && $cg->{"has_overloads"} == 0
                 && length("" . $cg->{"num_vars"}->{escape_c_keyword($target->{"name"})}) > 0) {
                 # num-declared target: in-place store (see strada_num_set_inplace)
-                emit($cg, "({ double __ca_l = strada_to_num(");
-                gen_expression($cg, $target);
-                emit($cg, "); double __ca_r = ");
+                emit($cg, "({ double __ca_r = ");
                 emit_num_operand($cg, $expr->{"value"});
-                emit($cg, "; ");
+                emit($cg, "; double __ca_l = strada_to_num(");
+                gen_expression($cg, $target);
+                emit($cg, "); ");
                 gen_expression($cg, $target);
                 emit($cg, " = strada_num_set_inplace(");
                 gen_expression($cg, $target);
@@ -5203,7 +5217,7 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
             if ($isa_target_arg && $isa_target_arg->{"type"} == NODE_STR_LITERAL()) {
                 my scalar $isa_recv = $expr->{"base_object"};
                 if (!$isa_recv) { $isa_recv = $obj; }
-                if ($isa_recv && $isa_recv->{"type"} == NODE_VARIABLE()) {
+                if ($isa_recv && $isa_recv->{"type"} == NODE_VARIABLE() && !$isa_recv->{"hold_lw"}) {
                     my str $isa_recv_name = escape_c_keyword($isa_recv->{"name"});
                     my scalar $isa_kt = $cg->{"known_types"};
                     if ($isa_kt) {
@@ -5380,7 +5394,7 @@ func gen_method_call_node(scalar $cg, scalar $expr) void {
             # emit a direct C function call instead of strada_method_call()
             if ($has_spread == 0) {
                 my str $known_pkg = "";
-                if ($meth_target->{"type"} == NODE_VARIABLE()) {
+                if ($meth_target->{"type"} == NODE_VARIABLE() && !$meth_target->{"hold_lw"}) {
                     my str $kt_name = escape_c_keyword($meth_target->{"name"});
                     my scalar $kt = $cg->{"known_types"};
                     if ($kt) {
@@ -10275,6 +10289,12 @@ func gen_expression(scalar $cg, scalar $expr) void {
         return;
     }
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 0) == 1) { return; } }
+    if ($expr->{"ord_tmp_id"}) { if (ord_reuse($cg, $expr, 0) == 1) { return; } }
+    if (ord_auto_open($cg, $expr) == 1) {
+        gen_expression($cg, $expr);
+        ord_auto_close($cg, $expr);
+        return;
+    }
     if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     # `$r->[k()]` / `$r->{k()}` read: the reference is read (and held) before
     # the subscript runs, so the element comes from the container $r named

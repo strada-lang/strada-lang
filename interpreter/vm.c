@@ -942,6 +942,7 @@ static VMValue vm_array_pop(VMArray *a) {
 
 static VMValue vm_array_shift(VMArray *a) {
     if (a->size == 0) return VM_UNDEF_VAL;
+    a->assign_gen++;
     if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(a, 0, 1, 0);
     VMValue v = a->items[0];
     memmove(a->items, a->items + 1, (a->size - 1) * sizeof(VMValue));
@@ -956,6 +957,7 @@ static VMValue vm_array_shift(VMArray *a) {
 }
 
 static void vm_array_unshift(VMArray *a, VMValue v) {
+    a->assign_gen++;
     if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(a, 0, 0, 1);
     vm_array_push(a, VM_UNDEF_VAL); /* ensure space */
     memmove(a->items + 1, a->items, (a->size - 1) * sizeof(VMValue));
@@ -9729,6 +9731,42 @@ static const char *vm_args_fit_msg(int64_t got, int min, int max, const char *na
     return NULL;
 }
 
+/* BUILTIN_ELEM_STATE (cont, key) -> state; BUILTIN_ELEM_KEEPS (cont, key,
+ * state) -> 1 when a compound assignment may store its result: see the
+ * compiled runtime's strada_av_elem_state / _keeps. A tied or unknown
+ * container always keeps. */
+static __attribute__((noinline)) int64_t vm_elem_state_op(VMValue *args, int argc, int keeps_q) {
+    VMValue sc = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+    int64_t gen = 0, has = 1, plain = 0;
+    if (argc >= 2 && VM_IS_PTR(sc) && VM_PTR_TYPE(sc) == VM_OBJ_ARRAY) {
+        VMArray *sa2 = VM_AS_ARRAY(sc);
+        if (VM_IS_UNDEF(sa2->tied_obj)) {
+            int64_t si = vm_to_int(args[1]);
+            if (si < 0) si += (int64_t)sa2->size;
+            plain = 1;
+            gen = (int64_t)sa2->assign_gen;
+            has = (si >= 0 && si < (int64_t)sa2->size) ? 1 : 0;
+        }
+    } else if (argc >= 2 && VM_IS_PTR(sc) && VM_PTR_TYPE(sc) == VM_OBJ_HASH) {
+        VMHash *sh = VM_AS_HASH(sc);
+        if (VM_IS_UNDEF(sh->tied_obj)) {
+            char skb[64];
+            size_t skl = 0;
+            const char *sks = vm_bytes_view(args[1], skb, sizeof(skb), &skl);
+            plain = 1;
+            gen = (int64_t)sh->assign_gen;
+            has = vm_hash_exists_n(sh, sks, skl) ? 1 : 0;
+        }
+    }
+    if (!keeps_q) return plain ? ((gen << 1) | has) : 1;
+    int64_t st = argc >= 3 ? vm_to_int(args[2]) : 1;
+    if (plain) {
+        if ((st >> 1) != gen) return 0;
+        if ((st & 1) && !has) return 0;
+    }
+    return 1;
+}
+
 static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8_t argc, VMValue *out_throw) {
     VMValue *stack = vm->stack;
     size_t sp = vm->stack_top;
@@ -11452,6 +11490,12 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(VM_MAKE_INT((sa == sb || (VM_IS_UNDEF(sa) && VM_IS_UNDEF(sb))) ? 1 : 0));
             break;
         }
+        case BUILTIN_ELEM_STATE:
+        case BUILTIN_ELEM_KEEPS:
+            /* a compound assignment whose right side runs code (out of
+             * line: this function's frame is paid for by every builtin) */
+            SP_PUSH(VM_MAKE_INT(vm_elem_state_op(args, argc, bid == BUILTIN_ELEM_KEEPS)));
+            break;
         case BUILTIN_ELEM_SREF: {
             /* \$a[i] / \$h{k}: a scalar reference to the element's value;
              * writes through it store into the element as well. A missing
@@ -12235,6 +12279,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     }
                 }
                 if (__builtin_expect(g_vm_dz, 0)) { for (int64_t dzi = 0; dzi < length; dzi++) vm_dz_dec(arr->items[offset + dzi]); }
+                arr->assign_gen++;
                 if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(arr, (int)offset, (int)length, repl_count);
                 /* Shift elements */
                 int64_t diff = (int64_t)repl_count - length;
@@ -14592,6 +14637,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         while (new_cap < need) new_cap = (new_cap < 1024) ? new_cap * 2 : new_cap + new_cap / 2;
                         vm_array_ensure_cap(dst, new_cap);
                     }
+                    dst->assign_gen++;
                     if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(dst, 0, 0, n);
                     if (old_sz > 0) {
                         memmove(dst->items + n, dst->items, (size_t)old_sz * sizeof(VMValue));

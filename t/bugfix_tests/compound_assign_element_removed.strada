@@ -1,8 +1,10 @@
-# EXPECT: gone gone gone 1,2 other other,2 15 ab 1,10 5 4611686018427387909 6.5 6
-# `$h{k} OP= f()` / `$a[i] OP= f()` where f() deletes or replaces that
-# element: the update was computed from a value that is gone and is dropped
-# (Perl drops it for a deleted element). The VM used to store it, creating
-# the key again. A right side that does something else still updates.
+# EXPECT: gone gone gone 1,2 5 5,2 15 ab 1,10 5 4611686018427387909 6.5 6
+# `$h{k} OP= f()` / `$a[i] OP= f()` where f() removes that element (delete,
+# pop) or moves / refills the container's elements: the update is dropped
+# (Perl writes it into an element nobody holds any more). The VM used to
+# store it, creating the key again. The element is read AFTER f() (Perl):
+# when f() assigns it, the update applies to the new value; a right side
+# that only adds other elements still updates.
 my hash %h = ();
 my array @a = ();
 my scalar $side = 0;

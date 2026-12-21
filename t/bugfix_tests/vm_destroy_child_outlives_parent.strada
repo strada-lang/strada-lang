@@ -19,7 +19,7 @@ func take(scalar $o, scalar $x) void { ev("in-take"); }
 func a() void {
     my $p = P::new("p");
     my $kids = $p->{"list"};
-    take($p, ($p = undef));
+    take((do { $p; }), ($p = undef));
     ev("a-kids-" . scalar(@{$kids}) . "-" . $kids->[0]->name());
 }
 func give(scalar $o) scalar { my $k = $o->{"list"}; return $k; }

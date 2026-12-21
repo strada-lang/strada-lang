@@ -199,7 +199,12 @@ func main() int {
         $r9l_mname = "act";
         my str $m1r = $r9l_obj->act("A_" . $iter, r9l_mut_obj());
         $r9l_mname = "act";
-        my str $m2r = $r9l_obj->$r9l_mname("A_" . $iter, r9l_mut_obj());
+        # the argument renames the method: the receiver and the name are
+        # read after the arguments (Perl), so the call dies
+        my str $m2r = "";
+        try {
+            $m2r = $r9l_obj->$r9l_mname("A_" . $iter, r9l_mut_obj());
+        } catch ($e) { $m2r = "died"; }
         try {
             $r9l_obj->act("A_" . $iter, r9l_throw_arg());
         } catch ($e) {}

@@ -1494,7 +1494,9 @@ func resolve_inline_call_attr(scalar $cg, scalar $expr) scalar {
     if (!$meth_target) {
         $meth_target = $expr->{"object"};
     }
-    if ($meth_target && ($meth_target->{"type"} + 0) == NODE_VARIABLE()) {
+    # (a receiver an argument of the same call assigns is read after the
+    # arguments, Perl: what it holds then is not known here)
+    if ($meth_target && ($meth_target->{"type"} + 0) == NODE_VARIABLE() && !$meth_target->{"hold_lw"}) {
         my scalar $kt = $cg->{"known_types"};
         if ($kt) {
             my str $known_pkg = "" . $kt->{escape_c_keyword($meth_target->{"name"})};
@@ -5942,6 +5944,12 @@ func type_to_c(int $type) str {
 # For literals, emit the value directly; otherwise use strada_to_num()
 func emit_num_operand(scalar $cg, scalar $expr) void {
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 2) == 1) { return; } }
+    if ($expr->{"ord_tmp_id"}) { if (ord_reuse($cg, $expr, 2) == 1) { return; } }
+    if (ord_auto_open($cg, $expr) == 1) {
+        emit_num_operand($cg, $expr);
+        ord_auto_close($cg, $expr);
+        return;
+    }
     if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
@@ -6138,6 +6146,12 @@ func ncmp_xn_leaf(scalar $cg, scalar $e) int {
 # Operands are evaluated left to right.
 func emit_xn_operand(scalar $cg, scalar $e) void {
     if ($e->{"ord_id"}) { if (ord_hoist($cg, $e, 3) == 1) { return; } }
+    if ($e->{"ord_tmp_id"}) { if (ord_reuse($cg, $e, 3) == 1) { return; } }
+    if (ord_auto_open($cg, $e) == 1) {
+        emit_xn_operand($cg, $e);
+        ord_auto_close($cg, $e);
+        return;
+    }
     if ($cg->{"bx_track"}) { $e->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $k = ncmp_operand_kind($cg, $e);
     if ($k == 2) {
@@ -6547,6 +6561,12 @@ func emit_int_wrap_binop(scalar $cg, scalar $e) void {
 
 func emit_int_operand(scalar $cg, scalar $expr) void {
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 1) == 1) { return; } }
+    if ($expr->{"ord_tmp_id"}) { if (ord_reuse($cg, $expr, 1) == 1) { return; } }
+    if (ord_auto_open($cg, $expr) == 1) {
+        emit_int_operand($cg, $expr);
+        ord_auto_close($cg, $expr);
+        return;
+    }
     if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
@@ -6872,7 +6892,7 @@ func expr_is_int_typed(scalar $cg, scalar $expr) int {
         if (!$meth_target) {
             $meth_target = $expr->{"object"};
         }
-        if ($meth_target && $meth_target->{"type"} == NODE_VARIABLE()) {
+        if ($meth_target && $meth_target->{"type"} == NODE_VARIABLE() && !$meth_target->{"hold_lw"}) {
             my str $kt_name = escape_c_keyword($meth_target->{"name"});
             my scalar $kt = $cg->{"known_types"};
             if ($kt) {
@@ -8614,6 +8634,11 @@ func emit_condition_cse_plain(scalar $cg, scalar $expr) void {
 # inside other expressions to preserve their structure.
 func emit_condition(scalar $cg, scalar $expr, int $group_cmp) void {
     my int $type = $expr->{"type"};
+    if ($type == NODE_BINARY_OP() && ord_auto_open($cg, $expr) == 1) {
+        emit_condition($cg, $expr, $group_cmp);
+        ord_auto_close($cg, $expr);
+        return;
+    }
 
     # Literals: emit 0 or 1 directly
     if ($type == NODE_INT_LITERAL()) {
@@ -10095,9 +10120,11 @@ func ord_open(scalar $cg, scalar $ops) void {
         $i = 0;
         while ($i <= $last_imp) {
             my scalar $m = $ops->[$i];
-            if (ord_is_const($m) == 0) {
+            # an operand an enclosing region already claimed stays its
+            if (ord_is_const($m) == 0 && !$m->{"ord_id"}) {
                 $m->{"ord_id"} = $id;
                 $m->{"ord_n"} = $i + 1;
+                $m->{"ord_sub"} = 0;
             }
             $i = $i + 1;
         }
@@ -10131,6 +10158,21 @@ func ord_open3(scalar $cg, scalar $a, scalar $b, scalar $c) void {
     ord_open($cg, \@ops);
 }
 
+# Replace every occurrence of $from in $s (plain text).
+func ord_subst(str $s, str $from, str $to) str {
+    my str $out = "";
+    my int $fl = length($from);
+    my int $guard = 0;
+    while ($guard < 100000) {
+        my int $at = index($s, $from);
+        if ($at < 0) { return $out . $s; }
+        $out = $out . substr($s, 0, $at) . $to;
+        $s = substr($s, $at + $fl, length($s) - $at - $fl);
+        $guard = $guard + 1;
+    }
+    return $out . $s;
+}
+
 func ord_close(scalar $cg) void {
     my int $depth = $cg->{"ord_depth"} + 0;
     my scalar $reg = $cg->{"ord_regs"}->{"" . $depth};
@@ -10142,6 +10184,50 @@ func ord_close(scalar $cg) void {
     my scalar $ops = $reg->{"ops"};
     my scalar $decls = $reg->{"decls"};
     my int $lim = $reg->{"last"} + 0;
+    # An operand with effects that the site generated without going
+    # through an operand emitter is still in the expression, where the
+    # site put it. The operands behind it must not run before it: their
+    # temporaries are written back in place (the text the site would have
+    # had), and the site's own order holds for them, as it did before
+    # regions were opened around every node.
+    my int $cut = $lim;
+    my int $ci = 0;
+    if ($ops) {
+        while ($ci <= $lim) {
+            my scalar $cm = $ops->[$ci];
+            if ($cm && reftype($cm) eq "HASH" && ord_is_const($cm) == 0 && ($cm->{"ord_id"} + 0) == $id
+                && !$cm->{"ord_opt"} && hca_rhs_pure($cg, $cm, 0) == 0) {
+                $cut = $ci;
+                last;
+            }
+            $ci = $ci + 1;
+        }
+    }
+    my int $pushed = 0;
+    my scalar $tmps = $reg->{"tmps"};
+    if ($tmps) {
+        # longest names first: __o7_12 before __o7_1
+        my int $pass = 0;
+        while ($pass < 2) {
+            my int $ti = size($tmps) - 1;
+            while ($ti >= 0) {
+                my scalar $tn = $tmps->[$ti];
+                my int $tslot = $tn->{"ord_tmp_slot"} + 0;
+                my int $is_sub = 0;
+                if (index("" . $tn->{"ord_tmp"}, "s") > 0) { $is_sub = 1; }
+                if ($pass == 0) {
+                    if ($tslot > $cut + 1 && $is_sub == 1) { $body = ord_subst($body, "" . $tn->{"ord_tmp"}, "(" . $tn->{"ord_tmp_text"} . ")"); }
+                } else {
+                    if ($tslot > $cut + 1 && $is_sub == 0) { $body = ord_subst($body, "" . $tn->{"ord_tmp"}, "(" . $tn->{"ord_tmp_text"} . ")"); }
+                    if ($tslot <= $cut + 1 && ($tn->{"ord_tmp_push"} + 0) == 1) { $pushed = $pushed + 1; }
+                    $tn->{"ord_tmp_id"} = 0;
+                    $tn->{"ord_tmp_text"} = "";
+                }
+                $ti = $ti - 1;
+            }
+            $pass = $pass + 1;
+        }
+    }
     my str $pre = "";
     my int $i = 0;
     while ($i <= $lim) {
@@ -10150,28 +10236,283 @@ func ord_close(scalar $cg) void {
             if (($m->{"ord_id"} + 0) == $id) { $m->{"ord_id"} = 0; }
         }
         my str $key = "" . ($i + 1);
-        if (exists($decls->{$key})) { $pre = $pre . $decls->{$key}; }
+        if ($i <= $cut && exists($decls->{$key})) { $pre = $pre . $decls->{$key}; }
         $i = $i + 1;
     }
     if (length($pre) == 0) {
         emit($cg, $body);
         return;
     }
+    # owned temporaries were on the cleanup stack while the operands
+    # behind them ran; the expression takes them over from here
+    while ($pushed > 0) {
+        $pre = $pre . "strada_cleanup_pop(); ";
+        $pushed = $pushed - 1;
+    }
     emit($cg, "({ " . $pre . $body . "; })");
+}
+
+# ---- Late operand read ----------------------------------------------------
+# Perl reads an operand that is a variable or an element when the operator
+# runs, not where it is written: `$x . f()` with f assigning $x gives the
+# new value, and so do `$a[0] + f()`, `($h{k}, f())` and `g($x, f())`. In an
+# ordered region such an operand, when an operand with effects follows it,
+# is therefore NOT copied to a temporary: its text stays in the final
+# expression, which runs after every temporary. The subscripts of an
+# element are still evaluated where they are written (ord_late_parts): they
+# go to temporaries of the operand's slot.
+#
+# gen_expression and the typed operand emitters open a region themselves
+# around every operator, call and list literal (ord_auto_ops), so a site
+# that sequences its own temporaries (`T l = LEFT; T r = RIGHT; op(l, r)`)
+# gets the same treatment: what it is handed for RIGHT is a temporary's
+# name, and LEFT is read where the site put it, after RIGHT has run.
+
+# The variable at the bottom of an element chain ($a[i], $h{k}{j},
+# $r->[i]{k}), or 0 when the operand is not an element of a variable.
+func ord_late_root(scalar $e) scalar {
+    my int $guard = 0;
+    while ($e && reftype($e) eq "HASH" && $guard < 64) {
+        my int $t = $e->{"type"} + 0;
+        if ($t == NODE_VARIABLE()) { return $e; }
+        if ($t == NODE_SUBSCRIPT()) { $e = $e->{"array"}; }
+        elsif ($t == NODE_HASH_ACCESS()) { $e = $e->{"hash"}; }
+        elsif ($t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) { $e = $e->{"ref"}; }
+        else { return 0; }
+        $guard = $guard + 1;
+    }
+    return 0;
+}
+
+# 1 when the operand is read late: a scalar variable, or an element.
+func ord_is_late_form(scalar $cg, scalar $e) int {
+    if (!$e || reftype($e) ne "HASH") { return 0; }
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_VARIABLE()) {
+        if (("" . $e->{"sigil"}) eq "$") { return 1; }
+        return 0;
+    }
+    if ($t != NODE_SUBSCRIPT() && $t != NODE_HASH_ACCESS() && $t != NODE_DEREF_ARRAY() && $t != NODE_DEREF_HASH()) {
+        return 0;
+    }
+    if (ord_late_root($e)) { return 1; }
+    return 0;
+}
+
+# Claim the subscripts of a late element operand for region $oid, slot $slot.
+func ord_late_parts(scalar $cg, scalar $e, int $oid, int $slot) void {
+    my int $k = 1;
+    while ($e && reftype($e) eq "HASH" && $k < 64) {
+        my int $t = $e->{"type"} + 0;
+        my scalar $sub = 0;
+        my scalar $nxt = 0;
+        if ($t == NODE_SUBSCRIPT()) { $sub = $e->{"index"}; $nxt = $e->{"array"}; }
+        elsif ($t == NODE_HASH_ACCESS()) { $sub = $e->{"key"}; $nxt = $e->{"hash"}; }
+        elsif ($t == NODE_DEREF_ARRAY()) { $sub = $e->{"index"}; $nxt = $e->{"ref"}; }
+        elsif ($t == NODE_DEREF_HASH()) { $sub = $e->{"key"}; $nxt = $e->{"ref"}; }
+        else { return; }
+        if ($sub && reftype($sub) eq "HASH" && ord_is_const($sub) == 0) {
+            $sub->{"ord_id"} = $oid;
+            $sub->{"ord_n"} = $slot;
+            $sub->{"ord_sub"} = $k;
+        }
+        $e = $nxt;
+        $k = $k + 1;
+    }
+}
+
+# 1 for a builtin whose arguments are not all plain values evaluated once
+# (a target that is changed in place, a block, an existence test): no
+# region is opened around those.
+func ord_auto_skip_builtin(str $name, int $argc) int {
+    if ($name eq "pop" || $name eq "shift" || $name eq "splice" || $name eq "delete"
+        || $name eq "exists" || $name eq "defined" || $name eq "chomp" || $name eq "chop"
+        || $name eq "each" || $name eq "keys" || $name eq "values" || $name eq "tie"
+        || $name eq "tied" || $name eq "untie" || $name eq "undef" || $name eq "scalar"
+        || $name eq "map" || $name eq "grep" || $name eq "sort" || $name eq "nsort"
+        || $name eq "weaken" || $name eq "sys::weaken" || $name eq "sys::isweak"
+        || $name eq "reserve" || $name eq "sys::array_reserve" || $name eq "lock_keys"
+        || $name eq "sys::lock_keys" || $name eq "wantarray" || $name eq "refcount"
+        || $name eq "sys::int_ptr" || $name eq "sys::num_ptr" || $name eq "free"
+        || $name eq "release" || $name eq "sys::free" || $name eq "sys::release"
+        || $name eq "local" || $name eq "reverse" || $name eq "__strong_copy"
+        || $name eq "deref_set" || $name eq "bless" || $name eq "die") {
+        return 1;
+    }
+    if ($name eq "substr" && $argc >= 4) { return 1; }
+    return 0;
+}
+
+# The operands of an operator, call or list literal, in the order they run,
+# or 0 when the node is not one (or has fewer than two).
+func ord_auto_ops(scalar $cg, scalar $e) scalar {
+    my int $t = $e->{"type"} + 0;
+    my array @ops = ();
+    if ($t == NODE_BINARY_OP()) {
+        my str $op = "" . $e->{"op"};
+        if ($op eq "&&" || $op eq "||" || $op eq "//" || $op eq "=~" || $op eq "!~"
+            || $op eq "and" || $op eq "or" || $op eq "xor") {
+            return 0;
+        }
+        if ($op eq ".") {
+            # a chain of `.` is one operator over its leaves (the parts
+            # are joined in one step, as in Perl's multiconcat)
+            my hash %cst = ();
+            $cst{"n"} = 0;
+            my array @cnodes = ();
+            $cst{"nodes"} = \@cnodes;
+            concat_chain_collect($e, \%cst);
+            if (($cst{"n"} + 0) >= 3 && ($cst{"n"} + 0) <= 64) { return \@cnodes; }
+        }
+        push(@ops, $e->{"left"});
+        push(@ops, $e->{"right"});
+        return \@ops;
+    }
+    if ($t == NODE_RANGE()) {
+        push(@ops, $e->{"start"});
+        push(@ops, $e->{"end"});
+        return \@ops;
+    }
+    my scalar $list = 0;
+    my int $from = 0;
+    if ($t == NODE_CALL()) {
+        my str $name = "" . $e->{"name"};
+        $list = $e->{"args"};
+        if (!$list || reftype($list) ne "ARRAY") { return 0; }
+        if (length("" . $e->{"sem_fn_key"}) == 0) {
+            if (ord_auto_skip_builtin($name, size($list)) == 1) { return 0; }
+            # the first argument is the array that is changed
+            if ($name eq "push" || $name eq "unshift") { $from = 1; }
+        }
+    } elsif ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL()) {
+        # the receiver is the first operand: `$o->m(($o = X::new()))` calls
+        # m on the new object (Perl)
+        $list = $e->{"args"};
+        if (!$list || reftype($list) ne "ARRAY" || size($list) < 1) { return 0; }
+        # (a site generates the receiver from either field; they can be
+        # two nodes for the same operand)
+        my scalar $recv = $e->{"object"};
+        my scalar $recv_b = $e->{"base_object"};
+        my int $recv_ok = 0;
+        if ($recv && reftype($recv) eq "HASH") {
+            push(@ops, $recv);
+            $recv_ok = 1;
+            $recv->{"ord_probe"} = 1;
+        }
+        if ($recv_b && reftype($recv_b) eq "HASH" && !$recv_b->{"ord_probe"}) {
+            # only one of the two is generated: neither counts as an
+            # operand the site kept to itself (ord_close)
+            push(@ops, $recv_b);
+            $recv_b->{"ord_opt"} = 1;
+            if ($recv_ok == 1) { $recv->{"ord_opt"} = 1; }
+        }
+        if ($recv_ok == 1) { $recv->{"ord_probe"} = 0; }
+        my int $mi = 0;
+        while ($mi < size($list)) {
+            my scalar $ma = $list->[$mi];
+            if ($ma && reftype($ma) eq "HASH") { push(@ops, $ma); }
+            $mi = $mi + 1;
+        }
+        if (size(@ops) < 2) { return 0; }
+        return \@ops;
+    } elsif ($t == NODE_CLOSURE_CALL()) {
+        $list = $e->{"args"};
+    } elsif ($t == NODE_ANON_ARRAY()) {
+        $list = $e->{"elements"};
+    } elsif ($t == NODE_ANON_HASH()) {
+        my scalar $kx = $e->{"key_exprs"};
+        my scalar $vs = $e->{"values"};
+        if (!$vs || reftype($vs) ne "ARRAY") { return 0; }
+        my int $hn = size($vs);
+        my int $hi = 0;
+        while ($hi < $hn) {
+            if ($kx && reftype($kx) eq "ARRAY" && $hi < size($kx)) {
+                my scalar $kn = $kx->[$hi];
+                if ($kn && reftype($kn) eq "HASH") { push(@ops, $kn); }
+            }
+            my scalar $vn = $vs->[$hi];
+            if ($vn && reftype($vn) eq "HASH") { push(@ops, $vn); }
+            $hi = $hi + 1;
+        }
+        if (size(@ops) < 2) { return 0; }
+        return \@ops;
+    } else {
+        return 0;
+    }
+    if (!$list || reftype($list) ne "ARRAY") { return 0; }
+    my int $n = size($list);
+    if ($n - $from < 2) { return 0; }
+    my int $i = $from;
+    while ($i < $n) {
+        my scalar $a = $list->[$i];
+        if ($a && reftype($a) eq "HASH") { push(@ops, $a); }
+        $i = $i + 1;
+    }
+    if (size(@ops) < 2) { return 0; }
+    return \@ops;
+}
+
+# Open a region around the generation of $e when it is an operator, call
+# or list literal. Returns 1 when one was opened (the caller generates $e
+# and then calls ord_auto_close).
+func ord_auto_open(scalar $cg, scalar $e) int {
+    if ($e->{"ord_auto"}) { return 0; }
+    if ($cg->{"in_extern"}) { return 0; }
+    my scalar $ops = ord_auto_ops($cg, $e);
+    if (!$ops) { return 0; }
+    $e->{"ord_auto"} = 1;
+    ord_open($cg, $ops);
+    return 1;
+}
+
+func ord_auto_close(scalar $cg, scalar $e) void {
+    ord_close($cg);
+    $e->{"ord_auto"} = 0;
 }
 
 # kind: 0 gen_expression, 1 emit_int_operand, 2 emit_num_operand,
 # 3 emit_xn_operand. Returns 1 when the operand was generated into a
 # temporary of the open region (its name is emitted in place).
+# The operand was already evaluated into a temporary of a region that is
+# still open: write the temporary's name. Returns 1 when it did.
+func ord_reuse(scalar $cg, scalar $expr, int $kind) int {
+    my int $oid = $expr->{"ord_tmp_id"} + 0;
+    if ($oid == 0) { return 0; }
+    if (($expr->{"ord_tmp_kind"} + 0) != $kind) { return 0; }
+    my int $d = $cg->{"ord_depth"} + 0;
+    while ($d >= 1) {
+        my scalar $reg = $cg->{"ord_regs"}->{"" . $d};
+        if (($reg->{"id"} + 0) == $oid) {
+            emit($cg, "" . $expr->{"ord_tmp"});
+            return 1;
+        }
+        $d = $d - 1;
+    }
+    $expr->{"ord_tmp_id"} = 0;
+    return 0;
+}
+
 func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my int $oid = $expr->{"ord_id"} + 0;
     if ($oid == 0) { return 0; }
     my int $depth = $cg->{"ord_depth"} + 0;
     if ($depth <= 0) { $expr->{"ord_id"} = 0; return 0; }
+    # the operand's region may enclose the ones the site itself opened
     my scalar $reg = $cg->{"ord_regs"}->{"" . $depth};
-    if (($reg->{"id"} + 0) != $oid) { return 0; }
+    my int $d = $depth;
+    while ($d >= 1 && (($reg->{"id"} + 0) != $oid)) {
+        $d = $d - 1;
+        if ($d >= 1) { $reg = $cg->{"ord_regs"}->{"" . $d}; }
+    }
+    if ($d < 1) { $expr->{"ord_id"} = 0; $expr->{"ord_sub"} = 0; return 0; }
     my int $slot = $expr->{"ord_n"} + 0;
+    my int $sub = $expr->{"ord_sub"} + 0;
     $expr->{"ord_id"} = 0;
+    $expr->{"ord_sub"} = 0;
+    if ($sub == 0 && $slot <= ($reg->{"last"} + 0) && ord_is_late_form($cg, $expr) == 1) {
+        ord_late_parts($cg, $expr, $oid, $slot);
+        return 0;
+    }
     my scalar $saved = $cg->{"output_sb"};
     $cg->{"output_sb"} = sb_new();
     my str $ctype = "StradaValue *";
@@ -10190,7 +10531,34 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my str $text = sb_to_string($cg->{"output_sb"});
     $cg->{"output_sb"} = $saved;
     my str $name = "__o" . $oid . "_" . $slot;
-    $reg->{"decls"}->{"" . $slot} = $ctype . $name . " = " . $text . "; ";
+    if ($sub > 0) { $name = $name . "s" . $sub; }
+    my str $dprev = "";
+    if (exists($reg->{"decls"}->{"" . $slot})) { $dprev = "" . $reg->{"decls"}->{"" . $slot}; }
+    my str $dpush = "";
+    # an owned value that waits while another operand runs is on the
+    # cleanup stack until the expression takes it (ord_close pops)
+    if ($kind == 0 && $slot <= ($reg->{"last"} + 0) && $cg->{"cleanup_enabled"} == 1
+        && cleanup_push_useful($cg) == 1 && needs_temp_cleanup($cg, $expr) == 1) {
+        $dpush = "strada_cleanup_push(" . $name . "); ";
+        $reg->{"pushes"} = $reg->{"pushes"} + 1;
+    }
+    $reg->{"decls"}->{"" . $slot} = $dprev . $ctype . $name . " = " . $text . "; " . $dpush;
+    # a site may write the operand out more than once (two alternative
+    # branches of one C expression): every time it is this temporary
+    $expr->{"ord_tmp"} = $name;
+    $expr->{"ord_tmp_id"} = $oid;
+    $expr->{"ord_tmp_kind"} = $kind;
+    $expr->{"ord_tmp_slot"} = $slot;
+    $expr->{"ord_tmp_text"} = $text;
+    $expr->{"ord_tmp_push"} = 0;
+    if (length($dpush) > 0) { $expr->{"ord_tmp_push"} = 1; }
+    my scalar $tl = $reg->{"tmps"};
+    if (!$tl) {
+        my array @tl0 = ();
+        $tl = \@tl0;
+        $reg->{"tmps"} = $tl;
+    }
+    push($tl, $expr);
     emit($cg, $name);
     return 1;
 }
@@ -10386,6 +10754,27 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
         emit($cg, "; ");
         if ($hca_push == 1 && $key_cleanup == 1) { emit($cg, "strada_cleanup_push(__hca_k); "); }
     }
+    # A right side with effects runs before the element is read (Perl: the
+    # target is the element itself, so `$h{n} += f()` adds to what f left
+    # there). The update is dropped when f removed the element, or moved or
+    # refilled the container's elements (strada_hv_elem_keeps).
+    my int $hca_late = 0;
+    if ($op ne "//=" && $op ne "&&=" && $op ne "||=" && $cg->{"uses_tie"} == 0
+        && hca_rhs_pure($cg, $rhs, 0) == 0) {
+        $hca_late = 1;
+    }
+    my scalar $hca_sb_saved = 0;
+    if ($hca_late == 1) {
+        if ($key_is_lit == 1) {
+            emit($cg, "uint64_t __hca_st = strada_hv_elem_state(__hca_h, ");
+            gen_str_literal_c($cg, $key_expr->{"value"});
+            emit($cg, ", " . bytes($key_expr->{"value"}) . "u); ");
+        } else {
+            emit($cg, "uint64_t __hca_st = strada_hv_elem_state_sv(__hca_h, __hca_k); ");
+        }
+        $hca_sb_saved = $cg->{"output_sb"};
+        $cg->{"output_sb"} = sb_new();
+    }
     emit($cg, "StradaValue *__hca_old = ");
     if ($key_is_lit == 1) {
         my str $kval = $key_expr->{"value"};
@@ -10403,6 +10792,11 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     }
     emit($cg, "; ");
     if ($hca_push == 1) { emit($cg, "strada_cleanup_push(__hca_old); "); }
+    my str $hca_old_txt = "";
+    if ($hca_late == 1) {
+        $hca_old_txt = sb_to_string($cg->{"output_sb"});
+        $cg->{"output_sb"} = $hca_sb_saved;
+    }
     if ($op eq "//=" || $op eq "&&=" || $op eq "||=") {
         my str $short_cond = "strada_defined_bool(__hca_old)";
         if ($op eq "&&=") { $short_cond = "!strada_to_bool(__hca_old)"; }
@@ -10451,6 +10845,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     gen_expression($cg, $rhs);
     emit($cg, "; ");
     if ($hca_push == 1 && $rhs_cleanup == 1) { emit($cg, "strada_cleanup_push(__hca_rhs); "); }
+    if ($hca_late == 1) { emit($cg, $hca_old_txt); }
     emit($cg, "StradaValue *__hca_new = NULL; ");
     if ($cg->{"has_overloads"} == 1) {
         my str $hca_ov_op = compound_overload_base_op($op);
@@ -10529,7 +10924,15 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     # (see gen_array_compound_assign: an update whose element is gone)
     my int $hca_chk = 0;
     if (hca_rhs_pure($cg, $rhs, 0) == 0) { $hca_chk = 1; }
-    if ($hca_chk == 1) {
+    if ($hca_chk == 1 && $hca_late == 1) {
+        if ($key_is_lit == 1) {
+            emit($cg, "if (strada_hv_elem_keeps(__hca_h, ");
+            gen_str_literal_c($cg, $key_expr->{"value"});
+            emit($cg, ", " . bytes($key_expr->{"value"}) . "u, __hca_st)) { ");
+        } else {
+            emit($cg, "if (strada_hv_elem_keeps_sv(__hca_h, __hca_k, __hca_st)) { ");
+        }
+    } elsif ($hca_chk == 1) {
         if ($key_is_lit == 1) {
             emit($cg, "if (strada_hv_elem_is(__hca_h, ");
             gen_str_literal_c($cg, $key_expr->{"value"});
@@ -10653,12 +11056,31 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
     if ($aca_push == 1 && $arr_cleanup == 1) { emit($cg, "strada_cleanup_push(__aca_arr); "); }
     emit($cg, "int64_t __aca_idx = ");
     emit_int_operand($cg, $idx_expr);
+    emit($cg, "; ");
+    # (see gen_hash_compound_assign: the element is read after a right
+    # side with effects has run)
+    my int $aca_late = 0;
+    if ($op ne "//=" && $op ne "&&=" && $op ne "||=" && $cg->{"uses_tie"} == 0
+        && hca_rhs_pure($cg, $rhs, 0) == 0) {
+        $aca_late = 1;
+    }
+    my scalar $aca_sb_saved = 0;
+    if ($aca_late == 1) {
+        emit($cg, "uint64_t __aca_st = strada_av_elem_state(__aca_arr, __aca_idx); ");
+        $aca_sb_saved = $cg->{"output_sb"};
+        $cg->{"output_sb"} = sb_new();
+    }
     if ($cg->{"uses_tie"} == 1) {
-        emit($cg, "; StradaValue *__aca_old = strada_av_fetch_sv(__aca_arr, __aca_idx); ");
+        emit($cg, "StradaValue *__aca_old = strada_av_fetch_sv(__aca_arr, __aca_idx); ");
     } else {
-        emit($cg, "; StradaValue *__aca_old = strada_array_get_owned(strada_deref_array(__aca_arr), __aca_idx); ");
+        emit($cg, "StradaValue *__aca_old = strada_array_get_owned(strada_deref_array(__aca_arr), __aca_idx); ");
     }
     if ($aca_push == 1) { emit($cg, "strada_cleanup_push(__aca_old); "); }
+    my str $aca_old_txt = "";
+    if ($aca_late == 1) {
+        $aca_old_txt = sb_to_string($cg->{"output_sb"});
+        $cg->{"output_sb"} = $aca_sb_saved;
+    }
     if ($op eq "//=" || $op eq "&&=" || $op eq "||=") {
         my str $short_cond2 = "strada_defined_bool(__aca_old)";
         if ($op eq "&&=") { $short_cond2 = "!strada_to_bool(__aca_old)"; }
@@ -10700,6 +11122,7 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
     gen_expression($cg, $rhs);
     emit($cg, "; ");
     if ($aca_push == 1 && $rhs_cleanup == 1) { emit($cg, "strada_cleanup_push(__aca_rhs); "); }
+    if ($aca_late == 1) { emit($cg, $aca_old_txt); }
     emit($cg, "StradaValue *__aca_new = NULL; ");
     if ($cg->{"has_overloads"} == 1) {
         my str $aca_ov_op = compound_overload_base_op($op);
@@ -10772,7 +11195,8 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
     # it lands in the old element's value).
     my int $aca_chk = 0;
     if (hca_rhs_pure($cg, $rhs, 0) == 0) { $aca_chk = 1; }
-    if ($aca_chk == 1) { emit($cg, "if (strada_av_elem_is(__aca_arr, __aca_idx, __aca_old)) { "); }
+    if ($aca_chk == 1 && $aca_late == 1) { emit($cg, "if (strada_av_elem_keeps(__aca_arr, __aca_idx, __aca_st)) { "); }
+    elsif ($aca_chk == 1) { emit($cg, "if (strada_av_elem_is(__aca_arr, __aca_idx, __aca_old)) { "); }
     if ($cg->{"uses_tie"} == 1) {
         emit($cg, "strada_av_store_sv(__aca_arr, __aca_idx, __aca_new); ");
     } else {

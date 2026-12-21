@@ -1,4 +1,4 @@
-# EXPECT: eq ne 2 | p1|xy p1-xy | 7 2 | p1,xy p1 xy | kept 1 | n1 | 3
+# EXPECT: ne lt 2 | |xy -xy | 2 2 | n1,xy n1 xy | replaced|1 | n1 | 3
 # VM-SKIP: about value lifetimes in compiled code; VM values are garbage collected
 # A value read from an array element, a dereference or a captured variable is
 # a borrowed pointer in the generated C. When another operand of the same

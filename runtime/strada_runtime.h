@@ -551,6 +551,9 @@ struct StradaArray {
     size_t size;
     size_t capacity;
     int refcount;
+    uint32_t move_gen;  /* bumped when elements change position or are all replaced (shift, unshift,
+                         * splice, a refill by `@a = LIST`): a compound assignment whose right side
+                         * did that drops its update. In what was padding. */
     size_t head;    /* Offset into elements[] where data starts (for O(1) shift) */
 };
 
@@ -655,6 +658,7 @@ struct StradaHash {
     size_t num_tombstones;      /* tombstone count in hash_index */
     uint32_t free_head;         /* internal free list head (HASH_EMPTY = none) */
     int refcount;
+    uint32_t move_gen;          /* bumped when `%h = LIST` refills the hash (see StradaArray); in padding */
     size_t iter_index;          /* for each() */
     uint8_t index_dirty;        /* set when cross-boundary dispatch may have desynced
                                  * hash_index from entries[]; when 0, hash_linear_find
@@ -1930,6 +1934,14 @@ StradaValue *strada_container_assign_shared(StradaValue **slot, StradaValue *nv)
 int strada_av_elem_is(StradaValue *arr_sv, int64_t idx, StradaValue *old);   /* compound assignment: is the element still the one read? */
 int strada_hv_elem_is_sv(StradaValue *hv_sv, StradaValue *key, StradaValue *old);
 int strada_hv_elem_is(StradaValue *hv_sv, const char *key, uint32_t len, StradaValue *old);
+/* compound assignment whose right side runs code: the element's state
+ * before it, and whether the update still has an element to go to */
+uint64_t strada_av_elem_state(StradaValue *arr_sv, int64_t idx);
+int strada_av_elem_keeps(StradaValue *arr_sv, int64_t idx, uint64_t st);
+uint64_t strada_hv_elem_state_sv(StradaValue *hv_sv, StradaValue *key);
+int strada_hv_elem_keeps_sv(StradaValue *hv_sv, StradaValue *key, uint64_t st);
+uint64_t strada_hv_elem_state(StradaValue *hv_sv, const char *key, uint32_t len);
+int strada_hv_elem_keeps(StradaValue *hv_sv, const char *key, uint32_t len, uint64_t st);
 StradaValue *strada_global_assign_cont_cstr(const char *key, StradaValue *nv);
 static inline __attribute__((always_inline)) StradaValue *strada_container_assign(StradaValue **slot, StradaValue *nv) {
     StradaValue *old = *slot;

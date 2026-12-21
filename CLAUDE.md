@@ -3150,7 +3150,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     when the right side has effects; the VM compares the container's
     `assign_gen` (bumped by the storage swap) before and after
     (`BUILTIN_CONT_STAMP`). (A right side that deletes or replaces just
-    that element: the VM re-created the key until the eighth pass.)
+    that element: the VM re-created the key until the eighth pass. Since
+    the tenth pass both backends read the element after the right side
+    and decide with `strada_av_elem_keeps` / `BUILTIN_ELEM_KEEPS`.)
   - **`/` and `**` keep exact integers** (Perl). Two integers whose
     quotient is exact give an integer when the dividend is above 2**53
     (`strada_xn_div` / `strada_xn_div_slow`; below that the double is the
@@ -3279,24 +3281,16 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - **Literals inside `try` programs** (`__aa_el` / `__ah_val` paths): a
     borrowed non-constant element gets a temporary in its place too; it
     used to be read inside the constructor call, after every owned one.
-  - **VM: a compound assignment whose right side deletes or replaces the
-    element drops its update** (`$h{n} += f()` with f deleting `$h{n}`),
-    as compiled code and Perl do; the VM stored it and re-created the key.
-    The element read before the right side is kept in a hidden local and
-    compared with the slot afterwards (`BUILTIN_VAL_SAME`: the same value
-    object, or both undef), next to the `BUILTIN_CONT_STAMP` test and only
-    when the right side has effects; not in a program with tie (the
-    second read would be a FETCH).
-  - **Not changed: Perl reads operands late.** In Perl an operand that is
-    a variable or element is an alias until the operator runs, so
-    `$a[0] . f()` with `f` assigning `$a[0]` gives the NEW value, and
-    `$a[0] + f()`, `($a[0], f())`, `$x == f()` likewise; where `f` frees
-    the element Perl reads freed memory (its stack is not reference
-    counted: `$a[0] . f()` with `f` emptying `@a` printed "!!"). Both
-    backends read an operand when it is evaluated, left to right, and keep
-    that value. The same goes for `$h{n} += f()` with `f` assigning
-    `$h{n}`: Perl adds to the new value, both backends drop the update.
-    A decision for the user, not made.
+  - **VM: a compound assignment whose right side deletes the element
+    drops its update** (`$h{n} += f()` with f deleting `$h{n}`), as
+    compiled code and Perl do; the VM stored it and re-created the key.
+    (First done with `BUILTIN_VAL_SAME`, which also dropped the update
+    when f ASSIGNED the element; since the tenth pass the element is read
+    after f and `BUILTIN_ELEM_KEEPS` decides.)
+  - **Perl reads operands late** (an operand that is a variable or
+    element is an alias until the operator runs): done on both backends
+    on 2026-12-21, see "Tenth pass". (This item used to say "not
+    changed".)
   - **A local assigned by another operand of the same statement is held**
     (`hold_lw_scan` in the hold pre-pass, CodeGen.strada). `$x . ($x =
     f())`, `($x, $x = ...)`, `sprintf("%s%s", $x, ($x = ...))`,
@@ -3426,13 +3420,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     (`strada_new_num(strada_to_num(x) OP E)`: `x` is read first). The
     `cstruct_*` blocks in the later handler groups are unreachable (the
     g6 handlers take those names first).
-  - **Still open: `$x += f()` where `f` assigns `$x`** on an unboxed
-    `int` / `num` variable (a file-level or captured one: nothing else can
-    assign a plain local). The C is `x += f()`, whose order C does not
-    fix; gcc and clang both read `x` after the call (102 for 1.5 + 2 with
-    `f` storing 100, Perl's answer by accident), the VM reads it before
-    (3.5), and `/=` reads before on both. Belongs with the "Perl reads
-    operands late" decision.
+  - **`$x += f()` where `f` assigns `$x`** on an unboxed `int` / `num`
+    variable was left to C's unspecified order here (gcc and clang read
+    `x` after the call, the VM before). Fixed in the tenth pass: the right
+    side runs first on both backends.
   - **tcc.** `strada_runtime_tcc.h` is a wrapper around
     `strada_runtime.h` with `STRADA_TCC_MODE`; what broke tcc was
     `__builtin_add_overflow` / `_sub_` / `_mul_` in `STRADA_XN_ARITH`
@@ -3449,6 +3440,155 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     path, with a throw from every argument); five more forms in
     `t/operand_order_matrix`; `t/tcc_shared_test/run.sh` (exact arithmetic
     under tcc).
+
+- **Tenth pass (2026-12-21): operands are read when their operator runs
+  (the user's decision: follow Perl).**
+  - **The rule (both backends).** An operand that is a scalar variable
+    (`$x`) or an element of a variable (`$a[i]`, `$h{k}`, `$r->[i]`,
+    `$h{a}{b}`) is read when the operator, call or list that it belongs to
+    runs, after every operand of that same operator has been evaluated. So
+    it sees what a later operand assigned: `$x . f()` with `f` assigning
+    `$x` gives the new value, and so do `$a[0] + f()`, `$x == f()`,
+    `($h{k}, f())`, `[$x, f()]`, `g($x, f())`, `join("-", $x, f())`,
+    `push(@t, $x, f())`, `$x .. f()`, and a chain of `.` (one operator
+    over all its leaves, as Perl's multiconcat). The subscripts of an
+    element still run where they are written (`$a[i()] . f()` runs i, then
+    f, then reads the element). A method's receiver is such an operand
+    too: `$o->m(($o = X::new()))` calls `m` on the new object.
+    Anything computed is a value of its own, taken where it is written:
+    `uc($x) . f()`, `$x + 1 + f()`, `-$x + f()`, `"$x"`, a call's result.
+    Operands still run left to right.
+  - **Compound assignment reads its target after the right side**:
+    `$x += f()`, `$h{n} .= f()`, `$a[0] *= f()`, `$x = $x + f()` use what
+    `f` left in the target (Perl: 102 for 1 += f() with f storing 100 and
+    returning 2). For an element, the container and subscript are
+    evaluated first. The update is dropped when `f` removed the element
+    (`delete`, `pop` of it), or moved or refilled the container's elements
+    (`shift`, `unshift`, `splice`, `@a = LIST`, `%h = LIST`): Perl writes
+    it into an element nobody holds any more. An `f` that only adds other
+    elements (`push`, a new key) or pops a different one does not stop it.
+    `||=` / `&&=` / `//=` read the target first, as they must.
+  - **Compiled: every operator opens an ordering region.**
+    `gen_expression`, `emit_int_operand`, `emit_num_operand`,
+    `emit_xn_operand` and `emit_condition` call `ord_auto_open` (CodeGen.strada,
+    "Late operand read") for a binary operator (not `&&`, `||`, `//`, a
+    match), a range, a call (user function, method, closure; a builtin
+    unless `ord_auto_skip_builtin` names it: those whose arguments are not
+    all plain values evaluated once), `[...]` and `{...}`; `ord_auto_ops`
+    lists the node's operands (the leaves of a `.` chain; the receiver
+    first for a method call; `push` / `unshift` from their second
+    argument). The region is the eighth pass's: when order can be observed
+    each operand up to the last one with effects is generated into a
+    temporary declared in front of the expression. What is new:
+    `ord_hoist` leaves a variable or element operand (`ord_is_late_form`)
+    in the final expression, which runs after every temporary, and claims
+    its subscripts for temporaries of its slot (`ord_late_parts`); a site
+    that sequences its own temporaries (`T l = LEFT; T r = RIGHT; op(l,
+    r)`) is handed a temporary's name for RIGHT, so its LEFT is read after
+    RIGHT has run, with no change to the site (about 80 such sites; a
+    first version edited them one by one). An operand the site writes out
+    more than once (two alternative branches of one C expression:
+    `gen_user_call_cand`) is the same temporary every time (`ord_reuse`);
+    an owned temporary that waits while a later operand runs is on the
+    cleanup stack until the expression takes it (`ord_close` pops).
+    Element compound assignment: `gen_hash_compound_assign` /
+    `gen_array_compound_assign` evaluate the right side before fetching
+    the element when it has effects, and ask `strada_hv_elem_keeps` /
+    `strada_av_elem_keeps` (state taken before: `strada_*_elem_state`)
+    whether to store. `StradaArray.move_gen` / `StradaHash.move_gen`
+    (new, in what was padding) count shifts, unshifts, splices and
+    refills. Scalar targets: the `our`, captured-`int`/`num` and `.=`
+    generators evaluate the right side first; an unboxed `int` / `num`
+    target uses `ord_open1` on its right side (C does not order
+    `x = x OP f()`).
+  - **Rules for new codegen.** A new node type with several operands that
+    are all evaluated once, as values, belongs in `ord_auto_ops`; a
+    builtin with an argument that is a target, a block or a test belongs
+    in `ord_auto_skip_builtin`. A site must not generate an operand with
+    effects twice and expect two evaluations.
+  - **Known receiver types.** `$o->m(ARGS)` with ARGS assigning `$o`
+    reads `$o` after ARGS: the class the variable was known to hold is not
+    used for that call (`hold_lw` on the receiver node, checked where
+    `known_types` is consulted: devirtualization, inlined accessors, the
+    `isa` fold).
+  - **VM.** `vm_lr_begin` / `vm_lr_end` (vm_compiler.c, "Late operand
+    read"), called at the top of `compile_expr` and `compile_void_expr`
+    and around the list initializers. For a node of the same kinds, when
+    an operand that could be read late and can change (an element; a
+    scalar variable that is global, captured, or written by a later
+    operand: `vm_lr_var_at_risk`; a local that no closure, reference,
+    sort block or tie in its function names is private,
+    `vm_lr_var_private`) stands in front of an operand with
+    effects, every other non-constant operand up to the last one with
+    effects is compiled first, in order, into a hidden local (`__lrN`; a
+    list-valued operand of a list consumer into `__lraN` through a
+    one-item list node, so it flattens as it would have), and a variable
+    node for that local stands in the operand list while the node is
+    compiled (`vm_lr_hoist`, `vm_lr_swap_in` / `_out`). The element's
+    subscripts are hoisted the same way. An operand list without that
+    shape compiles exactly as before. The scan runs for every operator,
+    call and list of a program: it works on the stack and allocates its
+    state only when something is hoisted (zero-filling the 7 KB state per
+    node cost 5% of a small program's compile). Compound assignment: a
+    scalar target's right side with effects is hoisted (the `NI_ASSIGN`
+    branch of `vm_lr_begin`) unless the target is a private local the
+    right side does not write (`$sum += f($i)` compiles as before); an
+    element target takes `BUILTIN_ELEM_STATE` before
+    the right side and `BUILTIN_ELEM_KEEPS` before storing
+    (`VMArray.assign_gen` now also counts shift, unshift and splice; the
+    two builtins are one function outside `vm_exec_builtin`, whose frame
+    every builtin pays for).
+  - **A site that generates an operand without an operand emitter** (the
+    `{...}` literal in a `try` program walks a literal value by hand)
+    leaves it in the final expression: `ord_close` then finds an operand
+    with effects that still carries the region's `ord_id`, and puts the
+    temporaries of the later slots back into the expression as text
+    (`ord_subst`), so they run after it. The two receiver nodes of a
+    method call (`object`, `base_object`) are exempt (`ord_opt`): only
+    one of them is generated.
+  - **A method name held in a variable is read with the receiver**, after
+    the arguments: `$o->$m(f())` with `f` assigning `$m` calls the new
+    name (Perl).
+  - **Where this still differs from Perl** (both backends agree with each
+    other on all of these except the last):
+    - the value of an assignment or `++$x` used as an operand is the value
+      assigned, not the variable: `($x = 5) + ($x = 7)` is 12 (Perl 14);
+      a `?:` yields a value, not its branch's variable;
+    - an element a later operand removes or moves is read at its position
+      when the operator runs: `$a[0] . f()` with `f` shifting `@a` reads
+      the element that moved up (Perl reads freed memory; for `unshift` it
+      reads the old element);
+    - `$r->[0] . f()` with `f` replacing `$r` reads the new array's
+      element (Perl: the old array's, if something keeps it alive);
+    - a compound assignment whose right side does `unshift` is dropped
+      (Perl follows the element to its new index);
+    - `uc($x) . f()`: Perl itself reads `$x` late or early depending on
+      the string's internal state; here it is always early;
+    - a whole `@a` / `%h` as a list item next to code that changes it:
+      compiled code flattens it when the list is built (sees the change),
+      the VM where it is written. Older than this pass, not changed.
+  - **Operand holding** is unchanged: a read that is at risk is still
+    emitted as `strada_hold_il(V)`; it now happens after the other
+    operands in the cases above.
+  - Tests: `t/late_read_matrix/run.sh` (3,264 generated one-statement
+    cases: 22 kinds of variable and element, each with a function, a
+    closure or an inline block that assigns it in a later operand, in 79
+    operator, list, call and compound-assignment forms; the expected
+    output is Perl 5.38's, from a generated twin program; compiled at
+    `-O0` and `-O2`, clang, VM with and without JIT, once without `try`
+    and once with every statement inside one; before this pass 2,570
+    cases differed compiled and 2,622 in the VM; not part of the suite),
+    `t/bugfix_tests/operands_read_when_operator_runs.strada`. Expectations
+    changed, each checked against a Perl translation where Perl defines
+    the result: `compound_assign_element_removed`,
+    `sec_local_assigned_in_statement` (all 16 forms equal Perl's),
+    `operands_run_left_to_right` (two list forms),
+    `sec_container_changed_in_statement`, `sec_file_level_holds`,
+    `sec_hold_destroy_with_overloads`, `sec_operand_held_across_call`,
+    `sec_operand_held_overload_tie`. `vm_destroy_passed_on_and_dropped`
+    and `vm_destroy_child_outlives_parent` pass a copy
+    (`c((do { $o; }), ($o = undef))`): a bare `$o` there now passes undef,
+    as in Perl.
 
 ### Stack Traces and Introspection
 

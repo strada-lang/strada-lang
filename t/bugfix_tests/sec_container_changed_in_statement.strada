@@ -1,10 +1,11 @@
-# EXPECT: [ayyayy][cyycyy][ayynyy][byy2][ayy1][ayy,ayy,byy][ayy,myy][1][ayyayy][ayyayy][ayykyy][ayyqyy][vyyvyy][vyywyy][pyypyy][ayybyy][ayyayyeyy]
+# EXPECT: [byyayy][cyy][nyynyy][2][zyy1][byy,ayy,byy][myy,myy][0][byyayy][byyayy][kyykyy][qyyqyy][vyy][wyywyy][pyypyy][ayybyy][eyyeyyeyy]
 # An element read by one operand while a later operand of the same statement
 # removes or replaces it: `$a[0] . shift(@a)`, `$a[0] . ($a[0] = ...)`,
 # `($a[0], shift(@a), $a[0])`, `$r->[0] . ($r = [...])->[0]`. An assignment
 # or removing builtin inside an expression now counts as code beside the
 # other operands in every program (it did only where a DESTROY might exist),
-# so the element is held. Values are in source order, as in the VM.
+# so the element is held. An element or variable operand is read when its
+# operator runs (Perl), so it shows what the later operand stored.
 func fill(str $y) array { my array @r = ("a" . $y, "b" . $y, "c" . $y); return @r; }
 func run(str $y) str {
     my scalar $out = "";

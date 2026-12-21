@@ -1,0 +1,89 @@
+# EXPECT: newF newF newF newF 29 120 T new,F new+F new~F new-F B::m oldF OLDF 18 | 29 29 245 29 29 5,2 16 7,2 axy | gone 1,2 6,2 6,2,9 n=15,zz=1 100,60 2 9,1,3
+# Perl reads an operand that is a variable or an element when the operator
+# runs, so it sees what a later operand of the same operator assigned to it:
+# `$x . f()`, `$a[0] + f()`, `($h{k}, f())`, `g($x, f())`, a method's
+# receiver. Both backends read the operand where it was written. Anything
+# computed (`uc($x)`, `$x + 1`) is a value of its own, as in Perl.
+# A compound assignment reads its target after the right side has run. Its
+# update is dropped when the right side removed the element, or moved or
+# refilled the container's elements.
+my scalar $gs = "";
+our scalar $go = "";
+my int $gi = 0;
+my array @ga = ();
+my hash %gh = ();
+my scalar $gr = 0;
+
+func rs(scalar $v) void { $gs = $v; $go = $v; @ga = ($v, 2); %gh = ("k" => $v, "n" => 10); $gr = [$v]; }
+func f_s() str { $gs = "new"; $go = "new"; $ga[0] = "new"; $gh{"k"} = "new"; $gr->[0] = "new"; return "F"; }
+func f_n() int { $gs = 24; $go = 24; $gi = 24; $ga[0] = 24; $gh{"k"} = 24; return 5; }
+func g_n() int { $gs = 24; return 24; }
+func two(scalar $a, scalar $b) str { return $a . "+" . $b; }
+
+package O;
+func new(str $n) scalar { my hash %s = ("n" => $n); return bless(\%s, "O"); }
+func m(scalar $self, scalar $a, scalar $b) str { return $a . "~" . $b; }
+package A;
+func new() scalar { my hash %s = (); return bless(\%s, "A"); }
+func who(scalar $self, scalar $x) str { return "A::m"; }
+package B;
+func new() scalar { my hash %s = (); return bless(\%s, "B"); }
+func who(scalar $self, scalar $x) str { return "B::m"; }
+package main;
+
+func del_n() int { delete($gh{"n"}); return 5; }
+func pop_own() int { pop(@ga); return 5; }
+func pop_last() int { pop(@ga); return 5; }
+func push_a() int { push(@ga, 9); return 5; }
+func add_key() int { $gh{"zz"} = 1; return 5; }
+func inc_n() int { $gh{"n"} = $gh{"n"} + 1; return 5; }
+func inc_a() int { $ga[0] = $ga[0] + 1; return 5; }
+func g_a() int { $ga[0] = "0"; return 5; }
+func app_k() str { $gh{"k"} = $gh{"k"} . "x"; return "y"; }
+func refill() int { @ga = (100, 60); return 5; }
+func shift_a() int { shift(@ga); return 5; }
+func unshift_a() int { unshift(@ga, 9); return 5; }
+
+func main() int {
+    my scalar $out = "";
+    my scalar $o = O::new("o");
+    # reads
+    rs("old"); $out = $out . ($gs . f_s()) . " ";
+    rs("old"); $out = $out . ($go . f_s()) . " ";
+    rs("old"); $out = $out . ($ga[0] . f_s()) . " ";
+    rs("old"); $out = $out . ($gh{"k"} . f_s()) . " ";
+    rs(12); $out = $out . ($gs + f_n()) . " ";
+    $gi = 12; $out = $out . ($gi * f_n()) . " ";
+    rs(12); $out = $out . (($gs == g_n()) ? "T" : "N") . " ";
+    rs("old"); my array @t = ($gs, f_s()); $out = $out . join(",", @t) . " ";
+    rs("old"); $out = $out . two($gs, f_s()) . " ";
+    rs("old"); $out = $out . $o->m($gr->[0], f_s()) . " ";
+    rs("old"); $out = $out . join("-", $gh{"k"}, f_s()) . " ";
+    my scalar $recv = A::new();
+    $out = $out . $recv->who(($recv = B::new()) ? 1 : 1) . " ";
+    # a temporary is a value of its own
+    rs("old"); $out = $out . ("" . lc($gs) . f_s()) . " ";
+    rs("old"); $out = $out . (uc($gs) . f_s()) . " ";
+    rs(12); $out = $out . ($gs + 1 + f_n()) . " | ";
+    # compound assignment: the target is read after the right side
+    rs(12); $gs += f_n(); $out = $out . $gs . " ";
+    rs(12); $go += f_n(); $out = $out . $go . " ";
+    rs(12); $gs .= f_n(); $out = $out . $gs . " ";
+    $gi = 12; $gi += f_n(); $out = $out . $gi . " ";
+    rs(12); $ga[0] += f_n(); $out = $out . $ga[0] . " ";
+    @ga = (0, 2); $ga[0] += g_a(); $out = $out . join(",", @ga) . " ";
+    %gh = ("n" => 10); $gh{"n"} += inc_n(); $out = $out . $gh{"n"} . " ";
+    @ga = (1, 2); $ga[0] += inc_a(); $out = $out . join(",", @ga) . " ";
+    %gh = ("k" => "a"); $gh{"k"} .= app_k(); $out = $out . $gh{"k"} . " | ";
+    # the right side removed the element, or moved or refilled the container
+    %gh = ("n" => 10); $gh{"n"} += del_n(); $out = $out . (exists($gh{"n"}) ? $gh{"n"} : "gone") . " ";
+    @ga = (1, 2, 3); $ga[2] += pop_own(); $out = $out . join(",", @ga) . " ";
+    @ga = (1, 2, 3); $ga[0] += pop_last(); $out = $out . join(",", @ga) . " ";
+    @ga = (1, 2); $ga[0] += push_a(); $out = $out . join(",", @ga) . " ";
+    %gh = ("n" => 10); $gh{"n"} += add_key(); $out = $out . "n=" . $gh{"n"} . ",zz=" . $gh{"zz"} . " ";
+    @ga = (1, 50); $ga[0] += refill(); $out = $out . join(",", @ga) . " ";
+    @ga = (1, 2); $ga[0] += shift_a(); $out = $out . join(",", @ga) . " ";
+    @ga = (1, 3); $ga[0] += unshift_a(); $out = $out . join(",", @ga);
+    say($out);
+    return 0;
+}

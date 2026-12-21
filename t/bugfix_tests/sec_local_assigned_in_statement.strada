@@ -1,10 +1,11 @@
-# EXPECT: [ayybyy][ayy,cyy][ayy,dyy][ayy,eyy][0][-1][ayyayy][ayyiyy-iyy-long-enough-to-be-on-the-heap][ayy|jyy|jyy][1][109][ayymyy][ayy,ayyzz,ayyzz][ayyayyq][2ARRAY(][nyynyy]
+# EXPECT: [byybyy][cyy,cyy][dyy,dyy][eyy,eyy][1][0][hhhh][iyyiyy-iyy-long-enough-to-be-on-the-heap][jyy|jyy|jyy][0][204][myymyy][ayyzz,ayyzz,ayyzz][ayyqayyq][2ARRAY(][nyynyy]
 # A plain local read by one operand and assigned by a later operand of the
 # same statement: `$x . ($x = f())`, `($x, $x = ...)`, `sprintf("%s%s", $x,
 # ($x = ...))`. The read is a borrowed pointer; the assignment freed the
 # value it pointed at (a use-after-free: run under AddressSanitizer to see
 # it; `sprintf` did this before operands were ordered, the others once they
-# ran left to right). Such a read is now held for the statement.
+# ran left to right). Such a read is now held for the statement, and it
+# happens when the operator runs (Perl): it sees the assigned value.
 func mk(str $t) str { return $t . "-" . $t . "-long-enough-to-be-on-the-heap"; }
 func run(str $y) str {
     my scalar $out = "";
