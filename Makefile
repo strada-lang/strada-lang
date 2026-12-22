@@ -391,11 +391,20 @@ $(COMPILER_DIR)/Combined.c: $(COMPILER_DIR)/Combined.strada stradac
 # parallel (a sub-make, since the shard list is known only after stage 2),
 # then link. Compile and link are separate commands so ccache can cache the
 # compiles.
+# The level the existing ./stradac was built at is recorded next to the
+# shards; asking for another one (STRADAC_OPT, DEV=1) rebuilds it. Without
+# this, make saw an up-to-date ./stradac and kept the old level.
+STRADAC_LEVEL_FILE = $(STRADAC_SHARD_DIR)/built-level
+ifneq ($(shell cat $(STRADAC_LEVEL_FILE) 2>/dev/null),$(STRADAC_LEVEL))
+.PHONY: stradac-level-changed
+stradac: stradac-level-changed
+endif
 stradac: $(STRADAC_SHARD_DIR)/shards.txt $(RUNTIME_OBJ)
 	@echo "=== Building self-hosting compiler executable ($(STRADAC_LEVEL), $(STRADAC_JOBS) jobs) ==="
 	@$(MAKE) --no-print-directory -j$(STRADAC_JOBS) stradac-shard-objs
 	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $$(sed 's|.*/\(shard_[0-9]*\)\.c$$|$(STRADAC_OBJ_DIR)/\1.o|' $(STRADAC_SHARD_DIR)/shards.txt) $(RUNTIME_OBJ) $(LDFLAGS)
 	$(WRITE_STRADAC_ID)
+	@printf '%s\n' '$(STRADAC_LEVEL)' > $(STRADAC_LEVEL_FILE)
 	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(STRADAC_LEVEL))"
 
 STRADAC_SHARD_OBJS = $(patsubst $(STRADAC_SHARD_DIR)/%.c,$(STRADAC_OBJ_DIR)/%.o,$(shell cat $(STRADAC_SHARD_DIR)/shards.txt 2>/dev/null))
