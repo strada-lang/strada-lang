@@ -1707,7 +1707,7 @@ For Moose-style `rw` setters to support chaining you'd write a custom setter tha
 - **`split` takes a regex even when you pass a string.** `split(".", "1.2.3.4")` splits on every character and returns nothing (all fields empty); write `split("\\.", ...)` or `split(/\./, ...)`.
 - **`index`/`substr`/`length` count characters for UTF-8 text but bytes for byte strings** (socket input, `core::byte` data). Use `core::byte_length` / `core::byte_substr` when you mean bytes.
 - **`print` goes to stdout, which is block-buffered when redirected.** Log lines can sit unflushed until exit; log errors with `print(STDERR, ...)` / `warn`, or call `core::autoflush(STDOUT, 1)`.
-- **`core::waitpid` returns the raw wait status, not the pid** (a child that exits with code 3 gives 768; the exit code is `$status >> 8`). Under WNOHANG it returns 0 while the child runs. To find out which child exited (respawn loops), use `core::wait()`, which returns the pid.
+- **`core::waitpid` returns the raw wait status, not the pid** (a child that exits with code 3 gives 768; the exit code is `$status >> 8`). Under WNOHANG it returns undef (0 in a number) while the child runs, so `defined()` tells "still running" from a clean exit; a respawn loop that must not block asks each tracked pid in turn. To find out which child exited (respawn loops), use `core::wait()`, which returns the pid.
 
 ---
 
