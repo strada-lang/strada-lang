@@ -1987,12 +1987,23 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @cmd = (@cmd, "-c");
             @cmd = (@cmd, @gcc_flags);
             @cmd = (@cmd, @oextra);
+            # written under another name and renamed: a compile running
+            # at the same time may be reading the object this one replaces,
+            # and must see the old one or the new one, never half of it
+            my str $obj_tmp = $output . "." . core::getpid() . ".tmp";
             @cmd = (@cmd, "-o");
-            @cmd = (@cmd, $output);
+            @cmd = (@cmd, $obj_tmp);
             @cmd = (@cmd, $cfile);
             @cmd = (@cmd, "-I" . $RUNTIME_DIR);
             @cmd = (@cmd, @include_flags);
-            if (run_argv(@cmd) != 0) { error("C compilation failed"); }
+            if (run_argv(@cmd) != 0) {
+                core::unlink($obj_tmp);
+                error("C compilation failed");
+            }
+            if (core::rename($obj_tmp, $output) != 0) {
+                core::unlink($obj_tmp);
+                error("cannot write " . $output);
+            }
         }
         # (No .smeta sidecar: the .o carries its export metadata in the
         # .strada_meta section, read in-process by the consumer.)

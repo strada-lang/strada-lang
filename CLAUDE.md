@@ -1561,6 +1561,28 @@ uses: every compile lexed and parsed most of the project (one module:
   computed only for shared libraries (an object is linked in). What is
   left in one such compile (1.9 G instructions): generating the module's
   own functions about 40%, reading interfaces about 20%, lexing 11%.
+- **Reading metadata is linear, and objects are written by rename
+  (2026-12-22, later).** `parse_export_metadata` cut its text into lines
+  one character at a time, and `iface_lookup` and `meta_split` copied the
+  rest of the text for every line or field (the frozen bootstrap ignores
+  `index`'s third argument). `meta_sep_at` (Parser.strada) finds the next
+  separator a 256-character window at a time; all three use it. One
+  evilcrm module that uses 40-odd others, `-O0` compiler: 895M -> 713M
+  instructions (-20%); the C of all 48 evilcrm files is byte-identical.
+  Reading the interfaces is still about 30% of such a compile
+  (`parse_export_line` building one record per function).
+  The driver writes a `-M` / `--object` object under `NAME.o.<pid>.tmp`
+  and renames it (the tcc path already did), so module objects can be
+  built at the same time: a compile that reads another module's object
+  sees the old one or the new one. What differs between a serial and a
+  parallel build is what already differed by build order: the order of
+  `link:` lines, and which imported units' init functions a module's own
+  init calls (a module read from source contributes none). evilcrm's
+  Makefile builds its objects with a `-j` sub-make; on the 2-thread dev
+  box (one core) the object phase went 19.2 s -> 16.8 s. What dominates
+  that build is gcc `-O0` parsing `strada_runtime.h` once per module
+  (about 0.25 s each, 47 modules); `--tcc -M` avoids it.
+  Test: `t/separate_compile_test/run.sh` T32.
 - When gen_export_info gains a line, check whether it needs a per-module
   form in `gen_export_body` (anything read from `$program` or `$cg` as a
   whole is the WRITING compile's, not the module's), and tag any function

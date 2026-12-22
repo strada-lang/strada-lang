@@ -6339,20 +6339,21 @@ func iface_lookup(scalar $program, str $file_path) str {
     if ($tlen < $hlen + $elen) { return ""; }
     if (substr($text, 0, $hlen) ne $head) { return ""; }
     if (substr($text, $tlen - $elen, $elen) ne $tail) { return ""; }
-    my str $rest = substr($text, $hlen, $tlen - $hlen - $elen);
     # "#dep <mtime> <path>" lines come first
-    while (length($rest) > 5 && substr($rest, 0, 5) eq "#dep ") {
-        my int $eol = index($rest, "\n");
-        if ($eol < 0) { return ""; }
-        my str $dline = substr($rest, 5, $eol - 5);
-        $rest = substr($rest, $eol + 1, length($rest) - $eol - 1);
+    my int $body_end = $tlen - $elen;
+    my int $dpos = $hlen;
+    while ($body_end - $dpos > 5 && substr($text, $dpos, 5) eq "#dep ") {
+        my int $eol = meta_sep_at($text, $dpos, $body_end, "\n");
+        if ($eol >= $body_end) { return ""; }
+        my str $dline = substr($text, $dpos + 5, $eol - $dpos - 5);
+        $dpos = $eol + 1;
         my int $sp = index($dline, " ");
         if ($sp < 0) { return ""; }
         my str $want = substr($dline, 0, $sp);
         my str $dpath = substr($dline, $sp + 1, length($dline) - $sp - 1);
         if (iface_mtime_text($program, $dpath) ne $want) { return ""; }
     }
-    return $rest;
+    return substr($text, $dpos, $body_end - $dpos);
 }
 
 # The "#dep" lines for the interfaces this compile writes: every module
@@ -7611,23 +7612,35 @@ func export_meta_hash32(str $metadata) int {
 # Parse export metadata string into lib_info structure
 # Format: "func:name:return_type:param_count:param_types\n" for each function
 # Note: Bootstrap compiler doesn't support scalar(@array), so we parse manually
+# Where the next $sep (one character) at or after $pos is in $s, or $len
+# when there is none. Looks through $s a window at a time: the frozen
+# bootstrap ignores index's third argument, and index() on a copy of the
+# whole rest made reading a unit's metadata quadratic in its size.
+func meta_sep_at(str $s, int $pos, int $len, str $sep) int {
+    my int $win_at = $pos;
+    while ($win_at < $len) {
+        my int $win_len = $len - $win_at;
+        if ($win_len > 256) { $win_len = 256; }
+        my int $found = index(substr($s, $win_at, $win_len), $sep);
+        if ($found >= 0) { return $win_at + $found; }
+        $win_at = $win_at + $win_len;
+    }
+    return $len;
+}
+
 func meta_split(str $s, str $sep) array {
-    # by index() on the rest of the string, not character by character:
     # every interface line of every imported unit comes through here
-    # (the frozen bootstrap ignores index's third argument)
     my array @out = ();
     my int $len = length($s);
     my int $pos = 0;
     my int $more = 1;
     while ($more == 1) {
-        my str $rest = substr($s, $pos, $len - $pos);
-        my int $k = index($rest, $sep);
-        if ($k < 0) {
-            push(@out, $rest);
+        my int $sep_pos = meta_sep_at($s, $pos, $len, $sep);
+        push(@out, substr($s, $pos, $sep_pos - $pos));
+        if ($sep_pos >= $len) {
             $more = 0;
         } else {
-            push(@out, substr($rest, 0, $k));
-            $pos = $pos + $k + 1;
+            $pos = $sep_pos + 1;
         }
     }
     return @out;
@@ -7741,15 +7754,9 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
 
     while ($pos < $meta_len) {
         # Extract one line
-        my str $line = "";
-        while ($pos < $meta_len) {
-            my str $ch = substr($metadata, $pos, 1);
-            $pos = $pos + 1;
-            if ($ch eq "\n") {
-                last;
-            }
-            $line = $line . $ch;
-        }
+        my int $line_end = meta_sep_at($metadata, $pos, $meta_len, "\n");
+        my str $line = substr($metadata, $pos, $line_end - $pos);
+        $pos = $line_end + 1;
 
         if (length($line) > 0) {
             # Parse: func:name:return_type:param_count:param_types

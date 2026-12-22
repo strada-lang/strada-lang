@@ -846,6 +846,94 @@ unset STRADA_MODULE_CACHE_DIR
 [ $t31_ok -eq 1 ] && pass "a unit without main() that reopens another unit's package keeps its additions" || fail "a unit without main() that reopens another unit's package keeps its additions" "$t31_why $(grep -m2 -i 'error' "$WORK/t31.log")"
 cd "$WORK/proj"
 
+# --- T32: metadata with long lines read whole; module objects built in parallel
+# The metadata readers look for line and field ends a window (256 characters)
+# at a time: a line longer than that, and a "#dep" path longer than that,
+# must come through whole. A module object is written under another name and
+# renamed, so compiles running at the same time never read half of one.
+t32_deep="$WORK/t32/$(printf 'd%.0s' $(seq 1 120))/$(printf 'e%.0s' $(seq 1 120))/$(printf 'f%.0s' $(seq 1 120))"
+mkdir -p "$t32_deep" && cd "$t32_deep"
+export STRADA_MODULE_CACHE_DIR="$WORK/t32cache"
+t32_params=""; t32_sum="0"; t32_args=""
+for t32_i in $(seq 1 60); do
+    t32_params="$t32_params${t32_params:+, }int \$parameter_number_$t32_i"
+    t32_sum="$t32_sum + \$parameter_number_$t32_i"
+    t32_args="$t32_args${t32_args:+, }$t32_i"
+done
+{
+    echo 'package Wide;'
+    echo "func wide($t32_params) int { return $t32_sum; }"
+    for t32_i in $(seq 1 40); do echo "func small_$t32_i(int \$v) int { return \$v + $t32_i; }"; done
+} > Wide.strada
+cat > User.strada <<EOF
+package User;
+use lib ".";
+use Wide;
+func total() int { return Wide::wide($t32_args) + Wide::small_40(2); }
+EOF
+cat > main.strada <<'EOF'
+use lib ".";
+use User;
+func main() int { say(User::total()); return 0; }
+EOF
+t32_want="1872"
+t32_ok=1; t32_why=""
+t32_run() { "$STRADA" -O0 main.strada -o "$1" >>"$WORK/t32.log" 2>&1; [ "$(./"$1" 2>&1)" = "$t32_want" ]; }
+# against Wide's object
+"$STRADA" -O0 -M Wide.strada >>"$WORK/t32.log" 2>&1 && "$STRADA" -O0 -M User.strada >>"$WORK/t32.log" 2>&1 || { t32_ok=0; t32_why="objects did not build"; }
+t32_run m_obj || { t32_ok=0; t32_why="$t32_why; against the object"; }
+# against Wide's interface (User's compile writes it, the next one reads it)
+rm -f ./*.o
+"$STRADA" -O0 -M User.strada >>"$WORK/t32.log" 2>&1; rm -f User.o
+ls "$WORK/t32cache/iface/"*_Wide_strada.smeta >/dev/null 2>&1 || { t32_ok=0; t32_why="$t32_why; no interface written"; }
+"$STRADA" -O0 -M User.strada >>"$WORK/t32.log" 2>&1 && "$STRADA" -O0 -M Wide.strada >>"$WORK/t32.log" 2>&1
+t32_run m_if || { t32_ok=0; t32_why="$t32_why; against the interface"; }
+# a changed source drops the interface although its "#dep" path is long
+sleep 1; sed -i 's/return \$v + 40;/return $v + 41;/' Wide.strada; rm -f ./*.o
+"$STRADA" -O0 -M User.strada >>"$WORK/t32.log" 2>&1 && "$STRADA" -O0 -M Wide.strada >>"$WORK/t32.log" 2>&1
+t32_want="1873"
+t32_run m_chg || { t32_ok=0; t32_why="$t32_why; after a source change"; }
+[ $t32_ok -eq 1 ] && pass "metadata lines and dependency paths longer than the read window" || fail "metadata lines and dependency paths longer than the read window" "$t32_why $(grep -m2 -i 'error' "$WORK/t32.log")"
+
+mkdir -p "$WORK/t32p" && cd "$WORK/t32p"
+t32_n=10
+for t32_i in $(seq 1 $t32_n); do
+    {
+        echo "package Par$t32_i;"
+        echo 'use lib ".";'
+        for t32_j in $(seq 1 $t32_n); do [ "$t32_j" -ne "$t32_i" ] && echo "use Par$t32_j;"; done
+        echo "func value() int { return $t32_i; }"
+        t32_next=$(( t32_i % t32_n + 1 ))
+        echo "func next_value() int { return Par$t32_next::value(); }"
+    } > "Par$t32_i.strada"
+done
+{
+    echo 'use lib ".";'
+    for t32_i in $(seq 1 $t32_n); do echo "use Par$t32_i;"; done
+    echo 'func main() int {'
+    echo '    my int $t = 0;'
+    for t32_i in $(seq 1 $t32_n); do echo "    \$t = \$t + Par$t32_i::value() * 100 + Par$t32_i::next_value();"; done
+    echo '    say($t); return 0; }'
+} > main.strada
+t32_ok=1; t32_why=""
+for t32_round in 1 2 3; do
+    rm -f ./*.o
+    [ "$t32_round" -eq 1 ] && rm -rf "$WORK/t32cache"
+    t32_pids=""
+    for t32_i in $(seq 1 $t32_n); do
+        "$STRADA" -O0 -M "Par$t32_i.strada" >>"$WORK/t32p.$t32_i.log" 2>&1 &
+        t32_pids="$t32_pids $!"
+    done
+    for t32_p in $t32_pids; do wait "$t32_p" || { t32_ok=0; t32_why="round $t32_round: a compile failed"; }; done
+    [ "$(ls ./*.o 2>/dev/null | wc -l)" -eq "$t32_n" ] || { t32_ok=0; t32_why="$t32_why; round $t32_round: objects missing"; }
+    [ -z "$(ls ./*.tmp 2>/dev/null)" ] || { t32_ok=0; t32_why="$t32_why; round $t32_round: temporary files left"; }
+    "$STRADA" -O0 main.strada -o "m_par$t32_round" >>"$WORK/t32p.main.log" 2>&1
+    [ "$(./m_par$t32_round 2>&1)" = "5555" ] || { t32_ok=0; t32_why="$t32_why; round $t32_round: program output"; }
+done
+unset STRADA_MODULE_CACHE_DIR
+[ $t32_ok -eq 1 ] && pass "module objects built at the same time (cyclic uses, three rounds)" || fail "module objects built at the same time (cyclic uses, three rounds)" "$t32_why $(cat "$WORK"/t32p.*.log 2>/dev/null | grep -m3 -i 'error')"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="
