@@ -64,6 +64,7 @@ our str $RT_EXIT_WAIT_MS = "";  # --exit-task-wait-ms N
 our int $CHECK_CLEANUP_WARN = 0; # --check-cleanup=warn
 our int $CHECK_CLEANUP = 0;   # --check-cleanup / STRADA_CHECK_CLEANUP=1
 our int $NO_LTO = 0;
+our int $NO_PCH = 0;
 our int $REPL_MODE = 0;
 our str $SCRIPT_FILE = "";
 our int $DOC_MODE = 0;
@@ -530,6 +531,7 @@ func parse_args(array @av) void {
         elsif ($a eq "-p" || $a eq "--profile") { $ENABLE_PROFILING = 1; $i = $i + 1; }
         elsif ($a eq "--full-profile") { $FULL_PROFILE = 1; $i = $i + 1; }
         elsif ($a eq "-fno-lto" || $a eq "--no-lto") { $NO_LTO = 1; $i = $i + 1; }
+        elsif ($a eq "--no-pch") { $NO_PCH = 1; $i = $i + 1; }
         elsif ($a eq "--no-stack-trace") { $NO_STACK_TRACE = 1; $i = $i + 1; }
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
         elsif ($a eq "--gil-polls") { $GIL_POLLS = 1; $i = $i + 1; }
@@ -613,6 +615,7 @@ func usage() void {
     say("Optimization:");
     say("  -O LEVEL            0,1,2,3,s,fast  [default: 2; -O2+ enables LTO]");
     say("  --no-lto, -fno-lto  Disable link-time optimization");
+    say("  --no-pch            Do not use a precompiled runtime header");
     say("  --tcc               Compile with tcc (fast, unoptimized), link with the C compiler");
     say("");
     say("Modules & artifacts:");
@@ -806,9 +809,11 @@ func handle_doc() void {
 # emission gates on this. Cached after first probe.
 our int $CC_IS_CLANG_CACHE = -1;
 our int $CC_GCC_MAJOR = 0;
+our str $CC_VERSION_TEXT = "";
 func cc_is_clang() int {
     if ($CC_IS_CLANG_CACHE >= 0) { return $CC_IS_CLANG_CACHE; }
     my str $v = core::qx(join(" ", map { sq($_) } @CC) . " --version 2>&1");
+    $CC_VERSION_TEXT = $v;
     if (index($v, "clang") >= 0) { $CC_IS_CLANG_CACHE = 1; } else { $CC_IS_CLANG_CACHE = 0; }
     # GCC's major version, from the same probe: the first token of the first
     # line that is exactly N.N or N.N.N ("gcc (Ubuntu 13.3.0-6ubuntu2) 13.3.0",
@@ -848,6 +853,195 @@ func lto_incremental_flag() str {
     core::mkdir($dir, 448);
     if (!(-d $dir)) { return ""; }
     return "-flto-incremental=" . $dir;
+}
+
+# ---------------------------------------------------------------------------
+# Precompiled runtime header
+#
+# Every generated C file starts with #include "strada_runtime.h". For
+# compiles without debug information and without LTO the driver keeps a
+# precompiled copy of that header per compiler and flag set and lets the
+# compile use it: about 15% of a gcc -O0 module compile, about half of a
+# clang one. The object is the same with and without it.
+#   gcc:   -I<dir holding strada_runtime.h.gch> in front of the runtime's -I.
+#          gcc checks the file itself and reads the real header when it does
+#          not fit. ccache hashes the real header, so its entries do not
+#          depend on the precompiled file.
+#   clang: -include-pch FILE. clang fails when the file does not fit (a
+#          header changed, another SDK), so a failed compile is run again
+#          without it and the file is dropped. ccache needs the
+#          pch_defines,time_macros sloppiness to cache such a compile.
+# Cache: $STRADA_PCH_CACHE_DIR, default $XDG_CACHE_HOME/strada/pch
+# (~/.cache/strada/pch), 0700. One directory per compiler + flag set; its
+# "stamp" file holds the key and the header's size and mtime, so a changed
+# header replaces the file in place. Off: --no-pch or STRADA_PCH=0.
+# ---------------------------------------------------------------------------
+
+our hash %PCH_DONE = ();
+
+# 1 when nothing but comments and blank lines stands in front of the
+# runtime include (injected feature defines must reach the header).
+func pch_source_ok(str $cfile) int {
+    my scalar $fh = core::open($cfile, "r");
+    if (!defined($fh)) { return 0; }
+    my int $in_c = 0;
+    my int $n = 0;
+    my int $ok = 0;
+    while ($n < 60) {
+        my scalar $line = <$fh>;
+        if (!defined($line)) { last; }
+        $n = $n + 1;
+        my str $t = trim("" . $line);
+        my int $tl = length($t);
+        if ($in_c == 1) {
+            my int $e = index($t, "*/");
+            if ($e < 0) { next; }
+            if ($e != $tl - 2) { last; }
+            $in_c = 0;
+            next;
+        }
+        if ($tl == 0) { next; }
+        if (sw($t, "//") == 1) { next; }
+        if (sw($t, "/*") == 1) {
+            my int $e2 = index(substr($t, 2, $tl - 2), "*/");
+            if ($e2 < 0) { $in_c = 1; next; }
+            if ($e2 + 2 != $tl - 2) { last; }
+            next;
+        }
+        if ($t eq "#include \"strada_runtime.h\"") { $ok = 1; }
+        last;
+    }
+    core::close($fh);
+    return $ok;
+}
+
+func pch_cache_dir() str {
+    my str $dir = env("STRADA_PCH_CACHE_DIR");
+    if (length($dir) == 0) {
+        my str $xdg = env("XDG_CACHE_HOME");
+        if (length($xdg) == 0) {
+            my str $home = env("HOME");
+            if (length($home) == 0) { return ""; }
+            $xdg = $home . "/.cache";
+        }
+        core::mkdir($xdg, 448);
+        core::mkdir($xdg . "/strada", 448);
+        $dir = $xdg . "/strada/pch";
+    }
+    core::mkdir($dir, 448);
+    if (!(-d $dir)) { return ""; }
+    return $dir;
+}
+
+# The precompiled header that fits this compile command (made when
+# missing or older than the header), or "" when the compile must not or
+# cannot use one. @cmd is the whole compile command, compiler first.
+func pch_for(str $cfile, array @cmd) str {
+    if ($NO_PCH == 1 || env("STRADA_PCH") eq "0") { return ""; }
+    my int $is_clang = cc_is_clang();
+    my int $ncc = size(@CC);
+    my array @fl = ();
+    my int $lto = 0;
+    my int $i = $ncc;
+    my int $n = size(@cmd);
+    while ($i < $n) {
+        my str $a = $cmd[$i];
+        if ($a eq "-o") { $i = $i + 2; next; }
+        if ($a eq "-c" || $a eq $cfile) { $i = $i + 1; next; }
+        # debug information and LTO bitcode differ with a precompiled
+        # header; -x / -include change what the header is read as
+        if (sw($a, "-g") == 1 || $a eq "-x" || sw($a, "-include") == 1) { return ""; }
+        if ($a eq "-fno-lto") { $lto = 0; }
+        elsif (sw($a, "-flto") == 1) { $lto = 1; }
+        @fl = (@fl, $a);
+        $i = $i + 1;
+    }
+    if ($lto == 1) { return ""; }
+    my str $hdr = $RUNTIME_DIR . "/strada_runtime.h";
+    my array @ccreal = ();
+    my int $ci = 0;
+    while ($ci < $ncc) {
+        if (!($ci == 0 && index($CC[$ci], "ccache") >= 0)) { @ccreal = (@ccreal, $CC[$ci]); }
+        $ci = $ci + 1;
+    }
+    if (size(@ccreal) == 0) { return ""; }
+    my str $key = join("\x01", @ccreal) . "\n" . $CC_VERSION_TEXT . "\n" . $hdr . "\n"
+        . env("MACOSX_DEPLOYMENT_TARGET") . "\n" . env("SDKROOT") . "\n" . join("\x01", @fl);
+    if (exists($PCH_DONE{$key})) {
+        if (length($PCH_DONE{$key}) == 0) { return ""; }
+        return pch_source_ok($cfile) == 1 ? $PCH_DONE{$key} : "";
+    }
+    if (pch_source_ok($cfile) == 0) { return ""; }
+    $PCH_DONE{$key} = "";
+    my scalar $hst = core::stat($hdr);
+    if (!defined($hst)) { return ""; }
+    my str $base = pch_cache_dir();
+    if (length($base) == 0) { return ""; }
+    my str $dir = $base . "/" . core::crc32($key) . "-" . core::crc32("pch\n" . length($key) . "\n" . $key);
+    core::mkdir($dir, 448);
+    if (!(-d $dir)) { return ""; }
+    my str $pch = $dir . ($is_clang == 1 ? "/strada_runtime.pch" : "/strada_runtime.h.gch");
+    my str $stamp_file = $dir . "/stamp";
+    my str $stamp = $key . "\n" . $hst->{"size"} . ":" . mtime_ns($hdr) . "\n";
+    if ((-f $pch) && (-f $stamp_file) && ("" . core::slurp($stamp_file)) eq $stamp) {
+        $PCH_DONE{$key} = $pch;
+        return $pch;
+    }
+    # made under another name and renamed: compiles running at the same
+    # time may be reading the old one, or making the same one
+    info("Precompiling the runtime header for this compiler and flag set");
+    my str $tmp_dir = $dir . "/tmp." . core::getpid();
+    core::mkdir($tmp_dir, 448);
+    my str $tmp = $tmp_dir . ($is_clang == 1 ? "/strada_runtime.pch" : "/strada_runtime.h.gch");
+    my array @mk = (@ccreal, @fl, "-x", "c-header", $hdr, "-o", $tmp);
+    my int $rc = run_argv(@mk);
+    if ($rc == 0 && (-f $tmp) && core::rename($tmp, $pch) == 0) {
+        my str $stamp_tmp = $tmp_dir . "/stamp";
+        core::spew($stamp_tmp, $stamp);
+        if (core::rename($stamp_tmp, $stamp_file) == 0) { $PCH_DONE{$key} = $pch; }
+        core::unlink($stamp_tmp);
+    }
+    core::unlink($tmp);
+    core::rmdir($tmp_dir);
+    return $PCH_DONE{$key};
+}
+
+# Run the compile of a generated C file, with the precompiled runtime
+# header when one fits.
+func run_cc_gen(str $cfile, array @cmd) int {
+    my str $pch = pch_for($cfile, @cmd);
+    if (length($pch) == 0) { return run_argv(@cmd); }
+    my int $is_clang = cc_is_clang();
+    my int $ncc = size(@CC);
+    my array @c = ();
+    my int $i = 0;
+    my int $n = size(@cmd);
+    while ($i < $n) {
+        if ($i == $ncc) {
+            if ($is_clang == 1) {
+                @c = (@c, "-include-pch", $pch);
+            } else {
+                @c = (@c, "-I" . substr($pch, 0, length($pch) - length("/strada_runtime.h.gch")));
+            }
+        }
+        @c = (@c, $cmd[$i]);
+        $i = $i + 1;
+    }
+    if ($is_clang == 0) { return run_argv(@c); }
+    my str $slop = env("CCACHE_SLOPPINESS");
+    if (index($slop, "pch_defines") < 0) {
+        core::setenv("CCACHE_SLOPPINESS", (length($slop) > 0 ? $slop . "," : "") . "pch_defines,time_macros");
+    }
+    my int $rc = run_argv(@c);
+    if ($rc != 0) {
+        # clang refuses a precompiled header that no longer fits; the
+        # compile's own errors, if that is what failed, are printed again
+        info("Compiling again without the precompiled runtime header");
+        core::unlink($pch);
+        core::unlink(substr($pch, 0, length($pch) - length("/strada_runtime.pch")) . "/stamp");
+        $rc = run_argv(@cmd);
+    }
+    return $rc;
 }
 
 # ---------------------------------------------------------------------------
@@ -1855,12 +2049,17 @@ func compile_shards(int $pic, scalar $gcc_flags_ref, scalar $include_flags_ref) 
             if ($VERBOSE == 1) {
                 say($CYAN . "$" . $NC . " " . join(" ", @c1));
             }
+            # the precompiled header is made here, once, before the children
+            pch_for($tsrc, @c1);
             my int $pid = core::fork();
             if ($pid == 0) {
-                my int $rc = core::system_argv($c1[0], @c1);
+                my int $save_v = $VERBOSE;
+                $VERBOSE = 0;
+                my int $rc = run_cc_gen($tsrc, @c1);
+                $VERBOSE = $save_v;
                 core::_exit($rc == 0 ? 0 : 1);
             } elsif ($pid < 0) {
-                if (run_argv(@c1) != 0) { $fail = 1; }
+                if (run_cc_gen($tsrc, @c1) != 0) { $fail = 1; }
             } else {
                 push(@pids, $pid);
             }
@@ -1925,7 +2124,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c1 = (@c1, $cfile);
             @c1 = (@c1, "-I" . $RUNTIME_DIR);
             @c1 = (@c1, @include_flags);
-            if (run_argv(@c1) != 0) { error("C compilation failed"); }
+            if (run_cc_gen($cfile, @c1) != 0) { error("C compilation failed"); }
             my array @c2 = ();
             @c2 = (@c2, @CC);
             @c2 = (@c2, "-shared");
@@ -1996,7 +2195,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @cmd = (@cmd, $cfile);
             @cmd = (@cmd, "-I" . $RUNTIME_DIR);
             @cmd = (@cmd, @include_flags);
-            if (run_argv(@cmd) != 0) {
+            if (run_cc_gen($cfile, @cmd) != 0) {
                 core::unlink($obj_tmp);
                 error("C compilation failed");
             }
@@ -2208,7 +2407,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c1 = (@c1, $cfile);
             @c1 = (@c1, "-I" . $RUNTIME_DIR);
             @c1 = (@c1, @include_flags);
-            if (run_argv(@c1) != 0) { error("C compilation failed"); }
+            if (run_cc_gen($cfile, @c1) != 0) { error("C compilation failed"); }
             my array @c2 = ();
             @c2 = (@c2, @CC);
             if (length($rdynamic) > 0) { @c2 = (@c2, $rdynamic); }

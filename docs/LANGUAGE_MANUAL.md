@@ -2363,6 +2363,7 @@ expr            := assignment | ternary | logical | comparison | arithmetic
 | `-o FILE` | Set output file name |
 | `-O LEVEL` | Set gcc optimization level (0, 1, 2, 3, s, fast; default 2). -O2+ enables -flto; -O3/-Ofast adds -march=native |
 | `--no-lto` | Disable link-time optimization |
+| `--no-pch` | Do not use the precompiled runtime header |
 | `--tcc` | Compile with tcc (fast, unoptimized), link with the C compiler |
 | `--split-main` | Write the C as up to 25 files and compile them in parallel (executables and `--shared`; not with `--tcc`, `-c`, `--object`, `--static-lib`, `--static`, `-M`). A shard whose C is unchanged keeps its object, so a rebuild after a small edit recompiles only some files. Use it for programs without file-level variables or `__C__` blocks outside functions |
 | `--check` | Syntax/semantic check only; no output |

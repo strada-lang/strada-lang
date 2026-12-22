@@ -41,6 +41,9 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
 - **-fno-lto**, **--no-lto**
   Skip link-time optimization. Useful for test/dev builds — gcc finishes in a fraction of the time, at the cost of some cross-module inlining in the final binary. The pre-built runtime is compiled with `-ffat-lto-objects`, so this flag lets you link against it without paying for an LTO pass.
 
+- **--no-pch**
+  Do not use a precompiled runtime header. Without debug information and without LTO (-O0, -O1, -Os, and -M objects), the compile of the generated C uses a precompiled copy of `strada_runtime.h`, kept per compiler and flag set in **STRADA_PCH_CACHE_DIR** (default `~/.cache/strada/pch`). The output is the same either way. **STRADA_PCH=0** in the environment does the same.
+
 - **-L** *path*
   Add a library search path with high priority. These paths are searched first when resolving `use`, `import_lib`, `import_object`, and `import_archive` statements.
 

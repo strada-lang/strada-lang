@@ -184,6 +184,7 @@ Memory-management features (compile-time, default on): cycle collector (`--with/
 ./strada --static-lib mylib.strada  # Create static library (mylib.a)
 ./strada --tcc input.strada     # Compile with tcc (fast, unoptimized), link with $CC
 ./strada --split-main input.strada  # Write the C as up to 25 files, compile them in parallel
+./strada --no-pch input.strada      # Do not use the precompiled runtime header (see "Precompiled runtime header")
 ./strada --full-profile input.strada  # Line-level profiling (writes strada-prof.out)
 
 # Optimization levels (passed through to gcc)
@@ -1580,9 +1581,52 @@ uses: every compile lexed and parsed most of the project (one module:
   init calls (a module read from source contributes none). evilcrm's
   Makefile builds its objects with a `-j` sub-make; on the 2-thread dev
   box (one core) the object phase went 19.2 s -> 16.8 s. What dominates
-  that build is gcc `-O0` parsing `strada_runtime.h` once per module
-  (about 0.25 s each, 47 modules); `--tcc -M` avoids it.
+  that build is gcc `-O0` on each module's own C (about 0.23 s per
+  module; reading `strada_runtime.h` is about 0.035 s of that, not the
+  0.25 s this note first said); `--tcc -M` avoids gcc altogether.
   Test: `t/separate_compile_test/run.sh` T32.
+- **Precompiled runtime header (2026-12-22, the user's request).** Every
+  generated C file starts with `#include "strada_runtime.h"`. The driver
+  keeps a precompiled copy per compiler and flag set and uses it for the
+  compiles of generated C (`run_cc_gen` / `pch_for`,
+  tools/strada-driver.strada: module objects and `--object`, the compile
+  step of programs and `--shared`, shards). Only without debug information
+  and without LTO (so `-O0`, `-O1`, `-Os`, and `-M` objects at any level):
+  with `-g` or LTO bitcode the object is not byte-identical, without them
+  it is (all 47 evilcrm objects, gcc and clang).
+  - gcc: `-I<cache dir>` in front of the runtime's `-I`; the directory
+    holds only `strada_runtime.h.gch`. gcc checks the file itself and
+    reads the real header when it does not fit (other flags, a define in
+    front of the include, a damaged file). ccache hashes the real header,
+    so its entries are the same with and without the precompiled file
+    (checked: 49 of 49 hits either way round).
+  - clang (the default `cc` on macOS): `-include-pch FILE`. clang FAILS
+    when the file does not fit (a header's mtime or size changed, another
+    SDK), so a failed compile is run again without it and the file is
+    removed; a real C error is then printed twice. The driver adds
+    `pch_defines,time_macros` to `CCACHE_SLOPPINESS` for such a compile
+    (without it ccache calls the compile uncacheable). The key includes
+    `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`. Tested with clang 21 on
+    Linux only; not run on macOS.
+  - Not used when anything but comments stands in front of the include
+    (`pch_source_ok`: a `-D_NAME` feature define is injected there and
+    must reach the system headers), with `--tcc`, `--static`,
+    `--static-lib`, `--no-pch` or `STRADA_PCH=0`.
+  - Cache: `$STRADA_PCH_CACHE_DIR`, default `$XDG_CACHE_HOME/strada/pch`
+    (`~/.cache/strada/pch`), 0700; about 7 MB per gcc flag set, 1.6 MB
+    per clang one. One directory per compiler (path and `--version`
+    text), runtime header path and flag vector; its `stamp` file holds
+    that key and the header's size and mtime, so a changed header
+    replaces the file in place. Made under a temporary name and renamed
+    (parallel module builds start with an empty cache at the same time).
+    The precompile itself runs without ccache.
+  - One evilcrm module (240 KB of C): gcc 233 ms -> 195 ms, clang
+    248 ms -> 127 ms. evilcrm full serial rebuild, gcc, ccache off:
+    21.6-22.6 s -> 20.6-21.4 s.
+  - A new compile site for generated C should call `run_cc_gen($cfile,
+    @cmd)` in place of `run_argv(@cmd)`; a flag that changes how the
+    header is read is covered by the key (the whole flag vector).
+  - Test: `t/pch_test/run.sh` (gcc, and clang when installed).
 - When gen_export_info gains a line, check whether it needs a per-module
   form in `gen_export_body` (anything read from `$program` or `$cg` as a
   whole is the WRITING compile's, not the module's), and tag any function
