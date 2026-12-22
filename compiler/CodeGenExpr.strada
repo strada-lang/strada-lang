@@ -9107,7 +9107,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
     }
     my str $map_redo_lbl = "__map_redo_" . $map_id;
     $cg->{"current_redo_label"} = $map_redo_lbl;
-    emit($cg, $map_redo_lbl . ": __attribute__((unused)); ");
+    emit($cg, $map_redo_lbl . ": STRADA_LBL_UNUSED; ");
     scope_push($cg);
 
     my scalar $stmts = $block->{"statements"};
@@ -9472,7 +9472,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
     }
     my str $grep_redo_lbl = "__grep_redo_" . $grep_id;
     $cg->{"current_redo_label"} = $grep_redo_lbl;
-    emit($cg, $grep_redo_lbl . ": __attribute__((unused)); ");
+    emit($cg, $grep_redo_lbl . ": STRADA_LBL_UNUSED; ");
     scope_push($cg);
 
     my scalar $stmts = $block->{"statements"};

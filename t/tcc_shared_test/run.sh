@@ -120,3 +120,80 @@ if [ "$xn_out" != "eq gt eq lt" ]; then
     echo "FAIL: exact arithmetic under tcc gave: $xn_out"; exit 1
 fi
 echo "PASS exact arithmetic comparisons build and run under tcc"
+
+# --- `strada --tcc -M`: a module object compiled by tcc carries what gcc's
+# does: the .strada_meta section a consumer reads, weak optional symbols,
+# and the constructor that registers its classes. glibc's headers define
+# __attribute__ away for tcc; the driver switches it back on for these.
+MD="$WORK/tccmod"
+mkdir -p "$MD"
+cat > "$MD/Shape.strada" <<'XEOF'
+package Shape;
+our int $made = 0;
+has ro str $name = "sq";
+has rw int $side = 3;
+func area(scalar $self) int { return $self->side() * $self->side(); }
+func describe(scalar $self) str {
+    my int $i = 0;
+    my str $out = "";
+    while ($i < 2) { $i = $i + 1; $out = $out . $self->name(); }
+    return $out . " " . $self->area();
+}
+package Shape::Big;
+extends Shape;
+func area(scalar $self) int { return 100; }
+XEOF
+cat > "$MD/Uses.strada" <<'XEOF'
+use lib ".";
+use Shape;
+package Uses;
+func run() str {
+    my scalar $s = Shape::new("side", 4);
+    my scalar $b = Shape::Big::new();
+    return $s->describe() . "; " . $b->describe();
+}
+XEOF
+printf 'use lib ".";\nuse Uses;\nfunc main() int { say(Uses::run()); return 0; }\n' > "$MD/main.strada"
+(
+    cd "$MD" || exit 1
+    export STRADA_MODULE_CACHE_DIR="$WORK/tccmod_cache"
+    "$STRADA" --tcc -O0 -M Shape.strada > m1.log 2>&1 || { echo "FAIL: strada --tcc -M Shape.strada"; cat m1.log; exit 1; }
+    "$STRADA" --tcc -O0 -M Uses.strada > m2.log 2>&1 || { echo "FAIL: strada --tcc -M Uses.strada"; cat m2.log; exit 1; }
+    if grep -q 'compiling it with the C compiler' m1.log m2.log; then echo "FAIL: --tcc -M fell back to the C compiler"; cat m1.log m2.log; exit 1; fi
+    if command -v objcopy >/dev/null 2>&1; then
+        objcopy -O binary --only-section=.strada_meta Shape.o meta.bin 2>/dev/null
+        grep -q 'func:Shape_area' meta.bin 2>/dev/null || { echo "FAIL: tcc module object has no .strada_meta interface"; exit 1; }
+    fi
+    if command -v nm >/dev/null 2>&1; then
+        nm Shape.o | grep -q ' W __strada_export_info' || { echo "FAIL: __strada_export_info is not weak in the tcc module object"; nm Shape.o | grep export_info; exit 1; }
+    fi
+    "$STRADA" -O0 main.strada -o m > p.log 2>&1 || { echo "FAIL: program linking tcc module objects"; cat p.log; exit 1; }
+    out="$(./m)"
+    [ "$out" = "sqsq 16; sqsq 100" ] || { echo "FAIL: program with tcc module objects printed: $out"; exit 1; }
+) || exit 1
+echo "PASS strada --tcc -M: module objects compiled by tcc link and run"
+
+# a module tcc warns about (an undeclared C function) is compiled by the C compiler
+cat > "$MD/Cb.strada" <<'XEOF'
+package Cb;
+func fmt(int $n) str {
+    my str $r = "";
+    __C__ {
+        char buf[32];
+        snprintf(buf, sizeof buf, "<%d>", (int)strada_to_int(n));
+        strada_decref(r);
+        r = strada_new_str(buf);
+    }
+    return $r;
+}
+XEOF
+printf 'use lib ".";\nuse Cb;\nfunc main() int { say(Cb::fmt(7)); return 0; }\n' > "$MD/mainc.strada"
+(
+    cd "$MD" || exit 1
+    export STRADA_MODULE_CACHE_DIR="$WORK/tccmod_cache"
+    "$STRADA" --tcc -O0 -M Cb.strada > c1.log 2>&1 || { echo "FAIL: strada --tcc -M Cb.strada"; cat c1.log; exit 1; }
+    grep -q 'compiling it with the C compiler' c1.log || { echo "FAIL: no fallback for a module tcc warns about"; cat c1.log; exit 1; }
+    "$STRADA" -O0 mainc.strada -o mc > pc.log 2>&1 || { echo "FAIL: program linking the fallback object"; cat pc.log; exit 1; }
+    [ "$(./mc)" = "<7>" ] || { echo "FAIL: fallback object printed: $(./mc)"; exit 1; }
+) || exit 1
+echo "PASS strada --tcc -M falls back to the C compiler when tcc warns"

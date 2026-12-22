@@ -4038,4 +4038,24 @@ void strada_cstruct_set_string(StradaValue *sv, const char *field, size_t offset
 void strada_cstruct_set_double(StradaValue *sv, const char *field, size_t offset, double value);
 #endif /* STRADA_TCC_COMPAT */
 
+/* `LABEL: STRADA_LBL_UNUSED;` (generated redo labels). tcc cannot parse an
+ * attribute on a label. */
+#if defined(__TINYC__)
+#define STRADA_LBL_UNUSED
+#else
+#define STRADA_LBL_UNUSED __attribute__((unused))
+#endif
+
+/* glibc's <sys/cdefs.h> defines __attribute__ away for a compiler that is
+ * not gcc, so under tcc every attribute in the generated C used to vanish:
+ * weak declarations became strong, the .strada_meta section and the
+ * constructor were dropped. tcc 0.9.27 honours all three. A module object
+ * compiled with tcc (`strada --tcc -M`, which passes -DSTRADA_TCC_ATTRS)
+ * needs them, so the attributes are switched back on here, after this
+ * header's own declarations. The other tcc paths (stage 1, --tcc programs
+ * and libraries, the JIT) keep the old behaviour and their workarounds. */
+#if defined(__TINYC__) && defined(STRADA_TCC_ATTRS)
+#undef __attribute__
+#endif
+
 #endif /* STRADA_RUNTIME_H */

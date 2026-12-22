@@ -1875,7 +1875,7 @@ func gen_statement_while_stmt(scalar $cg, scalar $stmt) void {
     }
 
     emit_indent($cg);
-    emit($cg, $redo_label . ": __attribute__((unused));\n");
+    emit($cg, $redo_label . ": STRADA_LBL_UNUSED;\n");
 
     my int $while_body_has_local = stmt_has_local($body);
     my int $while_local_id = 0;
@@ -2010,7 +2010,7 @@ func gen_statement_do_while_stmt(scalar $cg, scalar $stmt) void {
     }
 
     emit_indent($cg);
-    emit($cg, $redo_label . ": __attribute__((unused));\n");
+    emit($cg, $redo_label . ": STRADA_LBL_UNUSED;\n");
 
     my scalar $body = $stmt->{"body"};
     invalidate_written_known_types($cg, $body);
@@ -2218,7 +2218,7 @@ func gen_statement_for_stmt(scalar $cg, scalar $stmt) void {
     }
 
     emit_indent($cg);
-    emit($cg, $redo_label . ": __attribute__((unused));\n");
+    emit($cg, $redo_label . ": STRADA_LBL_UNUSED;\n");
 
     my scalar $body = $stmt->{"body"};
     my int $for_body_has_local = stmt_has_local($body);
@@ -2662,7 +2662,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         }
 
         emit_indent($cg);
-        emit($cg, $redo_label . ": __attribute__((unused));\n");
+        emit($cg, $redo_label . ": STRADA_LBL_UNUSED;\n");
 
         my int $fr_body_has_local = stmt_has_local($body);
         my int $fr_local_id = 0;
@@ -2921,7 +2921,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
     }
 
     emit_indent($cg);
-    emit($cg, $redo_label . ": __attribute__((unused));\n");
+    emit($cg, $redo_label . ": STRADA_LBL_UNUSED;\n");
 
     my int $fe_body_has_local = stmt_has_local($body);
     my int $fe_local_id = 0;

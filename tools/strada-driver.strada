@@ -37,6 +37,7 @@ our int $SHARED_LIB = 0;
 our str $ACTIVE_SHARD_DIR = "";
 our int $STATIC_LIB = 0;
 our int $TCC_MODE = 0;
+our int $TCC_ATTRS = 0;     # tcc_compile_obj: keep attributes (module objects)
 our int $SPLIT_MAIN = 0;
 our int $OBJECT_ONLY = 0;
 our int $OBJECT_FULL = 0;
@@ -1942,20 +1943,47 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
         while ($gf < size(@gcc_flags)) { if (sw($gcc_flags[$gf], "-flto")) { $has_lto = 1; } $gf = $gf + 1; }
         if ($has_lto == 1) { @oextra = (@oextra, "-ffat-lto-objects"); }
         if ($MODULE_ONLY_MODE == 1) { @oextra = ("-fno-lto", "-fPIC"); }
-        if ($TCC_MODE == 1) { warn("--tcc is not supported with --object; compiling with the C compiler"); }
-        info("Compiling " . $cfile . " -> " . $output . " (object file)");
-        inject_c_defines($cfile);
-        my array @cmd = ();
-        @cmd = (@cmd, @CC);
-        @cmd = (@cmd, "-c");
-        @cmd = (@cmd, @gcc_flags);
-        @cmd = (@cmd, @oextra);
-        @cmd = (@cmd, "-o");
-        @cmd = (@cmd, $output);
-        @cmd = (@cmd, $cfile);
-        @cmd = (@cmd, "-I" . $RUNTIME_DIR);
-        @cmd = (@cmd, @include_flags);
-        if (run_argv(@cmd) != 0) { error("C compilation failed"); }
+        my int $tcc_done = 0;
+        if ($TCC_MODE == 1 && $MODULE_ONLY_MODE == 1) {
+            # A module object (-M): tcc compiles it, with the attributes
+            # glibc's headers hide from tcc switched back on, so the object
+            # has its weak symbols, .strada_meta section and constructor
+            # like gcc's. Unoptimized code: for development builds.
+            info("Compiling " . $cfile . " -> " . $output . " (module object, tcc)");
+            my str $tcc_keep = core::slurp($cfile);
+            $TCC_ATTRS = 1;
+            my str $tcc_mobj = tcc_compile_obj($cfile, 1, @include_flags);
+            $TCC_ATTRS = 0;
+            if (length($tcc_mobj) == 0) {
+                warn("strada: tcc could not compile this module (see above); compiling it with the C compiler");
+                core::spew($cfile, $tcc_keep);
+            } else {
+                # in place by rename: another compile may be reading the old one
+                my str $tcc_mtmp = $output . "." . core::getpid() . ".tmp";
+                my array @tcc_cp = ("cp", $tcc_mobj, $tcc_mtmp);
+                if (run_argv(@tcc_cp) != 0 || core::rename($tcc_mtmp, $output) != 0) {
+                    core::unlink($tcc_mtmp);
+                    error("cannot write " . $output);
+                }
+                $tcc_done = 1;
+            }
+        }
+        if ($tcc_done == 0) {
+            if ($TCC_MODE == 1 && $MODULE_ONLY_MODE == 0) { warn("--tcc is not supported with --object; compiling with the C compiler"); }
+            info("Compiling " . $cfile . " -> " . $output . " (object file)");
+            inject_c_defines($cfile);
+            my array @cmd = ();
+            @cmd = (@cmd, @CC);
+            @cmd = (@cmd, "-c");
+            @cmd = (@cmd, @gcc_flags);
+            @cmd = (@cmd, @oextra);
+            @cmd = (@cmd, "-o");
+            @cmd = (@cmd, $output);
+            @cmd = (@cmd, $cfile);
+            @cmd = (@cmd, "-I" . $RUNTIME_DIR);
+            @cmd = (@cmd, @include_flags);
+            if (run_argv(@cmd) != 0) { error("C compilation failed"); }
+        }
         # (No .smeta sidecar: the .o carries its export metadata in the
         # .strada_meta section, read in-process by the consumer.)
     } elsif ($STATIC_LIB == 1) {
@@ -2228,13 +2256,21 @@ func tcc_compile_obj(str $cfile, int $pic, array @include_flags) str {
     my array @cmd = ("tcc", "-c", $cfile);
     if ($pic == 1) { @cmd = (@cmd, "-fPIC"); }
     if ($DEBUG_SYMBOLS == 1) { @cmd = (@cmd, "-g"); }
+    # -Werror: an undeclared function (a __C__ block that calls something
+    # from a header the tcc runtime header leaves out) would be called as
+    # returning int; the caller compiles with the C compiler then
+    if ($TCC_ATTRS == 1) { @cmd = (@cmd, "-DSTRADA_TCC_ATTRS", "-Werror"); }
     @cmd = (@cmd, "-I" . $RUNTIME_DIR);
     @cmd = (@cmd, @include_flags);
     @cmd = (@cmd, "-o");
     @cmd = (@cmd, $tccobj);
-    if (run_argv(@cmd) != 0) { error("tcc compilation failed"); }
-    # Re-weaken symbols tcc drops (optional __Pkg_oop_init hooks).
-    if (have_cmd("objcopy") == 1) {
+    if (run_argv(@cmd) != 0) {
+        if ($TCC_ATTRS == 1) { return ""; }
+        error("tcc compilation failed");
+    }
+    # Re-weaken symbols tcc drops (optional __Pkg_oop_init hooks); with the
+    # attributes kept, tcc made them weak itself.
+    if ($TCC_ATTRS == 0 && have_cmd("objcopy") == 1) {
         my str $weaks = core::qx("grep '__attribute__((weak))' " . sq($cfile)
             . " 2>/dev/null | grep -oE '[A-Za-z_][A-Za-z0-9_]*\\(' | tr -d '(' | grep -v '^__attribute__$' | sort -u");
         my array @wl = split("\n", $weaks);

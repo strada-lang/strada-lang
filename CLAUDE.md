@@ -232,6 +232,30 @@ programs keep the bitcode runtime. Test: `t/native_runtime_link_test/run.sh`.
 
 **`--tcc` (fast compile)**: Compiles the generated program with `tcc` (the Tiny C Compiler — ~10x faster than gcc, especially on large programs, at the cost of unoptimized output) and links the resulting object with `$CC`. Two constraints force this split: tcc can't parse the system headers the main runtime header pulls in (so the generated C's `#include` is swapped to the stripped `runtime/strada_runtime_tcc.h`, the same header the JIT uses), and tcc's own linker can't relocate the gcc-built runtime object — so `$CC` links the tcc-produced object against the full (gcc-built) runtime. Runtime features are fully preserved; only the program's own code is unoptimized. Good for edit/run iteration. Applies to executables and `--shared` (tcc compiles a PIC object, `$CC` links the .so — plus a `$CC`-compiled constructor shim, because tcc SILENTLY DROPS `__attribute__((constructor))` and the .so's `__strada_init_globals` would otherwise never run at dlopen: globals undef, OOP dispatch broken, build still succeeds; regression test `t/tcc_shared_test/run.sh`); `--object`/`--static-lib`/`--static` ignore it with a warning and compile with `$CC` (their outputs must match the gcc-built runtime ABI / bundle the runtime from source). `runtime/strada_runtime_tcc.h` must stay struct-for-struct in sync with `strada_runtime.h` (it shares the runtime ABI at run time).
 
+**`--tcc -M` (module objects by tcc, 2026-12-22)**: `strada --tcc -M Mod.strada`
+compiles the module object with tcc (it used to warn and use `$CC`). What
+stopped it before was not tcc: glibc's `<sys/cdefs.h>` has
+`#define __attribute__(xyz)` for any compiler that is not gcc, so under tcc
+every attribute in the generated C vanished: weak declarations became strong
+(the optional `__Pkg_oop_init` hooks), the `.strada_meta` section a consumer
+reads was not made, and the constructor was dropped. tcc 0.9.27 honours all
+three. For these builds the driver passes `-DSTRADA_TCC_ATTRS`, and the end of
+`strada_runtime.h` then does `#undef __attribute__` (after the header's own
+declarations). The one attribute tcc cannot parse is `unused` on a label:
+generated redo labels are `LABEL: STRADA_LBL_UNUSED;` (empty under tcc).
+tcc runs with `-Werror`; when it fails (typically a `__C__` block calling a
+function from a header the tcc runtime header leaves out, like `snprintf`),
+the driver says so and compiles that module with `$CC`. The object is written
+under a temporary name and renamed. Plain `--object`, `--static-lib` and
+`--static` still use `$CC`. The older tcc paths (stage 1, `--tcc` programs
+and `--shared`, the JIT) do not define `STRADA_TCC_ATTRS` and keep their
+workarounds (constructor shim, `objcopy --weaken-symbol`). The code is
+unoptimized and nothing optimizes it at link time: development builds.
+One evilcrm module (439 KB of C): gcc `-O0` 0.57 s, tcc 0.04 s. evilcrm full
+`make` with every object older than the compiler, ccache off: 26.3 s with gcc,
+13.2 s with tcc (8 s of that is stradac; one of 47 modules falls back to gcc);
+its smoke test passes. Test: `t/tcc_shared_test/run.sh`.
+
 ## Architecture
 
 ### Dual Compiler System
