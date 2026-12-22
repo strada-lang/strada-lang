@@ -377,7 +377,7 @@ func main(int $argc, array @argv) int {
         my str $line = readline::readline($prompt);
 #else
         print($prompt);
-        my str $line = core::readline();
+        my str $line = readline();
 #endif
         if (!defined($line)) {
             say("");

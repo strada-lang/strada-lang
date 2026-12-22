@@ -421,6 +421,13 @@ func setup() void {
     core::setenv("CC", join(" ", @CC));
     core::setenv("STRADA_DLOPEN_LIBS", join(" ", @DLOPEN_LIBS));
 
+    # When config.sh is absent (./configure was not run), mirror Makefile's
+    # auto-detection of the bundled PCRE2 static library so linking works.
+    if (length(env("STRADA_HAVE_PCRE2")) == 0 && (-f ($HOME_DIR . "/vendor/pcre2/libpcre2-8.a"))) {
+        core::setenv("STRADA_HAVE_PCRE2", "1");
+        core::setenv("STRADA_PCRE2_BUNDLED", "1");
+    }
+
     # Bundled PCRE2 paths are resolved relative to HOME (config.sh stores the
     # build machine's absolute paths, which differ once installed).
     if (env("STRADA_PCRE2_BUNDLED") eq "1") {
