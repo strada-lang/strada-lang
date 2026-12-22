@@ -1538,6 +1538,18 @@ uses: every compile lexed and parsed most of the project (one module:
   55.3 s -> 26.3 s with ccache off (the rest is gcc `-O0` on 47 files,
   serial because of the project's `.NOTPARALLEL`), 56.7 s -> 12.7 s with
   ccache on.
+- **Compiler time per module (same day)**: -14.5% to -17.4% instructions
+  on three evilcrm modules that use 40-odd others (a module that uses
+  nothing: -0.5%); the 47 module compiles together 7.5 s -> 6.8 s. Output
+  byte-identical on 419 files (evilcrm, examples, benchmarks, lib).
+  `has_user_method_override` (asked at every method call site, a walk over
+  every package) remembers its answers while the function, package and
+  inheritance tables keep their size (`fn_reg_gen`); `meta_split` and
+  `parse_export_line` cut interface lines with `index` on the rest of the
+  line instead of character by character; the metadata fingerprint is
+  computed only for shared libraries (an object is linked in). What is
+  left in one such compile (1.9 G instructions): generating the module's
+  own functions about 40%, reading interfaces about 20%, lexing 11%.
 - When gen_export_info gains a line, check whether it needs a per-module
   form in `gen_export_body` (anything read from `$program` or `$cg` as a
   whole is the WRITING compile's, not the module's), and tag any function

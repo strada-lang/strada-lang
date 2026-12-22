@@ -7456,21 +7456,24 @@ func export_meta_hash32(str $metadata) int {
 # Format: "func:name:return_type:param_count:param_types\n" for each function
 # Note: Bootstrap compiler doesn't support scalar(@array), so we parse manually
 func meta_split(str $s, str $sep) array {
+    # by index() on the rest of the string, not character by character:
+    # every interface line of every imported unit comes through here
+    # (the frozen bootstrap ignores index's third argument)
     my array @out = ();
     my int $len = length($s);
     my int $pos = 0;
-    my str $cur = "";
-    while ($pos < $len) {
-        my str $ch = substr($s, $pos, 1);
-        if ($ch eq $sep) {
-            push(@out, $cur);
-            $cur = "";
+    my int $more = 1;
+    while ($more == 1) {
+        my str $rest = substr($s, $pos, $len - $pos);
+        my int $k = index($rest, $sep);
+        if ($k < 0) {
+            push(@out, $rest);
+            $more = 0;
         } else {
-            $cur = $cur . $ch;
+            push(@out, substr($rest, 0, $k));
+            $pos = $pos + $k + 1;
         }
-        $pos = $pos + 1;
     }
-    push(@out, $cur);
     return @out;
 }
 
@@ -7539,7 +7542,12 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
     # generated per-lib ensure() rehashes the loaded .so's metadata at
     # runtime and only enables devirtualized direct calls on a match —
     # a swapped .so falls back to dynamic dispatch instead of breaking.
-    my int $meta_hash = export_meta_hash32($metadata);
+    # Only a shared library is checked that way: an object is linked in.
+    my int $meta_hash = 0;
+    my int $mh_plen = length($so_path);
+    if ($mh_plen < 2 || substr($so_path, $mh_plen - 2, 2) ne ".o") {
+        $meta_hash = export_meta_hash32($metadata);
+    }
     $lib_info{"meta_hash"} = $meta_hash;
 
     # modinfo:1 marks metadata that carries modifier knowledge (mod:
@@ -7958,11 +7966,12 @@ func merge_imported_extern_decls(scalar $program, scalar $info) void {
 # Parse a single export metadata line
 # Format: func:name:return_type:param_count:param_types:variadic_idx
 func parse_export_line(str $line) scalar {
-    # Extract fields by finding colons
-    my int $len = length($line);
-    my int $pos = 0;
-    my int $field_num = 0;
-    my str $kind = "";
+    # kind : name : return type : parameter count : parameter types :
+    # variadic index : original name ("::" written ".", for cross-unit
+    # devirtualization; absent from older metadata) : literal defaults
+    my array @fields = meta_split($line, ":");
+    my int $nf = size(@fields);
+    my str $kind = $fields[0];
     my str $fn_name = "";
     my str $ret_str = "";
     my str $param_count_str = "";
@@ -7970,42 +7979,13 @@ func parse_export_line(str $line) scalar {
     my str $variadic_idx_str = "";
     my str $orig_dotted = "";
     my str $defaults_str = "";
-
-    my str $current = "";
-    while ($pos <= $len) {
-        my str $ch = "";
-        if ($pos < $len) {
-            $ch = substr($line, $pos, 1);
-        }
-        if ($ch eq ":" || $pos == $len) {
-            if ($field_num == 0) {
-                $kind = $current;
-            } elsif ($field_num == 1) {
-                $fn_name = $current;
-            } elsif ($field_num == 2) {
-                $ret_str = $current;
-            } elsif ($field_num == 3) {
-                $param_count_str = $current;
-            } elsif ($field_num == 4) {
-                $param_types_str = $current;
-            } elsif ($field_num == 5) {
-                $variadic_idx_str = $current;
-            } elsif ($field_num == 6) {
-                # Original Strada name with "::" encoded as "." (added
-                # 2026-06 for cross-.so devirtualization; absent in
-                # metadata from older compilers).
-                $orig_dotted = $current;
-            } elsif ($field_num == 7) {
-                # Literal parameter defaults (export_default_token)
-                $defaults_str = $current;
-            }
-            $current = "";
-            $field_num = $field_num + 1;
-        } else {
-            $current = $current . $ch;
-        }
-        $pos = $pos + 1;
-    }
+    if ($nf > 1) { $fn_name = $fields[1]; }
+    if ($nf > 2) { $ret_str = $fields[2]; }
+    if ($nf > 3) { $param_count_str = $fields[3]; }
+    if ($nf > 4) { $param_types_str = $fields[4]; }
+    if ($nf > 5) { $variadic_idx_str = $fields[5]; }
+    if ($nf > 6) { $orig_dotted = $fields[6]; }
+    if ($nf > 7) { $defaults_str = $fields[7]; }
 
     # Only process "func" entries
     if ($kind ne "func") {
@@ -8065,35 +8045,22 @@ func parse_export_line(str $line) scalar {
     # Parse parameter types
     my array @params = ();
     if ($param_count > 0 && length($param_types_str) > 0) {
-        my int $ppos = 0;
-        my int $plen = length($param_types_str);
+        my array @ptypes = meta_split($param_types_str, ",");
         my int $pnum = 0;
-        my str $ptype = "";
-
-        while ($ppos <= $plen && $pnum < $param_count) {
-            my str $pch = "";
-            if ($ppos < $plen) {
-                $pch = substr($param_types_str, $ppos, 1);
-            }
-            if ($pch eq "," || $ppos == $plen) {
-                my hash %param = ();
-                $param{"name"} = "arg" . $pnum;
-                $param{"param_type"} = export_str_to_type($ptype);
-                $param{"sigil"} = "$";
-                # Mark variadic parameter
-                if ($pnum == $variadic_idx) {
-                    $param{"is_variadic"} = 1;
-                    $param{"sigil"} = "@";
-                } else {
-                    $param{"is_variadic"} = 0;
-                }
-                push(@params, \%param);
-                $ptype = "";
-                $pnum = $pnum + 1;
+        while ($pnum < $param_count && $pnum < size(@ptypes)) {
+            my hash %param = ();
+            $param{"name"} = "arg" . $pnum;
+            $param{"param_type"} = export_str_to_type($ptypes[$pnum]);
+            $param{"sigil"} = "$";
+            # Mark variadic parameter
+            if ($pnum == $variadic_idx) {
+                $param{"is_variadic"} = 1;
+                $param{"sigil"} = "@";
             } else {
-                $ptype = $ptype . $pch;
+                $param{"is_variadic"} = 0;
             }
-            $ppos = $ppos + 1;
+            push(@params, \%param);
+            $pnum = $pnum + 1;
         }
     }
     if (length($defaults_str) > 0) {

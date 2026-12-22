@@ -1151,6 +1151,7 @@ func codegen_register_function(scalar $cg, scalar $fn) void {
         $info{"c_name"} = mangle_c_func_ident(sanitize_name($xb_iname), $xb_iname, 0);
     }
     $cg->{"functions"}->{$name} = \%info;
+    $cg->{"fn_reg_gen"} = $cg->{"fn_reg_gen"} + 1;
 }
 
 # Check if a method has any before/after/around modifiers.
@@ -1242,6 +1243,25 @@ func receiver_is_current_self(scalar $cg, scalar $expr) int {
 # Check if pkg or any ancestor or known subclass defines a non-synthesized override
 # of method, or an overriding attribute in a subclass.
 func has_user_method_override(scalar $cg, str $pkg, str $method) int {
+    # Asked at every method call site, and the answer takes a walk over
+    # every package: remembered per (package, method) for as long as the
+    # tables it reads (registered functions, packages, inheritance) are the
+    # same size.
+    my str $stamp = ($cg->{"fn_reg_gen"} + 0) . "/" . ($cg->{"pkg_count"} + 0) . "/" . ($cg->{"inherit_count"} + 0);
+    if (("" . $cg->{"umo_stamp"}) ne $stamp) {
+        my hash %umo_new = ();
+        $cg->{"umo_cache"} = \%umo_new;
+        $cg->{"umo_stamp"} = $stamp;
+    }
+    my str $key = $pkg . " " . $method;
+    my int $known = $cg->{"umo_cache"}->{$key} + 0;
+    if ($known > 0) { return $known - 1; }
+    my int $found = has_user_method_override_scan($cg, $pkg, $method);
+    $cg->{"umo_cache"}->{$key} = $found + 1;
+    return $found;
+}
+
+func has_user_method_override_scan(scalar $cg, str $pkg, str $method) int {
     my scalar $funcs = $cg->{"functions"};
     if (!$funcs) { return 0; }
     my str $self_fn = sanitize_name($pkg . "_" . $method);
