@@ -2745,7 +2745,7 @@ static inline int vm_dz_destroy_of(VM *vm, const char *cname) {
     VMProgram *p = vm->program;
     uint32_t sl = (uint32_t)(((uintptr_t)cname >> 4) & 15);
     if (__builtin_expect(vm->dz_cc[sl].cls == cname && vm->dz_cc[sl].funcs == p->func_count &&
-                         vm->dz_cc[sl].inherits == p->inherit_count, 1))
+                         vm->dz_cc[sl].inherits == (size_t)p->inherit_count, 1))
         return vm->dz_cc[sl].fidx;
     int fidx = vm_find_destroy_cached(vm, cname);
     vm->dz_cc[sl].cls = cname;
@@ -9613,9 +9613,10 @@ static int vm_list_keys_stringify(VM *vm, VMArray *a) {
     if (!vm_list_keys_has_ov(vm, a)) return 0;
     vm->gc_pause++;
     for (int i = 0; i < a->size && !vm->has_pending_exc; i += 2) {
-        if (vm_obj_class_name(a->items[i]) != NULL && vm_has_stringify(vm->program, a->items[i]))
+        if (vm_obj_class_name(a->items[i]) != NULL && vm_has_stringify(vm->program, a->items[i])) {
             vm_dz_dec(a->items[i]);
-            { a->items[i] = vm_stringify_ov(vm, a->items[i]); }
+            a->items[i] = vm_stringify_ov(vm, a->items[i]);
+        }
     }
     vm->gc_pause--;
     return vm->has_pending_exc;
