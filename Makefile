@@ -156,11 +156,13 @@ FAST_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) -O0
 # for Claude Code's low-memory reaper to kill builds. -O0 takes ~15 s and
 # 0.6 GB; the resulting stradac is ~35% slower on its own 60k-line source
 # (4.8 s -> 6.5 s) and no slower in practice on small programs, where gcc on
-# the generated C dominates. Generated C is byte-identical either way. For a
-# faster compiler (release / install builds): make STRADAC_OPT=-O1.
+# the generated C dominates. Generated C is byte-identical either way.
+# Default since 2026-12-22: -O1 (the faster compiler). For development
+# (compiler edit/test loops, gates): make STRADAC_OPT=-O0. `make quick`
+# always builds at -O0.
 # Only the compiler binary is affected: the runtime (strada_runtime.o) and all
 # user programs still build at $(CFLAGS)/-O2.
-STRADAC_OPT ?= -O0
+STRADAC_OPT ?= -O1
 # gcc collects its own garbage more often (same output, same time): -O1 on
 # Combined.c peaked at 4.4 GB without these, 2.5 GB with them. GCC-only.
 GCC_LOWMEM = $(if $(CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)

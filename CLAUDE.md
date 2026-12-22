@@ -60,13 +60,14 @@ an implicit `int` → truncated pointer → a compiler that crashes at run time)
 and falls back to gcc `-O0` on any tcc/link failure. If you see "tcc build
 failed -- falling back", add the named prototype to `strada_runtime_tcc.h`.
 
-**Build memory (2026-12-11)**: the final `./stradac` builds at `-O0` (`STRADAC_OPT`,
-Makefile). gcc `-O1` on the generated `Combined.c` took 7.4 min and peaked
+**Build memory (2026-12-11)**: the final `./stradac` builds at `-O1` by default
+since 2026-12-22 (`STRADAC_OPT`, Makefile; the user's decision). For development
+and gates use `make STRADAC_OPT=-O0` (about 5 minutes faster); `make quick` is
+always `-O0`. It was `-O0` by default from 2026-12-11 to 12-22. gcc `-O1` on the generated `Combined.c` took 7.4 min and peaked
 at 4.4 GB (Claude Code's low-memory reaper killed a gate there); `-O0` takes
 about 15 s and 0.6 GB, and a full `make` peaks at 0.80 GB. The `-O0` stradac is
 about 35% slower on its own 60k-line source and no slower in practice on small
-programs; its output is byte-identical. `make STRADAC_OPT=-O1` builds the faster
-compiler. Every gcc call that compiles generated C (the stradac and
+programs; its output is byte-identical. Every gcc call that compiles generated C (the stradac and
 interpreter front-end builds, and the driver's builds of user programs) passes
 `--param ggc-min-expand=20 --param ggc-min-heapsize=32768`: gcc then collects
 its own garbage more often, with the same machine code and about the same time
