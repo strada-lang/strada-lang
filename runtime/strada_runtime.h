@@ -2670,6 +2670,7 @@ extern int strada_last_qx_status;  /* wait status from most recent strada_qx (pc
 StradaValue* sys_system(StradaValue *cmd);
 StradaValue* sys_qx(StradaValue *cmd);
 StradaValue* sys_unlink(StradaValue *path);
+StradaValue* sys_rename(StradaValue *oldpath, StradaValue *newpath);
 
 /* Additional file system */
 StradaValue* strada_truncate(StradaValue *path, StradaValue *length);

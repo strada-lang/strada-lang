@@ -690,6 +690,59 @@ else
 fi
 cd "$WORK/proj"
 
+# --- T28: classes in a `use` cycle get complete generated constructors.
+# B is parsed while A (which holds the base class) is half read; the
+# constructors used to be made then, without the base's attributes.
+D28="$WORK/t28"
+mkdir -p "$D28"
+cd "$D28"
+printf 'use lib ".";\nuse B;\npackage A::Base;\nhas ro int $level = 7;\nfunc describe(scalar $self) str { return "level " . $self->level(); }\n' > A.strada
+printf 'use lib ".";\nuse A;\npackage B::Kid;\nextends A::Base;\nfunc hello(scalar $self) str { return "kid " . $self->describe(); }\npackage B::Own;\nextends A::Base;\nhas ro str $n = "x";\nfunc hello(scalar $self) str { return "own " . $self->n() . " " . $self->describe(); }\n' > B.strada
+printf 'use lib ".";\nuse A;\nuse B;\npackage C;\nfunc run() str {\n    my scalar $k = B::Kid::new();\n    my scalar $o = B::Own::new();\n    return $k->hello() . "; " . $o->hello();\n}\n' > C.strada
+printf 'use lib ".";\nuse C;\nfunc main() int { say(C::run()); return 0; }\n' > main.strada
+t28_want="kid level 7; own x level 7"
+t28_src=""
+STRADA_USE_ARTIFACTS=0 "$STRADA" -O0 main.strada -o m_src >"$WORK/t28.log" 2>&1 && t28_src="$(./m_src 2>/dev/null)"
+[ "$t28_src" = "$t28_want" ] && pass "use cycle: generated constructors set base-class attributes (from source)" || fail "use cycle: generated constructors set base-class attributes (from source)" "out='${t28_src}' $(head -2 "$WORK/t28.log")"
+if [ -x "$REPO_DIR/interpreter/strada-interp" ]; then
+    t28_vm="$("$REPO_DIR/interpreter/strada-interp" main.strada 2>&1)"
+    [ "$t28_vm" = "$t28_want" ] && pass "use cycle: generated constructors set base-class attributes (VM)" || fail "use cycle: generated constructors set base-class attributes (VM)" "out='${t28_vm}'"
+fi
+
+# --- T29: module interfaces. A -M compile that reads a module from source
+# (no usable object) leaves its interface in the cache; the next -M compile
+# reads that, not the source; the interface is dropped when a source it was
+# made from changes; objects built that way link and run.
+export STRADA_MODULE_CACHE_DIR="$WORK/t29cache"
+t29_ok=1
+t29_why=""
+STRADA_DIR="$REPO_DIR" "$STRADAC" -LL "$REPO_DIR/lib" -M C.strada "$WORK/t29_c1.c" >"$WORK/t29.log" 2>&1 || { t29_ok=0; t29_why="first compile failed"; }
+ls "$WORK/t29cache/iface/"*_B_strada.smeta >/dev/null 2>&1 || { t29_ok=0; t29_why="$t29_why; no interface file for B"; }
+grep -q 'Functions from B.o' "$WORK/t29_c1.c" 2>/dev/null && { t29_ok=0; t29_why="$t29_why; first compile did not read B from source"; }
+STRADA_DIR="$REPO_DIR" "$STRADAC" -LL "$REPO_DIR/lib" -M C.strada "$WORK/t29_c2.c" >>"$WORK/t29.log" 2>&1 || { t29_ok=0; t29_why="$t29_why; second compile failed"; }
+grep -q 'Functions from B.o' "$WORK/t29_c2.c" 2>/dev/null || { t29_ok=0; t29_why="$t29_why; second compile did not use B's interface"; }
+grep -q 'B_Kid_new' "$WORK/t29_c2.c" 2>/dev/null || { t29_ok=0; t29_why="$t29_why; interface lacks B::Kid::new"; }
+# a source the interface was made from changes: it must not be used
+sleep 1
+printf '\n# changed\n' >> A.strada
+STRADA_DIR="$REPO_DIR" "$STRADAC" -LL "$REPO_DIR/lib" -M C.strada "$WORK/t29_c3.c" >>"$WORK/t29.log" 2>&1 || { t29_ok=0; t29_why="$t29_why; third compile failed"; }
+grep -q 'Functions from B.o' "$WORK/t29_c3.c" 2>/dev/null && { t29_ok=0; t29_why="$t29_why; a stale interface was used"; }
+# the real build: every object made with -M (no object exists at first), then linked
+rm -rf "$WORK/t29cache"
+t29_out=""
+"$STRADA" -O0 -M A.strada >>"$WORK/t29.log" 2>&1 && "$STRADA" -O0 -M B.strada >>"$WORK/t29.log" 2>&1 \
+    && "$STRADA" -O0 -M C.strada >>"$WORK/t29.log" 2>&1 \
+    && "$STRADA" -O0 main.strada -o m_obj >>"$WORK/t29.log" 2>&1 && t29_out="$(./m_obj 2>/dev/null)"
+[ "$t29_out" = "$t28_want" ] || { t29_ok=0; t29_why="$t29_why; linked program printed '${t29_out}'"; }
+# a program build never uses interfaces: with the objects gone it reads sources
+rm -f A.o B.o C.o
+t29_prog=""
+"$STRADA" -O0 main.strada -o m_prog >>"$WORK/t29.log" 2>&1 && t29_prog="$(./m_prog 2>/dev/null)"
+[ "$t29_prog" = "$t28_want" ] || { t29_ok=0; t29_why="$t29_why; program without objects printed '${t29_prog}'"; }
+unset STRADA_MODULE_CACHE_DIR
+[ $t29_ok -eq 1 ] && pass "module interfaces stand in for sources in -M compiles" || fail "module interfaces stand in for sources in -M compiles" "$t29_why $(grep -m2 -i 'error' "$WORK/t29.log")"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

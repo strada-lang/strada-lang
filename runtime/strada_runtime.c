@@ -36580,6 +36580,7 @@ StradaValue* strada_qx(StradaValue *cmd) {
 StradaValue* sys_system(StradaValue *cmd) { return strada_system(cmd); }
 StradaValue* sys_qx(StradaValue *cmd) { return strada_qx(cmd); }
 StradaValue* sys_unlink(StradaValue *path) { return strada_unlink(path); }
+StradaValue* sys_rename(StradaValue *oldpath, StradaValue *newpath) { return strada_rename(oldpath, newpath); }
 
 /* ===== ADDITIONAL FILE SYSTEM ===== */
 

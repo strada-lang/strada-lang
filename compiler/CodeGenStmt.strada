@@ -7546,7 +7546,16 @@ func gen_program(scalar $cg, scalar $program) void {
     # Generate import_object: object file list comment (for strada wrapper to parse)
     # NOTE: extern declarations are generated earlier with other forward declarations
     my int $io_count = $program->{"import_object_count"};
-    if ($io_count > 0) {
+    # A unit known by its interface only (module-only compile, Parser.strada
+    # "Module interfaces") is not listed: its object may not exist yet, and
+    # a module-only build links nothing.
+    my int $io_listed = 0;
+    my int $io_scan = 0;
+    while ($io_scan < $io_count) {
+        if (($program->{"import_objects"}->[$io_scan]->{"iface_only"} + 0) != 1) { $io_listed = $io_listed + 1; }
+        $io_scan = $io_scan + 1;
+    }
+    if ($io_listed > 0) {
         my scalar $io_objs = $program->{"import_objects"};
 
         # Emit object file list as a comment for strada wrapper to parse
@@ -7556,7 +7565,9 @@ func gen_program(scalar $cg, scalar $program) void {
         while ($io_idx < $io_count) {
             my scalar $io_info = $io_objs->[$io_idx];
             my str $io_path = $io_info->{"o_path"};
-            emit($cg, " " . marker_path_encode($io_path));
+            if (($io_info->{"iface_only"} + 0) != 1) {
+                emit($cg, " " . marker_path_encode($io_path));
+            }
             $io_idx = $io_idx + 1;
         }
         emit($cg, "\n */\n\n");
@@ -7786,7 +7797,31 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     emit($cg, "__attribute__((used, section(\".strada_meta\")))\n");
     emit($cg, "#endif\n");
     emit($cg, "static const char __strada_meta[] = \"");
+    gen_export_body($cg, $program);
+    emit($cg, "\";\n");
+    emit($cg, $static_prefix . "const char* __strada_export_info(void) { return __strada_meta; }\n");
 
+    # Also generate version info if specified
+    gen_version_info($cg, $program, $has_main);
+}
+
+# Should the item (a function, attribute, enum ... node) stay out of the
+# export metadata being written? Ordinarily: it came in through `use` and
+# this is a module-only build. While a module INTERFACE is written
+# (iface_write_all): it is not one of that module's own items.
+func export_skip(scalar $cg, scalar $program, scalar $item) int {
+    my str $it = "" . $cg->{"iface_target"};
+    if (length($it) > 0) {
+        if (("" . $item->{"imod"}) eq $it) { return 0; }
+        return 1;
+    }
+    return cg_skip_for_module($program, $item->{"from_use"});
+}
+
+# The export metadata lines, as the inside of a C string literal.
+func gen_export_body(scalar $cg, scalar $program) void {
+    my str $if_target = "" . $cg->{"iface_target"};
+    my scalar $if_rec = $cg->{"iface_rec"};
     my scalar $funcs = $program->{"functions"};
     my int $i = 0;
     my int $count = $program->{"function_count"};
@@ -7797,7 +7832,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         my int $fn_type = $fn->{"type"};
 
         # Module-only: only export the target module's own functions.
-        if (cg_skip_for_module($program, $fn->{"from_use"}) == 1) {
+        if (export_skip($cg, $program, $fn) == 1) {
             $i = $i + 1;
             next;
         }
@@ -7897,7 +7932,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         $xd_i = $xd_i + 1;
         if ($xdf->{"type"} != NODE_EXTERN_FUNC()) { next; }
         if (($xdf->{"is_strada_extern_decl"} + 0) != 1) { next; }
-        if (cg_skip_for_module($program, $xdf->{"from_use"}) == 1) { next; }
+        if (export_skip($cg, $program, $xdf) == 1) { next; }
         my str $xd_name = "" . $xdf->{"name"};
         my int $xd_pc = $xdf->{"param_count"};
         my scalar $xd_params = $xdf->{"params"};
@@ -7931,7 +7966,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         my scalar $ocf = $funcs->[$oc_i];
         my str $ocn = "" . $ocf->{"name"};
         if ($ocn ne "main" && ($ocf->{"type"} + 0) != NODE_EXTERN_FUNC() && ($ocf->{"is_private"} + 0) != 1
-            && cg_skip_for_module($program, $ocf->{"from_use"}) == 0 && fn_ctor_own_class($ocf) == 1) {
+            && export_skip($cg, $program, $ocf) == 0 && fn_ctor_own_class($ocf) == 1) {
             emit($cg, "ownctor:" . sanitize_name($ocn) . "\\n");
         }
         $oc_i = $oc_i + 1;
@@ -7941,14 +7976,22 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     # call context (wantarray). A program that links the unit then states
     # the context on its method and closure calls, as it does for its own
     # such functions.
-    if (($cg->{"ctx_methods"} + 0) == 1) {
+    my int $exp_ctx = $cg->{"ctx_methods"} + 0;
+    if (length($if_target) > 0) { $exp_ctx = iface_closure_flag($cg, $program, $if_target, 0); }
+    if ($exp_ctx == 1) {
         emit($cg, "ctxm:1\\n");
     }
     # hold:1 = built with operand holding; ovl:1 = defines overloads or
     # uses tie, so every unit linked with it must hold (Parser:
     # note_artifact_hold, artifact_hold_ok).
     if (($cg->{"hold_mode"} + 0) == 1) { emit($cg, "hold:1\\n"); }
-    if (($program->{"has_overloads"} + 0) != 0 || ($program->{"uses_tie"} + 0) == 1) { emit($cg, "ovl:1\\n"); }
+    my int $exp_ovl = 0;
+    if (($program->{"has_overloads"} + 0) != 0 || ($program->{"uses_tie"} + 0) == 1) { $exp_ovl = 1; }
+    # an interface: the module's own overloads, as in its object when the
+    # modules it uses are objects too (tie cannot be told apart by module:
+    # any tie in this compile counts)
+    if (length($if_target) > 0 && ($program->{"uses_tie"} + 0) != 1) { $exp_ovl = iface_has_keys($if_rec->{"overload_local"}); }
+    if ($exp_ovl == 1) { emit($cg, "ovl:1\\n"); }
     my scalar $mm_arr = $program->{"method_modifiers"};
     my int $mm_count = $program->{"method_modifier_count"};
     if ($mm_count > 0) {
@@ -7957,6 +8000,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         while ($mmi < $mm_count) {
             my str $mm_name = $mm_arr->[$mmi]->{"method_name"};
             my scalar $mm_hit = $mm_seen{$mm_name};
+            if (length($if_target) > 0 && ("" . $mm_arr->[$mmi]->{"imod"}) ne $if_target) { $mm_hit = 1; }
             if ($mm_hit == 0) {
                 $mm_seen{$mm_name} = 1;
                 emit($cg, "mod:" . c_str_escape($mm_name) . "\\n");
@@ -7968,6 +8012,10 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     # Emit `link:NAME` entries so consumers of this .o/.so/.a can pick up
     # the extern-C library deps via the metadata probe.
     my scalar $ll_arr2 = $program->{"link_libs"};
+    # a module's interface lists the libraries the module itself names (and
+    # those of modules read from source under it); its consumer resolves
+    # the module's `use` lines and gets the rest from those units
+    if (length($if_target) > 0) { $ll_arr2 = $if_rec->{"link_libs"}; }
     if (defined($ll_arr2)) {
         my int $ll2 = 0;
         my int $ll2_count = size($ll_arr2);
@@ -7984,6 +8032,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     # directly. parse_export_metadata resolves them transitively.
     # "lib"/"overload" are pseudo-uses, not modules.
     my scalar $use_arr = $program->{"uses"};
+    if (length($if_target) > 0) { $use_arr = $if_rec->{"uses"}; }
     if (defined($use_arr)) {
         my hash %use_seen = ();
         my int $ui = 0;
@@ -8005,7 +8054,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     my int $mii = 0;
     while ($mii < $meta_inh_n) {
         my scalar $mie = $meta_inhs->[$mii];
-        if (cg_skip_for_module($program, $mie->{"from_use"}) == 0) {
+        if (export_skip($cg, $program, $mie) == 0) {
             emit($cg, "inherit|" . c_str_escape($mie->{"child"}) . "|" . c_str_escape($mie->{"parent"}) . "\\n");
         }
         $mii = $mii + 1;
@@ -8015,11 +8064,12 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     if ($program->{"has_overloads"} == 1) {
         my scalar $mol_map = $program->{"overloads"};
         my scalar $mol_local = $program->{"overload_local"};
+        if (length($if_target) > 0) { $mol_local = $if_rec->{"overload_local"}; }
         my array @mol_pkgs = keys(%{$mol_map});
         my int $mopi = 0;
         while ($mopi < size(@mol_pkgs)) {
             my str $mopkg = $mol_pkgs[$mopi];
-            if ($cg->{"module_only_mode"} == 0 || ($mol_local && $mol_local->{$mopkg})) {
+            if (($cg->{"module_only_mode"} == 0 && length($if_target) == 0) || ($mol_local && $mol_local->{$mopkg})) {
                 my scalar $mol_ops = $mol_map->{$mopkg};
                 my array @mol_keys = keys(%{$mol_ops});
                 my int $moki = 0;
@@ -8039,7 +8089,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     my int $mhi = 0;
     while ($mhi < $meta_has_n) {
         my scalar $mha = $meta_has->[$mhi];
-        if (cg_skip_for_module($program, $mha->{"from_use"}) == 0) {
+        if (export_skip($cg, $program, $mha) == 0) {
             my hash %dkv = ();
             $dkv{"kind"} = "0";
             $dkv{"val"} = "";
@@ -8059,7 +8109,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     my int $mei = 0;
     while ($mei < $meta_enum_n) {
         my scalar $men = $meta_enums->[$mei];
-        if (cg_skip_for_module($program, $men->{"from_use"}) == 0) {
+        if (export_skip($cg, $program, $men) == 0) {
             emit($cg, "enum|" . c_str_escape($men->{"name"}) . "|");
             my scalar $mmems = $men->{"members"};
             my int $mmc = $men->{"member_count"} + 0;
@@ -8080,7 +8130,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     my int $mgi = 0;
     while ($mgi < $meta_glob_n) {
         my scalar $mgv = $meta_globs->[$mgi];
-        if ($mgv->{"type"} == NODE_CONST_DECL() && cg_skip_for_module($program, $mgv->{"from_use"}) == 0) {
+        if ($mgv->{"type"} == NODE_CONST_DECL() && export_skip($cg, $program, $mgv) == 0) {
             my hash %ckv = ();
             $ckv{"kind"} = "";
             $ckv{"val"} = "";
@@ -8099,7 +8149,7 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
     while ($msi < $meta_sn) {
         my str $msn = $meta_snames->[$msi];
         my scalar $mst = $meta_smap->{$msn};
-        if (cg_skip_for_module($program, $mst->{"from_use"}) == 0) {
+        if (export_skip($cg, $program, $mst) == 0) {
             emit($cg, "struct|" . c_str_escape($mst->{"name"}) . "|" . ($mst->{"size"} + 0) . "|");
             my scalar $msf = $mst->{"fields"};
             my int $msfc = $mst->{"field_count"} + 0;
@@ -8115,11 +8165,170 @@ func gen_export_info(scalar $cg, scalar $program, int $has_main) void {
         $msi = $msi + 1;
     }
 
-    emit($cg, "\";\n");
-    emit($cg, $static_prefix . "const char* __strada_export_info(void) { return __strada_meta; }\n");
+}
 
-    # Also generate version info if specified
-    gen_version_info($cg, $program, $has_main);
+# Undo c_str_escape and the "\\n" line ends of the export metadata: the text
+# gen_export_body emits is the inside of a C string literal.
+func c_str_unescape(str $s) str {
+    my scalar $sb = sb_new();
+    my int $i = 0;
+    my int $len = bytes($s);
+    my int $run = 0;
+    while ($i < $len) {
+        my int $code = char_at($s, $i);
+        if ($code != '\\' || $i + 1 >= $len) {
+            $run = $run + 1;
+            $i = $i + 1;
+            next;
+        }
+        if ($run > 0) { sb_append($sb, substr_bytes($s, $i - $run, $run)); $run = 0; }
+        my int $nx = char_at($s, $i + 1);
+        if ($nx == 'n') {
+            sb_append($sb, "\n");
+            $i = $i + 2;
+        } elsif ($nx == 't') {
+            sb_append($sb, "\t");
+            $i = $i + 2;
+        } elsif ($nx == 'r') {
+            sb_append($sb, "\r");
+            $i = $i + 2;
+        } elsif ($nx >= '0' && $nx <= '7' && $i + 3 < $len) {
+            my int $ov = ($nx - 48) * 64 + (char_at($s, $i + 2) - 48) * 8 + (char_at($s, $i + 3) - 48);
+            sb_append($sb, chr($ov));
+            $i = $i + 4;
+        } else {
+            sb_append($sb, substr_bytes($s, $i + 1, 1));
+            $i = $i + 2;
+        }
+    }
+    if ($run > 0) { sb_append($sb, substr_bytes($s, $len - $run, $run)); }
+    return sb_to_string($sb);
+}
+
+# Would the module's own object carry "ctxm:1" ($kind 0) / "ovl:1" ($kind
+# 1)? Both describe a whole unit: the module and everything it uses in
+# turn. ctxm: a function outside package main asks for its call context
+# (the rule gen_program applies). ovl: a package with `use overload`.
+func iface_closure_flag(scalar $cg, scalar $program, str $mod_name, int $kind) int {
+    if (!defined($cg->{"iface_ctx_own"})) {
+        # module name -> 1 for the modules read from source ("" is the file
+        # being compiled) that have such a function
+        my hash %own = ();
+        my scalar $funcs = $program->{"functions"};
+        my int $fi = 0;
+        while ($fi < $program->{"function_count"}) {
+            my scalar $fn = $funcs->[$fi];
+            $fi = $fi + 1;
+            if (($fn->{"uses_wantarray"} + 0) != 1 && $fn->{"return_type"} != TYPE_DYNAMIC()) { next; }
+            my str $fpkg = "" . $fn->{"package"};
+            if (length($fpkg) == 0 || $fpkg eq "main") { next; }
+            $own{"" . $fn->{"imod"}} = 1;
+        }
+        $cg->{"iface_ctx_own"} = \%own;
+        my hash %by_name = ();
+        my scalar $recs = $program->{"hold_state"}->{"iface_recs"};
+        my int $ri = 0;
+        while ($ri < size(@{$recs})) {
+            $by_name{"" . $recs->[$ri]->{"name"}} = $recs->[$ri];
+            $ri = $ri + 1;
+        }
+        $cg->{"iface_rec_by_name"} = \%by_name;
+    }
+    my hash %seen = ();
+    my array @todo = ();
+    push(@todo, $mod_name);
+    while (size(@todo) > 0) {
+        my str $name = pop(@todo);
+        if (($seen{$name} + 0) == 1) { next; }
+        $seen{$name} = 1;
+        my scalar $uses = 0;
+        my scalar $rec = $cg->{"iface_rec_by_name"}->{$name};
+        if ($rec) {
+            if ($kind == 0 && ($cg->{"iface_ctx_own"}->{$name} + 0) == 1) { return 1; }
+            if ($kind == 1 && iface_has_keys($rec->{"overload_local"}) == 1) { return 1; }
+            $uses = $rec->{"uses"};
+        } else {
+            my int $found = iface_unit_flag($program->{"import_objects"}, $program->{"import_object_count"} + 0, $name, $kind);
+            if ($found < 0) { $found = iface_unit_flag($program->{"import_libs"}, $program->{"import_lib_count"} + 0, $name, $kind); }
+            if ($found == 1) { return 1; }
+            if ($found == 0) { next; }
+            # not a unit either: the file being compiled (a `use` cycle)
+            if ($kind == 0 && ($cg->{"iface_ctx_own"}->{""} + 0) == 1) { return 1; }
+            if ($kind == 1 && iface_has_keys($program->{"overload_local"}) == 1) { return 1; }
+            $uses = $program->{"uses"};
+        }
+        if (defined($uses) && $uses) {
+            my int $ui = 0;
+            while ($ui < size(@{$uses})) {
+                push(@todo, "" . $uses->[$ui]);
+                $ui = $ui + 1;
+            }
+        }
+    }
+    return 0;
+}
+
+func iface_has_keys(scalar $h) int {
+    if (!defined($h)) { return 0; }
+    if (!$h) { return 0; }
+    my array @ks_list = keys(%{$h});
+    if (size(@ks_list) > 0) { return 1; }
+    return 0;
+}
+
+# The imported unit called $name: 1 if its metadata has the flag (see
+# iface_closure_flag), 0 if not, -1 when there is no such unit.
+func iface_unit_flag(scalar $units, int $unit_count, str $name, int $kind) int {
+    my int $ui = 0;
+    while ($ui < $unit_count) {
+        my scalar $u_info = $units->[$ui];
+        $ui = $ui + 1;
+        if (("" . $u_info->{"obj_name"}) ne $name && ("" . $u_info->{"lib_name"}) ne $name) { next; }
+        if ($kind == 1) {
+            if (($u_info->{"has_ovl"} + 0) == 1) { return 1; }
+            return 0;
+        }
+        my array @one = ();
+        push(@one, $u_info);
+        return units_want_ctx(\@one, 1);
+    }
+    return -1;
+}
+
+# Module-only compile: write the interface of every module this compile
+# read from source (Parser.strada "Module interfaces"), so that the next
+# module-only compile reads that instead of the source. The text is what
+# the module's own object will carry in .strada_meta: gen_export_body with
+# the module's items in place of this file's.
+func iface_write_all(scalar $cg, scalar $program) void {
+    if (($cg->{"module_only_mode"} + 0) != 1) { return; }
+    my scalar $recs = $program->{"hold_state"}->{"iface_recs"};
+    if (!defined($recs)) { return; }
+    my int $ri = 0;
+    my int $rn = size(@{$recs});
+    my str $dep_lines = "";
+    my int $deps_done = 0;
+    while ($ri < $rn) {
+        my scalar $rec = $recs->[$ri];
+        $ri = $ri + 1;
+        my str $rfile = "" . $rec->{"file"};
+        if (length(iface_stamp($rfile)) == 0) { return; }
+        if (length(iface_lookup($program, $rfile)) > 0) { next; }
+        if ($deps_done == 0) {
+            $dep_lines = iface_dep_lines($program);
+            $deps_done = 1;
+        }
+        my scalar $saved_sb = $cg->{"output_sb"};
+        $cg->{"output_sb"} = sb_new();
+        $cg->{"iface_target"} = "" . $rec->{"name"};
+        $cg->{"iface_rec"} = $rec;
+        gen_export_body($cg, $program);
+        my str $esc = sb_to_string($cg->{"output_sb"});
+        $cg->{"output_sb"} = $saved_sb;
+        $cg->{"iface_target"} = "";
+        $cg->{"iface_rec"} = 0;
+        iface_store($rfile, $dep_lines, c_str_unescape($esc));
+    }
 }
 
 # Generate __strada_version function that returns the module version
@@ -8569,6 +8778,7 @@ func generate(scalar $ast, str $filename, int $debug_info, int $enable_profiling
     $cg->{"module_only_mode"} = $ast->{"module_only_mode"};
     $cg->{"module_target"} = $ast->{"module_target"};
     gen_program($cg, $ast);
+    iface_write_all($cg, $ast);
     return get_output($cg);  # Join array into final string
 }
 
@@ -8738,6 +8948,7 @@ func synthesize_default_funcs(scalar $program) void {
                     $nf->{"package"} = $fn->{"package"};
                     if (length("" . $fn->{"bare_name"}) > 0) { $nf->{"bare_name"} = "" . $fn->{"bare_name"} . "__dflt" . $j; }
                     $nf->{"from_use"} = $fn->{"from_use"};
+                    $nf->{"imod"} = $fn->{"imod"};
                     $nf->{"file"} = $fn->{"file"};
                     $nf->{"line"} = $fn->{"line"};
                     push($funcs, $nf);

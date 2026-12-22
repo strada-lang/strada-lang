@@ -4239,3 +4239,31 @@ both backends; the rule and its limits are in CLAUDE.md ("Eleventh pass").
   markers in the generated C (a first argument of `$v`, `@a` and `%h` in
   turn, since many handlers want a variable there). A handler that reads
   an argument without an operand emitter still writes the literal.
+
+## Module interfaces for `-M` builds (2026-12-22)
+
+See CLAUDE.md "Module interfaces for `-M` builds" for the rule, the file
+format and the measurements. Code map:
+
+- Parser.strada, "Module interfaces": `iface_cache_dir`,
+  `iface_cache_path`, `iface_stamp`, `iface_mtime_text` (answers kept in
+  the shared `hold_state` record), `iface_lookup`, `iface_dep_lines`,
+  `iface_store`, `iface_note_module` (one record per module read from
+  source: name, file, its `uses`, `link_libs`, `overload_local`),
+  `iface_owner`.
+- `hold_state` (one record shared by the program and every module
+  sub-program) carries `mo` (this is a `-M` compile, set from
+  `parse_with_imports_mo`), `iface_recs`, `mt`, `late_pkgs`,
+  `late_done`.
+- `load_module` tags each item it merges with `imod` and no longer makes
+  generated constructors; `flush_late_constructors` does, once everything
+  is read.
+- `do_import_object_meta` is `do_import_object_at` with the metadata
+  given; it sets `iface_only` on the unit.
+- CodeGenStmt.strada: `gen_export_info` is the C wrapper around
+  `gen_export_body`; `export_skip` replaces `cg_skip_for_module` inside
+  it; `iface_write_all` (called at the end of `generate`) runs
+  `gen_export_body` once per record with `$cg->{"iface_target"}` /
+  `iface_rec` set and the output buffer swapped, and undoes the C string
+  escaping with `c_str_unescape`.
+

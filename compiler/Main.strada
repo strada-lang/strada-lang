@@ -470,7 +470,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
         # Parse (with optional library paths from -L and -LL flags, plus any
         # implicit imports from CLI-passed .o/.a files)
         $t0 = core::hires_time();
-        $ast = parse_with_imports_hold($tokens, $filename, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs, $implicit_libs, $hold_pass);
+        $ast = parse_with_imports_mo($tokens, $filename, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs, $implicit_libs, $hold_pass, $module_only_mode);
         $ast->{"module_only_mode"} = $module_only_mode;
         $ast->{"module_target"} = $module_target;
         $ast->{"split_dir"} = $split_dir;

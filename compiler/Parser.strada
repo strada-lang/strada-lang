@@ -6117,6 +6117,229 @@ func artifact_newer_than_compiler(str $artifact) int {
     return 0;
 }
 
+# ---- Module interfaces (module-only builds) ----
+#
+# `strada -M A.strada` needs only the INTERFACE of each module A uses: the
+# text an object carries in .strada_meta. When a module's object is missing
+# or older than the compiler, the module used to be read from source, with
+# everything it uses in turn: in a full rebuild of N modules every compile
+# lexed and parsed most of the other N sources. Now a module-only compile
+# that reads a module from source also writes that module's interface
+# (iface_write_all, CodeGenStmt.strada) to
+#     <cache>/iface/<hash of path and define set>_<name>.smeta
+# and a later module-only compile by the SAME compiler binary, of the same
+# source text (mtime), reads that file instead of the source. Nothing is
+# linked in a module-only build, so no object is needed; a program or
+# --shared build never uses these files.
+#
+# File: one header line "strada-iface 1 <stamp>", the metadata, and a last
+# line "#iface-end" (a reader that sees a file still being written, or cut
+# short, finds no last line and ignores it).
+
+# The directory of the interface files, created when $create is 1. "" when
+# there is nowhere to keep them.
+func iface_cache_dir(int $create) str {
+    my str $root = core::getenv("STRADA_MODULE_CACHE_DIR");
+    if (length($root) == 0) {
+        my str $base = core::getenv("XDG_CACHE_HOME");
+        if (length($base) == 0) {
+            my str $home = core::getenv("HOME");
+            if (length($home) == 0) { return ""; }
+            $base = $home . "/.cache";
+        }
+        if ($create == 1) {
+            # mkdir is not recursive
+            core::mkdir($base, 448);
+            core::mkdir($base . "/strada", 448);
+        }
+        $root = $base . "/strada/modules";
+    }
+    if ($create == 1) {
+        core::mkdir($root, 448);
+        core::mkdir($root . "/iface", 448);
+    }
+    return $root . "/iface";
+}
+
+# The file that holds the interface of the module at $file_path, or "".
+func iface_cache_path(str $file_path, int $create) str {
+    my str $dir = iface_cache_dir($create);
+    if (length($dir) == 0) { return ""; }
+    my str $real_src = core::realpath($file_path);
+    if (length($real_src) == 0) { return ""; }
+    my str $defs_key = core::getenv("STRADA_MODULE_CACHE_KEY");
+    my int $hkey = export_meta_hash32($real_src . "|" . $defs_key);
+    return $dir . "/" . $hkey . "_" . sanitize_name(path_basename($real_src)) . ".smeta";
+}
+
+# What an interface file must have been written for: this source text, by
+# this compiler binary. "" when the compiler cannot be identified
+# (STRADA_DIR unset: no interface files are used then).
+func iface_stamp(str $file_path) str {
+    my str $strada_dir = core::getenv("STRADA_DIR");
+    if (length($strada_dir) == 0) { return ""; }
+    my str $stradac_path = $strada_dir . "/stradac";
+    my int $cc_mtime = core::file_mtime($stradac_path);
+    if ($cc_mtime < 0) { return ""; }
+    my int $src_mtime = core::file_mtime($file_path);
+    if ($src_mtime < 0) { return ""; }
+    return "for=" . core::realpath($file_path) . " src=" . $src_mtime . "." . file_mtime_ns($file_path) . " cc=" . $cc_mtime . "." . file_mtime_ns($stradac_path) . " at=" . core::realpath($stradac_path);
+}
+
+# "<seconds>.<nanoseconds>" of a file's last change, "" if it is not there.
+# Asked for the same files by every lookup of a compile: $program's shared
+# record remembers the answers.
+func iface_mtime_text(scalar $program, str $path) str {
+    if (!defined($program->{"hold_state"}->{"mt"})) {
+        my hash %mt_new = ();
+        $program->{"hold_state"}->{"mt"} = \%mt_new;
+    }
+    my scalar $mt = $program->{"hold_state"}->{"mt"};
+    my str $known = "" . $mt->{$path};
+    if (length($known) > 0) {
+        if ($known eq "-") { return ""; }
+        return $known;
+    }
+    my int $secs = core::file_mtime($path);
+    if ($secs < 0) {
+        $mt->{$path} = "-";
+        return "";
+    }
+    my str $text = $secs . "." . file_mtime_ns($path);
+    $mt->{$path} = $text;
+    return $text;
+}
+
+# The cached interface of the module at $file_path, or "". The file names
+# every source the compile that wrote it had resolved (a module's interface
+# depends on other modules too: a class gets a generated constructor when a
+# base class in another module has attributes); all of them must be as they
+# were.
+func iface_lookup(scalar $program, str $file_path) str {
+    my str $stamp = iface_stamp($file_path);
+    if (length($stamp) == 0) { return ""; }
+    my str $path = iface_cache_path($file_path, 0);
+    if (length($path) == 0) { return ""; }
+    if (core::file_mtime($path) < 0) { return ""; }
+    my str $text = slurp($path);
+    my str $head = "strada-iface 1 " . $stamp . "\n";
+    my str $tail = "#iface-end\n";
+    my int $tlen = length($text);
+    my int $hlen = length($head);
+    my int $elen = length($tail);
+    if ($tlen < $hlen + $elen) { return ""; }
+    if (substr($text, 0, $hlen) ne $head) { return ""; }
+    if (substr($text, $tlen - $elen, $elen) ne $tail) { return ""; }
+    my str $rest = substr($text, $hlen, $tlen - $hlen - $elen);
+    # "#dep <mtime> <path>" lines come first
+    while (length($rest) > 5 && substr($rest, 0, 5) eq "#dep ") {
+        my int $eol = index($rest, "\n");
+        if ($eol < 0) { return ""; }
+        my str $dline = substr($rest, 5, $eol - 5);
+        $rest = substr($rest, $eol + 1, length($rest) - $eol - 1);
+        my int $sp = index($dline, " ");
+        if ($sp < 0) { return ""; }
+        my str $want = substr($dline, 0, $sp);
+        my str $dpath = substr($dline, $sp + 1, length($dline) - $sp - 1);
+        if (iface_mtime_text($program, $dpath) ne $want) { return ""; }
+    }
+    return $rest;
+}
+
+# The "#dep" lines for the interfaces this compile writes: every module
+# source it resolved, and the file being compiled.
+func iface_dep_lines(scalar $program) str {
+    my scalar $sb = sb_new();
+    my hash %seen = ();
+    my scalar $dep_list = $program->{"dep_files"};
+    my int $n = 0;
+    if (defined($dep_list)) { $n = size(@{$dep_list}); }
+    my int $i = -1;
+    while ($i < $n) {
+        my str $dp = "";
+        if ($i < 0) {
+            $dp = "" . $program->{"root_file"};
+        } else {
+            $dp = core::realpath("" . $dep_list->[$i]);
+        }
+        $i = $i + 1;
+        if (length($dp) == 0) { next; }
+        if (($seen{$dp} + 0) == 1) { next; }
+        $seen{$dp} = 1;
+        my str $mt = iface_mtime_text($program, $dp);
+        if (length($mt) == 0) { next; }
+        sb_append($sb, "#dep " . $mt . " " . $dp . "\n");
+    }
+    return sb_to_string($sb);
+}
+
+# Write the interface file of the module at $file_path. Returns 1 if written.
+func iface_store(str $file_path, str $dep_lines, str $metadata) int {
+    my str $stamp = iface_stamp($file_path);
+    if (length($stamp) == 0) { return 0; }
+    my str $path = iface_cache_path($file_path, 1);
+    if (length($path) == 0) { return 0; }
+    # written under another name and renamed: two compiles may write the
+    # same interface at once
+    my str $tmp_path = $path . "." . core::getpid() . ".tmp";
+    spew($tmp_path, "strada-iface 1 " . $stamp . "\n" . $dep_lines . $metadata . "#iface-end\n");
+    if (core::rename($tmp_path, $path) != 0) {
+        core::unlink($tmp_path);
+        return 0;
+    }
+    return 1;
+}
+
+# Make the generated constructors of the packages of modules read from
+# source since the last call (load_module notes them in "late_pkgs"). Call
+# it wherever modules may just have been read: the end of parse_program,
+# and after imports added once parsing is over.
+func flush_late_constructors(scalar $program) void {
+    my scalar $late_pkgs = $program->{"hold_state"}->{"late_pkgs"};
+    if (!defined($late_pkgs)) { return; }
+    my int $lp_i = $program->{"hold_state"}->{"late_done"} + 0;
+    while ($lp_i < size(@{$late_pkgs})) {
+        my scalar $lp = $late_pkgs->[$lp_i];
+        my int $lp_before = $program->{"function_count"} + 0;
+        flush_has_constructor($program, "" . $lp->{"pkg"});
+        my int $lp_j = $lp_before;
+        while ($lp_j < $program->{"function_count"}) {
+            my scalar $lp_fn = $program->{"functions"}->[$lp_j];
+            $lp_fn->{"from_use"} = 1;
+            $lp_fn->{"imod"} = "" . $lp->{"mod"};
+            if (length("" . $lp_fn->{"file"}) == 0) { $lp_fn->{"file"} = "" . $lp->{"file"}; }
+            $lp_j = $lp_j + 1;
+        }
+        $lp_i = $lp_i + 1;
+    }
+    $program->{"hold_state"}->{"late_done"} = $lp_i;
+}
+
+# Which module an item being merged out of $mod_name's sub-program belongs
+# to: that module, unless the item was already marked as coming in through
+# `use` (then it is from a unit the module imported: "-", nobody's).
+func iface_owner(scalar $item, str $mod_name) str {
+    if (($item->{"from_use"} + 0) == 1) { return "-"; }
+    return $mod_name;
+}
+
+# Note a module read from source in a module-only compile, with what its
+# interface needs besides its tagged items (see load_module).
+func iface_note_module(scalar $program, str $mod_name, str $file_path, scalar $mod_program) void {
+    if (($program->{"hold_state"}->{"mo"} + 0) != 1) { return; }
+    if (!defined($program->{"hold_state"}->{"iface_recs"})) {
+        my array @ir_new = ();
+        $program->{"hold_state"}->{"iface_recs"} = \@ir_new;
+    }
+    my hash %rec = ();
+    $rec{"name"} = $mod_name;
+    $rec{"file"} = $file_path;
+    $rec{"uses"} = $mod_program->{"uses"};
+    $rec{"link_libs"} = $mod_program->{"link_libs"};
+    $rec{"overload_local"} = $mod_program->{"overload_local"};
+    push(@{$program->{"hold_state"}->{"iface_recs"}}, \%rec);
+}
+
 # Find module file in lib paths
 func find_module_file(scalar $program, str $mod_name) str {
     my str $rel_path = module_to_path($mod_name);
@@ -6377,10 +6600,23 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         }
     }
 
-    # Flush auto-constructors for all packages declared in this module after the entire module is parsed
+    # The generated constructors of this module's packages are made when the
+    # whole program has been read (parse_program, "late_pkgs"), not here: a
+    # module in a `use` cycle is parsed while the module that holds its base
+    # class is half read, and a constructor made now would not set the
+    # base's attributes (or would not exist, for a class with none of its
+    # own).
     my int $mpi = 0;
+    if (!defined($program->{"hold_state"}->{"late_pkgs"})) {
+        my array @lp_new = ();
+        $program->{"hold_state"}->{"late_pkgs"} = \@lp_new;
+    }
     while ($mpi < size(@mod_pkgs)) {
-        flush_has_constructor($mod_program, $mod_pkgs[$mpi]);
+        my hash %lp_rec = ();
+        $lp_rec{"pkg"} = $mod_pkgs[$mpi];
+        $lp_rec{"mod"} = $mod_name;
+        $lp_rec{"file"} = $file_path;
+        push(@{$program->{"hold_state"}->{"late_pkgs"}}, \%lp_rec);
         $mpi = $mpi + 1;
     }
 
@@ -6469,6 +6705,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         }
 
         # Check if function already came from a nested `use` or has a qualified name
+        if (length("" . $fn->{"imod"}) == 0) { $fn->{"imod"} = iface_owner($fn, $mod_name); }
         my int $has_qualifier = index($fn_name, "::");
         if ($has_qualifier >= 0 || $fn->{"from_use"} == 1) {
             $fn->{"from_use"} = 1;
@@ -6516,6 +6753,8 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         ast_add_inherit($program, $mentry->{"child"}, $mentry->{"parent"});
         my scalar $added_inh = $program->{"inherits"}->[$program->{"inherit_count"} - 1];
         $added_inh->{"from_use"} = 1;
+        $added_inh->{"imod"} = $mentry->{"imod"};
+        if (length("" . $added_inh->{"imod"}) == 0) { $added_inh->{"imod"} = iface_owner($mentry, $mod_name); }
         $i = $i + 1;
     }
 
@@ -6525,6 +6764,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     $count = $mod_program->{"has_attr_count"};
     while ($i < $count) {
         my scalar $mha_item = $mod_has->[$i];
+        if (length("" . $mha_item->{"imod"}) == 0) { $mha_item->{"imod"} = iface_owner($mha_item, $mod_name); }
         $mha_item->{"from_use"} = 1;
         push($program->{"has_attrs"}, $mha_item);
         $program->{"has_attr_count"} = $program->{"has_attr_count"} + 1;
@@ -6536,6 +6776,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     $i = 0;
     $count = $mod_program->{"method_modifier_count"};
     while ($i < $count) {
+        if (length("" . $mod_mms->[$i]->{"imod"}) == 0) { $mod_mms->[$i]->{"imod"} = $mod_name; }
         push($program->{"method_modifiers"}, $mod_mms->[$i]);
         $program->{"method_modifier_count"} = $program->{"method_modifier_count"} + 1;
         $i = $i + 1;
@@ -6577,6 +6818,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     $count = $mod_program->{"enum_count"};
     while ($i < $count) {
         my scalar $en = $mod_enums->[$i];
+        if (length("" . $en->{"imod"}) == 0) { $en->{"imod"} = iface_owner($en, $mod_name); }
         $en->{"from_use"} = 1;
         ast_add_enum($program, $en);
         $i = $i + 1;
@@ -6591,6 +6833,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         my str $ms_name = $mod_struct_names->[$i];
         if (!defined($program->{"structs"}->{$ms_name})) {
             my scalar $ms_def = $mod_structs->{$ms_name};
+            if (length("" . $ms_def->{"imod"}) == 0) { $ms_def->{"imod"} = iface_owner($ms_def, $mod_name); }
             $ms_def->{"from_use"} = 1;
             ast_add_struct($program, $ms_def);
         }
@@ -6622,6 +6865,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         if (length("" . $gvar->{"source_module"}) == 0) {
             $gvar->{"source_module"} = $src_module;
         }
+        if (length("" . $gvar->{"imod"}) == 0) { $gvar->{"imod"} = iface_owner($gvar, $mod_name); }
         $gvar->{"from_use"} = 1;
         # defining file: lets the semantic pass bind file-level `my`
         # variables lexically (same name declared in several files/packages)
@@ -6661,6 +6905,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
 
     # Merge link_libs (extern-C library names) from module
     merge_link_libs($program, $mod_program->{"link_libs"});
+    iface_note_module($program, $mod_name, $file_path, $mod_program);
 
     # Check if module defines an import() function
     my str $import_func_name = $mod_name . "::import";
@@ -7009,6 +7254,24 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
                         return;
                     }
                 }
+            }
+        }
+
+        # Module-only compile: the module's interface, written by an
+        # earlier module-only compile of this compiler that read the same
+        # source, stands in for the source ("Module interfaces").
+        if (($program->{"hold_state"}->{"mo"} + 0) == 1 && $__ua ne "0") {
+            my str $if_meta = iface_lookup($program, $file_path);
+            if (length($if_meta) > 0 && ($program->{"hold_state"}->{"require"} + 0) == 1) {
+                if (index("\n" . $if_meta, "\nhold:1\n") < 0) { $if_meta = ""; }
+            }
+            if (length($if_meta) > 0) {
+                my int $saved_auto_if = $program->{"hold_state"}->{"auto"} + 0;
+                ast_mark_module_loaded($program, $mod_name);
+                $program->{"hold_state"}->{"auto"} = 1;
+                do_import_object_meta($parser, $program, $mod_name . ".o", $o_path, $if_meta);
+                $program->{"hold_state"}->{"auto"} = $saved_auto_if;
+                return;
             }
         }
 
@@ -8227,6 +8490,12 @@ func program_has_import_archive(scalar $program, str $arch_name) int {
 # $obj_file (e.g., "MyLib.o"), extract metadata and register with the program.
 # Returns 1 if added, 0 if skipped (duplicate).
 func do_import_object_at(scalar $parser, scalar $program, str $obj_file, str $o_path) int {
+    return do_import_object_meta($parser, $program, $obj_file, $o_path, "");
+}
+
+# $given_meta: the unit's export metadata when the caller already has it (a
+# module interface file); "" reads it from the object.
+func do_import_object_meta(scalar $parser, scalar $program, str $obj_file, str $o_path, str $given_meta) int {
     # Canonicalize the object path: the same .o can arrive both explicitly
     # (CLI / import_object, often relative) and implicitly (a use: metadata
     # dep resolving to the sibling artifact, absolute) — textual path dedup
@@ -8256,7 +8525,10 @@ func do_import_object_at(scalar $parser, scalar $program, str $obj_file, str $o_
     }
 
     # Extract export metadata from the object file (like import_lib does with .so)
-    my str $metadata = extract_object_export_info($parser, $obj_name, $o_path);
+    my str $metadata = $given_meta;
+    if (length($metadata) == 0) {
+        $metadata = extract_object_export_info($parser, $obj_name, $o_path);
+    }
 
     # Parse the metadata using the same function as import_lib
     my scalar $obj_info = parse_export_metadata($obj_name, $o_path, $metadata);
@@ -8265,6 +8537,8 @@ func do_import_object_at(scalar $parser, scalar $program, str $obj_file, str $o_
     # Add o_path to the result (parse_export_metadata sets so_path, but we need o_path)
     $obj_info->{"o_path"} = $o_path;
     $obj_info->{"obj_name"} = $obj_name;
+    # known by its interface only: its object may not exist (yet)
+    if (length($given_meta) > 0) { $obj_info->{"iface_only"} = 1; }
 
     # Add to program
     ast_add_import_object($program, $obj_info);
@@ -9255,6 +9529,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     # module sub-program (see artifact_hold_ok, note_artifact_hold)
     my hash %hs_new = ();
     $hs_new{"require"} = $parser->{"require_hold"} + 0;
+    $hs_new{"mo"} = $parser->{"iface_mo"} + 0;
     $program->{"hold_state"} = \%hs_new;
     $program->{"pp_defines"} = $parser->{"pp_defines"};
     $program->{"bi"} = parser_bi($parser);
@@ -9528,6 +9803,11 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
         flush_has_constructor($program, $main_pkgs[$mp_i]);
         $mp_i = $mp_i + 1;
     }
+    # ... and for the packages of every module read from source
+    # (load_module leaves them for here), so that each class sees the
+    # attributes of base classes in modules read after it, as it does
+    # when its own module is compiled.
+    flush_late_constructors($program);
 
 
     # Report every recovered parse error and fail the compile with a single
@@ -9645,9 +9925,16 @@ func parse_with_implicit_imports(scalar $tokens, str $filename, scalar $lib_path
 
 # $require_hold 1: the compiler's second pass (see artifact_hold_ok).
 func parse_with_imports_hold(scalar $tokens, str $filename, scalar $lib_paths, scalar $lib_paths_low, scalar $implicit_objs, scalar $implicit_archs, scalar $implicit_libs, int $require_hold) scalar {
+    return parse_with_imports_mo($tokens, $filename, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs, $implicit_libs, $require_hold, 0);
+}
+
+# $module_only: this is a `-M` compile (module interfaces may stand in for
+# module sources, see "Module interfaces").
+func parse_with_imports_mo(scalar $tokens, str $filename, scalar $lib_paths, scalar $lib_paths_low, scalar $implicit_objs, scalar $implicit_archs, scalar $implicit_libs, int $require_hold, int $module_only) scalar {
     my scalar $parser = parser_new($tokens);
     parser_set_filename($parser, $filename);
     $parser->{"require_hold"} = $require_hold;
+    $parser->{"iface_mo"} = $module_only;
     my scalar $program = parse_program($parser, $lib_paths, $lib_paths_low, $implicit_objs, $implicit_archs);
     # A builtin called with more arguments than it takes (AST.strada)
     my scalar $bi_errs = builtin_args_check($program, $filename);
@@ -9674,6 +9961,8 @@ func parse_with_imports_hold(scalar $tokens, str $filename, scalar $lib_paths, s
             parse_implicit_import_lib($parser, $program, $implicit_libs->[$imp_i]);
             $imp_i = $imp_i + 1;
         }
+        # a library's `use:` lines may have read modules from source
+        flush_late_constructors($program);
         if ($imp_lib_count > 0) {
             my scalar $mpkgs = $program->{"main_packages"};
             if (defined($mpkgs) && size(@{$mpkgs}) > 0) {

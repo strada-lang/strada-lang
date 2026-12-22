@@ -1458,6 +1458,85 @@ Go-package-archive-style separate compilation, fully automatic:
   transitive deps, cache dir, cold/warm, probe-result cache, shebang
   passthrough + warming).
 
+### Module interfaces for `-M` builds (2026-12-22)
+
+A full rebuild of a project made of module objects (evilcrm: 47 modules,
+one `strada -M` each) spent most of its time re-reading other modules. A
+`-M` compile ignores an object older than the compiler (and there is none
+after `make clean`), so `use X;` fell back to X's source and everything X
+uses: every compile lexed and parsed most of the project (one module:
+14.5 G instructions, against 1.6 G when the objects are usable). Now:
+
+- A `-M` compile that reads a module from source also writes that module's
+  **interface**: the text the module's own object carries in
+  `.strada_meta` (`iface_write_all`, CodeGenStmt.strada: `gen_export_body`
+  with the module's items in place of the file's). Files:
+  `<cache>/iface/<hash of path + define set>_<name>.smeta`, cache =
+  `$STRADA_MODULE_CACHE_DIR` or `~/.cache/strada/modules`
+  (`--clear-module-cache` removes them). One file per module and define
+  set, overwritten in place (written under a temporary name and renamed).
+- A later `-M` compile resolves `use X;` from that file
+  (`resolve_use_module` -> `iface_lookup` -> `do_import_object_meta`) when
+  no fresh object exists. Order: sibling object, module-cache object,
+  interface, source.
+- Valid only for the same compiler binary (path + mtime of
+  `$STRADA_DIR/stradac`), the same source (mtime), and while every source
+  the writing compile had resolved is unchanged (`#dep` lines: a module's
+  interface depends on other modules, e.g. a generated constructor exists
+  because a base class elsewhere has attributes). A file without its
+  `#iface-end` last line is ignored.
+- Only `-M` compiles read them: nothing is linked there. A program or
+  `--shared` build never does. A unit known by its interface only
+  (`iface_only`) is left out of the `__STRADA_OBJECT_FILES__` list (its
+  object may not exist yet).
+- Each item carries the module it came from (`imod`, set in
+  `load_module`; "-" for items a module imported from an object), which
+  is what `export_skip` filters on while an interface is written.
+  Whole-unit lines: `link:` lists what the module itself names (its
+  consumer resolves the module's `use` lines for the rest); `ctxm:1` is
+  computed over the module's own `use` graph (`iface_closure_flag`);
+  `ovl:1` is the module's own overloads, or any tie in the writing
+  compile; `hold:1` is the writing compile's setting.
+- Known difference from the real object: the C names of `before` /
+  `after` / `around` bodies carry a sequence number that depends on what
+  else the compile read (`K_Dog___before_speak_1` against `_0`). Nothing
+  calls them by name.
+- Checked: evilcrm, all interfaces equal the metadata of the real objects
+  (apart from `link:` lines), and the C of all 42 modules compiled through
+  interfaces alone is byte-identical to their C against fresh objects,
+  apart from the object-list comment and the order of link libraries; 19
+  modules of `lib/`; a module written to have every kind of line (const,
+  enum, struct, has, inherit, roles, modifiers, overloads, an expression
+  default, an `extern` declaration, a `wantarray` function).
+- evilcrm full `make` with every object older than the compiler, quiet
+  2-core box ("before" is the same binary with the cache directory made
+  unwritable): time inside stradac 37.3 s -> 8.1 s; the whole `make`
+  55.3 s -> 26.3 s with ccache off (the rest is gcc `-O0` on 47 files,
+  serial because of the project's `.NOTPARALLEL`), 56.7 s -> 12.7 s with
+  ccache on.
+- When gen_export_info gains a line, check whether it needs a per-module
+  form in `gen_export_body` (anything read from `$program` or `$cg` as a
+  whole is the WRITING compile's, not the module's), and tag any function
+  the compiler adds later with its module (`synthesize_default_funcs`
+  copies `imod`).
+- The frozen bootstrap turns `core::rename` into `sys_rename`: the runtime
+  has that alias now (like `sys_unlink`).
+- Found on the way, fixed: **generated constructors of classes in a `use`
+  cycle**. A module's constructors were made when the module had been
+  parsed; in a cycle that is while the module holding the base class is
+  half read, so the constructor did not set the base's attributes (a
+  class with none of its own got no constructor, and `Kid::new()` built a
+  plain blessed hash). They are now made when the whole program has been
+  read (`flush_late_constructors`: end of `parse_program`, and after
+  imports added once parsing is over). Both backends (the parser is
+  shared). Programs with such a cycle that are built from source change
+  behaviour (they get the defaults); the order of functions in the
+  generated C changes for any program that reads a class module from
+  source.
+- Tests: `t/separate_compile_test/run.sh` T28 (cycle constructors,
+  compiled and VM), T29 (interface written, used, dropped when a source
+  changes, objects link, a program build reads sources).
+
 **Cross-module forward declarations** (use-cycle workaround): when two modules `use` each other in a cycle, declare callees from the other side with a body-less qualified `extern func`:
 
 ```strada
