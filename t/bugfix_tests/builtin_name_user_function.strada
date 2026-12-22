@@ -1,0 +1,39 @@
+# EXPECT: a+b|c+d|e+f|g+h|user-join x|1-2|Z|user-uc|hh|10 99 4 2|user-abs|v
+# A bare builtin name is the builtin on both backends, also when the
+# program defines a function of that name; the program's own function is
+# called through its package (main::NAME, Pkg::NAME, ::NAME), in package
+# main too. (Compiled code called the builtin for ::trim() / main::trim()
+# in package main; the VM called the program's hash_get / readline /
+# set_package and the builtin abs.) abs, hex, oct, wantarray, wanthash and
+# weaken are the names a program's function replaces.
+package Q;
+func size(scalar $self, int $x) int { return 7 + $x; }
+func length(scalar $self) int { return 99; }
+func run(scalar $self) str { return ::size($self, 3) . " " . Q::length($self) . " " . length("abcd") . " " . size(@{[1, 2]}); }
+package main;
+func trim(str $a, str $b) str { return $a . "+" . $b; }
+func join(str $a) str { return "user-join " . $a; }
+func uc(str $s) str { return "user-uc"; }
+func abs(scalar $x) str { return "user-abs"; }
+func hash_get(scalar ...@a) str { return "USER"; }
+func helper() str { return "h"; }
+func main() int {
+    my array @out = ();
+    push(@out, ::trim("a", "b"));
+    push(@out, main::trim("c", "d"));
+    push(@out, __PACKAGE__::trim("e", "f"));
+    push(@out, .::trim("g", "h"));
+    push(@out, main::join("x"));
+    push(@out, join("-", 1, 2));
+    push(@out, uc("z"));
+    push(@out, main::uc("z"));
+    push(@out, ::helper() . main::helper());
+    my scalar $q = bless({}, "Q");
+    push(@out, $q->run());
+    push(@out, abs(-3));
+    my scalar $h = hash_new();
+    hash_set($h, "k", "v");
+    push(@out, hash_get($h, "k"));
+    say(join("|", @out));
+    return 0;
+}

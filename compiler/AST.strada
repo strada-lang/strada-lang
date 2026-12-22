@@ -1791,6 +1791,24 @@ func ast_return_form(scalar $v) int {
 # Most arguments a builtin takes, plus 1; 0 = not a checked builtin. NAME is
 # the normalized call name (`core::` written `sys::`). Names are grouped by
 # length and argument count; no table is built, so a program start pays nothing.
+# Is the bare name a builtin (one with a fixed argument count, or one of
+# the list-taking ones)? Used where a call written `::NAME()` in package
+# main must stay qualified. The names a program's function replaces (hex,
+# oct, abs, wantarray, wanthash, weaken) are not counted.
+func bare_builtin_name(str $name) int {
+    if (index($name, "::") >= 0) { return 0; }
+    return bare_builtin_class($name, builtin_max_args($name));
+}
+
+# The same for a name without "::" whose builtin_max_args is already known.
+func bare_builtin_class(str $name, int $max_args) int {
+    my str $k = " " . $name . " ";
+    if (index(" hex oct abs wantarray wanthash weaken ", $k) >= 0) { return 0; }
+    if ($max_args > 0) { return 1; }
+    if (index(" print say printf sprintf push unshift splice join reverse sort die warn tie ", $k) >= 0) { return 1; }
+    return 0;
+}
+
 func builtin_max_args(str $name) int {
     my int $n = length($name);
     my str $k = " " . $name . " ";
@@ -2038,8 +2056,13 @@ func bi_args_call_error(scalar $ck, scalar $rec) str {
     my int $most = $lim - 1;
     my int $got = $call->{"arg_count"} + 0;
     if ($got <= $most) { return ""; }
-    if ($ck->{"user"}->{$name}) { return ""; }
-    if ($ck->{"user"}->{$key}) { return ""; }
+    # A bare builtin name is the builtin on both backends even when the
+    # program defines a function of that name, except for the few names a
+    # program's function replaces (Semantic and the VM look it up first).
+    my int $user_named = 0;
+    if ($ck->{"user"}->{$name}) { $user_named = 1; }
+    if ($ck->{"user"}->{$key}) { $user_named = 1; }
+    if ($user_named == 1 && index(" hex oct abs wantarray wanthash weaken ", " " . $name . " ") >= 0) { return ""; }
     my scalar $args = $call->{"args"};
     my int $ai = 0;
     while ($ai < $got) {
@@ -2053,7 +2076,11 @@ func bi_args_call_error(scalar $ck, scalar $rec) str {
     if ($most > 0) { $want = "expected at most " . $most; }
     my str $where = "" . $rec->[1];
     if (length($where) == 0) { $where = "" . $ck->{"file"}; }
-    return $where . ":" . ($call->{"line"} + 0) . ": error: too many arguments to '" . $shown . "': " . $want . ", got " . $got;
+    my str $hint = "";
+    if ($user_named == 1) {
+        $hint = " (a bare '" . $shown . "' is the builtin; call the program's own function with its package: main::" . $shown . "(...), Pkg::" . $shown . "(...) or ::" . $shown . "(...))";
+    }
+    return $where . ":" . ($call->{"line"} + 0) . ": error: too many arguments to '" . $shown . "': " . $want . ", got " . $got . $hint;
 }
 
 # The errors (located texts, in source order) for builtin calls with more

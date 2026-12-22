@@ -6002,6 +6002,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
     case NI_CALL: {
         const char *name = ast_str(node, "name");
+        /* A bare builtin name is the builtin whatever the program defines
+         * (the parser stamps the node, parser_note_call): no function of
+         * the program is looked up for it, as in compiled code. The
+         * program's own function is called as main::NAME / Pkg::NAME. */
+        int bare_bi = (int)ast_int(node, "bi_bare");
+#define VM_CALL_USERFN(c, n) (bare_bi ? -1 : resolve_vm_func_idx((c), (n)))
         /* core::sprintf / sys::sprintf are the sprintf builtin (compiled:
          * CodeGenBuiltins accepts both spellings) */
         if (name && (strcmp(name, "core::sprintf") == 0 || strcmp(name, "sys::sprintf") == 0))
@@ -6073,7 +6079,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * several values they are gathered first so a tied target gets one
          * PUSH call with the whole list (Perl). */
         if ((strcmp(name, "push") == 0 || strcmp(name, "unshift") == 0) && argc == 1
-            && resolve_vm_func_idx(ctx, name) < 0) {
+            && VM_CALL_USERFN(ctx, name) < 0) {
             /* push(@a, ()) -- the empty list was dropped: nothing to add */
             compile_mutable_array_target(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);
@@ -6203,7 +6209,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * non-array value is a one-element list); scalar context joins it and
          * reverses the string (vm_sc_pass marks scalar_ctx) */
         int rev_scalar = (strcmp(name, "reverse") == 0 && (int)ast_int(node, "scalar_ctx") == 1);
-        if (rev_scalar && resolve_vm_func_idx(ctx, name) < 0) {
+        if (rev_scalar && VM_CALL_USERFN(ctx, name) < 0) {
             vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
             vm_chunk_emit_u32(ctx->chunk, (uint32_t)(argc > 0 ? argc : 1));
             if (argc == 0) {
@@ -6239,7 +6245,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_ARRAY_REVERSE);
             break;
         }
-        if (strcmp(name, "reverse") == 0 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strcmp(name, "reverse") == 0 && VM_CALL_USERFN(ctx, name) < 0) {
             /* reverse(LIST): flatten every argument (%h gives its pairs) */
             vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
             vm_chunk_emit_u32(ctx->chunk, (uint32_t)(argc > 0 ? argc : 1));
@@ -6581,7 +6587,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         /* bare wantarray()/wanthash() (Perl): the builtin unless a user
          * function of that name exists */
         if ((strcmp(name, "wantarray") == 0 || strcmp(name, "wanthash") == 0) && argc == 0 &&
-            resolve_vm_func_idx(ctx, name) < 0) {
+            VM_CALL_USERFN(ctx, name) < 0) {
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
             vm_chunk_emit_u16(ctx->chunk, name[4] == 'a' ? BUILTIN_CORE_WANTARRAY : BUILTIN_CORE_WANTHASH);
             vm_chunk_emit(ctx->chunk, 0);
@@ -6589,7 +6595,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         /* hex()/oct(): a user function of that name takes precedence
          * (as in the compiled backend) */
-        if (strcmp(name, "hex") == 0 && argc == 1 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strcmp(name, "hex") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
             vm_chunk_emit_u16(ctx->chunk, BUILTIN_HEX);
@@ -6598,7 +6604,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
 
         /* Built-in: oct() */
-        if (strcmp(name, "oct") == 0 && argc == 1 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strcmp(name, "oct") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
             vm_chunk_emit_u16(ctx->chunk, BUILTIN_OCT);
@@ -6770,8 +6776,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
-        /* Built-in: abs() */
-        if (strcmp(name, "abs") == 0 && argc == 1) {
+        /* Built-in: abs(), unless the program defines one (as compiled) */
+        if (strcmp(name, "abs") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_ABS);
             break;
@@ -7380,7 +7386,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (strcmp(name, "spew") == 0 && argc == 2) { compile_expr(ctx, ast_arr_get(args, 0)); compile_expr(ctx, ast_arr_get(args, 1)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CORE_SPEW); vm_chunk_emit(ctx->chunk, 2); break; }
         if (strcmp(name, "hash_new") == 0 && argc == 0) { vm_chunk_emit(ctx->chunk, OP_NEW_HASH); vm_chunk_emit_u32(ctx->chunk, 4); break; }
         if ((strcmp(name, "core::poll") == 0 || strcmp(name, "sys::poll") == 0) && argc == 2
-            && resolve_vm_func_idx(ctx, name) < 0) {
+            && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
             compile_expr(ctx, ast_arr_get(args, 1));
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
@@ -7396,7 +7402,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             else if (strncmp(cn0, "sys::", 5) == 0) cn0 += 5;
             else cn0 = NULL;
             int cop = -1;
-            if (cn0 && strncmp(cn0, "coro_", 5) == 0 && resolve_vm_func_idx(ctx, name) < 0) {
+            if (cn0 && strncmp(cn0, "coro_", 5) == 0 && VM_CALL_USERFN(ctx, name) < 0) {
                 const char *cs = cn0 + 5;
                 if (strcmp(cs, "create") == 0) cop = 0;
                 else if (strcmp(cs, "resume") == 0) cop = 1;
@@ -7492,7 +7498,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         /* printf([FH,] FORMAT, LIST): all arguments flattened into one list;
          * the runtime decides whether the first one is a filehandle */
-        if (strcmp(name, "printf") == 0 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strcmp(name, "printf") == 0 && VM_CALL_USERFN(ctx, name) < 0) {
             vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
             vm_chunk_emit_u32(ctx->chunk, (uint32_t)(argc > 0 ? argc : 1));
             for (int pi = 0; pi < argc; pi++) {
@@ -7510,7 +7516,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * (memory is the VM GC's business); any other argument: no-op */
         if ((strcmp(name, "free") == 0 || strcmp(name, "core::free") == 0 || strcmp(name, "core::release") == 0
              || strcmp(name, "sys::free") == 0 || strcmp(name, "sys::release") == 0) && argc == 1
-            && resolve_vm_func_idx(ctx, name) < 0) {
+            && VM_CALL_USERFN(ctx, name) < 0) {
             StradaValue *fa = ast_deref(ast_arr_get(args, 0));
             StradaValue *ftgt = (fa && !STRADA_IS_TAGGED_INT(fa) && (int)ast_int(fa, "type") == NI_REF) ? ast_get(fa, "target") : NULL;
             if (ftgt && (int)ast_int(ftgt, "type") == NI_VARIABLE && ast_str(ftgt, "sigil")[0] == '$') {
@@ -7547,13 +7553,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             }
         }
         /* Legacy bare builtins (as in the compiled backend) */
-        if ((strcmp(name, "hash_get") == 0 || strcmp(name, "core::hash_get") == 0) && argc == 2 && resolve_vm_func_idx(ctx, name) < 0) {
+        if ((strcmp(name, "hash_get") == 0 || strcmp(name, "core::hash_get") == 0) && argc == 2) {
             compile_expr(ctx, ast_arr_get(args, 0));
             compile_expr(ctx, ast_arr_get(args, 1));
             vm_chunk_emit(ctx->chunk, OP_HASH_GET);
             break;
         }
-        if ((strcmp(name, "hash_set") == 0 || strcmp(name, "core::hash_set") == 0) && argc == 3 && resolve_vm_func_idx(ctx, name) < 0) {
+        if ((strcmp(name, "hash_set") == 0 || strcmp(name, "core::hash_set") == 0) && argc == 3) {
             compile_expr(ctx, ast_arr_get(args, 0));
             compile_expr(ctx, ast_arr_get(args, 1));
             compile_expr(ctx, ast_arr_get(args, 2));
@@ -7561,7 +7567,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
             break;
         }
-        if (strcmp(name, "readline") == 0 && argc <= 2 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strcmp(name, "readline") == 0 && argc <= 2) {
             if (argc == 0) {
                 /* readline() reads STDIN, like <STDIN> */
                 const char *gkey = resolve_global_var_key(ctx, "STDIN");
@@ -7584,7 +7590,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, (uint8_t)(argc == 2 ? 2 : 1));
             break;
         }
-        if ((strcmp(name, "set_package") == 0 || strcmp(name, "core::set_package") == 0) && argc == 1 && resolve_vm_func_idx(ctx, name) < 0) {
+        if ((strcmp(name, "set_package") == 0 || strcmp(name, "core::set_package") == 0) && argc == 1) {
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
             vm_chunk_emit_u16(ctx->chunk, BUILTIN_SET_PACKAGE);
@@ -7690,7 +7696,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * functions. Arity must match the runtime prototype exactly. */
         /* Bare runtime function names (strada_new_undef(), ...) that older
          * programs call directly: the compiled backend emits a C call. */
-        if (strncmp(name, "strada_", 7) == 0 && resolve_vm_func_idx(ctx, name) < 0) {
+        if (strncmp(name, "strada_", 7) == 0 && VM_CALL_USERFN(ctx, name) < 0) {
             int bidx = vm_generic_builtin_find(name, argc);
             if (bidx >= 0) {
                 for (int i = 0; i < argc; i++) compile_expr(ctx, ast_arr_get(args, i));
@@ -7747,7 +7753,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
         /* User function call */
         char normalized[256];
-        int fidx = resolve_func_idx_for_ctx(ctx, name, normalized, sizeof(normalized));
+        int fidx = -1;
+        normalized[0] = '\0';
+        if (!bare_bi) fidx = resolve_func_idx_for_ctx(ctx, name, normalized, sizeof(normalized));
+#undef VM_CALL_USERFN
         if (fidx < 0) {
             /* Check for native (import_lib) functions */
             VMNativeEntry *native = vm_find_native(ctx->prog, name);

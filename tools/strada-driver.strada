@@ -948,6 +948,16 @@ func build_runtime() void {
     compile_c_obj_atomic($RUNTIME_SRC, $RUNTIME_OBJ, "runtime", 1, @empty);
 }
 
+# The time module objects are compared with: that of stradac.id (a hash of
+# what decides the compiler's output, rewritten only when it changes; the
+# compiler's own rule, compiler_ref_path in Parser.strada), else the
+# compiler binary's.
+func compiler_ref_mtime() int {
+    my str $idp = $HOME_DIR . "/stradac.id";
+    if (-f $idp) { return core::file_mtime($idp); }
+    return core::file_mtime($STRADAC);
+}
+
 func obj_needs_rebuild(str $obj, array @deps) int {
     if (!(-f $obj)) { return 1; }
     my int $omtime = core::file_mtime($obj);
@@ -1471,7 +1481,7 @@ func main() int {
                     . join(" ", @include_flags) . "\n"
                     . join(" ", @PP_DEFINES) . "\n"
                     . core::file_mtime($RUNTIME_DIR . "/strada_runtime.h") . "\n"
-                    . core::file_mtime($STRADAC) . "\n";
+                    . compiler_ref_mtime() . "\n";
                 my int $stamp_ok = 0;
                 if (-f $stamp_path) {
                     if (core::slurp($stamp_path) eq $stamp) { $stamp_ok = 1; }
@@ -2390,10 +2400,10 @@ func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
         # (a sibling built without holding was not used by a program
         # that needs it: the cache copy is built anyway)
         if ((-f $sibo) && mtime_ns($dep) <= mtime_ns($sibo)
-            && core::file_mtime($STRADAC) <= core::file_mtime($sibo)
+            && compiler_ref_mtime() <= core::file_mtime($sibo)
             && ($w_hold == 0 || $HOLD_OPERANDS == 1)) { next; }
         if ((-f $cache_o) && mtime_ns($dep) <= mtime_ns($cache_o)
-            && core::file_mtime($STRADAC) <= core::file_mtime($cache_o)) { next; }
+            && compiler_ref_mtime() <= core::file_mtime($cache_o)) { next; }
         my array @mk = ("mkdir", "-p", dirname_of($cache_o));
         run_argv(@mk);
         info("module cache: precompiling " . $dep);

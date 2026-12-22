@@ -743,6 +743,109 @@ unset STRADA_MODULE_CACHE_DIR
 [ $t29_ok -eq 1 ] && pass "module interfaces stand in for sources in -M compiles" || fail "module interfaces stand in for sources in -M compiles" "$t29_why $(grep -m2 -i 'error' "$WORK/t29.log")"
 cd "$WORK/proj"
 
+# --- T30: compiler identity. Objects and interfaces are checked against
+# <home>/stradac.id (a hash, rewritten only when the compiler's output can
+# change), not against the stradac binary: a relinked compiler keeps them,
+# a changed identity drops them, and a home directory without a stradac
+# binary (the installed layout: stradac is in <prefix>/bin) works too.
+cd "$D28"
+H30="$WORK/t30home"
+mkdir -p "$H30"
+export STRADA_MODULE_CACHE_DIR="$WORK/t30cache"
+t30_ok=1
+t30_why=""
+t30c() { STRADA_DIR="$H30" "$STRADAC" -LL "$REPO_DIR/lib" -M C.strada "$1" >>"$WORK/t30.log" 2>&1; }
+echo "ident-one" > "$H30/stradac.id"
+touch -t 202001010000 "$H30/stradac.id"
+# installed layout (no stradac in the home directory): interface written, then used
+t30c "$WORK/t30_1.c" || { t30_ok=0; t30_why="first compile failed"; }
+ls "$WORK/t30cache/iface/"*_B_strada.smeta >/dev/null 2>&1 || { t30_ok=0; t30_why="$t30_why; no interface written without a stradac in the home directory"; }
+t30c "$WORK/t30_2.c"
+grep -q 'Functions from B.o' "$WORK/t30_2.c" 2>/dev/null || { t30_ok=0; t30_why="$t30_why; interface not used"; }
+# a compiler binary newer than everything, same identity: the interface stays
+echo x > "$H30/stradac"
+t30c "$WORK/t30_3.c"
+grep -q 'Functions from B.o' "$WORK/t30_3.c" 2>/dev/null || { t30_ok=0; t30_why="$t30_why; a relinked compiler dropped the interface"; }
+# another identity: the interface is not used
+echo "ident-two" > "$H30/stradac.id"
+touch -t 202001010000 "$H30/stradac.id"
+rm -f "$WORK/t30_4.c"
+t30c "$WORK/t30_4.c"
+grep -q 'Functions from B.o' "$WORK/t30_4.c" 2>/dev/null && { t30_ok=0; t30_why="$t30_why; an interface of another compiler identity was used"; }
+# objects: B.o is used while it is not older than the identity file, whatever the binary's time
+rm -rf "$WORK/t30cache"
+"$STRADA" -O0 -M A.strada >>"$WORK/t30.log" 2>&1 && "$STRADA" -O0 -M B.strada >>"$WORK/t30.log" 2>&1 || { t30_ok=0; t30_why="$t30_why; could not build objects"; }
+sleep 1
+touch "$H30/stradac"
+rm -rf "$WORK/t30cache"
+t30c "$WORK/t30_5.c"
+grep -q 'Functions from B.o' "$WORK/t30_5.c" 2>/dev/null || { t30_ok=0; t30_why="$t30_why; a relinked compiler dropped the object"; }
+[ -e "$WORK/t30cache/iface" ] && ls "$WORK/t30cache/iface/"*_B_strada.smeta >/dev/null 2>&1 && { t30_ok=0; t30_why="$t30_why; B was read from source although its object is usable"; }
+# the identity file is rewritten (the compiler changed): the object is stale
+echo "ident-three" > "$H30/stradac.id"
+rm -rf "$WORK/t30cache"
+t30c "$WORK/t30_6.c"
+ls "$WORK/t30cache/iface/"*_B_strada.smeta >/dev/null 2>&1 || { t30_ok=0; t30_why="$t30_why; an object older than the identity file was used"; }
+rm -f A.o B.o
+unset STRADA_MODULE_CACHE_DIR
+[ $t30_ok -eq 1 ] && pass "objects and interfaces follow the compiler identity file" || fail "objects and interfaces follow the compiler identity file" "$t30_why $(grep -m2 -i 'error' "$WORK/t30.log")"
+cd "$WORK/proj"
+
+# --- T31: a unit without main() reopens a package another unit defines
+# (adds a method and a hook). Its additions used to be lost (its
+# __PKG_oop_init lost to the defining unit's at link time), and for a class
+# with attributes the link failed on a second generated constructor. Both
+# build orders, the interface path, a program with main() doing the same,
+# and the hook's C name (the same in the object and in the interface
+# another compile writes for the module).
+D31="$WORK/t31"
+mkdir -p "$D31"
+cd "$D31"
+printf 'package P;\nhas ro str $name = "p";\nfunc hello(scalar $self) str { return "hello " . $self->name(); }\n' > P.strada
+printf 'use lib ".";\nuse P;\npackage P;\nfunc extra(scalar $self) str { return "extra " . $self->name(); }\nbefore "hello" func(scalar $self) void { say("[before hello]"); }\npackage M;\nfunc run() str {\n    my scalar $o = P::new();\n    my str $m = "extra";\n    return $o->hello() . "; " . $o->$m();\n}\n' > M.strada
+printf 'use lib ".";\nuse M;\npackage N;\nfunc go() str { return M::run(); }\n' > N.strada
+printf 'use lib ".";\nuse M;\nfunc main() int { say(M::run()); return 0; }\n' > main.strada
+printf 'use lib ".";\nuse P;\npackage P;\nfunc extra(scalar $self) str { return "extra " . $self->name(); }\nbefore "hello" func(scalar $self) void { say("[before hello]"); }\npackage main;\nfunc main() int { my scalar $o = P::new(); my str $m = "extra"; say($o->hello() . "; " . $o->$m()); return 0; }\n' > main2.strada
+t31_want="[before hello]
+hello p; extra p"
+export STRADA_MODULE_CACHE_DIR="$WORK/t31cache"
+t31_ok=1
+t31_why=""
+t31_build() {
+    rm -f ./*.o m_obj; rm -rf "$WORK/t31cache"
+    for t31_m in "$@"; do "$STRADA" -O0 -M "$t31_m.strada" >>"$WORK/t31.log" 2>&1 || return 1; done
+    "$STRADA" -O0 main.strada -o m_obj >>"$WORK/t31.log" 2>&1 || return 1
+    [ "$(./m_obj 2>&1)" = "$t31_want" ]
+}
+t31_build P M || { t31_ok=0; t31_why="objects built P then M"; }
+t31_build M P || { t31_ok=0; t31_why="$t31_why; objects built M then P"; }
+# the hook's C name: in M's object, and in the interface N's compile writes for M
+rm -f ./*.o; rm -rf "$WORK/t31cache"
+"$STRADA" -O0 -M N.strada >>"$WORK/t31.log" 2>&1 || { t31_ok=0; t31_why="$t31_why; N did not compile"; }
+"$STRADA" -O0 -M M.strada >>"$WORK/t31.log" 2>&1
+grep -q 'P___before_hello_0_M' M.o 2>/dev/null || { t31_ok=0; t31_why="$t31_why; hook name in M.o"; }
+grep -q '^func:P___before_hello_0_M:' "$WORK/t31cache/iface/"*_M_strada.smeta 2>/dev/null || { t31_ok=0; t31_why="$t31_why; hook name in M's interface"; }
+grep -q '^oinit:__0own_M_P_oop_init$' "$WORK/t31cache/iface/"*_M_strada.smeta 2>/dev/null || { t31_ok=0; t31_why="$t31_why; no oinit line in M's interface"; }
+grep -q '^oinit:' "$WORK/t31cache/iface/"*_P_strada.smeta 2>/dev/null && { t31_ok=0; t31_why="$t31_why; P's interface has an oinit line"; }
+# M rebuilt through P's interface, then linked
+"$STRADA" -O0 -M P.strada >>"$WORK/t31.log" 2>&1; rm -f M.o
+"$STRADA" -O0 -M M.strada >>"$WORK/t31.log" 2>&1 && "$STRADA" -O0 main.strada -o m_if >>"$WORK/t31.log" 2>&1
+[ "$(./m_if 2>&1)" = "$t31_want" ] || { t31_ok=0; t31_why="$t31_why; M built after P"; }
+# a program with main() that reopens the class: against P.o, and from source
+"$STRADA" -O0 main2.strada -o m2_obj >>"$WORK/t31.log" 2>&1
+[ "$(./m2_obj 2>&1)" = "$t31_want" ] || { t31_ok=0; t31_why="$t31_why; program reopening an object's class"; }
+rm -f ./*.o
+"$STRADA" -O0 main2.strada -o m2_src >>"$WORK/t31.log" 2>&1
+[ "$(./m2_src 2>&1)" = "$t31_want" ] || { t31_ok=0; t31_why="$t31_why; program reopening a class from source"; }
+STRADA_USE_ARTIFACTS=0 "$STRADA" -O0 main.strada -o m_src >>"$WORK/t31.log" 2>&1
+[ "$(./m_src 2>&1)" = "$t31_want" ] || { t31_ok=0; t31_why="$t31_why; all from source"; }
+if [ -x "$REPO_DIR/interpreter/strada-interp" ]; then
+    [ "$("$REPO_DIR/interpreter/strada-interp" main.strada 2>&1)" = "$t31_want" ] || { t31_ok=0; t31_why="$t31_why; VM"; }
+fi
+unset STRADA_MODULE_CACHE_DIR
+[ $t31_ok -eq 1 ] && pass "a unit without main() that reopens another unit's package keeps its additions" || fail "a unit without main() that reopens another unit's package keeps its additions" "$t31_why $(grep -m2 -i 'error' "$WORK/t31.log")"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

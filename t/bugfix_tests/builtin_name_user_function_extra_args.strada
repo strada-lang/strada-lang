@@ -1,0 +1,11 @@
+# COMPILE-ERROR: too many arguments to 'trim': expected at most 1, got 2 (a bare 'trim' is the builtin
+# VM-COMPILE-ERROR: too many arguments to 'trim': expected at most 1, got 2 (a bare 'trim' is the builtin
+# A bare builtin name is the builtin even when the program defines a
+# function of that name, so too many arguments are an error there too
+# (compiled code called the builtin and ignored the argument; the VM
+# called the program's function).
+func trim(str $a, str $b) str { return $a . $b; }
+func main() int {
+    say(trim("a", "b"));
+    return 0;
+}

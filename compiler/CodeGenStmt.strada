@@ -196,18 +196,19 @@ func collect_import_oop_inits(scalar $cg) scalar {
 }
 
 # The C name of this unit's init function for a package (method, hook
-# and attribute registration). `__PKG_oop_init`, except in a program with
-# main() where a statically linked object defines the same package: both
-# units would define that symbol, the program's copy (weak, because of the
-# weak declaration for the import) lost at link time, and everything the
-# program adds to the class (methods, before/after/around hooks) was
-# silently never registered. The program's copy gets its own name there
-# and both are called.
+# and attribute registration). `__PKG_oop_init`, except where another unit
+# of the same link defines that package too: both would define the symbol,
+# one copy would lose at link time (or the link would fail), and what this
+# unit adds to the class (methods, before/after/around hooks) would never
+# be registered. The unit's copy then gets a name of its own:
+#   - a program with main(), for a package of a statically linked object:
+#     `__0own_PKG_oop_init`, called from main() next to the import's;
+#   - a unit without main() (a module object, a library), for a package of
+#     an imported object or of a module it uses: `__0own_UNIT_PKG_oop_init`,
+#     listed in the unit's metadata as `oinit:` so that whoever links the
+#     unit calls it.
 func oop_init_cname(scalar $cg, str $c_pkg) str {
     my str $plain = "__" . $c_pkg . "_oop_init";
-    if (($cg->{"tu_has_main"} + 0) != 1 || ($cg->{"module_only_mode"} + 0) == 1) {
-        return $plain;
-    }
     my scalar $clash = $cg->{"oop_init_clash"};
     if (!defined($clash)) {
         my hash %cl = ();
@@ -220,10 +221,118 @@ func oop_init_cname(scalar $cg, str $c_pkg) str {
         $clash = \%cl;
         $cg->{"oop_init_clash"} = $clash;
     }
+    if (($cg->{"tu_has_main"} + 0) != 1 || ($cg->{"module_only_mode"} + 0) == 1) {
+        my str $utag = "" . $cg->{"unit_tag"};
+        if (length($utag) == 0) { return $plain; }
+        my scalar $fpk = $cg->{"foreign_pkgs"};
+        if (($clash->{$plain} + 0) == 1 || (defined($fpk) && ($fpk->{$c_pkg} + 0) == 1)) {
+            return "__0own_" . $utag . "_" . $c_pkg . "_oop_init";
+        }
+        return $plain;
+    }
     if (($clash->{$plain} + 0) == 1) {
         return "__0own_" . $c_pkg . "_oop_init";
     }
     return $plain;
+}
+
+# The `oinit:` lines of the export metadata (see oop_init_cname). For a
+# module interface ($if_target set): what the module's own object carries,
+# from the items tagged with that module.
+func gen_export_oinits(scalar $cg, scalar $program, str $if_target, scalar $if_rec) void {
+    if (length($if_target) == 0) {
+        if (($cg->{"tu_has_main"} + 0) == 1 && ($cg->{"module_only_mode"} + 0) != 1) { return; }
+        my scalar $pl = get_oop_packages($cg);
+        my int $pn = get_oop_pkg_count($cg);
+        my int $pi = 0;
+        while ($pi < $pn) {
+            my str $c_pkg = sanitize_name("" . $pl->[$pi]);
+            my str $nm = oop_init_cname($cg, $c_pkg);
+            if ($nm ne "__" . $c_pkg . "_oop_init") { emit($cg, "oinit:" . $nm . "\\n"); }
+            $pi = $pi + 1;
+        }
+        return;
+    }
+    my str $utag = unit_tag("" . $if_rec->{"file"});
+    if (length($utag) == 0) { return; }
+    # What the module's own compile sees besides the module: the modules
+    # and objects it uses, directly or through them.
+    iface_closure_flag($cg, $program, $if_target, 0);
+    my hash %reach = ();
+    my array @todo = ();
+    push(@todo, $if_target);
+    while (size(@todo) > 0) {
+        my str $rname = pop(@todo);
+        if (($reach{$rname} + 0) == 1) { next; }
+        $reach{$rname} = 1;
+        my scalar $rrec = $cg->{"iface_rec_by_name"}->{$rname};
+        if (!$rrec) { next; }
+        my scalar $ruses = $rrec->{"uses"};
+        if (defined($ruses) && $ruses) {
+            my int $rui = 0;
+            while ($rui < size(@{$ruses})) {
+                push(@todo, "" . $ruses->[$rui]);
+                $rui = $rui + 1;
+            }
+        }
+    }
+    # the module's packages, and the packages those other units have
+    my hash %own = ();
+    my array @own_list = ();
+    my hash %other = ();
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"} + 0;
+    my int $fi = 0;
+    while ($fi < $fc) {
+        my scalar $fn = $funcs->[$fi];
+        $fi = $fi + 1;
+        my str $fp = "" . $fn->{"package"};
+        if (length($fp) == 0 || $fp eq "main") { next; }
+        my str $cp = sanitize_name($fp);
+        my str $im = "" . $fn->{"imod"};
+        if ($im eq $if_target) {
+            if (($own{$cp} + 0) == 0) { $own{$cp} = 1; push(@own_list, $cp); }
+        } elsif (length($im) > 0 && ($reach{$im} + 0) == 1) {
+            $other{$cp} = 1;
+        }
+    }
+    my scalar $mms = $program->{"method_modifiers"};
+    my int $mc = $program->{"method_modifier_count"} + 0;
+    my int $mi = 0;
+    while ($mi < $mc) {
+        my scalar $mm = $mms->[$mi];
+        $mi = $mi + 1;
+        if (("" . $mm->{"imod"}) ne $if_target) { next; }
+        my str $cp = sanitize_name("" . $mm->{"package"});
+        if (($own{$cp} + 0) == 0) { $own{$cp} = 1; push(@own_list, $cp); }
+    }
+    my scalar $objs = $program->{"import_objects"};
+    my int $on = $program->{"import_object_count"} + 0;
+    my int $ob = 0;
+    while ($ob < $on) {
+        my scalar $unit = $objs->[$ob];
+        $ob = $ob + 1;
+        if (($reach{"" . $unit->{"obj_name"}} + 0) != 1) { next; }
+        my scalar $uinits = $unit->{"oop_init_funcs"};
+        if (!$uinits) { next; }
+        my int $uj = 0;
+        while ($uj < size($uinits)) {
+            my str $uin = "" . $uinits->[$uj];
+            $uj = $uj + 1;
+            # "__PKG_oop_init" -> PKG
+            if (length($uin) > 11 && substr($uin, 0, 2) eq "__" && substr($uin, 0, 7) ne "__0own_") {
+                $other{substr($uin, 2, length($uin) - 11)} = 1;
+            }
+        }
+    }
+    my int $oi = 0;
+    while ($oi < size(@own_list)) {
+        my str $cp = $own_list[$oi];
+        $oi = $oi + 1;
+        if (($other{$cp} + 0) == 1) {
+            emit($cg, "oinit:__0own_" . $utag . "_" . $cp . "_oop_init\\n");
+        }
+    }
 }
 
 func resolve_var_decl_struct_name(scalar $cg, scalar $stmt) str {
@@ -6694,6 +6803,22 @@ func gen_program(scalar $cg, scalar $program) void {
         $hmi = $hmi + 1;
     }
     $cg->{"tu_has_main"} = $tu_has_main;
+    # For oop_init_cname: this unit's tag, and (a module object) the
+    # packages the modules it uses define.
+    $cg->{"unit_tag"} = unit_tag("" . $program->{"root_file"});
+    my hash %foreign_pkgs = ();
+    if ($cg->{"module_only_mode"} == 1) {
+        my int $fpi = 0;
+        while ($fpi < $program->{"function_count"}) {
+            my scalar $fpf = $funcs->[$fpi];
+            $fpi = $fpi + 1;
+            if (($fpf->{"from_use"} + 0) != 1) { next; }
+            my str $fpp = "" . $fpf->{"package"};
+            if (length($fpp) == 0 || $fpp eq "main") { next; }
+            $foreign_pkgs{sanitize_name($fpp)} = 1;
+        }
+    }
+    $cg->{"foreign_pkgs"} = \%foreign_pkgs;
     # A unit without main() (a module object, a library) cannot see the
     # classes of the program that will use it: assume a DESTROY exists.
     if ($tu_has_main == 0 || $cg->{"module_only_mode"} == 1) {
@@ -7972,6 +8097,7 @@ func gen_export_body(scalar $cg, scalar $program) void {
         $oc_i = $oc_i + 1;
     }
     emit($cg, "modinfo:1\\n");
+    gen_export_oinits($cg, $program, $if_target, $if_rec);
     # ctxm:1: a function of this unit outside package main asks for its
     # call context (wantarray). A program that links the unit then states
     # the context on its method and closure calls, as it does for its own

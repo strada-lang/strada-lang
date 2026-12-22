@@ -1151,6 +1151,11 @@ func codegen_register_function(scalar $cg, scalar $fn) void {
         $info{"c_name"} = mangle_c_func_ident(sanitize_name($xb_iname), $xb_iname, 0);
     }
     $cg->{"functions"}->{$name} = \%info;
+    # A call written main::NAME (kept qualified for a function named like a
+    # builtin, Semantic.strada) is looked up as main_NAME.
+    if ((length($fpkg) == 0 || $fpkg eq "main") && index($name, "__") < 0 && bare_builtin_name("" . $fn->{"name"}) == 1) {
+        if (!defined($cg->{"functions"}->{"main_" . $name})) { $cg->{"functions"}->{"main_" . $name} = \%info; }
+    }
     $cg->{"fn_reg_gen"} = $cg->{"fn_reg_gen"} + 1;
 }
 

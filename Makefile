@@ -166,6 +166,18 @@ STRADAC_OPT ?= -O0
 GCC_LOWMEM = $(if $(CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
 STRADAC_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)) $(GCC_LOWMEM)
 
+# Compiler identity (stradac.id): a hash of what decides the compiler's
+# output (its source, the runtime header, the configure result). Module
+# objects and cached module interfaces are checked against THIS file, not
+# against the stradac binary: relinking the compiler, or building it at
+# another STRADAC_OPT, leaves a project's objects valid. Rewritten only when
+# the hash changes; every rule that makes ./stradac runs it. Installed to
+# $(INSTALL_LIB) (the driver's STRADA_HOME; the dev tree's is the repo root).
+define WRITE_STRADAC_ID
+	@id=$$(cat $(COMPILER_DIR)/Combined.strada $(RUNTIME_DIR)/strada_runtime.h config.sh 2>/dev/null | (sha256sum 2>/dev/null || shasum -a 256 2>/dev/null || cksum) | tr -d ' \n-'); \
+	[ "$$(cat stradac.id 2>/dev/null)" = "$$id" ] || printf '%s\n' "$$id" > stradac.id
+endef
+
 # Throwaway compiler builds via tcc.
 #
 # tcc compiles the ~72k-line generated Combined.c in ~0.2s where gcc -O0 takes
@@ -381,6 +393,7 @@ stradac: $(STRADAC_SHARD_DIR)/shards.txt $(RUNTIME_OBJ)
 	@echo "=== Building self-hosting compiler executable ($(STRADAC_LEVEL), $(STRADAC_JOBS) jobs) ==="
 	@$(MAKE) --no-print-directory -j$(STRADAC_JOBS) stradac-shard-objs
 	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $$(sed 's|.*/\(shard_[0-9]*\)\.c$$|$(STRADAC_OBJ_DIR)/\1.o|' $(STRADAC_SHARD_DIR)/shards.txt) $(RUNTIME_OBJ) $(LDFLAGS)
+	$(WRITE_STRADAC_ID)
 	@echo "✓ Self-hosting compiler built: ./stradac (stage 2, $(STRADAC_LEVEL))"
 
 STRADAC_SHARD_OBJS = $(patsubst $(STRADAC_SHARD_DIR)/%.c,$(STRADAC_OBJ_DIR)/%.o,$(shell cat $(STRADAC_SHARD_DIR)/shards.txt 2>/dev/null))
@@ -420,10 +433,12 @@ ifneq ($(HAVE_TCC),)
 	@echo "=== quick: building ./stradac with tcc ==="
 	$(call TCC_COMPILER,$(COMPILER_DIR)/Combined.c,stradac.quick.tmp)
 	@mv -f stradac.quick.tmp stradac
+	$(WRITE_STRADAC_ID)
 	@echo "✓ quick rebuild done (./stradac, tcc; not bootstrap-verified)"
 else
 	@echo "=== quick: linking ./stradac at -O0 ==="
 	$(CC) $(FAST_CFLAGS) -Wno-unused-function -rdynamic -o stradac $(COMPILER_DIR)/Combined.c $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS)
+	$(WRITE_STRADAC_ID)
 	@echo "✓ quick rebuild done (./stradac, -O0; not bootstrap-verified)"
 endif
 
@@ -733,6 +748,10 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@mkdir -p $(INSTALL_MAN)
 	@# Install the compiler
 	install -m 755 stradac $(INSTALL_BIN)/stradac
+	@# compiler identity (objects are compared with its time): written only
+	@# when it differs from the installed one, and with the time of this
+	@# install, so objects the previous installed compiler built are stale
+	@if [ -f stradac.id ] && ! cmp -s stradac.id $(INSTALL_LIB)/stradac.id; then cp stradac.id $(INSTALL_LIB)/stradac.id; fi
 	@# Install the compiled driver and the thin shim. The shim's
 	@# STRADA_HOME / STRADA_BIN defaults are patched to the install layout
 	@# (HOME = lib dir for runtime/lib/config, BIN = bin dir for binaries).
@@ -851,6 +870,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 uninstall:
 	@echo "=== Uninstalling Strada from $(PREFIX) ==="
 	rm -f $(INSTALL_BIN)/stradac
+	rm -f $(INSTALL_LIB)/stradac.id
 	rm -f $(INSTALL_BIN)/strada
 	rm -f $(INSTALL_BIN)/strada-driver
 	rm -f $(INSTALL_BIN)/stradadoc
@@ -884,7 +904,7 @@ clean:
 	rm -f $(EXAMPLES_DIR)/test_simple $(EXAMPLES_DIR)/test_*[!.strada]
 	find $(EXAMPLES_DIR) -maxdepth 1 -type f -perm -u+x -delete
 	rm -rf build/*
-	rm -f stradac
+	rm -f stradac stradac.id
 	rm -f strada-driver strada-driver.tmp.c
 	rm -f $(TOOL_BINS)
 	rm -f lib/readline.so lib/readline/readline.o

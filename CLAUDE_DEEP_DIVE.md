@@ -4260,6 +4260,13 @@ format and the measurements. Code map:
   is read.
 - `do_import_object_meta` is `do_import_object_at` with the metadata
   given; it sets `iface_only` on the unit.
+- Compiler identity (same day, later): `compiler_ref_path`,
+  `compiler_ident` (Parser.strada), `compiler_ref_mtime` (driver),
+  `WRITE_STRADAC_ID` (Makefile). Reopened packages: `oop_init_cname`,
+  `gen_export_oinits` (CodeGenStmt.strada), `program_import_defines`,
+  `ctor_left_to_other_unit`, `unit_tag` (Parser.strada). Builtin names:
+  `bare_builtin_name` (AST.strada). See CLAUDE.md "Compiler identity,
+  reopened packages, builtin names".
 - CodeGenStmt.strada: `gen_export_info` is the C wrapper around
   `gen_export_body`; `export_skip` replaces `cg_skip_for_module` inside
   it; `iface_write_all` (called at the end of `generate`) runs

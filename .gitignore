@@ -8,6 +8,7 @@ compiler/Combined.c
 compiler/Combined.strada
 compiler/Combined_stage1.c
 stradac
+stradac.id
 strada-driver
 stradac_stage1
 stradac_stage1_debug

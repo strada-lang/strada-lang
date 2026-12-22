@@ -1328,8 +1328,9 @@ constructor + `all_func_names` lookup), closing most of the former
     units defined `__PKG_oop_init`, the program's copy was weak (the weak
     declaration for the import came first) and the object's won. The
     program's copy is now `__0own_PKG_oop_init` (`oop_init_cname`) and
-    both run. Not fixed: a unit WITHOUT `main()` that reopens an imported
-    package (the consumer derives the init name from the package name).
+    both run. A unit WITHOUT `main()` that reopens a package got the
+    same fix on 2026-12-22 ("Compiler identity, reopened packages,
+    builtin names" below).
   - **A `wantarray` method reached through a prebuilt object or a
     shared library always saw scalar context**: `ctx_methods` looked only
     at the program's own functions. Units now export `ctxm:1` when a
@@ -1362,8 +1363,9 @@ Go-package-archive-style separate compilation, fully automatic:
   forwards the defines to its `-M` sub-builds. A fresh **sibling** `Foo.o`
   (from `strada -M`) still takes priority — siblings are define-blind, so
   only use them in single-configuration projects. Freshness gates:
-  artifact ≥ source mtime AND artifact ≥ stradac mtime (compiler upgrades
-  invalidate).
+  artifact ≥ source mtime AND artifact ≥ the compiler identity file
+  `stradac.id` (2026-12-22; the stradac binary's mtime where there is no
+  such file), so compiler upgrades invalidate.
 - **Warming**: after a build, any module that had to be inlined from source
   is precompiled into the cache (leaves first), so the first build after a
   change pays a one-time warm-up and later builds skip unchanged modules.
@@ -1503,7 +1505,8 @@ uses: every compile lexed and parsed most of the project (one module:
   (`resolve_use_module` -> `iface_lookup` -> `do_import_object_meta`) when
   no fresh object exists. Order: sibling object, module-cache object,
   interface, source.
-- Valid only for the same compiler binary (path + mtime of
+- Valid only for the same compiler identity (the text of
+  `$STRADA_DIR/stradac.id`; without that file, path + mtime of
   `$STRADA_DIR/stradac`), the same source (mtime), and while every source
   the writing compile had resolved is unchanged (`#dep` lines: a module's
   interface depends on other modules, e.g. a generated constructor exists
@@ -1521,10 +1524,12 @@ uses: every compile lexed and parsed most of the project (one module:
   computed over the module's own `use` graph (`iface_closure_flag`);
   `ovl:1` is the module's own overloads, or any tie in the writing
   compile; `hold:1` is the writing compile's setting.
-- Known difference from the real object: the C names of `before` /
-  `after` / `around` bodies carry a sequence number that depends on what
-  else the compile read (`K_Dog___before_speak_1` against `_0`). Nothing
-  calls them by name.
+- The C names of `before` / `after` / `around` bodies used to carry a
+  sequence number that depended on what else the compile read
+  (`K_Dog___before_speak_1` in the interface against `_0` in the object).
+  Since the same day they are `PKG___before_METHOD_<index in the
+  file>_<file tag>` (`unit_tag`: the file's base name), the same wherever
+  the module is read.
 - Checked: evilcrm, all interfaces equal the metadata of the real objects
   (apart from `link:` lines), and the C of all 42 modules compiled through
   interfaces alone is byte-identical to their C against fresh objects,
@@ -1572,6 +1577,98 @@ uses: every compile lexed and parsed most of the project (one module:
 - Tests: `t/separate_compile_test/run.sh` T28 (cycle constructors,
   compiled and VM), T29 (interface written, used, dropped when a source
   changes, objects link, a program build reads sources).
+
+### Compiler identity, reopened packages, builtin names (2026-12-22)
+
+**Compiler identity (`stradac.id`).** Module objects and cached module
+interfaces were checked against the stradac BINARY's mtime, so any relink
+(or a build at another `STRADAC_OPT`) made every object of a project
+stale, and an installed toolchain had no check at all and no interfaces
+(its stradac is in `<prefix>/bin`, and the compiler looked for
+`$STRADA_DIR/stradac`, the driver's home directory).
+- Every Makefile rule that makes `./stradac` (stage 2, `make quick`) runs
+  `WRITE_STRADAC_ID`: sha256 (shasum / cksum where there is none) of
+  `compiler/Combined.strada`, `runtime/strada_runtime.h` and `config.sh`,
+  written to `stradac.id` ONLY when it differs. `make install` copies it
+  to `$(INSTALL_LIB)` (the installed driver's `STRADA_HOME`), also only
+  when it differs from the installed one and with the time of the install:
+  objects the previously installed compiler built are then stale.
+- Compiler: `compiler_ref_path` (Parser.strada) is `$STRADA_DIR/stradac.id`
+  when it exists, else `$STRADA_DIR/stradac`. `artifact_newer_than_compiler`
+  compares an object's mtime with that file's; `compiler_ident` gives
+  interface stamps `id=<text>` (else the old `cc=<mtime> at=<path>`).
+  Driver: `compiler_ref_mtime` (cache warmer, shard stamp), the same rule.
+- An object is still judged by time, not by which compiler made it: an
+  object built by another toolchain after this one's identity file was
+  written is accepted, as before.
+- A project Makefile that lists the stradac binary as a prerequisite of
+  its objects still rebuilds everything after a relink: make decides that,
+  not the compiler. Depend on `stradac.id` instead (evilcrm:
+  `STRADAC := $(firstword $(wildcard $(STRADA_TREE)/stradac.id $(STRADA_TREE)/stradac))`;
+  checked on a copy: after `touch stradac`, nothing is rebuilt).
+- Test: `t/separate_compile_test/run.sh` T30.
+
+**A unit without `main()` that reopens another unit's package** (adds
+methods or hooks to a class a module it uses defines) lost what it added:
+its `__PKG_oop_init` was a second definition of the defining unit's. For a
+class with attributes the link failed first, on a second generated
+constructor; that also hit a program with `main()`.
+- `oop_init_cname`: in a module object or library, a package that an
+  imported unit also has (`collect_import_oop_inits`), or (module object)
+  that a module read from source also has (`foreign_pkgs`), gets
+  `__0own_<unit tag>_<PKG>_oop_init`. The unit's metadata lists it as
+  `oinit:<C name>` (`gen_export_oinits`; for an interface, from the items
+  tagged with the module and the units in its `use` closure); the parser
+  adds `oinit:` names to the unit's `oop_init_funcs`, so whoever links
+  the unit calls them.
+- One generated constructor per class: `flush_has_constructor` makes none
+  when an imported unit defines `PKG_new` (`program_import_defines`), and
+  `ctor_left_to_other_unit` decides among the units of one compile (the
+  one that declares `has` attributes in the package; among equals a
+  module before the file being compiled, in loading order). A reopening
+  unit that adds `has` attributes of its own to a class whose constructor
+  is in an imported object does not get them set by that constructor.
+- The unit tag (`unit_tag`) is the source file's base name, also in hook
+  names: two files of the same base name in different directories that
+  hook the same method of the same class at the same position, or reopen
+  the same package, define the same C symbol (a link error, not a silent
+  loss).
+- Test: T31 (objects in both build orders, through an interface, a
+  program with `main()` against the object and from source, VM).
+
+**Builtin names the program also defines.** The rule, now the same on
+both backends: a bare builtin name is the builtin, whatever the program
+defines; the program's own function is called through its package
+(`Pkg::NAME(...)`, `main::NAME(...)`, `::NAME(...)`). The names a
+program's function replaces are `hex`, `oct`, `abs`, `wantarray`,
+`wanthash`, `weaken`.
+- Too many arguments to a builtin are an error also when the program
+  defines the name (`bi_args_call_error`; the message says how to call the
+  program's function). Compiled code called the builtin and dropped the
+  argument; the VM called the program's function.
+- In package main, `::trim()`, `main::trim()`, `__PACKAGE__::trim()` and
+  `.::trim()` reach the program's `trim` in compiled code (they called the
+  builtin): the parser keeps `main::NAME` for a builtin's name
+  (`bare_builtin_name`, AST.strada), Semantic leaves it qualified, and
+  `codegen_register_function` knows such a function as `main_NAME` too.
+- VM: the parser stamps a call whose bare name is a builtin (`bi_bare`,
+  `parser_note_call`), and the VM compiler looks up no function of the
+  program for such a call (`VM_CALL_USERFN` in the `NI_CALL` case). It
+  used to fall back to the program's function whenever its own handler
+  for the builtin did not take the call's argument count. `abs` is the
+  program's function when it defines one (it was the builtin).
+- `main::NAME` / `::NAME` of a builtin's name that the program does not
+  define in package main is the builtin, as before
+  (`main_qualified_fix`, end of `parse_program`).
+- Swept cannoli, evilcrm, sysync-strada, bz-strada, smacs, bzmysqlproxy,
+  s4, lib, tools and examples with `--check`: no call is newly rejected
+  (s4, an old copy of this tree, has the calls the eleventh pass already
+  rejects). A who-wins matrix (127 builtin names, each defined by the
+  program and called bare with 0 to 3 arguments, compiled against VM):
+  no name where one backend calls the builtin and the other the
+  program's function.
+- Tests: `t/bugfix_tests/builtin_name_user_function.strada`,
+  `builtin_name_user_function_extra_args.strada`.
 
 **Cross-module forward declarations** (use-cycle workaround): when two modules `use` each other in a cycle, declare callees from the other side with a body-less qualified `extern func`:
 
@@ -3740,15 +3837,11 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     a call pays one hash lookup per call parsed (parse time of the
     compiler's own source unchanged; a first version that walked the
     finished tree added 22%).
-  - **Left alone**: a bare builtin name the program also defines as a
-    function in any package (`func trim($a, $b)`), and a call with an
-    explicit spread. Calls the parser builds itself are not noted.
-  - **Open, found on the way**: for a bare builtin name the program also
-    defines, compiled code calls the BUILTIN (for every name but `hex`,
-    `oct`, `abs`, `wantarray`, `wanthash`) and the VM calls the program's
-    function. Older than this work, not changed; it is why the check
-    leaves such calls alone, and where the ninth pass's evaluation of
-    extra arguments still applies.
+  - **Left alone**: a call with an explicit spread. Calls the parser
+    builds itself are not noted. (Until 2026-12-22 a bare builtin name
+    the program also defines was left alone too: compiled code called the
+    builtin and the VM the program's function. Closed: see "Compiler
+    identity, reopened packages, builtin names".)
   - **Call sites it found** (all had an argument that was silently
     ignored): `examples/static_file_server.strada` passed
     `socket_server(0, $port)` and so listened on a random port;

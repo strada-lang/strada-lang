@@ -3125,8 +3125,15 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
                     my scalar $fn_info_main = $ctx->{"functions"}->{$q_fn};
                     if ($fn_info_main->{"is_registered"} == 1) {
                         $lookup_name = $q_fn;
-                        $name = $q_fn;
-                        $expr->{"name"} = $q_fn;
+                        # A function named like a builtin keeps its
+                        # qualified name: bare, every later pass would
+                        # take it for the builtin. The code generator
+                        # knows package main's functions as main_NAME too
+                        # (codegen_register_function).
+                        if (($ctx->{"builtins"}->{$q_fn} + 0) != 1) {
+                            $name = $q_fn;
+                            $expr->{"name"} = $q_fn;
+                        }
                     }
                 }
             }

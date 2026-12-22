@@ -54,15 +54,80 @@ func parser_bi(scalar $parser) scalar {
     my hash %seen = ();
     $rec{"over"} = \@over;
     $rec{"seen"} = \%seen;
+    my hash %bare = ();
+    $rec{"bare"} = \%bare;
     $parser->{"bi"} = \%rec;
     return \%rec;
 }
 
+# Calls written main::NAME (or ::NAME in package main) where NAME is a
+# builtin's name: the program's function when it has one in package main,
+# otherwise the builtin, as the bare name is. Run once the program is read.
+func main_qualified_fix(scalar $parser, scalar $program) void {
+    # the list exists only when such a call was written
+    my scalar $bi = parser_bi($parser);
+    my scalar $mq = $bi->{"mainq"};
+    if (length(reftype($mq)) == 0) { return; }
+    my int $mn = size($mq);
+    if ($mn == 0) { return; }
+    my hash %main_fns = ();
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"} + 0;
+    my int $fi = 0;
+    while ($fi < $fc) {
+        my scalar $fn = $funcs->[$fi];
+        $fi = $fi + 1;
+        my str $fp = "" . $fn->{"package"};
+        if (length($fp) == 0 || $fp eq "main") { $main_fns{"" . $fn->{"name"}} = 1; }
+    }
+    my int $mi = 0;
+    while ($mi < $mn) {
+        my scalar $call = $mq->[$mi];
+        $mi = $mi + 1;
+        my str $nm = "" . $call->{"name"};
+        if (length($nm) <= 6 || substr($nm, 0, 6) ne "main::") { next; }
+        my str $bare_nm = substr($nm, 6, length($nm) - 6);
+        if (($main_fns{$bare_nm} + 0) == 1) { next; }
+        $call->{"name"} = $bare_nm;
+        $call->{"bi_bare"} = 1;
+    }
+    my array @mq_done = ();
+    $bi->{"mainq"} = \@mq_done;
+}
+
 func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
-    if ($got == 0) { return; }
     my scalar $bi = parser_bi($parser);
     my str $name = "" . $call->{"name"};
+    # A bare builtin name is the builtin whatever the program defines: the
+    # node says so (`bi_bare`; the VM then never looks for a function of
+    # the program). `main::NAME` of such a name is noted: it goes back to
+    # the bare name when the program has no such function
+    # (main_qualified_fix). Each distinct name is classified once.
+    my scalar $bare = $bi->{"bare"};
+    my int $bk = $bare->{$name} + 0;
+    if ($bk == 0) {
+        $bk = 3;
+        if (index($name, "::") < 0) {
+            # one table lookup answers this and the argument limit below
+            my int $ma = builtin_max_args($name);
+            my scalar $seen_first = $bi->{"seen"};
+            $seen_first->{$name} = $ma + 1;
+            if (bare_builtin_class($name, $ma) == 1) { $bk = 1; }
+        } elsif (length($name) > 6 && substr($name, 0, 6) eq "main::") {
+            if (bare_builtin_name(substr($name, 6, length($name) - 6)) == 1) { $bk = 2; }
+        }
+        $bare->{$name} = $bk;
+    }
+    if ($bk == 1) { $call->{"bi_bare"} = 1; }
+    if ($bk == 2) {
+        if (length(reftype($bi->{"mainq"})) == 0) {
+            my array @mq_new = ();
+            $bi->{"mainq"} = \@mq_new;
+        }
+        push($bi->{"mainq"}, $call);
+    }
+    if ($got == 0) { return; }
     # each distinct name is looked up once per program (stored plus 1)
     my scalar $seen = $bi->{"seen"};
     my int $lim = $seen->{$name} + 0;
@@ -1465,6 +1530,11 @@ func parse_primary_dunder_package(scalar $parser) scalar {
 
         # Build qualified name using compile-time package
         my str $pkg = $parser->{"current_package"};
+        # in package main a builtin's name stays qualified: bare, it is the
+        # builtin (Semantic resolves main::NAME to the program's function)
+        if ((length($pkg) == 0 || $pkg eq "main") && bare_builtin_name($func_name) == 1) {
+            $func_name = "main::" . $func_name;
+        }
         if (length($pkg) > 0 && $pkg ne "main") {
             # Convert Package::Sub to Package_Sub for C function name
             my str $sanitized = "";
@@ -1543,6 +1613,11 @@ func parse_primary_double_colon(scalar $parser) scalar {
 
     # Build qualified name using compile-time package
     my str $pkg = $parser->{"current_package"};
+    # in package main a builtin's name stays qualified: bare, it is the
+    # builtin (Semantic resolves main::NAME to the program's function)
+    if ((length($pkg) == 0 || $pkg eq "main") && bare_builtin_name($func_name) == 1) {
+        $func_name = "main::" . $func_name;
+    }
     if (length($pkg) > 0 && $pkg ne "main") {
         # Convert Package::Sub to Package_Sub for C function name
         my str $sanitized = "";
@@ -1992,6 +2067,11 @@ func parse_primary_double_colon2(scalar $parser) scalar {
 
     # Build qualified name using compile-time package
     my str $pkg = $parser->{"current_package"};
+    # in package main a builtin's name stays qualified: bare, it is the
+    # builtin (Semantic resolves main::NAME to the program's function)
+    if ((length($pkg) == 0 || $pkg eq "main") && bare_builtin_name($func_name) == 1) {
+        $func_name = "main::" . $func_name;
+    }
     if (length($pkg) > 0 && $pkg ne "main") {
         # Convert Package::Sub to Package_Sub for C function name
         my str $sanitized = "";
@@ -6106,15 +6186,47 @@ func file_mtime_ns(str $path) int {
 # can't locate stradac and so don't enforce — return 1 to keep the old
 # behaviour for those paths.
 func artifact_newer_than_compiler(str $artifact) int {
-    my str $strada_dir = core::getenv("STRADA_DIR");
-    if (length($strada_dir) == 0) { return 1; }
-    my str $stradac_path = $strada_dir . "/stradac";
-    my int $cc_mtime = core::file_mtime($stradac_path);
+    my str $ref_path = compiler_ref_path();
+    if (length($ref_path) == 0) { return 1; }
+    my int $cc_mtime = core::file_mtime($ref_path);
     if ($cc_mtime < 0) { return 1; }
     my int $art_mtime = core::file_mtime($artifact);
     if ($art_mtime < 0) { return 0; }
     if ($art_mtime >= $cc_mtime) { return 1; }
     return 0;
+}
+
+# The file an artifact must not be older than. $STRADA_DIR/stradac.id when
+# the build wrote one: it holds a hash of what decides the compiler's output
+# and is rewritten only when that changes, so a relinked compiler (or one
+# built at another optimization level) leaves objects valid. It is in the
+# driver's home directory, which an installed toolchain has too (its stradac
+# is in <prefix>/bin, not there). Otherwise the stradac binary beside it, as
+# before. "" when neither can be found.
+func compiler_ref_path() str {
+    my str $strada_dir = core::getenv("STRADA_DIR");
+    if (length($strada_dir) == 0) { return ""; }
+    my str $id_path = $strada_dir . "/stradac.id";
+    if (core::file_mtime($id_path) >= 0) { return $id_path; }
+    my str $stradac_path = $strada_dir . "/stradac";
+    if (core::file_mtime($stradac_path) >= 0) { return $stradac_path; }
+    return "";
+}
+
+# The compiler's identity for interface stamps: the text of stradac.id, or
+# for a toolchain without one the stradac binary's path and time.
+func compiler_ident() str {
+    my str $ref_path = compiler_ref_path();
+    if (length($ref_path) == 0) { return ""; }
+    my int $rlen = length($ref_path);
+    if ($rlen > 11 && substr($ref_path, $rlen - 11, 11) eq "/stradac.id") {
+        my str $id_text = slurp($ref_path);
+        my int $id_eol = index($id_text, "\n");
+        if ($id_eol >= 0) { $id_text = substr($id_text, 0, $id_eol); }
+        if (length($id_text) > 0) { return "id=" . $id_text; }
+    }
+    my int $cc_mtime = core::file_mtime($ref_path);
+    return "cc=" . $cc_mtime . "." . file_mtime_ns($ref_path) . " at=" . core::realpath($ref_path);
 }
 
 # ---- Module interfaces (module-only builds) ----
@@ -6173,17 +6285,14 @@ func iface_cache_path(str $file_path, int $create) str {
 }
 
 # What an interface file must have been written for: this source text, by
-# this compiler binary. "" when the compiler cannot be identified
+# this compiler (compiler_ident). "" when the compiler cannot be identified
 # (STRADA_DIR unset: no interface files are used then).
 func iface_stamp(str $file_path) str {
-    my str $strada_dir = core::getenv("STRADA_DIR");
-    if (length($strada_dir) == 0) { return ""; }
-    my str $stradac_path = $strada_dir . "/stradac";
-    my int $cc_mtime = core::file_mtime($stradac_path);
-    if ($cc_mtime < 0) { return ""; }
+    my str $cc_ident = compiler_ident();
+    if (length($cc_ident) == 0) { return ""; }
     my int $src_mtime = core::file_mtime($file_path);
     if ($src_mtime < 0) { return ""; }
-    return "for=" . core::realpath($file_path) . " src=" . $src_mtime . "." . file_mtime_ns($file_path) . " cc=" . $cc_mtime . "." . file_mtime_ns($stradac_path) . " at=" . core::realpath($stradac_path);
+    return "for=" . core::realpath($file_path) . " src=" . $src_mtime . "." . file_mtime_ns($file_path) . " " . $cc_ident;
 }
 
 # "<seconds>.<nanoseconds>" of a file's last change, "" if it is not there.
@@ -6294,6 +6403,51 @@ func iface_store(str $file_path, str $dep_lines, str $metadata) int {
 # source since the last call (load_module notes them in "late_pkgs"). Call
 # it wherever modules may just have been read: the end of parse_program,
 # and after imports added once parsing is over.
+# Does the unit $mod ("" = the file being compiled) declare a `has`
+# attribute in package $pkg itself?
+func pkg_attrs_in_unit(scalar $program, str $pkg, str $mod) int {
+    my scalar $attrs = $program->{"has_attrs"};
+    my int $an = $program->{"has_attr_count"} + 0;
+    my int $ai = 0;
+    while ($ai < $an) {
+        my scalar $at = $attrs->[$ai];
+        $ai = $ai + 1;
+        if (("" . $at->{"package"}) eq $pkg && ("" . $at->{"imod"}) eq $mod) { return 1; }
+    }
+    return 0;
+}
+
+# A package several units of this compile have (one defines the class,
+# another reopens it to add methods or hooks) gets ONE generated
+# constructor, and it belongs to one of them: a module object leaves out
+# what the modules it uses define. Who: a unit that declares `has`
+# attributes in the package, before one that does not; among equals a
+# module read from source in loading order, then the file being compiled.
+# Returns 1 when the unit $mod ("" = the file being compiled) should leave
+# the constructor of $pkg to another unit.
+func ctor_left_to_other_unit(scalar $program, str $pkg, str $mod) int {
+    my scalar $late_pkgs = $program->{"hold_state"}->{"late_pkgs"};
+    if (!defined($late_pkgs)) { return 0; }
+    my int $mine = pkg_attrs_in_unit($program, $pkg, $mod);
+    my int $li = 0;
+    my int $ln = size(@{$late_pkgs});
+    while ($li < $ln) {
+        my scalar $lp = $late_pkgs->[$li];
+        $li = $li + 1;
+        if (("" . $lp->{"pkg"}) ne $pkg) { next; }
+        my str $other = "" . $lp->{"mod"};
+        if ($other eq $mod) {
+            # reached this unit's own record: no earlier module is preferred
+            if ($mine == 1) { return 0; }
+            next;
+        }
+        my int $theirs = pkg_attrs_in_unit($program, $pkg, $other);
+        if ($theirs == 1 && $mine == 0) { return 1; }
+        if ($theirs == $mine && length($mod) == 0) { return 1; }
+    }
+    return 0;
+}
+
 func flush_late_constructors(scalar $program) void {
     my scalar $late_pkgs = $program->{"hold_state"}->{"late_pkgs"};
     if (!defined($late_pkgs)) { return; }
@@ -6301,7 +6455,9 @@ func flush_late_constructors(scalar $program) void {
     while ($lp_i < size(@{$late_pkgs})) {
         my scalar $lp = $late_pkgs->[$lp_i];
         my int $lp_before = $program->{"function_count"} + 0;
-        flush_has_constructor($program, "" . $lp->{"pkg"});
+        if (ctor_left_to_other_unit($program, "" . $lp->{"pkg"}, "" . $lp->{"mod"}) == 0) {
+            flush_has_constructor($program, "" . $lp->{"pkg"});
+        }
         my int $lp_j = $lp_before;
         while ($lp_j < $program->{"function_count"}) {
             my scalar $lp_fn = $program->{"functions"}->[$lp_j];
@@ -7556,6 +7712,7 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
     my int $has_mod_info = 0;
     my hash %ownctor_set = ();
     my array @modified_methods = ();
+    my array @extra_inits_local = ();
 
     my array @functions = ();
     my int $fn_count = 0;
@@ -7643,6 +7800,11 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
             } elsif ($line eq "ovl:1") {
                 # the unit defines overloads or uses tie
                 $lib_info{"has_ovl"} = 1;
+            } elsif (length($line) > 6 && substr($line, 0, 6) eq "oinit:") {
+                # oinit:CNAME -> an init function of the unit that is not
+                # named __PKG_oop_init (it reopens a package another unit
+                # defines); whoever links the unit calls it
+                push(@extra_inits_local, substr($line, 6, length($line) - 6));
             } elsif (length($line) > 4 && substr($line, 0, 4) eq "mod:") {
                 # mod:NAME → a method name with before/after/around hooks
                 # in this library; never devirtualize it.
@@ -7791,6 +7953,17 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
             push(@oop_inits, $oop_fn);
         }
         $pi = $pi + 1;
+    }
+    # init functions the unit names itself (a package it reopens: see
+    # oop_init_cname)
+    my int $xi = 0;
+    while ($xi < size(@extra_inits_local)) {
+        my str $xfn = $extra_inits_local[$xi];
+        if (!exists($seen_oop_inits{$xfn})) {
+            $seen_oop_inits{$xfn} = 1;
+            push(@oop_inits, $xfn);
+        }
+        $xi = $xi + 1;
     }
     $lib_info{"oop_init_funcs"} = \@oop_inits;
 
@@ -8393,6 +8566,50 @@ func extract_object_export_info(scalar $parser, str $obj_name, str $o_path) str 
 }
 
 # Return basename of a path: "/abs/path/Foo.o" -> "Foo.o", "Foo.o" -> "Foo.o"
+# A C-safe tag for a source file: its base name without the extension
+# ("lib/Foo/Bar.strada" -> "Bar"). "" for no name.
+func unit_tag(str $path) str {
+    if (length($path) == 0) { return ""; }
+    my str $base = path_basename($path);
+    my int $ui = length($base) - 1;
+    while ($ui > 0) {
+        if (substr($base, $ui, 1) eq ".") {
+            $base = substr($base, 0, $ui);
+            $ui = 0;
+        }
+        $ui = $ui - 1;
+    }
+    return sanitize_name($base);
+}
+
+# Does a unit this program imports (object, archive or shared library)
+# define the function with this C name?
+func program_import_defines(scalar $program, str $c_name) int {
+    my int $pass = 0;
+    while ($pass < 3) {
+        my scalar $units = $program->{"import_objects"};
+        if ($pass == 1) { $units = $program->{"import_archives"}; }
+        if ($pass == 2) { $units = $program->{"import_libs"}; }
+        $pass = $pass + 1;
+        if (!defined($units)) { next; }
+        my int $ui = 0;
+        my int $un = size(@{$units});
+        while ($ui < $un) {
+            my scalar $unit = $units->[$ui];
+            $ui = $ui + 1;
+            my scalar $ufns = $unit->{"functions"};
+            if (!defined($ufns)) { next; }
+            my int $fi = 0;
+            my int $fn_n = size(@{$ufns});
+            while ($fi < $fn_n) {
+                if (("" . $ufns->[$fi]->{"name"}) eq $c_name) { return 1; }
+                $fi = $fi + 1;
+            }
+        }
+    }
+    return 0;
+}
+
 func path_basename(str $path) str {
     my int $i = length($path) - 1;
     while ($i >= 0) {
@@ -9251,6 +9468,13 @@ func flush_has_constructor(scalar $program, str $pkg) void {
         $fi = $fi + 1;
     }
 
+    # A unit this one imports already has the class's constructor (this
+    # unit reopens the package to add methods or hooks): making another
+    # would define the same C function twice.
+    if (program_import_defines($program, $new_name) == 1) {
+        return;
+    }
+
     # Generate: func new(scalar ...@args) scalar { ... }
     my scalar $ctor = ast_new_function($new_name, TYPE_SCALAR());
     # it returns the blessed object: one value (callers need no list check)
@@ -9421,8 +9645,21 @@ func parse_method_modifier(scalar $parser, scalar $program, str $mod_type) void 
         }
         $smi = $smi + 1;
     }
+    # The name must not depend on what else this compile read: a module's
+    # hook has the same C name in the module's own object and in the
+    # interface another compile writes for it. So: the hook's index within
+    # its FILE plus the file's tag (which also keeps two separately built
+    # objects that hook the same method apart). Without a file name, the
+    # program-wide sequence number.
     my int $mod_count = $program->{"method_modifier_count"} + ($program->{"mod_seq_offset"} + 0);
-    my str $mod_func_name = $c_pkg . "___" . $mod_type . "_" . $safe_mod_m . "_" . $mod_count;
+    my str $mod_seq_text = "" . $mod_count;
+    my str $mod_tag = unit_tag("" . $parser->{"filename"});
+    if (length($mod_tag) > 0) {
+        my int $mod_local = $parser->{"mod_local"} + 0;
+        $parser->{"mod_local"} = $mod_local + 1;
+        $mod_seq_text = $mod_local . "_" . $mod_tag;
+    }
+    my str $mod_func_name = $c_pkg . "___" . $mod_type . "_" . $safe_mod_m . "_" . $mod_seq_text;
 
     # Parse function parameters and body (reuse parse_function logic but without name)
     parser_expect($parser, "LPAREN");
@@ -9767,7 +10004,9 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     # packages, forward inheritance, and CLI object/archive imports are loaded.
     my int $mp_i = 0;
     while ($mp_i < size(@main_pkgs)) {
-        flush_has_constructor($program, $main_pkgs[$mp_i]);
+        if (ctor_left_to_other_unit($program, "" . $main_pkgs[$mp_i], "") == 0) {
+            flush_has_constructor($program, $main_pkgs[$mp_i]);
+        }
         $mp_i = $mp_i + 1;
     }
     # ... and for the packages of every module read from source
@@ -9775,6 +10014,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     # attributes of base classes in modules read after it, as it does
     # when its own module is compiled.
     flush_late_constructors($program);
+    main_qualified_fix($parser, $program);
 
 
     # Report every recovered parse error and fail the compile with a single
@@ -9946,6 +10186,7 @@ func parse_with_imports_mo(scalar $tokens, str $filename, scalar $lib_paths, sca
                 while ($fi < $old_fc) {
                     my scalar $fn = $old_funcs->[$fi];
                     if ($fn->{"is_synthesized"} == 1 && $fn->{"bare_name"} eq "new" &&
+                        ($fn->{"from_use"} + 0) != 1 &&
                         ($mpkg_set{"" . $fn->{"package"}} + 0) == 1) {
                         $fi = $fi + 1;
                         next;
