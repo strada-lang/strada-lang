@@ -10,6 +10,7 @@
 #     front of the include (-D_NAME), with --no-pch or STRADA_PCH=0;
 #   - a stamp that does not match (the header changed) makes a new one;
 #   - a damaged precompiled file does not break the build;
+#   - -M objects at -O1, -O2, -O3 use it and are byte-identical;
 #   - several compiles starting with an empty cache at the same time;
 #   - the same through clang (-include-pch, retry without it), when
 #     clang is installed.
@@ -82,6 +83,14 @@ run_set() {   # $1 = label, $2 = marker of a compile that uses the header
     [ "$(uses v7.log "$MARK")" = "0" ] && [ "$(./progg 2>&1)" = "a,b 42" ] && pass "$L: not with -g" || fail "$L: not with -g"
     "$STRADA" -v -D_PCH_TEST_FEATURE -M -O0 Mod.strada > v8.log 2>&1
     [ "$(uses v8.log "$MARK")" = "0" ] && [ -f Mod.o ] && pass "$L: not with a feature define in front of the include" || fail "$L: not with a feature define in front of the include" "$(tail -2 v8.log)"
+    # optimized module objects (no LTO in a -M object; clang never gets LTO)
+    local lv
+    for lv in 1 2 3; do
+        rm -f Mod.o
+        "$STRADA" -v -M -O$lv Mod.strada > vo.log 2>&1; cp Mod.o with$lv.o 2>/dev/null
+        "$STRADA" --no-pch -M -O$lv Mod.strada > vo2.log 2>&1
+        [ "$(uses vo.log "$MARK")" = "1" ] && cmp -s Mod.o with$lv.o && pass "$L: -M -O$lv object uses it and is byte-identical" || fail "$L: -M -O$lv object uses it and is byte-identical" "$(tail -2 vo.log)"
+    done
     # the header changed: the stamp no longer matches
     for st in "$WORK"/pch/*/stamp; do echo changed >> "$st"; done
     "$STRADA" -v -M -O0 Mod.strada > v9.log 2>&1
@@ -118,6 +127,18 @@ else
     [ "$(uses l.log "-I$WORK/pch/")" = "0" ] && [ "$(./prog2 2>&1)" = "a,b 42" ] && pass "cc: not with LTO (-O2 program)" || fail "cc: not with LTO (-O2 program)"
     if command -v clang >/dev/null 2>&1; then
         CC=clang run_set "clang" "-include-pch" 2>/dev/null
+        # clang links without LTO at every level: the default build uses it
+        for lv in 2 3; do
+            CC=clang "$STRADA" -v -O$lv prog.strada -o progc$lv > c$lv.log 2>&1
+            [ "$(uses c$lv.log "-include-pch")" = "1" ] && [ "$(./progc$lv 2>&1)" = "a,b 42" ] && pass "clang: -O$lv program" || fail "clang: -O$lv program" "$(tail -2 c$lv.log)"
+        done
+        # a C error with clang: reported, and the precompiled file is kept
+        printf 'package Bad;\nfunc f() int { my int $r = 0; __C__ { this is not C; } return $r; }\n' > Bad.strada
+        CC=clang "$STRADA" -M -O0 Mod.strada > /dev/null 2>&1
+        before="$(ls "$WORK"/pch/*/strada_runtime.pch 2>/dev/null | wc -l)"
+        if CC=clang "$STRADA" -M -O0 Bad.strada > bad.log 2>&1; then fail "clang: a C error fails the build"; else
+            [ "$(ls "$WORK"/pch/*/strada_runtime.pch 2>/dev/null | wc -l)" = "$before" ] && [ "$before" -ge 1 ] && pass "clang: a C error fails the build and keeps the precompiled file" || fail "clang: a C error fails the build and keeps the precompiled file"
+        fi
     else
         echo "skip - clang is not installed"
     fi

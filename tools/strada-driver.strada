@@ -757,6 +757,18 @@ func handle_clear_cache() void {
     } else {
         say("module cache already empty: " . $mc);
     }
+    # the precompiled runtime headers go too (remade on the next compile)
+    my str $pc = env("STRADA_PCH_CACHE_DIR");
+    if (length($pc) == 0) {
+        my str $xdg2 = env("XDG_CACHE_HOME");
+        if (length($xdg2) == 0) { $xdg2 = env("HOME") . "/.cache"; }
+        $pc = $xdg2 . "/strada/pch";
+    }
+    if ((-d $pc) && cache_path_is_unsafe($pc) == 0) {
+        my array @rm2 = ("rm", "-rf", $pc);
+        run_argv(@rm2);
+        say("precompiled headers cleared: " . $pc);
+    }
     core::exit(0);
 }
 
@@ -933,6 +945,22 @@ func pch_cache_dir() str {
     return $dir;
 }
 
+# Keep the cache bounded: every other compiler, flag set and -I list is a
+# directory of its own (7 MB with gcc). When a new one is about to be made
+# and more than 40 exist, the ones written longest ago are removed.
+func pch_cache_trim(str $base) void {
+    my array @names = split("\n", "" . core::qx("ls -1t " . sq($base) . " 2>/dev/null"));
+    my int $i = 40;
+    while ($i < size(@names)) {
+        my str $nm = trim($names[$i]);
+        if ($nm =~ /^[0-9]+-[0-9]+$/) {
+            my array @rm = ("rm", "-rf", $base . "/" . $nm);
+            core::system_argv($rm[0], @rm);
+        }
+        $i = $i + 1;
+    }
+}
+
 # The precompiled header that fits this compile command (made when
 # missing or older than the header), or "" when the compile must not or
 # cannot use one. @cmd is the whole compile command, compiler first.
@@ -990,6 +1018,7 @@ func pch_for(str $cfile, array @cmd) str {
     # made under another name and renamed: compiles running at the same
     # time may be reading the old one, or making the same one
     info("Precompiling the runtime header for this compiler and flag set");
+    pch_cache_trim($base);
     my str $tmp_dir = $dir . "/tmp." . core::getpid();
     core::mkdir($tmp_dir, 448);
     my str $tmp = $tmp_dir . ($is_clang == 1 ? "/strada_runtime.pch" : "/strada_runtime.h.gch");
@@ -1037,9 +1066,12 @@ func run_cc_gen(str $cfile, array @cmd) int {
         # clang refuses a precompiled header that no longer fits; the
         # compile's own errors, if that is what failed, are printed again
         info("Compiling again without the precompiled runtime header");
-        core::unlink($pch);
-        core::unlink(substr($pch, 0, length($pch) - length("/strada_runtime.pch")) . "/stamp");
         $rc = run_argv(@cmd);
+        if ($rc == 0) {
+            # it was the precompiled file: the next compile makes a new one
+            core::unlink(substr($pch, 0, length($pch) - length("/strada_runtime.pch")) . "/stamp");
+            core::unlink($pch);
+        }
     }
     return $rc;
 }

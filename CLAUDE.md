@@ -1602,8 +1602,11 @@ uses: every compile lexed and parsed most of the project (one module:
     (checked: 49 of 49 hits either way round).
   - clang (the default `cc` on macOS): `-include-pch FILE`. clang FAILS
     when the file does not fit (a header's mtime or size changed, another
-    SDK), so a failed compile is run again without it and the file is
-    removed; a real C error is then printed twice. The driver adds
+    SDK), so a failed compile is run again without it; when that second
+    compile succeeds the file is removed (the next compile makes a new
+    one). A real C error is printed twice and the file is kept. clang
+    builds never use LTO here, so on macOS the default `-O2` build uses
+    the header too. The driver adds
     `pch_defines,time_macros` to `CCACHE_SLOPPINESS` for such a compile
     (without it ccache calls the compile uncacheable). The key includes
     `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`. Tested with clang 21 on
@@ -1619,7 +1622,11 @@ uses: every compile lexed and parsed most of the project (one module:
     that key and the header's size and mtime, so a changed header
     replaces the file in place. Made under a temporary name and renamed
     (parallel module builds start with an empty cache at the same time).
-    The precompile itself runs without ccache.
+    The precompile itself runs without ccache. Before a new directory
+    is made, all but the 40 written most recently are removed
+    (`pch_cache_trim`); `strada --clear-module-cache` removes the whole
+    directory. The suite and the leak tests leave 13 directories (89 MB)
+    on the dev box: one per distinct flag set and `-I` list.
   - One evilcrm module (240 KB of C): gcc 233 ms -> 195 ms, clang
     248 ms -> 127 ms. evilcrm full serial rebuild, gcc, ccache off:
     21.6-22.6 s -> 20.6-21.4 s.
