@@ -24,8 +24,8 @@ version "1.0.0";
 # variable ANSI_COLORS_DISABLED is true or NO_COLOR is set; an unknown name
 # throws "Invalid attribute name NAME"; color() without a name is undef.
 #
-# $Term::ANSIColor::EACHLINE is set with Term::ANSIColor::set_eachline("\n")
-# (undef to clear): colored() then colors each piece between separators on
+# $Term::ANSIColor::EACHLINE = "\n"; (or Term::ANSIColor::set_eachline("\n");
+# undef to clear): colored() then colors each piece between separators on
 # its own, leaving the separators alone.
 #
 # Not provided: the constant interface (BOLD, RED, RESET ...), PUSHCOLOR /

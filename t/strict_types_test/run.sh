@@ -475,8 +475,8 @@ check "valid strict program output" "2 2 17 40 x 273" "$(./valid 2>&1)"
 # ---- syntax errors ---------------------------------------------------------
 printf 'use strict "refs";\nfunc main() int { return 0; }\n' > p1.strada
 check "unknown strict category" "unknown strict category 'refs'" "$("$STRADA" -O0 -o p1 p1.strada 2>&1)"
-printf 'func main() int { my array<array> @a = (); return 0; }\n' > p2.strada
-check "bad element type" "element type must be int, num, str, scalar or a class name" "$("$STRADA" -O0 -o p2 p2.strada 2>&1)"
+printf 'func main() int { my array<void> @a = (); return 0; }\n' > p2.strada
+check "bad element type" "element type must be int, num, str, scalar" "$("$STRADA" -O0 -o p2 p2.strada 2>&1)"
 printf 'func main() int { my hash<int, str> %%h = (); return 0; }\n' > p3.strada
 check "hash key type" "hash keys are strings" "$("$STRADA" -O0 -o p3 p3.strada 2>&1)"
 
@@ -939,6 +939,79 @@ SRC
 else
     echo "skip: strada-interp not built"
 fi
+
+# ---- nested element types ---------------------------------------------------
+# array<array<int>>, hash<str, array<str>>, array<hash<str, int>>, deeper,
+# and classes inside. The program runs as it is (compiled and VM); each
+# "#E<n>" line, uncommented on its own, must be rejected with the message
+# listed for it.
+cat > nested.strada <<'NESTED_EOF'
+use strict "types";
+package Dog; has ro str $name (required);
+package main;
+func rows() array<array<int>> { my array<array<int>> @r = ([1, 2], [3]); return @r; }
+func main() int {
+    my array<array<int>> @m = ([1, 2], [3, 4, 5], []);
+    my hash<str, array<str>> %groups = (a => ["x", "y"], b => []);
+    my array<hash<str, int>> @recs = ({ n => 1 }, { n => 2, m => 3 });
+    my hash<hash<num>> %tbl = (r => { x => 1.5 });
+    my array<array<array<int>>> @cube = ([[1], [2, 3]], [[4]]);
+    my array<array<Dog>> @kennels = ([Dog::new(name => "a")], []);
+    my array<int> @row = (7, 8);
+    push(@m, [9]); push(@m, \@row); $m[0] = [5, 6]; $m[1][0] = 30; $m[2]->[0] = 1; push(@{$m[0]}, 7);
+    $groups{"c"} = ["z"]; $groups{"a"}[1] = "w"; push(@{$groups{"b"}}, "q");
+    $recs[0]{"k"} = 5; $recs[1]->{"n"} = 6; push(@recs, { z => 0 });
+    $tbl{"r"}{"y"} = 2; $cube[0][1][0] = 9; push(@{$cube[1][0]}, 5);
+    my int $x = $m[1][0] + $m[0][2];
+    my str $s = $groups{"a"}[0] . $groups{"a"}[1];
+    my int $n = $recs[1]{"n"};
+    my num $f = $tbl{"r"}{"x"};
+    my array<int> @copy = @{$m[1]};
+    my scalar $any = $m[0]; push(@m, $any);
+    my array<array<int>> @again = rows();
+    say($x . " " . $s . " " . $n . " " . $f . " " . scalar(@copy) . " " . scalar(@m) . " " . $cube[0][1][0] . " " . $kennels[0][0]->name() . " " . scalar(@again));
+    #E1 push(@m, 5);
+    #E2 push(@m, ["a"]);
+    #E3 $m[0] = { a => 1 };
+    #E4 $m[1][0] = "text";
+    #E5 my array<array<int>> @bad = ([1], ["two"]);
+    #E6 $groups{"c"} = [1.5];
+    #E7 my str $t = $m[0][0];
+    #E8 push(@{$m[0]}, "s");
+    #E9 $recs[0]{"k"} = "v";
+    #E10 push(@recs, [1]);
+    #E11 my array<str> @names = ("a"); push(@m, \@names);
+    #E12 my array<str> @wrong = @{$m[1]};
+    #E13 $cube[0][0] = [[1]];
+    #E14 my hash<int> %hh = (a => 1); push(@m, \%hh);
+    #E15 my array<int> @flat = (1, $m[0]);
+    return 0;
+}
+NESTED_EOF
+check "nested element types: valid program" "37 xw 6 1.5 3 6 9 a 2" "$("$STRADA" -O0 -o nested nested.strada 2>&1 && ./nested 2>&1)"
+[ -x "$INTERP" ] && check "nested element types: VM" "37 xw 6 1.5 3 6 9 a 2" "$("$INTERP" nested.strada 2>&1)"
+nested_case() {
+    sed "s/^    #E$1 /    /" nested.strada > nested_e.strada
+    check "nested element types: E$1 rejected" "$2" "$("$STRADA" --check nested_e.strada 2>&1)"
+    [ -x "$INTERP" ] && check "nested element types: E$1 rejected by the VM" "$2" "$("$INTERP" nested_e.strada 2>&1)"
+}
+nested_case 1 "storing a int value in '@m' (declared array<array<int>>)"
+nested_case 2 "storing a str value in '@m'"
+nested_case 3 "storing a hash reference in '@m' (declared array<array<int>>)"
+nested_case 4 "storing a str value in an element of 'm' (declared int)"
+nested_case 5 "storing a str value in '@bad'"
+nested_case 6 "storing a num value in '%groups'"
+nested_case 7 "initializing '\$t' (declared str) with a int value"
+nested_case 8 "storing a str value in an element of 'm' (declared int)"
+nested_case 9 "storing a str value in an element of 'recs' (declared int)"
+nested_case 10 "storing an array reference in '@recs' (declared array<hash<int>>)"
+nested_case 11 "storing a reference to '@names' (array<str>) in '@m' (declared array<array<int>>)"
+nested_case 12 "putting the elements of an array<int> into '@wrong' (declared array<str>)"
+nested_case 13 "storing an array reference in an element of 'cube' (declared array<int>)"
+nested_case 14 "storing a reference to '%hh' in '@m' (declared array<array<int>>)"
+nested_case 15 "storing array<int> in '@flat' (declared array<int>)"
+printf 'func main() int { my array<array> @a = ([1], ["x"]); my hash<hash> %%h = (k => {}); say(scalar(@a) . scalar(keys(%%h))); return 0; }\n' > nested_plain.strada
+check "array<array> is an array of arrays" "21" "$("$STRADA" -O0 -o nested_plain nested_plain.strada 2>&1 && ./nested_plain 2>&1)"
 
 if [ $FAILURES -eq 0 ]; then
     echo "strict-types: all passed"

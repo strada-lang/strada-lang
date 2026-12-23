@@ -139,7 +139,50 @@ func scope_lookup_var(scalar $scope, str $name) scalar {
 # Look up a variable in scope chain matching both name AND sigil
 # (`my int $x; push(@x, 1);` must report undefined `@x`, while `$_` inside a
 # variadic function with `@_` skips `@_` and finds `$_` in the outer scope!)
+# $Pkg::name, @Pkg::name, %Pkg::name: a package's `our` variable named from
+# outside the package. It is always found: its entry lives in the root scope
+# under the full name and carries the C name and registry key that the
+# package's own `our` declaration has (sem_our_cname / sem_our_key), so the
+# two are one variable. The entries are listed in the root scope's "pq_list"
+# for the code generator, which must know the key also when the declaring
+# module is not compiled from source in this unit.
+func scope_lookup_qualified(scalar $scope, str $name, str $sigil) scalar {
+    my scalar $root = $scope;
+    while (is_valid_scope($root->{"parent"}) == 1) {
+        $root = $root->{"parent"};
+    }
+    my str $skey = $sigil . ":" . $name;
+    my scalar $vars = $root->{"vars"};
+    my scalar $info = $vars->{$skey};
+    if (is_valid_node($info) == 0) {
+        my int $lp = rindex($name, "::");
+        my str $pkg = substr($name, 0, $lp);
+        my str $bare = substr($name, $lp + 2, length($name) - $lp - 2);
+        if (length($pkg) == 0) { $pkg = "main"; }
+        scope_add_var($root, $skey, $sigil, 0, 0);
+        $info = $vars->{$skey};
+        $info->{"used"} = 1;
+        $info->{"c_name"} = sem_our_cname($pkg, $sigil, $bare);
+        $info->{"our_key"} = sem_our_key($pkg, $sigil, $bare);
+        $info->{"is_our"} = 1;
+        my scalar $pq = $root->{"pq_list"};
+        if (!$pq) {
+            my array @pq0 = ();
+            $pq = \@pq0;
+            $root->{"pq_list"} = $pq;
+        }
+        push($pq, $info);
+    }
+    my hash %qres = ();
+    $qres{"found"} = 1;
+    $qres{"info"} = $info;
+    return \%qres;
+}
+
 func scope_lookup_var_sigil(scalar $scope, str $name, str $sigil) scalar {
+    if (index($name, "::") > 0) {
+        return scope_lookup_qualified($scope, $name, $sigil);
+    }
     my hash %result = ();
     my scalar $current = $scope;
     my str $skey = $sigil . ":" . $name;
@@ -875,6 +918,15 @@ func ctx_new() scalar {
     my hash %cls_ids = ();
     my array @cls_names = ();
     $ctx{"cls_ids"} = \%cls_ids;
+    # nested element types (array<array<int>>): id 100000 + N for descriptor
+    # "@int"; nest_kind[N] is "@" or "%", nest_inner[N] the element type of
+    # the inner container
+    my hash %nest_ids = ();
+    my array @nest_kind = ();
+    my array @nest_inner = ();
+    $ctx{"nest_ids"} = \%nest_ids;
+    $ctx{"nest_kind"} = \@nest_kind;
+    $ctx{"nest_inner"} = \@nest_inner;
     $ctx{"cls_names"} = \@cls_names;
     $ctx{"asg_root"} = 0;
     $ctx{"asg_set"} = 0;
@@ -1422,10 +1474,49 @@ func sem_set_strict(scalar $ctx, scalar $node) void {
 # Element types as the checker carries them: a TYPE_* value, or 1000 + N for
 # class N of ctx "cls_names" (`array<Dog>`; the declaration node has
 # elem_type scalar and elem_class "Dog").
+func sem_et_nest_kind(scalar $ctx, int $etype) str {
+    if ($etype < 100000) { return ""; }
+    return "" . $ctx->{"nest_kind"}->[$etype - 100000];
+}
+
+func sem_et_nest_inner(scalar $ctx, int $etype) int {
+    if ($etype < 100000) { return 0; }
+    return $ctx->{"nest_inner"}->[$etype - 100000] + 0;
+}
+
+# The element type a descriptor names (see parse_elem_desc in the parser).
+func sem_desc_et(scalar $ctx, str $desc) int {
+    if ($desc eq "int") { return TYPE_INT(); }
+    if ($desc eq "num") { return TYPE_NUM(); }
+    if ($desc eq "str") { return TYPE_STR(); }
+    if ($desc eq "scalar" || length($desc) == 0) { return TYPE_SCALAR(); }
+    my str $d0 = substr($desc, 0, 1);
+    if ($d0 eq "@" || $d0 eq "%") {
+        my scalar $nids = $ctx->{"nest_ids"};
+        if (exists($nids->{$desc})) { return $nids->{$desc} + 0; }
+        my int $inner = sem_desc_et($ctx, substr($desc, 1, length($desc) - 1));
+        my scalar $ninner = $ctx->{"nest_inner"};
+        my int $nid = 100000 + size($ninner);
+        push(@{$ninner}, $inner);
+        push(@{$ctx->{"nest_kind"}}, $d0);
+        $nids->{$desc} = $nid;
+        return $nid;
+    }
+    my scalar $cids = $ctx->{"cls_ids"};
+    if (exists($cids->{$desc})) { return $cids->{$desc} + 0; }
+    my scalar $ccnames = $ctx->{"cls_names"};
+    my int $cid = 1000 + size($ccnames);
+    push(@{$ccnames}, $desc);
+    $cids->{$desc} = $cid;
+    return $cid;
+}
+
 func sem_node_et(scalar $ctx, scalar $node, str $tkey, str $ckey) int {
     my int $raw_et = $node->{$tkey} + 0;
     if ($raw_et <= 0) { return 0; }
     my str $ecn = "" . $node->{$ckey};
+    if ($raw_et == TYPE_ARRAY()) { return sem_desc_et($ctx, "@" . $ecn); }
+    if ($raw_et == TYPE_HASH()) { return sem_desc_et($ctx, "%" . $ecn); }
     if (length($ecn) == 0) { return $raw_et; }
     my scalar $ids = $ctx->{"cls_ids"};
     if (exists($ids->{$ecn})) { return $ids->{$ecn} + 0; }
@@ -1438,7 +1529,7 @@ func sem_node_et(scalar $ctx, scalar $node, str $tkey, str $ckey) int {
 
 # Class an element type names ("" for int/num/str/scalar).
 func sem_et_class(scalar $ctx, int $etype) str {
-    if ($etype < 1000) { return ""; }
+    if ($etype < 1000 || $etype >= 100000) { return ""; }
     return "" . $ctx->{"cls_names"}->[$etype - 1000];
 }
 
@@ -1541,6 +1632,20 @@ func sem_prog_has_overloads(scalar $ctx) int {
 # int/num/str elements. Objects into an int/num/str container are not
 # flagged (a single object stored there is not either).
 func sem_et_compat(scalar $ctx, int $dest_et, int $src_et) int {
+    my str $dnk = sem_et_nest_kind($ctx, $dest_et);
+    my str $snk = sem_et_nest_kind($ctx, $src_et);
+    if (length($dnk) > 0 && length($snk) > 0) {
+        if ($dnk ne $snk) { return 0; }
+        return sem_et_compat($ctx, sem_et_nest_inner($ctx, $dest_et), sem_et_nest_inner($ctx, $src_et));
+    }
+    if (length($dnk) > 0 || length($snk) > 0) {
+        # a nested array / hash against something that is not one: a plain
+        # number or string never fits, anything else is not known
+        my int $other = $src_et;
+        if (length($snk) > 0) { $other = $dest_et; }
+        if ($other == TYPE_INT() || $other == TYPE_NUM() || $other == TYPE_STR()) { return 0; }
+        return 1;
+    }
     my str $dcl = sem_et_class($ctx, $dest_et);
     my str $scl = sem_et_class($ctx, $src_et);
     if (length($dcl) > 0 && length($scl) > 0) { return sem_classes_related($ctx, $dcl, $scl); }
@@ -1599,6 +1704,12 @@ func sem_src_elem_type(scalar $ctx, scalar $node, str $sigil) int {
     if ($nt == NODE_VARIABLE()) {
         if (("" . $node->{"sigil"}) ne $sigil) { return 0; }
         return sem_var_elem_type($ctx, $node, $sigil);
+    }
+    if ($nt == NODE_DEREF_SCALAR() && ("" . $node->{"sigil"}) eq $sigil) {
+        # @{$m[i]} / %{$t{k}}: the inner container of a nested element type
+        my int $dref_et = sem_elem_expr_et($ctx, $node->{"ref"});
+        if (sem_et_nest_kind($ctx, $dref_et) eq $sigil) { return sem_et_nest_inner($ctx, $dref_et); }
+        return 0;
     }
     if ($nt == NODE_CALL()) {
         my scalar $cfi = sem_call_fn_info($ctx, $node);
@@ -1680,9 +1791,137 @@ func sem_var_display_name(scalar $vnode) str {
     return $vname;
 }
 
-func sem_elem_type_name(scalar $ctx, str $sigil, int $etype) str {
+# An element type as written: int, Dog, array<int>, hash<array<num>>.
+func sem_et_text(scalar $ctx, int $etype) str {
+    my str $nk = sem_et_nest_kind($ctx, $etype);
+    if ($nk eq "@") { return "array<" . sem_et_text($ctx, sem_et_nest_inner($ctx, $etype)) . ">"; }
+    if ($nk eq "%") { return "hash<" . sem_et_text($ctx, sem_et_nest_inner($ctx, $etype)) . ">"; }
     my str $etn = sem_et_class($ctx, $etype);
     if (length($etn) == 0) { $etn = ast_data_type_name($etype); }
+    return $etn;
+}
+
+# The declared element type of the value an element expression names:
+# $a[i] and $h{k} by their variable, $m[i][j] / $m[i]->{k} through the
+# nested element type of what stands in front. 0 = not known.
+func sem_elem_expr_et(scalar $ctx, scalar $node) int {
+    if (is_valid_node($node) == 0) { return 0; }
+    my int $nt = $node->{"type"};
+    if ($nt == NODE_SUBSCRIPT()) {
+        my scalar $sarr = $node->{"array"};
+        if (is_valid_node($sarr) == 1 && $sarr->{"type"} == NODE_VARIABLE() && ("" . $sarr->{"sigil"}) ne "$") {
+            return sem_var_elem_type($ctx, $sarr, "@");
+        }
+        # $m[i][j]: the parser chains subscripts without an arrow this way
+        my int $sart = sem_elem_expr_et($ctx, $sarr);
+        if (sem_et_nest_kind($ctx, $sart) eq "@") { return sem_et_nest_inner($ctx, $sart); }
+        return 0;
+    }
+    if ($nt == NODE_HASH_ACCESS()) {
+        my scalar $shash = $node->{"hash"};
+        if (is_valid_node($shash) == 1 && $shash->{"type"} == NODE_VARIABLE() && ("" . $shash->{"sigil"}) ne "$") {
+            return sem_var_elem_type($ctx, $shash, "%");
+        }
+        my int $shrt = sem_elem_expr_et($ctx, $shash);
+        if (sem_et_nest_kind($ctx, $shrt) eq "%") { return sem_et_nest_inner($ctx, $shrt); }
+        return 0;
+    }
+    if ($nt == NODE_DEREF_ARRAY()) {
+        my int $art = sem_elem_expr_et($ctx, $node->{"ref"});
+        if (sem_et_nest_kind($ctx, $art) eq "@") { return sem_et_nest_inner($ctx, $art); }
+        return 0;
+    }
+    if ($nt == NODE_DEREF_HASH()) {
+        my int $hrt = sem_elem_expr_et($ctx, $node->{"ref"});
+        if (sem_et_nest_kind($ctx, $hrt) eq "%") { return sem_et_nest_inner($ctx, $hrt); }
+        return 0;
+    }
+    return 0;
+}
+
+# The variable an element expression starts from, for messages.
+func sem_elem_root_name(scalar $node) str {
+    my scalar $cur = $node;
+    my int $guard = 0;
+    while (is_valid_node($cur) == 1 && $guard < 50) {
+        my int $ct = $cur->{"type"};
+        if ($ct == NODE_VARIABLE()) { return sem_var_display_name($cur); }
+        if ($ct == NODE_SUBSCRIPT()) { $cur = $cur->{"array"}; }
+        elsif ($ct == NODE_HASH_ACCESS()) { $cur = $cur->{"hash"}; }
+        elsif ($ct == NODE_DEREF_ARRAY() || $ct == NODE_DEREF_HASH() || $ct == NODE_DEREF_SCALAR()) { $cur = $cur->{"ref"}; }
+        else { return ""; }
+        $guard = $guard + 1;
+    }
+    return "";
+}
+
+# A value going where a nested array (kind "@") or hash ("%") with a
+# declared element type is expected: a [...] / {...} literal is checked item
+# by item, \@x / \%x and typed elements by their own declared types.
+func sem_check_nested_value(scalar $ctx, int $etype, str $nkind, scalar $val, str $cname, str $csigil, int $line) void {
+    my int $inner = sem_et_nest_inner($ctx, $etype);
+    my int $vt = $val->{"type"};
+    my str $dest = sem_elem_dest($ctx, $cname, $csigil, $etype);
+    if ($vt == NODE_ANON_ARRAY()) {
+        if ($nkind ne "@") {
+            sem_type_diag($ctx, "storing an array reference in " . $dest, $line);
+            return;
+        }
+        my scalar $aelems = $val->{"elements"};
+        my int $acount = $val->{"element_count"};
+        my int $aei = 0;
+        while ($aei < $acount) {
+            sem_check_elem_value($ctx, $inner, $aelems->[$aei], $cname, $csigil, $line);
+            $aei = $aei + 1;
+        }
+        return;
+    }
+    if ($vt == NODE_ANON_HASH()) {
+        if ($val->{"is_empty_list"} == 1) { return; }
+        if ($nkind ne "%") {
+            sem_type_diag($ctx, "storing a hash reference in " . $dest, $line);
+            return;
+        }
+        sem_check_hash_literal($ctx, $inner, $val, $cname, $line);
+        return;
+    }
+    if ($vt == NODE_REF()) {
+        my scalar $rtgt = $val->{"target"};
+        if (is_valid_node($rtgt) == 1 && $rtgt->{"type"} == NODE_VARIABLE()) {
+            my str $rsig = "" . $rtgt->{"sigil"};
+            if ($rsig eq "@" || $rsig eq "%") {
+                if ($rsig ne $nkind) {
+                    sem_type_diag($ctx, "storing a reference to '" . $rsig . sem_var_display_name($rtgt) . "' in " . $dest, $line);
+                    return;
+                }
+                my int $rsrc = sem_var_elem_type($ctx, $rtgt, $rsig);
+                if ($rsrc > 0 && sem_et_compat($ctx, $inner, $rsrc) == 0) {
+                    sem_type_diag($ctx, "storing a reference to '" . $rsig . sem_var_display_name($rtgt) . "' ("
+                        . sem_elem_type_name($ctx, $rsig, $rsrc) . ") in " . $dest, $line);
+                }
+                return;
+            }
+            if ($rsig eq "$") {
+                sem_type_diag($ctx, "storing a reference to a scalar in " . $dest, $line);
+            }
+        }
+        return;
+    }
+    my int $vet = sem_elem_expr_et($ctx, $val);
+    if ($vet > 0) {
+        if (sem_et_compat($ctx, $etype, $vet) == 0) {
+            sem_type_diag($ctx, "storing " . sem_et_text($ctx, $vet) . " in " . $dest, $line);
+        }
+        return;
+    }
+    my int $natype = stage0_expr_type($ctx, $val);
+    if ($natype == TYPE_INT() || $natype == TYPE_NUM() || $natype == TYPE_STR()) {
+        sem_type_diag($ctx, "storing a " . ast_data_type_name($natype) . " value in " . $dest, $line);
+    }
+}
+
+func sem_elem_type_name(scalar $ctx, str $sigil, int $etype) str {
+    my str $etn = sem_et_text($ctx, $etype);
     if ($sigil eq "%") { return "hash<" . $etn . ">"; }
     return "array<" . $etn . ">";
 }
@@ -1721,6 +1960,39 @@ func sem_check_elem_value(scalar $ctx, int $etype, scalar $val, str $cname, str 
         }
     }
     if ($vt == NODE_VARIABLE() && ("" . $val->{"sigil"}) eq "%") { return; }
+    my str $nest_kind = sem_et_nest_kind($ctx, $etype);
+    if (length($nest_kind) > 0) {
+        sem_check_nested_value($ctx, $etype, $nest_kind, $val, $cname, $csigil, $line);
+        return;
+    }
+    # a typed nested element (an array / hash reference) where a plain
+    # value is wanted
+    my int $src_nested = sem_elem_expr_et($ctx, $val);
+    if ($src_nested >= 100000 && ($etype == TYPE_INT() || $etype == TYPE_NUM() || $etype == TYPE_STR())) {
+        sem_type_diag($ctx, "storing " . sem_et_text($ctx, $src_nested) . " in "
+            . sem_elem_dest($ctx, $cname, $csigil, $etype), $line);
+        return;
+    }
+    if ($vt == NODE_DEREF_SCALAR() && ("" . $val->{"sigil"}) eq "@") {
+        # @{$m[i]}: the elements of a nested array with a declared type
+        my int $dsrc_et = sem_src_elem_type($ctx, $val, "@");
+        if ($dsrc_et > 0 && sem_et_compat($ctx, $etype, $dsrc_et) == 0) {
+            sem_type_diag($ctx, "putting the elements of an " . sem_elem_type_name($ctx, "@", $dsrc_et)
+                . " into " . sem_elem_dest($ctx, $cname, $csigil, $etype), $line);
+        }
+        return;
+    }
+    if ($etype == TYPE_INT() || $etype == TYPE_NUM() || $etype == TYPE_STR()) {
+        # a reference written out where a number or string is wanted
+        if ($vt == NODE_ANON_ARRAY()) {
+            sem_type_diag($ctx, "storing an array reference in " . sem_elem_dest($ctx, $cname, $csigil, $etype), $line);
+            return;
+        }
+        if ($vt == NODE_ANON_HASH() && $val->{"is_empty_list"} != 1) {
+            sem_type_diag($ctx, "storing a hash reference in " . sem_elem_dest($ctx, $cname, $csigil, $etype), $line);
+            return;
+        }
+    }
     my int $atype = stage0_expr_type($ctx, $val);
     if ($atype == TYPE_ARRAY() || $atype == TYPE_HASH()) { return; }
     my str $dest_cls = sem_et_class($ctx, $etype);
@@ -1805,6 +2077,26 @@ func sem_check_elem_assign(scalar $ctx, scalar $expr) void {
     my scalar $tgt = $expr->{"target"};
     if (is_valid_node($tgt) == 0) { return; }
     my int $tt = $tgt->{"type"};
+    # $m[i][j] = v, $t{k}{j} = v, $m[i]->[j] = v: through a nested element type
+    my int $deep = 0;
+    if ($tt == NODE_DEREF_ARRAY() || $tt == NODE_DEREF_HASH()) { $deep = 1; }
+    if ($tt == NODE_SUBSCRIPT() && $tgt->{"array"}->{"type"} != NODE_VARIABLE()) { $deep = 1; }
+    if ($tt == NODE_HASH_ACCESS() && $tgt->{"hash"}->{"type"} != NODE_VARIABLE()) { $deep = 1; }
+    if ($deep == 1) {
+        my int $deep_et = sem_elem_expr_et($ctx, $tgt);
+        if ($deep_et > 0) {
+            my int $dline = ast_get_line($expr);
+            if ($dline == 0) { $dline = ast_get_line($tgt); }
+            if ($dline == 0) { $dline = ast_get_line($expr->{"value"}); }
+            my str $dsig = "@";
+            if ($tt == NODE_DEREF_HASH() || $tt == NODE_HASH_ACCESS()) { $dsig = "%"; }
+            my str $saved_where = "" . $ctx->{"elem_where"};
+            $ctx->{"elem_where"} = "an element of '" . sem_elem_root_name($tgt) . "' (declared " . sem_et_text($ctx, $deep_et) . ")";
+            sem_check_elem_value($ctx, $deep_et, $expr->{"value"}, sem_elem_root_name($tgt), $dsig, $dline);
+            $ctx->{"elem_where"} = $saved_where;
+        }
+        return;
+    }
     my scalar $cvar = 0;
     my str $csigil = "@";
     if ($tt == NODE_SUBSCRIPT()) {
@@ -1843,6 +2135,21 @@ func sem_check_typed_push(scalar $ctx, scalar $expr, int $line) void {
     if ($argc < 2) { return; }
     my scalar $first = $args->[0];
     if (is_valid_node($first) == 0) { return; }
+    if ($first->{"type"} == NODE_DEREF_SCALAR() && ("" . $first->{"sigil"}) eq "@") {
+        # push(@{$m[i]}, v): the inner array of a nested element type
+        my int $pref_et = sem_elem_expr_et($ctx, $first->{"ref"});
+        if (sem_et_nest_kind($ctx, $pref_et) ne "@") { return; }
+        my int $pinner = sem_et_nest_inner($ctx, $pref_et);
+        my str $psaved = "" . $ctx->{"elem_where"};
+        $ctx->{"elem_where"} = "an element of '" . sem_elem_root_name($first) . "' (declared " . sem_et_text($ctx, $pinner) . ")";
+        my int $pai = 1;
+        while ($pai < $argc) {
+            sem_check_elem_value($ctx, $pinner, $args->[$pai], sem_elem_root_name($first), "@", $line);
+            $pai = $pai + 1;
+        }
+        $ctx->{"elem_where"} = $psaved;
+        return;
+    }
     if ($first->{"type"} != NODE_VARIABLE() || ("" . $first->{"sigil"}) ne "@") { return; }
     my int $etype = sem_var_elem_type($ctx, $first, "@");
     if ($etype <= 0) { return; }
@@ -2429,13 +2736,19 @@ func stage0_expr_type(scalar $ctx, scalar $expr) int {
         return TYPE_SCALAR();
     }
     if ($t == NODE_SUBSCRIPT()) {
-        my int $sub_et = sem_var_elem_type($ctx, $expr->{"array"}, "@");
+        my int $sub_et = sem_elem_expr_et($ctx, $expr);
         if ($sub_et > 0) { return sem_et_plain($sub_et); }
         return TYPE_SCALAR();
     }
     if ($t == NODE_HASH_ACCESS()) {
-        my int $hacc_et = sem_var_elem_type($ctx, $expr->{"hash"}, "%");
+        my int $hacc_et = sem_elem_expr_et($ctx, $expr);
         if ($hacc_et > 0) { return sem_et_plain($hacc_et); }
+        return TYPE_SCALAR();
+    }
+    if ($t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) {
+        # $m[i][j]: the element type of the nested container
+        my int $deep_read = sem_elem_expr_et($ctx, $expr);
+        if ($deep_read > 0) { return sem_et_plain($deep_read); }
         return TYPE_SCALAR();
     }
     if ($t == NODE_BINARY_OP()) {
@@ -2621,7 +2934,8 @@ func analyze_regex_interp_n(scalar $ctx, str $pattern, int $line, scalar $rx_nod
                         my int $ki = 1;
                         while ($ki < length($braced)) {
                             my str $bch = substr($braced, $ki, 1);
-                            if (!($bch eq "_" || ($bch ge "a" && $bch le "z") || ($bch ge "A" && $bch le "Z") || ($bch ge "0" && $bch le "9"))) {
+                            # (":" for ${Pkg::name}, a package's variable)
+                            if (!($bch eq "_" || $bch eq ":" || ($bch ge "a" && $bch le "z") || ($bch ge "A" && $bch le "Z") || ($bch ge "0" && $bch le "9"))) {
                                 $b_ok = 0;
                             }
                             $ki = $ki + 1;
@@ -3272,6 +3586,13 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
                 for (my int $hi = 0; $hi < $arg_count; $hi = $hi + 1) {
                     analyze_expression($ctx, $args->[$hi]);
                 }
+                return;
+            }
+            if ($is_reg == 0 && $name eq "close" && $arg_count == 1) {
+                # close($fh), the counterpart of open(VAR, MODE, PATH): used
+                # when the program defines no close() of its own
+                $expr->{"name"} = "core::close";
+                analyze_expression($ctx, $args->[0]);
                 return;
             }
             if ($is_reg == 0) {
@@ -4963,6 +5284,8 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
         if (length($ipar) > 0) { $ctx->{"known_packages"}->{$ipar} = 1; }
     }
     register_globals($ctx, $ast);
+    # (the root scope: its "pq_list" names the $Pkg::name variables used)
+    $ast->{"pq_scope"} = $ctx->{"scope"};
     register_import_lib_functions($ctx, $ast);
     register_import_object_functions($ctx, $ast);
     register_import_archive_functions($ctx, $ast);

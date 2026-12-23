@@ -56,6 +56,10 @@ func parser_bi(scalar $parser) scalar {
     $rec{"seen"} = \%seen;
     my hash %bare = ();
     $rec{"bare"} = \%bare;
+    # $Pkg::name variables the program names ("SIGIL:Pkg::name" => 1): the
+    # VM registers them as globals before it compiles anything
+    my hash %pq = ();
+    $rec{"pq"} = \%pq;
     $parser->{"bi"} = \%rec;
     return \%rec;
 }
@@ -404,6 +408,159 @@ func parser_at_topic_end(scalar $parser) int {
 # everything up to the end of the enclosing list, so in
 # `join(",", map { $_ * 2 } 1, 2, 3)` the map gets (1, 2, 3). It used to stop
 # at the first comma and hand the rest to the enclosing call.
+# One item of a list literal ((...), [...]): `...EXPR` puts EXPR's elements
+# there. A list already flattens an array named by its sigil; anything else
+# (`...$ref`, `...f()`) is read as @{EXPR}.
+func parse_list_item(scalar $parser) scalar {
+    if (!parser_check($parser, "ELLIPSIS")) {
+        return parse_expression($parser);
+    }
+    my int $sp_line = parser_current_line($parser);
+    parser_advance($parser);
+    my scalar $sp_expr = parse_expression($parser);
+    my int $sp_type = $sp_expr->{"type"};
+    if ($sp_type == NODE_VARIABLE() || $sp_type == NODE_DEREF_SCALAR()) {
+        my str $sp_sigil = "" . $sp_expr->{"sigil"};
+        if ($sp_sigil eq "@" || $sp_sigil eq "%") {
+            return $sp_expr;
+        }
+    }
+    # a call: a list result is flattened where it stands, as any call in a
+    # list is
+    if ($sp_type == NODE_CALL() || $sp_type == NODE_METHOD_CALL() || $sp_type == NODE_CLOSURE_CALL()) {
+        return $sp_expr;
+    }
+    my scalar $sp_deref = ast_new_deref_scalar($sp_expr, "@");
+    ast_set_line($sp_deref, $sp_line);
+    return $sp_deref;
+}
+
+# List operators that may be written without parentheses (Perl):
+# `push @a, 1;`, `say "x";`, `my $s = join ",", @a;`, `die "no" unless $ok;`.
+func parser_is_list_operator(str $n) int {
+    if ($n eq "print" || $n eq "say" || $n eq "printf" || $n eq "sprintf" || $n eq "join" ||
+        $n eq "push" || $n eq "unshift" || $n eq "splice" || $n eq "die" || $n eq "warn" ||
+        $n eq "split" || $n eq "reverse" || $n eq "open") {
+        return 1;
+    }
+    return 0;
+}
+
+# Does the current token start an operand (for a list operator written
+# without parentheses)? An operator, `=>`, `,`, `;` or a closing bracket
+# does not, so `say => 1`, `$h{print}` and `say;` are untouched.
+func parser_at_term_start(scalar $parser) int {
+    my str $tt = parser_current($parser)->{"type"};
+    if ($tt eq "DOLLAR" || $tt eq "AT" || $tt eq "PERCENT" || $tt eq "BACKSLASH" ||
+        $tt eq "STR_LITERAL" || $tt eq "INTERP_STRING" || $tt eq "INT_LITERAL" ||
+        $tt eq "NUM_LITERAL" || $tt eq "QW_LITERAL" || $tt eq "QR_LITERAL" ||
+        $tt eq "REGEX_LITERAL" || $tt eq "LBRACKET" || $tt eq "MY" || $tt eq "ELLIPSIS" ||
+        $tt eq "TYPE_SCALAR" || $tt eq "TYPE_INT" || $tt eq "TYPE_NUM" || $tt eq "MINUS" || $tt eq "NOT" ||
+        $tt eq "HEREDOC") {
+        return 1;
+    }
+    if ($tt eq "IDENT") {
+        # a word: a call, a constant, another operator -- but not `x`
+        # (repetition) and not a low-precedence logical word
+        my str $tw = "" . parser_current($parser)->{"value"};
+        if ($tw eq "x" || $tw eq "or" || $tw eq "and" || $tw eq "xor" || $tw eq "not" ||
+            $tw eq "eq" || $tw eq "ne" || $tw eq "lt" || $tw eq "gt" || $tw eq "le" ||
+            $tw eq "ge" || $tw eq "cmp") {
+            return 0;
+        }
+        my str $after_type = "" . parser_peek($parser)->{"type"};
+        if ($after_type eq "FAT_ARROW") { return 0; }
+        return 1;
+    }
+    return 0;
+}
+
+# `print STDERR "x"`, `say $fh "x"`: Perl's handle in front of the list (no
+# comma after it). Returns the handle node, or 0.
+func parse_bare_handle(scalar $parser) scalar {
+    my scalar $cur = parser_current($parser);
+    my str $ct = "" . $cur->{"type"};
+    my int $hpos = $parser->{"pos"};
+    my int $count = $parser->{"token_count"};
+    if ($ct eq "IDENT") {
+        my str $hw = "" . $cur->{"value"};
+        if ($hw ne "STDERR" && $hw ne "STDOUT") { return 0; }
+        if ($hpos + 1 >= $count) { return 0; }
+        my str $nt = "" . $parser->{"tokens"}->[$hpos + 1]->{"type"};
+        if ($nt ne "STR_LITERAL" && $nt ne "INTERP_STRING" && $nt ne "DOLLAR" && $nt ne "AT" && $nt ne "INT_LITERAL" && $nt ne "NUM_LITERAL") { return 0; }
+        parser_advance($parser);
+        return ast_new_variable($hw, "$");
+    }
+    if ($ct eq "DOLLAR") {
+        if ($hpos + 2 >= $count) { return 0; }
+        my scalar $name_tok = $parser->{"tokens"}->[$hpos + 1];
+        if ("" . $name_tok->{"type"} ne "IDENT") { return 0; }
+        my str $nt2 = "" . $parser->{"tokens"}->[$hpos + 2]->{"type"};
+        if ($nt2 ne "STR_LITERAL" && $nt2 ne "INTERP_STRING" && $nt2 ne "DOLLAR") { return 0; }
+        parser_advance($parser);
+        parser_advance($parser);
+        return ast_new_variable("" . $name_tok->{"value"}, "$");
+    }
+    return 0;
+}
+
+# A list operator and its arguments written without parentheses. The list
+# runs to the end of the statement or enclosing bracket; each argument is
+# an assignment-level expression, so `or` / `and` and statement modifiers
+# end it (`open my $fh, "<", $p or die "..."`).
+func parse_bare_list_call(scalar $parser, str $name, int $call_line) scalar {
+    my scalar $call = ast_new_call($name);
+    ast_set_line($call, $call_line);
+    if ($name eq "print" || $name eq "say" || $name eq "printf") {
+        my scalar $handle = parse_bare_handle($parser);
+        if (length(reftype($handle)) > 0) {
+            ast_add_arg($call, $handle);
+        }
+    }
+    while (1) {
+        if (parser_check($parser, "ELLIPSIS")) {
+            parser_advance($parser);
+            ast_add_arg($call, ast_new_spread(parse_assignment($parser)));
+        } else {
+            ast_add_arg($call, parse_assignment($parser));
+        }
+        if (!parser_check($parser, "COMMA") && !parser_check($parser, "FAT_ARROW")) { last; }
+        parser_advance($parser);
+        if (parser_check($parser, "SEMI") || parser_check($parser, "RPAREN") || parser_check($parser, "RBRACE") ||
+            parser_check($parser, "RBRACKET") || parser_check($parser, "EOF")) { last; }
+    }
+    parser_note_call($parser, $call);
+    return parser_finish_call($parser, $call);
+}
+
+# Perl's open(VAR, MODE, PATH): VAR gets the handle and the call is true
+# when the file opened. Written here as defined(VAR = core::open(PATH, MODE)).
+# (core::open(PATH, MODE), which returns the handle, is the Strada form.)
+func parser_finish_call(scalar $parser, scalar $call) scalar {
+    if ("" . $call->{"name"} ne "open" || $call->{"arg_count"} != 3) {
+        return $call;
+    }
+    my scalar $oargs = $call->{"args"};
+    my scalar $target = $oargs->[0];
+    my int $tt = $target->{"type"};
+    my int $ok = 0;
+    if ($tt == NODE_VARIABLE() && "" . $target->{"sigil"} eq "$") { $ok = 1; }
+    if ($tt == NODE_SUBSCRIPT() || $tt == NODE_HASH_ACCESS() || $tt == NODE_DEREF_HASH() || $tt == NODE_DEREF_ARRAY()) { $ok = 1; }
+    if ($ok == 0) {
+        parser_error($parser, "open(VAR, MODE, PATH): the first argument must be a variable that receives the filehandle");
+    }
+    my scalar $inner = ast_new_call("core::open");
+    ast_set_line($inner, ast_get_line($call));
+    ast_add_arg($inner, $oargs->[2]);
+    ast_add_arg($inner, $oargs->[1]);
+    my scalar $asg = ast_new_assign("=", $target, $inner);
+    ast_set_line($asg, ast_get_line($call));
+    my scalar $def = ast_new_call("defined");
+    ast_set_line($def, ast_get_line($call));
+    ast_add_arg($def, $asg);
+    return $def;
+}
+
 func parse_list_op_operand(scalar $parser) scalar {
     my scalar $first = parse_unary($parser);
     if (!parser_check($parser, "COMMA")) { return $first; }
@@ -477,6 +634,71 @@ func parser_current_col(scalar $parser) int {
 }
 
 # Parse a variable name - allows type keywords as variable names
+# For ${...} in a string: is the text Pkg::name (identifier parts joined by
+# "::") and not a constant of that name? Then it is the package's variable.
+func parser_is_qualified_var_name(scalar $parser, str $text) int {
+    my int $qlen = length($text);
+    my int $qi = rindex($text, "::");
+    if ($qi <= 0 || $qi + 2 >= $qlen) { return 0; }
+    my int $k = 0;
+    my int $part_start = 1;
+    while ($k < $qlen) {
+        my str $ch = substr($text, $k, 1);
+        if ($ch eq ":") {
+            if ($part_start == 1 || $k + 1 >= $qlen || substr($text, $k + 1, 1) ne ":") { return 0; }
+            $k = $k + 2;
+            $part_start = 1;
+            next;
+        }
+        my int $is_alpha = 0;
+        if ($ch eq "_" || ($ch ge "a" && $ch le "z") || ($ch ge "A" && $ch le "Z")) { $is_alpha = 1; }
+        my int $is_digit = 0;
+        if ($ch ge "0" && $ch le "9") { $is_digit = 1; }
+        if ($is_alpha == 0 && $is_digit == 0) { return 0; }
+        if ($part_start == 1 && $is_alpha == 0) { return 0; }
+        $part_start = 0;
+        $k = $k + 1;
+    }
+    if ($part_start == 1) { return 0; }
+    my str $base = substr($text, $qi + 2, $qlen - $qi - 2);
+    if ($parser->{"const_names"} && $parser->{"const_names"}->{$base}) { return 0; }
+    return 1;
+}
+
+# After a variable's first name part: `::NAME` parts, for a package's `our`
+# variable named from outside ($Text::Wrap::columns, @Pkg::list, %Pkg::h).
+func parse_var_name_qualified(scalar $parser, str $first, str $sigil) str {
+    my str $full = $first;
+    while (parser_check($parser, "DOUBLE_COLON")) {
+        # any word may name the variable, keywords included
+        # ($Text::Wrap::break)
+        my scalar $after = parser_peek($parser);
+        if ($after->{"is_word"} == 0) {
+            last;
+        }
+        parser_advance($parser);
+        $full = $full . "::" . $after->{"value"};
+        parser_advance($parser);
+    }
+    if ($full ne $first) {
+        # which variable it is: $P::a[0] is an element of @P::a, $P::h{k}
+        # and @P::h{...} are elements of %P::h
+        my str $real_sigil = $sigil;
+        if ($sigil ne "%") {
+            if (parser_check($parser, "LBRACE")) {
+                $real_sigil = "%";
+            } elsif ($sigil eq "$" && parser_check($parser, "LBRACKET")) {
+                $real_sigil = "@";
+            }
+        }
+        my scalar $pq_rec = parser_bi($parser)->{"pq"};
+        if ($pq_rec) {
+            $pq_rec->{$real_sigil . ":" . $full} = 1;
+        }
+    }
+    return $full;
+}
+
 func parse_var_name(scalar $parser) str {
     my scalar $tok = parser_current($parser);
     my str $type_str = $tok->{"type"};
@@ -833,31 +1055,105 @@ func parse_elem_type_tok(scalar $parser) void {
     parser_error($parser, "expected an element type (int, num, str, scalar or a class name), got " . friendly_token($ett, $etok->{"value"}));
 }
 
-# Element types after `array` / `hash`: array<T>, hash<T>, hash<str, T>.
-# `<T>` written without spaces arrives as ONE DIAMOND token (the lexer's
-# <BAREWORD> form); any other spelling arrives as LT ... GT.
-func parse_elem_types(scalar $parser, int $is_hash) void {
+# An element type as a descriptor: int, num, str, scalar, a class name, or
+# "@" / "%" in front of the element type of a nested array / hash:
+# array<array<int>> has the element descriptor "@int", hash<str, array<Dog>>
+# "@Dog", array<hash<str, array<num>>> "%@num".
+func parse_elem_desc(scalar $parser) str {
     my scalar $etok = parser_current($parser);
     my str $ett = $etok->{"type"};
-    if ($ett eq "DIAMOND") {
+    if ($ett eq "TYPE_INT") { parser_advance($parser); return "int"; }
+    if ($ett eq "TYPE_NUM") { parser_advance($parser); return "num"; }
+    if ($ett eq "TYPE_STR") { parser_advance($parser); return "str"; }
+    if ($ett eq "TYPE_SCALAR") { parser_advance($parser); return "scalar"; }
+    if ($ett eq "TYPE_ARRAY") { parser_advance($parser); return "@" . parse_elem_inner($parser, 0); }
+    if ($ett eq "TYPE_HASH") { parser_advance($parser); return "%" . parse_elem_inner($parser, 1); }
+    if ($ett eq "IDENT") {
+        my str $cls = "" . $etok->{"value"};
         parser_advance($parser);
-        parse_elem_type_word($parser, "" . $etok->{"value"});
+        while (parser_check($parser, "DOUBLE_COLON")) {
+            parser_advance($parser);
+            my scalar $ctok = parser_current($parser);
+            parser_expect_ident_like($parser);
+            $cls = $cls . "::" . $ctok->{"value"};
+        }
+        return $cls;
+    }
+    parser_error($parser, "expected an element type (int, num, str, scalar, a class name, array<T> or hash<T>), got " . friendly_token($ett, $etok->{"value"}));
+    return "scalar";
+}
+
+# The `>` that closes an element type. `>>` (one token) closes two.
+func parser_elem_close(scalar $parser) void {
+    if (($parser->{"gt_half"} + 0) == 1) {
+        $parser->{"gt_half"} = 0;
         return;
     }
-    if ($ett ne "LT") { return; }
+    if (parser_check($parser, "GT")) {
+        parser_advance($parser);
+        return;
+    }
+    if (parser_check($parser, "RSHIFT")) {
+        parser_advance($parser);
+        $parser->{"gt_half"} = 1;
+        return;
+    }
+    parser_error($parser, "expected '>' to close the element type");
+}
+
+# What follows `array` / `hash`: <T>, or for a hash <str, T>. Without it
+# the elements are scalars. `<T>` written without spaces arrives as ONE
+# DIAMOND token (the lexer's <BAREWORD> form), any other spelling as
+# LT ... GT.
+func parse_elem_inner(scalar $parser, int $is_hash) str {
+    my scalar $itok = parser_current($parser);
+    my str $itt = $itok->{"type"};
+    if ($itt eq "DIAMOND") {
+        parser_advance($parser);
+        my str $word = "" . $itok->{"value"};
+        # <array> / <hash>: arrays / hashes of anything
+        if ($word eq "array") { return "@scalar"; }
+        if ($word eq "hash") { return "%scalar"; }
+        if ($word eq "void" || $word eq "dynamic") {
+            parser_error($parser, "element type must be int, num, str, scalar, a class name, array<T> or hash<T>, got '" . $word . "'");
+        }
+        return $word;
+    }
+    if ($itt ne "LT") { return "scalar"; }
     parser_advance($parser);
-    parse_elem_type_tok($parser);
+    my str $desc = parse_elem_desc($parser);
     if ($is_hash == 1 && parser_check($parser, "COMMA")) {
-        if ($parser->{"last_elem_type"} != TYPE_STR()) {
+        if ($desc ne "str") {
             parser_error($parser, "hash keys are strings: write hash<str, T> or hash<T>");
         }
         parser_advance($parser);
-        parse_elem_type_tok($parser);
+        $desc = parse_elem_desc($parser);
     }
-    if (!parser_check($parser, "GT")) {
-        parser_error($parser, "expected '>' to close the element type (nested element types are not supported)");
+    parser_elem_close($parser);
+    return $desc;
+}
+
+# Element types after `array` / `hash`: array<T>, hash<T>, hash<str, T>,
+# where T may itself be array<..> or hash<..>. A nested element type is
+# recorded as last_elem_type TYPE_ARRAY / TYPE_HASH with the descriptor of
+# ITS elements in last_elem_class.
+func parse_elem_types(scalar $parser, int $is_hash) void {
+    my str $ett = parser_current($parser)->{"type"};
+    if ($ett ne "DIAMOND" && $ett ne "LT") { return; }
+    $parser->{"gt_half"} = 0;
+    my str $desc = parse_elem_inner($parser, $is_hash);
+    my str $d0 = substr($desc, 0, 1);
+    if ($d0 eq "@") {
+        $parser->{"last_elem_type"} = TYPE_ARRAY();
+        $parser->{"last_elem_class"} = substr($desc, 1, length($desc) - 1);
+        return;
     }
-    parser_advance($parser);
+    if ($d0 eq "%") {
+        $parser->{"last_elem_type"} = TYPE_HASH();
+        $parser->{"last_elem_class"} = substr($desc, 1, length($desc) - 1);
+        return;
+    }
+    parse_elem_type_word($parser, $desc);
 }
 
 # Copy the element type parse_type() just read onto a declaration node.
@@ -1474,6 +1770,13 @@ func parse_primary_interp_string(scalar $parser, scalar $tok) scalar {
         my scalar $interp_node = 0;
         if (parser_is_simple_ident($vname) == 1) {
             $interp_node = ast_new_variable($vname, "$");
+        } elsif (parser_is_qualified_var_name($parser, $vname) == 1) {
+            # ${Pkg::name}: that package's `our` variable
+            $interp_node = ast_new_variable($vname, "$");
+            my scalar $ipq = parser_bi($parser)->{"pq"};
+            if ($ipq) {
+                $ipq->{"$" . ":" . $vname} = 1;
+            }
         } else {
             my array @itoks_list = lex_tokenize_file($vname, $parser->{"filename"});
             my scalar $itoks = \@itoks_list;
@@ -1763,7 +2066,7 @@ func parse_primary_dollar(scalar $parser) scalar {
         return $deref;
     }
 
-    my str $var_name = parse_var_name($parser);
+    my str $var_name = parse_var_name_qualified($parser, parse_var_name($parser), "$");
 
     # Check for arrow dereference
     if (parser_check($parser, "ARROW")) {
@@ -1817,7 +2120,7 @@ func parse_primary_lparen(scalar $parser) scalar {
         return $empty_list;
     }
     
-    my scalar $first = parse_expression($parser);
+    my scalar $first = parse_list_item($parser);
     
     # Check if this is an array literal (has comma)
     if (parser_check($parser, "COMMA")) {
@@ -1834,7 +2137,7 @@ func parse_primary_lparen(scalar $parser) scalar {
                 # Trailing comma allowed
                 last;
             }
-            my scalar $elem = parse_expression($parser);
+            my scalar $elem = parse_list_item($parser);
             ast_add_array_elem($arr, $elem);
         }
         parser_expect($parser, "RPAREN");
@@ -1895,7 +2198,7 @@ func parse_primary_at(scalar $parser) scalar {
         return $deref;
     }
 
-    my str $arr_name = parse_var_name($parser);
+    my str $arr_name = parse_var_name_qualified($parser, parse_var_name($parser), "@");
     my scalar $var = ast_new_variable($arr_name, "@");
     ast_set_line($var, $var_line);
     return $var;
@@ -1937,7 +2240,7 @@ func parse_primary_percent(scalar $parser) scalar {
         return $deref;
     }
 
-    my str $hash_name = parse_var_name($parser);
+    my str $hash_name = parse_var_name_qualified($parser, parse_var_name($parser), "%");
     my scalar $var = ast_new_variable($hash_name, "%");
     ast_set_line($var, $var_line);
     return $var;
@@ -2244,7 +2547,7 @@ func parse_primary_lparen2(scalar $parser, int $call_line, str $name) scalar {
         }
     }
 
-    return $call;
+    return parser_finish_call($parser, $call);
 }
 
 # Split out of parse_primary (keeps gcc's memory per function down).
@@ -2622,7 +2925,7 @@ func parse_primary(scalar $parser) scalar {
         
         # Parse elements
         while (1) {
-            my scalar $elem = parse_expression($parser);
+            my scalar $elem = parse_list_item($parser);
             ast_add_array_elem($anon, $elem);
             
             if (parser_check($parser, "COMMA")) {
@@ -2747,6 +3050,12 @@ func parse_primary(scalar $parser) scalar {
             ast_set_line($nu_call, $call_line);
             ast_add_arg($nu_call, $nu_arg);
             return $nu_call;
+        }
+
+        # List operators without parentheses: `push @a, 1`, `say "x"`,
+        # `join ",", @a`
+        if (parser_is_list_operator($name) == 1 && parser_at_term_start($parser) == 1) {
+            return parse_bare_list_call($parser, $name, $call_line);
         }
 
         # Bare shift/pop without args: implicitly operate on @_
@@ -2955,7 +3264,11 @@ func parse_primary(scalar $parser) scalar {
 
     # `my [TYPE] $x` inside an if/unless/while/until condition (see
     # parse_cond_expr): declare it on the statement, yield the variable.
-    if ($type eq "MY" && ($parser->{"cond_decl_on"} + 0) == 1) {
+    # `my [TYPE] $x` anywhere else in a statement of a block
+    # (`open(my $fh, "<", $path)`, `read_into(my $buf)`): the variable is
+    # declared in the block, in front of the statement (parse_block), so it
+    # lives on after it, as in Perl.
+    if ($type eq "MY" && (($parser->{"cond_decl_on"} + 0) == 1 || ($parser->{"stmt_decl_on"} + 0) == 1)) {
         my int $cm_line = parser_current_line($parser);
         parser_advance($parser);
         my int $cm_type = TYPE_SCALAR();
@@ -2965,6 +3278,9 @@ func parse_primary(scalar $parser) scalar {
         my scalar $cm_decl = ast_new_var_decl($cm_name, $cm_type, "$");
         ast_set_line($cm_decl, $cm_line);
         my scalar $cm_list = $parser->{"cond_decls"};
+        if (($parser->{"cond_decl_on"} + 0) != 1) {
+            $cm_list = $parser->{"stmt_decls"};
+        }
         push(@{$cm_list}, $cm_decl);
         my scalar $cm_var = ast_new_variable($cm_name, "$");
         ast_set_line($cm_var, $cm_line);
@@ -3960,12 +4276,36 @@ func parse_case_value(scalar $parser) scalar {
     parser_error($parser, "expected case value");
 }
 
+# One statement of a block. A `my $x` written inside one of its expressions
+# (not in an if/while condition, which scopes its own) is declared in the
+# block first: the declarations are added to $block here, the statement by
+# the caller.
+func parse_block_statement(scalar $parser, scalar $block) scalar {
+    my array @sd_list = ();
+    my int $sd_saved_on = $parser->{"stmt_decl_on"} + 0;
+    my scalar $sd_saved = $parser->{"stmt_decls"};
+    my int $cd_saved_on = $parser->{"cond_decl_on"} + 0;
+    $parser->{"stmt_decl_on"} = 1;
+    $parser->{"stmt_decls"} = \@sd_list;
+    $parser->{"cond_decl_on"} = 0;
+    my scalar $stmt = parse_statement($parser);
+    $parser->{"stmt_decl_on"} = $sd_saved_on;
+    $parser->{"stmt_decls"} = $sd_saved;
+    $parser->{"cond_decl_on"} = $cd_saved_on;
+    my int $sdi = 0;
+    while ($sdi < size(@sd_list)) {
+        ast_add_statement($block, $sd_list[$sdi]);
+        $sdi = $sdi + 1;
+    }
+    return $stmt;
+}
+
 func parse_block(scalar $parser) scalar {
     parser_expect($parser, "LBRACE");
     my scalar $block = ast_new_block();
     
     while (!parser_check($parser, "RBRACE") && !parser_check($parser, "EOF")) {
-        my scalar $stmt = parse_statement($parser);
+        my scalar $stmt = parse_block_statement($parser, $block);
         ast_add_statement($block, $stmt);
         if (length(reftype($stmt)) > 0 && defined($stmt->{"low_tail"})) { ast_add_statement($block, $stmt->{"low_tail"}); }
     }

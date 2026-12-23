@@ -16,7 +16,7 @@ func main() int {
     say(attempt("uncolor", "6")); say(attempt("uncolor", "red")); say(attempt("uncolor", "38;5;300")); say(attempt("uncolor", "38;2;1;2;300")); say(attempt("uncolor", "9;1"));
     say(vis(colorstrip("\x1b[1mbold\x1b[0m and \x1b[38;5;200;4mmore\x1b[m")) . " " . vis(join("|", colorstrip("\x1b[31ma", "b\x1b[0m"))));
     say(join("", map { colorvalid($_) ? "1" : "0" } ("blue", "bright_green on_red", "nosuch", "rgb555", "rgb556", "ansi255", "ansi256", "r0g0b255", "r0g0b256", "on_grey23", "RED", "")));
-    Term::ANSIColor::set_eachline("\n");
+    $Term::ANSIColor::EACHLINE = "\n";
     say(vis(colored("one\ntwo\n\nthree", "red")) . " " . vis(colored(["bold"], "a\n", "b\n")));
     Term::ANSIColor::set_eachline(undef);
     say(vis(colored("one\ntwo", "red")));

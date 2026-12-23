@@ -1,0 +1,38 @@
+# EXPECT: first=[line one] again=[line one] missing=0 3 lines last=line three scoped=5 kept=7 closed
+# `my $x` inside an expression of a statement declares the variable in the
+# enclosing block, so it lives on after the statement (Perl):
+# open(my $fh, "<", $path) or die ...; then <$fh>. In an if / while
+# condition it is scoped to that statement, as before. Perl's
+# open(VAR, MODE, PATH) stores the handle in VAR and is true when the file
+# opened; close($fh) is core::close. `my` in an argument was a parse error
+# and open / close were not functions.
+func fill(scalar $ref, int $v) int { $$ref = $v; return 1; }
+func main() int {
+    my str $path = "/tmp/strada_my_in_arg_" . core::getpid() . ".txt";
+    open(my $w, ">", $path) or die "cannot write\n";
+    say($w, "line one");
+    print($w, "line two\n");
+    close($w);
+    open my $r, "<", $path or die "cannot read\n";
+    my str $first = <$r>;
+    close $r;
+    my str $o = "first=[" . $first . "]";
+    if (open(my $again, "<", $path)) { my str $l = <$again>; $o = $o . " again=[" . $l . "]"; close($again); }
+    my int $ok = open(my $missing, "<", "/nonexistent/dir/file") ? 1 : 0;
+    $o = $o . " missing=" . $ok;
+    open(my $ap, ">>", $path) or die "x"; say($ap, "line three"); close($ap);
+    my hash %fh = ();
+    open($fh{"in"}, "<", $path) or die "y";
+    my array @lines = ();
+    while (defined(my $ln = core::readline($fh{"in"}))) { push(@lines, $ln); }
+    close($fh{"in"});
+    $o = $o . " " . scalar(@lines) . " lines last=" . $lines[-1];
+    fill(\my $slot, 5);
+    $o = $o . " scoped=" . $slot;
+    my int $kept = fill(\my int $typed, 7) ? $typed : -1;
+    $o = $o . " kept=" . $kept;
+    core::unlink($path);
+    $o = $o . (close($w) ? " reclosed" : " closed");
+    say($o);
+    return 0;
+}

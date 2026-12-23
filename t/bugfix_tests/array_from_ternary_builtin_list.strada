@@ -1,0 +1,19 @@
+# EXPECT: 2:97,98 2 2 3 2 5 0 3
+# An array initialized or assigned from `C ? X : Y` takes the list a builtin
+# call gives in the chosen branch (core::unpack, split, core::glob). The VM
+# made it one element (the builtin's array as a single value); compiled code
+# took the list.
+func two() array { my array @r = (7, 8); return @r; }
+func main() int {
+    my int $t = 1;
+    my array @a = $t ? core::unpack("C*", "ab") : core::unpack("U*", "ab");
+    my array @b = $t ? split(",", "x,y") : ();
+    my array @c = $t ? core::unpack("C*", "ab") : (1);
+    my array @d = (); @d = $t ? core::unpack("C*", "abc") : core::unpack("C*", "a");
+    my array @f = $t ? two() : two();
+    my array @g = $t ? (core::unpack("C*", "ab"), core::unpack("C*", "cde")) : ();
+    my array @h = !$t ? core::unpack("C*", "ab") : ();
+    my array @i = !$t ? core::unpack("C*", "ab") : core::unpack("C*", "xyz");
+    say(scalar(@a) . ":" . join(",", @a) . " " . scalar(@b) . " " . scalar(@c) . " " . scalar(@d) . " " . scalar(@f) . " " . scalar(@g) . " " . scalar(@h) . " " . scalar(@i));
+    return 0;
+}

@@ -1,0 +1,23 @@
+# EXPECT: 0,1,2,5 | 1,2,8,9,7,8 | 1,2,x,8,9 | 2 | 13 | 17 | a=1,b=2,c=3 | 3
+# `...EXPR` as an item of a list or array literal puts EXPR's elements
+# there: (0, ...@a, 5), [...@a, ...$ref], (...f()). An array named by its
+# sigil already flattens in a list; the spread form also takes a reference
+# or any expression that yields an array. It was a parse error outside call
+# arguments.
+func two() array { my array @r = (7, 8); return @r; }
+func total(int ...@n) int { my int $s = 0; foreach my $v (@n) { $s += $v; } return $s; }
+func main() int {
+    my array @base = (1, 2);
+    my scalar $ref = [8, 9];
+    my array @b = (0, ...@base, 5);
+    my array @c = (...@base, ...$ref, ...two());
+    my scalar $d = [...@base, "x", ...$ref];
+    my array @e = (...@base);
+    my hash %h1 = (a => 1, b => 2);
+    my hash %h2 = (...%h1, c => 3);
+    my scalar $nested = { list => [4, 5, 6] };
+    my array @n = (...$nested->{"list"});
+    say(join(",", @b) . " | " . join(",", @c) . " | " . join(",", @{$d}) . " | " . scalar(@e) . " | " . total(...@base, 10) . " | " . total(0, ...$ref)
+        . " | " . join(",", map { $_ . "=" . $h2{$_} } sort(keys(%h2))) . " | " . scalar(@n));
+    return 0;
+}

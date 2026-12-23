@@ -3964,6 +3964,28 @@
         }
       ]
     },
+    "_list_item": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "..."
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_expression"
+        }
+      ]
+    },
     "_expression_list": {
       "type": "PREC_LEFT",
       "value": 0,
@@ -3972,7 +3994,7 @@
         "members": [
           {
             "type": "SYMBOL",
-            "name": "_expression"
+            "name": "_list_item"
           },
           {
             "type": "REPEAT",
@@ -3985,7 +4007,7 @@
                 },
                 {
                   "type": "SYMBOL",
-                  "name": "_expression"
+                  "name": "_list_item"
                 }
               ]
             }
@@ -4375,21 +4397,21 @@
       "type": "TOKEN",
       "content": {
         "type": "PATTERN",
-        "value": "\\$[A-Za-z_][A-Za-z0-9_]*|\\$[0-9]+|\\$_|\\$&"
+        "value": "\\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\\$[0-9]+|\\$_|\\$&"
       }
     },
     "array_variable": {
       "type": "TOKEN",
       "content": {
         "type": "PATTERN",
-        "value": "@[A-Za-z_][A-Za-z0-9_]*|@_"
+        "value": "@[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|@_"
       }
     },
     "hash_variable": {
       "type": "TOKEN",
       "content": {
         "type": "PATTERN",
-        "value": "%[A-Za-z_][A-Za-z0-9_]*"
+        "value": "%[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*"
       }
     },
     "dereference": {
@@ -4687,6 +4709,36 @@
         {
           "type": "STRING",
           "value": "scalar"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "array"
+                },
+                {
+                  "type": "STRING",
+                  "value": "hash"
+                }
+              ]
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "type_arguments"
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            }
+          ]
         },
         {
           "type": "SYMBOL",

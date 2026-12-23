@@ -856,6 +856,32 @@ is. Delimiters: `qr/.../`, `qr{...}`, `qr(...)`, `qr[...]`, `qr<...>`
 `qr` and the delimiter, and `qr` is not available as a function name.
 Changing a variable that holds one (`.=`, `s///`) leaves a plain string.
 
+### Perl forms (2026-12)
+
+```strada
+push @list, $x;                          # list operators without parentheses:
+say "total: ", $n;                       # print say printf sprintf join push
+my str $csv = join ",", @fields;         # unshift splice die warn split reverse
+die "cannot continue\n" unless $ok;
+say $fh "to a handle";  print STDERR "to stderr\n";
+
+open(my $fh, "<", $path) or die "cannot open\n";   # Perl's open: sets $fh,
+my str $line = <$fh>;                               # true when it opened
+close($fh);
+
+my array @all = (0, ...@first, ...$ref, 9);         # spread in a list literal
+
+$Text::Wrap::columns = 60;               # another package's `our` variable
+push(@Mod::list, $Mod::count);
+
+use strict "types";                      # nested element types are checked
+my array<array<int>> @grid = ([1, 2], [3]);
+my hash<str, array<str>> %groups = (a => ["x"]);
+```
+
+`my $x` inside a call's arguments declares `$x` in the enclosing block.
+`core::open($path, $mode)` (returns the handle) remains the Strada form.
+
 ## Event Loop and Green Tasks (Async::Loop)
 
 ```strada

@@ -570,9 +570,12 @@ module.exports = grammar({
       ')',
     ),
 
+    // an item may be a spread: (0, ...@a, 9), [...$ref]
+    _list_item: $ => choice(seq('...', $._expression), $._expression),
+
     _expression_list: $ => prec.left(seq(
-      $._expression,
-      repeat(seq(',', $._expression)),
+      $._list_item,
+      repeat(seq(',', $._list_item)),
       optional(','),
     )),
 
@@ -651,9 +654,10 @@ module.exports = grammar({
       $.hash_variable,
     ),
 
-    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]+|\$_|\$&/),
-    array_variable: $ => token(/@[A-Za-z_][A-Za-z0-9_]*|@_/),
-    hash_variable: $ => token(/%[A-Za-z_][A-Za-z0-9_]*/),
+    // $name, and a package's variable named from outside: $Pkg::name
+    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\$[0-9]+|\$_|\$&/),
+    array_variable: $ => token(/@[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|@_/),
+    hash_variable: $ => token(/%[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*/),
 
     dereference: $ => prec(PREC.UNARY, choice(
       token(/\$\$[A-Za-z_][A-Za-z0-9_]*/),
@@ -691,7 +695,12 @@ module.exports = grammar({
       '>',
     ),
 
-    _element_type: $ => choice('int', 'num', 'str', 'scalar', $.package_name),
+    // nested: array<array<int>>, hash<str, array<Dog>>
+    _element_type: $ => choice(
+      'int', 'num', 'str', 'scalar',
+      seq(choice('array', 'hash'), optional($.type_arguments)),
+      $.package_name,
+    ),
 
     number: $ => token(choice(
       /0[xX][0-9a-fA-F]+/,

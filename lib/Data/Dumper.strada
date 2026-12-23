@@ -30,10 +30,10 @@ use Scalar::Util;
 # qr/pattern/flags, code as sub { "DUMMY" }, and a reference met a second time as the path to its
 # first place ($VAR1->{'a'}[0]).
 #
-# Settings: methods of an object (each returns the object, so calls chain),
-# or, called on the class, the default for later Dumper() calls and new
-# objects: Data::Dumper->Sortkeys(1). In Perl the defaults are the package
-# variables $Data::Dumper::Indent and so on.
+# Settings: methods of an object (each returns the object, so calls chain).
+# The defaults for Dumper() and new objects are Perl's package variables
+# ($Data::Dumper::Indent = 1; $Data::Dumper::Sortkeys = 1;), which the
+# methods also set when called on the class: Data::Dumper->Sortkeys(1).
 #   Indent(N)         0 one line; 1 fixed two-space steps; 2 (default)
 #                     aligned under the opening bracket; 3 as 2 with array
 #                     indexes as comments

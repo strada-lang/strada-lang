@@ -954,6 +954,32 @@ is. Delimiters: `qr/.../`, `qr{...}`, `qr(...)`, `qr[...]`, `qr<...>`
 `qr` and the delimiter, and `qr` is not available as a function name.
 Changing a variable that holds one (`.=`, `s///`) leaves a plain string.
 
+### Perl forms (2026-12)
+
+```strada
+push @list, $x;                          # list operators without parentheses:
+say "total: ", $n;                       # print say printf sprintf join push
+my str $csv = join ",", @fields;         # unshift splice die warn split reverse
+die "cannot continue\n" unless $ok;
+say $fh "to a handle";  print STDERR "to stderr\n";
+
+open(my $fh, "<", $path) or die "cannot open\n";   # Perl's open: sets $fh,
+my str $line = <$fh>;                               # true when it opened
+close($fh);
+
+my array @all = (0, ...@first, ...$ref, 9);         # spread in a list literal
+
+$Text::Wrap::columns = 60;               # another package's `our` variable
+push(@Mod::list, $Mod::count);
+
+use strict "types";                      # nested element types are checked
+my array<array<int>> @grid = ([1, 2], [3]);
+my hash<str, array<str>> %groups = (a => ["x"]);
+```
+
+`my $x` inside a call's arguments declares `$x` in the enclosing block.
+`core::open($path, $mode)` (returns the handle) remains the Strada form.
+
 ### Default-target matching
 
 A bare `/PATTERN/` (or `m/PATTERN/`) used as a condition matches against `$_`. Write it directly after the opening `(` — `if (/a/)`, `!(/a/)`, `(/a/) && (/b/)`; after `!`, `&&`, `||` or a statement-modifier `if` without parentheses the `/` does not start a regex:
@@ -1441,12 +1467,10 @@ use IO::Socket::INET;                     # and IO::Socket::UNIX
 use Logger;                               # a Strada module, not a Perl one
 ```
 
-- **Package variables are set through functions.** `$Pkg::name` cannot be
-  written outside its package, so where Perl has `$Data::Dumper::Indent = 1`
-  or `$Text::Wrap::columns = 60`, write `Data::Dumper->Indent(1)` and
-  `Text::Wrap::set_columns(60)` (also `set_huge`, `set_unexpand`,
-  `set_tabstop`, `set_separator`, `set_separator2`, `set_break`;
-  `Term::ANSIColor::set_eachline("\n")`).
+- **Settings are Perl's package variables**: `$Data::Dumper::Indent = 1;`,
+  `$Text::Wrap::columns = 60;`, `$Term::ANSIColor::EACHLINE = "\n";`.
+  (`Data::Dumper->Indent(1)` and `Text::Wrap::set_columns(60)` set the same
+  variables.)
 - **Data::Dumper**: `Dumper(LIST)` and the object form
   `Data::Dumper->new([values], [names])->Indent(1)->Sortkeys(1)->Dump()`,
   with Indent, Terse, Sortkeys, Useqq, Quotekeys, Pad, Varname, Pair and

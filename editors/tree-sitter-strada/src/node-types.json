@@ -8796,6 +8796,10 @@
         {
           "type": "package_name",
           "named": true
+        },
+        {
+          "type": "type_arguments",
+          "named": true
         }
       ]
     }

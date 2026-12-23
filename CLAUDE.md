@@ -2270,6 +2270,86 @@ $str =~ s/(\d+)/uc($1)/eg;          # /e eval replacement
 $str =~ tr/a-z/A-Z/;                # Transliteration (tr///, y///)
 ```
 
+**Language additions (2026-12-23, second batch; the user's request)**. All
+in the shared front end unless noted, so both backends have them. Tests in
+`t/bugfix_tests/`: `qualified_package_variables`, `bare_list_operators`,
+`spread_in_list_literal`, `my_in_call_argument_open`,
+`array_from_ternary_builtin_list`; nested types in
+`t/strict_types_test/run.sh`.
+- **`$Pkg::name`, `@Pkg::name`, `%Pkg::name`**: a package's `our` variable
+  named from outside the package: read, assign, compound-assign, `local`,
+  `\`, closures, `${Pkg::name}` in strings and patterns. A name no package
+  declares is a new global (Perl). Parser: `parse_var_name_qualified` (any
+  word may follow `::`, keywords too: `$Text::Wrap::break`); the node's name
+  is the full `Pkg::name`. Semantic: `scope_lookup_var_sigil` sends a name
+  containing `::` to `scope_lookup_qualified`, whose root-scope entry
+  carries the C name and registry key the package's own declaration has
+  (`sem_our_cname` / `sem_our_key`), so no other Semantic or codegen site
+  changed; the entries (`pq_list` of the root scope, `$ast->{"pq_scope"}`)
+  seed `our_vars` in `gen_program`, which is what makes it work when the
+  declaring module is linked as an object. VM: it resolves names with `::`
+  itself; the parser lists the qualified names in `$program->{"bi"}->{"pq"}`
+  ("SIGIL:Pkg::name", the sigil of the VARIABLE: `$P::a[0]` is `@`) and
+  `vm_register_qualified_vars` registers them after
+  `reset_compiler_globals`. The new Perl-compatible modules now document
+  Perl's spelling (`$Text::Wrap::columns = 60`); their setter functions stay.
+- **List operators without parentheses**: `push @a, 1;`, `say "x";`,
+  `my $s = join ",", @a;`, `die "no" unless $ok;`, for print say printf
+  sprintf join push unshift splice die warn split reverse open
+  (`parser_is_list_operator`, `parse_bare_list_call`). Only where the next
+  token starts an operand (`parser_at_term_start`), so `say => 1`, `$h{print}`
+  and `say;` are what they were. Arguments are parsed at assignment level:
+  `or` / `and` and statement modifiers end the list. print / say / printf
+  take Perl's handle in front (`say $fh "x"`, `print STDERR "x"`:
+  `parse_bare_handle`). Lexer: a `/` after the word `split` starts a pattern,
+  and `%` after print say reverse push unshift join die warn is a sigil.
+  Not done: user functions without parentheses; `sort` / `map` / `grep`
+  already had their own forms.
+- **`...EXPR` in list and array literals** (`parse_list_item`): an array or
+  hash named by its sigil and a call are left as they are (they flatten
+  already), anything else becomes `@{EXPR}`.
+- **`my $x` inside an expression of a statement** declares the variable in
+  the enclosing block, in front of the statement (`parse_block_statement`
+  collects `stmt_decls`), so it lives on afterwards: `open(my $fh, "<", $p)
+  or die ...;`. Inside an if / while condition it is still scoped to that
+  statement (`cond_decls`). Scalars only (`my [TYPE] $x`).
+- **`open(VAR, MODE, PATH)`** (Perl): rewritten by the parser to
+  `defined(VAR = core::open(PATH, MODE))` (`parser_finish_call`); VAR may be
+  a variable or an element. **`close($fh)`** is `core::close` when the
+  program defines no `close` (Semantic, next to bare `hex` / `oct`; VM the
+  same). `core::open(PATH, MODE)`, which returns the handle, is unchanged.
+- **Nested element types** under `use strict "types"`: `array<array<int>>`,
+  `hash<str, array<Dog>>`, `array<hash<str, int>>`, to any depth;
+  `array<array>` is an array of untyped arrays. Parser: `parse_elem_desc` /
+  `parse_elem_inner` build a descriptor (`@int`, `%@Dog`); a declaration
+  whose elements are containers has `elem_type` TYPE_ARRAY / TYPE_HASH and
+  the INNER descriptor in `elem_class`; `>>` closes two levels
+  (`parser_elem_close`). Semantic: `sem_desc_et` gives such a type an id from
+  100000 (`nest_kind`, `nest_inner`; `sem_et_nest_kind`,
+  `sem_et_nest_inner`, `sem_et_text`); `sem_check_nested_value` checks
+  `[...]` / `{...}` literals item by item, `\@x` / `\%x` by the variable's
+  declared type, plain numbers and strings are refused;
+  `sem_elem_expr_et` types `$m[i][j]`, `$m[i]->[j]`, `$t{k}{j}` for stores,
+  reads, `push(@{$m[i]}, v)` and `my array<T> @r = @{$m[i]}`. (The parser
+  chains `[..][..]` as NODE_SUBSCRIPT whose `array` is an expression, not as
+  NODE_DEREF_ARRAY.) Also new: a `[...]` or `{...}` literal stored where an
+  int / num / str element is declared is an error. Compile-time only, as
+  all element types.
+- **VM: an array from `C ? builtin() : builtin()`** takes the list the
+  builtin gives (`vm_tern_has_builtin_branch`, and `compile_tern_list_branch`
+  reads a builtin's result with `BUILTIN_REV_LISTIFY`); it was one element.
+- **REPL**: `is_balanced` skips `qr` and `m` literals
+  (`repl_quoted_regex_end`), so `qr/(/` no longer waits for more input.
+  Test: `interpreter/test/repl_regex_literal_brackets`.
+- **Driver**: files written under a temporary name are tracked
+  (`tmp_pending`) and removed by `cleanup()` and by a handler for INT / TERM
+  / HUP (`on_stop_signal`), so an interrupted `strada -M` leaves no
+  `NAME.o.<pid>.tmp`. Test: `t/separate_compile_test/run.sh` T33.
+- Found on the way, not changed: `push` returns nothing (Perl: the new
+  length), so `push @a, 1 or ...` runs the right side. Tree-sitter knows
+  the spread items, nested types and qualified variables; not the list
+  operators without parentheses.
+
 **Regex objects, `qr/PATTERN/FLAGS` (2026-12-23, the user's request)**:
 `my $re = qr/ab+/i;` is a value that can be stored, passed, compared,
 matched against (`$s =~ $re`), put inside other patterns (`/^${re}$/`,

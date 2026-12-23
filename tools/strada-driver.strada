@@ -168,7 +168,35 @@ func mkdtemp_tracked(str $tmpl) str {
     return $d;
 }
 
+# Files written under a temporary name that a later rename makes final:
+# removed when the driver stops before that rename (an error, or a signal).
+our array @PENDING_TMP = ();
+
+func tmp_pending(str $f) str {
+    @PENDING_TMP = (@PENDING_TMP, $f);
+    return $f;
+}
+
+func tmp_discard() void {
+    my int $i = 0;
+    while ($i < size(@PENDING_TMP)) {
+        my str $f = $PENDING_TMP[$i];
+        if (length($f) > 0 && (-f $f)) { core::unlink($f); }
+        $i = $i + 1;
+    }
+    @PENDING_TMP = ();
+}
+
+# INT / TERM / HUP: leave nothing half-written behind, then stop as the
+# signal's default action would (status 128 + number).
+func on_stop_signal(int $sig) void {
+    tmp_discard();
+    cleanup();
+    core::_exit(128 + $sig);
+}
+
 func cleanup() void {
+    tmp_discard();
     my int $i = 0;
     while ($i < size(@CLEANUP)) {
         my str $f = $CLEANUP[$i];
@@ -1103,7 +1131,7 @@ func runtime_feature_flags() array {
 func compile_c_obj_atomic(str $src, str $obj, str $label, int $use_lto, array @extra_cflags) void {
     if (!(-f $src)) { error($label . " source not found at " . $src); }
     info("Building pre-compiled " . $label . "...");
-    my str $tmp_obj = $obj . ".tmp." . core::getpid();
+    my str $tmp_obj = tmp_pending($obj . ".tmp." . core::getpid());
     my array @cmd = ();
     @cmd = (@cmd, @CC);
     @cmd = (@cmd, "-O2");
@@ -1151,7 +1179,7 @@ func runtime_native_obj() str {
     my str $nat = $RUNTIME_DIR . "/strada_runtime_native.o";
     if (-f $nat && core::file_mtime($nat) >= core::file_mtime($RUNTIME_OBJ)) { return $nat; }
     if (have_cmd("objcopy") == 1) {
-        my str $tmp = $nat . ".tmp." . core::getpid();
+        my str $tmp = tmp_pending($nat . ".tmp." . core::getpid());
         my array @oc = ("objcopy", "--wildcard", "-R", ".gnu.lto_*", $RUNTIME_OBJ, $tmp);
         if (run_argv(@oc) == 0 && core::rename($tmp, $nat) == 0) { return $nat; }
         core::unlink($tmp);
@@ -1365,6 +1393,9 @@ func build_user_c_define_flags() array {
 
 func main() int {
     setup();
+    core::signal("INT", \&on_stop_signal);
+    core::signal("TERM", \&on_stop_signal);
+    core::signal("HUP", \&on_stop_signal);
     my array @av = core::argv();
     parse_args(@av);
 
@@ -2200,7 +2231,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
                 core::spew($cfile, $tcc_keep);
             } else {
                 # in place by rename: another compile may be reading the old one
-                my str $tcc_mtmp = $output . "." . core::getpid() . ".tmp";
+                my str $tcc_mtmp = tmp_pending($output . "." . core::getpid() . ".tmp");
                 my array @tcc_cp = ("cp", $tcc_mobj, $tcc_mtmp);
                 if (run_argv(@tcc_cp) != 0 || core::rename($tcc_mtmp, $output) != 0) {
                     core::unlink($tcc_mtmp);
@@ -2221,7 +2252,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             # written under another name and renamed: a compile running
             # at the same time may be reading the object this one replaces,
             # and must see the old one or the new one, never half of it
-            my str $obj_tmp = $output . "." . core::getpid() . ".tmp";
+            my str $obj_tmp = tmp_pending($output . "." . core::getpid() . ".tmp");
             @cmd = (@cmd, "-o");
             @cmd = (@cmd, $obj_tmp);
             @cmd = (@cmd, $cfile);

@@ -1,0 +1,40 @@
+# EXPECT: 2 , 2 2 1 a | 7 ;! first-2-3 a=1,b=2 | 13 98m 9 | L ;! | 100 4 | changed6 6 | 6 6 | 101 undef | x;!y W 11
+# $Pkg::name, @Pkg::name and %Pkg::name name a package's `our` variable from
+# outside the package (Perl): read, assigned, compound-assigned, localized,
+# referenced, captured by a closure, interpolated into strings and
+# patterns. A name no package declares is a new global. It was a parse
+# error; only core::global_get / global_set reached such a variable.
+package Mod;
+our int $Indent = 2;
+our str $sep = ",";
+our array @list = (1, 2);
+our hash %opts = (a => 1);
+our $re = qr/b+/;
+our str $w = "W";
+func show() str { return $Indent . " " . $sep . " " . join("-", @list) . " " . join(",", map { $_ . "=" . $opts{$_} } sort(keys(%opts))); }
+func bump() void { $Indent = $Indent + 1; push(@list, "m"); $opts{"m"} = 9; }
+func sep() str { return $sep; }
+package Other; our str $tag = "o"; func get() str { return $tag . $main::mine; }
+package main;
+our int $mine = 5;
+func main() int {
+    my str $o = $Mod::Indent . " " . $Mod::sep . " " . scalar(@Mod::list) . " " . $Mod::list[1] . " " . $Mod::opts{"a"} . " " . join(",", keys(%Mod::opts));
+    $Mod::Indent = 7; $Mod::sep = ";"; $Mod::sep .= "!"; push(@Mod::list, 3); $Mod::list[0] = "first"; $Mod::opts{"b"} = 2;
+    $o = $o . " | " . Mod::show();
+    $Mod::Indent += 4; $Mod::Indent++; @Mod::list = (9, 8); %Mod::opts = (z => 26); delete($Mod::opts{"z"});
+    Mod::bump();
+    $o = $o . " | " . $Mod::Indent . " " . join("", @Mod::list) . " " . $Mod::opts{"m"};
+    { local $Mod::sep = "L"; $o = $o . " | " . Mod::sep(); }
+    $o = $o . " " . Mod::sep();
+    my scalar $r = \$Mod::Indent; $$r = 100; my scalar $ar = \@Mod::list; push(@{$ar}, "via-ref");
+    $o = $o . " | " . $Mod::Indent . " " . scalar(@Mod::list);
+    $Other::tag = "changed"; $main::mine = 6;
+    $o = $o . " | " . Other::get() . " " . $mine;
+    $Fresh::Pkg::value = 3; $Fresh::Pkg::value = $Fresh::Pkg::value * 2;
+    $o = $o . " | " . $Fresh::Pkg::value . " " . core::global_get("Fresh::Pkg::value");
+    my scalar $f = fn () { $Mod::Indent = $Mod::Indent + 1; return $Mod::Indent; };
+    $o = $o . " | " . $f->() . " " . (defined($No::Such::thing) ? "def" : "undef");
+    $o = $o . " | " . "x${Mod::sep}y ${Mod::w} " . ("abbc" =~ /a${Mod::re}c/ ? 1 : 0) . ("abbc" =~ $Mod::re ? 1 : 0);
+    say($o);
+    return 0;
+}

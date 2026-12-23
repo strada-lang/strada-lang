@@ -6657,6 +6657,19 @@ func gen_program_main_else(scalar $cg, int $pstart, str $name, scalar $fn, int $
 
 func gen_program(scalar $cg, scalar $program) void {
     synthesize_default_funcs($program);
+    # $Pkg::name variables: their C name is an `our` variable with this key,
+    # whether or not the package's own declaration is generated here
+    if ($program->{"pq_scope"}) {
+        my scalar $pq_list = $program->{"pq_scope"}->{"pq_list"};
+        if ($pq_list) {
+            my int $pqi = 0;
+            while ($pqi < size($pq_list)) {
+                my scalar $pqv = $pq_list->[$pqi];
+                $cg->{"our_vars"}->{"" . $pqv->{"c_name"}} = "" . $pqv->{"our_key"};
+                $pqi = $pqi + 1;
+            }
+        }
+    }
     # First pass: register all functions for default parameter handling
     my scalar $funcs = $program->{"functions"};
     my int $i = 0;

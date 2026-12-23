@@ -1,0 +1,9 @@
+say("x(" =~ qr/\(/ ? "qr" : "-");
+say("y(" =~ m/\(/ ? "m" : "-");
+my $q = qr{
+  a ( b )
+}x;
+say("ab" =~ $q ? "x" : "-");
+my $m = 7; my $n = $m / 2; say($n);
+say("q[" =~ qr/[\[(]/ ? "class" : "-");
+my %h = (m => 1, qr => 2); say($h{m} + $h{qr});

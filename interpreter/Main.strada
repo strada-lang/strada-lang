@@ -170,6 +170,56 @@ func str_trim(str $s) str {
 # braces/parens/brackets/strings, a heredoc whose terminator line has not
 # been entered, and a trailing binary operator (`my $s = "a" .`) all mean
 # more lines follow.
+# For is_balanced: when a qr or m regex literal starts at $i, the position
+# just after it (pattern and flags); -1 when it starts there and is not
+# closed; 0 when no such literal starts at $i.
+func repl_quoted_regex_end(str $input, int $i, int $len) int {
+    if ($i > 0) {
+        my int $before = char_at($input, $i - 1);
+        if (lex_pp_is_word_char($before) == 1 || $before == 36 || $before == 64 || $before == 37 || $before == 62 || $before == 58) {
+            return 0;
+        }
+    }
+    my int $j = $i + 1;
+    if (char_at($input, $i) == 113) {
+        if ($j >= $len || char_at($input, $j) != 114) { return 0; }
+        $j = $j + 1;
+    }
+    if ($j >= $len) { return 0; }
+    my int $open = char_at($input, $j);
+    if (char_at($input, $i) == 109) {
+        if ($open != 47) { return 0; }
+    } elsif (lex_qr_delim_ok($open) != 1) {
+        return 0;
+    }
+    my int $close = $open;
+    if ($open == 123) { $close = 125; }
+    if ($open == 40) { $close = 41; }
+    if ($open == 91) { $close = 93; }
+    if ($open == 60) { $close = 62; }
+    my int $depth = 1;
+    $j = $j + 1;
+    while ($j < $len) {
+        my int $rc = char_at($input, $j);
+        if ($rc == 92) { $j = $j + 2; next; }
+        if ($close != $open && $rc == $open) {
+            $depth = $depth + 1;
+        } elsif ($rc == $close) {
+            $depth = $depth - 1;
+            if ($depth == 0) {
+                $j = $j + 1;
+                while ($j < $len && char_at($input, $j) >= 97 && char_at($input, $j) <= 122) { $j = $j + 1; }
+                return $j;
+            }
+        } elsif ($rc == 10 && $close == $open) {
+            # a one-character delimiter does not span lines here
+            return 0;
+        }
+        $j = $j + 1;
+    }
+    return -1;
+}
+
 func is_balanced(str $input) int {
     my int $braces = 0;
     my int $parens = 0;
@@ -282,6 +332,16 @@ func is_balanced(str $input) int {
                         $last_sig = $c;
                     }
                 }
+            } elsif (($c == 113 || $c == 109) && repl_quoted_regex_end($input, $i, $len) != 0) {
+                # qr/.../, qr{...} (any qr delimiter) or m/.../: skip the
+                # pattern, whose brackets are not code. -1: it is not closed yet.
+                my int $qe = repl_quoted_regex_end($input, $i, $len);
+                if ($qe < 0) { return 0; }
+                $i = $qe;
+                $can_regex = 0;
+                $prev_sig = $last_sig;
+                $last_sig = 34;
+                next;
             } elsif ($c == 34 || $c == 39) { # '"' or "'"
                 $in_string = $c;
                 $can_regex = 0;

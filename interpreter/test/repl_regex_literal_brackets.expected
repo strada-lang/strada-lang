@@ -1,0 +1,28 @@
+Strada Interpreter v0.3
+Type expressions or statements. Enter .help for commands, .quit to exit.
+
+strada> say("x(" =~ qr/\(/ ? "qr" : "-");
+qr
+1
+strada> say("y(" =~ m/\(/ ? "m" : "-");
+m
+1
+strada> my $q = qr{
+...       a ( b )
+...     }x;
+(?^x:
+  a ( b )
+)
+strada> say("ab" =~ $q ? "x" : "-");
+x
+1
+strada> my $m = 7; my $n = $m / 2; say($n);
+3.5
+1
+strada> say("q[" =~ qr/[\[(]/ ? "class" : "-");
+class
+1
+strada> my %h = (m => 1, qr => 2); say($h{m} + $h{qr});
+3
+1
+strada> 

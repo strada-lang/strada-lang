@@ -16,8 +16,8 @@ version "1.0.0";
 # each paragraph (separated by a line that starts with white space) on its
 # own.
 #
-# Settings (Perl's package variables of the same names), each with a
-# function to set it:
+# Settings: Perl's package variables of the same names
+# ($Text::Wrap::columns = 60;), each also with a function to set it:
 #   $columns   = 76       Text::Wrap::set_columns(N)   lines are at most N - 1 long
 #   $huge      = "wrap"   Text::Wrap::set_huge(S)      a word longer than a line:
 #                                                      "wrap" breaks it, "overflow"

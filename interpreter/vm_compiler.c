@@ -1786,6 +1786,7 @@ static int vm_bless_arg_is_fresh(CompCtx *ctx, StradaValue *arg);
 static void compile_list_src(CompCtx *ctx, StradaValue *e);
 static int vm_is_hash_sigil_node(StradaValue *e);
 static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem);
+static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n);
 static int vm_ucall_kind(CompCtx *ctx, StradaValue *n);
 
 /* ===== Generated constructors at the call site (BUILTIN_CTOR_NEW) =====
@@ -2811,6 +2812,14 @@ static void compile_array_init_expr_inner(CompCtx *ctx, StradaValue *node, Strad
         } else if (init_type == NI_SUBSCRIPT || init_type == NI_HASH_ACCESS || init_type == NI_DEREF_ARRAY || init_type == NI_DEREF_HASH) {
             one = 1;
         } else if (init_type == NI_TERNARY) {
+            /* An array takes each branch as a list of its own (compiled:
+             * sem_tern_as_lists). A branch that is a builtin call may give a
+             * list (core::unpack, core::glob): the value says, at run time. */
+            StradaValue *ti = ast_deref(init);
+            if (ti && !STRADA_IS_TAGGED_INT(ti) && ti->type == STRADA_HASH && ast_int(ti, "list_tern") != 1
+                && vm_tern_has_builtin_branch(ctx, ti)) {
+                strada_hash_set(ti->value.hv, "list_tern", STRADA_MAKE_TAGGED_INT(1));
+            }
             one = (vm_array_flatten_kind(ctx, init) == 0);
         } else if (init_type == NI_UNDEF) {
             one = 1;   /* my @a = (undef): one element (Perl) */
@@ -3660,8 +3669,18 @@ static int compile_rx_dynamic_pattern(CompCtx *ctx, StradaValue *owner, const ch
             while (b < len && p[b] != '}') b++;
             if (b < len && b > j + 1 && rx_ident_start(p[j + 1])) {
                 int ok = 1;
-                for (size_t q = j + 2; q < b; q++) if (!rx_ident_char(p[q])) ok = 0;
+                int qual = 0;
+                for (size_t q = j + 2; q < b; q++) {
+                    if (p[q] == ':') qual = 1;            /* ${Pkg::name} */
+                    else if (!rx_ident_char(p[q])) ok = 0;
+                }
                 if (ok) { vn = p + j + 1; vnl = b - j - 1; j = b + 1; braced = 1; }
+                if (ok && qual && vnl < 250) {
+                    /* a package's variable: a global whether or not declared */
+                    char qn[256];
+                    memcpy(qn, vn, vnl); qn[vnl] = '\0';
+                    register_our_var(strncmp(qn, "main::", 6) == 0 ? qn + 6 : qn);
+                }
             }
         } else if (rx_ident_start(p[j])) {
             vn = p + j;
@@ -4035,6 +4054,7 @@ static int vm_call_returns_array(CompCtx *ctx, StradaValue *n) {
  * sigil, a list literal, a range/slice, map/grep/sort, a list ?:, or a call
  * declared to return an array (vm_tern_branch_is_list's set). */
 static int vm_tern_branch_is_list(CompCtx *ctx, StradaValue *b);
+static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n);
 static int vm_method_arg_spreads(CompCtx *ctx, StradaValue *a) {
     return vm_tern_branch_is_list(ctx, a);
 }
@@ -4280,6 +4300,25 @@ static int vm_is_plain_value_node(StradaValue *d) {
     return 0;
 }
 
+/* A call to a builtin (no function of the program by that name), whose
+ * result may be a list or one value. */
+static int vm_node_builtin_call(CompCtx *ctx, StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    if ((int)ast_int(n, "type") != NI_CALL) return 0;
+    const char *nm = ast_str(n, "name");
+    if (!nm || !nm[0]) return 0;
+    if (strcmp(nm, "scalar") == 0 || strcmp(nm, "int") == 0 || strcmp(nm, "num") == 0) return 0;
+    return resolve_vm_func_idx(ctx, nm) < 0;
+}
+static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    if ((int)ast_int(n, "type") != NI_TERNARY) return vm_node_builtin_call(ctx, n);
+    return vm_tern_has_builtin_branch(ctx, ast_get(n, "true_expr")) ||
+           vm_tern_has_builtin_branch(ctx, ast_get(n, "false_expr"));
+}
+
 static void compile_tern_list_branch(CompCtx *ctx, StradaValue *b) {
     StradaValue *d = ast_deref(b);
     if (d && !STRADA_IS_TAGGED_INT(d) && (int)ast_int(d, "type") == NI_TERNARY &&
@@ -4301,6 +4340,15 @@ static void compile_tern_list_branch(CompCtx *ctx, StradaValue *b) {
         return;
     }
     vm_chunk_emit(ctx->chunk, OP_DUP);
+    if (vm_array_flatten_kind(ctx, b) == 0 && vm_node_builtin_call(ctx, b)) {
+        /* a builtin's result: its elements when it is an array, else one item */
+        compile_expr(ctx, b);
+        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+        vm_chunk_emit_u16(ctx->chunk, BUILTIN_REV_LISTIFY);
+        vm_chunk_emit(ctx->chunk, 1);
+        vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+        return;
+    }
     compile_list_src(ctx, b);
     vm_chunk_emit(ctx->chunk, vm_array_flatten_kind(ctx, b) != 0 ? OP_ARRAY_EXTEND : OP_ARRAY_PUSH);
 }
@@ -6595,6 +6643,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         /* hex()/oct(): a user function of that name takes precedence
          * (as in the compiled backend) */
+        /* close($fh): core::close, when the program defines no close() */
+        if (strcmp(name, "close") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
+            compile_expr(ctx, ast_arr_get(args, 0));
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_CORE_CLOSE);
+            vm_chunk_emit(ctx->chunk, 1);
+            break;
+        }
         if (strcmp(name, "hex") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
@@ -12920,6 +12976,39 @@ static int vm_ast_has_new_modifier(StradaValue *ast) {
     return 0;
 }
 
+/* $Pkg::name variables the program names (the parser's record "pq", keys
+ * "SIGIL:Pkg::name"): each is a global whether or not a package declares
+ * it, as in compiled code. Keys as register_our_var gets them from an `our`
+ * declaration: "Pkg::name", "Pkg::@name"; package main's without the prefix. */
+static void vm_register_qualified_vars(StradaValue *ast) {
+    StradaValue *bi = ast_deref(ast_get(ast, "bi"));
+    if (!bi || STRADA_IS_TAGGED_INT(bi) || bi->type != STRADA_HASH) return;
+    StradaValue *pq = ast_deref(ast_get(bi, "pq"));
+    if (!pq || STRADA_IS_TAGGED_INT(pq) || pq->type != STRADA_HASH) return;
+    StradaArray *keys = strada_hash_keys(pq->value.hv);
+    if (!keys) return;
+    for (size_t i = 0; i < keys->size; i++) {
+        StradaValue *kv = strada_array_get(keys, (int64_t)i);
+        if (!kv || STRADA_IS_TAGGED_INT(kv) || kv->type != STRADA_STR || !kv->value.pv) continue;
+        const char *k = kv->value.pv;
+        if (!k[0] || k[1] != ':') continue;
+        char sg = k[0];
+        const char *qname = k + 2;
+        if (strncmp(qname, "main::", 6) == 0) qname += 6;
+        char sqbuf[300];
+        if (sg == '@' || sg == '%') {
+            const char *last = strrchr(qname, ':');
+            if (last && last > qname && last[-1] == ':')
+                snprintf(sqbuf, sizeof(sqbuf), "%.*s%c%s", (int)(last + 1 - qname), qname, sg, last + 1);
+            else
+                snprintf(sqbuf, sizeof(sqbuf), "%c%s", sg, qname);
+            qname = sqbuf;
+        }
+        register_our_var(qname);
+    }
+    strada_free_array(keys);
+}
+
 VMProgram *vm_compile_program(StradaValue *ast) {
     g_vm_structs = ast_get(ast, "structs");
     g_vm_src_file = ast_str(ast, "source_file");
@@ -12949,6 +13038,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     g_vm_uses_tie = vm_ast_uses_tie(ast_get(ast, "functions"), 0);
     vm_sc_pass(ast, 0);
     reset_compiler_globals();
+    vm_register_qualified_vars(ast);
     VMProgram *prog = vm_program_new();
     prog->cblock_link_flags = prog_link_flags_pending;
     prog_link_flags_pending = NULL;

@@ -934,6 +934,51 @@ unset STRADA_MODULE_CACHE_DIR
 [ $t32_ok -eq 1 ] && pass "module objects built at the same time (cyclic uses, three rounds)" || fail "module objects built at the same time (cyclic uses, three rounds)" "$t32_why $(cat "$WORK"/t32p.*.log 2>/dev/null | grep -m3 -i 'error')"
 cd "$WORK/proj"
 
+# --- T33: a module compile stopped by a signal leaves no temporary object
+# The driver writes NAME.o.<pid>.tmp and renames it. A C compiler that has
+# created its output and then hangs stands for one that is interrupted
+# half-way: after SIGTERM / SIGINT to the driver the temporary file must be
+# gone and no object must exist.
+mkdir -p "$WORK/t33" && cd "$WORK/t33"
+printf 'package Slow;\nfunc v() int { return 1; }\n' > Slow.strada
+cat > fakecc <<'FAKECC_EOF'
+#!/bin/sh
+# answers the driver's probes like the real compiler; a compile creates its
+# output file and never finishes
+out=""
+prev=""
+compile=0
+for a in "$@"; do
+    [ "$prev" = "-o" ] && out="$a"
+    [ "$a" = "-c" ] && compile=1
+    prev="$a"
+done
+if [ $compile -eq 1 ] && [ -n "$out" ] && [ "${out%.gch}" = "$out" ]; then
+    : > "$out"
+    echo $$ > "$(dirname "$0")/fakecc.pid"
+    exec sleep 60
+fi
+exec cc "$@"
+FAKECC_EOF
+chmod +x fakecc
+t33_ok=1; t33_why=""
+for t33_sig in TERM INT; do
+    rm -f fakecc.pid ./*.tmp Slow.o
+    CC="$WORK/t33/fakecc" CCACHE_DISABLE=1 STRADA_PCH=0 "$STRADA" -O0 -M Slow.strada >"$WORK/t33.$t33_sig.log" 2>&1 &
+    t33_pid=$!
+    t33_i=0
+    while [ ! -f fakecc.pid ] && [ $t33_i -lt 100 ]; do perl -e 'select(undef, undef, undef, 0.1)'; t33_i=$((t33_i + 1)); done
+    if [ ! -f fakecc.pid ]; then t33_ok=0; t33_why="$t33_why; $t33_sig: the compile never started"; kill "$t33_pid" 2>/dev/null; continue; fi
+    [ -n "$(ls ./*.tmp 2>/dev/null)" ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: no temporary object while compiling"; }
+    kill -"$t33_sig" "$t33_pid" 2>/dev/null
+    wait "$t33_pid" 2>/dev/null
+    kill "$(cat fakecc.pid)" 2>/dev/null
+    [ -z "$(ls ./*.tmp 2>/dev/null)" ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: temporary object left: $(ls ./*.tmp)"; }
+    [ ! -e Slow.o ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: an object appeared"; }
+done
+[ $t33_ok -eq 1 ] && pass "a module compile stopped by a signal leaves no temporary object" || fail "a module compile stopped by a signal leaves no temporary object" "$t33_why"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="
