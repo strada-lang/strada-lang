@@ -15758,8 +15758,77 @@ static pcre2_code *regex_cache_insert_len(const char *pattern, size_t pat_len, u
  * in byte mode `\x{NNNN}` becomes its UTF-8 byte sequence (grouped), and
  * Perl property names (`\p{Digit}`, `\p{IsUpper}`, `\p{^Digit}`) map to
  * PCRE2's. The VM's regex cache compiles through this too. */
+/* A pattern that is exactly one qr// object, "(?^FLAGS:PATTERN)": the span of
+ * PATTERN and FLAGS as compile options. Such a pattern is compiled as PATTERN
+ * with those options, which is the same expression without a group to step
+ * through on every match (84 instructions per match on a short pattern).
+ * Refused whenever the closing parenthesis might not be the wrapper's:
+ * \Q..\E, (?#..) and x-mode comments can hold a ")" this scan would count. */
+static int qr_whole_wrapper(const char *p, size_t len, size_t *in_off, size_t *in_len, uint32_t *opts) {
+    if (!p || len < 5 || p[0] != '(' || p[1] != '?' || p[2] != '^' || p[len - 1] != ')') return 0;
+    size_t i = 3;
+    uint32_t o = 0;
+    int xmode = 0;
+    for (; i < len && p[i] != ':'; i++) {
+        switch (p[i]) {
+        case 'i': o |= PCRE2_CASELESS; break;
+        case 'm': o |= PCRE2_MULTILINE; break;
+        case 's': o |= PCRE2_DOTALL; break;
+        case 'x': o |= PCRE2_EXTENDED; xmode = 1; break;
+        case 'n': o |= PCRE2_NO_AUTO_CAPTURE; break;
+        default: return 0;
+        }
+    }
+    if (i >= len) return 0;
+    size_t start = i + 1, end = len - 1;
+    int depth = 0, in_class = 0;
+    for (size_t k = start; k < end; k++) {
+        char c = p[k];
+        if (c == '\\') {
+            if (k + 1 >= end) return 0;                 /* the final ")" is escaped */
+            if (p[k + 1] == 'Q') return 0;
+            k++;
+            continue;
+        }
+        if (in_class) {
+            if (c == ']') in_class = 0;
+            continue;
+        }
+        if (c == '#' && xmode) return 0;
+        if (c == '[') {
+            in_class = 1;
+            if (k + 1 < end && p[k + 1] == '^') k++;
+            if (k + 1 < end && p[k + 1] == ']') k++;    /* a leading "]" is literal */
+            continue;
+        }
+        if (c == '(') {
+            if (k + 2 < end && p[k + 1] == '?' && p[k + 2] == '#') return 0;
+            depth++;
+        } else if (c == ')') {
+            if (depth == 0) return 0;                   /* the wrapper closed early: "(?^:a)|(?^:b)" */
+            depth--;
+        }
+    }
+    if (depth != 0 || in_class) return 0;
+    *in_off = start;
+    *in_len = end - start;
+    *opts = o;
+    return 1;
+}
+
 pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint32_t options,
                                       int *errcode, PCRE2_SIZE *erroffset) {
+    {
+        size_t qoff = 0, qlen = 0;
+        uint32_t qopts = 0;
+        if (pat_len >= 5 && pattern && pattern[0] == '(' && qr_whole_wrapper(pattern, pat_len, &qoff, &qlen, &qopts)) {
+            /* (?^..) resets i m s x n to the flags it names */
+            options &= ~(uint32_t)(PCRE2_CASELESS | PCRE2_MULTILINE | PCRE2_DOTALL | PCRE2_EXTENDED | PCRE2_NO_AUTO_CAPTURE);
+            options |= qopts;
+            pattern += qoff;
+            pat_len = qlen;
+        }
+    }
     size_t exp_len = pat_len;
     char *expanded = (options & PCRE2_UTF) ? NULL : pcre2_expand_xbrace(pattern, pat_len, &exp_len);
     const char *prop_in = expanded ? expanded : pattern;
@@ -15808,7 +15877,64 @@ static pcre2_code *regex_cache_compile(const char *pattern, uint32_t options) {
     return regex_cache_compile_len(pattern, pattern ? strlen(pattern) : 0, options);
 }
 
+/* Compiled patterns of qr// objects, by object: `$s =~ $re` then needs no
+ * hash of the pattern text and no cache probe. Per thread, direct-mapped by
+ * the object's address; a slot owns its text copy and its compiled patterns
+ * (byte mode and UTF mode). A hit is the same object with the same text:
+ * the text is compared, so an object changed in place (tr///) or another
+ * object at a reused address is simply compiled again. */
+#define QR_SLOTS 64
+typedef struct {
+    StradaValue *sv;
+    char *text;
+    size_t len;
+    pcre2_code *re[2];
+} StradaQrSlot;
+static STRADA_TLS StradaQrSlot qr_slots[QR_SLOTS];
+
+static void qr_slots_cleanup(void) {
+    for (int i = 0; i < QR_SLOTS; i++) {
+        StradaQrSlot *q = &qr_slots[i];
+        if (q->re[0]) pcre2_code_free(q->re[0]);
+        if (q->re[1]) pcre2_code_free(q->re[1]);
+        free(q->text);
+        q->sv = NULL; q->text = NULL; q->len = 0; q->re[0] = q->re[1] = NULL;
+    }
+}
+
+/* The compiled pattern of a qr// object for the current subject mode, or
+ * NULL when sv is not such an object (or its text does not compile). */
+static pcre2_code *qr_code_for(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_STR || !sv->meta || !sv->value.pv) return NULL;
+    const char *bp = sv->meta->blessed_package;
+    if (!bp || bp[0] != 'R' || strcmp(bp, "Regexp") != 0) return NULL;
+    size_t len = STRADA_STR_BYTELEN(sv);
+    StradaQrSlot *q = &qr_slots[((uintptr_t)sv >> 4) & (QR_SLOTS - 1)];
+    int u = strada_regex_subject_utf8 ? 1 : 0;
+    if (!(q->sv == sv && q->len == len && q->text && memcmp(q->text, sv->value.pv, len) == 0)) {
+        if (q->re[0]) pcre2_code_free(q->re[0]);
+        if (q->re[1]) pcre2_code_free(q->re[1]);
+        free(q->text);
+        q->re[0] = q->re[1] = NULL;
+        q->sv = NULL;
+        q->len = 0;
+        q->text = malloc(len + 1);
+        if (!q->text) return NULL;
+        memcpy(q->text, sv->value.pv, len);
+        q->text[len] = '\0';
+        q->len = len;
+        q->sv = sv;
+    }
+    if (!q->re[u]) {
+        int errcode = 0;
+        PCRE2_SIZE erroffset = 0;
+        q->re[u] = strada_pcre2_compile_perl(q->text, q->len, u ? (PCRE2_UTF | PCRE2_UCP) : 0, &errcode, &erroffset);
+    }
+    return q->re[u];
+}
+
 static void regex_cache_cleanup(void) {
+    qr_slots_cleanup();
     for (int i = 0; i < REGEX_CACHE_SIZE; i++) {
         if (regex_cache[i].pattern) {
             free(regex_cache[i].pattern);
@@ -16157,11 +16283,7 @@ int strada_regex_match_global(const char *str, const char *pattern, const char *
     return 0;
 }
 
-int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags) {
-    uint32_t options = pcre2_get_options(flags);
-
-    pcre2_code *re = regex_cache_compile(pattern, options);
-
+static int regex_match_capture_re(const char *str, pcre2_code *re) {
     /* Register cleanup handler on first use */
     pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
 
@@ -16206,6 +16328,20 @@ int strada_regex_match_with_capture(const char *str, const char *pattern, const 
     /* re is owned by the cache — do NOT free */
 
     return (rc >= 0) ? 1 : 0;
+}
+
+int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags) {
+    uint32_t options = pcre2_get_options(flags);
+    return regex_match_capture_re(str, regex_cache_compile(pattern, options));
+}
+
+/* `$s =~ $pattern` where the pattern is a value: a qr// object is matched
+ * with its own compiled pattern (qr_code_for); anything else by its text,
+ * as strada_regex_match_with_capture does. */
+int strada_regex_match_with_capture_psv(const char *str, StradaValue *pat_sv, const char *pattern) {
+    pcre2_code *re = qr_code_for(pat_sv);
+    if (!re) re = regex_cache_compile(pattern, 0);
+    return regex_match_capture_re(str, re);
 }
 
 /* Public accessors for @- and @+ — return fresh array copies */
@@ -17692,6 +17828,11 @@ StradaValue* strada_match_starts(void) {
 StradaValue* strada_match_ends(void) {
     if (last_match_ends) return strada_array_copy(last_match_ends);
     return strada_new_array();
+}
+
+int strada_regex_match_with_capture_psv(const char *str, StradaValue *pat_sv, const char *pattern) {
+    (void)pat_sv;
+    return strada_regex_match_with_capture(str, pattern, NULL);
 }
 
 int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags) {

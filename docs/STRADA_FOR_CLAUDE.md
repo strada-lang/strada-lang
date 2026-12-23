@@ -932,7 +932,10 @@ $str =~ y/abc/xyz/;                  # y/// is the same as tr///
 
 `qr/PATTERN/FLAGS` makes a regex object: a value to store, pass and reuse.
 The pattern is compiled when `qr` runs, and one that does not compile
-throws there ("Invalid regular expression in qr//: ...").
+throws there ("Invalid regular expression in qr//: ..."). Matching against the
+object (`$s =~ $re`) uses its compiled pattern directly and, in compiled programs,
+costs about what a literal `/PATTERN/` does (in strada-interp the pattern is
+still found by its text).
 
 ```strada
 my $word = qr/\b\w+\b/;

@@ -65,6 +65,8 @@ our int $CHECK_CLEANUP_WARN = 0; # --check-cleanup=warn
 our int $CHECK_CLEANUP = 0;   # --check-cleanup / STRADA_CHECK_CLEANUP=1
 our int $NO_LTO = 0;
 our int $NO_PCH = 0;
+our int $DEPS = 0;          # --deps: write a make dependency file
+our str $DEPS_FILE = "";    # --deps=FILE
 our int $REPL_MODE = 0;
 our str $SCRIPT_FILE = "";
 our int $DOC_MODE = 0;
@@ -560,6 +562,8 @@ func parse_args(array @av) void {
         elsif ($a eq "--full-profile") { $FULL_PROFILE = 1; $i = $i + 1; }
         elsif ($a eq "-fno-lto" || $a eq "--no-lto") { $NO_LTO = 1; $i = $i + 1; }
         elsif ($a eq "--no-pch") { $NO_PCH = 1; $i = $i + 1; }
+        elsif ($a eq "--deps") { $DEPS = 1; $i = $i + 1; }
+        elsif (length($a) > 7 && substr($a, 0, 7) eq "--deps=") { $DEPS = 1; $DEPS_FILE = substr($a, 7); $i = $i + 1; }
         elsif ($a eq "--no-stack-trace") { $NO_STACK_TRACE = 1; $i = $i + 1; }
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
         elsif ($a eq "--gil-polls") { $GIL_POLLS = 1; $i = $i + 1; }
@@ -644,6 +648,9 @@ func usage() void {
     say("  -O LEVEL            0,1,2,3,s,fast  [default: 2; -O2+ enables LTO]");
     say("  --no-lto, -fno-lto  Disable link-time optimization");
     say("  --no-pch            Do not use a precompiled runtime header");
+    say("  --deps[=FILE]       Write a make dependency file: the output depends on the");
+    say("                      input and on every module source the compile resolved");
+    say("                      (default FILE: the output with its extension replaced by .d)");
     say("  --tcc               Compile with tcc (fast, unoptimized), link with the C compiler");
     say("");
     say("Modules & artifacts:");
@@ -1704,6 +1711,13 @@ func main() int {
         core::setenv("STRADA_DEPS_OUT", $deps_file);
         @CLEANUP = (@CLEANUP, $deps_file);
     }
+    if ($DEPS == 1 && length($deps_file) == 0) {
+        # the compiler lists every module source it resolves (the list the
+        # module cache warmer reads)
+        $deps_file = mkdtemp_tracked("/tmp/strada_deps_XXXXXX") . "/deps";
+        core::setenv("STRADA_DEPS_OUT", $deps_file);
+        @CLEANUP = (@CLEANUP, $deps_file);
+    }
 
     info("Compiling " . $actual_input . " -> " . $cfile);
     $ACTIVE_SHARD_DIR = "";
@@ -1945,6 +1959,11 @@ func main() int {
     do_link($cfile, $output, \@gcc_flags, \@include_flags, \@link_flags, \@extra_files, $skip_runtime);
 
     if ($VERBOSE == 1) { say($GREEN . "Created:" . $NC . " " . $output); }
+
+    # ---- make dependency file ----
+    if ($DEPS == 1) {
+        write_deps_file($deps_file, $output, $input);
+    }
 
     # ---- Module-cache warmer ----
     if ($MODULE_CACHE == 1 && length($deps_file) > 0 && (-f $deps_file)) {
@@ -2634,6 +2653,82 @@ func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_
 # ---------------------------------------------------------------------------
 # Module-cache warmer
 # ---------------------------------------------------------------------------
+
+# A path as make reads it in a rule
+func make_escape(str $path) str {
+    my scalar $sb = sb::new();
+    my int $n = length($path);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($path, $i, 1);
+        if ($c eq " " || $c eq "#" || $c eq ":" || $c eq "\\") {
+            sb::append($sb, "\\" . $c);
+        } elsif ($c eq "$") {
+            sb::append($sb, "$$");
+        } else {
+            sb::append($sb, $c);
+        }
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+# --deps: OUTPUT depends on INPUT and on the source of every module the
+# compile resolved with `use`, directly or through another module, whether
+# it read the module's source, its object or its cached interface. Each
+# module source also gets an empty rule, so that make does not stop when
+# one is removed. Written under another name and renamed.
+func write_deps_file(str $deps_list, str $output, str $input) void {
+    my str $dfile = $DEPS_FILE;
+    if (length($dfile) == 0) {
+        $dfile = $output;
+        my int $slash = rindex($dfile, "/");
+        my int $dot = rindex($dfile, ".");
+        if ($dot > $slash + 1) { $dfile = substr($dfile, 0, $dot); }
+        $dfile = $dfile . ".d";
+    }
+    my array @deps = ();
+    my hash %seen = ();
+    $seen{$input} = 1;
+    if (length($deps_list) > 0 && (-f $deps_list)) {
+        my array @lines = split("\n", core::slurp($deps_list));
+        my int $i = 0;
+        while ($i < size(@lines)) {
+            my str $l = trim($lines[$i]);
+            $i = $i + 1;
+            if (length($l) == 0 || substr($l, 0, 1) eq "#") { next; }
+            if (exists($seen{$l})) { next; }
+            $seen{$l} = 1;
+            @deps = (@deps, $l);
+        }
+    }
+    my str $text = make_escape($output) . ": " . make_escape($input);
+    my int $j = 0;
+    while ($j < size(@deps)) {
+        $text = $text . " \\\n  " . make_escape($deps[$j]);
+        $j = $j + 1;
+    }
+    $text = $text . "\n";
+    $j = 0;
+    while ($j < size(@deps)) {
+        $text = $text . make_escape($deps[$j]) . ":\n";
+        $j = $j + 1;
+    }
+    my int $dslash = rindex($dfile, "/");
+    if ($dslash > 0) {
+        my str $ddir = substr($dfile, 0, $dslash);
+        if (!(-d $ddir)) {
+            my array @mk = ("mkdir", "-p", $ddir);
+            run_argv(@mk);
+        }
+    }
+    my str $tmp = tmp_pending($dfile . "." . core::getpid() . ".tmp");
+    core::spew($tmp, $text);
+    if (core::rename($tmp, $dfile) != 0) {
+        core::unlink($tmp);
+        warn("strada: cannot write " . $dfile);
+    }
+}
 
 func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
     my str $depscontent = core::slurp($deps_file);

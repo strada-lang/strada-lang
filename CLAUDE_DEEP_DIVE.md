@@ -406,6 +406,17 @@ node type of its own.
 | Runtime | `strada_qr_text` (text + one compile + cache), `strada_qr_new` (a `STRADA_STR` blessed "Regexp"; the UTF-8 flag of the pattern carries over). POSIX fallback versions after the second `strada_regex_compile`. |
 | VM | `BUILTIN_QR_NEW` -> `vm_qr_new` (noinline, outside `vm_exec_builtin`'s frame); `VM_STR_REGEX` in `VMObjHeader.d_flags` of the string; `g_vm_regexp_cls` (the interned "Regexp", set before the first marked string exists) |
 
+Matching (runtime, PCRE2 section): `qr_whole_wrapper` (inside
+`strada_pcre2_compile_perl`) strips a whole-pattern wrapper into compile
+options; `qr_slots` / `qr_code_for` keep an object's compiled patterns by
+object address per thread (`qr_slots_cleanup` runs from
+`regex_cache_cleanup`); `strada_regex_match_with_capture_psv` is what
+`gen_binop_node_op_match` emits for a pattern held in a value, and
+`regex_match_capture_re` is the shared part after the pattern is compiled.
+A slot's compiled pattern is freed when the slot is reused: nothing may keep
+a `pcre2_code *` of a match beyond the call (named groups are built eagerly
+for that reason, as with the text cache).
+
 Rules for later changes: a VM path that returns one of its string operands
 unchanged where compiled code makes a new string must copy a marked string
 (`OP_CONCAT` does); a path that copies a string by content and should keep

@@ -2270,6 +2270,58 @@ $str =~ s/(\d+)/uc($1)/eg;          # /e eval replacement
 $str =~ tr/a-z/A-Z/;                # Transliteration (tr///, y///)
 ```
 
+**Build: dependency files and cheaper module compiles (2026-12-23, the
+user's request)**.
+- **`strada --deps[=FILE]`** writes a make dependency file: the output
+  depends on the input and on the source of EVERY module the compile
+  resolved (the list stradac already wrote for the cache warmer,
+  `STRADA_DEPS_OUT`: a module is recorded in `resolve_use_module` before it
+  is taken from source, object or interface, and an object's `use:` lines
+  are resolved too, so modules reached only through another module are
+  there). Each module source also gets an empty rule. Default FILE: the
+  output with its extension replaced by `.d`; the directory is made.
+  `write_deps_file` in tools/strada-driver.strada. Not listed: `#include`d
+  files. This is the sound rule and a costly one: in evilcrm, touching one
+  widely used module rebuilds 44 of 47 objects (5 with only the modules a
+  file names). A list of interfaces instead of sources would be cheaper and
+  is NOT sound today: a consumer that read a module from source knows
+  body-derived facts the interface text does not carry (`ret_never_list`,
+  read-only slurpy parameters). evilcrm's Makefile includes the files by
+  default and has `make DEPS_MODE=direct` for the old behaviour. Test:
+  `t/separate_compile_test/run.sh` T34.
+- **Compiler time per module**: one evilcrm module that uses 40-odd others,
+  684.3M -> 560.9M instructions (-18%), its generated C 234 KB -> 142 KB.
+  (1) `fn_ctor_own_class` walked every function body of the unit, twice,
+  looking for `bless` (23% of the compile): the parser now counts `bless`
+  calls (`bless_seen` in the shared record) and stamps each function
+  (`bless_known`, `has_bless`), a body without one is not walked, and the
+  answer is kept on the node. (2) **Imported function records are built on
+  demand**: `do_import_object_meta` reads a module object's or interface's
+  metadata with `parse_export_metadata_f(..., 1)`, which keeps a `func:`
+  line as text unless its record is certainly needed (no original name, a
+  `__` helper such as `NAME__dflt0`, or `new` / `import` / `DESTROY` /
+  `AUTOLOAD`); `materialize_deferred_imports`, at the end of `parse_program`
+  and after command-line libraries, builds the records whose function name
+  or C name occurs as a word in the TOKENS of the compile
+  (`collect_token_words`: the main file's and every source module's token
+  list, so text brought in by `#include` counts, and so
+  do strings, patterns, qw lists and `__C__` blocks). A record that is not
+  built costs no parse, no registration in Semantic or the code generator
+  and no `extern` line in the C (1732 -> 434 for that module). The scan
+  only decides what is built EARLY: when a call names a function Semantic
+  does not know, `sem_deferred_register` asks `deferred_import_fetch`
+  (an index of the deferred C names, made on the first miss) and builds
+  the record then. That matters because a missing record is not an error
+  in a `-M` unit: the call would compile as a call to an undeclared host
+  function, without variadic packing, defaults or the return type.
+  `import_lib` and `import_archive` units are read whole, as before.
+  Checked: the C of all 47 evilcrm modules and its entry library is
+  identical to the previous compiler's apart from declarations, both with
+  the word scan and with a test build that deferred every record (only the
+  on-demand path); evilcrm's check passes (725). Test: T35.
+- Seen in the profile and left: `fn_wants_tmps_mark` /
+  `ast_has_expr_stmt_block` walk each function body again (14%).
+
 **Language additions (2026-12-23, second batch; the user's request)**. All
 in the shared front end unless noted, so both backends have them. Tests in
 `t/bugfix_tests/`: `qualified_package_variables`, `bare_list_operators`,
@@ -2378,15 +2430,29 @@ i m s x n; any other letter is a lexer error.
 - **Runtime.** `strada_qr_text` (shared by both backends) builds the text,
   compiles it once (a pattern that does not compile throws "Invalid regular
   expression in qr//: MESSAGE in /PATTERN/", PCRE2's message) and leaves the
-  compiled pattern in the per-thread pattern cache. A match then finds it
-  there by its text, as every pattern is found: the object does NOT hold a
-  compiled handle. Measured (callgrind, 200,000 matches of one pattern,
-  `-O2`): literal `/re/` 346.9M instructions, a plain string pattern 368.3M,
-  a regex object 393.5M (the `(?^:...)` group and the longer text to hash);
-  VM 384.6M / 434.9M / 465.9M. So `qr//` buys a first-class pattern value
-  and early errors, not speed; a handle in the object is a possible
-  follow-up (not done). Without PCRE2 the text is the pattern itself and a
-  flag is an error.
+  compiled pattern in the per-thread pattern cache. Without PCRE2 the text
+  is the pattern itself and a flag is an error.
+- **Compiled form of the object (same day, second change).** Two parts.
+  (1) `strada_pcre2_compile_perl` compiles a pattern that is exactly one
+  wrapper, `(?^FLAGS:PATTERN)`, as PATTERN with FLAGS as options
+  (`qr_whole_wrapper`; the outer i m s x n options are dropped, as `(?^`
+  resets them). The wrapper group cost 84 instructions per match. Refused
+  when the last `)` might not be the wrapper's: `\Q`, `(?#`, an x-mode `#`,
+  or the group closing early (`(?^:a)|(?^:b)`). Both backends and every
+  pattern path get this. (2) Compiled code: `$s =~ $re` / `!~` with the
+  pattern in a value calls `strada_regex_match_with_capture_psv(subject,
+  VALUE, text)`; `qr_code_for` finds the object's compiled pattern in a
+  per-thread table of 64 slots keyed by the object's address (a slot owns a
+  copy of the text and one compiled pattern per subject mode, byte and
+  UTF; a hit compares the text, so an object changed in place or another
+  object at a reused address is compiled again; freed with the thread's
+  pattern cache). No hash of the text, no cache probe. A value that is not
+  a regex object takes the text path as before. Measured (callgrind,
+  200,000 matches of one pattern, `-O2`): literal `/re/` 346.9M
+  instructions, string pattern 369.1M, regex object 350.9M (it was 393.5M);
+  VM 384.7M / 435.0M / 449.2M (it was 465.9M: the VM gets part 1 only and
+  still finds the pattern by its text). `/$re/`, `s/$re/../` and
+  `split($re, ..)` get part 1 and the text cache.
 - **Differences from Perl.** `tr///` on a variable holding a regex object
   changes the text and leaves `ref()` at "Regexp", and `chomp` makes it a
   plain string (Perl: plain after `tr`, unchanged by a `chomp` that removes

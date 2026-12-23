@@ -37,5 +37,33 @@ func main() int {
     say(Data::Dumper::Dumper(qr/a\/b+/i, [qr/x/], qr/a # c/x, { r => qr/^\s*$/m }));
     my $cl = clone([qr/q/, "s"]); say(kind($cl->[0]) . " " . $cl->[0] . " " . kind($cl->[1]));
     say((qr/x/ ? "true" : "false") . " " . (qr/a/ eq qr/a/ ? "same text" : "different") . " " . (qr/a/i eq qr/a/ ? "same text" : "different"));
+    # the object's own compiled pattern (compiled without its wrapper group)
+    my str $two = "(?^:a)|(?^:b)";
+    my $plain = qr/abc/; my $ci = qr/abc/i;
+    say(("b" =~ $two ? 1 : 0) . ("xa" =~ /^x$two$/ ? 1 : 0) . ("a)" =~ qr/a\)/ ? 1 : 0) . ("()" =~ qr/^[)(]+$/ ? 1 : 0)
+        . ("a" =~ qr/a # has ) in a comment/x ? 1 : 0) . ("x" =~ qr/(?#c)x/ ? 1 : 0) . ("a)(" =~ qr/\Qa)(\E/ ? 1 : 0)
+        . ("ABC" =~ $ci ? 1 : 0) . ("ABC" =~ $plain ? 1 : 0) . ("ABC" =~ /$plain/i ? 1 : 0) . ("ABC" =~ /^${plain}$/i ? 1 : 0) . ("ABC" =~ /$ci/ ? 1 : 0)
+        . ("abc" !~ $plain ? 1 : 0) . ("abd" !~ $plain ? 1 : 0));
+    my $caps = qr/(a)|(b)/; my $nocap = qr/(a)(b)/n;
+    my str $cap_out = "";
+    if ("b" =~ $caps) { $cap_out = (defined($1) ? "1" : "u") . (defined($2) ? $2 : "u"); }
+    if ("ab" =~ $nocap) { $cap_out = $cap_out . " n:" . (defined($1) ? "set" : "none"); }
+    my $mut = qr/abc/; $mut =~ tr/b/x/;
+    my int $own = 0;
+    my array @many = map { qr/^v$_$/ } (1..150);
+    my int $round = 0;
+    while ($round < 2) {
+        my int $mi = 0;
+        while ($mi < 150) {
+            if (("v" . ($mi + 1)) =~ $many[$mi]) { $own = $own + 1; }
+            if (("v" . ($mi + 2)) =~ $many[$mi]) { $own = $own + 1000; }
+            $mi = $mi + 1;
+        }
+        $round = $round + 1;
+    }
+    my str $wide = "caf\x{e9} \x{263a}";
+    my $acc = qr/\x{e9} /; my $w = qr/^\w+/;
+    say($cap_out . " " . ("axc" =~ $mut ? 1 : 0) . ("abc" =~ $mut ? 1 : 0) . " " . $own . " " . ($wide =~ $acc ? 1 : 0) . ("plain e" =~ $acc ? 1 : 0)
+        . ($wide =~ $w ? 1 : 0) . ("ascii" =~ $w ? 1 : 0) . ($wide =~ $w ? 1 : 0));
     return 0;
 }

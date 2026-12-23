@@ -9,4 +9,6 @@ $VAR1 = qr/a\/b+/i;$VAR2 = [qr/x/];$VAR3 = qr/a # c
 /x;$VAR4 = {'r' => qr/^\s*$/m};
 Regexp (?^:q) plain
 true same text different
+11111111000101
+ub n:none 10 300 10111
 --- stderr ---

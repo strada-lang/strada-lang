@@ -4462,7 +4462,7 @@ func gen_binop_node_op_match(scalar $cg, scalar $expr, str $op) void {
     if ($re_push == 1) { emit($cg, "strada_cleanup_push(__re_lsv); "); }
     emit($cg, "StradaValue *__re_rsv = strada_to_str_sv(__re_rv); ");
     if ($re_push == 1) { emit($cg, "strada_cleanup_push(__re_rsv); "); }
-    emit($cg, "strada_regex_set_subject_for_sv(__re_lsv); int __re_m = " . $re_neg . "strada_regex_match_with_capture((__re_lsv && __re_lsv->value.pv) ? __re_lsv->value.pv : \"\", (__re_rsv && __re_rsv->value.pv) ? __re_rsv->value.pv : \"\", NULL); strada_regex_clear_subject_len(); ");
+    emit($cg, "strada_regex_set_subject_for_sv(__re_lsv); int __re_m = " . $re_neg . "strada_regex_match_with_capture_psv((__re_lsv && __re_lsv->value.pv) ? __re_lsv->value.pv : \"\", __re_rv, (__re_rsv && __re_rsv->value.pv) ? __re_rsv->value.pv : \"\"); strada_regex_clear_subject_len(); ");
     if ($re_push == 1) {
         emit($cg, "strada_cleanup_pop_decref(__re_rsv); strada_cleanup_pop_decref(__re_lsv); ");
     } else {

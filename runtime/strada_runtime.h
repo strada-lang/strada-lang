@@ -2351,6 +2351,8 @@ char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf
                      size_t *out_len, char *err, size_t errsz);
 int strada_regex_match(const char *str, const char *pattern);
 int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags);
+/* the same for a pattern held in a value: a qr// object uses its own compiled pattern */
+int strada_regex_match_with_capture_psv(const char *str, StradaValue *pat_sv, const char *pattern);
 
 /* Tell the regex matchers the subject's byte length up front. Without this
  * they fall back to strlen(str), which silently truncates strings containing

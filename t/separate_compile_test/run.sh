@@ -979,6 +979,113 @@ done
 [ $t33_ok -eq 1 ] && pass "a module compile stopped by a signal leaves no temporary object" || fail "a module compile stopped by a signal leaves no temporary object" "$t33_why"
 cd "$WORK/proj"
 
+# --- T34: --deps writes a make dependency file with every module source the
+# compile resolved: the ones the file names with `use` and the ones those
+# use in turn, whether read from source, from an object or from a cached
+# interface. make then rebuilds an object when a module two steps away
+# changes.
+mkdir -p "$WORK/t34/sub dir" && cd "$WORK/t34"
+export STRADA_MODULE_CACHE_DIR="$WORK/t34cache"
+printf 'package Leaf;\nfunc v() int { return 1; }\n' > "sub dir/Leaf.strada"
+printf 'package Mid;\nuse lib "sub dir";\nuse Leaf;\nfunc v() int { return Leaf::v() + 10; }\n' > Mid.strada
+printf 'package Top;\nuse lib ".";\nuse lib "sub dir";\nuse Mid;\nfunc v() int { return Mid::v() + 100; }\n' > Top.strada
+printf 'use lib ".";\nuse lib "sub dir";\nuse Top;\nfunc main() int { say(Top::v()); return 0; }\n' > main.strada
+t34_ok=1; t34_why=""
+t34_has() { grep -qF -- "$2" "$1" || { t34_ok=0; t34_why="$t34_why; $3"; }; }
+# from source (no objects yet), default file name
+"$STRADA" -O0 -M --deps Top.strada >"$WORK/t34.log" 2>&1 || { t34_ok=0; t34_why="$t34_why; compile failed"; }
+[ -f Top.d ] || { t34_ok=0; t34_why="$t34_why; no Top.d"; }
+t34_has Top.d 'Top.o: Top.strada' "rule line"
+t34_has Top.d 'Mid.strada' "direct module (source)"
+t34_has Top.d 'sub\ dir/Leaf.strada' "module two steps away, path with a space escaped"
+t34_has Top.d 'Leaf.strada:' "empty rule for a module source"
+# against objects, into a named file
+(cd "sub dir" && "$STRADA" -O0 -M Leaf.strada) >>"$WORK/t34.log" 2>&1
+"$STRADA" -O0 -M Mid.strada >>"$WORK/t34.log" 2>&1
+rm -f Top.o Top.d
+"$STRADA" -O0 -M --deps=deps/top.mk Top.strada >>"$WORK/t34.log" 2>&1
+[ -f deps/top.mk ] || { t34_ok=0; t34_why="$t34_why; no named file (its directory is made when missing)"; }
+[ ! -e Top.d ] || { t34_ok=0; t34_why="$t34_why; default file written beside a named one"; }
+t34_has deps/top.mk 'Mid.strada' "direct module (object)"
+t34_has deps/top.mk 'Leaf.strada' "module two steps away (object)"
+# a program, and make driven by the file
+"$STRADA" -O0 --deps main.strada -o prog >>"$WORK/t34.log" 2>&1
+t34_has prog.d 'prog: main.strada' "program rule"
+t34_has prog.d 'Leaf.strada' "program: module two steps away"
+[ "$(./prog 2>&1)" = "111" ] || { t34_ok=0; t34_why="$t34_why; program output"; }
+cat > Makefile <<T34_MK
+Top.o: Top.strada
+	"$STRADA" -O0 -M --deps Top.strada
+-include Top.d
+T34_MK
+"$STRADA" -O0 -M --deps Top.strada >>"$WORK/t34.log" 2>&1
+make -q Top.o 2>/dev/null || { t34_ok=0; t34_why="$t34_why; not up to date after a build"; }
+sleep 1; touch "sub dir/Leaf.strada"
+make -q Top.o 2>/dev/null && { t34_ok=0; t34_why="$t34_why; a change two modules away did not make the object stale"; }
+rm -f "sub dir/Leaf.strada"
+make -n Top.o >/dev/null 2>&1 || { t34_ok=0; t34_why="$t34_why; make stops when a module source is removed"; }
+unset STRADA_MODULE_CACHE_DIR
+[ $t34_ok -eq 1 ] && pass "--deps lists every module source the compile resolved" || fail "--deps lists every module source the compile resolved" "$t34_why $(grep -m2 -i 'error' "$WORK/t34.log")"
+cd "$WORK/proj"
+
+# --- T35: function records of a module object are built on demand. Calls
+# that need the record (variadic packing, a default parameter, a declared
+# return type) must compile the same against the object as from source,
+# also when the name reaches the compile through a file a module includes.
+mkdir -p "$WORK/t35" && cd "$WORK/t35"
+export STRADA_MODULE_CACHE_DIR="$WORK/t35cache"
+cat > Lz.strada <<'T35_EOF'
+package Lz;
+func total(int ...@n) int { my int $s = 0; foreach my $v (@n) { $s = $s + $v; } return $s; }
+func greet(str $who, str $how = "hello") str { return $how . " " . $who; }
+func pair() array { my array @p = ("x", "y"); return @p; }
+func count_of(int $n) int { return $n * 2; }
+func via_include(int $a, int $b = 5) int { return $a + $b; }
+func unused_one() int { return 1; }
+T35_EOF
+printf 'func inc_call() int { return Lz::via_include(1); }\n' > part.inc
+cat > Mid2.strada <<'T35_EOF'
+package Mid2;
+use lib ".";
+use Lz;
+#include "part.inc"
+func all() str {
+    my array @two = (4, 5);
+    my array @p = Lz::pair();
+    my scalar $n = Lz::pair();
+    return Lz::total(1, 2, 3) . " " . Lz::total(@two, 6) . " " . Lz::greet("a") . " " . Lz::greet("b", "hi")
+        . " " . scalar(@p) . " " . $n . " " . Lz::count_of(4) . " " . ::inc_call();
+}
+T35_EOF
+printf 'use lib ".";\nuse Mid2;\nuse Lz;\nfunc main() int { say(Mid2::all()); say(Lz::total(7, 8) . " " . Lz::greet("p")); return 0; }\n' > main.strada
+t35_want="6 15 hello a hi b 2 2 8 6
+15 hello p"
+t35_ok=1; t35_why=""
+# all from source
+"$STRADA" -O0 main.strada -o p_src >"$WORK/t35.log" 2>&1
+[ "$(./p_src 2>&1)" = "$t35_want" ] || { t35_ok=0; t35_why="from source: $(./p_src 2>&1 | head -2)"; }
+# Lz as an object, Mid2 compiled against it
+"$STRADA" -O0 -M Lz.strada >>"$WORK/t35.log" 2>&1
+"$STRADA" -O0 -M -c Mid2.strada >>"$WORK/t35.log" 2>&1 || { t35_ok=0; t35_why="$t35_why; Mid2 did not compile against the object"; }
+"$STRADA" -O0 main.strada -o p_obj >>"$WORK/t35.log" 2>&1
+[ "$(./p_obj 2>&1)" = "$t35_want" ] || { t35_ok=0; t35_why="$t35_why; against objects: $(./p_obj 2>&1 | head -2)"; }
+# a module read from source that uses the object (the object's records are
+# then asked for from inside a sub-program)
+rm -f Mid2.o
+"$STRADA" -O0 main.strada -o p_mix >>"$WORK/t35.log" 2>&1
+[ "$(./p_mix 2>&1)" = "$t35_want" ] || { t35_ok=0; t35_why="$t35_why; source module over an object: $(./p_mix 2>&1 | head -2)"; }
+# the record of a function nothing names is not built, the others are
+t35_c=$(ls Mid2*.c 2>/dev/null | head -1)
+if [ -n "$t35_c" ]; then
+    grep -q 'Lz_unused_one' "$t35_c" && { t35_ok=0; t35_why="$t35_why; a declaration for a function nothing names"; }
+    grep -q 'Lz_via_include' "$t35_c" || { t35_ok=0; t35_why="$t35_why; no record for the function named in an included file"; }
+else
+    t35_ok=0; t35_why="$t35_why; no generated C kept"
+fi
+unset STRADA_MODULE_CACHE_DIR
+[ $t35_ok -eq 1 ] && pass "imported function records built on demand" || fail "imported function records built on demand" "$t35_why $(grep -m2 -i 'error' "$WORK/t35.log")"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

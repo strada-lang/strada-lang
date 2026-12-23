@@ -1070,8 +1070,42 @@ func register_import_lib_functions(scalar $ctx, scalar $ast) void {
     }
 }
 
+# A call names a function Semantic does not know: when an imported unit has
+# it as a deferred record, build and register it. Returns the name it is
+# registered under, or "".
+func sem_deferred_register(scalar $ctx, str $lookup_name, str $all_us_name, str $name, int $colon_idx) str {
+    my scalar $prog = $ctx->{"deferred_prog"};
+    my scalar $fn_info = deferred_import_fetch($prog, $lookup_name);
+    if ($fn_info == 0 && $all_us_name ne $lookup_name) { $fn_info = deferred_import_fetch($prog, $all_us_name); }
+    if ($fn_info == 0 && $colon_idx < 0) {
+        # an unqualified call inside a package: PKG_name
+        my str $pkg = "" . $ctx->{"eval_package"};
+        if (length($pkg) == 0 && $ctx->{"current_func"}) { $pkg = "" . $ctx->{"current_func"}->{"package"}; }
+        if (length($pkg) == 0) { $pkg = "" . $ctx->{"cur_pkg"}; }
+        if (length($pkg) > 0 && $pkg ne "main") {
+            $fn_info = deferred_import_fetch($prog, sem_sanitize_pkg($pkg) . "_" . $name);
+        }
+    }
+    if ($fn_info == 0) { return ""; }
+    my str $reg = "" . $fn_info->{"name"};
+    if ($ctx->{"functions"}->{$reg} != 0) { return ""; }
+    my hash %info = ();
+    $info{"is_registered"} = 1;
+    $info{"return_type"} = $fn_info->{"return_type"};
+    $info{"param_count"} = $fn_info->{"param_count"};
+    $info{"params"} = $fn_info->{"params"};
+    $info{"is_extern"} = 0;
+    $info{"is_variadic"} = $fn_info->{"is_variadic"};
+    $info{"variadic_param_idx"} = $fn_info->{"variadic_param_idx"};
+    $info{"is_import_object"} = 1;
+    $info{"line"} = 0;
+    $ctx->{"functions"}->{$reg} = \%info;
+    return $reg;
+}
+
 # Register functions from import_object statements (static linking)
 func register_import_object_functions(scalar $ctx, scalar $ast) void {
+    if ($ast->{"hold_state"} && $ast->{"hold_state"}->{"deferred_units"}) { $ctx->{"deferred_prog"} = $ast; }
     my int $obj_count = $ast->{"import_object_count"};
     if ($obj_count == 0) {
         return;
@@ -2181,13 +2215,22 @@ func fn_ctor_own_class(scalar $fn) int {
     if (($fn->{"is_synthesized"} + 0) == 1) { return 1; }
     my scalar $body = $fn->{"body"};
     if (!$body) { return 0; }
+    # a body the parser saw no bless() call in cannot bless: no walk (the
+    # walk over every function of a unit was a fifth of a module compile).
+    # The answer is kept on the node for the next caller.
+    if (($fn->{"bless_known"} + 0) == 1 && ($fn->{"has_bless"} + 0) == 0) {
+        $fn->{"ctor_own_class"} = 0;
+        return 0;
+    }
     my str $pkg = "" . $fn->{"package"};
     my hash %st = ();
     $st{"bless"} = 0;
     $st{"bad"} = 0;
     ctor_bless_scan($body, $pkg, \%st, 0);
-    if ($st{"bless"} > 0 && $st{"bad"} == 0) { return 1; }
-    return 0;
+    my int $own = 0;
+    if ($st{"bless"} > 0 && $st{"bad"} == 0) { $own = 1; }
+    $fn->{"ctor_own_class"} = $own;
+    return $own;
 }
 
 func ctor_bless_scan(scalar $n, str $pkg, scalar $st, int $depth) void {
@@ -3522,6 +3565,16 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
     # Registered functions have is_registered = 1
     my scalar $fn_info = $ctx->{"functions"}->{$lookup_name};
     my int $is_reg = $fn_info->{"is_registered"};
+    if ($is_reg == 0 && $ctx->{"deferred_prog"}) {
+        # a function of an imported unit whose record was not built
+        # (Parser: materialize_deferred_imports): build it now
+        my str $df_name = sem_deferred_register($ctx, $lookup_name, $all_us_name, $name, $colon_idx);
+        if (length($df_name) > 0) {
+            $lookup_name = $df_name;
+            $fn_info = $ctx->{"functions"}->{$lookup_name};
+            $is_reg = 1;
+        }
+    }
     if ($is_reg == 0) {
         # Not found - try package-prefixed name if we're in a package
         if ($colon_idx < 0) {

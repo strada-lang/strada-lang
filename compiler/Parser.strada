@@ -103,6 +103,11 @@ func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
     my scalar $bi = parser_bi($parser);
     my str $name = "" . $call->{"name"};
+    # bless() calls are counted: parse_function stamps a function that has
+    # none, which cannot be a constructor (fn_ctor_own_class)
+    if ($name eq "bless") {
+        $bi->{"bless_seen"} = $bi->{"bless_seen"} + 1;
+    }
     # A bare builtin name is the builtin whatever the program defines: the
     # node says so (`bi_bare`; the VM then never looks for a function of
     # the program). `main::NAME` of such a name is noted: it goes back to
@@ -5764,6 +5769,7 @@ func is_c_keyword(str $name) int {
 }
 
 func parse_function(scalar $parser) scalar {
+    my int $bless_before = parser_bi($parser)->{"bless_seen"} + 0;
     my int $func_line = parser_current_line($parser);
     my str $func_file = "" . parser_current($parser)->{"file"};
     parser_expect_func($parser);
@@ -5972,6 +5978,10 @@ func parse_function(scalar $parser) scalar {
     # call to it can never yield a list, so callers need no check
     # (cg_ucall_kind, vm_ucall_kind).
     if ($ret_type == TYPE_SCALAR() && ($parser->{"fn_ret_list"} + 0) == 0) { $fn->{"ret_never_list"} = 1; }
+    # does the body (nested functions, ${...} and s///e code included)
+    # call bless() at all?
+    $fn->{"bless_known"} = 1;
+    if ((parser_bi($parser)->{"bless_seen"} + 0) != $bless_before) { $fn->{"has_bless"} = 1; }
     $parser->{"fn_ret_list"} = $outer_ret_list;
     if ($parser->{"c_ret_seen"}) { $fn->{"c_block_returns"} = 1; }
     $parser->{"c_ret_seen"} = $outer_c_ret;
@@ -6892,6 +6902,182 @@ func find_module_file(scalar $program, str $mod_name) str {
 }
 
 # Load and parse a module, merging its functions into the program
+# Every word ([A-Za-z_][A-Za-z0-9_]*) of a source text, into the program's
+# "src_words" set: code, strings, patterns and __C__ blocks alike. A
+# function of an imported unit that no source names by its own name or its
+# C name cannot be called from this compile (materialize_deferred_imports).
+func collect_source_words(scalar $program, str $source) void {
+    my scalar $words = $program->{"hold_state"}->{"src_words"};
+    if (!$words) {
+        my hash %w0 = ();
+        $words = \%w0;
+        $program->{"hold_state"}->{"src_words"} = $words;
+    }
+    my int $n = length($source);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = char_at($source, $i);
+        if (($c >= 97 && $c <= 122) || ($c >= 65 && $c <= 90) || $c == 95) {
+            my int $start = $i;
+            $i = $i + 1;
+            while ($i < $n) {
+                my int $d = char_at($source, $i);
+                if (($d >= 97 && $d <= 122) || ($d >= 65 && $d <= 90) || $d == 95 || ($d >= 48 && $d <= 57)) {
+                    $i = $i + 1;
+                } else {
+                    last;
+                }
+            }
+            $words->{substr($source, $start, $i - $start)} = 1;
+        } else {
+            $i = $i + 1;
+        }
+    }
+}
+
+# The words of a token list (what the lexer produced: after #include,
+# #define and -D substitution): identifiers, and the text of strings,
+# patterns, qw lists, heredocs and __C__ blocks.
+func collect_token_words(scalar $program, scalar $tokens) void {
+    my int $n = size($tokens);
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $tok = $tokens->[$i];
+        $i = $i + 1;
+        collect_words_of($program, $tok->{"value"});
+        if (exists($tok->{"pattern"})) { collect_words_of($program, $tok->{"pattern"}); }
+        if (exists($tok->{"replacement"})) { collect_words_of($program, $tok->{"replacement"}); }
+        if (exists($tok->{"search"})) { collect_words_of($program, $tok->{"search"}); }
+        if (exists($tok->{"replace"})) { collect_words_of($program, $tok->{"replace"}); }
+        if (exists($tok->{"parts"})) { collect_words_of($program, $tok->{"parts"}); }
+        if (exists($tok->{"vars"})) { collect_words_of($program, $tok->{"vars"}); }
+        if (exists($tok->{"words"})) { collect_words_of($program, $tok->{"words"}); }
+    }
+}
+
+func collect_words_of(scalar $program, scalar $v) void {
+    if (!defined($v)) { return; }
+    my str $rt = reftype($v);
+    if ($rt eq "ARRAY") {
+        my int $k = 0;
+        my int $kn = size($v);
+        while ($k < $kn) {
+            collect_words_of($program, $v->[$k]);
+            $k = $k + 1;
+        }
+        return;
+    }
+    if ($rt eq "HASH") {
+        my array @hk = keys(%{$v});
+        my int $j = 0;
+        while ($j < size(@hk)) {
+            collect_words_of($program, $v->{$hk[$j]});
+            $j = $j + 1;
+        }
+        return;
+    }
+    my str $text = "" . $v;
+    if (length($text) > 0) { collect_source_words($program, $text); }
+}
+
+# The record of one deferred function, by its C name, built on request:
+# Semantic asks when a call names a function it does not know, so a
+# function the word scan missed is still found (returns the record, or 0).
+func deferred_import_fetch(scalar $program, str $cname) scalar {
+    my scalar $dunits = $program->{"hold_state"}->{"deferred_units"};
+    if (!$dunits) { return 0; }
+    my scalar $idx = $program->{"hold_state"}->{"deferred_index"};
+    if (!$idx) {
+        my hash %ix0 = ();
+        my int $bu = 0;
+        while ($bu < size($dunits)) {
+            my scalar $bcn = $dunits->[$bu]->{"deferred_cname"};
+            my int $bi = 0;
+            my int $bn = size($bcn);
+            while ($bi < $bn) {
+                $ix0{"" . $bcn->[$bi]} = $bu . ":" . $bi;
+                $bi = $bi + 1;
+            }
+            $bu = $bu + 1;
+        }
+        $idx = \%ix0;
+        $program->{"hold_state"}->{"deferred_index"} = $idx;
+    }
+    if (!exists($idx->{$cname})) { return 0; }
+    my str $where = "" . $idx->{$cname};
+    my int $colon = index($where, ":");
+    my int $ui = substr($where, 0, $colon) + 0;
+    my scalar $unit = $dunits->[$ui];
+    my int $li = substr($where, $colon + 1, length($where) - $colon - 1) + 0;
+    my str $line = "" . $unit->{"deferred"}->[$li];
+    if (length($line) == 0) { return 0; }
+    my scalar $fn_info = parse_export_line($line);
+    if ($fn_info == 0) { return 0; }
+    $unit->{"deferred"}->[$li] = "";
+    $fn_info->{"ctor_own_class"} = 0;
+    my scalar $ownctor = $unit->{"ownctor_names"};
+    if ($ownctor && ($ownctor->{"" . $fn_info->{"name"}} + 0) == 1) { $fn_info->{"ctor_own_class"} = 1; }
+    push($unit->{"functions"}, $fn_info);
+    $unit->{"function_count"} = $unit->{"function_count"} + 1;
+    return $fn_info;
+}
+
+# Build the records of the deferred functions (parse_export_metadata_f) that
+# the sources name. Called when every source of the compile has been read;
+# calling it again after more units were imported is fine.
+func materialize_deferred_imports(scalar $parser, scalar $program) void {
+    my scalar $dunits = $program->{"hold_state"}->{"deferred_units"};
+    if (!$dunits) { return; }
+    if (size($dunits) == 0) { return; }
+    my int $all = 0;
+    if (($program->{"hold_state"}->{"root_words_done"} + 0) == 0) {
+        $program->{"hold_state"}->{"root_words_done"} = 1;
+        my scalar $root_tokens = $parser->{"tokens"};
+        if ($root_tokens && size($root_tokens) > 0) {
+            collect_token_words($program, $root_tokens);
+        } else {
+            $program->{"hold_state"}->{"deferred_all"} = 1;
+        }
+    }
+    if (($program->{"hold_state"}->{"deferred_all"} + 0) == 1) { $all = 1; }
+    my scalar $words = $program->{"hold_state"}->{"src_words"};
+    my int $ui = 0;
+    while ($ui < size($dunits)) {
+        my scalar $unit = $dunits->[$ui];
+        $ui = $ui + 1;
+        my scalar $lines = $unit->{"deferred"};
+        if (!$lines) { next; }
+        my scalar $bares = $unit->{"deferred_bare"};
+        my scalar $cnames = $unit->{"deferred_cname"};
+        my scalar $ownctor = $unit->{"ownctor_names"};
+        my scalar $ufuncs = $unit->{"functions"};
+        my int $ucount = $unit->{"function_count"} + 0;
+        my int $li = 0;
+        my int $ln = size($lines);
+        while ($li < $ln) {
+            my int $want = $all;
+            if (length("" . $lines->[$li]) == 0) { $li = $li + 1; next; }
+            if ($want == 0 && $words) {
+                if ($words->{"" . $bares->[$li]}) { $want = 1; }
+                elsif ($words->{"" . $cnames->[$li]}) { $want = 1; }
+            }
+            if ($want == 1) {
+                my scalar $fn_info = parse_export_line("" . $lines->[$li]);
+                if ($fn_info != 0) {
+                    $fn_info->{"ctor_own_class"} = 0;
+                    if ($ownctor && ($ownctor->{"" . $fn_info->{"name"}} + 0) == 1) { $fn_info->{"ctor_own_class"} = 1; }
+                    push($ufuncs, $fn_info);
+                    $ucount = $ucount + 1;
+                }
+                # (blanked, not removed: deferred_import_fetch's index is by position)
+                $lines->[$li] = "";
+            }
+            $li = $li + 1;
+        }
+        $unit->{"function_count"} = $ucount;
+    }
+}
+
 func load_module(scalar $program, str $mod_name, str $file_path) void {
     # Read the module source
     my str $source = slurp($file_path);
@@ -6902,6 +7088,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     # Lex the module with the program's -D defines so its #ifdef work
     my array @tokens_list = lex_tokenize_file_defs($source, $file_path, $program->{"pp_defines"});
     my scalar $tokens = \@tokens_list;
+    collect_token_words($program, $tokens);
 
     # Parse the module
     my scalar $mod_parser = parser_new($tokens);
@@ -8056,6 +8243,20 @@ func meta_lit_to_ast(str $dk, str $dv) scalar {
 }
 
 func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
+    return parse_export_metadata_f($lib_name, $so_path, $metadata, 0);
+}
+
+# $lazy 1 (a module object or interface the compile links or reads): a
+# function line is only kept as text ("deferred") unless the unit certainly
+# needs its record; materialize_deferred_imports builds the records of the
+# functions the sources name, once every source has been read. A module
+# that uses forty others names a small part of their functions, and each
+# record costs a parse here, a registration in Semantic and in the code
+# generator and a declaration in the generated C.
+func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $lazy) scalar {
+    my array @deferred = ();
+    my array @deferred_bare = ();
+    my array @deferred_cname = ();
     my hash %lib_info = ();
     $lib_info{"lib_name"} = $lib_name;
     $lib_info{"pkg_name"} = $lib_name;
@@ -8112,7 +8313,45 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
         my str $line = substr($metadata, $pos, $line_end - $pos);
         $pos = $line_end + 1;
 
-        if (length($line) > 0) {
+        my int $defer = 0;
+        if ($lazy == 1 && length($line) > 5 && substr($line, 0, 5) eq "func:") {
+            # func:NAME:ret:count:types:variadic:ORIGINAL.NAME:defaults
+            my int $llen = length($line);
+            my int $c1 = meta_sep_at($line, 5, $llen, ":");
+            my str $lz_name = substr($line, 5, $c1 - 5);
+            my int $cp = $c1;
+            my int $skip = 0;
+            while ($skip < 4 && $cp < $llen) {
+                $cp = meta_sep_at($line, $cp + 1, $llen, ":");
+                $skip = $skip + 1;
+            }
+            my str $lz_dot = "";
+            if ($cp < $llen) {
+                my int $c6 = meta_sep_at($line, $cp + 1, $llen, ":");
+                $lz_dot = substr($line, $cp + 1, $c6 - $cp - 1);
+            }
+            my int $ld = rindex($lz_dot, ".");
+            # kept at once: no original name (older metadata, package main),
+            # a compiler-made helper (NAME__dflt0, NAME__xbody), and the
+            # names the compiler itself asks for
+            if ($ld > 0 && index($lz_name, "__") < 0) {
+                my str $lz_bare = substr($lz_dot, $ld + 1, length($lz_dot) - $ld - 1);
+                if ($lz_bare ne "new" && $lz_bare ne "import" && $lz_bare ne "DESTROY" && $lz_bare ne "AUTOLOAD") {
+                    my str $lz_pkg = substr($lz_dot, 0, $ld);
+                    my int $lz_pd = index($lz_pkg, ".");
+                    while ($lz_pd >= 0) {
+                        $lz_pkg = substr($lz_pkg, 0, $lz_pd) . "::" . substr($lz_pkg, $lz_pd + 1, length($lz_pkg) - $lz_pd - 1);
+                        $lz_pd = index($lz_pkg, ".");
+                    }
+                    if ($lz_pkg ne "main") { $packages{$lz_pkg} = 1; }
+                    push(@deferred, $line);
+                    push(@deferred_bare, $lz_bare);
+                    push(@deferred_cname, $lz_name);
+                    $defer = 1;
+                }
+            }
+        }
+        if ($defer == 0 && length($line) > 0) {
             # Parse: func:name:return_type:param_count:param_types
             my scalar $fn_info = parse_export_line($line);
             if ($fn_info != 0) {
@@ -8287,6 +8526,12 @@ func parse_export_metadata(str $lib_name, str $so_path, str $metadata) scalar {
     }
     $lib_info{"functions"} = \@functions;
     $lib_info{"function_count"} = $fn_count;
+    if (size(@deferred) > 0) {
+        $lib_info{"deferred"} = \@deferred;
+        $lib_info{"deferred_bare"} = \@deferred_bare;
+        $lib_info{"deferred_cname"} = \@deferred_cname;
+        $lib_info{"ownctor_names"} = \%ownctor_set;
+    }
     $lib_info{"link_libs"} = \@link_libs_local;
     $lib_info{"use_deps"} = \@use_deps_local;
     $lib_info{"inherits"} = \@inherits_local;
@@ -9076,7 +9321,16 @@ func do_import_object_meta(scalar $parser, scalar $program, str $obj_file, str $
     }
 
     # Parse the metadata using the same function as import_lib
-    my scalar $obj_info = parse_export_metadata($obj_name, $o_path, $metadata);
+    my scalar $obj_info = parse_export_metadata_f($obj_name, $o_path, $metadata, 1);
+    if ($obj_info->{"deferred"}) {
+        my scalar $dunits = $program->{"hold_state"}->{"deferred_units"};
+        if (!$dunits) {
+            my array @du0 = ();
+            $dunits = \@du0;
+            $program->{"hold_state"}->{"deferred_units"} = $dunits;
+        }
+        push($dunits, $obj_info);
+    }
     note_artifact_hold($program, $obj_info, $o_path);
 
     # Add o_path to the result (parse_export_metadata sets so_path, but we need o_path)
@@ -10375,6 +10629,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     # attributes of base classes in modules read after it, as it does
     # when its own module is compiled.
     flush_late_constructors($program);
+    materialize_deferred_imports($parser, $program);
     main_qualified_fix($parser, $program);
 
 
@@ -10531,6 +10786,7 @@ func parse_with_imports_mo(scalar $tokens, str $filename, scalar $lib_paths, sca
         }
         # a library's `use:` lines may have read modules from source
         flush_late_constructors($program);
+        materialize_deferred_imports($parser, $program);
         if ($imp_lib_count > 0) {
             my scalar $mpkgs = $program->{"main_packages"};
             if (defined($mpkgs) && size(@{$mpkgs}) > 0) {
