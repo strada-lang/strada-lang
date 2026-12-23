@@ -587,6 +587,7 @@ module.exports = grammar({
       $.qw_list,
       $.heredoc,
       $.regex_m,
+      $.regex_qr,
       $.regex,
       $.substitution,
       $.transliteration,
@@ -765,6 +766,18 @@ module.exports = grammar({
       seq('m', '!', /([^!\\\n]|\\.)*/, '!', /[gimsx]*/),
       seq('m', '|', /([^|\\\n]|\\.)*/, '|', /[gimsx]*/),
       seq('m', '#', /([^#\\\n]|\\.)*/, '#', /[gimsx]*/),
+    )),
+
+    // qr/pattern/flags: a regex object
+    regex_qr: $ => token(choice(
+      seq('qr', '/', /([^\/\\\n]|\\.)*/, '/', /[imsxn]*/),
+      seq('qr', '{', /([^{}\\]|\\.)*/, '}', /[imsxn]*/),
+      seq('qr', '(', /([^()\\]|\\.)*/, ')', /[imsxn]*/),
+      seq('qr', '[', /([^\[\]\\]|\\.)*/, ']', /[imsxn]*/),
+      seq('qr', '<', /([^<>\\]|\\.)*/, '>', /[imsxn]*/),
+      seq('qr', '!', /([^!\\\n]|\\.)*/, '!', /[imsxn]*/),
+      seq('qr', '|', /([^|\\\n]|\\.)*/, '|', /[imsxn]*/),
+      seq('qr', '#', /([^#\\\n]|\\.)*/, '#', /[imsxn]*/),
     )),
 
     // First char excludes '*' so '/*' always lexes as a block comment.

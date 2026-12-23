@@ -16,6 +16,7 @@
 (interpolation) @variable
 (regex) @string.regexp
 (regex_m) @string.regexp
+(regex_qr) @string.regexp
 (substitution) @string.regexp
 (transliteration) @string.regexp
 (diamond) @string.special

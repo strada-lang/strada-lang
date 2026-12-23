@@ -4,7 +4,8 @@
 # File::Basename, File::Temp, File::Spec (+ ::Functions), Cwd, File::Path,
 # File::Copy, Carp, Scalar::Util, MIME::Base64, Time::Local, Time::Piece
 # (+ Time::Seconds), Term::ANSIColor, Text::Wrap, Data::Dumper, Encode,
-# Storable, IO::Socket::INET / ::UNIX, and for Logger (a Strada module).
+# Storable, IO::Socket::INET / ::UNIX, for Logger (a Strada module), and
+# for qr// regex objects (regex_objects, regex_objects_more).
 #
 # Each NAME.strada is compiled and also run through the VM; stdout, then a
 # "--- stderr ---" line, then stderr must equal NAME.expected. The

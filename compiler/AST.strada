@@ -1874,6 +1874,7 @@ func builtin_max_args(str $name) int {
         if (index(" async::map byte_index sys::chown sys::fcntl sys::ioctl sys::utime ", $k) >= 0) { return 4; }
     }
     elsif ($n == 11) {
+        if (index(" sys::qr_new ", $k) >= 0) { return 3; }
         if (index(" sys::getcwd sys::getgid sys::getpid sys::getuid sys::random sys::setsid ", $k) >= 0) { return 1; }
         if (index(" async::lock async::race async::recv c::read_ptr deref_array math::floor math::frexp math::isinf ", $k) >= 0) { return 2; }
         if (index(" math::isnan math::log10 math::round math::trunc set_package sys::caller sys::chroot sys::ferror ", $k) >= 0) { return 2; }

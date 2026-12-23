@@ -26,8 +26,8 @@ use Scalar::Util;
 # when longer than ten characters), every other plain value, numeric
 # strings and fractions included, in single quotes, a character string with
 # characters above 127 in double quotes with \x{..} escapes, references as
-# \'x', [...] and {...}, objects as bless( ..., 'Class' ), code as
-# sub { "DUMMY" }, and a reference met a second time as the path to its
+# \'x', [...] and {...}, objects as bless( ..., 'Class' ), regex objects as
+# qr/pattern/flags, code as sub { "DUMMY" }, and a reference met a second time as the path to its
 # first place ($VAR1->{'a'}[0]).
 #
 # Settings: methods of an object (each returns the object, so calls chain),
@@ -284,6 +284,17 @@ private func dump_value(scalar $self, scalar $val, str $name) str {
     my str $type = ref($val);
     if ($type eq "") {
         return Data::Dumper::plain($self, $val);
+    }
+    if ($type eq "Regexp" && is_ref($val) == 0) {
+        # a qr// object: "(?^FLAGS:PATTERN)" is written qr/PATTERN/FLAGS
+        my str $text = "" . $val;
+        if ($text =~ /^\(\?\^([a-z]*):(.*)\)\z/s) {
+            my str $qflags = $1;
+            my str $qpat = $2;
+            $qpat =~ s/\//\\\//g;
+            return "qr/" . $qpat . "/" . $qflags;
+        }
+        return Data::Dumper::plain($self, $text);
     }
     my scalar $class = Scalar::Util::blessed($val);
     my scalar $rt = Scalar::Util::reftype($val);

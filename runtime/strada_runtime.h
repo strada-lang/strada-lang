@@ -2343,6 +2343,12 @@ StradaValue* strada_from_pointer(void *ptr);
 
 /* Regex functions */
 StradaValue* strada_regex_compile(const char *pattern, const char *flags);
+/* qr/PATTERN/FLAGS: a string "(?^FLAGS:PATTERN)" blessed into Regexp; the
+ * pattern is compiled when the object is made. strada_qr_text builds the
+ * text (malloc'd) or gives NULL and a message in err. */
+StradaValue* strada_qr_new(StradaValue *pattern, StradaValue *flags);
+char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf8,
+                     size_t *out_len, char *err, size_t errsz);
 int strada_regex_match(const char *str, const char *pattern);
 int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags);
 

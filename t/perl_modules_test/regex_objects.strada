@@ -1,0 +1,67 @@
+package Rule;
+func new(scalar $re, str $name) scalar { my hash %s = (re => $re, name => $name); return bless(\%s, "Rule"); }
+func hit(scalar $self, str $text) int { return $text =~ $self->{"re"} ? 1 : 0; }
+package main;
+func first_match(scalar $re, array @items) str {
+    foreach my $i (@items) { if ($i =~ $re) { return $i; } }
+    return "none";
+}
+func make(str $word) scalar { return qr/\b$word\b/i; }
+func main() int {
+    # what the object is
+    my $re = qr/ab+/i;
+    say(join(" ", "" . $re, ref($re), "" . qr/a/, "" . qr/a/xism, "" . qr/a/n, "" . qr{a/b}, "" . qr/a\/b/, "" . qr/(?i)x/s, "" . qr/\d+$/m, "" . qr//, "" . qr/a/msixn, "" . qr/a/ix));
+    say(join("|", "" . qr/a # c/x, "" . qr(x(y)z), "" . qr[a-z]s, "" . qr<a<b>c>, "" . qr!a/b\!c!, "" . qr|x\|y|n, "" . qr#y\#z#m, "" . qr{a{2,3}}, "" . qr{\{x\}}, "" . qr/\$5\.00/, "" . qr/[\/]/, "" . qr/a\\/));
+    # matching
+    say(join("", "xABBc" =~ $re ? 1 : 0, "xyz" =~ $re ? 1 : 0, "xyz" !~ $re ? 1 : 0, "aB" =~ qr/^ab$/i ? 1 : 0, "aB" =~ qr/^ab$/ ? 1 : 0, "a\nb" =~ qr/a.b/ ? 1 : 0, "a\nb" =~ qr/a.b/s ? 1 : 0, "x\nab" =~ qr/^ab/ ? 1 : 0, "x\nab" =~ qr/^ab/m ? 1 : 0, "ab" =~ qr/ a b /x ? 1 : 0));
+    if ("key=value; other=1" =~ qr/(\w+)=(\w+)/) { say($1 . ":" . $2 . " " . join(",", captures())); }
+    if ("2024-03-10" =~ qr/(?P<y>\d+)-(?P<m>\d+)/) { my hash %nc = named_captures(); say($nc{"y"} . "/" . $nc{"m"}); }
+    # inside other patterns: its own flags travel with it
+    my $word = qr/b+/i;
+    my $all = qr/a${word}c/;
+    say($all . " " . ("xaBBc" =~ $all ? 1 : 0) . ("ABC" =~ $all ? 1 : 0) . ("aBc-" =~ /^${word}?a${word}c-$/ ? 1 : 0) . ("ABBC" =~ /a${word}c/i ? 1 : 0) . ("abbbc" =~ /^a$word/ ? 1 : 0) . ("xbx" =~ /x${word}{2}x/ ? 1 : 0) . ("xbBx" =~ /x${word}{1}x/ ? 1 : 0));
+    my $alt = qr/cat|dog/;
+    say(("hotdog!" =~ /^hot$alt!$/ ? 1 : 0) . ("hotcat!" =~ /^hot$alt!$/ ? 1 : 0) . ("cat!" =~ /^hot$alt!$/ ? 1 : 0) . " " . qr/^(?:$alt)s?$/ . " " . qr/$alt$word$all/);
+    # global matching, substitution, split, grep, tr untouched
+    my str $text = "one 22 three 4444 five";
+    my $num = qr/\d+/;
+    my array @found = ();
+    while ($text =~ /($num)/g) { push(@found, $1); }
+    my str $t2 = $text; $t2 =~ s/$num/#/g;
+    my str $t3 = $text; $t3 =~ s/($num)/<$1>/;
+    my str $t4 = $text; $t4 =~ s/($num)/length($1)/ge;
+    say(join(",", @found) . " | " . $t2 . " | " . $t3 . " | " . $t4);
+    say(join("|", split($num, $text)) . " " . join("|", split(qr/\s*,\s*/, "a , b,c ,d")) . " " . join("|", split(qr/(,)/, "a,b")) . " " . join("|", split(qr/x/i, "aXbxc", 2)));
+    say(join(",", grep { $_ =~ $re } ("abc", "xyz", "ABBB", "b")) . " " . join(",", grep { $_ !~ $re } ("abc", "xyz")) . " " . scalar(grep { /$re/ } ("ab", "AB", "a")) . " " . join(",", map { $_ =~ $num ? "n" : "w" } split(" ", $text)));
+    my array @m = ("a1b22c333" =~ /$num/g); say(scalar(@m) . ":" . join(",", @m));
+    # passed around: arguments, results, containers, objects, closures
+    say(first_match($re, "xyz", "cab", "abb") . " " . first_match(qr/^z/, "a", "b") . " " . ("a Word here" =~ make("word") ? 1 : 0) . ("swordfish" =~ make("word") ? 1 : 0) . " " . make("x.y"));
+    my array @rules = ([qr/^\d+$/, "number"], [qr/^\w+$/, "word"], [qr/^\s*$/, "blank"]);
+    my array @kinds = ();
+    foreach my $item ("42", "abc", "  ", "a-b") {
+        my str $kind = "other";
+        foreach my $r (@rules) { if ($item =~ $r->[0]) { $kind = $r->[1]; last; } }
+        push(@kinds, $kind);
+    }
+    my hash %table = (digits => qr/^\d+$/, upper => qr/^[A-Z]+$/);
+    my scalar $rule = Rule::new(qr/^h.llo$/i, "greeting");
+    my scalar $check = fn (str $s) int { return $s =~ $re ? 1 : 0; };
+    say(join(",", @kinds) . " " . ("123" =~ $table{"digits"} ? 1 : 0) . ("ABC" =~ $table{"upper"} ? 1 : 0) . ("abc" =~ $table{"upper"} ? 1 : 0) . " " . $rule->hit("HeLLo") . $rule->hit("help") . " " . $check->("zABz") . $check->("z") . " " . ref($table{"upper"}) . ref($rules[0]->[0]) . ref($rule->{"re"}));
+    # it is a value like any other
+    my $copy = $re; my str $as_text = "" . $re; my scalar $joined = $re . "x";
+    say(join(" ", ref($copy), ref($as_text) eq "" ? "plain" : "OBJECT", ref($joined) eq "" ? "plain" : "OBJECT", $re eq "(?^i:ab+)" ? "eq" : "ne", $re eq $copy ? "same" : "differ", length($re), defined($re) ? "defined" : "undef", $re ? "true" : "false", ref(qr/x/) eq "Regexp" ? "Regexp" : "no", blessed($re), ref([$re]->[0])));
+    my hash %by = ("" . $re => 1); my array @sorted = sort("" . qr/b/, "" . qr/a/);
+    say((exists($by{"(?^i:ab+)"}) ? "key" : "nokey") . " " . join(" ", @sorted) . " " . uc(qr/a/) . " " . substr($re, 3, 1) . " " . index($re, "ab"));
+    # a pattern from a variable is compiled when qr runs
+    my str $part = "c.t"; my $dyn = qr/$part/; $part = "dog";
+    say($dyn . " " . ("cat" =~ $dyn ? 1 : 0) . ("dog" =~ $dyn ? 1 : 0));
+    my hash %cfg = (sep => "[,;]"); my array @parts = ("x", "y"); my $from_elems = qr/$parts[0]$cfg{sep}$parts[1]/;
+    say($from_elems . " " . ("x;y" =~ $from_elems ? 1 : 0));
+    foreach my $bad ("(a", "a)", "[a", "*a", "a(?", "ok.") {
+        try { my $q = qr/$bad/; say("compiled " . $q); } catch ($e) { my str $m = "" . $e; say("bad pattern " . $bad . ": " . ($m =~ /^Invalid regular expression in qr\/\// ? "refused" : $m)); }
+    }
+    my str $wide = "caf\x{e9} na\x{ef}ve \x{263a}";
+    my $acc = qr/\x{e9}/; my $smile = qr/\x{263a}$/; my $w = qr/^\w+/;
+    say(($wide =~ $acc ? 1 : 0) . ($wide =~ $smile ? 1 : 0) . " " . ($wide =~ /($w)/ ? length($1) : -1) . " " . ("abc" =~ $acc ? 1 : 0));
+    return 0;
+}

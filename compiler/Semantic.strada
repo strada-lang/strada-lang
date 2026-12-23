@@ -737,6 +737,7 @@ func get_builtins() scalar {
     $b{"sys::mkfifo"} = 1;
     $b{"sys::rewinddir"} = 1;
     $b{"sys::getservbyname"} = 1;
+    $b{"sys::qr_new"} = 1;
     $b{"sys::crc32"} = 1;
     $b{"sys::setgroups"} = 1;
     $b{"sys::getsockopt"} = 1;
@@ -3003,6 +3004,15 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
         $name eq "substr" || $name eq "index" || $name eq "rindex" || $name eq "core::length")) {
         sem_rev_scalar($args->[0]);
         if ($arg_count >= 2 && ($name eq "index" || $name eq "rindex")) { sem_rev_scalar($args->[1]); }
+    }
+
+    # qr/pattern/: the pattern's interpolated variables and elements are
+    # analyzed like those of a match.
+    if (($name eq "sys::qr_new" || $name eq "core::qr_new") && $arg_count >= 1) {
+        my scalar $qr_arg = $args->[0];
+        if ($qr_arg->{"type"} == NODE_STR_LITERAL() && $qr_arg->{"is_regex"}) {
+            $qr_arg->{"value"} = analyze_regex_interp_n($ctx, "" . $qr_arg->{"value"}, $line, $qr_arg);
+        }
     }
 
     # Constant-fold ord("literal"): rewrite the call node in place into

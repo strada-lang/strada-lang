@@ -1,0 +1,56 @@
+# Leak test: qr// regex objects: creation with and without interpolation,
+# patterns that do not compile (the interpolated text must be released when
+# qr throws), matching, interpolation into other patterns, split, s///,
+# containers, closures and clone.
+func caught(scalar $f) int {
+    my int $threw = 0;
+    try { $f->(); } catch ($e) { $threw = 1; }
+    return $threw;
+}
+func build(str $word, hash %opts) scalar {
+    return qr/\b$word$opts{"tail"}\b/i;
+}
+func main() int {
+    my int $total = 0;
+    my int $round = 0;
+    my array @bad = ("(a", "a)", "[a", "*a", "a(?");
+    while ($round < 4) {
+        my $re = qr/ab+/i;
+        my $x = qr{ a \s* b  # comment
+                  }x;
+        my str $part = "c" . $round;
+        my hash %cfg = (tail => "s?", sep => "[,;]");
+        my array @words = ("x", "y");
+        my $dyn = qr/$part|$words[0]$cfg{sep}$words[1]|${re}z/;
+        my $made = build("cat", %cfg);
+        $total = $total + length($re) + length($x) + length($dyn) + length($made);
+        foreach my $b (@bad) {
+            my str $prefix = "pre" . $round;
+            try {
+                my $q = qr/$prefix$b$cfg{sep}/;
+                $total = $total + 1000;
+            } catch ($e) {
+                $total = $total + (index("" . $e, "Invalid regular expression") == 0 ? 1 : 0);
+            }
+            $total = $total + caught(fn () { my $q2 = qr/^$b$/m; });
+        }
+        my str $text = "one ABB two c" . $round . " x;y abz Cats";
+        my array @found = ();
+        while ($text =~ /($re)/g) { push(@found, $1); }
+        my str $t2 = $text; $t2 =~ s/$re/-/g;
+        my str $t3 = $text; $t3 =~ s/($dyn)/uc($1)/ge;
+        my array @parts = split($re, $text);
+        my array @hits = grep { $_ =~ $made } ("Cat", "cats", "dog", "concat");
+        $total = $total + scalar(@found) + length($t2) + length($t3) + scalar(@parts) + scalar(@hits) + ("a  b" =~ $x ? 1 : 0) + ($text =~ /^one ${re} two/ ? 1 : 0);
+        my array @rules = ([qr/^\d+$/, "n"], [qr/^\w+$/, "w"]);
+        my hash %table = (r => qr/x$round/, list => [qr/a/, qr/b/]);
+        my scalar $check = fn (str $s) int { return $s =~ $re ? 1 : 0; };
+        my scalar $copy = clone(\%table);
+        my str $kinds = ref($rules[0]->[0]) . ref($table{"r"}) . ref($copy->{"list"}->[1]) . ref($re . "") . ref("" . $dyn);
+        my $changed = qr/zz/; $changed .= "more"; my $c2 = qr/zz/; $c2 =~ s/z/y/;
+        $total = $total + length($kinds) + $check->("xABx") + $check->("none") + length($changed) + length($c2) + ("x" . $round =~ $table{"r"} ? 1 : 0);
+        $round = $round + 1;
+    }
+    say($total > 0 ? "ok" : "bad");
+    return 0;
+}

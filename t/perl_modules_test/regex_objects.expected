@@ -1,0 +1,26 @@
+(?^i:ab+) Regexp (?^:a) (?^msix:a) (?^n:a) (?^:a/b) (?^:a/b) (?^s:(?i)x) (?^m:\d+$) (?^:) (?^msixn:a) (?^ix:a)
+(?^x:a # c
+)|(?^:x(y)z)|(?^s:a-z)|(?^:a<b>c)|(?^:a/b!c)|(?^n:x|y)|(?^m:y#z)|(?^:a{2,3})|(?^:\{x\})|(?^:\$5\.00)|(?^:[/])|(?^:a\\)
+1011001011
+key:value key=value,key,value
+2024/03
+(?^:a(?^i:b+)c) 1011101
+110 (?^:^(?:(?^:cat|dog))s?$) (?^:(?^:cat|dog)(?^i:b+)(?^:a(?^i:b+)c))
+22,4444 | one # three # five | one <22> three 4444 five | one 2 three 4 five
+one | three | five a|b|c|d a|,|b a|bxc
+abc,ABBB xyz 2 w,n,w,n,w
+3:1,22,333
+cab none 10 (?^i:\bx.y\b)
+number,word,blank,other 110 10 10 RegexpRegexpRegexp
+Regexp plain plain eq same 9 defined true Regexp Regexp Regexp
+key (?^:a) (?^:b) (?^:A) i 5
+(?^:c.t) 10
+(?^:x[,;]y) 1
+bad pattern (a: refused
+bad pattern a): refused
+bad pattern [a: refused
+bad pattern *a: refused
+bad pattern a(?: refused
+compiled (?^:ok.)
+11 4 0
+--- stderr ---

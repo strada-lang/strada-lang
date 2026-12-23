@@ -15,8 +15,8 @@ version "1.0.0";
 #   my ($name, $dir, $suffix) = fileparse("/tmp/a.tar.gz", "\\.[^.]*");
 #                                           # ("a.tar", "/tmp/", ".gz")
 #
-# fileparse's suffixes are regular expressions given as strings (Strada has
-# no qr//), matched at the end of the name; basename's are literal strings. Like Perl,
+# fileparse's suffixes are regular expressions, as strings or qr// objects,
+# matched at the end of the name; basename's are literal strings. Like Perl,
 # fileparse("/usr/lib/") returns ("", "/usr/lib/", "") and dirname of a
 # path with a trailing slash names the parent.
 

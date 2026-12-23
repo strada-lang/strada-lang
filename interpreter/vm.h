@@ -684,6 +684,8 @@ enum {
                            * also store into the element (VMScalarRef.elem_mode) */
     BUILTIN_CORE__EXIT,   /* (code): core::_exit: leave at once: no END blocks, no finalizers,
                            * no stdio flush (a forked child that must not repeat the parent's) */
+    BUILTIN_QR_NEW,       /* (pattern, flags): qr/pattern/flags: the string "(?^flags:pattern)"
+                           * marked VM_STR_REGEX; throws when the pattern does not compile */
     BUILTIN_ARGS_FIT,     /* (args, fidx, skip): Perl argument passing: the flattened argument list
                            * must fit the function's parameters (SKIP of them are not in the list:
                            * 1 for a method's invocant); throws "Too many/few arguments"; yields args */
@@ -748,6 +750,10 @@ enum {
                         * scans short" above vm_dz_poll) */
 };
 #define VM_DZ_PINNED 255
+/* d_flags of a string (strings are never tracked for DESTROY): the string is a
+ * qr// object, "(?^flags:pattern)". It is a string for every operation;
+ * ref() and blessed() say "Regexp" (the compiled runtime's blessed string). */
+#define VM_STR_REGEX 32
 
 enum {
     VM_POOL_NONE = 0,

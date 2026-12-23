@@ -390,6 +390,30 @@ note — codegen in `CodeGenBuiltins.strada` is authoritative, not the
 - `strada_case_full(cp, upper, title, out)`: multi-character case mappings (ß, İ) for uc/lc/ucfirst.
 - Vendored PCRE2 patch: `vendor/pcre2/src/pcre2_substitute.c` `\u`/`\l` keep the active `\L`/`\U` mode (Perl). The Makefile rebuilds `libpcre2-8.a` when vendored sources change.
 
+### Regex objects (`qr//`, 2026-12-23)
+
+`qr/PATTERN/FLAGS` parses to `NODE_CALL` `sys::qr_new(PATTERN, "FLAGS")`
+(written `core::qr_new` by the parser); PATTERN is a `NODE_STR_LITERAL`
+with `is_regex` 1, the node a regex literal has as a value. There is no
+node type of its own.
+
+| Layer | Where |
+|-------|-------|
+| Lexer | `lex_qr_delim_ok`, `lex_read_qr_delimited`, `lex_read_qr_literal`; the check sits in front of the `expect_regex` block of `lex_next_token`, because `qr` may follow `.`, `,` and other places a bare `/re/` may not. `QR_LITERAL` ends a value (`lex_is_value_ending_token`). The preprocessor's skip scanner knows the `qr` quote operator. |
+| Parser | `parse_primary`, `QR_LITERAL` branch |
+| Semantic | `analyze_expression_call`: `analyze_regex_interp_n` on the pattern argument (accepts both spellings of the name); `$b{"sys::qr_new"}` |
+| CodeGen | CodeGenBuiltins `sys::qr_new`: `rx_elems` from the pattern node, then `gen_call_with_arg_cleanup(..., "strada_qr_new", ..., 2)`; `owned_set` |
+| Runtime | `strada_qr_text` (text + one compile + cache), `strada_qr_new` (a `STRADA_STR` blessed "Regexp"; the UTF-8 flag of the pattern carries over). POSIX fallback versions after the second `strada_regex_compile`. |
+| VM | `BUILTIN_QR_NEW` -> `vm_qr_new` (noinline, outside `vm_exec_builtin`'s frame); `VM_STR_REGEX` in `VMObjHeader.d_flags` of the string; `g_vm_regexp_cls` (the interned "Regexp", set before the first marked string exists) |
+
+Rules for later changes: a VM path that returns one of its string operands
+unchanged where compiled code makes a new string must copy a marked string
+(`OP_CONCAT` does); a path that copies a string by content and should keep
+the object (clone, the value bridge) must copy the mark, and only onto a
+string longer than one byte (shorter strings are shared singletons). The
+builtin's maximum argument count is in `builtin_max_args` (AST.strada,
+length 11).
+
 ### Process Control
 `exit`, `sleep`, `usleep`, `fork`, `wait`, `waitpid`, `getpid`, `getppid`, `system`, `exec`, `setprocname`, `getprocname`, `setproctitle`, `getproctitle`, `signal`
 

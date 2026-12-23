@@ -1,0 +1,41 @@
+use Scalar::Util;
+use Data::Dumper;
+package Box; func new(scalar $v) scalar { my hash %s = (v => $v); return bless(\%s, "Box"); }
+func to_str(scalar $self) str { return "box(" . $self->{"v"} . ")"; }
+use overload '""' => "to_str", "fallback" => 1;
+package main;
+func kind(scalar $v) str { return ref($v) eq "" ? "plain" : ref($v); }
+func main() int {
+    # changing a variable that holds a regex object leaves a plain string
+    my $a = qr/ab/; $a .= "c";
+    my $b = qr/ab/; $b x= 2;
+    my $c = qr/ab/; $c =~ s/a/z/;
+    my $d = qr/ab/; $d =~ tr/a/z/;
+    my $e = qr/ab/; chomp($e);
+    my $f = qr/ab/; substr($f, 0, 1, "[");
+    my $g = qr/ab/; my $g2 = $g; $g2 .= "!";
+    my $h = qr/ab/; $h = $h . "";
+    my $i = qr/ab/; my str $i2 = "" . $i;
+    my $j = qr/ab/; my $j2 = lc($j); my $j3 = join("", $j); my $j4 = substr($j, 0); my $j5 = sprintf("%s", $j); my $j6 = $j x 1;
+    say(join(" ", kind($a), kind($b), kind($c), kind($f), kind($g), kind($g2), kind($h), kind($i), kind($i2), kind($j2), kind($j3), kind($j4), kind($j5), kind($j6)));
+    say(join(" ", $a, $b, $c, $d, $e, $f, $g, $g2));
+    # in a program with operator overloading
+    my $box = Box::new(5);
+    my $re = qr/box\((\d+)\)/;
+    say(("" . $box =~ $re ? $1 : "no") . " " . ($re eq "(?^:box\\((\\d+)\\))" ? "eq" : "ne") . " " . ($re . $box) . " " . length($re) . " " . kind($re) . " " . ($re ne $box ? "ne" : "eq") . " " . ("box(5)" =~ $re ? "m" : "-") . " " . ("" . $box =~ /^${re}$/ ? "i" : "-"));
+    my hash %seen = ($re => 1); my array @k = keys(%seen); say($k[0] . " " . kind($k[0]) . " " . (exists($seen{$re}) ? 1 : 0));
+    # inside anonymous functions, with captured variables
+    my str $word = "cat"; my $outer = qr/dog/;
+    my scalar $mk = fn (str $suffix) { return qr/^(?:$word|$outer)$suffix$/i; };
+    my $made = $mk->("s?");
+    say($made . " " . kind($made) . " " . ("Cats" =~ $made ? 1 : 0) . ("dog" =~ $made ? 1 : 0) . ("cow" =~ $made ? 1 : 0));
+    my array @res = map { qr/^$_$/ } ("a.c", "x+");
+    say(join(" ", map { kind($_) . ":" . $_ } @res) . " " . scalar(grep { "abc" =~ $_ } @res));
+    # helpers
+    say(Scalar::Util::blessed($re) . " " . Scalar::Util::reftype($re) . " " . Scalar::Util::looks_like_number($re) . " " . typeof($re) . " " . is_ref($re));
+    Data::Dumper->Indent(0);
+    say(Data::Dumper::Dumper(qr/a\/b+/i, [qr/x/], qr/a # c/x, { r => qr/^\s*$/m }));
+    my $cl = clone([qr/q/, "s"]); say(kind($cl->[0]) . " " . $cl->[0] . " " . kind($cl->[1]));
+    say((qr/x/ ? "true" : "false") . " " . (qr/a/ eq qr/a/ ? "same text" : "different") . " " . (qr/a/i eq qr/a/ ? "same text" : "different"));
+    return 0;
+}

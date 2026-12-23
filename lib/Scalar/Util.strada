@@ -39,6 +39,9 @@ func reftype(scalar $r) scalar {
     if (ref($r) eq "") {
         return undef;
     }
+    if (ref($r) eq "Regexp" && is_ref($r) == 0) {
+        return "REGEXP";
+    }
     my str $t = reftype($r);
     return $t eq "" ? undef : $t;
 }

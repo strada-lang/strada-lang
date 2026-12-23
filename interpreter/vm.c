@@ -602,9 +602,14 @@ static inline double vm_to_num(VMValue v) {
 /* Push an unboxed double result */
 #define VM_PUSH_DOUBLE(sp, result) SP_PUSH(VM_MAKE_FLOAT(result))
 
+/* The interned class name "Regexp": set when the first qr// object is made,
+ * so it is there whenever a string carries VM_STR_REGEX. */
+static const char *g_vm_regexp_cls = NULL;
+
 static inline const char *vm_obj_class_name(VMValue v) {
     if (!VM_IS_PTR(v)) return NULL;
     switch (VM_PTR_TYPE(v)) {
+    case VM_OBJ_STR: return (VM_AS_STR(v)->hdr.d_flags & VM_STR_REGEX) ? g_vm_regexp_cls : NULL;
     case VM_OBJ_HASH: return VM_AS_HASH(v)->class_name;
     case VM_OBJ_ARRAY: return VM_AS_ARRAY(v)->class_name;
     case VM_OBJ_CLOSURE: return VM_AS_CLOSURE(v)->class_name;
@@ -5782,6 +5787,7 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
         case VM_OBJ_STR: {
             StradaValue *r = strada_new_str_len(VM_AS_STR(v)->data, VM_AS_STR(v)->len);
             if (VM_AS_STR(v)->hdr.is_utf8) STRADA_SET_UTF8_FLAG(r);
+            if (VM_AS_STR(v)->hdr.d_flags & VM_STR_REGEX) strada_bless(r, "Regexp");
             return r;
         }
         case VM_OBJ_ARRAY:
@@ -5955,7 +5961,16 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
     case STRADA_NUM: return VM_MAKE_FLOAT(sv->value.nv);
     case STRADA_STR: {
         if (!sv->value.pv) return VM_UNDEF_VAL;
-        return vm_make_str_flag(sv->value.pv, STRADA_STR_BYTELEN(sv), STRADA_STR_IS_UTF8(sv) != 0);
+        {
+            VMValue sv_str = vm_make_str_flag(sv->value.pv, STRADA_STR_BYTELEN(sv), STRADA_STR_IS_UTF8(sv) != 0);
+            /* a qr// object of compiled code (a string blessed into Regexp) */
+            if (sv->meta && sv->meta->blessed_package && STRADA_STR_BYTELEN(sv) > 1
+                && strcmp(sv->meta->blessed_package, "Regexp") == 0) {
+                if (!g_vm_regexp_cls) g_vm_regexp_cls = vm_cls_intern("Regexp");
+                VM_AS_STR(sv_str)->hdr.d_flags |= VM_STR_REGEX;
+            }
+            return sv_str;
+        }
     }
     case STRADA_UNDEF: return VM_UNDEF_VAL;
     case STRADA_ARRAY:
@@ -6161,7 +6176,10 @@ static VMValue vm_clone_val_rec(VM *vm, VMValue v, VMCloneMap *m, int depth) {
         return vm_val_copy(v);
     case VM_OBJ_STR: {
         VMString *vs = VM_AS_STR(v);
-        return vm_make_str_flag(vs->data, vs->len, vs->hdr.is_utf8);
+        VMValue cs = vm_make_str_flag(vs->data, vs->len, vs->hdr.is_utf8);
+        /* a qr// object stays one (its text is never a shared short string) */
+        if ((vs->hdr.d_flags & VM_STR_REGEX) && vs->len > 1) VM_AS_STR(cs)->hdr.d_flags |= VM_STR_REGEX;
+        return cs;
     }
     case VM_OBJ_STRBUF: {
         VMStrBuf *sb = VM_AS_STRBUF(v);
@@ -9736,6 +9754,34 @@ static const char *vm_args_fit_msg(int64_t got, int min, int max, const char *na
  * state) -> 1 when a compound assignment may store its result: see the
  * compiled runtime's strada_av_elem_state / _keeps. A tied or unknown
  * container always keeps. */
+/* BUILTIN_QR_NEW (pattern, flags): qr/pattern/flags. The object is a string
+ * holding "(?^flags:pattern)" with VM_STR_REGEX set: a string for every
+ * operation, "Regexp" for ref() and blessed(), as the compiled runtime's
+ * blessed string. The text is built, and the pattern compiled once, by the
+ * runtime's strada_qr_text. Returns NULL, or the message when the pattern
+ * does not compile. */
+static __attribute__((noinline)) const char *vm_qr_new(VMValue pat, VMValue flags, VMValue *out) {
+    static __thread char qerr[400];
+    char pb[64], fb[32], fz[16];
+    size_t pl = 0, fl = 0, ol = 0;
+    const char *ps = vm_bytes_view(pat, pb, sizeof(pb), &pl);
+    const char *fs = vm_bytes_view(flags, fb, sizeof(fb), &fl);
+    size_t fn = fl < sizeof(fz) - 1 ? fl : sizeof(fz) - 1;
+    if (fn && fs) memcpy(fz, fs, fn);
+    fz[fn] = '\0';
+    int u8 = (VM_IS_PTR(pat) && VM_PTR_TYPE(pat) == VM_OBJ_STR && VM_AS_STR(pat)->hdr.is_utf8) ? 1 : 0;
+    qerr[0] = '\0';
+    char *text = strada_qr_text(ps ? ps : "", ps ? pl : 0, fz, u8, &ol, qerr, sizeof(qerr));
+    if (!text) return qerr;
+    VMValue qv = vm_make_str_flag(text, ol, u8);
+    free(text);
+    if (!g_vm_regexp_cls) g_vm_regexp_cls = vm_cls_intern("Regexp");
+    /* at least "(?^:)": never one of the shared short strings */
+    VM_AS_STR(qv)->hdr.d_flags |= VM_STR_REGEX;
+    *out = qv;
+    return NULL;
+}
+
 static __attribute__((noinline)) int64_t vm_elem_state_op(VMValue *args, int argc, int keeps_q) {
     VMValue sc = argc >= 1 ? args[0] : VM_UNDEF_VAL;
     int64_t gen = 0, has = 1, plain = 0;
@@ -12400,6 +12446,13 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         }
         case BUILTIN_CORE__EXIT: {
             _exit(argc >= 1 ? (int)vm_to_int(args[0]) : 0);
+            break;
+        }
+        case BUILTIN_QR_NEW: {
+            VMValue qv = VM_UNDEF_VAL;
+            const char *qwhy = vm_qr_new(argc >= 1 ? args[0] : VM_UNDEF_VAL, argc >= 2 ? args[1] : VM_UNDEF_VAL, &qv);
+            if (qwhy) { throw_exc = vm_str(qwhy); goto L_builtin_throw_exc; }
+            SP_PUSH(qv);
             break;
         }
         case BUILTIN_CORE_SLEEP: {
@@ -22056,11 +22109,12 @@ L_resume_frame_ready:;
             size_t la = sa_s->len, lb = sb_s->len;
             int u8 = sa_s->hdr.is_utf8 | sb_s->hdr.is_utf8;
             if (la == 0) {
-                SP_PUSH((u8 && !sb_s->hdr.is_utf8) ? vm_make_str_flag(sb_s->data, lb, 1) : b);
+                /* (a qr// object joined with "" is a plain string: a copy) */
+                SP_PUSH(((u8 && !sb_s->hdr.is_utf8) || (sb_s->hdr.d_flags & VM_STR_REGEX)) ? vm_make_str_flag(sb_s->data, lb, u8) : b);
                 DISPATCH();
             }
             if (lb == 0) {
-                SP_PUSH((u8 && !sa_s->hdr.is_utf8) ? vm_make_str_flag(sa_s->data, la, 1) : a);
+                SP_PUSH(((u8 && !sa_s->hdr.is_utf8) || (sa_s->hdr.d_flags & VM_STR_REGEX)) ? vm_make_str_flag(sa_s->data, la, u8) : a);
                 DISPATCH();
             }
             VMString *r = vm_str_alloc(la + lb);
@@ -25913,9 +25967,12 @@ L_resume_frame_ready:;
                 SP_PUSH(vm_str(nsv->sv ? strada_reftype(nsv->sv) : ""));
                 break;
             }
+            case VM_OBJ_STR:
+                /* a qr// object */
+                SP_PUSH(vm_str((VM_AS_STR(v)->hdr.d_flags & VM_STR_REGEX) ? "Regexp" : ""));
+                break;
             case VM_OBJ_INT64:
             case VM_OBJ_UINT64:
-            case VM_OBJ_STR:
             case VM_OBJ_STRBUF:
             case VM_OBJ_FILEHANDLE:
                 SP_PUSH(vm_str(""));

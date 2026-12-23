@@ -104,6 +104,8 @@ syn match stradaDiamond "<\$\?\h\w*>"
 syn match stradaMatchOp "=\~\|!\~" nextgroup=stradaRegexBare skipwhite
 syn match stradaRegexBare "/\%(\\.\|[^/\\]\)*/[gimsx]*" contained contains=stradaInterp
 syn match stradaRegex "\<m/\%(\\.\|[^/\\]\)*/[gimsx]*" contains=stradaInterp
+syn match stradaRegex "\<qr/\%(\\.\|[^/\\]\)*/[imsxn]*" contains=stradaInterp
+syn match stradaRegex "\<qr{\%(\\.\|[^{}\\]\)*}[imsxn]*" contains=stradaInterp
 syn match stradaSubst "\<s/\%(\\.\|[^/\\]\)*/\%(\\.\|[^/\\]\)*/[gimsxe]*" contains=stradaInterp
 syn match stradaTrans "\<\%(tr\|y\)/\%(\\.\|[^/\\]\)*/\%(\\.\|[^/\\]\)*/[cdsr]*"
 

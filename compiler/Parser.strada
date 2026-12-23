@@ -2421,6 +2421,20 @@ func parse_primary(scalar $parser) scalar {
         return $regex;
     }
 
+    # qr/pattern/flags: a regex object. The pattern is a regex literal
+    # value (interpolated like one); the builtin wraps it.
+    if ($type eq "QR_LITERAL") {
+        parser_advance($parser);
+        my scalar $qr_pat = ast_new_str_literal($tok->{"pattern"});
+        $qr_pat->{"is_regex"} = 1;
+        $qr_pat->{"regex_flags"} = "";
+        my scalar $qr_call = ast_new_call("core::qr_new");
+        ast_add_arg($qr_call, $qr_pat);
+        ast_add_arg($qr_call, ast_new_str_literal($tok->{"flags"}));
+        ast_set_line($qr_call, $tok->{"line"} + 0);
+        return $qr_call;
+    }
+
     # Interpolated string - build concatenation chain
     if ($type eq "INTERP_STRING") {
         return parse_primary_interp_string($parser, $tok);

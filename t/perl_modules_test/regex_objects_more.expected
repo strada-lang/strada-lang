@@ -1,0 +1,12 @@
+plain plain plain plain Regexp plain plain Regexp plain plain plain plain plain plain
+(?^:ab)c (?^:ab)(?^:ab) (?^:zb) (?^:zb) (?^:ab) [?^:ab) (?^:ab) (?^:ab)!
+5 eq (?^:box\((\d+)\))box(5) 17 Regexp ne m i
+(?^:box\((\d+)\)) plain 1
+(?^i:^(?:cat|(?^:dog))s?$) Regexp 110
+Regexp:(?^:^a.c$) Regexp:(?^:^x+$) 1
+Regexp REGEXP 0 str 0
+$VAR1 = qr/a\/b+/i;$VAR2 = [qr/x/];$VAR3 = qr/a # c
+/x;$VAR4 = {'r' => qr/^\s*$/m};
+Regexp (?^:q) plain
+true same text different
+--- stderr ---

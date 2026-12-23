@@ -854,7 +854,7 @@ error messages; `t/perl_modules_test/run.sh` runs each program compiled and in
 the VM against expected output that was checked against Perl 5.38. The old
 Getopt::Long `GetOptions([SPECS], \%opts)` form still works; `GetOptions(@specs,
 %opts)` does not (the hash arrives as a copy: use `GetOptions(\%opts, @specs)`).
-Limits: no `qr//` (File::Basename takes regex strings); library functions
+Limits: (`qr//` exists since 2026-12-23; File::Basename takes regex strings or regex objects); library functions
 cannot provide `weaken` (arguments are copies), so Scalar::Util leaves it to
 `core::weaken`. `join("/", File::Spec->splitdir($d))` gives the parts since
 2026-11-26 (a method declared `array` flattens as a list item).
@@ -2269,6 +2269,57 @@ $str =~ s/pattern/replacement/g;     # Substitution
 $str =~ s/(\d+)/uc($1)/eg;          # /e eval replacement
 $str =~ tr/a-z/A-Z/;                # Transliteration (tr///, y///)
 ```
+
+**Regex objects, `qr/PATTERN/FLAGS` (2026-12-23, the user's request)**:
+`my $re = qr/ab+/i;` is a value that can be stored, passed, compared,
+matched against (`$s =~ $re`), put inside other patterns (`/^${re}$/`,
+keeping its own flags), and given to `split`, `s///`, `grep`. `ref($re)` is
+"Regexp" and its text is Perl's `(?^FLAGS:PATTERN)` (flags in the order
+m s i x n; under x a newline goes before the ")" when a comment runs to the
+end). Delimiters `/ { ( [ <` (brackets nest) and `! | # ~ ^`; flags
+i m s x n; any other letter is a lexer error.
+- **What it is.** Compiled: a STRING blessed into Regexp (the form the
+  runtime already handled for Perla): every string and pattern path works
+  on it unchanged, so nothing on a hot path knows about it. VM: a VMString
+  with `VM_STR_REGEX` (bit 32 of the header's `d_flags`, which strings do
+  not use otherwise); `vm_obj_class_name` reports "Regexp" for it, which is
+  what `ref()` / `blessed()` read; `clone()`, `vm_to_sv` and `sv_to_vm` keep
+  the mark; `OP_CONCAT`'s "other operand is empty" shortcut copies a marked
+  string (`$re . ""` is a plain string). A new string made from it (concat,
+  `lc`, `substr`, `s///`, `.=`) is plain on both backends.
+- **Front end.** The lexer turns `qr` + delimiter into a `QR_LITERAL` token
+  wherever a word may start (not after a sigil or `->`), so `qr` cannot be a
+  function name; `lex_read_qr_literal` / `lex_read_qr_delimited`. The parser
+  makes the call `core::qr_new(PATTERN, "flags")` whose first argument is a
+  regex literal value (`is_regex` string node, as `split(/re/, ...)` has).
+  Semantic runs `analyze_regex_interp_n` on it (element interpolation
+  `$h{k}`, `$a[i]`); codegen sets `rx_elems` and emits `strada_qr_new`; the
+  VM compiler uses `compile_rx_dynamic_pattern` and `BUILTIN_QR_NEW`.
+- **Runtime.** `strada_qr_text` (shared by both backends) builds the text,
+  compiles it once (a pattern that does not compile throws "Invalid regular
+  expression in qr//: MESSAGE in /PATTERN/", PCRE2's message) and leaves the
+  compiled pattern in the per-thread pattern cache. A match then finds it
+  there by its text, as every pattern is found: the object does NOT hold a
+  compiled handle. Measured (callgrind, 200,000 matches of one pattern,
+  `-O2`): literal `/re/` 346.9M instructions, a plain string pattern 368.3M,
+  a regex object 393.5M (the `(?^:...)` group and the longer text to hash);
+  VM 384.6M / 434.9M / 465.9M. So `qr//` buys a first-class pattern value
+  and early errors, not speed; a handle in the object is a possible
+  follow-up (not done). Without PCRE2 the text is the pattern itself and a
+  flag is an error.
+- **Differences from Perl.** `tr///` on a variable holding a regex object
+  changes the text and leaves `ref()` at "Regexp", and `chomp` makes it a
+  plain string (Perl: plain after `tr`, unchanged by a `chomp` that removes
+  nothing). `ref(\$re)` is "SCALAR" (Perl "REF"); `Scalar::Util::refaddr`
+  is undef (a string has no address); the patterns are PCRE2's, so a few
+  that Perl accepts do not compile (`a{2,1}`, duplicate group names). The
+  REPL's line-continuation check does not know `qr/(/` (nor `m/(/`).
+- `Data::Dumper` writes a regex object as `qr/PATTERN/FLAGS`;
+  `Scalar::Util::reftype` says "REGEXP". Tree-sitter: `regex_qr` (no nested
+  brackets); Vim: `qr/../` and `qr{..}`.
+- Tests: `t/perl_modules_test/regex_objects.strada`,
+  `regex_objects_more.strada` (expected output from Perl 5.38 twins;
+  compiled and VM), `t/leak_tests/test_regex_objects.strada`.
 
 PCRE2 features: `*?`, `+?`, `\b`, `(?=...)`, `(?<=...)`, `(?:...)`, `(?P<name>...)`, `/s`, `/x`, `$1`-`$9` backreferences.
 

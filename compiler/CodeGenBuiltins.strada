@@ -8976,6 +8976,19 @@ func gen_builtin_g8(scalar $cg, scalar $expr, str $name) int {
             gen_call_with_arg_cleanup($cg, "strada_getservbyname", $expr->{"args"}, 2);
             return 1;
         }
+        if ($name eq "sys::qr_new") {
+            # qr/pattern/flags: the first argument is a regex literal value;
+            # its interpolated elements are on that node
+            my scalar $qr_args = $expr->{"args"};
+            if (size($qr_args) > 0) {
+                my scalar $qr_pat = $qr_args->[0];
+                if ($qr_pat->{"type"} == NODE_STR_LITERAL() && $qr_pat->{"is_regex"}) {
+                    $cg->{"rx_elems"} = $qr_pat->{"rx_elems"};
+                }
+            }
+            gen_call_with_arg_cleanup($cg, "strada_qr_new", $qr_args, 2);
+            return 1;
+        }
         if ($name eq "sys::crc32") {
             gen_call_with_arg_cleanup($cg, "strada_crc32", $expr->{"args"}, 1);
             return 1;

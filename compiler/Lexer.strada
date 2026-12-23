@@ -908,7 +908,7 @@ func lex_pp_try_skip_quote_op(str $src, int $len, int $ws, int $sc, str $kw, int
         if ($can_subst == 0) { return -1; }
         $parts = 2;
         $has_flags = 1;
-    } elsif ($kw eq "m") {
+    } elsif ($kw eq "m" || $kw eq "qr") {
         $parts = 1;
         $has_flags = 1;
     } elsif ($kw eq "q" || $kw eq "qq" || $kw eq "qw") {
@@ -2808,6 +2808,91 @@ func lex_read_regex_pattern(scalar $lexer, int $token_line, str $unterm_msg) str
     return "";
 }
 
+# qr may be followed by one of these delimiters (the opening character of
+# the pattern); anything else leaves `qr` an ordinary word.
+func lex_qr_delim_ok(int $d) int {
+    if ($d == '/' || $d == '{' || $d == '(' || $d == '[' || $d == '<') { return 1; }
+    if ($d == '!' || $d == '|' || $d == '#' || $d == '~' || $d == '^') { return 1; }
+    return 0;
+}
+
+# The pattern of qr with a delimiter other than "/": brackets nest and keep
+# an escaped bracket as it is; with any other delimiter an escaped
+# delimiter is that character (Perl). Called at the opening delimiter.
+func lex_read_qr_delimited(scalar $lexer, int $token_line, int $open) str {
+    my int $close = $open;
+    if ($open == '{') { $close = '}'; }
+    if ($open == '(') { $close = ')'; }
+    if ($open == '[') { $close = ']'; }
+    if ($open == '<') { $close = '>'; }
+    my scalar $sb = sb_new();
+    my str $source = $lexer->{"source"};
+    my int $depth = 1;
+    lex_advance($lexer);
+    while (!lex_at_end($lexer)) {
+        my int $code = lex_current_code($lexer);
+        if ($code == '\\') {
+            lex_advance($lexer);
+            if (lex_at_end($lexer)) {
+                last;
+            }
+            my int $escaped = lex_current_code($lexer);
+            if ($close == $open && $escaped == $open) {
+                sb_append($sb, substr_bytes($source, $lexer->{"pos"}, 1));
+            } else {
+                sb_append($sb, "\\");
+                sb_append($sb, substr_bytes($source, $lexer->{"pos"}, 1));
+            }
+            lex_advance($lexer);
+            next;
+        }
+        if ($close != $open && $code == $open) {
+            $depth = $depth + 1;
+        } elsif ($code == $close) {
+            $depth = $depth - 1;
+            if ($depth == 0) {
+                lex_advance($lexer);
+                return sb_to_string($sb);
+            }
+        }
+        sb_append($sb, substr_bytes($source, $lexer->{"pos"}, 1));
+        lex_advance($lexer);
+    }
+    lex_error($lexer, "Unterminated qr// literal", $token_line, $lexer->{"tok_col"});
+    return "";
+}
+
+# qr/pattern/flags (the lexer stands at the opening delimiter)
+func lex_read_qr_literal(scalar $lexer, int $token_line) scalar {
+    my int $open = lex_current_code($lexer);
+    my str $pat = "";
+    if ($open == '/') {
+        lex_advance($lexer);
+        $pat = lex_read_regex_pattern($lexer, $token_line, "Unterminated qr// literal");
+    } else {
+        $pat = lex_read_qr_delimited($lexer, $token_line, $open);
+    }
+    my scalar $flags_sb = sb_new();
+    while (!lex_at_end($lexer)) {
+        my int $f = lex_current_code($lexer);
+        if ($f == 'i' || $f == 'm' || $f == 's' || $f == 'x' || $f == 'n') {
+            sb_append($flags_sb, chr($f));
+            lex_advance($lexer);
+        } elsif (($f >= 'a' && $f <= 'z') || ($f >= 'A' && $f <= 'Z')) {
+            lex_error($lexer, "Unknown regexp modifier \"" . chr($f) . "\" after qr// (i, m, s, x and n are known)", $token_line, $lexer->{"tok_col"});
+            last;
+        } else {
+            last;
+        }
+    }
+    my hash %token = ();
+    $token{"type"} = "QR_LITERAL";
+    $token{"pattern"} = $pat;
+    $token{"flags"} = sb_to_string($flags_sb);
+    $token{"line"} = $token_line;
+    return \%token;
+}
+
 func lex_read_regex_literal(scalar $lexer, int $token_line) scalar {
     lex_advance($lexer);  # Skip opening /
     my str $pat = lex_read_regex_pattern($lexer, $token_line, "Unterminated regex literal");
@@ -4272,6 +4357,20 @@ func lex_next_token(scalar $lexer) scalar {
         last;
     }
 
+    # qr/pattern/flags: a regex object (no whitespace before the delimiter).
+    # Wherever a word may start, except as a variable or method name.
+    if ($code == 'q' && $saved_after_arrow == 0 && $saved_after_sigil == 0) {
+        if (char_at($lexer->{"source"}, $lexer->{"pos"} + 1) == 'r') {
+            if (lex_qr_delim_ok(char_at($lexer->{"source"}, $lexer->{"pos"} + 2)) == 1) {
+                $lexer->{"expect_regex"} = 0;
+                $lexer->{"expect_subst"} = 0;
+                lex_advance($lexer);
+                lex_advance($lexer);
+                return lex_read_qr_literal($lexer, $token_line);
+            }
+        }
+    }
+
     # Check for regex/substitution after =~ or !~ or operand position BEFORE identifier check
     if ($lexer->{"expect_regex"} == 1 && $saved_after_arrow == 0 && $saved_after_sigil == 0 && $lexer->{"after_value"} == 0) {
         if ($code == '/') {
@@ -4998,6 +5097,7 @@ func lex_is_value_ending_token(str $type) int {
     if ($type eq "STR_LITERAL") { return 1; }
     if ($type eq "INTERP_STRING") { return 1; }
     if ($type eq "QW_LITERAL") { return 1; }
+    if ($type eq "QR_LITERAL") { return 1; }
     if ($type eq "DIAMOND") { return 1; }
     if ($type eq "UNDEF") { return 1; }
     if ($type eq "DUNDER_LINE") { return 1; }

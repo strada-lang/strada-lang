@@ -2257,6 +2257,32 @@ if ($text =~ /!$/) {
 }
 ```
 
+### Regex objects (`qr//`)
+
+`qr/PATTERN/FLAGS` makes a regex object: a value to store, pass and reuse.
+The pattern is compiled when `qr` runs, and one that does not compile
+throws there ("Invalid regular expression in qr//: ...").
+
+```strada
+my $word = qr/\b\w+\b/;
+my $num  = qr/\d+/i;                    # flags: i m s x n
+my $both = qr/^${word}\s+${num}$/;      # objects go inside other patterns;
+                                       # each keeps its own flags
+if ($line =~ $both) { ... }            # the whole pattern
+my @fields = split(qr/\s*,\s*/, $csv);
+$text =~ s/$num/#/g;
+my array @rules = ([qr/^\d+$/, "number"], [qr/^\w+$/, "word"]);
+func find(scalar $re, array @items) scalar { ... }      # pass it like any value
+my $dyn = qr/^$prefix\d+/;             # variables are read when qr runs
+```
+
+`ref($re)` is `"Regexp"`, and as a string it is Perl's `(?^FLAGS:PATTERN)`,
+which is why it can be compared, printed or used wherever a pattern string
+is. Delimiters: `qr/.../`, `qr{...}`, `qr(...)`, `qr[...]`, `qr<...>`
+(brackets nest), `qr!...!`, `qr|...|`, `qr#...#`. There is no space between
+`qr` and the delimiter, and `qr` is not available as a function name.
+Changing a variable that holds one (`.=`, `s///`) leaves a plain string.
+
 ### Substitution Operator
 
 The `s///` operator replaces matched patterns in-place:

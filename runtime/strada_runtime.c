@@ -15955,6 +15955,109 @@ StradaValue* strada_regex_compile(const char *pattern, const char *flags) {
     return sv;
 }
 
+/* qr//: the text of a regex object, Perl's "(?^FLAGS:PATTERN)" (flags in
+ * the order m s i x n; with x a newline goes in front of the closing
+ * parenthesis, so a trailing comment cannot swallow it). The pattern is
+ * compiled here, once: a pattern that does not compile gives NULL and a
+ * message in err. Returns malloc'd text, its length in *out_len. The VM
+ * builds its regex objects through this too. */
+char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf8,
+                     size_t *out_len, char *err, size_t errsz) {
+    static const char order[] = "msixn";
+    char fl[8];
+    int nf = 0;
+    for (const char *o = order; *o; o++) {
+        if (flags && strchr(flags, *o)) fl[nf++] = *o;
+    }
+    /* with x: a newline before the closing parenthesis when a comment runs to
+     * the end of the pattern (Perl), so that it cannot swallow the ")" */
+    int has_x = 0;
+    if (flags && strchr(flags, 'x')) {
+        int in_class = 0;
+        for (size_t i = 0; i < pat_len; i++) {
+            char c = pat[i];
+            if (c == '\\') { i++; continue; }
+            if (c == '\n') has_x = 0;
+            else if (in_class) { if (c == ']') in_class = 0; }
+            else if (c == '[') in_class = 1;
+            else if (c == '#') has_x = 1;
+        }
+    }
+    size_t len = 3 + (size_t)nf + 1 + pat_len + (size_t)has_x + 1;
+    char *text = malloc(len + 1);
+    if (!text) {
+        if (err && errsz) snprintf(err, errsz, "Out of memory in qr//");
+        return NULL;
+    }
+    char *w = text;
+    memcpy(w, "(?^", 3); w += 3;
+    memcpy(w, fl, (size_t)nf); w += nf;
+    *w++ = ':';
+    if (pat_len) memcpy(w, pat, pat_len);
+    w += pat_len;
+    if (has_x) *w++ = '\n';
+    *w++ = ')';
+    *w = '\0';
+
+    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
+    uint32_t options = utf8 ? (PCRE2_UTF | PCRE2_UCP) : 0;
+    if (!regex_cache_lookup_len(text, len, options)) {
+        int errcode = 0;
+        PCRE2_SIZE erroffset = 0;
+        pcre2_code *re = strada_pcre2_compile_perl(text, len, options, &errcode, &erroffset);
+        if (!re) {
+            PCRE2_UCHAR msg[160];
+            msg[0] = 0;
+            pcre2_get_error_message(errcode, msg, sizeof(msg));
+            if (err && errsz) {
+                snprintf(err, errsz, "Invalid regular expression in qr//: %s in /%.*s/",
+                         (const char *)msg, pat_len > 200 ? 200 : (int)pat_len, pat ? pat : "");
+            }
+            free(text);
+            return NULL;
+        }
+        regex_cache_insert_len(text, len, options, re);
+    }
+    if (out_len) *out_len = len;
+    return text;
+}
+
+/* qr/PATTERN/FLAGS: a string holding "(?^FLAGS:PATTERN)" blessed into
+ * Regexp. It is an ordinary string everywhere a pattern or a string is
+ * wanted (matching, interpolation into another pattern, split, eq), and
+ * ref() says "Regexp". Throws when the pattern does not compile. */
+StradaValue *strada_qr_new(StradaValue *pattern, StradaValue *flags) {
+    char *fl = flags ? strada_to_str(flags) : NULL;
+    const char *pat = "";
+    size_t pat_len = 0;
+    char *pat_owned = NULL;
+    int utf8 = 0;
+    if (pattern && !STRADA_IS_TAGGED_INT(pattern) && pattern->type == STRADA_STR && pattern->value.pv
+        && !(pattern->meta && pattern->meta->blessed_package && strada_overload_stringify_hook)) {
+        pat = pattern->value.pv;
+        pat_len = STRADA_STR_BYTELEN(pattern);
+        utf8 = STRADA_STR_IS_UTF8(pattern) ? 1 : 0;
+    } else if (pattern) {
+        pat_owned = strada_to_str(pattern);
+        pat = pat_owned ? pat_owned : "";
+        pat_len = strlen(pat);
+    }
+    char err[400];
+    size_t len = 0;
+    err[0] = 0;
+    char *text = strada_qr_text(pat, pat_len, fl ? fl : "", utf8, &len, err, sizeof(err));
+    free(pat_owned);
+    free(fl);
+    if (!text) {
+        strada_die("%s", err);
+        return strada_new_undef();
+    }
+    StradaValue *sv = strada_new_str_len(text, len);
+    free(text);
+    if (utf8) STRADA_SET_UTF8_FLAG(sv);
+    return strada_bless(sv, "Regexp");
+}
+
 int strada_regex_match(const char *str, const char *pattern) {
     pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
     pcre2_code *re = regex_cache_compile(pattern, 0);
@@ -17399,6 +17502,73 @@ StradaValue* strada_regex_compile(const char *pattern, const char *flags) {
     sv->value.rx = rx;
 
     return sv;
+}
+
+/* qr// without PCRE2: POSIX regular expressions have no inline flags and
+ * no (?^...) group, so the object's text is the pattern itself and a flag
+ * is an error. */
+char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf8,
+                     size_t *out_len, char *err, size_t errsz) {
+    (void)utf8;
+    if (flags && flags[0]) {
+        if (err && errsz) snprintf(err, errsz, "qr// flags need a runtime built with PCRE2");
+        return NULL;
+    }
+    char *text = malloc(pat_len + 1);
+    if (!text) {
+        if (err && errsz) snprintf(err, errsz, "Out of memory in qr//");
+        return NULL;
+    }
+    if (pat_len) memcpy(text, pat, pat_len);
+    text[pat_len] = '\0';
+    regex_t rx;
+    char *processed = regex_preprocess_pattern(text, "");
+    int rc = regcomp(&rx, processed, regex_get_cflags(""));
+    free(processed);
+    if (rc != 0) {
+        if (err && errsz) snprintf(err, errsz, "Invalid regular expression in qr//: /%.200s/", text);
+        free(text);
+        return NULL;
+    }
+    regfree(&rx);
+    if (out_len) *out_len = pat_len;
+    return text;
+}
+
+/* qr/PATTERN/FLAGS: a string holding "(?^FLAGS:PATTERN)" blessed into
+ * Regexp. It is an ordinary string everywhere a pattern or a string is
+ * wanted (matching, interpolation into another pattern, split, eq), and
+ * ref() says "Regexp". Throws when the pattern does not compile. */
+StradaValue *strada_qr_new(StradaValue *pattern, StradaValue *flags) {
+    char *fl = flags ? strada_to_str(flags) : NULL;
+    const char *pat = "";
+    size_t pat_len = 0;
+    char *pat_owned = NULL;
+    int utf8 = 0;
+    if (pattern && !STRADA_IS_TAGGED_INT(pattern) && pattern->type == STRADA_STR && pattern->value.pv
+        && !(pattern->meta && pattern->meta->blessed_package && strada_overload_stringify_hook)) {
+        pat = pattern->value.pv;
+        pat_len = STRADA_STR_BYTELEN(pattern);
+        utf8 = STRADA_STR_IS_UTF8(pattern) ? 1 : 0;
+    } else if (pattern) {
+        pat_owned = strada_to_str(pattern);
+        pat = pat_owned ? pat_owned : "";
+        pat_len = strlen(pat);
+    }
+    char err[400];
+    size_t len = 0;
+    err[0] = 0;
+    char *text = strada_qr_text(pat, pat_len, fl ? fl : "", utf8, &len, err, sizeof(err));
+    free(pat_owned);
+    free(fl);
+    if (!text) {
+        strada_die("%s", err);
+        return strada_new_undef();
+    }
+    StradaValue *sv = strada_new_str_len(text, len);
+    free(text);
+    if (utf8) STRADA_SET_UTF8_FLAG(sv);
+    return strada_bless(sv, "Regexp");
 }
 
 int strada_regex_match(const char *str, const char *pattern) {

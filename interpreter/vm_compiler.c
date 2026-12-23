@@ -6904,6 +6904,31 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 break;
             }
 
+            if (strcmp(fn, "qr_new") == 0 && argc >= 1) {
+                /* qr/pattern/flags: the pattern is a regex literal value,
+                 * interpolated like the pattern of a match */
+                StradaValue *qp = ast_arr_get(args, 0);
+                int qdone = 0;
+                if (qp && !STRADA_IS_TAGGED_INT(qp) && (int)ast_int(qp, "type") == NI_STR_LITERAL
+                    && ast_int(qp, "is_regex") != 0) {
+                    size_t qlen = 0;
+                    const char *qval = ast_str_len(qp, "value", &qlen);
+                    qdone = compile_rx_dynamic_pattern(ctx, qp, qval, qlen, NULL);
+                }
+                if (!qdone) compile_expr(ctx, qp);
+                if (argc >= 2) {
+                    compile_expr(ctx, ast_arr_get(args, 1));
+                } else {
+                    size_t qfidx = vm_chunk_add_str_const(ctx->chunk, "");
+                    vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)qfidx);
+                }
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)BUILTIN_QR_NEW);
+                vm_chunk_emit(ctx->chunk, 2);
+                break;
+            }
+
             int bid = -1;
             if (strcmp(fn, "open") == 0) bid = BUILTIN_CORE_OPEN;
             else if (strcmp(fn, "open_str") == 0) bid = BUILTIN_CORE_OPEN_STR;
