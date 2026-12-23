@@ -1,0 +1,53 @@
+use IO::Socket::INET;
+use IO::Socket::UNIX;
+func vis(scalar $s) str { if (!defined($s)) { return "undef"; } my str $t = "" . $s; $t =~ s/\r/\\r/g; $t =~ s/\n/\\n/g; return "[" . $t . "]"; }
+func talk(scalar $server, scalar $client, str $label) void {
+    my scalar $conn = $server->accept();
+    say($label . " classes: " . ref($server) . " " . ref($client) . " " . ref($conn) . " " . ($conn->isa("IO::Socket") ? "isa" : "NOT") . " opened=" . $client->opened() . $conn->opened());
+    say($label . " print: " . $client->print("hello ", "world\n", "second line\r\n") . $client->printf("%03d|%s\n", 7, "x") . $client->say("said") . " send=" . $client->send("no newline at the end") . " syswrite=" . $client->syswrite("0123456789", 4, 3) . $client->syswrite("abc") . $client->syswrite("abcdef", 2, -3));
+    $client->shutdown(1);
+    say($label . " lines: " . vis($conn->getline()) . vis($conn->getline()) . vis($conn->getline()) . vis($conn->getline()) . " eof=" . $conn->eof() . " " . vis($conn->getc()) . vis($conn->read_bytes(4)) . vis($conn->getline()) . vis($conn->getline()) . " eof=" . $conn->eof() . " " . vis($conn->getc()) . vis($conn->read_bytes(3)));
+    $conn->print("a\nb\n\nlast");
+    $conn->close();
+    my array @lines = $client->getlines();
+    say($label . " getlines: " . scalar(@lines) . " " . join("", map { vis($_) } @lines) . " eof=" . $client->eof() . " opened=" . $conn->opened() . " close=" . $client->close() . $client->close() . " opened=" . $client->opened());
+}
+func main(int $argc, array @argv) int {
+    my str $dir = $argv[1];
+    my scalar $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5, Proto => "tcp", ReuseAddr => 1);
+    my int $port = $server->sockport();
+    say("server: " . ref($server) . " " . $server->sockhost() . " port " . ($port > 1023 ? "ok" : "BAD") . " connected=" . vis($server->connected()) . " fileno " . ($server->fileno() > 2 ? "ok" : "BAD"));
+    my scalar $client = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp");
+    say("client: " . $client->peerhost() . " " . ($client->peerport() == $port ? "port ok" : "BAD") . " " . $client->sockhost() . " " . vis($client->connected() eq $client->peerhost() ? "connected" : "no"));
+    talk($server, $client, "tcp");
+    # host:port in one string, a timeout on the connection attempt, binary data, read_bytes across packets
+    my scalar $c2 = IO::Socket::INET->new("127.0.0.1:" . $port);
+    my scalar $c3 = IO::Socket::INET->new(PeerHost => "localhost:" . $port, Timeout => 5);
+    my scalar $a2 = $server->accept();
+    my scalar $a3 = $server->accept();
+    my str $bin = core::pack("C*", 0, 255, 10, 13, 128, 0) x 5000;
+    say("binary: " . $c2->send($bin) . " " . ($a2->peerport() == $c2->sockport() ? "paired" : "BAD"));
+    $c2->close();
+    my str $got = $a2->read_bytes(40000);
+    say("read_bytes: " . core::byte_length($got) . " " . ($got eq $bin ? "same" : "DIFFERENT") . " more=" . vis($a2->read_bytes(10)) . " eof=" . $a2->eof());
+    $c3->print("x" x 10);
+    say("read_some: " . vis($a3->read_some(4)) . vis($a3->read_some(100)) . " timeout=" . vis($a3->timeout(0.2)) . vis($a3->timeout()) . " waited=" . vis($a3->getline()) . vis($a3->read_some(5)) . " eof-flag=" . $a3->{"at_eof"});
+    $server->timeout(0.2);
+    say("accept timeout: " . vis($server->accept()) . " " . IO::Socket::errstr());
+    $server->close();
+    my scalar $refused = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port);
+    say("refused: " . vis($refused) . " " . (IO::Socket::errstr() =~ /^IO::Socket::INET: connect/ ? "errstr set" : "NO ERRSTR"));
+    my scalar $refused2 = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2);
+    say("refused with timeout: " . vis($refused2) . " " . vis(IO::Socket::INET->new(PeerAddr => "127.0.0.1")) . " " . IO::Socket::errstr());
+    # Unix-domain
+    my str $path = $dir . "/io.sock";
+    core::unlink($path);
+    my scalar $us = IO::Socket::UNIX->new(Local => $path, Listen => 5);
+    my scalar $uc = IO::Socket::UNIX->new(Peer => $path);
+    say("unix: " . ref($us) . " " . ($us->hostpath() eq $path ? "hostpath" : "BAD") . " " . ($uc->peerpath() eq $path ? "peerpath" : "BAD") . " " . (-e $path ? "file" : "NO FILE"));
+    talk($us, $uc, "unix");
+    my scalar $u2 = IO::Socket::UNIX->new($path);
+    say("unix single argument: " . (defined($u2) ? ref($u2) : "undef") . " again=" . vis(IO::Socket::UNIX->new(Local => $path, Listen => 1)) . " missing=" . vis(IO::Socket::UNIX->new(Peer => $dir . "/none.sock")));
+    try { IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 9, Proto => "udp"); } catch ($e) { say("udp: " . $e); }
+    return 0;
+}

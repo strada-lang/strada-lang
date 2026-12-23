@@ -1,0 +1,49 @@
+use Encode qw(encode decode encode_utf8 decode_utf8 find_encoding);
+func hx(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    my array @c = ();
+    if (length($t) == core::byte_length($t)) { @c = core::unpack("C*", $t); } else { @c = core::unpack("U*", $t); }
+    return "[" . join(" ", map { sprintf("%02x", $_) } @c) . "]";
+}
+func b(int ...@bytes) str { return core::pack("C*", @bytes); }
+func attempt(str $dir, str $enc, str $s) str {
+    my str $r = "";
+    try {
+        if ($dir eq "d") { $r = hx(decode($enc, $s, Encode::FB_CROAK())); } else { $r = hx(encode($enc, $s, Encode::FB_CROAK())); }
+    } catch ($e) { $r = "" . $e; $r =~ s/ at \S+ line \d+\.?\n?\z//s; }
+    return $enc . ": " . $r;
+}
+func main() int {
+    my str $t = "caf\x{e9}\x{263a}";
+    say(join(" ", hx(encode("UTF-8", $t)), hx(encode("utf8", $t)), hx(encode("iso-8859-1", $t)), hx(encode("latin1", $t)), hx(encode("ascii", $t)), hx(encode("cp1252", "\x{20ac}\x{e9}\x{263a}\x{2122}\x{9d}"))));
+    say(join(" ", hx(encode("UTF-16", "a\x{263a}\x{1F600}")), hx(encode("UTF-16LE", "a\x{1F600}")), hx(encode("UTF-16BE", "a\x{1F600}")), hx(encode("UTF-32BE", "a")), hx(encode("UTF-32", "a")), hx(encode("UTF-32LE", "a\x{1F600}")), hx(encode("UTF-16", ""))));
+    say(join(" ", hx(decode("UTF-8", b(0x63, 0x61, 0x66, 0xc3, 0xa9, 0xff, 0xe2, 0x98))), hx(decode("latin1", b(0xe9, 0x80))), hx(decode("ascii", b(0x61, 0xe9))), hx(decode("cp1252", b(0x80, 0x81, 0xe9, 0x99)))));
+    say(join(" ", hx(decode("UTF-16", b(0xfe, 0xff, 0, 0x61, 0xd8, 0x3d, 0xde, 0))), hx(decode("UTF-16", b(0xff, 0xfe, 0x61, 0))), hx(decode("UTF-16", "abcd")), hx(decode("UTF-16LE", b(0x61, 0, 0x3d, 0xd8))), hx(decode("UTF-16LE", b(0, 0xdc, 0x61, 0))), hx(decode("UTF-16BE", b(0xd8, 0x3d, 0, 0x61, 0, 0x62))), hx(decode("UTF-16BE", "abc")), hx(decode("UTF-16", ""))));
+    say(join(" ", hx(decode("UTF-32LE", b(0x61, 0, 0, 0, 0, 0, 0x11, 0, 0, 0xd8, 0, 0))), hx(decode("UTF-32", b(0xff, 0xfe, 0, 0, 0x61, 0, 0, 0))), hx(decode("UTF-32", b(0, 0, 0, 0x61, 0, 1, 0xf6, 0))), hx(decode("UTF-32BE", b(0, 0, 0xfe, 0xff, 0, 0, 0, 0x62, 0)))));
+    say(join(" ", hx(decode("UTF-8", b(0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xc0, 0x80, 0x61))), hx(decode("UTF-8", b(0xe2, 0x41, 0xf0, 0x9f, 0x98))), hx(decode("UTF-8", b(0xf8, 0x88, 0x80, 0x80, 0x80, 0x7a, 0x80))), hx(decode("UTF-8", b(0xef, 0xbb, 0xbf, 0x61))), hx(decode("UTF-8", b(0xf0, 0x9f, 0x98, 0x80, 0xf4, 0x8f, 0xbf, 0xbf, 0xe0, 0x80, 0xaf))), hx(encode_utf8("\x{e9}")), hx(decode_utf8(b(0xc3, 0xa9, 0xff)))));
+    say(join(" ", hx(encode("UTF-8", b(0xe9, 0x41))), hx(encode("UTF-8", "plain")), hx(decode("UTF-8", "plain")), hx(encode("latin1", b(0xe9))), hx(encode("UTF-8", decode("latin1", b(0xc3, 0xa9)))), length(decode("UTF-8", encode("UTF-8", $t))), core::byte_length(encode("UTF-8", $t)), decode("UTF-8", encode("UTF-8", $t)) eq $t ? "rt" : "BAD", decode("UTF-16", encode("UTF-16", $t)) eq $t ? "rt" : "BAD", decode("UTF-32LE", encode("UTF-32LE", $t)) eq $t ? "rt" : "BAD"));
+    say(join(" ", hx(encode("UTF-8", "\x{ffff}\x{fdd0}a")), hx(encode("utf8", "\x{ffff}")), hx(decode("UTF-8", b(0xef, 0xbf, 0xbf, 0xef, 0xb7, 0x90, 0xf0, 0x9f, 0xbf, 0xbe))), hx(decode("utf8", b(0xef, 0xbf, 0xbf, 0x61))), hx(encode("UTF-16BE", "\x{ffff}")), hx(decode("UTF-16BE", b(0xff, 0xff)))));
+    say(attempt("e", "UTF-8", "\x{ffff}")); say(attempt("d", "UTF-8", b(0xef, 0xbf, 0xbf)));
+    foreach my $n ("utf8", "UTF-8", "utf-8", "UTF8", "utf-8-strict", "latin1", "ISO-8859-1", "iso8859-1", "latin-1", "ascii", "US-ASCII", "cp1252", "windows-1252", "UTF-16", "utf16", "UTF-16BE", "UTF-32LE", "binary", "bogus") {
+        my scalar $e = find_encoding($n);
+        print($n . "=" . (defined($e) ? $e->name() : "undef") . " ");
+    }
+    print("\n");
+    say(attempt("d", "UTF-8", b(0x61, 0xff))); say(attempt("d", "UTF-8", b(0x61, 0xe2, 0x98))); say(attempt("d", "UTF-8", b(0xed, 0xa0, 0x80))); say(attempt("d", "UTF-8", b(0xc0, 0x80, 0x78))); say(attempt("d", "utf8", b(0xff)));
+    say(attempt("e", "ascii", "a\x{e9}")); say(attempt("e", "latin1", "\x{263a}")); say(attempt("e", "cp1252", "\x{263a}\x{1F600}")); say(attempt("d", "ascii", b(0x61, 0xe9))); say(attempt("d", "cp1252", b(0x81)));
+    say(attempt("d", "UTF-16BE", "abc")); say(attempt("d", "UTF-16LE", b(0x3d, 0xd8))); say(attempt("d", "UTF-16BE", b(0xde, 0, 0, 0x61))); say(attempt("d", "UTF-16BE", b(0xd8, 0x3d, 0, 0x61))); say(attempt("d", "UTF-32BE", b(0, 0x11, 0, 0))); say(attempt("d", "UTF-32BE", b(0, 0, 0)));
+    say(attempt("d", "latin1", b(0xff))); say(attempt("e", "UTF-8", $t)); say(attempt("e", "bogus", "x")); say(attempt("d", "nope", "x"));
+    say(Encode::is_utf8("abc") . Encode::is_utf8("\x{263a}") . Encode::is_utf8(encode_utf8("\x{263a}")) . Encode::is_utf8(decode("UTF-8", b(0xc3, 0xa9))) . " " . hx(encode("UTF-8", undef)) . hx(decode("UTF-8", undef)) . hx(encode_utf8(undef)) . hx(decode_utf8(undef)));
+    say(Encode::FB_CROAK() . Encode::FB_DEFAULT() . " " . Encode::resolve_alias("latin1") . " " . (Encode::resolve_alias("nope") ? 1 : 0));
+    my scalar $o = find_encoding("latin1");
+    say($o->name() . " " . hx($o->encode("\x{e9}")) . " " . hx($o->decode(b(0xe9))) . " " . $o->mime_name());
+    say(find_encoding("UTF-8")->mime_name() . find_encoding("utf8")->mime_name() . find_encoding("ascii")->mime_name() . find_encoding("cp1252")->mime_name() . find_encoding("UTF-16LE")->mime_name());
+    my array @all = ();
+    my int $i = 0x80;
+    while ($i < 0xa0) { push(@all, sprintf("%x", ord(decode("cp1252", b($i))))); $i = $i + 1; }
+    say(join(",", @all));
+    my str $every = decode("cp1252", core::pack("C*", 0..255));
+    say(length($every) . " " . (encode("cp1252", $every) eq core::pack("C*", (0..0x80), 0x3f, (0x82..0x8c), 0x3f, 0x8e, 0x3f, 0x3f, (0x91..0x9c), 0x3f, (0x9e..255)) ? "cp1252 round trip" : "BAD"));
+    return 0;
+}

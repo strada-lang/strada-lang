@@ -1,0 +1,15 @@
+0 [] rt 0 0
+1 [YQ==\n] rt 5 1
+2 [YWI=\n] rt 5 2
+3 [YWJj\n] rt 5 3
+19 [QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n] rt 29 19
+57 [eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4\n] rt 77 57
+58 [eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5\neQ==\n] rt 82 58
+120 [enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6\n] rt 163 120
+[aGVsbG8gd29ybGQ=] [cXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFx\r\ncXFx\r\n] 84 4
+[AP/+gAoN++8=\n] 00 ff fe 80 0a 0d fb ef
+[AP_-gAoN--8] 00 ff fe 80 0a 0d fb ef ff fe fe
+61 62 63 64|61 62|61 62 63||61
+[Y2Fm6Q==\n] [/4A=\n]
+error: Wide character in subroutine entry
+--- stderr ---

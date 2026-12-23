@@ -1,0 +1,326 @@
+package Logger;
+version "1.0.0";
+
+# Logger - leveled log messages to a file, the terminal or a function.
+# A Strada module: Perl has no logging module in its core to follow.
+#
+#   use Logger;
+#
+#   my $log = Logger->new(name => "billing", level => "info", file => "/var/log/app.log");
+#   $log->info("started");
+#   $log->warn("%d invoices are overdue", $n);       # sprintf when given arguments
+#   $log->error("cannot reach %s: %s", $host, $why);
+#   if ($log->is_debug()) { $log->debug(expensive_dump()); }
+#
+#   2026-12-23 14:30:00 [INFO] billing: started
+#
+# Levels, in order: trace debug info warn error fatal. A message below the
+# logger's level is dropped before it is formatted. "off" drops all.
+#
+# new() takes name => value pairs:
+#   level  => "info"     the lowest level written (default "info")
+#   name   => "app"      shown in each line (default: none)
+#   file   => PATH       append to this file (opened once; every line is
+#                        written out at once)
+#   to     => "stderr"   or "stdout" (default "stderr" when no file,
+#                        handle or sink is given)
+#   handle => $fh        an open filehandle
+#   sink   => fn (str $line, str $level, str $message) { ... }
+#                        called with each formatted line (no newline)
+#   format => "%t [%L] %n: %m"
+#                        %t time, %l level, %L LEVEL, %n name, %m message,
+#                        %p process id, %% a percent sign. The default
+#                        leaves out "%n: " when there is no name.
+#   time_format => "%Y-%m-%d %H:%M:%S"   (strftime)
+#   utc    => 1          times in UTC (default: local time)
+#   json   => 1          each line a JSON object with time, level, name
+#                        (when set), pid and msg, instead of format
+#   clock  => fn () { return core::time(); }   the source of the time
+# Several destinations may be given together; each gets every line.
+#
+# Methods: trace debug info warn error fatal (MESSAGE or FORMAT, ARGS...),
+# log(LEVEL, MESSAGE...), is_trace ... is_fatal, is_enabled(LEVEL),
+# level([LEVEL]) and name([NAME]) to read or set, child(NAME) for a logger
+# with the same destinations and "parent.NAME" as its name, reopen() to
+# open the file again (after log rotation), close().
+#
+# Each log method returns 1 when the line was written and 0 when it was
+# dropped by the level. A file that cannot be opened makes new() and
+# reopen() throw. Logger::default() is one shared logger to standard error.
+
+our scalar $shared = undef;
+
+private func level_number(scalar $level) int {
+    my str $l = defined($level) ? lc("" . $level) : "";
+    if ($l eq "trace") { return 0; }
+    if ($l eq "debug") { return 1; }
+    if ($l eq "info") { return 2; }
+    if ($l eq "warn" || $l eq "warning") { return 3; }
+    if ($l eq "error") { return 4; }
+    if ($l eq "fatal") { return 5; }
+    if ($l eq "off" || $l eq "none") { return 6; }
+    die("Logger: unknown level '" . $l . "' (trace, debug, info, warn, error, fatal, off)");
+}
+
+private func level_name(int $n) str {
+    my array @names = ("trace", "debug", "info", "warn", "error", "fatal", "off");
+    return $names[$n];
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) {
+        die("Logger: new() takes name => value pairs");
+    }
+    my hash %self = ("level" => 2, "name" => "", "file" => undef, "fh" => undef, "handles" => [], "sinks" => [],
+        "format" => undef, "time_format" => "%Y-%m-%d %H:%M:%S", "utc" => 0, "json" => 0, "clock" => undef, "to" => []);
+    my int $i = 0;
+    my int $dest = 0;
+    while ($i < scalar(@args)) {
+        my str $k = "" . $args[$i];
+        my scalar $v = $args[$i + 1];
+        if ($k eq "level") {
+            $self{"level"} = Logger::level_number($v);
+        } elsif ($k eq "name") {
+            $self{"name"} = defined($v) ? "" . $v : "";
+        } elsif ($k eq "file") {
+            $self{"file"} = "" . $v;
+            $dest = 1;
+        } elsif ($k eq "to") {
+            my str $t = lc("" . $v);
+            if ($t ne "stderr" && $t ne "stdout") {
+                die("Logger: to => '" . $t . "' (stderr or stdout)");
+            }
+            push(@{$self{"to"}}, $t);
+            $dest = 1;
+        } elsif ($k eq "handle") {
+            push(@{$self{"handles"}}, $v);
+            $dest = 1;
+        } elsif ($k eq "sink") {
+            if (ref($v) ne "CODE") {
+                die("Logger: sink must be a function");
+            }
+            push(@{$self{"sinks"}}, $v);
+            $dest = 1;
+        } elsif ($k eq "format") {
+            $self{"format"} = "" . $v;
+        } elsif ($k eq "time_format") {
+            $self{"time_format"} = "" . $v;
+        } elsif ($k eq "utc") {
+            $self{"utc"} = $v ? 1 : 0;
+        } elsif ($k eq "json") {
+            $self{"json"} = $v ? 1 : 0;
+        } elsif ($k eq "clock") {
+            if (ref($v) ne "CODE") {
+                die("Logger: clock must be a function");
+            }
+            $self{"clock"} = $v;
+        } else {
+            die("Logger: unknown option '" . $k . "'");
+        }
+        $i = $i + 2;
+    }
+    if ($dest == 0) {
+        push(@{$self{"to"}}, "stderr");
+    }
+    my scalar $obj = bless(\%self, "Logger");
+    if (defined($self{"file"})) {
+        Logger::reopen($obj);
+    }
+    return $obj;
+}
+
+func default() scalar {
+    if (!defined($shared)) {
+        $shared = Logger::new("Logger");
+    }
+    return $shared;
+}
+
+func reopen(scalar $self) int {
+    if (!defined($self->{"file"})) {
+        return 0;
+    }
+    if (defined($self->{"fh"})) {
+        core::close($self->{"fh"});
+        $self->{"fh"} = undef;
+    }
+    my scalar $fh = core::open($self->{"file"}, "a");
+    if (!defined($fh)) {
+        die("Logger: cannot open " . $self->{"file"} . ": " . core::strerror(core::errno()));
+    }
+    core::autoflush($fh, 1);
+    $self->{"fh"} = $fh;
+    return 1;
+}
+
+func close(scalar $self) void {
+    if (defined($self->{"fh"})) {
+        core::close($self->{"fh"});
+        $self->{"fh"} = undef;
+    }
+}
+
+func level(scalar $self, scalar ...@v) str {
+    my str $old = Logger::level_name($self->{"level"});
+    if (scalar(@v) > 0) {
+        $self->{"level"} = Logger::level_number($v[0]);
+    }
+    return $old;
+}
+
+func name(scalar $self, scalar ...@v) str {
+    my str $old = $self->{"name"};
+    if (scalar(@v) > 0) {
+        $self->{"name"} = defined($v[0]) ? "" . $v[0] : "";
+    }
+    return $old;
+}
+
+# child(NAME) - a logger that writes to the same places under "parent.NAME"
+func child(scalar $self, str $name) scalar {
+    my hash %c = %{$self};
+    $c{"name"} = $self->{"name"} eq "" ? $name : $self->{"name"} . "." . $name;
+    $c{"parent"} = $self;
+    return bless(\%c, "Logger");
+}
+
+func is_enabled(scalar $self, scalar $level) int {
+    return Logger::level_number($level) >= $self->{"level"} && $self->{"level"} < 6 ? 1 : 0;
+}
+func is_trace(scalar $self) int { return $self->{"level"} <= 0 ? 1 : 0; }
+func is_debug(scalar $self) int { return $self->{"level"} <= 1 ? 1 : 0; }
+func is_info(scalar $self) int { return $self->{"level"} <= 2 ? 1 : 0; }
+func is_warn(scalar $self) int { return $self->{"level"} <= 3 ? 1 : 0; }
+func is_error(scalar $self) int { return $self->{"level"} <= 4 ? 1 : 0; }
+func is_fatal(scalar $self) int { return $self->{"level"} <= 5 ? 1 : 0; }
+
+private func json_text(str $s) str {
+    my scalar $sb = sb::new();
+    sb::append($sb, "\"");
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $ch = substr($s, $i, 1);
+        my int $c = ord($ch);
+        if ($ch eq "\"" || $ch eq "\\") {
+            sb::append($sb, "\\" . $ch);
+        } elsif ($c == 10) {
+            sb::append($sb, "\\n");
+        } elsif ($c == 13) {
+            sb::append($sb, "\\r");
+        } elsif ($c == 9) {
+            sb::append($sb, "\\t");
+        } elsif ($c < 32) {
+            sb::append($sb, sprintf("\\u%04x", $c));
+        } else {
+            sb::append($sb, $ch);
+        }
+        $i = $i + 1;
+    }
+    sb::append($sb, "\"");
+    return sb::to_string($sb);
+}
+
+private func line_for(scalar $self, int $lvl, str $msg) str {
+    my int $now = defined($self->{"clock"}) ? int($self->{"clock"}->()) : core::time();
+    my scalar $parts = $self->{"utc"} == 1 ? core::gmtime($now) : core::localtime($now);
+    my str $time = core::strftime($self->{"time_format"}, $parts);
+    my str $lname = Logger::level_name($lvl);
+    if ($self->{"json"} == 1) {
+        my str $j = "{\"time\":" . Logger::json_text($time) . ",\"level\":" . Logger::json_text($lname);
+        if ($self->{"name"} ne "") {
+            $j = $j . ",\"name\":" . Logger::json_text($self->{"name"});
+        }
+        return $j . ",\"pid\":" . core::getpid() . ",\"msg\":" . Logger::json_text($msg) . "}";
+    }
+    my str $format = "";
+    if (defined($self->{"format"})) {
+        $format = $self->{"format"};
+    } elsif ($self->{"name"} eq "") {
+        $format = "%t [%L] %m";
+    } else {
+        $format = "%t [%L] %n: %m";
+    }
+    my scalar $sb = sb::new();
+    my int $n = length($format);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($format, $i, 1);
+        if ($c ne "%" || $i + 1 >= $n) {
+            sb::append($sb, $c);
+            $i = $i + 1;
+            next;
+        }
+        my str $d = substr($format, $i + 1, 1);
+        if ($d eq "t") {
+            sb::append($sb, $time);
+        } elsif ($d eq "l") {
+            sb::append($sb, $lname);
+        } elsif ($d eq "L") {
+            sb::append($sb, uc($lname));
+        } elsif ($d eq "n") {
+            sb::append($sb, $self->{"name"});
+        } elsif ($d eq "m") {
+            sb::append($sb, $msg);
+        } elsif ($d eq "p") {
+            sb::append($sb, "" . core::getpid());
+        } elsif ($d eq "%") {
+            sb::append($sb, "%");
+        } else {
+            sb::append($sb, "%" . $d);
+        }
+        $i = $i + 2;
+    }
+    return sb::to_string($sb);
+}
+
+private func emit(scalar $self, int $lvl, array @parts) int {
+    if ($lvl < $self->{"level"} || $self->{"level"} >= 6) {
+        return 0;
+    }
+    my str $msg = "";
+    if (scalar(@parts) == 1) {
+        $msg = defined($parts[0]) ? "" . $parts[0] : "";
+    } elsif (scalar(@parts) > 1) {
+        my str $f = "" . shift(@parts);
+        $msg = sprintf($f, @parts);
+    }
+    my str $line = Logger::line_for($self, $lvl, $msg);
+    # a child writes through its parent's file handle, so reopen() on the
+    # parent reaches it
+    my scalar $owner = $self;
+    while (exists($owner->{"parent"})) {
+        $owner = $owner->{"parent"};
+    }
+    if (defined($owner->{"fh"})) {
+        print($owner->{"fh"}, $line . "\n");
+    }
+    foreach my $t (@{$self->{"to"}}) {
+        if ($t eq "stdout") {
+            print(STDOUT, $line . "\n");
+        } else {
+            print(STDERR, $line . "\n");
+        }
+    }
+    foreach my $h (@{$self->{"handles"}}) {
+        print($h, $line . "\n");
+    }
+    foreach my $s (@{$self->{"sinks"}}) {
+        $s->($line, Logger::level_name($lvl), $msg);
+    }
+    return 1;
+}
+
+func log(scalar $self, scalar $level, scalar ...@parts) int {
+    my int $lvl = Logger::level_number($level);
+    if ($lvl >= 6) {
+        die("Logger: 'off' is not a level to log at");
+    }
+    return Logger::emit($self, $lvl, @parts);
+}
+func trace(scalar $self, scalar ...@parts) int { return Logger::emit($self, 0, @parts); }
+func debug(scalar $self, scalar ...@parts) int { return Logger::emit($self, 1, @parts); }
+func info(scalar $self, scalar ...@parts) int { return Logger::emit($self, 2, @parts); }
+func warn(scalar $self, scalar ...@parts) int { return Logger::emit($self, 3, @parts); }
+func error(scalar $self, scalar ...@parts) int { return Logger::emit($self, 4, @parts); }
+func fatal(scalar $self, scalar ...@parts) int { return Logger::emit($self, 5, @parts); }

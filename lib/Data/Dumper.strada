@@ -1,0 +1,447 @@
+package Data::Dumper;
+version "1.0.0";
+
+use Scalar::Util;
+
+# Data::Dumper - a data structure as Perl source text, compatible with the
+# output of Perl's Data::Dumper.
+#
+#   use Data::Dumper qw(Dumper);
+#
+#   print(Dumper($config, \@rows));
+#       $VAR1 = {
+#                 'name' => 'x',
+#                 'list' => [
+#                             1,
+#                             2
+#                           ]
+#               };
+#       $VAR2 = [ ...
+#
+#   my $d = Data::Dumper->new([$config, \@rows], ["config", "*rows"]);
+#   $d->Indent(1)->Sortkeys(1);
+#   print($d->Dump());
+#
+# What the text looks like follows Perl: an integer value bare (in quotes
+# when longer than ten characters), every other plain value, numeric
+# strings and fractions included, in single quotes, a character string with
+# characters above 127 in double quotes with \x{..} escapes, references as
+# \'x', [...] and {...}, objects as bless( ..., 'Class' ), code as
+# sub { "DUMMY" }, and a reference met a second time as the path to its
+# first place ($VAR1->{'a'}[0]).
+#
+# Settings: methods of an object (each returns the object, so calls chain),
+# or, called on the class, the default for later Dumper() calls and new
+# objects: Data::Dumper->Sortkeys(1). In Perl the defaults are the package
+# variables $Data::Dumper::Indent and so on.
+#   Indent(N)         0 one line; 1 fixed two-space steps; 2 (default)
+#                     aligned under the opening bracket; 3 as 2 with array
+#                     indexes as comments
+#   Terse(1)          the values alone, without "$VAR1 = " and ";"
+#   Sortkeys(1)       hash keys in string order
+#   Useqq(1)          double-quoted strings with escapes for control
+#                     characters and non-ASCII
+#   Quotekeys(0)      leave identifier and integer keys bare
+#   Pad(S)            text in front of every line
+#   Varname(S)        prefix of the generated names (default "VAR")
+#   Pair(S)           text between key and value (default " => ")
+#   Trailingcomma(1)  a comma after the last element (Indent 1 and up)
+# Also Values([..]), Names([..]) (without an argument: the current list)
+# and Dump().
+#
+# Differences from Perl: without Sortkeys, keys come in the order they were
+# inserted (Perl's order is arbitrary). An object whose class overloads ""
+# is not recognized when met twice. Purity, Deepcopy, Maxdepth, Freezer,
+# Toaster, Deparse, Sparseseen and Maxrecurse are not provided.
+
+our int $Indent = 2;
+our int $Terse = 0;
+our int $Sortkeys = 0;
+our int $Useqq = 0;
+our int $Quotekeys = 1;
+our str $Pad = "";
+our str $Varname = "VAR";
+our str $Pair = " => ";
+our int $Trailingcomma = 0;
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $vals = scalar(@args) > 0 ? $args[0] : undef;
+    my scalar $names = scalar(@args) > 1 ? $args[1] : undef;
+    if (ref($vals) ne "ARRAY") {
+        die("Usage:  PACKAGE->new(ARRAYREF, [ARRAYREF])");
+    }
+    my hash %self = ();
+    my array @todump = @{$vals};
+    my array @n = ();
+    if (ref($names) eq "ARRAY") {
+        @n = @{$names};
+    }
+    $self{"todump"} = \@todump;
+    $self{"names"} = \@n;
+    $self{"indent"} = $Indent;
+    $self{"terse"} = $Terse;
+    $self{"sortkeys"} = $Sortkeys;
+    $self{"useqq"} = $Useqq;
+    $self{"quotekeys"} = $Quotekeys;
+    $self{"pad"} = $Pad;
+    $self{"varname"} = $Varname;
+    $self{"pair"} = $Pair;
+    $self{"trailingcomma"} = $Trailingcomma;
+    return bless(\%self, "Data::Dumper");
+}
+
+private func setting(scalar $self, str $key, array @v) scalar {
+    if (scalar(@v) == 0) {
+        return $self->{$key};
+    }
+    $self->{$key} = $v[0];
+    return $self;
+}
+
+func Indent(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Indent = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "indent", @v);
+}
+func Terse(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Terse = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "terse", @v);
+}
+func Sortkeys(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Sortkeys = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "sortkeys", @v);
+}
+func Useqq(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Useqq = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "useqq", @v);
+}
+func Quotekeys(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Quotekeys = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "quotekeys", @v);
+}
+func Pad(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Pad = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "pad", @v);
+}
+func Varname(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Varname = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "varname", @v);
+}
+func Pair(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Pair = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "pair", @v);
+}
+func Trailingcomma(scalar $self, scalar ...@v) scalar {
+    if (ref($self) eq "") { $Trailingcomma = $v[0]; return $self; }
+    return Data::Dumper::setting($self, "trailingcomma", @v);
+}
+
+func Values(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) == 0) {
+        return @{$self->{"todump"}};
+    }
+    if (ref($v[0]) ne "ARRAY") {
+        die("Argument to Values, if provided, must be array ref");
+    }
+    my array @copy = @{$v[0]};
+    $self->{"todump"} = \@copy;
+    return $self;
+}
+
+func Names(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) == 0) {
+        return @{$self->{"names"}};
+    }
+    if (ref($v[0]) ne "ARRAY") {
+        die("Argument to Names, if provided, must be array ref");
+    }
+    my array @copy = @{$v[0]};
+    $self->{"names"} = \@copy;
+    return $self;
+}
+
+# 'text' with \ and ' escaped
+private func quote(str $s) str {
+    my str $t = $s;
+    $t =~ s/([\\'])/\\$1/g;
+    return "'" . $t . "'";
+}
+
+# "text" the way Perl writes a character string with characters above 127
+private func quote_wide(str $s) str {
+    my scalar $sb = sb::new();
+    sb::append($sb, "\"");
+    foreach my $c (core::unpack("U*", $s)) {
+        if ($c > 127) {
+            sb::append($sb, sprintf("\\x{%x}", $c));
+        } elsif ($c == 92 || $c == 34 || $c == 36 || $c == 64) {
+            sb::append($sb, "\\" . chr($c));
+        } else {
+            sb::append($sb, chr($c));
+        }
+    }
+    sb::append($sb, "\"");
+    return sb::to_string($sb);
+}
+
+# Perl's qquote, for Useqq
+private func qquote(str $s) str {
+    my int $wide = length($s) != core::byte_length($s) ? 1 : 0;
+    my array @cp = ();
+    if ($wide == 1) {
+        @cp = core::unpack("U*", $s);
+    } else {
+        @cp = core::unpack("C*", $s);
+    }
+    my int $n = scalar(@cp);
+    my scalar $sb = sb::new();
+    sb::append($sb, "\"");
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = $cp[$i];
+        my int $next_digit = 0;
+        if ($i + 1 < $n && $cp[$i + 1] >= 48 && $cp[$i + 1] <= 57) {
+            $next_digit = 1;
+        }
+        if ($c == 92 || $c == 34 || $c == 36 || $c == 64) {
+            sb::append($sb, "\\" . chr($c));
+        } elsif ($c == 7) {
+            sb::append($sb, "\\a");
+        } elsif ($c == 8) {
+            sb::append($sb, "\\b");
+        } elsif ($c == 9) {
+            sb::append($sb, "\\t");
+        } elsif ($c == 10) {
+            sb::append($sb, "\\n");
+        } elsif ($c == 12) {
+            sb::append($sb, "\\f");
+        } elsif ($c == 13) {
+            sb::append($sb, "\\r");
+        } elsif ($c == 27) {
+            sb::append($sb, "\\e");
+        } elsif ($c < 32) {
+            sb::append($sb, $next_digit == 1 ? sprintf("\\%03o", $c) : sprintf("\\%o", $c));
+        } elsif ($c < 127) {
+            sb::append($sb, chr($c));
+        } elsif ($wide == 1 && $c > 127) {
+            sb::append($sb, sprintf("\\x{%x}", $c));
+        } else {
+            sb::append($sb, sprintf("\\%o", $c));
+        }
+        $i = $i + 1;
+    }
+    sb::append($sb, "\"");
+    return sb::to_string($sb);
+}
+
+private func plain(scalar $self, scalar $val) str {
+    if (!defined($val)) {
+        return "undef";
+    }
+    my str $s = "" . $val;
+    if (typeof($val) eq "int") {
+        # an integer: bare when a 32-bit Perl could read it back
+        return length($s) > 10 ? "'" . $s . "'" : $s;
+    }
+    if ($self->{"useqq"}) {
+        if ($s =~ /^(?:0|-?[1-9][0-9]{0,8})\z/) {
+            return $s;
+        }
+        return Data::Dumper::qquote($s);
+    }
+    if (length($s) != core::byte_length($s)) {
+        return Data::Dumper::quote_wide($s);
+    }
+    return Data::Dumper::quote($s);
+}
+
+private func key_text(scalar $self, str $k) str {
+    if (!$self->{"quotekeys"}) {
+        if ($k =~ /^[A-Za-z_][A-Za-z0-9_]*\z/ || $k =~ /^(?:0|-?[1-9][0-9]{0,8})\z/) {
+            return $k;
+        }
+    }
+    if ($self->{"useqq"}) {
+        return Data::Dumper::qquote($k);
+    }
+    if (length($k) != core::byte_length($k)) {
+        return Data::Dumper::quote_wide($k);
+    }
+    return Data::Dumper::quote($k);
+}
+
+# The name under which elements of the container called $name are reached
+private func member_prefix(str $name) str {
+    if ($name =~ /^[\@%]/) {
+        return "\$" . substr($name, 1);
+    }
+    if ($name =~ /^\\?[%\@*\$][^{].*[\]}]\z/s) {
+        return $name;
+    }
+    return $name . "->";
+}
+
+private func dump_value(scalar $self, scalar $val, str $name) str {
+    my str $type = ref($val);
+    if ($type eq "") {
+        return Data::Dumper::plain($self, $val);
+    }
+    my scalar $class = Scalar::Util::blessed($val);
+    my scalar $rt = Scalar::Util::reftype($val);
+    my str $real = defined($rt) ? "" . $rt : $type;
+    my scalar $addr = Scalar::Util::refaddr($val);
+    my scalar $seen = $self->{"seen"};
+    if (defined($addr)) {
+        my str $id = "" . $addr;
+        if (exists($seen->{$id})) {
+            return $seen->{$id};
+        }
+        if ($name =~ /^[\@%]/) {
+            $seen->{$id} = "\\" . $name;
+        } else {
+            $seen->{$id} = $name;
+        }
+    }
+    my int $indent = $self->{"indent"};
+    my str $out = "";
+    my str $apad_saved = $self->{"apad"};
+    if (defined($class)) {
+        $out = "bless( ";
+        if ($indent >= 2) {
+            $self->{"apad"} = $apad_saved . "       ";
+        }
+    }
+    $self->{"level"} = $self->{"level"} + 1;
+    my int $level = $self->{"level"};
+    my str $sep = $indent > 0 ? "\n" : "";
+    my str $xpad = $indent > 0 ? "  " : "";
+    my str $pad = $sep . $self->{"pad"} . $self->{"apad"};
+    my str $ipad = $xpad x $level;
+    my str $opad = $xpad x ($level - 1);
+    my int $trail = ($self->{"trailingcomma"} && $indent >= 1) ? 1 : 0;
+    if ($real eq "SCALAR" || $real eq "REF" || $real eq "VSTRING") {
+        my str $inner = Data::Dumper::dump_value($self, $$val, "\${" . $name . "}");
+        if (defined($class)) {
+            $out = $out . "do{\\(my \$o = " . $inner . ")}";
+        } else {
+            $out = $out . "\\" . $inner;
+        }
+    } elsif ($real eq "ARRAY") {
+        my str $mname = Data::Dumper::member_prefix($name);
+        my int $paren = ($name =~ /^\@/) ? 1 : 0;
+        $out = $out . ($paren == 1 ? "(" : "[");
+        my int $n = scalar(@{$val});
+        my int $i = 0;
+        while ($i < $n) {
+            if ($indent >= 3) {
+                $out = $out . $pad . $ipad . "#" . $i;
+            }
+            $out = $out . $pad . $ipad . Data::Dumper::dump_value($self, $val->[$i], $mname . "[" . $i . "]");
+            if ($i < $n - 1 || $trail == 1) {
+                $out = $out . ",";
+            }
+            $i = $i + 1;
+        }
+        if ($n > 0) {
+            $out = $out . $pad . $opad;
+        }
+        $out = $out . ($paren == 1 ? ")" : "]");
+    } elsif ($real eq "HASH") {
+        my str $mname = Data::Dumper::member_prefix($name);
+        my int $paren = ($name =~ /^%/) ? 1 : 0;
+        $out = $out . ($paren == 1 ? "(" : "{");
+        my array @keys = keys(%{$val});
+        if ($self->{"sortkeys"}) {
+            @keys = sort(@keys);
+        }
+        my int $n = scalar(@keys);
+        my int $i = 0;
+        my str $pair = $self->{"pair"};
+        while ($i < $n) {
+            my str $k = $keys[$i];
+            my str $nk = Data::Dumper::key_text($self, $k);
+            $out = $out . $pad . $ipad . $nk . $pair;
+            my str $kpad = $self->{"apad"};
+            if ($indent >= 2) {
+                $self->{"apad"} = $kpad . (" " x (length($nk) + 4));
+            }
+            $out = $out . Data::Dumper::dump_value($self, $val->{$k}, $mname . "{" . $nk . "}");
+            $self->{"apad"} = $kpad;
+            if ($i < $n - 1 || $trail == 1) {
+                $out = $out . ",";
+            }
+            $i = $i + 1;
+        }
+        if ($n > 0) {
+            $out = $out . $pad . $opad;
+        }
+        $out = $out . ($paren == 1 ? ")" : "}");
+    } elsif ($real eq "CODE") {
+        $out = $out . "sub { \"DUMMY\" }";
+    } else {
+        die("Can't handle '" . $real . "' type");
+    }
+    if (defined($class)) {
+        $out = $out . ", " . Data::Dumper::quote("" . $class) . " )";
+        $self->{"apad"} = $apad_saved;
+    }
+    $self->{"level"} = $self->{"level"} - 1;
+    return $out;
+}
+
+func Dump(scalar $self) str {
+    if (ref($self) eq "") {
+        die("Usage:  Data::Dumper->new(ARRAYREF, [ARRAYREF])->Dump()");
+    }
+    my scalar $vals = $self->{"todump"};
+    my scalar $names = $self->{"names"};
+    my int $indent = $self->{"indent"};
+    my int $terse = $self->{"terse"} ? 1 : 0;
+    my hash %seen = ();
+    $self->{"seen"} = \%seen;
+    $self->{"level"} = 0;
+    my str $out = "";
+    my int $n = scalar(@{$vals});
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $val = $vals->[$i];
+        my str $name = "";
+        if ($i < scalar(@{$names}) && defined($names->[$i])) {
+            $name = "" . $names->[$i];
+        }
+        if ($name =~ /^[*](.*)\z/s) {
+            my str $bare = $1;
+            my str $r = ref($val);
+            if ($r eq "ARRAY") {
+                $name = "\@" . $bare;
+            } elsif ($r eq "HASH") {
+                $name = "%" . $bare;
+            } elsif ($r eq "CODE") {
+                $name = "*" . $bare;
+            } else {
+                $name = "\$" . $bare;
+            }
+        } elsif ($name eq "") {
+            $name = "\$" . $self->{"varname"} . ($i + 1);
+        } elsif ($name !~ /^\$/) {
+            $name = "\$" . $name;
+        }
+        $self->{"apad"} = "";
+        if ($indent >= 2 && $terse == 0) {
+            $self->{"apad"} = " " x (length($name) + 3);
+        }
+        my str $valstr = Data::Dumper::dump_value($self, $val, $name);
+        if ($terse == 0) {
+            $valstr = $name . " = " . $valstr . ";";
+        }
+        $out = $out . $self->{"pad"} . $valstr . ($indent > 0 ? "\n" : "");
+        $i = $i + 1;
+    }
+    delete($self->{"seen"});
+    return $out;
+}
+
+# Dumper(VALUES...) - the values as "$VAR1 = ...;" statements
+func Dumper(scalar ...@values) str {
+    my scalar $d = Data::Dumper::new("Data::Dumper", \@values);
+    return Data::Dumper::Dump($d);
+}

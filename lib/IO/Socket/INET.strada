@@ -1,0 +1,165 @@
+package IO::Socket::INET;
+version "1.0.0";
+
+use IO::Socket;
+extends IO::Socket;
+
+# IO::Socket::INET - TCP sockets as objects, in the style of Perl's
+# IO::Socket::INET. The reading and writing methods are IO::Socket's.
+#
+#   # client
+#   my $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 8080);
+#   my $c = IO::Socket::INET->new("example.com:80");
+#   # server
+#   my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 8080, Listen => 5);
+#   my $conn = $s->accept();
+#
+# new() takes Perl's argument names: PeerAddr (or PeerHost; "host:port"
+# is accepted), PeerPort, LocalAddr (or LocalHost), LocalPort, Listen,
+# Proto ("tcp"), Timeout (seconds: for the connection attempt, and then
+# for accept() and reads). It returns undef when the socket cannot be
+# made; IO::Socket::errstr() says why.
+#
+# Also: peerhost(), peerport(), sockhost(), sockport(), connected().
+#
+# Different from Perl: a listening socket always has SO_REUSEADDR set
+# (ReuseAddr / Reuse / ReusePort are accepted and change nothing else); a
+# client socket cannot be bound to a local address (LocalAddr or LocalPort
+# without Listen throws); ports are numbers, not service names; Proto
+# other than "tcp", Type, Blocking and MultiHomed throw.
+
+private func split_host_port(str $addr) array {
+    my array @r = ($addr, undef);
+    if ($addr =~ /^\[(.*)\]:([0-9]+)$/) {
+        @r = ($1, int($2));
+    } elsif ($addr =~ /^\[(.*)\]$/) {
+        @r = ($1, undef);
+    } elsif ($addr =~ /^([^:]*):([0-9]+)$/) {
+        @r = ($1, int($2));
+    }
+    return @r;
+}
+
+private func connect_within(str $host, int $port, scalar $timeout) scalar {
+    my str $ip = $host;
+    if ($host !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && index($host, ":") < 0) {
+        my scalar $resolved = core::gethostbyname($host);
+        if (!defined($resolved) || "" . $resolved eq "") {
+            return undef;
+        }
+        $ip = "" . $resolved;
+    }
+    my int $deadline = core::mono_ms() + int($timeout * 1000);
+    my scalar $sock = core::socket_try_connect($ip, $port);
+    if (!defined($sock)) {
+        return undef;
+    }
+    while (1) {
+        my int $st = core::socket_connect_check($sock);
+        if ($st == 0) {
+            core::socket_set_nonblocking($sock, 0);
+            return $sock;
+        }
+        if ($st < 0 || core::mono_ms() >= $deadline) {
+            core::socket_close($sock);
+            return undef;
+        }
+        core::nanosleep(1000000);
+    }
+    return undef;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = IO::Socket::args_hash("PeerAddr", @args);
+    foreach my $k (keys(%a)) {
+        if ($k eq "Type" || $k eq "Blocking" || $k eq "MultiHomed") {
+            die("IO::Socket::INET: " . $k . " is not supported");
+        }
+    }
+    my str $proto = exists($a{"Proto"}) && defined($a{"Proto"}) ? lc("" . $a{"Proto"}) : "tcp";
+    if ($proto ne "tcp" && $proto ne "6") {
+        die("IO::Socket::INET: Proto '" . $proto . "' is not supported (tcp only)");
+    }
+    my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+    my str $cls = ref($class) ne "" ? ref($class) : "" . $class;
+    my scalar $peer = exists($a{"PeerAddr"}) ? $a{"PeerAddr"} : (exists($a{"PeerHost"}) ? $a{"PeerHost"} : undef);
+    my scalar $local = exists($a{"LocalAddr"}) ? $a{"LocalAddr"} : (exists($a{"LocalHost"}) ? $a{"LocalHost"} : undef);
+    if (defined($peer)) {
+        if (defined($local) || exists($a{"LocalPort"})) {
+            die("IO::Socket::INET: binding a connecting socket to a local address is not supported");
+        }
+        my array @hp = IO::Socket::INET::split_host_port("" . $peer);
+        my str $host = $hp[0];
+        my scalar $port = exists($a{"PeerPort"}) && defined($a{"PeerPort"}) ? $a{"PeerPort"} : $hp[1];
+        if (!defined($port) || "" . $port !~ /^[0-9]+$/) {
+            IO::Socket::set_errstr("IO::Socket::INET: Bad service '" . (defined($port) ? "" . $port : "") . "'");
+            return undef;
+        }
+        my scalar $sock = undef;
+        if (defined($timeout) && $timeout > 0) {
+            $sock = IO::Socket::INET::connect_within($host, int($port), $timeout);
+        } else {
+            $sock = core::socket_client($host, int($port));
+        }
+        if (!defined($sock)) {
+            IO::Socket::set_errstr("IO::Socket::INET: connect to " . $host . ":" . $port . " failed");
+            return undef;
+        }
+        my scalar $self = IO::Socket::wrap($cls, $sock, 0);
+        $self->{"timeout"} = $timeout;
+        return $self;
+    }
+    if (exists($a{"Listen"}) || exists($a{"LocalPort"}) || defined($local)) {
+        if (!exists($a{"Listen"}) || !defined($a{"Listen"}) || $a{"Listen"} <= 0) {
+            die("IO::Socket::INET: a socket with a local address needs Listen (binding without listening is not supported)");
+        }
+        my str $host = "0.0.0.0";
+        my scalar $port = exists($a{"LocalPort"}) ? $a{"LocalPort"} : undef;
+        if (defined($local)) {
+            my array @hp = IO::Socket::INET::split_host_port("" . $local);
+            $host = $hp[0];
+            if (!defined($port)) {
+                $port = $hp[1];
+            }
+        }
+        if (!defined($port)) {
+            $port = 0;
+        }
+        if ("" . $port !~ /^[0-9]+$/) {
+            IO::Socket::set_errstr("IO::Socket::INET: Bad service '" . $port . "'");
+            return undef;
+        }
+        my scalar $sock = core::socket_server_host($host, int($port), int($a{"Listen"}));
+        if (!defined($sock)) {
+            IO::Socket::set_errstr("IO::Socket::INET: cannot listen on " . $host . ":" . $port . ": " . core::strerror(core::errno()));
+            return undef;
+        }
+        my scalar $self = IO::Socket::wrap($cls, $sock, 1);
+        $self->{"timeout"} = $timeout;
+        return $self;
+    }
+    IO::Socket::set_errstr("IO::Socket::INET: no PeerAddr and no Listen");
+    return undef;
+}
+
+private func name_part(scalar $self, int $peer, str $key) scalar {
+    if (!defined($self->{"sock"})) {
+        return undef;
+    }
+    my int $fd = core::socket_fd($self->{"sock"});
+    my scalar $n = $peer == 1 ? core::getpeername($fd) : core::getsockname($fd);
+    if (!defined($n) || ref($n) eq "" || "" . $n->{"addr"} eq "") {
+        return undef;
+    }
+    return $n->{$key};
+}
+
+func peerhost(scalar $self) scalar { return IO::Socket::INET::name_part($self, 1, "addr"); }
+func peerport(scalar $self) scalar { return IO::Socket::INET::name_part($self, 1, "port"); }
+func sockhost(scalar $self) scalar { return IO::Socket::INET::name_part($self, 0, "addr"); }
+func sockport(scalar $self) scalar { return IO::Socket::INET::name_part($self, 0, "port"); }
+
+# connected() - the peer's address when connected, else undef
+func connected(scalar $self) scalar {
+    return IO::Socket::INET::name_part($self, 1, "addr");
+}

@@ -1,0 +1,104 @@
+# Leak test: the Perl-compatible modules added 2026-12-23 (Storable,
+# Data::Dumper, Encode, MIME::Base64, Text::Wrap, Term::ANSIColor,
+# Time::Local, Time::Piece, IO::Socket, Logger), their error paths included.
+use lib "lib";
+use Storable;
+use Data::Dumper;
+use Encode;
+use MIME::Base64;
+use Text::Wrap;
+use Term::ANSIColor;
+use Time::Local;
+use Time::Piece;
+use IO::Socket::INET;
+use Logger;
+
+package Thing;
+package main;
+
+func caught(scalar $f) int {
+    my int $threw = 0;
+    try { $f->(); } catch ($e) { $threw = 1; }
+    return $threw;
+}
+
+func main() int {
+    my int $total = 0;
+    my int $round = 0;
+    while ($round < 3) {
+        # Storable: shared, cyclic and blessed data; damaged images
+        my scalar $shared = [1, "two", 3.5, undef, "\x{263a}"];
+        my scalar $obj = bless({ list => $shared, again => $shared, deep => { a => [{}, []] } }, "Thing");
+        $obj->{"self"} = $obj;
+        my str $img = Storable::freeze($obj);
+        my scalar $back = Storable::thaw($img);
+        $total = $total + scalar(@{$back->{"list"}}) + length($img);
+        delete($back->{"self"}); delete($obj->{"self"});
+        my scalar $copy = Storable::dclone({ k => [1, 2, { z => "y" }], s => \"text" });
+        $total = $total + scalar(@{$copy->{"k"}});
+        $total = $total + caught(fn () { Storable::thaw("garbage"); }) + caught(fn () { Storable::freeze([fn () { return 1; }]); }) + caught(fn () { Storable::freeze("plain"); });
+        $total = $total + (defined(Storable::thaw(core::byte_substr($img, 0, 20))) ? 1 : 0);
+        # Data::Dumper: every indent mode, repeated references, the object form
+        my scalar $d = Data::Dumper->new([$obj, $shared, "s", 5], ["*o", "list"]);
+        my int $mode = 0;
+        while ($mode < 4) {
+            $total = $total + length($d->Indent($mode)->Sortkeys(1)->Useqq($mode % 2)->Dump());
+            $mode = $mode + 1;
+        }
+        $total = $total + length(Data::Dumper::Dumper($copy, [$copy]));
+        # Encode
+        my str $text = "caf\x{e9} \x{263a} \x{1F600}";
+        foreach my $enc ("UTF-8", "UTF-16", "UTF-16LE", "UTF-32BE", "latin1", "ascii", "cp1252") {
+            my str $bytes = Encode::encode($enc, $text);
+            $total = $total + length(Encode::decode($enc, $bytes)) + caught(fn () { Encode::encode($enc, "\x{263a}\x{d7ff}\x{ffff}", 1); });
+        }
+        $total = $total + caught(fn () { Encode::decode("UTF-8", core::pack("C*", 0x61, 0xff), 1); }) + caught(fn () { Encode::encode("nope", "x"); }) + length(Encode::decode("UTF-8", core::pack("C*", 0xe2, 0x98, 0x41)));
+        my scalar $e = Encode::find_encoding("latin1");
+        $total = $total + length($e->encode("\x{e9}")) + length($e->name());
+        # MIME::Base64
+        my str $b64 = MIME::Base64::encode_base64("x" x 200);
+        $total = $total + length(MIME::Base64::decode_base64($b64)) + length(MIME::Base64::encode_base64url("\x{e9}?")) + caught(fn () { MIME::Base64::encode_base64("\x{263a}"); });
+        # Text::Wrap
+        Text::Wrap::set_columns(30);
+        $total = $total + length(Text::Wrap::wrap("\t", "  ", "The quick brown fox jumps over the lazy dog", "again and again", "a_word_that_is_longer_than_a_whole_line_of_thirty"));
+        $total = $total + length(Text::Wrap::fill("", "", "one two three\n  four five six seven eight nine ten eleven twelve"));
+        Text::Wrap::set_huge("die");
+        $total = $total + caught(fn () { Text::Wrap::wrap("", "", "a_word_that_is_longer_than_a_whole_line_of_thirty"); });
+        Text::Wrap::set_huge("wrap");
+        # Term::ANSIColor
+        $total = $total + length(Term::ANSIColor::colored(["bold", "rgb123"], "a", "b")) + scalar(Term::ANSIColor::uncolor("1;38;5;200;48;2;1;2;3")) + length(Term::ANSIColor::colorstrip(Term::ANSIColor::colored("x", "red on_blue"))) + caught(fn () { Term::ANSIColor::color("nosuch"); }) + caught(fn () { Term::ANSIColor::uncolor("6"); });
+        # Time::Local and Time::Piece
+        $total = $total + (Time::Local::timegm(1, 2, 3, 4, 5, 2006) > 0 ? 1 : 0) + (Time::Local::timelocal(0, 30, 2, 10, 2, 2024) > 0 ? 1 : 0) + caught(fn () { Time::Local::timegm(0, 0, 0, 31, 3, 2024); });
+        my scalar $t = Time::Piece::gmtime(951788881);
+        my scalar $l = Time::Piece::localtime(951788881);
+        my scalar $later = $t + 3600;
+        my scalar $diff = $later - $t;
+        $total = $total + length("" . $t) + length($l->strftime("%Y-%m-%d %H:%M:%S %z %Z")) + length($diff->pretty()) + ($later > $t ? 1 : 0) + $t->add_months(13)->mon() + $l->truncate("to", "month")->mday() + $t->week() + length($t->datetime());
+        my scalar $p = Time::Piece->strptime("10/Mar/2024:14:30:00 +0100", "%d/%b/%Y:%H:%M:%S %z");
+        $total = $total + $p->hour() + caught(fn () { Time::Piece->strptime("not a date", "%Y-%m-%d"); });
+        # IO::Socket: a connection to ourselves, and a refused one
+        my scalar $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 2);
+        my int $port = $server->sockport();
+        my scalar $client = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2);
+        my scalar $conn = $server->accept();
+        $client->print("line one\n", "line two\nrest");
+        $client->shutdown(1);
+        my array @lines = $conn->getlines();
+        $conn->printf("%d lines", scalar(@lines));
+        $conn->close();
+        $total = $total + scalar(@lines) + length($client->read_bytes(100)) + $client->eof() + length($client->peerhost());
+        $client->close();
+        $server->close();
+        $total = $total + (defined(IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port)) ? 100 : 1) + caught(fn () { IO::Socket::INET->new(PeerAddr => "x", PeerPort => 1, Proto => "udp"); });
+        # Logger: a sink, a child, a dropped level, bad options
+        my array @out = ();
+        my scalar $log = Logger->new(name => "leak", level => "debug", json => $round % 2, sink => fn (str $line, str $level, str $message) { push(@out, $line); });
+        $log->info("round %d of %s", $round, "three");
+        $log->child("kid")->warn("child");
+        $log->trace("dropped");
+        $total = $total + scalar(@out) + caught(fn () { Logger->new(level => "loud"); }) + caught(fn () { Logger->new(file => "/nonexistent-dir/x.log"); });
+        $round = $round + 1;
+    }
+    say($total > 0 ? "ok" : "bad");
+    return 0;
+}

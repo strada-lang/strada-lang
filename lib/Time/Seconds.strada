@@ -1,0 +1,117 @@
+package Time::Seconds;
+version "1.0.0";
+
+# Time::Seconds - a length of time in seconds, compatible with Perl's
+# Time::Seconds. Subtracting two Time::Piece objects gives one.
+#
+#   use Time::Seconds;
+#
+#   my $d = Time::Seconds->new(93784);
+#   $d->seconds(); $d->minutes(); $d->hours(); $d->days(); $d->weeks();
+#   $d->months(); $d->years();
+#   $d->pretty();                 # "1 days, 2 hours, 3 minutes, 4 seconds"
+#   my $e = $d + 60;  my $f = $d - $e;  if ($d > $e) { ... }
+#   say("took " . $d . " seconds");
+#
+# The constants are functions: Time::Seconds::ONE_DAY(), ONE_HOUR(),
+# ONE_MINUTE(), ONE_WEEK(), ONE_MONTH(), ONE_YEAR(), ONE_FINANCIAL_MONTH(),
+# LEAP_YEAR(), NON_LEAP_YEAR().
+#
+# The class overloads "", <=>, + and -, so a program that uses it is
+# compiled with the checks every program with overloaded operators gets.
+
+func ONE_MINUTE() int { return 60; }
+func ONE_HOUR() int { return 3600; }
+func ONE_DAY() int { return 86400; }
+func ONE_WEEK() int { return 604800; }
+func ONE_MONTH() int { return 2629744; }
+func ONE_YEAR() int { return 31556930; }
+func ONE_FINANCIAL_MONTH() int { return 2592000; }
+func LEAP_YEAR() int { return 31622400; }
+func NON_LEAP_YEAR() int { return 31536000; }
+
+func new(scalar $class, scalar ...@v) scalar {
+    my hash %self = ();
+    my scalar $n = scalar(@v) > 0 && defined($v[0]) ? $v[0] : 0;
+    if (ref($n) ne "") {
+        $n = $n->seconds();
+    }
+    $self{"s"} = $n + 0;
+    return bless(\%self, "Time::Seconds");
+}
+
+func seconds(scalar $self) scalar { return $self->{"s"}; }
+func minutes(scalar $self) scalar { return $self->{"s"} / 60; }
+func hours(scalar $self) scalar { return $self->{"s"} / 3600; }
+func days(scalar $self) scalar { return $self->{"s"} / 86400; }
+func weeks(scalar $self) scalar { return $self->{"s"} / 604800; }
+func months(scalar $self) scalar { return $self->{"s"} / 86400 / 30.4368541; }
+func financial_months(scalar $self) scalar { return $self->{"s"} / 86400 / 30; }
+func years(scalar $self) scalar { return $self->{"s"} / 86400 / 365.24225; }
+func copy(scalar $self) scalar { return Time::Seconds::new("Time::Seconds", $self->{"s"}); }
+
+private func counted(scalar $n, str $unit) str {
+    my str $number = sprintf("%d", $n);
+    return $number . " " . $unit . ($number eq "1" ? "" : "s");
+}
+
+func pretty(scalar $self) str {
+    my scalar $s = $self->{"s"};
+    my str $out = "";
+    if ($s < 0) {
+        $s = 0 - $s;
+        $out = "minus ";
+    }
+    if ($s >= 60) {
+        if ($s >= 3600) {
+            if ($s >= 86400) {
+                my int $days = int($s / 86400);
+                $out = $out . Time::Seconds::counted($days, "day") . ", ";
+                $s = $s - $days * 86400;
+            }
+            my int $hours = int($s / 3600);
+            $out = $out . Time::Seconds::counted($hours, "hour") . ", ";
+            $s = $s - $hours * 3600;
+        }
+        my int $mins = int($s / 60);
+        $out = $out . Time::Seconds::counted($mins, "minute") . ", ";
+        $s = $s - $mins * 60;
+    }
+    return $out . Time::Seconds::counted($s, "second");
+}
+
+private func other_value(scalar $rhs) scalar {
+    if (ref($rhs) ne "") {
+        if (blessed($rhs) && $rhs->isa("Time::Seconds")) {
+            return $rhs->{"s"};
+        }
+        die("Can't use non Seconds object in operator overload");
+    }
+    return $rhs + 0;
+}
+
+func to_str(scalar $self) str {
+    return "" . $self->{"s"};
+}
+
+func add(scalar $self, scalar $other, int $reversed) scalar {
+    return Time::Seconds::new("Time::Seconds", $self->{"s"} + Time::Seconds::other_value($other));
+}
+
+func subtract(scalar $self, scalar $other, int $reversed) scalar {
+    my scalar $o = Time::Seconds::other_value($other);
+    if ($reversed) {
+        return Time::Seconds::new("Time::Seconds", $o - $self->{"s"});
+    }
+    return Time::Seconds::new("Time::Seconds", $self->{"s"} - $o);
+}
+
+func compare(scalar $self, scalar $other, int $reversed) int {
+    my scalar $o = Time::Seconds::other_value($other);
+    if ($reversed) {
+        return $o <=> $self->{"s"};
+    }
+    return $self->{"s"} <=> $o;
+}
+
+use overload '""' => "to_str", "+" => "add", "-" => "subtract", "<=>" => "compare", "fallback" => 1;

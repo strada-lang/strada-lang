@@ -1,0 +1,102 @@
+use Time::Piece qw(localtime gmtime);
+use Time::Seconds;
+func parse(str $text, str $fmt) str {
+    my str $r = "";
+    try { my scalar $t = Time::Piece->strptime($text, $fmt); $r = $t->datetime() . " " . $t->epoch(); }
+    catch ($e) { $r = "" . $e; $r =~ s/ at .*//s; $r = "error: " . $r; }
+    return $r;
+}
+func main() int {
+    # TZ is America/New_York
+    my array @epochs = (0, 951788881, 1710052200, 1710055800, 1730611800, 1730615400, 1735689599, -86400, 1709164800, 4102444800);
+    foreach my $e (@epochs) {
+        my scalar $g = gmtime($e);
+        my scalar $l = localtime($e);
+        say(join(" ", $e, $g->datetime(), "" . $g, $g->sec(), $g->min(), $g->hour(), $g->mday(), $g->mon(), $g->_mon(), $g->year(), $g->_year(), $g->yy(), $g->wday(), $g->_wday(), $g->yday(), $g->isdst(), $g->monname(), $g->month(), $g->fullmonth(), $g->wdayname(), $g->day(), $g->fullday()));
+        say(join(" ", " ", $l->datetime(), "" . $l, $l->hour(), $l->mday(), $l->wday(), $l->yday(), $l->isdst(), $l->tzoffset(), $l->week(), $g->week(), $g->is_leap_year(), $g->month_last_day(), $l->epoch(), $g->julian_day(), $g->mjd(), $l->julian_day()));
+        say(join(" | ", " ", $g->strftime(), $l->strftime(), $g->strftime("%Y-%m-%d %H:%M:%S %z %Z %s %j %a %A %b %B %e %y %%"), $l->strftime("%Y/%m/%d %H.%M.%S %z %Z %s"), $g->strftime("no directives 100%%"), $g->strftime("%F %T %D %R")));
+    }
+    my scalar $t = gmtime(951788881);
+    say(join(" ", $t->hms(), $t->hms("."), $t->time(), $t->ymd(), $t->ymd("/"), $t->date(""), $t->mdy(), $t->mdy("/"), $t->dmy(), $t->dmy("."), $t->datetime(), $t->datetime("T", " "), $t->datetime("date", "/", "time", "-"), $t->cdate(), $t->second(), $t->minute(), $t->day_of_month(), $t->day_of_week(), $t->day_of_year(), $t->daylight_savings()));
+    # arithmetic and comparison
+    my scalar $later = $t + 3600;
+    my scalar $earlier = $t - 86400;
+    my scalar $diff = $later - $earlier;
+    say(join(" ", "" . $later, "" . $earlier, ref($later), ref($diff), "" . $diff, $diff->seconds(), $diff->minutes(), $diff->hours(), $diff->days(), $diff->pretty()));
+    say(join(" ", $later > $t ? "gt" : "no", $earlier < $t ? "lt" : "no", $t == gmtime(951788881) ? "eq" : "no", $t != $later ? "ne" : "no", $t <=> $later, $later <=> $t, $t <=> $t, $t >= $earlier ? "ge" : "no", $t eq "Tue Feb 29 01:48:01 2000" ? "streq" : "no", $t lt $later ? "strlt" : "no"));
+    my scalar $sum = $t + Time::Seconds->new(60);
+    say($sum->hms() . " " . ($t - Time::Seconds->new(61))->hms() . " " . localtime(951788881)->hms() . " " . ref(localtime(0) + 1) . " " . (localtime(100) + 50)->epoch() . " " . (localtime(0) + 1)->isdst());
+    # months and years
+    my scalar $jan31 = gmtime(1706703132);
+    say(join(" ", $jan31->datetime(), $jan31->add_months(1)->datetime(), $jan31->add_months(-1)->datetime(), $jan31->add_months(11)->datetime(), $jan31->add_months(12)->datetime(), $jan31->add_months(-13)->datetime(), $jan31->add_months(-12)->datetime(), $jan31->add_months(25)->datetime(), $jan31->add_years(1)->datetime(), $jan31->add_years(-4)->datetime(), gmtime(1709164800)->add_years(1)->datetime(), $jan31->add_months(0)->datetime()));
+    my scalar $lj = localtime(1710052200);
+    say(join(" ", $lj->datetime(), $lj->add_months(1)->datetime(), $lj->add_months(8)->datetime(), $lj->add_months(-3)->epoch(), $lj->add_years(1)->epoch()));
+    foreach my $u ("second", "minute", "hour", "day", "month", "quarter", "year") {
+        print($t->truncate("to", $u)->datetime() . " " . localtime(1730615400)->truncate("to", $u)->datetime() . " ");
+    }
+    print(gmtime(1722470400 + 86400 * 45)->truncate("to", "quarter")->datetime() . "\n");
+    my scalar $day2 = localtime(86400); my scalar $lg = localtime($t); my scalar $gl = gmtime(localtime(951788881));
+    say(join(" ", $lg->datetime(), $lg->epoch(), $lg->tzoffset(), $lg->strftime("%H %Z %z %s"), $gl->datetime(), $gl->epoch(), $gl->tzoffset(), $gl->strftime("%H %Z %z"), Time::Piece->new(951788881)->datetime(), Time::Piece->new($t)->datetime(), Time::Piece->new($t)->strftime("%Z"), $t->new(0)->datetime(), $t->new()->datetime(), Time::Piece->new($day2)->strftime("%F %T %Z")));
+    # Time::Seconds
+    my scalar $s = Time::Seconds->new(93784);
+    say(join(" ", "" . $s, $s->seconds(), $s->minutes(), $s->hours(), $s->days(), $s->weeks(), $s->months(), $s->years(), $s->pretty(), Time::Seconds->new(-3661)->pretty(), Time::Seconds->new(1)->pretty(), Time::Seconds->new(0)->pretty(), Time::Seconds->new(3600)->pretty(), Time::Seconds->new(86461)->pretty(), Time::Seconds->new(59)->pretty()));
+    say(join(" ", ref($s + 10), "" . ($s + 10), "" . ($s - 84), "" . (100000 - $s), "" . ($s + $s), $s > 10 ? "gt" : "no", $s < Time::Seconds->new(5) ? "lt" : "no", $s == 93784 ? "eq" : "no", $s <=> 5, $s * 2, $s->copy()->seconds(), Time::Seconds::ONE_DAY(), Time::Seconds::ONE_HOUR(), Time::Seconds::ONE_MINUTE(), Time::Seconds::ONE_WEEK(), Time::Seconds::ONE_MONTH(), Time::Seconds::ONE_YEAR(), Time::Seconds::ONE_FINANCIAL_MONTH(), Time::Seconds::LEAP_YEAR(), Time::Seconds::NON_LEAP_YEAR()));
+    # parsing
+    say(parse("2024-03-10 14:30:00", "%Y-%m-%d %H:%M:%S")); say(parse("Sun, 10 Mar 2024 14:30:00 GMT", "%a, %d %b %Y %H:%M:%S %Z")); say(parse("10/Mar/2024:14:30:00 +0100", "%d/%b/%Y:%H:%M:%S %z"));
+    say(parse("2024-03-10T14:30:00-0500", "%Y-%m-%dT%H:%M:%S%z")); say(parse("March 5, 1999", "%B %d, %Y")); say(parse("03/10/24", "%D")); say(parse("03/10/70", "%m/%d/%y")); say(parse("68-12-31", "%y-%m-%d"));
+    say(parse("2024-03-10", "%F")); say(parse("14:30", "%R")); say(parse("23:59:59", "%T")); say(parse("1710052200", "%s")); say(parse("2024 070", "%Y %j")); say(parse("12:05:09 PM", "%r")); say(parse("12:05:09 AM", "%I:%M:%S %p")); say(parse("07 pm", "%I %p"));
+        say(parse("5 Jan 2001", "%e %b %Y"));
+    say(parse(" 5 Jan 2001", "%e %b %Y"));
+    say(parse("Jan  5 2001", "%b %e %Y"));
+    say(parse("jan 5 2001", "%b %e %Y"));
+    say(parse("JANUARY 5 2001", "%B %e %Y"));
+    say(parse("Wednesday 31 December 2025", "%A %d %B %Y"));
+    say(parse("100% 2020", "100%% %Y"));
+    say(parse("2024-02-30", "%Y-%m-%d"));
+    say(parse("2023-02-29", "%Y-%m-%d"));
+    say(parse("2024-13-01", "%Y-%m-%d"));
+    say(parse("not a date", "%Y-%m-%d"));
+    say(parse("2024-03-10 25:00:00", "%Y-%m-%d %H:%M:%S"));
+    say(parse("2024/03/10", "%Y-%m-%d"));
+    say(parse("10 Foo 2024", "%d %b %Y"));
+    say(parse("", "%Y"));
+    say(parse("2024 EST", "%Y %Z"));
+    say(parse("2024 GMT", "%Y %Z"));
+    say(parse("2024 gmt", "%Y %Z"));
+    say(parse("2024-03-10 14:30:00 trailing", "%Y-%m-%d %H:%M:%S"));
+    say(parse("2024", "%Y-%m-%d"));
+    say(parse("20240310", "%Y%m%d"));
+    say(parse("2024-3-1", "%Y-%m-%d"));
+    say(parse("99", "%y"));
+    say(parse("69", "%y"));
+    say(parse("68", "%y"));
+    say(parse("2024-03-10 14:30:00 PM", "%Y-%m-%d %H:%M:%S %p"));
+    say(parse("12:00 am", "%H:%M %p"));
+    say(parse("2024-03-10T14:30:00+01:00", "%Y-%m-%dT%H:%M:%S%z"));
+    say(parse("2024-03-10T14:30:00Z", "%Y-%m-%dT%H:%M:%S%z"));
+    say(parse("Sat 2024", "%a %Y"));
+    say(parse("Xyz 2024", "%a %Y"));
+    say(parse("24:00:00", "%T"));
+    say(parse("23:60:61", "%T"));
+    say(parse("366 2023", "%j %Y"));
+    say(parse("2023 366", "%Y %j"));
+    say(parse("0000-00-00", "%Y-%m-%d"));
+    say(parse("10000", "%Y"));
+    say(parse("1900", "%Y"));
+    say(parse("1899", "%Y"));
+    say(parse("13 pm", "%I %p"));
+    say(parse("0 am", "%I %p"));
+    say(parse("12 AM", "%I %p"));
+    say(parse("12 PM", "%I %p"));
+    say(parse("pm 07", "%p %I"));
+    say(parse("2024-03-10 x", "%Y-%m-%d %H"));
+    say(parse("  2024", "%Y"));
+    say(parse("2024", "  %Y"));
+    say(parse("-5", "%s"));
+    say(parse("5", "%d"));
+    say(parse("19 24", "%C %y"));
+    say(parse("1:2:3", "%k:%M:%S"));
+    my scalar $lp = localtime(0)->strptime("2024-07-04 12:00:00", "%Y-%m-%d %H:%M:%S");
+    say($lp->datetime() . " " . $lp->epoch() . " " . $lp->tzoffset() . " " . $lp->strftime("%Z") . " " . Time::Piece->strptime("Thu, 04 Jul 2024 12:00:00 GMT")->epoch());
+    return 0;
+}

@@ -1,0 +1,508 @@
+package Storable;
+version "1.0.0";
+
+use Scalar::Util;
+
+# Storable - save data structures to a file or a byte string and read them
+# back, in the format of Perl's Storable (binary format 2.11).
+#
+#   use Storable qw(store retrieve freeze thaw dclone);
+#
+#   store(\%table, "table.sto");              # 1, or throws
+#   my $table = retrieve("table.sto");        # a reference, as stored
+#   my str $bytes = freeze(\@list);
+#   my $list = thaw($bytes);
+#   my $copy = dclone($structure);            # deep copy
+#
+# Also nstore and nfreeze (the same as store and freeze here).
+#
+# Files and strings are interchangeable with Perl: Perl's retrieve() and
+# thaw() read what this module writes, and this module reads what Perl's
+# store, nstore, freeze and nfreeze write (native images only from a
+# 64-bit little-endian Perl). This module always writes Perl's portable
+# "network order" form, so the bytes of store() and freeze() equal those of
+# Perl's nstore() and nfreeze().
+#
+# Stored: undef, integers, numbers, byte strings and character strings,
+# arrays, hashes, references to any of them and references to references,
+# to any depth, and objects (the class name is kept and the value is
+# blessed again when read). A value reached by more than one path is
+# stored once, so shared and cyclic structures come back shared and cyclic.
+# As in Perl, the argument must be a reference, a code reference throws
+# "Can't store CODE items", reading something that is not a Storable image
+# throws, and an image that ends early reads as undef.
+#
+# Differences from Perl: numbers that are not integers are written as
+# their text (what Perl's network order does too) and come back as
+# strings that convert to the same number. Classes' STORABLE_freeze /
+# STORABLE_thaw / STORABLE_attach hooks are not called, and an image that
+# contains hook data, tied values or code throws when read. Without
+# sharing detection for it, an object whose class overloads "" is stored
+# again each time it is met. The lock_ forms and file_magic / read_magic
+# are not provided. A hash keeps the key order of the image (Perl writes
+# its own internal order).
+
+private func u32(int $n) str {
+    return core::pack("N", $n & 0xFFFFFFFF);
+}
+
+# The bytes of a string as a byte string
+private func raw(str $s) str {
+    return core::pack("a*", $s);
+}
+
+private func put(scalar $st, str $bytes) void {
+    push(@{$st->{"out"}}, $bytes);
+}
+
+# A plain (non-reference) value
+private func put_scalar(scalar $st, scalar $v) void {
+    if (!defined($v)) {
+        Storable::put($st, core::byte(5));
+        return;
+    }
+    my str $kind = typeof($v);
+    if ($kind eq "int") {
+        my int $n = $v;
+        if ($n >= -128 && $n <= 127) {
+            Storable::put($st, core::byte(8) . core::byte($n + 128));
+            return;
+        }
+        if ($n >= -2147483648 && $n <= 2147483647) {
+            Storable::put($st, core::byte(9) . Storable::u32($n));
+            return;
+        }
+    }
+    my str $s = "" . $v;
+    my str $bytes = Storable::raw($s);
+    my int $len = core::byte_length($bytes);
+    my int $wide = length($s) != $len ? 1 : 0;
+    if ($len <= 255) {
+        Storable::put($st, core::byte($wide == 1 ? 23 : 10) . core::byte($len) . $bytes);
+    } else {
+        Storable::put($st, core::byte($wide == 1 ? 24 : 1) . Storable::u32($len) . $bytes);
+    }
+}
+
+private func put_class(scalar $st, str $class) void {
+    my scalar $classes = $st->{"classes"};
+    if (exists($classes->{$class})) {
+        my int $ix = $classes->{$class};
+        if ($ix <= 127) {
+            Storable::put($st, core::byte(18) . core::byte($ix));
+        } else {
+            Storable::put($st, core::byte(18) . core::byte(128) . Storable::u32($ix));
+        }
+        return;
+    }
+    $classes->{$class} = $st->{"nclass"};
+    $st->{"nclass"} = $st->{"nclass"} + 1;
+    my str $name = Storable::raw($class);
+    my int $len = core::byte_length($name);
+    if ($len <= 127) {
+        Storable::put($st, core::byte(17) . core::byte($len) . $name);
+    } else {
+        Storable::put($st, core::byte(17) . core::byte(128) . Storable::u32($len) . $name);
+    }
+}
+
+# What the reference $r refers to
+private func put_referent(scalar $st, scalar $r) void {
+    my scalar $addr = Scalar::Util::refaddr($r);
+    if (defined($addr)) {
+        my str $id = "" . $addr;
+        my scalar $seen = $st->{"seen"};
+        if (exists($seen->{$id})) {
+            Storable::put($st, core::byte(0) . Storable::u32($seen->{$id}));
+            return;
+        }
+        $seen->{$id} = $st->{"tag"};
+    }
+    $st->{"tag"} = $st->{"tag"} + 1;
+    my scalar $class = Scalar::Util::blessed($r);
+    if (defined($class)) {
+        Storable::put_class($st, "" . $class);
+    }
+    my scalar $rt = Scalar::Util::reftype($r);
+    my str $type = defined($rt) ? "" . $rt : ref($r);
+    if ($type eq "ARRAY") {
+        my int $n = scalar(@{$r});
+        Storable::put($st, core::byte(2) . Storable::u32($n));
+        my int $i = 0;
+        while ($i < $n) {
+            Storable::put_value($st, $r->[$i]);
+            $i = $i + 1;
+        }
+    } elsif ($type eq "HASH") {
+        my array @keys = keys(%{$r});
+        my int $wide = 0;
+        foreach my $k (@keys) {
+            if (length($k) != core::byte_length($k)) {
+                $wide = 1;
+                last;
+            }
+        }
+        if ($wide == 1) {
+            Storable::put($st, core::byte(25) . core::byte(0) . Storable::u32(scalar(@keys)));
+        } else {
+            Storable::put($st, core::byte(3) . Storable::u32(scalar(@keys)));
+        }
+        foreach my $k (@keys) {
+            Storable::put_value($st, $r->{$k});
+            my str $kb = Storable::raw($k);
+            if ($wide == 1) {
+                Storable::put($st, core::byte(length($k) != core::byte_length($k) ? 1 : 0));
+            }
+            Storable::put($st, Storable::u32(core::byte_length($kb)) . $kb);
+        }
+    } elsif ($type eq "SCALAR" || $type eq "REF") {
+        my scalar $inner = $$r;
+        if (ref($inner) ne "") {
+            Storable::put($st, core::byte(4));
+            Storable::put_referent($st, $inner);
+        } else {
+            Storable::put_scalar($st, $inner);
+        }
+    } elsif ($type eq "CODE") {
+        die("Can't store CODE items");
+    } else {
+        die("Can't store " . $type . " items");
+    }
+}
+
+# An element: a plain value or a reference
+private func put_value(scalar $st, scalar $v) void {
+    $st->{"tag"} = $st->{"tag"} + 1;
+    if (ref($v) ne "") {
+        Storable::put($st, core::byte(4));
+        Storable::put_referent($st, $v);
+    } else {
+        Storable::put_scalar($st, $v);
+    }
+}
+
+private func image(scalar $ref, str $what) str {
+    if (ref($ref) eq "") {
+        die($what eq "dclone" ? "Not a reference" : "not a reference");
+    }
+    my hash %st = ();
+    my array @out = (core::byte(5) . core::byte(11));
+    my hash %seen = ();
+    my hash %classes = ();
+    $st{"out"} = \@out;
+    $st{"seen"} = \%seen;
+    $st{"classes"} = \%classes;
+    $st{"nclass"} = 0;
+    $st{"tag"} = 0;
+    Storable::put_referent(\%st, $ref);
+    return Storable::raw(join("", @out));
+}
+
+func freeze(scalar $ref) str {
+    return Storable::image($ref, "freeze");
+}
+
+func nfreeze(scalar $ref) str {
+    return Storable::image($ref, "nfreeze");
+}
+
+func store(scalar $ref, str $file) int {
+    my str $bytes = "pst0" . Storable::image($ref, "store");
+    if (!core::spew($file, $bytes)) {
+        die("can't create " . $file . ": " . core::strerror(core::errno()));
+    }
+    return 1;
+}
+
+func nstore(scalar $ref, str $file) int {
+    return Storable::store($ref, $file);
+}
+
+# ---- reading ----
+
+private func need(scalar $st, int $n) void {
+    if ($st->{"pos"} + $n > $st->{"len"}) {
+        die("Storable: the image ends early");
+    }
+}
+
+private func get_u8(scalar $st) int {
+    Storable::need($st, 1);
+    my int $b = core::get_byte($st->{"buf"}, $st->{"pos"});
+    $st->{"pos"} = $st->{"pos"} + 1;
+    return $b;
+}
+
+private func get_bytes(scalar $st, int $n) str {
+    if ($n < 0) {
+        die("Storable: the image is damaged (negative length)");
+    }
+    Storable::need($st, $n);
+    my str $s = core::byte_substr($st->{"buf"}, $st->{"pos"}, $n);
+    $st->{"pos"} = $st->{"pos"} + $n;
+    return $s;
+}
+
+# A 4-byte length or count
+private func get_len(scalar $st) int {
+    my str $b = Storable::get_bytes($st, 4);
+    my array @v = core::unpack($st->{"net"} == 1 ? "N" : "V", $b);
+    return $v[0];
+}
+
+private func get_i32(scalar $st) int {
+    my str $b = Storable::get_bytes($st, 4);
+    my array @v = core::unpack("N", $b);
+    my int $n = $v[0];
+    if ($n >= 2147483648) {
+        $n = $n - 4294967296;
+    }
+    return $n;
+}
+
+private func chars(str $bytes) str {
+    return core::pack("U0a*", $bytes);
+}
+
+# Reads one item. Returns [kind, value, class]: kind 1 = an array or hash
+# (value is the reference to it), kind 0 = a scalar; class is the name a
+# scalar is blessed into, to be applied to the reference made to it.
+private func get_item(scalar $st) scalar {
+    my int $op = Storable::get_u8($st);
+    if ($op == 0) {
+        my int $tag = Storable::get_len($st);
+        my scalar $tags = $st->{"tags"};
+        if ($tag < 0 || $tag >= scalar(@{$tags}) || !defined($tags->[$tag])) {
+            die("Storable: the image refers to an item that is not complete (tag " . $tag . ")");
+        }
+        return $tags->[$tag];
+    }
+    my str $class = "";
+    if ($op == 17 || $op == 18) {
+        my int $n = Storable::get_u8($st);
+        if ($n >= 128) {
+            $n = Storable::get_len($st);
+        }
+        if ($op == 17) {
+            $class = Storable::get_bytes($st, $n);
+            push(@{$st->{"classes"}}, $class);
+        } else {
+            if ($n >= scalar(@{$st->{"classes"}})) {
+                die("Storable: the image is damaged (class index " . $n . ")");
+            }
+            $class = $st->{"classes"}->[$n];
+        }
+        $op = Storable::get_u8($st);
+    }
+    my scalar $tags = $st->{"tags"};
+    my int $tag = scalar(@{$tags});
+    push(@{$tags}, undef);
+    my array @item = (0, undef, $class);
+    if ($op == 2) {
+        my int $n = Storable::get_len($st);
+        my array @a = ();
+        my scalar $aref = \@a;
+        if ($class ne "") {
+            bless($aref, $class);
+        }
+        @item = (1, $aref, "");
+        $tags->[$tag] = \@item;
+        my int $i = 0;
+        while ($i < $n) {
+            my scalar $e = Storable::get_item($st);
+            push(@{$aref}, Storable::as_value($e));
+            $i = $i + 1;
+        }
+        return \@item;
+    }
+    if ($op == 3 || $op == 25) {
+        if ($op == 25) {
+            Storable::get_u8($st);
+        }
+        my int $n = Storable::get_len($st);
+        my hash %h = ();
+        my scalar $href = \%h;
+        if ($class ne "") {
+            bless($href, $class);
+        }
+        @item = (1, $href, "");
+        $tags->[$tag] = \@item;
+        my int $i = 0;
+        while ($i < $n) {
+            my scalar $e = Storable::get_item($st);
+            my int $kflags = 0;
+            if ($op == 25) {
+                $kflags = Storable::get_u8($st);
+            }
+            my int $klen = Storable::get_len($st);
+            my str $key = Storable::get_bytes($st, $klen);
+            if (($kflags & 1) == 1) {
+                $key = Storable::chars($key);
+            }
+            $href->{$key} = Storable::as_value($e);
+            $i = $i + 1;
+        }
+        return \@item;
+    }
+    if ($op == 4 || $op == 20 || $op == 27 || $op == 28) {
+        # a reference (20: to an object with overloading, 27/28: weak)
+        my scalar $e = Storable::get_item($st);
+        my scalar $r = undef;
+        if ($e->[0] == 1) {
+            $r = $e->[1];
+        } else {
+            my scalar $inner = $e->[1];
+            $r = \$inner;
+            if ($e->[2] ne "") {
+                bless($r, $e->[2]);
+            }
+        }
+        @item = (0, $r, $class);
+        $tags->[$tag] = \@item;
+        return \@item;
+    }
+    my scalar $v = undef;
+    if ($op == 5 || $op == 14 || $op == 31) {
+        $v = undef;
+    } elsif ($op == 8) {
+        $v = Storable::get_u8($st) - 128;
+    } elsif ($op == 9) {
+        $v = Storable::get_i32($st);
+    } elsif ($op == 6) {
+        my array @q = core::unpack("q<", Storable::get_bytes($st, 8));
+        $v = $q[0];
+    } elsif ($op == 7) {
+        my array @d = core::unpack("d<", Storable::get_bytes($st, 8));
+        $v = $d[0];
+    } elsif ($op == 10) {
+        $v = Storable::get_bytes($st, Storable::get_u8($st));
+    } elsif ($op == 1) {
+        $v = Storable::get_bytes($st, Storable::get_len($st));
+    } elsif ($op == 23) {
+        $v = Storable::chars(Storable::get_bytes($st, Storable::get_u8($st)));
+    } elsif ($op == 24) {
+        $v = Storable::chars(Storable::get_bytes($st, Storable::get_len($st)));
+    } elsif ($op == 34) {
+        $v = 1;
+    } elsif ($op == 35) {
+        $v = "";
+    } elsif ($op == 19) {
+        die("Storable: the image holds data of a STORABLE_freeze hook, which is not supported");
+    } elsif ($op == 11 || $op == 12 || $op == 13 || $op == 21 || $op == 22) {
+        die("Storable: the image holds a tied value, which is not supported");
+    } elsif ($op == 26) {
+        die("Storable: the image holds code, which is not supported");
+    } else {
+        die("Corrupted storable " . ($st->{"file"} == 1 ? "file" : "string") . " (binary v2.11)");
+    }
+    @item = (0, $v, $class);
+    $tags->[$tag] = \@item;
+    return \@item;
+}
+
+# An item as the value of an array element or hash entry
+private func as_value(scalar $e) scalar {
+    return $e->[1];
+}
+
+# The value of an image; undef when the image ends early (Perl's rule)
+private func load(str $bytes, int $file) scalar {
+    my scalar $r = undef;
+    try {
+        $r = Storable::load_image($bytes, $file);
+    } catch ($e) {
+        if (index("" . $e, "Storable: the image ends early") == 0) {
+            return undef;
+        }
+        throw $e;
+    }
+    return $r;
+}
+
+private func load_image(str $bytes_in, int $file) scalar {
+    my str $bytes = Storable::raw($bytes_in);
+    my hash %st = ();
+    my array @tags = ();
+    my array @classes = ();
+    $st{"buf"} = $bytes;
+    $st{"len"} = core::byte_length($bytes);
+    $st{"pos"} = 0;
+    $st{"net"} = 1;
+    $st{"tags"} = \@tags;
+    $st{"classes"} = \@classes;
+    $st{"file"} = $file;
+    my scalar $s = \%st;
+    if ($st{"len"} == 0) {
+        die("Magic number checking on storable " . ($file == 1 ? "file" : "string") . " failed");
+    }
+    if ($file == 1) {
+        if ($st{"len"} < 4 || Storable::get_bytes($s, 4) ne "pst0") {
+            die("File is not a perl storable");
+        }
+    }
+    my int $first = Storable::get_u8($s);
+    my int $major = $first >> 1;
+    $st{"net"} = $first & 1;
+    my int $minor = Storable::get_u8($s);
+    if ($major > 2) {
+        die("Storable binary image v" . $major . "." . $minor . " more recent than I am (v2.12)");
+    }
+    if ($major < 2) {
+        die("Storable binary image v" . $major . " is not supported (this module reads v2)");
+    }
+    if ($st{"net"} == 0) {
+        my int $blen = Storable::get_u8($s);
+        my str $order = Storable::get_bytes($s, $blen);
+        if ($order ne "12345678") {
+            die("Byte order is not compatible");
+        }
+        my int $s_int = Storable::get_u8($s);
+        my int $s_long = Storable::get_u8($s);
+        my int $s_ptr = Storable::get_u8($s);
+        my int $s_nv = 8;
+        if ($minor >= 2) {
+            $s_nv = Storable::get_u8($s);
+        }
+        if ($s_int != 4 || $s_long != 8 || $s_nv != 8) {
+            die("Storable: the image was written with other integer or number sizes");
+        }
+    }
+    my scalar $e = Storable::get_item($s);
+    if ($e->[0] == 1) {
+        return $e->[1];
+    }
+    my scalar $inner = $e->[1];
+    my scalar $r = \$inner;
+    if ($e->[2] ne "") {
+        bless($r, $e->[2]);
+    }
+    return $r;
+}
+
+func thaw(scalar $bytes) scalar {
+    if (!defined($bytes)) {
+        return undef;
+    }
+    if (ref($bytes) ne "") {
+        die("Not a scalar string");
+    }
+    return Storable::load("" . $bytes, 0);
+}
+
+func retrieve(str $file) scalar {
+    if (!-e $file) {
+        die("can't open " . $file . ": No such file or directory");
+    }
+    my scalar $bytes = core::slurp($file);
+    if (!defined($bytes)) {
+        die("can't open " . $file . ": " . core::strerror(core::errno()));
+    }
+    return Storable::load("" . $bytes, 1);
+}
+
+func dclone(scalar $ref) scalar {
+    if (ref($ref) eq "") {
+        die("Not a reference");
+    }
+    return Storable::load(Storable::image($ref, "dclone"), 0);
+}

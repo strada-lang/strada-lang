@@ -633,7 +633,10 @@ reimplementing a facility. Notable modules include `JSON`, `YAML`, `DateTime`,
 `Text::CSV`, `Digest::MD5`, `Digest::SHA` and `Parallel::Fork` (jobs in child
 processes: `run`, `start`/`result`, `map`), plus Perl-compatible
 `File::Basename`, `File::Temp`, `File::Spec`, `File::Path`, `File::Copy`,
-`Cwd`, `Carp` and `Scalar::Util` (`use File::Basename qw(dirname);`). Some require optional native
+`Cwd`, `Carp`, `Scalar::Util`, `Data::Dumper`, `Storable` (Perl's file format),
+`Encode`, `MIME::Base64`, `Time::Local`, `Time::Piece`, `Text::Wrap`,
+`Term::ANSIColor` and `IO::Socket::INET` / `IO::Socket::UNIX`
+(`use File::Basename qw(dirname);`), and `Logger` for leveled log files. Some require optional native
 libraries selected during `configure`/`make`.
 
 ## Failure patterns to catch during review

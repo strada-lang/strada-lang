@@ -1,0 +1,45 @@
+use Text::Wrap qw(wrap fill);
+func vis(str $s) str { my str $t = $s; $t =~ s/\t/<T>/g; $t =~ s/\n/\\n\n/g; return "{" . $t . "}"; }
+func main() int {
+    my str $lorem = "The quick brown fox jumps over the lazy dog, and then it runs all the way back to where it started from because it forgot its hat.";
+    say(vis(wrap("", "", $lorem)));
+    Text::Wrap::set_columns(30);
+    say(vis(wrap("", "", $lorem)));
+    say(vis(wrap("    ", "", $lorem)));
+    say(vis(wrap("", "    ", $lorem)));
+    say(vis(wrap("* ", "  ", "one", "two", "three ", "four\n", "five", "six seven eight nine ten eleven twelve")));
+    say(vis(wrap("\t", "\t\t", $lorem)));
+    say(vis(wrap("", "", "tab\tseparated\twords\tin\ta\trow and more words after them")));
+    say(vis(wrap("", "", "a_very_long_word_that_does_not_fit_on_a_single_line_of_thirty next")));
+    say(vis(wrap("", "", "short\n\nparagraph two here\n   indented line that is long enough to wrap around")));
+    say(vis(wrap("", "", "")) . vis(wrap("> ", "> ", "   ")) . vis(wrap("", "", "x")) . vis(wrap("ab", "cd")));
+    say(vis(wrap("", "", "trailing spaces   ")) . vis(wrap("", "", "ends with newline\n")));
+    Text::Wrap::set_unexpand(0);
+    say(vis(wrap("\t", "\t\t", $lorem)));
+    say(vis(wrap("          ", "                ", "spaces stay spaces when unexpand is off here")));
+    Text::Wrap::set_unexpand(1);
+    say(vis(wrap("          ", "                ", "spaces become tabs when unexpand is on here")));
+    Text::Wrap::set_huge("overflow");
+    say(vis(wrap("", "", "a_very_long_word_that_does_not_fit_on_a_single_line_of_thirty next and more text to wrap here")));
+    Text::Wrap::set_huge("die");
+    try { say(vis(wrap("", "", "a_very_long_word_that_does_not_fit_on_a_single_line_of_thirty next"))); } catch ($e) { my str $m = "" . $e; $m =~ s/ at .*//s; say("error: " . $m); }
+    Text::Wrap::set_huge("wrap");
+    Text::Wrap::set_separator("|");
+    say(vis(wrap("", "  ", $lorem)));
+    Text::Wrap::set_separator("\n");
+    Text::Wrap::set_separator2("<br>\n");
+    say(vis(wrap("", "", "keeps\nnewlines of the input and adds its own separator where it breaks a line")));
+    Text::Wrap::set_separator2(undef);
+    Text::Wrap::set_break("[\\s,]");
+    say(vis(wrap("", "", "comma,separated,values,that,go,on,for,a,while,and,then,some more")));
+    Text::Wrap::set_break("(?=\\s)\\X");
+    Text::Wrap::set_columns(20);
+    say(vis(wrap("", "", "caf\x{E9} na\x{EF}ve r\x{E9}sum\x{E9} \x{263A}\x{263A}\x{263A} e\x{301}e\x{301}e\x{301} wide characters count once each")));
+    say(vis(fill("", "", "first paragraph that is long enough to be wrapped\n  second   paragraph,   with   extra   spaces\n\tthird")));
+    say(vis(fill("  ", "", "first paragraph that is long enough to be wrapped\n  second one", "another string")));
+    Text::Wrap::set_columns(5);
+    say(vis(wrap("123456", "1234567", "abc def")));
+    Text::Wrap::set_columns(1);
+    say(vis(wrap("", "", "abc def")));
+    return 0;
+}

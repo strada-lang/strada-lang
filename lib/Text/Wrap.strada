@@ -1,0 +1,215 @@
+package Text::Wrap;
+version "1.0.0";
+
+# Text::Wrap - wrap text into lines of a given width, compatible with
+# Perl's Text::Wrap.
+#
+#   use Text::Wrap qw(wrap fill);
+#
+#   print(wrap("    ", "", @words));          # first line indented
+#   print(wrap("", "    ", $long_line));      # later lines indented
+#   print(fill("", "", $several_paragraphs));
+#
+# wrap(FIRST, REST, TEXT...) joins the texts with spaces, breaks the result
+# at white space into lines shorter than the column setting, and puts FIRST
+# in front of the first line and REST in front of the others. fill() wraps
+# each paragraph (separated by a line that starts with white space) on its
+# own.
+#
+# Settings (Perl's package variables of the same names), each with a
+# function to set it:
+#   $columns   = 76       Text::Wrap::set_columns(N)   lines are at most N - 1 long
+#   $huge      = "wrap"   Text::Wrap::set_huge(S)      a word longer than a line:
+#                                                      "wrap" breaks it, "overflow"
+#                                                      leaves it, "die" throws
+#   $unexpand  = 1        Text::Wrap::set_unexpand(N)  write leading runs of
+#                                                      spaces as tabs
+#   $tabstop   = 8        Text::Wrap::set_tabstop(N)
+#   $separator = "\n"     Text::Wrap::set_separator(S) text between lines
+#   $separator2           Text::Wrap::set_separator2(S) as $separator, but
+#                                                      newlines of the input stay
+#   $break                Text::Wrap::set_break(RE)    where a line may break,
+#                                                      a regex as a string
+#                                                      (default one white-space
+#                                                      character)
+#
+# Tabs in the text count as the spaces they stand for. Widths are counted
+# in characters (a character and its combining marks count as one).
+
+our int $columns = 76;
+our str $huge = "wrap";
+our int $unexpand = 1;
+our int $tabstop = 8;
+our str $separator = "\n";
+our scalar $separator2 = undef;
+our str $break = "(?=\\s)\\X";
+
+func set_columns(int $n) void { $columns = $n; }
+func set_huge(str $s) void { $huge = $s; }
+func set_unexpand(int $n) void { $unexpand = $n; }
+func set_tabstop(int $n) void { $tabstop = $n; }
+func set_separator(str $s) void { $separator = $s; }
+func set_separator2(scalar $s) void { $separator2 = $s; }
+func set_break(str $re) void { $break = $re; }
+
+# Text::Tabs::expand for one string
+private func expand(str $text) str {
+    if (index($text, "\t") < 0) {
+        return $text;
+    }
+    my scalar $sb = sb::new();
+    my int $col = 0;
+    my int $n = length($text);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $ch = substr($text, $i, 1);
+        if ($ch eq "\t") {
+            my int $pad = $tabstop - $col % $tabstop;
+            sb::append($sb, " " x $pad);
+            $col = $col + $pad;
+        } elsif ($ch eq "\n") {
+            sb::append($sb, $ch);
+            $col = 0;
+        } else {
+            sb::append($sb, $ch);
+            if ($ch !~ /^\pM$/) {
+                $col = $col + 1;
+            }
+        }
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+# Text::Tabs::unexpand for one string
+private func unexpand_text(str $text) str {
+    my array @lines = split("\n", $text, -1);
+    my array @out = ();
+    my str $chunk_re = "^((?:\\PM\\pM*){" . $tabstop . "})";
+    my str $ts_as_space = " " x $tabstop;
+    foreach my $l (@lines) {
+        my str $line = Text::Wrap::expand($l);
+        my str $res = "";
+        while ($line =~ $chunk_re) {
+            my str $chunk = $1;
+            $line = substr($line, length($chunk));
+            $chunk =~ s/  +$/\t/;
+            $res = $res . $chunk;
+        }
+        if ($line eq $ts_as_space) {
+            $line = "\t";
+        }
+        push(@out, $res . $line);
+    }
+    return join("\n", @out);
+}
+
+private func xlen(str $s) int {
+    my str $t = $s;
+    $t =~ s/\pM//g;
+    return length($t);
+}
+
+private func piece(str $s) str {
+    if ($unexpand != 0) {
+        return Text::Wrap::unexpand_text($s);
+    }
+    return $s;
+}
+
+func wrap(scalar $ip_in, scalar $xp_in, scalar ...@texts) str {
+    my str $ip = defined($ip_in) ? "" . $ip_in : "";
+    my str $xp = defined($xp_in) ? "" . $xp_in : "";
+    my array @t = ();
+    foreach my $x (@texts) {
+        push(@t, defined($x) ? "" . $x : "");
+    }
+    my str $tail = scalar(@t) > 0 ? pop(@t) : "";
+    my str $joined = "";
+    foreach my $x (@t) {
+        if ($x =~ /\s+\z/) {
+            $joined = $joined . $x;
+        } else {
+            $joined = $joined . $x . " ";
+        }
+    }
+    my str $t = Text::Wrap::expand($joined . $tail);
+    my str $lead = $ip;
+    my int $nll = $columns - Text::Wrap::xlen(Text::Wrap::expand($xp)) - 1;
+    if ($nll <= 0 && $xp ne "") {
+        $columns = Text::Wrap::xlen(Text::Wrap::expand($xp)) + 2;
+        $nll = 1;
+    }
+    my int $ll = $columns - Text::Wrap::xlen(Text::Wrap::expand($ip)) - 1;
+    if ($ll < 0) {
+        $ll = 0;
+    }
+    my str $nl = "";
+    my str $remainder = "";
+    my str $r = "";
+    my str $ch = "(?:(?!\\n)\\PM\\pM*)";
+    my str $done_re = "\\A((?:" . $break . ")*)\\Z";
+    my int $pos = 0;
+    my int $total = length($t);
+    while (1) {
+        my str $rest = substr($t, $pos);
+        if ($rest =~ $done_re) {
+            $pos = $pos + length($1);
+            last;
+        }
+        my str $fit_re = "(?m)\\A(" . $ch . "{0," . $ll . "})(" . $break . "|\\n+|\\z)";
+        my str $cut_re = "\\A(" . $ch . "{" . $ll . "})";
+        my str $over_re = "(?m)\\A(" . $ch . "*?)(" . $break . "|\\n+|\\z)";
+        if ($rest =~ $fit_re) {
+            my str $m1 = $1;
+            my str $m2 = $2;
+            $r = $r . Text::Wrap::piece($nl . $lead . $m1);
+            $remainder = $m2;
+            $pos = $pos + length($m1) + length($m2);
+        } elsif ($huge eq "wrap" && $ll > 0 && $rest =~ $cut_re) {
+            my str $m1 = $1;
+            $r = $r . Text::Wrap::piece($nl . $lead . $m1);
+            $remainder = defined($separator2) ? "" . $separator2 : $separator;
+            $pos = $pos + length($m1);
+        } elsif ($huge eq "overflow" && $rest =~ $over_re) {
+            my str $m1 = $1;
+            my str $m2 = $2;
+            $r = $r . Text::Wrap::piece($nl . $lead . $m1);
+            $remainder = $m2;
+            $pos = $pos + length($m1) + length($m2);
+        } elsif ($huge eq "die") {
+            die("couldn't wrap '" . $t . "'");
+        } elsif ($columns < 2) {
+            $columns = 2;
+            return $ip;
+        } else {
+            die("This shouldn't happen");
+        }
+        $lead = $xp;
+        $ll = $nll;
+        if (defined($separator2)) {
+            $nl = $remainder eq "\n" ? "\n" : "" . $separator2;
+        } else {
+            $nl = $separator;
+        }
+    }
+    $r = $r . $remainder;
+    if ($pos != $total) {
+        $r = $r . $lead . substr($t, $pos);
+    }
+    return $r;
+}
+
+func fill(scalar $ip_in, scalar $xp_in, scalar ...@raw) str {
+    my str $ip = defined($ip_in) ? "" . $ip_in : "";
+    my str $xp = defined($xp_in) ? "" . $xp_in : "";
+    my array @para = ();
+    my str $all = join("\n", @raw);
+    foreach my $p (split(/\n\s+/, $all)) {
+        my str $pp = $p;
+        $pp =~ s/\s+/ /g;
+        push(@para, Text::Wrap::wrap($ip, $xp, $pp));
+    }
+    my str $ps = $ip eq $xp ? "\n\n" : "\n";
+    return join($ps, @para);
+}

@@ -862,6 +862,48 @@ cannot provide `weaken` (arguments are copies), so Scalar::Util leaves it to
 NAME resolves to the module's function (it clashed with libc's `basename`,
 `getcwd`; test `t/bugfix_tests/qw_import_libc_name.strada`).
 
+**More Perl-compatible modules (2026-12-23, the user's request)**:
+`Data::Dumper`, `Storable`, `Encode`, `MIME::Base64`, `Time::Local`,
+`Time::Piece` (+ `Time::Seconds`), `Text::Wrap`, `Term::ANSIColor`,
+`IO::Socket` / `IO::Socket::INET` / `IO::Socket::UNIX`, and `Logger` (a
+Strada module: Perl has no core logging module, so it carries no Perl name).
+All pure Strada, no runtime or compiler change. Each has a test program in
+`t/perl_modules_test/` whose expected output is Perl 5.38's, from a twin
+Perl program run when the file was written (compiled and VM must both
+match); `t/leak_tests/test_perl_staple_modules.strada` runs them under
+valgrind. Each module's header comment lists its differences from Perl.
+- **Storable writes Perl's binary format** (2.11, network order): the bytes
+  of `freeze` / `store` equal Perl's `nfreeze` / `nstore`, checked byte for
+  byte, and it reads Perl's native images from a 64-bit little-endian Perl
+  as well. Tags are counted the way Perl counts them (every stored scalar,
+  reference and container takes one), which is what makes shared and cyclic
+  structures line up. Hooks, tied values and code in an image throw.
+- **Data::Dumper follows Perl's XS output**: an integer VALUE prints bare
+  (quoted when longer than ten characters) and a numeric STRING prints
+  quoted, so the rule is `typeof($v) eq "int"`, not a regex on the text;
+  Indent 2 adds the key's width to the padding of nested values.
+- **Time::Piece and Time::Seconds use `use overload`** (`""`, `cmp`,
+  `<=>`, `+`, `-`), as Perl's do. A program that uses them is therefore
+  compiled in overload mode (operand holding, pairwise concatenation).
+  `localtime(OBJECT)` reinterprets the object's clock fields in the other
+  zone, which is Perl's behaviour. `strptime` is a port of Perl's parser,
+  quirks included (`%Z` accepts only "GMT", years before 1900 fail).
+- **Encode** decides bytes against characters by `length($s) !=
+  core::byte_length($s)`; a byte string is one character per byte (Latin-1).
+  Byte strings are built with `core::pack("C*", ...)`, character strings
+  with `core::pack("U*", ...)`.
+- **IO::Socket has its own read buffer** over `core::socket_recv`, because
+  Perl's `getline` keeps the newline and `core::readline` drops it.
+  `read` / `sysread` / `recv` (which store into the caller's variable) are
+  replaced by `read_bytes(N)` / `read_some(N)`. TCP and Unix stream only.
+- **Settings that Perl keeps in package variables** are set through
+  functions (`Data::Dumper->Indent(1)`, `Text::Wrap::set_columns(60)`,
+  `Term::ANSIColor::set_eachline("\n")`): `$Pkg::name` cannot be written
+  from outside its package.
+- Found on the way, VM: `my @a = C ? core::unpack(...) : core::unpack(...)`
+  makes a one-element array in the VM (the builtin's list is one item
+  there) and the list compiled. The modules use if/else.
+
 **System additions (2026-11-22)**: `core::environ()` (hash of the whole
 environment), `core::uname()` (hash), `core::nproc()` (CPUs this process may
 use: affinity mask on Linux), `core::socketpair()` (`[fd0, fd1]`, the shape of

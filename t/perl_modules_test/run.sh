@@ -2,13 +2,18 @@
 #
 # Regression test for the Perl-compatible library modules: Getopt::Long,
 # File::Basename, File::Temp, File::Spec (+ ::Functions), Cwd, File::Path,
-# File::Copy, Carp, Scalar::Util.
+# File::Copy, Carp, Scalar::Util, MIME::Base64, Time::Local, Time::Piece
+# (+ Time::Seconds), Term::ANSIColor, Text::Wrap, Data::Dumper, Encode,
+# Storable, IO::Socket::INET / ::UNIX, and for Logger (a Strada module).
 #
 # Each NAME.strada is compiled and also run through the VM; stdout, then a
 # "--- stderr ---" line, then stderr must equal NAME.expected. The
 # getopt, basename, spec_cwd and path_copy programs were translated to Perl
 # and their output matched Perl 5.38's modules when the expected files were
-# written. temp.strada also checks what UNLINK/CLEANUP/the object form
+# written. So did base64, time_local, time_piece, ansicolor, wrap, dumper,
+# encode, storable and io_socket (2026-12-23); storable also compares the
+# bytes it writes with Perl's nfreeze, and reads images Perl wrote.
+# temp.strada also checks what UNLINK/CLEANUP/the object form
 # leave behind after the program exits.
 #
 # Usage: run.sh [--update]   (--update rewrites the .expected files from
@@ -31,7 +36,9 @@ fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-unset TMPDIR POSIXLY_CORRECT
+unset TMPDIR POSIXLY_CORRECT NO_COLOR ANSI_COLORS_DISABLED
+# time_local and time_piece expect this zone (their daylight-saving cases)
+export TZ=America/New_York
 fail=0
 
 # run_one NAME MODE(c|vm) -> prints the combined output
@@ -41,7 +48,7 @@ run_one() {
     local args=()
     case "$name" in
         getopt) args=(--m a b) ;;
-        path_copy|temp) args=("$dir/scratch") ;;
+        path_copy|temp|storable|io_socket|logger) args=("$dir/scratch") ;;
     esac
     if [ "$mode" = c ]; then
         if ! (cd "$SCRIPT_DIR" && "$STRADA" -O0 -o "$dir/prog" "$name.strada") > "$dir/build.log" 2>&1; then

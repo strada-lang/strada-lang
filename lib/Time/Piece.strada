@@ -1,0 +1,597 @@
+package Time::Piece;
+version "1.0.0";
+
+use Time::Seconds;
+use Time::Local;
+
+# Time::Piece - a moment in time as an object, compatible with Perl's
+# Time::Piece.
+#
+#   use Time::Piece qw(localtime gmtime);
+#
+#   my $t = localtime();                      # now, in $TZ
+#   my $u = gmtime(951788881);                # a given epoch, in UTC
+#   my $p = Time::Piece->strptime("2024-03-10 14:30:00", "%Y-%m-%d %H:%M:%S");
+#   say($t->ymd() . " " . $t->hms());         # 2024-03-10 14:30:00
+#   say($t->strftime("%A, %d %B %Y"));
+#   say("" . $t);                             # Sun Mar 10 14:30:00 2024
+#   my $later = $t + 3600;                    # a Time::Piece
+#   my $took  = $later - $t;                  # a Time::Seconds
+#   if ($later > $t) { ... }
+#
+# Parts: sec (second), min (minute), hour, mday (day_of_month), mon (1..12),
+# _mon (0..11), monname (month), fullmonth, year, _year (from 1900), yy,
+# wday (1 = Sunday), _wday (day_of_week, 0 = Sunday), wdayname (day),
+# fullday, yday (day_of_year), isdst (daylight_savings).
+# Text: hms (time), ymd (date), mdy, dmy, each with an optional separator;
+# datetime (2024-03-10T14:30:00), cdate, strftime([FORMAT]).
+# Numbers: epoch, julian_day, mjd, week (ISO 8601), is_leap_year,
+# month_last_day, tzoffset (a Time::Seconds).
+# New objects: add_months(N), add_years(N), truncate(to => UNIT) with UNIT
+# second, minute, hour, day, month, quarter or year; Time::Piece->new(X)
+# (X an epoch: local time; X an object: a copy). As in Perl,
+# localtime(OBJECT) and gmtime(OBJECT) take the object's clock reading as a
+# time in the wanted zone; for the same moment in the other zone write
+# localtime($t->epoch()).
+#
+# strptime(TEXT [, FORMAT]) understands %Y %C %y %m %d %e %j %H %k %I %l
+# %M %S %p %b %B %h %a %A %s %z %Z %T %D %F %R %r and %%; on the class it
+# gives a UTC object, on an object one in that object's zone. It follows
+# Perl's parser: text that does not fit throws "Error parsing time", a
+# year before 1900 does not fit, %z is +hhmm or -hhmm, %Z accepts only
+# "GMT", %p must come after the hour, a day past the end of its month
+# rolls into the next, and parsing stops without an error where the text
+# ends. Text left over after the format is ignored (Perl warns).
+#
+# Month and day names are English (Perl takes them from the locale only
+# after use_locale(), which is not provided; day_list / mon_list are not
+# either).
+#
+# The class overloads "", cmp, <=>, + and -, as Perl's does, so a program
+# that uses it is compiled with the checks every program with overloaded
+# operators gets.
+
+private func mon_names() array {
+    my array @n = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+    return @n;
+}
+private func full_mon_names() array {
+    my array @n = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December");
+    return @n;
+}
+private func day_names() array {
+    my array @n = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat");
+    return @n;
+}
+private func full_day_names() array {
+    my array @n = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday");
+    return @n;
+}
+
+private func make(scalar $epoch, int $islocal) scalar {
+    my hash %self = ();
+    my int $e = int($epoch);
+    $self{"epoch"} = $e;
+    $self{"islocal"} = $islocal;
+    $self{"p"} = $islocal == 1 ? core::localtime($e) : core::gmtime($e);
+    return bless(\%self, "Time::Piece");
+}
+
+# localtime / gmtime: nothing (now), an epoch, or an object, whose clock
+# fields are then taken as a time in the wanted zone (Perl's rule). A
+# leading class name is skipped.
+private func build(int $islocal, array @a) scalar {
+    my int $i = 0;
+    if (scalar(@a) > 0 && ref($a[0]) eq "" && defined($a[0]) && "" . $a[0] eq "Time::Piece") {
+        $i = 1;
+    }
+    if (scalar(@a) > $i && defined($a[$i])) {
+        my scalar $v = $a[$i];
+        if (ref($v) ne "") {
+            my scalar $p = $v->{"p"};
+            return Time::Piece::from_fields($islocal, $p->{"sec"}, $p->{"min"}, $p->{"hour"}, $p->{"mday"}, $p->{"mon"}, $p->{"year"} + 1900);
+        }
+        return Time::Piece::make($v, $islocal);
+    }
+    return Time::Piece::make(core::time(), $islocal);
+}
+
+func localtime(scalar ...@a) scalar {
+    return Time::Piece::build(1, @a);
+}
+
+func gmtime(scalar ...@a) scalar {
+    return Time::Piece::build(0, @a);
+}
+
+func new(scalar $class, scalar ...@a) scalar {
+    if (scalar(@a) > 0 && ref($a[0]) ne "") {
+        return Time::Piece::make($a[0]->{"epoch"}, $a[0]->{"islocal"});
+    }
+    if (scalar(@a) > 0 && defined($a[0])) {
+        return Time::Piece::make($a[0], 1);
+    }
+    if (ref($class) ne "") {
+        return Time::Piece::make($class->{"epoch"}, $class->{"islocal"});
+    }
+    return Time::Piece::make(core::time(), 1);
+}
+
+func sec(scalar $self) int { return $self->{"p"}->{"sec"}; }
+func second(scalar $self) int { return $self->{"p"}->{"sec"}; }
+func min(scalar $self) int { return $self->{"p"}->{"min"}; }
+func minute(scalar $self) int { return $self->{"p"}->{"min"}; }
+func hour(scalar $self) int { return $self->{"p"}->{"hour"}; }
+func mday(scalar $self) int { return $self->{"p"}->{"mday"}; }
+func day_of_month(scalar $self) int { return $self->{"p"}->{"mday"}; }
+func mon(scalar $self) int { return $self->{"p"}->{"mon"} + 1; }
+func _mon(scalar $self) int { return $self->{"p"}->{"mon"}; }
+func year(scalar $self) int { return $self->{"p"}->{"year"} + 1900; }
+func _year(scalar $self) int { return $self->{"p"}->{"year"}; }
+func yy(scalar $self) str { return sprintf("%02d", $self->{"p"}->{"year"} % 100); }
+func wday(scalar $self) int { return $self->{"p"}->{"wday"} + 1; }
+func _wday(scalar $self) int { return $self->{"p"}->{"wday"}; }
+func day_of_week(scalar $self) int { return $self->{"p"}->{"wday"}; }
+func yday(scalar $self) int { return $self->{"p"}->{"yday"}; }
+func day_of_year(scalar $self) int { return $self->{"p"}->{"yday"}; }
+func isdst(scalar $self) int { return $self->{"p"}->{"isdst"} > 0 ? 1 : 0; }
+func daylight_savings(scalar $self) int { return $self->{"p"}->{"isdst"} > 0 ? 1 : 0; }
+func epoch(scalar $self) int { return $self->{"epoch"}; }
+
+func monname(scalar $self) str { my array @n = Time::Piece::mon_names(); return $n[$self->{"p"}->{"mon"}]; }
+func month(scalar $self) str { my array @n = Time::Piece::mon_names(); return $n[$self->{"p"}->{"mon"}]; }
+func fullmonth(scalar $self) str { my array @n = Time::Piece::full_mon_names(); return $n[$self->{"p"}->{"mon"}]; }
+func wdayname(scalar $self) str { my array @n = Time::Piece::day_names(); return $n[$self->{"p"}->{"wday"}]; }
+func day(scalar $self) str { my array @n = Time::Piece::day_names(); return $n[$self->{"p"}->{"wday"}]; }
+func fullday(scalar $self) str { my array @n = Time::Piece::full_day_names(); return $n[$self->{"p"}->{"wday"}]; }
+
+private func sep_of(str $default, array @sep) str {
+    if (scalar(@sep) > 0 && defined($sep[0])) {
+        return "" . $sep[0];
+    }
+    return $default;
+}
+
+func hms(scalar $self, scalar ...@sep) str {
+    my scalar $p = $self->{"p"};
+    my str $s = Time::Piece::sep_of(":", @sep);
+    return sprintf("%02d%s%02d%s%02d", $p->{"hour"}, $s, $p->{"min"}, $s, $p->{"sec"});
+}
+func time(scalar $self, scalar ...@sep) str {
+    return Time::Piece::hms($self, @sep);
+}
+func ymd(scalar $self, scalar ...@sep) str {
+    my scalar $p = $self->{"p"};
+    my str $s = Time::Piece::sep_of("-", @sep);
+    return sprintf("%d%s%02d%s%02d", $p->{"year"} + 1900, $s, $p->{"mon"} + 1, $s, $p->{"mday"});
+}
+func date(scalar $self, scalar ...@sep) str {
+    return Time::Piece::ymd($self, @sep);
+}
+func mdy(scalar $self, scalar ...@sep) str {
+    my scalar $p = $self->{"p"};
+    my str $s = Time::Piece::sep_of("-", @sep);
+    return sprintf("%02d%s%02d%s%d", $p->{"mon"} + 1, $s, $p->{"mday"}, $s, $p->{"year"} + 1900);
+}
+func dmy(scalar $self, scalar ...@sep) str {
+    my scalar $p = $self->{"p"};
+    my str $s = Time::Piece::sep_of("-", @sep);
+    return sprintf("%02d%s%02d%s%d", $p->{"mday"}, $s, $p->{"mon"} + 1, $s, $p->{"year"} + 1900);
+}
+func datetime(scalar $self, scalar ...@opts) str {
+    my hash %seps = ("date" => "-", "T" => "T", "time" => ":");
+    my int $i = 0;
+    while ($i + 1 < scalar(@opts)) {
+        $seps{"" . $opts[$i]} = $opts[$i + 1];
+        $i = $i + 2;
+    }
+    return Time::Piece::ymd($self, $seps{"date"}) . $seps{"T"} . Time::Piece::hms($self, $seps{"time"});
+}
+
+func cdate(scalar $self) str {
+    my scalar $p = $self->{"p"};
+    my array @d = Time::Piece::day_names();
+    my array @m = Time::Piece::mon_names();
+    return sprintf("%s %s %2d %02d:%02d:%02d %d", $d[$p->{"wday"}], $m[$p->{"mon"}], $p->{"mday"},
+        $p->{"hour"}, $p->{"min"}, $p->{"sec"}, $p->{"year"} + 1900);
+}
+
+private func jd(scalar $y_in, int $m_in, int $d, int $h, int $n, int $s) scalar {
+    my int $y = $m_in > 2 ? $y_in : $y_in - 1;
+    my int $m = $m_in > 2 ? $m_in - 3 : $m_in + 9;
+    my scalar $J = int(365.25 * ($y + 4712)) + int(30.6 * $m + 0.5) + 59 + $d - 0.5;
+    my int $G = 38 - int(0.75 * int(49 + $y / 100));
+    return $J + $G + ($h + ($n + $s / 60.0) / 60.0) / 24.0;
+}
+
+func julian_day(scalar $self) scalar {
+    my scalar $p = core::gmtime($self->{"epoch"});
+    return Time::Piece::jd($p->{"year"} + 1900, $p->{"mon"} + 1, $p->{"mday"}, $p->{"hour"}, $p->{"min"}, $p->{"sec"});
+}
+
+func mjd(scalar $self) scalar {
+    return Time::Piece::julian_day($self) - 2400000.5;
+}
+
+# Seconds east of UTC as a plain number
+private func offset_seconds(scalar $self) int {
+    if ($self->{"islocal"} == 0) {
+        return 0;
+    }
+    my scalar $l = $self->{"p"};
+    return Time::Local::timegm_nocheck($l->{"sec"}, $l->{"min"}, $l->{"hour"}, $l->{"mday"}, $l->{"mon"}, $l->{"year"} + 1900) - $self->{"epoch"};
+}
+
+func tzoffset(scalar $self) scalar {
+    return Time::Seconds::new("Time::Seconds", Time::Piece::offset_seconds($self));
+}
+
+func week(scalar $self) int {
+    my scalar $jd = Time::Piece::julian_day($self) + Time::Piece::offset_seconds($self) / 86400.0;
+    my int $J = int($jd + 0.5);
+    my int $d4 = ((($J + 31741 - ($J % 7)) % 146097) % 36524) % 1461;
+    my int $L = int($d4 / 1460);
+    my int $d1 = (($d4 - $L) % 365) + $L;
+    return int($d1 / 7) + 1;
+}
+
+private func leap(int $y) int {
+    return (($y % 4 == 0 && $y % 100 != 0) || $y % 400 == 0) ? 1 : 0;
+}
+
+func is_leap_year(scalar $self) int {
+    return Time::Piece::leap($self->{"p"}->{"year"} + 1900);
+}
+
+func month_last_day(scalar $self) int {
+    my array @last = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+    my int $m = $self->{"p"}->{"mon"};
+    return $last[$m] + ($m == 1 ? Time::Piece::leap($self->{"p"}->{"year"} + 1900) : 0);
+}
+
+func strftime(scalar $self, scalar ...@fmt) str {
+    my str $format = scalar(@fmt) > 0 && defined($fmt[0]) ? "" . $fmt[0] : "%a, %d %b %Y %H:%M:%S %Z";
+    my scalar $sb = sb::new();
+    my int $n = length($format);
+    my int $i = 0;
+    my int $any = 0;
+    while ($i < $n) {
+        my str $c = substr($format, $i, 1);
+        if ($c ne "%" || $i + 1 >= $n) {
+            sb::append($sb, $c);
+            $i = $i + 1;
+            next;
+        }
+        my str $d = substr($format, $i + 1, 1);
+        if ($d eq "s") {
+            sb::append($sb, "" . $self->{"epoch"});
+        } elsif ($d eq "Z" && $self->{"islocal"} == 0) {
+            sb::append($sb, "UTC");
+        } elsif ($d eq "z") {
+            my int $off = Time::Piece::offset_seconds($self);
+            my int $abs = $off < 0 ? 0 - $off : $off;
+            sb::append($sb, sprintf("%s%02d%02d", $off < 0 ? "-" : "+", int($abs / 3600), int(($abs % 3600) / 60)));
+        } else {
+            sb::append($sb, "%" . $d);
+            if ($d ne "%") {
+                $any = 1;
+            }
+        }
+        $i = $i + 2;
+    }
+    my str $f = sb::to_string($sb);
+    if ($any == 0) {
+        $f =~ s/%%/%/g;
+        return $f;
+    }
+    return core::strftime($f, $self->{"p"});
+}
+
+# The moment the fields name, in this object's zone (or the given one)
+private func from_fields(int $islocal, int $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    # normalize through UTC, as Perl's _mini_mktime does
+    my int $as_gm = Time::Local::timegm_nocheck($sec, $min, $hour, $mday, $mon, $year);
+    if ($islocal == 0) {
+        return Time::Piece::make($as_gm, 0);
+    }
+    my scalar $g = core::gmtime($as_gm);
+    return Time::Piece::make(Time::Local::timelocal_nocheck($g->{"sec"}, $g->{"min"}, $g->{"hour"}, $g->{"mday"}, $g->{"mon"}, $g->{"year"} + 1900), 1);
+}
+
+func add_months(scalar $self, scalar ...@n) scalar {
+    if (scalar(@n) == 0 || !defined($n[0])) {
+        die("add_months requires a number of months");
+    }
+    my int $num_months = int($n[0]);
+    my scalar $p = $self->{"p"};
+    my int $final_month = $p->{"mon"} + $num_months;
+    my int $num_years = 0;
+    if ($final_month > 11 || $final_month < 0) {
+        my int $q = int($final_month / 12);
+        if ($q * 12 > $final_month) {
+            $q = $q - 1;
+        }
+        $num_years = $q;
+        $final_month = $final_month - $q * 12;
+    }
+    return Time::Piece::from_fields($self->{"islocal"}, $p->{"sec"}, $p->{"min"}, $p->{"hour"}, $p->{"mday"}, $final_month, $p->{"year"} + 1900 + $num_years);
+}
+
+func add_years(scalar $self, scalar $years) scalar {
+    return Time::Piece::add_months($self, $years * 12);
+}
+
+func truncate(scalar $self, scalar ...@params) scalar {
+    my str $to = "";
+    my int $i = 0;
+    while ($i + 1 < scalar(@params)) {
+        if ("" . $params[$i] eq "to") {
+            $to = "" . $params[$i + 1];
+        }
+        $i = $i + 2;
+    }
+    if ($to eq "") {
+        return $self;
+    }
+    my hash %units = ("second" => 0, "minute" => 1, "hour" => 2, "day" => 3, "month" => 4, "quarter" => 5, "year" => 5);
+    if (!exists($units{$to})) {
+        die("Invalid value of 'to' parameter: " . $to);
+    }
+    my int $u = $units{$to};
+    my scalar $p = $self->{"p"};
+    my int $sec = $u >= 1 ? 0 : $p->{"sec"};
+    my int $min = $u >= 2 ? 0 : $p->{"min"};
+    my int $hour = $u >= 3 ? 0 : $p->{"hour"};
+    my int $mday = $u >= 4 ? 1 : $p->{"mday"};
+    my int $mon = $p->{"mon"};
+    if ($to eq "quarter") {
+        $mon = $mon - $mon % 3;
+    } elsif ($to eq "year") {
+        $mon = 0;
+    }
+    return Time::Piece::from_fields($self->{"islocal"}, $sec, $min, $hour, $mday, $mon, $p->{"year"} + 1900);
+}
+
+# Index of the name $text starts with (longest first), or -1; sets $st->{len}
+private func match_name(scalar $st, str $text, array @names) int {
+    my int $best = -1;
+    my int $best_len = 0;
+    my int $i = 0;
+    my str $lower = lc($text);
+    while ($i < scalar(@names)) {
+        my str $n = lc($names[$i]);
+        if (length($n) > $best_len && index($lower, $n) == 0) {
+            $best = $i;
+            $best_len = length($n);
+        }
+        $i = $i + 1;
+    }
+    $st->{"len"} = $best_len;
+    return $best;
+}
+
+# Reads up to $max digits at the front of the text; -1 when there is none
+private func take_digits(scalar $st, int $max) int {
+    my str $text = $st->{"text"};
+    my int $n = 0;
+    while ($n < $max && $n < length($text) && substr($text, $n, 1) =~ /^[0-9]$/) {
+        $n = $n + 1;
+    }
+    if ($n == 0) {
+        return -1;
+    }
+    my int $v = int(substr($text, 0, $n));
+    $st->{"text"} = substr($text, $n);
+    return $v;
+}
+
+private func parse_into(scalar $st, str $format) void {
+    my int $n = length($format);
+    my int $i = 0;
+    while ($i < $n) {
+        if ($st->{"text"} eq "") {
+            return;
+        }
+        my str $c = substr($format, $i, 1);
+        $i = $i + 1;
+        if ($c =~ /^\s$/) {
+            $st->{"text"} =~ s/^\s+//;
+            next;
+        }
+        if ($c ne "%") {
+            if (substr($st->{"text"}, 0, 1) ne $c) {
+                die("Error parsing time");
+            }
+            $st->{"text"} = substr($st->{"text"}, 1);
+            next;
+        }
+        if ($i >= $n) {
+            die("Error parsing time");
+        }
+        my str $d = substr($format, $i, 1);
+        $i = $i + 1;
+        if ($d eq "E" || $d eq "O") {
+            if ($i >= $n) {
+                die("Error parsing time");
+            }
+            $d = substr($format, $i, 1);
+            $i = $i + 1;
+        }
+        if ($d eq "%") {
+            if (substr($st->{"text"}, 0, 1) ne "%") {
+                die("Error parsing time");
+            }
+            $st->{"text"} = substr($st->{"text"}, 1);
+        } elsif ($d eq "T") {
+            Time::Piece::parse_into($st, "%H:%M:%S");
+        } elsif ($d eq "D") {
+            Time::Piece::parse_into($st, "%m/%d/%y");
+        } elsif ($d eq "F") {
+            Time::Piece::parse_into($st, "%Y-%m-%d");
+        } elsif ($d eq "R") {
+            Time::Piece::parse_into($st, "%H:%M");
+        } elsif ($d eq "r") {
+            Time::Piece::parse_into($st, "%I:%M:%S %p");
+        } elsif ($d eq "a" || $d eq "A") {
+            my int $ix = Time::Piece::match_name($st, $st->{"text"}, (Time::Piece::full_day_names(), Time::Piece::day_names()));
+            if ($ix < 0) {
+                die("Error parsing time");
+            }
+            $st->{"text"} = substr($st->{"text"}, $st->{"len"});
+        } elsif ($d eq "b" || $d eq "B" || $d eq "h") {
+            my int $ix = Time::Piece::match_name($st, $st->{"text"}, (Time::Piece::full_mon_names(), Time::Piece::mon_names()));
+            if ($ix < 0) {
+                die("Error parsing time");
+            }
+            $st->{"mon"} = $ix % 12;
+            $st->{"text"} = substr($st->{"text"}, $st->{"len"});
+        } elsif ($d eq "p") {
+            my str $ap = lc(substr($st->{"text"}, 0, 2));
+            if (($ap ne "am" && $ap ne "pm") || $st->{"hour"} > 12) {
+                die("Error parsing time");
+            }
+            if ($ap eq "am") {
+                if ($st->{"hour"} == 12) {
+                    $st->{"hour"} = 0;
+                }
+            } elsif ($st->{"hour"} != 12) {
+                $st->{"hour"} = $st->{"hour"} + 12;
+            }
+            $st->{"text"} = substr($st->{"text"}, 2);
+        } elsif ($d eq "z") {
+            if ($st->{"text"} =~ /^([+-])([0-9]{2})([0-9]{2})/) {
+                my str $sign = $1;
+                my int $off = int($2) * 3600 + int($3) * 60;
+                $st->{"text"} = substr($st->{"text"}, 5);
+                $st->{"off"} = $sign eq "-" ? 0 - $off : $off;
+            } else {
+                die("Error parsing time");
+            }
+        } elsif ($d eq "Z") {
+            if ($st->{"text"} =~ /^([A-Z]+)/) {
+                my str $zone = $1;
+                if ($zone ne "GMT") {
+                    die("Error parsing time");
+                }
+                $st->{"text"} = substr($st->{"text"}, 3);
+            }
+        } elsif ($d eq "s") {
+            my str $sign = "";
+            if (substr($st->{"text"}, 0, 1) eq "-") {
+                $sign = "-";
+                $st->{"text"} = substr($st->{"text"}, 1);
+            }
+            my int $v = Time::Piece::take_digits($st, 18);
+            if ($v < 0) {
+                die("Error parsing time");
+            }
+            $st->{"epoch"} = $sign eq "-" ? 0 - $v : $v;
+        } else {
+            my hash %width = ("Y" => 4, "C" => 2, "y" => 2, "m" => 2, "d" => 2, "e" => 2, "j" => 3, "H" => 2, "k" => 2, "I" => 2, "l" => 2, "M" => 2, "S" => 2);
+            if (!exists($width{$d})) {
+                die("Error parsing time");
+            }
+            if ($st->{"text"} =~ /^\s/) {
+                # nothing to read here: Perl leaves the field as it is
+                next;
+            }
+            my int $v = Time::Piece::take_digits($st, $width{$d});
+            if ($v < 0) {
+                die("Error parsing time");
+            }
+            if ($d eq "Y") {
+                if ($v < 1900) { die("Error parsing time"); }
+                $st->{"year"} = $v;
+            } elsif ($d eq "C") {
+                $st->{"year"} = $v * 100;
+            } elsif ($d eq "y") {
+                $st->{"year"} = ($v < 69 ? 2000 : 1900) + $v;
+            } elsif ($d eq "m") {
+                if ($v < 1 || $v > 12) { die("Error parsing time"); }
+                $st->{"mon"} = $v - 1;
+            } elsif ($d eq "d" || $d eq "e") {
+                if ($v < 1 || $v > 31) { die("Error parsing time"); }
+                $st->{"mday"} = $v;
+            } elsif ($d eq "j") {
+                if ($v < 1 || $v > 366) { die("Error parsing time"); }
+                $st->{"yday"} = $v;
+            } elsif ($d eq "H" || $d eq "k") {
+                if ($v > 23) { die("Error parsing time"); }
+                $st->{"hour"} = $v;
+            } elsif ($d eq "I" || $d eq "l") {
+                if ($v > 12) { die("Error parsing time"); }
+                $st->{"hour"} = $v;
+            } elsif ($d eq "M") {
+                if ($v > 59) { die("Error parsing time"); }
+                $st->{"min"} = $v;
+            } else {
+                if ($v > 61) { die("Error parsing time"); }
+                $st->{"sec"} = $v;
+            }
+        }
+    }
+}
+
+func strptime(scalar $self, scalar $string, scalar ...@fmt) scalar {
+    my str $format = scalar(@fmt) > 0 && defined($fmt[0]) ? "" . $fmt[0] : "%a, %d %b %Y %H:%M:%S %Z";
+    my int $islocal = ref($self) ne "" ? $self->{"islocal"} : 0;
+    my hash %st = ("text" => defined($string) ? "" . $string : "", "year" => 1970, "mon" => 0, "mday" => 1,
+        "hour" => 0, "min" => 0, "sec" => 0, "off" => 0);
+    Time::Piece::parse_into(\%st, $format);
+    if (exists($st{"epoch"})) {
+        return Time::Piece::make($st{"epoch"}, $islocal);
+    }
+    if (exists($st{"yday"})) {
+        $st{"mon"} = 0;
+        $st{"mday"} = $st{"yday"};
+    }
+    my scalar $t = Time::Piece::from_fields($islocal, $st{"sec"}, $st{"min"}, $st{"hour"}, $st{"mday"}, $st{"mon"}, $st{"year"});
+    if ($st{"off"} != 0) {
+        return Time::Piece::make($t->{"epoch"} - $st{"off"}, $islocal);
+    }
+    return $t;
+}
+
+# ---- overloaded operators ----
+
+func to_str(scalar $self) str {
+    return Time::Piece::cdate($self);
+}
+
+func str_compare(scalar $self, scalar $other, int $reversed) int {
+    my str $l = Time::Piece::cdate($self);
+    my str $r = "" . $other;
+    if ($reversed) {
+        return $r cmp $l;
+    }
+    return $l cmp $r;
+}
+
+func subtract(scalar $self, scalar $other, int $reversed) scalar {
+    if ($reversed) {
+        return $other - $self->{"epoch"};
+    }
+    if (ref($other) ne "" && blessed($other) && $other->isa("Time::Piece")) {
+        return Time::Seconds::new("Time::Seconds", $self->{"epoch"} - $other->{"epoch"});
+    }
+    my scalar $n = ref($other) ne "" ? $other->seconds() : $other;
+    return Time::Piece::make($self->{"epoch"} - $n, $self->{"islocal"});
+}
+
+func add(scalar $self, scalar $other, int $reversed) scalar {
+    my scalar $n = ref($other) ne "" ? $other->seconds() : $other;
+    return Time::Piece::make($self->{"epoch"} + $n, $self->{"islocal"});
+}
+
+func compare(scalar $self, scalar $other, int $reversed) int {
+    my scalar $o = $other;
+    if (ref($other) ne "") {
+        $o = $other->{"epoch"};
+    }
+    if ($reversed) {
+        return $o <=> $self->{"epoch"};
+    }
+    return $self->{"epoch"} <=> $o;
+}
+
+use overload '""' => "to_str", "cmp" => "str_compare", "-" => "subtract", "+" => "add", "<=>" => "compare", "fallback" => 1;

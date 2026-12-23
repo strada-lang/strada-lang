@@ -1,0 +1,76 @@
+package IO::Socket::UNIX;
+version "1.0.0";
+
+use IO::Socket;
+extends IO::Socket;
+
+# IO::Socket::UNIX - Unix-domain stream sockets as objects, in the style
+# of Perl's IO::Socket::UNIX. The reading and writing methods are
+# IO::Socket's.
+#
+#   my $server = IO::Socket::UNIX->new(Local => "/tmp/app.sock", Listen => 5);
+#   my $conn = $server->accept();
+#   my $client = IO::Socket::UNIX->new(Peer => "/tmp/app.sock");
+#   my $client = IO::Socket::UNIX->new("/tmp/app.sock");
+#
+# new() returns undef when the socket cannot be made; IO::Socket::errstr()
+# says why. As in Perl, an existing file at the Local path is not removed
+# first (the bind then fails), and the file stays after close().
+#
+# Also: hostpath() (the Local path), peerpath() (the Peer path),
+# connected().
+#
+# Different from Perl: stream sockets only (Type throws), and a server
+# socket must have Listen.
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = IO::Socket::args_hash("Peer", @args);
+    if (exists($a{"Type"})) {
+        die("IO::Socket::UNIX: Type is not supported (stream sockets only)");
+    }
+    my str $cls = ref($class) ne "" ? ref($class) : "" . $class;
+    if (exists($a{"Peer"}) && defined($a{"Peer"})) {
+        my str $path = "" . $a{"Peer"};
+        my scalar $sock = core::unix_client($path);
+        if (!defined($sock)) {
+            IO::Socket::set_errstr("IO::Socket::UNIX: connect to " . $path . " failed: " . core::strerror(core::errno()));
+            return undef;
+        }
+        my scalar $self = IO::Socket::wrap($cls, $sock, 0);
+        $self->{"peerpath"} = $path;
+        $self->{"timeout"} = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+        return $self;
+    }
+    if (exists($a{"Local"}) && defined($a{"Local"})) {
+        if (!exists($a{"Listen"}) || !defined($a{"Listen"}) || $a{"Listen"} <= 0) {
+            die("IO::Socket::UNIX: a socket with a Local path needs Listen");
+        }
+        my str $path = "" . $a{"Local"};
+        my scalar $sock = core::unix_server($path, int($a{"Listen"}));
+        if (!defined($sock)) {
+            IO::Socket::set_errstr("IO::Socket::UNIX: cannot listen on " . $path . ": " . core::strerror(core::errno()));
+            return undef;
+        }
+        my scalar $self = IO::Socket::wrap($cls, $sock, 1);
+        $self->{"hostpath"} = $path;
+        $self->{"timeout"} = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+        return $self;
+    }
+    IO::Socket::set_errstr("IO::Socket::UNIX: no Peer and no Local");
+    return undef;
+}
+
+func hostpath(scalar $self) scalar {
+    return exists($self->{"hostpath"}) ? $self->{"hostpath"} : undef;
+}
+
+func peerpath(scalar $self) scalar {
+    return exists($self->{"peerpath"}) ? $self->{"peerpath"} : undef;
+}
+
+func connected(scalar $self) scalar {
+    if (!defined($self->{"sock"}) || $self->{"listening"} == 1) {
+        return undef;
+    }
+    return exists($self->{"peerpath"}) ? $self->{"peerpath"} : "";
+}

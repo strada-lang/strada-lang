@@ -1,0 +1,159 @@
+package Time::Local;
+version "1.0.0";
+
+# Time::Local - seconds since the epoch from a broken-down time, compatible
+# with Perl's Time::Local.
+#
+#   use Time::Local qw(timegm timelocal);
+#
+#   my int $t = timegm($sec, $min, $hour, $mday, $mon, $year);     # UTC
+#   my int $t = timelocal($sec, $min, $hour, $mday, $mon, $year);  # in $TZ
+#
+# $mon is 0..11. The year follows Perl's rules: 1000 and above is the year
+# itself; 0..99 is a year within 50 years of now (in 2026: 0..76 are
+# 2000..2076, 77..99 are 1977..1999); anything else is an offset from 1900.
+# The _modern forms always take the year itself, the _posix forms always
+# take an offset from 1900, and the _nocheck forms skip the range checks.
+# A value out of range throws Perl's message ("Day '31' out of range
+# 1..30").
+#
+# timelocal follows Perl through daylight saving changes: a local time that
+# occurs twice is the earlier one, and one that does not exist is the same
+# time taken an hour later.
+
+private func is_leap_year(int $y) int {
+    if ($y % 4 != 0) {
+        return 0;
+    }
+    if ($y % 100 != 0) {
+        return 1;
+    }
+    if ($y % 400 != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+# floor($a / $b) for positive $b
+private func fdiv(int $a, int $b) int {
+    my int $q = int($a / $b);
+    if ($q * $b > $a) {
+        $q = $q - 1;
+    }
+    return $q;
+}
+
+# Days from 1970-01-01 to the given day; $year is an offset from 1900.
+private func daygm(int $mday, int $mon, int $year) int {
+    my int $month = ($mon + 10) % 12;
+    my int $y = $year + 1900 - int($month / 10);
+    my int $days = 365 * $y + Time::Local::fdiv($y, 4) - Time::Local::fdiv($y, 100)
+        + Time::Local::fdiv($y, 400) + int(($month * 306 + 5) / 10);
+    return $mday + $days - 719469;
+}
+
+# mode: 0 Perl's year rules, 1 the year itself, 2 offset from 1900
+private func gm(int $mode, int $check, scalar $sec, int $min, int $hour, int $mday, int $month, int $year_in) scalar {
+    my int $year = $year_in;
+    if ($mode == 1) {
+        $year = $year - 1900;
+    } elsif ($mode == 0) {
+        if ($year >= 1000) {
+            $year = $year - 1900;
+        } elsif ($year < 100 && $year >= 0) {
+            my scalar $now = core::localtime(core::time());
+            my int $this_year = $now->{"year"};
+            my int $breakpoint = ($this_year + 50) % 100;
+            my int $next_century = $this_year - $this_year % 100;
+            if ($breakpoint < 50) {
+                $next_century = $next_century + 100;
+            }
+            my int $century = $next_century - 100;
+            if ($year > $breakpoint) {
+                $year = $year + $century;
+            } else {
+                $year = $year + $next_century;
+            }
+        }
+    }
+    if ($check == 1) {
+        if ($month > 11 || $month < 0) {
+            die("Month '" . $month . "' out of range 0..11");
+        }
+        my array @month_days = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+        my int $md = $month_days[$month];
+        if ($month == 1 && Time::Local::is_leap_year($year + 1900) == 1) {
+            $md = $md + 1;
+        }
+        if ($mday > $md || $mday < 1) {
+            die("Day '" . $mday . "' out of range 1.." . $md);
+        }
+        if ($hour > 23 || $hour < 0) {
+            die("Hour '" . $hour . "' out of range 0..23");
+        }
+        if ($min > 59 || $min < 0) {
+            die("Minute '" . $min . "' out of range 0..59");
+        }
+        if ($sec >= 60 || $sec < 0) {
+            die("Second '" . $sec . "' out of range 0..59");
+        }
+    }
+    my int $days = Time::Local::daygm($mday, $month, $year);
+    return $sec + 60 * $min + 3600 * $hour + 86400 * $days;
+}
+
+# timegm of the fields localtime gives for $t
+private func gm_of_local(int $t) int {
+    my scalar $l = core::localtime($t);
+    return Time::Local::gm(2, 0, $l->{"sec"}, $l->{"min"}, $l->{"hour"}, $l->{"mday"}, $l->{"mon"}, $l->{"year"});
+}
+
+private func loc(int $mode, int $check, scalar $sec, int $min, int $hour, int $mday, int $month, int $year) scalar {
+    my scalar $ref_t = Time::Local::gm($mode, $check, $sec, $min, $hour, $mday, $month, $year);
+    my int $ref_i = int($ref_t);
+    my scalar $frac = $ref_t - $ref_i;
+    my int $loc_for_ref_t = Time::Local::gm_of_local($ref_i);
+    my int $zone_off = $loc_for_ref_t - $ref_i;
+    if ($zone_off == 0) {
+        return $loc_for_ref_t + $frac;
+    }
+    my int $loc_t = $ref_i - $zone_off;
+    my int $dst_off = $ref_i - Time::Local::gm_of_local($loc_t);
+    if ($dst_off == 0 && ($ref_i - 3600) - Time::Local::gm_of_local($loc_t - 3600) < 0) {
+        return $loc_t - 3600 + $frac;
+    }
+    $loc_t = $loc_t + $dst_off;
+    if ($dst_off > 0) {
+        return $loc_t + $frac;
+    }
+    my scalar $l = core::localtime($loc_t);
+    if ($l->{"sec"} != int($sec) || $l->{"min"} != $min || $l->{"hour"} != $hour) {
+        $loc_t = $loc_t - $dst_off;
+    }
+    return $loc_t + $frac;
+}
+
+func timegm(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::gm(0, 1, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timegm_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::gm(0, 0, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timegm_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::gm(1, 1, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timegm_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::gm(2, 1, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timelocal(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::loc(0, 1, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timelocal_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::loc(0, 0, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timelocal_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::loc(1, 1, $sec, $min, $hour, $mday, $mon, $year);
+}
+func timelocal_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+    return Time::Local::loc(2, 1, $sec, $min, $hour, $mday, $mon, $year);
+}

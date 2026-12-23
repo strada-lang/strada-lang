@@ -1,0 +1,53 @@
+use Logger;
+func attempt(str $what) str {
+    my str $r = "no error";
+    try {
+        if ($what eq "level") { Logger->new(level => "loud"); }
+        elsif ($what eq "option") { Logger->new(colour => 1); }
+        elsif ($what eq "file") { Logger->new(file => "/nonexistent-dir/x.log"); }
+        elsif ($what eq "to") { Logger->new(to => "printer"); }
+        elsif ($what eq "odd") { Logger->new("level"); }
+        elsif ($what eq "off") { Logger->new()->log("off", "x"); }
+    } catch ($e) { $r = "" . $e; $r =~ s/: No such file.*//; }
+    return $r;
+}
+func main(int $argc, array @argv) int {
+    my str $dir = $argv[1];
+    my array @seen = ();
+    my scalar $clock = fn () { return 951788881; };
+    my scalar $log = Logger->new(name => "billing", level => "info", to => "stdout", utc => 1, clock => $clock,
+        sink => fn (str $line, str $level, str $message) { push(@seen, $level . "|" . $message); });
+    say(join("", $log->trace("t"), $log->debug("d"), $log->info("started"), $log->warn("%d invoices are %s", 3, "overdue"), $log->error("100% plain text"), $log->fatal("x=%05.1f", 2.5), $log->log("warn", "by name"), $log->log("debug", "dropped"), $log->info(), $log->info(undef)));
+    say(join(",", @seen));
+    say(join("", $log->is_trace(), $log->is_debug(), $log->is_info(), $log->is_warn(), $log->is_error(), $log->is_fatal(), " ", $log->is_enabled("debug"), $log->is_enabled("error")) . " " . $log->level() . " " . $log->name());
+    say($log->level("trace") . ">" . $log->level() . " " . $log->trace("now shown") . $log->is_trace() . " " . $log->level("off") . ">" . $log->level() . $log->fatal("nothing") . $log->is_fatal() . $log->is_enabled("fatal") . " " . $log->level("WARN") . ">" . $log->level() . $log->info("no") . $log->warn("yes"));
+    my scalar $child = $log->child("db");
+    my scalar $grand = $child->child("pool");
+    $child->error("lost connection"); $grand->warn("empty"); $child->level("fatal"); $child->error("child is quiet now"); $log->warn("parent still warns");
+    say($log->name("renamed") . " " . $log->name() . " " . $child->name() . " " . $grand->name());
+    # a file, a handle and a format
+    my str $path = $dir . "/app.log";
+    my scalar $flog = Logger->new(file => $path, level => "debug", utc => 1, clock => $clock, format => "%t|%l|%L|%n|%m|%%|%q", time_format => "%H:%M:%S %d/%m/%Y", name => "f");
+    $flog->debug("first"); $flog->info("multi\nline");
+    core::rename($path, $path . ".1");
+    $flog->warn("still the old file"); $flog->reopen(); $flog->error("after reopen");
+    my scalar $fc = $flog->child("kid"); $fc->info("from the child"); $flog->close(); $flog->info("closed: nowhere to go");
+    print("old: " . core::slurp($path . ".1")); print("new: " . core::slurp($path));
+    my scalar $fh = core::open($dir . "/h.log", "w");
+    my scalar $hlog = Logger->new(handle => $fh, to => "stdout", utc => 1, clock => $clock);
+    $hlog->info("to a handle and to stdout"); core::close($fh);
+    print("handle: " . core::slurp($dir . "/h.log"));
+    my array @json = ();
+    my scalar $jsink = fn (str $line, str $level, str $message) { push(@json, $line); };
+    my scalar $jlog = Logger->new(json => 1, utc => 1, clock => $clock, name => "j\"n", sink => $jsink);
+    my scalar $jl2 = Logger->new(json => 1, utc => 1, clock => $clock, sink => $jsink);
+    $jl2->info("quote \" slash \\ tab\t nl\n ctl" . chr(1) . " caf\x{e9}"); $jlog->warn("named");
+    foreach my $j0 (@json) { my str $j = $j0; $j =~ s/"pid":[0-9]+/"pid":N/; say($j); }
+    my scalar $local = Logger->new(to => "stdout", clock => $clock, time_format => "%Y-%m-%d %H:%M:%S %Z");
+    $local->info("local time");
+    say(attempt("level")); say(attempt("option")); say(attempt("file")); say(attempt("to")); say(attempt("odd")); say(attempt("off"));
+    my scalar $elog = Logger->new(utc => 1, clock => $clock);
+    $elog->error("standard error is the default");
+    say(ref(Logger::default()) . " " . Logger::default()->level() . " " . Logger::default()->debug("dropped"));
+    return 0;
+}

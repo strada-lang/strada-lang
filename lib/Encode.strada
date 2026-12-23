@@ -1,0 +1,511 @@
+package Encode;
+version "1.0.0";
+
+# Encode - convert between character strings and encoded bytes, compatible
+# with the core of Perl's Encode.
+#
+#   use Encode qw(encode decode encode_utf8 decode_utf8);
+#
+#   my str $bytes = encode("UTF-8", $text);         # characters -> bytes
+#   my str $text  = decode("UTF-8", $bytes);        # bytes -> characters
+#   my str $bytes = encode("iso-8859-1", $text);
+#   my str $text  = decode("cp1252", $bytes, Encode::FB_CROAK());
+#   my $enc = Encode::find_encoding("latin1");      # undef when unknown
+#   $enc->name(); $enc->mime_name(); $enc->encode($text); $enc->decode($bytes);
+#
+# Encodings: UTF-8 (also utf8, utf-8-strict), iso-8859-1 (latin1), ascii
+# (US-ASCII), cp1252 (windows-1252), UTF-16, UTF-16BE, UTF-16LE, UTF-32,
+# UTF-32BE, UTF-32LE. Names are matched without regard to letter case.
+# UTF-16 and UTF-32 write a byte order mark and big-endian data, and read
+# either order by the mark (big-endian without one).
+#
+# The third argument (CHECK) says what happens to input that cannot be
+# converted. Without it, or with Encode::FB_DEFAULT(), decode() puts U+FFFD
+# in place of each malformed sequence and encode() puts "?" (U+FFFD in the
+# Unicode encodings) in place of each character the encoding lacks.
+# With Encode::FB_CROAK() they throw Perl's message, for example
+#   UTF-8 "\xFF" does not map to Unicode
+#   "\x{263a}" does not map to iso-8859-1
+# An unknown encoding name throws "Unknown encoding 'NAME'". An undef
+# string gives undef.
+#
+# The result of decode() is a character string: length() counts characters
+# and encode() turns it back into bytes. The result of encode() is a byte
+# string. A string that was never decoded is taken as one character per
+# byte (Latin-1), as in Perl.
+#
+# "UTF-8" is strict: surrogates, code points above U+10FFFF and the
+# noncharacters (U+FDD0..U+FDEF, U+xxFFFE, U+xxFFFF) do not convert.
+# "utf8" accepts the noncharacters.
+#
+# Differences from Perl: "utf8" does not accept surrogates or code points
+# above U+10FFFF (Perl's does). The other
+# CHECK values (FB_QUIET, FB_WARN, FB_PERLQQ, FB_HTMLCREF, FB_XMLCREF,
+# LEAVE_SRC, a code reference) throw. Encode::is_utf8() is 1 only for a
+# character string that holds a character above 127. from_to() and
+# _utf8_on / _utf8_off change their argument in place and are not provided.
+
+func FB_DEFAULT() int { return 0; }
+func FB_CROAK() int { return 1; }
+
+# The canonical name of an encoding, or "" when it is not known
+private func canon(scalar $name) str {
+    if (!defined($name)) {
+        return "";
+    }
+    my str $n = lc("" . $name);
+    $n =~ s/_/-/g;
+    if ($n eq "utf8") { return "utf8"; }
+    if ($n eq "utf-8" || $n eq "utf-8-strict") { return "utf-8-strict"; }
+    if ($n eq "latin1" || $n eq "latin-1" || $n eq "iso-8859-1" || $n eq "iso8859-1" || $n eq "l1" || $n eq "iso-latin-1") { return "iso-8859-1"; }
+    if ($n eq "ascii" || $n eq "us-ascii" || $n eq "iso-646-us" || $n eq "ansi-x3.4-1968") { return "ascii"; }
+    if ($n eq "cp1252" || $n eq "windows-1252" || $n eq "cp-1252" || $n eq "winlatin1") { return "cp1252"; }
+    if ($n eq "utf-16" || $n eq "utf16") { return "UTF-16"; }
+    if ($n eq "utf-16be" || $n eq "utf16be") { return "UTF-16BE"; }
+    if ($n eq "utf-16le" || $n eq "utf16le") { return "UTF-16LE"; }
+    if ($n eq "utf-32" || $n eq "utf32") { return "UTF-32"; }
+    if ($n eq "utf-32be" || $n eq "utf32be") { return "UTF-32BE"; }
+    if ($n eq "utf-32le" || $n eq "utf32le") { return "UTF-32LE"; }
+    return "";
+}
+
+private func check_mode(array @check) int {
+    if (scalar(@check) == 0 || !defined($check[0])) {
+        return 0;
+    }
+    if (ref($check[0]) ne "") {
+        die("Encode: a code reference as CHECK is not supported");
+    }
+    my int $c = int($check[0]);
+    if ($c != 0 && $c != 1) {
+        die("Encode: CHECK value " . $c . " is not supported (use Encode::FB_DEFAULT() or Encode::FB_CROAK())");
+    }
+    return $c;
+}
+
+# The characters of a string as code points
+private func code_points(str $s) array {
+    my array @cp = ();
+    if (length($s) == core::byte_length($s)) {
+        @cp = core::unpack("C*", $s);
+    } else {
+        @cp = core::unpack("U*", $s);
+    }
+    return @cp;
+}
+
+# Code points 0x80..0x9f of cp1252 (0 = not assigned)
+private func cp1252_high() array {
+    my array @t = (0x20ac, 0, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0, 0x17d, 0,
+        0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0, 0x17e, 0x178);
+    return @t;
+}
+
+# 1 for a code point Unicode reserves as a noncharacter
+private func nonchar(int $c) int {
+    if ($c >= 0xFDD0 && $c <= 0xFDEF) {
+        return 1;
+    }
+    return ($c & 0xFFFE) == 0xFFFE ? 1 : 0;
+}
+
+private func hex_bytes(array @b) str {
+    my str $r = "";
+    foreach my $x (@b) {
+        $r = $r . sprintf("\\x%02X", $x);
+    }
+    return $r;
+}
+
+private func utf8_bytes_of(int $c, scalar $out) void {
+    if ($c < 0x80) {
+        push(@{$out}, $c);
+    } elsif ($c < 0x800) {
+        push(@{$out}, 0xC0 | ($c >> 6), 0x80 | ($c & 0x3F));
+    } elsif ($c < 0x10000) {
+        push(@{$out}, 0xE0 | ($c >> 12), 0x80 | (($c >> 6) & 0x3F), 0x80 | ($c & 0x3F));
+    } else {
+        push(@{$out}, 0xF0 | ($c >> 18), 0x80 | (($c >> 12) & 0x3F), 0x80 | (($c >> 6) & 0x3F), 0x80 | ($c & 0x3F));
+    }
+}
+
+private func put_unit(scalar $out, int $v, int $width, int $little) void {
+    if ($width == 2) {
+        if ($little == 1) {
+            push(@{$out}, $v & 0xFF, ($v >> 8) & 0xFF);
+        } else {
+            push(@{$out}, ($v >> 8) & 0xFF, $v & 0xFF);
+        }
+    } else {
+        if ($little == 1) {
+            push(@{$out}, $v & 0xFF, ($v >> 8) & 0xFF, ($v >> 16) & 0xFF, ($v >> 24) & 0xFF);
+        } else {
+            push(@{$out}, ($v >> 24) & 0xFF, ($v >> 16) & 0xFF, ($v >> 8) & 0xFF, $v & 0xFF);
+        }
+    }
+}
+
+private func encode_as(str $enc, str $text, int $check) str {
+    my array @cp = Encode::code_points($text);
+    my array @out = ();
+    if ($enc eq "utf8" || $enc eq "utf-8-strict") {
+        foreach my $c (@cp) {
+            if (($c >= 0xD800 && $c <= 0xDFFF) || $c > 0x10FFFF || ($enc ne "utf8" && Encode::nonchar($c) == 1)) {
+                if ($check == 1) {
+                    die(sprintf("\"\\x{%04x}\" does not map to %s", $c, $enc eq "utf8" ? "utf8" : "UTF-8"));
+                }
+                Encode::utf8_bytes_of(0xFFFD, \@out);
+            } else {
+                Encode::utf8_bytes_of($c, \@out);
+            }
+        }
+    } elsif ($enc eq "iso-8859-1" || $enc eq "ascii" || $enc eq "cp1252") {
+        my int $limit = $enc eq "ascii" ? 0x80 : 0x100;
+        my hash %high = ();
+        if ($enc eq "cp1252") {
+            my array @t = Encode::cp1252_high();
+            my int $i = 0;
+            while ($i < 32) {
+                if ($t[$i] != 0) {
+                    $high{"" . $t[$i]} = 0x80 + $i;
+                }
+                $i = $i + 1;
+            }
+        }
+        foreach my $c (@cp) {
+            my int $b = -1;
+            if ($enc eq "cp1252") {
+                if ($c < 0x80 || ($c >= 0xA0 && $c < 0x100)) {
+                    $b = $c;
+                } elsif (exists($high{"" . $c})) {
+                    $b = $high{"" . $c};
+                }
+            } elsif ($c < $limit) {
+                $b = $c;
+            }
+            if ($b < 0) {
+                if ($check == 1) {
+                    die(sprintf("\"\\x{%04x}\" does not map to %s", $c, $enc));
+                }
+                $b = 0x3F;
+            }
+            push(@out, $b);
+        }
+    } else {
+        my int $width = ($enc =~ /32/) ? 4 : 2;
+        my int $little = ($enc =~ /LE\z/) ? 1 : 0;
+        if ($enc eq "UTF-16" || $enc eq "UTF-32") {
+            Encode::put_unit(\@out, 0xFEFF, $width, 0);
+        }
+        foreach my $c0 (@cp) {
+            my int $c = $c0;
+            if (($c >= 0xD800 && $c <= 0xDFFF) || $c > 0x10FFFF || Encode::nonchar($c) == 1) {
+                if ($check == 1) {
+                    if ($c > 0x10FFFF || Encode::nonchar($c) == 1) {
+                        die(sprintf("Code point 0x%x is not Unicode, may not be portable", $c));
+                    }
+                    die(sprintf("UTF-16 surrogate U+%04X", $c));
+                }
+                $c = 0xFFFD;
+            }
+            if ($width == 2 && $c >= 0x10000) {
+                my int $v = $c - 0x10000;
+                Encode::put_unit(\@out, 0xD800 | ($v >> 10), 2, $little);
+                Encode::put_unit(\@out, 0xDC00 | ($v & 0x3FF), 2, $little);
+            } else {
+                Encode::put_unit(\@out, $c, $width, $little);
+            }
+        }
+    }
+    return core::pack("C*", @out);
+}
+
+private func decode_utf8_bytes(str $label, int $check, array @b) array {
+    my array @cp = ();
+    my int $n = scalar(@b);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = $b[$i];
+        if ($c < 0x80) {
+            push(@cp, $c);
+            $i = $i + 1;
+            next;
+        }
+        my int $need = 0;
+        my int $v = 0;
+        if ($c >= 0xC0 && $c <= 0xDF) {
+            $need = 1; $v = $c & 0x1F;
+        } elsif ($c >= 0xE0 && $c <= 0xEF) {
+            $need = 2; $v = $c & 0x0F;
+        } elsif ($c >= 0xF0 && $c <= 0xF7) {
+            $need = 3; $v = $c & 0x07;
+        } elsif ($c >= 0xF8 && $c <= 0xFB) {
+            $need = 4; $v = $c & 0x03;
+        } elsif ($c >= 0xFC && $c <= 0xFD) {
+            $need = 5; $v = $c & 0x01;
+        }
+        my int $got = 0;
+        while ($got < $need && $i + 1 + $got < $n && ($b[$i + 1 + $got] & 0xC0) == 0x80) {
+            $v = ($v << 6) | ($b[$i + 1 + $got] & 0x3F);
+            $got = $got + 1;
+        }
+        my int $ok = 1;
+        if ($need == 0 || $got < $need || $need > 3) {
+            $ok = 0;
+        } elsif (($need == 1 && $v < 0x80) || ($need == 2 && $v < 0x800) || ($need == 3 && $v < 0x10000)) {
+            $ok = 0;
+        } elsif (($v >= 0xD800 && $v <= 0xDFFF) || $v > 0x10FFFF) {
+            $ok = 0;
+        } elsif ($label ne "utf8" && Encode::nonchar($v) == 1) {
+            $ok = 0;
+        }
+        if ($ok == 1) {
+            push(@cp, $v);
+        } else {
+            if ($check == 1) {
+                my array @bad = ();
+                my int $k = 0;
+                while ($k <= $got) {
+                    push(@bad, $b[$i + $k]);
+                    $k = $k + 1;
+                }
+                die($label . " \"" . Encode::hex_bytes(@bad) . "\" does not map to Unicode");
+            }
+            push(@cp, 0xFFFD);
+        }
+        $i = $i + 1 + $got;
+    }
+    return @cp;
+}
+
+private func get_unit(scalar $b, int $at, int $width, int $little) int {
+    if ($width == 2) {
+        if ($little == 1) {
+            return $b->[$at] | ($b->[$at + 1] << 8);
+        }
+        return ($b->[$at] << 8) | $b->[$at + 1];
+    }
+    if ($little == 1) {
+        return $b->[$at] | ($b->[$at + 1] << 8) | ($b->[$at + 2] << 16) | ($b->[$at + 3] << 24);
+    }
+    return ($b->[$at] << 24) | ($b->[$at + 1] << 16) | ($b->[$at + 2] << 8) | $b->[$at + 3];
+}
+
+private func decode_wide(str $enc, int $check, array @b) array {
+    my array @cp = ();
+    my int $width = ($enc =~ /32/) ? 4 : 2;
+    my int $little = ($enc =~ /LE\z/) ? 1 : 0;
+    my int $n = scalar(@b);
+    my int $i = 0;
+    if (($enc eq "UTF-16" || $enc eq "UTF-32") && $n >= $width) {
+        if (Encode::get_unit(\@b, 0, $width, 0) == 0xFEFF) {
+            $i = $width;
+        } elsif (Encode::get_unit(\@b, 0, $width, 1) == 0xFEFF) {
+            $little = 1;
+            $i = $width;
+        }
+    }
+    while ($i < $n) {
+        if ($i + $width > $n) {
+            if ($check == 1) {
+                die($enc . ":Partial character");
+            }
+            last;
+        }
+        my int $u = Encode::get_unit(\@b, $i, $width, $little);
+        $i = $i + $width;
+        if ($width == 4) {
+            if (($u >= 0xD800 && $u <= 0xDFFF) || $u > 0x10FFFF || $u < 0 || Encode::nonchar($u) == 1) {
+                if ($check == 1) {
+                    die(sprintf("Code point 0x%x is not Unicode, may not be portable", $u));
+                }
+                $u = 0xFFFD;
+            }
+            push(@cp, $u);
+            next;
+        }
+        if ($u >= 0xDC00 && $u <= 0xDFFF) {
+            if ($check == 1) {
+                die(sprintf("%s:Malformed HI surrogate %x", $enc, $u));
+            }
+            push(@cp, 0xFFFD);
+        } elsif ($u >= 0xD800 && $u <= 0xDBFF) {
+            if ($i + 2 > $n) {
+                if ($check == 1) {
+                    die(sprintf("%s:Malformed HI surrogate %x", $enc, $u));
+                }
+                push(@cp, 0xFFFD);
+                last;
+            }
+            my int $lo = Encode::get_unit(\@b, $i, 2, $little);
+            if ($lo >= 0xDC00 && $lo <= 0xDFFF) {
+                $i = $i + 2;
+                push(@cp, 0x10000 + (($u - 0xD800) << 10) + ($lo - 0xDC00));
+            } else {
+                if ($check == 1) {
+                    die(sprintf("%s:Malformed LO surrogate %x", $enc, $u));
+                }
+                push(@cp, 0xFFFD);
+            }
+        } elsif (Encode::nonchar($u) == 1) {
+            if ($check == 1) {
+                die(sprintf("Code point 0x%x is not Unicode, may not be portable", $u));
+            }
+            push(@cp, 0xFFFD);
+        } else {
+            push(@cp, $u);
+        }
+    }
+    return @cp;
+}
+
+private func decode_as(str $enc, str $bytes_in, int $check) str {
+    my str $bytes = $bytes_in;
+    if (length($bytes) != core::byte_length($bytes)) {
+        # a character string: its characters are the bytes
+        my array @c = core::unpack("U*", $bytes);
+        foreach my $x (@c) {
+            if ($x > 255) {
+                die("Wide character at decode");
+            }
+        }
+        $bytes = core::pack("C*", @c);
+    }
+    my array @b = core::unpack("C*", $bytes);
+    my array @cp = ();
+    if ($enc eq "utf8" || $enc eq "utf-8-strict") {
+        @cp = Encode::decode_utf8_bytes($enc eq "utf8" ? "utf8" : "UTF-8", $check, @b);
+    } elsif ($enc eq "iso-8859-1") {
+        @cp = @b;
+    } elsif ($enc eq "ascii") {
+        foreach my $c (@b) {
+            if ($c >= 0x80) {
+                if ($check == 1) {
+                    die(sprintf("ascii \"\\x%02X\" does not map to Unicode", $c));
+                }
+                push(@cp, 0xFFFD);
+            } else {
+                push(@cp, $c);
+            }
+        }
+    } elsif ($enc eq "cp1252") {
+        my array @t = Encode::cp1252_high();
+        foreach my $c (@b) {
+            if ($c >= 0x80 && $c < 0xA0) {
+                my int $u = $t[$c - 0x80];
+                if ($u == 0) {
+                    if ($check == 1) {
+                        die(sprintf("cp1252 \"\\x%02X\" does not map to Unicode", $c));
+                    }
+                    $u = 0xFFFD;
+                }
+                push(@cp, $u);
+            } else {
+                push(@cp, $c);
+            }
+        }
+    } else {
+        @cp = Encode::decode_wide($enc, $check, @b);
+    }
+    return core::pack("U*", @cp);
+}
+
+# encode(ENCODING, STRING [, CHECK]) - the string's characters as bytes
+func encode(scalar $name, scalar $string, scalar ...@check) scalar {
+    my str $enc = Encode::canon($name);
+    if ($enc eq "") {
+        die("Unknown encoding '" . (defined($name) ? "" . $name : "") . "'");
+    }
+    my int $c = Encode::check_mode(@check);
+    if (!defined($string)) {
+        return undef;
+    }
+    return Encode::encode_as($enc, "" . $string, $c);
+}
+
+# decode(ENCODING, BYTES [, CHECK]) - the bytes as a character string
+func decode(scalar $name, scalar $bytes, scalar ...@check) scalar {
+    my str $enc = Encode::canon($name);
+    if ($enc eq "") {
+        die("Unknown encoding '" . (defined($name) ? "" . $name : "") . "'");
+    }
+    my int $c = Encode::check_mode(@check);
+    if (!defined($bytes)) {
+        return undef;
+    }
+    return Encode::decode_as($enc, "" . $bytes, $c);
+}
+
+func encode_utf8(scalar $string) scalar {
+    if (!defined($string)) {
+        return undef;
+    }
+    return Encode::encode_as("utf8", "" . $string, 0);
+}
+
+func decode_utf8(scalar $bytes, scalar ...@check) scalar {
+    my int $c = Encode::check_mode(@check);
+    if (!defined($bytes)) {
+        return undef;
+    }
+    return Encode::decode_as("utf8", "" . $bytes, $c);
+}
+
+# is_utf8(STRING) - 1 for a character string with a character above 127
+func is_utf8(scalar $string) int {
+    if (!defined($string) || ref($string) ne "") {
+        return 0;
+    }
+    my str $s = "" . $string;
+    return length($s) != core::byte_length($s) ? 1 : 0;
+}
+
+# resolve_alias(NAME) - the canonical encoding name, or 0
+func resolve_alias(scalar $name) scalar {
+    my str $enc = Encode::canon($name);
+    if ($enc eq "") {
+        return 0;
+    }
+    return $enc;
+}
+
+# encodings() - the canonical names of the encodings this module has
+func encodings() array {
+    my array @e = ("ascii", "cp1252", "iso-8859-1", "utf-8-strict", "utf8",
+        "UTF-16", "UTF-16BE", "UTF-16LE", "UTF-32", "UTF-32BE", "UTF-32LE");
+    return @e;
+}
+
+# find_encoding(NAME) - an encoding object, or undef
+func find_encoding(scalar $name) scalar {
+    my str $enc = Encode::canon($name);
+    if ($enc eq "") {
+        return undef;
+    }
+    my hash %o = ();
+    $o{"name"} = $enc;
+    return bless(\%o, "Encode::Encoding");
+}
+
+package Encode::Encoding;
+
+func name(scalar $self) str {
+    return $self->{"name"};
+}
+
+func mime_name(scalar $self) str {
+    my str $n = $self->{"name"};
+    if ($n eq "utf8" || $n eq "utf-8-strict") { return "UTF-8"; }
+    if ($n eq "iso-8859-1") { return "ISO-8859-1"; }
+    if ($n eq "ascii") { return "US-ASCII"; }
+    if ($n eq "cp1252") { return "windows-1252"; }
+    return $n;
+}
+
+func encode(scalar $self, scalar $string, scalar ...@check) scalar {
+    return Encode::encode($self->{"name"}, $string, @check);
+}
+
+func decode(scalar $self, scalar $bytes, scalar ...@check) scalar {
+    return Encode::decode($self->{"name"}, $bytes, @check);
+}

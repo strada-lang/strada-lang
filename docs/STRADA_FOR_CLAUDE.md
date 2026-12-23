@@ -1398,6 +1398,69 @@ func main() int {
   `weaken` in the import list.
 - **Carp**: `croak` and `carp` report the caller's file and line.
 
+More Perl-compatible modules (2026-12-23). Their output and error texts
+were checked against Perl 5.38; each module's header comment lists where
+it differs.
+
+```strada
+use Data::Dumper qw(Dumper);
+use Storable qw(store retrieve freeze thaw dclone);
+use Encode qw(encode decode encode_utf8 decode_utf8);
+use MIME::Base64 qw(encode_base64 decode_base64);
+use Time::Local qw(timegm timelocal);
+use Time::Piece qw(localtime gmtime);     # objects; also Time::Seconds
+use Text::Wrap qw(wrap fill);
+use Term::ANSIColor qw(color colored colorstrip);
+use IO::Socket::INET;                     # and IO::Socket::UNIX
+use Logger;                               # a Strada module, not a Perl one
+```
+
+- **Package variables are set through functions.** `$Pkg::name` cannot be
+  written outside its package, so where Perl has `$Data::Dumper::Indent = 1`
+  or `$Text::Wrap::columns = 60`, write `Data::Dumper->Indent(1)` and
+  `Text::Wrap::set_columns(60)` (also `set_huge`, `set_unexpand`,
+  `set_tabstop`, `set_separator`, `set_separator2`, `set_break`;
+  `Term::ANSIColor::set_eachline("\n")`).
+- **Data::Dumper**: `Dumper(LIST)` and the object form
+  `Data::Dumper->new([values], [names])->Indent(1)->Sortkeys(1)->Dump()`,
+  with Indent, Terse, Sortkeys, Useqq, Quotekeys, Pad, Varname, Pair and
+  Trailingcomma. Output is Perl's text. Without Sortkeys, keys come in
+  insertion order.
+- **Storable**: reads and writes Perl's own format, so files and frozen
+  strings can be exchanged with Perl programs. `store` / `nstore` /
+  `freeze` / `nfreeze` take a reference; shared and cyclic structures and
+  objects survive. STORABLE_freeze hooks are not called.
+- **Encode**: `encode(NAME, $chars)` gives bytes, `decode(NAME, $bytes)`
+  gives a character string. UTF-8, iso-8859-1, ascii, cp1252, UTF-16/32
+  (BE, LE). The third argument is `Encode::FB_CROAK()` to throw on bad
+  input; without it bad input becomes U+FFFD or `?`.
+- **MIME::Base64**: `encode_base64` breaks lines at 76 characters and ends
+  them with "\n" (pass "" as the second argument for one line).
+  `core::base64_encode` is the plain conversion.
+- **Time::Local**: `timegm` / `timelocal` (`_modern`, `_posix`, `_nocheck`
+  forms too) with Perl's year rules and range errors.
+- **Time::Piece**: `localtime()` / `gmtime()` / `Time::Piece->strptime(TEXT,
+  FORMAT)` objects with Perl's accessors (`ymd`, `hms`, `datetime`,
+  `strftime`, `epoch`, `add_months`, ...); `$t + 60`, `$t2 - $t1` (a
+  Time::Seconds), comparisons and `"$t"` work through operator overloading,
+  which turns on the overload checks for the whole program.
+- **Text::Wrap**: `wrap(FIRST_INDENT, REST_INDENT, TEXT...)` and `fill`.
+- **Term::ANSIColor**: `color`, `colored`, `uncolor`, `colorstrip`,
+  `colorvalid`; honours `ANSI_COLORS_DISABLED` and `NO_COLOR`. No constants
+  (`RED`, `RESET`).
+- **IO::Socket::INET / IO::Socket::UNIX**: TCP and Unix-domain stream
+  sockets. `new(PeerAddr => H, PeerPort => P)` or `new(LocalPort => P,
+  Listen => N)`; `accept`, `print`, `printf`, `say`, `send`, `getline`
+  (keeps the newline), `getlines`, `close`, `shutdown`, `peerhost`,
+  `sockport`, `timeout`. A method cannot store into the caller's variable,
+  so in place of `read` / `sysread` / `recv` there are `read_bytes(N)` and
+  `read_some(N)`, which return the data. `new` returns undef on failure;
+  `IO::Socket::errstr()` has the reason.
+- **Logger**: `Logger->new(name => "app", level => "info", file => PATH)`,
+  then `$log->info("x=%d", $x)`, `debug`, `warn`, `error`, `fatal`,
+  `is_debug()`; destinations `file`, `to => "stderr"|"stdout"`, `handle`,
+  `sink => fn (str $line, str $level, str $message) {...}`; `json => 1`.
+
 **Parallel::Fork** runs functions in child processes, which is how to use
 several CPU cores (threads take turns under a global lock):
 

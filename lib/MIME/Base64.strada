@@ -1,0 +1,127 @@
+package MIME::Base64;
+version "1.0.0";
+
+# MIME::Base64 - base64 encoding and decoding, compatible with Perl's
+# MIME::Base64.
+#
+#   use MIME::Base64 qw(encode_base64 decode_base64);
+#
+#   encode_base64("Aladdin:open sesame")     # "QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n"
+#   encode_base64($data, "")                 # one line, no line ending
+#   decode_base64("QWxhZGRpbg==")            # "Aladdin"
+#   encode_base64url($data)                  # "-" and "_", no padding, one line
+#   decode_base64url($text)
+#   encoded_base64_length($data [, $eol])    # length encode_base64 would return
+#   decoded_base64_length($text)             # length decode_base64 would return
+#
+# As in Perl: the encoded text is broken into lines of 76 characters, each
+# followed by $eol (default "\n"); decoding skips every character that is
+# not part of the base64 alphabet and stops at the first "="; a string with
+# a character above 255 cannot be encoded ("Wide character in subroutine
+# entry"), and characters 128..255 of a character string are encoded as
+# single bytes.
+#
+# The builtins core::base64_encode / core::base64_decode do the plain
+# conversion without line breaks.
+
+# The bytes Perl would encode: a character string's characters as bytes.
+private func octets(str $s) str {
+    if (length($s) == core::byte_length($s)) {
+        return $s;
+    }
+    my array @cp = core::unpack("U*", $s);
+    my scalar $sb = sb::new();
+    foreach my $c (@cp) {
+        if ($c > 255) {
+            die("Wide character in subroutine entry");
+        }
+        sb::append($sb, core::byte($c));
+    }
+    return sb::to_string($sb);
+}
+
+func encode_base64(scalar $data, scalar ...@opt) str {
+    my str $eol = "\n";
+    if (scalar(@opt) > 0 && defined($opt[0])) {
+        $eol = "" . $opt[0];
+    }
+    my str $raw = MIME::Base64::octets(defined($data) ? "" . $data : "");
+    my str $enc = core::base64_encode($raw);
+    my int $n = length($enc);
+    if ($n == 0) {
+        return "";
+    }
+    if ($eol eq "") {
+        return $enc;
+    }
+    my scalar $sb = sb::new();
+    my int $pos = 0;
+    while ($pos < $n) {
+        sb::append($sb, substr($enc, $pos, 76));
+        sb::append($sb, $eol);
+        $pos = $pos + 76;
+    }
+    return sb::to_string($sb);
+}
+
+# The base64 characters of $text up to the first "=", as whole groups.
+private func clean(str $text, int $url) str {
+    my str $t = $text;
+    if ($url == 1) {
+        $t =~ tr/\-_/+\//;
+    }
+    my int $eq = index($t, "=");
+    if ($eq >= 0) {
+        $t = substr($t, 0, $eq);
+    }
+    $t =~ s/[^A-Za-z0-9+\/]//g;
+    my int $extra = length($t) % 4;
+    if ($extra == 1) {
+        $t = substr($t, 0, length($t) - 1);
+    } elsif ($extra == 2) {
+        $t = $t . "==";
+    } elsif ($extra == 3) {
+        $t = $t . "=";
+    }
+    return $t;
+}
+
+func decode_base64(scalar $text) str {
+    my str $t = MIME::Base64::clean(defined($text) ? "" . $text : "", 0);
+    if ($t eq "") {
+        return "";
+    }
+    return core::base64_decode($t);
+}
+
+func encode_base64url(scalar $data) str {
+    my str $e = MIME::Base64::encode_base64($data, "");
+    $e =~ s/=+\z//;
+    $e =~ tr/+\//\-_/;
+    return $e;
+}
+
+func decode_base64url(scalar $text) str {
+    my str $t = MIME::Base64::clean(defined($text) ? "" . $text : "", 1);
+    if ($t eq "") {
+        return "";
+    }
+    return core::base64_decode($t);
+}
+
+func encoded_base64_length(scalar $data, scalar ...@opt) int {
+    my str $eol = "\n";
+    if (scalar(@opt) > 0 && defined($opt[0])) {
+        $eol = "" . $opt[0];
+    }
+    my int $n = core::byte_length(MIME::Base64::octets(defined($data) ? "" . $data : ""));
+    my int $len = int(($n + 2) / 3) * 4;
+    if ($len > 0) {
+        $len = $len + int(($len - 1) / 76 + 1) * length($eol);
+    }
+    return $len;
+}
+
+func decoded_base64_length(scalar $text) int {
+    return core::byte_length(MIME::Base64::decode_base64($text));
+}

@@ -1,0 +1,38 @@
+[63 61 66 c3 a9 e2 98 ba] [63 61 66 c3 a9 e2 98 ba] [63 61 66 e9 3f] [63 61 66 e9 3f] [63 61 66 3f 3f] [80 e9 3f 99 3f]
+[fe ff 00 61 26 3a d8 3d de 00] [61 00 3d d8 00 de] [00 61 d8 3d de 00] [00 00 00 61] [00 00 fe ff 00 00 00 61] [61 00 00 00 00 f6 01 00] [fe ff]
+[63 61 66 e9 fffd fffd] [e9 80] [61 fffd] [20ac fffd e9 2122]
+[61 1f600] [61] [6162 6364] [61 fffd] [fffd 61] [fffd 61 62] [6162] []
+[61 fffd fffd] [61] [61 1f600] [feff 62]
+[fffd fffd fffd 61] [fffd 41 fffd] [fffd 7a fffd] [feff 61] [1f600 fffd fffd] [c3 a9] [e9 fffd]
+[c3 a9 41] [70 6c 61 69 6e] [70 6c 61 69 6e] [e9] [c3 83 c2 a9] 5 8 rt rt rt
+[ef bf bd ef bf bd 61] [ef bf bf] [fffd fffd fffd] [ffff 61] [ff fd] [fffd]
+UTF-8: "\x{ffff}" does not map to UTF-8
+UTF-8: UTF-8 "\xEF\xBF\xBF" does not map to Unicode
+utf8=utf8 UTF-8=utf-8-strict utf-8=utf-8-strict UTF8=utf8 utf-8-strict=utf-8-strict latin1=iso-8859-1 ISO-8859-1=iso-8859-1 iso8859-1=iso-8859-1 latin-1=iso-8859-1 ascii=ascii US-ASCII=ascii cp1252=cp1252 windows-1252=cp1252 UTF-16=UTF-16 utf16=UTF-16 UTF-16BE=UTF-16BE UTF-32LE=UTF-32LE binary=undef bogus=undef 
+UTF-8: UTF-8 "\xFF" does not map to Unicode
+UTF-8: UTF-8 "\xE2\x98" does not map to Unicode
+UTF-8: UTF-8 "\xED\xA0\x80" does not map to Unicode
+UTF-8: UTF-8 "\xC0\x80" does not map to Unicode
+utf8: utf8 "\xFF" does not map to Unicode
+ascii: "\x{00e9}" does not map to ascii
+latin1: "\x{263a}" does not map to iso-8859-1
+cp1252: "\x{263a}" does not map to cp1252
+ascii: ascii "\xE9" does not map to Unicode
+cp1252: cp1252 "\x81" does not map to Unicode
+UTF-16BE: UTF-16BE:Partial character
+UTF-16LE: UTF-16LE:Malformed HI surrogate d83d
+UTF-16BE: UTF-16BE:Malformed HI surrogate de00
+UTF-16BE: UTF-16BE:Malformed LO surrogate d83d
+UTF-32BE: Code point 0x110000 is not Unicode, may not be portable
+UTF-32BE: UTF-32BE:Partial character
+latin1: [ff]
+UTF-8: [63 61 66 c3 a9 e2 98 ba]
+bogus: Unknown encoding 'bogus'
+nope: Unknown encoding 'nope'
+0101 undefundefundefundef
+10 iso-8859-1 0
+iso-8859-1 [e9] [e9] ISO-8859-1
+UTF-8UTF-8US-ASCIIwindows-1252UTF-16LE
+20ac,fffd,201a,192,201e,2026,2020,2021,2c6,2030,160,2039,152,fffd,17d,fffd,fffd,2018,2019,201c,201d,2022,2013,2014,2dc,2122,161,203a,153,fffd,17e,178
+256 cp1252 round trip
+--- stderr ---

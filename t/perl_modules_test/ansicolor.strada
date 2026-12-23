@@ -1,0 +1,29 @@
+use Term::ANSIColor qw(color colored uncolor colorstrip colorvalid);
+func vis(scalar $s) str { if (!defined($s)) { return "undef"; } my str $t = "" . $s; $t =~ s/\x1b/E/g; $t =~ s/\n/\\n/g; return "[" . $t . "]"; }
+func attempt(str $what, scalar $arg) str {
+    my str $r = "";
+    try {
+        if ($what eq "color") { $r = vis(color($arg)); } else { $r = join(",", uncolor($arg)); }
+    } catch ($e) { $r = "" . $e; $r =~ s/ at .*//s; $r = "error: " . $r; }
+    return $r;
+}
+func main() int {
+    say(join(" ", map { vis(color($_)) } ("bold", "bold blue", "italic underscore", "dark", "faint", "concealed", "bright_red on_bright_blue", "rgb123", "on_rgb555", "grey5", "on_grey23", "ansi200", "on_ansi7", "r1g2b3", "on_r255g0b0", "reset", "clear", "BOLD Red", "  green   on_black ")));
+    say(vis(color("red", "on_white", "blink")) . " " . vis(color()) . " " . vis(color("")));
+    say(vis(colored("text", "yellow on_black")) . " " . vis(colored("text", "bold", "red")) . " " . vis(colored(["red", "underline"], "several ", "pieces")) . " " . vis(colored("plain")) . " " . vis(colored([], "x")) . " " . vis(colored(["bold blue"], "a", "b")));
+    say(attempt("color", "nosuch")); say(attempt("color", "ansi256")); say(attempt("color", "rgb600")); say(attempt("color", "grey24")); say(attempt("color", "r256g0b0")); say(attempt("color", "red nonsense"));
+    say(join(",", uncolor("01;31")) . " " . join(",", uncolor("\x1b[1;4;44m")) . " " . join(",", uncolor("38;5;3", "38;5;16", "38;5;231", "38;5;232", "48;5;255", "48;5;9")) . " " . join(",", uncolor("38;2;1;2;3;48;2;255;0;0;7")) . " " . join(",", uncolor("0", "2", "90", "107", "")));
+    say(attempt("uncolor", "6")); say(attempt("uncolor", "red")); say(attempt("uncolor", "38;5;300")); say(attempt("uncolor", "38;2;1;2;300")); say(attempt("uncolor", "9;1"));
+    say(vis(colorstrip("\x1b[1mbold\x1b[0m and \x1b[38;5;200;4mmore\x1b[m")) . " " . vis(join("|", colorstrip("\x1b[31ma", "b\x1b[0m"))));
+    say(join("", map { colorvalid($_) ? "1" : "0" } ("blue", "bright_green on_red", "nosuch", "rgb555", "rgb556", "ansi255", "ansi256", "r0g0b255", "r0g0b256", "on_grey23", "RED", "")));
+    Term::ANSIColor::set_eachline("\n");
+    say(vis(colored("one\ntwo\n\nthree", "red")) . " " . vis(colored(["bold"], "a\n", "b\n")));
+    Term::ANSIColor::set_eachline(undef);
+    say(vis(colored("one\ntwo", "red")));
+    core::setenv("ANSI_COLORS_DISABLED", "1");
+    say(vis(color("red")) . " " . vis(colored("t", "red")) . " " . join(",", uncolor("31")));
+    core::setenv("ANSI_COLORS_DISABLED", "0"); say(vis(color("red")));
+    core::unsetenv("ANSI_COLORS_DISABLED"); core::setenv("NO_COLOR", "");
+    say(vis(color("red")) . " " . vis(colored(["red"], "t")));
+    return 0;
+}

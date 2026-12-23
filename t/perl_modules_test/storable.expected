@@ -1,0 +1,49 @@
+hash: 05 0b 03 00 00 00 01 08 81 00 00 00 01 61
+  {a=1} ok
+arr: 05 0b 02 00 00 00 15 08 81 08 7f 08 ff 09 00 00 00 80 08 00 09 ff ff ff 7f 09 00 01 11 70 09 ff fe ee 90 09 7f ff ff ff 09 80 00 00 00 0a 0a 32 31 34 37 34 38 33 36 34 38 0a 0a 35 30 30 30 30 30 30 30 30 30 0a 03 31 2e 35 0a 05 2d 30 2e 32 35 0a 03 73 74 72 05 01 00 00 01 2c 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 17 03 e2 98 ba 0a 00 0a 01 30 0a 03 30 30 37
+  [1,-1,127,128,-128,-129,70000,-70000,2147483647,-2147483648,2147483648,5000000000,1.5,-0.25,str,undef,xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx,☺,,0,007] ok
+sref: 05 0b 0a 01 73
+  \s ok
+rref: 05 0b 04 0a 01 73
+  \\s ok
+bless: 05 0b 11 05 4d 79 3a 3a 43 03 00 00 00 01 04 02 00 00 00 00 00 00 00 01 6b
+  My::C={k=[]} ok
+bless2: 05 0b 02 00 00 00 05 04 11 01 41 03 00 00 00 00 04 12 00 02 00 00 00 00 04 11 01 42 03 00 00 00 00 04 12 01 02 00 00 00 01 08 81 04 12 00 03 00 00 00 00
+  [A={},A=[],B={},B=[1],A={}] ok
+shared: 05 0b 02 00 00 00 02 04 02 00 00 00 01 08 87 04 00 00 00 00 02
+  [[7],[7]] ok
+utf8key: 05 0b 19 00 00 00 00 01 08 81 01 00 00 00 03 e2 98 ba
+  {☺=1} ok
+blessscalar: 05 0b 11 01 53 0a 01 76
+  S=\v ok
+nested: 05 0b 03 00 00 00 01 04 03 00 00 00 01 04 02 00 00 00 01 04 03 00 00 00 00 00 00 00 01 62 00 00 00 01 61
+  {a={b=[{}]}} ok
+wide: 05 0b 02 00 00 00 01 18 00 00 01 2c e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba e2 98 ba
+  [☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺☺] ok
+empty: 05 0b 02 00 00 00 00
+  [] ok
+emptyh: 05 0b 03 00 00 00 00
+  {} ok
+bytes: 05 0b 02 00 00 00 01 0a 05 e9 00 ff c3 a9 -> e9 00 ff c3 a9 2
+shared: [[7,8],[7,8],{again=[7,8]}]
+cycle image: 05 0b 03 00 00 00 03 0a 01 63 00 00 00 04 6e 61 6d 65 04 00 00 00 00 00 00 00 00 02 6d 65 04 02 00 00 00 01 04 00 00 00 00 00 00 00 00 04 6c 69 73 74
+cycle: me list copy c
+hello from My::C k=2 isa
+dclone: {h={x=y},list=[1,[2,3]]}
+store: 1 1 70 73 74 30 05 0b
+retrieve: {meta={n=2,w=☺té},name=table,rows=[[1,a],[2,b]]} [1,2,3]
+native: {a=1,f=1.5,m=-3,n=5000000000}
+booleans: [1,] undefs: [undef,\undef]
+native file: {a=1}
+error: not a reference
+error: Not a reference
+error: Can't store CODE items
+error: Storable binary image v51.97 more recent than I am (v2.12)
+error: Magic number checking on storable string failed
+error: Corrupted storable string (binary v2.11)
+error: Byte order is not compatible
+undef
+error: undef result
+error: can't open missing.sto
+error: File is not a perl storable
+--- stderr ---

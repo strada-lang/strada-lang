@@ -1,0 +1,315 @@
+package IO::Socket;
+version "1.0.0";
+
+# IO::Socket - stream sockets as objects, in the style of Perl's
+# IO::Socket. This is the base class; make sockets with IO::Socket::INET
+# (TCP) or IO::Socket::UNIX (Unix-domain), which inherit these methods.
+#
+#   my $sock = IO::Socket::INET->new(PeerAddr => "example.com", PeerPort => 80);
+#   if (!defined($sock)) { die("connect: " . IO::Socket::errstr()); }
+#   $sock->print("GET / HTTP/1.0\r\n\r\n");
+#   while (defined(my $line = $sock->getline())) { print($line); }
+#   $sock->close();
+#
+# Methods that behave as in Perl:
+#   print(LIST)          write the items; 1, or 0 when the write failed
+#   printf(FORMAT, LIST) the same through sprintf
+#   say(LIST)            print with a newline added
+#   send(DATA)           write DATA; the number of bytes written, or undef
+#   syswrite(DATA [, LENGTH [, OFFSET]])
+#   getline()            the next line WITH its newline; undef at end of
+#                        input (a last line without a newline is returned
+#                        as it is)
+#   getlines()           every remaining line
+#   getc()               one byte, or undef
+#   eof()                1 when nothing more can be read
+#   accept()             on a listening socket: the next connection as a
+#                        new object of the same class; undef on failure or
+#                        timeout
+#   close()  shutdown(HOW)  opened()  connected()  fileno()
+#   timeout([SECONDS])   read or set the time accept() and the read
+#                        methods wait for input (undef or 0: for ever)
+#
+# Different from Perl, because a method cannot store into its caller's
+# variable here: instead of read(BUF, LEN), sysread(BUF, LEN) and
+# recv(BUF, LEN) there are
+#   read_bytes(N)        exactly N bytes (fewer only at end of input)
+#   read_some(N)         what is available, at most N bytes; "" at end
+# Both return undef on a timeout.
+#
+# Output is never held back: every print reaches the socket before the
+# method returns (Perl's sockets are autoflushed as well, so there is no
+# autoflush() to call). Data is bytes; encode character strings first
+# (Encode, or core::pack("a*", $s) for UTF-8).
+#
+# IO::Socket::errstr() is the reason the last new() or accept() failed
+# (Perl: $IO::Socket::errstr and $@).
+#
+# Not provided: UDP and other datagram sockets, sockopt / setsockopt,
+# blocking(0), peeraddr / sockaddr (packed addresses), IO::Select (use
+# core::socket_select with $sock->handle()), socketpair.
+
+our str $errstr = "";
+
+func errstr() str {
+    return $errstr;
+}
+
+# For the subclasses: record why new() or accept() failed
+func set_errstr(str $msg) void {
+    $errstr = $msg;
+}
+
+# For the subclasses: an object around a connected or listening handle
+func wrap(str $class, scalar $handle, int $listening) scalar {
+    my hash %self = ();
+    $self{"sock"} = $handle;
+    $self{"rbuf"} = "";
+    $self{"at_eof"} = 0;
+    $self{"listening"} = $listening;
+    $self{"timeout"} = undef;
+    return bless(\%self, $class);
+}
+
+# The runtime socket handle, for core::socket_* functions
+func handle(scalar $self) scalar {
+    return $self->{"sock"};
+}
+
+func opened(scalar $self) int {
+    return defined($self->{"sock"}) ? 1 : 0;
+}
+
+func fileno(scalar $self) scalar {
+    if (!defined($self->{"sock"})) {
+        return undef;
+    }
+    return core::socket_fd($self->{"sock"});
+}
+
+func timeout(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->{"timeout"};
+    if (scalar(@v) > 0) {
+        $self->{"timeout"} = $v[0];
+    }
+    return $old;
+}
+
+func close(scalar $self) int {
+    if (!defined($self->{"sock"})) {
+        return 0;
+    }
+    core::socket_close($self->{"sock"});
+    $self->{"sock"} = undef;
+    $self->{"at_eof"} = 1;
+    return 1;
+}
+
+func shutdown(scalar $self, int $how) int {
+    if (!defined($self->{"sock"})) {
+        return 0;
+    }
+    return core::shutdown(core::socket_fd($self->{"sock"}), $how) == 0 ? 1 : 0;
+}
+
+# send(DATA) - every byte of DATA; the count, or undef when the write fails
+func send(scalar $self, scalar $data, scalar ...@flags) scalar {
+    if (!defined($self->{"sock"})) {
+        return undef;
+    }
+    my str $bytes = defined($data) ? "" . $data : "";
+    my int $total = core::byte_length($bytes);
+    my int $sent = 0;
+    while ($sent < $total) {
+        my int $n = core::socket_send($self->{"sock"}, $sent == 0 ? $bytes : core::byte_substr($bytes, $sent, $total - $sent));
+        if ($n <= 0) {
+            return undef;
+        }
+        $sent = $sent + $n;
+    }
+    return $total;
+}
+
+func syswrite(scalar $self, scalar $data, scalar ...@range) scalar {
+    my str $bytes = defined($data) ? "" . $data : "";
+    my int $total = core::byte_length($bytes);
+    my int $offset = scalar(@range) > 1 && defined($range[1]) ? int($range[1]) : 0;
+    if ($offset < 0) {
+        $offset = $total + $offset;
+    }
+    if ($offset < 0 || $offset > $total) {
+        die("Offset outside string");
+    }
+    my int $len = scalar(@range) > 0 && defined($range[0]) ? int($range[0]) : $total - $offset;
+    if ($len > $total - $offset) {
+        $len = $total - $offset;
+    }
+    return IO::Socket::send($self, core::byte_substr($bytes, $offset, $len));
+}
+
+func print(scalar $self, scalar ...@items) int {
+    return defined(IO::Socket::send($self, join("", @items))) ? 1 : 0;
+}
+
+func printf(scalar $self, str $format, scalar ...@items) int {
+    return defined(IO::Socket::send($self, sprintf($format, @items))) ? 1 : 0;
+}
+
+func say(scalar $self, scalar ...@items) int {
+    return defined(IO::Socket::send($self, join("", @items) . "\n")) ? 1 : 0;
+}
+
+# 1 when input is ready within the timeout (or no timeout is set)
+private func wait_readable(scalar $self) int {
+    my scalar $t = $self->{"timeout"};
+    if (!defined($t) || $t <= 0) {
+        return 1;
+    }
+    my array @socks = ($self->{"sock"});
+    my array @ready = core::socket_select(\@socks, int($t * 1000));
+    return scalar(@ready) > 0 ? 1 : 0;
+}
+
+# Reads more input into the buffer: 1 got some, 0 end of input, -1 timeout
+private func fill(scalar $self) int {
+    if ($self->{"at_eof"} == 1 || !defined($self->{"sock"})) {
+        return 0;
+    }
+    if (IO::Socket::wait_readable($self) == 0) {
+        return -1;
+    }
+    my scalar $chunk = core::socket_recv($self->{"sock"}, 8192);
+    if (!defined($chunk) || core::byte_length("" . $chunk) == 0) {
+        $self->{"at_eof"} = 1;
+        return 0;
+    }
+    $self->{"rbuf"} = $self->{"rbuf"} . $chunk;
+    return 1;
+}
+
+func getline(scalar $self) scalar {
+    while (1) {
+        my int $at = index($self->{"rbuf"}, "\n");
+        if ($at >= 0) {
+            my str $line = core::byte_substr($self->{"rbuf"}, 0, $at + 1);
+            $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $at + 1, core::byte_length($self->{"rbuf"}) - $at - 1);
+            return $line;
+        }
+        my int $got = IO::Socket::fill($self);
+        if ($got < 0) {
+            return undef;
+        }
+        if ($got == 0) {
+            if ($self->{"rbuf"} eq "") {
+                return undef;
+            }
+            my str $rest = $self->{"rbuf"};
+            $self->{"rbuf"} = "";
+            return $rest;
+        }
+    }
+    return undef;
+}
+
+func getlines(scalar $self) array {
+    my array @lines = ();
+    while (1) {
+        my scalar $l = IO::Socket::getline($self);
+        if (!defined($l)) {
+            last;
+        }
+        push(@lines, $l);
+    }
+    return @lines;
+}
+
+func read_bytes(scalar $self, int $n) scalar {
+    while (core::byte_length($self->{"rbuf"}) < $n) {
+        my int $got = IO::Socket::fill($self);
+        if ($got < 0) {
+            return undef;
+        }
+        if ($got == 0) {
+            last;
+        }
+    }
+    my int $have = core::byte_length($self->{"rbuf"});
+    my int $take = $have < $n ? $have : $n;
+    my str $out = core::byte_substr($self->{"rbuf"}, 0, $take);
+    $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $take, $have - $take);
+    return $out;
+}
+
+func read_some(scalar $self, int $n) scalar {
+    if (core::byte_length($self->{"rbuf"}) == 0) {
+        my int $got = IO::Socket::fill($self);
+        if ($got < 0) {
+            return undef;
+        }
+    }
+    my int $have = core::byte_length($self->{"rbuf"});
+    my int $take = $have < $n ? $have : $n;
+    my str $out = core::byte_substr($self->{"rbuf"}, 0, $take);
+    $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $take, $have - $take);
+    return $out;
+}
+
+func getc(scalar $self) scalar {
+    my scalar $c = IO::Socket::read_bytes($self, 1);
+    if (!defined($c) || $c eq "") {
+        return undef;
+    }
+    return $c;
+}
+
+func eof(scalar $self) int {
+    if (core::byte_length($self->{"rbuf"}) > 0) {
+        return 0;
+    }
+    if ($self->{"at_eof"} == 1 || !defined($self->{"sock"})) {
+        return 1;
+    }
+    my scalar $saved = $self->{"timeout"};
+    $self->{"timeout"} = undef;
+    my int $got = IO::Socket::fill($self);
+    $self->{"timeout"} = $saved;
+    return $got == 1 ? 0 : 1;
+}
+
+func accept(scalar $self) scalar {
+    if (!defined($self->{"sock"}) || $self->{"listening"} != 1) {
+        $errstr = "accept: not a listening socket";
+        return undef;
+    }
+    if (IO::Socket::wait_readable($self) == 0) {
+        $errstr = "accept: timeout";
+        return undef;
+    }
+    my scalar $conn = core::socket_accept($self->{"sock"});
+    if (!defined($conn)) {
+        $errstr = "accept: " . core::strerror(core::errno());
+        return undef;
+    }
+    my scalar $new = IO::Socket::wrap(ref($self), $conn, 0);
+    $new->{"timeout"} = $self->{"timeout"};
+    return $new;
+}
+
+# Turns new()'s arguments (name => value pairs, or one "host:port" /
+# path string under $single) into a hash
+func args_hash(str $single, array @args) hash {
+    my hash %a = ();
+    if (scalar(@args) == 1) {
+        $a{$single} = $args[0];
+        return %a;
+    }
+    if (scalar(@args) % 2 == 1) {
+        die("Odd number of arguments to new()");
+    }
+    my int $i = 0;
+    while ($i < scalar(@args)) {
+        $a{"" . $args[$i]} = $args[$i + 1];
+        $i = $i + 2;
+    }
+    return %a;
+}

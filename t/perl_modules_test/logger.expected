@@ -1,0 +1,37 @@
+2000-02-29 01:48:01 [INFO] billing: started
+2000-02-29 01:48:01 [WARN] billing: 3 invoices are overdue
+2000-02-29 01:48:01 [ERROR] billing: 100% plain text
+2000-02-29 01:48:01 [FATAL] billing: x=002.5
+2000-02-29 01:48:01 [WARN] billing: by name
+2000-02-29 01:48:01 [INFO] billing: 
+2000-02-29 01:48:01 [INFO] billing: 
+0011111011
+info|started,warn|3 invoices are overdue,error|100% plain text,fatal|x=002.5,warn|by name,info|,info|
+001111 01 info billing
+2000-02-29 01:48:01 [TRACE] billing: now shown
+2000-02-29 01:48:01 [WARN] billing: yes
+info>trace 11 trace>off000 off>warn01
+2000-02-29 01:48:01 [ERROR] billing.db: lost connection
+2000-02-29 01:48:01 [WARN] billing.db.pool: empty
+2000-02-29 01:48:01 [WARN] billing: parent still warns
+billing renamed billing.db billing.db.pool
+old: 01:48:01 29/02/2000|debug|DEBUG|f|first|%|%q
+01:48:01 29/02/2000|info|INFO|f|multi
+line|%|%q
+01:48:01 29/02/2000|warn|WARN|f|still the old file|%|%q
+new: 01:48:01 29/02/2000|error|ERROR|f|after reopen|%|%q
+01:48:01 29/02/2000|info|INFO|f.kid|from the child|%|%q
+2000-02-29 01:48:01 [INFO] to a handle and to stdout
+handle: 2000-02-29 01:48:01 [INFO] to a handle and to stdout
+{"time":"2000-02-29 01:48:01","level":"info","pid":N,"msg":"quote \" slash \\ tab\t nl\n ctl\u0001 café"}
+{"time":"2000-02-29 01:48:01","level":"warn","name":"j\"n","pid":N,"msg":"named"}
+2000-02-28 20:48:01 EST [INFO] local time
+Logger: unknown level 'loud' (trace, debug, info, warn, error, fatal, off)
+Logger: unknown option 'colour'
+Logger: cannot open /nonexistent-dir/x.log
+Logger: to => 'printer' (stderr or stdout)
+Logger: new() takes name => value pairs
+Logger: 'off' is not a level to log at
+Logger info 0
+--- stderr ---
+2000-02-29 01:48:01 [ERROR] standard error is the default

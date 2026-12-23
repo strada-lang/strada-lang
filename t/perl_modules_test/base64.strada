@@ -1,0 +1,18 @@
+use MIME::Base64 qw(encode_base64 decode_base64 encode_base64url decode_base64url encoded_base64_length decoded_base64_length);
+func show(str $s) str { my str $t = $s; $t =~ s/\n/\\n/g; $t =~ s/\r/\\r/g; return "[" . $t . "]"; }
+func hexs(str $s) str { return join(" ", map { sprintf("%02x", $_) } core::unpack("C*", $s)); }
+func main() int {
+    my array @in = ("", "a", "ab", "abc", "Aladdin:open sesame", "x" x 57, "y" x 58, "z" x 120);
+    foreach my $s (@in) {
+        my str $e = encode_base64($s);
+        say(length($s) . " " . show($e) . " " . (decode_base64($e) eq $s ? "rt" : "BAD") . " " . encoded_base64_length($s) . " " . decoded_base64_length($e));
+    }
+    say(show(encode_base64("hello world", "")) . " " . show(encode_base64("q" x 60, "\r\n")) . " " . encoded_base64_length("q" x 60, "\r\n") . " " . encoded_base64_length("abc", ""));
+    my str $bin = core::pack("C*", 0, 255, 254, 128, 10, 13, 251, 239);
+    say(show(encode_base64($bin)) . " " . hexs(decode_base64(encode_base64($bin))));
+    say(show(encode_base64url($bin)) . " " . hexs(decode_base64url(encode_base64url($bin))) . " " . hexs(decode_base64url("__7-")));
+    say(hexs(decode_base64("YW Jj\nZA=\n=ignored")) . "|" . hexs(decode_base64("YWJ")) . "|" . hexs(decode_base64("YWJjZ")) . "|" . hexs(decode_base64("!!")) . "|" . hexs(decode_base64("YQ==YWJj")));
+    say(show(encode_base64("caf" . chr(233))) . " " . show(encode_base64(chr(255) . chr(128))));
+    try { say(encode_base64("smile " . chr(9786))); } catch ($e) { my str $m = "" . $e; $m =~ s/ at .*//s; say("error: " . $m); }
+    return 0;
+}

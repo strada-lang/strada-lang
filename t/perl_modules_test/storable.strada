@@ -1,0 +1,80 @@
+use Storable qw(store nstore retrieve freeze nfreeze thaw dclone);
+use Scalar::Util;
+package My::C; func hello(scalar $self) str { return "hello from " . ref($self) . " k=" . scalar(@{$self->{"k"}}); }
+package A; package B; package S;
+package main;
+func hx(str $s) str { return join(" ", map { sprintf("%02x", $_) } core::unpack("C*", $s)); }
+func unhex(str $h) str { return core::pack("C*", map { hex($_) } split(" ", $h)); }
+func desc(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    my str $r = ref($v);
+    if ($r eq "") { return "" . $v; }
+    my scalar $cls = Scalar::Util::blessed($v);
+    my str $t = Scalar::Util::reftype($v);
+    my str $p = defined($cls) ? $cls . "=" : "";
+    if ($t eq "ARRAY") { return $p . "[" . join(",", map { desc($_) } @{$v}) . "]"; }
+    if ($t eq "HASH") { return $p . "{" . join(",", map { $_ . "=" . desc($v->{$_}) } sort(keys(%{$v}))) . "}"; }
+    if ($t eq "CODE") { return "CODE"; }
+    return $p . "\\" . desc($$v);
+}
+func attempt(str $what, scalar $arg) str {
+    my str $r = "";
+    try {
+        if ($what eq "freeze") { $r = hx(freeze($arg)); } elsif ($what eq "thaw") { $r = desc(thaw($arg)); } elsif ($what eq "dclone") { $r = desc(dclone($arg)); } else { $r = desc(retrieve($arg)); }
+        if ($r eq "undef") { $r = "error: undef result"; }
+    } catch ($e) { $r = "" . $e; $r =~ s/ at .*//s; $r =~ s/: .*//s; $r =~ s/(can't open ).*\/(\w+\.sto)/$1$2/; $r = "error: " . $r; }
+    return $r;
+}
+func main(int $argc, array @argv) int {
+    my str $dir = $argv[1];
+    my scalar $sh = [7];
+    my str $v = "v";
+    my scalar $deep = \"s"; my scalar $deeper = \$deep;
+    my array @tests = (
+        ["hash", { a => 1 }],
+        ["arr", [1, -1, 127, 128, -128, -129, 70000, -70000, 2147483647, -2147483648, 2147483648, 5000000000, 1.5, -0.25, "str", undef, "x" x 300, "\x{263a}", "", "0", "007"]],
+        ["sref", \"s"], ["rref", $deeper],
+        ["bless", bless({ k => [] }, "My::C")],
+        ["bless2", [bless({}, "A"), bless([], "A"), bless({}, "B"), bless([1], "B"), bless({}, "A")]],
+        ["shared", [$sh, $sh]],
+        ["utf8key", { "\x{263a}" => 1 }],
+        ["blessscalar", bless(\$v, "S")],
+        ["nested", { a => { b => [{}] } }],
+        ["wide", ["\x{263a}" x 100]],
+        ["empty", []], ["emptyh", {}]);
+    foreach my $t (@tests) {
+        my str $img = nfreeze($t->[1]);
+        my scalar $back = thaw($img);
+        say($t->[0] . ": " . hx($img));
+        say("  " . desc($back) . (desc($back) eq desc($t->[1]) ? " ok" : " BAD") . (freeze($t->[1]) eq $img ? "" : " freeze-differs"));
+    }
+    my str $bin = core::pack("C*", 0xe9, 0, 0xff, 0xc3, 0xa9);
+    say("bytes: " . hx(nfreeze([$bin])) . " -> " . hx(thaw(nfreeze([$bin]))->[0]) . " " . length(thaw(nfreeze(["\x{263a}\x{e9}"]))->[0]));
+    # shared and cyclic structures keep their shape
+    my scalar $two = thaw(freeze([$sh, $sh, { again => $sh }]));
+    push(@{$two->[0]}, 8);
+    say("shared: " . desc($two));
+    my scalar $cyc = { name => "c" }; $cyc->{"me"} = $cyc; $cyc->{"list"} = [$cyc];
+    say("cycle image: " . hx(nfreeze($cyc)));
+    my scalar $c2 = dclone($cyc);
+    say("cycle: " . (Scalar::Util::refaddr($c2->{"me"}) == Scalar::Util::refaddr($c2) ? "me" : "LOST") . " " . (Scalar::Util::refaddr($c2->{"list"}->[0]) == Scalar::Util::refaddr($c2) ? "list" : "LOST") . " " . (Scalar::Util::refaddr($c2) != Scalar::Util::refaddr($cyc) ? "copy" : "SAME") . " " . $c2->{"me"}->{"me"}->{"name"});
+    # objects come back as objects
+    my scalar $o = dclone(bless({ k => [1, 2] }, "My::C"));
+    say($o->hello() . " " . ($o->isa("My::C") ? "isa" : "NOT"));
+    my scalar $d = dclone({ list => [1, [2, 3]], h => { x => "y" } });
+    say("dclone: " . desc($d));
+    # files
+    my hash %table = (name => "table", rows => [[1, "a"], [2, "b"]], meta => { n => 2, w => "\x{263a}t\x{e9}" });
+    say("store: " . store(\%table, $dir . "/a.sto") . " " . nstore([1, 2, 3], $dir . "/b.sto") . " " . hx(core::byte_substr(core::slurp($dir . "/b.sto"), 0, 6)));
+    say("retrieve: " . desc(retrieve($dir . "/a.sto")) . " " . desc(retrieve($dir . "/b.sto")));
+    # images written by Perl 5.38 on x86-64: freeze (native), nfreeze, store (native file)
+    say("native: " . desc(thaw(unhex("04 0b 08 31 32 33 34 35 36 37 38 04 08 08 08 03 04 00 00 00 08 7d 01 00 00 00 6d 06 00 f2 05 2a 01 00 00 00 01 00 00 00 6e 07 00 00 00 00 00 00 f8 3f 01 00 00 00 66 08 81 01 00 00 00 61"))));
+    say("booleans: " . desc(thaw(unhex("05 0b 02 00 00 00 02 22 23"))) . " undefs: " . desc(thaw(unhex("05 0b 02 00 00 00 02 05 04 0e"))));
+    core::spew($dir . "/p.sto", unhex("70 73 74 30 04 0b 08 31 32 33 34 35 36 37 38 04 08 08 08 03 01 00 00 00 08 81 01 00 00 00 61"));
+    say("native file: " . desc(retrieve($dir . "/p.sto")));
+    # errors
+    say(attempt("freeze", "plain")); say(attempt("dclone", "plain")); say(attempt("freeze", [fn () { return 1; }])); say(attempt("thaw", "garbage")); say(attempt("thaw", "")); say(attempt("thaw", unhex("05 0b 63"))); say(attempt("thaw", unhex("04 0b 08 38 37 36 35 34 33 32 31 04 08 08 08 05"))); say(desc(thaw(undef))); say(attempt("thaw", unhex("05 0b 02 00 00 00 05 08")));
+    say(attempt("retrieve", $dir . "/missing.sto"));
+    core::spew($dir . "/bad.sto", "this is not an image"); say(attempt("retrieve", $dir . "/bad.sto"));
+    return 0;
+}

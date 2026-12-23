@@ -1,0 +1,99 @@
+{The quick brown fox jumps over the lazy dog, and then it runs all the way\n
+back to where it started from because it forgot its hat.}
+{The quick brown fox jumps\n
+over the lazy dog, and then\n
+it runs all the way back to\n
+where it started from because\n
+it forgot its hat.}
+{    The quick brown fox jumps\n
+over the lazy dog, and then\n
+it runs all the way back to\n
+where it started from because\n
+it forgot its hat.}
+{The quick brown fox jumps\n
+    over the lazy dog, and\n
+    then it runs all the way\n
+    back to where it started\n
+    from because it forgot\n
+    its hat.}
+{* one two three four\n
+  five six seven eight nine\n
+  ten eleven twelve}
+{<T>The quick brown fox\n
+<T><T>jumps over\n
+<T><T>the lazy dog,\n
+<T><T>and then it\n
+<T><T>runs all the\n
+<T><T>way back to\n
+<T><T>where it\n
+<T><T>started from\n
+<T><T>because it\n
+<T><T>forgot its\n
+<T><T>hat.}
+{tab<T>separated<T>words\n
+  in<T>  a<T>  row and\n
+more words after them}
+{a_very_long_word_that_does_no\n
+t_fit_on_a_single_line_of_thi\n
+rty next}
+{short\n
+\n
+paragraph two here\n
+   indented line that is long\n
+enough to wrap around}
+{}{}{x}{}
+{trailing spaces   }{ends with newline\n
+}
+{<T>The quick brown fox\n
+<T><T>jumps over\n
+<T><T>the lazy dog,\n
+<T><T>and then it\n
+<T><T>runs all the\n
+<T><T>way back to\n
+<T><T>where it\n
+<T><T>started from\n
+<T><T>because it\n
+<T><T>forgot its\n
+<T><T>hat.}
+{          spaces stay spaces\n
+                when unexpand\n
+                is off here}
+{<T>  spaces become tabs\n
+<T><T>when unexpand\n
+<T><T>is on here}
+{a_very_long_word_that_does_not_fit_on_a_single_line_of_thirty\n
+next and more text to wrap\n
+here}
+error: couldn't wrap 'a_very_long_word_that_does_not_fit_on_a_single_line_of_thirty next'
+{The quick brown fox jumps|  over the lazy dog, and then|  it runs all the way back to|  where it started from|  because it forgot its hat.}
+{keeps\n
+newlines of the input and<br>\n
+adds its own separator where<br>\n
+it breaks a line}
+{comma,separated,values,that\n
+go,on,for,a,while,and,then\n
+some more}
+{café naïve résumé\n
+☺☺☺ ééé wide\n
+characters count\n
+once each}
+{first paragraph\n
+that is long enough\n
+to be wrapped\n
+\n
+second paragraph,\n
+with extra spaces\n
+\n
+third}
+{  first paragraph\n
+that is long enough\n
+to be wrapped\n
+  second one\n
+another string}
+{123456ab\n
+1234567c\n
+1234567d\n
+1234567e\n
+1234567f}
+{}
+--- stderr ---

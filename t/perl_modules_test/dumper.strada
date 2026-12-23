@@ -1,0 +1,43 @@
+use Data::Dumper qw(Dumper);
+package Sc; package Arr; package My::Class;
+package main;
+func main() int {
+    Data::Dumper->Sortkeys(1);
+    my str $s = "a\nb\x{263a}\$x\"q'\\ \@z";
+    my str $five = "5";
+    my scalar $inner = \"t";
+    my scalar $o = bless({ a => [1, [2, 3], {}], b => \"s", c => \$inner, d => fn () { return 1; }, e => undef,
+        f => bless([], "Arr"), g => bless(\$five, "Sc"),
+        n => [0, -5, "007", 1.5, "1e3", 1234567890, "12345678901", 4294967296, 99999999999, -999999999, -1234567890, "42", "-7", "-0", " 1", "abc", "", "it's", "back\\slash"] }, "My::Class");
+    $o->{"self"} = $o; $o->{"again"} = $o->{"a"}; $o->{"a2"} = $o->{"a"}->[1];
+    print(Dumper($o, $s, "plain", [$s]));
+    Data::Dumper->Indent(1);
+    print(Dumper($o->{"a"}, { x => { y => [] } }, $o));
+    Data::Dumper->Indent(0);
+    print(Dumper($o->{"a"}, 1), "\n");
+    Data::Dumper->Terse(1);
+    print(Dumper([1, { a => 1 }], "x"), "\n");
+    Data::Dumper->Indent(2);
+    print(Dumper([1, { a => 1 }], "x", undef, $o));
+    Data::Dumper->Useqq(1);
+    print(Dumper(17, "18", "-19", "020", "a\tb\0c" . chr(1) . "9" . chr(27) . chr(127) . "\x{e9}\x{263a}\$\@\"", "caf" . core::byte(233) . core::byte(0) . "1", "\x07\x08\x0c\r\n", { "k\n" => "v\t" }));
+    Data::Dumper->Terse(0); Data::Dumper->Useqq(0);
+    my scalar $q = undef; my scalar $r = \$q; $q = $r;
+    my array @c = (1); push(@c, \@c);
+    my scalar $x = \"x"; my scalar $xx = \$x; my scalar $xxx = \$xx;
+    print(Dumper($r, \@c, $xxx));
+    print(Data::Dumper->new([{ k => 1 }, [2, [3]], 3, \4, { h => { i => 1 } }], ["*h", "*a", "s", "*r", "\$named"])->Indent(1)->Dump());
+    my scalar $shared = [7];
+    print(Data::Dumper->new([{ k => $shared, l => $shared }, [$shared, [8]]], ["*h", "*a"])->Dump());
+    Data::Dumper->Indent(3); Data::Dumper->Quotekeys(0); Data::Dumper->Pad("# "); Data::Dumper->Trailingcomma(1); Data::Dumper->Varname("V");
+    print(Dumper([1, [2]], { "a b" => 1, ab => 2, "12" => 3, "012" => 4, "a::b" => 5, "-x" => 6, "_u" => 7, "-3" => 8 }));
+    my scalar $d = Data::Dumper->new([[1, 2]]);
+    print($d->Indent() . $d->Terse() . " " . $d->Pad() . "|" . $d->Varname() . "\n");
+    $d->Pad("")->Trailingcomma(0)->Indent(2)->Pair(": ")->Terse(1)->Quotekeys(1);
+    $d->Values([{ a => 1, b => [] }]);
+    print($d->Dump());
+    $d->Values([1, 2])->Names(["one"])->Terse(0)->Varname("W");
+    my array @vals = $d->Values(); my array @names = $d->Names();
+    print($d->Dump() . scalar(@vals) . scalar(@names) . join(",", @vals, @names) . "\n");
+    return 0;
+}

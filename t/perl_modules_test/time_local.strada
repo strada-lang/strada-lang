@@ -1,0 +1,20 @@
+use Time::Local qw(timegm timelocal timegm_nocheck timelocal_nocheck timegm_modern timelocal_modern timegm_posix timelocal_posix);
+func try_gm(int $s, int $mi, int $h, int $d, int $mo, int $y) str {
+    my str $r = "";
+    try { $r = "" . timegm($s, $mi, $h, $d, $mo, $y); } catch ($e) { $r = "" . $e; $r =~ s/ at .*//s; }
+    return $r;
+}
+func main() int {
+    say(join(" ", timegm(0, 0, 0, 1, 0, 1970), timegm(0, 0, 0, 1, 0, 70), timegm(59, 59, 23, 31, 11, 1999), timegm(0, 0, 0, 29, 1, 2000), timegm(0, 0, 0, 1, 0, 2038), timegm(1, 2, 3, 4, 5, 2106)));
+    say(join(" ", timegm(0, 0, 0, 1, 0, 1969), timegm(0, 0, 0, 1, 0, 1900), timegm(0, 0, 0, 1, 2, 1600), timegm(0, 0, 0, 31, 11, 1000), timegm(0, 0, 0, 1, 0, 100), timegm(0, 0, 0, 1, 0, 126), timegm(0, 0, 0, 1, 0, 999)));
+    say(join(" ", timegm(0, 0, 0, 1, 0, 0), timegm(0, 0, 0, 1, 0, 30), timegm(0, 0, 0, 1, 0, 99)));
+    say(join(" ", timegm_modern(0, 0, 0, 1, 0, 70), timegm_modern(0, 0, 0, 1, 0, 2024), timegm_posix(0, 0, 0, 1, 0, 70), timegm_posix(0, 0, 0, 1, 0, 124), timegm_nocheck(0, 0, 0, 32, 0, 2024), timegm_nocheck(90, 70, 30, 0, 14, 2023)));
+    say(try_gm(0, 0, 0, 31, 3, 2024)); say(try_gm(0, 0, 0, 29, 1, 2023)); say(try_gm(0, 0, 0, 29, 1, 1900)); say(try_gm(0, 0, 0, 1, 12, 2024));
+    say(try_gm(0, 0, 24, 1, 0, 2024)); say(try_gm(0, 60, 0, 1, 0, 2024)); say(try_gm(60, 0, 0, 1, 0, 2024)); say(try_gm(0, 0, 0, 0, 0, 2024)); say(try_gm(0, 0, 0, 1, -1, 2024));
+    # TZ is America/New_York: ordinary, winter, the missing hour, the repeated hour
+    say(join(" ", timelocal(0, 0, 12, 15, 6, 2024), timelocal(0, 0, 12, 15, 0, 2024), timelocal(0, 30, 2, 10, 2, 2024), timelocal(0, 30, 1, 3, 10, 2024), timelocal(0, 0, 0, 1, 0, 1970), timelocal(59, 59, 1, 10, 2, 2024), timelocal(0, 0, 3, 10, 2, 2024), timelocal(0, 0, 2, 3, 10, 2024)));
+    say(join(" ", timelocal_modern(0, 0, 12, 15, 6, 2024), timelocal_posix(0, 0, 12, 15, 6, 124), timelocal_nocheck(0, 0, 36, 15, 6, 2024)));
+    my scalar $l = core::localtime(timelocal(5, 6, 7, 8, 9, 2010));
+    say(join(",", $l->{"sec"}, $l->{"min"}, $l->{"hour"}, $l->{"mday"}, $l->{"mon"}, $l->{"year"}));
+    return 0;
+}

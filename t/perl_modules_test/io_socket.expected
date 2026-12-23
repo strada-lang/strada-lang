@@ -1,0 +1,20 @@
+server: IO::Socket::INET 127.0.0.1 port ok connected=undef fileno ok
+client: 127.0.0.1 port ok 127.0.0.1 [connected]
+tcp classes: IO::Socket::INET IO::Socket::INET IO::Socket::INET isa opened=11
+tcp print: 111 send=21 syswrite=432
+tcp lines: [hello world\n][second line\r\n][007|x\n][said\n] eof=0 [n][o ne][wline at the end3456abcde]undef eof=1 undef[]
+tcp getlines: 4 [a\n][b\n][\n][last] eof=1 opened=0 close=10 opened=0
+binary: 30000 paired
+read_bytes: 30000 same more=[] eof=1
+read_some: [xxxx][xxxxxx] timeout=undef[0.2] waited=undefundef eof-flag=0
+accept timeout: undef accept: timeout
+refused: undef errstr set
+refused with timeout: undef undef IO::Socket::INET: Bad service ''
+unix: IO::Socket::UNIX hostpath peerpath file
+unix classes: IO::Socket::UNIX IO::Socket::UNIX IO::Socket::UNIX isa opened=11
+unix print: 111 send=21 syswrite=432
+unix lines: [hello world\n][second line\r\n][007|x\n][said\n] eof=0 [n][o ne][wline at the end3456abcde]undef eof=1 undef[]
+unix getlines: 4 [a\n][b\n][\n][last] eof=1 opened=0 close=10 opened=0
+unix single argument: IO::Socket::UNIX again=undef missing=undef
+udp: IO::Socket::INET: Proto 'udp' is not supported (tcp only)
+--- stderr ---

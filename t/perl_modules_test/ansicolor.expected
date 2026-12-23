@@ -1,0 +1,23 @@
+[E[1m] [E[1;34m] [E[3;4m] [E[2m] [E[2m] [E[8m] [E[91;104m] [E[38;5;67m] [E[48;5;231m] [E[38;5;237m] [E[48;5;255m] [E[38;5;200m] [E[48;5;7m] [E[38;2;1;2;3m] [E[48;2;255;0;0m] [E[0m] [E[0m] [E[1;31m] [E[32;40m]
+[E[31;47;5m] undef undef
+[E[33;40mtextE[0m] [E[1;31mtextE[0m] [E[31;4mseveral piecesE[0m] [plainE[0m] [xE[0m] [E[1;34mabE[0m]
+error: Invalid attribute name nosuch
+error: Invalid attribute name ansi256
+error: Invalid attribute name rgb600
+error: Invalid attribute name grey24
+error: Invalid attribute name r256g0b0
+error: Invalid attribute name nonsense
+bold,red bold,underline,on_blue ansi3,rgb000,rgb555,grey0,on_grey23,on_ansi9 r1g2b3,on_r255g0b0,reverse clear,dark,bright_black,on_bright_white
+error: No name for escape sequence 6
+error: Bad escape sequence red
+error: No name for escape sequence 38;5;300
+error: No name for escape sequence 38;2;1;2;300
+error: No name for escape sequence 9
+[bold and more] [a|b]
+110101010111
+[E[31moneE[0m\nE[31mtwoE[0m\n\nE[31mthreeE[0m] [E[1maE[0m\nE[1mbE[0m\n]
+[E[31mone\ntwoE[0m]
+[] [t] red
+[E[31m]
+[] [t]
+--- stderr ---
