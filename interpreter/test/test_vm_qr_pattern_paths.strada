@@ -1,0 +1,71 @@
+# A match against a pattern held in a value ($s =~ $re) stays in JIT code
+# when the value is a string (a qr// object is one), and the pattern cache
+# is entered by the address of the pattern text. The text is still compared:
+# an address can come to hold another pattern, and a cache slot another
+# pattern's code.
+package Pat;
+func new(str $p) scalar { my %s = (p => $p); return bless(\%s, "Pat"); }
+func to_str(scalar $self) str { return $self->{"p"}; }
+use overload '""' => "to_str", "fallback" => 1;
+package main;
+func count_hits(scalar $re, array @words) int {
+    my int $n = 0;
+    foreach my $w (@words) {
+        if ($w =~ $re) { $n = $n + 1; }
+    }
+    return $n;
+}
+func main() int {
+    my array @words = ("alpha", "beta", "gamma", "delta", "x12", "y345", "Z9");
+    # one object, many matches in a loop
+    my $re = qr/a$/;
+    my int $n = 0;
+    my int $i = 0;
+    while ($i < 500) { if ($words[$i % 7] =~ $re) { $n = $n + 1; } $i = $i + 1; }
+    say("loop " . $n);
+    # the variable gets another pattern while the loop runs
+    my $p = qr/^[a-z]+$/;
+    my str $log = "";
+    $i = 0;
+    while ($i < 14) {
+        if ($i == 7) { $p = qr/\d/; }
+        if ($words[$i % 7] =~ $p) { $log = $log . "1"; } else { $log = $log . "0"; }
+        $i = $i + 1;
+    }
+    say("switch " . $log);
+    # a plain string pattern, built fresh on every iteration
+    $log = "";
+    $i = 0;
+    while ($i < 7) {
+        my str $sp = "^" . substr($words[$i], 0, 1);
+        if ($words[($i + 1) % 7] =~ $sp) { $log = $log . "1"; } else { $log = $log . "0"; }
+        if ($words[$i] =~ $sp) { $log = $log . "1"; } else { $log = $log . "0"; }
+        $i = $i + 1;
+    }
+    say("fresh " . $log);
+    # more patterns than the cache has slots, each used twice
+    my int $total = 0;
+    my int $round = 0;
+    while ($round < 2) {
+        $i = 0;
+        while ($i < 150) {
+            my $q = qr/^w${i}$/;
+            if (("w" . $i) =~ $q) { $total = $total + 1; }
+            if (("w" . ($i + 1)) =~ $q) { $total = $total + 1000; }
+            $i = $i + 1;
+        }
+        $round = $round + 1;
+    }
+    say("many " . $total);
+    # !~, flags kept by the object, captures after a match in a loop
+    my $ci = qr/^Z(\d)$/i;
+    my str $caps = "";
+    foreach my $w (@words) {
+        if ($w !~ $ci) { $caps = $caps . "-"; } else { $caps = $caps . $1; }
+    }
+    say("caps " . $caps);
+    # an object with a string overload as the pattern
+    my $o = Pat::new("^[xy]");
+    say("obj " . count_hits($o, @words) . " " . count_hits(qr/a/, @words) . " " . count_hits("^.e", @words));
+    return 0;
+}

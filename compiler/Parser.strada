@@ -3277,17 +3277,41 @@ func parse_primary(scalar $parser) scalar {
         my int $cm_line = parser_current_line($parser);
         parser_advance($parser);
         my int $cm_type = TYPE_SCALAR();
-        if (parser_current($parser)->{"type"} ne "DOLLAR") { $cm_type = parse_type($parser); }
-        parser_expect($parser, "DOLLAR");
+        my str $cm_sigil = "$";
+        my str $cm_tt = "" . parser_current($parser)->{"type"};
+        my int $cm_typed = 0;
+        if ($cm_tt ne "DOLLAR" && $cm_tt ne "AT" && $cm_tt ne "PERCENT" && $cm_tt ne "MOD") {
+            $cm_type = parse_type($parser);
+            $cm_typed = 1;
+            $cm_tt = "" . parser_current($parser)->{"type"};
+        }
+        # `my @a` / `my %h` (Perl): `chomp(my @lines = <$fh>)`,
+        # `while (my @row = next_row())`, `if ((my %o = opts()) ...)`
+        if ($cm_tt eq "AT") {
+            $cm_sigil = "@";
+            if ($cm_typed == 0) { $cm_type = TYPE_ARRAY(); }
+            parser_advance($parser);
+        } elsif ($cm_tt eq "PERCENT" || $cm_tt eq "MOD") {
+            $cm_sigil = "%";
+            if ($cm_typed == 0) { $cm_type = TYPE_HASH(); }
+            parser_advance($parser);
+        } else {
+            parser_expect($parser, "DOLLAR");
+        }
         my str $cm_name = parse_var_name($parser);
-        my scalar $cm_decl = ast_new_var_decl($cm_name, $cm_type, "$");
+        my scalar $cm_decl = ast_new_var_decl($cm_name, $cm_type, $cm_sigil);
         ast_set_line($cm_decl, $cm_line);
+        $cm_decl->{"strict_types"} = $parser->{"strict_types"} + 0;
+        if ($cm_typed == 1) {
+            if (length("" . $parser->{"last_type_name"}) > 0) { $cm_decl->{"struct_name"} = $parser->{"last_type_name"}; }
+            parser_stamp_elem_type($parser, $cm_decl);
+        }
         my scalar $cm_list = $parser->{"cond_decls"};
         if (($parser->{"cond_decl_on"} + 0) != 1) {
             $cm_list = $parser->{"stmt_decls"};
         }
         push(@{$cm_list}, $cm_decl);
-        my scalar $cm_var = ast_new_variable($cm_name, "$");
+        my scalar $cm_var = ast_new_variable($cm_name, $cm_sigil);
         ast_set_line($cm_var, $cm_line);
         return $cm_var;
     }
@@ -4749,7 +4773,12 @@ func parse_while_stmt(scalar $parser, str $label) scalar {
         return $wd_outer;
     }
 
-    if ($wh_tok->{"type"} eq "MY") {
+    # `while (my @row = LIST)` / `while (my %h = LIST)` go through the
+    # general condition (parse_cond_expr declares the variable)
+    my str $wh_pk = "" . parser_peek($parser)->{"type"};
+    my int $wh_cont = 0;
+    if ($wh_pk eq "AT" || $wh_pk eq "PERCENT" || $wh_pk eq "MOD" || $wh_pk eq "TYPE_ARRAY" || $wh_pk eq "TYPE_HASH") { $wh_cont = 1; }
+    if ($wh_tok->{"type"} eq "MY" && $wh_cont == 0) {
         # Parse: my [type] $var = expr
         parser_advance($parser);
 

@@ -18,7 +18,7 @@
 # stradadoc - Display Strada documentation (like perldoc)
 #
 # Usage: stradadoc [topic]
-#        stradadoc sys              # Show core:: functions
+#        stradadoc core             # Show core:: functions
 #        stradadoc LANGUAGE         # Show language guide
 #        stradadoc Device::SerialPort  # Show module POD
 #
@@ -37,7 +37,7 @@ func usage() void {
     say("");
     say("Examples:");
     say("  stradadoc                   # List available docs");
-    say("  stradadoc sys               # Show core:: functions");
+    say("  stradadoc core              # Show core:: functions");
     say("  stradadoc LANGUAGE          # Show language guide");
     say("  stradadoc Device::SerialPort # Show module documentation");
     say("  stradadoc IPC::Open3        # Show module documentation");
@@ -843,7 +843,7 @@ func list_docs(str $docs_path) void {
 
     say("Usage: stradadoc <topic>");
     say("Examples:");
-    say("  stradadoc sys               # Show core:: functions");
+    say("  stradadoc core              # Show core:: functions");
     say("  stradadoc Device::SerialPort # Show module POD");
 }
 
@@ -852,6 +852,8 @@ func find_doc(str $docs_path, str $topic) str {
     # Normalize topic name
     my str $search = $topic;
     $search =~ s/ /_/g;
+    # the core:: reference was called "sys" (the namespace's old name)
+    if ($search eq "sys") { $search = "core"; }
 
     # Try exact match in main docs
     my str $path = $docs_path . "/" . $search . ".md";

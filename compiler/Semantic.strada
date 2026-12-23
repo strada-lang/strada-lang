@@ -4074,6 +4074,13 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
 
     # Assignment
     if ($node_type == NODE_ASSIGN()) {
+        # @m = ($s =~ /(.)(.)/): the capture groups, as `my @m = ...` (it
+        # stored nothing)
+        if ("" . $expr->{"op"} eq "=" && $expr->{"value"} && $expr->{"value"}->{"type"} == NODE_REGEX_MATCH()
+            && $expr->{"target"} && $expr->{"target"}->{"type"} == NODE_VARIABLE()
+            && "" . $expr->{"target"}->{"sigil"} eq "@") {
+            $expr->{"value"}->{"list_ctx"} = 1;
+        }
         analyze_expression_assign($ctx, $expr);
         return;
     }

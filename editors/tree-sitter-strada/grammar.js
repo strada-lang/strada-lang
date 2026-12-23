@@ -8,6 +8,9 @@
  */
 
 const PREC = {
+  LOW_OR: -3,
+  LOW_AND: -2,
+  LOW_NOT: -1,
   ASSIGN: 1,
   TERNARY: 2,
   OR: 3,
@@ -22,6 +25,11 @@ const PREC = {
   UNARY: 12,
   POSTFIX: 13,
 };
+
+const LIST_OPERATORS = [
+  'print', 'say', 'printf', 'sprintf', 'join', 'push', 'unshift', 'splice',
+  'die', 'warn', 'split', 'reverse', 'open',
+];
 
 const TYPES = [
   'int', 'num', 'str', 'scalar', 'array', 'hash', 'void', 'dynamic',
@@ -48,6 +56,12 @@ module.exports = grammar({
   ],
 
   word: $ => $.identifier,
+
+  // say ("a") . "b": the parentheses are the call's (as in Perl)
+  conflicts: $ => [
+    [$.argument_list, $.parenthesized],
+    [$.argument_list, $._list_item],
+  ],
 
   rules: {
     source_file: $ => repeat($._statement),
@@ -412,7 +426,33 @@ module.exports = grammar({
       $.await_expression,
       $.file_test_expression,
       $.block_call,
+      $.list_operator_call,
       $._postfix_expression,
+    ),
+
+    // List operators, with or without parentheses (Perl):
+    //   push @a, 1;   say "x";   my $s = join ",", @a;   say STDERR "x";
+    // The names are keywords here, so the call form say(...) is this rule too.
+    list_operator_call: $ => choice(
+      prec.dynamic(2, prec(PREC.POSTFIX, seq(
+        field('function', choice(...LIST_OPERATORS)),
+        field('arguments', $.argument_list),
+      ))),
+      prec.right(PREC.ASSIGN, seq(
+        field('function', choice(...LIST_OPERATORS)),
+        optional(choice(
+          // print STDERR "x" / say $fh "x": a handle in front, no comma
+          seq(
+            field('handle', choice($.special_variable, $.scalar_variable)),
+            field('argument', choice($.string, $.scalar_variable)),
+            repeat(seq(',', field('argument', $._list_item))),
+          ),
+          seq(
+            field('argument', $._list_item),
+            repeat(seq(',', field('argument', $._list_item))),
+          ),
+        )),
+      )),
     ),
 
     await_expression: $ => prec.right(PREC.UNARY, seq('await', $._expression)),
@@ -470,6 +510,9 @@ module.exports = grammar({
 
     binary_expression: $ => {
       const table = [
+        // Perl's low-precedence words, below assignment
+        [PREC.LOW_OR, choice('or', 'xor')],
+        [PREC.LOW_AND, 'and'],
         [PREC.OR, choice('||', '//')],
         [PREC.AND, '&&'],
         [PREC.EQUALITY, choice('==', '!=', '<=>', 'eq', 'ne', 'cmp')],
@@ -499,10 +542,16 @@ module.exports = grammar({
       field('right', choice($.regex_m, $.regex, $.substitution, $.transliteration, $._expression)),
     )),
 
-    unary_expression: $ => prec.right(PREC.UNARY, seq(
-      field('operator', choice('!', '-', '+', '\\', '~')),
-      field('operand', $._expression),
-    )),
+    unary_expression: $ => choice(
+      prec.right(PREC.UNARY, seq(
+        field('operator', choice('!', '-', '+', '\\', '~')),
+        field('operand', $._expression),
+      )),
+      prec.right(PREC.LOW_NOT, seq(
+        field('operator', 'not'),
+        field('operand', $._expression),
+      )),
+    ),
 
     update_expression: $ => prec.right(PREC.UNARY, choice(
       seq(choice('++', '--'), $._expression),
@@ -539,7 +588,7 @@ module.exports = grammar({
       field('object', $._postfix_expression),
       '->',
       choice(
-        seq('{', $._expression, '}'),
+        seq('{', choice($._expression, $._word_key), '}'),
         seq('[', $._expression, ']'),
         $.argument_list,
       ),
@@ -551,7 +600,7 @@ module.exports = grammar({
         $.call_expression,
       )),
       choice(
-        seq('{', $._expression, '}'),
+        seq('{', choice($._expression, $._word_key), '}'),
         seq('[', $._expression, ']'),
       ),
     )),
@@ -580,7 +629,8 @@ module.exports = grammar({
     )),
 
     // `my $x` inside an if/while condition: `while (defined(my $l = <$fh>))`
-    my_expression: $ => prec(-1, seq('my', optional(field('type', $.type)), field('name', $.scalar_variable))),
+    my_expression: $ => prec(-1, seq('my', optional(field('type', $.type)),
+      field('name', choice($.scalar_variable, $.array_variable, $.hash_variable)))),
 
     _primary_expression: $ => choice(
       $.my_expression,
@@ -614,8 +664,12 @@ module.exports = grammar({
 
     parenthesized: $ => seq('(', optional($._expression_list), ')'),
 
+    // $h{and}: a low-precedence word alone in a subscript is a key
+    _word_key: $ => alias(choice('and', 'or', 'xor', 'not'), $.identifier),
+
     fat_comma_pair: $ => prec.right(PREC.ASSIGN, seq(
-      field('key', $._expression),
+      // (and => 1, or => 2): a word in front of => is a key, not an operator
+      field('key', choice($._expression, alias(choice('and', 'or', 'xor', 'not'), $.identifier))),
       '=>',
       field('value', $._expression),
     )),

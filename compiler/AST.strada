@@ -585,8 +585,50 @@ func ast_tern_scalar_branch(scalar $branch, int $with_hash) scalar {
 # a list shape: a list literal is its last item, a ?: applies the context to
 # its branches, and a hash is its key count (Perl; `my $n = %h` kept the
 # hash). An array is counted later, by Semantic and the code generators.
+# `@a = LIST` / `%h = LIST` used as a value (Perl): where one value is
+# wanted (a condition, a number, a scalar target) it is the number of
+# elements the variable got; in a list (call arguments, list items) it is
+# the variable's elements. It used to be the array itself as one item.
+# Mostly reached through `my @a` written inside an expression:
+# `while (my @row = next_row())`, `chomp(my @lines = <$fh>)`.
+func ast_cont_assign_sigil(scalar $node) str {
+    if (!$node) { return ""; }
+    if ($node->{"type"} != NODE_ASSIGN()) { return ""; }
+    if ("" . $node->{"op"} ne "=") { return ""; }
+    my scalar $cas_t = $node->{"target"};
+    if (!$cas_t) { return ""; }
+    if ($cas_t->{"type"} != NODE_VARIABLE()) { return ""; }
+    my str $cas_s = "" . $cas_t->{"sigil"};
+    if ($cas_s eq "@" || $cas_s eq "%") { return $cas_s; }
+    return "";
+}
+
+func ast_cont_assign_count(scalar $node) scalar {
+    if (length(ast_cont_assign_sigil($node)) == 0) { return $node; }
+    my scalar $cac = ast_new_call("scalar");
+    ast_add_arg($cac, $node);
+    $cac->{"line"} = $node->{"line"};
+    return $cac;
+}
+
+# @{ do { @a = LIST; \@a; } }
+func ast_cont_assign_list(scalar $node) scalar {
+    my str $cal_s = ast_cont_assign_sigil($node);
+    if (length($cal_s) == 0) { return $node; }
+    my scalar $cal_t = $node->{"target"};
+    my scalar $cal_v = ast_new_variable("" . $cal_t->{"name"}, $cal_s);
+    $cal_v->{"line"} = $node->{"line"};
+    my scalar $cal_blk = ast_new_block();
+    ast_add_statement($cal_blk, ast_new_expr_stmt($node));
+    ast_add_statement($cal_blk, ast_new_expr_stmt(ast_new_ref($cal_v, $cal_s)));
+    my scalar $cal_d = ast_new_deref_scalar(ast_new_do_expr($cal_blk), $cal_s);
+    $cal_d->{"line"} = $node->{"line"};
+    return $cal_d;
+}
+
 func ast_scalar_ctx_value(scalar $val) scalar {
     if (!$val) { return $val; }
+    if (length(ast_cont_assign_sigil($val)) > 0) { return ast_cont_assign_count($val); }
     my scalar $scv = ast_tern_scalar(ast_scalar_list_value($val), 1);
     if (!$scv) { return $scv; }
     my int $scv_t = $scv->{"type"};
@@ -609,6 +651,7 @@ func ast_regex_truth(scalar $cond) scalar {
     if (!$cond) { return $cond; }
     my int $ct = $cond->{"type"};
     if ($ct == NODE_TERNARY()) { return ast_tern_scalar($cond, 1); }
+    if ($ct == NODE_ASSIGN() && length(ast_cont_assign_sigil($cond)) > 0) { return ast_cont_assign_count($cond); }
     if (($ct == NODE_VARIABLE() || $ct == NODE_DEREF_SCALAR()) && (("" . $cond->{"sigil"}) eq "@" || ("" . $cond->{"sigil"}) eq "%")) {
         my scalar $cnt = ast_new_call("scalar");
         ast_add_arg($cnt, $cond);
@@ -765,6 +808,7 @@ func ast_new_expr_stmt(scalar $expr) scalar {
 func ast_num_operand(scalar $operand) scalar {
     if (!$operand) { return $operand; }
     my int $no_t = $operand->{"type"};
+    if ($no_t == NODE_ASSIGN() && length(ast_cont_assign_sigil($operand)) > 0) { return ast_cont_assign_count($operand); }
     if ($no_t != NODE_VARIABLE() && $no_t != NODE_DEREF_SCALAR()) { return $operand; }
     if ("" . $operand->{"sigil"} ne "@") { return $operand; }
     my scalar $no_cnt = ast_new_call("scalar");
@@ -932,6 +976,10 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     my scalar $args = $call->{"args"};
     # push(@a, ()) / f(1, (), 2): an empty list passes no argument.
     if ($arg && $arg->{"is_empty_list"}) { return; }
+    # f(@a = LIST): the array's elements (scalar(@a = LIST) counts them)
+    if ($arg && $arg->{"type"} == NODE_ASSIGN() && "" . $call->{"name"} ne "scalar") {
+        $arg = ast_cont_assign_list($arg);
+    }
     # `f(key => value)`: the fat comma is a comma, so this is two arguments.
     # The expression parser builds a 2-element pair for `=>` (what
     # `map { $_ => 1 }` needs); passed on as ONE argument it made
@@ -1252,6 +1300,7 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
     # An empty list `()` inside a list contributes nothing: (1, (), 2) has
     # two elements and [()] is empty, as in Perl.
     if ($elem && $elem->{"is_empty_list"}) { return; }
+    if ($elem && $elem->{"type"} == NODE_ASSIGN()) { $elem = ast_cont_assign_list($elem); }
     # `k => v` in a list is two elements (Perl: => is a comma), so
     # (a => 1, b => 2) and [a => 1] are flat 4- and 2-element lists.
     if ($elem && $elem->{"is_pair"}) {

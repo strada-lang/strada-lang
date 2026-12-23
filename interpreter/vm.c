@@ -4130,9 +4130,26 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
         if (!cache) { *md_out = NULL; return NULL; }
         vm->regex_cache = cache;
     }
+    /* The same pattern bytes at the same address as last time (a constant
+     * of the program, a qr// object, a string a loop matches against): the
+     * entry is found by that address, without hashing the text. The text is
+     * still compared, since an address can come to hold another string. */
+    static __thread struct { RegexCacheEntry *cache; const char *pat; RegexCacheEntry *e; } rx_ptr_hint[8];
+    unsigned hint_i = (unsigned)(((uintptr_t)pattern >> 4) & 7);
+    if (rx_ptr_hint[hint_i].pat == pattern && rx_ptr_hint[hint_i].cache == cache) {
+        RegexCacheEntry *he = rx_ptr_hint[hint_i].e;
+        if (he->pattern && he->opts == opts && he->pat_len == pat_len &&
+            (pat_len == 0 || memcmp(he->pattern, pattern, pat_len) == 0)) {
+            *md_out = he->match_data;
+            return he->compiled;
+        }
+    }
     uint32_t h = vm_hash_bytes_opts(pattern, pat_len, opts);
     uint32_t idx = h & (REGEX_CACHE_SIZE - 1);
     RegexCacheEntry *e = &cache[idx];
+    rx_ptr_hint[hint_i].cache = cache;
+    rx_ptr_hint[hint_i].pat = pattern;
+    rx_ptr_hint[hint_i].e = e;
     if (e->pattern && e->hash == h && e->opts == opts && e->pat_len == pat_len &&
         (pat_len == 0 || memcmp(e->pattern, pattern, pat_len) == 0)) {
         *md_out = e->match_data;
@@ -12000,6 +12017,11 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
                 int out_u8 = (count > 0) ? (vm_is_utf8(args[0]) || vm_is_utf8(args[2])) : vm_is_utf8(args[0]);
                 VMArray *pair = vm_array_new(2);
+                if (count <= 0 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_STR &&
+                    (VM_AS_STR(args[0])->hdr.d_flags & VM_STR_REGEX)) {
+                    /* no match: a regex object stays one (Perl) */
+                    vm_array_push(pair, args[0]);
+                } else
                 vm_array_push(pair, res_str ? vm_make_str_flag(res_str, out_len, out_u8)
                                             : vm_make_str_flag(s, slen, vm_is_utf8(args[0])));
                 vm_array_push(pair, VM_MAKE_INT(count));
@@ -17799,10 +17821,22 @@ static __attribute__((noinline)) int vm_jit_h_make_closure(VM *vm, const VMInsn 
     return VM_JIT_OK;
 }
 
-/* constant patterns only; an interpolated pattern (0xFFFF) runs in the interpreter */
+/* A constant pattern, or a match against a pattern held in a string value
+ * (`$s =~ $re`, a qr// object included). Any other run-time pattern (an
+ * object that may stringify through an overload) runs in the interpreter. */
 static __attribute__((noinline)) int vm_jit_h_regex(VM *vm, const VMInsn *di) {
     uint16_t pat_idx = di->a;
-    if (pat_idx == 0xFFFF) return vm_jit_bail_here(vm, di);
+    if (pat_idx == 0xFFFF) {
+        size_t dsp = vm->stack_top;
+        if (di->op != OP_REGEX_MATCH || dsp < 2) return vm_jit_bail_here(vm, di);
+        VMValue dpv = vm->stack[dsp - 1];
+        if (!(VM_IS_PTR(dpv) && VM_PTR_TYPE(dpv) == VM_OBJ_STR)) return vm_jit_bail_here(vm, di);
+        VMString *dps = VM_AS_STR(dpv);
+        VMValue dr = vm_op_regex_match(vm, vm->stack[dsp - 2], dps->data, dps->len);
+        vm->stack[dsp - 2] = dr;
+        vm->stack_top = dsp - 1;
+        return VM_JIT_OK;
+    }
     VMChunk *chunk = vm->frames[vm->frame_count - 1].chunk;
     const char *pattern = chunk->str_consts[pat_idx];
     size_t plen = chunk->str_const_lens ? chunk->str_const_lens[pat_idx] : strlen(pattern);
@@ -23642,11 +23676,18 @@ L_resume_frame_ready:;
         char buf[64];
         size_t len = 0;
         const char *s = vm_bytes_view(v, buf, sizeof(buf), &len);
+        size_t ch_len0 = len;
         if (len > 0) {
             if (s[len - 1] == '\n') {   /* never a lone "\r" (strada_chomp_sv) */
                 len--;
                 if (len > 0 && s[len - 1] == '\r') len--;
             }
+        }
+        if (len == ch_len0 && VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STR &&
+            (VM_AS_STR(v)->hdr.d_flags & VM_STR_REGEX)) {
+            /* nothing removed: a regex object stays one (Perl) */
+            SP_PUSH(v);
+            DISPATCH();
         }
         SP_PUSH(vm_make_str_flag(s, len, vm_is_utf8(v)));
         vm_temp_free(&v);
@@ -25266,7 +25307,9 @@ L_resume_frame_ready:;
         if (pat_idx == 0xFFFF) {
             /* interpolated pattern built at run time (on top of the subject) */
             pat_val = SP_POP();
-            if (__builtin_expect(vm_has_stringify(vm->program, pat_val), 0)) {
+            /* a string (a qr// object is one) is its own text */
+            if (!(VM_IS_PTR(pat_val) && VM_PTR_TYPE(pat_val) == VM_OBJ_STR) &&
+                __builtin_expect(vm_has_stringify(vm->program, pat_val), 0)) {
                 frame->ip = ip; vm->stack_top = sp;
                 pat_val = vm_stringify_ov(vm, pat_val);
                 stack = vm->stack; RELOAD();
@@ -25319,7 +25362,9 @@ L_resume_frame_ready:;
         if (pat_idx == 0xFFFF) {
             /* interpolated pattern built at run time (on top of the subject) */
             pat_val = SP_POP();
-            if (__builtin_expect(vm_has_stringify(vm->program, pat_val), 0)) {
+            /* a string (a qr// object is one) is its own text */
+            if (!(VM_IS_PTR(pat_val) && VM_PTR_TYPE(pat_val) == VM_OBJ_STR) &&
+                __builtin_expect(vm_has_stringify(vm->program, pat_val), 0)) {
                 frame->ip = ip; vm->stack_top = sp;
                 pat_val = vm_stringify_ov(vm, pat_val);
                 stack = vm->stack; RELOAD();

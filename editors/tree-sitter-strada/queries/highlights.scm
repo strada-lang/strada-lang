@@ -40,6 +40,10 @@
 (call_expression function: (identifier) @function.call)
 (call_expression function: (namespaced_identifier) @function.call)
 (method_call method: (identifier) @function.method)
+; print / say / push / join ... with or without parentheses
+(list_operator_call function: _ @function.builtin)
+(binary_expression operator: ["and" "or" "xor"] @keyword.operator)
+(unary_expression operator: "not" @keyword.operator)
 
 ; ---------------------------------------------------------------- keywords
 [

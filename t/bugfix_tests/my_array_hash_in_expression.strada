@@ -1,0 +1,31 @@
+# EXPECT: row: 1 2|row: 3|m: x 1|a=1,b=2|3|z: 4 5 6|n=2 w=7 8|a|b|acc: 1 2|fresh: 1|fresh: 2|empty
+# `my @a` / `my %h` written inside an expression (Perl): declared in the
+# enclosing block, or scoped to the statement in an if / while condition.
+# An array or hash assignment used as a value is the number of elements
+# where one value is wanted (a condition, a number, a scalar target) and
+# the variable's elements in a list (call arguments, list items); it was
+# the array itself as one item. `@m = ($s =~ /(.)(.)/)` stores the capture
+# groups (compiled code stored nothing; `my @m = ...` already worked).
+# Expected output is Perl 5.38's, from a twin program.
+my @q = ([1,2],[3],[]);
+func next_row() { my $r = shift @q; return $r ? @{$r} : (); }
+func opts() { return (a => 1, b => 2); }
+func cnt(...@v) int { return scalar(@v); }
+func main() int {
+    my array @out = ();
+    while (my @row = next_row()) { push(@out, "row: " . join(" ", @row)); }
+    if ((my @m = ("x1" =~ /([a-z])(\d)/)) == 2) { push(@out, "m: " . join(" ", @m)); }
+    if (my %o = opts()) { push(@out, join(",", map { $_ . "=" . $o{$_} } sort(keys(%o)))); }
+    push(@out, cnt(my @z = (4, 5, 6)));
+    push(@out, "z: " . join(" ", @z));
+    my $n = (my @w = (7, 8));
+    push(@out, "n=" . $n . " w=" . join(" ", @w));
+    chomp(my @lines = ("a\n", "b\n"));
+    push(@out, join("|", @lines));
+    push(my @acc, 1, 2);
+    push(@out, "acc: " . join(" ", @acc));
+    foreach my $i (1..2) { push(my @fresh, $i); push(@out, "fresh: " . join(" ", @fresh)); }
+    if ((my @e = ()) ) { push(@out, "nonempty"); } else { push(@out, "empty"); }
+    say(join("|", @out));
+    return 0;
+}

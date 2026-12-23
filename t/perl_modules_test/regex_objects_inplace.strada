@@ -1,0 +1,28 @@
+# In-place changes to a variable that holds a regex object, as Perl 5.38:
+# tr/// that writes leaves a plain string (also when nothing changed), the
+# counting form and tr///r keep the object; chomp that removes nothing and
+# s/// that does not match keep it; chop, substr, s/// that matches, .=, x=
+# leave a plain string.
+func st(str $l, scalar $v) void { say($l . ": ref=[" . ref($v) . "] val=[" . $v . "]"); }
+func main() int {
+    my $re; my $n; my $c;
+    $re = qr/abc/i; $n = ($re =~ tr/a/A/); st("tr change n=" . $n, $re);
+    $re = qr/abc/i; $n = ($re =~ tr/z/Z/); st("tr nochange n=" . $n, $re);
+    $re = qr/abc/i; $n = ($re =~ tr/a//); st("tr count n=" . $n, $re);
+    $re = qr/abc/i; $c = ($re =~ tr/a/A/r); st("tr r orig", $re); st("tr r copy", $c);
+    $re = qr/abc/i; chomp($re); st("chomp", $re);
+    $re = qr/abc/i; chop($re); st("chop", $re);
+    $re = qr/abc/i; substr($re, 0, 1) = "["; st("lvalue substr", $re);
+    $re = qr/abc/i; substr($re, 0, 1, "["); st("4arg substr", $re);
+    $re = qr/abc/i; $re =~ s/a/A/; st("s change", $re);
+    $re = qr/abc/i; $re =~ s/zzz/A/; st("s nochange", $re);
+    $re = qr/abc/i; $re .= "x"; st("append", $re);
+    $re = qr/abc/i; $re x= 2; st("repeat", $re);
+    $re = qr/abc/i; my $d = $re; st("copy", $d);
+    $re = qr/abc/i; $re = lc($re); st("lc", $re);
+    $re = qr/abc/i; $re =~ y/a-c/A-C/; st("y", $re);
+    my @a = (qr/abc/i); chomp($a[0]); st("chomp elem", $a[0]);
+    $a[0] =~ tr/a/A/; st("tr elem", $a[0]);
+    my %h = (k => qr/abc/i); $h{k} =~ tr/a/A/; st("tr hash elem", $h{k});
+    return 0;
+}

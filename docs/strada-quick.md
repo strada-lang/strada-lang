@@ -695,7 +695,7 @@ When creating or changing a Strada project:
 - `docs/LANGUAGE_MANUAL.md` — detailed language reference
 - `docs/BUILTIN_FUNCTIONS.md` — built-in functions
 - `docs/OOP_GUIDE.md` — classes, inheritance, roles, and overloading
-- `docs/extended/sys.md` — `core::`/system APIs
+- `docs/extended/core.md` — `core::`/system APIs
 - `docs/extended/regex.md` — regex behavior and flags
 - `docs/extended/types.md` — conversions and context
 - `docs/extended/async.md` and `docs/EVENT_LOOP.md` — concurrency

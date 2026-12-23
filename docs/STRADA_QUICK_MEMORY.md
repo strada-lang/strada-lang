@@ -4,7 +4,7 @@ Single-file, compact reminder for day-to-day Strada programming.
 
 For full details, see:
 - `docs/QUICK_REFERENCE.md` — complete syntax reference
-- `docs/extended/sys.md` — core:: namespace (file I/O, process, sockets, etc.)
+- `docs/extended/core.md` — core:: namespace (file I/O, process, sockets, etc.)
 - `docs/extended/regex.md` — regular expressions
 - `docs/extended/types.md` — type system and casting
 - `docs/extended/async.md` — async/await and concurrency

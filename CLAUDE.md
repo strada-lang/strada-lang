@@ -2364,7 +2364,7 @@ in the shared front end unless noted, so both backends have them. Tests in
   the enclosing block, in front of the statement (`parse_block_statement`
   collects `stmt_decls`), so it lives on afterwards: `open(my $fh, "<", $p)
   or die ...;`. Inside an if / while condition it is still scoped to that
-  statement (`cond_decls`). Scalars only (`my [TYPE] $x`).
+  statement (`cond_decls`). `my @a` / `my %h` too since 2026-12-23 (below).
 - **`open(VAR, MODE, PATH)`** (Perl): rewritten by the parser to
   `defined(VAR = core::open(PATH, MODE))` (`parser_finish_call`); VAR may be
   a variable or an element. **`close($fh)`** is `core::close` when the
@@ -2399,8 +2399,8 @@ in the shared front end unless noted, so both backends have them. Tests in
   `NAME.o.<pid>.tmp`. Test: `t/separate_compile_test/run.sh` T33.
 - Found on the way, not changed: `push` returns nothing (Perl: the new
   length), so `push @a, 1 or ...` runs the right side. Tree-sitter knows
-  the spread items, nested types and qualified variables; not the list
-  operators without parentheses.
+  the spread items, nested types and qualified variables, and since
+  2026-12-23 the list operators without parentheses (below).
 
 **Regex objects, `qr/PATTERN/FLAGS` (2026-12-23, the user's request)**:
 `my $re = qr/ab+/i;` is a value that can be stored, passed, compared,
@@ -2450,13 +2450,11 @@ i m s x n; any other letter is a lexer error.
   a regex object takes the text path as before. Measured (callgrind,
   200,000 matches of one pattern, `-O2`): literal `/re/` 346.9M
   instructions, string pattern 369.1M, regex object 350.9M (it was 393.5M);
-  VM 384.7M / 435.0M / 449.2M (it was 465.9M: the VM gets part 1 only and
-  still finds the pattern by its text). `/$re/`, `s/$re/../` and
+  VM 384.7M / 435.0M / 449.2M (it was 465.9M: the VM got part 1 only;
+  373.9M / 377.1M / 377.1M since 2026-12-23, below). `/$re/`, `s/$re/../` and
   `split($re, ..)` get part 1 and the text cache.
-- **Differences from Perl.** `tr///` on a variable holding a regex object
-  changes the text and leaves `ref()` at "Regexp", and `chomp` makes it a
-  plain string (Perl: plain after `tr`, unchanged by a `chomp` that removes
-  nothing). `ref(\$re)` is "SCALAR" (Perl "REF"); `Scalar::Util::refaddr`
+- **Differences from Perl.** (In-place changes follow Perl since
+  2026-12-23, below.) `ref(\$re)` is "SCALAR" (Perl "REF"); `Scalar::Util::refaddr`
   is undef (a string has no address); the patterns are PCRE2's, so a few
   that Perl accepts do not compile (`a{2,1}`, duplicate group names). The
   REPL's line-continuation check does not know `qr/(/` (nor `m/(/`).
@@ -2466,6 +2464,61 @@ i m s x n; any other letter is a lexer error.
 - Tests: `t/perl_modules_test/regex_objects.strada`,
   `regex_objects_more.strada` (expected output from Perl 5.38 twins;
   compiled and VM), `t/leak_tests/test_regex_objects.strada`.
+
+**Follow-ups (2026-12-23, the user's request)**.
+- **`my @a` / `my %h` inside an expression** (`parse_primary`, the `MY`
+  branch): same scoping as the scalar form; a typed form keeps its element
+  type. `while (my @row = ...)` / `while (my %h = ...)` leave the
+  scalar-only branch of the while parser for `parse_cond_expr`.
+- **An array or hash assignment used as a value follows Perl** (both
+  backends, parser rewrites in AST.strada): where one value is wanted it is
+  `scalar(@a = LIST)`, the number of elements the variable got
+  (`ast_cont_assign_count`, called from `ast_regex_truth`,
+  `ast_num_operand` and `ast_scalar_ctx_value`); as a call argument or list
+  item it is the variable's elements, `@{ do { @a = LIST; \@a; } }`
+  (`ast_cont_assign_list`, called from `ast_add_arg` and
+  `ast_add_array_elem`; `scalar(...)` keeps the assignment). It was the
+  array itself as one item (`cnt(@z = (4, 5, 6))` was 1, `my $n = (@w =
+  (7, 8))` an array, and a `while` on it never ended in the VM). A hash
+  assignment counts keys (Perl: the right side's elements). `chomp(my
+  @lines = <$fh>)` chomps the elements.
+- **`@m = ($s =~ /(.)(.)/)`** stores the capture groups in compiled code
+  (Semantic sets `list_ctx` on the match, as for `my @m = ...`); it stored
+  nothing. The VM was right.
+- **In-place changes to a regex object follow Perl**, checked case by case
+  against Perl 5.38: a `tr///` that writes leaves a plain string, also
+  when no character changed (`tr_qr_to_plain` in `strada_tr`, so the VM's
+  `OP_TR` gets it too); the counting form (`tr/a//`, no `/d`) and `tr///r`
+  keep the object; a `chomp` that removes nothing keeps it
+  (`strada_chomp_sv` returns the same value for a regex object; VM
+  `OP_CHOMP`); VM: a `s///` that does not match keeps it
+  (`BUILTIN_REGEX_SUBST`). `strada_sv_is_qr_object` is the runtime's test.
+  Test: `t/perl_modules_test/regex_objects_inplace.strada`.
+- **VM: a pattern held in a value.** (1) `$s =~ $re` with a string value
+  (a regex object is one) stays in JIT code: `vm_jit_h_regex` runs it,
+  where it used to bail to the interpreter for every pattern that was not
+  a constant; the interpreter skips the `""` overload probe for a string.
+  (2) `regex_cache_get` first looks the pattern up by the ADDRESS of its
+  text (`rx_ptr_hint`, 8 per-thread slots holding cache, text pointer and
+  entry) and compares the text; only a miss hashes it. A constant
+  pattern's text has a fixed address, so literals gain too. Callgrind,
+  200,000 matches: literal 384.7M -> 373.9M, string pattern 435.0M ->
+  377.1M, regex object 449.2M -> 377.1M. No `vm.h` change. Test:
+  `interpreter/test/test_vm_qr_pattern_paths.strada`.
+- **Tree-sitter**: `list_operator_call` (print say printf sprintf join
+  push unshift splice die warn split reverse open, with parentheses or
+  without, a handle in front); the names are keywords of the grammar now,
+  so the call form `say(...)` is that node too (highlighted
+  `@function.builtin`). Also `and` / `or` / `xor` / `not` below assignment,
+  and `my @a` / `my %h` in `my_expression`. Two declared conflicts
+  (`say ("a")`: the parentheses are the call's). Corpus sweep (examples,
+  lib, compiler, tools: 0 error nodes). Not in the grammar: named unary
+  operators without parentheses (`keys %h`, `uc "x"`, `close $fh`), which
+  is why 20 files under `t/` still have error nodes.
+- **`stradadoc core`**: `docs/extended/sys.md` is `core.md`; `stradadoc
+  sys` still finds it (`find_doc`).
+- Not done (the user's decision): calling user functions without
+  parentheses.
 
 PCRE2 features: `*?`, `+?`, `\b`, `(?=...)`, `(?<=...)`, `(?:...)`, `(?P<name>...)`, `/s`, `/x`, `$1`-`$9` backreferences.
 

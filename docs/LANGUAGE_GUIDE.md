@@ -2284,7 +2284,10 @@ which is why it can be compared, printed or used wherever a pattern string
 is. Delimiters: `qr/.../`, `qr{...}`, `qr(...)`, `qr[...]`, `qr<...>`
 (brackets nest), `qr!...!`, `qr|...|`, `qr#...#`. There is no space between
 `qr` and the delimiter, and `qr` is not available as a function name.
-Changing a variable that holds one (`.=`, `s///`) leaves a plain string.
+Changing a variable that holds one (`.=`, `x=`, a `s///` that matches, a
+`tr///` that writes, `chop`, `substr`) leaves a plain string; a `chomp`
+that removes nothing, a `s///` that does not match and the counting form
+`tr/a//` leave it a regex object (as Perl).
 
 ### Substitution Operator
 

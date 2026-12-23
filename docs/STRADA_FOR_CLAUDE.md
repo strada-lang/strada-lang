@@ -539,7 +539,7 @@ print($_) for @arr;              # $_ is each element; foreach works too
 
 The modifiers are `if`, `unless`, `while`, `until`, `for`, `foreach`. `throw EXPR if COND;` and `die(...) unless COND;` both work.
 
-A condition of `if`/`unless`/`elsif`/`while`/`until` may declare a variable with `my` anywhere inside it, scoped to that statement: `while (defined(my str $line = <$fh>)) { ... }`, `if ((my $n = f()) > 0) { ... }`. Elsewhere `my` is a statement, not an expression.
+A condition of `if`/`unless`/`elsif`/`while`/`until` may declare a variable with `my` anywhere inside it, scoped to that statement: `while (defined(my str $line = <$fh>)) { ... }`, `if ((my $n = f()) > 0) { ... }`. `my @a` and `my %h` work there too: `while (my @row = next_row()) { ... }` runs while the list is non-empty. A `my` inside any other statement's expression declares the variable in the enclosing block.
 
 ---
 
@@ -955,7 +955,10 @@ which is why it can be compared, printed or used wherever a pattern string
 is. Delimiters: `qr/.../`, `qr{...}`, `qr(...)`, `qr[...]`, `qr<...>`
 (brackets nest), `qr!...!`, `qr|...|`, `qr#...#`. There is no space between
 `qr` and the delimiter, and `qr` is not available as a function name.
-Changing a variable that holds one (`.=`, `s///`) leaves a plain string.
+Changing a variable that holds one (`.=`, `x=`, a `s///` that matches, a
+`tr///` that writes, `chop`, `substr`) leaves a plain string; a `chomp`
+that removes nothing, a `s///` that does not match and the counting form
+`tr/a//` leave it a regex object (as Perl).
 
 ### Perl forms (2026-12)
 
@@ -980,7 +983,11 @@ my array<array<int>> @grid = ([1, 2], [3]);
 my hash<str, array<str>> %groups = (a => ["x"]);
 ```
 
-`my $x` inside a call's arguments declares `$x` in the enclosing block.
+`my $x`, `my @a` or `my %h` inside an expression declares the variable in
+the enclosing block (in an `if`/`while` condition: for that statement):
+`chomp(my @lines = <$fh>);`, `while (my @row = next_row()) { ... }`. An
+array or hash assignment used as a value is the element count where one
+value is wanted and the elements in a list, as in Perl.
 `core::open($path, $mode)` (returns the handle) remains the Strada form.
 
 ### Default-target matching

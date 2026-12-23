@@ -304,7 +304,7 @@ To view Strada documentation, use the **stradadoc** command:
 stradadoc                  # List available topics
 stradadoc LANGUAGE         # Language guide
 stradadoc QUICK            # Quick reference
-stradadoc sys              # core:: namespace functions
+stradadoc core             # core:: namespace functions
 stradadoc math             # math:: namespace functions
 stradadoc OOP              # Object-oriented programming
 ```

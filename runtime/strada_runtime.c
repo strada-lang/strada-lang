@@ -27730,6 +27730,10 @@ StradaValue* strada_chomp_sv(StradaValue *ssv) {
     if (n > 0 && p[n - 1] == '\n') {
         n--;
         if (n > 0 && p[n - 1] == '\r') n--;
+    } else if (strada_sv_is_qr_object(ssv)) {
+        /* nothing removed: a regex object stays one (Perl) */
+        strada_incref(ssv);
+        return ssv;
     }
     return u8 ? strada_new_str_len_utf8(p, n) : strada_new_str_len(p, n);
 }
@@ -40708,6 +40712,23 @@ static unsigned char* tr_expand_bytes(const char *spec, unsigned char *stack_buf
     return buf;
 }
 
+/* Is sv a qr// object (a string blessed into Regexp)? */
+int strada_sv_is_qr_object(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_STR || !sv->meta) return 0;
+    const char *bp = sv->meta->blessed_package;
+    return bp && bp[0] == 'R' && strcmp(bp, "Regexp") == 0;
+}
+
+/* tr/// that rewrites a regex object in place leaves a plain string, also
+ * when no character changed (Perl). The counting form (empty replacement
+ * list, no /d) does not write and keeps the object. */
+static void tr_qr_to_plain(StradaValue *sv) {
+    if (!strada_sv_is_qr_object(sv)) return;
+    if (!sv->meta->blessed_immortal) strada_intern_release(sv->meta->blessed_package);
+    sv->meta->blessed_package = NULL;
+    sv->meta->blessed_immortal = 0;
+}
+
 StradaValue* strada_tr(StradaValue *sv, const char *search, const char *replace, const char *flags) {
     if (!sv || !search) return strada_new_int(0);
     if (!replace) replace = "";
@@ -40824,6 +40845,7 @@ StradaValue* strada_tr(StradaValue *sv, const char *search, const char *replace,
             strada_str_set_len_flags(sv, out_len,
                 (uint16_t)(strada_detect_ascii_flag(ures, out_len) | (res_utf8 ? STRADA_SVf_UTF8 : 0)));
             if (sv->meta) sv->meta->has_iv_override = 0;
+            if (replace[0] != '\0' || delete_flag) tr_qr_to_plain(sv);
         }
         free(ures);
         free(str);
@@ -40964,6 +40986,7 @@ StradaValue* strada_tr(StradaValue *sv, const char *search, const char *replace,
             (uint16_t)(strada_detect_ascii_flag(result, (size_t)out_idx)
                        | ((orig_utf8 && utf8_is_valid(result, (size_t)out_idx)) ? STRADA_SVf_UTF8 : 0)));
         if (sv->meta) sv->meta->has_iv_override = 0;
+        if (replace[0] != '\0' || delete_flag) tr_qr_to_plain(sv);
         free(result);
     } else {
         free(result);

@@ -1281,6 +1281,7 @@ StradaValue* strada_hex(StradaValue *sv);  /* Convert hex string to integer: hex
 StradaValue* strada_array_copy(StradaValue *src);  /* Deep copy array: new array with incref'd elements */
 char* strada_chomp(const char *str);
 StradaValue* strada_chomp_sv(StradaValue *ssv);
+int strada_sv_is_qr_object(StradaValue *sv);
 StradaValue* strada_chop_sv(StradaValue *ssv);
 char* strada_chop(const char *str);
 int strada_strcmp(const char *s1, const char *s2);
