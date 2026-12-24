@@ -894,8 +894,15 @@ valgrind. Each module's header comment lists its differences from Perl.
   with `core::pack("U*", ...)`.
 - **IO::Socket has its own read buffer** over `core::socket_recv`, because
   Perl's `getline` keeps the newline and `core::readline` drops it.
-  `read` / `sysread` / `recv` (which store into the caller's variable) are
-  replaced by `read_bytes(N)` / `read_some(N)`. TCP and Unix stream only.
+  `read` / `sysread` / `recv` take the buffer as a REFERENCE
+  (`$sock->read(\$buf, LEN [, OFFSET])`, since 2026-12-24): a method gets
+  copies of its arguments on both backends (`$_[0] = x` does not reach the
+  caller), so Perl's spelling would need a language change. Counts,
+  offsets (negative, past the end: "\0" padding), "Offset outside string"
+  and "Negative length" follow Perl 5.38
+  (`t/perl_modules_test/io_socket_read`); a buffer that is not a reference
+  throws. `read_bytes(N)` / `read_some(N)` return the data. UDP `recv`
+  returns "HOST:PORT" where Perl returns a packed address.
 - **Settings that Perl keeps in package variables** are set through
   functions (`Data::Dumper->Indent(1)`, `Text::Wrap::set_columns(60)`,
   `Term::ANSIColor::set_eachline("\n")`): `$Pkg::name` cannot be written

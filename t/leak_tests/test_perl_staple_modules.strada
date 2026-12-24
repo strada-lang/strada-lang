@@ -81,8 +81,13 @@ func main() int {
         my int $port = $server->sockport();
         my scalar $client = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2);
         my scalar $conn = $server->accept();
-        $client->print("line one\n", "line two\nrest");
+        $client->print("0123456789abcdef", "line one\n", "line two\nrest");
         $client->shutdown(1);
+        my scalar $rb = "seed";
+        my hash %rh = ();
+        $total = $total + $conn->read(\$rb, 4) + $conn->read(\$rb, 2, 9) + $conn->sysread(\$rh{"k"}, 3, -0) + length($rb) + length($rh{"k"});
+        $total = $total + (defined($conn->recv(\$rb, 7)) ? length($rb) : 100);
+        $total = $total + caught(fn () { $conn->read($rb, 1); }) + caught(fn () { $conn->sysread(\$rb, 1, -50); }) + caught(fn () { $conn->recv(\$rb, 1, 2); });
         my array @lines = $conn->getlines();
         $conn->printf("%d lines", scalar(@lines));
         $conn->close();

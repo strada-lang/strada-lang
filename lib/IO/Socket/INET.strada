@@ -41,8 +41,11 @@ extends IO::Socket;
 # client socket cannot be bound to a local address (LocalAddr or LocalPort
 # without Listen throws); ports are numbers, not service names; Proto
 # other than "tcp" and "udp", Type, Blocking and MultiHomed throw. UDP:
-# instead of recv(BUF, LEN) and send(MSG, FLAGS, TO) with a packed address
-# there are recv_from(LEN) and send_to(MSG, HOST, PORT); a UDP socket is
+# recv(\$buf, LEN) stores the next datagram (the buffer is a reference,
+# as for IO::Socket's read) and returns "HOST:PORT" of the sender where
+# Perl returns a packed address, undef on a timeout; instead of
+# send(MSG, FLAGS, TO) with a packed address there is
+# send_to(MSG, HOST, PORT); recv_from(LEN) returns the sender apart; a UDP socket is
 # bound to every local address (LocalAddr other than 0.0.0.0 throws);
 # Broadcast is not supported.
 
@@ -189,6 +192,27 @@ func recv_from(scalar $self, int $maxlen) array {
     $self->{"udp_port"} = int($got->{"port"});
     my array @r = ($got->{"data"}, "" . $got->{"ip"}, int($got->{"port"}));
     return @r;
+}
+
+# recv(\$buf, MAXLEN [, FLAGS]) - on a UDP socket: the next datagram into
+# the buffer; "HOST:PORT" of its sender, or undef on a timeout
+func recv(scalar $self, scalar $buf, int $len, scalar ...@rest) scalar {
+    if (!exists($self->{"udp"})) {
+        return IO::Socket::recv($self, $buf, $len, @rest);
+    }
+    my str $kind = ref($buf);
+    if ($kind ne "SCALAR" && $kind ne "REF") {
+        die("IO::Socket::recv: pass the buffer as a reference: recv(\\\$buf, LENGTH)");
+    }
+    if (scalar(@rest) > 0 && defined($rest[0]) && $rest[0] != 0) {
+        die("IO::Socket::recv: FLAGS other than 0 are not supported");
+    }
+    my array @got = IO::Socket::INET::recv_from($self, $len);
+    if (scalar(@got) == 0) {
+        return undef;
+    }
+    $$buf = $got[0];
+    return $got[1] . ":" . $got[2];
 }
 
 func new(scalar $class, scalar ...@args) scalar {

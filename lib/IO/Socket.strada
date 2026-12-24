@@ -30,9 +30,22 @@ version "1.0.0";
 #   timeout([SECONDS])   read or set the time accept() and the read
 #                        methods wait for input (undef or 0: for ever)
 #
-# Different from Perl, because a method cannot store into its caller's
-# variable here: instead of read(BUF, LEN), sysread(BUF, LEN) and
-# recv(BUF, LEN) there are
+# Reading into a buffer. A method cannot alias its caller's variable
+# here, so the buffer is passed as a REFERENCE; everything else is Perl's:
+#   read(\$buf, LEN [, OFFSET])     exactly LEN bytes (fewer only at end
+#                                   of input); the count, 0 at end of
+#                                   input, undef on a timeout
+#   sysread(\$buf, LEN [, OFFSET])  what is there, at most LEN bytes;
+#                                   same results
+#   recv(\$buf, LEN [, FLAGS])      like sysread without an offset; ""
+#                                   on success, undef on a timeout.
+#                                   FLAGS must be 0
+# With an OFFSET the data goes to that position of the buffer (negative:
+# from its end; a buffer shorter than OFFSET is padded with "\0" bytes)
+# and the buffer ends after the data. A first argument that is not a
+# reference to a scalar throws. sysread and recv take from this object's
+# read buffer first (Perl's go around its buffer).
+# The same reads as return values:
 #   read_bytes(N)        exactly N bytes (fewer only at end of input)
 #   read_some(N)         what is available, at most N bytes; "" at end
 # Both return undef on a timeout.
@@ -266,6 +279,89 @@ func read_some(scalar $self, int $n) scalar {
     my str $out = core::byte_substr($self->{"rbuf"}, 0, $take);
     $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $take, $have - $take);
     return $out;
+}
+
+# The buffer argument of read / sysread / recv: a reference to a scalar
+private func buf_ref(scalar $buf, str $what) void {
+    my str $kind = ref($buf);
+    if ($kind ne "SCALAR" && $kind ne "REF") {
+        die("IO::Socket::" . $what . ": pass the buffer as a reference: " . $what . "(\\\$buf, LENGTH)");
+    }
+}
+
+# Where the data goes: -1 replaces the buffer, else a byte position.
+# Checked before anything is read, as Perl does.
+private func buf_offset(scalar $buf, array @rest) int {
+    if (scalar(@rest) == 0 || !defined($rest[0])) {
+        return -1;
+    }
+    my int $off = int($rest[0]);
+    if ($off < 0) {
+        $off = core::byte_length(defined($$buf) ? "" . $$buf : "") + $off;
+        if ($off < 0) {
+            die("Offset outside string");
+        }
+    }
+    return $off;
+}
+
+private func buf_store(scalar $buf, str $data, int $off) void {
+    if ($off < 0) {
+        $$buf = $data;
+        return;
+    }
+    my str $cur = defined($$buf) ? "" . $$buf : "";
+    my int $len = core::byte_length($cur);
+    if ($off > $len) {
+        $cur = $cur . (core::byte(0) x ($off - $len));
+    } elsif ($off < $len) {
+        $cur = core::byte_substr($cur, 0, $off);
+    }
+    $$buf = $cur . $data;
+}
+
+func read(scalar $self, scalar $buf, int $len, scalar ...@rest) scalar {
+    IO::Socket::buf_ref($buf, "read");
+    if ($len < 0) {
+        die("Negative length");
+    }
+    my int $off = IO::Socket::buf_offset($buf, @rest);
+    my scalar $data = IO::Socket::read_bytes($self, $len);
+    if (!defined($data)) {
+        return undef;
+    }
+    IO::Socket::buf_store($buf, $data, $off);
+    return core::byte_length($data);
+}
+
+func sysread(scalar $self, scalar $buf, int $len, scalar ...@rest) scalar {
+    IO::Socket::buf_ref($buf, "sysread");
+    if ($len < 0) {
+        die("Negative length");
+    }
+    my int $off = IO::Socket::buf_offset($buf, @rest);
+    my scalar $data = IO::Socket::read_some($self, $len);
+    if (!defined($data)) {
+        return undef;
+    }
+    IO::Socket::buf_store($buf, $data, $off);
+    return core::byte_length($data);
+}
+
+func recv(scalar $self, scalar $buf, int $len, scalar ...@rest) scalar {
+    IO::Socket::buf_ref($buf, "recv");
+    if ($len < 0) {
+        die("Negative length");
+    }
+    if (scalar(@rest) > 0 && defined($rest[0]) && $rest[0] != 0) {
+        die("IO::Socket::recv: FLAGS other than 0 are not supported");
+    }
+    my scalar $data = IO::Socket::read_some($self, $len);
+    if (!defined($data)) {
+        return undef;
+    }
+    $$buf = $data;
+    return "";
 }
 
 func getc(scalar $self) scalar {

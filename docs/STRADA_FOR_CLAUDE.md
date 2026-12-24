@@ -1513,8 +1513,11 @@ use Logger;                               # a Strada module, not a Perl one
   Listen => N)`; `accept`, `print`, `printf`, `say`, `send`, `getline`
   (keeps the newline), `getlines`, `close`, `shutdown`, `peerhost`,
   `sockport`, `timeout`. A method cannot store into the caller's variable,
-  so in place of `read` / `sysread` / `recv` there are `read_bytes(N)` and
-  `read_some(N)`, which return the data. `new` returns undef on failure;
+  so `read` / `sysread` / `recv` take the buffer as a reference:
+  `$sock->read(\$buf, LEN [, OFFSET])` (exactly LEN bytes; returns the
+  count, 0 at end of input, undef on a timeout), `sysread` (what is there,
+  at most LEN), `recv(\$buf, LEN)`; passing `$buf` itself throws.
+  `read_bytes(N)` and `read_some(N)` return the data instead. `new` returns undef on failure;
   `IO::Socket::errstr()` has the reason.
 - **IO::Socket::INET with `Proto => "udp"`**: `new(Proto => "udp",
   LocalPort => P)` binds, `new(Proto => "udp", PeerAddr => H, PeerPort =>

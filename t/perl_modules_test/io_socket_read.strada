@@ -1,0 +1,53 @@
+# read / sysread / recv of IO::Socket into a buffer. The expected output is
+# Perl 5.38's, from a twin program that passes the buffer itself where this
+# one passes a reference to it.
+use IO::Socket::INET;
+func vis(scalar $s) str { if (!defined($s)) { return "undef"; } my str $t = "" . $s; $t =~ s/\0/\\0/g; return "[" . $t . "]"; }
+func pair(scalar $server, int $port, str $data) scalar {
+    my scalar $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp");
+    my scalar $a = $server->accept();
+    $c->print($data);
+    $c->close();
+    return $a;
+}
+func main() int {
+    my scalar $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5, Proto => "tcp");
+    my int $port = $server->sockport();
+    my $b;
+    my scalar $a = pair($server, $port, "0123456789abcdef");
+    say("read: " . vis($a->read(\$b, 4)) . vis($b));
+    say("read offset 2: " . vis($a->read(\$b, 4, 2)) . vis($b));
+    say("read offset -1: " . vis($a->read(\$b, 3, -1)) . vis($b));
+    say("read offset 12: " . vis($a->read(\$b, 2, 12)) . vis($b));
+    say("read rest: " . vis($a->read(\$b, 100)) . vis($b));
+    say("read at end: " . vis($a->read(\$b, 5)) . vis($b));
+    $b = "xyz";
+    say("read at end, offset 1: " . vis($a->read(\$b, 5, 1)) . vis($b));
+    my hash %h = ();
+    my array @l = ("keep");
+    $a = pair($server, $port, "hello world");
+    say("sysread: " . vis($a->sysread(\$b, 5)) . vis($b));
+    say("sysread offset 5: " . vis($a->sysread(\$b, 100, 5)) . vis($b));
+    say("sysread at end: " . vis($a->sysread(\$b, 10)) . vis($b));
+    $a = pair($server, $port, "into elements");
+    say("element: " . vis($a->read(\$h{"k"}, 4)) . vis($h{"k"}) . " " . vis($a->read(\$l[2], 3)) . vis($l[2]) . " " . scalar(@l) . vis($l[1]));
+    $b = "ab";
+    my str $err = "none";
+    try { $a->read(\$b, 1, -5); } catch ($e) { $err = "" . $e; }
+    say("offset before the start: " . ($err =~ /^Offset outside string/ ? "died" : $err) . vis($b));
+    $err = "none";
+    try { $a->read(\$b, -1); } catch ($e) { $err = "" . $e; }
+    say("negative length: " . ($err =~ /^Negative length/ ? "died" : $err) . vis($b));
+    say("still there: " . vis($a->read(\$b, 100)) . vis($b));
+    $a = pair($server, $port, "stream recv");
+    say("recv: " . (defined($a->recv(\$b, 6)) ? "defined" : "undef") . vis($b));
+    say("recv rest: " . (defined($a->recv(\$b, 100)) ? "defined" : "undef") . vis($b));
+    say("recv at end: " . (defined($a->recv(\$b, 100)) ? "defined" : "undef") . vis($b));
+    my scalar $u = IO::Socket::INET->new(Proto => "udp", LocalPort => 0);
+    my scalar $c = IO::Socket::INET->new(Proto => "udp", PeerAddr => "127.0.0.1", PeerPort => $u->sockport());
+    $c->send("ping");
+    say("udp recv: " . (defined($u->recv(\$b, 1500)) ? "defined" : "undef") . vis($b));
+    $u->send("pong, cut short");
+    say("udp answer: " . (defined($c->recv(\$b, 4)) ? "defined" : "undef") . vis($b));
+    return 0;
+}
