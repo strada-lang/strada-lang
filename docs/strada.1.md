@@ -377,7 +377,7 @@ man stradac
 
 ## SEE ALSO
 
-**stradac**(1), **strada-jit**(1), **strada-proftext**(1), **strada-profhtml**(1), **stradadoc**(1), **gcc**(1), **gdb**(1)
+**stradac**(1), **strada-jit**(1), **strada-fmt**(1), **strada-lint**(1), **strada-lsp**(1), **strada-proftext**(1), **strada-profhtml**(1), **stradadoc**(1), **gcc**(1), **gdb**(1)
 
 ## AUTHOR
 

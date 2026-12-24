@@ -1553,6 +1553,15 @@ use Logger;                               # a Strada module, not a Perl one
   `is_debug()`; destinations `file`, `to => "stderr"|"stdout"`, `handle`,
   `sink => fn (str $line, str $level, str $message) {...}`; `json => 1`.
 
+**Tools.** `strada-fmt -w FILE...` reformats source (white space only;
+`--check` exits 1 when a file would change). `strada-lint FILE...` prints
+`FILE:LINE:COL: SEVERITY: MESSAGE [RULE]` for the compiler's diagnostics and
+its own rules, and exits 1 when it found something; run it on code you
+wrote before calling it done. Its most useful rule for code translated
+from Perl: `"$name"` in a string is literal text (write `"${name}"`).
+`# lint: ignore RULE` at the end of a line drops a finding. `strada-lsp`
+is a language server for editors. All three come from `make tools`.
+
 **Parallel::Fork** runs functions in child processes, which is how to use
 several CPU cores (threads take turns under a global lock):
 

@@ -180,7 +180,7 @@ This installs `stradac`, `strada` (plus its `strada-driver` binary) and the tool
 | `make lib-ssl` | Build SSL library as `.o`. |
 | `make lib-readline` | Build readline library as `.o`. |
 | `make interpreter` | Build the bytecode VM interpreter (`strada-interp`). Opt-in — `strada --repl` and `strada --script` go through `strada-jit` instead by default. |
-| `make tools` | Build tools (stradadoc, strada-soinfo, strada-proftext, strada-profhtml, strada-jit, etc.) |
+| `make tools` | Build tools (stradadoc, strada-soinfo, strada-proftext, strada-profhtml, strada-jit, strada-fmt, strada-lint, strada-lsp, etc.) |
 | `make run PROG=name` | Compile and run `examples/name.strada` |
 | `make test` | Run runtime tests |
 | `make test-selfhost` | Verify compiler can compile itself |

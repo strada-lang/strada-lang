@@ -4309,3 +4309,74 @@ format and the measurements. Code map:
   `iface_rec` set and the output buffer swapped, and undoes the C string
   escaping with `c_str_unescape`.
 
+## Array assignment as a value, regex objects in place, VM patterns (2026-12-23)
+
+- **`@a = LIST` / `%h = LIST` as a value** is rewritten by the AST
+  constructors, so both backends share it. `ast_cont_assign_sigil` says a
+  node is such an assignment (NODE_ASSIGN, op `=`, target a NODE_VARIABLE
+  with sigil `@` or `%`). Scalar positions (`ast_regex_truth`,
+  `ast_num_operand`, `ast_scalar_ctx_value`) wrap it in `scalar(...)`;
+  list positions (`ast_add_arg`, except for `scalar`, and
+  `ast_add_array_elem`) replace it with
+  `@{ do { @a = LIST; \@a; } }` (NODE_DEREF_SCALAR over NODE_DO_EXPR).
+  `my @a` / `my %h` in an expression (the MY branch of `parse_primary`)
+  yields the variable node, and the assignment that follows is this case.
+- **Compiled `@m = REGEX_MATCH`**: `analyze_expression` sets `list_ctx` on
+  the match when the target is an array variable (the declaration path
+  already did), which makes codegen emit `strada_regex_list`.
+- **Regex objects changed in place**: `strada_tr` calls `tr_qr_to_plain`
+  after an in-place rewrite unless the operation only counts (empty
+  replacement list and no `/d`); `strada_chomp_sv` returns the same value
+  (one more reference) when nothing was removed from a regex object; the
+  VM's `OP_CHOMP` and `BUILTIN_REGEX_SUBST` (no match) push the operand
+  itself for a `VM_STR_REGEX` string.
+- **VM run-time patterns**: `vm_jit_h_regex` handles pattern index 0xFFFF
+  when the popped value is a `VM_OBJ_STR` (stack: subject, pattern; result
+  replaces the subject, `stack_top` drops by one). `regex_cache_get` has a
+  per-thread 8-slot table `rx_ptr_hint` keyed by the pattern text's
+  address; a slot is valid only for the same cache block, and the entry's
+  text, length and options are compared before it is used.
+
+## Dependencies, interface stamps, the leaf fast path (2026-12-24)
+
+- **Included files.** `lex_pp_include` pushes each file's real path onto
+  `$lexer->{"pp_incs"}` and appends the nested lexer's list; the EOF token
+  carries the list. `note_token_includes` (Parser.strada) is called for
+  the root token list in `parse_program` and for each module's in
+  `load_module`; it appends `#inc PATH` to `$program->{"dep_files"}` and
+  returns the list, kept as `inc_own` (root program, module sub-program,
+  and `incs` in the module's interface record). `gen_export_body` writes
+  `inc:PATH` lines; `parse_export_metadata_f` collects them (`inc_deps`)
+  and `do_import_object_meta` appends `#oinc OBJECT<tab>PATH`.
+- **How a module was resolved.** `resolve_use_module` appends `#obj
+  OBJECT<tab>SOURCE` when it takes a sibling or cached object. Lines of
+  `dep_files` are therefore: a module source path, `#inc`, `#oinc`,
+  `#obj`, and `#hold` in front (Main.strada). Readers: the driver's
+  `write_deps_file` and `warm_module_cache` (which skips anything that is
+  not a file), and `iface_dep_lines` (which must not `next` before it
+  advances its index: that was an endless loop).
+- **Stamps.** `write_iface_stamp` (driver) reads the object's
+  `.strada_meta` with `strada_read_meta_section` and rewrites
+  `OBJECT.ifstamp` only when the text differs. With `--deps-interfaces`,
+  `write_deps_file` maps each `#obj` source to its stamp when the stamp
+  file exists and drops the `#oinc` lines of those objects (compared by
+  real path). No rule connects a stamp to its object; see CLAUDE.md for
+  why and for the pass loop.
+- **Leaf fast path.** `ast_leaf_plain($n, $type)`: a leaf node type with
+  neither `rx_elems` nor `args`. Used in `hold_calls` (memo set, then
+  return), `hold_mark` and `hold_lw_collect` (return BEFORE the
+  in-progress flag is set: both clear it on the way out), and
+  `ast_has_expr_stmt_block`.
+- **Tools.** `Strada::Source::scan` returns `[kind, text, line]` triples
+  whose texts join to the input. Regex-or-division is decided from the
+  previous code token (`regex_may_start`); a quote-like word (`q qq qw qr
+  m s tr y`) is not one after `->`, `::`, `func` / `fn`, a variable or
+  number, or before `=>`; `/*` is always a comment; a heredoc's body is
+  one token after the newline of the line that names it.
+  `Strada::Format::format` walks lines of tokens with a stack of open
+  brackets (`[char, line opened, is statement block]`) and an `in_stmt`
+  flag; a brace is a statement block unless the token before it says
+  expression (a variable, `=`, `(`, `,`, `=>`, `->`, ...), with `case` /
+  `default` forcing a block. `Strada::Lint::check` walks the code tokens
+  once with a stack of open brackets that carries the "dead after return"
+  state and the literal keys seen.

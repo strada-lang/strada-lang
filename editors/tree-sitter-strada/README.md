@@ -64,6 +64,18 @@ source = { path = "/path/to/strada-lang/editors/tree-sitter-strada" }
 Then `hx --grammar build`, and copy `queries/` to
 `~/.config/helix/runtime/queries/strada/`.
 
+## What the grammar covers
+
+Besides the core language: heredocs, POD and `__C__` blocks (external
+scanner), `qr//` regex objects, element types (`array<hash<str, int>>`),
+qualified variables (`$Pkg::name`), spread items in lists, list operators
+with or without parentheses (`push @a, 1;`, `say STDERR "x";`: node
+`list_operator_call`), the low-precedence words `and` / `or` / `xor` /
+`not`, and `my $x` / `my @a` / `my %h` inside an expression.
+
+Not covered: named unary operators without parentheses (`keys %h`,
+`uc "x"`, `close $fh`); such a line parses with an error node.
+
 ## Development
 
 ```sh

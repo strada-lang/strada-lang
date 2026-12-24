@@ -868,7 +868,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@# Build and install man pages
 	@echo "Installing man pages..."
 	@if [ -x tools/strada-md2man ]; then \
-	    for manmd in docs/stradac.1.md docs/strada.1.md; do \
+	    for manmd in docs/stradac.1.md docs/strada.1.md docs/strada-fmt.1.md docs/strada-lint.1.md docs/strada-lsp.1.md; do \
 	        if [ -f "$$manmd" ]; then \
 	            name=$$(basename "$$manmd" .1.md); \
 	            echo "  Generating $$name.1..."; \

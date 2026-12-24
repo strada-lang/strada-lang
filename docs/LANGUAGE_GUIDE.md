@@ -3085,6 +3085,70 @@ func main() int {
 
 ## Packages and Modules
 
+### Network and markup modules
+
+These are written in Strada and need no build step. Each file's header
+comment is its full reference.
+
+```strada
+use IO::Socket::INET;                     # TCP, and UDP with Proto => "udp"
+my $u = IO::Socket::INET->new(Proto => "udp", LocalPort => 5353);
+my ($data, $host, $port) = $u->recv_from(1500);
+$u->send("reply");                        # to the sender of that datagram
+$u->send_to("hello", "127.0.0.1", 9000);
+
+use IO::Select;                           # wait on several handles
+my $sel = IO::Select->new($server, $client);
+foreach my $h ($sel->can_read(2.5)) { ... }
+
+use HTTP::Server;                         # a small single-process HTTP/1.1 server
+my $srv = HTTP::Server->new(Port => 8080);
+$srv->get("/user/:id", func ($req, $res) { $res->text("id " . $req->param("id")); });
+$srv->post("/echo", func ($req, $res) { $res->status(201)->body($req->body()); });
+$srv->static("/files", "./public");
+$srv->websocket("/chat", { message => func ($ws, $data, $binary) { $ws->send("echo: " . $data); } });
+$srv->run();
+
+use WebSocket;                            # a WebSocket client (ws:// only)
+my $ws = WebSocket::Client::connect("ws://127.0.0.1:8080/chat");
+$ws->send("hello");
+my $msg = $ws->recv(5);                   # { type => "text", data => "..." } or undef
+
+use XML;                                  # dies with line and column on malformed XML
+my $doc = XML::parse($text);
+foreach my $book ($doc->find("book")) { say($book->attr("id") . " " . $book->first("title")->text()); }
+my @titles = $doc->select("book[lang=en] > title");
+say($doc->to_string("  "));
+
+use HTML;                                 # never fails; the same node methods
+my $page = HTML::parse($html);
+foreach my $a ($page->select("a[href]")) { say($a->attr("href")); }
+```
+
+`HTTP::Server` runs one handler at a time and has no TLS (put a proxy in
+front, or use Cannoli). `XML::parse` expands no entity it did not define
+itself, so untrusted documents cannot make it read files or grow without
+bound.
+
+### Formatter, linter, language server
+
+`make tools` builds three programs next to `stradadoc`:
+
+```bash
+strada-fmt -w src/*.strada        # reformat in place (white space only)
+strada-fmt --check src/*.strada   # list files that would change; exit 1 if any
+strada-lint src/app.strada        # FILE:LINE:COL: SEVERITY: MESSAGE [RULE]; exit 1 on findings
+strada-lint --list-rules
+strada-lsp                        # a language server on stdin/stdout, started by the editor
+```
+
+`strada-lint` reports the compiler's errors and warnings together with its
+own rules: `"$name"` in a string (literal text in Strada; write
+`"${name}"`), `@a[0]`, `==` against a string, `if ($x = 5)`, an empty
+`catch`, code after `return`, `-f $dir . "/x"` (tests `$dir` only). A
+finding is dropped with `# lint: ignore` at the end of its line. Editor
+setup for `strada-lsp` is in `editors/README.md`.
+
 ### Declaring a Package
 
 ```strada
