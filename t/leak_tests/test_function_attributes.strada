@@ -1,0 +1,59 @@
+# EXPECT: Base::plain=[A] Kid::x=[ActionRegex('king/(.*)/snake')][Index] Kid::y=[Path('it\'s "q" \d+ (x)')] Kid::z=[Index] main::m=[Index] | 2 x3 2 14 CODE
+# Function attributes: `func name(PARAMS) TYPE :Name :Other(ARGUMENT) { }`.
+# Before main runs, each attributed function's package is asked through
+# PKG->MODIFY_CODE_ATTRIBUTES(NAME, CODEREF, ATTRIBUTE...), found by
+# inheritance; the argument text arrives as written. A ternary whose else
+# branch is a call written `:f(4)` is still a ternary.
+package Base;
+our hash %flags;
+our scalar $kept;
+
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    my array @unknown = ();
+    foreach my $a (@attrs) {
+        if ($a eq "Index" || $a eq "A" || $a =~ /^(Path|ActionRegex)\(/) {
+            my str $k = $pack . "::" . $name;
+            $flags{$k} = ($flags{$k} // "") . "[" . $a . "]";
+            if ($name eq "x") { $kept = $ref; }
+        } else {
+            push(@unknown, $a);
+        }
+    }
+    return @unknown;
+}
+
+func plain(scalar $self) int :A { return 1; }
+func untouched(scalar $self) int { return 1; }
+
+func report() str {
+    my array @out = ();
+    foreach my $k (sort(keys(%flags))) { push(@out, $k . "=" . $flags{$k}); }
+    return join(" ", @out);
+}
+
+package Kid;
+extends Base;
+
+func x(scalar $self, int $n = 3) str :ActionRegex('king/(.*)/snake') :Index
+{
+    return "x" . $n;
+}
+func y :Path('it\'s "q" \d+ (x)') { return scalar(@_); }
+private func z() :Index { return 1; }
+
+package main;
+
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    return Base::MODIFY_CODE_ATTRIBUTES($pack, $name, $ref, @attrs);
+}
+
+func m(int $n) int :Index { return $n * 2; }
+func twice(int $n) int { return $n * 2; }
+
+func main() int {
+    my int $c = 1;
+    my int $v = $c ? 2 :twice(4);
+    my scalar $f = \&m;
+    say(Base::report() . " | " . $v . " " . $Base::kept->(undef, 3) . " " . Kid::y(1, 2) . " " . $f->(7) . " " . ref($Base::kept));
+    return 0;
+}

@@ -1221,6 +1221,163 @@ Features: `has ro|rw`, `extends`, `with` (roles), `before`/`after`/`around` hook
 
 `(required)` is enforced by the generated constructor (it throws "Missing required attribute ..."); a call that omits one is not inlined (`inline_ctor_missing_required`). An attribute with a builder gets an accessor that calls the builder on first read while unset and stores the result; such accessors are never inlined as plain hash reads. Named arguments may be written `Pkg::new(name => "x")`: in call arguments the fat comma is a comma (`ast_add_arg` spreads the pair the expression parser builds for `=>`).
 
+### Function attributes (2026-12-24, the user's request, for porting Drogo)
+
+`func name(PARAMS) TYPE :Name :Other(ARGUMENT) { }` (after the name for a
+no-parens function). Before `main`, in source order, each attributed
+function's package gets
+`PKG->MODIFY_CODE_ATTRIBUTES(NAME, \&PKG::NAME, "Name", "Other(ARGUMENT)")`,
+found by inheritance; the list it returns is the attributes it does not
+know, which is a fatal "Invalid CODE attribute(s): ..." naming the
+function, as is a package with no such method. The handler gets the name
+as well as the reference (Perl gives only the reference). ARGUMENT is raw
+text. In package main the handler is called as a function.
+- **A front-end rewrite**, so both backends have it; the VM did not
+  change, and the code generator and runtime only for module objects
+  (below). Lexer: after `:` and a word character,
+  `lex_try_attr` looks for `NAME(balanced text on one line)` followed by
+  `{` or the `:` of another attribute, and makes one `ATTR` token whose
+  value is the text as written. The check of what follows is what keeps
+  `C ? X :f(1)` a ternary. A plain `:Name` is the tokens COLON IDENT.
+  Parser: `parse_func_attrs` (called from `parse_function`) stores the
+  texts in `$fn->{"attrs"}`; `attr_begin_block` writes the handler call as
+  Strada source, parses it with a sub-parser and returns a BEGIN block
+  (flagged `attr_block`), which the two function loops (`parse_program`,
+  `load_module`) add right after the function. So attributes run where a
+  `BEGIN` block written after the function would, interleaved with the
+  program's own BEGIN blocks.
+- **Zero impact without attributes**: no token, AST node or generated line
+  differs. Checked by compiling 756 files (benchmarks, examples, lib,
+  tools, the bug-fix and VM tests) with the compiler before and after:
+  the C is byte-identical.
+- **Units loaded next to other objects defer** (`attr_defer_mode`,
+  CodeGenStmt.strada). A module object runs its start-up in its own
+  constructor, and constructors run in link order: the object that holds
+  the handler's data may not be initialized yet, and what the handler
+  stored was lost without a message (measured: `our hash %flags = ();` in
+  the handler's module, the attributed module's object linked first). So
+  a unit without `main()` that is a module object (`-M`), or that links
+  objects or archives, does not call its attribute blocks from the
+  constructor: it emits `static void __strada_attr_apply(void)` (the
+  calls of those `__begin_N`) and `strada_attr_defer(__strada_attr_apply)`,
+  and its metadata carries `attrd:1` (`gen_export_attrd`; a library that
+  links such a unit passes the line on; for an interface, whenever the
+  module has an attributed function). The runtime keeps the handed-in
+  functions and `strada_attr_run_pending()` runs them in order: emitted
+  at the start of `main()` (after the program's own file-level data,
+  before its BEGIN blocks) when a linked unit has `attrd:1`
+  (`hold_state->{"attrd"}`, set in `note_artifact_hold`), emitted in an
+  `import_lib` loader for a library with `attrd:1`, and called by
+  `strada_dl_open` / `strada_dlopen` after a successful load when
+  something is pending. A program with `main()` and a library built only
+  from source run the blocks in place. Consequences: in object builds
+  attributes are applied after every BEGIN block of the deferring units;
+  a shared library that defers needs a host with this runtime (undefined
+  `strada_attr_defer` otherwise: the load fails, it does not misbehave);
+  a C host that loads one with its own `dlopen` must call
+  `strada_attr_run_pending()`. The compiler's own `strada_dl_open_raw`
+  (metadata of a library without the section) does not run them.
+- **Runtime**: `strada_attr_defer`, `strada_attr_run_pending` (a list of
+  function pointers; one compare after a library load). Nothing else.
+- **Units without attributes are unchanged**: the C of 95 library modules
+  and all 48 evilcrm modules built with `-M`, and of 444 programs, is
+  byte-identical to the previous compiler's.
+- **A static library built over module objects keeps them** (found here,
+  older than attributes). `--static-lib` with prebuilt sibling objects
+  bundles them as archive members, and the linker takes a member only
+  when something refers to a symbol it defines: a module the library
+  reached through `use` alone (a plugin registering itself in a BEGIN
+  block, a class reached by method dispatch, attributed functions) was
+  not in the program at all. The driver now passes `--archive-unit` to
+  stradac for `--static-lib`; the unit then refers to one function of
+  every object it links (`gen_archive_keep`, CodeGenStmt.strada: an
+  `extern char` with an asm label per object, in a `used` array, so no
+  prototype can clash; the name is the first `func:` line of the object's
+  metadata, `keep_sym`). An object without any exported function is not
+  kept. Test: `t/separate_compile_test/run.sh` T38.
+- Perl's position (after the name, before the parameters) is a parse
+  error that says where attributes go: `:Index (scalar $x)` cannot be told
+  from an argument without making white space significant.
+- Editors: tree-sitter `function_attribute` / `attribute_argument`, Vim
+  `stradaFuncAttr`, Emacs font-lock. `strada-fmt` and `strada-lint` needed
+  nothing.
+- **`\&f` applies f's default parameter values** (found here, older
+  than attributes). Compiled code made the reference straight to f's C
+  function, so a call with fewer arguments left the missing parameters
+  undef; the VM applied the defaults. Semantic
+  (`sem_funcref_with_defaults`) now turns `\&f`, when f has a parameter
+  with a default, into the closure
+  `func (...@a) { return f(...@a); }` (a spread call fills the parameters
+  and their defaults), with extra arguments cut off first, as every call
+  through a code reference drops them. A function without defaults keeps
+  the direct reference and its direct-call paths. Cost: a call through
+  such a reference packs its arguments into a list. Test:
+  `t/bugfix_tests/funcref_applies_defaults.strada`. Bootstrap trap met:
+  `delete($ref->{$key})` does not compile in the frozen bootstrap (it
+  segfaults in code generation); only `delete($hash{$key})` is used in
+  compiler source.
+- Tests: `t/bugfix_tests/function_attributes.strada`,
+  `function_attribute_unknown.strada`,
+  `function_attribute_no_handler.strada`,
+  `function_attribute_before_params.strada`,
+  `t/func_attrs_test/run.sh` (28 checks: handler inherited across
+  modules, compiled and VM; a `--shared` library from source; module
+  objects linked in either order, at `-O2`, inside a shared library loaded
+  with `import_lib` and with `core::dl_open`, `import_object`, behind
+  another module's object, compiled by tcc, made by the module cache; an
+  unknown attribute in an object; static libraries from source and over
+  objects; pages that get the handler through `use` alone). Also run on a
+  scratch copy of the Drogo port with its test apps converted: its unit
+  tests and its Cannoli / HTTP::Server integration test pass.
+
+
+### `use` calls import where it is written (2026-12-24, the user's decision)
+
+`use Mod LIST;` calls `Mod::import(PACKAGE, LIST)`: PACKAGE is the package
+the `use` line is in, every `use` makes its own call, and the call runs in
+order with the BEGIN blocks and attributes of the file, in a program, a
+shared library and a module object, on both backends. What it was: one
+call per module (the first `use`), with the MODULE's name as the first
+argument, from the start of `main()` only, so never in a library, and
+after every attribute had been applied. A framework could not make its
+users subclasses from `use` alone, which is what Drogo's
+`use Drogo::Dispatch (...)` does in Perl.
+- **Front end only** (Parser.strada). The four places that found a
+  module's import function (`load_module`, `do_import_lib_at`,
+  `do_import_object_meta`, `do_import_archive_at`) call `use_note_import`,
+  which records the call name and the argument limit in
+  `$program->{"hold_state"}->{"imp"}` (shared by the parsers of a
+  compile). `parse_use` (also on the "already loaded" path) and the three
+  `import_*` statements call `use_import_block`, which adds a BEGIN block
+  `{ Mod::import("" . 'PKG', ...); }` flagged `attr_block`: in a unit that
+  defers its attributes the import calls are deferred with them, in order.
+  `import_calls` stays empty, so the old emission in `main()` and the VM's
+  `__import_calls` chunk no longer do anything.
+- **Lists.** `use Mod (LIST);`: the tokens between the parentheses are
+  kept and spliced into the call's argument list, so they are ordinary
+  expressions (`mapping => { a => "X" }`). `use Mod qw(a b);` passes the
+  words (and registers the function imports, as before). `use Mod ();`
+  calls nothing. An import with a fixed parameter list gets at most that
+  many arguments (one that takes the package only gets no list).
+- **Begin blocks carry `imod`** (set where a module's blocks are
+  transferred), which the interface form of `attrd:1` reads.
+- Programs without an import function are unchanged (byte-identical C).
+  The repository had one import function (a test helper); cannoli,
+  evilcrm, smacs, bzmysqlproxy, sysync-strada and bz-strada have none.
+- The tree-sitter grammar takes `use Mod (LIST);`.
+- Tests: `t/bugfix_tests/use_import_per_package.strada`,
+  `vm_use_calls_import.strada` (expectation changed: the package is
+  `main`), `t/func_attrs_test/run.sh` ("use alone" cases).
+
+### Closures inside BEGIN and END blocks (2026-12-24)
+
+Compiled code declared the closure's C function and never emitted its
+body: anonymous-function bodies were written out before BEGIN and END
+blocks were generated, so `BEGIN { $f = func (...) { ... }; }` did not
+link ("undefined reference to __anon_func_0"). `gen_program` now emits
+what the blocks added (`anon_emitted_len`, CodeGenStmt.strada). Test:
+`t/bugfix_tests/closure_in_begin_block.strada`.
+
 ### Dynamic Method Dispatch
 
 ```strada
@@ -1324,7 +1481,7 @@ MyLib::function(args);        # Namespace call syntax
 - `use Module` - compile-time source inclusion
 - `import_lib` - runtime dlopen, reads metadata from `__strada_export_info()`
 - `version "1.0.0";` - Module versioning
-- `func import(str $pkg, array @list) void` - Auto-called on load
+- `func import(str $pkg, array @list) void` - called for every `use Mod LIST;` with the using package (see "`use` calls import where it is written")
 
 ### Guarded Cross-.so Devirtualization (import_lib, 2026-06)
 

@@ -1864,6 +1864,72 @@ func lex_is_ident_char(int $code) int {
 # sb_append) and re-probed the lexer hash per character. Identifiers
 # contain no newlines, so line is unchanged and column moves by the
 # consumed count.
+# Function attributes. The lexer is just past a ':' and at a word
+# character. When what follows is NAME(ARGUMENT) on one line (parentheses
+# balanced, quoted parts skipped) and the next thing after it is '{' or
+# the ':' of another attribute, the text NAME(ARGUMENT) is consumed and
+# returned; otherwise nothing is consumed and "" is returned. The check of
+# what follows is what keeps `C ? X :f(1)` a ternary: no expression can
+# be followed by '{' or ':' there.
+func lex_try_attr(scalar $lexer) str {
+    my scalar $at_source = $lexer->{"source"};
+    my int $at_len = $lexer->{"length"};
+    my int $at_start = $lexer->{"pos"};
+    my int $at_pos = $at_start;
+    my int $at_c = char_at($at_source, $at_pos);
+    if ($at_c >= '0' && $at_c <= '9') { return ""; }
+    while ($at_pos < $at_len && lex_is_ident_char(char_at($at_source, $at_pos)) == 1) {
+        $at_pos = $at_pos + 1;
+    }
+    if ($at_pos >= $at_len || char_at($at_source, $at_pos) != '(') { return ""; }
+    my int $at_depth = 0;
+    my int $at_quote = 0;
+    my int $at_done = 0;
+    while ($at_pos < $at_len) {
+        $at_c = char_at($at_source, $at_pos);
+        if ($at_c == '\n') { return ""; }
+        if ($at_quote != 0) {
+            if ($at_c == '\\') {
+                $at_pos = $at_pos + 2;
+                next;
+            }
+            if ($at_c == $at_quote) { $at_quote = 0; }
+            $at_pos = $at_pos + 1;
+            next;
+        }
+        if ($at_c == '\'' || $at_c == '"') {
+            $at_quote = $at_c;
+        } elsif ($at_c == '(') {
+            $at_depth = $at_depth + 1;
+        } elsif ($at_c == ')') {
+            $at_depth = $at_depth - 1;
+            if ($at_depth == 0) {
+                $at_pos = $at_pos + 1;
+                $at_done = 1;
+                last;
+            }
+        }
+        $at_pos = $at_pos + 1;
+    }
+    if ($at_done == 0) { return ""; }
+    my int $at_look = $at_pos;
+    while ($at_look < $at_len) {
+        $at_c = char_at($at_source, $at_look);
+        if ($at_c == ' ' || $at_c == '\t' || $at_c == '\n' || $at_c == '\r') {
+            $at_look = $at_look + 1;
+        } else {
+            last;
+        }
+    }
+    if ($at_look >= $at_len) { return ""; }
+    $at_c = char_at($at_source, $at_look);
+    if ($at_c != '{' && $at_c != ':') { return ""; }
+    if ($at_c == ':' && $at_look + 1 < $at_len && char_at($at_source, $at_look + 1) == ':') { return ""; }
+    $lexer->{"column"} = $lexer->{"column"} + ($at_pos - $at_start);
+    $lexer->{"pos"} = $at_pos;
+    return substr_bytes($at_source, $at_start, $at_pos - $at_start);
+}
+
 func lex_read_identifier(scalar $lexer) str {
     my scalar $id_source = $lexer->{"source"};
     my int $id_pos = $lexer->{"pos"};
@@ -4950,7 +5016,19 @@ func lex_next_token(scalar $lexer) scalar {
     if ($code == ']') { $token{"type"} = "RBRACKET"; return \%token; }
     if ($code == ';') { $token{"type"} = "SEMI"; $lexer->{"expect_regex"} = 1; return \%token; }
     if ($code == ',') { $token{"type"} = "COMMA"; $lexer->{"expect_regex"} = 1; return \%token; }
-    if ($code == ':') { $token{"type"} = "COLON"; $lexer->{"expect_regex"} = 1; return \%token; }
+    if ($code == ':') {
+        # `:Name(ARGUMENT)` in front of a function body (or of another
+        # attribute) is one ATTR token whose value is the text as written
+        if (lex_is_ident_char(lex_current_code($lexer)) == 1) {
+            my str $attr_text = lex_try_attr($lexer);
+            if (length($attr_text) > 0) {
+                $token{"type"} = "ATTR";
+                $token{"value"} = $attr_text;
+                return \%token;
+            }
+        }
+        $token{"type"} = "COLON"; $lexer->{"expect_regex"} = 1; return \%token;
+    }
     if ($code == '$') {
         # `$#name` / `$#{expr}` / `$#$ref`: the last index of an array (Perl).
         # The `#` must not start a comment here.

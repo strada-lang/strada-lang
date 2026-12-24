@@ -1,0 +1,6 @@
+# COMPILE-ERROR: a parameter list goes before the attributes
+# VM-COMPILE-ERROR: a parameter list goes before the attributes
+# Attributes are written after the parameter list and return type. Perl's
+# position (after the name) would make `:Index (scalar $x)` ambiguous.
+func a :Index (scalar $x) { return 1; }
+func main() int { return 0; }

@@ -1,0 +1,27 @@
+# EXPECT: x3dq x7dq x7z x3dq 5 1: 5:6,7 5 v4 v9 CODE
+# A code reference to a named function (`\&f`) called with fewer arguments
+# applies f's default parameter values, as a direct call and the VM do.
+# Compiled code left the missing parameters undef: the reference went
+# straight to f's C function. More arguments than parameters are dropped,
+# as through any code reference.
+package P;
+our str $log = "";
+func x(scalar $self, int $n = 3, str $s = "d" . "q") str { return "x" . $n . $s; }
+func v(int $n = 4) void { $log = $log . " v" . $n; }
+
+package main;
+
+func plain(int $a, int $b) int { return $a + $b; }
+func many(int $a = 1, ...@rest) str { return $a . ":" . join(",", @rest); }
+
+func main() int {
+    my scalar $f = \&P::x;
+    my scalar $g = \&plain;
+    my scalar $h = \&many;
+    my scalar $w = \&P::v;
+    $w->();
+    $w->(9);
+    say($f->(undef) . " " . $f->(undef, 7) . " " . $f->(undef, 7, "z") . " " . P::x(undef) . " " . $g->(2, 3)
+        . " " . $h->() . " " . $h->(5, 6, 7) . " " . plain(2, 3) . $P::log . " " . ref($f));
+    return 0;
+}

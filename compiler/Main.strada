@@ -481,6 +481,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
         $ast->{"hold_operands"} = $gil_cfg->{"hold"} + 0;
         # Other runtime settings fixed at build time (main() applies them).
         $ast->{"rt_no_gc"} = $gil_cfg->{"no_gc"} + 0;
+        $ast->{"archive_unit"} = $gil_cfg->{"archive_unit"} + 0;
         $ast->{"rt_no_pool"} = $gil_cfg->{"no_pool"} + 0;
         $ast->{"rt_debug_bless"} = $gil_cfg->{"debug_bless"} + 0;
         $ast->{"rt_exit_wait_ms"} = $gil_cfg->{"exit_wait_ms"} + 0;
@@ -714,6 +715,9 @@ func main() int {
             $gil_cfg{"hold"} = 1;
         } elsif ($arg eq "--no-hold-operands") {
             $gil_cfg{"hold"} = 2;
+        } elsif ($arg eq "--archive-unit") {
+            # the unit goes into a static library (the driver's --static-lib)
+            $gil_cfg{"archive_unit"} = 1;
         } elsif ($arg eq "--no-gc") {
             $gil_cfg{"no_gc"} = 1;
         } elsif ($arg eq "--no-pool") {

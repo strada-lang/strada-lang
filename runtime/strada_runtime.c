@@ -20467,8 +20467,48 @@ int  strada_arena_active(void) { return 0; }
 
 /* ===== FFI - FOREIGN FUNCTION INTERFACE ===== */
 
+/* Function attributes of units loaded next to other objects. Such a unit
+ * (a module object, or a library that links objects) cannot apply its
+ * attributes from its own constructor: the handler may live in an object
+ * whose constructor has not run yet. It hands the step to
+ * strada_attr_defer, and strada_attr_run_pending runs what was handed in,
+ * in that order, once everything is loaded: generated code calls it at
+ * the start of main() of a program that links such a unit, and the
+ * functions below call it after loading a shared library. A C program
+ * that loads a Strada library by itself calls it after dlopen(). Nothing
+ * is pending in a program without such units, and the call is one
+ * compare. */
+static void (**strada_attr_pending)(void) = NULL;
+static int strada_attr_pending_n = 0;
+static int strada_attr_pending_cap = 0;
+static int strada_attr_pending_at = 0;
+
+void strada_attr_defer(void (*fn)(void)) {
+    if (!fn) return;
+    if (strada_attr_pending_n == strada_attr_pending_cap) {
+        int ncap = strada_attr_pending_cap ? strada_attr_pending_cap * 2 : 8;
+        void (**nl)(void) = realloc(strada_attr_pending, (size_t)ncap * sizeof(*nl));
+        if (!nl) { fprintf(stderr, "strada: out of memory\n"); exit(1); }
+        strada_attr_pending = nl;
+        strada_attr_pending_cap = ncap;
+    }
+    strada_attr_pending[strada_attr_pending_n++] = fn;
+}
+
+void strada_attr_run_pending(void) {
+    /* the position is advanced before the call: a handler may load another
+     * library (which calls this again), or throw */
+    while (strada_attr_pending_at < strada_attr_pending_n) {
+        void (*fn)(void) = strada_attr_pending[strada_attr_pending_at++];
+        fn();
+    }
+    strada_attr_pending_at = 0;
+    strada_attr_pending_n = 0;
+}
+
 void* strada_dlopen(const char *library) {
     void *handle = dlopen(library, RTLD_LAZY);
+    if (handle && strada_attr_pending_n > 0) strada_attr_run_pending();
     return handle;
 }
 
@@ -20492,6 +20532,7 @@ static StradaValue* strada_dl_open__n(StradaValue *library) {
     const char *lib = strada_to_str_buf(library, _tb, sizeof(_tb));
     void *handle = dlopen(lib, RTLD_LAZY);
     if (!handle) return strada_new_undef();
+    if (strada_attr_pending_n > 0) strada_attr_run_pending();
     /* Store handle as int64 (pointer fits in 64-bit int) */
     return strada_new_int((int64_t)(intptr_t)handle);
 }

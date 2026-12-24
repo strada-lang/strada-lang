@@ -331,6 +331,102 @@ my array @a = flexible();        # Array context → (1, 2, 3)
 my int $v = flexible();          # Scalar context → 42
 ```
 
+## Function Attributes
+
+```strada
+package Web::Attrs;
+our hash %flags;
+
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    my array @unknown = ();
+    foreach my $a (@attrs) {
+        if ($a eq "Index" || $a =~ /^Path\(/) { $flags{$pack . "::" . $name} = $a; }
+        else { push(@unknown, $a); }
+    }
+    return @unknown;              # anything returned is an error
+}
+
+package Shop;
+extends Web::Attrs;
+
+func home(scalar $self) str :Index { return "home"; }
+func item(scalar $self) :Path('item/(\d+)') :Index { return "item"; }
+func legacy :Index { my $self = shift; return "legacy"; }
+```
+
+An attribute is `:Name` or `:Name(ARGUMENT)`, written after the parameter
+list and return type and before the body (after the name, for a function
+without a parameter list). Several may follow each other. They mean
+nothing to the language: before `main` runs, in the order the functions
+are written, each attributed function's package is asked through
+
+```strada
+PKG->MODIFY_CODE_ATTRIBUTES($name, \&PKG::name, "Name", "Name(ARGUMENT)", ...)
+```
+
+which is an ordinary method, so a base class can supply it. The handler
+receives the package, the function's name, a reference to it, and each
+attribute as the text that was written; whatever it returns is the list of
+attributes it does not know. Rules:
+
+- An attribute that is handed back, and an attribute in a package with no
+  `MODIFY_CODE_ATTRIBUTES` of its own or inherited, end the program before
+  `main` with "Invalid CODE attribute: ..." naming the function. A
+  misspelt attribute is never ignored.
+- ARGUMENT is raw text: it is not evaluated, quotes included. It must
+  touch the name (`:Path('x')`, not `:Path ('x')`), stay on one line, and
+  be followed by `{` or another attribute. Parentheses inside it must
+  balance, except inside quotes.
+- The class must have its parent when the attributed function is reached:
+  use `extends`, or `use` a module whose `import` function calls
+  `inherit($pkg, ...)` (see the `import` hook), or an `inherit()` call in
+  a `BEGIN` block written above the function.
+- In package main the handler is the function `MODIFY_CODE_ATTRIBUTES`
+  itself (package main has no methods); a program without one does not
+  compile (under strada-interp it fails at start-up).
+- Differences from Perl: the handler gets the name as well as the
+  reference; attributes go after the signature; there are no built-in
+  attributes (`:lvalue`, `:method`) and none on variables or anonymous
+  functions.
+- When they are applied: in a program or library built from source, where
+  a `BEGIN` block written after the function would run. In a module
+  object (`strada -M`), and in a library that links module objects, once
+  everything is loaded: at the start of `main`, or when the shared
+  library has been loaded (`import_lib`, `core::dl_open`), so after every
+  `BEGIN` block of those units. Such a library needs a host built with
+  this runtime (it calls `strada_attr_defer`); a C program that loads one
+  with its own `dlopen` calls `strada_attr_run_pending()` afterwards.
+- A program without attributes compiles to exactly the C it did before.
+
+## The `import` Hook
+
+`use Mod LIST;` calls `Mod::import(PACKAGE, LIST)` when the module defines
+`import`. PACKAGE is the package the `use` line is in, so a module can act
+on whoever uses it:
+
+```strada
+package Framework;
+func import(str $pkg, hash %options) void {
+    inherit($pkg, "Framework::Base");      # every user becomes a subclass
+}
+
+package Page;
+use Framework (redirect => 1, mapping => { admin => "Admin::Page" });
+```
+
+- The call is made where the `use` line is written, in order with the
+  `BEGIN` blocks and function attributes of the file, once for every `use`
+  (two packages that use the module get two calls). It runs in programs,
+  shared libraries and module objects, compiled and in strada-interp.
+- `use Mod (LIST);` passes any expressions. `use Mod qw(a b);` passes the
+  words and also imports those functions by name. `use Mod;` passes the
+  package only. `use Mod ();` loads the module and calls nothing.
+- An `import` that declares only the package parameter gets no list.
+- `import_lib`, `import_object` and `import_archive` lines call it too,
+  with the package and no list.
+- Until 2026-12-24 `import` was called once per module, with the module's
+  own name, when `main` started, and never in a library.
+
 ## Anonymous Functions (Closures)
 
 ```strada

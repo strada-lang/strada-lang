@@ -1,0 +1,5 @@
+package BfImp2;
+# helper module for use_import_per_package.strada
+our str $log = "";
+func import(str $pkg, array @list) void { $log = $log . "[" . $pkg . ":" . join(",", @list) . "]"; }
+func log() str { return $log; }

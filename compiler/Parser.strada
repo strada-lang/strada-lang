@@ -5797,6 +5797,130 @@ func is_c_keyword(str $name) int {
     return 0;
 }
 
+# Function attributes: `func name(PARAMS) TYPE :Name :Other(ARGUMENT) { }`.
+# Each is kept as the text written (Name, or Name(ARGUMENT) from the
+# lexer's ATTR token) in $fn->{"attrs"}; attr_begin_block turns them into
+# the call of the package's MODIFY_CODE_ATTRIBUTES. A function without
+# attributes has no such field and nothing else is different for it.
+func parse_func_attrs(scalar $parser, scalar $fn) void {
+    my array @fa_list = ();
+    while (1) {
+        if (parser_check($parser, "ATTR")) {
+            my scalar $fa_tok = parser_current($parser);
+            push(@fa_list, "" . $fa_tok->{"value"});
+            parser_advance($parser);
+        } elsif (parser_check($parser, "COLON")) {
+            parser_advance($parser);
+            my scalar $fa_name = parser_current($parser);
+            if ($fa_name->{"type"} ne "IDENT") {
+                parser_error($parser, "expected an attribute name after ':'");
+            }
+            parser_advance($parser);
+            if (parser_check($parser, "LPAREN")) {
+                parser_error($parser, "'(' after the attribute :" . $fa_name->{"value"} . ": an argument is written :" . $fa_name->{"value"} . "(ARGUMENT), without a space and on one line, and a parameter list goes before the attributes");
+            }
+            push(@fa_list, "" . $fa_name->{"value"});
+        } else {
+            last;
+        }
+    }
+    if (size(@fa_list) > 0) {
+        $fn->{"attrs"} = \@fa_list;
+        $fn->{"attr_line"} = parser_current_line($parser);
+    }
+}
+
+# Text as a single-quoted Strada string literal
+func attr_sq(str $text) str {
+    my str $out = "'";
+    my int $n = length($text);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($text, $i, 1);
+        if ($c eq "'" || $c eq "\\") {
+            $out = $out . "\\";
+        }
+        $out = $out . $c;
+        $i = $i + 1;
+    }
+    return $out . "'";
+}
+
+# The BEGIN block that applies a function's attributes, or 0 when it has
+# none. It calls PKG->MODIFY_CODE_ATTRIBUTES(NAME, \&PKG::NAME, ATTR, ...),
+# found through inheritance as any method; whatever that returns is the
+# list of attributes it does not know, which is an error, as is a package
+# without the method. Written as Strada source and parsed, so both
+# backends run the same thing.
+func attr_begin_block(scalar $parser, scalar $fn, str $pkg) scalar {
+    my scalar $ab_attrs = $fn->{"attrs"};
+    if (length(reftype($ab_attrs)) == 0) { return 0; }
+    my str $ab_pkg = $pkg;
+    if (length($ab_pkg) == 0) { $ab_pkg = "main"; }
+    my str $ab_name = "" . $fn->{"name"};
+    my str $ab_qual = $ab_pkg . "::" . $ab_name;
+    my str $ab_ref = $ab_qual;
+    if ($ab_pkg eq "main") { $ab_ref = $ab_name; }
+    my str $ab_file = "" . $parser->{"filename"};
+    my int $ab_line = $fn->{"attr_line"} + 0;
+    my str $ab_where = $ab_qual;
+    if (length($ab_file) > 0) {
+        $ab_where = $ab_where . " at " . $ab_file . " line " . $ab_line;
+    }
+    my str $ab_list = "";
+    my str $ab_shown = "";
+    my int $ab_n = size($ab_attrs);
+    my int $ab_i = 0;
+    while ($ab_i < $ab_n) {
+        my str $ab_a = "" . $ab_attrs->[$ab_i];
+        $ab_list = $ab_list . ", \"\" . " . attr_sq($ab_a);
+        if ($ab_i > 0) { $ab_shown = $ab_shown . " "; }
+        $ab_shown = $ab_shown . $ab_a;
+        $ab_i = $ab_i + 1;
+    }
+    my str $ab_dl = chr(36);
+    my str $ab_at = chr(64);
+    my str $ab_src = "{\n";
+    if ($ab_pkg eq "main") {
+        # package main has no methods: its handler is the function itself
+        # (a program without one gets "undefined function")
+        $ab_src = $ab_src . "    my array " . $ab_at . "__attr_r = main::MODIFY_CODE_ATTRIBUTES('main', " . attr_sq($ab_name) . ", \\&" . $ab_ref . $ab_list . ");\n";
+    } else {
+        $ab_src = $ab_src . "    if (!" . $ab_pkg . "->can('MODIFY_CODE_ATTRIBUTES')) {\n";
+        $ab_src = $ab_src . "        die(" . attr_sq("Invalid CODE attribute: " . $ab_shown . " (" . $ab_where . "): package " . $ab_pkg . " has no MODIFY_CODE_ATTRIBUTES") . ");\n";
+        $ab_src = $ab_src . "    }\n";
+        $ab_src = $ab_src . "    my array " . $ab_at . "__attr_r = " . $ab_pkg . "->MODIFY_CODE_ATTRIBUTES(" . attr_sq($ab_name) . ", \\&" . $ab_ref . $ab_list . ");\n";
+    }
+    $ab_src = $ab_src . "    my array " . $ab_at . "__attr_b = ();\n";
+    $ab_src = $ab_src . "    foreach my scalar " . $ab_dl . "__attr_x (" . $ab_at . "__attr_r) {\n";
+    $ab_src = $ab_src . "        if (defined(" . $ab_dl . "__attr_x) && length(\"\" . " . $ab_dl . "__attr_x) > 0) { push(" . $ab_at . "__attr_b, \"\" . " . $ab_dl . "__attr_x); }\n";
+    $ab_src = $ab_src . "    }\n";
+    $ab_src = $ab_src . "    if (scalar(" . $ab_at . "__attr_b) > 0) {\n";
+    $ab_src = $ab_src . "        die((scalar(" . $ab_at . "__attr_b) > 1 ? 'Invalid CODE attributes: ' : 'Invalid CODE attribute: ') . join(' : ', " . $ab_at . "__attr_b) . " . attr_sq(" (" . $ab_where . ")") . ");\n";
+    $ab_src = $ab_src . "    }\n";
+    $ab_src = $ab_src . "}\n";
+    my array @ab_toks_list = lex_tokenize_file($ab_src, $ab_file);
+    my scalar $ab_toks = \@ab_toks_list;
+    my int $ab_tc = size($ab_toks);
+    my int $ab_ti = 0;
+    while ($ab_ti < $ab_tc) {
+        $ab_toks->[$ab_ti]->{"line"} = $ab_line;
+        $ab_ti = $ab_ti + 1;
+    }
+    my scalar $ab_parser = parser_new($ab_toks);
+    $ab_parser->{"bi"} = parser_bi($parser);
+    parser_set_filename($ab_parser, $ab_file);
+    $ab_parser->{"const_names"} = $parser->{"const_names"};
+    $ab_parser->{"current_package"} = $parser->{"current_package"};
+    $ab_parser->{"structs"} = $parser->{"structs"};
+    my scalar $ab_block = parse_block($ab_parser);
+    $ab_block->{"strict_types"} = 0;
+    $ab_block->{"source_module"} = $ab_pkg;
+    if (length($ab_file) > 0) { $ab_block->{"file"} = $ab_file; }
+    $ab_block->{"attr_block"} = 1;
+    return $ab_block;
+}
+
 func parse_function(scalar $parser) scalar {
     my int $bless_before = parser_bi($parser)->{"bless_seen"} + 0;
     my int $func_line = parser_current_line($parser);
@@ -5860,10 +5984,14 @@ func parse_function(scalar $parser) scalar {
 
     # No-parens form: func name { body } — implicit @_ variadic parameter
     # Return type defaults to scalar (like Perl subs)
-    if (parser_check($parser, "LBRACE")) {
+    if (parser_check($parser, "LBRACE") || parser_check($parser, "COLON") || parser_check($parser, "ATTR")) {
         my scalar $fn = ast_new_function($func_name, TYPE_SCALAR());
         ast_set_line($fn, $func_line);
         if (length($func_file) > 0) { $fn->{"file"} = $func_file; }
+        parse_func_attrs($parser, $fn);
+        if (parser_check($parser, "LPAREN")) {
+            parser_error($parser, "attributes go after the parameter list and return type: func " . $func_name . "(...) :Attribute { ... }");
+        }
         $fn->{"is_variadic"} = 1;
         my scalar $underscore_param = ast_new_param("_", TYPE_SCALAR(), "@");
         $underscore_param->{"is_variadic"} = 1;
@@ -5978,13 +6106,16 @@ func parse_function(scalar $parser) scalar {
     # Parse return type (optional — defaults to scalar if { follows)
     my int $ret_type = TYPE_SCALAR();
     my str $ret_struct_name = "";
-    if (!parser_check($parser, "LBRACE")) {
+    if (!parser_check($parser, "LBRACE") && !parser_check($parser, "COLON") && !parser_check($parser, "ATTR")) {
         $ret_type = parse_type($parser);
         $ret_struct_name = $parser->{"last_type_name"};
         if ($parser->{"last_elem_type"} + 0 > 0) {
             $fn->{"return_elem_type"} = $parser->{"last_elem_type"} + 0;
             if (length("" . $parser->{"last_elem_class"}) > 0) { $fn->{"return_elem_class"} = "" . $parser->{"last_elem_class"}; }
         }
+    }
+    if (parser_check($parser, "COLON") || parser_check($parser, "ATTR")) {
+        parse_func_attrs($parser, $fn);
     }
     $fn->{"return_type"} = $ret_type;
     $fn->{"strict_types"} = $parser->{"strict_types"} + 0;
@@ -6533,6 +6664,9 @@ func artifact_hold_ok(scalar $program, str $art_path) int {
 # or uses tie (the consumer must hold too), and whether it lacks holding.
 func note_artifact_hold(scalar $program, scalar $art_info, str $art_path) void {
     if (($art_info->{"has_ovl"} + 0) == 1) { $program->{"hold_state"}->{"ovl"} = 1; }
+    # the unit leaves its function attributes to be applied once everything
+    # is loaded (attr_defer_mode, CodeGenStmt.strada)
+    if (($art_info->{"has_attrd"} + 0) == 1) { $program->{"hold_state"}->{"attrd"} = 1; }
     if (($art_info->{"has_hold"} + 0) == 1) { return; }
     if (($program->{"hold_state"}->{"auto"} + 0) == 1) {
         $program->{"hold_state"}->{"nohold_auto"} = $program->{"hold_state"}->{"nohold_auto"} + 1;
@@ -7259,6 +7393,9 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
             }
             $fn->{"package"} = $current_mod_pkg;
             ast_add_function($mod_program, $fn);
+            if ($fn->{"attrs"}) {
+                ast_add_begin_block($mod_program, attr_begin_block($mod_parser, $fn, $current_mod_pkg));
+            }
         } elsif (parser_check($mod_parser, "EXTERN")) {
             my scalar $next_tok = parser_peek($mod_parser);
             if ($next_tok->{"type"} eq "STR_LITERAL") {
@@ -7422,6 +7559,8 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
                 $bblock->{"file"} = $file_path;
             }
             $bblock->{"from_use"} = 1;
+            # which module the block is from (interface metadata: attrd:1)
+            if (length("" . $bblock->{"imod"}) == 0) { $bblock->{"imod"} = $mod_name; }
             ast_add_begin_block($program, $bblock);
             $bb = $bb + 1;
         }
@@ -7682,11 +7821,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         my scalar $check_fn = $all_funcs->[$fi];
         my str $cfn_name = $check_fn->{"name"};
         if ($cfn_name eq $import_func_name || $cfn_name eq $alt_import_func) {
-            my hash %call_info = ();
-            $call_info{"func_name"} = $cfn_name;
-            $call_info{"pkg_name"} = $check_fn->{"package"};
-            $call_info{"is_import_lib"} = 0;
-            ast_add_import_call($program, \%call_info);
+            use_note_import($program, $mod_name, $cfn_name, $check_fn);
             last;
         }
         $fi = $fi + 1;
@@ -7705,6 +7840,105 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
 }
 
 # Parse use overload - Perl-style operator overloading
+# `use Mod LIST;` calls Mod::import(PACKAGE, LIST) where it is written.
+# PACKAGE is the package the `use` line is in; every `use` of the module
+# makes its own call. The call is a BEGIN block added at that point (as
+# function attributes are), so it runs in order with the BEGIN blocks and
+# attributes of the file, in a program, a library and a module object
+# alike. Until 2026-12-24 import() was called once per module, with the
+# module's own name, from main()'s start-up only (never in a library).
+#
+# use_note_import records, when a module is first read (source, object,
+# archive or shared library), that it has an import function, what to
+# call and how many arguments it takes (-1: any number). The record is
+# shared by the parsers of one compile.
+func use_note_import(scalar $program, str $mod_name, str $call_name, scalar $fn_rec) void {
+    my scalar $uni_hs = $program->{"hold_state"};
+    if (length(reftype($uni_hs)) == 0) { return; }
+    my scalar $uni_map = $uni_hs->{"imp"};
+    if (length(reftype($uni_map)) == 0) {
+        my hash %uni_new = ();
+        $uni_map = \%uni_new;
+        $uni_hs->{"imp"} = $uni_map;
+    }
+    my int $uni_max = $fn_rec->{"param_count"} + 0;
+    if (($fn_rec->{"is_variadic"} + 0) == 1) { $uni_max = -1; }
+    my hash %uni_rec = ();
+    $uni_rec{"call"} = $call_name;
+    $uni_rec{"max"} = $uni_max;
+    $uni_map->{$mod_name} = \%uni_rec;
+}
+
+# The BEGIN block for one `use` (or import_lib / import_object /
+# import_archive) line, when the module has an import function.
+func use_import_block(scalar $parser, scalar $program, str $mod_name, scalar $use_args, scalar $use_toks) void {
+    my scalar $uib_hs = $program->{"hold_state"};
+    if (length(reftype($uib_hs)) == 0) { return; }
+    my scalar $uib_map = $uib_hs->{"imp"};
+    if (length(reftype($uib_map)) == 0) { return; }
+    my scalar $uib_rec = $uib_map->{$mod_name};
+    if (length(reftype($uib_rec)) == 0) { return; }
+    my str $uib_pkg = "" . $program->{"package"};
+    if (length($uib_pkg) == 0) { $uib_pkg = "main"; }
+    my int $uib_max = $uib_rec->{"max"} + 0;
+    # the call up to its last word argument, as source text; an import
+    # function that takes the package only gets no list
+    my str $uib_src = "{ " . $uib_rec->{"call"} . "(";
+    my int $uib_given = 0;
+    if ($uib_max != 0) {
+        $uib_src = $uib_src . "\"\" . " . attr_sq($uib_pkg);
+        $uib_given = 1;
+        my int $uib_i = 0;
+        while ($uib_i < size($use_args) && ($uib_max < 0 || $uib_given < $uib_max)) {
+            $uib_src = $uib_src . ", \"\" . " . attr_sq("" . $use_args->[$uib_i]);
+            $uib_given = $uib_given + 1;
+            $uib_i = $uib_i + 1;
+        }
+    }
+    my str $uib_file = "" . $parser->{"filename"};
+    my int $uib_line = parser_current_line($parser);
+    my array @uib_toks_list = ();
+    my array @uib_head = lex_tokenize_file($uib_src, $uib_file);
+    my int $uib_ti = 0;
+    while ($uib_ti + 1 < size(@uib_head)) {
+        $uib_head[$uib_ti]->{"line"} = $uib_line;
+        push(@uib_toks_list, $uib_head[$uib_ti]);
+        $uib_ti = $uib_ti + 1;
+    }
+    # `use Mod (LIST);`: the tokens of LIST are the rest of the arguments
+    if (size($use_toks) > 0 && ($uib_max < 0 || $uib_max > 1)) {
+        my array @uib_comma = lex_tokenize_file(",", $uib_file);
+        $uib_comma[0]->{"line"} = $uib_line;
+        push(@uib_toks_list, $uib_comma[0]);
+        $uib_ti = 0;
+        while ($uib_ti < size($use_toks)) {
+            push(@uib_toks_list, $use_toks->[$uib_ti]);
+            $uib_ti = $uib_ti + 1;
+        }
+    }
+    my array @uib_tail = lex_tokenize_file("); }", $uib_file);
+    $uib_ti = 0;
+    while ($uib_ti < size(@uib_tail)) {
+        $uib_tail[$uib_ti]->{"line"} = $uib_line;
+        push(@uib_toks_list, $uib_tail[$uib_ti]);
+        $uib_ti = $uib_ti + 1;
+    }
+    my scalar $uib_toks = \@uib_toks_list;
+    my scalar $uib_parser = parser_new($uib_toks);
+    $uib_parser->{"bi"} = parser_bi($parser);
+    parser_set_filename($uib_parser, $uib_file);
+    $uib_parser->{"const_names"} = $parser->{"const_names"};
+    $uib_parser->{"current_package"} = $parser->{"current_package"};
+    $uib_parser->{"structs"} = $parser->{"structs"};
+    my scalar $uib_block = parse_block($uib_parser);
+    $uib_block->{"strict_types"} = 0;
+    $uib_block->{"source_module"} = $uib_pkg;
+    if (length($uib_file) > 0) { $uib_block->{"file"} = $uib_file; }
+    # deferred with the attributes in a unit that defers them
+    $uib_block->{"attr_block"} = 1;
+    ast_add_begin_block($program, $uib_block);
+}
+
 func parse_use_overload(scalar $parser, scalar $program) void {
     my str $pkg = $program->{"package"};
     if (length($pkg) == 0) {
@@ -7779,6 +8013,8 @@ func parse_use(scalar $parser, scalar $program) void {
     parser_expect($parser, "USE");
 
     my array @use_args = ();
+    my array @use_toks = ();
+    my int $use_no_import = 0;
     my str $mod_name = "";
     my scalar $tok = parser_current($parser);
 
@@ -7856,6 +8092,31 @@ func parse_use(scalar $parser, scalar $program) void {
                 $qwl_i = $qwl_i + 1;
             }
             parser_advance($parser);
+        } elsif (parser_check($parser, "LPAREN")) {
+            # `use Mod (name => "value", list => [1, 2]);`: arguments for
+            # Mod::import, any expressions. Unlike qw(...) the words are not
+            # function imports. The tokens are kept and become the argument
+            # list of the call (use_import_block).
+            parser_advance($parser);
+            # `use Mod ();` loads the module and calls no import (Perl)
+            if (parser_check($parser, "RPAREN")) { $use_no_import = 1; }
+            my int $ul_depth = 0;
+            while (1) {
+                my scalar $ul_tok = parser_current($parser);
+                my str $ul_type = "" . $ul_tok->{"type"};
+                if ($ul_type eq "EOF") {
+                    parser_error($parser, "missing ')' after the list of `use " . $mod_name . "`");
+                }
+                if ($ul_type eq "LPAREN" || $ul_type eq "LBRACE" || $ul_type eq "LBRACKET") {
+                    $ul_depth = $ul_depth + 1;
+                } elsif ($ul_type eq "RPAREN" || $ul_type eq "RBRACE" || $ul_type eq "RBRACKET") {
+                    if ($ul_depth == 0) { last; }
+                    $ul_depth = $ul_depth - 1;
+                }
+                push(@use_toks, $ul_tok);
+                parser_advance($parser);
+            }
+            parser_expect($parser, "RPAREN");
         } elsif (parser_check($parser, "IDENT")) {
             my scalar $qw_tok = parser_current($parser);
             if ($qw_tok->{"value"} eq "qw") {
@@ -7882,22 +8143,13 @@ func parse_use(scalar $parser, scalar $program) void {
     # Check if module already loaded
     if (ast_is_module_loaded($program, $mod_name)) {
         ast_add_use($program, $mod_name);
+        if ($use_no_import == 0) { use_import_block($parser, $program, $mod_name, \@use_args, \@use_toks); }
         return;
     }
 
     resolve_use_module($parser, $program, $mod_name);
     ast_add_use($program, $mod_name);
-    # `use Mod qw(a b);`: Mod::import(PKG, LIST) receives the list (Perl)
-    my scalar $uic = $program->{"import_calls"};
-    my int $uin = $program->{"import_call_count"} + 0;
-    my int $uii = 0;
-    while ($uii < $uin) {
-        my scalar $uci = $uic->[$uii];
-        if (("" . $uci->{"func_name"}) eq ($mod_name . "::import") && !defined($uci->{"args"})) {
-            $uci->{"args"} = \@use_args;
-        }
-        $uii = $uii + 1;
-    }
+    if ($use_no_import == 0) { use_import_block($parser, $program, $mod_name, \@use_args, \@use_toks); }
 }
 
 # Resolve a module by name exactly as `use NAME;` does: prefer a fresh
@@ -8139,11 +8391,7 @@ func do_import_lib_at(scalar $parser, scalar $program, str $lib_name, str $so_pa
     while ($lfi < $lf_count) {
         my scalar $lf = $lib_funcs->[$lfi];
         if (sanitize_name($lf->{"name"}) eq $import_fn_name) {
-            my hash %call_info = ();
-            $call_info{"func_name"} = $import_fn_name;
-            $call_info{"pkg_name"} = $lib_name;
-            $call_info{"is_import_lib"} = 1;
-            ast_add_import_call($program, \%call_info);
+            use_note_import($program, $lib_name, $lib_name . "::import", $lf);
             last;
         }
         $lfi = $lfi + 1;
@@ -8177,6 +8425,8 @@ func parse_import_lib(scalar $parser, scalar $program) void {
     }
 
     do_import_lib_at($parser, $program, $lib_name, $so_path);
+    my array @il_noargs = ();
+    use_import_block($parser, $program, $lib_name, \@il_noargs, \@il_noargs);
 }
 
 # Find .so file in lib paths (lib_file is the full filename, e.g., "MyLib.so")
@@ -8330,6 +8580,7 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
     my array @deferred_bare = ();
     my array @deferred_cname = ();
     my hash %lib_info = ();
+    my int $keep_sym_done = 0;
     $lib_info{"lib_name"} = $lib_name;
     $lib_info{"pkg_name"} = $lib_name;
     $lib_info{"so_path"} = $so_path;
@@ -8387,6 +8638,17 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
         $pos = $line_end + 1;
 
         my int $defer = 0;
+        # the first function's C name: what a static library's own unit
+        # refers to, so the linker keeps this object as an archive member
+        # (gen_archive_keep, CodeGenStmt.strada)
+        if ($keep_sym_done == 0 && length($line) > 5 && substr($line, 0, 5) eq "func:") {
+            my str $ks_rest = substr($line, 5, length($line) - 5);
+            my int $ks_col = index($ks_rest, ":");
+            if ($ks_col > 0) {
+                $lib_info{"keep_sym"} = substr($ks_rest, 0, $ks_col);
+                $keep_sym_done = 1;
+            }
+        }
         if ($lazy == 1 && length($line) > 5 && substr($line, 0, 5) eq "func:") {
             # func:NAME:ret:count:types:variadic:ORIGINAL.NAME:defaults
             my int $llen = length($line);
@@ -8476,6 +8738,10 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
             } elsif ($line eq "ovl:1") {
                 # the unit defines overloads or uses tie
                 $lib_info{"has_ovl"} = 1;
+            } elsif ($line eq "attrd:1") {
+                # the unit (or one linked into it) hands its function
+                # attributes to strada_attr_defer
+                $lib_info{"has_attrd"} = 1;
             } elsif (length($line) > 6 && substr($line, 0, 6) eq "oinit:") {
                 # oinit:CNAME -> an init function of the unit that is not
                 # named __PKG_oop_init (it reopens a package another unit
@@ -9459,11 +9725,7 @@ func do_import_object_meta(scalar $parser, scalar $program, str $obj_file, str $
     while ($ofi < $of_count) {
         my scalar $of = $obj_funcs->[$ofi];
         if (sanitize_name($of->{"name"}) eq $obj_import_fn) {
-            my hash %call_info = ();
-            $call_info{"func_name"} = $obj_import_fn;
-            $call_info{"pkg_name"} = $obj_name;
-            $call_info{"is_import_lib"} = 0;
-            ast_add_import_call($program, \%call_info);
+            use_note_import($program, $obj_name, $obj_name . "::import", $of);
             last;
         }
         $ofi = $ofi + 1;
@@ -9494,6 +9756,12 @@ func parse_import_object(scalar $parser, scalar $program) void {
     }
 
     do_import_object_at($parser, $program, $obj_file, $o_path);
+    my str $io_mod = $obj_file;
+    if (length($obj_file) > 2 && substr($obj_file, length($obj_file) - 2, 2) eq ".o") {
+        $io_mod = substr($obj_file, 0, length($obj_file) - 2);
+    }
+    my array @io_noargs = ();
+    use_import_block($parser, $program, $io_mod, \@io_noargs, \@io_noargs);
 }
 
 # Register an implicit import_object from a full path (e.g., passed on the
@@ -9706,11 +9974,7 @@ func do_import_archive_at(scalar $parser, scalar $program, str $arch_file, str $
     while ($afi < $af_count) {
         my scalar $af = $arch_funcs->[$afi];
         if (sanitize_name($af->{"name"}) eq $arch_import_fn) {
-            my hash %call_info = ();
-            $call_info{"func_name"} = $arch_import_fn;
-            $call_info{"pkg_name"} = $arch_name;
-            $call_info{"is_import_lib"} = 0;
-            ast_add_import_call($program, \%call_info);
+            use_note_import($program, $arch_name, $arch_name . "::import", $af);
             last;
         }
         $afi = $afi + 1;
@@ -9741,6 +10005,12 @@ func parse_import_archive(scalar $parser, scalar $program) void {
     }
 
     do_import_archive_at($parser, $program, $arch_file, $a_path);
+    my str $ia_mod = $arch_file;
+    if (length($arch_file) > 2 && substr($arch_file, length($arch_file) - 2, 2) eq ".a") {
+        $ia_mod = substr($arch_file, 0, length($arch_file) - 2);
+    }
+    my array @ia_noargs = ();
+    use_import_block($parser, $program, $ia_mod, \@ia_noargs, \@ia_noargs);
 }
 
 # Register an implicit import_archive from a full path (e.g., passed on the
@@ -10526,6 +10796,9 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
             my str $fn_name = $fn->{"name"};
             # Store the package in the function node for OOP registration
             $fn->{"package"} = $pkg;
+            if ($fn->{"attrs"}) {
+                ast_add_begin_block($program, attr_begin_block($parser, $fn, $pkg));
+            }
             # Auto-prefix for all packages (not main)
             # For packages with :: (e.g., Nesso::Record), convert to _ for C identifier
             if (length($pkg) > 0 && $pkg ne "main" && $fn_name ne "main") {

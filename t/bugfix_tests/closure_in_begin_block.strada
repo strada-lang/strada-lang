@@ -1,0 +1,20 @@
+# EXPECT: 12 7 [end]
+# A closure written inside a BEGIN or END block. Compiled code declared the
+# closure's C function and never emitted its body (the bodies of anonymous
+# functions were written out before BEGIN and END blocks were generated),
+# so the program did not link: "undefined reference to __anon_func_0".
+our scalar $triple;
+our scalar $adder;
+BEGIN {
+    $triple = func (int $x) int { return $x * 3; };
+    my int $base = 5;
+    $adder = func (int $x) int { return $x + $base; };
+}
+END {
+    my scalar $wrap = func (str $s) str { return "[" . $s . "]"; };
+    say($wrap->("end"));
+}
+func main() int {
+    print($triple->(4) . " " . $adder->(2) . " ");
+    return 0;
+}

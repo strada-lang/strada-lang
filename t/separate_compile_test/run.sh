@@ -1196,6 +1196,30 @@ else
 fi
 cd "$WORK/proj"
 
+# --- T38: a static library built over module objects keeps them. The
+# archive bundles the objects as members, and the linker takes a member
+# only when something refers to a symbol of it: a module the library
+# reaches through `use` alone (a plugin that registers itself in a BEGIN
+# block, a class reached by method dispatch) was left out of the program.
+# The library's own unit is built with --archive-unit and refers to one
+# function of each object.
+mkdir -p "$WORK/t38" && cd "$WORK/t38"
+printf 'package Reg;\nour hash %%names;\nfunc add(str $n) void { $names{$n} = 1; }\nfunc list() str { return join(",", sort(keys(%%names))); }\n' > Reg.strada
+printf 'package Plug;\nuse lib ".";\nuse Reg;\nBEGIN { Reg::add("plug"); }\nfunc unused() int { return 1; }\n' > Plug.strada
+printf 'use lib ".";\nuse Reg;\nuse Plug;\npackage Bundle;\nfunc names() str { return Reg::list(); }\n' > Bundle.strada
+printf 'use lib ".";\nimport_archive "Bundle.a";\nfunc main() int { say("[" . Bundle::names() . "]"); return 0; }\n' > t38main.strada
+t38_ok=1; t38_why=""
+"$STRADA" -O0 -M Reg.strada >"$WORK/t38.log" 2>&1 && "$STRADA" -O0 -M Plug.strada >>"$WORK/t38.log" 2>&1 || { t38_ok=0; t38_why="module objects"; }
+"$STRADA" -O0 --static-lib Bundle.strada -o Bundle.a >>"$WORK/t38.log" 2>&1 || { t38_ok=0; t38_why="$t38_why; archive"; }
+mkdir -p "$WORK/t38/host" && cp Bundle.a t38main.strada "$WORK/t38/host/" && cd "$WORK/t38/host"
+got=$("$STRADA" -O0 -o t38main t38main.strada >>"$WORK/t38.log" 2>&1 && ./t38main 2>&1)
+[ "$got" = "[plug]" ] || { t38_ok=0; t38_why="$t38_why; over objects got '$got'"; }
+cd "$WORK/t38"
+got=$("$STRADA" -O0 --no-use-artifacts --static-lib Bundle.strada -o "$WORK/t38/host/Bundle.a" >>"$WORK/t38.log" 2>&1 && cd "$WORK/t38/host" && "$STRADA" -O0 -o t38src t38main.strada >>"$WORK/t38.log" 2>&1 && ./t38src 2>&1)
+[ "$got" = "[plug]" ] || { t38_ok=0; t38_why="$t38_why; from source got '$got'"; }
+[ $t38_ok -eq 1 ] && pass "a static library over module objects keeps every module" || fail "static library over module objects" "$t38_why: $(tail -3 "$WORK/t38.log")"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

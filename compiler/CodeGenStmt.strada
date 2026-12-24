@@ -4973,6 +4973,13 @@ func gen_function(scalar $cg, scalar $fn) void {
             emit($cg, "\n");
         }
 
+        # Function attributes of linked units that left them for now
+        # (attr_defer_mode): every object is loaded and this program's own
+        # data is set up
+        if (($cg->{"attr_run_pending"} + 0) == 1) {
+            emit($cg, "    strada_attr_run_pending();\n\n");
+        }
+
         # Call BEGIN blocks (only if any exist)
         my int $main_begin_count = $cg->{"begin_block_count"};
         if ($main_begin_count > 0) {
@@ -6168,6 +6175,10 @@ func gen_program_import_lib_count2(scalar $cg, scalar $program, int $import_lib_
                 $ens_oi = $ens_oi + 1;
             }
         }
+        if (($lib_info->{"has_attrd"} + 0) == 1) {
+            # the library holds units that deferred their function attributes
+            emit($cg, "    strada_attr_run_pending();\n");
+        }
         my int $ens_meta_hash = $lib_info->{"meta_hash"} + 0;
         emit($cg, "    {\n");
         emit($cg, "        const char* (*__ei)(void) = (const char* (*)(void))dlsym(__import_lib_" . $safe_lib . "_handle, \"__strada_export_info\");\n");
@@ -6715,6 +6726,8 @@ func gen_program(scalar $cg, scalar $program) void {
     }
     $cg->{"hold_count"} = 0;
     $cg->{"hold_off"} = 0;
+    $cg->{"attr_run_pending"} = 0;
+    if (($program->{"hold_state"}->{"attrd"} + 0) == 1) { $cg->{"attr_run_pending"} = 1; }
     # A program with a DESTROY method (or one that links code it cannot
     # see): dropping a value can run code, so an assignment or a removing
     # builtin inside an expression counts as code beside the other operands
@@ -7667,6 +7680,9 @@ func gen_program(scalar $cg, scalar $program) void {
         emit($cg, "\n/* Anonymous function definitions */\n");
         emit($cg, $anon_defs);
     }
+    # what follows may add more (a closure inside a BEGIN or END block):
+    # see below, after those blocks are generated
+    my int $anon_emitted_len = length($anon_defs);
 
     # Emit OOP method wrappers for all packages
     my str $wrappers = gen_all_method_wrappers($cg);
@@ -7754,6 +7770,14 @@ func gen_program(scalar $cg, scalar $program) void {
     # Generate BEGIN/END block function bodies (only if they exist)
     if ($begin_block_count > 0 || $end_block_count > 0) {
         gen_program_begin_block_count($cg, $end_block_count, $begin_block_count);
+    }
+    # Closures written inside BEGIN / END blocks: their bodies were collected
+    # after the definitions above went out, and were never emitted (the
+    # program did not link: "undefined reference to __anon_func_N").
+    my str $anon_late = "" . $cg->{"anon_func_defs"};
+    if (length($anon_late) > $anon_emitted_len) {
+        emit($cg, "\n/* Anonymous functions of BEGIN and END blocks */\n");
+        emit($cg, substr($anon_late, $anon_emitted_len, length($anon_late) - $anon_emitted_len));
     }
 
     # Save funcs content and start fresh for remaining code
@@ -7848,6 +7872,7 @@ func gen_program(scalar $cg, scalar $program) void {
 
     # Generate global initialization constructor for shared libraries (no main)
     if ($has_main_fn == 0) {
+        gen_archive_keep($cg, $program);
         gen_global_constructor($cg);
     }
 }
@@ -8111,6 +8136,7 @@ func gen_export_body(scalar $cg, scalar $program) void {
     }
     emit($cg, "modinfo:1\\n");
     gen_export_oinits($cg, $program, $if_target, $if_rec);
+    gen_export_attrd($cg, $program, $if_target);
     # ctxm:1: a function of this unit outside package main asks for its
     # call context (wantarray). A program that links the unit then states
     # the context on its method and closure calls, as it does for its own
@@ -8510,6 +8536,108 @@ func gen_version_info(scalar $cg, scalar $program, int $has_main) void {
     emit($cg, "}\n");
 }
 
+# A static library built over module objects holds them as archive
+# members, and the linker takes a member only when something refers to a
+# symbol it defines. A module the library reaches through `use` and method
+# calls alone was left out of the program: its methods were never
+# registered and its BEGIN blocks never ran. The library's own unit (built
+# with --archive-unit, which the driver passes for --static-lib) therefore
+# refers to one function of every object it links. The reference goes
+# through a C name of its own, so it cannot clash with a declaration of
+# the function.
+func gen_archive_keep(scalar $cg, scalar $program) void {
+    if (($program->{"archive_unit"} + 0) != 1) { return; }
+    my int $gak_n = $cg->{"import_object_count"} + 0;
+    if ($gak_n == 0) { return; }
+    my scalar $gak_objs = $cg->{"import_objects"};
+    my array @gak_syms = ();
+    my hash %gak_seen = ();
+    my int $gak_i = 0;
+    while ($gak_i < $gak_n) {
+        my str $gak_sym = "" . $gak_objs->[$gak_i]->{"keep_sym"};
+        if (length($gak_sym) > 0 && ($gak_seen{$gak_sym} + 0) == 0) {
+            $gak_seen{$gak_sym} = 1;
+            push(@gak_syms, $gak_sym);
+        }
+        $gak_i = $gak_i + 1;
+    }
+    if (size(@gak_syms) == 0) { return; }
+    emit($cg, "\n/* Keep the module objects of this static library in the link */\n");
+    emit($cg, "#ifdef __APPLE__\n#define STRADA_KEEP_SYM(n) __asm__(\"_\" n)\n#else\n#define STRADA_KEEP_SYM(n) __asm__(n)\n#endif\n");
+    $gak_i = 0;
+    while ($gak_i < size(@gak_syms)) {
+        emit($cg, "extern char __strada_keep_" . $gak_i . " STRADA_KEEP_SYM(\"" . $gak_syms[$gak_i] . "\");\n");
+        $gak_i = $gak_i + 1;
+    }
+    emit($cg, "static void *const __strada_keep_members[] __attribute__((used)) = {");
+    $gak_i = 0;
+    while ($gak_i < size(@gak_syms)) {
+        if ($gak_i > 0) { emit($cg, ","); }
+        emit($cg, " (void*)&__strada_keep_" . $gak_i);
+        $gak_i = $gak_i + 1;
+    }
+    emit($cg, " };\n");
+}
+
+# Function attributes in a unit that is loaded next to other objects.
+# The blocks that apply attributes (attr_block, made by the parser's
+# attr_begin_block) call a handler that may live in another object, whose
+# data is set up by that object's own constructor; constructors run in
+# link order. So a unit without main() that is a module object, or that
+# links objects or archives, does not run those blocks from its
+# constructor: it hands one function to strada_attr_defer, and the runtime
+# runs it when everything is loaded (strada_attr_run_pending: emitted at
+# the start of main() of a program that links such a unit, and called by
+# the runtime after it loads a shared library). The unit's metadata says
+# so with `attrd:1`. A program with main(), and a library built only from
+# source, run the blocks in place, where a BEGIN block would run.
+func attr_defer_mode(scalar $cg) int {
+    if (($cg->{"tu_has_main"} + 0) == 1 && ($cg->{"module_only_mode"} + 0) != 1) { return 0; }
+    if (($cg->{"module_only_mode"} + 0) == 1) { return 1; }
+    if (($cg->{"import_object_count"} + 0) > 0 || ($cg->{"import_archive_count"} + 0) > 0) { return 1; }
+    return 0;
+}
+
+# How many of the unit's BEGIN blocks apply attributes and are deferred
+func attr_deferred_count(scalar $cg) int {
+    if (attr_defer_mode($cg) == 0) { return 0; }
+    my scalar $adc_blocks = $cg->{"begin_blocks"};
+    my int $adc_n = $cg->{"begin_block_count"} + 0;
+    my int $adc_i = 0;
+    my int $adc_hits = 0;
+    while ($adc_i < $adc_n) {
+        if (($adc_blocks->[$adc_i]->{"attr_block"} + 0) == 1) { $adc_hits = $adc_hits + 1; }
+        $adc_i = $adc_i + 1;
+    }
+    return $adc_hits;
+}
+
+# The `attrd:1` line of the export metadata. For a module interface: what
+# the module's own object says, which defers whenever the module has an
+# attributed function or a `use` of a module with an import function.
+func gen_export_attrd(scalar $cg, scalar $program, str $if_target) void {
+    my int $gea_hit = 0;
+    if (length($if_target) > 0) {
+        my scalar $gea_blocks = $program->{"begin_blocks"};
+        my int $gea_n = $program->{"begin_block_count"} + 0;
+        my int $gea_i = 0;
+        while ($gea_i < $gea_n) {
+            my scalar $gea_b = $gea_blocks->[$gea_i];
+            if (($gea_b->{"attr_block"} + 0) == 1 && ("" . $gea_b->{"imod"}) eq $if_target) {
+                $gea_hit = 1;
+                last;
+            }
+            $gea_i = $gea_i + 1;
+        }
+    } else {
+        if (attr_deferred_count($cg) > 0) { $gea_hit = 1; }
+        # a library passes the line of the units linked into it on (a
+        # module object does not: whoever links it reads those units too)
+        if (($program->{"hold_state"}->{"attrd"} + 0) == 1 && ($cg->{"tu_has_main"} + 0) != 1 && ($cg->{"module_only_mode"} + 0) != 1) { $gea_hit = 1; }
+    }
+    if ($gea_hit == 1) { emit($cg, "attrd:1\\n"); }
+}
+
 # Generate global variable initialization constructor for shared libraries
 # This runs automatically when the library is loaded (dlopen)
 func gen_global_constructor(scalar $cg) void {
@@ -8522,6 +8650,21 @@ func gen_global_constructor(scalar $cg) void {
     # Only generate constructor if there are globals, OOP methods, inheritance or BEGIN/END blocks
     if ($global_count == 0 && $num_oop_pkgs == 0 && $lib_begin_count == 0 && $lib_end_count == 0 && $lib_inherit_count == 0) {
         return;
+    }
+
+    my int $lib_attr_deferred = attr_deferred_count($cg);
+    if ($lib_attr_deferred > 0) {
+        emit($cg, "\n/* Function attributes, applied once everything is loaded */\n");
+        emit($cg, "static void __strada_attr_apply(void) {\n");
+        my scalar $lad_blocks = $cg->{"begin_blocks"};
+        my int $lad_i = 0;
+        while ($lad_i < $lib_begin_count) {
+            if (($lad_blocks->[$lad_i]->{"attr_block"} + 0) == 1) {
+                emit($cg, "    __begin_" . $lad_i . "();\n");
+            }
+            $lad_i = $lad_i + 1;
+        }
+        emit($cg, "}\n");
     }
 
     emit($cg, "\n/* Shared library global initialization */\n");
@@ -8681,10 +8824,18 @@ func gen_global_constructor(scalar $cg) void {
     # Call BEGIN blocks in shared library constructor
     if ($lib_begin_count > 0) {
         emit($cg, "\n    /* BEGIN blocks */\n");
+        my scalar $lb_blocks = $cg->{"begin_blocks"};
         my int $lbi = 0;
         while ($lbi < $lib_begin_count) {
+            if ($lib_attr_deferred > 0 && ($lb_blocks->[$lbi]->{"attr_block"} + 0) == 1) {
+                $lbi = $lbi + 1;
+                next;
+            }
             emit($cg, "    __begin_" . $lbi . "();\n");
             $lbi = $lbi + 1;
+        }
+        if ($lib_attr_deferred > 0) {
+            emit($cg, "    strada_attr_defer(__strada_attr_apply);\n");
         }
     }
 

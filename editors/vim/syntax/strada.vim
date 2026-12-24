@@ -32,6 +32,8 @@ syn keyword stradaKeyword async await return bless overload
 syn keyword stradaKeyword before after around
 syn keyword stradaKeyword tie untie tied goto
 syn keyword stradaAttribute ro rw required lazy builder
+" Function attributes: func name(...) :Index :Path('a/b') {
+syn match stradaFuncAttr /:\h\w*\%((.\{-})\)\?\ze\s*\%({\|:\h\)/
 syn keyword stradaConditional if elsif else unless
 syn keyword stradaRepeat while until for foreach do
 syn keyword stradaStatement next last redo
@@ -126,6 +128,7 @@ hi def link stradaType         Type
 hi def link stradaStorage      StorageClass
 hi def link stradaKeyword      Keyword
 hi def link stradaAttribute    StorageClass
+hi def link stradaFuncAttr     PreProc
 hi def link stradaConditional  Conditional
 hi def link stradaRepeat       Repeat
 hi def link stradaStatement    Statement

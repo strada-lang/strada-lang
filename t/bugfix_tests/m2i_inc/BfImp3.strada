@@ -1,0 +1,6 @@
+package BfImp3;
+# helper module for use_import_per_package.strada: an import function
+# that takes the package only
+our str $who = "";
+func import(str $pkg) void { $who = $who . "<" . $pkg . ">"; }
+func who() str { return $who; }

@@ -4402,3 +4402,47 @@ callers:
   `path_parts` must not decode it again.
 
 A new way to serve the routes should call `resolve` and nothing below it.
+
+## Function attributes (2026-12-24)
+
+A parser rewrite; below the front end only the deferral for module
+objects knows about attributes (last item).
+
+- `lex_try_attr` (Lexer.strada) runs only when a `:` is directly followed
+  by a word character. It reads `NAME(` ... `)` on one line (parentheses
+  balanced, `'...'` and `"..."` skipped with backslash escapes), then
+  looks past white space: only `{` or a single `:` makes it an attribute.
+  Anything else returns "" without consuming, and the `:` is the COLON it
+  always was. Comments between the argument and `{` are not looked
+  through.
+- `parse_func_attrs` accepts `ATTR` tokens and `COLON IDENT`. `COLON
+  IDENT (` is a parse error (a space before the argument, or Perl's
+  position in front of a parameter list).
+- `attr_begin_block` builds, per function,
+  `{ if (!PKG->can('MODIFY_CODE_ATTRIBUTES')) { die(...); } my array
+  @__attr_r = PKG->MODIFY_CODE_ATTRIBUTES('name', \&PKG::name, "" . 'A',
+  ...); ...filter undef and ""...; if (...) { die(...); } }` as text and
+  parses it (tokens restamped with the function's line). Attribute texts
+  are single-quoted literals (`attr_sq` escapes `\` and `'`), behind
+  `"" .` so a one-character attribute is not read as a character code.
+  The function's name is still unprefixed at that point in both loops;
+  in `parse_program` the block is made before the name gets its package
+  prefix.
+- The handler's result is filtered for undef and "" so a handler declared
+  `void`, or one that falls off its end (one undef item), means "all
+  known".
+- Order: the block is appended to `begin_blocks` when the function is
+  parsed, so `BEGIN { inherit(...) }` above the function has run. A
+  `use`d module's blocks come before the program's (module BEGIN blocks
+  are transferred first), which is what lets a subclass in the program
+  find a handler defined in a module.
+- Deferral (`attr_defer_mode`, `attr_deferred_count`, `gen_export_attrd`
+  in CodeGenStmt.strada; `gen_global_constructor` emits
+  `__strada_attr_apply` and the `strada_attr_defer` call and skips the
+  attribute blocks in its BEGIN loop). The blocks keep their `__begin_N`
+  functions, so nothing else in the BEGIN machinery changed. The decision
+  is per unit: `tu_has_main` without `module_only_mode` never defers;
+  `module_only_mode` always; any other unit when it has import objects or
+  archives. `strada_attr_run_pending` advances its position before each
+  call (a handler may load another library, or throw) and empties the
+  list when it reaches the end.

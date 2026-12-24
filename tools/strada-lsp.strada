@@ -216,6 +216,10 @@ func symbols_of(str $text) array {
                 $sig =~ s/\( /(/g;
                 $sig =~ s/ \(/(/;
                 $sig =~ s/ :: /::/g;
+                # function attributes: `) : Index` and `: Path ( 'x' )`
+                $sig =~ s/ : ([A-Za-z_]\w*) \( / :$1(/g;
+                $sig =~ s/ : ([A-Za-z_])/ :$1/g;
+                $sig =~ s/^(.*:[A-Za-z_]\w*\(.*) \)/$1)/;
                 # the comment lines directly above
                 my array @doc = ();
                 my int $dl = $t[$i]->[2] - 1;

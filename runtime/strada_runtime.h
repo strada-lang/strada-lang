@@ -2179,6 +2179,10 @@ pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint3
                                       int *errcode, PCRE2_SIZE *erroffset);
 #endif
 void strada_register_end_block(void (*fn)(void), int is_library);
+/* function attributes of units loaded next to other objects (see the
+ * definitions in strada_runtime.c) */
+void strada_attr_defer(void (*fn)(void));
+void strada_attr_run_pending(void);
 StradaValue* strada_closure_call0(StradaValue *closure);
 StradaValue* strada_closure_call1(StradaValue *closure, StradaValue *a0);
 StradaValue* strada_closure_call2(StradaValue *closure, StradaValue *a0, StradaValue *a1);

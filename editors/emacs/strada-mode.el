@@ -96,6 +96,9 @@
   `(;; func NAME / fn NAME
     ("\\_<\\(?:func\\|fn\\)\\s-+\\(\\(?:\\sw\\|::\\)+\\)"
      1 font-lock-function-name-face)
+    ;; function attributes: func name(...) :Index :Path('a/b') {
+    (":\\([[:alpha:]_][[:alnum:]_]*\\)\\(?:(.*?)\\)?\\s-*\\(?:{\\|:[[:alpha:]_]\\)"
+     1 font-lock-preprocessor-face)
     ;; package/extends/with NAME
     ("\\_<\\(?:package\\|extends\\|with\\)\\s-+\\([[:alnum:]_:]+\\)"
      1 font-lock-type-face)

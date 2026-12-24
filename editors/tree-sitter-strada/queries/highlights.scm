@@ -37,6 +37,8 @@
 ; --------------------------------------------------------------- functions
 (function_definition name: (function_name) @function)
 (extern_function name: (function_name) @function)
+(function_attribute name: (identifier) @attribute)
+(attribute_argument) @string.special
 (call_expression function: (identifier) @function.call)
 (call_expression function: (namespaced_identifier) @function.call)
 (method_call method: (identifier) @function.method)

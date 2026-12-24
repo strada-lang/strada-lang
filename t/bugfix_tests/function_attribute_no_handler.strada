@@ -1,0 +1,7 @@
+# EXPECT-STDERR: Invalid CODE attribute: Index (Q::a at
+# An attribute in a package that has no MODIFY_CODE_ATTRIBUTES (its own or
+# inherited) is an error before main runs.
+package Q;
+func a() :Index { return 1; }
+package main;
+func main() int { say("ran"); return 0; }

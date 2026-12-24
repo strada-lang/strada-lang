@@ -149,7 +149,7 @@ module.exports = grammar({
         seq('lib', field('path', $.string)),
         seq('strict', optional(field('category', $.string))),
         seq('overload', $._expression_list),
-        seq(field('module', $.package_name), optional($.qw_list)),
+        seq(field('module', $.package_name), optional(choice($.qw_list, field('arguments', $.argument_list)))),
         field('path', $.string),
       ),
       ';',
@@ -170,7 +170,20 @@ module.exports = grammar({
       field('name', $.function_name),
       optional(field('parameters', $.parameter_list)),
       optional(field('return_type', $.type)),
+      repeat(field('attribute', $.function_attribute)),
       field('body', $.block),
+    ),
+
+    // func name(...) :Index :Path('a/b') { }  The argument is raw text on
+    // one line, directly after the name; quoted parts may hold parentheses.
+    function_attribute: $ => seq(
+      ':',
+      field('name', $.identifier),
+      optional(field('argument', $.attribute_argument)),
+    ),
+
+    attribute_argument: _ => token.immediate(
+      /\((?:[^()'"\n]|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\([^()\n]*\))*\)/,
     ),
 
     extern_function: $ => seq(

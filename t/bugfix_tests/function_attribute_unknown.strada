@@ -1,0 +1,13 @@
+# EXPECT-STDERR: Invalid CODE attributes: Acton : Zed('q') (P::a at
+# An attribute the package's MODIFY_CODE_ATTRIBUTES hands back is an error
+# before main runs, naming the attributes and the function: a misspelt
+# attribute cannot be ignored.
+package P;
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    my array @unknown = ();
+    foreach my $a (@attrs) { if ($a ne "Ok") { push(@unknown, $a); } }
+    return @unknown;
+}
+func a() :Ok :Acton :Zed('q') { return 1; }
+package main;
+func main() int { say("ran"); return 0; }

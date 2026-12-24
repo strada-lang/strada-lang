@@ -1653,6 +1653,7 @@ func main() int {
     if ($NO_GIL == 1) { @sc = (@sc, "--no-gil"); }
     if (length($GIL_INTERVAL_US) > 0) { @sc = (@sc, "--gil-interval-us", $GIL_INTERVAL_US); }
     if ($GIL_POLLS == 1) { @sc = (@sc, "--gil-polls"); }
+    if ($STATIC_LIB == 1) { @sc = (@sc, "--archive-unit"); }
     if ($HOLD_OPERANDS == 1) { @sc = (@sc, "--hold-operands"); }
     if ($HOLD_OPERANDS == 2) { @sc = (@sc, "--no-hold-operands"); }
     if ($RT_NO_GC == 1) { @sc = (@sc, "--no-gc"); }

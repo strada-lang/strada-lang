@@ -1,0 +1,32 @@
+# EXPECT: before=[] after=[main:] [main:][Alpha:mode,fast,3][Beta:][Beta:x] <main><Alpha>
+# `use Mod LIST;` calls Mod::import(PACKAGE, LIST) where the line is
+# written: once for every `use`, with the package the line is in, in order
+# with the BEGIN blocks around it. It used to be called once per module,
+# with the module's own name, when main() started. `use Mod (a => "b", 3);`
+# passes options that are not function imports; an import function with
+# no list parameter gets the package only; `use Mod ();` calls nothing.
+use lib "t/bugfix_tests/m2i_inc";
+
+our str $seen = "";
+BEGIN { $seen = $seen . "before=[" . BfImp2::log() . "]"; }
+use BfImp2;
+BEGIN { $seen = $seen . " after=" . BfImp2::log(); }
+use BfImp3;
+
+package Alpha;
+use BfImp2 (mode => "fast", 1 + 2);
+use BfImp3 qw(ignored);
+
+package Beta;
+use BfImp2;
+use BfImp2 ("x");
+
+package Gamma;
+use BfImp2 ();
+
+package main;
+
+func main() int {
+    say($seen . " " . BfImp2::log() . " " . BfImp3::who());
+    return 0;
+}
