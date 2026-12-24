@@ -487,6 +487,15 @@ strada --shared plugin.strada -o plugin.so
 strada --static-lib library.strada -o library.a
 ```
 
+A file compiled with `-M` must name every module it calls: `use Other;`
+(or `use Other ();`, which skips its `import`), also when a module it uses
+already uses `Other`. For a function that only the loading program
+defines, declare it: `extern func Other::f(scalar $r, hash %opts) str;`.
+A call to an undeclared `Other::f` compiles with a warning and passes its
+arguments as written (no packing of lists or `name => value` pairs, no
+default values). The same call works when the program is compiled as a
+whole, so the warning is the only sign.
+
 Explicit loading/linking statements are `import_lib "X.so"`,
 `import_object "X.o"`, and `import_archive "X.a"`. Use them when the source
 module is intentionally not the input. Use `link_lib "name";` inside a module

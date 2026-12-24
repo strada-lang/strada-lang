@@ -1161,6 +1161,15 @@ strada --object-full lib/Foo.strada -o Foo.o
 strada --shared lib/Foo.strada -o Foo.so
 ```
 
+A file compiled with `-M` must name every module it calls: `use Other;`
+(or `use Other ();`, which skips its `import`), also when a module it uses
+already uses `Other`. For a function that only the loading program
+defines, declare it: `extern func Other::f(scalar $r, hash %opts) str;`.
+A call to an undeclared `Other::f` compiles with a warning and passes its
+arguments as written (no packing of lists or `name => value` pairs, no
+default values). The same call works when the program is compiled as a
+whole, so the warning is the only sign.
+
 **Declaring extern-C link dependencies:**
 
 A module that calls into C libraries (e.g. `libmysqlclient`) advertises them with

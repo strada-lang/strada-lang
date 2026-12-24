@@ -1612,6 +1612,18 @@ use Framework (redirect => 1, mapping => { admin => "Admin::Page" });
   line: its `import` makes the using package a subclass, and the subclass
   inherits the framework's `MODIFY_CODE_ATTRIBUTES`.
 
+### 15.2b Modules Compiled on Their Own
+
+`strada -M Mod.strada` writes `Mod.o` beside the source, and a later `use Mod;` reads the object.
+A file compiled with `-M` must name every module it calls: `use Other;`
+(or `use Other ();`, which skips its `import`), also when a module it uses
+already uses `Other`. For a function that only the loading program
+defines, declare it: `extern func Other::f(scalar $r, hash %opts) str;`.
+A call to an undeclared `Other::f` compiles with a warning and passes its
+arguments as written (no packing of lists or `name => value` pairs, no
+default values). The same call works when the program is compiled as a
+whole, so the warning is the only sign.
+
 ### 15.3 Module Files
 
 Module `Foo::Bar` is in file `lib/Foo/Bar.strada`.
