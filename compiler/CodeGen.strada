@@ -3538,6 +3538,20 @@ func ast_is_leaf_node_type(int $t) int {
     return 0;
 }
 
+# A node with no child nodes at all: a leaf type that carries no parsed
+# sub-expressions (a regex literal with element interpolation has them in
+# rx_elems). The walks over a function body skip the key scan for these,
+# which is about half of all nodes. (Checked 2026-12-24 with a build that
+# died on a leaf with a HASH or ARRAY field: the compiler's own source,
+# evilcrm and every Strada file in this repository.)
+func ast_leaf_plain(scalar $n, int $t) int {
+    if (ast_is_leaf_node_type($t) == 0) { return 0; }
+    if (defined($n->{"rx_elems"})) { return 0; }
+    # a call folded to a literal in place (ord("x")) keeps its argument list
+    if (defined($n->{"args"})) { return 0; }
+    return 1;
+}
+
 # Scan a statement or expression subtree to check if it contains any try blocks
 # (stopping at NODE_ANON_FUNC boundaries, since closures have their own frame).
 # Returns 1 if try found, 0 otherwise
@@ -3667,6 +3681,7 @@ func ast_has_expr_stmt_block(scalar $n) int {
         my int $ti = $tp + 0;
         if ($ti == NODE_ANON_FUNC()) { return 0; }
         if ($ti == NODE_DO_EXPR() || $ti == NODE_MAP() || $ti == NODE_GREP()) { return 1; }
+        if (ast_leaf_plain($n, $ti) == 1) { return 0; }
     }
     my array @ks = keys(%{$n});
     my int $k = 0;
@@ -3888,6 +3903,10 @@ func hold_calls(scalar $cg, scalar $n) int {
             }
         }
         $total = hold_self_unit($cg, $n, $ti);
+        if (ast_leaf_plain($n, $ti) == 1) {
+            $n->{"hn_c"} = $total + 1;
+            return $total;
+        }
     }
     # mark before descending: a node reached again through a link counts once
     $n->{"hn_c"} = 1;
@@ -3990,6 +4009,9 @@ func hold_mark(scalar $cg, scalar $n, int $avail) int {
             }
         }
     }
+    if (defined($tp)) {
+        if (ast_leaf_plain($n, $tp + 0) == 1) { return $marks; }
+    }
     $n->{"hn_m"} = 1;
     my array @hm_klist = keys(%{$n});
     my scalar $hm_ks = \@hm_klist;
@@ -4077,6 +4099,7 @@ func hold_lw_collect(scalar $n, scalar $names, scalar $wnodes) void {
                 $dvi = $dvi + 1;
             }
         }
+        if (ast_leaf_plain($n, $ti) == 1) { return; }
     }
     $n->{"hn_w"} = 1;
     my array @lw_klist = keys(%{$n});

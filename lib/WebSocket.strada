@@ -1,0 +1,617 @@
+package WebSocket;
+version "1.0.0";
+
+use IO::Socket::INET;
+
+# WebSocket - the WebSocket protocol (RFC 6455): the opening handshake,
+# frames, a connection object, and a client. HTTP::Server uses it for its
+# websocket() routes; the client and the frame functions work on their own.
+#
+# Server side (through HTTP::Server):
+#   $srv->websocket("/chat", {
+#       open    => func ($ws) { $ws->send("welcome"); },
+#       message => func ($ws, $data, $is_binary) { $ws->send("echo: " . $data); },
+#       close   => func ($ws, $code, $reason) { },
+#   });
+#
+# Client:
+#   my $ws = WebSocket::Client::connect("ws://127.0.0.1:8080/chat");
+#   $ws->send("hello");
+#   my $msg = $ws->recv(5);          # { type => "text", data => "..." }, or undef
+#   $ws->close();
+#
+# A connection ($ws) has:
+#   send(TEXT)  send_binary(BYTES)  ping([BYTES])  close([CODE [, REASON]])
+#   is_closed()  close_code()  close_reason()
+#   request()   the HTTP::Request that opened it (server side): request()->param("room")
+#   recv([SECONDS])  client side: the next message as a hash reference with
+#               "type" ("text", "binary" or "close") and "data"; undef on a
+#               timeout. After a "close" message the connection is closed.
+#
+# A text message arrives as a character string (it must be valid UTF-8, or
+# the connection is closed with code 1007); a binary message as bytes.
+# Fragmented messages are joined; pings are answered; a message larger
+# than WebSocket::max_message() bytes (default 16 MiB; set_max_message(N))
+# closes the connection with code 1009.
+#
+# Functions: accept_key(KEY), is_upgrade(\%headers), handshake_response(\%headers),
+# encode_frame(OPCODE, PAYLOAD, MASKED), parse_frame(BUFFER, NEED_MASK).
+#
+# Not provided: wss:// (TLS), extensions (permessage-deflate) and
+# subprotocol negotiation.
+
+our int $max_message = 16777216;
+
+func max_message() int { return $max_message; }
+func set_max_message(int $n) void { $max_message = $n; }
+
+# ------------------------------------------------------------------- SHA-1
+
+private func rotl(int $x, int $n) int {
+    return (($x << $n) | ($x >> (32 - $n))) & 4294967295;
+}
+
+# The SHA-1 digest of a byte string, as 20 bytes
+func sha1(str $data) str {
+    my array @b = core::unpack("C*", $data);
+    my int $len = scalar(@b);
+    push(@b, 128);
+    while (scalar(@b) % 64 != 56) {
+        push(@b, 0);
+    }
+    my int $bits = $len * 8;
+    my int $sh = 56;
+    while ($sh >= 0) {
+        push(@b, ($bits >> $sh) & 255);
+        $sh = $sh - 8;
+    }
+    my int $h0 = 1732584193;
+    my int $h1 = 4023233417;
+    my int $h2 = 2562383102;
+    my int $h3 = 271733878;
+    my int $h4 = 3285377520;
+    my int $blocks = scalar(@b) / 64;
+    my int $blk = 0;
+    while ($blk < $blocks) {
+        my array @w = ();
+        my int $base = $blk * 64;
+        my int $i = 0;
+        while ($i < 16) {
+            my int $o = $base + $i * 4;
+            push(@w, (($b[$o] << 24) | ($b[$o + 1] << 16) | ($b[$o + 2] << 8) | $b[$o + 3]) & 4294967295);
+            $i = $i + 1;
+        }
+        while ($i < 80) {
+            push(@w, WebSocket::rotl($w[$i - 3] ^ $w[$i - 8] ^ $w[$i - 14] ^ $w[$i - 16], 1));
+            $i = $i + 1;
+        }
+        my int $a = $h0;
+        my int $bb = $h1;
+        my int $c = $h2;
+        my int $d = $h3;
+        my int $e = $h4;
+        $i = 0;
+        while ($i < 80) {
+            my int $f = 0;
+            my int $k = 0;
+            if ($i < 20) {
+                $f = ($bb & $c) | ((4294967295 ^ $bb) & $d);
+                $k = 1518500249;
+            } elsif ($i < 40) {
+                $f = $bb ^ $c ^ $d;
+                $k = 1859775393;
+            } elsif ($i < 60) {
+                $f = ($bb & $c) | ($bb & $d) | ($c & $d);
+                $k = 2400959708;
+            } else {
+                $f = $bb ^ $c ^ $d;
+                $k = 3395469782;
+            }
+            my int $t = (WebSocket::rotl($a, 5) + $f + $e + $k + $w[$i]) & 4294967295;
+            $e = $d;
+            $d = $c;
+            $c = WebSocket::rotl($bb, 30);
+            $bb = $a;
+            $a = $t;
+            $i = $i + 1;
+        }
+        $h0 = ($h0 + $a) & 4294967295;
+        $h1 = ($h1 + $bb) & 4294967295;
+        $h2 = ($h2 + $c) & 4294967295;
+        $h3 = ($h3 + $d) & 4294967295;
+        $h4 = ($h4 + $e) & 4294967295;
+        $blk = $blk + 1;
+    }
+    return core::pack("NNNNN", $h0, $h1, $h2, $h3, $h4);
+}
+
+# --------------------------------------------------------------- handshake
+
+func accept_key(str $key) str {
+    return core::base64_encode(WebSocket::sha1($key . "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+}
+
+# 1 when the request headers (lower-case names) ask for a WebSocket
+func is_upgrade(scalar $headers) int {
+    if (!exists($headers->{"upgrade"}) || lc("" . $headers->{"upgrade"}) ne "websocket") {
+        return 0;
+    }
+    if (!exists($headers->{"connection"}) || index(lc("" . $headers->{"connection"}), "upgrade") < 0) {
+        return 0;
+    }
+    if (!exists($headers->{"sec-websocket-key"})) {
+        return 0;
+    }
+    return 1;
+}
+
+# The 101 response for an upgrade request, or "" when the request cannot
+# be accepted (no key, or a version other than 13)
+func handshake_response(scalar $headers) str {
+    if (WebSocket::is_upgrade($headers) == 0) {
+        return "";
+    }
+    if (exists($headers->{"sec-websocket-version"}) && "" . $headers->{"sec-websocket-version"} ne "13") {
+        return "";
+    }
+    my str $key = "" . $headers->{"sec-websocket-key"};
+    if ($key !~ /^[A-Za-z0-9+\/]{22}==$/) {
+        return "";
+    }
+    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+        . WebSocket::accept_key($key) . "\r\n\r\n";
+}
+
+# ------------------------------------------------------------------ frames
+
+private func xor_mask(str $payload, str $key) str {
+    my array @p = core::unpack("C*", $payload);
+    my array @k = core::unpack("C*", $key);
+    my int $n = scalar(@p);
+    my int $i = 0;
+    while ($i < $n) {
+        $p[$i] = $p[$i] ^ $k[$i % 4];
+        $i = $i + 1;
+    }
+    return core::pack("C*", @p);
+}
+
+# One final frame. OPCODE: 1 text, 2 binary, 8 close, 9 ping, 10 pong.
+# PAYLOAD is bytes. MASKED 1 for frames a client sends.
+func encode_frame(int $opcode, str $payload, int $masked) str {
+    my int $len = core::byte_length($payload);
+    my str $out = core::pack("C", 128 | ($opcode & 15));
+    my int $mbit = $masked == 1 ? 128 : 0;
+    if ($len < 126) {
+        $out = $out . core::pack("C", $mbit | $len);
+    } elsif ($len < 65536) {
+        $out = $out . core::pack("Cn", $mbit | 126, $len);
+    } else {
+        $out = $out . core::pack("CNN", $mbit | 127, $len >> 32, $len & 4294967295);
+    }
+    if ($masked == 1) {
+        my str $key = core::random_bytes(4);
+        return $out . $key . WebSocket::xor_mask($payload, $key);
+    }
+    return $out . $payload;
+}
+
+# The first frame in BUFFER as a hash reference (fin, opcode, payload,
+# used: the bytes it took), or undef when BUFFER does not hold a whole
+# frame yet. Dies with "websocket: ..." on a frame the protocol forbids.
+# NEED_MASK 1: frames must be masked (a server reading a client); 0: must
+# not be (a client reading a server).
+func parse_frame(str $buf, int $need_mask) scalar {
+    my int $have = core::byte_length($buf);
+    if ($have < 2) {
+        return undef;
+    }
+    my int $b0 = core::get_byte($buf, 0);
+    my int $b1 = core::get_byte($buf, 1);
+    if (($b0 & 112) != 0) {
+        die("websocket: reserved bits set");
+    }
+    my int $fin = ($b0 & 128) != 0 ? 1 : 0;
+    my int $opcode = $b0 & 15;
+    my int $masked = ($b1 & 128) != 0 ? 1 : 0;
+    my int $len = $b1 & 127;
+    my int $pos = 2;
+    if ($opcode != 0 && $opcode != 1 && $opcode != 2 && $opcode != 8 && $opcode != 9 && $opcode != 10) {
+        die("websocket: unknown opcode " . $opcode);
+    }
+    if ($opcode >= 8 && ($fin == 0 || $len > 125)) {
+        die("websocket: bad control frame");
+    }
+    if ($masked != $need_mask) {
+        die("websocket: frame " . ($need_mask == 1 ? "not masked" : "masked"));
+    }
+    if ($len == 126) {
+        if ($have < 4) {
+            return undef;
+        }
+        $len = (core::get_byte($buf, 2) << 8) | core::get_byte($buf, 3);
+        $pos = 4;
+    } elsif ($len == 127) {
+        if ($have < 10) {
+            return undef;
+        }
+        my int $hi = (core::get_byte($buf, 2) << 24) | (core::get_byte($buf, 3) << 16) | (core::get_byte($buf, 4) << 8) | core::get_byte($buf, 5);
+        my int $lo = (core::get_byte($buf, 6) << 24) | (core::get_byte($buf, 7) << 16) | (core::get_byte($buf, 8) << 8) | core::get_byte($buf, 9);
+        if ($hi != 0) {
+            die("websocket: message too large");
+        }
+        $len = $lo;
+        $pos = 10;
+    }
+    if ($len > $max_message) {
+        die("websocket: message too large");
+    }
+    my str $key = "";
+    if ($masked == 1) {
+        if ($have < $pos + 4) {
+            return undef;
+        }
+        $key = core::byte_substr($buf, $pos, 4);
+        $pos = $pos + 4;
+    }
+    if ($have < $pos + $len) {
+        return undef;
+    }
+    my str $payload = core::byte_substr($buf, $pos, $len);
+    if ($masked == 1 && $len > 0) {
+        $payload = WebSocket::xor_mask($payload, $key);
+    }
+    my hash %f = ("fin" => $fin, "opcode" => $opcode, "payload" => $payload, "used" => $pos + $len);
+    return \%f;
+}
+
+# -------------------------------------------------------------- connection
+
+package WebSocket::Connection;
+
+private func make(scalar $sock, int $is_client, scalar $request, scalar $handlers) scalar {
+    my hash %c = ();
+    $c{"sock"} = $sock;
+    $c{"client"} = $is_client;
+    $c{"request"} = $request;
+    $c{"handlers"} = $handlers;
+    $c{"buf"} = "";
+    $c{"frag_op"} = 0;
+    $c{"frag"} = "";
+    $c{"closed"} = 0;
+    $c{"sent_close"} = 0;
+    $c{"code"} = 0;
+    $c{"reason"} = "";
+    $c{"queue"} = [];
+    $c{"fired_close"} = 0;
+    return bless(\%c, "WebSocket::Connection");
+}
+
+func new_server(scalar $sock, scalar $request, scalar $handlers) scalar {
+    return WebSocket::Connection::make($sock, 0, $request, $handlers);
+}
+
+func new_client(scalar $sock) scalar {
+    return WebSocket::Connection::make($sock, 1, undef, undef);
+}
+
+func request(scalar $self) scalar { return $self->{"request"}; }
+func is_closed(scalar $self) int { return $self->{"closed"}; }
+func close_code(scalar $self) int { return $self->{"code"}; }
+func close_reason(scalar $self) str { return $self->{"reason"}; }
+
+private func write_frame(scalar $self, int $opcode, str $payload) int {
+    if ($self->{"closed"} == 1 || !defined($self->{"sock"})) {
+        return 0;
+    }
+    my int $ok = 0;
+    try {
+        if (defined($self->{"sock"}->send(WebSocket::encode_frame($opcode, $payload, $self->{"client"})))) {
+            $ok = 1;
+        }
+    } catch ($e) {
+        $ok = 0;
+    }
+    if ($ok == 0) {
+        $self->{"closed"} = 1;
+        if ($self->{"code"} == 0) {
+            $self->{"code"} = 1006;
+        }
+    }
+    return $ok;
+}
+
+# send(TEXT) - a text message; 1, or 0 when the connection is closed
+func send(scalar $self, scalar $text) int {
+    return WebSocket::Connection::write_frame($self, 1, core::pack("a*", defined($text) ? "" . $text : ""));
+}
+
+func send_binary(scalar $self, scalar $data) int {
+    return WebSocket::Connection::write_frame($self, 2, defined($data) ? "" . $data : "");
+}
+
+func ping(scalar $self, scalar ...@data) int {
+    return WebSocket::Connection::write_frame($self, 9, scalar(@data) > 0 ? "" . $data[0] : "");
+}
+
+# close([CODE [, REASON]]) - sends a close frame (default code 1000)
+func close(scalar $self, scalar ...@args) void {
+    if ($self->{"closed"} == 1) {
+        return;
+    }
+    my int $code = scalar(@args) > 0 ? int($args[0]) : 1000;
+    my str $reason = scalar(@args) > 1 ? "" . $args[1] : "";
+    if ($self->{"sent_close"} == 0) {
+        WebSocket::Connection::write_frame($self, 8, core::pack("n", $code) . core::pack("a*", $reason));
+        $self->{"sent_close"} = 1;
+    }
+    if ($self->{"code"} == 0) {
+        $self->{"code"} = $code;
+        $self->{"reason"} = $reason;
+    }
+    if ($self->{"client"} == 1) {
+        # wait briefly for the peer's close frame, then drop the socket
+        my scalar $sock = $self->{"sock"};
+        if (defined($sock) && $sock->opened() == 1) {
+            my scalar $old = $sock->timeout(1);
+            my int $rounds = 0;
+            while ($self->{"closed"} == 0 && $rounds < 20) {
+                my scalar $chunk = undef;
+                try {
+                    $chunk = $sock->read_some(4096);
+                } catch ($e) {
+                    $chunk = "";
+                }
+                if (!defined($chunk) || core::byte_length($chunk) == 0) {
+                    last;
+                }
+                WebSocket::Connection::feed($self, $chunk);
+                $rounds = $rounds + 1;
+            }
+            $sock->close();
+        }
+    }
+    $self->{"closed"} = 1;
+    WebSocket::Connection::fire_close($self, $self->{"code"}, $self->{"reason"});
+}
+
+func fire_open(scalar $self) void {
+    my scalar $h = $self->{"handlers"};
+    if (defined($h) && exists($h->{"open"}) && defined($h->{"open"})) {
+        try {
+            $h->{"open"}->($self);
+        } catch ($e) {
+            WebSocket::Connection::fail($self, 1011, "handler error");
+        }
+    }
+}
+
+func fire_close(scalar $self, int $code, str $reason) void {
+    if ($self->{"fired_close"} == 1) {
+        return;
+    }
+    $self->{"fired_close"} = 1;
+    $self->{"closed"} = 1;
+    if ($self->{"code"} == 0) {
+        $self->{"code"} = $code;
+        $self->{"reason"} = $reason;
+    }
+    my scalar $h = $self->{"handlers"};
+    if (defined($h) && exists($h->{"close"}) && defined($h->{"close"})) {
+        try {
+            $h->{"close"}->($self, $self->{"code"}, $self->{"reason"});
+        } catch ($e) {
+            # the connection is gone either way; a failing close handler
+            # must not take the server's loop down with it
+        }
+    }
+    if ($self->{"client"} == 1) {
+        my hash %m = ("type" => "close", "data" => $self->{"reason"}, "code" => $self->{"code"});
+        push(@{$self->{"queue"}}, \%m);
+    }
+}
+
+# A protocol or handler failure: close frame with CODE, then closed
+private func fail(scalar $self, int $code, str $reason) void {
+    if ($self->{"closed"} == 1) {
+        return;
+    }
+    if ($self->{"sent_close"} == 0) {
+        WebSocket::Connection::write_frame($self, 8, core::pack("n", $code) . $reason);
+        $self->{"sent_close"} = 1;
+    }
+    $self->{"code"} = $code;
+    $self->{"reason"} = $reason;
+    $self->{"closed"} = 1;
+    WebSocket::Connection::fire_close($self, $code, $reason);
+}
+
+private func deliver(scalar $self, int $opcode, str $payload) void {
+    my scalar $data = $payload;
+    my int $binary = $opcode == 2 ? 1 : 0;
+    if ($binary == 0) {
+        if (utf8::valid($payload) == 0) {
+            WebSocket::Connection::fail($self, 1007, "invalid UTF-8");
+            return;
+        }
+        $data = core::pack("U0a*", $payload);
+    }
+    if ($self->{"client"} == 1) {
+        my hash %m = ("type" => ($binary == 1 ? "binary" : "text"), "data" => $data);
+        push(@{$self->{"queue"}}, \%m);
+        return;
+    }
+    my scalar $h = $self->{"handlers"};
+    if (defined($h) && exists($h->{"message"}) && defined($h->{"message"})) {
+        try {
+            $h->{"message"}->($self, $data, $binary);
+        } catch ($e) {
+            WebSocket::Connection::fail($self, 1011, "handler error");
+        }
+    }
+}
+
+# feed(BYTES) - input from the socket: every whole frame in it is handled
+func feed(scalar $self, str $bytes) void {
+    if ($self->{"closed"} == 1) {
+        return;
+    }
+    $self->{"buf"} = $self->{"buf"} . $bytes;
+    while ($self->{"closed"} == 0) {
+        my scalar $f = undef;
+        my str $perr = "";
+        try {
+            $f = WebSocket::parse_frame($self->{"buf"}, $self->{"client"} == 1 ? 0 : 1);
+        } catch ($e) {
+            $perr = "" . $e;
+        }
+        if ($perr ne "") {
+            WebSocket::Connection::fail($self, index($perr, "too large") >= 0 ? 1009 : 1002, "protocol error");
+            return;
+        }
+        if (!defined($f)) {
+            return;
+        }
+        $self->{"buf"} = core::byte_substr($self->{"buf"}, $f->{"used"}, core::byte_length($self->{"buf"}) - $f->{"used"});
+        my int $op = $f->{"opcode"};
+        if ($op == 9) {
+            WebSocket::Connection::write_frame($self, 10, $f->{"payload"});
+            next;
+        }
+        if ($op == 10) {
+            next;
+        }
+        if ($op == 8) {
+            my int $code = 1005;
+            my str $reason = "";
+            my str $pl = $f->{"payload"};
+            if (core::byte_length($pl) >= 2) {
+                $code = (core::get_byte($pl, 0) << 8) | core::get_byte($pl, 1);
+                my str $rb = core::byte_substr($pl, 2, core::byte_length($pl) - 2);
+                $reason = utf8::valid($rb) == 1 ? core::pack("U0a*", $rb) : "";
+            }
+            if ($self->{"sent_close"} == 0) {
+                WebSocket::Connection::write_frame($self, 8, core::byte_length($pl) >= 2 ? core::byte_substr($pl, 0, 2) : "");
+                $self->{"sent_close"} = 1;
+            }
+            if ($self->{"code"} == 0 || $self->{"client"} == 0) {
+                $self->{"code"} = $code;
+                $self->{"reason"} = $reason;
+            }
+            $self->{"closed"} = 1;
+            WebSocket::Connection::fire_close($self, $code, $reason);
+            return;
+        }
+        if ($op == 0) {
+            if ($self->{"frag_op"} == 0) {
+                WebSocket::Connection::fail($self, 1002, "protocol error");
+                return;
+            }
+            $self->{"frag"} = $self->{"frag"} . $f->{"payload"};
+        } else {
+            if ($self->{"frag_op"} != 0) {
+                WebSocket::Connection::fail($self, 1002, "protocol error");
+                return;
+            }
+            $self->{"frag_op"} = $op;
+            $self->{"frag"} = $f->{"payload"};
+        }
+        if (core::byte_length($self->{"frag"}) > WebSocket::max_message()) {
+            WebSocket::Connection::fail($self, 1009, "message too large");
+            return;
+        }
+        if ($f->{"fin"} == 1) {
+            my int $mop = $self->{"frag_op"};
+            my str $whole = $self->{"frag"};
+            $self->{"frag_op"} = 0;
+            $self->{"frag"} = "";
+            WebSocket::Connection::deliver($self, $mop, $whole);
+        }
+    }
+}
+
+# recv([SECONDS]) - client side: the next message, or undef on a timeout
+func recv(scalar $self, scalar ...@t) scalar {
+    my scalar $timeout = scalar(@t) > 0 ? $t[0] : undef;
+    my scalar $sock = $self->{"sock"};
+    while (1) {
+        if (scalar(@{$self->{"queue"}}) > 0) {
+            return shift(@{$self->{"queue"}});
+        }
+        if ($self->{"closed"} == 1 || !defined($sock) || $sock->opened() == 0) {
+            return undef;
+        }
+        my scalar $old = $sock->timeout($timeout);
+        my scalar $chunk = undef;
+        my int $failed = 0;
+        try {
+            $chunk = $sock->read_some(65536);
+        } catch ($e) {
+            $failed = 1;
+        }
+        $sock->timeout($old);
+        if ($failed == 0 && !defined($chunk)) {
+            return undef;
+        }
+        if ($failed == 1 || core::byte_length($chunk) == 0) {
+            WebSocket::Connection::fire_close($self, 1006, "");
+            next;
+        }
+        WebSocket::Connection::feed($self, $chunk);
+    }
+    return undef;
+}
+
+# ------------------------------------------------------------------ client
+
+package WebSocket::Client;
+
+# connect(URL [, SECONDS]) - a connection to ws://HOST[:PORT]/PATH; dies
+# when the server cannot be reached or does not accept the upgrade
+func connect(str $url, scalar ...@t) scalar {
+    my scalar $timeout = scalar(@t) > 0 ? $t[0] : 10;
+    if ($url !~ /^ws:\/\/([^\/:?#]+)(?::([0-9]+))?([\/?][^#]*)?$/) {
+        die("WebSocket::Client: bad URL '" . $url . "' (ws://HOST[:PORT]/PATH)");
+    }
+    my str $host = $1;
+    my int $port = defined($2) && $2 ne "" ? int($2) : 80;
+    my str $path = defined($3) && $3 ne "" ? $3 : "/";
+    if (substr($path, 0, 1) eq "?") {
+        $path = "/" . $path;
+    }
+    my scalar $sock = IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Timeout => $timeout);
+    if (!defined($sock)) {
+        die("WebSocket::Client: " . IO::Socket::errstr());
+    }
+    my str $key = core::base64_encode(core::random_bytes(16));
+    $sock->print("GET " . $path . " HTTP/1.1\r\nHost: " . $host . ":" . $port
+        . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . $key
+        . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    my scalar $status = $sock->getline();
+    if (!defined($status) || $status !~ /^HTTP\/1\.1 101 /) {
+        my str $got = defined($status) ? $status : "no answer";
+        $got =~ s/[\r\n]+$//;
+        $sock->close();
+        die("WebSocket::Client: the server did not accept the upgrade (" . $got . ")");
+    }
+    my str $accept = "";
+    while (1) {
+        my scalar $line = $sock->getline();
+        if (!defined($line)) {
+            $sock->close();
+            die("WebSocket::Client: connection closed during the handshake");
+        }
+        $line =~ s/[\r\n]+$//;
+        if ($line eq "") {
+            last;
+        }
+        if ($line =~ /^sec-websocket-accept:\s*(\S+)/i) {
+            $accept = $1;
+        }
+    }
+    if ($accept ne WebSocket::accept_key($key)) {
+        $sock->close();
+        die("WebSocket::Client: bad Sec-WebSocket-Accept from the server");
+    }
+    return WebSocket::Connection::new_client($sock);
+}

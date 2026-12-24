@@ -1,0 +1,443 @@
+package HTML;
+version "1.0.0";
+
+use XML;
+
+# HTML - parse HTML as browsers write it (unclosed tags, unquoted
+# attributes, named entities) into the same tree XML::parse gives, so the
+# nodes have the same methods: select(), find_all(), attr(), text(), ...
+#
+#   use HTML;
+#   my $doc = HTML::parse($page);
+#   foreach my $a ($doc->select("a[href]")) {
+#       say($a->attr("href") . "  " . HTML::trim_text($a->text()));
+#   }
+#   my $title = $doc->select_first("title");
+#   say(HTML::to_html($doc->select_first("table")));
+#
+# HTML::parse(TEXT) never fails: whatever the input, it returns a node
+# named "#document" holding the top-level nodes. HTML::parse_file(PATH)
+# reads a file. What the parser does:
+#   tag and attribute names   lower-cased
+#   attributes                quoted, unquoted or without a value (the value
+#                             is then ""); the first of a repeated name wins
+#   void elements             br, img, input, meta, link, hr, ... never have
+#                             children; "<br/>" and "<br>" are the same
+#   script, style             their content is kept as one text node, as
+#                             written (no tags, no entities)
+#   title, textarea           text only, entities decoded
+#   missing end tags          <p>, <li>, <dt>/<dd>, <tr>, <td>/<th>,
+#                             <option>, <thead>/<tbody>/<tfoot> end where
+#                             HTML says they do (a new <li> ends the one
+#                             before it; a block element ends an open <p>)
+#   stray end tags            ignored; an end tag for an element further up
+#                             closes everything inside it
+#   entities                  &amp; &lt; &nbsp; &eacute; &#233; &#xE9; and
+#                             the other common names are decoded; an
+#                             unknown name is left as text
+#   comments, <!DOCTYPE>, <?...?>   dropped
+# Input is a character string; a byte string that is valid UTF-8 is decoded
+# first (other encodings: use Encode).
+#
+# Writing: HTML::to_html(NODE) is the HTML text of a node (void elements
+# without an end tag, script and style content as it is). A node's own
+# to_string() writes XML, which browsers do not read as HTML.
+#
+# Helpers: HTML::escape(TEXT), HTML::unescape(TEXT) (decode entities),
+# HTML::trim_text(TEXT) (runs of white space become one space, ends
+# trimmed), HTML::element(NAME, ...) (XML::element).
+#
+# Different from a browser: no <html>, <head>, <body> or <tbody> is added
+# when the page leaves them out; misnested formatting (<b><i></b></i>) is
+# closed in order instead of being rebuilt; character references without a
+# semicolon are decoded only in the numeric form; <template>, foreign
+# content (SVG, MathML) and <plaintext> get no special treatment.
+
+our hash %VOID = (
+    "area" => 1, "base" => 1, "br" => 1, "col" => 1, "embed" => 1, "hr" => 1, "img" => 1, "input" => 1,
+    "link" => 1, "meta" => 1, "param" => 1, "source" => 1, "track" => 1, "wbr" => 1
+);
+
+our hash %CLOSES_P = (
+    "address" => 1, "article" => 1, "aside" => 1, "blockquote" => 1, "details" => 1, "div" => 1, "dl" => 1,
+    "fieldset" => 1, "figcaption" => 1, "figure" => 1, "footer" => 1, "form" => 1, "h1" => 1, "h2" => 1,
+    "h3" => 1, "h4" => 1, "h5" => 1, "h6" => 1, "header" => 1, "hr" => 1, "main" => 1, "menu" => 1, "nav" => 1,
+    "ol" => 1, "p" => 1, "pre" => 1, "section" => 1, "table" => 1, "ul" => 1
+);
+
+our hash %ENT = (
+    "amp" => 38, "lt" => 60, "gt" => 62, "quot" => 34, "apos" => 39, "nbsp" => 160, "iexcl" => 161,
+    "cent" => 162, "pound" => 163, "curren" => 164, "yen" => 165, "brvbar" => 166, "sect" => 167,
+    "uml" => 168, "copy" => 169, "ordf" => 170, "laquo" => 171, "not" => 172, "shy" => 173, "reg" => 174,
+    "macr" => 175, "deg" => 176, "plusmn" => 177, "sup2" => 178, "sup3" => 179, "acute" => 180,
+    "micro" => 181, "para" => 182, "middot" => 183, "cedil" => 184, "sup1" => 185, "ordm" => 186,
+    "raquo" => 187, "frac14" => 188, "frac12" => 189, "frac34" => 190, "iquest" => 191,
+    "Agrave" => 192, "Aacute" => 193, "Acirc" => 194, "Atilde" => 195, "Auml" => 196, "Aring" => 197,
+    "AElig" => 198, "Ccedil" => 199, "Egrave" => 200, "Eacute" => 201, "Ecirc" => 202, "Euml" => 203,
+    "Igrave" => 204, "Iacute" => 205, "Icirc" => 206, "Iuml" => 207, "ETH" => 208, "Ntilde" => 209,
+    "Ograve" => 210, "Oacute" => 211, "Ocirc" => 212, "Otilde" => 213, "Ouml" => 214, "times" => 215,
+    "Oslash" => 216, "Ugrave" => 217, "Uacute" => 218, "Ucirc" => 219, "Uuml" => 220, "Yacute" => 221,
+    "THORN" => 222, "szlig" => 223, "agrave" => 224, "aacute" => 225, "acirc" => 226, "atilde" => 227,
+    "auml" => 228, "aring" => 229, "aelig" => 230, "ccedil" => 231, "egrave" => 232, "eacute" => 233,
+    "ecirc" => 234, "euml" => 235, "igrave" => 236, "iacute" => 237, "icirc" => 238, "iuml" => 239,
+    "eth" => 240, "ntilde" => 241, "ograve" => 242, "oacute" => 243, "ocirc" => 244, "otilde" => 245,
+    "ouml" => 246, "divide" => 247, "oslash" => 248, "ugrave" => 249, "uacute" => 250, "ucirc" => 251,
+    "uuml" => 252, "yacute" => 253, "thorn" => 254, "yuml" => 255,
+    "OElig" => 338, "oelig" => 339, "Scaron" => 352, "scaron" => 353, "Yuml" => 376, "fnof" => 402,
+    "circ" => 710, "tilde" => 732, "ensp" => 8194, "emsp" => 8195, "thinsp" => 8201, "zwnj" => 8204,
+    "zwj" => 8205, "lrm" => 8206, "rlm" => 8207, "ndash" => 8211, "mdash" => 8212, "lsquo" => 8216,
+    "rsquo" => 8217, "sbquo" => 8218, "ldquo" => 8220, "rdquo" => 8221, "bdquo" => 8222, "dagger" => 8224,
+    "Dagger" => 8225, "bull" => 8226, "hellip" => 8230, "permil" => 8240, "prime" => 8242, "Prime" => 8243,
+    "lsaquo" => 8249, "rsaquo" => 8250, "oline" => 8254, "euro" => 8364, "trade" => 8482, "larr" => 8592,
+    "uarr" => 8593, "rarr" => 8594, "darr" => 8595, "harr" => 8596, "rArr" => 8658, "hArr" => 8660,
+    "forall" => 8704, "part" => 8706, "exist" => 8707, "empty" => 8709, "nabla" => 8711, "isin" => 8712,
+    "ni" => 8715, "prod" => 8719, "sum" => 8721, "minus" => 8722, "radic" => 8730, "infin" => 8734,
+    "cap" => 8745, "cup" => 8746, "int" => 8747, "asymp" => 8776, "ne" => 8800, "equiv" => 8801,
+    "le" => 8804, "ge" => 8805, "alpha" => 945, "beta" => 946, "gamma" => 947, "delta" => 948,
+    "epsilon" => 949, "lambda" => 955, "mu" => 956, "pi" => 960, "sigma" => 963, "tau" => 964,
+    "phi" => 966, "omega" => 969, "Delta" => 916, "Omega" => 937, "Sigma" => 931, "Pi" => 928,
+    "hearts" => 9829, "spades" => 9824, "clubs" => 9827, "diams" => 9830, "check" => 10003
+);
+
+func element(str $name, scalar ...@rest) scalar {
+    return XML::element($name, @rest);
+}
+
+func escape(str $s) str {
+    return XML::escape($s);
+}
+
+func trim_text(str $s) str {
+    my str $t = $s;
+    $t =~ s/[ \t\r\n\x{a0}]+/ /g;
+    $t =~ s/^ //;
+    $t =~ s/ $//;
+    return $t;
+}
+
+# Decodes character references: &name; &#N; &#xH; (and &#N without ";")
+func unescape(str $raw) str {
+    if (index($raw, "&") < 0) {
+        return $raw;
+    }
+    my str $out = "";
+    my int $n = length($raw);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $amp = index($raw, "&", $i);
+        if ($amp < 0) {
+            $out = $out . substr($raw, $i, $n - $i);
+            last;
+        }
+        $out = $out . substr($raw, $i, $amp - $i);
+        my str $tail = substr($raw, $amp + 1, 34);
+        my int $cp = -1;
+        my int $used = 0;
+        if ($tail =~ /^#([0-9]{1,8})(;?)/) {
+            $cp = int($1);
+            $used = 1 + length($1) + length($2);
+        } elsif ($tail =~ /^#[xX]([0-9A-Fa-f]{1,7})(;?)/) {
+            $cp = hex($1);
+            $used = 2 + length($1) + length($2);
+        } elsif ($tail =~ /^([A-Za-z][A-Za-z0-9]{1,31});/) {
+            if (exists($ENT{$1})) {
+                $cp = $ENT{$1};
+                $used = length($1) + 1;
+            }
+        }
+        if ($cp < 0 || $used == 0) {
+            $out = $out . "&";
+            $i = $amp + 1;
+            next;
+        }
+        if ($cp == 0 || $cp > 1114111 || ($cp >= 55296 && $cp <= 57343)) {
+            $cp = 65533;
+        }
+        $out = $out . chr($cp);
+        $i = $amp + 1 + $used;
+    }
+    return $out;
+}
+
+private func append_text(scalar $el, str $text) void {
+    if ($text eq "") {
+        return;
+    }
+    my scalar $kids = $el->{"kids"};
+    my int $kn = scalar(@{$kids});
+    if ($kn > 0 && exists($kids->[$kn - 1]->{"text"})) {
+        $kids->[$kn - 1]->{"text"} = $kids->[$kn - 1]->{"text"} . $text;
+        return;
+    }
+    $el->add(XML::text_node($text));
+}
+
+# Pops the open elements down to and including the nearest one whose name
+# is in $names, unless one of the names in $stops comes first.
+private func close_implied(scalar $stack, scalar $names, scalar $stops) void {
+    my int $i = scalar(@{$stack}) - 1;
+    while ($i >= 1) {
+        my str $n = $stack->[$i]->{"name"};
+        if (exists($names->{$n})) {
+            while (scalar(@{$stack}) > $i) {
+                pop(@{$stack});
+            }
+            return;
+        }
+        if (exists($stops->{$n})) {
+            return;
+        }
+        $i = $i - 1;
+    }
+}
+
+private func implied_ends(scalar $stack, str $tag) void {
+    my hash %names = ();
+    my hash %stops = ();
+    if (exists($CLOSES_P{$tag})) {
+        %names = ("p" => 1);
+        %stops = ("table" => 1, "td" => 1, "th" => 1, "li" => 1, "div" => 1, "blockquote" => 1, "section" => 1,
+                  "article" => 1, "form" => 1, "ul" => 1, "ol" => 1, "dd" => 1, "dt" => 1, "body" => 1,
+                  "button" => 1, "caption" => 1, "aside" => 1, "header" => 1, "footer" => 1, "main" => 1, "nav" => 1);
+        HTML::close_implied($stack, \%names, \%stops);
+    }
+    if ($tag eq "li") {
+        %names = ("li" => 1);
+        %stops = ("ul" => 1, "ol" => 1, "menu" => 1, "table" => 1);
+    } elsif ($tag eq "dt" || $tag eq "dd") {
+        %names = ("dt" => 1, "dd" => 1);
+        %stops = ("dl" => 1, "table" => 1);
+    } elsif ($tag eq "option") {
+        %names = ("option" => 1);
+        %stops = ("select" => 1, "datalist" => 1, "optgroup" => 1);
+    } elsif ($tag eq "optgroup") {
+        %names = ("option" => 1, "optgroup" => 1);
+        %stops = ("select" => 1);
+    } elsif ($tag eq "tr") {
+        %names = ("tr" => 1);
+        %stops = ("table" => 1, "thead" => 1, "tbody" => 1, "tfoot" => 1);
+    } elsif ($tag eq "td" || $tag eq "th") {
+        %names = ("td" => 1, "th" => 1);
+        %stops = ("tr" => 1, "table" => 1);
+    } elsif ($tag eq "thead" || $tag eq "tbody" || $tag eq "tfoot") {
+        %names = ("thead" => 1, "tbody" => 1, "tfoot" => 1);
+        %stops = ("table" => 1);
+    } else {
+        return;
+    }
+    HTML::close_implied($stack, \%names, \%stops);
+}
+
+func parse(scalar $input) scalar {
+    my str $s = defined($input) ? "" . $input : "";
+    if (length($s) == core::byte_length($s) && $s =~ /[\x80-\xff]/ && utf8::valid($s) == 1) {
+        $s = core::pack("U0a*", $s);
+    }
+    if (length($s) > 0 && ord(substr($s, 0, 1)) == 65279) {
+        $s = substr($s, 1, length($s) - 1);
+    }
+    my int $n = length($s);
+    my scalar $doc = XML::element("#document");
+    my array @stack = ($doc);
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $cur = $stack[scalar(@stack) - 1];
+        my int $lt = index($s, "<", $i);
+        if ($lt < 0) {
+            HTML::append_text($cur, HTML::unescape(substr($s, $i, $n - $i)));
+            last;
+        }
+        if ($lt > $i) {
+            HTML::append_text($cur, HTML::unescape(substr($s, $i, $lt - $i)));
+        }
+        $i = $lt;
+        my str $c1 = substr($s, $i + 1, 1);
+        if ($c1 eq "!") {
+            if (substr($s, $i, 4) eq "<!--") {
+                my int $ce = index($s, "-->", $i + 4);
+                $i = $ce < 0 ? $n : $ce + 3;
+            } else {
+                my int $de = index($s, ">", $i);
+                $i = $de < 0 ? $n : $de + 1;
+            }
+            next;
+        }
+        if ($c1 eq "?") {
+            my int $pe = index($s, ">", $i);
+            $i = $pe < 0 ? $n : $pe + 1;
+            next;
+        }
+        if ($c1 eq "/") {
+            my int $ge = index($s, ">", $i);
+            if ($ge < 0) {
+                $i = $n;
+                next;
+            }
+            my str $en = lc(substr($s, $i + 2, $ge - $i - 2));
+            $en =~ s/^\s+//;
+            $en =~ s/[\s\/].*$//s;
+            $i = $ge + 1;
+            if ($en !~ /^[a-z][a-z0-9:\-]*$/) {
+                next;
+            }
+            # close up to the nearest open element of that name, if any
+            my int $k = scalar(@stack) - 1;
+            while ($k >= 1 && $stack[$k]->{"name"} ne $en) {
+                $k = $k - 1;
+            }
+            if ($k >= 1) {
+                while (scalar(@stack) > $k) {
+                    pop(@stack);
+                }
+            }
+            next;
+        }
+        if ($c1 !~ /^[A-Za-z]$/) {
+            # a "<" that starts no tag is text
+            HTML::append_text($cur, "<");
+            $i = $i + 1;
+            next;
+        }
+        # a start tag
+        my int $j = $i + 1;
+        while ($j < $n && substr($s, $j, 1) =~ /^[A-Za-z0-9:\-]$/) {
+            $j = $j + 1;
+        }
+        my str $tag = lc(substr($s, $i + 1, $j - $i - 1));
+        my scalar $el = XML::element($tag);
+        my int $self_close = 0;
+        while ($j < $n) {
+            my str $c = substr($s, $j, 1);
+            if ($c eq ">") {
+                $j = $j + 1;
+                last;
+            }
+            if ($c eq "/" || $c eq " " || $c eq "\n" || $c eq "\t" || $c eq "\r" || $c eq "\f") {
+                if ($c eq "/" && substr($s, $j + 1, 1) eq ">") {
+                    $self_close = 1;
+                }
+                $j = $j + 1;
+                next;
+            }
+            # an attribute name: up to white space, "=", ">" or "/"
+            my int $a0 = $j;
+            while ($j < $n) {
+                my str $ac = substr($s, $j, 1);
+                if ($ac eq "=" && $j > $a0) { last; }
+                if ($ac eq ">" || $ac eq "/" || $ac eq " " || $ac eq "\n" || $ac eq "\t" || $ac eq "\r" || $ac eq "\f") { last; }
+                $j = $j + 1;
+            }
+            my str $an = lc(substr($s, $a0, $j - $a0));
+            my str $av = "";
+            my int $w = $j;
+            while ($w < $n && substr($s, $w, 1) =~ /^[ \n\t\r\f]$/) {
+                $w = $w + 1;
+            }
+            if ($w < $n && substr($s, $w, 1) eq "=") {
+                $w = $w + 1;
+                while ($w < $n && substr($s, $w, 1) =~ /^[ \n\t\r\f]$/) {
+                    $w = $w + 1;
+                }
+                my str $q = $w < $n ? substr($s, $w, 1) : "";
+                if ($q eq "\"" || $q eq "'") {
+                    my int $qe = index($s, $q, $w + 1);
+                    if ($qe < 0) {
+                        $qe = $n;
+                    }
+                    $av = substr($s, $w + 1, $qe - $w - 1);
+                    $j = $qe < $n ? $qe + 1 : $n;
+                } else {
+                    my int $v0 = $w;
+                    while ($w < $n && substr($s, $w, 1) !~ /^[ \n\t\r\f>]$/) {
+                        $w = $w + 1;
+                    }
+                    $av = substr($s, $v0, $w - $v0);
+                    $j = $w;
+                }
+                $av = HTML::unescape($av);
+            }
+            if ($an ne "" && !$el->has_attr($an)) {
+                $el->set_attr($an, $av);
+            }
+        }
+        $i = $j;
+        HTML::implied_ends(\@stack, $tag);
+        $cur = $stack[scalar(@stack) - 1];
+        $cur->add($el);
+        if (exists($VOID{$tag})) {
+            next;
+        }
+        if ($tag eq "script" || $tag eq "style" || $tag eq "title" || $tag eq "textarea") {
+            # text up to the matching end tag
+            my str $rest_lc = lc(substr($s, $i, $n - $i));
+            my int $end = index($rest_lc, "</" . $tag);
+            my str $body = $end < 0 ? substr($s, $i, $n - $i) : substr($s, $i, $end);
+            if ($tag eq "title" || $tag eq "textarea") {
+                $body = HTML::unescape($body);
+            }
+            if ($body ne "") {
+                $el->add(XML::text_node($body));
+            }
+            if ($end < 0) {
+                $i = $n;
+            } else {
+                my int $gt = index($s, ">", $i + $end);
+                $i = $gt < 0 ? $n : $gt + 1;
+            }
+            next;
+        }
+        if ($self_close == 1 && index($tag, ":") >= 0) {
+            next;
+        }
+        push(@stack, $el);
+    }
+    return $doc;
+}
+
+func parse_file(str $path) scalar {
+    my scalar $data = core::slurp($path);
+    if (!defined($data)) {
+        die("HTML: cannot read " . $path . "\n");
+    }
+    return HTML::parse($data);
+}
+
+private func write(scalar $node, scalar $parts, int $raw) void {
+    if ($node->is_text() == 1) {
+        push(@{$parts}, $raw == 1 ? $node->text() : XML::escape($node->text()));
+        return;
+    }
+    my str $name = $node->name();
+    my int $is_doc = $name eq "#document" ? 1 : 0;
+    if ($is_doc == 0) {
+        my str $open = "<" . $name;
+        foreach my $an ($node->attr_names()) {
+            my str $v = $node->attr($an);
+            if ($v eq "") {
+                $open = $open . " " . $an;
+            } else {
+                my str $ev = $v;
+                $ev =~ s/&/&amp;/g;
+                $ev =~ s/"/&quot;/g;
+                $open = $open . " " . $an . "=\"" . $ev . "\"";
+            }
+        }
+        push(@{$parts}, $open . ">");
+        if (exists($VOID{$name})) {
+            return;
+        }
+    }
+    my int $kraw = ($name eq "script" || $name eq "style") ? 1 : 0;
+    foreach my $k ($node->nodes()) {
+        HTML::write($k, $parts, $kraw);
+    }
+    if ($is_doc == 0) {
+        push(@{$parts}, "</" . $name . ">");
+    }
+}
+
+func to_html(scalar $node) str {
+    my array @parts = ();
+    HTML::write($node, \@parts, 0);
+    return join("", @parts);
+}

@@ -1,0 +1,662 @@
+# strada-lsp - a language server for Strada (Language Server Protocol over
+# standard input and output).
+#
+# Usage: strada-lsp            (started by the editor)
+#        strada-lsp --help
+#
+# What it provides:
+#   diagnostics     the linter's findings as you type; the compiler's errors
+#                   and warnings (strada --check -w) when a file is opened
+#                   or saved
+#   document symbols  packages, functions, attributes, constants, enums
+#   go to definition  functions in the file, in other open files, and in
+#                   modules found through `use lib` and the workspace
+#   hover           a function's signature and the comment above it; the
+#                   description of a core:: / math:: / ... builtin
+#   completion      keywords, the file's functions and variables, builtins
+#   formatting      the whole document, through Strada::Format
+#
+# Editor setup is in editors/README.md.
+
+use lib "lib";
+use JSON::PS;
+use Strada::Source;
+use Strada::Format;
+use Strada::Lint;
+
+our hash %docs = ();          # uri -> text
+our hash %symcache = ();      # path -> [mtime, symbols]
+our hash %builtins = ();      # "core::open" -> [signature, description]
+our int $builtins_loaded = 0;
+our str $root = "";
+our str $strada = "";
+our str $logfile = "";
+our str $builtins_file = "";
+
+func logmsg(str $m) void {
+    if ($logfile ne "") {
+        my scalar $fh = core::open($logfile, "a");
+        if (defined($fh)) { say($fh, $m); core::close($fh); }
+    }
+}
+
+# ------------------------------------------------------------------- JSON out
+
+func js(scalar $s) str {
+    if (!defined($s)) { return "null"; }
+    my str $t = "" . $s;
+    $t =~ s/\\/\\\\/g;
+    $t =~ s/"/\\"/g;
+    $t =~ s/\n/\\n/g;
+    $t =~ s/\r/\\r/g;
+    $t =~ s/\t/\\t/g;
+    $t =~ s/[\x00-\x1f]/ /g;
+    return "\"" . $t . "\"";
+}
+
+func jpos(int $line, int $col) str {
+    return "{\"line\":" . $line . ",\"character\":" . $col . "}";
+}
+
+func jrange(int $l1, int $c1, int $l2, int $c2) str {
+    return "{\"start\":" . jpos($l1, $c1) . ",\"end\":" . jpos($l2, $c2) . "}";
+}
+
+func send(str $json) void {
+    my int $n = core::byte_length($json);
+    print("Content-Length: " . $n . "\r\n\r\n" . $json);
+    core::flush(STDOUT);
+}
+
+func reply(scalar $id, str $result) void {
+    my str $idj = defined($id) && typeof($id) eq "int" ? "" . $id : js($id);
+    send("{\"jsonrpc\":\"2.0\",\"id\":" . $idj . ",\"result\":" . $result . "}");
+}
+
+func reply_error(scalar $id, int $code, str $message) void {
+    my str $idj = defined($id) && typeof($id) eq "int" ? "" . $id : js($id);
+    send("{\"jsonrpc\":\"2.0\",\"id\":" . $idj . ",\"error\":{\"code\":" . $code . ",\"message\":" . js($message) . "}}");
+}
+
+func notify(str $method, str $params) void {
+    send("{\"jsonrpc\":\"2.0\",\"method\":" . js($method) . ",\"params\":" . $params . "}");
+}
+
+# -------------------------------------------------------------------- helpers
+
+func uri_to_path(str $uri) str {
+    my str $p = $uri;
+    if (index($p, "file://") == 0) {
+        $p = substr($p, 7, length($p) - 7);
+    }
+    my str $out = "";
+    my int $n = length($p);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($p, $i, 1);
+        if ($c eq "%" && $i + 2 < $n && substr($p, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            $out = $out . chr(hex(substr($p, $i + 1, 2)));
+            $i = $i + 3;
+        } else {
+            $out = $out . $c;
+            $i = $i + 1;
+        }
+    }
+    return $out;
+}
+
+func path_to_uri(str $path) str {
+    my str $out = "";
+    my int $n = length($path);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($path, $i, 1);
+        if ($c =~ /^[A-Za-z0-9_.~\/-]$/) { $out = $out . $c; }
+        else { $out = $out . sprintf("%%%02X", ord($c)); }
+        $i = $i + 1;
+    }
+    return "file://" . $out;
+}
+
+func shell_quote(str $s) str {
+    my str $t = $s;
+    $t =~ s/'/'\\''/g;
+    return "'" . $t . "'";
+}
+
+func exe_dir() str {
+    my scalar $exe = core::readlink("/proc/self/exe");
+    if (!defined($exe) || "" . $exe eq "") { return "."; }
+    my str $dir = "" . $exe;
+    $dir =~ s/\/[^\/]*$//;
+    return $dir;
+}
+
+func find_strada() str {
+    my str $dir = exe_dir();
+    my str $in_tree = $dir . "/../strada";
+    if (-f $in_tree) { return $in_tree; }
+    my str $beside = $dir . "/strada";
+    if (-f $beside) { return $beside; }
+    return "strada";
+}
+
+# The lines of a text, without their newlines
+func lines_of(str $text) array {
+    my array @l = split("\n", $text . "\nx");
+    pop(@l);
+    return @l;
+}
+
+# -------------------------------------------------------------------- symbols
+
+# Symbols of a source text: each [name, kind, line (0-based), col, qualified
+# name, signature text, doc comment]. Kinds are LSP SymbolKind numbers.
+func symbols_of(str $text) array {
+    my array @syms = ();
+    my array @all = Strada::Source::scan($text);
+    my array @t = ();
+    my int $col = 0;
+    my array @cols = ();
+    foreach my $tk (@all) {
+        push(@cols, $col);
+        my str $tx = $tk->[1];
+        my int $nlp = rindex($tx, "\n");
+        if ($nlp >= 0) { $col = length($tx) - $nlp - 1; }
+        else { $col = $col + length($tx); }
+    }
+    my int $ai = 0;
+    foreach my $tk (@all) {
+        if ($tk->[0] ne "ws" && $tk->[0] ne "nl" && $tk->[0] ne "comment" && $tk->[0] ne "pod") {
+            my array @e = ($tk->[0], $tk->[1], $tk->[2] - 1, $cols[$ai], $ai);
+            push(@t, \@e);
+        }
+        $ai = $ai + 1;
+    }
+    my array @lines = lines_of($text);
+    my str $pkg = "main";
+    my int $depth = 0;
+    my int $n = scalar(@t);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $kind = $t[$i]->[0];
+        my str $tx = $t[$i]->[1];
+        if ($kind eq "op") {
+            if ($tx eq "{") { $depth = $depth + 1; }
+            elsif ($tx eq "}") { $depth = $depth - 1; }
+        }
+        if ($kind eq "word" && $i + 1 < $n) {
+            my str $prev = $i > 0 ? $t[$i - 1]->[1] : "";
+            if ($tx eq "package" && $t[$i + 1]->[0] eq "word" && $prev ne "->") {
+                my str $name = $t[$i + 1]->[1];
+                my int $k = $i + 2;
+                while ($k + 1 < $n && $t[$k]->[1] eq "::" && $t[$k + 1]->[0] eq "word") {
+                    $name = $name . "::" . $t[$k + 1]->[1];
+                    $k = $k + 2;
+                }
+                $pkg = $name;
+                my array @s = ($name, 4, $t[$i + 1]->[2], $t[$i + 1]->[3], $name, "package " . $name, "");
+                push(@syms, \@s);
+            } elsif (($tx eq "func" || $tx eq "fn") && $t[$i + 1]->[0] eq "word" && $depth == 0) {
+                my str $name = $t[$i + 1]->[1];
+                my int $k = $i + 2;
+                while ($k + 1 < $n && $t[$k]->[1] eq "::" && $t[$k + 1]->[0] eq "word") {
+                    $name = $name . "::" . $t[$k + 1]->[1];
+                    $k = $k + 2;
+                }
+                my int $line = $t[$i + 1]->[2];
+                # the signature: source text from `func` to the opening brace
+                my str $sig = "";
+                my int $q = $i;
+                while ($q < $n && $t[$q]->[1] ne "{" && $t[$q]->[1] ne ";" && $t[$q]->[0] ne "cblock" && $q < $i + 200) {
+                    $sig = $sig . ($sig eq "" ? "" : " ") . $t[$q]->[1];
+                    $q = $q + 1;
+                }
+                $sig =~ s/ ([,)])/$1/g;
+                $sig =~ s/\( /(/g;
+                $sig =~ s/ \(/(/;
+                $sig =~ s/ :: /::/g;
+                # the comment lines directly above
+                my array @doc = ();
+                my int $dl = $t[$i]->[2] - 1;
+                while ($dl >= 0 && $lines[$dl] =~ /^\s*#\s?(.*)$/) {
+                    unshift(@doc, $1);
+                    $dl = $dl - 1;
+                }
+                my str $qual = index($name, "::") >= 0 ? $name : ($pkg eq "main" ? $name : $pkg . "::" . $name);
+                my array @s = ($name, $pkg eq "main" ? 12 : 6, $line, $t[$i + 1]->[3], $qual, $sig, join("\n", @doc));
+                push(@syms, \@s);
+            } elsif ($tx eq "has" && $depth == 0 && $prev ne "->") {
+                my int $k = $i + 1;
+                while ($k < $n && $k < $i + 8 && $t[$k]->[0] ne "var" && $t[$k]->[1] ne ";") { $k = $k + 1; }
+                if ($k < $n && $t[$k]->[0] eq "var") {
+                    my str $name = substr($t[$k]->[1], 1, length($t[$k]->[1]) - 1);
+                    my str $sig = "";
+                    my int $q = $i;
+                    while ($q < $n && $t[$q]->[1] ne ";" && $q < $i + 30) { $sig = $sig . ($sig eq "" ? "" : " ") . $t[$q]->[1]; $q = $q + 1; }
+                    my array @s = ($name, 7, $t[$k]->[2], $t[$k]->[3], ($pkg eq "main" ? $name : $pkg . "::" . $name), $sig, "attribute of " . $pkg);
+                    push(@syms, \@s);
+                }
+            } elsif ($tx eq "const" && $depth == 0 && $i + 2 < $n && $t[$i + 2]->[0] eq "word") {
+                my array @s = ($t[$i + 2]->[1], 14, $t[$i + 2]->[2], $t[$i + 2]->[3], $t[$i + 2]->[1], "const " . $t[$i + 1]->[1] . " " . $t[$i + 2]->[1], "");
+                push(@syms, \@s);
+            } elsif ($tx eq "enum" && $depth == 0 && $t[$i + 1]->[0] eq "word") {
+                my array @s = ($t[$i + 1]->[1], 10, $t[$i + 1]->[2], $t[$i + 1]->[3], $t[$i + 1]->[1], "enum " . $t[$i + 1]->[1], "");
+                push(@syms, \@s);
+            }
+        }
+        $i = $i + 1;
+    }
+    return @syms;
+}
+
+func symbols_of_file(str $path) array {
+    my array @none = ();
+    my scalar $st = core::stat($path);
+    if (!defined($st)) { return @none; }
+    my int $mt = int($st->{"mtime"});
+    if (exists($symcache{$path}) && $symcache{$path}->[0] == $mt) {
+        return @{$symcache{$path}->[1]};
+    }
+    my scalar $text = core::slurp($path);
+    if (!defined($text)) { return @none; }
+    my array @s = symbols_of("" . $text);
+    my array @entry = ($mt, \@s);
+    $symcache{$path} = \@entry;
+    return @s;
+}
+
+# Directories to look for modules in, for a document
+func lib_dirs(str $doc_path, str $text) array {
+    my array @dirs = ();
+    my str $doc_dir = $doc_path;
+    $doc_dir =~ s/\/[^\/]*$//;
+    my array @bases = ($doc_dir);
+    if ($root ne "") { push(@bases, $root); }
+    foreach my $line (lines_of($text)) {
+        if ($line =~ /^\s*use\s+lib\s+["']([^"']+)["']/) {
+            my str $d = $1;
+            if (substr($d, 0, 1) eq "/") { push(@dirs, $d); }
+            else { foreach my $b (@bases) { push(@dirs, $b . "/" . $d); } }
+        }
+    }
+    foreach my $b (@bases) { push(@dirs, $b); push(@dirs, $b . "/lib"); }
+    my str $home = exe_dir();
+    push(@dirs, $home . "/../lib");
+    push(@dirs, $home . "/../lib/strada/lib");
+    return @dirs;
+}
+
+# The identifier at a position: [word (with :: parts), start col, end col], or undef
+func word_at(str $text, int $line, int $col) scalar {
+    my array @lines = lines_of($text);
+    if ($line < 0 || $line >= scalar(@lines)) { return undef; }
+    my str $l = $lines[$line];
+    my int $n = length($l);
+    if ($col > $n) { $col = $n; }
+    my int $s = $col;
+    while ($s > 0 && substr($l, $s - 1, 1) =~ /^[A-Za-z0-9_:]$/) { $s = $s - 1; }
+    my int $e = $col;
+    while ($e < $n && substr($l, $e, 1) =~ /^[A-Za-z0-9_:]$/) { $e = $e + 1; }
+    if ($e <= $s) { return undef; }
+    my str $w = substr($l, $s, $e - $s);
+    $w =~ s/^:+//;
+    $w =~ s/:+$//;
+    if ($w eq "") { return undef; }
+    my array @r = ($w, $s, $e);
+    return \@r;
+}
+
+# Where a function name is defined: [uri, symbol] or undef
+func find_definition(str $uri, str $text, str $word) scalar {
+    my str $bare = $word;
+    my str $pkg = "";
+    my int $cc = rindex($word, "::");
+    if ($cc >= 0) {
+        $pkg = substr($word, 0, $cc);
+        $bare = substr($word, $cc + 2, length($word) - $cc - 2);
+    }
+    # this document, then the other open ones
+    my array @uris = ($uri);
+    foreach my $u (sort(keys(%docs))) { if ($u ne $uri) { push(@uris, $u); } }
+    foreach my $u (@uris) {
+        foreach my $s (symbols_of($docs{$u})) {
+            if ($s->[1] == 4) { if ($s->[0] eq $word) { my array @r = ($u, $s); return \@r; } next; }
+            if ($s->[4] eq $word || ($pkg eq "" && $s->[0] eq $bare) || ($pkg ne "" && $s->[4] eq $pkg . "::" . $bare)) {
+                my array @r = ($u, $s);
+                return \@r;
+            }
+        }
+    }
+    # a module file: Pkg::Name::func -> Pkg/Name.strada, or the word itself as a module
+    my str $path = uri_to_path($uri);
+    my array @candidates = ();
+    if ($pkg ne "") { my str $rel = $pkg; $rel =~ s/::/\//g; push(@candidates, $rel . ".strada"); }
+    my str $rel2 = $word;
+    $rel2 =~ s/::/\//g;
+    push(@candidates, $rel2 . ".strada");
+    foreach my $dir (lib_dirs($path, $text)) {
+        foreach my $cand (@candidates) {
+            my str $file = $dir . "/" . $cand;
+            if (!(-f $file)) { next; }
+            my array @syms = symbols_of_file($file);
+            foreach my $s (@syms) {
+                if ($s->[4] eq $word || ($s->[1] != 4 && $s->[0] eq $bare && $pkg ne "")) {
+                    my array @r = (path_to_uri($file), $s);
+                    return \@r;
+                }
+            }
+            foreach my $s (@syms) {
+                if ($s->[1] == 4 && $s->[0] eq $word) { my array @r = (path_to_uri($file), $s); return \@r; }
+            }
+        }
+    }
+    return undef;
+}
+
+# -------------------------------------------------------------------- builtins
+
+func load_builtins() void {
+    if ($builtins_loaded == 1) { return; }
+    $builtins_loaded = 1;
+    my str $home = exe_dir();
+    my array @places = ($home . "/../docs/BUILTIN_FUNCTIONS.md", $home . "/../share/doc/strada/BUILTIN_FUNCTIONS.md",
+                        "/usr/local/share/doc/strada/BUILTIN_FUNCTIONS.md", "/usr/share/doc/strada/BUILTIN_FUNCTIONS.md");
+    if ($root ne "") { unshift(@places, $root . "/docs/BUILTIN_FUNCTIONS.md"); }
+    if ($builtins_file ne "") { unshift(@places, $builtins_file); }
+    foreach my $p (@places) {
+        if (!(-f $p)) { next; }
+        my scalar $text = core::slurp($p);
+        if (!defined($text)) { next; }
+        foreach my $line (lines_of("" . $text)) {
+            # | `core::open(path, mode)` | `str, str → scalar` | Open file ... |
+            if ($line =~ /^\|\s*`([A-Za-z_][A-Za-z0-9_:]*)(\([^`]*\))?`\s*\|\s*(?:`([^`]*)`)?\s*\|\s*(.*?)\s*\|\s*$/) {
+                my str $name = $1;
+                my str $args = defined($2) ? $2 : "";
+                my str $types = defined($3) ? $3 : "";
+                my array @b = ($name . $args, $types, $4);
+                if (!exists($builtins{$name})) { $builtins{$name} = \@b; }
+            }
+        }
+        return;
+    }
+}
+
+# ---------------------------------------------------------------- diagnostics
+
+func compiler_findings(str $path) array {
+    my array @out = ();
+    # from the workspace root, so `use lib "lib"` finds what a build there does
+    my str $cd = $root ne "" && (-d $root) ? "cd " . shell_quote($root) . " && " : "";
+    my scalar $text = core::qx($cd . shell_quote($strada) . " --check -w " . shell_quote($path) . " 2>&1");
+    if (!defined($text)) { return @out; }
+    my hash %seen = ();
+    foreach my $line (split("\n", "" . $text)) {
+        my int $ln = 0;
+        my int $col = 1;
+        my str $sev = "error";
+        my str $msg = "";
+        if ($line =~ /^(.+?):([0-9]+):([0-9]+): (error|warning): (.*)$/) { if ($1 ne $path) { next; } $ln = int($2); $col = int($3); $sev = $4; $msg = $5; }
+        elsif ($line =~ /^(.+?):([0-9]+): (error|warning): (.*)$/) { if ($1 ne $path) { next; } $ln = int($2); $sev = $3; $msg = $4; }
+        elsif ($line =~ /^(.+?):([0-9]+):([0-9]+): (.*)$/) { if ($1 ne $path) { next; } $ln = int($2); $col = int($3); $msg = $4; }
+        elsif ($line =~ /^(.+?):([0-9]+): (.*)$/) { if ($1 ne $path) { next; } $ln = int($2); $msg = $3; }
+        else { next; }
+        my str $key = $ln . ":" . $col . ":" . $msg;
+        if (exists($seen{$key})) { next; }
+        $seen{$key} = 1;
+        my hash %f = ("line" => $ln, "col" => $col, "severity" => $sev, "rule" => "compiler", "message" => $msg);
+        push(@out, \%f);
+    }
+    return @out;
+}
+
+func publish(str $uri, int $with_compiler) void {
+    if (!exists($docs{$uri})) { return; }
+    my str $text = $docs{$uri};
+    my array @found = Strada::Lint::check($text);
+    if ($with_compiler == 1) {
+        my str $path = uri_to_path($uri);
+        my scalar $disk = (-f $path) ? core::slurp($path) : undef;
+        if (defined($disk) && "" . $disk eq $text) {
+            foreach my $cf (compiler_findings($path)) { push(@found, $cf); }
+        }
+    }
+    @found = sort { $a->{"line"} <=> $b->{"line"} || $a->{"col"} <=> $b->{"col"} } @found;
+    my array @lines = lines_of($text);
+    my array @items = ();
+    foreach my $f (@found) {
+        my int $l = $f->{"line"} - 1;
+        if ($l < 0) { $l = 0; }
+        my int $c = $f->{"col"} - 1;
+        if ($c < 0) { $c = 0; }
+        my int $end = $l < scalar(@lines) ? length($lines[$l]) : $c + 1;
+        if ($end <= $c) { $end = $c + 1; }
+        my int $sev = $f->{"severity"} eq "error" ? 1 : ($f->{"severity"} eq "style" ? 3 : 2);
+        push(@items, "{\"range\":" . jrange($l, $c, $l, $end) . ",\"severity\":" . $sev . ",\"source\":\"strada\",\"code\":"
+            . js($f->{"rule"}) . ",\"message\":" . js($f->{"message"}) . "}");
+    }
+    notify("textDocument/publishDiagnostics", "{\"uri\":" . js($uri) . ",\"diagnostics\":[" . join(",", @items) . "]}");
+}
+
+# ------------------------------------------------------------------- requests
+
+func hover_text(str $uri, str $text, str $word) str {
+    my scalar $def = find_definition($uri, $text, $word);
+    if (defined($def)) {
+        my scalar $s = $def->[1];
+        my str $md = "```strada\n" . $s->[5] . "\n```";
+        if ($s->[6] ne "") { $md = $md . "\n\n" . $s->[6]; }
+        return $md;
+    }
+    load_builtins();
+    my array @names = ($word);
+    if (index($word, "::") < 0) { push(@names, "core::" . $word); }
+    if (index($word, "sys::") == 0) { push(@names, "core::" . substr($word, 5, length($word) - 5)); }
+    foreach my $nm (@names) {
+        if (exists($builtins{$nm})) {
+            my scalar $b = $builtins{$nm};
+            my str $md = "```strada\n" . $b->[0] . "\n```";
+            if ($b->[1] ne "") { $md = $md . "\n\n`" . $b->[1] . "`"; }
+            if ($b->[2] ne "") { $md = $md . "\n\n" . $b->[2]; }
+            return $md;
+        }
+    }
+    return "";
+}
+
+func completion_items(str $uri, str $text) str {
+    my array @items = ();
+    my hash %seen = ();
+    foreach my $s (symbols_of($text)) {
+        if (exists($seen{$s->[0]})) { next; }
+        $seen{$s->[0]} = 1;
+        my int $kind = $s->[1] == 4 ? 9 : ($s->[1] == 14 ? 21 : ($s->[1] == 7 ? 10 : 3));
+        push(@items, "{\"label\":" . js($s->[0]) . ",\"kind\":" . $kind . ",\"detail\":" . js($s->[5]) . "}");
+    }
+    # variables of the document
+    my hash %vars = ();
+    foreach my $tk (Strada::Source::scan($text)) {
+        if ($tk->[0] eq "var" && length($tk->[1]) > 1 && !exists($vars{$tk->[1]})) { $vars{$tk->[1]} = 1; }
+    }
+    foreach my $v (sort(keys(%vars))) {
+        push(@items, "{\"label\":" . js($v) . ",\"kind\":6}");
+    }
+    foreach my $kw ("my", "our", "local", "const", "func", "fn", "return", "if", "elsif", "else", "unless", "while", "until",
+                    "for", "foreach", "last", "next", "redo", "package", "use", "has", "extends", "with", "try", "catch",
+                    "finally", "throw", "switch", "case", "default", "int", "num", "str", "scalar", "array", "hash", "void",
+                    "dynamic", "undef", "defined", "say", "print", "push", "pop", "shift", "unshift", "splice", "join",
+                    "split", "keys", "values", "exists", "delete", "length", "substr", "index", "sprintf", "map", "grep",
+                    "sort", "reverse", "bless", "ref", "die", "async", "await", "before", "after", "around", "enum") {
+        if (!exists($seen{$kw})) { push(@items, "{\"label\":" . js($kw) . ",\"kind\":14}"); }
+    }
+    load_builtins();
+    foreach my $b (sort(keys(%builtins))) {
+        push(@items, "{\"label\":" . js($b) . ",\"kind\":3,\"detail\":" . js($builtins{$b}->[0]) . ",\"documentation\":" . js($builtins{$b}->[2]) . "}");
+    }
+    return "{\"isIncomplete\":false,\"items\":[" . join(",", @items) . "]}";
+}
+
+func handle(scalar $msg) int {
+    my str $method = exists($msg->{"method"}) ? "" . $msg->{"method"} : "";
+    my scalar $id = exists($msg->{"id"}) ? $msg->{"id"} : undef;
+    my scalar $p = exists($msg->{"params"}) ? $msg->{"params"} : undef;
+    if ($method eq "initialize") {
+        if (defined($p) && ref($p) eq "HASH") {
+            if (exists($p->{"rootUri"}) && defined($p->{"rootUri"})) { $root = uri_to_path("" . $p->{"rootUri"}); }
+            elsif (exists($p->{"rootPath"}) && defined($p->{"rootPath"})) { $root = "" . $p->{"rootPath"}; }
+        }
+        reply($id, "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},"
+            . "\"documentSymbolProvider\":true,\"definitionProvider\":true,\"hoverProvider\":true,"
+            . "\"completionProvider\":{\"triggerCharacters\":[\":\",\"\$\",\"\@\",\"%\"]},"
+            . "\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"strada-lsp\",\"version\":\"1.0.0\"}}");
+        return 1;
+    }
+    if ($method eq "shutdown") { reply($id, "null"); return 1; }
+    if ($method eq "exit") { return 0; }
+    if ($method eq "initialized" || $method eq "\$/cancelRequest" || $method eq "\$/setTrace" || $method eq "workspace/didChangeConfiguration") { return 1; }
+
+    my str $uri = "";
+    if (defined($p) && ref($p) eq "HASH" && exists($p->{"textDocument"}) && ref($p->{"textDocument"}) eq "HASH") {
+        $uri = "" . $p->{"textDocument"}->{"uri"};
+    }
+    if ($method eq "textDocument/didOpen") {
+        $docs{$uri} = "" . $p->{"textDocument"}->{"text"};
+        publish($uri, 1);
+        return 1;
+    }
+    if ($method eq "textDocument/didChange") {
+        my scalar $changes = $p->{"contentChanges"};
+        if (ref($changes) eq "ARRAY" && scalar(@{$changes}) > 0) {
+            my scalar $last = $changes->[scalar(@{$changes}) - 1];
+            $docs{$uri} = "" . $last->{"text"};
+            publish($uri, 0);
+        }
+        return 1;
+    }
+    if ($method eq "textDocument/didSave") { publish($uri, 1); return 1; }
+    if ($method eq "textDocument/didClose") {
+        delete($docs{$uri});
+        notify("textDocument/publishDiagnostics", "{\"uri\":" . js($uri) . ",\"diagnostics\":[]}");
+        return 1;
+    }
+    if (!defined($id)) { return 1; }       # an unknown notification
+    if ($uri ne "" && !exists($docs{$uri})) {
+        my str $path = uri_to_path($uri);
+        my scalar $disk = (-f $path) ? core::slurp($path) : undef;
+        if (defined($disk)) { $docs{$uri} = "" . $disk; }
+    }
+    my str $text = exists($docs{$uri}) ? $docs{$uri} : "";
+    if ($method eq "textDocument/documentSymbol") {
+        my array @items = ();
+        foreach my $s (symbols_of($text)) {
+            my str $r = jrange($s->[2], $s->[3], $s->[2], $s->[3] + length($s->[0]));
+            push(@items, "{\"name\":" . js($s->[0]) . ",\"kind\":" . $s->[1] . ",\"detail\":" . js($s->[5]) . ",\"range\":" . $r . ",\"selectionRange\":" . $r . "}");
+        }
+        reply($id, "[" . join(",", @items) . "]");
+        return 1;
+    }
+    if ($method eq "textDocument/definition" || $method eq "textDocument/hover") {
+        my int $line = int($p->{"position"}->{"line"});
+        my int $col = int($p->{"position"}->{"character"});
+        my scalar $w = word_at($text, $line, $col);
+        if (!defined($w)) { reply($id, "null"); return 1; }
+        if ($method eq "textDocument/definition") {
+            my scalar $def = find_definition($uri, $text, $w->[0]);
+            if (!defined($def)) { reply($id, "null"); return 1; }
+            my scalar $s = $def->[1];
+            reply($id, "{\"uri\":" . js($def->[0]) . ",\"range\":" . jrange($s->[2], $s->[3], $s->[2], $s->[3] + length($s->[0])) . "}");
+            return 1;
+        }
+        my str $md = hover_text($uri, $text, $w->[0]);
+        if ($md eq "") { reply($id, "null"); return 1; }
+        reply($id, "{\"contents\":{\"kind\":\"markdown\",\"value\":" . js($md) . "},\"range\":" . jrange($line, $w->[1], $line, $w->[2]) . "}");
+        return 1;
+    }
+    if ($method eq "textDocument/completion") {
+        reply($id, completion_items($uri, $text));
+        return 1;
+    }
+    if ($method eq "textDocument/formatting") {
+        my int $width = 4;
+        if (ref($p->{"options"}) eq "HASH" && exists($p->{"options"}->{"tabSize"})) { $width = int($p->{"options"}->{"tabSize"}); }
+        my hash %o = ("indent" => $width);
+        my str $new = Strada::Format::format($text, \%o);
+        if ($new eq $text) { reply($id, "[]"); return 1; }
+        my array @lines = lines_of($text);
+        reply($id, "[{\"range\":" . jrange(0, 0, scalar(@lines) + 1, 0) . ",\"newText\":" . js($new) . "}]");
+        return 1;
+    }
+    reply_error($id, -32601, "method not supported: " . $method);
+    return 1;
+}
+
+# One message from standard input, or undef at end of input
+func read_message() scalar {
+    my int $len = -1;
+    while (1) {
+        my scalar $line = <STDIN>;
+        if (!defined($line)) { return undef; }
+        $line =~ s/\r$//;
+        if ($line eq "") {
+            if ($len >= 0) { last; }
+            next;
+        }
+        if ($line =~ /^Content-Length:\s*([0-9]+)/i) { $len = int($1); }
+    }
+    my str $body = "";
+    while (core::byte_length($body) < $len) {
+        my scalar $chunk = core::fread(STDIN, $len - core::byte_length($body));
+        if (!defined($chunk) || core::byte_length("" . $chunk) == 0) { return undef; }
+        $body = $body . $chunk;
+    }
+    return $body;
+}
+
+func main(int $argc, array @argv) int {
+    my int $i = 1;
+    while ($i < scalar(@argv)) {
+        if ($argv[$i] eq "--help" || $argv[$i] eq "-h") {
+            say("Usage: strada-lsp [--log FILE] [--strada PATH] [--builtins FILE]");
+            say("");
+            say("A Language Server Protocol server for Strada, speaking on standard");
+            say("input and output. Start it from your editor; see editors/README.md.");
+            say("It gives diagnostics, document symbols, go to definition, hover,");
+            say("completion and formatting.");
+            say("");
+            say("  --log FILE       append a line per message to FILE");
+            say("  --strada PATH    the strada command for compiler checks");
+            say("                   (default: next to this program, then PATH)");
+            say("  --builtins FILE  BUILTIN_FUNCTIONS.md, for hover and completion of");
+            say("                   builtins (default: the installed documentation)");
+            return 0;
+        }
+        if ($argv[$i] eq "--log" && $i + 1 < scalar(@argv)) { $logfile = $argv[$i + 1]; $i = $i + 1; }
+        elsif ($argv[$i] eq "--strada" && $i + 1 < scalar(@argv)) { $strada = $argv[$i + 1]; $i = $i + 1; }
+        elsif ($argv[$i] eq "--builtins" && $i + 1 < scalar(@argv)) { $builtins_file = $argv[$i + 1]; $i = $i + 1; }
+        elsif ($argv[$i] eq "--stdio") { }
+        else { say(STDERR, "strada-lsp: unknown option " . $argv[$i]); return 2; }
+        $i = $i + 1;
+    }
+    if ($strada eq "") { $strada = find_strada(); }
+    while (1) {
+        my scalar $body = read_message();
+        if (!defined($body)) { last; }
+        my scalar $msg = undef;
+        try {
+            $msg = JSON::PS::decode("" . $body);
+        } catch ($e) {
+            logmsg("bad message: " . $e);
+        }
+        if (!defined($msg) || ref($msg) ne "HASH") { next; }
+        logmsg("<- " . (exists($msg->{"method"}) ? $msg->{"method"} : "?"));
+        my int $go = 1;
+        try {
+            $go = handle($msg);
+        } catch ($e) {
+            logmsg("error: " . $e);
+            if (exists($msg->{"id"})) { reply_error($msg->{"id"}, -32603, "internal error: " . $e); }
+        }
+        if ($go == 0) { last; }
+    }
+    return 0;
+}

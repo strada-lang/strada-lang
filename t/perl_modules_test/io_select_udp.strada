@@ -1,0 +1,71 @@
+# UDP sockets (IO::Socket::INET, Proto => "udp") and IO::Select. The expected
+# output is Perl 5.38's, from a twin program (recv_from / send_to stand in
+# for Perl's recv and send with a packed address).
+use lib "lib";
+use IO::Socket::INET;
+use IO::Select;
+
+func names(scalar $hs, scalar $name) str {
+    my array @n = ();
+    foreach my $h (@{$hs}) { push(@n, $name->{$h->fileno()}); }
+    return "[" . join(",", @n) . "]";
+}
+
+func main() int {
+    # --- UDP
+    my $u = IO::Socket::INET->new(Proto => "udp", LocalAddr => "0.0.0.0", LocalPort => 0);
+    my $c = IO::Socket::INET->new(Proto => "udp", PeerAddr => "127.0.0.1", PeerPort => $u->sockport());
+    say("udp made: " . (defined($u) ? 1 : 0) . (defined($c) ? 1 : 0) . " port ok: " . ($u->sockport() > 0 ? 1 : 0));
+    my $sel = IO::Select->new($u);
+    say("count " . $sel->count() . " idle " . scalar(my @i0 = $sel->can_read(0)));
+    say("sent " . $c->send("ping"));
+    my @r = $sel->can_read(2);
+    say("ready " . scalar(@r) . " same " . ($r[0]->fileno() == $u->fileno() ? 1 : 0));
+    my ($data, $host, $port) = $u->recv_from(1500);
+    say("got " . $data . " from " . $host . " port ok: " . ($port == $c->sockport() ? 1 : 0));
+    say("peer " . $u->peerhost() . " " . ($u->peerport() == $c->sockport() ? 1 : 0));
+    say("reply " . $u->send("pong!"));
+    $c->timeout(2);
+    my ($d2, $h2, $p2) = $c->recv_from(1500);
+    say("got " . $d2 . " from " . $h2 . " port ok: " . ($p2 == $u->sockport() ? 1 : 0));
+    say("to " . $c->send_to("direct", "127.0.0.1", $u->sockport()));
+    my ($d3) = $u->recv_from(3);
+    say("cut " . $d3);
+    $c->timeout(0.2);
+    my int $t0 = core::mono_ms();
+    my @none = $c->recv_from(100);
+    say("timeout " . scalar(@none) . " waited " . (core::mono_ms() - $t0 >= 150 ? 1 : 0));
+
+    # --- IO::Select over TCP
+    my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my $cli = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $srv->sockport());
+    my hash %name = ();
+    $name{$srv->fileno()} = "srv";
+    $name{$cli->fileno()} = "cli";
+    my $rs = IO::Select->new();
+    say("add " . $rs->add($srv, $cli) . " count " . $rs->count());
+    say("readable " . names([$rs->can_read(2)], \%name));
+    my $conn = $srv->accept();
+    $name{$conn->fileno()} = "conn";
+    $rs->add($conn);
+    say("after accept " . names([$rs->can_read(0)], \%name) . " count " . $rs->count());
+    say("writable " . names([$rs->can_write(0)], \%name));
+    $cli->print("hello\n");
+    say("readable " . names([$rs->can_read(2)], \%name));
+    print("line " . $conn->getline());
+    say("exists " . (defined($rs->exists($conn)) ? 1 : 0) . " removed " . $rs->remove($conn) . " exists " . (defined($rs->exists($conn)) ? 1 : 0) . " count " . $rs->count());
+    say("handles " . names([$rs->handles()], \%name));
+    $conn->print("back\n");
+    my $ws = IO::Select->new($cli);
+    my @three = IO::Select::select($rs, $ws, undef, 2);
+    say("select " . scalar(@three) . " r" . names($three[0], \%name) . " w" . names($three[1], \%name) . " e" . scalar(@{$three[2]}));
+    print("line " . $cli->getline());
+    my $idle = IO::Select->new($srv);
+    $t0 = core::mono_ms();
+    my @z = IO::Select::select($idle, undef, undef, 0.2);
+    say("select timeout " . scalar(@z) . " waited " . (core::mono_ms() - $t0 >= 150 ? 1 : 0));
+    $conn->close();
+    say("eof readable " . names([$rs->can_read(2)], \%name));
+    $cli->close(); $srv->close(); $u->close(); $c->close();
+    return 0;
+}

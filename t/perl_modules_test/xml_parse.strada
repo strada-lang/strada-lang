@@ -1,0 +1,122 @@
+# XML: parsing, searching, changing and writing. The first block's facts
+# were compared with Perl's XML::Parser (expat) on the same document.
+use lib "lib";
+use XML;
+
+func try_parse(str $label, str $text) void {
+    my str $r = "ok";
+    try { my $d = XML::parse($text); $r = "ok <" . $d->name() . ">"; } catch ($e) { $r = "" . $e; $r =~ s/\n$//; }
+    say($label . ": " . $r);
+}
+
+func main() int {
+    my str $text = <<'XML';
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!DOCTYPE catalog [
+  <!ELEMENT catalog (book*)>
+  <!ENTITY big "aaaaaaaaaa">
+]>
+<!-- a catalog -->
+<catalog xmlns:x="urn:x" count="3">
+  <book id="b1" lang="en" class="new  featured">
+    <title>Strada &amp; You</title>
+    <price cur='USD'>29.50</price>
+    <x:note>caf&#233; &#x263A; &lt;ok&gt;</x:note>
+  </book>
+  <book id="b2" lang="de">
+    <title><![CDATA[Tags <b> & such]]></title>
+    <price cur="EUR">19</price>
+    <empty/>
+  </book>
+  <?render fast?>
+  <book id="b3" lang="en" note="a &quot;quoted&quot;
+value">
+    <title>Mixed <i>inline</i> text</title>
+    <pre xml:space="preserve">  <k/>  </pre>
+  </book>
+</catalog>
+<!-- end -->
+XML
+    my $info = XML::parse_document($text);
+    say("decl: " . $info->{"version"} . " " . $info->{"encoding"} . " " . $info->{"standalone"} . " doctype " . $info->{"doctype"});
+    my $doc = $info->{"root"};
+    say("root: " . $doc->name() . " attrs " . join(",", $doc->attr_names()) . " count=" . $doc->attr("count"));
+    my @books = $doc->find("book");
+    say("books: " . scalar(@books) . " children " . scalar(my @ch = $doc->children()) . " nodes " . scalar(my @nd = $doc->nodes()));
+    foreach my $b (@books) {
+        say("  " . $b->attr("id") . " [" . $b->first("title")->text() . "] lang=" . $b->attr("lang"));
+    }
+    say("note: " . $books[0]->first("x:note")->text() . " len " . length($books[0]->first("x:note")->text()));
+    say("attr with newline: [" . $books[2]->attr("note") . "]");
+    say("missing attr: " . (defined($books[0]->attr("nope")) ? "set" : "undef") . " has " . $books[0]->has_attr("id") . $books[0]->has_attr("nope"));
+    say("prices: " . join(" ", map { $_->text() . $_->attr("cur") } $doc->find_all("price")));
+    say("at: " . $doc->at("book/price")->text() . " " . (defined($doc->at("book/none/x")) ? "found" : "undef"));
+    say("empty: " . scalar(my @en = $books[1]->first("empty")->nodes()) . " text [" . $books[1]->first("empty")->text() . "]");
+    say("mixed nodes: " . scalar(my @mn = $books[2]->first("title")->nodes()) . " text [" . $books[2]->first("title")->text() . "]");
+    say("preserve: [" . $books[2]->first("pre")->text() . "] nodes " . scalar(my @pn = $books[2]->first("pre")->nodes()));
+    say("parent: " . $books[0]->first("title")->parent()->attr("id") . " root parent " . (defined($doc->parent()) ? "set" : "undef"));
+    my @tn = $books[2]->first("title")->nodes();
+    say("text node: " . $tn[0]->is_text() . $tn[1]->is_text() . " name [" . $tn[0]->name() . "]");
+
+    # selectors
+    say("sel name: " . scalar(my @s1 = $doc->select("title")));
+    say("sel attr: " . join(",", map { $_->attr("id") } $doc->select("book[lang=en]")));
+    say("sel child: " . join("|", map { $_->text() } $doc->select("book[lang=de] > title")));
+    say("sel desc: " . join("|", map { $_->name() } $doc->select("catalog i, book > empty")));
+    say("sel id/class: " . join(",", map { $_->attr("id") } $doc->select("#b2, .featured")) . " " . scalar(my @s2 = $doc->select("book.new.featured")) . scalar(my @s3 = $doc->select("book.missing")));
+    say("sel ops: " . join(",", map { $_->attr("id") } $doc->select("book[id^=b][id\$=3], [cur*=U]")) . " has-attr " . scalar(my @s4 = $doc->select("[cur]")));
+    say("sel first: " . $doc->select_first("price")->text() . " " . (defined($doc->select_first("zzz")) ? "found" : "undef"));
+    say("sel star: " . scalar(my @s5 = $doc->select("book > *")));
+    my str $serr = "";
+    try { $doc->select("book[["); } catch ($e) { $serr = "" . $e; $serr =~ s/\n$//; }
+    say("sel error: " . $serr);
+
+    # writing
+    say($books[1]->to_string());
+    say($books[0]->to_string("  "));
+    my $round = XML::parse($doc->to_string());
+    say("round trip same: " . ($round->to_string() eq $doc->to_string() ? 1 : 0));
+
+    # building and changing
+    my $feed = XML::element("feed", { "version" => "2", "a" => "x<y & \"z\"" },
+        XML::element("entry", { "id" => 1 }, "first & foremost"),
+        XML::element("entry"));
+    $feed->first("entry")->set_attr("id", 10)->set_attr("new", "yes");
+    my @entries = $feed->find("entry");
+    my $second = $entries[1];
+    $second->add("text ", XML::element("b", "bold"), " tail")->set_name("item");
+    say($feed->to_string());
+    $feed->first("entry")->remove_attr("new")->set_text("replaced");
+    say("removed: " . $feed->remove($second) . $feed->remove($second) . " " . $feed->to_string());
+    my $moved = XML::element("box");
+    $moved->add($feed->first("entry"));
+    say("moved: " . $moved->to_string() . " left " . $feed->to_string());
+    say("escape: " . XML::escape("a<b>&c\"") . " | " . XML::escape_attr("q\"<\n"));
+
+    # input forms
+    my $bom = XML::parse(core::pack("C*", 239, 187, 191) . "<r>" . core::pack("C*", 195, 169) . "</r>");
+    say("bytes+bom: " . length($bom->text()) . " " . ord($bom->text()));
+    say("wide: " . XML::parse("<r a='\x{263A}'>\x{e9}</r>")->to_string());
+    say("crlf: [" . join("|", map { ord($_) } split("", XML::parse("<r>a\r\nb\rc</r>")->text())) . "]");
+
+    # errors
+    try_parse("mismatch", "<a><b></a></b>");
+    try_parse("unclosed", "<a><b>text</b>");
+    try_parse("dup attr", "<a x='1' x='2'/>");
+    try_parse("unknown entity", "<a>&nbsp;</a>");
+    try_parse("declared entity", "<!DOCTYPE a [<!ENTITY e 'x'>]><a>&e;</a>");
+    try_parse("bare amp", "<a>fish & chips</a>");
+    try_parse("lt in attr", "<a x='<'/>");
+    try_parse("unquoted", "<a x=1/>");
+    try_parse("two roots", "<a/>\n<b/>");
+    try_parse("text after", "<a/> tail");
+    try_parse("text before", "hello <a/>");
+    try_parse("empty", "   ");
+    try_parse("bad char ref", "<a>&#0;</a>");
+    try_parse("comment", "<a><!-- never closed </a>");
+    try_parse("cdata end", "<a>x ]]> y</a>");
+    try_parse("line and column", "<a>\n  <b>\n    <c></d>\n  </b>\n</a>");
+    try_parse("bad bytes", core::pack("C*", 60, 97, 62, 255, 60, 47, 97, 62));
+    try_parse("fine", "<?xml version='1.0'?>\n<a b=\"1\"><!-- c --><d/></a>\n");
+    return 0;
+}

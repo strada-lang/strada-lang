@@ -45,9 +45,11 @@ version "1.0.0";
 # IO::Socket::errstr() is the reason the last new() or accept() failed
 # (Perl: $IO::Socket::errstr and $@).
 #
-# Not provided: UDP and other datagram sockets, sockopt / setsockopt,
-# blocking(0), peeraddr / sockaddr (packed addresses), IO::Select (use
-# core::socket_select with $sock->handle()), socketpair.
+# UDP sockets are IO::Socket::INET's (Proto => "udp"); waiting on several
+# sockets is IO::Select's.
+#
+# Not provided: sockopt / setsockopt, blocking(0), peeraddr / sockaddr
+# (packed addresses), socketpair.
 
 our str $errstr = "";
 
@@ -74,6 +76,12 @@ func wrap(str $class, scalar $handle, int $listening) scalar {
 # The runtime socket handle, for core::socket_* functions
 func handle(scalar $self) scalar {
     return $self->{"sock"};
+}
+
+# Bytes already read from the socket and not yet handed out (IO::Select
+# counts such a socket as readable)
+func buffered(scalar $self) int {
+    return core::byte_length($self->{"rbuf"});
 }
 
 func opened(scalar $self) int {
@@ -116,6 +124,9 @@ func shutdown(scalar $self, int $how) int {
 func send(scalar $self, scalar $data, scalar ...@flags) scalar {
     if (!defined($self->{"sock"})) {
         return undef;
+    }
+    if (exists($self->{"udp"})) {
+        die("IO::Socket: this is a datagram socket (use IO::Socket::INET's send or send_to)");
     }
     my str $bytes = defined($data) ? "" . $data : "";
     my int $total = core::byte_length($bytes);
@@ -172,6 +183,9 @@ private func wait_readable(scalar $self) int {
 
 # Reads more input into the buffer: 1 got some, 0 end of input, -1 timeout
 private func fill(scalar $self) int {
+    if (exists($self->{"udp"})) {
+        die("IO::Socket: this is a datagram socket (use recv_from)");
+    }
     if ($self->{"at_eof"} == 1 || !defined($self->{"sock"})) {
         return 0;
     }

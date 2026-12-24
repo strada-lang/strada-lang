@@ -1,0 +1,970 @@
+package HTTP::Server;
+version "1.0.0";
+
+use IO::Socket::INET;
+use IO::Select;
+use WebSocket;
+
+# HTTP::Server - a small HTTP/1.1 server with routes, for tools, test
+# fixtures and internal services. One process, one thread: connections are
+# multiplexed with IO::Select and each handler runs to completion. (For a
+# preforking production server see Cannoli.)
+#
+#   use HTTP::Server;
+#   my $srv = HTTP::Server->new(Host => "127.0.0.1", Port => 8080);
+#   $srv->get("/hello/:name", func ($req, $res) {
+#       $res->text("hello " . $req->param("name"));
+#   });
+#   $srv->post("/echo", func ($req, $res) {
+#       $res->status(201)->header("X-Len", length($req->body()))->body($req->body());
+#   });
+#   $srv->static("/files", "./public");
+#   $srv->websocket("/chat", { message => func ($ws, $text) { $ws->send("you said " . $text); } });
+#   $srv->run();
+#
+# new(NAME => VALUE, ...):
+#   Host            address to listen on (default "127.0.0.1")
+#   Port            port (default 0: the system picks one; port() says which)
+#   Backlog         listen backlog (default 64)
+#   MaxBody         largest request body in bytes (default 8 MiB; larger: 413)
+#   MaxHeader       largest request head in bytes (default 64 KiB; larger: 431)
+#   IdleTimeout     seconds a connection may stay silent (default 30)
+#   new() dies when the address cannot be bound.
+#
+# Routes: get / post / put / patch / del / head / options (PATTERN, HANDLER),
+# any(PATTERN, HANDLER) for every method, route(METHOD, PATTERN, HANDLER).
+# A pattern is a path whose segments may be ":name" (one segment, read with
+# $req->param("name")) or a final "*name" (the rest of the path). Routes
+# are tried in the order they were added. A path that matches only under
+# another method answers 405 with an Allow header; no match answers 404
+# (not_found(HANDLER) replaces that). A handler that throws answers 500
+# (on_error(func ($req, $res, $err) {...}) replaces that). HEAD uses the
+# GET route when there is no HEAD route; the body is not sent.
+#
+# The handler gets (REQUEST, RESPONSE).
+#   REQUEST:  method() path() query_string() version()
+#             query("name")       first value of a query parameter, or undef
+#             query_all("name")   every value
+#             form("name")        the same for an
+#                                 application/x-www-form-urlencoded body
+#             param("name")       a ":name" / "*name" part of the route
+#             header("Name")      case-insensitive; undef when absent
+#             headers()           hash of lower-case names
+#             body()              the request body (bytes)
+#             peer_host() peer_port()
+#   RESPONSE (the setters return the response, so they chain):
+#             status(CODE)        default 200
+#             header(NAME, VALUE) replaces; add_header(NAME, VALUE) adds
+#             body(DATA)          text(DATA) html(DATA) json(TEXT): body
+#                                 with a Content-Type
+#             redirect(URL [, CODE])   default 302
+#             file(PATH [, TYPE]) a file's contents; 404 when unreadable
+#
+# Running: run() serves until stop() is called (from a handler, say);
+# handle_once(SECONDS) does one round of the loop and returns the number of
+# requests answered, for embedding in another loop; close() shuts down.
+#
+# Limits: HTTP/1.0 and 1.1 only; request bodies with Content-Length or
+# chunked encoding; responses are sent with Content-Length (no streaming);
+# no TLS (put a proxy in front, or use Cannoli); a handler that blocks
+# blocks every connection.
+
+private func args_hash(array @args) hash {
+    my hash %a = ();
+    my int $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        $a{"" . $args[$i]} = $args[$i + 1];
+        $i = $i + 2;
+    }
+    return %a;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = HTTP::Server::args_hash(@args);
+    my str $host = exists($a{"Host"}) ? "" . $a{"Host"} : "127.0.0.1";
+    my int $port = exists($a{"Port"}) ? int($a{"Port"}) : 0;
+    my int $backlog = exists($a{"Backlog"}) ? int($a{"Backlog"}) : 64;
+    my scalar $listener = IO::Socket::INET->new(LocalAddr => $host, LocalPort => $port, Listen => $backlog);
+    if (!defined($listener)) {
+        die("HTTP::Server: " . IO::Socket::errstr());
+    }
+    my hash %self = ();
+    $self{"listener"} = $listener;
+    $self{"host"} = $host;
+    $self{"routes"} = [];
+    $self{"statics"} = [];
+    $self{"conns"} = {};
+    $self{"sel"} = IO::Select->new($listener);
+    $self{"max_body"} = exists($a{"MaxBody"}) ? int($a{"MaxBody"}) : 8388608;
+    $self{"max_header"} = exists($a{"MaxHeader"}) ? int($a{"MaxHeader"}) : 65536;
+    $self{"idle_ms"} = exists($a{"IdleTimeout"}) ? int($a{"IdleTimeout"} * 1000) : 30000;
+    $self{"running"} = 0;
+    $self{"not_found"} = undef;
+    $self{"on_error"} = undef;
+    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func port(scalar $self) int {
+    return int($self->{"listener"}->sockport());
+}
+
+func host(scalar $self) str {
+    return $self->{"host"};
+}
+
+# ---------------------------------------------------------------- routes
+
+# "/a/:id/*rest" -> the list of its segments
+private func compile_pattern(str $pattern) array {
+    my array @segs = ();
+    foreach my $s (split("/", $pattern)) {
+        if ($s ne "") {
+            push(@segs, $s);
+        }
+    }
+    return @segs;
+}
+
+func route(scalar $self, str $method, str $pattern, scalar $handler) scalar {
+    my array @segs = HTTP::Server::compile_pattern($pattern);
+    my hash %r = ("method" => uc($method), "pattern" => $pattern, "segs" => \@segs, "handler" => $handler, "ws" => undef);
+    push(@{$self->{"routes"}}, \%r);
+    return $self;
+}
+
+func get(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("GET", $pattern, $handler); }
+func post(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("POST", $pattern, $handler); }
+func put(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("PUT", $pattern, $handler); }
+func patch(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("PATCH", $pattern, $handler); }
+func del(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("DELETE", $pattern, $handler); }
+func head(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("HEAD", $pattern, $handler); }
+func options(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("OPTIONS", $pattern, $handler); }
+func any(scalar $self, str $pattern, scalar $handler) scalar { return $self->route("*", $pattern, $handler); }
+
+# websocket(PATTERN, { open => fn($ws), message => fn($ws, $data, $is_binary),
+#                      close => fn($ws, $code, $reason) })
+func websocket(scalar $self, str $pattern, scalar $handlers) scalar {
+    my array @segs = HTTP::Server::compile_pattern($pattern);
+    my hash %r = ("method" => "GET", "pattern" => $pattern, "segs" => \@segs, "handler" => undef, "ws" => $handlers);
+    push(@{$self->{"routes"}}, \%r);
+    return $self;
+}
+
+# static(URL_PREFIX, DIRECTORY): files under DIRECTORY for GET and HEAD
+func static(scalar $self, str $prefix, str $dir) scalar {
+    my str $p = $prefix;
+    while (length($p) > 1 && substr($p, length($p) - 1, 1) eq "/") {
+        $p = substr($p, 0, length($p) - 1);
+    }
+    my hash %s = ("prefix" => $p, "dir" => $dir);
+    push(@{$self->{"statics"}}, \%s);
+    return $self;
+}
+
+func not_found(scalar $self, scalar $handler) scalar {
+    $self->{"not_found"} = $handler;
+    return $self;
+}
+
+func on_error(scalar $self, scalar $handler) scalar {
+    $self->{"on_error"} = $handler;
+    return $self;
+}
+
+# The route's parameters when its segments match the path's, else undef
+private func match_segs(scalar $segs, scalar $parts) scalar {
+    my hash %params = ();
+    my int $n = scalar(@{$segs});
+    my int $m = scalar(@{$parts});
+    my int $i = 0;
+    while ($i < $n) {
+        my str $s = $segs->[$i];
+        my str $c = substr($s, 0, 1);
+        if ($c eq "*") {
+            my array @rest = ();
+            my int $j = $i;
+            while ($j < $m) {
+                push(@rest, $parts->[$j]);
+                $j = $j + 1;
+            }
+            $params{substr($s, 1, length($s) - 1)} = join("/", @rest);
+            return \%params;
+        }
+        if ($i >= $m) {
+            return undef;
+        }
+        if ($c eq ":") {
+            $params{substr($s, 1, length($s) - 1)} = $parts->[$i];
+        } elsif ($s ne $parts->[$i]) {
+            return undef;
+        }
+        $i = $i + 1;
+    }
+    if ($m != $n) {
+        return undef;
+    }
+    return \%params;
+}
+
+func url_decode(str $s) str {
+    my str $t = $s;
+    $t =~ tr/+/ /;
+    my str $out = "";
+    my int $n = length($t);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $ch = substr($t, $i, 1);
+        if ($ch eq "%" && $i + 2 < $n && substr($t, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            $out = $out . core::byte(hex(substr($t, $i + 1, 2)));
+            $i = $i + 3;
+        } else {
+            $out = $out . $ch;
+            $i = $i + 1;
+        }
+    }
+    return $out;
+}
+
+# "a=1&b=2&a=3" -> { a => [1, 3], b => [2] }
+func parse_pairs(str $text) hash {
+    my hash %out = ();
+    foreach my $pair (split("&", $text)) {
+        if ($pair eq "") {
+            next;
+        }
+        my int $eq = index($pair, "=");
+        my str $k = $eq >= 0 ? substr($pair, 0, $eq) : $pair;
+        my str $v = $eq >= 0 ? substr($pair, $eq + 1, length($pair) - $eq - 1) : "";
+        $k = HTTP::Server::url_decode($k);
+        $v = HTTP::Server::url_decode($v);
+        if (!exists($out{$k})) {
+            $out{$k} = [];
+        }
+        push(@{$out{$k}}, $v);
+    }
+    return %out;
+}
+
+func status_text(int $code) str {
+    my hash %t = (
+        "100" => "Continue", "101" => "Switching Protocols",
+        "200" => "OK", "201" => "Created", "202" => "Accepted", "204" => "No Content", "206" => "Partial Content",
+        "301" => "Moved Permanently", "302" => "Found", "303" => "See Other", "304" => "Not Modified",
+        "307" => "Temporary Redirect", "308" => "Permanent Redirect",
+        "400" => "Bad Request", "401" => "Unauthorized", "403" => "Forbidden", "404" => "Not Found",
+        "405" => "Method Not Allowed", "408" => "Request Timeout", "409" => "Conflict", "410" => "Gone",
+        "411" => "Length Required", "413" => "Content Too Large", "414" => "URI Too Long",
+        "415" => "Unsupported Media Type", "422" => "Unprocessable Content", "426" => "Upgrade Required",
+        "429" => "Too Many Requests", "431" => "Request Header Fields Too Large",
+        "500" => "Internal Server Error", "501" => "Not Implemented", "502" => "Bad Gateway",
+        "503" => "Service Unavailable", "505" => "HTTP Version Not Supported"
+    );
+    my str $k = "" . $code;
+    if (exists($t{$k})) {
+        return $t{$k};
+    }
+    return "Status";
+}
+
+func mime_type(str $path) str {
+    my str $ext = "";
+    if ($path =~ /\.([A-Za-z0-9]+)$/) {
+        $ext = lc($1);
+    }
+    my hash %m = (
+        "html" => "text/html; charset=utf-8", "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8", "js" => "text/javascript; charset=utf-8",
+        "json" => "application/json", "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml", "svg" => "image/svg+xml", "png" => "image/png",
+        "jpg" => "image/jpeg", "jpeg" => "image/jpeg", "gif" => "image/gif", "ico" => "image/x-icon",
+        "webp" => "image/webp", "pdf" => "application/pdf", "wasm" => "application/wasm",
+        "csv" => "text/csv; charset=utf-8", "md" => "text/markdown; charset=utf-8",
+        "woff" => "font/woff", "woff2" => "font/woff2", "zip" => "application/zip", "gz" => "application/gzip"
+    );
+    if (exists($m{$ext})) {
+        return $m{$ext};
+    }
+    return "application/octet-stream";
+}
+
+# ------------------------------------------------------------ connections
+
+private func conn_new(scalar $sock) scalar {
+    my hash %c = ("sock" => $sock, "buf" => "", "last" => core::mono_ms(), "ws" => undef, "close" => 0);
+    return \%c;
+}
+
+private func drop_conn(scalar $self, scalar $c) void {
+    my scalar $sock = $c->{"sock"};
+    if (defined($sock) && $sock->opened() == 1) {
+        my int $fd = int($sock->fileno());
+        $self->{"sel"}->remove($sock);
+        delete($self->{"conns"}->{"" . $fd});
+        $sock->close();
+    }
+    $c->{"sock"} = undef;
+}
+
+private func send_raw(scalar $c, str $bytes) int {
+    my scalar $sock = $c->{"sock"};
+    if (!defined($sock)) {
+        return 0;
+    }
+    my int $ok = 0;
+    try {
+        if (defined($sock->send($bytes))) {
+            $ok = 1;
+        }
+    } catch ($e) {
+        $ok = 0;
+    }
+    return $ok;
+}
+
+private func send_response(scalar $c, scalar $res, int $head_only, int $keep) void {
+    my str $body = $res->{"body"};
+    my int $code = $res->{"status"};
+    my str $out = "HTTP/1.1 " . $code . " " . HTTP::Server::status_text($code) . "\r\n";
+    my int $has_type = 0;
+    my int $has_len = 0;
+    foreach my $h (@{$res->{"headers"}}) {
+        my str $ln = lc($h->[0]);
+        if ($ln eq "content-type") { $has_type = 1; }
+        if ($ln eq "content-length") { $has_len = 1; }
+        if ($ln eq "connection") { next; }
+        $out = $out . $h->[0] . ": " . $h->[1] . "\r\n";
+    }
+    my int $bodyless = ($code == 204 || $code == 304 || ($code >= 100 && $code < 200)) ? 1 : 0;
+    if ($has_type == 0 && $bodyless == 0 && core::byte_length($body) > 0) {
+        $out = $out . "Content-Type: text/plain; charset=utf-8\r\n";
+    }
+    if ($has_len == 0 && $bodyless == 0) {
+        $out = $out . "Content-Length: " . core::byte_length($body) . "\r\n";
+    }
+    $out = $out . "Connection: " . ($keep == 1 ? "keep-alive" : "close") . "\r\n\r\n";
+    if ($head_only == 0 && $bodyless == 0) {
+        $out = $out . $body;
+    }
+    if (HTTP::Server::send_raw($c, $out) == 0) {
+        $c->{"close"} = 1;
+    }
+}
+
+private func simple_response(scalar $c, int $code, str $text, int $keep) void {
+    my scalar $res = HTTP::Response::new_response();
+    $res->status($code)->text($text);
+    HTTP::Server::send_response($c, $res, 0, $keep);
+}
+
+# Decodes a chunked body held whole in $raw: [body, bytes used], or undef
+# when more input is needed; dies on a malformed chunk
+private func dechunk(str $raw, int $max) scalar {
+    my str $body = "";
+    my int $pos = 0;
+    my int $total = core::byte_length($raw);
+    while (1) {
+        my int $eol = index(core::byte_substr($raw, $pos, $total - $pos), "\r\n");
+        if ($eol < 0) {
+            return undef;
+        }
+        my str $size_line = core::byte_substr($raw, $pos, $eol);
+        my int $semi = index($size_line, ";");
+        if ($semi >= 0) {
+            $size_line = substr($size_line, 0, $semi);
+        }
+        $size_line =~ s/^\s+//;
+        $size_line =~ s/\s+$//;
+        if ($size_line !~ /^[0-9A-Fa-f]{1,8}$/) {
+            die("bad chunk size");
+        }
+        my int $size = hex($size_line);
+        $pos = $pos + $eol + 2;
+        if ($size == 0) {
+            # trailers, then an empty line
+            while (1) {
+                my int $te = index(core::byte_substr($raw, $pos, $total - $pos), "\r\n");
+                if ($te < 0) {
+                    return undef;
+                }
+                $pos = $pos + $te + 2;
+                if ($te == 0) {
+                    my array @done = ($body, $pos);
+                    return \@done;
+                }
+            }
+        }
+        if (core::byte_length($body) + $size > $max) {
+            die("too large");
+        }
+        if ($pos + $size + 2 > $total) {
+            return undef;
+        }
+        $body = $body . core::byte_substr($raw, $pos, $size);
+        $pos = $pos + $size + 2;
+    }
+    return undef;
+}
+
+# Takes complete requests out of the connection's buffer and answers them.
+# Returns the number answered.
+private func serve_buffer(scalar $self, scalar $c) int {
+    my int $served = 0;
+    while (defined($c->{"sock"}) && $c->{"close"} == 0 && !defined($c->{"ws"})) {
+        my str $buf = $c->{"buf"};
+        # tolerate empty lines in front of a request
+        while (core::byte_length($buf) >= 2 && core::byte_substr($buf, 0, 2) eq "\r\n") {
+            $buf = core::byte_substr($buf, 2, core::byte_length($buf) - 2);
+        }
+        $c->{"buf"} = $buf;
+        my int $head_end = index($buf, "\r\n\r\n");
+        if ($head_end < 0) {
+            if (core::byte_length($buf) > $self->{"max_header"}) {
+                HTTP::Server::simple_response($c, 431, "Request Header Fields Too Large\n", 0);
+                $c->{"close"} = 1;
+            }
+            last;
+        }
+        if ($head_end > $self->{"max_header"}) {
+            HTTP::Server::simple_response($c, 431, "Request Header Fields Too Large\n", 0);
+            $c->{"close"} = 1;
+            last;
+        }
+        my str $head = core::byte_substr($buf, 0, $head_end);
+        my array @lines = split("\r\n", $head);
+        my str $reqline = scalar(@lines) > 0 ? $lines[0] : "";
+        if ($reqline !~ /^([A-Z]+) (\S+) HTTP\/(1\.[01])$/) {
+            HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+            $c->{"close"} = 1;
+            last;
+        }
+        my str $method = $1;
+        my str $target = $2;
+        my str $version = $3;
+        my hash %headers = ();
+        my int $bad = 0;
+        my int $li = 1;
+        while ($li < scalar(@lines)) {
+            my str $hl = $lines[$li];
+            my int $colon = index($hl, ":");
+            if ($colon <= 0 || substr($hl, 0, 1) eq " " || substr($hl, 0, 1) eq "\t") {
+                $bad = 1;
+                last;
+            }
+            my str $hn = lc(substr($hl, 0, $colon));
+            my str $hv = substr($hl, $colon + 1, length($hl) - $colon - 1);
+            $hv =~ s/^[ \t]+//;
+            $hv =~ s/[ \t]+$//;
+            if ($hn =~ /[^!#$%&'*+.^_`|~0-9a-z-]/) {
+                $bad = 1;
+                last;
+            }
+            if (exists($headers{$hn})) {
+                $headers{$hn} = $headers{$hn} . ", " . $hv;
+            } else {
+                $headers{$hn} = $hv;
+            }
+            $li = $li + 1;
+        }
+        if ($bad == 1) {
+            HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+            $c->{"close"} = 1;
+            last;
+        }
+        # the body
+        my int $body_start = $head_end + 4;
+        my int $have = core::byte_length($buf) - $body_start;
+        my str $body = "";
+        my int $used = $body_start;
+        my int $chunked = 0;
+        if (exists($headers{"transfer-encoding"})) {
+            if (lc($headers{"transfer-encoding"}) ne "chunked" || exists($headers{"content-length"})) {
+                HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+                $c->{"close"} = 1;
+                last;
+            }
+            $chunked = 1;
+        }
+        if ($chunked == 1) {
+            my scalar $dc = undef;
+            my int $cerr = 0;
+            try {
+                $dc = HTTP::Server::dechunk(core::byte_substr($buf, $body_start, $have), $self->{"max_body"});
+            } catch ($e) {
+                $cerr = index("" . $e, "too large") >= 0 ? 413 : 400;
+            }
+            if ($cerr != 0) {
+                HTTP::Server::simple_response($c, $cerr, HTTP::Server::status_text($cerr) . "\n", 0);
+                $c->{"close"} = 1;
+                last;
+            }
+            if (!defined($dc)) {
+                if ($have > $self->{"max_body"} + 65536) {
+                    HTTP::Server::simple_response($c, 413, "Content Too Large\n", 0);
+                    $c->{"close"} = 1;
+                }
+                last;
+            }
+            $body = $dc->[0];
+            $used = $body_start + $dc->[1];
+        } elsif (exists($headers{"content-length"})) {
+            my str $cl = $headers{"content-length"};
+            if ($cl !~ /^[0-9]{1,15}$/) {
+                HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+                $c->{"close"} = 1;
+                last;
+            }
+            my int $want = int($cl);
+            if ($want > $self->{"max_body"}) {
+                HTTP::Server::simple_response($c, 413, "Content Too Large\n", 0);
+                $c->{"close"} = 1;
+                last;
+            }
+            if ($have < $want) {
+                last;
+            }
+            $body = core::byte_substr($buf, $body_start, $want);
+            $used = $body_start + $want;
+        }
+        $c->{"buf"} = core::byte_substr($buf, $used, core::byte_length($buf) - $used);
+
+        my int $keep = $version eq "1.1" ? 1 : 0;
+        if (exists($headers{"connection"})) {
+            my str $cv = lc($headers{"connection"});
+            if (index($cv, "close") >= 0) { $keep = 0; }
+            elsif (index($cv, "keep-alive") >= 0) { $keep = 1; }
+        }
+        my scalar $req = HTTP::Request::new_request($method, $target, $version, \%headers, $body, $c->{"sock"});
+        HTTP::Server::dispatch($self, $c, $req, $keep);
+        $served = $served + 1;
+        if ($keep == 0) {
+            $c->{"close"} = 1;
+        }
+    }
+    return $served;
+}
+
+private func path_parts(str $path) array {
+    my array @parts = ();
+    foreach my $s (split("/", $path)) {
+        if ($s ne "") {
+            push(@parts, HTTP::Server::url_decode($s));
+        }
+    }
+    return @parts;
+}
+
+private func serve_static(scalar $self, scalar $req, scalar $res) int {
+    my str $path = $req->path();
+    foreach my $st (@{$self->{"statics"}}) {
+        my str $prefix = $st->{"prefix"};
+        my str $rest = "";
+        if ($prefix eq "/") {
+            $rest = $path;
+        } elsif ($path eq $prefix) {
+            $rest = "/";
+        } elsif (index($path, $prefix . "/") == 0) {
+            $rest = substr($path, length($prefix), length($path) - length($prefix));
+        } else {
+            next;
+        }
+        my array @parts = HTTP::Server::path_parts($rest);
+        my int $bad = 0;
+        foreach my $p (@parts) {
+            if ($p eq ".." || $p eq "." || index($p, "/") >= 0 || index($p, "\\") >= 0 || index($p, "\0") >= 0) {
+                $bad = 1;
+            }
+        }
+        if ($bad == 1) {
+            $res->status(403)->text("Forbidden\n");
+            return 1;
+        }
+        my str $file = $st->{"dir"} . "/" . join("/", @parts);
+        if (scalar(@parts) == 0 || -d $file) {
+            $file = $file . (substr($file, length($file) - 1, 1) eq "/" ? "" : "/") . "index.html";
+        }
+        if (-f $file) {
+            $res->file($file);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
+    my scalar $res = HTTP::Response::new_response();
+    my str $method = $req->method();
+    my array @parts = HTTP::Server::path_parts($req->path());
+    my scalar $found = undef;
+    my scalar $params = undef;
+    my hash %allow = ();
+    my int $pass = 0;
+    # pass 0: the request's method (and "*"); pass 1: GET routes for HEAD
+    while ($pass < 2 && !defined($found)) {
+        foreach my $r (@{$self->{"routes"}}) {
+            my scalar $p = HTTP::Server::match_segs($r->{"segs"}, \@parts);
+            if (!defined($p)) {
+                next;
+            }
+            my str $rm = $r->{"method"};
+            if ($rm eq "*" || $rm eq $method || ($pass == 1 && $method eq "HEAD" && $rm eq "GET")) {
+                $found = $r;
+                $params = $p;
+                last;
+            }
+            $allow{$rm} = 1;
+        }
+        $pass = $pass + 1;
+        if ($method ne "HEAD") {
+            last;
+        }
+    }
+    my int $head_only = $method eq "HEAD" ? 1 : 0;
+    if (defined($found) && defined($found->{"ws"})) {
+        $req->{"params"} = $params;
+        if (WebSocket::is_upgrade($req->headers()) == 0) {
+            $res->status(426)->header("Upgrade", "websocket")->text("Upgrade Required\n");
+            HTTP::Server::send_response($c, $res, $head_only, $keep);
+            return;
+        }
+        my str $reply = WebSocket::handshake_response($req->headers());
+        if ($reply eq "" || HTTP::Server::send_raw($c, $reply) == 0) {
+            HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+            $c->{"close"} = 1;
+            return;
+        }
+        my scalar $ws = WebSocket::Connection::new_server($c->{"sock"}, $req, $found->{"ws"});
+        $c->{"ws"} = $ws;
+        $ws->feed($c->{"buf"});
+        $c->{"buf"} = "";
+        $ws->fire_open();
+        return;
+    }
+    if (defined($found)) {
+        $req->{"params"} = $params;
+        try {
+            $found->{"handler"}->($req, $res);
+        } catch ($e) {
+            $res = HTTP::Response::new_response();
+            if (defined($self->{"on_error"})) {
+                try {
+                    $self->{"on_error"}->($req, $res, $e);
+                } catch ($e2) {
+                    $res = HTTP::Response::new_response();
+                    $res->status(500)->text("Internal Server Error\n");
+                }
+            } else {
+                $res->status(500)->text("Internal Server Error\n");
+            }
+        }
+        HTTP::Server::send_response($c, $res, $head_only, $keep);
+        return;
+    }
+    if (($method eq "GET" || $method eq "HEAD") && HTTP::Server::serve_static($self, $req, $res) == 1) {
+        HTTP::Server::send_response($c, $res, $head_only, $keep);
+        return;
+    }
+    my array @allowed = sort(keys(%allow));
+    if (scalar(@allowed) > 0) {
+        my int $has_get = 0;
+        foreach my $am (@allowed) { if ($am eq "GET") { $has_get = 1; } }
+        if ($has_get == 1 && !exists($allow{"HEAD"})) {
+            push(@allowed, "HEAD");
+        }
+        $res->status(405)->header("Allow", join(", ", @allowed))->text("Method Not Allowed\n");
+        HTTP::Server::send_response($c, $res, $head_only, $keep);
+        return;
+    }
+    if (defined($self->{"not_found"})) {
+        try {
+            $self->{"not_found"}->($req, $res);
+        } catch ($e) {
+            $res = HTTP::Response::new_response();
+            $res->status(500)->text("Internal Server Error\n");
+        }
+    } else {
+        $res->status(404)->text("Not Found\n");
+    }
+    HTTP::Server::send_response($c, $res, $head_only, $keep);
+}
+
+# One round: wait up to SECONDS for input, accept, read, answer. Returns
+# the number of requests answered.
+func handle_once(scalar $self, scalar ...@t) int {
+    my scalar $timeout = scalar(@t) > 0 ? $t[0] : undef;
+    my int $served = 0;
+    my scalar $listener = $self->{"listener"};
+    if (!defined($listener)) {
+        return 0;
+    }
+    my array @ready = $self->{"sel"}->can_read($timeout);
+    my int $lfd = int($listener->fileno());
+    foreach my $h (@ready) {
+        if (!defined($h) || $h->opened() == 0) {
+            next;
+        }
+        my int $fd = int($h->fileno());
+        if ($fd == $lfd) {
+            my scalar $conn = $listener->accept();
+            if (defined($conn)) {
+                $self->{"conns"}->{"" . int($conn->fileno())} = HTTP::Server::conn_new($conn);
+                $self->{"sel"}->add($conn);
+            }
+            next;
+        }
+        my scalar $c = $self->{"conns"}->{"" . $fd};
+        if (!defined($c)) {
+            $self->{"sel"}->remove($h);
+            next;
+        }
+        my scalar $chunk = undef;
+        try {
+            $chunk = $h->read_some(65536);
+        } catch ($e) {
+            $chunk = "";
+        }
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            if (defined($c->{"ws"})) {
+                $c->{"ws"}->fire_close(1006, "");
+            }
+            HTTP::Server::drop_conn($self, $c);
+            next;
+        }
+        $c->{"last"} = core::mono_ms();
+        if (defined($c->{"ws"})) {
+            $c->{"ws"}->feed($chunk);
+            if ($c->{"ws"}->is_closed() == 1) {
+                HTTP::Server::drop_conn($self, $c);
+            }
+            next;
+        }
+        $c->{"buf"} = $c->{"buf"} . $chunk;
+        $served = $served + HTTP::Server::serve_buffer($self, $c);
+        if (defined($c->{"ws"}) && $c->{"ws"}->is_closed() == 1) {
+            HTTP::Server::drop_conn($self, $c);
+        } elsif ($c->{"close"} == 1) {
+            HTTP::Server::drop_conn($self, $c);
+        }
+    }
+    # idle connections
+    my int $now = core::mono_ms();
+    my array @fds = keys(%{$self->{"conns"}});
+    foreach my $k (@fds) {
+        my scalar $ic = $self->{"conns"}->{$k};
+        if (defined($ic) && !defined($ic->{"ws"}) && $now - $ic->{"last"} > $self->{"idle_ms"}) {
+            HTTP::Server::drop_conn($self, $ic);
+        }
+    }
+    return $served;
+}
+
+# The open WebSocket connections (to broadcast to)
+func websockets(scalar $self) array {
+    my array @out = ();
+    foreach my $k (sort(keys(%{$self->{"conns"}}))) {
+        my scalar $c = $self->{"conns"}->{$k};
+        if (defined($c) && defined($c->{"ws"}) && $c->{"ws"}->is_closed() == 0) {
+            push(@out, $c->{"ws"});
+        }
+    }
+    return @out;
+}
+
+func run(scalar $self) void {
+    $self->{"running"} = 1;
+    while ($self->{"running"} == 1 && defined($self->{"listener"})) {
+        $self->handle_once(1);
+    }
+}
+
+func stop(scalar $self) void {
+    $self->{"running"} = 0;
+}
+
+func close(scalar $self) void {
+    $self->{"running"} = 0;
+    my array @fds = keys(%{$self->{"conns"}});
+    foreach my $k (@fds) {
+        my scalar $c = $self->{"conns"}->{$k};
+        if (defined($c)) {
+            HTTP::Server::drop_conn($self, $c);
+        }
+    }
+    if (defined($self->{"listener"})) {
+        $self->{"listener"}->close();
+        $self->{"listener"} = undef;
+    }
+}
+
+# ------------------------------------------------------------------ request
+
+package HTTP::Request;
+
+func new_request(str $method, str $target, str $version, scalar $headers, str $body, scalar $sock) scalar {
+    my hash %r = ();
+    my int $q = index($target, "?");
+    my str $path = $q >= 0 ? substr($target, 0, $q) : $target;
+    my str $query = $q >= 0 ? substr($target, $q + 1, length($target) - $q - 1) : "";
+    # an absolute-form target: http://host/path
+    if ($path =~ /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/]*(\/.*)?$/) {
+        $path = defined($1) && $1 ne "" ? $1 : "/";
+    }
+    $r{"method"} = $method;
+    $r{"target"} = $target;
+    $r{"path"} = $path;
+    $r{"query"} = $query;
+    $r{"version"} = $version;
+    $r{"headers"} = $headers;
+    $r{"body"} = $body;
+    $r{"sock"} = $sock;
+    $r{"params"} = {};
+    $r{"qp"} = undef;
+    $r{"fp"} = undef;
+    return bless(\%r, "HTTP::Request");
+}
+
+func method(scalar $self) str { return $self->{"method"}; }
+func path(scalar $self) str { return $self->{"path"}; }
+func target(scalar $self) str { return $self->{"target"}; }
+func query_string(scalar $self) str { return $self->{"query"}; }
+func version(scalar $self) str { return $self->{"version"}; }
+func body(scalar $self) str { return $self->{"body"}; }
+
+func headers(scalar $self) scalar { return $self->{"headers"}; }
+
+func header(scalar $self, str $name) scalar {
+    my str $k = lc($name);
+    if (exists($self->{"headers"}->{$k})) {
+        return $self->{"headers"}->{$k};
+    }
+    return undef;
+}
+
+func param(scalar $self, str $name) scalar {
+    if (exists($self->{"params"}->{$name})) {
+        return $self->{"params"}->{$name};
+    }
+    return undef;
+}
+
+func params(scalar $self) scalar { return $self->{"params"}; }
+
+private func query_table(scalar $self) scalar {
+    if (!defined($self->{"qp"})) {
+        my hash %t = HTTP::Server::parse_pairs($self->{"query"});
+        $self->{"qp"} = \%t;
+    }
+    return $self->{"qp"};
+}
+
+func query(scalar $self, str $name) scalar {
+    my scalar $t = HTTP::Request::query_table($self);
+    if (exists($t->{$name})) {
+        return $t->{$name}->[0];
+    }
+    return undef;
+}
+
+func query_all(scalar $self, str $name) array {
+    my scalar $t = HTTP::Request::query_table($self);
+    my array @v = ();
+    if (exists($t->{$name})) {
+        @v = @{$t->{$name}};
+    }
+    return @v;
+}
+
+func form(scalar $self, str $name) scalar {
+    if (!defined($self->{"fp"})) {
+        my hash %t = ();
+        my scalar $ct = HTTP::Request::header($self, "content-type");
+        if (defined($ct) && index(lc($ct), "application/x-www-form-urlencoded") == 0) {
+            %t = HTTP::Server::parse_pairs($self->{"body"});
+        }
+        $self->{"fp"} = \%t;
+    }
+    if (exists($self->{"fp"}->{$name})) {
+        return $self->{"fp"}->{$name}->[0];
+    }
+    return undef;
+}
+
+func peer_host(scalar $self) scalar { return $self->{"sock"}->peerhost(); }
+func peer_port(scalar $self) scalar { return $self->{"sock"}->peerport(); }
+
+# ----------------------------------------------------------------- response
+
+package HTTP::Response;
+
+func new_response() scalar {
+    my hash %r = ("status" => 200, "headers" => [], "body" => "");
+    return bless(\%r, "HTTP::Response");
+}
+
+func status(scalar $self, int $code) scalar {
+    $self->{"status"} = $code;
+    return $self;
+}
+
+private func clean(str $v) str {
+    my str $t = $v;
+    $t =~ s/[\r\n\0]+/ /g;
+    return $t;
+}
+
+func add_header(scalar $self, str $name, scalar $value) scalar {
+    my array @h = (HTTP::Response::clean($name), HTTP::Response::clean("" . $value));
+    push(@{$self->{"headers"}}, \@h);
+    return $self;
+}
+
+func header(scalar $self, str $name, scalar $value) scalar {
+    my str $ln = lc($name);
+    my array @kept = ();
+    foreach my $h (@{$self->{"headers"}}) {
+        if (lc($h->[0]) ne $ln) {
+            push(@kept, $h);
+        }
+    }
+    $self->{"headers"} = \@kept;
+    return HTTP::Response::add_header($self, $name, $value);
+}
+
+func body(scalar $self, scalar $data) scalar {
+    $self->{"body"} = defined($data) ? "" . $data : "";
+    return $self;
+}
+
+func text(scalar $self, scalar $data) scalar {
+    HTTP::Response::header($self, "Content-Type", "text/plain; charset=utf-8");
+    return HTTP::Response::body($self, $data);
+}
+
+func html(scalar $self, scalar $data) scalar {
+    HTTP::Response::header($self, "Content-Type", "text/html; charset=utf-8");
+    return HTTP::Response::body($self, $data);
+}
+
+func json(scalar $self, scalar $data) scalar {
+    HTTP::Response::header($self, "Content-Type", "application/json");
+    return HTTP::Response::body($self, $data);
+}
+
+func redirect(scalar $self, str $url, scalar ...@code) scalar {
+    $self->{"status"} = scalar(@code) > 0 ? int($code[0]) : 302;
+    HTTP::Response::header($self, "Location", $url);
+    return HTTP::Response::body($self, "");
+}
+
+func file(scalar $self, str $path, scalar ...@type) scalar {
+    if (!(-f $path)) {
+        $self->{"status"} = 404;
+        return HTTP::Response::text($self, "Not Found\n");
+    }
+    my scalar $data = core::slurp($path);
+    if (!defined($data)) {
+        $self->{"status"} = 404;
+        return HTTP::Response::text($self, "Not Found\n");
+    }
+    HTTP::Response::header($self, "Content-Type", scalar(@type) > 0 ? "" . $type[0] : HTTP::Server::mime_type($path));
+    return HTTP::Response::body($self, $data);
+}

@@ -1,0 +1,55 @@
+# WebSocket::Client against HTTP::Server running in a child process
+# (run() and stop()).
+use lib "lib";
+use HTTP::Server;
+use WebSocket;
+
+func main() int {
+    my $srv = HTTP::Server->new(Port => 0);
+    my int $port = $srv->port();
+    $srv->get("/ping", func ($req, $res) { $res->text("pong"); });
+    $srv->websocket("/chat", {
+        "message" => func ($ws, $data, $binary) {
+            if ($data eq "quit") { $ws->close(1001, "going away"); $srv->stop(); return; }
+            if ($data eq "all") { foreach my $o ($srv->websockets()) { $o->send("to everyone"); } return; }
+            $ws->send(uc($data));
+        }
+    });
+    core::flush(STDOUT);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        $srv->run();
+        $srv->close();
+        core::_exit(0);
+    }
+    $srv->close();
+    my $a = WebSocket::Client::connect("ws://127.0.0.1:" . $port . "/chat", 5);
+    my $b = WebSocket::Client::connect("ws://127.0.0.1:" . $port . "/chat?x=1", 5);
+    $a->send("hello");
+    my $m = $a->recv(5);
+    say("a: " . $m->{"type"} . " " . $m->{"data"});
+    $b->send("all");
+    $m = $a->recv(5);
+    say("a: " . $m->{"data"});
+    $m = $b->recv(5);
+    say("b: " . $m->{"data"});
+    say("timeout: " . (defined($a->recv(0.2)) ? "message" : "none"));
+    $a->ping("x");
+    $a->send("after ping");
+    $m = $a->recv(5);
+    say("a: " . $m->{"data"});
+    my str $err = "";
+    try { WebSocket::Client::connect("ws://127.0.0.1:" . $port . "/ping", 5); } catch ($e) { $err = "" . $e; $err =~ s/ at .*//s; }
+    say("not a websocket route: " . $err);
+    try { WebSocket::Client::connect("http://x/"); } catch ($e) { $err = "" . $e; $err =~ s/ at .*//s; }
+    say("bad url: " . $err);
+    $b->close();
+    say("b closed: " . $b->is_closed() . " " . $b->close_code());
+    $a->send("quit");
+    $m = $a->recv(5);
+    say("a: " . $m->{"type"} . " " . $m->{"code"} . " " . $m->{"data"});
+    say("a closed: " . $a->is_closed() . " send after close: " . $a->send("x"));
+    core::waitpid($pid, 0);
+    say("server exited");
+    return 0;
+}

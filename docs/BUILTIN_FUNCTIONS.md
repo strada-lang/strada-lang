@@ -423,7 +423,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::udp_bind(sock, port)` | `scalar, int → int` | Bind UDP socket to a port (wildcard address). |
 | `core::udp_server(port)` | `int → scalar` | UDP server (socket + bind). |
 | `core::udp_sendto(sock, data, host, port)` | `scalar, str, str, int → int` | sendto. |
-| `core::udp_recvfrom(sock, max)` | `scalar, int → array` | Returns [data, from_addr, from_port]. |
+| `core::udp_recvfrom(sock, max)` | `scalar, int → hash` | The next datagram as a hash reference: `data`, `ip` (the sender's address) and `port`. |
 | `core::gethostname()` | `→ str` | gethostname(3). |
 | `core::uname()` | `→ hash` | uname(2): `sysname`, `nodename`, `release`, `version`, `machine`. |
 | `core::nproc()` | `→ int` | Processors this process may run on (at least 1). |

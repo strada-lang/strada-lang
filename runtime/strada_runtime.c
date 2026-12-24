@@ -3655,7 +3655,7 @@ char* strada_to_str(StradaValue *sv) {
                 if (!slot) return strdup("");
                 StradaValue *inner = *slot;
                 const char *bp = SV_BLESSED(sv);
-                const char *kind = (inner && !STRADA_IS_TAGGED_INT(inner) && inner->type == STRADA_REF) ? "REF" : "SCALAR";
+                const char *kind = ((inner && !STRADA_IS_TAGGED_INT(inner) && inner->type == STRADA_REF) || strada_sv_is_qr_object(inner)) ? "REF" : "SCALAR";
                 if (bp) {
                     snprintf(buf, sizeof(buf), "%s=%s(%p)", bp, kind, (void*)slot);
                 } else {
@@ -29302,6 +29302,7 @@ const char* strada_reftype(StradaValue *ref) {
         StradaValue **rslot = (StradaValue **)ref->value.ptr;
         StradaValue *rv0 = rslot ? *rslot : NULL;
         if (rv0 && !STRADA_IS_TAGGED_INT(rv0) && rv0->type == STRADA_REF) return "REF";
+        if (strada_sv_is_qr_object(rv0)) return "REF";   /* a qr// object is a reference (Perl) */
         return "SCALAR";
     }
 
@@ -29370,6 +29371,7 @@ const char* strada_reftype_raw(StradaValue *ref) {
         StradaValue **slot = (StradaValue **)ref->value.ptr;
         StradaValue *sv0 = slot ? *slot : NULL;
         if (sv0 && !STRADA_IS_TAGGED_INT(sv0) && sv0->type == STRADA_REF) return "REF";
+        if (strada_sv_is_qr_object(sv0)) return "REF";
         return "SCALAR";
     }
     if (ref->type == STRADA_REF) {

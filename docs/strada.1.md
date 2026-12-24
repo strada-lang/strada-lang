@@ -47,7 +47,37 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
   through another module. Without *FILE*, the output's name with its
   extension replaced by `.d`. Include it from a Makefile (`-include
   Foo.d`) to rebuild an object when any module it was compiled against
-  changes.
+  changes. Files brought in with `#include` are listed too.
+
+- **--deps-interfaces**
+  As **--deps**, for projects built from module objects (`strada -M`). A
+  module the compile knew only through its object is listed by that
+  object's interface stamp, *OBJECT*`.ifstamp`, in place of the module's
+  source. A `-M` build with this option writes the stamp next to its
+  object and rewrites it only when the module's interface changes
+  (functions, signatures, classes, attributes), so under make a change
+  inside a function body rebuilds that module alone, and an interface
+  change rebuilds the modules that use it. A module the compile read from
+  source is still listed by its source. Use it on every `-M` build of the
+  project and include the `.d` files.
+
+  A stamp is rewritten by its module's build, and modules may use each
+  other, so no make rule ties a stamp to its object (that would be a
+  circular dependency). Run make over the objects until a pass rebuilds
+  nothing; each pass is a new make, which looks at the stamps again:
+
+  ```make
+  objects:
+  	@n=0; while [ $$n -lt 8 ]; do : > rebuilt.flag; \
+  	  $(MAKE) -s $(OBJECTS) || exit 1; [ -s rebuilt.flag ] || break; n=$$((n+1)); done
+  %.o: %.strada
+  	@echo x >> rebuilt.flag
+  	strada -M --deps-interfaces $<
+  -include $(OBJECTS:.o=.d)
+  ```
+
+  One pass is enough when nothing changed or only function bodies did; an
+  interface change takes a second pass for the modules that use it.
 
 - **--no-pch**
   Do not use a precompiled runtime header. Without debug information and without LTO (-O0, -O1, -Os, and -M objects), the compile of the generated C uses a precompiled copy of `strada_runtime.h`, kept per compiler and flag set in **STRADA_PCH_CACHE_DIR** (default `~/.cache/strada/pch`). The output is the same either way. **STRADA_PCH=0** in the environment does the same.

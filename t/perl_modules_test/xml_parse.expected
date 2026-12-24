@@ -1,0 +1,58 @@
+decl: 1.0 UTF-8 yes doctype catalog
+root: catalog attrs xmlns:x,count count=3
+books: 3 children 3 nodes 3
+  b1 [Strada & You] lang=en
+  b2 [Tags <b> & such] lang=de
+  b3 [Mixed inline text] lang=en
+note: café ☺ <ok> len 11
+attr with newline: [a "quoted" value]
+missing attr: undef has 10
+prices: 29.50USD 19EUR
+at: 29.50 undef
+empty: 0 text []
+mixed nodes: 3 text [Mixed inline text]
+preserve: [    ] nodes 3
+parent: b1 root parent undef
+text node: 10 name []
+sel name: 3
+sel attr: b1,b3
+sel child: Tags <b> & such
+sel desc: empty|i
+sel id/class: b1,b2 10
+sel ops: ,,b3 has-attr 2
+sel first: 29.50 undef
+sel star: 8
+sel error: XML: cannot read selector 'book[[' (unbalanced [ ])
+<book id="b2" lang="de"><title>Tags &lt;b&gt; &amp; such</title><price cur="EUR">19</price><empty/></book>
+<book id="b1" lang="en" class="new  featured">
+  <title>Strada &amp; You</title>
+  <price cur="USD">29.50</price>
+  <x:note>café ☺ &lt;ok&gt;</x:note>
+</book>
+round trip same: 1
+<feed a="x&lt;y &amp; &quot;z&quot;" version="2"><entry id="10" new="yes">first &amp; foremost</entry><item>text <b>bold</b> tail</item></feed>
+removed: 10 <feed a="x&lt;y &amp; &quot;z&quot;" version="2"><entry id="10">replaced</entry></feed>
+moved: <box><entry id="10">replaced</entry></box> left <feed a="x&lt;y &amp; &quot;z&quot;" version="2"/>
+escape: a&lt;b&gt;&amp;c" | q&quot;&lt;&#10;
+bytes+bom: 1 233
+wide: <r a="☺">é</r>
+crlf: [97|10|98|10|99]
+mismatch: XML: </a> closes <b> at line 1, column 7
+unclosed: XML: <a> is not closed at line 1, column 15
+dup attr: XML: attribute 'x' appears twice at line 1, column 10
+unknown entity: XML: unknown entity &nbsp; at line 1, column 4
+declared entity: XML: unknown entity &e; at line 1, column 34
+bare amp: XML: '&' that does not start an entity (write &amp;) at line 1, column 9
+lt in attr: XML: '<' in an attribute value (write &lt;) at line 1, column 7
+unquoted: XML: the value of attribute 'x' must be quoted at line 1, column 6
+two roots: XML: a second root element at line 2, column 1
+text after: XML: text after the root element at line 1, column 6
+text before: XML: text outside the root element at line 1, column 1
+empty: XML: no root element at line 1, column 4
+bad char ref: XML: character reference &#0; is not an XML character at line 1, column 4
+comment: XML: unterminated comment at line 1, column 4
+cdata end: XML: ']]>' in text (write ]]&gt;) at line 1, column 6
+line and column: XML: </d> closes <c> at line 3, column 8
+bad bytes: XML: the input is not valid UTF-8 (decode other encodings with Encode first)
+fine: ok <a>
+--- stderr ---

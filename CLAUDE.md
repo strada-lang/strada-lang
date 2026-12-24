@@ -2288,7 +2288,8 @@ user's request)**.
   body-derived facts the interface text does not carry (`ret_never_list`,
   read-only slurpy parameters). evilcrm's Makefile includes the files by
   default and has `make DEPS_MODE=direct` for the old behaviour. Test:
-  `t/separate_compile_test/run.sh` T34.
+  `t/separate_compile_test/run.sh` T34. (`#include`d files are listed and
+  `--deps-interfaces` exists since 2026-12-24, below.)
 - **Compiler time per module**: one evilcrm module that uses 40-odd others,
   684.3M -> 560.9M instructions (-18%), its generated C 234 KB -> 142 KB.
   (1) `fn_ctor_own_class` walked every function body of the unit, twice,
@@ -2454,7 +2455,7 @@ i m s x n; any other letter is a lexer error.
   373.9M / 377.1M / 377.1M since 2026-12-23, below). `/$re/`, `s/$re/../` and
   `split($re, ..)` get part 1 and the text cache.
 - **Differences from Perl.** (In-place changes follow Perl since
-  2026-12-23, below.) `ref(\$re)` is "SCALAR" (Perl "REF"); `Scalar::Util::refaddr`
+  2026-12-23, below.) (`ref(\$re)` is "REF" since 2026-12-24.) `Scalar::Util::refaddr`
   is undef (a string has no address); the patterns are PCRE2's, so a few
   that Perl accepts do not compile (`a{2,1}`, duplicate group names). The
   REPL's line-continuation check does not know `qr/(/` (nor `m/(/`).
@@ -2519,6 +2520,143 @@ i m s x n; any other letter is a lexer error.
   sys` still finds it (`find_doc`).
 - Not done (the user's decision): calling user functions without
   parentheses.
+
+**Libraries, tools and build follow-ups (2026-12-24, the user's request)**.
+All the library and tool code is pure Strada; the compiler and runtime
+changed only for the last four items.
+- **`IO::Select`** (lib/IO/Select.strada): Perl's API over `core::poll`
+  (`new`, `add`, `remove`, `exists`, `handles`, `count`, `can_read`,
+  `can_write`, `has_exception`, `IO::Select::select`). Handles are found by
+  descriptor; an IO::Socket object that has read ahead counts as readable
+  (`IO::Socket::buffered()`). **UDP** in `IO::Socket::INET` (`Proto =>
+  "udp"`): `send`, `send_to(DATA, HOST, PORT)`, `recv_from(MAXLEN)` giving
+  (data, host, port); as in Perl, `send` then answers the last sender.
+  `core::udp_recvfrom` returns a hash reference (`data`, `ip`, `port`): the
+  builtin table said an array. Test: `t/perl_modules_test/io_select_udp`
+  (expected output from a Perl 5.38 twin).
+- **`HTTP::Server`** (lib/HTTP/Server.strada, with `HTTP::Request` and
+  `HTTP::Response` in the same file): one process, connections multiplexed
+  with IO::Select, handlers run to completion. Routes with `:name` and
+  `*rest`, 404 / 405 with `Allow`, HEAD through GET routes, keep-alive and
+  pipelining, Content-Length and chunked request bodies, limits (413, 431),
+  static files (path segments are decoded, `..` refused), header values
+  have CR / LF replaced. `handle_once(SECONDS)` is one round of the loop
+  (what the tests drive). Not for production load: Cannoli is.
+- **`WebSocket`** (lib/WebSocket.strada): RFC 6455 handshake, frames,
+  fragments, ping / pong, close codes, a server-side connection object that
+  `HTTP::Server::websocket` routes use, and `WebSocket::Client::connect`.
+  SHA-1 is written in Strada there (Digest::SHA is a `__C__` module), so
+  the module works under strada-interp without tcc. No TLS, no extensions.
+  Tests: `t/perl_modules_test/http_server` (one process, 48 lines of
+  results) and `websocket_client` (client against a forked server).
+- **`XML`** (lib/XML.strada, nodes are `XML::Node`): a well-formedness
+  parser with line and column errors, CDATA, character references,
+  attribute-value normalization, `xml:space`; DOCTYPE internal subsets are
+  skipped and NOTHING is expanded (no external entities, no entity
+  expansion). `find` / `first` / `find_all` / `at`, CSS-like `select`,
+  building and editing, `to_string`. Its results on the test document and
+  the eight malformed inputs agree with Perl's XML::Parser (expat).
+  **`HTML`** (lib/HTML.strada) parses real-world HTML into the same nodes:
+  void elements, raw-text elements, implied end tags, about 230 named
+  entities; `HTML::to_html` writes it back. Parent links are weak
+  references. Tests: `xml_parse`, `html_parse`;
+  `t/leak_tests/test_net_markup_modules.strada` runs all of these under
+  valgrind.
+- **`Strada::Source`** (lib/Strada/Source.strada) cuts source text into
+  tokens without parsing: code, strings (the regex and quote forms
+  included), comments, heredoc bodies, POD, `__C__` blocks. Brackets in
+  code balance in every Strada file of the repository under it (the check
+  that found its three mistakes). **`Strada::Format`** changes white space
+  only (indentation by nesting and statement continuation, trailing space,
+  blank-line runs, a space in `) {`, `} else {`, `if (`, after a comma) and
+  re-scans its result: if the token sequence differs it returns the input.
+  All 815 Strada files format without that happening, a second pass
+  changes nothing, and the changed files compile to the same C (line
+  numbers aside). **`Strada::Lint`**: ten rules for mistakes Strada
+  programs really make (`"$name"` in a string is literal text, `@a[0]`,
+  `==` against a string, `if ($x = 5)`, empty `catch`, code after
+  `return`, bare `use strict;`, duplicate literal keys, `$x = $x`) and
+  four style rules behind an option (eleven rules with `file-test-precedence`); `# lint: ignore [RULE]` on the line.
+- **Tools** (`make tools` builds them, `make install` installs them):
+  `strada-fmt` (`-w`, `--check`, `--diff`, `-`), `strada-lint` (adds the
+  compiler's diagnostics from `strada --check -w`; gcc-style lines; exit 1
+  on findings) and `strada-lsp`, a language server over stdio: diagnostics
+  (linter on every change, compiler on open and save, run from the
+  workspace root), document symbols, definition (file, open files, modules
+  through `use lib`), hover (signature and the comment above, builtins from
+  `docs/BUILTIN_FUNCTIONS.md`), completion, formatting. It writes its JSON
+  by hand and reads with `JSON::PS`. Editor setup: `editors/README.md`.
+  Test: `t/tools_test/run.sh` (the LSP session needs perl with JSON::PP).
+- **`ref(\$re)` is "REF"** for a variable holding a regex object, in `ref`
+  and `Scalar::Util::reftype`, both backends (`strada_sv_is_qr_object` at
+  the three slot-reference sites of the runtime; `VM_STR_REGEX` in the
+  VM's two). Test: `t/bugfix_tests/ref_of_regex_object_reference.strada`.
+- **`--deps` lists `#include`d files.** The lexer notes each included file
+  (real path) on the EOF token (`pp_incs`, nested includes merged upward);
+  `note_token_includes` (Parser.strada) adds them to the dependency list
+  as `#inc PATH` for the file being compiled and for every module read
+  from source, and keeps the list for the unit's metadata, which gains
+  `inc:PATH` lines (`gen_export_body`; per module for interfaces, from
+  `$if_rec->{"incs"}`). A consumer that knows a module by its object
+  reads those and lists them (`#oinc OBJECT<tab>PATH`), and a cached
+  interface's `#dep` lines include them. The driver leaves out an included
+  file that does not exist any more (a library built elsewhere), which
+  make would otherwise rebuild for ever. Test: T36.
+- **`strada --deps-interfaces`**: the cheaper, still sound dependency rule.
+  The compiler records how each `use` was resolved (`#obj OBJECT<tab>
+  SOURCE` when it read only a sibling or cached object's metadata). A `-M`
+  build with the option writes `OBJECT.ifstamp`, the object's metadata
+  text, and rewrites it only when the text changes
+  (`write_iface_stamp`); the `.d` lists that stamp in place of the source
+  of every module known through an object that has one, leaves that
+  module's included files out, and carries the rule `STAMP: OBJECT ;` for
+  its own stamp (the empty recipe is what makes make look at the stamp
+  again after the object was rebuilt). A module read from source, or
+  through a cached interface, is still listed by source: that compile
+  knows facts the metadata does not carry (`ret_never_list`, read-only
+  slurpy parameters), which is what made a pure interface list unsound.
+  So a first build from nothing lists mostly sources, and the lists become
+  precise as objects are rebuilt against objects. Under make (T37): a
+  body change rebuilds one object, a new function or changed signature
+  rebuilds the users, also the ones that reach the module through another.
+  No make rule ties a stamp to its object: modules that use each other
+  (evilcrm's do) would make that a circular dependency (a first version
+  had the rule, and evilcrm rebuilt 76 objects on every run with 464
+  "Circular ... dropped" warnings). A stamp is a plain file with an empty
+  rule, and the project runs make over its objects in passes until one
+  rebuilds nothing (each pass is a new make, which looks at the stamps
+  again); the recipe is in docs/strada.1.md. evilcrm on a scratch copy,
+  47 modules (`DEPS_MODE=interface`, now the default in its Makefile;
+  `full` and `direct` remain): clean build 48 compiles, a build with
+  nothing changed 0, touching one widely used module 61 the first time
+  (objects that had read it from source during the clean build) and 8
+  after that, against 44 in `full` mode; giving that module a new function
+  44, as it must. Its check passes except two checks that fail for reasons
+  of their own (one depends on the time of day, one replaces the last
+  character of a signature with "0" and fails when it already was "0").
+  Driver bug found on the way: `-f $obj . ".ifstamp"` tests `$obj` and
+  then concatenates (always true), so stamps that did not exist were
+  listed; the linter has a rule for it now (`file-test-precedence`), and
+  it found nothing else in the repository. Tests: T37 (acyclic modules, a
+  use cycle, a module known by an object without a stamp).
+- **Hold pre-pass**: the "body walked again" cost was mostly the operand
+  hold scan itself (10.7% of a large module compile), not
+  `ast_has_expr_stmt_block` (2.6%). `ast_leaf_plain` (CodeGen.strada) lets
+  `hold_calls`, `hold_mark`, `hold_lw_collect` and
+  `ast_has_expr_stmt_block` skip the key scan of a node that has no child
+  nodes (a leaf type without `rx_elems`, and without `args`: Semantic
+  folds `ord("x")` into a literal in place and leaves the argument list).
+  One evilcrm module that uses 40-odd others: 574.7M -> 556.1M
+  instructions; `fn_wants_tmps_mark` 76.7M -> 57.5M. Checked with a build
+  that died on any leaf with a HASH or ARRAY field (the compiler itself,
+  evilcrm, every Strada file here), then by comparing generated C with the
+  compiler before the change: 949 repository files and 48 evilcrm files
+  identical. Trap met on the way: `hold_mark` and `hold_lw_collect` use
+  their node flag as an in-progress mark and clear it on the way out, so
+  a shortcut must return before setting it. When comparing `-M` output of
+  two compiler builds, run the comparison twice: the first run after a
+  rebuild reads sources (the objects are stale) and writes interfaces the
+  second reads, and the C differs for that reason alone.
 
 PCRE2 features: `*?`, `+?`, `\b`, `(?=...)`, `(?<=...)`, `(?:...)`, `(?P<name>...)`, `/s`, `/x`, `$1`-`$9` backreferences.
 

@@ -1,0 +1,342 @@
+package Strada::Lint;
+version "1.0.0";
+
+use Strada::Source;
+
+# Strada::Lint - finds likely mistakes in Strada source text without
+# compiling it. strada-lint adds the compiler's own diagnostics.
+#
+#   my @found = Strada::Lint::check($text);
+#   foreach my $f (@found) {
+#       # $f->{"line"}, {"col"}, {"severity"} ("warning" or "style"),
+#       # {"rule"}, {"message"}
+#   }
+#   Strada::Lint::check($text, { "style" => 1, "disable" => ["empty-catch"], "max_line" => 100 });
+#
+# Rules (Strada::Lint::rules() lists them with their descriptions):
+#   bare-interpolation       "$name" in a double-quoted string prints
+#                            literally: Strada interpolates "${name}"
+#   single-element-slice     @a[0] / @h{"k"}: one element is $a[0] / $h{"k"}
+#   numeric-compare-string   == / != against a string literal (use eq / ne)
+#   assign-in-condition      if ($x = 5): an assignment of a constant
+#   empty-catch              catch (...) { } hides every error
+#   unreachable-code         a statement after return / throw in the same block
+#   bare-strict              "use strict;" does nothing (type checking is
+#                            use strict "types";)
+#   duplicate-hash-key       the same literal key twice in one ( ... ) or { ... }
+#   self-assignment          $x = $x;
+#   file-test-precedence     -f $dir . "/name" tests $dir and then
+#                            concatenates (always true): build the path first
+# Style rules, off unless "style" is set:
+#   trailing-whitespace  tab-indent  line-length (max_line, default 120)
+#   legacy-sys-namespace (sys::name is the old spelling of core::name)
+#
+# A finding is dropped when its line ends with a comment "# lint: ignore"
+# or "# lint: ignore RULE[, RULE]".
+
+func rules() array {
+    my array @r = (
+        ["bare-interpolation", "warning", "\"\$name\" in a double-quoted string is literal text; write \"\${name}\""],
+        ["single-element-slice", "warning", "\@a[0] or \@h{\"k\"} with one subscript; write \$a[0] / \$h{\"k\"}"],
+        ["numeric-compare-string", "warning", "== or != against a string literal; use eq or ne"],
+        ["assign-in-condition", "warning", "assignment of a constant inside a condition"],
+        ["empty-catch", "warning", "an empty catch block hides every error"],
+        ["unreachable-code", "warning", "a statement after return or throw in the same block"],
+        ["bare-strict", "warning", "use strict; does nothing (use strict \"types\"; checks types)"],
+        ["duplicate-hash-key", "warning", "the same literal key twice in one list"],
+        ["self-assignment", "warning", "a variable assigned to itself"],
+        ["file-test-precedence", "warning", "-f \$dir . \"/x\" tests \$dir, then concatenates"],
+        ["legacy-sys-namespace", "style", "sys:: is the old spelling of core::"],
+        ["trailing-whitespace", "style", "white space at the end of a line"],
+        ["tab-indent", "style", "a tab in the indentation"],
+        ["line-length", "style", "a line longer than the limit"]
+    );
+    return @r;
+}
+
+private func add(scalar $out, int $line, int $col, str $severity, str $rule, str $message) void {
+    my hash %f = ("line" => $line, "col" => $col, "severity" => $severity, "rule" => $rule, "message" => $message);
+    push(@{$out}, \%f);
+}
+
+# Looks for $name / $name[..] / $name{..} that would not interpolate, in the
+# inside of a double-quoted string. Returns the offsets found.
+private func bare_vars(str $body) array {
+    my array @hits = ();
+    my int $n = length($body);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($body, $i, 1);
+        if ($c eq "\\") {
+            $i = $i + 2;
+            next;
+        }
+        if ($c eq "\$" && $i + 1 < $n && substr($body, $i + 1, 1) =~ /^[A-Za-z_]$/) {
+            push(@hits, $i);
+        }
+        $i = $i + 1;
+    }
+    return @hits;
+}
+
+func check(str $text, scalar ...@opt) array {
+    my array @out = ();
+    my int $style = 0;
+    my int $max_line = 120;
+    my hash %off = ();
+    if (scalar(@opt) > 0 && ref($opt[0]) eq "HASH") {
+        my scalar $o = $opt[0];
+        if (exists($o->{"style"}) && $o->{"style"}) { $style = 1; }
+        if (exists($o->{"max_line"})) { $max_line = int($o->{"max_line"}); }
+        if (exists($o->{"disable"}) && ref($o->{"disable"}) eq "ARRAY") {
+            foreach my $d (@{$o->{"disable"}}) { $off{"" . $d} = 1; }
+        }
+    }
+    my array @all = Strada::Source::scan($text);
+    # code tokens with their columns: [kind, text, line, col, index in @all]
+    my array @t = ();
+    my hash %ignore = ();     # line -> "" (all) or ",rule,rule,"
+    my int $col = 1;
+    my int $ai = 0;
+    foreach my $tk (@all) {
+        my str $kind = $tk->[0];
+        my str $tx = $tk->[1];
+        if ($kind eq "comment" && $tx =~ /#\s*lint:\s*ignore\b\s*(.*)$/) {
+            my str $which = $1;
+            $which =~ s/\s+//g;
+            $ignore{"" . $tk->[2]} = $which eq "" ? "" : "," . $which . ",";
+        }
+        if ($kind ne "ws" && $kind ne "nl" && $kind ne "comment" && $kind ne "pod") {
+            my array @e = ($kind, $tx, $tk->[2], $col, $ai);
+            push(@t, \@e);
+        }
+        my int $nlp = rindex($tx, "\n");
+        if ($nlp >= 0) {
+            $col = length($tx) - $nlp;
+        } else {
+            $col = $col + length($tx);
+        }
+        $ai = $ai + 1;
+    }
+    my int $n = scalar(@t);
+
+    my int $i = 0;
+    my array @blocks = ();       # per open bracket: [char, dead (after return), keys hash]
+    while ($i < $n) {
+        my str $kind = $t[$i]->[0];
+        my str $tx = $t[$i]->[1];
+        my int $line = $t[$i]->[2];
+        my int $c = $t[$i]->[3];
+        my str $nk = $i + 1 < $n ? $t[$i + 1]->[0] : "";
+        my str $nt = $i + 1 < $n ? $t[$i + 1]->[1] : "";
+        my str $pk = $i > 0 ? $t[$i - 1]->[0] : "";
+        my str $pt = $i > 0 ? $t[$i - 1]->[1] : "";
+
+        # unreachable-code: a new statement in a block that already returned
+        if (scalar(@blocks) > 0 && $blocks[scalar(@blocks) - 1]->[1] == 2) {
+            if (!($kind eq "op" && ($tx eq "}" || $tx eq ";"))) {
+                # a label, or `case` / `default` of a switch, starts live code again
+                my int $live = 0;
+                if ($kind eq "word" && ($tx eq "case" || $tx eq "default")) { $live = 1; }
+                if ($kind eq "word" && $nk eq "op" && $nt eq ":") { $live = 1; }
+                if ($live == 0) {
+                    Strada::Lint::add(\@out, $line, $c, "warning", "unreachable-code", "this statement cannot be reached (the block has already returned)");
+                }
+                $blocks[scalar(@blocks) - 1]->[1] = $live == 1 ? 0 : 3;
+            }
+        }
+
+        if ($kind eq "str") {
+            my str $q = substr($tx, 0, 1);
+            my str $body = "";
+            if ($q eq "\"") {
+                $body = substr($tx, 1, length($tx) - 2);
+            } elsif (substr($tx, 0, 2) eq "qq" && length($tx) > 3 && substr($tx, 2, 1) !~ /^[A-Za-z0-9_]$/) {
+                $body = substr($tx, 3, length($tx) - 4);
+                $q = "\"";
+            }
+            if ($q eq "\"" && index($body, "\$") >= 0) {
+                my array @hits = Strada::Lint::bare_vars($body);
+                if (scalar(@hits) > 0) {
+                    my str $name = "";
+                    if (substr($body, $hits[0] + 1, 40) =~ /^([A-Za-z_][A-Za-z0-9_]*)/) { $name = $1; }
+                    Strada::Lint::add(\@out, $line, $c, "warning", "bare-interpolation",
+                        "\"\$" . $name . "\" is literal text in a string; write \"\${" . $name . "}\" (or \\\$ for a dollar sign)");
+                }
+            }
+            # numeric-compare-string
+            if (($q eq "\"" || substr($tx, 0, 1) eq "'") && ($pt eq "==" || $pt eq "!=" || $nt eq "==" || $nt eq "!=")) {
+                my str $inner = substr($tx, 1, length($tx) - 2);
+                if (length($inner) != 1 && $inner !~ /^\s*-?[0-9.]+(?:[eE][-+]?[0-9]+)?\s*$/ && !(length($inner) >= 2 && length($inner) <= 8 && substr($inner, 0, 1) eq "\\")) {
+                    my str $op = ($pt eq "==" || $pt eq "!=") ? $pt : $nt;
+                    Strada::Lint::add(\@out, $line, $c, "warning", "numeric-compare-string",
+                        $op . " compares numbers; use " . ($op eq "==" ? "eq" : "ne") . " to compare with a string");
+                }
+            }
+        }
+
+        if ($kind eq "var" && substr($tx, 0, 1) eq "@" && $nk eq "op" && ($nt eq "[" || $nt eq "{") && $i + 3 < $n) {
+            # @a[ONE] with a single simple subscript
+            my str $sk = $t[$i + 2]->[0];
+            my str $st = $t[$i + 2]->[1];
+            my str $ct = $t[$i + 3]->[1];
+            my int $simple = 0;
+            if ($sk eq "num" || $sk eq "var" && substr($st, 0, 1) eq "\$") { $simple = 1; }
+            if ($sk eq "str" && (substr($st, 0, 1) eq "\"" || substr($st, 0, 1) eq "'")) { $simple = 1; }
+            if ($simple == 1 && $t[$i + 3]->[0] eq "op" && ($ct eq "]" || $ct eq "}")
+                && $t[$i + 1]->[4] == $t[$i]->[4] + 1 && $pt ne "my" && $pt ne "our" && $pt ne "\\"
+                && $pt ne "=" && $pt ne "array" && $pt ne "hash" && $pt ne ">" && $pt ne ">>") {
+                my str $nm = substr($tx, 1, length($tx) - 1);
+                Strada::Lint::add(\@out, $line, $c, "warning", "single-element-slice",
+                    $tx . $nt . $st . $ct . " is a one-element slice; write \$" . $nm . $nt . $st . $ct);
+            }
+        }
+
+        if ($kind eq "word") {
+            if ($style == 1 && $tx eq "sys" && $nk eq "op" && $nt eq "::" && $pt ne "::" && $pt ne "->") {
+                Strada::Lint::add(\@out, $line, $c, "style", "legacy-sys-namespace", "sys:: is the old spelling; write core::");
+            }
+            if ($tx eq "use" && $nk eq "word" && $nt eq "strict" && $i + 2 < $n && $t[$i + 2]->[1] eq ";") {
+                Strada::Lint::add(\@out, $line, $c, "warning", "bare-strict", "use strict; does nothing in Strada (use strict \"types\"; turns on type checking)");
+            }
+            if (($tx eq "if" || $tx eq "elsif" || $tx eq "unless" || $tx eq "while" || $tx eq "until") && $nt eq "(" && $i + 5 < $n) {
+                # KEYWORD ( $var = CONSTANT )
+                if ($t[$i + 2]->[0] eq "var" && $t[$i + 3]->[0] eq "op" && $t[$i + 3]->[1] eq "="
+                    && ($t[$i + 4]->[0] eq "num" || ($t[$i + 4]->[0] eq "str" && substr($t[$i + 4]->[1], 0, 1) =~ /^["']$/))
+                    && $t[$i + 5]->[1] eq ")") {
+                    Strada::Lint::add(\@out, $t[$i + 3]->[2], $t[$i + 3]->[3], "warning", "assign-in-condition",
+                        "this assigns " . $t[$i + 4]->[1] . " to " . $t[$i + 2]->[1] . "; a comparison is == or eq");
+                }
+            }
+            if ($tx eq "catch") {
+                # catch (...) { }  or  catch { }
+                my int $k = $i + 1;
+                if ($k < $n && $t[$k]->[1] eq "(") {
+                    while ($k < $n && $t[$k]->[1] ne ")") { $k = $k + 1; }
+                    $k = $k + 1;
+                }
+                if ($k + 1 < $n && $t[$k]->[1] eq "{" && $t[$k + 1]->[1] eq "}" && $t[$k]->[0] eq "op") {
+                    # a comment inside counts as an explanation
+                    my int $has_comment = 0;
+                    my int $a = $t[$k]->[4] + 1;
+                    while ($a < $t[$k + 1]->[4]) {
+                        if ($all[$a]->[0] eq "comment") { $has_comment = 1; }
+                        $a = $a + 1;
+                    }
+                    if ($has_comment == 0) {
+                        Strada::Lint::add(\@out, $line, $c, "warning", "empty-catch", "an empty catch block hides every error (handle it, or say why not in a comment)");
+                    }
+                }
+            }
+            if (($tx eq "return" || $tx eq "throw") && scalar(@blocks) > 0 && $blocks[scalar(@blocks) - 1]->[0] eq "{"
+                && ($pk eq "" || $pt eq ";" || $pt eq "{" || $pt eq "}") && $pt ne "->" ) {
+                # dead after this statement's ";" unless it has a statement modifier
+                my int $k = $i + 1;
+                my int $depth = 0;
+                my int $modifier = 0;
+                while ($k < $n) {
+                    my str $kt = $t[$k]->[1];
+                    if ($t[$k]->[0] eq "op") {
+                        if ($kt eq "(" || $kt eq "[" || $kt eq "{") { $depth = $depth + 1; }
+                        elsif ($kt eq ")" || $kt eq "]" || $kt eq "}") { $depth = $depth - 1; if ($depth < 0) { last; } }
+                        elsif ($kt eq ";" && $depth == 0) { last; }
+                    } elsif ($t[$k]->[0] eq "word" && $depth == 0 && ($kt eq "if" || $kt eq "unless" || $kt eq "while" || $kt eq "until" || $kt eq "for" || $kt eq "foreach")) {
+                        $modifier = 1;
+                    }
+                    $k = $k + 1;
+                }
+                if ($modifier == 0 && $k < $n && $t[$k]->[1] eq ";" && $blocks[scalar(@blocks) - 1]->[1] == 0) {
+                    $blocks[scalar(@blocks) - 1]->[1] = 1;      # armed: dead once this ";" is passed
+                    $blocks[scalar(@blocks) - 1]->[3] = $k;
+                }
+            }
+        }
+
+        if ($kind eq "var" && substr($tx, 0, 1) eq "\$" && $nt eq "=" && $nk eq "op" && $i + 3 < $n
+            && $t[$i + 2]->[0] eq "var" && $t[$i + 2]->[1] eq $tx && $t[$i + 3]->[1] eq ";"
+            && ($pt eq ";" || $pt eq "{" || $pt eq "}" || $pk eq "")) {
+            Strada::Lint::add(\@out, $line, $c, "warning", "self-assignment", $tx . " is assigned to itself");
+        }
+
+        # -f $dir . "/x": the file test takes only $dir
+        if ($kind eq "op" && $tx eq "-" && $nk eq "word" && $nt =~ /^[edfrwxszl]$/ && $i + 3 < $n
+            && $t[$i + 1]->[4] == $t[$i]->[4] + 1 && $t[$i + 2]->[0] eq "var"
+            && $t[$i + 3]->[0] eq "op" && $t[$i + 3]->[1] eq "."
+            && ($pk eq "" || ($pk eq "op" && $pt ne ")" && $pt ne "]" && $pt ne "}") || $pk eq "word")) {
+            Strada::Lint::add(\@out, $line, $c, "warning", "file-test-precedence",
+                "-" . $nt . " " . $t[$i + 2]->[1] . " . ... tests " . $t[$i + 2]->[1] . " alone and then concatenates; put the path in a variable or parentheses first");
+        }
+
+        if ($kind eq "op") {
+            if ($tx eq "{" || $tx eq "(" || $tx eq "[") {
+                my hash %keys = ();
+                my array @b = ($tx, 0, \%keys, -1);
+                push(@blocks, \@b);
+            } elsif ($tx eq "}" || $tx eq ")" || $tx eq "]") {
+                if (scalar(@blocks) > 0) { pop(@blocks); }
+            } elsif ($tx eq ";") {
+                if (scalar(@blocks) > 0 && $blocks[scalar(@blocks) - 1]->[1] == 1 && $blocks[scalar(@blocks) - 1]->[3] == $i) {
+                    $blocks[scalar(@blocks) - 1]->[1] = 2;
+                }
+            } elsif ($tx eq "=>" && scalar(@blocks) > 0 && $pk eq "str" && substr($pt, 0, 1) =~ /^["']$/ && $i >= 2) {
+                # "key" => ... directly inside ( ) or { }: the same key twice?
+                my str $before = $t[$i - 2]->[1];
+                if ($before eq "(" || $before eq "{" || $before eq ",") {
+                    my scalar $seen = $blocks[scalar(@blocks) - 1]->[2];
+                    my str $key = substr($pt, 1, length($pt) - 2);
+                    if (index($key, "\$") < 0) {
+                        if (exists($seen->{$key})) {
+                            Strada::Lint::add(\@out, $t[$i - 1]->[2], $t[$i - 1]->[3], "warning", "duplicate-hash-key",
+                                "the key " . $pt . " is already given on line " . $seen->{$key} . "; the later value wins");
+                        } else {
+                            $seen->{$key} = $t[$i - 1]->[2];
+                        }
+                    }
+                }
+            }
+        }
+        $i = $i + 1;
+    }
+
+    if ($style == 1) {
+        my array @lines = split("\n", $text);
+        my int $ln = 1;
+        # lines inside heredocs, POD and multi-line strings are not judged
+        my hash %verbatim = ();
+        foreach my $tk (@all) {
+            if ($tk->[0] eq "heredoc" || $tk->[0] eq "pod" || $tk->[0] eq "cblock" || ($tk->[0] eq "str" && index($tk->[1], "\n") >= 0)) {
+                my int $l0 = $tk->[2];
+                my int $cnt = scalar(my @parts = split("\n", $tk->[1] . "x"));
+                my int $q = 0;
+                while ($q < $cnt) { $verbatim{"" . ($l0 + $q)} = 1; $q = $q + 1; }
+            }
+        }
+        foreach my $l (@lines) {
+            if (!exists($verbatim{"" . $ln})) {
+                if ($l =~ /[ \t]+$/) {
+                    Strada::Lint::add(\@out, $ln, length($l), "style", "trailing-whitespace", "white space at the end of the line");
+                }
+                if ($l =~ /^ *\t/) {
+                    Strada::Lint::add(\@out, $ln, 1, "style", "tab-indent", "a tab in the indentation (the tree uses spaces)");
+                }
+                if (length($l) > $max_line) {
+                    Strada::Lint::add(\@out, $ln, $max_line + 1, "style", "line-length", "the line has " . length($l) . " characters (limit " . $max_line . ")");
+                }
+            }
+            $ln = $ln + 1;
+        }
+    }
+
+    # drop disabled and ignored findings; order by position
+    my array @kept = ();
+    foreach my $f (@out) {
+        if (exists($off{$f->{"rule"}})) { next; }
+        my str $lk = "" . $f->{"line"};
+        if (exists($ignore{$lk})) {
+            if ($ignore{$lk} eq "" || index($ignore{$lk}, "," . $f->{"rule"} . ",") >= 0) { next; }
+        }
+        push(@kept, $f);
+    }
+    my array @sorted = sort { $a->{"line"} <=> $b->{"line"} || $a->{"col"} <=> $b->{"col"} } @kept;
+    return @sorted;
+}

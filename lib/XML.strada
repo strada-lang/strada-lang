@@ -1,0 +1,912 @@
+package XML;
+version "1.0.0";
+
+# XML - parse XML into a tree, search it, change it and write it back.
+# Pure Strada. (The same node class is what HTML::parse returns.)
+#
+#   use XML;
+#   my $doc = XML::parse($text);            # the root element; dies on malformed XML
+#   say($doc->name());                      # "catalog"
+#   foreach my $book ($doc->find("book")) { # child elements named "book"
+#       say($book->attr("id") . ": " . $book->first("title")->text());
+#   }
+#   my @prices = $doc->find_all("price");   # at any depth
+#   my @hits = $doc->select("book[lang=en] > title");
+#   $doc->first("book")->set_attr("seen", "yes");
+#   say($doc->to_string());
+#
+# XML::parse(TEXT) returns the root element. It dies with
+# "XML: MESSAGE at line L, column C" when TEXT is not well formed:
+# mismatched or unclosed tags, a duplicate attribute, an unknown entity,
+# text outside the root, a second root. XML::parse_file(PATH) reads a file.
+# XML::parse_document(TEXT) returns a hash reference with "root",
+# "version", "encoding", "standalone" and "doctype" (the name after
+# <!DOCTYPE, or undef).
+#
+# What the parser does with each construct:
+#   comments, processing instructions   dropped
+#   CDATA sections                      become text
+#   &lt; &gt; &amp; &quot; &apos;       decoded, in text and attribute values
+#   &#N; &#xH;                          decoded (a character XML forbids is an error)
+#   <!DOCTYPE ...>                      skipped, internal subset included.
+#                                       Entities declared there are NOT
+#                                       defined: no external entity is ever
+#                                       read and nothing is expanded (so no
+#                                       "billion laughs"); a reference to
+#                                       one is an "unknown entity" error
+#   namespaces                          a prefixed name is just a name
+#                                       ("svg:rect"); xmlns attributes are
+#                                       ordinary attributes
+#   whitespace-only text between elements   dropped, unless the element
+#                                       also has other text, or
+#                                       xml:space="preserve" is in effect
+# Input is a character string; a byte string is decoded as UTF-8 first
+# (a UTF-8 byte order mark is skipped). Other encodings: decode with Encode.
+#
+# Nodes (XML::Node). An element has a name, attributes (in document
+# order) and child nodes; a text node has only text.
+#   name()                 element name; "" for a text node
+#   is_text()  is_element()
+#   attr(NAME)             attribute value, or undef
+#   has_attr(NAME)  attrs()  (hash)  attr_names()  (in document order)
+#   children()             child elements
+#   nodes()                every child node, text nodes included
+#   text()                 the text of the node and everything under it
+#   parent()               the element holding this node, or undef
+#   find(NAME)             child elements with that name ("*": all)
+#   first(NAME)            the first of them, or undef
+#   find_all(NAME)         elements with that name at any depth, in order
+#   at(PATH)               the first element along a path of child names,
+#                          "book/title", or undef
+#   select(SELECTOR)       elements under this one that match a CSS-like
+#                          selector: NAME, *, #id, .class, [attr],
+#                          [attr=value], [attr^=v] [attr$=v] [attr*=v],
+#                          combined (a.b#c[d]), descendant (a b), child
+#                          (a > b), and alternatives (a, b)
+#   select_first(SELECTOR)
+#   to_string([INDENT])    XML text; INDENT (a string such as "  ") pretty-prints
+# Changing a tree:
+#   XML::element(NAME [, { attr => value, ... } [, CHILD, ...]])
+#                          a new element; a CHILD is a node or a string
+#                          (attributes given this way are in name order)
+#   XML::text_node(TEXT)
+#   set_attr(NAME, VALUE)  remove_attr(NAME)  set_name(NAME)
+#   add(CHILD, ...)        append nodes or strings; returns the element
+#   add_text(TEXT)
+#   remove(CHILD)          take a child node out; returns 1 when it was there
+#   set_text(TEXT)         replace every child with one text node
+# XML::escape(TEXT) and XML::escape_attr(TEXT) are the escaping to_string uses.
+#
+# Not provided: DTD or schema validation, XPath (at / select cover the
+# common cases), namespace resolution, streaming (SAX) parsing.
+
+func escape(str $s) str {
+    my str $t = $s;
+    if (index($t, "&") >= 0) { $t =~ s/&/&amp;/g; }
+    if (index($t, "<") >= 0) { $t =~ s/</&lt;/g; }
+    if (index($t, ">") >= 0) { $t =~ s/>/&gt;/g; }
+    return $t;
+}
+
+func escape_attr(str $s) str {
+    my str $t = XML::escape($s);
+    if (index($t, "\"") >= 0) { $t =~ s/"/&quot;/g; }
+    if (index($t, "\n") >= 0) { $t =~ s/\n/&#10;/g; }
+    if (index($t, "\t") >= 0) { $t =~ s/\t/&#9;/g; }
+    if (index($t, "\r") >= 0) { $t =~ s/\r/&#13;/g; }
+    return $t;
+}
+
+func text_node(str $text) scalar {
+    my hash %n = ("text" => $text, "parent" => undef);
+    return bless(\%n, "XML::Node");
+}
+
+func element(str $name, scalar ...@rest) scalar {
+    my hash %n = ();
+    $n{"name"} = $name;
+    $n{"attrs"} = {};
+    $n{"order"} = [];
+    $n{"kids"} = [];
+    $n{"parent"} = undef;
+    my scalar $el = bless(\%n, "XML::Node");
+    my int $i = 0;
+    if (scalar(@rest) > 0 && ref($rest[0]) eq "HASH") {
+        my scalar $a = $rest[0];
+        foreach my $k (sort(keys(%{$a}))) {
+            $el->set_attr($k, $a->{$k});
+        }
+        $i = 1;
+    }
+    while ($i < scalar(@rest)) {
+        $el->add($rest[$i]);
+        $i = $i + 1;
+    }
+    return $el;
+}
+
+# ------------------------------------------------------------------ parser
+
+private func where(scalar $p, int $pos) str {
+    my str $before = substr($p->{"s"}, 0, $pos);
+    my int $line = 1;
+    my int $last_nl = -1;
+    my int $at = index($before, "\n");
+    while ($at >= 0) {
+        $line = $line + 1;
+        $last_nl = $at;
+        $at = index($before, "\n", $at + 1);
+    }
+    return " at line " . $line . ", column " . ($pos - $last_nl);
+}
+
+private func fail(scalar $p, int $pos, str $msg) void {
+    die("XML: " . $msg . XML::where($p, $pos) . "\n");
+}
+
+private func name_start_ok(str $c) int {
+    if ($c =~ /^[A-Za-z_:]$/) { return 1; }
+    if (ord($c) >= 128) { return 1; }
+    return 0;
+}
+
+# Reads a name at $pos; returns its end position (== $pos when none)
+private func name_end(scalar $p, int $pos) int {
+    my str $s = $p->{"s"};
+    my int $n = $p->{"n"};
+    if ($pos >= $n || XML::name_start_ok(substr($s, $pos, 1)) == 0) {
+        return $pos;
+    }
+    my int $i = $pos + 1;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c =~ /^[A-Za-z0-9_:.\-]$/ || ord($c) >= 128) {
+            $i = $i + 1;
+        } else {
+            last;
+        }
+    }
+    return $i;
+}
+
+private func skip_ws(scalar $p, int $pos) int {
+    my str $s = $p->{"s"};
+    my int $n = $p->{"n"};
+    my int $i = $pos;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq " " || $c eq "\n" || $c eq "\t" || $c eq "\r") {
+            $i = $i + 1;
+        } else {
+            last;
+        }
+    }
+    return $i;
+}
+
+private func char_ok(int $cp) int {
+    if ($cp == 9 || $cp == 10 || $cp == 13) { return 1; }
+    if ($cp >= 32 && $cp <= 55295) { return 1; }
+    if ($cp >= 57344 && $cp <= 65533) { return 1; }
+    if ($cp >= 65536 && $cp <= 1114111) { return 1; }
+    return 0;
+}
+
+# Decodes the entity and character references of $raw (which starts at
+# $base in the input, for error positions)
+private func decode_refs(scalar $p, str $raw, int $base) str {
+    if (index($raw, "&") < 0) {
+        return $raw;
+    }
+    my str $out = "";
+    my int $n = length($raw);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $amp = index($raw, "&", $i);
+        if ($amp < 0) {
+            $out = $out . substr($raw, $i, $n - $i);
+            last;
+        }
+        $out = $out . substr($raw, $i, $amp - $i);
+        my int $semi = index($raw, ";", $amp);
+        if ($semi < 0 || $semi - $amp > 12) {
+            XML::fail($p, $base + $amp, "'&' that does not start an entity (write &amp;)");
+        }
+        my str $ent = substr($raw, $amp + 1, $semi - $amp - 1);
+        if ($ent eq "lt") { $out = $out . "<"; }
+        elsif ($ent eq "gt") { $out = $out . ">"; }
+        elsif ($ent eq "amp") { $out = $out . "&"; }
+        elsif ($ent eq "quot") { $out = $out . "\""; }
+        elsif ($ent eq "apos") { $out = $out . "'"; }
+        elsif ($ent =~ /^#([0-9]{1,8})$/) {
+            my int $cp = int($1);
+            if (XML::char_ok($cp) == 0) { XML::fail($p, $base + $amp, "character reference &" . $ent . "; is not an XML character"); }
+            $out = $out . chr($cp);
+        } elsif ($ent =~ /^#x([0-9A-Fa-f]{1,7})$/) {
+            my int $cpx = hex($1);
+            if (XML::char_ok($cpx) == 0) { XML::fail($p, $base + $amp, "character reference &" . $ent . "; is not an XML character"); }
+            $out = $out . chr($cpx);
+        } else {
+            XML::fail($p, $base + $amp, "unknown entity &" . $ent . ";");
+        }
+        $i = $semi + 1;
+    }
+    return $out;
+}
+
+# Skips <!DOCTYPE ...> starting at $pos (at the "<"); returns the position
+# after it and stores the doctype name
+private func skip_doctype(scalar $p, int $pos) int {
+    my str $s = $p->{"s"};
+    my int $n = $p->{"n"};
+    my int $i = XML::skip_ws($p, $pos + 9);
+    my int $ne = XML::name_end($p, $i);
+    if ($ne == $i) {
+        XML::fail($p, $i, "<!DOCTYPE without a name");
+    }
+    $p->{"doctype"} = substr($s, $i, $ne - $i);
+    $i = $ne;
+    my int $depth = 0;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "\"" || $c eq "'") {
+            my int $q = index($s, $c, $i + 1);
+            if ($q < 0) { XML::fail($p, $i, "unterminated string in <!DOCTYPE"); }
+            $i = $q + 1;
+        } elsif ($c eq "[") {
+            $depth = $depth + 1;
+            $i = $i + 1;
+        } elsif ($c eq "]") {
+            $depth = $depth - 1;
+            $i = $i + 1;
+        } elsif ($c eq "<" && substr($s, $i, 4) eq "<!--") {
+            my int $ce = index($s, "-->", $i + 4);
+            if ($ce < 0) { XML::fail($p, $i, "unterminated comment"); }
+            $i = $ce + 3;
+        } elsif ($c eq ">" && $depth <= 0) {
+            return $i + 1;
+        } else {
+            $i = $i + 1;
+        }
+    }
+    XML::fail($p, $pos, "unterminated <!DOCTYPE");
+    return $n;
+}
+
+# Comments, processing instructions and white space between top-level items
+private func skip_misc(scalar $p, int $pos, int $allow_doctype) int {
+    my str $s = $p->{"s"};
+    my int $i = $pos;
+    while (1) {
+        $i = XML::skip_ws($p, $i);
+        if (substr($s, $i, 4) eq "<!--") {
+            my int $ce = index($s, "-->", $i + 4);
+            if ($ce < 0) { XML::fail($p, $i, "unterminated comment"); }
+            $i = $ce + 3;
+        } elsif (substr($s, $i, 2) eq "<?") {
+            my int $pe = index($s, "?>", $i + 2);
+            if ($pe < 0) { XML::fail($p, $i, "unterminated processing instruction"); }
+            $i = $pe + 2;
+        } elsif ($allow_doctype == 1 && substr($s, $i, 9) eq "<!DOCTYPE") {
+            $i = XML::skip_doctype($p, $i);
+        } else {
+            last;
+        }
+    }
+    return $i;
+}
+
+private func finish_element(scalar $el, int $preserve) void {
+    # drop whitespace-only text between elements
+    if ($preserve == 1) {
+        return;
+    }
+    my scalar $kids = $el->{"kids"};
+    my int $has_el = 0;
+    my int $has_text = 0;
+    foreach my $k (@{$kids}) {
+        if (exists($k->{"text"})) {
+            if ($k->{"text"} =~ /[^ \t\r\n]/) { $has_text = 1; }
+        } else {
+            $has_el = 1;
+        }
+    }
+    if ($has_el == 1 && $has_text == 0) {
+        my array @kept = ();
+        foreach my $k (@{$kids}) {
+            if (!exists($k->{"text"})) { push(@kept, $k); }
+        }
+        $el->{"kids"} = \@kept;
+    }
+}
+
+private func add_text_to(scalar $el, str $text) void {
+    if ($text eq "") {
+        return;
+    }
+    my scalar $kids = $el->{"kids"};
+    my int $kn = scalar(@{$kids});
+    if ($kn > 0 && exists($kids->[$kn - 1]->{"text"})) {
+        $kids->[$kn - 1]->{"text"} = $kids->[$kn - 1]->{"text"} . $text;
+        return;
+    }
+    my scalar $t = XML::text_node($text);
+    $t->{"parent"} = $el;
+    core::weaken($t->{"parent"});
+    push(@{$kids}, $t);
+}
+
+# The element whose "<" is at $pos; returns the position after its end tag
+private func parse_element(scalar $p, int $pos) int {
+    my str $s = $p->{"s"};
+    my int $n = $p->{"n"};
+    my array @stack = ();
+    my array @preserve = ();
+    my int $i = $pos;
+    my scalar $root = undef;
+    while (1) {
+        # $i is at "<" of a start tag
+        my int $ne = XML::name_end($p, $i + 1);
+        if ($ne == $i + 1) {
+            XML::fail($p, $i, "'<' that does not start a tag (write &lt;)");
+        }
+        my scalar $el = XML::element(substr($s, $i + 1, $ne - $i - 1));
+        my int $pres = scalar(@preserve) > 0 ? $preserve[scalar(@preserve) - 1] : 0;
+        my int $j = $ne;
+        my int $empty = 0;
+        while (1) {
+            my int $k = XML::skip_ws($p, $j);
+            if ($k >= $n) { XML::fail($p, $i, "unterminated start tag <" . $el->{"name"}); }
+            my str $c = substr($s, $k, 1);
+            if ($c eq ">") { $j = $k + 1; last; }
+            if ($c eq "/") {
+                if (substr($s, $k, 2) ne "/>") { XML::fail($p, $k, "'/' in a tag must be followed by '>'"); }
+                $empty = 1;
+                $j = $k + 2;
+                last;
+            }
+            if ($k == $j) { XML::fail($p, $k, "white space is needed between attributes"); }
+            my int $ae = XML::name_end($p, $k);
+            if ($ae == $k) { XML::fail($p, $k, "bad attribute name in <" . $el->{"name"} . ">"); }
+            my str $an = substr($s, $k, $ae - $k);
+            my int $eq = XML::skip_ws($p, $ae);
+            if (substr($s, $eq, 1) ne "=") { XML::fail($p, $eq, "attribute '" . $an . "' has no value"); }
+            my int $vq = XML::skip_ws($p, $eq + 1);
+            my str $q = substr($s, $vq, 1);
+            if ($q ne "\"" && $q ne "'") { XML::fail($p, $vq, "the value of attribute '" . $an . "' must be quoted"); }
+            my int $ve = index($s, $q, $vq + 1);
+            if ($ve < 0) { XML::fail($p, $vq, "unterminated value of attribute '" . $an . "'"); }
+            my str $raw = substr($s, $vq + 1, $ve - $vq - 1);
+            if (index($raw, "<") >= 0) { XML::fail($p, $vq + 1 + index($raw, "<"), "'<' in an attribute value (write &lt;)"); }
+            if (exists($el->{"attrs"}->{$an})) { XML::fail($p, $k, "attribute '" . $an . "' appears twice"); }
+            # attribute-value normalization: literal white space becomes a space
+            if ($raw =~ /[\t\r\n]/) { $raw =~ s/\r\n/ /g; $raw =~ s/[\t\r\n]/ /g; }
+            my str $val = XML::decode_refs($p, $raw, $vq + 1);
+            $el->{"attrs"}->{$an} = $val;
+            push(@{$el->{"order"}}, $an);
+            if ($an eq "xml:space") { $pres = $val eq "preserve" ? 1 : 0; }
+            $j = $ve + 1;
+        }
+        if (scalar(@stack) > 0) {
+            my scalar $par = $stack[scalar(@stack) - 1];
+            $el->{"parent"} = $par;
+            core::weaken($el->{"parent"});
+            push(@{$par->{"kids"}}, $el);
+        } else {
+            $root = $el;
+        }
+        if ($empty == 0) {
+            push(@stack, $el);
+            push(@preserve, $pres);
+        } elsif (scalar(@stack) == 0) {
+            $p->{"root"} = $root;
+            return $j;
+        }
+        # content, until the next start tag
+        $i = $j;
+        my int $next_start = 0;
+        while ($next_start == 0) {
+            my scalar $cur = $stack[scalar(@stack) - 1];
+            my int $lt = index($s, "<", $i);
+            if ($lt < 0) { XML::fail($p, $n, "<" . $cur->{"name"} . "> is not closed"); }
+            if ($lt > $i) {
+                my str $traw = substr($s, $i, $lt - $i);
+                if (index($traw, "]]>") >= 0) { XML::fail($p, $i + index($traw, "]]>"), "']]>' in text (write ]]&gt;)"); }
+                if (index($traw, "\r") >= 0) { $traw =~ s/\r\n/\n/g; $traw =~ s/\r/\n/g; }
+                XML::add_text_to($cur, XML::decode_refs($p, $traw, $i));
+            }
+            $i = $lt;
+            my str $c2 = substr($s, $i + 1, 1);
+            if ($c2 eq "/") {
+                my int $ce = XML::name_end($p, $i + 2);
+                my str $cn = substr($s, $i + 2, $ce - $i - 2);
+                if ($cn ne $cur->{"name"}) {
+                    XML::fail($p, $i, "</" . $cn . "> closes <" . $cur->{"name"} . ">");
+                }
+                my int $gt = XML::skip_ws($p, $ce);
+                if (substr($s, $gt, 1) ne ">") { XML::fail($p, $gt, "unterminated end tag </" . $cn); }
+                XML::finish_element($cur, $preserve[scalar(@preserve) - 1]);
+                pop(@stack);
+                pop(@preserve);
+                $i = $gt + 1;
+                if (scalar(@stack) == 0) {
+                    $p->{"root"} = $root;
+                    return $i;
+                }
+            } elsif ($c2 eq "!") {
+                if (substr($s, $i, 4) eq "<!--") {
+                    my int $cme = index($s, "-->", $i + 4);
+                    if ($cme < 0) { XML::fail($p, $i, "unterminated comment"); }
+                    $i = $cme + 3;
+                } elsif (substr($s, $i, 9) eq "<![CDATA[") {
+                    my int $cde = index($s, "]]>", $i + 9);
+                    if ($cde < 0) { XML::fail($p, $i, "unterminated CDATA section"); }
+                    XML::add_text_to($cur, substr($s, $i + 9, $cde - $i - 9));
+                    $i = $cde + 3;
+                } else {
+                    XML::fail($p, $i, "'<!' that is neither a comment nor CDATA");
+                }
+            } elsif ($c2 eq "?") {
+                my int $pie = index($s, "?>", $i + 2);
+                if ($pie < 0) { XML::fail($p, $i, "unterminated processing instruction"); }
+                $i = $pie + 2;
+            } else {
+                $next_start = 1;
+            }
+        }
+    }
+    return $i;
+}
+
+func parse_document(scalar $input) scalar {
+    my str $text = defined($input) ? "" . $input : "";
+    if (length($text) == core::byte_length($text) && $text =~ /[\x80-\xff]/) {
+        # a byte string: UTF-8
+        if (utf8::valid($text) == 0) {
+            die("XML: the input is not valid UTF-8 (decode other encodings with Encode first)\n");
+        }
+        $text = core::pack("U0a*", $text);
+    }
+    if (length($text) > 0 && ord(substr($text, 0, 1)) == 65279) {
+        $text = substr($text, 1, length($text) - 1);
+    }
+    my hash %p = ("s" => $text, "n" => length($text), "root" => undef, "doctype" => undef);
+    my scalar $p = \%p;
+    my hash %doc = ("root" => undef, "version" => undef, "encoding" => undef, "standalone" => undef, "doctype" => undef);
+    my int $i = 0;
+    if (substr($text, 0, 5) eq "<?xml" && substr($text, 5, 1) =~ /^[ \t\r\n]$/) {
+        my int $de = index($text, "?>");
+        if ($de < 0) { XML::fail($p, 0, "unterminated XML declaration"); }
+        my str $decl = substr($text, 5, $de - 5);
+        if ($decl =~ /version\s*=\s*["']([^"']*)["']/) { $doc{"version"} = $1; }
+        if ($decl =~ /encoding\s*=\s*["']([^"']*)["']/) { $doc{"encoding"} = $1; }
+        if ($decl =~ /standalone\s*=\s*["']([^"']*)["']/) { $doc{"standalone"} = $1; }
+        $i = $de + 2;
+    }
+    $i = XML::skip_misc($p, $i, 1);
+    if ($i >= $p{"n"}) {
+        XML::fail($p, $i, "no root element");
+    }
+    if (substr($text, $i, 1) ne "<") {
+        XML::fail($p, $i, "text outside the root element");
+    }
+    $i = XML::parse_element($p, $i);
+    $i = XML::skip_misc($p, $i, 0);
+    if ($i < $p{"n"}) {
+        if (substr($text, $i, 1) eq "<") {
+            XML::fail($p, $i, "a second root element");
+        }
+        XML::fail($p, $i, "text after the root element");
+    }
+    $doc{"root"} = $p{"root"};
+    $doc{"doctype"} = $p{"doctype"};
+    return \%doc;
+}
+
+func parse(scalar $input) scalar {
+    my scalar $doc = XML::parse_document($input);
+    return $doc->{"root"};
+}
+
+func parse_file(str $path) scalar {
+    my scalar $data = core::slurp($path);
+    if (!defined($data)) {
+        die("XML: cannot read " . $path . "\n");
+    }
+    return XML::parse($data);
+}
+
+# -------------------------------------------------------------------- nodes
+
+package XML::Node;
+
+func is_text(scalar $self) int { return exists($self->{"text"}) ? 1 : 0; }
+func is_element(scalar $self) int { return exists($self->{"text"}) ? 0 : 1; }
+
+func name(scalar $self) str {
+    if (exists($self->{"text"})) { return ""; }
+    return $self->{"name"};
+}
+
+func set_name(scalar $self, str $name) scalar {
+    $self->{"name"} = $name;
+    return $self;
+}
+
+func parent(scalar $self) scalar { return $self->{"parent"}; }
+
+func attr(scalar $self, str $name) scalar {
+    if (exists($self->{"text"})) { return undef; }
+    if (exists($self->{"attrs"}->{$name})) { return $self->{"attrs"}->{$name}; }
+    return undef;
+}
+
+func has_attr(scalar $self, str $name) int {
+    if (exists($self->{"text"})) { return 0; }
+    return exists($self->{"attrs"}->{$name}) ? 1 : 0;
+}
+
+func attrs(scalar $self) hash {
+    my hash %a = ();
+    if (!exists($self->{"text"})) { %a = %{$self->{"attrs"}}; }
+    return %a;
+}
+
+func attr_names(scalar $self) array {
+    my array @n = ();
+    if (!exists($self->{"text"})) { @n = @{$self->{"order"}}; }
+    return @n;
+}
+
+func set_attr(scalar $self, str $name, scalar $value) scalar {
+    if (!exists($self->{"attrs"}->{$name})) {
+        push(@{$self->{"order"}}, $name);
+    }
+    $self->{"attrs"}->{$name} = defined($value) ? "" . $value : "";
+    return $self;
+}
+
+func remove_attr(scalar $self, str $name) scalar {
+    if (exists($self->{"attrs"}->{$name})) {
+        delete($self->{"attrs"}->{$name});
+        my array @kept = ();
+        foreach my $n (@{$self->{"order"}}) {
+            if ($n ne $name) { push(@kept, $n); }
+        }
+        $self->{"order"} = \@kept;
+    }
+    return $self;
+}
+
+func nodes(scalar $self) array {
+    my array @all = ();
+    if (!exists($self->{"text"})) { @all = @{$self->{"kids"}}; }
+    return @all;
+}
+
+func children(scalar $self) array {
+    my array @els = ();
+    if (exists($self->{"text"})) { return @els; }
+    foreach my $k (@{$self->{"kids"}}) {
+        if (!exists($k->{"text"})) { push(@els, $k); }
+    }
+    return @els;
+}
+
+private func gather_text(scalar $node, scalar $parts) void {
+    if (exists($node->{"text"})) {
+        push(@{$parts}, $node->{"text"});
+        return;
+    }
+    foreach my $k (@{$node->{"kids"}}) {
+        XML::Node::gather_text($k, $parts);
+    }
+}
+
+func text(scalar $self) str {
+    if (exists($self->{"text"})) { return $self->{"text"}; }
+    my array @parts = ();
+    XML::Node::gather_text($self, \@parts);
+    return join("", @parts);
+}
+
+func find(scalar $self, str $name) array {
+    my array @out = ();
+    if (exists($self->{"text"})) { return @out; }
+    foreach my $k (@{$self->{"kids"}}) {
+        if (!exists($k->{"text"}) && ($name eq "*" || $k->{"name"} eq $name)) { push(@out, $k); }
+    }
+    return @out;
+}
+
+func first(scalar $self, str $name) scalar {
+    if (exists($self->{"text"})) { return undef; }
+    foreach my $k (@{$self->{"kids"}}) {
+        if (!exists($k->{"text"}) && ($name eq "*" || $k->{"name"} eq $name)) { return $k; }
+    }
+    return undef;
+}
+
+private func gather_named(scalar $node, str $name, scalar $out) void {
+    foreach my $k (@{$node->{"kids"}}) {
+        if (!exists($k->{"text"})) {
+            if ($name eq "*" || $k->{"name"} eq $name) { push(@{$out}, $k); }
+            XML::Node::gather_named($k, $name, $out);
+        }
+    }
+}
+
+func find_all(scalar $self, str $name) array {
+    my array @out = ();
+    if (!exists($self->{"text"})) { XML::Node::gather_named($self, $name, \@out); }
+    return @out;
+}
+
+func at(scalar $self, str $path) scalar {
+    my scalar $cur = $self;
+    foreach my $step (split("/", $path)) {
+        if ($step eq "") { next; }
+        $cur = XML::Node::first($cur, $step);
+        if (!defined($cur)) { return undef; }
+    }
+    return $cur;
+}
+
+# --- selectors
+
+# One compound selector ("a.b#c[d=e]") as a hash: name, id, classes, tests
+private func compile_compound(str $text) scalar {
+    my hash %c = ("name" => "*", "id" => undef, "classes" => [], "tests" => []);
+    my str $rest = $text;
+    if ($rest =~ /^(\*|[A-Za-z_][A-Za-z0-9_:\-]*)/) {
+        $c{"name"} = $1;
+        $rest = substr($rest, length($1), length($rest) - length($1));
+    }
+    while ($rest ne "") {
+        if ($rest =~ /^#([A-Za-z0-9_\-]+)/) {
+            $c{"id"} = $1;
+            $rest = substr($rest, length($1) + 1, length($rest) - length($1) - 1);
+        } elsif ($rest =~ /^\.([A-Za-z0-9_\-]+)/) {
+            push(@{$c{"classes"}}, $1);
+            $rest = substr($rest, length($1) + 1, length($rest) - length($1) - 1);
+        } elsif ($rest =~ /^(\[\s*([A-Za-z_][A-Za-z0-9_:\-]*)\s*(?:([\^\$\*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\])/) {
+            my str $whole = $1;
+            my str $an = $2;
+            my str $op = defined($3) ? $3 : "";
+            my str $av = defined($4) && $4 ne "" ? $4 : (defined($5) && $5 ne "" ? $5 : (defined($6) ? $6 : ""));
+            my array @t = ($an, $op, $av);
+            push(@{$c{"tests"}}, \@t);
+            $rest = substr($rest, length($whole), length($rest) - length($whole));
+        } else {
+            die("XML: cannot read selector '" . $text . "' (at '" . $rest . "')\n");
+        }
+    }
+    return \%c;
+}
+
+private func compound_matches(scalar $c, scalar $el) int {
+    if ($c->{"name"} ne "*" && $c->{"name"} ne $el->{"name"}) { return 0; }
+    my scalar $attrs = $el->{"attrs"};
+    if (defined($c->{"id"}) && (!exists($attrs->{"id"}) || $attrs->{"id"} ne $c->{"id"})) { return 0; }
+    foreach my $cls (@{$c->{"classes"}}) {
+        if (!exists($attrs->{"class"})) { return 0; }
+        if (index(" " . $attrs->{"class"} . " ", " " . $cls . " ") < 0) {
+            my str $cv = $attrs->{"class"};
+            $cv =~ s/[\t\r\n]+/ /g;
+            if (index(" " . $cv . " ", " " . $cls . " ") < 0) { return 0; }
+        }
+    }
+    foreach my $t (@{$c->{"tests"}}) {
+        if (!exists($attrs->{$t->[0]})) { return 0; }
+        my str $have = $attrs->{$t->[0]};
+        my str $op = $t->[1];
+        my str $want = $t->[2];
+        if ($op eq "=" && $have ne $want) { return 0; }
+        if ($op eq "^=" && ($want eq "" || index($have, $want) != 0)) { return 0; }
+        if ($op eq "*=" && ($want eq "" || index($have, $want) < 0)) { return 0; }
+        if ($op eq "\$=" && ($want eq "" || length($have) < length($want) || substr($have, length($have) - length($want), length($want)) ne $want)) { return 0; }
+    }
+    return 1;
+}
+
+# "a > b c" -> [[compound, combinator-to-the-left], ...]; combinator " " or ">"
+private func compile_chain(str $text) array {
+    my array @steps = ();
+    my str $t = $text;
+    $t =~ s/^\s+//;
+    $t =~ s/\s+$//;
+    $t =~ s/\s*>\s*/>/g;
+    $t =~ s/\s+/ /g;
+    my str $comb = " ";
+    my str $cur = "";
+    my int $depth = 0;
+    my int $n = length($t);
+    my int $i = 0;
+    while ($i <= $n) {
+        my str $ch = $i < $n ? substr($t, $i, 1) : " ";
+        if ($ch eq "[") { $depth = $depth + 1; }
+        if ($ch eq "]") { $depth = $depth - 1; }
+        if ($depth == 0 && ($ch eq " " || $ch eq ">")) {
+            if ($cur ne "") {
+                my array @s = (XML::Node::compile_compound($cur), $comb);
+                push(@steps, \@s);
+                $cur = "";
+            } elsif ($ch eq ">" && scalar(@steps) == 0) {
+                die("XML: cannot read selector '" . $text . "'\n");
+            }
+            $comb = $ch;
+        } else {
+            $cur = $cur . $ch;
+        }
+        $i = $i + 1;
+    }
+    if ($depth != 0) {
+        die("XML: cannot read selector '" . $text . "' (unbalanced [ ])\n");
+    }
+    if (scalar(@steps) == 0) {
+        die("XML: empty selector\n");
+    }
+    return @steps;
+}
+
+# Does $el match step $idx of the chain, with its ancestors matching the
+# steps before it? $top is the node select() was called on (not matched).
+private func chain_matches(scalar $steps, int $idx, scalar $el, scalar $top) int {
+    if (XML::Node::compound_matches($steps->[$idx]->[0], $el) == 0) { return 0; }
+    if ($idx == 0) { return 1; }
+    my str $comb = $steps->[$idx]->[1];
+    my scalar $par = $el->{"parent"};
+    while (defined($par)) {
+        if (XML::Node::chain_matches($steps, $idx - 1, $par, $top) == 1) { return 1; }
+        if ($comb eq ">") { return 0; }
+        $par = $par->{"parent"};
+    }
+    return 0;
+}
+
+private func select_walk(scalar $node, scalar $chains, scalar $top, scalar $out, int $only_first) int {
+    foreach my $k (@{$node->{"kids"}}) {
+        if (exists($k->{"text"})) { next; }
+        foreach my $steps (@{$chains}) {
+            if (XML::Node::chain_matches($steps, scalar(@{$steps}) - 1, $k, $top) == 1) {
+                push(@{$out}, $k);
+                if ($only_first == 1) { return 1; }
+                last;
+            }
+        }
+        if (XML::Node::select_walk($k, $chains, $top, $out, $only_first) == 1) { return 1; }
+    }
+    return 0;
+}
+
+private func split_alternatives(str $selector) array {
+    my array @alts = ();
+    my str $cur = "";
+    my int $depth = 0;
+    my int $n = length($selector);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $ch = substr($selector, $i, 1);
+        if ($ch eq "[") { $depth = $depth + 1; }
+        if ($ch eq "]") { $depth = $depth - 1; }
+        if ($ch eq "," && $depth == 0) {
+            push(@alts, $cur);
+            $cur = "";
+        } else {
+            $cur = $cur . $ch;
+        }
+        $i = $i + 1;
+    }
+    push(@alts, $cur);
+    return @alts;
+}
+
+private func run_select(scalar $self, str $selector, int $only_first) array {
+    my array @out = ();
+    if (exists($self->{"text"})) { return @out; }
+    my array @chains = ();
+    foreach my $alt (XML::Node::split_alternatives($selector)) {
+        my array @steps = XML::Node::compile_chain($alt);
+        push(@chains, \@steps);
+    }
+    XML::Node::select_walk($self, \@chains, $self, \@out, $only_first);
+    return @out;
+}
+
+func select(scalar $self, str $selector) array {
+    return XML::Node::run_select($self, $selector, 0);
+}
+
+func select_first(scalar $self, str $selector) scalar {
+    my array @r = XML::Node::run_select($self, $selector, 1);
+    if (scalar(@r) > 0) { return $r[0]; }
+    return undef;
+}
+
+# --- changing
+
+func add(scalar $self, scalar ...@items) scalar {
+    foreach my $it (@items) {
+        if (!defined($it)) { next; }
+        my scalar $node = $it;
+        if (ref($it) ne "XML::Node") {
+            $node = XML::text_node("" . $it);
+        } elsif (defined($node->{"parent"})) {
+            XML::Node::remove($node->{"parent"}, $node);
+        }
+        $node->{"parent"} = $self;
+        core::weaken($node->{"parent"});
+        push(@{$self->{"kids"}}, $node);
+    }
+    return $self;
+}
+
+func add_text(scalar $self, str $text) scalar {
+    return XML::Node::add($self, XML::text_node($text));
+}
+
+func remove(scalar $self, scalar $child) int {
+    my array @kept = ();
+    my int $found = 0;
+    foreach my $k (@{$self->{"kids"}}) {
+        if ($found == 0 && $k == $child) {
+            $found = 1;
+        } else {
+            push(@kept, $k);
+        }
+    }
+    if ($found == 1) {
+        $self->{"kids"} = \@kept;
+        $child->{"parent"} = undef;
+    }
+    return $found;
+}
+
+func set_text(scalar $self, str $text) scalar {
+    foreach my $k (@{$self->{"kids"}}) { $k->{"parent"} = undef; }
+    $self->{"kids"} = [];
+    return XML::Node::add($self, XML::text_node($text));
+}
+
+# --- writing
+
+private func write(scalar $node, scalar $parts, str $indent, int $level) void {
+    if (exists($node->{"text"})) {
+        push(@{$parts}, XML::escape($node->{"text"}));
+        return;
+    }
+    my str $pad = $indent ne "" ? ($indent x $level) : "";
+    my str $open = "<" . $node->{"name"};
+    foreach my $an (@{$node->{"order"}}) {
+        $open = $open . " " . $an . "=\"" . XML::escape_attr($node->{"attrs"}->{$an}) . "\"";
+    }
+    my scalar $kids = $node->{"kids"};
+    if (scalar(@{$kids}) == 0) {
+        push(@{$parts}, $pad . $open . "/>");
+        return;
+    }
+    my int $only_elements = 1;
+    foreach my $k (@{$kids}) {
+        if (exists($k->{"text"})) { $only_elements = 0; }
+    }
+    if ($indent ne "" && $only_elements == 1) {
+        push(@{$parts}, $pad . $open . ">\n");
+        foreach my $k (@{$kids}) {
+            XML::Node::write($k, $parts, $indent, $level + 1);
+            push(@{$parts}, "\n");
+        }
+        push(@{$parts}, $pad . "</" . $node->{"name"} . ">");
+        return;
+    }
+    push(@{$parts}, $pad . $open . ">");
+    foreach my $k (@{$kids}) {
+        XML::Node::write($k, $parts, "", 0);
+    }
+    push(@{$parts}, "</" . $node->{"name"} . ">");
+}
+
+func to_string(scalar $self, scalar ...@indent) str {
+    my array @parts = ();
+    XML::Node::write($self, \@parts, scalar(@indent) > 0 && defined($indent[0]) ? "" . $indent[0] : "", 0);
+    return join("", @parts);
+}

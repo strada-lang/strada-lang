@@ -1,0 +1,24 @@
+capabilities: completionProvider=obj definitionProvider=obj documentFormattingProvider=obj documentSymbolProvider=obj hoverProvider=obj textDocumentSync=obj
+diagnostic: 20:1 sev 2 [compiler] unused variable '@list'
+diagnostic: 26:1 sev 2 [compiler] unused variable '$c'
+diagnostic: 29:1 sev 1 [compiler] undefined function 'nothing_here'
+diagnostic: 30:1 sev 2 [compiler] unused variable '$unused'
+symbol: LIMIT(14)@5 | greet(12)@9 | Tool(4)@13 | count(7)@14 | helper(6)@15 | main(4)@17 | main(12)@18
+definition (local call): app.strada:9:6
+definition (module function): lib/Shapes.strada:4:6
+definition (nested package): lib/Shapes/Circle.strada:4:6
+definition (method call): app.strada:15:6
+definition (unknown): none
+hover (function): ```strada ~ func greet(str $name) str ~ ``` ~ Says hello. ~ Returns the greeting.
+hover (module function): ```strada ~ func area(num $w, num $h) num ~ ``` ~ The area of a rectangle.
+hover (builtin): ```strada ~ core::getpid() ~ ``` ~ `→ int` ~ Current process id.
+hover (unknown): none
+completion: greet=1 helper=1 $name=1 @list=1 foreach=1 core::getpid=1 zzz_none=0 many=1
+formatting: 1 edit(s)
+  formatted line 21: [    if ($name eq "x") {]
+  formatted line 22: [        say("never");]
+after edit: 24 [bare-interpolation]
+unsupported: -32601
+after close: 0 diagnostics
+shutdown: null
+exit status: 0

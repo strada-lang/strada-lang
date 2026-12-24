@@ -1,0 +1,113 @@
+# Leak test: the modules added 2026-12-24 (XML, HTML, HTTP::Server,
+# WebSocket, IO::Select, UDP in IO::Socket::INET, Strada::Source / Format /
+# Lint), their error paths included.
+use lib "lib";
+use XML;
+use HTML;
+use HTTP::Server;
+use WebSocket;
+use IO::Socket::INET;
+use IO::Select;
+use Strada::Format;
+use Strada::Lint;
+
+func pump(scalar $srv, scalar $cli) void {
+    my $sel = IO::Select->new($cli);
+    my int $i = 0;
+    while ($i < 100) {
+        $srv->handle_once(0.01);
+        if (scalar(my @r = $sel->can_read(0)) > 0) { return; }
+        $i = $i + 1;
+    }
+}
+
+func answer(scalar $srv, scalar $cli) str {
+    pump($srv, $cli);
+    my $status = $cli->getline();
+    if (!defined($status)) { return ""; }
+    my int $len = 0;
+    while (1) {
+        my $line = $cli->getline();
+        if (!defined($line) || $line eq "\r\n") { last; }
+        if ($line =~ /^content-length:\s*([0-9]+)/i) { $len = int($1); }
+    }
+    my str $body = $len > 0 ? $cli->read_bytes($len) : "";
+    return substr($status, 9, 3) . ":" . $body;
+}
+
+func main() int {
+    my int $round = 0;
+    my int $ok = 0;
+    while ($round < 3) {
+        # XML
+        my $doc = XML::parse("<?xml version='1.0'?><a x='1'><b id='p' class='k m'>t &amp; u<c/></b><b>two</b><![CDATA[<raw>]]></a>");
+        my @bs = $doc->find("b");
+        my @sel = $doc->select("a > b.k[id=p], c");
+        $doc->first("b")->set_attr("y", "2")->add(XML::element("d", { "q" => "1" }, "txt"));
+        $doc->remove($bs[1]);
+        my $again = XML::parse($doc->to_string("  "));
+        if (scalar(@bs) == 2 && scalar(@sel) == 2 && $again->first("b")->attr("y") eq "2") { $ok = $ok + 1; }
+        foreach my $bad ("<a><b></a>", "<a>&x;</a>", "<a x='1' x='2'/>", "", "<a/><b/>") {
+            try { XML::parse($bad); } catch ($e) { $ok = $ok + 1; }
+        }
+        try { $doc->select("b[["); } catch ($e) { $ok = $ok + 1; }
+        # HTML
+        my $page = HTML::parse("<ul id=n><li><a href='/x?a=1&amp;b=2'>X &rarr;</a><li class=c>two<p>para<table><tr><td>1<td>2</table><script>a < b</script>");
+        my @links = $page->select("#n a[href]");
+        if (scalar(@links) == 1 && index(HTML::to_html($page), "<script>a < b</script>") >= 0 && HTML::unescape("&eacute;&#65;&bogus;") ne "") { $ok = $ok + 1; }
+        # WebSocket frames
+        my str $frame = WebSocket::encode_frame(1, "hello", 1);
+        my $pf = WebSocket::parse_frame($frame, 1);
+        if ($pf->{"payload"} eq "hello" && WebSocket::accept_key("dGhlIHNhbXBsZSBub25jZQ==") eq "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") { $ok = $ok + 1; }
+        try { WebSocket::parse_frame($frame, 0); } catch ($e) { $ok = $ok + 1; }
+        # HTTP server and a WebSocket connection in one process
+        my $srv = HTTP::Server->new(Port => 0);
+        $srv->get("/hi/:n", func ($req, $res) { $res->text("hi " . $req->param("n") . $req->query("q")); });
+        $srv->post("/boom", func ($req, $res) { die("x"); });
+        $srv->websocket("/ws", { "message" => func ($ws, $d, $b) { $ws->send("re:" . $d); } });
+        my $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $srv->port());
+        $c->timeout(3);
+        $c->print("GET /hi/ann?q=1 HTTP/1.1\r\nHost: x\r\n\r\n");
+        if (answer($srv, $c) eq "200:hi ann1") { $ok = $ok + 1; }
+        $c->print("POST /boom HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nab");
+        if (substr(answer($srv, $c), 0, 3) eq "500") { $ok = $ok + 1; }
+        $c->print("GET /none HTTP/1.1\r\nHost: x\r\n\r\nBAD\r\n\r\n");
+        if (substr(answer($srv, $c), 0, 3) eq "404") { $ok = $ok + 1; }
+        answer($srv, $c);
+        $c->close();
+        my $raw = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $srv->port());
+        $raw->timeout(3);
+        $raw->print("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . core::base64_encode("0123456789abcdef") . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        pump($srv, $raw);
+        while (1) { my $l = $raw->getline(); if (!defined($l) || $l eq "\r\n") { last; } }
+        my $ws = WebSocket::Connection::new_client($raw);
+        $ws->send("ping me");
+        pump($srv, $raw);
+        my $m = $ws->recv(2);
+        if (defined($m) && $m->{"data"} eq "re:ping me") { $ok = $ok + 1; }
+        $ws->close();
+        $srv->handle_once(0.02);
+        $srv->close();
+        # UDP and IO::Select
+        my $u = IO::Socket::INET->new(Proto => "udp", LocalPort => 0);
+        my $uc = IO::Socket::INET->new(Proto => "udp", PeerAddr => "127.0.0.1", PeerPort => $u->sockport());
+        $uc->send("dgram");
+        my $sel = IO::Select->new($u, $uc);
+        my @rd = $sel->can_read(1);
+        my ($data, $host, $port) = $u->recv_from(100);
+        my @three = IO::Select::select($sel, $sel, undef, 0);
+        $sel->remove($uc);
+        if (scalar(@rd) == 1 && $data eq "dgram" && $sel->count() == 1 && scalar(@three) == 3) { $ok = $ok + 1; }
+        try { $u->getline(); } catch ($e) { $ok = $ok + 1; }
+        $u->close();
+        $uc->close();
+        # formatter and linter
+        my str $src = "func f(int \$n) int{\nif(\$n==1){\nreturn \"a \$n\";\n}\nreturn \@x[0];\n}\n";
+        my str $fmt = Strada::Format::format($src);
+        my @found = Strada::Lint::check($src, { "style" => 1 });
+        if (index($fmt, "    if (\$n==1) {") >= 0 && scalar(@found) == 2) { $ok = $ok + 1; }
+        $round = $round + 1;
+    }
+    say("ok " . $ok);
+    return 0;
+}

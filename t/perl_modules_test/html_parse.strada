@@ -1,0 +1,97 @@
+# HTML: tolerant parsing into XML::Node trees, selectors, writing.
+use lib "lib";
+use HTML;
+
+func shape(scalar $node) str {
+    if ($node->is_text() == 1) { return "'" . HTML::trim_text($node->text()) . "'"; }
+    my array @k = ();
+    foreach my $c ($node->nodes()) {
+        if ($c->is_text() == 1 && HTML::trim_text($c->text()) eq "") { next; }
+        push(@k, shape($c));
+    }
+    return $node->name() . (scalar(@k) > 0 ? "(" . join(" ", @k) . ")" : "");
+}
+
+func main() int {
+    my str $page = <<'HTML';
+<!DOCTYPE html>
+<HTML lang=en>
+<head>
+  <meta charset="utf-8">
+  <title>Caf&eacute; &amp; <b>Bar</b></title>
+  <style>p > a { color: red; } /* <b> */</style>
+  <script>if (a < b && c > d) { document.write("</p><i>"); }</script>
+  <link rel=stylesheet href=/s.css>
+</head>
+<body class="home page">
+  <!-- nav -->
+  <ul id=nav>
+    <li><a href="/">Home</a>
+    <li class=current><a HREF='/docs?a=1&amp;b=2' title="Docs &quot;here&quot;">Docs</a>
+    <li><a href=/about disabled>About &rarr;</a>
+  </ul>
+  <p>First paragraph<br>with a break
+  <p>Second &mdash; with <em>emphasis</em> &copy; 2026 &unknown; &#169;&#xA9; 1 < 2
+  <div><p>inside div</div>
+  <table>
+    <tr><th>Name<th>Qty
+    <tr><td>apple<td>3
+    <tr><td>pear</td><td>5</td></tr>
+  </table>
+  <select name=s><option value=1>One<option selected>Two</select>
+  <dl><dt>T1<dd>D1<dt>T2<dd>D2</dl>
+  <img src="a.png" alt="A > B"><input type=checkbox checked>
+  <textarea><b>not a tag</b> &lt;</textarea>
+  </span></nosuch>
+  <p>last
+</body>
+HTML
+    my $doc = HTML::parse($page);
+    say("top: " . shape($doc));
+    say("lang: " . $doc->select_first("html")->attr("lang"));
+    say("title: [" . $doc->select_first("title")->text() . "] nodes " . scalar(my @tn = $doc->select_first("title")->nodes()));
+    say("style: [" . $doc->select_first("style")->text() . "]");
+    say("script: [" . $doc->select_first("script")->text() . "]");
+    say("link: " . $doc->select_first("link")->attr("rel") . " " . $doc->select_first("link")->attr("href"));
+    my @links = $doc->select("#nav a[href]");
+    say("links: " . join(" | ", map { $_->attr("href") . "=" . HTML::trim_text($_->text()) } @links));
+    say("title attr: " . $links[1]->attr("title") . " disabled=[" . $links[2]->attr("disabled") . "] has " . $links[2]->has_attr("disabled") . $links[0]->has_attr("disabled"));
+    say("current: " . HTML::trim_text($doc->select_first("li.current")->text()) . " items " . scalar(my @li = $doc->select("ul > li")));
+    my @ps = $doc->select("body > p");
+    say("body paragraphs: " . scalar(@ps) . " all " . scalar(my @allp = $doc->select("p")));
+    say("p1: " . shape($ps[0]));
+    say("p2: [" . HTML::trim_text($ps[1]->text()) . "]");
+    say("div: " . shape($doc->select_first("div")));
+    say("table: " . shape($doc->select_first("table")));
+    say("cells: " . join(",", map { HTML::trim_text($_->text()) } $doc->select("tr > td")));
+    say("options: " . join(",", map { HTML::trim_text($_->text()) . "(" . (defined($_->attr("value")) ? $_->attr("value") : "-") . $_->has_attr("selected") . ")" } $doc->select("option")));
+    say("dl: " . shape($doc->select_first("dl")));
+    say("img: " . $doc->select_first("img")->attr("alt") . " kids " . scalar(my @ik = $doc->select_first("img")->nodes()));
+    say("checked: " . $doc->select_first("input[type=checkbox]")->has_attr("checked"));
+    say("textarea: [" . $doc->select_first("textarea")->text() . "]");
+    say("class word: " . scalar(my @cw = $doc->select("body.page")) . scalar(my @cw2 = $doc->select("body.pag")));
+    say("html of ul: " . HTML::to_html($doc->select_first("ul > li.current")));
+    say("html of p1: " . HTML::to_html($ps[0]));
+    say("html of select: " . HTML::to_html($doc->select_first("select")));
+    say("html of script: " . HTML::to_html($doc->select_first("script")));
+    my $again = HTML::parse(HTML::to_html($doc));
+    say("reparse same: " . (HTML::to_html($again) eq HTML::to_html($doc) ? 1 : 0));
+
+    # odd input never fails
+    say("empty: " . shape(HTML::parse("")));
+    say("text only: " . shape(HTML::parse("just text & more")));
+    say("unclosed tag: " . shape(HTML::parse("<div><span>x")));
+    say("cut off: " . shape(HTML::parse("<p>a<b attr=\"never closed")));
+    say("stray: " . shape(HTML::parse("</div>a<b>c</i>d</b>e")));
+    say("nested close: " . shape(HTML::parse("<div><ul><li>a<li>b</div>c")));
+    say("comment end: " . shape(HTML::parse("a<!-- never closed <b>x</b>")));
+    say("nested lists: " . shape(HTML::parse("<ul><li>a<ul><li>b<li>c</ul><li>d</ul>")));
+    say("p in li: " . shape(HTML::parse("<ul><li><p>a<li><p>b</ul>")));
+    say("dup attr: " . HTML::parse("<a x=1 x=2 X=3>")->select_first("a")->attr("x"));
+    say("entities: " . join(",", map { ord($_) } split("", HTML::unescape("&lt;&#65;&#x42;&euro;&#0;&nosuch;&amp"))));
+    say("bytes: " . length(HTML::parse(core::pack("C*", 60, 112, 62, 195, 169))->text()));
+    say("escape: " . HTML::escape("<a href=\"x\">&</a>"));
+    my $built = HTML::element("div", { "class" => "box" }, HTML::element("br"), "a < b", HTML::element("input", { "disabled" => "" }));
+    say("built: " . HTML::to_html($built));
+    return 0;
+}

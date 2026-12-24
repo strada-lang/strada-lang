@@ -1,0 +1,12 @@
+a: text HELLO
+a: to everyone
+b: to everyone
+timeout: none
+a: AFTER PING
+not a websocket route: WebSocket::Client: the server did not accept the upgrade (HTTP/1.1 200 OK)
+bad url: WebSocket::Client: bad URL 'http://x/' (ws://HOST[:PORT]/PATH)
+b closed: 1 1000
+a: close 1001 going away
+a closed: 1 send after close: 0
+server exited
+--- stderr ---

@@ -1,0 +1,6 @@
+package Shapes;
+
+# The area of a rectangle.
+func area(num $w, num $h) num {
+    return $w * $h;
+}

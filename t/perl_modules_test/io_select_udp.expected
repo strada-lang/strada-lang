@@ -1,0 +1,24 @@
+udp made: 11 port ok: 1
+count 1 idle 0
+sent 4
+ready 1 same 1
+got ping from 127.0.0.1 port ok: 1
+peer 127.0.0.1 1
+reply 5
+got pong! from 127.0.0.1 port ok: 1
+to 6
+cut dir
+timeout 0 waited 1
+add 2 count 2
+readable [srv]
+after accept [] count 3
+writable [cli,conn]
+readable [conn]
+line hello
+exists 1 removed 1 exists 0 count 2
+handles [srv,cli]
+select 3 r[cli] w[cli] e0
+line back
+select timeout 0 waited 1
+eof readable [cli]
+--- stderr ---

@@ -22,11 +22,29 @@ extends IO::Socket;
 #
 # Also: peerhost(), peerport(), sockhost(), sockport(), connected().
 #
+# UDP (Proto => "udp"):
+#   my $u = IO::Socket::INET->new(Proto => "udp", LocalPort => 5353);   # bound
+#   my $c = IO::Socket::INET->new(Proto => "udp", PeerAddr => "127.0.0.1", PeerPort => 5353);
+#   $c->send("ping");                         # to the peer given to new()
+#   my ($data, $host, $port) = $u->recv_from(1500);
+#   $u->send("pong");                         # to the sender of the last datagram
+#   $u->send_to("hello", "127.0.0.1", 9000);  # to any address
+# recv_from(MAXLEN) returns (DATA, HOST, PORT), or an empty list when
+# nothing arrives within timeout(). As in Perl, peerhost() / peerport()
+# then name that sender and send() answers it. send() returns the number
+# of bytes sent, or undef. LocalPort 0 (or no LocalPort) lets the system
+# pick a port: sockport() says which. The stream methods (print, getline,
+# read_bytes, accept, ...) are not for datagram sockets and throw.
+#
 # Different from Perl: a listening socket always has SO_REUSEADDR set
 # (ReuseAddr / Reuse / ReusePort are accepted and change nothing else); a
 # client socket cannot be bound to a local address (LocalAddr or LocalPort
 # without Listen throws); ports are numbers, not service names; Proto
-# other than "tcp", Type, Blocking and MultiHomed throw.
+# other than "tcp" and "udp", Type, Blocking and MultiHomed throw. UDP:
+# instead of recv(BUF, LEN) and send(MSG, FLAGS, TO) with a packed address
+# there are recv_from(LEN) and send_to(MSG, HOST, PORT); a UDP socket is
+# bound to every local address (LocalAddr other than 0.0.0.0 throws);
+# Broadcast is not supported.
 
 private func split_host_port(str $addr) array {
     my array @r = ($addr, undef);
@@ -69,6 +87,110 @@ private func connect_within(str $host, int $port, scalar $timeout) scalar {
     return undef;
 }
 
+# A datagram socket: bound when LocalPort is given, with a default
+# destination when PeerAddr / PeerPort are
+private func new_udp(str $cls, scalar $a, scalar $timeout) scalar {
+    if (exists($a->{"Listen"}) || exists($a->{"Broadcast"})) {
+        die("IO::Socket::INET: " . (exists($a->{"Listen"}) ? "Listen" : "Broadcast") . " is not supported with Proto udp");
+    }
+    my scalar $local = exists($a->{"LocalAddr"}) ? $a->{"LocalAddr"} : (exists($a->{"LocalHost"}) ? $a->{"LocalHost"} : undef);
+    my scalar $lport = exists($a->{"LocalPort"}) ? $a->{"LocalPort"} : undef;
+    if (defined($local)) {
+        my array @lhp = IO::Socket::INET::split_host_port("" . $local);
+        if ($lhp[0] ne "" && $lhp[0] ne "0.0.0.0") {
+            die("IO::Socket::INET: a UDP socket is bound to every local address (LocalAddr '" . $lhp[0] . "' is not supported)");
+        }
+        if (!defined($lport)) {
+            $lport = $lhp[1];
+        }
+    }
+    if (defined($lport) && "" . $lport !~ /^[0-9]+$/) {
+        IO::Socket::set_errstr("IO::Socket::INET: Bad service '" . $lport . "'");
+        return undef;
+    }
+    my scalar $peer = exists($a->{"PeerAddr"}) ? $a->{"PeerAddr"} : (exists($a->{"PeerHost"}) ? $a->{"PeerHost"} : undef);
+    my scalar $phost = undef;
+    my scalar $pport = exists($a->{"PeerPort"}) && defined($a->{"PeerPort"}) ? $a->{"PeerPort"} : undef;
+    if (defined($peer)) {
+        my array @php = IO::Socket::INET::split_host_port("" . $peer);
+        $phost = $php[0];
+        if (!defined($pport)) {
+            $pport = $php[1];
+        }
+        if (!defined($pport) || "" . $pport !~ /^[0-9]+$/) {
+            IO::Socket::set_errstr("IO::Socket::INET: Bad service '" . (defined($pport) ? "" . $pport : "") . "'");
+            return undef;
+        }
+    }
+    my scalar $sock = defined($lport) ? core::udp_server(int($lport)) : core::udp_server(0);
+    if (!defined($sock)) {
+        IO::Socket::set_errstr("IO::Socket::INET: cannot bind UDP port " . (defined($lport) ? "" . $lport : "0") . ": " . core::strerror(core::errno()));
+        return undef;
+    }
+    my scalar $self = IO::Socket::wrap($cls, $sock, 0);
+    $self->{"timeout"} = $timeout;
+    $self->{"udp"} = 1;
+    $self->{"udp_host"} = $phost;
+    $self->{"udp_port"} = defined($pport) ? int($pport) : undef;
+    return $self;
+}
+
+private func need_udp(scalar $self, str $what) void {
+    if (!exists($self->{"udp"})) {
+        die("IO::Socket::INET: " . $what . " is for a UDP socket (Proto => \"udp\")");
+    }
+}
+
+# send_to(DATA, HOST, PORT) - one datagram; the bytes sent, or undef
+func send_to(scalar $self, scalar $data, str $host, int $port) scalar {
+    IO::Socket::INET::need_udp($self, "send_to");
+    if (!defined($self->{"sock"})) {
+        return undef;
+    }
+    my int $n = core::udp_sendto($self->{"sock"}, defined($data) ? "" . $data : "", $host, $port);
+    if ($n < 0) {
+        return undef;
+    }
+    return $n;
+}
+
+# send(DATA) - on a UDP socket: one datagram to the peer given to new(),
+# or to the sender of the last datagram received
+func send(scalar $self, scalar $data, scalar ...@flags) scalar {
+    if (!exists($self->{"udp"})) {
+        return IO::Socket::send($self, $data);
+    }
+    if (!defined($self->{"udp_host"}) || !defined($self->{"udp_port"})) {
+        die("IO::Socket::INET: send on a UDP socket without a peer (give PeerAddr / PeerPort, or use send_to)");
+    }
+    return IO::Socket::INET::send_to($self, $data, "" . $self->{"udp_host"}, $self->{"udp_port"});
+}
+
+# recv_from(MAXLEN) - the next datagram as (DATA, HOST, PORT); an empty
+# list on a timeout or a closed socket
+func recv_from(scalar $self, int $maxlen) array {
+    IO::Socket::INET::need_udp($self, "recv_from");
+    my array @none = ();
+    if (!defined($self->{"sock"})) {
+        return @none;
+    }
+    my scalar $t = $self->{"timeout"};
+    if (defined($t) && $t > 0) {
+        my hash %pe = ("fd" => core::socket_fd($self->{"sock"}), "events" => 1);
+        if (core::poll([\%pe], int($t * 1000)) <= 0) {
+            return @none;
+        }
+    }
+    my scalar $got = core::udp_recvfrom($self->{"sock"}, $maxlen);
+    if (!defined($got) || !defined($got->{"data"}) || "" . $got->{"ip"} eq "") {
+        return @none;
+    }
+    $self->{"udp_host"} = "" . $got->{"ip"};
+    $self->{"udp_port"} = int($got->{"port"});
+    my array @r = ($got->{"data"}, "" . $got->{"ip"}, int($got->{"port"}));
+    return @r;
+}
+
 func new(scalar $class, scalar ...@args) scalar {
     my hash %a = IO::Socket::args_hash("PeerAddr", @args);
     foreach my $k (keys(%a)) {
@@ -77,11 +199,14 @@ func new(scalar $class, scalar ...@args) scalar {
         }
     }
     my str $proto = exists($a{"Proto"}) && defined($a{"Proto"}) ? lc("" . $a{"Proto"}) : "tcp";
-    if ($proto ne "tcp" && $proto ne "6") {
-        die("IO::Socket::INET: Proto '" . $proto . "' is not supported (tcp only)");
+    if ($proto ne "tcp" && $proto ne "6" && $proto ne "udp" && $proto ne "17") {
+        die("IO::Socket::INET: Proto '" . $proto . "' is not supported (tcp and udp only)");
     }
     my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
     my str $cls = ref($class) ne "" ? ref($class) : "" . $class;
+    if ($proto eq "udp" || $proto eq "17") {
+        return IO::Socket::INET::new_udp($cls, \%a, $timeout);
+    }
     my scalar $peer = exists($a{"PeerAddr"}) ? $a{"PeerAddr"} : (exists($a{"PeerHost"}) ? $a{"PeerHost"} : undef);
     my scalar $local = exists($a{"LocalAddr"}) ? $a{"LocalAddr"} : (exists($a{"LocalHost"}) ? $a{"LocalHost"} : undef);
     if (defined($peer)) {
@@ -154,12 +279,19 @@ private func name_part(scalar $self, int $peer, str $key) scalar {
     return $n->{$key};
 }
 
-func peerhost(scalar $self) scalar { return IO::Socket::INET::name_part($self, 1, "addr"); }
-func peerport(scalar $self) scalar { return IO::Socket::INET::name_part($self, 1, "port"); }
+func peerhost(scalar $self) scalar {
+    if (exists($self->{"udp"})) { return $self->{"udp_host"}; }
+    return IO::Socket::INET::name_part($self, 1, "addr");
+}
+func peerport(scalar $self) scalar {
+    if (exists($self->{"udp"})) { return $self->{"udp_port"}; }
+    return IO::Socket::INET::name_part($self, 1, "port");
+}
 func sockhost(scalar $self) scalar { return IO::Socket::INET::name_part($self, 0, "addr"); }
 func sockport(scalar $self) scalar { return IO::Socket::INET::name_part($self, 0, "port"); }
 
 # connected() - the peer's address when connected, else undef
 func connected(scalar $self) scalar {
+    if (exists($self->{"udp"})) { return $self->{"udp_host"}; }
     return IO::Socket::INET::name_part($self, 1, "addr");
 }

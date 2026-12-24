@@ -1,0 +1,43 @@
+package Demo;
+
+
+use overload
+    "+" => "add",
+    "-" => "sub";
+func add(scalar $self, scalar $o, int $r) scalar {
+    if ($self->{"v"}>0) {
+        return $self->{"v"}+$o;
+    } else {
+        my %h=(
+            "a"=>1,
+            "b"=>[1, 2,
+                3],
+        );
+        my $x = foo($h{"a"},
+            bar(1, 2))
+            . "tail"
+            . "more";
+        foreach my $k (sort(keys(%h))) { say($k); }
+        my $f = func ($n) {
+            return $n*2;
+        };
+        my @m = map {
+            $_ + 1;
+        } (1, 2, 3);
+    }
+    # comment
+    try { risky(); } catch ($e) { say("x,y"); } finally { done(); }
+    my str $t = <<EOT;
+  heredoc body ,stays
+    as it is
+EOT
+    OUTER:
+    while (1) { last OUTER; }
+    return {
+        "k" => 1,
+        "j" => 2
+    };
+}
+
+
+func last_one() void { }

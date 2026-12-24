@@ -1,0 +1,43 @@
+top: #document(html(head(meta title('Café & <b>Bar</b>') style('p > a { color: red; } /* <b> */') script('if (a < b && c > d) { document.write("</p><i>"); }') link) body(ul(li(a('Home')) li(a('Docs')) li(a('About →'))) p('First paragraph' br 'with a break') p('Second — with' em('emphasis') '© 2026 &unknown; ©© 1 < 2') div(p('inside div')) table(tr(th('Name') th('Qty')) tr(td('apple') td('3')) tr(td('pear') td('5'))) select(option('One') option('Two')) dl(dt('T1') dd('D1') dt('T2') dd('D2')) img input textarea('<b>not a tag</b> <') p('last'))))
+lang: en
+title: [Café & <b>Bar</b>] nodes 1
+style: [p > a { color: red; } /* <b> */]
+script: [if (a < b && c > d) { document.write("</p><i>"); }]
+link: stylesheet /s.css
+links: /=Home | /docs?a=1&b=2=Docs | /about=About →
+title attr: Docs "here" disabled=[] has 10
+current: Docs items 3
+body paragraphs: 3 all 4
+p1: p('First paragraph' br 'with a break')
+p2: [Second — with emphasis © 2026 &unknown; ©© 1 < 2]
+div: div(p('inside div'))
+table: table(tr(th('Name') th('Qty')) tr(td('apple') td('3')) tr(td('pear') td('5')))
+cells: apple,3,pear,5
+options: One(10),Two(-1)
+dl: dl(dt('T1') dd('D1') dt('T2') dd('D2'))
+img: A > B kids 0
+checked: 1
+textarea: [<b>not a tag</b> <]
+class word: 10
+html of ul: <li class="current"><a href="/docs?a=1&amp;b=2" title="Docs &quot;here&quot;">Docs</a>
+    </li>
+html of p1: <p>First paragraph<br>with a break
+  </p>
+html of select: <select name="s"><option value="1">One</option><option selected>Two</option></select>
+html of script: <script>if (a < b && c > d) { document.write("</p><i>"); }</script>
+reparse same: 1
+empty: #document
+text only: #document('just text & more')
+unclosed tag: #document(div(span('x')))
+cut off: #document(p('a' b))
+stray: #document('a' b('cd') 'e')
+nested close: #document(div(ul(li('a') li('b'))) 'c')
+comment end: #document('a')
+nested lists: #document(ul(li('a' ul(li('b') li('c'))) li('d')))
+p in li: #document(ul(li(p('a')) li(p('b'))))
+dup attr: 1
+entities: 60,65,66,8364,65533,38,110,111,115,117,99,104,59,38,97,109,112
+bytes: 1
+escape: &lt;a href="x"&gt;&amp;&lt;/a&gt;
+built: <div class="box"><br>a &lt; b<input disabled></div>
+--- stderr ---

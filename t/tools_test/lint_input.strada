@@ -1,0 +1,28 @@
+use strict;
+func f(int $n) int {
+    my $name = "x";
+    say("hello $name and ${name} and \$5 and $n[0]");
+    my @a = (1, 2);
+    say(@a[0] . @a[$n] . $a[1]);
+    my @s = @a[0, 1];
+    if ($n == "abc") { say(1); }
+    if ($name eq "abc" || $n == "5" || $n == 'x') { say(2); }
+    if ($n = 5) { say(3); }
+    my %h = ("a" => 1, "b" => 2, "a" => 3);
+    try { risky(); } catch ($e) { }
+    try { risky(); } catch ($e) { # nothing to do
+    }
+    $n = $n;
+    sys::exit(0);
+    if (-f $name . "/x") { say(4); }
+    if (-f ($name . "/x") || $n - $n . "" eq "0") { say(5); }
+    return 1 if $n > 3;
+    return $n;
+    say("never");
+}
+func g() int {
+    throw "x"; # lint: ignore
+    say("ignored line above, but this is dead");   # lint: ignore unreachable-code
+    my $t = "price $n";  # lint: ignore empty-catch
+    return 0;
+}

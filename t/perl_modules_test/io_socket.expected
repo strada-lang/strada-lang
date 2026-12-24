@@ -16,5 +16,5 @@ unix print: 111 send=21 syswrite=432
 unix lines: [hello world\n][second line\r\n][007|x\n][said\n] eof=0 [n][o ne][wline at the end3456abcde]undef eof=1 undef[]
 unix getlines: 4 [a\n][b\n][\n][last] eof=1 opened=0 close=10 opened=0
 unix single argument: IO::Socket::UNIX again=undef missing=undef
-udp: IO::Socket::INET: Proto 'udp' is not supported (tcp only)
+proto: IO::Socket::INET: Proto 'sctp' is not supported (tcp and udp only)
 --- stderr ---

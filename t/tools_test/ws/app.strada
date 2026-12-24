@@ -1,0 +1,32 @@
+use lib "lib";
+use Shapes;
+use Shapes::Circle;
+
+const int LIMIT = 10;
+
+# Says hello.
+# Returns the greeting.
+func greet(str $name) str {
+    return "hello " . $name;
+}
+
+package Tool;
+has rw int $count = 0;
+func helper(scalar $self, int $n) int { return $n + LIMIT; }
+
+package main;
+func main() int {
+    my str $name = "ann";
+    my @list = (1, 2);
+    if($name eq "x"){
+    say("never");
+    }
+    say(greet($name));
+    say(Shapes::area(2, 3));
+    my $c = Shapes::Circle::new("Shapes::Circle", 2);
+    my $t = bless({}, "Tool");
+    say($t->helper(1) . core::getpid());
+    nothing_here();
+    my $unused = 1;
+    return 0;
+}

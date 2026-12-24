@@ -32,6 +32,9 @@ tools/strada-md2html
 tools/strada-repl
 tools/strada-jit
 tools/stradapp
+tools/strada-fmt
+tools/strada-lint
+tools/strada-lsp
 
 # Generated leak-test C
 t/leak_tests/*.c

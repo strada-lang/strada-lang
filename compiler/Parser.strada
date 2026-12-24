@@ -6763,7 +6763,21 @@ func iface_dep_lines(scalar $program) str {
         if ($i < 0) {
             $dp = "" . $program->{"root_file"};
         } else {
-            $dp = core::realpath("" . $dep_list->[$i]);
+            my str $dp_raw = "" . $dep_list->[$i];
+            # an #include'd file: the interface depends on it as well
+            if (length($dp_raw) > 5 && substr($dp_raw, 0, 5) eq "#inc ") { $dp_raw = substr($dp_raw, 5, length($dp_raw) - 5); }
+            # "#obj ..." says how a module was resolved: not a file. ($i is
+            # advanced below: no `next` in this branch.)
+            if (length($dp_raw) > 5 && substr($dp_raw, 0, 5) eq "#obj ") { $dp_raw = ""; }
+            if (length($dp_raw) > 6 && substr($dp_raw, 0, 6) eq "#oinc ") {
+                my int $oi_tab = index($dp_raw, "\t");
+                if ($oi_tab < 0) {
+                    $dp_raw = "";
+                } else {
+                    $dp_raw = substr($dp_raw, $oi_tab + 1, length($dp_raw) - $oi_tab - 1);
+                }
+            }
+            if (length($dp_raw) > 0) { $dp = core::realpath($dp_raw); }
         }
         $i = $i + 1;
         if (length($dp) == 0) { next; }
@@ -6873,6 +6887,27 @@ func iface_owner(scalar $item, str $mod_name) str {
     return $mod_name;
 }
 
+# The files a token list's source brought in with #include (the lexer
+# leaves them on the EOF token): each is a dependency of this compile
+# ("#inc PATH" in the list `strada --deps` and the interfaces read), and
+# the list is returned for the unit's own metadata.
+func note_token_includes(scalar $program, scalar $tokens) scalar {
+    my array @none = ();
+    my int $tn = size(@{$tokens});
+    if ($tn == 0) { return \@none; }
+    my scalar $incs = $tokens->[$tn - 1]->{"pp_incs"};
+    if (!$incs) { return \@none; }
+    my scalar $dep_files = $program->{"dep_files"};
+    if (defined($dep_files)) {
+        my int $ii = 0;
+        while ($ii < size(@{$incs})) {
+            push(@{$dep_files}, "#inc " . $incs->[$ii]);
+            $ii = $ii + 1;
+        }
+    }
+    return $incs;
+}
+
 # Note a module read from source in a module-only compile, with what its
 # interface needs besides its tagged items (see load_module).
 func iface_note_module(scalar $program, str $mod_name, str $file_path, scalar $mod_program) void {
@@ -6885,6 +6920,7 @@ func iface_note_module(scalar $program, str $mod_name, str $file_path, scalar $m
     $rec{"name"} = $mod_name;
     $rec{"file"} = $file_path;
     $rec{"uses"} = $mod_program->{"uses"};
+    $rec{"incs"} = $mod_program->{"inc_own"};
     $rec{"link_libs"} = $mod_program->{"link_libs"};
     $rec{"overload_local"} = $mod_program->{"overload_local"};
     push(@{$program->{"hold_state"}->{"iface_recs"}}, \%rec);
@@ -7118,6 +7154,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     my array @tokens_list = lex_tokenize_file_defs($source, $file_path, $program->{"pp_defines"});
     my scalar $tokens = \@tokens_list;
     collect_token_words($program, $tokens);
+    my scalar $mod_incs = note_token_includes($program, $tokens);
 
     # Parse the module
     my scalar $mod_parser = parser_new($tokens);
@@ -7140,6 +7177,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
     $mod_program->{"lib_paths_fallback"} = $program->{"lib_paths_fallback"};
     # Share the resolved-deps list so nested modules land in STRADA_DEPS_OUT
     $mod_program->{"dep_files"} = $program->{"dep_files"};
+    $mod_program->{"inc_own"} = $mod_incs;
     $mod_program->{"hold_state"} = $program->{"hold_state"};
     $mod_program->{"bi"} = $program->{"bi"};
     $mod_parser->{"bi"} = $program->{"bi"};
@@ -7931,6 +7969,10 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
                 && artifact_newer_than_compiler($o_path) == 1
                 && artifact_hold_ok($program, $o_path) == 1) {
                 ast_mark_module_loaded($program, $mod_name);
+                # this compile knows the module by its object's metadata
+                # only: `strada --deps-interfaces` then lists the object's
+                # interface stamp in place of the module's source
+                if (defined($dep_files)) { push(@{$dep_files}, "#obj " . $o_path . "\t" . $file_path); }
                 # Use the module name as obj_name so symbol mangling matches.
                 $program->{"hold_state"}->{"auto"} = 1;
                 do_import_object_at($parser, $program, $mod_name . ".o", $o_path);
@@ -7975,6 +8017,7 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
                         && artifact_newer_than_compiler($cache_o) == 1
                         && artifact_hold_ok($program, $cache_o) == 1) {
                         ast_mark_module_loaded($program, $mod_name);
+                        if (defined($dep_files)) { push(@{$dep_files}, "#obj " . $cache_o . "\t" . $file_path); }
                         $program->{"hold_state"}->{"auto"} = 1;
                         do_import_object_at($parser, $program, $mod_name . ".o", $cache_o);
                         $program->{"hold_state"}->{"auto"} = $saved_auto_art;
@@ -8323,6 +8366,7 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
     # Collected `use:Module` entries (Strada module deps of the artifact —
     # resolved transitively by do_import_object_at).
     my array @use_deps_local = ();
+    my array @inc_deps_local = ();
     my array @inherits_local = ();
     my array @has_attrs_local = ();
     my array @overloads_local = ();
@@ -8414,6 +8458,9 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
                 # use:Module → a Strada module this artifact was compiled
                 # against (its code is NOT in the artifact).
                 push(@use_deps_local, substr($line, 4, length($line) - 4));
+            } elsif (length($line) > 4 && substr($line, 0, 4) eq "inc:") {
+                # inc:PATH -> a file the unit's source #include'd
+                push(@inc_deps_local, substr($line, 4, length($line) - 4));
             } elsif (length($line) > 8 && substr($line, 0, 8) eq "ownctor:") {
                 # ownctor:NAME -> this constructor returns an object of its
                 # own class (devirtualization may rely on it)
@@ -8563,6 +8610,7 @@ func parse_export_metadata_f(str $lib_name, str $so_path, str $metadata, int $la
     }
     $lib_info{"link_libs"} = \@link_libs_local;
     $lib_info{"use_deps"} = \@use_deps_local;
+    $lib_info{"inc_deps"} = \@inc_deps_local;
     $lib_info{"inherits"} = \@inherits_local;
     $lib_info{"has_attrs"} = \@has_attrs_local;
     $lib_info{"overloads"} = \@overloads_local;
@@ -9382,6 +9430,17 @@ func do_import_object_meta(scalar $parser, scalar $program, str $obj_file, str $
     # even when the consuming program never uses it directly. Cycle-safe:
     # the caller marks this module loaded before invoking us, and
     # resolve_use_module no-ops on already-loaded modules.
+    # the files the unit's source #include'd are dependencies of whoever
+    # uses the unit
+    my scalar $inc_deps = $obj_info->{"inc_deps"};
+    my scalar $inc_dep_files = $program->{"dep_files"};
+    if (defined($inc_deps) && defined($inc_dep_files)) {
+        my int $idi = 0;
+        while ($idi < size(@{$inc_deps})) {
+            push(@{$inc_dep_files}, "#oinc " . $o_path . "\t" . $inc_deps->[$idi]);
+            $idi = $idi + 1;
+        }
+    }
     my scalar $use_deps = $obj_info->{"use_deps"};
     if (defined($use_deps)) {
         my int $udi = 0;
@@ -10400,6 +10459,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
         my str $root_real = core::realpath($root_name);
         if (length($root_real) > 0) { $program->{"root_file"} = $root_real; }
     }
+    $program->{"inc_own"} = note_token_includes($program, $parser->{"tokens"});
 
     # Add command-line library paths first (high priority - before any use statements)
     my int $path_count = size($lib_paths);

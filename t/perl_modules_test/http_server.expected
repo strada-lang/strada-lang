@@ -1,0 +1,48 @@
+root: 200 OK | content-type=text/plain; charset=utf-8; connection=keep-alive | root
+param: 200 OK |  | hello Ann B
+splat: 200 OK |  | rest=a/b/c.txt
+query: 200 OK | content-type=application/json | [1,2,0,x y!]
+post: 201 Created | x-len=11; x-type=text/x-test | hello world
+pipe 1: 200 OK |  | hello one
+pipe 2: 201 Created | x-len=9 | Wikipedia
+form: 200 OK |  | ann/a&b c!
+put 204: 204 No Content | content-length=- | 
+delete: 200 OK |  | deleted 7
+head: 200 OK | content-length=10 | 
+405: 405 Method Not Allowed | allow=DELETE, PUT | Method Not Allowed\n
+404: 404 Not Found |  | Not Found\n
+500: 500 Internal Server Error |  | Internal Server Error\n
+redirect: 302 Found | location=/hello/there | 
+header value: 200 OK | x-inject=a Evil: 1; evil=-; content-type=text/html; charset=utf-8 | <p>h</p>
+any: 200 OK |  | OPTIONS 1.1
+static index: 200 OK | content-type=text/html; charset=utf-8 | <h1>index</h1>
+static file: 200 OK | content-type=text/plain; charset=utf-8 | spaced
+static escape: 403 Forbidden |  | Forbidden\n
+static missing: 404 Not Found |  | Not Found\n
+http/1.0: 200 OK | connection=close | GET 1.0
+closed after 1.0: 1
+too large: 413 Content Too Large | connection=close | Content Too Large\n
+big header: 431 Request Header Fields Too Large |  | Request Header Fields Too Large\n
+bad line: 400 Bad Request |  | Bad Request\n
+bad header: 400 Bad Request |  | Bad Request\n
+bad chunk: 400 Bad Request |  | Bad Request\n
+in pieces: 201 Created | x-len=6 | abcdef
+custom 404: 404 Not Found |  | no /zzz
+custom error: 503 Service Unavailable |  | failed: kaboom
+accept key: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+upgrade: 101 Switching Protocols | upgrade=websocket; sec-websocket-accept=BACScCJPNqyz+UBoqMH89VmURoA= |  ok=1
+ws 1: text welcome
+ws 2: text echo: héllo len 11
+ws 3: binary 80000 same 1
+ws 4: text echo: abcdef
+open sockets: 1
+client closed: 1 code 1000
+events: open lobby, msg text 5, msg bin 80000, msg text 6, close 1000 bye
+open sockets: 0
+unmasked: close 1002
+no upgrade: 426 Upgrade Required | upgrade=websocket | Upgrade Required\n
+frame: 304 fin 1 op 1 len 300 used 304
+partial: 0
+masked: masked!
+done
+--- stderr ---

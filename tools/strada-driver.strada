@@ -67,6 +67,7 @@ our int $NO_LTO = 0;
 our int $NO_PCH = 0;
 our int $DEPS = 0;          # --deps: write a make dependency file
 our str $DEPS_FILE = "";    # --deps=FILE
+our int $DEPS_IFACE = 0;    # --deps-interfaces: a module known by its object depends on the object's interface stamp
 our int $REPL_MODE = 0;
 our str $SCRIPT_FILE = "";
 our int $DOC_MODE = 0;
@@ -563,6 +564,7 @@ func parse_args(array @av) void {
         elsif ($a eq "-fno-lto" || $a eq "--no-lto") { $NO_LTO = 1; $i = $i + 1; }
         elsif ($a eq "--no-pch") { $NO_PCH = 1; $i = $i + 1; }
         elsif ($a eq "--deps") { $DEPS = 1; $i = $i + 1; }
+        elsif ($a eq "--deps-interfaces") { $DEPS = 1; $DEPS_IFACE = 1; $i = $i + 1; }
         elsif (length($a) > 7 && substr($a, 0, 7) eq "--deps=") { $DEPS = 1; $DEPS_FILE = substr($a, 7); $i = $i + 1; }
         elsif ($a eq "--no-stack-trace") { $NO_STACK_TRACE = 1; $i = $i + 1; }
         elsif ($a eq "--no-gil") { $NO_GIL = 1; $i = $i + 1; }
@@ -651,6 +653,12 @@ func usage() void {
     say("  --deps[=FILE]       Write a make dependency file: the output depends on the");
     say("                      input and on every module source the compile resolved");
     say("                      (default FILE: the output with its extension replaced by .d)");
+    say("  --deps-interfaces   As --deps, but a module this compile knew only through its");
+    say("                      object is listed by that object's interface stamp");
+    say("                      (OBJECT.ifstamp, rewritten by -M builds only when the");
+    say("                      module's interface changes): a change inside a function");
+    say("                      body then rebuilds that module alone. Run make over the");
+    say("                      objects until a pass rebuilds nothing (see strada(1))");
     say("  --tcc               Compile with tcc (fast, unoptimized), link with the C compiler");
     say("");
     say("Modules & artifacts:");
@@ -2678,6 +2686,28 @@ func make_escape(str $path) str {
 # it read the module's source, its object or its cached interface. Each
 # module source also gets an empty rule, so that make does not stop when
 # one is removed. Written under another name and renamed.
+# OBJECT.ifstamp holds the interface (export metadata) of a module object.
+# It is rewritten only when that text changes, so its time is the time the
+# interface last changed. Returns its path, or "" when the object has no
+# metadata to read.
+func write_iface_stamp(str $object) str {
+    my scalar $meta = strada_read_meta_section($object);
+    if (!defined($meta) || length("" . $meta) == 0) { return ""; }
+    my str $stamp = $object . ".ifstamp";
+    if (-f $stamp) {
+        my scalar $old = core::slurp($stamp);
+        if (defined($old) && "" . $old eq "" . $meta) { return $stamp; }
+    }
+    my str $tmp = tmp_pending($stamp . "." . core::getpid() . ".tmp");
+    core::spew($tmp, "" . $meta);
+    if (core::rename($tmp, $stamp) != 0) {
+        core::unlink($tmp);
+        warn("strada: cannot write " . $stamp);
+        return "";
+    }
+    return $stamp;
+}
+
 func write_deps_file(str $deps_list, str $output, str $input) void {
     my str $dfile = $DEPS_FILE;
     if (length($dfile) == 0) {
@@ -2690,12 +2720,56 @@ func write_deps_file(str $deps_list, str $output, str $input) void {
     my array @deps = ();
     my hash %seen = ();
     $seen{$input} = 1;
+    # --deps-interfaces: this object's own stamp, and which modules the
+    # compile knew through an object that has one
+    my hash %stamp_of = ();     # module source -> the stamp standing in for it
+    my hash %stamped_obj = ();  # object -> 1
+    if ($DEPS_IFACE == 1 && length($output) > 2 && substr($output, length($output) - 2, 2) eq ".o") {
+        write_iface_stamp($output);
+    }
     if (length($deps_list) > 0 && (-f $deps_list)) {
         my array @lines = split("\n", core::slurp($deps_list));
+        if ($DEPS_IFACE == 1) {
+            my int $oi = 0;
+            while ($oi < size(@lines)) {
+                my str $ol = $lines[$oi];
+                $oi = $oi + 1;
+                if (length($ol) > 5 && substr($ol, 0, 5) eq "#obj ") {
+                    my int $otab = index($ol, "\t");
+                    if ($otab < 0) { next; }
+                    my str $oobj = substr($ol, 5, $otab - 5);
+                    my str $osrc = trim(substr($ol, $otab + 1, length($ol) - $otab - 1));
+                    # (-f binds tighter than `.`: the path goes in a variable)
+                    my str $ostamp = $oobj . ".ifstamp";
+                    if (-f $ostamp) {
+                        $stamp_of{$osrc} = $ostamp;
+                        $stamped_obj{"" . core::realpath($oobj)} = 1;
+                    }
+                }
+            }
+        }
         my int $i = 0;
         while ($i < size(@lines)) {
             my str $l = trim($lines[$i]);
             $i = $i + 1;
+            # "#oinc OBJECT<tab>PATH": a file the source of a module known
+            # through OBJECT included. Covered by OBJECT's stamp when that
+            # stands in for the module.
+            if (length($l) > 6 && substr($l, 0, 6) eq "#oinc ") {
+                my int $ctab = index($l, "\t");
+                if ($ctab < 0) { next; }
+                if (exists($stamped_obj{"" . core::realpath(substr($l, 6, $ctab - 6))})) { next; }
+                $l = "#inc " . substr($l, $ctab + 1, length($l) - $ctab - 1);
+            }
+            if (exists($stamp_of{$l})) { $l = $stamp_of{$l}; }
+            # "#inc PATH": a file brought in with #include (by this file, a
+            # module read from source, or a module object's source). One
+            # that is not there any more (an installed library built
+            # somewhere else) is left out: make would rebuild for ever.
+            if (length($l) > 5 && substr($l, 0, 5) eq "#inc ") {
+                $l = substr($l, 5, length($l) - 5);
+                if (!(-f $l)) { next; }
+            }
             if (length($l) == 0 || substr($l, 0, 1) eq "#") { next; }
             if (exists($seen{$l})) { next; }
             $seen{$l} = 1;
@@ -2714,6 +2788,10 @@ func write_deps_file(str $deps_list, str $output, str $input) void {
         $text = $text . make_escape($deps[$j]) . ":\n";
         $j = $j + 1;
     }
+    # (No rule ties a stamp to its object: modules that use each other
+    # would make that a circular dependency. A stamp is a plain file that a
+    # build may rewrite, so a project runs make over its objects until a
+    # pass rebuilds nothing: see docs/strada.1.md, --deps-interfaces.)
     my int $dslash = rindex($dfile, "/");
     if ($dslash > 0) {
         my str $ddir = substr($dfile, 0, $dslash);

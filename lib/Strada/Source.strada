@@ -1,0 +1,380 @@
+package Strada::Source;
+version "1.0.0";
+
+# Strada::Source - cuts Strada source text into pieces without parsing it:
+# enough to tell code from strings, comments, heredoc bodies, POD and
+# __C__ blocks. The formatter, the linter and the language server are
+# built on it.
+#
+#   my @tokens = Strada::Source::scan($text);
+#   foreach my $t (@tokens) { ... $t->[0] (kind), $t->[1] (text), $t->[2] (line) ... }
+#
+# Joining the text of every token gives back the input exactly. Kinds:
+#   ws        spaces and tabs (never a newline)
+#   nl        one newline
+#   comment   # to the end of the line (without the newline), or /* ... */
+#   pod       a POD block, from its "=name" line through "=cut"
+#   str       a quoted literal with its quotes: "..", '..', q{..}, qq{..},
+#             qw(..), and the regex forms /../, m{..}, qr/../i, s/../../g,
+#             tr/../../, y/../../ (with their flags)
+#   heredoc   the body lines of a heredoc with its terminator line; it
+#             follows the newline of the line that has the <<TAG
+#   cblock    the { ... } of a __C__ block or an extern "C" function body
+#   word      an identifier or keyword (a::b is word, op "::", word)
+#   var       a sigil and name: $x, @list, %h, $#a, ${, @{ are left as ops
+#   num       a number
+#   op        anything else, one operator per token (=>, ->, =~, ==, ...)
+
+private func is_word_start(str $c) int {
+    return $c =~ /^[A-Za-z_]$/ ? 1 : 0;
+}
+
+private func is_word_char(str $c) int {
+    return $c =~ /^[A-Za-z0-9_]$/ ? 1 : 0;
+}
+
+private func closer(str $open) str {
+    if ($open eq "(") { return ")"; }
+    if ($open eq "[") { return "]"; }
+    if ($open eq "{") { return "}"; }
+    if ($open eq "<") { return ">"; }
+    return $open;
+}
+
+# The position after a delimited part that starts at $pos (at the opening
+# delimiter); brackets nest, a backslash escapes
+private func skip_delimited(str $s, int $n, int $pos) int {
+    my str $open = substr($s, $pos, 1);
+    my str $close = Strada::Source::closer($open);
+    my int $depth = 1;
+    my int $i = $pos + 1;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "\\") {
+            $i = $i + 2;
+            next;
+        }
+        if ($open ne $close && $c eq $open) {
+            $depth = $depth + 1;
+        } elsif ($c eq $close) {
+            $depth = $depth - 1;
+            if ($depth == 0) {
+                return $i + 1;
+            }
+        }
+        $i = $i + 1;
+    }
+    return $n;
+}
+
+private func skip_flags(str $s, int $n, int $pos) int {
+    my int $i = $pos;
+    while ($i < $n && substr($s, $i, 1) =~ /^[a-z]$/) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+# { ... } of C code starting at $pos: braces nest; C strings, character
+# literals and comments are skipped
+private func skip_c_block(str $s, int $n, int $pos) int {
+    my int $depth = 0;
+    my int $i = $pos;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "\"" || $c eq "'") {
+            my int $j = $i + 1;
+            while ($j < $n) {
+                my str $d = substr($s, $j, 1);
+                if ($d eq "\\") { $j = $j + 2; next; }
+                if ($d eq $c || $d eq "\n") { last; }
+                $j = $j + 1;
+            }
+            $i = $j + 1;
+            next;
+        }
+        if ($c eq "/" && substr($s, $i + 1, 1) eq "*") {
+            my int $e = index($s, "*/", $i + 2);
+            $i = $e < 0 ? $n : $e + 2;
+            next;
+        }
+        if ($c eq "/" && substr($s, $i + 1, 1) eq "/") {
+            my int $e2 = index($s, "\n", $i);
+            $i = $e2 < 0 ? $n : $e2;
+            next;
+        }
+        if ($c eq "{") {
+            $depth = $depth + 1;
+        } elsif ($c eq "}") {
+            $depth = $depth - 1;
+            if ($depth == 0) {
+                return $i + 1;
+            }
+        }
+        $i = $i + 1;
+    }
+    return $n;
+}
+
+# May a regex start here, given the last code token before it?
+private func regex_may_start(str $kind, str $text) int {
+    if ($kind eq "") { return 1; }
+    if ($kind eq "var" || $kind eq "num" || $kind eq "str") { return 0; }
+    if ($kind eq "word") {
+        if ($text eq "split" || $text eq "grep" || $text eq "map" || $text eq "return" || $text eq "if"
+            || $text eq "unless" || $text eq "while" || $text eq "until" || $text eq "and" || $text eq "or"
+            || $text eq "not" || $text eq "xor" || $text eq "x" || $text eq "eq" || $text eq "ne"
+            || $text eq "push" || $text eq "unshift" || $text eq "join" || $text eq "when") {
+            return 1;
+        }
+        return 0;
+    }
+    if ($text eq ")" || $text eq "]" || $text eq "}") { return 0; }
+    return 1;
+}
+
+func scan(str $s) array {
+    my array @out = ();
+    my int $n = length($s);
+    my int $i = 0;
+    my int $line = 1;
+    my str $pk = "";         # kind and text of the last code token
+    my str $pt = "";
+    my array @pending = ();  # heredoc terminators waiting for the end of the line
+    my int $at_line_start = 1;
+    my int $c_next = 0;      # the next "{" opens C code
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        # POD: "=word" at the start of a line, through "=cut"
+        if ($at_line_start == 1 && $c eq "=" && Strada::Source::is_word_start(substr($s, $i + 1, 1)) == 1) {
+            my int $cut = index($s, "\n=cut", $i);
+            my int $pe = $n;
+            if ($cut >= 0) {
+                my int $eol = index($s, "\n", $cut + 1);
+                $pe = $eol < 0 ? $n : $eol;
+            }
+            my str $pod = substr($s, $i, $pe - $i);
+            my array @tp = ("pod", $pod, $line);
+            push(@out, \@tp);
+            $line = $line + scalar(my @pl = split("\n", $pod . "x")) - 1;
+            $i = $pe;
+            $at_line_start = 0;
+            next;
+        }
+        if ($c eq "\n") {
+            my array @tn = ("nl", "\n", $line);
+            push(@out, \@tn);
+            $line = $line + 1;
+            $i = $i + 1;
+            $at_line_start = 1;
+            if (scalar(@pending) > 0) {
+                # the heredoc bodies start here, one after another
+                my int $h0 = $i;
+                foreach my $hd (@pending) {
+                    my str $tag = $hd->[0];
+                    my int $indented = $hd->[1];
+                    while ($i < $n) {
+                        my int $eol = index($s, "\n", $i);
+                        my str $ln = $eol < 0 ? substr($s, $i, $n - $i) : substr($s, $i, $eol - $i);
+                        $i = $eol < 0 ? $n : $eol + 1;
+                        my str $cmp = $ln;
+                        if ($indented == 1) { $cmp =~ s/^[ \t]+//; }
+                        if ($cmp eq $tag) { last; }
+                    }
+                }
+                @pending = ();
+                if ($i > $h0) {
+                    my str $body = substr($s, $h0, $i - $h0);
+                    my array @th = ("heredoc", $body, $line);
+                    push(@out, \@th);
+                    $line = $line + scalar(my @hl = split("\n", $body . "x")) - 1;
+                }
+            }
+            next;
+        }
+        if ($c eq " " || $c eq "\t" || $c eq "\r" || $c eq "\f") {
+            my int $j = $i + 1;
+            while ($j < $n && substr($s, $j, 1) =~ /^[ \t\r\f]$/) { $j = $j + 1; }
+            my array @tw = ("ws", substr($s, $i, $j - $i), $line);
+            push(@out, \@tw);
+            $i = $j;
+            next;
+        }
+        $at_line_start = 0;
+        if ($c eq "#") {
+            my int $e = index($s, "\n", $i);
+            if ($e < 0) { $e = $n; }
+            my array @tc = ("comment", substr($s, $i, $e - $i), $line);
+            push(@out, \@tc);
+            $i = $e;
+            next;
+        }
+        if ($c eq "/" && substr($s, $i + 1, 1) eq "*") {
+            my int $e = index($s, "*/", $i + 2);
+            $e = $e < 0 ? $n : $e + 2;
+            my str $bc = substr($s, $i, $e - $i);
+            my array @tb = ("comment", $bc, $line);
+            push(@out, \@tb);
+            $line = $line + scalar(my @bl = split("\n", $bc . "x")) - 1;
+            $i = $e;
+            next;
+        }
+        my str $kind = "op";
+        my int $end = $i + 1;
+        if ($c eq "\"" || $c eq "'") {
+            $kind = "str";
+            $end = Strada::Source::skip_delimited($s, $n, $i);
+        } elsif ($c eq "\$" || $c eq "@" || $c eq "%") {
+            my str $nx = substr($s, $i + 1, 1);
+            if ($c eq "\$" && $nx eq "#" && Strada::Source::is_word_start(substr($s, $i + 2, 1)) == 1) {
+                $kind = "var";
+                $end = $i + 2;
+            }
+            if (Strada::Source::is_word_start($nx) == 1 && ($c ne "%" || Strada::Source::regex_may_start($pk, $pt) == 1 || $pk eq "word")) {
+                $kind = "var";
+                $end = $i + 1;
+            }
+            if ($kind eq "var") {
+                while ($end < $n) {
+                    my str $vc = substr($s, $end, 1);
+                    if (Strada::Source::is_word_char($vc) == 1) { $end = $end + 1; }
+                    elsif ($vc eq ":" && substr($s, $end + 1, 1) eq ":" && Strada::Source::is_word_start(substr($s, $end + 2, 1)) == 1) { $end = $end + 2; }
+                    else { last; }
+                }
+            } elsif ($c eq "\$" && $nx =~ /^[0-9]$/) {
+                $kind = "var";
+                $end = $i + 2;
+                while ($end < $n && substr($s, $end, 1) =~ /^[0-9]$/) { $end = $end + 1; }
+            } elsif ($c eq "\$" && $nx eq "_" ) {
+                $kind = "var";
+                $end = $i + 2;
+            }
+        } elsif ($c =~ /^[0-9]$/) {
+            $kind = "num";
+            while ($end < $n && substr($s, $end, 1) =~ /^[0-9A-Za-z_]$/) { $end = $end + 1; }
+            if ($end + 1 < $n && substr($s, $end, 1) eq "." && substr($s, $end + 1, 1) =~ /^[0-9]$/) {
+                $end = $end + 1;
+                while ($end < $n && substr($s, $end, 1) =~ /^[0-9A-Za-z_]$/) { $end = $end + 1; }
+            }
+        } elsif (Strada::Source::is_word_start($c) == 1) {
+            while ($end < $n && Strada::Source::is_word_char(substr($s, $end, 1)) == 1) { $end = $end + 1; }
+            my str $w = substr($s, $i, $end - $i);
+            $kind = "word";
+            my str $after = substr($s, $end, 1);
+            my int $quote_like = 0;
+            # a quote operator: not after ->, not a hash key (word =>), not a::b
+            if ($pt ne "->" && $pt ne "::" && $after ne "" && $after ne ":"
+                && ($w eq "q" || $w eq "qq" || $w eq "qw" || $w eq "qr" || $w eq "m" || $w eq "s" || $w eq "tr" || $w eq "y")) {
+                if ($after =~ /^[\/{(\[<!|#~^,"']$/ && !($after eq "," ) && !($after eq "=" )) {
+                    $quote_like = 1;
+                }
+                if ($after eq "=" || $after eq "," || $after eq ")" || $after eq ";") { $quote_like = 0; }
+                if (substr($s, $end, 2) eq "=>") { $quote_like = 0; }
+                if ($pk eq "var" || $pk eq "num") { $quote_like = 0; }
+                # a function or method named like one: func s(...), fn y(...)
+                if ($pk eq "word" && ($pt eq "func" || $pt eq "fn" || $pt eq "sub")) { $quote_like = 0; }
+            }
+            if ($quote_like == 1) {
+                $kind = "str";
+                my int $e1 = Strada::Source::skip_delimited($s, $n, $end);
+                if ($w eq "s" || $w eq "tr" || $w eq "y") {
+                    my str $od = substr($s, $end, 1);
+                    if (Strada::Source::closer($od) ne $od) {
+                        # s{..}{..}: the second part has its own delimiters
+                        my int $k = $e1;
+                        while ($k < $n && substr($s, $k, 1) =~ /^[ \t\n]$/) { $k = $k + 1; }
+                        $e1 = Strada::Source::skip_delimited($s, $n, $k);
+                    } else {
+                        # s/../../: the second part ends at the same delimiter
+                        $e1 = Strada::Source::skip_delimited($s, $n, $e1 - 1);
+                    }
+                }
+                if ($w ne "q" && $w ne "qq" && $w ne "qw") {
+                    $e1 = Strada::Source::skip_flags($s, $n, $e1);
+                }
+                $end = $e1;
+            } elsif ($w eq "__C__") {
+                $c_next = 1;
+            } elsif ($w eq "__END__" || $w eq "__DATA__") {
+                $kind = "comment";
+                $end = $n;
+            }
+        } elsif ($c eq "/") {
+            if (Strada::Source::regex_may_start($pk, $pt) == 1) {
+                $kind = "str";
+                $end = Strada::Source::skip_flags($s, $n, Strada::Source::skip_delimited($s, $n, $i));
+            } elsif (substr($s, $i + 1, 1) eq "/") {
+                $end = $i + 2;
+                if (substr($s, $end, 1) eq "=") { $end = $end + 1; }
+            } elsif (substr($s, $i + 1, 1) eq "=") {
+                $end = $i + 2;
+            }
+        } elsif ($c eq "{" && $c_next == 1) {
+            $kind = "cblock";
+            $end = Strada::Source::skip_c_block($s, $n, $i);
+            $c_next = 0;
+        } elsif ($c eq "<" && substr($s, $i + 1, 1) eq "<") {
+            # a heredoc? <<TAG, <<"TAG", <<'TAG', <<~TAG, << "TAG"
+            my str $rest = substr($s, $i, 80);
+            if (Strada::Source::regex_may_start($pk, $pt) == 1 && $rest =~ /^(<<(~?)(?:([A-Za-z_][A-Za-z0-9_]*)|[ \t]*"([^"\n]*)"|[ \t]*'([^'\n]*)'|\\([A-Za-z_][A-Za-z0-9_]*)))/) {
+                my str $whole = $1;
+                my int $ind = $2 eq "~" ? 1 : 0;
+                my str $tag = "";
+                if (defined($3) && $3 ne "") { $tag = $3; }
+                elsif (defined($6) && $6 ne "") { $tag = $6; }
+                elsif (defined($4) && $4 ne "") { $tag = $4; }
+                elsif (defined($5)) { $tag = $5; }
+                my array @hd = ($tag, $ind);
+                push(@pending, \@hd);
+                $kind = "str";
+                $end = $i + length($whole);
+            } else {
+                $end = $i + 2;
+                if (substr($s, $end, 1) eq "=") { $end = $end + 1; }
+            }
+        } else {
+            # operators of more than one character
+            my str $three = substr($s, $i, 3);
+            my str $two = substr($s, $i, 2);
+            if ($three eq "<=>" || $three eq "**=" || $three eq "||=" || $three eq "&&=" || $three eq "..." || $three eq ">>=") {
+                $end = $i + 3;
+            } elsif ($two eq "=>" || $two eq "->" || $two eq "=~" || $two eq "!~" || $two eq "==" || $two eq "!="
+                || $two eq "<=" || $two eq ">=" || $two eq "&&" || $two eq "||" || $two eq "::" || $two eq "++"
+                || $two eq "--" || $two eq "+=" || $two eq "-=" || $two eq "*=" || $two eq ".=" || $two eq "%="
+                || $two eq "**" || $two eq ".." || $two eq ">>" || $two eq "x=" || $two eq "|=" || $two eq "&="
+                || $two eq "^=") {
+                $end = $i + 2;
+            }
+        }
+        if ($end > $n) { $end = $n; }
+        my str $text = substr($s, $i, $end - $i);
+        my array @tk = ($kind, $text, $line);
+        push(@out, \@tk);
+        if (index($text, "\n") >= 0) {
+            $line = $line + scalar(my @ml = split("\n", $text . "x")) - 1;
+        }
+        if ($kind eq "word" && $text eq "extern") {
+            # extern "C" func name(...) { C code }
+            my str $ahead = substr($s, $end, 12);
+            if ($ahead =~ /^[ \t]*"C"/) { $c_next = 2; }
+        }
+        if ($kind eq "op" && $text eq ";" && $c_next == 2) { $c_next = 0; }
+        if ($kind eq "op" && $text eq "{" && $c_next == 2) {
+            # the body of an extern "C" function: rescan it as C
+            pop(@out);
+            my int $ce = Strada::Source::skip_c_block($s, $n, $i);
+            my str $cb = substr($s, $i, $ce - $i);
+            my array @tcb = ("cblock", $cb, $line);
+            push(@out, \@tcb);
+            $line = $line + scalar(my @cl = split("\n", $cb . "x")) - 1;
+            $end = $ce;
+            $c_next = 0;
+            $kind = "cblock";
+            $text = "}";
+        }
+        $pk = $kind;
+        $pt = $text;
+        $i = $end;
+    }
+    return @out;
+}

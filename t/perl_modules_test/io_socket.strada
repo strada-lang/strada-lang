@@ -48,6 +48,6 @@ func main(int $argc, array @argv) int {
     talk($us, $uc, "unix");
     my scalar $u2 = IO::Socket::UNIX->new($path);
     say("unix single argument: " . (defined($u2) ? ref($u2) : "undef") . " again=" . vis(IO::Socket::UNIX->new(Local => $path, Listen => 1)) . " missing=" . vis(IO::Socket::UNIX->new(Peer => $dir . "/none.sock")));
-    try { IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 9, Proto => "udp"); } catch ($e) { say("udp: " . $e); }
+    try { IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 9, Proto => "sctp"); } catch ($e) { say("proto: " . $e); }
     return 0;
 }

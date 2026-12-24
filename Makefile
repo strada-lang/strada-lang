@@ -576,9 +576,9 @@ test-suite: stradac $(RUNTIME_OBJ)
 # DEV=1 skips the profile-report tools (strada-proftext, strada-profhtml) since
 # they're slow to build and rarely needed during iterative development.
 ifeq ($(DEV),1)
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-fmt tools/strada-lint tools/strada-lsp
 else
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml tools/strada-fmt tools/strada-lint tools/strada-lsp
 endif
 
 tools: $(TOOL_BINS)
@@ -627,6 +627,21 @@ endif
 tools/stradapp: tools/stradapp.strada stradac
 	@echo "Building stradapp (preprocessor)..."
 	@./strada tools/stradapp.strada -o tools/stradapp
+
+# The formatter, linter and language server share lib/Strada/{Source,Format,Lint}.strada
+TOOL_SRC_LIBS = lib/Strada/Source.strada lib/Strada/Format.strada lib/Strada/Lint.strada
+
+tools/strada-fmt: tools/strada-fmt.strada $(TOOL_SRC_LIBS) stradac
+	@echo "Building strada-fmt..."
+	@./strada tools/strada-fmt.strada -o tools/strada-fmt
+
+tools/strada-lint: tools/strada-lint.strada $(TOOL_SRC_LIBS) stradac
+	@echo "Building strada-lint..."
+	@./strada tools/strada-lint.strada -o tools/strada-lint
+
+tools/strada-lsp: tools/strada-lsp.strada $(TOOL_SRC_LIBS) lib/JSON/PS.strada stradac
+	@echo "Building strada-lsp..."
+	@./strada tools/strada-lsp.strada -o tools/strada-lsp
 
 tools/strada-proftext: tools/strada-proftext.strada stradac
 	@echo "Building strada-proftext (profile text report)..."
@@ -988,6 +1003,9 @@ help:
 	@echo "  ./strada               - One-step compiler (strada -> executable)"
 	@echo "  ./stradac              - Strada to C compiler"
 	@echo "  tools/stradadoc        - View Strada documentation"
+	@echo "  tools/strada-fmt       - Format Strada source (white space only)"
+	@echo "  tools/strada-lint      - Find likely mistakes in Strada source"
+	@echo "  tools/strada-lsp       - Language server (diagnostics, definitions, hover, completion)"
 	@echo "  tools/strada-soinfo    - Inspect Strada shared libraries"
 	@echo "  tools/strada-md2man    - Convert Markdown to man pages"
 	@echo "  tools/strada-md2html   - Convert Markdown to HTML"

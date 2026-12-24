@@ -1084,6 +1084,116 @@ else
 fi
 unset STRADA_MODULE_CACHE_DIR
 [ $t35_ok -eq 1 ] && pass "imported function records built on demand" || fail "imported function records built on demand" "$t35_why $(grep -m2 -i 'error' "$WORK/t35.log")"
+
+# --- T36: --deps lists files brought in with #include: by the file itself,
+# by a file it includes, by a module read from source, and by the source of
+# a module linked as an object (through the object's metadata).
+mkdir -p "$WORK/t36/lib" "$WORK/t36/sub" && cd "$WORK/t36"
+export STRADA_MODULE_CACHE_DIR="$WORK/t36cache"
+printf 'func from_common() int { return 7; }\n#include "sub/deep.inc"\n' > common.inc
+printf 'func from_deep() int { return 1; }\n' > sub/deep.inc
+printf 'package Mod;\n#include "mod_part.inc"\nfunc val() int { return Mod::part() + 1; }\n' > lib/Mod.strada
+printf 'func part() int { return 40; }\n' > lib/mod_part.inc
+printf 'use lib "lib";\nuse Mod;\n#include "common.inc"\nfunc main() int { say(Mod::val() + from_common() + from_deep()); return 0; }\n' > main.strada
+t36_ok=1; t36_why=""
+"$STRADA" -O0 --deps main.strada -o m_src >>"$WORK/t36.log" 2>&1 || { t36_ok=0; t36_why="build from source"; }
+[ "$(./m_src 2>&1)" = "49" ] || { t36_ok=0; t36_why="$t36_why; output"; }
+for t36_f in common.inc sub/deep.inc lib/mod_part.inc; do
+    grep -q "/$t36_f" m_src.d || { t36_ok=0; t36_why="$t36_why; $t36_f missing (source)"; }
+done
+"$STRADA" -O0 -M --deps lib/Mod.strada >>"$WORK/t36.log" 2>&1
+grep -q '/lib/mod_part.inc' lib/Mod.d || { t36_ok=0; t36_why="$t36_why; the module's own .d"; }
+"$STRADA" -O0 --deps=obj.d main.strada -o m_obj >>"$WORK/t36.log" 2>&1
+[ "$(./m_obj 2>&1)" = "49" ] || { t36_ok=0; t36_why="$t36_why; output against the object"; }
+grep -q '/lib/mod_part.inc' obj.d || { t36_ok=0; t36_why="$t36_why; mod_part.inc missing (object)"; }
+# an included file that is gone (a library built elsewhere) is left out
+mkdir -p gone && cp lib/Mod.strada gone/Gone.strada && sed -i 's/package Mod;/package Gone;/; s/Mod::part/Gone::part/' gone/Gone.strada && cp lib/mod_part.inc gone/
+"$STRADA" -O0 -M gone/Gone.strada >>"$WORK/t36.log" 2>&1
+rm -f gone/mod_part.inc
+printf 'use lib "gone";\nuse Gone;\nfunc main() int { say(Gone::val()); return 0; }\n' > g.strada
+"$STRADA" -O0 --deps g.strada -o g >>"$WORK/t36.log" 2>&1
+[ "$(./g 2>&1)" = "41" ] && ! grep -q 'mod_part.inc' g.d || { t36_ok=0; t36_why="$t36_why; a missing include is listed"; }
+unset STRADA_MODULE_CACHE_DIR
+[ $t36_ok -eq 1 ] && pass "--deps lists #include'd files (own, nested, a source module's, an object's)" || fail "--deps lists #include'd files" "$t36_why $(grep -m2 -i 'error' "$WORK/t36.log")"
+
+# --- T37: --deps-interfaces. A module the compile knew through its object
+# is listed by the object's interface stamp, which changes only when the
+# module's interface does: under make, a change inside a function body
+# rebuilds that module alone, an interface change rebuilds its users (also
+# the ones that reach it through another module).
+if command -v make >/dev/null 2>&1; then
+    mkdir -p "$WORK/t37" && cd "$WORK/t37"
+    export STRADA_MODULE_CACHE_DIR="$WORK/t37cache"
+    printf 'package A;\n#include "a_part.inc"\nfunc one() int { return 1; }\nfunc two() int { return A::one() + A::part(); }\n' > A.strada
+    printf 'func part() int { return 1; }\n' > a_part.inc
+    printf 'package B;\nuse lib ".";\nuse A;\nfunc three() int { return A::two() + 1; }\n' > B.strada
+    printf 'package C;\nuse lib ".";\nuse B;\nfunc four() int { return B::three() + 1; }\n' > C.strada
+    printf 'package D;\nfunc lonely() int { return 9; }\n' > D.strada
+    printf 'use lib ".";\nuse C;\nuse D;\nfunc main() int { say(C::four() + D::lonely()); return 0; }\n' > main.strada
+    printf 'package X;\nuse lib ".";\nuse Y;\nfunc x1() int { return 1; }\nfunc x2() int { return Y::y1() + 1; }\n' > X.strada
+    printf 'package Y;\nuse lib ".";\nuse X;\nfunc y1() int { return X::x1() + 1; }\n' > Y.strada
+    {
+        # modules may use each other (X and Y do), so the objects are made
+        # in passes until one rebuilds nothing
+        printf 'MODS = A B C D X Y\nOBJS = $(MODS:%%=%%.o)\n'
+        printf 'prog: main.strada objects\n\t%s -O0 main.strada -o prog\n' "$STRADA"
+        printf '.PHONY: objects\nobjects:\n\t@n=0; while [ $$n -lt 8 ]; do : > rebuilt.flag; $(MAKE) -s $(OBJS) || exit 1; [ -s rebuilt.flag ] || break; n=$$((n+1)); done\n'
+        printf '%%.o: %%.strada\n\t@echo "$@" >> build.log; echo x >> rebuilt.flag\n\t%s -O0 -M --deps-interfaces $<\n-include $(MODS:%%=%%.d)\n' "$STRADA"
+    } > Makefile
+    t37_ok=1; t37_why=""
+    # $1 what, $2 the objects that must be rebuilt, $3 the program's output
+    t37_step() {
+        : > build.log
+        make -s >>"$WORK/t37.log" 2>&1 || { t37_ok=0; t37_why="$t37_why; make failed ($1)"; }
+        grep -q 'Circular' "$WORK/t37.log" && { t37_ok=0; t37_why="$t37_why; make reports a circular dependency ($1)"; }
+        t37_got="$(sort -u build.log | tr '\n' ' ' | sed 's/ $//')"
+        [ "$t37_got" = "$2" ] || { t37_ok=0; t37_why="$t37_why; $1: rebuilt [$t37_got], wanted [$2]"; }
+        [ "$(./prog 2>&1)" = "$3" ] || { t37_ok=0; t37_why="$t37_why; $1: output $(./prog 2>&1)"; }
+    }
+    t37_step "first build" "A.o B.o C.o D.o X.o Y.o" "13"
+    t37_step "nothing changed" "" "13"
+    [ -f A.o.ifstamp ] && grep -q 'A.o.ifstamp' B.d && ! grep -q 'a_part.inc' B.d || { t37_ok=0; t37_why="$t37_why; B.d does not use A's stamp"; }
+    sleep 1; sed -i 's/func one() int { return 1; }/func one() int { return 1 + 0; }/' A.strada
+    t37_step "a body changed" "A.o" "13"
+    sleep 1; sed -i 's/return 1; }/return 2; }/' a_part.inc
+    t37_step "a body in an included file changed" "A.o" "14"
+    sleep 1; echo 'func extra(int $n) int { return $n; }' >> A.strada
+    t37_step "a function added" "A.o B.o C.o" "14"
+    sleep 1; sed -i 's/A::two() + 1/A::two() + 2/' B.strada
+    t37_step "a body of the middle module changed" "B.o" "15"
+    sleep 1; sed -i 's/func three() int/func three(int ...@x) int/' B.strada
+    t37_step "a signature changed" "B.o C.o" "15"
+    sleep 1; touch D.strada
+    t37_step "an unrelated module touched" "D.o" "15"
+    t37_step "nothing changed" "" "15"
+    # two modules that use each other
+    sleep 1; sed -i 's/func x1() int { return 1; }/func x1() int { return 1 + 0; }/' X.strada
+    t37_step "a body in a use cycle changed" "X.o" "15"
+    sleep 1; echo 'func x3(str $s) str { return $s; }' >> X.strada
+    t37_step "an interface in a use cycle changed" "X.o Y.o" "15"
+    t37_step "nothing changed" "" "15"
+    # a module compile that knows one module by its object and reads
+    # another from source (it writes that one's interface): the object's
+    # stamp for the first, the source for the second
+    printf 'package F;\nfunc f() int { return 5; }\n' > F.strada
+    printf 'package E;\nuse lib ".";\nuse A;\nuse F;\nfunc e() int { return A::one() + F::f(); }\n' > E.strada
+    timeout 120 "$STRADA" -O0 -M --deps-interfaces E.strada >>"$WORK/t37.log" 2>&1 || { t37_ok=0; t37_why="$t37_why; a compile mixing an object and a source module failed or hung"; }
+    grep -q 'A.o.ifstamp' E.d && grep -q 'F.strada' E.d || { t37_ok=0; t37_why="$t37_why; E.d: $(tr '\n' ' ' < E.d 2>/dev/null)"; }
+    # a module known through an object that has no stamp (built without
+    # the option) is listed by its source
+    printf 'package G;\nfunc g() int { return 6; }\n' > G.strada
+    "$STRADA" -O0 -M G.strada >>"$WORK/t37.log" 2>&1
+    printf 'package H;\nuse lib ".";\nuse G;\nfunc h() int { return G::g(); }\n' > H.strada
+    "$STRADA" -O0 -M --deps-interfaces H.strada >>"$WORK/t37.log" 2>&1
+    grep -q 'G.strada' H.d && ! grep -q 'G.o.ifstamp' H.d || { t37_ok=0; t37_why="$t37_why; H.d names a stamp that does not exist: $(tr '\n' ' ' < H.d 2>/dev/null)"; }
+    # plain --deps still lists sources
+    "$STRADA" -O0 -M --deps=plain.d B.strada >>"$WORK/t37.log" 2>&1
+    grep -q 'A.strada' plain.d && ! grep -q 'ifstamp' plain.d || { t37_ok=0; t37_why="$t37_why; plain --deps changed"; }
+    unset STRADA_MODULE_CACHE_DIR
+    [ $t37_ok -eq 1 ] && pass "--deps-interfaces: body changes rebuild one object, interface changes the users" || fail "--deps-interfaces" "$t37_why"
+else
+    echo "skip - make is not installed (T37)"
+fi
 cd "$WORK/proj"
 
 # --- Summary --------------------------------------------------------------

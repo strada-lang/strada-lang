@@ -1,0 +1,231 @@
+package Strada::Format;
+version "1.0.0";
+
+use Strada::Source;
+
+# Strada::Format - reformats Strada source text. It changes white space
+# only: every token of the program (and every string, comment, heredoc
+# body, POD block and __C__ block, byte for byte) is kept, and the result
+# is checked against the input before it is returned.
+#
+#   my str $new = Strada::Format::format($text);            # 4 spaces
+#   my str $new = Strada::Format::format($text, { "indent" => 2 });
+#   Strada::Format::last_error()      # "" or why the text was returned unchanged
+#
+# What it does:
+#   - indents by nesting: one level per line that leaves a bracket open,
+#     and one more for the later lines of a statement that runs over
+#     several lines
+#   - removes trailing white space, keeps at most two blank lines in a
+#     row, none at the start or end, and ends the file with one newline
+#   - puts one space in  ") {",  "} else {",  "if (" / "while (" / ... and
+#     after a comma
+# It does not join or split lines, reorder anything, or touch the spacing
+# inside a line otherwise (hand-aligned columns stay aligned).
+# Options: "indent" (spaces per level, default 4), "max_blank" (default 2).
+
+our str $last_error = "";
+
+func last_error() str { return $last_error; }
+
+private func is_closer(str $t) int {
+    return ($t eq "}" || $t eq ")" || $t eq "]") ? 1 : 0;
+}
+
+# The code tokens (no ws, nl, comments) of a token list, as "kind text" keys
+private func signature(scalar $tokens) array {
+    my array @sig = ();
+    foreach my $t (@{$tokens}) {
+        my str $k = $t->[0];
+        if ($k eq "ws" || $k eq "nl") { next; }
+        push(@sig, $k . " " . $t->[1]);
+    }
+    return @sig;
+}
+
+func format(str $text, scalar ...@opt) str {
+    $last_error = "";
+    my int $width = 4;
+    my int $max_blank = 2;
+    if (scalar(@opt) > 0 && ref($opt[0]) eq "HASH") {
+        if (exists($opt[0]->{"indent"})) { $width = int($opt[0]->{"indent"}); }
+        if (exists($opt[0]->{"max_blank"})) { $max_blank = int($opt[0]->{"max_blank"}); }
+    }
+    if ($width < 0 || $width > 16) { $width = 4; }
+    my str $src = $text;
+    if (index($src, "\r") >= 0) { $src =~ s/\r\n/\n/g; }
+    my array @tokens = Strada::Source::scan($src);
+    my int $count = scalar(@tokens);
+
+    my array @out = ();        # pieces of the result
+    my array @open = ();       # open brackets: [char, line opened, is statement block]
+    my int $in_stmt = 0;       # a statement is running at this level
+    my int $blank_run = 0;
+    my int $seen_code = 0;
+    my str $stmt_first = "";   # the word a running statement began with
+    my str $pk = "";           # last code token (kind, text)
+    my str $pt = "";
+    my int $i = 0;
+    while ($i < $count) {
+        # a heredoc body is whole lines of its own
+        if ($tokens[$i]->[0] eq "heredoc") {
+            push(@out, $tokens[$i]->[1]);
+            if (substr($tokens[$i]->[1], length($tokens[$i]->[1]) - 1, 1) ne "\n") { push(@out, "\n"); }
+            $blank_run = 0;
+            $i = $i + 1;
+            next;
+        }
+        # one line: tokens up to the next nl
+        my int $j = $i;
+        while ($j < $count && $tokens[$j]->[0] ne "nl") { $j = $j + 1; }
+        # leading white space
+        my int $first = $i;
+        while ($first < $j && $tokens[$first]->[0] eq "ws") { $first = $first + 1; }
+        # trailing white space
+        my int $last = $j - 1;
+        while ($last >= $first && $tokens[$last]->[0] eq "ws") { $last = $last - 1; }
+        if ($first > $last) {
+            # a blank line
+            $blank_run = $blank_run + 1;
+            if ($seen_code == 1 && $blank_run <= $max_blank) { push(@out, "\n"); }
+            $i = $j + 1;
+            next;
+        }
+        $blank_run = 0;
+        $seen_code = 1;
+        my str $fk = $tokens[$first]->[0];
+        my str $ft = $tokens[$first]->[1];
+        my str $lead = "";
+        if ($fk eq "pod" || $fk eq "heredoc") {
+            $lead = "";
+        } else {
+            # brackets this line closes before anything else
+            my int $closers = 0;
+            my int $k = $first;
+            while ($k <= $last) {
+                my str $kk = $tokens[$k]->[0];
+                if ($kk eq "ws") { $k = $k + 1; next; }
+                if ($kk eq "op" && Strada::Format::is_closer($tokens[$k]->[1]) == 1) { $closers = $closers + 1; $k = $k + 1; next; }
+                last;
+            }
+            my int $remain = scalar(@open) - $closers;
+            if ($remain < 0) { $remain = 0; }
+            # one level per line that left a bracket open
+            my int $levels = 0;
+            my int $prev_line = -1;
+            my int $b = 0;
+            while ($b < $remain) {
+                if ($open[$b]->[1] != $prev_line) { $levels = $levels + 1; $prev_line = $open[$b]->[1]; }
+                $b = $b + 1;
+            }
+            my int $stmt_level = ($remain == 0 || $open[$remain - 1]->[2] == 1) ? 1 : 0;
+            if ($in_stmt == 1 && $stmt_level == 1 && $closers == 0 && $fk ne "comment" && !($fk eq "op" && $ft eq "{")) {
+                $levels = $levels + 1;
+            }
+            $lead = " " x ($levels * $width);
+        }
+        push(@out, $lead);
+        # the line's tokens, with the spacing fixes
+        my int $k2 = $first;
+        while ($k2 <= $last) {
+            my str $kind = $tokens[$k2]->[0];
+            my str $tx = $tokens[$k2]->[1];
+            push(@out, $tx);
+            if ($kind eq "ws" || $kind eq "comment") { $k2 = $k2 + 1; next; }
+            # what follows directly
+            my str $nk = $k2 < $last ? $tokens[$k2 + 1]->[0] : "";
+            my str $nt = $k2 < $last ? $tokens[$k2 + 1]->[1] : "";
+            if ($nk ne "" && $nk ne "ws") {
+                my int $space = 0;
+                if ($kind eq "op" && $tx eq ")" && $nk eq "op" && $nt eq "{") { $space = 1; }
+                if ($kind eq "op" && $tx eq "," && !($nk eq "op" && Strada::Format::is_closer($nt) == 1)) { $space = 1; }
+                if ($kind eq "op" && $tx eq "}" && $nk eq "word" && ($nt eq "else" || $nt eq "elsif" || $nt eq "catch" || $nt eq "finally")) { $space = 1; }
+                if ($kind eq "word" && $nk eq "op" && $nt eq "(" && $pt ne "->" && $pt ne "::"
+                    && ($tx eq "if" || $tx eq "elsif" || $tx eq "unless" || $tx eq "while" || $tx eq "until"
+                        || $tx eq "for" || $tx eq "foreach" || $tx eq "catch" || $tx eq "switch")) { $space = 1; }
+                if ($kind eq "word" && $nk eq "op" && $nt eq "{" && $pt ne "->" && $pt ne "::" && $pk ne "var"
+                    && ($tx eq "else" || $tx eq "try" || $tx eq "finally" || $tx eq "do" || $tx eq "map"
+                        || $tx eq "grep" || $tx eq "sort" || $tx eq "BEGIN" || $tx eq "END" || $tx eq "int"
+                        || $tx eq "num" || $tx eq "str" || $tx eq "scalar" || $tx eq "array" || $tx eq "hash"
+                        || $tx eq "void" || $tx eq "dynamic")) { $space = 1; }
+                if ($space == 1) { push(@out, " "); }
+            }
+            # bracket and statement bookkeeping
+            if ($kind eq "op") {
+                if ($tx eq "{" || $tx eq "(" || $tx eq "[") {
+                    my int $block = 0;
+                    if ($tx eq "{") {
+                        # a statement block, or an expression (hash literal, subscript, deref)?
+                        $block = 1;
+                        if ($pk eq "var" || $pk eq "str" || $pk eq "num") { $block = 0; }
+                        if ($pk eq "op" && ($pt eq "=" || $pt eq "(" || $pt eq "," || $pt eq "[" || $pt eq "=>" || $pt eq "->"
+                            || $pt eq "?" || $pt eq ":" || $pt eq "||" || $pt eq "//" || $pt eq "&&" || $pt eq "\\"
+                            || $pt eq "\$" || $pt eq "@" || $pt eq "%" || $pt eq "]" || $pt eq "." || $pt eq "+"
+                            || $pt eq "//=" || $pt eq "||=" || $pt eq "==" || $pt eq "!=")) { $block = 0; }
+                        if ($pk eq "word" && ($pt eq "return" || $pt eq "throw" || $pt eq "push" || $pt eq "die")) { $block = 0; }
+                        if ($pk eq "op" && $pt eq "}" && scalar(@open) > 0 && $open[scalar(@open) - 1]->[2] == 0) { $block = 0; }
+                        # switch: case 2 { ... } / case "x" { ... } / default { ... }
+                        if ($stmt_first eq "case" || $stmt_first eq "default") {
+                            if (scalar(@open) == 0 || $open[scalar(@open) - 1]->[2] == 1) { $block = 1; }
+                        }
+                    }
+                    my array @br = ($tx, $tokens[$k2]->[2], $block);
+                    push(@open, \@br);
+                    if ($block == 1) { $in_stmt = 0; }
+                    elsif (scalar(@open) == 1 || $open[scalar(@open) - 2]->[2] == 1) { $in_stmt = 1; }
+                } elsif (Strada::Format::is_closer($tx) == 1) {
+                    my int $was_block = 0;
+                    if (scalar(@open) > 0) {
+                        $was_block = $open[scalar(@open) - 1]->[2];
+                        pop(@open);
+                    }
+                    if ($was_block == 1) { $in_stmt = 0; }
+                } elsif ($tx eq ";") {
+                    if (scalar(@open) == 0 || $open[scalar(@open) - 1]->[2] == 1) { $in_stmt = 0; }
+                } else {
+                    if (scalar(@open) == 0 || $open[scalar(@open) - 1]->[2] == 1) { $in_stmt = 1; }
+                }
+            } elsif ($kind eq "cblock" || $kind eq "pod") {
+                $in_stmt = 0;
+            } elsif ($kind eq "heredoc") {
+                # the statement that named it has usually ended; leave the state
+            } else {
+                if (scalar(@open) == 0 || $open[scalar(@open) - 1]->[2] == 1) {
+                    if ($in_stmt == 0) { $stmt_first = $kind eq "word" ? $tx : ""; }
+                    $in_stmt = 1;
+                }
+            }
+            if ($kind ne "heredoc") {
+                $pk = $kind;
+                $pt = $tx;
+            }
+            $k2 = $k2 + 1;
+        }
+        # a label line (NAME:) is a statement of its own
+        if ($last - $first == 1 && $tokens[$first]->[0] eq "word" && $tokens[$last]->[0] eq "op" && $tokens[$last]->[1] eq ":") {
+            $in_stmt = 0;
+        }
+        if ($j < $count) { push(@out, "\n"); }
+        $i = $j + 1;
+    }
+    my str $result = join("", @out);
+    # no blank lines at the end, one final newline
+    $result =~ s/\n+$//;
+    if ($result ne "") { $result = $result . "\n"; }
+
+    # the check: same tokens, in the same order
+    my array @after = Strada::Source::scan($result);
+    my array @sa = Strada::Format::signature(\@tokens);
+    my array @sb = Strada::Format::signature(\@after);
+    my int $same = scalar(@sa) == scalar(@sb) ? 1 : 0;
+    my int $q = 0;
+    while ($same == 1 && $q < scalar(@sa)) {
+        if ($sa[$q] ne $sb[$q]) { $same = 0; }
+        $q = $q + 1;
+    }
+    if ($same == 0) {
+        $last_error = "the formatted text does not have the same tokens as the input; nothing was changed";
+        return $text;
+    }
+    return $result;
+}

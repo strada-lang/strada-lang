@@ -1,0 +1,301 @@
+package IO::Select;
+version "1.0.0";
+
+# IO::Select - wait on several sockets or filehandles at once, in the style
+# of Perl's IO::Select.
+#
+#   use IO::Select;
+#   my $sel = IO::Select->new($server, $client);
+#   $sel->add($other);
+#   foreach my $h ($sel->can_read(2.5)) {       # ready within 2.5 seconds
+#       ...
+#   }
+#   $sel->remove($client);
+#
+# A handle may be an IO::Socket object, a runtime socket (core::socket_*),
+# a filehandle (core::open, STDIN), or a file descriptor number. The
+# methods give back the handles you added, in the order they were added.
+#
+#   new(HANDLES)            add(HANDLES)          remove(HANDLES)
+#   exists(HANDLE)          the handle, or undef
+#   handles()               every handle
+#   count()                 how many
+#   can_read([TIMEOUT])     the handles that have input (or a waiting
+#                           connection, or end of input)
+#   can_write([TIMEOUT])    the handles that can take output
+#   has_exception([TIMEOUT])  the handles with an exceptional condition
+#   IO::Select::select(READ, WRITE, EXCEPT [, TIMEOUT])
+#                           READ / WRITE / EXCEPT are IO::Select objects or
+#                           undef; returns three array references, or an
+#                           empty list on a timeout
+#
+# TIMEOUT is in seconds and may be fractional; undef (or none) waits for
+# ever, 0 returns at once.
+#
+# Different from Perl: an IO::Socket object that already holds input it
+# read ahead (after getline) counts as readable at once, where Perl's
+# select looks only at the descriptor; handles are found by their file
+# descriptor, so a handle closed with core::close cannot be removed any
+# more (remove it before closing, as in Perl); bits() and the 4-argument
+# select with bit vectors are not provided; add() of an array reference
+# (Perl's "handle with extra data") is not supported.
+
+private func fd_of(scalar $h) int {
+    if (!defined($h)) {
+        return -1;
+    }
+    my str $r = ref($h);
+    if ($r ne "" && $r ne "SCALAR" && $r ne "ARRAY" && $r ne "HASH" && $r ne "CODE" && $r ne "REF") {
+        # an object: IO::Socket and anything else with fileno()
+        if ($h->can("fileno")) {
+            my scalar $ofd = $h->fileno();
+            return defined($ofd) ? int($ofd) : -1;
+        }
+        return -1;
+    }
+    my str $t = typeof($h);
+    if ($t eq "int") {
+        return int($h);
+    }
+    if ($t eq "filehandle") {
+        return core::fileno($h);
+    }
+    if ($t eq "str") {
+        return "" . $h =~ /^[0-9]+$/ ? int($h) : -1;
+    }
+    # a runtime socket ("socket" compiled; the interpreter has its own name)
+    return core::socket_fd($h);
+}
+
+func new(scalar $class, scalar ...@handles) scalar {
+    my hash %self = ();
+    my array @fds = ();
+    my array @hs = ();
+    $self{"fds"} = \@fds;
+    $self{"hs"} = \@hs;
+    my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    $obj->add(@handles);
+    return $obj;
+}
+
+private func index_of(scalar $self, int $fd) int {
+    my scalar $fds = $self->{"fds"};
+    my int $i = 0;
+    while ($i < scalar(@{$fds})) {
+        if ($fds->[$i] == $fd) {
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    return -1;
+}
+
+# add(HANDLES) - the number of handles added (one already there is replaced)
+func add(scalar $self, scalar ...@handles) int {
+    my int $n = 0;
+    foreach my $h (@handles) {
+        if (ref($h) eq "ARRAY") {
+            die("IO::Select: add() of an array reference is not supported");
+        }
+        my int $fd = IO::Select::fd_of($h);
+        if ($fd < 0) {
+            next;
+        }
+        my int $at = IO::Select::index_of($self, $fd);
+        if ($at >= 0) {
+            $self->{"hs"}->[$at] = $h;
+        } else {
+            push(@{$self->{"fds"}}, $fd);
+            push(@{$self->{"hs"}}, $h);
+        }
+        $n = $n + 1;
+    }
+    return $n;
+}
+
+# remove(HANDLES) - the number of handles removed
+func remove(scalar $self, scalar ...@handles) int {
+    my int $n = 0;
+    foreach my $h (@handles) {
+        my int $fd = IO::Select::fd_of($h);
+        if ($fd < 0) {
+            next;
+        }
+        my int $at = IO::Select::index_of($self, $fd);
+        if ($at >= 0) {
+            splice(@{$self->{"fds"}}, $at, 1);
+            splice(@{$self->{"hs"}}, $at, 1);
+            $n = $n + 1;
+        }
+    }
+    return $n;
+}
+
+func exists(scalar $self, scalar $h) scalar {
+    my int $fd = IO::Select::fd_of($h);
+    if ($fd < 0) {
+        return undef;
+    }
+    my int $at = IO::Select::index_of($self, $fd);
+    if ($at < 0) {
+        return undef;
+    }
+    return $self->{"hs"}->[$at];
+}
+
+func handles(scalar $self) array {
+    my array @all = @{$self->{"hs"}};
+    return @all;
+}
+
+func count(scalar $self) int {
+    return scalar(@{$self->{"hs"}});
+}
+
+private func timeout_ms(scalar $timeout) int {
+    if (!defined($timeout)) {
+        return -1;
+    }
+    if ($timeout <= 0) {
+        return 0;
+    }
+    my int $ms = int($timeout * 1000);
+    if ($ms == 0) {
+        $ms = 1;
+    }
+    return $ms;
+}
+
+# The handles of $self whose descriptor reports one of the poll(2) events
+# in $want (1 input, 4 output, 2 urgent); error and hang-up count for
+# every kind, as select(2) reports them.
+private func ready(scalar $self, int $want, scalar $timeout) array {
+    my array @out = ();
+    my scalar $fds = $self->{"fds"};
+    my scalar $hs = $self->{"hs"};
+    my int $count = scalar(@{$fds});
+    if ($count == 0) {
+        return @out;
+    }
+    # input an IO::Socket object has already read ahead
+    if ($want == 1) {
+        my int $bi = 0;
+        while ($bi < $count) {
+            my scalar $bh = $hs->[$bi];
+            if (ref($bh) ne "" && $bh->can("buffered") && $bh->buffered() > 0) {
+                push(@out, $bh);
+            }
+            $bi = $bi + 1;
+        }
+    }
+    my int $wait = scalar(@out) > 0 ? 0 : IO::Select::timeout_ms($timeout);
+    my array @entries = ();
+    my int $i = 0;
+    while ($i < $count) {
+        my hash %e = ("fd" => $fds->[$i], "events" => $want, "revents" => 0);
+        push(@entries, \%e);
+        $i = $i + 1;
+    }
+    my int $n = core::poll(\@entries, $wait);
+    if ($n <= 0 && scalar(@out) == 0) {
+        return @out;
+    }
+    my array @res = ();
+    $i = 0;
+    while ($i < $count) {
+        my int $rev = int($entries[$i]->{"revents"});
+        my int $hit = 0;
+        if (($rev & $want) != 0 || ($rev & 24) != 0) {
+            $hit = 1;
+        }
+        if ($hit == 0 && $want == 1) {
+            my scalar $bh = $hs->[$i];
+            if (ref($bh) ne "" && $bh->can("buffered") && $bh->buffered() > 0) {
+                $hit = 1;
+            }
+        }
+        if ($hit == 1) {
+            push(@res, $hs->[$i]);
+        }
+        $i = $i + 1;
+    }
+    return @res;
+}
+
+func can_read(scalar $self, scalar ...@t) array {
+    return IO::Select::ready($self, 1, scalar(@t) > 0 ? $t[0] : undef);
+}
+
+func can_write(scalar $self, scalar ...@t) array {
+    return IO::Select::ready($self, 4, scalar(@t) > 0 ? $t[0] : undef);
+}
+
+func has_exception(scalar $self, scalar ...@t) array {
+    return IO::Select::ready($self, 2, scalar(@t) > 0 ? $t[0] : undef);
+}
+
+# IO::Select::select(READ, WRITE, EXCEPT [, TIMEOUT]) - one wait over up
+# to three sets; ([readable], [writable], [exceptional]), or an empty list
+# when nothing is ready in time
+func select(scalar $r, scalar $w, scalar $e, scalar ...@t) array {
+    my scalar $timeout = scalar(@t) > 0 ? $t[0] : undef;
+    my array @sets = ($r, $w, $e);
+    my array @wants = (1, 4, 2);
+    my array @entries = ();
+    my array @owner = ();
+    my array @handle = ();
+    my int $buffered = 0;
+    my int $s = 0;
+    while ($s < 3) {
+        my scalar $set = $sets[$s];
+        if (defined($set)) {
+            my int $i = 0;
+            while ($i < scalar(@{$set->{"fds"}})) {
+                my hash %en = ("fd" => $set->{"fds"}->[$i], "events" => $wants[$s], "revents" => 0);
+                push(@entries, \%en);
+                push(@owner, $s);
+                push(@handle, $set->{"hs"}->[$i]);
+                my scalar $bh = $set->{"hs"}->[$i];
+                if ($s == 0 && ref($bh) ne "" && $bh->can("buffered") && $bh->buffered() > 0) {
+                    $buffered = 1;
+                }
+                $i = $i + 1;
+            }
+        }
+        $s = $s + 1;
+    }
+    my array @none = ();
+    if (scalar(@entries) == 0) {
+        return @none;
+    }
+    my int $n = core::poll(\@entries, $buffered == 1 ? 0 : IO::Select::timeout_ms($timeout));
+    my array @rr = ();
+    my array @ww = ();
+    my array @ee = ();
+    my int $found = 0;
+    my int $k = 0;
+    while ($k < scalar(@entries)) {
+        my int $rev = int($entries[$k]->{"revents"});
+        my int $own = $owner[$k];
+        my int $hit = 0;
+        if (($rev & $wants[$own]) != 0 || ($rev & 24) != 0) {
+            $hit = 1;
+        }
+        my scalar $bh = $handle[$k];
+        if ($hit == 0 && $own == 0 && ref($bh) ne "" && $bh->can("buffered") && $bh->buffered() > 0) {
+            $hit = 1;
+        }
+        if ($hit == 1) {
+            $found = $found + 1;
+            if ($own == 0) { push(@rr, $bh); }
+            elsif ($own == 1) { push(@ww, $bh); }
+            else { push(@ee, $bh); }
+        }
+        $k = $k + 1;
+    }
+    if ($found == 0) {
+        return @none;
+    }
+    my array @result = (\@rr, \@ww, \@ee);
+    return @result;
+}

@@ -14341,7 +14341,8 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         if (VM_IS_PTR(rstv)) {
                             enum VMObjType rt2 = VM_PTR_TYPE(rstv);
                             r_isref = (rt2 == VM_OBJ_ARRAY || rt2 == VM_OBJ_HASH || rt2 == VM_OBJ_CLOSURE ||
-                                       rt2 == VM_OBJ_SREF || rt2 == VM_OBJ_WEAKREF);
+                                       rt2 == VM_OBJ_SREF || rt2 == VM_OBJ_WEAKREF ||
+                                       (rt2 == VM_OBJ_STR && (VM_AS_STR(rstv)->hdr.d_flags & VM_STR_REGEX)));
                         }
                         SP_PUSH(vm_str(r_isref ? "REF" : "SCALAR"));
                         break;
@@ -26002,7 +26003,8 @@ L_resume_frame_ready:;
                 if (VM_IS_PTR(stv)) {
                     enum VMObjType stt = VM_PTR_TYPE(stv);
                     is_refval = (stt == VM_OBJ_ARRAY || stt == VM_OBJ_HASH || stt == VM_OBJ_CLOSURE ||
-                                 stt == VM_OBJ_SREF || stt == VM_OBJ_WEAKREF);
+                                 stt == VM_OBJ_SREF || stt == VM_OBJ_WEAKREF ||
+                                 (stt == VM_OBJ_STR && (VM_AS_STR(stv)->hdr.d_flags & VM_STR_REGEX)));
                 }
                 SP_PUSH(vm_str(is_refval ? "REF" : "SCALAR"));
                 break;

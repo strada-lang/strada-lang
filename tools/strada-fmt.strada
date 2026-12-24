@@ -1,0 +1,103 @@
+# strada-fmt - format Strada source files.
+#
+# Usage: strada-fmt [options] FILE...
+#        strada-fmt [options] -          (read standard input, write standard output)
+#
+# Without -w the formatted text of each FILE goes to standard output.
+# White space is all it changes (see lib/Strada/Format.strada).
+
+use lib "lib";
+use Strada::Format;
+
+func usage() void {
+    say("Usage: strada-fmt [options] FILE...   (or - for standard input)");
+    say("");
+    say("Options:");
+    say("  -w, --write       rewrite the files in place");
+    say("  -c, --check       change nothing; list the files that would change, exit 1 if any");
+    say("  -d, --diff        show what would change (needs the diff command)");
+    say("  -i N, --indent N  spaces per level (default 4)");
+    say("  -h, --help        this text");
+    say("");
+    say("Exit status: 0 done, 1 --check found files to change, 2 an error.");
+}
+
+func main(int $argc, array @argv) int {
+    my int $write = 0;
+    my int $check = 0;
+    my int $diff = 0;
+    my int $indent = 4;
+    my array @files = ();
+    my int $i = 1;
+    while ($i < scalar(@argv)) {
+        my str $a = $argv[$i];
+        if ($a eq "-w" || $a eq "--write") { $write = 1; }
+        elsif ($a eq "-c" || $a eq "--check") { $check = 1; }
+        elsif ($a eq "-d" || $a eq "--diff") { $diff = 1; }
+        elsif ($a eq "-h" || $a eq "--help") { usage(); return 0; }
+        elsif ($a eq "-i" || $a eq "--indent") {
+            $i = $i + 1;
+            if ($i >= scalar(@argv) || $argv[$i] !~ /^[0-9]+$/) { say(STDERR, "strada-fmt: " . $a . " needs a number"); return 2; }
+            $indent = int($argv[$i]);
+        }
+        elsif ($a =~ /^--indent=([0-9]+)$/) { $indent = int($1); }
+        elsif ($a ne "-" && substr($a, 0, 1) eq "-") { say(STDERR, "strada-fmt: unknown option " . $a); return 2; }
+        else { push(@files, $a); }
+        $i = $i + 1;
+    }
+    if (scalar(@files) == 0) { usage(); return 2; }
+    my hash %opt = ("indent" => $indent);
+    my int $status = 0;
+    foreach my $f (@files) {
+        my scalar $text = undef;
+        if ($f eq "-") {
+            my array @lines = <STDIN>;
+            $text = join("\n", @lines);
+            if (scalar(@lines) > 0) { $text = $text . "\n"; }
+        } else {
+            $text = core::slurp($f);
+        }
+        if (!defined($text)) {
+            say(STDERR, "strada-fmt: cannot read " . $f);
+            $status = 2;
+            next;
+        }
+        my str $new = Strada::Format::format($text, \%opt);
+        if (Strada::Format::last_error() ne "") {
+            say(STDERR, "strada-fmt: " . $f . ": " . Strada::Format::last_error());
+            $status = 2;
+            next;
+        }
+        my int $changed = $new ne $text ? 1 : 0;
+        if ($check == 1) {
+            if ($changed == 1) {
+                say($f);
+                if ($status == 0) { $status = 1; }
+            }
+            next;
+        }
+        if ($diff == 1) {
+            if ($changed == 1 && $f ne "-") {
+                my str $tmp = "/tmp/strada-fmt-" . core::getpid() . ".tmp";
+                core::spew($tmp, $new);
+                my array @cmd = ("diff", "-u", "--label", $f, "--label", $f . " (formatted)", $f, $tmp);
+                core::system_argv("diff", \@cmd);
+                core::unlink($tmp);
+            }
+            next;
+        }
+        if ($write == 1 && $f ne "-") {
+            if ($changed == 1) {
+                my str $tmpw = $f . ".fmt." . core::getpid() . ".tmp";
+                if (core::spew($tmpw, $new) != 1 || core::rename($tmpw, $f) != 0) {
+                    core::unlink($tmpw);
+                    say(STDERR, "strada-fmt: cannot write " . $f);
+                    $status = 2;
+                }
+            }
+            next;
+        }
+        print($new);
+    }
+    return $status;
+}

@@ -1,0 +1,245 @@
+# HTTP::Server and WebSocket in one process: the client writes, the server
+# does rounds of its loop (handle_once) until the answer is there.
+use lib "lib";
+use HTTP::Server;
+use WebSocket;
+use IO::Socket::INET;
+use IO::Select;
+
+# Rounds of the server loop until $cli has input (or 200 rounds)
+func pump(scalar $srv, scalar $cli) void {
+    my $sel = IO::Select->new($cli);
+    my int $i = 0;
+    while ($i < 200) {
+        $srv->handle_once(0.01);
+        if (scalar(my @r = $sel->can_read(0)) > 0) { return; }
+        $i = $i + 1;
+    }
+}
+
+# One response from $cli: "CODE|header: v;...|BODY" with the headers named in @show
+func response(scalar $srv, scalar $cli, int $head_only, array @show) str {
+    pump($srv, $cli);
+    my $status = $cli->getline();
+    if (!defined($status)) { return "(closed)"; }
+    $status =~ s/\r\n$//;
+    my hash %h = ();
+    while (1) {
+        my $line = $cli->getline();
+        if (!defined($line)) { last; }
+        $line =~ s/\r\n$//;
+        if ($line eq "") { last; }
+        if ($line =~ /^([^:]+):\s*(.*)$/) { $h{lc($1)} = $2; }
+    }
+    my str $body = "";
+    if ($head_only == 0 && exists($h{"content-length"}) && int($h{"content-length"}) > 0) {
+        $body = $cli->read_bytes(int($h{"content-length"}));
+    }
+    my array @hs = ();
+    foreach my $n (@show) { push(@hs, $n . "=" . (exists($h{$n}) ? $h{$n} : "-")); }
+    my str $code = substr($status, 9, length($status) - 9);
+    $body =~ s/\n/\\n/g;
+    return $code . " | " . join("; ", @hs) . " | " . $body;
+}
+
+func client(scalar $srv) scalar {
+    my $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $srv->port());
+    $c->timeout(3);
+    return $c;
+}
+
+func main() int {
+    my str $dir = "/tmp/strada_http_test_" . core::getpid();
+    core::mkdir($dir, 448);
+    core::spew($dir . "/index.html", "<h1>index</h1>");
+    core::spew($dir . "/a b.txt", "spaced");
+
+    my $srv = HTTP::Server->new(Port => 0, MaxBody => 1000, MaxHeader => 2000);
+    my array @log = ();
+    $srv->get("/", func ($req, $res) { $res->text("root"); });
+    $srv->get("/hello/:name", func ($req, $res) { $res->text("hello " . $req->param("name")); });
+    $srv->get("/files/*rest", func ($req, $res) { $res->text("rest=" . $req->param("rest")); });
+    $srv->get("/q", func ($req, $res) {
+        $res->json("[" . join(",", $req->query("a"), scalar(my @all = $req->query_all("a")), defined($req->query("none")) ? 1 : 0, $req->query("sp")) . "]");
+    });
+    $srv->post("/echo", func ($req, $res) {
+        $res->status(201)->header("X-Len", core::byte_length($req->body()))->add_header("X-Type", $req->header("Content-Type"))->body($req->body());
+    });
+    $srv->post("/form", func ($req, $res) { $res->text($req->form("user") . "/" . $req->form("note")); });
+    $srv->put("/item/:id", func ($req, $res) { $res->status(204); });
+    $srv->del("/item/:id", func ($req, $res) { $res->text("deleted " . $req->param("id")); });
+    $srv->get("/boom", func ($req, $res) { die("kaboom"); });
+    $srv->get("/go", func ($req, $res) { $res->redirect("/hello/there"); });
+    $srv->get("/hdr", func ($req, $res) { $res->header("X-Inject", "a\r\nEvil: 1")->html("<p>h</p>"); });
+    $srv->any("/any", func ($req, $res) { $res->text($req->method() . " " . $req->version()); });
+    $srv->static("/static", $dir);
+
+    my $c = client($srv);
+    my array @none = ();
+    my array @ct = ("content-type", "connection");
+
+    $c->print("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("root: " . response($srv, $c, 0, @ct));
+    $c->print("GET /hello/Ann%20B HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("param: " . response($srv, $c, 0, @none));
+    $c->print("GET /files/a/b/c.txt HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("splat: " . response($srv, $c, 0, @none));
+    $c->print("GET /q?a=1&a=2&sp=x+y%21 HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("query: " . response($srv, $c, 0, ("content-type")));
+    $c->print("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/x-test\r\nContent-Length: 11\r\n\r\nhello world");
+    say("post: " . response($srv, $c, 0, ("x-len", "x-type")));
+    # two requests in one write (pipelined), the second with a chunked body
+    $c->print("GET /hello/one HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\nTrailer: t\r\n\r\n");
+    say("pipe 1: " . response($srv, $c, 0, @none));
+    say("pipe 2: " . response($srv, $c, 0, ("x-len")));
+    $c->print("POST /form HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 22\r\n\r\nuser=ann&note=a%26b+c!");
+    say("form: " . response($srv, $c, 0, @none));
+    $c->print("PUT /item/7 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
+    say("put 204: " . response($srv, $c, 0, ("content-length")));
+    $c->print("DELETE /item/7 HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("delete: " . response($srv, $c, 0, @none));
+    $c->print("HEAD /hello/head HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("head: " . response($srv, $c, 1, ("content-length")));
+    $c->print("PATCH /item/7 HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("405: " . response($srv, $c, 0, ("allow")));
+    $c->print("GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("404: " . response($srv, $c, 0, @none));
+    $c->print("GET /boom HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("500: " . response($srv, $c, 0, @none));
+    $c->print("GET /go HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("redirect: " . response($srv, $c, 0, ("location")));
+    $c->print("GET /hdr HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("header value: " . response($srv, $c, 0, ("x-inject", "evil", "content-type")));
+    $c->print("OPTIONS /any HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("any: " . response($srv, $c, 0, @none));
+    $c->print("GET /static/ HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("static index: " . response($srv, $c, 0, ("content-type")));
+    $c->print("GET /static/a%20b.txt HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("static file: " . response($srv, $c, 0, ("content-type")));
+    $c->print("GET /static/..%2f..%2fetc/passwd HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("static escape: " . response($srv, $c, 0, @none));
+    $c->print("GET /static/missing.txt HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("static missing: " . response($srv, $c, 0, @none));
+    $c->print("GET /any HTTP/1.0\r\n\r\n");
+    say("http/1.0: " . response($srv, $c, 0, ("connection")));
+    pump($srv, $c);
+    say("closed after 1.0: " . (defined($c->getline()) ? 0 : 1));
+    $c->close();
+
+    # requests the server refuses
+    $c = client($srv);
+    $c->print("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5000\r\n\r\n");
+    say("too large: " . response($srv, $c, 0, ("connection")));
+    $c->close();
+    $c = client($srv);
+    $c->print("GET / HTTP/1.1\r\nX-Big: " . ("a" x 3000) . "\r\n\r\n");
+    say("big header: " . response($srv, $c, 0, @none));
+    $c->close();
+    $c = client($srv);
+    $c->print("NOT A REQUEST\r\n\r\n");
+    say("bad line: " . response($srv, $c, 0, @none));
+    $c->close();
+    $c = client($srv);
+    $c->print("GET / HTTP/1.1\r\nBad Header: x\r\n\r\n");
+    say("bad header: " . response($srv, $c, 0, @none));
+    $c->close();
+    $c = client($srv);
+    $c->print("POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n");
+    say("bad chunk: " . response($srv, $c, 0, @none));
+    $c->close();
+    # a request that arrives in pieces
+    $c = client($srv);
+    $c->print("POST /echo HTTP/1.1\r\nHost: x\r\nConte");
+    $srv->handle_once(0.05); $srv->handle_once(0.05);
+    $c->print("nt-Length: 6\r\n\r\nabc");
+    $srv->handle_once(0.05);
+    $c->print("def");
+    say("in pieces: " . response($srv, $c, 0, ("x-len")));
+    $c->close();
+    $srv->handle_once(0.05);
+
+    # custom 404 and error handlers
+    $srv->not_found(func ($req, $res) { $res->status(404)->text("no " . $req->path()); });
+    $srv->on_error(func ($req, $res, $err) { my str $m = "" . $err; $m =~ s/ at .*//s; $res->status(503)->text("failed: " . $m); });
+    $c = client($srv);
+    $c->print("GET /zzz HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("custom 404: " . response($srv, $c, 0, @none));
+    $c->print("GET /boom HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("custom error: " . response($srv, $c, 0, @none));
+    $c->close();
+    $srv->handle_once(0.05);
+
+    # --- WebSocket
+    say("accept key: " . WebSocket::accept_key("dGhlIHNhbXBsZSBub25jZQ=="));
+    my array @events = ();
+    $srv->websocket("/ws/:room", {
+        "open" => func ($ws) { push(@events, "open " . $ws->request()->param("room")); $ws->send("welcome"); },
+        "message" => func ($ws, $data, $binary) {
+            push(@events, "msg " . ($binary == 1 ? "bin " . core::byte_length($data) : "text " . length($data)));
+            if ($binary == 1) { $ws->send_binary($data); } else { $ws->send("echo: " . $data); }
+        },
+        "close" => func ($ws, $code, $reason) { push(@events, "close " . $code . " " . $reason); }
+    });
+    # the client's handshake needs the server to answer: fork-free, so do the
+    # handshake by hand on a raw socket, then wrap it
+    my $raw = client($srv);
+    my str $key = core::base64_encode("0123456789abcdef");
+    $raw->print("GET /ws/lobby HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: " . $key . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    say("upgrade: " . response($srv, $raw, 1, ("upgrade", "sec-websocket-accept")) . " ok=" . (WebSocket::accept_key($key) ne "" ? 1 : 0));
+    my $ws = WebSocket::Connection::new_client($raw);
+    my $m = $ws->recv(2);
+    say("ws 1: " . $m->{"type"} . " " . $m->{"data"});
+    $ws->send("h\x{e9}llo");
+    pump($srv, $raw);
+    $m = $ws->recv(2);
+    say("ws 2: " . $m->{"type"} . " " . $m->{"data"} . " len " . length($m->{"data"}));
+    my str $blob = core::pack("C*", 0, 255, 1, 254) x 20000;
+    $ws->send_binary($blob);
+    my int $rounds = 0;
+    while ($rounds < 50 && scalar(@events) < 3) { $srv->handle_once(0.02); $rounds = $rounds + 1; }
+    $m = $ws->recv(2);
+    say("ws 3: " . $m->{"type"} . " " . core::byte_length($m->{"data"}) . " same " . ($m->{"data"} eq $blob ? 1 : 0));
+    # a message in two fragments with a ping between them
+    $raw->send(core::pack("CC", 1, 128 | 3) . "\0\0\0\0" . "abc");
+    $raw->send(core::pack("CC", 128 | 9, 128 | 2) . "\0\0\0\0" . "pp");
+    $raw->send(core::pack("CC", 128 | 0, 128 | 3) . "\0\0\0\0" . "def");
+    pump($srv, $raw);
+    $m = $ws->recv(2);
+    say("ws 4: " . $m->{"type"} . " " . $m->{"data"});
+    say("open sockets: " . scalar(my @open = $srv->websockets()));
+    $ws->close(1000, "bye");
+    $srv->handle_once(0.05); $srv->handle_once(0.05);
+    say("client closed: " . $ws->is_closed() . " code " . $ws->close_code());
+    say("events: " . join(", ", @events));
+    say("open sockets: " . scalar(my @open2 = $srv->websockets()));
+    # an unmasked frame from a client is a protocol error (1002)
+    my $raw2 = client($srv);
+    $raw2->print("GET /ws/x HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . $key . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    response($srv, $raw2, 1, @none);
+    my $ws2 = WebSocket::Connection::new_client($raw2);
+    $ws2->recv(2);
+    $raw2->send(core::pack("CC", 128 | 1, 2) . "hi");
+    pump($srv, $raw2);
+    $m = $ws2->recv(2);
+    say("unmasked: " . $m->{"type"} . " " . $m->{"code"});
+    $raw2->close();
+    # a plain GET on a websocket route
+    $c = client($srv);
+    $c->print("GET /ws/x HTTP/1.1\r\nHost: x\r\n\r\n");
+    say("no upgrade: " . response($srv, $c, 0, ("upgrade")));
+    $c->close();
+    # frames on their own
+    my str $f = WebSocket::encode_frame(1, "x" x 300, 0);
+    my $pf = WebSocket::parse_frame($f . "extra", 0);
+    say("frame: " . core::byte_length($f) . " fin " . $pf->{"fin"} . " op " . $pf->{"opcode"} . " len " . core::byte_length($pf->{"payload"}) . " used " . $pf->{"used"});
+    say("partial: " . (defined(WebSocket::parse_frame(core::byte_substr($f, 0, 100), 0)) ? 1 : 0));
+    my $mf = WebSocket::parse_frame(WebSocket::encode_frame(2, "masked!", 1), 1);
+    say("masked: " . $mf->{"payload"});
+
+    $srv->close();
+    core::unlink($dir . "/index.html");
+    core::unlink($dir . "/a b.txt");
+    core::rmdir($dir);
+    say("done");
+    return 0;
+}

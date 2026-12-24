@@ -1,0 +1,17 @@
+# EXPECT: REF SCALAR REF Regexp REF SCALAR|match (?^:ab)|SCALAR SCALAR
+# A regex object is a reference in Perl, so a reference to a variable that
+# holds one is a "REF" (ref and Scalar::Util::reftype); it was "SCALAR".
+# Once the variable holds a plain string again it is "SCALAR".
+use lib "lib";
+use Scalar::Util;
+func main() int {
+    my $re = qr/ab/;
+    my $s = "plain";
+    my $ar = [1];
+    my str $a = ref(\$re) . " " . ref(\$s) . " " . ref(\$ar) . " " . ref($re) . " " . Scalar::Util::reftype(\$re) . " " . Scalar::Util::reftype(\$s);
+    my $r = \$re;
+    my str $b = (("xaby" =~ $$r) ? "match" : "no") . " " . ${$r};
+    $re = "now plain";
+    say($a . "|" . $b . "|" . ref($r) . " " . ref(\$re));
+    return 0;
+}

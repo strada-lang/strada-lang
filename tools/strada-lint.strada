@@ -1,0 +1,151 @@
+# strada-lint - find likely mistakes in Strada source files.
+#
+# Usage: strada-lint [options] FILE...
+#
+# Reports the compiler's errors and warnings (strada --check -w) and the
+# checks of lib/Strada/Lint.strada, one per line, as
+#   FILE:LINE:COL: SEVERITY: MESSAGE [RULE]
+# which editors and CI tools read like compiler output.
+
+use lib "lib";
+use Strada::Lint;
+
+func usage() void {
+    say("Usage: strada-lint [options] FILE...");
+    say("");
+    say("Options:");
+    say("  --style            also report style rules (trailing white space, tabs, long lines, sys::)");
+    say("  --max-line N       line length limit for --style (default 120)");
+    say("  --disable A,B      turn rules off");
+    say("  --no-compiler      do not run the compiler's own checks");
+    say("  --strada PATH      the strada command to use for them (default: next to this tool, then PATH)");
+    say("  --list-rules       list the rules and exit");
+    say("  -q, --quiet        print nothing; the exit status tells");
+    say("  -h, --help         this text");
+    say("");
+    say("Suppress a finding with a comment at the end of its line:");
+    say("  # lint: ignore            (any rule)      # lint: ignore empty-catch");
+    say("");
+    say("Exit status: 0 nothing found, 1 findings, 2 a file could not be read.");
+}
+
+func shell_quote(str $s) str {
+    my str $t = $s;
+    $t =~ s/'/'\\''/g;
+    return "'" . $t . "'";
+}
+
+func find_strada() str {
+    my scalar $exe = core::readlink("/proc/self/exe");
+    if (defined($exe) && "" . $exe ne "") {
+        my str $dir = "" . $exe;
+        $dir =~ s/\/[^\/]*$//;
+        my str $in_tree = $dir . "/../strada";
+    if (-f $in_tree) { return $in_tree; }
+        my str $beside = $dir . "/strada";
+    if (-f $beside) { return $beside; }
+    }
+    return "strada";
+}
+
+# The compiler's diagnostics for one file, as findings
+func compiler_findings(str $strada, str $file) array {
+    my array @out = ();
+    my scalar $text = core::qx(shell_quote($strada) . " --check -w " . shell_quote($file) . " 2>&1");
+    if (!defined($text)) {
+        return @out;
+    }
+    my hash %seen = ();
+    foreach my $line (split("\n", "" . $text)) {
+        my int $ln = 0;
+        my int $col = 1;
+        my str $sev = "";
+        my str $msg = "";
+        if ($line =~ /^(.+?):([0-9]+):([0-9]+): (error|warning): (.*)$/) {
+            if ($1 ne $file) { next; }
+            $ln = int($2); $col = int($3); $sev = $4; $msg = $5;
+        } elsif ($line =~ /^(.+?):([0-9]+): (error|warning): (.*)$/) {
+            if ($1 ne $file) { next; }
+            $ln = int($2); $sev = $3; $msg = $4;
+        } elsif ($line =~ /^(.+?):([0-9]+):([0-9]+): (.*)$/) {
+            # lexer and parser errors carry no "error:" word
+            if ($1 ne $file) { next; }
+            $ln = int($2); $col = int($3); $sev = "error"; $msg = $4;
+        } elsif ($line =~ /^(.+?):([0-9]+): (.*)$/) {
+            if ($1 ne $file) { next; }
+            $ln = int($2); $sev = "error"; $msg = $3;
+        } else {
+            next;
+        }
+        my str $key = $ln . ":" . $col . ":" . $msg;
+        if (exists($seen{$key})) { next; }
+        $seen{$key} = 1;
+        my hash %f = ("line" => $ln, "col" => $col, "severity" => $sev, "rule" => "compiler", "message" => $msg);
+        push(@out, \%f);
+    }
+    return @out;
+}
+
+func main(int $argc, array @argv) int {
+    my hash %opt = ("style" => 0, "max_line" => 120);
+    my array @disable = ();
+    my int $compiler = 1;
+    my int $quiet = 0;
+    my str $strada = "";
+    my array @files = ();
+    my int $i = 1;
+    while ($i < scalar(@argv)) {
+        my str $a = $argv[$i];
+        if ($a eq "--style") { $opt{"style"} = 1; }
+        elsif ($a eq "--no-compiler") { $compiler = 0; }
+        elsif ($a eq "-q" || $a eq "--quiet") { $quiet = 1; }
+        elsif ($a eq "-h" || $a eq "--help") { usage(); return 0; }
+        elsif ($a eq "--list-rules") {
+            foreach my $r (Strada::Lint::rules()) {
+                say(sprintf("%-24s %-8s %s", $r->[0], $r->[1], $r->[2]));
+            }
+            say(sprintf("%-24s %-8s %s", "compiler", "error", "what strada --check -w reports (errors and warnings)"));
+            return 0;
+        }
+        elsif ($a eq "--max-line" || $a eq "--disable" || $a eq "--strada") {
+            $i = $i + 1;
+            if ($i >= scalar(@argv)) { say(STDERR, "strada-lint: " . $a . " needs a value"); return 2; }
+            if ($a eq "--max-line") { $opt{"max_line"} = int($argv[$i]); }
+            elsif ($a eq "--strada") { $strada = $argv[$i]; }
+            else { foreach my $d (split(",", $argv[$i])) { push(@disable, $d); } }
+        }
+        elsif ($a =~ /^--disable=(.*)$/) { foreach my $d (split(",", $1)) { push(@disable, $d); } }
+        elsif ($a =~ /^--max-line=([0-9]+)$/) { $opt{"max_line"} = int($1); }
+        elsif (substr($a, 0, 1) eq "-") { say(STDERR, "strada-lint: unknown option " . $a); return 2; }
+        else { push(@files, $a); }
+        $i = $i + 1;
+    }
+    if (scalar(@files) == 0) { usage(); return 2; }
+    $opt{"disable"} = \@disable;
+    my int $no_compiler_rule = 0;
+    foreach my $d (@disable) { if ($d eq "compiler") { $no_compiler_rule = 1; } }
+    if ($strada eq "") { $strada = find_strada(); }
+    my int $status = 0;
+    my int $total = 0;
+    foreach my $f (@files) {
+        my scalar $text = core::slurp($f);
+        if (!defined($text) || !(-f $f)) {
+            say(STDERR, "strada-lint: cannot read " . $f);
+            $status = 2;
+            next;
+        }
+        my array @found = Strada::Lint::check($text, \%opt);
+        if ($compiler == 1 && $no_compiler_rule == 0) {
+            foreach my $cf (compiler_findings($strada, $f)) { push(@found, $cf); }
+            @found = sort { $a->{"line"} <=> $b->{"line"} || $a->{"col"} <=> $b->{"col"} } @found;
+        }
+        foreach my $x (@found) {
+            $total = $total + 1;
+            if ($quiet == 0) {
+                say($f . ":" . $x->{"line"} . ":" . $x->{"col"} . ": " . $x->{"severity"} . ": " . $x->{"message"} . " [" . $x->{"rule"} . "]");
+            }
+        }
+    }
+    if ($total > 0 && $status == 0) { $status = 1; }
+    return $status;
+}

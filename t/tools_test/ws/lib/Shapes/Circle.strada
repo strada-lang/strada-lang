@@ -1,0 +1,7 @@
+package Shapes::Circle;
+has ro num $radius (required);
+
+func new(scalar $class, num $r) scalar {
+    my %s = (radius => $r);
+    return bless(\%s, "Shapes::Circle");
+}

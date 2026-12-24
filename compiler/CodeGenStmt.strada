@@ -8187,6 +8187,25 @@ func gen_export_body(scalar $cg, scalar $program) void {
         }
     }
 
+    # `inc:PATH`: the files this unit's source #include'd, so whoever uses
+    # the unit can list them as dependencies (strada --deps)
+    my scalar $inc_arr = $program->{"inc_own"};
+    if (length($if_target) > 0) { $inc_arr = $if_rec->{"incs"}; }
+    if (defined($inc_arr)) {
+        my hash %inc_seen = ();
+        my int $ici = 0;
+        my int $ici_count = size($inc_arr);
+        while ($ici < $ici_count) {
+            my str $inc_name = $inc_arr->[$ici];
+            my scalar $inc_hit = $inc_seen{$inc_name};
+            if ($inc_hit == 0) {
+                $inc_seen{$inc_name} = 1;
+                emit($cg, "inc:" . c_str_escape($inc_name) . "\\n");
+            }
+            $ici = $ici + 1;
+        }
+    }
+
     # Emit inherit declarations for consumers importing compiled artifacts
     my scalar $meta_inhs = $program->{"inherits"};
     my int $meta_inh_n = $program->{"inherit_count"} + 0;
