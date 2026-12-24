@@ -495,6 +495,23 @@ that must propagate an external C library dependency to consumers.
 Built-in namespaces such as `core::`, `math::`, `async::`, `thread::`, and
 `c::` do not need `use`.
 
+
+Function attributes and the import hook:
+
+```strada
+func home(scalar $self) str :Index :Path('home/(\d+)') { ... }   # after the signature
+# before main: PKG->MODIFY_CODE_ATTRIBUTES("home", \&PKG::home, "Index", "Path('home/(\d+)')")
+# (inherited; returns the attributes it does not know = fatal error; no handler = fatal error)
+
+package Framework;
+func import(str $pkg, hash %opts) void { inherit($pkg, "Framework::Base"); }
+package Page;
+use Framework (redirect => 1);      # calls Framework::import("Page", redirect => 1) here
+```
+
+`use Mod;` passes the package alone, `use Mod ();` calls nothing. `\&f`
+applies `f`'s default parameter values.
+
 ## Object-oriented Strada
 
 Prefer declarative OOP for ordinary domain objects. `has` creates attributes and

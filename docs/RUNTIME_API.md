@@ -253,6 +253,22 @@ int strada_is_ref(StradaValue *sv);
 const char* strada_reftype(StradaValue *sv);
 ```
 
+## Deferred Function Attributes
+
+```c
+void strada_attr_defer(void (*apply)(void));
+void strada_attr_run_pending(void);
+```
+
+A module object (`-M`), or a library that links objects, does not apply its
+function attributes and `use` import calls from its constructor: another
+object's data may not be initialized yet. It hands one function to
+`strada_attr_defer`. `strada_attr_run_pending` runs the handed-in functions
+in order and empties the list. Generated code calls it at the start of
+`main()`, and `import_lib`, `core::dl_open` and `strada_dlopen` call it
+after a load. A C host that loads such a Strada library with its own
+`dlopen` calls `strada_attr_run_pending()` afterwards.
+
 ## Closure Operations
 
 Closures are anonymous functions that can capture variables from their enclosing scope.

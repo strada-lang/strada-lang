@@ -475,6 +475,30 @@ StradaValue* Math_Utils_add(StradaValue* a, StradaValue* b) { ... }
 
 `use Math::Utils qw(add multiply);` is accepted and the names are recorded as the module's import list, but no unqualified aliases are generated: call module functions by their qualified name (`Math::Utils::add(1, 2)`).
 
+### Import Calls and Function Attributes
+
+Both are front-end rewrites into `BEGIN` blocks, so the VM and the code
+generator see ordinary code:
+
+- `use Mod LIST;`, when `Mod` defines `import`, adds a block that calls
+  `Mod::import("PACKAGE", LIST)` at the `use` line (`use_import_block` in
+  Parser.strada).
+- `func f(...) :A :B(x) { }`: the lexer makes one `ATTR` token for
+  `:NAME(text)` when `{` or another attribute follows; `parse_func_attrs`
+  stores the texts and `attr_begin_block` adds, right after the function, a
+  block that calls `PKG->MODIFY_CODE_ATTRIBUTES(...)` and dies on what it
+  returns.
+
+A unit without `main()` that is a module object, or links objects, does not
+run these blocks from its constructor (constructors run in link order). It
+emits `__strada_attr_apply`, registers it with `strada_attr_defer` and
+marks its metadata `attrd:1`; the program runs the pending functions at the
+start of `main()` (`attr_defer_mode` in CodeGenStmt.strada).
+
+`--static-lib` passes `--archive-unit` to stradac: the unit then refers to
+one function of every module object it links, so the linker keeps archive
+members that are reached only through `use`.
+
 ## `__C__` Blocks
 
 C code can be embedded directly using `__C__` blocks:

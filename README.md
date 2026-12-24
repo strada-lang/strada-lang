@@ -31,6 +31,7 @@ EOF
 - **Native compilation** - compiles to C, then to native executables
 - **Object-oriented** - blessed references, multiple inheritance, destructors
 - **Closures** - anonymous functions with captured variables
+- **Function attributes and import hooks** - `func home($self) :Index { }` handled by the class's `MODIFY_CODE_ATTRIBUTES`; `use Mod LIST;` calls `Mod::import` with the using package
 - **Multithreading** - threads, mutexes, condition variables
 - **FFI** - call C libraries directly
 - **Regular expressions** - inline `/pattern/` syntax

@@ -695,6 +695,52 @@ func main() int {
 
 Standard array operations work on `@_`: `shift(@_)`, `pop(@_)`, `size(@_)`, `$_[N]`.
 
+### 7.1b Function Attributes
+
+```strada
+package Web::Attrs;
+our hash %flags;
+
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    my array @unknown = ();
+    foreach my $a (@attrs) {
+        if ($a eq "Index" || $a =` /^Path\(/) { $flags{$pack . "::" . $name} = $a; }
+        else { push(@unknown, $a); }
+    }
+    return @unknown;              # anything returned is an error
+}
+
+package Shop;
+extends Web::Attrs;
+
+func home(scalar $self) str :Index { return "home"; }
+func item(scalar $self) :Path('item/(\d+)') :Index { return "item"; }
+```
+
+An attribute is `:Name` or `:Name(ARGUMENT)`, written after the parameter
+list and return type and before the body (after the name, for a function
+without a parameter list). Several may follow each other. Before `main`
+runs, in source order, each attributed function's package is asked through
+`PACKAGE->MODIFY_CODE_ATTRIBUTES(NAME, CODEREF, ATTRIBUTES...)`, a method
+found by inheritance (called as a function in package `main`). Each
+attribute arrives as the text that was written. The list the handler
+returns is the attributes it does not know: any such attribute, or a
+package without a handler, stops the program before `main` with "Invalid
+CODE attribute(s): ..." naming the function.
+
+- `ARGUMENT` is raw text on one line, directly after the name (no space),
+  with balanced parentheses.
+- Attributes work in programs, shared libraries, static libraries and
+  module objects (`-M`), compiled and in strada-interp.
+- Differences from Perl: the handler also gets the function's name; the
+  attributes go after the signature (Perl's position, before the
+  parameters, is a parse error); there are no built-in attributes and none
+  on variables or anonymous functions.
+- A program without attributes compiles to exactly the C it did before.
+
+`\&f` is a reference to `f`; a call through it with fewer arguments
+applies `f`'s default parameter values and drops extra arguments.
+
 ### 7.2 Parameters
 
 **Required parameters:**
@@ -1540,6 +1586,32 @@ use lib "lib";                       # Add a module search path
 
 An import list (`use Module qw(...)`) is accepted, but it does not create unqualified names; call module functions by qualified name.
 
+### 15.2a The `import` Hook
+
+`use Mod LIST;` calls `Mod::import(PACKAGE, LIST)` when the module defines
+`import`. PACKAGE is the package the `use` line is in, so a module can act
+on whoever uses it:
+
+```strada
+package Framework;
+func import(str $pkg, hash %options) void {
+    inherit($pkg, "Framework::Base");      # every user becomes a subclass
+}
+
+package Page;
+use Framework (redirect => 1, mapping => { admin => "Admin::Page" });
+```
+
+- The call is made where the `use` line is written, in order with the
+  `BEGIN` blocks and function attributes of the file, once for every `use`.
+  It runs in programs, shared libraries and module objects, compiled and in
+  strada-interp.
+- `use Mod (LIST);` passes any expressions, `use Mod qw(a b);` the words,
+  `use Mod;` the package alone, and `use Mod ();` calls nothing.
+- Together with function attributes this lets a framework be used with one
+  line: its `import` makes the using package a subclass, and the subclass
+  inherits the framework's `MODIFY_CODE_ATTRIBUTES`.
+
 ### 15.3 Module Files
 
 Module `Foo::Bar` is in file `lib/Foo/Bar.strada`.
@@ -2377,7 +2449,7 @@ expr            := assignment | ternary | logical | comparison | arithmetic
 | `-t`, `--timing` | Show compilation phase timing (`stradac` only; the `strada` driver rejects it) |
 | `--shared` | Compile as shared library (.so) |
 | `--static` | Compile as fully static binary |
-| `--static-lib` | Compile as static library archive (.a) |
+| `--static-lib` | Compile as static library archive (.a). Prebuilt module objects it links are all kept in a program that links the archive |
 | `--object` | Compile to object file (.o) only |
 | `-v`, `--verbose` | Verbose output |
 

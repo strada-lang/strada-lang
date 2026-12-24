@@ -113,7 +113,7 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
   Compile as a fully static binary with no dynamic library dependencies. Produces portable executables.
 
 - **--static-lib**
-  Compile as a static library archive (.a) that includes the Strada runtime. Use `import_archive` to link against it.
+  Compile as a static library archive (.a) that includes the Strada runtime. Use `import_archive` to link against it. Prebuilt module objects the library links are bundled, and all of them are kept in a program that links the archive, also the ones reached only through `use` (a plugin that registers itself, a class with attributed functions).
 
 - **--tcc**
   Compile the generated program with **tcc** (the Tiny C Compiler) instead of gcc and link the object with the C compiler. Much faster compilation (especially on large programs), at the cost of unoptimized output — good for fast edit/run iteration. Full runtime features are preserved. Requires `tcc` in `PATH`.

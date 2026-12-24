@@ -63,6 +63,9 @@ The compiler is self-hosting - it is written in Strada itself.
 - **--check**
   Syntax/semantic check only: no C output is written and *output.c* may be omitted. All errors found are reported. Exit status 0 if clean.
 
+- **--archive-unit**
+  The unit will be the main member of a static archive: it refers to one function of every module object it links, so the linker keeps those archive members. The driver passes it for `--static-lib`.
+
 - **--split-dir** *DIR*
   Write the C as `DIR/shard_00.c` .. `DIR/shard_24.c` (empty shards are not written; `DIR/shards.txt` lists the files) instead of one file; the output file gets only the link markers. Functions of packages other than main are bucketed by package. Ignored for programs that `import_lib` a library and for `-M`. The driver uses it for `--shared` libraries of 128 KB or more and for `--split-main`.
 

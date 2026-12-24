@@ -386,6 +386,12 @@ gcc -shared -fPIC -rdynamic -o libmylib.so mylib.c \
     runtime/strada_runtime.c -Iruntime -ldl -lm
 ```
 
+A library that uses function attributes, or `use` lines that call an
+`import` function, and was built over module objects applies them after it
+is loaded: `import_lib` and `core::dl_open` do that themselves. A C program
+that loads it with `dlopen` calls `strada_attr_run_pending()` once the load
+has returned.
+
 ### A hand-written wrapper in a `__C__` block
 
 `extern func` covers `int`, `num`, `str` and `StradaValue*`. When the C side
