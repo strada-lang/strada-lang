@@ -2553,7 +2553,43 @@ changed only for the last four items.
   fragments, ping / pong, close codes, a server-side connection object that
   `HTTP::Server::websocket` routes use, and `WebSocket::Client::connect`.
   SHA-1 is written in Strada there (Digest::SHA is a `__C__` module), so
-  the module works under strada-interp without tcc. No TLS, no extensions.
+  the module works under strada-interp without tcc. No extensions. (TLS:
+  next item.)
+- **HTTPS and Cannoli for `HTTP::Server` (2026-12-24, the user's
+  request)**. Library only. (1) `HTTP::Server::cannoli_dispatch($c)`: the
+  server's routes answer a request Cannoli hands to a handler library.
+  The route lookup and handler call moved out of the socket code into
+  `resolve` (returns `[kind, response, route]`), which the socket loop and
+  the adapter share. The adapter builds the request from `$c` (the path is
+  `path_info()` under a mount, else `path()`; Cannoli has decoded it, so
+  the request is flagged `decoded` and its segments are not decoded
+  again), copies status, headers and body onto `$c` (`to_cannoli`; a
+  repeated header such as Set-Cookie is stored as a list in
+  `response_headers()`, which Cannoli accepts) and returns `$c->done()`,
+  or `""` when nothing matches and there is no `not_found` handler. A
+  websocket route calls `$c->ws_accept` and then loops on `$c->ws_recv` in
+  that worker; the handlers get an `HTTP::Server::CannoliWS` object.
+  `HTTP::Server->new(Listen => 0)` opens no socket. Checked against a
+  stand-in for `$c` (`t/perl_modules_test/http_server_cannoli`, compiled
+  and VM; also a leak test) and by hand against the real Cannoli binary
+  over HTTP and HTTPS (routes, POST, two Set-Cookie headers, HEAD, 404,
+  405, 500, ws and wss); Cannoli's tree was not changed. (2)
+  `HTTP::Server::TLS` (lib/HTTP/Server/TLS.strada):
+  `new(Cert => FILE, Key => FILE, ...)` returns an HTTP::Server whose
+  listener and connections are TLS objects over lib/ssl.strada's
+  non-blocking calls. HTTP::Server takes any listener through `Listener =>
+  OBJ` (fileno / accept / sockport / close) and, for TLS, reads with
+  `read_ready`, which returns "" while the handshake or a record is
+  incomplete, so one slow client does not stop the loop; a connection's
+  `buffered()` tells IO::Select about data OpenSSL already holds.
+  HTTP::Server itself still loads no OpenSSL. (3) `IO::Socket::SSL`
+  (lib/IO/Socket/SSL.strada), a client-only subset of Perl's module, and
+  `WebSocket::Client::connect_over(SOCKET, HOST, PATH)` for wss://
+  (`connect("wss://...")` dies with a message that names it). Test:
+  `t/http_tls_test/run.sh` (compiled only; a forked IO::Socket::SSL
+  client, then curl, with a certificate the openssl command makes; skips
+  without OpenSSL). Not done: client certificates, SNI, HTTP/2 (Cannoli
+  has them).
   Tests: `t/perl_modules_test/http_server` (one process, 48 lines of
   results) and `websocket_client` (client against a forked server).
 - **`XML`** (lib/XML.strada, nodes are `XML::Node`): a well-formedness

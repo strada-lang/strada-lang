@@ -37,8 +37,13 @@ use IO::Socket::INET;
 # Functions: accept_key(KEY), is_upgrade(\%headers), handshake_response(\%headers),
 # encode_frame(OPCODE, PAYLOAD, MASKED), parse_frame(BUFFER, NEED_MASK).
 #
-# Not provided: wss:// (TLS), extensions (permessage-deflate) and
-# subprotocol negotiation.
+# wss:// : a server's websocket routes work over TLS when the server is an
+# HTTP::Server::TLS; a client connects with IO::Socket::SSL and
+# WebSocket::Client::connect_over(SOCKET, HOST, PATH). This module itself
+# does not load OpenSSL.
+#
+# Not provided: extensions (permessage-deflate) and subprotocol
+# negotiation.
 
 our int $max_message = 16777216;
 
@@ -567,9 +572,17 @@ func recv(scalar $self, scalar ...@t) scalar {
 package WebSocket::Client;
 
 # connect(URL [, SECONDS]) - a connection to ws://HOST[:PORT]/PATH; dies
-# when the server cannot be reached or does not accept the upgrade
+# when the server cannot be reached or does not accept the upgrade.
+# For wss:// make the TLS connection yourself and hand it over:
+#   use IO::Socket::SSL;
+#   my $s = IO::Socket::SSL->new(PeerAddr => $host, PeerPort => 443);
+#   my $ws = WebSocket::Client::connect_over($s, $host, "/chat");
+# (this module does not load OpenSSL; connect() says so for a wss:// URL).
 func connect(str $url, scalar ...@t) scalar {
     my scalar $timeout = scalar(@t) > 0 ? $t[0] : 10;
+    if ($url =~ /^wss:/) {
+        die("WebSocket::Client: for wss:// connect with IO::Socket::SSL and call WebSocket::Client::connect_over(SOCKET, HOST, PATH)");
+    }
     if ($url !~ /^ws:\/\/([^\/:?#]+)(?::([0-9]+))?([\/?][^#]*)?$/) {
         die("WebSocket::Client: bad URL '" . $url . "' (ws://HOST[:PORT]/PATH)");
     }
@@ -583,8 +596,20 @@ func connect(str $url, scalar ...@t) scalar {
     if (!defined($sock)) {
         die("WebSocket::Client: " . IO::Socket::errstr());
     }
+    return WebSocket::Client::connect_over($sock, $host . ":" . $port, $path);
+}
+
+# connect_over(SOCKET, HOST, PATH) - the WebSocket handshake on a
+# connection that is already open: an IO::Socket, an IO::Socket::SSL, or
+# any object with print / getline / read_some / send / timeout / opened /
+# close. HOST is the Host header. Dies (and closes SOCKET) when the server
+# does not accept the upgrade.
+func connect_over(scalar $sock, str $host, str $path) scalar {
+    if ($path eq "") {
+        $path = "/";
+    }
     my str $key = core::base64_encode(core::random_bytes(16));
-    $sock->print("GET " . $path . " HTTP/1.1\r\nHost: " . $host . ":" . $port
+    $sock->print("GET " . $path . " HTTP/1.1\r\nHost: " . $host
         . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . $key
         . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
     my scalar $status = $sock->getline();

@@ -259,6 +259,7 @@ TESTS=(
     "test_perl_staple_modules"
     "test_regex_objects"
     "test_net_markup_modules"
+    "test_http_server_cannoli"
     "test_operand_hold_throw"
     "test_hash_copy_substr_temp_extra_args"
     "test_mem_simplify"

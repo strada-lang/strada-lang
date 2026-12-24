@@ -4380,3 +4380,25 @@ format and the measurements. Code map:
   `default` forcing a block. `Strada::Lint::check` walks the code tokens
   once with a stack of open brackets that carries the "dead after return"
   state and the literal keys seen.
+
+## HTTP::Server: one route table, three front ends (2026-12-24)
+
+`resolve($self, $req)` in lib/HTTP/Server.strada finds and runs what
+answers a request and returns `[kind, response, route]` (1 a response, 2 a
+websocket route, 0 nothing matched and no `not_found` handler). Three
+callers:
+
+- the plain socket loop (`dispatch`), which writes the response or
+  upgrades the connection;
+- the same loop over a TLS listener (`HTTP::Server::TLS`): the server
+  holds any listener object with `fileno` / `accept` / `sockport` /
+  `close`; a TLS connection is read with `read_ready(MAX)` (undef closed,
+  "" nothing yet, else data), which drives `ssl::handshake_step` first and
+  then drains `ssl::try_read`; its `buffered()` makes IO::Select report
+  data that OpenSSL holds and the descriptor no longer shows;
+- `cannoli_dispatch($c)`, which builds the request from Cannoli's object
+  and writes the response onto it (`to_cannoli`). The request carries
+  `decoded` 1 there: Cannoli's path is already percent-decoded, and
+  `path_parts` must not decode it again.
+
+A new way to serve the routes should call `resolve` and nothing below it.

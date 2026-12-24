@@ -12,7 +12,8 @@
 # getopt, basename, spec_cwd and path_copy programs were translated to Perl
 # and their output matched Perl 5.38's modules when the expected files were
 # written. So did base64, time_local, time_piece, ansicolor, wrap, dumper,
-# encode, storable and io_socket (2026-12-23), io_socket_read (12-24); storable also compares the
+# encode, storable and io_socket (2026-12-23), io_socket_read (12-24);
+# http_server_cannoli has no Perl twin (its stand-in object mimics Cannoli); storable also compares the
 # bytes it writes with Perl's nfreeze, and reads images Perl wrote.
 # temp.strada also checks what UNLINK/CLEANUP/the object form
 # leave behind after the program exits.

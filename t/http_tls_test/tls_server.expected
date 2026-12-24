@@ -1,0 +1,20 @@
+missing certificate: died
+a key in place of the certificate: died
+server: HTTP::Server port ok
+tls: TLS 1.2 or 1.3, cipher named
+get: HTTP/1.1 200 OK | hello world https secure=1 peer=127.0.0.1
+same connection: HTTP/1.1 200 OK | 5
+large request: HTTP/1.1 200 OK | 320000
+large response: 300018 same
+not found: HTTP/1.1 404 Not Found | Not Found
+
+read into a buffer: 5 [hello] rest [ again https secure=1 peer=127]
+verified connection to a self-signed server: refused
+next to stalled clients: HTTP/1.1 200 OK | hello two https secure=1 peer=127.0.0.1
+plain HTTP on the TLS port: no answer
+wss: text HELLO OVER TLS scheme=https
+wss binary: text binary of 90000 bytes
+wss close: close 1000 done
+connect(wss://): points to connect_over
+quit: HTTP/1.1 200 OK | stopping
+server stopped

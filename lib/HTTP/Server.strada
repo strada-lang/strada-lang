@@ -29,7 +29,35 @@ use WebSocket;
 #   MaxBody         largest request body in bytes (default 8 MiB; larger: 413)
 #   MaxHeader       largest request head in bytes (default 64 KiB; larger: 431)
 #   IdleTimeout     seconds a connection may stay silent (default 30)
+#   Listen => 0     open no socket at all: the object is a route table
+#                   for cannoli_dispatch (below)
+#   WSOrigins       under Cannoli: the origins a websocket route accepts
+#                   ("" same origin only, the default; "*" any; or a
+#                   comma-separated list)
 #   new() dies when the address cannot be bound.
+#
+# HTTPS: HTTP::Server::TLS->new(Cert => FILE, Key => FILE, ...) makes the
+# same server on a TLS listener (a separate module, so that this one does
+# not need OpenSSL). Routes, handlers and websocket routes (wss://) are
+# the same; $req->scheme() is "https".
+#
+# Under Cannoli: the same routes answer requests that Cannoli dispatches
+# to a handler library, over HTTP or HTTPS:
+#   my $app = HTTP::Server->new(Listen => 0);
+#   $app->get("/user/:id", func ($req, $res) { $res->text("id " . $req->param("id")); });
+#   func cannoli_dispatch(scalar $c) str { return $app->cannoli_dispatch($c); }
+# cannoli_dispatch returns "" when nothing matches (no route, no static
+# file, no not_found handler), so Cannoli goes on to its next library or
+# its own 404; otherwise the response is put on $c and $c->done() is
+# returned. The path is Cannoli's path_info() under a mount, else path().
+# $req->scheme() / is_secure() are Cannoli's (TLS is Cannoli's business),
+# $req->peer_host() is its remote_addr(), peer_port() is undef, and
+# $req->cannoli() is $c itself (sessions, uploads, templates). A websocket
+# route is accepted with $c->ws_accept and then holds that worker until
+# the connection closes: the handlers get an object with send /
+# send_binary / ping / close / request / is_closed, and websockets() does
+# not list it. Size limits, keep-alive, compression and timeouts are
+# Cannoli's.
 #
 # Routes: get / post / put / patch / del / head / options (PATTERN, HANDLER),
 # any(PATTERN, HANDLER) for every method, route(METHOD, PATTERN, HANDLER).
@@ -52,6 +80,7 @@ use WebSocket;
 #             headers()           hash of lower-case names
 #             body()              the request body (bytes)
 #             peer_host() peer_port()
+#             scheme()            "http" or "https"; is_secure() 1 or 0
 #   RESPONSE (the setters return the response, so they chain):
 #             status(CODE)        default 200
 #             header(NAME, VALUE) replaces; add_header(NAME, VALUE) adds
@@ -66,8 +95,8 @@ use WebSocket;
 #
 # Limits: HTTP/1.0 and 1.1 only; request bodies with Content-Length or
 # chunked encoding; responses are sent with Content-Length (no streaming);
-# no TLS (put a proxy in front, or use Cannoli); a handler that blocks
-# blocks every connection.
+# a handler that blocks blocks every connection. For production load use
+# Cannoli, with the same routes through cannoli_dispatch.
 
 private func args_hash(array @args) hash {
     my hash %a = ();
@@ -84,9 +113,17 @@ func new(scalar $class, scalar ...@args) scalar {
     my str $host = exists($a{"Host"}) ? "" . $a{"Host"} : "127.0.0.1";
     my int $port = exists($a{"Port"}) ? int($a{"Port"}) : 0;
     my int $backlog = exists($a{"Backlog"}) ? int($a{"Backlog"}) : 64;
-    my scalar $listener = IO::Socket::INET->new(LocalAddr => $host, LocalPort => $port, Listen => $backlog);
-    if (!defined($listener)) {
-        die("HTTP::Server: " . IO::Socket::errstr());
+    my scalar $listener = undef;
+    if (exists($a{"Listener"})) {
+        # an object with fileno / accept / sockport / close (HTTP::Server::TLS)
+        $listener = $a{"Listener"};
+    } elsif (exists($a{"Listen"}) && int($a{"Listen"}) == 0) {
+        $listener = undef;
+    } else {
+        $listener = IO::Socket::INET->new(LocalAddr => $host, LocalPort => $port, Listen => $backlog);
+        if (!defined($listener)) {
+            die("HTTP::Server: " . IO::Socket::errstr());
+        }
     }
     my hash %self = ();
     $self{"listener"} = $listener;
@@ -94,7 +131,9 @@ func new(scalar $class, scalar ...@args) scalar {
     $self{"routes"} = [];
     $self{"statics"} = [];
     $self{"conns"} = {};
-    $self{"sel"} = IO::Select->new($listener);
+    $self{"sel"} = defined($listener) ? IO::Select->new($listener) : IO::Select->new();
+    $self{"tls"} = exists($a{"_tls"}) ? 1 : 0;
+    $self{"ws_origins"} = exists($a{"WSOrigins"}) ? "" . $a{"WSOrigins"} : "";
     $self{"max_body"} = exists($a{"MaxBody"}) ? int($a{"MaxBody"}) : 8388608;
     $self{"max_header"} = exists($a{"MaxHeader"}) ? int($a{"MaxHeader"}) : 65536;
     $self{"idle_ms"} = exists($a{"IdleTimeout"}) ? int($a{"IdleTimeout"} * 1000) : 30000;
@@ -105,6 +144,9 @@ func new(scalar $class, scalar ...@args) scalar {
 }
 
 func port(scalar $self) int {
+    if (!defined($self->{"listener"})) {
+        return 0;
+    }
     return int($self->{"listener"}->sockport());
 }
 
@@ -534,6 +576,9 @@ private func serve_buffer(scalar $self, scalar $c) int {
             elsif (index($cv, "keep-alive") >= 0) { $keep = 1; }
         }
         my scalar $req = HTTP::Request::new_request($method, $target, $version, \%headers, $body, $c->{"sock"});
+        if ($self->{"tls"} == 1) {
+            $req->{"scheme"} = "https";
+        }
         HTTP::Server::dispatch($self, $c, $req, $keep);
         $served = $served + 1;
         if ($keep == 0) {
@@ -543,11 +588,11 @@ private func serve_buffer(scalar $self, scalar $c) int {
     return $served;
 }
 
-private func path_parts(str $path) array {
+private func path_parts(str $path, int $decoded) array {
     my array @parts = ();
     foreach my $s (split("/", $path)) {
         if ($s ne "") {
-            push(@parts, HTTP::Server::url_decode($s));
+            push(@parts, $decoded == 1 ? $s : HTTP::Server::url_decode($s));
         }
     }
     return @parts;
@@ -567,7 +612,7 @@ private func serve_static(scalar $self, scalar $req, scalar $res) int {
         } else {
             next;
         }
-        my array @parts = HTTP::Server::path_parts($rest);
+        my array @parts = HTTP::Server::path_parts($rest, $req->{"decoded"});
         my int $bad = 0;
         foreach my $p (@parts) {
             if ($p eq ".." || $p eq "." || index($p, "/") >= 0 || index($p, "\\") >= 0 || index($p, "\0") >= 0) {
@@ -590,10 +635,14 @@ private func serve_static(scalar $self, scalar $req, scalar $res) int {
     return 0;
 }
 
-private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
+# Finds what answers the request and runs it. Returns [KIND, RESPONSE,
+# ROUTE]: KIND 1 a response to send; 2 ROUTE is a websocket route (the
+# request has its params); 0 nothing matched and there is no not_found
+# handler (RESPONSE is the plain 404).
+private func resolve(scalar $self, scalar $req) scalar {
     my scalar $res = HTTP::Response::new_response();
     my str $method = $req->method();
-    my array @parts = HTTP::Server::path_parts($req->path());
+    my array @parts = HTTP::Server::path_parts($req->path(), $req->{"decoded"});
     my scalar $found = undef;
     my scalar $params = undef;
     my hash %allow = ();
@@ -618,26 +667,9 @@ private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
             last;
         }
     }
-    my int $head_only = $method eq "HEAD" ? 1 : 0;
     if (defined($found) && defined($found->{"ws"})) {
         $req->{"params"} = $params;
-        if (WebSocket::is_upgrade($req->headers()) == 0) {
-            $res->status(426)->header("Upgrade", "websocket")->text("Upgrade Required\n");
-            HTTP::Server::send_response($c, $res, $head_only, $keep);
-            return;
-        }
-        my str $reply = WebSocket::handshake_response($req->headers());
-        if ($reply eq "" || HTTP::Server::send_raw($c, $reply) == 0) {
-            HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
-            $c->{"close"} = 1;
-            return;
-        }
-        my scalar $ws = WebSocket::Connection::new_server($c->{"sock"}, $req, $found->{"ws"});
-        $c->{"ws"} = $ws;
-        $ws->feed($c->{"buf"});
-        $c->{"buf"} = "";
-        $ws->fire_open();
-        return;
+        return [2, $res, $found];
     }
     if (defined($found)) {
         $req->{"params"} = $params;
@@ -656,12 +688,10 @@ private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
                 $res->status(500)->text("Internal Server Error\n");
             }
         }
-        HTTP::Server::send_response($c, $res, $head_only, $keep);
-        return;
+        return [1, $res, undef];
     }
     if (($method eq "GET" || $method eq "HEAD") && HTTP::Server::serve_static($self, $req, $res) == 1) {
-        HTTP::Server::send_response($c, $res, $head_only, $keep);
-        return;
+        return [1, $res, undef];
     }
     my array @allowed = sort(keys(%allow));
     if (scalar(@allowed) > 0) {
@@ -671,8 +701,7 @@ private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
             push(@allowed, "HEAD");
         }
         $res->status(405)->header("Allow", join(", ", @allowed))->text("Method Not Allowed\n");
-        HTTP::Server::send_response($c, $res, $head_only, $keep);
-        return;
+        return [1, $res, undef];
     }
     if (defined($self->{"not_found"})) {
         try {
@@ -681,10 +710,176 @@ private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
             $res = HTTP::Response::new_response();
             $res->status(500)->text("Internal Server Error\n");
         }
-    } else {
-        $res->status(404)->text("Not Found\n");
+        return [1, $res, undef];
+    }
+    $res->status(404)->text("Not Found\n");
+    return [0, $res, undef];
+}
+
+private func dispatch(scalar $self, scalar $c, scalar $req, int $keep) void {
+    my scalar $rv = HTTP::Server::resolve($self, $req);
+    my scalar $res = $rv->[1];
+    my int $head_only = $req->method() eq "HEAD" ? 1 : 0;
+    if ($rv->[0] == 2) {
+        my scalar $found = $rv->[2];
+        if (WebSocket::is_upgrade($req->headers()) == 0) {
+            $res->status(426)->header("Upgrade", "websocket")->text("Upgrade Required\n");
+            HTTP::Server::send_response($c, $res, $head_only, $keep);
+            return;
+        }
+        my str $reply = WebSocket::handshake_response($req->headers());
+        if ($reply eq "" || HTTP::Server::send_raw($c, $reply) == 0) {
+            HTTP::Server::simple_response($c, 400, "Bad Request\n", 0);
+            $c->{"close"} = 1;
+            return;
+        }
+        my scalar $ws = WebSocket::Connection::new_server($c->{"sock"}, $req, $found->{"ws"});
+        $c->{"ws"} = $ws;
+        $ws->feed($c->{"buf"});
+        $c->{"buf"} = "";
+        $ws->fire_open();
+        return;
     }
     HTTP::Server::send_response($c, $res, $head_only, $keep);
+}
+
+# ---------------------------------------------------------------- Cannoli
+
+# The response on Cannoli's object
+private func to_cannoli(scalar $c, scalar $res) void {
+    my str $body = $res->{"body"};
+    my int $code = $res->{"status"};
+    $c->status($code);
+    my hash %multi = ();
+    my array @order = ();
+    my int $has_type = 0;
+    foreach my $h (@{$res->{"headers"}}) {
+        my str $ln = lc($h->[0]);
+        if ($ln eq "connection" || $ln eq "content-length") {
+            next;
+        }
+        if ($ln eq "content-type") {
+            $has_type = 1;
+            $c->content_type("" . $h->[1]);
+            next;
+        }
+        if (!exists($multi{$ln})) {
+            $multi{$ln} = [$h->[0]];
+            push(@order, $ln);
+        }
+        push(@{$multi{$ln}}, "" . $h->[1]);
+    }
+    foreach my $ln (@order) {
+        my scalar $e = $multi{$ln};
+        if (scalar(@{$e}) == 2) {
+            $c->set_header($e->[0], $e->[1]);
+        } else {
+            # a repeated header (Set-Cookie): Cannoli takes a list of values
+            my array @vals = ();
+            my int $i = 1;
+            while ($i < scalar(@{$e})) {
+                push(@vals, $e->[$i]);
+                $i = $i + 1;
+            }
+            $c->response_headers()->{$e->[0]} = \@vals;
+        }
+    }
+    my int $bodyless = ($code == 204 || $code == 304 || ($code >= 100 && $code < 200)) ? 1 : 0;
+    if ($has_type == 0 && $bodyless == 0 && core::byte_length($body) > 0) {
+        $c->content_type("text/plain; charset=utf-8");
+    }
+    $c->body_set($bodyless == 1 ? "" : $body);
+}
+
+# cannoli_dispatch(C) - answers the request on Cannoli's object C from
+# this server's routes. Returns C->done(), or "" when nothing matches.
+func cannoli_dispatch(scalar $self, scalar $c) scalar {
+    my str $path = "" . $c->path_info();
+    if ($path eq "") {
+        $path = "" . $c->path();
+    }
+    if ($path eq "") {
+        $path = "/";
+    }
+    my str $query = "" . $c->query_string();
+    my hash %headers = ();
+    my scalar $ch = $c->headers();
+    if (defined($ch)) {
+        foreach my $hn (keys(%{$ch})) {
+            $headers{lc($hn)} = "" . $ch->{$hn};
+        }
+    }
+    my scalar $req = HTTP::Request::new_request("" . $c->method(), "/", "1.1", \%headers, "" . $c->body(), undef);
+    # Cannoli has decoded the path already: a "?" or "%" in it is data
+    $req->{"path"} = $path;
+    $req->{"query"} = $query;
+    $req->{"target"} = $query eq "" ? $path : $path . "?" . $query;
+    $req->{"decoded"} = 1;
+    $req->{"scheme"} = "" . $c->scheme() eq "https" ? "https" : "http";
+    $req->{"peer"} = "" . $c->remote_addr();
+    $req->{"cannoli"} = $c;
+    my scalar $rv = HTTP::Server::resolve($self, $req);
+    if ($rv->[0] == 0) {
+        return "";
+    }
+    if ($rv->[0] == 1) {
+        HTTP::Server::to_cannoli($c, $rv->[1]);
+        return $c->done();
+    }
+    # a websocket route
+    if (WebSocket::is_upgrade(\%headers) == 0) {
+        $c->status(426);
+        $c->set_header("Upgrade", "websocket");
+        $c->content_type("text/plain; charset=utf-8");
+        $c->body_set("Upgrade Required\n");
+        return $c->done();
+    }
+    my scalar $accepted = $c->ws_accept("", $self->{"ws_origins"});
+    if (!defined($accepted)) {
+        # Cannoli refused (origin) and said so on $c, or cannot upgrade here
+        if ($c->get_status() == 200) {
+            $c->status(400);
+            $c->content_type("text/plain; charset=utf-8");
+            $c->body_set("Bad Request\n");
+        }
+        return $c->done();
+    }
+    my scalar $ws = HTTP::Server::CannoliWS::make($c, $req);
+    my scalar $h = $rv->[2]->{"ws"};
+    try {
+        if (defined($h) && exists($h->{"open"}) && defined($h->{"open"})) {
+            $h->{"open"}->($ws);
+        }
+        while ($ws->{"closed"} == 0) {
+            my scalar $m = $c->ws_recv();
+            if (!defined($m)) {
+                last;
+            }
+            if (defined($h) && exists($h->{"message"}) && defined($h->{"message"})) {
+                my int $binary = "" . $m->{"type"} eq "binary" ? 1 : 0;
+                my scalar $data = $m->{"data"};
+                if ($binary == 0 && length($data) == core::byte_length($data)) {
+                    $data = core::pack("U0a*", $data);
+                }
+                $h->{"message"}->($ws, $data, $binary);
+            }
+        }
+    } catch ($e) {
+        $ws->close(1011, "handler error");
+    }
+    if ($ws->{"closed"} == 0) {
+        # the peer closed, or the connection broke
+        $ws->{"closed"} = 1;
+        $ws->{"code"} = 1005;
+    }
+    if (defined($h) && exists($h->{"close"}) && defined($h->{"close"})) {
+        try {
+            $h->{"close"}->($ws, $ws->{"code"}, $ws->{"reason"});
+        } catch ($e) {
+            # the connection is gone either way
+        }
+    }
+    return $c->done();
 }
 
 # One round: wait up to SECONDS for input, accept, read, answer. Returns
@@ -718,7 +913,16 @@ func handle_once(scalar $self, scalar ...@t) int {
         }
         my scalar $chunk = undef;
         try {
-            $chunk = $h->read_some(65536);
+            if ($self->{"tls"} == 1) {
+                # undef: closed; "": nothing for us yet (the handshake, or
+                # part of a record)
+                $chunk = $h->read_ready(65536);
+                if (defined($chunk) && core::byte_length($chunk) == 0) {
+                    next;
+                }
+            } else {
+                $chunk = $h->read_some(65536);
+            }
         } catch ($e) {
             $chunk = "";
         }
@@ -819,6 +1023,10 @@ func new_request(str $method, str $target, str $version, scalar $headers, str $b
     $r{"params"} = {};
     $r{"qp"} = undef;
     $r{"fp"} = undef;
+    $r{"decoded"} = 0;
+    $r{"scheme"} = "http";
+    $r{"peer"} = undef;
+    $r{"cannoli"} = undef;
     return bless(\%r, "HTTP::Request");
 }
 
@@ -888,8 +1096,67 @@ func form(scalar $self, str $name) scalar {
     return undef;
 }
 
-func peer_host(scalar $self) scalar { return $self->{"sock"}->peerhost(); }
-func peer_port(scalar $self) scalar { return $self->{"sock"}->peerport(); }
+func peer_host(scalar $self) scalar {
+    if (!defined($self->{"sock"})) {
+        return $self->{"peer"};
+    }
+    return $self->{"sock"}->peerhost();
+}
+func peer_port(scalar $self) scalar {
+    if (!defined($self->{"sock"})) {
+        return undef;
+    }
+    return $self->{"sock"}->peerport();
+}
+func scheme(scalar $self) str { return $self->{"scheme"}; }
+func is_secure(scalar $self) int { return $self->{"scheme"} eq "https" ? 1 : 0; }
+# Under Cannoli: the Cannoli object of this request; undef otherwise
+func cannoli(scalar $self) scalar { return $self->{"cannoli"}; }
+
+# ------------------------------------------- a websocket held by Cannoli
+
+package HTTP::Server::CannoliWS;
+
+func make(scalar $c, scalar $req) scalar {
+    my hash %w = ("c" => $c, "request" => $req, "closed" => 0, "code" => 0, "reason" => "");
+    return bless(\%w, "HTTP::Server::CannoliWS");
+}
+
+func request(scalar $self) scalar { return $self->{"request"}; }
+func is_closed(scalar $self) int { return $self->{"closed"}; }
+func close_code(scalar $self) int { return $self->{"code"}; }
+func close_reason(scalar $self) str { return $self->{"reason"}; }
+
+func send(scalar $self, scalar $text) int {
+    if ($self->{"closed"} == 1) {
+        return 0;
+    }
+    return int($self->{"c"}->ws_send("" . $text)) < 0 ? 0 : 1;
+}
+
+func send_binary(scalar $self, scalar $data) int {
+    if ($self->{"closed"} == 1) {
+        return 0;
+    }
+    return int($self->{"c"}->ws_send_binary("" . $data)) < 0 ? 0 : 1;
+}
+
+func ping(scalar $self, scalar ...@data) int {
+    if ($self->{"closed"} == 1) {
+        return 0;
+    }
+    return int($self->{"c"}->ws_ping(scalar(@data) > 0 ? "" . $data[0] : "")) < 0 ? 0 : 1;
+}
+
+func close(scalar $self, scalar ...@args) void {
+    if ($self->{"closed"} == 1) {
+        return;
+    }
+    $self->{"closed"} = 1;
+    $self->{"code"} = scalar(@args) > 0 ? int($args[0]) : 1000;
+    $self->{"reason"} = scalar(@args) > 1 ? "" . $args[1] : "";
+    $self->{"c"}->ws_close($self->{"code"}, $self->{"reason"});
+}
 
 # ----------------------------------------------------------------- response
 

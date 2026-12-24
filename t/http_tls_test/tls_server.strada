@@ -1,0 +1,133 @@
+# HTTP::Server::TLS serving a forked client that speaks TLS through
+# IO::Socket::SSL: HTTPS requests, keep-alive, large bodies both ways, a
+# websocket over TLS, and clients that never finish the handshake.
+# Usage: tls_server CERT KEY [serve]
+use lib "lib";
+use HTTP::Server::TLS;
+use IO::Socket::SSL;
+use IO::Socket::INET;
+use WebSocket;
+
+func fetch(scalar $s, str $request) str {
+    $s->print($request);
+    my str $status = "" . $s->getline();
+    $status =~ s/[\r\n]+$//;
+    my int $len = 0;
+    while (defined(my $line = $s->getline())) {
+        $line =~ s/[\r\n]+$//;
+        if ($line eq "") { last; }
+        if ($line =~ /^content-length:\s*([0-9]+)/i) { $len = int($1); }
+    }
+    my str $body = $len > 0 ? "" . $s->read_bytes($len) : "";
+    return $status . " | " . $body;
+}
+
+func client(int $port) int {
+    my $s = IO::Socket::SSL->new(PeerAddr => "127.0.0.1", PeerPort => $port, SSL_verify_mode => 0, Timeout => 10);
+    if (!defined($s)) {
+        say("client: " . IO::Socket::SSL::errstr());
+        return 1;
+    }
+    say("tls: " . ($s->get_sslversion() =~ /^TLSv1\.[23]$/ ? "TLS 1.2 or 1.3" : $s->get_sslversion()) . ", cipher " . ($s->get_cipher() ne "" ? "named" : "MISSING"));
+    say("get: " . fetch($s, "GET /hello/world?x=1 HTTP/1.1\r\nHost: t\r\n\r\n"));
+    say("same connection: " . fetch($s, "POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\nabcde"));
+    my str $big = "0123456789abcdef" x 20000;
+    say("large request: " . fetch($s, "POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: " . length($big) . "\r\n\r\n" . $big));
+    my str $got = fetch($s, "GET /big HTTP/1.1\r\nHost: t\r\n\r\n");
+    say("large response: " . length($got) . " " . (substr($got, 18, length($got) - 18) eq ("xyz" x 100000) ? "same" : "DIFFERENT"));
+    say("not found: " . fetch($s, "GET /nothing HTTP/1.1\r\nHost: t\r\n\r\n"));
+    my str $ref = "";
+    $s->print("GET /hello/again HTTP/1.1\r\nHost: t\r\n\r\n");
+    $s->getline();
+    while (defined(my $l = $s->getline())) { if ($l eq "\r\n") { last; } }
+    say("read into a buffer: " . $s->read(\$ref, 5) . " [" . $ref . "]" . " rest [" . $s->read_bytes(30) . "]");
+    $s->close();
+
+    # verification is on by default: a self-signed certificate is refused
+    my $v = IO::Socket::SSL->new(PeerAddr => "127.0.0.1", PeerPort => $port);
+    say("verified connection to a self-signed server: " . (defined($v) ? "ACCEPTED" : "refused"));
+
+    # a client that connects and says nothing, and one that speaks plain
+    # HTTP to the TLS port, do not hold up the next TLS client
+    my $silent = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port);
+    my $plain = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 5);
+    $plain->print("GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+    my $s2 = IO::Socket::SSL->new(PeerAddr => "127.0.0.1", PeerPort => $port, SSL_verify_mode => 0, Timeout => 10);
+    say("next to stalled clients: " . fetch($s2, "GET /hello/two HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"));
+    $plain->timeout(5);
+    my scalar $pl = $plain->getline();
+    say("plain HTTP on the TLS port: " . (defined($pl) && $pl =~ /^HTTP/ ? "ANSWERED" : "no answer"));
+    $s2->close();
+    $plain->close();
+    $silent->close();
+
+    # a websocket over TLS
+    my $w = IO::Socket::SSL->new(PeerAddr => "127.0.0.1", PeerPort => $port, SSL_verify_mode => 0, Timeout => 10);
+    my $ws = WebSocket::Client::connect_over($w, "127.0.0.1:" . $port, "/chat");
+    $ws->send("hello over tls");
+    my $m = $ws->recv(5);
+    say("wss: " . $m->{"type"} . " " . $m->{"data"});
+    $ws->send_binary(core::pack("C*", 0, 255, 1) x 30000);
+    $m = $ws->recv(5);
+    say("wss binary: " . $m->{"type"} . " " . $m->{"data"});
+    $ws->send("bye");
+    $m = $ws->recv(5);
+    say("wss close: " . $m->{"type"} . " " . $m->{"code"} . " " . $m->{"data"});
+    $ws->close();
+    my str $err = "none";
+    try { WebSocket::Client::connect("wss://127.0.0.1:" . $port . "/chat"); } catch ($e) { $err = "" . $e; }
+    say("connect(wss://): " . ($err =~ /connect_over/ ? "points to connect_over" : $err));
+
+    my $q = IO::Socket::SSL->new(PeerAddr => "127.0.0.1", PeerPort => $port, SSL_verify_mode => 0, Timeout => 10);
+    say("quit: " . fetch($q, "GET /quit HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"));
+    $q->close();
+    return 0;
+}
+
+func main(int $argc, array @argv) int {
+    my str $cert = $argv[1];
+    my str $key = $argv[2];
+    my str $err = "none";
+    try { HTTP::Server::TLS->new(Cert => $cert . ".missing", Key => $key); } catch ($e) { $err = "" . $e; }
+    say("missing certificate: " . ($err =~ /no certificate file/ ? "died" : $err));
+    $err = "none";
+    try { HTTP::Server::TLS->new(Cert => $key, Key => $key); } catch ($e) { $err = "" . $e; }
+    say("a key in place of the certificate: " . ($err =~ /^HTTP::Server::TLS: cannot listen/ ? "died" : $err));
+
+    my $srv = HTTP::Server::TLS->new(Port => 0, Cert => $cert, Key => $key, IdleTimeout => 20);
+    my int $port = $srv->port();
+    say("server: " . ref($srv) . " port " . ($port > 1023 ? "ok" : "BAD"));
+    $srv->get("/hello/:name", func ($req, $res) {
+        $res->text("hello " . $req->param("name") . " " . $req->scheme() . " secure=" . $req->is_secure() . " peer=" . $req->peer_host());
+    });
+    $srv->post("/len", func ($req, $res) { $res->text("" . length($req->body())); });
+    $srv->get("/big", func ($req, $res) { $res->text("xyz" x 100000); });
+    $srv->get("/quit", func ($req, $res) { $res->text("stopping"); $srv->stop(); });
+    $srv->websocket("/chat", {
+        "message" => func ($ws, $data, $binary) {
+            if ($binary == 1) { $ws->send("binary of " . length($data) . " bytes"); return; }
+            if ($data eq "bye") { $ws->close(1000, "done"); return; }
+            $ws->send(uc($data) . " scheme=" . $ws->request()->scheme());
+        }
+    });
+    if ($argc > 3 && $argv[3] eq "serve") {
+        # for an outside client (curl): print the port and serve until /quit
+        core::spew($argv[4], "" . $port);
+        $srv->run();
+        $srv->close();
+        return 0;
+    }
+    core::flush(STDOUT);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        $srv->close();
+        my int $rc = client($port);
+        core::flush(STDOUT);
+        core::_exit($rc);
+    }
+    $srv->run();
+    $srv->close();
+    core::waitpid($pid, 0);
+    say("server stopped");
+    return 0;
+}

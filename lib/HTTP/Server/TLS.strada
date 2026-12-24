@@ -1,0 +1,243 @@
+package HTTP::Server::TLS;
+version "1.0.0";
+
+use ssl;
+use HTTP::Server;
+
+# HTTP::Server::TLS - HTTP::Server over TLS (HTTPS, and wss:// for its
+# websocket routes). Needs OpenSSL (lib/ssl.strada); HTTP::Server itself
+# does not, which is why this is a module of its own.
+#
+#   use HTTP::Server::TLS;
+#   my $srv = HTTP::Server::TLS->new(Port => 8443, Cert => "server.crt", Key => "server.key");
+#   $srv->get("/", func ($req, $res) { $res->text("secure: " . $req->is_secure()); });
+#   $srv->run();
+#
+# new(NAME => VALUE, ...) takes HTTP::Server's options and
+#   Cert    the certificate file (PEM; the chain, when there is one)
+#   Key     its private key file (PEM)
+# and returns an HTTP::Server object: every method and route form is
+# HTTP::Server's. new() dies when a file cannot be loaded or the address
+# cannot be bound.
+#
+# The handshake of a new connection is driven from the server's loop, a
+# step at a time, so a client that is slow to finish it does not hold up
+# the others; one that never finishes is dropped after IdleTimeout.
+# Responses are written with a limit of 5 seconds per write.
+#
+# Limits: the protocol versions and ciphers are OpenSSL's defaults; no
+# client certificates, no SNI (one certificate), no HTTP/2. For those, and
+# for load, use Cannoli with the same routes (HTTP::Server's
+# cannoli_dispatch). Compiled programs only where strada-interp cannot
+# build lib/ssl.strada's C blocks.
+
+private func opt(str $name, array @args) scalar {
+    my scalar $v = undef;
+    my int $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        if ("" . $args[$i] eq $name) {
+            $v = $args[$i + 1];
+        }
+        $i = $i + 2;
+    }
+    return $v;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $cert = HTTP::Server::TLS::opt("Cert", @args);
+    my scalar $key = HTTP::Server::TLS::opt("Key", @args);
+    if (!defined($cert) || !defined($key)) {
+        die("HTTP::Server::TLS: Cert and Key are required");
+    }
+    my $cert_file = "" . $cert;
+    my $key_file = "" . $key;
+    if (!-f $cert_file) {
+        die("HTTP::Server::TLS: no certificate file '" . $cert_file . "'");
+    }
+    if (!-f $key_file) {
+        die("HTTP::Server::TLS: no key file '" . $key_file . "'");
+    }
+    my scalar $h = HTTP::Server::TLS::opt("Host", @args);
+    my scalar $p = HTTP::Server::TLS::opt("Port", @args);
+    my scalar $b = HTTP::Server::TLS::opt("Backlog", @args);
+    my str $host = defined($h) ? "" . $h : "127.0.0.1";
+    my int $server = ssl::server_host($host, defined($p) ? int($p) : 0, $cert_file, $key_file, defined($b) ? int($b) : 64);
+    if ($server == 0) {
+        my str $why = ssl::error();
+        die("HTTP::Server::TLS: cannot listen on " . $host . ($why ne "" ? ": " . $why : " (certificate, key or address)"));
+    }
+    my scalar $listener = HTTP::Server::TLS::Listener::make($server);
+    return HTTP::Server->new(@args, "Listener", $listener, "_tls", 1);
+}
+
+# ------------------------------------------------------------ the listener
+
+package HTTP::Server::TLS::Listener;
+
+func make(int $server) scalar {
+    my hash %l = ("srv" => $server, "fd" => ssl::fd($server), "open" => 1);
+    return bless(\%l, "HTTP::Server::TLS::Listener");
+}
+
+func fileno(scalar $self) int { return $self->{"fd"}; }
+func opened(scalar $self) int { return $self->{"open"}; }
+
+func sockport(scalar $self) scalar {
+    my scalar $n = core::getsockname($self->{"fd"});
+    if (!defined($n) || ref($n) eq "") {
+        return undef;
+    }
+    return $n->{"port"};
+}
+
+func sockhost(scalar $self) scalar {
+    my scalar $n = core::getsockname($self->{"fd"});
+    if (!defined($n) || ref($n) eq "") {
+        return undef;
+    }
+    return $n->{"addr"};
+}
+
+# The next pending connection, its handshake not yet done; undef when
+# there is none
+func accept(scalar $self) scalar {
+    if ($self->{"open"} == 0) {
+        return undef;
+    }
+    my int $fd = ssl::try_accept_fd($self->{"srv"});
+    if ($fd < 0) {
+        return undef;
+    }
+    my int $conn = ssl::attach_server_fd($self->{"srv"}, $fd);
+    if ($conn == 0) {
+        core::close_fd($fd);
+        return undef;
+    }
+    ssl::set_timeout($conn, 5000);
+    return HTTP::Server::TLS::Conn::make($conn, $fd);
+}
+
+func close(scalar $self) int {
+    if ($self->{"open"} == 0) {
+        return 0;
+    }
+    $self->{"open"} = 0;
+    ssl::close($self->{"srv"});
+    return 1;
+}
+
+# ---------------------------------------------------------- one connection
+
+package HTTP::Server::TLS::Conn;
+
+func make(int $conn, int $fd) scalar {
+    my hash %c = ("conn" => $conn, "fd" => $fd, "open" => 1, "ready" => 0, "more" => 0, "eof" => 0);
+    return bless(\%c, "HTTP::Server::TLS::Conn");
+}
+
+func fileno(scalar $self) int { return $self->{"fd"}; }
+func opened(scalar $self) int { return $self->{"open"}; }
+
+# For IO::Select: input is waiting inside this object (decrypted data not
+# yet handed out, or the end of input), which the descriptor does not show
+func buffered(scalar $self) int {
+    return ($self->{"more"} == 1 || $self->{"eof"} == 1) ? 1 : 0;
+}
+
+# read_ready(MAX) - what can be had without waiting: data; "" when there
+# is nothing yet (the handshake is still going, or a record is
+# incomplete); undef when the connection is closed or broken
+func read_ready(scalar $self, int $max) scalar {
+    if ($self->{"open"} == 0 || $self->{"eof"} == 1) {
+        return undef;
+    }
+    my int $conn = $self->{"conn"};
+    if ($self->{"ready"} == 0) {
+        my int $tries = 0;
+        while (1) {
+            my int $st = ssl::handshake_step($conn);
+            if ($st == 0) {
+                $self->{"ready"} = 1;
+                last;
+            }
+            if ($st < 0) {
+                return undef;
+            }
+            if ($st == 1) {
+                return "";
+            }
+            # it wants to write and the socket is full: a short wait
+            $tries = $tries + 1;
+            if ($tries > 5) {
+                return undef;
+            }
+            my hash %pe = ("fd" => $self->{"fd"}, "events" => 4);
+            core::poll([\%pe], 200);
+        }
+    }
+    my str $out = "";
+    $self->{"more"} = 0;
+    while (1) {
+        if (core::byte_length($out) >= 1048576) {
+            # leave the rest inside OpenSSL; buffered() says it is there
+            $self->{"more"} = 1;
+            last;
+        }
+        my scalar $chunk = ssl::try_read($conn, $max);
+        if (!defined($chunk)) {
+            last;
+        }
+        if (core::byte_length($chunk) == 0) {
+            if (core::byte_length($out) == 0) {
+                return undef;
+            }
+            $self->{"eof"} = 1;
+            last;
+        }
+        $out = $out . $chunk;
+    }
+    return $out;
+}
+
+# send(DATA) - the bytes written, or undef
+func send(scalar $self, scalar $data) scalar {
+    if ($self->{"open"} == 0 || $self->{"ready"} == 0) {
+        return undef;
+    }
+    my str $bytes = defined($data) ? "" . $data : "";
+    if (core::byte_length($bytes) == 0) {
+        return 0;
+    }
+    my int $n = ssl::write_binary($self->{"conn"}, $bytes);
+    if ($n < 0) {
+        return undef;
+    }
+    return $n;
+}
+
+func close(scalar $self) int {
+    if ($self->{"open"} == 0) {
+        return 0;
+    }
+    $self->{"open"} = 0;
+    ssl::close($self->{"conn"});
+    return 1;
+}
+
+private func peer(scalar $self, str $key) scalar {
+    if ($self->{"open"} == 0) {
+        return undef;
+    }
+    my scalar $n = core::getpeername($self->{"fd"});
+    if (!defined($n) || ref($n) eq "" || "" . $n->{"addr"} eq "") {
+        return undef;
+    }
+    return $n->{$key};
+}
+
+func peerhost(scalar $self) scalar { return HTTP::Server::TLS::Conn::peer($self, "addr"); }
+func peerport(scalar $self) scalar { return HTTP::Server::TLS::Conn::peer($self, "port"); }
+
+# TLS details of the connection (after the handshake)
+func tls_version(scalar $self) str { return ssl::get_version($self->{"conn"}); }
+func tls_cipher(scalar $self) str { return ssl::cipher($self->{"conn"}); }

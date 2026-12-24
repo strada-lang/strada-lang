@@ -1,0 +1,29 @@
+no socket: port 0, a round of the loop serves 0
+route: returned DONE status 200 type [text/plain; charset=utf-8] body [user 42 q=a b http secure=0 peer=10.0.0.9 port=undef]
+https: returned DONE status 200 type [text/plain; charset=utf-8] body [user 7 q=none https secure=1 peer=10.0.0.9 port=undef]
+mounted: returned DONE status 200 type [text/plain; charset=utf-8] body [user 9 q=none http secure=0 peer=10.0.0.9 port=undef]
+post: returned DONE status 201 type [application/x-thing] headers X-Len=7 body [a=1&b=2|tok|1]
+decoded path: returned DONE status 200 type [application/json] body [{"rest":"a%20b?c/d e","target":"/files/a%20b?c/d e"}]
+repeated header, redirect: returned DONE status 302 type [] headers Location=/next Set-Cookie=[a=1|b=2] body []
+no body: returned DONE status 204 type [] body []
+head: returned DONE status 200 type [text/plain; charset=utf-8] body [user 1 q=none http secure=0 peer=10.0.0.9 port=undef]
+wrong method: returned DONE status 405 type [text/plain; charset=utf-8] headers Allow=POST body [Method Not Allowed\n]
+handler throws: returned DONE status 500 type [text/plain; charset=utf-8] body [Internal Server Error\n]
+Cannoli's object: returned DONE status 200 type [text/plain; charset=utf-8] body [alice]
+no route: returned "" (declined) status 200 type [] body []
+on_error: returned DONE status 503 type [text/plain; charset=utf-8] body [custom: handler failed]
+not_found handler: returned DONE status 404 type [text/html; charset=utf-8] body [<p>none at /nothing</p>]
+ws without upgrade: returned DONE status 426 type [text/plain; charset=utf-8] headers Upgrade=websocket body [Upgrade Required\n]
+ws, peer closes: returned DONE status 200 type [] body []
+  origins given to Cannoli: https://app.example
+  sent: text:welcome, text:echo hi, text:echo café, binary:6, binary:5, ping:p
+  events: open lobby, message hi (2 chars), message café (4 chars), message binary 3, message bin (3 chars), message ping (4 chars), close 1005 [] closed=1
+ws, handler closes: returned DONE status 200 type [] body []
+  sent: text:welcome, close:1001:going; left unread: 1
+  events: open x, message stop (4 chars), close 1001 [going] closed=1
+ws, handler throws: returned DONE status 200 type [] body []
+  sent: text:welcome, close:1011:handler error
+  events: open x, message fail (4 chars), close 1011 [handler error] closed=1
+ws, origin refused: returned DONE status 403 type [] body [WebSocket origin not allowed]
+  events: 0
+--- stderr ---

@@ -1,0 +1,138 @@
+# Leak test: HTTP::Server::cannoli_dispatch (routes, errors, repeated
+# headers, websocket routes) against a stand-in for Cannoli's request
+# object. The same program as t/perl_modules_test/http_server_cannoli.
+use lib "lib";
+use HTTP::Server;
+
+package FakeC;
+func make(str $method, str $path, scalar ...@o) scalar {
+    my hash %c = ("_method" => $method, "_path" => $path, "_path_info" => "", "_query_string" => "", "_body" => "",
+        "_scheme" => "http", "_remote_addr" => "10.0.0.9", "_res_status" => 200, "_res_content_type" => "", "_res_body" => "",
+        "ws_in" => [], "ws_out" => [], "ws_origin_ok" => 1);
+    $c{"_headers"} = {};
+    $c{"_res_headers"} = {};
+    my int $i = 0;
+    while ($i + 1 < scalar(@o)) {
+        $c{"" . $o[$i]} = $o[$i + 1];
+        $i = $i + 2;
+    }
+    return bless(\%c, "FakeC");
+}
+func method(scalar $self) str { return $self->{"_method"}; }
+func path(scalar $self) str { return $self->{"_path"}; }
+func path_info(scalar $self) str { return $self->{"_path_info"}; }
+func query_string(scalar $self) str { return $self->{"_query_string"}; }
+func headers(scalar $self) scalar { return $self->{"_headers"}; }
+func body(scalar $self) str { return $self->{"_body"}; }
+func scheme(scalar $self) str { return $self->{"_scheme"}; }
+func remote_addr(scalar $self) str { return $self->{"_remote_addr"}; }
+func status(scalar $self, int $code) scalar { if ($code > 0) { $self->{"_res_status"} = $code; } return $self; }
+func get_status(scalar $self) int { return $self->{"_res_status"}; }
+func content_type(scalar $self, str $type) scalar { $self->{"_res_content_type"} = $type; return $self; }
+func set_header(scalar $self, str $name, str $value) scalar { $self->{"_res_headers"}->{$name} = $value; return $self; }
+func response_headers(scalar $self) scalar { return $self->{"_res_headers"}; }
+func body_set(scalar $self, str $content) scalar { $self->{"_res_body"} = $content; return $self; }
+func done(scalar $self) str { return "DONE"; }
+func session_user(scalar $self) str { return "alice"; }
+func ws_accept(scalar $self, str $protocol, str $origins) scalar {
+    $self->{"ws_origins_seen"} = $origins;
+    if ($self->{"ws_origin_ok"} == 0) {
+        $self->{"_res_status"} = 403;
+        $self->{"_res_body"} = "WebSocket origin not allowed";
+        return undef;
+    }
+    return {};
+}
+func ws_recv(scalar $self) scalar {
+    if (scalar(@{$self->{"ws_in"}}) == 0) { return undef; }
+    return shift(@{$self->{"ws_in"}});
+}
+func ws_send(scalar $self, str $text) int { push(@{$self->{"ws_out"}}, "text:" . $text); return 1; }
+func ws_send_binary(scalar $self, str $data) int { push(@{$self->{"ws_out"}}, "binary:" . length($data)); return 1; }
+func ws_ping(scalar $self, str $data) int { push(@{$self->{"ws_out"}}, "ping:" . $data); return 1; }
+func ws_close(scalar $self, int $code, str $reason) scalar { push(@{$self->{"ws_out"}}, "close:" . $code . ":" . $reason); return $self; }
+
+package main;
+
+func show(str $label, scalar $app, scalar $c) void {
+    my scalar $r = $app->cannoli_dispatch($c);
+    my str $h = "";
+    foreach my $k (sort(keys(%{$c->{"_res_headers"}}))) {
+        my scalar $v = $c->{"_res_headers"}->{$k};
+        $h = $h . " " . $k . "=" . (ref($v) eq "ARRAY" ? "[" . join("|", @{$v}) . "]" : $v);
+    }
+    my str $body = $c->{"_res_body"};
+    $body =~ s/\n/\\n/g;
+    say($label . ": returned " . ($r eq "" ? "\"\" (declined)" : $r) . " status " . $c->{"_res_status"} . " type [" . $c->{"_res_content_type"} . "]" . ($h ne "" ? " headers" . $h : "") . " body [" . $body . "]");
+}
+
+func main() int {
+    my $app = HTTP::Server->new(Listen => 0);
+    say("no socket: port " . $app->port() . ", a round of the loop serves " . $app->handle_once(0));
+    $app->get("/user/:id", func ($req, $res) {
+        $res->text("user " . $req->param("id") . " q=" . (defined($req->query("q")) ? $req->query("q") : "none") . " " . $req->scheme() . " secure=" . $req->is_secure() . " peer=" . $req->peer_host() . " port=" . (defined($req->peer_port()) ? "set" : "undef"));
+    });
+    $app->post("/echo", func ($req, $res) {
+        $res->status(201)->header("X-Len", length($req->body()))->header("Content-Type", "application/x-thing")->body($req->body() . "|" . $req->header("X-Token") . "|" . $req->form("a"));
+    });
+    $app->get("/files/*rest", func ($req, $res) { $res->json("{\"rest\":\"" . $req->param("rest") . "\",\"target\":\"" . $req->target() . "\"}"); });
+    $app->get("/cookies", func ($req, $res) { $res->add_header("Set-Cookie", "a=1")->add_header("Set-Cookie", "b=2")->header("Content-Length", "999")->redirect("/next"); });
+    $app->get("/empty", func ($req, $res) { $res->status(204)->body("ignored"); });
+    $app->get("/boom", func ($req, $res) { die("handler failed"); });
+    $app->get("/who", func ($req, $res) { $res->text($req->cannoli()->session_user()); });
+
+    show("route", $app, FakeC::make("GET", "/user/42", "_query_string", "q=a%20b&z=1"));
+    show("https", $app, FakeC::make("GET", "/user/7", "_scheme", "https"));
+    show("mounted", $app, FakeC::make("GET", "/app/user/9", "_path_info", "/user/9"));
+    show("post", $app, FakeC::make("POST", "/echo", "_body", "a=1&b=2", "_headers", {"X-Token" => "tok", "content-type" => "application/x-www-form-urlencoded"}));
+    show("decoded path", $app, FakeC::make("GET", "/files/a%20b?c/d e"));
+    show("repeated header, redirect", $app, FakeC::make("GET", "/cookies"));
+    show("no body", $app, FakeC::make("GET", "/empty"));
+    show("head", $app, FakeC::make("HEAD", "/user/1"));
+    show("wrong method", $app, FakeC::make("DELETE", "/echo"));
+    show("handler throws", $app, FakeC::make("GET", "/boom"));
+    show("Cannoli's object", $app, FakeC::make("GET", "/who"));
+    show("no route", $app, FakeC::make("GET", "/nothing"));
+    $app->on_error(func ($req, $res, $err) { $res->status(503)->text("custom: " . ($err =~ /handler failed/ ? "handler failed" : "?")); });
+    show("on_error", $app, FakeC::make("GET", "/boom"));
+    $app->not_found(func ($req, $res) { $res->status(404)->html("<p>none at " . $req->path() . "</p>"); });
+    show("not_found handler", $app, FakeC::make("GET", "/nothing"));
+
+    # websocket routes
+    my array @events = ();
+    my $wsapp = HTTP::Server->new(Listen => 0, WSOrigins => "https://app.example");
+    $wsapp->websocket("/chat/:room", {
+        "open" => func ($ws) { push(@events, "open " . $ws->request()->param("room")); $ws->send("welcome"); },
+        "message" => func ($ws, $data, $binary) {
+            push(@events, "message " . ($binary == 1 ? "binary " . length($data) : $data . " (" . length($data) . " chars)"));
+            if ($binary == 1) { $ws->send_binary($data . $data); return; }
+            if ($data eq "bin") { $ws->send_binary("12345"); return; }
+            if ($data eq "ping") { $ws->ping("p"); return; }
+            if ($data eq "stop") { $ws->close(1001, "going"); return; }
+            if ($data eq "fail") { die("ws handler failed"); }
+            $ws->send("echo " . $data);
+        },
+        "close" => func ($ws, $code, $reason) { push(@events, "close " . $code . " [" . $reason . "] closed=" . $ws->is_closed()); }
+    });
+    my hash %up = ("upgrade" => "websocket", "connection" => "Upgrade", "sec-websocket-key" => "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version" => "13");
+    show("ws without upgrade", $wsapp, FakeC::make("GET", "/chat/a"));
+    my $c = FakeC::make("GET", "/chat/lobby", "_headers", \%up, "ws_in", [{"type" => "text", "data" => "hi"}, {"type" => "text", "data" => core::pack("a*", "caf\x{e9}")}, {"type" => "binary", "data" => "\x00\x01\x02"}, {"type" => "text", "data" => "bin"}, {"type" => "text", "data" => "ping"}]);
+    show("ws, peer closes", $wsapp, $c);
+    say("  origins given to Cannoli: " . $c->{"ws_origins_seen"});
+    say("  sent: " . join(", ", @{$c->{"ws_out"}}));
+    say("  events: " . join(", ", @events));
+    @events = ();
+    $c = FakeC::make("GET", "/chat/x", "_headers", \%up, "ws_in", [{"type" => "text", "data" => "stop"}, {"type" => "text", "data" => "never read"}]);
+    show("ws, handler closes", $wsapp, $c);
+    say("  sent: " . join(", ", @{$c->{"ws_out"}}) . "; left unread: " . scalar(@{$c->{"ws_in"}}));
+    say("  events: " . join(", ", @events));
+    @events = ();
+    $c = FakeC::make("GET", "/chat/x", "_headers", \%up, "ws_in", [{"type" => "text", "data" => "fail"}, {"type" => "text", "data" => "never read"}]);
+    show("ws, handler throws", $wsapp, $c);
+    say("  sent: " . join(", ", @{$c->{"ws_out"}}));
+    say("  events: " . join(", ", @events));
+    @events = ();
+    show("ws, origin refused", $wsapp, FakeC::make("GET", "/chat/x", "_headers", \%up, "ws_origin_ok", 0));
+    say("  events: " . scalar(@events));
+    return 0;
+}

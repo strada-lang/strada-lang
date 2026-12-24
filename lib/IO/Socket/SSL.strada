@@ -1,0 +1,259 @@
+package IO::Socket::SSL;
+version "1.0.0";
+
+use ssl;
+
+# IO::Socket::SSL - a TLS client connection as an object, with the reading
+# and writing methods of IO::Socket. A small part of Perl's IO::Socket::SSL:
+# clients only. Needs OpenSSL (lib/ssl.strada).
+#
+#   use IO::Socket::SSL;
+#   my $s = IO::Socket::SSL->new(PeerAddr => "example.com", PeerPort => 443);
+#   if (!defined($s)) { die("connect: " . IO::Socket::SSL::errstr()); }
+#   $s->print("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n");
+#   while (defined(my $line = $s->getline())) { print($line); }
+#   $s->close();
+#
+# new(NAME => VALUE, ...):
+#   PeerAddr / PeerHost   host name or address ("host:port" is accepted)
+#   PeerPort              port (default 443)
+#   SSL_verify_mode       0 (Perl's SSL_VERIFY_NONE): do not check the
+#                         certificate or the host name. The default checks
+#                         both against the system's certificate store.
+#   Timeout               seconds the read methods wait (default: for ever)
+# new() returns undef when the connection or the handshake fails;
+# IO::Socket::SSL::errstr() has the reason.
+#
+# Methods: print(LIST) say(LIST) send(DATA) getline() (keeps the newline)
+# read_bytes(N) read_some(N) read(\$buf, LEN [, OFFSET]) eof() timeout([S])
+# close() opened() fileno() peerhost() peerport() get_cipher()
+# get_sslversion(). They behave as IO::Socket's; a read returns undef on a
+# timeout.
+#
+# Not provided: servers (HTTP::Server::TLS is one), client certificates,
+# start_SSL on an existing socket, the SSL_* options other than
+# SSL_verify_mode.
+
+our str $errstr = "";
+
+func errstr() str {
+    return $errstr;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = ();
+    my int $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        $a{"" . $args[$i]} = $args[$i + 1];
+        $i = $i + 2;
+    }
+    my str $host = exists($a{"PeerAddr"}) ? "" . $a{"PeerAddr"} : (exists($a{"PeerHost"}) ? "" . $a{"PeerHost"} : "");
+    my int $port = exists($a{"PeerPort"}) ? int($a{"PeerPort"}) : 443;
+    if ($host =~ /^(.*):([0-9]+)$/) {
+        $host = $1;
+        $port = int($2);
+    }
+    if ($host eq "") {
+        $errstr = "no PeerAddr";
+        return undef;
+    }
+    my int $verify = 1;
+    if (exists($a{"SSL_verify_mode"}) && int($a{"SSL_verify_mode"}) == 0) {
+        $verify = 0;
+    }
+    my int $conn = $verify == 1 ? ssl::connect($host, $port) : ssl::connect_insecure($host, $port);
+    if ($conn == 0) {
+        my str $why = ssl::error();
+        $errstr = "cannot connect to " . $host . ":" . $port . ($why ne "" ? ": " . $why : "");
+        return undef;
+    }
+    my hash %self = ("conn" => $conn, "fd" => ssl::fd($conn), "rbuf" => "", "at_eof" => 0, "open" => 1);
+    $self{"timeout"} = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func opened(scalar $self) int { return $self->{"open"}; }
+func fileno(scalar $self) int { return $self->{"fd"}; }
+func buffered(scalar $self) int { return core::byte_length($self->{"rbuf"}); }
+func get_cipher(scalar $self) str { return ssl::cipher($self->{"conn"}); }
+func get_sslversion(scalar $self) str { return ssl::get_version($self->{"conn"}); }
+
+func timeout(scalar $self, scalar ...@t) scalar {
+    my scalar $old = $self->{"timeout"};
+    if (scalar(@t) > 0) {
+        $self->{"timeout"} = $t[0];
+    }
+    return $old;
+}
+
+func send(scalar $self, scalar $data) scalar {
+    if ($self->{"open"} == 0) {
+        return undef;
+    }
+    my str $bytes = defined($data) ? "" . $data : "";
+    if (core::byte_length($bytes) == 0) {
+        return 0;
+    }
+    my int $n = ssl::write_binary($self->{"conn"}, $bytes);
+    if ($n < 0) {
+        return undef;
+    }
+    return $n;
+}
+
+func print(scalar $self, scalar ...@items) int {
+    return defined(IO::Socket::SSL::send($self, join("", @items))) ? 1 : 0;
+}
+
+func say(scalar $self, scalar ...@items) int {
+    return defined(IO::Socket::SSL::send($self, join("", @items) . "\n")) ? 1 : 0;
+}
+
+# More input into the buffer: 1 got some, 0 end of input, -1 timeout
+private func fill(scalar $self) int {
+    if ($self->{"at_eof"} == 1 || $self->{"open"} == 0) {
+        return 0;
+    }
+    my scalar $t = $self->{"timeout"};
+    if (defined($t) && $t > 0) {
+        my hash %pe = ("fd" => $self->{"fd"}, "events" => 1);
+        if (core::poll([\%pe], int($t * 1000)) <= 0) {
+            return -1;
+        }
+    }
+    my str $chunk = ssl::read_binary($self->{"conn"}, 16384);
+    if (core::byte_length($chunk) == 0) {
+        if (ssl::timed_out($self->{"conn"}) == 1) {
+            return -1;
+        }
+        $self->{"at_eof"} = 1;
+        return 0;
+    }
+    $self->{"rbuf"} = $self->{"rbuf"} . $chunk;
+    return 1;
+}
+
+private func take(scalar $self, int $n) str {
+    my int $have = core::byte_length($self->{"rbuf"});
+    my int $k = $have < $n ? $have : $n;
+    my str $out = core::byte_substr($self->{"rbuf"}, 0, $k);
+    $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $k, $have - $k);
+    return $out;
+}
+
+func getline(scalar $self) scalar {
+    while (1) {
+        my int $at = index($self->{"rbuf"}, "\n");
+        if ($at >= 0) {
+            return IO::Socket::SSL::take($self, $at + 1);
+        }
+        my int $got = IO::Socket::SSL::fill($self);
+        if ($got < 0) {
+            return undef;
+        }
+        if ($got == 0) {
+            if ($self->{"rbuf"} eq "") {
+                return undef;
+            }
+            return IO::Socket::SSL::take($self, core::byte_length($self->{"rbuf"}));
+        }
+    }
+    return undef;
+}
+
+func read_bytes(scalar $self, int $n) scalar {
+    while (core::byte_length($self->{"rbuf"}) < $n) {
+        my int $got = IO::Socket::SSL::fill($self);
+        if ($got < 0) {
+            return undef;
+        }
+        if ($got == 0) {
+            last;
+        }
+    }
+    return IO::Socket::SSL::take($self, $n);
+}
+
+func read_some(scalar $self, int $n) scalar {
+    if (core::byte_length($self->{"rbuf"}) == 0) {
+        if (IO::Socket::SSL::fill($self) < 0) {
+            return undef;
+        }
+    }
+    return IO::Socket::SSL::take($self, $n);
+}
+
+# read(\$buf, LEN [, OFFSET]) - as IO::Socket's
+func read(scalar $self, scalar $buf, int $len, scalar ...@rest) scalar {
+    my str $kind = ref($buf);
+    if ($kind ne "SCALAR" && $kind ne "REF") {
+        die("IO::Socket::SSL::read: pass the buffer as a reference: read(\\\$buf, LENGTH)");
+    }
+    if ($len < 0) {
+        die("Negative length");
+    }
+    my int $off = -1;
+    if (scalar(@rest) > 0 && defined($rest[0])) {
+        $off = int($rest[0]);
+        if ($off < 0) {
+            $off = core::byte_length(defined($$buf) ? "" . $$buf : "") + $off;
+            if ($off < 0) {
+                die("Offset outside string");
+            }
+        }
+    }
+    my scalar $data = IO::Socket::SSL::read_bytes($self, $len);
+    if (!defined($data)) {
+        return undef;
+    }
+    if ($off < 0) {
+        $$buf = $data;
+    } else {
+        my str $cur = defined($$buf) ? "" . $$buf : "";
+        my int $cl = core::byte_length($cur);
+        if ($off > $cl) {
+            $cur = $cur . (core::byte(0) x ($off - $cl));
+        } elsif ($off < $cl) {
+            $cur = core::byte_substr($cur, 0, $off);
+        }
+        $$buf = $cur . $data;
+    }
+    return core::byte_length($data);
+}
+
+func eof(scalar $self) int {
+    if (core::byte_length($self->{"rbuf"}) > 0) {
+        return 0;
+    }
+    if ($self->{"at_eof"} == 1 || $self->{"open"} == 0) {
+        return 1;
+    }
+    my scalar $saved = $self->{"timeout"};
+    $self->{"timeout"} = undef;
+    my int $got = IO::Socket::SSL::fill($self);
+    $self->{"timeout"} = $saved;
+    return $got == 1 ? 0 : 1;
+}
+
+func close(scalar $self) int {
+    if ($self->{"open"} == 0) {
+        return 0;
+    }
+    $self->{"open"} = 0;
+    ssl::close($self->{"conn"});
+    return 1;
+}
+
+private func peer(scalar $self, str $key) scalar {
+    if ($self->{"open"} == 0) {
+        return undef;
+    }
+    my scalar $n = core::getpeername($self->{"fd"});
+    if (!defined($n) || ref($n) eq "" || "" . $n->{"addr"} eq "") {
+        return undef;
+    }
+    return $n->{$key};
+}
+
+func peerhost(scalar $self) scalar { return IO::Socket::SSL::peer($self, "addr"); }
+func peerport(scalar $self) scalar { return IO::Socket::SSL::peer($self, "port"); }

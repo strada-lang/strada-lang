@@ -3125,8 +3125,27 @@ my $page = HTML::parse($html);
 foreach my $a ($page->select("a[href]")) { say($a->attr("href")); }
 ```
 
-`HTTP::Server` runs one handler at a time and has no TLS (put a proxy in
-front, or use Cannoli). `XML::parse` expands no entity it did not define
+`HTTP::Server` runs one handler at a time. The same routes also run two
+other ways:
+
+```strada
+use HTTP::Server::TLS;                    # HTTPS and wss:// (needs OpenSSL)
+my $tls = HTTP::Server::TLS->new(Port => 8443, Cert => "server.crt", Key => "server.key");
+$tls->get("/", func ($req, $res) { $res->text($req->scheme()); });   # "https"
+$tls->run();
+
+# Under Cannoli (a handler library; Cannoli does HTTP, HTTPS and the load):
+my $app = HTTP::Server->new(Listen => 0);           # routes only, no socket
+$app->get("/user/:id", func ($req, $res) { $res->text("id " . $req->param("id")); });
+func cannoli_dispatch(scalar $c) str { return $app->cannoli_dispatch($c); }
+```
+
+`cannoli_dispatch` returns `""` when no route matches, so Cannoli goes on
+to its next handler; `$req->cannoli()` is Cannoli's own request object. A
+TLS client is `IO::Socket::SSL->new(PeerAddr => $host, PeerPort => 443)`
+(certificate and host name are checked unless `SSL_verify_mode => 0`), and
+`WebSocket::Client::connect_over($sock, $host, "/path")` runs a WebSocket
+over it. `XML::parse` expands no entity it did not define
 itself, so untrusted documents cannot make it read files or grow without
 bound.
 

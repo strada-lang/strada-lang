@@ -1537,10 +1537,23 @@ use Logger;                               # a Strada module, not a Perl one
   `header("N")`, `body`, `param("n")`. Response (chainable): `status(N)`,
   `header(N, V)`, `text` / `html` / `json` / `body`, `redirect(URL)`,
   `file(PATH)`. `handle_once(SECONDS)` runs one round of the loop.
+  `$req->scheme()` / `is_secure()`. HTTPS: `use HTTP::Server::TLS;`
+  `HTTP::Server::TLS->new(Port => 8443, Cert => FILE, Key => FILE)` returns
+  the same kind of server (needs OpenSSL). Under Cannoli: build the routes
+  on `HTTP::Server->new(Listen => 0)` and write
+  `func cannoli_dispatch(scalar $c) str { return $app->cannoli_dispatch($c); }`
+  (returns `""` when no route matches; `$req->cannoli()` is `$c`).
+- **IO::Socket::SSL** (client only): `IO::Socket::SSL->new(PeerAddr => H,
+  PeerPort => 443)` (undef on failure, `IO::Socket::SSL::errstr()`; the
+  certificate and host name are checked unless `SSL_verify_mode => 0`),
+  then `print`, `getline`, `read_bytes(N)`, `read_some(N)`,
+  `read(\$buf, LEN)`, `close`.
 - **WebSocket**: `WebSocket::Client::connect("ws://host:port/path")`, then
   `$ws->send(TEXT)`, `send_binary`, `my $m = $ws->recv(SECONDS);`
   (`$m->{"type"}` text / binary / close, `$m->{"data"}`), `close`. Server
-  side through `HTTP::Server`'s `websocket` routes. No TLS.
+  side through `HTTP::Server`'s `websocket` routes. For wss:// connect
+  with IO::Socket::SSL and call
+  `WebSocket::Client::connect_over($sock, HOST, PATH)`.
 - **XML**: `my $doc = XML::parse($text);` (dies with line and column on
   malformed XML). Nodes: `name`, `attr("n")`, `children`, `text`,
   `find("child")`, `first("child")`, `find_all("anywhere")`,
