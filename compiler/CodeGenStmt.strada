@@ -4064,7 +4064,7 @@ func gen_statement_goto(scalar $cg, scalar $stmt) void {
         my int $cur_td = $cg->{"try_depth"} + 0;
         if ($target_depth > $cur_depth || $target_td > $cur_td) {
             my int $gline = $stmt->{"line"} + 0;
-            die($cg->{"filename"} . ":" . $gline . ": error: cannot goto into inner scope or try block '" . $target . "'");
+            die(cg_diag_file($cg) . ":" . $gline . ": error: cannot goto into inner scope or try block '" . $target . "'");
         }
         emit_try_unwind_to($cg, $target_td);
         scope_emit_cleanup_to_depth($cg, $target_depth);
@@ -7621,9 +7621,14 @@ func gen_program(scalar $cg, scalar $program) void {
                 $emitted_fn = 0;
             }
         } elsif ($fn_type == NODE_ASYNC_FUNC()) {
+            $cg->{"cur_src_file"} = "" . $fn->{"file"};
             gen_async_function($cg, $fn);
+            $cg->{"cur_src_file"} = "";
         } else {
+            # the file an error raised in this function names (cg_diag_file)
+            $cg->{"cur_src_file"} = "" . $fn->{"file"};
             gen_function($cg, $fn);
+            $cg->{"cur_src_file"} = "";
             our_shadow_restore($cg, 0);
         }
 

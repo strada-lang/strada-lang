@@ -6236,6 +6236,9 @@ func parse_extern_function(scalar $parser) scalar {
         # definition's `StradaValue* A_add(StradaValue*, StradaValue*)`.
         if (index($__ext_name, "::") >= 0) {
             $fn->{"is_strada_extern_decl"} = 1;
+            # the argument rules of the function it declares: a final
+            # `array @p` / `hash %p` takes the remaining arguments
+            parser_slurpy_params($fn, $__ext_name);
         }
     } else {
         # Has a body - parse it

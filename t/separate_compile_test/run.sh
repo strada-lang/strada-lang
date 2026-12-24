@@ -1220,6 +1220,43 @@ got=$("$STRADA" -O0 --no-use-artifacts --static-lib Bundle.strada -o "$WORK/t38/
 [ $t38_ok -eq 1 ] && pass "a static library over module objects keeps every module" || fail "static library over module objects" "$t38_why: $(tail -3 "$WORK/t38.log")"
 cd "$WORK/proj"
 
+# --- T39: a module object that calls a function of a module it does not
+# name gets a warning. Such a call is compiled as a call to a function the
+# program will supply, with the arguments as written: the pairs meant for a
+# `hash %p` parameter are not packed. It worked when the program was
+# compiled as a whole and went wrong, silently, as an object.
+mkdir -p "$WORK/t39" && cd "$WORK/t39"
+printf 'package Opt;\nfunc pick(scalar $r, hash %%p) str { return "class=" . ($p{"class"} // "none"); }\n' > Opt.strada
+printf 'package Caller;\nfunc go() str {\n    my str $a = Opt::pick(undef, "class" => "X");\n    return Opt::pick(undef, "class" => "Y");\n}\n' > Caller.strada
+printf 'use lib ".";\nuse Opt;\nuse Caller;\nfunc main() int { say(Caller::go()); return 0; }\n' > t39main.strada
+t39_ok=1; t39_why=""
+"$STRADA" -O0 -M Opt.strada >"$WORK/t39.log" 2>&1 || { t39_ok=0; t39_why="Opt object"; }
+out=$("$STRADA" -O0 -M -L . Caller.strada 2>&1)
+n=$(printf '%s\n' "$out" | grep -c "Caller.strada:3: warning: call to 'Opt::pick', which this file does not declare: add .use Opt;.")
+[ "$n" = "1" ] || { t39_ok=0; t39_why="$t39_why; warning at the first call: $n ($out)"; }
+n=$(printf '%s\n' "$out" | grep -c "warning: call to")
+[ "$n" = "1" ] || { t39_ok=0; t39_why="$t39_why; one warning per function, got $n"; }
+# with the use line: no warning, and the object build gives the right answer
+printf 'package Caller;\nuse lib ".";\nuse Opt;\nfunc go() str {\n    my str $a = Opt::pick(undef, "class" => "X");\n    return Opt::pick(undef, "class" => "Y");\n}\n' > Caller.strada
+out=$("$STRADA" -O0 -M Caller.strada 2>&1)
+[ -z "$out" ] || { t39_ok=0; t39_why="$t39_why; output with the use line: $out"; }
+got=$("$STRADA" -O0 -o t39main t39main.strada >>"$WORK/t39.log" 2>&1 && ./t39main 2>&1)
+[ "$got" = "class=Y" ] || { t39_ok=0; t39_why="$t39_why; got '$got'"; }
+# an extern declaration also silences it
+printf 'package Caller;\nextern func Opt::pick(scalar $r, hash %%p) str;\nfunc go() str {\n    return Opt::pick(undef, "class" => "Y");\n}\n' > Caller.strada
+out=$("$STRADA" -O0 -M Caller.strada 2>&1)
+[ -z "$out" ] || { t39_ok=0; t39_why="$t39_why; output with the extern declaration: $out"; }
+# ... and the declaration's `hash %p` takes the rest of the arguments
+got=$("$STRADA" -O0 -o t39ext t39main.strada >>"$WORK/t39.log" 2>&1 && ./t39ext 2>&1)
+[ "$got" = "class=Y" ] || { t39_ok=0; t39_why="$t39_why; through the extern declaration got '$got'"; }
+# a program compiled as a whole says nothing new
+printf 'package Caller;\nfunc go() str {\n    return Opt::pick(undef, "class" => "Y");\n}\n' > Caller.strada
+rm -f "$WORK/t39/Caller.o" "$WORK/t39/Opt.o"
+out=$("$STRADA" -O0 -o t39whole t39main.strada 2>&1; ./t39whole 2>&1)
+[ "$out" = "class=Y" ] || { t39_ok=0; t39_why="$t39_why; whole program: $out"; }
+[ $t39_ok -eq 1 ] && pass "a module object warns about a call to a module it does not name" || fail "undeclared call warning" "$t39_why"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

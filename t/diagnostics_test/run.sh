@@ -234,6 +234,24 @@ else
         "multi_sem.strada:2: error:" "$out"
 fi
 
+# --- An error raised by the code generator inside a use'd module names the
+# module (it named the file being compiled, with the module's line number)
+cat > "$WORK/mlib/GenMod.strada" <<'EOF'
+package GenMod;
+
+func helper() int {
+    return core::no_such_builtin_xyz(1);
+}
+EOF
+cat > "$WORK/use_genmod.strada" <<EOF
+use lib "$WORK/mlib";
+use GenMod;
+func main() int { return 0; }
+EOF
+out="$("$STRADA" "$WORK/use_genmod.strada" 2>&1)"
+check "code generator error in module names module file" \
+    "GenMod.strada:4: error: unknown builtin function 'core::no_such_builtin_xyz'" "$out"
+
 # --- Missing module: `use` of a module that does not exist is an error --
 # (it used to be silently ignored and fail later at link time, or not at all)
 cat > "$WORK/use_missing.strada" <<'EOF'

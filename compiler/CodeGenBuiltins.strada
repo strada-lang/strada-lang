@@ -10568,7 +10568,7 @@ func gen_user_call(scalar $cg, scalar $expr, str $name) void {
                 $ub_shown = "core::" . substr($ub_shown, 5, length($ub_shown) - 5);
             }
             my int $ub_line = $expr->{"line"} + 0;
-            die($cg->{"filename"} . ":" . $ub_line . ": error: unknown builtin function '" . $ub_shown . "'");
+            die(cg_diag_file($cg) . ":" . $ub_line . ": error: unknown builtin function '" . $ub_shown . "'");
         }
 
         # Separate compilation (module-only / -M): a call to a function neither
@@ -11104,10 +11104,10 @@ func gen_user_call_plain(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic
             my int $pl_min = call_required_count($func_info, $pl_pc);
             my int $pl_line = $expr->{"line"} + 0;
             if ($arg_count > $pl_pc) {
-                die($cg->{"filename"} . ":" . $pl_line . ": error: too many arguments to '" . $expr->{"name"} . "': expected " . $pl_pc . ", got " . $arg_count);
+                die(cg_diag_file($cg) . ":" . $pl_line . ": error: too many arguments to '" . $expr->{"name"} . "': expected " . $pl_pc . ", got " . $arg_count);
             }
             if ($arg_count < $pl_min) {
-                die($cg->{"filename"} . ":" . $pl_line . ": error: too few arguments to '" . $expr->{"name"} . "': expected " . $pl_min . ", got " . $arg_count);
+                die(cg_diag_file($cg) . ":" . $pl_line . ": error: too few arguments to '" . $expr->{"name"} . "': expected " . $pl_min . ", got " . $arg_count);
             }
         }
         # Check if any arguments need temp cleanup or LTR evaluation order

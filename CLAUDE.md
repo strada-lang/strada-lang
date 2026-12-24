@@ -1964,6 +1964,26 @@ extern func Other::make_str(int $n) str;
 
 These register in the codegen symbol table under the mangled C symbol (`Other_emit`, `Other_make_str`) so `needs_temp_cleanup` recognizes owned returns and call sites use the ordinary Strada calling convention (no raw-C-type conversion). Use this instead of `__C__ extern` for cross-module Strada calls.
 
+**A unit compiled on its own warns about a call it cannot check (2026-12-24).**
+In a module object (`-M`) or a library without `main()`, `Pkg::f(...)` to a
+function the unit neither defines, uses nor declares is compiled as a call
+to a function the final program supplies, with the arguments as written: the
+pairs for a `hash %p` parameter are not packed, defaults are not filled in.
+It was silent: a module that called another without a `use` line worked in a
+whole-program build and passed wrong arguments as an object (the Drogo
+port's dispatcher, every request a 500). Semantic now warns once per
+function name, for the file being compiled only (`sem_warn_undeclared_call`):
+"call to 'Pkg::f', which this file does not declare: add `use Pkg;`, or
+`extern func Pkg::f(...) TYPE;` ...". `use Pkg ();` names a module without
+running its import. A body-less `extern func Pkg::f(scalar $r, hash %p) str;`
+now gets the slurpy rule (`parser_slurpy_params`): its final `array @p` /
+`hash %p` takes the remaining arguments (it was "too many arguments").
+lib/Template's sub-modules called each other without `use` lines and were
+given them. Errors raised by the code generator name the file of the
+function being generated (`cg_diag_file`, `cur_src_file`): an unknown
+builtin in a `use`d module was reported against the main file. Tests:
+`t/separate_compile_test/run.sh` T39, `t/diagnostics_test/run.sh`.
+
 `::func()` in a `use`d module whose package is nested (`package Deep::Leaf;`)
 reaches Semantic as `Deep_Leaf_func`; when no single `_` split matches, the
 lookup strips the current package's C prefix and tries `Deep::Leaf::func`

@@ -11,6 +11,10 @@
 
 package Template::VMethods;
 
+# The modules this one calls, named so that it also compiles on its own
+# (strada -M, the module cache).
+use Template::Stash;
+
 func dispatch(str $vtype, scalar $obj, str $key, scalar $args, scalar $stash) scalar {
     if ($vtype eq "scalar") { return scalar_vm($obj, $key, $args); }
     if ($vtype eq "list")   { return list_vm($obj, $key, $args); }

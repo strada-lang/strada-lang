@@ -7,6 +7,12 @@
 
 package Template::Stash;
 
+# The modules this one calls, named so that it also compiles on its own
+# (strada -M, the module cache).
+use Template::Exception;
+use Template::Plugins;
+use Template::VMethods;
+
 # stash = { "top" => frame, "strict" => 0/1 }
 # frame = { "vars" => hashref, "parent" => frame|undef }
 func stash_new(scalar $vars, int $strict) scalar {

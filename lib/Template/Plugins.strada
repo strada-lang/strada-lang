@@ -14,6 +14,12 @@
 
 package Template::Plugins;
 
+# The modules this one calls, named so that it also compiles on its own
+# (strada -M, the module cache).
+use Template::Exception;
+use Template::Filters;
+use Template::VMethods;
+
 func is_plugin(scalar $v) int {
     return (defined($v) && ref($v) eq "HASH" && exists(%{$v}, "__plugin__")) ? 1 : 0;
 }

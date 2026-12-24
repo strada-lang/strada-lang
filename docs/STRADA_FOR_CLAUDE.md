@@ -1452,6 +1452,19 @@ import_archive "MyLib.a";       # static .a linking
 MyLib::function(args);
 ```
 
+### Modules compiled on their own (`strada -M Mod.strada`)
+
+`-M` writes `Mod.o` beside the source; a later `use Mod;` reads the object
+instead of the source, which is what makes incremental builds possible. A
+file compiled this way must **name every module it calls**: `use Other;`
+(or `use Other ();` to skip its `import`), also when a module it uses
+already uses `Other`. For a function only the loading program defines,
+declare it: `extern func Other::f(scalar $r, hash %opts) str;`. A call to
+an undeclared `Other::f` still compiles, with a warning, and passes its
+arguments as written: `name => value` pairs and lists are not packed and
+defaults are not filled in. The same code works when the whole program is
+compiled together, so always put the `use` line in.
+
 ### Module versioning
 
 ```strada

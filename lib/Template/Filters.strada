@@ -6,6 +6,11 @@
 
 package Template::Filters;
 
+# The modules this one calls, named so that it also compiles on its own
+# (strada -M, the module cache).
+use Template::Exception;
+use Template::VMethods;
+
 func apply(str $name, scalar $args, str $text, scalar $stash) str {
     # --- static text filters ---
     if ($name eq "html" || $name eq "html_entity") { return Template::VMethods::html_escape($text); }

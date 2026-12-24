@@ -3332,6 +3332,17 @@ functions/globals/blocks. Anything brought in by `use` lives in *that*
 module's `.o`. The flip side: every transitively-used module must also
 have a `.o` (or be re-inlined from source).
 
+A file that is compiled on its own must name every module it calls: `use
+Other;` (or `use Other ();`, which names the module without running its
+`import`), also when a module it uses already uses `Other`. For a function
+that only the program loading the unit defines, write a forward
+declaration: `extern func Other::f(scalar $r, hash %opts) str;`. Without
+either, the compiler does not know the function's parameters, passes the
+arguments as written (no packing of a list or of `name => value` pairs, no
+default values) and warns: "call to 'Other::f', which this file does not
+declare". Compiled together with the rest of the program the same call
+works, so the warning is the only sign.
+
 For a self-contained `.o` that embeds every `use`d module's code (the
 legacy bundle behavior), pass `--object-full` instead. `--shared` keeps
 the same legacy semantics for `.so` outputs.

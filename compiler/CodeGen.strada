@@ -5492,6 +5492,15 @@ func inline_ctor_missing_required(scalar $cg, str $c_pkg, scalar $args, int $arg
     return 0;
 }
 
+# The source file to name in an error raised while generating code: the file
+# of the function being generated (a module's, when the function came from a
+# `use`d module), else the file being compiled.
+func cg_diag_file(scalar $cg) str {
+    my str $df_file = "" . $cg->{"cur_src_file"};
+    if (length($df_file) > 0) { return $df_file; }
+    return "" . $cg->{"filename"};
+}
+
 # 1 when $name is in a builtin namespace (core::/sys::, math::, async::, c::,
 # thread::, utf8::) but is neither a function the program defines or imports
 # nor one of the runtime entry points that are called by their plain C name.
@@ -9951,7 +9960,7 @@ func gen_call_with_arg_cleanup(scalar $cg, str $c_func_name, scalar $args, int $
     if ($have_args < $arg_count) {
         my str $ba_name = "" . $cg->{"builtin_call_name"};
         if (index($ba_name, "sys::") == 0) { $ba_name = "core::" . substr($ba_name, 5, length($ba_name) - 5); }
-        die($cg->{"filename"} . ":" . $cg->{"builtin_call_line"} . ": error: too few arguments to " . $ba_name . "(): expected " . $arg_count . ", got " . $have_args);
+        die(cg_diag_file($cg) . ":" . $cg->{"builtin_call_line"} . ": error: too few arguments to " . $ba_name . "(): expected " . $arg_count . ", got " . $have_args);
     }
     if ($cg->{"cleanup_enabled"} == 0 || $arg_count == 0) {
         # No cleanup needed - emit simple call

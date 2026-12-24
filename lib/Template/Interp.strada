@@ -6,6 +6,16 @@
 
 package Template::Interp;
 
+# The modules this one calls, named so that it also compiles on its own
+# (strada -M, the module cache).
+use Template;
+use Template::Exception;
+use Template::Expr;
+use Template::Filters;
+use Template::Plugins;
+use Template::Stash;
+use Template::VMethods;
+
 func exec_into(scalar $tt, scalar $nodes, scalar $stash, scalar $sb) void {
     my int $i = 0;
     while ($i < size(@{$nodes})) {

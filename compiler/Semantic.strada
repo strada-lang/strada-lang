@@ -65,6 +65,29 @@ func semantic_warn(scalar $ctx, str $msg, int $line) void {
     }
 }
 
+# A call `Pkg::f(...)` in a unit that is compiled without the program that
+# will hold it (a module object, a library) to a function the unit neither
+# defines nor declares. It is compiled as a call to a function the final
+# program supplies, with the arguments as they are written: a hash or list
+# argument is not packed for a slurpy parameter, default parameter values
+# are not filled in, and the result is taken for one value. That was silent
+# (a module that called another module without a `use` line worked when the
+# program was compiled as a whole and passed wrong arguments as an object).
+# One warning per function name, for the file being compiled only.
+func sem_warn_undeclared_call(scalar $ctx, str $name, str $c_name, int $line) void {
+    if ($ctx->{"cur_from_use"} + 0 == 1) { return; }
+    my str $uw_blobs = "" . $ctx->{"c_blocks_str"};
+    if (length($uw_blobs) > 0 && index($uw_blobs, $c_name) >= 0) { return; }
+    my scalar $uw_seen = $ctx->{"hc_warned"};
+    if ($uw_seen->{$name} == 1) { return; }
+    $uw_seen->{$name} = 1;
+    my int $uw_sep = rindex($name, "::");
+    my str $uw_pkg = substr($name, 0, $uw_sep);
+    semantic_warn($ctx, "call to '" . $name . "', which this file does not declare: add `use " . $uw_pkg
+        . ";`, or `extern func " . $name . "(...) TYPE;` for a function the program that loads this unit defines."
+        . " Without a declaration the arguments are passed as written (no list or hash packing, no default values)", $line);
+}
+
 # Check if a node is valid (has a type field)
 # This works around the issue where != 0 doesn't work for hash references
 func is_valid_node(scalar $node) int {
@@ -911,6 +934,8 @@ func ctx_new() scalar {
     $ctx{"builtins"} = get_builtins();
     $ctx{"scope"} = scope_new(0);
     $ctx{"current_func"} = 0;
+    my hash %hc_warned_init = ();
+    $ctx{"hc_warned"} = \%hc_warned_init;
     my hash %mro_cache = ();
     my hash %desc_cache = ();
     $ctx{"mro_cache"} = \%mro_cache;
@@ -3659,6 +3684,7 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
             # __C__ block): report undefined function!
             my str $first_ns = substr($name, 0, $colon_idx);
             my int $skip_qual_err = 0;
+            my int $hc_host = 0;
             my int $lcol2 = rindex($name, "::");
             if ($lcol2 > 0) {
                 my str $npkg = substr($name, 0, $lcol2);
@@ -3700,7 +3726,14 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
                     if (length($hx_blobs) == 0 || index($hx_blobs, $all_us_name) < 0) {
                         $expr->{"host_extern"} = 1;
                     }
+                    $hc_host = 1;
                 }
+                if ($ctx->{"module_only_mode"} == 1 && $skip_qual_err == 0) {
+                    $hc_host = 1;
+                }
+            }
+            if ($hc_host == 1 && sem_is_builtin_namespace($first_ns) == 0) {
+                sem_warn_undeclared_call($ctx, $name, $all_us_name, $line);
             }
             if (sem_is_builtin_namespace($first_ns) == 0 && $ctx->{"module_only_mode"} != 1 && $skip_qual_err == 0) {
                 my str $c_blobs = $ctx->{"c_blocks_str"};
