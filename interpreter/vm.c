@@ -13775,6 +13775,12 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
             }
             stack = vm->stack; RELOAD();
+            /* an exception from CLEAR / STORE / DELETE is raised here, at
+             * the assignment (it used to surface later, uncaught) */
+            if (__builtin_expect(vm->has_pending_exc, 0)) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
             SP_PUSH(tgt);
             break;
         }

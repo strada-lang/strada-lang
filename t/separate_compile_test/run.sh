@@ -1257,6 +1257,19 @@ out=$("$STRADA" -O0 -o t39whole t39main.strada 2>&1; ./t39whole 2>&1)
 [ $t39_ok -eq 1 ] && pass "a module object warns about a call to a module it does not name" || fail "undeclared call warning" "$t39_why"
 cd "$WORK/proj"
 
+# --- T40: a module object of a package with functions `port` and `_port`:
+# the qualified alias of `port` (Pkg__port) had the C name of `_port`
+# ("redefinition of 'UnderName__port'" from gcc).
+mkdir -p "$WORK/t40" && cd "$WORK/t40"
+printf 'package UnderName;\nfunc port(scalar $self, scalar ...@v) scalar { return UnderName::_port($self, @v); }\nfunc _port(scalar $self, scalar ...@v) scalar { return 7; }\n' > UnderName.strada
+printf 'use lib ".";\nuse UnderName;\nfunc main() int { say(UnderName::port(1) . UnderName::_port(1)); return 0; }\n' > t40main.strada
+t40_ok=1; t40_why=""
+"$STRADA" -O0 -M UnderName.strada > "$WORK/t40.log" 2>&1 || { t40_ok=0; t40_why="module object did not build: $(head -2 "$WORK/t40.log")"; }
+got=$("$STRADA" -O0 -o t40main t40main.strada >>"$WORK/t40.log" 2>&1 && ./t40main 2>&1)
+[ "$got" = "77" ] || { t40_ok=0; t40_why="$t40_why; got '$got'"; }
+[ $t40_ok -eq 1 ] && pass "a module with functions port and _port builds as an object" || fail "port/_port module object" "$t40_why"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

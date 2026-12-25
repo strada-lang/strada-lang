@@ -4743,15 +4743,25 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - **`capture(x)` with one argument** is a located compile error (it was
     invalid C). Test `capture_too_few_arguments`.
   - **strada-interp always sets `STRADA_USE_ARTIFACTS=0`.**
+  - **Second commit (same day).** `strada -M` on a package with `port`
+    and `_port`: the qualified alias of `port` (`Pkg__port`) is not
+    emitted when a function of the unit has that C name (T40 in
+    `t/separate_compile_test/run.sh`). VM: a literal above INT64_MAX
+    stored in an `int` is converted (`infer_expr_scalar_type` no longer
+    calls it int-typed), so it keeps its bits as compiled. VM: an
+    exception from CLEAR / STORE / DELETE during `%h = LIST` / `@a = LIST`
+    on a tied container is raised by `BUILTIN_TIE_ASSIGN` itself.
+    `utf8::nfkd` / `nfkc`: the 33 characters whose compatibility
+    decomposition has more than four code points come from
+    `strada_norm_compat_long` (strada_runtime.c, generated with Perl's
+    Unicode::Normalize, Unicode 15.0); the generated table holds four
+    parts per entry. Tests `int_from_large_hex_literal`,
+    `tied_assign_exception_at_statement`, `nfkd_long_decompositions`.
   - **Open** (reproducers in `~/p/strada-lang-bug-repros/`): `s|a|b|`,
     `s!a!b!`, `m|..|`, `m,..,` delimiters (a parse error, reported far
     from the cause); `ref(\[...])` is "ARRAY" compiled, "REF" in the VM
-    (so `\["sql", 1]` cannot be told from `["sql", 1]`); a hex literal
-    above INT64_MAX in an `int` prints negative compiled, positive in the
-    VM; `strada -M` on a package with both `port` and `_port`; VM: an
-    exception from a tied hash's CLEAR / STORE during `%h = LIST`
-    surfaces late, and `push(@{$h{k}}, v)` on a tied hash calls STORE;
-    `utf8::nfkd` / `nfkc` leave 22 long decompositions; Carp and
+    (so `\["sql", 1]` cannot be told from `["sql", 1]`); VM:
+    `push(@{$h{k}}, v)` on a tied hash calls STORE; Carp and
     uncaught-exception traces name different files compiled and VM for
     code in modules; tied scalar arguments and tied EXTEND differ;
     private functions are reachable as methods; a socket dropped without

@@ -1323,7 +1323,16 @@ static int infer_expr_scalar_type(StradaValue *node) {
     node = ast_deref(node);
     if (!node || STRADA_IS_TAGGED_INT(node)) return 0;
     int t = (int)ast_int(node, "type");
-    if (t == NI_INT_LITERAL) return 1;
+    if (t == NI_INT_LITERAL) {
+        /* a literal above INT64_MAX is an unsigned value at run time: into
+         * an `int` it is converted (keeps its bits, as compiled) */
+        StradaValue *blv = ast_get(node, "value");
+        if (blv && !STRADA_IS_TAGGED_INT(blv) && blv->type == STRADA_STR && blv->value.pv) {
+            char bd[64];
+            if (vm_int_lit_big(blv->value.pv, bd, sizeof(bd))) return 0;
+        }
+        return 1;
+    }
     if (t == NI_NUM_LITERAL) return 2;
     if (t == NI_UNARY_OP) {
         const char *uop = ast_str(node, "op");

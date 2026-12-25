@@ -1,0 +1,24 @@
+# EXPECT: no clear|no clear|no clear|no store|end
+# An exception from a tied hash's CLEAR / STORE during `%h = LIST` is
+# raised at the assignment (the VM raised it later, uncaught).
+package T;
+func TIEHASH(str $c) scalar { return bless({}, $c); }
+func CLEAR(scalar $s) void { die("no clear"); }
+func STORE(scalar $s, scalar $k, scalar $v) void { die("no store"); }
+package T2;
+func TIEHASH(str $c) scalar { return bless({}, $c); }
+func CLEAR(scalar $s) void { }
+func STORE(scalar $s, scalar $k, scalar $v) void { die("no store"); }
+package main;
+func main() int {
+    my str $o = "";
+    my hash %h; tie(%h, "T");
+    try { %h = (); $o .= "not thrown|"; } catch ($e) { $o .= $e . "|"; }
+    try { %h = (a => 1); $o .= "not thrown|"; } catch ($e) { $o .= $e . "|"; }
+    my $r = \%h;
+    try { %{$r} = (); $o .= "not thrown|"; } catch ($e) { $o .= $e . "|"; }
+    my hash %g; tie(%g, "T2");
+    try { %g = (a => 1); $o .= "not thrown|"; } catch ($e) { $o .= $e . "|"; }
+    say($o . "end");
+    return 0;
+}

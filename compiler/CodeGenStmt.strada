@@ -7839,6 +7839,9 @@ func gen_program(scalar $cg, scalar $program) void {
                 my str $bare_a = "" . $fn->{"bare_name"};
                 if (length($bare_a) == 0) { $bare_a = $fn->{"name"}; }
                 my str $qname = sanitize_name($prefix . $bare_a);
+                # the alias of `port` is Pkg__port, which is also the C name
+                # of the package's own `_port`: that function keeps the name
+                if ($cg->{"functions"}->{$qname}) { $i = $i + 1; next; }
 
                 # Generate: RetType QualifiedName(params) { return UnqualifiedName(params); }
                 emit($cg, $ret . " " . $qname . "(");

@@ -1,0 +1,10 @@
+# EXPECT: -9223372036854775807 -1 9223372036854775809
+# A literal above INT64_MAX stored in an `int` keeps its bits (the VM
+# stored the unsigned value); untyped it stays unsigned.
+func main() int {
+    my int $c = 0x8000000000000001;
+    my int $d = 0xFFFFFFFFFFFFFFFF;
+    my $u = 0x8000000000000001;
+    say($c . " " . $d . " " . $u);
+    return 0;
+}

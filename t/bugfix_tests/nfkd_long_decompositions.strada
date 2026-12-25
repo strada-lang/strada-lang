@@ -1,0 +1,12 @@
+# EXPECT: 321D:7:4 327C:5:2 3307:6:5 FDFA:18:18 FDFB:8:8 00E9:2:1
+# utf8::nfkd / nfkc left characters whose compatibility decomposition has
+# more than four code points unchanged (lengths below are Perl's).
+func main() int {
+    my array @cps = (0x321D, 0x327C, 0x3307, 0xFDFA, 0xFDFB, 0x00E9);
+    my array @o = ();
+    foreach my $cp (@cps) {
+        push(@o, sprintf("%04X", $cp) . ":" . length(utf8::nfkd(chr($cp))) . ":" . length(utf8::nfkc(chr($cp))));
+    }
+    say(join(" ", @o));
+    return 0;
+}
