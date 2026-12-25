@@ -1357,6 +1357,21 @@ static int infer_expr_scalar_type(StradaValue *node) {
     return 0;
 }
 
+/* Mark the int-typed + - * operations below the root of one that is
+ * stored into an `int` ("int_wrap"): compile_expr writes OP_CAST_ASSIGN_INT
+ * after each, which is what makes its slow path wrap. */
+static void vm_int_wrap_mark(CompCtx *ctx, StradaValue *node, int depth) {
+    node = ast_deref(node);
+    if (depth > 60 || !node || STRADA_IS_TAGGED_INT(node) || node->type != STRADA_HASH) return;
+    if ((int)ast_int(node, "type") != NI_BINARY_OP) return;
+    int op = ast_op_code(node);
+    if (op != OP_AST_ADD && op != OP_AST_SUB && op != OP_AST_MUL) return;
+    if (!ctx_expr_is_int(ctx, node)) return;
+    strada_hash_set(node->value.hv, "int_wrap", STRADA_MAKE_TAGGED_INT(1));
+    vm_int_wrap_mark(ctx, ast_get(node, "left"), depth + 1);
+    vm_int_wrap_mark(ctx, ast_get(node, "right"), depth + 1);
+}
+
 /* + - * whose operands are both statically int: stored into an `int` it
  * wraps at 64 bits (the cast after it is OP_CAST_ASSIGN_INT, which the
  * arithmetic slow paths look for; on an integer it is OP_CAST_INT). */
@@ -1366,6 +1381,16 @@ static int vm_typed_int_arith(CompCtx *ctx, StradaValue *node) {
     int op = ast_op_code(node);
     if (op != OP_AST_ADD && op != OP_AST_SUB && op != OP_AST_MUL) return 0;
     return ctx_expr_is_int(ctx, node);
+}
+
+/* Before the value of an `int` target is compiled: the inner steps of
+ * int-typed arithmetic wrap too, as in compiled code ($u * $v * 4 into an
+ * int is native int64 arithmetic there), so each gets its own cast. */
+static void vm_int_wrap_prep(CompCtx *ctx, StradaValue *node) {
+    if (!vm_typed_int_arith(ctx, node)) return;
+    node = ast_deref(node);
+    vm_int_wrap_mark(ctx, ast_get(node, "left"), 0);
+    vm_int_wrap_mark(ctx, ast_get(node, "right"), 0);
 }
 
 /* Coerce top-of-stack value to the declared scalar storage/return type (int or num).
@@ -4930,6 +4955,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
     node = ast_deref(node);
     if (!node || STRADA_IS_TAGGED_INT(node)) {
         vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+        return;
+    }
+    if (node->type == STRADA_HASH && ast_int(node, "int_wrap") == 1) {
+        strada_hash_set(node->value.hv, "int_wrap", STRADA_MAKE_TAGGED_INT(2));
+        compile_expr(ctx, node);
+        vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+        strada_hash_set(node->value.hv, "int_wrap", STRADA_MAKE_TAGGED_INT(1));
         return;
     }
     if (node->type == STRADA_HASH && ast_int(node, "uc_busy") == 0) {
@@ -8746,13 +8778,16 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     vm_chunk_emit_u16(ctx->chunk, BUILTIN_TIE_ASSIGN);
                     vm_chunk_emit(ctx->chunk, 2);
                 } else if (strcmp(op, "=") == 0) {
+                    if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                     compile_assign_var_rhs(ctx, vsigil[0], value);
                 } else if (cop >= 0) {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                    if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                     compile_expr(ctx, value);
                     vm_chunk_emit(ctx->chunk, (uint8_t)cop);
                 } else if (!(strcmp(op, "=") == 0 && ctx->local_types[slot] == 1 && vm_try_char_code(ctx, value))) {
+                    if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                     compile_expr(ctx, value);
                 }
             }
@@ -10129,6 +10164,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                                 vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                                 return;
                             }
+                            if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                             compile_expr(ctx, value);
                             vm_chunk_emit(ctx->chunk, (cop == OP_ADD) ? OP_ADD_TO_LOCAL_VAL : OP_SUB_TO_LOCAL_VAL);
                             vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
@@ -10137,9 +10173,11 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                         }
                         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+                        if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                         compile_expr(ctx, value);
                         vm_chunk_emit(ctx->chunk, (uint8_t)cop);
                     } else {
+                        if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                         compile_expr(ctx, value);
                     }
                     if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0 && vm_typed_int_arith(ctx, value)) {
@@ -10602,6 +10640,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_ARRAY_POP);
             if (ltype != 0) emit_scalar_type_coerce(ctx, ltype);
         } else if (init && !STRADA_IS_TAGGED_INT(init)) {
+            if (ltype == 1) vm_int_wrap_prep(ctx, init);
             compile_expr(ctx, init);
             if (ltype == 1 && vm_typed_int_arith(ctx, init)) {
                 vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
@@ -10902,6 +10941,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             StradaValue *vn = can_tc ? ast_deref(val) : NULL;
             int is_direct_call = (vn && !STRADA_IS_TAGGED_INT(vn) && (int)ast_int(vn, "type") == NI_CALL);
             ctx->tail_call_end = (size_t)-1;
+            if (ret_type == 1) vm_int_wrap_prep(ctx, val);
             compile_expr(ctx, val);
             if (is_direct_call && ctx->tail_call_end == ctx->chunk->code_len &&
                 ctx->chunk->code_len >= 4 && ctx->chunk->code[ctx->chunk->code_len - 4] == OP_CALL) {

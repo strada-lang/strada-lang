@@ -1,0 +1,23 @@
+# EXPECT: 7.37869762948382e+19 9223372036854775807 1.84467440737096e+19 0 0 21 -5 1
+# Arithmetic on int-typed operands promotes when a result passes 64 bits
+# (IV -> unsigned -> double), but only the outermost operation did: the
+# inner steps of `$u * $v * 4` were native int64 and wrapped, so the value
+# was 0 compiled (7.37869762948382e+19 in the VM and Perl), also inside
+# int(). As a value every step promotes now. Into `int` storage every
+# step wraps, on both backends (the VM wrapped only the last one and
+# stored 9223372036854775807). Ordinary sizes are unchanged.
+func main() int {
+    my int $u = 4611686018427387904;
+    my int $v = 4;
+    my scalar $t = $u * $v * 4;
+    my scalar $i = int($u * $v * 4);
+    my scalar $two = $u + $u + $u + $u;
+    my int $c = $u * $v * 4;
+    my int $d = $u + $u + $u + $u;
+    my int $a = 2; my int $b = 3;
+    my scalar $small = $a * $b * 3 + $b;
+    my scalar $neg = $a - $b - $b - 1;
+    my int $cmp = ($a * $b + 1 == 7) ? 1 : 0;
+    say($t . " " . $i . " " . $two . " " . $c . " " . $d . " " . $small . " " . $neg . " " . $cmp);
+    return 0;
+}

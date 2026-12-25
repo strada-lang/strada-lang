@@ -60,8 +60,67 @@ func parser_bi(scalar $parser) scalar {
     # VM registers them as globals before it compiles anything
     my hash %pq = ();
     $rec{"pq"} = \%pq;
+    # `$obj->name` written without parentheses (field_access_fix), and the
+    # field names of every native struct declared
+    my array @fa_nodes = ();
+    $rec{"fa"} = \@fa_nodes;
+    my hash %sf_names = ();
+    $rec{"sf"} = \%sf_names;
     $parser->{"bi"} = \%rec;
     return \%rec;
+}
+
+# `$obj->name` without parentheses is a method call with no arguments,
+# unless `name` is a field of a native struct. Which it is can be told
+# only when every struct of the program is known, so the parser makes a
+# field-access node, notes it, and this turns the noted nodes into
+# method-call nodes once the program is read. As a field access the node
+# reached the code generator, which made the call there: too late for
+# everything that decides list against scalar by the node's type
+# (`my @a = $o->list;` stored the count). Nodes that are assigned to are
+# not noted.
+func field_access_fix(scalar $parser, scalar $program) void {
+    my scalar $bi = parser_bi($parser);
+    my scalar $nodes = $bi->{"fa"};
+    my scalar $sf = $bi->{"sf"};
+    # structs that came from imported units are in the program only
+    my scalar $all_st = $program->{"structs"};
+    if (length(reftype($all_st)) > 0) {
+        my array @st_names = keys(%{$all_st});
+        my int $sti = 0;
+        while ($sti < scalar(@st_names)) {
+            my scalar $fmap = $all_st->{$st_names[$sti]}->{"field_map"};
+            if (length(reftype($fmap)) > 0) {
+                my array @f_names = keys(%{$fmap});
+                my int $fi = 0;
+                while ($fi < scalar(@f_names)) {
+                    $sf->{$f_names[$fi]} = 1;
+                    $fi = $fi + 1;
+                }
+            }
+            $sti = $sti + 1;
+        }
+    }
+    my int $n = scalar(@{$nodes});
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $node = $nodes->[$i];
+        $i = $i + 1;
+        if ($node->{"type"} != NODE_FIELD_ACCESS()) { next; }
+        my str $fname = "" . $node->{"field"};
+        if (defined($sf->{$fname})) { next; }
+        my scalar $recv = $node->{"object"};
+        my scalar $inner = ast_new_field_access($recv, $fname);
+        my array @no_args = ();
+        $node->{"type"} = NODE_METHOD_CALL();
+        $node->{"object"} = $inner;
+        $node->{"base_object"} = $recv;
+        $node->{"method"} = $fname;
+        $node->{"args"} = \@no_args;
+        $node->{"arg_count"} = 0;
+    }
+    my array @done = ();
+    $bi->{"fa"} = \@done;
 }
 
 # Calls written main::NAME (or ::NAME in package main) where NAME is a
@@ -3492,6 +3551,13 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     parser_expect($parser, "RPAREN");
                     $left = $call;
                 } else {
+                    # read, not assigned to: a method call unless the name
+                    # is a struct field (field_access_fix)
+                    my str $fa_next = "" . parser_current($parser)->{"type"};
+                    if (index($fa_next, "ASSIGN") < 0 && $fa_next ne "PLUSPLUS" && $fa_next ne "MINUSMINUS") {
+                        $field->{"line"} = $field_tok->{"line"};
+                        push(@{parser_bi($parser)->{"fa"}}, $field);
+                    }
                     $left = $field;
                 }
             }
@@ -6515,6 +6581,7 @@ func parse_struct(scalar $parser) scalar {
         $finfo{"size"} = $fsize;
         push(@fields, \%finfo);
         $field_map{$fname} = \%finfo;
+        parser_bi($parser)->{"sf"}->{$fname} = 1;
         $offset = $offset + $fsize;
         $fcount = $fcount + 1;
         if (parser_check($parser, "SEMI") || parser_check($parser, "COMMA")) {
@@ -10996,6 +11063,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     flush_late_constructors($program);
     materialize_deferred_imports($parser, $program);
     main_qualified_fix($parser, $program);
+    field_access_fix($parser, $program);
 
 
     # Report every recovered parse error and fail the compile with a single

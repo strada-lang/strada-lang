@@ -6198,6 +6198,30 @@ func ncmp_xn_leaf(scalar $cg, scalar $e) int {
     return 1;
 }
 
+# For an int-typed expression: 0 when it is not `+ - *` arithmetic, 1 when
+# it is one such operation on operands that are not, 2 when an operand is
+# such an operation itself. A lone operation is exact already
+# (strada_int_add_ii and friends promote); a nested one computed its inner
+# steps as native int64, where a result past 64 bits wraps, so as a VALUE
+# it goes through StradaXN, which promotes at every step. Into `int`
+# storage the wrap is the rule and nothing changes (emit_int_wrap_binop).
+func int_arith_nested(scalar $cg, scalar $e) int {
+    if ($e->{"type"} + 0 != NODE_BINARY_OP()) { return 0; }
+    my str $bop = "" . $e->{"op"};
+    if ($bop ne "+" && $bop ne "-" && $bop ne "*") { return 0; }
+    if (int_arith_is_op($e->{"left"}) == 1) { return 2; }
+    if (int_arith_is_op($e->{"right"}) == 1) { return 2; }
+    return 1;
+}
+
+func int_arith_is_op(scalar $e) int {
+    if (!$e || reftype($e) ne "HASH") { return 0; }
+    if ($e->{"type"} + 0 != NODE_BINARY_OP()) { return 0; }
+    my str $bop = "" . $e->{"op"};
+    if ($bop eq "+" || $bop eq "-" || $bop eq "*") { return 1; }
+    return 0;
+}
+
 # An operand as a StradaXN (strada_runtime.h): an exact number that is an
 # int64, a uint64 above INT64_MAX or a double, with no boxed value.
 # Operands are evaluated left to right.
@@ -6211,6 +6235,11 @@ func emit_xn_operand(scalar $cg, scalar $e) void {
     }
     if ($cg->{"bx_track"}) { $e->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $k = ncmp_operand_kind($cg, $e);
+    # int-typed arithmetic is exact step by step too: computed as native
+    # int64 an intermediate result past 64 bits wrapped ($a * $b * 4)
+    # (not past 40 levels: a chain of thousands of terms keeps the native
+    # code, as ncmp_xn_tree does)
+    if ($k == 2 && int_arith_nested($cg, $e) >= 1 && $cg->{"xi_depth"} + 0 < 40) { $k = 5; }
     if ($k == 2) {
         emit($cg, "strada_xn_i(");
         emit_int_operand($cg, $e);
@@ -6236,11 +6265,14 @@ func emit_xn_operand(scalar $cg, scalar $e) void {
         if ($bop eq "*") { $fn = "strada_xn_mul"; }
         if ($bop eq "/") { $fn = "strada_xn_div"; }
         if ($bop eq "**") { $fn = "strada_xn_pow"; }
+        my int $xi_d = $cg->{"xi_depth"} + 0;
+        $cg->{"xi_depth"} = $xi_d + 1;
         emit($cg, "({ StradaXN __xa" . $uid . " = ");
         emit_xn_operand($cg, $e->{"left"});
         emit($cg, "; StradaXN __xb" . $uid . " = ");
         emit_xn_operand($cg, $e->{"right"});
         emit($cg, "; " . $fn . "(__xa" . $uid . ", __xb" . $uid . "); })");
+        $cg->{"xi_depth"} = $xi_d;
         return;
     }
     if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $e) == 1) {

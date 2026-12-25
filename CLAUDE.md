@@ -4599,6 +4599,59 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `builtin_argument_counts_accepted.strada`
     (`builtin_extra_argument_evaluated.strada` is gone).
 
+- **Twelfth pass (2026-12-25): compiled against VM, three differences
+  closed.** Found by probing the list of known differences; most were
+  already closed.
+  - **`$obj->name` without parentheses is a method call from the parser
+    on.** It was a `NODE_FIELD_ACCESS` that the code generator turned
+    into a call (`gen_expression_field_access`), after everything that
+    decides list against scalar by the node's type had run: compiled
+    `my @a = $o->list;` stored the count and `foreach (... $o->list)` ran
+    zero times; both backends gave the count in `join(...)` and as a
+    list item. The parser notes each such node that is not assigned to
+    (next token not an `...ASSIGN`, `++`, `--`) in the shared record
+    (`parser_bi`: `fa`), and `field_access_fix` (end of `parse_program`)
+    turns the noted nodes into `NODE_METHOD_CALL` in place, unless the
+    name is a field of some native struct (`sf`, plus the field maps of
+    `$program->{"structs"}` for imported units). A struct field read or
+    written is unchanged. VM consequence: `$h->key` on a plain hash now
+    throws "Can't call method ... on unblessed reference", as compiled
+    code and Perl do (OP_FIELD_ACCESS read the hash key); write
+    `$h->{"key"}`. Not covered: the REPL and lib/Eval parse each input
+    on its own, so a struct declared in an earlier input is not known.
+  - **Nested int-typed `+ - *` as a value promotes at every step.**
+    `$u * $v * 4` on `int` variables was `strada_int_mul_ii(native u*v,
+    4)`: the inner step wrapped, so the value was 0 where the VM and
+    Perl give 7.37869762948382e+19. `int_arith_nested` (CodeGen.strada)
+    is 2 for an int-typed `+ - *` with such an operation as an operand;
+    the three generators (`gen_binop_node_op_add` / `_sub` / `_mul`)
+    then emit `strada_xn_box(emit_xn_operand(expr))`, and
+    `emit_xn_operand` takes int-typed arithmetic as a tree (kind 5), not
+    as one native int64. A lone operation is generated as before. Not
+    past 40 levels (`xi_depth`).
+  - **Int-typed `+ - *` into `int` storage wraps at every step, on both
+    backends.** Compiled: `return EXPR;` in an `int` function is
+    `emit_int_wrap_binop` (`gen_return_value`); it was the promoting
+    path followed by a conversion (and with the change above would have
+    been the exact path: bench_oop +29% until this). VM: only the last
+    operation wrapped (the one in front of `OP_CAST_ASSIGN_INT`), so
+    `my int $c = $u * $v * 4` stored 9223372036854775807 where compiled
+    stores 0; `vm_int_wrap_prep` (called before the value of an `int`
+    declaration, assignment or return is compiled) marks the inner
+    int-typed operations (`int_wrap`) and `compile_expr` writes
+    `OP_CAST_ASSIGN_INT` after each.
+  - **Left as they are** (decisions for the user): a comparison of
+    int-typed arithmetic (`$u * $v * 4 > 0`) is native and wraps
+    compiled, exact in the VM (exact compiled would put an overflow
+    check into every `$i + 1 < $n`); `(@x, do { push(@x, 3); 7 })` is
+    `1,2,3,7` compiled and `1,2,7` in the VM and Perl; a temporary's
+    DESTROY inside one statement.
+  - Gate: bench_oop -1.87% and bench_closures -1.47% compiled, nothing
+    over +1%.
+  - Tests: `t/bugfix_tests/method_call_without_parens_is_a_list.strada`,
+    `int_arith_nested_promotes.strada`;
+    `interpreter/test/test_audit_r4_vm.strada` changed (plain hash).
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

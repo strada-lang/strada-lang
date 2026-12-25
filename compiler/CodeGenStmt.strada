@@ -891,6 +891,14 @@ func gen_return_value(scalar $cg, scalar $value) int {
             return 1;
         }
     }
+    # An `int` function's result is int storage: int-typed + - * returned
+    # from it wraps at 64 bits, every step (as an assignment to an `int`
+    # variable does, and as the VM's return does), with no boxed
+    # intermediate.
+    if ($cg->{"ret_is_int"} == 1 && is_int_wrap_binop($cg, $value) == 1) {
+        emit_int_wrap_binop($cg, $value);
+        return 1;
+    }
     # A parameter is numeric-typed but not coerced at entry (parameters are
     # borrowed), so `func f(num $x) num { return $x; }` coerces here.
     my int $rv_is_param = 0;

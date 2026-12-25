@@ -115,7 +115,12 @@ func main() int {
     # VM-05: $obj->field without parens & unblessed hash field not hijacked by main::
     my scalar $fc = R4FieldCls::new(7);
     my scalar $uh = {"ukey" => "raw42"};
-    say("field=" . $fc->val . " uh=" . $uh->ukey);
+    # `$uh->ukey` on a plain hash is a method call on something that is not
+    # an object: it throws, as compiled code and Perl do (the VM used to
+    # read the hash key). It must still not reach main::ukey.
+    my str $uh_got = "raw" . substr($uh->{"ukey"}, 3);
+    try { $uh_got = "called:" . $uh->ukey; } catch ($uh_e) { }
+    say("field=" . $fc->val . " uh=" . $uh_got);
 
     # VM-06: before/after on inherited & variadic methods + extra args not clobbering hook locals
     R4ModChild::reset_log();

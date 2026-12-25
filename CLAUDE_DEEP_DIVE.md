@@ -4446,3 +4446,23 @@ objects knows about attributes (last item).
   archives. `strada_attr_run_pending` advances its position before each
   call (a handler may load another library, or throw) and empties the
   list when it reaches the end.
+
+## Paren-less method calls and nested int arithmetic (2026-12-25)
+
+- `$obj->name` (no parentheses): the parser creates `NODE_FIELD_ACCESS`,
+  notes it in `parser_bi()->{"fa"}` unless the next token assigns to it,
+  and `field_access_fix` (Parser.strada, end of `parse_program`) rewrites
+  the noted nodes in place into `NODE_METHOD_CALL` (`object` = a new
+  field-access node, `base_object` = the receiver, no arguments) when no
+  native struct has a field of that name. Every predicate keyed on the
+  node type (`cg_ucall_kind`, `array_flatten_kind`, `arg_list_cap`, the
+  VM's `vm_ucall_kind`) then sees a method call.
+- `int_arith_nested($cg, $e)`: 0 not `+ - *`, 1 a lone operation, 2 an
+  operand is one too. Value context with 2: `strada_xn_box` over
+  `emit_xn_operand`, which treats int-typed arithmetic as a StradaXN
+  tree. Int storage (`my int`, `$intvar =`, `return` in an `int`
+  function): `emit_int_wrap_binop`, native and wrapping.
+- VM: `vm_int_wrap_prep` / `vm_int_wrap_mark` (vm_compiler.c) mark inner
+  int-typed operations of a value bound for int storage; `compile_expr`
+  emits `OP_CAST_ASSIGN_INT` after a marked node, which is what the
+  arithmetic slow paths look at (`VM_AR_WRAP_NEXT`).

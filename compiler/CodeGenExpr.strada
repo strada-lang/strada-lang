@@ -4150,6 +4150,12 @@ func gen_binop_node_in_extern(scalar $cg, scalar $expr, str $op) void {
 # Split out of gen_binop_node (keeps gcc's memory per function down).
 func gen_binop_node_op_add(scalar $cg, scalar $expr) void {
     if (expr_is_int_typed($cg, $expr->{"left"}) == 1 && expr_is_int_typed($cg, $expr->{"right"}) == 1) {
+        if (int_arith_nested($cg, $expr) == 2 && $cg->{"xi_depth"} + 0 < 40) {
+            emit($cg, "strada_xn_box(");
+            emit_xn_operand($cg, $expr);
+            emit($cg, ")");
+            return;
+        }
         if (is_inline_int_accessor_call($cg, $expr->{"left"}) == 1 && accessor_call_eq($expr->{"left"}, $expr->{"right"}) == 1) {
             my int $cseid = $cg->{"tmp_counter"} + 0;
             $cg->{"tmp_counter"} = $cseid + 1;
@@ -4206,6 +4212,12 @@ func gen_binop_node_op_add(scalar $cg, scalar $expr) void {
 # Split out of gen_binop_node (keeps gcc's memory per function down).
 func gen_binop_node_op_sub(scalar $cg, scalar $expr) void {
     if (expr_is_int_typed($cg, $expr->{"left"}) == 1 && expr_is_int_typed($cg, $expr->{"right"}) == 1) {
+        if (int_arith_nested($cg, $expr) == 2 && $cg->{"xi_depth"} + 0 < 40) {
+            emit($cg, "strada_xn_box(");
+            emit_xn_operand($cg, $expr);
+            emit($cg, ")");
+            return;
+        }
         if (is_inline_int_accessor_call($cg, $expr->{"left"}) == 1 && accessor_call_eq($expr->{"left"}, $expr->{"right"}) == 1) {
             my int $cseid = $cg->{"tmp_counter"} + 0;
             $cg->{"tmp_counter"} = $cseid + 1;
@@ -4262,6 +4274,12 @@ func gen_binop_node_op_sub(scalar $cg, scalar $expr) void {
 # Split out of gen_binop_node (keeps gcc's memory per function down).
 func gen_binop_node_op_mul(scalar $cg, scalar $expr) void {
     if (expr_is_int_typed($cg, $expr->{"left"}) == 1 && expr_is_int_typed($cg, $expr->{"right"}) == 1) {
+        if (int_arith_nested($cg, $expr) == 2 && $cg->{"xi_depth"} + 0 < 40) {
+            emit($cg, "strada_xn_box(");
+            emit_xn_operand($cg, $expr);
+            emit($cg, ")");
+            return;
+        }
         if (is_inline_int_accessor_call($cg, $expr->{"left"}) == 1 && accessor_call_eq($expr->{"left"}, $expr->{"right"}) == 1) {
             my int $cseid = $cg->{"tmp_counter"} + 0;
             $cg->{"tmp_counter"} = $cseid + 1;
