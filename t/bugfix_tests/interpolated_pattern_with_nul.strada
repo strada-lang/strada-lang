@@ -1,0 +1,13 @@
+# EXPECT: match match 1 x-y
+# A pattern interpolated from a string holding a NUL byte: the NUL ended
+# the pattern in compiled code (match, !~ and s///).
+func main() int {
+    my str $set = "\x00-\x1f\x7f-\xff";
+    my str $ch = chr(233);
+    my str $nul = "a\x00b";
+    my str $t = "x\x00y";
+    my str $z = "\x00";
+    $t =~ s/$z/-/;
+    say((($ch =~ /^[$set]$/) ? "match" : "no match") . " " . (($nul =~ /^a${z}b$/) ? "match" : "no match") . " " . (("ab" !~ /a${z}b/) ? 1 : 0) . " " . $t);
+    return 0;
+}

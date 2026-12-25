@@ -27,7 +27,6 @@ rule `compiler`) and the linter's own rules, which need no compile:
 - **bare-strict**: `use strict;` does nothing (`use strict "types";` checks types).
 - **duplicate-hash-key**: the same literal key twice in one list.
 - **self-assignment**: `$x = $x;`.
-- **file-test-precedence**: `-f $dir . "/x"` tests `$dir` alone.
 
 With **--style**: **trailing-whitespace**, **tab-indent**, **line-length**,
 **legacy-sys-namespace** (`sys::` is the old spelling of `core::`).

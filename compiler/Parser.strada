@@ -2208,6 +2208,17 @@ func parse_primary_lparen(scalar $parser) scalar {
         return $arr;
     }
     
+    # (k => v): a list of two items, as (k => v, ...) is. Alone in the
+    # parentheses the pair stayed one value: `my @a = ("k" => 1)` had one
+    # element (an array) on both backends.
+    if ($first->{"is_pair"} && $first->{"type"} == NODE_ANON_ARRAY() && parser_check($parser, "RPAREN")) {
+        parser_advance($parser);
+        my scalar $pl_arr = ast_new_anon_array();
+        $pl_arr->{"is_list"} = 1;
+        ast_add_array_elem($pl_arr, $first);
+        return $pl_arr;
+    }
+
     # Single expression in parens
     parser_expect($parser, "RPAREN");
     $first->{"in_parens"} = 1;
@@ -3623,8 +3634,11 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
             # A list slice, (LIST)[i, j] / (f())[0]: a slice of the list as
             # a new array, @{[LIST]}[i, j]. (It was a parse error for more
             # than one index, and indexed into the value for one.)
+            my scalar $ls_ref;
+            my int $ls_slice = 0;
             if ($is_array_slice == 0 && (($left->{"type"} == NODE_ANON_ARRAY() && $left->{"is_list"}) || $left->{"in_parens"})) {
-                my scalar $ls_ref = ast_new_anon_array();
+                $ls_ref = ast_new_anon_array();
+                $ls_slice = 1;
                 if ($left->{"type"} == NODE_ANON_ARRAY() && $left->{"is_list"}) {
                     my scalar $ls_elems = $left->{"elements"};
                     my int $ls_n = $left->{"element_count"} + 0;
@@ -3655,7 +3669,14 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     $idx_count = $idx_count + 1;
                 }
                 parser_expect($parser, "RBRACKET");
-                $left = ast_new_array_slice($left, \@indices, $idx_count);
+                if ($ls_slice == 1 && $idx_count == 1 && parser_check($parser, "ARROW")) {
+                    # (LIST)[i]->m() / (LIST)[i]->{k}: the element itself,
+                    # [LIST]->[i]. As a slice it was an array, and the
+                    # method was called on that.
+                    $left = ast_new_deref_array($ls_ref, $indices[0]);
+                } else {
+                    $left = ast_new_array_slice($left, \@indices, $idx_count);
+                }
             } else {
                 parser_advance($parser);
                 my scalar $idx = parse_expression($parser);
@@ -3721,6 +3742,13 @@ func parse_unary(scalar $parser) scalar {
     if ($tok->{"type"} eq "MINUS") {
         # Check for file test operators: -e, -f, -d
         my scalar $ft_peek = parser_peek($parser);
+        # -word => VALUE: the string "-word" (Perl), as in (-and => 1)
+        if ($ft_peek->{"type"} eq "IDENT" && $parser->{"pos"} + 2 < $parser->{"token_count"}
+            && $parser->{"tokens"}->[$parser->{"pos"} + 2]->{"type"} eq "FAT_ARROW") {
+            parser_advance($parser);
+            parser_advance($parser);
+            return ast_new_str_literal("-" . $ft_peek->{"value"});
+        }
         if ($ft_peek->{"type"} eq "IDENT") {
             my str $ft_name = $ft_peek->{"value"};
             if ($ft_name eq "e" || $ft_name eq "f" || $ft_name eq "d" ||
@@ -3728,7 +3756,9 @@ func parse_unary(scalar $parser) scalar {
                 $ft_name eq "s" || $ft_name eq "z" || $ft_name eq "l") {
                 parser_advance($parser);
                 parser_advance($parser);
-                my scalar $ft_arg = parse_unary($parser);
+                # the operand at Perl's named-unary precedence:
+                # -e $dir . "/x" tests the joined path (it tested $dir)
+                my scalar $ft_arg = parse_shift($parser);
                 my str $ft_func = "";
                 if ($ft_name eq "e") { $ft_func = "core::file_exists"; }
                 elsif ($ft_name eq "f") { $ft_func = "core::is_file"; }

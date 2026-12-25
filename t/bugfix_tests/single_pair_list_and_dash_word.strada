@@ -1,0 +1,16 @@
+# EXPECT: 2 2 2 k | 2 -foo | 3 -and | 2 -or | -a,-b
+# (k => v) alone in parentheses is two items (it was one: an array), and
+# -word => v is the string "-word" (Perl).
+func main() int {
+    my array @a = ("k" => 1);
+    my array @b = (foo => 1);
+    my $n = 3;
+    my array @c = ($n => 1);
+    my hash %h = ("k" => 1);
+    my array @d = (-foo => 1);
+    my array @e = (-and => 1, 5);
+    my array @f = (-or => 1);
+    my $hr = { -a => 1, -b => 2 };
+    say(scalar(@a), " ", scalar(@b), " ", scalar(@c), " ", join(",", keys(%h)), " | ", scalar(@d), " ", $d[0], " | ", scalar(@e), " ", $e[0], " | ", scalar(@f), " ", $f[0], " | ", join(",", sort(keys(%{$hr}))));
+    return 0;
+}

@@ -1,0 +1,14 @@
+# EXPECT: Foo hi hi 7
+# (LIST)[0]->method() and (LIST)[0]->{k}: the element, not the slice
+# ("Can't call method ... on unblessed reference" on both backends).
+package Foo;
+func new(scalar $class) scalar { my hash %s = (v => 7); return bless(\%s, "Foo"); }
+func hi(scalar $self) str { return "hi"; }
+func all(scalar $self) array { my array @a = ($self); return @a; }
+package main;
+func main() int {
+    my $f = Foo->new();
+    my $one = ($f->all())[0];
+    say(ref($one) . " " . $one->hi() . " " . ($f->all())[0]->hi() . " " . ($f->all())[0]->{"v"});
+    return 0;
+}

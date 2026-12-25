@@ -25,8 +25,6 @@ use Strada::Source;
 #                            use strict "types";)
 #   duplicate-hash-key       the same literal key twice in one ( ... ) or { ... }
 #   self-assignment          $x = $x;
-#   file-test-precedence     -f $dir . "/name" tests $dir and then
-#                            concatenates (always true): build the path first
 # Style rules, off unless "style" is set:
 #   trailing-whitespace  tab-indent  line-length (max_line, default 120)
 #   legacy-sys-namespace (sys::name is the old spelling of core::name)
@@ -45,7 +43,6 @@ func rules() array {
         ["bare-strict", "warning", "use strict; does nothing (use strict \"types\"; checks types)"],
         ["duplicate-hash-key", "warning", "the same literal key twice in one list"],
         ["self-assignment", "warning", "a variable assigned to itself"],
-        ["file-test-precedence", "warning", "-f \$dir . \"/x\" tests \$dir, then concatenates"],
         ["legacy-sys-namespace", "style", "sys:: is the old spelling of core::"],
         ["trailing-whitespace", "style", "white space at the end of a line"],
         ["tab-indent", "style", "a tab in the indentation"],
@@ -256,15 +253,6 @@ func check(str $text, scalar ...@opt) array {
             && $t[$i + 2]->[0] eq "var" && $t[$i + 2]->[1] eq $tx && $t[$i + 3]->[1] eq ";"
             && ($pt eq ";" || $pt eq "{" || $pt eq "}" || $pk eq "")) {
             Strada::Lint::add(\@out, $line, $c, "warning", "self-assignment", $tx . " is assigned to itself");
-        }
-
-        # -f $dir . "/x": the file test takes only $dir
-        if ($kind eq "op" && $tx eq "-" && $nk eq "word" && $nt =~ /^[edfrwxszl]$/ && $i + 3 < $n
-            && $t[$i + 1]->[4] == $t[$i]->[4] + 1 && $t[$i + 2]->[0] eq "var"
-            && $t[$i + 3]->[0] eq "op" && $t[$i + 3]->[1] eq "."
-            && ($pk eq "" || ($pk eq "op" && $pt ne ")" && $pt ne "]" && $pt ne "}") || $pk eq "word")) {
-            Strada::Lint::add(\@out, $line, $c, "warning", "file-test-precedence",
-                "-" . $nt . " " . $t[$i + 2]->[1] . " . ... tests " . $t[$i + 2]->[1] . " alone and then concatenates; put the path in a variable or parentheses first");
         }
 
         if ($kind eq "op") {

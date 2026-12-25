@@ -1,0 +1,8 @@
+# EXPECT: ynyyn
+# -e $dir . "/x" tests the joined path (Perl: a file test is a named unary
+# operator); it tested $dir and then concatenated.
+func main() int {
+    my str $d = "/etc";
+    say(((-e $d . "/hosts") ? "y" : "n") . ((-e $d . "/no-such-file-here") ? "y" : "n") . ((-d $d && 1) ? "y" : "n") . ((!-e "/no-such-file-here") ? "y" : "n") . ((-f $d) ? "y" : "n"));
+    return 0;
+}

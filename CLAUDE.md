@@ -4687,6 +4687,76 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `int_arith_nested_promotes.strada`;
     `interpreter/test/test_audit_r4_vm.strada` changed (plain hash).
 
+- **Thirteenth pass (2026-12-26): bugs found by porting 45 Perl modules.**
+  Reproducers were written by the porting agents; each fix has a test in
+  `t/bugfix_tests/`.
+  - **`my ($a, $b) = f();` / `($a, $b) = f();` call f in list context**
+    compiled (`gen_statement_destructure` sets `want_list` on the call;
+    `wantarray` was 0). Test `destructure_calls_in_list_context`.
+  - **`{ k => [@x] }` / `[1, [@x]]` in a program with `try`**: the
+    hand-built "new array, push each element" paths of the literal
+    generators pushed `@x` as one value. They are used only when no
+    element contributes a list (`anon_array_no_flatten`, CodeGenExpr).
+    Test `nested_array_copy_in_literal_try_program`.
+  - **`splice`'s replacement is a list** (both backends): only a whole
+    `@x` / `@{$r}` as the single fourth argument is handed to the runtime
+    as the list; anything else goes through `emit_list_elem_append` (VM:
+    push or extend per argument), so `splice(@a, i, 0, [1, 2])` and
+    `..., $ref)` insert ONE element. They inserted the referenced
+    elements. Test `splice_inserts_reference_as_one_element`.
+  - **`(LIST)[i]->m()` / `(LIST)[i]->{k}`** is `[LIST]->[i]` followed by
+    the arrow (parser, list-slice branch); as a slice the method was
+    called on an array. Test `list_slice_element_method_call`.
+  - **`return;` in a function declared `array` / `hash`** is an empty
+    array / hash (`bare_return_value`; VM `NI_RETURN_STMT`). It was undef,
+    which the caller read as one item. Test
+    `bare_return_in_array_function_is_empty`.
+  - **`warn("text\n")`** prints one newline compiled (`strada_warn`).
+  - **`core::exec_argv`** compiles (Semantic table, handler name).
+  - **VM: `$0`** is the program's file (`__program_name` in the
+    NI_VARIABLE case; compiled: the executable as invoked).
+    **`core::flush`** returns 1 / 0 in the VM. **`STDIN == STDIN`** is
+    true in the VM (a std handle's number is its stream's address).
+  - **Anonymous functions and context.** `return reverse(LIST)` in an
+    anonymous function is not marked scalar by Semantic (the VM never
+    did). A `wantarray` call inside an anonymous function sets
+    `anon_wants_ctx` on the program, which turns `ctx_methods` on:
+    closure calls then state their context (it was always scalar
+    compiled). Test `closure_call_context`.
+  - **A BEGIN / END block may call its own package's private function**
+    (Semantic took the caller for main). Test
+    `begin_block_calls_private_function`.
+  - **A NUL byte in an interpolated pattern** is written as `\x00`
+    (`strada_split_pat_sv` at the three match / substitution sites; the
+    engine takes a C string). Test `interpolated_pattern_with_nul`.
+  - **VM: `A::B::f` when the module declares `package A_B;`**
+    (lib/Digest/SHA) resolves (`resolve_vm_func_idx` tries the package
+    with `::` as `_`; compiled code always found it by C name).
+  - **File tests take their operand at named-unary precedence**
+    (`parse_shift`): `-e $dir . "/x"` tests the joined path, as in Perl.
+    It tested `$dir`. The linter's `file-test-precedence` rule is gone.
+    Test `file_test_operand_precedence`.
+  - **`-word => v`** is the string "-word" (parse_unary), and **a lone
+    `(k => v)`** is a two-item list (it was one item, an array, on both
+    backends: `my @a = ("k" => 1)` had one element). Test
+    `single_pair_list_and_dash_word`.
+  - **`capture(x)` with one argument** is a located compile error (it was
+    invalid C). Test `capture_too_few_arguments`.
+  - **strada-interp always sets `STRADA_USE_ARTIFACTS=0`.**
+  - **Open** (reproducers in `~/p/strada-lang-bug-repros/`): `s|a|b|`,
+    `s!a!b!`, `m|..|`, `m,..,` delimiters (a parse error, reported far
+    from the cause); `ref(\[...])` is "ARRAY" compiled, "REF" in the VM
+    (so `\["sql", 1]` cannot be told from `["sql", 1]`); a hex literal
+    above INT64_MAX in an `int` prints negative compiled, positive in the
+    VM; `strada -M` on a package with both `port` and `_port`; VM: an
+    exception from a tied hash's CLEAR / STORE during `%h = LIST`
+    surfaces late, and `push(@{$h{k}}, v)` on a tied hash calls STORE;
+    `utf8::nfkd` / `nfkc` leave 22 long decompositions; Carp and
+    uncaught-exception traces name different files compiled and VM for
+    code in modules; tied scalar arguments and tied EXTEND differ;
+    private functions are reachable as methods; a socket dropped without
+    `close` stays open in the VM until a collection.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

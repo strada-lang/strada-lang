@@ -6432,7 +6432,7 @@ func gen_expression_regex_match(scalar $cg, scalar $expr) void {
         gen_regex_interpolated_pattern($cg, $pattern);
         emit($cg, "; ");
         if ($re_m_push == 1) { emit($cg, "strada_cleanup_push(__re_psv); "); }
-        emit($cg, "StradaValue *__re_pat_sv = strada_to_str_sv(__re_psv); ");
+        emit($cg, "StradaValue *__re_pat_sv = strada_split_pat_sv(__re_psv); ");
         if ($re_m_push == 1) {
             emit($cg, "strada_cleanup_pop_decref(__re_psv); strada_cleanup_push(__re_pat_sv); ");
         } else {
@@ -8587,7 +8587,7 @@ func gen_expression_anon_hash(scalar $cg, scalar $expr) void {
         while ($t < $pair_count) {
             if (needs_temp_cleanup($cg, $values->[$t]) == 1) {
                 my scalar $val = $values->[$t];
-                if ($val->{"type"} == NODE_ANON_ARRAY()) {
+                if ($val->{"type"} == NODE_ANON_ARRAY() && anon_array_no_flatten($cg, $val) == 1) {
                     # Anonymous array: create explicit array + ref pattern
                     # This avoids the strada_ref_create_take issue that can cause heap corruption
                     my scalar $elems = $val->{"elements"};
@@ -8704,6 +8704,23 @@ func gen_expression_anon_hash(scalar $cg, scalar $expr) void {
 }
 
 # Split out of gen_expression (keeps gcc's memory per function down).
+# 1 when no element of the [...] literal contributes a list (@x, %h, a
+# range, a call that may return one ...): the hand-built "new array, push
+# each element" paths below push every element as ONE value, so
+# `{ k => [@x] }` in a program with `try` made a one-element array
+# holding @x. A literal with such an element takes the general generator.
+func anon_array_no_flatten(scalar $cg, scalar $lit) int {
+    my scalar $els = $lit->{"elements"};
+    my int $n = $lit->{"element_count"};
+    my int $i = 0;
+    while ($i < $n) {
+        if (array_flatten_kind($cg, $els->[$i]) != 0) { return 0; }
+        if (hash_list_arg($els->[$i])) { return 0; }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
 func gen_expression_anon_array(scalar $cg, scalar $expr) void {
     my scalar $elems = $expr->{"elements"};
     my int $elem_count = $expr->{"element_count"};
@@ -8857,7 +8874,7 @@ func gen_expression_anon_array(scalar $cg, scalar $expr) void {
         while ($t < $elem_count) {
             if (needs_temp_cleanup($cg, $elems->[$t]) == 1) {
                 my scalar $elem = $elems->[$t];
-                if ($elem->{"type"} == NODE_ANON_ARRAY()) {
+                if ($elem->{"type"} == NODE_ANON_ARRAY() && anon_array_no_flatten($cg, $elem) == 1) {
                     # Anonymous array: create explicit array + ref pattern
                     my scalar $inner_elems = $elem->{"elements"};
                     my int $inner_elem_count = $elem->{"element_count"};

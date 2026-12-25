@@ -1808,6 +1808,7 @@ static void compile_tr(CompCtx *ctx, StradaValue *node);
 static size_t add_pattern_const(CompCtx *ctx, const char *pattern, size_t pat_len, const char *flags);
 static void compile_stmt(CompCtx *ctx, StradaValue *node);
 static int vm_bless_arg_is_fresh(CompCtx *ctx, StradaValue *arg);
+static const char *g_vm_src_file = NULL;
 static void compile_list_src(CompCtx *ctx, StradaValue *e);
 static int vm_is_hash_sigil_node(StradaValue *e);
 static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem);
@@ -3951,7 +3952,26 @@ static size_t add_pattern_const(CompCtx *ctx, const char *pattern, size_t pat_le
 #define AST_TYPE_HASH_RET 5
 
 static int resolve_vm_func_idx(CompCtx *ctx, const char *name) {
-    return resolve_func_idx_for_ctx(ctx, name, NULL, 0);
+    int idx = resolve_func_idx_for_ctx(ctx, name, NULL, 0);
+    /* A::B::f where the module declares `package A_B;` (lib/Digest/SHA):
+     * compiled code finds it, since both spell the C name A_B_f. Try the
+     * package part with "::" written as "_". */
+    if (idx < 0 && name) {
+        const char *last = NULL;
+        for (const char *q = name; (q = strstr(q, "::")) != NULL; q += 2) last = q;
+        const char *first = strstr(name, "::");
+        if (last && first && first != last && strlen(name) < 250) {
+            char alt[256];
+            size_t o = 0;
+            for (const char *q = name; q < last; ) {
+                if (q[0] == ':' && q[1] == ':') { alt[o++] = '_'; q += 2; }
+                else alt[o++] = *q++;
+            }
+            strcpy(alt + o, last);
+            idx = resolve_func_idx_for_ctx(ctx, alt, NULL, 0);
+        }
+    }
+    return idx;
 }
 
 /* Compile a list-context element. %h / %$r become a flat key/value array
@@ -5098,6 +5118,16 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (sigil[0] == '$' && name[0] >= '1' && name[0] <= '9' && name[1] == '\0') {
             vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE_VAR);
             vm_chunk_emit(ctx->chunk, (uint8_t)(name[0] - '0'));
+            break;
+        }
+
+        /* $0: the program's file (compiled: the executable's path). It
+         * was "undeclared variable '$__program_name'". */
+        if (sigil[0] == '$' && strcmp(name, "__program_name") == 0) {
+            const char *pf = (g_vm_src_file && g_vm_src_file[0]) ? g_vm_src_file : "-e";
+            size_t pidx = vm_chunk_add_str_const(ctx->chunk, pf);
+            vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)pidx);
             break;
         }
 
@@ -6796,19 +6826,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 compile_expr(ctx, ast_arr_get(args, 2));
             }
             int emit_argc = argc;
-            if (argc == 4) {
-                StradaValue *rarg = ast_deref(ast_arr_get(args, 3));
-                int rt = rarg ? (int)ast_int(rarg, "type") : 0;
-                if (rt == NI_SPREAD) {
-                    vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
-                    vm_chunk_emit_u32(ctx->chunk, 8);
-                    vm_chunk_emit(ctx->chunk, OP_DUP);
-                    compile_list_src(ctx, ast_get(rarg, "target"));
-                    vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
-                } else {
-                    compile_expr(ctx, ast_arr_get(args, 3));
-                }
-            } else if (argc > 4) {
+            if (argc >= 4) {
+                /* the replacement is a list: each argument contributes its
+                 * elements (array, hash, range, list call) or itself (a
+                 * reference is one element) */
                 vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
                 vm_chunk_emit_u32(ctx->chunk, (uint32_t)((argc - 3) * 2));
                 for (int i = 3; i < argc; i++) {
@@ -6818,8 +6839,11 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     if (rt == NI_SPREAD) {
                         compile_list_src(ctx, ast_get(rarg, "target"));
                         vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+                    } else if (vm_array_flatten_kind(ctx, rarg) != 0 || vm_is_hash_sigil_node(rarg)) {
+                        compile_list_src(ctx, ast_arr_get(args, i));
+                        vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
                     } else {
-                        compile_expr(ctx, rarg);
+                        compile_expr(ctx, ast_arr_get(args, i));
                         vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
                     }
                 }
@@ -7869,6 +7893,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         int fidx = -1;
         normalized[0] = '\0';
         if (!bare_bi) fidx = resolve_func_idx_for_ctx(ctx, name, normalized, sizeof(normalized));
+        /* A::B::f for a module that declares `package A_B;` */
+        if (!bare_bi && fidx < 0 && name && strstr(name, "::")) fidx = resolve_vm_func_idx(ctx, name);
 #undef VM_CALL_USERFN
         if (fidx < 0) {
             /* Check for native (import_lib) functions */
@@ -10494,7 +10520,7 @@ static void vm_chunk_mark_line(VMChunk *c, int line) {
     c->ln_line[c->ln_count] = line;
     c->ln_count++;
 }
-static const char *g_vm_src_file = NULL;
+/* (defined near the top: $0 reads it) */
 
 /* bless(X, ...): was X allocated by this call of the function, for
  * certain? A literal (`{...}`, `[...]`) or a reference to one of the
@@ -10963,6 +10989,12 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, BUILTIN_RET_LIST);
                 vm_chunk_emit(ctx->chunk, 2);
             }
+        } else if (ret_type == AST_TYPE_ARRAY) {
+            /* `return;` in an `array` function: the empty list (it was
+             * undef, which the caller read as one item) */
+            vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
+            vm_chunk_emit_u32(ctx->chunk, 0);
+            emit_array_fn_ret(ctx, 1);
         } else {
             vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
         }

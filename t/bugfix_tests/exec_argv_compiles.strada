@@ -1,0 +1,4 @@
+# EXPECT: hello
+# core::exec_argv was "unknown builtin function" in compiled code (the VM
+# had it).
+func main() int { my array @a = ("echo", "hello"); core::exec_argv("echo", \@a); return 1; }

@@ -1136,6 +1136,10 @@ func gen_builtin_g1_splice(scalar $cg, scalar $expr) int {
     # args[4]+ were silently dropped.
     my int $sp_multi_repl = 0;
     if ($argc > 4) { $sp_multi_repl = 1; }
+    # One replacement argument: only a whole array (@x, @{$r}) is handed to
+    # the runtime as the list. `splice(@a, i, 0, [1, 2])` and `..., $ref)`
+    # insert ONE element (they used to insert the referenced elements).
+    if ($argc == 4 && $args->[3]->{"type"} != NODE_SPREAD() && array_flatten_kind($cg, $args->[3]) != 1) { $sp_multi_repl = 1; }
     if ($argc >= 4) {
         my int $spchk = 3;
         while ($spchk < $argc) {
@@ -1173,30 +1177,10 @@ func gen_builtin_g1_splice(scalar $cg, scalar $expr) int {
         if ($sp_push == 1) { emit($cg, "strada_cleanup_push(__sp_r); "); }
         my int $spi = 3;
         while ($spi < $argc) {
-            my scalar $rv = $args->[$spi];
-            if ($rv->{"type"} == NODE_SPREAD()) {
-                my int $sps_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $rv->{"target"}) == 1;
-                my int $sps_push = 0;
-                if ($sps_cl == 1 && $sp_push == 1) { $sps_push = 1; }
-                emit($cg, "{ StradaValue *__sp_s = ");
-                gen_expression($cg, $rv->{"target"});
-                emit($cg, "; ");
-                if ($sps_push == 1) { emit($cg, "strada_cleanup_push(__sp_s); "); }
-                emit($cg, "strada_av_append_all(__sp_rv, __sp_s); ");
-                if ($sps_cl == 1) {
-                    if ($sps_push == 1) { emit($cg, "strada_cleanup_pop_decref(__sp_s); "); }
-                    else { emit($cg, "strada_decref(__sp_s); "); }
-                }
-                emit($cg, "} ");
-            } elsif ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $rv) == 1) {
-                emit($cg, "{ StradaValue *__sp_e = ");
-                gen_expression($cg, $rv);
-                emit($cg, "; strada_array_push_take(__sp_rv, __sp_e); } ");
-            } else {
-                emit($cg, "strada_array_push(__sp_rv, ");
-                gen_expression($cg, $rv);
-                emit($cg, "); ");
-            }
+            # the replacement is a LIST: an array, hash, range or list call
+            # contributes its elements, anything else (a reference too) is
+            # one element
+            emit_list_elem_append($cg, "__sp_rv", $args->[$spi], $sp_push);
             $spi = $spi + 1;
         }
     } elsif ($sp_repl_cleanup == 1) {
@@ -2737,7 +2721,7 @@ func gen_builtin_g2(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
 
-        if ($name eq "exec_argv") {
+        if ($name eq "exec_argv" || $name eq "sys::exec_argv") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_exec_argv", $args, 2);
             return 1;
@@ -6959,6 +6943,11 @@ func gen_builtin_g6_match(scalar $cg, scalar $expr) int {
 # Split out of gen_builtin_g6 (keeps gcc's memory per function down).
 func gen_builtin_g6_capture(scalar $cg, scalar $expr) int {
     my scalar $args = $expr->{"args"};
+    if (($expr->{"arg_count"} + 0) < 2) {
+        # it reached gcc as invalid C (a program's own `capture` is called
+        # through its package: main::capture(...))
+        die(cg_diag_file($cg) . ":" . ast_get_line($expr) . ": error: too few arguments to 'capture': expected 2, got " . ($expr->{"arg_count"} + 0));
+    }
     my int $c_push = cleanup_push_useful($cg);
     my int $a0_temp = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $args->[0]) == 1;
     my int $a1_temp = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $args->[1]) == 1;

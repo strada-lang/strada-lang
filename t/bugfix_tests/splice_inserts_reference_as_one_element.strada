@@ -1,0 +1,26 @@
+# EXPECT: 3 ARRAY:1,p ARRAY:3,t ARRAY:2,q | 5 a,x,y,b,c | 4 ARRAY | 6 a,1,2,3,b,z
+# splice's replacement is a list: an array reference is ONE element (both
+# backends inserted the referenced elements); arrays and ranges flatten.
+func main() int {
+    my array @st = ();
+    push(@st, [1, "p"]);
+    my int $top = scalar(@st);
+    splice(@st, $top, 0, [2, "q"]);
+    splice(@st, $top, 0, [3, "t"]);
+    my str $o = "" . scalar(@st);
+    foreach my $e (@st) { $o .= " " . ref($e) . ":" . join(",", @{$e}); }
+    my array @a = ("a", "b", "c");
+    my array @ins = ("x", "y");
+    splice(@a, 1, 0, @ins);
+    $o .= " | " . scalar(@a) . " " . join(",", @a);
+    my array @b = (1, 2, 3);
+    my $r = [7, 8];
+    splice(@b, 1, 0, $r);
+    $o .= " | " . scalar(@b) . " " . ref($b[1]);
+    my array @c = ("a", "b");
+    splice(@c, 1, 0, (1 .. 3));
+    push(@c, "z");
+    $o .= " | " . scalar(@c) . " " . join(",", @c);
+    say($o);
+    return 0;
+}

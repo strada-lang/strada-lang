@@ -14191,18 +14191,20 @@ void strada_die(const char *format, ...) {
 }
 
 void strada_warn(const char *format, ...) {
-    /* Check if format is "%s" - if so, get the actual message from varargs */
-    /* Otherwise, treat format as the literal message (don't interpret % as format specifiers) */
+    /* "%s" + one string argument, or the message itself (never a format).
+     * A message that already ends in a newline is printed as it is (Perl,
+     * and the VM): it used to get a second newline. */
+    const char *msg = format;
     if (format && strcmp(format, "%s") == 0) {
         va_list args;
         va_start(args, format);
-        const char *msg = va_arg(args, const char *);
+        msg = va_arg(args, const char *);
         va_end(args);
-        fprintf(stderr, "%s\n", msg ? msg : "(null)");
-    } else {
-        /* Don't interpret format specifiers - just print the string directly */
-        fprintf(stderr, "%s\n", format ? format : "(null)");
     }
+    if (!msg) msg = "(null)";
+    size_t wl = strlen(msg);
+    if (wl > 0 && msg[wl - 1] == '\n') fputs(msg, stderr);
+    else fprintf(stderr, "%s\n", msg);
 }
 
 void strada_exit(int code) {

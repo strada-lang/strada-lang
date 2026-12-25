@@ -1,0 +1,14 @@
+# EXPECT: 3 3 3 3 3 3
+# In a program with a `try` anywhere, `{ k => [@x] }` / `[1, [@x]]` in a
+# function other than main made a ONE-element array holding @x (compiled).
+func f1() scalar { my array @x = (1, 2, 3); return { a => [@x] }; }
+func f2() scalar { my array @x = (1, 2, 3); return bless({ a => [@x] }, "K"); }
+func f3() scalar { my array @x = (1, 2, 3); my $h = { a => [@x] }; return $h; }
+func f4() scalar { my array @x = (1, 2, 3); my $r = \@x; return { a => [@{$r}] }; }
+func f5() scalar { my array @x = (1, 2, 3); return [1, [@x]]; }
+func f6() scalar { my array @x = (1, 2, 3); my $c = [@x]; return { a => $c }; }
+func main() int {
+    try { my $t = 1; } catch ($e) { }
+    say(scalar(@{f1()->{"a"}}), " ", scalar(@{f2()->{"a"}}), " ", scalar(@{f3()->{"a"}}), " ", scalar(@{f4()->{"a"}}), " ", scalar(@{f5()->[1]}), " ", scalar(@{f6()->{"a"}}));
+    return 0;
+}

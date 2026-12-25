@@ -1,0 +1,9 @@
+# EXPECT: 0
+# "return;" in a function declared `array` gives a one-element list
+# (docs: `return;` is the empty list). Prints 1, expected 0. Both backends.
+func none() array { return; }
+func main() int {
+    my array @c = none();
+    say(scalar(@c));
+    return 0;
+}

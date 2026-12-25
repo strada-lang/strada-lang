@@ -740,6 +740,7 @@ func get_builtins() scalar {
 
     # sys:: System/process args
     $b{"sys::system_argv"} = 1;
+    $b{"sys::exec_argv"} = 1;
 
     # ============================================================
     # NEW LIBC FUNCTIONS (Phase 1-3)
@@ -3459,6 +3460,9 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
     if ($name eq "core::wantarray" || $name eq "sys::wantarray" || $name eq "wantarray" ||
         $name eq "core::wanthash" || $name eq "sys::wanthash" || $name eq "wanthash") {
         if (is_valid_node($ctx->{"current_func"}) == 1) { $ctx->{"current_func"}->{"uses_wantarray"} = 1; }
+        # ... and one inside an anonymous function: closure calls then
+        # state their context (it always saw scalar context compiled)
+        if (is_valid_node($ctx->{"current_func"}) == 1 && $ctx->{"current_func"}->{"type"} == NODE_ANON_FUNC()) { $ctx->{"anon_wants_ctx"} = 1; }
     }
     if ($name eq "weaken" || $name eq "core::weaken" || $name eq "sys::weaken") {
         $ctx->{"uses_weaken"} = 1;
@@ -3764,6 +3768,11 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
         if (is_valid_node($cur_f) == 1) {
             my str $cp = "" . $cur_f->{"package"};
             if (length($cp) > 0) { $caller_pkg = $cp; }
+        } elsif (length("" . $ctx->{"cur_pkg"}) > 0) {
+            # a BEGIN / END block: the package it is written in (it was
+            # taken for main, so a block could not call its own package's
+            # private function)
+            $caller_pkg = "" . $ctx->{"cur_pkg"};
         }
         my int $priv_ok = 0;
         if ($caller_pkg eq $callee_pkg) {
@@ -4941,7 +4950,9 @@ func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
         if ($rcur) {
             my int $rrt = $rcur->{"return_type"} + 0;
             if ($rrt != TYPE_ARRAY() && $rrt != TYPE_HASH() && $rrt != TYPE_DYNAMIC() && $rrt != TYPE_VOID()) {
-                sem_rev_scalar($ret_val);
+                # not in an anonymous function (as the VM): its caller's
+                # context decides what `return reverse(LIST)` gives
+                if ($rcur->{"type"} != NODE_ANON_FUNC()) { sem_rev_scalar($ret_val); }
                 # return C ? X : (): the `()` branch is undef, as a bare
                 # `return ()` is here; in an int/num function an array
                 # branch is its count, as a bare `return @a` is.
@@ -5564,6 +5575,9 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
     }
     if ($ctx->{"uses_threads"} == 1) {
         $ast->{"uses_threads"} = 1;
+    }
+    if ($ctx->{"anon_wants_ctx"} == 1) {
+        $ast->{"anon_wants_ctx"} = 1;
     }
     # A copy of a weak reference is a strong one (Perl). The weak flag lives
     # on the shared REF value, so in a program that weakens anything, values

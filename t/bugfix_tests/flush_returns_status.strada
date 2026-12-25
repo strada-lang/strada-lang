@@ -1,0 +1,16 @@
+# EXPECT: 1 0 1
+# core::flush returns 1 (flushed) or 0 (failed); the VM returned undef.
+func main() int {
+    my str $p = "/tmp/strada-flush-test-" . core::getpid();
+    my $fh = core::open($p, "w");
+    core::fwrite($fh, "abc");
+    my $a = core::flush($fh);
+    core::close($fh);
+    my $full = core::open("/dev/full", "w");
+    core::fwrite($full, "abc");
+    my $b = core::flush($full);
+    core::close($full);
+    core::unlink($p);
+    say($a . " " . $b . " " . (STDIN == STDIN ? 1 : 0));
+    return 0;
+}

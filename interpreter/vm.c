@@ -585,9 +585,16 @@ static inline double vm_to_num(VMValue v) {
         case VM_OBJ_ARRAY:
         case VM_OBJ_HASH:
         case VM_OBJ_CLOSURE:
-        case VM_OBJ_FILEHANDLE:
         case VM_OBJ_WEAKREF:
             return (double)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_FILEHANDLE: {
+            /* STDIN / STDOUT / STDERR are a new wrapper per mention over
+             * one process stream: the stream is the identity, so that
+             * STDIN == STDIN (as compiled) */
+            VMFileHandle *nfh = (VMFileHandle*)VM_TO_PTR(v);
+            if (nfh->owner_sv && nfh->fp) return (double)(intptr_t)nfh->fp;
+            return (double)(intptr_t)nfh;
+        }
         case VM_OBJ_SREF: {
             VMScalarRef *sr = VM_AS_SREF(v);
             return VM_IS_PTR(sr->cell) ? (double)(intptr_t)VM_TO_PTR(sr->cell) : (double)(intptr_t)sr;
@@ -10296,9 +10303,13 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_FLUSH: {
+            /* 1 flushed, 0 failed or not a handle (as compiled; it was
+             * undef both times) */
+            int fl_ok = 0;
             if (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_FILEHANDLE) {
                 VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(args[0]);
-                if (fh->fp) fflush((FILE*)fh->fp);
+                if (fh->fp) fl_ok = (fflush((FILE*)fh->fp) == 0);
+                else if (fh->is_mem) fl_ok = 1;
                 if (fh->is_mem == 2 && VM_IS_PTR(fh->mem_sref)) {
                     vm->stack_top = sp;
                     vm_fh_sync_mem_sref(vm, fh);
@@ -10309,7 +10320,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     }
                 }
             }
-            SP_PUSH(VM_UNDEF_VAL);
+            SP_PUSH(VM_MAKE_INT(fl_ok));
             break;
         }
         case BUILTIN_CORE_FWRITE: {

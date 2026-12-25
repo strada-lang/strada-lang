@@ -1,0 +1,10 @@
+# EXPECT: 5
+# A BEGIN block written in package P may call P's private function
+# (compiled: "cannot call private function ... from outside package").
+package P;
+our int $n = 0;
+private func fill() void { $n = 5; }
+BEGIN { P::fill(); }
+func get() int { return $n; }
+package main;
+func main() int { say(P::get()); return 0; }

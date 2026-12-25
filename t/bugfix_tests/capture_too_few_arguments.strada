@@ -1,0 +1,5 @@
+# COMPILE-ERROR: too few arguments to 'capture'
+# A program's own function named like the builtin, called bare with one
+# argument: it reached gcc as invalid C.
+func capture(scalar $code) str { $code->(); return "captured"; }
+func main() int { my str $r = capture(func () { say("in"); }); say($r); return 0; }

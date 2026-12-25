@@ -853,6 +853,10 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
 # list (an empty list to a list, undef to a scalar); undef elsewhere.
 func bare_return_value(scalar $cg) str {
     if (($cg->{"ret_norm_kind"} + 0) == 1) { return "strada_empty_ret()"; }
+    # a function declared `array` / `hash`: the empty list (it was undef,
+    # which its caller read as a one-item list)
+    if (($cg->{"ret_norm_kind"} + 0) == 2) { return "strada_new_array()"; }
+    if (($cg->{"ret_norm_kind"} + 0) == 3) { return "strada_new_hash()"; }
     return "strada_new_undef()";
 }
 
@@ -1637,6 +1641,8 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
     # so `my ($a, $b) = ($b, $a)` reads the outer variables first.
     emit_indent($cg);
     emit($cg, "StradaValue *" . $ds_src . " = ");
+    # my ($a, $b) = f(): f is called in list context (wantarray was 0)
+    if ($init->{"type"} == NODE_CALL()) { $init->{"want_list"} = 1; }
     if (cg_ucall_kind($cg, $init) != 0) {
         # my ($a, $b) = f(): the call's list (a reference is one item)
         $init->{"uc_ctx"} = 2;
@@ -7053,6 +7059,7 @@ func gen_program(scalar $cg, scalar $program) void {
             $any_ctx_method = 1;
         }
     }
+    if (($program->{"anon_wants_ctx"} + 0) == 1) { $any_ctx_method = 1; }
     $cg->{"ctx_methods"} = $any_ctx_method;
 
     # Method names whose every definition returns one value (declared

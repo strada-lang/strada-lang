@@ -1,0 +1,19 @@
+# EXPECT: 3 x | 3:c,b,a | list scalar
+# A closure that asks core::wantarray() always saw scalar context compiled;
+# `return reverse(LIST)` in an anonymous function gave the joined string
+# reversed compiled (the VM: the list).
+func mk() scalar {
+    return func (scalar $t) dynamic { if (core::wantarray()) { return ($t, "b", "c"); } return $t; };
+}
+func main() int {
+    my $f = mk();
+    my array @a = $f->("x");
+    my $s = $f->("x");
+    my $g = func (...@n) { return reverse(sort(@n)); };
+    my array @r = $g->("a", "b", "c");
+    my $w = func () { return core::wantarray() ? "list" : "scalar"; };
+    my array @wl = $w->();
+    my $ws = $w->();
+    say(scalar(@a) . " " . $s . " | " . scalar(@r) . ":" . join(",", @r) . " | " . $wl[0] . " " . $ws);
+    return 0;
+}
