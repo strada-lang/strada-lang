@@ -1,0 +1,160 @@
+package File::Slurper;
+version "1.0.0";
+
+use Carp;
+use Encode;
+
+# File::Slurper - read and write whole files, compatible with Perl's
+# File::Slurper (CPAN, version 0.014).
+#
+#   use File::Slurper qw(read_text read_lines write_text read_binary write_binary read_dir);
+#
+#   my str $text = read_text($path);                 # UTF-8 -> characters
+#   my array @lines = read_lines($path);             # chomped
+#   write_text($path, $text);                        # characters -> UTF-8
+#   my str $bytes = read_binary($path);
+#   write_binary($path, $bytes);
+#   my array @names = read_dir($dir);                # without . and ..
+#
+#   read_text(FILE [, ENCODING [, CRLF]])
+#       the file's contents decoded from ENCODING (default "utf-8"): a
+#       character string. With CRLF true every "\r\n" becomes "\n".
+#   read_binary(FILE)
+#       the file's bytes.
+#   read_lines(FILE [, ENCODING [, CRLF [, SKIP_CHOMP]]])
+#       the lines as a list, without their newlines unless SKIP_CHOMP is
+#       true.
+#   write_text(FILE, TEXT [, ENCODING [, CRLF]])
+#       writes TEXT encoded to ENCODING, replacing the file. With CRLF
+#       true every "\n" is written as "\r\n".
+#   write_binary(FILE, BYTES)
+#       writes the bytes.
+#   read_dir(DIR)
+#       the names in the directory, without "." and "..", in the order
+#       the system gives them (sort them if order matters).
+#
+# Every function throws (through Carp::croak) when it fails:
+#   Couldn't open FILE: No such file or directory at ...
+#   Couldn't write to FILE: ...
+#   Could not open DIR: Not a directory at ...
+#
+# ENCODING is any name lib/Encode knows: utf-8 (strict), utf8, latin-1 /
+# iso-8859-1, ascii, cp1252, UTF-16 / UTF-32 (BE, LE). Malformed input is
+# an error, as in Perl's module ('UTF-8 "\xFF" does not map to Unicode');
+# so is a character the encoding cannot hold on writing.
+#
+# Differences from Perl's File::Slurper:
+# - CRLF defaults to off; Perl's default "auto" means on under Windows
+#   only, and Strada does not run there.
+# - Perl was not installed with this module on the machine where the port
+#   was written: the behaviour follows its documentation and source, not a
+#   side-by-side run.
+# - "latin-1" and the other one-byte encodings go through Encode like any
+#   other (Perl reads them raw); the result is the same.
+# - A directory given as FILE fails with "Couldn't open DIR: Is a
+#   directory" (Perl opens it and returns an empty string or fails in
+#   read, depending on the function).
+# - Perl's $PerlIO::encoding::fallback setting does not exist; decoding
+#   is always strict.
+# - Only "\r\n" is translated in CRLF mode; a lone "\r" is kept (Perl's
+#   :crlf layer does the same).
+
+private func errtext() str {
+    return core::strerror(core::errno());
+}
+
+private func slurp_raw(str $filename) str {
+    if (-d $filename) {
+        Carp::croak("Couldn't open " . $filename . ": Is a directory");
+    }
+    my scalar $fh = core::open($filename, "r");
+    if (!defined($fh)) {
+        Carp::croak("Couldn't open " . $filename . ": " . errtext());
+    }
+    my scalar $data = core::slurp_fh($fh);
+    core::close($fh);
+    return defined($data) ? $data : "";
+}
+
+func read_binary(str $filename) str {
+    return slurp_raw($filename);
+}
+
+func read_text(str $filename, scalar $encoding = undef, scalar $crlf = 0) str {
+    my str $enc = $encoding ? "" . $encoding : "utf-8";
+    my str $raw = slurp_raw($filename);
+    my str $text = Encode::decode($enc, $raw, Encode::FB_CROAK());
+    if ($crlf) {
+        $text =~ s/\r\n/\n/g;
+    }
+    return $text;
+}
+
+func read_lines(str $filename, scalar $encoding = undef, scalar $crlf = 0, scalar $skip_chomp = 0) array {
+    my str $text = read_text($filename, $encoding, $crlf);
+    my array @lines = ();
+    my int $n = length($text);
+    my int $pos = 0;
+    while ($pos < $n) {
+        my int $nl = index($text, "\n", $pos);
+        if ($nl < 0) {
+            push(@lines, substr($text, $pos));
+            $pos = $n;
+        } else {
+            push(@lines, $skip_chomp ? substr($text, $pos, $nl + 1 - $pos) : substr($text, $pos, $nl - $pos));
+            $pos = $nl + 1;
+        }
+    }
+    return @lines;
+}
+
+private func spew_raw(str $filename, str $bytes) void {
+    if (-d $filename) {
+        Carp::croak("Couldn't open " . $filename . ": Is a directory");
+    }
+    my scalar $fh = core::open($filename, "w");
+    if (!defined($fh)) {
+        Carp::croak("Couldn't open " . $filename . ": " . errtext());
+    }
+    core::fwrite($fh, $bytes);
+    core::flush($fh);
+    my str $why = errtext();
+    if (core::ferror($fh)) {
+        core::close($fh);
+        Carp::croak("Couldn't write to " . $filename . ": " . $why);
+    }
+    core::close($fh);
+}
+
+func write_text(str $filename, scalar $content, scalar $encoding = undef, scalar $crlf = 0) void {
+    my str $enc = $encoding ? "" . $encoding : "utf-8";
+    my str $text = defined($content) ? "" . $content : "";
+    if ($crlf) {
+        $text =~ s/\n/\r\n/g;
+    }
+    my str $bytes = Encode::encode($enc, $text, Encode::FB_CROAK());
+    spew_raw($filename, $bytes);
+}
+
+func write_binary(str $filename, scalar $content) void {
+    write_text($filename, $content, "latin-1");
+}
+
+func read_dir(str $dirname) array {
+    if (!(-d $dirname)) {
+        my str $why = (-e $dirname) ? "Not a directory" : "No such file or directory";
+        Carp::croak("Could not open " . $dirname . ": " . $why);
+    }
+    my scalar $dh = core::opendir($dirname);
+    if (!defined($dh)) {
+        Carp::croak("Could not open " . $dirname . ": " . errtext());
+    }
+    my array @names = ();
+    while (defined(my $e = core::readdir_next($dh))) {
+        if ($e ne "." && $e ne "..") {
+            push(@names, $e);
+        }
+    }
+    core::closedir($dh);
+    return @names;
+}

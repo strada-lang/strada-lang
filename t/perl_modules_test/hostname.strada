@@ -1,0 +1,23 @@
+# Sys::Hostname. The expected output is Perl 5.38's, from a twin program
+# (only yes/no lines: the name itself differs from machine to machine).
+use Sys::Hostname qw(hostname);
+
+func ok(int $c, str $what) void { say(($c ? "ok" : "not ok") . " - " . $what); }
+
+func main() int {
+    my str $h = hostname();
+    ok(length($h) > 0, "non-empty");
+    ok($h !~ /[\0\r\n\s]/, "no white space or NUL");
+    ok($h eq hostname(), "same on a second call");
+    ok($h eq Sys::Hostname::hostname(), "qualified call");
+    my str $cmd = core::qx("hostname");
+    $cmd =~ s/\s+$//;
+    ok($h eq $cmd, "equals the hostname command");
+    my str $un = core::qx("uname -n");
+    $un =~ s/\s+$//;
+    ok($h eq $un, "equals uname -n");
+    my str $err = "";
+    try { hostname("x"); } catch ($e) { $err = "" . $e; $err =~ s/ at .*//s; }
+    say("with an argument: " . $err);
+    return 0;
+}

@@ -1,0 +1,96 @@
+use File::stat qw(stat lstat stat_cando);
+
+func b(scalar $v) str { return "[" . (defined($v) ? $v : "undef") . "]"; }
+
+func tests(scalar $st, str $letters) str {
+    my str $out = "";
+    foreach my str $l (split(//, $letters)) {
+        $out .= $l . "=" . b($st->filetest($l)) . " ";
+    }
+    return $out;
+}
+
+func main() int {
+    my str $d = core::mkdtemp("/tmp/fstat-XXXXXX");
+    my str $f = $d . "/file";
+    core::spew($f, "hello, world\n");
+    core::chmod($f, 0640);
+    core::utime($f, 1700000000, 1600000000);
+    core::symlink("file", $d . "/link");
+    core::symlink("nowhere", $d . "/dangling");
+    core::spew($d . "/empty", "");
+    core::chmod($d . "/empty", 04711);
+    core::mkdir($d . "/sub", 0755);
+    core::chmod($d . "/sub", 01750);
+    core::link($f, $d . "/hard");
+
+    my $st = stat($f);
+    say("ref " . ref($st) . " isa " . ($st->isa("File::stat") ? 1 : 0));
+    say("size " . $st->size() . " nlink " . $st->nlink() . sprintf(" mode %o perm %o", $st->mode(), $st->mode() & 07777));
+    say("atime " . $st->atime() . " mtime " . $st->mtime() . " ctime>mtime " . ($st->ctime() > $st->mtime() ? 1 : 0));
+    say("uid ok " . ($st->uid() == core::getuid() ? 1 : 0) . " gid defined " . (defined($st->gid()) ? 1 : 0));
+    say("blksize>0 " . ($st->blksize() > 0 ? 1 : 0) . " blocks>0 " . ($st->blocks() > 0 ? 1 : 0) . " dev defined " . (defined($st->dev()) ? 1 : 0) . " ino>0 " . ($st->ino() > 0 ? 1 : 0) . " rdev " . $st->rdev());
+    say("array: fields " . scalar(@{$st}) . " [7]=" . $st->[7] . " [9]=" . $st->[9] . sprintf(" [2]=%o", $st->[2]));
+    my $raw = core::stat($f);
+    say("same as core::stat: " . (($st->dev() == $raw->{"dev"} && $st->ino() == $raw->{"ino"} && $st->blocks() == $raw->{"blocks"} && $st->ctime() == $raw->{"ctime"}) ? 1 : 0));
+    say("file tests: " . tests($st, "ezsfdlpSbcugk"));
+
+    my $h = stat($d . "/hard");
+    say("hard link: same ino " . ($h->ino() == $st->ino() ? 1 : 0) . " nlink " . $h->nlink());
+
+    my $l = lstat($d . "/link");
+    my $t = stat($d . "/link");
+    say("lstat link: " . tests($l, "lf") . "size " . $l->size() . sprintf(" type %o", $l->mode() & 0170000));
+    say("stat link: " . tests($t, "lf") . "size " . $t->size() . " same ino as file " . ($t->ino() == $st->ino() ? 1 : 0));
+    say("lstat file: " . tests(lstat($f), "lf"));
+    say("dangling: stat " . b(stat($d . "/dangling")) . " errno " . core::errno() . " lstat " . ref(lstat($d . "/dangling")));
+    say("missing: " . b(stat($d . "/nope")) . " " . b(lstat($d . "/nope")) . " errno " . core::errno());
+    say("empty path: " . b(stat("")));
+
+    my $e = stat($d . "/empty");
+    say("empty: " . tests($e, "ezsfugk") . sprintf("perm %o", $e->mode() & 07777));
+    my $sd = stat($d . "/sub");
+    say("dir: " . tests($sd, "fdugk") . sprintf("perm %o", $sd->mode() & 07777) . " nlink " . $sd->nlink());
+    say("dev null: " . tests(stat("/dev/null"), "fdcbpS") . "rdev>0 " . (stat("/dev/null")->rdev() > 0 ? 1 : 0));
+
+    # cando: this test does not run as root
+    say("cando file (0640): r" . b($st->cando(0400, 1)) . " w" . b($st->cando(0200, 1)) . " x" . b($st->cando(0100, 1)) . " real r" . b($st->cando(0400, 0)) . " default" . b($st->cando(0400)));
+    say("stat_cando: " . b(stat_cando($st, 0200, 1)) . b(File::stat::stat_cando($st, 0100)));
+    say("filetest rwx: " . tests($st, "rwxRWXoO"));
+    say("cando empty (4711): " . tests($e, "rwx"));
+    my $o = File::stat::populate(1, 2, 0100604, 1, core::getuid() + 1, core::getgid(), 0, 99, 10, 20, 30, 4096, 8);
+    say("other owner, my group (604): " . tests($o, "rwx") . "o=" . b($o->filetest("o")));
+    $o->gid(4000000000);
+    say("other owner, other group (604): " . tests($o, "rwx"));
+    $o->mode(0100060);
+    $o->gid(core::getgid());
+    say("my group (060): " . tests($o, "rwx"));
+
+    # populate and the accessors as setters
+    my $p = File::stat::populate(11, 22, 0100644, 1, 1000, 1001, 0, 1234, 100, 200, 300, 4096, 8);
+    say("populate: " . ref($p) . " " . join(",", $p->dev(), $p->ino(), sprintf("%o", $p->mode()), $p->nlink(), $p->uid(), $p->gid(), $p->rdev(), $p->size(), $p->atime(), $p->mtime(), $p->ctime(), $p->blksize(), $p->blocks()));
+    say("set size: " . $p->size(4321) . " now " . $p->size() . " [7]=" . $p->[7]);
+    $p->mtime(999);
+    $p->[8] = 777;
+    say("set mtime/atime: " . $p->mtime() . " " . $p->atime());
+    say("populate nothing: " . b(File::stat::populate()));
+    say("populate short: " . scalar(@{File::stat::populate(1, 2, 3)}) . " " . b(File::stat::populate(1, 2, 3)->size()));
+
+    # a filehandle
+    my $fh = core::open($f, "r");
+    my $fs = stat($fh);
+    say("handle: size " . $fs->size() . " same ino " . ($fs->ino() == $st->ino() ? 1 : 0) . " " . tests($fs, "f"));
+    core::close($fh);
+    core::spew($f, "longer contents than before\n");
+    say("after rewrite: " . stat($f)->size() . " old object " . $st->size());
+
+    foreach my str $op ("T", "B", "t") {
+        try { $st->filetest($op); say("no error"); } catch ($err) { my str $m = "" . $err; $m =~ s/ at .*//s; say("error: " . $m); }
+    }
+
+    foreach my str $n ("hard", "link", "dangling", "empty", "file") { core::unlink($d . "/" . $n); }
+    core::rmdir($d . "/sub");
+    core::rmdir($d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}

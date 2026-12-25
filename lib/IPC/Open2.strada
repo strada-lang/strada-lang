@@ -1,0 +1,218 @@
+package IPC::Open2;
+version "1.0.0";
+
+use Carp;
+
+# IPC::Open2 - run a command with pipes to its standard input and output,
+# compatible with Perl's IPC::Open2.
+#
+#   use IPC::Open2 qw(open2);
+#
+#   my $out; my $in;
+#   my int $pid = open2(\$out, \$in, "sort", "-r");   # no shell
+#   core::write_fd($in, "a\nc\nb\n");
+#   core::close_fd($in);                               # the child sees end of input
+#   my str $sorted = core::slurp_fd($out);
+#   core::close_fd($out);
+#   my int $status = core::waitpid($pid, 0);           # exit code is $status >> 8
+#
+#   $pid = open2(\$out, \$in, "grep x | wc -l");       # one string: the shell
+#
+#   # the same with filehandles, for print() and <$fh>
+#   $pid = IPC::Open2::open2_handles(\$out, \$in, "cat", "-n");
+#   print($in, "x\n"); core::close($in);
+#   my str $line = <$out>; core::close($out);
+#
+# open2(\$chld_out, \$chld_in, CMD, ARGS...) starts CMD, stores in
+# $chld_out the DESCRIPTOR that reads the command's standard output and
+# in $chld_in the descriptor that writes to its standard input (the order
+# of Perl's open2: output first), and returns the child's process id. The
+# command's standard error is the caller's. The descriptors are plain
+# numbers, the convention of this library's IPC::Open3: use them with
+# core::write_fd, core::read_fd, core::slurp_fd and core::close_fd, or
+# make filehandles with core::fdopen_read($out) / core::fdopen_write($in).
+# The caller closes both and reaps the child with core::waitpid($pid, 0).
+#
+# open2_handles(\$chld_out, \$chld_in, CMD, ARGS...) is the same and
+# stores filehandles (what Perl's open2 gives); the write handle is
+# unbuffered, as in Perl.
+#
+# open2_fd(CMD, ARGS...) returns what IPC::Open3's functions return: a
+# hash with `pid`, `stdin` (descriptor to write to) and `stdout`
+# (descriptor to read from). When the fork fails the hash has only
+# `error`.
+#
+# As in Perl, CMD with ARGS is run directly, every argument passed as it
+# is; a single string that holds a shell metacharacter is given to
+# /bin/sh -c, and one that does not is split at white space and run
+# directly.
+#
+# When the command cannot be run all three throw Perl's message through
+# Carp::croak:
+#   open2: exec of nonesuch -x failed: No such file or directory at ...
+#
+# Differences from Perl's IPC::Open2:
+# - The two handles are passed as REFERENCES to scalars (\$out, \$in): a
+#   function cannot assign to its caller's variables. Passing anything
+#   else throws "open2: handle arguments must be references to scalars".
+# - open2 stores descriptors, not filehandles (see above); open2_handles
+#   stores filehandles.
+# - Nothing is exported by default: `use IPC::Open2 qw(open2);`.
+# - The "<&HANDLE" / ">&HANDLE" forms (give the child an existing handle)
+#   and bareword handles do not exist.
+# - A command run directly is looked up in PATH by this module before the
+#   fork, and what cannot be found or executed is reported as above. The
+#   child itself is then started through `/bin/sh -c "exec 'CMD' 'ARG'..."`
+#   with every word quoted (core::exec_argv is not known to the compiler,
+#   only to strada-interp), so a failure of the exec system call itself
+#   after that check (a text file without #! line, for instance) is the
+#   shell's exit status 126/127 with its message on standard error, not
+#   an exception.
+# - Reading and writing can deadlock exactly as in Perl when both pipes
+#   fill up: close the input, or read while writing.
+
+private func shell_quote(str $s) str {
+    my str $t = $s;
+    $t =~ s/'/'\\''/g;
+    return "'" . $t . "'";
+}
+
+# "" when the program can be executed, else the error text
+private func exec_problem(str $prog) str {
+    if ($prog eq "") {
+        return "No such file or directory";
+    }
+    if (index($prog, "/") >= 0) {
+        if (!(-e $prog)) { return "No such file or directory"; }
+        if (-d $prog || !(-x $prog)) { return "Permission denied"; }
+        return "";
+    }
+    my str $path = core::getenv("PATH") // "/usr/local/bin:/usr/bin:/bin";
+    my int $denied = 0;
+    foreach my str $dir (split(/:/, $path, -1)) {
+        my str $full = ($dir eq "" ? "." : $dir) . "/" . $prog;
+        if (-e $full) {
+            if (!(-d $full) && -x $full) {
+                return "";
+            }
+            $denied = 1;
+        }
+    }
+    return $denied ? "Permission denied" : "No such file or directory";
+}
+
+# The /bin/sh command line for CMD and ARGS; throws when a directly run
+# program cannot be executed
+private func command_line(array @cmd) str {
+    my array @words = @cmd;
+    if (scalar(@words) == 1) {
+        my str $only = "" . $words[0];
+        if ($only =~ /[\$&*(){}\[\]'";\\|?<>~`\n]/) {
+            return $only;
+        }
+        my str $trimmed = $only;
+        $trimmed =~ s/^\s+//;
+        $trimmed =~ s/\s+$//;
+        @words = split(/\s+/, $trimmed);
+    }
+    my str $prog = scalar(@words) > 0 ? "" . $words[0] : "";
+    my str $why = exec_problem($prog);
+    if ($why ne "") {
+        Carp::croak("open2: exec of " . join(" ", @cmd) . " failed: " . $why);
+    }
+    my array @quoted = map { shell_quote("" . $_) } @words;
+    return "exec " . join(" ", @quoted);
+}
+
+private func spawn(str $line) hash {
+    my hash %result = ();
+    my scalar $p_in = core::pipe();
+    if (!defined($p_in)) {
+        $result{"error"} = "Failed to create pipes";
+        return %result;
+    }
+    my scalar $p_out = core::pipe();
+    if (!defined($p_out)) {
+        core::close_fd($p_in->[0]);
+        core::close_fd($p_in->[1]);
+        $result{"error"} = "Failed to create pipes";
+        return %result;
+    }
+    my array @stdin_pipe = @{$p_in};
+    my array @stdout_pipe = @{$p_out};
+    # the parent's ends must not reach children started later
+    core::fcntl($stdin_pipe[1], 2, 1);
+    core::fcntl($stdout_pipe[0], 2, 1);
+    core::flush(STDOUT);
+    core::flush(STDERR);
+
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        core::close_fd($stdin_pipe[1]);
+        core::close_fd($stdout_pipe[0]);
+        # move the child's ends out of 0..2 so dup2 cannot clobber them
+        my int $c_in = $stdin_pipe[0];
+        my int $c_out = $stdout_pipe[1];
+        my array @tmp_low = ();
+        while ($c_in >= 0 && $c_in < 3) { push(@tmp_low, $c_in); $c_in = core::dup($c_in); }
+        while ($c_out >= 0 && $c_out < 3) { push(@tmp_low, $c_out); $c_out = core::dup($c_out); }
+        foreach my int $lfd (@tmp_low) { core::close_fd($lfd); }
+        core::dup2($c_in, 0);
+        core::close_fd($c_in);
+        core::dup2($c_out, 1);
+        core::close_fd($c_out);
+        core::exec($line);
+        core::_exit(127);
+    } elsif ($pid > 0) {
+        core::close_fd($stdin_pipe[0]);
+        core::close_fd($stdout_pipe[1]);
+        $result{"pid"} = $pid;
+        $result{"stdin"} = $stdin_pipe[1];
+        $result{"stdout"} = $stdout_pipe[0];
+    } else {
+        core::close_fd($stdin_pipe[0]);
+        core::close_fd($stdin_pipe[1]);
+        core::close_fd($stdout_pipe[0]);
+        core::close_fd($stdout_pipe[1]);
+        $result{"error"} = "Fork failed";
+    }
+    return %result;
+}
+
+private func check_refs(scalar $chld_out, scalar $chld_in) void {
+    if ((ref($chld_out) ne "SCALAR" && ref($chld_out) ne "REF") || (ref($chld_in) ne "SCALAR" && ref($chld_in) ne "REF")) {
+        Carp::croak("open2: handle arguments must be references to scalars");
+    }
+}
+
+func open2(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
+    check_refs($chld_out, $chld_in);
+    my str $line = command_line(@cmd);
+    my hash %h = spawn($line);
+    if (exists($h{"error"})) {
+        Carp::croak("open2: " . $h{"error"});
+    }
+    $$chld_out = $h{"stdout"};
+    $$chld_in = $h{"stdin"};
+    return $h{"pid"};
+}
+
+func open2_handles(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
+    check_refs($chld_out, $chld_in);
+    my str $line = command_line(@cmd);
+    my hash %h = spawn($line);
+    if (exists($h{"error"})) {
+        Carp::croak("open2: " . $h{"error"});
+    }
+    my scalar $rd = core::fdopen_read($h{"stdout"});
+    my scalar $wr = core::fdopen_write($h{"stdin"});
+    core::autoflush($wr, 1);
+    $$chld_out = $rd;
+    $$chld_in = $wr;
+    return $h{"pid"};
+}
+
+func open2_fd(scalar ...@cmd) hash {
+    my str $line = command_line(@cmd);
+    return spawn($line);
+}

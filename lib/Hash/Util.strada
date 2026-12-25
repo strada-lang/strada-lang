@@ -1,0 +1,376 @@
+package Hash::Util;
+version "1.0.0";
+
+# Hash::Util - restricted hashes: Perl's Hash::Util locking functions.
+#
+#   use Hash::Util qw(lock_keys unlock_keys lock_value lock_hash unlock_hash);
+#
+#   my hash %cfg = (host => "localhost", port => 80);
+#   lock_keys(\%cfg);                 # no new keys from here on
+#   $cfg{"port"} = 8080;              # fine
+#   $cfg{"prot"} = 1;                 # dies: Attempt to access disallowed key
+#                                     #       'prot' in a restricted hash
+#   lock_value(\%cfg, "host");        # $cfg{"host"} = ... now dies:
+#                                     #   Modification of a read-only value attempted
+#   lock_hash(\%cfg);                 # keys and every value
+#   unlock_hash(\%cfg);
+#
+# Functions (all take a hash REFERENCE as the first argument and return it,
+# except the queries):
+#   lock_keys(\%h [, KEYS])    unlock_keys(\%h)     lock_keys_plus(\%h, KEYS)
+#   lock_value(\%h, KEY)       unlock_value(\%h, KEY)
+#   lock_hash(\%h)             unlock_hash(\%h)
+#   lock_hash_recurse(\%h)     unlock_hash_recurse(\%h)
+#   legal_keys(\%h)            hidden_keys(\%h)     all_keys(\%h, \@keys, \@hidden)
+#   hash_locked(\%h)           hash_unlocked(\%h)
+#   and Perl's reference-taking names for the same functions: lock_ref_keys,
+#   unlock_ref_keys, lock_ref_keys_plus, lock_ref_value, unlock_ref_value,
+#   lock_hashref, unlock_hashref, lock_hashref_recurse,
+#   unlock_hashref_recurse, hashref_locked, hashref_unlocked,
+#   legal_ref_keys, hidden_ref_keys.
+#
+# The rules are Perl's, with Perl's error texts: in a hash with locked keys,
+# reading or storing a key outside the allowed set dies ("Attempt to access
+# disallowed key 'K' in a restricted hash"), exists() of one is false,
+# deleting one dies ("Attempt to delete disallowed key 'K' from a
+# restricted hash"); deleting an allowed key works and leaves it allowed
+# ("hidden"); storing into a locked value dies ("Modification of a
+# read-only value attempted"), deleting one from a restricted hash dies
+# ("Attempt to delete readonly key 'K' from a restricted hash"), and so
+# does clearing a hash that holds one. lock_keys with a key list that
+# leaves out a present key dies ("Hash has key 'K' which is not in the new
+# key set").
+#
+# Differences from Perl's module:
+# - Every function takes a hash REFERENCE: lock_keys(\%h), not
+#   lock_keys(%h). An argument is a copy, so lock_keys(%h) could only lock
+#   the copy.
+# - How it is done: Strada's runtime has a key-lock flag inside hashes, but
+#   no builtin sets it and library code may not contain C, so it is not
+#   used. A locked hash is TIED to an object of class
+#   Hash::Util::Restricted that holds the data and enforces the rules.
+#   Consequences: tied(%h) is that object while a hash is locked; a hash
+#   that is already tied cannot be locked ("Hash::Util: cannot lock a tied
+#   hash"); a program that uses this module is compiled with tie support
+#   (every hash access checks for a tie); access to a locked hash costs a
+#   method call. When nothing is locked any more the hash is untied and is
+#   an ordinary hash again.
+# - Only access through the hash is checked. A reference to a value taken
+#   BEFORE locking (my $r = \$h{"k"}) still writes; a locked value that is
+#   itself a reference can be changed through (as in Perl).
+# - Under strada-interp, a whole-hash assignment (`%h = ();` or
+#   `%h = (LIST);`) that breaks a rule does not raise its error at that
+#   statement: the VM loses an exception thrown by a tied hash's CLEAR or
+#   STORE during such an assignment (it may surface later, uncaught).
+#   Element stores, reads and deletes raise correctly, and compiled
+#   programs raise in every case.
+# - hash_locked / hash_unlocked return 1 or "" (as Perl).
+# - Not provided (they describe Perl's hash implementation): hash_seed,
+#   hash_value, hv_store, bucket_info, bucket_stats, bucket_array,
+#   bucket_ratio, used_buckets, num_buckets, hash_traversal_mask, lock_hash
+#   on the stash.
+
+package Hash::Util::Restricted;
+
+func TIEHASH(str $class, scalar $data) scalar {
+    my hash %self = ();
+    $self{"d"} = $data;          # the visible keys and values
+    $self{"legal"} = {};         # allowed keys, while klocked
+    $self{"ro"} = {};            # keys whose value is locked
+    $self{"klocked"} = 0;
+    $self{"it"} = [];
+    return bless(\%self, $class);
+}
+
+func FETCH(scalar $self, scalar $key) scalar {
+    my scalar $d = $self->{"d"};
+    if (exists($d->{$key})) { return $d->{$key}; }
+    if ($self->{"klocked"} && !exists($self->{"legal"}->{$key})) {
+        die("Attempt to access disallowed key '" . $key . "' in a restricted hash");
+    }
+    my scalar $u;
+    return $u;
+}
+
+func STORE(scalar $self, scalar $key, scalar $value) void {
+    my scalar $d = $self->{"d"};
+    if ($self->{"klocked"} && !exists($self->{"legal"}->{$key})) {
+        die("Attempt to access disallowed key '" . $key . "' in a restricted hash");
+    }
+    if (exists($self->{"ro"}->{$key}) && exists($d->{$key})) {
+        # strada-interp stores a container back into its slot after a
+        # push(@{$h{"k"}}, ...): storing the same reference is no change.
+        my scalar $cur = $d->{$key};
+        if (ref($value) ne "" && ref($cur) ne "" && $value == $cur) { return; }
+        die("Modification of a read-only value attempted");
+    }
+    $d->{$key} = $value;
+}
+
+func EXISTS(scalar $self, scalar $key) int {
+    return exists($self->{"d"}->{$key}) ? 1 : 0;
+}
+
+func DELETE(scalar $self, scalar $key) scalar {
+    my scalar $d = $self->{"d"};
+    if ($self->{"klocked"}) {
+        if (!exists($self->{"legal"}->{$key})) {
+            die("Attempt to delete disallowed key '" . $key . "' from a restricted hash");
+        }
+        if (exists($self->{"ro"}->{$key}) && exists($d->{$key})) {
+            die("Attempt to delete readonly key '" . $key . "' from a restricted hash");
+        }
+    }
+    my scalar $old;
+    if (exists($d->{$key})) {
+        $old = $d->{$key};
+        delete($d->{$key});
+    }
+    if (exists($self->{"ro"}->{$key})) {
+        my scalar $ro = $self->{"ro"};
+        delete($ro->{$key});
+    }
+    return $old;
+}
+
+func CLEAR(scalar $self) void {
+    my scalar $d = $self->{"d"};
+    if ($self->{"klocked"}) {
+        foreach my $k (keys(%{$d})) {
+            if (exists($self->{"ro"}->{$k})) {
+                die("Attempt to delete readonly key '" . $k . "' from a restricted hash");
+            }
+        }
+    }
+    %{$d} = ();
+    %{$self->{"ro"}} = ();
+}
+
+func FIRSTKEY(scalar $self) scalar {
+    my array @k = keys(%{$self->{"d"}});
+    $self->{"it"} = \@k;
+    return shift(@k);
+}
+
+func NEXTKEY(scalar $self, scalar $prev) scalar {
+    return shift(@{$self->{"it"}});
+}
+
+func SCALAR(scalar $self) int {
+    return scalar(keys(%{$self->{"d"}}));
+}
+
+package Hash::Util;
+
+# The lock object of a hash, or undef when it is not locked.
+private func hu_obj(scalar $hash) scalar {
+    my scalar $o = tied(%{$hash});
+    if (defined($o) && ref($o) eq "Hash::Util::Restricted") { return $o; }
+    my scalar $u;
+    return $u;
+}
+
+# The lock object of a hash, made (and the hash tied to it) when needed.
+private func hu_obj_make(scalar $hash, str $who) scalar {
+    if (ref($hash) eq "" ) {
+        die("Hash::Util::" . $who . ": the first argument must be a hash reference (write \\%hash)");
+    }
+    my scalar $o = tied(%{$hash});
+    if (defined($o)) {
+        if (ref($o) eq "Hash::Util::Restricted") { return $o; }
+        die("Hash::Util: cannot lock a tied hash");
+    }
+    my hash %data = %{$hash};
+    %{$hash} = ();
+    tie(%{$hash}, "Hash::Util::Restricted", \%data);
+    return tied(%{$hash});
+}
+
+# Unties the hash and gives it its contents back once nothing is locked.
+private func hu_release(scalar $hash) void {
+    my scalar $o = hu_obj($hash);
+    if (!defined($o)) { return; }
+    if ($o->{"klocked"}) { return; }
+    if (scalar(keys(%{$o->{"ro"}})) > 0) { return; }
+    my scalar $d = $o->{"d"};
+    untie(%{$hash});
+    %{$hash} = %{$d};
+}
+
+func lock_ref_keys(scalar $hash, array @keys) scalar {
+    my scalar $o = hu_obj_make($hash, "lock_keys");
+    my scalar $d = $o->{"d"};
+    my hash %legal = ();
+    if (scalar(@keys) > 0) {
+        foreach my $k (@keys) { $legal{$k} = 1; }
+        foreach my $k (keys(%{$d})) {
+            if (!exists($legal{$k})) {
+                hu_release($hash);
+                die("Hash has key '" . $k . "' which is not in the new key set");
+            }
+        }
+    } else {
+        foreach my $k (keys(%{$d})) { $legal{$k} = 1; }
+    }
+    $o->{"legal"} = \%legal;
+    $o->{"klocked"} = 1;
+    return $hash;
+}
+
+func lock_keys(scalar $hash, array @keys) scalar { return lock_ref_keys($hash, @keys); }
+
+func unlock_ref_keys(scalar $hash) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o)) {
+        $o->{"klocked"} = 0;
+        $o->{"legal"} = {};
+        hu_release($hash);
+    }
+    return $hash;
+}
+
+func unlock_keys(scalar $hash) scalar { return unlock_ref_keys($hash); }
+
+func lock_ref_keys_plus(scalar $hash, array @keys) scalar {
+    my scalar $o = hu_obj_make($hash, "lock_keys_plus");
+    my hash %legal = ();
+    foreach my $k (keys(%{$o->{"d"}})) { $legal{$k} = 1; }
+    foreach my $k (@keys) { $legal{$k} = 1; }
+    $o->{"legal"} = \%legal;
+    $o->{"klocked"} = 1;
+    return $hash;
+}
+
+func lock_keys_plus(scalar $hash, array @keys) scalar { return lock_ref_keys_plus($hash, @keys); }
+
+func lock_ref_value(scalar $hash, scalar $key) scalar {
+    my scalar $o = hu_obj_make($hash, "lock_value");
+    my scalar $d = $o->{"d"};
+    if (!exists($d->{$key})) {
+        if ($o->{"klocked"} && !exists($o->{"legal"}->{$key})) {
+            hu_release($hash);
+            die("Attempt to access disallowed key '" . $key . "' in a restricted hash");
+        }
+        my scalar $u;
+        $d->{$key} = $u;
+    }
+    $o->{"ro"}->{$key} = 1;
+    return $hash;
+}
+
+func lock_value(scalar $hash, scalar $key) scalar { return lock_ref_value($hash, $key); }
+
+func unlock_ref_value(scalar $hash, scalar $key) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o)) {
+        my scalar $ro = $o->{"ro"};
+        if (exists($ro->{$key})) { delete($ro->{$key}); }
+        hu_release($hash);
+    }
+    return $hash;
+}
+
+func unlock_value(scalar $hash, scalar $key) scalar { return unlock_ref_value($hash, $key); }
+
+func lock_hashref(scalar $hash) scalar {
+    lock_ref_keys($hash);
+    my scalar $o = hu_obj($hash);
+    foreach my $k (keys(%{$o->{"d"}})) { $o->{"ro"}->{$k} = 1; }
+    return $hash;
+}
+
+func lock_hash(scalar $hash) scalar { return lock_hashref($hash); }
+
+func unlock_hashref(scalar $hash) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o)) {
+        $o->{"ro"} = {};
+        $o->{"klocked"} = 0;
+        $o->{"legal"} = {};
+        hu_release($hash);
+    }
+    return $hash;
+}
+
+func unlock_hash(scalar $hash) scalar { return unlock_hashref($hash); }
+
+func lock_hashref_recurse(scalar $hash) scalar {
+    lock_hashref($hash);
+    my scalar $o = hu_obj($hash);
+    foreach my $k (keys(%{$o->{"d"}})) {
+        my scalar $v = $o->{"d"}->{$k};
+        if (ref($v) ne "" && reftype($v) eq "HASH") { lock_hashref_recurse($v); }
+    }
+    return $hash;
+}
+
+func lock_hash_recurse(scalar $hash) scalar { return lock_hashref_recurse($hash); }
+
+func unlock_hashref_recurse(scalar $hash) scalar {
+    my scalar $o = hu_obj($hash);
+    my array @vals = ();
+    if (defined($o)) { @vals = values(%{$o->{"d"}}); }
+    else { @vals = values(%{$hash}); }
+    foreach my $v (@vals) {
+        if (ref($v) ne "" && reftype($v) eq "HASH") { unlock_hashref_recurse($v); }
+    }
+    unlock_hashref($hash);
+    return $hash;
+}
+
+func unlock_hash_recurse(scalar $hash) scalar { return unlock_hashref_recurse($hash); }
+
+func hashref_locked(scalar $hash) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o) && $o->{"klocked"}) { return 1; }
+    return "";
+}
+
+func hash_locked(scalar $hash) scalar { return hashref_locked($hash); }
+
+func hashref_unlocked(scalar $hash) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o) && $o->{"klocked"}) { return ""; }
+    return 1;
+}
+
+func hash_unlocked(scalar $hash) scalar { return hashref_unlocked($hash); }
+
+# The keys that may be used: the present ones and the hidden ones.
+func legal_ref_keys(scalar $hash) array {
+    my scalar $o = hu_obj($hash);
+    my array @out = ();
+    if (!defined($o)) {
+        @out = keys(%{$hash});
+        return @out;
+    }
+    @out = keys(%{$o->{"d"}});
+    my array @hid = hidden_ref_keys($hash);
+    push(@out, @hid);
+    return @out;
+}
+
+func legal_keys(scalar $hash) array { return legal_ref_keys($hash); }
+
+# The allowed keys that are not in the hash now.
+func hidden_ref_keys(scalar $hash) array {
+    my scalar $o = hu_obj($hash);
+    my array @out = ();
+    if (!defined($o) || !$o->{"klocked"}) { return @out; }
+    my scalar $d = $o->{"d"};
+    foreach my $k (keys(%{$o->{"legal"}})) {
+        if (!exists($d->{$k})) { push(@out, $k); }
+    }
+    return @out;
+}
+
+func hidden_keys(scalar $hash) array { return hidden_ref_keys($hash); }
+
+# Fills @{$keys} with the present keys and @{$hidden} with the hidden ones.
+func all_keys(scalar $hash, scalar $keys, scalar $hidden) scalar {
+    my scalar $o = hu_obj($hash);
+    if (defined($o)) { @{$keys} = keys(%{$o->{"d"}}); }
+    else { @{$keys} = keys(%{$hash}); }
+    @{$hidden} = hidden_ref_keys($hash);
+    return $hash;
+}

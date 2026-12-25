@@ -1,0 +1,62 @@
+package Text::Abbrev;
+version "1.0.0";
+
+# Text::Abbrev - build a table of the unambiguous abbreviations of a list
+# of words; a port of Perl's Text::Abbrev 1.02.
+#
+#   use Text::Abbrev qw(abbrev);
+#
+#   my hash %h = abbrev("list", "edit", "send", "abort", "gripe");
+#   my scalar $ref = abbrev("list", "edit");      # one value wanted: a hash reference
+#   abbrev(\%table, "list", "edit");              # fills %table (emptied first)
+#   my str $command = $h{"ab"};                   # "abort"
+#
+# Every leading part of a word that no other word of the list starts with
+# is a key; its value is the word. Each word itself is always a key, also
+# when it is the beginning of another word ("list" and "listen").
+#
+# Different from Perl:
+# - abbrev is not exported by default: name it in the use line.
+# - The typeglob form abbrev(*hash, LIST) does not exist.
+
+func abbrev(scalar ...@args) dynamic {
+    my int $want_list = (core::wantarray() || core::wanthash()) ? 1 : 0;
+    if (scalar(@args) == 0) {
+        return;
+    }
+    my hash %own = ();
+    my scalar $hashref = \%own;
+    my int $returnvoid = 0;
+    if (ref($args[0]) ne "") {
+        $hashref = shift(@args);
+        $returnvoid = 1;
+        %{$hashref} = ();
+    }
+    my hash %table = ();
+    WORD: foreach my $w (@args) {
+        my str $word = defined($w) ? "" . $w : "";
+        for (my int $len = length($word) - 1; $len > 0; $len = $len - 1) {
+            my str $abbrev = substr($word, 0, $len);
+            my int $seen = ($table{$abbrev} // 0) + 1;
+            $table{$abbrev} = $seen;
+            if ($seen == 1) {
+                $hashref->{$abbrev} = $word;
+            } elsif ($seen == 2) {
+                delete($hashref->{$abbrev});
+            } else {
+                next WORD;
+            }
+        }
+    }
+    foreach my $w (@args) {
+        my str $word = defined($w) ? "" . $w : "";
+        $hashref->{$word} = $word;
+    }
+    if ($returnvoid) {
+        return;
+    }
+    if ($want_list) {
+        return %{$hashref};
+    }
+    return $hashref;
+}

@@ -911,6 +911,41 @@ valgrind. Each module's header comment lists its differences from Perl.
   makes a one-element array in the VM (the builtin's list is one item
   there) and the list compiled. The modules use if/else.
 
+**Standard library batch (2026-12-25, the user's request)**: 47 files,
+all pure Strada (no `__C__`), each with a test program in
+`t/perl_modules_test/` (compiled and VM) and a header comment listing its
+differences from Perl. Web: `URI`, `URI::Escape`, `MIME::QuotedPrint`,
+`HTTP::Tiny` (https only when the program says `use IO::Socket::SSL;`; no
+proxies, IPv4), `HTTP::CookieJar`. Network and mail: `Sys::Hostname`,
+`MIME::Lite` (its own SMTP client, no TLS), `Net::DNS` (a subset: UDP with
+TCP fallback, A AAAA MX TXT CNAME NS PTR SOA SRV), `Net::Ping` (tcp only),
+`Redis` (RESP2; tested against a stand-in server only, never a real
+Redis). Text and configuration: `Text::ParseWords`, `Text::Tabs`,
+`Text::Abbrev`, `Text::Balanced` (no `pos()`), `Text::Table`,
+`Config::Tiny`, `TOML` (1.0; checked against Python's tomllib). Files and
+system: `File::Find`, `File::Glob`, `File::stat`, `File::Compare`,
+`File::Slurper`, `Fcntl` and `Errno` (Linux x86-64 values),
+`IPC::Open2` (descriptors, as IPC::Open3; `open2_handles` for handles),
+`Pod::Usage` (needs `-input FILE`), `Benchmark`. Archives, digests, dates:
+`Digest::HMAC` (+ `HMAC_MD5`, `HMAC_SHA1`), `Digest::CRC`, `Digest::SHA3`,
+`Archive::Tar` (gzip through lib/compress), `Archive::Zip` (stored and
+deflate; no zip64), `Date::Parse`, `Time::Duration`. Lists, math, tie,
+SQL: `List::MoreUtils`, `Hash::Util` (emulated with tie: the runtime's key
+lock is not reachable from Strada), `Tie::Hash` / `Tie::Array` /
+`Tie::Scalar`, `Memoize` (returns the caching closure: a named function
+cannot be replaced), `Math::Trig`, `Math::Complex` (uses `use overload`),
+`Math::Random` (xoshiro256**, same sequence on both backends; not CPAN's
+API), `Unicode::Normalize`, `SQL::Abstract` (write
+`SQL::Abstract::literal(...)`: a directly written `\[...]` cannot be told
+from `[...]` compiled). Expected output is Perl 5.38's own module where
+one could be run; not for HTTP::CookieJar, File::Slurper, Digest::CRC,
+MIME::Lite, Net::DNS, Redis, Math::Random and TOML. Not written:
+`Unicode::Collate` (a subset built from decompositions ordered 176 of 194
+test words differently from Perl; it needs the DUCET table).
+strada-interp now always sets `STRADA_USE_ARTIFACTS=0` (it did only when
+the variable was unset): with `1` inherited, `use Digest::SHA;` resolved
+to `lib/Digest/SHA.o` and the VM threw "Undefined function".
+
 **System additions (2026-11-22)**: `core::environ()` (hash of the whole
 environment), `core::uname()` (hash), `core::nproc()` (CPUs this process may
 use: affinity mask on Linux), `core::socketpair()` (`[fd0, fd1]`, the shape of

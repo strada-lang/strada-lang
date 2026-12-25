@@ -1,0 +1,129 @@
+use Digest::SHA3 qw(sha3_224 sha3_224_hex sha3_224_base64 sha3_256 sha3_256_hex sha3_256_base64 sha3_384 sha3_384_hex sha3_384_base64 sha3_512 sha3_512_hex sha3_512_base64 shake128 shake128_hex shake128_base64 shake256 shake256_hex shake256_base64);
+
+func hx(str $b) str {
+    my str $o = "";
+    my int $i = 0;
+    while ($i < core::byte_length($b)) { $o .= sprintf("%02x", core::get_byte($b, $i)); $i = $i + 1; }
+    return $o;
+}
+
+func main() int {
+    my str $m200 = core::byte(0xa3) x 200;
+    my array @msgs = (["empty", ""], ["abc", "abc"], ["200 x a3", $m200],
+        ["fox", "The quick brown fox jumps over the lazy dog"],
+        ["448 bits", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]);
+    foreach my $m (@msgs) {
+        say("sha3_224 " . $m->[0] . ": " . sha3_224_hex($m->[1]));
+        say("sha3_256 " . $m->[0] . ": " . sha3_256_hex($m->[1]));
+        say("sha3_384 " . $m->[0] . ": " . sha3_384_hex($m->[1]));
+        say("sha3_512 " . $m->[0] . ": " . sha3_512_hex($m->[1]));
+        say("shake128 " . $m->[0] . ": " . shake128_hex($m->[1], 32));
+        say("shake256 " . $m->[0] . ": " . shake256_hex($m->[1], 64));
+    }
+    # FIPS 202 values
+    say("nist sha3_256 empty: " . (sha3_256_hex("") eq "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a" ? "ok" : "NOT OK"));
+    say("nist sha3_224 abc: " . (sha3_224_hex("abc") eq "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf" ? "ok" : "NOT OK"));
+    say("nist sha3_512 abc: " . (sha3_512_hex("abc") eq "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0" ? "ok" : "NOT OK"));
+    say("nist shake128 empty: " . (shake128_hex("", 16) eq "7f9c2ba4e88f827d616045507605853e" ? "ok" : "NOT OK"));
+
+    # lengths around the block sizes (rates 144, 136, 104, 72, 168)
+    foreach my int $n (1, 71, 72, 73, 103, 104, 105, 135, 136, 137, 143, 144, 145, 167, 168, 169, 271, 272, 273, 1000) {
+        my str $d = "";
+        my int $i = 0;
+        while ($i < $n) { $d .= core::byte(($i * 7 + 3) & 0xff); $i = $i + 1; }
+        say("len " . $n . ": " . substr(sha3_224_hex($d), 0, 16) . " " . substr(sha3_256_hex($d), 0, 16) . " "
+            . substr(sha3_384_hex($d), 0, 16) . " " . substr(sha3_512_hex($d), 0, 16) . " "
+            . shake128_hex($d, 8) . " " . shake256_hex($d, 8));
+    }
+
+    # raw and base64 forms, joined arguments
+    say("raw lengths: " . core::byte_length(sha3_224("x")) . " " . core::byte_length(sha3_256("x")) . " "
+        . core::byte_length(sha3_384("x")) . " " . core::byte_length(sha3_512("x")) . " "
+        . core::byte_length(shake128("x")) . " " . core::byte_length(shake256("x")));
+    say("raw sha3_256: " . hx(sha3_256("abc")));
+    say("base64 224: " . sha3_224_base64("abc"));
+    say("base64 256: " . sha3_256_base64("abc"));
+    say("base64 384: " . sha3_384_base64("abc"));
+    say("base64 512: " . sha3_512_base64("abc"));
+    say("joined: " . sha3_256_hex("a", "b", "c"));
+    say("joined raw: " . hx(sha3_224("ab", "c")));
+
+    # shake output lengths
+    foreach my int $n (0, 1, 5, 32, 136, 167, 168, 169, 400) {
+        my str $h1 = shake128_hex("abc", $n);
+        my str $h2 = shake256_hex("abc", $n);
+        say("shake " . $n . ": " . length($h1) . " " . substr($h1, length($h1) > 16 ? length($h1) - 16 : 0) . " "
+            . length($h2) . " " . substr($h2, length($h2) > 16 ? length($h2) - 16 : 0));
+    }
+    say("shake128 default: " . shake128_hex("abc"));
+    say("shake256 default: " . shake256_hex("abc"));
+    say("shake128 base64: " . shake128_base64("abc", 20));
+    say("shake256 base64: " . shake256_base64("abc", 20));
+
+    # objects
+    foreach my $alg (224, 256, 384, 512, 128000, 256000) {
+        my $c = Digest::SHA3->new($alg);
+        $c->add("a");
+        $c->add("b", "c");
+        say("oo " . $alg . ": " . $c->algorithm() . " " . $c->hashsize() . " " . substr($c->hexdigest(), 0, 32));
+    }
+    foreach my $name ("sha3-256", "SHA3_512", "sha3384", "shake128", "SHAKE256", 128, "sha3-999", "md5", 100) {
+        my $c = Digest::SHA3->new($name);
+        say("new(" . $name . "): " . (defined($c) ? $c->algorithm() : "undef"));
+    }
+    my $d = Digest::SHA3->new();
+    say("default algorithm: " . $d->algorithm());
+    my $c = Digest::SHA3->new(256);
+    say("oo empty: " . $c->hexdigest());
+    $c->add($m200);
+    say("oo 200: " . $c->hexdigest());
+    my int $i = 0;
+    while ($i < 200) { $c->add(core::byte(0xa3)); $i = $i + 1; }
+    say("oo 200 byte by byte: " . $c->hexdigest());
+    $c->add(core::byte(0xa3) x 150)->add(core::byte(0xa3) x 50);
+    say("oo 200 in two: " . hx($c->digest()));
+    $c->add("abc");
+    say("oo b64: " . $c->b64digest());
+    $c->add("junk");
+    $c->reset();
+    $c->add("abc");
+    say("oo reset: " . $c->hexdigest());
+    $c->add("ab");
+    my $k = $c->clone();
+    $c->add("c");
+    $k->add("d");
+    say("oo clone: " . substr($c->hexdigest(), 0, 16) . " " . substr($k->hexdigest(), 0, 16) . " " . substr(sha3_256_hex("abd"), 0, 16));
+    say("squeeze on sha3: " . (defined($c->squeeze()) ? "defined" : "undef"));
+
+    my $s = Digest::SHA3->new(128000);
+    $s->add("abc");
+    $s->shakelen(256);
+    say("shakelen 256: " . $s->hashsize() . " " . $s->hexdigest());
+    $s->add("abc");
+    my str $sq = hx($s->squeeze()) . hx($s->squeeze()) . hx($s->squeeze());
+    say("squeeze 3 x 32: " . ($sq eq shake128_hex("abc", 96) ? "same as shake128(96)" : "DIFFERENT"));
+    $s->shakelen(1600);
+    my str $sq2 = $sq . hx($s->squeeze());
+    say("squeeze + 200: " . ($sq2 eq shake128_hex("abc", 296) ? "same as shake128(296)" : "DIFFERENT"));
+    $s->add("abc");
+    $s->shakelen(64);
+    say("add after squeeze starts again: " . $s->hexdigest());
+    my $s2 = Digest::SHA3->new(256000);
+    $s2->add("abc");
+    say("oo shake256 default length: " . length($s2->hexdigest()));
+
+    my str $dir = core::mkdtemp("/tmp/sha3-XXXXXX");
+    my str $f = $dir . "/data";
+    core::spew($f, $m200 x 20);
+    my scalar $fh = core::open($f, "r");
+    my $af = Digest::SHA3->new(512);
+    $af->addfile($fh);
+    core::close($fh);
+    say("addfile: " . $af->hexdigest());
+    core::unlink($f);
+    core::rmdir($dir);
+
+    try { $s->shakelen(12); } catch ($e) { print("error: " . $e); }
+    try { shake128("x", -1); } catch ($e) { print("error: " . $e); }
+    return 0;
+}

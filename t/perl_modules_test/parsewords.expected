@@ -1,0 +1,71 @@
+sw1: 4 [ls] [-l] [my file] [a b]
+sw2: 3 [leading] [and] [trailing]
+sw3: 3 [one word] [two\] [three]
+sw4: 3 [ab cd] [e fg] [hij]
+sw5: 5 [first] [line] [second] [li ne] [third]
+sw6: 0 
+sw7: 0 
+sw8: 0 
+sw9: 0 
+sw10: 3 [] [] [x]
+sw11: 4 [tab] [sep] [new] [line]
+sw12: 0 
+sw13: 2 [keeps \n backslash] [drops n backslash]
+sw14: 3 [a] [b\nc] [d]
+sw15: 0 
+sw16: 2 [x] [y]
+qw1: 3 [a] [b,c] [d]
+qw2: 3 [a] ["b,c"] [d]
+qw3: 3 [a] [b] <undef>
+qw4: 4 [] [a] [] [b]
+qw5: 3 [hello] [world] [foo bar]
+qw6: 4 [x] ['y z'] ["p q"] [\r]
+qw7: 4 [x] [y z] [p q] [r]
+qw8: 7 [a] [:] [b] [:] [] [:] [c]
+qw9: 7 [a] [, ] [b] [;] [c ] [,] [d]
+qw10: 4 [one] [two] [three] [fo,ur]
+qw11: 0 
+qw12: 3 [key] [val=ue] [x]
+qw13: 2 [a,b] [c]
+qw14: 2 [a\,b] [c]
+qw15: 2 [] [lead]
+qw16: 3 [a] [b|c] [de]
+qw17: 0 
+qw18: 3 [1] [2AB3] <undef>
+qw19: 5 [1] [ab] [2] [AB] [3]
+qw20: 0 
+qw21: 2 [ab] [c]
+qw22: 3 [a] [b\'c] [d]
+pl1: 3 [a] [b c] [d]
+pl2: 3 [a] ["b c"] [d]
+pl3: 5 [p] [  ] [q] [\t] [r]
+pl4: 0 
+pl5: 0 
+pl6: 2 [trailing] <undef>
+pl7: 2 [line\nbreak] [in\nquotes]
+pl8: 1 [end newline\n]
+pl9: 3 [a\'b] [c"d] [e\\f]
+pl10: 3 [a'b] [c"d] [e\f]
+pl11: 3 ['a\'b'] ["c\"d"] ['e\\f']
+pl12: 2 [été] [naïve, x]
+pl13: 3 [0] [00] [0]
+nq1: 3
+nq1.0: 2 [a] [b]
+nq1.1: 2 [c d] [e]
+nq1.2: 0 
+nq2: 0
+nq3: 2
+nq3.0: 3 [1] [,] [2]
+nq3.1: 1 [3]
+os1: 4 [ls] [-l] [my file] [a b]
+os2: 4 [a b] [c\d] [e " f] [g ' h]
+os3: 3 [two] [strings] [joined]
+os4: 2 [xy zw] [pq]
+os5: 3 [trailing] [backslash] []
+os6: 0 
+os7: 3 [] [] [end]
+os8: 0 
+os9: 0 
+--- stderr ---
+Unmatched double quote: "unmatched at parsewords.strada line 87.
+Unmatched single quote: 'unmatched at parsewords.strada line 88.

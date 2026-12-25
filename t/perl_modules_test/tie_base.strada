@@ -1,0 +1,267 @@
+use Tie::Hash;
+use Tie::Array;
+use Tie::Scalar;
+
+package UpperHash;
+extends Tie::StdHash;
+func STORE(scalar $self, scalar $key, scalar $value) void {
+    SUPER::STORE($self, $key, uc($value));
+}
+
+package MinHash;
+extends Tie::Hash;
+func TIEHASH(str $class) scalar { return bless({ k => [], v => [] }, $class); }
+func find(scalar $self, scalar $key) int {
+    my int $n = scalar(@{$self->{"k"}});
+    for (my int $i = 0; $i < $n; $i++) { if ($self->{"k"}->[$i] eq $key) { return $i; } }
+    return -1;
+}
+func FETCH(scalar $self, scalar $key) scalar {
+    my int $i = $self->find($key);
+    if ($i < 0) { return undef; }
+    return $self->{"v"}->[$i];
+}
+func STORE(scalar $self, scalar $key, scalar $value) void {
+    my int $i = $self->find($key);
+    if ($i < 0) { push(@{$self->{"k"}}, $key); push(@{$self->{"v"}}, $value); }
+    else { $self->{"v"}->[$i] = $value; }
+}
+func DELETE(scalar $self, scalar $key) scalar {
+    my int $i = $self->find($key);
+    if ($i < 0) { return undef; }
+    my scalar $old = $self->{"v"}->[$i];
+    splice(@{$self->{"k"}}, $i, 1);
+    splice(@{$self->{"v"}}, $i, 1);
+    $self->{"deleted"} = ($self->{"deleted"} // 0) + 1;
+    return $old;
+}
+func FIRSTKEY(scalar $self) scalar { $self->{"pos"} = 0; return $self->NEXTKEY(undef); }
+func NEXTKEY(scalar $self, scalar $prev) scalar {
+    my int $p = $self->{"pos"};
+    if ($p >= scalar(@{$self->{"k"}})) { return undef; }
+    $self->{"pos"} = $p + 1;
+    return $self->{"k"}->[$p];
+}
+
+package NewOnly;
+extends Tie::Hash;
+func new(str $class, array @args) scalar { return bless({ args => join("+", @args) }, $class); }
+func FETCH(scalar $self, scalar $key) scalar { return $self->{"args"} . ":" . $key; }
+
+package Nothing;
+extends Tie::Hash;
+
+package ReportHash;
+extends Tie::ExtraHash;
+func DELETE(scalar $self, scalar $key) scalar {
+    $self->[1]->("del", $key);
+    return delete($self->[0]->{$key});
+}
+
+package MinArray;
+extends Tie::Array;
+func TIEARRAY(str $class, array @init) scalar { my array @copy = @init; return bless({ a => \@copy }, $class); }
+func FETCH(scalar $self, int $i) scalar { return $self->{"a"}->[$i]; }
+func STORE(scalar $self, int $i, scalar $v) void { $self->{"a"}->[$i] = $v; }
+func FETCHSIZE(scalar $self) int { return scalar(@{$self->{"a"}}); }
+func STORESIZE(scalar $self, int $n) void {
+    my int $have = scalar(@{$self->{"a"}});
+    if ($n < $have) { splice(@{$self->{"a"}}, $n, $have - $n); }
+}
+
+package Squares;
+extends Tie::Array;
+func TIEARRAY(str $class, int $n) scalar { return bless({ n => $n }, $class); }
+func FETCH(scalar $self, int $i) scalar { return $i * $i; }
+func FETCHSIZE(scalar $self) int { return $self->{"n"}; }
+
+package LoudArray;
+extends Tie::StdArray;
+func STORE(scalar $self, int $i, scalar $v) void { SUPER::STORE($self, $i, "<" . $v . ">"); }
+
+package Clamped;
+extends Tie::StdScalar;
+func STORE(scalar $self, scalar $value) void {
+    if ($value > 100) { $value = 100; }
+    if ($value < 0) { $value = 0; }
+    $$self = $value;
+}
+
+package Counter;
+extends Tie::Scalar;
+func TIESCALAR(str $class, int $start) scalar { my int $n = $start; return bless(\$n, $class); }
+func FETCH(scalar $self) scalar { my $v = $$self; $$self = $v + 1; return $v; }
+
+package ScalarNew;
+extends Tie::Scalar;
+func new(str $class, array @args) scalar { my $v = "new:" . join("+", @args); return bless(\$v, $class); }
+func FETCH(scalar $self) scalar { return $$self; }
+
+package Bare;
+extends Tie::Scalar;
+
+package main;
+
+func v(scalar $x) str { return defined($x) ? "" . $x : "undef"; }
+func out(str $label, array @r) void {
+    my array @p = ();
+    foreach my $x (@r) { push(@p, v($x)); }
+    say($label . ": " . join(",", @p));
+}
+
+func main() int {
+    # ---- Tie::StdHash ----
+    my hash %h;
+    tie(%h, "Tie::StdHash");
+    $h{"b"} = 2; $h{"a"} = 1; $h{"c"} = 3;
+    out("std keys", sort(keys(%h)));
+    out("std values", sort(values(%h)));
+    out("std fetch", $h{"a"}, $h{"zz"});
+    out("std exists", exists($h{"a"}) ? 1 : 0, exists($h{"zz"}) ? 1 : 0);
+    out("std delete", delete($h{"b"}), delete($h{"nope"}));
+    out("std count", scalar(keys(%h)));
+    my int $n = 0;
+    while (my ($k, $val) = each(%h)) { $n += $val; }
+    out("std each sum", $n);
+    $h{"a"} += 10; $h{"c"} .= "x";
+    out("std compound", $h{"a"}, $h{"c"});
+    out("std object", ref(tied(%h)), join(",", sort(keys(%{tied(%h)}))));
+    %h = ();
+    out("std cleared", scalar(keys(%h)));
+    %h = (x => 1, y => 2);
+    out("std assigned", map { $_ . "=" . $h{$_} } sort(keys(%h)));
+    untie(%h);
+    out("std untied", defined(tied(%h)) ? "tied" : "untied");
+
+    # ---- subclass of Tie::StdHash ----
+    my hash %u;
+    tie(%u, "UpperHash");
+    $u{"name"} = "strada"; $u{"lang"} = "perl-like";
+    out("upper", map { $_ . "=" . $u{$_} } sort(keys(%u)));
+    out("upper isa", tied(%u)->isa("Tie::StdHash") ? 1 : 0, tied(%u)->isa("Tie::Hash") ? 1 : 0);
+
+    # ---- subclass of Tie::Hash: inherited CLEAR and EXISTS ----
+    my hash %m;
+    tie(%m, "MinHash");
+    $m{"one"} = 1; $m{"two"} = 2; $m{"three"} = 3;
+    out("min keys", keys(%m));
+    out("min fetch", $m{"two"}, $m{"none"});
+    try { my int $e = exists($m{"one"}) ? 1 : 0; out("min exists", $e); } catch ($e) { out("min exists", "ERR " . $e); }
+    %m = ();
+    out("min cleared", scalar(keys(%m)), tied(%m)->{"deleted"});
+    $m{"again"} = 5;
+    out("min after", keys(%m));
+
+    # ---- legacy new() and missing TIEHASH ----
+    my hash %nw;
+    tie(%nw, "NewOnly", "p", "q");
+    out("new only", $nw{"k"});
+    my hash %none;
+    try { tie(%none, "Nothing"); out("nothing", "tied"); } catch ($e) { out("nothing", "ERR " . $e); }
+    try { tie(%none, "Tie::Hash"); out("base", "tied"); } catch ($e) { out("base", "ERR " . $e); }
+
+    # ---- Tie::ExtraHash ----
+    my array @log = ();
+    my hash %x;
+    tie(%x, "ReportHash", func ($what, $key) { push(@log, $what . " " . $key); }, "more");
+    $x{"k1"} = "v1"; $x{"k2"} = "v2";
+    out("extra delete", delete($x{"k1"}));
+    out("extra log", @log);
+    out("extra keys", keys(%x));
+    out("extra object", ref(tied(%x)), scalar(@{tied(%x)}), tied(%x)->[2]);
+    out("extra exists", exists($x{"k2"}) ? 1 : 0, exists($x{"k1"}) ? 1 : 0, scalar(keys(%x)));
+    %x = ();
+    out("extra cleared", scalar(keys(%x)));
+
+    # ---- Tie::Array: everything built from FETCH/STORE/FETCHSIZE/STORESIZE ----
+    my array @a;
+    tie(@a, "MinArray", 1, 2, 3);
+    out("arr init", @a);
+    push(@a, 4, 5);
+    out("arr push", @a);
+    out("arr pop", pop(@a), @a);
+    out("arr shift", shift(@a), @a);
+    unshift(@a, "u1", "u2");
+    out("arr unshift", @a);
+    out("arr size", scalar(@a), $a[0], $a[-1]);
+    my array @gone = splice(@a, 1, 2);
+    out("arr splice remove", join("+", @gone), @a);
+    @gone = splice(@a, 1, 0, "i1", "i2", "i3");
+    out("arr splice insert", scalar(@gone), @a);
+    @gone = splice(@a, 1, 2, "r");
+    out("arr splice replace", join("+", @gone), @a);
+    @gone = splice(@a, -2);
+    out("arr splice tail", join("+", @gone), @a);
+    @gone = splice(@a, 1, 1, "x", "y", "z");
+    out("arr splice grow", join("+", @gone), @a);
+    $a[6] = "far";
+    out("arr store far", scalar(@a), map { v($_) } @a);
+    @a = ();
+    out("arr clear", scalar(@a));
+    @a = (7, 8, 9);
+    out("arr assign", @a);
+    out("arr pop empty", do { my array @e2; tie(@e2, "MinArray"); pop(@e2); });
+    try { my int $e = exists($a[1]) ? 1 : 0; out("arr exists", $e); } catch ($e) { out("arr exists", "ERR " . $e); }
+    try { delete($a[1]); out("arr delete", "deleted"); } catch ($e) { out("arr delete", "ERR " . $e); }
+    my int $total = 0;
+    foreach my $e (@a) { $total += $e; }
+    out("arr foreach", $total, join("|", map { $_ * 2 } @a), join("|", reverse(@a)), join("|", sort { $b <=> $a } @a));
+
+    my array @sq;
+    tie(@sq, "Squares", 6);
+    out("squares", @sq);
+    out("squares elems", $sq[3], $sq[-1], scalar(@sq));
+
+    # ---- Tie::StdArray ----
+    my array @s;
+    tie(@s, "Tie::StdArray");
+    push(@s, "a", "b", "c");
+    unshift(@s, "z");
+    out("stdarr", @s);
+    out("stdarr pop/shift", pop(@s), shift(@s), @s);
+    @gone = splice(@s, 1, 1, "B1", "B2");
+    out("stdarr splice", join("+", @gone), @s);
+    out("stdarr exists", exists($s[0]) ? 1 : 0, exists($s[9]) ? 1 : 0);
+    out("stdarr delete", delete($s[2]), scalar(@s), delete($s[0]), scalar(@s), v($s[0]));
+    $s[5] = "five";
+    out("stdarr holes", scalar(@s), map { v($_) } @s);
+    @s = (1, 2);
+    out("stdarr assign", @s);
+    out("stdarr object", ref(tied(@s)), scalar(@{tied(@s)}));
+
+    my array @l;
+    tie(@l, "LoudArray");
+    push(@l, "p");
+    $l[1] = "q";
+    out("loud", @l);
+
+    # ---- Tie::Scalar ----
+    my $x1;
+    tie($x1, "Tie::StdScalar", "first");
+    out("stdscalar", $x1);
+    $x1 = "second";
+    out("stdscalar set", $x1, ${tied($x1)});
+    my $x0;
+    tie($x0, "Tie::StdScalar");
+    out("stdscalar undef", $x0);
+    my $level;
+    tie($level, "Clamped", 50);
+    $level = 250;
+    out("clamped high", $level);
+    $level = -5;
+    out("clamped low", $level);
+    $level = 42;
+    out("clamped ok", $level);
+    untie($level);
+    my $c;
+    tie($c, "Counter", 5);
+    my $c1 = $c; my $c2 = $c; my $c3 = $c;
+    out("counter", $c1, $c2, $c3);
+    try { $c = 1; out("counter store", "stored"); } catch ($e) { out("counter store", "ERR " . $e); }
+    my $sn;
+    tie($sn, "ScalarNew", "a", "b");
+    out("scalar new", $sn);
+    my $bare;
+    try { tie($bare, "Bare"); out("bare", "tied"); } catch ($e) { out("bare", "ERR " . $e); }
+    return 0;
+}

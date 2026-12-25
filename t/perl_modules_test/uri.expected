@@ -1,0 +1,197 @@
+p1 [http] [user:pw@www.Example.com:8080] [user:pw] [www.Example.com] [8080] [/a/b.html] [x=1&y=2] [top]
+p2 [https] [example.org] undef [example.org] [443] [] undef undef
+p3 [ftp] [ftp.example.org] undef [ftp.example.org] [21] [/pub/file.txt] undef undef
+p4 [http] [EXAMPLE.org:] undef [EXAMPLE.org:] [80] [/] undef undef
+p5 [http] [[::1]:8081] undef [::1] [8081] [/x] undef undef
+p6 [http] [[2001:db8::7]] undef [2001:db8::7] [80] [/x] [q] []
+p7 undef [host.example] undef [host.example] [80] [/path] undef undef
+p8 undef undef undef undef [443] [/just/a/path] [q=1] undef
+p9 [http] [h] undef [h] [80] [] [only=query] undef
+p10 [http] [a@b@c.example] [a@b] [c.example] [80] [/] undef undef
+p11 [http] [%77ww.ex%41mple.com] undef [www.exAmple.com] [80] [/%7Euser] undef undef
+p12 [ssh] [git@host.example] [git] [host.example] [22] [/repo.git] undef undef
+p13 [http] [host.example:0080] undef [host.example] [0080] [/] undef undef
+n [http://trim.example/]
+n [http://angle.example/]
+n [http://url.example/x]
+n [http://quoted.example/]
+n [http://sp%20ace.example/a%20b?c%20d#e%20f]
+n [http://h/a%22b%3Cc%3Ed%7Be%7D%7Cf%5Cg%5Eh%60i]
+n [http://h/caf%C3%A9%E2%98%BA?q=%E2%98%BA]
+n [http://h/%5Bx%5D?%5By%5D#%5Bz%5D]
+n [http://[::1]/%5Bx%5D]
+n []
+n [#frag]
+n [?q]
+n [a%2]
+n [http://h/%zz%41]
+s1 [http] undef [a+b.c-d] undef
+s2 [http] [https://www.example.com/a?b#c] [443]
+s3 [https] [//www.example.com/a?b#c] undef
+s4 undef [FTP://www.example.com/a?b#c] [ftp] [21]
+s5 Bad scheme 'x y'
+o1 [//www.example.com/a?b] [//www.example.com/a?b] [http://other/z%20y#c]
+f1 [c] [c] [http://other/z%20y#new%20frag%23x] [new%20frag%23x] [http://other/z%20y] undef
+a1 [www.example.com] [http://u@h2:99/a?b#c]
+a2 [u@h2:99] [http:/a?b#c]
+a3 undef [http://new.example/a?b#c]
+a4 [new.example] [http://us%20er:p%2Fw@ho%20st/a?b#c]
+a5 [us%20er:p%2Fw@ho%20st] [http://[::1]/a?b#c] [::1]
+u1 undef [http://me:secret@www.example.com/a?b#c] [me:secret]
+u2 [me:secret] [http://a%40b%20c@www.example.com/a?b#c] [a%40b%20c] [http://www.example.com/a?b#c]
+h1 [www.example.com] [http://Other.Example/a?b#c]
+h2 [Other.Example] [http://h3:8080/a?b#c] [8080]
+h3 [h3] [http://[::1]:8080/a?b#c] [::1] [8080]
+h4 [::1] [http://[fe80::1]:81/a?b#c] [fe80::1] [81]
+h5 [fe80::1] [http://a%40b:81/a?b#c] [a@b]
+h6 [a@b] [http://:81/a?b#c]
+t1 [80] [http://www.example.com:8080/a?b#c] [8080] [8080]
+t2 [8080] [http://www.example.com/a?b#c] [80] undef
+t3 [80] [http://www.example.com:/a?b#c] [80] []
+t4 [www.example.com:80] [x:81] [x:443] [www.example.com:5] [http://y:5/a?b#c]
+t5 [80] [443] [21] [22] [389]
+t6 [1] [0]
+q1 [/a] [/a] [http://www.example.com/new%20path/x%3Fy%23z?b#c]
+q2 [/new%20path/x%3Fy%23z] [http://www.example.com/rel?b#c] [/rel] [http://www.example.com?b#c] []
+q3 [?b] [?b] [http://www.example.com/p%20q?r=s%20t#c] [/p%20q?r=s%20t]
+q4 [foo] [./a:b] [./a:b] [//x]
+g1 7 |a|b/c|d e|{,p}|{f,g=1,h}|
+g2 [/a/b%2Fc/d%20e/;p/f;g=1;h/]
+g3 [http://h/x%20y/a%2Fb/c%3Bd/50%25/n;p=1;q%3Br]
+g4 2 |
+g5 0
+r1 [b] [b] [http://www.example.com/a?x=1&y=2%203#c]
+r2 [x=1&y=2%203] [http://www.example.com/a#c] undef undef [http://www.example.com/a?#c] []
+m1 14 [a] [1] [b] [two words] [c] [&=] [d] [] [e] undef [a] [3] [f] [x y]
+m2 [14]
+m3 [http://h/p?q=perl+uri&page=2&k%26k=v%3Dv&list=1&list=2&list=3&flag&empty=&a+b=c%2Bd#frag]
+m4 [z=1&y=2]
+m5 [a=1&b=2&c=3&c=4]
+m6 [a=1;b=2]
+m7 [x=1&y=2]
+m8 [r=1;s=2]
+m9 undef [http://h/p#frag]
+m10 0
+m11 0
+m12 10 [a] [1] [] undef [b] [2] [] [3] [c] [=4]
+m13 [k=%E2%98%BA+%C3%A9]
+m14 [a=1;b=2]
+k1 3 dog|bones|a+b
+k2 [x%20y+a%2Bb+c%26d]
+k3 [one+two]
+k4 undef
+k5 0
+qp1 a,b,c
+qp2 1,3 [1] undef
+qp3 [a=1&b=two&a=3&c=4]
+qp4 [a=x&b=two&a=y&a=z&c=4]
+qp5 [a=only&b=two&c=4]
+qp6 [a=only&b=two&c=4&new=n1&new=n2]
+qp7 [a=only&b=two&c=4&new=n1&new=n2&c=five&c=six]
+qp8 n1,n2 [a=only&b=two&c=4&c=five&c=six]
+qp9 [4] [a=only&b=two] undef
+qh a={1,3} b=[2] c=[]
+c [http://www.example.com/~user/a%2Fb?q=%C3%A9#Frag]
+c [http://example.com/]
+c [https://example.com/]
+c [https://example.com:80/]
+c [http://example.com/x]
+c [http://example.com?q]
+c [ftp://ftp.example.com/x]
+c [foo://HOST:80/~]
+c [//Host/x]
+c [http://h/aA-_~!]
+c [x-y:/~]
+c [http://USER@host/]
+c2 same http://example.com/
+e1 1 0 1 0 1
+cl [http://h/a?b#c] [http://h/zz?b#c]
+abs [g:h] [g:h]
+abs [g] [http://a/b/c/g]
+abs [./g] [http://a/b/c/g]
+abs [g/] [http://a/b/c/g/]
+abs [/g] [http://a/g]
+abs [//g] [http://g]
+abs [?y] [http://a/b/c/d;p?y]
+abs [g?y] [http://a/b/c/g?y]
+abs [#s] [http://a/b/c/d;p?q#s]
+abs [g#s] [http://a/b/c/g#s]
+abs [g?y#s] [http://a/b/c/g?y#s]
+abs [;x] [http://a/b/c/;x]
+abs [g;x] [http://a/b/c/g;x]
+abs [g;x?y#s] [http://a/b/c/g;x?y#s]
+abs [] [http://a/b/c/d;p?q]
+abs [.] [http://a/b/c/]
+abs [./] [http://a/b/c/]
+abs [..] [http://a/b/]
+abs [../] [http://a/b/]
+abs [../g] [http://a/b/g]
+abs [../..] [http://a/]
+abs [../../] [http://a/]
+abs [../../g] [http://a/g]
+abs [../../../g] [http://a/../g]
+abs [../../../../g] [http://a/../../g]
+abs [/./g] [http://a/./g]
+abs [/../g] [http://a/../g]
+abs [g.] [http://a/b/c/g.]
+abs [.g] [http://a/b/c/.g]
+abs [g..] [http://a/b/c/g..]
+abs [..g] [http://a/b/c/..g]
+abs [./../g] [http://a/b/g]
+abs [./g/.] [http://a/b/c/g/]
+abs [g/./h] [http://a/b/c/g/h]
+abs [g/../h] [http://a/b/c/h]
+abs [g;x=1/./y] [http://a/b/c/g;x=1/y]
+abs [g;x=1/../y] [http://a/b/c/y]
+abs [g?y/./x] [http://a/b/c/g?y/./x]
+abs [g?y/../x] [http://a/b/c/g?y/../x]
+abs [g#s/./x] [http://a/b/c/g#s/./x]
+abs [g#s/../x] [http://a/b/c/g#s/../x]
+abs [http:g] [http:g]
+abs-dots [http://a/g] [http://a/../g]
+abs-rs [http://a/b/c/g] [ftp:g]
+abs2 [http://h/x] [http://h/x] [http://h/p?q#f] [http://H/a%20b/x%20y] [ftp://f/a/x] [foo://h/a/y] [/a/y]
+abs3 Missing base argument
+abs4 [http://h/a/x?y] [444]
+rel [http://a/b/c/d] [http://a/b/c/e] [d]
+rel [http://a/b/c/d] [http://a/b/x/y] [../c/d]
+rel [http://a/b/c/d] [http://a/] [b/c/d]
+rel [http://a/b/c] [http://a/b/c] [c]
+rel [http://a/b/c#f] [http://a/b/c] [#f]
+rel [http://a/b/c?q#f] [http://a/b/c] [c?q#f]
+rel [http://a/b/] [http://a/b/c] [./]
+rel [http://a/x] [http://b/x] [http://a/x]
+rel [https://a/x] [http://a/x] [https://a/x]
+rel [http://A:80/x/y] [http://a/x/z] [y]
+rel [http://a/] [http://a/b/c/d] [../../]
+rel [http://a] [http://a/b] [./]
+rel [/a/b] [http://a/] [/a/b]
+rel [http://a/b/c/d/e] [http://a/b/q] [c/d/e]
+rel [http://a/a:b] [http://a/c] [./a:b]
+rel2 Missing base argument
+ftp [/pub/x?y] [anonymous] [anonymous@] [bob] [s:e]
+up undef undef [ssh://al%3Aice@h/] undef [ssh://al%3Aice:p%40ss@h/] [al:ice] [p@ss] [p@ss] [ssh://al%3Aice@h/] [al:ice] [ssh://h/]
+misc [1] [0] [0] [http://x/] [http://obj/] [443]
+sch http [80] 0 1 http://host/ http://host/
+sch https [443] 1 1 https://host/ https://host/
+sch ftp [21] 0 1 ftp://host ftp://host
+sch gopher [70] 0 1 gopher://host gopher://host
+sch ldap [389] 0 1 ldap://host ldap://host
+sch ldaps [636] 1 1 ldaps://host ldaps://host
+sch nntp [119] 0 1 nntp://host nntp://host
+sch news [119] 0 1 news://host news://host
+sch snews [563] 1 1 snews://host snews://host
+sch nntps [563] 1 1 nntps://host nntps://host
+sch pop [110] 0 1 pop://host pop://host
+sch rlogin [513] 0 1 rlogin://host rlogin://host
+sch rsync [873] 0 1 rsync://host rsync://host
+sch rtsp [554] 0 1 rtsp://host/ rtsp://host/
+sch rtspu [554] 0 1 rtspu://host/ rtspu://host/
+sch sftp [22] 1 1 sftp://host sftp://host
+sch ssh [22] 1 1 ssh://host ssh://host
+sch telnet [23] 0 1 telnet://host telnet://host
+sch tn3270 [23] 0 1 tn3270://host tn3270://host
+sch mms [1755] 0 1 mms://host/ mms://host/
+sch icap [1344] 0 1 icap://host/ icap://host/
+sch icaps [1344] 1 1 icaps://host/ icaps://host/
+--- stderr ---

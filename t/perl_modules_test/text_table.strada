@@ -1,0 +1,208 @@
+use Text::Table;
+
+func out(str $label, str $text) void {
+    say("--- " . $label);
+    foreach my $l (split(/\n/, $text)) {
+        say("|" . $l . "|");
+    }
+}
+
+func main() int {
+    # plain columns, numbers aligned at the decimal point
+    my $tb = Text::Table->new("Planet", "Radius\nkm", "Density\ng/cm^3");
+    $tb->load(["Mercury", 2360, 3.7], ["Venus", 6110, 5.1], ["Earth", 6378, 5.52], ["Jupiter", 71030, 1.3]);
+    my $s = $tb->table();
+    out("t1 table", $s);
+    $s = $tb->title();
+    out("t1 title", $s);
+    $s = $tb->body();
+    out("t1 body", $s);
+    $s = $tb->rule("-");
+    out("t1 rule -", $s);
+    $s = $tb->rule("-", "+");
+    out("t1 rule -+", $s);
+    $s = $tb->rule();
+    out("t1 rule", $s);
+    say("t1 n_cols " . $tb->n_cols() . " title_height " . $tb->title_height() . " body_height " . $tb->body_height()
+        . " table_height " . $tb->table_height() . " height " . $tb->height() . " width " . $tb->width());
+    $s = $tb->stringify();
+    out("t1 stringify", $s);
+    $s = $tb->table(1);
+    out("t1 table(1)", $s);
+    $s = $tb->table(2, 2);
+    out("t1 table(2,2)", $s);
+    $s = $tb->body(-1);
+    out("t1 body(-1)", $s);
+    $s = $tb->body(1, 10);
+    out("t1 body(1,10)", $s);
+    $s = $tb->body(9);
+    out("t1 body(9)", $s);
+    $s = $tb->title(1);
+    out("t1 title(1)", $s);
+    my @lines = $tb->body();
+    say("t1 body lines " . scalar(@lines));
+    @lines = $tb->table();
+    say("t1 table lines " . scalar(@lines));
+    @lines = $tb->title();
+    say("t1 title lines " . scalar(@lines));
+    foreach my $i (0, 1, 2, 3, -1) {
+        my @cr = $tb->colrange($i);
+        say("t1 colrange " . $i . ": " . join(",", @cr));
+    }
+
+    # separators
+    my $t2 = Text::Table->new(\"| ", "Name", \" | ", "Count", \" |");
+    $t2->add("apple", 3);
+    $t2->add("kiwi", 12345);
+    $t2->add("fig", 1.5);
+    $s = $t2->table();
+    out("t2 table", $s);
+    $s = $t2->rule("-", "+");
+    out("t2 rule", $s);
+    $s = $t2->rule("=");
+    out("t2 rule =", $s);
+    $s = $t2->body_rule("-", "+");
+    out("t2 body_rule", $s);
+    say("t2 width " . $t2->width());
+    foreach my $i (0, 1, 2) {
+        my @cr = $t2->colrange($i);
+        say("t2 colrange " . $i . ": " . join(",", @cr));
+    }
+
+    # a separator with different title and body text
+    my $t3 = Text::Table->new("a", \"#\n|", "b", \"##\n|", "c");
+    $t3->load([1, 2, 3], ["x", "yy", "zzz"]);
+    $s = $t3->table();
+    out("t3 table", $s);
+    $s = $t3->rule("-", "+");
+    out("t3 rule", $s);
+    $s = $t3->body_rule("-", "+");
+    out("t3 body_rule", $s);
+
+    # alignment given in the title
+    my $t4 = Text::Table->new("Left\n&left", "Right\n&right", "Center\n&center", "Num\n&num", "Auto");
+    $t4->load(["a", "b", "c", "1.5", "x"], ["aaaa", "bbbb", "cccc", "22.25", "7"], ["aa", "bb", "cc", "333", "8.25"], ["", "", "", "n/a", "word"]);
+    $s = $t4->table();
+    out("t4 table", $s);
+
+    # column specifications as hashes
+    my $t5 = Text::Table->new(
+        { title => "Item", align => "left" },
+        { title => "Price", align => "num", align_title => "right" },
+        { title => "A long title\nx", align => "right", align_title => "center", align_title_lines => "right" },
+        { title => "S", sample => "sample text" });
+    $t5->add("pen", "1.20", "a", "q");
+    $t5->add("notebook", "12.5", "bbb", "r");
+    $s = $t5->table();
+    out("t5 table", $s);
+    say("t5 width " . $t5->width());
+
+    # num(,) and point
+    my $t6 = Text::Table->new({ title => "comma", align => "num(,)" }, { title => "point", align => "point" });
+    $t6->load(["1,5", "1.5"], ["22,25", "22.25"], ["333", "333"], ["x", "x"]);
+    $s = $t6->table();
+    out("t6 table", $s);
+
+    # a pattern as alignment
+    my $t7 = Text::Table->new({ title => "eq", align => qr/=/ });
+    $t7->load(["a=1"], ["long=22"], ["none"], ["=x"]);
+    $s = $t7->table();
+    out("t7 table", $s);
+
+    # cells with several lines, missing cells, undef
+    my $t8 = Text::Table->new("k", "v");
+    $t8->add("one\ntwo", "1");
+    $t8->add("three");
+    $t8->add(undef, "4");
+    $t8->add("five", "5\n6\n7");
+    $s = $t8->table();
+    out("t8 table", $s);
+    say("t8 body_height " . $t8->body_height());
+
+    # no titles
+    my $t9 = Text::Table->new();
+    say("t9 n_cols " . $t9->n_cols() . " height " . $t9->height() . " width " . $t9->width());
+    $s = $t9->table();
+    out("t9 empty", $s);
+    $s = $t9->rule("-");
+    out("t9 empty rule", $s);
+    $t9->add("a", "bb", "ccc");
+    $t9->add(1, 22, 333);
+    $s = $t9->table();
+    out("t9 table", $s);
+    say("t9 n_cols " . $t9->n_cols() . " title_height " . $t9->title_height() . " height " . $t9->height() . " width " . $t9->width());
+
+    # load from strings, clear
+    my $t10 = Text::Table->new("x", "y", "z");
+    $t10->load("1 2 3", "  10   20 30 ", "a b");
+    $s = $t10->table();
+    out("t10 table", $s);
+    $t10->clear();
+    say("t10 cleared body_height " . $t10->body_height() . " width " . $t10->width());
+    $s = $t10->table();
+    out("t10 cleared", $s);
+    $t10->add("p", "q", "r");
+    $s = $t10->table();
+    out("t10 again", $s);
+
+    # title only
+    my $t11 = Text::Table->new("alpha", "beta");
+    $s = $t11->table();
+    out("t11 title only", $s);
+    $s = $t11->rule("=");
+    out("t11 rule", $s);
+    say("t11 width " . $t11->width());
+
+    # select
+    my $t12 = $tb->select(2, 0);
+    $s = $t12->table();
+    out("t12 select(2,0)", $s);
+    my $t13 = $tb->select(0, \" : ", 1);
+    $s = $t13->table();
+    out("t13 select with separator", $s);
+    my $t14 = Text::Table->new("a", "b", "c");
+    $t14->load([1, "", 3], [4, "", 6]);
+    my $t15 = $t14->select(0, [1, \"/"], 2);
+    $s = $t15->table();
+    out("t15 empty group dropped", $s);
+    my $t16 = $t14->select(0, [\"<", 2, \">"]);
+    $s = $t16->table();
+    out("t16 group kept", $s);
+
+    # rules made by functions
+    my $cb1 = func ($i, $len) { my $u = "<" . $i . ">"; return $u x $len; };
+    my $cb2 = func ($i, $len) { return "+"; };
+    $s = $t2->rule($cb1, $cb2);
+    out("t2 callback rule", $s);
+
+    # negative numbers, colours do not count
+    my $t17 = Text::Table->new("n");
+    $t17->load(["-1.5"], ["10"], ["-200.25"], ["\e[31m5.5\e[0m"]);
+    $s = $t17->table();
+    $s =~ s/\e/ESC/g;
+    out("t17 table", $s);
+
+    # add returns the table; chained
+    my $t18 = Text::Table->new("c1", "c2")->add("a", "b")->add("c", "d");
+    $s = $t18->body();
+    out("t18 chained", $s);
+
+    # a percent sign in a separator
+    my $t19 = Text::Table->new("a", \" % ", "b", \" %s ", "c");
+    $t19->add(1, 2, 3);
+    $s = $t19->table();
+    out("t19 percent", $s);
+    $s = $t19->rule("-", "+");
+    out("t19 rule", $s);
+
+    # warnings
+    say("w1 " . Text::Table->warnings("off"));
+    my $t20 = Text::Table->new({ title => "x", align => "bogus", align_title => "nowhere" });
+    $t20->add("v");
+    $s = $t20->table();
+    out("t20 invalid align quietly", $s);
+    say("w2 " . Text::Table->warnings());
+    say("w3 " . Text::Table->warnings("fatal"));
+    say("w4 " . Text::Table->warnings("off"));
+    return 0;
+}

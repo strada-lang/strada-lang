@@ -1,0 +1,1250 @@
+package Archive::Tar;
+version "1.0.0";
+
+# Archive::Tar - read, change and write tar archives in memory, in the
+# style of Perl's Archive::Tar (a port of its version 2.40).
+#
+#   use Archive::Tar;
+#
+#   my $tar = Archive::Tar->new();
+#   $tar->read("origin.tar.gz");                 # gzip is recognized
+#   $tar->add_files("file/foo.pl", "docs/README");
+#   $tar->add_data("file/baz.txt", "This is the contents now",
+#                  { mode => 0644, mtime => 1700000000 });
+#   $tar->rename("oldname", "new/file/name");
+#   my array @names = $tar->list_files();
+#   say($tar->get_content("file/baz.txt"));
+#   $tar->extract_file("file/baz.txt", "/tmp/baz.txt");
+#   $tar->write("files.tar");                    # plain tar
+#   $tar->write("files.tgz", 1);                 # gzip compressed
+#
+# Archive::Tar
+#   new([FILE [, GZIP]])        an empty archive, or one read from FILE
+#                               (undef when nothing could be read)
+#   read(FILE)                  replace the contents with FILE's; returns
+#                               the entries (their count as a scalar)
+#   write([FILE [, GZIP [, PREFIX]]])   write the archive; true GZIP
+#                               compresses; without FILE (or with "")
+#                               the archive is returned as a string
+#   add_files(NAMES...)         add files, directories and symbolic links
+#                               from disk; returns the new entries
+#   add_data(NAME, DATA [, { mode, uid, gid, mtime, uname, gname, type,
+#                            linkname, ... }])   returns the new entry
+#   list_files([\@PROPERTIES])  names; or a hash reference per entry
+#                               with the properties asked for
+#   contains_file(NAME)   get_content(NAME)   replace_content(NAME, DATA)
+#   get_files([NAMES...])       the entries (Archive::Tar::File objects)
+#   rename(NAME, NEW)   chmod(NAME, MODE)   chown(NAME, USER [, GROUP])
+#   remove(NAMES...)            returns the entries that are left
+#   clear()
+#   extract([NAMES...])         write entries below the current
+#                               directory (setcwd(DIR) names another);
+#                               returns the entries extracted
+#   extract_file(NAME [, TO])   write one entry, optionally elsewhere
+#   error()                     the last error message
+#   Archive::Tar->create_archive(FILE, GZIP, NAMES...)
+#   Archive::Tar->list_archive(FILE)   Archive::Tar->extract_archive(FILE)
+#
+# Archive::Tar::File (an entry)
+#   name prefix full_path mode uid gid size mtime type linkname uname
+#   gname devmajor devminor chksum magic version   (name(VALUE) sets)
+#   is_file is_dir is_symlink is_hardlink is_fifo is_chardev is_blockdev
+#   is_socket is_longlink is_label is_unknown
+#   get_content has_content replace_content(DATA) rename(NEW)
+#   chmod(MODE) chown(USER [, GROUP]) validate clone extract([TO])
+#
+# Settings, Perl's package variables: $Archive::Tar::WARN (1: print each
+# error to STDERR), $CHMOD (1), $CHOWN (1), $SAME_PERMISSIONS (1 for
+# root), $INSECURE_EXTRACT_MODE (0: refuse absolute paths, "..", and
+# symbolic links that leave the directory), $DO_NOT_USE_PREFIX (0),
+# $ZERO_PAD_NUMBERS (0), $FOLLOW_SYMLINK (0).
+#
+# Format: ustar headers with the prefix field for directories; a name
+# part over 100 bytes or a directory over 155 is written as a GNU
+# "LongLink" entry, and those are understood on reading, so archives
+# made by GNU tar are read. An archive written here is byte for byte
+# what Perl's module writes for the same entries (LongLink entries
+# aside, whose header carries the current time and user).
+#
+# Differences from Perl's Archive::Tar:
+# - gzip only (through lib/compress.strada, which needs zlib); no bzip2
+#   or xz, and a file is read into memory whole. read() and new() take
+#   a file name only (no filehandle, no options hash: limit, filter,
+#   md5, extract), and there is no iter().
+# - Errors are printed as "MESSAGE\n" on STDERR when $WARN is set (Perl
+#   uses carp, which adds " at FILE line N."). error(1) is the same as
+#   error().
+# - A GNU long link name entry (type K) sets the next entry's linkname;
+#   Perl lists it as a file called "././@LongLink".
+# - remove() keeps the remaining entries in their order (Perl returns
+#   them in hash order).
+# - Extraction makes files, directories, symbolic links and hard links;
+#   fifos and device nodes are an error.
+# - No $MAX_FILE_SIZE, $RESOLVE_SYMLINK, $DEBUG, $HAS_PERLIO; no
+#   has_zlib_support and friends; no constants (FILE, DIR, COMPRESS_GZIP:
+#   write 0, 5, 1).
+# - Entry names are byte strings.
+# - A list-returning method that fails (read, extract, list_archive)
+#   returns the empty list; stored in a scalar that is 0 here, where
+#   Perl gives undef.
+
+use compress;
+
+our int $WARN = 1;
+our int $CHMOD = 1;
+our int $CHOWN = 1;
+our int $SAME_PERMISSIONS = -1;
+our int $INSECURE_EXTRACT_MODE = 0;
+our int $DO_NOT_USE_PREFIX = 0;
+our int $ZERO_PAD_NUMBERS = 0;
+our int $FOLLOW_SYMLINK = 0;
+our str $error = "";
+
+# ---- path helpers (File::Spec::Unix) ------------------------------------
+
+func canonpath(str $p) str {
+    my str $path = $p;
+    $path =~ s/\/{2,}/\//g;
+    $path =~ s/(?:\/\.)+(?:\/|\z)/\//g;
+    if ($path ne "./") {
+        $path =~ s/^(?:\.\/)+//s;
+    }
+    $path =~ s/^\/(?:\.\.\/)*\.\.\z/\//;
+    $path =~ s/^\/(?:\.\.\/)+/\//;
+    if ($path ne "/") {
+        $path =~ s/\/\z//;
+    }
+    return $path;
+}
+
+func catdir(scalar ...@parts) str {
+    return canonpath(join("/", @parts, ""));
+}
+
+func catfile(scalar ...@parts) str {
+    my str $file = canonpath("" . pop(@parts));
+    if (scalar(@parts) == 0) {
+        return $file;
+    }
+    my str $dir = catdir(@parts);
+    if (substr($dir, length($dir) - 1, 1) ne "/") {
+        $dir .= "/";
+    }
+    return $dir . $file;
+}
+
+# (directory part, file part)
+func splitpath(str $path, int $nofile) array {
+    if ($nofile) {
+        return ($path, "");
+    }
+    my str $d = "";
+    my str $f = "";
+    if ($path =~ /^((?:.*\/(?:\.\.?\z)?)?)([^\/]*)/s) {
+        $d = $1;
+        $f = $2;
+    }
+    return ($d, $f);
+}
+
+private func mkpath(str $dir) int {
+    if (-d $dir) {
+        return 1;
+    }
+    my array @parts = split(/\//, $dir, -1);
+    my str $cur = "";
+    my int $i = 0;
+    foreach my str $p (@parts) {
+        if ($i == 0) {
+            $cur = $p;
+        } else {
+            $cur = $cur . "/" . $p;
+        }
+        $i = $i + 1;
+        if ($cur eq "" || -d $cur) {
+            next;
+        }
+        if (core::mkdir($cur, 0777) != 0 && !(-d $cur)) {
+            return 0;
+        }
+    }
+    return (-d $dir) ? 1 : 0;
+}
+
+# the empty list
+func nothing() array {
+    my array @none = ();
+    return @none;
+}
+
+# ---- errors -------------------------------------------------------------
+
+func _error(scalar $self, str $msg) scalar {
+    $error = $msg;
+    if (ref($self) ne "") {
+        $self->{"_error"} = $msg;
+    }
+    if ($WARN) {
+        print(STDERR, $msg . "\n");
+    }
+    return undef;
+}
+
+func error(scalar $self, scalar ...@long) str {
+    if (ref($self) ne "") {
+        return $self->{"_error"};
+    }
+    return $error;
+}
+
+# ---- construction and reading -------------------------------------------
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %self = ();
+    my array @data = ();
+    $self{"_data"} = \@data;
+    $self{"_file"} = "Unknown";
+    $self{"_error"} = "";
+    my hash %lc = ();
+    $self{"_link_cache"} = \%lc;
+    my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    if (scalar(@args) > 0) {
+        my scalar $n = $obj->read(@args);
+        if (!$n) {
+            $obj->_error("No data could be read from file");
+            return undef;
+        }
+    }
+    return $obj;
+}
+
+func read(scalar $self, scalar $file = undef, scalar $gzip = 0, scalar $opts = undef) array {
+    if (!defined($file)) {
+        $self->_error("No file to read from!");
+        return Archive::Tar::nothing();
+    }
+    $self->{"_file"} = $file;
+    if (!(-e $file) || -d $file) {
+        my int $en = (-d $file) ? 21 : 2;
+        $self->_error("Could not open '" . $file . "' for reading: " . core::strerror($en));
+        return Archive::Tar::nothing();
+    }
+    my scalar $raw = core::slurp("" . $file);
+    if (!defined($raw)) {
+        $self->_error("Could not open '" . $file . "' for reading: " . core::strerror(core::errno()));
+        return Archive::Tar::nothing();
+    }
+    my str $bytes = $raw;
+    if (core::byte_length($bytes) >= 2 && core::get_byte($bytes, 0) == 0x1f
+        && (core::get_byte($bytes, 1) == 0x8b || core::get_byte($bytes, 1) == 0x9d)) {
+        $bytes = compress::gunzip($bytes);
+    }
+    my scalar $list = $self->_read_tar($bytes);
+    if (!defined($list)) {
+        return Archive::Tar::nothing();
+    }
+    $self->{"_data"} = $list;
+    return @{$list};
+}
+
+func _read_tar(scalar $self, str $bytes) scalar {
+    my array @tarfile = ();
+    my int $total = core::byte_length($bytes);
+    my int $pos = 0;
+    my int $read = 0;
+    my scalar $real_name = undef;
+    my scalar $real_link = undef;
+    my str $tar_end = core::byte(0) x 512;
+    my str $nulls = core::byte(0) x 12;
+    while ($pos < $total) {
+        my int $offset = $pos + ($total - $pos < 512 ? $total - $pos : 512);
+        my str $chunk = core::byte_substr($bytes, $pos, 512);
+        $pos = $pos + 512;
+        $read = $read + 1;
+        if ($read == 1) {
+            if (core::get_byte($chunk, 0) == 0x1f
+                && (core::get_byte($chunk, 1) == 0x8b || core::get_byte($chunk, 1) == 0x9d)) {
+                $self->_error("Cannot read compressed format in tar-mode");
+                return undef;
+            }
+            if (core::byte_length($chunk) != 512) {
+                $self->_error("Cannot read enough bytes from the tarfile");
+                return undef;
+            }
+        }
+        if (core::byte_length($chunk) != 512) {
+            last;
+        }
+        if ($chunk eq $tar_end) {
+            next;
+        }
+        if (core::byte_substr($chunk, 500, 12) ne $nulls) {
+            $self->_error("Invalid header block at offset " . $offset);
+            next;
+        }
+        my scalar $entry = Archive::Tar::File::_new_from_chunk($chunk, $real_name);
+        if (!defined($entry)) {
+            $self->_error("Couldn't read chunk at offset " . $offset);
+            next;
+        }
+        if ($entry->is_label()) {
+            next;
+        }
+        my int $longlink = $entry->is_longlink();
+        my int $longtarget = ($entry->{"type"} eq "K") ? 1 : 0;
+        my int $skip = 0;
+        if ($entry->{"type"} ne "" && ($entry->is_file() || $longlink)) {
+            if ($entry->is_file() && !$entry->validate()) {
+                my str $name = $entry->{"name"};
+                if (length($name) > 100) {
+                    $name = substr($name, 0, 100);
+                }
+                $name =~ s/\n/ /g;
+                $self->_error($name . ": checksum error");
+                next;
+            }
+            my int $size = $entry->{"size"};
+            my int $block = int($size / 512) * 512;
+            if ($size % 512 != 0) {
+                $block = $block + 512;
+            }
+            if ($pos + $block > $total) {
+                $self->_error("Read error on tarfile (missing data) '" . $entry->full_path()
+                    . "' at offset " . $offset);
+                $pos = $total;
+                next;
+            }
+            if ($entry->{"name"} eq "pax_global_header" || $entry->{"type"} eq "x" || $entry->{"type"} eq "g") {
+                $skip = 1;
+            } else {
+                $entry->{"data"} = core::byte_substr($bytes, $pos, $size);
+            }
+            $pos = $pos + $block;
+            if ($longlink || $longtarget) {
+                my str $d = $entry->{"data"};
+                $d =~ s/\0//g;
+                $entry->{"data"} = $d;
+                $entry->{"size"} = core::byte_length($d);
+            }
+        }
+        if ($longlink) {
+            $real_name = $entry->{"data"};
+            next;
+        }
+        if ($longtarget) {
+            $real_link = $entry->{"data"};
+            next;
+        }
+        if (defined($real_name)) {
+            $entry->{"name"} = $real_name;
+            $entry->{"prefix"} = "";
+            $real_name = undef;
+        }
+        if (defined($real_link)) {
+            $entry->{"linkname"} = $real_link;
+            $real_link = undef;
+        }
+        if ($skip) {
+            next;
+        }
+        if ($entry->{"name"} eq "") {
+            last;
+        }
+        push(@tarfile, $entry);
+    }
+    return \@tarfile;
+}
+
+# ---- looking at the contents --------------------------------------------
+
+func _find_entry(scalar $self, scalar $file = undef) scalar {
+    if (!defined($file)) {
+        $self->_error("No file specified");
+        return undef;
+    }
+    if (ref($file) eq "Archive::Tar::File") {
+        return $file;
+    }
+    foreach my $entry (@{$self->{"_data"}}) {
+        if ($entry->full_path() eq $file) {
+            return $entry;
+        }
+    }
+    $self->_error("No such file in archive: '" . $file . "'");
+    return undef;
+}
+
+func contains_file(scalar $self, scalar $full = undef) scalar {
+    if (!defined($full)) {
+        return undef;
+    }
+    local $WARN = 0;
+    if (defined($self->_find_entry($full))) {
+        return 1;
+    }
+    return undef;
+}
+
+func list_files(scalar $self, scalar $aref = undef) array {
+    my array @out = ();
+    my array @props = ();
+    if (defined($aref)) {
+        @props = @{$aref};
+    }
+    if (scalar(@props) == 0 || (scalar(@props) == 1 && $props[0] eq "name")) {
+        foreach my $e (@{$self->{"_data"}}) {
+            push(@out, $e->full_path());
+        }
+        return @out;
+    }
+    foreach my $e (@{$self->{"_data"}}) {
+        my hash %h = ();
+        foreach my str $p (@props) {
+            $h{$p} = $e->$p();
+        }
+        push(@out, \%h);
+    }
+    return @out;
+}
+
+func get_files(scalar $self, scalar ...@names) array {
+    if (scalar(@names) == 0) {
+        return @{$self->{"_data"}};
+    }
+    my array @list = ();
+    foreach my $n (@names) {
+        my scalar $e = $self->_find_entry($n);
+        if (defined($e)) {
+            push(@list, $e);
+        }
+    }
+    return @list;
+}
+
+func get_content(scalar $self, scalar $file = undef) scalar {
+    my scalar $e = $self->_find_entry($file);
+    if (!defined($e)) {
+        return undef;
+    }
+    return $e->{"data"};
+}
+
+func replace_content(scalar $self, scalar $file = undef, scalar $data = undef) scalar {
+    my scalar $e = $self->_find_entry($file);
+    if (!defined($e)) {
+        return undef;
+    }
+    return $e->replace_content($data);
+}
+
+func rename(scalar $self, scalar $file = undef, scalar $new = undef) scalar {
+    if (!defined($file) || !defined($new)) {
+        return undef;
+    }
+    my scalar $e = $self->_find_entry($file);
+    if (!defined($e)) {
+        return undef;
+    }
+    return $e->rename($new);
+}
+
+func chmod(scalar $self, scalar $file = undef, scalar $mode = undef) scalar {
+    if (!defined($file) || !defined($mode) || ("" . $mode) !~ /^[0-7]{1,4}$/) {
+        return undef;
+    }
+    my scalar $e = $self->_find_entry($file);
+    if (!defined($e)) {
+        return undef;
+    }
+    return $e->chmod("" . $mode);
+}
+
+func chown(scalar $self, scalar $file = undef, scalar $uname = undef, scalar $gname = undef) scalar {
+    if (!defined($file) || !defined($uname)) {
+        return undef;
+    }
+    my scalar $e = $self->_find_entry($file);
+    if (!defined($e)) {
+        return undef;
+    }
+    return $e->chown($uname, $gname);
+}
+
+func remove(scalar $self, scalar ...@names) array {
+    my hash %gone = ();
+    foreach my $n (@names) {
+        $gone{"" . $n} = 1;
+    }
+    my array @keep = ();
+    foreach my $e (@{$self->{"_data"}}) {
+        if (!exists($gone{$e->full_path()})) {
+            push(@keep, $e);
+        }
+    }
+    $self->{"_data"} = \@keep;
+    return @keep;
+}
+
+func clear(scalar $self) int {
+    my array @none = ();
+    $self->{"_data"} = \@none;
+    $self->{"_file"} = "";
+    return 1;
+}
+
+# ---- adding -------------------------------------------------------------
+
+func add_files(scalar $self, scalar ...@files) array {
+    my array @rv = ();
+    foreach my $file (@files) {
+        if (ref($file) eq "Archive::Tar::File") {
+            push(@rv, $file->clone());
+            next;
+        }
+        if (!(-e $file) && !core::is_symlink("" . $file)) {
+            $self->_error("No such file: '" . $file . "'");
+            next;
+        }
+        my scalar $obj = Archive::Tar::File::_new_from_file("" . $file);
+        if (!defined($obj)) {
+            $self->_error("Unable to add file: '" . $file . "'");
+            next;
+        }
+        push(@rv, $obj);
+    }
+    push(@{$self->{"_data"}}, @rv);
+    return @rv;
+}
+
+func add_data(scalar $self, scalar $file = undef, scalar $data = undef, scalar $opt = undef) scalar {
+    my scalar $obj = Archive::Tar::File::_new_from_data($file, $data, $opt);
+    if (!defined($obj)) {
+        $self->_error("Unable to add file: '" . ($file // "") . "'");
+        return undef;
+    }
+    push(@{$self->{"_data"}}, $obj);
+    return $obj;
+}
+
+# ---- writing ------------------------------------------------------------
+
+private func field(scalar $v, int $n) str {
+    my str $s = "" . $v;
+    my int $len = core::byte_length($s);
+    if ($len >= $n) {
+        return core::byte_substr($s, 0, $n);
+    }
+    return $s . (core::byte(0) x ($n - $len));
+}
+
+func _format_tar_entry(scalar $self, scalar $entry) str {
+    my str $prefix = $entry->{"prefix"} // "";
+    if (core::byte_length($prefix) >= 155) {
+        $prefix = core::byte_substr($prefix, core::byte_length($prefix) - 155, 155);
+    }
+    my str $f2 = $ZERO_PAD_NUMBERS ? "%011o" : "%11o";
+    my str $ver = "" . ($entry->{"version"} // "");
+    if ($ver eq "" || $ver eq "0") {
+        $ver = "00";
+    }
+    my str $tar = field($entry->{"name"}, 100)
+        . field(sprintf("%06o", $entry->{"mode"}), 8)
+        . field(sprintf("%06o", $entry->{"uid"}), 8)
+        . field(sprintf("%06o", $entry->{"gid"}), 8)
+        . field(sprintf($f2, $entry->{"size"}), 12)
+        . field(sprintf($f2, $entry->{"mtime"}), 12)
+        . "        "
+        . field($entry->{"type"}, 1)
+        . field($entry->{"linkname"}, 100)
+        . field($entry->{"magic"}, 6)
+        . field($ver, 2)
+        . field($entry->{"uname"}, 32)
+        . field($entry->{"gname"}, 32)
+        . field(sprintf("%06o", $entry->{"devmajor"}), 8)
+        . field(sprintf("%06o", $entry->{"devminor"}), 8)
+        . field($prefix, 155)
+        . (core::byte(0) x 12);
+    my int $sum = 0;
+    my int $i = 0;
+    while ($i < 512) {
+        $sum = $sum + core::get_byte($tar, $i);
+        $i = $i + 1;
+    }
+    $sum = $sum & 0xffff;
+    return core::byte_substr($tar, 0, 148) . sprintf("%6o", $sum) . core::byte(0)
+        . core::byte_substr($tar, 155, 357);
+}
+
+func write(scalar $self, scalar $file = undef, scalar $gzip = 0, scalar $ext_prefix = undef) scalar {
+    my str $fname = defined($file) ? "" . $file : "";
+    my str $ext = defined($ext_prefix) ? "" . $ext_prefix : "";
+    my scalar $sb = sb::new();
+    foreach my $entry (@{$self->{"_data"}}) {
+        my array @write_me = ();
+        my scalar $clone = $entry->clone();
+        if ($DO_NOT_USE_PREFIX) {
+            $clone->{"name"} = length($ext) > 0 ? catdir($ext, $clone->full_path()) : $clone->full_path();
+            $clone->{"prefix"} = "";
+        } else {
+            my ($prefix, $name) = $clone->_prefix_and_file($clone->full_path());
+            if (length($ext) > 0) {
+                $prefix = catdir($ext, $prefix);
+            }
+            $clone->{"prefix"} = $prefix;
+            $clone->{"name"} = $name;
+        }
+        if (core::byte_length($clone->{"name"}) > 100 || core::byte_length($clone->{"prefix"}) > 155) {
+            my scalar $ll = Archive::Tar::File::_new_from_data('././@LongLink', $clone->full_path(), { "type" => "L" });
+            push(@write_me, $ll);
+        }
+        push(@write_me, $clone);
+        foreach my $c (@write_me) {
+            my int $link_ok = ($c->is_symlink() && $FOLLOW_SYMLINK) ? 1 : 0;
+            my int $data_ok = (!$c->is_symlink() && $c->has_content()) ? 1 : 0;
+            if ($link_ok) {
+                $c->_downgrade_to_plainfile();
+            }
+            sb::append($sb, $self->_format_tar_entry($c));
+            if ($link_ok || $data_ok) {
+                sb::append($sb, $c->{"data"});
+                my int $size = $c->{"size"};
+                if ($size % 512 != 0) {
+                    sb::append($sb, core::byte(0) x (512 - $size % 512));
+                }
+            }
+        }
+    }
+    sb::append($sb, core::byte(0) x 1024);
+    my str $out = sb::to_string($sb);
+    if ($fname eq "") {
+        return $out;
+    }
+    if ($gzip) {
+        $out = compress::gzip($out);
+    }
+    my scalar $fh = core::open($fname, "w");
+    if (!defined($fh)) {
+        $self->_error("Could not create filehandle for '" . $fname . "': " . core::strerror(core::errno()));
+        return undef;
+    }
+    print($fh, $out);
+    core::close($fh);
+    return 1;
+}
+
+# ---- extracting ---------------------------------------------------------
+
+func setcwd(scalar $self, scalar $cwd) scalar {
+    $self->{"cwd"} = $cwd;
+    return $cwd;
+}
+
+func extract(scalar $self, scalar ...@args) array {
+    my array @files = ();
+    if (scalar(@args) > 0) {
+        foreach my $file (@args) {
+            if (ref($file) eq "Archive::Tar::File") {
+                push(@files, $file);
+                next;
+            }
+            my scalar $found = undef;
+            foreach my $e (@{$self->{"_data"}}) {
+                if ($e->full_path() eq $file) {
+                    $found = $e;
+                }
+            }
+            if (!defined($found)) {
+                $self->_error("Could not find '" . $file . "' in archive");
+                return Archive::Tar::nothing();
+            }
+            push(@files, $found);
+        }
+    } else {
+        @files = @{$self->{"_data"}};
+    }
+    if (scalar(@files) == 0) {
+        $self->_error("No files found for " . $self->{"_file"});
+        return Archive::Tar::nothing();
+    }
+    foreach my $entry (@files) {
+        if (!$self->_extract_file($entry)) {
+            $self->_error("Could not extract '" . $entry->full_path() . "'");
+            return Archive::Tar::nothing();
+        }
+    }
+    return @files;
+}
+
+func extract_file(scalar $self, scalar $file = undef, scalar $alt = undef) scalar {
+    if (!defined($file)) {
+        return undef;
+    }
+    my scalar $entry = $self->_find_entry($file);
+    if (!defined($entry)) {
+        $self->_error("Could not find an entry for '" . $file . "'");
+        return undef;
+    }
+    return $self->_extract_file($entry, $alt);
+}
+
+func _extract_file(scalar $self, scalar $entry, scalar $alt = undef) scalar {
+    my str $name = defined($alt) ? "" . $alt : $entry->full_path();
+    my ($dirs, $file) = splitpath($name, $entry->is_dir());
+    my str $dir = "";
+    if ($dirs =~ /^\//) {
+        if (!defined($alt) && !$INSECURE_EXTRACT_MODE) {
+            $self->_error("Entry '" . $entry->full_path() . "' is an absolute path. "
+                . "Not extracting absolute paths under SECURE EXTRACT MODE");
+            return undef;
+        }
+        $dir = $dirs;
+    } else {
+        my str $cwd = (ref($self) ne "" && defined($self->{"cwd"})) ? "" . $self->{"cwd"} : core::getcwd();
+        my array @dirs = split(/\//, $dirs, -1);
+        if (!defined($alt) && !$INSECURE_EXTRACT_MODE) {
+            foreach my str $d (@dirs) {
+                if ($d eq "..") {
+                    $self->_error("Entry '" . $entry->full_path() . "' is attempting to leave "
+                        . "the current working directory. Not extracting under SECURE EXTRACT MODE");
+                    return undef;
+                }
+            }
+            my str $full_path = $cwd;
+            foreach my str $d (@dirs) {
+                $full_path = catdir($full_path, $d);
+                if (ref($self) ne "" && exists($self->{"_link_cache"}->{$full_path})) {
+                    next;
+                }
+                if (core::is_symlink($full_path)) {
+                    my str $to = core::readlink($full_path);
+                    $self->_error("Entry '" . $entry->full_path() . "' is attempting to "
+                        . "extract to a symlinked directory (" . $full_path . " => " . $to . "). This is considered a security "
+                        . "vulnerability and not allowed under SECURE EXTRACT MODE");
+                    return undef;
+                }
+                if (ref($self) ne "") {
+                    $self->{"_link_cache"}->{$full_path} = 1;
+                }
+            }
+        }
+        $dir = catdir($cwd, @dirs);
+    }
+    if (-e $dir && !(-d $dir)) {
+        return undef;
+    }
+    if (!(-d $dir)) {
+        if (!mkpath($dir)) {
+            $self->_error("Could not create directory '" . $dir . "' for '" . $entry->full_path()
+                . "': " . core::strerror(core::errno()));
+            return undef;
+        }
+    }
+    if ($entry->is_dir()) {
+        return 1;
+    }
+    my str $full = catfile($dir, $file);
+    if ($entry->is_unknown()) {
+        $self->_error("Unknown file type for file '" . $full . "'");
+        return undef;
+    }
+    if (core::is_symlink($full) || -e $full) {
+        if (core::unlink($full) != 0 && (core::is_symlink($full) || -e $full)) {
+            $self->_error("Could not remove old file '" . $full . "': " . core::strerror(core::errno()));
+            return undef;
+        }
+    }
+    if ($entry->{"type"} ne "" && $entry->is_file()) {
+        my scalar $fh = core::open($full, "w");
+        if (!defined($fh)) {
+            $self->_error("Could not open file '" . $full . "': " . core::strerror(core::errno()));
+            return undef;
+        }
+        if ($entry->{"size"}) {
+            print($fh, $entry->{"data"});
+        }
+        core::close($fh);
+    } else {
+        if (!$self->_make_special_file($entry, $full)) {
+            return undef;
+        }
+    }
+    my int $is_link = core::is_symlink($full) ? 1 : 0;
+    if (!$is_link) {
+        if (core::utime($full, core::time(), $entry->{"mtime"}) != 0) {
+            $self->_error("Could not update timestamp");
+        }
+    }
+    if ($CHOWN && core::geteuid() == 0 && !$is_link) {
+        if (core::chown($full, $entry->{"uid"}, $entry->{"gid"}) != 0) {
+            $self->_error("Could not set uid/gid on '" . $full . "'");
+        }
+    }
+    if ($CHMOD && !$is_link) {
+        my int $mode = $entry->{"mode"};
+        my int $same = $SAME_PERMISSIONS;
+        if ($same < 0) {
+            $same = (core::geteuid() == 0) ? 1 : 0;
+        }
+        if (!$same) {
+            my int $um = core::umask(022);
+            core::umask($um);
+            $mode = $mode & ~(07000 | $um);
+        }
+        if (core::chmod($full, $mode) != 0) {
+            $self->_error("Could not chown '" . $full . "' to " . $entry->{"mode"});
+        }
+    }
+    return 1;
+}
+
+func _make_special_file(scalar $self, scalar $entry, str $file) scalar {
+    my str $linkname = "" . $entry->{"linkname"};
+    if ($entry->is_symlink() || $entry->is_hardlink()) {
+        my int $sym = $entry->is_symlink();
+        if (!$INSECURE_EXTRACT_MODE) {
+            if ($linkname =~ /^\//) {
+                if ($sym) {
+                    $self->_error("Symlink '" . $entry->full_path()
+                        . "' has absolute target. Not extracting under SECURE EXTRACT MODE");
+                } else {
+                    $self->_error("Hardlink '" . $entry->full_path()
+                        . "' has absolute target '" . $linkname . "'. Not extracting "
+                        . "under SECURE EXTRACT MODE: extraction itself chmods "
+                        . "the shared inode.");
+                }
+                return undef;
+            }
+            foreach my str $d (split(/\//, $linkname, -1)) {
+                if ($d eq "..") {
+                    if ($sym) {
+                        $self->_error("Symlink '" . $entry->full_path()
+                            . "' target attempts traversal. Not extracting under SECURE EXTRACT MODE");
+                    } else {
+                        $self->_error("Hardlink '" . $entry->full_path()
+                            . "' target '" . $linkname . "' attempts traversal. Not "
+                            . "extracting under SECURE EXTRACT MODE: extraction "
+                            . "itself chmods the shared inode.");
+                    }
+                    return undef;
+                }
+            }
+        }
+        if ($sym) {
+            if (core::symlink($linkname, $file) != 0) {
+                return $self->_error("Making symbolic link '" . $file . "' to '" . $linkname . "' failed");
+            }
+        } else {
+            if (core::link($linkname, $file) != 0) {
+                return $self->_error("Making hard link from '" . $linkname . "' to '" . $file . "' failed");
+            }
+        }
+        return 1;
+    }
+    if ($entry->is_fifo()) {
+        return $self->_error("Making fifo '" . $entry->{"name"} . "' failed");
+    }
+    if ($entry->is_blockdev() || $entry->is_chardev()) {
+        return $self->_error("Making block device '" . $entry->{"name"} . "' (maj="
+            . $entry->{"devmajor"} . " min=" . $entry->{"devminor"} . ") failed.");
+    }
+    return 1;
+}
+
+# ---- class methods ------------------------------------------------------
+
+func create_archive(scalar $class, scalar $file = undef, scalar $gzip = 0, scalar ...@files) scalar {
+    if (!defined($file)) {
+        return undef;
+    }
+    if (scalar(@files) == 0) {
+        return Archive::Tar::_error($class, "Cowardly refusing to create empty archive!");
+    }
+    my scalar $tar = Archive::Tar::new($class);
+    $tar->add_files(@files);
+    return $tar->write($file, $gzip);
+}
+
+func list_archive(scalar $class, scalar $file = undef, scalar $gzip = 0, scalar $props = undef) array {
+    my scalar $tar = Archive::Tar::new($class, $file);
+    if (!defined($tar)) {
+        return Archive::Tar::nothing();
+    }
+    return $tar->list_files($props);
+}
+
+func extract_archive(scalar $class, scalar $file = undef, scalar $gzip = 0) array {
+    my scalar $tar = Archive::Tar::new($class, $file);
+    if (!defined($tar)) {
+        return Archive::Tar::nothing();
+    }
+    return $tar->extract();
+}
+
+package Archive::Tar::File;
+
+func new(scalar $class, str $what, scalar ...@args) scalar {
+    if ($what eq "chunk") {
+        return _new_from_chunk($args[0], undef);
+    }
+    if ($what eq "file") {
+        return _new_from_file($args[0]);
+    }
+    if ($what eq "data") {
+        return _new_from_data($args[0], scalar(@args) > 1 ? $args[1] : undef, scalar(@args) > 2 ? $args[2] : undef);
+    }
+    return undef;
+}
+
+func clone(scalar $self) scalar {
+    my hash %copy = %{$self};
+    return bless(\%copy, "Archive::Tar::File");
+}
+
+# a header field: its bytes up to the first NUL
+private func cut(str $chunk, int $off, int $len) str {
+    my str $s = core::byte_substr($chunk, $off, $len);
+    my int $z = index($s, core::byte(0));
+    if ($z >= 0) {
+        $s = core::byte_substr($s, 0, $z);
+    }
+    return $s;
+}
+
+# Perl's oct() on a header field
+private func octal(str $s) int {
+    if ($s =~ /^\s*([0-7]+)/) {
+        my int $v = 0;
+        my str $d = $1;
+        my int $i = 0;
+        while ($i < length($d)) {
+            $v = $v * 8 + (ord(substr($d, $i, 1)) - 48);
+            $i = $i + 1;
+        }
+        return $v;
+    }
+    return 0;
+}
+
+func _new_from_chunk(scalar $chunk = undef, scalar $name = undef) scalar {
+    if (!defined($chunk) || core::byte_length($chunk) < 512) {
+        return undef;
+    }
+    my hash %e = ();
+    $e{"name"} = cut($chunk, 0, 100);
+    $e{"mode"} = octal(cut($chunk, 100, 8));
+    $e{"uid"} = octal(cut($chunk, 108, 8));
+    $e{"gid"} = octal(cut($chunk, 116, 8));
+    if (core::get_byte($chunk, 124) == 0x80) {
+        my int $sz = 0;
+        my int $i = 128;
+        while ($i < 136) {
+            $sz = ($sz << 8) | core::get_byte($chunk, $i);
+            $i = $i + 1;
+        }
+        $e{"size"} = $sz;
+    } else {
+        $e{"size"} = octal(cut($chunk, 124, 12));
+    }
+    $e{"mtime"} = octal(cut($chunk, 136, 12));
+    $e{"chksum"} = octal(cut($chunk, 148, 8));
+    $e{"type"} = cut($chunk, 156, 1);
+    $e{"linkname"} = cut($chunk, 157, 100);
+    my str $magic = core::byte_substr($chunk, 257, 6);
+    $magic =~ s/[\0 ]+\z//;
+    $e{"magic"} = cut($magic, 0, 6);
+    $e{"version"} = cut($chunk, 263, 2);
+    $e{"uname"} = cut($chunk, 265, 32);
+    $e{"gname"} = cut($chunk, 297, 32);
+    $e{"devmajor"} = octal(cut($chunk, 329, 8));
+    $e{"devminor"} = octal(cut($chunk, 337, 8));
+    $e{"prefix"} = cut($chunk, 345, 155);
+    $e{"data"} = "";
+    if (defined($name)) {
+        $e{"name"} = $name;
+    }
+    if ($e{"magic"} =~ /\W/) {
+        return undef;
+    }
+    $e{"raw"} = $chunk;
+    my scalar $obj = bless(\%e, "Archive::Tar::File");
+    if ($e{"type"} eq "" || $e{"type"} =~ /\W/) {
+        $obj->{"type"} = "0";
+    }
+    if ($obj->is_file() && $obj->{"name"} =~ /\/$/) {
+        $obj->{"type"} = "5";
+    }
+    return $obj;
+}
+
+private func filetype(str $path) str {
+    if (core::is_symlink($path)) {
+        return "2";
+    }
+    if (-f $path) {
+        return "0";
+    }
+    if (-d $path) {
+        return "5";
+    }
+    my scalar $st = core::lstat($path);
+    my int $fmt = defined($st) ? ($st->{"mode"} & 0170000) : 0;
+    if ($fmt == 0010000) {
+        return "6";
+    }
+    if ($fmt == 0140000) {
+        return "8";
+    }
+    if ($fmt == 0060000) {
+        return "4";
+    }
+    if ($fmt == 0020000) {
+        return "3";
+    }
+    return "9";
+}
+
+private func user_name(int $uid) str {
+    my scalar $pw = core::getpwuid($uid);
+    if (defined($pw) && defined($pw->{"name"})) {
+        return "" . $pw->{"name"};
+    }
+    return "";
+}
+
+private func group_name(int $gid) str {
+    my scalar $gr = core::getgrgid($gid);
+    if (defined($gr) && defined($gr->{"name"})) {
+        return "" . $gr->{"name"};
+    }
+    return "";
+}
+
+func _new_from_file(scalar $path = undef) scalar {
+    if (!defined($path)) {
+        return undef;
+    }
+    my str $type = filetype("" . $path);
+    my str $data = "";
+    if ($type ne "5" && $type ne "2") {
+        my scalar $d = core::slurp("" . $path);
+        if (!defined($d)) {
+            return undef;
+        }
+        $data = $d;
+    }
+    my scalar $st = core::lstat("" . $path);
+    my hash %e = ();
+    $e{"mode"} = $st->{"mode"} & 0777;
+    $e{"uid"} = $st->{"uid"};
+    $e{"gid"} = $st->{"gid"};
+    $e{"size"} = ($type eq "5" || $type eq "2") ? 0 : $st->{"size"};
+    $e{"mtime"} = $st->{"mtime"};
+    $e{"name"} = "";
+    $e{"chksum"} = "      ";
+    $e{"type"} = $type;
+    $e{"linkname"} = ($type eq "2") ? core::readlink("" . $path) : "";
+    $e{"magic"} = "ustar";
+    $e{"version"} = "00";
+    $e{"uname"} = user_name($e{"uid"});
+    $e{"gname"} = group_name($e{"gid"});
+    $e{"devmajor"} = 0;
+    $e{"devminor"} = 0;
+    $e{"prefix"} = "";
+    $e{"data"} = $data;
+    my scalar $obj = bless(\%e, "Archive::Tar::File");
+    my ($prefix, $file) = $obj->_prefix_and_file("" . $path);
+    $obj->{"prefix"} = $prefix;
+    $obj->{"name"} = $file;
+    return $obj;
+}
+
+func _new_from_data(scalar $path = undef, scalar $data = undef, scalar $opt = undef) scalar {
+    if (!defined($path) || !defined($data)) {
+        return undef;
+    }
+    my int $um = core::umask(022);
+    core::umask($um);
+    my int $uid = core::geteuid();
+    my int $gid = core::getegid();
+    my hash %e = ();
+    $e{"data"} = "" . $data;
+    $e{"name"} = "";
+    $e{"mode"} = 0666 & (0777 & ~$um);
+    $e{"uid"} = $uid;
+    $e{"gid"} = $gid;
+    $e{"size"} = core::byte_length("" . $data);
+    $e{"mtime"} = core::time();
+    $e{"chksum"} = "      ";
+    $e{"type"} = "0";
+    $e{"linkname"} = "";
+    $e{"magic"} = "ustar";
+    $e{"version"} = "00";
+    $e{"uname"} = user_name($uid);
+    $e{"gname"} = group_name($gid);
+    $e{"devminor"} = 0;
+    $e{"devmajor"} = 0;
+    $e{"prefix"} = "";
+    if (defined($opt) && ref($opt) eq "HASH") {
+        foreach my str $key (keys(%{$opt})) {
+            if (exists($e{$key})) {
+                $e{$key} = ($key eq "type") ? "" . $opt->{$key} : $opt->{$key};
+            }
+        }
+    }
+    my scalar $obj = bless(\%e, "Archive::Tar::File");
+    my ($prefix, $file) = $obj->_prefix_and_file("" . $path);
+    $obj->{"prefix"} = $prefix;
+    $obj->{"name"} = $file;
+    return $obj;
+}
+
+func _prefix_and_file(scalar $self, str $path) array {
+    my int $isdir = $self->is_dir();
+    my ($dirs, $file) = Archive::Tar::splitpath($path, $isdir);
+    my array @dirs = split(/\//, Archive::Tar::canonpath($dirs), -1);
+    if ($isdir && length($file) == 0 && scalar(@dirs) > 0) {
+        $file = pop(@dirs);
+    }
+    my str $prefix = Archive::Tar::catdir(@dirs);
+    return ($prefix, $file);
+}
+
+func _downgrade_to_plainfile(scalar $self) int {
+    my int $um = core::umask(022);
+    core::umask($um);
+    $self->{"type"} = "0";
+    $self->{"mode"} = 0666 & (0777 & ~$um);
+    $self->{"linkname"} = "";
+    return 1;
+}
+
+func extract(scalar $self, scalar $alt = undef) scalar {
+    return Archive::Tar::_extract_file("Archive::Tar", $self, $alt);
+}
+
+func full_path(scalar $self) str {
+    my scalar $p = $self->{"prefix"};
+    if (!defined($p) || length($p) == 0) {
+        return $self->{"name"};
+    }
+    return Archive::Tar::catfile($p, $self->{"name"});
+}
+
+func validate(scalar $self) int {
+    my scalar $raw = $self->{"raw"};
+    if (!defined($raw)) {
+        return 0;
+    }
+    my int $u = 0;
+    my int $s = 0;
+    my int $i = 0;
+    while ($i < 512) {
+        my int $b = ($i >= 148 && $i < 156) ? 32 : core::get_byte($raw, $i);
+        $u = $u + $b;
+        $s = $s + ($b > 127 ? $b - 256 : $b);
+        $i = $i + 1;
+    }
+    my int $want = $self->{"chksum"};
+    return (($u & 0xffff) == $want || ($s & 0xffff) == $want) ? 1 : 0;
+}
+
+func has_content(scalar $self) int {
+    return (defined($self->{"data"}) && core::byte_length($self->{"data"}) > 0) ? 1 : 0;
+}
+
+func get_content(scalar $self) scalar {
+    return $self->{"data"};
+}
+
+func replace_content(scalar $self, scalar $data = undef) int {
+    my str $d = defined($data) ? "" . $data : "";
+    if ($d eq "0") {
+        $d = "";
+    }
+    $self->{"data"} = $d;
+    $self->{"size"} = core::byte_length($d);
+    return 1;
+}
+
+func rename(scalar $self, scalar $path = undef) scalar {
+    if (!defined($path)) {
+        return undef;
+    }
+    my ($prefix, $file) = $self->_prefix_and_file("" . $path);
+    $self->{"name"} = $file;
+    $self->{"prefix"} = $prefix;
+    return 1;
+}
+
+func chmod(scalar $self, scalar $mode = undef) scalar {
+    if (!defined($mode) || ("" . $mode) !~ /^[0-7]{1,4}$/) {
+        return undef;
+    }
+    my str $m = "" . $mode;
+    my int $v = 0;
+    my int $i = 0;
+    while ($i < length($m)) {
+        $v = $v * 8 + (ord(substr($m, $i, 1)) - 48);
+        $i = $i + 1;
+    }
+    $self->{"mode"} = $v;
+    return 1;
+}
+
+func chown(scalar $self, scalar $uname = undef, scalar $gname = undef) scalar {
+    if (!defined($uname)) {
+        return undef;
+    }
+    my str $u = "" . $uname;
+    my scalar $g = $gname;
+    if (index($u, ":") >= 0) {
+        my array @p = split(/:/, $u);
+        $u = scalar(@p) > 0 ? $p[0] : "";
+        $g = scalar(@p) > 1 ? $p[1] : undef;
+    }
+    $self->{"uname"} = $u;
+    if (defined($g) && $g ne "" && $g ne "0") {
+        $self->{"gname"} = $g;
+    }
+    return 1;
+}
+
+# the type as Perl's == sees it: a letter counts as 0
+private func type_num(scalar $self) int {
+    my str $t = "" . $self->{"type"};
+    if ($t =~ /^([0-9]+)/) {
+        return int($1);
+    }
+    return 0;
+}
+
+func is_file(scalar $self) int { return type_num($self) == 0 ? 1 : 0; }
+func is_hardlink(scalar $self) int { return type_num($self) == 1 ? 1 : 0; }
+func is_symlink(scalar $self) int { return type_num($self) == 2 ? 1 : 0; }
+func is_chardev(scalar $self) int { return type_num($self) == 3 ? 1 : 0; }
+func is_blockdev(scalar $self) int { return type_num($self) == 4 ? 1 : 0; }
+func is_dir(scalar $self) int { return type_num($self) == 5 ? 1 : 0; }
+func is_fifo(scalar $self) int { return type_num($self) == 6 ? 1 : 0; }
+func is_socket(scalar $self) int { return type_num($self) == 8 ? 1 : 0; }
+func is_unknown(scalar $self) int { return type_num($self) == 9 ? 1 : 0; }
+func is_longlink(scalar $self) int { return ("" . $self->{"type"}) eq "L" ? 1 : 0; }
+func is_label(scalar $self) int { return ("" . $self->{"type"}) eq "V" ? 1 : 0; }
+
+func name(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"name"} = $v[0]; } return $self->{"name"}; }
+func mode(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"mode"} = $v[0]; } return $self->{"mode"}; }
+func uid(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"uid"} = $v[0]; } return $self->{"uid"}; }
+func gid(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"gid"} = $v[0]; } return $self->{"gid"}; }
+func size(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"size"} = $v[0]; } return $self->{"size"}; }
+func mtime(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"mtime"} = $v[0]; } return $self->{"mtime"}; }
+func chksum(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"chksum"} = $v[0]; } return $self->{"chksum"}; }
+func type(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"type"} = $v[0]; } return $self->{"type"}; }
+func linkname(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"linkname"} = $v[0]; } return $self->{"linkname"}; }
+func magic(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"magic"} = $v[0]; } return $self->{"magic"}; }
+func version(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"version"} = $v[0]; } return $self->{"version"}; }
+func uname(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"uname"} = $v[0]; } return $self->{"uname"}; }
+func gname(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"gname"} = $v[0]; } return $self->{"gname"}; }
+func devmajor(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"devmajor"} = $v[0]; } return $self->{"devmajor"}; }
+func devminor(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"devminor"} = $v[0]; } return $self->{"devminor"}; }
+func prefix(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"prefix"} = $v[0]; } return $self->{"prefix"}; }
+func data(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"data"} = $v[0]; } return $self->{"data"}; }
+func raw(scalar $self, scalar ...@v) scalar { if (scalar(@v) > 0) { $self->{"raw"} = $v[0]; } return $self->{"raw"}; }

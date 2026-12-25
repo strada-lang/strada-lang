@@ -1,0 +1,586 @@
+package File::Glob;
+version "1.0.0";
+
+# File::Glob - BSD glob, compatible with Perl's File::Glob.
+#
+#   use File::Glob qw(bsd_glob GLOB_BRACE GLOB_NOCASE GLOB_MARK);
+#
+#   my array @c    = bsd_glob("src/*.[ch]");
+#   my array @both = bsd_glob("{lib,t}/*.strada", GLOB_BRACE());
+#   my array @home = bsd_glob("~/.config/*", File::Glob::GLOB_TILDE());
+#   my array @any  = bsd_glob("readme*", GLOB_NOCASE() | GLOB_MARK());
+#   my array @two  = File::Glob::csh_glob("*.c \"my file*\"");
+#
+# bsd_glob(PATTERN [, FLAGS]) returns the paths that match PATTERN, which
+# is ONE pattern: white space in it is part of the name. In a pattern
+#   *       matches any characters, none included
+#   ?       matches one character
+#   [abc]   one of the characters; [a-z] a range; [!abc] none of them
+#   \       takes the next character literally (GLOB_QUOTE)
+#   {a,b}   alternatives, each expanded and matched on its own (GLOB_BRACE)
+#   ~ ~name the home directory, at the start (GLOB_TILDE)
+# A name that starts with "." is matched only by a pattern part that
+# starts with a literal "."; ".*" matches "." and ".." as well, as in
+# Perl. Wildcards never match a "/".
+#
+# Without FLAGS the flags are GLOB_CSH(), as in Perl:
+# GLOB_BRACE | GLOB_NOMAGIC | GLOB_QUOTE | GLOB_TILDE | GLOB_ALPHASORT.
+# With FLAGS, only the ones given apply (so bsd_glob("{a,b}", 0) looks for
+# a file named "{a,b}").
+#
+#   GLOB_BRACE      {a,b} alternatives
+#   GLOB_TILDE      ~ and ~user
+#   GLOB_QUOTE      backslash quotes the next character
+#   GLOB_NOCASE     letters match without regard to case
+#   GLOB_NOCHECK    a pattern that matches nothing is returned itself
+#   GLOB_NOMAGIC    the same, but only for a pattern without * ? [
+#   GLOB_MARK       a "/" is added to each directory
+#   GLOB_NOSORT     the order of the directory, not sorted
+#   GLOB_ALPHASORT  sort without regard to case, which GLOB_NOCASE does
+#                   too (otherwise the order is by character code)
+#   GLOB_ERR        stop at a directory that cannot be read: the result
+#                   is empty and GLOB_ERROR() is GLOB_ABEND()
+#   GLOB_CSH        the default set
+#   GLOB_LIMIT, GLOB_ALTDIRFUNC  accepted, without effect
+#   GLOB_NOSPACE(), GLOB_ABEND()  error codes; GLOB_ERROR() is the code of
+#                   the last bsd_glob call (0 when it worked)
+#
+# The matches of each brace alternative are sorted on their own and the
+# alternatives come in the order written, as in Perl. Perl's quirks with
+# braces are kept: "x{}y" is "xy", and a "{" without its "}" cuts the
+# pattern off ("a{b,c" is the pattern "a").
+#
+# csh_glob(PATTERNS) is what Perl's glob() does with this module loaded:
+# the string is split at white space into patterns (a part in "double"
+# or 'single' quotes keeps its spaces) and the matches of all of them are
+# returned, each with the default flags. File::Glob::glob(PATTERNS) is
+# the same function under Perl's old name.
+#
+# Differences from Perl's File::Glob:
+# - Constants are functions and need parentheses: GLOB_BRACE().
+# - Nothing is exported by default and there are no tags (:bsd_glob,
+#   :globally, :case, :nocase): name what you import. To change the
+#   default flags call File::Glob::set_default_flags(FLAGS) (Perl:
+#   $File::Glob::DEFAULT_FLAGS, which can also be assigned here).
+# - The bare glob() of Strada stays core::glob; this module does not
+#   replace it. Call File::Glob::csh_glob or File::Glob::glob.
+# - csh_glob always returns the whole list (Perl's glob in scalar context
+#   iterates).
+# - GLOB_LIMIT does nothing: there is no limit on the number of matches.
+# - Matching is by character for strings that hold characters and by
+#   byte for byte strings; Perl always matches bytes.
+
+our int $DEFAULT_FLAGS = 11904;
+our int $last_error = 0;
+our int $saw_magic = 0;
+
+func GLOB_ABEND() int { return -2; }
+func GLOB_ALPHASORT() int { return 8192; }
+func GLOB_ALTDIRFUNC() int { return 64; }
+func GLOB_BRACE() int { return 128; }
+func GLOB_CSH() int { return 11904; }
+func GLOB_ERR() int { return 4; }
+func GLOB_ERROR() int { return $last_error; }
+func GLOB_LIMIT() int { return 16384; }
+func GLOB_MARK() int { return 8; }
+func GLOB_NOCASE() int { return 4096; }
+func GLOB_NOCHECK() int { return 16; }
+func GLOB_NOMAGIC() int { return 512; }
+func GLOB_NOSORT() int { return 32; }
+func GLOB_NOSPACE() int { return -1; }
+func GLOB_QUOTE() int { return 1024; }
+func GLOB_TILDE() int { return 2048; }
+
+func set_default_flags(int $flags) void {
+    $DEFAULT_FLAGS = $flags;
+}
+
+# ---- one path component ----------------------------------------------
+#
+# A component is compiled into a list of tokens:
+#   ["c", CHAR]  that character     ["?"]  any one     ["*"]  any run
+#   ["[", NEGATED, [LOW, HIGH, ...]]  a class (code point pairs)
+
+private func compile_part(str $part, int $flags) array {
+    my array @toks = ();
+    my int $n = length($part);
+    my int $i = 0;
+    my int $quote = ($flags & 1024) ? 1 : 0;
+    while ($i < $n) {
+        my str $c = substr($part, $i, 1);
+        if ($c eq "\\" && $quote) {
+            if ($i + 1 < $n) {
+                push(@toks, ["c", substr($part, $i + 1, 1)]);
+                $i += 2;
+            } else {
+                push(@toks, ["c", "\\"]);
+                $i++;
+            }
+        } elsif ($c eq "*") {
+            $saw_magic = 1;
+            # several stars are one
+            if (scalar(@toks) == 0 || $toks[scalar(@toks) - 1]->[0] ne "*") {
+                push(@toks, ["*"]);
+            }
+            $i++;
+        } elsif ($c eq "?") {
+            $saw_magic = 1;
+            push(@toks, ["?"]);
+            $i++;
+        } elsif ($c eq "[") {
+            my int $j = $i + 1;
+            my int $neg = 0;
+            if ($j < $n && substr($part, $j, 1) eq "!") {
+                $neg = 1;
+                $j++;
+            }
+            # a "]" right after the opening is a member; find the close
+            my int $close = -1;
+            my int $k = $j;
+            if ($k < $n && substr($part, $k, 1) eq "]") {
+                $k++;
+            }
+            while ($k < $n) {
+                if (substr($part, $k, 1) eq "]") {
+                    $close = $k;
+                    last;
+                }
+                $k++;
+            }
+            if ($close < 0) {
+                # no closing bracket: an ordinary character
+                push(@toks, ["c", "["]);
+                $i++;
+            } else {
+                $saw_magic = 1;
+                my array @ranges = ();
+                my int $m = $j;
+                while ($m < $close) {
+                    my str $lo = substr($part, $m, 1);
+                    if ($lo eq "\\" && $quote && $m + 1 < $close) {
+                        $m++;
+                        $lo = substr($part, $m, 1);
+                    }
+                    my str $hi = $lo;
+                    if ($m + 2 < $close && substr($part, $m + 1, 1) eq "-") {
+                        $hi = substr($part, $m + 2, 1);
+                        if ($hi eq "\\" && $quote && $m + 3 < $close) {
+                            $m++;
+                            $hi = substr($part, $m + 2, 1);
+                        }
+                        $m += 2;
+                    }
+                    push(@ranges, ord($lo));
+                    push(@ranges, ord($hi));
+                    $m++;
+                }
+                push(@toks, ["[", $neg, \@ranges]);
+                $i = $close + 1;
+            }
+        } else {
+            push(@toks, ["c", $c]);
+            $i++;
+        }
+    }
+    return @toks;
+}
+
+private func part_has_magic(scalar $toks) int {
+    foreach my $t (@{$toks}) {
+        if ($t->[0] ne "c") {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+private func part_literal(scalar $toks) str {
+    my str $s = "";
+    foreach my $t (@{$toks}) {
+        $s .= $t->[1];
+    }
+    return $s;
+}
+
+private func fold(str $c) str {
+    return lc($c);
+}
+
+private func match_at(scalar $toks, int $ti, str $name, int $ni, int $nocase) int {
+    my int $nt = scalar(@{$toks});
+    my int $nn = length($name);
+    while ($ti < $nt) {
+        my scalar $t = $toks->[$ti];
+        my str $kind = $t->[0];
+        if ($kind eq "*") {
+            if ($ti + 1 == $nt) {
+                return 1;
+            }
+            my int $p = $ni;
+            while ($p <= $nn) {
+                if (match_at($toks, $ti + 1, $name, $p, $nocase)) {
+                    return 1;
+                }
+                $p++;
+            }
+            return 0;
+        }
+        if ($ni >= $nn) {
+            return 0;
+        }
+        my str $c = substr($name, $ni, 1);
+        if ($kind eq "c") {
+            if ($nocase) {
+                if (fold($c) ne fold($t->[1])) { return 0; }
+            } elsif ($c ne $t->[1]) {
+                return 0;
+            }
+        } elsif ($kind eq "[") {
+            my int $code = ord($c);
+            my int $alt = $nocase ? ord(fold($c)) : $code;
+            my scalar $r = $t->[2];
+            my int $hit = 0;
+            my int $ri = 0;
+            my int $rn = scalar(@{$r});
+            while ($ri < $rn) {
+                my int $lo = $r->[$ri];
+                my int $hi = $r->[$ri + 1];
+                if ($code >= $lo && $code <= $hi) {
+                    $hit = 1;
+                    last;
+                }
+                if ($nocase) {
+                    my int $flo = ord(fold(chr($lo)));
+                    my int $fhi = ord(fold(chr($hi)));
+                    if ($alt >= $flo && $alt <= $fhi) {
+                        $hit = 1;
+                        last;
+                    }
+                }
+                $ri += 2;
+            }
+            if ($hit == $t->[1]) {
+                return 0;
+            }
+        }
+        # "?" takes any character
+        $ni++;
+        $ti++;
+    }
+    return $ni == $nn ? 1 : 0;
+}
+
+# ---- one pattern without braces ---------------------------------------
+
+private func exists_path(str $p) int {
+    return defined(core::lstat($p)) ? 1 : 0;
+}
+
+# PARTS: the pattern cut at "/" into [separator-run, tokens] steps.
+private func walk(str $prefix, scalar $steps, int $si, int $flags, scalar $out) int {
+    my int $ns = scalar(@{$steps});
+    if ($si == $ns) {
+        if (exists_path($prefix)) {
+            my str $res = $prefix;
+            if (($flags & 8) && substr($res, -1) ne "/" && -d $res) {
+                $res .= "/";
+            }
+            push(@{$out}, $res);
+        }
+        return 1;
+    }
+    my scalar $step = $steps->[$si];
+    if ($step->[0] eq "/") {
+        return walk($prefix . $step->[1], $steps, $si + 1, $flags, $out);
+    }
+    my scalar $toks = $step->[1];
+    if (!part_has_magic($toks)) {
+        return walk($prefix . part_literal($toks), $steps, $si + 1, $flags, $out);
+    }
+    my str $where = $prefix eq "" ? "." : $prefix;
+    my scalar $dh = core::opendir($where);
+    if (!defined($dh)) {
+        if (($flags & 4) && (-e $where)) {
+            return 0;
+        }
+        return 1;
+    }
+    my array @names = ();
+    while (defined(my $ent = core::readdir_next($dh))) {
+        push(@names, $ent);
+    }
+    core::closedir($dh);
+    my int $want_dot = ($toks->[0]->[0] eq "c" && $toks->[0]->[1] eq ".") ? 1 : 0;
+    my int $nocase = ($flags & 4096) ? 1 : 0;
+    my int $saw_dot = 0;
+    my int $saw_dotdot = 0;
+    foreach my $nm (@names) {
+        if ($nm eq ".") { $saw_dot = 1; }
+        if ($nm eq "..") { $saw_dotdot = 1; }
+    }
+    # a directory listing without "." and ".." still has them
+    if (!$saw_dot) { push(@names, "."); }
+    if (!$saw_dotdot) { push(@names, ".."); }
+    foreach my $nm (@names) {
+        my str $entry = "" . $nm;
+        if (substr($entry, 0, 1) eq "." && !$want_dot) {
+            next;
+        }
+        if (match_at($toks, 0, $entry, 0, $nocase)) {
+            if (!walk($prefix . $entry, $steps, $si + 1, $flags, $out)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+private func cmp_plain(str $a, str $b) int {
+    return $a lt $b ? -1 : ($a gt $b ? 1 : 0);
+}
+
+private func cmp_nocase(str $a, str $b) int {
+    my str $la = lc($a);
+    my str $lb = lc($b);
+    if ($la lt $lb) { return -1; }
+    if ($la gt $lb) { return 1; }
+    return cmp_plain($a, $b);
+}
+
+private func unquote(str $pat) str {
+    my str $out = "";
+    my int $n = length($pat);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($pat, $i, 1);
+        if ($c eq "\\" && $i + 1 < $n) {
+            $i++;
+            $c = substr($pat, $i, 1);
+        }
+        $out .= $c;
+        $i++;
+    }
+    return $out;
+}
+
+private func tilde(str $pat) str {
+    if (substr($pat, 0, 1) ne "~") {
+        return $pat;
+    }
+    my int $slash = index($pat, "/");
+    my str $user = $slash < 0 ? substr($pat, 1) : substr($pat, 1, $slash - 1);
+    my str $rest = $slash < 0 ? "" : substr($pat, $slash);
+    my scalar $home = undef;
+    if ($user eq "") {
+        $home = core::getenv("HOME");
+        if (!defined($home) || $home eq "") {
+            my scalar $pw = core::getpwuid(core::getuid());
+            if (defined($pw) && defined($pw->{"dir"})) {
+                $home = $pw->{"dir"};
+            }
+        }
+    } else {
+        my scalar $pw = core::getpwnam($user);
+        if (defined($pw) && defined($pw->{"dir"}) && $pw->{"dir"} ne "") {
+            $home = $pw->{"dir"};
+        }
+    }
+    if (!defined($home)) {
+        return $pat;
+    }
+    return $home . $rest;
+}
+
+private func glob0(str $origpat, int $flags, scalar $out) int {
+    my str $pat = ($flags & 2048) ? tilde($origpat) : $origpat;
+    $saw_magic = 0;
+    my array @steps = ();
+    my int $n = length($pat);
+    my int $i = 0;
+    my int $quote = ($flags & 1024) ? 1 : 0;
+    while ($i < $n) {
+        if (substr($pat, $i, 1) eq "/") {
+            my int $j = $i;
+            while ($j < $n && substr($pat, $j, 1) eq "/") { $j++; }
+            push(@steps, ["/", substr($pat, $i, $j - $i)]);
+            $i = $j;
+        } else {
+            my int $j = $i;
+            while ($j < $n && substr($pat, $j, 1) ne "/") {
+                if ($quote && substr($pat, $j, 1) eq "\\" && $j + 1 < $n) { $j++; }
+                $j++;
+            }
+            my array @toks = compile_part(substr($pat, $i, $j - $i), $flags);
+            push(@steps, ["p", \@toks]);
+            $i = $j;
+        }
+    }
+    my array @found = ();
+    if (scalar(@steps) > 0) {
+        if (!walk("", \@steps, 0, $flags, \@found)) {
+            return 0;
+        }
+    }
+    if (scalar(@found) == 0) {
+        if (($flags & 16) || (($flags & 512) && !$saw_magic)) {
+            push(@{$out}, $quote ? unquote($origpat) : $origpat);
+        }
+        return 1;
+    }
+    if (!($flags & 32)) {
+        my array @sorted = ();
+        if ($flags & (8192 | 4096)) {
+            @sorted = sort { cmp_nocase($a, $b); } @found;
+        } else {
+            @sorted = sort { cmp_plain($a, $b); } @found;
+        }
+        @found = @sorted;
+    }
+    foreach my $f (@found) {
+        push(@{$out}, $f);
+    }
+    return 1;
+}
+
+# Brace expansion, BSD's globexp1 / globexp2: the first {...} group is
+# replaced by each of its alternatives in turn. A pattern that is exactly
+# "{}" stays as it is. As in Perl, a "{" without its "}" ends the
+# pattern: only what stands in front of it is used.
+private func globexp(str $pat, int $flags, scalar $out) int {
+    if ($pat eq "{}") {
+        return glob0($pat, $flags, $out);
+    }
+    my int $quote = ($flags & 1024) ? 1 : 0;
+    my int $n = length($pat);
+    my int $i = 0;
+    my int $open = -1;
+    while ($i < $n) {
+        my str $c = substr($pat, $i, 1);
+        if ($c eq "\\" && $quote) {
+            $i += 2;
+            next;
+        }
+        if ($c eq "{") {
+            $open = $i;
+            last;
+        }
+        $i++;
+    }
+    if ($open < 0) {
+        return glob0($pat, $flags, $out);
+    }
+    my str $head = substr($pat, 0, $open);
+    # find the matching brace; brackets hide braces and commas
+    my int $depth = 0;
+    my int $close = -1;
+    my array @commas = ();
+    $i = $open + 1;
+    while ($i < $n) {
+        my str $c = substr($pat, $i, 1);
+        if ($c eq "\\" && $quote) {
+            $i += 2;
+            next;
+        }
+        if ($c eq "[") {
+            my int $k = $i + 1;
+            while ($k < $n && substr($pat, $k, 1) ne "]") { $k++; }
+            if ($k < $n) {
+                $i = $k;
+            }
+        } elsif ($c eq "{") {
+            $depth++;
+        } elsif ($c eq "}") {
+            if ($depth == 0) {
+                $close = $i;
+                last;
+            }
+            $depth--;
+        } elsif ($c eq "," && $depth == 0) {
+            push(@commas, $i);
+        }
+        $i++;
+    }
+    if ($close < 0) {
+        return glob0($head, $flags, $out);
+    }
+    my str $tail = substr($pat, $close + 1);
+    my int $from = $open + 1;
+    push(@commas, $close);
+    foreach my int $at (@commas) {
+        my str $alt = substr($pat, $from, $at - $from);
+        if (!globexp($head . $alt . $tail, $flags, $out)) {
+            return 0;
+        }
+        $from = $at + 1;
+    }
+    return 1;
+}
+
+func bsd_glob(str $pattern, scalar $flags_in = undef) array {
+    my int $flags = defined($flags_in) ? int($flags_in) : $DEFAULT_FLAGS;
+    # as Perl: these two are never passed on
+    $flags = $flags & ~64;
+    $last_error = 0;
+    $saw_magic = 0;
+    my array @out = ();
+    my int $ok = 1;
+    if ($flags & 128) {
+        $ok = globexp($pattern, $flags, \@out);
+    } else {
+        $ok = glob0($pattern, $flags, \@out);
+    }
+    if (!$ok) {
+        $last_error = -2;
+        my array @none = ();
+        return @none;
+    }
+    return @out;
+}
+
+# The patterns in a string, split at white space; quotes keep spaces.
+private func csh_words(str $text) array {
+    my array @words = ();
+    my int $n = length($text);
+    my int $i = 0;
+    while ($i < $n) {
+        while ($i < $n && substr($text, $i, 1) =~ /\s/) { $i++; }
+        if ($i >= $n) { last; }
+        my str $word = "";
+        while ($i < $n && substr($text, $i, 1) !~ /\s/) {
+            my str $c = substr($text, $i, 1);
+            if ($c eq "\"" || $c eq "'") {
+                my int $end = index($text, $c, $i + 1);
+                if ($end < 0) {
+                    $word .= $c;
+                    $i++;
+                } else {
+                    $word .= substr($text, $i + 1, $end - $i - 1);
+                    $i = $end + 1;
+                }
+            } elsif ($c eq "\\" && $i + 1 < $n) {
+                $word .= substr($text, $i, 2);
+                $i += 2;
+            } else {
+                $word .= $c;
+                $i++;
+            }
+        }
+        push(@words, $word);
+    }
+    return @words;
+}
+
+func csh_glob(str $patterns) array {
+    my array @out = ();
+    foreach my str $w (csh_words($patterns)) {
+        my array @got = bsd_glob($w, $DEFAULT_FLAGS);
+        foreach my $g (@got) {
+            push(@out, $g);
+        }
+    }
+    return @out;
+}
+
+func glob(str $patterns) array {
+    return csh_glob($patterns);
+}

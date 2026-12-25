@@ -1,0 +1,311 @@
+spec-intro: {"database"={"data"=[["delta","phi"],[f3.14]],"enabled"=true,"ports"=[i8000,i8001,i8002],"temp_targets"={"case"=f72,"cpu"=f79.5}},"owner"={"dob"=d<1979-05-27T07:32:00-08:00>,"name"="Tom Preston-Werner"},"servers"={"alpha"={"ip"="10.0.0.1","role"="frontend"},"beta"={"ip"="10.0.0.2","role"="backend"}},"title"="TOML Example"}
+  written and read again: same
+  | title = "TOML Example"
+  | [database]
+  | data = [["delta", "phi"], [3.14]]
+  | enabled = true
+  | ports = [8000, 8001, 8002]
+  | [database.temp_targets]
+  | case = 72.0
+  | cpu = 79.5
+  | [owner]
+  | dob = 1979-05-27T07:32:00-08:00
+  | name = "Tom Preston-Werner"
+  | [servers]
+  | [servers.alpha]
+  | ip = "10.0.0.1"
+  | role = "frontend"
+  | [servers.beta]
+  | ip = "10.0.0.2"
+  | role = "backend"
+spec-comment: {"another"="# This is not a comment","key"="value"}
+  written and read again: same
+spec-keys-bare: {"1234"="value","bare-key"="value","bare_key"="value","key"="value"}
+  written and read again: same
+spec-keys-quoted: {"127.0.0.1"="value","character encoding"="value","key2"="value","quoted \"value\""="value","\u{28e}\u{1dd}\u{29e}"="value"}
+  written and read again: same
+spec-keys-empty: {""="blank"}
+  written and read again: same
+spec-keys-dotted: {"name"="Orange","physical"={"color"="orange","shape"="round"},"site"={"google.com"=true}}
+  written and read again: same
+spec-keys-dotted-ws: {"fruit"={"color"="yellow","flavor"="banana","name"="banana"}}
+  written and read again: same
+spec-keys-order: {"fruit"={"apple"={"smooth"=true},"orange"=i2}}
+  written and read again: same
+spec-keys-out-of-order: {"apple"={"color"="red","skin"="thin","type"="fruit"},"orange"={"color"="orange","skin"="thick","type"="fruit"}}
+  written and read again: same
+spec-keys-float-like: {"3"={"14159"="pi"}}
+  written and read again: same
+spec-string-basic: {"str"="I'm a string. \"You can quote me\". Name\u{9}Jos\u{e9}\u{a}Location\u{9}SF."}
+  written and read again: same
+spec-string-multiline: {"str1"="Roses are red\u{a}Violets are blue"}
+  written and read again: same
+spec-string-line-ending-backslash: {"str1"="The quick brown fox jumps over the lazy dog.","str2"="The quick brown fox jumps over the lazy dog.","str3"="The quick brown fox jumps over the lazy dog."}
+  written and read again: same
+spec-string-quotes-inside: {"str4"="Here are two quotation marks: \"\". Simple enough.","str5"="Here are three quotation marks: \"\"\".","str6"="Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\".","str7"="\"This,\" she said, \"is just a pointless statement.\""}
+  written and read again: same
+spec-string-literal: {"quoted"="Tom \"Dubs\" Preston-Werner","regex"="<\\i\\c*\\s*>","winpath"="C:\\Users\\nodejs\\templates","winpath2"="\\\\ServerX\\admin$\\system32\\"}
+  written and read again: same
+spec-string-literal-multiline: {"lines"="The first newline is\u{a}trimmed in raw strings.\u{a}   All other whitespace\u{a}   is preserved.\u{a}","regex2"="I [dw]on't need \\d{2} apples"}
+  written and read again: same
+spec-string-literal-quotes: {"apos15"="Here are fifteen apostrophes: '''''''''''''''","quot15"="Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"","str"="'That,' she said, 'is still pointless.'"}
+  written and read again: same
+spec-integer: {"int1"=i99,"int2"=i42,"int3"=i0,"int4"=i-17,"int5"=i1000,"int6"=i5349221,"int7"=i5349221,"int8"=i12345}
+  written and read again: same
+spec-integer-radix: {"bin1"=i214,"hex1"=i3735928559,"hex2"=i3735928559,"hex3"=i3735928559,"oct1"=i342391,"oct2"=i493}
+  written and read again: same
+spec-float: {"flt1"=f1,"flt2"=f3.1415,"flt3"=f-0.01,"flt4"=f5e+22,"flt5"=f1000000,"flt6"=f-0.02,"flt7"=f6.626e-34,"flt8"=f224617.445991228}
+  written and read again: same
+spec-float-special: {"sf1"=finf,"sf2"=finf,"sf3"=f-inf,"sf4"=fnan,"sf5"=fnan,"sf6"=fnan}
+  written and read again: same
+  | sf1 = inf
+  | sf2 = inf
+  | sf3 = -inf
+  | sf4 = nan
+  | sf5 = nan
+  | sf6 = nan
+spec-boolean: {"bool1"=true,"bool2"=false}
+  written and read again: same
+spec-offset-date-time: {"odt1"=d<1979-05-27T07:32:00Z>,"odt2"=d<1979-05-27T00:32:00-07:00>,"odt3"=d<1979-05-27T00:32:00.999999-07:00>,"odt4"=d<1979-05-27 07:32:00Z>}
+  written and read again: same
+  | odt1 = 1979-05-27T07:32:00Z
+  | odt2 = 1979-05-27T00:32:00-07:00
+  | odt3 = 1979-05-27T00:32:00.999999-07:00
+  | odt4 = 1979-05-27 07:32:00Z
+spec-local-date-time: {"ldt1"=d<1979-05-27T07:32:00>,"ldt2"=d<1979-05-27T00:32:00.999999>}
+  written and read again: same
+spec-local-date: {"ld1"=d<1979-05-27>}
+  written and read again: same
+spec-local-time: {"lt1"=d<07:32:00>,"lt2"=d<00:32:00.999999>}
+  written and read again: same
+spec-array: {"colors"=["red","yellow","green"],"contributors"=["Foo Bar <foo@example.com>",{"email"="bazqux@example.com","name"="Baz Qux","url"="https://example.com/bazqux"}],"integers"=[i1,i2,i3],"nested_arrays_of_ints"=[[i1,i2],[i3,i4,i5]],"nested_mixed_array"=[[i1,i2],["a","b","c"]],"numbers"=[f0.1,f0.2,f0.5,i1,i2,i5],"string_array"=["all","strings","are the same","type"]}
+  written and read again: same
+spec-array-multiline: {"integers2"=[i1,i2,i3],"integers3"=[i1,i2]}
+  written and read again: same
+spec-table: {"table-1"={"key1"="some string","key2"=i123},"table-2"={"key1"="another string","key2"=i456}}
+  written and read again: same
+spec-table-dotted: {"dog"={"tater.man"={"type"={"name"="pug"}}}}
+  written and read again: same
+spec-table-ws: {"a"={"b"={"c"={}}},"d"={"e"={"f"={}}},"g"={"h"={"i"={}}},"j"={"\u{29e}"={"l"={}}}}
+  written and read again: same
+spec-table-super: {"x"={"y"={"z"={"w"={}}}}}
+  written and read again: same
+spec-table-out-of-order: {"animal"={},"fruit"={"apple"={},"orange"={}}}
+  written and read again: same
+spec-table-top-level: {"breed"="pug","name"="Fido","owner"={"member_since"=d<1999-08-04>,"name"="Regina Dogman"}}
+  written and read again: same
+spec-table-dotted-keys: {"fruit"={"apple"={"color"="red","taste"={"sweet"=true}}}}
+  written and read again: same
+spec-table-sub: {"fruit"={"apple"={"color"="red","taste"={"sweet"=true},"texture"={"smooth"=true}}}}
+  written and read again: same
+spec-inline-table: {"animal"={"type"={"name"="pug"}},"name"={"first"="Tom","last"="Preston-Werner"},"point"={"x"=i1,"y"=i2}}
+  written and read again: same
+  | [animal]
+  | [animal.type]
+  | name = "pug"
+  | [name]
+  | first = "Tom"
+  | last = "Preston-Werner"
+  | [point]
+  | x = 1
+  | y = 2
+spec-inline-table-empty: {"product"={"empty"={},"type"={"name"="Nail"}}}
+  written and read again: same
+spec-array-of-tables: {"products"=[{"name"="Hammer","sku"=i738594937},{},{"color"="gray","name"="Nail","sku"=i284758393}]}
+  written and read again: same
+spec-array-of-tables-nested: {"fruits"=[{"name"="apple","physical"={"color"="red","shape"="round"},"varieties"=[{"name"="red delicious"},{"name"="granny smith"}]},{"name"="banana","varieties"=[{"name"="plantain"}]}]}
+  written and read again: same
+  | [[fruits]]
+  | name = "apple"
+  | [fruits.physical]
+  | color = "red"
+  | shape = "round"
+  | [[fruits.varieties]]
+  | name = "red delicious"
+  | [[fruits.varieties]]
+  | name = "granny smith"
+  | [[fruits]]
+  | name = "banana"
+  | [[fruits.varieties]]
+  | name = "plantain"
+spec-array-inline-tables: {"points"=[{"x"=i1,"y"=i2,"z"=i3},{"x"=i7,"y"=i8,"z"=i9},{"x"=i2,"y"=i4,"z"=i8}]}
+  written and read again: same
+empty: {}
+  written and read again: same
+only-comment: {}
+  written and read again: same
+no-final-newline: {"a"=i1}
+  written and read again: same
+crlf: {"a"=i1,"b"="x","t"={"c"="one\u{a}two"}}
+  written and read again: same
+tabs-and-spaces: {"a"=i1,"b"=[i1,i2]}
+  written and read again: same
+escapes-all: {"e"="\u{8}\u{9}\u{a}\u{c}\u{d}\"\\ A \u{1f600} \u{e9}"}
+  written and read again: same
+  | e = "\b\t\n\f\r\"\\ A 😀 é"
+unicode-text: {"cl\u{e9}"="\u{fc}","name"="Jos\u{e9} \u{263a}"}
+  written and read again: same
+int-limits: {"hexmax"=i9223372036854775807,"max"=i9223372036854775807,"min"=i-9223372036854775808,"plus"=i0,"zero"=i0}
+  written and read again: same
+float-forms: {"a"=f0,"b"=f-0.5,"c"=f1000,"d"=f0.001,"e"=f300,"f"=f10.25,"g"=f0,"h"=f123456789.125}
+  written and read again: same
+  | a = 0.0
+  | b = -0.5
+  | c = 1000.0
+  | d = 0.001
+  | e = 300.0
+  | f = 10.25
+  | g = 0.0
+  | h = 123456789.125
+date-forms: {"a"=d<2000-02-29>,"b"=d<1987-07-05t17:45:00z>,"c"=d<1987-07-05 17:45:00.5+05:30>,"d"=d<23:59:59.123456789>}
+  written and read again: same
+array-nested-empty: {"a"=[],"b"=[[]],"c"=[[],[[]],{}],"d"=[]}
+  written and read again: same
+  | a = []
+  | b = [[]]
+  | c = [[], [[]], {}]
+  | d = []
+array-trailing-comma: {"a"=[i1],"b"=["x"]}
+  written and read again: same
+inline-nested: {"a"={"b"={"c"={"d"=i1}},"e"=[{"f"=i1},{"f"=i2}]}}
+  written and read again: same
+inline-dotted: {"a"={"b"={"c"=i1,"d"=i2},"e f"={"g"=i3}}}
+  written and read again: same
+quoted-keys-special: {"a.b"=i1,"c d"=i2,"e\"f"=i3,"t.u"={"v"={"w"=i5}},"\u{e9}"=i4}
+  written and read again: same
+  | "a.b" = 1
+  | "c d" = 2
+  | "e\"f" = 3
+  | "é" = 4
+  | ["t.u"]
+  | ["t.u".v]
+  | w = 5
+keys-look-like-values: {"-1"=i6,"1979-05-27"=i5,"false"=i2,"inf"=i3,"nan"=i4,"true"=i1}
+  written and read again: same
+table-then-aot-child: {"a"={"b"=[{"y"=i1},{"y"=i2}],"c"={"z"=i3},"x"=i1}}
+  written and read again: same
+aot-subtable-each: {"a"=[{"b"={"x"=i1}},{"b"={"x"=i2}}]}
+  written and read again: same
+implicit-then-explicit: {"a"={"b"={"x"=i1},"c"={"z"=i3},"y"=i2}}
+  written and read again: same
+dotted-then-subtable: {"a"={"b"={"c"=i1,"d"={"e"=i2}}}}
+  written and read again: same
+multiline-edge: {"a"="","b"="","c"="","d"="\"\"x\"\"","e"="ab","f"="x"}
+  written and read again: same
+string-with-hash: {"a"="# not","b"="#"}
+  written and read again: same
+ws-around-header: {"a"={"k"=i1},"b"=[{}]}
+  written and read again: same
+mixed-array: {"a"=[i1,"two",f3,true,d<1979-05-27>,[i1],{"k"=i1}]}
+  written and read again: same
+  | a = [1, "two", 3.0, true, 1979-05-27, [1], { k = 1 }]
+long-chain: {"a"={"b"={"c"={"d"={"e"={"f"={"g"=i1}}}}}},"h"={"i"={"j"={"k"={"l"={"m"=i2}}}}}}
+  written and read again: same
+same-name-different-tables: {"a"={"b"={"name"=i3},"name"=i1},"b"={"name"=i2}}
+  written and read again: same
+empty-keys: {""=i1,"t"={""={""=i2}}}
+  written and read again: same
+numbers-then-comment: {"a"=i1,"b"=f1.5,"c"=true,"d"=[i1],"e"={},"f"=d<07:32:00>}
+  written and read again: same
+spec-key-bare-empty: error: Invalid statement at line 1
+spec-key-no-value: error: Invalid value at line 1
+spec-two-on-a-line: error: Expected newline or end of document after a statement at line 1
+spec-key-twice: error: Cannot overwrite a value at line 3
+spec-key-twice-quoted: error: Cannot overwrite a value at line 3
+spec-dotted-into-value: error: Cannot overwrite a value at line 6
+spec-three-quotes-inside: error: Expected newline or end of document after a statement at line 1
+spec-apos-15: error: Expected newline or end of document after a statement at line 1
+spec-float-no-digit-1: error: Invalid value at line 2
+spec-float-no-digit-2: error: Expected newline or end of document after a statement at line 1
+spec-float-no-digit-3: error: Expected newline or end of document after a statement at line 1
+spec-table-twice: error: Cannot declare fruit twice at line 6
+spec-table-over-value: error: Cannot overwrite a value at line 6
+spec-table-after-dotted: error: Cannot declare fruit.apple twice at line 5
+spec-table-after-dotted-2: error: Cannot declare fruit.apple.taste twice at line 5
+spec-inline-extend: error: Cannot mutate immutable namespace product.type at line 3
+spec-inline-extend-2: error: Cannot overwrite a value at line 3
+spec-aot-subtable-first: error: Cannot overwrite a value at line 6
+spec-aot-static-array: error: Cannot mutate immutable namespace fruits at line 4
+spec-aot-vs-table: error: Cannot declare fruits.varieties twice at line 9
+spec-table-vs-aot: error: Cannot overwrite a value at line 9
+leading-zero: error: Expected newline or end of document after a statement at line 1
+double-underscore: error: Expected newline or end of document after a statement at line 1
+trailing-underscore: error: Expected newline or end of document after a statement at line 1
+hex-uppercase-prefix: error: Expected newline or end of document after a statement at line 1
+plus-hex: error: Expected newline or end of document after a statement at line 1
+int-too-big: error: Integer out of range at line 2
+int-too-small: error: Integer out of range at line 1
+hex-too-big: error: Integer out of range at line 1
+bad-date-month: error: Expected newline or end of document after a statement at line 1
+bad-date-day: error: Invalid date or time at line 1
+bad-time-hour: error: Expected newline or end of document after a statement at line 1
+date-no-seconds: error: Expected newline or end of document after a statement at line 1
+bare-word: error: Invalid value at line 1
+capital-true: error: Invalid value at line 1
+unterminated-string: error: Unterminated string at line 1
+unterminated-literal: error: Unterminated string at line 1
+unterminated-multiline: error: Unterminated string at line 3
+bad-escape: error: Invalid escape sequence: \q at line 1
+bad-unicode-escape: error: Invalid hex value in an escape sequence at line 1
+surrogate-escape: error: Escaped character is not a Unicode scalar value at line 1
+escape-too-large: error: Escaped character is not a Unicode scalar value at line 1
+control-char-in-string: error: Illegal character U+0001 in a string at line 1
+control-char-in-comment: error: Illegal character U+0000 in a comment at line 1
+del-in-literal: error: Illegal character U+007F in a string at line 1
+bare-cr: error: Expected newline or end of document after a statement at line 1
+unclosed-array: error: Unclosed array at line 2
+array-two-commas: error: Invalid value at line 1
+array-no-comma: error: Unclosed array at line 1
+unclosed-inline: error: Unclosed inline table at line 1
+inline-trailing-comma: error: Invalid initial character for a key part at line 1
+inline-newline: error: Invalid initial character for a key part at line 1
+inline-duplicate: error: Duplicate inline table key b at line 1
+inline-dotted-conflict: error: Cannot overwrite a value at line 1
+inline-extend-header: error: Cannot declare a.c twice at line 2
+inline-in-array-extend: error: Cannot mutate immutable namespace a at line 2
+unclosed-header: error: Expected ']' at the end of a table declaration at line 1
+empty-header: error: Invalid initial character for a key part at line 1
+header-junk-after: error: Expected newline or end of document after a statement at line 1
+aot-unclosed: error: Expected ']]' at the end of an array declaration at line 1
+header-dot-end: error: Invalid initial character for a key part at line 1
+key-dot-start: error: Invalid statement at line 1
+key-double-dot: error: Invalid initial character for a key part at line 1
+key-with-space: error: Expected '=' after a key in a key/value pair at line 1
+multiline-key: error: Expected '=' after a key in a key/value pair at line 1
+no-equals: error: Expected '=' after a key in a key/value pair at line 1
+value-only: error: Expected '=' after a key in a key/value pair at line 1
+dotted-redefine: error: Cannot redefine namespace a.b at line 4
+table-after-aot: error: Cannot declare a twice at line 2
+aot-after-table: error: Cannot overwrite a value at line 2
+value-then-table: error: Cannot overwrite a value at line 2
+value-then-subtable: error: Cannot overwrite a value at line 3
+nan-uppercase: error: Invalid value at line 1
+junk-after-value: error: Expected newline or end of document after a statement at line 1
+junk-after-string: error: Expected newline or end of document after a statement at line 1
+line-three: error: Invalid value at line 3
+plain: 2 values, err="" errstr="" {"b"="true","c"="false","f"=f1.5,"n"=i3,"s"="x","when"="1979-05-27T07:32:00Z"}
+plain: b is str, when is str, n is int, f is num
+plain to_toml: "b = \"true\"\u{a}c = \"false\"\u{a}f = 1.5\u{a}n = 3\u{a}s = \"x\"\u{a}when = \"1979-05-27T07:32:00Z\"\u{a}"
+scalar: {"a"=i1}
+scalar failure: undef
+scalar failure errstr: "Invalid value at line 1"
+list failure: 2 values, undef "Invalid value at line 1"
+undef text: {} ""
+inflate: {"b"="bool:true","c"=["bool:false","date:2000-01-01"]}
+typed: SCALAR 1 TOML::DateTime 12:00:00
+bytes: 19 bytes, {"name"="Jos\u{e9} \u{263a}"}
+bad bytes: undef "Invalid UTF-8 in the document"
+w1: ""
+w2: "a = 1\u{a}b = \"x\"\u{a}c = [1, \"2\"]\u{a}f = false\u{a}w = true\u{a}[t]\u{a}[t.u]\u{a}v = 1.5\u{a}"
+w3: "s = \"q\\\"b\\\\n\\nr\\rt\\tf\\fb\\bz\\u0000e\\u001fd\\u007f\"\u{a}"
+w4: "big = 1e+20\u{a}float = 4.25\u{a}int = 42\u{a}neg = -7\u{a}num = \"42\"\u{a}whole = 3.0\u{a}"
+w5: "\"\" = 2\u{a}\"a b\" = 1\u{a}ok_K-9 = 4\u{a}[\"k.d\"]\u{a}\"x y\" = 3\u{a}"
+w6: "[[list]]\u{a}a = 1\u{a}[[list]]\u{a}a = 2\u{a}[list.sub]\u{a}b = 3\u{a}[t]\u{a}[[t.inner]]\u{a}x = 1\u{a}"
+w7: "empty = []\u{a}mixed = [1, { a = 1 }]\u{a}nested = [[{ b = 2 }]]\u{a}[[eh]]\u{a}"
+w8: "u = \"\"\u{a}z = \"\"\u{a}"
+w9: "top = 1\u{a}[a]\u{a}[a.b]\u{a}[a.b.c]\u{a}[z]\u{a}"
+w10: You cannot convert non-HashRef values to TOML
+w11: You cannot convert non-HashRef values to TOML
+w12: cannot encode reference to scalar
+w13: Bad type in to_toml: CODE
+--- stderr ---

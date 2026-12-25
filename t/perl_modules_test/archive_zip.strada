@@ -1,0 +1,334 @@
+use Archive::Zip;
+
+our array @errors = ();
+
+func p(str $label, scalar $v) void {
+    say($label . ": " . (defined($v) ? "" . $v : "undef"));
+}
+
+func sh(str $cmd) str {
+    return core::qx("export LC_ALL=C; " . $cmd . " 2>&1");
+}
+
+func rmtree(str $dir) void {
+    foreach my str $n (sort(core::readdir($dir))) {
+        my str $f = $dir . "/" . $n;
+        if (core::is_symlink($f) || !(-d $f)) {
+            core::unlink($f);
+        } else {
+            rmtree($f);
+        }
+    }
+    core::rmdir($dir);
+}
+
+func errs() str {
+    my str $e = join(" ;; ", @errors);
+    @errors = ();
+    return $e eq "" ? "(none)" : $e;
+}
+
+func describe(scalar $m) str {
+    return $m->fileName() . " dir=" . $m->isDirectory() . " size=" . $m->uncompressedSize()
+        . " method=" . $m->compressionMethod() . " crc=" . $m->crc32String()
+        . " mode=" . sprintf("%o", $m->unixFileAttributes())
+        . ($m->isSymbolicLink() ? "" : " time=" . $m->lastModTime());
+}
+
+# name, method, sizes, CRC and mode of every member, as python's zipfile sees them
+func pylist(str $zip) str {
+    return sh("python3 -c 'import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nfor i in z.infolist(): print(\"py\", i.filename, i.compress_type, i.file_size, i.compress_size <= i.file_size, \"%08x\" % i.CRC, \"%o\" % (i.external_attr >> 16), i.flag_bits & 0x800, i.date_time[0], i.date_time[5] % 2)\nprint(\"py comment\", z.comment)\nprint(\"py test\", z.testzip())' " . $zip);
+}
+
+func stat_line(str $path) str {
+    if (core::is_symlink($path)) {
+        return "symlink -> " . core::readlink($path);
+    }
+    if (-d $path) {
+        return "dir";
+    }
+    if (!(-e $path)) {
+        return "missing";
+    }
+    my scalar $st = core::stat($path);
+    return "file size=" . $st->{"size"} . " mode=" . sprintf("%04o", $st->{"mode"} & 07777) . " mtime=" . $st->{"mtime"};
+}
+
+func main() int {
+    core::umask(022);
+    Archive::Zip::setErrorHandler(func (str $msg) { push(@errors, $msg); });
+    my str $dir = core::mkdtemp("/tmp/arzip-XXXXXX");
+    my int $when = 1700000000;
+    my str $text = "The quick brown fox jumps over the lazy dog.\n" x 50;
+    my str $binary = "";
+    my int $i = 0;
+    while ($i < 256) { $binary .= core::byte($i); $i = $i + 1; }
+
+    p("constants", join(",", Archive::Zip::AZ_OK(), Archive::Zip::AZ_STREAM_END(), Archive::Zip::AZ_ERROR(),
+        Archive::Zip::AZ_FORMAT_ERROR(), Archive::Zip::AZ_IO_ERROR(), Archive::Zip::COMPRESSION_STORED(),
+        Archive::Zip::COMPRESSION_DEFLATED()));
+
+    # ---- building ----
+    my $zip = Archive::Zip->new();
+    p("empty", $zip->numberOfMembers());
+    my $d = $zip->addDirectory("docs");
+    p("addDirectory", ref($d) . " " . $d->fileName() . " " . $d->isDirectory());
+    my $s = $zip->addString("hello, zip\n", "docs/hello.txt");
+    p("addString", ref($s) . " " . $s->fileName() . " " . $s->isDirectory());
+    p("string member method", $s->desiredCompressionMethod());
+    my $t = $zip->addString($text, "docs/text.txt");
+    p("old method", $t->desiredCompressionMethod(Archive::Zip::COMPRESSION_DEFLATED()));
+    p("new method", $t->desiredCompressionMethod());
+    $zip->addString($binary x 4, "bin/all-bytes.bin", 9);
+    $zip->addString("", "empty.txt", 6);
+    $zip->addString("caf\x{e9} \x{65e5}\x{672c}\n", "utf8/caf\x{e9}-\x{65e5}\x{672c}.txt");
+    core::spew($dir . "/on-disk.txt", "from a file\n" x 30);
+    core::chmod($dir . "/on-disk.txt", 0640);
+    core::utime($dir . "/on-disk.txt", 1600000000, 1600000000);
+    my $f = $zip->addFile($dir . "/on-disk.txt", "files/disk.txt");
+    p("addFile", $f->fileName() . " method=" . $f->desiredCompressionMethod() . " external=" . ($f->externalFileName() eq $dir . "/on-disk.txt" ? "ok" : "no"));
+    my $f0 = $zip->addFile($dir . "/on-disk.txt", "files/stored.txt", 0);
+    p("addFile level 0", $f0->desiredCompressionMethod());
+    p("addFile missing", $zip->addFile($dir . "/missing.txt", "x"));
+    my str $e1 = errs();
+    $e1 =~ s/\/tmp\/arzip-\w+/DIR/g;
+    p("error", $e1);
+    foreach my $m ($zip->members()) {
+        if ($m->fileName() !~ /^files\//) {
+            $m->setLastModFileDateTimeFromUnix($when);
+        }
+    }
+    p("unixFileAttributes", sprintf("%o %o", $s->unixFileAttributes(0600), $s->unixFileAttributes()));
+    p("fileComment", $s->fileComment("a member comment"));
+    p("zipfileComment", "[" . $zip->zipfileComment("the archive comment") . "] " . $zip->zipfileComment());
+    p("names", join(" | ", $zip->memberNames()));
+    p("count", $zip->numberOfMembers());
+    foreach my $m ($zip->members()) {
+        say("member " . describe($m));
+    }
+    p("memberNamed", $zip->memberNamed("docs/hello.txt")->fileName());
+    p("memberNamed missing", $zip->memberNamed("nope"));
+    p("membersMatching", join(",", map { $_->fileName(); } $zip->membersMatching("^docs/.*txt\$")));
+    p("contents", $zip->contents("docs/hello.txt"));
+    p("contents by member", length($zip->contents($t)));
+    p("contents missing", $zip->contents("nope"));
+    p("error", errs());
+    p("member contents", $s->contents());
+    p("time kept", $s->lastModTime() == $when ? "yes" : "no");
+
+    # ---- writing, and what unzip and python make of it ----
+    my str $z1 = $dir . "/one.zip";
+    p("write", $zip->writeToFileNamed($z1));
+    foreach my $m ($zip->members()) {
+        say("written " . $m->fileName() . " method=" . $m->compressionMethod() . " smaller=" . ($m->compressedSize() < $m->uncompressedSize() ? 1 : 0)
+            . " same=" . ($m->compressedSize() == $m->uncompressedSize() ? 1 : 0));
+    }
+    my str $ut = sh("unzip -tq " . $z1);
+    $ut =~ s/\/tmp\/arzip-\w+/DIR/g;
+    print("unzip -t: " . $ut);
+    print(sh("LC_ALL=C.UTF-8 unzip -Z1 " . $z1));
+    print("unzip -p: " . sh("unzip -p " . $z1 . " docs/hello.txt"));
+    p("unzip -p text same", sh("unzip -p " . $z1 . " docs/text.txt") eq $text ? "yes" : "no");
+    p("unzip -p binary md5", sh("unzip -p " . $z1 . " bin/all-bytes.bin | md5sum | cut -c1-32"));
+    print(sh("unzip -z " . $z1 . " | sed -n 2p"));
+    print(pylist($z1));
+
+    # ---- reading it back ----
+    my $back = Archive::Zip->new($z1);
+    p("read back", join(" | ", $back->memberNames()));
+    foreach my $m ($back->members()) {
+        say("back " . describe($m) . " comment=[" . $m->fileComment() . "]");
+    }
+    p("archive comment", $back->zipfileComment());
+    p("text same", $back->contents("docs/text.txt") eq $text ? "yes" : "no");
+    p("binary same", $back->contents("bin/all-bytes.bin") eq ($binary x 4) ? "yes" : "no");
+    p("empty", "[" . $back->contents("empty.txt") . "]");
+    p("utf8 name found", defined($back->memberNamed("utf8/caf\x{e9}-\x{65e5}\x{672c}.txt")) ? "yes" : "no");
+    p("utf8 name length", length(($back->memberNames())[5]));
+    p("utf8 content", $back->contents("utf8/caf\x{e9}-\x{65e5}\x{672c}.txt"));
+    p("disk file", length($back->contents("files/disk.txt")) . " " . sprintf("%o", $back->memberNamed("files/disk.txt")->unixFileAttributes())
+        . " " . $back->memberNamed("files/disk.txt")->lastModTime());
+    p("fileName", $back->fileName() eq $z1 ? "ok" : "no");
+    my str $z1b = $dir . "/one-again.zip";
+    $back->writeToFileNamed($z1b);
+    p("rewritten same bytes", core::slurp($z1b) eq core::slurp($z1) ? "yes" : "no");
+    my $second = Archive::Zip->new();
+    p("read status", $second->read($z1));
+    p("read twice", $second->read($z1) . " " . $second->numberOfMembers());
+
+    # ---- changing ----
+    p("replace contents", $back->contents("docs/hello.txt", "changed\n"));
+    my $hm = $back->memberNamed("docs/hello.txt");
+    p("after replace", $hm->contents() . $hm->uncompressedSize() . " " . $hm->crc32String());
+    $hm->fileName("docs/renamed.txt");
+    my $rm = $back->removeMember("empty.txt");
+    p("removeMember", $rm->fileName());
+    p("removeMember missing", $back->removeMember("empty.txt"));
+    my $tm = $back->memberNamed("docs/text.txt");
+    $tm->desiredCompressionMethod(Archive::Zip::COMPRESSION_STORED());
+    my $bm = $back->memberNamed("files/stored.txt");
+    $bm->desiredCompressionLevel(6);
+    $back->removeMember($back->memberNamed("bin/all-bytes.bin"));
+    $back->zipfileComment("");
+    my str $z2 = $dir . "/changed.zip";
+    p("write changed", $back->writeToFileNamed($z2));
+    print(pylist($z2));
+    my $ch = Archive::Zip->new($z2);
+    p("changed names", join(" | ", $ch->memberNames()));
+    p("changed text same", $ch->contents("docs/text.txt") eq $text ? "yes" : "no");
+    p("changed stored same", $ch->contents("files/stored.txt") eq ("from a file\n" x 30) ? "yes" : "no");
+
+    # ---- an archive made by zip ----
+    my str $src = $dir . "/src";
+    core::mkdir($src, 0755);
+    core::mkdir($src . "/pkg", 0755);
+    core::mkdir($src . "/pkg/sub", 0755);
+    core::spew($src . "/pkg/README", "read me\n");
+    core::spew($src . "/pkg/sub/big.txt", $text);
+    core::spew($src . "/pkg/sub/tiny", "x");
+    core::spew($src . "/pkg/sub/data.bin", $binary);
+    core::symlink("README", $src . "/pkg/link");
+    core::chmod($src . "/pkg/sub/tiny", 0755);
+    core::chmod($src . "/pkg/README", 0640);
+    foreach my str $n ("pkg/README", "pkg/sub/big.txt", "pkg/sub/tiny", "pkg/sub/data.bin", "pkg/sub", "pkg") {
+        core::utime($src . "/" . $n, 1650000000, 1650000000);
+    }
+    my str $z3 = $dir . "/made-by-zip.zip";
+    sh("cd " . $src . " && printf 'comment from zip\\n' | zip -q -r -y -z " . $z3 . " pkg");
+    my $iz = Archive::Zip->new($z3);
+    p("zip names", join(" | ", sort($iz->memberNames())));
+    foreach my str $n (sort($iz->memberNames())) {
+        my $m = $iz->memberNamed($n);
+        say("zip " . describe($m) . " link=" . $m->isSymbolicLink() . " enc=" . $m->isEncrypted());
+    }
+    p("zip comment", $iz->zipfileComment());
+    p("zip README", $iz->contents("pkg/README"));
+    p("zip big same", $iz->contents("pkg/sub/big.txt") eq $text ? "yes" : "no");
+    p("zip bin same", $iz->contents("pkg/sub/data.bin") eq $binary ? "yes" : "no");
+    p("zip link", $iz->contents("pkg/link"));
+    sh("cd " . $src . " && zip -q -0 -X " . $dir . "/stored.zip pkg/sub/big.txt && zip -q -9 -X " . $dir . "/stored.zip pkg/sub/data.bin");
+    my $sz = Archive::Zip->new($dir . "/stored.zip");
+    p("zip -0", join(",", map { $_->fileName() . ":" . $_->compressionMethod(); } $sz->members()));
+    p("zip -0 same", $sz->contents("pkg/sub/big.txt") eq $text ? "yes" : "no");
+    sh("cd " . $src . " && zip -q -P secret " . $dir . "/enc.zip pkg/README");
+    my $ez = Archive::Zip->new($dir . "/enc.zip");
+    p("encrypted listed", $ez->memberNamed("pkg/README")->isEncrypted());
+    p("encrypted contents", $ez->contents("pkg/README"));
+    p("encrypted error", errs());
+
+    # ---- addTree ----
+    my $tz = Archive::Zip->new();
+    p("addTree", $tz->addTree($src . "/pkg", "tree"));
+    p("addTree names", join(" | ", $tz->memberNames()));
+    p("addTree missing", $tz->addTree($dir . "/nothing", "x") . " " . $tz->numberOfMembers() . " " . errs());
+    my str $z4 = $dir . "/tree.zip";
+    $tz->writeToFileNamed($z4);
+    print(sh("unzip -Z1 " . $z4));
+    my str $ut4 = sh("unzip -tq " . $z4);
+    $ut4 =~ s/\/tmp\/arzip-\w+/DIR/g;
+    print("unzip -t: " . $ut4);
+
+    # ---- extracting ----
+    my str $out = $dir . "/out";
+    core::mkdir($out, 0755);
+    my $ex = Archive::Zip->new($z1);
+    p("extractMember", $ex->extractMember("docs/hello.txt", $out . "/hello-copy.txt"));
+    say("extracted: " . stat_line($out . "/hello-copy.txt"));
+    p("extracted content", core::slurp($out . "/hello-copy.txt"));
+    p("extractMember deep", $ex->extractMember("files/disk.txt", $out . "/a/b/c/disk.txt"));
+    say("deep: " . stat_line($out . "/a/b/c/disk.txt"));
+    p("extractMember missing", $ex->extractMember("nope", $out . "/nope"));
+    p("error", errs());
+    my str $cwd = core::getcwd();
+    core::chdir($out);
+    p("extractMember in place", $ex->extractMember("docs/text.txt"));
+    p("extractMemberWithoutPaths", $ex->extractMemberWithoutPaths("bin/all-bytes.bin"));
+    core::chdir($cwd);
+    say("in place: " . stat_line($out . "/docs/text.txt"));
+    say("without paths: " . stat_line($out . "/all-bytes.bin"));
+    p("member extractToFileNamed", $ex->memberNamed("empty.txt")->extractToFileNamed($out . "/e/empty"));
+    say("empty: " . stat_line($out . "/e/empty"));
+    rmtree($out);
+    core::mkdir($out, 0755);
+    p("extractTree", $ex->extractTree("", $out . "/all/"));
+    foreach my str $n ("docs", "docs/hello.txt", "docs/text.txt", "bin/all-bytes.bin", "empty.txt", "files/disk.txt", "files/stored.txt") {
+        say("tree " . $n . ": " . stat_line($out . "/all/" . $n));
+    }
+    p("tree utf8 file", core::slurp($out . "/all/utf8/caf\x{e9}-\x{65e5}\x{672c}.txt"));
+    p("tree binary same", core::slurp($out . "/all/bin/all-bytes.bin") eq ($binary x 4) ? "yes" : "no");
+    p("extractTree part", $ex->extractTree("docs/", $out . "/part/"));
+    p("part", join(",", sort(core::readdir($out . "/part"))));
+    p("extractTree zip's", $iz->extractTree("pkg/", $out . "/pkg/"));
+    foreach my str $n ("README", "link", "sub", "sub/big.txt", "sub/tiny", "sub/data.bin") {
+        say("pkg " . $n . ": " . stat_line($out . "/pkg/" . $n));
+    }
+    rmtree($out);
+
+    # unzip extracts what was written here
+    core::mkdir($out, 0755);
+    sh("cd " . $out . " && unzip -q " . $z1);
+    p("unzip extracted text same", core::slurp($out . "/docs/text.txt") eq $text ? "yes" : "no");
+    p("unzip extracted binary same", core::slurp($out . "/bin/all-bytes.bin") eq ($binary x 4) ? "yes" : "no");
+    my scalar $ust = core::stat($out . "/docs/hello.txt");
+    p("unzip mode and time", sprintf("%04o", $ust->{"mode"} & 07777) . " " . $ust->{"mtime"});
+    rmtree($out);
+
+    # unsafe names
+    core::mkdir($out, 0755);
+    my $bad = Archive::Zip->new();
+    $bad->addString("no", "../escape.txt");
+    $bad->addString("no", "/tmp/arzip-absolute.txt");
+    $bad->addString("no", "ok/../../escape2.txt");
+    my $lk = $bad->addString("../../etc/passwd", "evil-link");
+    $lk->unixFileAttributes(0120777);
+    core::chdir($out);
+    foreach my str $n ($bad->memberNames()) {
+        say("unsafe " . $n . ": " . $bad->extractMember($n) . " / " . errs());
+    }
+    p("unsafe tree", $bad->extractTree() . " / " . errs());
+    core::chdir($cwd);
+    p("nothing escaped", (-e ($dir . "/escape.txt") || -e "/tmp/arzip-absolute.txt" || -e ($dir . "/escape2.txt") || core::is_symlink($out . "/evil-link")) ? "ESCAPED" : "yes");
+    p("explicit destination", $bad->extractMember("../escape.txt", $out . "/safe.txt") . " " . core::slurp($out . "/safe.txt"));
+    rmtree($out);
+
+    # ---- damaged and wrong input ----
+    p("new on a missing file", defined(Archive::Zip->new($dir . "/missing.zip")) ? "object" : "undef");
+    my str $e3 = errs();
+    $e3 =~ s/\/tmp\/arzip-\w+/DIR/g;
+    p("error", $e3);
+    my $rd = Archive::Zip->new();
+    p("read missing", $rd->read($dir . "/missing.zip"));
+    errs();
+    core::spew($dir . "/short.zip", "PK");
+    p("too short", $rd->read($dir . "/short.zip") . " / " . errs());
+    core::spew($dir . "/text.zip", "this is not a zip archive at all, just some text\n");
+    p("not a zip", $rd->read($dir . "/text.zip") . " / " . errs());
+    my str $good = core::slurp($z1);
+    my int $at = index($good, "hello, zip");
+    my str $flip = core::byte_substr($good, 0, $at) . "J" . core::byte_substr($good, $at + 1, core::byte_length($good) - $at - 1);
+    core::spew($dir . "/crc.zip", $flip);
+    my $cz = Archive::Zip->new($dir . "/crc.zip");
+    p("damaged data: read", defined($cz) ? "object" : "undef");
+    p("damaged data: contents", $cz->contents("docs/hello.txt"));
+    p("damaged data: error", errs());
+    p("damaged data: other member", length($cz->contents("docs/text.txt")));
+    p("damaged data: extract", $cz->extractMember("docs/hello.txt", $dir . "/never.txt") . " " . (-e ($dir . "/never.txt") ? "written" : "not written"));
+    errs();
+    core::spew($dir . "/cut.zip", core::byte_substr($good, 0, core::byte_length($good) - 40));
+    p("truncated", (defined(Archive::Zip->new($dir . "/cut.zip")) ? "object" : "undef") . " / " . errs());
+    p("write to a bad path", $zip->writeToFileNamed($dir . "/no/such/dir/x.zip"));
+    my str $e4 = errs();
+    $e4 =~ s/\/tmp\/arzip-\w+/DIR/g;
+    p("error", $e4);
+    p("lastError", Archive::Zip::lastError() ne "" ? "set" : "empty");
+    Archive::Zip::setErrorHandler(undef);
+    $rd->read($dir . "/text.zip");
+
+    foreach my str $n ("on-disk.txt", "one.zip", "one-again.zip", "changed.zip", "made-by-zip.zip", "stored.zip", "enc.zip", "tree.zip", "short.zip", "text.zip", "crc.zip", "cut.zip") {
+        core::unlink($dir . "/" . $n);
+    }
+    rmtree($src);
+    p("scratch left", join(",", core::readdir($dir)));
+    core::rmdir($dir);
+    return 0;
+}

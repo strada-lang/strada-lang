@@ -1,0 +1,44 @@
+package Sys::Hostname;
+version "1.0.0";
+
+# Sys::Hostname - the name of this machine, compatible with Perl's
+# Sys::Hostname.
+#
+#   use Sys::Hostname qw(hostname);
+#   say(hostname());
+#
+# hostname() asks the system (gethostname(3), then uname(2)'s nodename),
+# removes any trailing NUL, CR or LF, remembers the answer for the rest of
+# the program, and dies "Cannot get host name of local machine" when
+# there is none. Given an argument it dies "hostname() does not accepts
+# arguments (it used to silently discard any provided)" (Perl's text).
+#
+# Different from Perl: there are no default exports (write
+# `use Sys::Hostname qw(hostname);` or call Sys::Hostname::hostname());
+# Perl's further fallbacks (the `hostname` and `uname -n` commands,
+# /com/host) are not tried.
+
+our scalar $host = undef;
+
+func hostname(scalar ...@args) str {
+    if (scalar(@args) > 0) {
+        die("hostname() does not accepts arguments (it used to silently discard any provided)");
+    }
+    if (defined($host)) {
+        return "" . $host;
+    }
+    my scalar $h = core::gethostname();
+    if (!defined($h) || "" . $h eq "") {
+        my scalar $u = core::uname();
+        if (defined($u) && defined($u->{"nodename"})) {
+            $h = $u->{"nodename"};
+        }
+    }
+    my str $name = defined($h) ? "" . $h : "";
+    $name =~ s/[\0\r\n]+$//;
+    if ($name eq "") {
+        die("Cannot get host name of local machine");
+    }
+    $host = $name;
+    return $name;
+}

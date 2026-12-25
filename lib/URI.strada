@@ -1,0 +1,1152 @@
+package URI;
+version "1.0.0";
+
+use URI::Escape;
+
+# URI - Uniform Resource Identifiers as objects, compatible with Perl's URI
+# (5.27): parsing, the parts and their setters, queries, canonical form,
+# and turning relative references into absolute ones and back.
+#
+#   use URI;
+#   my $u = URI->new("http://user@www.example.com:8080/a/b.html?x=1&y=2#top");
+#   $u->scheme();  $u->host();  $u->port();  $u->path();  $u->query();  $u->fragment();
+#   $u->path("/c d");                       # setters escape what must be escaped
+#   $u->query_form(q => "perl uri", page => 2);
+#   my @pairs = $u->query_form();           # ("q", "perl uri", "page", "2")
+#   say($u->as_string());
+#   my $abs = URI->new("../x?y")->abs("http://h/a/b/c");      # http://h/a/x?y
+#   my $rel = URI->new("http://h/a/x")->rel("http://h/a/b/c"); # ../x
+#   $u->canonical()->as_string();  $u->eq($other);  $u->clone();
+#
+# URI->new(STR [, SCHEME])   STR is trimmed, "<URL:...>" and "..." wrappers
+#     are removed, and characters that cannot stand in a URI are escaped.
+#     SCHEME (a name, or another URI object) says what kind of URI a
+#     relative STR is, e.g. so that port() knows the default.
+# URI->new_abs(STR, BASE)    the same as URI->new(STR, BASE)->abs(BASE)
+#
+# Every accessor returns the old value and, given an argument, sets a new
+# one; undef removes the part where that makes sense:
+#   scheme  opaque  authority  userinfo  host  port  host_port  path
+#   path_query  query  fragment  user  password
+# Others:
+#   path_segments([SEG...])  the path split at "/" and unescaped; in scalar
+#                            context the path itself
+#   query_form()             the query as a list of key, value, key, value
+#   query_form(k => v, ...) / query_form([k => v, ...]) / query_form({...})
+#                            sets it; a value may be an array reference; an
+#                            extra last argument is the delimiter ("&", ";")
+#   query_keywords([WORD...])  "?a+b" queries
+#   query_param()  query_param(KEY)  query_param(KEY, VALUE...)
+#   query_param_append(KEY, VALUE...)  query_param_delete(KEY)
+#   query_form_hash()        a hash reference; repeated keys give arrays
+#   as_string()  canonical()  eq(OTHER)  clone()  abs(BASE)  rel(BASE)
+#   default_port()  secure()  has_recognized_scheme()  TO_JSON()
+#   raw_port([PORT])         the port as written: undef without one, ""
+#                            for "host:" (Perl's _port)
+#
+# abs() and rel() are ports of Perl's code, so they give Perl's results,
+# which are RFC 3986 section 5.4's for every normal example. In the
+# abnormal ones Perl keeps a ".." that would climb above the root
+# ("../../../g" against "http://a/b/c/d;p?q" is "http://a/../g") unless
+# $URI::ABS_REMOTE_LEADING_DOTS is set, and treats a reference with the
+# base's own scheme ("http:g") as absolute unless
+# $URI::ABS_ALLOW_RELATIVE_SCHEME is set. $URI::DEFAULT_QUERY_FORM_DELIMITER
+# is honoured too.
+#
+# Default ports: http 80, https 443, ftp 21, and gopher, ldap, ldaps, nntp,
+# news, snews, nntps, pop, rlogin, rsync, rtsp, rtspu, sftp, ssh, telnet,
+# tn3270, mms, icap, icaps with the ports Perl gives them, plus ws 80 and
+# wss 443 (Perl 5.27 does not know ws and wss). For these schemes
+# canonical() lower-cases the host and drops the default port, and gives
+# http, https, rtsp, rtspu, mms, icap, icaps, ws and wss an empty path
+# "/"; secure() is 1 for https, ldaps, snews, nntps, sftp, ssh, icaps, wss.
+#
+# Different from Perl:
+# - No operator overloading: a URI object does not turn into its text in a
+#   string. Write $u->as_string(), and $a->eq($b) to compare. (Overloading
+#   would switch the whole program to overload mode.)
+# - One class. Every object is a URI; ref($u) is "URI", not "URI::http".
+#   host, port, userinfo and the other authority accessors work for every
+#   URI (Perl: only for schemes it knows to have a server part), with
+#   port() undef where no default is known. The scheme-specific classes are
+#   not provided: mailto (to, headers), file (file, dir, new_abs of a
+#   path), data, urn, ldap, sip, geo and so on are handled as generic URIs,
+#   so URI->new("x", "mailto") stays "x" (Perl: "mailto:x"), and
+#   URI::file, URI::Split, URI::QueryParam, URI::WithBase, URI::Heuristic
+#   do not exist. has_recognized_scheme() is 1 only for the schemes with
+#   a default port above (Perl: also mailto, file, data, urn, sip, ...),
+#   and sip / sips have no default port here.
+# - Perl's _port (the port as written) is raw_port.
+# - A character above 127 is escaped as the bytes of its UTF-8 form
+#   ("\x{E9}" becomes %C3%A9), which is what Perl does for a string it
+#   holds as UTF-8; Perl escapes a Latin-1 string's "\x{E9}" as %E9. A byte
+#   string (core::byte(0xE9)) is escaped byte by byte (%E9).
+# - No IDNA: a host name with characters outside ASCII is percent-escaped,
+#   not converted to "xn--" form; ihost and as_iri are not provided.
+# - A path segment with parameters ("a;b=1") comes back from
+#   path_segments() as an array reference [NAME, PARAM...]; Perl returns an
+#   object of that shape that also prints as NAME.
+# - Unescaped values (host, path_segments, query_form, ...) are byte
+#   strings: "%C3%A9" gives the two bytes of UTF-8, which Strada reads as
+#   the character U+00E9 where Perl has two Latin-1 characters.
+# - A raw IPv6 address given to authority() is recognized by Perl's
+#   fallback rule (hex digits and at least two colons).
+# - Errors are thrown with die: "Bad scheme 'x y'", "Missing base argument".
+
+our scalar $ABS_REMOTE_LEADING_DOTS = undef;
+our scalar $ABS_ALLOW_RELATIVE_SCHEME = undef;
+our scalar $DEFAULT_QUERY_FORM_DELIMITER = undef;
+
+our hash %allow = ();
+our hash %ports = ();
+
+private func default_ports() void {
+    %ports = ("http" => 80, "https" => 443, "ftp" => 21, "gopher" => 70, "ldap" => 389,
+        "ldaps" => 636, "nntp" => 119, "news" => 119, "snews" => 563, "nntps" => 563,
+        "pop" => 110, "rlogin" => 513, "rsync" => 873, "rtsp" => 554, "rtspu" => 554,
+        "sftp" => 22, "ssh" => 22, "telnet" => 23, "tn3270" => 23, "mms" => 1755,
+        "icap" => 1344, "icaps" => 1344, "ws" => 80, "wss" => 443);
+}
+
+# The table of bytes (0..127) that may stand as they are, by class name
+private func allow_table(str $cls) str {
+    if (exists($allow{$cls})) {
+        return $allow{$cls};
+    }
+    my str $alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    my str $uric = ";/?:\@&=+\$," . $alnum . "-_.!~*'()" . "%";
+    my str $set = $uric;
+    if ($cls eq "uric#") {
+        $set = $uric . "#";
+    } elsif ($cls eq "achar") {
+        # uric plus [ ], without / and ?
+        $set = ";:\@&=+\$," . $alnum . "-_.!~*'()" . "%[]";
+    } elsif ($cls eq "pchar") {
+        $set = ";/:\@&=+\$," . $alnum . "-_.!~*'()" . "%";
+    } elsif ($cls eq "user") {
+        $set = "!\$'()*,;:._~%-+=&" . $alnum;
+    } elsif ($cls eq "unreserved") {
+        $set = $alnum . "-_.!~*'()";
+    }
+    my scalar $sb = sb::new();
+    my int $c = 0;
+    while ($c < 128) {
+        sb::append($sb, index($set, chr($c)) >= 0 && $c > 32 ? "1" : "0");
+        $c = $c + 1;
+    }
+    my str $t = sb::to_string($sb);
+    $allow{$cls} = $t;
+    return $t;
+}
+
+# Escapes every byte of $s that is not in the class
+private func esc(str $s, str $cls) str {
+    my str $table = URI::allow_table($cls);
+    my int $n = core::byte_length($s);
+    my int $i = 0;
+    my int $bad = 0;
+    while ($i < $n) {
+        my int $b = core::get_byte($s, $i);
+        if ($b > 127 || substr($table, $b, 1) eq "0") {
+            $bad = 1;
+            last;
+        }
+        $i = $i + 1;
+    }
+    if ($bad == 0) {
+        return $s;
+    }
+    my scalar $sb = sb::new();
+    $i = 0;
+    while ($i < $n) {
+        my int $b = core::get_byte($s, $i);
+        if ($b > 127 || substr($table, $b, 1) eq "0") {
+            sb::append($sb, sprintf("%%%02X", $b));
+        } else {
+            sb::append($sb, chr($b));
+        }
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+private func text_of(scalar $v) str {
+    if (!defined($v)) {
+        return "";
+    }
+    if (ref($v) eq "URI") {
+        return $v->{"s"};
+    }
+    return "" . $v;
+}
+
+# Which rules apply: a known scheme's name, "_foreign" for another scheme,
+# "_generic" without one
+private func impl_for(scalar $scheme) str {
+    if (!defined($scheme) || "" . $scheme eq "" || "" . $scheme !~ /^[a-zA-Z][a-zA-Z0-9.+\-]*$/) {
+        return "_generic";
+    }
+    if (scalar(keys(%ports)) == 0) {
+        URI::default_ports();
+    }
+    my str $lc = lc("" . $scheme);
+    if (exists($ports{$lc})) {
+        return $lc;
+    }
+    return "_foreign";
+}
+
+# [ and ] were escaped with everything else: they come back in the host
+private func fix_host_brackets(str $s) str {
+    if (index($s, "%") < 0) {
+        return $s;
+    }
+    if ($s =~ /^(?:data|ldapi|urn|sqlite|sqlite3):/) {
+        return $s;
+    }
+    if ($s =~ /^mailto:/) {
+        my str $m = $s;
+        $m =~ s/%5B/[/gi;
+        $m =~ s/%5D/]/gi;
+        return $m;
+    }
+    if ($s =~ /^((?:[a-zA-Z][a-zA-Z0-9.+\-]*:)?)\/\/([^\/?\#]+)(.*)$/s) {
+        my str $pre = $1;
+        my str $orig = $2;
+        my str $rest = $3;
+        my str $user = "";
+        my str $host = $orig;
+        if ($orig =~ /^(.*@)?([^@]*)$/) {
+            $user = defined($1) ? $1 : "";
+            $host = $2;
+        }
+        my str $port = "";
+        if ($host =~ /^(.*)(:\d+)$/s) {
+            $host = $1;
+            $port = $2;
+        }
+        $host =~ s/%5B/[/gi;
+        $host =~ s/%5D/]/gi;
+        return $pre . "//" . $user . $host . $port . $rest;
+    }
+    return $s;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my str $uri = scalar(@args) > 0 ? URI::text_of($args[0]) : "";
+    my scalar $scheme = scalar(@args) > 1 ? $args[1] : undef;
+    if ($uri =~ /^<(?:URL:)?(.*)>$/) {
+        $uri = $1;
+    }
+    if ($uri =~ /^"(.*)"$/) {
+        $uri = $1;
+    }
+    $uri =~ s/^\s+//;
+    $uri =~ s/\s+$//;
+    my str $impl = "";
+    if ($uri =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*):/s) {
+        $impl = URI::impl_for($1);
+    } elsif (ref($scheme) eq "URI") {
+        $impl = $scheme->{"impl"};
+    } elsif (defined($scheme) && "" . $scheme ne "" && "" . $scheme =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*)(?::|$)/) {
+        $impl = URI::impl_for($1);
+    } else {
+        $impl = "_generic";
+    }
+    my hash %self = ("s" => URI::fix_host_brackets(URI::esc($uri, "uric#")), "impl" => $impl);
+    return bless(\%self, "URI");
+}
+
+func new_abs(scalar $class, scalar $uri, scalar $base) scalar {
+    my scalar $u = URI->new($uri, $base);
+    return $u->abs($base);
+}
+
+func clone(scalar $self) scalar {
+    my hash %c = ("s" => $self->{"s"}, "impl" => $self->{"impl"});
+    return bless(\%c, "URI");
+}
+
+func as_string(scalar $self) str {
+    return $self->{"s"};
+}
+
+func TO_JSON(scalar $self) str {
+    return $self->{"s"};
+}
+
+func has_recognized_scheme(scalar $self) int {
+    return $self->{"impl"} eq "_foreign" || $self->{"impl"} eq "_generic" ? 0 : 1;
+}
+
+func secure(scalar $self) int {
+    my str $i = $self->{"impl"};
+    return $i eq "https" || $i eq "wss" || $i eq "ldaps" || $i eq "snews" || $i eq "nntps" || $i eq "sftp" || $i eq "ssh" || $i eq "icaps" ? 1 : 0;
+}
+
+func default_port(scalar $self) scalar {
+    if (scalar(keys(%ports)) == 0) {
+        URI::default_ports();
+    }
+    if (exists($ports{$self->{"impl"}})) {
+        return $ports{$self->{"impl"}};
+    }
+    return undef;
+}
+
+# The scheme as written (not lower-cased); with an argument, sets it
+private func scheme_raw(scalar $self, array @v) scalar {
+    my str $s = $self->{"s"};
+    if (scalar(@v) == 0) {
+        if ($s =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*):/) {
+            return $1;
+        }
+        return undef;
+    }
+    my scalar $old = undef;
+    my scalar $new = $v[0];
+    if (defined($new) && "" . $new ne "") {
+        if ("" . $new !~ /^[a-zA-Z][a-zA-Z0-9.+\-]*$/) {
+            die("Bad scheme '" . $new . "'");
+        }
+        if ($s =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*):(.*)$/s) {
+            $old = $1;
+            $s = $2;
+        }
+        my scalar $n = URI->new($new . ":" . $s);
+        $self->{"s"} = $n->{"s"};
+        $self->{"impl"} = $n->{"impl"};
+    } else {
+        if ($s =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*):(.*)$/s) {
+            $old = $1;
+            $self->{"s"} = $2;
+        }
+    }
+    return $old;
+}
+
+func scheme(scalar $self, scalar ...@v) scalar {
+    my scalar $sch = URI::scheme_raw($self, @v);
+    if (!defined($sch)) {
+        return undef;
+    }
+    return lc($sch);
+}
+
+func opaque(scalar $self, scalar ...@v) scalar {
+    my str $s = $self->{"s"};
+    my str $pre = "";
+    my str $old = "";
+    my str $frag = "";
+    if ($s =~ /^([a-zA-Z][a-zA-Z0-9.+\-]*:)?([^\#]*)(\#.*)?$/s) {
+        $pre = defined($1) ? $1 : "";
+        $old = $2;
+        $frag = defined($3) ? $3 : "";
+    }
+    if (scalar(@v) > 0) {
+        my str $new = defined($v[0]) ? "" . $v[0] : "";
+        $self->{"s"} = $pre . URI::esc($new, "uric") . $frag;
+    }
+    return $old;
+}
+
+func fragment(scalar $self, scalar ...@v) scalar {
+    my str $s = $self->{"s"};
+    my scalar $old = undef;
+    my int $at = index($s, "#");
+    if ($at >= 0) {
+        $old = substr($s, $at + 1, length($s) - $at - 1);
+    }
+    if (scalar(@v) > 0) {
+        if ($at >= 0) {
+            $s = substr($s, 0, $at);
+        }
+        if (defined($v[0])) {
+            $s = $s . "#" . URI::esc("" . $v[0], "uric");
+        }
+        $self->{"s"} = $s;
+    }
+    return $old;
+}
+
+# Perl's _check_path: what must go in front of a new path
+private func path_prefix(str $path, str $pre) str {
+    if (index($pre, "/") >= 0) {
+        if ($path ne "" && $path !~ /^[\/?\#]/) {
+            return "/";
+        }
+        return "";
+    }
+    if ($path =~ /^\/\//) {
+        return "";
+    }
+    if ($pre eq "" && $path =~ /^[^:\/?\#]+:/) {
+        return "./";
+    }
+    return "";
+}
+
+private func raw_ip6(str $addr) int {
+    if ($addr eq "") {
+        return 0;
+    }
+    my int $colons = 0;
+    my int $i = 0;
+    while ($i < length($addr)) {
+        if (substr($addr, $i, 1) eq ":") {
+            $colons = $colons + 1;
+        }
+        $i = $i + 1;
+    }
+    if ($colons < 2) {
+        return 0;
+    }
+    return $addr =~ /^[:0-9a-f]{3,}$/i ? 1 : 0;
+}
+
+func authority(scalar $self, scalar ...@v) scalar {
+    my str $s = $self->{"s"};
+    my str $pre = "";
+    my scalar $old = undef;
+    my str $rest = "";
+    if ($s =~ /^((?:[a-zA-Z][a-zA-Z0-9.+\-]*:)?)(?:\/\/([^\/?\#]*))?(.*)$/s) {
+        $pre = $1;
+        $old = $2;
+        $rest = $3;
+    }
+    if (scalar(@v) > 0) {
+        my str $out = $pre;
+        if (defined($v[0])) {
+            my str $auth = URI::esc("" . $v[0], "achar");
+            if ($auth =~ /^(.*@)?([^@]+)$/s) {
+                my str $user = defined($1) ? $1 : "";
+                my str $host = $2;
+                $user = URI::esc($user, "user");
+                $user =~ s/%40$/\@/;
+                if (URI::raw_ip6($host) == 1) {
+                    $host = "[" . $host . "]";
+                }
+                $auth = $user . $host;
+            }
+            $out = $out . "//" . $auth;
+        }
+        $self->{"s"} = $out . URI::path_prefix($rest, $out) . $rest;
+    }
+    return $old;
+}
+
+# The parts around the path: [before, path, after]; $with_query: the query
+# belongs to the middle part
+private func split_path(str $s, int $with_query) array {
+    my array @r = ("", "", "");
+    if ($with_query == 1) {
+        if ($s =~ /^((?:[^:\/?\#]+:)?(?:\/\/[^\/?\#]*)?)([^\#]*)(.*)$/s) {
+            @r = ($1, $2, $3);
+        }
+    } elsif ($s =~ /^((?:[^:\/?\#]+:)?(?:\/\/[^\/?\#]*)?)([^?\#]*)(.*)$/s) {
+        @r = ($1, $2, $3);
+    }
+    return @r;
+}
+
+func path_query(scalar $self, scalar ...@v) scalar {
+    my array @p = URI::split_path($self->{"s"}, 1);
+    if (scalar(@v) > 0) {
+        my str $new = URI::esc(defined($v[0]) ? "" . $v[0] : "", "uric");
+        $self->{"s"} = $p[0] . URI::path_prefix($new, $p[0]) . $new . $p[2];
+    }
+    return $p[1];
+}
+
+func path(scalar $self, scalar ...@v) scalar {
+    if ($self->{"impl"} eq "ftp") {
+        # Perl's URI::ftp: the path includes a query
+        return URI::path_query($self, @v);
+    }
+    my array @p = URI::split_path($self->{"s"}, 0);
+    if (scalar(@v) > 0) {
+        my str $new = URI::esc(defined($v[0]) ? "" . $v[0] : "", "pchar");
+        $self->{"s"} = $p[0] . URI::path_prefix($new, $p[0]) . $new . $p[2];
+    }
+    return $p[1];
+}
+
+func path_segments(scalar $self, scalar ...@v) dynamic {
+    my str $path = "" . $self->path();
+    if (scalar(@v) > 0) {
+        my array @parts = ();
+        foreach my $a (@v) {
+            my str $seg = "";
+            if (ref($a) eq "ARRAY") {
+                my array @sub = @{$a};
+                my int $k = 0;
+                while ($k < scalar(@sub)) {
+                    my str $piece = defined($sub[$k]) ? "" . $sub[$k] : "";
+                    if ($k == 0) {
+                        $piece =~ s/%/%25/g;
+                    }
+                    $piece =~ s/;/%3B/g;
+                    $sub[$k] = $piece;
+                    $k = $k + 1;
+                }
+                $seg = join(";", @sub);
+            } else {
+                $seg = defined($a) ? "" . $a : "";
+                $seg =~ s/%/%25/g;
+                $seg =~ s/;/%3B/g;
+            }
+            $seg =~ s/\//%2F/g;
+            push(@parts, $seg);
+        }
+        $self->path(join("/", @parts));
+    }
+    if (!core::wantarray()) {
+        return $path;
+    }
+    my array @out = ();
+    foreach my str $seg (split(/\//, $path, -1)) {
+        if (index($seg, ";") >= 0) {
+            my array @sub = split(/;/, $seg, -1);
+            $sub[0] = URI::Escape::uri_unescape($sub[0]);
+            push(@out, \@sub);
+        } else {
+            push(@out, URI::Escape::uri_unescape($seg));
+        }
+    }
+    return @out;
+}
+
+func query(scalar $self, scalar ...@v) scalar {
+    my str $s = $self->{"s"};
+    my str $pre = "";
+    my scalar $old = undef;
+    my str $rest = "";
+    if ($s =~ /^([^?\#]*)(?:\?([^\#]*))?(.*)$/s) {
+        $pre = $1;
+        $old = $2;
+        $rest = $3;
+    }
+    if (scalar(@v) > 0) {
+        if (defined($v[0])) {
+            $pre = $pre . "?" . URI::esc("" . $v[0], "uric");
+        }
+        $self->{"s"} = $pre . $rest;
+    }
+    return $old;
+}
+
+private func form_escape(scalar $v) str {
+    my str $t = defined($v) ? "" . $v : "";
+    $t =~ s/([;\/?:@&=+,\$\[\]%])/sprintf("%%%02X", ord($1))/eg;
+    $t =~ s/ /+/g;
+    return $t;
+}
+
+func query_form(scalar $self, scalar ...@v) array {
+    my scalar $old = $self->query();
+    if (scalar(@v) > 0) {
+        my array @in = @v;
+        my scalar $delim = undef;
+        if (ref($in[0]) eq "ARRAY") {
+            $delim = scalar(@in) > 1 ? $in[1] : undef;
+            my array @copy = @{$in[0]};
+            @in = @copy;
+        } elsif (ref($in[0]) eq "HASH") {
+            $delim = scalar(@in) > 1 ? $in[1] : undef;
+            my scalar $h = $in[0];
+            my array @copy = ();
+            foreach my str $k (sort(keys(%{$h}))) {
+                push(@copy, $k, $h->{$k});
+            }
+            @in = @copy;
+        }
+        if (scalar(@in) % 2 == 1) {
+            $delim = pop(@in);
+        }
+        my array @q = ();
+        my int $i = 0;
+        while ($i < scalar(@in)) {
+            my str $key = URI::form_escape($in[$i]);
+            my scalar $vals = $in[$i + 1];
+            my array @vl = ();
+            if (ref($vals) eq "ARRAY") {
+                @vl = @{$vals};
+            } else {
+                push(@vl, $vals);
+            }
+            foreach my $val (@vl) {
+                if (defined($val)) {
+                    push(@q, $key . "=" . URI::form_escape($val));
+                } else {
+                    push(@q, $key);
+                }
+            }
+            $i = $i + 2;
+        }
+        if (scalar(@q) > 0) {
+            if (!defined($delim) || "" . $delim eq "" || "" . $delim eq "0") {
+                $delim = undef;
+                if (defined($old) && "" . $old =~ /([&;])/) {
+                    $delim = $1;
+                }
+                if (!defined($delim)) {
+                    $delim = $DEFAULT_QUERY_FORM_DELIMITER || "&";
+                }
+            }
+            $self->query(join("" . $delim, @q));
+        } else {
+            $self->query(undef);
+        }
+    }
+    my array @out = ();
+    if (!defined($old) || "" . $old eq "" || index("" . $old, "=") < 0) {
+        return @out;
+    }
+    foreach my str $item (split(/[&;]/, "" . $old)) {
+        my scalar $k = $item;
+        my scalar $val = undef;
+        my int $at = index($item, "=");
+        if ($at >= 0) {
+            $k = substr($item, 0, $at);
+            $val = substr($item, $at + 1, length($item) - $at - 1);
+            $val =~ s/\+/ /g;
+            $val = URI::Escape::uri_unescape($val);
+        }
+        $k =~ s/\+/ /g;
+        push(@out, URI::Escape::uri_unescape($k), $val);
+    }
+    return @out;
+}
+
+func query_keywords(scalar $self, scalar ...@v) array {
+    my scalar $old = $self->query();
+    if (scalar(@v) > 0) {
+        my array @copy = @v;
+        if (scalar(@copy) == 1 && ref($copy[0]) eq "ARRAY") {
+            my array @inner = @{$copy[0]};
+            @copy = @inner;
+        }
+        my array @esc = ();
+        foreach my $w (@copy) {
+            my str $t = defined($w) ? "" . $w : "";
+            $t =~ s/([;\/?:@&=+,\$\[\]%])/sprintf("%%%02X", ord($1))/eg;
+            push(@esc, $t);
+        }
+        if (scalar(@esc) > 0) {
+            $self->query(join("+", @esc));
+        } else {
+            $self->query(undef);
+        }
+    }
+    my array @out = ();
+    if (!defined($old) || index("" . $old, "=") >= 0) {
+        return @out;
+    }
+    foreach my str $w (split(/\+/, "" . $old, -1)) {
+        push(@out, URI::Escape::uri_unescape($w));
+    }
+    return @out;
+}
+
+private func flat_values(array @vals) array {
+    my array @out = ();
+    foreach my $x (@vals) {
+        if (ref($x) eq "ARRAY") {
+            push(@out, @{$x});
+        } else {
+            push(@out, $x);
+        }
+    }
+    return @out;
+}
+
+func query_param(scalar $self, scalar ...@v) dynamic {
+    my int $want = core::wantarray() ? 1 : 0;
+    my array @old = $self->query_form();
+    if (scalar(@v) == 0) {
+        my hash %seen = ();
+        my array @keys = ();
+        my int $j = 0;
+        while ($j < scalar(@old)) {
+            if (!exists($seen{$old[$j]})) {
+                $seen{$old[$j]} = 1;
+                push(@keys, $old[$j]);
+            }
+            $j = $j + 2;
+        }
+        return @keys;
+    }
+    my str $key = "" . $v[0];
+    my array @idx = ();
+    my int $i = 0;
+    while ($i < scalar(@old)) {
+        if ($old[$i] eq $key) {
+            push(@idx, $i);
+        }
+        $i = $i + 2;
+    }
+    if (scalar(@v) > 1) {
+        my array @rest = @v;
+        shift(@rest);
+        my array @vals = URI::flat_values(@rest);
+        my array @new = @old;
+        my array @new_i = @idx;
+        while (scalar(@new_i) > scalar(@vals)) {
+            my int $at = pop(@new_i);
+            splice(@new, $at, 2);
+        }
+        if (scalar(@vals) > scalar(@new_i)) {
+            my int $at = scalar(@new_i) > 0 ? $new_i[-1] + 2 : scalar(@new);
+            my array @extra = ();
+            while (scalar(@vals) > scalar(@new_i)) {
+                my scalar $x = splice(@vals, scalar(@new_i), 1);
+                push(@extra, $key, $x);
+            }
+            splice(@new, $at, 0, @extra);
+        }
+        my int $n = 0;
+        while ($n < scalar(@vals)) {
+            $new[$new_i[$n] + 1] = $vals[$n];
+            $n = $n + 1;
+        }
+        $self->query_form(\@new);
+    }
+    if ($want == 1) {
+        my array @found = ();
+        foreach my int $ix (@idx) {
+            push(@found, $old[$ix + 1]);
+        }
+        return @found;
+    }
+    if (scalar(@idx) > 0) {
+        return $old[$idx[0] + 1];
+    }
+    return undef;
+}
+
+func query_param_append(scalar $self, scalar $key, scalar ...@v) void {
+    my array @vals = URI::flat_values(@v);
+    my array @form = $self->query_form();
+    push(@form, $key, \@vals);
+    $self->query_form(\@form);
+}
+
+func query_param_delete(scalar $self, scalar $key) dynamic {
+    my int $want = core::wantarray() ? 1 : 0;
+    my array @old = $self->query_form();
+    my array @vals = ();
+    my array @keep = ();
+    my int $i = 0;
+    while ($i < scalar(@old)) {
+        if ($old[$i] eq "" . $key) {
+            push(@vals, $old[$i + 1]);
+        } else {
+            push(@keep, $old[$i], $old[$i + 1]);
+        }
+        $i = $i + 2;
+    }
+    if (scalar(@vals) > 0) {
+        $self->query_form(\@keep);
+    }
+    if ($want == 1) {
+        return @vals;
+    }
+    if (scalar(@vals) > 0) {
+        return $vals[0];
+    }
+    return undef;
+}
+
+func query_form_hash(scalar $self, scalar ...@v) scalar {
+    my array @old = $self->query_form();
+    if (scalar(@v) == 1) {
+        $self->query_form($v[0]);
+    } elsif (scalar(@v) > 1) {
+        $self->query_form(\@v);
+    }
+    my hash %h = ();
+    my int $i = 0;
+    while ($i < scalar(@old)) {
+        my str $k = "" . $old[$i];
+        if (exists($h{$k})) {
+            if (ref($h{$k}) ne "ARRAY") {
+                my array @two = ($h{$k});
+                $h{$k} = \@two;
+            }
+            push(@{$h{$k}}, $old[$i + 1]);
+        } else {
+            $h{$k} = $old[$i + 1];
+        }
+        $i = $i + 2;
+    }
+    return \%h;
+}
+
+func userinfo(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->authority();
+    if (scalar(@v) > 0) {
+        my str $new = defined($old) ? "" . $old : "";
+        $new =~ s/^.*@//s;
+        if (defined($v[0])) {
+            $new = URI::esc("" . $v[0], "user") . "\@" . $new;
+        }
+        $self->authority($new);
+    }
+    if (defined($old) && "" . $old =~ /^(.*)@/s) {
+        return $1;
+    }
+    return undef;
+}
+
+func host(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->authority();
+    if (scalar(@v) > 0) {
+        my str $tmp = defined($old) ? "" . $old : "";
+        my str $ui = "";
+        if ($tmp =~ /^(.*@)/s) {
+            $ui = $1;
+        }
+        my str $port = "";
+        if ($tmp =~ /(:\d+)$/) {
+            $port = $1;
+        }
+        my str $new = defined($v[0]) ? "" . $v[0] : "";
+        if ($new ne "") {
+            $new =~ s/@/%40/g;
+            if ($new =~ /^[^:]*:\d*$/ || $new =~ /\]:\d*$/) {
+                if ($new =~ /^(.*)(:\d*)$/s) {
+                    $new = $1;
+                    $port = $2;
+                }
+            }
+            if (index($new, ":") >= 0 && $new !~ /^\[/) {
+                $new = "[" . $new . "]";
+            }
+        }
+        $self->authority($ui . $new . $port);
+    }
+    if (!defined($old)) {
+        return undef;
+    }
+    my str $h = "" . $old;
+    $h =~ s/^.*@//s;
+    $h =~ s/:\d+$//;
+    if ($h =~ /^\[(.*)\]$/) {
+        $h = $1;
+    }
+    return URI::Escape::uri_unescape($h);
+}
+
+# The port as written: undef without one, "" for "host:"
+func raw_port(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->authority();
+    if (scalar(@v) > 0) {
+        my str $new = defined($old) ? "" . $old : "";
+        $new =~ s/:\d*$//;
+        if (defined($v[0])) {
+            $new = $new . ":" . $v[0];
+        }
+        $self->authority($new);
+    }
+    if (defined($old) && "" . $old =~ /:(\d*)$/) {
+        return $1;
+    }
+    return undef;
+}
+
+func port(scalar $self, scalar ...@v) scalar {
+    my scalar $port = URI::raw_port($self, @v);
+    if (!defined($port) || "" . $port eq "") {
+        return $self->default_port();
+    }
+    return $port;
+}
+
+func host_port(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->authority();
+    if (scalar(@v) > 0) {
+        $self->host($v[0]);
+    }
+    if (!defined($old)) {
+        return undef;
+    }
+    my str $hp = "" . $old;
+    $hp =~ s/^.*@//s;
+    $hp =~ s/:$//;
+    if ($hp !~ /:\d+$/) {
+        my scalar $p = $self->port();
+        $hp = $hp . ":" . (defined($p) ? "" . $p : "");
+    }
+    return $hp;
+}
+
+func user(scalar $self, scalar ...@v) scalar {
+    my scalar $info = $self->userinfo();
+    if (scalar(@v) > 0) {
+        my str $pass = defined($info) ? "" . $info : "";
+        $pass =~ s/^[^:]*//;
+        if (!defined($v[0]) && $pass eq "") {
+            $self->userinfo(undef);
+        } else {
+            my str $new = defined($v[0]) ? "" . $v[0] : "";
+            $new =~ s/%/%25/g;
+            $new =~ s/:/%3A/g;
+            $self->userinfo($new . $pass);
+        }
+    }
+    if (!defined($info)) {
+        return $self->{"impl"} eq "ftp" ? "anonymous" : undef;
+    }
+    my str $u = "" . $info;
+    $u =~ s/:.*$//s;
+    return URI::Escape::uri_unescape($u);
+}
+
+func password(scalar $self, scalar ...@v) scalar {
+    my scalar $info = $self->userinfo();
+    if (scalar(@v) > 0) {
+        my str $user = defined($info) ? "" . $info : "";
+        $user =~ s/:.*$//s;
+        if (!defined($v[0])) {
+            $self->userinfo($user ne "" ? $user : undef);
+        } else {
+            my str $new = "" . $v[0];
+            $new =~ s/%/%25/g;
+            $self->userinfo($user . ":" . $new);
+        }
+    }
+    my scalar $pass = undef;
+    if (defined($info) && "" . $info =~ /^[^:]*:(.*)$/s) {
+        $pass = URI::Escape::uri_unescape($1);
+    }
+    if (!defined($pass) && $self->{"impl"} eq "ftp") {
+        my scalar $u = $self->user();
+        if ($u eq "anonymous" || $u eq "ftp") {
+            return "anonymous\@";
+        }
+    }
+    return $pass;
+}
+
+private func canon_escape(str $hex) str {
+    my int $c = core::hex($hex);
+    if ($c < 128 && substr(URI::allow_table("unreserved"), $c, 1) eq "1") {
+        return chr($c);
+    }
+    return "%" . uc($hex);
+}
+
+func canonical(scalar $self) scalar {
+    my scalar $other = $self;
+    my scalar $sch = URI::scheme_raw($self);
+    my str $scheme = defined($sch) ? "" . $sch : "";
+    my int $uc_scheme = $scheme =~ /[A-Z]/ ? 1 : 0;
+    my int $has_esc = $self->{"s"} =~ /%[a-fA-F0-9]{2}/ ? 1 : 0;
+    if ($uc_scheme == 1 || $has_esc == 1) {
+        $other = $self->clone();
+        if ($uc_scheme == 1) {
+            $other->scheme(lc($scheme));
+        }
+        if ($has_esc == 1) {
+            my str $t = $other->{"s"};
+            $t =~ s/%([0-9a-fA-F]{2})/URI::canon_escape($1)/eg;
+            $other->{"s"} = $t;
+        }
+    }
+    my str $impl = $self->{"impl"};
+    if ($impl eq "_generic" || $impl eq "_foreign") {
+        return $other;
+    }
+    # schemes with a server part: lower-case host, no default port
+    my scalar $h = $other->host();
+    my str $host = defined($h) ? "" . $h : "";
+    my scalar $port = URI::raw_port($other);
+    my int $uc_host = $host =~ /[A-Z]/ ? 1 : 0;
+    my int $def_port = 0;
+    if (defined($port)) {
+        my scalar $dp = $self->default_port();
+        if ("" . $port eq "" || (defined($dp) && int($port) == int($dp))) {
+            $def_port = 1;
+        }
+    }
+    if ($uc_host == 1 || $def_port == 1) {
+        if ($other == $self) {
+            $other = $other->clone();
+        }
+        if ($uc_host == 1) {
+            $other->host(lc($host));
+        }
+        if ($def_port == 1) {
+            $other->port(undef);
+        }
+    }
+    if ($impl eq "http" || $impl eq "https" || $impl eq "ws" || $impl eq "wss" || $impl eq "rtsp" || $impl eq "rtspu" || $impl eq "mms" || $impl eq "icap" || $impl eq "icaps") {
+        if (defined($other->authority()) && "" . $other->path() eq "" && !defined($other->query())) {
+            if ($other == $self) {
+                $other = $other->clone();
+            }
+            $other->path("/");
+        }
+    }
+    return $other;
+}
+
+func eq(scalar $self, scalar $other) int {
+    my scalar $o = $other;
+    if (ref($o) ne "URI") {
+        $o = URI->new($other, $self);
+    }
+    if ($self->{"impl"} ne $o->{"impl"}) {
+        return 0;
+    }
+    return $self->canonical()->as_string() eq $o->canonical()->as_string() ? 1 : 0;
+}
+
+func abs(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) == 0 || !defined($v[0]) || (ref($v[0]) ne "URI" && ("" . $v[0] eq "" || "" . $v[0] eq "0"))) {
+        die("Missing base argument");
+    }
+    my scalar $base = $v[0];
+    my scalar $scheme = $self->scheme();
+    if (defined($scheme) && "" . $scheme ne "") {
+        if (!$ABS_ALLOW_RELATIVE_SCHEME) {
+            return $self;
+        }
+        if (ref($base) ne "URI") {
+            $base = URI->new($base);
+        }
+        my scalar $bs = $base->scheme();
+        if (!defined($bs) || "" . $scheme ne "" . $bs) {
+            return $self;
+        }
+    }
+    if (ref($base) ne "URI") {
+        $base = URI->new($base);
+    }
+    my scalar $abs = $self->clone();
+    $abs->scheme($base->scheme());
+    if ($self->{"s"} =~ /^(?:[a-zA-Z][a-zA-Z0-9.+\-]*:)?\/\//) {
+        return $abs;
+    }
+    $abs->authority($base->authority());
+    my str $path = "" . $self->path();
+    if ($path =~ /^\//) {
+        return $abs;
+    }
+    if ($path eq "") {
+        my scalar $b2 = $base->clone();
+        my scalar $query = $self->query();
+        if (defined($query)) {
+            $b2->query($query);
+        }
+        my scalar $fragment = $self->fragment();
+        if (defined($fragment)) {
+            $b2->fragment($fragment);
+        }
+        return $b2;
+    }
+    my str $p = "" . $base->path();
+    $p =~ s/[^\/]+$//;
+    $p = $p . $path;
+    my array @p = split(/\//, $p, -1);
+    if (scalar(@p) > 0 && $p[0] eq "") {
+        shift(@p);
+    }
+    my int $i = 1;
+    while ($i < scalar(@p)) {
+        if ($p[$i - 1] eq ".") {
+            splice(@p, $i - 1, 1);
+            if ($i > 1) {
+                $i = $i - 1;
+            }
+        } elsif ($p[$i] eq ".." && $p[$i - 1] ne "..") {
+            splice(@p, $i - 1, 2);
+            if ($i > 1) {
+                $i = $i - 1;
+                if ($i == scalar(@p)) {
+                    push(@p, "");
+                }
+            }
+        } else {
+            $i = $i + 1;
+        }
+    }
+    if (scalar(@p) > 0 && $p[-1] eq ".") {
+        $p[-1] = "";
+    }
+    if ($ABS_REMOTE_LEADING_DOTS) {
+        while (scalar(@p) > 0 && ($p[0] eq "." || $p[0] eq "..")) {
+            shift(@p);
+        }
+    }
+    $abs->path("/" . join("/", @p));
+    return $abs;
+}
+
+private func count_slashes(str $s) int {
+    my int $n = 0;
+    my int $i = 0;
+    while ($i < length($s)) {
+        if (substr($s, $i, 1) eq "/") {
+            $n = $n + 1;
+        }
+        $i = $i + 1;
+    }
+    return $n;
+}
+
+func rel(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) == 0 || !defined($v[0]) || (ref($v[0]) ne "URI" && ("" . $v[0] eq "" || "" . $v[0] eq "0"))) {
+        die("Missing base argument");
+    }
+    my scalar $rel = $self->clone();
+    my scalar $base = $v[0];
+    if (ref($base) ne "URI") {
+        $base = URI->new($base);
+    }
+    my scalar $scheme = $rel->scheme();
+    my scalar $auth = $rel->canonical()->authority();
+    my str $path = "" . $rel->path();
+    if (!defined($scheme) && !defined($auth)) {
+        return $rel;
+    }
+    my scalar $bscheme = $base->scheme();
+    my scalar $bauth = $base->canonical()->authority();
+    my str $bpath = "" . $base->path();
+    my str $s1 = defined($scheme) ? "" . $scheme : "";
+    my str $s2 = defined($bscheme) ? "" . $bscheme : "";
+    my str $a1 = defined($auth) ? "" . $auth : "";
+    my str $a2 = defined($bauth) ? "" . $bauth : "";
+    if ($s1 ne $s2 || $a1 ne $a2) {
+        return $rel;
+    }
+    if ($path !~ /^\//) {
+        $path = "/" . $path;
+    }
+    if ($bpath !~ /^\//) {
+        $bpath = "/" . $bpath;
+    }
+    $rel->scheme(undef);
+    $rel->authority(undef);
+    # the length of the common leading path components
+    my int $li = 1;
+    while (1) {
+        my int $i = index($path, "/", $li);
+        if ($i < 0 || $i != index($bpath, "/", $li) || substr($path, $li, $i - $li) ne substr($bpath, $li, $i - $li)) {
+            last;
+        }
+        $li = $i + 1;
+    }
+    $path = substr($path, $li, length($path) - $li);
+    $bpath = substr($bpath, $li, length($bpath) - $li);
+    if ($path eq $bpath && defined($rel->fragment()) && !defined($rel->query())) {
+        $rel->path("");
+    } else {
+        $path = ("../" x URI::count_slashes($bpath)) . $path;
+        if ($path eq "") {
+            $path = "./";
+        }
+        $rel->path($path);
+    }
+    return $rel;
+}

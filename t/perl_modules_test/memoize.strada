@@ -1,0 +1,102 @@
+use Memoize qw(memoize unmemoize flush_cache);
+
+our int $calls = 0;
+
+func square(int $n) int { $calls++; return $n * $n; }
+func pair(int $n) array { $calls++; return ($n, $n * 2); }
+func nothing(int $n) { $calls++; return; }
+func listref(int $n) scalar { $calls++; return [$n, $n + 1]; }
+func volume(hash %a) int { $calls++; return $a{"w"} * $a{"h"} * ($a{"d"} // 1); }
+func join3(scalar $a, scalar $b, scalar $c) str { $calls++; return (defined($a) ? $a : "U") . "/" . (defined($b) ? $b : "U") . "/" . (defined($c) ? $c : "U"); }
+
+func strip(scalar $e) str {
+    my str $m = "" . $e;
+    $m =~ s/CODE\(0x[0-9a-f]+\)/CODE(ADDR)/g;
+    $m =~ s/ at \S+ line \d+\.?\n?$//;
+    return $m;
+}
+
+func main() int {
+    my scalar $fast = memoize(\&square);
+    say("first: ", $fast->(12), " calls ", $calls);
+    say("again: ", $fast->(12), " calls ", $calls);
+    say("other: ", $fast->(5), " calls ", $calls);
+    say("sum: ", $fast->(12) + $fast->(5) + $fast->(12), " calls ", $calls);
+    say("ref: ", ref($fast));
+
+    # a recursive function calls the closure
+    my int $fcalls = 0;
+    my scalar $fib;
+    $fib = memoize(func (int $n) { $fcalls++; return $n < 2 ? $n : $fib->($n - 1) + $fib->($n - 2); });
+    say("fib(50): ", $fib->(50), " calls ", $fcalls);
+    say("fib(50) again: ", $fib->(50), " calls ", $fcalls);
+
+    # lists
+    $calls = 0;
+    my scalar $mp = memoize(\&pair);
+    my array @p1 = $mp->(4);
+    my array @p2 = $mp->(4);
+    say("pair: ", join(",", @p1), " ", join(",", @p2), " calls ", $calls);
+    $p1[0] = "changed";
+    my array @p3 = $mp->(4);
+    say("pair copy: ", join(",", @p3));
+    my scalar $mn = memoize(\&nothing);
+    my array @n1 = $mn->(1);
+    my array @n2 = $mn->(1);
+    say("nothing: ", scalar(@n1), scalar(@n2), " calls ", $calls);
+    my scalar $ml = memoize(\&listref);
+    my scalar $l1 = $ml->(7);
+    my scalar $l2 = $ml->(7);
+    say("listref: ", join(",", @{$l1}), " same ", ($l1 == $l2) ? "yes" : "no", " calls ", $calls);
+
+    # the key: arguments joined with chr(28), undef as ""
+    $calls = 0;
+    my scalar $j = memoize(\&join3);
+    say("join3: ", $j->("a", "b", "c"), " ", $j->("a", "b", "c"), " calls ", $calls);
+    say("join3 undef: ", $j->("a", undef, "c"), " ", $j->("a", "", "c"), " calls ", $calls);
+    say("join3 num/str: ", $j->(1, 2, 3), " ", $j->("1", "2", "3"), " calls ", $calls);
+
+    # NORMALIZER
+    $calls = 0;
+    my scalar $vol = memoize(\&volume, NORMALIZER => func (hash %a) {
+        return join(",", map { $_ . "=" . $a{$_} } sort(keys(%a)));
+    });
+    say("volume: ", $vol->(w => 2, h => 3, d => 4), " ", $vol->(d => 4, h => 3, w => 2), " ", $vol->(h => 3, w => 2), " calls ", $calls);
+    my scalar $ci = memoize(func (str $s) { $calls++; return length($s); }, NORMALIZER => func (str $s) { return lc($s); });
+    $calls = 0;
+    say("case-insensitive: ", $ci->("Hello"), $ci->("HELLO"), $ci->("hello"), " calls ", $calls);
+
+    # caches the caller owns
+    $calls = 0;
+    my hash %sc = ();
+    my scalar $sq = memoize(\&square, SCALAR_CACHE => ["HASH", \%sc]);
+    $sq->(3); $sq->(4); $sq->(3);
+    say("scalar cache: ", join(",", map { $_ . "=" . $sc{$_} } sort(keys(%sc))), " calls ", $calls);
+    $sc{"9"} = "seeded";
+    say("seeded: ", $sq->(9), " calls ", $calls);
+    my hash %lc = ();
+    my scalar $pl = memoize(\&pair, LIST_CACHE => ["HASH", \%lc]);
+    $pl->(5); $pl->(5);
+    say("list cache: ", join(",", map { $_ . "=[" . join(" ", @{$lc{$_}}) . "]" } sort(keys(%lc))), " calls ", $calls);
+    my scalar $mm = memoize(\&square, SCALAR_CACHE => "MEMORY", LIST_CACHE => "MERGE");
+    say("merge: ", $mm->(6), $mm->(6), " calls ", $calls);
+
+    # flush_cache and unmemoize
+    $calls = 0;
+    $fast->(12);
+    say("before flush calls ", $calls);
+    flush_cache($fast);
+    $fast->(12);
+    say("after flush calls ", $calls);
+    my scalar $orig = unmemoize($fast);
+    say("unmemoize: ", $orig->(3), " calls ", $calls, " ", $orig->(3), " calls ", $calls);
+    try { flush_cache($fast); say("no error"); } catch ($e) { say("flush unmemoized: ", strip($e)); }
+    try { unmemoize($fast); say("no error"); } catch ($e) { say("unmemoize twice: ", strip($e)); }
+    try { flush_cache($orig); say("no error"); } catch ($e) { say("flush plain: ", strip($e)); }
+    try { memoize([1]); say("no error"); } catch ($e) { say("usage: ", strip($e)); }
+    try { memoize(undef); say("no error"); } catch ($e) { say("usage undef: ", strip($e)); }
+    try { memoize(\&square, SCALAR_CACHE => "BOGUS"); say("no error"); } catch ($e) { say("bad cache: ", strip($e)); }
+    try { memoize(\&square, LIST_CACHE => ["NOPE"]); say("no error"); } catch ($e) { say("bad list cache: ", strip($e)); }
+    try { memoize("square"); say("no error"); } catch ($e) { say("by name: ", ("" . $e) =~ /cannot be replaced/ ? "refused" : "?"); }
+    return 0;
+}

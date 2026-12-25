@@ -1,0 +1,97 @@
+encode: *3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n
+encode empty and binary: *3\r\n$3\r\nSET\r\n$0\r\n\r\n$6\r\na\r\nb\x00\xff\r\n
+encode number and undef: *5\r\n$6\r\nEXPIRE\r\n$1\r\nk\r\n$2\r\n60\r\n$0\r\n\r\n$3\r\n1.5\r\n
+encode characters as UTF-8: *3\r\n$3\r\nSET\r\n$1\r\nk\r\n$9\r\ncaf\xc3\xa9 \xe2\x98\xba\r\n
+encode bytes as they are: *3\r\n$3\r\nSET\r\n$1\r\nk\r\n$2\r\n\xe9\x80\r\n
+encode one word: *1\r\n$4\r\nPING\r\n
+status: +OK next 5
+error: -ERR unknown command 'foo' next 28
+integers: :1000 next 7 | :-1 next 5 | :0 next 4
+bulk: "foobar" next 12 | empty "" next 6 | nil nil next 5
+bulk with line ends and bytes: "a\r\nb\x00\xff\r\n" next 14
+array: ["foo", "bar"] next 22
+empty and nil arrays: [] next 4 | nil-array next 5
+mixed: [:1, :2, :3, :4, "foobar"] next 32
+nested: [[:1, :2, :3], [+Foo, -Bar]] next 36
+nil inside: ["foo", nil, "bar"] next 27
+two replies in one buffer: first then 2 then complete=0
+every prefix of a reply is incomplete: iiiiiiiiiiiiiiiiiiii whole: ["hello", :42] next 20
+bad type: Redis: protocol error: unknown reply type 'h' | Redis: protocol error: unknown reply type '\x01'
+bad integer: Redis: protocol error: bad integer '12a'
+bad bulk length: Redis: protocol error: bad bulk length '-5' | Redis: protocol error: bad bulk length 'x'
+bulk without line end: Redis: protocol error: bulk string without its line end
+bad array length: Redis: protocol error: bad array length '-2'
+too deep: Redis: protocol error: arrays nested too deeply
+reply_value: ['1', ['a', undef], 'ok'] | undef | undef | ERR x
+connected: Redis 1 ping '1'
+client name: 'tester'
+echo: 'hello world'
+set: 'OK' get: 'hello' missing: undef
+binary value: 'OK' 'a\r\nb\x00\xff$5' strlen '8'
+empty value: 'OK' ''
+characters arrive as UTF-8 bytes: 'caf\xc3\xa9 \xe2\x98\xba' strlen '9'
+exists: '1''0' several: '2'
+incr/decr: 1 2 12 11 6 get '6'
+incr of text: [incr] ERR value is not an integer or out of range, 
+append: '12' 'hello, world'
+expire/ttl: '1' '100' no expiry '-1' no key '-2' expire missing '0'
+type: 'string' 'none'
+mset: 'OK'
+mget list: 3 ['v1', undef, 'v3']
+mget scalar: ARRAY ['v1', 'v2']
+keys: ['k1', 'k2', 'k3'] none: 0 scalar: ['k1', 'k2', 'k3'] empty scalar: []
+del: '1' '2' '0'
+hset: '1''2''0'
+hget: 'Ann' '31' undef undef
+hgetall: age=31 city=Oslo name=Ann | as list ['age', '31', 'city', 'Oslo', 'name', 'Ann'] | none 0
+hdel: '1' left ['city', 'Oslo', 'name', 'Ann']
+get on a hash: [get] WRONGTYPE Operation against a key holding the wrong kind of value, 
+rpush/lpush: '2' '3' '5' llen '5'
+lrange: ['a', 'b', 'c', 'd', 'e'] ['b', 'c'] ['d', 'e'] []
+lpop/rpop: 'a' 'e' left ['b', 'c', 'd'] empty undef
+sadd: '3' '1'
+smembers: ['black', 'blue', 'green', 'red'] srem '1' left ['black', 'blue', 'red']
+publish: '0'
+command(): 'OK' 'command' list ['command', undef] scalar ['command']
+unwritten method: '0' two words: 'OK' 'renamed'
+nested reply: 5 ['7', 'status', undef, ['a', ['-3']], []]
+nested, scalar: ['7', 'status', undef, ['a', ['-3']], []]
+nil array: undef in a list 0
+error inside an array: [badnest] ERR inside, 
+large reply: 300000 0123456789
+large request: '200000' same 1
+reply in pieces: ['hello', '42']
+info: db0=keys=7 redis_version=0.0.0-test role=master
+unknown command: [frobnicate] ERR unknown command 'FROBNICATE', with args beginning with: 'a' 'b', 
+wrong arguments: [get] ERR wrong number of arguments for 'get' command, 
+still usable: '1'
+reference argument: Redis: [set] an argument is a reference, not a string
+callback argument: Redis: [get] a callback argument (pipelining) is not supported
+empty command: Redis: command() needs a command name
+select: 'OK' db '3' bad: [select] ERR DB index is out of range,  db '3'
+after quit: connected 0
+then: Not connected to any server ping undef
+hung up, no reconnect: Error while reading from Redis server: Connection closed by the server connected 0
+connect again: 1 db '3' name 'tester' data kept 'command'
+garbage from the server: Redis: protocol error: unknown reply type '?' connected 0
+with reconnect: '1' connects 1
+connection lost, command sent again: 'asked again' connects 2 db '5' name 'again'
+lost twice in a row: Error while reading from Redis server: Connection closed by the server connects 3
+next command: 'command' connects 4
+read timeout: Error while reading from Redis server: timed out connected 0
+no password: [get] NOAUTH Authentication required.,  ping: [ping] NOAUTH Authentication required., 
+wrong password: [auth] WRONGPASS invalid username-password pair or user is disabled., 
+user and password: '1'
+quit: 1 connected 0 again 1 ping undef
+other user: [auth] WRONGPASS invalid username-password pair or user is disabled., 
+no_auto_connect_on_new: 0 ping undef get Not connected to any server connect 1 'command'
+odd arguments: Redis: new() takes name => value pairs
+unknown argument: Redis: unknown argument 'colour'
+bad server: Redis: server must be "host:port", not 'localhost'
+stop: 'OK'
+server gone: Error while reading from Redis server: Connection closed by the server
+cannot connect: Could not connect to Redis server at 127.0.0.1:PORT
+cannot connect, with reconnect: 1 kept trying 1
+no password needed: '1' 'OK' '1' name undef
+stop: 'OK'
+--- stderr ---

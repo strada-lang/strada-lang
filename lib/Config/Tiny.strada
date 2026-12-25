@@ -1,0 +1,220 @@
+package Config::Tiny;
+version "1.0.0";
+
+# Config::Tiny - read and write .ini style configuration files; a port of
+# Perl's Config::Tiny 2.30.
+#
+#   use Config::Tiny;
+#
+#   my $config = Config::Tiny->read("app.ini");          # undef on failure
+#   if (!defined($config)) { die(Config::Tiny->errstr()); }
+#   my $root = $config->{"_"}->{"rootproperty"};          # before any [section]
+#   my $one  = $config->{"section"}->{"one"};
+#   $config->{"newsection"} = { "this" => "that" };       # add a section
+#   $config->{"section"}->{"Foo"} = "Bar";                # change a value
+#   delete($config->{"old"});
+#   $config->write("app.ini");                            # 1, or undef on failure
+#
+#   my $c = Config::Tiny->new();                          # empty
+#   my $d = Config::Tiny->new({ "_" => { "a" => 1 } });   # from a hash reference
+#   my $e = Config::Tiny->read_string("a=1\n[s]\nb=2\n");
+#   my $text = $e->write_string();
+#
+# The object is a hash of sections, each a hash of properties; properties
+# in front of the first [section] are in the section "_".
+# File format: "name=value" lines, "[section]" lines, lines starting with
+# "#" or ";" are comments, " ; text" ends a line as a comment, blank lines
+# are skipped, white space around names and values is dropped. A line
+# "name[]=value" adds to an array (the property is then an array
+# reference); write_string writes such arrays back in that form.
+# read(FILE, ENCODING) and write(FILE, ENCODING) take an optional encoding:
+# "utf8" or "encoding(NAME)" (any name lib/Encode knows).
+# Errors (returned as undef, text in errstr()):
+#   No file name provided
+#   Failed to open file 'F' for reading: REASON     (and "for writing")
+#   Syntax error at line N: 'TEXT'
+#   Can't mix arrays and scalars at line N
+#   Illegal whitespace in section name 'S'
+#   Illegal newlines in property 'S.P'
+#
+# Different from Perl:
+# - errstr is read with Config::Tiny->errstr() or Config::Tiny::errstr();
+#   there is no $Config::Tiny::errstr variable to read directly.
+# - The encoding argument accepts "utf8", ":utf8"-style names without the
+#   colon and "encoding(NAME)"; other layer names ("raw", "bytes", "crlf")
+#   mean no conversion. Without an encoding a character string is written
+#   as Strada writes it (UTF-8 for characters above 127; Perl writes
+#   Latin-1 for characters below 256).
+
+use Encode;
+
+our str $errstr_text = "";
+
+func errstr(scalar ...@ignored) str {
+    return $errstr_text;
+}
+
+private func set_error(str $msg) scalar {
+    $errstr_text = $msg;
+    return undef;
+}
+
+private func class_of(scalar $x) str {
+    if (ref($x) ne "") {
+        return ref($x);
+    }
+    return "" . $x;
+}
+
+# "" for no conversion, else the Encode name
+private func encoding_name(scalar $encoding) str {
+    if (!$encoding) {
+        return "";
+    }
+    my str $e = "" . $encoding;
+    $e =~ s/^://;
+    if ($e =~ /^encoding\((.*)\)$/) {
+        return $1;
+    }
+    if (lc($e) eq "utf8" || lc($e) eq "utf-8") {
+        return "utf8";
+    }
+    return "";
+}
+
+func new(scalar $class, scalar $data = undef) scalar {
+    if (defined($data)) {
+        return bless($data, class_of($class));
+    }
+    my hash %self = ();
+    return bless(\%self, class_of($class));
+}
+
+func read(scalar $class_in, scalar $file = undef, scalar $encoding = undef) scalar {
+    my str $class = class_of($class_in);
+    if (!defined($file) || "" . $file eq "") {
+        return set_error("No file name provided");
+    }
+    my scalar $fh = core::open("" . $file, "r");
+    if (!defined($fh)) {
+        return set_error("Failed to open file '" . $file . "' for reading: " . core::strerror(core::errno()));
+    }
+    core::close($fh);
+    my scalar $contents = core::slurp("" . $file);
+    if (!defined($contents)) {
+        return set_error("Reading from '" . $file . "' returned undef");
+    }
+    my str $enc = encoding_name($encoding);
+    if ($enc ne "") {
+        $contents = Encode::decode($enc, $contents);
+    }
+    return read_string($class, $contents);
+}
+
+func read_string(scalar $class_in, scalar $text = undef) scalar {
+    my hash %data = ();
+    my scalar $self = bless(\%data, class_of($class_in));
+    if (!defined($text)) {
+        return undef;
+    }
+    my str $ns = "_";
+    my int $counter = 0;
+    foreach my $raw (split(/(?:\015{1,2}\012|\015|\012)/, "" . $text)) {
+        my str $line = $raw;
+        $counter++;
+        if ($line =~ /^\s*(?:\#|\;|$)/) {
+            next;
+        }
+        $line =~ s/\s\;\s.+$//g;
+        if ($line =~ /^\s*\[\s*(.+?)\s*\]\s*$/) {
+            $ns = $1;
+            if (!$self->{$ns}) {
+                $self->{$ns} = {};
+            }
+            next;
+        }
+        if ($line =~ /^\s*([^=]+?)\s*=\s*(.*?)\s*$/) {
+            my str $name = $1;
+            my str $value = $2;
+            if (!defined($self->{$ns})) {
+                $self->{$ns} = {};
+            }
+            if (length($name) >= 2 && substr($name, -2) eq "[]") {
+                my str $k = substr($name, 0, length($name) - 2);
+                if (!$self->{$ns}->{$k}) {
+                    $self->{$ns}->{$k} = [];
+                }
+                if (ref($self->{$ns}->{$k}) ne "ARRAY") {
+                    return set_error("Can't mix arrays and scalars at line " . $counter);
+                }
+                push(@{$self->{$ns}->{$k}}, $value);
+                next;
+            }
+            $self->{$ns}->{$name} = $value;
+            next;
+        }
+        return set_error("Syntax error at line " . $counter . ": '" . $line . "'");
+    }
+    return $self;
+}
+
+func write_string(scalar $self) scalar {
+    my str $contents = "";
+    my array @sections = ();
+    if (exists($self->{"_"})) {
+        push(@sections, "_");
+    }
+    foreach my $s (sort(keys(%{$self}))) {
+        if ($s ne "_") {
+            push(@sections, $s);
+        }
+    }
+    foreach my $section (@sections) {
+        if ($section =~ /(?:^\s|\n|\s$)/s) {
+            return set_error("Illegal whitespace in section name '" . $section . "'");
+        }
+        my scalar $block = $self->{$section};
+        if (length($contents) > 0) {
+            $contents .= "\n";
+        }
+        if ($section ne "_") {
+            $contents .= "[" . $section . "]\n";
+        }
+        foreach my $property (sort(keys(%{$block}))) {
+            my scalar $v = $block->{$property};
+            if (ref($v) eq "ARRAY") {
+                foreach my $element (@{$v}) {
+                    $contents .= $property . "[]=" . (defined($element) ? "" . $element : "") . "\n";
+                }
+                next;
+            }
+            my str $text = defined($v) ? "" . $v : "";
+            if ($text =~ /(?:\012|\015)/s) {
+                return set_error("Illegal newlines in property '" . $section . "." . $property . "'");
+            }
+            $contents .= $property . "=" . $text . "\n";
+        }
+    }
+    return $contents;
+}
+
+func write(scalar $self, scalar $file = undef, scalar $encoding = undef) scalar {
+    if (!defined($file) || "" . $file eq "") {
+        return set_error("No file name provided");
+    }
+    my scalar $string = $self->write_string();
+    if (!defined($string)) {
+        return undef;
+    }
+    my str $enc = encoding_name($encoding);
+    if ($enc ne "") {
+        $string = Encode::encode($enc, $string);
+    }
+    my scalar $fh = core::open("" . $file, "w");
+    if (!defined($fh)) {
+        return set_error("Failed to open file '" . $file . "' for writing: " . core::strerror(core::errno()));
+    }
+    print($fh, $string);
+    core::close($fh);
+    return 1;
+}

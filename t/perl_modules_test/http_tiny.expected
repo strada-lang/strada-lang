@@ -1,0 +1,270 @@
+get success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/hello
+get   connection=[close]
+get   content-length=[14]
+get   content-type=[text/plain]
+get   content=[Hello, world!\n]
+head success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/hello
+head   connection=[close]
+head   content-length=[14]
+head   content-type=[text/plain]
+head   content=absent
+chunked success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/chunked
+chunked   connection=[close]
+chunked   content-type=[text/plain]
+chunked   transfer-encoding=[chunked]
+chunked   x-trailer=[yes]
+chunked   content=[first second!]
+close success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/close
+close   connection=[close]
+close   content-type=[text/plain]
+close   content=[until the end\nof the stream]
+dup success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/dup
+dup   connection=[close]
+dup   content-length=[2]
+dup   set-cookie={a=1; Path=/|b=2}
+dup   x-empty=[]
+dup   x-folded=[one two three]
+dup   x-upper=[spaced  value  ]
+dup   content=[ok]
+redir success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/hello
+redir   connection=[close]
+redir   content-length=[14]
+redir   content-type=[text/plain]
+redir   content=[Hello, world!\n]
+redir   redirects=302:http://127.0.0.1:PORT/redir1 301:http://127.0.0.1:PORT/redir2
+loop success=0 status=302 reason=[Found] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/loop
+loop   connection=[close]
+loop   content-length=[0]
+loop   location=[/loop]
+loop   content=[]
+loop   redirects=302:http://127.0.0.1:PORT/loop 302:http://127.0.0.1:PORT/loop 302:http://127.0.0.1:PORT/loop
+noredir success=0 status=302 reason=[Found] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/redir1
+noredir   connection=[close]
+noredir   content-length=[5]
+noredir   location=[/redir2]
+noredir   content=[moved]
+sredir success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo?scheme-relative
+sredir   connection=[close]
+sredir   content-length=[80]
+sredir   content-type=[text/plain]
+sredir   content=[GET /echo?scheme-relative\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+sredir   redirects=302:http://127.0.0.1:PORT/sredir
+post success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo?x=1
+post   connection=[close]
+post   content-length=[183]
+post   content-type=[text/plain]
+post   content=[POST /echo?x=1\nAccept: */*\nContent-Length: 7\nContent-Type: text/x-test\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nX-custom-Header: kept case\nx-list: one\nx-list: two\nbody[7]=a=1&b=2]
+post0 success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+post0   connection=[close]
+post0   content-length=[83]
+post0   content-type=[text/plain]
+post0   content=[POST /echo\nContent-Length: 0\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+put0 success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+put0   connection=[close]
+put0   content-length=[82]
+put0   content-type=[text/plain]
+put0   content=[PUT /echo\nContent-Length: 0\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+put success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+put   connection=[close]
+put   content-length=[129]
+put   content-type=[text/plain]
+put   content=[PUT /echo\nContent-Length: 8\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[8]=put body]
+delete success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+delete   connection=[close]
+delete   content-length=[67]
+delete   content-type=[text/plain]
+delete   content=[DELETE /echo\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+patch success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+patch   connection=[close]
+patch   content-length=[124]
+patch   content-type=[text/plain]
+patch   content=[PATCH /echo\nContent-Length: 1\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[1]=p]
+options success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+options   connection=[close]
+options   content-length=[68]
+options   content-type=[text/plain]
+options   content=[OPTIONS /echo\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+form-h success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+form-h   connection=[close]
+form-h   content-length=[160]
+form-h   content-type=[text/plain]
+form-h   content=[POST /echo\nContent-Length: 27\nContent-Type: application/x-www-form-urlencoded\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[27]=a=1%262&b=two+words&c=x&c=y]
+form-a success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+form-a   connection=[close]
+form-a   content-length=[174]
+form-a   content-type=[text/plain]
+form-a   content=[POST /echo\nContent-Length: 28\nContent-Type: application/x-www-form-urlencoded\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nx-extra: yes\nbody[28]=z=1&a=caf%C3%A9+%E2%98%BA&e=]
+enc1 a=1&b=2&k+k=v%2Fv&l=3&l=4
+enc2 b=2&a=1&~-._=%21%2A%27%28%29&u=%E2%82%AC
+enc3 |
+enc-err Usage: $http->www_form_urlencode(DATAREF)\n
+enc-err form data reference must have an even number of terms\n
+see success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo?from=see
+see   connection=[close]
+see   content-length=[137]
+see   content-type=[text/plain]
+see   content=[GET /echo?from=see\nContent-Length: 7\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[7]=dropped]
+see   redirects=303:http://127.0.0.1:PORT/see
+temp-post success=0 status=307 reason=[Temporary Redirect] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/temp
+temp-post   connection=[close]
+temp-post   content-length=[0]
+temp-post   location=[/echo]
+temp-post   content=[]
+temp-get success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+temp-get   connection=[close]
+temp-get   content-length=[64]
+temp-get   content-type=[text/plain]
+temp-get   content=[GET /echo\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+temp-get   redirects=307:http://127.0.0.1:PORT/temp
+code success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+code   connection=[close]
+code   content-length=[145]
+code   content-type=[text/plain]
+code   content=[POST /echo\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nTransfer-Encoding: chunked\nUser-Agent: test-agent/1\nbody[13]=<alpha><beta>]
+trailer success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+trailer   connection=[close]
+trailer   content-length=[148]
+trailer   content-type=[text/plain]
+trailer   content=[POST /echo\nContent-Type: text/plain\nHost: 127.0.0.1:PORT\ntrailer X-Sum: 9\nTransfer-Encoding: chunked\nUser-Agent: test-agent/1\nbody[13]=<alpha><beta>]
+code-len success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+code-len   connection=[close]
+code-len   content-length=[129]
+code-len   content-type=[text/plain]
+code-len   content=[PUT /echo\nContent-Length: 8\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[8]=12345678]
+code-mismatch status=599 content=[Content-Length mismatch (got: 8 expected: 9)\n]
+204 success=1 status=204 reason=[No Content] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/nocontent
+204   connection=[close]
+204   x-note=[empty]
+204   content=absent
+304 success=0 status=304 reason=[Not Modified] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/notmod
+304   connection=[close]
+304   etag=["abc"]
+304   content=absent
+404 success=0 status=404 reason=[Not Found] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/missing
+404   connection=[close]
+404   content-length=[10]
+404   content-type=[text/plain]
+404   content=[not here\n\n]
+500 success=0 status=500 reason=[Internal Server Error] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/err
+500   connection=[close]
+500   content-length=[5]
+500   content=[oops\n]
+noreason success=1 status=200 reason=[] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/noreason
+noreason   connection=[close]
+noreason   content-length=[1]
+noreason   content=[x]
+http10 success=1 status=200 reason=[OK] protocol=HTTP/1.0 url=http://127.0.0.1:PORT/http10
+http10   content-type=[text/plain]
+http10   content=[old protocol body]
+continue success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/continue
+continue   connection=[close]
+continue   content-length=[5]
+continue   content=[after]
+binary success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/binary
+binary   connection=[close]
+binary   content-length=[6]
+binary   content-type=[application/octet-stream]
+binary   content=[\x00\xFF\xC3\xA9\r\n]
+badstatus success=0 status=599 reason=[Internal Exception] protocol=none url=http://127.0.0.1:PORT/badstatus
+badstatus   content-length=[39]
+badstatus   content-type=[text/plain]
+badstatus   content=[Malformed Status-Line: BOGUS reply\\r\\n\n]
+badheader status=599 content=[Malformed header line: no colon here\\r\\n\n]
+badchunk status=599 content=[Malformed chunk head: zz\\r\\n\n]
+short status=599 content=[Unexpected end of stream\n]
+http2 status=599 content=[Unsupported HTTP protocol: HTTP/2.0\n]
+big status=200 length=100000 tail=56789
+max_size status=599 content=[Size of response body exceeds the maximum allowed of 1000\n]
+data_cb status=200 total=100000 calls>0=1 seen=200 content=[]
+data_cb404 calls=0 content=[not here\n\n]
+defaults success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+defaults   connection=[close]
+defaults   content-length=[87]
+defaults   content-type=[text/plain]
+defaults   content=[GET /echo\nAccept: over/ride\nHost: 127.0.0.1:PORT\nUser-Agent: dflt\nX-Default: d\nbody[0]=]
+auth success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://user:p%40ss@127.0.0.1:PORT/echo
+auth   connection=[close]
+auth   content-length=[98]
+auth   content-type=[text/plain]
+auth   content=[GET /echo\nAuthorization: Basic dXNlcjpwQHNz\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+auth-own success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://user:pw@127.0.0.1:PORT/echo
+auth-own   connection=[close]
+auth-own   content-length=[88]
+auth-own   content-type=[text/plain]
+auth-own   content=[GET /echo\nAuthorization: Bearer t\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+peer success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://Other.Invalid:PORT/echo
+peer   connection=[close]
+peer   content-length=[68]
+peer   content-type=[text/plain]
+peer   content=[GET /echo\nHost: other.invalid:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+peer-code success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://other.invalid:PORT/echo
+peer-code   connection=[close]
+peer-code   content-length=[68]
+peer-code   content-type=[text/plain]
+peer-code   content=[GET /echo\nHost: other.invalid:PORT\nUser-Agent: test-agent/1\nbody[0]=]
+xredir success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://other.invalid:PORT/echo
+xredir   connection=[close]
+xredir   content-length=[78]
+xredir   content-type=[text/plain]
+xredir   content=[GET /echo\nHost: other.invalid:PORT\nUser-Agent: test-agent/1\nX-Keep: k\nbody[0]=]
+xredir   redirects=302:http://127.0.0.1:PORT/xredir
+xredir-allow success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://other.invalid:PORT/echo
+xredir-allow   connection=[close]
+xredir-allow   content-length=[79]
+xredir-allow   content-type=[text/plain]
+xredir-allow   content=[GET /echo\nAuthorization: secret\nHost: other.invalid:PORT\nUser-Agent: t\nbody[0]=]
+xredir-allow   redirects=302:http://127.0.0.1:PORT/xredir
+host-header status=599 content=[The 'Host' header must not be provided as header option\n]
+bad-name status=599 content=[Invalid HTTP header field name: bad name\n]
+bad-value status=599 content=[Invalid HTTP header field value (X-V): a\\x01b\n]
+fold-value success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+fold-value   connection=[close]
+fold-value   content-length=[73]
+fold-value   content-type=[text/plain]
+fold-value   content=[GET /echo\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nX-V: a b\nbody[0]=]
+no-url status=599 content=[Cannot parse URL: 'nonsense'\n]
+ftp status=599 content=[Unsupported URL scheme 'ftp'\n]
+wide status=599 content=[Wide character in request message body\n]
+latin1 success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+latin1   connection=[close]
+latin1   content-length=[126]
+latin1   content-type=[text/plain]
+latin1   content=[POST /echo\nContent-Length: 4\nContent-Type: application/octet-stream\nHost: 127.0.0.1:PORT\nUser-Agent: test-agent/1\nbody[4]=caf\xE9]
+slow ok=200 [late] timed=599 [Timed out while waiting for socket to become ready for reading\n]
+refused success=0 status=599 reason=[Internal Exception] content=[Could not connect to '127.0.0.1:DEAD': REASON] type=text/plain
+keep conn+0 req=1 | conn+0 req=2 | conn+0 req=3 | conn+0 req=4 | conn+1 req=1 connected=127.0.0.1:PORT after=no
+no-keep success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+no-keep   connection=[close]
+no-keep   content-length=[71]
+no-keep   content-type=[text/plain]
+no-keep   content=[GET /echo\nConnection: close\nHost: 127.0.0.1:PORT\nUser-Agent: t\nbody[0]=]
+usage Usage: $http->get(URL, [HASHREF])\n
+usage Usage: $http->post_form(URL, DATAREF, [HASHREF])\n
+usage Usage: $http->request(METHOD, URL, [HASHREF])\n
+usage Usage: $http->mirror(URL, FILE, [HASHREF])\n
+mirror1 success=1 status=200 file=[mirrored\nit\n] mtime=784903526
+mirror2 success=1 status=304 ims=[Tue, 15 Nov 1994 12:45:26 GMT] mtime=784903526
+mirror3 success=0 status=404 files=m.txt
+jar1 success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/dup
+jar1   connection=[close]
+jar1   content-length=[2]
+jar1   set-cookie={a=1; Path=/|b=2}
+jar1   x-empty=[]
+jar1   x-folded=[one two three]
+jar1   x-upper=[spaced  value  ]
+jar1   content=[ok]
+jar2 success=1 status=200 reason=[OK] protocol=HTTP/1.1 url=http://127.0.0.1:PORT/echo
+jar2   connection=[close]
+jar2   content-length=[69]
+jar2   content-type=[text/plain]
+jar2   content=[GET /echo\nCookie: jar=b=2\nHost: 127.0.0.1:PORT\nUser-Agent: t\nbody[0]=]
+jar-log header http://127.0.0.1:PORT/dup ; add http://127.0.0.1:PORT/dup <a=1; Path=/> ; add http://127.0.0.1:PORT/dup <b=2> ; header http://127.0.0.1:PORT/echo
+jar-err Cookie jar must provide the 'cookie_header' method\n
+jar-err Cookie jar must provide the 'add' method\n
+attrs agent=[mine HTTP-Tiny/V] default=[HTTP-Tiny/V] timeout=60 max_redirect=5 keep_alive=1 verify_SSL=1
+attrs2 agent=[x] timeout=7 max_redirect=1 max_size=10 dh=a,1
+https status=599 reason=[Internal Exception] content=[IO::Socket::SSL must be loaded for https support: add 'use IO::Socket::SSL;' to the program\n]
+can_ssl 0 [IO::Socket::SSL must be loaded for https support: add 'use IO::Socket::SSL;' to the program\n]
+quit status=200 content=[bye]
+server exit=0
+--- stderr ---

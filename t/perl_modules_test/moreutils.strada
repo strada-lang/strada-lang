@@ -1,0 +1,151 @@
+use List::MoreUtils qw(any all none notall one any_u all_u one_u true false firstidx first_index lastidx last_index onlyidx firstval lastval onlyval firstres lastres onlyres indexes apply after_incl before_incl part uniq distinct singleton duplicates frequency occurrences mode minmax minmaxstr natatime slideatatime mesh zip zip6 listcmp pairwise slide each_array arrayify insert_after insert_after_string reduce_0 reduce_1 reduce_u sort_by nsort_by bsearch bsearchidx lower_bound upper_bound equal_range binsert bremove samples);
+
+func v(scalar $x) str {
+    if (!defined($x)) { return "undef"; }
+    if (ref($x) eq "ARRAY") {
+        my array @p = ();
+        foreach my $e (@{$x}) { push(@p, v($e)); }
+        return "[" . join(",", @p) . "]";
+    }
+    return "" . $x;
+}
+func show(str $label, array @l) void {
+    my array @p = ();
+    foreach my $e (@l) { push(@p, v($e)); }
+    say($label . ": (" . join(",", @p) . ")");
+}
+
+func main() int {
+    my array @n = (3, 1, 4, 1, 5, 9, 2, 6, 5, 3);
+    my array @w = ("apple", "bob", "cat", "bob", "dog", "apple", "eel");
+    my array @e = ();
+    my scalar $gt4 = func ($x) { return $x > 4; };
+    my scalar $gt0 = func ($x) { return $x > 0; };
+    my scalar $gt9 = func ($x) { return $x > 9; };
+    my scalar $eq9 = func ($x) { return $x == 9; };
+
+    show("any", any($gt4, @n), any($gt9, @n), any($gt4, @e));
+    show("all", all($gt0, @n), all($gt4, @n), all($gt4, @e));
+    show("none", none($gt9, @n), none($gt4, @n), none($gt4, @e));
+    show("notall", notall($gt4, @n), notall($gt0, @n), notall($gt4, @e));
+    show("one", one($eq9, @n), one($gt4, @n), one($gt9, @n), one($gt4, @e));
+    show("any_u", any_u($gt4, @n), any_u($gt4, @e));
+    show("all_u", all_u($gt0, @n), all_u($gt4, @e));
+    show("one_u", one_u($eq9, @n), one_u($gt4, @e));
+    show("true/false", true($gt4, @n), false($gt4, @n), true($gt4, @e));
+
+    show("firstidx", firstidx($gt4, @n), first_index($gt9, @n), firstidx($gt4, @e));
+    show("lastidx", lastidx($gt4, @n), last_index($gt9, @n));
+    show("onlyidx", onlyidx($eq9, @n), onlyidx($gt4, @n), onlyidx($gt9, @n));
+    show("firstval", firstval($gt4, @n), firstval($gt9, @n));
+    show("lastval", lastval($gt4, @n), lastval($gt9, @n));
+    show("onlyval", onlyval($eq9, @n), onlyval($gt4, @n), onlyval($gt9, @n));
+    my scalar $dbl = func ($x) { return $x > 4 ? $x * 2 : 0; };
+    show("firstres", firstres($dbl, @n), firstres($gt9, @n));
+    show("lastres", lastres($dbl, @n));
+    show("onlyres", onlyres(func ($x) { return $x == 9 ? "nine" : ""; }, @n), onlyres($dbl, @n));
+    show("indexes", indexes($gt4, @n));
+    show("indexes none", indexes($gt9, @n));
+
+    show("apply", apply(func ($x) { return $x * 10; }, @n));
+    show("apply str", apply(func ($x) { my str $s = $x; $s =~ s/o/0/g; return $s; }, @w));
+    show("n unchanged", @n);
+    show("after", List::MoreUtils::after($eq9, @n));
+    show("after none", List::MoreUtils::after($gt9, @n));
+    show("after_incl", after_incl($eq9, @n));
+    show("before", List::MoreUtils::before($eq9, @n));
+    show("before none", List::MoreUtils::before($gt9, @n));
+    show("before_incl", before_incl($eq9, @n));
+    show("before_incl none", before_incl($gt9, @n));
+
+    show("part", part(func ($x) { return $x % 3; }, @n));
+    show("part holes", part(func ($x) { return $x > 4 ? 3 : 1; }, @n));
+    my int $pi = 0;
+    show("part idx", part(func ($x) { return $pi++ % 2; }, @w));
+
+    show("uniq", uniq(@n));
+    show("distinct", distinct(@w));
+    show("uniq undef", uniq(1, undef, "", undef, 1, ""));
+    my $cnt = uniq(@n);
+    show("uniq count", $cnt);
+    show("singleton", singleton(@n));
+    show("singleton w", singleton(@w));
+    show("duplicates", duplicates(@n));
+    show("duplicates w", duplicates(@w));
+    my hash %fr = frequency(@w);
+    show("frequency", map { $_ . "=" . $fr{$_} } sort(keys(%fr)));
+    my array @occ = ();
+    foreach my $o (occurrences(@w)) {
+        if (ref($o)) { my array @so = sort(@{$o}); push(@occ, \@so); } else { push(@occ, $o); }
+    }
+    show("occurrences", @occ);
+    my array @md = mode(@n);
+    my array @mdv = sort { $a <=> $b } @md[1 .. scalar(@md) - 1];
+    show("mode", $md[0], @mdv);
+    show("mode one", mode(7, 8, 8, 9));
+    show("minmax", minmax(@n));
+    show("minmax 1", minmax(7));
+    show("minmax 0", minmax(@e));
+    show("minmax neg", minmax(-2.5, 3, -7, 0, 11.25));
+    show("minmaxstr", minmaxstr(@w));
+
+    my scalar $it = natatime(3, @n);
+    while (my @chunk = $it->()) { show("natatime", @chunk); }
+    my scalar $it2 = natatime(4, @e);
+    my array @none = $it2->();
+    show("natatime empty", scalar(@none));
+    my scalar $sl = slideatatime(2, 3, 1, 2, 3, 4, 5, 6, 7);
+    while (my @win = $sl->()) { show("slideatatime", @win); }
+
+    my array @a = (1, 2, 3);
+    my array @b = ("a", "b", "c", "d");
+    my array @c = ("x");
+    show("mesh", mesh(\@a, \@b));
+    show("zip 3", zip(\@a, \@b, \@c));
+    show("zip6", zip6(\@a, \@b));
+    my hash %lc = listcmp([1, 2, 3, 2], [2, 3, 4], [3, 4, 5, 1]);
+    show("listcmp", map { $_ . "=" . v($lc{$_}) } sort(keys(%lc)));
+    show("pairwise +", pairwise(func ($x, $y) { return $x + $y; }, [1, 2, 3], [10, 20, 30]));
+    show("pairwise uneven", pairwise(func ($x, $y) { return v($x) . "/" . v($y); }, \@a, \@b));
+    show("pairwise list", pairwise(func ($x, $y) { return ($x, $y); }, [1, 2], ["p", "q"]));
+    show("slide", slide(func ($x, $y) { return $y - $x; }, @n));
+    show("slide 1", slide(func ($x, $y) { return $y - $x; }, 5));
+
+    my scalar $ea = each_array(\@a, \@b, \@c);
+    show("ea index before", $ea->("index"));
+    while (my @row = $ea->()) { show("each_array", @row, "idx", $ea->("index")); }
+    show("ea index after", $ea->("index"));
+
+    show("arrayify", arrayify(1, [2, [3, 4], 5], [[6]], 7));
+
+    my array @ins = ("a", "b", "c", "b");
+    show("insert_after", insert_after(func ($x) { return $x eq "b"; }, "X", \@ins), @ins);
+    show("insert_after miss", insert_after(func ($x) { return $x eq "zz"; }, "X", \@ins), @ins);
+    show("insert_after_string", insert_after_string("c", "Y", \@ins), @ins);
+    show("insert_after_string miss", insert_after_string("q", "Y", \@ins), @ins);
+
+    show("reduce_0", reduce_0(func ($acc, $x) { return $acc + $x; }, @n), reduce_0(func ($acc, $x) { return $acc + $x; }, @e));
+    show("reduce_1", reduce_1(func ($acc, $x) { return $acc * $x; }, 2, 3, 4), reduce_1(func ($acc, $x) { return $acc * $x; }, @e));
+    show("reduce_u", reduce_u(func ($acc, $x) { return defined($acc) ? $acc . "-" . $x : $x; }, @w), reduce_u(func ($acc, $x) { return 1; }, @e));
+
+    show("sort_by", sort_by(func ($x) { return length($x) . $x; }, "ccc", "a", "bb", "aa", "c"));
+    show("nsort_by", nsort_by(func ($x) { return 0 - $x; }, @n));
+
+    my array @s = (1, 3, 5, 7, 9, 11);
+    show("bsearchidx", bsearchidx(func ($x) { return $x <=> 7; }, @s), bsearchidx(func ($x) { return $x <=> 1; }, @s), bsearchidx(func ($x) { return $x <=> 11; }, @s), bsearchidx(func ($x) { return $x <=> 4; }, @s), bsearchidx(func ($x) { return $x <=> 99; }, @s));
+    show("bsearch", bsearch(func ($x) { return $x <=> 5; }, @s));
+    show("bsearch miss", bsearch(func ($x) { return $x <=> 6; }, @s));
+    my array @d = (1, 2, 2, 2, 5, 8);
+    show("lower_bound", lower_bound(func ($x) { return $x <=> 2; }, @d), lower_bound(func ($x) { return $x <=> 3; }, @d), lower_bound(func ($x) { return $x <=> 0; }, @d), lower_bound(func ($x) { return $x <=> 9; }, @d));
+    show("upper_bound", upper_bound(func ($x) { return $x <=> 2; }, @d), upper_bound(func ($x) { return $x <=> 3; }, @d), upper_bound(func ($x) { return $x <=> 0; }, @d), upper_bound(func ($x) { return $x <=> 9; }, @d));
+    show("equal_range", equal_range(func ($x) { return $x <=> 2; }, @d));
+    show("binsert", binsert(func ($x) { return $x <=> 4; }, 4, \@d), @d);
+    show("bremove", bremove(func ($x) { return $x <=> 5; }, \@d), @d);
+
+    my array @smp = samples(4, @n);
+    show("samples", scalar(@smp), all(func ($x) { return any(func ($y) { return $y == $x; }, @n); }, @smp));
+    try { samples(20, @n); say("no error"); } catch ($err) { print("samples error: " . $err); }
+    try { my scalar $bad = each_array(\@a, "x"); say("no error"); } catch ($err) { print("each_array error: " . $err); }
+    try { $ea->("bogus"); say("no error"); } catch ($err) { say("iterator error: " . $err); }
+    return 0;
+}

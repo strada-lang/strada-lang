@@ -1,0 +1,71 @@
+use Text::Tabs qw(expand unexpand);
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "<undef>"; }
+    my str $t = "" . $s;
+    $t =~ s/\t/<T>/g;
+    $t =~ s/\n/<N>/g;
+    $t =~ s/ /./g;
+    return "{" . $t . "}";
+}
+func show(str $label, array @w) void {
+    my array @o = ();
+    foreach my $x (@w) { push(@o, vis($x)); }
+    say($label . ": " . scalar(@w) . " " . join(" ", @o));
+}
+
+func main() int {
+    show("e1", expand("a\tb"));
+    show("e2", expand("\tx", "ab\tcd\tef", "12345678\t9"));
+    show("e3", expand("1234567\t8", "123456789\tA"));
+    show("e4", expand("line one\tx\nb\ty\n\tz"));
+    show("e5", expand(""));
+    show("e6", expand("no tabs here"));
+    show("e7", expand("\t\t"));
+    show("e8", expand("trailing\t"));
+    show("e9", expand("a\tb\n"));
+    show("e10", expand("e\x{301}\tx", "\x{E9}\x{E9}\ty", "\x{4E2D}\x{6587}\tz"));
+    show("e11", expand(undef, "a\tb"));
+    show("e12", expand());
+    my str $one = expand("p\tq", "second");
+    say("e13: " . vis($one));
+    my $none = expand();
+    say("e14: " . vis($none));
+    show("e15", expand("a\n\n\tb\n"));
+    show("e16", expand("a\r\tb"));
+
+    show("u1", unexpand("a       b"));
+    show("u2", unexpand("        x", "ab      cd      ef"));
+    show("u3", unexpand("a b  c   d    e"));
+    show("u4", unexpand("12345678        9"));
+    show("u5", unexpand("      7 x", "       8x", "        9x"));
+    show("u6", unexpand("line one        x\nb       y\n        z"));
+    show("u7", unexpand(""));
+    show("u8", unexpand("trailing        "));
+    show("u9", unexpand("a\tb  c\td"));
+    show("u10", unexpand("                "));
+    show("u11", unexpand("a               b"));
+    show("u12", unexpand("e\x{301}      x", "\x{E9}\x{E9}      y"));
+    show("u13", unexpand("x\n"));
+    show("u14", unexpand(undef, "a       b"));
+    my str $uone = unexpand("p       q", "second");
+    say("u15: " . vis($uone));
+    show("u16", unexpand("ab     \n      cd"));
+    show("u17", unexpand("abcdefg h", "abcdef  h", "abcdefgh  i"));
+
+    $Text::Tabs::tabstop = 4;
+    show("t4e1", expand("a\tb", "abcd\te", "\t\tx"));
+    show("t4u1", unexpand("a   b", "abcd    e", "        x", "ab  cd  ef"));
+    show("t4u2", unexpand("    "));
+    $Text::Tabs::tabstop = 1;
+    show("t1e", expand("a\tb\t\tc"));
+    show("t1u", unexpand("a  b c"));
+    $Text::Tabs::tabstop = 3;
+    show("t3e", expand("a\tbc\tdef\tg"));
+    show("t3u", unexpand("a  bc def   g"));
+    $Text::Tabs::tabstop = 8;
+    my array @rt = unexpand(expand("x\ty\tz", "\tindented"));
+    show("rt", @rt);
+    say("join: " . vis(join("|", expand("a\tb", "c\td"))));
+    return 0;
+}

@@ -1,0 +1,50 @@
+lock_keys ret: HASH
+store new: ERR Attempt to access disallowed key 'c' in a restricted hash
+fetch bad: ERR Attempt to access disallowed key 'zz' in a restricted hash
+exists bad: 0
+delete bad: ERR Attempt to delete disallowed key 'zz' from a restricted hash
+delete ok: 1
+keys: b
+legal: a,b
+hidden: a
+exists hidden: 0
+fetch hidden: undef
+store hidden: 9
+locked: 1,,1
+lock_value: ERR Modification of a read-only value attempted
+delete ro: ERR Attempt to delete readonly key 'b' from a restricted hash
+unlock_value: 5
+clear: a|b
+assign ok: b,7
+tied after unlock: no
+after unlock: b,new
+lock_keys list: b,extra,new
+tied while locked: Hash::Util::Restricted
+lock_keys bad list: ERR Hash has key 'new' which is not in the new key set
+locked after bad: 0
+lock_keys_plus: b,new,p1,p2
+lock_hash: ERR Modification of a read-only value attempted
+lock_hash new: ERR Attempt to access disallowed key 'w' in a restricted hash
+lock_hash delete: ERR Attempt to delete readonly key 'x' from a restricted hash
+inner: 2
+hash_locked g: 1,
+unlock_hash: w,x,y,z
+values kept: 3,5,1,2
+lock_value unrestricted: ERR Modification of a read-only value attempted
+delete ro unrestricted: 1
+locked v: 0
+recurse: ERR Modification of a read-only value attempted
+recurse2: ERR Attempt to access disallowed key 'd' in a restricted hash
+recurse3: 1
+unrecurse: 2
+all_keys: a|b,c
+lock_ref_keys: ERR Attempt to access disallowed key 'b' in a restricted hash
+lock_hashref: ERR Modification of a read-only value attempted
+delete missing legal: undef
+lock_value bad key: ERR Attempt to access disallowed key 'nope' in a restricted hash
+scalar: 1
+store hidden again: 5
+iterate: 6,1,2,3
+compound: 12,3x
+copy is free: 4,3
+--- stderr ---

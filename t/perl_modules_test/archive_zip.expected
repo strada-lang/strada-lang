@@ -1,0 +1,199 @@
+constants: 0,1,2,3,4,0,8
+empty: 0
+addDirectory: Archive::Zip::Member docs/ 1
+addString: Archive::Zip::Member docs/hello.txt 0
+string member method: 0
+old method: 0
+new method: 8
+addFile: files/disk.txt method=8 external=ok
+addFile level 0: 0
+addFile missing: undef
+error: error: addFile: DIR/missing.txt is not a readable file
+unixFileAttributes: 100666 100600
+fileComment: a member comment
+zipfileComment: [] the archive comment
+names: docs/ | docs/hello.txt | docs/text.txt | bin/all-bytes.bin | empty.txt | utf8/café-日本.txt | files/disk.txt | files/stored.txt
+count: 8
+member docs/ dir=1 size=0 method=0 crc=00000000 mode=40755 time=1700000000
+member docs/hello.txt dir=0 size=11 method=0 crc=cb72381b mode=100600 time=1700000000
+member docs/text.txt dir=0 size=2250 method=0 crc=2fdd181d mode=100666 time=1700000000
+member bin/all-bytes.bin dir=0 size=1024 method=0 crc=b70b4c26 mode=100666 time=1700000000
+member empty.txt dir=0 size=0 method=0 crc=00000000 mode=100666 time=1700000000
+member utf8/café-日本.txt dir=0 size=13 method=0 crc=a88c8ff6 mode=100666 time=1700000000
+member files/disk.txt dir=0 size=360 method=0 crc=86a40fb5 mode=100640 time=1600000000
+member files/stored.txt dir=0 size=360 method=0 crc=86a40fb5 mode=100640 time=1600000000
+memberNamed: docs/hello.txt
+memberNamed missing: undef
+membersMatching: docs/hello.txt,docs/text.txt
+contents: hello, zip
+
+contents by member: 2250
+contents missing: undef
+error: error: No member named nope
+member contents: hello, zip
+
+time kept: yes
+write: 0
+written docs/ method=0 smaller=0 same=1
+written docs/hello.txt method=0 smaller=0 same=1
+written docs/text.txt method=0 smaller=1 same=0
+written bin/all-bytes.bin method=0 smaller=1 same=0
+written empty.txt method=0 smaller=0 same=1
+written utf8/café-日本.txt method=0 smaller=0 same=1
+written files/disk.txt method=0 smaller=1 same=0
+written files/stored.txt method=0 smaller=0 same=1
+unzip -t: No errors detected in compressed data of DIR/one.zip.
+docs/
+docs/hello.txt
+docs/text.txt
+bin/all-bytes.bin
+empty.txt
+utf8/café-日本.txt
+files/disk.txt
+files/stored.txt
+unzip -p: hello, zip
+unzip -p text same: yes
+unzip -p binary md5: b2ea9f7fcea831a4a63b213f41a8855b
+
+the archive comment
+py docs/ 0 0 True 00000000 40755 0 2023 0
+py docs/hello.txt 0 11 True cb72381b 100600 0 2023 0
+py docs/text.txt 8 2250 True 2fdd181d 100666 0 2023 0
+py bin/all-bytes.bin 8 1024 True b70b4c26 100666 0 2023 0
+py empty.txt 0 0 True 00000000 100666 0 2023 0
+py utf8/café-日本.txt 0 13 True a88c8ff6 100666 2048 2023 0
+py files/disk.txt 8 360 True 86a40fb5 100640 0 2020 0
+py files/stored.txt 0 360 True 86a40fb5 100640 0 2020 0
+py comment b'the archive comment'
+py test None
+read back: docs/ | docs/hello.txt | docs/text.txt | bin/all-bytes.bin | empty.txt | utf8/café-日本.txt | files/disk.txt | files/stored.txt
+back docs/ dir=1 size=0 method=0 crc=00000000 mode=40755 time=1700000000 comment=[]
+back docs/hello.txt dir=0 size=11 method=0 crc=cb72381b mode=100600 time=1700000000 comment=[a member comment]
+back docs/text.txt dir=0 size=2250 method=8 crc=2fdd181d mode=100666 time=1700000000 comment=[]
+back bin/all-bytes.bin dir=0 size=1024 method=8 crc=b70b4c26 mode=100666 time=1700000000 comment=[]
+back empty.txt dir=0 size=0 method=0 crc=00000000 mode=100666 time=1700000000 comment=[]
+back utf8/café-日本.txt dir=0 size=13 method=0 crc=a88c8ff6 mode=100666 time=1700000000 comment=[]
+back files/disk.txt dir=0 size=360 method=8 crc=86a40fb5 mode=100640 time=1600000000 comment=[]
+back files/stored.txt dir=0 size=360 method=0 crc=86a40fb5 mode=100640 time=1600000000 comment=[]
+archive comment: the archive comment
+text same: yes
+binary same: yes
+empty: []
+utf8 name found: yes
+utf8 name length: 16
+utf8 content: café 日本
+
+disk file: 360 100640 1600000000
+fileName: ok
+rewritten same bytes: yes
+read status: 0
+read twice: 0 16
+replace contents: changed
+
+after replace: changed
+8 6f1ceeac
+removeMember: empty.txt
+removeMember missing: undef
+write changed: 0
+py docs/ 0 0 True 00000000 40755 0 2023 0
+py docs/renamed.txt 0 8 True 6f1ceeac 100600 0 2023 0
+py docs/text.txt 0 2250 True 2fdd181d 100666 0 2023 0
+py utf8/café-日本.txt 0 13 True a88c8ff6 100666 2048 2023 0
+py files/disk.txt 8 360 True 86a40fb5 100640 0 2020 0
+py files/stored.txt 8 360 True 86a40fb5 100640 0 2020 0
+py comment b''
+py test None
+changed names: docs/ | docs/renamed.txt | docs/text.txt | utf8/café-日本.txt | files/disk.txt | files/stored.txt
+changed text same: yes
+changed stored same: yes
+zip names: pkg/ | pkg/README | pkg/link | pkg/sub/ | pkg/sub/big.txt | pkg/sub/data.bin | pkg/sub/tiny
+zip pkg/ dir=1 size=0 method=0 crc=00000000 mode=40755 time=1650000000 link=0 enc=0
+zip pkg/README dir=0 size=8 method=0 crc=e5a1a605 mode=100640 time=1650000000 link=0 enc=0
+zip pkg/link dir=0 size=6 method=0 crc=77cd4175 mode=120777 link=1 enc=0
+zip pkg/sub/ dir=1 size=0 method=0 crc=00000000 mode=40755 time=1650000000 link=0 enc=0
+zip pkg/sub/big.txt dir=0 size=2250 method=8 crc=2fdd181d mode=100644 time=1650000000 link=0 enc=0
+zip pkg/sub/data.bin dir=0 size=256 method=0 crc=29058c73 mode=100644 time=1650000000 link=0 enc=0
+zip pkg/sub/tiny dir=0 size=1 method=0 crc=8cdc1683 mode=100755 time=1650000000 link=0 enc=0
+zip comment: comment from zip
+zip README: read me
+
+zip big same: yes
+zip bin same: yes
+zip link: README
+zip -0: pkg/sub/big.txt:0,pkg/sub/data.bin:0
+zip -0 same: yes
+encrypted listed: 1
+encrypted contents: undef
+encrypted error: error: member pkg/README is encrypted
+addTree: 0
+addTree names: tree/ | tree/README | tree/link | tree/sub/ | tree/sub/big.txt | tree/sub/data.bin | tree/sub/tiny
+addTree missing: 0 7 (none)
+tree/
+tree/README
+tree/link
+tree/sub/
+tree/sub/big.txt
+tree/sub/data.bin
+tree/sub/tiny
+unzip -t: No errors detected in compressed data of DIR/tree.zip.
+extractMember: 0
+extracted: file size=11 mode=0600 mtime=1700000000
+extracted content: hello, zip
+
+extractMember deep: 0
+deep: file size=360 mode=0640 mtime=1600000000
+extractMember missing: 2
+error: error: member not found
+extractMember in place: 0
+extractMemberWithoutPaths: 0
+in place: file size=2250 mode=0666 mtime=1700000000
+without paths: file size=1024 mode=0666 mtime=1700000000
+member extractToFileNamed: 0
+empty: file size=0 mode=0666 mtime=1700000000
+extractTree: 0
+tree docs: dir
+tree docs/hello.txt: file size=11 mode=0600 mtime=1700000000
+tree docs/text.txt: file size=2250 mode=0666 mtime=1700000000
+tree bin/all-bytes.bin: file size=1024 mode=0666 mtime=1700000000
+tree empty.txt: file size=0 mode=0666 mtime=1700000000
+tree files/disk.txt: file size=360 mode=0640 mtime=1600000000
+tree files/stored.txt: file size=360 mode=0640 mtime=1600000000
+tree utf8 file: café 日本
+
+tree binary same: yes
+extractTree part: 0
+part: hello.txt,text.txt
+extractTree zip's: 0
+pkg README: file size=8 mode=0640 mtime=1650000000
+pkg link: symlink -> README
+pkg sub: dir
+pkg sub/big.txt: file size=2250 mode=0644 mtime=1650000000
+pkg sub/tiny: file size=1 mode=0755 mtime=1650000000
+pkg sub/data.bin: file size=256 mode=0644 mtime=1650000000
+unzip extracted text same: yes
+unzip extracted binary same: yes
+unzip mode and time: 0600 1700000000
+unsafe ../escape.txt: 2 / error: Could not extract ../escape.txt safely: a parent directory is used
+unsafe /tmp/arzip-absolute.txt: 2 / error: Could not extract /tmp/arzip-absolute.txt safely: it is an absolute path
+unsafe ok/../../escape2.txt: 2 / error: Could not extract ok/../../escape2.txt safely: a parent directory is used
+unsafe evil-link: 2 / error: Could not extract evil-link safely: the link target is absolute or uses a parent directory
+unsafe tree: 2 / error: Could not extract ../escape.txt safely: a parent directory is used
+nothing escaped: yes
+explicit destination: 0 no
+new on a missing file: undef
+error: IO error: opening DIR/missing.zip for read : No such file or directory
+read missing: 4
+too short: 3 / format error: file is too short
+not a zip: 3 / format error: can't find EOCD signature
+damaged data: read: object
+damaged data: contents: undef
+damaged data: error: format error: CRC mismatch in docs/hello.txt: 15820e0d, expected cb72381b
+damaged data: other member: 2250
+damaged data: extract: 2 not written
+truncated: undef / format error: can't find EOCD signature
+write to a bad path: 4
+error: IO error: Can't open DIR/no/such/dir/x.zip for write : No such file or directory
+lastError: set
+scratch left: 
+--- stderr ---
+format error: can't find EOCD signature

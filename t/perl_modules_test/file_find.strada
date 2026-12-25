@@ -1,0 +1,223 @@
+use File::Find qw(find finddepth);
+use Cwd;
+
+our str $d = "";
+our array @log = ();
+
+func rel(scalar $p) str {
+    if (!defined($p)) { return "undef"; }
+    return str::replace("" . $p, $d, "T");
+}
+
+func note() void {
+    push(@log, rel($File::Find::name) . " [dir " . rel($File::Find::dir) . "] [" . rel($_) . "]");
+}
+
+func show(str $title) void {
+    say("== " . $title);
+    foreach my str $l (@log) { say("  " . $l); }
+    @log = ();
+}
+
+func show_sorted(str $title) void {
+    my array @s = sort(@log);
+    @log = @s;
+    show($title);
+}
+
+func by_name(scalar ...@names) array {
+    return sort(@names);
+}
+
+func err(scalar $f) void {
+    try { $f->(); say("no error"); }
+    catch ($e) { my str $m = rel($e); $m =~ s/ at \S+ line \d+\.?\n?$//; $m =~ s/\n$//; say("error: [" . $m . "]"); }
+}
+
+func main() int {
+    $d = Cwd::realpath(core::mkdtemp("/tmp/file_find-XXXXXX"));
+    my str $t = $d . "/top";
+    foreach my str $sub ("", "/a", "/a/deep", "/a/deep/er", "/b", "/empty", "/.hid") { core::mkdir($t . $sub, 0755); }
+    foreach my str $f ("/z.txt", "/a/1.txt", "/a/2.pl", "/a/deep/x.txt", "/a/deep/er/leaf", "/b/3.txt", "/b/.dot", "/.hid/in", "/m.pl") {
+        core::spew($t . $f, "x");
+    }
+    core::symlink("z.txt", $t . "/link_file");
+    core::symlink("a/deep", $t . "/link_dir");
+    core::symlink("nowhere", $t . "/b/dangling");
+    my str $start = core::getcwd();
+    core::chdir($d);
+
+    # plain find, order by preprocess
+    find({ "wanted" => \&note, "preprocess" => \&by_name }, $t);
+    show("find, sorted by preprocess");
+    say("cwd restored: " . (core::getcwd() eq $d ? 1 : 0));
+
+    # without preprocess: the same set, whatever the order
+    find(\&note, $t);
+    show_sorted("find with a code reference (sorted afterwards)");
+
+    # the callback runs inside the directory
+    find({ "wanted" => func () {
+            push(@log, rel($File::Find::name) . " cwd " . rel(core::getcwd()) . " -f " . ((-f $_) ? 1 : 0) . " -d " . ((-d $_) ? 1 : 0) . " -l " . ((-l $_) ? 1 : 0));
+        }, "preprocess" => \&by_name }, $t . "/a");
+    show("working directory during the callback");
+
+    # no_chdir
+    find({ "wanted" => func () {
+            push(@log, rel($File::Find::name) . " [dir " . rel($File::Find::dir) . "] [" . rel($_) . "] cwd " . rel(core::getcwd()));
+        }, "preprocess" => \&by_name, "no_chdir" => 1 }, $t . "/a");
+    show("no_chdir");
+
+    # relative top directories, and several of them
+    find({ "wanted" => \&note, "preprocess" => \&by_name }, "top/b", "top/a/deep");
+    show("relative tops");
+    core::chdir($t);
+    find({ "wanted" => \&note, "preprocess" => \&by_name }, ".");
+    show("top is .");
+    finddepth({ "wanted" => \&note, "preprocess" => \&by_name }, ".");
+    show("finddepth, top is .");
+    core::chdir($d);
+    find({ "wanted" => \&note, "preprocess" => \&by_name }, "top/a/");
+    show("trailing slash");
+
+    # a top that is a file, and one that does not exist
+    find(\&note, $t . "/z.txt", "top/m.pl", "top/missing");
+    show("file tops");
+    core::chdir($t);
+    find(\&note, "z.txt");
+    show("bare file top");
+    find({ "wanted" => \&note, "no_chdir" => 1 }, "z.txt", $t . "/a/1.txt");
+    show("file tops, no_chdir");
+    core::chdir($d);
+
+    # finddepth and bydepth
+    finddepth({ "wanted" => \&note, "preprocess" => \&by_name }, $t);
+    show("finddepth");
+    find({ "wanted" => \&note, "preprocess" => \&by_name, "bydepth" => 1, "no_chdir" => 1 }, $t . "/a");
+    show("bydepth with no_chdir");
+
+    # prune
+    find({ "wanted" => func () {
+            note();
+            if ($_ eq "deep" || $_ eq ".hid") { $File::Find::prune = 1; }
+        }, "preprocess" => \&by_name }, $t);
+    show("prune deep and .hid");
+    finddepth({ "wanted" => func () {
+            note();
+            if ($_ eq "deep") { $File::Find::prune = 1; }
+        }, "preprocess" => \&by_name }, $t . "/a");
+    show("prune has no effect in finddepth");
+
+    # preprocess as a filter, reverse order, and what it is given
+    find({ "wanted" => \&note, "preprocess" => func (...@n) {
+            my array @keep = grep { $_ !~ /^\./ && $_ !~ /\.pl$/ } @n;
+            my array @back = reverse(sort(@keep));
+            return @back;
+        } }, $t);
+    show("preprocess filters and reverses");
+    find({ "wanted" => func () { }, "preprocess" => func (...@n) {
+            push(@log, "preprocess in " . rel($File::Find::dir) . ": " . join(" ", sort(@n)));
+            return sort(@n);
+        } }, $t . "/b", $t . "/empty");
+    show("preprocess arguments");
+
+    # postprocess
+    find({ "wanted" => \&note, "preprocess" => \&by_name, "postprocess" => func () {
+            push(@log, "done " . rel($File::Find::dir) . " [name " . rel($File::Find::name) . "] [" . rel($_) . "]");
+        } }, $t . "/a");
+    show("postprocess");
+    finddepth({ "wanted" => \&note, "preprocess" => \&by_name, "postprocess" => func () {
+            push(@log, "done " . rel($File::Find::dir));
+        } }, $t . "/a");
+    show("postprocess with finddepth");
+
+    # typical uses
+    my array @txt = ();
+    find(func () { if ($_ =~ /\.txt$/ && -f $_) { push(@txt, rel($File::Find::name)); } }, $t);
+    say("txt files: " . join(" ", sort(@txt)));
+    my int $files = 0; my int $dirs = 0; my int $links = 0;
+    find(func () { if (-l $_) { $links++; } elsif (-d $_) { $dirs++; } else { $files++; } }, $t);
+    say("files " . $files . " dirs " . $dirs . " links " . $links);
+    my int $bytes = 0;
+    find({ "wanted" => func () { if (-f $_ && !(-l $_)) { $bytes += core::file_size($_); } }, "no_chdir" => 1 }, $t);
+    say("bytes " . $bytes);
+
+    # the variables after the call, and $_ of the caller
+    $_ = "mine";
+    find(func () { }, $t . "/b");
+    say("after: \$_ " . $_ . " name " . rel($File::Find::name) . " dir " . rel($File::Find::dir));
+
+    # a find inside a find
+    find({ "wanted" => func () {
+            if ($_ eq "b") {
+                my array @inner = ();
+                find({ "wanted" => func () { push(@inner, $_); }, "preprocess" => \&by_name }, $t . "/a/deep");
+                push(@log, "inner: " . join(" ", @inner));
+            }
+            note();
+        }, "preprocess" => \&by_name }, $t . "/b", $t . "/empty");
+    show("nested find");
+
+    # follow
+    find({ "wanted" => func () {
+            push(@log, rel($File::Find::name) . " [dir " . rel($File::Find::dir) . "] [" . rel($_) . "] full " . rel($File::Find::fullname));
+        }, "follow" => 1, "follow_skip" => 2 }, $t);
+    show_sorted("follow, follow_skip 2");
+    find({ "wanted" => func () {
+            push(@log, rel($File::Find::name) . " full " . rel($File::Find::fullname));
+        }, "follow_fast" => 1, "no_chdir" => 1 }, $t . "/link_dir", $t . "/link_file");
+    show_sorted("follow_fast from links, no_chdir");
+    finddepth({ "wanted" => func () {
+            push(@log, rel($File::Find::name) . " [" . rel($_) . "] full " . rel($File::Find::fullname));
+        }, "follow_fast" => 1 }, $t . "/b");
+    show_sorted("follow_fast finddepth");
+    err(func () { find({ "wanted" => func () { }, "follow" => 1 }, $t); });
+    # a find that dies leaves the working directory where it was
+    say("cwd after a failed find: " . rel(core::getcwd()));
+    core::chdir($d);
+    find({ "wanted" => func () { push(@log, rel($File::Find::name) . " full " . rel($File::Find::fullname)); },
+           "follow" => 1, "dangling_symlinks" => func (scalar $n, scalar $p) { push(@log, "dangling: " . $n . " in " . rel($p)); } }, $t . "/b");
+    show_sorted("dangling_symlinks callback");
+    find({ "wanted" => func () { }, "follow" => 1, "dangling_symlinks" => 1 }, "top/b");
+    core::symlink("../loop", $t . "/empty/loop");
+    core::symlink("empty/loop", $t . "/loop");
+    err(func () { find({ "wanted" => func () { }, "follow_fast" => 1, "follow_skip" => 0 }, $t . "/empty"); });
+    core::chdir($d);
+    core::unlink($t . "/empty/loop");
+    core::unlink($t . "/loop");
+
+    # errors and warnings
+    err(func () { find("not code", $t); });
+    err(func () { find({ "no_chdir" => 1 }, $t); });
+    err(func () { find({ "wanted" => "name" }, $t); });
+    err(func () { find(\&note, undef); });
+    err(func () { find(\&note); });
+    find({ "wanted" => func () { }, "bogus" => 1 }, $t . "/empty");
+    find(\&note, "top/none", "top/empty");
+    show("missing top is skipped");
+    core::chmod($t . "/empty", 0);
+    if (core::getuid() != 0) {
+        find({ "wanted" => \&note, "no_chdir" => 1 }, "top/empty");
+        find({ "wanted" => \&note }, "top/empty");
+    } else {
+        note_root();
+    }
+    core::chmod($t . "/empty", 0755);
+    show("unreadable directory");
+    say("cwd at the end: " . (core::getcwd() eq $d ? 1 : 0));
+
+    core::chdir($start);
+    foreach my str $f ("/link_file", "/link_dir", "/b/dangling", "/z.txt", "/a/1.txt", "/a/2.pl", "/a/deep/x.txt", "/a/deep/er/leaf", "/b/3.txt", "/b/.dot", "/.hid/in", "/m.pl") {
+        core::unlink($t . $f);
+    }
+    # remove the directories with the module itself
+    finddepth(func () { if (-d $_ && !(-l $_)) { core::rmdir($File::Find::name); } }, $d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}
+
+func note_root() void {
+    push(@log, "top/empty [dir top/empty] [top/empty]");
+    warn("Can't opendir(top/empty): Permission denied\n");
+    warn("Can't cd to top/empty: Permission denied\n");
+}

@@ -1,0 +1,161 @@
+use Benchmark qw(timeit timethis timethese cmpthese timestr timediff timesum countit);
+
+our str $d = "";
+
+# What CODE prints on standard output
+func grab(scalar $code) str {
+    my str $file = $d . "/out";
+    core::flush(STDOUT);
+    my int $save = core::dup(1);
+    my int $fd = core::open_fd($file, "w");
+    core::dup2($fd, 1);
+    core::close_fd($fd);
+    $code->();
+    core::flush(STDOUT);
+    core::dup2($save, 1);
+    core::close_fd($save);
+    my str $text = core::slurp($file);
+    core::unlink($file);
+    return $text;
+}
+
+# Timings differ from run to run: numbers become N, runs of spaces one
+# space, and the "too few iterations" warnings are left out.
+func mask(str $text) str {
+    my array @keep = ();
+    foreach my str $line (split(/\n/, $text)) {
+        if ($line =~ /warning: too few iterations/) { next; }
+        $line =~ s/-?\d+(\.\d+)?(e[-+]\d+)?/N/g;
+        $line =~ s/ @ N\/s \(n=N\)//;
+        $line =~ s/ +/ /g;
+        push(@keep, "  |" . $line . "|");
+    }
+    return join("\n", @keep);
+}
+
+func bm(num $r, num $pu, num $ps, num $cu, num $cs, int $n) scalar {
+    my array @t = ($r, $pu, $ps, $cu, $cs, $n);
+    return bless(\@t, "Benchmark");
+}
+
+func work() void {
+    my int $x = 0;
+    foreach my int $i (1 .. 50) { $x += $i; }
+}
+
+func main() int {
+    $d = core::mkdtemp("/tmp/benchmark-XXXXXX");
+
+    # time objects made by hand: everything below is exact
+    my scalar $a = bm(3, 1.5, 0.25, 0, 0, 1000);
+    my scalar $b = bm(5, 2.0, 0.5, 0.75, 0.125, 400);
+    say("class: " . ref($a) . ", elements: " . scalar(@{$a}));
+    say("methods: real " . $b->real() . " cpu_p " . $b->cpu_p() . " cpu_c " . $b->cpu_c() . " cpu_a " . $b->cpu_a() . " iters " . $b->iters());
+    say("elapsed: " . $b->elapsed() . " noc " . $b->elapsed("noc") . " nop " . $b->elapsed("nop") . " all " . $b->elapsed("all"));
+    say("timestr a: [" . timestr($a) . "]");
+    say("timestr b: [" . timestr($b) . "]");
+    foreach my str $style ("auto", "all", "noc", "nop", "none", "") {
+        say("timestr b " . ($style eq "" ? "(empty)" : $style) . ": [" . timestr($b, $style) . "]");
+    }
+    say("timestr format: [" . timestr($a, "noc", "8.4f") . "]");
+    say("timestr format: [" . timestr($b, "all", ".1f") . "]");
+    say("timestr no iterations: [" . timestr(bm(2, 0.5, 0, 0, 0, 0)) . "]");
+    say("timestr no cpu: [" . timestr(bm(2, 0, 0, 0, 0, 10)) . "]");
+    my scalar $df = timediff($b, $a);
+    say("timediff: " . join(" ", @{$df}) . " [" . timestr($df) . "] " . ref($df));
+    my scalar $sm = timesum($a, $b);
+    say("timesum: " . join(" ", @{$sm}) . " [" . timestr($sm) . "] " . ref($sm));
+
+    # the comparison table
+    my hash %res = ("slow" => bm(10, 4.0, 0, 0, 0, 1000), "fast" => bm(2, 1.0, 0, 0, 0, 1000), "middling" => bm(5, 2.0, 0, 0, 0, 1000));
+    my scalar $rows = cmpthese(\%res);
+    foreach my $row (@{$rows}) { say("row: " . join("|", @{$row})); }
+    say("rows with style none:");
+    $rows = cmpthese(\%res, "none");
+    say("  " . scalar(@{$rows}) . " rows of " . scalar(@{$rows->[0]}) . " cells");
+    my hash %slow = ("one" => bm(100, 50.0, 0, 0, 0, 10), "two" => bm(100, 20.0, 0, 0, 0, 10));
+    cmpthese(\%slow);
+    my hash %mixed = ("a" => bm(1, 0.5, 0, 0, 0, 100000), "bb" => bm(1, 0.5, 0, 0, 0, 30), "ccc" => bm(1, 0.5, 0, 0, 0, 7), "dddd" => bm(1, 0.5, 0, 0, 0, 1));
+    cmpthese(\%mixed);
+    my hash %many = ();
+    foreach my int $i (1 .. 9) { $many{"name" . $i} = bm(1, 1.0, 0, 0, 0, 1000 * $i); }
+    cmpthese(\%many);
+    my hash %single = ("alone" => bm(1, 2.0, 0, 0, 0, 5));
+    cmpthese(\%single);
+    my hash %kids = ("child" => bm(1, 0.5, 0, 2.0, 0, 100), "parent" => bm(1, 1.0, 0, 0.25, 0, 100));
+    cmpthese(\%kids, "nop");
+    cmpthese(\%kids, "noc");
+
+    # real timings: only the shape is checked
+    my scalar $t = timeit(200, \&work);
+    say("timeit: " . ref($t) . " elements " . scalar(@{$t}) . " iters " . $t->iters());
+    say(mask("timeit: " . timestr($t)));
+    my int $calls = 0;
+    $t = timeit(37, func () { $calls++; });
+    say("timeit called the code " . $calls . " times");
+
+    my str $out = grab(func () { timethis(50, \&work); });
+    say("timethis:\n" . mask($out));
+    $out = grab(func () { my scalar $r = timethis(50, \&work, "My Title"); });
+    say("timethis with a title:\n" . mask($out));
+    $out = grab(func () { timethis(50, \&work, "a very long title indeed"); });
+    say("timethis with a long title:\n" . mask($out));
+    $out = grab(func () { timethis(50, \&work, "quiet", "none"); });
+    say("timethis none: [" . mask($out) . "]");
+    $out = grab(func () { $t = timethis(60, \&work, "x", "none"); });
+    say("timethis returns: " . ref($t) . " iters " . $t->iters());
+
+    my scalar $r = undef;
+    $out = grab(func () { $r = timethese(40, { "beta" => \&work, "alpha" => func () { my int $y = 1; }, "gamma" => \&work }); });
+    say("timethese:\n" . mask($out));
+    say("timethese returns: " . ref($r) . " " . join(",", sort(keys(%{$r}))) . " " . ref($r->{"alpha"}) . " iters " . $r->{"beta"}->iters());
+    $out = grab(func () { $r = timethese(40, { "one" => \&work }, "none"); });
+    say("timethese none: [" . mask($out) . "] " . join(",", keys(%{$r})));
+    $out = grab(func () { timethese(30, { "p" => \&work, "q" => \&work }, "nop"); });
+    say("timethese nop:\n" . mask($out));
+
+    $out = grab(func () { $rows = cmpthese(40, { "beta" => \&work, "alpha" => \&work }); });
+    my array @lines = split(/\n/, $out);
+    say("cmpthese with a count: " . scalar(@lines) . " lines, " . scalar(@{$rows}) . " rows, header starts [" . substr($lines[0], 0, 5) . "]");
+    say("  names: " . join(",", sort($rows->[1]->[0], $rows->[2]->[0])) . " corner [" . $rows->[0]->[0] . "] diagonal " . join(",", grep { $_ eq "--" } (@{$rows->[1]}, @{$rows->[2]})));
+    $out = grab(func () { cmpthese(40, { "beta" => \&work, "alpha" => \&work }, "all"); });
+    say("cmpthese with a style prints the timings too:\n" . mask(join("\n", grep { $_ =~ /wallclock|Benchmark:/ } split(/\n/, $out))));
+
+    # for a time
+    $t = countit(0.2, \&work);
+    say("countit: " . ref($t) . " ran at least 0.2 CPU seconds: " . ($t->cpu_p() >= 0.2 ? 1 : 0) . " iterations > 100: " . ($t->iters() > 100 ? 1 : 0));
+    $out = grab(func () { $t = timethis(-0.2, \&work); });
+    say("timethis for a time:\n" . mask($out));
+    say("  n in the text is the count: " . (index($out, "(n=" . $t->iters() . ")") >= 0 ? 1 : 0));
+    $out = grab(func () { timethese(-0.2, { "w" => \&work }); });
+    say("timethese for a time:\n" . mask($out));
+
+    # new
+    my scalar $t0 = Benchmark->new();
+    my scalar $t1 = Benchmark->new();
+    say("new: " . ref($t0) . " elements " . scalar(@{$t0}) . " iters " . $t0->iters() . " clock is now: " . (core::time() - $t0->real() < 5 ? 1 : 0));
+    my scalar $td = timediff($t1, $t0);
+    say("diff of two new: elements " . scalar(@{$td}) . " not negative: " . (($td->real() >= 0 && $td->cpu_a() >= 0) ? 1 : 0));
+    say(mask("as text: " . timestr($td)));
+
+    # the cache of empty-loop times
+    Benchmark::enablecache();
+    $t = timeit(10, \&work);
+    $t = timeit(10, \&work);
+    Benchmark::clearcache(10);
+    Benchmark::clearallcache();
+    Benchmark::disablecache();
+    say("cache functions: ok, iters " . $t->iters());
+
+    # errors
+    foreach my scalar $bad (func () { timethis(2.5, \&work); }, func () { countit(0.01, \&work); }, func () { timethese(5, "not a hash"); }, func () { timediff(1, 2); }) {
+        try { $bad->(); say("no error"); }
+        catch ($e) { my str $m = "" . $e; $m =~ s/\n.*//s; $m =~ s/ at \S+ line \d+\.?$//; say("error: [" . $m . "]"); }
+    }
+    try { timeit(5, "my \$x = 1;"); say("no error"); }
+    catch ($e) { my str $m = "" . $e; $m =~ s/\n.*//s; say("error: [" . $m . "]"); }
+
+    core::rmdir($d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}

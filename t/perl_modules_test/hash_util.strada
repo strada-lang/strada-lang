@@ -1,0 +1,120 @@
+use Hash::Util qw(lock_keys unlock_keys lock_value unlock_value lock_hash unlock_hash lock_keys_plus hash_locked hash_unlocked hashref_locked hidden_keys legal_keys lock_ref_keys lock_hashref all_keys lock_hash_recurse unlock_hash_recurse);
+
+func out(str $label, array @r) void {
+    my array @p = ();
+    foreach my $x (@r) { push(@p, defined($x) ? "" . $x : "undef"); }
+    say($label . ": " . join(",", @p));
+}
+func err(str $label, scalar $e) void {
+    say($label . ": ERR " . $e);
+}
+
+func main() int {
+    my hash %h = (a => 1, b => 2);
+    out("lock_keys ret", ref(lock_keys(\%h)));
+    try { $h{"c"} = 3; out("store new", "stored"); } catch ($e) { err("store new", $e); }
+    try { my $x = $h{"zz"}; out("fetch bad", $x); } catch ($e) { err("fetch bad", $e); }
+    out("exists bad", exists($h{"zz"}) ? 1 : 0);
+    try { delete($h{"zz"}); out("delete bad", "deleted"); } catch ($e) { err("delete bad", $e); }
+    my $del = delete($h{"a"});
+    out("delete ok", $del);
+    out("keys", sort(keys(%h)));
+    out("legal", sort(legal_keys(\%h)));
+    out("hidden", sort(hidden_keys(\%h)));
+    out("exists hidden", exists($h{"a"}) ? 1 : 0);
+    out("fetch hidden", $h{"a"});
+    $h{"a"} = 9;
+    out("store hidden", $h{"a"});
+    out("locked", hash_locked(\%h), hash_unlocked(\%h), hashref_locked(\%h));
+    lock_value(\%h, "b");
+    try { $h{"b"} = 5; out("lock_value", $h{"b"}); } catch ($e) { err("lock_value", $e); }
+    try { delete($h{"b"}); out("delete ro", "deleted"); } catch ($e) { err("delete ro", $e); }
+    unlock_value(\%h, "b");
+    $h{"b"} = 5;
+    out("unlock_value", $h{"b"});
+    %h = ();
+    out("clear", join("|", sort(legal_keys(\%h))));
+    %h = (b => 7);
+    out("assign ok", %h);
+    unlock_keys(\%h);
+    out("tied after unlock", defined(tied(%h)) ? "yes" : "no");
+    $h{"new"} = 1;
+    out("after unlock", sort(keys(%h)));
+    lock_keys(\%h, "b", "new", "extra");
+    out("lock_keys list", sort(legal_keys(\%h)));
+    out("tied while locked", ref(tied(%h)));
+    unlock_keys(\%h);
+    try { lock_keys(\%h, "b"); out("lock_keys bad list", "locked"); } catch ($e) { err("lock_keys bad list", $e); }
+    out("locked after bad", hash_locked(\%h) ? 1 : 0);
+    lock_keys_plus(\%h, "p1", "p2");
+    out("lock_keys_plus", sort(legal_keys(\%h)));
+    unlock_keys(\%h);
+
+    my hash %g = (x => 1, y => [1], z => { in => 1 });
+    lock_hash(\%g);
+    try { $g{"x"} = 2; out("lock_hash", "stored"); } catch ($e) { err("lock_hash", $e); }
+    try { $g{"w"} = 2; out("lock_hash new", "stored"); } catch ($e) { err("lock_hash new", $e); }
+    try { delete($g{"x"}); out("lock_hash delete", "deleted"); } catch ($e) { err("lock_hash delete", $e); }
+    $g{"z"}{"in"} = 5; $g{"z"}{"more"} = 1; push(@{$g{"y"}}, 2);
+    out("inner", scalar(@{$g{"y"}}));
+    out("hash_locked g", hash_locked(\%g), hash_unlocked(\%g));
+    unlock_hash(\%g);
+    $g{"x"} = 3; $g{"w"} = 4;
+    out("unlock_hash", join(",", sort(keys(%g))));
+    out("values kept", $g{"x"}, $g{"z"}{"in"}, $g{"z"}{"more"}, scalar(@{$g{"y"}}));
+
+    my hash %v = (k => 1);
+    lock_value(\%v, "k");
+    $v{"other"} = 1;
+    try { $v{"k"} = 2; out("lock_value unrestricted", "stored"); } catch ($e) { err("lock_value unrestricted", $e); }
+    my $dv = delete($v{"k"});
+    out("delete ro unrestricted", $dv);
+    out("locked v", hash_locked(\%v) ? 1 : 0);
+
+    my hash %rr = (a => { b => { c => 1 } }, l => [ { q => 1 } ]);
+    lock_hash_recurse(\%rr);
+    try { $rr{"a"}{"b"}{"c"} = 2; out("recurse", "stored"); } catch ($e) { err("recurse", $e); }
+    try { $rr{"a"}{"b"}{"d"} = 2; out("recurse2", "stored"); } catch ($e) { err("recurse2", $e); }
+    $rr{"l"}[0]{"q"} = 2; $rr{"l"}[0]{"z"} = 3;
+    out("recurse3", 1);
+    unlock_hash_recurse(\%rr);
+    $rr{"a"}{"b"}{"d"} = 2;
+    out("unrecurse", $rr{"a"}{"b"}{"d"});
+
+    my hash %ah = (a => 1);
+    lock_keys(\%ah, "a", "b", "c");
+    my array @k = (); my array @hk = ();
+    all_keys(\%ah, \@k, \@hk);
+    out("all_keys", join(",", sort(@k)) . "|" . join(",", sort(@hk)));
+    my $r = { a => 1 };
+    lock_ref_keys($r);
+    try { $r->{"b"} = 1; out("lock_ref_keys", "stored"); } catch ($e) { err("lock_ref_keys", $e); }
+    my $r2 = { a => 1 };
+    lock_hashref($r2);
+    try { $r2->{"a"} = 1; out("lock_hashref", "stored"); } catch ($e) { err("lock_hashref", $e); }
+    my hash %q = (a => 1);
+    lock_keys(\%q, "a", "b");
+    out("delete missing legal", delete($q{"b"}));
+    try { lock_value(\%q, "nope"); out("lock_value bad key", 1); } catch ($e) { err("lock_value bad key", $e); }
+    my hash %s = (a => 1, b => 2);
+    lock_keys(\%s);
+    delete($s{"a"});
+    out("scalar", scalar(keys(%s)));
+    my hash %t = (a => 1, b => 2);
+    lock_hash(\%t);
+    unlock_value(\%t, "a");
+    delete($t{"a"});
+    $t{"a"} = 5;
+    out("store hidden again", $t{"a"});
+    my hash %it = (one => 1, two => 2, three => 3);
+    lock_keys(\%it);
+    my int $sum = 0;
+    foreach my $key (sort(keys(%it))) { $sum += $it{$key}; }
+    out("iterate", $sum, join(",", sort { $a <=> $b } values(%it)));
+    $it{"two"} += 10; $it{"three"} .= "x";
+    out("compound", $it{"two"}, $it{"three"});
+    my hash %copy = %it;
+    $copy{"four"} = 4;
+    out("copy is free", scalar(keys(%copy)), scalar(keys(%it)));
+    return 0;
+}

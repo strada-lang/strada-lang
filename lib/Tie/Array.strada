@@ -1,0 +1,212 @@
+package Tie::Array;
+version "1.0.0";
+
+# Tie::Array, Tie::StdArray - base classes for tied arrays, as Perl's
+# Tie::Array.
+#
+#   use Tie::Array;
+#
+#   package Squares;                       # a read-only computed array
+#   extends Tie::Array;
+#   func TIEARRAY(str $class, int $n) scalar { return bless({ n => $n }, $class); }
+#   func FETCH(scalar $self, int $i) scalar { return $i * $i; }
+#   func FETCHSIZE(scalar $self) int { return $self->{"n"}; }
+#
+#   package main;
+#   my array @sq;
+#   tie(@sq, "Squares", 5);
+#   say(join(",", @sq));                   # 0,1,4,9,16
+#
+# Tie::Array: a subclass supplies TIEARRAY, FETCH and FETCHSIZE, and for a
+# writable array STORE and STORESIZE. The base class builds the rest from
+# those, as Perl's does:
+#   PUSH     STORE at FETCHSIZE, FETCHSIZE + 1, ...
+#   POP      FETCH the last element, then STORESIZE one less
+#   SHIFT    SPLICE(0, 1)            UNSHIFT  SPLICE(0, 0, LIST)
+#   SPLICE   FETCH / STORE to move elements, EXTEND or STORESIZE to resize
+#   CLEAR    STORESIZE(0)            EXTEND   does nothing
+#   EXISTS   dies "CLASS doesn't define an EXISTS method"
+#   DELETE   dies "CLASS doesn't define a DELETE method"
+#
+# Tie::StdArray: a complete tied array whose storage is the tie object
+# itself (a blessed array, @{$self}).
+#
+# Differences from Perl's module:
+# - A subclass names its parent with `extends Tie::Array;`, and calls an
+#   inherited method with SUPER::STORE($self, $index, $value).
+# - PUSH and UNSHIFT return the new element count (Perl's PUSH returns
+#   nothing useful; push() itself gives the count either way).
+# - SPLICE returns the removed elements as a list.
+# - Tie::StdArray::EXISTS is "the index is inside the array" (Strada arrays
+#   have no never-assigned elements), and DELETE of the last element
+#   removes it, of another makes it undef (Perl does the same).
+# - No empty DESTROY in the base class.
+# - The errors are thrown without a file and line.
+# - Strada itself calls EXTEND before a list assignment in compiled
+#   programs and not under strada-interp; do not rely on it.
+
+func EXTEND(scalar $self, int $n) void {
+}
+
+func UNSHIFT(scalar $self, array @list) int {
+    $self->SPLICE(0, 0, @list);
+    return $self->FETCHSIZE();
+}
+
+func SHIFT(scalar $self) scalar {
+    my array @gone = $self->SPLICE(0, 1);
+    return $gone[0];
+}
+
+func CLEAR(scalar $self) void {
+    $self->STORESIZE(0);
+}
+
+func PUSH(scalar $self, array @list) int {
+    my int $i = $self->FETCHSIZE();
+    foreach my $v (@list) {
+        $self->STORE($i, $v);
+        $i++;
+    }
+    return $self->FETCHSIZE();
+}
+
+func POP(scalar $self) scalar {
+    my int $newsize = $self->FETCHSIZE() - 1;
+    my scalar $val;
+    if ($newsize >= 0) {
+        $val = $self->FETCH($newsize);
+        $self->STORESIZE($newsize);
+    }
+    return $val;
+}
+
+func SPLICE(scalar $self, array @args) array {
+    my int $sz = $self->FETCHSIZE();
+    my int $off = 0;
+    if (scalar(@args) > 0) { $off = shift(@args); }
+    if ($off < 0) { $off = $off + $sz; }
+    my int $len = $sz - $off;
+    if (scalar(@args) > 0) { $len = shift(@args); }
+    if ($len < 0) { $len = $len + $sz - $off; }
+    my array @result = ();
+    for (my int $i = 0; $i < $len; $i++) {
+        my scalar $got = $self->FETCH($off + $i);
+        push(@result, $got);
+    }
+    if ($off > $sz) { $off = $sz; }
+    if ($off + $len > $sz) { $len = $sz - $off; }
+    my int $nnew = scalar(@args);
+    if ($nnew > $len) {
+        my int $d = $nnew - $len;
+        my int $e = $off + $len;
+        $self->EXTEND($sz + $d);
+        for (my int $i = $sz - 1; $i >= $e; $i--) {
+            my scalar $val = $self->FETCH($i);
+            $self->STORE($i + $d, $val);
+        }
+    } elsif ($nnew < $len) {
+        my int $d = $len - $nnew;
+        for (my int $i = $off + $len; $i < $sz; $i++) {
+            my scalar $val = $self->FETCH($i);
+            $self->STORE($i - $d, $val);
+        }
+        $self->STORESIZE($sz - $d);
+    }
+    for (my int $i = 0; $i < $nnew; $i++) {
+        $self->STORE($off + $i, $args[$i]);
+    }
+    return @result;
+}
+
+func EXISTS(scalar $self, int $index) int {
+    die(ref($self) . " doesn't define an EXISTS method");
+}
+
+func DELETE(scalar $self, int $index) scalar {
+    die(ref($self) . " doesn't define a DELETE method");
+}
+
+package Tie::StdArray;
+extends Tie::Array;
+
+func TIEARRAY(str $pkg, array @args) scalar {
+    my array @storage = ();
+    return bless(\@storage, $pkg);
+}
+
+func FETCHSIZE(scalar $self) int {
+    return scalar(@{$self});
+}
+
+func STORESIZE(scalar $self, int $n) void {
+    my int $have = scalar(@{$self});
+    if ($n < $have) {
+        splice(@{$self}, $n, $have - $n);
+    } elsif ($n > $have) {
+        my scalar $u;
+        $self->[$n - 1] = $u;
+    }
+}
+
+func STORE(scalar $self, int $index, scalar $value) void {
+    $self->[$index] = $value;
+}
+
+func FETCH(scalar $self, int $index) scalar {
+    return $self->[$index];
+}
+
+func CLEAR(scalar $self) void {
+    @{$self} = ();
+}
+
+func POP(scalar $self) scalar {
+    return pop(@{$self});
+}
+
+func PUSH(scalar $self, array @list) int {
+    push(@{$self}, @list);
+    return scalar(@{$self});
+}
+
+func SHIFT(scalar $self) scalar {
+    return shift(@{$self});
+}
+
+func UNSHIFT(scalar $self, array @list) int {
+    unshift(@{$self}, @list);
+    return scalar(@{$self});
+}
+
+func EXISTS(scalar $self, int $index) int {
+    my int $n = scalar(@{$self});
+    if ($index < 0) { $index = $index + $n; }
+    return ($index >= 0 && $index < $n) ? 1 : 0;
+}
+
+func DELETE(scalar $self, int $index) scalar {
+    my int $n = scalar(@{$self});
+    if ($index < 0) { $index = $index + $n; }
+    my scalar $old;
+    if ($index < 0 || $index >= $n) { return $old; }
+    $old = $self->[$index];
+    if ($index == $n - 1) {
+        pop(@{$self});
+    } else {
+        my scalar $u;
+        $self->[$index] = $u;
+    }
+    return $old;
+}
+
+func SPLICE(scalar $self, array @args) array {
+    my int $sz = scalar(@{$self});
+    my int $off = 0;
+    if (scalar(@args) > 0) { $off = shift(@args); }
+    if ($off < 0) { $off = $off + $sz; }
+    my int $len = $sz - $off;
+    if (scalar(@args) > 0) { $len = shift(@args); }
+    my array @gone = splice(@{$self}, $off, $len, @args);
+    return @gone;
+}

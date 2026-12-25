@@ -1,0 +1,112 @@
+use Digest::HMAC qw(hmac hmac_hex);
+use Digest::HMAC_MD5 qw(hmac_md5 hmac_md5_hex);
+use Digest::HMAC_SHA1 qw(hmac_sha1 hmac_sha1_hex);
+use Digest::MD5;
+use Digest::SHA;
+
+func hx(str $b) str {
+    my str $o = "";
+    my int $i = 0;
+    while ($i < core::byte_length($b)) { $o .= sprintf("%02x", core::get_byte($b, $i)); $i = $i + 1; }
+    return $o;
+}
+func bstr(int $c, int $n) str { return core::byte($c) x $n; }
+func my_md5_twice(str $d) str { return Digest::MD5::md5(Digest::MD5::md5($d)); }
+
+func main() int {
+    # RFC 2202 test cases: [md5 key, sha1 key, data]
+    my str $k4 = "";
+    my int $i = 1;
+    while ($i <= 25) { $k4 .= core::byte($i); $i = $i + 1; }
+    my array @cases = (
+        [bstr(0x0b, 16), bstr(0x0b, 20), "Hi There"],
+        ["Jefe", "Jefe", "what do ya want for nothing?"],
+        [bstr(0xaa, 16), bstr(0xaa, 20), bstr(0xdd, 50)],
+        [$k4, $k4, bstr(0xcd, 50)],
+        [bstr(0x0c, 16), bstr(0x0c, 20), "Test With Truncation"],
+        [bstr(0xaa, 80), bstr(0xaa, 80), "Test Using Larger Than Block-Size Key - Hash Key First"],
+        [bstr(0xaa, 80), bstr(0xaa, 80), "Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data"],
+    );
+    my int $n = 1;
+    foreach my $c (@cases) {
+        say("rfc2202 md5 " . $n . ": " . hmac_md5_hex($c->[2], $c->[0]));
+        say("rfc2202 sha1 " . $n . ": " . hmac_sha1_hex($c->[2], $c->[1]));
+        say("sha256 " . $n . ": " . hmac_hex($c->[2], $c->[1], "Digest::SHA256"));
+        $n = $n + 1;
+    }
+    say("known md5 1: " . (hmac_md5_hex("Hi There", bstr(0x0b, 16)) eq "9294727a3638bb1c13f48ef8158bfc9d" ? "ok" : "NOT OK"));
+    say("known sha1 2: " . (hmac_sha1_hex("what do ya want for nothing?", "Jefe") eq "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79" ? "ok" : "NOT OK"));
+    say("known sha1 7: " . (hmac_sha1_hex($cases[6]->[2], bstr(0xaa, 80)) eq "e8e99d0f45237d786d6bbaa7965c7808bbff1a91" ? "ok" : "NOT OK"));
+
+    # raw forms and their lengths
+    say("raw md5 length: " . core::byte_length(hmac_md5("data", "key")));
+    say("raw sha1 length: " . core::byte_length(hmac_sha1("data", "key")));
+    say("raw md5: " . hx(hmac_md5("data", "key")));
+    say("raw sha1: " . hx(hmac_sha1("data", "key")));
+
+    # the function form: a function reference or a name
+    say("hmac ref md5: " . hx(hmac("data", "key", \&Digest::MD5::md5)));
+    say("hmac_hex ref md5: " . hmac_hex("data", "key", \&Digest::MD5::md5));
+    say("hmac_hex name md5: " . hmac_hex("data", "key", "Digest::MD5"));
+    say("hmac_hex name sha1: " . hmac_hex("data", "key", "Digest::SHA1"));
+    say("hmac_hex block 64: " . hmac_hex("data", "key", \&Digest::MD5::md5, 64));
+    say("hmac_hex block 32: " . hmac_hex("data", "a key that is longer than thirty-two bytes", \&Digest::MD5::md5, 32));
+    say("hmac_hex own hash: " . hmac_hex("data", "key", \&my_md5_twice));
+    say("empty data: " . hmac_md5_hex("", "key"));
+    say("empty key: " . hmac_sha1_hex("data", ""));
+    say("empty both: " . hmac_sha1_hex("", ""));
+    say("key of 64: " . hmac_sha1_hex("data", "k" x 64));
+    say("key of 65: " . hmac_sha1_hex("data", "k" x 65));
+    say("long data: " . hmac_md5_hex("0123456789" x 1000, "key"));
+
+    # objects
+    my $h = Digest::HMAC->new("key", "Digest::MD5");
+    $h->add("da");
+    $h->add("ta");
+    say("oo md5: " . $h->hexdigest());
+    $h->add("data");
+    say("oo md5 again: " . $h->hexdigest());
+    $h->add("da", "t", "a");
+    say("oo md5 list: " . hx($h->digest()));
+    say("oo chain: " . $h->add("d")->add("ata")->hexdigest());
+    $h->add("junk");
+    $h->reset();
+    $h->add("data");
+    say("oo reset: " . $h->hexdigest());
+    $h->add("data");
+    say("oo b64: " . $h->b64digest());
+    say("oo empty: " . $h->hexdigest());
+    my $s = Digest::HMAC->new("key", "Digest::SHA1");
+    $s->add("data");
+    say("oo sha1: " . $s->hexdigest());
+    $s->add("data");
+    say("oo sha1 b64: " . $s->b64digest());
+    my $m = Digest::HMAC_MD5->new("Jefe");
+    $m->add("what do ya want ");
+    $m->add("for nothing?");
+    say("HMAC_MD5 oo: " . $m->hexdigest());
+    say("HMAC_MD5 ref: " . ref($m) . " isa " . ($m->isa("Digest::HMAC") ? 1 : 0));
+    my $t = Digest::HMAC_SHA1->new("Jefe");
+    $t->add("what do ya want for nothing?");
+    say("HMAC_SHA1 oo: " . $t->hexdigest());
+    $t->add("what do ya want for nothing?");
+    say("HMAC_SHA1 b64: " . $t->b64digest());
+    my $big = Digest::HMAC_SHA1->new(bstr(0xaa, 80));
+    $big->add("Test Using Larger Than Block-Size Key - Hash Key First");
+    say("HMAC_SHA1 long key: " . $big->hexdigest());
+
+    # addfile
+    my str $dir = core::mkdtemp("/tmp/hmac-XXXXXX");
+    my str $f = $dir . "/data";
+    core::spew($f, "0123456789" x 1000);
+    my scalar $fh = core::open($f, "r");
+    my $af = Digest::HMAC_MD5->new("key");
+    $af->addfile($fh);
+    core::close($fh);
+    say("addfile: " . $af->hexdigest());
+    core::unlink($f);
+    core::rmdir($dir);
+
+    try { hmac_hex("data", "key", "Digest::Nothing"); } catch ($e) { print("error: " . $e); }
+    return 0;
+}

@@ -1,0 +1,187 @@
+use Math::Random;
+
+func g(num $v) str { return sprintf("%.15g", $v); }
+
+func fmtl(str $f, array @v) str {
+    my array @p = ();
+    foreach my $x (@v) { push(@p, sprintf($f, $x)); }
+    return join(" ", @p);
+}
+
+func hexs(str $b) str {
+    my str $o = "";
+    foreach my $c (core::unpack("C*", $b)) { $o .= sprintf("%02x", $c); }
+    return $o;
+}
+
+func raw() void {
+    foreach my $seed (0, 1, 42, -1, 1099511627783, 123456789012345678, -987654321) {
+        my scalar $r = Math::Random::new($seed);
+        my array @o = ();
+        for (my int $k = 0; $k < 4; $k++) { push(@o, $r->hex64()); }
+        say("seed " . $seed . ": " . join(" ", @o));
+    }
+    my scalar $r = Math::Random::new(2026);
+    my int $xh = 0;
+    my int $xl = 0;
+    my int $sm = 0;
+    for (my int $k = 0; $k < 10000; $k++) {
+        my str $h = $r->hex64();
+        my int $hi = hex(substr($h, 0, 8));
+        my int $lo = hex(substr($h, 8, 8));
+        $xh = $xh ^ $hi;
+        $xl = $xl ^ $lo;
+        $sm = ($sm + $hi + $lo) % 1000000007;
+    }
+    say(sprintf("10000 draws: xor %08x%08x sum %d", $xh, $xl, $sm));
+    say("state after: " . $r->state());
+}
+
+func floats() void {
+    my scalar $r = Math::Random::new(7);
+    my array @v = ();
+    for (my int $k = 0; $k < 5; $k++) { push(@v, $r->rand()); }
+    say("rand: " . fmtl("%.17g", @v));
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->rand(100)); }
+    say("rand(100): " . fmtl("%.15g", @v));
+    $r = Math::Random::new(7);
+    my num $t = 0;
+    my num $lo = 1;
+    my num $hi = 0;
+    for (my int $k = 0; $k < 10000; $k++) {
+        my num $x = $r->rand();
+        $t = $t + $x;
+        if ($x < $lo) { $lo = $x; }
+        if ($x > $hi) { $hi = $x; }
+    }
+    say(sprintf("rand mean of 10000: %.6f in range %s", $t / 10000, ($lo >= 0 && $hi < 1) ? "yes" : "no"));
+}
+
+func ints() void {
+    my scalar $r = Math::Random::new(99);
+    foreach my $n (1, 2, 6, 10, 1000, 4294967296, 4294967297, 1099511627776, 9007199254740992) {
+        my array @v = ();
+        for (my int $k = 0; $k < 5; $k++) { push(@v, $r->irand($n)); }
+        say("irand(" . $n . "): " . join(" ", @v));
+    }
+    $r = Math::Random::new(5);
+    my array @h = (0, 0, 0, 0, 0, 0);
+    for (my int $k = 0; $k < 6000; $k++) { $h[$r->irand(6)]++; }
+    say("irand(6) histogram of 6000: " . join(" ", @h));
+    $r = Math::Random::new(11);
+    my array @t = (0, 0, 0);
+    for (my int $k = 0; $k < 3000; $k++) { $t[int($r->irand(3000000000) / 1000000000)]++; }
+    say("irand(3e9) thirds of 3000: " . join(" ", @t));
+}
+
+func dists() void {
+    my scalar $r = Math::Random::new(3);
+    my array @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->uniform(-1, 1)); }
+    say("uniform(-1, 1): " . fmtl("%.15g", @v));
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->uniform(10, 20)); }
+    say("uniform(10, 20): " . fmtl("%.15g", @v));
+    $r = Math::Random::new(8);
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->normal()); }
+    say("normal: " . fmtl("%.10g", @v));
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->normal(170, 10)); }
+    say("normal(170, 10): " . fmtl("%.10g", @v));
+    $r = Math::Random::new(8);
+    my int $n = 20000;
+    my array @all = ();
+    my num $sum = 0;
+    for (my int $k = 0; $k < $n; $k++) { my num $x = $r->normal(5, 2); push(@all, $x); $sum = $sum + $x; }
+    my num $m = $sum / $n;
+    my num $var = 0;
+    foreach my $x (@all) { $var = $var + ($x - $m) * ($x - $m); }
+    say(sprintf("normal(5, 2) over %d: mean %.3f sd %.3f", $n, $m, math::sqrt($var / $n)));
+    $r = Math::Random::new(13);
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->exponential()); }
+    say("exponential: " . fmtl("%.10g", @v));
+    @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->exponential(0.5)); }
+    say("exponential(0.5): " . fmtl("%.10g", @v));
+    $r = Math::Random::new(13);
+    $sum = 0;
+    for (my int $k = 0; $k < $n; $k++) { $sum = $sum + $r->exponential(4); }
+    say(sprintf("exponential(4) over %d: mean %.4f", $n, $sum / $n));
+}
+
+func lists() void {
+    my scalar $r = Math::Random::new(21);
+    say("shuffle 1..20: " . join(" ", $r->shuffle(1 .. 20)));
+    my array @deck = (1 .. 20);
+    my array @again = $r->shuffle(@deck);
+    say("shuffle again: " . join(" ", @again));
+    say("shuffle words: " . join(" ", $r->shuffle("ant", "bee", "cat", "dog", "eel")));
+    my array @none = $r->shuffle();
+    say("shuffle one, none: " . join(" ", $r->shuffle("only")) . " / " . scalar(@none));
+    my array @p = ();
+    for (my int $k = 0; $k < 8; $k++) { push(@p, $r->pick("red", "green", "blue", "black")); }
+    say("pick: " . join(" ", @p));
+    say("sample(5, 1..50): " . join(" ", $r->sample(5, 1 .. 50)));
+    say("sample(3, a..e): " . join(" ", $r->sample(3, "a", "b", "c", "d", "e")));
+    my array @all4 = $r->sample(4, "w", "x", "y", "z");
+    my array @zero = $r->sample(0, 1, 2);
+    say("sample(4 of 4) sorted: " . join(" ", sort(@all4)) . " / sample(0): " . scalar(@zero));
+    $r = Math::Random::new(77);
+    say("bytes(16): " . hexs($r->bytes(16)));
+    say("bytes(3): " . hexs($r->bytes(3)));
+    say("bytes(0) length: " . length($r->bytes(0)));
+    my str $b = $r->bytes(1000);
+    my int $bs = 0;
+    foreach my $c (core::unpack("C*", $b)) { $bs += $c; }
+    say("bytes(1000): length " . core::byte_length($b) . " sum " . $bs);
+}
+
+func extras() void {
+    # the rest is not in the reference output: properties of the object
+    my scalar $a = Math::Random::new(1234);
+    my scalar $b = Math::Random->new(1234);
+    my int $same = 1;
+    for (my int $k = 0; $k < 100; $k++) { if ($a->hex64() ne $b->hex64()) { $same = 0; } }
+    say("same seed, same sequence: " . ($same ? "yes" : "no"));
+    my scalar $c = $a->clone();
+    my str $x1 = $a->hex64() . $a->hex64();
+    my str $x2 = $c->hex64() . $c->hex64();
+    say("clone continues: " . ($x1 eq $x2 ? "yes" : "no"));
+    my str $saved = $a->state();
+    my str $y1 = $a->hex64();
+    $b->set_state($saved);
+    say("state restored: " . ($b->hex64() eq $y1 ? "yes" : "no") . ", " . length($saved) . " digits");
+    $a->seed(42);
+    say("reseed 42: " . $a->hex64());
+    my scalar $u1 = Math::Random::new();
+    my scalar $u2 = Math::Random::new();
+    say("unseeded generators differ: " . ($u1->hex64() ne $u2->hex64() ? "yes" : "no"));
+    say("pick of nothing: " . (defined($a->pick()) ? "defined" : "undef"));
+    my array @sh = $a->shuffle(1 .. 200);
+    my int $tot = 0;
+    foreach my $v (@sh) { $tot += $v; }
+    say("shuffle keeps the elements: " . scalar(@sh) . " " . $tot);
+    my array @sm = $a->sample(50, 1 .. 60);
+    my hash %seen = ();
+    foreach my $v (@sm) { $seen{$v} = 1; }
+    say("sample has no repeats: " . scalar(keys(%seen)));
+    try { $a->irand(0); say("no error"); } catch ($e) { say("irand(0): " . $e); }
+    try { $a->irand(2.5); say("no error"); } catch ($e) { say("irand(2.5): " . $e); }
+    try { $a->sample(3, 1, 2); say("no error"); } catch ($e) { say("sample: " . $e); }
+    try { $a->exponential(0); say("no error"); } catch ($e) { say("exponential(0): " . $e); }
+    try { $a->set_state("abc"); say("no error"); } catch ($e) { say("set_state: " . $e); }
+    try { $a->bytes(-1); say("no error"); } catch ($e) { say("bytes(-1): " . $e); }
+}
+
+func main() int {
+    raw();
+    floats();
+    ints();
+    dists();
+    lists();
+    extras();
+    return 0;
+}

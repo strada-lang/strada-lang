@@ -1,0 +1,121 @@
+use Config::Tiny;
+
+func vis(scalar $x) str {
+    if (!defined($x)) { return "<undef>"; }
+    my $t = "" . $x;
+    $t =~ s/\n/\\n/g;
+    return "[" . $t . "]";
+}
+
+func hdump(str $label, scalar $c) void {
+    if (!defined($c)) {
+        say($label . ": <undef> errstr=" . Config::Tiny->errstr());
+        return;
+    }
+    say($label . ": " . ref($c) . " sections=" . join(",", sort(keys(%{$c}))));
+    foreach my $s (sort(keys(%{$c}))) {
+        foreach my $k (sort(keys(%{$c->{$s}}))) {
+            my $v = $c->{$s}->{$k};
+            if (ref($v) eq "ARRAY") {
+                say("  " . $s . "." . $k . " = (" . join("|", @{$v}) . ")");
+            } else {
+                say("  " . $s . "." . $k . " = " . vis($v));
+            }
+        }
+    }
+}
+
+func main() int {
+    my $dir = core::mkdtemp("/tmp/config_tiny-XXXXXX");
+    my $file = $dir . "/app.ini";
+
+    # ---- read_string
+    my $c = Config::Tiny->read_string("rootproperty=blah\n\n[section]\none=twp\nthree= four\nFoo =Bar\nempty=\n");
+    hdump("s1", $c);
+    hdump("s2", Config::Tiny->read_string("# comment\n; another\n   # indented\n\n[a]\nk = v ; trailing comment\nurl=http://x/y;z\nsp =  spaced  value  \n"));
+    hdump("s3", Config::Tiny->read_string("[ spaced name ]\na=1\n[b]\n[c]\nx=y=z\n= novalue\n"));
+    hdump("s4", Config::Tiny->read_string("a=1\r\nb=2\r[s]\r\r\nc=3"));
+    hdump("s5", Config::Tiny->read_string(""));
+    hdump("s6", Config::Tiny->read_string("[only]\n"));
+    hdump("s7", Config::Tiny->read_string("a=1\nthis is not valid\nb=2\n"));
+    hdump("s8", Config::Tiny->read_string("\n\n[s]\nok=1\n[broken\n"));
+    hdump("s9", Config::Tiny->read_string("list[]=a\nlist[]=b\nlist[]= c d \n[s]\nl[]=1\n"));
+    hdump("s10", Config::Tiny->read_string("x=1\nx[]=2\n"));
+    hdump("s11", Config::Tiny->read_string("x=0\nx[]=2\n"));
+    hdump("s12", Config::Tiny->read_string("a=1\na=2\n[s]\na=3\n[s]\nb=4\n"));
+    hdump("s13", Config::Tiny->read_string("[s]\n key with space = v\n[]\n"));
+    hdump("s14", Config::Tiny->read_string("[a]]\nk=[v]\n[[b]\n"));
+    hdump("s15", Config::Tiny->read_string("k=v ;not a comment\nj=w ; \n"));
+    hdump("s16", Config::Tiny->read_string(undef));
+    hdump("s17", Config::Tiny->read_string("[_]\na=1\n"));
+    hdump("s18", Config::Tiny->read_string("0=zero\n[0]\n0=0\n"));
+
+    # ---- new, write_string
+    my $n = Config::Tiny->new();
+    say("n1: " . ref($n) . " " . scalar(keys(%{$n})) . " " . vis($n->write_string()));
+    $n->{"_"}->{"rootproperty"} = "blah";
+    $n->{"section"} = { "one" => "two", "three" => "four", "Foo" => "Bar" };
+    $n->{"another"} = { "list" => ["x", "y"], "z" => 0 };
+    $n->{"empty"} = {};
+    say("n2: " . vis($n->write_string()));
+    my $n3 = Config::Tiny->new({ "s" => { "k" => "v" } });
+    say("n3: " . ref($n3) . " " . vis($n3->write_string()));
+    my $bad = Config::Tiny->new({ " lead" => { "k" => "v" } });
+    say("n4: " . vis($bad->write_string()) . " " . Config::Tiny->errstr());
+    $bad = Config::Tiny->new({ "trail " => { "k" => "v" } });
+    say("n5: " . vis($bad->write_string()) . " " . Config::Tiny->errstr());
+    $bad = Config::Tiny->new({ "a\nb" => { "k" => "v" } });
+    say("n6: " . vis($bad->write_string()) . " " . vis(Config::Tiny->errstr()));
+    $bad = Config::Tiny->new({ "s" => { "k" => "line1\nline2" } });
+    say("n7: " . vis($bad->write_string()) . " " . Config::Tiny->errstr());
+    $bad = Config::Tiny->new({ "in side" => { "k k" => "v v" } });
+    say("n8: " . vis($bad->write_string()));
+    say("n9: " . vis($c->write_string()));
+
+    # ---- write and read
+    say("w1: " . vis($n->write($file)));
+    my $back = Config::Tiny->read($file);
+    hdump("w2", $back);
+    say("w3: " . vis($back->write_string()));
+    say("w4: " . ($back->write_string() eq $n->write_string() ? "same" : "different"));
+    $back->{"section"}->{"Foo"} = "Changed";
+    delete($back->{"another"});
+    $back->{"new"} = { "this" => "that" };
+    say("w5: " . vis($back->write($file)));
+    my $again = $back->read($file);
+    hdump("w6", $again);
+    say("w7: " . vis($n->write("")) . " " . Config::Tiny->errstr());
+    say("w8: " . vis($n->write(undef)) . " " . Config::Tiny->errstr());
+    say("w9: " . vis($n->write($dir . "/nodir/x.ini")) . " " . ($bad->errstr() =~ /^Failed to open file '.*\/nodir\/x\.ini' for writing: No such file or directory$/ ? "errstr ok" : $bad->errstr()));
+    say("w10: " . vis($bad->write($file)));
+
+    # ---- read failures
+    hdump("r1", Config::Tiny->read(""));
+    hdump("r2", Config::Tiny->read(undef));
+    my $r3 = Config::Tiny->read($dir . "/missing.ini");
+    say("r3: " . vis($r3) . " " . (Config::Tiny::errstr() =~ /^Failed to open file '.*\/missing\.ini' for reading: No such file or directory$/ ? "errstr ok" : Config::Tiny::errstr()));
+    core::spew($file, "ok=1\nbroken line\n");
+    hdump("r4", Config::Tiny->read($file));
+    core::spew($file, "");
+    hdump("r5", Config::Tiny->read($file));
+    core::spew($file, "[s]\nk=v");
+    hdump("r6", Config::Tiny->read($file));
+
+    # ---- encoding
+    my $u = Config::Tiny->new({ "s" => { "name" => "caf\x{E9} \x{263A}" } });
+    say("e1: " . vis($u->write($file, "utf8")));
+    my $bytes = Config::Tiny->read($file);
+    say("e2: " . length($bytes->{"s"}->{"name"}));
+    my $chars = Config::Tiny->read($file, "utf8");
+    say("e3: " . length($chars->{"s"}->{"name"}) . " " . ($chars->{"s"}->{"name"} eq "caf\x{E9} \x{263A}" ? "same" : "different"));
+    my $chars2 = Config::Tiny->read($file, "encoding(UTF-8)");
+    say("e4: " . length($chars2->{"s"}->{"name"}));
+    say("e5: " . vis($u->write($file, "encoding(UTF-8)")));
+    $chars2 = Config::Tiny->read($file, "utf8");
+    say("e6: " . length($chars2->{"s"}->{"name"}));
+
+    core::unlink($file);
+    core::rmdir($dir);
+    say("cleanup: " . (-e $dir ? "left" : "gone"));
+    return 0;
+}

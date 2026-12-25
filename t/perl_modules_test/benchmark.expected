@@ -1,0 +1,99 @@
+class: Benchmark, elements: 6
+methods: real 5 cpu_p 2.5 cpu_c 0.875 cpu_a 3.375 iters 400
+elapsed: 3.375 noc 2.5 nop 0.875 all 3.375
+timestr a: [ 3 wallclock secs ( 1.50 usr +  0.25 sys =  1.75 CPU) @ 571.43/s (n=1000)]
+timestr b: [ 5 wallclock secs ( 2.00 usr  0.50 sys +  0.75 cusr  0.12 csys =  3.38 CPU) @ 118.52/s (n=400)]
+timestr b auto: [ 5 wallclock secs ( 2.00 usr  0.50 sys +  0.75 cusr  0.12 csys =  3.38 CPU) @ 118.52/s (n=400)]
+timestr b all: [ 5 wallclock secs ( 2.00 usr  0.50 sys +  0.75 cusr  0.12 csys =  3.38 CPU) @ 118.52/s (n=400)]
+timestr b noc: [ 5 wallclock secs ( 2.00 usr +  0.50 sys =  2.50 CPU) @ 160.00/s (n=400)]
+timestr b nop: [ 5 wallclock secs ( 0.75 cusr +  0.12 csys =  0.88 CPU) @ 457.14/s (n=400)]
+timestr b none: []
+timestr b (empty): [ 5 wallclock secs ( 2.00 usr  0.50 sys +  0.75 cusr  0.12 csys =  3.38 CPU) @ 118.52/s (n=400)]
+timestr format: [ 3 wallclock secs (  1.5000 usr +   0.2500 sys =   1.7500 CPU) @ 571.4286/s (n=1000)]
+timestr format: [ 5 wallclock secs (2.0 usr 0.5 sys + 0.8 cusr 0.1 csys = 3.4 CPU) @ 118.5/s (n=400)]
+timestr no iterations: [ 2 wallclock secs ( 0.50 usr +  0.00 sys =  0.50 CPU)]
+timestr no cpu: [ 2 wallclock secs ( 0.00 usr +  0.00 sys =  0.00 CPU)]
+timediff: 2 0.5 0.25 0.75 0.125 -600 [ 2 wallclock secs ( 0.50 usr  0.25 sys +  0.75 cusr  0.12 csys =  1.62 CPU) @ -369.23/s (n=-600)] Benchmark
+timesum: 8 3.5 0.75 0.75 0.125 1400 [ 8 wallclock secs ( 3.50 usr  0.75 sys +  0.75 cusr  0.12 csys =  5.12 CPU) @ 273.17/s (n=1400)] Benchmark
+           Rate     slow middling     fast
+slow      250/s       --     -50%     -75%
+middling  500/s     100%       --     -50%
+fast     1000/s     300%     100%       --
+row: |Rate|slow|middling|fast
+row: slow|250/s|--|-50%|-75%
+row: middling|500/s|100%|--|-50%
+row: fast|1000/s|300%|100%|--
+rows with style none:
+  4 rows of 5 cells
+    s/iter  one  two
+one   5.00   -- -60%
+two   2.00 150%   --
+         Rate     dddd      ccc       bb        a
+dddd   2.00/s       --     -86%     -97%    -100%
+ccc    14.0/s     600%       --     -77%    -100%
+bb     60.0/s    2900%     329%       --    -100%
+a    200000/s 9999900% 1428471%  333233%       --
+        Rate name1 name2 name3 name4 name5 name6 name7 name8 name9
+name1 1000/s    --  -50%  -67%  -75%  -80%  -83%  -86%  -88%  -89%
+name2 2000/s  100%    --  -33%  -50%  -60%  -67%  -71%  -75%  -78%
+name3 3000/s  200%   50%    --  -25%  -40%  -50%  -57%  -62%  -67%
+name4 4000/s  300%  100%   33%    --  -20%  -33%  -43%  -50%  -56%
+name5 5000/s  400%  150%   67%   25%    --  -17%  -29%  -37%  -44%
+name6 6000/s  500%  200%  100%   50%   20%    --  -14%  -25%  -33%
+name7 7000/s  600%  250%  133%   75%   40%   17%    --  -12%  -22%
+name8 8000/s  700%  300%  167%  100%   60%   33%   14%    --  -11%
+name9 9000/s  800%  350%  200%  125%   80%   50%   29%   13%    --
+        Rate alone
+alone 2.50/s    --
+         Rate  child parent
+child  50.0/s     --   -87%
+parent  400/s   700%     --
+          Rate parent  child
+parent 100.0/s     --   -50%
+child    200/s   100%     --
+timeit: Benchmark elements 6 iters 200
+  |timeit: N wallclock secs ( N usr + N sys = N CPU)|
+timeit called the code 37 times
+timethis:
+  |timethis N: N wallclock secs ( N usr + N sys = N CPU)|
+timethis with a title:
+  | My Title: N wallclock secs ( N usr + N sys = N CPU)|
+timethis with a long title:
+  |a very long title indeed: N wallclock secs ( N usr + N sys = N CPU)|
+timethis none: []
+timethis returns: Benchmark iters 60
+timethese:
+  |Benchmark: timing N iterations of alpha, beta, gamma...|
+  | alpha: N wallclock secs ( N usr + N sys = N CPU)|
+  | beta: N wallclock secs ( N usr + N sys = N CPU)|
+  | gamma: N wallclock secs ( N usr + N sys = N CPU)|
+timethese returns: HASH alpha,beta,gamma Benchmark iters 40
+timethese none: [] one
+timethese nop:
+  |Benchmark: timing N iterations of p, q...|
+  | p: N wallclock secs ( N cusr + N csys = N CPU)|
+  | q: N wallclock secs ( N cusr + N csys = N CPU)|
+cmpthese with a count: 5 lines, 3 rows, header starts [     ]
+  names: alpha,beta corner [] diagonal --,--
+cmpthese with a style prints the timings too:
+  |Benchmark: timing N iterations of alpha, beta...|
+  | alpha: N wallclock secs ( N usr N sys + N cusr N csys = N CPU)|
+  | beta: N wallclock secs ( N usr N sys + N cusr N csys = N CPU)|
+countit: Benchmark ran at least 0.2 CPU seconds: 1 iterations > 100: 1
+timethis for a time:
+  |timethis for N: N wallclock secs ( N usr + N sys = N CPU)|
+  n in the text is the count: 1
+timethese for a time:
+  |Benchmark: running w for at least N CPU seconds...|
+  | w: N wallclock secs ( N usr + N sys = N CPU)|
+new: Benchmark elements 6 iters 0 clock is now: 1
+diff of two new: elements 6 not negative: 1
+  |as text: N wallclock secs ( N usr + N sys = N CPU)|
+cache functions: ok, iters 10
+error: [non-integer loopcount 2.5, stopped]
+error: [countit(0.01, ...): timelimit cannot be less than 0.1.]
+error: [usage: timethese($count, { Name1 => 'code1', ... });        or]
+error: [usage: $result_diff = timediff($result1, $result2);]
+error: [Benchmark: code must be a code reference]
+cleaned: 1
+--- stderr ---

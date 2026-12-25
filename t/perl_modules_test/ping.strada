@@ -1,0 +1,134 @@
+# Net::Ping, the "tcp" protocol. The expected output is Perl 5.38's
+# (Net::Ping 2.76), from a twin program, except the lines marked
+# "(Strada)". Pings go to listeners made here on 127.0.0.1.
+use Net::Ping;
+use IO::Socket::INET;
+
+func err_of(scalar $code) str {
+    my str $m = "none";
+    try { $code->(); } catch ($e) { $m = "" . $e; $m =~ s/\n\z//; }
+    return $m;
+}
+
+func show(scalar $v) str {
+    return defined($v) ? "[" . $v . "]" : "undef";
+}
+
+func main() int {
+    my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my int $open = $srv->sockport();
+    my $tmp = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my int $closed = $tmp->sockport();
+    $tmp->close();
+    core::flush(STDOUT);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        # accepts until told to stop
+        $srv->timeout(20);
+        while (1) {
+            my $c = $srv->accept();
+            if (!defined($c)) { last; }
+            $c->timeout(5);
+            my $l = $c->getline();
+            $c->close();
+            if (defined($l) && $l =~ /^quit/) { last; }
+        }
+        core::_exit(0);
+    }
+    $srv->close();
+
+    my $p = Net::Ping->new("tcp", 2);
+    say("ref: " . ref($p));
+    say("default port is echo: " . $p->port_number());
+    say("port_number set returns the port: " . ($p->port_number($open) == $open ? 1 : 0) . ($p->port_number() == $open ? 1 : 0));
+    say("open port: " . show(scalar($p->ping("127.0.0.1"))));
+    say("open port, timeout argument: " . show(scalar($p->ping("127.0.0.1", 1))) . " " . show(scalar($p->ping("127.0.0.1", 0.5))));
+    my array @l = $p->ping("127.0.0.1");
+    say("list: " . scalar(@l) . " result " . $l[0] . " duration ok " . ($l[1] >= 0 && $l[1] < 2 ? 1 : 0) . " ip " . $l[2]);
+    @l = $p->ping("localhost");
+    say("by name: " . scalar(@l) . " result " . $l[0] . " ip " . $l[2]);
+    say("host:port, the port is not used: " . show(scalar($p->ping("127.0.0.1:" . $closed))));
+    say("bad port in host:port: " . err_of(func () { $p->ping("127.0.0.1:0"); }) . " | " . err_of(func () { $p->ping("127.0.0.1:70000"); }));
+
+    $p->port_number($closed);
+    say("closed port after port_number: " . show(scalar($p->ping("127.0.0.1"))));
+    @l = $p->ping("127.0.0.1");
+    say("list: " . scalar(@l) . " result " . show($l[0]) . " duration ok " . ($l[1] >= 0 && $l[1] < 2 ? 1 : 0) . " ip " . $l[2]);
+    say("service_check(0) returns: " . show($p->service_check(0)));
+    say("closed port, refused counts as reachable: " . show(scalar($p->ping("127.0.0.1"))));
+    say("service_check() returns: " . show($p->service_check()));
+    say("closed port with service_check: " . show(scalar($p->ping("127.0.0.1"))));
+    say("tcp_service_check(0): " . show($p->tcp_service_check(0)) . " then " . show(scalar($p->ping("127.0.0.1"))));
+    $p->service_check(1);
+    $p->port_number($open);
+    say("open port with service_check: " . show(scalar($p->ping("127.0.0.1"))));
+
+    my $fresh = Net::Ping->new("tcp", 1);
+    $fresh->{"port_num"} = $closed;
+    say("refused without port_number(): " . show(scalar($fresh->ping("127.0.0.1"))));
+
+    say("unknown host: " . show(scalar($p->ping("no-such-host.invalid"))));
+    my array @ul = $p->ping("no-such-host.invalid");
+    say("unknown host, list: " . scalar(@ul));
+    say("no host: " . err_of(func () { $p->ping(); }));
+    say("empty host: " . err_of(func () { $p->ping(""); }));
+    say("bad timeout: " . err_of(func () { $p->ping("127.0.0.1", -1); }));
+    say("timeout 0 means the default: " . show(scalar($p->ping("127.0.0.1", 0))));
+    say("bad family: " . err_of(func () { $p->ping("127.0.0.1", 1, "ipx"); }));
+    say("family ipv4: " . show(scalar($p->ping("127.0.0.1", 1, "ipv4"))));
+    say("hires returns: " . $p->hires() . " " . $p->hires(0));
+    @l = $p->ping("127.0.0.1");
+    say("without hires the duration is whole seconds: " . ($l[1] == int($l[1]) ? 1 : 0));
+    say("hires(1): " . $p->hires(1));
+    say("time: " . (math::abs($p->time() - core::time()) < 5 ? 1 : 0));
+    say("close: " . show($p->close()));
+    say("after close: " . show(scalar($p->ping("127.0.0.1"))));
+
+    say("bad protocol: " . err_of(func () { Net::Ping->new("carrier-pigeon"); }));
+    say("bad default timeout: " . err_of(func () { Net::Ping->new("tcp", 0); }) . " | " . err_of(func () { Net::Ping->new("tcp", -3); }));
+    say("data size is not looked at for tcp: " . err_of(func () { Net::Ping->new("tcp", 1, 70000); }));
+    my $d = Net::Ping->new();
+    say("defaults: timeout " . $d->{"timeout"} . " proto " . $d->{"proto"} . " port " . $d->port_number());
+    my $h = Net::Ping->new({proto => "tcp", timeout => 4, port => $open});
+    say("named arguments: timeout " . $h->{"timeout"} . " port " . ($h->port_number() == $open ? "set" : "not set") . " ping " . show(scalar($h->ping("127.0.0.1"))));
+    my $h2 = Net::Ping->new({port => $closed, econnrefused => 1});
+    say("named econnrefused: " . show(scalar($h2->ping("127.0.0.1"))));
+    my $h3 = Net::Ping->new({port => $closed});
+    say("named port alone: " . show(scalar($h3->ping("127.0.0.1"))));
+    say("bad named argument: " . err_of(func () { Net::Ping->new({proto => "tcp", colour => "red"}); }));
+    say("max_datasize: " . $Net::Ping::max_datasize);
+
+    # a listener whose queue is full does not answer: the ping runs into its timeout
+    my $full = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1);
+    my array @hold = ();
+    foreach my $i (1 .. 4) {
+        my scalar $hc = undef;
+        try { $hc = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $full->sockport(), Timeout => 1); } catch ($e) { $hc = undef; }
+        push(@hold, $hc);
+    }
+    my $slow = Net::Ping->new("tcp", 5);
+    $slow->port_number($full->sockport());
+    @l = $slow->ping("127.0.0.1", 0.4);
+    say("timeout: result " . show($l[0]) . " waited " . ($l[1] >= 0.35 && $l[1] < 3 ? 1 : 0));
+    $slow->service_check(0);
+    say("timeout is not a refusal: " . show(scalar($slow->ping("127.0.0.1", 0.3))));
+    foreach my $hc (@hold) {
+        if (defined($hc)) { $hc->close(); }
+    }
+    $full->close();
+
+    my $q = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $open);
+    $q->print("quit\n");
+    $q->close();
+    core::waitpid($pid, 0);
+    say("server stopped: " . show(scalar($p->ping("127.0.0.1"))));
+
+    # what Perl does differently (Strada)
+    say("(Strada) icmp: " . err_of(func () { Net::Ping->new("icmp"); }));
+    say("(Strada) udp: " . err_of(func () { Net::Ping->new("udp", 1); }));
+    say("(Strada) ipv6: " . err_of(func () { $p->ping("127.0.0.1", 1, "ipv6"); }));
+    my $h4 = Net::Ping->new({host => "127.0.0.1", port => $closed, timeout => 1});
+    say("(Strada) named host: " . show(scalar($h4->ping())));
+    say("(Strada) pingecho: " . show(Net::Ping::pingecho("127.0.0.1", 1)) . " " . show(Net::Ping::pingecho("no-such-host.invalid")));
+    return 0;
+}

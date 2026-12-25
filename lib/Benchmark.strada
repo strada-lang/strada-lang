@@ -1,0 +1,531 @@
+package Benchmark;
+version "1.0.0";
+
+# Benchmark - time the running of code, compatible with Perl's Benchmark
+# (1.24).
+#
+#   use Benchmark qw(timeit timethis timethese cmpthese timestr timediff);
+#
+#   my scalar $t = timeit(100000, func () { my int $x = 6 * 7; });
+#   say("that took: " . timestr($t));
+#
+#   timethis(100000, func () { work(); });            # prints one line
+#   timethis(-2, func () { work(); }, "two seconds"); # run for 2 CPU seconds
+#
+#   my scalar $r = timethese(50000, {
+#       "concat" => func () { my str $s = "a" . "b"; },
+#       "join"   => func () { my str $s = join("", "a", "b"); },
+#   });
+#   cmpthese($r);                                     # the comparison table
+#   cmpthese(-1, { "a" => $code_a, "b" => $code_b }); # both steps at once
+#
+#   my scalar $t0 = Benchmark->new();
+#   work();
+#   my scalar $t1 = Benchmark->new();
+#   say("work took: " . timestr(timediff($t1, $t0)));
+#
+# A time is a Benchmark object: a blessed array of wallclock seconds, user
+# and system CPU seconds of this process, user and system CPU seconds of
+# its children, and the iteration count. Methods: real(), cpu_p(),
+# cpu_c(), cpu_a(), iters(), elapsed([STYLE]).
+#
+#   new([COUNT])                  the times now (Benchmark->new())
+#   timeit(COUNT, CODE)           run CODE COUNT times; the time it took,
+#                                 less the time of an empty loop
+#   countit(SECONDS, CODE)        run CODE for at least SECONDS of CPU time
+#   timethis(COUNT, CODE [, TITLE [, STYLE]])
+#                                 timeit, and print "TITLE: time"; a COUNT
+#                                 of 0 or below means "for -COUNT CPU
+#                                 seconds" (0: three seconds)
+#   timethese(COUNT, {NAME => CODE, ...} [, STYLE])
+#                                 timethis for each, by name; returns a
+#                                 hash reference NAME => time
+#   cmpthese(COUNT, {NAME => CODE, ...} [, STYLE])
+#   cmpthese(RESULTS [, STYLE])   print the table of rates and of how much
+#                                 faster each is than each other; returns
+#                                 the rows (array of arrays of strings)
+#   timestr(TIME [, STYLE [, FORMAT]])   the time as text
+#   timediff(T1, T2), timesum(T1, T2)    T1 - T2, T1 + T2
+#   clearcache(COUNT), clearallcache(), enablecache(), disablecache()
+#                                 the cache of empty-loop times
+#
+# STYLE is "auto" (the default), "all", "noc" (no child times), "nop" (no
+# parent times) or "none" (print nothing). FORMAT is the printf format of
+# each number, "5.2f" by default. The texts are Perl's:
+#
+#   timethis 100000:  1 wallclock secs ( 0.52 usr +  0.00 sys =  0.52 CPU) @ 192307.69/s (n=100000)
+#   Benchmark: timing 50000 iterations of concat, join...
+#               (warning: too few iterations for a reliable count)
+#
+# Differences from Perl's Benchmark:
+# - CODE is a code reference (an anonymous function or \&name). Perl also
+#   takes a string of source code, which a compiled program cannot run;
+#   a string throws "Benchmark: code must be a code reference".
+# - Nothing is exported by default (Perl exports timeit, timethis,
+#   timethese, timediff and timestr), and there is no :all or :hireswallclock
+#   tag: name what you import. Wallclock time is always whole seconds.
+# - CPU times come from core::times(), in steps of 1/100 second, as in
+#   Perl on Linux.
+# - cmpthese orders entries of equal rate by name (Perl: by hash order).
+# - The settings Perl keeps in $Benchmark::Min_Count, Min_CPU,
+#   Default_Format and Default_Style are `our` variables of the same names
+#   here; $Benchmark::Debug does not exist.
+# - The code is called without arguments and its $_ is not localized.
+
+our int $Min_Count = 4;
+our num $Min_CPU = 0.4;
+our str $Default_Format = "5.2f";
+our str $Default_Style = "auto";
+our int $Do_Cache = 0;
+our hash %Cache = ();
+our num $default_for = 3.0;
+our num $min_for = 0.1;
+
+private func make(num $r, num $pu, num $ps, num $cu, num $cs, scalar $n) scalar {
+    my array @t = ($r, $pu, $ps, $cu, $cs, $n);
+    return bless(\@t, "Benchmark");
+}
+
+func new(scalar ...@args) scalar {
+    my scalar $n = scalar(@args) == 2 ? $args[1] : 0;
+    my scalar $tm = core::times();
+    my array @t = (core::time(), $tm->{"utime"} / 100.0, $tm->{"stime"} / 100.0,
+                   $tm->{"cutime"} / 100.0, $tm->{"cstime"} / 100.0, $n);
+    return bless(\@t, "Benchmark");
+}
+
+func real(scalar $self) scalar { return $self->[0]; }
+func cpu_p(scalar $self) num { return $self->[1] + $self->[2]; }
+func cpu_c(scalar $self) num { return $self->[3] + $self->[4]; }
+func cpu_a(scalar $self) num { return $self->[1] + $self->[2] + $self->[3] + $self->[4]; }
+func iters(scalar $self) scalar { return $self->[5]; }
+
+func elapsed(scalar $self, scalar $style = undef) num {
+    my str $st = defined($style) ? "" . $style : "";
+    if ($st eq "nop") { return cpu_c($self); }
+    if ($st eq "noc") { return cpu_p($self); }
+    return cpu_a($self);
+}
+
+func timediff(scalar $a1, scalar $b1) scalar {
+    if (!ref($a1) || !ref($b1)) {
+        die("usage: \$result_diff = timediff(\$result1, \$result2);\n");
+    }
+    my array @r = ();
+    foreach my int $i (0 .. scalar(@{$a1}) - 1) {
+        push(@r, $a1->[$i] - $b1->[$i]);
+    }
+    return bless(\@r, "Benchmark");
+}
+
+func timesum(scalar $a1, scalar $b1) scalar {
+    if (!ref($a1) || !ref($b1)) {
+        die("usage: \$sum = timesum(\$result1, \$result2);\n");
+    }
+    my array @r = ();
+    foreach my int $i (0 .. scalar(@{$a1}) - 1) {
+        push(@r, $a1->[$i] + $b1->[$i]);
+    }
+    return bless(\@r, "Benchmark");
+}
+
+func timestr(scalar $tr, scalar $style_in = undef, scalar $f_in = undef) str {
+    if (!ref($tr)) {
+        die("usage: \$formatted_result = timestr(\$result1);\n");
+    }
+    my scalar $r = $tr->[0];
+    my num $pu = $tr->[1];
+    my num $ps = $tr->[2];
+    my num $cu = $tr->[3];
+    my num $cs = $tr->[4];
+    my scalar $n = $tr->[5];
+    my num $pt = cpu_p($tr);
+    my num $ct = cpu_c($tr);
+    my num $tt = cpu_a($tr);
+    my str $f = defined($f_in) ? "" . $f_in : $Default_Format;
+    my str $style = (defined($style_in) && $style_in ne "") ? "" . $style_in : $Default_Style;
+    if ($style eq "none") {
+        return "";
+    }
+    if ($style eq "auto") {
+        $style = $ct > 0 ? "all" : "noc";
+    }
+    my str $s = join(" ", @{$tr}) . " " . $style;
+    my str $pf = "%" . $f;
+    if ($style eq "all") {
+        $s = sprintf("%2d wallclock secs (" . $pf . " usr " . $pf . " sys + " . $pf . " cusr " . $pf . " csys = " . $pf . " CPU)", $r, $pu, $ps, $cu, $cs, $tt);
+    } elsif ($style eq "noc") {
+        $s = sprintf("%2d wallclock secs (" . $pf . " usr + " . $pf . " sys = " . $pf . " CPU)", $r, $pu, $ps, $pt);
+    } elsif ($style eq "nop") {
+        $s = sprintf("%2d wallclock secs (" . $pf . " cusr + " . $pf . " csys = " . $pf . " CPU)", $r, $cu, $cs, $ct);
+    }
+    my num $el = elapsed($tr, $style);
+    if ($n && $el != 0) {
+        $s .= sprintf(" @ " . $pf . "/s (n=" . $n . ")", $n / $el);
+    }
+    return $s;
+}
+
+private func need_code(scalar $code) void {
+    if (ref($code) ne "CODE") {
+        die("Benchmark: code must be a code reference\n");
+    }
+}
+
+func runloop(scalar $n_in, scalar $code) scalar {
+    my int $n = int($n_in);
+    if ($n < 0) {
+        die("negative loopcount " . $n . "\n");
+    }
+    need_code($code);
+    # start at a tick of the CPU clock, as Perl does
+    my scalar $base = new("Benchmark", 0);
+    my num $tbase = $base->[1];
+    my num $limit = 1.0;
+    my scalar $t0 = new("Benchmark", 0);
+    while ($t0->[1] == $tbase) {
+        my num $x = 0.0;
+        my int $i = 0;
+        while ($i < $limit) {
+            $x = $i / 1.5;
+            $i++;
+        }
+        $limit = $limit * 1.1;
+        $t0 = new("Benchmark", 0);
+    }
+    my int $k = 0;
+    while ($k < $n) {
+        $code->();
+        $k++;
+    }
+    my scalar $t1 = new("Benchmark", $n);
+    return timediff($t1, $t0);
+}
+
+func timeit(scalar $n, scalar $code) scalar {
+    need_code($code);
+    my str $key = $n . "c";
+    my scalar $wn = undef;
+    if ($Do_Cache && exists($Cache{$key})) {
+        $wn = $Cache{$key};
+    } else {
+        $wn = runloop($n, func () { });
+        $wn->[5] = 0;
+        $Cache{$key} = $wn;
+    }
+    my scalar $wc = runloop($n, $code);
+    return timediff($wc, $wn);
+}
+
+func clearcache(scalar $n) void {
+    my str $kc = $n . "c";
+    my str $ks = $n . "s";
+    if (exists($Cache{$kc})) { delete($Cache{$kc}); }
+    if (exists($Cache{$ks})) { delete($Cache{$ks}); }
+}
+
+func clearallcache() void {
+    %Cache = ();
+}
+
+func enablecache() void {
+    $Do_Cache = 1;
+}
+
+func disablecache() void {
+    $Do_Cache = 0;
+}
+
+func countit(scalar $tmax_in, scalar $code) scalar {
+    need_code($code);
+    my num $tmax = 0.0;
+    if (!defined($tmax_in) || $tmax_in == 0) {
+        $tmax = $default_for;
+    } elsif ($tmax_in < 0) {
+        $tmax = 0.0 - $tmax_in;
+    } else {
+        $tmax = $tmax_in;
+    }
+    if ($tmax < $min_for) {
+        die("countit(" . $tmax . ", ...): timelimit cannot be less than " . $min_for . ".\n");
+    }
+    my int $n = 1;
+    my num $tc = 0.0;
+    my int $zeros = 0;
+    while (1) {
+        my scalar $t0 = new("Benchmark", 0);
+        my scalar $td = timeit($n, $code);
+        my scalar $t1 = new("Benchmark", 0);
+        $tc = $td->[1] + $td->[2];
+        if ($tc <= 0 && $n > 1024) {
+            my scalar $d = timediff($t1, $t0);
+            $zeros++;
+            if ($d->[1] + $d->[2] > 8 || $zeros > 16) {
+                die("Timing is consistently zero in estimation loop, cannot benchmark. N=" . $n . "\n");
+            }
+        } else {
+            $zeros = 0;
+        }
+        if ($tc > 0.1) {
+            last;
+        }
+        $n = $n * 2;
+    }
+    my int $nmin = $n;
+    my num $tpra = 0.1 * $tmax;
+    while ($tc < $tpra) {
+        $n = int($tpra * 1.05 * $n / $tc);
+        my scalar $td = timeit($n, $code);
+        my num $new_tc = $td->[1] + $td->[2];
+        $tc = $new_tc > 1.2 * $tc ? $new_tc : 1.2 * $tc;
+    }
+    my int $ntot = 0;
+    my num $rtot = 0.0;
+    my num $utot = 0.0;
+    my num $stot = 0.0;
+    my num $cutot = 0.0;
+    my num $cstot = 0.0;
+    my num $ttot = 0.0;
+    $n = int($n * (1.05 * $tmax / $tc));
+    $zeros = 0;
+    while (1) {
+        my scalar $td = timeit($n, $code);
+        $ntot += $n;
+        $rtot += $td->[0];
+        $utot += $td->[1];
+        $stot += $td->[2];
+        $cutot += $td->[3];
+        $cstot += $td->[4];
+        $ttot = $utot + $stot;
+        if ($ttot >= $tmax) {
+            last;
+        }
+        if ($ttot <= 0) {
+            $zeros++;
+            if ($zeros > 16) {
+                die("Timing is consistently zero, cannot benchmark. N=" . $n . "\n");
+            }
+        } else {
+            $zeros = 0;
+        }
+        if ($ttot < 0.01) {
+            $ttot = 0.01;
+        }
+        my num $r = $tmax / $ttot - 1;
+        $n = int($r * $ntot);
+        if ($n < $nmin) {
+            $n = $nmin;
+        }
+    }
+    return make($rtot, $utot, $stot, $cutot, $cstot, $ntot);
+}
+
+private func n_to_for(scalar $n) num {
+    if ($n == 0) {
+        return $default_for;
+    }
+    return 0.0 - $n;
+}
+
+func timethis(scalar $n_in, scalar $code, scalar $title_in = undef, scalar $style_in = undef) scalar {
+    need_code($code);
+    my scalar $n = $n_in;
+    my scalar $title = $title_in;
+    my scalar $t = undef;
+    if ($n > 0) {
+        if (int($n) < $n) {
+            die("non-integer loopcount " . $n . ", stopped\n");
+        }
+        $t = timeit($n, $code);
+        if (!defined($title)) {
+            $title = "timethis " . $n;
+        }
+    } else {
+        my num $fort = n_to_for($n);
+        $t = countit($fort, $code);
+        if (!defined($title)) {
+            $title = "timethis for " . $fort;
+        }
+        $n = $t->[5];
+    }
+    my str $style = defined($style_in) ? "" . $style_in : "";
+    if ($style ne "none") {
+        print(sprintf("%10s: ", $title));
+        print(timestr($t, $style, $Default_Format) . "\n");
+    }
+    if (elapsed($t, $style) < 0) {
+        print("            (warning: too few iterations for a reliable count)\n");
+        foreach my int $i (1 .. 4) {
+            $t->[$i] = 0;
+        }
+    }
+    if ($n < $Min_Count || ($t->[0] < 1 && $n < 1000) || cpu_a($t) < $Min_CPU) {
+        print("            (warning: too few iterations for a reliable count)\n");
+    }
+    core::flush(STDOUT);
+    return $t;
+}
+
+func timethese(scalar $n, scalar $alt, scalar $style_in = undef) scalar {
+    if (ref($alt) ne "HASH") {
+        die("usage: timethese(\$count, { Name1 => 'code1', ... });        or\n       timethese(\$count, { Name1 => sub { code1 }, ... });\n");
+    }
+    my array @names = sort(keys(%{$alt}));
+    my str $style = defined($style_in) ? "" . $style_in : "";
+    if ($style ne "none") {
+        my str $head = "Benchmark: ";
+        if ($n > 0) {
+            if (int($n) < $n) {
+                die("non-integer loopcount " . $n . ", stopped\n");
+            }
+            $head .= "timing " . $n . " iterations of";
+        } else {
+            $head .= "running";
+        }
+        $head .= " " . join(", ", @names);
+        if (!($n > 0)) {
+            $head .= " for at least " . n_to_for($n) . " CPU seconds";
+        }
+        print($head . "...\n");
+    } elsif ($n > 0 && int($n) < $n) {
+        die("non-integer loopcount " . $n . ", stopped\n");
+    }
+    my hash %results = ();
+    foreach my str $name (@names) {
+        $results{$name} = timethis($n, $alt->{$name}, $name, $style);
+    }
+    return \%results;
+}
+
+func cmpthese(scalar $first, scalar $second = undef, scalar $third = undef) scalar {
+    my scalar $results = undef;
+    my scalar $style_in = undef;
+    if (ref($first) eq "HASH") {
+        $results = $first;
+        $style_in = $second;
+    } else {
+        if (ref($second) ne "HASH") {
+            die("usage: cmpthese(\$count, { Name1 => 'code1', ... });        or\n       cmpthese(\$count, { Name1 => sub { code1 }, ... });  or\n       cmpthese(\$result, \$style);\n");
+        }
+        $style_in = $third;
+        $results = timethese($first, $second, (defined($third) && $third ne "") ? $third : "none");
+    }
+    my str $style = defined($style_in) ? "" . $style_in : "";
+
+    # [name, rate], slowest first; equal rates stay in name order
+    my array @vals = ();
+    foreach my str $name (sort(keys(%{$results}))) {
+        my scalar $bm = $results->{$name};
+        my num $rate = $bm->[5] / (elapsed($bm, $style) + 0.000000000000001);
+        my array @entry = ($name, $rate);
+        my int $at = scalar(@vals);
+        while ($at > 0 && $vals[$at - 1]->[1] > $rate) {
+            $at--;
+        }
+        my array @next = ();
+        foreach my int $i (0 .. scalar(@vals)) {
+            if ($i == $at) { push(@next, \@entry); }
+            if ($i < scalar(@vals)) { push(@next, $vals[$i]); }
+        }
+        @vals = @next;
+    }
+    my int $nv = scalar(@vals);
+    my int $as_rate = 0;
+    if ($nv > 0) {
+        my int $mid = int(($nv - 1) / 2);
+        $as_rate = $vals[$mid]->[1] > 1 ? 1 : 0;
+    }
+    my array @rows = ();
+    my array @top = ("", $as_rate ? "Rate" : "s/iter");
+    foreach my $v (@vals) { push(@top, $v->[0]); }
+    push(@rows, \@top);
+    my array @widths = map { length($_) } @top;
+    foreach my $row_val (@vals) {
+        my array @row = ();
+        my str $rname = "" . $row_val->[0];
+        push(@row, $rname);
+        if (length($rname) > $widths[0]) { $widths[0] = length($rname); }
+        my num $row_rate = $row_val->[1];
+        my num $rate = $as_rate ? $row_rate : 1 / $row_rate;
+        my str $format = "%0.2e";
+        if ($rate >= 100) { $format = "%0.0f"; }
+        elsif ($rate >= 10) { $format = "%0.1f"; }
+        elsif ($rate >= 1) { $format = "%0.2f"; }
+        elsif ($rate >= 0.1) { $format = "%0.3f"; }
+        if ($as_rate) { $format .= "/s"; }
+        my str $formatted = sprintf($format, $rate);
+        push(@row, $formatted);
+        if (length($formatted) > $widths[1]) { $widths[1] = length($formatted); }
+        foreach my int $col (0 .. $nv - 1) {
+            my scalar $col_val = $vals[$col];
+            my str $cell = "";
+            if ($col_val->[0] eq $rname) {
+                $cell = "--";
+            } else {
+                my num $col_rate = $col_val->[1];
+                $cell = sprintf("%.0f%%", 100 * $row_rate / $col_rate - 100);
+            }
+            push(@row, $cell);
+            if (length($cell) > $widths[$col + 2]) { $widths[$col + 2] = length($cell); }
+            if (length("" . $col_val->[0]) > $widths[$col + 2]) { $widths[$col + 2] = length("" . $col_val->[0]); }
+        }
+        push(@rows, \@row);
+    }
+    if ($style eq "none") {
+        return \@rows;
+    }
+    # Equalize column widths in the chart as much as possible without
+    # exceeding 80 characters.
+    my int $ncols = scalar(@widths);
+    if ($ncols > 2) {
+        my array @order = ();       # column numbers from 2 on, narrowest first
+        foreach my int $c (2 .. $ncols - 1) {
+            my int $at = scalar(@order);
+            while ($at > 0 && $widths[$order[$at - 1]] > $widths[$c]) {
+                $at--;
+            }
+            my array @next = ();
+            foreach my int $i (0 .. scalar(@order)) {
+                if ($i == $at) { push(@next, $c); }
+                if ($i < scalar(@order)) { push(@next, $order[$i]); }
+            }
+            @order = @next;
+        }
+        my int $max_width = $widths[$order[scalar(@order) - 1]];
+        my int $total = $ncols - 1;
+        foreach my int $w (@widths) { $total += $w; }
+        my int $going = 1;
+        while ($going && $total < 80) {
+            my int $min_width = $widths[$order[0]];
+            if ($min_width == $max_width) {
+                last;
+            }
+            foreach my int $c (@order) {
+                if ($widths[$c] > $min_width) {
+                    last;
+                }
+                $widths[$c] = $widths[$c] + 1;
+                $total++;
+                if ($total >= 80) {
+                    $going = 0;
+                    last;
+                }
+            }
+        }
+    }
+    foreach my $row (@rows) {
+        my str $line = "";
+        foreach my int $c (0 .. $ncols - 1) {
+            my str $cell = "" . $row->[$c];
+            my str $pad = length($cell) < $widths[$c] ? " " x ($widths[$c] - length($cell)) : "";
+            if ($c == 0) {
+                $line .= $cell . $pad;
+            } else {
+                $line .= " " . $pad . $cell;
+            }
+        }
+        print($line . "\n");
+    }
+    core::flush(STDOUT);
+    return \@rows;
+}

@@ -1,0 +1,50 @@
+ref: Net::Ping
+default port is echo: 7
+port_number set returns the port: 11
+open port: [1]
+open port, timeout argument: [1] [1]
+list: 3 result 1 duration ok 1 ip 127.0.0.1
+by name: 3 result 1 ip 127.0.0.1
+host:port, the port is not used: [1]
+bad port in host:port: Invalid port `0' in `127.0.0.1:0' | Invalid port `70000' in `127.0.0.1:70000'
+closed port after port_number: [0]
+list: 3 result [0] duration ok 1 ip 127.0.0.1
+service_check(0) returns: [1]
+closed port, refused counts as reachable: [1]
+service_check() returns: [1]
+closed port with service_check: [0]
+tcp_service_check(0): [1] then [1]
+open port with service_check: [1]
+refused without port_number(): [1]
+unknown host: undef
+unknown host, list: 0
+no host: Usage: $p->ping([ $host [, $timeout [, $family]]])
+empty host: Usage: $p->ping([ $host [, $timeout [, $family]]])
+bad timeout: Timeout must be greater than 0 seconds
+timeout 0 means the default: [1]
+bad family: Family must be "ipv4" or "ipv6"
+family ipv4: [1]
+hires returns: 1 1
+without hires the duration is whole seconds: 1
+hires(1): 1
+time: 1
+close: undef
+after close: [1]
+bad protocol: Protocol for ping must be "icmp", "icmpv6", "udp", "tcp", "syn", "stream" or "external"
+bad default timeout: Default timeout for ping must be greater than 0 seconds | Default timeout for ping must be greater than 0 seconds
+data size is not looked at for tcp: none
+defaults: timeout 5 proto tcp port 7
+named arguments: timeout 4 port set ping [1]
+named econnrefused: [0]
+named port alone: [1]
+bad named argument: Invalid named argument: colour
+max_datasize: 65535
+timeout: result [0] waited 1
+timeout is not a refusal: [0]
+server stopped: [0]
+(Strada) icmp: Net::Ping: protocol "icmp" is not supported (only "tcp")
+(Strada) udp: Net::Ping: protocol "udp" is not supported (only "tcp")
+(Strada) ipv6: Net::Ping: family "ipv6" is not supported (only "ipv4")
+(Strada) named host: [1]
+(Strada) pingecho: [1] undef
+--- stderr ---

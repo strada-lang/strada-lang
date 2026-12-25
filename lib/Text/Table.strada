@@ -1,0 +1,842 @@
+package Text::Table;
+version "1.0.0";
+
+# Text::Table - lay out text in columns under optional titles; a port of
+# Perl's Text::Table 1.135 (with the part of Text::Aligner 0.16 it uses).
+#
+#   use Text::Table;
+#
+#   my $tb = Text::Table->new("Planet", "Radius\nkm", "Density\ng/cm^3");
+#   $tb->load(["Mercury", 2360, 3.7], ["Venus", 6110, 5.1]);
+#   $tb->add("Earth", 6378, 5.52);
+#   print($tb->title());            # the title lines
+#   print($tb->rule("-", "+"));     # a rule: "-" under columns, "+" under separators
+#   print($tb->body());             # the data lines
+#   print($tb->table());            # titles and data
+#
+#   my $boxed = Text::Table->new(\"| ", "Name", \" | ", "Count", \" |");
+#
+# new(COLUMNS)   each item is a column or a separator.
+#     A column is its title (lines separated by "\n"), or a hash reference
+#     { title => T, align => A, align_title => left|center|right,
+#       align_title_lines => left|center|right, sample => S }. In a title
+#     string a line that starts with "&" gives the alignment (and ends the
+#     title): "Price\n&right".
+#     A separator is a reference to a string (\" | "), put between its
+#     neighbours in every line; "TITLE\nBODY" uses different text in title
+#     and body lines. Columns without a separator between them get one
+#     space.
+#     Alignments: left, center, right; num or point (at the decimal point;
+#     num(,) at another character); a qr// object (at the first match);
+#     auto, the default (numbers at the decimal point, anything else to the
+#     left).
+# add(CELLS)     one row; a cell with "\n" makes several lines. Returns the
+#                table. A table made without columns takes its column count
+#                from the first row.
+# load(ROWS)     each row an array reference, or a string split at white space
+# clear()        removes the data, keeps the titles
+# n_cols()  title_height()  body_height()  table_height() / height()  width()
+# table([FROM [, N]])  title(...)  body(...)   lines FROM .. FROM+N-1 (all
+#                without arguments, one line with FROM only; negative FROM
+#                counts from the end). A list of lines where a list is
+#                wanted, one string where one value is wanted.
+# stringify()    the whole table as one string
+# rule([CHAR [, ALT]])  body_rule(...)   a line as wide as the table: CHAR in
+#                columns (default a space) and ALT in separators (default:
+#                the separator itself). CHAR and ALT may be functions called
+#                as F(INDEX, WIDTH) for each column and separator.
+# colrange(I)    (start, width) of column I in a line
+# select(I, J, \" | ", [K, \"/"], ...)   a new table from these columns; a
+#                group [...] is left out when its first column is empty
+# Text::Table->warnings("on" | "off" | "fatal")   complain about invalid
+#                alignment names (default off)
+#
+# Different from Perl:
+# - There is no operator overloading: "$tb" is not the table text. Call
+#   $tb->table() or $tb->stringify().
+# - Widths are counted in characters (Perl counts what length() gives for
+#   its strings, which for undecoded UTF-8 is bytes). Colour escapes
+#   (ESC [ ... m) are not counted, as in Perl.
+# - A qr// alignment is PCRE2's pattern.
+# - Cells that are objects with their own width and position methods
+#   (Text::Aligner's general interface) are not supported: a cell is text.
+# - The location at the end of a warning ("... at FILE line N.") is a line
+#   of this module, not the caller's line.
+#
+# Note for compiled programs: `my ($first) = $tb->table();` calls the
+# method as if one value were wanted (a compiler defect at the time of
+# writing: a list assignment does not give list context to the call) and
+# gets the whole text. `my array @lines = $tb->table();` gets the lines.
+# The same holds for title() and body().
+
+use Carp;
+
+our int $warn_on = 0;
+our int $warn_fatal = 0;
+
+func warnings(scalar $class, scalar $toggle = undef) str {
+    my str $t = $toggle ? "" . $toggle : "on";
+    if ($t eq "off") {
+        $warn_on = 0;
+        $warn_fatal = 0;
+    } elsif ($t eq "fatal") {
+        $warn_on = 1;
+        $warn_fatal = 1;
+    } else {
+        $warn_on = 1;
+        $warn_fatal = 0;
+    }
+    return $warn_fatal ? "fatal" : ($warn_on ? "on" : "off");
+}
+
+private func tt_warn(str $msg) void {
+    if (!$warn_on) {
+        return;
+    }
+    if ($warn_fatal) {
+        Carp::croak($msg);
+    }
+    Carp::carp($msg);
+}
+
+# ---------------------------------------------------------------- aligner
+
+private func strip_colour(str $s) str {
+    if (index($s, "\e[") < 0) {
+        return $s;
+    }
+    my str $t = $s;
+    $t =~ s/\e\[[\d;]*m//g;
+    return $t;
+}
+
+private func al_is_number(scalar $x) int {
+    if (!defined($x)) {
+        return 0;
+    }
+    my str $s = "" . $x;
+    if ($s !~ /\d/) {
+        return 0;
+    }
+    if ($s =~ /^-?\d+\.?\d*$/) {
+        return 1;
+    }
+    $s = strip_colour($s);
+    return ($s =~ /^-?\d+\.?\d*$/) ? 1 : 0;
+}
+
+# a plain aligner: { kind => "plain", mode, prop, point, re, left, right }
+private func al_plain(scalar $spec_in) scalar {
+    my hash %al = ("kind" => "plain", "mode" => "zero", "left" => undef, "right" => undef);
+    if (ref($spec_in) eq "Regexp") {
+        $al{"mode"} = "re";
+        $al{"re"} = "\\A(?s:(.*?))(?:" . $spec_in . ")";
+        return \%al;
+    }
+    my str $spec = $spec_in ? "" . $spec_in : "";
+    $spec =~ s/^left/0/;
+    $spec =~ s/^center/0.5/;
+    $spec =~ s/^right/1/;
+    if (al_is_number($spec)) {
+        $al{"mode"} = "prop";
+        $al{"prop"} = $spec + 0;
+    } elsif ($spec =~ /^(?:num|point)(?:\((.*))?/) {
+        my str $point = defined($1) ? $1 : "";
+        $point =~ s/\)$//;
+        if (length($point) == 0) {
+            $point = ".";
+        }
+        $al{"mode"} = "point";
+        $al{"point"} = $point;
+    }
+    return \%al;
+}
+
+private func al_new(scalar $spec_in) scalar {
+    if (ref($spec_in) eq "" && defined($spec_in) && "" . $spec_in =~ /^auto/) {
+        my hash %aa = ("kind" => "auto", "num" => al_plain("num"), "other" => al_plain(0));
+        return \%aa;
+    }
+    return al_plain($spec_in);
+}
+
+# (space needed left of the alignment position, space needed from it on)
+private func al_measure(scalar $al, str $obj_in) array {
+    my str $obj = strip_colour($obj_in);
+    my int $w = length($obj);
+    my int $p = 0;
+    my str $mode = $al->{"mode"};
+    if ($mode eq "prop") {
+        $p = int($al->{"prop"} * $w);
+    } elsif ($mode eq "point") {
+        $p = index($obj . $al->{"point"}, $al->{"point"});
+    } elsif ($mode eq "re") {
+        my str $re = $al->{"re"};
+        if ($obj =~ $re) {
+            my array @c = captures();
+            $p = length($c[1]);
+        } else {
+            $p = $w;
+        }
+    }
+    return ($p, $w - $p);
+}
+
+private func al_remember(scalar $al, str $s) void {
+    my ($l, $r) = al_measure($al, $s);
+    if (!defined($al->{"left"}) || $al->{"left"} < $l) {
+        $al->{"left"} = $l;
+    }
+    if (!defined($al->{"right"}) || $al->{"right"} < $r) {
+        $al->{"right"} = $r;
+    }
+}
+
+private func al_has_status(scalar $al) int {
+    return (defined($al->{"left"}) && defined($al->{"right"})) ? 1 : 0;
+}
+
+private func spaces(int $n) str {
+    return $n > 0 ? " " x $n : "";
+}
+
+private func al_justify_plain(scalar $al, str $str_in) str {
+    my str $str = $str_in;
+    my ($this_l, $this_r) = al_measure($al, $str);
+    my int $l_pad = 0;
+    my int $r_pad = 0;
+    if (al_has_status($al)) {
+        $l_pad = $al->{"left"} - $this_l;
+        $r_pad = $al->{"right"} - $this_r;
+    }
+    if ($l_pad < 0) {
+        $str = substr($str, 0 - $l_pad);
+    }
+    if ($r_pad < 0) {
+        my int $keep = length($str) + $r_pad;
+        $str = $keep > 0 ? substr($str, 0, $keep) : "";
+    }
+    return spaces($l_pad) . $str . spaces($r_pad);
+}
+
+private func al_alloc(scalar $al, scalar $items) void {
+    if ($al->{"kind"} eq "auto") {
+        foreach my $x (@{$items}) {
+            if (al_is_number($x)) {
+                al_remember($al->{"num"}, "" . $x);
+            } else {
+                al_remember($al->{"other"}, defined($x) ? "" . $x : "");
+            }
+        }
+        return;
+    }
+    foreach my $x (@{$items}) {
+        al_remember($al, defined($x) ? "" . $x : "");
+    }
+}
+
+private func al_justify(scalar $al, scalar $x) str {
+    my str $str = defined($x) ? "" . $x : "";
+    if ($al->{"kind"} ne "auto") {
+        return al_justify_plain($al, $str);
+    }
+    $str = al_justify_plain($al->{al_is_number($str) ? "num" : "other"}, $str);
+    my scalar $combi = al_plain(0);
+    if (al_has_status($al->{"num"})) {
+        al_remember($combi, al_justify_plain($al->{"num"}, ""));
+    }
+    if (al_has_status($al->{"other"})) {
+        al_remember($combi, al_justify_plain($al->{"other"}, ""));
+    }
+    return al_justify_plain($combi, $str);
+}
+
+# the items of an array, aligned with each other
+private func align_list(scalar $spec, scalar $items) array {
+    my scalar $al = al_new($spec);
+    al_alloc($al, $items);
+    my array @out = ();
+    foreach my $x (@{$items}) {
+        push(@out, al_justify($al, $x));
+    }
+    return @out;
+}
+
+# ------------------------------------------------------------------ table
+
+private func is_sep(scalar $datum) int {
+    if (!defined($datum)) {
+        return 0;
+    }
+    if (ref($datum) eq "SCALAR") {
+        return 1;
+    }
+    if (ref($datum) eq "HASH" && $datum->{"is_sep"}) {
+        return 1;
+    }
+    return 0;
+}
+
+private func parse_sep(scalar $sep) scalar {
+    my scalar $title = undef;
+    my scalar $body = undef;
+    if (ref($sep) eq "HASH") {
+        $title = $sep->{"title"};
+        $body = $sep->{"body"};
+    } else {
+        my scalar $text = $$sep;
+        my array @parts = split(/\n/, defined($text) ? "" . $text : "", -1);
+        if (scalar(@parts) > 0) {
+            $title = $parts[0];
+        }
+        if (scalar(@parts) > 1) {
+            $body = $parts[1];
+        }
+    }
+    if (!defined($body)) {
+        $body = $title;
+    }
+    my array @both = align_list("left", [$title, $body]);
+    my hash %s = ("is_sep" => 1, "title" => $both[0], "body" => $both[1]);
+    return \%s;
+}
+
+private func is_align(scalar $align) int {
+    return ("" . $align =~ /\A(?:left|center|right)/) ? 1 : 0;
+}
+
+private func empty_or_undef(scalar $v) int {
+    return (defined($v) && length("" . $v) > 0) ? 0 : 1;
+}
+
+private func lines_of(scalar $x) scalar {
+    if (!defined($x)) {
+        return [];
+    }
+    if (ref($x) eq "ARRAY") {
+        return $x;
+    }
+    my array @l = split(/\n/, "" . $x, -1);
+    return \@l;
+}
+
+private func parse_spec(scalar $spec_in) scalar {
+    my scalar $title = undef;
+    my scalar $align = undef;
+    my scalar $align_title = undef;
+    my scalar $align_title_lines = undef;
+    my scalar $sample = undef;
+    if (ref($spec_in) eq "HASH") {
+        $title = $spec_in->{"title"};
+        $align = $spec_in->{"align"};
+        $align_title = $spec_in->{"align_title"};
+        $align_title_lines = $spec_in->{"align_title_lines"};
+        $sample = $spec_in->{"sample"};
+    } else {
+        my str $spec = defined($spec_in) ? "" . $spec_in : "";
+        if (index($spec, "&") >= 0) {
+            if ($spec =~ /(?sm)(.*)^&(.*)\n?(.*)/) {
+                $title = $1;
+                $align = $2;
+                $sample = $3;
+            }
+        } else {
+            $title = $spec;
+        }
+        if (defined($title)) {
+            $title =~ s/\n\z//;
+        }
+        if (defined($sample)) {
+            $sample =~ s/\n\z//;
+        }
+    }
+    $title = lines_of($title);
+    $sample = lines_of($sample);
+
+    if (empty_or_undef($align)) {
+        $align = "auto";
+    }
+    if (ref($align) ne "Regexp" && "" . $align !~ /^(?:left|center|right|num\(?|point\(?|auto)/) {
+        tt_warn("Invalid align specification: '" . $align . "', using 'auto'");
+        $align = "auto";
+    }
+    if (empty_or_undef($align_title)) {
+        $align_title = "left";
+    }
+    if (!is_align($align_title)) {
+        tt_warn("Invalid align_title specification: '" . $align_title . "', using 'left'");
+        $align_title = "left";
+    }
+    if (empty_or_undef($align_title_lines)) {
+        $align_title_lines = $align_title;
+    }
+    if (!is_align($align_title_lines)) {
+        tt_warn("Invalid align_title_lines specification: '" . $align_title_lines . "', using 'left'");
+        $align_title_lines = "left";
+    }
+    my hash %s = ("title" => $title, "align" => $align, "align_title" => $align_title,
+        "align_title_lines" => $align_title_lines, "sample" => $sample);
+    return \%s;
+}
+
+# the separator texts of title or body lines: one more than columns
+private func compile_seps(str $field, scalar $seps) scalar {
+    my array @out = ();
+    my int $n = scalar(@{$seps});
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $s = $seps->[$i];
+        if (!defined($s)) {
+            push(@out, ($i == 0 || $i == $n - 1) ? "" : " ");
+        } else {
+            push(@out, "" . $s->{$field});
+        }
+    }
+    return \@out;
+}
+
+private func entitle(scalar $tb, scalar $sep_list) scalar {
+    my array @seps = ();
+    my array @spec = ();
+    my scalar $sep = undef;
+    foreach my $item (@{$sep_list}) {
+        if (is_sep($item)) {
+            $sep = parse_sep($item);
+        } else {
+            push(@seps, $sep);
+            push(@spec, parse_spec($item));
+            $sep = undef;
+        }
+    }
+    push(@seps, $sep);
+    my scalar $title_form = compile_seps("title", \@seps);
+    my scalar $body_form = compile_seps("body", \@seps);
+
+    my array @titles = ();
+    my int $title_height = 0;
+    foreach my $sp (@spec) {
+        my array @t = @{$sp->{"title"}};
+        if (scalar(@t) > $title_height) {
+            $title_height = scalar(@t);
+        }
+        push(@titles, \@t);
+    }
+    my array @cols = ();
+    for (my int $i = 0; $i < scalar(@titles); $i = $i + 1) {
+        my scalar $t = $titles[$i];
+        while (scalar(@{$t}) < $title_height) {
+            push(@{$t}, "");
+        }
+        my array @aligned = align_list($spec[$i]->{"align_title_lines"}, $t);
+        $titles[$i] = \@aligned;
+        push(@cols, []);
+    }
+    $tb->{"spec"} = \@spec;
+    $tb->{"cols"} = \@cols;
+    $tb->{"forms"} = [$title_form, $body_form];
+    $tb->{"titles"} = \@titles;
+    $tb->{"blank"} = undef;
+    $tb->{"lines"} = undef;
+    return $tb;
+}
+
+func new(scalar $class, scalar ...@items) scalar {
+    my hash %self = ();
+    my scalar $tb = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    return entitle($tb, \@items);
+}
+
+private func clear_cache(scalar $tb) void {
+    $tb->{"blank"} = undef;
+    $tb->{"lines"} = undef;
+}
+
+func n_cols(scalar $tb) int {
+    return scalar(@{$tb->{"spec"}});
+}
+
+func title_height(scalar $tb) int {
+    if (scalar(@{$tb->{"spec"}}) == 0) {
+        return 0;
+    }
+    return scalar(@{$tb->{"titles"}->[0]});
+}
+
+func body_height(scalar $tb) int {
+    if (scalar(@{$tb->{"spec"}}) == 0) {
+        return 0;
+    }
+    return scalar(@{$tb->{"cols"}->[0]});
+}
+
+func table_height(scalar $tb) int {
+    return $tb->title_height() + $tb->body_height();
+}
+
+func height(scalar $tb) int {
+    return $tb->title_height() + $tb->body_height();
+}
+
+func add(scalar $tb, scalar ...@cells) scalar {
+    if (scalar(@{$tb->{"spec"}}) == 0) {
+        my array @blank = ();
+        foreach my $c (@cells) {
+            push(@blank, "");
+        }
+        entitle($tb, \@blank);
+    }
+    # every cell as its lines; the row takes as many lines as the tallest
+    my array @parts = ();
+    my int $m = 0;
+    foreach my $c (@cells) {
+        my array @l = ();
+        if (defined($c)) {
+            @l = split(/\n/, "" . $c);
+        } else {
+            push(@l, "");
+        }
+        if (scalar(@l) > $m) {
+            $m = scalar(@l);
+        }
+        push(@parts, \@l);
+    }
+    my scalar $cols = $tb->{"cols"};
+    my int $nc = scalar(@{$cols});
+    for (my int $r = 0; $r < $m; $r = $r + 1) {
+        for (my int $k = 0; $k < $nc; $k = $k + 1) {
+            my scalar $v = undef;
+            if ($k < scalar(@parts) && $r < scalar(@{$parts[$k]})) {
+                $v = $parts[$k]->[$r];
+            }
+            push(@{$cols->[$k]}, $v);
+        }
+    }
+    clear_cache($tb);
+    return $tb;
+}
+
+func load(scalar $tb, scalar ...@rows) scalar {
+    foreach my $row (@rows) {
+        if (ref($row) eq "ARRAY") {
+            $tb->add(@{$row});
+        } else {
+            my array @w = split(" ", defined($row) ? "" . $row : "");
+            $tb->add(@w);
+        }
+    }
+    return $tb;
+}
+
+func clear(scalar $tb) scalar {
+    my scalar $cols = $tb->{"cols"};
+    for (my int $k = 0; $k < scalar(@{$cols}); $k = $k + 1) {
+        $cols->[$k] = [];
+    }
+    clear_cache($tb);
+    return $tb;
+}
+
+private func build_lines(scalar $tb) void {
+    my scalar $spec = $tb->{"spec"};
+    my int $nc = scalar(@{$spec});
+    my int $bh = $tb->body_height();
+    my int $h = $tb->height();
+    my array @cols = ();
+    my array @blank = ();
+    for (my int $k = 0; $k < $nc; $k = $k + 1) {
+        my array @col = ();
+        foreach my $v (@{$tb->{"cols"}->[$k]}) {
+            push(@col, defined($v) ? "" . $v : "");
+        }
+        push(@col, "");
+        foreach my $s (@{$spec->[$k]->{"sample"}}) {
+            push(@col, $s);
+        }
+        my array @al = align_list($spec->[$k]->{"align"}, \@col);
+        my array @keep = ();
+        for (my int $i = 0; $i < 1 + $bh && $i < scalar(@al); $i = $i + 1) {
+            push(@keep, $al[$i]);
+        }
+        my array @all = (@{$tb->{"titles"}->[$k]}, @keep);
+        my array @done = align_list($spec->[$k]->{"align_title"}, \@all);
+        push(@blank, pop(@done));
+        push(@cols, \@done);
+    }
+    my array @lines = ();
+    for (my int $r = 0; $r < $h; $r = $r + 1) {
+        my array @line = ();
+        for (my int $k = 0; $k < $nc; $k = $k + 1) {
+            push(@line, $cols[$k]->[$r]);
+        }
+        push(@lines, \@line);
+    }
+    $tb->{"blank"} = \@blank;
+    $tb->{"lines"} = \@lines;
+}
+
+private func assemble_line(scalar $tb, int $in_body, scalar $fields, int $replace_spaces) str {
+    my scalar $seps = $tb->{"forms"}->[$in_body ? 1 : 0];
+    my str $out = "";
+    my int $n = scalar(@{$seps});
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $s = $seps->[$i];
+        if ($replace_spaces) {
+            $s =~ s/\s/=/g;
+        }
+        $out .= $s;
+        if ($i < $n - 1) {
+            my scalar $f = $fields->[$i];
+            $out .= defined($f) ? "" . $f : "";
+        }
+    }
+    return $out . "\n";
+}
+
+# the lines FROM .. FROM+N-1 of a part of TOTAL lines that starts at OFFSET
+private func portion(scalar $tb, int $total, int $offset, scalar $args) scalar {
+    my int $from = 0;
+    my int $n = $total;
+    if (scalar(@{$args}) > 0) {
+        $from = $args->[0] ? int($args->[0]) : 0;
+        if (scalar(@{$args}) > 1) {
+            $n = defined($args->[1]) ? int($args->[1]) : $total;
+        } else {
+            $n = 1;
+        }
+    }
+    if ($from < 0) {
+        $from = $from + $total;
+    }
+    if ($from + $n < 0 || $from >= $total) {
+        $from = 0;
+        $n = 0;
+    } else {
+        if ($from < 0) {
+            $from = 0;
+        }
+        if ($n > $total - $from) {
+            $n = $total - $from;
+        }
+    }
+    my int $limit = $tb->title_height();
+    $from = $from + $offset;
+    if (!defined($tb->{"lines"})) {
+        build_lines($tb);
+    }
+    my array @out = ();
+    for (my int $i = $from; $i < $from + $n; $i = $i + 1) {
+        push(@out, assemble_line($tb, $i >= $limit ? 1 : 0, $tb->{"lines"}->[$i], 0));
+    }
+    return \@out;
+}
+
+func table(scalar $tb, scalar ...@args) dynamic {
+    my int $want = core::wantarray();
+    my scalar $l = portion($tb, $tb->height(), 0, \@args);
+    if ($want) {
+        return @{$l};
+    }
+    return join("", @{$l});
+}
+
+func title(scalar $tb, scalar ...@args) dynamic {
+    my int $want = core::wantarray();
+    my scalar $l = portion($tb, $tb->title_height(), 0, \@args);
+    if ($want) {
+        return @{$l};
+    }
+    return join("", @{$l});
+}
+
+func body(scalar $tb, scalar ...@args) dynamic {
+    my int $want = core::wantarray();
+    my scalar $l = portion($tb, $tb->body_height(), $tb->title_height(), \@args);
+    if ($want) {
+        return @{$l};
+    }
+    return join("", @{$l});
+}
+
+func stringify(scalar $tb) str {
+    my scalar $l = portion($tb, $tb->height(), 0, []);
+    return join("", @{$l});
+}
+
+func width(scalar $tb) int {
+    if ($tb->height() == 0) {
+        return 0;
+    }
+    my scalar $l = portion($tb, $tb->height(), 0, [0]);
+    return length($l->[0]) - 1;
+}
+
+func colrange(scalar $tb, scalar $proto = undef) array {
+    my int $nc = scalar(@{$tb->{"spec"}});
+    my int $ci = $proto ? int($proto) : 0;
+    if ($ci < 0) {
+        $ci = $ci + $nc;
+    }
+    if ($ci < 0) {
+        $ci = 0;
+    } elsif ($ci > $nc) {
+        $ci = $nc;
+    }
+    if ($tb->width() == 0) {
+        return (0, 0);
+    }
+    my int $pos = 0;
+    my int $w = 0;
+    for (my int $k = 0; $k <= $ci; $k = $k + 1) {
+        my int $len = $k < $nc ? length($tb->{"blank"}->[$k]) : 0;
+        if ($k < $ci) {
+            $pos = $pos + $len;
+        } else {
+            $w = $len;
+        }
+        $pos = $pos + length($tb->{"forms"}->[0]->[$k]);
+    }
+    return ($pos, $w);
+}
+
+private func fixed_len(scalar $s_in, int $len) str {
+    my str $s = defined($s_in) ? "" . $s_in : "";
+    if (length($s) > $len) {
+        $s = substr($s, 0, $len);
+    }
+    return $s . spaces($len - length($s));
+}
+
+private func rule_text(scalar $tb, int $in_body, scalar $char, scalar $alt) str {
+    if ($tb->width() == 0) {
+        return "";
+    }
+    if (ref($char) eq "CODE") {
+        my str $rule = assemble_line($tb, $in_body, $tb->{"blank"}, 1);
+        my str $out = "";
+        my int $ci = 0;
+        my int $ai = 0;
+        my int $n = length($rule);
+        my int $i = 0;
+        while ($i < $n) {
+            my str $ch = substr($rule, $i, 1);
+            if ($ch eq "\n") {
+                $out .= $ch;
+                $i = $i + 1;
+                next;
+            }
+            my int $j = $i;
+            while ($j < $n && substr($rule, $j, 1) eq $ch) {
+                $j = $j + 1;
+            }
+            my int $len = $j - $i;
+            if ($ch eq " ") {
+                my scalar $r = $char->($ci, $len);
+                $ci = $ci + 1;
+                $out .= fixed_len($r, $len);
+            } else {
+                my scalar $r = $alt->($ai, $len);
+                $ai = $ai + 1;
+                $out .= fixed_len($r, $len);
+            }
+            $i = $j;
+        }
+        return $out;
+    }
+    my str $rule = assemble_line($tb, $in_body, $tb->{"blank"}, 0);
+    my str $c = empty_or_undef($char) ? " " : "" . $char;
+    if (defined($alt)) {
+        my str $a = "" . $alt;
+        my str $out = "";
+        my int $n = length($rule);
+        for (my int $i = 0; $i < $n; $i = $i + 1) {
+            my str $ch = substr($rule, $i, 1);
+            if ($ch eq "\n") {
+                $out .= $ch;
+            } elsif ($ch eq " ") {
+                $out .= $c;
+            } else {
+                $out .= $a;
+            }
+        }
+        return $out;
+    }
+    if ($c ne " ") {
+        my str $out = "";
+        my int $n = length($rule);
+        for (my int $i = 0; $i < $n; $i = $i + 1) {
+            my str $ch = substr($rule, $i, 1);
+            $out .= $ch eq " " ? $c : $ch;
+        }
+        return $out;
+    }
+    return $rule;
+}
+
+func rule(scalar $tb, scalar $char = undef, scalar $alt = undef) str {
+    return rule_text($tb, 0, $char, $alt);
+}
+
+func body_rule(scalar $tb, scalar $char = undef, scalar $alt = undef) str {
+    return rule_text($tb, 1, $char, $alt);
+}
+
+private func check_index(scalar $tb, scalar $i) scalar {
+    my int $n = scalar(@{$tb->{"spec"}});
+    my int $ok = 0;
+    if (defined($i) && "" . $i =~ /^\s*-?\d+\s*$/) {
+        if (0 - $n <= $i && $i < $n) {
+            $ok = 1;
+        }
+    }
+    if (!$ok) {
+        tt_warn("Invalid column index '" . (defined($i) ? "" . $i : "") . "'");
+    }
+    return $i;
+}
+
+func select(scalar $tb, scalar ...@sel_in) scalar {
+    my array @args = ();
+    foreach my $g (@sel_in) {
+        if (ref($g) ne "ARRAY") {
+            push(@args, $g);
+            next;
+        }
+        # a group: taken when its first column has something in it
+        foreach my $x (@{$g}) {
+            if (is_sep($x)) {
+                next;
+            }
+            check_index($tb, $x);
+            my int $any = 0;
+            foreach my $v (@{$tb->{"cols"}->[$x]}) {
+                if ($v) {
+                    $any = 1;
+                }
+            }
+            if ($any) {
+                push(@args, @{$g});
+            }
+            last;
+        }
+    }
+    my array @items = ();
+    my array @sel = ();
+    foreach my $a (@args) {
+        if (is_sep($a)) {
+            push(@items, $a);
+        } else {
+            check_index($tb, $a);
+            push(@sel, $a);
+            push(@items, $tb->{"spec"}->[$a]);
+        }
+    }
+    my hash %self = ();
+    my scalar $sub = bless(\%self, ref($tb));
+    entitle($sub, \@items);
+    my array @cols = ();
+    foreach my $i (@sel) {
+        my array @copy = @{$tb->{"cols"}->[$i]};
+        push(@cols, \@copy);
+    }
+    $sub->{"cols"} = \@cols;
+    return $sub;
+}

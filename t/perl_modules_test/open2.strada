@@ -1,0 +1,189 @@
+use IPC::Open2;
+
+# open2 gives descriptors (the convention of IPC::Open3 here); most of
+# this test talks to the child through filehandles made from them, so
+# that it reads like its Perl twin.
+func open2(scalar $out_ref, scalar $in_ref, scalar ...@cmd) int {
+    my $o; my $i;
+    my int $pid = IPC::Open2::open2(\$o, \$i, ...@cmd);
+    $$out_ref = core::fdopen_read($o);
+    $$in_ref = core::fdopen_write($i);
+    core::autoflush($$in_ref, 1);
+    return $pid;
+}
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    $t =~ s/\n/\\n/g;
+    return "{" . $t . "}";
+}
+
+func rest(scalar $fh) str {
+    my scalar $all = core::slurp_fh($fh);
+    return defined($all) ? $all : "";
+}
+
+# one line with its newline, as Perl's <$fh>
+func line(scalar $fh) scalar {
+    my scalar $l = <$fh>;
+    return defined($l) ? $l . "\n" : undef;
+}
+
+func reap(int $pid) str {
+    my int $st = core::waitpid($pid, 0);
+    return "exit " . ($st >> 8) . " signal " . ($st & 127);
+}
+
+func err(scalar $f) void {
+    try { $f->(); say("no error"); }
+    catch ($e) { my str $m = "" . $e; $m =~ s/ at \S+ line \d+\.?\n?$//; say("error: [" . $m . "]"); }
+}
+
+func main() int {
+    my $out; my $in;
+
+    # cat: what goes in comes out
+    my int $pid = open2(\$out, \$in, "cat");
+    say("pid positive: " . ($pid > 0 ? 1 : 0) . " alive: " . (core::kill($pid, 0) == 0 ? 1 : 0));
+    print($in, "first line\n");
+    print($in, "second ", "line\n");
+    core::close($in);
+    say("cat: " . vis(rest($out)));
+    core::close($out);
+    say("cat " . reap($pid));
+
+    # a conversation: the write handle is not buffered
+    $pid = open2(\$out, \$in, "sh", "-c", "while read l; do echo \"got \$l\"; done");
+    print($in, "one\n");
+    say("answer 1: " . vis(line($out)));
+    print($in, "two\n");
+    say("answer 2: " . vis(line($out)));
+    core::close($in);
+    say("after close: " . vis(line($out)));
+    core::close($out);
+    say("loop " . reap($pid));
+
+    # arguments are passed as they are
+    $pid = open2(\$out, \$in, "printf", "<%s>", "a b", "c'd", "\$HOME", "e\"f", "*", "g;h", "");
+    core::close($in);
+    say("args: " . vis(rest($out)));
+    core::close($out);
+    reap($pid);
+
+    # one string without metacharacters is split at white space
+    $pid = open2(\$out, \$in, "  tr a-z   A-Z ");
+    print($in, "shout\n");
+    core::close($in);
+    say("split string: " . vis(rest($out)));
+    core::close($out);
+    reap($pid);
+
+    # one string with metacharacters goes to the shell
+    $pid = open2(\$out, \$in, "sort -r | head -n 2");
+    print($in, "b\na\nd\nc\n");
+    core::close($in);
+    say("shell pipeline: " . vis(rest($out)));
+    core::close($out);
+    say("pipeline " . reap($pid));
+
+    $pid = open2(\$out, \$in, "echo \"\$((6 * 7))\"; exit 3");
+    core::close($in);
+    say("shell arithmetic: " . vis(rest($out)));
+    core::close($out);
+    say("shell " . reap($pid));
+
+    # the pid is the command's own
+    $pid = open2(\$out, \$in, "sh", "-c", "echo \$\$");
+    core::close($in);
+    my str $got = <$out>;
+    say("pid is the child's: " . ($got == $pid ? 1 : 0));
+    core::close($out);
+    reap($pid);
+
+    # exit status and signals
+    $pid = open2(\$out, \$in, "sh", "-c", "exit 7");
+    core::close($in);
+    say("no output: " . vis(line($out)));
+    core::close($out);
+    say("status " . reap($pid));
+    $pid = open2(\$out, \$in, "sleep", "30");
+    core::kill($pid, 15);
+    core::close($in);
+    core::close($out);
+    say("killed " . reap($pid));
+
+    # standard error is not captured
+    $pid = open2(\$out, \$in, "sh", "-c", "echo to-stderr >&2; echo to-stdout");
+    core::close($in);
+    say("stdout only: " . vis(rest($out)));
+    core::close($out);
+    reap($pid);
+
+    # two children at once: closing one's input must end it
+    my $out2; my $in2;
+    my int $p1 = open2(\$out, \$in, "cat");
+    my int $p2 = open2(\$out2, \$in2, "cat");
+    print($in, "to the first\n");
+    print($in2, "to the second\n");
+    core::close($in);
+    say("first: " . vis(rest($out)) . " " . reap($p1));
+    core::close($in2);
+    say("second: " . vis(rest($out2)) . " " . reap($p2));
+    core::close($out);
+    core::close($out2);
+
+    # a larger amount of data through a filter
+    $pid = open2(\$out, \$in, "wc", "-c");
+    my str $chunk = "0123456789abcdef" x 256;
+    foreach my int $i (1 .. 50) { print($in, $chunk); }
+    core::close($in);
+    my str $count = <$out>;
+    $count =~ s/\s+//g;
+    say("wc -c: " . $count);
+    core::close($out);
+    reap($pid);
+
+    # commands that cannot be run
+    err(func () { my $o; my $i; open2(\$o, \$i, "nonesuch-prog", "a b"); });
+    err(func () { my $o; my $i; open2(\$o, \$i, "nonesuch-prog"); });
+    err(func () { my $o; my $i; open2(\$o, \$i, "/etc/hosts"); });
+    err(func () { my $o; my $i; open2(\$o, \$i, "/nonexistent/dir/x y"); });
+    err(func () { my $o; my $i; open2(\$o, \$i, "/tmp"); });
+    err(func () { my $o; my $i; open2(\$o, \$i); });
+    $pid = open2(\$out, \$in, "nonesuch-prog 2>/dev/null | cat");
+    core::close($in);
+    say("shell cannot find it: started " . ($pid > 0 ? 1 : 0) . " output " . vis(rest($out)));
+    core::close($out);
+    reap($pid);
+
+    # what open2 itself stores: two descriptors
+    my $ofd; my $ifd;
+    $pid = IPC::Open2::open2(\$ofd, \$ifd, "tr", "a-z", "A-Z");
+    say("open2 stores numbers: " . ((typeof($ofd) eq "int" && typeof($ifd) eq "int" && $ofd > 2 && $ifd > 2 && $ofd != $ifd) ? 1 : 0));
+    core::write_fd($ifd, "raw descriptors\n");
+    core::close_fd($ifd);
+    say("raw: " . vis(core::slurp_fd($ofd)));
+    core::close_fd($ofd);
+    say("raw " . reap($pid));
+    # and the filehandle form
+    $pid = IPC::Open2::open2_handles(\$out, \$in, "cat");
+    print($in, "handles\n");
+    say("handles, unbuffered: " . vis(line($out)));
+    core::close($in);
+    core::close($out);
+    say("handles " . reap($pid));
+    err(func () { my $o; my $i; IPC::Open2::open2_handles(\$o, \$i, "nonesuch-prog"); });
+    # the descriptor form (no Perl counterpart) and the argument check
+    my hash %h = IPC::Open2::open2_fd("tr", "a-z", "A-Z");
+    say("open2_fd keys: " . join(",", sort(keys(%h))));
+    core::write_fd($h{"stdin"}, "descriptors\n");
+    core::close_fd($h{"stdin"});
+    say("open2_fd: " . vis(core::slurp_fd($h{"stdout"})));
+    core::close_fd($h{"stdout"});
+    say("open2_fd " . reap($h{"pid"}));
+    err(func () { IPC::Open2::open2_fd("nonesuch-prog"); });
+    err(func () { my $o; my $i; IPC::Open2::open2($o, $i, "cat"); });
+
+    return 0;
+}

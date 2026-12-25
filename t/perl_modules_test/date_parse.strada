@@ -1,0 +1,149 @@
+use Date::Parse qw(str2time strptime);
+
+func show(scalar $v) str {
+    return defined($v) ? "" . $v : "undef";
+}
+
+func parts(str $s, scalar ...@z) str {
+    my array @t = strptime($s, @z);
+    if (scalar(@t) == 0) {
+        return "()";
+    }
+    return "(" . join(",", map { defined($_) ? "" . $_ : "-"; } @t) . ")";
+}
+
+func main() int {
+    core::setenv("TZ", "America/New_York");
+    my array @cases = (
+        '1995:01:24T09:08:17.1823213',
+        '1995-01-24T09:08:17.1823213',
+        'Wed, 16 Jun 94 07:29:35 CST',
+        'Thu, 13 Oct 94 10:13:13 -0700',
+        'Wed, 9 Nov 1994 09:50:32 -0500 (EST)',
+        '21/dec/93 17:05',
+        '1999 10:02:18 "GMT"',
+        '16 Nov 94 22:28:20 PST',
+        '2002-07-22 10:00:00Z',
+        '2002-07-22 10:00:00 Z',
+        '2002-07-22 10:00 Z',
+        '2002-07-22 10:00:00 UTC',
+        '2002-07-22 10:00 +100',
+        '2002-07-22 10:00 +0100',
+        '2002-07-22T10:00:00+01:00',
+        '2002-07-22T10:00:00.5-0330',
+        '20020722T100000Z',
+        '20020722T100000',
+        '20020722 100000',
+        '2002-07-22',
+        '2002-07-22 10:00:00',
+        '2002-07-22 10:00',
+        '1994-02-03 14:15:29 -0100',
+        '1994-02-03 14:15:29',
+        'Thursday, 03-Feb-94 14:15:29 GMT',
+        'Thu Feb  3 17:03:55 GMT 1994',
+        'Thu Feb  3 00:00:00 1994',
+        'Thu, 03 Feb 1994 00:00:00 GMT',
+        '03-Feb-94 14:15 EST',
+        '03/Feb/1994:17:03:55 -0700',
+        '09 Feb 1994',
+        '02-03-94',
+        'Feb 3 1994',
+        'Feb 3 1994 8:49AM',
+        'Nov 5 1994 8:49:37.123 PM',
+        'Nov  5 1994 12:00AM',
+        'Nov  5 1994 12:00PM',
+        'Nov  5 1994 12:30 am EDT',
+        '3 pm Nov 5 1994',
+        'July 4th, 1999',
+        '4th of July, 1999',
+        '4 July 1999 23:59:59 BST',
+        '1st January 2000 00:00:00 GMT',
+        'December 31st 1999 11:59:59 pm PST',
+        '10/24/95',
+        '10/24/1995 14:30',
+        '24.10.1995',
+        '1995/10/24 01:02:03',
+        '950124',
+        'Sat, 01 Jan 2000 00:00:00 +0000',
+        'Sat, 1 Jan 2000 05:30:00 +0530',
+        'Mon, 29 Feb 2016 12:00:00 CEST',
+        'Tue, 30 Feb 2016 12:00:00 GMT',
+        'Sun Sep  9 01:46:40 UTC 2001',
+        'Sun Sep  9 01:46:40 2001',
+        '2038-01-19 03:14:08 GMT',
+        '1969-12-31 23:59:59 GMT',
+        '1970-01-01 00:00:00 GMT',
+        '1901-12-13 20:45:52 GMT',
+        '2023-03-12 02:30:00',
+        '2023-11-05 01:30:00',
+        '2023-07-01 12:00:00',
+        '2023-07-01 12:00:00 EDT',
+        '2023-07-01 12:00:00 EST DST',
+        '2023-07-01 12:00:00 CST6CDT',
+        '2023-07-01 12:00:00 JST',
+        '2023-07-01 12:00:00 NZDT',
+        '2023-07-01 12:00:00 XYZ',
+        '2023-07-01 25:00:00',
+        '2023-13-01 12:00:00',
+        '2023-07-32 12:00:00',
+        '2023-07-01 12:61:00',
+        '2023-07-01 12:00:61',
+        'Tuesday den 1 Juli 2003 12:00 CET',
+        'Sept 9 2001 01:46:40 UT',
+        'Wednes, 5 Jun 96 01:02:03 MET',
+        'Thurs 6 Jun 1996 01:02 MEST',
+        'jun 6 1996 1:02a.m. pst',
+        '6-jun-1996 1.02',
+        '1996-06-06 01:02:03,456 UTC',
+        '1996-06-06-01:02:03 UTC',
+        '1996-06-06t01:02:03z',
+        'Mon, 5 Jun 2023 09:15:00 -0000 (UTC)',
+        '5 Jun 2023 09:15:00 -07',
+        '5 Jun 2023 09:15:00 +0545',
+        '5 Jun 2023 09:15:00 GMT+2',
+        '5 Jun 2023 09:15:00 EST5EDT',
+        'not a date',
+        'hello world 2023',
+        '',
+        '12:30',
+        '1994',
+        'Jan 1994',
+        'Thu Feb 3 1994 and more',
+        '1850-06-01 00:00:00 GMT',
+        '1900-06-01 00:00:00 GMT',
+        '06/01/1850',
+        '2023.07.01 08:09',
+        '2023-7-1 8:9:7',
+        '23:59:59 31 Dec 1999 GMT',
+        '31 Dec 99 23:59:59 GMT',
+        '31 Dec 30 23:59:59 GMT',
+        '1 Jan 00 00:00:00 GMT',
+    );
+    my hash %nodate = ("12:30" => 1, "1994" => 1, "Jan 1994" => 1, '1999 10:02:18 "GMT"' => 1);
+    foreach my str $c (@cases) {
+        say("[" . $c . "] " . (exists($nodate{$c}) ? "-" : show(str2time($c))) . " " . parts($c));
+    }
+    # a zone for dates that have none
+    foreach my str $z ("GMT", "EST", "PST", "+0100", "-0930", "CEST", "jst", "Nowhere") {
+        say("zone " . $z . ": " . show(str2time("2002-07-22 10:00:00", $z)) . " " . parts("2002-07-22 10:00:00", $z)
+            . " / " . show(str2time("Mon, 22 Jul 2002 10:00:00 +0200", $z)));
+    }
+    # a line of text with a newline, capitals, commas and comments
+    say("newline: " . show(str2time("Wed, 9 Nov 1994\n 09:50:32 -0500 (EST)\n")));
+    say("upper: " . show(str2time("WED, 9 NOV 1994 09:50:32 GMT")));
+    say("nested comment: " . show(str2time("9 Nov 1994 09:50:32 (a (nested) comment) GMT")));
+    say("undef: " . show(str2time(undef)));
+    # list assignment, as the documentation shows it
+    my ($ss, $mm, $hh, $day, $month, $year, $zone) = strptime("Wed, 16 Jun 94 07:29:35 CST");
+    say("list: " . join(" ", $ss, $mm, $hh, $day, $month, $year, $zone));
+    my array @none = strptime("garbage in");
+    say("failure is the empty list: " . scalar(@none));
+    # fractions
+    my $f = str2time("1995-01-24T09:08:17.25 GMT");
+    say("fraction: " . $f . " " . ($f - int($f)));
+    # Time::Zone's function
+    foreach my str $z ("GMT", "est", "EDT", "+0530", "-0800", "+100", "cest", "nzdt", "xyz") {
+        say("tz_offset " . $z . ": " . show(Date::Parse::tz_offset($z)));
+    }
+    return 0;
+}

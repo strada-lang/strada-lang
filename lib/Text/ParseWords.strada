@@ -1,0 +1,198 @@
+package Text::ParseWords;
+version "1.0.0";
+
+# Text::ParseWords - split text into words the way a shell does, honouring
+# quotes and backslashes; a port of Perl's Text::ParseWords 3.31.
+#
+#   use Text::ParseWords qw(shellwords quotewords parse_line nested_quotewords);
+#
+#   my array @w = shellwords("ls -l 'my file' \"a b\"");     # ls, -l, my file, a b
+#   my array @f = quotewords(",", 0, "a,\"b,c\",d");        # a  b,c  d
+#   my array @k = quotewords("\\s+", 1, "x 'y z'");         # x  'y z'  (quotes kept)
+#   my array @p = parse_line(":", "delimiters", "a:b");     # a  :  b
+#   my array @n = nested_quotewords("\\s+", 0, @lines);     # one array ref per line
+#
+#   shellwords(LINES)                    words of all lines, split at white space
+#   quotewords(DELIM, KEEP, LINES)       DELIM is a regex (a string); KEEP true
+#                                        keeps quotes and backslashes
+#   parse_line(DELIM, KEEP, LINE)        one line; KEEP "delimiters" also
+#                                        returns each delimiter as a word
+#   nested_quotewords(DELIM, KEEP, LINES)  a list of array references
+#   old_shellwords(LINES)                the older algorithm (the lines are
+#                                        joined; a backslash outside quotes
+#                                        escapes one character)
+#
+# As in Perl: a word that is empty because the line ends in a delimiter is
+# undef; a line with an unbalanced quote makes shellwords, quotewords and
+# nested_quotewords return the empty list (parse_line returns what it had
+# found so far: nothing). $Text::ParseWords::PERL_SINGLE_QUOTE = 1 makes a
+# backslash inside single quotes escape \ and '.
+#
+# Different from Perl:
+# - Nothing is exported by default: name the functions in the use line, or
+#   call them as Text::ParseWords::shellwords(...).
+# - shellwords does not strip leading white space from the caller's
+#   variables (arguments are copies).
+# - old_shellwords() without arguments does not read $_, and its
+#   "Unmatched double quote: ..." / "Unmatched single quote: ..." warning is
+#   written by Carp::carp of Strada (file and line of the caller as Strada
+#   reports them).
+# - The delimiter is a PCRE2 pattern.
+
+use Carp;
+
+our scalar $PERL_SINGLE_QUOTE = undef;
+
+func shellwords(scalar ...@lines) array {
+    my array @allwords = ();
+    foreach my $l (@lines) {
+        my str $line = defined($l) ? "" . $l : "";
+        $line =~ s/^\s+//;
+        my array @words = parse_line("\\s+", 0, $line);
+        if (scalar(@words) > 0 && !defined($words[-1])) {
+            pop(@words);
+        }
+        if (scalar(@words) == 0 && length($line) > 0) {
+            return ();
+        }
+        push(@allwords, @words);
+    }
+    return @allwords;
+}
+
+func quotewords(scalar $delim, scalar $keep, scalar ...@lines) array {
+    my array @allwords = ();
+    foreach my $l (@lines) {
+        my str $line = defined($l) ? "" . $l : "";
+        my array @words = parse_line($delim, $keep, $line);
+        if (scalar(@words) == 0 && length($line) > 0) {
+            return ();
+        }
+        push(@allwords, @words);
+    }
+    return @allwords;
+}
+
+func nested_quotewords(scalar $delim, scalar $keep, scalar ...@lines) array {
+    my array @allwords = ();
+    foreach my $l (@lines) {
+        my str $line = defined($l) ? "" . $l : "";
+        my array @words = parse_line($delim, $keep, $line);
+        if (scalar(@words) == 0 && length($line) > 0) {
+            return ();
+        }
+        push(@allwords, \@words);
+    }
+    return @allwords;
+}
+
+func parse_line(scalar $delimiter, scalar $keep, scalar $text) array {
+    my array @pieces = ();
+    my str $line = defined($text) ? "" . $text : "";
+    my str $dl = defined($delimiter) ? "" . $delimiter : "";
+    my str $kp = defined($keep) ? "" . $keep : "";
+    my int $keeping = $keep ? 1 : 0;
+    # group 1 is the whole match; 2,3 a double-quoted string; 4,5 a
+    # single-quoted one; 6 unquoted text; 7 what ended it
+    my str $pat = '(?s)^((?:(")((?>[^\\\\"]*(?:\\\\.[^\\\\"]*)*))"|(\')((?>[^\\\\\']*(?:\\\\.[^\\\\\']*)*))\'|((?:\\\\.|[^\\\\"\'])*?)(\\Z(?!\\n)|(?:' . $dl . ')|(?!^)(?=["\']))))';
+    my scalar $word = undef;
+    while (length($line) > 0) {
+        if ($line !~ $pat) {
+            return ();
+        }
+        my array @c = captures();
+        my str $whole = defined($c[1]) ? $c[1] : "";
+        my scalar $quote = undef;
+        my str $quoted = "";
+        if (defined($c[2]) && $c[2] ne "") {
+            $quote = $c[2];
+            $quoted = defined($c[3]) ? $c[3] : "";
+        } elsif (defined($c[4]) && $c[4] ne "") {
+            $quote = $c[4];
+            $quoted = defined($c[5]) ? $c[5] : "";
+        }
+        my str $unquoted = defined($c[6]) ? $c[6] : "";
+        my str $delim = defined($c[7]) ? $c[7] : "";
+        $line = substr($line, length($whole));
+
+        if (!defined($quote) && length($unquoted) == 0 && length($delim) == 0) {
+            return ();
+        }
+
+        if ($keeping) {
+            if (defined($quote)) {
+                $quoted = $quote . $quoted . $quote;
+            }
+        } else {
+            $unquoted =~ s/\\(.)/$1/sg;
+            if (defined($quote)) {
+                if ($quote eq "\"") {
+                    $quoted =~ s/\\(.)/$1/sg;
+                }
+                if ($PERL_SINGLE_QUOTE && $quote eq "'") {
+                    $quoted =~ s/\\([\\'])/$1/g;
+                }
+            }
+        }
+        $word = (defined($word) ? $word : "") . (defined($quote) ? $quoted : $unquoted);
+
+        if (length($delim) > 0) {
+            push(@pieces, $word);
+            if ($kp eq "delimiters") {
+                push(@pieces, $delim);
+            }
+            $word = undef;
+        }
+        if (length($line) == 0) {
+            push(@pieces, $word);
+        }
+    }
+    return @pieces;
+}
+
+func old_shellwords(scalar ...@lines) array {
+    my array @words = ();
+    my str $s = "";
+    foreach my $l (@lines) {
+        if (defined($l)) {
+            $s .= $l;
+        }
+    }
+    $s =~ s/\A\s+//;
+    while ($s ne "") {
+        my str $field = "";
+        while (1) {
+            my str $snippet = "";
+            if ($s =~ /\A("((?:[^"\\]|\\.)*)")/s) {
+                my str $all = $1;
+                $snippet = $2;
+                $s = substr($s, length($all));
+                $snippet =~ s/\\(.)/$1/sg;
+            } elsif ($s =~ /\A"/) {
+                Carp::carp("Unmatched double quote: " . $s);
+                return ();
+            } elsif ($s =~ /\A('((?:[^'\\]|\\.)*)')/s) {
+                my str $all = $1;
+                $snippet = $2;
+                $s = substr($s, length($all));
+                $snippet =~ s/\\(.)/$1/sg;
+            } elsif ($s =~ /\A'/) {
+                Carp::carp("Unmatched single quote: " . $s);
+                return ();
+            } elsif ($s =~ /\A(\\(.?))/s) {
+                my str $all = $1;
+                $snippet = $2;
+                $s = substr($s, length($all));
+            } elsif ($s =~ /\A([^\s\\'"]+)/) {
+                $snippet = $1;
+                $s = substr($s, length($snippet));
+            } else {
+                $s =~ s/\A\s+//;
+                last;
+            }
+            $field .= $snippet;
+        }
+        push(@words, $field);
+    }
+    return @words;
+}

@@ -1,0 +1,119 @@
+encode: 03777777076578616d706c6503636f6d00
+encode root: 00 00 trailing dot: 0161016200
+escaped dot: 03612e62016300 \DDD: 03782079017a00
+compressed: 046d61696c076578616d706c6503636f6d00 | 03777777c011 | c011 | c00c
+offsets: com=25 example.com=17 mail.example.com=12 www.example.com=30
+long label: Net::DNS: bad label in name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com'
+empty label: Net::DNS: bad label in name 'a..b'
+decode: www.example.com next 17 | mail.example.com next 24 | mail.example.com next 26
+decode escapes: a\.b.\\A.\000
+pointer to itself: corrupt packet: bad compression pointer
+pointer loop: corrupt packet: name too long
+pointer past the end: corrupt packet: bad compression pointer
+label past the end: corrupt packet: name runs past the end
+label type: corrupt packet: bad label type
+labels: a.b|c\d|e count root 0
+types: 1 2 5 6 12 15 16 28 33 255 99 65
+types back: A NS CNAME SOA PTR MX TXT AAAA SRV ANY TYPE65
+classes: 1 3 7 IN CLASS7
+rcodes: NOERROR FORMERR SERVFAIL NXDOMAIN NOTIMP REFUSED RCODE12 3
+unknown type: Net::DNS: unknown type BOGUS
+ptr name: 10.2.0.192.in-addr.arpa www.example.test
+random id in range: 1
+query: 123401000001000000000000076578616d706c6503636f6d00000f0001
+header: id 4660 qr 0 opcode QUERY rd 1 rcode NOERROR counts 1000
+question: example.com MX IN | example.com MX IN
+default type, no rd: 000100000001000000000000074578616d706c6503434f4d0000010001
+bad type: Net::DNS: unknown type NOPE
+reply bytes: 10928180000100020000000003777777076578616d706c6504746573740000010001c00c000500010000003c000805616c696173c010c02e000100010000001e0004c000020a
+header: id 4242 qr 1 aa 0 tc 0 rd 1 ra 1 rcode NOERROR counts 1200
+answer 1: Net::DNS::RR::CNAME www.example.test CNAME IN 60 cname alias.example.test
+answer 2: Net::DNS::RR::A alias.example.test A IN 30 address 192.0.2.10
+strings: www.example.test. 60 IN CNAME alias.example.test. ; alias.example.test. 30 IN A 192.0.2.10
+;; id = 4242
+;; QUERY NOERROR flags: qr rd ra
+;; qdcount = 1 ancount = 2 nscount = 0 arcount = 0
+;; QUESTION
+;; www.example.test.	IN	A
+;; ANSWER
+www.example.test.	60	IN	CNAME	alias.example.test.
+alias.example.test.	30	IN	A	192.0.2.10
+;; AUTHORITY
+;; ADDITIONAL
+encoded again: 10928180000100020000000003777777076578616d706c6504746573740000010001c00c000500010000003c000805616c696173c010c02e000100010000001e0004c000020a
+round trip: www.example.test. 60 IN CNAME alias.example.test. ; alias.example.test. 30 IN A 192.0.2.10
+broken 0: undef - corrupt packet: shorter than a header
+broken 4: undef - corrupt packet: shorter than a header
+broken 20: undef - corrupt packet: name runs past the end
+broken 40: undef - corrupt packet: record runs past the end
+broken 68: undef - corrupt packet: record data runs past the end
+broken 34: undef - corrupt packet: A record with 3 bytes
+broken 28: undef - corrupt packet: bad compression pointer
+broken 28: undef - corrupt packet: TXT string runs past the record
+header only: 255 QUERY aa 1 rd 1 NXDOMAIN err []
+rr: host.example.test. 3600 IN A 192.0.2.1 | Net::DNS::RR::A rdata c0000201 rdlength 4
+rr: host.example.test. 60 IN AAAA 2001:db8::1:0:0:1 | Net::DNS::RR::AAAA rdata 20010db8000000000001000000000001 rdlength 16
+rr: example.test. 0 IN MX 10 mail.example.test. | Net::DNS::RR::MX rdata 000a046d61696c076578616d706c65047465737400 rdlength 21
+rr: example.test. 5 IN TXT "two words" one "q\"q" | Net::DNS::RR::TXT rdata 0974776f20776f726473036f6e6503712271 rdlength 18
+rr: www.example.test. 0 IN CNAME host.example.test. | Net::DNS::RR::CNAME rdata 04686f7374076578616d706c65047465737400 rdlength 19
+rr: example.test. 1 CH NS ns.example.test. | Net::DNS::RR::NS rdata 026e73076578616d706c65047465737400 rdlength 17
+rr: 1.2.0.192.in-addr.arpa. 0 IN PTR host.example.test. | Net::DNS::RR::PTR rdata 04686f7374076578616d706c65047465737400 rdlength 19
+rr: example.test. 0 IN SOA ns.example.test. root.example.test. 7 3600 600 86400 60 | Net::DNS::RR::SOA rdata 026e73076578616d706c6504746573740004726f6f74076578616d706c650474657374000000000700000e1000000258000151800000003c rdlength 56
+rr: _x._tcp.example.test. 9 IN SRV 1 2 443 host.example.test. | Net::DNS::RR::SRV rdata 0001000201bb04686f7374076578616d706c65047465737400 rdlength 25
+rr: example.test. 9 IN TYPE99 \# 3 0a0b0c | Net::DNS::RR rdata 0a0b0c rdlength 3
+rr: h.test. 7 IN A 10.1.2.3 | Net::DNS::RR::A rdata 0a010203 rdlength 4
+rr: h.test. 0 IN MX 3 mx.h.test. | Net::DNS::RR::MX rdata 0003026d780168047465737400 rdlength 13
+rr: h.test. 0 IN TXT "a b" c | Net::DNS::RR::TXT rdata 036120620163 rdlength 6
+rr: h.test. 0 IN AAAA ::ffff:c000:201 | Net::DNS::RR::AAAA rdata 00000000000000000000ffffc0000201 rdlength 16
+rr: h.test. 0 IN HINFO \# 0 | Net::DNS::RR rdata  rdlength 0
+accessors: 192.0.2.1 2001:db8:0:0:1:0:0:1 2001:db8::1:0:0:1 10 mail.example.test host.example.test ns.example.test CH host.example.test
+soa: ns.example.test root.example.test 7 3600 600 86400 60 srv: 1 2 443 host.example.test
+txt: two words one q"q | two words+one+q"q | two words+one+q"q | "two words" one "q\"q" | "two words" one "q\"q"
+owner host.example.test ttl set 99 99
+aaaa short: :: ::1 1:: 2001:db8:: 1:0:0:2::3 1:2:3:4:5:6:7:8 ::1:0:0:1:0:0 fe80::1:0:0:1
+aaaa long: 2001:db8:0:0:0:0:0:1
+bad a: Net::DNS::RR: bad IPv4 address '300.1.1.1'
+bad aaaa: Net::DNS::RR: bad IPv6 address '1::2::3'
+bad line: Net::DNS::RR: cannot parse 'justaname'
+no method: 1
+long txt cut: 255,45
+push: 1122
+built: 000785800001000100020002076578616d706c65047465737400000f0001c00c000f0001000000000009000a046d61696cc00cc00c00020003000000010005026e73c00c025f78045f746370c00c002100010000000900190001000201bb04686f7374076578616d706c6504746573740004686f7374c00c00010001000000630004c0000201c071001c00010000003c001020010db8000000000001000000000001
+sections: example.test. 0 IN MX 10 mail.example.test. / example.test. 1 CH NS ns.example.test. ; _x._tcp.example.test. 9 IN SRV 1 2 443 host.example.test. / host.example.test. 99 IN A 192.0.2.1 ; host.example.test. 60 IN AAAA 2001:db8::1:0:0:1
+flags: 11011 no section: Net::DNS::Packet: no section 'nowhere'
+resolv.conf: ns 192.0.2.53,198.51.100.53,2001:db8::53 search corp.test,lab.test domain corp.test ndots 2 port 53
+domain only: ns 127.0.0.1 search only.test domain only.test
+arguments: ns 192.0.2.1,192.0.2.2 port 5353 udp_timeout 2 retry 3 retrans 5 recurse 0 tcp_timeout 120 domain undef
+setters: 192.0.2.9 53 1 11 a.test,b.test
+unknown argument: Net::DNS::Resolver: unknown argument 'colour'
+default system file: 1
+query A: www.example.test. 60 IN CNAME alias.example.test. ; alias.example.test. 30 IN A 192.0.2.10 | from 127.0.0.1 127.0.0.1 | NOERROR
+  question echoed: www.example.test. IN A ra 1
+query with default domain: 192.0.2.10
+query MX: 20:backup.example.test 5:first.example.test 10:mail.other.test additional first.example.test. 60 IN A 192.0.2.25
+mx(): 5:first.example.test 10:mail.other.test 20:backup.example.test none: 0
+query TXT: v=spf1 mx -all second | v=spf1 mx -all+second | 62797465732000c820227122 | "bytes \000\200 \"q\""
+query AAAA: 2001:db8:0:0:0:ff00:42:8329 2001:db8::ff00:42:8329
+query NS: ns1.example.test ns2.example.test aa 1 glue 192.0.2.53
+query SOA: ns1.example.test hostmaster.example.test 2026122501 300
+query SRV: 10 60 5060 sip.example.test
+query PTR: www.example.test by address: www.example.test search by address: www.example.test
+query HINFO (no class of its own): Net::DNS::RR HINFO 03435055024f53 \# 7 03435055024f53
+rr(): example.test. 3600 IN NS ns1.example.test. ; example.test. 3600 IN NS ns2.example.test. | default type: www.example.test. 60 IN CNAME alias.example.test. ; alias.example.test. 30 IN A 192.0.2.10
+NXDOMAIN: query undef errorstring NXDOMAIN
+  send: packet rcode NXDOMAIN answers 0
+no data: query undef errorstring NOERROR authority example.test. 3600 IN SOA ns1.example.test. hostmaster.example.test. 1 2 3 4 5
+refused: REFUSED
+search list: host.sub.test. 10 IN A 192.0.2.77
+search, absolute name: undef | dotted name first: host.sub.test. 10 IN A 192.0.2.77
+search without dnsrch: 192.0.2.10 | undef
+query without defnames: undef NXDOMAIN
+reply with another id is ignored: wrongid.example.test. 1 IN A 192.0.2.1
+truncated, then TCP: tc 0 answers 12 last 12-xxx
+igntc: tc 1 answers 0 rd 0
+send(packet): id 31000 answers 3
+no answer: undef errorstring query timed out waited two tries: 1
+no usable server: undef no nameservers
+quit: 127.0.0.1
+server gone: undef query timed out
+--- stderr ---

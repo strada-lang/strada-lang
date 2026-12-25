@@ -1,0 +1,425 @@
+package Date::Parse;
+version "1.0.0";
+
+# Date::Parse - turn a date written as text into a time, compatible with
+# Perl's Date::Parse 2.33 (CPAN, TimeDate distribution): a port of its
+# parser, with the zone table of its Time::Zone.
+#
+#   use Date::Parse qw(str2time strptime);
+#
+#   my $time = str2time("Wed, 16 Jun 94 07:29:35 CST");    # 771773375
+#   my $t2   = str2time("2002-07-22 10:00:00", "GMT");     # a zone for dates without one
+#   my ($ss, $mm, $hh, $day, $month, $year, $zone, $century)
+#       = strptime("1995-01-24T09:08:17.1823213");
+#
+# str2time(STRING [, ZONE])
+#     Seconds since the epoch (with a fraction when the text has one), or
+#     undef when the text is not a date or names a time that does not
+#     exist (Feb 30; also, as in Perl, 1969-12-31 23:59:59 GMT written
+#     with a four-digit year). A date without a zone is in ZONE
+#     when given (a name such as "EST" or "+0100"), else in local time. A
+#     missing year, month or day is taken from today (the year is last
+#     year when the month is later than this month).
+# strptime(STRING [, ZONE])
+#     The parts as written: (ss, mm, hh, day, month, year, zone, century);
+#     month is 0..11, year is an offset from 1900 when the text gave four
+#     digits (century is then set), zone is seconds east of UTC; a part
+#     the text does not have is undef. The empty list when the text is
+#     not a date.
+# tz_offset([ZONE])
+#     Time::Zone's function: seconds east of UTC for a zone name or
+#     "+HHMM"; the local offset now without an argument; undef for a name
+#     it does not know.
+#
+# Formats, as in Perl's documentation: "1995:01:24T09:08:17.1823213",
+# "1995-01-24T09:08:17.1823213", "Wed, 16 Jun 94 07:29:35 CST",
+# "Thu, 13 Oct 94 10:13:13 -0700", "Wed, 9 Nov 1994 09:50:32 -0500 (EST)",
+# "21 dec 17:05", "21-dec 17:05", "21/dec 17:05", "21/dec/93 17:05",
+# "1999 10:02:18 \"GMT\"", "16 Nov 94 22:28:20 PST", and the others the
+# same patterns accept ("Nov 5 1994 8:49AM", "10/24/95", "July 4th, 1999").
+#
+# Differences from Perl's Date::Parse:
+# - English only: no Date::Language parsers (Date::Language::German->new
+#   and so on).
+# - The local zone is the TZ the process started with (or was given
+#   before its first time conversion).
+# - strptime returns its parts as numbers where Perl returns the digits
+#   as written ("05" is 5).
+
+use Time::Local;
+
+our hash %month = ();
+our hash %day = ();
+our hash %zones = ();
+our hash %dst_zones = ();
+our str $daypat = "";
+our str $monpat = "";
+our int $ready = 0;
+
+func setup() void {
+    if ($ready) {
+        return;
+    }
+    $ready = 1;
+    my array @m = ("january", "february", "march", "april", "may", "june", "july", "august",
+        "september", "october", "november", "december");
+    my int $i = 0;
+    foreach my str $name (@m) {
+        $month{$name} = $i;
+        $month{substr($name, 0, 3)} = $i;
+        $i = $i + 1;
+    }
+    $month{"sept"} = 8;
+    my array @d = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday");
+    $i = 0;
+    foreach my str $name (@d) {
+        $day{$name} = $i;
+        $day{substr($name, 0, 3)} = $i;
+        $i = $i + 1;
+    }
+    $day{"tues"} = 2;
+    $day{"wednes"} = 3;
+    $day{"thur"} = 4;
+    $day{"thurs"} = 4;
+    $daypat = join("|", reverse(sort(keys(%day))));
+    $monpat = join("|", reverse(sort(keys(%month))));
+
+    %dst_zones = (
+        "brst" => -2, "adt" => -3, "edt" => -4, "cdt" => -5, "mdt" => -6, "pdt" => -7,
+        "akdt" => -8, "ydt" => -8, "hdt" => -9, "bst" => 1, "mest" => 2, "metdst" => 2,
+        "sst" => 2, "fst" => 2, "cest" => 2, "eest" => 3, "msd" => 4, "wadt" => 8,
+        "kdt" => 10, "aedt" => 11, "eadt" => 11, "nzd" => 13, "nzdt" => 13
+    );
+    %zones = (
+        "gmt" => 0, "ut" => 0, "utc" => 0, "wet" => 0, "wat" => -1, "at" => -2, "fnt" => -2,
+        "brt" => -3, "mnt" => -4, "ewt" => -4, "ast" => -4, "est" => -5, "act" => -5,
+        "cst" => -6, "mst" => -7, "pst" => -8, "akst" => -9, "yst" => -9, "hst" => -10,
+        "cat" => -10, "ahst" => -10, "nt" => -11, "idlw" => -12, "cet" => 1, "mez" => 1,
+        "ect" => 1, "met" => 1, "mewt" => 1, "swt" => 1, "set" => 1, "fwt" => 1, "eet" => 2,
+        "ukr" => 2, "bt" => 3, "msk" => 3, "zp4" => 4, "zp5" => 5, "zp6" => 6, "wst" => 8,
+        "hkt" => 8, "cct" => 8, "jst" => 9, "kst" => 9, "aest" => 10, "east" => 10,
+        "gst" => 10, "nzt" => 12, "nzst" => 12, "idle" => 12
+    );
+}
+
+# seconds east of UTC of local time at $time
+func tz_local_offset(scalar $time = undef) int {
+    my int $t = (defined($time) && $time) ? int($time) : core::time();
+    my scalar $l = core::localtime($t);
+    my scalar $g = core::gmtime($t);
+    my int $off = $l->{"sec"} - $g->{"sec"} + ($l->{"min"} - $g->{"min"}) * 60
+        + ($l->{"hour"} - $g->{"hour"}) * 3600;
+    my int $ly = $l->{"yday"};
+    my int $gy = $g->{"yday"};
+    if ($ly == $gy) {
+    } elsif ($ly == $gy + 1) {
+        $off = $off + 86400;
+    } elsif ($ly == $gy - 1) {
+        $off = $off - 86400;
+    } elsif ($ly < $gy) {
+        $off = $off + 86400;
+    } else {
+        $off = $off - 86400;
+    }
+    return $off;
+}
+
+func tz_offset(scalar $zone = undef, scalar $time = undef) scalar {
+    setup();
+    if (!defined($zone) || $zone eq "" || $zone eq "0") {
+        return tz_local_offset($time);
+    }
+    my str $z = lc("" . $zone);
+    if ($z =~ /^([\-\+])(\d\d?)(\d\d)$/) {
+        my int $sign = ($1 eq "-") ? -1 : 1;
+        my int $h = int($2);
+        my int $m = int($3);
+        return $sign * ($h * 3600 + $m * 60);
+    }
+    my int $t = (defined($time) && $time) ? int($time) : core::time();
+    my scalar $l = core::localtime($t);
+    if (exists($dst_zones{$z}) && ($l->{"isdst"} > 0 || !exists($zones{$z}))) {
+        return $dst_zones{$z} * 3600;
+    }
+    if (exists($zones{$z})) {
+        return $zones{$z} * 3600;
+    }
+    return undef;
+}
+
+func nothing() array {
+    my array @none = ();
+    return @none;
+}
+
+# "-" . "05" as a number
+func signed(scalar $sign, scalar $digits) int {
+    my int $v = int("" . $digits);
+    if (defined($sign) && $sign eq "-") {
+        return 0 - $v;
+    }
+    return $v;
+}
+
+func strptime(scalar $text = undef, scalar ...@zarg) array {
+    setup();
+    my str $dtstr = lc(defined($text) ? "" . $text : "");
+    my int $merid = 24;
+    my scalar $century = undef;
+    my scalar $year = undef;
+    my scalar $mon = undef;
+    my scalar $mday = undef;
+    my scalar $hh = undef;
+    my scalar $mm = undef;
+    my scalar $ss = undef;
+    my scalar $zone = undef;
+    my scalar $frac = undef;
+    my int $dst = 0;
+    if (scalar(@zarg) > 0) {
+        $zone = tz_offset($zarg[0]);
+    }
+
+    while ($dtstr =~ s/\([^\(\)]*\)/ /) {
+    }
+    $dtstr =~ s/\n/ /g;
+    $dtstr = " " . $dtstr . " ";
+    $dtstr =~ s/([\d\w\s])[\.\,]\s/$1 /sg;
+    $dtstr =~ s/,/ /g;
+    $dtstr =~ s/(${daypat})\s*(den\s)?\b/ /;
+    if ($dtstr !~ /\S/) {
+        return nothing();
+    }
+
+    if ($dtstr =~ s/\s(\d{4})([-:]?)(\d\d?)\2(\d\d?)(?:[-Tt ](\d\d?)(?:([-:]?)(\d\d?)(?:\6(\d\d?)(?:[.,](\d+))?)?)?)?(?=\D)/ /) {
+        my scalar $c5 = $5;
+        my scalar $c7 = $7;
+        my scalar $c8 = $8;
+        my scalar $c9 = $9;
+        $year = int($1);
+        $mon = int($3) - 1;
+        $mday = int($4);
+        if (defined($c5)) { $hh = int($c5); }
+        if (defined($c7)) { $mm = int($c7); }
+        if (defined($c8)) { $ss = int($c8); }
+        $frac = $c9;
+    }
+
+    if (!defined($hh)) {
+        if ($dtstr =~ s/[:\s](\d\d?):(\d\d?)(:(\d\d?)(?:\.\d+)?)?(z)?\s*(?:([ap])\.?m?\.?)?\s/ /) {
+            my scalar $c4 = $4;
+            my scalar $c5 = $5;
+            my scalar $c6 = $6;
+            $hh = int($1);
+            $mm = int($2);
+            if (defined($c4)) { $ss = int($c4); }
+            if (defined($c5) && $c5 ne "") {
+                $zone = 0;
+            }
+            if (defined($c6) && $c6 ne "") {
+                $merid = ($c6 eq "p") ? 12 : 0;
+            }
+        } elsif ($dtstr =~ s/\s(\d\d?)\s*([ap])\.?m?\.?\s/ /) {
+            $merid = ($2 eq "p") ? 12 : 0;
+            $hh = int($1);
+            $mm = 0;
+            $ss = 0;
+        }
+    }
+
+    if (defined($hh) && $hh <= 12 && $dtstr =~ s/ ([ap])\.?m?\.?\s/ /) {
+        $merid = ($1 eq "p") ? 12 : 0;
+    }
+
+    if (!defined($year)) {
+        if ($dtstr =~ s/\s(\d\d?)([\-\.\/])(${monpat})(\2(\d\d+))?\s/ /) {
+            my scalar $c5 = $5;
+            $mon = $month{$3};
+            $mday = int($1);
+            if (defined($c5) && $c5 ne "" && int($c5) != 0) {
+                $year = int($c5);
+            }
+        } elsif ($dtstr =~ s/\s(\d+)([\-\.\/])(\d\d?)(\2(\d+))?\s/ /) {
+            my str $c1 = $1;
+            my str $c3 = $3;
+            my scalar $c5 = $5;
+            $mon = int($c1) - 1;
+            $mday = int($c3);
+            if (defined($c5) && $c5 ne "" && int($c5) != 0) {
+                $year = int($c5);
+                my int $ylen = length($c5);
+                if ($mon > 12) {
+                    $year = int($c1);
+                    $ylen = length($c1);
+                    $mon = int($c3) - 1;
+                    $mday = int($c5);
+                }
+                if ($ylen > 2 && $year < 1901) {
+                    return nothing();
+                }
+            }
+        } elsif ($dtstr =~ s/\s(\d+)\s*(th|st|rd|nd)?\s*(${monpat})/ /) {
+            $mon = $month{$3};
+            $mday = int($1);
+        } elsif ($dtstr =~ s/(${monpat})\s*(\d+)\s*(th|st|rd|nd)?\s/ /) {
+            $mon = $month{$1};
+            $mday = int($2);
+        } elsif ($dtstr =~ s/(${monpat})([\/-])(\d+)[\/-]/ /) {
+            $mon = $month{$1};
+            $mday = int($3);
+        } elsif ($dtstr =~ s/\s(\d\d)(\d\d)(\d\d)\s/ /) {
+            $year = int($1);
+            $mon = int($2) - 1;
+            $mday = int($3);
+        }
+        if (!defined($year) && $dtstr =~ s/\s(\d{2}(\d{2})?)[\s\.,]/ /) {
+            $year = int($1);
+        }
+    }
+
+    if ($dtstr =~ s/\bdst\b//) {
+        $dst = 1;
+    }
+
+    if ($dtstr =~ s/\s"?([a-z]{3,4})(dst|\d+[a-z]*|_[a-z]+)?"?\s/ /) {
+        my str $zn = $1;
+        my scalar $c2 = $2;
+        if (defined($c2) && $c2 eq "dst") {
+            $dst = 1;
+        }
+        $zone = tz_offset($zn);
+        if (!defined($zone)) {
+            return nothing();
+        }
+    } elsif ($dtstr =~ s/\s([a-z]{3,4})?([\-\+]?)-?(\d\d?):?(\d\d)?(00)?\s/ /) {
+        my scalar $zn = $1;
+        my scalar $sg = $2;
+        my scalar $c3 = $3;
+        my scalar $c4 = $4;
+        my int $m = defined($c4) ? signed($sg, $c4) : 0;
+        my int $h = signed($sg, $c3);
+        if (defined($zn) && $zn ne "") {
+            $zone = tz_offset($zn);
+        } else {
+            $zone = 0;
+        }
+        if (!defined($zone)) {
+            return nothing();
+        }
+        $zone = $zone + 60 * ($m + 60 * $h);
+    }
+
+    if ($dtstr =~ /\S/) {
+        if ($dtstr =~ s/^\s*(ut?|z)\s*$//) {
+            $zone = 0;
+        } elsif ($dtstr =~ s/\s([a-z]{3,4})?([\-\+]?)-?(\d\d?)(\d\d)?(00)?\s/ /) {
+            my scalar $zn = $1;
+            my scalar $sg = $2;
+            my scalar $c3 = $3;
+            my scalar $c4 = $4;
+            my int $m = defined($c4) ? signed($sg, $c4) : 0;
+            my int $h = signed($sg, $c3);
+            if (defined($zn) && $zn ne "") {
+                $zone = tz_offset($zn);
+            } else {
+                $zone = 0;
+            }
+            if (!defined($zone)) {
+                return nothing();
+            }
+            $zone = $zone + 60 * ($m + 60 * $h);
+        }
+        if ($dtstr =~ /\S/) {
+            return nothing();
+        }
+    }
+
+    if (defined($hh)) {
+        if ($hh == 12) {
+            if ($merid == 0) {
+                $hh = 0;
+            }
+        } elsif ($merid == 12) {
+            $hh = $hh + 12;
+        }
+    }
+
+    if (defined($year) && $year > 1900) {
+        $century = int($year / 100);
+        $year = $year - 1900;
+    }
+
+    if (defined($zone) && $dst) {
+        $zone = $zone + 3600;
+    }
+    if (defined($frac) && $frac ne "" && $frac ne "0") {
+        $ss = (defined($ss) ? $ss : 0) + num("0." . $frac);
+    }
+
+    my array @out = ($ss, $mm, $hh, $mday, $mon, $year, $zone, $century);
+    return @out;
+}
+
+func str2time(scalar $text = undef, scalar ...@zarg) scalar {
+    my array @t = strptime($text, @zarg);
+    if (scalar(@t) == 0) {
+        return undef;
+    }
+    my scalar $ss = $t[0];
+    my scalar $mm = $t[1];
+    my scalar $hh = $t[2];
+    my scalar $mday = $t[3];
+    my scalar $mon = $t[4];
+    my scalar $year = $t[5];
+    my scalar $zone = $t[6];
+    my scalar $century = $t[7];
+    my scalar $lt = core::localtime(core::time());
+    if (!defined($hh)) { $hh = 0; }
+    if (!defined($mm)) { $mm = 0; }
+    if (!defined($ss)) { $ss = 0; }
+    my int $whole = int($ss);
+    my scalar $frac = $ss - $whole;
+    if (!defined($mon)) {
+        $mon = $lt->{"mon"};
+    }
+    if (!defined($mday)) {
+        $mday = $lt->{"mday"};
+    }
+    if (!defined($year)) {
+        $year = ($mon > $lt->{"mon"}) ? $lt->{"year"} - 1 : $lt->{"year"};
+    }
+    if (defined($century)) {
+        $year = $year + 1900;
+    }
+    if (!($mon <= 11 && $mday >= 1 && $mday <= 31 && $hh <= 23 && $mm <= 59 && $whole <= 59)) {
+        return undef;
+    }
+    my scalar $result = undef;
+    try {
+        if (defined($zone)) {
+            $result = Time::Local::timegm($whole, int($mm), int($hh), int($mday), int($mon), int($year)) - $zone;
+        } else {
+            $result = Time::Local::timelocal($whole, int($mm), int($hh), int($mday), int($mon), int($year));
+        }
+    } catch ($e) {
+        return undef;
+    }
+    if (!defined($result)) {
+        return undef;
+    }
+    # Perl's test for "the time -1 or a failure": the parts must spell it
+    my str $spelled = join("", $whole, int($mm), int($hh), int($mday), int($mon), int($year));
+    if (defined($zone)) {
+        if ($result + $zone == -1 && $spelled ne "595923311169") {
+            return undef;
+        }
+    } elsif ($result == -1) {
+        my scalar $m1 = core::localtime(-1);
+        if ($spelled ne join("", $m1->{"sec"}, $m1->{"min"}, $m1->{"hour"}, $m1->{"mday"}, $m1->{"mon"}, $m1->{"year"})) {
+            return undef;
+        }
+    }
+    if ($frac == 0) {
+        return $result;
+    }
+    return $result + $frac;
+}

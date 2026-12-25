@@ -1,0 +1,90 @@
+use Text::ParseWords qw(shellwords quotewords parse_line nested_quotewords old_shellwords);
+
+func show(str $label, array @w) void {
+    my array @o = ();
+    foreach my $x (@w) {
+        if (!defined($x)) { push(@o, "<undef>"); }
+        else { my str $t = "" . $x; $t =~ s/\n/\\n/g; $t =~ s/\t/\\t/g; push(@o, "[" . $t . "]"); }
+    }
+    say($label . ": " . scalar(@w) . " " . join(" ", @o));
+}
+
+func main() int {
+    show("sw1", shellwords("ls -l 'my file' \"a b\""));
+    show("sw2", shellwords("  leading and trailing  "));
+    show("sw3", shellwords("one\\ word two\\\\ three"));
+    show("sw4", shellwords("a\"b c\"d 'e f'g h'i'\"j\""));
+    show("sw5", shellwords("first line", "second 'li ne'", "third"));
+    show("sw6", shellwords("unbalanced \"quote here"));
+    show("sw7", shellwords("ok words", "bad 'one"));
+    show("sw8", shellwords(""));
+    show("sw9", shellwords("   "));
+    show("sw10", shellwords("\"\" '' x"));
+    show("sw11", shellwords("tab\tsep\nnew line"));
+    show("sw12", shellwords("\"esc \\\" quote\" 'single \\' x"));
+    show("sw13", shellwords("'keeps \\n backslash' \"drops \\n backslash\""));
+    show("sw14", shellwords("a 'b\nc' d"));
+    show("sw15", shellwords());
+    show("sw16", shellwords("x", "", "y"));
+
+    show("qw1", quotewords(",", 0, "a,\"b,c\",d"));
+    show("qw2", quotewords(",", 1, "a,\"b,c\",d"));
+    show("qw3", quotewords(",", 0, "a,b,"));
+    show("qw4", quotewords(",", 0, ",a,,b"));
+    show("qw5", quotewords("\\s+", 0, "hello  world 'foo bar'"));
+    show("qw6", quotewords("\\s+", 1, "x 'y z' \"p q\" \\r"));
+    show("qw7", quotewords("\\s+", 0, "x 'y z' \"p q\" \\r"));
+    show("qw8", quotewords(":", "delimiters", "a:b::c"));
+    show("qw9", quotewords("[,;]\\s*", "delimiters", "a, b;c ,d"));
+    show("qw10", quotewords(",", 0, "one,two", "three,\"fo,ur\""));
+    show("qw11", quotewords(",", 0, "one,two", "three,\"four"));
+    show("qw12", quotewords("=", 0, "key=\"val=ue\"=x"));
+    show("qw13", quotewords(",", 0, "a\\,b,c"));
+    show("qw14", quotewords(",", 1, "a\\,b,c"));
+    show("qw15", quotewords("\\s+", 0, " lead"));
+    show("qw16", quotewords("\\|", 0, "a|'b|c'|\"d\"e"));
+    show("qw17", quotewords(",", 0, ""));
+    show("qw18", quotewords("ab", 0, "1ab2AB3ab"));
+    show("qw19", quotewords("(?i:ab)", "delimiters", "1ab2AB3"));
+    show("qw20", quotewords(",", 0, "it's,fine"));
+    show("qw21", quotewords(",", 0, "\"a\"\"b\",c"));
+    show("qw22", quotewords(",", 0, "a,'b\\'c',d"));
+
+    show("pl1", parse_line(",", 0, "a,\"b c\",d"));
+    show("pl2", parse_line(",", 1, "a,\"b c\",d"));
+    show("pl3", parse_line("\\s+", "delimiters", "p  q\tr"));
+    show("pl4", parse_line(",", 0, "x,\"unterminated"));
+    show("pl5", parse_line(",", 0, ""));
+    show("pl6", parse_line(",", 0, "trailing,"));
+    show("pl7", parse_line(",", 0, "line\nbreak,\"in\nquotes\""));
+    show("pl8", parse_line(",", 0, "end newline\n"));
+    show("pl9", parse_line("\\s+", 0, "'a\\'b' \"c\\\"d\" 'e\\\\f'"));
+    $Text::ParseWords::PERL_SINGLE_QUOTE = 1;
+    show("pl10", parse_line("\\s+", 0, "'a\\'b' \"c\\\"d\" 'e\\\\f'"));
+    show("pl11", parse_line("\\s+", 1, "'a\\'b' \"c\\\"d\" 'e\\\\f'"));
+    $Text::ParseWords::PERL_SINGLE_QUOTE = undef;
+    show("pl12", parse_line(",", 0, "\x{E9}t\x{E9},\"na\x{EF}ve, x\""));
+    show("pl13", parse_line("\\s*,\\s*", 0, "0 , 00 ,\"0\""));
+
+    my array @n = nested_quotewords("\\s+", 0, "a b", "'c d' e", "");
+    say("nq1: " . scalar(@n));
+    my int $i = 0;
+    foreach my $r (@n) { show("nq1." . $i, @{$r}); $i++; }
+    my array @n2 = nested_quotewords(",", 1, "a,'b'", "c,\"d");
+    say("nq2: " . scalar(@n2));
+    my array @n3 = nested_quotewords(",", "delimiters", "1,2", "3");
+    say("nq3: " . scalar(@n3));
+    show("nq3.0", @{$n3[0]});
+    show("nq3.1", @{$n3[1]});
+
+    show("os1", old_shellwords("ls -l 'my file' \"a b\""));
+    show("os2", old_shellwords("  a\\ b c\\\\d \"e \\\" f\" 'g \\' h' "));
+    show("os3", old_shellwords("two ", "strings joined"));
+    show("os4", old_shellwords("x\"y z\"w 'p'q"));
+    show("os5", old_shellwords("trailing backslash \\"));
+    show("os6", old_shellwords(""));
+    show("os7", old_shellwords("'' \"\" end"));
+    show("os8", old_shellwords("a \"unmatched"));
+    show("os9", old_shellwords("b 'unmatched"));
+    return 0;
+}

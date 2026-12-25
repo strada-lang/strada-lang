@@ -1,0 +1,185 @@
+package Memoize;
+version "1.0.0";
+
+# Memoize - make a function faster by remembering its results, after
+# Perl's Memoize.
+#
+#   use Memoize qw(memoize unmemoize flush_cache);
+#
+#   func slow(int $n) int { ... }
+#   my scalar $fast = memoize(\&slow);
+#   say($fast->(30));                 # computed
+#   say($fast->(30));                 # from the cache
+#
+#   my scalar $fib;                   # a recursive function calls the closure
+#   $fib = memoize(func (int $n) { return $n < 2 ? $n : $fib->($n - 1) + $fib->($n - 2); });
+#
+#   my scalar $area = memoize(\&area, NORMALIZER => func (hash %a) {
+#       return join(",", map { $_ . "=" . $a{$_} } sort(keys(%a)));
+#   });
+#   flush_cache($fast);               # forget everything
+#   my scalar $orig = unmemoize($fast);   # the original function back
+#
+# memoize(FUNCTION, OPTIONS) returns a closure that calls FUNCTION the
+# first time it sees a list of arguments and afterwards returns the saved
+# result. Arguments are compared as strings: the default key is the
+# arguments joined with chr(28), as in Perl. Options:
+#   NORMALIZER  => FUNCTION   called with the arguments; its result (as a
+#                             string) is the cache key
+#   SCALAR_CACHE => ["HASH", \%h]   keep the results in %h (key => value);
+#                             the function is then called for ONE value
+#   LIST_CACHE   => ["HASH", \%h]   keep the results in %h (key => reference
+#                             to the list of results)
+#   SCALAR_CACHE / LIST_CACHE => "MEMORY" (the default) or "MERGE"
+# flush_cache(CLOSURE) empties the cache of a closure memoize returned
+# (dies "CODE(0x...) not memoized" for anything else). unmemoize(CLOSURE)
+# forgets the closure and returns the original function (dies "Could not
+# unmemoize function `CODE(0x...)', because it was not memoized to begin
+# with").
+#
+# Differences from Perl's module:
+# - Perl's memoize('name') REPLACES the named function, so every caller
+#   gets the cache without changing. A Strada function cannot be replaced
+#   at run time: memoize takes a code reference (\&name or a closure) and
+#   RETURNS the caching closure, and only calls through that closure are
+#   cached. Passing a name dies with a message that says so. A recursive
+#   function must call the closure (see the synopsis), or its inner calls
+#   are not cached. INSTALL is not an option.
+# - Perl keeps one cache for calls in scalar context and one for calls in
+#   list context. Here there is one: the function is called in list
+#   context and its list of results is saved; the closure returns that
+#   list. A result of exactly one value comes back as that value in every
+#   context; a result of several values, read as one value, is their count
+#   (Perl would have called the function in scalar context). With
+#   SCALAR_CACHE => ["HASH", ...] the function is called for one value.
+# - The cache options "FAULT" and "TIE" are not supported (they die). A
+#   hash given with "HASH" may be a tied one.
+# - A closure made by memoize stays in the module's table (and so alive)
+#   until unmemoize is called for it, as in Perl.
+# - Memoize::Expire and the other cache policy modules are not included.
+
+our array @memotable = ();     # [closure, cache hash reference, original function]
+
+private func memo_find(scalar $f) int {
+    if (ref($f) ne "CODE") { return -1; }
+    my int $n = scalar(@memotable);
+    for (my int $i = 0; $i < $n; $i++) {
+        if ($memotable[$i]->[0] == $f) { return $i; }
+    }
+    return -1;
+}
+
+private func memo_key(scalar $normalizer, scalar $args) str {
+    if (defined($normalizer)) {
+        my array @k = $normalizer->(@{$args});
+        if (scalar(@k) == 0 || !defined($k[0])) { return ""; }
+        return "" . $k[0];
+    }
+    my array @parts = ();
+    foreach my $a (@{$args}) {
+        push(@parts, defined($a) ? "" . $a : "");
+    }
+    return join(chr(28), @parts);
+}
+
+# Reads a SCALAR_CACHE / LIST_CACHE option: returns ["MEMORY"], ["MERGE"]
+# or ["HASH", hashref].
+private func memo_cache_opt(str $context, scalar $opt) scalar {
+    my str $kind = "MEMORY";
+    my scalar $arg;
+    if (defined($opt)) {
+        if (ref($opt) eq "ARRAY") {
+            $kind = "" . $opt->[0];
+            $arg = $opt->[1];
+        } elsif ("" . $opt ne "") {
+            $kind = "" . $opt;
+        }
+    }
+    if ($kind eq "MEMORY" || ($kind eq "MERGE" && ref($opt) ne "ARRAY")) { return [$kind]; }
+    if ($kind eq "HASH") {
+        if (ref($arg) eq "" || reftype($arg) ne "HASH") {
+            die("Memoize: " . $context . "_CACHE => [\"HASH\", \\%hash] needs a hash reference");
+        }
+        return [$kind, $arg];
+    }
+    if ($kind eq "FAULT" || $kind eq "TIE") {
+        die("Memoize: the `" . $kind . "' setting of " . $context . "_CACHE is not supported");
+    }
+    die("Unrecognized option to `" . $context . "_CACHE': `" . $kind . "' should be one of (MERGE TIE MEMORY FAULT HASH)");
+}
+
+func memoize(scalar $fn, hash %options) scalar {
+    if (!defined($fn) || (ref($fn) ne "CODE" && ref($fn) ne "")) {
+        die("Usage: memoize 'functionname'|coderef {OPTIONS}");
+    }
+    if (ref($fn) eq "") {
+        die("Memoize: cannot memoize the function `" . $fn . "' by name: a Strada function cannot be replaced. "
+            . "Pass a code reference (\\&" . $fn . ") and call the closure that memoize returns");
+    }
+    my scalar $normalizer = $options{"NORMALIZER"};
+    if (defined($normalizer) && ref($normalizer) ne "CODE") {
+        die("Memoize: NORMALIZER must be a code reference");
+    }
+    my scalar $sopt = memo_cache_opt("SCALAR", $options{"SCALAR_CACHE"});
+    my scalar $lopt = memo_cache_opt("LIST", $options{"LIST_CACHE"});
+
+    my scalar $cache = {};
+    my int $one_value = 0;
+    if ($lopt->[0] eq "HASH") {
+        $cache = $lopt->[1];
+    } elsif ($sopt->[0] eq "HASH") {
+        $cache = $sopt->[1];
+        $one_value = 1;
+    }
+    my scalar $orig = $fn;
+
+    my scalar $wrapper;
+    if ($one_value) {
+        $wrapper = func (...@args) {
+            my str $key = memo_key($normalizer, \@args);
+            if (exists($cache->{$key})) { return $cache->{$key}; }
+            my scalar $val = $orig->(@args);
+            $cache->{$key} = $val;
+            return $val;
+        };
+    } else {
+        $wrapper = func (...@args) {
+            my str $key = memo_key($normalizer, \@args);
+            my scalar $saved;
+            if (exists($cache->{$key})) {
+                $saved = $cache->{$key};
+            } else {
+                my array @got = $orig->(@args);
+                $saved = \@got;
+                $cache->{$key} = $saved;
+            }
+            my int $n = scalar(@{$saved});
+            if ($n == 1) { return $saved->[0]; }
+            if ($n == 0) { return; }
+            my array @copy = @{$saved};
+            return @copy;
+        };
+    }
+    push(@memotable, [$wrapper, $cache, $orig]);
+    return $wrapper;
+}
+
+func flush_cache(scalar $f) void {
+    my int $i = memo_find($f);
+    if ($i < 0) {
+        die((defined($f) ? "" . $f : "") . " not memoized");
+    }
+    my scalar $cache = $memotable[$i]->[1];
+    %{$cache} = ();
+}
+
+func unmemoize(scalar $f) scalar {
+    my int $i = memo_find($f);
+    if ($i < 0) {
+        die("Could not unmemoize function `" . (defined($f) ? "" . $f : "")
+            . "', because it was not memoized to begin with");
+    }
+    my scalar $orig = $memotable[$i]->[2];
+    splice(@memotable, $i, 1);
+    return $orig;
+}

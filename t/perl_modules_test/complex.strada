@@ -1,0 +1,130 @@
+use Math::Complex qw(cplx cplxe i Re Im arg abs rho theta sqrt cbrt root exp log ln log10 logn sin cos tan sec csc cosec cot cotan asin acos atan asec acsc acosec acot acotan atan2 sinh cosh tanh sech csch cosech coth cotanh asinh acosh atanh asech acsch acosech acoth acotanh pi pi2 pi4 pip2 pip4);
+
+func show(str $label, array @v) void {
+    my array @p = ();
+    foreach my $x (@v) { push(@p, defined($x) ? "" . $x : "undef"); }
+    say($label . ": " . join("  ", @p));
+}
+
+func oneline(scalar $e) str { my array @l = split("\n", "" . $e); return join(" | ", @l); }
+
+func errors_a(scalar $z, scalar $p) void {
+    try { show("cplx(1,2) / 0", $z / 0); } catch ($e) { say("cplx(1,2) / 0 dies: " . oneline($e)); }
+    try { show("1 / cplx(0,0)", 1 / cplx(0, 0)); } catch ($e) { say("1 / cplx(0,0) dies: " . oneline($e)); }
+    try { show("z / cplx(0,0)", $z / cplx(0, 0)); } catch ($e) { say("z / cplx(0,0) dies: " . oneline($e)); }
+    try { show("p / cplxe(0,0)", $p / cplxe(0, 0)); } catch ($e) { say("p / cplxe(0,0) dies: " . oneline($e)); }
+    try { show("log(0)", log(0)); } catch ($e) { say("log(0) dies: " . oneline($e)); }
+    try { show("log(cplx(0,0))", log(cplx(0, 0))); } catch ($e) { say("log(cplx(0,0)) dies: " . oneline($e)); }
+    try { show("atan(i)", atan(i())); } catch ($e) { say("atan(i) dies: " . oneline($e)); }
+    try { show("atan(-i)", atan(-i())); } catch ($e) { say("atan(-i) dies: " . oneline($e)); }
+    try { show("acot(0)", acot(0)); } catch ($e) { say("acot(0) dies: " . oneline($e)); }
+    try { show("acot(i)", acot(i())); } catch ($e) { say("acot(i) dies: " . oneline($e)); }
+    try { show("asec(0)", asec(0)); } catch ($e) { say("asec(0) dies: " . oneline($e)); }
+    try { show("acsc(cplx(0,0))", acsc(cplx(0, 0))); } catch ($e) { say("acsc(cplx(0,0)) dies: " . oneline($e)); }
+    try { show("atanh(1)", atanh(1)); } catch ($e) { say("atanh(1) dies: " . oneline($e)); }
+    try { show("atanh(-1)", atanh(-1)); } catch ($e) { say("atanh(-1) dies: " . oneline($e)); }
+    try { show("acoth(0)", acoth(0)); } catch ($e) { say("acoth(0) dies: " . oneline($e)); }
+}
+
+func errors_b(scalar $z, scalar $p) void {
+    try { show("acoth(1)", acoth(1)); } catch ($e) { say("acoth(1) dies: " . oneline($e)); }
+    try { show("acoth(-1)", acoth(-1)); } catch ($e) { say("acoth(-1) dies: " . oneline($e)); }
+    try { show("asech(0)", asech(0)); } catch ($e) { say("asech(0) dies: " . oneline($e)); }
+    try { show("acsch(0)", acsch(0)); } catch ($e) { say("acsch(0) dies: " . oneline($e)); }
+    try { show("csc(0)", csc(0)); } catch ($e) { say("csc(0) dies: " . oneline($e)); }
+    try { show("cot(cplx(0,0))", cot(cplx(0, 0))); } catch ($e) { say("cot(cplx(0,0)) dies: " . oneline($e)); }
+    try { show("csch(0)", csch(0)); } catch ($e) { say("csch(0) dies: " . oneline($e)); }
+    try { show("coth(0)", coth(0)); } catch ($e) { say("coth(0) dies: " . oneline($e)); }
+    try { show("root(z, 0)", root($z, 0)); } catch ($e) { say("root(z, 0) dies: " . oneline($e)); }
+    try { show("root(z, 2.5)", root($z, 2.5)); } catch ($e) { say("root(z, 2.5) dies: " . oneline($e)); }
+    try { show("atan2(i, 1)", atan2(i(), 1)); } catch ($e) { say("atan2(i, 1) dies: " . oneline($e)); }
+    try { show("make(1, x)", Math::Complex->make(1, "x")); } catch ($e) { say("make(1, x) dies: " . oneline($e)); }
+    try { show("make(y, 1)", Math::Complex->make("y", 1)); } catch ($e) { say("make(y, 1) dies: " . oneline($e)); }
+    try { show("emake(1, t)", Math::Complex->emake(1, "t")); } catch ($e) { say("emake(1, t) dies: " . oneline($e)); }
+    try { show("emake(r, 1)", Math::Complex->emake("r", 1)); } catch ($e) { say("emake(r, 1) dies: " . oneline($e)); }
+}
+
+func main() int {
+    errors_a(cplx(3, 4), cplxe(2, pi() / 3));
+    errors_b(cplx(3, 4), cplxe(2, pi() / 3));
+    my $z = cplx(3, 4);
+    my $w = cplx(1, -2);
+    my $p = cplxe(2, pi() / 3);
+    my $q = cplxe(3, -pi() / 4);
+    show("z w p q", $z, $w, $p, $q);
+    show("make", Math::Complex->make(5, 6), Math::Complex->make(7), Math::Complex->make(), Math::Complex->emake(2, 1), Math::Complex->new(1, 1), Math::Complex->emake());
+    show("strings", cplx("3+4i"), cplx("(1,-2)"), cplx("2.5"), cplx("-1.5e2-0.5i"), cplx("7i"), cplxe("[2,pi/4]"), cplxe("[3,-pi/2]"), cplxe("[1,3pi/4]"), cplxe("[2,0.5]"), cplxe("[4]"), cplx("[2,pi]"), cplxe("1+1i"));
+    show("zeros", cplx(0, 0), cplx(5, 0), cplx(0, 5), cplx(0, 1), cplx(0, -1), cplx(1, 1), cplx(-1, -1), cplx(2.5, -0.5), cplxe(0, 0), cplxe(1, 0), cplxe(1, pi()), cplxe(-2, 0.5), cplxe(-2, -0.5));
+    show("i", i(), i() * i(), i() ** 2, i() + 1, 1 - i(), 2 * i(), i() / 2, -i(), ~i());
+    show("add", $z + $w, $z + 1, 1 + $z, $z + 0.5, $p + $q, $z + $p);
+    show("sub", $z - $w, $z - 1, 1 - $z, $w - $z, $p - $q);
+    show("mul", $z * $w, $z * 2, 2 * $z, $p * $q, $z * $p, $p * $z, $p * 2, $z * i());
+    show("div", $z / $w, $z / 2, 2 / $z, $p / $q, $z / $p, 1 / $p, $p / 2, 1 / i());
+    show("pow", $z ** 2, $z ** 0.5, 2 ** $z, $z ** $w, $p ** 3, $z ** 0, $z ** 1, cplx(0, 0) ** 2, cplx(1, 0) ** $z, $z ** -1, i() ** i());
+    show("neg conj", -$z, ~$z, -$p, ~$p, -(-$z), ~~$z, $z * ~$z);
+    show("eq", $z == cplx(3, 4) ? 1 : 0, $z == $w ? 1 : 0, $z != $w ? 1 : 0, cplx(3, 0) == 3 ? 1 : 0, 3 == cplx(3, 0) ? 1 : 0, cplx(3, 1) == 3 ? 1 : 0, $z != cplx(3, 4) ? 1 : 0);
+    show("cmp", $z <=> $w, $w <=> $z, $z <=> $z, cplx(3, 1) <=> cplx(3, 2), $z <=> 5, 5 <=> $z, $z < 5 ? 1 : 0, $z > $w ? 1 : 0, cplx(2, 9) <= cplx(3, 0) ? 1 : 0);
+    show("parts", Re($z), Im($z), abs($z), arg($z), rho($w), theta($w), Re($p), Im($p), abs($p), arg($p), Re(7), Im(7), abs(-7.5), arg(7));
+    show("methods", $z->Re(), $z->Im(), $z->abs(), $z->arg(), "" . $z->display_format(), "" . $p->display_format());
+    my $m = cplx(1, 1);
+    $m->Re(5); show("set Re", $m);
+    $m->Im(-3); show("set Im", $m);
+    $m->abs(10); show("set abs", $m, abs($m));
+    $m->arg(pi() / 2); show("set arg", $m, Re($m), Im($m));
+    $m->arg(4); show("set arg wrap", arg($m));
+    my $acc = cplx(1, 0);
+    $acc += $z; show("+=", $acc);
+    $acc -= 1; show("-=", $acc);
+    $acc *= 2; show("*=", $acc);
+    $acc /= cplx(0, 1); show("/=", $acc);
+    $acc **= 2; show("**=", $acc, $z);
+    show("sqrt", sqrt(-9), sqrt(16), sqrt($z), sqrt(cplx(-4, 0)), sqrt(cplx(4, 0)), sqrt(i()), sqrt($p), sqrt(-2));
+    show("cbrt", cbrt(27), cbrt(-8), cbrt(0), cbrt($z), cbrt(cplx(0, 0)), cbrt($p));
+    show("root3 -8", root(cplx(-8, 0), 3));
+    show("root4 16", root(16, 4));
+    show("root2 z", root($z, 2));
+    show("root polar", root($p, 3));
+    show("root k", root($z, 3, 0), root($z, 3, 1), root($z, 3, 2), root(-1, 2, 0), root(-1, 2, 1));
+    show("exp", exp($z), exp(1), exp(cplx(0, pi())), exp(i() * pi() / 2), exp($w));
+    show("log", log($z), log(1), log(-1), log(i()), log($p), ln($z), log(cplx(-5, 0)), log(2.718281828));
+    show("log10 logn", log10($z), log10(1000), log10(-10), logn($z, 2), logn(8, 2), logn(-8, 2));
+    show("sin cos", sin($z), cos($z), sin(1), cos(1), sin($p), cos($w), sin(i()), cos(i()));
+    show("tan etc", tan($z), sec($z), csc($z), cot($z), tan(1), sec(1), csc(1), cot(1), tan($w), cosec($w), cotan($w));
+    show("asin", asin($z), asin(0.5), asin(2), asin(-2), asin(1), asin(cplx(0, 0)), asin($w), asin(cplx(0, 2)));
+    show("acos", acos($z), acos(0.5), acos(2), acos(-2), acos(1), acos(cplx(1, 0)), acos($w), acos(cplx(0, 2)));
+    show("atan", atan($z), atan(1), atan($w), atan(cplx(0, 0)), atan(cplx(0, 0.5)), atan(cplx(2, 0)));
+    show("asec acsc acot", asec($z), asec(2), asec(0.5), acsc($z), acsc(2), acsc(0.5), acot($z), acot(2), acot(-2), acot($w), acosec($w), acotan($w));
+    show("atan2", atan2(1, 1), atan2($z, $w), atan2($z, 1), atan2(1, $z), atan2(cplx(1, 0), cplx(2, 0)));
+    show("sinh cosh", sinh($z), cosh($z), sinh(1), cosh(1), sinh(0), cosh(0), sinh($w), cosh($w));
+    show("tanh etc", tanh($z), sech($z), csch($z), coth($z), tanh(1), sech(1), csch(1), coth(1), tanh(100), coth(-100), cosech($w), cotanh($w));
+    show("asinh", asinh($z), asinh(1), asinh(-1), asinh(0), asinh($w), asinh(cplx(0, 2)));
+    show("acosh", acosh($z), acosh(1), acosh(2), acosh(0.5), acosh(-0.5), acosh(-2), acosh($w), acosh(0));
+    show("atanh", atanh($z), atanh(0.5), atanh(2), atanh(-2), atanh($w), atanh(0));
+    show("asech acsch acoth", asech($z), asech(0.5), asech(2), acsch($z), acsch(2), acsch(-0.5), acoth($z), acoth(2), acoth(0.5), acoth(-3), acosech($w), acotanh($w));
+    show("identities", exp(log($z)), sqrt($z) * sqrt($z), sin($z) * sin($z) + cos($z) * cos($z), $z * (1 / $z), ($z + $w) * ($z - $w) - ($z * $z - $w * $w));
+    show("pi", pi(), pi2(), pi4(), pip2(), pip4());
+    show("polar pretty", cplxe(1, pi() / 2), cplxe(1, pi() / 3), cplxe(1, 2 * pi() / 3), cplxe(1, -pi() / 2), cplxe(1, pi() / 9), cplxe(1, 3 * pi() / 4), cplxe(1, -pi()), cplxe(2, 7), cplxe(2, -7), cplxe(1.5, 0.3), cplxe(1, pi() / 7));
+    my $d = cplx(1, 1);
+    show("style default", $d, "" . $d->display_format());
+    $d->display_format("polar"); show("style polar", $d, "" . $d->display_format());
+    $d->display_format("polar_pretty_print", 0); show("no pretty", $d);
+    $d->display_format("format", "%.3f"); show("format polar", $d);
+    $d->display_format("style", "cartesian"); show("format cartesian", $d);
+    $d->display_format("format", "%.2e", "style", "cartesian"); show("format e", $d, cplx(0, 1), -$d);
+    my $e = cplxe(2, pi() / 6);
+    $e->display_format("cartesian"); show("polar as cartesian", $e);
+    $e->display_format("format", "%.4f"); show("polar as cartesian fmt", $e);
+    my $f = cplxe(2, pi() / 6);
+    $f->display_format("format", "%.4f"); show("polar fmt pretty", $f, cplxe(3, 1));
+    my $g = cplx(2, 0);
+    $g->display_format("format", "%.1f"); show("fmt real", $g, cplx(0, 0));
+    show("class style before", "" . Math::Complex->display_format());
+    Math::Complex->display_format("polar");
+    show("class style", "" . Math::Complex->display_format(), $z, cplx(1, 1), $z + 1);
+    Math::Complex->display_format("cartesian");
+    show("class style back", "" . Math::Complex->display_format(), cplx(1, 1));
+    Math::Complex->display_format("format", "%.3g");
+    show("class format", cplx(1.23456, 2.34567), $z, cplxe(1.23456, 0.5));
+    show("big small", cplx(1e20, 1e-20), cplx(1.5e300, -2.5e-300), cplx(123456789.123456789, 0.000001), cplx(1/3, 2/3));
+    return 0;
+}

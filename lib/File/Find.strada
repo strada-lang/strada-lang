@@ -1,0 +1,626 @@
+package File::Find;
+version "1.0.0";
+
+# File::Find - traverse a directory tree, compatible with Perl's
+# File::Find (1.43).
+#
+#   use File::Find qw(find finddepth);
+#
+#   find(func () {
+#       if ($_ eq ".git") { $File::Find::prune = 1; return; }
+#       say($File::Find::name) if $_ =~ /\.strada$/;
+#   }, "lib", "t");
+#
+#   find({ wanted     => \&wanted,
+#          preprocess => func (...@names) { return sort(@names); },
+#          no_chdir   => 1 }, $dir);
+#
+#   finddepth(func () { ... }, $dir);       # contents before the directory
+#
+# find(WANTED, DIRS...) calls WANTED for every file and directory below
+# each of DIRS (and for each of DIRS itself). WANTED is a code reference
+# (\&name or an anonymous function) or a hash reference of options whose
+# `wanted` entry is one. It is called without arguments, with
+#
+#   $File::Find::dir    the directory being read
+#   $File::Find::name   the entry's path, "$File::Find::dir/$_"
+#   $_                  the entry's name inside that directory (with
+#                       no_chdir: the same as $File::Find::name)
+#
+# AS IN PERL, find() CHANGES THE WORKING DIRECTORY: while WANTED runs the
+# working directory is $File::Find::dir, so "-f $_" and core::stat($_)
+# work on the bare name, and relative paths kept from before the call do
+# not. The original directory is restored when each of DIRS is finished.
+# Pass `no_chdir => 1` to stay put.
+#
+# For a directory given in DIRS, WANTED is first called with $_ ".",
+# $File::Find::dir and $File::Find::name both that directory. A directory
+# is reported before its contents; set $File::Find::prune = 1 in WANTED to
+# skip what is in it. Inside one directory the entries that are not
+# directories are reported first, then each subdirectory is entered, in
+# the order of the listing. That order is the file system's: it is not
+# sorted. Use `preprocess` to sort.
+#
+# Options:
+#   wanted       the function (required)
+#   bydepth      report a directory after its contents (what finddepth
+#                sets); $File::Find::prune then has no effect
+#   preprocess   called with the names in a directory ("." and ".."
+#                included, as in Perl), returns the names to visit: sort
+#                or filter them here. $File::Find::dir is the directory.
+#   postprocess  called without arguments when a directory is finished;
+#                $File::Find::dir and $File::Find::name are that directory
+#   no_chdir     do not change directory; $_ is $File::Find::name
+#   follow       follow symbolic links; $File::Find::fullname is the
+#                resolved absolute path of each entry. Every file reached
+#                is remembered by device and inode.
+#   follow_fast  as follow, without remembering files that are not links
+#   follow_skip  what to do with something reached twice under follow:
+#                1 (default) skip a file silently, throw for a directory
+#                or a link; 0 throw for anything; 2 skip silently
+#   dangling_symlinks  under follow: a true value warns "NAME is a
+#                dangling symbolic link", a code reference is called with
+#                the name and the directory prefix
+#
+# Messages are Perl's. Warnings (to standard error): "Can't stat TOP:
+# No such file or directory", "Can't opendir(DIR): Permission denied",
+# "Can't cd to DIR: ...", "Invalid option(s): ...". Thrown: "no &wanted
+# subroutine given", "invalid top directory", "NAME is encountered a
+# second time", "NAME encountered a second time", "NAME is a recursive
+# symbolic link".
+#
+# Differences from Perl's File::Find:
+# - Nothing is exported by default (Perl exports find and finddepth):
+#   `use File::Find qw(find finddepth);` or File::Find::find(...).
+# - WANTED cannot use Perl's `_` filehandle (the result of the last
+#   lstat): call core::lstat($_) or the file tests on $_.
+# - `preprocess` and `postprocess` are not called under follow /
+#   follow_fast (the same in Perl, which ignores them there).
+# - The taint options (untaint, untaint_pattern, untaint_skip) are
+#   accepted and ignored: Strada has no taint mode.
+# - $File::Find::dont_use_nlink does not exist: every entry is examined
+#   with lstat, which is Perl's behaviour on Linux too (its default is 1).
+# - A hash of options is not changed (Perl's finddepth sets bydepth in
+#   the caller's hash, and find sets follow_skip).
+# - `preprocess` receives a copy of the names as its arguments and its
+#   result is used; a function written for Perl works unchanged.
+
+our scalar $dir = undef;
+our scalar $name = undef;
+our scalar $fullname = undef;
+our scalar $prune = 0;
+our str $current_dir = ".";
+
+# the settings of the running find (saved and restored by find_opt)
+our scalar $wanted_callback = undef;
+our scalar $bydepth = 0;
+our scalar $no_chdir = 0;
+our scalar $follow = 0;
+our scalar $follow_skip = 0;
+our scalar $full_check = 0;
+our scalar $pre_process = undef;
+our scalar $post_process = undef;
+our scalar $dangling_symlinks = undef;
+our scalar $seen = undef;       # hash reference: "dev,ino" => count
+our scalar $last_st = undef;    # what Perl keeps in the `_` handle
+
+private func st_is_dir(scalar $st) int {
+    return (defined($st) && ($st->{"mode"} & 0170000) == 040000) ? 1 : 0;
+}
+
+private func st_is_link(scalar $st) int {
+    return (defined($st) && ($st->{"mode"} & 0170000) == 0120000) ? 1 : 0;
+}
+
+private func is_root(str $p) int {
+    return $p eq "/" ? 1 : 0;
+}
+
+private func contract_name(str $cdir_in, str $fn_in) str {
+    my str $cdir = $cdir_in;
+    my str $fn = $fn_in;
+    if ($fn eq $current_dir) {
+        return substr($cdir, 0, rindex($cdir, "/"));
+    }
+    $cdir = substr($cdir, 0, rindex($cdir, "/") + 1);
+    $fn =~ s/^\.\///;
+    my str $abs_name = $cdir . $fn;
+    if (substr($fn, 0, 3) eq "../") {
+        while ($abs_name =~ s/\/[^\/]*\/\.\.\/+/\//) {
+        }
+    }
+    return $abs_name;
+}
+
+private func path_combine(str $base, str $nm) scalar {
+    my str $abs_name = "";
+    if (substr($nm, 0, 1) eq "/") {
+        $abs_name = $nm;
+    } else {
+        $abs_name = contract_name($base, $nm);
+    }
+    my int $newlen = length($abs_name);
+    if ($newlen <= length($base)) {
+        if (($newlen == length($base) || substr($base, $newlen, 1) eq "/")
+            && $abs_name eq substr($base, 0, $newlen)) {
+            return undef;
+        }
+    }
+    return $abs_name;
+}
+
+# The path a name stands for once its symbolic links are resolved; undef
+# for a dangling link or something already visited. Leaves the lstat
+# result of the last path looked at in $last_st.
+private func follow_symlink(str $abs_in) scalar {
+    my str $abs_name = $abs_in;
+    my scalar $st = core::lstat($abs_name);
+    $last_st = $st;
+    while (st_is_link($st)) {
+        my str $key = $st->{"dev"} . "," . $st->{"ino"};
+        my int $n = $seen->{$key} // 0;
+        $seen->{$key} = $n + 1;
+        if ($n > 0) {
+            if ($follow_skip < 2) {
+                die($abs_name . " is encountered a second time");
+            }
+            return undef;
+        }
+        my str $link = core::readlink($abs_name);
+        my scalar $new_name = path_combine($abs_name, $link);
+        if (!defined($new_name)) {
+            if ($follow_skip < 2) {
+                die($abs_name . " is a recursive symbolic link");
+            }
+            return undef;
+        }
+        $abs_name = $new_name;
+        $st = core::lstat($abs_name);
+        $last_st = $st;
+        if (!defined($st)) {
+            return undef;       # dangling symbolic link
+        }
+    }
+    if ($full_check && defined($st)) {
+        my str $key = $st->{"dev"} . "," . $st->{"ino"};
+        my int $n = $seen->{$key} // 0;
+        $seen->{$key} = $n + 1;
+        if ($n > 0) {
+            if ($follow_skip < 1 || (st_is_dir($st) && $follow_skip < 2)) {
+                die($abs_name . " encountered a second time");
+            }
+            return undef;
+        }
+    }
+    return $abs_name;
+}
+
+private func errtext() str {
+    return core::strerror(core::errno());
+}
+
+# a warning, as Perl's warn with a message that ends in a newline
+private func complain(str $msg) void {
+    print(STDERR, $msg);
+}
+
+private func call_wanted() void {
+    $wanted_callback->();
+}
+
+private func find_dir(str $p_dir_in) void {
+    my str $p_dir = $p_dir_in;
+    my int $cd_lvl = 0;
+    my int $level = 0;
+    my array @stack = ();
+    my str $dir_name = $p_dir;
+    my str $dir_pref = is_root($p_dir) ? $p_dir : $p_dir . "/";
+    my str $dir_rel = $current_dir;
+    my int $nlink = 1;
+
+    local $dir = undef;
+    local $name = undef;
+    local $prune = 0;
+    if (!$no_chdir && $p_dir ne $current_dir) {
+        if (core::chdir($p_dir) != 0) {
+            complain("Can't cd to " . $p_dir . ": " . errtext() . "\n");
+            return;
+        }
+    }
+    if ($bydepth) {
+        push(@stack, [$cd_lvl, $p_dir, $dir_rel, -1]);
+    }
+    my int $running = 1;
+    while ($running) {
+        my int $descend = 1;
+        if (!$bydepth) {
+            $dir = $p_dir;
+            $name = $dir_name;
+            $_ = $no_chdir ? $dir_name : $dir_rel;
+            $prune = 0;
+            call_wanted();
+            if ($prune) {
+                $descend = 0;
+            }
+        }
+        if ($descend && !$no_chdir && $dir_rel ne $current_dir) {
+            if (core::chdir($dir_rel) != 0) {
+                complain("Can't cd to (" . ($p_dir ne "/" ? $p_dir : "") . "/) " . $dir_rel . ": " . errtext() . "\n");
+                $descend = 0;
+            } else {
+                $cd_lvl++;
+            }
+        }
+        if ($descend) {
+            $dir = $dir_name;
+            my scalar $dh = core::opendir($no_chdir ? $dir_name : $current_dir);
+            if (!defined($dh)) {
+                complain("Can't opendir(" . $dir_name . "): " . errtext() . "\n");
+            } else {
+                my array @filenames = ();
+                while (defined(my $ent = core::readdir_next($dh))) {
+                    push(@filenames, $ent);
+                }
+                core::closedir($dh);
+                if (defined($pre_process)) {
+                    # Perl hands the hook "." and ".." as well
+                    my array @with_dots = (".", "..");
+                    foreach my $fn0 (@filenames) {
+                        if ($fn0 ne "." && $fn0 ne "..") { push(@with_dots, $fn0); }
+                    }
+                    my array @kept = $pre_process->(@with_dots);
+                    @filenames = @kept;
+                }
+                if (defined($post_process)) {
+                    push(@stack, [$cd_lvl, $dir_name, "", -2]);
+                }
+                my array @subdirs = ();
+                foreach my $fn_item (@filenames) {
+                    my str $fn = "" . $fn_item;
+                    if ($fn eq "." || $fn eq "..") {
+                        next;
+                    }
+                    my scalar $st = core::lstat($no_chdir ? $dir_pref . $fn : $fn);
+                    if (st_is_dir($st)) {
+                        push(@subdirs, $fn);
+                    } else {
+                        $name = $dir_pref . $fn;
+                        $_ = $no_chdir ? $name : $fn;
+                        call_wanted();
+                    }
+                }
+                # the first subdirectory goes on top of the stack
+                my int $si = scalar(@subdirs) - 1;
+                while ($si >= 0) {
+                    push(@stack, [$cd_lvl, $dir_name, $subdirs[$si], 1]);
+                    $si--;
+                }
+            }
+        }
+        # the part Perl has in a continue block: take the next entry
+        $running = 0;
+        while (scalar(@stack) > 0) {
+            my scalar $se = pop(@stack);
+            $level = $se->[0];
+            $p_dir = $se->[1];
+            $dir_rel = $se->[2];
+            $nlink = $se->[3];
+            if ($cd_lvl > $level && !$no_chdir) {
+                my array @ups = ();
+                my int $k = $cd_lvl - $level;
+                while ($k > 0) { push(@ups, ".."); $k--; }
+                my str $tmp = join("/", @ups);
+                if (core::chdir($tmp) != 0) {
+                    die("Can't cd to " . $tmp . " from " . $dir_name . ": " . errtext());
+                }
+                $cd_lvl = $level;
+            }
+            $dir_name = is_root($p_dir) ? $p_dir . $dir_rel : $p_dir . "/" . $dir_rel;
+            $dir_pref = $dir_name . "/";
+            if ($nlink == -2) {
+                $name = $p_dir;
+                $dir = $p_dir;
+                $_ = $current_dir;
+                $post_process->();
+            } elsif ($nlink < 0) {
+                # finddepth: report the directory now
+                my str $nm = $dir_name;
+                if (length($nm) >= 2 && substr($nm, -2) eq "/.") {
+                    $nm = substr($nm, 0, length($nm) - (length($nm) == 2 ? 1 : 2));
+                }
+                $name = $nm;
+                $dir = $p_dir;
+                my str $topic = $no_chdir ? $dir_name : $dir_rel;
+                if (length($topic) >= 2 && substr($topic, -2) eq "/.") {
+                    $topic = substr($topic, 0, length($topic) - (length($topic) == 2 ? 1 : 2));
+                }
+                $_ = $topic;
+                call_wanted();
+            } else {
+                if ($bydepth) {
+                    push(@stack, [$cd_lvl, $p_dir, $dir_rel, -1]);
+                }
+                $running = 1;
+                last;
+            }
+        }
+    }
+}
+
+private func find_dir_symlnk(str $dir_loc_in, str $p_dir_in) void {
+    my str $dir_loc = $dir_loc_in;      # the absolute directory
+    my str $p_dir = $p_dir_in;
+    my array @stack = ();
+    my str $updir_loc = $dir_loc;
+    my str $dir_name = $p_dir;
+    my str $dir_rel = $current_dir;
+    my str $dir_pref = is_root($p_dir) ? $p_dir : $p_dir . "/";
+    my str $loc_pref = is_root($dir_loc) ? $dir_loc : $dir_loc . "/";
+
+    local $dir = undef;
+    local $name = undef;
+    local $prune = 0;
+    local $fullname = undef;
+    if (!$no_chdir && $p_dir ne $current_dir) {
+        if (core::chdir($updir_loc) != 0) {
+            complain("Can't cd to " . $updir_loc . ": " . errtext() . "\n");
+            return;
+        }
+    }
+    if ($bydepth) {
+        push(@stack, [$dir_loc, $updir_loc, $p_dir, $dir_rel, -1]);
+    }
+    my int $running = 1;
+    while ($running) {
+        my int $descend = 1;
+        if (!$bydepth) {
+            if (!$no_chdir && core::chdir($updir_loc) != 0) {
+                complain("Can't cd to " . $updir_loc . ": " . errtext() . "\n");
+                $descend = 0;
+            } else {
+                $dir = $p_dir;
+                $name = $dir_name;
+                $_ = $no_chdir ? $dir_name : $dir_rel;
+                $fullname = $dir_loc;
+                $prune = 0;
+                call_wanted();
+                if ($prune) {
+                    $descend = 0;
+                }
+            }
+        }
+        if ($descend && !$no_chdir && $dir_rel ne $current_dir) {
+            $updir_loc = $dir_loc;
+            if (core::chdir($updir_loc) != 0) {
+                complain("Can't cd to " . $updir_loc . ": " . errtext() . "\n");
+                $descend = 0;
+            }
+        }
+        if ($descend) {
+            $dir = $dir_name;
+            my scalar $dh = core::opendir($no_chdir ? $dir_loc : $current_dir);
+            if (!defined($dh)) {
+                complain("Can't opendir(" . $dir_loc . "): " . errtext() . "\n");
+            } else {
+                my array @filenames = ();
+                while (defined(my $ent = core::readdir_next($dh))) {
+                    push(@filenames, $ent);
+                }
+                core::closedir($dh);
+                foreach my $fn_item (@filenames) {
+                    my str $fn = "" . $fn_item;
+                    if ($fn eq "." || $fn eq "..") {
+                        next;
+                    }
+                    my scalar $new_loc = follow_symlink($loc_pref . $fn);
+                    if (!defined($new_loc)) {
+                        if (!defined($last_st) && $dangling_symlinks) {
+                            $fullname = undef;
+                            if (ref($dangling_symlinks) eq "CODE") {
+                                $dangling_symlinks->($fn, $dir_pref);
+                            } else {
+                                complain($dir_pref . $fn . " is a dangling symbolic link\n");
+                            }
+                        } else {
+                            $fullname = $loc_pref . $fn;
+                        }
+                        $name = $dir_pref . $fn;
+                        $_ = $no_chdir ? $name : $fn;
+                        call_wanted();
+                        next;
+                    }
+                    if (st_is_dir($last_st)) {
+                        push(@stack, [$new_loc, $updir_loc, $dir_name, $fn, 1]);
+                    } else {
+                        $fullname = $new_loc;
+                        $name = $dir_pref . $fn;
+                        $_ = $no_chdir ? $name : $fn;
+                        call_wanted();
+                    }
+                }
+            }
+        }
+        $running = 0;
+        while (scalar(@stack) > 0) {
+            my scalar $se = pop(@stack);
+            $dir_loc = $se->[0];
+            $updir_loc = $se->[1];
+            $p_dir = $se->[2];
+            $dir_rel = $se->[3];
+            my int $byd_flag = $se->[4];
+            $dir_name = is_root($p_dir) ? $p_dir . $dir_rel : $p_dir . "/" . $dir_rel;
+            $dir_pref = $dir_name . "/";
+            $loc_pref = $dir_loc . "/";
+            if ($byd_flag < 0) {
+                if (!$no_chdir && $dir_rel ne $current_dir) {
+                    if (core::chdir($updir_loc) != 0) {
+                        complain("Can't cd to " . $updir_loc . ": " . errtext() . "\n");
+                        next;
+                    }
+                }
+                $fullname = $dir_loc;
+                my str $nm = $dir_name;
+                if (length($nm) >= 2 && substr($nm, -2) eq "/.") {
+                    $nm = substr($nm, 0, length($nm) - (length($nm) == 2 ? 1 : 2));
+                }
+                $name = $nm;
+                $dir = $p_dir;
+                my str $topic = $no_chdir ? $dir_name : $dir_rel;
+                if (length($topic) >= 2 && substr($topic, -2) eq "/.") {
+                    $topic = substr($topic, 0, length($topic) - (length($topic) == 2 ? 1 : 2));
+                }
+                $_ = $topic;
+                call_wanted();
+            } else {
+                if ($bydepth) {
+                    push(@stack, [$dir_loc, $updir_loc, $p_dir, $dir_rel, -1]);
+                }
+                $running = 1;
+                last;
+            }
+        }
+    }
+}
+
+# File::Basename::fileparse without suffixes: (name, directory with its "/")
+private func split_path(str $path) array {
+    my int $slash = rindex($path, "/");
+    if ($slash < 0) {
+        return ($path, "./");
+    }
+    return (substr($path, $slash + 1), substr($path, 0, $slash + 1));
+}
+
+private func find_opt(scalar $opts, scalar $tops) void {
+    if (scalar(@{$tops}) == 0) {
+        return;
+    }
+    if (!defined($tops->[0])) {
+        die("invalid top directory");
+    }
+    local $seen = {};
+    local $last_st = undef;
+    local $wanted_callback = $opts->{"wanted"};
+    local $bydepth = $opts->{"bydepth"} ? 1 : 0;
+    local $pre_process = $opts->{"preprocess"};
+    local $post_process = $opts->{"postprocess"};
+    local $no_chdir = $opts->{"no_chdir"} ? 1 : 0;
+    local $full_check = $opts->{"follow"} ? 1 : 0;
+    local $follow = ($opts->{"follow"} || $opts->{"follow_fast"}) ? 1 : 0;
+    local $follow_skip = $opts->{"follow_skip"} // 0;
+    local $dangling_symlinks = $opts->{"dangling_symlinks"};
+    local $dir = undef;
+    local $name = undef;
+    local $fullname = undef;
+    local $prune = 0;
+    local $_ = undef;
+
+    my str $cwd = core::getcwd();
+    foreach my $top (@{$tops}) {
+        my str $top_item = "" . $top;
+        my scalar $top_st = $follow ? core::stat($top_item) : core::lstat($top_item);
+        my str $stat_err = defined($top_st) ? "" : errtext();
+        if (!is_root($top_item)) {
+            $top_item =~ s/\/$//;
+        }
+        my int $is_dir = 0;
+        my str $abs_dir = "";
+        my int $skip = 0;
+        if ($follow) {
+            if (substr($top_item, 0, 1) eq "/") {
+                $abs_dir = $top_item;
+            } elsif ($top_item eq $current_dir) {
+                $abs_dir = $cwd;
+            } else {
+                $abs_dir = contract_name($cwd . "/", $top_item);
+            }
+            my scalar $resolved = follow_symlink($abs_dir);
+            if (!defined($resolved)) {
+                if ($dangling_symlinks) {
+                    if (ref($dangling_symlinks) eq "CODE") {
+                        $dangling_symlinks->($top_item, $cwd);
+                    } else {
+                        complain($top_item . " is a dangling symbolic link\n");
+                    }
+                }
+                $skip = 1;
+            } else {
+                $abs_dir = $resolved;
+                if (st_is_dir($last_st)) {
+                    find_dir_symlnk($abs_dir, $top_item);
+                    $is_dir = 1;
+                }
+            }
+        } else {
+            if (!defined($top_st)) {
+                complain("Can't stat " . $top_item . ": " . $stat_err . "\n");
+                $skip = 1;
+            } elsif (st_is_dir($top_st)) {
+                find_dir($top_item);
+                $is_dir = 1;
+            } else {
+                $abs_dir = $top_item;
+            }
+        }
+        if ($skip) {
+            next;
+        }
+        if (!$is_dir) {
+            my ($base, $where) = split_path($abs_dir);
+            $dir = $where;
+            $abs_dir = $where;
+            if (!$no_chdir && core::chdir($abs_dir) != 0) {
+                complain("Couldn't chdir " . $abs_dir . ": " . errtext() . "\n");
+                next;
+            }
+            $name = $abs_dir . $base;
+            $_ = $no_chdir ? $name : $base;
+            call_wanted();
+        }
+        if (!$no_chdir) {
+            if (core::chdir($cwd) != 0) {
+                die("Can't cd to " . $cwd . ": " . errtext() . "\n");
+            }
+        }
+    }
+}
+
+private func wrap_wanted(scalar $wanted) scalar {
+    if (ref($wanted) eq "HASH") {
+        my hash %valid = map { $_ => 1 } ("wanted", "bydepth", "preprocess", "postprocess",
+            "follow", "follow_fast", "follow_skip", "dangling_symlinks", "no_chdir",
+            "untaint", "untaint_pattern", "untaint_skip");
+        my array @invalid = ();
+        foreach my str $k (keys(%{$wanted})) {
+            if (!exists($valid{$k})) {
+                push(@invalid, $k);
+            }
+        }
+        if (scalar(@invalid) > 0) {
+            complain("Invalid option(s): " . join(" ", sort(@invalid)) . "\n");
+        }
+        if (!exists($wanted->{"wanted"}) || ref($wanted->{"wanted"}) ne "CODE") {
+            die("no &wanted subroutine given");
+        }
+        my hash %copy = %{$wanted};
+        if (($copy{"follow"} || $copy{"follow_fast"}) && !defined($copy{"follow_skip"})) {
+            $copy{"follow_skip"} = 1;
+        }
+        return \%copy;
+    }
+    if (ref($wanted) eq "CODE") {
+        return { "wanted" => $wanted };
+    }
+    die("no &wanted subroutine given");
+}
+
+func find(scalar $wanted, scalar ...@tops) void {
+    my scalar $opts = wrap_wanted($wanted);
+    find_opt($opts, \@tops);
+}
+
+func finddepth(scalar $wanted, scalar ...@tops) void {
+    my scalar $opts = wrap_wanted($wanted);
+    $opts->{"bydepth"} = 1;
+    find_opt($opts, \@tops);
+}

@@ -1,0 +1,116 @@
+package Text::Tabs;
+version "1.0.0";
+
+# Text::Tabs - expand tabs to spaces and back, like the unix commands
+# expand(1) and unexpand(1); a port of Perl's Text::Tabs 2021.0814.
+#
+#   use Text::Tabs qw(expand unexpand);
+#
+#   $Text::Tabs::tabstop = 4;                       # default 8
+#   my array @spaced = expand(@lines_with_tabs);
+#   my array @tabbed = unexpand(@lines_without_tabs);
+#   my str $one = expand("a\tb");                   # scalar context: the first
+#
+# expand(LIST) replaces each tab by the spaces that reach the next tab
+# stop. unexpand(LIST) expands first and then writes a tab wherever one can
+# stand for two or more spaces in front of a tab stop (unexpand -a). Each
+# argument may hold several lines; columns restart after a newline. A
+# character and its combining marks count as one column. Both return the
+# list of converted strings where a list is wanted and the first string
+# where one value is wanted. An undef argument is "" for expand and stays
+# undef for unexpand.
+#
+# Different from Perl:
+# - Nothing is exported by default (name expand / unexpand in the use
+#   line), and $tabstop is not exported: write $Text::Tabs::tabstop, or
+#   call Text::Tabs::set_tabstop(N).
+# - The arguments are never modified (in Perl, unexpand of an array
+#   element leaves the caller's element alone as well).
+#
+# Note for compiled programs: `my ($a, $b) = expand($x, $y);` calls expand
+# as if one value were wanted (a compiler defect at the time of writing: a
+# list assignment does not give list context to the call), so $b stays
+# undef there. `my array @r = expand($x, $y);` gets both.
+
+our int $tabstop = 8;
+
+func set_tabstop(int $n) void { $tabstop = $n; }
+
+private func expand_one(scalar $text) str {
+    if (!defined($text)) {
+        return "";
+    }
+    my str $s = "";
+    my array @lines = split(/^/m, "" . $text, -1);
+    foreach my $line (@lines) {
+        my int $have = 0;
+        my int $offs = 0;
+        my array @parts = split(/\t/, $line, -1);
+        foreach my $part (@parts) {
+            if ($have) {
+                my int $pad = $tabstop - $offs % $tabstop;
+                $s .= " " x $pad;
+            }
+            $s .= $part;
+            my str $bare = $part;
+            $bare =~ s/\pM//g;
+            $offs = length($bare);
+            $have = 1;
+        }
+    }
+    return $s;
+}
+
+private func unexpand_one(str $text) str {
+    my array @lines = split("\n", $text, -1);
+    my array @out = ();
+    my str $ts_as_space = " " x $tabstop;
+    my str $chunk = "((?:\\PM\\pM*){" . $tabstop . "})";
+    foreach my $l (@lines) {
+        my str $line = expand_one($l);
+        my array @e = split($chunk, $line, -1);
+        my scalar $lastbit = pop(@e);
+        if (!defined($lastbit)) {
+            $lastbit = "";
+        }
+        if ($lastbit eq $ts_as_space) {
+            $lastbit = "\t";
+        }
+        my str $res = "";
+        foreach my $piece (@e) {
+            my str $p = $piece;
+            $p =~ s/  +$/\t/;
+            $res .= $p;
+        }
+        push(@out, $res . $lastbit);
+    }
+    return join("\n", @out);
+}
+
+func expand(scalar ...@texts) dynamic {
+    my int $want = core::wantarray();
+    my array @l = ();
+    foreach my $t (@texts) {
+        push(@l, expand_one($t));
+    }
+    if ($want) {
+        return @l;
+    }
+    return $l[0];
+}
+
+func unexpand(scalar ...@texts) dynamic {
+    my int $want = core::wantarray();
+    my array @l = ();
+    foreach my $t (@texts) {
+        if (defined($t)) {
+            push(@l, unexpand_one("" . $t));
+        } else {
+            push(@l, undef);
+        }
+    }
+    if ($want) {
+        return @l;
+    }
+    return $l[0];
+}

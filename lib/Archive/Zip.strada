@@ -1,0 +1,987 @@
+package Archive::Zip;
+version "1.0.0";
+
+# Archive::Zip - read, change and write zip archives, in the style of
+# Perl's Archive::Zip (CPAN).
+#
+#   use Archive::Zip;
+#
+#   my $zip = Archive::Zip->new();
+#   $zip->addDirectory("docs/");
+#   my $m = $zip->addString("This is the text", "docs/readme.txt");
+#   $m->desiredCompressionMethod(Archive::Zip::COMPRESSION_DEFLATED());
+#   $zip->addFile("/etc/hostname", "etc/hostname");
+#   if ($zip->writeToFileNamed("out.zip") != Archive::Zip::AZ_OK()) { die("write error"); }
+#
+#   my $in = Archive::Zip->new("out.zip");          # undef when it cannot be read
+#   foreach my $name ($in->memberNames()) { say($name); }
+#   say($in->contents("docs/readme.txt"));
+#   $in->extractMember("docs/readme.txt", "/tmp/readme.txt");
+#   $in->extractTree("docs/", "/tmp/unpacked/");
+#   $in->removeMember("etc/hostname");
+#
+# Archive::Zip
+#   new([FILE])                    an empty archive, or FILE's
+#   read(FILE)                     add FILE's members; a status
+#   writeToFileNamed(FILE)         a status
+#   addFile(FILE [, NAME [, LEVEL]])      the new member (undef if unreadable)
+#   addString(DATA, NAME [, LEVEL])       the new member
+#   addDirectory(NAME [, NAME_IN_ZIP])    the new member
+#   addTree(ROOT, DEST)            every file and directory under ROOT
+#   addMember(MEMBER)
+#   members() memberNames() numberOfMembers()
+#   memberNamed(NAME)              the member or undef
+#   membersMatching(REGEX)
+#   contents(MEMBER_OR_NAME [, NEW_DATA])
+#   extractMember(MEMBER_OR_NAME [, TO])           a status
+#   extractMemberWithoutPaths(MEMBER_OR_NAME [, TO])
+#   extractTree([ROOT [, DEST]])   members whose name starts with ROOT,
+#                                  that part of the name replaced by DEST
+#   removeMember(MEMBER_OR_NAME)   the removed member or undef
+#   zipfileComment([TEXT])
+#
+# A member (Archive::Zip::Member)
+#   fileName([NEW]) contents([NEW]) isDirectory() isSymbolicLink()
+#   isEncrypted() uncompressedSize() compressedSize() crc32()
+#   crc32String() compressionMethod() desiredCompressionMethod([NEW])
+#   desiredCompressionLevel([NEW]) lastModTime()
+#   setLastModFileDateTimeFromUnix(TIME) lastModFileDateTime()
+#   unixFileAttributes([NEW]) fileComment([NEW]) externalFileName()
+#   extractToFileNamed(FILE)
+#
+# Status values and constants are functions: Archive::Zip::AZ_OK() (0),
+# AZ_STREAM_END() (1), AZ_ERROR() (2), AZ_FORMAT_ERROR() (3),
+# AZ_IO_ERROR() (4), COMPRESSION_STORED() (0), COMPRESSION_DEFLATED() (8).
+#
+# Errors are reported through the error handler, a function that gets
+# the message: Archive::Zip::setErrorHandler($fn) (undef restores the
+# default, which prints "MESSAGE\n" on STDERR). Messages are Perl's:
+# "error: member not found", "IO error: opening FILE for read : No such
+# file or directory", "format error: can't find EOCD signature".
+#
+# Format: stored and deflated members, a central directory, Unix
+# permissions, names in UTF-8 (general purpose bit 11 is set for a name
+# with characters outside ASCII). The CRC-32 and the size of a member
+# are checked when its data is read. Archives made by Info-ZIP's zip are
+# read, and unzip reads what is written here.
+#
+# Differences from Perl's Archive::Zip (compared with version 1.68):
+# - The whole archive is held in memory. No zip64 (an archive that needs
+#   it is a format error), no encryption (an encrypted member is listed;
+#   reading its data is an error), no multi-disk archives, no other
+#   compression methods.
+# - Compression is zlib's default level through lib/compress.strada
+#   (which needs zlib): desiredCompressionLevel is stored and only says
+#   stored (0) or deflated (anything else).
+# - Constants are functions, not imported names (no qw(:ERROR_CODES)).
+# - Names are decoded as UTF-8 when they are valid UTF-8; there is no
+#   $Archive::Zip::UNICODE switch.
+# - contents() in list context returns the data only (Perl: data and
+#   status); data that fails its CRC check is undef, with an error.
+# - Extraction refuses a member name that contains ".." (as Perl) or is
+#   absolute (Perl extracts it) unless the destination is given
+#   explicitly (extractMember's second argument), and a symbolic link
+#   whose target is absolute or contains "..".
+# - addFile of a file that cannot be read reports an error and returns
+#   undef (Perl dies on an undefined value). contents() of a name that
+#   is not there says "No member named NAME" (Perl's text has the
+#   variable's name in it). After contents(NAME, DATA) the member's
+#   crc32 and size are the new data's at once (Perl: after writing).
+# - addTree adds a directory's entries in sorted order (Perl: in the
+#   order the directory lists them). Symbolic links on disk are followed.
+# - Not provided: overwrite, overwriteAs, writeToFileHandle,
+#   readFromFileHandle, updateMember, updateTree, replaceMember,
+#   addFileOrDirectory, addTreeMatching, temp-file helpers, the
+#   Archive::Zip::Member constructors (use the add* methods), extra
+#   fields (dropped on reading), the default error handler's stack trace.
+# - The error handler gets the message without a trailing newline and
+#   without Perl's " at FILE line N"; the default one prints it and a
+#   newline.
+
+use compress;
+
+our scalar $handler = undef;
+our str $last_error = "";
+
+func AZ_OK() int { return 0; }
+func AZ_STREAM_END() int { return 1; }
+func AZ_ERROR() int { return 2; }
+func AZ_FORMAT_ERROR() int { return 3; }
+func AZ_IO_ERROR() int { return 4; }
+func COMPRESSION_STORED() int { return 0; }
+func COMPRESSION_DEFLATED() int { return 8; }
+
+func setErrorHandler(scalar $fn = undef) scalar {
+    my scalar $old = $handler;
+    $handler = $fn;
+    return $old;
+}
+
+func lastError() str {
+    return $last_error;
+}
+
+func _report(str $msg) void {
+    $last_error = $msg;
+    if (defined($handler)) {
+        $handler->($msg);
+    } else {
+        print(STDERR, $msg . "\n");
+    }
+}
+
+func _error(str $msg) int {
+    _report("error: " . $msg);
+    return 2;
+}
+
+func _ioError(str $msg) int {
+    _report("IO error: " . $msg . " : " . core::strerror(core::errno()));
+    return 4;
+}
+
+func _formatError(str $msg) int {
+    _report("format error: " . $msg);
+    return 3;
+}
+
+# ---- bytes --------------------------------------------------------------
+
+func u16(str $s, int $p) int {
+    return core::get_byte($s, $p) | (core::get_byte($s, $p + 1) << 8);
+}
+
+func u32(str $s, int $p) int {
+    return core::get_byte($s, $p) | (core::get_byte($s, $p + 1) << 8)
+        | (core::get_byte($s, $p + 2) << 16) | (core::get_byte($s, $p + 3) << 24);
+}
+
+# a name as stored: decoded when it is UTF-8 with characters outside ASCII
+func decode_name(str $raw) str {
+    my int $i = 0;
+    my int $n = core::byte_length($raw);
+    my int $high = 0;
+    while ($i < $n) {
+        if (core::get_byte($raw, $i) >= 128) {
+            $high = 1;
+            last;
+        }
+        $i = $i + 1;
+    }
+    if ($high && utf8::is_utf8($raw)) {
+        return core::pack("U0a*", $raw);
+    }
+    return $raw;
+}
+
+func has_high(str $s) int {
+    return (core::byte_length($s) != length($s) || $s =~ /[^\x00-\x7f]/) ? 1 : 0;
+}
+
+# ---- time ---------------------------------------------------------------
+
+# Unix time -> DOS date and time in one number (date in the high 16 bits)
+func unix_to_dos(int $t) int {
+    my scalar $lt = core::localtime($t);
+    my int $year = $lt->{"year"} + 1900;
+    if ($year < 1980) {
+        return (1 << 21) | (1 << 16);
+    }
+    return (($year - 1980) << 25) | (($lt->{"mon"} + 1) << 21) | ($lt->{"mday"} << 16)
+        | ($lt->{"hour"} << 11) | ($lt->{"min"} << 5) | ($lt->{"sec"} >> 1);
+}
+
+func dos_to_unix(int $dt) int {
+    my hash %p = ();
+    $p{"year"} = (($dt >> 25) & 0x7f) + 80;
+    $p{"mon"} = (($dt >> 21) & 0x0f) - 1;
+    $p{"mday"} = ($dt >> 16) & 0x1f;
+    $p{"hour"} = ($dt >> 11) & 0x1f;
+    $p{"min"} = ($dt >> 5) & 0x3f;
+    $p{"sec"} = ($dt & 0x1f) * 2;
+    if ($p{"mon"} < 0) {
+        $p{"mon"} = 0;
+    }
+    if ($p{"mday"} < 1) {
+        $p{"mday"} = 1;
+    }
+    return core::mktime(%p);
+}
+
+# ---- paths --------------------------------------------------------------
+
+func mkpath(str $dir) int {
+    if ($dir eq "" || -d $dir) {
+        return 1;
+    }
+    my array @parts = split(/\//, $dir, -1);
+    my str $cur = "";
+    my int $i = 0;
+    foreach my str $p (@parts) {
+        if ($i == 0) {
+            $cur = $p;
+        } else {
+            $cur = $cur . "/" . $p;
+        }
+        $i = $i + 1;
+        if ($cur eq "" || -d $cur) {
+            next;
+        }
+        if (core::mkdir($cur, 0777) != 0 && !(-d $cur)) {
+            return 0;
+        }
+    }
+    return (-d $dir) ? 1 : 0;
+}
+
+# why a name must not be extracted as it is, or ""
+func unsafe_name(str $name) str {
+    if ($name =~ /^\//) {
+        return "it is an absolute path";
+    }
+    foreach my str $part (split(/\//, $name, -1)) {
+        if ($part eq "..") {
+            return "a parent directory is used";
+        }
+    }
+    return "";
+}
+
+# ---- the archive --------------------------------------------------------
+
+func new(scalar $class, scalar $file = undef) scalar {
+    my hash %self = ();
+    my array @members = ();
+    $self{"members"} = \@members;
+    $self{"comment"} = "";
+    $self{"fileName"} = "";
+    my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    if (defined($file)) {
+        if ($obj->read($file) != 0) {
+            return undef;
+        }
+    }
+    return $obj;
+}
+
+func read(scalar $self, scalar $file = undef) int {
+    if (!defined($file)) {
+        return _error("No filename given");
+    }
+    if (!(-e $file) || -d $file) {
+        if (-d $file) {
+            _report("IO error: opening " . $file . " for read : Is a directory");
+            return 4;
+        }
+        core::slurp("" . $file);
+        return _ioError("opening " . $file . " for read");
+    }
+    my scalar $raw = core::slurp("" . $file);
+    if (!defined($raw)) {
+        return _ioError("opening " . $file . " for read");
+    }
+    $self->{"fileName"} = "" . $file;
+    return $self->readFromString($raw);
+}
+
+func readFromString(scalar $self, str $z) int {
+    my int $n = core::byte_length($z);
+    if ($n < 22) {
+        return _formatError("file is too short");
+    }
+    # the end of central directory record: its signature, looking backwards
+    my int $eocd = -1;
+    my int $p = $n - 22;
+    my int $stop = $n - 22 - 65535;
+    if ($stop < 0) {
+        $stop = 0;
+    }
+    while ($p >= $stop) {
+        if (core::get_byte($z, $p) == 0x50 && core::get_byte($z, $p + 1) == 0x4b
+            && core::get_byte($z, $p + 2) == 0x05 && core::get_byte($z, $p + 3) == 0x06) {
+            $eocd = $p;
+            last;
+        }
+        $p = $p - 1;
+    }
+    if ($eocd < 0) {
+        return _formatError("can't find EOCD signature");
+    }
+    my int $disk = u16($z, $eocd + 4);
+    my int $count = u16($z, $eocd + 10);
+    my int $cdsize = u32($z, $eocd + 12);
+    my int $cdoff = u32($z, $eocd + 16);
+    my int $clen = u16($z, $eocd + 20);
+    if ($disk != 0 || u16($z, $eocd + 6) != 0) {
+        return _formatError("multi-disk archives are not supported");
+    }
+    if ($count == 0xffff || $cdoff == 0xffffffff || $cdsize == 0xffffffff) {
+        return _formatError("zip64 archives are not supported");
+    }
+    if ($cdoff + $cdsize > $eocd) {
+        return _formatError("central directory is outside the file");
+    }
+    # bytes in front of the archive (a self-extracting stub) shift every offset
+    my int $shift = $eocd - ($cdoff + $cdsize);
+    my array @found = ();
+    $p = $cdoff + $shift;
+    my int $i = 0;
+    while ($i < $count) {
+        if ($p + 46 > $eocd || u32($z, $p) != 0x02014b50) {
+            return _formatError("bad signature in central directory entry " . $i);
+        }
+        my int $made = u16($z, $p + 4);
+        my int $flags = u16($z, $p + 8);
+        my int $method = u16($z, $p + 10);
+        my int $dostime = u16($z, $p + 12) | (u16($z, $p + 14) << 16);
+        my int $crc = u32($z, $p + 16);
+        my int $csize = u32($z, $p + 20);
+        my int $usize = u32($z, $p + 24);
+        my int $nlen = u16($z, $p + 28);
+        my int $xlen = u16($z, $p + 30);
+        my int $mlen = u16($z, $p + 32);
+        my int $ext = u32($z, $p + 38);
+        my int $lho = u32($z, $p + 42) + $shift;
+        if ($csize == 0xffffffff || $usize == 0xffffffff || $lho - $shift == 0xffffffff) {
+            return _formatError("zip64 archives are not supported");
+        }
+        my str $name = decode_name(core::byte_substr($z, $p + 46, $nlen));
+        my str $comment = $mlen > 0 ? decode_name(core::byte_substr($z, $p + 46 + $nlen + $xlen, $mlen)) : "";
+        $p = $p + 46 + $nlen + $xlen + $mlen;
+        if ($lho + 30 > $n || u32($z, $lho) != 0x04034b50) {
+            return _formatError("bad signature in local header of " . $name);
+        }
+        my int $start = $lho + 30 + u16($z, $lho + 26) + u16($z, $lho + 28);
+        if ($start + $csize > $n) {
+            return _formatError("data of " . $name . " is outside the file");
+        }
+        my hash %m = ();
+        $m{"fileName"} = $name;
+        $m{"comment"} = $comment;
+        $m{"method"} = $method;
+        $m{"cm"} = $method;
+        $m{"desired"} = $method;
+        $m{"level"} = $method == 0 ? 0 : -1;
+        $m{"crc"} = $crc;
+        $m{"usize"} = $usize;
+        $m{"csize"} = $csize;
+        $m{"cdata"} = core::byte_substr($z, $start, $csize);
+        $m{"time"} = dos_to_unix($dostime);
+        $m{"encrypted"} = $flags & 1;
+        $m{"external"} = "";
+        my int $isdir = ($name =~ /\/$/) ? 1 : 0;
+        if (($made >> 8) == 3 && ($ext >> 16) != 0) {
+            $m{"attrs"} = ($ext >> 16) & 0xffff;
+        } else {
+            $m{"attrs"} = $isdir ? 040755 : 0100666;
+            if (!$isdir && ($ext & 1)) {
+                $m{"attrs"} = 0100444;
+            }
+        }
+        $m{"isdir"} = $isdir;
+        push(@found, bless(\%m, "Archive::Zip::Member"));
+        $i = $i + 1;
+    }
+    if ($clen > 0 && $eocd + 22 + $clen <= $n) {
+        $self->{"comment"} = core::byte_substr($z, $eocd + 22, $clen);
+    }
+    push(@{$self->{"members"}}, @found);
+    return 0;
+}
+
+func fileName(scalar $self) str {
+    return $self->{"fileName"};
+}
+
+func zipfileComment(scalar $self, scalar ...@new) str {
+    my str $old = $self->{"comment"};
+    if (scalar(@new) > 0) {
+        $self->{"comment"} = "" . $new[0];
+    }
+    return $old;
+}
+
+func members(scalar $self) array {
+    my array @m = @{$self->{"members"}};
+    return @m;
+}
+
+func numberOfMembers(scalar $self) int {
+    return scalar(@{$self->{"members"}});
+}
+
+func memberNames(scalar $self) array {
+    my array @names = ();
+    foreach my $m (@{$self->{"members"}}) {
+        push(@names, $m->{"fileName"});
+    }
+    return @names;
+}
+
+func memberNamed(scalar $self, scalar $name = undef) scalar {
+    if (!defined($name)) {
+        return undef;
+    }
+    foreach my $m (@{$self->{"members"}}) {
+        if ($m->{"fileName"} eq $name) {
+            return $m;
+        }
+    }
+    return undef;
+}
+
+func membersMatching(scalar $self, scalar $pattern) array {
+    my array @out = ();
+    foreach my $m (@{$self->{"members"}}) {
+        if ($m->{"fileName"} =~ $pattern) {
+            push(@out, $m);
+        }
+    }
+    return @out;
+}
+
+func _member(scalar $self, scalar $which) scalar {
+    if (ref($which) eq "Archive::Zip::Member") {
+        return $which;
+    }
+    return $self->memberNamed($which);
+}
+
+func addMember(scalar $self, scalar $member) scalar {
+    if (!defined($member) || ref($member) ne "Archive::Zip::Member") {
+        return undef;
+    }
+    push(@{$self->{"members"}}, $member);
+    return $member;
+}
+
+func removeMember(scalar $self, scalar $which = undef) scalar {
+    my scalar $member = $self->_member($which);
+    if (!defined($member)) {
+        return undef;
+    }
+    my array @keep = ();
+    my int $done = 0;
+    foreach my $m (@{$self->{"members"}}) {
+        if (!$done && $m->{"fileName"} eq $member->{"fileName"}) {
+            $done = 1;
+            next;
+        }
+        push(@keep, $m);
+    }
+    $self->{"members"} = \@keep;
+    return $member;
+}
+
+func addString(scalar $self, scalar $data = undef, scalar $name = undef, scalar $level = undef) scalar {
+    if (!defined($name)) {
+        _error("addString: no member name");
+        return undef;
+    }
+    my scalar $m = Archive::Zip::Member::_newString(defined($data) ? "" . $data : "", "" . $name);
+    if (defined($level)) {
+        $m->desiredCompressionLevel($level);
+    }
+    return $self->addMember($m);
+}
+
+func addFile(scalar $self, scalar $file = undef, scalar $name = undef, scalar $level = undef) scalar {
+    if (!defined($file)) {
+        _error("addFile: no file name");
+        return undef;
+    }
+    my scalar $m = Archive::Zip::Member::_newFile("" . $file, defined($name) ? "" . $name : "" . $file);
+    if (!defined($m)) {
+        return undef;
+    }
+    if (defined($level)) {
+        $m->desiredCompressionLevel($level);
+    }
+    return $self->addMember($m);
+}
+
+func addDirectory(scalar $self, scalar $dir = undef, scalar $name = undef) scalar {
+    if (!defined($dir)) {
+        _error("addDirectory: no directory name");
+        return undef;
+    }
+    my scalar $m = Archive::Zip::Member::_newDirectory("" . $dir, defined($name) ? "" . $name : "" . $dir);
+    return $self->addMember($m);
+}
+
+# every directory and file below ROOT, as DEST + the path below ROOT
+func addTree(scalar $self, scalar $root = undef, scalar $dest = undef) int {
+    if (!defined($root)) {
+        return _error("root arg missing in call to addTree()");
+    }
+    my str $r = "" . $root;
+    my str $d = defined($dest) ? "" . $dest : "";
+    $r =~ s/\/+$//;
+    if ($d ne "" && $d !~ /\/$/) {
+        $d .= "/";
+    }
+    if (!(-d $r)) {
+        return 0;
+    }
+    if ($d ne "") {
+        $self->addDirectory($r, $d);
+    }
+    return $self->_addTree($r, $d);
+}
+
+func _addTree(scalar $self, str $dir, str $dest) int {
+    foreach my str $n (sort(core::readdir($dir))) {
+        if ($n eq "." || $n eq "..") {
+            next;
+        }
+        my str $path = $dir . "/" . $n;
+        if (-d $path) {
+            $self->addDirectory($path, $dest . $n . "/");
+            $self->_addTree($path, $dest . $n . "/");
+        } elsif (-f $path) {
+            if (!defined($self->addFile($path, $dest . $n))) {
+                return 2;
+            }
+        }
+    }
+    return 0;
+}
+
+func contents(scalar $self, scalar $which = undef, scalar ...@new) scalar {
+    my scalar $member = $self->_member($which);
+    if (!defined($member)) {
+        _error("No member named " . (defined($which) ? "" . $which : ""));
+        return undef;
+    }
+    return $member->contents(@new);
+}
+
+func extractMember(scalar $self, scalar $which = undef, scalar $to = undef) int {
+    my scalar $member = $self->_member($which);
+    if (!defined($member)) {
+        return _error("member not found");
+    }
+    my str $name = "";
+    if (defined($to)) {
+        $name = "" . $to;
+    } else {
+        $name = $member->{"fileName"};
+        my str $why = unsafe_name($name);
+        if ($why ne "") {
+            return _error("Could not extract " . $name . " safely: " . $why);
+        }
+    }
+    return $member->extractToFileNamed($name);
+}
+
+func extractMemberWithoutPaths(scalar $self, scalar $which = undef, scalar $to = undef) int {
+    my scalar $member = $self->_member($which);
+    if (!defined($member)) {
+        return _error("member not found");
+    }
+    if ($member->{"isdir"}) {
+        return 0;
+    }
+    my str $name = "";
+    if (defined($to)) {
+        $name = "" . $to;
+    } else {
+        $name = $member->{"fileName"};
+        $name =~ s/^.*\///s;
+    }
+    return $member->extractToFileNamed($name);
+}
+
+func extractTree(scalar $self, scalar $root = undef, scalar $dest = undef) int {
+    my str $r = defined($root) ? "" . $root : "";
+    my str $d = defined($dest) ? "" . $dest : "./";
+    my int $rl = length($r);
+    foreach my $m (@{$self->{"members"}}) {
+        my str $name = $m->{"fileName"};
+        if ($rl > 0 && substr($name, 0, $rl) ne $r) {
+            next;
+        }
+        my str $rest = substr($name, $rl, length($name) - $rl);
+        my str $why = unsafe_name($rest);
+        if ($why ne "") {
+            return _error("Could not extract " . $name . " safely: " . $why);
+        }
+        my int $st = $m->extractToFileNamed($d . $rest);
+        if ($st != 0) {
+            return $st;
+        }
+    }
+    return 0;
+}
+
+func le16(int $v) str {
+    return core::byte($v & 0xff) . core::byte(($v >> 8) & 0xff);
+}
+
+func le32(int $v) str {
+    return core::byte($v & 0xff) . core::byte(($v >> 8) & 0xff)
+        . core::byte(($v >> 16) & 0xff) . core::byte(($v >> 24) & 0xff);
+}
+
+func writeToString(scalar $self) scalar {
+    my scalar $sb = sb::new();
+    my scalar $cd = sb::new();
+    my int $offset = 0;
+    my int $count = 0;
+    foreach my $m (@{$self->{"members"}}) {
+        if (!$m->_prepare()) {
+            return undef;
+        }
+        my str $name = $m->{"fileName"};
+        my str $comment = $m->{"comment"};
+        my int $flags = $m->{"encrypted"} ? 1 : 0;
+        if (has_high($name) || has_high($comment)) {
+            $flags = $flags | 0x800;
+        }
+        my int $method = $m->{"cm"};
+        my int $need = 20;
+        my int $dos = unix_to_dos($m->{"time"});
+        my str $common = le16($need) . le16($flags) . le16($method) . le16($dos & 0xffff) . le16(($dos >> 16) & 0xffff)
+            . le32($m->{"crc"}) . le32($m->{"csize"}) . le32($m->{"usize"}) . le16(core::byte_length($name)) . le16(0);
+        my str $local = "PK" . core::byte(3) . core::byte(4) . $common . $name;
+        sb::append($sb, $local);
+        if ($m->{"csize"} > 0) {
+            sb::append($sb, $m->{"cdata"});
+        }
+        my int $ext = (($m->{"attrs"} & 0xffff) << 16) | ($m->{"isdir"} ? 0x10 : 0);
+        sb::append($cd, "PK" . core::byte(1) . core::byte(2) . core::byte(20) . core::byte(3) . $common
+            . le16(core::byte_length($comment)) . le16(0) . le16(0) . le32($ext) . le32($offset) . $name . $comment);
+        $offset = $offset + core::byte_length($local) + $m->{"csize"};
+        $count = $count + 1;
+    }
+    if ($count > 0xfffe || $offset > 0xfffffffe) {
+        _error("archive too large: zip64 is not supported");
+        return undef;
+    }
+    my str $central = sb::to_string($cd);
+    my str $zc = $self->{"comment"};
+    sb::append($sb, $central);
+    sb::append($sb, "PK" . core::byte(5) . core::byte(6) . le16(0) . le16(0) . le16($count) . le16($count)
+        . le32(core::byte_length($central)) . le32($offset) . le16(core::byte_length($zc)) . $zc);
+    return sb::to_string($sb);
+}
+
+func writeToFileNamed(scalar $self, scalar $file = undef) int {
+    if (!defined($file)) {
+        return _error("No filename given");
+    }
+    my scalar $data = $self->writeToString();
+    if (!defined($data)) {
+        return 2;
+    }
+    my scalar $fh = core::open("" . $file, "w");
+    if (!defined($fh)) {
+        return _ioError("Can't open " . $file . " for write");
+    }
+    print($fh, $data);
+    core::close($fh);
+    return 0;
+}
+
+package Archive::Zip::Member;
+
+func _blank(str $name) hash {
+    my hash %m = ();
+    $m{"fileName"} = $name;
+    $m{"comment"} = "";
+    $m{"method"} = 0;
+    $m{"cm"} = 0;
+    $m{"desired"} = 0;
+    $m{"level"} = 0;
+    $m{"crc"} = 0;
+    $m{"usize"} = 0;
+    $m{"csize"} = 0;
+    $m{"time"} = core::time();
+    $m{"encrypted"} = 0;
+    $m{"external"} = "";
+    $m{"attrs"} = 0100666;
+    $m{"isdir"} = 0;
+    return %m;
+}
+
+func _newString(str $data, str $name) scalar {
+    my hash %m = _blank($name);
+    $m{"data"} = $data;
+    $m{"usize"} = core::byte_length($data);
+    $m{"crc"} = core::crc32($data);
+    return bless(\%m, "Archive::Zip::Member");
+}
+
+func _newFile(str $file, str $name) scalar {
+    if (!(-f $file)) {
+        Archive::Zip::_error("addFile: " . $file . " is not a readable file");
+        return undef;
+    }
+    my scalar $data = core::slurp($file);
+    if (!defined($data)) {
+        Archive::Zip::_ioError("Can't open " . $file);
+        return undef;
+    }
+    my hash %m = _blank($name);
+    my scalar $st = core::stat($file);
+    $m{"data"} = $data;
+    $m{"usize"} = core::byte_length($data);
+    $m{"crc"} = core::crc32($data);
+    $m{"desired"} = 8;
+    $m{"level"} = -1;
+    $m{"time"} = $st->{"mtime"};
+    $m{"attrs"} = $st->{"mode"} & 0xffff;
+    $m{"external"} = $file;
+    return bless(\%m, "Archive::Zip::Member");
+}
+
+func _newDirectory(str $dir, str $name) scalar {
+    my str $n = $name;
+    if ($n !~ /\/$/) {
+        $n .= "/";
+    }
+    my hash %m = _blank($n);
+    $m{"data"} = "";
+    $m{"isdir"} = 1;
+    $m{"attrs"} = 040755;
+    $m{"external"} = $dir;
+    if (-d $dir) {
+        my scalar $st = core::stat($dir);
+        $m{"time"} = $st->{"mtime"};
+        $m{"attrs"} = $st->{"mode"} & 0xffff;
+    }
+    return bless(\%m, "Archive::Zip::Member");
+}
+
+func fileName(scalar $self, scalar ...@new) str {
+    if (scalar(@new) > 0) {
+        $self->{"fileName"} = "" . $new[0];
+    }
+    return $self->{"fileName"};
+}
+
+func externalFileName(scalar $self) str {
+    return $self->{"external"};
+}
+
+func fileComment(scalar $self, scalar ...@new) str {
+    if (scalar(@new) > 0) {
+        $self->{"comment"} = "" . $new[0];
+    }
+    return $self->{"comment"};
+}
+
+func isDirectory(scalar $self) int {
+    return $self->{"isdir"} ? 1 : 0;
+}
+
+func isSymbolicLink(scalar $self) int {
+    return (($self->{"attrs"} & 0170000) == 0120000) ? 1 : 0;
+}
+
+func isEncrypted(scalar $self) int {
+    return $self->{"encrypted"} ? 1 : 0;
+}
+
+func uncompressedSize(scalar $self) int {
+    return $self->{"usize"};
+}
+
+func crc32(scalar $self) int {
+    return $self->{"crc"};
+}
+
+func crc32String(scalar $self) str {
+    return sprintf("%08x", $self->{"crc"});
+}
+
+# the method the member had when it was read (0 for a new member)
+func compressionMethod(scalar $self) int {
+    return $self->{"method"};
+}
+
+func desiredCompressionMethod(scalar $self, scalar ...@new) int {
+    my int $old = $self->{"desired"};
+    if (scalar(@new) > 0) {
+        my int $n = int($new[0]);
+        if ($n != 0 && $n != 8) {
+            Archive::Zip::_error("unsupported compression method " . $n);
+            return $old;
+        }
+        $self->{"desired"} = $n;
+        if ($n == 0) {
+            $self->{"level"} = 0;
+        } elsif ($self->{"level"} == 0) {
+            $self->{"level"} = -1;
+        }
+    }
+    return $old;
+}
+
+func desiredCompressionLevel(scalar $self, scalar ...@new) int {
+    my int $old = $self->{"level"};
+    if (scalar(@new) > 0) {
+        my int $n = int($new[0]);
+        $self->{"level"} = $n;
+        $self->{"desired"} = ($n == 0) ? 0 : 8;
+    }
+    return $old;
+}
+
+func lastModTime(scalar $self) int {
+    return Archive::Zip::dos_to_unix(Archive::Zip::unix_to_dos($self->{"time"}));
+}
+
+func lastModFileDateTime(scalar $self) int {
+    return Archive::Zip::unix_to_dos($self->{"time"});
+}
+
+func setLastModFileDateTimeFromUnix(scalar $self, scalar $time) int {
+    my int $old = Archive::Zip::unix_to_dos($self->{"time"});
+    $self->{"time"} = int($time);
+    return $old;
+}
+
+func unixFileAttributes(scalar $self, scalar ...@new) int {
+    my int $old = $self->{"attrs"};
+    if (scalar(@new) > 0) {
+        my int $perms = int($new[0]);
+        if (($perms & 0170000) == 0) {
+            $perms = $perms | ($self->{"isdir"} ? 040000 : 0100000);
+        }
+        $self->{"attrs"} = $perms;
+    }
+    return $old;
+}
+
+# the uncompressed data, checked; undef (and an error) when it is bad
+func _data(scalar $self) scalar {
+    if (exists($self->{"data"})) {
+        return $self->{"data"};
+    }
+    my str $name = $self->{"fileName"};
+    if ($self->{"encrypted"}) {
+        Archive::Zip::_error("member " . $name . " is encrypted");
+        return undef;
+    }
+    my str $out = "";
+    if ($self->{"cm"} == 0) {
+        $out = $self->{"cdata"};
+    } elsif ($self->{"cm"} == 8) {
+        if ($self->{"csize"} > 0) {
+            $out = compress::inflate($self->{"cdata"});
+        }
+    } else {
+        Archive::Zip::_error("unsupported compression method " . $self->{"cm"} . " in " . $name);
+        return undef;
+    }
+    if (core::byte_length($out) != $self->{"usize"}) {
+        Archive::Zip::_formatError("size mismatch in " . $name . ": " . core::byte_length($out)
+            . " bytes, expected " . $self->{"usize"});
+        return undef;
+    }
+    if (core::crc32($out) != $self->{"crc"}) {
+        Archive::Zip::_formatError("CRC mismatch in " . $name . ": " . sprintf("%08x", core::crc32($out))
+            . ", expected " . sprintf("%08x", $self->{"crc"}));
+        return undef;
+    }
+    $self->{"data"} = $out;
+    return $out;
+}
+
+func contents(scalar $self, scalar ...@new) scalar {
+    if (scalar(@new) > 0) {
+        my scalar $old = exists($self->{"cdata"}) && !exists($self->{"data"}) ? undef : $self->{"data"};
+        my str $d = defined($new[0]) ? "" . $new[0] : "";
+        $self->{"data"} = $d;
+        $self->{"usize"} = core::byte_length($d);
+        $self->{"crc"} = core::crc32($d);
+        $self->{"encrypted"} = 0;
+        if (exists($self->{"cdata"})) {
+            delete($self->{"cdata"});
+        }
+        $self->{"csize"} = 0;
+        return $d;
+    }
+    return $self->_data();
+}
+
+func compressedSize(scalar $self) int {
+    if (!exists($self->{"cdata"})) {
+        $self->_prepare();
+    }
+    return $self->{"csize"};
+}
+
+# make cdata hold the data in the desired method; 0 on failure
+func _prepare(scalar $self) int {
+    my int $want = $self->{"desired"};
+    if ($self->{"isdir"} || $self->{"usize"} == 0) {
+        $want = 0;
+    }
+    if (exists($self->{"cdata"}) && ($self->{"cm"} == $want || $self->{"encrypted"})) {
+        return 1;
+    }
+    my scalar $d = $self->_data();
+    if (!defined($d)) {
+        return 0;
+    }
+    my str $c = $d;
+    if ($want == 8) {
+        $c = compress::deflate($d);
+    }
+    $self->{"cdata"} = $c;
+    $self->{"csize"} = core::byte_length($c);
+    $self->{"cm"} = $want;
+    return 1;
+}
+
+func extractToFileNamed(scalar $self, scalar $to = undef) int {
+    if (!defined($to)) {
+        return Archive::Zip::_error("No filename given");
+    }
+    my str $name = "" . $to;
+    if ($self->{"isdir"}) {
+        $name =~ s/\/+$//;
+        if (!Archive::Zip::mkpath($name)) {
+            return Archive::Zip::_ioError("Can't create directory " . $name);
+        }
+        core::chmod($name, $self->{"attrs"} & 07777);
+        return 0;
+    }
+    my scalar $data = $self->_data();
+    if (!defined($data)) {
+        return 2;
+    }
+    my str $dir = $name;
+    if ($dir =~ s/\/[^\/]*$//) {
+        if (!Archive::Zip::mkpath($dir)) {
+            return Archive::Zip::_ioError("Can't create directory " . $dir);
+        }
+    }
+    if ($self->isSymbolicLink()) {
+        if (Archive::Zip::unsafe_name($data) ne "") {
+            return Archive::Zip::_error("Could not extract " . $self->{"fileName"}
+                . " safely: the link target is absolute or uses a parent directory");
+        }
+        if (core::is_symlink($name) || -e $name) {
+            core::unlink($name);
+        }
+        if (core::symlink($data, $name) != 0) {
+            return Archive::Zip::_ioError("Can't make the symbolic link " . $name);
+        }
+        return 0;
+    }
+    my scalar $fh = core::open($name, "w");
+    if (!defined($fh)) {
+        return Archive::Zip::_ioError("Can't open " . $name . " for write");
+    }
+    if (core::byte_length($data) > 0) {
+        print($fh, $data);
+    }
+    core::close($fh);
+    core::chmod($name, $self->{"attrs"} & 07777);
+    core::utime($name, $self->lastModTime(), $self->lastModTime());
+    return 0;
+}
+

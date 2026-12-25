@@ -1,0 +1,1285 @@
+package Text::Balanced;
+version "1.0.0";
+
+# Text::Balanced - extract delimited, bracketed, quoted and tagged pieces
+# from the front of a string; a port of Perl's Text::Balanced 2.06.
+#
+#   use Text::Balanced qw(extract_delimited extract_bracketed extract_quotelike
+#       extract_codeblock extract_variable extract_tagged extract_multiple
+#       gen_delimited_pat gen_extract_tagged);
+#
+#   my array @r = extract_bracketed("(a (b) c) rest", "()");
+#       # (extracted, remainder, prefix): "(a (b) c)", " rest", ""
+#   my array @q = extract_delimited("'it''s' x", "'", "", "'");
+#   my array @t = extract_tagged("<b>x</b> y");
+#       # (extracted, remainder, prefix, opening tag, contents, closing tag)
+#   my $text = "(a) (b) c";
+#   my $first = extract_bracketed(\$text, "()");     # "(a)", $text is " (b) c"
+#   (see the note at the end about `my ($ext, $rem) = extract_...`)
+#   my array @parts = extract_multiple($text,
+#       [ func ($t) { return extract_bracketed($t, "()"); }, "[a-z]+" ], undef, 1);
+#
+#   extract_delimited(TEXT [, DELIMS [, PREFIX [, ESCAPES]]])   default DELIMS '"`
+#   extract_bracketed(TEXT [, BRACKETS [, PREFIX]])    default BRACKETS {([<;
+#                                    quote characters in BRACKETS make quoted
+#                                    brackets not count, q does so for Perl
+#                                    quote-like text
+#   extract_quotelike(TEXT [, PREFIX])     a Perl quote or quote-like operator:
+#                                    'x' "x" `x` /x/ m{x} s/x/y/g tr[a][b] q() qq()
+#                                    qw() qr// <<HERE. List: extracted, remainder,
+#                                    prefix, operator, left delimiter, text, right
+#                                    delimiter, second left delimiter, second
+#                                    text, second right delimiter, flags
+#   extract_codeblock(TEXT [, BRACKETS [, PREFIX [, OUTER [, RD]]]])  a block of
+#                                    Perl-like code in balanced brackets
+#   extract_variable(TEXT [, PREFIX])      a Perl variable with its subscripts
+#                                    and method calls
+#   extract_tagged(TEXT [, OPEN [, CLOSE [, PREFIX [, OPTIONS]]]])  OPEN and CLOSE
+#                                    are patterns; without them any <tag>...</tag>.
+#                                    OPTIONS is a hash reference: reject and
+#                                    ignore (a pattern or a list of patterns),
+#                                    fail ("MAX" or "PARA"). List: extracted,
+#                                    remainder, prefix, opening tag, contents,
+#                                    closing tag
+#   extract_multiple(TEXT [, EXTRACTORS [, MAX [, IGNORE_UNKNOWN]]])  cuts the
+#                                    whole text into fields. An extractor is a
+#                                    function reference, a pattern (a string or
+#                                    a qr// object), or { CLASS => extractor }
+#                                    (the field is then a reference to the text,
+#                                    blessed into CLASS)
+#   gen_delimited_pat(DELIMS [, ESCAPES])  the pattern text for such strings
+#                                    (delimited_pat is the same function)
+#   gen_extract_tagged(OPEN, CLOSE, PREFIX, OPTIONS)   a function that does
+#                                    extract_tagged with these settings
+#   Text::Balanced::list_always(1)   from now on the functions return their
+#                                    list whatever the context (0: back to
+#                                    normal); see the note at the end
+#   Text::Balanced::errstr()         why the last call failed: "MESSAGE,
+#                                    detected at offset N" ("" after a success)
+#   Text::Balanced::error()          undef, or { error => MESSAGE, pos => N }
+#
+# PREFIX is a pattern for what may stand in front (default '\s*').
+# Where a list is wanted the functions return (EXTRACTED, REMAINDER, PREFIX,
+# ...); on failure (undef, TEXT, undef). Where one value is wanted they
+# return EXTRACTED (undef on failure).
+#
+# Different from Perl:
+# - Arguments are copies, so a call cannot change the caller's text and
+#   there is no pos() to continue from: every call starts at the beginning
+#   of TEXT. To consume a text piece by piece pass a REFERENCE to it:
+#   extract_bracketed(\$text, "()") leaves the remainder in $text after a
+#   success (in list and in scalar context; Perl's scalar-context call does
+#   the same to its argument). extract_multiple(\$text, ...) leaves what it
+#   did not consume. Without TEXT the functions do not read $_.
+# - Instead of $@ there are Text::Balanced::errstr() and error().
+# - Nothing is exported by default: name the functions in the use line.
+# - Patterns are PCRE2's and are matched against the text from the current
+#   position on: a PREFIX, tag or extractor pattern cannot look behind that
+#   position.
+# - extract_tagged uses CLOSE as a pattern as written; Perl first evaluates
+#   it as a double-quoted string (so it interpolates variables there).
+# - gen_extract_tagged returns a plain function reference that always
+#   returns the list; there is no Text::Balanced::Extractor class. Inside
+#   extract_multiple it is called like any function reference (Perl calls
+#   an Extractor in scalar context, which drops the prefix from the text).
+# - An extractor function for extract_multiple receives the text from the
+#   current position on and must return (EXTRACTED, REMAINDER, PREFIX) as
+#   the functions of this module do: func ($t) { return
+#   extract_bracketed($t, "()"); }. While extract_multiple is calling an
+#   extractor function, the functions of this module return their list in
+#   any context.
+# - Perl's warning "extract_multiple reset maximal count to 1 in scalar
+#   context" is not printed.
+# - A here-document found by extract_multiple: the field is the same, and
+#   the rest of its line is what follows; Perl 2.06 continues at a wrong
+#   position after it (it returns "h\nH\nend" where " . z\nend" is left).
+
+#
+# Note for compiled programs: `my ($ext, $rem) = extract_bracketed($t);`
+# calls the function as if one value were wanted (a compiler defect at the
+# time of writing: a list assignment does not give list context to the
+# call), so $rem stays undef there. `my array @r = extract_bracketed($t);`
+# gets the list, so does `my ($ext, $rem) = @{[extract_bracketed($t)]};`,
+# and so does the plain list assignment after
+# Text::Balanced::list_always(1).
+
+our scalar $err = undef;
+our scalar $mstate = undef;
+our int $force_list = 0;
+our int $user_list = 0;
+our int $base_off = 0;
+
+our str $RE_PREREGEX_PAT = '([!=]~|split|grep|map|not|and|or|xor)';
+our str $RE_EXPR_PAT = '((?:\\*\\*|&&|\\|\\||<<|>>|//|[-+*x%^&|.])=?|/(?:[^/])|=(?!>)|return|[\\(\\[])';
+our str $RE_NUM = '(?i:\\s*[+\\-.0-9][+\\-.0-9e]*)';
+our str $XMLNAME = '[a-zA-Z_:][a-zA-Z0-9_:.-]*';
+
+func list_always(scalar $on = 1) int {
+    $user_list = $on ? 1 : 0;
+    return $user_list;
+}
+
+func error() scalar {
+    return $err;
+}
+
+func errstr() str {
+    if (!defined($err)) {
+        return "";
+    }
+    return $err->{"error"} . ", detected at offset " . $err->{"pos"};
+}
+
+private func failmsg(str $message, int $pos) void {
+    my hash %e = ("error" => $message, "pos" => $pos + $base_off);
+    $err = \%e;
+}
+
+# ---- the text being scanned: { t text, p position, n length, sv / qv:
+# whether /.../ and ?...? may start a pattern here, tref: the caller's
+# reference or undef, c: the groups of the last match }
+
+private func st_begin(scalar $arg) scalar {
+    my hash %s = ();
+    my scalar $tref = undef;
+    my str $text = "";
+    if (ref($arg) eq "SCALAR" || ref($arg) eq "REF") {
+        $tref = $arg;
+        my scalar $v = $$arg;
+        $text = defined($v) ? "" . $v : "";
+    } elsif (defined($arg)) {
+        $text = "" . $arg;
+    }
+    $s{"t"} = $text;
+    $s{"p"} = 0;
+    $s{"n"} = length($text);
+    $s{"rp"} = -1;
+    $s{"r"} = "";
+    $s{"sv"} = 1;
+    $s{"qv"} = 0;
+    $s{"tref"} = $tref;
+    $s{"nz"} = 0;
+    $s{"pc"} = "";
+    if (defined($mstate) && $mstate->{"nz"}) {
+        $s{"nz"} = 1;
+        $s{"pc"} = $mstate->{"pc"};
+        $s{"sv"} = $mstate->{"sv"};
+        $s{"qv"} = $mstate->{"qv"};
+    }
+    return \%s;
+}
+
+private func st_end(scalar $st) void {
+    if (defined($mstate)) {
+        $mstate->{"sv"} = $st->{"sv"};
+        $mstate->{"qv"} = $st->{"qv"};
+    }
+}
+
+private func rest(scalar $st) str {
+    if ($st->{"rp"} != $st->{"p"}) {
+        $st->{"r"} = substr($st->{"t"}, $st->{"p"});
+        $st->{"rp"} = $st->{"p"};
+    }
+    return $st->{"r"};
+}
+
+# match PAT at the current position; on success move past the match
+private func mat(scalar $st, str $pat) int {
+    my str $r = rest($st);
+    my str $full = "\\A(?:" . $pat . ")";
+    if ($r =~ $full) {
+        my array @c = captures();
+        $st->{"c"} = \@c;
+        $st->{"p"} = $st->{"p"} + length($c[0]);
+        return 1;
+    }
+    return 0;
+}
+
+# find PAT at or after the current position; on success move past the match
+private func mfind(scalar $st, str $pat) int {
+    my str $r = rest($st);
+    my str $full = "\\A(?s:.*?)(?:" . $pat . ")";
+    if ($r =~ $full) {
+        my array @c = captures();
+        $st->{"c"} = \@c;
+        $st->{"p"} = $st->{"p"} + length($c[0]);
+        return 1;
+    }
+    return 0;
+}
+
+private func cap(scalar $st, int $i) scalar {
+    my scalar $c = $st->{"c"};
+    if ($i >= scalar(@{$c})) {
+        return undef;
+    }
+    return $c->[$i];
+}
+
+private func near(scalar $st, int $pos) str {
+    if ($pos >= $st->{"n"}) {
+        return "";
+    }
+    return substr($st->{"t"}, $pos, 20);
+}
+
+private func pre_label(str $pre) str {
+    return "(?^:\\G" . $pre . ")";
+}
+
+# ---- results
+
+private func fail_res(scalar $st, str $message, int $pos) scalar {
+    if ($message ne "") {
+        failmsg($message, $pos - $base_off);
+    }
+    st_end($st);
+    my array @l = (undef, $st->{"t"}, undef);
+    return [\@l, undef];
+}
+
+# SPANS: match, remainder, prefix, then any further pieces, each a
+# position and a length
+private func succeed_res(scalar $st, scalar $spans, int $extrapos, int $extralen) scalar {
+    $err = undef;
+    st_end($st);
+    my str $text = $st->{"t"};
+    my array @sp = @{$spans};
+    my int $startlen = $sp[5];
+    my int $oppos = scalar(@sp) > 6 ? $sp[6] : 0;
+    my array @res = ();
+    my int $i = 0;
+    while ($i + 1 < scalar(@sp)) {
+        push(@res, substr($text, $sp[$i], $sp[$i + 1]));
+        $i = $i + 2;
+    }
+    my str $match = $res[0];
+    my str $extra = "";
+    if ($extralen > 0) {
+        # a here-document: its body follows the rest of the line
+        my int $off = $extrapos - $oppos;
+        my str $fillet = substr($res[0], $off, $extralen);
+        $res[0] = substr($res[0], 0, $off) . "\n" . substr($res[0], $off + $extralen);
+        $res[1] = $fillet . $res[1];
+        my int $moff = $extrapos - $sp[0] - $startlen;
+        if ($moff >= 0 && $moff <= length($match)) {
+            $match = substr($match, 0, $moff) . substr($match, $moff + $extralen);
+        }
+        $extra = substr($text, $extrapos, $extralen) . "\n";
+    }
+    if (defined($st->{"tref"})) {
+        my scalar $tref = $st->{"tref"};
+        if ($extralen > 0) {
+            $$tref = substr($text, 0, $sp[4]) . $extra . substr($text, $sp[4] + $sp[1] + $sp[5]);
+        } else {
+            $$tref = substr($text, 0, $sp[4]) . substr($text, $sp[4] + $sp[1] + $sp[5]);
+        }
+    }
+    return [\@res, $match];
+}
+
+# ---- delimited strings
+
+func gen_delimited_pat(scalar $dels_in, scalar $escs_in = undef) str {
+    my str $dels = defined($dels_in) ? "" . $dels_in : "";
+    if ($dels !~ /\S/) {
+        return "";
+    }
+    my str $escs = "\\";
+    if ($escs_in) {
+        $escs = "" . $escs_in;
+    }
+    if (length($dels) > length($escs)) {
+        $escs .= substr($escs, -1) x (length($dels) - length($escs));
+    }
+    my array @pat = ();
+    for (my int $i = 0; $i < length($dels); $i = $i + 1) {
+        my str $del = core::quotemeta(substr($dels, $i, 1));
+        my str $esc = core::quotemeta(substr($escs, $i, 1));
+        if ($del eq $esc) {
+            push(@pat, $del . "(?:[^" . $del . "]*(?:(?:" . $del . $del . ")[^" . $del . "]*)*)" . $del);
+        } else {
+            push(@pat, $del . "(?:[^" . $esc . $del . "]*(?:" . $esc . ".[^" . $esc . $del . "]*)*)" . $del);
+        }
+    }
+    return "(?:" . join("|", @pat) . ")";
+}
+
+func delimited_pat(scalar $dels_in, scalar $escs_in = undef) str {
+    return gen_delimited_pat($dels_in, $escs_in);
+}
+
+func extract_delimited(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my str $del = defined($a[1]) ? "" . $a[1] : "'\"`";
+    my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
+    my str $esc = defined($a[3]) ? "" . $a[3] : "\\";
+    my str $pat = gen_delimited_pat($del, $esc);
+    my scalar $res = undef;
+    if (!mat($st, "(" . $pre . ")(" . $pat . ")")) {
+        $res = fail_res($st, "Not a delimited pattern", 0);
+    } else {
+        my int $prelen = length(cap($st, 1));
+        my int $endpos = $st->{"p"};
+        $res = succeed_res($st, [$prelen, $endpos - $prelen, $endpos, $st->{"n"} - $endpos, 0, $prelen], 0, 0);
+    }
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+# ---- brackets
+
+private func alt_of_chars(str $chars) str {
+    my array @q = ();
+    for (my int $i = 0; $i < length($chars); $i = $i + 1) {
+        push(@q, core::quotemeta(substr($chars, $i, 1)));
+    }
+    return join("|", @q);
+}
+
+# [ left pattern, quote pattern, quotelike, right pattern ], or undef
+private func eb_delims(str $ldel_orig) scalar {
+    my str $qdel = "";
+    my int $quotelike = 0;
+    my str $ldel = $ldel_orig;
+    if (index($ldel, "'") >= 0) { $ldel =~ s/'//g; $qdel .= "'"; }
+    if (index($ldel, "\"") >= 0) { $ldel =~ s/"//g; $qdel .= "\""; }
+    if (index($ldel, "`") >= 0) { $ldel =~ s/`//g; $qdel .= "`"; }
+    if (index($ldel, "q") >= 0) { $ldel =~ s/q//g; $quotelike = 1; }
+    # closing brackets become opening ones, everything else goes, runs of
+    # one bracket become one
+    my str $only = "";
+    my str $prev = "";
+    for (my int $i = 0; $i < length($ldel); $i = $i + 1) {
+        my str $ch = substr($ldel, $i, 1);
+        my str $m = "";
+        if ($ch eq "[" || $ch eq "]") { $m = "["; }
+        elsif ($ch eq "(" || $ch eq ")") { $m = "("; }
+        elsif ($ch eq "{" || $ch eq "}") { $m = "{"; }
+        elsif ($ch eq "<" || $ch eq ">") { $m = "<"; }
+        if ($m eq "") {
+            next;
+        }
+        if ($m ne $prev) {
+            $only .= $m;
+        }
+        $prev = $m;
+    }
+    if ($only eq "") {
+        return undef;
+    }
+    my str $rdel = $only;
+    $rdel =~ tr/[({</])}>/;
+    my str $qpat = "";
+    if ($qdel ne "") {
+        $qpat = "([" . $qdel . "])";
+    }
+    return ["(" . alt_of_chars($only) . ")", $qpat, $quotelike, "(" . alt_of_chars($rdel) . ")"];
+}
+
+private func match_bracketed(scalar $st, str $pre, str $ldel, str $qdel, int $quotelike, str $rdel) array {
+    my int $startpos = $st->{"p"};
+    if (!mat($st, $pre)) {
+        failmsg("Did not find prefix: /" . pre_label($pre) . "/", $startpos);
+        return ();
+    }
+    my int $ldelpos = $st->{"p"};
+    if (!mat($st, $ldel)) {
+        failmsg("Did not find opening bracket after prefix: \"" . pre_label($pre) . "\"", $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    my array @nesting = (cap($st, 1));
+    my int $textlen = $st->{"n"};
+    while ($st->{"p"} < $textlen) {
+        if (mat($st, '(?s)\\\\.')) {
+            next;
+        }
+        if (mat($st, $ldel)) {
+            push(@nesting, cap($st, 1));
+        } elsif (mat($st, $rdel)) {
+            my str $found = cap($st, 1);
+            if (scalar(@nesting) == 0) {
+                failmsg("Unmatched closing bracket: \"" . $found . "\"", $st->{"p"});
+                $st->{"p"} = $startpos;
+                return ();
+            }
+            my str $expected = pop(@nesting);
+            $expected =~ tr/({[</)}]>/;
+            if ($expected ne $found) {
+                failmsg("Mismatched closing bracket: expected \"" . $expected . "\" but found \"" . $found . "\"", $st->{"p"});
+                $st->{"p"} = $startpos;
+                return ();
+            }
+            if (scalar(@nesting) == 0) {
+                last;
+            }
+        } elsif ($qdel ne "" && mat($st, $qdel)) {
+            my str $q = cap($st, 1);
+            if (mat($st, '(?s)[^\\\\' . $q . ']*(?:\\\\.[^\\\\' . $q . ']*)*(' . core::quotemeta($q) . ')')) {
+                next;
+            }
+            failmsg("Unmatched embedded quote (" . $q . ")", $st->{"p"});
+            $st->{"p"} = $startpos;
+            return ();
+        } else {
+            my int $ql = 0;
+            if ($quotelike) {
+                my array @mq = match_quotelike($st, "()", $st->{"sv"}, $st->{"qv"});
+                if (scalar(@mq) > 0) {
+                    $ql = 1;
+                }
+            }
+            if ($ql) {
+                $st->{"sv"} = 1;
+                $st->{"qv"} = 1;
+                next;
+            }
+            mat($st, '(?s)(?:[a-zA-Z0-9]+|.)');
+        }
+    }
+    if (scalar(@nesting) > 0) {
+        failmsg("Unmatched opening bracket(s): " . join("..", @nesting) . "..", $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    my int $endpos = $st->{"p"};
+    return ($startpos, $ldelpos - $startpos,
+        $ldelpos, 1,
+        $ldelpos + 1, $endpos - $ldelpos - 2,
+        $endpos - 1, 1,
+        $endpos, $st->{"n"} - $endpos);
+}
+
+func extract_bracketed(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my str $ldel = defined($a[1]) ? "" . $a[1] : "{([<";
+    my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
+    my scalar $d = eb_delims($ldel);
+    my scalar $res = undef;
+    if (!defined($d)) {
+        $res = fail_res($st, "Did not find a suitable bracket in delimiter: \"" . (defined($a[1]) ? "" . $a[1] : "") . "\"", 0);
+    } else {
+        my array @m = match_bracketed($st, $pre, $d->[0], $d->[1], $d->[2], $d->[3]);
+        if (scalar(@m) == 0) {
+            $res = fail_res($st, "", 0);
+        } else {
+            $res = succeed_res($st, [$m[2], $m[5] + 2, $m[8], $m[9], $m[0], $m[1]], 0, 0);
+        }
+    }
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+private func revbracket(str $s) str {
+    my str $b = "";
+    for (my int $i = length($s) - 1; $i >= 0; $i = $i - 1) {
+        $b .= substr($s, $i, 1);
+    }
+    $b =~ tr/[({</])}>/;
+    return $b;
+}
+
+# ---- tags
+
+private func match_tagged(scalar $st, str $pre, str $ldel, scalar $rdel, str $omode, str $bad, str $ignore) array {
+    my int $startpos = $st->{"p"};
+    my int $opentagpos = $startpos;
+    my int $textpos = $startpos;
+    my int $closetagpos = $startpos;
+    my scalar $parapos = undef;
+    my str $rdelspec = "";
+    my int $status = 0;       # 1 matched, 2 ran short, 3 failed
+
+    if (!mat($st, $pre)) {
+        failmsg("Did not find prefix: /" . pre_label($pre) . "/", $st->{"p"});
+        $status = 3;
+    }
+    if ($status == 0) {
+        $opentagpos = $st->{"p"};
+        if (!mat($st, $ldel)) {
+            failmsg("Did not find opening tag: /" . $ldel . "/", $st->{"p"});
+            $status = 3;
+        }
+    }
+    if ($status == 0) {
+        $textpos = $st->{"p"};
+        if (!defined($rdel)) {
+            my str $opentag = cap($st, 0);
+            my str $xpat = '\\A([\\[(<{]+)(' . $XMLNAME . ')';
+            if ($opentag =~ $xpat) {
+                my array @xc = captures();
+                $rdelspec = core::quotemeta($xc[1] . "/" . $xc[2] . revbracket($xc[1]));
+            } else {
+                failmsg("Unable to construct closing tag to match: ", $st->{"p"});
+                $status = 3;
+            }
+        } else {
+            $rdelspec = "" . $rdel;
+        }
+    }
+    if ($status == 0) {
+        while ($st->{"p"} < $st->{"n"}) {
+            if (mat($st, '\\\\.')) {
+                next;
+            }
+            if (mat($st, '(\\n[ \\t]*\\n)')) {
+                if (!defined($parapos)) {
+                    $parapos = $st->{"p"} - length(cap($st, 1));
+                }
+            } elsif (mat($st, "(" . $rdelspec . ")")) {
+                $closetagpos = $st->{"p"} - length(cap($st, 1));
+                $status = 1;
+                last;
+            } elsif ($ignore ne "" && mat($st, "(?:" . $ignore . ")")) {
+                next;
+            } elsif ($bad ne "" && mat($st, "(?s)(" . $bad . ")")) {
+                my str $what = cap($st, 1);
+                $st->{"p"} = $st->{"p"} - length($what);
+                if ($omode eq "PARA" || $omode eq "MAX") {
+                    $status = 2;
+                    last;
+                }
+                failmsg("Found invalid nested tag: " . $what, $st->{"p"});
+                $status = 3;
+                last;
+            } elsif (mat($st, "(" . $ldel . ")")) {
+                my str $tag = cap($st, 1);
+                $st->{"p"} = $st->{"p"} - length($tag);
+                my array @inner = match_tagged($st, $pre, $ldel, $rdel, $omode, $bad, $ignore);
+                if (scalar(@inner) == 0) {
+                    if ($omode eq "PARA" || $omode eq "MAX") {
+                        $status = 2;
+                        last;
+                    }
+                    failmsg("Found unbalanced nested tag: " . $tag, $st->{"p"});
+                    $status = 3;
+                    last;
+                }
+            } else {
+                mat($st, '(?s).');
+            }
+        }
+        if ($status == 0) {
+            $status = 2;
+        }
+    }
+    if ($status == 2) {
+        $closetagpos = $st->{"p"};
+        if ($omode eq "MAX") {
+            $status = 1;
+        } elsif ($omode ne "PARA") {
+            $status = 3;
+        } else {
+            if (defined($parapos)) {
+                $st->{"p"} = $parapos;
+            } else {
+                $parapos = $st->{"p"};
+            }
+            return ($startpos, $opentagpos - $startpos,
+                $opentagpos, $textpos - $opentagpos,
+                $textpos, $parapos - $textpos,
+                $parapos, 0,
+                $parapos, $st->{"n"} - $parapos);
+        }
+    }
+    if ($status == 1) {
+        my int $endpos = $st->{"p"};
+        return ($startpos, $opentagpos - $startpos,
+            $opentagpos, $textpos - $opentagpos,
+            $textpos, $closetagpos - $textpos,
+            $closetagpos, $endpos - $closetagpos,
+            $endpos, $st->{"n"} - $endpos);
+    }
+    if (!defined($err)) {
+        failmsg("Did not find closing tag", $st->{"p"});
+    }
+    $st->{"p"} = $startpos;
+    return ();
+}
+
+private func default_ldel() str {
+    return '<\\w+(?:' . gen_delimited_pat("'\"") . '|[^>])*>';
+}
+
+private func opt_pattern(scalar $v) str {
+    if (ref($v) eq "ARRAY") {
+        return join("|", @{$v});
+    }
+    if (defined($v)) {
+        return "" . $v;
+    }
+    return "";
+}
+
+private func tagged_res(scalar $st, scalar $ldel_in, scalar $rdel, scalar $pre_in, scalar $options) scalar {
+    my str $pre = defined($pre_in) ? "" . $pre_in : '\\s*';
+    my str $omode = "";
+    my str $bad = "";
+    my str $ignore = "";
+    if (defined($options)) {
+        if (defined($options->{"fail"})) {
+            $omode = "" . $options->{"fail"};
+        }
+        $bad = opt_pattern($options->{"reject"});
+        $ignore = opt_pattern($options->{"ignore"});
+    }
+    my str $ldel = defined($ldel_in) ? "" . $ldel_in : default_ldel();
+    $err = undef;
+    my array @m = match_tagged($st, $pre, $ldel, $rdel, $omode, $bad, $ignore);
+    if (scalar(@m) == 0) {
+        return fail_res($st, "", 0);
+    }
+    return succeed_res($st, [$m[2], $m[3] + $m[5] + $m[7], $m[8], $m[9], $m[0], $m[1],
+        $m[2], $m[3], $m[4], $m[5], $m[6], $m[7]], 0, 0);
+}
+
+func extract_tagged(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my scalar $res = tagged_res($st, $a[1], $a[2], $a[3], $a[4]);
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+func gen_extract_tagged(scalar $ldel = undef, scalar $rdel = undef, scalar $pre = undef, scalar $options = undef) scalar {
+    my scalar $ldel_re = $ldel;
+    if ($ldel) {
+        $ldel_re = "(?^:" . $ldel . ")";
+    }
+    return func (scalar $text) {
+        my scalar $st = st_begin($text);
+        my scalar $res = tagged_res($st, $ldel_re, $rdel, $pre, $options);
+        return @{$res->[0]};
+    };
+}
+
+# ---- Perl variables
+
+private func match_variable(scalar $st, str $pre) array {
+    my int $startpos = $st->{"p"};
+    if (!mat($st, $pre)) {
+        failmsg("Did not find prefix: /" . pre_label($pre) . "/", $st->{"p"});
+        return ();
+    }
+    my int $varpos = $st->{"p"};
+    if (!mat($st, '(?i)\\$\\s*(?!::)(\\d+|[\\]\\[&`\'+*./|,";%=~:?!@<>()-]|\\^[a-z]?)')) {
+        if (!mat($st, '((\\$#?|[*@%]|\\\\&)+)')) {
+            failmsg("Did not find leading dereferencer", $st->{"p"});
+            $st->{"p"} = $startpos;
+            return ();
+        }
+        my str $deref = cap($st, 1);
+        my int $ok = 0;
+        if (mat($st, '(?i)\\s*(?:::|\')?(?:[_a-z]\\w*(?:::|\'))*[_a-z]\\w*')) {
+            $ok = 1;
+        } else {
+            my array @cb = match_codeblock($st, "()", '\\{', '\\s*(\\})', '\\{', '\\}', 0);
+            if (scalar(@cb) > 0 || $deref eq "\$#" || $deref eq "\$\$" || $st->{"p"} == $st->{"n"}) {
+                $ok = 1;
+            }
+        }
+        if (!$ok) {
+            failmsg("Bad identifier after dereferencer", $st->{"p"});
+            $st->{"p"} = $startpos;
+            return ();
+        }
+    }
+    while (1) {
+        if (mat($st, '\\s*(?:->)?\\s*[{]\\w+[}]')) {
+            next;
+        }
+        my array @c1 = match_codeblock($st, '\\s*->\\s*(?:[_a-zA-Z]\\w+\\s*)?', '[({\\[]', '\\s*([)}\\]])', '[({\\[]', '[)}\\]]', 0);
+        if (scalar(@c1) > 0) {
+            next;
+        }
+        my array @c2 = match_codeblock($st, '\\s*', '[{\\[]', '\\s*([}\\]])', '[{\\[]', '[}\\]]', 0);
+        if (scalar(@c2) > 0) {
+            next;
+        }
+        my array @c3 = match_variable($st, '\\s*->\\s*');
+        if (scalar(@c3) > 0) {
+            next;
+        }
+        if (mat($st, '\\s*->\\s*\\w+(?![{(\\[])')) {
+            next;
+        }
+        last;
+    }
+    $st->{"sv"} = 0;
+    $st->{"qv"} = 0;
+    my int $endpos = $st->{"p"};
+    return ($startpos, $varpos - $startpos,
+        $varpos, $endpos - $varpos,
+        $endpos, $st->{"n"} - $endpos);
+}
+
+func extract_variable(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my str $pre = defined($a[1]) ? "" . $a[1] : '\\s*';
+    my array @m = match_variable($st, $pre);
+    my scalar $res = undef;
+    if (scalar(@m) == 0) {
+        $res = fail_res($st, "", 0);
+    } else {
+        $res = succeed_res($st, [$m[2], $m[3], $m[4], $m[5], $m[0], $m[1]], 0, 0);
+    }
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+# ---- code blocks
+
+# RDEL_OUTER is a pattern whose first group is the closing bracket
+private func match_codeblock(scalar $st, str $pre, str $ldel_outer, str $rdel_outer, str $ldel_inner, str $rdel_inner, scalar $rd) array {
+    my int $startpos = $st->{"p"};
+    if (!mat($st, $pre)) {
+        failmsg("Did not match prefix /" . pre_label($pre) . "/ at\"" . near($st, $st->{"p"}) . "...\"", $st->{"p"});
+        return ();
+    }
+    my int $codepos = $st->{"p"};
+    if (!mat($st, "(" . $ldel_outer . ")")) {
+        failmsg("Did not find expected opening bracket at \"" . near($st, $st->{"p"}) . "...\"", $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    my str $closing = cap($st, 1);
+    $closing =~ tr/([<{/)]>}/;
+    my int $matched = 0;
+    if (($st->{"p"} == 0 && !$st->{"nz"}) || !defined($st->{"sv"})) {
+        $st->{"sv"} = 1;
+        $st->{"qv"} = 0;
+    }
+    while ($st->{"p"} < $st->{"n"}) {
+        if ($rd && mat($st, '(\\Q(?)\\E|\\Q(s?)\\E|\\Q(s)\\E)')) {
+            $st->{"sv"} = 0;
+            $st->{"qv"} = 0;
+            $err = undef;
+            next;
+        }
+        if (mat($st, '\\s*#.*')) {
+            $err = undef;
+            next;
+        }
+        if (mat($st, $rdel_outer)) {
+            my str $c1 = cap($st, 1);
+            if ($closing ne "" && $c1 eq $closing) {
+                $matched = 1;
+            } else {
+                if ($c1 eq ">") {
+                    $err = undef;
+                    next;
+                }
+                failmsg("Mismatched closing bracket at \"" . near($st, $st->{"p"}) . "...\". Expected '" . $closing . "'", $st->{"p"});
+            }
+            last;
+        }
+        my int $got = 0;
+        my array @mv = match_variable($st, '\\s*');
+        if (scalar(@mv) > 0) {
+            $got = 1;
+        } else {
+            my array @mq = match_quotelike($st, '\\s*', $st->{"sv"}, $st->{"qv"});
+            if (scalar(@mq) > 0) {
+                $got = 1;
+            }
+        }
+        if ($got) {
+            $st->{"sv"} = 0;
+            $st->{"qv"} = 0;
+            $err = undef;
+            next;
+        }
+        if (mat($st, '\\s*(?!' . $ldel_inner . ')(?:' . $RE_PREREGEX_PAT . '|' . $RE_EXPR_PAT . ')')) {
+            $st->{"sv"} = 1;
+            $st->{"qv"} = 1;
+            $err = undef;
+            next;
+        }
+        my array @cb = match_codeblock($st, '\\s*', $ldel_inner, '\\s*(' . $rdel_inner . ')', $ldel_inner, $rdel_inner, $rd);
+        if (scalar(@cb) > 0) {
+            $st->{"sv"} = 1;
+            $st->{"qv"} = 1;
+            $err = undef;
+            next;
+        }
+        if (mat($st, '\\s*' . $ldel_outer)) {
+            failmsg("Improperly nested codeblock at \"" . near($st, $st->{"p"}) . "...\"", $st->{"p"});
+            last;
+        }
+        $st->{"sv"} = 0;
+        $st->{"qv"} = 0;
+        mat($st, '\\s*(\\w+|[-=>]>|.|\\Z)');
+        $err = undef;
+    }
+    if (!$matched) {
+        if (!defined($err)) {
+            failmsg("No match found for opening bracket", $st->{"p"});
+        }
+        return ();
+    }
+    $st->{"sv"} = undef;
+    $st->{"qv"} = undef;
+    my int $endpos = $st->{"p"};
+    return ($startpos, $codepos - $startpos,
+        $codepos, $endpos - $codepos,
+        $endpos, $st->{"n"} - $endpos);
+}
+
+private func ec_one(str $del, int $left) str {
+    my str $only = "";
+    for (my int $i = 0; $i < length($del); $i = $i + 1) {
+        my str $ch = substr($del, $i, 1);
+        my str $m = "";
+        if ($ch eq "[" || $ch eq "]") { $m = $left ? "[" : "]"; }
+        elsif ($ch eq "(" || $ch eq ")") { $m = $left ? "(" : ")"; }
+        elsif ($ch eq "<" || $ch eq ">") { $m = $left ? "<" : ">"; }
+        elsif ($ch eq "{" || $ch eq "}") { $m = $left ? "{" : "}"; }
+        if ($m eq "") {
+            next;
+        }
+        if ($only eq "" || substr($only, -1) ne $m) {
+            $only .= $m;
+        }
+    }
+    return "(" . alt_of_chars($only) . ")";
+}
+
+func extract_codeblock(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my str $ldel_inner = defined($a[1]) ? "" . $a[1] : "{";
+    my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
+    my str $ldel_outer = defined($a[3]) ? "" . $a[3] : $ldel_inner;
+    my scalar $rd = $a[4];
+    my array @m = match_codeblock($st, $pre, ec_one($ldel_outer, 1), '\\s*(' . ec_one($ldel_outer, 0) . ')',
+        ec_one($ldel_inner, 1), ec_one($ldel_inner, 0), $rd);
+    my scalar $res = undef;
+    if (scalar(@m) == 0) {
+        $res = fail_res($st, "", 0);
+    } else {
+        $res = succeed_res($st, [$m[2], $m[3], $m[4], $m[5], $m[0], $m[1]], 0, 0);
+    }
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+# ---- quotes and quote-like operators
+
+private func op_mods(str $op) str {
+    if ($op eq "none" || $op eq "m") { return '[cgimsox]*'; }
+    if ($op eq "s") { return '[cegimsox]*'; }
+    if ($op eq "tr" || $op eq "y") { return '[cds]*'; }
+    if ($op eq "qr") { return '[imsx]*'; }
+    return "";
+}
+
+private func match_quotelike(scalar $st, str $pre, scalar $allow_slash_match, scalar $allow_qmark_match) array {
+    if (($st->{"p"} == 0 && !$st->{"nz"}) || !defined($st->{"sv"})) {
+        $st->{"sv"} = 1;
+        $st->{"qv"} = 0;
+    }
+    my int $textlen = $st->{"n"};
+    my int $startpos = $st->{"p"};
+    if (!mat($st, $pre)) {
+        failmsg("Did not find prefix /" . pre_label($pre) . "/ at \"" . near($st, $st->{"p"}) . "...\"", $st->{"p"});
+        return ();
+    }
+    my int $oppos = $st->{"p"};
+    my str $initial = $oppos < $textlen ? substr($st->{"t"}, $oppos, 1) : "";
+    if ($initial eq "\"" || $initial eq "'" || $initial eq "`"
+        || ($allow_slash_match && $initial eq "/")
+        || ($allow_qmark_match && $initial eq "?")) {
+        my str $qi = core::quotemeta($initial);
+        if (!mat($st, '(?s)' . $qi . '[^\\\\' . $initial . ']*(\\\\.[^\\\\' . $initial . ']*)*' . $qi)) {
+            failmsg("Did not find closing delimiter to match '" . $initial . "' at \"" . near($st, $oppos) . "...\"", $st->{"p"});
+            $st->{"p"} = $startpos;
+            return ();
+        }
+        my int $modpos = $st->{"p"};
+        my int $rd1pos = $modpos - 1;
+        if ($initial eq "/" || $initial eq "?") {
+            mat($st, op_mods("none"));
+        }
+        my int $endpos = $st->{"p"};
+        $st->{"sv"} = 0;
+        $st->{"qv"} = 0;
+        return ($startpos, $oppos - $startpos,
+            $oppos, 0,
+            $oppos, 1,
+            $oppos + 1, $rd1pos - $oppos - 1,
+            $rd1pos, 1,
+            $modpos, 0,
+            $modpos, 0,
+            $modpos, 0,
+            $modpos, $endpos - $modpos,
+            $endpos, $textlen - $endpos);
+    }
+
+    # the operator must start a word
+    my int $op_ok = 1;
+    my str $before = $oppos > 0 ? substr($st->{"t"}, $oppos - 1, 1) : $st->{"pc"};
+    if ($initial =~ /\w/ && $before =~ /\w/) {
+        $op_ok = 0;
+    }
+    if (!$op_ok || !mat($st, '((?:m|s|qq|qx|qw|q|qr|tr|y)\\b(?=\\s*\\S)|<<(?=[a-zA-Z]|\\s*[\'"`;,]))')) {
+        failmsg("No quotelike operator found after prefix at \"" . near($st, $st->{"p"}) . "...\"", $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    my str $op = cap($st, 1);
+
+    if ($op eq "<<") {
+        my int $ld1pos = $st->{"p"};
+        my str $label = "";
+        if (mat($st, '([A-Za-z_]\\w*)')) {
+            $label = cap($st, 1);
+        } elsif (mat($st, '(?s)\'([^\'\\\\]*(?:\\\\.[^\'\\\\]*)*)\'')) {
+            $label = cap($st, 1);
+        } elsif (mat($st, '(?s)"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"')) {
+            $label = cap($st, 1);
+        } elsif (mat($st, '(?s)`([^`\\\\]*(?:\\\\.[^`\\\\]*)*)`')) {
+            $label = cap($st, 1);
+        }
+        my int $extrapos = $st->{"p"};
+        mfind($st, '.*\\n');
+        my int $str1pos = $st->{"p"};
+        $st->{"p"} = $st->{"p"} - 1;
+        if (!mfind($st, '.*?\\n(?=' . core::quotemeta($label) . '\\n)')) {
+            failmsg("Missing here doc terminator ('" . $label . "') after \"" . near($st, $startpos) . "...\"", $st->{"p"});
+            $st->{"p"} = $startpos;
+            return ();
+        }
+        my int $rd1pos = $st->{"p"};
+        mfind($st, core::quotemeta($label) . '\\n');
+        my int $ld2pos = $st->{"p"};
+        $st->{"sv"} = 0;
+        $st->{"qv"} = 0;
+        return ($startpos, $oppos - $startpos,
+            $oppos, length($op),
+            $ld1pos, $extrapos - $ld1pos,
+            $str1pos, $rd1pos - $str1pos,
+            $rd1pos, $ld2pos - $rd1pos,
+            $ld2pos, 0,
+            $ld2pos, 0,
+            $ld2pos, 0,
+            $ld2pos, 0,
+            $ld2pos, $textlen - $ld2pos,
+            $extrapos, $str1pos - $extrapos);
+    }
+
+    mat($st, '\\s*');
+    my int $ld1pos = $st->{"p"};
+    my int $str1pos = $ld1pos + 1;
+    if (!mat($st, '(\\S)')) {
+        failmsg("No block delimiter found after quotelike " . $op, $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    if (substr($st->{"t"}, $ld1pos, 2) eq "=>") {
+        failmsg("quotelike " . $op . " was actually quoted by '=>'", $st->{"p"});
+        $st->{"p"} = $startpos;
+        return ();
+    }
+    my str $ldel1 = core::quotemeta(cap($st, 1));
+    my str $rdel1 = $ldel1;
+    $st->{"p"} = $ld1pos;
+    my int $ld2pos = 0;
+    my int $rd1pos = 0;
+    if ($ldel1 =~ /[\[(<{]/) {
+        $rdel1 =~ tr/[({</])}>/;
+        my array @mb = match_bracketed($st, "", "(" . $ldel1 . ")", "", 0, "(" . $rdel1 . ")");
+        if (scalar(@mb) == 0) {
+            $st->{"p"} = $startpos;
+            return ();
+        }
+        $ld2pos = $st->{"p"};
+        $rd1pos = $ld2pos - 1;
+    } else {
+        if (!mat($st, '(?s)' . $ldel1 . '[^\\\\' . $ldel1 . ']*(\\\\.[^\\\\' . $ldel1 . ']*)*' . $ldel1)) {
+            $st->{"p"} = $startpos;
+            return ();
+        }
+        $rd1pos = $st->{"p"} - 1;
+        $ld2pos = $rd1pos;
+    }
+
+    my int $second_arg = ($op eq "s" || $op eq "tr" || $op eq "y") ? 1 : 0;
+    my int $str2pos = 0;
+    my int $rd2pos = 0;
+    if ($second_arg) {
+        my str $ldel2 = $ldel1;
+        my str $rdel2 = $ldel1;
+        if ($ldel1 =~ /[\[(<{]/) {
+            if (!mat($st, '\\s*(\\S)')) {
+                failmsg("Missing second block for quotelike " . $op, $st->{"p"});
+                $st->{"p"} = $startpos;
+                return ();
+            }
+            $ldel2 = core::quotemeta(cap($st, 1));
+            $rdel2 = $ldel2;
+            $rdel2 =~ tr/[({</])}>/;
+        }
+        $str2pos = $ld2pos + 1;
+        if ($ldel2 =~ /[\[(<{]/) {
+            $st->{"p"} = $st->{"p"} - 1;
+            my array @mb2 = match_bracketed($st, "", "(" . $ldel2 . ")", "", 0, "(" . $rdel2 . ")");
+            if (scalar(@mb2) == 0) {
+                $st->{"p"} = $startpos;
+                return ();
+            }
+        } else {
+            if (!mfind($st, '(?s)[^\\\\' . $ldel2 . ']*(\\\\.[^\\\\' . $ldel2 . ']*)*' . $ldel2)) {
+                $st->{"p"} = $startpos;
+                return ();
+            }
+        }
+        $rd2pos = $st->{"p"} - 1;
+    } else {
+        $ld2pos = $rd1pos;
+        $str2pos = $rd1pos;
+        $rd2pos = $rd1pos;
+    }
+
+    my int $modpos = $st->{"p"};
+    mat($st, "(" . op_mods($op) . ")");
+    my int $endpos = $st->{"p"};
+    $st->{"sv"} = undef;
+    $st->{"qv"} = undef;
+    return ($startpos, $oppos - $startpos,
+        $oppos, length($op),
+        $ld1pos, 1,
+        $str1pos, $rd1pos - $str1pos,
+        $rd1pos, 1,
+        $ld2pos, $second_arg,
+        $str2pos, $rd2pos - $str2pos,
+        $rd2pos, $second_arg,
+        $modpos, $endpos - $modpos,
+        $endpos, $textlen - $endpos);
+}
+
+func extract_quotelike(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $st = st_begin($a[0]);
+    my str $pre = defined($a[1]) ? "" . $a[1] : '\\s*';
+    my array @m = match_quotelike($st, $pre, $st->{"sv"}, $st->{"qv"});
+    my scalar $res = undef;
+    if (scalar(@m) == 0) {
+        $res = fail_res($st, "", 0);
+    } else {
+        my array @sp = ($m[2], $m[18] - $m[2], $m[18], $m[19], $m[0], $m[1]);
+        for (my int $i = 2; $i <= 17; $i = $i + 1) {
+            push(@sp, $m[$i]);
+        }
+        my int $extrapos = 0;
+        my int $extralen = 0;
+        if (scalar(@m) > 20) {
+            $extrapos = $m[20];
+            $extralen = $m[21];
+        }
+        $res = succeed_res($st, \@sp, $extrapos, $extralen);
+    }
+    if ($want) {
+        return @{$res->[0]};
+    }
+    return $res->[1];
+}
+
+# ---- several fields
+
+private func update_patvalid(scalar $ms, str $text) void {
+    my str $p_num = '(?:' . $RE_NUM . '|[\\)\\]])\\s*$';
+    my str $p_pre = $RE_PREREGEX_PAT . '\\s*$';
+    my str $p_expr = $RE_EXPR_PAT . '\\s*$';
+    if ($ms->{"sv"} && $text =~ $p_num) {
+        $ms->{"sv"} = 0;
+        $ms->{"qv"} = 0;
+    } elsif (!$ms->{"sv"} && $text =~ $p_pre) {
+        $ms->{"sv"} = 1;
+        $ms->{"qv"} = 1;
+    } elsif (!$ms->{"sv"} && $text =~ $p_expr) {
+        $ms->{"sv"} = 1;
+        $ms->{"qv"} = 0;
+    }
+}
+
+private func default_funcs() array {
+    my array @f = (
+        func (scalar $t) { my array @r = extract_variable($t, ""); return @r; },
+        func (scalar $t) { my array @r = extract_quotelike($t, ""); return @r; },
+        func (scalar $t) { my array @r = extract_codeblock($t, "{}", ""); return @r; }
+    );
+    return @f;
+}
+
+func extract_multiple(scalar ...@a) dynamic {
+    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my scalar $tref = undef;
+    my str $text = "";
+    if (ref($a[0]) eq "SCALAR" || ref($a[0]) eq "REF") {
+        $tref = $a[0];
+        my scalar $v = ${$a[0]};
+        $text = defined($v) ? "" . $v : "";
+    } elsif (defined($a[0])) {
+        $text = "" . $a[0];
+    }
+    my array @func = ();
+    if (defined($a[1])) {
+        @func = @{$a[1]};
+    } else {
+        @func = default_funcs();
+    }
+    my int $max = (defined($a[2]) && $a[2] > 0) ? int($a[2]) : 1000000000;
+    my scalar $igunk = $a[3];
+    if (!$want) {
+        $max = 1;
+    }
+
+    my array @class = ();
+    for (my int $k = 0; $k < scalar(@func); $k = $k + 1) {
+        my scalar $f = $func[$k];
+        my scalar $cls = undef;
+        if (ref($f) eq "HASH") {
+            foreach my $key (keys(%{$f})) {
+                $cls = $key;
+                $f = $f->{$key};
+            }
+            $func[$k] = $f;
+        }
+        push(@class, $cls);
+    }
+
+    my scalar $saved = $mstate;
+    my hash %ms = ("sv" => 1, "qv" => 0, "nz" => 0, "pc" => "");
+    $mstate = \%ms;
+
+    my array @fields = ();
+    my int $pos = 0;
+    my int $lastpos = 0;
+    my scalar $firstpos = undef;
+    my scalar $unkpos = undef;
+    my int $nf = scalar(@func);
+
+    FIELD: while ($pos < length($text)) {
+        for (my int $i = 0; $i < $nf; $i = $i + 1) {
+            my scalar $field = undef;
+            my str $pref = "";
+            my scalar $class = $class[$i];
+            my scalar $fn = $func[$i];
+            $lastpos = $pos;
+            my int $newpos = $pos;
+            my str $rest = substr($text, $pos);
+            if (ref($fn) eq "CODE") {
+                $ms{"nz"} = $pos > 0 ? 1 : 0;
+                $ms{"pc"} = $pos > 0 ? substr($text, $pos - 1, 1) : "";
+                my int $fl_saved = $force_list;
+                my int $bo_saved = $base_off;
+                $force_list = 1;
+                $base_off = $bo_saved + $pos;
+                my array @r = $fn->($rest);
+                $force_list = $fl_saved;
+                $base_off = $bo_saved;
+                $ms{"nz"} = 0;
+                if (scalar(@r) >= 2 && defined($r[0]) && defined($r[1])) {
+                    $field = "" . $r[0];
+                    if (scalar(@r) > 2 && defined($r[2])) {
+                        $pref = "" . $r[2];
+                    }
+                    $text = substr($text, 0, $pos) . $pref . $field . $r[1];
+                    $newpos = $pos + length($pref) + length($field);
+                }
+            } else {
+                my str $full = "\\A(?:" . $fn . ")";
+                if ($rest =~ $full) {
+                    my array @c = captures();
+                    $newpos = $pos + length($c[0]);
+                    if (scalar(@c) > 1 && defined($c[1])) {
+                        $field = $c[1];
+                    } else {
+                        $field = $c[0];
+                    }
+                }
+            }
+            $pos = $newpos;
+            if (defined($field) && length($field) > 0) {
+                if (!$igunk) {
+                    if (length($pref) > 0 && !defined($unkpos)) {
+                        $unkpos = $lastpos;
+                    }
+                    if (defined($unkpos)) {
+                        push(@fields, substr($text, $unkpos, $lastpos - $unkpos) . $pref);
+                        if (!defined($firstpos)) {
+                            $firstpos = $unkpos;
+                        }
+                        $unkpos = undef;
+                        if (scalar(@fields) == $max) {
+                            last FIELD;
+                        }
+                    }
+                }
+                if ($class) {
+                    my str $boxed = $field;
+                    push(@fields, bless(\$boxed, "" . $class));
+                } else {
+                    push(@fields, $field);
+                }
+                update_patvalid(\%ms, $field);
+                if (!defined($firstpos)) {
+                    $firstpos = $lastpos;
+                }
+                $lastpos = $pos;
+                if (scalar(@fields) == $max) {
+                    last FIELD;
+                }
+                next FIELD;
+            }
+        }
+        if ($pos < length($text)) {
+            $pos = $pos + 1;
+            if (!$igunk && !defined($unkpos)) {
+                $unkpos = $pos - 1;
+            }
+            if (defined($unkpos)) {
+                update_patvalid(\%ms, substr($text, $unkpos, $pos - $unkpos));
+            } else {
+                update_patvalid(\%ms, substr($text, 0, $pos));
+            }
+        }
+    }
+
+    if (defined($unkpos)) {
+        push(@fields, substr($text, $unkpos));
+        if (!defined($firstpos)) {
+            $firstpos = $unkpos;
+        }
+        $lastpos = length($text);
+    }
+    $mstate = $saved;
+
+    if ($want) {
+        if (defined($tref)) {
+            $$tref = substr($text, $lastpos);
+        }
+        return @fields;
+    }
+    if (defined($tref)) {
+        my int $fp = defined($firstpos) ? $firstpos : 0;
+        $$tref = substr($text, 0, $fp) . substr($text, $lastpos);
+    }
+    return $fields[0];
+}

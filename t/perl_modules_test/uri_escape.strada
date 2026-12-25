@@ -1,0 +1,64 @@
+# URI::Escape: uri_escape (default set, a set as text, a regex object),
+# uri_escape_utf8, uri_unescape. Expected output is Perl 5.38's (URI::Escape 5.27).
+use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    my array @cp = length($t) == core::byte_length($t) ? core::unpack("C*", $t) : core::unpack("U*", $t);
+    my str $o = "";
+    foreach my int $c (@cp) { $o .= ($c >= 32 && $c <= 126) ? chr($c) : sprintf("\\x{%X}", $c); }
+    return "[" . $o . "]";
+}
+func err(scalar $e) str { my str $m = "" . $e; $m =~ s/ at .*//s; return $m; }
+
+func main() int {
+    say("1 ", vis(uri_escape("10% is enough\n")));
+    say("2 ", vis(uri_escape("abc-._~XYZ019")));
+    say("3 ", vis(uri_escape("a b/c?d=e&f#g")));
+    say("4 ", vis(uri_escape("")), " ", vis(uri_escape(undef)));
+    say("5 ", vis(uri_escape("!*'();:\@&=+\$,/?#[]")));
+    say("6 ", vis(uri_escape("caf\x{E9}")));
+    say("7 ", vis(uri_escape(core::byte(0) . core::byte(1) . core::byte(0x7f) . core::byte(0x80) . core::byte(0xff))));
+    say("8 ", vis(uri_escape("a b/c", "^A-Za-z/")));
+    say("9 ", vis(uri_escape("hello world", "a-z")));
+    say("10 ", vis(uri_escape("foo", '\0-\377')));
+    say("11 ", vis(uri_escape("tab\there caf\x{E9}", '\x00-\x1f\x7f-\xff')));
+    say("12 ", vis(uri_escape("a[b]c", "[]")));
+    say("13 ", vis(uri_escape("a[b]c^d", '\[\]')));
+    say("14 ", vis(uri_escape("x1 y2", "[:digit:]")));
+    say("15 ", vis(uri_escape("x1 y2-z", "[:digit:][:space:]")));
+    say("16 ", vis(uri_escape("a\\b", "\\")));
+    say("17 ", vis(uri_escape("a\\b]c", "\\\\")));
+    say("18 ", vis(uri_escape("a1b22c", qr/[0-9]+/)));
+    say("19 ", vis(uri_escape("Hello World", qr/[^A-Za-z]/)));
+    say("20 ", vis(uri_escape("aXbXXc", qr/X+b?/)));
+    say("21 ", vis(uri_escape("\x{263A}", "a-z")));
+    try { uri_escape("smile \x{263A}"); } catch ($e) { say("22 ", err($e)); }
+    try { uri_escape("\x{263A}\x{100}", qr/\x{100}/); } catch ($e) { say("23 ", err($e)); }
+    say("24 ", vis(uri_escape("\x{263A}x", qr/x/)));
+    say("25 ", vis(uri_escape_utf8("smile \x{263A}")));
+    say("26 ", vis(uri_escape_utf8("caf\x{E9}")));
+    say("27 ", vis(uri_escape_utf8("plain text")), " ", vis(uri_escape_utf8(undef)));
+    say("28 ", vis(uri_escape_utf8("\x{E9}a b", "^a-z ")));
+    say("29 ", vis(uri_escape_utf8("\x{1F600}")));
+    say("30 ", vis(uri_unescape("%41%2fb")));
+    say("31 ", vis(uri_unescape("10%25%20is%20enough%0A")));
+    say("32 ", vis(uri_unescape("%zz%4%41%")));
+    say("33 ", vis(uri_unescape("%C3%A9")), " ", vis(uri_unescape("%e9%E9")));
+    say("34 ", vis(uri_unescape("")), " ", vis(uri_unescape(undef)));
+    my array @l = uri_unescape("%41", "b%20c", "%7e");
+    say("35 ", scalar(@l), " ", join("|", map { vis($_); } @l));
+    my $first = uri_unescape("%41", "%42");
+    say("36 ", vis($first));
+    say("37 ", vis(uri_unescape("a+b%2Bc")));
+    say("38 ", vis(uri_unescape(uri_escape("round trip: " . core::byte(0) . core::byte(0xff) . " ~!"))));
+    say("39 ", vis(uri_unescape("\x{263A}%41%E9")));
+    say("40 ", vis(URI::Escape::escape_char("a b")), " ", vis(URI::Escape::escape_char("\x{263A}")), " ", vis(URI::Escape::escape_char("\x{E9}")));
+    say("41 ", vis($URI::Escape::escapes{"a"}), " ", vis($URI::Escape::escapes{"\n"}), " ", vis($URI::Escape::escapes{core::byte(255)}), " ", scalar(keys(%URI::Escape::escapes)));
+    say("42 ", vis(uri_escape("a.b", ".")), " ", vis(uri_escape("a-b", "-")), " ", vis(uri_escape("a^b", "\\^")));
+    say("43 ", vis(uri_escape(12345)), " ", vis(uri_escape("0")), " ", vis(uri_unescape("0")));
+    say("44 ", vis(uri_escape("x y", "^A-Za-z0-9\\-\\._~")));
+    say("45 ", vis(uri_escape("AbC", "a-z")), " ", vis(uri_escape("price: \$5", '$')));
+    return 0;
+}

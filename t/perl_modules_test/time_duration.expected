@@ -1,0 +1,165 @@
+0: 0 seconds | 0 seconds | 0 seconds | 0 seconds | 0 seconds
+0: 0s | 0s | right now
+1: 1 second | 1 second | 1 second | 1 second | 1 second
+1: 1s | 1s | 1s ago
+2: 2 seconds | 2 seconds | 2 seconds | 2 seconds | 2 seconds
+2: 2s | 2s | 2s ago
+59: 59 seconds | 59 seconds | 59 seconds | 59 seconds | 59 seconds
+59: 59s | 59s | 59s ago
+60: 1 minute | 1 minute | 1 minute | 1 minute | 1 minute
+60: 1m | 1m | 1m ago
+61: 1 minute and 1 second | 1 minute | 1 minute and 1 second | 1 minute and 1 second | 1 minute and 1 second
+61: 1m1s | 1m1s | 1m1s ago
+89: 1 minute and 29 seconds | 1 minute | 1 minute and 29 seconds | 1 minute and 29 seconds | 1 minute and 29 seconds
+89: 1m29s | 1m29s | 1m29s ago
+90: 1 minute and 30 seconds | 2 minutes | 1 minute and 30 seconds | 1 minute and 30 seconds | 1 minute and 30 seconds
+90: 1m30s | 1m30s | 1m30s ago
+91: 1 minute and 31 seconds | 2 minutes | 1 minute and 31 seconds | 1 minute and 31 seconds | 1 minute and 31 seconds
+91: 1m31s | 1m31s | 1m31s ago
+119: 1 minute and 59 seconds | 2 minutes | 1 minute and 59 seconds | 1 minute and 59 seconds | 1 minute and 59 seconds
+119: 1m59s | 1m59s | 1m59s ago
+120: 2 minutes | 2 minutes | 2 minutes | 2 minutes | 2 minutes
+120: 2m | 2m | 2m ago
+130: 2 minutes and 10 seconds | 2 minutes | 2 minutes and 10 seconds | 2 minutes and 10 seconds | 2 minutes and 10 seconds
+130: 2m10s | 2m10s | 2m10s ago
+150: 2 minutes and 30 seconds | 3 minutes | 2 minutes and 30 seconds | 2 minutes and 30 seconds | 2 minutes and 30 seconds
+150: 2m30s | 2m30s | 2m30s ago
+3599: 59 minutes and 59 seconds | 1 hour | 59 minutes and 59 seconds | 59 minutes and 59 seconds | 59 minutes and 59 seconds
+3599: 59m59s | 59m59s | 59m59s ago
+3600: 1 hour | 1 hour | 1 hour | 1 hour | 1 hour
+3600: 1h | 1h | 1h ago
+3601: 1 hour and 1 second | 1 hour | 1 hour and 1 second | 1 hour and 1 second | 1 hour and 1 second
+3601: 1h1s | 1h1s | 1h1s ago
+3620: 1 hour and 20 seconds | 1 hour | 1 hour and 20 seconds | 1 hour and 20 seconds | 1 hour and 20 seconds
+3620: 1h20s | 1h20s | 1h20s ago
+3659: 1 hour and 59 seconds | 1 hour | 1 hour and 59 seconds | 1 hour and 59 seconds | 1 hour and 59 seconds
+3659: 1h59s | 1h59s | 1h59s ago
+3660: 1 hour and 1 minute | 1 hour | 1 hour and 1 minute | 1 hour and 1 minute | 1 hour and 1 minute
+3660: 1h1m | 1h1m | 1h1m ago
+5400: 1 hour and 30 minutes | 2 hours | 1 hour and 30 minutes | 1 hour and 30 minutes | 1 hour and 30 minutes
+5400: 1h30m | 1h30m | 1h30m ago
+7199: 2 hours | 2 hours | 1 hour, 59 minutes, and 59 seconds | 1 hour, 59 minutes, and 59 seconds | 1 hour, 59 minutes, and 59 seconds
+7199: 2h | 1h59m59s | 1h59m59s ago
+7200: 2 hours | 2 hours | 2 hours | 2 hours | 2 hours
+7200: 2h | 2h | 2h ago
+7386: 2 hours and 3 minutes | 2 hours | 2 hours, 3 minutes, and 6 seconds | 2 hours, 3 minutes, and 6 seconds | 2 hours, 3 minutes, and 6 seconds
+7386: 2h3m | 2h3m6s | 2h3m6s ago
+86399: 1 day | 1 day | 23 hours, 59 minutes, and 59 seconds | 23 hours, 59 minutes, and 59 seconds | 23 hours, 59 minutes, and 59 seconds
+86399: 1d | 23h59m59s | 23h59m59s ago
+86400: 1 day | 1 day | 1 day | 1 day | 1 day
+86400: 1d | 1d | 1d ago
+86401: 1 day and 1 second | 1 day | 1 day and 1 second | 1 day and 1 second | 1 day and 1 second
+86401: 1d1s | 1d1s | 1d1s ago
+90000: 1 day and 1 hour | 1 day | 1 day and 1 hour | 1 day and 1 hour | 1 day and 1 hour
+90000: 1d1h | 1d1h | 1d1h ago
+93784: 1 day and 2 hours | 1 day | 1 day, 2 hours, and 3 minutes | 1 day, 2 hours, 3 minutes, and 4 seconds | 1 day, 2 hours, 3 minutes, and 4 seconds
+93784: 1d2h | 1d2h3m4s | 1d2h3m ago
+129600: 1 day and 12 hours | 2 days | 1 day and 12 hours | 1 day and 12 hours | 1 day and 12 hours
+129600: 1d12h | 1d12h | 1d12h ago
+172799: 2 days | 2 days | 2 days | 1 day, 23 hours, 59 minutes, and 59 seconds | 1 day, 23 hours, 59 minutes, and 59 seconds
+172799: 2d | 1d23h59m59s | 2d ago
+604800: 7 days | 7 days | 7 days | 7 days | 7 days
+604800: 7d | 7d | 7d ago
+2592000: 30 days | 30 days | 30 days | 30 days | 30 days
+2592000: 30d | 30d | 30d ago
+31535999: 1 year | 1 year | 1 year | 364 days, 23 hours, 59 minutes, and 59 seconds | 364 days, 23 hours, 59 minutes, and 59 seconds
+31535999: 1y | 364d23h59m59s | 1y ago
+31536000: 1 year | 1 year | 1 year | 1 year | 1 year
+31536000: 1y | 1y | 1y ago
+31536001: 1 year and 1 second | 1 year | 1 year and 1 second | 1 year and 1 second | 1 year and 1 second
+31536001: 1y1s | 1y1s | 1y1s ago
+31622400: 1 year and 1 day | 1 year | 1 year and 1 day | 1 year and 1 day | 1 year and 1 day
+31622400: 1y1d | 1y1d | 1y1d ago
+34300800: 1 year and 32 days | 1 year | 1 year and 32 days | 1 year and 32 days | 1 year and 32 days
+34300800: 1y32d | 1y32d | 1y32d ago
+63072000: 2 years | 2 years | 2 years | 2 years | 2 years
+63072000: 2y | 2y | 2y ago
+94798859: 3 years and 2 days | 3 years | 3 years, 2 days, and 5 hours | 3 years, 2 days, 5 hours, and 59 seconds | 3 years, 2 days, 5 hours, and 59 seconds
+94798859: 3y2d | 3y2d5h59s | 3y2d5h ago
+315360000: 10 years | 10 years | 10 years | 10 years | 10 years
+315360000: 10y | 10y | 10y ago
+1234567890: 39 years and 54 days | 39 years | 39 years and 54 days | 39 years, 53 days, 23 hours, and 32 minutes | 39 years, 53 days, 23 hours, 31 minutes, and 30 seconds
+1234567890: 39y54d | 39y53d23h31m30s | 39y54d ago
+31535999: 1 year | 1 year | 1 year | 364 days, 23 hours, 59 minutes, and 59 seconds | 364 days, 23 hours, 59 minutes, and 59 seconds
+31535999: 1y | 364d23h59m59s | 1y ago
+31492800: 364 days and 12 hours | 1 year | 364 days and 12 hours | 364 days and 12 hours | 364 days and 12 hours
+31492800: 364d12h | 364d12h | 364d12h ago
+31542650: 1 year and 2 hours | 1 year | 1 year, 1 hour, and 51 minutes | 1 year, 1 hour, 50 minutes, and 50 seconds | 1 year, 1 hour, 50 minutes, and 50 seconds
+31542650: 1y2h | 1y1h50m50s | 1y1h51m ago
+31625990: 1 year and 1 day | 1 year | 1 year, 1 day, and 1 hour | 1 year, 1 day, 59 minutes, and 50 seconds | 1 year, 1 day, 59 minutes, and 50 seconds
+31625990: 1y1d | 1y1d59m50s | 1y1d1h ago
+0: right now | right now | right then | right then
+0: right now | right now | right then | right then
+0: right now | right now | right then | right then | 0 seconds
+1: 1 second ago | 1 second from now | 1 second later | 1 second earlier
+1: 1 second ago | 1 second from now | 1 second later | 1 second earlier
+1: 1 second ago | 1 second from now | 1 second later | 1 second earlier | 1 second
+-1: 1 second from now | 1 second ago | 1 second earlier | 1 second later
+-1: 1 second from now | 1 second ago | 1 second earlier | 1 second later
+-1: 1 second from now | 1 second ago | 1 second earlier | 1 second later | 1 second
+59: 59 seconds ago | 59 seconds from now | 59 seconds later | 59 seconds earlier
+59: 59 seconds ago | 59 seconds from now | 59 seconds later | 59 seconds earlier
+59: 59 seconds ago | 59 seconds from now | 59 seconds later | 59 seconds earlier | 59 seconds
+-59: 59 seconds from now | 59 seconds ago | 59 seconds earlier | 59 seconds later
+-59: 59 seconds from now | 59 seconds ago | 59 seconds earlier | 59 seconds later
+-59: 59 seconds from now | 59 seconds ago | 59 seconds earlier | 59 seconds later | 59 seconds
+120: 2 minutes ago | 2 minutes from now | 2 minutes later | 2 minutes earlier
+120: 2 minutes ago | 2 minutes from now | 2 minutes later | 2 minutes earlier
+120: 2 minutes ago | 2 minutes from now | 2 minutes later | 2 minutes earlier | 2 minutes
+-120: 2 minutes from now | 2 minutes ago | 2 minutes earlier | 2 minutes later
+-120: 2 minutes from now | 2 minutes ago | 2 minutes earlier | 2 minutes later
+-120: 2 minutes from now | 2 minutes ago | 2 minutes earlier | 2 minutes later | 2 minutes
+3661: 1 hour and 1 minute ago | 1 hour and 1 minute from now | 1 hour and 1 minute later | 1 hour and 1 minute earlier
+3661: 1 hour, 1 minute, and 1 second ago | 1 hour, 1 minute, and 1 second from now | 1 hour, 1 minute, and 1 second later | 1 hour, 1 minute, and 1 second earlier
+3661: 1 hour ago | 1 hour, 1 minute, and 1 second from now | 1 hour later | 1 hour, 1 minute, and 1 second earlier | 1 hour and 1 minute
+-3661: 1 hour and 1 minute from now | 1 hour and 1 minute ago | 1 hour and 1 minute earlier | 1 hour and 1 minute later
+-3661: 1 hour, 1 minute, and 1 second from now | 1 hour, 1 minute, and 1 second ago | 1 hour, 1 minute, and 1 second earlier | 1 hour, 1 minute, and 1 second later
+-3661: 1 hour from now | 1 hour, 1 minute, and 1 second ago | 1 hour earlier | 1 hour, 1 minute, and 1 second later | 1 hour and 1 minute
+93784: 1 day and 2 hours ago | 1 day and 2 hours from now | 1 day and 2 hours later | 1 day and 2 hours earlier
+93784: 1 day, 2 hours, 3 minutes, and 4 seconds ago | 1 day, 2 hours, 3 minutes, and 4 seconds from now | 1 day, 2 hours, 3 minutes, and 4 seconds later | 1 day, 2 hours, 3 minutes, and 4 seconds earlier
+93784: 1 day ago | 1 day, 2 hours, and 3 minutes from now | 1 day later | 1 day, 2 hours, 3 minutes, and 4 seconds earlier | 1 day and 2 hours
+-93784: 1 day and 2 hours from now | 1 day and 2 hours ago | 1 day and 2 hours earlier | 1 day and 2 hours later
+-93784: 1 day, 2 hours, 3 minutes, and 4 seconds from now | 1 day, 2 hours, 3 minutes, and 4 seconds ago | 1 day, 2 hours, 3 minutes, and 4 seconds earlier | 1 day, 2 hours, 3 minutes, and 4 seconds later
+-93784: 1 day from now | 1 day, 2 hours, and 3 minutes ago | 1 day earlier | 1 day, 2 hours, 3 minutes, and 4 seconds later | 1 day and 2 hours
+4567: 1 hour and 16 minutes ago | 1 hour and 16 minutes from now | 1 hour and 16 minutes later | 1 hour and 16 minutes earlier
+4567: 1 hour, 16 minutes, and 7 seconds ago | 1 hour, 16 minutes, and 7 seconds from now | 1 hour, 16 minutes, and 7 seconds later | 1 hour, 16 minutes, and 7 seconds earlier
+4567: 1 hour ago | 1 hour, 16 minutes, and 7 seconds from now | 1 hour later | 1 hour, 16 minutes, and 7 seconds earlier | 1 hour and 16 minutes
+31543386: 1 year and 2 hours ago | 1 year and 2 hours from now | 1 year and 2 hours later | 1 year and 2 hours earlier
+31543386: 1 year, 2 hours, 3 minutes, and 6 seconds ago | 1 year, 2 hours, 3 minutes, and 6 seconds from now | 1 year, 2 hours, 3 minutes, and 6 seconds later | 1 year, 2 hours, 3 minutes, and 6 seconds earlier
+31543386: 1 year ago | 1 year, 2 hours, and 3 minutes from now | 1 year later | 1 year, 2 hours, 3 minutes, and 6 seconds earlier | 1 year and 2 hours
+-31543386: 1 year and 2 hours from now | 1 year and 2 hours ago | 1 year and 2 hours earlier | 1 year and 2 hours later
+-31543386: 1 year, 2 hours, 3 minutes, and 6 seconds from now | 1 year, 2 hours, 3 minutes, and 6 seconds ago | 1 year, 2 hours, 3 minutes, and 6 seconds earlier | 1 year, 2 hours, 3 minutes, and 6 seconds later
+-31543386: 1 year from now | 1 year, 2 hours, and 3 minutes ago | 1 year earlier | 1 year, 2 hours, 3 minutes, and 6 seconds later | 1 year and 2 hours
+round 3599: 1 hour | 59 minutes and 59 seconds | 59 minutes and 59 seconds | 1 hour ago
+round 86399: 1 day | 1 day | 23 hours, 59 minutes, and 59 seconds | 1 day ago
+round 31535999: 1 year | 1 year | 1 year | 1 year ago
+round 3570: 1 hour | 59 minutes and 30 seconds | 59 minutes and 30 seconds | 1 hour ago
+round 84600: 1 day | 23 hours and 30 minutes | 23 hours and 30 minutes | 1 day ago
+round 31492800: 1 year | 364 days and 12 hours | 364 days and 12 hours | 1 year ago
+round 31489200: 364 days | 364 days and 11 hours | 364 days and 11 hours | 364 days ago
+precision 0: 1 year and 32 days | 1 year and 32 days earlier
+precision 1: 1 year | 1 year earlier
+precision 2: 1 year and 32 days | 1 year and 32 days earlier
+precision 3: 1 year, 32 days, and 5 hours | 1 year, 32 days, and 5 hours earlier
+precision 4: 1 year, 32 days, 5 hours, and 1 minute | 1 year, 32 days, 5 hours, and 1 minute earlier
+precision 5: 1 year, 32 days, 5 hours, 1 minute, and 1 second | 1 year, 32 days, 5 hours, 1 minute, and 1 second earlier
+precision 10: 1 year, 32 days, 5 hours, 1 minute, and 1 second | 1 year, 32 days, 5 hours, 1 minute, and 1 second earlier
+precision -1: 1 year | 1 year earlier
+precision 2.9: 1 year and 32 days | 1 year and 32 days earlier
+0.4: just now | just now | just now | just now
+1.6: 1 second | 1 second ago | 1 second
+119.9: 1 minute and 59 seconds | 1 minute and 59 seconds from now | 1 minute and 59 seconds
+text: 1 minute and 30 seconds | 1 hour ago | 16 minutes and 40 seconds | 2 hours later
+interval: 2 minutes and 5 seconds after | 2 minutes before | at once
+concise: 1y2d5h59s | 1s | 2m1s from now | right now | 12d ago | 3s250ms
+ms 0.001: 1 millisecond | 1 millisecond | 1 millisecond | 1 millisecond ago | 1 millisecond later | 1ms
+ms 0.25: 250 milliseconds | 250 milliseconds | 250 milliseconds | 250 milliseconds ago | 250 milliseconds later | 250ms
+ms 1.5: 1 second and 500 milliseconds | 2 seconds | 1 second and 500 milliseconds | 1 second and 500 milliseconds ago | 1 second and 500 milliseconds later | 1s500ms
+ms 61.007: 1 minute and 1 second | 1 minute | 1 minute, 1 second, and 7 milliseconds | 1 minute and 1 second ago | 1 minute, 1 second, and 7 milliseconds later | 1m1s7ms
+ms 3600.999: 1 hour and 999 milliseconds | 1 hour | 1 hour and 999 milliseconds | 1 hour and 999 milliseconds ago | 1 hour and 999 milliseconds later | 1h999ms
+ms 59.9996: 1 minute | 1 minute | 59 seconds and 1000 milliseconds | 1 minute ago | 59 seconds and 1000 milliseconds later | 1m
+ms 86400.5: 1 day and 500 milliseconds | 1 day | 1 day and 500 milliseconds | 1 day and 500 milliseconds ago | 1 day and 500 milliseconds later | 1d500ms
+ms -2.75: 2 seconds and 750 milliseconds | 3 seconds | 2 seconds and 750 milliseconds | 2 seconds and 750 milliseconds from now | 2 seconds and 750 milliseconds earlier | 2s750ms
+ms 12: 12 seconds | 12 seconds | 12 seconds | 12 seconds ago | 12 seconds later | 12s
+ms off: 1 second | 1 minute and 1 second
+--- stderr ---

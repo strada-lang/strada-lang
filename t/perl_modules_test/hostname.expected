@@ -1,0 +1,8 @@
+ok - non-empty
+ok - no white space or NUL
+ok - same on a second call
+ok - qualified call
+ok - equals the hostname command
+ok - equals uname -n
+with an argument: hostname() does not accepts arguments (it used to silently discard any provided)
+--- stderr ---

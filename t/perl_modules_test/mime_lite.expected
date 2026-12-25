@@ -1,0 +1,338 @@
+== simple
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+MIME-Version: 1.0
+From: me@example.com
+To: you@example.com
+Cc: a@example.com, b@example.com
+Subject: Hello
+Date: Fri, 25 Dec 2026 10:00:00 +0000
+Message-Id: <1@example.com>
+
+Just a line.
+And another.
+== end
+== simple header
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+MIME-Version: 1.0
+From: me@example.com
+To: you@example.com
+Cc: a@example.com, b@example.com
+Subject: Hello
+Date: Fri, 25 Dec 2026 10:00:00 +0000
+Message-Id: <1@example.com>
+== end
+== simple body
+Just a line.
+And another.
+== end
+stringify same: 111
+== html part (8bit, array data)
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/html
+
+<p>café</p>
+== end
+== binary header
+Content-Disposition: inline
+Content-Length: 5
+Content-Transfer-Encoding: binary
+Content-Type: application/octet-stream<no newline>
+== end
+binary length attr: 5 get_length: 5
+== quoted-printable
+Content-Disposition: inline
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset="UTF-8"
+
+Caf=C3=A9 =3D coffee=20
+A long line: word word word word word word word word word word word word wo=
+rd word word word word word word word end
+trailing tab=09
+last=
+== end
+7bit: nave caf | lines 4 lengths 8,990,10,5
+8bit long line: 990,5
+== base64 in core
+Content-Disposition: attachment; filename="dot.gif"
+Content-Id: <dot@example>
+Content-Transfer-Encoding: base64
+Content-Type: image/gif; name="dot.gif"
+
+R0lGODlhAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQID
+AQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQIDAQID
+== end
+encoding defaults: 8bit 8bit 7bit base64 base64
+attach returns a part: MIME::Lite filename data.bin path ok 1
+== multipart/mixed
+Content-Transfer-Encoding: 7bit
+Content-Type: multipart/mixed; boundary="_----------=_0"
+MIME-Version: 1.0
+From: me@example.com
+To: you@example.com
+Subject: With attachment
+
+This is a multi-part message in MIME format.
+
+--_----------=_0
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+
+See the file.
+
+--_----------=_0
+Content-Disposition: attachment; filename="data.bin"
+Content-Transfer-Encoding: base64
+Content-Type: application/octet-stream; name="data.bin"
+
+ACVKb5S53gMoTXKXvOEGK1B1mr/kCS5TeJ3C5wwxVnugxeoPNFl+o8jtEjdc
+gabL8BU6X4SpzvMYPWKHrNH2G0Bliq/U+R5DaI2y1/whRmuQtdr/JEluk7jd
+AidMcZa74AUqTw==
+
+--_----------=_0
+Content-Disposition: inline
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain
+
+Second text.
+
+--_----------=_0--
+
+== end
+parts 3 DFS 4 top type multipart/mixed boundary _----------=_0
+AUTO: application/octet-stream | image/png | text/plain | read now 100
+== nested
+Content-Transfer-Encoding: 7bit
+Content-Type: multipart/mixed; boundary="_----------=_0"
+MIME-Version: 1.0
+From: me@example.com
+To: you@example.com
+Subject: Alternative
+
+
+--_----------=_0
+Content-Transfer-Encoding: 7bit
+Content-Type: multipart/alternative; boundary="ALT-BOUNDARY"
+
+This is a multi-part message in MIME format.
+
+--ALT-BOUNDARY
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+
+plain text
+
+--ALT-BOUNDARY
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/html
+
+<b>html</b> text
+
+--ALT-BOUNDARY--
+
+
+--_----------=_0
+Content-Disposition: attachment; filename="t.csv"
+Content-Transfer-Encoding: 8bit
+Content-Type: text/csv; name="t.csv"
+
+a,b
+1,2
+
+--_----------=_0--
+
+== end
+preamble: [] DFS 5
+== fields
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+MIME-Version: 1.0
+From: a@x
+To: b@x
+Subject: first
+X-Custom: one
+Reply-To: r@x
+Received: from somewhere
+Approved: yes
+X-Custom: two
+Keywords: k1
+Keywords: k2
+Comments: line one
+ line two
+== end
+get list one+two scalar one index two last two none undef
+after replace/delete: subject second custom 0 keywords 0
+attr get: text/plain | inline | undef
+attr set: us-ascii 10 fields
+== after attr
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain; charset="us-ascii"; format="flowed"
+MIME-Version: 1.0
+From: a@x
+To: b@x
+Reply-To: r@x
+Received: from somewhere
+Approved: yes
+Comments: line one
+ line two
+Subject: second
+== end
+== field_order
+From: a@x
+To: b@x
+Subject: second
+MIME-Version: 1.0
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain; charset="us-ascii"; format="flowed"
+Reply-To: r@x
+Received: from somewhere
+Approved: yes
+Comments: line one
+ line two
+== end
+== scrubbed
+From: a@x
+To: b@x
+Subject: second
+MIME-Version: 1.0
+Content-Type: text/plain; format="flowed"
+Reply-To: r@x
+Received: from somewhere
+Approved: yes
+Comments: line one
+ line two
+== end
+== scrub list
+Content-Transfer-Encoding: base64
+Content-Type: image/png; name="p.png"
+== end
+get on MIME field: get: can't be used with MIME fields
+quiet: 1 then 0
+fields() first: from = a@x of 11
+== signed
+Body.
+
+-- 
+Me
+my address
+== end
+signed length 25
+== signed from path
+From a file
+
+-- 
+From a file
+== end
+data(): replaced
+binmode text 0 image 1 set 1
+== encoded words
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+MIME-Version: 1.0
+From: =?UTF-8?B?SsO2cmcgTcO8bGxlcg==?= <joerg@example.com>
+To: =?UTF-8?B?Wm/Dqw==?= Smith <zoe@example.com>, plain@example.com
+Cc: =?UTF-8?B?5pel5pys?= <jp@example.com>
+Subject: =?UTF-8?B?R3LDvMOfZSBhdXMgTcO8bmNoZW4=?=
+X-Long: =?UTF-8?B?5pel5pys6Kqe5pel5pys6Kqe5pel5pys6Kqe5pel5pys6Kqe5pel5pys?=
+ =?UTF-8?B?6Kqe5pel5pys6Kqe5pel5pys6Kqe5pel5pys6Kqe5pel5pys6Kqe5pel5pys?=
+ =?UTF-8?B?6Kqe5pel5pys6Kqe5pel5pys6Kqe?=
+X-Plain: only ascii = here
+== end
+== encoded words, long
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+MIME-Version: 1.0
+From: =?UTF-8?B?0JjQstCw0L0g0JjQstCw0L3QvtCy0LjRhyDQn9C10YLRgNC+0LIt0JI=?=
+ =?UTF-8?B?0L7QtNC60LjQvQ==?= <ivan.petrov-vodkin@mail.example.com>
+To: =?UTF-8?B?UmVuw6ll?= <r@example.com>, =?UTF-8?B?RnJhbsOnb2lzLCB0aGUg?=
+ =?UTF-8?B?Mm5k?= <f@example.com>, =?UTF-8?B?Wm/DqyBab8OrIFpvw6sgWm/DqyBa?=
+ =?UTF-8?B?b8Or?= <a.rather.long.address.for.zoe@a-long-domain.example.com>
+Subject: =?UTF-8?B?w6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6k=?=
+ =?UTF-8?B?w6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6k=?=
+ =?UTF-8?B?w6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6k=?=
+X-A-Header-With-A-Very-Long-Name-That-Leaves-Almost-No-Room-On-Its-Line: 
+ =?UTF-8?B?w6l0w6k=?=
+X-Latin: =?ISO-8859-1?B?6SDk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk?=
+ =?ISO-8859-1?B?5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk?=
+== end
+longest line with an encoded word: at most 76
+encode_word: =?UTF-8?B?w6k=?= =?ISO-8859-1?B?6XTp?=
+raw subject kept: 1
+X-Mailer: 1 Date: 1 boundary: 1 order: content-transfer-encoding,content-type,mime-version,x-mailer,date,from,to,subject
+email_date format: 1
+data and path: supply exactly zero or one of (Data|Path|FH).
+multipart base64: illegal MIME: can't have encoding base64 with type multipart/mixed
+bad encoding: unsupported encoding: `ROT13'
+no data: no data in this part
+missing file: missing.txt: not readable
+FH: MIME::Lite: the FH parameter is not supported (use Data or Path)
+== message/rfc822 with one part
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: message/rfc822
+
+Content-Disposition: inline
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain
+
+inner one
+== end
+message with two parts: can't handle message with >1 part
+addresses: one@example.com two@example.com x@y
+before send: 0
+testfile: 11 ok 1
+testfile holds two copies: 1
+sub: called with MIME::Lite p q
+sendmail: 1 same 1 ok 1
+sendmail failing: 0 ok 0
+unknown method: Unknown send method 'pigeon'
+class send without args: class method send must have HOW... arguments
+smtp: 1 ok 1
+old default: sendmail
+rejected: SMTP recipient() command failed: | no such user | here ok 0
+== smtp conversation
+EHLO client.example<CRLF>
+AUTH PLAIN AHVzZXIAc2VjcmV0<CRLF>
+MAIL FROM:<from@example.com><CRLF>
+RCPT TO:<one@example.com><CRLF>
+RCPT TO:<two@example.com><CRLF>
+RCPT TO:<three@example.com><CRLF>
+RCPT TO:<hidden@example.com><CRLF>
+DATA<CRLF>
+Content-Disposition: inline<CRLF>
+Content-Transfer-Encoding: 8bit<CRLF>
+Content-Type: text/plain<CRLF>
+MIME-Version: 1.0<CRLF>
+From: Sender <from@example.com><CRLF>
+To: "One, The" <one@example.com>, two@example.com (Two)<CRLF>
+Cc: three@example.com<CRLF>
+Subject: Sending<CRLF>
+<CRLF>
+Line one<CRLF>
+..leading dot<CRLF>
+...two dots<CRLF>
+last line<CRLF>
+.<CRLF>
+QUIT<CRLF>
+-- connection closed
+EHLO localhost<CRLF>
+MAIL FROM:<from@example.com><CRLF>
+RCPT TO:<nobody@example.com><CRLF>
+-- connection closed
+== end
+refused: 1
+nobody: send_by_smtp: nobody to send to for host '127.0.0.1'?!
+cleaned: 1
+--- stderr ---
+Explicitly setting a MIME header field (content-language) is dangerous:
+use the attr() method instead.

@@ -1,0 +1,153 @@
+use Unicode::Normalize qw(NFC NFD NFKC NFKD normalize decompose checkNFC checkNFD checkNFKC checkNFKD check getCanon getCompat getComposite isNFD_NO isNFKD_NO);
+
+func hexs(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my array @o = ();
+    my int $n = length($s);
+    for (my int $i = 0; $i < $n; $i++) { push(@o, sprintf("%04X", ord(substr($s, $i, 1)))); }
+    if ($n == 0) { return "(empty)"; }
+    return join(".", @o);
+}
+
+func mk(array @codes) str {
+    my str $s = "";
+    foreach my $c (@codes) { $s .= chr($c); }
+    return $s;
+}
+
+func forms(str $label, str $s) void {
+    say($label . ": in " . hexs($s) . " NFC " . hexs(NFC($s)) . " NFD " . hexs(NFD($s)) . " NFKC " . hexs(NFKC($s)) . " NFKD " . hexs(NFKD($s)));
+}
+
+func yn(scalar $v) str { return $v ? "yes" : "no"; }
+
+func checks(str $label, str $s) void {
+    say($label . ": NFC " . yn(checkNFC($s)) . " NFD " . yn(checkNFD($s)) . " NFKC " . yn(checkNFKC($s)) . " NFKD " . yn(checkNFKD($s))
+        . " / " . yn(check("C", $s)) . yn(check("NFD", $s)) . yn(check("KC", $s)) . yn(check("NFKD", $s)));
+}
+
+func sweep(str $label, int $from, int $to) void {
+    my int $nc = 0; my int $nd = 0; my int $nkc = 0; my int $nkd = 0;
+    my int $lc = 0; my int $ld = 0; my int $lkc = 0; my int $lkd = 0;
+    my int $sum = 0;
+    for (my int $cp = $from; $cp <= $to; $cp++) {
+        if ($cp >= 0xD800 && $cp <= 0xDFFF) { next; }
+        my str $ch = chr($cp);
+        my str $a = NFC($ch);
+        my str $b = NFD($ch);
+        my str $c = NFKC($ch);
+        my str $d = NFKD($ch);
+        if ($a ne $ch) { $nc++; }
+        if ($b ne $ch) { $nd++; }
+        if ($c ne $ch) { $nkc++; }
+        if ($d ne $ch) { $nkd++; }
+        $lc += length($a); $ld += length($b); $lkc += length($c); $lkd += length($d);
+        $sum = ($sum * 31 + ord($a) + 3 * ord(substr($b, length($b) - 1, 1)) + 5 * ord($c) + 7 * ord(substr($d, length($d) - 1, 1))) % 1000000007;
+    }
+    say(sprintf("%s: changed NFC %d NFD %d NFKC %d NFKD %d; lengths %d %d %d %d; sum %d", $label, $nc, $nd, $nkc, $nkd, $lc, $ld, $lkc, $lkd, $sum));
+}
+
+func main() int {
+    forms("ascii", "hello");
+    forms("empty", "");
+    forms("e acute", mk(0xE9));
+    forms("e + acute", mk(0x65, 0x301));
+    forms("angstrom sign", mk(0x212B));
+    forms("ohm sign", mk(0x2126));
+    forms("fi ligature", mk(0xFB01));
+    forms("circled 1", mk(0x2460));
+    forms("one half", mk(0xBD));
+    forms("fullwidth A", mk(0xFF21));
+    forms("halfwidth ka + voiced", mk(0xFF76, 0xFF9E));
+    forms("long s dot", mk(0x1E9B));
+    forms("long s dot + dot below", mk(0x1E9B, 0x323));
+    forms("d dot below dot above", mk(0x1E0B, 0x323));
+    forms("marks reorder", mk(0x61, 0x301, 0x323, 0x308, 0x327));
+    forms("marks same class", mk(0x61, 0x301, 0x300, 0x302));
+    forms("o horn acute dot", mk(0x6F, 0x323, 0x301, 0x31B));
+    forms("greek tonos", mk(0x3B1, 0x301, 0x345));
+    forms("greek dialytika tonos", mk(0x344));
+    forms("greek ypogegrammeni", mk(0x1F80));
+    forms("greek final sigma + question", mk(0x3C2, 0x37E));
+    forms("cyrillic short i", mk(0x438, 0x306));
+    forms("cyrillic io", mk(0x401));
+    forms("hebrew shin dot", mk(0x5E9, 0x5C1, 0x5BC));
+    forms("hebrew presentation", mk(0xFB2A, 0xFB1D));
+    forms("arabic madda", mk(0x627, 0x653));
+    forms("devanagari nukta", mk(0x958));
+    forms("bengali o", mk(0x9C7, 0x9BE));
+    forms("tibetan", mk(0xF73, 0xF75, 0xF81));
+    forms("hangul syllable", mk(0xAC00));
+    forms("hangul LVT", mk(0xD55C));
+    forms("hangul jamo L V T", mk(0x1112, 0x1161, 0x11AB));
+    forms("hangul LV + T", mk(0xAC00, 0x11A8));
+    forms("hangul L V V", mk(0x1100, 0x1161, 0x1161));
+    forms("hangul last", mk(0xD7A3));
+    forms("kana voiced", mk(0x304B, 0x3099));
+    forms("kana ga", mk(0x30AC));
+    forms("musical half note", mk(0x1D15E));
+    forms("cjk compatibility", mk(0xF900, 0x2F800));
+    forms("squared rad/s2", mk(0x33AF));
+    forms("squared kiroguramu", mk(0x3315));
+    forms("parenthesized ojeon", mk(0x321D));
+    forms("arabic ligature jallajalalouhou", mk(0xFDFB));
+    forms("arabic ligature sallallahou", mk(0xFDFA));
+    forms("long ones in text", mk(0x41, 0x33AE, 0x301, 0x3307, 0x42));
+    forms("superscripts", mk(0xB2, 0x2075, 0x2122));
+    forms("roman numeral", mk(0x2167));
+    forms("nbsp and ellipsis", mk(0xA0, 0x2026));
+    forms("blocked", mk(0x61, 0x5AE, 0x300, 0x315, 0x62));
+    forms("astral plain", mk(0x1F600, 0x10400));
+    forms("mixed sentence", "Cafe" . mk(0x301) . " na" . mk(0xEF) . "ve " . mk(0x212B) . "ngstr" . mk(0xF6) . "m " . mk(0xFB03));
+
+    checks("check ascii", "plain");
+    checks("check e acute", mk(0xE9));
+    checks("check e + acute", mk(0x65, 0x301));
+    checks("check fi", mk(0xFB01));
+    checks("check hangul", mk(0xAC00));
+    checks("check jamo", mk(0x1100, 0x1161));
+    checks("check unordered marks", mk(0x61, 0x301, 0x323));
+    checks("check ordered marks", mk(0x61, 0x323, 0x301));
+    checks("check singleton", mk(0x212B));
+    checks("check long", mk(0x33AF));
+    checks("check empty", "");
+
+    say("normalize: " . hexs(normalize("C", mk(0x65, 0x301))) . " " . hexs(normalize("D", mk(0xE9))) . " " . hexs(normalize("KC", mk(0xFB01))) . " " . hexs(normalize("KD", mk(0xBD)))
+        . " " . hexs(normalize("NFC", mk(0x65, 0x301))) . " " . hexs(normalize("NFD", mk(0xE9))) . " " . hexs(normalize("NFKC", mk(0xFB01))) . " " . hexs(normalize("NFKD", mk(0xBD))));
+    say("decompose: " . hexs(decompose(mk(0x1E9B, 0xFB01))) . " " . hexs(decompose(mk(0x1E9B, 0xFB01), 0)) . " " . hexs(decompose(mk(0x1E9B, 0xFB01), 1)));
+    try { normalize("X", "a"); say("no error"); } catch ($e) { my str $m = "" . $e; $m =~ s/ at \S+ line \d+\.?\n?$//; say("bad form: " . $m); }
+    try { check("NFX", "a"); say("no error"); } catch ($e) { my str $m = "" . $e; $m =~ s/ at \S+ line \d+\.?\n?$//; say("bad check form: " . $m); }
+
+    say("getCanon: " . hexs(getCanon(0xE9)) . " " . hexs(getCanon(0x41)) . " " . hexs(getCanon(0x1E69)) . " " . hexs(getCanon(0xAC01)) . " " . hexs(getCanon(0xFB01)) . " " . hexs(getCanon(0x212B)) . " " . hexs(getCanon(0x344)) . " " . hexs(getCanon(0x2F800)));
+    say("getCompat: " . hexs(getCompat(0xE9)) . " " . hexs(getCompat(0x41)) . " " . hexs(getCompat(0xFB01)) . " " . hexs(getCompat(0x2460)) . " " . hexs(getCompat(0x1E9B)) . " " . hexs(getCompat(0x33AF)) . " " . hexs(getCompat(0xFDFB)) . " " . hexs(getCompat(0xD55C)));
+    my array @pairs = (0x41, 0x30A, 0x65, 0x301, 0xC5, 0x301, 0x61, 0x62, 0x1100, 0x1161, 0xAC00, 0x11A8, 0x1161, 0x1100, 0x3B1, 0x345, 0x212B, 0x301, 0x61, 0x344, 0x301, 0x61, 0x1E0C, 0x307, 0x304B, 0x3099, 0x627, 0x653, 0x9C7, 0x9D7, 0x44, 0x323);
+    my array @gc = ();
+    for (my int $i = 0; $i + 1 < scalar(@pairs); $i += 2) {
+        my scalar $c = getComposite($pairs[$i], $pairs[$i + 1]);
+        push(@gc, defined($c) ? sprintf("%04X", $c) : "undef");
+    }
+    say("getComposite: " . join(" ", @gc));
+    say("isNFD_NO: " . join(" ", map { yn(isNFD_NO($_)) } (0x41, 0xE9, 0xAC00, 0xFB01, 0x212B, 0x301, 0x344, 0x1100)));
+    say("isNFKD_NO: " . join(" ", map { yn(isNFKD_NO($_)) } (0x41, 0xE9, 0xAC00, 0xFB01, 0x212B, 0x301, 0x344, 0x33AF)));
+
+    # idempotence and the standard identities over a list of strings
+    my array @samples = (mk(0x65, 0x301), mk(0x1E9B, 0x323), mk(0x61, 0x301, 0x323, 0x308), mk(0xD55C, 0x11A8), mk(0xFB03, 0x2460), mk(0x3307, 0x3099), mk(0x3B1, 0x345, 0x301));
+    my int $ok = 1;
+    foreach my $s (@samples) {
+        if (NFC(NFC($s)) ne NFC($s)) { $ok = 0; }
+        if (NFD(NFC($s)) ne NFD($s)) { $ok = 0; }
+        if (NFC(NFD($s)) ne NFC($s)) { $ok = 0; }
+        if (NFKC(NFKD($s)) ne NFKC($s)) { $ok = 0; }
+        if (NFKD(NFC($s)) ne NFKD($s)) { $ok = 0; }
+        if (NFKC(NFD($s)) ne NFKC($s)) { $ok = 0; }
+    }
+    say("identities hold: " . yn($ok));
+
+    sweep("U+0000..U+33FF", 0, 0x33FF);
+    sweep("U+A000..U+ABFF", 0xA000, 0xABFF);
+    sweep("hangul U+AC00..U+D7AF", 0xAC00, 0xD7AF);
+    sweep("U+F900..U+FFFF", 0xF900, 0xFFFF);
+    sweep("U+10000..U+1FFFF", 0x10000, 0x1FFFF);
+    sweep("U+2F800..U+2FA1F", 0x2F800, 0x2FA1F);
+    return 0;
+}

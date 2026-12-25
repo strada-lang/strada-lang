@@ -1,0 +1,43 @@
+e1: 1 {a.......b}
+e2: 3 {........x} {ab......cd......ef} {12345678........9}
+e3: 2 {1234567.8} {123456789.......A}
+e4: 1 {line.one........x<N>b.......y<N>........z}
+e5: 1 {}
+e6: 1 {no.tabs.here}
+e7: 1 {................}
+e8: 1 {trailing........}
+e9: 1 {a.......b<N>}
+e10: 3 {é.......x} {éé......y} {中文......z}
+e11: 2 {} {a.......b}
+e12: 0 
+e13: {p.......q}
+e14: <undef>
+e15: 1 {a<N><N>........b<N>}
+e16: 1 {a......b}
+u1: 1 {a<T>b}
+u2: 2 {<T>x} {ab<T>cd<T>ef}
+u3: 1 {a.b..c<T>.d....e}
+u4: 1 {12345678<T>9}
+u5: 3 {......7.x} {.......8x} {<T>9x}
+u6: 1 {line.one<T>x<N>b<T>y<N><T>z}
+u7: 1 {}
+u8: 1 {trailing<T>}
+u9: 1 {a<T>b..c<T>d}
+u10: 1 {<T><T>}
+u11: 1 {a<T><T>b}
+u12: 2 {é......x} {éé<T>y}
+u13: 1 {x<N>}
+u14: 2 <undef> {a<T>b}
+u15: {p<T>q}
+u16: 1 {ab.....<N>......cd}
+u17: 3 {abcdefg.h} {abcdef<T>h} {abcdefgh..i}
+t4e1: 3 {a...b} {abcd....e} {........x}
+t4u1: 4 {a<T>b} {abcd<T>e} {<T><T>x} {ab<T>cd<T>ef}
+t4u2: 1 {<T>}
+t1e: 1 {a.b..c}
+t1u: 1 {a..b.c}
+t3e: 1 {a..bc.def...g}
+t3u: 1 {a<T>bc.def<T>g}
+rt: 2 {x<T>y<T>z} {<T>indented}
+join: {a.......b|c.......d}
+--- stderr ---

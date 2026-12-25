@@ -1,0 +1,315 @@
+package Digest::CRC;
+version "1.0.0";
+
+# Digest::CRC - cyclic redundancy checks of any width up to 64 bits, in
+# the style of Perl's Digest::CRC.
+#
+#   use Digest::CRC qw(crc32 crc16 crcccitt crc8 crc64 crc);
+#
+#   my int $c = crc32("123456789");                 # 3421780262
+#   my str $h = Digest::CRC::crc32_hex("123456789");  # "cbf43926"
+#   my $n = crc($data, 16, 0xffff, 0, 0, 0x1021, 0, 0);   # any CRC
+#
+#   my $ctx = Digest::CRC->new(type => "crc32");
+#   $ctx->add($part1)->add($part2);
+#   say($ctx->hexdigest());
+#
+# Functions (each returns the CRC as a number):
+#   crc8(DATA)             width 8,  poly 0x07                       ("123456789": 0xF4)
+#   crcccitt(DATA)         width 16, poly 0x1021, init 0xFFFF        (0x29B1)
+#   crc16(DATA)            width 16, poly 0x8005, reflected (ARC)    (0xBB3D)
+#   crcopenpgparmor(DATA)  width 24, poly 0x864CFB, init 0xB704CE    (0x21CF02)
+#   crc32(DATA)            width 32, poly 0x04C11DB7, reflected,
+#                          init and xorout 0xFFFFFFFF                (0xCBF43926)
+#   crc64(DATA)            width 64, poly 0x42F0E1EBA9EA3693 (ECMA-182)
+#                                                                    (0x6C40DF5F0B497347)
+#   crc(DATA, WIDTH, INIT, XOROUT, REFOUT, POLY, REFIN, CONT)
+#       the general form: REFIN / REFOUT say whether input bytes / the
+#       result are bit-reflected. With CONT true, INIT is the result of
+#       an earlier call with the same parameters, and DATA continues
+#       that message.
+# Every NAME has NAME_hex (lower-case hex, no leading zeros, as Perl's)
+# and NAME_base64 forms.
+#
+# Object:
+#   Digest::CRC->new(type => "crc32")      type: one of the names above
+#   Digest::CRC->new(width => 16, init => 0, xorout => 0, refout => 1,
+#                    poly => 0x8005, refin => 1, cont => 0)
+#   add(DATA...)   addfile(FH)   reset()     each returns the object
+#   digest()       the number;  hexdigest();  b64digest()
+#   (a digest call starts the object afresh, as Digest objects do; with
+#   cont => 1 the next data continues the message instead)
+#
+# Differences from Perl's Digest::CRC (which is not installed where this
+# was written: the behaviour follows its documentation and the standard
+# check values; core::crc32 agrees for width 32):
+# - A CRC with bit 63 set (crc64) is returned as an unsigned integer;
+#   Perl needs a 64-bit build for that too.
+# - hexdigest and the _hex functions do not pad with zeros; the _base64
+#   forms encode the decimal text of the number, as Perl's module does.
+# - Widths 1 to 64. Tables are built on first use and kept.
+# - Data is a byte string; a string with characters above 255 is taken
+#   as its UTF-8 bytes.
+
+our hash %tables = ();
+our hash %types = (
+    "crc8"            => [8, 0, 0, 0, 0x07, 0, 0],
+    "crcccitt"        => [16, 0xffff, 0, 0, 0x1021, 0, 0],
+    "crc16"           => [16, 0, 0, 1, 0x8005, 1, 0],
+    "crcopenpgparmor" => [24, 0xB704CE, 0, 0, 0x864CFB, 0, 0],
+    "crc32"           => [32, 0xffffffff, 0xffffffff, 1, 0x04C11DB7, 1, 0],
+    "crc64"           => [64, 0, 0, 0, 0x42F0E1EBA9EA3693, 0, 0],
+);
+
+private func width_mask(int $width) int {
+    if ($width >= 64) {
+        return ~0;
+    }
+    return (1 << $width) - 1;
+}
+
+private func reflect(int $v, int $width) int {
+    my int $r = 0;
+    my int $x = $v;
+    my int $i = 0;
+    while ($i < $width) {
+        $r = ($r << 1) | ($x & 1);
+        $x = ($x >> 1) & 0x7FFFFFFFFFFFFFFF;
+        $i = $i + 1;
+    }
+    return $r;
+}
+
+# 64-bit pattern -> a non-negative number
+private func unsigned(int $v) scalar {
+    if ($v >= 0) {
+        return $v;
+    }
+    return sprintf("%u", $v) + 0;
+}
+
+private func table_for(int $width, int $poly, int $refin) scalar {
+    my str $key = $width . ":" . $poly . ":" . $refin;
+    if (exists($tables{$key})) {
+        return $tables{$key};
+    }
+    my int $mask = width_mask($width);
+    my array @t = ();
+    my int $i = 0;
+    if ($refin) {
+        my int $rp = reflect($poly & $mask, $width);
+        while ($i < 256) {
+            my int $r = $i;
+            my int $k = 0;
+            while ($k < 8) {
+                if ($r & 1) {
+                    $r = (($r >> 1) & 0x7FFFFFFFFFFFFFFF) ^ $rp;
+                } else {
+                    $r = ($r >> 1) & 0x7FFFFFFFFFFFFFFF;
+                }
+                $k = $k + 1;
+            }
+            push(@t, $r & $mask);
+            $i = $i + 1;
+        }
+    } elsif ($width >= 8) {
+        my int $top = 1 << ($width - 1);
+        while ($i < 256) {
+            my int $r = $i << ($width - 8);
+            my int $k = 0;
+            while ($k < 8) {
+                if (($r & $top) != 0) {
+                    $r = ($r << 1) ^ $poly;
+                } else {
+                    $r = $r << 1;
+                }
+                $k = $k + 1;
+            }
+            push(@t, $r & $mask);
+            $i = $i + 1;
+        }
+    }
+    $tables{$key} = \@t;
+    return \@t;
+}
+
+# run DATA through the register (kept in the processing domain:
+# reflected when REFIN)
+private func update(int $reg, str $data, int $width, int $poly, int $refin) int {
+    my int $mask = width_mask($width);
+    my int $n = core::byte_length($data);
+    my int $crc = $reg;
+    my int $i = 0;
+    if ($refin) {
+        my scalar $t = table_for($width, $poly, 1);
+        while ($i < $n) {
+            $crc = (($crc >> 8) & 0x00FFFFFFFFFFFFFF) ^ $t->[($crc ^ core::get_byte($data, $i)) & 0xff];
+            $i = $i + 1;
+        }
+        return $crc & $mask;
+    }
+    if ($width >= 8) {
+        my scalar $t = table_for($width, $poly, 0);
+        my int $sh = $width - 8;
+        while ($i < $n) {
+            $crc = (($crc << 8) ^ $t->[(($crc >> $sh) ^ core::get_byte($data, $i)) & 0xff]) & $mask;
+            $i = $i + 1;
+        }
+        return $crc;
+    }
+    # narrow and not reflected: bit by bit
+    my int $top = 1 << ($width - 1);
+    while ($i < $n) {
+        my int $b = core::get_byte($data, $i);
+        my int $k = 7;
+        while ($k >= 0) {
+            my int $bit = ($b >> $k) & 1;
+            my int $hi = (($crc & $top) != 0) ? 1 : 0;
+            $crc = ($crc << 1) & $mask;
+            if ($hi != $bit) {
+                $crc = $crc ^ ($poly & $mask);
+            }
+            $k = $k - 1;
+        }
+        $i = $i + 1;
+    }
+    return $crc;
+}
+
+private func start_reg(int $width, int $init, int $xorout, int $refout, int $refin, int $cont) int {
+    my int $mask = width_mask($width);
+    if ($cont) {
+        my int $r = ($init ^ $xorout) & $mask;
+        if ($refin != $refout) {
+            $r = reflect($r, $width);
+        }
+        return $r;
+    }
+    if ($refin) {
+        return reflect($init & $mask, $width);
+    }
+    return $init & $mask;
+}
+
+private func finish_reg(int $reg, int $width, int $xorout, int $refout, int $refin) scalar {
+    my int $r = $reg;
+    if ($refin != $refout) {
+        $r = reflect($r, $width);
+    }
+    return unsigned(($r ^ $xorout) & width_mask($width));
+}
+
+func crc(str $data, int $width, int $init, int $xorout, int $refout, int $poly, int $refin, int $cont = 0) scalar {
+    if ($width < 1 || $width > 64) {
+        die("Digest::CRC: width must be between 1 and 64\n");
+    }
+    my int $ri = $refin ? 1 : 0;
+    my int $ro = $refout ? 1 : 0;
+    my int $reg = start_reg($width, $init, $xorout, $ro, $ri, $cont);
+    $reg = update($reg, $data, $width, $poly, $ri);
+    return finish_reg($reg, $width, $xorout, $ro, $ri);
+}
+
+private func by_type(str $type, str $data) scalar {
+    my scalar $p = $types{$type};
+    return crc($data, $p->[0], $p->[1], $p->[2], $p->[3], $p->[4], $p->[5], $p->[6]);
+}
+
+private func encode_hex(scalar $v) str {
+    return sprintf("%x", $v);
+}
+
+private func encode_base64(scalar $v) str {
+    return core::base64_encode("" . $v);
+}
+
+func crc8(str $data) scalar { return by_type("crc8", $data); }
+func crcccitt(str $data) scalar { return by_type("crcccitt", $data); }
+func crc16(str $data) scalar { return by_type("crc16", $data); }
+func crcopenpgparmor(str $data) scalar { return by_type("crcopenpgparmor", $data); }
+func crc32(str $data) scalar { return by_type("crc32", $data); }
+func crc64(str $data) scalar { return by_type("crc64", $data); }
+
+func crc8_hex(str $data) str { return encode_hex(crc8($data)); }
+func crcccitt_hex(str $data) str { return encode_hex(crcccitt($data)); }
+func crc16_hex(str $data) str { return encode_hex(crc16($data)); }
+func crcopenpgparmor_hex(str $data) str { return encode_hex(crcopenpgparmor($data)); }
+func crc32_hex(str $data) str { return encode_hex(crc32($data)); }
+func crc64_hex(str $data) str { return encode_hex(crc64($data)); }
+
+func crc8_base64(str $data) str { return encode_base64(crc8($data)); }
+func crcccitt_base64(str $data) str { return encode_base64(crcccitt($data)); }
+func crc16_base64(str $data) str { return encode_base64(crc16($data)); }
+func crcopenpgparmor_base64(str $data) str { return encode_base64(crcopenpgparmor($data)); }
+func crc32_base64(str $data) str { return encode_base64(crc32($data)); }
+func crc64_base64(str $data) str { return encode_base64(crc64($data)); }
+
+func new(scalar $class, hash %o) scalar {
+    my hash %self = ();
+    my scalar $p = undef;
+    if (defined($o{"type"})) {
+        my str $type = lc("" . $o{"type"});
+        if (!exists($types{$type})) {
+            die("Digest::CRC: unknown type '" . $o{"type"} . "'\n");
+        }
+        $p = $types{$type};
+    } else {
+        $p = $types{"crc32"};
+    }
+    $self{"width"} = $o{"width"} // $p->[0];
+    $self{"init"} = $o{"init"} // $p->[1];
+    $self{"xorout"} = $o{"xorout"} // $p->[2];
+    $self{"refout"} = ($o{"refout"} // $p->[3]) ? 1 : 0;
+    $self{"poly"} = $o{"poly"} // $p->[4];
+    $self{"refin"} = ($o{"refin"} // $p->[5]) ? 1 : 0;
+    $self{"cont"} = ($o{"cont"} // $p->[6]) ? 1 : 0;
+    if ($self{"width"} < 1 || $self{"width"} > 64) {
+        die("Digest::CRC: width must be between 1 and 64\n");
+    }
+    my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    $obj->reset();
+    return $obj;
+}
+
+func reset(scalar $self) scalar {
+    $self->{"reg"} = start_reg($self->{"width"}, $self->{"init"}, $self->{"xorout"},
+        $self->{"refout"}, $self->{"refin"}, 0);
+    return $self;
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    my int $reg = $self->{"reg"};
+    foreach my $p (@parts) {
+        $reg = update($reg, "" . $p, $self->{"width"}, $self->{"poly"}, $self->{"refin"});
+    }
+    $self->{"reg"} = $reg;
+    return $self;
+}
+
+func addfile(scalar $self, scalar $fh) scalar {
+    while (1) {
+        my scalar $chunk = core::fread($fh, 65536);
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            last;
+        }
+        $self->add($chunk);
+    }
+    return $self;
+}
+
+func digest(scalar $self) scalar {
+    my scalar $v = finish_reg($self->{"reg"}, $self->{"width"}, $self->{"xorout"},
+        $self->{"refout"}, $self->{"refin"});
+    if (!$self->{"cont"}) {
+        $self->reset();
+    }
+    return $v;
+}
+
+func hexdigest(scalar $self) str {
+    return encode_hex($self->digest());
+}
+
+func b64digest(scalar $self) str {
+    return encode_base64($self->digest());
+}

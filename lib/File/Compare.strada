@@ -1,0 +1,193 @@
+package File::Compare;
+version "1.0.0";
+
+use Carp;
+
+# File::Compare - compare the contents of two files or filehandles,
+# compatible with Perl's File::Compare.
+#
+#   use File::Compare qw(compare compare_text);
+#
+#   if (compare($a, $b) == 0) { say("the same"); }
+#   my int $r = compare_text($a, $b);                 # line by line
+#   $r = compare_text($a, $b, func ($x, $y) { return lc($x) ne lc($y); });
+#
+# compare(FILE1, FILE2 [, BUFSIZE]) returns 0 when the files hold the same
+# bytes, 1 when they differ, -1 when one of them could not be opened
+# (core::errno() has the reason). Each FILE is a path or a filehandle from
+# core::open; a handle is read from where it stands and is not closed.
+# BUFSIZE is the size of the pieces read; a negative BUFSIZE or a code
+# reference compares line by line, as compare_text.
+#
+# compare_text(FILE1, FILE2 [, FUNC]) compares line by line. FUNC is
+# called with one line of each file (newline included) and returns true
+# when they DIFFER; without it the lines are compared with `ne`. The files
+# differ when one has more lines than the other.
+#
+# $File::Compare::Too_Big (2 MB) is the largest piece read at a time.
+#
+# Differences from Perl's File::Compare:
+# - Nothing is exported by default (Perl exports compare): name the
+#   functions in the use line or call File::Compare::compare(...).
+# - Perl's alias `cmp` is not provided: cmp is an operator in Strada.
+# - Handles are filehandles from core::open (also core::open_str and
+#   pipes); there are no globs or IO::Handle objects.
+# - A path that is a directory always gives -1 (it cannot be read). Perl
+#   opens the directory and gives -1 for two directories of equal size
+#   and 1 when the sizes differ or the other path is a file.
+# - In text mode both files are read whole before the first comparison.
+# - The usage errors are thrown through Carp::croak with Perl's texts
+#   ("Usage: compare( file1, file2 [, buffersize]) ", "from undefined",
+#   "to undefined", "Third arg to compare_text() function must be a code
+#   reference").
+
+our int $Too_Big = 2097152;
+
+private func is_handle(scalar $v) int {
+    return typeof($v) eq "filehandle" ? 1 : 0;
+}
+
+# the next line of $$text from $$pos, newline included; undef at the end
+private func next_line(scalar $text, scalar $pos) scalar {
+    my int $n = core::byte_length($$text);
+    my int $p = $$pos;
+    if ($p >= $n) {
+        return undef;
+    }
+    my int $nl = byte_index($$text, "\n", $p);
+    my int $end = $nl < 0 ? $n : $nl + 1;
+    $$pos = $end;
+    return substr_bytes($$text, $p, $end - $p);
+}
+
+func compare(scalar ...@args) int {
+    if (scalar(@args) != 2 && scalar(@args) != 3) {
+        Carp::croak("Usage: compare( file1, file2 [, buffersize]) ");
+    }
+    my scalar $from = $args[0];
+    my scalar $to = $args[1];
+    my scalar $size = scalar(@args) == 3 ? $args[2] : undef;
+    my int $text_mode = 0;
+    if (defined($size) && (ref($size) eq "CODE" || $size < 0)) {
+        $text_mode = 1;
+    }
+    if (!defined($from)) { Carp::croak("from undefined"); }
+    if (!defined($to)) { Carp::croak("to undefined"); }
+
+    my scalar $fh_from;
+    my scalar $fh_to;
+    my int $close_from = 0;
+    my int $close_to = 0;
+    my int $from_size = 0;
+    my int $to_size = 0;
+    if (is_handle($from)) {
+        $fh_from = $from;
+    } else {
+        if (-d $from) {
+            return -1;
+        }
+        $fh_from = core::open("" . $from, "r");
+        if (!defined($fh_from)) {
+            return -1;
+        }
+        $from_size = core::file_size("" . $from);
+        $close_from = 1;
+    }
+    if (is_handle($to)) {
+        $fh_to = $to;
+    } else {
+        my int $ok = 1;
+        if (-d $to) {
+            $ok = 0;
+        } else {
+            $fh_to = core::open("" . $to, "r");
+            if (!defined($fh_to)) {
+                $ok = 0;
+            }
+        }
+        if (!$ok) {
+            if ($close_from) {
+                core::close($fh_from);
+            }
+            return -1;
+        }
+        $to_size = core::file_size("" . $to);
+        $close_to = 1;
+    }
+
+    my int $differ = 0;
+    if (!$text_mode && $close_from && $close_to && $from_size != $to_size) {
+        $differ = 1;
+    } elsif ($text_mode) {
+        my str $ft = core::slurp_fh($fh_from) // "";
+        my str $tt = core::slurp_fh($fh_to) // "";
+        my int $fp = 0;
+        my int $tp = 0;
+        while (1) {
+            my scalar $fline = next_line(\$ft, \$fp);
+            if (!defined($fline)) {
+                last;
+            }
+            my scalar $tline = next_line(\$tt, \$tp);
+            if (!defined($tline)) {
+                $differ = 1;
+                last;
+            }
+            if (ref($size) eq "CODE") {
+                if ($size->($fline, $tline)) {
+                    $differ = 1;
+                    last;
+                }
+            } elsif ($fline ne $tline) {
+                $differ = 1;
+                last;
+            }
+        }
+        if (!$differ && defined(next_line(\$tt, \$tp))) {
+            $differ = 1;
+        }
+    } else {
+        my int $chunk = 0;
+        if (defined($size) && $size > 0) {
+            $chunk = int($size);
+        } else {
+            $chunk = $from_size > 0 ? $from_size : $to_size;
+            if ($chunk < 512) { $chunk = 1024; }
+        }
+        if ($chunk > $Too_Big) { $chunk = $Too_Big; }
+        while (1) {
+            my scalar $fbuf = core::fread($fh_from, $chunk);
+            my int $fr = defined($fbuf) ? core::byte_length($fbuf) : 0;
+            if ($fr == 0) {
+                last;
+            }
+            my scalar $tbuf = core::fread($fh_to, $fr);
+            if (!defined($tbuf) || $tbuf ne $fbuf) {
+                $differ = 1;
+                last;
+            }
+        }
+        if (!$differ) {
+            my scalar $rest = core::fread($fh_to, $chunk);
+            if (defined($rest) && core::byte_length($rest) > 0) {
+                $differ = 1;
+            }
+        }
+    }
+    if ($close_to) { core::close($fh_to); }
+    if ($close_from) { core::close($fh_from); }
+    return $differ;
+}
+
+func compare_text(scalar ...@args) int {
+    if (scalar(@args) != 2 && scalar(@args) != 3) {
+        Carp::croak("Usage: compare_text( file1, file2 [, cmp-function])");
+    }
+    if (scalar(@args) == 3 && ref($args[2]) ne "CODE") {
+        Carp::croak("Third arg to compare_text() function must be a code reference");
+    }
+    if (scalar(@args) == 3) {
+        return compare($args[0], $args[1], $args[2]);
+    }
+    return compare($args[0], $args[1], -1);
+}

@@ -1,0 +1,180 @@
+use File::Glob qw(bsd_glob csh_glob GLOB_ABEND GLOB_ALPHASORT GLOB_BRACE GLOB_CSH GLOB_ERR GLOB_ERROR GLOB_LIMIT GLOB_MARK GLOB_NOCASE GLOB_NOCHECK GLOB_NOMAGIC GLOB_NOSORT GLOB_NOSPACE GLOB_QUOTE GLOB_TILDE);
+
+our str $d = "";
+
+func show(str $label, array @got) void {
+    my array @shown = map { "<" . str::replace("" . $_, $d, "T") . ">" } @got;
+    say($label . " => " . scalar(@got) . ": " . join(" ", @shown));
+}
+
+func main() int {
+    say("constants: " . join(" ", GLOB_ABEND(), GLOB_ALPHASORT(), GLOB_BRACE(), GLOB_CSH(), GLOB_ERR(), GLOB_LIMIT(), GLOB_MARK(), GLOB_NOCASE(), GLOB_NOCHECK(), GLOB_NOMAGIC(), GLOB_NOSORT(), GLOB_NOSPACE(), GLOB_QUOTE(), GLOB_TILDE(), File::Glob::GLOB_ALTDIRFUNC()));
+    say("csh is the default set: " . ((GLOB_BRACE() | GLOB_NOMAGIC() | GLOB_QUOTE() | GLOB_TILDE() | GLOB_ALPHASORT()) == GLOB_CSH() ? 1 : 0));
+    $d = core::mkdtemp("/tmp/file_glob-XXXXXX");
+    my str $start = core::getcwd();
+    core::mkdir($d . "/sub", 0755);
+    core::mkdir($d . "/sub/deep", 0755);
+    core::mkdir($d . "/other", 0755);
+    my array @files = ("a.c", "b.c", "A.h", "c.txt", ".hidden", ".hid2", "sub/x.c", "sub/y.h", "sub/deep/z.c", "my file.txt", "Zed", "b10", "b2", "we[ird", "st*r", "{}", "q?", "back\\slash", "other/x.c", "other/.dot", "apple", "Banana", "cherry", "a-b", "a]b");
+    foreach my str $f (@files) { core::spew($d . "/" . $f, ""); }
+    core::chdir($d);
+
+    show("bsd_glob(*)", bsd_glob("*"));
+    show("bsd_glob(*.c)", bsd_glob("*.c"));
+    show("bsd_glob(*.[ch])", bsd_glob("*.[ch]"));
+    show("bsd_glob(?.c)", bsd_glob("?.c"));
+    show("bsd_glob([ab].c)", bsd_glob("[ab].c"));
+    show("bsd_glob([!a].c)", bsd_glob("[!a].c"));
+    show("bsd_glob([^a].c)", bsd_glob("[^a].c"));
+    show("bsd_glob([a-c]*)", bsd_glob("[a-c]*"));
+    show("bsd_glob([A-Z]*)", bsd_glob("[A-Z]*"));
+    show("bsd_glob(.*)", bsd_glob(".*"));
+    show("bsd_glob(.h*)", bsd_glob(".h*"));
+    show("bsd_glob(*hid*)", bsd_glob("*hid*"));
+    show("bsd_glob(sub/*)", bsd_glob("sub/*"));
+    show("bsd_glob(*/*.c)", bsd_glob("*/*.c"));
+    show("bsd_glob(*/*/*)", bsd_glob("*/*/*"));
+    show("bsd_glob(sub/)", bsd_glob("sub/"));
+    show("bsd_glob(sub)", bsd_glob("sub"));
+    show("bsd_glob(sub//x.c)", bsd_glob("sub//x.c"));
+    show("bsd_glob(./*.c)", bsd_glob("./*.c"));
+    show("bsd_glob(*/)", bsd_glob("*/"));
+    show("bsd_glob(nomatch)", bsd_glob("nomatch"));
+    show("bsd_glob(nomatch*)", bsd_glob("nomatch*"));
+    show("bsd_glob(no/such/dir/*)", bsd_glob("no/such/dir/*"));
+    show("bsd_glob()", bsd_glob(""));
+    show("bsd_glob({a,b}.c)", bsd_glob("{a,b}.c"));
+    show("bsd_glob({a,b,zz}.c)", bsd_glob("{a,b,zz}.c"));
+    show("bsd_glob({b,a}.c)", bsd_glob("{b,a}.c"));
+    show("bsd_glob({*.c,*.h})", bsd_glob("{*.c,*.h}"));
+    show("bsd_glob({sub,other}/*.c)", bsd_glob("{sub,other}/*.c"));
+    show("bsd_glob(a{,pple}*)", bsd_glob("a{,pple}*"));
+    show("bsd_glob({a,{b,c}}.*)", bsd_glob("{a,{b,c}}.*"));
+    show("bsd_glob({})", bsd_glob("{}"));
+    show("bsd_glob({)", bsd_glob("{"));
+    show("bsd_glob(a.{c)", bsd_glob("a.{c"));
+    show("bsd_glob({a}.c)", bsd_glob("{a}.c"));
+    show("bsd_glob(x{}y)", bsd_glob("x{}y"));
+    show("bsd_glob({*.zz,plain})", bsd_glob("{*.zz,plain}"));
+    show("bsd_glob({plain,*.zz})", bsd_glob("{plain,*.zz}"));
+    show("bsd_glob([{]})", bsd_glob("[{]}"));
+    show("bsd_glob(my file.txt)", bsd_glob("my file.txt"));
+    show("bsd_glob(my*)", bsd_glob("my*"));
+    show("bsd_glob(we[ird)", bsd_glob("we[ird"));
+    show("bsd_glob(we[*)", bsd_glob("we[*"));
+    show("bsd_glob(st\\*r)", bsd_glob("st\\*r"));
+    show("bsd_glob(st*r)", bsd_glob("st*r"));
+    show("bsd_glob(q\\?)", bsd_glob("q\\?"));
+    show("bsd_glob(q?)", bsd_glob("q?"));
+    show("bsd_glob(back*)", bsd_glob("back*"));
+    show("bsd_glob(back\\\\slash)", bsd_glob("back\\\\slash"));
+    show("bsd_glob(a[]]b)", bsd_glob("a[]]b"));
+    show("bsd_glob(a[-x]b)", bsd_glob("a[-x]b"));
+    show("bsd_glob(a[x-]b)", bsd_glob("a[x-]b"));
+    show("bsd_glob([b-a]*)", bsd_glob("[b-a]*"));
+    show("bsd_glob(*[!c])", bsd_glob("*[!c]"));
+    show("bsd_glob({a,b}.c, 0)", bsd_glob("{a,b}.c", 0));
+    show("bsd_glob(*.c, 0)", bsd_glob("*.c", 0));
+    show("bsd_glob(nomatch, 0)", bsd_glob("nomatch", 0));
+    show("bsd_glob(st\\*r, 0)", bsd_glob("st\\*r", 0));
+    show("bsd_glob(~, 0)", bsd_glob("~", 0));
+    show("bsd_glob(*, GLOB_MARK)", bsd_glob("*", GLOB_MARK()));
+    show("bsd_glob(sub, GLOB_MARK)", bsd_glob("sub", GLOB_MARK()));
+    show("bsd_glob(sub/, GLOB_MARK)", bsd_glob("sub/", GLOB_MARK()));
+    show("bsd_glob(s*, GLOB_MARK)", bsd_glob("s*", GLOB_MARK()));
+    show("bsd_glob(a*, GLOB_NOCASE)", bsd_glob("a*", GLOB_NOCASE()));
+    show("bsd_glob(*.H, GLOB_NOCASE)", bsd_glob("*.H", GLOB_NOCASE()));
+    show("bsd_glob([a-b]*, GLOB_NOCASE)", bsd_glob("[a-b]*", GLOB_NOCASE()));
+    show("bsd_glob(ZED, GLOB_NOCASE)", bsd_glob("ZED", GLOB_NOCASE()));
+    show("bsd_glob(zed, GLOB_NOCASE)", bsd_glob("zed", GLOB_NOCASE()));
+    show("bsd_glob(z*, GLOB_NOCASE)", bsd_glob("z*", GLOB_NOCASE()));
+    show("bsd_glob(SUB/*.C, GLOB_NOCASE)", bsd_glob("SUB/*.C", GLOB_NOCASE()));
+    show("bsd_glob(nomatch*, GLOB_NOCHECK)", bsd_glob("nomatch*", GLOB_NOCHECK()));
+    show("bsd_glob(no\\*match, GLOB_NOCHECK)", bsd_glob("no\\*match", GLOB_NOCHECK()));
+    show("bsd_glob(no\\*match, GLOB_NOCHECK|GLOB_QUOTE)", bsd_glob("no\\*match", GLOB_NOCHECK()|GLOB_QUOTE()));
+    show("bsd_glob({x,y}.q, GLOB_NOCHECK|GLOB_BRACE)", bsd_glob("{x,y}.q", GLOB_NOCHECK()|GLOB_BRACE()));
+    show("bsd_glob(*.c, GLOB_NOCHECK)", bsd_glob("*.c", GLOB_NOCHECK()));
+    show("bsd_glob(nomatch, GLOB_NOMAGIC)", bsd_glob("nomatch", GLOB_NOMAGIC()));
+    show("bsd_glob(nomatch*, GLOB_NOMAGIC)", bsd_glob("nomatch*", GLOB_NOMAGIC()));
+    show("bsd_glob(no[m]atch, GLOB_NOMAGIC)", bsd_glob("no[m]atch", GLOB_NOMAGIC()));
+    show("bsd_glob(no[match, GLOB_NOMAGIC)", bsd_glob("no[match", GLOB_NOMAGIC()));
+    show("bsd_glob(*, GLOB_ALPHASORT)", bsd_glob("*", GLOB_ALPHASORT()));
+    show("bsd_glob([A-Za-z]*, 0)", bsd_glob("[A-Za-z]*", 0));
+    show("bsd_glob([A-Za-z]*, GLOB_ALPHASORT)", bsd_glob("[A-Za-z]*", GLOB_ALPHASORT()));
+    show("bsd_glob({b*,a*}, GLOB_BRACE)", bsd_glob("{b*,a*}", GLOB_BRACE()));
+    show("bsd_glob({b*,a*}, GLOB_BRACE|GLOB_ALPHASORT)", bsd_glob("{b*,a*}", GLOB_BRACE()|GLOB_ALPHASORT()));
+    show("bsd_glob(*.c, GLOB_NOSORT) (sorted here)", sort(bsd_glob("*.c", GLOB_NOSORT())));
+    show("bsd_glob({a,b}.c, GLOB_BRACE)", bsd_glob("{a,b}.c", GLOB_BRACE()));
+    show("bsd_glob({a,b}.c, GLOB_QUOTE)", bsd_glob("{a,b}.c", GLOB_QUOTE()));
+    show("bsd_glob(*, GLOB_CSH)", bsd_glob("*", GLOB_CSH()));
+    show("brace quirk a{}b{c,d}", bsd_glob("a{}b{c,d}"));
+    show("brace quirk {}{a,b}", bsd_glob("{}{a,b}"));
+    show("brace quirk {}x", bsd_glob("{}x"));
+    show("brace quirk x{}", bsd_glob("x{}"));
+    show("brace quirk a{b,c", bsd_glob("a{b,c"));
+    show("brace quirk a{b,{c,d}", bsd_glob("a{b,{c,d}"));
+    show("brace quirk {a,b}{", bsd_glob("{a,b}{"));
+    show("brace quirk {}{}", bsd_glob("{}{}"));
+    show("brace quirk p{q}r}", bsd_glob("p{q}r}"));
+    show("brace quirk a[{]b{c,d}", bsd_glob("a[{]b{c,d}"));
+    show("brace quirk {a\\\\,b,c}", bsd_glob("{a\\,b,c}"));
+    show("brace quirk \\\\{a,b}", bsd_glob("\\{a,b}"));
+    show("brace quirk a{b\\\\},c}", bsd_glob("a{b\\},c}"));
+    show("brace quirk {[,]}*", bsd_glob("{[,]}*"));
+    show("brace quirk {[a,b].c,Zed}", bsd_glob("{[a,b].c,Zed}"));
+    # absolute patterns
+    show("absolute", bsd_glob($d . "/sub/*"));
+    show("absolute braces", bsd_glob($d . "/{sub,other}/x.*"));
+    # the home directory
+    my scalar $old_home = core::getenv("HOME");
+    core::setenv("HOME", $d);
+    show("bsd_glob(~, GLOB_TILDE)", bsd_glob("~", GLOB_TILDE()));
+    show("bsd_glob(~/, GLOB_TILDE)", bsd_glob("~/", GLOB_TILDE()));
+    show("bsd_glob(~/*.c, GLOB_TILDE)", bsd_glob("~/*.c", GLOB_TILDE()));
+    show("bsd_glob(~root, GLOB_TILDE)", bsd_glob("~root", GLOB_TILDE()));
+    show("bsd_glob(~nosuchuser_zz, GLOB_TILDE)", bsd_glob("~nosuchuser_zz", GLOB_TILDE()));
+    show("bsd_glob(~nosuchuser_zz, GLOB_TILDE|GLOB_NOCHECK)", bsd_glob("~nosuchuser_zz", GLOB_TILDE()|GLOB_NOCHECK()));
+    show("bsd_glob(~, GLOB_NOCHECK)", bsd_glob("~", GLOB_NOCHECK()));
+    show("bsd_glob(a~, GLOB_TILDE|GLOB_NOCHECK)", bsd_glob("a~", GLOB_TILDE()|GLOB_NOCHECK()));
+    show("bsd_glob(~)", bsd_glob("~"));
+    show("bsd_glob(~/sub/*)", bsd_glob("~/sub/*"));
+    core::setenv("HOME", $old_home);
+    # several patterns in one string
+    show("csh_glob(*.c)", csh_glob("*.c"));
+    show("csh_glob(*.c *.h)", csh_glob("*.c *.h"));
+    show("csh_glob(  a.c   nomatch  )", csh_glob("  a.c   nomatch  "));
+    show("csh_glob(\"my file.txt\")", csh_glob("\"my file.txt\""));
+    show("csh_glob('my f*' Zed)", csh_glob("'my f*' Zed"));
+    show("csh_glob({a,b}.c sub/*)", csh_glob("{a,b}.c sub/*"));
+    show("csh_glob(my\\ file.txt)", csh_glob("my\\ file.txt"));
+    show("csh_glob(*.zz)", csh_glob("*.zz"));
+    show("csh_glob()", csh_glob(""));
+    show("File::Glob::glob", File::Glob::glob("*.h sub/*.h"));
+    # errors
+    my array @ok = bsd_glob("*.c");
+    say("GLOB_ERROR after success: " . GLOB_ERROR());
+    core::chmod($d . "/other", 0);
+    if (core::getuid() != 0) {
+        show("unreadable directory", bsd_glob("other/*"));
+        say("GLOB_ERROR without GLOB_ERR: " . GLOB_ERROR());
+        show("unreadable directory, GLOB_ERR", bsd_glob("other/*", GLOB_ERR()));
+        say("GLOB_ERROR with GLOB_ERR: " . GLOB_ERROR() . " is GLOB_ABEND: " . (GLOB_ERROR() == GLOB_ABEND() ? 1 : 0));
+    } else {
+        say("unreadable directory => 0: ");
+        say("GLOB_ERROR without GLOB_ERR: 0");
+        say("unreadable directory, GLOB_ERR => 0: ");
+        say("GLOB_ERROR with GLOB_ERR: -2 is GLOB_ABEND: 1");
+    }
+    core::chmod($d . "/other", 0755);
+    show("after the error", bsd_glob("other/*"));
+    say("GLOB_ERROR is reset: " . GLOB_ERROR());
+
+    core::chdir($start);
+    foreach my str $f (@files) { core::unlink($d . "/" . $f); }
+    core::rmdir($d . "/sub/deep");
+    core::rmdir($d . "/sub");
+    core::rmdir($d . "/other");
+    core::rmdir($d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}

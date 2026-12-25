@@ -1,0 +1,68 @@
+std keys: a,b,c
+std values: 1,2,3
+std fetch: 1,undef
+std exists: 1,0
+std delete: 2,undef
+std count: 2
+std each sum: 4
+std compound: 11,3x
+std object: Tie::StdHash,a,c
+std cleared: 0
+std assigned: x=1,y=2
+std untied: untied
+upper: lang=PERL-LIKE,name=STRADA
+upper isa: 1,0
+min keys: one,two,three
+min fetch: 2,undef
+min exists: ERR MinHash doesn't define an EXISTS method
+min cleared: 0,3
+min after: again
+new only: p+q:k
+nothing: ERR Nothing must define either a TIEHASH() or a new() method
+base: ERR Tie::Hash doesn't define a TIEHASH method
+extra delete: v1
+extra log: del k1
+extra keys: k2
+extra object: ReportHash,3,more
+extra exists: 1,0,1
+extra cleared: 0
+arr init: 1,2,3
+arr push: 1,2,3,4,5
+arr pop: 5,1,2,3,4
+arr shift: 1,2,3,4
+arr unshift: u1,u2,2,3,4
+arr size: 5,u1,4
+arr splice remove: u2+2,u1,3,4
+arr splice insert: 0,u1,i1,i2,i3,3,4
+arr splice replace: i1+i2,u1,r,i3,3,4
+arr splice tail: 3+4,u1,r,i3
+arr splice grow: r,u1,x,y,z,i3
+arr store far: 7,u1,x,y,z,i3,undef,far
+arr clear: 0
+arr assign: 7,8,9
+arr pop empty: undef
+arr exists: ERR MinArray doesn't define an EXISTS method
+arr delete: ERR MinArray doesn't define a DELETE method
+arr foreach: 24,14|16|18,9|8|7,9|8|7
+squares: 0,1,4,9,16,25
+squares elems: 9,25,6
+stdarr: z,a,b,c
+stdarr pop/shift: c,z,a,b
+stdarr splice: b,a,B1,B2
+stdarr exists: 1,0
+stdarr delete: B2,2,a,2,undef
+stdarr holes: 6,undef,B1,undef,undef,undef,five
+stdarr assign: 1,2
+stdarr object: Tie::StdArray,2
+loud: p,<q>
+stdscalar: first
+stdscalar set: second,second
+stdscalar undef: undef
+clamped high: 100
+clamped low: 0
+clamped ok: 42
+counter: 5,6,7
+counter store: ERR Counter doesn't define a STORE method
+scalar new: new:a+b
+bare: ERR Bare must define either a TIESCALAR() or a new() method
+--- stderr ---

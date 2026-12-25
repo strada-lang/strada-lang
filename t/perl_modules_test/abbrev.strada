@@ -1,0 +1,47 @@
+use Text::Abbrev qw(abbrev);
+
+func hdump(str $label, scalar $h) void {
+    my array @o = ();
+    foreach my $k (sort(keys(%{$h}))) { push(@o, $k . "=" . $h->{$k}); }
+    say($label . ": " . scalar(@o) . " " . join(" ", @o));
+}
+
+func main() int {
+    my hash %h = abbrev("list", "edit", "send", "abort", "gripe");
+    hdump("a1", \%h);
+    my scalar $r = abbrev("list", "edit", "send", "abort", "gripe");
+    say("a2: " . ref($r));
+    hdump("a2", $r);
+    my hash %t = ("stale" => 1);
+    abbrev(\%t, "list", "listen", "lisp");
+    hdump("a3", \%t);
+    my hash %one = abbrev("alone");
+    hdump("a4", \%one);
+    my hash %dup = abbrev("same", "same");
+    hdump("a5", \%dup);
+    my hash %three = abbrev("car", "cart", "carton", "cat");
+    hdump("a6", \%three);
+    my hash %emp = abbrev("", "x");
+    hdump("a7", \%emp);
+    my hash %none = abbrev();
+    hdump("a8", \%none);
+    my hash %uni = abbrev("\x{E9}t\x{E9}", "\x{E9}tat", "eau");
+    hdump("a9", \%uni);
+    my hash %cmds = abbrev("start", "stop", "status", "restart", "reload", "run");
+    hdump("a10", \%cmds);
+    foreach my $in ("sta", "star", "stat", "sto", "re", "rel", "ru", "r", "stop", "x") {
+        say("a11 " . $in . " -> " . (exists($cmds{$in}) ? $cmds{$in} : "<none>"));
+    }
+    my array @pairs = abbrev("ab", "cd");
+    say("a12: " . scalar(@pairs));
+    my hash %tt = ();
+    my scalar $ret = abbrev(\%tt, "ab");
+    say("a13: " . (defined($ret) ? "defined" : "undef") . " " . scalar(keys(%tt)));
+    my hash %num = abbrev(10, 100, 1000, 2);
+    hdump("a14", \%num);
+    my hash %case = abbrev("Abc", "abd");
+    hdump("a15", \%case);
+    my hash %sp = abbrev("a b", "a c", "ab");
+    hdump("a16", \%sp);
+    return 0;
+}

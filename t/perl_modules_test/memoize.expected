@@ -1,0 +1,32 @@
+first: 144 calls 1
+again: 144 calls 1
+other: 25 calls 2
+sum: 313 calls 2
+ref: CODE
+fib(50): 12586269025 calls 51
+fib(50) again: 12586269025 calls 51
+pair: 4,8 4,8 calls 1
+pair copy: 4,8
+nothing: 00 calls 2
+listref: 7,8 same yes calls 3
+join3: a/b/c a/b/c calls 1
+join3 undef: a/U/c a/U/c calls 2
+join3 num/str: 1/2/3 1/2/3 calls 3
+volume: 24 24 6 calls 2
+case-insensitive: 555 calls 1
+scalar cache: 3=9,4=16 calls 2
+seeded: seeded calls 2
+list cache: 5=[5 10] calls 3
+merge: 3636 calls 4
+before flush calls 0
+after flush calls 1
+unmemoize: 9 calls 3 9 calls 3
+flush unmemoized: CODE(ADDR) not memoized
+unmemoize twice: Could not unmemoize function `CODE(ADDR)', because it was not memoized to begin with
+flush plain: CODE(ADDR) not memoized
+usage: Usage: memoize 'functionname'|coderef {OPTIONS}
+usage undef: Usage: memoize 'functionname'|coderef {OPTIONS}
+bad cache: Unrecognized option to `SCALAR_CACHE': `BOGUS' should be one of (MERGE TIE MEMORY FAULT HASH)
+bad list cache: Unrecognized option to `LIST_CACHE': `NOPE' should be one of (MERGE TIE MEMORY FAULT HASH)
+by name: refused
+--- stderr ---

@@ -1,0 +1,477 @@
+# Redis (lib/Redis.strada). Neither a Redis server nor Perl's Redis module
+# is installed where this was written: the expected output was derived
+# from the RESP2 specification and the module's documentation. The client
+# talks to a small in-memory server forked here on 127.0.0.1.
+use Redis;
+use IO::Socket::INET;
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    my str $out = "";
+    my int $n = core::byte_length($t);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = core::get_byte($t, $i);
+        if ($c == 13) { $out .= "\\r"; }
+        elsif ($c == 10) { $out .= "\\n"; }
+        elsif ($c < 32 || $c > 126) { $out .= sprintf("\\x%02x", $c); }
+        else { $out .= chr($c); }
+        $i++;
+    }
+    return $out;
+}
+
+func err_of(scalar $code) str {
+    my str $m = "none";
+    try { $code->(); } catch ($e) { $m = "" . $e; $m =~ s/\n\z//; }
+    return $m;
+}
+
+# A decoded reply as text: status +OK, error -ERR, integer :5, bulk "x", nil, [array]
+func shape(scalar $r) str {
+    my str $k = $r->[0];
+    if ($k eq "*") {
+        if (!defined($r->[1])) { return "nil-array"; }
+        return "[" . join(", ", map { shape($_); } @{$r->[1]}) . "]";
+    }
+    if ($k eq "\$") {
+        return defined($r->[1]) ? "\"" . vis($r->[1]) . "\"" : "nil";
+    }
+    return $k . vis($r->[1]);
+}
+
+func decode_show(str $bytes) str {
+    my str $b = $bytes;
+    my scalar $d = Redis::decode_reply(\$b, 0);
+    if ($d->[0] == 0) { return "incomplete"; }
+    return shape([$d->[1], $d->[2]]) . " next " . $d->[3];
+}
+
+# A value a command returned: strings quoted, references as lists
+func val(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    if (ref($v) eq "ARRAY") { return "[" . join(", ", map { val($_); } @{$v}) . "]"; }
+    return "'" . vis($v) . "'";
+}
+
+# ---------------------------------------------------------------------
+# The server: one connection at a time, data in memory
+func bulk(scalar $s) str {
+    if (!defined($s)) { return "\$-1\r\n"; }
+    return "\$" . core::byte_length($s) . "\r\n" . $s . "\r\n";
+}
+
+func bulks(array @items) str {
+    my str $out = "*" . scalar(@items) . "\r\n";
+    foreach my $x (@items) { $out .= bulk($x); }
+    return $out;
+}
+
+func glob_match(str $pat, str $key) int {
+    my str $re = core::quotemeta($pat);
+    $re =~ s/\\\*/.*/g;
+    $re =~ s/\\\?/./g;
+    return $key =~ /^${re}$/ ? 1 : 0;
+}
+
+func redis_server(scalar $srv, str $password) void {
+    my hash %str = ();
+    my hash %hsh = ();
+    my hash %lst = ();
+    my hash %set = ();
+    my hash %ttl = ();
+    my int $stop = 0;
+    my int $hung = 0;
+    $srv->timeout(15);
+    while (!$stop) {
+        my $c = $srv->accept();
+        if (!defined($c)) { last; }
+        $c->timeout(15);
+        my str $buf = "";
+        my int $authed = $password eq "" ? 1 : 0;
+        my str $cname = "";
+        my int $db = 0;
+        my int $open = 1;
+        while ($open) {
+            my scalar $d = Redis::decode_reply(\$buf, 0);
+            if ($d->[0] == 0) {
+                my scalar $more = $c->read_some(65536);
+                if (!defined($more) || core::byte_length($more) == 0) { last; }
+                $buf .= $more;
+                next;
+            }
+            $buf = core::byte_substr($buf, $d->[3], core::byte_length($buf) - $d->[3]);
+            my array @w = @{Redis::reply_value([$d->[1], $d->[2]])};
+            my str $cmd = uc(shift(@w));
+            my int $n = scalar(@w);
+            my str $out = "";
+            if ($cmd eq "AUTH") {
+                my str $pw = $w[$n - 1];
+                if ($n == 2 && $w[0] ne "admin") { $out = "-WRONGPASS invalid username-password pair or user is disabled.\r\n"; }
+                elsif ($pw eq $password) { $authed = 1; $out = "+OK\r\n"; }
+                else { $out = "-WRONGPASS invalid username-password pair or user is disabled.\r\n"; }
+            } elsif (!$authed) {
+                $out = "-NOAUTH Authentication required.\r\n";
+            } elsif ($cmd eq "PING") {
+                $out = "+PONG\r\n";
+            } elsif ($cmd eq "ECHO") {
+                $out = bulk($w[0]);
+            } elsif ($cmd eq "SELECT") {
+                if ($w[0] =~ /^\d+$/ && $w[0] < 16) { $db = int($w[0]); $out = "+OK\r\n"; }
+                else { $out = "-ERR DB index is out of range\r\n"; }
+            } elsif ($cmd eq "WHICHDB") {
+                $out = ":" . $db . "\r\n";
+            } elsif ($cmd eq "CLIENT") {
+                if (uc($w[0]) eq "SETNAME") { $cname = $w[1]; $out = "+OK\r\n"; }
+                elsif (uc($w[0]) eq "GETNAME") { $out = bulk($cname eq "" ? undef : $cname); }
+                else { $out = "-ERR unknown subcommand '" . $w[0] . "'. Try CLIENT HELP.\r\n"; }
+            } elsif ($cmd eq "SET") {
+                if ($n != 2) { $out = "-ERR wrong number of arguments for 'set' command\r\n"; }
+                else { $str{$w[0]} = $w[1]; delete($ttl{$w[0]}); $out = "+OK\r\n"; }
+            } elsif ($cmd eq "GET") {
+                if ($n != 1) { $out = "-ERR wrong number of arguments for 'get' command\r\n"; }
+                elsif (exists($lst{$w[0]}) || exists($hsh{$w[0]}) || exists($set{$w[0]})) { $out = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"; }
+                else { $out = bulk(exists($str{$w[0]}) ? $str{$w[0]} : undef); }
+            } elsif ($cmd eq "STRLEN") {
+                $out = ":" . (exists($str{$w[0]}) ? core::byte_length($str{$w[0]}) : 0) . "\r\n";
+            } elsif ($cmd eq "APPEND") {
+                $str{$w[0]} = (exists($str{$w[0]}) ? $str{$w[0]} : "") . $w[1];
+                $out = ":" . core::byte_length($str{$w[0]}) . "\r\n";
+            } elsif ($cmd eq "DEL" || $cmd eq "EXISTS") {
+                my int $cnt = 0;
+                foreach my $k (@w) {
+                    if (exists($str{$k}) || exists($hsh{$k}) || exists($lst{$k}) || exists($set{$k})) {
+                        $cnt++;
+                        if ($cmd eq "DEL") { delete($str{$k}); delete($hsh{$k}); delete($lst{$k}); delete($set{$k}); delete($ttl{$k}); }
+                    }
+                }
+                $out = ":" . $cnt . "\r\n";
+            } elsif ($cmd eq "INCR" || $cmd eq "DECR" || $cmd eq "INCRBY" || $cmd eq "DECRBY") {
+                my str $cur = exists($str{$w[0]}) ? $str{$w[0]} : "0";
+                my int $by = $n > 1 ? int($w[1]) : 1;
+                if ($cur !~ /^-?\d+$/) { $out = "-ERR value is not an integer or out of range\r\n"; }
+                else {
+                    my int $nv = ($cmd eq "INCR" || $cmd eq "INCRBY") ? int($cur) + $by : int($cur) - $by;
+                    $str{$w[0]} = "" . $nv;
+                    $out = ":" . $nv . "\r\n";
+                }
+            } elsif ($cmd eq "EXPIRE") {
+                if (exists($str{$w[0]})) { $ttl{$w[0]} = int($w[1]); $out = ":1\r\n"; } else { $out = ":0\r\n"; }
+            } elsif ($cmd eq "TTL") {
+                $out = ":" . (exists($ttl{$w[0]}) ? $ttl{$w[0]} : (exists($str{$w[0]}) ? -1 : -2)) . "\r\n";
+            } elsif ($cmd eq "TYPE") {
+                $out = "+" . (exists($str{$w[0]}) ? "string" : exists($hsh{$w[0]}) ? "hash" : exists($lst{$w[0]}) ? "list" : exists($set{$w[0]}) ? "set" : "none") . "\r\n";
+            } elsif ($cmd eq "KEYS") {
+                my array @all = (keys(%str), keys(%hsh), keys(%lst), keys(%set));
+                my array @hit = ();
+                foreach my $k (sort(@all)) { if (glob_match($w[0], $k)) { push(@hit, $k); } }
+                $out = bulks(@hit);
+            } elsif ($cmd eq "MSET") {
+                if ($n == 0 || $n % 2 == 1) { $out = "-ERR wrong number of arguments for 'mset' command\r\n"; }
+                else {
+                    my int $i = 0;
+                    while ($i < $n) { $str{$w[$i]} = $w[$i + 1]; $i = $i + 2; }
+                    $out = "+OK\r\n";
+                }
+            } elsif ($cmd eq "MGET") {
+                $out = "*" . $n . "\r\n";
+                foreach my $k (@w) { $out .= bulk(exists($str{$k}) ? $str{$k} : undef); }
+            } elsif ($cmd eq "HSET") {
+                if (!exists($hsh{$w[0]})) { $hsh{$w[0]} = {}; }
+                my int $added = 0;
+                my int $i = 1;
+                while ($i + 1 < $n) {
+                    if (!exists($hsh{$w[0]}->{$w[$i]})) { $added++; }
+                    $hsh{$w[0]}->{$w[$i]} = $w[$i + 1];
+                    $i = $i + 2;
+                }
+                $out = ":" . $added . "\r\n";
+            } elsif ($cmd eq "HGET") {
+                $out = bulk(exists($hsh{$w[0]}) && exists($hsh{$w[0]}->{$w[1]}) ? $hsh{$w[0]}->{$w[1]} : undef);
+            } elsif ($cmd eq "HGETALL") {
+                my array @flat = ();
+                if (exists($hsh{$w[0]})) {
+                    foreach my $f (sort(keys(%{$hsh{$w[0]}}))) { push(@flat, $f, $hsh{$w[0]}->{$f}); }
+                }
+                $out = bulks(@flat);
+            } elsif ($cmd eq "HDEL") {
+                my int $cnt = 0;
+                my int $i = 1;
+                while ($i < $n) {
+                    if (exists($hsh{$w[0]}) && exists($hsh{$w[0]}->{$w[$i]})) { delete($hsh{$w[0]}->{$w[$i]}); $cnt++; }
+                    $i++;
+                }
+                $out = ":" . $cnt . "\r\n";
+            } elsif ($cmd eq "LPUSH" || $cmd eq "RPUSH") {
+                if (!exists($lst{$w[0]})) { $lst{$w[0]} = []; }
+                my int $i = 1;
+                while ($i < $n) {
+                    if ($cmd eq "LPUSH") { unshift(@{$lst{$w[0]}}, $w[$i]); } else { push(@{$lst{$w[0]}}, $w[$i]); }
+                    $i++;
+                }
+                $out = ":" . scalar(@{$lst{$w[0]}}) . "\r\n";
+            } elsif ($cmd eq "LPOP" || $cmd eq "RPOP") {
+                if (!exists($lst{$w[0]}) || scalar(@{$lst{$w[0]}}) == 0) { $out = bulk(undef); }
+                else {
+                    $out = bulk($cmd eq "LPOP" ? shift(@{$lst{$w[0]}}) : pop(@{$lst{$w[0]}}));
+                    if (scalar(@{$lst{$w[0]}}) == 0) { delete($lst{$w[0]}); }
+                }
+            } elsif ($cmd eq "LLEN") {
+                $out = ":" . (exists($lst{$w[0]}) ? scalar(@{$lst{$w[0]}}) : 0) . "\r\n";
+            } elsif ($cmd eq "LRANGE") {
+                my array @items = exists($lst{$w[0]}) ? @{$lst{$w[0]}} : ();
+                my int $len = scalar(@items);
+                my int $from = int($w[1]);
+                my int $to = int($w[2]);
+                if ($from < 0) { $from = $len + $from; }
+                if ($to < 0) { $to = $len + $to; }
+                if ($from < 0) { $from = 0; }
+                if ($to >= $len) { $to = $len - 1; }
+                my array @part = ();
+                my int $i = $from;
+                while ($i <= $to) { push(@part, $items[$i]); $i++; }
+                $out = bulks(@part);
+            } elsif ($cmd eq "SADD" || $cmd eq "SREM") {
+                if (!exists($set{$w[0]})) { $set{$w[0]} = {}; }
+                my int $cnt = 0;
+                my int $i = 1;
+                while ($i < $n) {
+                    my int $has = exists($set{$w[0]}->{$w[$i]}) ? 1 : 0;
+                    if ($cmd eq "SADD" && !$has) { $set{$w[0]}->{$w[$i]} = 1; $cnt++; }
+                    if ($cmd eq "SREM" && $has) { delete($set{$w[0]}->{$w[$i]}); $cnt++; }
+                    $i++;
+                }
+                if (scalar(keys(%{$set{$w[0]}})) == 0) { delete($set{$w[0]}); }
+                $out = ":" . $cnt . "\r\n";
+            } elsif ($cmd eq "SMEMBERS") {
+                my array @m = exists($set{$w[0]}) ? sort(keys(%{$set{$w[0]}})) : ();
+                $out = bulks(@m);
+            } elsif ($cmd eq "PUBLISH") {
+                $out = ":0\r\n";
+            } elsif ($cmd eq "INFO") {
+                $out = bulk("# Server\r\nredis_version:0.0.0-test\r\nrole:master\r\n\r\n# Keyspace\r\ndb0:keys=" . scalar(keys(%str)) . "\r\n");
+            } elsif ($cmd eq "NESTED") {
+                # an array of every kind of reply, nested
+                $out = "*5\r\n:7\r\n+status\r\n\$-1\r\n*2\r\n\$1\r\na\r\n*1\r\n:-3\r\n*0\r\n";
+            } elsif ($cmd eq "NILARRAY") {
+                $out = "*-1\r\n";
+            } elsif ($cmd eq "BADNEST") {
+                $out = "*2\r\n:1\r\n-ERR inside\r\n";
+            } elsif ($cmd eq "BIG") {
+                $out = bulk("0123456789" x int($w[0]));
+            } elsif ($cmd eq "SLOWLY") {
+                # the reply in three writes, cut in the middle of things
+                $c->send("*2\r\n\$5\r\nhe");
+                core::usleep(60000);
+                $c->send("llo\r");
+                core::usleep(60000);
+                $out = "\n:4";
+                $c->send($out);
+                core::usleep(60000);
+                $out = "2\r\n";
+            } elsif ($cmd eq "GARBAGE") {
+                $out = "?what\r\n";
+            } elsif ($cmd eq "SILENT") {
+                $out = "";
+            } elsif ($cmd eq "HANGUPONCE") {
+                # closes without an answer the first time it is asked
+                if ($hung) { $out = "+asked again\r\n"; } else { $hung = 1; $open = 0; }
+            } elsif ($cmd eq "HANGUP") {
+                $open = 0;
+            } elsif ($cmd eq "QUIT") {
+                $out = "+OK\r\n";
+                $open = 0;
+            } elsif ($cmd eq "STOPSERVER") {
+                $out = "+OK\r\n";
+                $open = 0;
+                $stop = 1;
+            } else {
+                $out = "-ERR unknown command '" . $cmd . "', with args beginning with: " . join(" ", map { "'" . $_ . "'"; } @w) . "\r\n";
+            }
+            if ($out ne "") { $c->send($out); }
+        }
+        $c->close();
+    }
+}
+
+func start_server(str $password) array {
+    my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my int $port = $srv->sockport();
+    core::flush(STDOUT);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        redis_server($srv, $password);
+        core::_exit(0);
+    }
+    $srv->close();
+    my array @r = ($pid, $port);
+    return @r;
+}
+
+func main() int {
+    # --- the protocol, on bytes
+    say("encode: " . vis(Redis::encode_command("SET", "key", "value")));
+    say("encode empty and binary: " . vis(Redis::encode_command("SET", "", "a\r\nb" . core::byte(0) . core::byte(255))));
+    say("encode number and undef: " . vis(Redis::encode_command("EXPIRE", "k", 60, undef, 1.5)));
+    say("encode characters as UTF-8: " . vis(Redis::encode_command("SET", "k", "caf\x{e9} \x{263a}")));
+    say("encode bytes as they are: " . vis(Redis::encode_command("SET", "k", core::byte(233) . core::byte(128))));
+    say("encode one word: " . vis(Redis::encode_command("PING")));
+
+    say("status: " . decode_show("+OK\r\n"));
+    say("error: " . decode_show("-ERR unknown command 'foo'\r\n"));
+    say("integers: " . decode_show(":1000\r\n") . " | " . decode_show(":-1\r\n") . " | " . decode_show(":0\r\n"));
+    say("bulk: " . decode_show("\$6\r\nfoobar\r\n") . " | empty " . decode_show("\$0\r\n\r\n") . " | nil " . decode_show("\$-1\r\n"));
+    say("bulk with line ends and bytes: " . decode_show("\$8\r\na\r\nb" . core::byte(0) . core::byte(255) . "\r\n\r\n"));
+    say("array: " . decode_show("*2\r\n\$3\r\nfoo\r\n\$3\r\nbar\r\n"));
+    say("empty and nil arrays: " . decode_show("*0\r\n") . " | " . decode_show("*-1\r\n"));
+    say("mixed: " . decode_show("*5\r\n:1\r\n:2\r\n:3\r\n:4\r\n\$6\r\nfoobar\r\n"));
+    say("nested: " . decode_show("*2\r\n*3\r\n:1\r\n:2\r\n:3\r\n*2\r\n+Foo\r\n-Bar\r\n"));
+    say("nil inside: " . decode_show("*3\r\n\$3\r\nfoo\r\n\$-1\r\n\$3\r\nbar\r\n"));
+    my str $two = "+first\r\n:2\r\n";
+    my scalar $d1 = Redis::decode_reply(\$two, 0);
+    my scalar $d2 = Redis::decode_reply(\$two, $d1->[3]);
+    my scalar $d3 = Redis::decode_reply(\$two, $d2->[3]);
+    say("two replies in one buffer: " . $d1->[2] . " then " . $d2->[2] . " then complete=" . $d3->[0]);
+    my str $whole = "*2\r\n\$5\r\nhello\r\n:42\r\n";
+    my array @cuts = ();
+    foreach my $cut (0 .. core::byte_length($whole) - 1) {
+        push(@cuts, decode_show(core::byte_substr($whole, 0, $cut)) eq "incomplete" ? "i" : "C");
+    }
+    say("every prefix of a reply is incomplete: " . join("", @cuts) . " whole: " . decode_show($whole));
+    say("bad type: " . err_of(func () { decode_show("hello\r\n"); }) . " | " . err_of(func () { decode_show(core::byte(1) . "\r\n"); }));
+    say("bad integer: " . err_of(func () { decode_show(":12a\r\n"); }));
+    say("bad bulk length: " . err_of(func () { decode_show("\$-5\r\n"); }) . " | " . err_of(func () { decode_show("\$x\r\n"); }));
+    say("bulk without line end: " . err_of(func () { decode_show("\$3\r\nfooXX"); }));
+    say("bad array length: " . err_of(func () { decode_show("*-2\r\n"); }));
+    say("too deep: " . err_of(func () { decode_show(("*1\r\n" x 70) . ":1\r\n"); }));
+    my str $nest = "*3\r\n:1\r\n*2\r\n\$1\r\na\r\n\$-1\r\n+ok\r\n";
+    my scalar $dn = Redis::decode_reply(\$nest, 0);
+    say("reply_value: " . val(Redis::reply_value([$dn->[1], $dn->[2]])) . " | " . val(Redis::reply_value(["\$", undef])) . " | " . val(Redis::reply_value(["*", undef])) . " | " . err_of(func () { Redis::reply_value(["-", "ERR x"]); }));
+
+    # --- a server with a password
+    my ($pid, $port) = start_server("sesame");
+    my str $addr = "127.0.0.1:" . $port;
+    my $r = Redis->new(server => $addr, password => "sesame", name => "tester");
+    say("connected: " . ref($r) . " " . $r->connected() . " ping " . val($r->ping()));
+    say("client name: " . val($r->client_getname()));
+    say("echo: " . val($r->echo("hello world")));
+
+    say("set: " . val($r->set("greeting", "hello")) . " get: " . val($r->get("greeting")) . " missing: " . val($r->get("nothing")));
+    say("binary value: " . val($r->set("bin", "a\r\nb" . core::byte(0) . core::byte(255) . "\$5")) . " " . val($r->get("bin")) . " strlen " . val($r->strlen("bin")));
+    say("empty value: " . val($r->set("empty", "")) . " " . val($r->get("empty")));
+    $r->set("utf", "caf\x{e9} \x{263a}");
+    say("characters arrive as UTF-8 bytes: " . val($r->get("utf")) . " strlen " . val($r->strlen("utf")));
+    say("exists: " . val($r->exists("greeting")) . val($r->exists("nothing")) . " several: " . val($r->exists("greeting", "bin", "nothing")));
+    say("incr/decr: " . join(" ", $r->incr("n"), $r->incr("n"), $r->incrby("n", 10), $r->decr("n"), $r->decrby("n", 5)) . " get " . val($r->get("n")));
+    say("incr of text: " . err_of(func () { $r->incr("greeting"); }));
+    say("append: " . val($r->append("greeting", ", world")) . " " . val($r->get("greeting")));
+    say("expire/ttl: " . val($r->expire("greeting", 100)) . " " . val($r->ttl("greeting")) . " no expiry " . val($r->ttl("bin")) . " no key " . val($r->ttl("nothing")) . " expire missing " . val($r->expire("nothing", 5)));
+    say("type: " . val($r->type("greeting")) . " " . val($r->type("nothing")));
+    say("mset: " . val($r->mset("k1", "v1", "k2", "v2", "k3", "v3")));
+    my array @got = $r->mget("k1", "nothing", "k3");
+    say("mget list: " . scalar(@got) . " " . val(\@got));
+    my $gref = $r->mget("k1", "k2");
+    say("mget scalar: " . ref($gref) . " " . val($gref));
+    my array @ks = $r->keys("k*");
+    say("keys: " . val(\@ks) . " none: " . scalar(my @nk = $r->keys("zzz*")) . " scalar: " . val(my $kref = $r->keys("k?")) . " empty scalar: " . val(my $kref0 = $r->keys("zzz*")));
+    say("del: " . val($r->del("k1")) . " " . val($r->del("k2", "k3", "nothing")) . " " . val($r->del("nothing")));
+
+    say("hset: " . val($r->hset("user", "name", "Ann")) . val($r->hset("user", "age", 30, "city", "Oslo")) . val($r->hset("user", "age", 31)));
+    say("hget: " . val($r->hget("user", "name")) . " " . val($r->hget("user", "age")) . " " . val($r->hget("user", "nothing")) . " " . val($r->hget("nobody", "name")));
+    my hash %u = $r->hgetall("user");
+    say("hgetall: " . join(" ", map { $_ . "=" . $u{$_}; } sort(keys(%u))) . " | as list " . val([$r->hgetall("user")]) . " | none " . scalar(my @hn = $r->hgetall("nobody")));
+    say("hdel: " . val($r->hdel("user", "age", "nothing")) . " left " . val([$r->hgetall("user")]));
+    say("get on a hash: " . err_of(func () { $r->get("user"); }));
+
+    say("rpush/lpush: " . val($r->rpush("jobs", "b", "c")) . " " . val($r->lpush("jobs", "a")) . " " . val($r->rpush("jobs", "d", "e")) . " llen " . val($r->llen("jobs")));
+    say("lrange: " . val([$r->lrange("jobs", 0, -1)]) . " " . val([$r->lrange("jobs", 1, 2)]) . " " . val([$r->lrange("jobs", -2, -1)]) . " " . val([$r->lrange("nothing", 0, -1)]));
+    say("lpop/rpop: " . val($r->lpop("jobs")) . " " . val($r->rpop("jobs")) . " left " . val(my $lref = $r->lrange("jobs", 0, -1)) . " empty " . val($r->lpop("nothing")));
+
+    say("sadd: " . val($r->sadd("tags", "red", "green", "blue")) . " " . val($r->sadd("tags", "red", "black")));
+    say("smembers: " . val([$r->smembers("tags")]) . " srem " . val($r->srem("tags", "green", "white")) . " left " . val([$r->smembers("tags")]));
+    say("publish: " . val($r->publish("news", "hello")));
+
+    # --- any command
+    say("command(): " . val($r->command("SET", "via", "command")) . " " . val($r->command("get", "via")) . " list " . val([$r->command("MGET", "via", "nothing")]) . " scalar " . val(my $cref = $r->command("MGET", "via")));
+    say("unwritten method: " . val($r->whichdb()) . " two words: " . val($r->client_setname("renamed")) . " " . val($r->client_getname()));
+    my array @nest = $r->nested();
+    say("nested reply: " . scalar(@nest) . " " . val(\@nest));
+    say("nested, scalar: " . val(my $nref = $r->nested()));
+    say("nil array: " . val(my $nilref = $r->nilarray()) . " in a list " . scalar(my @na = $r->nilarray()));
+    say("error inside an array: " . err_of(func () { $r->badnest(); }));
+    my str $big = $r->big(30000);
+    say("large reply: " . length($big) . " " . substr($big, 299990));
+    my str $payload = "x" x 200000;
+    $r->set("large", $payload);
+    say("large request: " . val($r->strlen("large")) . " same " . ($r->get("large") eq $payload ? 1 : 0));
+    say("reply in pieces: " . val([$r->slowly()]));
+    my $info = $r->info();
+    say("info: " . join(" ", map { $_ . "=" . $info->{$_}; } sort(keys(%{$info}))));
+
+    # --- errors
+    say("unknown command: " . err_of(func () { $r->frobnicate("a", "b"); }));
+    say("wrong arguments: " . err_of(func () { $r->get(); }));
+    say("still usable: " . val($r->ping()));
+    say("reference argument: " . err_of(func () { $r->set("k", [1, 2]); }));
+    say("callback argument: " . err_of(func () { $r->get("k", func () { return 1; }); }));
+    say("empty command: " . err_of(func () { $r->command(); }));
+    say("select: " . val($r->select(3)) . " db " . val($r->whichdb()) . " bad: " . err_of(func () { $r->select(99); }) . " db " . val($r->whichdb()));
+
+    # --- a connection that goes away
+    $r->quit();
+    say("after quit: connected " . $r->connected());
+    say("then: " . err_of(func () { $r->get("greeting"); }) . " ping " . val($r->ping()));
+    say("hung up, no reconnect: " . err_of(func () { $r->connect(); $r->hangup(); }) . " connected " . $r->connected());
+    say("connect again: " . $r->connect() . " db " . val($r->whichdb()) . " name " . val($r->client_getname()) . " data kept " . val($r->get("via")));
+    say("garbage from the server: " . err_of(func () { $r->garbage(); }) . " connected " . $r->connected());
+    # the server takes one connection at a time
+    my int $connects = 0;
+    my $rr = Redis->new(server => $addr, password => "sesame", reconnect => 2, every => 50000, name => "again", on_connect => func ($o) { $connects++; });
+    $rr->select(5);
+    say("with reconnect: " . val($rr->ping()) . " connects " . $connects);
+    say("connection lost, command sent again: " . val($rr->hanguponce()) . " connects " . $connects . " db " . val($rr->whichdb()) . " name " . val($rr->client_getname()));
+    say("lost twice in a row: " . err_of(func () { $rr->hangup(); }) . " connects " . $connects);
+    say("next command: " . val($rr->get("via")) . " connects " . $connects);
+    $rr->quit();
+    my $rt = Redis->new(server => $addr, password => "sesame", read_timeout => 0.3);
+    say("read timeout: " . err_of(func () { $rt->silent(); }) . " connected " . $rt->connected());
+
+    # --- passwords
+    my $np = Redis->new(server => $addr);
+    say("no password: " . err_of(func () { $np->get("greeting"); }) . " ping: " . err_of(func () { $np->ping(); }));
+    $np->quit();
+    say("wrong password: " . err_of(func () { Redis->new(server => $addr, password => "guess"); }));
+    my $ru = Redis->new(server => $addr, username => "admin", password => "sesame");
+    say("user and password: " . val($ru->ping()));
+    say("quit: " . $ru->quit() . " connected " . $ru->connected() . " again " . $ru->quit() . " ping " . val($ru->ping()));
+    say("other user: " . err_of(func () { Redis->new(server => $addr, username => "eve", password => "sesame"); }));
+    my $lazy = Redis->new(server => $addr, password => "sesame", no_auto_connect_on_new => 1);
+    say("no_auto_connect_on_new: " . $lazy->connected() . " ping " . val($lazy->ping()) . " get " . err_of(func () { $lazy->get("via"); }) . " connect " . $lazy->connect() . " " . val($lazy->get("via")));
+    $lazy->quit();
+
+    # --- arguments of new
+    say("odd arguments: " . err_of(func () { Redis->new("server"); }));
+    say("unknown argument: " . err_of(func () { Redis->new(server => $addr, colour => "red"); }));
+    say("bad server: " . err_of(func () { Redis->new(server => "localhost"); }));
+
+    # --- a server that is gone
+    $r->connect();
+    say("stop: " . val($r->stopserver()));
+    core::waitpid($pid, 0);
+    say("server gone: " . err_of(func () { $r->get("greeting"); }));
+    my str $cerr = err_of(func () { Redis->new(server => $addr, cnx_timeout => 1); });
+    say("cannot connect: " . ($cerr =~ /^Could not connect to Redis server at 127\.0\.0\.1:\d+/ ? "Could not connect to Redis server at 127.0.0.1:PORT" : $cerr));
+    my int $t0 = core::mono_ms();
+    $cerr = err_of(func () { Redis->new(server => $addr, reconnect => 0.4, every => 100000); });
+    my int $waited = core::mono_ms() - $t0;
+    say("cannot connect, with reconnect: " . ($cerr =~ /^Could not connect/ ? 1 : 0) . " kept trying " . ($waited >= 350 && $waited < 5000 ? 1 : 0));
+
+    # --- a server without a password
+    my ($pid2, $port2) = start_server("");
+    my $open = Redis->new(server => "127.0.0.1:" . $port2);
+    say("no password needed: " . val($open->ping()) . " " . val($open->set("a", 1)) . " " . val($open->get("a")) . " name " . val($open->client_getname()));
+    say("stop: " . val($open->stopserver()));
+    core::waitpid($pid2, 0);
+    return 0;
+}

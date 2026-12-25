@@ -1,0 +1,586 @@
+### verbose 0
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+### verbose 1
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+Options:
+    --help  Print a brief help message and exit. This paragraph is long
+            enough that it has to be wrapped by the formatter at the right
+            margin, which is seventy-six columns wide.
+
+    --level N
+            Set the level to N. See perlpod and the manual
+            <http://example.com/manual> and "code $x" and /etc/frob.conf,
+            <angle> non breaking.
+
+            A second paragraph of the same option.
+
+    --quiet, -q
+            Say nothing.
+
+    --both
+    --either
+            Two options with one description.
+
+    --last
+
+Arguments:
+    The files to read. Standard input when there is none.
+
+  Options:
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+Options and Arguments:
+    A combined section.
+
+### verbose 2
+NAME
+    frob - frobnicate files with great care
+
+SYNOPSIS
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+OPTIONS
+    --help  Print a brief help message and exit. This paragraph is long
+            enough that it has to be wrapped by the formatter at the right
+            margin, which is seventy-six columns wide.
+
+    --level N
+            Set the level to N. See perlpod and the manual
+            <http://example.com/manual> and "code $x" and /etc/frob.conf,
+            <angle> non breaking.
+
+            A second paragraph of the same option.
+
+    --quiet, -q
+            Say nothing.
+
+    --both
+    --either
+            Two options with one description.
+
+    --last
+
+ARGUMENTS
+    The files to read. Standard input when there is none.
+
+DESCRIPTION
+    frob reads the given input file(s) and does something useful with the
+    contents thereof.
+
+        verbatim line one
+          verbatim line two
+
+        after a blank line
+
+    Text right after.
+
+  OPTIONS
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+  Details And More
+    Text under a second-level heading with italic, "code with > inside" and
+    nothing.
+
+    *   First bullet.
+
+    *   Second bullet with a longer text that needs to be wrapped because it
+        runs past the right margin of the page.
+
+          verbatim in a bullet
+
+    *   Third bullet on the item line.
+
+    1.  Numbered one.
+
+    2.  Numbered two.
+
+        a long term here
+          Nested definition, indented by two more.
+
+        x Short tag in a narrow list.
+
+        Back in the numbered list.
+
+    term
+        Definition of the term.
+
+    another term
+          only verbatim
+
+          Indented text without any item, long enough to be wrapped at the
+          right margin of the page again.
+
+   Third level
+    Deep text.
+
+   Fourth level
+    Deeper text.
+
+OPTIONS AND ARGUMENTS
+    A combined section.
+
+SEE ALSO
+    frob(1), "section" in Other::Module, "DESCRIPTION", Other::Module, text,
+    <http://example.com/>, <mailto:me@example.com>.
+
+COPYRIGHT AND LICENSE
+    Free. AUTHOR: nobody. A URL IS not A heading.
+
+    More text after code.
+
+  an odd subsection
+    End.
+
+### verbose 3
+NAME
+    frob - frobnicate files with great care
+
+SYNOPSIS
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+OPTIONS
+    --help  Print a brief help message and exit. This paragraph is long
+            enough that it has to be wrapped by the formatter at the right
+            margin, which is seventy-six columns wide.
+
+    --level N
+            Set the level to N. See perlpod and the manual
+            <http://example.com/manual> and "code $x" and /etc/frob.conf,
+            <angle> non breaking.
+
+            A second paragraph of the same option.
+
+    --quiet, -q
+            Say nothing.
+
+    --both
+    --either
+            Two options with one description.
+
+    --last
+
+ARGUMENTS
+    The files to read. Standard input when there is none.
+
+DESCRIPTION
+    frob reads the given input file(s) and does something useful with the
+    contents thereof.
+
+        verbatim line one
+          verbatim line two
+
+        after a blank line
+
+    Text right after.
+
+  OPTIONS
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+  Details And More
+    Text under a second-level heading with italic, "code with > inside" and
+    nothing.
+
+    *   First bullet.
+
+    *   Second bullet with a longer text that needs to be wrapped because it
+        runs past the right margin of the page.
+
+          verbatim in a bullet
+
+    *   Third bullet on the item line.
+
+    1.  Numbered one.
+
+    2.  Numbered two.
+
+        a long term here
+          Nested definition, indented by two more.
+
+        x Short tag in a narrow list.
+
+        Back in the numbered list.
+
+    term
+        Definition of the term.
+
+    another term
+          only verbatim
+
+          Indented text without any item, long enough to be wrapped at the
+          right margin of the page again.
+
+   Third level
+    Deep text.
+
+   Fourth level
+    Deeper text.
+
+OPTIONS AND ARGUMENTS
+    A combined section.
+
+SEE ALSO
+    frob(1), "section" in Other::Module, "DESCRIPTION", Other::Module, text,
+    <http://example.com/>, <mailto:me@example.com>.
+
+COPYRIGHT AND LICENSE
+    Free. AUTHOR: nobody. A URL IS not A heading.
+
+    More text after code.
+
+  an odd subsection
+    End.
+
+### message, default verbose
+frob: bad option
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+Options:
+    --help  Print a brief help message and exit. This paragraph is long
+            enough that it has to be wrapped by the formatter at the right
+            margin, which is seventy-six columns wide.
+
+    --level N
+            Set the level to N. See perlpod and the manual
+            <http://example.com/manual> and "code $x" and /etc/frob.conf,
+            <angle> non breaking.
+
+            A second paragraph of the same option.
+
+    --quiet, -q
+            Say nothing.
+
+    --both
+    --either
+            Two options with one description.
+
+    --last
+
+Arguments:
+    The files to read. Standard input when there is none.
+
+  Options:
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+Options and Arguments:
+    A combined section.
+
+### msg with newline
+two
+lines
+
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+### sections list
+Name:
+    frob - frobnicate files with great care
+
+see Also:
+    frob(1), "section" in Other::Module, "DESCRIPTION", Other::Module, text,
+    <http://example.com/>, <mailto:me@example.com>.
+
+### sections subsection
+  Details And More:
+    Text under a second-level heading with italic, "code with > inside" and
+    nothing.
+
+    *   First bullet.
+
+    *   Second bullet with a longer text that needs to be wrapped because it
+        runs past the right margin of the page.
+
+          verbatim in a bullet
+
+    *   Third bullet on the item line.
+
+    1.  Numbered one.
+
+    2.  Numbered two.
+
+        a long term here
+          Nested definition, indented by two more.
+
+        x Short tag in a narrow list.
+
+        Back in the numbered list.
+
+    term
+        Definition of the term.
+
+    another term
+          only verbatim
+
+          Indented text without any item, long enough to be wrapped at the
+          right margin of the page again.
+
+   Third level:
+    Deep text.
+
+   Fourth level:
+    Deeper text.
+
+### sections regex
+Options:
+    --help  Print a brief help message and exit. This paragraph is long
+            enough that it has to be wrapped by the formatter at the right
+            margin, which is seventy-six columns wide.
+
+    --level N
+            Set the level to N. See perlpod and the manual
+            <http://example.com/manual> and "code $x" and /etc/frob.conf,
+            <angle> non breaking.
+
+            A second paragraph of the same option.
+
+    --quiet, -q
+            Say nothing.
+
+    --both
+    --either
+            Two options with one description.
+
+    --last
+
+Arguments:
+    The files to read. Standard input when there is none.
+
+Options and Arguments:
+    A combined section.
+
+### sections whole DESCRIPTION
+Description:
+    frob reads the given input file(s) and does something useful with the
+    contents thereof.
+
+        verbatim line one
+          verbatim line two
+
+        after a blank line
+
+    Text right after.
+
+  Options:
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+  Details And More:
+    Text under a second-level heading with italic, "code with > inside" and
+    nothing.
+
+    *   First bullet.
+
+    *   Second bullet with a longer text that needs to be wrapped because it
+        runs past the right margin of the page.
+
+          verbatim in a bullet
+
+    *   Third bullet on the item line.
+
+    1.  Numbered one.
+
+    2.  Numbered two.
+
+        a long term here
+          Nested definition, indented by two more.
+
+        x Short tag in a narrow list.
+
+        Back in the numbered list.
+
+    term
+        Definition of the term.
+
+    another term
+          only verbatim
+
+          Indented text without any item, long enough to be wrapped at the
+          right margin of the page again.
+
+   Third level:
+    Deep text.
+
+   Fourth level:
+    Deeper text.
+
+### sections negated
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+Arguments:
+    The files to read. Standard input when there is none.
+
+Copyright and License:
+    Free. AUTHOR: nobody. A URL IS not A heading.
+
+    More text after code.
+
+  an odd subsection:
+    End.
+
+### sections only top of DESCRIPTION
+Description:
+    frob reads the given input file(s) and does something useful with the
+    contents thereof.
+
+        verbatim line one
+          verbatim line two
+
+        after a blank line
+
+    Text right after.
+
+### sections third level
+   Third level:
+    Deep text.
+
+   Fourth level:
+    Deeper text.
+
+### sections any second level OPTIONS
+  Options:
+    A subsection named like the options section, with | / & " ' A B and bold
+    nested text.
+
+### sections matching nothing
+### sections partial name does not match
+### keys without dash, upper case
+plain keys
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+### hash reference
+from a hash
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+### second file, verbose 0
+Usage:
+    real usage
+
+### second file, verbose 1
+options:
+    lower-case options
+
+Usage:
+    real usage
+
+Arguments/Options:
+    both
+
+### input is a filehandle
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+### output to a file
+file holds 98 characters, starts with [to a file
+Usage:]
+### output to a handle
+Arguments:
+    The files to read. Standard input when there is none.
+
+### output to STDERR
+### exit status
+exit 0
+options:
+    lower-case options
+
+Usage:
+    real usage
+
+Arguments/Options:
+    both
+
+case 0: exit status 0
+exit 1
+options:
+    lower-case options
+
+Usage:
+    real usage
+
+Arguments/Options:
+    both
+
+case 1: exit status 1
+case 3: exit status 3
+case v0: exit status 2
+options:
+    lower-case options
+
+Usage:
+    real usage
+
+Arguments/Options:
+    both
+
+case v1: exit status 1
+case none: exit status 2
+case message only: exit status 2
+case number only: exit status 5
+### errors
+error: [Can't open DIR/missing.pod: No such file or directory]
+cleaned: 1
+--- stderr ---
+on stderr
+Name:
+    frob - frobnicate files with great care
+
+exit 3
+Usage:
+    real usage
+
+Usage:
+    frob [options] [file ...]
+
+      frob --level 3 input.txt
+      frob --help
+
+Usage:
+    real usage
+
+only a message
+Usage:
+    real usage
+
+Usage:
+    real usage
+

@@ -1,0 +1,41 @@
+pid positive: 1 alive: 1
+cat: {first line\nsecond line\n}
+cat exit 0 signal 0
+answer 1: {got one\n}
+answer 2: {got two\n}
+after close: undef
+loop exit 0 signal 0
+args: {<a b><c'd><$HOME><e"f><*><g;h><>}
+split string: {SHOUT\n}
+shell pipeline: {d\nc\n}
+pipeline exit 0 signal 0
+shell arithmetic: {42\n}
+shell exit 3 signal 0
+pid is the child's: 1
+no output: undef
+status exit 7 signal 0
+killed exit 0 signal 15
+stdout only: {to-stdout\n}
+first: {to the first\n} exit 0 signal 0
+second: {to the second\n} exit 0 signal 0
+wc -c: 204800
+error: [open2: exec of nonesuch-prog a b failed: No such file or directory]
+error: [open2: exec of nonesuch-prog failed: No such file or directory]
+error: [open2: exec of /etc/hosts failed: Permission denied]
+error: [open2: exec of /nonexistent/dir/x y failed: No such file or directory]
+error: [open2: exec of /tmp failed: Permission denied]
+error: [open2: exec of  failed: No such file or directory]
+shell cannot find it: started 1 output {}
+open2 stores numbers: 1
+raw: {RAW DESCRIPTORS\n}
+raw exit 0 signal 0
+handles, unbuffered: {handles\n}
+handles exit 0 signal 0
+error: [open2: exec of nonesuch-prog failed: No such file or directory]
+open2_fd keys: pid,stdin,stdout
+open2_fd: {DESCRIPTORS\n}
+open2_fd exit 0 signal 0
+error: [open2: exec of nonesuch-prog failed: No such file or directory]
+error: [open2: handle arguments must be references to scalars]
+--- stderr ---
+to-stderr

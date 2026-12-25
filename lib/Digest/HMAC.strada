@@ -1,0 +1,168 @@
+package Digest::HMAC;
+version "1.0.0";
+
+# Digest::HMAC - keyed-hash message authentication codes (RFC 2104), in
+# the style of Perl's Digest::HMAC.
+#
+#   use Digest::HMAC qw(hmac hmac_hex);
+#   use Digest::MD5;
+#
+#   my str $mac = hmac($data, $key, \&Digest::MD5::md5);        # raw bytes
+#   my str $hex = hmac_hex($data, $key, "Digest::SHA1");
+#
+#   my $h = Digest::HMAC->new($key, "Digest::MD5");
+#   $h->add($part1)->add($part2);
+#   say($h->hexdigest());
+#
+# Functions:
+#   hmac(DATA, KEY, HASHER [, BLOCKSIZE])       the MAC as raw bytes
+#   hmac_hex(DATA, KEY, HASHER [, BLOCKSIZE])   lower-case hex
+# Object:
+#   Digest::HMAC->new(KEY, HASHER [, BLOCKSIZE])
+#   add(DATA...)     append data; returns the object
+#   addfile(FH)      append everything left to read on a filehandle
+#   digest()  hexdigest()  b64digest()   (base64 without "=" padding)
+#   reset()          forget the data added so far; returns the object
+#
+# HASHER is a reference to a function that takes a byte string and
+# returns the raw digest (\&Digest::MD5::md5), or one of the names
+# "Digest::MD5" (or "MD5"), "Digest::SHA1" (or "Digest::SHA", "SHA1",
+# "SHA-1") and "Digest::SHA256" (or "SHA256", "SHA-256"). BLOCKSIZE is
+# the hash's block size in bytes (default 64, right for MD5, SHA-1 and
+# SHA-256). A key longer than the block size is hashed first.
+#
+# Differences from Perl's Digest::HMAC:
+# - In Perl the function form takes a function reference and the object
+#   form a class name; here both forms take either.
+# - The names are limited to the hashes Strada's Digest::MD5 and
+#   Digest::SHA provide (MD5, SHA-1, SHA-256); any other hash goes in as
+#   a function reference.
+# - The object keeps the data it was given and hashes it when a digest
+#   is asked for (Strada's digest modules have no incremental interface).
+# - digest/hexdigest/b64digest leave the object as after reset(): keyed
+#   and empty. (Perl leaves the inner hash without its key pad, so a
+#   second use of the object gives a value that is not an HMAC.)
+# - Data and key are byte strings; a string with characters above 255 is
+#   hashed as its UTF-8 bytes (Perl dies with "Wide character").
+
+use Digest::MD5;
+use Digest::SHA;
+
+private func run_hash(scalar $hasher, str $data) str {
+    if (ref($hasher) eq "CODE") {
+        return $hasher->($data);
+    }
+    my str $n = uc("" . $hasher);
+    $n =~ s/^DIGEST:://;
+    $n =~ s/-//g;
+    if ($n eq "MD5") {
+        return Digest::MD5::md5($data);
+    }
+    if ($n eq "SHA1" || $n eq "SHA") {
+        return Digest_SHA::sha1($data);
+    }
+    if ($n eq "SHA256") {
+        return Digest_SHA::sha256($data);
+    }
+    die("Digest::HMAC: unknown hash '" . $hasher . "'\n");
+}
+
+# the key, hashed if too long, zero-padded to the block size, each byte
+# xored with PAD
+private func key_pad(str $key, int $block, int $pad) str {
+    my array @b = ();
+    my int $n = core::byte_length($key);
+    my int $i = 0;
+    while ($i < $block) {
+        my int $c = 0;
+        if ($i < $n) {
+            $c = core::get_byte($key, $i);
+        }
+        push(@b, $c ^ $pad);
+        $i = $i + 1;
+    }
+    return core::pack("C*", @b);
+}
+
+private func norm_key(str $key, scalar $hasher, int $block) str {
+    if (core::byte_length($key) > $block) {
+        return run_hash($hasher, $key);
+    }
+    return $key;
+}
+
+func hmac(str $data, str $key, scalar $hasher, int $block = 64) str {
+    my str $k = norm_key($key, $hasher, $block);
+    my str $inner = run_hash($hasher, key_pad($k, $block, 0x36) . $data);
+    return run_hash($hasher, key_pad($k, $block, 0x5c) . $inner);
+}
+
+func to_hex(str $bytes) str {
+    my scalar $sb = sb::new();
+    my int $n = core::byte_length($bytes);
+    my int $i = 0;
+    while ($i < $n) {
+        sb::append($sb, sprintf("%02x", core::get_byte($bytes, $i)));
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+func to_b64(str $bytes) str {
+    my str $b = core::base64_encode($bytes);
+    $b =~ s/=+$//;
+    $b =~ s/\n//g;
+    return $b;
+}
+
+func hmac_hex(str $data, str $key, scalar $hasher, int $block = 64) str {
+    return to_hex(hmac($data, $key, $hasher, $block));
+}
+
+func new(scalar $class, str $key, scalar $hasher, int $block = 64) scalar {
+    my hash %self = ();
+    $self{"hasher"} = $hasher;
+    $self{"block"} = $block;
+    $self{"key"} = norm_key($key, $hasher, $block);
+    $self{"data"} = "";
+    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    foreach my $p (@parts) {
+        $self->{"data"} .= $p;
+    }
+    return $self;
+}
+
+func addfile(scalar $self, scalar $fh) scalar {
+    while (1) {
+        my scalar $chunk = core::fread($fh, 65536);
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            last;
+        }
+        $self->{"data"} .= $chunk;
+    }
+    return $self;
+}
+
+func reset(scalar $self) scalar {
+    $self->{"data"} = "";
+    return $self;
+}
+
+func digest(scalar $self) str {
+    my str $k = $self->{"key"};
+    my int $block = $self->{"block"};
+    my str $inner = run_hash($self->{"hasher"}, key_pad($k, $block, 0x36) . $self->{"data"});
+    $self->{"data"} = "";
+    return run_hash($self->{"hasher"}, key_pad($k, $block, 0x5c) . $inner);
+}
+
+func hexdigest(scalar $self) str {
+    return to_hex($self->digest());
+}
+
+func b64digest(scalar $self) str {
+    return to_b64($self->digest());
+}

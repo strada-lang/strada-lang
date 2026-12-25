@@ -1,0 +1,36 @@
+# MIME::QuotedPrint: encode_qp (line ends, soft line breaks, binary mode)
+# and decode_qp. Expected output is Perl 5.38's (MIME::QuotedPrint 3.16).
+use MIME::QuotedPrint qw(encode_qp decode_qp);
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    my array @cp = length($t) == core::byte_length($t) ? core::unpack("C*", $t) : core::unpack("U*", $t);
+    my str $o = "";
+    foreach my int $c (@cp) { $o .= $c == 10 ? "\\n" : ($c == 13 ? "\\r" : ($c == 9 ? "\\t" : ($c == 92 ? "\\\\" : (($c >= 32 && $c <= 126) ? chr($c) : sprintf("\\x{%X}", $c))))); }
+    return "[" . $o . "]";
+}
+func err(scalar $e) str { my str $m = "" . $e; $m =~ s/ at .*//s; return $m; }
+func all_bytes() str { my str $a = ""; foreach my int $i (0 .. 255) { $a .= core::byte($i); } return $a; }
+
+func main() int {
+    my $long = "The quick brown fox jumps over the lazy dog, " x 4;
+    my array @enc = (
+      "", "hello", "hello\n", "a=b\n", "caf\x{E9} = 1\n", "trailing space \n", "trailing tab\t\n", "ends with space ", "ends with tab\t", " \n", "\n", "\n\n", "two\nlines\n",
+      "tab\tinside stays\n", "cr\rlf\r\n", core::byte(0) . core::byte(1) . core::byte(0x7f) . core::byte(0x80) . core::byte(0xff), "~!\@#\$%^&*()_+{}|:\"<>?`-[]\\;',./\n", $long, $long . "\n", "x" x 75, "x" x 76, "x" x 77, ("x" x 76) . "\n", ("x" x 75) . "=", ("x" x 74) . "==", ("x" x 73) . "=\n", ("x" x 72) . "=\n",
+      ("x" x 73) . "\x{E9}\n", ("x" x 73) . "\x{E9}y\n", ("x" x 74) . "\x{E9}", ("x" x 76) . "y\n", ("x" x 75) . " \n", ("x" x 150) . " ", ("=" x 30), ("\x{E9}" x 26) . "\n", ("a " x 40) . "\n", "x" x 152,
+    );
+    my int $n = 0;
+    foreach my $s (@enc) { $n = $n + 1; say("e" . $n . " ", vis(encode_qp($s))); }
+    $n = 0;
+    foreach my $s ("hello\n", "a\nb", "caf\x{E9}\n", $long, ("x" x 76) . "y\n", "tr \n", "") { $n = $n + 1; say("c" . $n . " ", vis(encode_qp($s, "\r\n"))); }
+    $n = 0;
+    foreach my $s ("hello\n", "a\nb\n", $long . "\n", "sp \nx", "") { $n = $n + 1; say("b" . $n . " ", vis(encode_qp($s, "\n", 1)), " ", vis(encode_qp($s, "")), " ", vis(encode_qp($s, "", 1)), " ", vis(encode_qp($s, "\r\n", 1))); }
+    say("u1 ", vis(encode_qp(undef)), " ", vis(encode_qp("x", undef)), " ", vis(encode_qp("a\nb", "<EOL>")), " ", vis(encode_qp(42)));
+    try { encode_qp("smile \x{263A}"); } catch ($e) { say("u2 ", err($e)); }
+    $n = 0;
+    foreach my $s ("", "hello", "caf=E9 =3D 1\n", "soft=\nbreak", "soft=\r\nbreak", "soft=  \t\nbreak", "crlf\r\nline\r\n", "lone\rcr", "trailing   \nspace\t\t\n", "end space  ", "=", "=4", "=41", "=4g", "=zz=41=", "a=\n", "=e9=E9=0a", "x = y", "=\r", "= \r\nq", "a  =20\n", "t\t=09\n", " \t ", "\x{E9}=E9", "=3D=3D", "a\n\nb", "=41=42=43\r\n=44") { $n = $n + 1; say("d" . $n . " ", vis(decode_qp($s))); }
+    say("r1 ", (decode_qp(encode_qp($long . core::byte(0) . core::byte(0xff) . " = \t\n end ")) eq $long . core::byte(0) . core::byte(0xff) . " = \t\n end " ? "same" : "differs"), " ", (decode_qp(encode_qp(all_bytes(), "\n", 1)) eq all_bytes() ? "same" : "differs"));
+    say("r2 ", vis(MIME::QuotedPrint::encode("a=b")), " ", vis(MIME::QuotedPrint::decode("a=3Db")));
+    return 0;
+}

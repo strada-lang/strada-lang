@@ -1,0 +1,41 @@
+same: 0
+itself: 0
+different: 1
+shorter: 1 1
+no final newline: 1 1
+empty: 0 1 1
+binary: 0 1 1
+nul: 0 1
+big: 0 1
+buffer sizes: 0 1 0 1 1 0
+missing: -1 -1 -1 errno 2
+text same: 0 0
+text different: 1 1
+text shorter: 1 1
+text no final newline: 1 1
+text empty: 0 1 1
+text crlf: 1
+text case: 1 folded 0
+text crlf folded: 0
+callback lines: 0 3 <line one\n|line one\n><line two\n|line 2\n><line three\n|line three\n>
+callback stops: 1 after 2
+callback, second is shorter: 1 after 2
+callback, second is longer: 1
+text missing: -1 -1
+handles: 0
+handles at end: 0 eof 1
+handle and name: 0 then 1
+handle from offset: 1
+both from offset: 0
+text handles: 0
+text handles differ: 1
+handle still open: 1
+error: [Usage: compare( file1, file2 [, buffersize]) ]
+error: [Usage: compare( file1, file2 [, buffersize]) ]
+error: [from undefined]
+error: [to undefined]
+error: [Usage: compare_text( file1, file2 [, cmp-function])]
+error: [Third arg to compare_text() function must be a code reference]
+Too_Big: 2097152
+cleaned: 1
+--- stderr ---

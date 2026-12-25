@@ -1,0 +1,405 @@
+package Math::Trig;
+version "1.0.0";
+
+# Math::Trig - trigonometric functions, after Perl's Math::Trig, for REAL
+# arguments.
+#
+#   use Math::Trig qw(pi tan asin deg2rad rad2deg great_circle_distance);
+#
+#   my num $x = tan(0.9);
+#   my num $half = asin(0.5);                 # 0.523598775598299
+#   my num $rad = deg2rad(120);               # 2.0943951023932
+#   # London to Tokyo in km (longitude, 90 - latitude; both in radians)
+#   my num $km = great_circle_distance(deg2rad(-0.5), deg2rad(90 - 51.3),
+#                                      deg2rad(139.8), deg2rad(90 - 35.7), 6378);
+#
+# Functions (all in package Math::Trig; import the ones you call):
+#   pi  pi2 (2 pi)  pi4 (4 pi)  pip2 (pi/2)  pip4 (pi/4)
+#   tan  sec  csc / cosec  cot / cotan
+#   asin  acos  atan  asec  acsc / acosec  acot / acotan
+#   sinh  cosh  tanh  sech  csch / cosech  coth / cotanh
+#   asinh  acosh  atanh  asech  acsch / acosech  acoth / acotanh
+#   asin_real  acos_real          (clamp the argument to [-1, 1])
+#   deg2rad  rad2deg  grad2rad  rad2grad  deg2grad  grad2deg
+#       (ANGLE [, 1]); the result is wrapped into one full circle unless a
+#       true second argument is given
+#   rad2rad  deg2deg  grad2grad   (wrap into one circle, sign kept)
+#   cartesian_to_spherical(x, y, z) -> (rho, theta, phi)
+#   spherical_to_cartesian(rho, theta, phi) -> (x, y, z)
+#   cartesian_to_cylindrical(x, y, z) -> (rho, theta, z)
+#   cylindrical_to_cartesian(rho, theta, z) -> (x, y, z)
+#   cylindrical_to_spherical, spherical_to_cylindrical
+#   great_circle_distance(theta0, phi0, theta1, phi1 [, rho])
+#   great_circle_direction / great_circle_bearing(theta0, phi0, theta1, phi1)
+#   great_circle_waypoint(theta0, phi0, theta1, phi1 [, point]) -> (theta, phi)
+#   great_circle_midpoint(theta0, phi0, theta1, phi1) -> (theta, phi)
+#   great_circle_destination(theta0, phi0, direction, distance)
+#       -> (theta, phi, direction back)
+# The formulas are Perl's, operation for operation, so results agree to the
+# last digit.
+#
+# Differences from Perl's module:
+# - Nothing is exported by default: name what you use in the `use` line
+#   (or call Math::Trig::tan(...)).
+# - Real numbers only. Where Perl's function returns a complex number
+#   (asin(2), acos(-3), acosh(0.5), atanh(2), acoth(0.5), asec(0.5),
+#   acsc(0.5), asech(2), asech(-1)), this one dies:
+#   "Math::Trig::asin: the result for 2 is a complex number; use
+#   Math::Complex::asin". Math::Complex has all of these functions for
+#   complex arguments and results.
+# - sin, cos, atan2, sqrt, exp and log are not here: they are Strada's
+#   math::sin and so on.
+# - The division-by-zero and logarithm-of-zero errors have Perl's first
+#   lines ("cot(0): Division by zero.\n(Because in the definition of
+#   cot(0), the divisor sin(0) is 0)\n") without the "Died at FILE line N."
+#   line.
+# - asinh of a negative number so large that x + sqrt(x*x + 1) rounds to 0
+#   is -asinh(-x); Perl goes through a series and a complex logarithm.
+# - great_circle_waypoint returns an empty list (Perl: undef) for two
+#   opposite points.
+# - No Inf export (write 9**9**9).
+
+func pi() num { return 4 * math::atan2(1, 1); }
+func pi2() num { return 2 * pi(); }
+func pi4() num { return 4 * pi(); }
+func pip2() num { return pi() / 2; }
+func pip4() num { return pi() / 4; }
+
+private func t_divbyzero(str $what, scalar $divisor) void {
+    my str $mess = $what . ": Division by zero.\n";
+    if (defined($divisor)) {
+        $mess .= "(Because in the definition of " . $what . ", the divisor ";
+        if ("" . $divisor ne "0") { $mess .= $divisor . " "; }
+        $mess .= "is 0)\n";
+    }
+    die($mess);
+}
+
+private func t_logofzero(str $what, scalar $arg) void {
+    my str $mess = $what . ": Logarithm of zero.\n";
+    if (defined($arg)) {
+        $mess .= "(Because in the definition of " . $what . ", the argument ";
+        if ("" . $arg ne "0") { $mess .= $arg . " "; }
+        $mess .= "is 0)\n";
+    }
+    die($mess);
+}
+
+private func t_complex(str $name, scalar $z) void {
+    die("Math::Trig::" . $name . ": the result for " . $z . " is a complex number; use Math::Complex::" . $name);
+}
+
+private func t_inf() num { return 9**9**9; }
+
+# ---- circular functions ----
+
+func tan(num $z) num {
+    my num $cz = math::cos($z);
+    if ($cz == 0) { t_divbyzero("tan(" . $z . ")", "cos(" . $z . ")"); }
+    return math::sin($z) / $cz;
+}
+
+func sec(num $z) num {
+    my num $cz = math::cos($z);
+    if ($cz == 0) { t_divbyzero("sec(" . $z . ")", "cos(" . $z . ")"); }
+    return 1 / $cz;
+}
+
+func csc(num $z) num {
+    my num $sz = math::sin($z);
+    if ($sz == 0) { t_divbyzero("csc(" . $z . ")", "sin(" . $z . ")"); }
+    return 1 / $sz;
+}
+
+func cosec(num $z) num { return csc($z); }
+
+func cot(num $z) num {
+    my num $sz = math::sin($z);
+    if ($sz == 0) { t_divbyzero("cot(" . $z . ")", "sin(" . $z . ")"); }
+    return math::cos($z) / $sz;
+}
+
+func cotan(num $z) num { return cot($z); }
+
+func acos(num $z) num {
+    if (math::abs($z) <= 1) { return math::atan2(math::sqrt(1 - $z * $z), $z); }
+    t_complex("acos", $z);
+    return 0;
+}
+
+func asin(num $z) num {
+    if (math::abs($z) <= 1) { return math::atan2($z, math::sqrt(1 - $z * $z)); }
+    t_complex("asin", $z);
+    return 0;
+}
+
+func atan(num $z) num { return math::atan2($z, 1); }
+
+func asec(num $z) num {
+    if ($z == 0) { t_divbyzero("asec(" . $z . ")", $z); }
+    if (math::abs(1 / $z) > 1) { t_complex("asec", $z); }
+    return acos(1 / $z);
+}
+
+func acsc(num $z) num {
+    if ($z == 0) { t_divbyzero("acsc(" . $z . ")", $z); }
+    if (math::abs(1 / $z) > 1) { t_complex("acsc", $z); }
+    return asin(1 / $z);
+}
+
+func acosec(num $z) num { return acsc($z); }
+
+func acot(num $z) num {
+    if ($z == 0) { t_divbyzero("acot(0)", undef); }
+    if ($z >= 0) { return math::atan2(1, $z); }
+    return math::atan2(-1, -$z);
+}
+
+func acotan(num $z) num { return acot($z); }
+
+# ---- hyperbolic functions ----
+
+func cosh(num $z) num {
+    my num $ex = math::exp($z);
+    if ($ex == 0) { return t_inf(); }
+    if ($ex == t_inf()) { return t_inf(); }
+    return ($ex + 1 / $ex) / 2;
+}
+
+func sinh(num $z) num {
+    if ($z == 0) { return 0; }
+    my num $ex = math::exp($z);
+    if ($ex == 0) { return -t_inf(); }
+    if ($ex == t_inf()) { return t_inf(); }
+    return ($ex - 1 / $ex) / 2;
+}
+
+func tanh(num $z) num {
+    my num $cz = cosh($z);
+    if ($cz == 0) { t_divbyzero("tanh(" . $z . ")", "cosh(" . $z . ")"); }
+    my num $sz = sinh($z);
+    if ($cz == $sz) { return 1; }
+    if ($cz == -$sz) { return -1; }
+    return $sz / $cz;
+}
+
+func sech(num $z) num {
+    my num $cz = cosh($z);
+    if ($cz == 0) { t_divbyzero("sech(" . $z . ")", "cosh(" . $z . ")"); }
+    return 1 / $cz;
+}
+
+func csch(num $z) num {
+    my num $sz = sinh($z);
+    if ($sz == 0) { t_divbyzero("csch(" . $z . ")", "sinh(" . $z . ")"); }
+    return 1 / $sz;
+}
+
+func cosech(num $z) num { return csch($z); }
+
+func coth(num $z) num {
+    my num $sz = sinh($z);
+    if ($sz == 0) { t_divbyzero("coth(" . $z . ")", "sinh(" . $z . ")"); }
+    my num $cz = cosh($z);
+    if ($cz == $sz) { return 1; }
+    if ($cz == -$sz) { return -1; }
+    return $cz / $sz;
+}
+
+func cotanh(num $z) num { return coth($z); }
+
+func acosh(num $z) num {
+    if ($z >= 1) { return math::log($z + math::sqrt($z * $z - 1)); }
+    t_complex("acosh", $z);
+    return 0;
+}
+
+func asinh(num $z) num {
+    my num $t = $z + math::sqrt($z * $z + 1);
+    if ($t != 0) { return math::log($t); }
+    return -asinh(-$z);
+}
+
+func atanh(num $z) num {
+    if (math::abs($z) < 1) { return math::log((1 + $z) / (1 - $z)) / 2; }
+    if (1 - $z == 0) { t_divbyzero("atanh(1)", "1 - " . $z); }
+    if (1 + $z == 0) { t_logofzero("atanh(-1)", undef); }
+    t_complex("atanh", $z);
+    return 0;
+}
+
+func asech(num $z) num {
+    if ($z == 0) { t_divbyzero("asech(0)", "" . $z); }
+    if (1 / $z < 1) { t_complex("asech", $z); }
+    return acosh(1 / $z);
+}
+
+func acsch(num $z) num {
+    if ($z == 0) { t_divbyzero("acsch(0)", $z); }
+    return asinh(1 / $z);
+}
+
+func acosech(num $z) num { return acsch($z); }
+
+func acoth(num $z) num {
+    if ($z == 0) { t_divbyzero("acoth(0)", undef); }
+    if (math::abs($z) > 1) { return math::log(($z + 1) / ($z - 1)) / 2; }
+    if ($z - 1 == 0) { t_divbyzero("acoth(1)", $z . " - 1"); }
+    if (1 + $z == 0) { t_logofzero("acoth(-1)", "1 + " . $z); }
+    t_complex("acoth", $z);
+    return 0;
+}
+
+func acotanh(num $z) num { return acoth($z); }
+
+func acos_real(num $z) num {
+    if ($z >= 1) { return 0; }
+    if ($z <= -1) { return pi(); }
+    return acos($z);
+}
+
+func asin_real(num $z) num {
+    if ($z >= 1) { return pip2(); }
+    if ($z <= -1) { return -pip2(); }
+    return asin($z);
+}
+
+# ---- angle conversions ----
+
+private func t_remt(num $a, num $b) num {
+    return $a - $b * int($a / $b);
+}
+
+func rad2rad(num $a) num { return t_remt($a, pi2()); }
+func deg2deg(num $a) num { return t_remt($a, 360); }
+func grad2grad(num $a) num { return t_remt($a, 400); }
+
+func rad2deg(num $a, scalar $nowrap = 0) num {
+    my num $d = (360 / pi2()) * $a;
+    return $nowrap ? $d : deg2deg($d);
+}
+
+func deg2rad(num $a, scalar $nowrap = 0) num {
+    my num $d = (pi2() / 360) * $a;
+    return $nowrap ? $d : rad2rad($d);
+}
+
+func grad2deg(num $a, scalar $nowrap = 0) num {
+    my num $d = (360 / 400) * $a;
+    return $nowrap ? $d : deg2deg($d);
+}
+
+func deg2grad(num $a, scalar $nowrap = 0) num {
+    my num $d = (400 / 360) * $a;
+    return $nowrap ? $d : grad2grad($d);
+}
+
+func rad2grad(num $a, scalar $nowrap = 0) num {
+    my num $d = (400 / pi2()) * $a;
+    return $nowrap ? $d : grad2grad($d);
+}
+
+func grad2rad(num $a, scalar $nowrap = 0) num {
+    my num $d = (pi2() / 400) * $a;
+    return $nowrap ? $d : rad2rad($d);
+}
+
+# ---- coordinate conversions ----
+
+func cartesian_to_spherical(num $x, num $y, num $z) array {
+    my num $rho = math::sqrt($x * $x + $y * $y + $z * $z);
+    my num $phi = 0;
+    if ($rho != 0) { $phi = acos_real($z / $rho); }
+    my num $theta = math::atan2($y, $x);
+    return ($rho, $theta, $phi);
+}
+
+func spherical_to_cartesian(num $rho, num $theta, num $phi) array {
+    my num $x = $rho * math::cos($theta) * math::sin($phi);
+    my num $y = $rho * math::sin($theta) * math::sin($phi);
+    my num $z = $rho * math::cos($phi);
+    return ($x, $y, $z);
+}
+
+func spherical_to_cylindrical(num $rho, num $theta, num $phi) array {
+    my array @c = spherical_to_cartesian($rho, $theta, $phi);
+    my num $r = math::sqrt($c[0] * $c[0] + $c[1] * $c[1]);
+    return ($r, $theta, $c[2]);
+}
+
+func cartesian_to_cylindrical(num $x, num $y, num $z) array {
+    my num $rho = math::sqrt($x * $x + $y * $y);
+    my num $theta = math::atan2($y, $x);
+    return ($rho, $theta, $z);
+}
+
+func cylindrical_to_cartesian(num $rho, num $theta, num $z) array {
+    my num $x = $rho * math::cos($theta);
+    my num $y = $rho * math::sin($theta);
+    return ($x, $y, $z);
+}
+
+func cylindrical_to_spherical(num $rho, num $theta, num $z) array {
+    my array @c = cylindrical_to_cartesian($rho, $theta, $z);
+    my array @s = cartesian_to_spherical($c[0], $c[1], $c[2]);
+    return @s;
+}
+
+# ---- great circles ----
+
+func great_circle_distance(num $theta0, num $phi0, num $theta1, num $phi1, scalar $rho = 1) num {
+    if (!defined($rho)) { $rho = 1; }
+    my num $dtheta = $theta1 - $theta0;
+    my num $c1 = math::sin($phi1) * math::sin($dtheta);
+    my num $c2 = math::sin($phi1) * math::cos($dtheta);
+    my num $c3 = math::sin($phi0) * math::cos($phi1) - math::cos($phi0) * $c2;
+    my num $c4 = math::cos($phi0) * math::cos($phi1) + math::sin($phi0) * $c2;
+    return $rho * math::atan2(math::sqrt($c1 * $c1 + $c3 * $c3), $c4);
+}
+
+func great_circle_direction(num $theta0, num $phi0, num $theta1, num $phi1) num {
+    my num $lat0 = pip2() - $phi0;
+    my num $lat1 = pip2() - $phi1;
+    return rad2rad(pi2() -
+        math::atan2(math::sin($theta0 - $theta1) * math::cos($lat1),
+            math::cos($lat0) * math::sin($lat1) -
+                math::sin($lat0) * math::cos($lat1) * math::cos($theta0 - $theta1)));
+}
+
+func great_circle_bearing(num $theta0, num $phi0, num $theta1, num $phi1) num {
+    return great_circle_direction($theta0, $phi0, $theta1, $phi1);
+}
+
+func great_circle_waypoint(num $theta0, num $phi0, num $theta1, num $phi1, scalar $point = 0.5) array {
+    if (!defined($point)) { $point = 0.5; }
+    my num $d = great_circle_distance($theta0, $phi0, $theta1, $phi1);
+    if ($d == pi()) { return (); }
+    my num $sd = math::sin($d);
+    if ($sd == 0) { return ($theta0, $phi0); }
+    my num $ka = math::sin((1 - $point) * $d) / $sd;
+    my num $kb = math::sin($point * $d) / $sd;
+    my num $lat0 = pip2() - $phi0;
+    my num $lat1 = pip2() - $phi1;
+    my num $x = $ka * math::cos($lat0) * math::cos($theta0) + $kb * math::cos($lat1) * math::cos($theta1);
+    my num $y = $ka * math::cos($lat0) * math::sin($theta0) + $kb * math::cos($lat1) * math::sin($theta1);
+    my num $z = $ka * math::sin($lat0) + $kb * math::sin($lat1);
+    my num $theta = math::atan2($y, $x);
+    my num $phi = acos_real($z);
+    return ($theta, $phi);
+}
+
+func great_circle_midpoint(num $theta0, num $phi0, num $theta1, num $phi1) array {
+    my array @w = great_circle_waypoint($theta0, $phi0, $theta1, $phi1, 0.5);
+    return @w;
+}
+
+func great_circle_destination(num $theta0, num $phi0, num $dir0, num $dst) array {
+    my num $lat0 = pip2() - $phi0;
+    my num $phi1 = asin_real(math::sin($lat0) * math::cos($dst) +
+                             math::cos($lat0) * math::sin($dst) * math::cos($dir0));
+    my num $theta1 = $theta0 + math::atan2(math::sin($dir0) * math::sin($dst) * math::cos($lat0),
+                                           math::cos($dst) - math::sin($lat0) * math::sin($phi1));
+    my num $dir1 = great_circle_bearing($theta1, $phi1, $theta0, $phi0) + pi();
+    if ($dir1 > pi2()) { $dir1 = $dir1 - pi2(); }
+    return ($theta1, $phi1, $dir1);
+}

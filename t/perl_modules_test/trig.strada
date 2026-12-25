@@ -1,0 +1,344 @@
+use Math::Trig qw(acos acos_real acosec acosech acosh acot acotan acotanh acoth acsc acsch asec asech asin asin_real asinh atan atanh cartesian_to_cylindrical cartesian_to_spherical cosec cosech cosh cot cotan cotanh coth csc csch cylindrical_to_cartesian cylindrical_to_spherical deg2deg deg2grad deg2rad grad2deg grad2grad grad2rad great_circle_bearing great_circle_destination great_circle_direction great_circle_distance great_circle_midpoint great_circle_waypoint pi pi2 pi4 pip2 pip4 rad2deg rad2grad rad2rad sec sech sinh spherical_to_cartesian spherical_to_cylindrical tan tanh);
+
+func fmt(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    my str $s = sprintf("%.12g", $v);
+    if ($s eq "-0") { $s = "0"; }
+    return $s;
+}
+func show(str $label, scalar $v) void { say($label . " = " . fmt($v)); }
+func showl(str $label, array @v) void { say($label . " = (" . join(", ", map { fmt($_) } @v) . ")"); }
+func first_line(scalar $e) str { my array @l = split("\n", "" . $e); return join(" | ", @l); }
+
+func parta_0() void {
+    show("tan(0.3)", tan(0.3));
+    show("tan(-1.2)", tan(-1.2));
+    show("tan(2.5)", tan(2.5));
+    show("tan(7)", tan(7));
+    show("tan(-0.001)", tan(-0.001));
+    show("tan(40)", tan(40));
+    show("sec(0.3)", sec(0.3));
+    show("sec(-1.2)", sec(-1.2));
+    show("sec(2.5)", sec(2.5));
+    show("sec(7)", sec(7));
+    show("sec(-0.001)", sec(-0.001));
+    show("sec(40)", sec(40));
+    show("csc(0.3)", csc(0.3));
+    show("csc(-1.2)", csc(-1.2));
+    show("csc(2.5)", csc(2.5));
+    show("csc(7)", csc(7));
+    show("csc(-0.001)", csc(-0.001));
+    show("csc(40)", csc(40));
+    show("cosec(0.3)", cosec(0.3));
+    show("cosec(-1.2)", cosec(-1.2));
+    show("cosec(2.5)", cosec(2.5));
+    show("cosec(7)", cosec(7));
+    show("cosec(-0.001)", cosec(-0.001));
+    show("cosec(40)", cosec(40));
+    show("cot(0.3)", cot(0.3));
+    show("cot(-1.2)", cot(-1.2));
+    show("cot(2.5)", cot(2.5));
+    show("cot(7)", cot(7));
+    show("cot(-0.001)", cot(-0.001));
+    show("cot(40)", cot(40));
+    show("cotan(0.3)", cotan(0.3));
+    show("cotan(-1.2)", cotan(-1.2));
+    show("cotan(2.5)", cotan(2.5));
+    show("cotan(7)", cotan(7));
+    show("cotan(-0.001)", cotan(-0.001));
+    show("cotan(40)", cotan(40));
+    show("atan(0.3)", atan(0.3));
+    show("atan(-1.2)", atan(-1.2));
+    show("atan(2.5)", atan(2.5));
+    show("atan(7)", atan(7));
+}
+
+func parta_1() void {
+    show("atan(-0.001)", atan(-0.001));
+    show("atan(40)", atan(40));
+    show("acot(0.3)", acot(0.3));
+    show("acot(-1.2)", acot(-1.2));
+    show("acot(2.5)", acot(2.5));
+    show("acot(7)", acot(7));
+    show("acot(-0.001)", acot(-0.001));
+    show("acot(40)", acot(40));
+    show("acotan(0.3)", acotan(0.3));
+    show("acotan(-1.2)", acotan(-1.2));
+    show("acotan(2.5)", acotan(2.5));
+    show("acotan(7)", acotan(7));
+    show("acotan(-0.001)", acotan(-0.001));
+    show("acotan(40)", acotan(40));
+    show("sinh(0.3)", sinh(0.3));
+    show("sinh(-1.2)", sinh(-1.2));
+    show("sinh(2.5)", sinh(2.5));
+    show("sinh(7)", sinh(7));
+    show("sinh(-0.001)", sinh(-0.001));
+    show("sinh(40)", sinh(40));
+    show("cosh(0.3)", cosh(0.3));
+    show("cosh(-1.2)", cosh(-1.2));
+    show("cosh(2.5)", cosh(2.5));
+    show("cosh(7)", cosh(7));
+    show("cosh(-0.001)", cosh(-0.001));
+    show("cosh(40)", cosh(40));
+    show("tanh(0.3)", tanh(0.3));
+    show("tanh(-1.2)", tanh(-1.2));
+    show("tanh(2.5)", tanh(2.5));
+    show("tanh(7)", tanh(7));
+    show("tanh(-0.001)", tanh(-0.001));
+    show("tanh(40)", tanh(40));
+    show("sech(0.3)", sech(0.3));
+    show("sech(-1.2)", sech(-1.2));
+    show("sech(2.5)", sech(2.5));
+    show("sech(7)", sech(7));
+    show("sech(-0.001)", sech(-0.001));
+    show("sech(40)", sech(40));
+    show("csch(0.3)", csch(0.3));
+    show("csch(-1.2)", csch(-1.2));
+}
+
+func parta_2() void {
+    show("csch(2.5)", csch(2.5));
+    show("csch(7)", csch(7));
+    show("csch(-0.001)", csch(-0.001));
+    show("csch(40)", csch(40));
+    show("cosech(0.3)", cosech(0.3));
+    show("cosech(-1.2)", cosech(-1.2));
+    show("cosech(2.5)", cosech(2.5));
+    show("cosech(7)", cosech(7));
+    show("cosech(-0.001)", cosech(-0.001));
+    show("cosech(40)", cosech(40));
+    show("coth(0.3)", coth(0.3));
+    show("coth(-1.2)", coth(-1.2));
+    show("coth(2.5)", coth(2.5));
+    show("coth(7)", coth(7));
+    show("coth(-0.001)", coth(-0.001));
+    show("coth(40)", coth(40));
+    show("cotanh(0.3)", cotanh(0.3));
+    show("cotanh(-1.2)", cotanh(-1.2));
+    show("cotanh(2.5)", cotanh(2.5));
+    show("cotanh(7)", cotanh(7));
+    show("cotanh(-0.001)", cotanh(-0.001));
+    show("cotanh(40)", cotanh(40));
+    show("asinh(0.3)", asinh(0.3));
+    show("asinh(-1.2)", asinh(-1.2));
+    show("asinh(2.5)", asinh(2.5));
+    show("asinh(7)", asinh(7));
+    show("asinh(-0.001)", asinh(-0.001));
+    show("asinh(40)", asinh(40));
+    show("acsch(0.3)", acsch(0.3));
+    show("acsch(-1.2)", acsch(-1.2));
+    show("acsch(2.5)", acsch(2.5));
+    show("acsch(7)", acsch(7));
+    show("acsch(-0.001)", acsch(-0.001));
+    show("acsch(40)", acsch(40));
+    show("acosech(0.3)", acosech(0.3));
+    show("acosech(-1.2)", acosech(-1.2));
+    show("acosech(2.5)", acosech(2.5));
+    show("acosech(7)", acosech(7));
+    show("acosech(-0.001)", acosech(-0.001));
+    show("acosech(40)", acosech(40));
+}
+
+func parta_3() void {
+    show("asin(0)", asin(0));
+    show("asin(0.5)", asin(0.5));
+    show("asin(-0.5)", asin(-0.5));
+    show("asin(0.999)", asin(0.999));
+    show("asin(-0.25)", asin(-0.25));
+    show("asin(1)", asin(1));
+    show("asin(-1)", asin(-1));
+    show("acos(0)", acos(0));
+    show("acos(0.5)", acos(0.5));
+    show("acos(-0.5)", acos(-0.5));
+    show("acos(0.999)", acos(0.999));
+    show("acos(-0.25)", acos(-0.25));
+    show("acos(1)", acos(1));
+    show("acos(-1)", acos(-1));
+    show("atanh(0)", atanh(0));
+    show("atanh(0.5)", atanh(0.5));
+    show("atanh(-0.5)", atanh(-0.5));
+    show("atanh(0.999)", atanh(0.999));
+    show("atanh(-0.25)", atanh(-0.25));
+    show("asin_real(0)", asin_real(0));
+    show("asin_real(0.5)", asin_real(0.5));
+    show("asin_real(-0.5)", asin_real(-0.5));
+    show("asin_real(0.999)", asin_real(0.999));
+    show("asin_real(-0.25)", asin_real(-0.25));
+    show("asin_real(1)", asin_real(1));
+    show("asin_real(-1)", asin_real(-1));
+    show("acos_real(0)", acos_real(0));
+    show("acos_real(0.5)", acos_real(0.5));
+    show("acos_real(-0.5)", acos_real(-0.5));
+    show("acos_real(0.999)", acos_real(0.999));
+    show("acos_real(-0.25)", acos_real(-0.25));
+    show("acos_real(1)", acos_real(1));
+    show("acos_real(-1)", acos_real(-1));
+    show("asec(1.5)", asec(1.5));
+    show("asec(3)", asec(3));
+    show("asec(25)", asec(25));
+    show("asec(1.0001)", asec(1.0001));
+    show("acsc(1.5)", acsc(1.5));
+    show("acsc(3)", acsc(3));
+    show("acsc(25)", acsc(25));
+}
+
+func parta_4() void {
+    show("acsc(1.0001)", acsc(1.0001));
+    show("acosec(1.5)", acosec(1.5));
+    show("acosec(3)", acosec(3));
+    show("acosec(25)", acosec(25));
+    show("acosec(1.0001)", acosec(1.0001));
+    show("acosh(1.5)", acosh(1.5));
+    show("acosh(3)", acosh(3));
+    show("acosh(25)", acosh(25));
+    show("acosh(1.0001)", acosh(1.0001));
+    show("acoth(1.5)", acoth(1.5));
+    show("acoth(3)", acoth(3));
+    show("acoth(25)", acoth(25));
+    show("acoth(1.0001)", acoth(1.0001));
+    show("acotanh(1.5)", acotanh(1.5));
+    show("acotanh(3)", acotanh(3));
+    show("acotanh(25)", acotanh(25));
+    show("acotanh(1.0001)", acotanh(1.0001));
+    show("asech(0.2)", asech(0.2));
+    show("asech(0.75)", asech(0.75));
+    show("asech(1)", asech(1));
+    show("asec(-2)", asec(-2));
+    show("acsc(-2)", acsc(-2));
+    show("acoth(-2)", acoth(-2));
+    show("asec(-30)", asec(-30));
+    show("acsc(-30)", acsc(-30));
+    show("acoth(-30)", acoth(-30));
+    show("sinh(0)", sinh(0));
+    show("cosh(0)", cosh(0));
+    show("tanh(0)", tanh(0));
+    show("sinh(710)", sinh(710));
+    show("cosh(710)", cosh(710));
+    show("tanh(710)", tanh(710));
+    show("sinh(-710)", sinh(-710));
+    show("cosh(-710)", cosh(-710));
+    show("tanh(-710)", tanh(-710));
+    show("sinh(-800)", sinh(-800));
+    show("cosh(-800)", cosh(-800));
+    show("tanh(-800)", tanh(-800));
+    show("sinh(800)", sinh(800));
+    show("cosh(800)", cosh(800));
+}
+
+func parta_5() void {
+    show("tanh(800)", tanh(800));
+    show("pi", pi());
+    show("pi2", pi2());
+    show("pi4", pi4());
+    show("pip2", pip2());
+    show("pip4", pip4());
+    show("deg2rad(90)", deg2rad(90));
+    show("deg2rad(90, 1)", deg2rad(90, 1));
+    show("deg2rad(180)", deg2rad(180));
+    show("deg2rad(180, 1)", deg2rad(180, 1));
+    show("deg2rad(400)", deg2rad(400));
+    show("deg2rad(400, 1)", deg2rad(400, 1));
+    show("deg2rad(-45)", deg2rad(-45));
+    show("deg2rad(-45, 1)", deg2rad(-45, 1));
+    show("deg2rad(720.5)", deg2rad(720.5));
+    show("deg2rad(720.5, 1)", deg2rad(720.5, 1));
+    show("rad2deg(1)", rad2deg(1));
+    show("rad2deg(1, 1)", rad2deg(1, 1));
+    show("rad2deg(3.14159265358979)", rad2deg(3.14159265358979));
+    show("rad2deg(3.14159265358979, 1)", rad2deg(3.14159265358979, 1));
+    show("rad2deg(7)", rad2deg(7));
+    show("rad2deg(7, 1)", rad2deg(7, 1));
+    show("rad2deg(-2)", rad2deg(-2));
+    show("rad2deg(-2, 1)", rad2deg(-2, 1));
+    show("grad2rad(100)", grad2rad(100));
+    show("grad2rad(100, 1)", grad2rad(100, 1));
+    show("grad2rad(450)", grad2rad(450));
+    show("grad2rad(450, 1)", grad2rad(450, 1));
+    show("grad2rad(-50)", grad2rad(-50));
+    show("grad2rad(-50, 1)", grad2rad(-50, 1));
+    show("rad2grad(1)", rad2grad(1));
+    show("rad2grad(1, 1)", rad2grad(1, 1));
+    show("rad2grad(7)", rad2grad(7));
+    show("rad2grad(7, 1)", rad2grad(7, 1));
+    show("deg2grad(90)", deg2grad(90));
+    show("deg2grad(90, 1)", deg2grad(90, 1));
+    show("deg2grad(370)", deg2grad(370));
+    show("deg2grad(370, 1)", deg2grad(370, 1));
+    show("deg2grad(-10)", deg2grad(-10));
+    show("deg2grad(-10, 1)", deg2grad(-10, 1));
+}
+
+func parta_6() void {
+    show("grad2deg(100)", grad2deg(100));
+    show("grad2deg(100, 1)", grad2deg(100, 1));
+    show("grad2deg(410)", grad2deg(410));
+    show("grad2deg(410, 1)", grad2deg(410, 1));
+    show("grad2deg(-30)", grad2deg(-30));
+    show("grad2deg(-30, 1)", grad2deg(-30, 1));
+    show("rad2rad(7)", rad2rad(7));
+    show("rad2rad(-7)", rad2rad(-7));
+    show("deg2deg(725)", deg2deg(725));
+    show("deg2deg(-370)", deg2deg(-370));
+    show("grad2grad(810.5)", grad2grad(810.5));
+    show("great_circle_distance(0.1, 0.2, 1.3, 2.4)", great_circle_distance(0.1, 0.2, 1.3, 2.4));
+    show("great_circle_distance(0.1, 0.2, 1.3, 2.4, 6378)", great_circle_distance(0.1, 0.2, 1.3, 2.4, 6378));
+    show("great_circle_distance(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7), 6378)", great_circle_distance(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7), 6378));
+    show("great_circle_distance(0, pip2(), pi(), pip2())", great_circle_distance(0, pip2(), pi(), pip2()));
+    show("great_circle_direction(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7))", great_circle_direction(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7)));
+    show("great_circle_bearing(0.1, 0.2, 1.3, 2.4)", great_circle_bearing(0.1, 0.2, 1.3, 2.4));
+    show("great_circle_direction(1.3, 2.4, 0.1, 0.2)", great_circle_direction(1.3, 2.4, 0.1, 0.2));
+}
+
+func partb_0() void {
+    showl("cartesian_to_spherical(1, 2, 3)", cartesian_to_spherical(1, 2, 3));
+    showl("cartesian_to_spherical(0, 0, 0)", cartesian_to_spherical(0, 0, 0));
+    showl("cartesian_to_spherical(-1, -1, 0)", cartesian_to_spherical(-1, -1, 0));
+    showl("spherical_to_cartesian(2, 0.5, 1.1)", spherical_to_cartesian(2, 0.5, 1.1));
+    showl("cartesian_to_cylindrical(3, -4, 5)", cartesian_to_cylindrical(3, -4, 5));
+    showl("cylindrical_to_cartesian(5, 2.2, -1)", cylindrical_to_cartesian(5, 2.2, -1));
+    showl("cylindrical_to_spherical(5, 2.2, -1)", cylindrical_to_spherical(5, 2.2, -1));
+    showl("spherical_to_cylindrical(2, 0.5, 1.1)", spherical_to_cylindrical(2, 0.5, 1.1));
+    showl("great_circle_waypoint(0.1, 0.2, 1.3, 2.4)", great_circle_waypoint(0.1, 0.2, 1.3, 2.4));
+    showl("great_circle_waypoint(0.1, 0.2, 1.3, 2.4, 0.25)", great_circle_waypoint(0.1, 0.2, 1.3, 2.4, 0.25));
+    showl("great_circle_waypoint(0.1, 0.2, 0.1, 0.2, 0.3)", great_circle_waypoint(0.1, 0.2, 0.1, 0.2, 0.3));
+    showl("great_circle_midpoint(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7))", great_circle_midpoint(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(139.8), deg2rad(90 - 35.7)));
+    showl("great_circle_destination(0.1, 0.2, 1.1, 0.7)", great_circle_destination(0.1, 0.2, 1.1, 0.7));
+    showl("great_circle_destination(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(30), 0.25)", great_circle_destination(deg2rad(-0.5), deg2rad(90 - 51.3), deg2rad(30), 0.25));
+    showl("great_circle_waypoint(0, pip2(), pi(), pip2())", great_circle_waypoint(0, pip2(), pi(), pip2()));
+    try { show("cot(0)", cot(0)); } catch ($e) { say("cot(0) dies: " . first_line($e)); }
+    try { show("csc(0)", csc(0)); } catch ($e) { say("csc(0) dies: " . first_line($e)); }
+    try { show("acot(0)", acot(0)); } catch ($e) { say("acot(0) dies: " . first_line($e)); }
+    try { show("asec(0)", asec(0)); } catch ($e) { say("asec(0) dies: " . first_line($e)); }
+    try { show("acsc(0)", acsc(0)); } catch ($e) { say("acsc(0) dies: " . first_line($e)); }
+    try { show("csch(0)", csch(0)); } catch ($e) { say("csch(0) dies: " . first_line($e)); }
+    try { show("coth(0)", coth(0)); } catch ($e) { say("coth(0) dies: " . first_line($e)); }
+    try { show("atanh(1)", atanh(1)); } catch ($e) { say("atanh(1) dies: " . first_line($e)); }
+    try { show("atanh(-1)", atanh(-1)); } catch ($e) { say("atanh(-1) dies: " . first_line($e)); }
+    try { show("acoth(0)", acoth(0)); } catch ($e) { say("acoth(0) dies: " . first_line($e)); }
+    try { show("acoth(1)", acoth(1)); } catch ($e) { say("acoth(1) dies: " . first_line($e)); }
+    try { show("acoth(-1)", acoth(-1)); } catch ($e) { say("acoth(-1) dies: " . first_line($e)); }
+    try { show("asech(0)", asech(0)); } catch ($e) { say("asech(0) dies: " . first_line($e)); }
+    try { show("acsch(0)", acsch(0)); } catch ($e) { say("acsch(0) dies: " . first_line($e)); }
+    try { show("asin(2)", asin(2)); } catch ($e) { say("asin(2): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("acos(-3)", acos(-3)); } catch ($e) { say("acos(-3): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("acosh(0.5)", acosh(0.5)); } catch ($e) { say("acosh(0.5): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("atanh(2)", atanh(2)); } catch ($e) { say("atanh(2): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("acoth(0.5)", acoth(0.5)); } catch ($e) { say("acoth(0.5): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("asec(0.5)", asec(0.5)); } catch ($e) { say("asec(0.5): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("acsc(0.5)", acsc(0.5)); } catch ($e) { say("acsc(0.5): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("asech(2)", asech(2)); } catch ($e) { say("asech(2): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("asech(-1)", asech(-1)); } catch ($e) { say("asech(-1): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+    try { show("acosh(-2)", acosh(-2)); } catch ($e) { say("acosh(-2): " . ((("" . $e) =~ /is a complex number; use Math::Complex::/) ? "complex, refused" : "?? " . $e)); }
+}
+
+func main() int {
+    parta_0();
+    parta_1();
+    parta_2();
+    parta_3();
+    parta_4();
+    parta_5();
+    parta_6();
+    partb_0();
+    return 0;
+}

@@ -1,0 +1,216 @@
+package Time::Duration;
+version "1.0.0";
+
+# Time::Duration - rounded or exact English wording of a length of time,
+# compatible with Perl's Time::Duration 1.21 (CPAN): a port of its code.
+#
+#   use Time::Duration qw(duration ago concise);
+#
+#   say("Runtime: " . duration(core::time() - $started));   # "2 minutes and 3 seconds"
+#   say("Modified " . ago(core::time() - $mtime));          # "4 days and 2 hours ago"
+#   say(concise(ago(4567)));                                # "1h16m ago"
+#
+# duration(SECONDS [, PRECISION])        "1 hour and 16 minutes"
+# duration_exact(SECONDS)                "1 hour, 16 minutes, and 7 seconds"
+# ago(SECONDS [, PRECISION])             "... ago"; negative: "... from now";
+#                                        0: "right now"
+# from_now(SECONDS [, PRECISION])        the reverse of ago
+# later(SECONDS [, PRECISION])           "... later"; negative: "... earlier";
+#                                        0: "right then"
+# earlier(SECONDS [, PRECISION])         the reverse of later
+# ago_exact from_now_exact later_exact earlier_exact (SECONDS)
+# concise(TEXT)                          "1 hour and 16 minutes ago" -> "1h16m ago"
+# interval(SECONDS, PRECISION, NEGATIVE_SUFFIX, POSITIVE_SUFFIX, ZERO_TEXT)
+# interval_exact(SECONDS, PRECISION, NEGATIVE_SUFFIX, POSITIVE_SUFFIX, ZERO_TEXT)
+#
+# PRECISION is the largest number of units in the result (default 2);
+# what is left over rounds the last unit shown. The _exact forms show
+# every unit that is not zero. A year is 365 days.
+#
+# $Time::Duration::MILLISECOND = 1 adds milliseconds as the smallest unit.
+#
+# Differences from Perl's Time::Duration:
+# - Names are imported when asked for (`use Time::Duration qw(ago later);`);
+#   a bare `use Time::Duration;` imports nothing, so call
+#   Time::Duration::ago(...). Perl exports all but interval by default.
+
+our int $MILLISECOND = 0;
+
+# units as [name, count, limit], the largest first
+func _separate(scalar $span) array {
+    my scalar $remainder = abs($span + 0);
+    my array @wheel = ();
+    my int $this = int($remainder / 31536000);
+    push(@wheel, ["year", $this, 1000000000]);
+    $remainder = $remainder - $this * 31536000;
+    $this = int($remainder / 86400);
+    push(@wheel, ["day", $this, 365]);
+    $remainder = $remainder - $this * 86400;
+    $this = int($remainder / 3600);
+    push(@wheel, ["hour", $this, 24]);
+    $remainder = $remainder - $this * 3600;
+    $this = int($remainder / 60);
+    push(@wheel, ["minute", $this, 60]);
+    $remainder = $remainder - $this * 60;
+    push(@wheel, ["second", int($remainder), 60]);
+    if ($MILLISECOND) {
+        $remainder = $remainder - int($remainder);
+        push(@wheel, ["millisecond", int(sprintf("%.0f", $remainder * 1000)), 1000]);
+    }
+    return @wheel;
+}
+
+# at most $precision units that are not zero, none at or over its limit
+func _approximate(int $precision, scalar $wheel) scalar {
+    my int $n = scalar(@{$wheel});
+    my int $again = 1;
+    while ($again) {
+        $again = 0;
+        my int $nonzero = 0;
+        my int $improper = -1;
+        my int $i = 0;
+        while ($i < $n) {
+            my scalar $this = $wheel->[$i];
+            if ($this->[1] == 0) {
+                $i = $i + 1;
+                next;
+            }
+            $nonzero = $nonzero + 1;
+            if ($i == 0) {
+                $i = $i + 1;
+                next;
+            }
+            if ($nonzero > $precision) {
+                if ($this->[1] >= $this->[2] / 2) {
+                    $wheel->[$i - 1]->[1] = $wheel->[$i - 1]->[1] + 1;
+                }
+                my int $j = $i;
+                while ($j < $n) {
+                    $wheel->[$j]->[1] = 0;
+                    $j = $j + 1;
+                }
+                $again = 1;
+                last;
+            } elsif ($this->[1] >= $this->[2]) {
+                $improper = $i;
+            }
+            $i = $i + 1;
+        }
+        if (!$again && $improper >= 0) {
+            $wheel->[$improper - 1]->[1] = $wheel->[$improper - 1]->[1] + 1;
+            $wheel->[$improper]->[1] = 0;
+            $again = 1;
+        }
+    }
+    return $wheel;
+}
+
+func _render(str $direction, scalar $wheel) str {
+    my array @parts = ();
+    foreach my $w (@{$wheel}) {
+        if ($w->[1] == 0) {
+            next;
+        }
+        if ($w->[1] == 1) {
+            push(@parts, $w->[1] . " " . $w->[0]);
+        } else {
+            push(@parts, $w->[1] . " " . $w->[0] . "s");
+        }
+    }
+    my int $n = scalar(@parts);
+    if ($n == 0) {
+        return "just now";
+    }
+    $parts[$n - 1] = $parts[$n - 1] . $direction;
+    if ($n == 1) {
+        return $parts[0];
+    }
+    if ($n == 2) {
+        return $parts[0] . " and " . $parts[1];
+    }
+    $parts[$n - 1] = "and " . $parts[$n - 1];
+    return join(", ", @parts);
+}
+
+func _precision(scalar $p) int {
+    my int $n = (defined($p) && $p) ? int($p) : 0;
+    return $n != 0 ? $n : 2;
+}
+
+func _zero(scalar $span) int {
+    return (!defined($span) || !$span || $span + 0 == 0) ? 1 : 0;
+}
+
+func duration_exact(scalar $span = undef, scalar $precision = undef) str {
+    if (_zero($span)) {
+        return "0 seconds";
+    }
+    my array @w = _separate($span);
+    return _render("", \@w);
+}
+
+func duration(scalar $span = undef, scalar $precision = undef) str {
+    if (_zero($span)) {
+        return "0 seconds";
+    }
+    my array @w = _separate($span);
+    return _render("", _approximate(_precision($precision), \@w));
+}
+
+func interval_exact(scalar $span = undef, scalar $precision = undef, str $neg = "", str $pos = "", str $zero = "") str {
+    if (_zero($span)) {
+        return $zero;
+    }
+    my array @w = _separate($span);
+    return _render($span < 0 ? $neg : $pos, \@w);
+}
+
+func interval(scalar $span = undef, scalar $precision = undef, str $neg = "", str $pos = "", str $zero = "") str {
+    if (_zero($span)) {
+        return $zero;
+    }
+    my array @w = _separate($span);
+    return _render($span < 0 ? $neg : $pos, _approximate(_precision($precision), \@w));
+}
+
+func later(scalar $span = undef, scalar $precision = undef) str {
+    return interval($span, $precision, " earlier", " later", "right then");
+}
+
+func later_exact(scalar $span = undef, scalar $precision = undef) str {
+    return interval_exact($span, $precision, " earlier", " later", "right then");
+}
+
+func earlier(scalar $span = undef, scalar $precision = undef) str {
+    return interval($span, $precision, " later", " earlier", "right then");
+}
+
+func earlier_exact(scalar $span = undef, scalar $precision = undef) str {
+    return interval_exact($span, $precision, " later", " earlier", "right then");
+}
+
+func ago(scalar $span = undef, scalar $precision = undef) str {
+    return interval($span, $precision, " from now", " ago", "right now");
+}
+
+func ago_exact(scalar $span = undef, scalar $precision = undef) str {
+    return interval_exact($span, $precision, " from now", " ago", "right now");
+}
+
+func from_now(scalar $span = undef, scalar $precision = undef) str {
+    return interval($span, $precision, " ago", " from now", "right now");
+}
+
+func from_now_exact(scalar $span = undef, scalar $precision = undef) str {
+    return interval_exact($span, $precision, " ago", " from now", "right now");
+}
+
+func concise(str $text) str {
+    my str $string = $text;
+    $string =~ s/,//g;
+    $string =~ s/\band\b//;
+    $string =~ s/\b(year|day|hour|minute|second)s?\b/substr($1, 0, 1)/eg;
+    $string =~ s/\b(millisecond)s?\b/ms/g;
+    $string =~ s/\s*(\d+)\s*/$1/g;
+    return $string;
+}

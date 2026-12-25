@@ -1,0 +1,211 @@
+package File::stat;
+version "1.0.0";
+
+# File::stat - by-name interface to stat() and lstat(), compatible with
+# Perl's File::stat.
+#
+#   use File::stat qw(stat lstat);
+#
+#   my $st = stat($path);
+#   if (!defined($st)) { die("cannot stat " . $path . "\n"); }
+#   printf("%s: %d bytes, mode %04o, %d links\n",
+#          $path, $st->size(), $st->mode() & 07777, $st->nlink());
+#   if ($st->cando(Fcntl::S_IWUSR(), 1)) { ... }      # as -w would say
+#   my $l = lstat($link);                              # the link itself
+#   my $o = File::stat::populate(core::... 13 values); # an object from values
+#
+# stat(FILE) and lstat(FILE) return an object, or undef when the call
+# fails (Errno::errno() / core::errno() has the reason). FILE is a path or
+# a filehandle from core::open. The object's methods:
+#
+#   dev ino mode nlink uid gid rdev size atime mtime ctime blksize blocks
+#
+# Each returns the field; with an argument it sets the field and returns
+# the new value (as the accessors Perl's Class::Struct makes). The object
+# is a blessed array of the thirteen fields in that order, as in Perl, so
+# $st->[7] is the size.
+#
+#   $st->cando(ACCESS, EFFECTIVE)   File::stat::stat_cando($st, ACCESS, EFF)
+#       may the real (EFFECTIVE false) or effective (true) user do ACCESS,
+#       one of Fcntl's S_IRUSR / S_IWUSR / S_IXUSR, according to the mode
+#       bits? 1 or "". Perl's rule: root may read and write anything and
+#       execute what has any x bit or is a directory.
+#   $st->filetest(LETTER)           what Perl's -X operator gives for the
+#       object: r w x o R W X O e z s f d l p S b c u g k (see below)
+#   File::stat::populate(LIST)      an object from thirteen values; undef
+#       for an empty list
+#
+# Differences from Perl's File::stat:
+# - Nothing is exported by default: `use File::stat qw(stat lstat);`, or
+#   call File::stat::stat(...). (Perl's module replaces the builtins when
+#   it is used; Strada has no stat builtin without the core:: prefix.)
+# - The file-test operators do not work on the object (`-d $st` tests a
+#   path named by the object's text). Use $st->filetest("d"), which gives
+#   Perl's values for the letters above; -M, -A, -C (ages in days since
+#   the program started) are not provided, and -t, -T, -B throw as in
+#   Perl ("-T is not implemented on a File::stat object").
+# - stat(FILEHANDLE) works for handles from core::open (through
+#   /proc/self/fd, so on Linux only); Perl's stat(*STDIN) / stat("STDIN")
+#   bareword forms and stat(\*FH) do not exist. stat("") and stat(undef)
+#   fail with ENOENT.
+# - The :FIELDS import ($st_dev, $st_ino, ...) is not provided.
+# - Perl warns "Unsuccessful stat on filename containing newline"; no
+#   warning here.
+# - atime, mtime and ctime are whole seconds, as in Perl.
+
+private func from_hash(scalar $h) scalar {
+    my array @f = ($h->{"dev"}, $h->{"ino"}, $h->{"mode"}, $h->{"nlink"},
+                   $h->{"uid"}, $h->{"gid"}, $h->{"rdev"}, $h->{"size"},
+                   $h->{"atime"}, $h->{"mtime"}, $h->{"ctime"},
+                   $h->{"blksize"}, $h->{"blocks"});
+    return bless(\@f, "File::stat");
+}
+
+private func is_handle(scalar $file) int {
+    return typeof($file) eq "filehandle" ? 1 : 0;
+}
+
+# the path to hand to core::stat; undef for a closed handle
+private func target_path(scalar $file) scalar {
+    if (!defined($file)) {
+        return "";
+    }
+    if (is_handle($file)) {
+        my int $fd = core::fileno($file);
+        if ($fd < 0) {
+            return undef;
+        }
+        return "/proc/self/fd/" . $fd;
+    }
+    return "" . $file;
+}
+
+func stat(scalar $file) scalar {
+    my scalar $p = target_path($file);
+    if (!defined($p)) {
+        return undef;
+    }
+    my scalar $h = core::stat($p);
+    if (!defined($h)) {
+        return undef;
+    }
+    return from_hash($h);
+}
+
+func lstat(scalar $file) scalar {
+    my scalar $p = target_path($file);
+    if (!defined($p)) {
+        return undef;
+    }
+    # lstat of a handle is stat of its file (the /proc entry is a link)
+    my scalar $h = is_handle($file) ? core::stat($p) : core::lstat($p);
+    if (!defined($h)) {
+        return undef;
+    }
+    return from_hash($h);
+}
+
+func populate(scalar ...@values) scalar {
+    if (scalar(@values) == 0) {
+        return undef;
+    }
+    my array @f = ();
+    my int $i = 0;
+    while ($i < 13) {
+        push(@f, $i < scalar(@values) ? $values[$i] : undef);
+        $i++;
+    }
+    return bless(\@f, "File::stat");
+}
+
+private func field(scalar $self, int $i, scalar $args) scalar {
+    if (scalar(@{$args}) > 0) {
+        $self->[$i] = $args->[0];
+    }
+    return $self->[$i];
+}
+
+func dev(scalar $self, scalar ...@v) scalar { return field($self, 0, \@v); }
+func ino(scalar $self, scalar ...@v) scalar { return field($self, 1, \@v); }
+func mode(scalar $self, scalar ...@v) scalar { return field($self, 2, \@v); }
+func nlink(scalar $self, scalar ...@v) scalar { return field($self, 3, \@v); }
+func uid(scalar $self, scalar ...@v) scalar { return field($self, 4, \@v); }
+func gid(scalar $self, scalar ...@v) scalar { return field($self, 5, \@v); }
+func rdev(scalar $self, scalar ...@v) scalar { return field($self, 6, \@v); }
+func size(scalar $self, scalar ...@v) scalar { return field($self, 7, \@v); }
+func atime(scalar $self, scalar ...@v) scalar { return field($self, 8, \@v); }
+func mtime(scalar $self, scalar ...@v) scalar { return field($self, 9, \@v); }
+func ctime(scalar $self, scalar ...@v) scalar { return field($self, 10, \@v); }
+func blksize(scalar $self, scalar ...@v) scalar { return field($self, 11, \@v); }
+func blocks(scalar $self, scalar ...@v) scalar { return field($self, 12, \@v); }
+
+private func ingroup(int $gid, scalar $eff) int {
+    my int $mine = $eff ? core::getegid() : core::getgid();
+    if ($gid == $mine) {
+        return 1;
+    }
+    my array @supp = core::getgroups();
+    foreach my $g (@supp) {
+        if ($g == $gid) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+func cando(scalar $self, int $access, scalar $eff = 0) scalar {
+    my int $uid = $eff ? core::geteuid() : core::getuid();
+    my int $stmode = $self->[2];
+    my int $stuid = $self->[4];
+    my int $stgid = $self->[5];
+    if ($uid == 0) {
+        if (($access & 0111) == 0) {
+            return 1;
+        }
+        if (($stmode & 0111) != 0 || ($stmode & 0170000) == 040000) {
+            return 1;
+        }
+        return "";
+    }
+    if ($stuid == $uid) {
+        if (($stmode & $access) != 0) { return 1; }
+    } elsif (ingroup($stgid, $eff)) {
+        if (($stmode & ($access >> 3)) != 0) { return 1; }
+    } else {
+        if (($stmode & ($access >> 6)) != 0) { return 1; }
+    }
+    return "";
+}
+
+func stat_cando(scalar $st, int $access, scalar $eff = 0) scalar {
+    return cando($st, $access, $eff);
+}
+
+private func is_type(scalar $self, int $type) scalar {
+    return (($self->[2] & 0170000) == $type) ? 1 : "";
+}
+
+func filetest(scalar $self, str $op) scalar {
+    if ($op eq "r") { return cando($self, 0400, 1); }
+    if ($op eq "w") { return cando($self, 0200, 1); }
+    if ($op eq "x") { return cando($self, 0100, 1); }
+    if ($op eq "o") { return $self->[4] == core::geteuid() ? 1 : ""; }
+    if ($op eq "R") { return cando($self, 0400, 0); }
+    if ($op eq "W") { return cando($self, 0200, 0); }
+    if ($op eq "X") { return cando($self, 0100, 0); }
+    if ($op eq "O") { return $self->[4] == core::getuid() ? 1 : ""; }
+    if ($op eq "e") { return 1; }
+    if ($op eq "z") { return $self->[7] == 0 ? 1 : ""; }
+    if ($op eq "s") { return $self->[7]; }
+    if ($op eq "f") { return is_type($self, 0100000); }
+    if ($op eq "d") { return is_type($self, 040000); }
+    if ($op eq "l") { return is_type($self, 0120000); }
+    if ($op eq "p") { return is_type($self, 010000); }
+    if ($op eq "S") { return is_type($self, 0140000); }
+    if ($op eq "b") { return is_type($self, 060000); }
+    if ($op eq "c") { return is_type($self, 020000); }
+    if ($op eq "u") { return ($self->[2] & 04000) != 0 ? 1 : ""; }
+    if ($op eq "g") { return ($self->[2] & 02000) != 0 ? 1 : ""; }
+    if ($op eq "k") { return ($self->[2] & 01000) != 0 ? 1 : ""; }
+    die("-" . $op . " is not implemented on a File::stat object");
+}

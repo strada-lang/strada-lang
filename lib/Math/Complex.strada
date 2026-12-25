@@ -1,0 +1,1051 @@
+package Math::Complex;
+version "1.0.0";
+
+# Math::Complex - complex numbers and their mathematical functions, a port
+# of Perl's Math::Complex.
+#
+#   use Math::Complex qw(cplx cplxe i Re Im arg sqrt exp log root);
+#
+#   my $z = cplx(3, 4);                 # 3+4i
+#   my $w = $z * i() + 2;               # -2+3i
+#   say(abs($z), " ", arg($z));         # 5 0.927295218001612
+#   say(sqrt(-9));                      # 3i
+#   say(cplxe(2, Math::Complex::pi() / 2));   # [2,pi/2]
+#   say(~$z, " ", -$z, " ", $z ** 2);   # 3-4i -3-4i -7+24i
+#   foreach my $r (root(cplx(-8, 0), 3)) { say($r); }
+#   $z->display_format("polar");
+#
+# Creating: cplx(RE, IM), cplx("3+4i"), cplx("(3,4)"), cplxe(RHO, THETA),
+# cplxe("[2,pi/4]"), i(), and the class methods Math::Complex->make(...),
+# ->emake(...), ->new(...).
+# Operators (use overload): + - * / ** == != <=> (and so < > <= >=),
+# unary minus, ~ (conjugate), abs, and "" (the display form). Mixing with
+# plain numbers works on either side.
+# Parts: Re(z), Im(z), abs(z) / rho(z), arg(z) / theta(z); each takes a
+# second argument to set that part ($z->Re(3)).
+# Functions: sqrt cbrt root(z, n [, k]) exp log / ln log10 logn(z, n)
+#   sin cos tan sec csc / cosec cot / cotan
+#   asin acos atan asec acsc / acosec acot / acotan atan2
+#   sinh cosh tanh sech csch / cosech coth / cotanh
+#   asinh acosh atanh asech acsch / acosech acoth / acotanh
+#   pi pi2 pi4 pip2 pip4 Inf
+# They accept plain numbers too and return a plain number when the result
+# is real by Perl's rules (sqrt(4) is 2, sqrt(-4) is 2i, acos(2) complex).
+# Display: $z->display_format("polar" | "cartesian"), or with options
+# $z->display_format(style => "polar", polar_pretty_print => 0,
+# format => "%.3f"); Math::Complex->display_format(...) sets the default
+# for numbers made afterwards.
+#
+# The code follows Perl's routine by routine (cartesian and polar forms
+# kept side by side, the same formulas in the same order), so values and
+# their printed forms agree with Perl's.
+#
+# Differences from Perl's module:
+# - Nothing is exported by default: name what you use in the `use` line.
+#   The functions are also methods ($z->Re(), $z->sqrt()).
+# - Inside this package, and for a program that imports them, sqrt, exp,
+#   log, sin, cos, atan2 and abs are this module's functions. Perl's
+#   overloading of the builtins of those names is the same thing in effect.
+# - Kept from Perl on purpose: a plain number added to or subtracted from a
+#   complex number is first rounded to 15 significant digits (Perl converts
+#   it through its text). cplx("1.5e2") keeps the text as its real part and
+#   prints it as written, as in Perl.
+# - `$z += 1` makes a new number (Perl changes $z in place after copying
+#   it); the result is the same. There is no `=` (copy) overload.
+# - display_format returns the style ("cartesian" or "polar") in every
+#   context; Perl returns the whole option list in list context. Use
+#   display_format_options($z) for the options as a hash reference.
+# - cplx("text") / cplxe("text") that cannot be read die "... Cannot take
+#   real part of 'text'." (Perl makes a number with an undefined part).
+#   Numbers with underscores ("1_000") are not read.
+# - The division-by-zero, logarithm-of-zero and root errors have Perl's
+#   text without the final "Died at FILE line N." line.
+# - A program that uses this module is compiled with operator overloading
+#   on (as with any `use overload`).
+
+our hash %DISPLAY_FORMAT = ("style" => "cartesian", "polar_pretty_print" => 1);
+our scalar $I_UNIT;
+
+private func c_gre() str {
+    return '\s*([\+\-]?(?:(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][\+\-]?\d+)?))|inf)';
+}
+
+private func c_isc(scalar $v) int {
+    return ref($v) eq "" ? 0 : 1;
+}
+
+private func c_numtext(scalar $p) scalar {
+    my str $s = "" . $p;
+    $s =~ s/^\+//;
+    if (lc($s) eq "inf") { return 9**9**9; }
+    if (lc($s) eq "-inf") { return -9**9**9; }
+    return $s;
+}
+
+# The (re, im) of a plain number that is added to or subtracted from a
+# complex number. Perl turns the number into a complex number through its
+# TEXT (cplx("1.73205080756888")), which keeps 15 significant digits; the
+# same is done here so that results agree with Perl's digit for digit.
+private func c_plain_parts(scalar $v) scalar {
+    my str $s = defined($v) ? "" . $v : "0";
+    my str $g = c_gre();
+    if ($s =~ /^${g}$/i) {
+        if (lc($s) =~ /inf$/) { return [$v, 0]; }
+        return [$s, 0];
+    }
+    return [$v, 0];
+}
+
+func pi() num { return 4 * math::atan2(1, 1); }
+func pi2() num { return 2 * pi(); }
+func pi4() num { return 4 * pi(); }
+func pip2() num { return pi() / 2; }
+func pip4() num { return pi() / 4; }
+func Inf() num { return 9**9**9; }
+
+private func c_cannot_make(str $who, str $what, scalar $v) void {
+    die("Math::Complex::" . $who . ": Cannot take " . $what . " of '" . (defined($v) ? "" . $v : "") . "'.\n");
+}
+
+private func c_divbyzero(str $what, scalar $divisor) void {
+    my str $mess = $what . ": Division by zero.\n";
+    if (defined($divisor)) {
+        $mess .= "(Because in the definition of " . $what . ", the divisor ";
+        if ("" . $divisor ne "0") { $mess .= $divisor . " "; }
+        $mess .= "is 0)\n";
+    }
+    die($mess);
+}
+
+private func c_logofzero(str $what, scalar $arg) void {
+    my str $mess = $what . ": Logarithm of zero.\n";
+    if (defined($arg)) {
+        $mess .= "(Because in the definition of " . $what . ", the argument ";
+        if ("" . $arg ne "0") { $mess .= $arg . " "; }
+        $mess .= "is 0)\n";
+    }
+    die($mess);
+}
+
+# ---- representation: cartesian [x, y] and polar [r, t], each possibly stale ----
+
+private func c_raw_cart(scalar $re, scalar $im) scalar {
+    my scalar $self = bless({}, "Math::Complex");
+    $self->{"cartesian"} = [$re, $im];
+    $self->{"c_dirty"} = 0;
+    $self->{"p_dirty"} = 1;
+    display_format($self, "cartesian");
+    return $self;
+}
+
+private func c_raw_polar(scalar $rho, scalar $theta) scalar {
+    my scalar $self = bless({}, "Math::Complex");
+    $self->{"polar"} = [$rho, $theta];
+    $self->{"c_dirty"} = 1;
+    $self->{"p_dirty"} = 0;
+    display_format($self, "polar");
+    return $self;
+}
+
+private func c_cart(scalar $z) scalar {
+    if ($z->{"c_dirty"}) {
+        my scalar $r = $z->{"polar"}->[0];
+        my scalar $t = $z->{"polar"}->[1];
+        $z->{"c_dirty"} = 0;
+        $z->{"cartesian"} = [$r * math::cos($t), $r * math::sin($t)];
+    }
+    return $z->{"cartesian"};
+}
+
+private func c_polar(scalar $z) scalar {
+    if ($z->{"p_dirty"}) {
+        my scalar $x = $z->{"cartesian"}->[0];
+        my scalar $y = $z->{"cartesian"}->[1];
+        $z->{"p_dirty"} = 0;
+        if ($x == 0 && $y == 0) {
+            $z->{"polar"} = [0, 0];
+        } else {
+            $z->{"polar"} = [math::sqrt($x * $x + $y * $y), math::atan2($y, $x)];
+        }
+    }
+    return $z->{"polar"};
+}
+
+# The (re, im) of a number or a complex number.
+private func c_parts(scalar $z) scalar {
+    if (c_isc($z)) { return c_cart($z); }
+    return [$z, 0];
+}
+
+private func c_parse_cart(str $arg) scalar {
+    my str $g = c_gre();
+    if ($arg =~ /^${g}$/i) {
+        return [c_numtext($1), 0];
+    }
+    if ($arg =~ /^(?:${g})?${g}\s*i\s*$/i) {
+        my scalar $p = $1;
+        my scalar $q = $2;
+        return [defined($p) && $p ne "" ? c_numtext($p) : 0, c_numtext($q)];
+    }
+    if ($arg =~ /^\s*\(\s*${g}\s*(?:,\s*${g}\s*)?\)\s*$/i) {
+        my scalar $p = $1;
+        my scalar $q = $2;
+        return [c_numtext($p), defined($q) && $q ne "" ? c_numtext($q) : 0];
+    }
+    my scalar $none;
+    return $none;
+}
+
+private func c_parse_polar(str $arg) scalar {
+    my str $g = c_gre();
+    if ($arg =~ /^\s*\[\s*${g}\s*(?:,\s*${g}\s*)?\]\s*$/i) {
+        my scalar $p = $1;
+        my scalar $q = $2;
+        return [c_numtext($p), defined($q) && $q ne "" ? c_numtext($q) : 0];
+    }
+    if ($arg =~ /^\s*\[\s*${g}\s*(?:,\s*([-+]?\d*\s*)?pi(?:\/\s*(\d+))?\s*)?\]\s*$/i) {
+        my scalar $p = $1;
+        my scalar $m = $2;
+        my scalar $d = $3;
+        my scalar $mult = 1;
+        if (defined($m)) {
+            $m =~ s/\s+$//;
+            if ($m eq "-") { $mult = -1; }
+            elsif ($m eq "+" || $m eq "") { $mult = 1; }
+            elsif ($m + 0 != 0) { $mult = $m + 0; }
+        }
+        my scalar $den = 1;
+        if (defined($d) && $d ne "" && $d + 0 != 0) { $den = $d + 0; }
+        return [c_numtext($p), $mult * pi() / $den];
+    }
+    if ($arg =~ /^\s*${g}\s*$/i) {
+        return [c_numtext($1), 0];
+    }
+    my scalar $none;
+    return $none;
+}
+
+# Math::Complex->make(RE, IM) / ->make("3+4i") / ->make()
+func make(scalar $class, array @args) scalar {
+    my scalar $re = 0;
+    my scalar $im = 0;
+    my int $n = scalar(@args);
+    if ($n == 1) {
+        my str $text = defined($args[0]) ? "" . $args[0] : "";
+        if ($text =~ /^\s*\[/) { return emake($class, $text); }
+        my scalar $p = c_parse_cart($text);
+        if (!defined($p)) { c_cannot_make("make", "real part", $text); }
+        $re = $p->[0];
+        $im = $p->[1];
+    } elsif ($n >= 2) {
+        $re = $args[0];
+        $im = $args[1];
+        my str $g = c_gre();
+        if (!defined($re) || ("" . $re) !~ /^${g}$/i) { c_cannot_make("make", "real part", $re); }
+        if (!defined($im) || "" . $im eq "") { $im = 0; }
+        if (("" . $im) !~ /^${g}$/i) { c_cannot_make("make", "imaginary part", $im); }
+    }
+    return c_raw_cart($re, $im);
+}
+
+# Math::Complex->emake(RHO, THETA) / ->emake("[2,pi/4]") / ->emake()
+func emake(scalar $class, array @args) scalar {
+    my scalar $rho = 0;
+    my scalar $theta = 0;
+    my int $n = scalar(@args);
+    if ($n == 1) {
+        my str $text = defined($args[0]) ? "" . $args[0] : "";
+        if ($text =~ /^\s*\(/ || $text =~ /i\s*$/) { return make($class, $text); }
+        my scalar $p = c_parse_polar($text);
+        if (!defined($p)) { c_cannot_make("emake", "rho", $text); }
+        $rho = $p->[0];
+        $theta = $p->[1];
+    } elsif ($n >= 2) {
+        $rho = $args[0];
+        $theta = $args[1];
+        my str $g = c_gre();
+        if (!defined($rho) || ("" . $rho) !~ /^${g}$/i) { c_cannot_make("emake", "rho", $rho); }
+        if (!defined($theta) || "" . $theta eq "") { $theta = 0; }
+        if (("" . $theta) !~ /^${g}$/i) { c_cannot_make("emake", "theta", $theta); }
+    }
+    if ($rho < 0) {
+        $rho = -$rho;
+        $theta = ($theta <= 0) ? $theta + pi() : $theta - pi();
+    }
+    return c_raw_polar($rho, $theta);
+}
+
+func new(scalar $class, array @args) scalar {
+    return make($class, @args);
+}
+
+func cplx(array @args) scalar {
+    return make("Math::Complex", @args);
+}
+
+func cplxe(array @args) scalar {
+    return emake("Math::Complex", @args);
+}
+
+func i() scalar {
+    if (defined($I_UNIT)) { return $I_UNIT; }
+    my scalar $u = bless({}, "Math::Complex");
+    $u->{"cartesian"} = [0, 1];
+    $u->{"polar"} = [1, pip2()];
+    $u->{"c_dirty"} = 0;
+    $u->{"p_dirty"} = 0;
+    $I_UNIT = $u;
+    return $u;
+}
+
+# ---- arithmetic (the overload handlers; $z1 is always a complex number) ----
+
+func c_plus(scalar $z1, scalar $z2, scalar $inverted) scalar {
+    my scalar $a = c_cart($z1);
+    my scalar $b = c_isc($z2) ? c_cart($z2) : c_plain_parts($z2);
+    return c_raw_cart($a->[0] + $b->[0], $a->[1] + $b->[1]);
+}
+
+func c_minus(scalar $z1, scalar $z2, scalar $inverted) scalar {
+    my scalar $a = c_cart($z1);
+    my scalar $b = c_isc($z2) ? c_cart($z2) : c_plain_parts($z2);
+    if ($inverted) {
+        return c_raw_cart($b->[0] - $a->[0], $b->[1] - $a->[1]);
+    }
+    return c_raw_cart($a->[0] - $b->[0], $a->[1] - $b->[1]);
+}
+
+func c_multiply(scalar $z1, scalar $z2, scalar $inverted) scalar {
+    if ($z1->{"p_dirty"} == 0 && c_isc($z2) && $z2->{"p_dirty"} == 0) {
+        my scalar $p1 = c_polar($z1);
+        my scalar $p2 = c_polar($z2);
+        my scalar $t = $p1->[1] + $p2->[1];
+        if ($t > pi()) { $t = $t - pi2(); }
+        elsif ($t <= -pi()) { $t = $t + pi2(); }
+        return emake("Math::Complex", $p1->[0] * $p2->[0], $t);
+    }
+    my scalar $a = c_cart($z1);
+    my scalar $x1 = $a->[0];
+    my scalar $y1 = $a->[1];
+    if (c_isc($z2)) {
+        my scalar $b = c_cart($z2);
+        my scalar $x2 = $b->[0];
+        my scalar $y2 = $b->[1];
+        return c_raw_cart($x1 * $x2 - $y1 * $y2, $x1 * $y2 + $y1 * $x2);
+    }
+    return c_raw_cart($x1 * $z2, $y1 * $z2);
+}
+
+func c_divide(scalar $z1, scalar $z2, scalar $inverted) scalar {
+    if ($z1->{"p_dirty"} == 0 && c_isc($z2) && $z2->{"p_dirty"} == 0) {
+        my scalar $p1 = c_polar($z1);
+        my scalar $p2 = c_polar($z2);
+        my scalar $r1 = $p1->[0];
+        my scalar $r2 = $p2->[0];
+        if ($r2 == 0) { c_divbyzero($z1 . "/0", undef); }
+        my scalar $t = $p1->[1] - $p2->[1];
+        if ($t > pi()) { $t = $t - pi2(); }
+        elsif ($t <= -pi()) { $t = $t + pi2(); }
+        return emake("Math::Complex", $r1 / $r2, $t);
+    }
+    if ($inverted) {
+        my scalar $b = c_cart($z1);
+        my scalar $x2 = $b->[0];
+        my scalar $y2 = $b->[1];
+        my scalar $d = $x2 * $x2 + $y2 * $y2;
+        if ($d == 0) { c_divbyzero($z2 . "/0", undef); }
+        return c_raw_cart(($x2 * $z2) / $d, -($y2 * $z2) / $d);
+    }
+    my scalar $a = c_cart($z1);
+    my scalar $x1 = $a->[0];
+    my scalar $y1 = $a->[1];
+    if (c_isc($z2)) {
+        my scalar $b = c_cart($z2);
+        my scalar $x2 = $b->[0];
+        my scalar $y2 = $b->[1];
+        my scalar $d = $x2 * $x2 + $y2 * $y2;
+        if ($d == 0) { c_divbyzero($z1 . "/0", undef); }
+        my scalar $u = ($x1 * $x2 + $y1 * $y2) / $d;
+        my scalar $v = ($y1 * $x2 - $x1 * $y2) / $d;
+        return c_raw_cart($u, $v);
+    }
+    if ($z2 == 0) { c_divbyzero($z1 . "/0", undef); }
+    return c_raw_cart($x1 / $z2, $y1 / $z2);
+}
+
+func c_power(scalar $z1, scalar $z2, scalar $inverted) scalar {
+    if ($inverted) {
+        if (g_eq($z1, 0) || g_eq($z2, 1)) { return 1; }
+        if (g_eq($z2, 0) && Re($z1) > 0) { return 0; }
+    } else {
+        if (g_eq($z2, 0) || g_eq($z1, 1)) { return 1; }
+        if (g_eq($z1, 0) && Re($z2) > 0) { return 0; }
+    }
+    my scalar $w;
+    if ($inverted) {
+        $w = Math::Complex::exp(g_mul($z1, Math::Complex::log($z2)));
+    } else {
+        $w = Math::Complex::exp(g_mul($z2, Math::Complex::log($z1)));
+    }
+    if (!c_isc($w)) { return $w; }
+    if ($z1->{"c_dirty"} == 0 && (!c_isc($z2) || $z2->{"c_dirty"} == 0)) {
+        my scalar $c = c_cart($w);
+        return c_raw_cart($c->[0], $c->[1]);
+    }
+    return $w;
+}
+
+func c_spaceship(scalar $z1, scalar $z2, scalar $inverted) int {
+    my scalar $a = c_parts($z1);
+    my scalar $b = c_parts($z2);
+    my int $sgn = $inverted ? -1 : 1;
+    if ($a->[0] != $b->[0]) { return $sgn * ($a->[0] <=> $b->[0]); }
+    return $sgn * ($a->[1] <=> $b->[1]);
+}
+
+func c_numeq(scalar $z1, scalar $z2, scalar $inverted) int {
+    my scalar $a = c_parts($z1);
+    my scalar $b = c_parts($z2);
+    return ($a->[0] == $b->[0] && $a->[1] == $b->[1]) ? 1 : 0;
+}
+
+func c_numne(scalar $z1, scalar $z2, scalar $inverted) int {
+    return c_numeq($z1, $z2, 0) ? 0 : 1;
+}
+
+func c_negate(scalar $z) scalar {
+    if ($z->{"c_dirty"}) {
+        my scalar $p = c_polar($z);
+        my scalar $t = $p->[1];
+        $t = ($t <= 0) ? $t + pi() : $t - pi();
+        return emake("Math::Complex", $p->[0], $t);
+    }
+    my scalar $c = c_cart($z);
+    return c_raw_cart(-$c->[0], -$c->[1]);
+}
+
+func c_conjugate(scalar $z) scalar {
+    if ($z->{"c_dirty"}) {
+        my scalar $p = c_polar($z);
+        return emake("Math::Complex", $p->[0], -$p->[1]);
+    }
+    my scalar $c = c_cart($z);
+    return c_raw_cart($c->[0], -$c->[1]);
+}
+
+func c_abs_ov(scalar $z) scalar {
+    return c_polar($z)->[0];
+}
+
+func conj(scalar $z) scalar {
+    if (!c_isc($z)) { return $z; }
+    return c_conjugate($z);
+}
+
+# Operators on any mix of plain numbers and complex numbers, dispatched as
+# the overloaded operators are.
+private func g_add(scalar $a, scalar $b) scalar {
+    if (c_isc($a)) { return c_plus($a, $b, 0); }
+    if (c_isc($b)) { return c_plus($b, $a, 1); }
+    return $a + $b;
+}
+
+private func g_sub(scalar $a, scalar $b) scalar {
+    if (c_isc($a)) { return c_minus($a, $b, 0); }
+    if (c_isc($b)) { return c_minus($b, $a, 1); }
+    return $a - $b;
+}
+
+private func g_mul(scalar $a, scalar $b) scalar {
+    if (c_isc($a)) { return c_multiply($a, $b, 0); }
+    if (c_isc($b)) { return c_multiply($b, $a, 1); }
+    return $a * $b;
+}
+
+private func g_div(scalar $a, scalar $b) scalar {
+    if (c_isc($a)) { return c_divide($a, $b, 0); }
+    if (c_isc($b)) { return c_divide($b, $a, 1); }
+    return $a / $b;
+}
+
+private func g_pow(scalar $a, scalar $b) scalar {
+    if (c_isc($a)) { return c_power($a, $b, 0); }
+    if (c_isc($b)) { return c_power($b, $a, 1); }
+    return $a ** $b;
+}
+
+private func g_eq(scalar $a, scalar $b) int {
+    if (c_isc($a)) { return c_numeq($a, $b, 0); }
+    if (c_isc($b)) { return c_numeq($b, $a, 1); }
+    return ($a == $b) ? 1 : 0;
+}
+
+private func g_neg(scalar $a) scalar {
+    if (c_isc($a)) { return c_negate($a); }
+    return -$a;
+}
+
+# ---- parts ----
+
+func abs(scalar $z, scalar $rho = undef) scalar {
+    if (!c_isc($z)) { return math::abs($z); }
+    if (defined($rho)) {
+        $z->{"polar"} = [$rho, c_polar($z)->[1]];
+        $z->{"p_dirty"} = 0;
+        $z->{"c_dirty"} = 1;
+        return $rho;
+    }
+    return c_polar($z)->[0];
+}
+
+private func c_theta_norm(scalar $theta) scalar {
+    if ($theta > pi()) { return $theta - pi2(); }
+    if ($theta <= -pi()) { return $theta + pi2(); }
+    return $theta;
+}
+
+func arg(scalar $z, scalar $theta = undef) scalar {
+    if (!c_isc($z)) { return $z; }
+    if (defined($theta)) {
+        $theta = c_theta_norm($theta);
+        $z->{"polar"} = [c_polar($z)->[0], $theta];
+        $z->{"p_dirty"} = 0;
+        $z->{"c_dirty"} = 1;
+        return $theta;
+    }
+    return c_theta_norm(c_polar($z)->[1]);
+}
+
+func rho(scalar $z, scalar $v = undef) scalar { return Math::Complex::abs($z, $v); }
+func theta(scalar $z, scalar $v = undef) scalar { return arg($z, $v); }
+
+func Re(scalar $z, scalar $re = undef) scalar {
+    if (!c_isc($z)) { return $z; }
+    if (defined($re)) {
+        $z->{"cartesian"} = [$re, c_cart($z)->[1]];
+        $z->{"c_dirty"} = 0;
+        $z->{"p_dirty"} = 1;
+        return $re;
+    }
+    return c_cart($z)->[0];
+}
+
+func Im(scalar $z, scalar $im = undef) scalar {
+    if (!c_isc($z)) { return 0; }
+    if (defined($im)) {
+        $z->{"cartesian"} = [c_cart($z)->[0], $im];
+        $z->{"c_dirty"} = 0;
+        $z->{"p_dirty"} = 1;
+        return $im;
+    }
+    return c_cart($z)->[1];
+}
+
+# ---- roots, exponentials, logarithms ----
+
+func sqrt(scalar $z) scalar {
+    my scalar $c = c_parts($z);
+    my scalar $re = $c->[0];
+    if ($c->[1] == 0) {
+        if ($re < 0) { return cplx(0, math::sqrt(-$re)); }
+        return math::sqrt($re);
+    }
+    my scalar $p = c_polar($z);
+    return emake("Math::Complex", math::sqrt($p->[0]), $p->[1] / 2);
+}
+
+func cbrt(scalar $z) scalar {
+    if (!c_isc($z)) {
+        if ($z < 0) { return -math::exp(math::log(-$z) / 3); }
+        if ($z > 0) { return math::exp(math::log($z) / 3); }
+        return 0;
+    }
+    my scalar $p = c_polar($z);
+    if ($p->[0] == 0) { return 0; }
+    return emake("Math::Complex", math::exp(math::log($p->[0]) / 3), $p->[1] / 3);
+}
+
+# root(z, n): the n n-th roots as a list. root(z, n, k): the k-th of them.
+func root(scalar $z, scalar $n, scalar $k = undef) {
+    if ($n < 1 || int($n) != $n) {
+        die("Root '" . $n . "' illegal, root rank must be positive integer.\n");
+    }
+    my scalar $r;
+    my scalar $t;
+    if (c_isc($z)) {
+        my scalar $p = c_polar($z);
+        $r = $p->[0];
+        $t = $p->[1];
+    } else {
+        $r = math::abs($z);
+        $t = $z >= 0 ? 0 : pi();
+    }
+    my scalar $theta_inc = pi2() / $n;
+    my scalar $rho = $r ** (1 / $n);
+    my int $cartesian = (c_isc($z) && $z->{"c_dirty"} == 0) ? 1 : 0;
+    if (defined($k)) {
+        my scalar $w = cplxe($rho, $t / $n + $k * $theta_inc);
+        if ($cartesian) {
+            my scalar $c = c_cart($w);
+            return c_raw_cart($c->[0], $c->[1]);
+        }
+        return $w;
+    }
+    my array @roots = ();
+    my scalar $theta = $t / $n;
+    for (my int $j = 0; $j < $n; $j++) {
+        my scalar $w = cplxe($rho, $theta);
+        if ($cartesian) {
+            my scalar $c = c_cart($w);
+            push(@roots, c_raw_cart($c->[0], $c->[1]));
+        } else {
+            push(@roots, $w);
+        }
+        $theta = $theta + $theta_inc;
+    }
+    return @roots;
+}
+
+func exp(scalar $z) scalar {
+    if (!c_isc($z)) { return math::exp($z); }
+    my scalar $c = c_cart($z);
+    return emake("Math::Complex", math::exp($c->[0]), $c->[1]);
+}
+
+func log(scalar $z) scalar {
+    if (!c_isc($z)) {
+        if ($z == 0) { c_logofzero("log", undef); }
+        if ($z > 0) { return math::log($z); }
+        return cplx(math::log(-$z), pi());
+    }
+    my scalar $p = c_polar($z);
+    my scalar $r = $p->[0];
+    my scalar $t = $p->[1];
+    if ($r == 0) { c_logofzero("log", undef); }
+    if ($t > pi()) { $t = $t - pi2(); }
+    elsif ($t <= -pi()) { $t = $t + pi2(); }
+    return c_raw_cart(math::log($r), $t);
+}
+
+func ln(scalar $z) scalar { return Math::Complex::log($z); }
+
+func log10(scalar $z) scalar {
+    return g_mul(Math::Complex::log($z), 1 / math::log(10));
+}
+
+func logn(scalar $z, scalar $n) scalar {
+    if (!c_isc($z)) { $z = cplx($z, 0); }
+    return g_div(Math::Complex::log($z), math::log($n));
+}
+
+# ---- circular functions ----
+
+func cos(scalar $z) scalar {
+    if (!c_isc($z)) { return math::cos($z); }
+    my scalar $c = c_cart($z);
+    my scalar $ey = math::exp($c->[1]);
+    my scalar $sx = math::sin($c->[0]);
+    my scalar $cx = math::cos($c->[0]);
+    my scalar $ey_1 = $ey != 0 ? 1 / $ey : Inf();
+    return c_raw_cart($cx * ($ey + $ey_1) / 2, $sx * ($ey_1 - $ey) / 2);
+}
+
+func sin(scalar $z) scalar {
+    if (!c_isc($z)) { return math::sin($z); }
+    my scalar $c = c_cart($z);
+    my scalar $ey = math::exp($c->[1]);
+    my scalar $sx = math::sin($c->[0]);
+    my scalar $cx = math::cos($c->[0]);
+    my scalar $ey_1 = $ey != 0 ? 1 / $ey : Inf();
+    return c_raw_cart($sx * ($ey + $ey_1) / 2, $cx * ($ey - $ey_1) / 2);
+}
+
+func tan(scalar $z) scalar {
+    my scalar $cz = Math::Complex::cos($z);
+    if (g_eq($cz, 0)) { c_divbyzero("tan(" . $z . ")", "cos(" . $z . ")"); }
+    return g_div(Math::Complex::sin($z), $cz);
+}
+
+func sec(scalar $z) scalar {
+    my scalar $cz = Math::Complex::cos($z);
+    if (g_eq($cz, 0)) { c_divbyzero("sec(" . $z . ")", "cos(" . $z . ")"); }
+    return g_div(1, $cz);
+}
+
+func csc(scalar $z) scalar {
+    my scalar $sz = Math::Complex::sin($z);
+    if (g_eq($sz, 0)) { c_divbyzero("csc(" . $z . ")", "sin(" . $z . ")"); }
+    return g_div(1, $sz);
+}
+
+func cosec(scalar $z) scalar { return csc($z); }
+
+func cot(scalar $z) scalar {
+    my scalar $sz = Math::Complex::sin($z);
+    if (g_eq($sz, 0)) { c_divbyzero("cot(" . $z . ")", "sin(" . $z . ")"); }
+    return g_div(Math::Complex::cos($z), $sz);
+}
+
+func cotan(scalar $z) scalar { return cot($z); }
+
+func acos(scalar $z) scalar {
+    if (!c_isc($z) && math::abs($z) <= 1) {
+        return math::atan2(math::sqrt(1 - $z * $z), $z);
+    }
+    if (!c_isc($z)) { $z = cplx($z, 0); }
+    my scalar $c = c_cart($z);
+    my scalar $x = $c->[0];
+    my scalar $y = $c->[1];
+    if ($x == 1 && $y == 0) { return 0; }
+    my scalar $t1 = math::sqrt(($x + 1) * ($x + 1) + $y * $y);
+    my scalar $t2 = math::sqrt(($x - 1) * ($x - 1) + $y * $y);
+    my scalar $alpha = ($t1 + $t2) / 2;
+    my scalar $beta = ($t1 - $t2) / 2;
+    if ($alpha < 1) { $alpha = 1; }
+    if ($beta > 1) { $beta = 1; }
+    elsif ($beta < -1) { $beta = -1; }
+    my scalar $u = math::atan2(math::sqrt(1 - $beta * $beta), $beta);
+    my scalar $v = math::log($alpha + math::sqrt($alpha * $alpha - 1));
+    if ($y > 0 || ($y == 0 && $x < -1)) { $v = -$v; }
+    return c_raw_cart($u, $v);
+}
+
+func asin(scalar $z) scalar {
+    if (!c_isc($z) && math::abs($z) <= 1) {
+        return math::atan2($z, math::sqrt(1 - $z * $z));
+    }
+    if (!c_isc($z)) { $z = cplx($z, 0); }
+    my scalar $c = c_cart($z);
+    my scalar $x = $c->[0];
+    my scalar $y = $c->[1];
+    if ($x == 0 && $y == 0) { return 0; }
+    my scalar $t1 = math::sqrt(($x + 1) * ($x + 1) + $y * $y);
+    my scalar $t2 = math::sqrt(($x - 1) * ($x - 1) + $y * $y);
+    my scalar $alpha = ($t1 + $t2) / 2;
+    my scalar $beta = ($t1 - $t2) / 2;
+    if ($alpha < 1) { $alpha = 1; }
+    if ($beta > 1) { $beta = 1; }
+    elsif ($beta < -1) { $beta = -1; }
+    my scalar $u = math::atan2($beta, math::sqrt(1 - $beta * $beta));
+    my scalar $v = -math::log($alpha + math::sqrt($alpha * $alpha - 1));
+    if ($y > 0 || ($y == 0 && $x < -1)) { $v = -$v; }
+    return c_raw_cart($u, $v);
+}
+
+func atan(scalar $z) scalar {
+    if (!c_isc($z)) { return math::atan2($z, 1); }
+    my scalar $c = c_cart($z);
+    if ($c->[0] == 0 && $c->[1] == 0) { return 0; }
+    if (g_eq($z, i())) { c_divbyzero("atan(i)", undef); }
+    if (g_eq(g_neg($z), i())) { c_logofzero("atan(-i)", undef); }
+    my scalar $l = Math::Complex::log(g_div(g_add(i(), $z), g_sub(i(), $z)));
+    return g_mul(g_div(i(), 2), $l);
+}
+
+func asec(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("asec(" . $z . ")", $z); }
+    return acos(g_div(1, $z));
+}
+
+func acsc(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("acsc(" . $z . ")", $z); }
+    return asin(g_div(1, $z));
+}
+
+func acosec(scalar $z) scalar { return acsc($z); }
+
+func acot(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("acot(0)", undef); }
+    if (!c_isc($z)) {
+        if ($z >= 0) { return math::atan2(1, $z); }
+        return math::atan2(-1, -$z);
+    }
+    if (g_eq(g_sub($z, i()), 0)) { c_divbyzero("acot(i)", undef); }
+    if (g_eq(g_add($z, i()), 0)) { c_logofzero("acot(-i)", undef); }
+    return atan(g_div(1, $z));
+}
+
+func acotan(scalar $z) scalar { return acot($z); }
+
+func atan2(scalar $z1, scalar $z2) scalar {
+    my scalar $a = c_parts($z1);
+    my scalar $b = c_parts($z2);
+    if ($a->[1] != 0 || $b->[1] != 0) {
+        my scalar $s = g_add(g_mul($z1, $z1), g_mul($z2, $z2));
+        if (g_eq($s, 0)) { c_divbyzero("atan2", undef); }
+        my scalar $r = g_add($z2, g_mul($z1, i()));
+        return g_mul(g_neg(i()), Math::Complex::log(g_div($r, Math::Complex::sqrt($s))));
+    }
+    return math::atan2($a->[0], $b->[0]);
+}
+
+# ---- hyperbolic functions ----
+
+func cosh(scalar $z) scalar {
+    if (!c_isc($z)) {
+        my scalar $ex = math::exp($z);
+        if ($ex == 0 || $ex == Inf()) { return Inf(); }
+        return ($ex + 1 / $ex) / 2;
+    }
+    my scalar $c = c_cart($z);
+    my scalar $ex = math::exp($c->[0]);
+    my scalar $ex_1 = $ex != 0 ? 1 / $ex : Inf();
+    return c_raw_cart(math::cos($c->[1]) * ($ex + $ex_1) / 2,
+                      math::sin($c->[1]) * ($ex - $ex_1) / 2);
+}
+
+func sinh(scalar $z) scalar {
+    if (!c_isc($z)) {
+        if ($z == 0) { return 0; }
+        my scalar $ex = math::exp($z);
+        if ($ex == 0) { return -Inf(); }
+        if ($ex == Inf()) { return Inf(); }
+        return ($ex - 1 / $ex) / 2;
+    }
+    my scalar $c = c_cart($z);
+    my scalar $cy = math::cos($c->[1]);
+    my scalar $sy = math::sin($c->[1]);
+    my scalar $ex = math::exp($c->[0]);
+    my scalar $ex_1 = $ex != 0 ? 1 / $ex : Inf();
+    return c_raw_cart(math::cos($c->[1]) * ($ex - $ex_1) / 2,
+                      math::sin($c->[1]) * ($ex + $ex_1) / 2);
+}
+
+func tanh(scalar $z) scalar {
+    my scalar $cz = cosh($z);
+    if (g_eq($cz, 0)) { c_divbyzero("tanh(" . $z . ")", "cosh(" . $z . ")"); }
+    my scalar $sz = sinh($z);
+    if (g_eq($cz, $sz)) { return 1; }
+    if (g_eq($cz, g_neg($sz))) { return -1; }
+    return g_div($sz, $cz);
+}
+
+func sech(scalar $z) scalar {
+    my scalar $cz = cosh($z);
+    if (g_eq($cz, 0)) { c_divbyzero("sech(" . $z . ")", "cosh(" . $z . ")"); }
+    return g_div(1, $cz);
+}
+
+func csch(scalar $z) scalar {
+    my scalar $sz = sinh($z);
+    if (g_eq($sz, 0)) { c_divbyzero("csch(" . $z . ")", "sinh(" . $z . ")"); }
+    return g_div(1, $sz);
+}
+
+func cosech(scalar $z) scalar { return csch($z); }
+
+func coth(scalar $z) scalar {
+    my scalar $sz = sinh($z);
+    if (g_eq($sz, 0)) { c_divbyzero("coth(" . $z . ")", "sinh(" . $z . ")"); }
+    my scalar $cz = cosh($z);
+    if (g_eq($cz, $sz)) { return 1; }
+    if (g_eq($cz, g_neg($sz))) { return -1; }
+    return g_div($cz, $sz);
+}
+
+func cotanh(scalar $z) scalar { return coth($z); }
+
+# 1/(2z) - 1/(8z^3) + 1/(16z^5) - 5/(128z^7)
+private func c_series(scalar $z) scalar {
+    my scalar $s = g_div(1, g_mul(2, $z));
+    $s = g_sub($s, g_div(1, g_mul(8, g_pow($z, 3))));
+    $s = g_add($s, g_div(1, g_mul(16, g_pow($z, 5))));
+    $s = g_sub($s, g_div(5, g_mul(128, g_pow($z, 7))));
+    return $s;
+}
+
+func acosh(scalar $z) scalar {
+    if (!c_isc($z)) { $z = cplx($z, 0); }
+    my scalar $c = c_cart($z);
+    my scalar $re = $c->[0];
+    my scalar $im = $c->[1];
+    if ($im == 0) {
+        if ($re >= 1) { return math::log($re + math::sqrt($re * $re - 1)); }
+        if (math::abs($re) < 1) { return cplx(0, math::atan2(math::sqrt(1 - $re * $re), $re)); }
+    }
+    my scalar $t = g_add(Math::Complex::sqrt(g_sub(g_mul($z, $z), 1)), $z);
+    if (g_eq($t, 0)) { $t = c_series($z); }
+    my scalar $u = Math::Complex::log($t);
+    if ($re < 0 && $im == 0) { Im($u, -Im($u)); }
+    return $re < 0 ? g_neg($u) : $u;
+}
+
+func asinh(scalar $z) scalar {
+    if (!c_isc($z)) {
+        my scalar $t0 = $z + math::sqrt($z * $z + 1);
+        if ($t0 != 0) { return math::log($t0); }
+    }
+    my scalar $t = g_add(Math::Complex::sqrt(g_add(g_mul($z, $z), 1)), $z);
+    if (g_eq($t, 0)) { $t = c_series($z); }
+    return Math::Complex::log($t);
+}
+
+func atanh(scalar $z) scalar {
+    if (!c_isc($z)) {
+        if (math::abs($z) < 1) { return math::log((1 + $z) / (1 - $z)) / 2; }
+        $z = cplx($z, 0);
+    }
+    if (g_eq(g_sub(1, $z), 0)) { c_divbyzero("atanh(1)", "1 - " . $z); }
+    if (g_eq(g_add(1, $z), 0)) { c_logofzero("atanh(-1)", undef); }
+    return g_mul(0.5, Math::Complex::log(g_div(g_add(1, $z), g_sub(1, $z))));
+}
+
+func asech(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("asech(0)", "" . $z); }
+    return acosh(g_div(1, $z));
+}
+
+func acsch(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("acsch(0)", $z); }
+    return asinh(g_div(1, $z));
+}
+
+func acosech(scalar $z) scalar { return acsch($z); }
+
+func acoth(scalar $z) scalar {
+    if (g_eq($z, 0)) { c_divbyzero("acoth(0)", undef); }
+    if (!c_isc($z)) {
+        if (math::abs($z) > 1) { return math::log(($z + 1) / ($z - 1)) / 2; }
+        $z = cplx($z, 0);
+    }
+    if (g_eq(g_sub($z, 1), 0)) { c_divbyzero("acoth(1)", $z . " - 1"); }
+    if (g_eq(g_add(1, $z), 0)) { c_logofzero("acoth(-1)", "1 + " . $z); }
+    return g_div(Math::Complex::log(g_div(g_add(1, $z), g_sub($z, 1))), 2);
+}
+
+func acotanh(scalar $z) scalar { return acoth($z); }
+
+# ---- display ----
+
+# The options that apply to $self (a complex number, or the class name for
+# the defaults), as a hash reference.
+func display_format_options(scalar $self) scalar {
+    my hash %df = %DISPLAY_FORMAT;
+    if (c_isc($self) && exists($self->{"display_format"})) {
+        my scalar $own = $self->{"display_format"};
+        foreach my $k (keys(%{$own})) { $df{$k} = $own->{$k}; }
+    }
+    return \%df;
+}
+
+# $z->display_format()                      the style
+# $z->display_format("polar")               set the style
+# $z->display_format(style => "polar", format => "%.3f", polar_pretty_print => 0)
+# Math::Complex->display_format(...)        the defaults for new numbers
+func display_format(scalar $self, array @args) str {
+    my scalar $df = display_format_options($self);
+    if (scalar(@args) == 1) {
+        $df->{"style"} = $args[0];
+    } else {
+        my int $n = scalar(@args);
+        for (my int $j = 0; $j + 1 < $n; $j = $j + 2) {
+            $df->{"" . $args[$j]} = $args[$j + 1];
+        }
+    }
+    if (c_isc($self)) {
+        $self->{"display_format"} = $df;
+        return "" . $df->{"style"};
+    }
+    %DISPLAY_FORMAT = %{$df};
+    return "" . $DISPLAY_FORMAT{"style"};
+}
+
+private func c_is_naninf(scalar $v) int {
+    my str $s = "" . $v;
+    return ($s =~ /^nan[qs]?$/i || $s =~ /^-?inf$/i) ? 1 : 0;
+}
+
+private func c_str_cartesian(scalar $z) str {
+    my scalar $c = c_cart($z);
+    my scalar $x = $c->[0];
+    my scalar $y = $c->[1];
+    my scalar $df = display_format_options($z);
+    my scalar $format = $df->{"format"};
+    my scalar $re;
+    my scalar $im;
+    if ($x != 0 || "" . $x =~ /^nan/i) {
+        if (c_is_naninf($x)) { $re = "" . $x; }
+        else { $re = defined($format) ? sprintf($format, $x) : "" . $x; }
+    }
+    if ($y != 0 || "" . $y =~ /^nan/i) {
+        if (c_is_naninf($y)) {
+            $im = "" . $y;
+        } elsif (defined($format)) {
+            $im = sprintf($format, $y);
+        } else {
+            $im = $y == 1 ? "" : ($y == -1 ? "-" : "" . $y);
+        }
+        $im .= "i";
+    }
+    my str $out = defined($re) ? $re : "";
+    if (defined($im)) {
+        if ($y < 0) {
+            $out .= $im;
+        } elsif ($y > 0 || $im =~ /^nan[qs]?i$/i) {
+            if (defined($re)) { $out .= "+"; }
+            $out .= $im;
+        }
+    } elsif (!defined($re)) {
+        $out = "0";
+    }
+    return $out;
+}
+
+private func c_str_polar(scalar $z) str {
+    my scalar $p = c_polar($z);
+    my scalar $r = $p->[0];
+    my scalar $t = $p->[1];
+    my scalar $df = display_format_options($z);
+    my scalar $format = $df->{"format"};
+    my scalar $theta;
+    if (c_is_naninf($t)) {
+        $theta = "" . $t;
+    } elsif ($t == pi()) {
+        $theta = "pi";
+    } elsif ($r == 0 || $t == 0) {
+        $theta = defined($format) ? sprintf($format, $t) : "" . $t;
+    }
+    if (defined($theta)) { return "[" . $r . "," . $theta . "]"; }
+    $t = $t - int(math::abs($t) / pi2()) * pi2();
+    if ($df->{"polar_pretty_print"} && $t != 0) {
+        for (my int $a = 2; $a <= 9; $a++) {
+            my scalar $b = $t * $a / pi();
+            my str $bs = "" . $b;
+            if ($bs =~ /^-?\d+$/) {
+                if (math::abs($b) == 1) { $bs = $b < 0 ? "-" : ""; }
+                $theta = $bs . "pi/" . $a;
+                last;
+            }
+        }
+    }
+    my str $rs = "" . $r;
+    if (defined($format)) {
+        $rs = sprintf($format, $r);
+        if (!defined($theta)) { $theta = sprintf($format, $t); }
+    } elsif (!defined($theta)) {
+        $theta = "" . $t;
+    }
+    return "[" . $rs . "," . $theta . "]";
+}
+
+func c_stringify(scalar $z) str {
+    my scalar $df = display_format_options($z);
+    my scalar $style = $df->{"style"};
+    if (!defined($style)) { $style = $DISPLAY_FORMAT{"style"}; }
+    if ("" . $style =~ /^p/i) { return c_str_polar($z); }
+    return c_str_cartesian($z);
+}
+
+use overload
+    "+" => "c_plus",
+    "-" => "c_minus",
+    "*" => "c_multiply",
+    "/" => "c_divide",
+    "**" => "c_power",
+    "==" => "c_numeq",
+    "!=" => "c_numne",
+    "<=>" => "c_spaceship",
+    "neg" => "c_negate",
+    "~" => "c_conjugate",
+    "abs" => "c_abs_ov",
+    '""' => "c_stringify";

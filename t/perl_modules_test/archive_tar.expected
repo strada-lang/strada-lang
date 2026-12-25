@@ -1,0 +1,246 @@
+empty list: 0
+add_data returns: Archive::Tar::File
+list: a.txt | dir | dir/b.txt | dir/sub/c.bin | empty | link | dot/slash/../x.txt | exact
+entry a.txt type=0 size=6 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[a.txt]
+entry dir type=5 size=0 mode=0755 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=0 dir=1 sym=0 prefix=[] name=[dir]
+entry dir/b.txt type=0 size=12 mode=0600 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dir] name=[b.txt]
+entry dir/sub/c.bin type=0 size=768 mode=0755 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dir/sub] name=[c.bin]
+entry empty type=0 size=0 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[empty]
+entry link type=2 size=0 mode=0777 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link=a.txt file=0 dir=0 sym=1 prefix=[] name=[link]
+entry dot/slash/../x.txt type=0 size=1 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dot/slash/..] name=[x.txt]
+entry exact type=0 size=512 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[exact]
+contains a.txt: 1
+contains dir/b.txt: 1
+contains nothing: undef
+contains undef: undef
+get_content: bravo bravo
+
+get_content binary length: 768
+get_content missing: undef
+error: No such file in archive: 'missing'
+class error: No such file in archive: 'missing'
+get_files named: a.txt,empty
+props mode=420 name=a.txt size=6
+props mode=493 name=dir size=0
+props mode=384 name=b.txt size=12
+props mode=493 name=c.bin size=768
+props mode=420 name=empty size=0
+props mode=511 name=link size=0
+props mode=420 name=x.txt size=1
+props mode=420 name=exact size=512
+list name only: a.txt,dir,dir/b.txt,dir/sub/c.bin,empty,link,dot/slash/../x.txt,exact
+has_content: 10
+file get_content: alpha
+
+validate without raw: 0
+write: 1
+size: 8192
+md5: f91e8c151794ac213a9a28fee2f17251
+-rw-r--r-- user/users        6 2023-11-14 22:13 a.txt
+drwxr-xr-x user/users        0 2023-11-14 22:13 dir
+-rw------- user/users       12 2023-11-14 22:13 dir/b.txt
+-rwxr-xr-x user/users      768 2023-11-14 22:13 dir/sub/c.bin
+-rw-r--r-- user/users        0 2023-11-14 22:13 empty
+lrwxrwxrwx user/users        0 2023-11-14 22:13 link -> a.txt
+tar: Removing leading `dot/slash/../' from member names
+-rw-r--r-- user/users        1 2023-11-14 22:13 dot/slash/../x.txt
+-rw-r--r-- user/users      512 2023-11-14 22:13 exact
+write to string: 8192 f91e8c151794ac213a9a28fee2f17251
+read back: a.txt | dir | dir/b.txt | dir/sub/c.bin | empty | link | dot/slash/../x.txt | exact
+entry a.txt type=0 size=6 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[a.txt]
+entry dir type=5 size=0 mode=0755 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=0 dir=1 sym=0 prefix=[] name=[dir]
+entry dir/b.txt type=0 size=12 mode=0600 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dir] name=[b.txt]
+entry dir/sub/c.bin type=0 size=768 mode=0755 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dir/sub] name=[c.bin]
+entry empty type=0 size=0 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[empty]
+entry link type=2 size=0 mode=0777 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link=a.txt file=0 dir=0 sym=1 prefix=[] name=[link]
+entry dot/slash/../x.txt type=0 size=1 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[dot/slash/..] name=[x.txt]
+entry exact type=0 size=512 mode=0644 mtime=1700000000 uid=1000 gid=100 uname=user gname=users link= file=1 dir=0 sym=0 prefix=[] name=[exact]
+content same: yes
+validate: 1
+read count: 8
+read list: 8 Archive::Tar::File
+rewritten md5 same: yes
+long entry prefix=4 name=124 full=129
+long entry prefix=119 name=8 full=128
+long entry prefix=150 name=100 full=251
+long size: 5120
+long/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt
+directory/directory/directory/directory/directory/directory/directory/directory/directory/directory/directory/directory/leaf.txt
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+long names back: 129,128,251
+long name same: yes
+deep name same: yes
+long content: long name
+
+deep content: deep
+
+gnu list: pkg/ | pkg/README | pkg/empty | pkg/lib/ | pkg/lib/code.pl | pkg/longlink.lnk | pkg/readme.lnk | pkg/wwwwww...114
+gnu entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu entry type=0 size=8 mode=0640 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu entry type=0 size=0 mode=0644 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu entry type=0 size=900 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=120
+gnu entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=README
+gnu entry type=0 size=9 mode=0644 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[ ] link=
+gnu README: read me
+
+gnu code length: 900
+ustar list: pkg/README | pkg/lib/ | pkg/lib/code.pl | pkg/empty | pkg/readme.lnk
+ustar entry type=0 size=8 mode=0640 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+ustar entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+ustar entry type=0 size=900 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+ustar entry type=0 size=0 mode=0644 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+ustar entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=README
+ustar README: read me
+
+ustar code length: 900
+pax list: pkg/ | pkg/README | pkg/empty | pkg/lib/ | pkg/lib/code.pl | pkg/longlink.lnk | pkg/readme.lnk | pkg/wwwwww...100
+pax entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax entry type=0 size=8 mode=0640 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax entry type=0 size=0 mode=0644 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax entry type=0 size=900 mode=0755 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=100
+pax entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=README
+pax entry type=0 size=9 mode=0644 mtime=1600000000 uid=1234 gid=567 uname=build gname=staff magic=[ustar] version=[00] link=
+pax README: read me
+
+pax code length: 900
+v7 list: pkg/README | pkg/lib/ | pkg/lib/code.pl | pkg/empty | pkg/readme.lnk
+v7 entry type=0 size=8 mode=0640 mtime=1600000000 uid=1234 gid=567 uname= gname= magic=[] version=[] link=
+v7 entry type=5 size=0 mode=0755 mtime=1600000000 uid=1234 gid=567 uname= gname= magic=[] version=[] link=
+v7 entry type=0 size=900 mode=0755 mtime=1600000000 uid=1234 gid=567 uname= gname= magic=[] version=[] link=
+v7 entry type=0 size=0 mode=0644 mtime=1600000000 uid=1234 gid=567 uname= gname= magic=[] version=[] link=
+v7 entry type=2 size=0 mode=0777 mtime=1600000000 uid=1234 gid=567 uname= gname= magic=[] version=[] link=README
+v7 README: read me
+
+v7 code length: 900
+gzip read: pkg/README | pkg/lib/ | pkg/lib/code.pl
+gzip content: read me
+
+add_files returned: 4
+add_files error: No such file: 'pkg/nothing'
+disk pkg/README type=0 size=8 mode=0640 mtime=1500000000 link= prefix=[pkg] name=[README]
+disk pkg/lib type=5 size=0 mode=0755 link= prefix=[pkg] name=[lib]
+disk pkg/lib/code.pl type=0 size=900 mode=0755 mtime=1500000001 link= prefix=[pkg/lib] name=[code.pl]
+disk pkg/readme.lnk type=2 size=0 mode=0777 link=README prefix=[pkg] name=[readme.lnk]
+disk content: read me
+
+disk md5: 59fd322c62aa060e618a36d156706779
+-rw-r----- root/root         8 2017-07-14 02:40 pkg/README
+drwxr-xr-x root/root         0 2017-07-14 02:40 pkg/lib
+-rwxr-xr-x root/root       900 2017-07-14 02:40 pkg/lib/code.pl
+lrwxrwxrwx root/root         0 2017-07-14 02:40 pkg/readme.lnk -> README
+rename: 1
+rename missing: undef
+rename error: No such file in archive: 'nope'
+replace_content: 1
+replaced: new content
+size 12
+chmod: 1
+chmod bad: undef
+chown: 1
+chown colon: 1
+after chmod/chown: 0600 alice staff bob:wheel
+remove returned: 6
+after changes: dir | dir/b.txt | dir/sub/c.bin | empty | exact | moved/to/z.txt
+object methods: renamed/by/object 4 0711 [renamed/by][object]
+clone: renamed/by/clone / renamed/by/object
+changed md5: 6d129f7aafdf68b536dabaa3b002ac46
+-rw-r--r-- user/users        6 2023-11-14 22:13 moved/to/z.txt
+drwxr-xr-x user/users        0 2023-11-14 22:13 dir
+-rw------- user/users       12 2023-11-14 22:13 dir/b.txt
+-rwxr-xr-x user/users      768 2023-11-14 22:13 dir/sub/c.bin
+-rw------- alice/staff       0 2023-11-14 22:13 empty
+-rwx--x--x bob/wheel         4 2023-11-14 22:13 renamed/by/object
+write gzip: 1
+gzip magic: 1f8b
+-rw-r--r-- user/users        6 2023-11-14 22:13 a.txt
+drwxr-xr-x user/users        0 2023-11-14 22:13 dir
+-rw------- user/users       12 2023-11-14 22:13 dir/b.txt
+-rwxr-xr-x user/users      768 2023-11-14 22:13 dir/sub/c.bin
+-rw-r--r-- user/users        0 2023-11-14 22:13 empty
+lrwxrwxrwx user/users        0 2023-11-14 22:13 link -> a.txt
+tar: Removing leading `dot/slash/../' from member names
+-rw-r--r-- user/users        1 2023-11-14 22:13 dot/slash/../x.txt
+-rw-r--r-- user/users      512 2023-11-14 22:13 exact
+gzip back: a.txt | dir | dir/b.txt | dir/sub/c.bin | empty | link | dot/slash/../x.txt | exact
+prefixed md5: 19438be8c33cbc6f039c2818a39b87de
+top/level/a.txt
+top/level/dir
+top/level/dir/b.txt
+top/level/dir/sub/c.bin
+top/level/empty
+top/level/link
+tar: Removing leading `top/level/dot/slash/../' from member names
+top/level/dot/slash/../x.txt
+top/level/exact
+no prefix md5: 88f8dc6456ee6f00a2aba3a21fc558c4
+top/a.txt
+top/dir
+top/dir/b.txt
+top/dir/sub/c.bin
+top/empty
+top/link
+tar: Removing leading `top/dot/slash/../' from member names
+top/dot/slash/../x.txt
+top/exact
+zero pad md5: 93b77e48ebf64254feb4f4f151ae347e
+extract returned: 0
+extracted a.txt: file size=6 mode=0644 mtime=1700000000
+extracted dir: dir
+extracted dir/b.txt: file size=12 mode=0600 mtime=1700000000
+extracted dir/sub/c.bin: file size=768 mode=0755 mtime=1700000000
+extracted empty: file size=0 mode=0644 mtime=1700000000
+extracted link: symlink -> a.txt
+extracted dot/x.txt: missing
+extracted exact: missing
+extracted nothing: missing
+extracted content: bravo bravo
+
+extracted binary same: yes
+extract two: 2 dir,empty b.txt
+extract missing: 0 Could not find 'nothing' in archive
+extract_file: 1
+extract_file to: file size=6 mode=0644 mtime=1700000000
+extract_file missing: undef
+extract_file error: Could not find an entry for 'nothing'
+extract_file in place: 1
+in place: file size=512 mode=0644 mtime=1700000000
+file extract: 1
+by object: file size=6 mode=0644 mtime=1700000000
+without chmod: file size=768 mode=0644 mtime=1700000000
+unsafe ../escape.txt: undef / Entry '../escape.txt' is attempting to leave the current working directory. Not extracting under SECURE EXTRACT MODE
+unsafe /tmp/artar-absolute.txt: undef / Entry '/tmp/artar-absolute.txt' is an absolute path. Not extracting absolute paths under SECURE EXTRACT MODE
+unsafe ok/../../escape2.txt: undef / Entry 'ok/../../escape2.txt' is attempting to leave the current working directory. Not extracting under SECURE EXTRACT MODE
+unsafe up.lnk: undef / Symlink 'up.lnk' target attempts traversal. Not extracting under SECURE EXTRACT MODE
+unsafe abs.lnk: undef / Symlink 'abs.lnk' has absolute target. Not extracting under SECURE EXTRACT MODE
+nothing escaped: yes
+through a symlink: undef / Entry 'sneaky/file.txt' is attempting to extract to a symlinked directory (...). This is considered a security vulnerability and not allowed under SECURE EXTRACT MODE
+insecure mode: 1
+escaped file: exists
+new on a missing file: undef
+class error: No data could be read from file
+read missing: false
+read missing error: Could not open 'FILE' for reading: No such file or directory
+read undef: 0
+read undef error: No file to read from!
+short: undef
+short read error: false / Cannot read enough bytes from the tarfile
+zeros: 0
+new on zeros: undef
+new on zeros error: No data could be read from file
+corrupt header: 7 / alpha : checksum error
+truncated: 0 / Read error on tarfile (missing data) 'a.txt'
+add_data without data: undef
+add_data error: Unable to add file: 'x'
+clear: 1
+after clear: 0
+extract empty: 0 / No files found for 
+create_archive: 1
+create_archive empty: undef
+create_archive error: Cowardly refusing to create empty archive!
+list_archive: pkg/README,pkg/lib/code.pl
+scratch left: 
+--- stderr ---

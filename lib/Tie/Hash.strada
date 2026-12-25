@@ -1,0 +1,152 @@
+package Tie::Hash;
+version "1.0.0";
+
+# Tie::Hash, Tie::StdHash, Tie::ExtraHash - base classes for tied hashes,
+# as Perl's Tie::Hash.
+#
+#   use Tie::Hash;
+#
+#   package UpperHash;
+#   extends Tie::StdHash;                 # behaves like an ordinary hash ...
+#   func STORE(scalar $self, scalar $key, scalar $value) void {
+#       $self->{$key} = uc($value);       # ... except for what you override
+#   }
+#
+#   package main;
+#   my hash %h;
+#   tie(%h, "UpperHash");
+#   $h{"a"} = "x";                        # stores "X"
+#
+# Tie::Hash: the skeleton. It has TIEHASH (calls the class's own new(), or dies
+# "CLASS must define either a TIEHASH() or a new() method"; for Tie::Hash itself
+# "Tie::Hash doesn't define a TIEHASH method"), EXISTS (dies "CLASS
+# doesn't define an EXISTS method") and CLEAR (collects the keys with
+# FIRSTKEY / NEXTKEY and calls DELETE for each). A subclass supplies
+# TIEHASH, FETCH, STORE, DELETE, FIRSTKEY, NEXTKEY and EXISTS.
+#
+# Tie::StdHash: a complete tied hash whose storage is the tie object
+# itself (a blessed hash): TIEHASH, STORE, FETCH, FIRSTKEY, NEXTKEY,
+# EXISTS, DELETE, CLEAR, SCALAR. Override what you need; the data is
+# %{$self}.
+#
+# Tie::ExtraHash: the same, but the tie object is a blessed ARRAY whose
+# element 0 is the storage hash; the extra arguments of tie() are kept in
+# elements 1.. . The data is %{$self->[0]}.
+#
+# Differences from Perl's module:
+# - A subclass names its parent with `extends Tie::StdHash;` (Perl: @ISA),
+#   and calls an inherited method with SUPER::STORE($self, $key, $value).
+# - Tie::Hash has no new() of its own (Perl's is a synonym for TIEHASH).
+#   TIEHASH still calls a subclass's new() when the subclass has one and no
+#   TIEHASH, without Perl's warning about it.
+# - The errors are thrown without a file and line.
+# - Tie::StdHash and Tie::ExtraHash are not derived from Tie::Hash (they
+#   are not in Perl either).
+
+func TIEHASH(str $pkg, array @args) scalar {
+    if ($pkg ne "Tie::Hash") {
+        if ($pkg->can("new")) { return $pkg->new(@args); }
+        die($pkg . " must define either a TIEHASH() or a new() method");
+    }
+    die($pkg . " doesn't define a TIEHASH method");
+}
+
+func EXISTS(scalar $self, scalar $key) int {
+    die(ref($self) . " doesn't define an EXISTS method");
+}
+
+func CLEAR(scalar $self) void {
+    my array @keys = ();
+    my scalar $key = $self->FIRSTKEY();
+    while (defined($key)) {
+        push(@keys, $key);
+        $key = $self->NEXTKEY($key);
+    }
+    foreach my $k (@keys) {
+        $self->DELETE($k);
+    }
+}
+
+package Tie::StdHash;
+
+func TIEHASH(str $pkg, array @args) scalar {
+    my hash %storage = ();
+    return bless(\%storage, $pkg);
+}
+
+func STORE(scalar $self, scalar $key, scalar $value) void {
+    $self->{$key} = $value;
+}
+
+func FETCH(scalar $self, scalar $key) scalar {
+    return $self->{$key};
+}
+
+func FIRSTKEY(scalar $self) scalar {
+    my int $n = scalar(keys(%{$self}));      # resets the iterator
+    my array @pair = each(%{$self});
+    return $pair[0];
+}
+
+func NEXTKEY(scalar $self, scalar $prev) scalar {
+    my array @pair = each(%{$self});
+    return $pair[0];
+}
+
+func EXISTS(scalar $self, scalar $key) int {
+    return exists($self->{$key}) ? 1 : 0;
+}
+
+func DELETE(scalar $self, scalar $key) scalar {
+    return delete($self->{$key});
+}
+
+func CLEAR(scalar $self) void {
+    %{$self} = ();
+}
+
+func SCALAR(scalar $self) int {
+    return scalar(keys(%{$self}));
+}
+
+package Tie::ExtraHash;
+
+func TIEHASH(str $pkg, array @extra) scalar {
+    my array @obj = ({}, @extra);
+    return bless(\@obj, $pkg);
+}
+
+func STORE(scalar $self, scalar $key, scalar $value) void {
+    $self->[0]->{$key} = $value;
+}
+
+func FETCH(scalar $self, scalar $key) scalar {
+    return $self->[0]->{$key};
+}
+
+func FIRSTKEY(scalar $self) scalar {
+    my int $n = scalar(keys(%{$self->[0]}));
+    my array @pair = each(%{$self->[0]});
+    return $pair[0];
+}
+
+func NEXTKEY(scalar $self, scalar $prev) scalar {
+    my array @pair = each(%{$self->[0]});
+    return $pair[0];
+}
+
+func EXISTS(scalar $self, scalar $key) int {
+    return exists($self->[0]->{$key}) ? 1 : 0;
+}
+
+func DELETE(scalar $self, scalar $key) scalar {
+    return delete($self->[0]->{$key});
+}
+
+func CLEAR(scalar $self) void {
+    %{$self->[0]} = ();
+}
+
+func SCALAR(scalar $self) int {
+    return scalar(keys(%{$self->[0]}));
+}

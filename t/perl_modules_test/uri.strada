@@ -1,0 +1,143 @@
+# URI: parsing, accessors and setters, queries, canonical form, abs and rel
+# (RFC 3986 section 5.4 examples). Expected output is Perl 5.38's (URI 5.27).
+use URI;
+
+func v(scalar $s) str { return defined($s) ? "[" . $s . "]" : "undef"; }
+func err(scalar $e) str { my str $m = "" . $e; $m =~ s/ at .*//s; return $m; }
+func parts(scalar $u) str {
+    my array @p = ($u->scheme(), $u->authority(), $u->userinfo(), $u->host(), $u->port(), $u->path(), $u->query(), $u->fragment());
+    return join(" ", map { v($_); } @p);
+}
+
+func main() int {
+    my $u = URI->new("http://user:pw\@www.Example.com:8080/a/b.html?x=1&y=2#top");
+    say("p1 ", parts($u));
+    say("p2 ", parts(URI->new("https://example.org")));
+    say("p3 ", parts(URI->new("ftp://ftp.example.org/pub/file.txt")));
+    say("p4 ", parts(URI->new("HTTP://EXAMPLE.org:/")));
+    say("p5 ", parts(URI->new("http://[::1]:8081/x")));
+    say("p6 ", parts(URI->new("http://[2001:db8::7]/x?q#")));
+    say("p7 ", parts(URI->new("//host.example/path", "http")));
+    say("p8 ", parts(URI->new("/just/a/path?q=1", "https")));
+    say("p9 ", parts(URI->new("http://h?only=query")));
+    say("p10 ", parts(URI->new("http://a\@b\@c.example/")));
+    say("p11 ", parts(URI->new("http://%77ww.ex%41mple.com/%7Euser")));
+    say("p12 ", parts(URI->new("ssh://git\@host.example/repo.git")));
+    say("p13 ", parts(URI->new("http://host.example:0080/")));
+    foreach my $s ("  http://trim.example/  ", "<http://angle.example/>", "<URL:http://url.example/x>", "\"http://quoted.example/\"", "http://sp ace.example/a b?c d#e f", "http://h/a\"b<c>d{e}|f\\g^h`i", "http://h/caf\x{E9}\x{263A}?q=\x{263A}", "http://h/[x]?[y]#[z]", "http://[::1]/[x]", "", "#frag", "?q", "a%2", "http://h/%zz%41") {
+        say("n ", v(URI->new($s)->as_string()));
+    }
+    say("s1 ", v(URI->new("HTTP://x/")->scheme()), " ", v(URI->new("x/y")->scheme()), " ", v(URI->new("a+b.c-d:zz")->scheme()), " ", v(URI->new("1a:b")->scheme()));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("s2 ", v($u->scheme("https")), " ", v($u->as_string()), " ", v($u->port()));
+    say("s3 ", v($u->scheme(undef)), " ", v($u->as_string()), " ", v($u->scheme()));
+    say("s4 ", v($u->scheme("FTP")), " ", v($u->as_string()), " ", v($u->scheme()), " ", v($u->port()));
+    try { $u->scheme("x y"); } catch ($e) { say("s5 ", err($e)); }
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("o1 ", v($u->opaque()), " ", v($u->opaque("//other/z y")), " ", v($u->as_string()));
+    say("f1 ", v($u->fragment()), " ", v($u->fragment("new frag#x")), " ", v($u->as_string()), " ", v($u->fragment(undef)), " ", v($u->as_string()), " ", v($u->fragment()));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("a1 ", v($u->authority("u\@h2:99")), " ", v($u->as_string()));
+    say("a2 ", v($u->authority(undef)), " ", v($u->as_string()));
+    say("a3 ", v($u->authority("new.example")), " ", v($u->as_string()));
+    say("a4 ", v($u->authority("us er:p/w\@ho st")), " ", v($u->as_string()));
+    say("a5 ", v($u->authority("::1")), " ", v($u->as_string()), " ", v($u->host()));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("u1 ", v($u->userinfo("me:secret")), " ", v($u->as_string()), " ", v($u->userinfo()));
+    say("u2 ", v($u->userinfo("a\@b c")), " ", v($u->as_string()), " ", v($u->userinfo(undef)), " ", v($u->as_string()));
+    say("h1 ", v($u->host("Other.Example")), " ", v($u->as_string()));
+    say("h2 ", v($u->host("h3:8080")), " ", v($u->as_string()), " ", v($u->port()));
+    say("h3 ", v($u->host("::1")), " ", v($u->as_string()), " ", v($u->host()), " ", v($u->port()));
+    say("h4 ", v($u->host("[fe80::1]:81")), " ", v($u->as_string()), " ", v($u->host()), " ", v($u->port()));
+    say("h5 ", v($u->host("a\@b")), " ", v($u->as_string()), " ", v($u->host()));
+    say("h6 ", v($u->host("")), " ", v($u->as_string()));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("t1 ", v($u->port(8080)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
+    say("t2 ", v($u->port(undef)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
+    say("t3 ", v($u->port("")), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
+    say("t4 ", v($u->host_port()), " ", v(URI->new("http://x:81/")->host_port()), " ", v(URI->new("https://u\@x/")->host_port()), " ", v($u->host_port("y:5")), " ", v($u->as_string()));
+    say("t5 ", v($u->default_port()), " ", v(URI->new("https://x")->default_port()), " ", v(URI->new("ftp://x")->default_port()), " ", v(URI->new("ssh://x")->default_port()), " ", v(URI->new("ldap://x")->default_port()));
+    say("t6 ", v(URI->new("https://x")->secure()), " ", v(URI->new("http://x")->secure()));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("q1 ", v($u->path()), " ", v($u->path("/new path/x?y#z")), " ", v($u->as_string()));
+    say("q2 ", v($u->path("rel")), " ", v($u->as_string()), " ", v($u->path("")), " ", v($u->as_string()), " ", v($u->path(undef)));
+    say("q3 ", v($u->path_query()), " ", v($u->path_query("/p q?r=s t")), " ", v($u->as_string()), " ", v($u->path_query()));
+    $u = URI->new("foo");
+    say("q4 ", v($u->path("a:b")), " ", v($u->as_string()), " ", v($u->path("//x")), " ", v($u->as_string()));
+    $u = URI->new("http://h/a/b%2Fc/d%20e/;p/f;g=1;h/");
+    my @seg = $u->path_segments();
+    say("g1 ", scalar(@seg), " ", join("|", map { ref($_) eq "ARRAY" ? "{" . join(",", @{$_}) . "}" : $_; } @seg));
+    my $sp = $u->path_segments(); say("g2 ", v($sp));
+    $u->path_segments("", "x y", "a/b", "c;d", "50%", ["n", "p=1", "q;r"]);
+    say("g3 ", v($u->as_string()));
+    $u = URI->new("http://h/"); @seg = $u->path_segments(); say("g4 ", scalar(@seg), " ", join("|", @seg));
+    $u = URI->new("http://h"); @seg = $u->path_segments(); say("g5 ", scalar(@seg));
+    $u = URI->new("http://www.example.com/a?b#c");
+    say("r1 ", v($u->query()), " ", v($u->query("x=1&y=2 3")), " ", v($u->as_string()));
+    say("r2 ", v($u->query(undef)), " ", v($u->as_string()), " ", v($u->query()), " ", v($u->query("")), " ", v($u->as_string()), " ", v($u->query()));
+    $u = URI->new("http://h/p?a=1&b=two+words&c=%26%3D&d=&e&a=3;f=x%20y#frag");
+    my @f = $u->query_form();
+    say("m1 ", scalar(@f), " ", join(" ", map { v($_); } @f));
+    my $cnt = $u->query_form(); say("m2 ", v($cnt));
+    $u->query_form(q => "perl uri", page => 2, "k&k" => "v=v", list => [1, 2, 3], flag => undef, empty => "", "a b" => "c+d");
+    say("m3 ", v($u->as_string()));
+    $u->query_form([z => 1, y => 2]); say("m4 ", v($u->query()));
+    $u->query_form({ b => 2, a => 1, c => [3, 4] }); say("m5 ", v($u->query()));
+    $u->query_form([a => 1, b => 2], ";"); say("m6 ", v($u->query()));
+    $u->query_form(x => 1, y => 2, "&"); say("m7 ", v($u->query()));
+    $u->query("p=1;q=2"); $u->query_form(r => 1, s => 2); say("m8 ", v($u->query()));
+    $u->query_form([]); say("m9 ", v($u->query()), " ", v($u->as_string()));
+    @f = URI->new("http://h/?justkeyword")->query_form(); say("m10 ", scalar(@f));
+    @f = URI->new("http://h/")->query_form(); say("m11 ", scalar(@f));
+    @f = URI->new("http://h/?a=1&&b=2&=3&c==4")->query_form(); say("m12 ", scalar(@f), " ", join(" ", map { v($_); } @f));
+    $u = URI->new("http://h/?x=%E2%98%BA"); $u->query_form(k => "\x{263A} \x{E9}"); say("m13 ", v($u->query()));
+    { local $URI::DEFAULT_QUERY_FORM_DELIMITER = ";"; $u = URI->new("http://h/"); $u->query_form(a => 1, b => 2); say("m14 ", v($u->query())); }
+    $u = URI->new("http://h/?dog+bones+a%2Bb");
+    my @kw = $u->query_keywords(); say("k1 ", scalar(@kw), " ", join("|", @kw));
+    $u->query_keywords("x y", "a+b", "c&d"); say("k2 ", v($u->query()));
+    $u->query_keywords(["one", "two"]); say("k3 ", v($u->query()));
+    $u->query_keywords([]); say("k4 ", v($u->query()));
+    @kw = URI->new("http://h/?a=1")->query_keywords(); say("k5 ", scalar(@kw));
+    $u = URI->new("http://h/?a=1&b=2&a=3&c=4");
+    say("qp1 ", join(",", $u->query_param()));
+    say("qp2 ", join(",", $u->query_param("a")), " ", v(scalar($u->query_param("a"))), " ", v(scalar($u->query_param("zz"))));
+    $u->query_param("b", "two"); say("qp3 ", v($u->query()));
+    $u->query_param("a", "x", "y", "z"); say("qp4 ", v($u->query()));
+    $u->query_param("a", "only"); say("qp5 ", v($u->query()));
+    $u->query_param("new", ["n1", "n2"]); say("qp6 ", v($u->query()));
+    $u->query_param_append("c", "five", "six"); say("qp7 ", v($u->query()));
+    my @del = $u->query_param_delete("new"); say("qp8 ", join(",", @del), " ", v($u->query()));
+    my $d1 = $u->query_param_delete("c"); say("qp9 ", v($d1), " ", v($u->query()), " ", v(scalar($u->query_param_delete("nope"))));
+    my $h = URI->new("http://h/?a=1&b=2&a=3&c=")->query_form_hash();
+    say("qh ", join(" ", map { $_ . "=" . (ref($h->{$_}) eq "ARRAY" ? "{" . join(",", @{$h->{$_}}) . "}" : v($h->{$_})); } sort(keys(%{$h}))));
+    foreach my $s ("HTTP://WWW.Example.COM:80/%7euser/a%2fb?q=%c3%a9#Frag", "http://example.com", "https://Example.com:443", "https://example.com:80/", "http://example.com:/x", "http://example.com?q", "ftp://FTP.example.com:21/x", "foo://HOST:80/%7e", "//Host/x", "http://h/a%41%2d%5f%7E%21", "x-y:/%7e", "http://USER\@Host/") {
+        say("c ", v(URI->new($s)->canonical()->as_string()));
+    }
+    $u = URI->new("http://example.com/"); say("c2 ", ($u->canonical() == $u ? "same" : "copy"), " ", (URI->new("HTTP://example.com/")->canonical()->as_string()));
+    say("e1 ", (URI->new("HTTP://Example.com:80")->eq("http://example.com/") ? 1 : 0), " ", (URI->new("http://example.com/a")->eq(URI->new("http://example.com/b")) ? 1 : 0), " ", (URI->new("http://example.com/%7ea")->eq("http://example.com/~a") ? 1 : 0), " ", (URI->new("http://x/")->eq("https://x/") ? 1 : 0), " ", (URI->new("/a")->eq("/a") ? 1 : 0));
+    $u = URI->new("http://h/a?b#c"); my $cl = $u->clone(); $cl->path("/zz"); say("cl ", v($u->as_string()), " ", v($cl->as_string()));
+    my $base = "http://a/b/c/d;p?q";
+    foreach my $r ("g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./", "..", "../", "../g", "../..", "../../", "../../g",
+               "../../../g", "../../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x", "g?y/../x", "g#s/./x", "g#s/../x", "http:g") {
+        say("abs ", v($r), " ", v(URI->new($r)->abs($base)->as_string()));
+    }
+    { local $URI::ABS_REMOTE_LEADING_DOTS = 1; say("abs-dots ", v(URI->new("../../../g")->abs($base)->as_string()), " ", v(URI->new("/../g")->abs($base)->as_string())); }
+    { local $URI::ABS_ALLOW_RELATIVE_SCHEME = 1; say("abs-rs ", v(URI->new("http:g")->abs($base)->as_string()), " ", v(URI->new("ftp:g")->abs($base)->as_string())); }
+    say("abs2 ", v(URI->new("x")->abs(URI->new("http://h"))->as_string()), " ", v(URI->new("x")->abs("http://h/")->as_string()), " ", v(URI->new("?q")->abs("http://h/p?old#f")->as_string()), " ", v(URI->new("x y")->abs("HTTP://H/a b/c")->as_string()), " ", v(URI->new("../x")->abs("ftp://f/a/b/c?q")->as_string()), " ", v(URI->new("y")->abs("foo://h/a/b")->as_string()), " ", v(URI->new("y")->abs("/a/b")->as_string()));
+    try { URI->new("x")->abs(); } catch ($e) { say("abs3 ", err($e)); }
+    say("abs4 ", v(URI->new_abs("../x?y", "http://h/a/b/c")->as_string()), " ", v(URI->new_abs("x", "https://h:444/d/")->port()));
+    foreach my $p (["http://a/b/c/d", "http://a/b/c/e"], ["http://a/b/c/d", "http://a/b/x/y"], ["http://a/b/c/d", "http://a/"], ["http://a/b/c", "http://a/b/c"], ["http://a/b/c#f", "http://a/b/c"], ["http://a/b/c?q#f", "http://a/b/c"], ["http://a/b/", "http://a/b/c"], ["http://a/x", "http://b/x"], ["https://a/x", "http://a/x"], ["http://A:80/x/y", "http://a/x/z"], ["http://a/", "http://a/b/c/d"], ["http://a", "http://a/b"], ["/a/b", "http://a/"], ["http://a/b/c/d/e", "http://a/b/q"], ["http://a/a:b", "http://a/c"]) {
+        say("rel ", v($p->[0]), " ", v($p->[1]), " ", v(URI->new($p->[0])->rel($p->[1])->as_string()));
+    }
+    try { URI->new("x")->rel(); } catch ($e) { say("rel2 ", err($e)); }
+    $u = URI->new("ftp://ftp.example.com/pub/x?y"); say("ftp ", v($u->path()), " ", v($u->user()), " ", v($u->password()), " ", v(URI->new("ftp://bob:s%3Ae\@f/")->user()), " ", v(URI->new("ftp://bob:s%3Ae\@f/")->password()));
+    $u = URI->new("ssh://h/"); say("up ", v($u->user()), " ", v($u->user("al:ice")), " ", v($u->as_string()), " ", v($u->password("p\@ss")), " ", v($u->as_string()), " ", v($u->user()), " ", v($u->password()), " ", v($u->password(undef)), " ", v($u->as_string()), " ", v($u->user(undef)), " ", v($u->as_string()));
+    say("misc ", v(URI->new("http://x/")->has_recognized_scheme() ? 1 : 0), " ", v(URI->new("zzz://x/")->has_recognized_scheme() ? 1 : 0), " ", v(URI->new("x")->has_recognized_scheme() ? 1 : 0), " ", v(URI->new("http://x/")->TO_JSON()), " ", v(URI->new(URI->new("http://obj/"))->as_string()), " ", v(URI->new("rel", URI->new("https://b/"))->port()));
+    foreach my $s ("http", "https", "ftp", "gopher", "ldap", "ldaps", "nntp", "news", "snews", "nntps", "pop", "rlogin", "rsync", "rtsp", "rtspu", "sftp", "ssh", "telnet", "tn3270", "mms", "icap", "icaps") {
+        my $u = URI->new($s . "://HoSt");
+        my $dp = $u->default_port();
+        my str $c2 = defined($dp) ? URI->new($s . "://HoSt:" . $dp)->canonical()->as_string() : "-";
+        say("sch ", $s, " ", v($dp), " ", ($u->secure() ? 1 : 0), " ", ($u->has_recognized_scheme() ? 1 : 0), " ", $u->canonical()->as_string(), " ", $c2);
+    }
+    return 0;
+}

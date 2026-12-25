@@ -1,0 +1,688 @@
+package SQL::Abstract;
+version "1.0.0";
+
+# SQL::Abstract - SQL statements and their bind values from Strada data
+# structures, after Perl's SQL::Abstract (the output is that of version
+# 2.000001).
+#
+#   use SQL::Abstract;
+#
+#   my scalar $sql = SQL::Abstract::new();
+#   my ($stmt, @bind) = $sql->select("users", ["id", "name"],
+#       { status => "active", age => { ">" => 21 }, city => ["Oslo", "Bergen"] },
+#       [{ -desc => "name" }]);
+#   # SELECT id, name FROM users WHERE ( age > ? AND ( city = ? OR city = ? )
+#   #   AND status = ? ) ORDER BY name DESC          bind: 21, Oslo, Bergen, active
+#   ($stmt, @bind) = $sql->insert("users", { name => "Ann", age => 30 });
+#   ($stmt, @bind) = $sql->update("users", { age => 31 }, { name => "Ann" });
+#   ($stmt, @bind) = $sql->delete("users", { id => 7 });
+#   ($stmt, @bind) = $sql->where({ a => 1 }, ["a"]);     # " WHERE ( a = ? ) ORDER BY a"
+#
+# Methods (each returns the statement followed by the bind values):
+#   SQL::Abstract::new(OPTIONS)        also SQL::Abstract->new(OPTIONS)
+#   select(TABLE, FIELDS, WHERE, ORDER)
+#   insert(TABLE, DATA, { returning => ... })    DATA: { col => value } or [values]
+#   update(TABLE, SET, WHERE, { returning => ... })
+#   delete(TABLE, WHERE, { returning => ... })
+#   where(WHERE, ORDER)                the clauses alone, with a leading space
+#   values(DATA)                       the bind values insert would give
+# Options of new: case => "lower" (keywords in lower case), cmp => "like"
+# (the operator for col => value), logic => "and" (how the elements of an
+# array are joined; "or" by default), convert => "upper" (wrap both sides
+# of comparisons in a function), bindtype => "columns" (each bind value is
+# [column, value]), quote_char => "`" or ["[", "]"], name_sep => ".",
+# escape_char, sqltrue / sqlfalse ("1=1" / "0=1").
+#
+# The WHERE language:
+#   { a => 1, b => 2 }                 a = ? AND b = ?   (keys in sorted order)
+#   [ { a => 1 }, { b => 2 } ]         a = ? OR b = ?
+#   [ a => 1, b => 2 ]                 the same, as pairs
+#   { a => undef }                     a IS NULL
+#   { a => [1, 2] }                    a = ? OR a = ?
+#   { a => { ">" => 5, "<" => 9 } }    a < ? AND a > ?   (any operator)
+#   { a => { "!=" => undef } }         a IS NOT NULL
+#   { a => { -like => "x%" } }         also -not_like, -ilike, "not like", ...
+#   { a => { -in => [1, 2] } }         a IN ( ?, ? ); -not_in; an empty list is 0=1 / 1=1
+#   { a => { -between => [1, 9] } }    ( a BETWEEN ? AND ? ); -not_between
+#   { a => { ">" => [1, 2] } }         a > ? OR a > ?;  ["-and", 1, 2] for AND
+#   { a => ["-and", { ">" => 1 }, { "<" => 9 }] }
+#   { -or => [ a => 1, b => 2 ] }      -and / -or with an array or a hash
+#   { -not => { a => 1 } }             (NOT a = ?)
+#   { -bool => "active" }, { -not_bool => "active" }
+#   { a => { -ident => "b" } }         a = b (a column, not a value)
+#   { a => { "=" => { -lower => "X" } } }    a = LOWER(?)  (any function)
+#   { a => \"> now()" }                literal SQL after the column
+#   { a => SQL::Abstract::literal("= to_date(?)", "2020") }   literal SQL with bind values
+#   a plain string, \"sql", or a literal(...) as the whole WHERE
+# ORDER: "col", ["a", "b"], { -asc => "a" }, { -desc => ["a", "b"] }, \"sql",
+# or an array mixing these.
+# Literal SQL (\"sql" or literal(...)) is accepted for the table, for
+# fields, for insert and update values, and for returning.
+#
+# Differences from Perl's module:
+# - Expected output was checked against SQL::Abstract 2.000001 run by Perl
+#   5.38 for every form in the test. It is not a port of that code (which
+#   is an expression-tree compiler with plugins), so forms outside the list
+#   above may differ, and its extension interface (expand_expr, render_aqt,
+#   plugins, clauses, SQL::Abstract::Tree, generate, the DDL helpers) is
+#   not here.
+# - Literal SQL with bind values is written SQL::Abstract::literal(SQL,
+#   BIND...). Perl's \[SQL, BIND...] is accepted where Strada can tell it
+#   from [SQL, BIND...]: under strada-interp, and compiled when the array
+#   reference is in a variable (my $l = [...]; ... \$l). Compiled code
+#   takes a directly written \[...] for the array itself.
+# - "-and" / "-or" as the first element of an array must be quoted
+#   (["-and", 1, 2]): in a list Strada does not read -and as a string. As
+#   hash keys ({ -or => ... }, { -in => ... }) they need no quotes.
+# - A plain string given as WHERE is literal SQL in every method (2.000001
+#   turns it into a bind value in select, update and delete).
+# - With quote_char and no name_sep a dotted name is quoted whole (`t.a`),
+#   as the documentation says (2.000001 gives `t``a`).
+# - An array as an insert or update value is one bind value (2.000001
+#   takes it as [SQL, BIND...]).
+# - A hash that has a key whose value is an empty -and / -or adds no extra
+#   parentheses.
+# - Errors are thrown as "SQL::Abstract: MESSAGE" (Perl: "[SQL::Abstract::
+#   _internal_name] Fatal: MESSAGE at FILE line N"); no warnings are printed
+#   for deprecated forms.
+# - The message for an undef inside an -in list is this module's own.
+
+func literal(str $sqltext, array @bind) scalar {
+    my array @parts = ($sqltext, @bind);
+    return bless(\@parts, "SQL::Abstract::Literal");
+}
+
+func new(array @args) scalar {
+    if (scalar(@args) % 2 == 1 && defined($args[0]) && "" . $args[0] eq "SQL::Abstract") { shift(@args); }
+    if (scalar(@args) == 1 && ref($args[0]) eq "HASH") {
+        my scalar $h = $args[0];
+        @args = ();
+        foreach my $k (sort(keys(%{$h}))) { push(@args, $k, $h->{$k}); }
+    }
+    my hash %o = ();
+    my int $n = scalar(@args);
+    for (my int $j = 0; $j + 1 < $n; $j += 2) {
+        my str $k = "" . $args[$j];
+        $k =~ s/^-//;
+        $o{$k} = $args[$j + 1];
+    }
+    my hash %self = ();
+    $self{"lower"} = (defined($o{"case"}) && lc("" . $o{"case"}) eq "lower") ? 1 : 0;
+    $self{"cmp"} = defined($o{"cmp"}) ? uc("" . $o{"cmp"}) : "=";
+    $self{"logic"} = (defined($o{"logic"}) && lc("" . $o{"logic"}) eq "and") ? "and" : "or";
+    $self{"convert"} = defined($o{"convert"}) ? uc("" . $o{"convert"}) : "";
+    $self{"columns"} = (defined($o{"bindtype"}) && lc("" . $o{"bindtype"}) eq "columns") ? 1 : 0;
+    $self{"sqltrue"} = defined($o{"sqltrue"}) ? "" . $o{"sqltrue"} : "1=1";
+    $self{"sqlfalse"} = defined($o{"sqlfalse"}) ? "" . $o{"sqlfalse"} : "0=1";
+    my str $ql = "";
+    my str $qr = "";
+    if (defined($o{"quote_char"})) {
+        if (ref($o{"quote_char"}) eq "ARRAY") {
+            $ql = "" . $o{"quote_char"}->[0];
+            $qr = "" . $o{"quote_char"}->[1];
+        } else {
+            $ql = "" . $o{"quote_char"};
+            $qr = $ql;
+        }
+    }
+    $self{"ql"} = $ql;
+    $self{"qr"} = $qr;
+    $self{"sep"} = defined($o{"name_sep"}) ? "" . $o{"name_sep"} : "";
+    $self{"esc"} = defined($o{"escape_char"}) ? "" . $o{"escape_char"} : $qr;
+    return bless(\%self, "SQL::Abstract");
+}
+
+private func sa_die(str $msg) void {
+    die("SQL::Abstract: " . $msg);
+}
+
+# A keyword in the configured case.
+private func sa_kw(scalar $self, str $word) str {
+    if ($self->{"lower"}) { return lc($word); }
+    return $word;
+}
+
+private func sa_quote_part(scalar $self, str $part) str {
+    if ($part eq "*") { return $part; }
+    my str $ql = $self->{"ql"};
+    my str $qr = $self->{"qr"};
+    my str $esc = $self->{"esc"};
+    my str $out = "";
+    my int $n = length($part);
+    for (my int $j = 0; $j < $n; $j++) {
+        my str $ch = substr($part, $j, 1);
+        if ($ch eq $qr) { $out .= $esc; }
+        $out .= $ch;
+    }
+    return $ql . $out . $qr;
+}
+
+# Splits a text on a literal separator.
+private func sa_split(str $text, str $sep) array {
+    my array @parts = ();
+    my str $rest = $text;
+    my int $at = index($rest, $sep);
+    while ($at >= 0) {
+        push(@parts, substr($rest, 0, $at));
+        $rest = substr($rest, $at + length($sep), length($rest) - $at - length($sep));
+        $at = index($rest, $sep);
+    }
+    push(@parts, $rest);
+    return @parts;
+}
+
+private func sa_quote(scalar $self, scalar $label) str {
+    if (!defined($label)) { return ""; }
+    if (ref($label) eq "SCALAR") { return "" . ${$label}; }
+    my str $name = "" . $label;
+    if ($self->{"ql"} eq "") { return $name; }
+    if ($name eq "*") { return $name; }
+    if ($self->{"sep"} eq "") { return sa_quote_part($self, $name); }
+    my array @out = ();
+    foreach my $p (sa_split($name, $self->{"sep"})) { push(@out, sa_quote_part($self, $p)); }
+    return join($self->{"sep"}, @out);
+}
+
+private func sa_convert(scalar $self, str $text) str {
+    if ($self->{"convert"} eq "") { return $text; }
+    return sa_kw($self, $self->{"convert"}) . "(" . $text . ")";
+}
+
+private func sa_bindval(scalar $self, scalar $col, scalar $val) scalar {
+    if ($self->{"columns"}) { return [$col, $val]; }
+    return $val;
+}
+
+# [sql, bind...] when $v is literal SQL, else undef.
+private func sa_literal(scalar $self, scalar $v) scalar {
+    my str $kind = ref($v);
+    my scalar $parts;
+    if ($kind eq "SCALAR") {
+        return ["" . ${$v}];
+    }
+    if ($kind eq "SQL::Abstract::Literal") {
+        $parts = $v;
+    } elsif ($kind eq "REF") {
+        my scalar $inner = ${$v};
+        if (ref($inner) eq "ARRAY") { $parts = $inner; }
+        elsif (ref($inner) eq "SQL::Abstract::Literal") { $parts = $inner; }
+    }
+    if (!defined($parts)) { return $parts; }
+    my array @copy = @{$parts};
+    if ($self->{"columns"}) {
+        for (my int $j = 1; $j < scalar(@copy); $j++) {
+            if (ref($copy[$j]) ne "ARRAY" || scalar(@{$copy[$j]}) != 2) {
+                sa_die("bindtype 'columns' selected, you need to pass: [column_name => bind_value]");
+            }
+        }
+    }
+    return \@copy;
+}
+
+# A node is [sql, [bind...]]; "nothing" is undef.
+private func sa_node_lit(scalar $lit) scalar {
+    my array @b = @{$lit};
+    my str $text = "" . shift(@b);
+    return [$text, \@b];
+}
+
+private func sa_join(scalar $self, str $logic, scalar $parts) scalar {
+    my array @sqls = ();
+    my array @bind = ();
+    foreach my $p (@{$parts}) {
+        if (!defined($p)) { next; }
+        push(@sqls, $p->[0]);
+        push(@bind, @{$p->[1]});
+    }
+    my scalar $none;
+    if (scalar(@sqls) == 0) { return $none; }
+    if (scalar(@sqls) == 1) { return [$sqls[0], \@bind]; }
+    my str $glue = " " . sa_kw($self, uc($logic)) . " ";
+    return ["( " . join($glue, @sqls) . " )", \@bind];
+}
+
+private func sa_is_logic_word(scalar $v) str {
+    if (!defined($v) || ref($v) ne "") { return ""; }
+    my str $w = lc("" . $v);
+    if ($w eq "-and") { return "and"; }
+    if ($w eq "-or") { return "or"; }
+    return "";
+}
+
+# The single key of { -name => ... }, without its dash and in lower case;
+# "" for anything else.
+private func sa_dash_key(scalar $v) str {
+    if (ref($v) ne "HASH") { return ""; }
+    my array @k = keys(%{$v});
+    if (scalar(@k) != 1) { return ""; }
+    my str $key = "" . $k[0];
+    if (substr($key, 0, 1) ne "-") { return ""; }
+    return lc(substr($key, 1, length($key) - 1));
+}
+
+private func sa_dash_val(scalar $v) scalar {
+    my array @k = keys(%{$v});
+    return $v->{$k[0]};
+}
+
+private func sa_func(scalar $self, scalar $col, str $name, scalar $arg) scalar {
+    my array @args = ();
+    if (ref($arg) eq "ARRAY") { @args = @{$arg}; }
+    else { push(@args, $arg); }
+    my array @sqls = ();
+    my array @bind = ();
+    foreach my $a (@args) {
+        my scalar $n = sa_operand($self, $col, $a, 0);
+        push(@sqls, $n->[0]);
+        push(@bind, @{$n->[1]});
+    }
+    my str $fname = uc($name);
+    return [sa_kw($self, $fname) . "(" . join(", ", @sqls) . ")", \@bind];
+}
+
+# The right-hand side of an operator: a bind value, literal SQL,
+# { -ident => name }, { -value => v } or { -function => args }.
+private func sa_operand(scalar $self, scalar $col, scalar $v, int $convert) scalar {
+    my scalar $lit = sa_literal($self, $v);
+    if (defined($lit)) { return sa_node_lit($lit); }
+    my str $dk = sa_dash_key($v);
+    if ($dk eq "ident") { return [sa_quote($self, sa_dash_val($v)), []]; }
+    if ($dk eq "value") { return [$convert ? sa_convert($self, "?") : "?", [sa_bindval($self, $col, sa_dash_val($v))]]; }
+    if ($dk ne "") { return sa_func($self, $col, $dk, sa_dash_val($v)); }
+    return [$convert ? sa_convert($self, "?") : "?", [sa_bindval($self, $col, $v)]];
+}
+
+private func sa_opname(str $op) str {
+    my str $name = $op;
+    $name =~ s/^-//;
+    $name =~ s/_/ /g;
+    $name =~ s/^\s+//;
+    $name =~ s/\s+$//;
+    $name =~ s/\s+/ /g;
+    return uc($name);
+}
+
+# 1: an operator that means IS NULL with undef; 2: IS NOT NULL; 0: neither.
+private func sa_op_class(scalar $self, str $name) int {
+    if ($name eq "=" || $name eq "==" || $name eq "IS" || $name eq "LIKE" || $name eq "ILIKE" || $name eq $self->{"cmp"}) { return 1; }
+    if ($name eq "!=" || $name eq "<>" || $name eq "IS NOT" || $name eq "NOT LIKE" || $name eq "NOT ILIKE") { return 2; }
+    return 0;
+}
+
+private func sa_op(scalar $self, str $col, str $op, scalar $val) scalar {
+    my str $name = sa_opname($op);
+    my str $lhs = sa_quote($self, $col);
+    my str $clhs = sa_convert($self, $lhs);
+    my str $kop = sa_kw($self, $name);
+
+    if ($name eq "IN" || $name eq "NOT IN") {
+        if (!defined($val)) { sa_die("Argument passed to the '" . $name . "' operator can not be undefined"); }
+        my scalar $lit = sa_literal($self, $val);
+        if (defined($lit)) {
+            my scalar $n = sa_node_lit($lit);
+            return [$clhs . " " . $kop . " ( " . $n->[0] . " )", $n->[1]];
+        }
+        my array @items = ();
+        if (ref($val) eq "ARRAY") { @items = @{$val}; }
+        else { push(@items, $val); }
+        if (scalar(@items) == 0) {
+            return [$name eq "IN" ? $self->{"sqlfalse"} : $self->{"sqltrue"}, []];
+        }
+        my array @sqls = ();
+        my array @bind = ();
+        foreach my $it (@items) {
+            if (!defined($it)) {
+                sa_die("an undef in the list given to '" . $name . "' is not supported (it can never match: test IS NULL separately)");
+            }
+            my scalar $n = sa_operand($self, $col, $it, 1);
+            push(@sqls, $n->[0]);
+            push(@bind, @{$n->[1]});
+        }
+        return [$clhs . " " . $kop . " ( " . join(", ", @sqls) . " )", \@bind];
+    }
+
+    if ($name eq "BETWEEN" || $name eq "NOT BETWEEN") {
+        my scalar $lit = sa_literal($self, $val);
+        if (defined($lit)) {
+            my scalar $n = sa_node_lit($lit);
+            return ["( " . $clhs . " " . $kop . " " . $n->[0] . " )", $n->[1]];
+        }
+        if (ref($val) ne "ARRAY" || scalar(@{$val}) != 2 || !defined($val->[0]) || !defined($val->[1])) {
+            sa_die("Operator '" . $name . "' requires either an arrayref with two defined values or expressions, or a single literal scalarref/arrayref-ref");
+        }
+        my scalar $lo = sa_operand($self, $col, $val->[0], 1);
+        my scalar $hi = sa_operand($self, $col, $val->[1], 1);
+        my array @bind = (@{$lo->[1]}, @{$hi->[1]});
+        return ["( " . $clhs . " " . $kop . " " . $lo->[0] . " " . sa_kw($self, "AND") . " " . $hi->[0] . " )", \@bind];
+    }
+
+    if ($name eq "IS" || $name eq "IS NOT") {
+        if (defined($val)) { sa_die(lc($name) . " can only take undef as argument"); }
+        return [$clhs . " " . $kop . " " . sa_kw($self, "NULL"), []];
+    }
+
+    if ($name eq "IDENT") {
+        return [$lhs . " = " . sa_quote($self, $val), []];
+    }
+    if ($name eq "VALUE") {
+        return [$clhs . " = " . sa_convert($self, "?"), [sa_bindval($self, $col, $val)]];
+    }
+
+    my int $cls = sa_op_class($self, $name);
+    if (!defined($val)) {
+        if ($cls == 1) { return [$clhs . " " . sa_kw($self, "IS NULL"), []]; }
+        if ($cls == 2) { return [$clhs . " " . sa_kw($self, "IS NOT NULL"), []]; }
+        sa_die("unexpected operator '" . $name . "' with undef operand");
+    }
+    if (ref($val) eq "ARRAY") {
+        my array @items = @{$val};
+        if (scalar(@items) == 0) {
+            if ($cls == 1) { return [$self->{"sqlfalse"}, []]; }
+            if ($cls == 2) { return [$self->{"sqltrue"}, []]; }
+            sa_die("operator '" . $name . "' applied on an empty array (field '" . $col . "')");
+        }
+        my str $logic = "or";
+        my str $word = sa_is_logic_word($items[0]);
+        if ($word ne "") {
+            $logic = $word;
+            shift(@items);
+        }
+        my array @parts = ();
+        foreach my $it (@items) { push(@parts, sa_op($self, $col, $op, $it)); }
+        return sa_join($self, $logic, \@parts);
+    }
+    my scalar $rhs = sa_operand($self, $col, $val, 1);
+    return [$clhs . " " . $kop . " " . $rhs->[0], $rhs->[1]];
+}
+
+# column => value
+private func sa_col(scalar $self, str $col, scalar $v) scalar {
+    my str $lhs = sa_quote($self, $col);
+    my str $clhs = sa_convert($self, $lhs);
+    if (!defined($v)) {
+        return [$clhs . " " . sa_kw($self, "IS NULL"), []];
+    }
+    my scalar $lit = sa_literal($self, $v);
+    if (defined($lit)) {
+        my scalar $n = sa_node_lit($lit);
+        return [$lhs . " " . $n->[0], $n->[1]];
+    }
+    my str $kind = ref($v);
+    if ($kind eq "ARRAY") {
+        my array @items = @{$v};
+        if (scalar(@items) == 0) { return [$self->{"sqlfalse"}, []]; }
+        my str $logic = $self->{"logic"};
+        my str $word = sa_is_logic_word($items[0]);
+        if ($word ne "") {
+            $logic = $word;
+            shift(@items);
+            if (scalar(@items) == 0) { return [$self->{"sqlfalse"}, []]; }
+        }
+        my array @parts = ();
+        foreach my $it (@items) { push(@parts, sa_col($self, $col, $it)); }
+        return sa_join($self, $logic, \@parts);
+    }
+    if ($kind eq "HASH") {
+        my array @parts = ();
+        foreach my $op (sort(keys(%{$v}))) {
+            push(@parts, sa_op($self, $col, $op, $v->{$op}));
+        }
+        return sa_join($self, "and", \@parts);
+    }
+    return [$clhs . " " . sa_kw($self, $self->{"cmp"}) . " " . sa_convert($self, "?"), [sa_bindval($self, $col, $v)]];
+}
+
+private func sa_hash(scalar $self, scalar $h, str $logic) scalar {
+    my array @parts = ();
+    foreach my $k (sort(keys(%{$h}))) {
+        push(@parts, sa_pair($self, $k, $h->{$k}));
+    }
+    return sa_join($self, $logic, \@parts);
+}
+
+private func sa_array(scalar $self, scalar $arr, str $logic) scalar {
+    my array @parts = ();
+    my int $n = scalar(@{$arr});
+    my int $j = 0;
+    while ($j < $n) {
+        my scalar $el = $arr->[$j];
+        $j++;
+        if (!defined($el)) {
+            sa_die("Supplying an empty left hand side argument is not supported in array-pairs");
+        }
+        my scalar $lit = sa_literal($self, $el);
+        if (defined($lit)) {
+            push(@parts, sa_node_lit($lit));
+        } elsif (ref($el) eq "ARRAY") {
+            push(@parts, sa_array($self, $el, $self->{"logic"}));
+        } elsif (ref($el) eq "HASH") {
+            push(@parts, sa_hash($self, $el, "and"));
+        } else {
+            my scalar $val;
+            if ($j < $n) { $val = $arr->[$j]; }
+            $j++;
+            push(@parts, sa_pair($self, "" . $el, $val));
+        }
+    }
+    return sa_join($self, $logic, \@parts);
+}
+
+# key => value of a hash or of an array of pairs
+private func sa_pair(scalar $self, str $k, scalar $v) scalar {
+    if (substr($k, 0, 1) ne "-") { return sa_col($self, $k, $v); }
+    my str $op = lc(substr($k, 1, length($k) - 1));
+    if ($op eq "and" || $op eq "or") {
+        if (ref($v) eq "ARRAY") { return sa_array($self, $v, $op); }
+        if (ref($v) eq "HASH") { return sa_hash($self, $v, $op); }
+        sa_die("-" . $op . " takes an array or a hash");
+    }
+    if ($op eq "nest") { return sa_expand($self, $v); }
+    if ($op eq "not") {
+        my scalar $n = sa_expand($self, $v);
+        if (!defined($n)) { return $n; }
+        return ["(" . sa_kw($self, "NOT") . " " . $n->[0] . ")", $n->[1]];
+    }
+    if ($op eq "bool" || $op eq "not_bool") {
+        my scalar $n;
+        if (defined($v) && ref($v) eq "") { $n = [sa_quote($self, $v), []]; }
+        else { $n = sa_expand($self, $v); }
+        if (!defined($n)) { return $n; }
+        if ($op eq "bool") { return $n; }
+        return ["(" . sa_kw($self, "NOT") . " " . $n->[0] . ")", $n->[1]];
+    }
+    return sa_func($self, undef, $op, $v);
+}
+
+private func sa_expand(scalar $self, scalar $where) scalar {
+    my scalar $none;
+    if (!defined($where)) { return $none; }
+    my scalar $lit = sa_literal($self, $where);
+    if (defined($lit)) { return sa_node_lit($lit); }
+    my str $kind = ref($where);
+    if ($kind eq "HASH") { return sa_hash($self, $where, "and"); }
+    if ($kind eq "ARRAY") { return sa_array($self, $where, $self->{"logic"}); }
+    if ("" . $where eq "") { return $none; }
+    return ["" . $where, []];
+}
+
+# The parts of an ORDER BY: a list of nodes.
+private func sa_order_parts(scalar $self, scalar $arg, scalar $out, str $suffix) void {
+    if (!defined($arg)) { return; }
+    my scalar $lit = sa_literal($self, $arg);
+    if (defined($lit)) {
+        my scalar $n = sa_node_lit($lit);
+        push(@{$out}, [$n->[0] . $suffix, $n->[1]]);
+        return;
+    }
+    my str $kind = ref($arg);
+    if ($kind eq "ARRAY") {
+        foreach my $el (@{$arg}) { sa_order_parts($self, $el, $out, $suffix); }
+        return;
+    }
+    if ($kind eq "HASH") {
+        my str $dk = sa_dash_key($arg);
+        if ($dk ne "asc" && $dk ne "desc") {
+            sa_die("ordering direction hash passed to order by must have exactly one key (-asc or -desc)");
+        }
+        sa_order_parts($self, sa_dash_val($arg), $out, " " . sa_kw($self, uc($dk)));
+        return;
+    }
+    if ("" . $arg eq "") { return; }
+    push(@{$out}, [sa_quote($self, $arg) . $suffix, []]);
+}
+
+private func sa_order(scalar $self, scalar $order) scalar {
+    my array @parts = ();
+    sa_order_parts($self, $order, \@parts, "");
+    my scalar $none;
+    if (scalar(@parts) == 0) { return $none; }
+    my array @sqls = ();
+    my array @bind = ();
+    foreach my $p (@parts) {
+        push(@sqls, $p->[0]);
+        push(@bind, @{$p->[1]});
+    }
+    return [" " . sa_kw($self, "ORDER BY") . " " . join(", ", @sqls), \@bind];
+}
+
+private func sa_returning(scalar $self, scalar $opts) str {
+    if (ref($opts) ne "HASH" || !defined($opts->{"returning"})) { return ""; }
+    my scalar $r = $opts->{"returning"};
+    my array @cols = ();
+    if (ref($r) eq "ARRAY") {
+        foreach my $c (@{$r}) { push(@cols, sa_quote($self, $c)); }
+    } else {
+        push(@cols, sa_quote($self, $r));
+    }
+    return " " . sa_kw($self, "RETURNING") . " " . join(", ", @cols);
+}
+
+private func sa_table(scalar $self, scalar $table) str {
+    if (ref($table) eq "ARRAY") {
+        my array @t = ();
+        foreach my $name (@{$table}) { push(@t, sa_quote($self, $name)); }
+        return join(", ", @t);
+    }
+    return sa_quote($self, $table);
+}
+
+# The WHERE of a whole statement: " WHERE expr".
+private func sa_stmt_where(scalar $self, scalar $where, scalar $bind) str {
+    my scalar $n = sa_expand($self, $where);
+    if (!defined($n)) { return ""; }
+    push(@{$bind}, @{$n->[1]});
+    return " " . sa_kw($self, "WHERE") . " " . $n->[0];
+}
+
+# An insert or update value: [sql, [bind...]].
+private func sa_set_value(scalar $self, scalar $col, scalar $v, int $expr) scalar {
+    my scalar $lit = sa_literal($self, $v);
+    if (defined($lit)) { return sa_node_lit($lit); }
+    if ($expr && sa_dash_key($v) ne "") { return sa_operand($self, $col, $v, 0); }
+    return ["?", [sa_bindval($self, $col, $v)]];
+}
+
+func where(scalar $self, scalar $where = undef, scalar $order = undef) {
+    my str $out = "";
+    my array @bind = ();
+    my scalar $n = sa_expand($self, $where);
+    if (defined($n)) {
+        $out = " " . sa_kw($self, "WHERE") . " ( " . $n->[0] . " )";
+        push(@bind, @{$n->[1]});
+    }
+    my scalar $o = sa_order($self, $order);
+    if (defined($o)) {
+        $out .= $o->[0];
+        push(@bind, @{$o->[1]});
+    }
+    return ($out, @bind);
+}
+
+func select(scalar $self, scalar $table, scalar $fields = undef, scalar $where = undef, scalar $order = undef) {
+    my str $f = "*";
+    if (defined($fields)) {
+        if (ref($fields) eq "ARRAY") {
+            my array @fl = ();
+            foreach my $c (@{$fields}) { push(@fl, sa_quote($self, $c)); }
+            $f = join(", ", @fl);
+        } elsif (ref($fields) eq "SCALAR") {
+            $f = "" . ${$fields};
+        } else {
+            $f = "" . $fields;
+        }
+    }
+    my array @bind = ();
+    my str $out = sa_kw($self, "SELECT") . " " . $f . " " . sa_kw($self, "FROM") . " " . sa_table($self, $table);
+    $out .= sa_stmt_where($self, $where, \@bind);
+    my scalar $o = sa_order($self, $order);
+    if (defined($o)) {
+        $out .= $o->[0];
+        push(@bind, @{$o->[1]});
+    }
+    return ($out, @bind);
+}
+
+func insert(scalar $self, scalar $table, scalar $data = undef, scalar $opts = undef) {
+    my array @bind = ();
+    my str $out = sa_kw($self, "INSERT INTO") . " " . sa_table($self, $table);
+    if (ref($data) eq "HASH") {
+        my array @cols = ();
+        my array @vals = ();
+        foreach my $k (sort(keys(%{$data}))) {
+            push(@cols, sa_quote($self, $k));
+            my scalar $n = sa_set_value($self, $k, $data->{$k}, 0);
+            push(@vals, $n->[0]);
+            push(@bind, @{$n->[1]});
+        }
+        if (scalar(@cols) > 0) { $out .= " (" . join(", ", @cols) . ")"; }
+        $out .= " " . sa_kw($self, "VALUES") . " (" . join(", ", @vals) . ")";
+    } elsif (ref($data) eq "ARRAY") {
+        my array @vals = ();
+        foreach my $v (@{$data}) {
+            my scalar $n = sa_set_value($self, undef, $v, 0);
+            push(@vals, $n->[0]);
+            push(@bind, @{$n->[1]});
+        }
+        $out .= " " . sa_kw($self, "VALUES") . " (" . join(", ", @vals) . ")";
+    } elsif (defined($data)) {
+        sa_die("insert takes a hash or an array of values");
+    }
+    $out .= sa_returning($self, $opts);
+    return ($out, @bind);
+}
+
+func update(scalar $self, scalar $table, scalar $set = undef, scalar $where = undef, scalar $opts = undef) {
+    my array @bind = ();
+    my str $out = sa_kw($self, "UPDATE") . " " . sa_table($self, $table);
+    if (defined($set)) {
+        if (ref($set) ne "HASH") { sa_die("update takes a hash of column => value"); }
+        my array @sets = ();
+        foreach my $k (sort(keys(%{$set}))) {
+            my scalar $n = sa_set_value($self, $k, $set->{$k}, 1);
+            push(@sets, sa_quote($self, $k) . " = " . $n->[0]);
+            push(@bind, @{$n->[1]});
+        }
+        if (scalar(@sets) > 0) { $out .= " " . sa_kw($self, "SET") . " " . join(", ", @sets); }
+    }
+    $out .= sa_stmt_where($self, $where, \@bind);
+    $out .= sa_returning($self, $opts);
+    return ($out, @bind);
+}
+
+func delete(scalar $self, scalar $table, scalar $where = undef, scalar $opts = undef) {
+    my array @bind = ();
+    my str $out = sa_kw($self, "DELETE FROM") . " " . sa_table($self, $table);
+    $out .= sa_stmt_where($self, $where, \@bind);
+    $out .= sa_returning($self, $opts);
+    return ($out, @bind);
+}
+
+func values(scalar $self, scalar $data) {
+    my array @bind = ();
+    if (ref($data) ne "HASH") { sa_die("values takes a hash of column => value"); }
+    foreach my $k (sort(keys(%{$data}))) {
+        my scalar $n = sa_set_value($self, $k, $data->{$k}, 0);
+        push(@bind, @{$n->[1]});
+    }
+    return @bind;
+}

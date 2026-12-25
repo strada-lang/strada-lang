@@ -1,0 +1,177 @@
+--- t1 table
+|Planet  Radius Density|
+|        km     g/cm^3 |
+|Mercury  2360  3.7    |
+|Venus    6110  5.1    |
+|Earth    6378  5.52   |
+|Jupiter 71030  1.3    |
+--- t1 title
+|Planet  Radius Density|
+|        km     g/cm^3 |
+--- t1 body
+|Mercury  2360  3.7    |
+|Venus    6110  5.1    |
+|Earth    6378  5.52   |
+|Jupiter 71030  1.3    |
+--- t1 rule -
+|----------------------|
+--- t1 rule -+
+|----------------------|
+--- t1 rule
+|                      |
+t1 n_cols 3 title_height 2 body_height 4 table_height 6 height 6 width 22
+--- t1 stringify
+|Planet  Radius Density|
+|        km     g/cm^3 |
+|Mercury  2360  3.7    |
+|Venus    6110  5.1    |
+|Earth    6378  5.52   |
+|Jupiter 71030  1.3    |
+--- t1 table(1)
+|        km     g/cm^3 |
+--- t1 table(2,2)
+|Mercury  2360  3.7    |
+|Venus    6110  5.1    |
+--- t1 body(-1)
+|Jupiter 71030  1.3    |
+--- t1 body(1,10)
+|Venus    6110  5.1    |
+|Earth    6378  5.52   |
+|Jupiter 71030  1.3    |
+--- t1 body(9)
+--- t1 title(1)
+|        km     g/cm^3 |
+t1 body lines 4
+t1 table lines 6
+t1 title lines 2
+t1 colrange 0: 0,7
+t1 colrange 1: 8,6
+t1 colrange 2: 15,7
+t1 colrange 3: 22,0
+t1 colrange -1: 15,7
+--- t2 table
+|| Name  | Count   ||
+|| apple |     3   ||
+|| kiwi  | 12345   ||
+|| fig   |     1.5 ||
+--- t2 rule
+|+-------+---------+|
+--- t2 rule =
+||=======|=========||
+--- t2 body_rule
+|+-------+---------+|
+t2 width 19
+t2 colrange 0: 2,5
+t2 colrange 1: 10,7
+t2 colrange 2: 19,0
+--- t3 table
+|a#b ##c  |
+|1|2 | 3  |
+|x|yy| zzz|
+--- t3 rule
+|-+--++---|
+--- t3 body_rule
+|-+--+----|
+--- t4 table
+|Left Right Center Num    Auto|
+|a       b    c      1.5  x   |
+|aaaa bbbb  cccc    22.25 7   |
+|aa     bb   cc    333    8.25|
+|                  n/a    word|
+--- t5 table
+|Item     Price A long title S          |
+|                          x            |
+|pen       1.20        a     q          |
+|notebook 12.5       bbb     r          |
+t5 width 39
+--- t6 table
+|comma  point |
+|  1,5    1.5 |
+| 22,25  22.25|
+|333    333   |
+|  x      x   |
+--- t7 table
+|eq     |
+|   a=1 |
+|long=22|
+|none   |
+|    =x |
+--- t8 table
+|k     v|
+|one   1|
+|two    |
+|three  |
+|      4|
+|five  5|
+|      6|
+|      7|
+t8 body_height 7
+t9 n_cols 0 height 0 width 0
+--- t9 empty
+--- t9 empty rule
+--- t9 table
+|a bb ccc|
+|1 22 333|
+t9 n_cols 3 title_height 0 height 2 width 8
+--- t10 table
+|x  y  z |
+| 1  2  3|
+|10 20 30|
+|a  b    |
+t10 cleared body_height 0 width 5
+--- t10 cleared
+|x y z|
+--- t10 again
+|x y z|
+|p q r|
+--- t11 title only
+|alpha beta|
+--- t11 rule
+|==========|
+t11 width 10
+--- t12 select(2,0)
+|Density Planet |
+|g/cm^3         |
+|3.7     Mercury|
+|5.1     Venus  |
+|5.52    Earth  |
+|1.3     Jupiter|
+--- t13 select with separator
+|Planet  : Radius|
+|        : km    |
+|Mercury :  2360 |
+|Venus   :  6110 |
+|Earth   :  6378 |
+|Jupiter : 71030 |
+--- t15 empty group dropped
+|a c|
+|1 3|
+|4 6|
+--- t16 group kept
+|a<c>|
+|1<3>|
+|4<6>|
+--- t2 callback rule
+|++<0><0+++<1><1><++|
+--- t17 table
+|n      |
+|  -1.5 |
+|  10   |
+|-200.25|
+|   ESC[31m5.5ESC[0m |
+--- t18 chained
+|a  b |
+|c  d |
+--- t19 percent
+|a % b %s c|
+|1 % 2 %s 3|
+--- t19 rule
+|--+---++--|
+w1 off
+--- t20 invalid align quietly
+|x|
+|v|
+w2 on
+w3 fatal
+w4 off
+--- stderr ---

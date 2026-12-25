@@ -1,0 +1,282 @@
+== find, sorted by preprocess
+  T/top [dir T/top] [.]
+  T/top/link_dir [dir T/top] [link_dir]
+  T/top/link_file [dir T/top] [link_file]
+  T/top/m.pl [dir T/top] [m.pl]
+  T/top/z.txt [dir T/top] [z.txt]
+  T/top/.hid [dir T/top] [.hid]
+  T/top/.hid/in [dir T/top/.hid] [in]
+  T/top/a [dir T/top] [a]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  T/top/b [dir T/top] [b]
+  T/top/b/.dot [dir T/top/b] [.dot]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/empty [dir T/top] [empty]
+cwd restored: 1
+== find with a code reference (sorted afterwards)
+  T/top [dir T/top] [.]
+  T/top/.hid [dir T/top] [.hid]
+  T/top/.hid/in [dir T/top/.hid] [in]
+  T/top/a [dir T/top] [a]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/b [dir T/top] [b]
+  T/top/b/.dot [dir T/top/b] [.dot]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/empty [dir T/top] [empty]
+  T/top/link_dir [dir T/top] [link_dir]
+  T/top/link_file [dir T/top] [link_file]
+  T/top/m.pl [dir T/top] [m.pl]
+  T/top/z.txt [dir T/top] [z.txt]
+== working directory during the callback
+  T/top/a cwd T/top/a -f 0 -d 1 -l 0
+  T/top/a/1.txt cwd T/top/a -f 1 -d 0 -l 0
+  T/top/a/2.pl cwd T/top/a -f 1 -d 0 -l 0
+  T/top/a/deep cwd T/top/a -f 0 -d 1 -l 0
+  T/top/a/deep/x.txt cwd T/top/a/deep -f 1 -d 0 -l 0
+  T/top/a/deep/er cwd T/top/a/deep -f 0 -d 1 -l 0
+  T/top/a/deep/er/leaf cwd T/top/a/deep/er -f 1 -d 0 -l 0
+== no_chdir
+  T/top/a [dir T/top/a] [T/top/a] cwd T
+  T/top/a/1.txt [dir T/top/a] [T/top/a/1.txt] cwd T
+  T/top/a/2.pl [dir T/top/a] [T/top/a/2.pl] cwd T
+  T/top/a/deep [dir T/top/a] [T/top/a/deep] cwd T
+  T/top/a/deep/x.txt [dir T/top/a/deep] [T/top/a/deep/x.txt] cwd T
+  T/top/a/deep/er [dir T/top/a/deep] [T/top/a/deep/er] cwd T
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [T/top/a/deep/er/leaf] cwd T
+== relative tops
+  top/b [dir top/b] [.]
+  top/b/.dot [dir top/b] [.dot]
+  top/b/3.txt [dir top/b] [3.txt]
+  top/b/dangling [dir top/b] [dangling]
+  top/a/deep [dir top/a/deep] [.]
+  top/a/deep/x.txt [dir top/a/deep] [x.txt]
+  top/a/deep/er [dir top/a/deep] [er]
+  top/a/deep/er/leaf [dir top/a/deep/er] [leaf]
+== top is .
+  . [dir .] [.]
+  ./link_dir [dir .] [link_dir]
+  ./link_file [dir .] [link_file]
+  ./m.pl [dir .] [m.pl]
+  ./z.txt [dir .] [z.txt]
+  ./.hid [dir .] [.hid]
+  ./.hid/in [dir ./.hid] [in]
+  ./a [dir .] [a]
+  ./a/1.txt [dir ./a] [1.txt]
+  ./a/2.pl [dir ./a] [2.pl]
+  ./a/deep [dir ./a] [deep]
+  ./a/deep/x.txt [dir ./a/deep] [x.txt]
+  ./a/deep/er [dir ./a/deep] [er]
+  ./a/deep/er/leaf [dir ./a/deep/er] [leaf]
+  ./b [dir .] [b]
+  ./b/.dot [dir ./b] [.dot]
+  ./b/3.txt [dir ./b] [3.txt]
+  ./b/dangling [dir ./b] [dangling]
+  ./empty [dir .] [empty]
+== finddepth, top is .
+  ./link_dir [dir .] [link_dir]
+  ./link_file [dir .] [link_file]
+  ./m.pl [dir .] [m.pl]
+  ./z.txt [dir .] [z.txt]
+  ./.hid/in [dir ./.hid] [in]
+  ./.hid [dir .] [.hid]
+  ./a/1.txt [dir ./a] [1.txt]
+  ./a/2.pl [dir ./a] [2.pl]
+  ./a/deep/x.txt [dir ./a/deep] [x.txt]
+  ./a/deep/er/leaf [dir ./a/deep/er] [leaf]
+  ./a/deep/er [dir ./a/deep] [er]
+  ./a/deep [dir ./a] [deep]
+  ./a [dir .] [a]
+  ./b/.dot [dir ./b] [.dot]
+  ./b/3.txt [dir ./b] [3.txt]
+  ./b/dangling [dir ./b] [dangling]
+  ./b [dir .] [b]
+  ./empty [dir .] [empty]
+  . [dir .] [.]
+== trailing slash
+  top/a [dir top/a] [.]
+  top/a/1.txt [dir top/a] [1.txt]
+  top/a/2.pl [dir top/a] [2.pl]
+  top/a/deep [dir top/a] [deep]
+  top/a/deep/x.txt [dir top/a/deep] [x.txt]
+  top/a/deep/er [dir top/a/deep] [er]
+  top/a/deep/er/leaf [dir top/a/deep/er] [leaf]
+== file tops
+  T/top/z.txt [dir T/top/] [z.txt]
+  top/m.pl [dir top/] [m.pl]
+== bare file top
+  ./z.txt [dir ./] [z.txt]
+== file tops, no_chdir
+  ./z.txt [dir ./] [./z.txt]
+  T/top/a/1.txt [dir T/top/a/] [T/top/a/1.txt]
+== finddepth
+  T/top/link_dir [dir T/top] [link_dir]
+  T/top/link_file [dir T/top] [link_file]
+  T/top/m.pl [dir T/top] [m.pl]
+  T/top/z.txt [dir T/top] [z.txt]
+  T/top/.hid/in [dir T/top/.hid] [in]
+  T/top/.hid [dir T/top] [.hid]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a [dir T/top] [a]
+  T/top/b/.dot [dir T/top/b] [.dot]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/b [dir T/top] [b]
+  T/top/empty [dir T/top] [empty]
+  T/top [dir T/top] [.]
+== bydepth with no_chdir
+  T/top/a/1.txt [dir T/top/a] [T/top/a/1.txt]
+  T/top/a/2.pl [dir T/top/a] [T/top/a/2.pl]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [T/top/a/deep/x.txt]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [T/top/a/deep/er/leaf]
+  T/top/a/deep/er [dir T/top/a/deep] [T/top/a/deep/er]
+  T/top/a/deep [dir T/top/a] [T/top/a/deep]
+  T/top/a [dir T/top/a] [T/top/a]
+== prune deep and .hid
+  T/top [dir T/top] [.]
+  T/top/link_dir [dir T/top] [link_dir]
+  T/top/link_file [dir T/top] [link_file]
+  T/top/m.pl [dir T/top] [m.pl]
+  T/top/z.txt [dir T/top] [z.txt]
+  T/top/.hid [dir T/top] [.hid]
+  T/top/a [dir T/top] [a]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/b [dir T/top] [b]
+  T/top/b/.dot [dir T/top/b] [.dot]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/empty [dir T/top] [empty]
+== prune has no effect in finddepth
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a [dir T/top/a] [.]
+== preprocess filters and reverses
+  T/top [dir T/top] [.]
+  T/top/z.txt [dir T/top] [z.txt]
+  T/top/link_file [dir T/top] [link_file]
+  T/top/link_dir [dir T/top] [link_dir]
+  T/top/empty [dir T/top] [empty]
+  T/top/b [dir T/top] [b]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/a [dir T/top] [a]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+== preprocess arguments
+  preprocess in T/top/b: . .. .dot 3.txt dangling
+  preprocess in T/top/empty: . ..
+== postprocess
+  T/top/a [dir T/top/a] [.]
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep [dir T/top/a] [deep]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  done T/top/a/deep/er [name T/top/a/deep/er] [.]
+  done T/top/a/deep [name T/top/a/deep] [.]
+  done T/top/a [name T/top/a] [.]
+== postprocess with finddepth
+  T/top/a/1.txt [dir T/top/a] [1.txt]
+  T/top/a/2.pl [dir T/top/a] [2.pl]
+  T/top/a/deep/x.txt [dir T/top/a/deep] [x.txt]
+  T/top/a/deep/er/leaf [dir T/top/a/deep/er] [leaf]
+  done T/top/a/deep/er
+  T/top/a/deep/er [dir T/top/a/deep] [er]
+  done T/top/a/deep
+  T/top/a/deep [dir T/top/a] [deep]
+  done T/top/a
+  T/top/a [dir T/top/a] [.]
+txt files: T/top/a/1.txt T/top/a/deep/x.txt T/top/b/3.txt T/top/z.txt
+files 9 dirs 7 links 3
+bytes 9
+after: $_ mine name undef dir undef
+== nested find
+  T/top/b [dir T/top/b] [.]
+  T/top/b/.dot [dir T/top/b] [.dot]
+  T/top/b/3.txt [dir T/top/b] [3.txt]
+  T/top/b/dangling [dir T/top/b] [dangling]
+  T/top/empty [dir T/top/empty] [.]
+== follow, follow_skip 2
+  T/top [dir T/top] [.] full T/top
+  T/top/.hid [dir T/top] [.hid] full T/top/.hid
+  T/top/.hid/in [dir T/top/.hid] [in] full T/top/.hid/in
+  T/top/a [dir T/top] [a] full T/top/a
+  T/top/a/1.txt [dir T/top/a] [1.txt] full T/top/a/1.txt
+  T/top/a/2.pl [dir T/top/a] [2.pl] full T/top/a/2.pl
+  T/top/a/deep [dir T/top/a] [deep] full T/top/a/deep
+  T/top/b [dir T/top] [b] full T/top/b
+  T/top/b/.dot [dir T/top/b] [.dot] full T/top/b/.dot
+  T/top/b/3.txt [dir T/top/b] [3.txt] full T/top/b/3.txt
+  T/top/b/dangling [dir T/top/b] [dangling] full T/top/b/dangling
+  T/top/empty [dir T/top] [empty] full T/top/empty
+  T/top/link_dir [dir T/top] [link_dir] full T/top/a/deep
+  T/top/link_dir/er [dir T/top/link_dir] [er] full T/top/a/deep/er
+  T/top/link_dir/er/leaf [dir T/top/link_dir/er] [leaf] full T/top/a/deep/er/leaf
+  T/top/link_dir/x.txt [dir T/top/link_dir] [x.txt] full T/top/a/deep/x.txt
+  T/top/link_file [dir T/top] [link_file] full T/top/z.txt
+  T/top/m.pl [dir T/top] [m.pl] full T/top/m.pl
+  T/top/z.txt [dir T/top] [z.txt] full T/top/z.txt
+== follow_fast from links, no_chdir
+  T/top/link_dir full T/top/a/deep
+  T/top/link_dir/er full T/top/a/deep/er
+  T/top/link_dir/er/leaf full T/top/a/deep/er/leaf
+  T/top/link_dir/x.txt full T/top/a/deep/x.txt
+  T/top/z.txt full undef
+== follow_fast finddepth
+  T/top/b [.] full T/top/b
+  T/top/b/.dot [.dot] full T/top/b/.dot
+  T/top/b/3.txt [3.txt] full T/top/b/3.txt
+  T/top/b/dangling [dangling] full T/top/b/dangling
+error: [T/top/a/deep encountered a second time]
+cwd after a failed find: T/top/a
+== dangling_symlinks callback
+  T/top/b full T/top/b
+  T/top/b/.dot full T/top/b/.dot
+  T/top/b/3.txt full T/top/b/3.txt
+  T/top/b/dangling full undef
+  dangling: dangling in T/top/b/
+error: [T/top/empty/loop is encountered a second time]
+error: [no &wanted subroutine given]
+error: [no &wanted subroutine given]
+error: [no &wanted subroutine given]
+error: [invalid top directory]
+no error
+== missing top is skipped
+  top/empty [dir top/empty] [.]
+== unreadable directory
+  top/empty [dir top/empty] [top/empty]
+cwd at the end: 1
+cleaned: 1
+--- stderr ---
+Can't stat top/missing: No such file or directory
+top/b/dangling is a dangling symbolic link
+Invalid option(s): bogus
+Can't stat top/none: No such file or directory
+Can't opendir(top/empty): Permission denied
+Can't cd to top/empty: Permission denied

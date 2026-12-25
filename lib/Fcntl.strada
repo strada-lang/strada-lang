@@ -1,0 +1,162 @@
+package Fcntl;
+version "1.0.0";
+
+# Fcntl - the constants of <fcntl.h> and <sys/stat.h> as functions,
+# compatible with Perl's Fcntl.
+#
+#   use Fcntl qw(O_WRONLY O_CREAT O_EXCL LOCK_EX LOCK_NB SEEK_END S_ISDIR S_IMODE);
+#
+#   core::flock(core::fileno($fh), LOCK_EX() | LOCK_NB());
+#   core::seek($fh, 0, SEEK_END());
+#   my $st = core::stat($path);
+#   if (S_ISDIR($st->{"mode"})) { printf("%04o\n", S_IMODE($st->{"mode"})); }
+#   core::fcntl($fd, F_SETFD(), FD_CLOEXEC());
+#
+# THE VALUES ARE THOSE OF LINUX ON x86-64 (they are the same on Linux
+# arm64 and most other Linux architectures; they are NOT those of macOS
+# or the BSDs, where O_CREAT, O_NONBLOCK, O_APPEND and others differ).
+# Each one was compared with Perl 5.38's Fcntl on Linux x86-64.
+#
+# Every constant Perl's Fcntl defines on Linux is here:
+#   O_*      open(2) flags (O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_TRUNC
+#            O_APPEND O_NONBLOCK O_NDELAY O_SYNC O_NOFOLLOW O_DIRECTORY ...)
+#   F_*      fcntl(2) commands and lock types, FD_CLOEXEC
+#   LOCK_*   flock(2) operations (Perl's :flock)
+#   SEEK_*   seek whence values (Perl's :seek)
+#   S_IF*    file types, S_I[RWX]{USR,GRP,OTH}, S_IRWX[UGO], S_ISUID,
+#            S_ISGID, S_ISVTX, S_IREAD, S_IWRITE, S_IEXEC (Perl's :mode)
+#   F*       FAPPEND FASYNC FNDELAY FNONBLOCK (Perl's :Fcompat), DN_*
+# and the functions
+#   S_ISREG(MODE) S_ISDIR S_ISLNK S_ISFIFO S_ISSOCK S_ISBLK S_ISCHR
+#            1 or "" (Perl's true and false)
+#   S_IMODE(MODE)   the permission bits (MODE & 07777)
+#   S_IFMT(MODE)    the file type bits (MODE & 0170000);
+#   S_IFMT()        the mask 0170000
+#
+# Differences from Perl's Fcntl:
+# - A constant is a function: write O_CREAT() with parentheses (Perl
+#   allows the bare word).
+# - Nothing is exported by default and there are no export tags
+#   (:flock, :seek, :mode, :DEFAULT, :Fcompat): name the functions in the
+#   use line, `use Fcntl qw(LOCK_EX LOCK_UN);`, or call them qualified,
+#   Fcntl::LOCK_EX().
+# - The constants Perl's Fcntl knows by name but Linux does not define
+#   (O_EXLOCK, O_SHLOCK, F_ALLOCSP, S_IFWHT, ...: Perl dies "Your vendor
+#   has not defined Fcntl macro ..." when they are called) do not exist
+#   here: calling one is a compile error. S_ISENFMT, S_ISTXT and S_ISWHT
+#   are left out for the same reason.
+
+func DN_ACCESS() int { return 1; }
+func DN_ATTRIB() int { return 32; }
+func DN_CREATE() int { return 4; }
+func DN_DELETE() int { return 8; }
+func DN_MODIFY() int { return 2; }
+func DN_MULTISHOT() int { return 2147483648; }
+func DN_RENAME() int { return 16; }
+func FAPPEND() int { return 1024; }
+func FASYNC() int { return 8192; }
+func FD_CLOEXEC() int { return 1; }
+func FNDELAY() int { return 2048; }
+func FNONBLOCK() int { return 2048; }
+func F_DUPFD() int { return 0; }
+func F_EXLCK() int { return 4; }
+func F_GETFD() int { return 1; }
+func F_GETFL() int { return 3; }
+func F_GETLEASE() int { return 1025; }
+func F_GETLK() int { return 5; }
+func F_GETLK64() int { return 5; }
+func F_GETOWN() int { return 9; }
+func F_GETPIPE_SZ() int { return 1032; }
+func F_GETSIG() int { return 11; }
+func F_NOTIFY() int { return 1026; }
+func F_RDLCK() int { return 0; }
+func F_SETFD() int { return 2; }
+func F_SETFL() int { return 4; }
+func F_SETLEASE() int { return 1024; }
+func F_SETLK() int { return 6; }
+func F_SETLK64() int { return 6; }
+func F_SETLKW() int { return 7; }
+func F_SETLKW64() int { return 7; }
+func F_SETOWN() int { return 8; }
+func F_SETPIPE_SZ() int { return 1031; }
+func F_SETSIG() int { return 10; }
+func F_SHLCK() int { return 8; }
+func F_UNLCK() int { return 2; }
+func F_WRLCK() int { return 1; }
+func LOCK_EX() int { return 2; }
+func LOCK_MAND() int { return 32; }
+func LOCK_NB() int { return 4; }
+func LOCK_READ() int { return 64; }
+func LOCK_RW() int { return 192; }
+func LOCK_SH() int { return 1; }
+func LOCK_UN() int { return 8; }
+func LOCK_WRITE() int { return 128; }
+func O_ACCMODE() int { return 3; }
+func O_APPEND() int { return 1024; }
+func O_ASYNC() int { return 8192; }
+func O_BINARY() int { return 0; }
+func O_CREAT() int { return 64; }
+func O_DIRECT() int { return 16384; }
+func O_DIRECTORY() int { return 65536; }
+func O_DSYNC() int { return 4096; }
+func O_EXCL() int { return 128; }
+func O_LARGEFILE() int { return 0; }
+func O_NDELAY() int { return 2048; }
+func O_NOATIME() int { return 262144; }
+func O_NOCTTY() int { return 256; }
+func O_NOFOLLOW() int { return 131072; }
+func O_NONBLOCK() int { return 2048; }
+func O_RDONLY() int { return 0; }
+func O_RDWR() int { return 2; }
+func O_RSYNC() int { return 1052672; }
+func O_SYNC() int { return 1052672; }
+func O_TEXT() int { return 0; }
+func O_TRUNC() int { return 512; }
+func O_WRONLY() int { return 1; }
+func SEEK_CUR() int { return 1; }
+func SEEK_END() int { return 2; }
+func SEEK_SET() int { return 0; }
+func S_IEXEC() int { return 0100; }
+func S_IFBLK() int { return 060000; }
+func S_IFCHR() int { return 020000; }
+func S_IFDIR() int { return 040000; }
+func S_IFIFO() int { return 010000; }
+func S_IFLNK() int { return 0120000; }
+func S_IFREG() int { return 0100000; }
+func S_IFSOCK() int { return 0140000; }
+func S_IREAD() int { return 0400; }
+func S_IRGRP() int { return 040; }
+func S_IROTH() int { return 04; }
+func S_IRUSR() int { return 0400; }
+func S_IRWXG() int { return 070; }
+func S_IRWXO() int { return 07; }
+func S_IRWXU() int { return 0700; }
+func S_ISGID() int { return 02000; }
+func S_ISUID() int { return 04000; }
+func S_ISVTX() int { return 01000; }
+func S_IWGRP() int { return 020; }
+func S_IWOTH() int { return 02; }
+func S_IWRITE() int { return 0200; }
+func S_IWUSR() int { return 0200; }
+func S_IXGRP() int { return 010; }
+func S_IXOTH() int { return 01; }
+func S_IXUSR() int { return 0100; }
+
+func S_IFMT(scalar ...@mode) int {
+    if (scalar(@mode) > 0) {
+        return int($mode[0]) & 0170000;
+    }
+    return 0170000;
+}
+
+func _S_IFMT() int { return 0170000; }
+
+func S_IMODE(int $mode) int { return $mode & 07777; }
+
+func S_ISREG(int $mode) scalar { return (($mode & 0170000) == 0100000) ? 1 : ""; }
+func S_ISDIR(int $mode) scalar { return (($mode & 0170000) == 040000) ? 1 : ""; }
+func S_ISLNK(int $mode) scalar { return (($mode & 0170000) == 0120000) ? 1 : ""; }
+func S_ISFIFO(int $mode) scalar { return (($mode & 0170000) == 010000) ? 1 : ""; }
+func S_ISSOCK(int $mode) scalar { return (($mode & 0170000) == 0140000) ? 1 : ""; }
+func S_ISBLK(int $mode) scalar { return (($mode & 0170000) == 060000) ? 1 : ""; }
+func S_ISCHR(int $mode) scalar { return (($mode & 0170000) == 020000) ? 1 : ""; }

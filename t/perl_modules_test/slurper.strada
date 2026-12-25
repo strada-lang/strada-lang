@@ -1,0 +1,138 @@
+use File::Slurper qw(read_text read_binary read_lines write_text write_binary read_dir);
+
+our str $d = "";
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    $t =~ s/\\/\\\\/g;
+    $t =~ s/\n/\\n/g;
+    $t =~ s/\r/\\r/g;
+    return "{" . $t . "}";
+}
+
+func hex(str $bytes) str {
+    my str $out = "";
+    my int $n = core::byte_length($bytes);
+    foreach my int $i (0 .. $n - 1) { $out .= sprintf("%02x", core::get_byte($bytes, $i)); }
+    return $out;
+}
+
+func lines(array @l) str {
+    return scalar(@l) . ":" . join("", map { vis($_) } @l);
+}
+
+func err(scalar $f) void {
+    try { $f->(); say("no error"); }
+    catch ($e) {
+        my str $m = "" . $e;
+        $m =~ s/ at \S+ line \d+\.?\n?$//;
+        $m = str::replace($m, $d, "DIR");
+        say("error: [" . $m . "]");
+    }
+}
+
+func main() int {
+    $d = core::mkdtemp("/tmp/slurper-XXXXXX");
+    my str $f = $d . "/f";
+
+    # text, ASCII
+    write_text($f, "one\ntwo\nthree\n");
+    say("write_text/read_text: " . vis(read_text($f)) . " size " . core::file_size($f));
+    say("read_binary: " . vis(read_binary($f)));
+    say("read_lines: " . lines(read_lines($f)));
+    say("read_lines skip_chomp: " . lines(read_lines($f, "utf-8", 0, 1)));
+    write_text($f, "no final newline\nlast");
+    say("no final newline: " . lines(read_lines($f)) . " keep " . lines(read_lines($f, undef, 0, 1)));
+    write_text($f, "");
+    say("empty: " . vis(read_text($f)) . " " . vis(read_binary($f)) . " lines " . lines(read_lines($f)) . " size " . core::file_size($f));
+    write_text($f, "\n\nx\n\n");
+    say("blank lines: " . lines(read_lines($f)));
+    write_text($f, "first");
+    write_text($f, "2");
+    say("overwrite: " . vis(read_text($f)));
+
+    # UTF-8
+    my str $u = "caf\x{E9} \x{263A} \x{1F600}\n";
+    write_text($f, $u);
+    say("utf-8 bytes: " . hex(read_binary($f)));
+    my str $back = read_text($f);
+    say("utf-8 back: length " . length($back) . " same " . ($back eq $u ? 1 : 0) . " ord " . ord(substr($back, 3, 1)) . " " . ord(substr($back, 5, 1)) . " " . ord(substr($back, 7, 1)));
+    say("binary length: " . core::byte_length(read_binary($f)) . " text length: " . length(read_text($f)));
+    my array @ul = read_lines($f);
+    say("utf-8 lines: " . scalar(@ul) . " length " . length($ul[0]));
+
+    # other encodings
+    write_text($f, "caf\x{E9}\n", "latin-1");
+    say("latin-1 bytes: " . hex(read_binary($f)));
+    $back = read_text($f, "latin-1");
+    say("latin-1 back: length " . length($back) . " ord " . ord(substr($back, 3, 1)));
+    write_text($f, "caf\x{E9}\n", "iso-8859-1");
+    say("iso-8859-1 bytes: " . hex(read_binary($f)));
+    write_text($f, "a\x{20AC}b", "cp1252");
+    say("cp1252 bytes: " . hex(read_binary($f)) . " back ord " . ord(substr(read_text($f, "cp1252"), 1, 1)));
+    write_text($f, "hi\x{263A}", "UTF-16LE");
+    say("utf-16le bytes: " . hex(read_binary($f)) . " back " . length(read_text($f, "UTF-16LE")));
+    write_text($f, "hi\x{263A}", "UTF-16BE");
+    say("utf-16be bytes: " . hex(read_binary($f)));
+    write_text($f, "plain", "ascii");
+    say("ascii: " . vis(read_text($f, "ascii")));
+    write_text($f, "caf\x{E9}", "");
+    say("empty encoding name is utf-8: " . hex(read_binary($f)));
+
+    # CRLF
+    write_text($f, "a\nb\n", "utf-8", 1);
+    say("crlf write: " . hex(read_binary($f)));
+    say("crlf read off: " . vis(read_text($f)) . " on: " . vis(read_text($f, "utf-8", 1)));
+    say("crlf lines off: " . lines(read_lines($f)) . " on: " . lines(read_lines($f, "utf-8", 1)) . " on, keep: " . lines(read_lines($f, "utf-8", 1, 1)));
+    write_binary($f, "x\ry\r\nz\r");
+    say("lone cr: " . vis(read_text($f, "utf-8", 1)));
+
+    # binary
+    my str $bin = "";
+    foreach my int $i (0 .. 255) { $bin .= core::byte($i); }
+    write_binary($f, $bin);
+    my str $rb = read_binary($f);
+    say("binary: size " . core::file_size($f) . " same " . ($rb eq $bin ? 1 : 0) . " length " . core::byte_length($rb) . " byte 0 " . core::get_byte($rb, 0) . " byte 200 " . core::get_byte($rb, 200) . " byte 255 " . core::get_byte($rb, 255));
+    write_binary($f, "ab" . core::byte(0) . "cd");
+    say("nul: " . hex(read_binary($f)));
+    my str $big = "0123456789abcdef" x 70000;
+    write_binary($f, $big);
+    say("big: " . core::file_size($f) . " same " . (read_binary($f) eq $big ? 1 : 0) . " lines " . scalar(my @bl = read_lines($f)));
+    write_binary($f, core::byte(0xC3) . core::byte(0xA9));
+    say("binary e-acute as text: length " . length(read_text($f)) . " ord " . ord(read_text($f)));
+
+    # read_dir
+    core::mkdir($d . "/sub", 0755);
+    core::spew($d . "/sub/b", "");
+    core::spew($d . "/sub/a", "");
+    core::spew($d . "/sub/.hidden", "");
+    core::mkdir($d . "/sub/dir", 0755);
+    say("read_dir: " . join(",", sort(read_dir($d . "/sub"))));
+    core::mkdir($d . "/none", 0755);
+    say("read_dir empty: " . scalar(my @none = read_dir($d . "/none")));
+
+    # errors
+    err(func () { read_text($d . "/missing"); });
+    err(func () { read_binary($d . "/missing"); });
+    err(func () { read_lines($d . "/missing"); });
+    err(func () { write_text($d . "/nodir/x", "data"); });
+    err(func () { write_binary($d . "/nodir/x", "data"); });
+    err(func () { write_text("/dev/full", "data"); });
+    err(func () { read_dir($d . "/missing"); });
+    err(func () { read_dir($f); });
+    err(func () { read_text($d . "/sub"); });
+    write_binary($f, "bad " . core::byte(0xFF) . " byte");
+    err(func () { read_text($f); });
+    say("bad utf-8 as latin-1: " . length(read_text($f, "latin-1")));
+    err(func () { write_text($f, "\x{263A}", "latin-1"); });
+    err(func () { read_text($f, "no-such-encoding"); });
+
+    foreach my str $n ("sub/a", "sub/b", "sub/.hidden", "f") { core::unlink($d . "/" . $n); }
+    core::rmdir($d . "/sub/dir");
+    core::rmdir($d . "/sub");
+    core::rmdir($d . "/none");
+    core::rmdir($d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}

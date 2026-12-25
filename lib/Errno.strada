@@ -1,0 +1,292 @@
+package Errno;
+version "1.0.0";
+
+# Errno - the system's error numbers as functions, compatible with Perl's
+# Errno.
+#
+#   use Errno qw(ENOENT EACCES EEXIST);
+#
+#   my $fh = core::open($path, "r");
+#   if (!defined($fh)) {
+#       if (Errno::errno() == ENOENT()) { say("no such file"); }
+#       elsif (Errno::is("EACCES"))     { say("not allowed"); }
+#       else { say(Errno::errstr()); }
+#   }
+#
+# THE VALUES ARE THOSE OF LINUX ON x86-64 (the same on arm64 and the other
+# Linux architectures that use the generic table; NOT those of macOS or
+# the BSDs, nor of Linux on alpha, mips, parisc or sparc). All 134 names
+# of Perl 5.38's Errno on Linux x86-64 are here, each compared with Perl.
+#
+# Functions besides the constants (Perl has no such functions: they stand
+# for $! and %!, which Strada does not have):
+#   Errno::errno()        the current error number, as core::errno()
+#                         (Perl: $! + 0)
+#   Errno::errstr()       its message, as core::strerror(core::errno())
+#                         (Perl: "$!")
+#   Errno::strerror(N)    the message of error number N
+#   Errno::is(NAME)       1 when the current error is NAME, else 0; throws
+#                         on an unknown name (Perl: $!{NAME}, which dies
+#                         only under strict hash access)
+#   Errno::known(NAME)    1 when NAME is an error name of this system
+#                         (Perl: exists $!{NAME})
+#   Errno::value(NAME)    the number of NAME, undef when unknown
+#   Errno::name(N)        the name of number N, undef when there is none.
+#                         Two pairs share a number; the name given is
+#                         EAGAIN (not EWOULDBLOCK), EDEADLK (not
+#                         EDEADLOCK) and EOPNOTSUPP (not ENOTSUP)
+#   Errno::names()        every name, sorted by number then name
+#                         (Perl: keys %!, in no order)
+#
+# Differences from Perl's Errno:
+# - A constant is a function: write ENOENT() with parentheses.
+# - Nothing is exported by default and there is no :POSIX tag: name the
+#   functions in the use line or call them qualified, Errno::ENOENT().
+# - No %! and no $!: use the functions above. The error number is the C
+#   library's errno, which a later successful call may change: read it
+#   right after the call that failed.
+# - Errno::TIEHASH and the other tie methods do not exist.
+
+func EPERM() int { return 1; }
+func ENOENT() int { return 2; }
+func ESRCH() int { return 3; }
+func EINTR() int { return 4; }
+func EIO() int { return 5; }
+func ENXIO() int { return 6; }
+func E2BIG() int { return 7; }
+func ENOEXEC() int { return 8; }
+func EBADF() int { return 9; }
+func ECHILD() int { return 10; }
+func EAGAIN() int { return 11; }
+func EWOULDBLOCK() int { return 11; }
+func ENOMEM() int { return 12; }
+func EACCES() int { return 13; }
+func EFAULT() int { return 14; }
+func ENOTBLK() int { return 15; }
+func EBUSY() int { return 16; }
+func EEXIST() int { return 17; }
+func EXDEV() int { return 18; }
+func ENODEV() int { return 19; }
+func ENOTDIR() int { return 20; }
+func EISDIR() int { return 21; }
+func EINVAL() int { return 22; }
+func ENFILE() int { return 23; }
+func EMFILE() int { return 24; }
+func ENOTTY() int { return 25; }
+func ETXTBSY() int { return 26; }
+func EFBIG() int { return 27; }
+func ENOSPC() int { return 28; }
+func ESPIPE() int { return 29; }
+func EROFS() int { return 30; }
+func EMLINK() int { return 31; }
+func EPIPE() int { return 32; }
+func EDOM() int { return 33; }
+func ERANGE() int { return 34; }
+func EDEADLK() int { return 35; }
+func EDEADLOCK() int { return 35; }
+func ENAMETOOLONG() int { return 36; }
+func ENOLCK() int { return 37; }
+func ENOSYS() int { return 38; }
+func ENOTEMPTY() int { return 39; }
+func ELOOP() int { return 40; }
+func ENOMSG() int { return 42; }
+func EIDRM() int { return 43; }
+func ECHRNG() int { return 44; }
+func EL2NSYNC() int { return 45; }
+func EL3HLT() int { return 46; }
+func EL3RST() int { return 47; }
+func ELNRNG() int { return 48; }
+func EUNATCH() int { return 49; }
+func ENOCSI() int { return 50; }
+func EL2HLT() int { return 51; }
+func EBADE() int { return 52; }
+func EBADR() int { return 53; }
+func EXFULL() int { return 54; }
+func ENOANO() int { return 55; }
+func EBADRQC() int { return 56; }
+func EBADSLT() int { return 57; }
+func EBFONT() int { return 59; }
+func ENOSTR() int { return 60; }
+func ENODATA() int { return 61; }
+func ETIME() int { return 62; }
+func ENOSR() int { return 63; }
+func ENONET() int { return 64; }
+func ENOPKG() int { return 65; }
+func EREMOTE() int { return 66; }
+func ENOLINK() int { return 67; }
+func EADV() int { return 68; }
+func ESRMNT() int { return 69; }
+func ECOMM() int { return 70; }
+func EPROTO() int { return 71; }
+func EMULTIHOP() int { return 72; }
+func EDOTDOT() int { return 73; }
+func EBADMSG() int { return 74; }
+func EOVERFLOW() int { return 75; }
+func ENOTUNIQ() int { return 76; }
+func EBADFD() int { return 77; }
+func EREMCHG() int { return 78; }
+func ELIBACC() int { return 79; }
+func ELIBBAD() int { return 80; }
+func ELIBSCN() int { return 81; }
+func ELIBMAX() int { return 82; }
+func ELIBEXEC() int { return 83; }
+func EILSEQ() int { return 84; }
+func ERESTART() int { return 85; }
+func ESTRPIPE() int { return 86; }
+func EUSERS() int { return 87; }
+func ENOTSOCK() int { return 88; }
+func EDESTADDRREQ() int { return 89; }
+func EMSGSIZE() int { return 90; }
+func EPROTOTYPE() int { return 91; }
+func ENOPROTOOPT() int { return 92; }
+func EPROTONOSUPPORT() int { return 93; }
+func ESOCKTNOSUPPORT() int { return 94; }
+func ENOTSUP() int { return 95; }
+func EOPNOTSUPP() int { return 95; }
+func EPFNOSUPPORT() int { return 96; }
+func EAFNOSUPPORT() int { return 97; }
+func EADDRINUSE() int { return 98; }
+func EADDRNOTAVAIL() int { return 99; }
+func ENETDOWN() int { return 100; }
+func ENETUNREACH() int { return 101; }
+func ENETRESET() int { return 102; }
+func ECONNABORTED() int { return 103; }
+func ECONNRESET() int { return 104; }
+func ENOBUFS() int { return 105; }
+func EISCONN() int { return 106; }
+func ENOTCONN() int { return 107; }
+func ESHUTDOWN() int { return 108; }
+func ETOOMANYREFS() int { return 109; }
+func ETIMEDOUT() int { return 110; }
+func ECONNREFUSED() int { return 111; }
+func EHOSTDOWN() int { return 112; }
+func EHOSTUNREACH() int { return 113; }
+func EALREADY() int { return 114; }
+func EINPROGRESS() int { return 115; }
+func ESTALE() int { return 116; }
+func EUCLEAN() int { return 117; }
+func ENOTNAM() int { return 118; }
+func ENAVAIL() int { return 119; }
+func EISNAM() int { return 120; }
+func EREMOTEIO() int { return 121; }
+func EDQUOT() int { return 122; }
+func ENOMEDIUM() int { return 123; }
+func EMEDIUMTYPE() int { return 124; }
+func ECANCELED() int { return 125; }
+func ENOKEY() int { return 126; }
+func EKEYEXPIRED() int { return 127; }
+func EKEYREVOKED() int { return 128; }
+func EKEYREJECTED() int { return 129; }
+func EOWNERDEAD() int { return 130; }
+func ENOTRECOVERABLE() int { return 131; }
+func ERFKILL() int { return 132; }
+func EHWPOISON() int { return 133; }
+
+our hash %num = (
+    "EPERM" => 1, "ENOENT" => 2, "ESRCH" => 3, "EINTR" => 4,
+    "EIO" => 5, "ENXIO" => 6, "E2BIG" => 7, "ENOEXEC" => 8,
+    "EBADF" => 9, "ECHILD" => 10, "EAGAIN" => 11, "EWOULDBLOCK" => 11,
+    "ENOMEM" => 12, "EACCES" => 13, "EFAULT" => 14, "ENOTBLK" => 15,
+    "EBUSY" => 16, "EEXIST" => 17, "EXDEV" => 18, "ENODEV" => 19,
+    "ENOTDIR" => 20, "EISDIR" => 21, "EINVAL" => 22, "ENFILE" => 23,
+    "EMFILE" => 24, "ENOTTY" => 25, "ETXTBSY" => 26, "EFBIG" => 27,
+    "ENOSPC" => 28, "ESPIPE" => 29, "EROFS" => 30, "EMLINK" => 31,
+    "EPIPE" => 32, "EDOM" => 33, "ERANGE" => 34, "EDEADLK" => 35,
+    "EDEADLOCK" => 35, "ENAMETOOLONG" => 36, "ENOLCK" => 37, "ENOSYS" => 38,
+    "ENOTEMPTY" => 39, "ELOOP" => 40, "ENOMSG" => 42, "EIDRM" => 43,
+    "ECHRNG" => 44, "EL2NSYNC" => 45, "EL3HLT" => 46, "EL3RST" => 47,
+    "ELNRNG" => 48, "EUNATCH" => 49, "ENOCSI" => 50, "EL2HLT" => 51,
+    "EBADE" => 52, "EBADR" => 53, "EXFULL" => 54, "ENOANO" => 55,
+    "EBADRQC" => 56, "EBADSLT" => 57, "EBFONT" => 59, "ENOSTR" => 60,
+    "ENODATA" => 61, "ETIME" => 62, "ENOSR" => 63, "ENONET" => 64,
+    "ENOPKG" => 65, "EREMOTE" => 66, "ENOLINK" => 67, "EADV" => 68,
+    "ESRMNT" => 69, "ECOMM" => 70, "EPROTO" => 71, "EMULTIHOP" => 72,
+    "EDOTDOT" => 73, "EBADMSG" => 74, "EOVERFLOW" => 75, "ENOTUNIQ" => 76,
+    "EBADFD" => 77, "EREMCHG" => 78, "ELIBACC" => 79, "ELIBBAD" => 80,
+    "ELIBSCN" => 81, "ELIBMAX" => 82, "ELIBEXEC" => 83, "EILSEQ" => 84,
+    "ERESTART" => 85, "ESTRPIPE" => 86, "EUSERS" => 87, "ENOTSOCK" => 88,
+    "EDESTADDRREQ" => 89, "EMSGSIZE" => 90, "EPROTOTYPE" => 91, "ENOPROTOOPT" => 92,
+    "EPROTONOSUPPORT" => 93, "ESOCKTNOSUPPORT" => 94, "ENOTSUP" => 95, "EOPNOTSUPP" => 95,
+    "EPFNOSUPPORT" => 96, "EAFNOSUPPORT" => 97, "EADDRINUSE" => 98, "EADDRNOTAVAIL" => 99,
+    "ENETDOWN" => 100, "ENETUNREACH" => 101, "ENETRESET" => 102, "ECONNABORTED" => 103,
+    "ECONNRESET" => 104, "ENOBUFS" => 105, "EISCONN" => 106, "ENOTCONN" => 107,
+    "ESHUTDOWN" => 108, "ETOOMANYREFS" => 109, "ETIMEDOUT" => 110, "ECONNREFUSED" => 111,
+    "EHOSTDOWN" => 112, "EHOSTUNREACH" => 113, "EALREADY" => 114, "EINPROGRESS" => 115,
+    "ESTALE" => 116, "EUCLEAN" => 117, "ENOTNAM" => 118, "ENAVAIL" => 119,
+    "EISNAM" => 120, "EREMOTEIO" => 121, "EDQUOT" => 122, "ENOMEDIUM" => 123,
+    "EMEDIUMTYPE" => 124, "ECANCELED" => 125, "ENOKEY" => 126, "EKEYEXPIRED" => 127,
+    "EKEYREVOKED" => 128, "EKEYREJECTED" => 129, "EOWNERDEAD" => 130, "ENOTRECOVERABLE" => 131,
+    "ERFKILL" => 132, "EHWPOISON" => 133,
+);
+
+our array @order = (
+    "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO",
+    "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN", "EWOULDBLOCK",
+    "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST",
+    "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE",
+    "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG", "ENOSPC", "ESPIPE",
+    "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK",
+    "EDEADLOCK", "ENAMETOOLONG", "ENOLCK", "ENOSYS", "ENOTEMPTY", "ELOOP",
+    "ENOMSG", "EIDRM", "ECHRNG", "EL2NSYNC", "EL3HLT", "EL3RST",
+    "ELNRNG", "EUNATCH", "ENOCSI", "EL2HLT", "EBADE", "EBADR",
+    "EXFULL", "ENOANO", "EBADRQC", "EBADSLT", "EBFONT", "ENOSTR",
+    "ENODATA", "ETIME", "ENOSR", "ENONET", "ENOPKG", "EREMOTE",
+    "ENOLINK", "EADV", "ESRMNT", "ECOMM", "EPROTO", "EMULTIHOP",
+    "EDOTDOT", "EBADMSG", "EOVERFLOW", "ENOTUNIQ", "EBADFD", "EREMCHG",
+    "ELIBACC", "ELIBBAD", "ELIBSCN", "ELIBMAX", "ELIBEXEC", "EILSEQ",
+    "ERESTART", "ESTRPIPE", "EUSERS", "ENOTSOCK", "EDESTADDRREQ", "EMSGSIZE",
+    "EPROTOTYPE", "ENOPROTOOPT", "EPROTONOSUPPORT", "ESOCKTNOSUPPORT", "ENOTSUP", "EOPNOTSUPP",
+    "EPFNOSUPPORT", "EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL", "ENETDOWN", "ENETUNREACH",
+    "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOBUFS", "EISCONN", "ENOTCONN",
+    "ESHUTDOWN", "ETOOMANYREFS", "ETIMEDOUT", "ECONNREFUSED", "EHOSTDOWN", "EHOSTUNREACH",
+    "EALREADY", "EINPROGRESS", "ESTALE", "EUCLEAN", "ENOTNAM", "ENAVAIL",
+    "EISNAM", "EREMOTEIO", "EDQUOT", "ENOMEDIUM", "EMEDIUMTYPE", "ECANCELED",
+    "ENOKEY", "EKEYEXPIRED", "EKEYREVOKED", "EKEYREJECTED", "EOWNERDEAD", "ENOTRECOVERABLE",
+    "ERFKILL", "EHWPOISON",
+);
+
+func errno() int {
+    return core::errno();
+}
+
+func errstr() str {
+    return core::strerror(core::errno());
+}
+
+func strerror(int $n) str {
+    return core::strerror($n);
+}
+
+func known(str $name) int {
+    return exists($num{$name}) ? 1 : 0;
+}
+
+func value(str $name) scalar {
+    if (exists($num{$name})) {
+        return $num{$name};
+    }
+    return undef;
+}
+
+func is(str $name) int {
+    if (!exists($num{$name})) {
+        die("Errno::is: unknown error name '" . $name . "'\n");
+    }
+    return core::errno() == $num{$name} ? 1 : 0;
+}
+
+func name(int $n) scalar {
+    if ($n == 11) { return "EAGAIN"; }
+    if ($n == 35) { return "EDEADLK"; }
+    if ($n == 95) { return "EOPNOTSUPP"; }
+    foreach my str $k (@order) {
+        if ($num{$k} == $n) {
+            return $k;
+        }
+    }
+    return undef;
+}
+
+func names() array {
+    return @order;
+}

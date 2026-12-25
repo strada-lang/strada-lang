@@ -1,0 +1,109 @@
+use File::Compare qw(compare compare_text);
+
+our str $d = "";
+
+func put(str $name, str $data) str {
+    core::spew($d . "/" . $name, $data);
+    return $d . "/" . $name;
+}
+
+func err(scalar $f) void {
+    try { $f->(); say("no error"); } catch ($e) { my str $m = "" . $e; $m =~ s/ at .*//s; say("error: [" . $m . "]"); }
+}
+
+func main() int {
+    $d = core::mkdtemp("/tmp/fcmp-XXXXXX");
+    my str $a = put("a", "line one\nline two\nline three\n");
+    my str $b = put("b", "line one\nline two\nline three\n");
+    my str $c = put("c", "line one\nline 2\nline three\n");
+    my str $short = put("short", "line one\nline two\n");
+    my str $nonl = put("nonl", "line one\nline two\nline three");
+    my str $upper = put("upper", "LINE ONE\nLine Two\nline THREE\n");
+    my str $crlf = put("crlf", "line one\r\nline two\r\nline three\r\n");
+    my str $e1 = put("e1", "");
+    my str $e2 = put("e2", "");
+    my str $bin = "";
+    foreach my int $i (0 .. 255) { $bin .= core::byte($i); }
+    my str $b1 = put("b1", $bin x 40);
+    my str $b2 = put("b2", $bin x 40);
+    my str $b3 = put("b3", ($bin x 39) . substr_bytes($bin, 0, 255) . core::byte(254));
+    my str $big1 = put("big1", "0123456789abcdef" x 20000);
+    my str $big2 = put("big2", "0123456789abcdef" x 20000);
+    my str $big3 = put("big3", ("0123456789abcdef" x 19999) . "0123456789abcdeX");
+    my str $nul1 = put("nul1", "ab" . core::byte(0) . "cd");
+    my str $nul2 = put("nul2", "ab" . core::byte(0) . "ce");
+
+    say("same: " . compare($a, $b));
+    say("itself: " . compare($a, $a));
+    say("different: " . compare($a, $c));
+    say("shorter: " . compare($a, $short) . " " . compare($short, $a));
+    say("no final newline: " . compare($a, $nonl) . " " . compare($nonl, $a));
+    say("empty: " . compare($e1, $e2) . " " . compare($e1, $a) . " " . compare($a, $e1));
+    say("binary: " . compare($b1, $b2) . " " . compare($b1, $b3) . " " . compare($b3, $b1));
+    say("nul: " . compare($nul1, $nul1) . " " . compare($nul1, $nul2));
+    say("big: " . compare($big1, $big2) . " " . compare($big1, $big3));
+    say("buffer sizes: " . compare($big1, $big2, 1) . " " . compare($big1, $big3, 7) . " " . compare($a, $b, 4096) . " " . compare($a, $c, 3) . " " . compare($big1, $big3, 100000000) . " " . compare($a, $b, 0));
+    say("missing: " . compare($a, $d . "/nope") . " " . compare($d . "/nope", $a) . " " . compare($d . "/nope", $d . "/nope2") . " errno " . core::errno());
+
+    say("text same: " . compare_text($a, $b) . " " . compare($a, $b, -1));
+    say("text different: " . compare_text($a, $c) . " " . compare($a, $c, -5));
+    say("text shorter: " . compare_text($a, $short) . " " . compare_text($short, $a));
+    say("text no final newline: " . compare_text($a, $nonl) . " " . compare_text($nonl, $a));
+    say("text empty: " . compare_text($e1, $e2) . " " . compare_text($e1, $a) . " " . compare_text($a, $e1));
+    say("text crlf: " . compare_text($a, $crlf));
+    say("text case: " . compare_text($a, $upper) . " folded " . compare_text($a, $upper, func ($x, $y) { return lc($x) ne lc($y); }));
+    say("text crlf folded: " . compare_text($a, $crlf, func ($x, $y) { my $p = $x; my $q = $y; $p =~ s/\r?\n$//; $q =~ s/\r?\n$//; return $p ne $q; }));
+    my array @seen = ();
+    my int $r = compare_text($a, $c, func ($x, $y) { push(@seen, "<" . $x . "|" . $y . ">"); return 0; });
+    my str $s = join("", @seen);
+    $s =~ s/\n/\\n/g;
+    say("callback lines: " . $r . " " . scalar(@seen) . " " . $s);
+    @seen = ();
+    $r = compare_text($a, $c, func ($x, $y) { push(@seen, 1); return $x ne $y; });
+    say("callback stops: " . $r . " after " . scalar(@seen));
+    @seen = ();
+    $r = compare($nonl, $short, func ($x, $y) { push(@seen, 1); return 0; });
+    say("callback, second is shorter: " . $r . " after " . scalar(@seen));
+    $r = compare($short, $nonl, func ($x, $y) { return 0; });
+    say("callback, second is longer: " . $r);
+    say("text missing: " . compare_text($a, $d . "/nope") . " " . compare_text($d . "/nope", $a));
+
+    # filehandles
+    my $fa = core::open($a, "r");
+    my $fb = core::open($b, "r");
+    say("handles: " . compare($fa, $fb));
+    say("handles at end: " . compare($fa, $fb) . " eof " . (core::eof($fa) ? 1 : 0));
+    core::seek($fa, 0, 0);
+    say("handle and name: " . compare($fa, $b) . " then " . compare($a, $fb));
+    core::seek($fa, 9, 0);
+    core::seek($fb, 0, 0);
+    say("handle from offset: " . compare($fa, $fb));
+    core::seek($fa, 9, 0);
+    core::seek($fb, 9, 0);
+    say("both from offset: " . compare($fa, $fb));
+    core::seek($fa, 0, 0);
+    core::seek($fb, 0, 0);
+    say("text handles: " . compare_text($fa, $fb));
+    core::seek($fa, 0, 0);
+    my $fc = core::open($c, "r");
+    say("text handles differ: " . compare_text($fa, $fc));
+    say("handle still open: " . (defined(core::tell($fa)) && core::tell($fa) >= 0 ? 1 : 0));
+    core::close($fa);
+    core::close($fb);
+    core::close($fc);
+
+    err(func () { compare($a); });
+    err(func () { compare($a, $b, 1, 2); });
+    err(func () { compare(undef, $b); });
+    err(func () { compare($a, undef); });
+    err(func () { compare_text($a); });
+    err(func () { compare_text($a, $b, "not code"); });
+    say("Too_Big: " . $File::Compare::Too_Big);
+
+    foreach my str $n ("a", "b", "c", "short", "nonl", "upper", "crlf", "e1", "e2", "b1", "b2", "b3", "big1", "big2", "big3", "nul1", "nul2") {
+        core::unlink($d . "/" . $n);
+    }
+    core::rmdir($d);
+    say("cleaned: " . (-e $d ? 0 : 1));
+    return 0;
+}

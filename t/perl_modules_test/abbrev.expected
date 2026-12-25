@@ -1,0 +1,27 @@
+a1: 22 a=abort ab=abort abo=abort abor=abort abort=abort e=edit ed=edit edi=edit edit=edit g=gripe gr=gripe gri=gripe grip=gripe gripe=gripe l=list li=list lis=list list=list s=send se=send sen=send send=send
+a2: HASH
+a2: 22 a=abort ab=abort abo=abort abor=abort abort=abort e=edit ed=edit edi=edit edit=edit g=gripe gr=gripe gri=gripe grip=gripe gripe=gripe l=list li=list lis=list list=list s=send se=send sen=send send=send
+a3: 4 lisp=lisp list=list liste=listen listen=listen
+a4: 5 a=alone al=alone alo=alone alon=alone alone=alone
+a5: 1 same=same
+a6: 5 car=car cart=cart carto=carton carton=carton cat=cat
+a7: 2 = x=x
+a8: 0 
+a9: 6 e=eau ea=eau eau=eau éta=état état=état été=été
+a10: 18 rel=reload relo=reload reloa=reload reload=reload res=restart rest=restart resta=restart restar=restart restart=restart ru=run run=run star=start start=start stat=status statu=status status=status sto=stop stop=stop
+a11 sta -> <none>
+a11 star -> start
+a11 stat -> status
+a11 sto -> stop
+a11 re -> <none>
+a11 rel -> reload
+a11 ru -> run
+a11 r -> <none>
+a11 stop -> stop
+a11 x -> <none>
+a12: 8
+a13: undef 2
+a14: 4 10=10 100=100 1000=1000 2=2
+a15: 6 A=Abc Ab=Abc Abc=Abc a=abd ab=abd abd=abd
+a16: 3 a b=a b a c=a c ab=ab
+--- stderr ---

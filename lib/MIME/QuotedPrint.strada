@@ -1,0 +1,205 @@
+package MIME::QuotedPrint;
+version "1.0.0";
+
+# MIME::QuotedPrint - the quoted-printable encoding of RFC 2045, compatible
+# with Perl's MIME::QuotedPrint (3.16).
+#
+#   use MIME::QuotedPrint qw(encode_qp decode_qp);
+#
+#   encode_qp("caf\x{E9} = 1\n")            # "caf=E9 =3D 1\n"
+#   encode_qp($text, "\r\n")                # line ends written as CRLF
+#   encode_qp($data, "\n", 1)               # binary: "\n" is encoded too (=0A)
+#   decode_qp("caf=E9 =3D 1\n")             # the bytes back
+#
+# encode_qp(STR [, EOL [, BINARY]]): every byte that is not printable
+# ASCII (and "=") becomes =XX; a space or tab at the end of a line is
+# encoded; "\n" is written as EOL (default "\n"); a line longer than 76
+# characters is broken with a soft line break ("=" and EOL); text that does
+# not end with "\n" ends with a soft line break. With EOL "" there are no
+# soft line breaks and "\n" is encoded as =0A.
+#
+# decode_qp(STR): =XX becomes that byte, soft line breaks disappear, white
+# space at the end of a line is dropped, and "\r\n" becomes "\n".
+#
+# MIME::QuotedPrint::encode and ::decode are the same functions.
+#
+# As in Perl, a string with a character above 255 cannot be encoded ("Wide
+# character in subroutine entry"), and the characters
+# 128..255 of a character string are encoded as single bytes: encode the
+# text first (Encode::encode("UTF-8", $s)) to get its UTF-8 form.
+#
+# Different from Perl: nothing is exported by default (name the functions
+# in the use line); decode_qp returns a byte string.
+
+# The byte values of a string (the characters of a character string)
+private func octets(str $s, int $check) array {
+    if (length($s) == core::byte_length($s)) {
+        my array @b = core::unpack("C*", $s);
+        return @b;
+    }
+    my array @cp = core::unpack("U*", $s);
+    if ($check == 1) {
+        foreach my int $c (@cp) {
+            if ($c > 255) {
+                die("Wide character in subroutine entry");
+            }
+        }
+    }
+    return @cp;
+}
+
+private func bytes_text(scalar $b, int $from, int $len) str {
+    my scalar $sb = sb::new();
+    my int $i = 0;
+    while ($i < $len) {
+        sb::append($sb, chr($b->[$from + $i]));
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+func encode_qp(scalar $str, scalar ...@opt) str {
+    my str $eol = "\n";
+    if (scalar(@opt) > 0 && defined($opt[0])) {
+        $eol = "" . $opt[0];
+    }
+    my int $binary = scalar(@opt) > 1 && $opt[1] ? 1 : 0;
+    my int $eol_len = length($eol);
+    my array @b = MIME::QuotedPrint::octets(defined($str) ? "" . $str : "", 1);
+    my int $end = scalar(@b);
+    my str $out = "";
+    my int $linelen = 0;
+    my int $p = 0;
+    while (1) {
+        my int $p_beg = $p;
+        # as much plain text as possible
+        while ($p < $end && ($b[$p] == 9 || ($b[$p] >= 32 && $b[$p] <= 126 && $b[$p] != 61))) {
+            $p = $p + 1;
+        }
+        if ($p == $end || $b[$p] == 10) {
+            # white space at the end of a line must be encoded
+            while ($p > $p_beg && ($b[$p - 1] == 9 || $b[$p - 1] == 32)) {
+                $p = $p - 1;
+            }
+        }
+        my int $p_len = $p - $p_beg;
+        if ($p_len > 0) {
+            if ($eol_len > 0) {
+                while ($p_len > 75 - $linelen) {
+                    my int $len = 75 - $linelen;
+                    $out .= MIME::QuotedPrint::bytes_text(\@b, $p_beg, $len) . "=" . $eol;
+                    $p_beg = $p_beg + $len;
+                    $p_len = $p_len - $len;
+                    $linelen = 0;
+                }
+            }
+            if ($p_len > 0) {
+                $out .= MIME::QuotedPrint::bytes_text(\@b, $p_beg, $p_len);
+                $linelen = $linelen + $p_len;
+            }
+        }
+        if ($p == $end) {
+            last;
+        }
+        if ($b[$p] == 10 && $eol_len > 0 && $binary == 0) {
+            my int $cur = length($out);
+            if ($linelen == 1 && $cur > $eol_len + 1 && substr($out, $cur - $eol_len - 2, 1) eq "=") {
+                # a soft line break just before a one-character line is useless
+                $out = substr($out, 0, $cur - $eol_len - 2) . substr($out, $cur - 1, 1) . $eol;
+            } else {
+                $out .= $eol;
+            }
+            $p = $p + 1;
+            $linelen = 0;
+        } else {
+            if ($eol_len > 0 && $linelen > 72 && !($linelen == 73 && $p + 1 < $end && $b[$p + 1] == 10 && $binary == 0)) {
+                $out .= "=" . $eol;
+                $linelen = 0;
+            }
+            $out .= sprintf("=%02X", $b[$p]);
+            $p = $p + 1;
+            $linelen = $linelen + 3;
+        }
+    }
+    if ($out ne "" && $eol_len > 0 && $linelen > 0) {
+        $out .= "=" . $eol;
+    }
+    return $out;
+}
+
+private func is_xdigit(int $c) int {
+    return ($c >= 48 && $c <= 57) || ($c >= 65 && $c <= 70) || ($c >= 97 && $c <= 102) ? 1 : 0;
+}
+
+func decode_qp(scalar $str) str {
+    my array @b = MIME::QuotedPrint::octets(defined($str) ? "" . $str : "", 0);
+    my int $end = scalar(@b);
+    my scalar $sb = sb::new();
+    my int $ws = -1;
+    my int $i = 0;
+    while ($i < $end) {
+        my int $c = $b[$i];
+        if ($c == 32 || $c == 9) {
+            if ($ws < 0) {
+                $ws = $i;
+            }
+            $i = $i + 1;
+        } elsif ($c == 13 && $i + 1 < $end && $b[$i + 1] == 10) {
+            $i = $i + 1;
+        } elsif ($c == 10) {
+            $ws = -1;
+            sb::append($sb, "\n");
+            $i = $i + 1;
+        } else {
+            if ($ws >= 0) {
+                while ($ws < $i) {
+                    sb::append($sb, core::byte($b[$ws]));
+                    $ws = $ws + 1;
+                }
+                $ws = -1;
+            }
+            if ($c == 61) {
+                if ($i + 2 < $end && MIME::QuotedPrint::is_xdigit($b[$i + 1]) == 1 && MIME::QuotedPrint::is_xdigit($b[$i + 2]) == 1) {
+                    sb::append($sb, core::byte(core::hex(chr($b[$i + 1]) . chr($b[$i + 2]))));
+                    $i = $i + 3;
+                } else {
+                    # a soft line break?
+                    my int $p = $i + 1;
+                    while ($p < $end && ($b[$p] == 32 || $b[$p] == 9)) {
+                        $p = $p + 1;
+                    }
+                    if ($p < $end && $b[$p] == 10) {
+                        $i = $p + 1;
+                    } elsif ($p + 1 < $end && $b[$p] == 13 && $b[$p + 1] == 10) {
+                        $i = $p + 2;
+                    } else {
+                        sb::append($sb, "=");
+                        $i = $i + 1;
+                    }
+                }
+            } else {
+                if ($c > 255) {
+                    sb::append($sb, chr($c));
+                } else {
+                    sb::append($sb, core::byte($c));
+                }
+                $i = $i + 1;
+            }
+        }
+    }
+    if ($ws >= 0) {
+        while ($ws < $i) {
+            sb::append($sb, core::byte($b[$ws]));
+            $ws = $ws + 1;
+        }
+    }
+    return sb::to_string($sb);
+}
+
+func encode(scalar $str, scalar ...@opt) str {
+    return MIME::QuotedPrint::encode_qp($str, @opt);
+}
+
+func decode(scalar $str) str {
+    return MIME::QuotedPrint::decode_qp($str);
+}

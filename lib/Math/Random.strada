@@ -1,0 +1,338 @@
+package Math::Random;
+version "1.0.0";
+
+# Math::Random - a seedable random number generator with the usual
+# distributions and list helpers. Pure Strada.
+#
+#   use Math::Random;
+#
+#   my scalar $rng = Math::Random::new(42);     # same seed, same sequence
+#   my num $u = $rng->rand();                   # 0 <= $u < 1
+#   my int $die = $rng->irand(6) + 1;           # 1..6, unbiased
+#   my num $x = $rng->uniform(-1, 1);
+#   my num $h = $rng->normal(170, 10);          # mean 170, standard deviation 10
+#   my num $wait = $rng->exponential(0.5);      # rate 0.5 (mean 2)
+#   my array @deck = $rng->shuffle(1 .. 52);    # a shuffled copy
+#   my scalar $one = $rng->pick(@deck);
+#   my array @five = $rng->sample(5, @deck);    # 5 different elements
+#   my str $key = $rng->bytes(16);              # 16 random bytes
+#
+# Methods:
+#   Math::Random::new(SEED)   a generator; SEED is an integer (any 64-bit
+#                       value). Without a seed, one is taken from
+#                       core::random_bytes. Math::Random->new(SEED) works too.
+#   seed(SEED)          start again from SEED
+#   rand([MAX])         a number in [0, MAX), MAX 1 by default; 53 random bits
+#   irand(N)            an integer in 0 .. N-1, every value equally likely
+#                       (N from 1 to 2**53)
+#   uniform(A, B)       a number in [A, B)
+#   normal([MEAN, SD])  normal distribution (Box-Muller), default 0 and 1
+#   exponential([RATE]) exponential distribution, default rate 1
+#   shuffle(LIST)       the list in random order (Fisher-Yates)
+#   pick(LIST)          one element (undef for an empty list)
+#   sample(N, LIST)     N different elements, in random order; dies when
+#                       the list has fewer
+#   bytes(N)            a byte string of N random bytes
+#   hex64()             the next raw 64-bit output as 16 hex digits
+#   state() / set_state(TEXT)   the generator's state as 64 hex digits, to
+#                       save a generator and continue it later
+#   clone()             an independent copy that continues the same sequence
+#
+# The generator is xoshiro256** (Blackman and Vigna), seeded by running
+# splitmix64 on the seed, as its authors recommend. hex64() gives the
+# reference implementation's outputs exactly. Not for cryptography: use
+# core::random_bytes for keys and tokens.
+#
+# The same seed gives the same sequence in compiled programs and under
+# strada-interp, on every machine, for everything built from integers
+# (rand, irand, uniform, shuffle, pick, sample, bytes, hex64). normal and
+# exponential go through the C library's log, sqrt and cos, which may
+# differ in the last bit between C libraries.
+#
+# How the 64-bit arithmetic is done: a Strada integer that leaves the
+# range -2**62 .. 2**62-1 changes representation, and what happens beyond
+# 2**63 depends on how the variable is declared (an `int` variable wraps,
+# an untyped one becomes a floating-point number) and, for a literal above
+# 2**63-1, on the backend. So no value here ever leaves 0 .. 2**53: each
+# 64-bit word is kept as two 32-bit halves, and the two multiplications by
+# 64-bit constants in the seeding are done on 16-bit pieces.
+#
+# Relation to Perl: this is NOT a port of CPAN's Math::Random (a wrapper
+# around the Fortran library randlib with its own generator and names such
+# as random_normal and random_permutation). It shares the purpose and the
+# name only; the interface is an object with methods.
+
+# The object: a blessed array [s0hi, s0lo, s1hi, s1lo, s2hi, s2lo, s3hi,
+# s3lo, lo half of the last output].
+
+private func mr_mul32(int $a, int $b) int {
+    # low 32 bits of a * b, a and b below 2**32
+    my int $a0 = $a & 0xFFFF;
+    my int $a1 = $a >> 16;
+    my int $b0 = $b & 0xFFFF;
+    my int $b1 = $b >> 16;
+    my int $mid = ($a1 * $b0 + $a0 * $b1) & 0xFFFF;
+    return ($a0 * $b0 + ($mid << 16)) & 0xFFFFFFFF;
+}
+
+# (hi:lo) * (chi:clo) mod 2**64 -> [hi, lo]
+private func mr_mul64(int $hi, int $lo, int $chi, int $clo) scalar {
+    my int $a0 = $lo & 0xFFFF;
+    my int $a1 = $lo >> 16;
+    my int $b0 = $clo & 0xFFFF;
+    my int $b1 = $clo >> 16;
+    my int $p1 = $a1 * $b0 + $a0 * $b1;
+    my int $low = $a0 * $b0 + (($p1 & 0xFFFF) << 16);
+    my int $carry = ($low >> 32) + ($p1 >> 16) + $a1 * $b1;
+    my int $cross = (mr_mul32($hi, $clo) + mr_mul32($lo, $chi)) & 0xFFFFFFFF;
+    my int $nh = ($carry + $cross) & 0xFFFFFFFF;
+    my int $nl = $low & 0xFFFFFFFF;
+    return [$nh, $nl];
+}
+
+# One splitmix64 step on the state in $st ([hi, lo], changed in place);
+# returns the output as [hi, lo].
+private func mr_splitmix(scalar $st) scalar {
+    my int $l = $st->[1] + 0x7F4A7C15;
+    my int $h = ($st->[0] + 0x9E3779B9 + ($l >> 32)) & 0xFFFFFFFF;
+    $l = $l & 0xFFFFFFFF;
+    $st->[0] = $h;
+    $st->[1] = $l;
+    # z ^= z >> 30
+    my int $zl = $l ^ ((($l >> 30) | ($h << 2)) & 0xFFFFFFFF);
+    my int $zh = $h ^ ($h >> 30);
+    my scalar $m = mr_mul64($zh, $zl, 0xBF58476D, 0x1CE4E5B9);
+    $zh = $m->[0];
+    $zl = $m->[1];
+    # z ^= z >> 27
+    my int $tl = $zl ^ ((($zl >> 27) | ($zh << 5)) & 0xFFFFFFFF);
+    my int $th = $zh ^ ($zh >> 27);
+    $m = mr_mul64($th, $tl, 0x94D049BB, 0x133111EB);
+    $zh = $m->[0];
+    $zl = $m->[1];
+    # z ^= z >> 31
+    my int $rl = $zl ^ ((($zl >> 31) | ($zh << 1)) & 0xFFFFFFFF);
+    my int $rh = $zh ^ ($zh >> 31);
+    return [$rh, $rl];
+}
+
+# The next 64-bit output: returns its high half, leaves the low half in
+# $s->[8].
+private func mr_next(scalar $s) int {
+    my int $s0h = $s->[0];
+    my int $s0l = $s->[1];
+    my int $s1h = $s->[2];
+    my int $s1l = $s->[3];
+    my int $s2h = $s->[4];
+    my int $s2l = $s->[5];
+    my int $s3h = $s->[6];
+    my int $s3l = $s->[7];
+
+    # result = rotl(s1 * 5, 7) * 9
+    my int $ml = $s1l * 5;
+    my int $mh = ($s1h * 5 + ($ml >> 32)) & 0xFFFFFFFF;
+    $ml = $ml & 0xFFFFFFFF;
+    my int $rh = (($mh << 7) | ($ml >> 25)) & 0xFFFFFFFF;
+    my int $rl = (($ml << 7) | ($mh >> 25)) & 0xFFFFFFFF;
+    my int $ol = $rl * 9;
+    my int $oh = ($rh * 9 + ($ol >> 32)) & 0xFFFFFFFF;
+    $ol = $ol & 0xFFFFFFFF;
+
+    # t = s1 << 17
+    my int $th = (($s1h << 17) | ($s1l >> 15)) & 0xFFFFFFFF;
+    my int $tl = ($s1l << 17) & 0xFFFFFFFF;
+
+    $s2h = $s2h ^ $s0h;
+    $s2l = $s2l ^ $s0l;
+    $s3h = $s3h ^ $s1h;
+    $s3l = $s3l ^ $s1l;
+    $s1h = $s1h ^ $s2h;
+    $s1l = $s1l ^ $s2l;
+    $s0h = $s0h ^ $s3h;
+    $s0l = $s0l ^ $s3l;
+    $s2h = $s2h ^ $th;
+    $s2l = $s2l ^ $tl;
+    # s3 = rotl(s3, 45): swap the halves (32), then 13 more
+    my int $xh = (($s3l << 13) | ($s3h >> 19)) & 0xFFFFFFFF;
+    my int $xl = (($s3h << 13) | ($s3l >> 19)) & 0xFFFFFFFF;
+
+    $s->[0] = $s0h;
+    $s->[1] = $s0l;
+    $s->[2] = $s1h;
+    $s->[3] = $s1l;
+    $s->[4] = $s2h;
+    $s->[5] = $s2l;
+    $s->[6] = $xh;
+    $s->[7] = $xl;
+    $s->[8] = $ol;
+    return $oh;
+}
+
+private func mr_seed_into(scalar $self, scalar $seed) void {
+    my int $n = 0;
+    if (defined($seed)) { $n = int($seed); }
+    my scalar $st = [($n >> 32) & 0xFFFFFFFF, $n & 0xFFFFFFFF];
+    for (my int $k = 0; $k < 4; $k++) {
+        my scalar $o = mr_splitmix($st);
+        $self->[2 * $k] = $o->[0];
+        $self->[2 * $k + 1] = $o->[1];
+    }
+    $self->[8] = 0;
+}
+
+private func mr_random_seed() int {
+    my str $b = core::random_bytes(7);
+    my array @c = core::unpack("C*", $b);
+    my int $n = 0;
+    foreach my $v (@c) { $n = $n * 256 + $v; }
+    return $n;
+}
+
+func new(array @args) scalar {
+    if (scalar(@args) > 0 && defined($args[0]) && "" . $args[0] eq "Math::Random") { shift(@args); }
+    my array @st = (0, 0, 0, 0, 0, 0, 0, 0, 0);
+    my scalar $self = bless(\@st, "Math::Random");
+    if (scalar(@args) > 0 && defined($args[0])) {
+        mr_seed_into($self, $args[0]);
+    } else {
+        mr_seed_into($self, mr_random_seed());
+    }
+    return $self;
+}
+
+func seed(scalar $self, scalar $seed) void {
+    mr_seed_into($self, $seed);
+}
+
+func clone(scalar $self) scalar {
+    my array @st = @{$self};
+    return bless(\@st, "Math::Random");
+}
+
+func state(scalar $self) str {
+    my str $out = "";
+    for (my int $k = 0; $k < 8; $k++) {
+        $out .= sprintf("%08x", $self->[$k]);
+    }
+    return $out;
+}
+
+func set_state(scalar $self, str $text) void {
+    if ($text !~ /^[0-9a-fA-F]{64}$/) {
+        die("Math::Random::set_state: the state is 64 hex digits");
+    }
+    if ($text =~ /^0{64}$/) {
+        die("Math::Random::set_state: the state must not be all zero");
+    }
+    for (my int $k = 0; $k < 8; $k++) {
+        $self->[$k] = hex(substr($text, 8 * $k, 8));
+    }
+    $self->[8] = 0;
+}
+
+func hex64(scalar $self) str {
+    my int $h = mr_next($self);
+    return sprintf("%08x%08x", $h, $self->[8]);
+}
+
+# 53 random bits as an integer.
+private func mr_bits53(scalar $self) int {
+    my int $h = mr_next($self);
+    return $h * 2097152 + ($self->[8] >> 11);
+}
+
+func rand(scalar $self, scalar $max = 1) num {
+    if (!defined($max)) { $max = 1; }
+    my num $u = mr_bits53($self) / 9007199254740992.0;
+    return $u * $max;
+}
+
+func irand(scalar $self, scalar $n) int {
+    if (!defined($n) || $n < 1 || $n > 9007199254740992 || int($n) != $n) {
+        die("Math::Random::irand: N must be an integer from 1 to 2**53");
+    }
+    my int $m = int($n);
+    if ($m <= 4294967296) {
+        my int $limit = 4294967296 - (4294967296 % $m);
+        my int $v = mr_next($self);
+        while ($v >= $limit) { $v = mr_next($self); }
+        return $v % $m;
+    }
+    my int $limit = 9007199254740992 - (9007199254740992 % $m);
+    my int $v = mr_bits53($self);
+    while ($v >= $limit) { $v = mr_bits53($self); }
+    return $v % $m;
+}
+
+func uniform(scalar $self, num $a, num $b) num {
+    my num $u = mr_bits53($self) / 9007199254740992.0;
+    return $a + ($b - $a) * $u;
+}
+
+func normal(scalar $self, num $mean = 0, num $sd = 1) num {
+    my num $u1 = 1 - mr_bits53($self) / 9007199254740992.0;
+    my num $u2 = mr_bits53($self) / 9007199254740992.0;
+    my num $r = math::sqrt(-2 * math::log($u1));
+    return $mean + $sd * $r * math::cos(8 * math::atan2(1, 1) * $u2);
+}
+
+func exponential(scalar $self, num $rate = 1) num {
+    if ($rate <= 0) {
+        die("Math::Random::exponential: the rate must be positive");
+    }
+    my num $u = 1 - mr_bits53($self) / 9007199254740992.0;
+    return -math::log($u) / $rate;
+}
+
+func shuffle(scalar $self, array @list) array {
+    my int $n = scalar(@list);
+    for (my int $k = $n - 1; $k > 0; $k--) {
+        my int $j = irand($self, $k + 1);
+        if ($j != $k) {
+            my scalar $tmp = $list[$k];
+            $list[$k] = $list[$j];
+            $list[$j] = $tmp;
+        }
+    }
+    return @list;
+}
+
+func pick(scalar $self, array @list) scalar {
+    my int $n = scalar(@list);
+    if ($n == 0) { return undef; }
+    return $list[irand($self, $n)];
+}
+
+func sample(scalar $self, int $count, array @list) array {
+    my int $n = scalar(@list);
+    if ($count < 0 || $count > $n) {
+        die("Math::Random::sample: cannot take " . $count . " items from a list of " . $n);
+    }
+    for (my int $k = 0; $k < $count; $k++) {
+        my int $j = $k + irand($self, $n - $k);
+        if ($j != $k) {
+            my scalar $tmp = $list[$k];
+            $list[$k] = $list[$j];
+            $list[$j] = $tmp;
+        }
+    }
+    my array @out = ();
+    for (my int $k = 0; $k < $count; $k++) { push(@out, $list[$k]); }
+    return @out;
+}
+
+func bytes(scalar $self, int $n) str {
+    if ($n < 0) {
+        die("Math::Random::bytes: the count must not be negative");
+    }
+    my array @codes = ();
+    while (scalar(@codes) < $n) {
+        my int $h = mr_next($self);
+        my int $l = $self->[8];
+        push(@codes, ($h >> 24) & 255, ($h >> 16) & 255, ($h >> 8) & 255, $h & 255,
+                     ($l >> 24) & 255, ($l >> 16) & 255, ($l >> 8) & 255, $l & 255);
+    }
+    if (scalar(@codes) > $n) { splice(@codes, $n, scalar(@codes) - $n); }
+    if ($n == 0) { return ""; }
+    return core::pack("C*", @codes);
+}

@@ -1,0 +1,33 @@
+package Digest::HMAC_MD5;
+version "1.0.0";
+
+# Digest::HMAC_MD5 - HMAC with the MD5 hash, in the style of Perl's
+# Digest::HMAC_MD5.
+#
+#   use Digest::HMAC_MD5 qw(hmac_md5 hmac_md5_hex);
+#
+#   my str $mac = hmac_md5($data, $key);          # raw bytes
+#   my str $hex = hmac_md5_hex($data, $key);
+#
+#   my $h = Digest::HMAC_MD5->new($key);
+#   $h->add($data);
+#   say($h->hexdigest());
+#
+# The object is a Digest::HMAC object (add, addfile, digest, hexdigest,
+# b64digest, reset); see lib/Digest/HMAC.strada, which also lists the
+# differences from Perl.
+
+use Digest::HMAC;
+extends Digest::HMAC;
+
+func new(scalar $class, str $key) scalar {
+    return Digest::HMAC::new($class, $key, "Digest::MD5");
+}
+
+func hmac_md5(str $data, str $key) str {
+    return Digest::HMAC::hmac($data, $key, "Digest::MD5");
+}
+
+func hmac_md5_hex(str $data, str $key) str {
+    return Digest::HMAC::hmac_hex($data, $key, "Digest::MD5");
+}

@@ -1,0 +1,294 @@
+package URI::Escape;
+version "1.0.0";
+
+# URI::Escape - percent-encode and percent-decode strings, compatible with
+# Perl's URI::Escape (5.27).
+#
+#   use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
+#
+#   uri_escape("10% is enough\n")            # "10%25%20is%20enough%0A"
+#   uri_escape("a b/c", "^A-Za-z/")          # "a%20b/c": the set of unsafe characters
+#   uri_escape("a1b2", qr/[0-9]+/)           # "a%31b%32": or a regex object
+#   uri_escape_utf8("\x{263A}")              # "%E2%98%BA"
+#   uri_unescape("%41%2fb")                  # "A/b"
+#
+# uri_escape(STRING [, UNSAFE]) replaces every unsafe character with %XX.
+# Without UNSAFE that is every character outside A-Za-z0-9 - . _ ~ (RFC
+# 3986's unreserved set). UNSAFE is the inside of a regex character class
+# ('^A-Za-z', '\x00-\x1f\x7f-\xff'; pass it single-quoted) or a qr// object,
+# in which case every character of every match is escaped. undef gives
+# undef. As in Perl, a character 128..255 is escaped as that one byte
+# (uri_escape("\x{E9}") is "%E9"), and an unsafe character above 255 dies:
+# "Can't escape \x{263A}, try uri_escape_utf8() instead".
+#
+# uri_escape_utf8(STRING [, UNSAFE]) encodes the string as UTF-8 first.
+#
+# uri_unescape(STRING, ...) replaces every %XX with that byte; a "%" not
+# followed by two hex digits stays. With several strings it returns the
+# list (in scalar context: the first one).
+#
+# URI::Escape::escape_char(STRING) escapes every character of STRING (the
+# UTF-8 bytes of characters above 255); %URI::Escape::escapes maps each of
+# the 256 one-byte strings to its escape.
+#
+# Different from Perl:
+# - Nothing is exported by default: name the functions in the use line or
+#   call them as URI::Escape::uri_escape(...).
+# - Bytes and characters. A string whose length() equals its
+#   core::byte_length() is taken as bytes (one character per byte, Perl's
+#   Latin-1 view); any other string is characters. So uri_escape_utf8 of a
+#   byte string that already holds UTF-8 (socket or file input) encodes it
+#   again, as Perl does for undecoded input: use uri_escape for such data.
+# - uri_unescape returns a byte string (escapes above %7F are single
+#   bytes), unless its argument holds characters above 127 itself: then
+#   %80..%FF become the characters U+0080..U+00FF, as in Perl.
+# - An UNSAFE set that is not a valid character class dies with
+#   "uri_escape: " and the regex library's message (PCRE2's, not Perl's).
+# - The keys of %escapes for 128..255 are one-byte strings (core::byte(N)).
+
+our hash %escapes = ();
+our hash %tables = ();
+our int $filled = 0;
+
+func fill() void {
+    if ($filled == 1) {
+        return;
+    }
+    my int $i = 0;
+    while ($i < 256) {
+        $escapes{core::byte($i)} = sprintf("%%%02X", $i);
+        $i = $i + 1;
+    }
+    $filled = 1;
+}
+
+BEGIN {
+    URI::Escape::fill();
+}
+
+# The code points of a string: bytes for a byte string, characters otherwise
+private func points(str $s) array {
+    if (length($s) == core::byte_length($s)) {
+        my array @b = core::unpack("C*", $s);
+        return @b;
+    }
+    my array @c = core::unpack("U*", $s);
+    return @c;
+}
+
+private func fail_hi(int $cp) void {
+    die(sprintf("Can't escape \\x{%04X}, try uri_escape_utf8() instead", $cp));
+}
+
+# The UTF-8 bytes of a string's characters
+private func utf8_bytes(str $s) str {
+    if (length($s) != core::byte_length($s)) {
+        return core::pack("a*", $s);
+    }
+    if (URI::Escape::all_ascii($s) == 1) {
+        return $s;
+    }
+    my scalar $sb = sb::new();
+    foreach my int $c (core::unpack("C*", $s)) {
+        if ($c < 128) {
+            sb::append($sb, core::byte($c));
+        } else {
+            sb::append($sb, core::byte(0xC0 | ($c >> 6)));
+            sb::append($sb, core::byte(0x80 | ($c & 0x3F)));
+        }
+    }
+    return sb::to_string($sb);
+}
+
+private func all_ascii(str $s) int {
+    foreach my int $c (core::unpack("C*", $s)) {
+        if ($c > 127) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+# Every character of $s escaped (characters above 255 as their UTF-8 bytes)
+func escape_char(scalar $s) str {
+    URI::Escape::fill();
+    my str $t = defined($s) ? "" . $s : "";
+    my scalar $sb = sb::new();
+    foreach my int $c (URI::Escape::points($t)) {
+        if ($c < 256) {
+            sb::append($sb, sprintf("%%%02X", $c));
+        } else {
+            foreach my int $b (core::unpack("C*", core::pack("a*", chr($c)))) {
+                sb::append($sb, sprintf("%%%02X", $b));
+            }
+        }
+    }
+    return sb::to_string($sb);
+}
+
+# The record for an UNSAFE set given as text: [regex object, table], where
+# the table is 256 characters "0"/"1" (1 = escape that code)
+private func table_for(str $patn) scalar {
+    if (exists($tables{$patn})) {
+        return $tables{$patn};
+    }
+    # Perl's rule: [ and ] are escaped, except in POSIX classes ([:alpha:])
+    # and when they already follow a backslash; a final lone backslash too
+    my scalar $sb = sb::new();
+    my int $n = length($patn);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $rest = substr($patn, $i, $n - $i);
+        if ($rest =~ /^(\[:\w+:\])/) {
+            my str $cls = $1;
+            sb::append($sb, $cls);
+            $i = $i + length($cls);
+            next;
+        }
+        my str $ch = substr($patn, $i, 1);
+        if ($ch eq "\\") {
+            if ($i + 1 >= $n) {
+                sb::append($sb, "\\\\");
+                $i = $i + 1;
+                next;
+            }
+            my str $nx = substr($patn, $i + 1, 1);
+            if ($nx eq "[" || $nx eq "]") {
+                sb::append($sb, "\\" . $nx);
+                $i = $i + 2;
+                next;
+            }
+            if ($i + 2 >= $n && $nx eq "\\") {
+                # a backslash before a final backslash: both stand
+                sb::append($sb, "\\\\");
+                $i = $i + 2;
+                next;
+            }
+            sb::append($sb, "\\");
+            $i = $i + 1;
+            next;
+        }
+        if ($ch eq "[" || $ch eq "]") {
+            sb::append($sb, "\\" . $ch);
+        } else {
+            sb::append($sb, $ch);
+        }
+        $i = $i + 1;
+    }
+    my str $cls_text = sb::to_string($sb);
+    my scalar $re = undef;
+    try {
+        $re = qr/[$cls_text]/;
+    } catch ($e) {
+        my str $m = "" . $e;
+        $m =~ s/^Invalid regular expression in qr\/\/: //;
+        die("uri_escape: " . $m);
+    }
+    my scalar $tb = sb::new();
+    my int $c = 0;
+    while ($c < 256) {
+        my str $one = chr($c);
+        sb::append($tb, ($one =~ $re) ? "1" : "0");
+        $c = $c + 1;
+    }
+    my array @rec = ($re, sb::to_string($tb));
+    $tables{$patn} = \@rec;
+    return \@rec;
+}
+
+private func escape_with(str $text, scalar $rec) str {
+    my scalar $re = $rec->[0];
+    my str $table = $rec->[1];
+    my int $is_bytes = length($text) == core::byte_length($text) ? 1 : 0;
+    my scalar $sb = sb::new();
+    foreach my int $c (URI::Escape::points($text)) {
+        if ($c < 256) {
+            if (substr($table, $c, 1) eq "1") {
+                sb::append($sb, sprintf("%%%02X", $c));
+            } elsif ($c < 128 || $is_bytes == 1) {
+                sb::append($sb, core::byte($c));
+            } else {
+                sb::append($sb, chr($c));
+            }
+        } else {
+            my str $one = chr($c);
+            if ($one =~ $re) {
+                URI::Escape::fail_hi($c);
+            }
+            sb::append($sb, $one);
+        }
+    }
+    return sb::to_string($sb);
+}
+
+func escape_match(str $hit) str {
+    my scalar $sb = sb::new();
+    foreach my int $c (URI::Escape::points($hit)) {
+        if ($c > 255) {
+            URI::Escape::fail_hi($c);
+        }
+        sb::append($sb, sprintf("%%%02X", $c));
+    }
+    return sb::to_string($sb);
+}
+
+func uri_escape(scalar $text, scalar ...@opt) scalar {
+    if (!defined($text)) {
+        return undef;
+    }
+    my str $t = "" . $text;
+    my scalar $patn = scalar(@opt) > 0 ? $opt[0] : undef;
+    if (defined($patn) && ref($patn) eq "Regexp") {
+        # every character of every match
+        $t =~ s/($patn)/URI::Escape::escape_match($1)/ge;
+        return $t;
+    }
+    if (!defined($patn)) {
+        if ($t =~ /^[A-Za-z0-9\-\._~]*$/) {
+            return $t;
+        }
+        $patn = '^A-Za-z0-9\-\._~';
+    }
+    return URI::Escape::escape_with($t, URI::Escape::table_for("" . $patn));
+}
+
+func uri_escape_utf8(scalar $text, scalar ...@opt) scalar {
+    if (!defined($text)) {
+        return undef;
+    }
+    my str $bytes = URI::Escape::utf8_bytes("" . $text);
+    if (scalar(@opt) > 0) {
+        return URI::Escape::uri_escape($bytes, $opt[0]);
+    }
+    return URI::Escape::uri_escape($bytes);
+}
+
+private func unescape_one(scalar $s) scalar {
+    if (!defined($s)) {
+        return undef;
+    }
+    my str $t = "" . $s;
+    if (index($t, "%") < 0) {
+        return $t;
+    }
+    if (length($t) != core::byte_length($t)) {
+        $t =~ s/%([0-9A-Fa-f]{2})/chr(core::hex($1))/eg;
+        return $t;
+    }
+    $t =~ s/%([0-9A-Fa-f]{2})/core::byte(core::hex($1))/eg;
+    return $t;
+}
+
+func uri_unescape(scalar ...@strs) dynamic {
+    if (scalar(@strs) > 1 && core::wantarray()) {
+        my array @out = ();
+        foreach my $s (@strs) {
+            push(@out, URI::Escape::unescape_one($s));
+        }
+        return @out;
+    }
+    if (scalar(@strs) == 0) {
+        return undef;
+    }
+    return URI::Escape::unescape_one($strs[0]);
+}

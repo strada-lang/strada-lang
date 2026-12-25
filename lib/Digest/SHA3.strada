@@ -1,0 +1,406 @@
+package Digest::SHA3;
+version "1.0.0";
+
+# Digest::SHA3 - the SHA-3 hashes and SHAKE extendable-output functions
+# (FIPS 202), in the style of Perl's Digest::SHA3. Pure Strada.
+#
+#   use Digest::SHA3 qw(sha3_256_hex sha3_512 shake128_hex);
+#
+#   say(sha3_256_hex("abc"));
+#   my str $raw = sha3_512($part1, $part2);       # the parts are joined
+#   say(shake128_hex($data, 32));                 # 32 bytes of output
+#
+#   my $ctx = Digest::SHA3->new(256);
+#   $ctx->add($part1)->add($part2);
+#   say($ctx->hexdigest());
+#
+# Functions:
+#   sha3_224(DATA...)  sha3_256(DATA...)  sha3_384(DATA...)  sha3_512(DATA...)
+#       the digest as raw bytes; NAME_hex is lower-case hex, NAME_base64
+#       is base64 without "=" padding
+#   shake128(DATA [, BYTES])  shake256(DATA [, BYTES])   (+ _hex, _base64)
+#       BYTES of output; default 168 for shake128 and 136 for shake256
+#       (Perl's fixed lengths, 1344 and 1088 bits)
+# Object:
+#   Digest::SHA3->new(ALG)   ALG: 224, 256, 384, 512, 128000 (SHAKE128),
+#                            256000 (SHAKE256); also "sha3-256",
+#                            "SHA3_512", "shake128", 128. Default 224.
+#                            undef for an unknown algorithm.
+#   add(DATA...)  addfile(FH)             each returns the object
+#   digest()  hexdigest()  b64digest()    then the object starts afresh
+#   algorithm()   the number given above; hashsize()  output size in bits
+#   shakelen(BITS)   output length of digest and squeeze for SHAKE
+#                    (a multiple of 8); returns the object
+#   squeeze()        SHAKE only: the next shakelen bits of output, any
+#                    number of times; undef for the SHA-3 hashes
+#   reset()  clone()
+#
+# Differences from Perl's Digest::SHA3 (not installed where this was
+# written; the results were checked against the FIPS 202 values and
+# Python's hashlib):
+# - shake128 / shake256 take ONE data argument and an optional output
+#   length in bytes; Perl's take a list of data and have a fixed length.
+# - Only whole bytes: no add_bits, and shakelen must be a multiple of 8.
+# - No getstate / putstate / dump / load, no addfile by file name or mode.
+# - new on an existing object makes a new object (Perl re-initializes the
+#   object in place); use reset().
+# - Data is a byte string; a string with characters above 255 is hashed
+#   as its UTF-8 bytes (Perl dies with "Wide character").
+#
+# How the 64-bit arithmetic is done: Keccak needs only xor, and, not and
+# rotation, no addition. On int values these wrap as 64-bit patterns on
+# both backends (<< drops the high bits, ^ & | ~ work on all 64 bits).
+# >> is an arithmetic shift, so every right shift here is followed by a
+# mask that clears the copied sign bits.
+
+our array @RC = (
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
+    0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+    0x000000008000808B, 0x800000000000008B, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
+);
+our array @ROTC = (1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44);
+our array @PILN = (10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1);
+
+# Keccak-f[1600] on the 25 lanes of @{$st}
+private func keccak_f(scalar $st) void {
+    my int $round = 0;
+    while ($round < 24) {
+        # theta
+        my int $c0 = $st->[0] ^ $st->[5] ^ $st->[10] ^ $st->[15] ^ $st->[20];
+        my int $c1 = $st->[1] ^ $st->[6] ^ $st->[11] ^ $st->[16] ^ $st->[21];
+        my int $c2 = $st->[2] ^ $st->[7] ^ $st->[12] ^ $st->[17] ^ $st->[22];
+        my int $c3 = $st->[3] ^ $st->[8] ^ $st->[13] ^ $st->[18] ^ $st->[23];
+        my int $c4 = $st->[4] ^ $st->[9] ^ $st->[14] ^ $st->[19] ^ $st->[24];
+        my int $d0 = $c4 ^ (($c1 << 1) | (($c1 >> 63) & 1));
+        my int $d1 = $c0 ^ (($c2 << 1) | (($c2 >> 63) & 1));
+        my int $d2 = $c1 ^ (($c3 << 1) | (($c3 >> 63) & 1));
+        my int $d3 = $c2 ^ (($c4 << 1) | (($c4 >> 63) & 1));
+        my int $d4 = $c3 ^ (($c0 << 1) | (($c0 >> 63) & 1));
+        my int $y = 0;
+        while ($y < 25) {
+            $st->[$y] = $st->[$y] ^ $d0;
+            $st->[$y + 1] = $st->[$y + 1] ^ $d1;
+            $st->[$y + 2] = $st->[$y + 2] ^ $d2;
+            $st->[$y + 3] = $st->[$y + 3] ^ $d3;
+            $st->[$y + 4] = $st->[$y + 4] ^ $d4;
+            $y = $y + 5;
+        }
+        # rho and pi
+        my int $t = $st->[1];
+        my int $i = 0;
+        while ($i < 24) {
+            my int $j = $PILN[$i];
+            my int $n = $ROTC[$i];
+            my int $keep = $st->[$j];
+            $st->[$j] = ($t << $n) | (($t >> (64 - $n)) & ((1 << $n) - 1));
+            $t = $keep;
+            $i = $i + 1;
+        }
+        # chi
+        $y = 0;
+        while ($y < 25) {
+            my int $b0 = $st->[$y];
+            my int $b1 = $st->[$y + 1];
+            my int $b2 = $st->[$y + 2];
+            my int $b3 = $st->[$y + 3];
+            my int $b4 = $st->[$y + 4];
+            $st->[$y] = $b0 ^ ((~$b1) & $b2);
+            $st->[$y + 1] = $b1 ^ ((~$b2) & $b3);
+            $st->[$y + 2] = $b2 ^ ((~$b3) & $b4);
+            $st->[$y + 3] = $b3 ^ ((~$b4) & $b0);
+            $st->[$y + 4] = $b4 ^ ((~$b0) & $b1);
+            $y = $y + 5;
+        }
+        # iota
+        my int $rc = $RC[$round];
+        $st->[0] = $st->[0] ^ $rc;
+        $round = $round + 1;
+    }
+}
+
+# xor one RATE-byte block of DATA (starting at byte OFF) into the state
+private func absorb_block(scalar $st, str $data, int $off, int $rate) void {
+    my int $lanes = int($rate / 8);
+    my int $i = 0;
+    my int $p = $off;
+    while ($i < $lanes) {
+        my int $w = core::get_byte($data, $p)
+            | (core::get_byte($data, $p + 1) << 8)
+            | (core::get_byte($data, $p + 2) << 16)
+            | (core::get_byte($data, $p + 3) << 24)
+            | (core::get_byte($data, $p + 4) << 32)
+            | (core::get_byte($data, $p + 5) << 40)
+            | (core::get_byte($data, $p + 6) << 48)
+            | (core::get_byte($data, $p + 7) << 56);
+        $st->[$i] = $st->[$i] ^ $w;
+        $i = $i + 1;
+        $p = $p + 8;
+    }
+    keccak_f($st);
+}
+
+# the first RATE bytes of the state
+private func state_bytes(scalar $st, int $rate) str {
+    my array @b = ();
+    my int $lanes = int($rate / 8);
+    my int $i = 0;
+    while ($i < $lanes) {
+        my int $w = $st->[$i];
+        my int $k = 0;
+        while ($k < 64) {
+            push(@b, ($w >> $k) & 0xff);
+            $k = $k + 8;
+        }
+        $i = $i + 1;
+    }
+    return core::pack("C*", @b);
+}
+
+private func new_state() scalar {
+    my array @s = ();
+    my int $i = 0;
+    while ($i < 25) {
+        push(@s, 0);
+        $i = $i + 1;
+    }
+    return \@s;
+}
+
+# ALG as given to new() -> the canonical number, or 0
+private func alg_number(scalar $alg) int {
+    if (!defined($alg)) {
+        return 224;
+    }
+    my str $a = lc("" . $alg);
+    my int $shake = ($a =~ /shake/) ? 1 : 0;
+    $a =~ s/^sha-?3//;
+    $a =~ s/\D+//g;
+    if ($a eq "") {
+        return 0;
+    }
+    my int $n = int($a);
+    if ($n == 128000 || $n == 128) {
+        return 128000;
+    }
+    if ($n == 256000 || ($n == 256 && $shake)) {
+        return 256000;
+    }
+    if (!$shake && ($n == 224 || $n == 256 || $n == 384 || $n == 512)) {
+        return $n;
+    }
+    return 0;
+}
+
+func new(scalar $class, scalar $alg = undef) scalar {
+    my int $n = alg_number($alg);
+    if ($n == 0) {
+        return undef;
+    }
+    my hash %self = ();
+    $self{"alg"} = $n;
+    if ($n == 128000) {
+        $self{"rate"} = 168;
+        $self{"suffix"} = 0x1f;
+        $self{"outlen"} = 168;
+    } elsif ($n == 256000) {
+        $self{"rate"} = 136;
+        $self{"suffix"} = 0x1f;
+        $self{"outlen"} = 136;
+    } else {
+        $self{"rate"} = 200 - 2 * int($n / 8);
+        $self{"suffix"} = 0x06;
+        $self{"outlen"} = int($n / 8);
+    }
+    my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    $obj->reset();
+    return $obj;
+}
+
+func reset(scalar $self) scalar {
+    $self->{"st"} = new_state();
+    $self->{"buf"} = "";
+    $self->{"squeezing"} = 0;
+    $self->{"out"} = "";
+    return $self;
+}
+
+func clone(scalar $self) scalar {
+    my hash %copy = %{$self};
+    my array @s = @{$self->{"st"}};
+    $copy{"st"} = \@s;
+    return bless(\%copy, ref($self));
+}
+
+func algorithm(scalar $self) int {
+    return $self->{"alg"};
+}
+
+func hashsize(scalar $self) int {
+    return $self->{"outlen"} * 8;
+}
+
+func shakelen(scalar $self, int $bits) scalar {
+    if ($self->{"alg"} < 1000) {
+        return $self;
+    }
+    if ($bits <= 0 || $bits % 8 != 0) {
+        die("Digest::SHA3: shakelen must be a positive multiple of 8\n");
+    }
+    $self->{"outlen"} = int($bits / 8);
+    return $self;
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    if ($self->{"squeezing"}) {
+        $self->reset();
+    }
+    my str $buf = $self->{"buf"};
+    foreach my $p (@parts) {
+        $buf .= $p;
+    }
+    my int $rate = $self->{"rate"};
+    my int $n = core::byte_length($buf);
+    my int $off = 0;
+    my scalar $st = $self->{"st"};
+    while ($n - $off >= $rate) {
+        absorb_block($st, $buf, $off, $rate);
+        $off = $off + $rate;
+    }
+    if ($off > 0) {
+        $buf = core::byte_substr($buf, $off, $n - $off);
+    }
+    $self->{"buf"} = $buf;
+    return $self;
+}
+
+func addfile(scalar $self, scalar $fh) scalar {
+    while (1) {
+        my scalar $chunk = core::fread($fh, 65536);
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            last;
+        }
+        $self->add($chunk);
+    }
+    return $self;
+}
+
+# pad and absorb the last block; the state is then ready to give output
+private func finish(scalar $self) void {
+    my int $rate = $self->{"rate"};
+    my str $buf = $self->{"buf"};
+    my int $n = core::byte_length($buf);
+    my array @b = ();
+    my int $i = 0;
+    while ($i < $rate) {
+        push(@b, $i < $n ? core::get_byte($buf, $i) : 0);
+        $i = $i + 1;
+    }
+    $b[$n] = $b[$n] ^ $self->{"suffix"};
+    $b[$rate - 1] = $b[$rate - 1] ^ 0x80;
+    absorb_block($self->{"st"}, core::pack("C*", @b), 0, $rate);
+    $self->{"buf"} = "";
+    $self->{"squeezing"} = 1;
+    $self->{"out"} = state_bytes($self->{"st"}, $rate);
+}
+
+# the next N bytes of output
+private func take(scalar $self, int $n) str {
+    if (!$self->{"squeezing"}) {
+        finish($self);
+    }
+    my str $out = $self->{"out"};
+    while (core::byte_length($out) < $n) {
+        keccak_f($self->{"st"});
+        $out .= state_bytes($self->{"st"}, $self->{"rate"});
+    }
+    my str $res = core::byte_substr($out, 0, $n);
+    $self->{"out"} = core::byte_substr($out, $n, core::byte_length($out) - $n);
+    return $res;
+}
+
+func digest(scalar $self) str {
+    if ($self->{"squeezing"}) {
+        $self->reset();
+    }
+    my str $d = take($self, $self->{"outlen"});
+    $self->reset();
+    return $d;
+}
+
+func squeeze(scalar $self) scalar {
+    if ($self->{"alg"} < 1000) {
+        return undef;
+    }
+    return take($self, $self->{"outlen"});
+}
+
+private func to_hex(str $bytes) str {
+    my scalar $sb = sb::new();
+    my int $n = core::byte_length($bytes);
+    my int $i = 0;
+    while ($i < $n) {
+        sb::append($sb, sprintf("%02x", core::get_byte($bytes, $i)));
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+private func to_b64(str $bytes) str {
+    my str $b = core::base64_encode($bytes);
+    $b =~ s/\n//g;
+    $b =~ s/=+$//;
+    return $b;
+}
+
+func hexdigest(scalar $self) str {
+    return to_hex($self->digest());
+}
+
+func b64digest(scalar $self) str {
+    return to_b64($self->digest());
+}
+
+private func one_shot(int $alg, int $outlen, array @data) str {
+    my scalar $ctx = Digest::SHA3::new("Digest::SHA3", $alg);
+    if ($outlen > 0) {
+        $ctx->{"outlen"} = $outlen;
+    }
+    $ctx->add(@data);
+    return $ctx->digest();
+}
+
+func sha3_224(scalar ...@data) str { return one_shot(224, 0, @data); }
+func sha3_256(scalar ...@data) str { return one_shot(256, 0, @data); }
+func sha3_384(scalar ...@data) str { return one_shot(384, 0, @data); }
+func sha3_512(scalar ...@data) str { return one_shot(512, 0, @data); }
+func sha3_224_hex(scalar ...@data) str { return to_hex(one_shot(224, 0, @data)); }
+func sha3_256_hex(scalar ...@data) str { return to_hex(one_shot(256, 0, @data)); }
+func sha3_384_hex(scalar ...@data) str { return to_hex(one_shot(384, 0, @data)); }
+func sha3_512_hex(scalar ...@data) str { return to_hex(one_shot(512, 0, @data)); }
+func sha3_224_base64(scalar ...@data) str { return to_b64(one_shot(224, 0, @data)); }
+func sha3_256_base64(scalar ...@data) str { return to_b64(one_shot(256, 0, @data)); }
+func sha3_384_base64(scalar ...@data) str { return to_b64(one_shot(384, 0, @data)); }
+func sha3_512_base64(scalar ...@data) str { return to_b64(one_shot(512, 0, @data)); }
+
+private func shake_len(int $bytes) int {
+    if ($bytes < 0) {
+        die("Digest::SHA3: output length must not be negative\n");
+    }
+    return $bytes;
+}
+
+func shake128(str $data, int $bytes = 168) str {
+    if (shake_len($bytes) == 0) { return ""; }
+    return one_shot(128000, $bytes, $data);
+}
+func shake256(str $data, int $bytes = 136) str {
+    if (shake_len($bytes) == 0) { return ""; }
+    return one_shot(256000, $bytes, $data);
+}
+func shake128_hex(str $data, int $bytes = 168) str { return to_hex(shake128($data, $bytes)); }
+func shake256_hex(str $data, int $bytes = 136) str { return to_hex(shake256($data, $bytes)); }
+func shake128_base64(str $data, int $bytes = 168) str { return to_b64(shake128($data, $bytes)); }
+func shake256_base64(str $data, int $bytes = 136) str { return to_b64(shake256($data, $bytes)); }

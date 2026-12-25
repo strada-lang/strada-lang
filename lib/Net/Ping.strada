@@ -1,0 +1,301 @@
+package Net::Ping;
+version "2.76";
+
+# Net::Ping - is a remote host reachable? The "tcp" protocol of Perl's
+# Net::Ping: a host is reachable when a TCP connection to it can be made
+# (or, on request, when it at least refuses one).
+#
+#   use Net::Ping;
+#
+#   my $p = Net::Ping->new("tcp", 2);          # protocol, timeout in seconds
+#   $p->port_number(80);                       # the port to connect to
+#   if ($p->ping("www.example.com")) { say("reachable"); }
+#   my ($ok, $seconds, $ip) = $p->ping("192.0.2.1", 0.5);
+#   $p->close();
+#
+#   new([PROTO [, TIMEOUT [, BYTES]]])   PROTO "tcp" (the default), TIMEOUT
+#       5 seconds by default; or new({ proto => "tcp", timeout => 2,
+#       port => 80, econnrefused => 1 })
+#   port_number([PORT])   the port (default: the echo port, 7). Setting it
+#       also turns service_check on, as in Perl.
+#   service_check(FLAG) / tcp_service_check(FLAG)
+#       off (the default until port_number is called): a refused
+#       connection counts as reachable, since the host answered. On: only
+#       a connection that is accepted counts.
+#   ping(HOST [, TIMEOUT])   1 reachable, 0 not, undef when HOST has no
+#       address. In a list: (RESULT, SECONDS IT TOOK, IP ADDRESS), or the
+#       empty list for an unknown host. HOST may be written "host:port";
+#       as in Perl the port is checked and then not used for tcp.
+#   hires([FLAG])   durations with fractions (the default) or whole seconds
+#   time()          the clock ping measures with
+#   close()         nothing to do for tcp; kept for Perl's programs
+#   Net::Ping::pingecho(HOST [, TIMEOUT])   one tcp ping
+#
+# Different from Perl's Net::Ping:
+# - Only the "tcp" protocol. "icmp" and "icmpv6" need a raw socket and
+#   root; "udp", "syn", "stream" and "external" are not written. new()
+#   with one of those names dies:
+#   'Net::Ping: protocol "icmp" is not supported (only "tcp")'.
+#   So there is no ack(), nack(), open(), bind(), source_verify(),
+#   retrans(), wakeonlan() or message_type().
+# - IPv4 only: the family "ipv6" dies
+#   'Net::Ping: family "ipv6" is not supported (only "ipv4")'.
+# - new({ host => NAME }) makes ping() without a host ping NAME. (Perl
+#   5.38's ping() returns undef there.)
+# - A host name that does not resolve gives undef / the empty list
+#   without Perl's "getaddrinfo(...) failed" warning.
+# - The data size, device, tos and ttl arguments of new() are checked
+#   (size 0 to 65535) and otherwise ignored, as Perl ignores them for tcp.
+# - pingecho is not exported: call Net::Ping::pingecho().
+# - hires() is per object (Perl: one setting for the whole program).
+
+our int $max_datasize = 65535;
+our str $def_proto = "tcp";
+our num $def_timeout = 5;
+
+private func family_ok(scalar $family) void {
+    if (defined($family) && "" . $family ne "" && "" . $family ne "0") {
+        my str $f = "" . $family;
+        if ($f =~ /^(?:(?:ip)?v?4|2)$/) {
+            return;
+        }
+        if ($f =~ /^(?:(?:ip)?v?6|10)$/) {
+            die("Net::Ping: family \"ipv6\" is not supported (only \"ipv4\")");
+        }
+        die("Family must be \"ipv4\" or \"ipv6\"");
+    }
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %self = ();
+    my scalar $proto = scalar(@args) > 0 ? $args[0] : undef;
+    my scalar $timeout = scalar(@args) > 1 ? $args[1] : undef;
+    my scalar $data_size = scalar(@args) > 2 ? $args[2] : undef;
+    my scalar $family = scalar(@args) > 6 ? $args[6] : undef;
+    $self{"port_num"} = undef;
+    $self{"econnrefused"} = undef;
+    $self{"hires"} = 1;
+    if (ref($proto) eq "HASH") {
+        my hash %named = %{$proto};
+        my array @known = ("proto", "timeout", "data_size", "device", "tos", "ttl", "family", "gateway", "host", "port", "bind", "retrans",
+            "pingstring", "source_verify", "econnrefused", "dontfrag", "IPV6_USE_MIN_MTU", "IPV6_RECVPATHMTU", "IPV6_HOPLIMIT");
+        foreach my $k (@known) {
+            if (exists($named{$k})) {
+                $self{$k} = $named{$k};
+                delete($named{$k});
+            }
+        }
+        if (scalar(keys(%named)) > 0) {
+            die("Invalid named argument: " . join(" ", sort(keys(%named))));
+        }
+        $proto = $self{"proto"};
+        $timeout = $self{"timeout"};
+        $data_size = $self{"data_size"};
+        $family = $self{"family"};
+        if (defined($self{"port"})) {
+            $self{"port_num"} = int($self{"port"});
+        }
+    }
+    if (!defined($proto) || "" . $proto eq "" || "" . $proto eq "0") {
+        $proto = $def_proto;
+    }
+    if ("" . $proto !~ /^(icmp|icmpv6|udp|tcp|syn|stream|external)$/) {
+        die("Protocol for ping must be \"icmp\", \"icmpv6\", \"udp\", \"tcp\", \"syn\", \"stream\" or \"external\"");
+    }
+    if ("" . $proto ne "tcp") {
+        die("Net::Ping: protocol \"" . $proto . "\" is not supported (only \"tcp\")");
+    }
+    $self{"proto"} = "tcp";
+    if (!defined($timeout)) {
+        $timeout = $def_timeout;
+    }
+    if ($timeout <= 0) {
+        die("Default timeout for ping must be greater than 0 seconds");
+    }
+    $self{"timeout"} = $timeout;
+    Net::Ping::family_ok($family);
+    if (defined($data_size) && ($data_size < 0 || $data_size > $max_datasize)) {
+        # Perl takes no size for tcp at all, so nothing can be out of range
+        $data_size = 0;
+    }
+    $self{"data_size"} = 0;
+    if (!defined($self{"port_num"})) {
+        my scalar $echo = core::getservbyname("echo", "tcp");
+        $self{"port_num"} = defined($echo) ? int($echo) : 7;
+    }
+    my scalar $obj = bless(\%self, "Net::Ping");
+    if (defined($self{"host"})) {
+        my scalar $ip = Net::Ping::resolve($obj, "" . $self{"host"});
+        if (!defined($ip)) {
+            warn("could not resolve host " . $self{"host"});
+        }
+        $obj->{"host"} = $ip;
+    }
+    return $obj;
+}
+
+# [IP, PORT or undef] for a host name, address or "host:port"; undef when
+# the name has no address
+private func resolve(scalar $self, str $name) scalar {
+    my str $host = $name;
+    my scalar $port = undef;
+    if ($name =~ /^([^:]*):(\d+)$/) {
+        $host = $1;
+        my str $ptext = $2;
+        if (length($ptext) > 5 || int($ptext) < 1 || int($ptext) > 65535) {
+            die("Invalid port `" . $ptext . "' in `" . $name . "'");
+        }
+        $port = int($ptext);
+    }
+    if ($host =~ /^\d+\.\d+\.\d+\.\d+$/) {
+        return [$host, $port];
+    }
+    if ($host eq "" || index($host, ":") >= 0) {
+        return undef;
+    }
+    my scalar $ip = core::gethostbyname($host);
+    if (!defined($ip) || "" . $ip eq "") {
+        return undef;
+    }
+    return ["" . $ip, $port];
+}
+
+# port_number([PORT]) - the port tcp pings connect to
+func port_number(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        $self->{"port_num"} = $v[0];
+        $self->{"econnrefused"} = 1;
+    }
+    return $self->{"port_num"};
+}
+
+# service_check(FLAG) - 1: a refused connection is "not reachable".
+# Returns 1 whatever it is given, as Perl's does.
+func service_check(scalar $self, scalar ...@v) int {
+    if (scalar(@v) > 0 && defined($v[0])) {
+        $self->{"econnrefused"} = $v[0];
+    } else {
+        $self->{"econnrefused"} = 1;
+    }
+    return 1;
+}
+
+func tcp_service_check(scalar $self, scalar ...@v) int {
+    return Net::Ping::service_check($self, @v);
+}
+
+# hires([FLAG]) - Returns 1 whatever it is given, as Perl's does
+func hires(scalar $self, scalar ...@v) int {
+    if (scalar(@v) > 0 && defined($v[0])) {
+        $self->{"hires"} = $v[0] ? 1 : 0;
+    } else {
+        $self->{"hires"} = 1;
+    }
+    return 1;
+}
+
+func time(scalar $self) scalar {
+    if (ref($self) ne "" && !$self->{"hires"}) {
+        return core::time();
+    }
+    return core::hires_time();
+}
+
+# 1 connected, 0 not; sets $refused when the host refused the connection
+private func tcp_connect(str $ip, int $port, num $timeout, scalar $refused) int {
+    $$refused = 0;
+    my scalar $sock = core::socket_try_connect($ip, $port);
+    if (!defined($sock)) {
+        if (core::errno() == 111) {
+            $$refused = 1;
+        }
+        return 0;
+    }
+    my int $fd = core::socket_fd($sock);
+    my int $deadline = core::mono_ms() + int($timeout * 1000);
+    my int $ret = 0;
+    while (1) {
+        my int $left = $deadline - core::mono_ms();
+        if ($left <= 0) {
+            last;
+        }
+        my hash %entry = ("fd" => $fd, "events" => 4);
+        my array @fds = (\%entry);
+        my int $n = core::poll(\@fds, $left);
+        if ($n > 0) {
+            my int $err = core::getsockopt($fd, 1, 4);
+            if ($err == 0) {
+                $ret = 1;
+            } elsif ($err == 111) {
+                $$refused = 1;
+            }
+            last;
+        }
+        if ($n < 0 && core::errno() != 4) {
+            last;
+        }
+    }
+    core::socket_close($sock);
+    return $ret;
+}
+
+# ping(HOST [, TIMEOUT [, FAMILY]])
+func ping(scalar $self, scalar ...@args) scalar {
+    my int $list = core::wantarray() ? 1 : 0;
+    my scalar $host = scalar(@args) > 0 ? $args[0] : undef;
+    my scalar $timeout = scalar(@args) > 1 ? $args[1] : undef;
+    my scalar $ip = undef;
+    if (!defined($host) && defined($self->{"host"})) {
+        $ip = $self->{"host"};
+    } elsif (scalar(@args) > 3 || !defined($host) || "" . $host eq "" || "" . $host eq "0") {
+        die("Usage: \$p->ping([ \$host [, \$timeout [, \$family]]])");
+    }
+    if (!defined($timeout) || "" . $timeout eq "" || $timeout == 0) {
+        $timeout = $self->{"timeout"};
+    }
+    if ($timeout <= 0) {
+        die("Timeout must be greater than 0 seconds");
+    }
+    if (scalar(@args) > 2) {
+        Net::Ping::family_ok($args[2]);
+    }
+    if (!defined($ip)) {
+        $ip = Net::Ping::resolve($self, "" . $host);
+    }
+    if (!defined($ip)) {
+        if ($list) {
+            my array @none = ();
+            return @none;
+        }
+        return undef;
+    }
+    my int $port = int($self->{"port_num"});
+    my int $t0 = core::mono_ms();
+    my num $c0 = core::hires_time();
+    my int $refused = 0;
+    my int $ret = Net::Ping::tcp_connect($ip->[0], $port, $timeout + 0.0, \$refused);
+    if (!$self->{"econnrefused"} && $refused) {
+        $ret = 1;       # "Connection refused" means reachable
+    }
+    if ($list) {
+        my scalar $took = (core::mono_ms() - $t0) / 1000.0;
+        if (!$self->{"hires"}) {
+            $took = int(core::hires_time()) - int($c0);
+        }
+        my array @r = ($ret, $took, $ip->[0]);
+        return @r;
+    }
+    return $ret;
+}
+
+# close() - a tcp ping keeps nothing open
+func close(scalar $self) scalar {
+    return undef;
+}
+
+# pingecho(HOST [, TIMEOUT]) - one tcp ping of the echo port
+func pingecho(scalar $host, scalar ...@t) scalar {
+    my scalar $p = Net::Ping->new("tcp", scalar(@t) > 0 ? $t[0] : undef);
+    my scalar $r = $p->ping($host);
+    return $r;
+}

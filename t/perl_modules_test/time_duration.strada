@@ -1,0 +1,39 @@
+use Time::Duration qw(duration duration_exact ago ago_exact from_now from_now_exact later later_exact earlier earlier_exact concise interval);
+
+func main() int {
+    my array @spans = (0, 1, 2, 59, 60, 61, 89, 90, 91, 119, 120, 130, 150, 3599, 3600, 3601, 3620, 3659, 3660, 5400, 7199, 7200, 7386, 86399, 86400, 86401, 90000, 93784, 129600, 172799, 604800, 2592000, 31535999, 31536000, 31536001, 31622400, 34300800, 63072000, 94798859, 315360000, 1234567890, 31535999, 31492800, 31542650, 31625990);
+    foreach my $s (@spans) {
+        say($s . ": " . duration($s) . " | " . duration($s, 1) . " | " . duration($s, 3) . " | " . duration($s, 4) . " | " . duration_exact($s));
+        say($s . ": " . concise(duration($s)) . " | " . concise(duration_exact($s)) . " | " . concise(ago($s, 3)));
+    }
+    foreach my $s (0, 1, -1, 59, -59, 120, -120, 3661, -3661, 93784, -93784, 4567, 31536000 + 7386, -(31536000 + 7386)) {
+        say($s . ": " . ago($s) . " | " . from_now($s) . " | " . later($s) . " | " . earlier($s));
+        say($s . ": " . ago_exact($s) . " | " . from_now_exact($s) . " | " . later_exact($s) . " | " . earlier_exact($s));
+        say($s . ": " . ago($s, 1) . " | " . from_now($s, 3) . " | " . later($s, 1) . " | " . earlier($s, 4) . " | " . duration($s));
+    }
+    # rounding into the next unit
+    foreach my $s (3599, 86399, 31535999, 59 * 60 + 30, 23 * 3600 + 30 * 60, 364 * 86400 + 12 * 3600, 364 * 86400 + 11 * 3600) {
+        say("round " . $s . ": " . duration($s, 1) . " | " . duration($s, 2) . " | " . duration($s, 3) . " | " . ago($s, 1));
+    }
+    # precision values
+    foreach my $p (0, 1, 2, 3, 4, 5, 10, -1, 2.9) {
+        say("precision " . $p . ": " . duration(34300800 + 3600 * 5 + 61, $p) . " | " . later(-(34300800 + 3600 * 5 + 61), $p));
+    }
+    # fractions and text
+    say("0.4: " . duration(0.4) . " | " . ago(0.4) . " | " . later(-0.4) . " | " . duration_exact(0.4));
+    say("1.6: " . duration(1.6) . " | " . ago(1.6) . " | " . duration_exact(1.6));
+    say("119.9: " . duration(119.9) . " | " . from_now(119.9) . " | " . duration_exact(119.9));
+    say("text: " . duration("90") . " | " . ago("3600") . " | " . duration("1e3") . " | " . earlier("-7200"));
+    say("interval: " . interval(125, 2, " before", " after", "at once") . " | " . interval(-125, 1, " before", " after", "at once")
+        . " | " . interval(0, 1, " before", " after", "at once"));
+    say("concise: " . concise("1 year, 2 days, 5 hours, and 59 seconds") . " | " . concise("1 second") . " | " . concise("2 minutes and 1 second from now")
+        . " | " . concise("right now") . " | " . concise("12 days ago") . " | " . concise("3 seconds and 250 milliseconds"));
+    # milliseconds
+    $Time::Duration::MILLISECOND = 1;
+    foreach my $s (0.001, 0.25, 1.5, 61.007, 3600.999, 59.9996, 86400.5, -2.75, 12) {
+        say("ms " . $s . ": " . duration($s) . " | " . duration($s, 1) . " | " . duration_exact($s) . " | " . ago($s) . " | " . later_exact($s) . " | " . concise(duration($s, 3)));
+    }
+    $Time::Duration::MILLISECOND = 0;
+    say("ms off: " . duration(1.5) . " | " . duration_exact(61.007));
+    return 0;
+}

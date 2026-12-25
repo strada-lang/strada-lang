@@ -1,0 +1,229 @@
+use Text::Balanced qw(extract_delimited extract_bracketed extract_quotelike extract_codeblock extract_variable extract_tagged extract_multiple gen_delimited_pat delimited_pat gen_extract_tagged);
+
+func vis(scalar $x) str {
+    if (!defined($x)) { return "<undef>"; }
+    my str $t = "" . $x;
+    $t =~ s/\n/\\n/g;
+    return "[" . $t . "]";
+}
+func err() str { return Text::Balanced::errstr(); }
+func show(str $label, array @w) void {
+    my array @o = ();
+    foreach my $x (@w) { push(@o, vis($x)); }
+    say($label . ": " . scalar(@w) . " " . join(" ", @o));
+    my str $e = err();
+    if ($e ne "") { say("    error: " . $e); }
+}
+
+func main() int {
+    # ---- gen_delimited_pat
+    say("g1: " . gen_delimited_pat("'\""));
+    say("g2: " . gen_delimited_pat("/", "/"));
+    say("g3: " . gen_delimited_pat("abc", "\\#"));
+    say("g4: " . vis(gen_delimited_pat(" ")));
+    say("g5: " . delimited_pat("`|"));
+    say("g6: " . gen_delimited_pat("'\"", "'"));
+
+    # ---- extract_delimited
+    show("d1", extract_delimited("'quoted' rest"));
+    show("d2", extract_delimited('"a \\" b" tail', '"'));
+    show("d3", extract_delimited("  /path/ more", "/"));
+    show("d4", extract_delimited("no quotes here"));
+    show("d5", extract_delimited("'it''s' x", "'", "", "'"));
+    show("d6", extract_delimited("|a|b|", "|"));
+    show("d7", extract_delimited("  `cmd` z", "`'"));
+    show("d8", extract_delimited("'unterminated"));
+    show("d9", extract_delimited("pre: 'q' post", "'", "pre:\\s*"));
+    show("d10", extract_delimited('"a#"b" c', '"', "", "#"));
+    show("d11", extract_delimited(""));
+    show("d12", extract_delimited("'a\nb' c"));
+    show("d13", extract_delimited("x'a'", "'"));
+    show("d14", extract_delimited("'\x{E9}t\x{E9}' \x{FC}"));
+
+    # ---- extract_bracketed
+    show("b1", extract_bracketed("(a (b) c) rest", "()"));
+    show("b2", extract_bracketed("{ [ ( ) ] } tail"));
+    show("b3", extract_bracketed("  [x [y] z] w", "[]"));
+    show("b4", extract_bracketed("(a ] b)", "()"));
+    show("b5", extract_bracketed("(a [b) c]", "(["));
+    show("b6", extract_bracketed("((unclosed)", "()"));
+    show("b7", extract_bracketed("no bracket", "()"));
+    show("b8", extract_bracketed("(a ')' b) c", "()'"));
+    show("b9", extract_bracketed("(a ')' b) c", "()"));
+    show("b10", extract_bracketed("<a <b> c> d", "<>"));
+    show("b11", extract_bracketed("(esc \\) still) x", "()"));
+    show("b12", extract_bracketed("x(a)", "()"));
+    show("b13", extract_bracketed("x(a) y", "()", "x"));
+    show("b14", extract_bracketed("(a)", "abc"));
+    show("b15", extract_bracketed("{ 'unterminated }", "{}'"));
+    show("b16", extract_bracketed("{ q{ } } } tail", "{}q"));
+    show("b17", extract_bracketed("( m/)/ ) z", "()q"));
+    show("b18", extract_bracketed("()", "()"));
+    show("b19", extract_bracketed("(\x{E9}) \x{FC}", "()"));
+    show("b20", extract_bracketed("[a (b] c)", "[]"));
+    show("b21", extract_bracketed("<x {y} > z"));
+    show("b22", extract_bracketed("{ \"}\" `}` } t", "{\"`"));
+    show("b23", extract_bracketed("(a\n(b)\n) c\n", "("));
+    show("b24", extract_bracketed("[1, [2, 3], {4}] + 5", "[{"));
+
+    # ---- extract_tagged
+    show("t1", extract_tagged("<b>bold</b> rest"));
+    show("t2", extract_tagged("<a href=\"x>y\">link</a>!"));
+    show("t3", extract_tagged("<b>x <b>y</b> z</b> w"));
+    show("t4", extract_tagged("<b>unclosed"));
+    show("t5", extract_tagged("BEGIN stuff END more", "BEGIN", "END"));
+    show("t6", extract_tagged("  {{x}} y", "\\{\\{", "\\}\\}"));
+    show("t7", extract_tagged("<p>a<br>b</p>", undef, undef, undef, { "ignore" => ["<br>"] }));
+    show("t8", extract_tagged("<p>a<i>b</p>", undef, undef, undef, { "reject" => ["<i>"] }));
+    show("t9", extract_tagged("<p>a<i>b</p>", undef, undef, undef, { "reject" => ["<i>"], "fail" => "MAX" }));
+    show("t10", extract_tagged("<p>line one\n\nline two", undef, undef, undef, { "fail" => "PARA" }));
+    show("t11", extract_tagged("<p>no end", undef, undef, undef, { "fail" => "MAX" }));
+    show("t12", extract_tagged("x<b>y</b>", undef, undef, "x"));
+    show("t13", extract_tagged("[[tag]]"));
+    show("t14", extract_tagged("<b>a<i>unbalanced</b>"));
+    show("t15", extract_tagged("/*c*/ code", "/[*]", "[*]/"));
+    show("t16", extract_tagged("<p>a<br>b</p>"));
+    show("t17", extract_tagged("<ns:tag attr='1'>body</ns:tag>tail"));
+    show("t18", extract_tagged("<p>a<i>b</p>", undef, undef, undef, { "reject" => "<i>", "fail" => "PARA" }));
+    my scalar $et = gen_extract_tagged("<b>", "</b>");
+    show("t19", $et->("<b>x</b> y"));
+    show("t20", $et->("<i>x</i> y"));
+
+    # ---- extract_quotelike
+    show("q1", extract_quotelike("'single' rest"));
+    show("q2", extract_quotelike('"dq \\" x" r'));
+    show("q3", extract_quotelike("`cmd` r"));
+    show("q4", extract_quotelike("/pat/gi rest"));
+    show("q5", extract_quotelike("m{a{b}c}x tail"));
+    show("q6", extract_quotelike("s/a/b/g; next"));
+    show("q7", extract_quotelike("s{a}{b}e z"));
+    show("q8", extract_quotelike("s{a} [b]gi z"));
+    show("q9", extract_quotelike("tr/a-z/A-Z/ x"));
+    show("q10", extract_quotelike("y(abc)(xyz)d z"));
+    show("q11", extract_quotelike("q(paren (nested)) r"));
+    show("q12", extract_quotelike("qq[a]b"));
+    show("q13", extract_quotelike("qw/a b c/;"));
+    show("q14", extract_quotelike("qr#x#i z"));
+    show("q15", extract_quotelike("  'pre' "));
+    show("q16", extract_quotelike("m!x!"));
+    show("q17", extract_quotelike("notquote"));
+    show("q18", extract_quotelike("'unterminated"));
+    show("q19", extract_quotelike("q => 1"));
+    show("q20", extract_quotelike("s/a/b"));
+    show("q21", extract_quotelike("<<EOT; next\nbody1\nbody2\nEOT\nafter\n"));
+    show("q22", extract_quotelike("<<'E' . x\nline\nE\nrest"));
+    show("q23", extract_quotelike("?pat? z"));
+    show("q24", extract_quotelike("m  /x y/ z"));
+    show("q25", extract_quotelike("s#a#b\\#c#g r"));
+    show("q26", extract_quotelike("xs/a/b/", "x"));
+    show("q27", extract_quotelike("x 'y'", "x\\s*"));
+    show("q28", extract_quotelike("<<EOT\nnever ends\n"));
+    show("q29", extract_quotelike("s{a}"));
+    show("q30", extract_quotelike("q{unbalanced"));
+    show("q31", extract_quotelike("s/a/b\\/"));
+    show("q32", extract_quotelike("m"));
+
+    # ---- extract_variable
+    show("v1", extract_variable('$x = 1'));
+    show("v2", extract_variable('$h->{key}[2] rest'));
+    show("v3", extract_variable('@{$r}{a,b} z'));
+    show("v4", extract_variable('$obj->method(1,2)->[0] + 1'));
+    show("v5", extract_variable('%h'));
+    show("v6", extract_variable('$#array - 1'));
+    show("v7", extract_variable('  $a::b::c[1] t'));
+    show("v8", extract_variable('not a var'));
+    show("v9", extract_variable('$1 x'));
+    show("v10", extract_variable('$_'));
+    show("v11", extract_variable('${ name } x'));
+    show("v12", extract_variable('$$ref[0] x'));
+    show("v13", extract_variable('&x'));
+    show("v14", extract_variable('\&foo(1) y'));
+    show("v15", extract_variable('$x->y->z w'));
+    show("v16", extract_variable('$ 5'));
+    show("v17", extract_variable('$h{"a b"}{c} = 1'));
+
+    # ---- extract_codeblock
+    show("c1", extract_codeblock('{ $x = 1; } rest'));
+    show("c2", extract_codeblock('{ if ($a) { b() } } tail'));
+    show("c3", extract_codeblock('{ "}" } z'));
+    show("c4", extract_codeblock('{ unclosed'));
+    show("c5", extract_codeblock('(a [b] c) d', '(['));
+    show("c6", extract_codeblock('{ $y =~ m/}/ } x'));
+    show("c7", extract_codeblock('{ $h{a} } y'));
+    show("c8", extract_codeblock('< {a} > z', '{', undef, '<'));
+    show("c9", extract_codeblock("{ # comment }\n } r"));
+    show("c10", extract_codeblock('{ a => 1 } q'));
+    show("c11", extract_codeblock('no block'));
+    show("c12", extract_codeblock('{ a ) } z'));
+    show("c13", extract_codeblock('{ $a = $b / 2; $c = 4 / $d } w'));
+    show("c14", extract_codeblock('{ a { b } [ c } d', '{'));
+    show("c15", extract_codeblock('x { y } z', '{', 'x\s*'));
+
+    # ---- extract_multiple
+    my scalar $fb = func (scalar $T_) { return extract_bracketed($T_, "()"); };
+    my scalar $fq = func (scalar $T_) { return extract_quotelike($T_); };
+    show("m1", extract_multiple("a 'b c' d (e f) g", [$fb, $fq], undef, 0));
+    show("m2", extract_multiple("a 'b c' d (e f) g", [$fb, $fq], undef, 1));
+    show("m3", extract_multiple("a 'b c' d (e f) g", [$fb, $fq], 2, 0));
+    show("m4", extract_multiple("abc 123 def", ["[a-z]+", "(\\d)\\d*"], undef, 1));
+    show("m5", extract_multiple("abc 123 def", ["[a-z]+", "(\\d)\\d*"]));
+    my array @m6 = extract_multiple("x = 1", [{ "Word" => "[a-z]+" }, { "Num" => "\\d+" }], undef, 1);
+    foreach my $f (@m6) { say("m6: " . ref($f) . " " . $$f); }
+    show("m7", extract_multiple('$a = "str" . { code } ;'));
+    show("m8", extract_multiple('$x{a} = q(b) + /re/ ;', undef, undef, 1));
+    show("m9", extract_multiple("(a)(b) 'c'(d)", [$fb]));
+    show("m10", extract_multiple("", [$fb]));
+    show("m11", extract_multiple("plain text only", [$fb, $fq]));
+    show("m12", extract_multiple("1 / 2 / 3; /re/", undef, undef, 0));
+    show("m13", extract_multiple("a,b;c", [",", ";"], undef, 0));
+    show("m14", extract_multiple("(a) x (b) y", [$fb], 3));
+    show("m15", extract_multiple("as/x/y/ b s/p/q/ c", undef, undef, 0));
+    show("m16", extract_multiple("f(1) / 2 + g(/x/) =~ m/y/", undef, undef, 1));
+    show("m17", extract_multiple("a {b {c} d} e \"s t\" [x] z", undef, undef, 0));
+
+    # ---- one value wanted, text passed by reference
+    my str $t = "(a) (b) c";
+    my $x = extract_bracketed(\$t, "()");
+    say("r1: " . vis($x) . " " . vis($t));
+    $x = extract_bracketed(\$t, "()");
+    say("r2: " . vis($x) . " " . vis($t));
+    $x = extract_bracketed(\$t, "()");
+    say("r3: " . vis($x) . " " . vis($t) . " " . err());
+    $t = "'a' \"b\" c";
+    $x = extract_delimited(\$t);
+    say("r4: " . vis($x) . " " . vis($t));
+    $t = "<<EOT . more;\nbody\nEOT\nafter\n";
+    $x = extract_quotelike(\$t);
+    say("r5: " . vis($x) . " " . vis($t));
+    $t = "<b>x</b> tail";
+    $x = extract_tagged(\$t);
+    say("r6: " . vis($x) . " " . vis($t));
+    $t = '$v->[1] = 2';
+    $x = extract_variable(\$t);
+    say("r7: " . vis($x) . " " . vis($t));
+    $t = "{ a } b";
+    $x = extract_codeblock(\$t);
+    say("r8: " . vis($x) . " " . vis($t));
+    $t = "ab (c) d";
+    $x = extract_multiple(\$t, [$fb]);
+    say("r9: " . vis($x) . " " . vis($t));
+    $t = "ab (c) d";
+    $x = extract_multiple(\$t, [$fb], undef, 1);
+    say("r10: " . vis($x) . " " . vis($t));
+    my $s1 = extract_bracketed("(p) q", "()");
+    say("r11: " . vis($s1));
+
+    # a list wanted, text passed by reference
+    $t = "(a) (b) c";
+    my @rl = extract_bracketed(\$t, "()");
+    say("r12: " . scalar(@rl) . " " . vis($rl[0]) . " " . vis($rl[1]) . " " . vis($rl[2]) . " text " . vis($t));
+
+    # ---- a list assignment
+    Text::Balanced::list_always(1);
+    my ($la, $lb, $lc) = extract_bracketed(" (p) q", "()");
+    Text::Balanced::list_always(0);
+    say("l1: " . vis($la) . " " . vis($lb) . " " . vis($lc));
+    my @lr = extract_delimited("'a' b");
+    say("l2: " . scalar(@lr) . " " . vis($lr[0]) . " " . vis($lr[1]));
+    return 0;
+}

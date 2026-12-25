@@ -1,0 +1,370 @@
+use Archive::Tar;
+use Digest::MD5;
+
+func p(str $label, scalar $v) void {
+    say($label . ": " . (defined($v) ? "" . $v : "undef"));
+}
+
+func md5_file(str $path) str {
+    return Digest::MD5::md5_hex(core::slurp($path));
+}
+
+func ent(scalar $tar, str $name) scalar {
+    my array @l = $tar->get_files($name);
+    return $l[0];
+}
+
+func sh(str $cmd) str {
+    return core::qx("export LC_ALL=C; " . $cmd . " 2>&1");
+}
+
+# remove a directory tree, entry by entry
+func rmtree(str $dir) void {
+    foreach my str $n (sort(core::readdir($dir))) {
+        my str $f = $dir . "/" . $n;
+        if (core::is_symlink($f) || !(-d $f)) {
+            core::unlink($f);
+        } else {
+            rmtree($f);
+        }
+    }
+    core::rmdir($dir);
+}
+
+func describe(scalar $f) str {
+    return $f->full_path() . " type=" . $f->type() . " size=" . $f->size() . " mode=" . sprintf("%04o", $f->mode())
+        . " mtime=" . $f->mtime() . " uid=" . $f->uid() . " gid=" . $f->gid()
+        . " uname=" . $f->uname() . " gname=" . $f->gname() . " link=" . $f->linkname()
+        . " file=" . ($f->is_file() ? 1 : 0) . " dir=" . ($f->is_dir() ? 1 : 0) . " sym=" . ($f->is_symlink() ? 1 : 0)
+        . " prefix=[" . $f->prefix() . "] name=[" . $f->name() . "]";
+}
+
+func stat_line(str $path) str {
+    if (core::is_symlink($path)) {
+        return "symlink -> " . core::readlink($path);
+    }
+    if (-d $path) {
+        return "dir";
+    }
+    if (!(-e $path)) {
+        return "missing";
+    }
+    my scalar $st = core::stat($path);
+    return "file size=" . $st->{"size"} . " mode=" . sprintf("%04o", $st->{"mode"} & 07777) . " mtime=" . $st->{"mtime"};
+}
+
+func main() int {
+    $Archive::Tar::WARN = 0;
+    core::umask(022);
+    my str $dir = core::mkdtemp("/tmp/artar-XXXXXX");
+    my hash %o = ("mtime" => 1700000000, "uid" => 1000, "gid" => 100, "uname" => "user", "gname" => "users");
+    my str $long = "long/" . ("n" x 120) . ".txt";
+    my array @dd = ("directory") x 12;
+    my str $deep = join("/", @dd) . "/leaf.txt";
+    my str $binary = "";
+    my int $i = 0;
+    while ($i < 256) { $binary .= core::byte($i); $i = $i + 1; }
+
+    # ---- building an archive in memory ----
+    my $tar = Archive::Tar->new();
+    p("empty list", scalar(my @none = $tar->list_files()));
+    my $f = $tar->add_data("a.txt", "alpha\n", { %o, "mode" => 0644 });
+    p("add_data returns", ref($f));
+    $tar->add_data("dir/", "", { %o, "mode" => 0755, "type" => 5 });
+    $tar->add_data("dir/b.txt", "bravo bravo\n", { %o, "mode" => 0600 });
+    $tar->add_data("dir/sub/c.bin", $binary x 3, { %o, "mode" => 0755 });
+    $tar->add_data("empty", "", { %o, "mode" => 0644 });
+    $tar->add_data("link", "", { %o, "mode" => 0777, "type" => 2, "linkname" => "a.txt" });
+    $tar->add_data("./dot//slash/../x.txt", "x", { %o, "mode" => 0644 });
+    $tar->add_data("exact", "e" x 512, { %o, "mode" => 0644 });
+    p("list", join(" | ", $tar->list_files()));
+    foreach my $e ($tar->get_files()) {
+        say("entry " . describe($e));
+    }
+    p("contains a.txt", $tar->contains_file("a.txt"));
+    p("contains dir/b.txt", $tar->contains_file("dir/b.txt"));
+    p("contains nothing", $tar->contains_file("nothing"));
+    p("contains undef", $tar->contains_file(undef));
+    p("get_content", $tar->get_content("dir/b.txt"));
+    p("get_content binary length", core::byte_length($tar->get_content("dir/sub/c.bin")));
+    p("get_content missing", $tar->get_content("missing"));
+    p("error", $tar->error());
+    p("class error", Archive::Tar->error());
+    my array @two = $tar->get_files("a.txt", "nothing", "empty");
+    p("get_files named", join(",", map { $_->name(); } @two));
+    foreach my $h ($tar->list_files(["name", "size", "mode"])) {
+        say("props " . join(" ", map { $_ . "=" . $h->{$_}; } sort(keys(%{$h}))));
+    }
+    p("list name only", join(",", $tar->list_files(["name"])));
+    my $one = ent($tar, "a.txt");
+    p("has_content", $one->has_content() . ent($tar, "empty")->has_content());
+    p("file get_content", $one->get_content());
+    p("validate without raw", $one->validate());
+
+    # ---- writing ----
+    my str $t1 = $dir . "/one.tar";
+    p("write", $tar->write($t1));
+    p("size", core::byte_length(core::slurp($t1)));
+    p("md5", md5_file($t1));
+    print(sh("TZ=UTC tar tvf " . $t1));
+    my str $as_string = $tar->write();
+    p("write to string", core::byte_length($as_string) . " " . Digest::MD5::md5_hex($as_string));
+
+    # ---- reading it back ----
+    my $back = Archive::Tar->new($t1);
+    p("read back", join(" | ", $back->list_files()));
+    foreach my $e ($back->get_files()) {
+        say("entry " . describe($e));
+    }
+    p("content same", $back->get_content("dir/sub/c.bin") eq ($binary x 3) ? "yes" : "no");
+    p("validate", ent($back, "a.txt")->validate());
+    my $again = Archive::Tar->new();
+    my $count = $again->read($t1);
+    p("read count", $count);
+    my array @objs = $again->read($t1);
+    p("read list", scalar(@objs) . " " . ref($objs[0]));
+    my str $t1b = $dir . "/one-again.tar";
+    $back->write($t1b);
+    p("rewritten md5 same", md5_file($t1b) eq md5_file($t1) ? "yes" : "no");
+
+    # ---- long names ----
+    my $lt = Archive::Tar->new();
+    $lt->add_data($long, "long name\n", { %o, "mode" => 0644 });
+    $lt->add_data($deep, "deep\n", { %o, "mode" => 0644 });
+    $lt->add_data(("p" x 150) . "/" . ("q" x 100), "edge\n", { %o, "mode" => 0644 });
+    foreach my $e ($lt->get_files()) {
+        say("long entry prefix=" . length($e->prefix()) . " name=" . length($e->name()) . " full=" . length($e->full_path()));
+    }
+    my str $t2 = $dir . "/long.tar";
+    $lt->write($t2);
+    p("long size", core::byte_length(core::slurp($t2)));
+    print(sh("TZ=UTC tar tf " . $t2));
+    my $lb = Archive::Tar->new($t2);
+    p("long names back", join(",", map { length($_); } $lb->list_files()));
+    p("long name same", ($lb->list_files())[0] eq $long ? "yes" : "no");
+    p("deep name same", ($lb->list_files())[1] eq $deep ? "yes" : "no");
+    p("long content", $lb->get_content($long));
+    p("deep content", $lb->get_content($deep));
+
+    # ---- an archive made by GNU tar ----
+    my str $src = $dir . "/src";
+    core::mkdir($src, 0755);
+    core::mkdir($src . "/pkg", 0755);
+    core::mkdir($src . "/pkg/lib", 0755);
+    core::spew($src . "/pkg/README", "read me\n");
+    core::spew($src . "/pkg/lib/code.pl", "print 1;\n" x 100);
+    core::spew($src . "/pkg/" . ("w" x 110), "long gnu\n");
+    core::spew($src . "/pkg/empty", "");
+    core::symlink("README", $src . "/pkg/readme.lnk");
+    core::symlink(("t" x 120), $src . "/pkg/longlink.lnk");
+    core::chmod($src . "/pkg/lib/code.pl", 0755);
+    core::chmod($src . "/pkg/README", 0640);
+    foreach my str $fmt ("gnu", "ustar", "pax", "v7") {
+        my str $tf = $dir . "/gnu-" . $fmt . ".tar";
+        my str $names = ($fmt eq "gnu" || $fmt eq "pax") ? "pkg" : "pkg/README pkg/lib pkg/empty pkg/readme.lnk";
+        sh("cd " . $src . " && tar --format=" . $fmt . " --sort=name --owner=build:1234 --group=staff:567 --mtime=\@1600000000 -cf " . $tf . " " . $names);
+        my $g = Archive::Tar->new($tf);
+        p($fmt . " list", join(" | ", map { length($_) > 60 ? substr($_, 0, 10) . "..." . length($_) : $_; } $g->list_files()));
+        foreach my $e ($g->get_files()) {
+            say($fmt . " entry type=" . $e->type() . " size=" . $e->size() . " mode=" . sprintf("%04o", $e->mode())
+                . " mtime=" . $e->mtime() . " uid=" . $e->uid() . " gid=" . $e->gid() . " uname=" . $e->uname()
+                . " gname=" . $e->gname() . " magic=[" . $e->magic() . "] version=[" . $e->version() . "] link="
+                . (length($e->linkname()) > 60 ? length($e->linkname()) : $e->linkname()));
+        }
+        p($fmt . " README", $g->get_content("pkg/README"));
+        p($fmt . " code length", length($g->get_content("pkg/lib/code.pl")));
+        core::unlink($tf);
+    }
+    sh("cd " . $src . " && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=\@1600000000 -czf " . $dir . "/gnu.tar.gz pkg/README pkg/lib");
+    my $gz = Archive::Tar->new($dir . "/gnu.tar.gz");
+    p("gzip read", join(" | ", $gz->list_files()));
+    p("gzip content", $gz->get_content("pkg/README"));
+    core::unlink($dir . "/gnu.tar.gz");
+
+    # ---- add_files from disk ----
+    core::utime($src . "/pkg/README", 1500000000, 1500000000);
+    core::utime($src . "/pkg/lib/code.pl", 1500000001, 1500000001);
+    my str $cwd = core::getcwd();
+    core::chdir($src);
+    my $disk = Archive::Tar->new();
+    my array @added = $disk->add_files("pkg/README", "pkg/lib", "pkg/lib/code.pl", "pkg/readme.lnk", "pkg/nothing");
+    core::chdir($cwd);
+    p("add_files returned", scalar(@added));
+    p("add_files error", $disk->error());
+    foreach my $e ($disk->get_files()) {
+        say("disk " . $e->full_path() . " type=" . $e->type() . " size=" . $e->size() . " mode=" . sprintf("%04o", $e->mode())
+            . ($e->is_file() ? " mtime=" . $e->mtime() : "") . " link=" . $e->linkname() . " prefix=[" . $e->prefix() . "] name=[" . $e->name() . "]");
+    }
+    p("disk content", $disk->get_content("pkg/README"));
+    foreach my $e ($disk->get_files()) { $e->uid(0); $e->gid(0); $e->uname("root"); $e->gname("root"); $e->mtime(1500000000); }
+    my str $t3 = $dir . "/disk.tar";
+    $disk->write($t3);
+    p("disk md5", md5_file($t3));
+    print(sh("TZ=UTC tar tvf " . $t3));
+
+    # ---- changing ----
+    p("rename", $tar->rename("a.txt", "moved/to/z.txt"));
+    p("rename missing", $tar->rename("nope", "x"));
+    p("rename error", $tar->error());
+    p("replace_content", $tar->replace_content("dir/b.txt", "new content\n"));
+    p("replaced", $tar->get_content("dir/b.txt") . "size " . ent($tar, "dir/b.txt")->size());
+    p("chmod", $tar->chmod("empty", "0600"));
+    p("chmod bad", $tar->chmod("empty", "999"));
+    p("chown", $tar->chown("empty", "alice", "staff"));
+    p("chown colon", $tar->chown("exact", "bob:wheel"));
+    my $ee = ent($tar, "empty");
+    p("after chmod/chown", sprintf("%04o", $ee->mode()) . " " . $ee->uname() . " " . $ee->gname() . " " . ent($tar, "exact")->uname() . ":" . ent($tar, "exact")->gname());
+    my array @left = $tar->remove("link", "dot/slash/../x.txt", "nothing");
+    p("remove returned", scalar(@left));
+    p("after changes", join(" | ", sort($tar->list_files())));
+    my $x = ent($tar, "exact");
+    $x->rename("renamed/by/object");
+    $x->replace_content("obj\n");
+    $x->chmod(711);
+    p("object methods", $x->full_path() . " " . $x->size() . " " . sprintf("%04o", $x->mode()) . " [" . $x->prefix() . "][" . $x->name() . "]");
+    my $cl = $x->clone();
+    $cl->name("clone");
+    p("clone", $cl->full_path() . " / " . $x->full_path());
+    my str $t4 = $dir . "/changed.tar";
+    $tar->write($t4);
+    p("changed md5", md5_file($t4));
+    print(sh("TZ=UTC tar tvf " . $t4));
+
+    # ---- gzip, prefix, settings ----
+    my str $tz = $dir . "/one.tar.gz";
+    p("write gzip", $back->write($tz, 1));
+    my str $zb = core::slurp($tz);
+    p("gzip magic", sprintf("%02x%02x", core::get_byte($zb, 0), core::get_byte($zb, 1)));
+    print(sh("TZ=UTC tar tzvf " . $tz));
+    my $zr = Archive::Tar->new($tz);
+    p("gzip back", join(" | ", $zr->list_files()));
+    my str $tp = $dir . "/prefixed.tar";
+    $back->write($tp, 0, "top/level");
+    p("prefixed md5", md5_file($tp));
+    print(sh("tar tf " . $tp));
+    $Archive::Tar::DO_NOT_USE_PREFIX = 1;
+    $back->write($tp);
+    p("no prefix md5", md5_file($tp));
+    $back->write($tp, 0, "top");
+    print(sh("tar tf " . $tp));
+    $Archive::Tar::DO_NOT_USE_PREFIX = 0;
+    $Archive::Tar::ZERO_PAD_NUMBERS = 1;
+    $back->write($tp);
+    p("zero pad md5", md5_file($tp));
+    $Archive::Tar::ZERO_PAD_NUMBERS = 0;
+    core::unlink($tp);
+
+    # ---- extracting ----
+    my str $out = $dir . "/out";
+    core::mkdir($out, 0755);
+    $back->setcwd($out);
+    my array @ex = $back->extract();
+    p("extract returned", scalar(@ex));
+    foreach my str $n ("a.txt", "dir", "dir/b.txt", "dir/sub/c.bin", "empty", "link", "dot/x.txt", "exact", "nothing") {
+        say("extracted " . $n . ": " . stat_line($out . "/" . $n));
+    }
+    p("extracted content", core::slurp($out . "/dir/b.txt"));
+    p("extracted binary same", core::slurp($out . "/dir/sub/c.bin") eq ($binary x 3) ? "yes" : "no");
+    rmtree($out);
+    core::mkdir($out, 0755);
+    my array @ex2 = $back->extract("dir/b.txt", "empty");
+    p("extract two", scalar(@ex2) . " " . join(",", sort(core::readdir($out))) . " " . join(",", sort(core::readdir($out . "/dir"))));
+    my array @ex3 = $back->extract("nothing");
+    p("extract missing", scalar(@ex3) . " " . $back->error());
+    p("extract_file", $back->extract_file("a.txt", $out . "/elsewhere/renamed.txt"));
+    say("extract_file to: " . stat_line($out . "/elsewhere/renamed.txt"));
+    p("extract_file missing", $back->extract_file("nothing"));
+    p("extract_file error", $back->error());
+    p("extract_file in place", $back->extract_file("exact"));
+    say("in place: " . stat_line($out . "/exact"));
+    p("file extract", ent($back, "a.txt")->extract($out . "/by-object.txt"));
+    say("by object: " . stat_line($out . "/by-object.txt"));
+    $Archive::Tar::CHMOD = 0;
+    $back->extract_file("dir/sub/c.bin", $out . "/nochmod.bin");
+    say("without chmod: " . stat_line($out . "/nochmod.bin"));
+    $Archive::Tar::CHMOD = 1;
+
+    # unsafe entries
+    my $bad = Archive::Tar->new();
+    $bad->setcwd($out);
+    $bad->add_data("../escape.txt", "no", { %o });
+    $bad->add_data("/tmp/artar-absolute.txt", "no", { %o });
+    $bad->add_data("ok/../../escape2.txt", "no", { %o });
+    $bad->add_data("up.lnk", "", { %o, "type" => 2, "linkname" => "../a.txt" });
+    $bad->add_data("abs.lnk", "", { %o, "type" => 2, "linkname" => "/etc/passwd" });
+    foreach my str $n ($bad->list_files()) {
+        my $r = $bad->extract_file($n);
+        say("unsafe " . $n . ": " . (defined($r) ? $r : "undef") . " / " . $bad->error());
+    }
+    p("nothing escaped", (-e ($dir . "/escape.txt") || -e "/tmp/artar-absolute.txt" || -e ($dir . "/escape2.txt")) ? "ESCAPED" : "yes");
+    core::symlink($dir, $out . "/sneaky");
+    $bad->add_data("sneaky/file.txt", "no", { %o });
+    my $sr = $bad->extract_file("sneaky/file.txt");
+    my str $serr = $bad->error();
+    $serr =~ s/\(.*\)/(...)/;
+    say("through a symlink: " . (defined($sr) ? $sr : "undef") . " / " . $serr);
+    $Archive::Tar::INSECURE_EXTRACT_MODE = 1;
+    p("insecure mode", $bad->extract_file("../escape.txt"));
+    say("escaped file: " . (-e ($dir . "/escape.txt") ? "exists" : "missing"));
+    core::unlink($dir . "/escape.txt");
+    $Archive::Tar::INSECURE_EXTRACT_MODE = 0;
+    rmtree($out);
+
+    # ---- errors ----
+    my $nf = Archive::Tar->new($dir . "/missing.tar");
+    p("new on a missing file", defined($nf) ? "object" : "undef");
+    p("class error", Archive::Tar->error());
+    my $er = Archive::Tar->new();
+    my $rc = $er->read($dir . "/missing.tar");
+    p("read missing", $rc ? "true" : "false");
+    my str $em = $er->error();
+    $em =~ s/'.*'/'FILE'/;
+    p("read missing error", $em);
+    p("read undef", scalar(my @ru = $er->read()));
+    p("read undef error", $er->error());
+    core::spew($dir . "/short.tar", "too short");
+    p("short", defined(Archive::Tar->new($dir . "/short.tar")) ? "object" : "undef");
+    my $shc = Archive::Tar->new()->read($dir . "/short.tar");
+    p("short read error", ($shc ? "true" : "false") . " / " . Archive::Tar->error());
+    core::spew($dir . "/zeros.tar", core::byte(0) x 2048);
+    my $zt = Archive::Tar->new();
+    my $zc = $zt->read($dir . "/zeros.tar");
+    p("zeros", $zc);
+    p("new on zeros", defined(Archive::Tar->new($dir . "/zeros.tar")) ? "object" : "undef");
+    p("new on zeros error", Archive::Tar->error());
+    my str $good = core::slurp($t1);
+    my str $corrupt = core::byte_substr($good, 0, 2) . "Z" . core::byte_substr($good, 3, core::byte_length($good) - 3);
+    core::spew($dir . "/corrupt.tar", $corrupt);
+    my $ct = Archive::Tar->new();
+    my $cn = $ct->read($dir . "/corrupt.tar");
+    p("corrupt header", $cn . " / " . $ct->error());
+    core::spew($dir . "/cut.tar", core::byte_substr($good, 0, 512 + 100));
+    my $cu = Archive::Tar->new();
+    my $cun = $cu->read($dir . "/cut.tar");
+    my str $cue = $cu->error();
+    $cue =~ s/ at offset.*//;
+    p("truncated", $cun . " / " . $cue);
+    p("add_data without data", defined($tar->add_data("x")) ? "object" : "undef");
+    p("add_data error", $tar->error());
+    p("clear", $tar->clear());
+    p("after clear", scalar(my @ac = $tar->list_files()));
+    my array @nothing = $tar->extract();
+    p("extract empty", scalar(@nothing) . " / " . $tar->error());
+
+    # ---- class methods ----
+    core::chdir($src);
+    p("create_archive", Archive::Tar->create_archive($dir . "/made.tar", 0, "pkg/README", "pkg/lib/code.pl"));
+    p("create_archive empty", Archive::Tar->create_archive($dir . "/made2.tar", 0));
+    p("create_archive error", Archive::Tar->error());
+    core::chdir($cwd);
+    p("list_archive", join(",", Archive::Tar->list_archive($dir . "/made.tar")));
+    core::unlink($dir . "/made.tar");
+
+    foreach my str $n ("short.tar", "zeros.tar", "corrupt.tar", "cut.tar", "one.tar", "one-again.tar", "long.tar", "disk.tar", "changed.tar", "one.tar.gz") {
+        core::unlink($dir . "/" . $n);
+    }
+    rmtree($src);
+    p("scratch left", join(",", core::readdir($dir)));
+    core::rmdir($dir);
+    return 0;
+}

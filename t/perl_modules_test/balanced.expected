@@ -1,0 +1,202 @@
+g1: (?:\'(?:[^\\\']*(?:\\.[^\\\']*)*)\'|\"(?:[^\\\"]*(?:\\.[^\\\"]*)*)\")
+g2: (?:\/(?:[^\/]*(?:(?:\/\/)[^\/]*)*)\/)
+g3: (?:a(?:[^\\a]*(?:\\.[^\\a]*)*)a|b(?:[^\#b]*(?:\#.[^\#b]*)*)b|c(?:[^\#c]*(?:\#.[^\#c]*)*)c)
+g4: []
+g5: (?:\`(?:[^\\\`]*(?:\\.[^\\\`]*)*)\`|\|(?:[^\\\|]*(?:\\.[^\\\|]*)*)\|)
+g6: (?:\'(?:[^\']*(?:(?:\'\')[^\']*)*)\'|\"(?:[^\'\"]*(?:\'.[^\'\"]*)*)\")
+d1: 3 ['quoted'] [ rest] []
+d2: 3 ["a \" b"] [ tail] []
+d3: 3 [/path/] [ more] [  ]
+d4: 3 <undef> [no quotes here] <undef>
+    error: Not a delimited pattern, detected at offset 0
+d5: 3 ['it''s'] [ x] []
+d6: 3 [|a|] [b|] []
+d7: 3 [`cmd`] [ z] [  ]
+d8: 3 <undef> ['unterminated] <undef>
+    error: Not a delimited pattern, detected at offset 0
+d9: 3 ['q'] [ post] [pre: ]
+d10: 3 ["a#"b"] [ c] []
+d11: 3 <undef> [] <undef>
+    error: Not a delimited pattern, detected at offset 0
+d12: 3 ['a\nb'] [ c] []
+d13: 3 <undef> [x'a'] <undef>
+    error: Not a delimited pattern, detected at offset 0
+d14: 3 ['été'] [ ü] []
+b1: 3 [(a (b) c)] [ rest] []
+b2: 3 [{ [ ( ) ] }] [ tail] []
+b3: 3 [[x [y] z]] [ w] [  ]
+b4: 3 [(a ] b)] [] []
+b5: 3 <undef> [(a [b) c]] <undef>
+    error: Mismatched closing bracket: expected "]" but found ")", detected at offset 6
+b6: 3 <undef> [((unclosed)] <undef>
+    error: Unmatched opening bracket(s): (.., detected at offset 11
+b7: 3 <undef> [no bracket] <undef>
+    error: Did not find opening bracket after prefix: "(?^:\G\s*)", detected at offset 0
+b8: 3 [(a ')' b)] [ c] []
+b9: 3 [(a ')] [' b) c] []
+b10: 3 [<a <b> c>] [ d] []
+b11: 3 [(esc \) still)] [ x] []
+b12: 3 <undef> [x(a)] <undef>
+    error: Did not find opening bracket after prefix: "(?^:\G\s*)", detected at offset 0
+b13: 3 [(a)] [ y] [x]
+b14: 3 <undef> [(a)] <undef>
+    error: Did not find a suitable bracket in delimiter: "abc", detected at offset 0
+b15: 3 <undef> [{ 'unterminated }] <undef>
+    error: Unmatched embedded quote ('), detected at offset 3
+b16: 3 [{ q{ } }] [ } tail] []
+b17: 3 [( m/)/ )] [ z] []
+b18: 3 [()] [] []
+b19: 3 [(é)] [ ü] []
+b20: 3 [[a (b]] [ c)] []
+b21: 3 [<x {y} >] [ z] []
+b22: 3 [{ "}" `}` }] [ t] []
+b23: 3 [(a\n(b)\n)] [ c\n] []
+b24: 3 [[1, [2, 3], {4}]] [ + 5] []
+t1: 6 [<b>bold</b>] [ rest] [] [<b>] [bold] [</b>]
+t2: 6 [<a href="x>y">link</a>] [!] [] [<a href="x>y">] [link] [</a>]
+t3: 6 [<b>x <b>y</b> z</b>] [ w] [] [<b>] [x <b>y</b> z] [</b>]
+t4: 3 <undef> [<b>unclosed] <undef>
+    error: Did not find closing tag, detected at offset 11
+t5: 6 [BEGIN stuff END] [ more] [] [BEGIN] [ stuff ] [END]
+t6: 6 [{{x}}] [ y] [  ] [{{] [x] [}}]
+t7: 6 [<p>a<br>b</p>] [] [] [<p>] [a<br>b] [</p>]
+t8: 3 <undef> [<p>a<i>b</p>] <undef>
+    error: Found invalid nested tag: <i>, detected at offset 4
+t9: 6 [<p>a] [<i>b</p>] [] [<p>] [a] []
+t10: 6 [<p>line one] [\n\nline two] [] [<p>] [line one] []
+t11: 6 [<p>no end] [] [] [<p>] [no end] []
+t12: 6 [<b>y</b>] [] [x] [<b>] [y] [</b>]
+t13: 3 <undef> [[[tag]]] <undef>
+    error: Did not find opening tag: /<\w+(?:(?:\'(?:[^\\\']*(?:\\.[^\\\']*)*)\'|\"(?:[^\\\"]*(?:\\.[^\\\"]*)*)\")|[^>])*>/, detected at offset 0
+t14: 3 <undef> [<b>a<i>unbalanced</b>] <undef>
+    error: Found unbalanced nested tag: <i>, detected at offset 4
+t15: 6 [/*c*/] [ code] [] [/*] [c] [*/]
+t16: 3 <undef> [<p>a<br>b</p>] <undef>
+    error: Found unbalanced nested tag: <br>, detected at offset 4
+t17: 6 [<ns:tag attr='1'>body</ns:tag>] [tail] [] [<ns:tag attr='1'>] [body] [</ns:tag>]
+t18: 6 [<p>a] [<i>b</p>] [] [<p>] [a] []
+t19: 6 [<b>x</b>] [ y] [] [<b>] [x] [</b>]
+t20: 3 <undef> [<i>x</i> y] <undef>
+    error: Did not find opening tag: /(?^:<b>)/, detected at offset 0
+q1: 11 ['single'] [ rest] [] [] ['] [single] ['] [] [] [] []
+q2: 11 ["dq \" x"] [ r] [] [] ["] [dq \" x] ["] [] [] [] []
+q3: 11 [`cmd`] [ r] [] [] [`] [cmd] [`] [] [] [] []
+q4: 11 [/pat/gi] [ rest] [] [] [/] [pat] [/] [] [] [] [gi]
+q5: 11 [m{a{b}c}x] [ tail] [] [m] [{] [a{b}c] [}] [] [] [] [x]
+q6: 11 [s/a/b/g] [; next] [] [s] [/] [a] [/] [/] [b] [/] [g]
+q7: 11 [s{a}{b}e] [ z] [] [s] [{] [a] [}] [{] [b] [}] [e]
+q8: 11 [s{a} [b]gi] [ z] [] [s] [{] [a] [}] [ ] [[b] []] [gi]
+q9: 11 [tr/a-z/A-Z/] [ x] [] [tr] [/] [a-z] [/] [/] [A-Z] [/] []
+q10: 11 [y(abc)(xyz)d] [ z] [] [y] [(] [abc] [)] [(] [xyz] [)] [d]
+q11: 11 [q(paren (nested))] [ r] [] [q] [(] [paren (nested)] [)] [] [] [] []
+q12: 11 [qq[a]] [b] [] [qq] [[] [a] []] [] [] [] []
+q13: 11 [qw/a b c/] [;] [] [qw] [/] [a b c] [/] [] [] [] []
+q14: 11 [qr#x#i] [ z] [] [qr] [#] [x] [#] [] [] [] [i]
+q15: 11 ['pre'] [ ] [  ] [] ['] [pre] ['] [] [] [] []
+q16: 11 [m!x!] [] [] [m] [!] [x] [!] [] [] [] []
+q17: 3 <undef> [notquote] <undef>
+    error: No quotelike operator found after prefix at "notquote...", detected at offset 0
+q18: 3 <undef> ['unterminated] <undef>
+    error: Did not find closing delimiter to match ''' at "'unterminated...", detected at offset 0
+q19: 3 <undef> [q => 1] <undef>
+    error: quotelike q was actually quoted by '=>', detected at offset 3
+q20: 3 <undef> [s/a/b] <undef>
+    error: quotelike q was actually quoted by '=>', detected at offset 3
+q21: 11 [<<EOT\nbody1\nbody2\nEOT\n] [; next\nafter\n] [] [<<] [EOT] [body1\nbody2\n] [EOT\n] [] [] [] []
+q22: 11 [<<'E'\nline\nE\n] [ . x\nrest] [] [<<] ['E'] [line\n] [E\n] [] [] [] []
+q23: 3 <undef> [?pat? z] <undef>
+    error: No quotelike operator found after prefix at "?pat? z...", detected at offset 0
+q24: 11 [m  /x y/] [ z] [] [m] [/] [x y] [/] [] [] [] []
+q25: 11 [s#a#b\#c#g] [ r] [] [s] [#] [a] [#] [#] [b\#c] [#] [g]
+q26: 3 <undef> [xs/a/b/] <undef>
+    error: No quotelike operator found after prefix at "s/a/b/...", detected at offset 1
+q27: 11 ['y'] [] [x ] [] ['] [y] ['] [] [] [] []
+q28: 3 <undef> [<<EOT\nnever ends\n] <undef>
+    error: Missing here doc terminator ('EOT') after "<<EOT
+never ends
+...", detected at offset 5
+q29: 3 <undef> [s{a}] <undef>
+    error: Missing second block for quotelike s, detected at offset 4
+q30: 3 <undef> [q{unbalanced] <undef>
+    error: Unmatched opening bracket(s): {.., detected at offset 12
+q31: 11 [s/a/b\/] [] [] [s] [/] [a] [/] [/] [b\] [/] []
+q32: 3 <undef> [m] <undef>
+    error: No quotelike operator found after prefix at "m...", detected at offset 0
+v1: 3 [$x] [ = 1] []
+v2: 3 [$h->{key}[2]] [ rest] []
+v3: 3 [@{$r}{a,b}] [ z] []
+v4: 3 [$obj->method(1,2)->[0]] [ + 1] []
+v5: 3 [%h] [] []
+v6: 3 [$#array] [ - 1] []
+v7: 3 [$a::b::c[1]] [ t] [  ]
+v8: 3 <undef> [not a var] <undef>
+    error: Did not find leading dereferencer, detected at offset 0
+v9: 3 [$1] [ x] []
+v10: 3 [$_] [] []
+v11: 3 [${ name }] [ x] []
+v12: 3 [$$ref[0]] [ x] []
+v13: 3 <undef> [&x] <undef>
+    error: Did not find leading dereferencer, detected at offset 0
+v14: 3 [\&foo] [(1) y] []
+v15: 3 [$x->y->z] [ w] []
+v16: 3 [$ 5] [] []
+v17: 3 [$h{"a b"}{c}] [ = 1] []
+c1: 3 [{ $x = 1; }] [ rest] []
+c2: 3 [{ if ($a) { b() } }] [ tail] []
+c3: 3 [{ "}" }] [ z] []
+c4: 3 <undef> [{ unclosed] <undef>
+    error: No match found for opening bracket, detected at offset 10
+c5: 3 [(a [b] c)] [ d] []
+c6: 3 [{ $y =~ m/}/ }] [ x] []
+c7: 3 [{ $h{a} }] [ y] []
+c8: 3 [< {a} >] [ z] []
+c9: 3 [{ # comment }\n }] [ r] []
+c10: 3 [{ a => 1 }] [ q] []
+c11: 3 <undef> [no block] <undef>
+    error: Did not find expected opening bracket at "no block...", detected at offset 0
+c12: 3 [{ a ) }] [ z] []
+c13: 3 [{ $a = $b / 2; $c = 4 / $d }] [ w] []
+c14: 3 [{ a { b } [ c }] [ d] []
+c15: 3 [{ y }] [ z] [x ]
+m1: 5 [a ] ['b c'] [ d ] [(e f)] [ g]
+    error: No quotelike operator found after prefix at "g...", detected at offset 16
+m2: 2 ['b c'] [(e f)]
+    error: No quotelike operator found after prefix at "g...", detected at offset 16
+m3: 2 [a ] ['b c']
+m4: 3 [abc] [1] [def]
+m5: 5 [abc] [ ] [1] [ ] [def]
+m6: Word x
+m6: Num 1
+m7: 6 [$a] [ = ] ["str"] [ . ] [{ code }] [ ;]
+    error: Did not find expected opening bracket at ";...", detected at offset 22
+m8: 2 [$x{a}] [q(b)]
+    error: Did not find expected opening bracket at ";...", detected at offset 20
+m9: 4 [(a)] [(b)] [ 'c'] [(d)]
+m10: 0 
+m11: 1 [plain text only]
+    error: No quotelike operator found after prefix at "y...", detected at offset 14
+m12: 1 [1 / 2 / 3; /re/]
+    error: Did not find expected opening bracket at "/...", detected at offset 14
+m13: 5 [a] [,] [b] [;] [c]
+    error: Did not find expected opening bracket at "/...", detected at offset 14
+m14: 3 [(a)] [ x ] [(b)]
+m15: 4 [as] [/x/] [y/ b s/p/] [q/ c]
+    error: Did not find expected opening bracket at "c...", detected at offset 17
+m16: 2 [/x/] [m/y/]
+m17: 5 [a ] [{b {c} d}] [ e ] ["s t"] [ [x] z]
+    error: Did not find expected opening bracket at "z...", detected at offset 24
+r1: [(a)] [ (b) c]
+r2: [(b)] [ c]
+r3: <undef> [ c] Did not find opening bracket after prefix: "(?^:\G\s*)", detected at offset 1
+r4: ['a'] [ "b" c]
+r5: [<<EOTbody\nEOT\n] [ . more;\n\nafter\n]
+r6: [<b>x</b>] [ tail]
+r7: [$v->[1]] [ = 2]
+r8: [{ a }] [ b]
+r9: [ab ] [ (c) d]
+r10: [(c)] [ab d]
+r11: [(p)]
+r12: 3 [(a)] [ (b) c] [] text [ (b) c]
+l1: [(p)] [ q] [ ]
+l2: 3 ['a'] [ b]
+--- stderr ---

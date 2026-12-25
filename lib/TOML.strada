@@ -1,0 +1,1029 @@
+package TOML;
+version "1.0.0";
+
+# TOML - read and write TOML (Tom's Obvious Minimal Language), with the
+# interface of Perl's TOML module (from_toml, to_toml) and the grammar of
+# TOML 1.0.
+#
+#   use TOML qw(from_toml to_toml);
+#
+#   my array @r = from_toml($text);            # (data, error)
+#   if (!defined($r[0])) { die("cannot parse: " . $r[1]); }
+#   my $data = $r[0];
+#   say($data->{"database"}->{"ports"}->[0]);
+#   my $only = from_toml($text);               # the data; TOML::errstr() says why not
+#   my str $text2 = to_toml({ "title" => "x", "owner" => { "name" => "Tom" } });
+#
+# from_toml(TEXT [, OPTIONS])
+#     Where a list is wanted: (DATA, ERROR). DATA is a hash reference and
+#     ERROR is ""; on failure DATA is undef and ERROR is "MESSAGE at line N".
+#     Where one value is wanted: DATA (undef on failure).
+#     TOML::errstr() is the ERROR of the last call ("" after a success).
+#     Tables and inline tables are hash references, arrays and arrays of
+#     tables are array references, integers are int values, floats num
+#     values (inf and nan included), strings are strings. As in Perl's
+#     TOML, a boolean is the string "true" or "false" and a date or time is
+#     the string as written ("1979-05-27T07:32:00Z").
+#     OPTIONS is a hash reference:
+#       typed => 1              a boolean is \1 or \0 (a reference to 1 or
+#                               0) and a date or time is a reference to its
+#                               text blessed into TOML::DateTime: the values
+#                               to_toml writes back as booleans and dates
+#       inflate_boolean => F    F("true" | "false") makes the value
+#       inflate_datetime => F   F(TEXT) makes the value
+# to_toml(DATA)
+#     DATA must be a hash reference. Keys are written sorted; in each table
+#     first the plain values, then the sub-tables as [a.b] sections. An int
+#     or num value is written bare, a string quoted, an array as [a, b],
+#     \1 and \0 as true and false, a TOML::DateTime bare, a non-empty array
+#     of hashes as [[a.b]] sections (as inline tables when it is inside
+#     another array), undef as "".
+#     Throws "You cannot convert non-HashRef values to TOML",
+#     "cannot encode reference to scalar", "Bad type in to_toml: TYPE".
+#
+# What the parser accepts and refuses is that of TOML 1.0: bare, quoted
+# and dotted keys; basic, literal and multi-line strings with all escapes;
+# decimal, hex, octal and binary integers with underscores; floats; the
+# four date and time forms; arrays over several lines with comments and a
+# trailing comma; inline tables; [table] and [[array of tables]] headers
+# with the rules about defining a table twice, extending inline tables and
+# so on. Messages: "Invalid statement", "Invalid value", "Expected '='
+# after a key in a key/value pair", "Cannot overwrite a value", "Cannot
+# declare a.b twice", "Cannot mutate immutable namespace a.b", "Unclosed
+# array", "Unclosed inline table", "Unterminated string", "Invalid escape
+# sequence", "Illegal character U+XXXX", "Invalid date or time", "Integer
+# out of range", and others of that kind.
+#
+# Different from Perl's TOML (0.97):
+# - Perl's module reads an older TOML and accepts or refuses differently in
+#   places; this one follows TOML 1.0 (its results on valid and invalid
+#   documents were compared with Python's tomllib). The error texts are
+#   this module's own, and end in " at line N" without a newline.
+# - An integer outside the signed 64-bit range is an error ("Integer out of
+#   range").
+# - TEXT should be a character string. A byte string with bytes above 127
+#   (a file read with core::slurp) is decoded as UTF-8 first, and invalid
+#   UTF-8 is an error; Perl takes each byte as a character.
+# - to_toml writes a key that is not made of letters, digits, "_" and "-"
+#   in quotes, a whole num value with ".0" (3.0, so that it reads back as
+#   a float), inf and nan as TOML spells them, the DEL character as an
+#   escape, and arrays of hashes (Perl dies with "Bad type in to_toml:
+#   HASH"). Its errors carry no " at FILE line N".
+# - The typed, inflate_boolean and inflate_datetime options are passed to
+#   from_toml; there is no TOML::Parser class. TOML::errstr() is an
+#   addition.
+#
+# Note for compiled programs: `my ($data, $err) = from_toml($text);` calls
+# from_toml as if one value were wanted (a compiler defect at the time of
+# writing: a list assignment does not give list context to the call), so
+# $err stays undef there. `my array @r = from_toml($text);` gets both, so
+# does `my ($data, $err) = @{[from_toml($text)]};`, and TOML::errstr()
+# works everywhere.
+
+use Encode;
+
+our num $INF = 1e308 * 10;
+our str $last_error = "";
+
+func errstr() str {
+    return $last_error;
+}
+
+# ---------------------------------------------------------------- parser
+
+private func terr(scalar $st, int $pos, str $msg) void {
+    $st->{"ep"} = $pos;
+    throw $msg;
+}
+
+private func ch(scalar $st, int $pos) str {
+    if ($pos >= $st->{"n"}) {
+        return "";
+    }
+    return substr($st->{"s"}, $pos, 1);
+}
+
+private func skip_ws(scalar $st, int $pos) int {
+    my int $p = $pos;
+    my int $n = $st->{"n"};
+    while ($p < $n) {
+        my str $c = substr($st->{"s"}, $p, 1);
+        if ($c ne " " && $c ne "\t") {
+            last;
+        }
+        $p++;
+    }
+    return $p;
+}
+
+private func is_illegal(int $code) int {
+    if ($code == 9) {
+        return 0;
+    }
+    if ($code < 32 || $code == 127) {
+        return 1;
+    }
+    return 0;
+}
+
+private func ucode(int $code) str {
+    return sprintf("U+%04X", $code);
+}
+
+private func skip_comment(scalar $st, int $pos) int {
+    if (ch($st, $pos) ne "#") {
+        return $pos;
+    }
+    my int $p = $pos + 1;
+    my int $n = $st->{"n"};
+    while ($p < $n) {
+        my str $c = substr($st->{"s"}, $p, 1);
+        if ($c eq "\n") {
+            last;
+        }
+        if (is_illegal(ord($c))) {
+            terr($st, $p, "Illegal character " . ucode(ord($c)) . " in a comment");
+        }
+        $p++;
+    }
+    return $p;
+}
+
+private func skip_array_ws(scalar $st, int $pos) int {
+    my int $p = $pos;
+    while (1) {
+        my int $before = $p;
+        my int $n = $st->{"n"};
+        while ($p < $n) {
+            my str $c = substr($st->{"s"}, $p, 1);
+            if ($c ne " " && $c ne "\t" && $c ne "\n") {
+                last;
+            }
+            $p++;
+        }
+        $p = skip_comment($st, $p);
+        if ($p == $before) {
+            return $p;
+        }
+    }
+    return $p;
+}
+
+private func rest_of_line(scalar $st, int $pos) str {
+    my str $tail = substr($st->{"s"}, $pos, 4096);
+    my int $nl = index($tail, "\n");
+    if ($nl >= 0) {
+        return substr($tail, 0, $nl);
+    }
+    return $tail;
+}
+
+# ---- flags on key paths: 0 frozen, 1 explicitly made
+
+private func flag_node() scalar {
+    my hash %n = ("f0" => 0, "f1" => 0, "r0" => 0, "r1" => 0, "n" => {});
+    return \%n;
+}
+
+private func flag_set(scalar $flags, scalar $key, int $flag, int $recursive) void {
+    my scalar $cont = $flags;
+    my int $last = scalar(@{$key}) - 1;
+    for (my int $i = 0; $i < $last; $i = $i + 1) {
+        my str $k = $key->[$i];
+        if (!exists($cont->{$k})) {
+            $cont->{$k} = flag_node();
+        }
+        $cont = $cont->{$k}->{"n"};
+    }
+    my str $stem = $key->[$last];
+    if (!exists($cont->{$stem})) {
+        $cont->{$stem} = flag_node();
+    }
+    $cont->{$stem}->{($recursive ? "r" : "f") . $flag} = 1;
+}
+
+private func flag_is(scalar $flags, scalar $key, int $flag) int {
+    my int $last = scalar(@{$key}) - 1;
+    if ($last < 0) {
+        return 0;
+    }
+    my scalar $cont = $flags;
+    for (my int $i = 0; $i < $last; $i = $i + 1) {
+        my str $k = $key->[$i];
+        if (!exists($cont->{$k})) {
+            return 0;
+        }
+        my scalar $inner = $cont->{$k};
+        if ($inner->{"r" . $flag}) {
+            return 1;
+        }
+        $cont = $inner->{"n"};
+    }
+    my str $stem = $key->[$last];
+    if (exists($cont->{$stem})) {
+        my scalar $node = $cont->{$stem};
+        if ($node->{"f" . $flag} || $node->{"r" . $flag}) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+private func flag_unset_all(scalar $flags, scalar $key) void {
+    my scalar $cont = $flags;
+    my int $last = scalar(@{$key}) - 1;
+    for (my int $i = 0; $i < $last; $i = $i + 1) {
+        my str $k = $key->[$i];
+        if (!exists($cont->{$k})) {
+            return;
+        }
+        $cont = $cont->{$k}->{"n"};
+    }
+    my str $stem = $key->[$last];
+    if (exists($cont->{$stem})) {
+        delete($cont->{$stem});
+    }
+}
+
+# the table at a key path, made on the way; undef when something that is
+# not a table is in the way
+private func get_nest(scalar $root, scalar $key, int $count, int $access_lists) scalar {
+    my scalar $cont = $root;
+    for (my int $i = 0; $i < $count; $i = $i + 1) {
+        my str $k = $key->[$i];
+        if (!exists($cont->{$k})) {
+            $cont->{$k} = {};
+        }
+        $cont = $cont->{$k};
+        if ($access_lists && ref($cont) eq "ARRAY") {
+            if (scalar(@{$cont}) == 0) {
+                return undef;
+            }
+            $cont = $cont->[scalar(@{$cont}) - 1];
+        }
+        if (ref($cont) ne "HASH") {
+            return undef;
+        }
+    }
+    return $cont;
+}
+
+private func key_text(scalar $key) str {
+    return join(".", @{$key});
+}
+
+# ---- keys
+
+private func hex_value(scalar $st, int $pos, int $count) int {
+    my str $digits = substr($st->{"s"}, $pos, $count);
+    if (length($digits) != $count || $digits !~ /^[0-9A-Fa-f]+$/) {
+        terr($st, $pos, "Invalid hex value in an escape sequence");
+    }
+    my int $v = 0;
+    for (my int $i = 0; $i < $count; $i = $i + 1) {
+        $v = $v * 16 + hex(substr($digits, $i, 1));
+    }
+    if ($v > 0x10FFFF || ($v >= 0xD800 && $v <= 0xDFFF)) {
+        terr($st, $pos, "Escaped character is not a Unicode scalar value");
+    }
+    return $v;
+}
+
+# after a backslash at POS - 1: [new position, text]
+private func parse_escape(scalar $st, int $pos, int $multiline) scalar {
+    my str $c = ch($st, $pos);
+    if ($multiline && ($c eq " " || $c eq "\t" || $c eq "\n")) {
+        # a backslash at the end of a line: the white space up to the next
+        # text goes
+        my int $p = $pos;
+        if ($c ne "\n") {
+            $p = skip_ws($st, $p);
+            if ($p >= $st->{"n"}) {
+                return [$p, ""];
+            }
+            if (ch($st, $p) ne "\n") {
+                terr($st, $pos, "Invalid escape sequence: a backslash before white space");
+            }
+        }
+        while ($p < $st->{"n"}) {
+            my str $w = substr($st->{"s"}, $p, 1);
+            if ($w ne " " && $w ne "\t" && $w ne "\n") {
+                last;
+            }
+            $p++;
+        }
+        return [$p, ""];
+    }
+    if ($c eq "u") {
+        return [$pos + 5, chr(hex_value($st, $pos + 1, 4))];
+    }
+    if ($c eq "U") {
+        return [$pos + 9, chr(hex_value($st, $pos + 1, 8))];
+    }
+    if ($c eq "b") { return [$pos + 1, "\x08"]; }
+    if ($c eq "t") { return [$pos + 1, "\t"]; }
+    if ($c eq "n") { return [$pos + 1, "\n"]; }
+    if ($c eq "f") { return [$pos + 1, "\x0C"]; }
+    if ($c eq "r") { return [$pos + 1, "\r"]; }
+    if ($c eq "\"") { return [$pos + 1, "\""]; }
+    if ($c eq "\\") { return [$pos + 1, "\\"]; }
+    if ($c eq "") {
+        terr($st, $pos, "Unterminated string");
+    }
+    terr($st, $pos - 1, "Invalid escape sequence: \\" . $c);
+    return [$pos, ""];
+}
+
+# POS is after the opening quote(s): [new position, text]
+private func parse_basic(scalar $st, int $pos_in, int $multiline) scalar {
+    my int $pos = $pos_in;
+    my int $n = $st->{"n"};
+    my str $out = "";
+    my int $start = $pos;
+    while (1) {
+        if ($pos >= $n) {
+            terr($st, $pos, "Unterminated string");
+        }
+        my str $c = substr($st->{"s"}, $pos, 1);
+        if ($c eq "\"") {
+            if (!$multiline) {
+                return [$pos + 1, $out . substr($st->{"s"}, $start, $pos - $start)];
+            }
+            if (substr($st->{"s"}, $pos, 3) eq "\"\"\"") {
+                # up to two more quotes belong to the text
+                my int $end = $pos + 3;
+                my int $extra = 0;
+                while ($extra < 2 && ch($st, $end) eq "\"") {
+                    $end++;
+                    $extra++;
+                }
+                return [$end, $out . substr($st->{"s"}, $start, $pos - $start + $extra)];
+            }
+            $pos++;
+            next;
+        }
+        if ($c eq "\\") {
+            $out .= substr($st->{"s"}, $start, $pos - $start);
+            my scalar $e = parse_escape($st, $pos + 1, $multiline);
+            $pos = $e->[0];
+            $out .= $e->[1];
+            $start = $pos;
+            next;
+        }
+        if ($c eq "\n") {
+            if (!$multiline) {
+                terr($st, $pos, "Unterminated string");
+            }
+        } elsif (is_illegal(ord($c))) {
+            terr($st, $pos, "Illegal character " . ucode(ord($c)) . " in a string");
+        }
+        $pos++;
+    }
+    return [$pos, $out];
+}
+
+private func parse_literal(scalar $st, int $pos_in, int $multiline) scalar {
+    my int $pos = $pos_in;
+    my int $n = $st->{"n"};
+    my int $start = $pos;
+    while (1) {
+        if ($pos >= $n) {
+            terr($st, $pos, "Unterminated string");
+        }
+        my str $c = substr($st->{"s"}, $pos, 1);
+        if ($c eq "'") {
+            if (!$multiline) {
+                return [$pos + 1, substr($st->{"s"}, $start, $pos - $start)];
+            }
+            if (substr($st->{"s"}, $pos, 3) eq "'''") {
+                my int $end = $pos + 3;
+                my int $extra = 0;
+                while ($extra < 2 && ch($st, $end) eq "'") {
+                    $end++;
+                    $extra++;
+                }
+                return [$end, substr($st->{"s"}, $start, $pos - $start + $extra)];
+            }
+            $pos++;
+            next;
+        }
+        if ($c eq "\n") {
+            if (!$multiline) {
+                terr($st, $pos, "Unterminated string");
+            }
+        } elsif (is_illegal(ord($c))) {
+            terr($st, $pos, "Illegal character " . ucode(ord($c)) . " in a string");
+        }
+        $pos++;
+    }
+    return [$pos, ""];
+}
+
+# [new position, text]
+private func parse_key_part(scalar $st, int $pos) scalar {
+    my str $c = ch($st, $pos);
+    if ($c eq "\"") {
+        return parse_basic($st, $pos + 1, 0);
+    }
+    if ($c eq "'") {
+        return parse_literal($st, $pos + 1, 0);
+    }
+    my int $p = $pos;
+    my int $n = $st->{"n"};
+    while ($p < $n) {
+        my str $b = substr($st->{"s"}, $p, 1);
+        if ($b !~ /^[A-Za-z0-9_-]$/) {
+            last;
+        }
+        $p++;
+    }
+    if ($p == $pos) {
+        terr($st, $pos, "Invalid initial character for a key part");
+    }
+    return [$p, substr($st->{"s"}, $pos, $p - $pos)];
+}
+
+# [new position, [parts]]
+private func parse_key(scalar $st, int $pos_in) scalar {
+    my array @parts = ();
+    my scalar $r = parse_key_part($st, $pos_in);
+    my int $pos = skip_ws($st, $r->[0]);
+    push(@parts, $r->[1]);
+    while (ch($st, $pos) eq ".") {
+        $pos = skip_ws($st, $pos + 1);
+        $r = parse_key_part($st, $pos);
+        push(@parts, $r->[1]);
+        $pos = skip_ws($st, $r->[0]);
+    }
+    return [$pos, \@parts];
+}
+
+# ---- values
+
+private func make_bool(scalar $st, str $word) scalar {
+    if (defined($st->{"ib"})) {
+        my scalar $fn = $st->{"ib"};
+        return $fn->($word);
+    }
+    if ($st->{"typed"}) {
+        my int $v = $word eq "true" ? 1 : 0;
+        return \$v;
+    }
+    return $word;
+}
+
+private func make_datetime(scalar $st, str $text) scalar {
+    if (defined($st->{"idt"})) {
+        my scalar $fn = $st->{"idt"};
+        return $fn->($text);
+    }
+    if ($st->{"typed"}) {
+        my str $t = $text;
+        return bless(\$t, "TOML::DateTime");
+    }
+    return $text;
+}
+
+private func days_in_month(int $y, int $m) int {
+    if ($m == 2) {
+        if (($y % 4 == 0 && $y % 100 != 0) || $y % 400 == 0) {
+            return 29;
+        }
+        return 28;
+    }
+    if ($m == 4 || $m == 6 || $m == 9 || $m == 11) {
+        return 30;
+    }
+    return 31;
+}
+
+private func parse_integer(scalar $st, int $pos, str $text_in) int {
+    my str $text = $text_in;
+    $text =~ s/_//g;
+    my int $neg = 0;
+    if (substr($text, 0, 1) eq "-") {
+        $neg = 1;
+        $text = substr($text, 1);
+    } elsif (substr($text, 0, 1) eq "+") {
+        $text = substr($text, 1);
+    }
+    my str $limit = $neg ? "9223372036854775808" : "9223372036854775807";
+    if (length($text) > 19 || (length($text) == 19 && $text gt $limit)) {
+        terr($st, $pos, "Integer out of range");
+    }
+    if ($neg) {
+        return int("-" . $text);
+    }
+    return int($text);
+}
+
+private func parse_radix(scalar $st, int $pos, str $digits_in, int $bits) int {
+    my str $digits = $digits_in;
+    $digits =~ s/_//g;
+    $digits =~ s/^0+(?=.)//;
+    # 63 bits of value at most
+    my int $nbits = (length($digits) - 1) * $bits;
+    my int $first = hex(substr($digits, 0, 1));
+    while ($first > 0) {
+        $nbits++;
+        $first = $first >> 1;
+    }
+    if ($nbits > 63) {
+        terr($st, $pos, "Integer out of range");
+    }
+    my int $v = 0;
+    my int $base = 1 << $bits;
+    for (my int $i = 0; $i < length($digits); $i = $i + 1) {
+        $v = $v * $base + hex(substr($digits, $i, 1));
+    }
+    return $v;
+}
+
+private func parse_array(scalar $st, int $pos_in, int $depth) scalar {
+    my array @items = ();
+    my int $pos = skip_array_ws($st, $pos_in + 1);
+    if (ch($st, $pos) eq "]") {
+        return [$pos + 1, \@items];
+    }
+    while (1) {
+        my scalar $r = parse_value($st, $pos, $depth + 1);
+        push(@items, $r->[1]);
+        $pos = skip_array_ws($st, $r->[0]);
+        my str $c = ch($st, $pos);
+        if ($c eq "]") {
+            return [$pos + 1, \@items];
+        }
+        if ($c ne ",") {
+            terr($st, $pos, "Unclosed array");
+        }
+        $pos = skip_array_ws($st, $pos + 1);
+        if (ch($st, $pos) eq "]") {
+            return [$pos + 1, \@items];
+        }
+    }
+    return [$pos, \@items];
+}
+
+private func parse_inline_table(scalar $st, int $pos_in, int $depth) scalar {
+    my hash %table = ();
+    my hash %flags = ();
+    my int $pos = skip_ws($st, $pos_in + 1);
+    if (ch($st, $pos) eq "}") {
+        return [$pos + 1, \%table];
+    }
+    while (1) {
+        my int $kpos = $pos;
+        my scalar $kr = parse_key($st, $pos);
+        my scalar $key = $kr->[1];
+        $pos = $kr->[0];
+        if (ch($st, $pos) ne "=") {
+            terr($st, $pos, "Expected '=' after a key in a key/value pair");
+        }
+        $pos = skip_ws($st, $pos + 1);
+        my scalar $vr = parse_value($st, $pos, $depth + 1);
+        $pos = $vr->[0];
+        my scalar $value = $vr->[1];
+        if (flag_is(\%flags, $key, 0)) {
+            terr($st, $kpos, "Cannot mutate immutable namespace " . key_text($key));
+        }
+        my int $last = scalar(@{$key}) - 1;
+        my scalar $nest = get_nest(\%table, $key, $last, 0);
+        if (!defined($nest)) {
+            terr($st, $kpos, "Cannot overwrite a value");
+        }
+        my str $stem = $key->[$last];
+        if (exists($nest->{$stem})) {
+            terr($st, $kpos, "Duplicate inline table key " . $stem);
+        }
+        $nest->{$stem} = $value;
+        $pos = skip_ws($st, $pos);
+        my str $c = ch($st, $pos);
+        if ($c eq "}") {
+            return [$pos + 1, \%table];
+        }
+        if ($c ne ",") {
+            terr($st, $pos, "Unclosed inline table");
+        }
+        if (ref($value) eq "HASH" || ref($value) eq "ARRAY") {
+            flag_set(\%flags, $key, 0, 1);
+        }
+        $pos = skip_ws($st, $pos + 1);
+    }
+    return [$pos, \%table];
+}
+
+# [new position, value]
+private func parse_value(scalar $st, int $pos, int $depth) scalar {
+    if ($depth > 100) {
+        terr($st, $pos, "Arrays and inline tables are nested too deeply");
+    }
+    my str $c = ch($st, $pos);
+    if ($c eq "\"") {
+        if (substr($st->{"s"}, $pos, 3) eq "\"\"\"") {
+            my int $p = $pos + 3;
+            if (ch($st, $p) eq "\n") {
+                $p++;
+            }
+            return parse_basic($st, $p, 1);
+        }
+        return parse_basic($st, $pos + 1, 0);
+    }
+    if ($c eq "'") {
+        if (substr($st->{"s"}, $pos, 3) eq "'''") {
+            my int $p = $pos + 3;
+            if (ch($st, $p) eq "\n") {
+                $p++;
+            }
+            return parse_literal($st, $p, 1);
+        }
+        return parse_literal($st, $pos + 1, 0);
+    }
+    if ($c eq "t") {
+        if (substr($st->{"s"}, $pos, 4) eq "true") {
+            return [$pos + 4, make_bool($st, "true")];
+        }
+    }
+    if ($c eq "f") {
+        if (substr($st->{"s"}, $pos, 5) eq "false") {
+            return [$pos + 5, make_bool($st, "false")];
+        }
+    }
+    if ($c eq "[") {
+        return parse_array($st, $pos, $depth);
+    }
+    if ($c eq "{") {
+        return parse_inline_table($st, $pos, $depth);
+    }
+    my str $line = rest_of_line($st, $pos);
+
+    # date and time, or a date
+    if ($line =~ /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?/) {
+        my array @c = captures();
+        if ($c[3] > days_in_month(int($c[1]), int($c[2]))) {
+            terr($st, $pos, "Invalid date or time");
+        }
+        return [$pos + length($c[0]), make_datetime($st, $c[0])];
+    }
+    if ($line =~ /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?/) {
+        my array @c = captures();
+        return [$pos + length($c[0]), make_datetime($st, $c[0])];
+    }
+
+    if ($line =~ /^0(?:x([0-9A-Fa-f](?:_?[0-9A-Fa-f])*)|b([01](?:_?[01])*)|o([0-7](?:_?[0-7])*))/) {
+        my array @c = captures();
+        my int $end = $pos + length($c[0]);
+        if (defined($c[1]) && $c[1] ne "") {
+            return [$end, parse_radix($st, $pos, $c[1], 4)];
+        }
+        if (defined($c[2]) && $c[2] ne "") {
+            return [$end, parse_radix($st, $pos, $c[2], 1)];
+        }
+        return [$end, parse_radix($st, $pos, $c[3], 3)];
+    }
+    if ($line =~ /^([+-]?(?:0|[1-9](?:_?\d)*))((?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)/) {
+        my array @c = captures();
+        my int $end = $pos + length($c[0]);
+        if (defined($c[2]) && $c[2] ne "") {
+            my str $text = $c[0];
+            $text =~ s/_//g;
+            $text =~ s/^\+//;
+            my num $f = num($text);
+            return [$end, $f];
+        }
+        return [$end, parse_integer($st, $pos, $c[1])];
+    }
+    if ($line =~ /^([+-]?)(inf|nan)/) {
+        my array @c = captures();
+        my num $f = $INF;
+        if ($c[2] eq "nan") {
+            $f = $INF - $INF;
+        } elsif ($c[1] eq "-") {
+            $f = 0 - $INF;
+        }
+        return [$pos + length($c[0]), $f];
+    }
+    terr($st, $pos, "Invalid value");
+    return [$pos, undef];
+}
+
+private func key_value_rule(scalar $st, int $pos_in, scalar $header) int {
+    my scalar $kr = parse_key($st, $pos_in);
+    my scalar $key = $kr->[1];
+    my int $pos = $kr->[0];
+    if (ch($st, $pos) ne "=") {
+        terr($st, $pos, "Expected '=' after a key in a key/value pair");
+    }
+    $pos = skip_ws($st, $pos + 1);
+    my scalar $vr = parse_value($st, $pos, 0);
+    $pos = $vr->[0];
+    my scalar $value = $vr->[1];
+
+    my int $last = scalar(@{$key}) - 1;
+    my array @abs = @{$header};
+    for (my int $i = 0; $i < $last; $i = $i + 1) {
+        push(@abs, $key->[$i]);
+        my array @cont = @abs;
+        if (flag_is($st->{"flags"}, \@cont, 1)) {
+            terr($st, $pos_in, "Cannot redefine namespace " . key_text(\@cont));
+        }
+        push(@{$st->{"pending"}}, \@cont);
+    }
+    if (flag_is($st->{"flags"}, \@abs, 0)) {
+        terr($st, $pos_in, "Cannot mutate immutable namespace " . key_text(\@abs));
+    }
+    my scalar $nest = get_nest($st->{"data"}, \@abs, scalar(@abs), 1);
+    if (!defined($nest)) {
+        terr($st, $pos_in, "Cannot overwrite a value");
+    }
+    my str $stem = $key->[$last];
+    if (exists($nest->{$stem})) {
+        terr($st, $pos_in, "Cannot overwrite a value");
+    }
+    if (ref($value) eq "HASH" || ref($value) eq "ARRAY") {
+        my array @full = (@abs, $stem);
+        flag_set($st->{"flags"}, \@full, 0, 1);
+    }
+    $nest->{$stem} = $value;
+    return $pos;
+}
+
+private func finalize_pending(scalar $st) void {
+    foreach my $key (@{$st->{"pending"}}) {
+        flag_set($st->{"flags"}, $key, 1, 0);
+    }
+    $st->{"pending"} = [];
+}
+
+# [new position, header key]
+private func table_rule(scalar $st, int $pos_in) scalar {
+    my int $pos = skip_ws($st, $pos_in + 1);
+    my scalar $kr = parse_key($st, $pos);
+    my scalar $key = $kr->[1];
+    $pos = $kr->[0];
+    if (flag_is($st->{"flags"}, $key, 1) || flag_is($st->{"flags"}, $key, 0)) {
+        terr($st, $pos_in, "Cannot declare " . key_text($key) . " twice");
+    }
+    flag_set($st->{"flags"}, $key, 1, 0);
+    my scalar $nest = get_nest($st->{"data"}, $key, scalar(@{$key}), 1);
+    if (!defined($nest)) {
+        terr($st, $pos_in, "Cannot overwrite a value");
+    }
+    if (ch($st, $pos) ne "]") {
+        terr($st, $pos, "Expected ']' at the end of a table declaration");
+    }
+    return [$pos + 1, $key];
+}
+
+private func array_table_rule(scalar $st, int $pos_in) scalar {
+    my int $pos = skip_ws($st, $pos_in + 2);
+    my scalar $kr = parse_key($st, $pos);
+    my scalar $key = $kr->[1];
+    $pos = $kr->[0];
+    if (flag_is($st->{"flags"}, $key, 0)) {
+        terr($st, $pos_in, "Cannot mutate immutable namespace " . key_text($key));
+    }
+    flag_unset_all($st->{"flags"}, $key);
+    flag_set($st->{"flags"}, $key, 1, 0);
+    my int $last = scalar(@{$key}) - 1;
+    my scalar $cont = get_nest($st->{"data"}, $key, $last, 1);
+    if (!defined($cont)) {
+        terr($st, $pos_in, "Cannot overwrite a value");
+    }
+    my str $stem = $key->[$last];
+    if (exists($cont->{$stem})) {
+        if (ref($cont->{$stem}) ne "ARRAY") {
+            terr($st, $pos_in, "Cannot overwrite a value");
+        }
+        push(@{$cont->{$stem}}, {});
+    } else {
+        $cont->{$stem} = [{}];
+    }
+    if (substr($st->{"s"}, $pos, 2) ne "]]") {
+        terr($st, $pos, "Expected ']]' at the end of an array declaration");
+    }
+    return [$pos + 2, $key];
+}
+
+private func parse_document(scalar $st) void {
+    my int $pos = 0;
+    my int $n = $st->{"n"};
+    my scalar $header = [];
+    while (1) {
+        $pos = skip_ws($st, $pos);
+        if ($pos >= $n) {
+            last;
+        }
+        my str $c = substr($st->{"s"}, $pos, 1);
+        if ($c eq "\n") {
+            $pos++;
+            next;
+        }
+        if ($c =~ /^[A-Za-z0-9_"'-]$/) {
+            $pos = key_value_rule($st, $pos, $header);
+            $pos = skip_ws($st, $pos);
+        } elsif ($c eq "[") {
+            finalize_pending($st);
+            my scalar $r = undef;
+            if (ch($st, $pos + 1) eq "[") {
+                $r = array_table_rule($st, $pos);
+            } else {
+                $r = table_rule($st, $pos);
+            }
+            $pos = skip_ws($st, $r->[0]);
+            $header = $r->[1];
+        } elsif ($c ne "#") {
+            terr($st, $pos, "Invalid statement");
+        }
+        $pos = skip_comment($st, $pos);
+        if ($pos >= $n) {
+            last;
+        }
+        if (substr($st->{"s"}, $pos, 1) ne "\n") {
+            terr($st, $pos, "Expected newline or end of document after a statement");
+        }
+        $pos++;
+    }
+}
+
+private func line_of(str $text, int $pos) int {
+    my str $before = substr($text, 0, $pos);
+    my int $count = ($before =~ tr/\n//);
+    return $count + 1;
+}
+
+func from_toml(scalar $text_in, scalar $opts = undef) dynamic {
+    my int $want = core::wantarray();
+    my str $text = defined($text_in) ? "" . $text_in : "";
+    my str $error = "";
+    my scalar $data = undef;
+    my int $decoded = 1;
+    if (length($text) == core::byte_length($text) && $text =~ /[\x80-\xFF]/) {
+        $decoded = 0;
+        try {
+            $text = Encode::decode("UTF-8", $text, Encode::FB_CROAK());
+            $decoded = 1;
+        } catch ($e) {
+            $error = "Invalid UTF-8 in the document";
+        }
+    }
+    if ($decoded) {
+        $text =~ s/\r\n/\n/g;
+        my hash %root = ();
+        my hash %flags = ();
+        my hash %st = ("s" => $text, "n" => length($text), "ep" => -1, "data" => \%root, "flags" => \%flags,
+            "pending" => [], "typed" => 0, "ib" => undef, "idt" => undef);
+        if (ref($opts) eq "HASH") {
+            $st{"typed"} = $opts->{"typed"} ? 1 : 0;
+            $st{"ib"} = $opts->{"inflate_boolean"};
+            $st{"idt"} = $opts->{"inflate_datetime"};
+        }
+        try {
+            parse_document(\%st);
+            $data = \%root;
+        } catch ($e) {
+            my str $msg = "" . $e;
+            if ($st{"ep"} >= 0) {
+                $msg .= " at line " . line_of($text, $st{"ep"});
+            }
+            $error = $msg;
+        }
+    }
+    $last_error = $error;
+    if ($want) {
+        return ($data, $error);
+    }
+    return $data;
+}
+
+# ---------------------------------------------------------------- writer
+
+private func quote_string(str $s) str {
+    my str $out = "\"";
+    my int $n = length($s);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $c = substr($s, $i, 1);
+        my int $code = ord($c);
+        if ($c eq "\"") { $out .= "\\\""; }
+        elsif ($c eq "\\") { $out .= "\\\\"; }
+        elsif ($c eq "\n") { $out .= "\\n"; }
+        elsif ($c eq "\r") { $out .= "\\r"; }
+        elsif ($c eq "\t") { $out .= "\\t"; }
+        elsif ($code == 12) { $out .= "\\f"; }
+        elsif ($code == 8) { $out .= "\\b"; }
+        elsif ($code < 32 || $code == 127) { $out .= sprintf("\\u%04x", $code); }
+        else { $out .= $c; }
+    }
+    return $out . "\"";
+}
+
+private func write_key(str $key) str {
+    if ($key =~ /^[A-Za-z0-9_-]+$/) {
+        return $key;
+    }
+    return quote_string($key);
+}
+
+private func is_table_array(scalar $v) int {
+    if (ref($v) ne "ARRAY" || scalar(@{$v}) == 0) {
+        return 0;
+    }
+    foreach my $item (@{$v}) {
+        if (ref($item) ne "HASH") {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+private func serialize(scalar $value) str {
+    my str $type = ref($value);
+    if ($type eq "") {
+        if (!defined($value)) {
+            return "\"\"";
+        }
+        my str $kind = typeof($value);
+        if ($kind eq "int") {
+            return "" . $value;
+        }
+        if ($kind eq "num") {
+            if (math::isnan($value)) {
+                return "nan";
+            }
+            if (math::isinf($value)) {
+                return $value < 0 ? "-inf" : "inf";
+            }
+            my str $t = "" . $value;
+            if ($t =~ /^-?\d+$/) {
+                $t .= ".0";
+            }
+            return $t;
+        }
+        return quote_string("" . $value);
+    }
+    if ($type eq "ARRAY") {
+        my array @parts = ();
+        foreach my $item (@{$value}) {
+            push(@parts, serialize($item));
+        }
+        return "[" . join(", ", @parts) . "]";
+    }
+    if ($type eq "HASH") {
+        my array @parts = ();
+        foreach my $k (sort(keys(%{$value}))) {
+            push(@parts, write_key($k) . " = " . serialize($value->{$k}));
+        }
+        if (scalar(@parts) == 0) {
+            return "{}";
+        }
+        return "{ " . join(", ", @parts) . " }";
+    }
+    if ($type eq "SCALAR") {
+        my scalar $inner = $$value;
+        if (defined($inner)) {
+            if ("" . $inner eq "0") {
+                return "false";
+            }
+            if ("" . $inner eq "1") {
+                return "true";
+            }
+        }
+        throw "cannot encode reference to scalar";
+    }
+    if ($type eq "TOML::DateTime") {
+        return "" . $$value;
+    }
+    throw "Bad type in to_toml: " . $type;
+}
+
+private func write_table(scalar $stuff, scalar $namespace) str {
+    my str $res = "";
+    my array @keys = sort(keys(%{$stuff}));
+    foreach my $key (@keys) {
+        my scalar $val = $stuff->{$key};
+        if (ref($val) eq "HASH" || is_table_array($val)) {
+            next;
+        }
+        $res .= write_key($key) . " = " . serialize($val) . "\n";
+    }
+    foreach my $key (@keys) {
+        my scalar $val = $stuff->{$key};
+        my array @ns = (@{$namespace}, write_key($key));
+        if (ref($val) eq "HASH") {
+            $res .= "[" . join(".", @ns) . "]\n";
+            $res .= write_table($val, \@ns);
+        } elsif (is_table_array($val)) {
+            foreach my $item (@{$val}) {
+                $res .= "[[" . join(".", @ns) . "]]\n";
+                $res .= write_table($item, \@ns);
+            }
+        }
+    }
+    return $res;
+}
+
+func to_toml(scalar $stuff) str {
+    if (ref($stuff) ne "HASH") {
+        throw "You cannot convert non-HashRef values to TOML";
+    }
+    return write_table($stuff, []);
+}

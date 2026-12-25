@@ -1,0 +1,86 @@
+s1: Config::Tiny sections=_,section
+  _.rootproperty = [blah]
+  section.Foo = [Bar]
+  section.empty = []
+  section.one = [twp]
+  section.three = [four]
+s2: Config::Tiny sections=a
+  a.k = [v]
+  a.sp = [spaced  value]
+  a.url = [http://x/y;z]
+s3: <undef> errstr=Syntax error at line 6: '= novalue'
+s4: Config::Tiny sections=_,s
+  _.a = [1]
+  _.b = [2]
+  s.c = [3]
+s5: Config::Tiny sections=
+s6: Config::Tiny sections=only
+s7: <undef> errstr=Syntax error at line 2: 'this is not valid'
+s8: <undef> errstr=Syntax error at line 5: '[broken'
+s9: Config::Tiny sections=_,s
+  _.list = (a|b|c d)
+  s.l = (1)
+s10: <undef> errstr=Can't mix arrays and scalars at line 2
+s11: Config::Tiny sections=_
+  _.x = (2)
+s12: Config::Tiny sections=_,s
+  _.a = [2]
+  s.a = [3]
+  s.b = [4]
+s13: <undef> errstr=Syntax error at line 3: '[]'
+s14: Config::Tiny sections=[b,a]
+  a].k = [[v]]
+s15: Config::Tiny sections=_
+  _.j = [w ;]
+  _.k = [v ;not a comment]
+s16: <undef> errstr=Syntax error at line 3: '[]'
+s17: Config::Tiny sections=_
+  _.a = [1]
+s18: Config::Tiny sections=0,_
+  0.0 = [0]
+  _.0 = [zero]
+n1: Config::Tiny 0 []
+n2: [rootproperty=blah\n\n[another]\nlist[]=x\nlist[]=y\nz=0\n\n[empty]\n\n[section]\nFoo=Bar\none=two\nthree=four\n]
+n3: Config::Tiny [[s]\nk=v\n]
+n4: <undef> Illegal whitespace in section name ' lead'
+n5: <undef> Illegal whitespace in section name 'trail '
+n6: <undef> [Illegal whitespace in section name 'a\nb']
+n7: <undef> Illegal newlines in property 's.k'
+n8: [[in side]\nk k=v v\n]
+n9: [rootproperty=blah\n\n[section]\nFoo=Bar\nempty=\none=twp\nthree=four\n]
+w1: [1]
+w2: Config::Tiny sections=_,another,empty,section
+  _.rootproperty = [blah]
+  another.list = (x|y)
+  another.z = [0]
+  section.Foo = [Bar]
+  section.one = [two]
+  section.three = [four]
+w3: [rootproperty=blah\n\n[another]\nlist[]=x\nlist[]=y\nz=0\n\n[empty]\n\n[section]\nFoo=Bar\none=two\nthree=four\n]
+w4: same
+w5: [1]
+w6: Config::Tiny sections=_,empty,new,section
+  _.rootproperty = [blah]
+  new.this = [that]
+  section.Foo = [Changed]
+  section.one = [two]
+  section.three = [four]
+w7: <undef> No file name provided
+w8: <undef> No file name provided
+w9: <undef> errstr ok
+w10: [1]
+r1: <undef> errstr=No file name provided
+r2: <undef> errstr=No file name provided
+r3: <undef> errstr ok
+r4: <undef> errstr=Syntax error at line 2: 'broken line'
+r5: Config::Tiny sections=
+r6: Config::Tiny sections=s
+  s.k = [v]
+e1: [1]
+e2: 9
+e3: 6 same
+e4: 6
+e5: [1]
+e6: 6
+cleanup: gone
+--- stderr ---

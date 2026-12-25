@@ -1,0 +1,739 @@
+package List::MoreUtils;
+version "1.0.0";
+
+# List::MoreUtils - the list functions of Perl's List::MoreUtils (0.430).
+#
+#   use List::MoreUtils qw(any firstidx uniq natatime pairwise minmax part);
+#
+#   if (any(func ($x) { return $x > 10; }, @nums)) { ... }
+#   my int $i = firstidx(func ($x) { return $x eq "b"; }, @words);     # -1: none
+#   my array @u = uniq(@words);
+#   my ($min, $max) = minmax(@nums);
+#   my array @sums = pairwise(func ($a, $b) { return $a + $b; }, \@x, \@y);
+#   my scalar $it = natatime(3, @list);
+#   while (my @chunk = $it->()) { ... }
+#   my array @parts = part(func ($x) { return $x % 2; }, @nums);        # ([evens], [odds])
+#
+# Functions (Perl's names; the aliases first_index, last_index, only_index,
+# first_value, last_value, only_value, first_result, last_result,
+# only_result, distinct, zip, bsearch_index are there too):
+#   any all none notall one, any_u all_u none_u notall_u one_u, true false,
+#   firstidx lastidx onlyidx, firstval lastval onlyval, firstres lastres
+#   onlyres, indexes, apply, after after_incl before before_incl, part,
+#   uniq singleton duplicates frequency occurrences mode, minmax minmaxstr,
+#   natatime slideatatime, mesh zip6 listcmp, pairwise slide, each_array
+#   each_arrayref, arrayify, insert_after insert_after_string, reduce_0
+#   reduce_1 reduce_u, sort_by nsort_by, bsearch bsearchidx lower_bound
+#   upper_bound equal_range binsert bremove, samples.
+#
+# Differences from Perl's module:
+# - Where Perl takes a block, the first argument is a closure, and the
+#   element is its ARGUMENT (the convention of lib/List.strada). $_ is not
+#   set. So `firstidx { $_ eq "b" } @l` is
+#   `firstidx(func ($x) { return $x eq "b"; }, @l)`.
+# - pairwise, slide and the reduce_* functions pass the two values as the
+#   closure's two arguments, where Perl sets $a and $b.
+# - bsearch, bsearchidx, lower_bound, upper_bound, equal_range, binsert and
+#   bremove call the closure with the element; it returns <0, 0 or >0 as
+#   the element sorts before, at or after what is looked for.
+# - The functions with Perl prototypes that take arrays by reference take
+#   explicit array references here: mesh / zip / zip6(\@a, \@b, ...),
+#   pairwise(FN, \@a, \@b), each_array(\@a, \@b, ...), listcmp(\@a, \@b),
+#   insert_after(FN, VALUE, \@list), insert_after_string(STRING, VALUE,
+#   \@list), binsert(FN, VALUE, \@list), bremove(FN, \@list).
+# - apply: a closure cannot change its argument, so the new value is what
+#   the closure RETURNS (Perl: what the block left in $_).
+# - Elements are copies, so a closure cannot change the caller's list.
+# - No context dependence: every function returns what Perl's returns in
+#   list context. Read as one value, a returned list is its element count
+#   (Perl gives the count too for uniq, singleton, duplicates, frequency;
+#   but the last value for apply, the maximum count for mode, and 1 for a
+#   successful bsearch).
+# - frequency does not report undef elements (Perl adds a pair whose key is
+#   a reference); occurrences and mode do.
+# - `before` and `after` are words of the language: a file can define and
+#   call them qualified (List::MoreUtils::before(...)), but the short names
+#   cannot be called after `use List::MoreUtils qw(before after)`.
+# - samples uses math::rand(). qsort is not there (nor is it in Perl's
+#   pure-Perl version).
+
+private func lmu_undef() scalar {
+    my scalar $u;
+    return $u;
+}
+
+# ---- tests over a list ----------------------------------------------------
+
+func any(scalar $f, array @list) int {
+    foreach my $x (@list) { if ($f->($x)) { return 1; } }
+    return 0;
+}
+
+func all(scalar $f, array @list) int {
+    foreach my $x (@list) { if (!$f->($x)) { return 0; } }
+    return 1;
+}
+
+func none(scalar $f, array @list) int {
+    foreach my $x (@list) { if ($f->($x)) { return 0; } }
+    return 1;
+}
+
+func notall(scalar $f, array @list) int {
+    foreach my $x (@list) { if (!$f->($x)) { return 1; } }
+    return 0;
+}
+
+func one(scalar $f, array @list) int {
+    my int $found = 0;
+    foreach my $x (@list) {
+        if ($f->($x)) {
+            if ($found) { return 0; }
+            $found = 1;
+        }
+    }
+    return $found;
+}
+
+func any_u(scalar $f, array @list) scalar {
+    if (scalar(@list) == 0) { return lmu_undef(); }
+    return any($f, @list);
+}
+
+func all_u(scalar $f, array @list) scalar {
+    if (scalar(@list) == 0) { return lmu_undef(); }
+    return all($f, @list);
+}
+
+func none_u(scalar $f, array @list) scalar {
+    if (scalar(@list) == 0) { return lmu_undef(); }
+    return none($f, @list);
+}
+
+func notall_u(scalar $f, array @list) scalar {
+    if (scalar(@list) == 0) { return lmu_undef(); }
+    return notall($f, @list);
+}
+
+func one_u(scalar $f, array @list) scalar {
+    if (scalar(@list) == 0) { return lmu_undef(); }
+    return one($f, @list);
+}
+
+func true(scalar $f, array @list) int {
+    my int $n = 0;
+    foreach my $x (@list) { if ($f->($x)) { $n++; } }
+    return $n;
+}
+
+func false(scalar $f, array @list) int {
+    my int $n = 0;
+    foreach my $x (@list) { if (!$f->($x)) { $n++; } }
+    return $n;
+}
+
+# ---- searching ------------------------------------------------------------
+
+func firstidx(scalar $f, array @list) int {
+    my int $n = scalar(@list);
+    for (my int $i = 0; $i < $n; $i++) {
+        if ($f->($list[$i])) { return $i; }
+    }
+    return -1;
+}
+
+func first_index(scalar $f, array @list) int { return firstidx($f, @list); }
+
+func lastidx(scalar $f, array @list) int {
+    for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
+        if ($f->($list[$i])) { return $i; }
+    }
+    return -1;
+}
+
+func last_index(scalar $f, array @list) int { return lastidx($f, @list); }
+
+func onlyidx(scalar $f, array @list) int {
+    my int $found = -1;
+    my int $n = scalar(@list);
+    for (my int $i = 0; $i < $n; $i++) {
+        if ($f->($list[$i])) {
+            if ($found >= 0) { return -1; }
+            $found = $i;
+        }
+    }
+    return $found;
+}
+
+func only_index(scalar $f, array @list) int { return onlyidx($f, @list); }
+
+func firstval(scalar $f, array @list) scalar {
+    foreach my $x (@list) { if ($f->($x)) { return $x; } }
+    return lmu_undef();
+}
+
+func first_value(scalar $f, array @list) scalar { return firstval($f, @list); }
+
+func lastval(scalar $f, array @list) scalar {
+    for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
+        if ($f->($list[$i])) { return $list[$i]; }
+    }
+    return lmu_undef();
+}
+
+func last_value(scalar $f, array @list) scalar { return lastval($f, @list); }
+
+func onlyval(scalar $f, array @list) scalar {
+    my scalar $result;
+    my int $found = 0;
+    foreach my $x (@list) {
+        if ($f->($x)) {
+            if ($found) { return lmu_undef(); }
+            $result = $x;
+            $found = 1;
+        }
+    }
+    return $result;
+}
+
+func only_value(scalar $f, array @list) scalar { return onlyval($f, @list); }
+
+func firstres(scalar $f, array @list) scalar {
+    foreach my $x (@list) {
+        my scalar $r = $f->($x);
+        if ($r) { return $r; }
+    }
+    return lmu_undef();
+}
+
+func first_result(scalar $f, array @list) scalar { return firstres($f, @list); }
+
+func lastres(scalar $f, array @list) scalar {
+    for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
+        my scalar $r = $f->($list[$i]);
+        if ($r) { return $r; }
+    }
+    return lmu_undef();
+}
+
+func last_result(scalar $f, array @list) scalar { return lastres($f, @list); }
+
+func onlyres(scalar $f, array @list) scalar {
+    my scalar $result;
+    my int $found = 0;
+    foreach my $x (@list) {
+        my scalar $r = $f->($x);
+        if ($r) {
+            if ($found) { return lmu_undef(); }
+            $result = $r;
+            $found = 1;
+        }
+    }
+    return $result;
+}
+
+func only_result(scalar $f, array @list) scalar { return onlyres($f, @list); }
+
+func indexes(scalar $f, array @list) array {
+    my array @out = ();
+    my int $n = scalar(@list);
+    for (my int $i = 0; $i < $n; $i++) {
+        if ($f->($list[$i])) { push(@out, $i); }
+    }
+    return @out;
+}
+
+# ---- transforming and cutting ---------------------------------------------
+
+func apply(scalar $f, array @list) array {
+    my array @out = ();
+    foreach my $x (@list) {
+        my scalar $v = $f->($x);
+        push(@out, $v);
+    }
+    return @out;
+}
+
+func after(scalar $f, array @list) array {
+    my array @out = ();
+    my int $started = 0;
+    foreach my $x (@list) {
+        if ($started) { push(@out, $x); }
+        elsif ($f->($x)) { $started = 1; }
+    }
+    return @out;
+}
+
+func after_incl(scalar $f, array @list) array {
+    my array @out = ();
+    my int $started = 0;
+    foreach my $x (@list) {
+        if (!$started && $f->($x)) { $started = 1; }
+        if ($started) { push(@out, $x); }
+    }
+    return @out;
+}
+
+func before(scalar $f, array @list) array {
+    my array @out = ();
+    foreach my $x (@list) {
+        if ($f->($x)) { last; }
+        push(@out, $x);
+    }
+    return @out;
+}
+
+func before_incl(scalar $f, array @list) array {
+    my array @out = ();
+    foreach my $x (@list) {
+        push(@out, $x);
+        if ($f->($x)) { last; }
+    }
+    return @out;
+}
+
+func part(scalar $f, array @list) array {
+    my array @parts = ();
+    foreach my $x (@list) {
+        my int $i = int($f->($x));
+        if (!defined($parts[$i])) { $parts[$i] = []; }
+        push(@{$parts[$i]}, $x);
+    }
+    return @parts;
+}
+
+func insert_after(scalar $f, scalar $val, scalar $list) int {
+    my int $c = firstidx($f, @{$list});
+    if ($c == -1) { return 0; }
+    splice(@{$list}, $c + 1, 0, $val);
+    return 1;
+}
+
+func insert_after_string(scalar $string, scalar $val, scalar $list) int {
+    my int $n = scalar(@{$list});
+    for (my int $i = 0; $i < $n; $i++) {
+        my scalar $e = $list->[$i];
+        if (defined($e) && $string eq $e) {
+            splice(@{$list}, $i + 1, 0, $val);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+func arrayify(array @list) array {
+    my array @out = ();
+    foreach my $x (@list) {
+        if (ref($x) eq "ARRAY") {
+            my array @inner = arrayify(@{$x});
+            push(@out, @inner);
+        } else {
+            push(@out, $x);
+        }
+    }
+    return @out;
+}
+
+# ---- counting -------------------------------------------------------------
+
+# The distinct elements in first-seen order as [element, count] pairs; an
+# undef element is one of them.
+private func lmu_counts(scalar $list) array {
+    my hash %at = ();
+    my int $undef_at = -1;
+    my array @recs = ();
+    foreach my $x (@{$list}) {
+        if (defined($x)) {
+            my str $k = "" . $x;
+            if (exists($at{$k})) {
+                my scalar $r = $recs[$at{$k}];
+                $r->[1] = $r->[1] + 1;
+            } else {
+                $at{$k} = scalar(@recs);
+                push(@recs, [$x, 1]);
+            }
+        } elsif ($undef_at >= 0) {
+            my scalar $r = $recs[$undef_at];
+            $r->[1] = $r->[1] + 1;
+        } else {
+            $undef_at = scalar(@recs);
+            push(@recs, [$x, 1]);
+        }
+    }
+    return @recs;
+}
+
+func uniq(array @list) array {
+    my array @out = ();
+    foreach my $r (lmu_counts(\@list)) { push(@out, $r->[0]); }
+    return @out;
+}
+
+func distinct(array @list) array { return uniq(@list); }
+
+func singleton(array @list) array {
+    my array @out = ();
+    foreach my $r (lmu_counts(\@list)) {
+        if ($r->[1] == 1) { push(@out, $r->[0]); }
+    }
+    return @out;
+}
+
+func duplicates(array @list) array {
+    my array @out = ();
+    foreach my $r (lmu_counts(\@list)) {
+        if ($r->[1] > 1) { push(@out, $r->[0]); }
+    }
+    return @out;
+}
+
+func frequency(array @list) array {
+    my array @out = ();
+    foreach my $r (lmu_counts(\@list)) {
+        if (defined($r->[0])) { push(@out, $r->[0], $r->[1]); }
+    }
+    return @out;
+}
+
+func occurrences(array @list) array {
+    my array @ret = ();
+    foreach my $r (lmu_counts(\@list)) {
+        my int $n = $r->[1];
+        if (!defined($ret[$n])) { $ret[$n] = []; }
+        push(@{$ret[$n]}, $r->[0]);
+    }
+    return @ret;
+}
+
+func mode(array @list) array {
+    my array @recs = lmu_counts(\@list);
+    my int $max = 1;
+    foreach my $r (@recs) {
+        if ($r->[1] > $max) { $max = $r->[1]; }
+    }
+    my array @ret = ($max);
+    my int $has_undef = 0;
+    foreach my $r (@recs) {
+        if ($r->[1] == $max) {
+            if (defined($r->[0])) { push(@ret, $r->[0]); }
+            else { $has_undef = 1; }
+        }
+    }
+    if ($has_undef) { push(@ret, lmu_undef()); }
+    return @ret;
+}
+
+func minmax(array @list) array {
+    if (scalar(@list) == 0) { return (); }
+    my scalar $min = $list[0];
+    my scalar $max = $list[0];
+    foreach my $x (@list) {
+        if ($x < $min) { $min = $x; }
+        if ($x > $max) { $max = $x; }
+    }
+    return ($min, $max);
+}
+
+func minmaxstr(array @list) array {
+    if (scalar(@list) == 0) { return (); }
+    my scalar $min = $list[0];
+    my scalar $max = $list[0];
+    foreach my $x (@list) {
+        if ($x lt $min) { $min = $x; }
+        if ($x gt $max) { $max = $x; }
+    }
+    return ($min, $max);
+}
+
+# ---- several lists --------------------------------------------------------
+
+private func lmu_longest(scalar $refs, str $who) int {
+    my int $max = 0;
+    foreach my $r (@{$refs}) {
+        if (ref($r) ne "ARRAY") {
+            die($who . ": argument is not an array reference\n");
+        }
+        if (scalar(@{$r}) > $max) { $max = scalar(@{$r}); }
+    }
+    return $max;
+}
+
+func mesh(array @refs) array {
+    my int $max = lmu_longest(\@refs, "mesh");
+    my array @out = ();
+    for (my int $i = 0; $i < $max; $i++) {
+        foreach my $r (@refs) {
+            if ($i < scalar(@{$r})) { push(@out, $r->[$i]); }
+            else { push(@out, lmu_undef()); }
+        }
+    }
+    return @out;
+}
+
+func zip(array @refs) array { return mesh(@refs); }
+
+func zip6(array @refs) array {
+    my int $max = lmu_longest(\@refs, "zip6");
+    my array @out = ();
+    for (my int $i = 0; $i < $max; $i++) {
+        my array @row = ();
+        foreach my $r (@refs) {
+            if ($i < scalar(@{$r})) { push(@row, $r->[$i]); }
+            else { push(@row, lmu_undef()); }
+        }
+        push(@out, \@row);
+    }
+    return @out;
+}
+
+# Returns key/value pairs: each distinct defined element, and a reference
+# to the list of the (0-based) numbers of the arrays it is in. Keys come in
+# first-seen order.
+func listcmp(array @refs) array {
+    lmu_longest(\@refs, "listcmp");
+    my hash %at = ();
+    my array @keys = ();
+    my array @lists = ();
+    my int $n = scalar(@refs);
+    for (my int $i = 0; $i < $n; $i++) {
+        my hash %seen = ();
+        foreach my $w (@{$refs[$i]}) {
+            if (!defined($w)) { next; }
+            my str $k = "" . $w;
+            if (exists($seen{$k})) { next; }
+            $seen{$k} = 1;
+            if (!exists($at{$k})) {
+                $at{$k} = scalar(@keys);
+                push(@keys, $w);
+                push(@lists, []);
+            }
+            push(@{$lists[$at{$k}]}, $i);
+        }
+    }
+    my array @out = ();
+    my int $nk = scalar(@keys);
+    for (my int $j = 0; $j < $nk; $j++) { push(@out, $keys[$j], $lists[$j]); }
+    return @out;
+}
+
+func pairwise(scalar $f, scalar $la, scalar $lb) array {
+    if (ref($la) ne "ARRAY" || ref($lb) ne "ARRAY") {
+        die("pairwise: argument is not an array reference\n");
+    }
+    my int $na = scalar(@{$la});
+    my int $nb = scalar(@{$lb});
+    my int $limit = $na > $nb ? $na : $nb;
+    my array @out = ();
+    for (my int $i = 0; $i < $limit; $i++) {
+        my scalar $x;
+        my scalar $y;
+        if ($i < $na) { $x = $la->[$i]; }
+        if ($i < $nb) { $y = $lb->[$i]; }
+        push(@out, $f->($x, $y));
+    }
+    return @out;
+}
+
+func slide(scalar $f, array @list) array {
+    my array @out = ();
+    my int $n = scalar(@list);
+    for (my int $i = 0; $i + 1 < $n; $i++) {
+        push(@out, $f->($list[$i], $list[$i + 1]));
+    }
+    return @out;
+}
+
+func each_arrayref(array @refs) scalar {
+    my int $max = lmu_longest(\@refs, "each_arrayref");
+    my int $index = 0;
+    my array @lists = @refs;
+    return func (...@args) {
+        if (scalar(@args) > 0) {
+            my str $method = "" . $args[0];
+            if ($method ne "index") {
+                throw "each_array: unknown argument '" . $method . "' passed to iterator.";
+            }
+            if ($index == 0 || $index > $max) { return undef; }
+            return $index - 1;
+        }
+        my array @row = ();
+        if ($index >= $max) { return @row; }
+        my int $i = $index;
+        $index = $index + 1;
+        foreach my $r (@lists) {
+            if ($i < scalar(@{$r})) { push(@row, $r->[$i]); }
+            else { push(@row, undef); }
+        }
+        return @row;
+    };
+}
+
+func each_array(array @refs) scalar { return each_arrayref(@refs); }
+
+func natatime(int $n, array @list) scalar {
+    my array @rest = @list;
+    return func () {
+        my array @chunk = ();
+        my int $k = 0;
+        while ($k < $n && scalar(@rest) > 0) {
+            push(@chunk, shift(@rest));
+            $k++;
+        }
+        return @chunk;
+    };
+}
+
+func slideatatime(int $m, int $w, array @list) scalar {
+    my array @rest = @list;
+    my int $extra = $w - $m;
+    return func () {
+        my array @chunk = ();
+        my int $k = 0;
+        while ($k < $m && scalar(@rest) > 0) {
+            push(@chunk, shift(@rest));
+            $k++;
+        }
+        if (scalar(@chunk) > 0 && $extra > 0) {
+            my int $j = 0;
+            while ($j < $extra && $j < scalar(@rest)) {
+                push(@chunk, $rest[$j]);
+                $j++;
+            }
+        }
+        return @chunk;
+    };
+}
+
+# ---- folding and sorting --------------------------------------------------
+
+func reduce_0(scalar $f, array @list) scalar {
+    my scalar $acc = 0;
+    foreach my $x (@list) { $acc = $f->($acc, $x); }
+    return $acc;
+}
+
+func reduce_1(scalar $f, array @list) scalar {
+    my scalar $acc = 1;
+    foreach my $x (@list) { $acc = $f->($acc, $x); }
+    return $acc;
+}
+
+func reduce_u(scalar $f, array @list) scalar {
+    my scalar $acc;
+    foreach my $x (@list) { $acc = $f->($acc, $x); }
+    return $acc;
+}
+
+func sort_by(scalar $f, array @list) array {
+    my array @keyed = ();
+    foreach my $x (@list) {
+        my scalar $k = $f->($x);
+        push(@keyed, [$x, $k]);
+    }
+    my array @sorted = sort { $a->[1] cmp $b->[1] } @keyed;
+    my array @out = ();
+    foreach my $r (@sorted) { push(@out, $r->[0]); }
+    return @out;
+}
+
+func nsort_by(scalar $f, array @list) array {
+    my array @keyed = ();
+    foreach my $x (@list) {
+        my scalar $k = $f->($x);
+        push(@keyed, [$x, $k]);
+    }
+    my array @sorted = sort { $a->[1] <=> $b->[1] } @keyed;
+    my array @out = ();
+    foreach my $r (@sorted) { push(@out, $r->[0]); }
+    return @out;
+}
+
+# ---- binary search in a sorted list ---------------------------------------
+
+func bsearchidx(scalar $f, array @list) int {
+    my int $n = scalar(@list);
+    my int $i = 0;
+    my int $j = $n;
+    while (1) {
+        my int $k = int(($i + $j) / 2);
+        if ($k >= $n) { return -1; }
+        my scalar $rc = $f->($list[$k]);
+        if ($rc == 0) { return $k; }
+        if ($rc < 0) { $i = $k + 1; }
+        else { $j = $k - 1; }
+        if ($i > $j) { last; }
+    }
+    return -1;
+}
+
+func bsearch_index(scalar $f, array @list) int { return bsearchidx($f, @list); }
+
+# The element found, as a one-item list; the empty list when there is none.
+func bsearch(scalar $f, array @list) array {
+    my int $k = bsearchidx($f, @list);
+    if ($k < 0) { return (); }
+    my array @hit = ($list[$k]);
+    return @hit;
+}
+
+private func lmu_bound(scalar $f, scalar $list, int $upper) int {
+    my int $count = scalar(@{$list});
+    my int $first = 0;
+    while ($count > 0) {
+        my int $step = $count >> 1;
+        my int $it = $first + $step;
+        my scalar $rc = $f->($list->[$it]);
+        if ($rc < 0 || ($upper && $rc == 0)) {
+            $first = $it + 1;
+            $count = $count - $step - 1;
+        } else {
+            $count = $step;
+        }
+    }
+    return $first;
+}
+
+func lower_bound(scalar $f, array @list) int { return lmu_bound($f, \@list, 0); }
+
+func upper_bound(scalar $f, array @list) int { return lmu_bound($f, \@list, 1); }
+
+func equal_range(scalar $f, array @list) array {
+    my int $lb = lmu_bound($f, \@list, 0);
+    my int $ub = lmu_bound($f, \@list, 1);
+    return ($lb, $ub);
+}
+
+func binsert(scalar $f, scalar $val, scalar $list) int {
+    my int $lb = lmu_bound($f, $list, 0);
+    splice(@{$list}, $lb, 0, $val);
+    return $lb;
+}
+
+func bremove(scalar $f, scalar $list) scalar {
+    my int $lb = lmu_bound($f, $list, 0);
+    if ($lb >= scalar(@{$list})) { return lmu_undef(); }
+    my scalar $gone = $list->[$lb];
+    splice(@{$list}, $lb, 1);
+    return $gone;
+}
+
+# ---- random ---------------------------------------------------------------
+
+func samples(int $n, array @list) array {
+    my int $have = scalar(@list);
+    if ($n > $have) {
+        die(sprintf("Cannot get %d samples from %d elements\n", $n, $have));
+    }
+    my array @pool = @list;
+    my array @out = ();
+    for (my int $i = 0; $i < $n; $i++) {
+        my int $left = $have - $i;
+        my int $swp = $i + int(math::rand() * $left);
+        if ($swp >= $have) { $swp = $have - 1; }
+        my scalar $t = $pool[$swp];
+        $pool[$swp] = $pool[$i];
+        $pool[$i] = $t;
+        push(@out, $t);
+    }
+    return @out;
+}

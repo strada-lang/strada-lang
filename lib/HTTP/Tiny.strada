@@ -1,0 +1,1259 @@
+package HTTP::Tiny;
+version "1.0.0";
+
+use IO::Socket;
+use IO::Socket::INET;
+use IO::Select;
+use MIME::Base64;
+
+# HTTP::Tiny - a small HTTP/1.1 client, compatible with Perl's HTTP::Tiny
+# (0.086).
+#
+#   use HTTP::Tiny;
+#   my $http = HTTP::Tiny->new(timeout => 10);
+#   my $res = $http->get("http://example.com/");
+#   if ($res->{"success"}) { print($res->{"content"}); }
+#   else { say($res->{"status"} . " " . $res->{"reason"}); }
+#
+#   $http->post("http://h/api", { headers => { "Content-Type" => "application/json" },
+#                                 content => $json });
+#   $http->post_form("http://h/login", { user => "me", pass => "x" });
+#   $http->request("OPTIONS", "http://h/");
+#   $http->mirror("http://h/file.txt", "/tmp/file.txt");
+#
+# HTTP::Tiny->new(NAME => VALUE, ...) with the attributes
+#   agent            User-Agent text (default "HTTP-Tiny/1.0.0"; a value
+#                    ending in a space gets the default appended)
+#   cookie_jar       an HTTP::CookieJar, or any object with add(URL, TEXT)
+#                    and cookie_header(URL)
+#   default_headers  a hash reference of headers for every request
+#   keep_alive       reuse the connection for the next request to the
+#                    same server (default 1)
+#   max_redirect     redirects followed per request (default 5)
+#   max_size         largest response body accepted, in bytes
+#   timeout          seconds to wait for a connection or for data (60)
+#   verify_SSL       verify the server certificate of https (default 1)
+#   allow_downgrade  follow a redirect from https to http (default 0)
+#   allow_credentialed_redirects  keep Authorization and Cookie headers on
+#                    a redirect to another server (default 0)
+# Each attribute is also a method that returns the value and, with an
+# argument, sets it.
+#
+# get, head, put, post, patch, delete (URL [, OPTIONS]) and
+# request(METHOD, URL [, OPTIONS]) return a hash reference:
+#   success    1 for a 2xx status, "" otherwise
+#   url        the URL that gave this response (the last one after
+#              redirects)
+#   status     "200"; "599" when the request failed before a response
+#              (the content is then the error message)
+#   reason     "OK"
+#   content    the body (bytes); absent for HEAD, 204 and 304 responses
+#   headers    a hash reference, names in lower case; a header that came
+#              more than once has an array reference of its values
+#   protocol   "HTTP/1.1"
+#   redirects  when redirects were followed: the responses on the way
+# OPTIONS is a hash reference: headers (hash reference; a value may be an
+# array reference), content (a string of bytes, or a function called for
+# pieces until it returns "" or undef, sent chunked), trailer_callback
+# (a function returning a hash reference of trailer headers, for chunked
+# content), data_callback (a function called as $cb->(DATA, RESPONSE) for
+# each piece of a 2xx body, which is then not collected in content), and
+# peer (a host to connect to in place of the URL's, or a function
+# returning one).
+#
+# post_form(URL, DATA [, OPTIONS])   DATA (hash or array reference) sent
+#     as application/x-www-form-urlencoded
+# www_form_urlencode(DATA)           that encoding; a hash's terms sorted
+# mirror(URL, FILE [, OPTIONS])      GET into FILE, with If-Modified-Since
+#     from the file's time; success is also true for 304
+# can_ssl()                          1 when https can be used (list
+#     context: also the reason when not)
+# connected()                        "ADDRESS:PORT" of a kept connection
+#
+# https: this module does not load OpenSSL. A program that wants https
+# says "use IO::Socket::SSL;" itself; HTTP::Tiny then finds that class
+# when it runs. Without it an https request returns status 599 with
+# "IO::Socket::SSL must be loaded for https support: add 'use
+# IO::Socket::SSL;' to the program".
+#
+# Different from Perl:
+# - https needs "use IO::Socket::SSL;" in the program (above). The
+#   certificate check is all or nothing (verify_SSL); SSL_options is
+#   accepted and only its SSL_verify_mode is used.
+# - No proxies: the proxy, http_proxy, https_proxy and no_proxy attributes
+#   are refused by new(), and the *_proxy environment variables are not
+#   read. No local_address.
+# - Request headers are written host first and the others in the order
+#   of their names (Perl: hash order).
+# - content must be bytes. As in Perl, a character string is sent as
+#   Latin-1 bytes and one with a character above 255 fails ("Wide
+#   character in request message body"): encode text first
+#   (Encode::encode("UTF-8", $text)).
+# - Options are read from OPTIONS, never written to it (Perl keeps
+#   state in the caller's hash during a request).
+# - The default agent is "HTTP-Tiny/1.0.0".
+# - Connections are IPv4 (what IO::Socket::INET offers).
+# - Messages that carry a system error text ("Could not connect to
+#   'h:80': ...") have this library's wording after the colon.
+# - mirror() names its temporary file FILE.<number>.tmp.
+
+our hash %header_case = ();
+our hash %idempotent = ();
+our str $DOW = "Sun|Mon|Tue|Wed|Thu|Fri|Sat";
+our str $MOY = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
+
+private func setup() void {
+    if (scalar(keys(%idempotent)) > 0) {
+        return;
+    }
+    foreach my str $m ("GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE") {
+        $idempotent{$m} = 1;
+    }
+    foreach my str $h ("Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Authorization",
+        "Cache-Control", "Connection", "Content-Length", "Expect", "From", "Host",
+        "If-Match", "If-Modified-Since", "If-None-Match", "If-Range", "If-Unmodified-Since",
+        "Max-Forwards", "Pragma", "Proxy-Authorization", "Range", "Referer", "TE", "Trailer",
+        "Transfer-Encoding", "Upgrade", "User-Agent", "Via",
+        "Content-Encoding", "Content-MD5", "Content-Type", "Cookie", "DNT", "Date", "Origin",
+        "X-XSS-Protection") {
+        $header_case{lc($h)} = $h;
+    }
+}
+
+private func default_agent() str {
+    return "HTTP-Tiny/1.0.0";
+}
+
+private func jar_check(scalar $jar) void {
+    foreach my str $method ("add", "cookie_header") {
+        my int $ok = 0;
+        if (ref($jar) ne "" && blessed($jar)) {
+            try {
+                if ($jar->can($method)) {
+                    $ok = 1;
+                }
+            } catch ($e) {
+                $ok = 0;
+            }
+        }
+        if ($ok == 0) {
+            die("Cookie jar must provide the '" . $method . "' method\n");
+        }
+    }
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    HTTP::Tiny::setup();
+    my hash %a = ();
+    my int $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        $a{"" . $args[$i]} = $args[$i + 1];
+        $i = $i + 2;
+    }
+    if (exists($a{"verify_ssl"})) {
+        if (!exists($a{"verify_SSL"}) || !$a{"verify_SSL"}) {
+            $a{"verify_SSL"} = $a{"verify_ssl"};
+        }
+    }
+    foreach my str $k ("proxy", "http_proxy", "https_proxy", "no_proxy", "local_address") {
+        if (exists($a{$k}) && defined($a{$k})) {
+            die("HTTP::Tiny: the " . $k . " attribute is not supported\n");
+        }
+    }
+    my hash %self = ();
+    $self{"max_redirect"} = 5;
+    $self{"timeout"} = exists($a{"timeout"}) && defined($a{"timeout"}) ? $a{"timeout"} : 60;
+    $self{"keep_alive"} = 1;
+    $self{"verify_SSL"} = exists($a{"verify_SSL"}) && defined($a{"verify_SSL"}) ? $a{"verify_SSL"} : 1;
+    if (exists($a{"cookie_jar"}) && $a{"cookie_jar"}) {
+        HTTP::Tiny::jar_check($a{"cookie_jar"});
+    }
+    foreach my str $k ("allow_credentialed_redirects", "allow_downgrade", "cookie_jar", "default_headers",
+        "keep_alive", "max_redirect", "max_size", "SSL_options", "verify_SSL") {
+        if (exists($a{$k})) {
+            $self{$k} = $a{$k};
+        }
+    }
+    my scalar $obj = bless(\%self, "HTTP::Tiny");
+    if (exists($a{"agent"})) {
+        $obj->agent($a{"agent"});
+    } else {
+        $obj->agent(HTTP::Tiny::default_agent());
+    }
+    return $obj;
+}
+
+private func drop_handle(scalar $self) void {
+    if (exists($self->{"handle"}) && defined($self->{"handle"})) {
+        HTTP::Tiny::h_close($self->{"handle"});
+    }
+    delete($self->{"handle"});
+}
+
+private func attr(scalar $self, str $name, int $reset, array @v) scalar {
+    if (scalar(@v) > 0) {
+        $self->{$name} = $v[0];
+        if ($reset == 1) {
+            HTTP::Tiny::drop_handle($self);
+        }
+    }
+    return exists($self->{$name}) ? $self->{$name} : undef;
+}
+
+func agent(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        my scalar $agent = $v[0];
+        if (defined($agent) && "" . $agent =~ / $/) {
+            $agent = $agent . HTTP::Tiny::default_agent();
+        }
+        $self->{"agent"} = $agent;
+    }
+    return $self->{"agent"};
+}
+
+func timeout(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        $self->{"timeout"} = $v[0];
+        if (exists($self->{"handle"}) && defined($self->{"handle"})) {
+            $self->{"handle"}->{"timeout"} = $v[0];
+            $self->{"handle"}->{"fh"}->timeout($v[0]);
+        }
+    }
+    return $self->{"timeout"};
+}
+
+func cookie_jar(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        if ($v[0]) {
+            HTTP::Tiny::jar_check($v[0]);
+        }
+        $self->{"cookie_jar"} = $v[0];
+    }
+    return exists($self->{"cookie_jar"}) ? $self->{"cookie_jar"} : undef;
+}
+
+func default_headers(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "default_headers", 0, @v); }
+func max_redirect(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "max_redirect", 0, @v); }
+func max_size(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "max_size", 0, @v); }
+func allow_downgrade(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "allow_downgrade", 0, @v); }
+func allow_credentialed_redirects(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "allow_credentialed_redirects", 0, @v); }
+func keep_alive(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "keep_alive", 1, @v); }
+func verify_SSL(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "verify_SSL", 1, @v); }
+func SSL_options(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "SSL_options", 1, @v); }
+
+private func opts(str $name, array @rest) scalar {
+    if (scalar(@rest) == 0) {
+        my hash %none = ();
+        return \%none;
+    }
+    if (scalar(@rest) > 1 || ref($rest[0]) ne "HASH") {
+        die("Usage: \$http->" . $name . "(URL, [HASHREF])\n");
+    }
+    return $rest[0];
+}
+
+func get(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("GET", $url, HTTP::Tiny::opts("get", @rest));
+}
+
+func head(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("HEAD", $url, HTTP::Tiny::opts("head", @rest));
+}
+
+func put(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("PUT", $url, HTTP::Tiny::opts("put", @rest));
+}
+
+func post(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("POST", $url, HTTP::Tiny::opts("post", @rest));
+}
+
+func patch(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("PATCH", $url, HTTP::Tiny::opts("patch", @rest));
+}
+
+func delete(scalar $self, scalar $url, scalar ...@rest) scalar {
+    return $self->request("DELETE", $url, HTTP::Tiny::opts("delete", @rest));
+}
+
+func post_form(scalar $self, scalar $url, scalar $data, scalar ...@rest) scalar {
+    if (scalar(@rest) > 1 || (scalar(@rest) == 1 && ref($rest[0]) ne "HASH")) {
+        die("Usage: \$http->post_form(URL, DATAREF, [HASHREF])\n");
+    }
+    my hash %args = ();
+    my hash %headers = ();
+    if (scalar(@rest) == 1) {
+        my scalar $in = $rest[0];
+        foreach my str $k (keys(%{$in})) {
+            $args{$k} = $in->{$k};
+        }
+        if (exists($in->{"headers"}) && ref($in->{"headers"}) eq "HASH") {
+            my scalar $hh = $in->{"headers"};
+            foreach my str $k (keys(%{$hh})) {
+                $headers{lc($k)} = $hh->{$k};
+            }
+        }
+    }
+    $headers{"content-type"} = "application/x-www-form-urlencoded";
+    $args{"content"} = $self->www_form_urlencode($data);
+    $args{"headers"} = \%headers;
+    return $self->request("POST", $url, \%args);
+}
+
+# The bytes of a string; a character string as Latin-1, or undef when a
+# character does not fit
+private func to_bytes(scalar $s) scalar {
+    my str $t = "" . $s;
+    if (length($t) == core::byte_length($t)) {
+        return $t;
+    }
+    my array @cp = core::unpack("U*", $t);
+    foreach my int $c (@cp) {
+        if ($c > 255) {
+            return undef;
+        }
+    }
+    return core::pack("C*", @cp);
+}
+
+private func form_escape(scalar $v) str {
+    if (!defined($v)) {
+        return "";
+    }
+    my str $t = "" . $v;
+    my array @b = ();
+    if (length($t) == core::byte_length($t)) {
+        # bytes: each one is a character, written as UTF-8
+        my array @cp = core::unpack("C*", $t);
+        my int $hi = 0;
+        foreach my int $c (@cp) {
+            if ($c > 127) {
+                $hi = 1;
+            }
+        }
+        if ($hi == 1) {
+            @b = core::unpack("C*", core::pack("a*", core::pack("U*", @cp)));
+        } else {
+            @b = @cp;
+        }
+    } else {
+        @b = core::unpack("C*", core::pack("a*", $t));
+    }
+    my scalar $sb = sb::new();
+    foreach my int $c (@b) {
+        if (($c >= 48 && $c <= 57) || ($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || $c == 45 || $c == 46 || $c == 95 || $c == 126) {
+            sb::append($sb, chr($c));
+        } elsif ($c == 32) {
+            sb::append($sb, "+");
+        } else {
+            sb::append($sb, sprintf("%%%02X", $c));
+        }
+    }
+    return sb::to_string($sb);
+}
+
+func www_form_urlencode(scalar $self, scalar ...@in) str {
+    if (scalar(@in) != 1 || ref($in[0]) eq "") {
+        die("Usage: \$http->www_form_urlencode(DATAREF)\n");
+    }
+    my scalar $data = $in[0];
+    if (ref($data) ne "HASH" && ref($data) ne "ARRAY") {
+        die("form data must be a hash or array reference\n");
+    }
+    my array @params = ();
+    if (ref($data) eq "HASH") {
+        foreach my str $k (keys(%{$data})) {
+            push(@params, $k, $data->{$k});
+        }
+    } else {
+        @params = @{$data};
+    }
+    if (scalar(@params) % 2 != 0) {
+        die("form data reference must have an even number of terms\n");
+    }
+    my array @terms = ();
+    my int $i = 0;
+    while ($i < scalar(@params)) {
+        my scalar $key = $params[$i];
+        my scalar $value = $params[$i + 1];
+        if (!defined($key)) {
+            die("form data keys must not be undef");
+        }
+        my array @vals = ();
+        if (ref($value) eq "ARRAY") {
+            @vals = @{$value};
+        } else {
+            push(@vals, $value);
+        }
+        foreach my $one (@vals) {
+            push(@terms, HTTP::Tiny::form_escape($key) . "=" . HTTP::Tiny::form_escape($one));
+        }
+        $i = $i + 2;
+    }
+    if (ref($data) eq "HASH") {
+        my array @sorted = sort(@terms);
+        return join("&", @sorted);
+    }
+    return join("&", @terms);
+}
+
+private func ssl_loaded() int {
+    my scalar $cls = "IO::Socket::SSL";
+    my int $ok = 0;
+    try {
+        if ($cls->can("new")) {
+            $ok = 1;
+        }
+    } catch ($e) {
+        $ok = 0;
+    }
+    return $ok;
+}
+
+private func ssl_missing_text() str {
+    return "IO::Socket::SSL must be loaded for https support: add 'use IO::Socket::SSL;' to the program\n";
+}
+
+func can_ssl(scalar ...@self) dynamic {
+    my int $ok = HTTP::Tiny::ssl_loaded();
+    if (core::wantarray()) {
+        my array @r = ($ok, $ok == 1 ? "" : HTTP::Tiny::ssl_missing_text());
+        return @r;
+    }
+    return $ok;
+}
+
+func connected(scalar $self) scalar {
+    if (!exists($self->{"handle"}) || !defined($self->{"handle"})) {
+        return undef;
+    }
+    my scalar $fh = $self->{"handle"}->{"fh"};
+    if (!defined($fh) || !$fh->opened()) {
+        return undef;
+    }
+    my scalar $host = $fh->peerhost();
+    my scalar $port = $fh->peerport();
+    if (!defined($host) || !defined($port)) {
+        return undef;
+    }
+    return $host . ":" . $port;
+}
+
+# --- dates -------------------------------------------------------------
+
+private func http_date(int $t) str {
+    my hash %g = core::gmtime($t);
+    return sprintf("%s, %02d %s %04d %02d:%02d:%02d GMT", substr($DOW, $g{"wday"} * 4, 3), $g{"mday"},
+        substr($MOY, $g{"mon"} * 4, 3), $g{"year"} + 1900, $g{"hour"}, $g{"min"}, $g{"sec"});
+}
+
+private func days_from_civil(int $y0, int $m, int $d) int {
+    my int $y = $m <= 2 ? $y0 - 1 : $y0;
+    my int $era = int(($y >= 0 ? $y : $y - 399) / 400);
+    my int $yoe = $y - $era * 400;
+    my int $mp = $m > 2 ? $m - 3 : $m + 9;
+    my int $doy = int((153 * $mp + 2) / 5) + $d - 1;
+    my int $doe = $yoe * 365 + int($yoe / 4) - int($yoe / 100) + $doy;
+    return $era * 146097 + $doe - 719468;
+}
+
+private func parse_http_date(str $s) scalar {
+    my int $sec = 0;
+    my int $min = 0;
+    my int $hour = 0;
+    my int $mday = 0;
+    my str $mon = "";
+    my int $year = 0;
+    if ($s =~ /^[SMTWF][a-z]+, +(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +(\d\d\d\d) +(\d\d):(\d\d):(\d\d) +GMT$/) {
+        $mday = int($1); $mon = $2; $year = int($3); $hour = int($4); $min = int($5); $sec = int($6);
+    } elsif ($s =~ /^[SMTWF][a-z]+, +(\d\d)-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2,4}) +(\d\d):(\d\d):(\d\d) +GMT$/) {
+        $mday = int($1); $mon = $2; $year = int($3); $hour = int($4); $min = int($5); $sec = int($6);
+        if ($year < 100) {
+            $year = $year + ($year < 70 ? 2000 : 1900);
+        }
+    } elsif ($s =~ /^[SMTWF][a-z]+ +(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +(\d{1,2}) +(\d\d):(\d\d):(\d\d) +(?:[^0-9]+ +)?(\d\d\d\d)$/) {
+        $mon = $1; $mday = int($2); $hour = int($3); $min = int($4); $sec = int($5); $year = int($6);
+    } else {
+        return undef;
+    }
+    my int $m = int(index($MOY, $mon) / 4) + 1;
+    if ($mday < 1 || $mday > 31 || $hour > 23 || $min > 59 || $sec > 60) {
+        return undef;
+    }
+    my int $t = HTTP::Tiny::days_from_civil($year, $m, $mday) * 86400 + $hour * 3600 + $min * 60 + $sec;
+    if ($t < 0) {
+        return undef;
+    }
+    return $t;
+}
+
+func mirror(scalar $self, scalar $url, scalar $file, scalar ...@rest) scalar {
+    if (scalar(@rest) > 1 || (scalar(@rest) == 1 && ref($rest[0]) ne "HASH")) {
+        die("Usage: \$http->mirror(URL, FILE, [HASHREF])\n");
+    }
+    my hash %args = ();
+    my hash %headers = ();
+    if (scalar(@rest) == 1) {
+        my scalar $in = $rest[0];
+        foreach my str $k (keys(%{$in})) {
+            $args{$k} = $in->{$k};
+        }
+        if (exists($in->{"headers"}) && ref($in->{"headers"}) eq "HASH") {
+            my scalar $hh = $in->{"headers"};
+            foreach my str $k (keys(%{$hh})) {
+                $headers{lc($k)} = $hh->{$k};
+            }
+        }
+    }
+    my str $path = "" . $file;
+    if (-e $path) {
+        my scalar $st = core::stat($path);
+        if (defined($st) && $st->{"mtime"} && !(exists($headers{"if-modified-since"}) && $headers{"if-modified-since"})) {
+            $headers{"if-modified-since"} = HTTP::Tiny::http_date($st->{"mtime"});
+        }
+    }
+    $args{"headers"} = \%headers;
+    my str $tempfile = $path . "." . (core::getpid() * 1000 + core::rand() % 1000) . ".tmp";
+    my int $fd = core::open_fd($tempfile, "wx");
+    if ($fd < 0) {
+        die("Error: Could not create temporary file " . $tempfile . " for downloading: " . core::strerror(core::errno()) . "\n");
+    }
+    my hash %state = ("fd" => $fd, "bad" => 0);
+    my scalar $st_ref = \%state;
+    $args{"data_callback"} = func (scalar $data, scalar $resp) {
+        my str $d = "" . $data;
+        if (core::byte_length($d) > 0 && core::write_fd($st_ref->{"fd"}, $d) < 0) {
+            $st_ref->{"bad"} = 1;
+        }
+        return 1;
+    };
+    my scalar $response = $self->request("GET", $url, \%args);
+    if (core::close_fd($fd) != 0 || $state{"bad"} == 1) {
+        core::unlink($tempfile);
+        die("Error: Caught error closing temporary file " . $tempfile . ": " . core::strerror(core::errno()) . "\n");
+    }
+    if ($response->{"success"}) {
+        if (core::rename($tempfile, $path) != 0) {
+            my str $why = core::strerror(core::errno());
+            core::unlink($tempfile);
+            die("Error replacing " . $path . " with " . $tempfile . ": " . $why . "\n");
+        }
+        my scalar $lm = exists($response->{"headers"}->{"last-modified"}) ? $response->{"headers"}->{"last-modified"} : undef;
+        if (defined($lm) && ref($lm) eq "" && "" . $lm ne "") {
+            my scalar $mtime = HTTP::Tiny::parse_http_date("" . $lm);
+            if (defined($mtime) && $mtime > 0) {
+                core::utime($path, $mtime, $mtime);
+            }
+        }
+    }
+    if (!$response->{"success"} && $response->{"status"} eq "304") {
+        $response->{"success"} = 1;
+    }
+    if (-e $tempfile) {
+        core::unlink($tempfile);
+    }
+    return $response;
+}
+
+# --- the request -------------------------------------------------------
+
+func request(scalar $self, scalar $method, scalar $url, scalar ...@rest) scalar {
+    if (scalar(@rest) > 1 || (scalar(@rest) == 1 && ref($rest[0]) ne "HASH")) {
+        die("Usage: \$http->request(METHOD, URL, [HASHREF])\n");
+    }
+    HTTP::Tiny::setup();
+    my hash %none = ();
+    my scalar $args = scalar(@rest) == 1 ? $rest[0] : \%none;
+    my array @redirects = ();
+    my hash %state = ("redirects" => \@redirects, "strip" => 0);
+    my scalar $response = undef;
+    my scalar $err = undef;
+    my int $round = 0;
+    while ($round < 2) {
+        $err = undef;
+        try {
+            $response = HTTP::Tiny::do_request($self, "" . $method, "" . $url, $args, \%state);
+        } catch ($e) {
+            $err = $e;
+        }
+        if (!defined($err)) {
+            last;
+        }
+        if (ref($err) ne "" || !exists($idempotent{"" . $method}) || "" . $err !~ /^(?:Socket closed|Unexpected end|SSL read error)/) {
+            last;
+        }
+        $round = $round + 1;
+    }
+    if (defined($err)) {
+        if (ref($err) eq "HASH" && exists($err->{"status"})) {
+            if (scalar(@redirects) > 0) {
+                $err->{"redirects"} = \@redirects;
+            }
+            return $err;
+        }
+        my str $text = "" . $err;
+        my hash %h = ("content-type" => "text/plain", "content-length" => length($text));
+        my hash %r = ("url" => $url, "success" => "", "status" => "599", "reason" => "Internal Exception",
+            "content" => $text, "headers" => \%h);
+        if (scalar(@redirects) > 0) {
+            $r{"redirects"} = \@redirects;
+        }
+        return \%r;
+    }
+    return $response;
+}
+
+# [scheme, host, port, path and query, userinfo]
+private func split_url(str $url) array {
+    if ($url !~ /^([^:\/?#]+):\/\/([^\/?#]*)([^#]*)/) {
+        die("Cannot parse URL: '" . $url . "'\n");
+    }
+    my str $scheme = lc($1);
+    my str $host = $2;
+    my str $path_query = $3;
+    if ($path_query !~ /^\//) {
+        $path_query = "/" . $path_query;
+    }
+    my str $auth = "";
+    my int $at = index($host, "\@");
+    if ($at >= 0) {
+        $auth = substr($host, 0, $at);
+        $host = substr($host, $at + 1, length($host) - $at - 1);
+        $auth =~ s/%([0-9A-Fa-f]{2})/chr(core::hex($1))/eg;
+    }
+    my scalar $port = undef;
+    if ($host =~ /^(.*):(\d*)$/s) {
+        $host = $1;
+        if ($2 ne "") {
+            $port = $2;
+        }
+    }
+    if (!defined($port)) {
+        if ($scheme eq "http") {
+            $port = 80;
+        } elsif ($scheme eq "https") {
+            $port = 443;
+        }
+    }
+    my array @r = ($scheme, $host ne "" ? lc($host) : "localhost", $port, $path_query, $auth);
+    return @r;
+}
+
+private func do_request(scalar $self, str $method, str $url, scalar $args, scalar $state) scalar {
+    my array @u = HTTP::Tiny::split_url($url);
+    my str $scheme = $u[0];
+    my str $host = $u[1];
+    if ($scheme ne "http" && $scheme ne "https") {
+        die("Unsupported URL scheme '" . $scheme . "'\n");
+    }
+    my int $port = int($u[2]);
+    my int $dflt = $scheme eq "http" ? 80 : 443;
+    my hash %hd = ();
+    my hash %hc = ();
+    my hash %request = ("method" => $method, "scheme" => $scheme, "host" => $host, "port" => $port,
+        "host_port" => ($port == $dflt ? $host : $host . ":" . $port), "uri" => $u[3],
+        "headers" => \%hd, "header_case" => \%hc);
+    my scalar $peer = exists($args->{"peer"}) && $args->{"peer"} ? $args->{"peer"} : $host;
+    if (ref($peer) eq "CODE") {
+        $peer = $peer->($host);
+    }
+    my scalar $handle = exists($self->{"handle"}) ? $self->{"handle"} : undef;
+    delete($self->{"handle"});
+    if (defined($handle)) {
+        if (HTTP::Tiny::h_can_reuse($handle, $scheme, $host, $port, "" . $peer) == 0) {
+            HTTP::Tiny::h_close($handle);
+            $handle = undef;
+        }
+    }
+    if (!defined($handle)) {
+        $handle = HTTP::Tiny::h_connect($self, $scheme, $host, $port, "" . $peer);
+    }
+    my scalar $response = undef;
+    try {
+        HTTP::Tiny::prepare_headers($self, \%request, $args, $url, $u[4], $state);
+        HTTP::Tiny::h_write_request($handle, \%request);
+        while (1) {
+            $response = HTTP::Tiny::h_read_response_header($handle);
+            if (substr($response->{"status"}, 0, 1) ne "1") {
+                last;
+            }
+        }
+        if (exists($self->{"cookie_jar"}) && $self->{"cookie_jar"}) {
+            HTTP::Tiny::update_cookie_jar($self, $url, $response);
+        }
+    } catch ($e) {
+        HTTP::Tiny::h_close($handle);
+        die($e);
+    }
+    my array @redir = ();
+    my int $known = 0;
+    try {
+        @redir = HTTP::Tiny::maybe_redirect($self, \%request, $response, $state);
+        if ($method eq "HEAD" || $response->{"status"} =~ /^[23]04/) {
+            $known = 1;
+        } else {
+            $response->{"content"} = "";
+            my scalar $cb = undef;
+            if (scalar(@redir) == 0 && exists($args->{"data_callback"}) && $args->{"data_callback"} && $response->{"status"} =~ /^2/) {
+                $cb = $args->{"data_callback"};
+            }
+            $known = HTTP::Tiny::h_read_body($handle, $response, $cb, exists($self->{"max_size"}) ? $self->{"max_size"} : undef);
+        }
+    } catch ($e) {
+        HTTP::Tiny::h_close($handle);
+        die($e);
+    }
+    my str $conn = "";
+    if (exists($response->{"headers"}->{"connection"}) && ref($response->{"headers"}->{"connection"}) eq "") {
+        $conn = "" . $response->{"headers"}->{"connection"};
+    }
+    if ($self->{"keep_alive"} && $known == 1 && $response->{"protocol"} eq "HTTP/1.1" && $conn ne "close" && $handle->{"fh"}->opened()) {
+        $self->{"handle"} = $handle;
+    } else {
+        HTTP::Tiny::h_close($handle);
+    }
+    $response->{"success"} = substr($response->{"status"}, 0, 1) eq "2" ? 1 : "";
+    $response->{"url"} = $url;
+    if (scalar(@redir) > 0) {
+        push(@{$state->{"redirects"}}, $response);
+        return HTTP::Tiny::do_request($self, $redir[0], $redir[1], $args, $state);
+    }
+    if (scalar(@{$state->{"redirects"}}) > 0) {
+        my array @copy = @{$state->{"redirects"}};
+        $response->{"redirects"} = \@copy;
+        @{$state->{"redirects"}} = ();
+    }
+    return $response;
+}
+
+private func prepare_headers(scalar $self, scalar $request, scalar $args, str $url, str $auth, scalar $state) void {
+    my scalar $h = $request->{"headers"};
+    my array @sources = ();
+    if (exists($self->{"default_headers"}) && defined($self->{"default_headers"})) {
+        push(@sources, $self->{"default_headers"});
+    }
+    if (exists($args->{"headers"}) && defined($args->{"headers"})) {
+        push(@sources, $args->{"headers"});
+    }
+    foreach my $src (@sources) {
+        foreach my str $k (sort(keys(%{$src}))) {
+            my str $lk = lc($k);
+            if ($state->{"strip"} == 1 && ($lk eq "authorization" || $lk eq "cookie" || $lk eq "proxy-authorization")) {
+                next;
+            }
+            $h->{$lk} = $src->{$k};
+            $request->{"header_case"}->{$lk} = $k;
+        }
+    }
+    if (exists($h->{"host"})) {
+        die("The 'Host' header must not be provided as header option\n");
+    }
+    $h->{"host"} = $request->{"host_port"};
+    if (!exists($h->{"user-agent"}) || !$h->{"user-agent"}) {
+        $h->{"user-agent"} = $self->{"agent"};
+    }
+    if (!$self->{"keep_alive"}) {
+        $h->{"connection"} = "close";
+    }
+    my scalar $content = exists($args->{"content"}) ? $args->{"content"} : undef;
+    if ($request->{"method"} eq "PUT" || $request->{"method"} eq "POST") {
+        if (!defined($content) || (ref($content) eq "" && "" . $content eq "")) {
+            $h->{"content-length"} = 0;
+        }
+    }
+    if (defined($content)) {
+        if (ref($content) eq "CODE") {
+            if (!exists($h->{"content-type"}) || !$h->{"content-type"}) {
+                $h->{"content-type"} = "application/octet-stream";
+            }
+            if (!exists($h->{"content-length"}) && !(exists($h->{"transfer-encoding"}) && $h->{"transfer-encoding"})) {
+                $h->{"transfer-encoding"} = "chunked";
+            }
+            $request->{"cb"} = $content;
+        } elsif ("" . $content ne "") {
+            my scalar $bytes = HTTP::Tiny::to_bytes($content);
+            if (!defined($bytes)) {
+                die("Wide character in request message body\n");
+            }
+            if (!exists($h->{"content-type"}) || !$h->{"content-type"}) {
+                $h->{"content-type"} = "application/octet-stream";
+            }
+            if (!(exists($h->{"content-length"}) && $h->{"content-length"}) && !(exists($h->{"transfer-encoding"}) && $h->{"transfer-encoding"})) {
+                $h->{"content-length"} = core::byte_length($bytes);
+            }
+            $request->{"body"} = $bytes;
+        }
+        if (exists($args->{"trailer_callback"}) && ref($args->{"trailer_callback"}) eq "CODE") {
+            $request->{"trailer_cb"} = $args->{"trailer_callback"};
+        }
+    }
+    if (exists($self->{"cookie_jar"}) && $self->{"cookie_jar"}) {
+        my scalar $cookies = $self->{"cookie_jar"}->cookie_header($url);
+        if (defined($cookies) && "" . $cookies ne "") {
+            $h->{"cookie"} = $cookies;
+        }
+    }
+    if ($auth ne "" && !(exists($h->{"authorization"}) && defined($h->{"authorization"}))) {
+        $h->{"authorization"} = "Basic " . MIME::Base64::encode_base64($auth, "");
+    }
+}
+
+private func update_cookie_jar(scalar $self, str $url, scalar $response) void {
+    if (!exists($response->{"headers"}->{"set-cookie"})) {
+        return;
+    }
+    my scalar $cookies = $response->{"headers"}->{"set-cookie"};
+    my array @list = ();
+    if (ref($cookies) eq "ARRAY") {
+        @list = @{$cookies};
+    } else {
+        push(@list, $cookies);
+    }
+    foreach my $c (@list) {
+        $self->{"cookie_jar"}->add($url, $c);
+    }
+}
+
+# () or (method, location) of the request to make next
+private func maybe_redirect(scalar $self, scalar $request, scalar $response, scalar $state) array {
+    my array @none = ();
+    my str $status = $response->{"status"};
+    my str $method = $request->{"method"};
+    my scalar $loc = exists($response->{"headers"}->{"location"}) ? $response->{"headers"}->{"location"} : undef;
+    if (ref($loc) eq "ARRAY") {
+        return @none;
+    }
+    if (!(($status eq "303" || ($status =~ /^30[1278]/ && ($method =~ /^GET/ || $method =~ /HEAD$/)))
+        && defined($loc) && "" . $loc ne "" && "" . $loc ne "0"
+        && scalar(@{$state->{"redirects"}}) < $self->{"max_redirect"})) {
+        return @none;
+    }
+    my str $location = "" . $loc;
+    if ($location =~ /^\/\//) {
+        $location = $request->{"scheme"} . ":" . $location;
+    } elsif ($location =~ /^\//) {
+        $location = $request->{"scheme"} . "://" . $request->{"host_port"} . $location;
+    }
+    my array @to = HTTP::Tiny::split_url($location);
+    my int $down = exists($self->{"allow_downgrade"}) && $self->{"allow_downgrade"} ? 1 : 0;
+    if ($down == 0 && $request->{"scheme"} eq "https" && $to[0] eq "http") {
+        return @none;
+    }
+    my int $cred = exists($self->{"allow_credentialed_redirects"}) && $self->{"allow_credentialed_redirects"} ? 1 : 0;
+    my str $to_port = defined($to[2]) ? "" . $to[2] : "";
+    if ($cred == 0 && ($request->{"scheme"} ne $to[0] || $request->{"host"} ne $to[1] || "" . $request->{"port"} ne $to_port)) {
+        $state->{"strip"} = 1;
+    }
+    my array @next = ($status eq "303" ? "GET" : $method, $location);
+    return @next;
+}
+
+# --- the connection ----------------------------------------------------
+
+private func printable(scalar $s) str {
+    my str $t = "" . $s;
+    $t =~ s/\r/\\r/g;
+    $t =~ s/\n/\\n/g;
+    $t =~ s/\t/\\t/g;
+    my array @b = core::unpack("C*", core::pack("a*", $t));
+    my scalar $sb = sb::new();
+    foreach my int $c (@b) {
+        if ($c >= 32 && $c <= 126) {
+            sb::append($sb, chr($c));
+        } else {
+            sb::append($sb, sprintf("\\x%.2X", $c));
+        }
+    }
+    return sb::to_string($sb);
+}
+
+private func h_connect(scalar $self, str $scheme, str $host, int $port, str $peer) scalar {
+    my scalar $fh = undef;
+    my scalar $timeout = $self->{"timeout"};
+    if ($scheme eq "https") {
+        if (HTTP::Tiny::ssl_loaded() == 0) {
+            die(HTTP::Tiny::ssl_missing_text());
+        }
+        my int $verify = $self->{"verify_SSL"} ? 1 : 0;
+        if (exists($self->{"SSL_options"}) && ref($self->{"SSL_options"}) eq "HASH" && exists($self->{"SSL_options"}->{"SSL_verify_mode"})) {
+            $verify = $self->{"SSL_options"}->{"SSL_verify_mode"} ? 1 : 0;
+        }
+        my scalar $cls = "IO::Socket::SSL";
+        my scalar $why = undef;
+        try {
+            $fh = $cls->new("PeerAddr", $peer, "PeerPort", $port, "SSL_verify_mode", $verify, "Timeout", $timeout);
+        } catch ($e) {
+            $why = $e;
+        }
+        if (!defined($fh)) {
+            if (!defined($why)) {
+                try {
+                    $why = $cls->errstr();
+                } catch ($e2) {
+                    $why = "connection failed";
+                }
+            }
+            my str $w = "" . $why;
+            $w =~ s/\s+$//;
+            die("SSL connection failed for " . $host . ": " . $w . "\n");
+        }
+    } else {
+        $fh = IO::Socket::INET->new("PeerAddr", $peer, "PeerPort", $port, "Timeout", $timeout);
+        if (!defined($fh)) {
+            die("Could not connect to '" . $host . ":" . $port . "': " . IO::Socket::errstr() . "\n");
+        }
+    }
+    $fh->timeout($timeout);
+    my hash %h = ("fh" => $fh, "rbuf" => "", "timeout" => $timeout, "scheme" => $scheme, "host" => $host,
+        "port" => $port, "peer" => $peer, "pid" => core::getpid(), "max_line_size" => 16384, "max_header_lines" => 64);
+    return \%h;
+}
+
+private func h_close(scalar $h) void {
+    if (defined($h->{"fh"})) {
+        try {
+            $h->{"fh"}->close();
+        } catch ($e) {
+            $h->{"rbuf"} = "";
+        }
+    }
+}
+
+private func h_can_reuse(scalar $h, str $scheme, str $host, int $port, str $peer) int {
+    if ($h->{"pid"} != core::getpid() || $h->{"rbuf"} ne "" || $scheme ne $h->{"scheme"} || $host ne $h->{"host"}
+        || $port != $h->{"port"} || $peer ne $h->{"peer"}) {
+        return 0;
+    }
+    my int $ok = 1;
+    try {
+        if (!$h->{"fh"}->opened()) {
+            $ok = 0;
+        } else {
+            my scalar $sel = IO::Select->new($h->{"fh"});
+            my array @ready = $sel->can_read(0);
+            if (scalar(@ready) > 0) {
+                $ok = 0;
+            }
+        }
+    } catch ($e) {
+        $ok = 0;
+    }
+    return $ok;
+}
+
+private func h_write(scalar $h, str $buf) void {
+    if (core::byte_length($buf) == 0) {
+        return;
+    }
+    if (!$h->{"fh"}->print($buf)) {
+        my int $en = core::errno();
+        if ($en == 32) {
+            die("Socket closed by remote server: " . core::strerror($en) . "\n");
+        }
+        die("Could not write to socket: '" . core::strerror($en) . "'\n");
+    }
+}
+
+# More input into the buffer: 1, or 0 at end of input
+private func h_fill(scalar $h) int {
+    my scalar $chunk = $h->{"fh"}->read_some(32768);
+    if (!defined($chunk)) {
+        die("Timed out while waiting for socket to become ready for reading\n");
+    }
+    if (core::byte_length("" . $chunk) == 0) {
+        return 0;
+    }
+    $h->{"rbuf"} = $h->{"rbuf"} . $chunk;
+    return 1;
+}
+
+private func h_read(scalar $h, int $len, int $allow_partial) str {
+    while (core::byte_length($h->{"rbuf"}) < $len) {
+        if (HTTP::Tiny::h_fill($h) == 0) {
+            last;
+        }
+    }
+    my int $have = core::byte_length($h->{"rbuf"});
+    if ($have < $len && $allow_partial == 0) {
+        die("Unexpected end of stream\n");
+    }
+    my int $take = $have < $len ? $have : $len;
+    my str $out = core::byte_substr($h->{"rbuf"}, 0, $take);
+    $h->{"rbuf"} = core::byte_substr($h->{"rbuf"}, $take, $have - $take);
+    return $out;
+}
+
+private func h_readline(scalar $h) str {
+    while (1) {
+        my int $at = index($h->{"rbuf"}, "\n");
+        if ($at >= 0) {
+            my int $have = core::byte_length($h->{"rbuf"});
+            my str $line = core::byte_substr($h->{"rbuf"}, 0, $at + 1);
+            $h->{"rbuf"} = core::byte_substr($h->{"rbuf"}, $at + 1, $have - $at - 1);
+            return $line;
+        }
+        if (core::byte_length($h->{"rbuf"}) >= $h->{"max_line_size"}) {
+            die("Line size exceeds the maximum allowed size of " . $h->{"max_line_size"} . "\n");
+        }
+        if (HTTP::Tiny::h_fill($h) == 0) {
+            last;
+        }
+    }
+    die("Unexpected end of stream while looking for line\n");
+}
+
+private func h_read_header_lines(scalar $h, scalar $headers) scalar {
+    my int $lines = 0;
+    my str $last = "";
+    my int $have_last = 0;
+    while (1) {
+        my str $line = HTTP::Tiny::h_readline($h);
+        $lines = $lines + 1;
+        if ($lines >= $h->{"max_header_lines"}) {
+            die("Header lines exceeds maximum number allowed of " . $h->{"max_header_lines"} . "\n");
+        }
+        if ($line =~ /^([^\x01-\x1F\x7F:]+):[\x09\x20]*([^\x0D\x0A]*)/ && index($1, core::byte(0)) < 0) {
+            my str $name = lc($1);
+            my str $val = $2;
+            if (exists($headers->{$name})) {
+                if (ref($headers->{$name}) ne "ARRAY") {
+                    my array @two = ($headers->{$name});
+                    $headers->{$name} = \@two;
+                }
+                push(@{$headers->{$name}}, $val);
+            } else {
+                $headers->{$name} = $val;
+            }
+            $last = $name;
+            $have_last = 1;
+        } elsif ($line =~ /^[\x09\x20]+([^\x0D\x0A]*)/) {
+            my str $more = $1;
+            if ($have_last == 0) {
+                die("Unexpected header continuation line\n");
+            }
+            if ($more eq "") {
+                next;
+            }
+            if (ref($headers->{$last}) eq "ARRAY") {
+                my scalar $list = $headers->{$last};
+                my int $n = scalar(@{$list}) - 1;
+                $list->[$n] = ($list->[$n] ne "" ? $list->[$n] . " " : "") . $more;
+            } else {
+                $headers->{$last} = ($headers->{$last} ne "" ? $headers->{$last} . " " : "") . $more;
+            }
+        } elsif ($line =~ /^\x0D?\x0A$/) {
+            last;
+        } else {
+            die("Malformed header line: " . HTTP::Tiny::printable($line) . "\n");
+        }
+    }
+    return $headers;
+}
+
+private func h_read_response_header(scalar $h) scalar {
+    my str $line = HTTP::Tiny::h_readline($h);
+    if ($line !~ /^(HTTP\/(0*\d+\.0*\d+))[\x09\x20]+([0-9]{3})(?:[\x09\x20]+([^\x0D\x0A]*))?\x0D?\x0A/) {
+        die("Malformed Status-Line: " . HTTP::Tiny::printable($line) . "\n");
+    }
+    my str $protocol = $1;
+    my str $version = $2;
+    my str $status = $3;
+    my str $reason = defined($4) ? $4 : "";
+    if ($version !~ /0*1\.0*[01]/) {
+        die("Unsupported HTTP protocol: " . $protocol . "\n");
+    }
+    my hash %hd = ();
+    my hash %r = ("status" => $status, "reason" => $reason, "protocol" => $protocol);
+    $r{"headers"} = HTTP::Tiny::h_read_header_lines($h, \%hd);
+    return \%r;
+}
+
+private func header_lines(scalar $headers, scalar $case, str $prefix) str {
+    my scalar $sb = sb::new();
+    sb::append($sb, $prefix);
+    my hash %seen = ();
+    foreach my str $k ("host", "cache-control", "expect", "max-forwards", "pragma", "range", "te") {
+        if (!exists($headers->{$k})) {
+            next;
+        }
+        $seen{$k} = 1;
+        my array @vals = ();
+        if (ref($headers->{$k}) eq "ARRAY") {
+            @vals = @{$headers->{$k}};
+        } else {
+            push(@vals, $headers->{$k});
+        }
+        foreach my $v (@vals) {
+            sb::append($sb, $header_case{$k} . ": " . (defined($v) ? "" . $v : "") . "\r\n");
+        }
+    }
+    foreach my str $k (sort(keys(%{$headers}))) {
+        my str $name = lc($k);
+        if (exists($seen{$name})) {
+            next;
+        }
+        if (exists($header_case{$name})) {
+            $name = $header_case{$name};
+        } else {
+            if (exists($case->{$name})) {
+                $name = $case->{$name};
+            } else {
+                $name =~ s/\b(\w)/uc($1)/ge;
+            }
+            if ($name !~ /^[\x21\x23-\x27\x2A\x2B\x2D\x2E\x30-\x39\x41-\x5A\x5E-\x7A\x7C\x7E]+$/) {
+                die("Invalid HTTP header field name: " . HTTP::Tiny::printable($name) . "\n");
+            }
+        }
+        my array @vals = ();
+        if (ref($headers->{$k}) eq "ARRAY") {
+            @vals = @{$headers->{$k}};
+        } else {
+            push(@vals, $headers->{$k});
+        }
+        foreach my $v (@vals) {
+            my str $val = defined($v) ? "" . $v : "";
+            $val =~ s/\x0D?\x0A\s+/ /g;
+            if ($val ne "" && $val !~ /^[\x20-\x7E\x80-\xFF]+(?:[\x20\x09]+[\x20-\x7E\x80-\xFF]+)*$/) {
+                die("Invalid HTTP header field value (" . $name . "): " . HTTP::Tiny::printable($val) . "\n");
+            }
+            sb::append($sb, $name . ": " . $val . "\r\n");
+        }
+    }
+    sb::append($sb, "\r\n");
+    return sb::to_string($sb);
+}
+
+private func h_write_request(scalar $h, scalar $request) void {
+    my scalar $headers = $request->{"headers"};
+    my str $head = HTTP::Tiny::header_lines($headers, $request->{"header_case"},
+        $request->{"method"} . " " . $request->{"uri"} . " HTTP/1.1\r\n");
+    my scalar $hb = HTTP::Tiny::to_bytes($head);
+    if (!defined($hb)) {
+        die("Wide character in write()\n");
+    }
+    if (exists($request->{"body"})) {
+        HTTP::Tiny::h_write($h, $hb . $request->{"body"});
+        return;
+    }
+    HTTP::Tiny::h_write($h, $hb);
+    if (!exists($request->{"cb"})) {
+        return;
+    }
+    my scalar $cb = $request->{"cb"};
+    if (exists($headers->{"content-length"})) {
+        if (!$headers->{"content-length"}) {
+            return;
+        }
+        my int $len = 0;
+        while (1) {
+            my scalar $data = $cb->();
+            if (!defined($data) || "" . $data eq "") {
+                last;
+            }
+            my scalar $b = HTTP::Tiny::to_bytes($data);
+            if (!defined($b)) {
+                die("Wide character in write_content()\n");
+            }
+            HTTP::Tiny::h_write($h, $b);
+            $len = $len + core::byte_length($b);
+        }
+        if ($len != int($headers->{"content-length"})) {
+            die("Content-Length mismatch (got: " . $len . " expected: " . $headers->{"content-length"} . ")\n");
+        }
+        return;
+    }
+    while (1) {
+        my scalar $data = $cb->();
+        if (!defined($data) || "" . $data eq "") {
+            last;
+        }
+        my scalar $b = HTTP::Tiny::to_bytes($data);
+        if (!defined($b)) {
+            die("Wide character in write_chunked_body()\n");
+        }
+        HTTP::Tiny::h_write($h, sprintf("%X", core::byte_length($b)) . "\r\n" . $b . "\r\n");
+    }
+    HTTP::Tiny::h_write($h, "0\r\n");
+    if (exists($request->{"trailer_cb"})) {
+        my scalar $tcb = $request->{"trailer_cb"};
+        my scalar $th = $tcb->();
+        my hash %nocase = ();
+        HTTP::Tiny::h_write($h, HTTP::Tiny::header_lines($th, \%nocase, ""));
+    } else {
+        HTTP::Tiny::h_write($h, "\r\n");
+    }
+}
+
+private func body_piece(scalar $response, scalar $cb, scalar $max, str $data) void {
+    if (defined($cb)) {
+        $cb->($data, $response);
+        return;
+    }
+    $response->{"content"} = $response->{"content"} . $data;
+    if (defined($max) && core::byte_length($response->{"content"}) > $max) {
+        die("Size of response body exceeds the maximum allowed of " . $max . "\n");
+    }
+}
+
+private func h_read_content(scalar $h, scalar $response, scalar $cb, scalar $max, int $length) void {
+    my int $len = $length;
+    while ($len > 0) {
+        my int $n = $len > 32768 ? 32768 : $len;
+        HTTP::Tiny::body_piece($response, $cb, $max, HTTP::Tiny::h_read($h, $n, 0));
+        $len = $len - $n;
+    }
+}
+
+# 1 when the end of the body was known from the message itself
+private func h_read_body(scalar $h, scalar $response, scalar $cb, scalar $max) int {
+    my scalar $te = exists($response->{"headers"}->{"transfer-encoding"}) ? $response->{"headers"}->{"transfer-encoding"} : "";
+    my array @tes = ();
+    if (ref($te) eq "ARRAY") {
+        @tes = @{$te};
+    } else {
+        push(@tes, $te);
+    }
+    my int $chunked = 0;
+    foreach my $t (@tes) {
+        if ("" . $t =~ /chunked/i) {
+            $chunked = 1;
+        }
+    }
+    if ($chunked == 1) {
+        while (1) {
+            my str $head = HTTP::Tiny::h_readline($h);
+            if ($head !~ /^([A-Fa-f0-9]+)/) {
+                die("Malformed chunk head: " . HTTP::Tiny::printable($head) . "\n");
+            }
+            my int $len = core::hex($1);
+            if ($len == 0) {
+                last;
+            }
+            HTTP::Tiny::h_read_content($h, $response, $cb, $max, $len);
+            if (HTTP::Tiny::h_read($h, 2, 0) ne "\r\n") {
+                die("Malformed chunk: missing CRLF after chunk data\n");
+            }
+        }
+        HTTP::Tiny::h_read_header_lines($h, $response->{"headers"});
+        return 1;
+    }
+    my scalar $cl = exists($response->{"headers"}->{"content-length"}) ? $response->{"headers"}->{"content-length"} : undef;
+    if (ref($cl) eq "ARRAY") {
+        $cl = $cl->[0];
+    }
+    if (defined($cl) && "" . $cl ne "" && "" . $cl ne "0") {
+        HTTP::Tiny::h_read_content($h, $response, $cb, $max, int($cl));
+        return core::byte_length($h->{"rbuf"}) == 0 ? 1 : 0;
+    }
+    if (defined($cl)) {
+        return core::byte_length($h->{"rbuf"}) == 0 ? 1 : 0;
+    }
+    while (1) {
+        my str $chunk = HTTP::Tiny::h_read($h, 32768, 1);
+        if (core::byte_length($chunk) == 0) {
+            last;
+        }
+        HTTP::Tiny::body_piece($response, $cb, $max, $chunk);
+    }
+    return 0;
+}

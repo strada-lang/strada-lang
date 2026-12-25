@@ -1,0 +1,725 @@
+package Pod::Usage;
+version "1.0.0";
+
+# Pod::Usage - print a usage message from POD documentation, compatible
+# with Perl's Pod::Usage (2.03).
+#
+#   use Pod::Usage qw(pod2usage);
+#
+#   pod2usage("-input" => "/usr/share/doc/frob/frob.strada",
+#             "-message" => "frob: unknown option --x",
+#             "-exitval" => 2);
+#   pod2usage("-input" => $src, "-verbose" => 1, "-exitval" => "NOEXIT");
+#   pod2usage({ "-input" => $src, "-verbose" => 99,
+#               "-sections" => ["NAME", "SEE ALSO"], "-exitval" => 0 });
+#
+#   my str $text = Pod::Usage::pod2text($src, 2);       # the text itself
+#
+# pod2usage reads the POD in a file, prints part of it as plain text and
+# exits. Options (the leading "-" may be left out, case does not matter):
+#
+#   -input FILE     the file that holds the POD (a path, or a filehandle
+#                   open for reading). REQUIRED, see the differences.
+#   -message TEXT   (or -msg) printed before the usage text
+#   -exitval N      exit status; "NOEXIT" returns to the caller instead
+#   -verbose N      0: the SYNOPSIS (or USAGE) section only
+#                   1: also OPTIONS, ARGUMENTS, "OPTIONS AND ARGUMENTS"
+#                      and a DESCRIPTION/OPTIONS subsection
+#                   2 and more: the whole document
+#                   99: the sections named by -sections
+#   -sections SPEC  a string or an array reference of section
+#                   specifications, as in Perl: "NAME",
+#                   "DESCRIPTION/Details", "OPT.*|ARG.*", "!NAME"; each
+#                   level is a regular expression that must match the
+#                   whole heading
+#   -output OUT     a filehandle, or the name of a file to write
+#   -noperldoc      accepted (this module never runs perldoc)
+#   -indent N, -width N   left margin of text (4) and line width (76),
+#                   an extension
+#
+# Defaults are Perl's. With neither -exitval nor -verbose: exit status 2,
+# verbose 0. With -verbose only: exit status 1 when it is positive, else
+# 2. With -exitval only: verbose 1 when the status is below 2 or NOEXIT,
+# else 0. The text goes to standard output when the status is below 2 or
+# NOEXIT, and to standard error otherwise.
+#
+# One argument that is not a hash reference is the exit status when it is
+# a whole number and the message otherwise, as in Perl.
+#
+# The text is laid out as Pod::Usage does it (through Pod::Text): the
+# heading lines, text indented by four and wrapped at column 76, =over /
+# =item lists with the tag on the first line when it fits, verbatim
+# paragraphs kept as they are, and the formatting codes B I C F L E S X
+# Z. Below verbose 2 a heading is rewritten as Perl rewrites it:
+# SYNOPSIS becomes "Usage:", "OPTIONS" becomes "Options:".
+#
+# Differences from Perl's Pod::Usage:
+# - A COMPILED PROGRAM HAS NO SOURCE FILE AT RUN TIME, so the POD cannot
+#   be found through $0 as in Perl: -input must name the file (install
+#   the program's source, or a .pod file, next to it and pass its path).
+#   Without -input pod2usage throws "pod2usage: no -input given ...".
+#   -pathlist is not supported: give the full path.
+# - A file that cannot be read throws "Can't open FILE: REASON", Perl's
+#   text without its source location.
+# - Verbose 2 never runs perldoc: the text is always formatted here (what
+#   Perl prints with -noperldoc).
+# - Keys must be quoted strings: "-verbose" => 1 (a bare -verbose is not
+#   a string in Strada).
+# - The formatter knows the POD most documentation uses, not all of it:
+#   =begin / =end blocks and =for paragraphs are skipped whatever their
+#   format, =encoding is ignored (the file is read as it is), E<> knows
+#   lt gt verbar sol amp quot apos nbsp and numbers, other names are
+#   printed as written. No "POD ERRORS" section is added for mistakes in
+#   the POD, and a list is not checked for mixing bullets, numbers and
+#   words: each =item is printed by its own tag.
+# - Tabs in verbatim paragraphs are kept (Perl expands them to spaces).
+
+our int $opt_indent = 4;
+our int $opt_width = 76;
+
+# ---- formatting codes --------------------------------------------------
+
+private func escape_code(str $name) str {
+    if ($name eq "lt") { return "<"; }
+    if ($name eq "gt") { return ">"; }
+    if ($name eq "verbar") { return "|"; }
+    if ($name eq "sol") { return "/"; }
+    if ($name eq "amp") { return "&"; }
+    if ($name eq "quot") { return "\""; }
+    if ($name eq "apos") { return "'"; }
+    if ($name eq "nbsp") { return "\x01"; }
+    if ($name =~ /^0[xX]([0-9a-fA-F]+)$/) { return chr(hex($1)); }
+    if ($name =~ /^0([0-7]+)$/) { return chr(oct($1)); }
+    if ($name =~ /^\d+$/) { return chr(int($name)); }
+    return "E<" . $name . ">";
+}
+
+private func link_text(str $raw, str $inner) str {
+    # $raw: the text between L< and >, formatting codes not yet expanded
+    my str $text = "";
+    my str $target = $raw;
+    my int $bar = index($raw, "|");
+    my int $has_text = 0;
+    if ($bar >= 0) {
+        $text = substr($raw, 0, $bar);
+        $target = substr($raw, $bar + 1);
+        $has_text = 1;
+    }
+    if ($target =~ /^[a-zA-Z][a-zA-Z0-9+.-]*:[^:\s]/ && $target !~ /^[A-Za-z_]\w*::/) {
+        # a URL
+        if (!$has_text) {
+            return "<" . $target . ">";
+        }
+        return format_codes($text) . " <" . $target . ">";
+    }
+    if ($has_text) {
+        return format_codes($text);
+    }
+    my str $page = $target;
+    my str $section = "";
+    my int $slash = index($target, "/");
+    if ($slash >= 0) {
+        $page = substr($target, 0, $slash);
+        $section = substr($target, $slash + 1);
+        $section =~ s/^"(.*)"$/$1/;
+    }
+    if ($section eq "") {
+        return format_codes($page);
+    }
+    if ($page eq "") {
+        return "\"" . format_codes($section) . "\"";
+    }
+    return "\"" . format_codes($section) . "\" in " . format_codes($page);
+}
+
+# The text of a paragraph with its formatting codes replaced. A
+# non-breaking space is the character \x01 until the text is wrapped.
+private func format_codes(str $text) str {
+    my str $out = "";
+    my int $n = length($text);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($text, $i, 1);
+        if ($i + 1 < $n && substr($text, $i + 1, 1) eq "<" && $c =~ /^[A-Z]$/) {
+            # how many "<"
+            my int $j = $i + 1;
+            while ($j < $n && substr($text, $j, 1) eq "<") { $j++; }
+            my int $count = $j - $i - 1;
+            my int $start = $j;
+            my int $end = -1;       # index of the first closing ">"
+            if ($count > 1 && $j < $n && substr($text, $j, 1) =~ /\s/) {
+                my str $closer = " " . (">" x $count);
+                my int $k = $start;
+                while ($k < $n) {
+                    if (substr($text, $k, 1) =~ /\s/ && substr($text, $k + 1, $count) eq (">" x $count)) {
+                        $end = $k;
+                        last;
+                    }
+                    $k++;
+                }
+                if ($end >= 0) {
+                    my str $inner = substr($text, $start, $end - $start);
+                    $inner =~ s/^\s+//;
+                    $out .= apply_code($c, $inner);
+                    $i = $end + 1 + $count;
+                    next;
+                }
+            } else {
+                $start = $i + 2;
+                my int $depth = 1;
+                my int $k = $start;
+                while ($k < $n) {
+                    my str $d = substr($text, $k, 1);
+                    if ($d eq "<" && $k > 0 && substr($text, $k - 1, 1) =~ /^[A-Z]$/) {
+                        $depth++;
+                    } elsif ($d eq ">") {
+                        $depth--;
+                        if ($depth == 0) {
+                            $end = $k;
+                            last;
+                        }
+                    }
+                    $k++;
+                }
+                if ($end >= 0) {
+                    $out .= apply_code($c, substr($text, $start, $end - $start));
+                    $i = $end + 1;
+                    next;
+                }
+            }
+        }
+        $out .= $c;
+        $i++;
+    }
+    return $out;
+}
+
+private func apply_code(str $code, str $inner) str {
+    if ($code eq "E") {
+        return escape_code($inner);
+    }
+    if ($code eq "X" || $code eq "Z") {
+        return "";
+    }
+    if ($code eq "L") {
+        return link_text($inner, "");
+    }
+    my str $t = format_codes($inner);
+    if ($code eq "C") {
+        return "\"" . $t . "\"";
+    }
+    if ($code eq "S") {
+        $t =~ s/[ \t\n]/\x01/g;
+        return $t;
+    }
+    # B I F and anything unknown: the text
+    return $t;
+}
+
+# ---- the formatter -----------------------------------------------------
+
+private func spaces(int $n) str {
+    return $n > 0 ? " " x $n : "";
+}
+
+# Pod::Text's wrap: lines of at most WIDTH - MARGIN characters after the
+# margin, the result ends with one blank line.
+private func wrap_text(str $text_in, int $margin) str {
+    my str $text = $text_in;
+    my str $output = "";
+    my str $pad = spaces($margin);
+    my int $width = $opt_width - $margin;
+    if ($width < 1) { $width = 1; }
+    while (length($text) > $width) {
+        # the longest start of at most $width characters that is followed
+        # by white space
+        my int $cut = -1;
+        my int $limit = $width;
+        my int $k = $limit;
+        while ($k >= 0) {
+            my str $ch = substr($text, $k, 1);
+            if ($ch eq " " || $ch eq "\t" || $ch eq "\n") {
+                $cut = $k;
+                last;
+            }
+            $k--;
+        }
+        if ($cut >= 0) {
+            my str $line = substr($text, 0, $cut);
+            my int $rest = $cut;
+            my int $tn = length($text);
+            while ($rest < $tn && substr($text, $rest, 1) =~ /^[ \t\n]$/) { $rest++; }
+            $text = substr($text, $rest);
+            $output .= $pad . $line . "\n";
+        } else {
+            $output .= $pad . substr($text, 0, $width) . "\n";
+            $text = substr($text, $width);
+        }
+    }
+    $output .= $pad . $text;
+    $output =~ s/\s+$//;
+    return $output . "\n\n";
+}
+
+private func reformat(str $text_in, int $margin) str {
+    my str $text = $text_in;
+    $text =~ s/\s+/ /g;
+    $text =~ s/^ //;
+    $text =~ s/ $//;
+    return wrap_text($text, $margin);
+}
+
+private func unprotect(str $text_in) str {
+    my str $text = $text_in;
+    $text =~ s/\x01/ /g;
+    return $text;
+}
+
+# What Pod::Usage does to a heading below verbose 2
+private func usage_heading(str $heading_in) str {
+    my str $heading = $heading_in;
+    if ($heading =~ /^\s*SYNOPSIS\s*$/) {
+        $heading = "USAGE";
+    }
+    my str $out = "";
+    my int $n = length($heading);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($heading, $i, 1);
+        if ($c =~ /^[A-Z]$/) {
+            my int $j = $i + 1;
+            while ($j < $n && substr($heading, $j, 1) =~ /^[A-Z]$/) { $j++; }
+            my str $rest = substr($heading, $i + 1, $j - $i - 1);
+            if ($rest ne "") {
+                $out .= (length($rest) > 2 ? $c : lc($c)) . lc($rest);
+            } else {
+                $out .= $c;
+            }
+            $i = $j;
+        } else {
+            $out .= $c;
+            $i++;
+        }
+    }
+    if ($out !~ /:\s*$/) {
+        $out =~ s/\s*$//;
+        $out .= ":";
+    }
+    return $out;
+}
+
+# A section specification as a list of three anchored patterns, a leading
+# "!" meaning "does not match"
+private func compile_spec(str $spec) array {
+    my array @parts = ();
+    my str $cur = "";
+    my int $n = length($spec);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($spec, $i, 1);
+        if ($c eq "\\" && $i + 1 < $n) {
+            my str $d = substr($spec, $i + 1, 1);
+            $cur .= ($d eq "/") ? "/" : $c . $d;
+            $i += 2;
+        } elsif ($c eq "/") {
+            push(@parts, $cur);
+            $cur = "";
+            $i++;
+        } else {
+            $cur .= $c;
+            $i++;
+        }
+    }
+    push(@parts, $cur);
+    my array @res = ();
+    foreach my int $lvl (0 .. 2) {
+        my str $re = ($lvl < scalar(@parts) && $parts[$lvl] ne "") ? "" . $parts[$lvl] : ".*";
+        if ($re eq "!") {
+            $re = "!.+";
+        }
+        my str $neg = "";
+        if (substr($re, 0, 1) eq "!") {
+            $neg = "!";
+            $re = substr($re, 1);
+        }
+        push(@res, $neg . "^" . $re . "\$");
+    }
+    return @res;
+}
+
+private func section_selected(scalar $specs, scalar $heads) int {
+    if (!defined($specs)) {
+        return 1;
+    }
+    foreach my $spec (@{$specs}) {
+        my int $match = 1;
+        foreach my int $lvl (0 .. 2) {
+            my str $h = defined($heads->[$lvl]) ? "" . $heads->[$lvl] : "";
+            my str $re = "" . $spec->[$lvl];
+            my int $neg = 0;
+            if (substr($re, 0, 1) eq "!") {
+                $neg = 1;
+                $re = substr($re, 1);
+            }
+            my int $hit = ($h =~ $re) ? 1 : 0;
+            if ($neg) { $hit = $hit ? 0 : 1; }
+            if (!$hit) {
+                $match = 0;
+                last;
+            }
+        }
+        if ($match) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+# The pending =item tag, printed on a line of its own
+private func item_alone(scalar $st, int $blank) str {
+    my str $tag = $st->{"item"};
+    $st->{"item"} = undef;
+    my array @ind = @{$st->{"indents"}};
+    my int $indent = scalar(@ind) > 0 ? $ind[scalar(@ind) - 1] : $opt_indent;
+    my str $out = reformat($tag, $indent);
+    $out =~ s/\n*$//;
+    $out .= "\n";
+    if ($blank) {
+        $out .= "\n";
+    }
+    return unprotect($out);
+}
+
+private func item_with_text(scalar $st, str $text) str {
+    my str $tag = $st->{"item"};
+    my array @ind = @{$st->{"indents"}};
+    my int $indent = scalar(@ind) > 0 ? $ind[scalar(@ind) - 1] : $opt_indent;
+    my int $margin = $st->{"margin"};
+    my int $fits = ($margin - $indent >= length($tag) + 1) ? 1 : 0;
+    if (!$fits) {
+        my str $out = item_alone($st, 0);
+        return $out . unprotect(reformat($text, $margin));
+    }
+    $st->{"item"} = undef;
+    my str $body = reformat($text, $margin);
+    # the tag takes the place of the spaces in front of the first line
+    $body = spaces($indent) . $tag . substr($body, $indent + length($tag));
+    return unprotect($body);
+}
+
+# Formats the POD in LINES. VERBOSE and SPECS are as in pod2text.
+private func render(scalar $lines, int $verbose, scalar $specs) str {
+    my str $out = "";
+    my hash %st = ();
+    $st{"margin"} = $opt_indent;
+    $st{"indents"} = [];
+    $st{"item"} = undef;
+    my array @heads = ("", "", "");
+    my int $selected = section_selected($specs, \@heads);
+    my int $in_pod = 0;
+    my int $skip_begin = 0;
+    my int $n = scalar(@{$lines});
+    my int $i = 0;
+    my str $pending_verbatim = "";
+    while ($i <= $n) {
+        # collect one paragraph
+        while ($i < $n && $lines->[$i] =~ /^\s*$/) { $i++; }
+        my array @para = ();
+        if ($i < $n) {
+            if (!$in_pod) {
+                # outside POD only a command line counts
+                if ($lines->[$i] =~ /^=[a-zA-Z]/) {
+                    $in_pod = 1;
+                } else {
+                    $i++;
+                    next;
+                }
+            }
+            while ($i < $n && $lines->[$i] !~ /^\s*$/) {
+                push(@para, $lines->[$i]);
+                $i++;
+            }
+        } else {
+            $i++;
+        }
+        my int $is_verbatim = (scalar(@para) > 0 && $para[0] =~ /^[ \t]/) ? 1 : 0;
+        my int $is_command = (scalar(@para) > 0 && $para[0] =~ /^=[a-zA-Z]/) ? 1 : 0;
+        if ($skip_begin) {
+            if ($is_command && $para[0] =~ /^=end\b/) {
+                $skip_begin = 0;
+            } elsif ($is_command && $para[0] =~ /^=cut\b/) {
+                $in_pod = 0;
+            }
+            next;
+        }
+        # consecutive verbatim paragraphs are one block
+        if ($is_verbatim && !$is_command) {
+            if ($pending_verbatim ne "") {
+                $pending_verbatim .= "\n";
+            }
+            $pending_verbatim .= join("\n", @para) . "\n";
+            next;
+        }
+        if ($pending_verbatim ne "") {
+            if ($selected) {
+                if (defined($st{"item"})) {
+                    $out .= item_alone(\%st, 0);
+                }
+                my str $pad = spaces($st{"margin"});
+                foreach my str $vl (split(/\n/, $pending_verbatim, -1)) {
+                    if ($vl =~ /\S/) {
+                        $out .= $pad . $vl . "\n";
+                    } else {
+                        $out .= "\n";
+                    }
+                }
+                $out =~ s/\s*$//;
+                $out .= "\n\n";
+            }
+            $pending_verbatim = "";
+        }
+        if (scalar(@para) == 0) {
+            next;
+        }
+        if (!$is_command) {
+            if (!$selected) {
+                next;
+            }
+            my str $text = format_codes(join("\n", @para));
+            if (defined($st{"item"})) {
+                $out .= item_with_text(\%st, $text);
+            } else {
+                $out .= unprotect(reformat($text, $st{"margin"}));
+            }
+            next;
+        }
+        my str $first = "" . $para[0];
+        my str $cmd = "";
+        my str $arg = "";
+        if ($first =~ /^=([a-zA-Z]\w*)\s*(.*)$/s) {
+            $cmd = $1;
+            $arg = $2;
+        }
+        if (scalar(@para) > 1) {
+            my array @more = @para;
+            shift(@more);
+            $arg .= ($arg eq "" ? "" : "\n") . join("\n", @more);
+        }
+        if ($cmd eq "cut") {
+            $in_pod = 0;
+        } elsif ($cmd eq "pod" || $cmd eq "encoding") {
+            # nothing; text on the same line as =pod is a paragraph
+            if ($cmd eq "pod" && $arg =~ /\S/ && $selected) {
+                $out .= unprotect(reformat(format_codes($arg), $st{"margin"}));
+            }
+        } elsif ($cmd eq "begin") {
+            $skip_begin = 1;
+        } elsif ($cmd eq "end" || $cmd eq "for") {
+            # skipped
+        } elsif ($cmd =~ /^head([1-4])$/) {
+            my int $level = int($1);
+            if ($selected && defined($st{"item"})) {
+                $out .= item_alone(\%st, 1);
+            }
+            my str $title = format_codes($arg);
+            $title =~ s/\s+/ /g;
+            $title =~ s/\s+$//;
+            $title = unprotect($title);
+            if ($level <= 3) {
+                $heads[$level - 1] = $title;
+                foreach my int $deeper ($level .. 2) { $heads[$deeper] = ""; }
+            }
+            $selected = section_selected($specs, \@heads);
+            if ($selected) {
+                my int $hind = 0;
+                if ($level == 2) { $hind = int($opt_indent / 2); }
+                if ($level == 3) { $hind = int($opt_indent * 2 / 3 + 0.5); }
+                if ($level == 4) { $hind = int($opt_indent * 3 / 4 + 0.5); }
+                my str $shown = $verbose < 2 ? usage_heading($title) : $title;
+                $out .= spaces($hind) . $shown . "\n";
+            }
+        } elsif ($cmd eq "over") {
+            if ($selected && defined($st{"item"})) {
+                $out .= item_alone(\%st, 1);
+            }
+            my int $by = 4;
+            if ($arg =~ /^\s*(\d+)/) {
+                $by = int($1);
+                if ($by <= 0) { $by = 4; }
+            }
+            push(@{$st{"indents"}}, $st{"margin"});
+            $st{"margin"} = $st{"margin"} + $by;
+        } elsif ($cmd eq "back") {
+            if ($selected && defined($st{"item"})) {
+                $out .= item_alone(\%st, 1);
+            }
+            $st{"item"} = undef;
+            if (scalar(@{$st{"indents"}}) > 0) {
+                $st{"margin"} = pop(@{$st{"indents"}});
+            }
+        } elsif ($cmd eq "item") {
+            if ($selected && defined($st{"item"})) {
+                $out .= item_alone(\%st, 0);
+            }
+            my str $tag = $arg;
+            my str $rest = "";
+            if ($tag =~ /^\s*\*\s*(.*)$/s) {
+                $rest = $1;
+                $tag = "*";
+            } elsif ($tag =~ /^\s*(\d+)\.?\s*(.*)$/s) {
+                $rest = $2;
+                $tag = $1 . ".";
+            } elsif ($tag =~ /^\s*$/) {
+                $tag = "*";
+            } else {
+                $tag = format_codes($tag);
+                $tag =~ s/\s+/ /g;
+                $tag =~ s/\s+$//;
+            }
+            if ($selected) {
+                $st{"item"} = $tag;
+                if ($rest =~ /\S/) {
+                    $out .= item_with_text(\%st, format_codes($rest));
+                }
+            }
+        }
+        # an unknown command is skipped
+    }
+    return $out;
+}
+
+private func read_lines(scalar $input) array {
+    my str $data = "";
+    if (typeof($input) eq "filehandle") {
+        my scalar $all = core::slurp_fh($input);
+        $data = defined($all) ? $all : "";
+    } else {
+        my str $path = "" . $input;
+        if (-d $path) {
+            die("Can't open " . $path . ": Is a directory\n");
+        }
+        my scalar $fh = core::open($path, "r");
+        if (!defined($fh)) {
+            die("Can't open " . $path . ": " . core::strerror(core::errno()) . "\n");
+        }
+        my scalar $all = core::slurp_fh($fh);
+        core::close($fh);
+        $data = defined($all) ? $all : "";
+    }
+    $data =~ s/\r\n/\n/g;
+    my array @lines = split(/\n/, $data, -1);
+    return @lines;
+}
+
+# The usage text for the POD in INPUT (a path or a filehandle) at the
+# given verbose level; SECTIONS as for -sections (used at level 99).
+func pod2text(scalar $input, int $verbose = 2, scalar $sections = undef) str {
+    my array @lines = read_lines($input);
+    my array @specs = ();
+    my int $v = $verbose;
+    if ($verbose == 0) {
+        push(@specs, [compile_spec("(?:SYNOPSIS|USAGE)\\s*")]);
+    } elsif ($verbose == 1) {
+        my str $opt_re = "(?i)(?:OPTIONS|ARGUMENTS)(?:\\s*(?:AND|\\/)\\s*(?:OPTIONS|ARGUMENTS))?";
+        push(@specs, [compile_spec("(?:SYNOPSIS|USAGE)\\s*")]);
+        push(@specs, [compile_spec($opt_re)]);
+        push(@specs, [compile_spec("DESCRIPTION/" . $opt_re)]);
+    } elsif ($verbose == 99) {
+        $v = 1;
+        if (!defined($sections)) {
+            push(@specs, [compile_spec(".*")]);
+        } elsif (ref($sections) eq "ARRAY") {
+            foreach my $sp (@{$sections}) {
+                push(@specs, [compile_spec("" . $sp)]);
+            }
+        } else {
+            push(@specs, [compile_spec("" . $sections)]);
+        }
+    } else {
+        push(@specs, [compile_spec(".*")]);
+    }
+    return render(\@lines, $v, \@specs);
+}
+
+func pod2usage(scalar ...@args) void {
+    my hash %opts = ();
+    if (scalar(@args) == 1) {
+        my scalar $only = $args[0];
+        if (ref($only) eq "HASH") {
+            foreach my str $k (keys(%{$only})) {
+                $opts{$k} = $only->{$k};
+            }
+        } elsif (defined($only) && ("" . $only) =~ /^\s*-?\d+\s*$/) {
+            $opts{"-exitval"} = $only;
+        } elsif (defined($only)) {
+            $opts{"-message"} = $only;
+        }
+    } else {
+        my int $i = 0;
+        while ($i + 1 < scalar(@args)) {
+            $opts{"" . $args[$i]} = $args[$i + 1];
+            $i += 2;
+        }
+    }
+    # keys: any case, with or without the dash
+    my hash %o = ();
+    foreach my str $k (keys(%opts)) {
+        my str $norm = lc($k);
+        $norm =~ s/^-//;
+        if ($norm eq "msg") { $norm = "message"; }
+        $o{$norm} = $opts{$k};
+    }
+    my scalar $exitval = $o{"exitval"};
+    my scalar $verbose = $o{"verbose"};
+    if (!defined($exitval) && !defined($verbose)) {
+        $exitval = 2;
+        $verbose = 0;
+    } elsif (!defined($exitval)) {
+        $exitval = ($verbose > 0) ? 1 : 2;
+    } elsif (!defined($verbose)) {
+        $verbose = (lc("" . $exitval) eq "noexit" || $exitval < 2) ? 1 : 0;
+    }
+    my int $noexit = (lc("" . $exitval) eq "noexit") ? 1 : 0;
+    if (!defined($o{"input"})) {
+        die("pod2usage: no -input given: a compiled Strada program has no source file to read at run time, pass \"-input\" => FILE\n");
+    }
+    my int $saved_indent = $opt_indent;
+    my int $saved_width = $opt_width;
+    if (defined($o{"indent"})) { $opt_indent = int($o{"indent"}); }
+    if (defined($o{"width"})) { $opt_width = int($o{"width"}); }
+    my str $text = "";
+    try {
+        $text = pod2text($o{"input"}, int($verbose), $o{"sections"});
+    } catch ($e) {
+        $opt_indent = $saved_indent;
+        $opt_width = $saved_width;
+        throw $e;
+    }
+    $opt_indent = $saved_indent;
+    $opt_width = $saved_width;
+    if (defined($o{"message"})) {
+        $text = $o{"message"} . "\n" . $text;
+    }
+    my scalar $out = $o{"output"};
+    if (!defined($out)) {
+        if ($noexit || $exitval < 2) {
+            print(STDOUT, $text);
+            core::flush(STDOUT);
+        } else {
+            print(STDERR, $text);
+        }
+    } elsif (typeof($out) eq "filehandle") {
+        print($out, $text);
+        core::flush($out);
+    } else {
+        my scalar $fh = core::open("" . $out, "w");
+        if (!defined($fh)) {
+            die("Can't open " . $out . " for writing: " . core::strerror(core::errno()) . "\n");
+        }
+        print($fh, $text);
+        core::close($fh);
+    }
+    if (!$noexit) {
+        core::exit(int($exitval));
+    }
+}

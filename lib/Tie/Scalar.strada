@@ -1,0 +1,71 @@
+package Tie::Scalar;
+version "1.0.0";
+
+# Tie::Scalar, Tie::StdScalar - base classes for tied scalars, as Perl's
+# Tie::Scalar.
+#
+#   use Tie::Scalar;
+#
+#   package Clamped;                        # a number kept inside 0..100
+#   extends Tie::StdScalar;
+#   func STORE(scalar $self, scalar $value) void {
+#       if ($value > 100) { $value = 100; }
+#       if ($value < 0) { $value = 0; }
+#       $$self = $value;
+#   }
+#
+#   package main;
+#   my $level;
+#   tie($level, "Clamped", 50);
+#   $level = 250;                           # $level is 100
+#
+# Tie::Scalar: the skeleton. TIESCALAR calls the class's own new(), or dies
+# "CLASS must define either a TIESCALAR() or a new() method"; FETCH and
+# STORE die "CLASS doesn't define a FETCH method" / "... a STORE method".
+#
+# Tie::StdScalar: a complete tied scalar. The tie object is a blessed
+# reference to the value ($$self); tie($x, "Tie::StdScalar", INITIAL) sets
+# the first value.
+#
+# Differences from Perl's module:
+# - A subclass names its parent with `extends Tie::StdScalar;`.
+# - Tie::Scalar has no new() of its own (Perl's is a synonym for
+#   TIESCALAR), and no warning when a subclass's new() is used.
+# - Tie::StdScalar has no DESTROY.
+# - The errors are thrown without a file and line.
+# - Strada calls STORE for an assignment STATEMENT (`$x = v;`, and the
+#   compound operators and ++ as statements); see the language's notes on
+#   tie.
+
+func TIESCALAR(str $pkg, array @args) scalar {
+    if ($pkg ne "Tie::Scalar") {
+        if ($pkg->can("new")) { return $pkg->new(@args); }
+        die($pkg . " must define either a TIESCALAR() or a new() method");
+    }
+    die($pkg . " doesn't define a TIESCALAR method");
+}
+
+func FETCH(scalar $self) scalar {
+    die(ref($self) . " doesn't define a FETCH method");
+}
+
+func STORE(scalar $self, scalar $value) void {
+    die(ref($self) . " doesn't define a STORE method");
+}
+
+package Tie::StdScalar;
+extends Tie::Scalar;
+
+func TIESCALAR(str $class, array @args) scalar {
+    my scalar $instance;
+    if (scalar(@args) > 0) { $instance = $args[0]; }
+    return bless(\$instance, $class);
+}
+
+func FETCH(scalar $self) scalar {
+    return $$self;
+}
+
+func STORE(scalar $self, scalar $value) void {
+    $$self = $value;
+}
