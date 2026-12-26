@@ -39,7 +39,7 @@ gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
 ./interpreter/strada-interp                 # REPL
 ```
 
-(Perla, the Perl 5 compiler built on Strada, lives in a separate repository.)
+(Perla, an experimental Perl 5 compiler built on Strada, lives in a separate repository.)
 
 ## Minimal program
 

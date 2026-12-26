@@ -360,9 +360,12 @@ perl/
 
 ---
 
-## Perla — Perl 5 Compiler
+## Perla — Perl 5 Compiler (experimental)
 
-Perla is a full Perl 5 compiler built on Strada. It converts Perl 5 source to native executables (via C code generation) or runs it directly through the Strada VM interpreter. Perla lives in a separate repository; there is no `perla/` directory in this tree, so the commands below apply to a Perla checkout.
+> **Experimental: not ready for production use.** Expect Perl programs that
+> do not compile or that behave differently from Perl.
+
+Perla is a Perl 5 compiler built on Strada. It converts Perl 5 source to native executables (via C code generation) or runs it directly through the Strada VM interpreter. Perla lives in a separate repository; there is no `perla/` directory in this tree, so the commands below apply to a Perla checkout.
 
 Perla compiles Perl programs directly in one step, with no intermediate Strada source.
 
@@ -387,7 +390,7 @@ cd perla && make
 
 ### Supported Features
 
-Perla handles a wide range of Perl 5 constructs:
+The constructs Perla is meant to handle; coverage of each is not complete:
 
 - OOP: `bless`, method dispatch, inheritance (`@ISA`, `use parent`)
 - Closures with proper variable capture
@@ -409,7 +412,7 @@ Perla handles a wide range of Perl 5 constructs:
 
 ### Performance
 
-Compiled Perla output typically runs 1x-3x faster than native Perl. VM mode runs at roughly Perl speed (0.7x-3x depending on workload).
+On the programs measured so far, compiled output ran 1x-3x as fast as Perl, and VM mode 0.7x-3x.
 
 ---
 

@@ -968,9 +968,9 @@ would be a no-op). Test: `t/bugfix_tests/sys_info_posix_additions.strada`.
 
 Build tools with: `make tools` or `./strada tools/<tool>.strada`
 
-## Perla (Perl 5 Compiler)
+## Perla (Perl 5 Compiler, experimental)
 
-Perla is a full Perl 5 compiler built on Strada. It converts Perl 5 source to native executables (via C) or runs it through the Strada VM. **Note: Perla lives in a separate repository — the `perla/` directory described below is NOT in this tree** (only its runtime support stubs `runtime/perla_dbi.c` / `runtime/perla_stash.c` exist here, untracked). The section is kept as architecture reference.
+Perla is an experimental Perl 5 compiler built on Strada, not ready for production use (the user's decision, 2026-12-26: call it experimental in the docs, keep it off the website). It converts Perl 5 source to native executables (via C) or runs it through the Strada VM. **Note: Perla lives in a separate repository — the `perla/` directory described below is NOT in this tree** (only its runtime support stubs `runtime/perla_dbi.c` / `runtime/perla_stash.c` exist here, untracked). The section is kept as architecture reference.
 
 ```bash
 # Build Perla

@@ -195,7 +195,7 @@ The VM supports `__C__` blocks via JIT compilation. When the VM encounters a `__
 
 ## Perla VM Mode
 
-The Strada VM also serves as the execution backend for [Perla](PERL_INTEGRATION.md), the Perl 5 compiler. When invoked with `--vm`, Perla converts Perl source to Strada code and executes it through the VM:
+The Strada VM also serves as the execution backend for [Perla](PERL_INTEGRATION.md), the experimental Perl 5 compiler (not ready for production use). When invoked with `--vm`, Perla converts Perl source to Strada code and executes it through the VM:
 
 ```bash
 ./perla --vm script.pl    # Perl → Strada → VM execution
@@ -203,7 +203,7 @@ The Strada VM also serves as the execution backend for [Perla](PERL_INTEGRATION.
 
 (Perla lives in a separate repository; there is no `perla/` directory in this tree.)
 
-All 53 Perla tests pass in VM mode, matching the compiled path. This enables running Perl programs without a C compiler at runtime. See the Perla section in `CLAUDE.md` for details.
+All 53 Perla tests pass in VM mode, matching the compiled path. No C compiler is needed at run time. See the Perla section in `CLAUDE.md` for details.
 
 ## Limitations
 
