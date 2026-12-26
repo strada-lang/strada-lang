@@ -1,0 +1,35 @@
+# EXPECT: L L L|H H H|L
+# A call that is an argument of another call is made in list context
+# (wantarray). The initializer of a hash is called in hash context
+# (wanthash), whether it is a function, a method or a closure.
+package K;
+func new() scalar { my hash %s = (); return bless(\%s, "K"); }
+func ctx(scalar $self) dynamic { return core::wantarray() ? "L" : "S"; }
+func m(scalar $self) dynamic {
+    if (core::wanthash()) { my hash %r = ("ctx" => "H"); return %r; }
+    my hash %s = ("ctx" => core::wantarray() ? "L" : "S");
+    return %s;
+}
+package main;
+func fctx() dynamic { return core::wantarray() ? "L" : "S"; }
+func fh() dynamic {
+    if (core::wanthash()) { my hash %r = ("ctx" => "H"); return %r; }
+    my hash %s = ("ctx" => "S");
+    return %s;
+}
+func show(scalar $v) str { return "" . $v; }
+func main() int {
+    my $o = K::new();
+    my $c = func () { return core::wantarray() ? "L" : "S"; };
+    my str $a = show($o->ctx()) . " " . show(fctx()) . " " . show($c->());
+    my $hc = func () {
+        if (core::wanthash()) { my hash %r = ("ctx" => "H"); return %r; }
+        my hash %s = ("ctx" => "S");
+        return %s;
+    };
+    my %h = $o->m();
+    my %h2 = fh();
+    my %h3 = $hc->();
+    say($a . "|" . $h{"ctx"} . " " . $h2{"ctx"} . " " . $h3{"ctx"} . "|" . show($o->ctx()));
+    return 0;
+}

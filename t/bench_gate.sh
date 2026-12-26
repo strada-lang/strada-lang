@@ -1,5 +1,5 @@
 #!/bin/bash
-# bench_gate.sh [--update] [--threshold PCT] [--compiled-only|--vm-only]
+# bench_gate.sh [--update] [--threshold PCT] [--compiled-only|--vm-only] [--no-cache]
 #
 # Performance gate: instruction counts (callgrind) of every benchmark, compiled
 # at -O2 and in the VM, against benchmarks/gate_baseline.txt. Fails when any
@@ -16,6 +16,13 @@
 # callgrind would otherwise take hours. Scaled counts track full runs within
 # about 2 points, which is enough to catch a regression.
 #
+# Counts are remembered by what was measured: a compiled benchmark by the
+# hash of its binary (the runtime is linked into it), a VM benchmark by the
+# hash of strada-interp and of the scaled program. A change that leaves a
+# benchmark's binary byte-identical therefore costs a build and no callgrind
+# run. The cache is $STRADA_BENCH_CACHE_DIR, default ~/.cache/strada/bench-gate
+# (safe to delete); --no-cache measures everything.
+#
 # The counts depend on the C compiler and libc, so the baseline belongs to the
 # machine that wrote it (recorded in its header). On another machine run
 # --update on the commit before your change first.
@@ -27,13 +34,15 @@ THRESH=1
 UPDATE=0
 DO_C=1
 DO_VM=1
+NOCACHE=0
 while [ $# -gt 0 ]; do
     case $1 in
         --update) UPDATE=1 ;;
         --threshold) THRESH=$2; shift ;;
         --compiled-only) DO_VM=0 ;;
         --vm-only) DO_C=0 ;;
-        *) echo "usage: $0 [--update] [--threshold PCT] [--compiled-only|--vm-only]" >&2; exit 2 ;;
+        --no-cache) NOCACHE=1 ;;
+        *) echo "usage: $0 [--update] [--threshold PCT] [--compiled-only|--vm-only] [--no-cache]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -60,6 +69,26 @@ icount() {  # icount CMD... -> instruction count on stdout, empty on failure
     echo "$out" | grep -o "refs: *[0-9,]*" | tail -1 | tr -dc 0-9
 }
 
+CACHE=${STRADA_BENCH_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/strada/bench-gate}
+[ $NOCACHE = 1 ] || mkdir -p "$CACHE" 2>/dev/null || NOCACHE=1
+VG_ID=$(valgrind --version 2>/dev/null)
+
+# cached_count KIND NAME FILE... -> the remembered count for these files, or
+# nothing. The key covers the files' contents and the valgrind version.
+cache_key() {
+    { echo "$VG_ID"; cat "$@" | sha256sum; } | sha256sum | cut -c1-40
+}
+cached_count() {  # cached_count KEY
+    [ $NOCACHE = 1 ] && return 1
+    [ -s "$CACHE/$1" ] || return 1
+    cat "$CACHE/$1"
+}
+cache_store() {  # cache_store KEY COUNT
+    [ $NOCACHE = 1 ] && return 0
+    case $2 in ''|*[!0-9]*) return 0 ;; esac
+    echo "$2" > "$CACHE/$1.$$.tmp" && mv "$CACHE/$1.$$.tmp" "$CACHE/$1"
+}
+
 NAMES=()
 for f in benchmarks/bench_*.strada; do
     b=$(basename "$f" .strada)
@@ -71,7 +100,10 @@ run_compiled() {
         if ! ./strada -O2 -o "$W/bin/$b" "benchmarks/$b.strada" >/dev/null 2>&1; then
             echo "c:$b BUILDFAIL"; continue
         fi
+        k=c-$(cache_key "$W/bin/$b")
+        if n=$(cached_count "$k"); then echo "c:$b $n"; echo "c:$b" >> "$W/hits.txt"; continue; fi
         n=$(icount "$W/bin/$b")
+        cache_store "$k" "$n"
         echo "c:$b ${n:-RUNFAIL}"
     done
 }
@@ -80,7 +112,16 @@ run_vm() {
     for b in "$@"; do
         perl -pe 's/(?<![\w.])(\d{5,})(?![\w.])/int($1\/10)/ge' "benchmarks/$b.strada" > "$W/scaled/$b.strada"
         [ "$b" = bench_compute ] && sed -i 's/fib(35)/fib(30)/' "$W/scaled/$b.strada"
+        # the VM reads `use`d modules from source: they are part of the key
+        mods=()
+        for m in $(sed -n 's/^use  *\([A-Za-z_][A-Za-z0-9_:]*\).*/\1/p' "benchmarks/$b.strada"); do
+            mf=lib/$(echo "$m" | sed 's|::|/|g').strada
+            [ -f "$mf" ] && mods+=("$mf")
+        done
+        k=v-$(cache_key "$INTERP" "$W/scaled/$b.strada" "${mods[@]}")
+        if n=$(cached_count "$k"); then echo "v:$b $n"; echo "v:$b" >> "$W/hits.txt"; continue; fi
         n=$(icount "$INTERP" "$W/scaled/$b.strada")
+        cache_store "$k" "$n"
         echo "v:$b ${n:-RUNFAIL}"
     done
 }
@@ -101,6 +142,9 @@ if [ $DO_VM = 1 ]; then run_vm "${VM_FIRST[@]}" > "$W/v.txt" & fi
 wait
 if [ $DO_VM = 1 ]; then run_vm "${VM_LAST[@]}" >> "$W/v.txt"; fi
 cat "$W/c.txt" "$W/v.txt" | sort > "$W/now.txt"
+fi
+if [ -s "$W/hits.txt" ]; then
+    echo "bench_gate: $(wc -l < "$W/hits.txt") of $(wc -l < "$W/now.txt") counts from the cache (binary unchanged)"
 fi
 
 if [ $UPDATE = 1 ]; then

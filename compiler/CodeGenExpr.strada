@@ -10475,7 +10475,11 @@ func gen_expression(scalar $cg, scalar $expr) void {
                 my scalar $uc_a = $uc_args->[$uc_ai];
                 # ...f(): the spread reads the call's list itself
                 if ($uc_a && $uc_a->{"type"} == NODE_SPREAD()) { $uc_a = $uc_a->{"target"}; }
-                if ($uc_a && !$uc_a->{"uc_ctx"} && cg_ucall_kind($cg, $uc_a) != 0) { $uc_a->{"uc_ctx"} = 2; }
+                if ($uc_a && !$uc_a->{"uc_ctx"} && cg_ucall_kind($cg, $uc_a) != 0) {
+                    $uc_a->{"uc_ctx"} = 2;
+                    # an argument is in list context (wantarray is 1)
+                    $uc_a->{"uc_list"} = 1;
+                }
                 $uc_ai = $uc_ai + 1;
             }
         }
@@ -10485,6 +10489,8 @@ func gen_expression(scalar $cg, scalar $expr) void {
         if (($cg->{"ctx_methods"} + 0) == 1 && $type != NODE_CALL() && !$expr->{"uc_pass"} && !$expr->{"uc_ctxset"}) {
             my int $uc_c = 0;
             if ($uc_want == 1 || $expr->{"uc_list"}) { $uc_c = 1; }
+            # a hash target: hash context (wanthash), as a function call gets
+            if ($uc_want == 4) { $uc_c = 2; }
             $expr->{"uc_ctxset"} = 1;
             emit($cg, "({ int __ucc = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $uc_c . "); StradaValue *__ucr = ");
             gen_expression($cg, $expr);
