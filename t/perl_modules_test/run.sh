@@ -17,6 +17,10 @@
 # bytes it writes with Perl's nfreeze, and reads images Perl wrote.
 # temp.strada also checks what UNLINK/CLEANUP/the object form
 # leave behind after the program exits.
+# cookiejar, slurper, digest_crc, mime_lite, dns and unicode_collate were
+# compared with the Perl modules (2026-12-26; each file's first comment
+# says which lines are not Perl's), toml with Python's tomllib, random
+# with a C reference of xoshiro256**; redis has no real server behind it.
 #
 # Usage: run.sh [--update]   (--update rewrites the .expected files from
 # the compiled output)
