@@ -44,19 +44,20 @@ version "1.0.0";
 #   { a => { -like => "x%" } }         also -not_like, -ilike, "not like", ...
 #   { a => { -in => [1, 2] } }         a IN ( ?, ? ); -not_in; an empty list is 0=1 / 1=1
 #   { a => { -between => [1, 9] } }    ( a BETWEEN ? AND ? ); -not_between
-#   { a => { ">" => [1, 2] } }         a > ? OR a > ?;  ["-and", 1, 2] for AND
-#   { a => ["-and", { ">" => 1 }, { "<" => 9 }] }
+#   { a => { ">" => [1, 2] } }         a > ? OR a > ?;  [-and => 1, 2] for AND
+#   { a => [-and => { ">" => 1 }, { "<" => 9 }] }
 #   { -or => [ a => 1, b => 2 ] }      -and / -or with an array or a hash
 #   { -not => { a => 1 } }             (NOT a = ?)
 #   { -bool => "active" }, { -not_bool => "active" }
 #   { a => { -ident => "b" } }         a = b (a column, not a value)
 #   { a => { "=" => { -lower => "X" } } }    a = LOWER(?)  (any function)
 #   { a => \"> now()" }                literal SQL after the column
-#   { a => SQL::Abstract::literal("= to_date(?)", "2020") }   literal SQL with bind values
-#   a plain string, \"sql", or a literal(...) as the whole WHERE
+#   { a => \["= to_date(?)", "2020"] }  literal SQL with bind values; also
+#                                      SQL::Abstract::literal("= to_date(?)", "2020")
+#   a plain string, \"sql", or \[sql, bind...] as the whole WHERE
 # ORDER: "col", ["a", "b"], { -asc => "a" }, { -desc => ["a", "b"] }, \"sql",
 # or an array mixing these.
-# Literal SQL (\"sql" or literal(...)) is accepted for the table, for
+# Literal SQL (\"sql" or \[sql, bind...]) is accepted for the table, for
 # fields, for insert and update values, and for returning.
 #
 # Differences from Perl's module:
@@ -66,14 +67,11 @@ version "1.0.0";
 #   above may differ, and its extension interface (expand_expr, render_aqt,
 #   plugins, clauses, SQL::Abstract::Tree, generate, the DDL helpers) is
 #   not here.
-# - Literal SQL with bind values is written SQL::Abstract::literal(SQL,
-#   BIND...). Perl's \[SQL, BIND...] is accepted where Strada can tell it
-#   from [SQL, BIND...]: under strada-interp, and compiled when the array
-#   reference is in a variable (my $l = [...]; ... \$l). Compiled code
-#   takes a directly written \[...] for the array itself.
-# - "-and" / "-or" as the first element of an array must be quoted
-#   (["-and", 1, 2]): in a list Strada does not read -and as a string. As
-#   hash keys ({ -or => ... }, { -in => ... }) they need no quotes.
+# - Literal SQL with bind values is Perl's \[SQL, BIND...];
+#   SQL::Abstract::literal(SQL, BIND...) is another spelling of it.
+# - "-and" / "-or" as the first element of an array are written with a fat
+#   comma ([-and => 1, 2]) or quoted (["-and", 1, 2]): -and followed by a
+#   plain comma is not a string in Strada.
 # - A plain string given as WHERE is literal SQL in every method (2.000001
 #   turns it into a bind value in select, update and delete).
 # - With quote_char and no name_sep a dotted name is quoted whole (`t.a`),

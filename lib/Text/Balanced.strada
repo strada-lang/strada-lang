@@ -51,9 +51,6 @@ version "1.0.0";
 #                                    (delimited_pat is the same function)
 #   gen_extract_tagged(OPEN, CLOSE, PREFIX, OPTIONS)   a function that does
 #                                    extract_tagged with these settings
-#   Text::Balanced::list_always(1)   from now on the functions return their
-#                                    list whatever the context (0: back to
-#                                    normal); see the note at the end
 #   Text::Balanced::errstr()         why the last call failed: "MESSAGE,
 #                                    detected at offset N" ("" after a success)
 #   Text::Balanced::error()          undef, or { error => MESSAGE, pos => N }
@@ -87,37 +84,23 @@ version "1.0.0";
 #   the functions of this module do: func ($t) { return
 #   extract_bracketed($t, "()"); }. While extract_multiple is calling an
 #   extractor function, the functions of this module return their list in
-#   any context.
+#   any context (compiled code does not pass a call's list context on
+#   through the extractor's `return f();`).
 # - Perl's warning "extract_multiple reset maximal count to 1 in scalar
 #   context" is not printed.
 # - A here-document found by extract_multiple: the field is the same, and
 #   the rest of its line is what follows; Perl 2.06 continues at a wrong
 #   position after it (it returns "h\nH\nend" where " . z\nend" is left).
 
-#
-# Note for compiled programs: `my ($ext, $rem) = extract_bracketed($t);`
-# calls the function as if one value were wanted (a compiler defect at the
-# time of writing: a list assignment does not give list context to the
-# call), so $rem stays undef there. `my array @r = extract_bracketed($t);`
-# gets the list, so does `my ($ext, $rem) = @{[extract_bracketed($t)]};`,
-# and so does the plain list assignment after
-# Text::Balanced::list_always(1).
-
 our scalar $err = undef;
 our scalar $mstate = undef;
 our int $force_list = 0;
-our int $user_list = 0;
 our int $base_off = 0;
 
 our str $RE_PREREGEX_PAT = '([!=]~|split|grep|map|not|and|or|xor)';
 our str $RE_EXPR_PAT = '((?:\\*\\*|&&|\\|\\||<<|>>|//|[-+*x%^&|.])=?|/(?:[^/])|=(?!>)|return|[\\(\\[])';
 our str $RE_NUM = '(?i:\\s*[+\\-.0-9][+\\-.0-9e]*)';
 our str $XMLNAME = '[a-zA-Z_:][a-zA-Z0-9_:.-]*';
-
-func list_always(scalar $on = 1) int {
-    $user_list = $on ? 1 : 0;
-    return $user_list;
-}
 
 func error() scalar {
     return $err;
@@ -312,7 +295,7 @@ func delimited_pat(scalar $dels_in, scalar $escs_in = undef) str {
 }
 
 func extract_delimited(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my str $del = defined($a[1]) ? "" . $a[1] : "'\"`";
     my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
@@ -457,7 +440,7 @@ private func match_bracketed(scalar $st, str $pre, str $ldel, str $qdel, int $qu
 }
 
 func extract_bracketed(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my str $ldel = defined($a[1]) ? "" . $a[1] : "{([<";
     my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
@@ -643,7 +626,7 @@ private func tagged_res(scalar $st, scalar $ldel_in, scalar $rdel, scalar $pre_i
 }
 
 func extract_tagged(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my scalar $res = tagged_res($st, $a[1], $a[2], $a[3], $a[4]);
     if ($want) {
@@ -725,7 +708,7 @@ private func match_variable(scalar $st, str $pre) array {
 }
 
 func extract_variable(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my str $pre = defined($a[1]) ? "" . $a[1] : '\\s*';
     my array @m = match_variable($st, $pre);
@@ -859,7 +842,7 @@ private func ec_one(str $del, int $left) str {
 }
 
 func extract_codeblock(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my str $ldel_inner = defined($a[1]) ? "" . $a[1] : "{";
     my str $pre = defined($a[2]) ? "" . $a[2] : '\\s*';
@@ -1074,7 +1057,7 @@ private func match_quotelike(scalar $st, str $pre, scalar $allow_slash_match, sc
 }
 
 func extract_quotelike(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $st = st_begin($a[0]);
     my str $pre = defined($a[1]) ? "" . $a[1] : '\\s*';
     my array @m = match_quotelike($st, $pre, $st->{"sv"}, $st->{"qv"});
@@ -1128,7 +1111,7 @@ private func default_funcs() array {
 }
 
 func extract_multiple(scalar ...@a) dynamic {
-    my int $want = (core::wantarray() || $force_list || $user_list) ? 1 : 0;
+    my int $want = (core::wantarray() || $force_list) ? 1 : 0;
     my scalar $tref = undef;
     my str $text = "";
     if (ref($a[0]) eq "SCALAR" || ref($a[0]) eq "REF") {

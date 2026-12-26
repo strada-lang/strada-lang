@@ -72,13 +72,6 @@ version "1.0.0";
 # - The typed, inflate_boolean and inflate_datetime options are passed to
 #   from_toml; there is no TOML::Parser class. TOML::errstr() is an
 #   addition.
-#
-# Note for compiled programs: `my ($data, $err) = from_toml($text);` calls
-# from_toml as if one value were wanted (a compiler defect at the time of
-# writing: a list assignment does not give list context to the call), so
-# $err stays undef there. `my array @r = from_toml($text);` gets both, so
-# does `my ($data, $err) = @{[from_toml($text)]};`, and TOML::errstr()
-# works everywhere.
 
 use Encode;
 

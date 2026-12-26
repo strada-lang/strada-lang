@@ -48,67 +48,6 @@ version "1.0.0";
 #   checkFCD, checkFCC, splitOnLastStarter and the *_partial functions.
 # - The error for an unknown form is thrown without a file and line.
 # - The Unicode version is the runtime's, not the one of an installed Perl.
-#
-# The runtime leaves 22 characters with long compatibility decompositions
-# unchanged under NFKD / NFKC (U+321D, U+321E, U+327C, 18 squared katakana
-# words and units between U+3307 and U+33AF, U+FDFA, U+FDFB). This module
-# expands those itself before it calls the runtime, so its NFKD and NFKC
-# are right for them; utf8::nfkd and utf8::nfkc called directly are not.
-
-our hash %LONG_COMPAT = ();
-our int $LONG_COMPAT_READY = 0;
-
-private func un_chars(array @codes) str {
-    my str $s = "";
-    foreach my $c (@codes) { $s .= chr($c); }
-    return $s;
-}
-
-private func un_long_table() scalar {
-    if ($LONG_COMPAT_READY) { return \%LONG_COMPAT; }
-    my hash %t = ();
-    $t{0x321D} = un_chars(0x0028, 0x110B, 0x1169, 0x110C, 0x1165, 0x11AB, 0x0029);
-    $t{0x321E} = un_chars(0x0028, 0x110B, 0x1169, 0x1112, 0x116E, 0x0029);
-    $t{0x327C} = un_chars(0x110E, 0x1161, 0x11B7, 0x1100, 0x1169);
-    $t{0x3307} = un_chars(0x30A8, 0x30B9, 0x30AF, 0x30FC, 0x30C8, 0x3099);
-    $t{0x3315} = un_chars(0x30AD, 0x30ED, 0x30AF, 0x3099, 0x30E9, 0x30E0);
-    $t{0x3316} = un_chars(0x30AD, 0x30ED, 0x30E1, 0x30FC, 0x30C8, 0x30EB);
-    $t{0x3317} = un_chars(0x30AD, 0x30ED, 0x30EF, 0x30C3, 0x30C8);
-    $t{0x3319} = un_chars(0x30AF, 0x3099, 0x30E9, 0x30E0, 0x30C8, 0x30F3);
-    $t{0x331A} = un_chars(0x30AF, 0x30EB, 0x30BB, 0x3099, 0x30A4, 0x30ED);
-    $t{0x3320} = un_chars(0x30B5, 0x30F3, 0x30C1, 0x30FC, 0x30E0);
-    $t{0x332B} = un_chars(0x30CF, 0x309A, 0x30FC, 0x30BB, 0x30F3, 0x30C8);
-    $t{0x332E} = un_chars(0x30D2, 0x309A, 0x30A2, 0x30B9, 0x30C8, 0x30EB);
-    $t{0x3332} = un_chars(0x30D5, 0x30A1, 0x30E9, 0x30C3, 0x30C8, 0x3099);
-    $t{0x3334} = un_chars(0x30D5, 0x3099, 0x30C3, 0x30B7, 0x30A7, 0x30EB);
-    $t{0x3336} = un_chars(0x30D8, 0x30AF, 0x30BF, 0x30FC, 0x30EB);
-    $t{0x3347} = un_chars(0x30DE, 0x30F3, 0x30B7, 0x30E7, 0x30F3);
-    $t{0x334A} = un_chars(0x30DF, 0x30EA, 0x30CF, 0x3099, 0x30FC, 0x30EB);
-    $t{0x3356} = un_chars(0x30EC, 0x30F3, 0x30C8, 0x30B1, 0x3099, 0x30F3);
-    $t{0x33AE} = un_chars(0x0072, 0x0061, 0x0064, 0x2215, 0x0073);
-    $t{0x33AF} = un_chars(0x0072, 0x0061, 0x0064, 0x2215, 0x0073, 0x0032);
-    $t{0xFDFA} = un_chars(0x0635, 0x0644, 0x0649, 0x0020, 0x0627, 0x0644, 0x0644, 0x0647, 0x0020, 0x0639, 0x0644, 0x064A, 0x0647, 0x0020, 0x0648, 0x0633, 0x0644, 0x0645);
-    $t{0xFDFB} = un_chars(0x062C, 0x0644, 0x0020, 0x062C, 0x0644, 0x0627, 0x0644, 0x0647);
-    %LONG_COMPAT = %t;
-    $LONG_COMPAT_READY = 1;
-    return \%LONG_COMPAT;
-}
-
-# Replaces the characters the runtime does not decompose by their
-# compatibility decompositions.
-private func un_fix_compat(str $s) str {
-    if ($s !~ /[\x{321D}\x{321E}\x{327C}\x{3307}\x{3315}\x{3316}\x{3317}\x{3319}\x{331A}\x{3320}\x{332B}\x{332E}\x{3332}\x{3334}\x{3336}\x{3347}\x{334A}\x{3356}\x{33AE}\x{33AF}\x{FDFA}\x{FDFB}]/) { return $s; }
-    my scalar $t = un_long_table();
-    my str $out = "";
-    my int $n = length($s);
-    for (my int $k = 0; $k < $n; $k++) {
-        my str $ch = substr($s, $k, 1);
-        my int $cp = ord($ch);
-        if (exists($t->{$cp})) { $out .= $t->{$cp}; }
-        else { $out .= $ch; }
-    }
-    return $out;
-}
 
 func NFD(str $s) str {
     return utf8::nfd($s);
@@ -119,11 +58,11 @@ func NFC(str $s) str {
 }
 
 func NFKD(str $s) str {
-    return utf8::nfkd(un_fix_compat($s));
+    return utf8::nfkd($s);
 }
 
 func NFKC(str $s) str {
-    return utf8::nfkc(un_fix_compat($s));
+    return utf8::nfkc($s);
 }
 
 private func un_form(str $who, str $form) str {

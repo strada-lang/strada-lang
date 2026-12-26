@@ -531,8 +531,7 @@ func bsd_glob(str $pattern, scalar $flags_in = undef) array {
     }
     if (!$ok) {
         $last_error = -2;
-        my array @none = ();
-        return @none;
+        return;
     }
     return @out;
 }

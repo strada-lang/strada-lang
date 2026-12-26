@@ -195,81 +195,81 @@ both
 END_OF_POD
 
     say("### verbose 0");
-    pod2usage("-input" => $src, "-verbose" => 0, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 0, -exitval => "NOEXIT");
     say("### verbose 1");
-    pod2usage("-input" => $src, "-verbose" => 1, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 1, -exitval => "NOEXIT");
     say("### verbose 2");
-    pod2usage("-input" => $src, "-verbose" => 2, "-noperldoc" => 1, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 2, -noperldoc => 1, -exitval => "NOEXIT");
     say("### verbose 3");
-    pod2usage("-input" => $src, "-verbose" => 3, "-noperldoc" => 1, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 3, -noperldoc => 1, -exitval => "NOEXIT");
     say("### message, default verbose");
-    pod2usage("-input" => $src, "-message" => "frob: bad option", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -message => "frob: bad option", -exitval => "NOEXIT");
     say("### msg with newline");
-    pod2usage("-input" => $src, "-msg" => "two\nlines\n", "-verbose" => 0, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -msg => "two\nlines\n", -verbose => 0, -exitval => "NOEXIT");
     say("### sections list");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => ["NAME", "SEE ALSO"], "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => ["NAME", "SEE ALSO"], -exitval => "NOEXIT");
     say("### sections subsection");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "DESCRIPTION/Details And More", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "DESCRIPTION/Details And More", -exitval => "NOEXIT");
     say("### sections regex");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "OPT.*|ARG.*", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "OPT.*|ARG.*", -exitval => "NOEXIT");
     say("### sections whole DESCRIPTION");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "DESCRIPTION", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "DESCRIPTION", -exitval => "NOEXIT");
     say("### sections negated");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "!DESCRIPTION|OPTIONS|SEE ALSO|NAME", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "!DESCRIPTION|OPTIONS|SEE ALSO|NAME", -exitval => "NOEXIT");
     say("### sections only top of DESCRIPTION");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "DESCRIPTION/!.+", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "DESCRIPTION/!.+", -exitval => "NOEXIT");
     say("### sections third level");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "DESCRIPTION/Details.*/Third.*", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "DESCRIPTION/Details.*/Third.*", -exitval => "NOEXIT");
     say("### sections any second level OPTIONS");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => ".*/OPTIONS", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => ".*/OPTIONS", -exitval => "NOEXIT");
     say("### sections matching nothing");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "NOPE", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "NOPE", -exitval => "NOEXIT");
     say("### sections partial name does not match");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "SEE", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, -verbose => 99, -sections => "SEE", -exitval => "NOEXIT");
     say("### keys without dash, upper case");
-    pod2usage("-input" => $src, "VERBOSE" => 0, "Message" => "plain keys", "-exitval" => "NOEXIT");
+    pod2usage(-input => $src, "VERBOSE" => 0, "Message" => "plain keys", -exitval => "NOEXIT");
 
     say("### hash reference");
-    pod2usage({ "-input" => $src, "-verbose" => 0, "-exitval" => "noexit", "-message" => "from a hash" });
+    pod2usage({ -input => $src, -verbose => 0, -exitval => "noexit", -message => "from a hash" });
     say("### second file, verbose 0");
-    pod2usage("-input" => $src2, "-verbose" => 0, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src2, -verbose => 0, -exitval => "NOEXIT");
     say("### second file, verbose 1");
-    pod2usage("-input" => $src2, "-verbose" => 1, "-exitval" => "NOEXIT");
+    pod2usage(-input => $src2, -verbose => 1, -exitval => "NOEXIT");
     say("### input is a filehandle");
     my scalar $in = core::open($src, "r");
-    pod2usage("-input" => $in, "-verbose" => 0, "-exitval" => "NOEXIT");
+    pod2usage(-input => $in, -verbose => 0, -exitval => "NOEXIT");
     core::close($in);
     say("### output to a file");
     my str $outf = $d . "/out.txt";
-    pod2usage("-input" => $src, "-verbose" => 0, "-exitval" => "NOEXIT", "-output" => $outf, "-message" => "to a file");
+    pod2usage(-input => $src, -verbose => 0, -exitval => "NOEXIT", -output => $outf, -message => "to a file");
     my str $got = core::slurp($outf);
     say("file holds " . length($got) . " characters, starts with [" . substr($got, 0, 16) . "]");
     say("### output to a handle");
     my scalar $oh = core::open($outf, "w");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "ARGUMENTS", "-exitval" => "NOEXIT", "-output" => $oh);
+    pod2usage(-input => $src, -verbose => 99, -sections => "ARGUMENTS", -exitval => "NOEXIT", -output => $oh);
     core::close($oh);
     print(core::slurp($outf));
     say("### output to STDERR");
-    pod2usage("-input" => $src, "-verbose" => 99, "-sections" => "NAME", "-exitval" => "NOEXIT", "-output" => STDERR, "-message" => "on stderr");
+    pod2usage(-input => $src, -verbose => 99, -sections => "NAME", -exitval => "NOEXIT", -output => STDERR, -message => "on stderr");
     say("### exit status");
     foreach my scalar $case ([0], [1], [3], ["v0"], ["v1"], ["none"], ["message only"], ["number only"]) {
         my str $what = "" . $case->[0];
         core::flush(STDOUT);
         my int $pid = core::fork();
         if ($pid == 0) {
-            if ($what eq "v0") { pod2usage("-input" => $src, "-verbose" => 0, "-sections" => "NAME"); }
-            elsif ($what eq "v1") { pod2usage("-input" => $src2, "-verbose" => 1); }
-            elsif ($what eq "none") { pod2usage("-input" => $src2); }
-            elsif ($what eq "message only") { pod2usage({ "-input" => $src2, "-message" => "only a message" }); }
-            elsif ($what eq "number only") { pod2usage({ "-input" => $src2, "-exitval" => 5 }); }
-            else { pod2usage("-input" => $src2, "-exitval" => int($what), "-message" => "exit " . $what); }
+            if ($what eq "v0") { pod2usage(-input => $src, -verbose => 0, -sections => "NAME"); }
+            elsif ($what eq "v1") { pod2usage(-input => $src2, -verbose => 1); }
+            elsif ($what eq "none") { pod2usage(-input => $src2); }
+            elsif ($what eq "message only") { pod2usage({ -input => $src2, -message => "only a message" }); }
+            elsif ($what eq "number only") { pod2usage({ -input => $src2, -exitval => 5 }); }
+            else { pod2usage(-input => $src2, -exitval => int($what), -message => "exit " . $what); }
             core::_exit(99);
         }
         my int $status = core::waitpid($pid, 0);
         say("case " . $what . ": exit status " . ($status >> 8));
     }
     say("### errors");
-    try { pod2usage("-input" => $d . "/missing.pod", "-exitval" => "NOEXIT"); say("no error"); }
+    try { pod2usage(-input => $d . "/missing.pod", -exitval => "NOEXIT"); say("no error"); }
     catch ($e) { my str $m = str::replace("" . $e, $d, "DIR"); $m =~ s/\s+$//; $m =~ s/ at \S+ line \d+\.?$//; say("error: [" . $m . "]"); }
 
     core::unlink($src);

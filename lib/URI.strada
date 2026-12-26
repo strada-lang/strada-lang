@@ -41,8 +41,8 @@ use URI::Escape;
 #   query_form_hash()        a hash reference; repeated keys give arrays
 #   as_string()  canonical()  eq(OTHER)  clone()  abs(BASE)  rel(BASE)
 #   default_port()  secure()  has_recognized_scheme()  TO_JSON()
-#   raw_port([PORT])         the port as written: undef without one, ""
-#                            for "host:" (Perl's _port)
+#   _port([PORT])            the port as written: undef without one, ""
+#                            for "host:" (raw_port is the same method)
 #
 # abs() and rel() are ports of Perl's code, so they give Perl's results,
 # which are RFC 3986 section 5.4's for every normal example. In the
@@ -76,7 +76,6 @@ use URI::Escape;
 #   do not exist. has_recognized_scheme() is 1 only for the schemes with
 #   a default port above (Perl: also mailto, file, data, urn, sip, ...),
 #   and sip / sips have no default port here.
-# - Perl's _port (the port as written) is raw_port.
 # - A character above 127 is escaped as the bytes of its UTF-8 form
 #   ("\x{E9}" becomes %C3%A9), which is what Perl does for a string it
 #   holds as UTF-8; Perl escapes a Latin-1 string's "\x{E9}" as %E9. A byte
@@ -838,7 +837,7 @@ func host(scalar $self, scalar ...@v) scalar {
 }
 
 # The port as written: undef without one, "" for "host:"
-func raw_port(scalar $self, scalar ...@v) scalar {
+func _port(scalar $self, scalar ...@v) scalar {
     my scalar $old = $self->authority();
     if (scalar(@v) > 0) {
         my str $new = defined($old) ? "" . $old : "";
@@ -854,8 +853,13 @@ func raw_port(scalar $self, scalar ...@v) scalar {
     return undef;
 }
 
+# The name this method had before _port could be used
+func raw_port(scalar $self, scalar ...@v) scalar {
+    return URI::_port($self, @v);
+}
+
 func port(scalar $self, scalar ...@v) scalar {
-    my scalar $port = URI::raw_port($self, @v);
+    my scalar $port = URI::_port($self, @v);
     if (!defined($port) || "" . $port eq "") {
         return $self->default_port();
     }
@@ -960,7 +964,7 @@ func canonical(scalar $self) scalar {
     # schemes with a server part: lower-case host, no default port
     my scalar $h = $other->host();
     my str $host = defined($h) ? "" . $h : "";
-    my scalar $port = URI::raw_port($other);
+    my scalar $port = URI::_port($other);
     my int $uc_host = $host =~ /[A-Z]/ ? 1 : 0;
     my int $def_port = 0;
     if (defined($port)) {

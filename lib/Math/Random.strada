@@ -52,10 +52,10 @@ version "1.0.0";
 # How the 64-bit arithmetic is done: a Strada integer that leaves the
 # range -2**62 .. 2**62-1 changes representation, and what happens beyond
 # 2**63 depends on how the variable is declared (an `int` variable wraps,
-# an untyped one becomes a floating-point number) and, for a literal above
-# 2**63-1, on the backend. So no value here ever leaves 0 .. 2**53: each
-# 64-bit word is kept as two 32-bit halves, and the two multiplications by
-# 64-bit constants in the seeding are done on 16-bit pieces.
+# an untyped one becomes a floating-point number). So no value here ever
+# leaves 0 .. 2**53: each 64-bit word is kept as two 32-bit halves, and
+# the two multiplications by 64-bit constants in the seeding are done on
+# 16-bit pieces.
 #
 # Relation to Perl: this is NOT a port of CPAN's Math::Random (a wrapper
 # around the Fortran library randlib with its own generator and names such

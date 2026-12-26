@@ -769,6 +769,8 @@ func main() int {
     say("scalar failure errstr: " . esc(TOML::errstr()));
     my array @f = from_toml("a = \n");
     say("list failure: " . scalar(@f) . " values, " . dump_v($f[0]) . " " . esc($f[1]));
+    my ($fd, $ferr) = from_toml("a = \n");
+    say("list assignment failure: " . dump_v($fd) . " " . esc($ferr));
     @f = from_toml(undef);
     say("undef text: " . dump_v($f[0]) . " " . esc($f[1]));
 

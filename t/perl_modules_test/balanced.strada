@@ -219,9 +219,7 @@ func main() int {
     say("r12: " . scalar(@rl) . " " . vis($rl[0]) . " " . vis($rl[1]) . " " . vis($rl[2]) . " text " . vis($t));
 
     # ---- a list assignment
-    Text::Balanced::list_always(1);
     my ($la, $lb, $lc) = extract_bracketed(" (p) q", "()");
-    Text::Balanced::list_always(0);
     say("l1: " . vis($la) . " " . vis($lb) . " " . vis($lc));
     my @lr = extract_delimited("'a' b");
     say("l2: " . scalar(@lr) . " " . vis($lr[0]) . " " . vis($lr[1]));

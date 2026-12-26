@@ -290,6 +290,7 @@ scalar: {"a"=i1}
 scalar failure: undef
 scalar failure errstr: "Invalid value at line 1"
 list failure: 2 values, undef "Invalid value at line 1"
+list assignment failure: undef "Invalid value at line 1"
 undef text: {} ""
 inflate: {"b"="bool:true","c"=["bool:false","date:2000-01-01"]}
 typed: SCALAR 1 TOML::DateTime 12:00:00

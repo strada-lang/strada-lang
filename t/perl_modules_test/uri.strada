@@ -52,8 +52,8 @@ func main() int {
     say("h5 ", v($u->host("a\@b")), " ", v($u->as_string()), " ", v($u->host()));
     say("h6 ", v($u->host("")), " ", v($u->as_string()));
     $u = URI->new("http://www.example.com/a?b#c");
-    say("t1 ", v($u->port(8080)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
-    say("t2 ", v($u->port(undef)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
+    say("t1 ", v($u->port(8080)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->_port()));
+    say("t2 ", v($u->port(undef)), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->_port()));
     say("t3 ", v($u->port("")), " ", v($u->as_string()), " ", v($u->port()), " ", v($u->raw_port()));
     say("t4 ", v($u->host_port()), " ", v(URI->new("http://x:81/")->host_port()), " ", v(URI->new("https://u\@x/")->host_port()), " ", v($u->host_port("y:5")), " ", v($u->as_string()));
     say("t5 ", v($u->default_port()), " ", v(URI->new("https://x")->default_port()), " ", v(URI->new("ftp://x")->default_port()), " ", v(URI->new("ssh://x")->default_port()), " ", v(URI->new("ldap://x")->default_port()));

@@ -62,12 +62,6 @@ version "1.0.0";
 #   (Text::Aligner's general interface) are not supported: a cell is text.
 # - The location at the end of a warning ("... at FILE line N.") is a line
 #   of this module, not the caller's line.
-#
-# Note for compiled programs: `my ($first) = $tb->table();` calls the
-# method as if one value were wanted (a compiler defect at the time of
-# writing: a list assignment does not give list context to the call) and
-# gets the whole text. `my array @lines = $tb->table();` gets the lines.
-# The same holds for title() and body().
 
 use Carp;
 

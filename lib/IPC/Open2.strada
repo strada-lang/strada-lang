@@ -61,21 +61,11 @@ use Carp;
 # - The "<&HANDLE" / ">&HANDLE" forms (give the child an existing handle)
 #   and bareword handles do not exist.
 # - A command run directly is looked up in PATH by this module before the
-#   fork, and what cannot be found or executed is reported as above. The
-#   child itself is then started through `/bin/sh -c "exec 'CMD' 'ARG'..."`
-#   with every word quoted (core::exec_argv is not known to the compiler,
-#   only to strada-interp), so a failure of the exec system call itself
-#   after that check (a text file without #! line, for instance) is the
-#   shell's exit status 126/127 with its message on standard error, not
-#   an exception.
+#   fork, and what cannot be found or executed is reported as above. A
+#   failure of the exec system call itself after that check is a message
+#   on the child's standard error and exit status 127, not an exception.
 # - Reading and writing can deadlock exactly as in Perl when both pipes
 #   fill up: close the input, or read while writing.
-
-private func shell_quote(str $s) str {
-    my str $t = $s;
-    $t =~ s/'/'\\''/g;
-    return "'" . $t . "'";
-}
 
 # "" when the program can be executed, else the error text
 private func exec_problem(str $prog) str {
@@ -101,14 +91,14 @@ private func exec_problem(str $prog) str {
     return $denied ? "Permission denied" : "No such file or directory";
 }
 
-# The /bin/sh command line for CMD and ARGS; throws when a directly run
+# The argument vector for CMD and ARGS; throws when a directly run
 # program cannot be executed
-private func command_line(array @cmd) str {
+private func command_line(array @cmd) array {
     my array @words = @cmd;
     if (scalar(@words) == 1) {
         my str $only = "" . $words[0];
         if ($only =~ /[\$&*(){}\[\]'";\\|?<>~`\n]/) {
-            return $only;
+            return ("/bin/sh", "-c", $only);
         }
         my str $trimmed = $only;
         $trimmed =~ s/^\s+//;
@@ -120,11 +110,11 @@ private func command_line(array @cmd) str {
     if ($why ne "") {
         Carp::croak("open2: exec of " . join(" ", @cmd) . " failed: " . $why);
     }
-    my array @quoted = map { shell_quote("" . $_) } @words;
-    return "exec " . join(" ", @quoted);
+    my array @argv = map { "" . $_ } @words;
+    return @argv;
 }
 
-private func spawn(str $line) hash {
+private func spawn(array @argv) hash {
     my hash %result = ();
     my scalar $p_in = core::pipe();
     if (!defined($p_in)) {
@@ -161,7 +151,8 @@ private func spawn(str $line) hash {
         core::close_fd($c_in);
         core::dup2($c_out, 1);
         core::close_fd($c_out);
-        core::exec($line);
+        core::exec_argv($argv[0], \@argv);
+        print(STDERR, "open2: exec of " . join(" ", @argv) . " failed\n");
         core::_exit(127);
     } elsif ($pid > 0) {
         core::close_fd($stdin_pipe[0]);
@@ -187,8 +178,8 @@ private func check_refs(scalar $chld_out, scalar $chld_in) void {
 
 func open2(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
     check_refs($chld_out, $chld_in);
-    my str $line = command_line(@cmd);
-    my hash %h = spawn($line);
+    my array @argv = command_line(@cmd);
+    my hash %h = spawn(@argv);
     if (exists($h{"error"})) {
         Carp::croak("open2: " . $h{"error"});
     }
@@ -199,8 +190,8 @@ func open2(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
 
 func open2_handles(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
     check_refs($chld_out, $chld_in);
-    my str $line = command_line(@cmd);
-    my hash %h = spawn($line);
+    my array @argv = command_line(@cmd);
+    my hash %h = spawn(@argv);
     if (exists($h{"error"})) {
         Carp::croak("open2: " . $h{"error"});
     }
@@ -213,6 +204,6 @@ func open2_handles(scalar $chld_out, scalar $chld_in, scalar ...@cmd) int {
 }
 
 func open2_fd(scalar ...@cmd) hash {
-    my str $line = command_line(@cmd);
-    return spawn($line);
+    my array @argv = command_line(@cmd);
+    return spawn(@argv);
 }

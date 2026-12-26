@@ -26,6 +26,9 @@ lock_keys_plus: b,new,p1,p2
 lock_hash: ERR Modification of a read-only value attempted
 lock_hash new: ERR Attempt to access disallowed key 'w' in a restricted hash
 lock_hash delete: ERR Attempt to delete readonly key 'x' from a restricted hash
+lock_hash clear: ERR Attempt to delete readonly key
+lock_hash assign: ERR Attempt to delete readonly key
+lock_hash kept: 1
 inner: 2
 hash_locked g: 1,
 unlock_hash: w,x,y,z

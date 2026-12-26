@@ -816,17 +816,16 @@ private func update_cookie_jar(scalar $self, str $url, scalar $response) void {
 
 # () or (method, location) of the request to make next
 private func maybe_redirect(scalar $self, scalar $request, scalar $response, scalar $state) array {
-    my array @none = ();
     my str $status = $response->{"status"};
     my str $method = $request->{"method"};
     my scalar $loc = exists($response->{"headers"}->{"location"}) ? $response->{"headers"}->{"location"} : undef;
     if (ref($loc) eq "ARRAY") {
-        return @none;
+        return;
     }
     if (!(($status eq "303" || ($status =~ /^30[1278]/ && ($method =~ /^GET/ || $method =~ /HEAD$/)))
         && defined($loc) && "" . $loc ne "" && "" . $loc ne "0"
         && scalar(@{$state->{"redirects"}}) < $self->{"max_redirect"})) {
-        return @none;
+        return;
     }
     my str $location = "" . $loc;
     if ($location =~ /^\/\//) {
@@ -837,7 +836,7 @@ private func maybe_redirect(scalar $self, scalar $request, scalar $response, sca
     my array @to = HTTP::Tiny::split_url($location);
     my int $down = exists($self->{"allow_downgrade"}) && $self->{"allow_downgrade"} ? 1 : 0;
     if ($down == 0 && $request->{"scheme"} eq "https" && $to[0] eq "http") {
-        return @none;
+        return;
     }
     my int $cred = exists($self->{"allow_credentialed_redirects"}) && $self->{"allow_credentialed_redirects"} ? 1 : 0;
     my str $to_port = defined($to[2]) ? "" . $to[2] : "";

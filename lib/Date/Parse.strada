@@ -147,11 +147,6 @@ func tz_offset(scalar $zone = undef, scalar $time = undef) scalar {
     return undef;
 }
 
-func nothing() array {
-    my array @none = ();
-    return @none;
-}
-
 # "-" . "05" as a number
 func signed(scalar $sign, scalar $digits) int {
     my int $v = int("" . $digits);
@@ -187,7 +182,7 @@ func strptime(scalar $text = undef, scalar ...@zarg) array {
     $dtstr =~ s/,/ /g;
     $dtstr =~ s/(${daypat})\s*(den\s)?\b/ /;
     if ($dtstr !~ /\S/) {
-        return nothing();
+        return;
     }
 
     if ($dtstr =~ s/\s(\d{4})([-:]?)(\d\d?)\2(\d\d?)(?:[-Tt ](\d\d?)(?:([-:]?)(\d\d?)(?:\6(\d\d?)(?:[.,](\d+))?)?)?)?(?=\D)/ /) {
@@ -254,7 +249,7 @@ func strptime(scalar $text = undef, scalar ...@zarg) array {
                     $mday = int($c5);
                 }
                 if ($ylen > 2 && $year < 1901) {
-                    return nothing();
+                    return;
                 }
             }
         } elsif ($dtstr =~ s/\s(\d+)\s*(th|st|rd|nd)?\s*(${monpat})/ /) {
@@ -288,7 +283,7 @@ func strptime(scalar $text = undef, scalar ...@zarg) array {
         }
         $zone = tz_offset($zn);
         if (!defined($zone)) {
-            return nothing();
+            return;
         }
     } elsif ($dtstr =~ s/\s([a-z]{3,4})?([\-\+]?)-?(\d\d?):?(\d\d)?(00)?\s/ /) {
         my scalar $zn = $1;
@@ -303,7 +298,7 @@ func strptime(scalar $text = undef, scalar ...@zarg) array {
             $zone = 0;
         }
         if (!defined($zone)) {
-            return nothing();
+            return;
         }
         $zone = $zone + 60 * ($m + 60 * $h);
     }
@@ -324,12 +319,12 @@ func strptime(scalar $text = undef, scalar ...@zarg) array {
                 $zone = 0;
             }
             if (!defined($zone)) {
-                return nothing();
+                return;
             }
             $zone = $zone + 60 * ($m + 60 * $h);
         }
         if ($dtstr =~ /\S/) {
-            return nothing();
+            return;
         }
     }
 

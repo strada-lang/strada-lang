@@ -52,7 +52,7 @@ func part1() void {
     try { my scalar $s = SQL::Abstract::new(); show("-in one", $s->where({"a" => {"-in" => [1]}})); } catch ($e) { died("-in one", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-in scalar", $s->where({"a" => {"-in" => 5}})); } catch ($e) { died("-in scalar", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-in literal", $s->where({"a" => {"-in" => \"SELECT x FROM y"}})); } catch ($e) { died("-in literal", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("-in literal bind", $s->where({"a" => {"-in" => SQL::Abstract::literal("SELECT x FROM y WHERE z = ?", 5)}})); } catch ($e) { died("-in literal bind", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("-in literal bind", $s->where({"a" => {"-in" => \["SELECT x FROM y WHERE z = ?", 5]}})); } catch ($e) { died("-in literal bind", $e, 1); }
 }
 
 func part2() void {
@@ -64,7 +64,7 @@ func part2() void {
     try { my scalar $s = SQL::Abstract::new(); show("-between", $s->where({"a" => {"-between" => [1, 10]}})); } catch ($e) { died("-between", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-not_between", $s->where({"a" => {"-not_between" => [1, 10]}})); } catch ($e) { died("-not_between", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-between literal", $s->where({"a" => {"-between" => \"1 AND 2"}})); } catch ($e) { died("-between literal", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("-between literal bind", $s->where({"a" => {"-between" => SQL::Abstract::literal("? AND ?", 1, 2)}})); } catch ($e) { died("-between literal bind", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("-between literal bind", $s->where({"a" => {"-between" => \["? AND ?", 1, 2]}})); } catch ($e) { died("-between literal bind", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-between literal elements", $s->where({"a" => {"-between" => [\"x", SQL::Abstract::literal("? + 1", 2)]}})); } catch ($e) { died("-between literal elements", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-between idents", $s->where({"a" => {"-between" => [{"-ident" => "lo"}, {"-ident" => "hi"}]}})); } catch ($e) { died("-between idents", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-between one", $s->where({"a" => {"-between" => [1]}})); } catch ($e) { died("-between one", $e, 1); }
@@ -74,7 +74,7 @@ func part2() void {
 }
 
 func part3() void {
-    try { my scalar $s = SQL::Abstract::new(); show("op array -and", $s->where({"a" => {"!=" => ["-and", 1, 2]}})); } catch ($e) { died("op array -and", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("op array -and", $s->where({"a" => {"!=" => [-and => 1, 2]}})); } catch ($e) { died("op array -and", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("op array with undef", $s->where({"a" => {"!=" => ["-and", 1, undef]}})); } catch ($e) { died("op array with undef", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("= empty array", $s->where({"a" => {"=" => []}})); } catch ($e) { died("= empty array", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("!= empty array", $s->where({"a" => {"!=" => []}})); } catch ($e) { died("!= empty array", $e, 1); }
@@ -87,21 +87,21 @@ func part3() void {
     try { my scalar $s = SQL::Abstract::new(); show("is not words", $s->where({"a" => {"is not" => undef}})); } catch ($e) { died("is not words", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-is and -is_not", $s->where({"a" => {"-is" => undef, "-is_not" => undef}})); } catch ($e) { died("-is and -is_not", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("is value", $s->where({"a" => {"is" => "true"}})); } catch ($e) { died("is value", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("value array -and hashes", $s->where({"a" => ["-and", {">" => 1}, {"<" => 9}]})); } catch ($e) { died("value array -and hashes", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("value array -and hashes", $s->where({"a" => [-and => {">" => 1}, {"<" => 9}]})); } catch ($e) { died("value array -and hashes", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("value array hashes", $s->where({"a" => [{">" => 10}, {"<" => 2}]})); } catch ($e) { died("value array hashes", $e, 1); }
 }
 
 func part4() void {
-    try { my scalar $s = SQL::Abstract::new(); show("value array -or hashes", $s->where({"a" => ["-or", {">" => 1}, {"<" => 9}]})); } catch ($e) { died("value array -or hashes", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("value array -or hashes", $s->where({"a" => [-or => {">" => 1}, {"<" => 9}]})); } catch ($e) { died("value array -or hashes", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("value array -and one", $s->where({"a" => ["-and", 1]})); } catch ($e) { died("value array -and one", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("value array -and two", $s->where({"a" => ["-and", 1, 2]})); } catch ($e) { died("value array -and two", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("value array -or two", $s->where({"a" => ["-or", 1, 2]})); } catch ($e) { died("value array -or two", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("value array with undef", $s->where({"a" => [1, undef]})); } catch ($e) { died("value array with undef", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("literal after column", $s->where({"a" => \"> NOW()"})); } catch ($e) { died("literal after column", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("literal bind after column", $s->where({"a" => SQL::Abstract::literal("= to_date(?)", "2020")})); } catch ($e) { died("literal bind after column", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("literal bind after column", $s->where({"a" => \["= to_date(?)", "2020"]})); } catch ($e) { died("literal bind after column", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("op literal", $s->where({"a" => {">" => \"NOW()"}})); } catch ($e) { died("op literal", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("op literal bind", $s->where({"a" => {">" => SQL::Abstract::literal("x + ?", 2)}})); } catch ($e) { died("op literal bind", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("literal several binds", $s->where({"a" => SQL::Abstract::literal("BETWEEN ? AND ?", 1, 2), "b" => {"-in" => SQL::Abstract::literal("?, ?", 3, 4)}})); } catch ($e) { died("literal several binds", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("literal several binds", $s->where({"a" => \["BETWEEN ? AND ?", 1, 2], "b" => {"-in" => SQL::Abstract::literal("?, ?", 3, 4)}})); } catch ($e) { died("literal several binds", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("array of hashes", $s->where([{"a" => 1}, {"b" => 2}])); } catch ($e) { died("array of hashes", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("array of pairs", $s->where(["a", 1, "b", 2])); } catch ($e) { died("array of pairs", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("array pairs odd", $s->where(["a", 1, "b"])); } catch ($e) { died("array pairs odd", $e, 1); }
@@ -131,7 +131,7 @@ func part6() void {
     try { my scalar $s = SQL::Abstract::new(); show("array -and hash then pair", $s->where(["-and", {"a" => 1, "b" => 2}, "c", 3])); } catch ($e) { died("array -and hash then pair", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("same column twice", $s->where({"-and" => ["a", {">" => 1}, "a", {"<" => 5}]})); } catch ($e) { died("same column twice", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-or pairs same column", $s->where(["-or", ["a", 1, "a", 2], "b", 3])); } catch ($e) { died("-or pairs same column", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("array with literals", $s->where([\"x = 1", SQL::Abstract::literal("y = ?", 2), {"z" => 3}])); } catch ($e) { died("array with literals", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("array with literals", $s->where([\"x = 1", \["y = ?", 2], {"z" => 3}])); } catch ($e) { died("array with literals", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("array undef element", $s->where(["a", 1, undef, 2])); } catch ($e) { died("array undef element", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-not", $s->where({"-not" => {"a" => 1}})); } catch ($e) { died("-not", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("-not multi", $s->where({"-not" => {"a" => 1, "b" => 2}})); } catch ($e) { died("-not multi", $e, 1); }
@@ -183,7 +183,7 @@ func part8() void {
 
 func part9() void {
     try { my scalar $s = SQL::Abstract::new(); show("order -asc list", $s->where({}, {"-asc" => ["a", "b"]})); } catch ($e) { died("order -asc list", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("order mixed", $s->where(undef, ["a", {"-desc" => "b"}, \"c ASC", {"-asc" => ["d", "e"]}, SQL::Abstract::literal("f = ? DESC", 1)])); } catch ($e) { died("order mixed", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("order mixed", $s->where(undef, ["a", {"-desc" => "b"}, \"c ASC", {"-asc" => ["d", "e"]}, \["f = ? DESC", 1]])); } catch ($e) { died("order mixed", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("order two keys", $s->where(undef, {"-desc" => "b", "-asc" => "a"})); } catch ($e) { died("order two keys", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("order empty array", $s->where({"a" => 1}, [])); } catch ($e) { died("order empty array", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("order empty string", $s->where({"a" => 1}, "")); } catch ($e) { died("order empty string", $e, 1); }
@@ -208,7 +208,7 @@ func part10() void {
     try { my scalar $s = SQL::Abstract::new(); show("insert literals", $s->insert("t", {"a" => \"NOW()", "b" => SQL::Abstract::literal("UPPER(?)", "x"), "c" => 3})); } catch ($e) { died("insert literals", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("insert returning", $s->insert("t", {"a" => 1}, {"returning" => "id"})); } catch ($e) { died("insert returning", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("insert returning list", $s->insert("t", {"a" => 1}, {"returning" => ["id", "x"]})); } catch ($e) { died("insert returning list", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("insert array literals", $s->insert("t", [1, \"NOW()", SQL::Abstract::literal("?+?", 2, 3)])); } catch ($e) { died("insert array literals", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("insert array literals", $s->insert("t", [1, \"NOW()", \["?+?", 2, 3]])); } catch ($e) { died("insert array literals", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("insert empty", $s->insert("t", {})); } catch ($e) { died("insert empty", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("update", $s->update("t", {"b" => 2, "a" => 1}, {"id" => 5})); } catch ($e) { died("update", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("update undef and literals", $s->update("t", {"a" => undef, "b" => \"b+1", "c" => SQL::Abstract::literal("? || c", "x")}, {"id" => [1, 2]})); } catch ($e) { died("update undef and literals", $e, 1); }
@@ -220,7 +220,7 @@ func part10() void {
 func part11() void {
     try { my scalar $s = SQL::Abstract::new(); show("update function", $s->update("t", {"a" => {"-lower" => "B"}}, {"id" => 1})); } catch ($e) { died("update function", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("update literal where", $s->update("t", {"a" => 1}, \"id = 3")); } catch ($e) { died("update literal where", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new(); show("update literal bind where", $s->update("t", {"a" => 1}, SQL::Abstract::literal("id = ?", 3))); } catch ($e) { died("update literal bind where", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new(); show("update literal bind where", $s->update("t", {"a" => 1}, \["id = ?", 3])); } catch ($e) { died("update literal bind where", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("delete", $s->delete("t", {"id" => 5})); } catch ($e) { died("delete", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("delete all", $s->delete("t")); } catch ($e) { died("delete all", $e, 1); }
     try { my scalar $s = SQL::Abstract::new(); show("delete returning", $s->delete("t", {"id" => 5}, {"returning" => "id"})); } catch ($e) { died("delete returning", $e, 1); }
@@ -243,7 +243,7 @@ func part12() void {
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote idents", $s->where({"t.a" => {"-in" => [1, {"-ident" => "t.b"}]}, "c" => {"-between" => [1, {"-ident" => "d"}]}})); } catch ($e) { died("quote idents", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote bool", $s->where({"-bool" => "t.active", "-not_bool" => "t.gone"})); } catch ($e) { died("quote bool", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote function", $s->where({"a" => {"=" => {"-lower" => "X"}}, "-upper" => "y"})); } catch ($e) { died("quote function", $e, 1); }
-    try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote literal", $s->where({"a" => \"= b", "c" => SQL::Abstract::literal("= ?", 1)})); } catch ($e) { died("quote literal", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote literal", $s->where({"a" => \"= b", "c" => \["= ?", 1]})); } catch ($e) { died("quote literal", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote delete", $s->delete("s.t", {"a" => 1})); } catch ($e) { died("quote delete", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote tables", $s->select(["a", "s.b"], ["x"])); } catch ($e) { died("quote tables", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("quote_char" => "\"", "name_sep" => "."); show("quote star", $s->select("t", "*")); } catch ($e) { died("quote star", $e, 1); }
@@ -272,7 +272,7 @@ func part13() void {
 }
 
 func part14() void {
-    try { my scalar $s = SQL::Abstract::new("bindtype" => "columns"); show("columns where", $s->where({"a" => 1, "b" => [2, 3], "c" => {"-in" => [4, 5]}, "d" => {"-between" => [6, 7]}, "e" => {">" => 8}, "f" => SQL::Abstract::literal("= ?", ["f", 9])})); } catch ($e) { died("columns where", $e, 1); }
+    try { my scalar $s = SQL::Abstract::new("bindtype" => "columns"); show("columns where", $s->where({"a" => 1, "b" => [2, 3], "c" => {"-in" => [4, 5]}, "d" => {"-between" => [6, 7]}, "e" => {">" => 8}, "f" => \["= ?", ["f", 9]]})); } catch ($e) { died("columns where", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("bindtype" => "columns"); show("columns bad literal", $s->where({"f" => SQL::Abstract::literal("= ?", 9)})); } catch ($e) { died("columns bad literal", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("bindtype" => "columns"); show("columns insert", $s->insert("t", {"a" => 1, "b" => undef})); } catch ($e) { died("columns insert", $e, 1); }
     try { my scalar $s = SQL::Abstract::new("bindtype" => "columns"); show("columns insert array", $s->insert("t", [1, 2])); } catch ($e) { died("columns insert array", $e, 1); }

@@ -42,8 +42,6 @@ version "1.0.0";
 #   removes it, of another makes it undef (Perl does the same).
 # - No empty DESTROY in the base class.
 # - The errors are thrown without a file and line.
-# - Strada itself calls EXTEND before a list assignment in compiled
-#   programs and not under strada-interp; do not rely on it.
 
 func EXTEND(scalar $self, int $n) void {
 }

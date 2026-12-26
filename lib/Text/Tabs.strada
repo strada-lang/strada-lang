@@ -26,11 +26,6 @@ version "1.0.0";
 #   call Text::Tabs::set_tabstop(N).
 # - The arguments are never modified (in Perl, unexpand of an array
 #   element leaves the caller's element alone as well).
-#
-# Note for compiled programs: `my ($a, $b) = expand($x, $y);` calls expand
-# as if one value were wanted (a compiler defect at the time of writing: a
-# list assignment does not give list context to the call), so $b stays
-# undef there. `my array @r = expand($x, $y);` gets both.
 
 our int $tabstop = 8;
 

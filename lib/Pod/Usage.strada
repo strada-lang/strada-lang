@@ -6,12 +6,12 @@ version "1.0.0";
 #
 #   use Pod::Usage qw(pod2usage);
 #
-#   pod2usage("-input" => "/usr/share/doc/frob/frob.strada",
-#             "-message" => "frob: unknown option --x",
-#             "-exitval" => 2);
-#   pod2usage("-input" => $src, "-verbose" => 1, "-exitval" => "NOEXIT");
-#   pod2usage({ "-input" => $src, "-verbose" => 99,
-#               "-sections" => ["NAME", "SEE ALSO"], "-exitval" => 0 });
+#   pod2usage(-input => "/usr/share/doc/frob/frob.strada",
+#             -message => "frob: unknown option --x",
+#             -exitval => 2);
+#   pod2usage(-input => $src, -verbose => 1, -exitval => "NOEXIT");
+#   pod2usage({ -input => $src, -verbose => 99,
+#               -sections => ["NAME", "SEE ALSO"], -exitval => 0 });
 #
 #   my str $text = Pod::Usage::pod2text($src, 2);       # the text itself
 #
@@ -63,8 +63,6 @@ version "1.0.0";
 #   text without its source location.
 # - Verbose 2 never runs perldoc: the text is always formatted here (what
 #   Perl prints with -noperldoc).
-# - Keys must be quoted strings: "-verbose" => 1 (a bare -verbose is not
-#   a string in Strada).
 # - The formatter knows the POD most documentation uses, not all of it:
 #   =begin / =end blocks and =for paragraphs are skipped whatever their
 #   format, =encoding is ignored (the file is read as it is), E<> knows

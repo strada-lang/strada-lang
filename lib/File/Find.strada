@@ -201,7 +201,7 @@ private func errtext() str {
 
 # a warning, as Perl's warn with a message that ends in a newline
 private func complain(str $msg) void {
-    print(STDERR, $msg);
+    warn($msg);
 }
 
 private func call_wanted() void {

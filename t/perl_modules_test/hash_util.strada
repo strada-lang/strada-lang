@@ -55,6 +55,9 @@ func main() int {
     try { $g{"x"} = 2; out("lock_hash", "stored"); } catch ($e) { err("lock_hash", $e); }
     try { $g{"w"} = 2; out("lock_hash new", "stored"); } catch ($e) { err("lock_hash new", $e); }
     try { delete($g{"x"}); out("lock_hash delete", "deleted"); } catch ($e) { err("lock_hash delete", $e); }
+    try { %g = (); out("lock_hash clear", "cleared"); } catch ($e) { err("lock_hash clear", substr("" . $e, 0, 30)); }
+    try { %g = (x => 9); out("lock_hash assign", "assigned"); } catch ($e) { err("lock_hash assign", substr("" . $e, 0, 30)); }
+    out("lock_hash kept", $g{"x"});
     $g{"z"}{"in"} = 5; $g{"z"}{"more"} = 1; push(@{$g{"y"}}, 2);
     out("inner", scalar(@{$g{"y"}}));
     out("hash_locked g", hash_locked(\%g), hash_unlocked(\%g));

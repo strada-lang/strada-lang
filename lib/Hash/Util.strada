@@ -58,12 +58,6 @@ version "1.0.0";
 # - Only access through the hash is checked. A reference to a value taken
 #   BEFORE locking (my $r = \$h{"k"}) still writes; a locked value that is
 #   itself a reference can be changed through (as in Perl).
-# - Under strada-interp, a whole-hash assignment (`%h = ();` or
-#   `%h = (LIST);`) that breaks a rule does not raise its error at that
-#   statement: the VM loses an exception thrown by a tied hash's CLEAR or
-#   STORE during such an assignment (it may surface later, uncaught).
-#   Element stores, reads and deletes raise correctly, and compiled
-#   programs raise in every case.
 # - hash_locked / hash_unlocked return 1 or "" (as Perl).
 # - Not provided (they describe Perl's hash implementation): hash_seed,
 #   hash_value, hv_store, bucket_info, bucket_stats, bucket_array,
@@ -98,8 +92,8 @@ func STORE(scalar $self, scalar $key, scalar $value) void {
         die("Attempt to access disallowed key '" . $key . "' in a restricted hash");
     }
     if (exists($self->{"ro"}->{$key}) && exists($d->{$key})) {
-        # strada-interp stores a container back into its slot after a
-        # push(@{$h{"k"}}, ...): storing the same reference is no change.
+        # storing the reference that is already there is no change (in
+        # Perl, $h{k} = $h{k} on a read-only value is allowed too)
         my scalar $cur = $d->{$key};
         if (ref($value) ne "" && ref($cur) ne "" && $value == $cur) { return; }
         die("Modification of a read-only value attempted");

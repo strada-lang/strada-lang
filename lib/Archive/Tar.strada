@@ -171,12 +171,6 @@ private func mkpath(str $dir) int {
     return (-d $dir) ? 1 : 0;
 }
 
-# the empty list
-func nothing() array {
-    my array @none = ();
-    return @none;
-}
-
 # ---- errors -------------------------------------------------------------
 
 func _error(scalar $self, str $msg) scalar {
@@ -221,18 +215,18 @@ func new(scalar $class, scalar ...@args) scalar {
 func read(scalar $self, scalar $file = undef, scalar $gzip = 0, scalar $opts = undef) array {
     if (!defined($file)) {
         $self->_error("No file to read from!");
-        return Archive::Tar::nothing();
+        return;
     }
     $self->{"_file"} = $file;
     if (!(-e $file) || -d $file) {
         my int $en = (-d $file) ? 21 : 2;
         $self->_error("Could not open '" . $file . "' for reading: " . core::strerror($en));
-        return Archive::Tar::nothing();
+        return;
     }
     my scalar $raw = core::slurp("" . $file);
     if (!defined($raw)) {
         $self->_error("Could not open '" . $file . "' for reading: " . core::strerror(core::errno()));
-        return Archive::Tar::nothing();
+        return;
     }
     my str $bytes = $raw;
     if (core::byte_length($bytes) >= 2 && core::get_byte($bytes, 0) == 0x1f
@@ -241,7 +235,7 @@ func read(scalar $self, scalar $file = undef, scalar $gzip = 0, scalar $opts = u
     }
     my scalar $list = $self->_read_tar($bytes);
     if (!defined($list)) {
-        return Archive::Tar::nothing();
+        return;
     }
     $self->{"_data"} = $list;
     return @{$list};
@@ -655,7 +649,7 @@ func extract(scalar $self, scalar ...@args) array {
             }
             if (!defined($found)) {
                 $self->_error("Could not find '" . $file . "' in archive");
-                return Archive::Tar::nothing();
+                return;
             }
             push(@files, $found);
         }
@@ -664,12 +658,12 @@ func extract(scalar $self, scalar ...@args) array {
     }
     if (scalar(@files) == 0) {
         $self->_error("No files found for " . $self->{"_file"});
-        return Archive::Tar::nothing();
+        return;
     }
     foreach my $entry (@files) {
         if (!$self->_extract_file($entry)) {
             $self->_error("Could not extract '" . $entry->full_path() . "'");
-            return Archive::Tar::nothing();
+            return;
         }
     }
     return @files;
@@ -867,7 +861,7 @@ func create_archive(scalar $class, scalar $file = undef, scalar $gzip = 0, scala
 func list_archive(scalar $class, scalar $file = undef, scalar $gzip = 0, scalar $props = undef) array {
     my scalar $tar = Archive::Tar::new($class, $file);
     if (!defined($tar)) {
-        return Archive::Tar::nothing();
+        return;
     }
     return $tar->list_files($props);
 }
@@ -875,7 +869,7 @@ func list_archive(scalar $class, scalar $file = undef, scalar $gzip = 0, scalar 
 func extract_archive(scalar $class, scalar $file = undef, scalar $gzip = 0) array {
     my scalar $tar = Archive::Tar::new($class, $file);
     if (!defined($tar)) {
-        return Archive::Tar::nothing();
+        return;
     }
     return $tar->extract();
 }
