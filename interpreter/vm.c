@@ -1860,7 +1860,7 @@ void vm_program_free(VMProgram *p) {
         vm_chunk_free_jit(&p->funcs[i]);
         free(p->funcs[i].code); free(p->funcs[i].dt_code); free(p->funcs[i].dt_aux);
         free(p->funcs[i].dt_pc); free(p->funcs[i].ln_pc); free(p->funcs[i].ln_line); free(p->funcs[i].src_file);
-        free(p->funcs[i].name); free(p->funcs[i].int_consts); free(p->funcs[i].rawint_slots);
+        free(p->funcs[i].name); free(p->funcs[i].priv_pkg); free(p->funcs[i].int_consts); free(p->funcs[i].rawint_slots);
         for (size_t j = 0; j < p->funcs[i].str_const_count; j++) {
             free(p->funcs[i].str_consts[j]);
             if (p->funcs[i].str_const_vals && VM_IS_PTR(p->funcs[i].str_const_vals[j])) {
@@ -5507,6 +5507,18 @@ static int vm_find_method_only(VMProgram *prog, const char *class_name, const ch
         }
     }
     return -1;
+}
+
+static int vm_find_method_cached(VM *vm, const char *class_name, const char *method);
+/* The package whose private method `method` is for class cls when code in
+ * `caller` may not reach it, else NULL. */
+static const char *vm_private_denied(VM *vm, const char *cls, const char *method, const char *caller) {
+    int fi = vm_find_method_cached(vm, cls, method);
+    if (fi < 0 || (size_t)fi >= vm->program->func_count) return NULL;
+    const char *owner = vm->program->funcs[fi].priv_pkg;
+    if (!owner || strcmp(owner, caller) == 0) return NULL;
+    if (vm_class_isa(vm->program, caller, owner, 0) || vm_class_isa(vm->program, owner, caller, 0)) return NULL;
+    return owner;
 }
 
 static int vm_find_method(VMProgram *prog, const char *class_name, const char *method) {
@@ -11533,6 +11545,11 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             VMArray *one = vm_array_new(1);
             vm_array_push(one, vm_val_copy(rv));
             SP_PUSH(VM_MAKE_PTR(one));
+            break;
+        }
+        case BUILTIN_DYN_CALLER: {
+            vm->dyn_caller = (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_STR) ? VM_AS_STR(args[0])->data : NULL;
+            SP_PUSH(VM_UNDEF_VAL);
             break;
         }
         case BUILTIN_DYN_SPREAD_MASK: {
@@ -24170,6 +24187,8 @@ L_resume_frame_ready:;
 
     CASE(OP_CAN): {
         VMValue method = SP_POP(), obj = SP_POP();
+        const char *can_caller = vm->dyn_caller;
+        vm->dyn_caller = NULL;
         int res = 0;
         char mbuf[128];
         const char *mname = vm_to_cstr(method, mbuf, sizeof(mbuf));
@@ -24186,6 +24205,7 @@ L_resume_frame_ready:;
                 if (strcmp(mname, "isa") == 0 || strcmp(mname, "can") == 0 ||
                     vm_find_method(vm->program, cls, mname) >= 0) {
                     res = 1;
+                    if (can_caller && vm_private_denied(vm, cls, mname, can_caller)) res = 0;
                 }
             }
             if (!res && VM_PTR_TYPE(obj) == VM_OBJ_NATIVE_SV) {
@@ -24675,6 +24695,26 @@ L_resume_frame_ready:;
         mcall_method_cstr = mcall_dyn_buf;
         mcall_is_dyn = 1;
         mcall_allow_field = 0;
+        if (__builtin_expect(vm->dyn_caller != NULL, 0)) {
+            /* a private method is reachable by name only from its own
+             * package or one related by inheritance (compiled:
+             * strada_private_check) */
+            const char *pcaller = vm->dyn_caller;
+            vm->dyn_caller = NULL;
+            VMValue pself = stack[sp - mcall_argc - 1];
+            const char *pcls = vm_obj_class_name(pself);
+            if (!pcls && VM_IS_PTR(pself) && VM_PTR_TYPE(pself) == VM_OBJ_STR) pcls = VM_AS_STR(pself)->data;
+            const char *powner = pcls ? vm_private_denied(vm, pcls, mcall_dyn_buf, pcaller) : NULL;
+            if (powner) {
+                char pmsg[900];
+                snprintf(pmsg, sizeof(pmsg), "method '%.250s' is private to package %.250s and cannot be called from package %.250s",
+                         mcall_dyn_buf, powner, pcaller);
+                vm->dyn_spread_mask = 0;
+                vm->stack_top = sp;
+                throw_exc = vm_str(pmsg);
+                goto L_vm_throw_exc;
+            }
+        }
         if (__builtin_expect(vm->dyn_spread_mask != 0, 0)) {
             /* $obj->$name(@a): spread the flagged arguments when the method
              * takes a list (as BUILTIN_METHOD_ARGS_FLAT does for a literal name) */

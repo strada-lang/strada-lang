@@ -33623,6 +33623,7 @@ StradaValue* strada_getproctitle(void) {
 typedef struct {
     char name[OOP_MAX_NAME_LEN];
     StradaMethod func;
+    int is_private;        /* declared `private func` */
 } OopMethod;
 
 typedef struct {
@@ -35066,6 +35067,82 @@ int strada_isa(StradaValue *obj, const char *package) {
 }
 
 /* Check if object or class name string can do a method */
+int strada_private_any = 0;
+/* Names of private methods, as a bit set over their hash: a dynamic call to
+ * any other name needs no lookup. Bits are only ever added. */
+static uint64_t oop_private_names[16];
+
+void strada_method_mark_private(const char *package, const char *name) {
+    if (!package || !name) return;
+    oop_lock();
+    OopPackage *pkg = oop_find_package(package);
+    for (int i = 0; pkg && i < pkg->method_count; i++) {
+        if (strcmp(pkg->methods[i].name, name) != 0) continue;
+        pkg->methods[i].is_private = 1;
+        unsigned int h = oop_method_hash(name);
+        oop_private_names[(h >> 6) & 15] |= (uint64_t)1 << (h & 63);
+        strada_private_any = 1;
+        break;
+    }
+    oop_unlock();
+}
+
+/* The package whose private method `method` resolves to for obj, when code
+ * in `caller` may not reach it; NULL when it may (or it is not private). */
+static const char *oop_private_denied(StradaValue *obj, const char *method, const char *caller) {
+    if (!obj || STRADA_IS_TAGGED_INT(obj) || !method || !caller) return NULL;
+    unsigned int mh = oop_method_hash(method);
+    if (!(oop_private_names[(mh >> 6) & 15] & ((uint64_t)1 << (mh & 63)))) return NULL;
+    const char *bp = SV_BLESSED(obj);
+    if (!bp && obj->type == STRADA_STR && obj->value.pv && obj->value.pv[0]) bp = obj->value.pv;
+    if (!bp) return NULL;
+    const char *owner = NULL;
+    oop_lock();
+    OopPackage *self = oop_find_package(bp);
+    if (self) {
+        OopPackage **mro = NULL;
+        int n = oop_mro(self->name, &mro);
+        for (int k = 0; k < n; k++) {
+            int i = 0;
+            while (i < mro[k]->method_count && strcmp(mro[k]->methods[i].name, method) != 0) i++;
+            if (i == mro[k]->method_count) continue;
+            if (mro[k]->methods[i].is_private) owner = mro[k]->name;
+            break;
+        }
+    }
+    if (owner && (strcmp(owner, caller) == 0 || oop_isa_check(caller, owner) || oop_isa_check(owner, caller))) owner = NULL;
+    oop_unlock();
+    return owner;
+}
+
+void strada_private_check(StradaValue *obj, const char *method, const char *caller, StradaValue *args) {
+    const char *owner = oop_private_denied(obj, method, caller);
+    if (!owner) return;
+    if (args) strada_cleanup_push(args);
+    char m[900];
+    snprintf(m, sizeof(m), "method '%.250s' is private to package %.250s and cannot be called from package %.250s",
+             method, owner, caller);
+    strada_throw(m);
+}
+
+StradaValue *strada_method_call_can(StradaValue *obj, const char *method, StradaValue *args, const char *caller) {
+    int denied = 0;
+    if (strada_private_any && args && !STRADA_IS_TAGGED_INT(args) && args->type == STRADA_ARRAY
+        && args->value.av && args->value.av->size > 0) {
+        StradaValue *nm = args->value.av->elements[args->value.av->head];
+        if (nm && !STRADA_IS_TAGGED_INT(nm) && nm->type == STRADA_STR && nm->value.pv)
+            denied = oop_private_denied(obj, nm->value.pv, caller) != NULL;
+    }
+    StradaValue *r = strada_method_call_spread(obj, method, args);
+    if (denied) { strada_decref(r); return strada_new_int(0); }
+    return r;
+}
+
+int strada_can_from(StradaValue *obj, const char *method, const char *caller) {
+    if (!strada_can(obj, method)) return 0;
+    return !strada_private_any || oop_private_denied(obj, method, caller) == NULL;
+}
+
 int strada_can(StradaValue *obj, const char *method) {
     if (!obj || STRADA_IS_TAGGED_INT(obj) || !method || !method[0]) return 0;
     const char *bp = SV_BLESSED(obj);

@@ -4384,11 +4384,15 @@ func gen_binop_node_op_ncmp(scalar $cg, scalar $expr) void {
         # Int64 spaceship for non-call operands — avoids double precision
         # loss above 2^53; calls fall through to the double path (correct
         # for heap-int/num returns).
-        emit($cg, "STRADA_MAKE_TAGGED_INT(({ int64_t __l = ");
-        emit_int_operand($cg, $left);
-        emit($cg, "; int64_t __r = ");
-        emit_int_operand($cg, $right);
-        emit($cg, "; (__l < __r) ? -1 : ((__l > __r) ? 1 : 0); }))");
+        emit($cg, "STRADA_MAKE_TAGGED_INT(");
+        if (gen_int_cmp_checked($cg, $left, $right, "<=>") == 0) {
+            emit($cg, "({ int64_t __l = ");
+            emit_int_operand($cg, $left);
+            emit($cg, "; int64_t __r = ");
+            emit_int_operand($cg, $right);
+            emit($cg, "; (__l < __r) ? -1 : ((__l > __r) ? 1 : 0); })");
+        }
+        emit($cg, ")");
     } elsif ($cg->{"cleanup_enabled"} == 1 && ($left_needs_cleanup == 1 || $right_needs_cleanup == 1)) {
         my int $sp_push = cleanup_push_useful($cg);
         emit($cg, "({ StradaValue *__sp_lv = ");
@@ -4804,7 +4808,9 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
                 $cmp_int = 1;
             }
             emit($cg, "strada_new_int(");
-            if ($cmp_int == 1) {
+            if ($cmp_int == 1 && gen_int_cmp_checked($cg, $expr->{"left"}, $expr->{"right"}, $op) == 1) {
+                # arithmetic that can overflow: checked
+            } elsif ($cmp_int == 1) {
                 ord_open2($cg, $expr->{"left"}, $expr->{"right"});
                 emit_int_operand($cg, $expr->{"left"});
                 emit($cg, " " . $op . " ");
@@ -5412,6 +5418,14 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                     $mc_extra = "";
                     $mc_decl = "";
                 }
+            }
+
+            # $obj->can(NAME) says no for a private method this package may
+            # not reach
+            if ($method eq "can" && $arg_count == 1) {
+                $mc_fn = "strada_method_call_can(";
+                $mc_extra = ", " . cg_caller_pkg_c($cg);
+                $mc_decl = "";
             }
 
             # Check if any argument has spread operator
@@ -8237,6 +8251,13 @@ func gen_expression_field_access(scalar $cg, scalar $expr) void {
 }
 
 # Split out of gen_expression (keeps gcc's memory per function down).
+# The package the code being generated is written in, as a C string.
+func cg_caller_pkg_c(scalar $cg) str {
+    my str $cpk = "" . $cg->{"current_fn_package"};
+    if (length($cpk) == 0) { $cpk = "main"; }
+    return c_str_lit($cpk);
+}
+
 func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
     my int $dm_arg_count = $expr->{"arg_count"};
     my scalar $dm_base = $expr->{"base_object"};
@@ -8336,6 +8357,7 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
         }
 
         if ($dm_push == 1 && $dm_clean == 1) { emit($cg, "strada_cleanup_pop(); "); }
+        emit($cg, "STRADA_PRIVATE_GUARD(__dm_obj, __dm_mname, " . cg_caller_pkg_c($cg) . ", __dm_pa); ");
         if ($dm_arg_count > 0 && (method_spread_mask($cg, $dm_args, 0, $dm_arg_count) != 0 || method_cand_mask($cg, $dm_args, 0, $dm_arg_count) != 0)) {
             emit($cg, "StradaValue *__dm_res = strada_method_call_spread(__dm_obj, __dm_mname, __dm_pa); ");
         } else {
@@ -8381,6 +8403,7 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
         } else {
             emit($cg, "StradaValue *__dm_pa = strada_pack_args(0); ");
         }
+        emit($cg, "STRADA_PRIVATE_GUARD(__dm_obj, __dm_mname, " . cg_caller_pkg_c($cg) . ", __dm_pa); ");
         if ($dm_arg_count > 0 && (method_spread_mask($cg, $dm_args, 0, $dm_arg_count) != 0 || method_cand_mask($cg, $dm_args, 0, $dm_arg_count) != 0)) {
             emit($cg, "StradaValue *__dm_res = strada_method_call_spread(__dm_obj, __dm_mname, __dm_pa); ");
         } else {

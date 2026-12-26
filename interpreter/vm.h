@@ -667,6 +667,7 @@ enum {
     BUILTIN_STD_HANDLE,        /* (n) -> filehandle for stdin (0) / stdout (1) / stderr (2) */
     BUILTIN_READ_ALL_LINES,    /* (fh) -> array of the remaining lines, newlines removed */
     BUILTIN_METHOD_ARGS_FLAT,  /* (obj, args, name, mask) -> args with masked arrays/hashes spread when the method takes a list */
+    BUILTIN_DYN_CALLER,        /* (package): the package the next OP_DYN_METHOD_CALL / OP_CAN is written in (private methods) */
     BUILTIN_DYN_SPREAD_MASK,   /* (mask): the next OP_DYN_METHOD_CALL spreads those arguments when its method takes a list */
     BUILTIN_RET_LIST,          /* (v, kind[, tail]): a list-form `return` (kind 1 list, 2 comma list, 3 hash, 8 nothing): to a list caller the list, noted in VM.list_ret; to a scalar caller its count / last item / undef */
     BUILTIN_UCALL_ITEM,        /* (r): a call that is a list item: the noted list as it is, any other array (or undef) as one item */
@@ -1107,6 +1108,7 @@ typedef struct {
     uint8_t acc_state;
     uint8_t acc_cast;      /* 0 none, 1 OP_CAST_INT, 2 OP_CAST_NUM */
     uint16_t acc_kidx;     /* str_const index of the key */
+    char *priv_pkg;        /* package of a `private func` (not main), else NULL */
     char *name;
     /* Closure info */
     int capture_count;
@@ -1383,6 +1385,7 @@ typedef struct VM {
     int end_ran;
     int refcount;
     uint8_t pending_call_context;
+    const char *dyn_caller;     /* set by BUILTIN_DYN_CALLER (a string constant), consumed by the next OP_DYN_METHOD_CALL / OP_CAN */
     uint64_t dyn_spread_mask;   /* set by BUILTIN_DYN_SPREAD_MASK, consumed by the next OP_DYN_METHOD_CALL */
     VMValue list_ret;           /* the list the last list-form `return` handed to a list caller (BUILTIN_RET_LIST); read and cleared by the BUILTIN_UCALL_* that follows the call */
     /* bless: class name text -> (shared name, class id), checked with strcmp

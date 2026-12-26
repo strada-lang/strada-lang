@@ -1710,6 +1710,7 @@ static void compile_viv_target_container(CompCtx *ctx, StradaValue *target, Stra
  * then emit OP_STR_OV after their string operands so an object with a ""
  * overload is seen as its string (programs without overloads pay nothing). */
 static int g_prog_has_overloads = 0;
+static int g_prog_has_private = 0;   /* a `private func` outside package main */
 /* The program defines a DESTROY: statements end with OP_DTOR_POLL, so the VM
  * destroys an object when its last reference goes (vm_dz_* in vm.c). */
 static int g_prog_dtor = 0;
@@ -4182,6 +4183,19 @@ static int vm_method_dyn_args(CompCtx *ctx, StradaValue *args, int first, int ar
     return slot;
 }
 /* the mask operand: the static bits, plus the hidden local's */
+/* Before OP_DYN_METHOD_CALL / OP_CAN in a program that has a private
+ * function: the package this code is written in. */
+static void vm_emit_dyn_caller(CompCtx *ctx) {
+    if (!g_prog_has_private) return;
+    const char *pkg = (ctx->cur_package && ctx->cur_package[0]) ? ctx->cur_package : "main";
+    vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+    vm_chunk_emit_u16(ctx->chunk, (uint16_t)vm_chunk_add_str_const(ctx->chunk, pkg));
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+    vm_chunk_emit_u16(ctx->chunk, BUILTIN_DYN_CALLER);
+    vm_chunk_emit(ctx->chunk, 1);
+    vm_chunk_emit(ctx->chunk, OP_POP);
+}
+
 static void vm_emit_spread_mask(CompCtx *ctx, uint64_t mask, int dyn_slot) {
     vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
     vm_chunk_emit_i64(ctx->chunk, (int64_t)(mask & ~VM_DYN_MASK_BIT));
@@ -5712,6 +5726,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (strcmp(method, "can") == 0 && argc == 1) {
             compile_expr(ctx, base_obj);
             compile_expr(ctx, ast_arr_get(args, 0));
+            vm_emit_dyn_caller(ctx);
             vm_chunk_emit(ctx->chunk, OP_CAN);
             break;
         }
@@ -5832,6 +5847,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             }
         }
 
+        vm_emit_dyn_caller(ctx);
         emit_call_context(ctx, expr_call_ctx);
         vm_chunk_emit(ctx->chunk, OP_DYN_METHOD_CALL);
         vm_chunk_emit(ctx->chunk, (uint8_t)argc);
@@ -7887,6 +7903,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if ((strcmp(name, "can") == 0 || strcmp(name, "UNIVERSAL::can") == 0) && argc == 2) {
             compile_expr(ctx, ast_arr_get(args, 0));
             compile_expr(ctx, ast_arr_get(args, 1));
+            vm_emit_dyn_caller(ctx);
             vm_chunk_emit(ctx->chunk, OP_CAN);
             break;
         }
@@ -12262,8 +12279,10 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
         for (int ci = 0; ci < chunk->capture_count; ci++) free(chunk->capture_names[ci]);
         free(chunk->capture_names);
         free(chunk->dt_pc); free(chunk->ln_pc); free(chunk->ln_line); free(chunk->src_file);
+        char *saved_priv = chunk->priv_pkg;   /* set when the names were registered */
         memset(chunk, 0, sizeof(VMChunk));
         chunk->name = saved_name;
+        chunk->priv_pkg = saved_priv;
         chunk->code_cap = 256;
         chunk->code = malloc(chunk->code_cap);
     } else {
@@ -12756,6 +12775,7 @@ static void synthesize_modifier_wrappers(VMProgram *prog) {
 
         vm_program_add_func(prog, wrap_name);
         int w_idx = (int)(prog->func_count - 1);
+        if (prog->funcs[raw_orig].priv_pkg) prog->funcs[w_idx].priv_pkg = strdup(prog->funcs[raw_orig].priv_pkg);
 
         /* around hooks across MRO (base-first, registration order per package);
          * around_fidxs[around_n - 1] is outermost and around_fidxs[0] wraps raw_orig directly. */
@@ -13252,6 +13272,12 @@ VMProgram *vm_compile_program(StradaValue *ast) {
         }
     }
 
+    g_prog_has_private = 0;
+    for (int i = 0; i < func_count && !g_prog_has_private; i++) {
+        StradaValue *pf = ast_arr_get(funcs, i);
+        const char *pp = ast_str(pf, "package");
+        if ((int)ast_int(pf, "is_private") == 1 && pp && pp[0] && strcmp(pp, "main") != 0) g_prog_has_private = 1;
+    }
     /* First pass: register all function names and signatures before globals,
      * BEGIN/END blocks, and functions compile so forward references work everywhere */
     for (int i = 0; i < func_count; i++) {
@@ -13274,6 +13300,8 @@ VMProgram *vm_compile_program(StradaValue *ast) {
                 }
             }
         }
+        if ((int)ast_int(func, "is_private") == 1 && fpkg && fpkg[0] && strcmp(fpkg, "main") != 0 && !fc->priv_pkg)
+            fc->priv_pkg = strdup(fpkg);
         fc->return_type = (int)ast_int(func, "return_type");
         fc->ret_never_list = (int)ast_int(func, "ret_never_list") == 1;
         fc->is_async = ((int)ast_int(func, "type") == NI_ASYNC_FUNC);

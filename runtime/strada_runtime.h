@@ -1605,6 +1605,32 @@ STRADA_XN_CMP(strada_xn_lt, <, c == -1)
 STRADA_XN_CMP(strada_xn_gt, >, c == 1)
 STRADA_XN_CMP(strada_xn_le, <=, (unsigned)(c + 1) <= 1u)
 STRADA_XN_CMP(strada_xn_ge, >=, (unsigned)c <= 1u)
+static inline int strada_xn_cmp3(StradaXN a, StradaXN b) {
+    return strada_xn_lt(a, b) ? -1 : (strada_xn_gt(a, b) ? 1 : 0);
+}
+/* One step of int-typed arithmetic inside a comparison: *r is the wrapped
+ * result, the return value says whether it overflowed (the comparison is
+ * then redone with StradaXN, which promotes as Perl does). */
+#if defined(__TINYC__)
+static inline int strada_ovf_add(int64_t a, int64_t b, int64_t *r) {
+    *r = (int64_t)((uint64_t)a + (uint64_t)b);
+    return ((a ^ *r) & (b ^ *r)) < 0;
+}
+static inline int strada_ovf_sub(int64_t a, int64_t b, int64_t *r) {
+    *r = (int64_t)((uint64_t)a - (uint64_t)b);
+    return ((a ^ b) & (a ^ *r)) < 0;
+}
+static inline int strada_ovf_mul(int64_t a, int64_t b, int64_t *r) {
+    *r = (int64_t)((uint64_t)a * (uint64_t)b);
+    if (a == 0 || b == 0) return 0;
+    if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) return 1;
+    return *r / b != a;
+}
+#else
+#define strada_ovf_add(A, B, R) __builtin_add_overflow((A), (B), (R))
+#define strada_ovf_sub(A, B, R) __builtin_sub_overflow((A), (B), (R))
+#define strada_ovf_mul(A, B, R) __builtin_mul_overflow((A), (B), (R))
+#endif
 /* strada_autoviv_slot_ref with the usual case (the variable already holds a
  * value) decided here. */
 static inline StradaValue* strada_autoviv_slot_ref_il(StradaValue **slot, int want_array) {
@@ -2104,6 +2130,17 @@ STRADA_HOT_INLINE StradaValue* strada_method_call_cs_il(StradaValue *obj, const 
 const char* strada_method_lookup_package(const char *package, const char *method);
 const char* strada_get_parent_package(const char *package);     /* Get parent package */
 int strada_isa(StradaValue *obj, const char *package);          /* Check inheritance */
+/* Private methods and dynamic dispatch: a `private func` may be called by a
+ * name held in a variable, and is seen by can(), only from its own package
+ * or one related to it by inheritance (either way). strada_private_any is 0
+ * until a class registers a private method. */
+extern int strada_private_any;
+void strada_method_mark_private(const char *package, const char *name);
+void strada_private_check(StradaValue *obj, const char *method, const char *caller, StradaValue *args);
+#define STRADA_PRIVATE_GUARD(OBJ, NAME, CALLER, ARGS) \
+    do { if (__builtin_expect(strada_private_any, 0)) strada_private_check((OBJ), (NAME), (CALLER), (ARGS)); } while (0)
+int strada_can_from(StradaValue *obj, const char *method, const char *caller);
+StradaValue *strada_method_call_can(StradaValue *obj, const char *method, StradaValue *args, const char *caller);   /* $obj->can(NAME) */
 int strada_can(StradaValue *obj, const char *method);           /* Check method exists */
 void strada_oop_init(void);  /* Initialize OOP system */
 

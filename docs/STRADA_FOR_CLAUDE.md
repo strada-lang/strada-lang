@@ -616,6 +616,8 @@ func first { my $x = shift; return $x; }
 
 ```strada
 private func helper(int $x) int { return $x * 2; }
+# as a method: callable by a name in a variable ($o->$name()) only from its own
+# package or one related by inheritance; $o->can("helper") is 0 elsewhere
 ```
 
 Private functions are `static` in C and not exported from a module.

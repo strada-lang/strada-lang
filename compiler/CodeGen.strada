@@ -1824,6 +1824,7 @@ func codegen_track_method(scalar $cg, scalar $fn, str $pkg) void {
     $minfo{"return_type"} = $fn->{"return_type"};
     $minfo{"package"} = $pkg;
     $minfo{"is_variadic"} = $fn->{"is_variadic"};
+    $minfo{"is_private"} = $fn->{"is_private"} + 0;
     # Find variadic param index
     my int $variadic_idx = -1;
     if ($fn->{"is_variadic"} == 1) {
@@ -2266,6 +2267,9 @@ func gen_method_wrappers_for_pkg(scalar $cg, scalar $sb, str $pkg, scalar $pkg_i
         my str $method_name = $m->{"method_name"};
 
         sb_append($sb, "    strada_method_register(" . c_str_lit($pkg) . ", " . c_str_lit($method_name) . ", __wrap_" . $func_name . ");\n");
+        if (($m->{"is_private"} + 0) == 1 && $pkg ne "main") {
+            sb_append($sb, "    strada_method_mark_private(" . c_str_lit($pkg) . ", " . c_str_lit($method_name) . ");\n");
+        }
         # A method that takes a list (variadic, or the `@_` form): a call
         # that passes it an array is spread (strada_method_call_spread).
         if ($m->{"is_variadic"} == 1) {
@@ -6140,7 +6144,11 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
 func ncmp_operand_kind(scalar $cg, scalar $e) int {
     my int $t = $e->{"type"} + 0;
     if ($t == NODE_NUM_LITERAL()) { return 0; }
-    if ($t != NODE_CALL() && $t != NODE_METHOD_CALL() && expr_is_int_typed($cg, $e) == 1) { return 2; }
+    if ($t != NODE_CALL() && $t != NODE_METHOD_CALL() && expr_is_int_typed($cg, $e) == 1) {
+        # int-typed arithmetic that can pass 64 bits is not one native int64
+        if (int_arith_risky($e) == 1 && $cg->{"xi_depth"} + 0 < 40) { return 5; }
+        return 2;
+    }
     if ($t == NODE_INT_LITERAL()) {
         if (int_lit_kind("" . $e->{"value"}) == 1 && !exists($e->{"from_sq_str"})) { return 3; }
         return 0;
@@ -6230,6 +6238,130 @@ func int_arith_is_op(scalar $e) int {
     my str $bop = "" . $e->{"op"};
     if ($bop eq "+" || $bop eq "-" || $bop eq "*") { return 1; }
     return 0;
+}
+
+# A bound on an int-typed expression: its absolute value is below 2 to
+# this many bits. 64 when nothing is known.
+func int_expr_bits(scalar $e, int $depth) int {
+    if (!$e || reftype($e) ne "HASH" || $depth > 40) { return 64; }
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_INT_LITERAL()) {
+        my str $lv = "" . $e->{"value"};
+        my int $ln = length($lv);
+        if ($ln > 15 || $ln < 1) { return 64; }
+        return $ln * 4;     # a digit is under 4 bits, also in hex
+    }
+    if ($t == NODE_CALL()) {
+        if (length("" . $e->{"sem_fn_key"}) > 0) { return 64; }
+        my str $cn = "" . $e->{"name"};
+        if ($cn eq "length" || $cn eq "size" || $cn eq "ord") { return 48; }
+        return 64;
+    }
+    if ($t != NODE_BINARY_OP()) { return 64; }
+    my str $bop = "" . $e->{"op"};
+    if ($bop eq "%") {
+        if ($e->{"right"}->{"type"} + 0 == NODE_INT_LITERAL()) { return int_expr_bits($e->{"right"}, $depth + 1); }
+        return 64;
+    }
+    if ($bop eq "&") {
+        # a literal has no sign: the result is not above it
+        if ($e->{"right"}->{"type"} + 0 == NODE_INT_LITERAL()) { return int_expr_bits($e->{"right"}, $depth + 1); }
+        if ($e->{"left"}->{"type"} + 0 == NODE_INT_LITERAL()) { return int_expr_bits($e->{"left"}, $depth + 1); }
+        return 64;
+    }
+    if ($bop ne "+" && $bop ne "-" && $bop ne "*") { return 64; }
+    my int $bl = int_expr_bits($e->{"left"}, $depth + 1);
+    if ($bl >= 64) { return 64; }
+    my int $br = int_expr_bits($e->{"right"}, $depth + 1);
+    if ($br >= 64) { return 64; }
+    my int $bt = $bl + $br;
+    if ($bop ne "*") {
+        $bt = $bl + 1;
+        if ($br > $bl) { $bt = $br + 1; }
+    }
+    if ($bt > 64) { return 64; }
+    return $bt;
+}
+
+# 1 for int-typed `+ - *` whose result (or a step of it) can pass 64 bits.
+func int_arith_risky(scalar $e) int {
+    if (int_arith_is_op($e) == 0) { return 0; }
+    if (int_expr_bits($e, 0) > 62) { return 1; }
+    return 0;
+}
+
+# How many leaves an int-typed `+ - *` tree has.
+func int_arith_leaves(scalar $e, int $depth) int {
+    if (int_arith_is_op($e) == 0) { return 1; }
+    if ($depth > 12) { return 100; }
+    return int_arith_leaves($e->{"left"}, $depth + 1) + int_arith_leaves($e->{"right"}, $depth + 1);
+}
+
+# One node of such a tree, as int64 temporaries. Emits its statements and
+# returns its C name; $slow->{NAME} is the same value as a StradaXN.
+func emit_int_checked(scalar $cg, scalar $e, str $uid, scalar $slow) str {
+    if (int_arith_is_op($e) == 0) {
+        my int $ln = $slow->{"n"} + 1;
+        $slow->{"n"} = $ln;
+        my str $lname = "__ck" . $uid . "_" . $ln;
+        emit($cg, "int64_t " . $lname . " = ");
+        emit_int_operand($cg, $e);
+        emit($cg, "; ");
+        $slow->{$lname} = "strada_xn_i(" . $lname . ")";
+        return $lname;
+    }
+    my str $al = emit_int_checked($cg, $e->{"left"}, $uid, $slow);
+    my str $ar = emit_int_checked($cg, $e->{"right"}, $uid, $slow);
+    my int $rn = $slow->{"n"} + 1;
+    $slow->{"n"} = $rn;
+    my str $rname = "__ck" . $uid . "_" . $rn;
+    my str $bop = "" . $e->{"op"};
+    my str $fn = "strada_ovf_add";
+    if ($bop eq "-") { $fn = "strada_ovf_sub"; }
+    if ($bop eq "*") { $fn = "strada_ovf_mul"; }
+    emit($cg, "int64_t " . $rname . "; if (__builtin_expect(" . $fn . "(" . $al . ", " . $ar . ", &" . $rname . "), 0)) __ckf" . $uid . " = 1; ");
+    $slow->{$rname} = "strada_xn_arith_slow('" . $bop . "', " . $slow->{$al} . ", " . $slow->{$ar} . ")";
+    return $rname;
+}
+
+# LEFT OP RIGHT (a comparison, `<=>` included) of two int-typed operands, as
+# a C int, when their arithmetic can overflow: `$u * $v * 4 > 0`. Each step
+# is a native operation and a test of the CPU's overflow flag; only after an
+# overflow is the comparison done again with numbers that promote (Perl, the
+# VM). Returns 0, nothing emitted, when no step can overflow: the caller's
+# plain int64 comparison is then right.
+func gen_int_cmp_checked(scalar $cg, scalar $left, scalar $right, str $op) int {
+    if (int_arith_risky($left) == 0 && int_arith_risky($right) == 0) { return 0; }
+    my int $flat = 1;
+    if (int_arith_leaves($left, 0) + int_arith_leaves($right, 0) > 10) { $flat = 0; }
+    if ($flat == 1 && (hca_rhs_pure($cg, $left, 0) == 0 || hca_rhs_pure($cg, $right, 0) == 0)) { $flat = 0; }
+    my int $un = $cg->{"tmp_counter"} + 0;
+    $cg->{"tmp_counter"} = $un + 1;
+    my str $uid = "" . $un;
+    my str $xfn = ncmp_xn_fn($op);
+    if ($op eq "<=>") { $xfn = "strada_xn_cmp3"; }
+    if ($flat == 0) {
+        # operands with effects, or many of them: exact at every step
+        if ($cg->{"xi_depth"} + 0 >= 40) { return 0; }
+        emit($cg, "({ StradaXN __xl" . $uid . " = ");
+        emit_xn_operand($cg, $left);
+        emit($cg, "; StradaXN __xr" . $uid . " = ");
+        emit_xn_operand($cg, $right);
+        emit($cg, "; " . $xfn . "(__xl" . $uid . ", __xr" . $uid . "); })");
+        return 1;
+    }
+    my hash %slow_h = ();
+    $slow_h{"n"} = 0;
+    emit($cg, "({ int __ckf" . $uid . " = 0; ");
+    my str $vl = emit_int_checked($cg, $left, $uid, \%slow_h);
+    my str $vr = emit_int_checked($cg, $right, $uid, \%slow_h);
+    emit($cg, "__builtin_expect(__ckf" . $uid . ", 0) ? " . $xfn . "(" . $slow_h{$vl} . ", " . $slow_h{$vr} . ") : ");
+    if ($op eq "<=>") {
+        emit($cg, "((" . $vl . " > " . $vr . ") - (" . $vl . " < " . $vr . ")); })");
+    } else {
+        emit($cg, "(" . $vl . " " . $op . " " . $vr . "); })");
+    }
+    return 1;
 }
 
 # An operand as a StradaXN (strada_runtime.h): an exact number that is an
@@ -8773,6 +8905,10 @@ func emit_condition(scalar $cg, scalar $expr, int $group_cmp) void {
                 if ($group_cmp == 1) { emit($cg, "("); }
                 # Use int64_t path when both sides are int-typed (preserves full 64-bit precision!)
                 if (expr_is_int_typed($cg, $expr->{"left"}) == 1 && expr_is_int_typed($cg, $expr->{"right"}) == 1) {
+                    if (gen_int_cmp_checked($cg, $expr->{"left"}, $expr->{"right"}, $op) == 1) {
+                        if ($group_cmp == 1) { emit($cg, ")"); }
+                        return;
+                    }
                     ord_open2($cg, $expr->{"left"}, $expr->{"right"});
                     emit_int_operand($cg, $expr->{"left"});
                     emit($cg, " " . $op . " ");

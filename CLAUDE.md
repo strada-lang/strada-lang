@@ -4938,12 +4938,39 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     - Tests: `tr_other_delimiters_and_bound_assign`,
       `array_list_item_beside_change`, `private_method_without_parens`,
       `tied_slurpy_arguments_read_once`, `return_call_passes_context`.
-    - **Open, the user's decision**: a private function reached by a
-      dynamic method name or `can()` (a runtime check would break a base
-      class that dispatches to a subclass's private handler by name);
-      comparison of int-typed arithmetic (wraps compiled, exact in the
-      VM: exact compiled puts an overflow test into every
-      `$i + 1 < $n`); a temporary's DESTROY inside one statement.
+    - **Open, the user's decision**: a temporary's DESTROY inside one
+      statement.
+  - **Sixth commit (2026-12-26, the user's "fix both of these").**
+    - **Private methods by dynamic name and `can()`.** `$o->$name()`
+      reaches a `private func` only from its own package or one related
+      to it by inheritance, either way (so a base class can dispatch to a
+      subclass's private handler); from elsewhere it throws "method 'x'
+      is private to package K and cannot be called from package P", and
+      `can` is 0. Compiled: `strada_method_mark_private` at
+      registration, `STRADA_PRIVATE_GUARD` before a dynamic call (one
+      test of `strada_private_any`, then a bit set over the names of
+      private methods, then the lookup), `strada_can_from`,
+      `strada_method_call_can`; `cg_caller_pkg_c` is the caller. VM:
+      `VMChunk.priv_pkg` (`vm_compile_function` resets a chunk: keep the
+      field), `BUILTIN_DYN_CALLER` before `OP_DYN_METHOD_CALL` / `OP_CAN`,
+      emitted only when the program has a private function
+      (`vm_private_denied`). Not covered: a literal `$o->x()` the
+      compile-time check leaves alone because a public `x` exists
+      elsewhere; `$o->$n("x")` with `$n` = "can" (says 1; the call is
+      still refused); objects built before this change mark nothing.
+    - **Comparisons of int-typed arithmetic are exact compiled**
+      (`$u * $v * 4 > 0`, `$m + 1 > $m`, `<=>`, against a num or an
+      untyped value too): `gen_int_cmp_checked`. Each `+ - *` step is
+      native plus a test of the overflow flag (`strada_ovf_add` ...; tcc
+      has its own); after an overflow the comparison is redone with
+      StradaXN. No test when `int_expr_bits` bounds the tree below 2**62
+      (literals, `length`, `size`, `% LITERAL`, `& LITERAL`); operands with
+      effects or more than ten leaves use StradaXN throughout. An
+      operand of `%`, `&` and the like still wraps, on both backends.
+      Cost: gate rows of compiled benchmarks within 0.5%; loops of
+      nothing but such a comparison and an add: 7 -> 9 instructions per
+      iteration (about 0.1 ns), nested loops unchanged.
+    - Tests `private_method_by_dynamic_name`, `int_compare_overflow`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

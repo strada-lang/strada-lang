@@ -1,0 +1,42 @@
+# EXPECT: s 1 s s 1 0 method 'secret' is private to package K and cannot be called from package main p 1 c 0 0 [s]
+# A private method called by a name held in a variable, and can(): allowed
+# from its own package and from packages related by inheritance (a base
+# class dispatching to a subclass's handler), refused from anywhere else.
+package Base;
+func new(str $class) scalar { my %h = (); return bless(\%h, $class); }
+func dispatch(scalar $self, str $m) scalar { return $self->$m(); }
+func has_it(scalar $self, str $m) int { return $self->can($m); }
+package K;
+extends Base;
+func pub(scalar $self) str { return "p"; }
+private func secret(scalar $self) str { return "s"; }
+func own(scalar $self) str { my $m = "secret"; return $self->$m(); }
+func cb(scalar $self) scalar { return func () { my $m = "secret"; return $self->$m(); }; }
+package Kid;
+extends K;
+func from_kid(scalar $self) str { my $m = "secret"; return $self->$m(); }
+func clash(scalar $self) str { return "c"; }
+package Other;
+func clash(scalar $self) str { return "o"; }
+func peek(scalar $o) int { return $o->can("secret"); }
+package main;
+func main() int {
+    my $k = Base::new("K");
+    my $kid = Base::new("Kid");
+    my @r = ($k->dispatch("secret"), $k->has_it("secret"), $k->own(), $kid->from_kid());
+    push(@r, $k->can("pub"));
+    push(@r, $k->can("secret"));
+    my $m = "secret";
+    try { push(@r, $k->$m()); } catch ($e) { push(@r, $e); }
+    $m = "pub";
+    push(@r, $k->$m());
+    push(@r, $kid->can("clash"));
+    $m = "clash";
+    push(@r, $kid->$m());
+    push(@r, Other::peek($k));
+    my $n = "secret";
+    push(@r, can($kid, $n));
+    push(@r, "[" . $k->cb()->() . "]");
+    say(join(" ", @r));
+    return 0;
+}

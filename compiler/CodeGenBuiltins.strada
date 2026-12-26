@@ -8082,15 +8082,15 @@ func gen_builtin_g7_can(scalar $cg, scalar $expr) int {
             gen_expression($cg, $obj_arg);
             $pdcano = 0;
             if (($obj_cl) == 1 && cleanup_push_useful($cg) == 1) { $pdcano = 1; emit($cg, "; strada_cleanup_push(__can_o)"); }
-            emit($cg, "; int __can_r = strada_can(__can_o, ");
+            emit($cg, "; int __can_r = strada_can_from(__can_o, ");
             gen_str_literal_c($cg, $meth_arg->{"value"});
-            emit($cg, "); " . cleanup_pd_str($pdcano, "__can_o") . "strada_new_int(__can_r); })");
+            emit($cg, ", " . cg_caller_pkg_c($cg) . "); " . cleanup_pd_str($pdcano, "__can_o") . "strada_new_int(__can_r); })");
         } else {
-            emit($cg, "strada_new_int(strada_can(");
+            emit($cg, "strada_new_int(strada_can_from(");
             gen_expression($cg, $obj_arg);
             emit($cg, ", ");
             gen_str_literal_c($cg, $meth_arg->{"value"});
-            emit($cg, "))");
+            emit($cg, ", " . cg_caller_pkg_c($cg) . "))");
         }
     } else {
         emit($cg, "({ ");
@@ -8107,9 +8107,9 @@ func gen_builtin_g7_can(scalar $cg, scalar $expr) int {
         if (needs_temp_cleanup($cg, $meth_arg) == 1) {
             emit($cg, "strada_decref(__can_t); ");
         }
-        emit($cg, "int __can_r = strada_can(");
+        emit($cg, "int __can_r = strada_can_from(");
         if ($obj_cl == 1) { emit($cg, "__can_o"); } else { gen_expression($cg, $obj_arg); }
-        emit($cg, ", __can_s); strada_cstr_free(__can_s); ");
+        emit($cg, ", __can_s, " . cg_caller_pkg_c($cg) . "); strada_cstr_free(__can_s); ");
         if ($obj_cl == 1) { emit($cg, "" . cleanup_pd_str($pdcano, "__can_o") . ""); }
         emit($cg, "strada_new_int(__can_r); })");
     }
