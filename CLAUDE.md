@@ -5006,9 +5006,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     - **DBI**: `in_transaction`, `do_direct` (a statement that cannot be
       prepared, such as SAVEPOINT on MySQL); `selectall_hashref` returns
       undef when reading a row fails (it returned the rows before it).
-    - **Nesso rewritten** (lib/Nesso.strada; reference: its POD; only
-      SQLite was run, the MySQL and Postgres statements are checked as
-      text). Every failure throws `Nesso: ...`, whatever RaiseError says:
+    - **Nesso rewritten** (lib/Nesso.strada; reference: its POD; run on
+      SQLite and MySQL 8.0, the Postgres statements are checked as text). Every failure throws `Nesso: ...`, whatever RaiseError says:
       a failed statement, a rule that is not met, and an unknown column,
       option, rule, type, hook or relation (`update` used to skip unknown
       names silently). Nested transactions are savepoints, and a rollback
@@ -5018,8 +5017,15 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `on_delete`, JSON, tables from the schema, and `Nesso::Migrate`. A
       model without types, rules or hooks skips that work: keep those
       tests (`_plain`, `_unchecked`, `_typed`) in the save and load paths.
+      A database can end a transaction by itself (a MySQL deadlock, any
+      error on Postgres): `_nesso_lost` on the DBI handle then makes every
+      later statement and the commit throw; a program that caught the
+      error used to commit only what came after it.
       Tests: `lib/Nesso/test_nesso_v3.strada`,
-      `t/leak_tests/test_nesso_orm.strada`.
+      `t/leak_tests/test_nesso_orm.strada`, and on MySQL
+      `t/t_nesso_mysql.sh` (temporary databases `nesso_test_*` and a user
+      that may touch only those, through the `mysql` client's default
+      login): the v3 test again and `lib/Nesso/test_nesso_mysql.strada`.
     - **Forma, one engine**: `lib/Forma.strada` was rewritten (reference:
       `docs/FORMA.md`). `lex_template` (text to items) -> `build` (node
       tree) -> `execute` is the only path; `process_*`, `exec_*` and

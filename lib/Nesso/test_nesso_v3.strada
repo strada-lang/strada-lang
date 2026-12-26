@@ -1,5 +1,8 @@
 # test_nesso_v3.strada - errors, nested transactions, validation, hooks, types,
 # soft delete, versions, joins, groups, many-to-many, tables and migrations.
+# Runs on an in-memory SQLite database, or on the empty scratch MySQL database
+# that NESSO_TEST_DSN names (NESSO_TEST_USER, NESSO_TEST_PASSWORD): every table
+# in that database is dropped, so its name must start with nesso_test_. t/t_nesso_mysql.sh makes one and removes it.
 use lib "lib";
 use DBI;
 use JSON;
@@ -42,7 +45,24 @@ func dies(str $want, scalar $f, str $msg) void {
 
 func names(scalar $rows, str $col) str { return join(",", map { $_->{$col} } @{$rows}); }
 
+my str $g_dsn = "";      # the MySQL server to use; "" is SQLite
+
+# What each database calls its own refusals
+func no_table(str $t) str { return $g_dsn eq "" ? "no such table: " . $t : "." . $t . "' doesn't exist"; }
+func not_unique() str { return $g_dsn eq "" ? "UNIQUE constraint failed" : "Duplicate entry"; }
+
 func quiet_db() scalar {
+    if ($g_dsn ne "") {
+        if (!($g_dsn =~ /database=nesso_test_\w+(;|$)/)) { die("NESSO_TEST_DSN: the database must be named nesso_test_..., its tables are dropped"); }
+        my scalar $db = DBI::connect_attrs($g_dsn, core::getenv("NESSO_TEST_USER") // "", core::getenv("NESSO_TEST_PASSWORD") // "", { "PrintError" => 0 });
+        if (!defined($db)) { die("cannot connect to " . $g_dsn); }
+        DBI::do_sql($db, "SET FOREIGN_KEY_CHECKS = 0");
+        foreach my scalar $t (@{DBI::selectall_hashref($db, "SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE()", [])}) {
+            DBI::do_sql($db, "DROP TABLE " . DBI::quote_identifier($db, "" . $t->{"t"}));
+        }
+        DBI::do_sql($db, "SET FOREIGN_KEY_CHECKS = 1");
+        return $db;
+    }
     return DBI::connect_attrs("dbi:SQLite::memory:", "", "", { "PrintError" => 0 });
 }
 
@@ -83,9 +103,9 @@ func setup(scalar $n) void {
 
 func test_errors(scalar $n) void {
     $n->define("ghost", { "columns" => ["id"] });
-    dies("no such table: ghost", func () { $n->where("ghost", {}); }, "where on a missing table");
-    dies("no such table: ghost", func () { $n->count("ghost", {}); }, "count on a missing table");
-    dies("no such table: ghost", func () { $n->find("ghost", 1); }, "find on a missing table");
+    dies(no_table("ghost"), func () { $n->where("ghost", {}); }, "where on a missing table");
+    dies(no_table("ghost"), func () { $n->count("ghost", {}); }, "count on a missing table");
+    dies(no_table("ghost"), func () { $n->find("ghost", 1); }, "find on a missing table");
     dies("no column 'emial'", func () { $n->create("users", { "emial" => 1 }); }, "create, misspelled column");
     my scalar $u = $n->create("users", { "name" => "ann", "email" => "a@x" });
     is($u->save(), 1, "save returns the key");
@@ -97,8 +117,8 @@ func test_errors(scalar $n) void {
     is($n->find("users", 1)->{"age"}, 8, "update with the same key is fine");
     dies("no column 'x'", func () { $n->update_all("users", {}, { "x" => 1 }); }, "update_all, misspelled column");
     # the database's own refusal (the rule is bypassed with a race-like insert)
-    dies("UNIQUE constraint failed", func () { $n->execute("INSERT INTO users (name, email) VALUES ('q', 'a@x')"); }, "execute throws");
-    dies("syntax error", func () { $n->query("SELEC 1"); }, "query throws");
+    dies(not_unique(), func () { $n->execute("INSERT INTO users (name, email) VALUES ('q', 'a@x')"); }, "execute throws");
+    dies("syntax", func () { $n->query("SELEC 1"); }, "query throws");
     dies("unknown option 'colums'", func () { $n->define("z", { "columns" => ["id"], "colums" => 1 }); }, "misspelled schema option");
     dies("unknown validation rule 'requird'", func () {
         $n->define("z", { "columns" => ["id"], "validate" => { "id" => { "requird" => 1 } } }); }, "misspelled rule");
@@ -199,7 +219,7 @@ func test_transactions(scalar $n) void {
     is($o->changed("name"), 1, "a rolled back update is unsaved again");
     $o->save();
     is($n->find("companies", $o->id())->{"name"}, "changed", "and can be saved");
-    dies("UNIQUE", func () { $n->transaction(func () {
+    dies(not_unique(), func () { $n->transaction(func () {
         $n->create("companies", { "name" => "x" })->save();
         $n->execute("INSERT INTO companies (id, name) VALUES (1, 'dup')");
         return; }); }, "a failed statement ends the transaction");
@@ -246,6 +266,7 @@ func test_queries(scalar $n) void {
     is($n->sum("users", "age", { "_order" => "age DESC", "_limit" => 2 }), 70, "sum of the first two");
     is(join(",", @{$n->pluck("users", "name", { "_order" => "name DESC" })}), "dan,cid,bob,ann", "pluck");
     my scalar $g = $n->group("users", "company_id", { "n" => ["count", "*"], "total" => ["sum", "age"] }, { "_order" => "n DESC" });
+    is(typeof($g->[0]->{"total"}), "int", "group totals are numbers");
     is(join(" ", map { ($_->{"company_id"} // "-") . ":" . $_->{"n"} . ":" . $_->{"total"} } @{$g}), $acme->id() . ":3:60 -:1:40", "group");
     is(scalar(@{$n->group("users", "company_id", { "n" => ["count", "*"] }, { "_having" => { "n" => { ">" => 1 } } })}), 1, "_having");
     is($n->group("users", "company.name", { "n" => ["count", "*"] }, { "_join" => "company" })->[0]->{"company.name"}, "Acme", "group over a join");
@@ -371,16 +392,17 @@ func test_migrations() void {
     my scalar $n = Nesso::new(quiet_db());
     $n->define("things", { "columns" => ["id", "name", "size"], "types" => { "name" => "str", "size" => "int" } });
     my scalar $m = Nesso::Migrate::new($n);
-    $m->add("1 things", func (scalar $x) { $x->execute("CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT)"); return; },
+    $m->add("1 things", func (scalar $x) { $x->execute("CREATE TABLE things (id INTEGER PRIMARY KEY" . ($g_dsn eq "" ? "" : " AUTO_INCREMENT") . ", name VARCHAR(50))"); return; },
         func (scalar $x) { $x->drop_table("things"); return; });
     $m->add("2 size", func (scalar $x) { $x->add_column("things", "size"); $x->add_index("things", ["name", "size"], 1); return; },
-        func (scalar $x) { $x->execute("DROP INDEX things_name_size_idx"); $x->drop_column("things", "size"); return; });
+        func (scalar $x) { $x->drop_index("things", ["name", "size"]); $x->drop_column("things", "size"); return; });
     is(join(",", @{$m->up()}), "1 things,2 size", "up");
     is(scalar(@{$m->up()}), 0, "up again does nothing");
     $n->create("things", { "name" => "a", "size" => 3 })->save();
     $m->add("3 broken", func (scalar $x) { $x->execute("CREATE TABLE half (id INTEGER)"); $x->execute("NONSENSE"); return; });
-    dies("syntax error", func () { $m->up(); }, "a failing migration");
-    is(scalar(@{$n->query("SELECT name FROM sqlite_master WHERE name = 'half'")}), 0, "leaves nothing behind");
+    dies("syntax", func () { $m->up(); }, "a failing migration");
+    # (MySQL commits at every CREATE TABLE: there the first statement stays)
+    if ($g_dsn eq "") { is(scalar(@{$n->query("SELECT name FROM sqlite_master WHERE name = 'half'")}), 0, "leaves nothing behind"); }
     is(join(",", @{$m->pending()}), "3 broken", "and stays pending");
     is(join(",", @{$m->down()}), "2 size", "down");
     is(join(",", @{$m->applied()}), "1 things", "applied");
@@ -418,10 +440,11 @@ func run_all(int $raise) void {
 }
 
 func main() int {
+    $g_dsn = core::getenv("NESSO_TEST_DSN") // "";
     run_all(0);
     run_all(1);      # the same with RaiseError on
     test_migrations();
-    test_dialects();
+    if ($g_dsn eq "") { test_dialects(); }
     say("Results: " . $g_pass . " passed, " . $g_fail . " failed");
     say($g_fail == 0 ? "PASS: All Nesso v3 tests passed" : "FAIL: Nesso v3 tests failed");
     return $g_fail == 0 ? 0 : 1;

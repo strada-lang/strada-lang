@@ -110,12 +110,29 @@ private func sql_failed(scalar $dbh, str $sql, str $msg) void {
     my str $why = $msg;
     if ($why eq "") { $why = DBI::errstr($dbh); }
     if ($why eq "") { $why = "the statement failed"; }
+    # Some errors end the whole transaction: a deadlock on MySQL (it has
+    # undone everything), any error on Postgres (until a savepoint is
+    # restored). A program that catches the error and goes on would commit
+    # only what came after it.
+    if (defined($dbh->{"_nesso_undo"}) && scalar(@{$dbh->{"_nesso_undo"}}) > 0 && !defined($dbh->{"_nesso_lost"})) {
+        my str $dsn = lc("" . $dbh->{"dsn"});
+        if ($dsn =~ /^dbi:(pg|postgres)/ || ($dsn =~ /^dbi:(mysql|mariadb)/ && (DBI::err($dbh) == 1213 || index($why, "Deadlock found") >= 0))) {
+            $dbh->{"_nesso_lost"} = $why;
+        }
+    }
     throw "Nesso: " . $why . " (SQL: " . $sql . ")";
+}
+
+private func check_lost(scalar $dbh) void {
+    if (defined($dbh->{"_nesso_lost"})) {
+        throw "Nesso: the database ended this transaction, nothing in it is saved: " . $dbh->{"_nesso_lost"};
+    }
 }
 
 # Run a statement; the number of affected rows. Throws when it fails.
 func execute(scalar $self, str $sql, scalar $params = undef) int {
     my scalar $dbh = $self->{"_dbh"};
+    if (defined($dbh->{"_nesso_lost"})) { Nesso::check_lost($dbh); }
     my scalar $bind = defined($params) ? $params : [];
     $self->log_sql($sql, $bind);
     my int $rc = -1;
@@ -129,6 +146,7 @@ func execute(scalar $self, str $sql, scalar $params = undef) int {
 # Run a query; an array reference of row hashes. Throws when it fails.
 func query(scalar $self, str $sql, scalar $params = undef) scalar {
     my scalar $dbh = $self->{"_dbh"};
+    if (defined($dbh->{"_nesso_lost"})) { Nesso::check_lost($dbh); }
     my scalar $bind = defined($params) ? $params : [];
     $self->log_sql($sql, $bind);
     my scalar $rows = undef;
@@ -1099,7 +1117,13 @@ func group(scalar $self, str $model, scalar $by, scalar $aggs, scalar $conds = u
     }
     $sql = $sql . Nesso::order_sql($self, $ctx, Nesso::directive($schema, $conds, "_order"), $names)
         . Nesso::limit_sql($schema, $conds);
-    return $self->query($sql, \@params);
+    # MySQL and Postgres give totals as decimal text ("6.0000")
+    my array @num = grep { uc("" . $aggs->{$_}->[0]) =~ /^(COUNT|SUM|AVG)$/ } keys(%{$aggs});
+    my scalar $rows = $self->query($sql, \@params);
+    foreach my scalar $r (@{$rows}) {
+        foreach my str $k (@num) { if (defined($r->{$k})) { $r->{$k} = $r->{$k} + 0; } }
+    }
+    return $rows;
 }
 
 # ---------------------------------------------------------------------------
@@ -1638,12 +1662,15 @@ func transaction(scalar $self, scalar $cb) scalar {
     my scalar $undo = $db->{"_nesso_undo"};
     my int $nested = DBI::in_transaction($db);
     my str $sp = "nesso_sp_" . scalar(@{$undo});
+    my int $outermost = scalar(@{$undo}) == 0 ? 1 : 0;
+    if ($outermost == 1) { delete($db->{"_nesso_lost"}); }
     if ($nested == 1) { $self->tx_sql("SAVEPOINT " . $sp); }
     else { $self->tx_step("begin", "BEGIN"); }
     push(@{$undo}, []);
     my scalar $result = undef;
     try {
         $result = $cb->();
+        Nesso::check_lost($db);
         if ($nested == 1) { $self->tx_sql("RELEASE SAVEPOINT " . $sp); }
         else { $self->tx_step("commit", "COMMIT"); }
     } catch ($e) {
@@ -1653,9 +1680,15 @@ func transaction(scalar $self, scalar $cb) scalar {
         try {
             if ($nested == 1) {
                 $self->tx_sql("ROLLBACK TO SAVEPOINT " . $sp);
+                delete($db->{"_nesso_lost"});    # (Postgres: usable again)
                 $self->tx_sql("RELEASE SAVEPOINT " . $sp);
             } else { DBI::rollback($db); }
-        } catch ($ignored) { $self->log_sql("rollback failed: " . $ignored, []); }
+        } catch ($ignored) {
+            $self->log_sql("rollback failed: " . $ignored, []);
+            # the savepoint is gone, so the transaction around it is too
+            if ($nested == 1 && !defined($db->{"_nesso_lost"})) { $db->{"_nesso_lost"} = "" . $e; }
+        }
+        if ($outermost == 1) { delete($db->{"_nesso_lost"}); }
         Nesso::undo_run($frame);
         $self->{"_gen"} = {};
         $self->{"_epoch"} = ($self->{"_epoch"} // 0) + 1;
@@ -2232,6 +2265,12 @@ func add_index(scalar $self, str $table, scalar $cols, int $unique = 0) void {
         . " (" . join(", ", @q) . ")");
 }
 
+# Remove the index add_index made for the same columns
+func drop_index(scalar $self, str $table, scalar $cols) void {
+    $self->execute("DROP INDEX " . $self->qi($table . "_" . join("_", @{Nesso::as_list($cols)}) . "_idx")
+        . ($self->dialect() eq "mysql" ? " ON " . $self->qi($table) : ""));
+}
+
 /*
 
 =head1 NAME
@@ -2662,7 +2701,8 @@ are followed.
     my int $rows = $n->update_all($model, $conditions, $attributes);
 
 Bulk UPDATE without loading rows: sets the given columns on every row matching
-the conditions, in one statement. Returns the number of affected rows. The
+the conditions, in one statement. Returns the number of affected rows (MySQL
+counts only rows whose values really changed). The
 conditions use the same operator syntax as C<where> (see L</"Condition
 operators">). Like a raw bulk op, it does B<not> run timestamps or per-record
 logic — pass C<updated_at> in C<$attributes> if you want it. An empty
@@ -2723,6 +2763,13 @@ exception is re-thrown; records saved in it count as unsaved again.
 Transactions nest. An inner one is a savepoint: when it fails and the outer
 callback catches the error, only the inner work is undone.
 
+A database can end a transaction by itself, as MySQL does with a deadlock:
+everything done in it so far is gone. Catching the error inside the callback
+does not help then: every later statement, and the commit, throws "the
+database ended this transaction, nothing in it is saved". Run the whole
+transaction again. MySQL also commits by itself at every CREATE, ALTER, DROP
+or TRUNCATE; do not change tables in a transaction that must be undoable.
+
 =head1 VALIDATION
 
     "validate" => {
@@ -2760,6 +2807,7 @@ record or a list of records.
     $n->create_table("users");              # from the model's columns and types
     $n->add_column("users", "phone");       # a column the model declares
     $n->add_index("users", ["name", "city"], 1);   # 1: unique
+    $n->drop_index("users", ["name", "city"]);
     $n->drop_column("users", "phone");
     $n->drop_table("users");
 
