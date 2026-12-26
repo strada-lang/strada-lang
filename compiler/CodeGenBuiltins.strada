@@ -10204,7 +10204,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
             }
         }
         if ($is_dynamic_call == 1) {
-            emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $dyn_ctx . "); ");
+            emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
         }
         if ($cg->{"enable_stack_trace"} == 1) {
             my int $__cl_linesp = $expr->{"line"} + 0;
@@ -10241,7 +10241,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
     }
 
     if ($is_dynamic_call == 1) {
-        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $dyn_ctx . "); ");
+        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
     }
     if ($cg->{"enable_stack_trace"} == 1) {
         my int $__cl_line = $expr->{"line"} + 0;
@@ -10387,7 +10387,7 @@ func gen_user_call_needs_temps(scalar $cg, scalar $expr, int $returns_void, int 
     }
     # Emit the function call, storing result if not void
     if ($is_dynamic_call == 1) {
-        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $dyn_ctx . "); ");
+        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
     }
     # Stash call-site line for caller() — see comment above.
     if ($cg->{"enable_stack_trace"} == 1) {
@@ -10425,14 +10425,24 @@ func gen_user_call_needs_temps(scalar $cg, scalar $expr, int $returns_void, int 
     }
 }
 
+# The context a context-wanting callee is given. `return f();` in a
+# function whose own callers state their context (it is `dynamic`, calls
+# wantarray, or is an anonymous function in a program where closure calls
+# state theirs) hands that context on, as Perl does: __prev_ctx is the
+# context this function was called in.
+func dyn_ctx_c(scalar $cg, scalar $expr, int $dyn_ctx) str {
+    if ($expr->{"uc_pass"} && ($cg->{"fn_gets_ctx"} + 0) == 1) { return "__prev_ctx"; }
+    return "" . $dyn_ctx;
+}
+
 # Split out of gen_user_call (keeps gcc's memory per function down).
 func gen_user_call_needs_temps_else(scalar $cg, scalar $expr, int $returns_void, int $dyn_ctx, int $is_dynamic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name) void {
     # No temps needed, simple call
     if ($is_dynamic_call == 1) {
         if ($returns_void == 0) {
-            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $dyn_ctx . "); StradaValue *__dyn_r = ");
+            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); StradaValue *__dyn_r = ");
         } else {
-            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $dyn_ctx . "); ");
+            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
         }
     } elsif ($returns_void == 1) {
         emit($cg, "(");

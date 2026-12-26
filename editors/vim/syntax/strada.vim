@@ -103,7 +103,16 @@ syn match stradaDiamond "<\$\?\h\w*>"
 
 " ------------------------------------------------------------------ Regex
 " m//, s///, tr///, y/// forms anywhere; bare /.../ only after =~ or !~
-syn match stradaMatchOp "=\~\|!\~" nextgroup=stradaRegexBare skipwhite
+syn match stradaMatchOp "=\~\|!\~" nextgroup=stradaRegexBare,stradaRegexAlt,stradaSubstAlt,stradaTransAlt skipwhite
+" other delimiters, right after =~ / !~:  m|..|  s,a,b,  s{a}{b}  tr!a!b!  y{a}{b}
+syn match stradaRegexAlt "m\([|!,#]\)\%(\\.\|\%(\1\)\@!.\)*\1[gimsx]*" contained contains=stradaInterp
+syn match stradaRegexAlt "m{\%(\\.\|[^{}\\]\)*}[gimsx]*" contained contains=stradaInterp
+syn match stradaSubstAlt "s\([|!,#]\)\%(\\.\|\%(\1\)\@!.\)*\1\%(\\.\|\%(\1\)\@!.\)*\1[gimsxe]*" contained contains=stradaInterp
+syn match stradaSubstAlt "s{\%(\\.\|[^{}\\]\)*}\s*{\%(\\.\|[^{}\\]\)*}[gimsxe]*" contained contains=stradaInterp
+syn match stradaSubstAlt "s(\%(\\.\|[^()\\]\)*)\s*(\%(\\.\|[^()\\]\)*)[gimsxe]*" contained contains=stradaInterp
+syn match stradaTransAlt "\%(tr\|y\)\([|!,#]\)\%(\\.\|\%(\1\)\@!.\)*\1\%(\\.\|\%(\1\)\@!.\)*\1[cdsr]*" contained
+syn match stradaTransAlt "\%(tr\|y\){\%(\\.\|[^{}\\]\)*}\s*{\%(\\.\|[^{}\\]\)*}[cdsr]*" contained
+syn match stradaRegex "\<m{\%(\\.\|[^{}\\]\)*}[gimsx]*" contains=stradaInterp
 syn match stradaRegexBare "/\%(\\.\|[^/\\]\)*/[gimsx]*" contained contains=stradaInterp
 syn match stradaRegex "\<m/\%(\\.\|[^/\\]\)*/[gimsx]*" contains=stradaInterp
 syn match stradaRegex "\<qr/\%(\\.\|[^/\\]\)*/[imsxn]*" contains=stradaInterp
@@ -157,6 +166,9 @@ hi def link stradaRegex        String
 hi def link stradaRegexBare    String
 hi def link stradaSubst        String
 hi def link stradaTrans        String
+hi def link stradaRegexAlt     String
+hi def link stradaSubstAlt     String
+hi def link stradaTransAlt     String
 hi def link stradaCBlockDelim  PreProc
 hi def link stradaLabel        Label
 

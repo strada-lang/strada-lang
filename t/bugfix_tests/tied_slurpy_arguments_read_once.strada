@@ -1,0 +1,26 @@
+# EXPECT: F F|a a a|a|F
+# A tied scalar in a rest-of-arguments list is read once, when the
+# function is entered; assigning the element does not STORE.
+package T;
+our str $log = "";
+func TIESCALAR(str $c) scalar { my %h = (v => "a"); return bless(\%h, "T"); }
+func FETCH(scalar $self) scalar { $log = $log . "F"; return $self->{"v"}; }
+func STORE(scalar $self, scalar $v) void { $log = $log . "S"; $self->{"v"} = $v; }
+package main;
+func take(int $n, array @rest) str {
+    my str $r = $rest[0] . " " . $rest[0] . " " . $rest[0];
+    $rest[0] = "changed";
+    return $r;
+}
+func sum(...@all) str { return "" . $all[0]; }
+func main() int {
+    my $t;
+    tie($t, "T");
+    my str $a = take(1, $t);
+    my str $b = sum($t);
+    my str $l1 = $T::log;
+    $T::log = "";
+    my str $c = "" . $t;
+    say(join(" ", split("", $l1)) . "|" . $a . "|" . $b . "|" . $T::log);
+    return 0;
+}

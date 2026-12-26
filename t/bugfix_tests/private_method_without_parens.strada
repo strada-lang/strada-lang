@@ -1,0 +1,11 @@
+# COMPILE-ERROR: method 'secret' is private to package K
+# VM-COMPILE-ERROR: method 'secret' is private to package K
+package K;
+func new() scalar { my %h = (); return bless(\%h, "K"); }
+private func secret(scalar $self) str { return "s"; }
+package main;
+func main() int {
+    my $o = K::new();
+    say($o->secret);
+    return 0;
+}

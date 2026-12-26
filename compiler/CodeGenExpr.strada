@@ -6204,6 +6204,27 @@ func cg_ucall_kind(scalar $cg, scalar $n) int {
 
 func array_flatten_kind(scalar $cg, scalar $elem) int {
     my int $t = $elem->{"type"};
+    # `@x` as a list item beside an operand that changes @x in the same
+    # statement (hold_lw: `(@x, do { push(@x, 3); 7 })`): its elements are
+    # taken where it is written (Perl, the VM), not when the list is built.
+    # The node becomes a one-item list `(@x)`, an owned copy that the
+    # ordering region evaluates in its place.
+    if ($t == NODE_VARIABLE() && ($elem->{"hold_lw"} || $elem->{"hold_need"}) && ("" . $elem->{"sigil"}) eq "@" && !$elem->{"snap_done"}) {
+        my scalar $sn_var = ast_new_variable("" . $elem->{"name"}, "@");
+        $sn_var->{"hold_need"} = $elem->{"hold_need"};
+        $sn_var->{"hold_lw"} = 1;
+        $sn_var->{"snap_done"} = 1;
+        $sn_var->{"line"} = $elem->{"line"};
+        $elem->{"type"} = NODE_ANON_ARRAY();
+        $elem->{"is_list"} = 1;
+        $elem->{"in_parens"} = 0;
+        my array @sn_el = ($sn_var);
+        $elem->{"elements"} = \@sn_el;
+        $elem->{"element_count"} = 1;
+        $elem->{"hold_lw"} = 0;
+        $elem->{"hold_need"} = 0;
+        return 2;
+    }
     # C ? LIST : LIST in a list: the chosen branch's elements (Perl). The
     # branches become list literals the first time a list context asks
     # (sem_tern_as_lists), after which the ?: always yields a new array.
@@ -9630,6 +9651,8 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     if ($expr->{"c_block_returns"}) { $cg->{"c_ret_mark"} = "__fn_cmark"; }
     my int $saved_ret_is_num = $cg->{"ret_is_num"};
 
+    my int $saved_gets_ctx = $cg->{"fn_gets_ctx"} + 0;
+    $cg->{"fn_gets_ctx"} = $cg->{"ctx_methods"} + 0;
     # Set up capture context for this closure
     $cg->{"in_anon_func"} = 1;
     $cg->{"anon_local_str"} = "";
@@ -9993,6 +10016,7 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     $cg->{"current_redo_label"} = $saved_cur_redo_lbl;
 
     $cg->{"in_anon_func"} = $saved_in_anon;
+    $cg->{"fn_gets_ctx"} = $saved_gets_ctx;
     $cg->{"anon_param_str"} = $saved_param_str;
     $cg->{"anon_local_str"} = $saved_local_str;
     $cg->{"anon_capture_str"} = $saved_capture_str;

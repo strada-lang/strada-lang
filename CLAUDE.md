@@ -935,9 +935,8 @@ lock is not reachable from Strada), `Tie::Hash` / `Tie::Array` /
 `Tie::Scalar`, `Memoize` (returns the caching closure: a named function
 cannot be replaced), `Math::Trig`, `Math::Complex` (uses `use overload`),
 `Math::Random` (xoshiro256**, same sequence on both backends; not CPAN's
-API), `Unicode::Normalize`, `SQL::Abstract` (write
-`SQL::Abstract::literal(...)`: a directly written `\[...]` cannot be told
-from `[...]` compiled). Expected output is Perl 5.38's own module where
+API), `Unicode::Normalize`, `SQL::Abstract` (Perl's `\[SQL, BIND...]` literal form works since
+2026-12-26; `SQL::Abstract::literal(...)` remains). Expected output is Perl 5.38's own module where
 one could be run; not for HTTP::CookieJar, File::Slurper, Digest::CRC,
 MIME::Lite, Net::DNS, Redis, Math::Random and TOML. Not written:
 `Unicode::Collate` (a subset built from decompositions ordered 176 of 194
@@ -4864,10 +4863,65 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       call node; `gen_method_call_node` wraps the call in
       `(strada_stack_line_il(N), ...)` when the function tracks a frame.
       Test `method_call_line_in_trace`.
+  - **Fifth commit (2026-12-26, the user's "fix all of the issues above").**
+    - **`tr` and `y` take other delimiters** right after `=~`
+      (`tr|a-z|A-Z|`, `y{lo}{01}`, `tr,o,0,`: `lex_read_tr_delimited`),
+      and **`m{...}` / `m!...!` start a pattern anywhere** a word may
+      start (`split(m{,}, $s)`; not `m!=` / `m!~`). The other `m`
+      delimiters still need `=~` / `!~` in front: `m|`, `m,`, `m#`, `m(`
+      mean something else after a name. Both pre-scanners know the forms;
+      so do the tree-sitter grammar (also `,` for `m` and `s`; corpus
+      sweep clean) and the Vim syntax file.
+    - **`(my $t = $s) =~ s/a/b/` and `... =~ tr/a/b/` change `$t`**
+      (both backends changed nothing; the VM's `s///` left `$t` empty).
+      `ast_bind_assigned` (AST.strada, called where the parser builds
+      the substitution / transliteration node): when the left side is an
+      assignment to a scalar variable the node becomes
+      `do { ASSIGN; $t =~ OP; }`.
+    - **An array as a list item next to code that changes it** gives the
+      elements it has where it is written (Perl, the VM):
+      `(@x, do { push(@x, 3); 7; })` is `1,2,7` and `(@g, f())` with `f`
+      pushing onto `@g` is `1,2,f` (compiled code flattened the array
+      when the list was built). `hold_lw_target` counts `push` /
+      `unshift` / `pop` / `shift` / `splice` as writes to their array;
+      `array_flatten_kind` turns an `@x` item that carries `hold_lw` or
+      `hold_need` (other code can run beside it) into the one-item list
+      `(@x)`, an owned copy the ordering region evaluates in place. Cost:
+      one extra array copy in such a list; a list without code beside
+      the array is generated as before.
+    - **A paren-less method call is in the private-method check**
+      (`field_access_fix` notes the converted node in `mc`).
+    - **Tied scalar arguments, the rest.** `tie_params` (CodeGenStmt):
+      on in a program that uses tie and in any unit without `main()`
+      (it cannot know what callers pass). A unit built on its own reads
+      a tied argument on entry where the parameter is reference-counted
+      anyway (the test is the header inline `strada_scalar_is_tied_il`);
+      a leaf function, whose parameters are taken without a count, keeps
+      the tied value (it cannot assign it). In a program that uses tie,
+      a rest-of-arguments list (`array @p`, `...@p`) has its tied
+      scalars replaced by their values on entry (`strada_args_detie`).
+    - **`return f();` hands the caller's context on** (compiled; the VM
+      did): `dyn_ctx_c` emits `__prev_ctx`, the context the returning
+      function was called in, when that function's callers state their
+      context (`fn_gets_ctx`: it is `dynamic`, calls `wantarray`, or is
+      an anonymous function in a `ctx_methods` program). A function
+      declared with another type that only passes a call on still gives
+      its callee scalar context.
+    - **Library modules**: workarounds for the fixed bugs removed in 17
+      modules (URI `_port`, SQL::Abstract `\[...]`, IPC::Open2 through
+      `core::exec_argv`, Unicode::Normalize without its own table, ...).
+    - Tests: `tr_other_delimiters_and_bound_assign`,
+      `array_list_item_beside_change`, `private_method_without_parens`,
+      `tied_slurpy_arguments_read_once`, `return_call_passes_context`.
+    - **Open, the user's decision**: a private function reached by a
+      dynamic method name or `can()` (a runtime check would break a base
+      class that dispatches to a subclass's private handler by name);
+      comparison of int-typed arithmetic (wraps compiled, exact in the
+      VM: exact compiled puts an overflow test into every
+      `$i + 1 < $n`); a temporary's DESTROY inside one statement.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
-    `caller` / `stack_trace` / `exception_trace`; `tr` and `y` take `/`
-    only.
+    `caller` / `stack_trace` / `exception_trace`.
 
 ### Stack Traces and Introspection
 

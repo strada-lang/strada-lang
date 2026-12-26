@@ -1,0 +1,19 @@
+# EXPECT: HELLO he001 hell0 2 3 2 ne HI hEllo
+# tr and y take other delimiters after =~; m{} and m!! start a pattern
+# anywhere; (my $t = $s) =~ tr/// and s/// change $t, not a copy.
+func main() int {
+    my $s = "hello";
+    (my $t = $s) =~ tr|a-z|A-Z|;
+    my $u = $s; $u =~ y{lo}{01};
+    my $v = $s; $v =~ tr,o,0,;
+    my $n = ($s =~ tr!l!!);
+    my @p = split(m{,}, "a,b,c");
+    my @q = split(m!/!, "x/y");
+    my $m = 5;
+    my $ok = ($m != 4) ? "ne" : "eq";
+    my $w;
+    ($w = "hi") =~ tr/a-z/A-Z/;
+    (my $z = $s) =~ s/e/E/;
+    say(join(" ", $t, $u, $v, $n, scalar(@p), scalar(@q), $ok, $w, $z));
+    return 0;
+}

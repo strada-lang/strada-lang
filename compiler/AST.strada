@@ -1606,6 +1606,26 @@ func ast_new_tr(scalar $target, str $search, str $replace, str $flags) scalar {
     return $node;
 }
 
+# `($t = $s) =~ s/a/b/` and `... =~ tr/a/b/` change $t (Perl: an
+# assignment yields its target). $bind holds the assignment, $op the
+# substitution or transliteration node whose target it is: the node gets a
+# new reference to the variable and the result is `do { ASSIGN; OP; }`.
+# Anything else is returned unchanged.
+func ast_bind_assigned(scalar $bind, scalar $op) scalar {
+    if (!$bind || reftype($bind) ne "HASH") { return $op; }
+    if (($bind->{"type"} + 0) != NODE_ASSIGN()) { return $op; }
+    my scalar $bt = $bind->{"target"};
+    if (!$bt || reftype($bt) ne "HASH" || ($bt->{"type"} + 0) != NODE_VARIABLE()) { return $op; }
+    if (("" . $bt->{"sigil"}) ne "$") { return $op; }
+    my scalar $nv = ast_new_variable("" . $bt->{"name"}, "$");
+    $nv->{"line"} = $bt->{"line"};
+    $op->{"target"} = $nv;
+    my scalar $bblk = ast_new_block();
+    ast_add_statement($bblk, ast_new_expr_stmt($bind));
+    ast_add_statement($bblk, ast_new_expr_stmt($op));
+    return ast_new_do_expr($bblk);
+}
+
 # Create local declaration (dynamic scoping for our variables)
 func ast_new_local_decl(str $name, str $sigil, scalar $init) scalar {
     my scalar $node = ast_new_node(NODE_LOCAL_DECL());

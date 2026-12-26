@@ -7731,6 +7731,24 @@ int strada_scalar_is_tied(StradaValue *sv) {
     return sv && !STRADA_IS_TAGGED_INT(sv) && sv->meta && sv->meta->is_tied && sv->meta->tied_obj;
 }
 
+void strada_args_detie(StradaValue *list) {
+    if (!list || STRADA_IS_TAGGED_INT(list)) return;
+    StradaValue *t = list;
+    if (t->type == STRADA_REF && t->value.rv && !STRADA_IS_TAGGED_INT(t->value.rv)) t = t->value.rv;
+    if (t->type != STRADA_ARRAY || !t->value.av) return;
+    if (t->meta && t->meta->is_tied) return;
+    StradaArray *av = t->value.av;
+    for (size_t i = 0; i < av->size; i++) {
+        StradaValue *e = av->elements[av->head + i];
+        if (!strada_scalar_is_tied(e)) continue;
+        StradaValue *v = strada_tied_scalar_fetch(e);   /* owned */
+        /* FETCH ran code: the list may have changed under us */
+        if (t->value.av != av || i >= av->size || av->elements[av->head + i] != e) { strada_decref(v); return; }
+        av->elements[av->head + i] = v;
+        strada_decref(e);
+    }
+}
+
 /* %h = ():  1 (after calling CLEAR) when the hash is tied, else 0 and the
  * caller clears it the ordinary way. */
 int strada_hash_clear_if_tied(StradaValue *sv) {

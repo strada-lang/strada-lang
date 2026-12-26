@@ -5976,6 +5976,31 @@
                 "value": "[gimsx]*"
               }
             ]
+          },
+          {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "m"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^,\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "[gimsx]*"
+              }
+            ]
           }
         ]
       }
@@ -6463,6 +6488,39 @@
                 "value": "[gimsxe]*"
               }
             ]
+          },
+          {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "s"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^,\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^,\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "[gimsxe]*"
+              }
+            ]
           }
         ]
       }
@@ -6470,44 +6528,355 @@
     "transliteration": {
       "type": "TOKEN",
       "content": {
-        "type": "SEQ",
+        "type": "CHOICE",
         "members": [
           {
-            "type": "CHOICE",
+            "type": "SEQ",
             "members": [
               {
-                "type": "STRING",
-                "value": "tr"
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
               },
               {
                 "type": "STRING",
-                "value": "y"
+                "value": "/"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^\\/\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "/"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^\\/\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "/"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
               }
             ]
           },
           {
-            "type": "STRING",
-            "value": "/"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "{"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^{}\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "}"
+              },
+              {
+                "type": "PATTERN",
+                "value": "\\s*\\{"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^{}\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "}"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           },
           {
-            "type": "PATTERN",
-            "value": "([^\\/\\\\\\n]|\\\\.)*"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "("
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^()\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ")"
+              },
+              {
+                "type": "PATTERN",
+                "value": "\\s*\\("
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^()\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ")"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           },
           {
-            "type": "STRING",
-            "value": "/"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "["
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^\\[\\]\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "]"
+              },
+              {
+                "type": "PATTERN",
+                "value": "\\s*\\["
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^\\[\\]\\\\]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "]"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           },
           {
-            "type": "PATTERN",
-            "value": "([^\\/\\\\\\n]|\\\\.)*"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "!"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^!\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "!"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^!\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "!"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           },
           {
-            "type": "STRING",
-            "value": "/"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "|"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^|\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "|"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^|\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "|"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           },
           {
-            "type": "PATTERN",
-            "value": "[cdsr]*"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": "#"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^#\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "#"
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^#\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": "#"
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
+          },
+          {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "tr"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "y"
+                  }
+                ]
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^,\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "([^,\\\\\\n]|\\\\.)*"
+              },
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "PATTERN",
+                "value": "[cdsr]*"
+              }
+            ]
           }
         ]
       }

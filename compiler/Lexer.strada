@@ -941,7 +941,10 @@ func lex_pp_try_skip_quote_op(str $src, int $len, int $ws, int $sc, str $kw, int
         if ($d == '/') {
             $open_c = '/';
             $close_c = '/';
-        } elsif (($kw eq "s" || $kw eq "m") && $can_subst == 1 && lex_ms_delim_ok($d) == 1) {
+        } elsif ($kw eq "m" && $can_subst == 0 && ($d == '{' || $d == '!')) {
+            $open_c = $d;
+            $close_c = lex_hd_close_delim($d);
+        } elsif (($kw eq "s" || $kw eq "m" || $kw eq "tr" || $kw eq "y") && $can_subst == 1 && lex_ms_delim_ok($d) == 1) {
             $open_c = $d;
             $close_c = lex_hd_close_delim($d);
             if ($open_c != $close_c && $parts == 2) {
@@ -3064,6 +3067,60 @@ func lex_read_subst_delimited(scalar $lexer, int $token_line) scalar {
     return \%token;
 }
 
+# tr|abc|xyz|, y{a-z}{A-Z}, ... (the lexer stands at the `tr` / `y`; skip
+# is the word's length). Lists are kept as written, as for tr///.
+func lex_read_tr_delimited(scalar $lexer, int $token_line, int $skip) scalar {
+    my int $saved_hd_pos = $lexer->{"heredoc_resume_pos"};
+    my int $saved_hd_line = $lexer->{"heredoc_resume_line"};
+    $lexer->{"heredoc_resume_pos"} = 0;
+    $lexer->{"heredoc_resume_line"} = 0;
+    my int $sk = 0;
+    while ($sk < $skip) {
+        lex_advance($lexer);
+        $sk = $sk + 1;
+    }
+    my int $open = lex_current_code($lexer);
+    my str $search = lex_read_delimited_msg($lexer, $token_line, $open, "Unterminated transliteration literal");
+    my str $repl = "";
+    if ($open == '{' || $open == '(' || $open == '[' || $open == '<') {
+        while (!lex_at_end($lexer)) {
+            my int $wc = lex_current_code($lexer);
+            if ($wc == ' ' || $wc == '\t' || $wc == '\n' || $wc == '\r') {
+                lex_advance($lexer);
+            } else {
+                last;
+            }
+        }
+        my int $open2 = lex_current_code($lexer);
+        if (lex_at_end($lexer) || !($open2 == '{' || $open2 == '(' || $open2 == '[' || $open2 == '<')) {
+            lex_error($lexer, "Transliteration replacement not found: expected an opening bracket after the search list", $token_line, $lexer->{"tok_col"});
+        }
+        $repl = lex_read_delimited_msg($lexer, $token_line, $open2, "Unterminated transliteration literal");
+    } else {
+        $lexer->{"pos"} = $lexer->{"pos"} - 1;
+        $repl = lex_read_delimited_msg($lexer, $token_line, $open, "Unterminated transliteration literal");
+    }
+    my scalar $flags_sb = sb_new();
+    while (!lex_at_end($lexer)) {
+        my int $f = lex_current_code($lexer);
+        if ($f == 'c' || $f == 'd' || $f == 's' || $f == 'r') {
+            sb_append($flags_sb, chr($f));
+            lex_advance($lexer);
+        } else {
+            last;
+        }
+    }
+    $lexer->{"heredoc_resume_pos"} = $saved_hd_pos;
+    $lexer->{"heredoc_resume_line"} = $saved_hd_line;
+    my hash %token = ();
+    $token{"type"} = "TR_LITERAL";
+    $token{"search"} = $search;
+    $token{"replace"} = $repl;
+    $token{"flags"} = sb_to_string($flags_sb);
+    $token{"line"} = $token_line;
+    return \%token;
+}
+
 # qr/pattern/flags (the lexer stands at the opening delimiter)
 func lex_read_qr_literal(scalar $lexer, int $token_line) scalar {
     my int $open = lex_current_code($lexer);
@@ -4109,11 +4166,11 @@ func lex_hd_find_line_end(str $source, int $src_len, int $scan_pos) scalar {
                         next;
                     }
                 }
-                if ($can_subst == 1 && ($word eq "s" || $word eq "m") && $scan_pos < $src_len
+                if ($can_subst == 1 && ($word eq "s" || $word eq "m" || $word eq "tr" || $word eq "y") && $scan_pos < $src_len
                     && lex_ms_delim_ok(char_at($source, $scan_pos)) == 1) {
                     my int $msd = char_at($source, $scan_pos);
                     $scan_pos = lex_hd_scan_delim($source, $src_len, $scan_pos, $msd, \%st);
-                    if ($word eq "s" && $scan_pos > 0) {
+                    if ($word ne "m" && $scan_pos > 0) {
                         if ($msd == '{' || $msd == '(' || $msd == '[' || $msd == '<') {
                             while ($scan_pos < $src_len && (char_at($source, $scan_pos) == ' ' || char_at($source, $scan_pos) == '\t')) {
                                 $scan_pos = $scan_pos + 1;
@@ -4620,6 +4677,30 @@ func lex_next_token(scalar $lexer) scalar {
                 if ($code == 's') {
                     return lex_read_subst_delimited($lexer, $token_line);
                 }
+                return lex_read_match_delimited($lexer, $token_line);
+            }
+        }
+        if ($saved_expect_subst == 1) {
+            if ($code == 't' && char_at($lexer->{"source"}, $lexer->{"pos"} + 1) == 'r'
+                && lex_ms_delim_ok(char_at($lexer->{"source"}, $lexer->{"pos"} + 2)) == 1) {
+                $lexer->{"expect_regex"} = 0;
+                $lexer->{"expect_subst"} = 0;
+                return lex_read_tr_delimited($lexer, $token_line, 2);
+            }
+            if ($code == 'y' && lex_ms_delim_ok(char_at($lexer->{"source"}, $lexer->{"pos"} + 1)) == 1) {
+                $lexer->{"expect_regex"} = 0;
+                $lexer->{"expect_subst"} = 0;
+                return lex_read_tr_delimited($lexer, $token_line, 1);
+            }
+        }
+        # m{...} and m!...! wherever a pattern may start (split(m{,}, $s)):
+        # the two delimiters that cannot follow a name any other way
+        if ($code == 'm' && $saved_expect_subst == 0) {
+            my int $mg = char_at($lexer->{"source"}, $lexer->{"pos"} + 1);
+            my int $mg2 = char_at($lexer->{"source"}, $lexer->{"pos"} + 2);
+            if ($mg == '{' || ($mg == '!' && $mg2 != '=' && $mg2 != '~')) {
+                $lexer->{"expect_regex"} = 0;
+                $lexer->{"expect_subst"} = 0;
                 return lex_read_match_delimited($lexer, $token_line);
             }
         }

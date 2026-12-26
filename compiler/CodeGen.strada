@@ -4046,6 +4046,14 @@ func hold_lw_target(scalar $n, int $ti) scalar {
     if ($ti == NODE_ASSIGN()) { $wr = $n->{"target"}; $any_sigil = 1; }
     elsif ($ti == NODE_INCREMENT()) { $wr = $n->{"operand"}; }
     elsif ($ti == NODE_REGEX_SUBST() || $ti == NODE_TR()) { $wr = $n->{"target"}; }
+    elsif ($ti == NODE_CALL()) {
+        # push / unshift / pop / shift / splice change the array they name
+        my str $wcn = "" . $n->{"name"};
+        if ($wcn eq "push" || $wcn eq "unshift" || $wcn eq "pop" || $wcn eq "shift" || $wcn eq "splice") {
+            my scalar $wca = $n->{"args"};
+            if (reftype($wca) eq "ARRAY" && size($wca) > 0) { $wr = $wca->[0]; $any_sigil = 1; }
+        }
+    }
     if ($wr && reftype($wr) eq "HASH" && defined($wr->{"type"}) && ($wr->{"type"} + 0) == NODE_VARIABLE()) {
         if ($any_sigil == 1 || ("" . $wr->{"sigil"}) eq "$") { return $wr; }
     }

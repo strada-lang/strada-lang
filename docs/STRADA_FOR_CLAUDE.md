@@ -991,6 +991,9 @@ $str =~ s/old/new/;                  # first match
 $str =~ s/old/new/g;                 # all matches
 $str =~ s/(\d+)/uc($1)/eg;           # /e: replacement is Strada code
 $path =~ s|/usr/|/opt/|;             # other delimiters after =~: | , ! # and brackets
+$str =~ tr{a-z}{A-Z};                # tr and y take them too
+my @f = split(m{/}, $path);          # m{...} and m!...! start a pattern anywhere
+(my $copy = $str) =~ s/a/b/;         # changes $copy, leaves $str
 $str =~ s{old}{new}g;                # s{..}{..}, s(..)(..); also m|..|, m{..}, m,..,
 ```
 

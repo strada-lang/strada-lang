@@ -1199,6 +1199,14 @@ int strada_array_assign_if_tied(StradaValue *target, StradaValue *newval);
 void strada_av_push_list_sv(StradaValue *sv, StradaValue *list, int at_front);
 int strada_hash_assign_if_tied(StradaValue *target, StradaValue *newval);
 int strada_scalar_is_tied(StradaValue *sv);
+/* The same test, inline, for a function's entry (a parameter that holds a
+ * tied scalar is read once there). */
+static inline int strada_scalar_is_tied_il(StradaValue *sv) {
+    return sv && !STRADA_IS_TAGGED_INT(sv) && sv->meta && sv->meta->is_tied && sv->meta->tied_obj;
+}
+/* A slurpy parameter's list: each tied scalar in it is replaced by the
+ * value its FETCH returns (the list is the callee's own copy). */
+void strada_args_detie(StradaValue *list);
 void strada_tied_each_reset(StradaValue *sv);
 void strada_hash_reserve(StradaHash *hv, size_t capacity);
 void strada_hash_reserve_sv(StradaValue *sv, int64_t capacity);

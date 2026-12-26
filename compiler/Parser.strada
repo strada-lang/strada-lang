@@ -121,6 +121,14 @@ func field_access_fix(scalar $parser, scalar $program) void {
         $node->{"method"} = $fname;
         $node->{"args"} = \@no_args;
         $node->{"arg_count"} = 0;
+        # noted for private_method_check, as a call with parentheses is
+        my scalar $fa_mc = $bi->{"mc"};
+        if (length(reftype($fa_mc)) > 0) {
+            my str $fa_key = $fname . "\t" . $node->{"mc_pkg"};
+            if (!defined($fa_mc->{$fa_key})) {
+                $fa_mc->{$fa_key} = "" . $node->{"mc_file"} . ":" . $node->{"line"};
+            }
+        }
     }
     my array @done = ();
     $bi->{"fa"} = \@done;
@@ -3587,6 +3595,8 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     my str $fa_next = "" . parser_current($parser)->{"type"};
                     if (index($fa_next, "ASSIGN") < 0 && $fa_next ne "PLUSPLUS" && $fa_next ne "MINUSMINUS") {
                         $field->{"line"} = $field_tok->{"line"};
+                        $field->{"mc_pkg"} = "" . $parser->{"current_package"};
+                        $field->{"mc_file"} = "" . $parser->{"filename"};
                         push(@{parser_bi($parser)->{"fa"}}, $field);
                     }
                     $left = $field;
@@ -3883,7 +3893,7 @@ func parse_regex_match(scalar $parser) scalar {
                 }
                 $subst_node->{"eval_expr"} = $eval_expr;
             }
-            return $subst_node;
+            return ast_bind_assigned($left, $subst_node);
         } elsif ($right_type eq "TR_LITERAL") {
             parser_advance($parser);
             if ($op eq "!~") {
@@ -3891,7 +3901,7 @@ func parse_regex_match(scalar $parser) scalar {
             }
             my scalar $tr_node = ast_new_tr($left, $right_tok->{"search"}, $right_tok->{"replace"}, $right_tok->{"flags"});
             ast_set_line($tr_node, $right_tok->{"line"} + 0);
-            return $tr_node;
+            return ast_bind_assigned($left, $tr_node);
         } else {
             # String expression as pattern: $foo =~ $pattern
             my scalar $right = parse_unary($parser);

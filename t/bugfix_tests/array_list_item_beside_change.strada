@@ -1,0 +1,16 @@
+# EXPECT: 1,2,7|1,2,1|1,2,f|9,1,2
+# An array as a list item gives the elements it has where it is written,
+# also when a later item of the same list changes it (Perl).
+our @g = (1, 2);
+func f() str { push(@g, 5); return "f"; }
+func main() int {
+    my @x = (1, 2);
+    my @r = (@x, do { push(@x, 3); 7; });
+    my @y = (1, 2);
+    my @r2 = (@y, shift(@y));
+    my @r3 = (@g, f());
+    my @z = (1, 2);
+    my @r4 = (do { unshift(@z, 9); 9; }, @z[1, 2]);
+    say(join(",", @r) . "|" . join(",", @r2) . "|" . join(",", @r3) . "|" . join(",", @r4));
+    return 0;
+}

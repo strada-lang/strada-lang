@@ -1,0 +1,20 @@
+# EXPECT: list,2 scalar list,2 LS list,2 scalar
+# `return f();` hands the caller's context on to f (Perl): wantarray in f
+# is what the caller of the returning function asked for.
+package P;
+func ctx() dynamic { if (core::wantarray()) { return ("list", 2); } return "scalar"; }
+package main;
+func wrap() dynamic { return P::ctx(); }
+func main() int {
+    my scalar $f = func (scalar $t) { return P::ctx(); };
+    my array @r = $f->(1);
+    my scalar $s = $f->(1);
+    my array @d = P::ctx();
+    my scalar $g = func () { return core::wantarray() ? "L" : "S"; };
+    my array @a = $g->();
+    my scalar $o = $g->();
+    my array @w = wrap();
+    my scalar $ws = wrap();
+    say(join(" ", join(",", @r), $s, join(",", @d), $a[0] . $o, join(",", @w), $ws));
+    return 0;
+}

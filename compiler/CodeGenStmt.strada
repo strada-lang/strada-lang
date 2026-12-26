@@ -5229,6 +5229,8 @@ func gen_function(scalar $cg, scalar $fn) void {
 
         # Store current function name for profiling exit in return statements
         $cg->{"current_func_name"} = $name;
+        $cg->{"fn_gets_ctx"} = 0;
+        if (($fn->{"uses_wantarray"} + 0) == 1 || $fn->{"return_type"} == TYPE_DYNAMIC()) { $cg->{"fn_gets_ctx"} = 1; }
 
         # Int-returning functions coerce non-int return values to canonical
         # ints (see gen_return_value) — the int-call fast paths and
@@ -5342,9 +5344,9 @@ func gen_function(scalar $cg, scalar $fn) void {
                     }
                     if ($p_sigil eq "@" || $p_sigil eq "%") {
                         emit($cg, "strada_incref(__rawp_" . $c_param_name . "); (*__cell_" . $c_param_name . ") = __rawp_" . $c_param_name . ";\n");
-                    } elsif ($cg->{"uses_tie"} == 1 && $is_int_param == 0) {
+                    } elsif (($cg->{"tie_params"} + 0) == 1 && $is_int_param == 0) {
                         # a tied scalar argument is read once, here (below)
-                        emit($cg, "if (strada_scalar_is_tied(__rawp_" . $c_param_name . ")) { (*__cell_" . $c_param_name . ") = strada_tied_scalar_fetch(__rawp_" . $c_param_name . "); } else { (*__cell_" . $c_param_name . ") = strada_copy_scalar_il(__rawp_" . $c_param_name . "); }\n");
+                        emit($cg, "if (strada_scalar_is_tied_il(__rawp_" . $c_param_name . ")) { (*__cell_" . $c_param_name . ") = strada_tied_scalar_fetch(__rawp_" . $c_param_name . "); } else { (*__cell_" . $c_param_name . ") = strada_copy_scalar_il(__rawp_" . $c_param_name . "); }\n");
                     } else {
                         emit($cg, "(*__cell_" . $c_param_name . ") = strada_copy_scalar_il(__rawp_" . $c_param_name . ");\n");
                     }
@@ -5372,13 +5374,20 @@ func gen_function(scalar $cg, scalar $fn) void {
                     # (the VM always took the value). Only in a unit that
                     # uses tie itself.
                     my int $tie_take = 0;
-                    if ($cg->{"uses_tie"} == 1 && $is_int_param == 0 && $p_sigil eq "$") {
-                        $tie_take = 1;
-                        if ($skip_wrap == 1) { $skip_wrap = 2; }
+                    if (($cg->{"tie_params"} + 0) == 1 && $is_int_param == 0 && $p_sigil eq "$") {
+                        if ($cg->{"uses_tie"} == 1) {
+                            $tie_take = 1;
+                            if ($skip_wrap == 1) { $skip_wrap = 2; }
+                        } elsif ($skip_wrap == 0) {
+                            # a unit built on its own (tie_params without
+                            # uses_tie): only where the parameter is counted
+                            # anyway; a leaf function keeps its free entry
+                            $tie_take = 1;
+                        }
                     }
                     $cg->{"func_param_skip_wrap"}->[$pc] = $skip_wrap;
                     if ($tie_take == 1) {
-                        emit($cg, "if (strada_scalar_is_tied(" . $c_param_name . ")) { " . $c_param_name . " = strada_tied_scalar_fetch(" . $c_param_name . "); } else { strada_incref(" . $c_param_name . "); }\n");
+                        emit($cg, "if (strada_scalar_is_tied_il(" . $c_param_name . ")) { " . $c_param_name . " = strada_tied_scalar_fetch(" . $c_param_name . "); } else { strada_incref(" . $c_param_name . "); }\n");
                         if ($skip_wrap == 0) {
                             emit($cg, "strada_cleanup_push_slot((StradaValue **)&" . $c_param_name . ");\n");
                         }
@@ -5389,6 +5398,15 @@ func gen_function(scalar $cg, scalar $fn) void {
                         emit($cg, "strada_cleanup_push_slot((StradaValue **)&" . $c_param_name . ");\n");
                     } elsif ($skip_wrap == 2) {
                         emit($cg, "strada_incref(" . $c_param_name . ");\n");
+                    }
+                }
+                # the rest-of-arguments list: tied scalars in it are read
+                # once too (programs that use tie only: it walks the list)
+                if (($cg->{"uses_tie"} + 0) == 1 && ($param->{"is_variadic"} + 0) == 1) {
+                    if ($cg->{"active_boxed_vars"}->{$c_param_name}) {
+                        emit($cg, "strada_args_detie((*__cell_" . $c_param_name . "));\n");
+                    } else {
+                        emit($cg, "strada_args_detie(" . $c_param_name . ");\n");
                     }
                 }
                 $param_i = $param_i + 1;
@@ -6865,6 +6883,11 @@ func gen_program(scalar $cg, scalar $program) void {
         $hmi = $hmi + 1;
     }
     $cg->{"tu_has_main"} = $tu_has_main;
+    # A tied scalar argument is read once on entry (gen_function): in a
+    # program that uses tie, and in a unit built on its own, which cannot
+    # know what its callers pass.
+    $cg->{"tie_params"} = 0;
+    if (($cg->{"uses_tie"} + 0) == 1 || $tu_has_main != 1) { $cg->{"tie_params"} = 1; }
     # For oop_init_cname: this unit's tag, and (a module object) the
     # packages the modules it uses define.
     $cg->{"unit_tag"} = unit_tag("" . $program->{"root_file"});
