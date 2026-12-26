@@ -4,8 +4,9 @@ version "1.0.0";
 use Carp;
 use Encode;
 
-# File::Slurper - read and write whole files, compatible with Perl's
-# File::Slurper (CPAN, version 0.014).
+# File::Slurper - read and write whole files, after Perl's File::Slurper
+# (CPAN, version 0.014), compared with it under Perl 5.38 (without
+# PerlIO::utf8_strict, which changes Perl's UTF-8 error texts).
 #
 #   use File::Slurper qw(read_text read_lines write_text read_binary write_binary read_dir);
 #
@@ -28,44 +29,58 @@ use Encode;
 #       writes TEXT encoded to ENCODING, replacing the file. With CRLF
 #       true every "\n" is written as "\r\n".
 #   write_binary(FILE, BYTES)
-#       writes the bytes.
+#       writes the bytes. A character string whose characters are all
+#       below 256 is written one byte per character; with a character
+#       above 255 the string's UTF-8 bytes are written after the warning
+#       "Wide character in print" (Perl's behaviour).
 #   read_dir(DIR)
 #       the names in the directory, without "." and "..", in the order
 #       the system gives them (sort them if order matters).
 #
-# Every function throws (through Carp::croak) when it fails:
+# CRLF "auto" is off (Perl: on under Windows only). An ENCODING that is
+# false ("", 0, undef) is "utf-8".
+#
+# Every function throws (through Carp::croak) when it fails, with Perl's
+# texts:
 #   Couldn't open FILE: No such file or directory at ...
-#   Couldn't write to FILE: ...
-#   Could not open DIR: Not a directory at ...
+#   Couldn't read DIR: Is a directory at ...           (read_binary)
+#   Couldn't write to FILE: No space left on device at ...
+#   Could not open DIR: Not a directory at ...         (read_dir)
+#   UTF-8 "\xFF" does not map to Unicode              (malformed input;
+#       an incomplete character at the very end of a UTF-8 file is
+#       dropped without an error, as Perl does)
+#   UTF-16LE:Partial character
+#   Close with partial character                      (a character the
+#       encoding cannot hold, on writing; the file is left empty)
+#   Couldn't open FILE: Invalid argument              (an encoding that
+#       is not known, after the warning 'Cannot find encoding "NAME"';
+#       write_text leaves the file empty)
 #
 # ENCODING is any name lib/Encode knows: utf-8 (strict), utf8, latin-1 /
-# iso-8859-1, ascii, cp1252, UTF-16 / UTF-32 (BE, LE). Malformed input is
-# an error, as in Perl's module ('UTF-8 "\xFF" does not map to Unicode');
-# so is a character the encoding cannot hold on writing.
+# iso-8859-1, ascii, cp1252, UTF-16 / UTF-32 (BE, LE).
 #
 # Differences from Perl's File::Slurper:
-# - CRLF defaults to off; Perl's default "auto" means on under Windows
-#   only, and Strada does not run there.
-# - Perl was not installed with this module on the machine where the port
-#   was written: the behaviour follows its documentation and source, not a
-#   side-by-side run.
-# - "latin-1" and the other one-byte encodings go through Encode like any
-#   other (Perl reads them raw); the result is the same.
-# - A directory given as FILE fails with "Couldn't open DIR: Is a
-#   directory" (Perl opens it and returns an empty string or fails in
-#   read, depending on the function).
+# - read_binary of an empty file is "" (Perl: undef).
+# - read_text and read_lines of a directory throw "Couldn't open DIR: Is a
+#   directory" (Perl opens it and returns undef / an empty list without
+#   any error).
+# - The two warnings carry no " at FILE line N." (Perl names a line of
+#   File/Slurper.pm); the errors raised while decoding name the caller's
+#   line (Perl: a line of File/Slurper.pm).
 # - Perl's $PerlIO::encoding::fallback setting does not exist; decoding
 #   is always strict.
-# - Only "\r\n" is translated in CRLF mode; a lone "\r" is kept (Perl's
-#   :crlf layer does the same).
+# - Perl with PerlIO::utf8_strict installed reports malformed UTF-8 with
+#   that module's texts; these are the ones of Perl's :encoding layer.
+# - For the lax "utf8" encoding Perl accepts some byte sequences the
+#   strict one refuses; what "utf8" accepts here is lib/Encode's rule.
 
 private func errtext() str {
     return core::strerror(core::errno());
 }
 
-private func slurp_raw(str $filename) str {
+private func slurp_raw(str $filename, int $binary) str {
     if (-d $filename) {
-        Carp::croak("Couldn't open " . $filename . ": Is a directory");
+        Carp::croak("Couldn't " . ($binary ? "read " : "open ") . $filename . ": Is a directory");
     }
     my scalar $fh = core::open($filename, "r");
     if (!defined($fh)) {
@@ -76,15 +91,68 @@ private func slurp_raw(str $filename) str {
     return defined($data) ? $data : "";
 }
 
+private func crlf_on(scalar $crlf) int {
+    if (!$crlf || "" . $crlf eq "auto") {
+        return 0;
+    }
+    return 1;
+}
+
+# 1 when ENCODING is known; else Perl's warning, and 0
+private func known_encoding(str $enc) int {
+    if (defined(Encode::find_encoding($enc))) {
+        return 1;
+    }
+    warn("Cannot find encoding \"" . $enc . "\"\n");
+    return 0;
+}
+
+# The number of bytes at the end of BYTES that start a UTF-8 character
+# and stop before its end (Perl drops them without an error)
+private func utf8_partial_tail(str $bytes) int {
+    my int $n = core::byte_length($bytes);
+    my int $back = 1;
+    while ($back <= 3 && $back <= $n) {
+        my int $c = core::get_byte($bytes, $n - $back);
+        if ($c >= 0xC0) {
+            my int $need = $c >= 0xF0 ? 4 : ($c >= 0xE0 ? 3 : 2);
+            if ($c < 0xC2 || $c > 0xF4 || $need <= $back) {
+                return 0;
+            }
+            if ($back >= 2) {
+                my int $c2 = core::get_byte($bytes, $n - $back + 1);
+                if (($c == 0xE0 && $c2 < 0xA0) || ($c == 0xED && $c2 > 0x9F) || ($c == 0xF0 && $c2 < 0x90) || ($c == 0xF4 && $c2 > 0x8F)) {
+                    return 0;
+                }
+            }
+            return $back;
+        }
+        if ($c < 0x80) {
+            return 0;
+        }
+        $back = $back + 1;
+    }
+    return 0;
+}
+
 func read_binary(str $filename) str {
-    return slurp_raw($filename);
+    return slurp_raw($filename, 1);
 }
 
 func read_text(str $filename, scalar $encoding = undef, scalar $crlf = 0) str {
     my str $enc = $encoding ? "" . $encoding : "utf-8";
-    my str $raw = slurp_raw($filename);
+    if (!known_encoding($enc)) {
+        Carp::croak("Couldn't open " . $filename . ": Invalid argument");
+    }
+    my str $raw = slurp_raw($filename, 0);
+    if ($enc =~ /^utf-?8/i) {
+        my int $cut = utf8_partial_tail($raw);
+        if ($cut > 0) {
+            $raw = core::byte_substr($raw, 0, core::byte_length($raw) - $cut);
+        }
+    }
     my str $text = Encode::decode($enc, $raw, Encode::FB_CROAK());
-    if ($crlf) {
+    if (crlf_on($crlf)) {
         $text =~ s/\r\n/\n/g;
     }
     return $text;
@@ -129,15 +197,50 @@ private func spew_raw(str $filename, str $bytes) void {
 func write_text(str $filename, scalar $content, scalar $encoding = undef, scalar $crlf = 0) void {
     my str $enc = $encoding ? "" . $encoding : "utf-8";
     my str $text = defined($content) ? "" . $content : "";
-    if ($crlf) {
+    if (!known_encoding($enc)) {
+        if (!(-d $filename)) {
+            my scalar $fh = core::open($filename, "w");
+            if (defined($fh)) {
+                core::close($fh);
+            }
+        }
+        Carp::croak("Couldn't open " . $filename . ": Invalid argument");
+    }
+    if (crlf_on($crlf)) {
         $text =~ s/\n/\r\n/g;
     }
-    my str $bytes = Encode::encode($enc, $text, Encode::FB_CROAK());
+    my str $bytes = "";
+    my int $failed = 0;
+    try {
+        $bytes = Encode::encode($enc, $text, Encode::FB_CROAK());
+    } catch ($e) {
+        $failed = 1;
+    }
+    if ($failed) {
+        spew_raw($filename, "");
+        Carp::croak("Close with partial character");
+    }
     spew_raw($filename, $bytes);
 }
 
 func write_binary(str $filename, scalar $content) void {
-    write_text($filename, $content, "latin-1");
+    my str $data = defined($content) ? "" . $content : "";
+    if (length($data) == core::byte_length($data)) {
+        spew_raw($filename, $data);
+        return;
+    }
+    my str $bytes = "";
+    my int $wide = 0;
+    try {
+        $bytes = Encode::encode("iso-8859-1", $data, Encode::FB_CROAK());
+    } catch ($e) {
+        $wide = 1;
+    }
+    if ($wide) {
+        warn("Wide character in print\n");
+        $bytes = Encode::encode("utf8", $data);
+    }
+    spew_raw($filename, $bytes);
 }
 
 func read_dir(str $dirname) array {

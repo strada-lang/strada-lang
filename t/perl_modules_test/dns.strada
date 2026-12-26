@@ -1,6 +1,6 @@
-# Net::DNS (the subset in lib/Net/DNS.strada). Perl 5.38 here has no
-# Net::DNS, so the expected output was derived from its documentation and
-# from RFC 1035 (the packet bytes below were written out by hand).
+# Net::DNS (the subset in lib/Net/DNS.strada). The expected output is
+# what Perl 5.38 with Net::DNS 1.58 (CPAN) prints for a twin of this
+# program, except the lines after "--- only in Strada" (see there).
 # The resolver talks to a DNS server forked here, on 127.0.0.1.
 use Net::DNS qw(mx rr);
 use IO::Socket::INET;
@@ -17,7 +17,7 @@ func unhex(str $h) str {
 
 func err_of(scalar $code) str {
     my str $m = "none";
-    try { $code->(); } catch ($e) { $m = "" . $e; $m =~ s/\n\z//; }
+    try { $code->(); } catch ($e) { $m = "" . $e; $m =~ s/\n\z//; $m =~ s/\n/ | /g; }
     return $m;
 }
 
@@ -27,7 +27,7 @@ func at(int $i, scalar ...@list) scalar {
 }
 
 func rrs(array @list) str {
-    return join(" ; ", map { my str $s = $_->string(); $s =~ s/\t/ /g; $s; } @list);
+    return join(" ; ", map { my str $s = $_->string(); $s =~ s/\t/ /g; $s =~ s/\n/ /g; $s; } @list);
 }
 
 # The reply to www.example.test A, byte by byte, with compression:
@@ -56,7 +56,7 @@ func answer_for(scalar $q) scalar {
         $r->push("additional", Net::DNS::RR->new("first.example.test. 60 IN A 192.0.2.25"));
     } elsif ($name eq "example.test" && $type eq "TXT") {
         $r->push("answer", Net::DNS::RR->new("example.test. 120 IN TXT \"v=spf1 mx -all\" second"),
-            Net::DNS::RR->new(name => "example.test", ttl => 120, type => "TXT", txtdata => "bytes " . core::byte(0) . core::byte(200) . " \"q\""));
+            Net::DNS::RR->new(name => "example.test", ttl => 120, type => "TXT", txtdata => "bytes " . core::byte(0) . core::byte(127) . " \"q\""));
     } elsif ($name eq "example.test" && $type eq "AAAA") {
         $r->push("answer", Net::DNS::RR->new("example.test. 30 IN AAAA 2001:db8::ff00:42:8329"));
     } elsif ($name eq "example.test" && $type eq "NS") {
@@ -71,8 +71,8 @@ func answer_for(scalar $q) scalar {
         $r->push("answer", Net::DNS::RR->new("10.2.0.192.in-addr.arpa. 600 IN PTR www.example.test."));
     } elsif ($name eq "host.sub.test" && $type eq "A") {
         $r->push("answer", Net::DNS::RR->new("host.sub.test. 10 IN A 192.0.2.77"));
-    } elsif ($name eq "example.test" && $type eq "HINFO") {
-        $r->push("answer", Net::DNS::RR->new(name => "example.test", type => "HINFO", ttl => 5, rdata => core::byte(3) . "CPU" . core::byte(2) . "OS"));
+    } elsif ($name eq "example.test" && $type eq "TYPE65280") {
+        $r->push("answer", Net::DNS::RR->new("example.test. 5 IN TYPE65280 \\# 7 03435055024f53"));
     } elsif ($name eq "big.example.test" && $type eq "TXT") {
         foreach my $i (1 .. 12) {
             $r->push("answer", Net::DNS::RR->new(name => "big.example.test", ttl => 1, type => "TXT", txtdata => sprintf("%02d-", $i) . ("x" x 60)));
@@ -99,7 +99,7 @@ func dns_server(scalar $udp, scalar $tcp) void {
         }
         my str $bytes = "" . $got[0];
         my scalar $q = Net::DNS::Packet->new(\$bytes);
-        if (!defined($q) || scalar(my @qs = $q->question()) != 1) {
+        if (!defined($q) || Net::DNS::Packet::errstr() ne "" || scalar(my @qs = $q->question()) != 1) {
             next;
         }
         my scalar $qq = ($q->question())[0];
@@ -156,8 +156,10 @@ func dns_server(scalar $udp, scalar $tcp) void {
 func main() int {
     # --- names on the wire
     say("encode: " . hexs(Net::DNS::encode_name("www.example.com", undef, 0)));
-    say("encode root: " . hexs(Net::DNS::encode_name("", undef, 0)) . " " . hexs(Net::DNS::encode_name(".", undef, 0)) . " trailing dot: " . hexs(Net::DNS::encode_name("a.b.", undef, 0)));
-    say("escaped dot: " . hexs(Net::DNS::encode_name("a\\.b.c", undef, 0)) . " \\DDD: " . hexs(Net::DNS::encode_name("x\\032y.z", undef, 0)));
+    say("encode root: " . hexs(Net::DNS::encode_name(".", undef, 0)) . " " . hexs(Net::DNS::encode_name("", undef, 0)) . " trailing dot: " . hexs(Net::DNS::encode_name("a.b.", undef, 0))
+        . " lower case without offsets: " . hexs(Net::DNS::encode_name("WWW.Example", undef, 0)));
+    say("escaped dot: " . hexs(Net::DNS::encode_name("a\\.b.c", undef, 0)) . " \\DDD: " . hexs(Net::DNS::encode_name("x\\032y.z", undef, 0))
+        . " \\\\: " . hexs(Net::DNS::encode_name("p\\\\q.z", undef, 0)));
     my hash %off = ();
     my str $n1 = Net::DNS::encode_name("mail.example.com", \%off, 12);
     my str $n2 = Net::DNS::encode_name("www.example.com", \%off, 12 + core::byte_length($n1));
@@ -165,38 +167,64 @@ func main() int {
     my str $n4 = Net::DNS::encode_name("mail.example.com", \%off, 50);
     say("compressed: " . hexs($n1) . " | " . hexs($n2) . " | " . hexs($n3) . " | " . hexs($n4));
     say("offsets: " . join(" ", map { $_ . "=" . $off{$_}; } sort(keys(%off))));
+    my hash %far_off = ();
+    my str $f1 = Net::DNS::encode_name("far.example.com", \%far_off, 16384);
+    say("past 16383: " . hexs($f1) . " noted " . scalar(keys(%far_off)));
     say("long label: " . err_of(func () { Net::DNS::encode_name(("a" x 64) . ".com", undef, 0); }));
-    say("empty label: " . err_of(func () { Net::DNS::encode_name("a..b", undef, 0); }));
+    say("longest label: " . core::byte_length(Net::DNS::encode_name(("a" x 63) . ".com", undef, 0)));
+    say("empty label: " . err_of(func () { Net::DNS::encode_name("a..b", undef, 0); }) . " | " . err_of(func () { Net::DNS::encode_name(".a", undef, 0); }));
+    say("no name: " . err_of(func () { Net::DNS::encode_name(undef, undef, 0); }));
     my str $buf = unhex("03777777076578616d706c6503636f6d00 046d61696c c004 c011 01610162 5c 00");
     my scalar $d1 = Net::DNS::decode_name(\$buf, 0);
     my scalar $d2 = Net::DNS::decode_name(\$buf, 17);
     my scalar $d3 = Net::DNS::decode_name(\$buf, 24);
     say("decode: " . $d1->[0] . " next " . $d1->[1] . " | " . $d2->[0] . " next " . $d2->[1] . " | " . $d3->[0] . " next " . $d3->[1]);
-    my str $odd = unhex("03612e62 025c41 0100 00");
+    my str $odd = unhex("03612e62 025c41 0100 0520283b29ff 00");
     say("decode escapes: " . Net::DNS::decode_name(\$odd, 0)->[0]);
+    my str $root = unhex("00");
+    say("decode root: " . Net::DNS::decode_name(\$root, 0)->[0] . " next " . Net::DNS::decode_name(\$root, 0)->[1]);
     my str $loop = unhex("c000");
     my str $loop2 = unhex("0161c000");
+    my str $fwd = unhex("0161c00400 0162 00");
     my str $far = unhex("0161c040");
     my str $short = unhex("05616263");
+    my str $unended = unhex("0161");
     my str $badtype = unhex("4161");
+    my str $none = "";
     say("pointer to itself: " . err_of(func () { Net::DNS::decode_name(\$loop, 0); }));
-    say("pointer loop: " . err_of(func () { Net::DNS::decode_name(\$loop2, 0); }));
+    say("pointer loop: " . err_of(func () { Net::DNS::decode_name(\$loop2, 2); }));
+    say("pointer forward: " . err_of(func () { Net::DNS::decode_name(\$fwd, 0); }));
     say("pointer past the end: " . err_of(func () { Net::DNS::decode_name(\$far, 0); }));
     say("label past the end: " . err_of(func () { Net::DNS::decode_name(\$short, 0); }));
+    say("no end: " . err_of(func () { Net::DNS::decode_name(\$unended, 0); }) . " | empty: " . err_of(func () { Net::DNS::decode_name(\$none, 0); }));
     say("label type: " . err_of(func () { Net::DNS::decode_name(\$badtype, 0); }));
+    # a chain of pointers, each to the one before
+    my str $chain = unhex("0161 00");
+    my int $link = 0;
+    foreach my $k (1 .. 130) {
+        my int $here = core::byte_length($chain);
+        $chain .= core::pack("n", 49152 | $link);
+        $link = $here;
+    }
+    say("pointer chain of 50: " . Net::DNS::decode_name(\$chain, 3 + 2 * 49)->[0] . " of 130: " . err_of(func () { Net::DNS::decode_name(\$chain, 3 + 2 * 129); }));
     say("labels: " . join("|", Net::DNS::name_labels("a\\.b.c\\\\d.e.")) . " count root " . scalar(my @nl = Net::DNS::name_labels(".")));
 
     # --- types, classes, codes
-    say("types: " . join(" ", map { Net::DNS::typebyname($_); } ("A", "ns", "CNAME", "SOA", "PTR", "MX", "TXT", "AAAA", "SRV", "ANY", "TYPE99", "65")));
-    say("types back: " . join(" ", map { Net::DNS::typebyval($_); } (1, 2, 5, 6, 12, 15, 16, 28, 33, 255, 65)));
-    say("classes: " . Net::DNS::classbyname("in") . " " . Net::DNS::classbyname("CH") . " " . Net::DNS::classbyname("CLASS7") . " " . Net::DNS::classbyval(1) . " " . Net::DNS::classbyval(7));
-    say("rcodes: " . join(" ", map { Net::DNS::rcodebyval($_); } (0, 1, 2, 3, 4, 5, 12)) . " " . Net::DNS::rcodebyname("nxdomain"));
-    say("unknown type: " . err_of(func () { Net::DNS::typebyname("BOGUS"); }));
-    say("ptr name: " . Net::DNS::ptr_name("192.0.2.10") . " " . Net::DNS::ptr_name("www.example.test"));
+    say("types: " . join(" ", map { Net::DNS::typebyname($_); } ("A", "ns", "CNAME", "SOA", "PTR", "MX", "TXT", "AAAA", "SRV", "ANY", "*", "TYPE99", "TYPE65280", "65", "type5", "Any")));
+    say("types back: " . join(" ", map { Net::DNS::typebyval($_); } (1, 2, 5, 6, 12, 15, 16, 28, 33, 255, 99, 65, 65280)));
+    say("classes: " . Net::DNS::classbyname("in") . " " . Net::DNS::classbyname("CH") . " " . Net::DNS::classbyname("CLASS7") . " " . Net::DNS::classbyname("9") . " " . Net::DNS::classbyname("*")
+        . " " . Net::DNS::classbyval(1) . " " . Net::DNS::classbyval(7) . " " . Net::DNS::classbyval(255) . " " . Net::DNS::classbyval(32769));
+    say("rcodes: " . join(" ", map { Net::DNS::rcodebyval($_); } (0, 1, 2, 3, 4, 5, 9, 12, 16)) . " " . Net::DNS::rcodebyname("nxdomain") . " " . Net::DNS::rcodebyname("REFUSED") . " " . Net::DNS::rcodebyname("7"));
+    say("opcodes: " . join(" ", map { Net::DNS::opcodebyval($_); } (0, 1, 2, 3, 4, 5)) . " " . Net::DNS::opcodebyname("UPDATE") . " " . Net::DNS::opcodebyname("notify") . " " . Net::DNS::opcodebyname("NS_NOTIFY_OP"));
+    say("unknown type: " . err_of(func () { Net::DNS::typebyname("BOGUS"); }) . " | " . err_of(func () { Net::DNS::typebyname("TYPE65536"); }) . " | " . err_of(func () { Net::DNS::typebyval(65536); }));
+    say("unknown class: " . err_of(func () { Net::DNS::classbyname("BOGUS"); }) . " | " . err_of(func () { Net::DNS::classbyname("CLASS32768"); }));
+    say("unknown codes: " . err_of(func () { Net::DNS::rcodebyname("Nxdomain"); }) . " | " . err_of(func () { Net::DNS::opcodebyname("BOGUS"); }));
+    say("ptr name: " . join(" ", map { Net::DNS::ptr_name($_); } ("192.0.2.10", "www.example.test", "10", "192.0.2", "192.0.2.0/24", "10.1.2.3/8", "host9", "abc.de1")));
+    say("ptr name v6: " . join(" ", map { Net::DNS::ptr_name($_); } ("2001:db8::1", "::1", "::ffff:192.0.2.1", "2001:db8::/32", "fe80::1%eth0", "1:2:3:4:5:6:7:8", "::192.0.2.1")));
 
     # --- a query packet
     my $q = Net::DNS::Packet->new("example.com", "MX", "IN");
-    say("random id in range: " . ($q->header()->id() >= 0 && $q->header()->id() < 65536 ? 1 : 0));
+    say("no id yet: " . (defined($q->header()->id()) ? "defined" : "undef"));
     $q->header()->id(4660);
     say("query: " . hexs($q->data()));
     my scalar $qh = $q->header();
@@ -206,9 +234,32 @@ func main() int {
     say("question: " . $q0->qname() . " " . $q0->qtype() . " " . $q0->qclass() . " | " . $q0->name() . " " . $q0->type() . " " . $q0->class());
     my $qd = Net::DNS::Packet->new("Example.COM.");
     $qd->header()->id(1);
-    $qd->header()->rd(0);
-    say("default type, no rd: " . hexs($qd->data()));
+    $qd->header()->rd(1);
+    say("default type, rd: " . hexs($qd->data()));
+    my $qr = Net::DNS::Packet->new("example.com");
+    say("random id in range: " . (core::byte_length($qr->data()) == 29 && $qr->header()->id() >= 0 && $qr->header()->id() < 65536 ? 1 : 0));
     say("bad type: " . err_of(func () { Net::DNS::Packet->new("x.test", "NOPE"); }));
+    my $empty = Net::DNS::Packet->new();
+    $empty->header()->id(5);
+    say("empty packet: " . hexs($empty->data()) . " questions " . scalar(my @eq = $empty->question()));
+    my str $qs0 = $q0->string();
+    $qs0 =~ s/\t/ /g;
+    say("question string: " . $qs0);
+    my array @qforms = (Net::DNS::Question->new("example.com", "IN", "MX"), Net::DNS::Question->new("example.com", "CH"), Net::DNS::Question->new("example.com", "TXT", "CLASS9"),
+        Net::DNS::Question->new("example.com", "CLASS9", "TYPE300"), Net::DNS::Question->new("192.0.2.7"), Net::DNS::Question->new("192.0.2.7", "A"),
+        Net::DNS::Question->new("2001:db8::2", "IN"), Net::DNS::Question->new("."), Net::DNS::Question->new("a\\.b.example"));
+    say("questions: " . join(" ; ", map { my str $s = $_->string(); $s =~ s/\t/ /g; $s; } @qforms));
+    say("question without a name: " . err_of(func () { Net::DNS::Question->new(undef); }));
+    my scalar $fh = $empty->header();
+    say("flags set: " . join("", $fh->qr(1), $fh->aa(1), $fh->tc(1), $fh->rd(1), $fh->ra(1), $fh->z(1), $fh->ad(1), $fh->cd(1)) . " " . hexs($empty->data())
+        . " cleared: " . join("", $fh->qr(0), $fh->aa(0), $fh->tc(""), $fh->rd(0), $fh->ra(0), $fh->z(0), $fh->ad(0), $fh->cd(0)) . " " . hexs($empty->data()));
+    say("opcode and rcode: " . $fh->opcode("UPDATE") . " " . $fh->opcode() . " " . $fh->rcode("NOTAUTH") . " " . $fh->rcode() . " " . $fh->opcode(2) . " " . $fh->opcode() . " " . $fh->rcode(15) . " " . $fh->rcode()
+        . " " . hexs($empty->data()) . " " . err_of(func () { $fh->opcode("JUMP"); }) . " | " . err_of(func () { $fh->rcode("WRONG"); }));
+    $fh->opcode("UPDATE");
+    $fh->rcode("NOERROR");
+    print($empty->string());
+    my $noid = Net::DNS::Packet->new("example.com");
+    print($noid->header()->string());
 
     # --- decoding a reply written out by hand
     my str $wire = www_reply(4242);
@@ -216,15 +267,18 @@ func main() int {
     my $p = Net::DNS::Packet->new(\$wire);
     my scalar $ph = $p->header();
     say("header: id " . $ph->id() . " qr " . $ph->qr() . " aa " . $ph->aa() . " tc " . $ph->tc() . " rd " . $ph->rd() . " ra " . $ph->ra() . " rcode " . $ph->rcode()
-        . " counts " . $ph->qdcount() . $ph->ancount() . $ph->nscount() . $ph->arcount());
+        . " counts " . $ph->qdcount() . $ph->ancount() . $ph->nscount() . $ph->arcount() . " err [" . Net::DNS::Packet::errstr() . "]");
     my array @an = $p->answer();
     say("answer 1: " . ref($an[0]) . " " . $an[0]->name() . " " . $an[0]->type() . " " . $an[0]->class() . " " . $an[0]->ttl() . " cname " . $an[0]->cname());
     say("answer 2: " . ref($an[1]) . " " . $an[1]->name() . " " . $an[1]->type() . " " . $an[1]->class() . " " . $an[1]->ttl() . " address " . $an[1]->address());
     say("strings: " . rrs(@an));
+    print($ph->string());
     print($p->string());
+    $p->from("192.0.2.53");
+    say(at(0, split(/\n/, $p->string())));
     my str $again = $p->data();
     say("encoded again: " . hexs($again));
-    my $p2 = Net::DNS::Packet->new(\$again);
+    my $p2 = Net::DNS::Packet->decode(\$again);
     say("round trip: " . rrs($p2->answer()));
 
     # --- broken packets
@@ -235,7 +289,15 @@ func main() int {
     foreach my $b (@broken) {
         my str $bb = $b;
         my scalar $bp = Net::DNS::Packet->new(\$bb);
-        say("broken " . core::byte_length($bb) . ": " . (defined($bp) ? "decoded" : "undef") . " - " . Net::DNS::Packet::errstr());
+        my str $err = Net::DNS::Packet::errstr();
+        my array @bq = ();
+        my array @ba = ();
+        if (defined($bp)) {
+            @bq = $bp->question();
+            @ba = $bp->answer();
+        }
+        say("broken " . core::byte_length($bb) . ": " . (defined($bp) ? "packet, questions " . scalar(@bq) . " answers " . scalar(@ba) . " ancount " . $bp->header()->ancount()
+            . (scalar(@ba) > 0 ? " [" . rrs(@ba) . "]" : "") : "undef") . " - " . $err);
     }
     my str $hdr_only = unhex("00ff 0503 0000 0000 0000 0000");
     my $ho = Net::DNS::Packet->new(\$hdr_only);
@@ -252,39 +314,67 @@ func main() int {
         Net::DNS::RR->new("1.2.0.192.in-addr.arpa. PTR host.example.test."),
         Net::DNS::RR->new("example.test. SOA ns.example.test. root.example.test. 7 3600 600 86400 60"),
         Net::DNS::RR->new("_x._tcp.example.test. 9 SRV 1 2 443 host.example.test."),
-        Net::DNS::RR->new("example.test. 9 TYPE99 \\# 3 0a0b0c"),
+        Net::DNS::RR->new("example.test. 9 TYPE65280 \\# 3 0a0b0c"),
         Net::DNS::RR->new(name => "h.test.", type => "a", address => "10.1.2.3", ttl => 7),
         Net::DNS::RR->new(name => "h.test", type => "MX", preference => 3, exchange => "mx.h.test."),
         Net::DNS::RR->new(name => "h.test", type => "TXT", txtdata => ["a b", "c"]),
         Net::DNS::RR->new(name => "h.test", type => "AAAA", address => "::ffff:192.0.2.1"),
-        Net::DNS::RR->new(name => "h.test", type => "HINFO"));
+        Net::DNS::RR->new(name => "h.test", type => "TYPE65281"),
+        Net::DNS::RR->new("empty.test. 3 IN TXT"),
+        Net::DNS::RR->new("long.example.test. 300 IN SOA a-rather-long-name-server.example.test. hostmaster.long.example.test. 2026122501 7200 900 1209600 300"),
+        Net::DNS::RR->new("example.test. ( 1h30m IN MX 10 ; a comment\n mail.example.test. )"),
+        Net::DNS::RR->new("example.test. IN"),
+        Net::DNS::RR->new("example.test. CLASS9 5 A \\# 4 c0000263"),
+        Net::DNS::RR->new("big.test. 1 TYPE65280 \\# 40 000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f 2021222324252627"),
+        Net::DNS::RR->new("sixteen.test. 1 TYPE65280 \\# 16 000102030405060708090a0b0c0d0e0f"),
+        Net::DNS::RR->new(owner => "mx.test", type => "MX", exchange => "."),
+        Net::DNS::RR->new(name => "soa.test", type => "SOA", mname => "ns.soa.test", rname => "first.last\@soa.test", serial => 3),
+        Net::DNS::RR->new("a-name-that-is-longer-than-seventy-two-characters.with-several-long-labels.example.test. 60 IN A 192.0.2.200"),
+        Net::DNS::RR->new("wide.test. 60 IN TXT " . join(" ", map { "string-number-" . $_; } (1 .. 8))),
+        Net::DNS::RR->new("short.test. A 10.1"),
+        Net::DNS::RR->new("esc\\.aped.te\\032st. 1 IN CNAME x\\(y\\).test."));
     foreach my $rr (@made) {
         my str $s = $rr->string();
-        $s =~ s/\t/ /g;
+        $s =~ s/\t/<TAB>/g;
+        $s =~ s/\n/<NL>/g;
         say("rr: " . $s . " | " . ref($rr) . " rdata " . hexs($rr->rdata()) . " rdlength " . $rr->rdlength());
     }
-    say("accessors: " . $made[0]->address() . " " . $made[1]->address() . " " . $made[1]->address_short() . " " . $made[2]->preference() . " " . $made[2]->exchange()
-        . " " . $made[4]->cname() . " " . $made[5]->nsdname() . " " . $made[5]->class() . " " . $made[6]->ptrdname());
+    say("accessors: " . $made[0]->address() . " " . $made[1]->address() . " " . $made[1]->address_short() . " " . $made[1]->address_long() . " " . $made[2]->preference() . " " . $made[2]->exchange()
+        . " " . $made[4]->cname() . " " . $made[5]->nsdname() . " " . $made[5]->class() . " " . $made[6]->ptrdname() . " " . $made[17]->ttl() . " " . $made[18]->type() . " " . $made[19]->class() . " " . $made[19]->address());
     say("soa: " . join(" ", $made[7]->mname(), $made[7]->rname(), $made[7]->serial(), $made[7]->refresh(), $made[7]->retry(), $made[7]->expire(), $made[7]->minimum())
-        . " srv: " . join(" ", $made[8]->priority(), $made[8]->weight(), $made[8]->port(), $made[8]->target()));
+        . " srv: " . join(" ", $made[8]->priority(), $made[8]->weight(), $made[8]->port(), $made[8]->target())
+        . " defaults: " . join(" ", $made[23]->rname(), $made[23]->serial(), $made[23]->refresh(), $made[23]->retry(), $made[23]->expire(), $made[23]->minimum(), $made[22]->preference()));
+    say("serial: " . join(" ", $made[23]->serial(10), $made[23]->serial(5), $made[23]->serial(4294967295), $made[23]->serial(0), $made[23]->serial()));
+    say("mailboxes: " . join(" ", map { $made[23]->rname($_); } ("root.soa.test.", "<admin\@soa.test>", "Someone <a.b\@x.test> etc", "justlocal", "a\\.b.x.test")) . " " . hexs($made[23]->rdata()));
     my str $tscalar = $made[3]->txtdata();
     my array @tlist = $made[3]->txtdata();
-    say("txt: " . $tscalar . " | " . join("+", @tlist) . " | " . join("+", $made[3]->char_str_list()) . " | " . $made[3]->rdstring() . " | " . $made[3]->rdatastr());
-    say("owner " . $made[0]->owner() . " ttl set " . $made[0]->ttl(99) . " " . $made[0]->ttl());
-    my array @v6 = ("::", "::1", "1::", "2001:db8::", "1:0:0:2:0:0:0:3", "1:2:3:4:5:6:7:8", "0:0:1:0:0:1:0:0", "fe80::1:0:0:1");
+    say("txt: " . $tscalar . " | " . join("+", @tlist) . " | " . join("+", $made[3]->char_str_list()) . " | " . $made[3]->rdstring());
+    say("owner " . $made[0]->owner() . " ttl set " . $made[0]->ttl(99) . " " . $made[0]->ttl() . " " . $made[0]->ttl("2w1d") . " default ttl " . $made[2]->ttl() . " class set " . $made[2]->class("HS") . " " . $made[2]->class()
+        . " owner set " . $made[2]->owner("Other.test.") . " plain: " . $made[2]->plain() . " | " . $made[7]->plain() . " | " . $made[14]->plain() . " | " . $made[3]->plain());
+    say("tokens: " . join("|", $made[7]->token()));
+    say("rdstring: " . join(" | ", map { my str $s = $_->rdstring(); $s =~ s/\t/<TAB>/g; $s =~ s/\n/<NL>/g; $s; } @made[0, 1, 2, 4, 5, 6, 7, 8, 9, 14, 15, 20, 21, 25]));
+    my array @v6 = ("::", "::1", "1::", "2001:db8::", "1:0:0:2:0:0:0:3", "1:2:3:4:5:6:7:8", "0:0:1:0:0:1:0:0", "fe80::1:0:0:1", "1::2::3", "::1.2.3.4", "64:ff9b::192.0.2.33", "1:2:3:4:5:6:7:8:9");
     say("aaaa short: " . join(" ", map { Net::DNS::RR->new(name => "x", type => "AAAA", address => $_)->address_short(); } @v6));
     say("aaaa long: " . Net::DNS::RR->new(name => "x", type => "AAAA", address => "2001:db8::1")->address());
-    say("bad a: " . err_of(func () { Net::DNS::RR->new("x.test. A 300.1.1.1"); }));
-    say("bad aaaa: " . err_of(func () { Net::DNS::RR->new("x.test. AAAA 1::2::3"); }));
-    say("bad line: " . err_of(func () { Net::DNS::RR->new("justaname"); }));
+    say("bad line: " . err_of(func () { Net::DNS::RR->new("justaname"); }) . " ; " . err_of(func () { Net::DNS::RR->new(""); }));
+    say("bad hex: " . err_of(func () { Net::DNS::RR->new("x.test. TYPE65280 \\# 3 0a0b"); }));
+    say("bad type: " . err_of(func () { Net::DNS::RR->new("x.test. BOGUS 1"); }));
+    say("no text form: " . err_of(func () { Net::DNS::RR->new("x.test. TYPE65280 some words"); }) . " ; " . err_of(func () { Net::DNS::RR->new(name => "x.test", type => "TYPE65280", colour => "red"); }));
+    say("bad owner: " . err_of(func () { Net::DNS::RR->new("a..b A 192.0.2.1"); }));
+    say("bad ttl: " . err_of(func () { $made[0]->ttl("5x"); }) . " type is fixed: " . err_of(func () { $made[0]->type("MX"); }));
     say("no method: " . (err_of(func () { $made[2]->address(); }) ne "none" ? 1 : 0));
     my $long = Net::DNS::RR->new(name => "l.test", type => "TXT", txtdata => "y" x 300);
+    say("long txt: " . scalar(my @lt = $long->txtdata()) . " rdlength " . $long->rdlength());
     my $lp = Net::DNS::Packet->new("l.test", "TXT");
     $lp->push("answer", $long);
     my str $lw = $lp->data();
     my array @lans = Net::DNS::Packet->new(\$lw)->answer();
     my array @ll = map { length($_); } $lans[0]->char_str_list();
     say("long txt cut: " . join(",", @ll));
+    my $bt = Net::DNS::RR->new(name => "b.test", type => "TXT", txtdata => ["", "a;b", "sp ace", "x\\y", "\\065\\\\", "(p)", core::byte(1) . core::byte(127) . "\t"]);
+    say("txt strings: " . $bt->rdstring() . " | " . hexs($bt->rdata()) . " | " . $bt->plain());
+    my $gen = Net::DNS::RR->new(name => "g.test", type => "TYPE65300", rdata => "abc");
+    say("rdata set: " . $gen->rdstring() . " then " . (defined($gen->rdata("")) ? "defined" : "undef") . " [" . $gen->rdstring() . "] " . $gen->rdlength());
 
     # --- building a reply: every section, names compressed
     my $b = Net::DNS::Packet->new("example.test", "MX");
@@ -293,30 +383,44 @@ func main() int {
     $b->header()->aa(1);
     $b->header()->ra(1);
     $b->header()->rcode("NOERROR");
-    say("push: " . $b->push("answer", $made[2]) . $b->push("authority", $made[5]) . $b->push("additional", $made[0], $made[1]) . $b->push("update", $made[8]));
+    $made[2]->owner("example.test");
+    say("push: " . $b->push("answer", $made[2]) . $b->push("authority", $made[5]) . $b->push("additional", $made[0], $made[1]) . $b->push("update", $made[8]) . $b->push("add", $made[7])
+        . $b->push("prereq", $made[4]) . $b->push("nowhere", $made[0]) . $b->push("answer"));
     my str $bw = $b->data();
     say("built: " . hexs($bw));
     my $b2 = Net::DNS::Packet->new(\$bw);
     say("sections: " . rrs($b2->answer()) . " / " . rrs($b2->authority()) . " / " . rrs($b2->additional()));
-    say("flags: " . join("", $b2->header()->qr(), $b2->header()->aa(), $b2->header()->tc(), $b2->header()->rd(), $b2->header()->ra()) . " no section: " . err_of(func () { $b->push("nowhere", $made[0]); }));
+    say("flags: " . join("", $b2->header()->qr(), $b2->header()->aa(), $b2->header()->tc(), $b2->header()->rd(), $b2->header()->ra()));
+    my $cs = Net::DNS::Packet->new("Example.TEST", "A");
+    $cs->header()->id(9);
+    $cs->push("answer", Net::DNS::RR->new("example.test. 1 IN A 192.0.2.1"), Net::DNS::RR->new("Example.TEST. 1 IN A 192.0.2.2"), Net::DNS::RR->new("sub.Example.TEST. 1 IN CNAME Example.TEST."));
+    say("case in compression: " . hexs($cs->data()));
+    say("record alone: " . hexs($made[2]->encode()) . " at 12: " . hexs($made[4]->encode(12, {})));
 
     # --- resolv.conf
     my str $dir = core::mkdtemp("/tmp/netdns-XXXXXX");
     my str $conf = $dir . "/resolv.conf";
-    core::spew($conf, "# a comment\nnameserver 192.0.2.53\n  nameserver   198.51.100.53 ; other\nnameserver 2001:db8::53\nsearch corp.test lab.test\noptions timeout:2 ndots:2 rotate\nbogus line\n");
+    my str $noconf = $dir . "/empty.conf";
+    core::spew($noconf, "");
+    core::spew($conf, "# a comment\nnameserver 192.0.2.53\n  nameserver   198.51.100.53\nnameserver 198.51.100.54 ; other\nnameserver 2001:db8::53\nsearch corp.test lab.test.\noptions timeout:2 ndots:2 rotate attempts:3 debug\nbogus line\n");
     my $rc = Net::DNS::Resolver->new(config_file => $conf);
-    say("resolv.conf: ns " . join(",", $rc->nameservers()) . " search " . join(",", $rc->searchlist()) . " domain " . $rc->domain() . " ndots " . $rc->ndots() . " port " . $rc->port());
-    core::spew($conf, "domain only.test\n");
+    say("resolv.conf: ns " . join(",", $rc->nameservers()) . " search " . join(",", $rc->searchlist()) . " domain " . $rc->domain() . " ndots " . $rc->ndots() . " port " . $rc->port()
+        . " retrans " . $rc->retrans() . " retry " . $rc->retry() . " debug " . $rc->debug());
+    core::spew($conf, "domain only.test\nnameserver 192.0.2.7\n");
     my $rc2 = Net::DNS::Resolver->new(config_file => $conf);
     say("domain only: ns " . join(",", $rc2->nameservers()) . " search " . join(",", $rc2->searchlist()) . " domain " . $rc2->domain());
-    my $rc3 = Net::DNS::Resolver->new(config_file => $dir . "/missing", nameservers => ["192.0.2.1", "192.0.2.2"], port => 5353, udp_timeout => 2, retry => 3, recurse => 0);
+    core::spew($conf, "search one.test\nsearch two.test\ndomain three.test\n");
+    my $rc4 = Net::DNS::Resolver->new(config_file => $conf);
+    say("search twice: ns " . join(",", $rc4->nameservers()) . " search " . join(",", $rc4->searchlist()));
+    my $rc3 = Net::DNS::Resolver->new(config_file => $noconf, nameservers => ["192.0.2.1", "192.0.2.2"], port => 5353, udp_timeout => 2, retry => 3, recurse => 0, colour => "red");
     say("arguments: ns " . join(",", $rc3->nameservers()) . " port " . $rc3->port() . " udp_timeout " . $rc3->udp_timeout() . " retry " . $rc3->retry() . " retrans " . $rc3->retrans()
-        . " recurse " . $rc3->recurse() . " tcp_timeout " . $rc3->tcp_timeout() . " domain " . (defined($rc3->domain()) ? "set" : "undef"));
-    say("setters: " . join(",", $rc3->nameservers("192.0.2.9")) . " " . $rc3->port(53) . " " . $rc3->retry(1) . " " . $rc3->usevc(1) . $rc3->igntc(1) . " " . join(",", $rc3->searchlist("a.test", "b.test")));
-    say("unknown argument: " . err_of(func () { Net::DNS::Resolver->new(config_file => $conf, colour => "red"); }));
-    say("default system file: " . (scalar(my @sysns = Net::DNS::Resolver->new()->nameservers()) > 0 ? 1 : 0));
-    core::unlink($conf);
-    core::rmdir($dir);
+        . " recurse " . $rc3->recurse() . " tcp_timeout " . $rc3->tcp_timeout() . " domain " . (defined($rc3->domain()) ? "set" : "undef") . " search " . scalar(my @nosl = $rc3->searchlist()));
+    say("setters: " . join(",", $rc3->nameservers("192.0.2.9")) . " " . $rc3->port(53) . " " . $rc3->retry(1) . " " . $rc3->usevc(1) . $rc3->igntc(1) . $rc3->igntc("") . " " . join(",", $rc3->searchlist("a.test", "b.test."))
+        . " " . $rc3->domain() . " " . $rc3->domain("c.test") . " " . join(",", $rc3->searchlist()));
+    print($rc3->string());
+    my str $missing = err_of(func () { Net::DNS::Resolver->new(config_file => $dir . "/missing"); });
+    say("missing file: " . str::replace($missing, $dir, "DIR"));
+    say("bad argument: " . err_of(func () { Net::DNS::Resolver->new(config_file => $noconf, port => {}); }));
 
     # --- the resolver against a server forked here
     my scalar $tcp = undef;
@@ -343,13 +447,14 @@ func main() int {
     $udp->close();
     $tcp->close();
 
-    my $res = Net::DNS::Resolver->new(nameservers => ["127.0.0.1"], port => $port, udp_timeout => 5, retry => 2,
-        config_file => "/nonexistent", searchlist => ["nope.test", "sub.test"], domain => "example.test");
+    my $res = Net::DNS::Resolver->new(config_file => $noconf, nameservers => ["127.0.0.1"], port => $port, retrans => 5, retry => 2,
+        searchlist => ["example.test", "nope.test", "sub.test", "test"]);
     my $reply = $res->query("www.example.test", "A");
-    say("query A: " . rrs($reply->answer()) . " | from " . $reply->answerfrom() . " " . $res->answerfrom() . " | " . $res->errorstring());
+    say("query A: " . rrs($reply->answer()) . " | from " . $reply->answerfrom() . " " . $reply->from() . " " . $res->answerfrom() . " " . $res->replyfrom() . " | " . $res->errorstring());
     my str $qs = at(0, $reply->question())->string();
     $qs =~ s/\t/ /g;
     say("  question echoed: " . $qs . " ra " . $reply->header()->ra());
+    say("  " . at(0, split(/\n/, $reply->string())));
     $reply = $res->query("www", "A");
     say("query with default domain: " . at(1, $reply->answer())->address());
     $reply = $res->query("example.test", "MX");
@@ -358,7 +463,7 @@ func main() int {
     $reply = $res->query("example.test", "TXT");
     my array @tx = $reply->answer();
     my str $t0 = $tx[0]->txtdata();
-    say("query TXT: " . $t0 . " | " . join("+", $tx[0]->txtdata()) . " | " . hexs($tx[1]->txtdata()) . " | " . $tx[1]->rdstring());
+    say("query TXT: " . $t0 . " | " . join("+", $tx[0]->txtdata()) . " | " . hexs($tx[1]->rdata()) . " | " . $tx[1]->rdstring());
     say("query AAAA: " . at(0, $res->query("example.test", "AAAA")->answer())->address() . " " . at(0, $res->query("example.test", "aaaa")->answer())->address_short());
     $reply = $res->query("example.test", "NS");
     say("query NS: " . join(" ", map { $_->nsdname(); } $reply->answer()) . " aa " . $reply->header()->aa() . " glue " . at(0, $reply->additional())->address());
@@ -368,8 +473,8 @@ func main() int {
     say("query SRV: " . $srv->priority() . " " . $srv->weight() . " " . $srv->port() . " " . $srv->target());
     say("query PTR: " . at(0, $res->query("10.2.0.192.in-addr.arpa", "PTR")->answer())->ptrdname() . " by address: " . at(0, $res->query("192.0.2.10")->answer())->ptrdname()
         . " search by address: " . at(0, $res->search("192.0.2.10")->answer())->ptrdname());
-    my scalar $hi = ($res->query("example.test", "HINFO")->answer())[0];
-    say("query HINFO (no class of its own): " . ref($hi) . " " . $hi->type() . " " . hexs($hi->rdata()) . " " . $hi->rdstring());
+    my scalar $hi = ($res->query("example.test", "TYPE65280")->answer())[0];
+    say("query TYPE65280 (no class of its own): " . ref($hi) . " " . $hi->type() . " " . hexs($hi->rdata()) . " " . $hi->rdstring());
     say("rr(): " . rrs(rr($res, "example.test", "NS")) . " | default type: " . rrs(rr($res, "www.example.test")));
 
     my scalar $nx = $res->query("nx.example.test", "A");
@@ -378,12 +483,16 @@ func main() int {
     say("  send: " . (defined($nxs) ? "packet" : "undef") . " rcode " . $nxs->header()->rcode() . " answers " . $nxs->header()->ancount());
     my scalar $em = $res->query("empty.example.test", "A");
     say("no data: query " . (defined($em) ? "defined" : "undef") . " errorstring " . $res->errorstring() . " authority " . rrs($res->send("empty.example.test")->authority()));
-    $res->query("refused.example.test");
-    say("refused: " . $res->errorstring());
+    my scalar $refused = $res->send("refused.example.test");
+    say("refused: " . $res->errorstring() . " send " . (defined($refused) ? "packet " . $refused->header()->rcode() : "undef") . " query " . (defined($res->query("refused.example.test")) ? "defined" : "undef"));
 
     $reply = $res->search("host");
     say("search list: " . rrs($reply->answer()));
-    say("search, absolute name: " . (defined($res->search("host.")) ? "found" : "undef") . " | dotted name first: " . rrs($res->search("host.sub.test")->answer()));
+    say("search, absolute name: " . (defined($res->search("host.")) ? "found" : "undef") . " | dotted name first: " . rrs($res->search("host.sub.test")->answer())
+        . " | dotted, ndots 1: " . (defined($res->search("host.sub")) ? "found" : "undef"));
+    $res->ndots(2);
+    say("search with ndots 2: " . rrs($res->search("host.sub")->answer()));
+    $res->ndots(1);
     $res->dnsrch(0);
     say("search without dnsrch: " . at(1, $res->search("www")->answer())->address() . " | " . (defined($res->search("host")) ? "found" : "undef"));
     $res->dnsrch(1);
@@ -395,7 +504,7 @@ func main() int {
     say("reply with another id is ignored: " . rrs($reply->answer()));
 
     $reply = $res->send("big.example.test", "TXT");
-    say("truncated, then TCP: tc " . $reply->header()->tc() . " answers " . $reply->header()->ancount() . " last " . substr(at(11, $reply->answer())->txtdata(), 0, 6));
+    say("truncated, then TCP: tc " . $reply->header()->tc() . " answers " . $reply->header()->ancount() . " last " . substr(at(11, $reply->answer())->txtdata(), 0, 6) . " from " . $reply->from());
     $res->igntc(1);
     $res->recurse(0);
     $reply = $res->send("big.example.test", "TXT");
@@ -406,21 +515,35 @@ func main() int {
     my $pk = Net::DNS::Packet->new("example.test", "MX");
     $pk->header()->id(31000);
     $reply = $res->send($pk);
-    say("send(packet): id " . $reply->header()->id() . " answers " . $reply->header()->ancount());
+    say("send(packet): id " . $reply->header()->id() . " answers " . $reply->header()->ancount() . " rd " . $reply->header()->rd());
 
-    $res->udp_timeout(0.3);
+    $res->retrans(0.4);
     my int $t0ms = core::mono_ms();
-    my scalar $none = $res->send("silent.example.test");
+    my scalar $silent = $res->send("silent.example.test");
     my int $waited = core::mono_ms() - $t0ms;
-    say("no answer: " . (defined($none) ? "packet" : "undef") . " errorstring " . $res->errorstring() . " waited two tries: " . ($waited >= 550 && $waited < 5000 ? 1 : 0));
-    $res->udp_timeout(5);
-    my $v6only = Net::DNS::Resolver->new(nameservers => ["2001:db8::1"], config_file => "/nonexistent");
-    say("no usable server: " . (defined($v6only->send("x.test")) ? "packet" : "undef") . " " . $v6only->errorstring());
+    say("no answer: " . (defined($silent) ? "packet" : "undef") . " errorstring " . $res->errorstring() . " waited 0.4 s, then 0.8 s: " . ($waited >= 1150 && $waited < 6000 ? 1 : 0));
+    $res->retrans(5);
+    $res->nameservers("127.0.0.1", "127.0.0.1");
+    say("two servers: " . at(1, $res->query("www.example.test")->answer())->address() . " " . join(",", $res->nameservers()));
+    $res->nameservers("127.0.0.1");
 
     say("quit: " . at(0, $res->query("quit.test")->answer())->address());
     core::waitpid($pid, 0);
-    $res->udp_timeout(0.3);
-    $res->retry(1);
-    say("server gone: " . (defined($res->query("www.example.test")) ? "packet" : "undef") . " " . $res->errorstring());
+    core::unlink($conf);
+    core::unlink($noconf);
+    core::rmdir($dir);
+
+    say("--- only in Strada");
+    # IPv6 name servers are kept in the list and never asked (Perl would send to them)
+    my $v6only = Net::DNS::Resolver->new(nameservers => ["2001:db8::1"], config_file => "/dev/null");
+    say("no usable server: " . join(",", $v6only->nameservers()) . " " . (defined($v6only->send("x.test")) ? "packet" : "undef") . " " . $v6only->errorstring());
+    # TXT strings are bytes (Perl: characters, sent as UTF-8)
+    my $hb = Net::DNS::RR->new(name => "b.test", type => "TXT", txtdata => core::byte(200) . "\\255");
+    say("high bytes: " . hexs($hb->rdata()) . " " . $hb->rdstring() . " " . hexs($hb->txtdata()));
+    say("rdatastr: " . $made[2]->rdatastr());
+    # rdata that ends inside a name: the fields read so far are kept (Perl: no rdata at all)
+    my str $cutmx = unhex("0001 8180 0000 0001 0000 0000 0161 00 000f 0001 00000001 0004 000a c020");
+    my array @cm = Net::DNS::Packet->new(\$cutmx)->answer();
+    say("cut MX rdata: " . rrs(@cm) . " - " . Net::DNS::Packet::errstr());
     return 0;
 }

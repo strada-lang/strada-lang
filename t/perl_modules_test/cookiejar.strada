@@ -1,9 +1,13 @@
 # HTTP::CookieJar: storing Set-Cookie values and choosing the cookies for a
 # request (domain and path matching, Secure, Max-Age and Expires, order),
 # dump and load, and the jar used by HTTP::Tiny against a server forked on
-# 127.0.0.1. Perl's HTTP::CookieJar is not installed here: the expected
-# values follow its documentation and RFC 6265 (sections 5.1.1, 5.1.3,
-# 5.1.4, 5.3, 5.4), not a Perl run.
+# 127.0.0.1. The expected output is that of a Perl twin run with Perl 5.38,
+# HTTP::CookieJar 0.014, HTTP::Date 6.06 and HTTP::Tiny 0.086, with a
+# clock that advances one second per call (Perl orders cookies made in the
+# same second by hash order) and with its two warnings about the
+# non-numeric Max-Age values of "exp2" dropped. The "date" lines depend
+# on TZ (America/New_York in the runner) and, for two-digit and missing
+# years, on the current year.
 use IO::Socket::INET;
 use HTTP::Tiny;
 use HTTP::CookieJar;
@@ -22,6 +26,41 @@ func norm(str $s) str {
     return $t;
 }
 
+# the cookies of a jar: dump_cookies, sorted, times replaced
+func dumped(scalar $jar, str $label) void {
+    my array @l = ();
+    foreach my str $c ($jar->dump_cookies()) {
+        push(@l, norm($c));
+    }
+    foreach my str $c (sort { $a cmp $b; } @l) {
+        say($label . " " . $c);
+    }
+    if (scalar(@l) == 0) {
+        say($label . " (empty)");
+    }
+}
+
+# one cookie as "key=value ..." with sorted keys
+func fields(scalar $c) str {
+    my array @ks = ();
+    foreach my str $k (sort { $a cmp $b; } keys(%{$c})) {
+        push(@ks, $k . "=" . ($k =~ /_time$/ ? ($c->{$k} > 1700000000 ? "T" : "?") : $c->{$k}));
+    }
+    return join(" ", @ks);
+}
+
+func err(scalar $f) str {
+    my str $m = "no error";
+    try {
+        $f->();
+    } catch ($e) {
+        $m = "" . $e;
+        $m =~ s/ at \S+ line \d+\.\n$//;
+        $m =~ s/\n/\\n/g;
+    }
+    return $m;
+}
+
 func main() int {
     my scalar $jar = HTTP::CookieJar->new();
 
@@ -29,18 +68,26 @@ func main() int {
     say("add1 " . ok($jar->add("http://www.example.com/", "sid=42")));
     say("host1 " . h($jar, "http://www.example.com/") . " " . h($jar, "http://www.example.com/any/path?q=1") . " " . h($jar, "https://www.example.com/"));
     say("host2 " . h($jar, "http://example.com/") . " " . h($jar, "http://sub.www.example.com/") . " " . h($jar, "http://wwwexample.com/") . " " . h($jar, "http://WWW.Example.COM:8081/"));
-    say("host3 " . h($jar, "http://user:pw\@www.example.com/x"));
+    say("host3 " . h($jar, "http://user:pw\@www.example.com/x") . " " . h($jar, "HTTP://www.example.com") . " " . h($jar, "http://www.example.com#frag") . " " . h($jar, "ftp://www.example.com/"));
 
     # Domain attribute
-    say("add2 " . ok($jar->add("http://www.example.com/", "wide=1; Domain=example.com")) . " " . ok($jar->add("http://www.example.com/", "dot=2; Domain=.Example.COM")));
+    say("add2 " . ok($jar->add("http://www.example.com/", "wide=1; Domain=example.com")) . " " . ok($jar->add("http://www.example.com/", "dot=2; Domain=.example.com")) . " " . ok($jar->add("http://www.example.com/", "caps=3; Domain=.Example.COM")) . " " . ok($jar->add("http://www.example.com/", "dots=4; Domain=..example.com")));
     say("dom1 " . h($jar, "http://example.com/") . " " . h($jar, "http://www.example.com/") . " " . h($jar, "http://a.b.example.com/") . " " . h($jar, "http://badexample.com/") . " " . h($jar, "http://example.com.evil.org/"));
     say("dom2 " . ok($jar->add("http://www.example.com/", "x=1; Domain=other.org")) . " " . ok($jar->add("http://www.example.com/", "x=1; Domain=sub.www.example.com")) . " " . ok($jar->add("http://example.com/", "x=1; Domain=www.example.com")) . " " . h($jar, "http://other.org/") . " " . h($jar, "http://sub.www.example.com/"));
     say("dom3 " . ok($jar->add("http://www.example.com/", "sfx=1; Domain=com")) . " " . h($jar, "http://other.com/"));
+    say("dom4 " . ok($jar->add("http://www.example.com/", "e1=1; Domain=")) . " " . ok($jar->add("http://www.example.com/", "e2=1; Domain")) . " " . ok($jar->add("http://www.example.com/", "e3=1; Domain=.")) . " " . ok($jar->add("http://www.example.com/", "e4=1; Domain=www.example.com")) . " " . h($jar, "http://sub.www.example.com/"));
+    dumped($jar, "dom5");
     $jar->clear();
     say("clear " . h($jar, "http://www.example.com/") . " " . h($jar, "http://other.com/"));
 
+    # a Domain without a dot that is the host: host only
+    say("single " . ok($jar->add("http://localhost/", "a=1; Domain=localhost")) . " " . ok($jar->add("http://foobar/", "b=2; Domain=foobar")) . " " . ok($jar->add("http://foobar/", "c=3; Domain=other")) . " " . ok($jar->add("http:///nohost", "d=4")) . " " . h($jar, "http://localhost/") . " " . h($jar, "http://x.localhost/") . " " . h($jar, "http://foobar:8080/"));
+    dumped($jar, "single");
+    $jar->clear();
+
     # IP addresses match only themselves
     say("ip " . ok($jar->add("http://127.0.0.1/", "ip=1")) . " " . ok($jar->add("http://10.0.0.1/", "ten=1; Domain=0.0.1")) . " " . ok($jar->add("http://10.0.0.1/", "self=1; Domain=10.0.0.1")) . " " . h($jar, "http://127.0.0.1:8000/") . " " . h($jar, "http://10.0.0.1/") . " " . h($jar, "http://9.10.0.0.1/"));
+    dumped($jar, "ip");
     $jar->clear();
 
     # paths
@@ -62,12 +109,24 @@ func main() int {
     $jar->add("http://h.example/x/y/z", "c=3");
     say("path8 " . h($jar, "http://h.example/") . " " . h($jar, "http://h.example/x") . " " . h($jar, "http://h.example/x/y") . " " . h($jar, "http://h.example/x/y/"));
     $jar->clear();
+    $jar->add("http://www.example.com/foo/bar", "p1=1; Path=/foo/");
+    $jar->add("http://www.example.com/foo/bar", "p2=2; Path=/foo");
+    say("path9 " . h($jar, "http://www.example.com/foo") . " " . h($jar, "http://www.example.com/foo/") . " " . h($jar, "http://www.example.com/foo/bar") . " " . h($jar, "http://www.example.com/foobar"));
+    $jar->clear();
+    # %XX in a request path and in a Path attribute
+    $jar->add("http://h.example/a%20b/c", "esc=1");
+    $jar->add("http://h.example/", "attr=2; Path=/x%2Fy");
+    say("path10 " . h($jar, "http://h.example/a b/d") . " " . h($jar, "http://h.example/a%20b/d") . " " . h($jar, "http://h.example/x/y/z") . " " . h($jar, "http://h.example/x%2fy"));
+    dumped($jar, "path10");
+    $jar->clear();
 
     # Secure and HttpOnly
     $jar->add("https://s.example/", "sec=1; Secure");
     $jar->add("https://s.example/", "plain=2; HttpOnly");
     $jar->add("http://s.example/", "viahttp=3; SECURE");
-    say("secure " . h($jar, "http://s.example/") . " " . h($jar, "https://s.example/"));
+    $jar->add("http://s.example/", "flagval=4; Secure=no; HttpOnly=0");
+    say("secure " . h($jar, "http://s.example/") . " " . h($jar, "https://s.example/") . " " . h($jar, "HTTPS://s.example/"));
+    dumped($jar, "secure");
     $jar->clear();
 
     # expiry
@@ -78,17 +137,56 @@ func main() int {
     $jar->add("http://e.example/", "both=1; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=600");
     $jar->add("http://e.example/", "both2=1; Max-Age=0; Expires=Wed, 09 Jun 2100 10:18:14 GMT");
     $jar->add("http://e.example/", "junk=1; Max-Age=soon");
+    $jar->add("http://e.example/", "num=1; Max-Age=900 seconds");
+    $jar->add("http://e.example/", "emptyage=1; Max-Age=");
+    $jar->add("http://e.example/", "bareexp=1; Expires");
+    $jar->add("http://e.example/", "emptyexp=1; Expires=");
+    $jar->add("http://e.example/", "twice=1; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Expires=Thu, 10 Jun 2100 10:18:14 GMT");
     say("exp2 " . h($jar, "http://e.example/"));
     foreach my $c ($jar->cookies_for("http://e.example/")) {
         my str $e = "session";
         if (exists($c->{"expires"})) {
             my int $d = $c->{"expires"} - core::time();
-            $e = $c->{"name"} eq "far" ? "at " . $c->{"expires"} : ($d > 590 && $d <= 600 ? "in about 600" : ($d > 3590 && $d <= 3600 ? "in about 3600" : "unexpected " . $d));
+            $e = $d > 100000 ? "at " . $c->{"expires"} : ($d > 500 && $d <= 600 ? "in about 600" : ($d > 800 && $d <= 900 ? "in about 900" : ($d > 3400 && $d <= 3600 ? "in about 3600" : "unexpected " . $d)));
         }
         say("exp3 " . $c->{"name"} . " " . $e);
     }
-    say("exp4 " . ok($jar->add("http://e.example/", "keep=; Max-Age=0")) . " " . ok($jar->add("http://e.example/", "far=x; Expires=Sunday, 06-Nov-94 08:49:37 GMT")) . " " . h($jar, "http://e.example/"));
-    my array @dates = ("Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "06 Nov 2094 08:49:37", "Wed, 09-Jun-2100 10:18:14 GMT", "Thu, 01 Jan 2099 00:00:00 GMT", "1 jan 69 0:0:0", "Feb 30 2099 25:00:00", "2099");
+    say("exp4 " . ok($jar->add("http://e.example/", "keep=; Max-Age=0")) . " " . ok($jar->add("http://e.example/", "far=x; Expires=Sunday, 06-Nov-94 08:49:37 GMT")) . " " . ok($jar->add("http://e.example/", "twice=2; Expires=garbage")) . " " . h($jar, "http://e.example/"));
+    $jar->clear();
+    # the dist's add.t: Max-Age wins over Expires
+    $jar->add("http://example.com/", "lang=en-us; Max-Age=100; Expires=Thu, 1 Jan 1970 00:00:00 GMT");
+    $jar->add("http://example.com/", "SID=0000000000000000; Expires=Thu, 3 Jan 4841 00:00:00 GMT");
+    $jar->add("http://example.com/", "SID=31d4d96e407aad42; Max-Age=0; Expires=Thu, 3 Jan 4841 00:00:00 GMT");
+    $jar->add("http://example.com/", "FOO=0000000000000000; Max-Age=-100; Expires=Thu, 3 Jan 4841 00:00:00 GMT");
+    say("exp5 " . h($jar, "http://example.com/"));
+    $jar->clear();
+    $jar->add("http://example.com/", "SID=31d4d96e407aad42");
+    $jar->add("http://example.com/", "SID=0000000000000000");
+    say("exp6 last one wins " . h($jar, "http://example.com/"));
+    $jar->add("http://example.com/", "SID=0000000000000000; Max-Age=-60");
+    say("exp6 expired removes " . h($jar, "http://example.com/"));
+    $jar->add("http://example.com/foo/bar", "SID=31d4d96e407aad42; Path=/");
+    $jar->add("http://example.com/foo/bar", "SID=0000000000000000");
+    say("exp6 separated by path " . h($jar, "http://example.com/foo/bar") . " " . h($jar, "http://example.com/"));
+    $jar->clear();
+
+    # Expires dates (HTTP::Date::str2time); TZ is America/New_York
+    my array @dates = ("Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994",
+        "Wed, 09 Jun 2100 10:18:14 GMT", "Wed, 09-Jun-2100 10:18:14 GMT", "Thu, 01 Jan 2099 00:00:00 GMT",
+        "Wed, 9 Jun 2100 10:18:14 GMT", "09 Jun 2100 10:18:14 GMT", "09 Jun 2100 10:18:14", "09 Jun 2100 10:18:14 UTC",
+        "09 Jun 2100 10:18:14 +0200", "09 Jun 2100 10:18:14 -0530", "09 Jun 2100 10:18 Z", "09 Jun 2100",
+        "Wednesday, 09-Jun-68 10:18:14 GMT", "09-Jun-68 10:18:14 GMT", "9/jun/2100 10:18:14 GMT", "09 JUN 2100 10:18:14 GMT",
+        "09 june 2100 10:18:14 GMT", "09 06 2100 10:18:14 GMT", "09 13 2100 10:18:14 GMT",
+        "Wed Jun  9 10:18:14 2100", "Wed Jun  9 10:18:14 GMT 2100", "Jun  9 10:18 2100", "Jun  9 2100", "Jan  1 00:00",
+        "2100-06-09T10:18:14Z", "2100-06-09 10:18:14", "2100-06-09 10:18:14 +0100", "2100-06-09 10:18:14-01:00", "21000609T101814Z", "2100-06-09", "2100-06-09T10:18:14.5Z",
+        "06-09-00 10:18PM", "06-09-2100 12:05AM", "06-09-2100 12:05PM",
+        "Tue, 30 Feb 2100 10:18:14 GMT", "30 Feb 2100 10:18:14 GMT", "Wed, 09 Jun 2100 25:00:00 GMT", "09 Jun 2100 10:61:00 GMT",
+        "Wed, 09 Xyz 2100 10:18:14 GMT", "Thu, 31 Dec 1969 23:59:59 GMT", "Thu, 01 Jan 1970 00:00:00 GMT", "01 Jan 1970 00:00:00 +0100",
+        "09 Jun 2100 10:18:14 EST", "09 Jun 2100 10:18:14 est", "09 Jun 2100 10:18:14 EDT", "09 Jun 2100 10:18:14 CEST", "09 Jun 2100 10:18:14 PST",
+        "Wed Jun  9 10:18:14 EST 2100", "Wed, 09 Jun 2100 10:18:14 JST", "09 Jun 2100 10:18:14 NZDT", "09 Jun 2100 10:18:14 XYZ", "09 Jun 2100 10:18:14 IST",
+        "09 Jun 2100 10:18:14 UT", "09 Jun 2100 10:18:14 +123", "09 Jun 2100 10:18:14 -05", "09 Jun 2100 10:18:14 MET DST", "09 Jun 2100 10:18:14 WET",
+        "1 jan 69 0:0:0", "2099", "", "  Wed, 09 Jun 2100 10:18:14 GMT  ", "Wed, 09 Jun 2100 10:18:14 gmt", "Wed, 09 Jun 2100 10:18:14 GMT (UTC)",
+        "Wed, 09 Jun 2100 10:18:14 GMT and then a lot of other text that makes this long", "Thu, 3 Jan 4841 00:00:00 GMT", "09 Jun 100 10:18:14 GMT");
     my scalar $dj = HTTP::CookieJar->new();
     foreach my str $d (@dates) {
         $dj->clear();
@@ -97,38 +195,37 @@ func main() int {
         my array @all = $dj->dump_cookies();
         say("date [" . $d . "] " . (scalar(@one) == 1 ? (exists($one[0]->{"expires"}) ? "" . $one[0]->{"expires"} : "session") : (scalar(@all) == 0 ? "expired" : "?")));
     }
-    $jar->clear();
 
     # parsing
-    say("parse1 " . ok($jar->add("http://p.example/", "")) . " " . ok($jar->add("http://p.example/", undef)) . " " . ok($jar->add("http://p.example/", "=novalue")) . " " . ok($jar->add("http://p.example/", "; Path=/")) . " " . ok($jar->add("http://p.example/", "noequals")));
+    say("parse1 " . ok($jar->add("http://p.example/", "")) . " " . ok($jar->add("http://p.example/", undef)) . " " . ok($jar->add("http://p.example/", "=novalue")) . " " . ok($jar->add("http://p.example/", "; Path=/")) . " " . ok($jar->add("http://p.example/", "noequals")) . " " . ok($jar->add("http://p.example/", ";")) . " " . ok($jar->add("http://p.example/", "   ")) . " " . ok($jar->add("http://p.example/", " = ; Path=/")) . " " . ok($jar->add("http://p.example/", "; Max-Age: 1360343635")));
     $jar->add("http://p.example/", "  spaced  =  v 1  ; PATH = / ; unknown=zz; ;; HTTPONLY");
     $jar->add("http://p.example/", "eq=a=b=c");
     $jar->add("http://p.example/", "quoted=\"q v\"");
     $jar->add("http://p.example/", "empty=");
+    $jar->add("http://p.example/", "trail=1 ; ; ; ");
+    $jar->add("http://p.example/", "attrs=1; Path=/; Secure=; HttpOnly; Comment=x; Version=1; SameSite=Lax; hostonly; creation_time=5");
     say("parse2 " . h($jar, "http://p.example/"));
-    foreach my $c ($jar->cookies_for("http://p.example/")) {
-        my array @ks = ();
-        foreach my str $k (sort(keys(%{$c}))) {
-            push(@ks, $k . "=" . ($k =~ /_time$/ ? ($c->{$k} > 1700000000 ? "T" : "?") : $c->{$k}));
-        }
-        say("parse3 " . join(" ", @ks));
+    foreach my $c ($jar->cookies_for("https://p.example/")) {
+        say("parse3 " . fields($c));
     }
-    try {
-        $jar->add("not a url", "a=1");
-        say("parse4 no error");
-    } catch ($e) {
-        my str $m = "" . $e;
-        $m =~ s/\n$//;
-        say("parse4 " . $m);
+    say("parse4 " . err(func () { $jar->add("not a url", "a=1"); }));
+    say("parse5 " . err(func () { $jar->cookie_header("/relative"); }));
+    say("parse6 " . err(func () { $jar->add("", "a=1"); }) . " | " . err(func () { $jar->add(undef, "a=1"); }) . " | " . err(func () { $jar->cookies_for(""); }) . " | " . err(func () { $jar->cookie_header(undef); }) . " | " . err(func () { $jar->cookies_for("www.example.com/x"); }));
+    say("parse7 " . err(func () { $jar->add("", ""); }) . " | " . err(func () { $jar->add("mailto:x", undef); }));
+    $jar->clear();
+
+    # cookies_for returns copies; last_access_time moves, creation_time stays
+    $jar->add("http://c.example/foo/bar/", "SID=2; Path=/");
+    $jar->add("http://c.example/foo/bar/", "SID=1; Path=/foo");
+    $jar->add("http://c.example/foo/bar/", "SID=0; Path=/foo/bar");
+    my array @first = $jar->cookies_for("http://c.example/foo/bar/");
+    foreach my $c (@first) {
+        $c->{"creation_time"} = 0;
+        $c->{"value"} = "changed";
     }
-    try {
-        $jar->cookie_header("/relative");
-        say("parse5 no error");
-    } catch ($e) {
-        my str $m = "" . $e;
-        $m =~ s/\n$//;
-        say("parse5 " . $m);
-    }
+    my array @again = $jar->cookies_for("http://c.example/foo/bar/");
+    say("copies " . scalar(@again) . " " . join(",", map { $_->{"value"} } @again) . " " . join(",", map { $_->{"creation_time"} > 0 && $_->{"last_access_time"} >= $_->{"creation_time"} ? "times ok" : "times wrong" } @again));
+    say("copies replaced keeps creation_time " . ok($jar->add("http://c.example/foo/bar/", "SID=new; Path=/foo")) . " " . h($jar, "http://c.example/foo/bar/"));
     $jar->clear();
 
     # order: longest path first, then oldest; replacing keeps the place
@@ -143,22 +240,56 @@ func main() int {
     say("order2 " . h($jar, "http://o.example/a/b/c"));
     say("order3 " . h($jar, "http://o.example/a/x") . " " . h($jar, "http://o.example/"));
     $jar->clear();
+    # the dist's sort.t
+    $jar->add("http://foo.bar.baz.example.com/", "SID=0; Path=/; Domain=bar.baz.example.com");
+    $jar->add("http://foo.bar.baz.example.com/", "SID=1; Path=/; Domain=baz.example.com");
+    $jar->add("http://foo.bar.baz.example.com/", "SID=2; Path=/; Domain=example.com");
+    say("order4 " . h($jar, "http://foo.bar.baz.example.com/") . " " . h($jar, "http://baz.example.com/") . " " . h($jar, "http://x.example.com/"));
+    $jar->clear();
 
     # dump and load
     $jar->add("https://www.d.example/x/y", "one=1; Domain=d.example; Path=/x; Secure; HttpOnly; Expires=Wed, 09 Jun 2100 10:18:14 GMT");
     $jar->add("http://www.d.example/x/y", "two=2");
     my array @dump = $jar->dump_cookies();
-    foreach my str $l (@dump) {
-        say("dump " . norm($l));
-    }
+    dumped($jar, "dump");
     my array @pers = $jar->dump_cookies({ persistent => 1 });
     say("dump-persistent " . scalar(@pers) . " " . norm($pers[0]));
+    my array @notpers = $jar->dump_cookies({ persistent => 0 });
+    say("dump-not-persistent " . scalar(@notpers));
     my scalar $copy = HTTP::CookieJar->new();
-    say("load " . $copy->load_cookies(@dump, "nodomain=1; Path=/", "", "three=3; Domain=l.example; Path=/"));
+    my scalar $ret = $copy->load_cookies(@dump, "nodomain=1; Path=/", "", "nopath=1; Domain=l.example", "three=3; Domain=l.example; Path=/");
+    say("load " . ref($ret) . " " . ($ret == $copy ? "same object" : "another"));
     say("loaded " . h($copy, "https://www.d.example/x/y") . " " . h($copy, "http://www.d.example/x/y") . " " . h($copy, "http://other.d.example/x/z") . " " . h($copy, "https://other.d.example/x/z") . " " . h($copy, "http://sub.l.example/"));
-    foreach my str $l ($copy->dump_cookies()) {
-        say("dump2 " . norm($l));
+    dumped($copy, "dump2");
+    # what load_cookies keeps
+    my scalar $lj = HTTP::CookieJar->new()->load_cookies(
+        "a=1; Domain=l.example; Path=/; Creation_Time=1000; Last_Access_Time=2000; HostOnly",
+        "b=2; Domain=.l.example; Path=/p%20q; Max-Age=5; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Secure; HttpOnly",
+        "c=3; Domain=l.example; Path=/; Expires=Thu, 01 Jan 1970 00:00:10 GMT",
+        "d=4; Domain=l.example; Path=/; Expires=garbage; Comment=x",
+        "e=5; domain=L.Example; path=rel; creation_time=abc");
+    dumped($lj, "load2");
+    say("load2 header " . h($lj, "https://l.example/p q/r") . " " . h($lj, "http://www.l.example/"));
+    foreach my $c ($lj->cookies_for("https://l.example/p q/r")) {
+        say("load2 cookie " . fields($c));
     }
+    $lj->load_cookies("a=replaced; Domain=l.example; Path=/");
+    say("load2 replaced " . h($lj, "http://l.example/"));
+    # the dist's save.t
+    my scalar $sj = HTTP::CookieJar->new();
+    say("save empty " . scalar(my @e0 = $sj->dump_cookies()) . " " . scalar(my @e1 = HTTP::CookieJar->new()->load_cookies()->dump_cookies()));
+    $sj->add("http://www.example.com/", "SID=31d4d96e407aad42; Path=/; Secure; HttpOnly");
+    $sj->add("http://www.example.com/", "lang=en_US; Path=/; Domain=example.com; Secure; HttpOnly; Max-Age = 3600");
+    my array @sl = $sj->dump_cookies();
+    my scalar $sj2 = HTTP::CookieJar->new()->load_cookies(@sl);
+    say("save roundtrip " . scalar(@sl) . " " . scalar(my @e2 = $sj2->dump_cookies()) . " " . (join("|", sort { $a cmp $b; } $sj->dump_cookies()) eq join("|", sort { $a cmp $b; } $sj2->dump_cookies()) ? "same" : "different") . " " . h($sj2, "https://www.example.com/"));
+    my array @sp = $sj->dump_cookies({ persistent => 1 });
+    $sp[0] =~ s/Expires=[^;]+/Expires=E/;
+    say("save persistent " . scalar(@sp) . " " . norm($sp[0]));
+    my scalar $sj3 = HTTP::CookieJar->new();
+    $sj3->load_cookies("lang=en_US; Path=/; Domain=example.com; Secure; HttpOnly; Max-Age = 3600", "SID=31d4d96e407aad42; Path=/; Secure; HttpOnly");
+    dumped($sj3, "save liberal");
+    $jar->clear();
 
     # the jar inside HTTP::Tiny
     my scalar $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5, Timeout => 20);
@@ -217,13 +348,7 @@ func main() int {
     say("tiny7 " . $http->get($B . "/logout")->{"content"});
     say("tiny8 " . $http->get($B . "/settings/view")->{"content"});
     say("tiny9 " . $http->get($B . "/", { headers => { Cookie => "manual=1" } })->{"content"});
-    my array @left = ();
-    foreach my str $l ($tj->dump_cookies()) {
-        my str $t = norm($l);
-        $t =~ s/; Creation_Time=T; Last_Access_Time=T//;
-        push(@left, $t);
-    }
-    say("tiny-jar " . join(" | ", @left));
+    dumped($tj, "tiny-jar");
     say("tiny-same " . ($http->cookie_jar() == $tj ? "same jar" : "another"));
     $http->get($B . "/quit");
     my int $st = core::waitpid($pid, 0);

@@ -4,7 +4,10 @@ version "1.0.0";
 use IO::Socket::INET;
 
 # MIME::Lite - build (and send) single-part and multipart mail messages,
-# in the style of Perl's MIME::Lite 3.033.
+# after Perl's MIME::Lite 3.039. The message text, the header rules, the
+# errors and the SMTP conversation were compared with that module (CPAN,
+# Perl 5.38, with Mail::Address and without MIME::Types installed) by a
+# twin of t/perl_modules_test/mime_lite.strada.
 #
 #   use MIME::Lite;
 #
@@ -23,83 +26,123 @@ use IO::Socket::INET;
 #
 # new() / build() parameters, as in Perl: Type (TEXT, HTML, BINARY, AUTO or
 # a MIME type), Data (a string or a reference to an array of strings), Path
-# (a file), Encoding (7bit, 8bit, binary, base64, quoted-printable; default
-# by type: text and message 8bit, multipart 7bit, anything else base64),
-# Filename, Disposition, Id, Length, Top, Datestamp, ReadNow, and header
-# fields: the known names (From, To, Cc, Bcc, Subject, Date, Message-Id,
-# Reply-To, Sender, Return-Path, Organization, Comments, Keywords,
-# References, In-Reply-To, Received, Encrypted, Approved, MIME-Version),
-# any Content-*, Resent-* or X-* name, and any name written "Name:".
+# (a file; "<file" too), Encoding (7bit, 8bit, binary, base64,
+# quoted-printable; default by type, as Perl without MIME::Types: text,
+# message and multipart binary, anything else base64), Filename,
+# Disposition, Id, Length, Top, Datestamp, ReadNow, and header fields: the
+# known names (From, To, Cc, Bcc, Subject, Date, Message-Id, Reply-To,
+# Sender, Return-Path, Organization, Comments, Keywords, References,
+# In-Reply-To, Received, Encrypted, Approved, MIME-Version), any
+# Content-*, Resent-* or X-* name, and any name written "Name:" or "-name".
 #
 # Methods: attach(PART) / attach(PARAMS), add(TAG, VALUE), attr(ATTR [,
 # VALUE]) ("content-type", "content-type.charset", ...), delete(TAG),
 # replace(TAG, VALUE), get(TAG [, INDEX]), fields(), field_order(TAGS),
-# filename([NAME]), data([DATA]), path([PATH]), binmode([N]), read_now(),
-# sign(Data => TEXT | Path => FILE), scrub(), preamble([TEXT]), parts(),
-# parts_DFS(), get_length(), top_level(ONOFF), verify_data(),
-# as_string() / stringify(), header_as_string() / stringify_header(),
-# body_as_string() / stringify_body(), print([HANDLE]), print_header,
-# print_body, send(...), send_by_smtp, send_by_sendmail, send_by_sub,
-# send_by_testfile, last_send_successful().
+# fields_as_string(FIELDS), filename([NAME]), data([DATA]), path([PATH]),
+# binmode([N]), read_now(), sign(Data => TEXT | Path => FILE), scrub(),
+# preamble([TEXT]), parts(), parts_DFS(), get_length(), top_level(ONOFF),
+# verify_data(), suggest_type(PATH), suggest_encoding(TYPE), as_string() /
+# stringify(), header_as_string() / stringify_header(), body_as_string() /
+# stringify_body(), print([HANDLE]), print_header, print_body, send(...),
+# send_by_smtp, send_by_sendmail, sendmail, send_by_sub, send_by_testfile,
+# last_send_successful(), quiet([ONOFF]); functions
+# MIME::Lite::fold_header(VALUE) and MIME::Lite::extract_only_addrs(TEXT).
+#
+# Settings, as Perl's: $MIME::Lite::VANILLA, $MIME::Lite::QUIET,
+# $MIME::Lite::AUTO_CC, $MIME::Lite::AUTO_ENCODE,
+# $MIME::Lite::AUTO_CONTENT_TYPE, $MIME::Lite::AUTO_VERIFY.
 #
 # Deterministic output: $MIME::Lite::VANILLA = 1 leaves out the X-Mailer
 # field and makes the boundaries "_----------=_0", "_----------=_1", ...
-# ($MIME::Lite::BCount is the next number); a boundary can also be set
-# with attr("content-type.boundary" => TEXT). Give Date => TEXT (or
-# Datestamp => 0) for the date and "Message-Id" => TEXT for the id (none
-# is made up, as in Perl).
+# (otherwise "_----------=_" and 32 random hexadecimal digits); a boundary
+# can also be set with attr("content-type.boundary" => TEXT). Give
+# Date => TEXT (or Datestamp => 0) for the date and "Message-Id" => TEXT
+# for the id (none is made up, as in Perl).
 #
-# Different from Perl's MIME::Lite:
+# Things that are Perl's and may surprise:
+# - A field value longer than 72 characters without a newline is folded
+#   (fold_header). A field whose value is "" is not written, which is how
+#   a MIME field is suppressed: replace("content-disposition", "").
+# - $msg->send(HOW) with nothing after HOW uses the default method and its
+#   arguments, whatever HOW says; MIME::Lite->send(HOW) with nothing after
+#   HOW dies ("class method send must have HOW... arguments").
+# - send_by_smtp needs a To, Cc or Bcc field even when To => [...] is given.
+#
+# Different from Perl's MIME::Lite 3.039:
 # - Header values with non-ASCII characters are written as RFC 2047
 #   encoded-words (=?UTF-8?B?...?=, folded with a newline and a space so
 #   that no header line holding one is longer than 76 characters; a value
-#   that is not valid UTF-8 is
-#   labelled ISO-8859-1). In the address fields (From, To, Cc, Bcc,
-#   Reply-To, Sender, Return-Path, Resent-*) only display names are
-#   encoded, never anything with "<" or "@". Perl's module writes the
-#   value as it is. Turn it off with $MIME::Lite::ENCODE_HEADERS = 0.
+#   that is not valid UTF-8 is labelled ISO-8859-1). In the address fields
+#   (From, To, Cc, Bcc, Reply-To, Sender, Return-Path, Resent-*) only
+#   display names are encoded, never anything with "<" or "@". Perl's
+#   module writes the bytes as they are. Turn it off with
+#   $MIME::Lite::ENCODE_HEADERS = 0.
 # - Data is bytes: a character string is written as its UTF-8 bytes
 #   (Perl: Latin-1 for characters below 256, a "Wide character" warning
 #   above), and Content-Length counts bytes.
+# - scrub() without arguments does what the documentation says: it drops
+#   Content-Length, Content-Disposition (unless only a file name is set
+#   there), a 7bit / 8bit / binary Content-Transfer-Encoding, a us-ascii
+#   charset and a bare "text/plain" Content-Type. Perl's 3.039 dies in it
+#   ("Can't use string ("text/plain") as a HASH ref") after dropping the
+#   first three. scrub([TAGS]) is the same in both.
 # - No FH parameter, no "cmd |" paths, no MIME::Types: Type => "AUTO"
 #   uses a short built-in table of file extensions (anything unknown is
-#   application/octet-stream), and the default encodings are those listed
-#   above.
+#   application/octet-stream, which is all Perl says without MIME::Types),
+#   and suggest_encoding never asks MIME::Types.
+# - MIME::Lite::extract_only_addrs is this module's own reader of address
+#   lists ("Name <a@x>, b@y (comment)"), close to Mail::Address, which
+#   Perl uses when it is installed; Perl's fallback dies on a comment.
+#   There is no extract_full_addrs.
 # - print() takes a Strada file handle (default STDOUT), not a glob or an
-#   object.
-# - A field whose value is the empty string is left out of the header
-#   (this is how Perl's documentation says a MIME field is suppressed:
-#   replace("content-disposition", "")).
-# - The warning for add() on a MIME field has no "at FILE line N".
+#   object. No print_for_smtp, no send_by_smtp_simple, no MIME::Lite::IO_*
+#   classes, no $MIME::Lite::PARANOID or ::DEBUG.
+# - The date is made here (MIME::Lite::email_date([TIME]), the text
+#   Email::Date::Format::email_date gives).
+# - Messages of errors and of the warning for add() on a MIME field have
+#   no " at FILE line N." tail.
 # - send("smtp", HOST, ARGS) speaks SMTP itself over IO::Socket::INET
-#   (Perl uses Net::SMTP): ARGS are Port (25), Hello, Timeout (seconds,
-#   default 120), AuthUser / AuthPass (AUTH PLAIN, or LOGIN when the
-#   server offers only that), From and To (envelope addresses; default
-#   the Return-Path or From field, and the To, Cc and Bcc fields). No TLS,
-#   no Debug, no NoAuth. The Bcc field is not transmitted. It returns 1 or
-#   dies with "SMTP ... command failed" / "Failed to connect to mail
-#   server". send("sendmail", COMMAND) pipes the message to COMMAND
-#   (default "/usr/lib/sendmail -t -oi -oem"); the PARAM => VALUE form
-#   (Sendmail, BaseArgs, SetSender, FromSender) is not supported.
-#   As in Perl, a COMMAND that exits without reading its input ends the
-#   calling program with SIGPIPE (ignore that signal to get 0 instead).
-# - X-Mailer is "MIME::Lite 3.033 (Strada)".
-# - No default exports, no MIME::Lite->quiet / ->field_order as accessors
-#   of anything but the settings documented here: quiet(ONOFF) sets
-#   $MIME::Lite::QUIET.
+#   (Perl uses Net::SMTP); for the same message the two send the same
+#   lines. ARGS are Port (25), Hello (default "localhost.localdomain"),
+#   Timeout (seconds, default 120), AuthUser / AuthPass (AUTH PLAIN with
+#   the user as authorization id too, as Authen::SASL sends it, or LOGIN
+#   when the server offers only that; Perl leaves the choice to
+#   Authen::SASL, which takes LOGIN first when both are offered, and
+#   needs that module), NoAuth, From and To (envelope addresses; default the
+#   Return-Path or From field, and the To, Cc and Bcc fields). No TLS, no
+#   Debug, no Size / Return / Bits / SkipBad / Notify. The Bcc field is
+#   not transmitted. It returns 1 or dies: "SMTP mail() command failed: "
+#   and so on, a newline, the server's text (where Perl puts the text of
+#   $! after the colon, nothing is put), or "SMTP Failed to connect to
+#   mail server: REASON".
+# - Sending by SMTP leaves the message as it was. Perl's send_by_smtp
+#   replaces the last newline of a part with binary encoding by a carriage
+#   return, in the message itself, and with a current Net::SMTP that
+#   carriage return is transmitted as well.
+# - send_by_sendmail(PARAM => VALUE, ...) starts the program through the
+#   shell with every word quoted (Perl: fork and exec), and dies with "No
+#   sendmail command available" when no program is given or found (Perl
+#   returns 1). As in Perl, a command that exits without reading its input
+#   ends the calling program with SIGPIPE (ignore that signal to avoid it).
+# - X-Mailer is "MIME::Lite 3.039 (Strada)" (Perl lists the versions of
+#   the modules it loaded).
+# - $MIME::Lite::BCount, the number of the next VANILLA boundary, can be
+#   read and set (Perl keeps it private).
 
 our int $VANILLA = 0;
-our int $QUIET = 0;
+our scalar $QUIET = undef;
+our int $AUTO_CC = 1;
 our int $AUTO_ENCODE = 1;
 our int $AUTO_CONTENT_TYPE = 0;
 our int $AUTO_VERIFY = 1;
 our int $ENCODE_HEADERS = 1;
 our int $BCount = 0;
-our str $VERSION = "3.033";
+our str $VERSION = "3.039";
 our str $Sender = "sendmail";
 our hash %SenderArgs = ();
 our scalar $FieldOrder = undef;
-our str $SENDMAIL = "/usr/lib/sendmail -t -oi -oem";
+our scalar $SENDMAIL = undef;
+our int $sendmail_looked = 0;
 
 # ------------------------------------------------------------------
 # helpers
@@ -141,9 +184,12 @@ private func known_field(str $tag) int {
 }
 
 func gen_boundary() str {
-    my str $b = "_----------=_" . ($VANILLA ? "" : "" . core::time() . core::getpid()) . $BCount;
-    $BCount = $BCount + 1;
-    return $b;
+    if ($VANILLA) {
+        my str $b = "_----------=_" . $BCount;
+        $BCount = $BCount + 1;
+        return $b;
+    }
+    return "_----------=_" . core::random_bytes_hex(16);
 }
 
 # Days from 1970-01-01 to a civil date
@@ -502,13 +548,15 @@ func new(scalar $class, scalar ...@args) scalar {
     return $obj;
 }
 
-private func suggest_encoding(str $ctype) str {
-    my array @p = split(/\//, lc($ctype));
+# suggest_encoding(TYPE) - the encoding new() picks for a content type
+func suggest_encoding(scalar $self, scalar ...@more) str {
+    my scalar $ctype = scalar(@more) > 0 ? $more[0] : $self;
+    my array @p = split(/\//, lc(defined($ctype) ? "" . $ctype : ""));
     my str $major = scalar(@p) > 0 ? $p[0] : "";
-    if ($major eq "text" || $major eq "message") {
-        return "8bit";
+    if ($major eq "text" || $major eq "message" || $major eq "multipart") {
+        return "binary";
     }
-    return $major eq "multipart" ? "7bit" : "base64";
+    return "base64";
 }
 
 func suggest_type(scalar $self_or_path, scalar ...@more) str {
@@ -553,11 +601,9 @@ func build(scalar $self, scalar ...@args) scalar {
     }
 
     # content type
-    my str $type = "TEXT";
+    my str $type = $AUTO_CONTENT_TYPE ? "AUTO" : "TEXT";
     if (defined($params{"Type"}) && "" . $params{"Type"} ne "" && "" . $params{"Type"} ne "0") {
         $type = "" . $params{"Type"};
-    } elsif ($AUTO_CONTENT_TYPE && defined($params{"Path"})) {
-        $type = "AUTO";
     }
     if ($type eq "TEXT") {
         $type = "text/plain";
@@ -566,7 +612,7 @@ func build(scalar $self, scalar ...@args) scalar {
     } elsif ($type eq "BINARY") {
         $type = "application/octet-stream";
     } elsif ($type eq "AUTO") {
-        $type = MIME::Lite::suggest_type(defined($params{"Path"}) ? $params{"Path"} : $params{"Filename"});
+        $type = MIME::Lite::suggest_type($params{"Path"});
     }
     $type = lc($type);
     MIME::Lite::attr($self, "content-type", $type);
@@ -599,7 +645,7 @@ func build(scalar $self, scalar ...@args) scalar {
 
     # encoding
     my str $enc = "binary";
-    if (defined($params{"Encoding"}) && "" . $params{"Encoding"} ne "") {
+    if (defined($params{"Encoding"}) && "" . $params{"Encoding"} ne "" && "" . $params{"Encoding"} ne "0") {
         $enc = "" . $params{"Encoding"};
     } elsif ($AUTO_ENCODE) {
         $enc = MIME::Lite::suggest_encoding($type);
@@ -611,7 +657,7 @@ func build(scalar $self, scalar ...@args) scalar {
 
     # disposition
     my scalar $disp = undef;
-    if (defined($params{"Disposition"}) && "" . $params{"Disposition"} ne "") {
+    if (defined($params{"Disposition"}) && "" . $params{"Disposition"} ne "" && "" . $params{"Disposition"} ne "0") {
         $disp = $params{"Disposition"};
     } elsif (!$is_multipart) {
         $disp = "inline";
@@ -668,6 +714,7 @@ func top_level(scalar $self, scalar $onoff) void {
     } else {
         delete($self->{"Attrs"}->{"mime-version"});
         MIME::Lite::delete($self, "X-Mailer");
+        MIME::Lite::delete($self, "Date");
     }
 }
 
@@ -710,7 +757,7 @@ func attach(scalar $self, scalar ...@args) scalar {
 
 func add(scalar $self, str $tag_in, scalar $value) void {
     my str $tag = lc($tag_in);
-    if (MIME::Lite::is_mime_field($tag) && !$QUIET) {
+    if (MIME::Lite::is_mime_field($tag) && !(defined($QUIET) && $QUIET)) {
         print(STDERR, "Explicitly setting a MIME header field (" . $tag . ") is dangerous:\nuse the attr() method instead.\n");
     }
     my array @vals = ();
@@ -829,17 +876,20 @@ func fields(scalar $self) scalar {
         if (defined($subs->{$tag})) {
             my array @st = sort(keys(%{$subs->{$tag}}));
             foreach my $s (@st) {
-                if (defined($subs->{$tag}->{$s})) {
-                    $val .= "; " . $s . "=\"" . $subs->{$tag}->{$s} . "\"";
+                my str $sv = defined($subs->{$tag}->{$s}) ? "" . $subs->{$tag}->{$s} : "";
+                if ($s =~ /\*$/) {
+                    # an RFC 2231 parameter (name*=...) is written as it is
+                    $val .= "; " . $s . "=" . $sv;
+                } else {
+                    $sv =~ s/(["\\])/\\$1/g;
+                    $val .= "; " . $s . "=\"" . $sv . "\"";
                 }
             }
         }
+        $val =~ s/[\r\n]//g;
         push(@fields, [$tag, $val]);
     }
     foreach my $f (@{$self->{"Header"}}) {
-        if ("" . $f->[1] eq "") {
-            next;
-        }
         push(@fields, [$f->[0], $f->[1]]);
     }
     my scalar $order = defined($self->{"FieldOrder"}) ? $self->{"FieldOrder"} : $FieldOrder;
@@ -865,24 +915,75 @@ func fields(scalar $self) scalar {
     return \@fields;
 }
 
+# "message-id" is written "Message-Id": a lower-case letter that starts a
+# word becomes upper case
 private func pretty_tag(str $tag) str {
-    my array @p = split(/-/, $tag, -1);
-    my array @o = ();
-    foreach my $w (@p) { push(@o, ucfirst($w)); }
-    my str $t = join("-", @o);
+    my str $t = "";
+    my int $n = length($tag);
+    my int $i = 0;
+    my int $in_word = 0;
+    while ($i < $n) {
+        my str $ch = substr($tag, $i, 1);
+        if ($ch =~ /^[A-Za-z0-9_]$/) {
+            $t .= $in_word ? $ch : uc($ch);
+            $in_word = 1;
+        } else {
+            $t .= $ch;
+            $in_word = 0;
+        }
+        $i++;
+    }
     $t =~ s/^mime-/MIME-/i;
     return $t;
+}
+
+# fold_header(VALUE) - a long field value cut into lines of at most 72
+# characters at white space, after "," or ";" where there is one
+func fold_header(scalar $value, scalar ...@eol_in) str {
+    my str $v = defined($value) ? "" . $value : "";
+    my str $eol = scalar(@eol_in) > 0 && defined($eol_in[0]) && "" . $eol_in[0] ne "" ? "" . $eol_in[0] : "\n";
+    $v =~ s/\r?\n(\s)/$1/g;
+    my str $folded = "";
+    while (1) {
+        if (length($v) < 72) {
+            $folded .= $v;
+            last;
+        }
+        my str $head = "";
+        my str $ws = "";
+        if ($v =~ /^(.{18,72}[;,])([ \t])/) {
+            $head = $1;
+            $ws = $2;
+        } elsif ($v =~ /^(.{18,72})([ \t])/) {
+            $head = $1;
+            $ws = $2;
+        } elsif ($v =~ /^(.{72,}?)([ \t])/) {
+            $head = $1;
+            $ws = $2;
+        } elsif ($v =~ /^(.*)/) {
+            $head = $1;
+        }
+        $v = substr($v, length($head) + length($ws));
+        $folded .= $head . $eol . $ws;
+    }
+    if (length($folded) >= length($eol) && substr($folded, length($folded) - length($eol)) eq $eol) {
+        $folded = substr($folded, 0, length($folded) - length($eol));
+    }
+    return $folded;
 }
 
 func fields_as_string(scalar $self, scalar $fields) str {
     my str $out = "";
     foreach my $f (@{$fields}) {
-        if (!defined($f->[1])) {
+        if (!defined($f->[1]) || "" . $f->[1] eq "") {
             next;
         }
         my str $value = MIME::Lite::octets($f->[1]);
         if ($ENCODE_HEADERS) {
             $value = MIME::Lite::encode_header_value($f->[0], $value);
+        }
+        if (core::byte_length($value) > 72 && index($value, "\n") < 0) {
+            $value = MIME::Lite::fold_header($value);
         }
         $out .= MIME::Lite::pretty_tag("" . $f->[0]) . ": " . $value . "\n";
     }
@@ -900,15 +1001,17 @@ func stringify_header(scalar $self) str {
 # ------------------------------------------------------------------
 # content
 
-func binmode(scalar $self, scalar ...@v) int {
+# binmode() - true when the part's file is read as binary: what
+# binmode(VALUE) set, else true for everything but text and message types
+func binmode(scalar $self, scalar ...@v) scalar {
     if (scalar(@v) > 0) {
-        $self->{"Binmode"} = $v[0] ? 1 : 0;
+        $self->{"Binmode"} = $v[0];
     }
     if (defined($self->{"Binmode"})) {
         return $self->{"Binmode"};
     }
     my scalar $ct = $self->{"Attrs"}->{"content-type"};
-    return defined($ct) && "" . $ct !~ /^(text|message)\//i ? 1 : 0;
+    return defined($ct) && "" . $ct !~ /^(text|message)\//i ? 1 : "";
 }
 
 func data(scalar $self, scalar ...@v) scalar {
@@ -923,19 +1026,25 @@ func data(scalar $self, scalar ...@v) scalar {
     return $self->{"Data"};
 }
 
+# The file a Path names ("<file" is that file)
+private func path_file(scalar $path) str {
+    my str $p = defined($path) ? "" . $path : "";
+    $p =~ s/^<//;
+    return $p;
+}
+
 func path(scalar $self, scalar ...@v) scalar {
     if (scalar(@v) > 0) {
         $self->{"Path"} = $v[0];
         my scalar $filename = undef;
-        if (defined($v[0]) && "" . $v[0] ne "") {
+        if (defined($v[0]) && "" . $v[0] ne "" && "" . $v[0] ne "0") {
             my str $p = "" . $v[0];
             if ($p =~ /\|$/) {
                 MIME::Lite::croak("MIME::Lite: a command as Path is not supported\n");
             }
-            $p =~ s/^<//;
-            $self->{"Path"} = $p;
+            $p = MIME::Lite::path_file($p);
             $filename = $p;
-            if ($p =~ /([^\/]+)\z/) {
+            if ($p =~ /([^\/]+)\/*\z/) {
                 $filename = $1;
             }
         }
@@ -978,16 +1087,16 @@ func get_length(scalar $self) scalar {
 }
 
 private func slurp_path(scalar $self) str {
-    my str $p = "" . $self->{"Path"};
+    my str $p = MIME::Lite::path_file($self->{"Path"});
     if (!(-f $p) || !(-r $p)) {
-        MIME::Lite::croak("open " . $p . ": " . ((-e $p) ? "Permission denied" : "No such file or directory") . "\n");
+        MIME::Lite::croak("open " . $self->{"Path"} . ": " . ((-e $p) ? "Permission denied" : "No such file or directory") . "\n");
     }
     my scalar $d = core::slurp($p);
     return defined($d) ? "" . $d : "";
 }
 
 func read_now(scalar $self) void {
-    if (defined($self->{"Path"})) {
+    if (defined($self->{"Path"}) && "" . $self->{"Path"} ne "" && "" . $self->{"Path"} ne "0") {
         $self->{"Data"} = MIME::Lite::slurp_path($self);
     }
 }
@@ -1029,7 +1138,7 @@ private func safe_attr(scalar $self, str $name) str {
 # scrub() - drop the MIME fields a reader does not need; scrub([TAGS])
 # drops those fields. Parts are scrubbed too.
 func scrub(scalar $self, scalar ...@a) void {
-    my int $was_quiet = $QUIET;
+    my scalar $was_quiet = $QUIET;
     $QUIET = 1;
     if (scalar(@a) == 0) {
         MIME::Lite::replace($self, "content-length", "");
@@ -1084,9 +1193,9 @@ func parts_DFS(scalar $self) array {
 
 # verify_data() - dies when a part's file cannot be read
 func verify_data(scalar $self) int {
-    if (!defined($self->{"Data"}) && defined($self->{"Path"})) {
-        my str $p = "" . $self->{"Path"};
-        if (!(-r $p) || !(-f $p)) {
+    if (defined($self->{"Path"}) && "" . $self->{"Path"} ne "" && "" . $self->{"Path"} ne "0") {
+        my str $p = MIME::Lite::path_file($self->{"Path"});
+        if (!(-r $p)) {
             MIME::Lite::croak($p . ": not readable\n");
         }
     }
@@ -1096,9 +1205,9 @@ func verify_data(scalar $self) int {
     return 1;
 }
 
-func quiet(scalar $class, scalar ...@v) int {
+func quiet(scalar $class, scalar ...@v) scalar {
     if (scalar(@v) > 0) {
-        $QUIET = $v[0] ? 1 : 0;
+        $QUIET = $v[0];
     }
     return $QUIET;
 }
@@ -1272,15 +1381,19 @@ func extract_only_addrs(scalar $value) array {
     return @out;
 }
 
-func last_send_successful(scalar $self) int {
-    return defined($self->{"last_send_successful"}) && $self->{"last_send_successful"} ? 1 : 0;
+# last_send_successful() - what the last send of this message returned
+# (undef before the first)
+func last_send_successful(scalar $self) scalar {
+    return $self->{"last_send_successful"};
 }
 
-# send() with the default method, send(HOW, ARGS) for this message; as a
-# class method MIME::Lite->send(HOW, ARGS) sets the default
+# send() with the default method and its arguments; send(HOW, ARGS) for
+# this message (as in Perl, HOW counts only when ARGS follow it); as a
+# class method MIME::Lite->send(HOW, ARGS) sets the default and returns
+# the old one
 func send(scalar $self, scalar ...@args) scalar {
     if (ref($self) eq "") {
-        if (scalar(@args) == 0) {
+        if (scalar(@args) < 2) {
             MIME::Lite::croak("class method send must have HOW... arguments\n");
         }
         my array @old = ($Sender);
@@ -1293,9 +1406,10 @@ func send(scalar $self, scalar ...@args) scalar {
         $SenderArgs{$Sender} = \@rest;
         return @old;
     }
+    my str $meth = scalar(@args) > 0 && defined($args[0]) ? "" . $args[0] : "";
     my str $how = $Sender;
     my array @use = ();
-    if (scalar(@args) > 0) {
+    if (scalar(@args) > 1) {
         @use = @args;
         $how = "" . shift(@use);
     } elsif (defined($SenderArgs{$Sender})) {
@@ -1316,23 +1430,30 @@ func send(scalar $self, scalar ...@args) scalar {
     if ($how eq "testfile") {
         return MIME::Lite::send_by_testfile($self, @use);
     }
-    MIME::Lite::croak("Unknown send method '" . $how . "'");
+    MIME::Lite::croak("Unknown send method '" . $meth . "'");
     return undef;
 }
 
+# send_by_sub(CODE, ARGS) - CODE->(MESSAGE, ARGS); its result is the result
 func send_by_sub(scalar $self, scalar ...@args) scalar {
     if (scalar(@args) == 0 || ref($args[0]) ne "CODE") {
-        MIME::Lite::croak("send_by_sub: the first argument must be a code reference\n");
+        MIME::Lite::croak("Not a CODE reference");
     }
     my array @rest = @args;
     my scalar $code = shift(@rest);
-    return $code->($self, @rest);
+    my scalar $r = $code->($self, @rest);
+    $self->{"last_send_successful"} = $r;
+    return $r;
 }
 
-func send_by_testfile(scalar $self, scalar ...@args) int {
+# send_by_testfile([FILE]) - append the message to FILE ("mailer.testfile")
+func send_by_testfile(scalar $self, scalar ...@args) scalar {
     my str $filename = "mailer.testfile";
     if (scalar(@args) == 1 && ref($args[0]) eq "") {
-        $filename = "" . $args[0];
+        $filename = defined($args[0]) ? "" . $args[0] : "";
+        if ($filename eq "" || $filename eq "0") {
+            MIME::Lite::croak("no filename given to send_by_testfile");
+        }
     }
     my scalar $fh = core::open($filename, "a");
     if (!defined($fh)) {
@@ -1344,21 +1465,114 @@ func send_by_testfile(scalar $self, scalar ...@args) int {
     return 1;
 }
 
-func send_by_sendmail(scalar $self, scalar ...@args) int {
-    $self->{"last_send_successful"} = 0;
-    if (scalar(@args) > 1) {
-        MIME::Lite::croak("send_by_sendmail: only the form with one command string is supported\n");
+# The sendmail program: /usr/lib/sendmail, /usr/sbin/sendmail, or the
+# first "sendmail" on PATH; undef when there is none
+private func sendmail_path() scalar {
+    if ($sendmail_looked == 0) {
+        $sendmail_looked = 1;
+        foreach my $c ("/usr/lib/sendmail", "/usr/sbin/sendmail") {
+            if (!defined($SENDMAIL) && (-x $c) && !(-d $c)) {
+                $SENDMAIL = $c;
+            }
+        }
+        if (!defined($SENDMAIL)) {
+            foreach my $d (split(/:/, core::getenv("PATH") // "")) {
+                my str $c = ($d eq "" ? "." : $d) . "/sendmail";
+                if (!defined($SENDMAIL) && (-x $c) && !(-d $c)) {
+                    $SENDMAIL = $c;
+                }
+            }
+        }
     }
-    my str $cmd = scalar(@args) == 1 && defined($args[0]) ? "" . $args[0] : $SENDMAIL;
-    my str $text = MIME::Lite::as_string($self);
-    my scalar $pipe = core::popen($cmd, "w");
-    if (!defined($pipe)) {
-        MIME::Lite::croak("open |" . $cmd . ": " . core::strerror(core::errno()) . "\n");
+    return $SENDMAIL;
+}
+
+private func shell_quote(str $w) str {
+    my str $q = $w;
+    $q =~ s/'/'\\''/g;
+    return "'" . $q . "'";
+}
+
+# send_by_sendmail(COMMAND) pipes the message to the shell command;
+# send_by_sendmail(PARAM => VALUE, ...) runs the sendmail program:
+# Sendmail (the program), BaseArgs (default ["-t", "-oi", "-oem"]),
+# SetSender (default 1: add -fADDRESS), FromSender (that address; default
+# the From field)
+func send_by_sendmail(scalar $self, scalar ...@args) scalar {
+    my scalar $result = undef;
+    if (scalar(@args) == 1 && ref($args[0]) eq "") {
+        my str $cmd = defined($args[0]) ? "" . $args[0] : "";
+        if ($cmd eq "" || $cmd eq "0") {
+            MIME::Lite::croak("No sendmail command available");
+        }
+        my str $text = MIME::Lite::as_string($self);
+        my scalar $pipe = core::popen($cmd, "w");
+        if (!defined($pipe)) {
+            MIME::Lite::croak("open |" . $cmd . ": " . core::strerror(core::errno()) . "\n");
+        }
+        print($pipe, $text);
+        my int $rc = core::pclose($pipe);
+        if ($rc == 0) {
+            $result = 1;
+        }
+    } else {
+        # PARAM => VALUE pairs; a hash or array reference holds more of them
+        my hash %p = ();
+        my int $i = 0;
+        while ($i < scalar(@args)) {
+            my scalar $item = $args[$i];
+            if (ref($item) eq "HASH") {
+                foreach my $k (keys(%{$item})) { $p{$k} = $item->{$k}; }
+            } elsif (ref($item) eq "ARRAY") {
+                my int $j = 0;
+                while ($j < scalar(@{$item})) {
+                    $p{"" . $item->[$j]} = $item->[$j + 1];
+                    $j = $j + 2;
+                }
+            } else {
+                $i++;
+                $p{"" . $item} = $args[$i];
+            }
+            $i++;
+        }
+        if (!defined($p{"Sendmail"})) {
+            $p{"Sendmail"} = MIME::Lite::sendmail_path();
+        }
+        if (!defined($p{"Sendmail"})) {
+            MIME::Lite::croak("No sendmail command available");
+        }
+        my array @cmd = ("" . $p{"Sendmail"});
+        if (ref($p{"BaseArgs"}) eq "ARRAY") {
+            foreach my $b (@{$p{"BaseArgs"}}) { push(@cmd, "" . $b); }
+        } else {
+            push(@cmd, "-t", "-oi", "-oem");
+        }
+        my int $set_sender = !defined($p{"SetSender"}) || $p{"SetSender"} || defined($p{"FromSender"}) ? 1 : 0;
+        if ($set_sender) {
+            my scalar $from = defined($p{"FromSender"}) && "" . $p{"FromSender"} ne "" ? $p{"FromSender"} : MIME::Lite::get($self, "From", 0);
+            if (defined($from) && "" . $from ne "") {
+                my array @fa = MIME::Lite::extract_only_addrs($from);
+                if (scalar(@fa) > 0) {
+                    push(@cmd, "-f" . $fa[0]);
+                }
+            }
+        }
+        my str $text = MIME::Lite::as_string($self);
+        my scalar $pipe = core::popen("exec " . join(" ", map { MIME::Lite::shell_quote($_); } @cmd), "w");
+        if (!defined($pipe)) {
+            MIME::Lite::croak("open of pipe failed: " . core::strerror(core::errno()) . "\n");
+        }
+        print($pipe, $text);
+        core::pclose($pipe);
+        $result = 1;
     }
-    print($pipe, $text);
-    my int $rc = core::pclose($pipe);
-    $self->{"last_send_successful"} = $rc == 0 ? 1 : 0;
-    return $rc == 0 ? 1 : 0;
+    $self->{"last_send_successful"} = $result;
+    return $result;
+}
+
+# sendmail(WORDS) - send("sendmail", the words joined with spaces)
+func sendmail(scalar $self, scalar ...@words) scalar {
+    return MIME::Lite::send($self, "sendmail", join(" ", @words));
 }
 
 # One SMTP reply: [CODE, TEXT] (TEXT: every line of it), or undef
@@ -1398,7 +1612,7 @@ private func smtp_ok(scalar $r, int $class) int {
 
 private func smtp_fail(scalar $sock, str $what, scalar $r) void {
     $sock->close();
-    MIME::Lite::croak("SMTP " . $what . " command failed:\n" . (defined($r) ? "" . $r->[1] : "connection lost\n"));
+    MIME::Lite::croak("SMTP " . $what . " command failed: \n" . (defined($r) ? "" . $r->[1] : "connection lost\n") . "\n");
 }
 
 # The message as it goes over SMTP: CRLF line ends, leading dots doubled
@@ -1420,7 +1634,7 @@ private func smtp_data_text(str $text) str {
     return sb::to_string($sb);
 }
 
-func send_by_smtp(scalar $self, scalar ...@args) int {
+func send_by_smtp(scalar $self, scalar ...@args) scalar {
     $self->{"last_send_successful"} = 0;
     my array @a = @args;
     my scalar $host = scalar(@a) % 2 == 1 ? shift(@a) : undef;
@@ -1443,21 +1657,23 @@ func send_by_smtp(scalar $self, scalar ...@args) int {
     }
     my array @fa = MIME::Lite::extract_only_addrs($from);
     my str $sender = scalar(@fa) > 0 ? $fa[0] : "";
-    my array @to = ();
-    if (defined($o{"To"})) {
-        if (ref($o{"To"}) eq "ARRAY") {
-            foreach my $t (@{$o{"To"}}) { push(@to, MIME::Lite::extract_only_addrs($t)); }
-        } else {
-            push(@to, MIME::Lite::extract_only_addrs($o{"To"}));
-        }
-    } else {
-        foreach my $field ("To", "Cc", "Bcc") {
+    my array @hdr_to = ();
+    foreach my $field ("To", "Cc", "Bcc") {
+        if ($field eq "To" || $AUTO_CC) {
             my array @vals = MIME::Lite::get($self, $field);
-            foreach my $v (@vals) { push(@to, MIME::Lite::extract_only_addrs($v)); }
+            foreach my $v (@vals) { push(@hdr_to, MIME::Lite::extract_only_addrs($v)); }
         }
     }
-    if (scalar(@to) == 0) {
+    if (scalar(@hdr_to) == 0) {
         MIME::Lite::croak("send_by_smtp: nobody to send to for host '" . $host . "'?!\n");
+    }
+    my array @to = ();
+    if (defined($o{"To"}) && ref($o{"To"}) eq "ARRAY") {
+        foreach my $t (@{$o{"To"}}) { push(@to, MIME::Lite::extract_only_addrs($t)); }
+    } elsif (defined($o{"To"}) && "" . $o{"To"} ne "") {
+        push(@to, MIME::Lite::extract_only_addrs($o{"To"}));
+    } else {
+        @to = @hdr_to;
     }
     foreach my $addr ($sender, @to) {
         if ($addr =~ /[\r\n<>]/) {
@@ -1480,15 +1696,28 @@ func send_by_smtp(scalar $self, scalar ...@args) int {
     }
     $self->{"Header"} = $saved;
 
-    my scalar $sock = IO::Socket::INET->new(PeerAddr => "" . $host, PeerPort => $port, Timeout => defined($o{"Timeout"}) ? $o{"Timeout"} : 120);
+    my scalar $timeout = defined($o{"Timeout"}) ? $o{"Timeout"} : 120;
+    my int $began = core::mono_ms();
+    my scalar $sock = IO::Socket::INET->new(PeerAddr => "" . $host, PeerPort => $port, Timeout => $timeout);
     if (!defined($sock)) {
-        MIME::Lite::croak("Failed to connect to mail server: " . IO::Socket::errstr() . "\n");
+        # the reason, as the system names it
+        my str $why = "Connection timed out";
+        if (core::mono_ms() - $began < int($timeout * 1000)) {
+            my scalar $again = core::socket_client("" . $host, $port);
+            if (defined($again)) {
+                core::socket_close($again);
+                $why = "Connection refused";
+            } else {
+                $why = core::strerror(core::errno());
+            }
+        }
+        MIME::Lite::croak("SMTP Failed to connect to mail server: " . $why . "\n");
     }
     my scalar $r = MIME::Lite::smtp_reply($sock);
     if (!MIME::Lite::smtp_ok($r, 2)) {
         MIME::Lite::smtp_fail($sock, "connect()", $r);
     }
-    my str $hello = defined($o{"Hello"}) ? "" . $o{"Hello"} : "localhost";
+    my str $hello = defined($o{"Hello"}) ? "" . $o{"Hello"} : "localhost.localdomain";
     $r = MIME::Lite::smtp_cmd($sock, "EHLO " . $hello);
     my str $caps = MIME::Lite::smtp_ok($r, 2) ? "" . $r->[1] : "";
     if (!MIME::Lite::smtp_ok($r, 2)) {
@@ -1497,11 +1726,11 @@ func send_by_smtp(scalar $self, scalar ...@args) int {
             MIME::Lite::smtp_fail($sock, "hello()", $r);
         }
     }
-    if (defined($o{"AuthUser"})) {
+    if (defined($o{"AuthUser"}) && defined($o{"AuthPass"}) && !$o{"NoAuth"}) {
         my str $user = "" . $o{"AuthUser"};
-        my str $pass = defined($o{"AuthPass"}) ? "" . $o{"AuthPass"} : "";
+        my str $pass = "" . $o{"AuthPass"};
         if ($caps =~ /^AUTH\b.*\bPLAIN\b/mi || $caps !~ /^AUTH\b.*\bLOGIN\b/mi) {
-            $r = MIME::Lite::smtp_cmd($sock, "AUTH PLAIN " . core::base64_encode(core::byte(0) . MIME::Lite::octets($user) . core::byte(0) . MIME::Lite::octets($pass)));
+            $r = MIME::Lite::smtp_cmd($sock, "AUTH PLAIN " . core::base64_encode(MIME::Lite::octets($user) . core::byte(0) . MIME::Lite::octets($user) . core::byte(0) . MIME::Lite::octets($pass)));
         } else {
             $r = MIME::Lite::smtp_cmd($sock, "AUTH LOGIN");
             if (MIME::Lite::smtp_ok($r, 3)) {

@@ -1,13 +1,27 @@
 add1 1
 host1 [sid=42] [sid=42] [sid=42]
 host2 [] [] [] [sid=42]
-host3 [sid=42]
-add2 1 1
+host3 [sid=42] [sid=42] [sid=42] [sid=42]
+add2 1 1 undef undef
 dom1 [wide=1; dot=2] [sid=42; wide=1; dot=2] [wide=1; dot=2] [] []
 dom2 undef undef undef [] [wide=1; dot=2]
 dom3 1 [sfx=1]
+dom4 1 1 undef 1 [wide=1; dot=2; sfx=1; e4=1]
+dom5 dot=2; Domain=example.com; Path=/; Creation_Time=T; Last_Access_Time=T
+dom5 e1=1; Domain=www.example.com; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+dom5 e2=1; Domain=www.example.com; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+dom5 e4=1; Domain=www.example.com; Path=/; Creation_Time=T; Last_Access_Time=T
+dom5 sfx=1; Domain=com; Path=/; Creation_Time=T; Last_Access_Time=T
+dom5 sid=42; Domain=www.example.com; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+dom5 wide=1; Domain=example.com; Path=/; Creation_Time=T; Last_Access_Time=T
 clear [] []
+single 1 1 undef 1 [a=1; d=4] [] [b=2]
+single a=1; Domain=localhost; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+single b=2; Domain=foobar; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+single d=4; Domain=localhost; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
 ip 1 undef 1 [ip=1] [self=1] []
+ip ip=1; Domain=127.0.0.1; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+ip self=1; Domain=10.0.0.1; Path=/; Creation_Time=T; Last_Access_Time=T
 path1 [root=2]
 path2 [dflt=1; rel=5; root=2]
 path3 [slash=4; dflt=1; rel=5; root=2]
@@ -16,44 +30,137 @@ path5 [deep=3; slash=4; dflt=1; rel=5; root=2]
 path6 [slash=4; dflt=1; rel=5; root=2]
 path7 [root=2] [root=2] [root=2]
 path8 [a=1; b=2] [a=1; b=2] [c=3; a=1; b=2] [c=3; a=1; b=2]
-secure [plain=2] [sec=1; plain=2; viahttp=3]
+path9 [p2=2] [p1=1; p2=2] [p1=1; p2=2] []
+path10 [esc=1] [esc=1] [attr=2] [attr=2]
+path10 attr=2; Domain=h.example; Path=/x/y; Creation_Time=T; Last_Access_Time=T; HostOnly
+path10 esc=1; Domain=h.example; Path=/a b; Creation_Time=T; Last_Access_Time=T; HostOnly
+secure [plain=2] [sec=1; plain=2; viahttp=3; flagval=4] [sec=1; plain=2; viahttp=3; flagval=4]
+secure flagval=4; Domain=s.example; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly; HostOnly
+secure plain=2; Domain=s.example; Path=/; Creation_Time=T; Last_Access_Time=T; HttpOnly; HostOnly
+secure sec=1; Domain=s.example; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HostOnly
+secure viahttp=3; Domain=s.example; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HostOnly
 exp1 1 1 1 [keep=1]
-exp2 [keep=1; far=1; bad=1; both=1; junk=1]
+exp2 [keep=1; far=1; both=1; num=1; emptyage=1; twice=1]
 exp3 keep in about 3600
 exp3 far at 4116219494
-exp3 bad session
 exp3 both in about 600
-exp3 junk session
-exp4 1 1 [bad=1; both=1; junk=1]
+exp3 num in about 900
+exp3 emptyage session
+exp3 twice at 4116305894
+exp4 1 1 1 [both=1; num=1; emptyage=1]
+exp5 [lang=en-us]
+exp6 last one wins [SID=0000000000000000]
+exp6 expired removes []
+exp6 separated by path [SID=0000000000000000; SID=31d4d96e407aad42] [SID=31d4d96e407aad42]
 date [Sun, 06 Nov 1994 08:49:37 GMT] expired
 date [Sunday, 06-Nov-94 08:49:37 GMT] expired
 date [Sun Nov  6 08:49:37 1994] expired
-date [06 Nov 2094 08:49:37] 3939871777
+date [Wed, 09 Jun 2100 10:18:14 GMT] 4116219494
 date [Wed, 09-Jun-2100 10:18:14 GMT] 4116219494
 date [Thu, 01 Jan 2099 00:00:00 GMT] 4070908800
-date [1 jan 69 0:0:0] 3124224000
-date [Feb 30 2099 25:00:00] session
-date [2099] session
-parse1 undef undef undef undef 1
-parse2 [noequals=; spaced=v 1; eq=a=b=c; quoted="q v"; empty=]
+date [Wed, 9 Jun 2100 10:18:14 GMT] 4116219494
+date [09 Jun 2100 10:18:14 GMT] 4116219494
+date [09 Jun 2100 10:18:14] 4116233894
+date [09 Jun 2100 10:18:14 UTC] 4116219494
+date [09 Jun 2100 10:18:14 +0200] 4116212294
+date [09 Jun 2100 10:18:14 -0530] 4116239294
+date [09 Jun 2100 10:18 Z] 4116219480
+date [09 Jun 2100] 4116196800
+date [Wednesday, 09-Jun-68 10:18:14 GMT] 3106462694
+date [09-Jun-68 10:18:14 GMT] 3106462694
+date [9/jun/2100 10:18:14 GMT] 4116219494
+date [09 JUN 2100 10:18:14 GMT] 4116219494
+date [09 june 2100 10:18:14 GMT] expired
+date [09 06 2100 10:18:14 GMT] 4116219494
+date [09 13 2100 10:18:14 GMT] expired
+date [Wed Jun  9 10:18:14 2100] 4116233894
+date [Wed Jun  9 10:18:14 GMT 2100] 4116219494
+date [Jun  9 10:18 2100] 4116233880
+date [Jun  9 2100] 4116196800
+date [Jan  1 00:00] expired
+date [2100-06-09T10:18:14Z] 4116219494
+date [2100-06-09 10:18:14] 4116233894
+date [2100-06-09 10:18:14 +0100] 4116215894
+date [2100-06-09 10:18:14-01:00] 4116223094
+date [21000609T101814Z] 4116219494
+date [2100-06-09] 4116196800
+date [2100-06-09T10:18:14.5Z] 4116219494.5
+date [06-09-00 10:18PM] expired
+date [06-09-2100 12:05AM] 4116197100
+date [06-09-2100 12:05PM] 4116240300
+date [Tue, 30 Feb 2100 10:18:14 GMT] expired
+date [30 Feb 2100 10:18:14 GMT] expired
+date [Wed, 09 Jun 2100 25:00:00 GMT] expired
+date [09 Jun 2100 10:61:00 GMT] expired
+date [Wed, 09 Xyz 2100 10:18:14 GMT] expired
+date [Thu, 31 Dec 1969 23:59:59 GMT] expired
+date [Thu, 01 Jan 1970 00:00:00 GMT] expired
+date [01 Jan 1970 00:00:00 +0100] expired
+date [09 Jun 2100 10:18:14 EST] 4116237494
+date [09 Jun 2100 10:18:14 est] 4116237494
+date [09 Jun 2100 10:18:14 EDT] 4116233894
+date [09 Jun 2100 10:18:14 CEST] 4116212294
+date [09 Jun 2100 10:18:14 PST] 4116248294
+date [Wed Jun  9 10:18:14 EST 2100] 4116237494
+date [Wed, 09 Jun 2100 10:18:14 JST] 4116187094
+date [09 Jun 2100 10:18:14 NZDT] 4116172694
+date [09 Jun 2100 10:18:14 XYZ] expired
+date [09 Jun 2100 10:18:14 IST] expired
+date [09 Jun 2100 10:18:14 UT] 4116219494
+date [09 Jun 2100 10:18:14 +123] 4116214514
+date [09 Jun 2100 10:18:14 -05] 4116237494
+date [09 Jun 2100 10:18:14 MET DST] 4116215894
+date [09 Jun 2100 10:18:14 WET] 4116219494
+date [1 jan 69 0:0:0] expired
+date [2099] expired
+date [] expired
+date [  Wed, 09 Jun 2100 10:18:14 GMT  ] 4116219494
+date [Wed, 09 Jun 2100 10:18:14 gmt] 4116219494
+date [Wed, 09 Jun 2100 10:18:14 GMT (UTC)] 4116219494
+date [Wed, 09 Jun 2100 10:18:14 GMT and then a lot of other text that makes this long] expired
+date [Thu, 3 Jan 4841 00:00:00 GMT] 90600249600
+date [09 Jun 100 10:18:14 GMT] expired
+parse1 undef undef undef undef 1 undef undef undef undef
+parse2 [noequals=; spaced=v 1; eq=a=b=c; quoted="q v"; empty=; trail=1]
 parse3 creation_time=T domain=p.example hostonly=1 last_access_time=T name=noequals path=/ value=
 parse3 creation_time=T domain=p.example hostonly=1 httponly=1 last_access_time=T name=spaced path=/ value=v 1
 parse3 creation_time=T domain=p.example hostonly=1 last_access_time=T name=eq path=/ value=a=b=c
 parse3 creation_time=T domain=p.example hostonly=1 last_access_time=T name=quoted path=/ value="q v"
 parse3 creation_time=T domain=p.example hostonly=1 last_access_time=T name=empty path=/ value=
-parse4 Cannot parse URL: 'not a url'
-parse5 Cannot parse URL: '/relative'
+parse3 creation_time=T domain=p.example hostonly=1 last_access_time=T name=trail path=/ value=1
+parse3 creation_time=T domain=p.example hostonly=1 httponly=1 last_access_time=T name=attrs path=/ secure=1 value=1
+parse4 Cannot parse URL: 'not a url'\n
+parse5 Cannot parse URL: '/relative'\n
+parse6 No URL provided\n | No URL provided\n | No URL provided\n | No URL provided\n | Cannot parse URL: 'www.example.com/x'\n
+parse7 no error | no error
+copies 3 0,1,2 times ok,times ok,times ok
+copies replaced keeps creation_time 1 [SID=0; SID=new; SID=2]
 order1 [third=3; second=2; fifth=5; first=1; fourth=4]
 order2 [third=3; first=other-path; second=2; fifth=5; first=changed; fourth=4]
 order3 [second=2; fifth=5; first=changed; fourth=4] [first=changed; fourth=4]
+order4 [SID=0; SID=1; SID=2] [SID=1; SID=2] [SID=2]
 dump one=1; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Domain=d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
 dump two=2; Domain=www.d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; HostOnly
 dump-persistent 1 one=1; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Domain=d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
-load 1
+dump-not-persistent 2
+load HTTP::CookieJar same object
 loaded [one=1; two=2] [two=2] [] [one=1] [three=3]
 dump2 one=1; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Domain=d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
-dump2 two=2; Domain=www.d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; HostOnly
 dump2 three=3; Domain=l.example; Path=/; Creation_Time=T; Last_Access_Time=T
+dump2 two=2; Domain=www.d.example; Path=/x; Creation_Time=T; Last_Access_Time=T; HostOnly
+load2 a=1; Domain=l.example; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+load2 b=2; Expires=Wed, 09 Jun 2100 10:18:14 GMT; Domain=l.example; Path=/p q; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
+load2 c=3; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Domain=l.example; Path=/; Creation_Time=T; Last_Access_Time=T
+load2 d=4; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=l.example; Path=/; Creation_Time=T; Last_Access_Time=T
+load2 e=5; Domain=L.Example; Path=rel; Creation_Time=abc; Last_Access_Time=T
+load2 header [b=2; a=1] []
+load2 cookie creation_time=T domain=l.example expires=4116219494 httponly=1 last_access_time=T max-age=5 name=b path=/p q secure=1 value=2
+load2 cookie creation_time=? domain=l.example hostonly=1 last_access_time=T name=a path=/ value=1
+load2 replaced [a=replaced]
+save empty 0 0
+save roundtrip 2 2 same [SID=31d4d96e407aad42; lang=en_US]
+save persistent 1 lang=en_US; Expires=E; Domain=example.com; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
+save liberal lang=en_US; Domain=example.com; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HttpOnly
 tiny1 cookie: none
 tiny2 cookie: none
 tiny3 cookie: session=abc123
@@ -63,7 +170,9 @@ tiny6 cookie: pref=dark; session=abc123; hop=1
 tiny7 cookie: session=abc123; hop=1
 tiny8 cookie: pref=dark; hop=1
 tiny9 cookie: hop=1
-tiny-jar pref=dark; Domain=127.0.0.1; Path=/settings; HostOnly | tls=only; Domain=127.0.0.1; Path=/; Secure; HostOnly | hop=1; Domain=127.0.0.1; Path=/; HostOnly
+tiny-jar hop=1; Domain=127.0.0.1; Path=/; Creation_Time=T; Last_Access_Time=T; HostOnly
+tiny-jar pref=dark; Domain=127.0.0.1; Path=/settings; Creation_Time=T; Last_Access_Time=T; HostOnly
+tiny-jar tls=only; Domain=127.0.0.1; Path=/; Creation_Time=T; Last_Access_Time=T; Secure; HostOnly
 tiny-same same jar
 server exit=0
 --- stderr ---

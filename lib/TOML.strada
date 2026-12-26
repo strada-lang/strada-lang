@@ -63,15 +63,25 @@ version "1.0.0";
 #   range").
 # - TEXT should be a character string. A byte string with bytes above 127
 #   (a file read with core::slurp) is decoded as UTF-8 first, and invalid
-#   UTF-8 is an error; Perl takes each byte as a character.
+#   UTF-8 (surrogates and values above U+10FFFF included; noncharacters
+#   such as U+FFFF are valid) is an error; Perl takes each byte as a
+#   character.
 # - to_toml writes a key that is not made of letters, digits, "_" and "-"
 #   in quotes, a whole num value with ".0" (3.0, so that it reads back as
-#   a float), inf and nan as TOML spells them, the DEL character as an
-#   escape, and arrays of hashes (Perl dies with "Bad type in to_toml:
-#   HASH"). Its errors carry no " at FILE line N".
+#   a float), negative zero as -0.0, inf and nan as TOML spells them, the
+#   DEL character as an escape, and arrays of hashes (Perl dies with "Bad
+#   type in to_toml: HASH"). Its errors carry no " at FILE line N".
 # - The typed, inflate_boolean and inflate_datetime options are passed to
 #   from_toml; there is no TOML::Parser class. TOML::errstr() is an
 #   addition.
+#
+# `my ($data, $err) = from_toml($text);` gets both values, compiled and under
+# strada-interp.
+#
+# Checked against Python's tomllib (3.12) on the 553 documents the toml-test
+# suite 1.5.0 lists for TOML 1.0 (182 valid, 371 invalid): the same documents
+# are accepted and refused, the values are equal, and what to_toml writes for
+# each valid one reads back equal.
 
 use Encode;
 
@@ -853,7 +863,7 @@ func from_toml(scalar $text_in, scalar $opts = undef) dynamic {
     if (length($text) == core::byte_length($text) && $text =~ /[\x80-\xFF]/) {
         $decoded = 0;
         try {
-            $text = Encode::decode("UTF-8", $text, Encode::FB_CROAK());
+            $text = Encode::decode("utf8", $text, Encode::FB_CROAK());
             $decoded = 1;
         } catch ($e) {
             $error = "Invalid UTF-8 in the document";
@@ -946,6 +956,10 @@ private func serialize(scalar $value) str {
                 return $value < 0 ? "-inf" : "inf";
             }
             my str $t = "" . $value;
+            if ($value == 0 && substr(sprintf("%g", $value), 0, 1) eq "-") {
+                # negative zero: the string form of a number has no sign for it
+                $t = "-0";
+            }
             if ($t =~ /^-?\d+$/) {
                 $t .= ".0";
             }

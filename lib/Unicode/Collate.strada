@@ -1,0 +1,1165 @@
+# Unicode::Collate - the Unicode Collation Algorithm (UTS #10), a port of
+# Perl's Unicode::Collate 1.31 (UCA version 43, DUCET 13.0.0).
+#
+#   use Unicode::Collate;
+#   my $col = Unicode::Collate->new();                 # level 4, shifted, NFD
+#   my array @sorted = $col->sort(@words);
+#   if ($col->lt($x, $y)) { ... }                      # cmp eq ne lt le gt ge
+#   my $ci = Unicode::Collate->new(level => 2);        # ignores case
+#   say($col->viewSortKey("Perl"));                    # [2075 1FE9 213C 2051 | ...]
+#   my str $key = $col->getSortKey($s);                # bytes; compare with cmp
+#
+# The collation element table is Perl's own allkeys.txt in a compact form,
+# lib/Unicode/Collate/Keys.strada (made by tools/gen-unicode-collate-keys.pl).
+# It is compiled into the program and read on first use, one block of 256
+# code points at a time, so a program pays only for the scripts it sorts.
+#
+# Options of new() and change(), as in Perl:
+#   level (1..4, default 4), variable / alternate ("shifted", the default,
+#   "non-ignorable", "blanked", "shift-trimmed"), normalization ("NFD", the
+#   default; "NFC", "NFKD", "NFKC", their short names; "prenormalized";
+#   undef for none), upper_before_lower, katakana_before_hiragana,
+#   backwards (a level or a reference to a list of levels), ignore_level2,
+#   identical, preprocess (a function), rearrange (a reference to a list of
+#   code points), hangul_terminator, highestFFFF, minimalFFFE,
+#   long_contraction, overrideCJK and overrideHangul (functions, or undef
+#   for overrideHangul), entry (tailoring lines in the table's format).
+#
+# Methods: cmp eq ne lt le gt ge, sort, getSortKey, viewSortKey,
+#   visualizeSortKey, index, match, gmatch, subst, gsubst, change, version,
+#   UCA_Version, Base_Unicode_Version.
+#
+# Differences from Perl's module:
+# - One table: `table`, `undefName`, `undefChar`, `ignoreName`,
+#   `ignoreChar`, `rewrite`, `suppress` and `overrideOut` are not supported
+#   (new() throws for them), and `UCA_Version` must be 43.
+#   Unicode::Collate::Locale is not ported.
+# - Normalization forms FCD and FCC are not supported.
+# - Normalization is the runtime's (utf8::nfd and friends), whatever Unicode
+#   version that has; the combining classes are those of the Perl that
+#   generated the table file.
+# - subst and gsubst take a reference to the string they change:
+#   $col->subst(\$str, $sub, $replacement). A method gets copies of its
+#   arguments.
+# - A string must be a character string: bytes above 0x7F in a byte string
+#   are read as UTF-8, where Perl reads them as Latin-1.
+# - Errors are thrown through Carp::croak, so the file and line in the
+#   message are Strada's.
+# - index / match / gmatch / subst / gsubst with a substring that has no
+#   collation elements at the collator's level ("!" under shifted, level 1)
+#   find nothing; Perl 1.31 does not return from that call.
+# - Under strada-interp, `my %old = $col->change(...)` calls change as if one
+#   value were wanted (it returns the collator). Write
+#   `my @old = $col->change(...); my %o = @old;` for the old settings.
+#
+# Checked against Perl 5.38's Unicode::Collate (XS): the sort keys of 6,000
+# random strings from 45 blocks under six collators, the order of 800 of
+# them and 1,500 comparisons are identical, compiled and under
+# strada-interp, besides the cases of t/perl_modules_test/unicode_collate.
+
+package Unicode::Collate;
+
+use Carp;
+use Unicode::Collate::Keys;
+
+our int $READY = 0;
+our str $TABLE_VERSION = "unknown";
+our hash %PAGES = ();     # block number -> entries not yet read
+our hash %RAW = ();       # code points "97" or "97;769" -> element text
+our hash %CES = ();       # the same key -> decoded elements
+our hash %MAXLEN = ();    # first code point -> longest contraction
+our hash %CONTR = ();     # proper prefixes of contractions of 3 or more
+our str $CCC_TEXT = "";
+our hash %CCC = ();
+our int $CCC_READY = 0;
+
+func UCA_Version { return "43"; }
+func Base_Unicode_Version { return "13.0.0"; }
+
+# ---------------------------------------------------------------- table
+
+private func uc_load() void {
+    if ($READY) { return; }
+    my str $t = Unicode::Collate::Keys::table();
+    my array @lines = split(/\n/, $t);
+    foreach my str $l (@lines) {
+        my str $kind = substr($l, 0, 1);
+        if ($kind eq "P") {
+            my str $rest = substr($l, 2);
+            my int $sp = index($rest, " ");
+            $PAGES{substr($rest, 0, $sp)} = substr($rest, $sp + 1);
+        } elsif ($kind eq "C") {
+            $CCC_TEXT = substr($l, 2);
+        } elsif ($kind eq "V") {
+            $TABLE_VERSION = substr($l, 2);
+        }
+    }
+    $READY = 1;
+}
+
+# Reads the block of 256 code points that holds $cp, once.
+private func uc_page(int $cp) void {
+    my str $p = "" . ($cp >> 8);
+    if (!exists($PAGES{$p})) { return; }
+    my str $l = $PAGES{$p};
+    delete($PAGES{$p});
+    my array @ents = split(/ /, $l);
+    foreach my str $e (@ents) {
+        my int $eq = index($e, "=");
+        my str $key = substr($e, 0, $eq);
+        $RAW{$key} = substr($e, $eq + 1);
+        if (index($key, ";") >= 0) {
+            my array @uv = split(/;/, $key);
+            my str $first = "" . $uv[0];
+            my int $n = scalar(@uv);
+            if (!exists($MAXLEN{$first}) || $MAXLEN{$first} < $n) {
+                $MAXLEN{$first} = $n;
+            }
+            while (scalar(@uv) > 2) {
+                pop(@uv);
+                $CONTR{join(";", @uv)} = 1;
+            }
+        }
+    }
+}
+
+private func uc_ccc(int $cp) int {
+    if (!$CCC_READY) {
+        my array @ranges = split(/ /, $CCC_TEXT);
+        foreach my str $r (@ranges) {
+            my int $dash = index($r, "-");
+            my int $colon = index($r, ":");
+            my int $lo = hex(substr($r, 0, $dash));
+            my int $hi = hex(substr($r, $dash + 1, $colon - $dash - 1));
+            my int $cls = int(substr($r, $colon + 1));
+            my int $u = $lo;
+            while ($u <= $hi) {
+                $CCC{"" . $u} = $cls;
+                $u++;
+            }
+        }
+        $CCC_READY = 1;
+    }
+    my str $k = "" . $cp;
+    if (exists($CCC{$k})) { return $CCC{$k}; }
+    return 0;
+}
+
+# Is there an entry for these code points ("97", "97;769")?
+private func uc_exists(scalar $self, str $jcps) int {
+    my scalar $tm = $self->{"mapping"};
+    if (defined($tm) && exists($tm->{$jcps})) { return 1; }
+    uc_page(int($jcps));
+    if (exists($RAW{$jcps})) { return 1; }
+    return 0;
+}
+
+# The collation elements of an entry, each [variable, w1, w2, w3, w4].
+private func uc_ces(scalar $self, str $jcps) scalar {
+    my scalar $tm = $self->{"mapping"};
+    if (defined($tm) && exists($tm->{$jcps})) { return $tm->{$jcps}; }
+    if (exists($CES{$jcps})) { return $CES{$jcps}; }
+    my str $r = $RAW{$jcps};
+    my array @list = ();
+    my int $n = int(length($r) / 10);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $o = $i * 10;
+        my int $var = substr($r, $o, 1) eq "*" ? 1 : 0;
+        my array @ce = ($var, hex(substr($r, $o + 1, 4)), hex(substr($r, $o + 5, 3)),
+                        hex(substr($r, $o + 8, 2)), 0);
+        push(@list, \@ce);
+        $i++;
+    }
+    $CES{$jcps} = \@list;
+    return \@list;
+}
+
+private func uc_ignorable(scalar $self, str $jcps) int {
+    my scalar $tm = $self->{"mapping"};
+    if (defined($tm) && exists($tm->{$jcps})) {
+        return scalar(@{$tm->{$jcps}}) == 0 ? 1 : 0;
+    }
+    uc_page(int($jcps));
+    if (exists($RAW{$jcps})) { return $RAW{$jcps} eq "" ? 1 : 0; }
+    return 0;
+}
+
+private func uc_maxlen(scalar $self, int $cp) int {
+    uc_page($cp);
+    my str $k = "" . $cp;
+    my int $m = 0;
+    if (exists($MAXLEN{$k})) { $m = $MAXLEN{$k}; }
+    my scalar $tx = $self->{"maxlength"};
+    if (defined($tx) && exists($tx->{$k}) && $tx->{$k} > $m) { $m = $tx->{$k}; }
+    return $m;
+}
+
+private func uc_contr(scalar $self, str $jcps) int {
+    my scalar $tc = $self->{"contraction"};
+    if (defined($tc) && exists($tc->{$jcps})) { return 1; }
+    uc_page(int($jcps));
+    if (exists($CONTR{$jcps})) { return 1; }
+    return 0;
+}
+
+private func uc_is_hex(str $c) int {
+    return index("0123456789abcdefABCDEF", $c) >= 0 && $c ne "" ? 1 : 0;
+}
+
+# Every run of hexadecimal digits in $s, as numbers.
+private func uc_hex_list(str $s) array {
+    my array @out = ();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        if (uc_is_hex(substr($s, $i, 1))) {
+            my int $j = $i;
+            while ($j < $n && uc_is_hex(substr($s, $j, 1))) { $j++; }
+            push(@out, hex(substr($s, $i, $j - $i)));
+            $i = $j;
+        } else {
+            $i++;
+        }
+    }
+    return @out;
+}
+
+# One line of the `entry` option, in the format of allkeys.txt.
+private func uc_parse_entry(scalar $self, str $line_in) void {
+    my str $line = $line_in;
+    if (!($line =~ /^\s*[0-9A-Fa-f]/)) { return; }
+    $line =~ s/[#%].*//;
+    my int $semi = index($line, ";");
+    my str $e = $line;
+    my str $k = "";
+    if ($semi >= 0) {
+        $e = substr($line, 0, $semi);
+        $k = substr($line, $semi + 1);
+        my int $semi2 = index($k, ";");
+        if ($semi2 >= 0) { $k = substr($k, 0, $semi2); }
+    }
+    if ($k eq "" || $k eq "0") {
+        Carp::croak("Wrong Entry: <charList> must be separated by ';' from <collElement>");
+    }
+    my array @uv = uc_hex_list($e);
+    if (scalar(@uv) == 0) { return; }
+    my str $entry = join(";", @uv);
+
+    my array @key = ();
+    my int $ignorable = 1;
+    my int $pos = 0;
+    while (1) {
+        my int $open = index(substr($k, $pos), "[");
+        if ($open < 0) { last; }
+        $open += $pos;
+        my int $close = index(substr($k, $open + 1), "]");
+        if ($close < 0) { last; }
+        $close += $open + 1;
+        my str $arr = substr($k, $open + 1, $close - $open - 1);
+        $pos = $close + 1;
+        if ($arr eq "") { next; }
+        my int $var = index($arr, "*") >= 0 ? 1 : 0;
+        my array @wt = uc_hex_list($arr);
+        while (scalar(@wt) < 4) { push(@wt, 0); }
+        my array @ce = ($var, $wt[0] & 0xFFFF, $wt[1] & 0xFFFF, $wt[2] & 0xFFFF, $wt[3] & 0xFFFF);
+        push(@key, \@ce);
+        if ($wt[0] || $wt[1] || $wt[2]) { $ignorable = 0; }
+    }
+    if (!defined($self->{"mapping"})) {
+        $self->{"mapping"} = {};
+        $self->{"maxlength"} = {};
+        $self->{"contraction"} = {};
+    }
+    if ($ignorable) {
+        $self->{"mapping"}->{$entry} = [];
+    } else {
+        $self->{"mapping"}->{$entry} = \@key;
+    }
+    my int $n = scalar(@uv);
+    if ($n > 1) {
+        my str $first = "" . $uv[0];
+        my scalar $mx = $self->{"maxlength"};
+        if (!exists($mx->{$first}) || $mx->{$first} < $n) { $mx->{$first} = $n; }
+    }
+    while (scalar(@uv) > 2) {
+        pop(@uv);
+        $self->{"contraction"}->{join(";", @uv)} = 1;
+    }
+}
+
+# ------------------------------------------------------------- settings
+
+private func uc_check_level(scalar $level, str $key) void {
+    my int $lv = int($level);
+    if ($lv < 1) {
+        Carp::croak(sprintf("Illegal level %d (in value for key '%s') lower than %d.", $lv, $key, 1));
+    }
+    if ($lv > 4) {
+        Carp::croak(sprintf("Unsupported level %d (in value for key '%s') higher than %d.", $lv, $key, 4));
+    }
+}
+
+private func uc_check(scalar $self) void {
+    uc_check_level($self->{"level"}, "level");
+
+    if (("" . $self->{"UCA_Version"}) ne "43") {
+        Carp::croak("Illegal UCA version (passed " . $self->{"UCA_Version"} . ").");
+    }
+
+    if (!$self->{"variable"}) {
+        $self->{"variable"} = $self->{"alternate"} || "shifted";
+    }
+    my str $v = lc("" . $self->{"variable"});
+    $self->{"variable"} = $v;
+    $self->{"alternate"} = $v;
+    if ($v eq "non-ignorable") { $self->{"vmode"} = 0; }
+    elsif ($v eq "blanked") { $self->{"vmode"} = 1; }
+    elsif ($v eq "shifted") { $self->{"vmode"} = 2; }
+    elsif ($v eq "shift-trimmed") { $self->{"vmode"} = 3; }
+    else {
+        Carp::croak("Unicode::Collate unknown variable parameter name: " . $v);
+    }
+
+    my scalar $bw = $self->{"backwards"};
+    if (!defined($bw)) {
+        $self->{"backwardsFlag"} = 0;
+    } elsif (ref($bw) eq "") {
+        uc_check_level($bw, "backwards");
+        $self->{"backwardsFlag"} = 1 << int($bw);
+    } else {
+        my int $flag = 0;
+        foreach my $b1 (@{$bw}) {
+            uc_check_level($b1, "backwards");
+            $flag = $flag | (1 << int($b1));
+        }
+        $self->{"backwardsFlag"} = $flag;
+    }
+
+    if (!defined($self->{"rearrange"})) { $self->{"rearrange"} = []; }
+    if (ref($self->{"rearrange"}) ne "ARRAY") {
+        Carp::croak("Unicode::Collate: list for rearrangement must be store in ARRAYREF");
+    }
+    $self->{"rearrangeHash"} = undef;
+    if (scalar(@{$self->{"rearrange"}}) > 0) {
+        my hash %rh = ();
+        foreach my $r (@{$self->{"rearrange"}}) { $rh{"" . int($r)} = 1; }
+        $self->{"rearrangeHash"} = \%rh;
+    }
+
+    $self->{"normMode"} = 0;
+    if (defined($self->{"normalization"})) {
+        my str $norm = "" . $self->{"normalization"};
+        if ($norm eq "NFD" || $norm eq "D") { $self->{"normMode"} = 1; }
+        elsif ($norm eq "NFC" || $norm eq "C") { $self->{"normMode"} = 2; }
+        elsif ($norm eq "NFKD" || $norm eq "KD") { $self->{"normMode"} = 3; }
+        elsif ($norm eq "NFKC" || $norm eq "KC") { $self->{"normMode"} = 4; }
+        elsif ($norm ne "prenormalized") {
+            Carp::croak("Unicode::Collate unknown normalization form name: " . $norm);
+        }
+    }
+    $self->{"wtCache"} = {};
+}
+
+func new(scalar $class, hash %opts) scalar {
+    uc_load();
+    my hash %self = %opts;
+    my scalar $self = bless(\%self, "Unicode::Collate");
+
+    foreach my str $no ("table", "undefName", "undefChar", "ignoreName", "ignoreChar",
+                        "rewrite", "suppress", "overrideOut") {
+        if (defined($self{$no})) {
+            Carp::croak("Unicode::Collate: the option '" . $no . "' is not supported");
+        }
+    }
+    $self{"versionTable"} = $TABLE_VERSION;
+    $self{"mapping"} = undef;
+    $self{"maxlength"} = undef;
+    $self{"contraction"} = undef;
+
+    if ($opts{"entry"}) {
+        my array @lines = split(/\n/, "" . $opts{"entry"});
+        foreach my str $l (@lines) {
+            if ($l ne "") { uc_parse_entry($self, $l); }
+        }
+    }
+
+    if (!$self{"level"}) { $self{"level"} = 4; }
+    if (!$self{"UCA_Version"}) { $self{"UCA_Version"} = "43"; }
+    if (!exists($opts{"overrideHangul"})) { $self{"overrideHangul"} = ""; }
+    if (!exists($opts{"overrideCJK"})) { $self{"overrideCJK"} = ""; }
+    if (!exists($opts{"normalization"})) { $self{"normalization"} = "NFD"; }
+    if (!exists($opts{"rearrange"})) { $self{"rearrange"} = []; }
+    if (!exists($opts{"long_contraction"})) { $self{"long_contraction"} = ""; }
+
+    uc_check($self);
+    return $self;
+}
+
+# Changes settings; in list context returns the old values as pairs,
+# otherwise the object.
+func change(scalar $self, hash %h) dynamic {
+    my int $want = core::wantarray() ? 1 : 0;
+    my hash %old = ();
+    if (exists($h{"alternate"})) {
+        if (exists($h{"variable"})) {
+            delete($h{"alternate"});
+        } else {
+            $h{"variable"} = $h{"alternate"};
+        }
+    }
+    my hash %ok = map { $_ => 1; } ("alternate", "backwards", "level", "normalization",
+        "rearrange", "katakana_before_hiragana", "upper_before_lower", "ignore_level2",
+        "overrideCJK", "overrideHangul", "overrideOut", "preprocess", "UCA_Version",
+        "hangul_terminator", "variable", "identical", "highestFFFF", "minimalFFFE",
+        "long_contraction");
+    my hash %ng = map { $_ => 1; } ("entry", "mapping", "table", "maxlength", "contraction",
+        "ignoreChar", "ignoreName", "undefChar", "undefName", "rewrite", "versionTable",
+        "alternateTable", "backwardsTable", "forwardsTable", "rearrangeTable",
+        "variableTable", "derivCode", "normCode", "rearrangeHash", "backwardsFlag",
+        "suppress", "suppressHash", "__useXS");
+    foreach my str $k (keys(%h)) {
+        if (exists($ok{$k})) {
+            $old{$k} = $self->{$k};
+            $self->{$k} = $h{$k};
+        } elsif (exists($ng{$k})) {
+            Carp::croak("change of " . $k . " via change() is not allowed!");
+        }
+    }
+    uc_check($self);
+    if ($want) { return %old; }
+    return $self;
+}
+
+func version(scalar $self) str {
+    my scalar $v = $self->{"versionTable"};
+    if ($v) { return "" . $v; }
+    return "unknown";
+}
+
+# ------------------------------------------------------------- elements
+
+private func uc_var_ce(scalar $self, scalar $ce) scalar {
+    my int $var = $ce->[0];
+    my int $w1 = $ce->[1];
+    my int $w2 = $ce->[2];
+    my int $w3 = $ce->[3];
+    my int $w4 = $ce->[4];
+    my int $mode = $self->{"vmode"};
+
+    if ($self->{"ignore_level2"} && $w1 == 0 && $w2 != 0) {
+        $w2 = 0;
+        $w3 = 0;
+    }
+    if ($mode == 0) {
+        return [$var, $w1, $w2, $w3, $w4];
+    }
+    if ($var) {
+        return [$var, 0, 0, 0, $mode == 1 ? $w4 : $w1];
+    }
+    if ($mode == 1) {
+        return [$var, $w1, $w2, $w3, $w4];
+    }
+    if ($mode == 2 && $w2 == 0 && $w3 == 0) {
+        return [$var, $w1, 0, 0, 0];
+    }
+    my int $l4 = 0;
+    if ($mode == 2 && ($w1 + $w2 + $w3) != 0) {
+        $l4 = $w1 == 1 ? 1 : 0xFFFF;
+    }
+    return [$var, $w1, $w2, $w3, $l4];
+}
+
+private func uc_is_uideo(int $u) int {
+    if ($u >= 0x4E00 && $u <= 0x9FFC) { return 1; }
+    if ($u == 0xFA0E || $u == 0xFA0F || $u == 0xFA11 || $u == 0xFA13 || $u == 0xFA14
+        || $u == 0xFA1F || $u == 0xFA21 || $u == 0xFA23 || $u == 0xFA24 || $u == 0xFA27
+        || $u == 0xFA28 || $u == 0xFA29) { return 1; }
+    if ($u >= 0x3400 && $u <= 0x4DBF) { return 1; }
+    if ($u >= 0x20000 && $u <= 0x2A6DD) { return 1; }
+    if ($u >= 0x2A700 && $u <= 0x2B734) { return 1; }
+    if ($u >= 0x2B740 && $u <= 0x2B81D) { return 1; }
+    if ($u >= 0x2B820 && $u <= 0x2CEA1) { return 1; }
+    if ($u >= 0x2CEB0 && $u <= 0x2EBE0) { return 1; }
+    if ($u >= 0x30000 && $u <= 0x3134A) { return 1; }
+    return 0;
+}
+
+# Implicit weights (UTS #10, 10.1): two elements for a code point without
+# an entry.
+private func uc_derive(int $u) array {
+    my int $tang = (($u >= 0x17000 && $u <= 0x187F7) || ($u >= 0x18800 && $u <= 0x18AFF)
+                    || ($u >= 0x18D00 && $u <= 0x18D08)) ? 1 : 0;
+    my int $nush = ($u >= 0x1B170 && $u <= 0x1B2FB) ? 1 : 0;
+    my int $ktan = ($u >= 0x18B00 && $u <= 0x18CD5) ? 1 : 0;
+    my int $base = 0xFBC0;
+    if ($tang) { $base = 0xFB00; }
+    elsif ($nush) { $base = 0xFB01; }
+    elsif ($ktan) { $base = 0xFB02; }
+    elsif (($u >= 0x4E00 && $u <= 0x9FFC) || $u == 0xFA0E || $u == 0xFA0F || $u == 0xFA11
+           || $u == 0xFA13 || $u == 0xFA14 || $u == 0xFA1F || $u == 0xFA21 || $u == 0xFA23
+           || $u == 0xFA24 || $u == 0xFA27 || $u == 0xFA28 || $u == 0xFA29) { $base = 0xFB40; }
+    elsif (($u >= 0x3400 && $u <= 0x4DBF) || ($u >= 0x20000 && $u <= 0x2A6DD)
+           || ($u >= 0x2A700 && $u <= 0x2B734) || ($u >= 0x2B740 && $u <= 0x2B81D)
+           || ($u >= 0x2B820 && $u <= 0x2CEA1) || ($u >= 0x2CEB0 && $u <= 0x2EBE0)
+           || ($u >= 0x30000 && $u <= 0x3134A)) { $base = 0xFB80; }
+    my int $aaaa = $base;
+    my int $bbbb = 0;
+    if ($tang) { $bbbb = $u - 0x17000; }
+    elsif ($nush) { $bbbb = $u - 0x1B170; }
+    elsif ($ktan) { $bbbb = $u - 0x18B00; }
+    else {
+        $aaaa = $base + ($u >> 15);
+        $bbbb = $u & 0x7FFF;
+    }
+    $bbbb = ($bbbb | 0x8000) & 0xFFFF;
+    my int $u16 = $u & 0xFFFF;
+    my array @c1 = (0, $aaaa & 0xFFFF, 0x20, 0x02, $u16);
+    my array @c2 = (0, $bbbb, 0, 0, $u16);
+    my array @out = (\@c1, \@c2);
+    return @out;
+}
+
+# What an override function returned for one code point: a reference to
+# weights, a primary weight, or undef (the implicit weights).
+private func uc_pack_override(scalar $r, int $u) array {
+    my array @out = ();
+    if (ref($r) eq "ARRAY") {
+        my array @ce = (0, int($r->[0] // 0) & 0xFFFF, int($r->[1] // 0) & 0xFFFF,
+                        int($r->[2] // 0) & 0xFFFF, int($r->[3] // 0) & 0xFFFF);
+        push(@out, \@ce);
+    } elsif (defined($r)) {
+        my array @ce = (0, int($r) & 0xFFFF, 0x20, 0x02, $u & 0xFFFF);
+        push(@out, \@ce);
+    } else {
+        my array @d = uc_derive($u > 0x10FFFF ? 0xFFFD : $u);
+        push(@out, @d);
+    }
+    return @out;
+}
+
+private func uc_decomp_hangul(int $code) array {
+    my int $si = $code - 0xAC00;
+    my int $li = int($si / 588);
+    my int $vi = int(($si % 588) / 28);
+    my int $ti = $si % 28;
+    my array @out = ("" . (0x1100 + $li), "" . (0x1161 + $vi));
+    if ($ti) { push(@out, "" . (0x11A7 + $ti)); }
+    return @out;
+}
+
+# The elements for one entry of a split string, with the `variable`
+# setting applied. A reference to a list of [variable, w1, w2, w3, w4].
+private func uc_get_wt(scalar $self, str $u) scalar {
+    my scalar $cache = $self->{"wtCache"};
+    if (exists($cache->{$u})) { return $cache->{$u}; }
+
+    my array @ce = ();
+    if ($u eq "65535" && $self->{"highestFFFF"}) {
+        my array @hi = (0, 0xFFFE, 0x20, 0x5, 0xFFFF);
+        push(@ce, \@hi);
+    } elsif ($u eq "65534" && $self->{"minimalFFFE"}) {
+        my array @lo = (0, 1, 0x20, 0x5, 0xFFFE);
+        push(@ce, \@lo);
+    } elsif (uc_exists($self, $u)) {
+        @ce = @{uc_ces($self, $u)};
+    } else {
+        my int $cp = int($u);
+        if ($cp > 0x10FFFF) { $cp = 0xFFFD; }
+        if ($cp >= 0xAC00 && $cp <= 0xD7A3) {
+            my scalar $hang = $self->{"overrideHangul"};
+            if (!defined($hang)) {
+                @ce = uc_derive($cp);
+            } elsif (ref($hang) eq "CODE") {
+                my array @res = $hang->($cp);
+                foreach my $r (@res) {
+                    my array @one = uc_pack_override($r, $cp);
+                    push(@ce, @one);
+                }
+            } else {
+                my array @dec = uc_decomp_hangul($cp);
+                if (scalar(@dec) == 2) {
+                    my str $contract = join(";", @dec);
+                    if (uc_exists($self, $contract)) { @dec = ($contract); }
+                } else {
+                    if (uc_maxlen($self, int($dec[0])) > 0) {
+                        my str $contract = join(";", @dec);
+                        if (uc_exists($self, $contract)) {
+                            @dec = ($contract);
+                        } else {
+                            $contract = $dec[0] . ";" . $dec[1];
+                            if (uc_exists($self, $contract)) { @dec = ($contract, $dec[2]); }
+                        }
+                    }
+                    if (scalar(@dec) == 3 && uc_maxlen($self, int($dec[1])) > 0) {
+                        my str $contract = $dec[1] . ";" . $dec[2];
+                        if (uc_exists($self, $contract)) { @dec = ($dec[0], $contract); }
+                    }
+                }
+                foreach my str $d (@dec) {
+                    if (uc_exists($self, $d)) {
+                        my array @part = @{uc_ces($self, $d)};
+                        push(@ce, @part);
+                    } else {
+                        my array @part = uc_derive(int($d));
+                        push(@ce, @part);
+                    }
+                }
+            }
+        } else {
+            my scalar $cjk = $self->{"overrideCJK"};
+            if (ref($cjk) eq "CODE" && uc_is_uideo($cp)) {
+                my array @res = $cjk->($cp);
+                foreach my $r (@res) {
+                    my array @one = uc_pack_override($r, $cp);
+                    push(@ce, @one);
+                }
+            } else {
+                @ce = uc_derive($cp);
+            }
+        }
+    }
+
+    my array @out = ();
+    foreach my $c (@ce) {
+        push(@out, uc_var_ce($self, $c));
+    }
+    $cache->{$u} = \@out;
+    return \@out;
+}
+
+private func uc_process(scalar $self, scalar $str_in) str {
+    my scalar $str = $str_in;
+    my scalar $prep = $self->{"preprocess"};
+    if (ref($prep) eq "CODE") { $str = $prep->($str); }
+    if (!defined($str)) { $str = ""; }
+    my int $mode = $self->{"normMode"};
+    if ($mode == 1) { return utf8::nfd("" . $str); }
+    if ($mode == 2) { return utf8::nfc("" . $str); }
+    if ($mode == 3) { return utf8::nfkd("" . $str); }
+    if ($mode == 4) { return utf8::nfkc("" . $str); }
+    return "" . $str;
+}
+
+# Splits a string into the entries the table has: single code points and
+# contractions. Without $wlen a list of "97" / "97;769" strings; with it a
+# list of [entry, first position, position after the last].
+private func uc_split_ent(scalar $self, str $str, int $wlen) scalar {
+    my array @src = ();
+    if ($str ne "") { @src = core::unpack("U*", $str); }
+    my int $n = scalar(@src);
+
+    my scalar $reh = $self->{"rearrangeHash"};
+    if (defined($reh) && !$wlen) {
+        my int $ri = 0;
+        while ($ri < $n) {
+            if (exists($reh->{"" . $src[$ri]}) && $ri + 1 < $n) {
+                my int $tmp = $src[$ri];
+                $src[$ri] = $src[$ri + 1];
+                $src[$ri + 1] = $tmp;
+                $ri++;
+            }
+            $ri++;
+        }
+    }
+
+    my int $norm = $self->{"normalization"} ? 1 : 0;
+    my int $long = $self->{"long_contraction"} ? 1 : 0;
+    my array @buf = ();
+    my int $i = 0;
+    while ($i < $n) {
+        my int $cp = $src[$i];
+        if ($cp < 0) {
+            # taken by a discontiguous contraction
+            if ($wlen && scalar(@buf) > 0) { $buf[-1]->[2] = $i + 1; }
+            $i++;
+            next;
+        }
+        my str $jcps = "" . $cp;
+        my int $i_orig = $i;
+        my int $maxlen = uc_maxlen($self, $cp);
+
+        if ($maxlen > 0) {
+            my str $temp = $jcps;
+            my int $jlen = 1;
+            my int $p = $i + 1;
+            while ($jlen < $maxlen && $p < $n) {
+                if ($src[$p] >= 0) {
+                    $temp .= ";" . $src[$p];
+                    $jlen++;
+                    if (uc_exists($self, $temp)) {
+                        $jcps = $temp;
+                        $i = $p;
+                    }
+                }
+                $p++;
+            }
+
+            # discontiguous contraction with combining characters
+            # (UTS #10, S2.1); a blocked one is not contracted
+            if ($norm) {
+                my int $pre_cc = 0;
+                my int $pre_cc_uc = 0;
+                my str $jcps_uc = $jcps;
+                my array @out = ();
+                my array @out_uc = ();
+                $p = $i + 1;
+                while ($p < $n) {
+                    if ($src[$p] < 0) { $p++; next; }
+                    my int $cur = uc_ccc($src[$p]);
+                    if ($cur == 0) { last; }
+                    my str $tail = ";" . $src[$p];
+                    if ($pre_cc != $cur && uc_exists($self, $jcps . $tail)) {
+                        $jcps .= $tail;
+                        push(@out, $p);
+                    } else {
+                        $pre_cc = $cur;
+                    }
+                    if ($long) {
+                        if ($pre_cc_uc != $cur && (uc_exists($self, $jcps_uc . $tail)
+                                                   || uc_contr($self, $jcps_uc . $tail))) {
+                            $jcps_uc .= $tail;
+                            push(@out_uc, $p);
+                        } else {
+                            $pre_cc_uc = $cur;
+                        }
+                    }
+                    $p++;
+                }
+                if (scalar(@out_uc) > 0 && uc_exists($self, $jcps_uc)) {
+                    $jcps = $jcps_uc;
+                    foreach my int $q (@out_uc) { $src[$q] = -1; }
+                } else {
+                    foreach my int $q (@out) { $src[$q] = -1; }
+                }
+            }
+        }
+
+        if (uc_ignorable($self, $jcps)) {
+            if ($wlen && scalar(@buf) > 0) { $buf[-1]->[2] = $i + 1; }
+            $i++;
+            next;
+        }
+        if ($wlen) {
+            my array @ent = ($jcps, $i_orig, $i + 1);
+            push(@buf, \@ent);
+        } else {
+            push(@buf, $jcps);
+        }
+        $i++;
+    }
+    return \@buf;
+}
+
+private func uc_hst(int $u) str {
+    if ($u >= 0xAC00 && $u <= 0xD7A3) {
+        return (($u - 0xAC00) % 28) ? "LVT" : "LV";
+    }
+    if (($u >= 0x1100 && $u <= 0x115F) || ($u >= 0xA960 && $u <= 0xA97C)) { return "L"; }
+    if (($u >= 0x1160 && $u <= 0x11A7) || ($u >= 0xD7B0 && $u <= 0xD7C6)) { return "V"; }
+    if (($u >= 0x11A8 && $u <= 0x11FF) || ($u >= 0xD7CB && $u <= 0xD7FB)) { return "T"; }
+    return "";
+}
+
+# ------------------------------------------------------------- sort key
+
+# The sort key: 16-bit big-endian weights, the levels separated by a zero
+# weight. Compare two keys with cmp.
+func getSortKey(scalar $self, scalar $orig) str {
+    my str $str = uc_process($self, $orig);
+    my scalar $ents = uc_split_ent($self, $str, 0);
+    my int $lev = int($self->{"level"});
+    my scalar $term = $self->{"hangul_terminator"};
+
+    my array @buf = ();
+    if ($term) {
+        my str $pre = "";
+        my array @tce = (0, int($term) & 0xFFFF, 0, 0, 0);
+        my scalar $term_ce = uc_var_ce($self, \@tce);
+        foreach my str $jcps (@{$ents}) {
+            my str $cur = "";
+            foreach my $part (split(/;/, $jcps)) { $cur .= uc_hst(int($part)); }
+            my str $pre_last = $pre eq "" ? "" : substr($pre, length($pre) - 1, 1);
+            my str $cur_first = $cur eq "" ? "" : substr($cur, 0, 1);
+            if (($pre ne "" && $cur eq "")
+                || ($pre_last eq "L" && $cur_first eq "T")
+                || ($pre_last eq "V" && $cur_first eq "L")
+                || ($pre_last eq "T" && ($cur_first eq "L" || $cur_first eq "V"))) {
+                push(@buf, $term_ce);
+            }
+            $pre = $cur;
+            my array @w = @{uc_get_wt($self, $jcps)};
+            push(@buf, @w);
+        }
+        if ($pre ne "") { push(@buf, $term_ce); }
+    } else {
+        foreach my str $jcps (@{$ents}) {
+            my array @w = @{uc_get_wt($self, $jcps)};
+            push(@buf, @w);
+        }
+    }
+
+    my array @l1 = ();
+    my array @l2 = ();
+    my array @l3 = ();
+    my array @l4 = ();
+    my int $v2i = $self->{"vmode"} != 0 ? 1 : 0;
+    my int $last_var = 0;
+    foreach my $ce (@buf) {
+        my int $w1 = $ce->[1];
+        if ($v2i) {
+            # an ignorable after a variable is ignored
+            if ($ce->[0]) {
+                $last_var = 1;
+            } elsif ($w1 == 0) {
+                if ($last_var) { next; }
+            } else {
+                $last_var = 0;
+            }
+        }
+        if ($w1 > 0) { push(@l1, $w1); }
+        if ($lev >= 2 && $ce->[2] > 0) { push(@l2, $ce->[2]); }
+        if ($lev >= 3 && $ce->[3] > 0) { push(@l3, $ce->[3]); }
+        if ($lev >= 4 && $ce->[4] > 0) { push(@l4, $ce->[4]); }
+    }
+
+    if ($self->{"upper_before_lower"}) {
+        my int $j = 0;
+        my int $m = scalar(@l3);
+        while ($j < $m) {
+            my int $w = $l3[$j];
+            if ($w >= 0x8 && $w <= 0xC) { $l3[$j] = $w - 6; }
+            elsif ($w >= 0x2 && $w <= 0x6) { $l3[$j] = $w + 6; }
+            elsif ($w == 0x1C) { $l3[$j] = $w + 1; }
+            elsif ($w == 0x1D) { $l3[$j] = $w - 1; }
+            $j++;
+        }
+    }
+    if ($self->{"katakana_before_hiragana"}) {
+        my int $j = 0;
+        my int $m = scalar(@l3);
+        while ($j < $m) {
+            my int $w = $l3[$j];
+            if ($w >= 0x0F && $w <= 0x13) { $l3[$j] = $w - 2; }
+            elsif ($w >= 0x0D && $w <= 0x0E) { $l3[$j] = $w + 5; }
+            $j++;
+        }
+    }
+    my int $bf = int($self->{"backwardsFlag"});
+    if ($bf) {
+        if ($bf & 2) { @l1 = reverse(@l1); }
+        if ($bf & 4) { @l2 = reverse(@l2); }
+        if ($bf & 8) { @l3 = reverse(@l3); }
+        if ($bf & 16) { @l4 = reverse(@l4); }
+    }
+
+    my array @all = (@l1, 0, @l2, 0, @l3, 0, @l4);
+    my int $iden = $self->{"identical"} ? 1 : 0;
+    if ($iden || $lev == 4) { push(@all, 0); }
+    my str $key = uc_pack_n(\@all);
+    if ($iden && $str ne "") {
+        my array @cps = core::unpack("U*", $str);
+        my array @halves = ();
+        foreach my int $c (@cps) {
+            push(@halves, ($c >> 16) & 0xFFFF, $c & 0xFFFF);
+        }
+        $key .= uc_pack_n(\@halves);
+    }
+    return $key;
+}
+
+private func uc_pack_n(scalar $list) str {
+    if (scalar(@{$list}) == 0) { return core::pack("a0", ""); }
+    return core::pack("n*", @{$list});
+}
+
+# A sort key as text: "[0A15 | 0020 | 0002 | FFFF |]".
+func visualizeSortKey(scalar $self, scalar $key) str {
+    my array @w = ();
+    if (defined($key) && core::byte_length("" . $key) > 0) {
+        @w = core::unpack("n*", "" . $key);
+    }
+    my array @parts = ();
+    my int $bars = 0;
+    foreach my int $v (@w) {
+        if ($v == 0 && $bars < 4) {
+            push(@parts, "|");
+            $bars++;
+        } else {
+            push(@parts, sprintf("%04X", $v));
+        }
+    }
+    return "[" . join(" ", @parts) . "]";
+}
+
+func viewSortKey(scalar $self, scalar $str) str {
+    return $self->visualizeSortKey($self->getSortKey($str));
+}
+
+# ---------------------------------------------------------- comparisons
+
+func cmp(scalar $self, scalar $x, scalar $y) int {
+    return $self->getSortKey($x) cmp $self->getSortKey($y);
+}
+
+func eq(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) == 0 ? 1 : "";
+}
+
+func ne(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) != 0 ? 1 : "";
+}
+
+func lt(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) < 0 ? 1 : "";
+}
+
+func le(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) <= 0 ? 1 : "";
+}
+
+func gt(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) > 0 ? 1 : "";
+}
+
+func ge(scalar $self, scalar $x, scalar $y) scalar {
+    return ($self->getSortKey($x) cmp $self->getSortKey($y)) >= 0 ? 1 : "";
+}
+
+# The strings in collation order; equal strings keep their order.
+func sort(scalar $self, array @list) array {
+    my array @keys = ();
+    my array @idx = ();
+    my int $i = 0;
+    foreach my $s (@list) {
+        push(@keys, $self->getSortKey($s));
+        push(@idx, $i);
+        $i++;
+    }
+    my array @order = sort { ($keys[$a] cmp $keys[$b]) || ($a <=> $b); } @idx;
+    my array @out = ();
+    foreach my int $j (@order) { push(@out, $list[$j]); }
+    return @out;
+}
+
+# --------------------------------------------------------------- search
+
+private func uc_nonignor(scalar $ce, int $lev) int {
+    my int $v = 1;
+    while ($v <= $lev) {
+        if ($ce->[$v] != 0) { return 1; }
+        $v++;
+    }
+    return 0;
+}
+
+private func uc_eq_array(scalar $source, scalar $sub, int $lev) int {
+    my int $ng = scalar(@{$sub});
+    my int $g = 0;
+    while ($g < $ng) {
+        my scalar $sg = $source->[$g];
+        my scalar $tg = $sub->[$g];
+        if (scalar(@{$sg}) != scalar(@{$tg})) { return 0; }
+        my int $nw = scalar(@{$tg});
+        my int $w = 0;
+        while ($w < $nw) {
+            my int $v = 1;
+            while ($v <= $lev) {
+                if ($sg->[$w]->[$v] != $tg->[$w]->[$v]) { return 0; }
+                $v++;
+            }
+            $w++;
+        }
+        $g++;
+    }
+    return 1;
+}
+
+# All matches when $glob, else the first: a list of [position, length].
+private func uc_search(scalar $self, str $str, str $sub, int $pos_in, int $glob) array {
+    if (ref($self->{"preprocess"}) eq "CODE") {
+        Carp::croak("Don't use Preprocess with index(), match(), etc.");
+    }
+    if ($self->{"normMode"} != 0) {
+        Carp::croak("Don't use Normalization with index(), match(), etc.");
+    }
+    my array @ret = ();
+    my int $len = length($str);
+    my scalar $sub_e = uc_split_ent($self, $sub, 0);
+    my int $pos = $pos_in < 0 ? 0 : $pos_in;
+    my int $lev = int($self->{"level"});
+    my int $v2i = $self->{"vmode"} != 0 ? 1 : 0;
+
+    if (scalar(@{$sub_e}) == 0) {
+        my int $temp = $pos <= 0 ? 0 : ($len <= $pos ? $len : $pos);
+        if ($glob) {
+            my int $t = $temp;
+            while ($t <= $len) {
+                my array @one = ($t, 0);
+                push(@ret, \@one);
+                $t++;
+            }
+        } else {
+            my array @one = ($temp, 0);
+            push(@ret, \@one);
+        }
+        return @ret;
+    }
+    if ($len < $pos) { return @ret; }
+    my scalar $str_e = uc_split_ent($self, $pos ? substr($str, $pos) : $str, 1);
+    if (scalar(@{$str_e}) == 0) { return @ret; }
+
+    my array @str_wt = ();
+    my array @ini = ();
+    my array @fin = ();
+    my array @sub_wt = ();
+
+    my int $last_var = 0;
+    foreach my str $jcps (@{$sub_e}) {
+        foreach my $ce (@{uc_get_wt($self, $jcps)}) {
+            my int $push = uc_nonignor($ce, $lev);
+            if ($v2i) {
+                if ($ce->[0]) { $last_var = 1; }
+                elsif ($ce->[1] == 0) { if ($last_var) { $push = 0; } }
+                else { $last_var = 0; }
+            }
+            if (scalar(@sub_wt) > 0 && !$ce->[0] && $ce->[1] == 0) {
+                if ($push) { push(@{$sub_wt[-1]}, $ce); }
+            } elsif ($push) {
+                my array @g = ($ce);
+                push(@sub_wt, \@g);
+            }
+        }
+    }
+
+    my int $nsub = scalar(@sub_wt);
+    my int $end = scalar(@{$str_e}) - 1;
+    $last_var = 0;
+    my int $i = 0;
+    while ($i <= $end) {
+        my int $found_base = 0;
+        while ($i <= $end && $found_base == 0) {
+            my scalar $ent = $str_e->[$i];
+            foreach my $ce (@{uc_get_wt($self, "" . $ent->[0])}) {
+                my int $push = uc_nonignor($ce, $lev);
+                if ($v2i) {
+                    if ($ce->[0]) { $last_var = 1; }
+                    elsif ($ce->[1] == 0) { if ($last_var) { $push = 0; } }
+                    else { $last_var = 0; }
+                }
+                if (scalar(@str_wt) > 0 && !$ce->[0] && $ce->[1] == 0) {
+                    if ($push) { push(@{$str_wt[-1]}, $ce); }
+                    $fin[-1] = $ent->[2];
+                } elsif ($push) {
+                    my array @g = ($ce);
+                    push(@str_wt, \@g);
+                    push(@ini, $found_base ? -1 : $ent->[1]);
+                    if ($found_base) { $fin[-1] = -1; }
+                    push(@fin, $ent->[2]);
+                    $found_base++;
+                }
+            }
+            $i++;
+        }
+
+        while (scalar(@str_wt) > $nsub || (scalar(@str_wt) == $nsub && $i > $end)) {
+            if ($nsub > 0 && $ini[0] != -1 && $fin[$nsub - 1] != -1
+                && uc_eq_array(\@str_wt, \@sub_wt, $lev)) {
+                my array @one = ($ini[0] + $pos, $fin[$nsub - 1] - $ini[0]);
+                push(@ret, \@one);
+                if (!$glob) { return @ret; }
+                if ($nsub > 1) {
+                    splice(@str_wt, 0, $nsub - 1);
+                    splice(@ini, 0, $nsub - 1);
+                    splice(@fin, 0, $nsub - 1);
+                }
+            }
+            if (scalar(@str_wt) == 0) { last; }
+            shift(@str_wt);
+            shift(@ini);
+            shift(@fin);
+        }
+    }
+    return @ret;
+}
+
+# Where $sub first occurs in $str at or after $pos under this collator.
+# In scalar context the position or -1; in list context (position, length)
+# or an empty list. No normalization may be set (use normalization => undef).
+func index(scalar $self, scalar $str, scalar $sub, scalar $pos = 0) dynamic {
+    my int $want = core::wantarray() ? 1 : 0;
+    my array @m = uc_search($self, "" . $str, "" . $sub, int($pos), 0);
+    if (scalar(@m) == 0) {
+        if ($want) { return (); }
+        return -1;
+    }
+    if ($want) {
+        my array @pl = ($m[0]->[0], $m[0]->[1]);
+        return @pl;
+    }
+    return $m[0]->[0];
+}
+
+# The part of $str that matches $sub: the text in list context, a reference
+# to it otherwise; nothing (undef) without a match.
+func match(scalar $self, scalar $str, scalar $sub) dynamic {
+    my int $want = core::wantarray() ? 1 : 0;
+    my array @m = uc_search($self, "" . $str, "" . $sub, 0, 0);
+    if (scalar(@m) == 0) {
+        if ($want) { return (); }
+        return undef;
+    }
+    my str $temp = substr("" . $str, $m[0]->[0], $m[0]->[1]);
+    if ($want) {
+        my array @one = ($temp);
+        return @one;
+    }
+    return \$temp;
+}
+
+# Every part of $str that matches $sub.
+func gmatch(scalar $self, scalar $str, scalar $sub) array {
+    my array @m = uc_search($self, "" . $str, "" . $sub, 0, 1);
+    my array @out = ();
+    foreach my $pl (@m) {
+        push(@out, substr("" . $str, $pl->[0], $pl->[1]));
+    }
+    return @out;
+}
+
+# Replaces the first match in the string $sref refers to; $repl is text or
+# a function called with the matched text. Returns 1 or "".
+func subst(scalar $self, scalar $sref, scalar $sub, scalar $repl) scalar {
+    if (ref($sref) ne "SCALAR") {
+        Carp::croak("Unicode::Collate::subst: the first argument must be a reference to the string");
+    }
+    my str $s = "" . $$sref;
+    my array @m = uc_search($self, $s, "" . $sub, 0, 0);
+    if (scalar(@m) == 0) { return ""; }
+    my int $p = $m[0]->[0];
+    my int $l = $m[0]->[1];
+    my str $new = ref($repl) eq "CODE" ? "" . $repl->(substr($s, $p, $l)) : "" . $repl;
+    $$sref = substr($s, 0, $p) . $new . substr($s, $p + $l);
+    return 1;
+}
+
+# Replaces every match; returns their number.
+func gsubst(scalar $self, scalar $sref, scalar $sub, scalar $repl) int {
+    if (ref($sref) ne "SCALAR") {
+        Carp::croak("Unicode::Collate::gsubst: the first argument must be a reference to the string");
+    }
+    my str $s = "" . $$sref;
+    my array @m = uc_search($self, $s, "" . $sub, 0, 1);
+    my int $cnt = 0;
+    my int $k = scalar(@m) - 1;
+    while ($k >= 0) {
+        my int $p = $m[$k]->[0];
+        my int $l = $m[$k]->[1];
+        my str $new = ref($repl) eq "CODE" ? "" . $repl->(substr($s, $p, $l)) : "" . $repl;
+        $s = substr($s, 0, $p) . $new . substr($s, $p + $l);
+        $cnt++;
+        $k--;
+    }
+    $$sref = $s;
+    return $cnt;
+}

@@ -35,6 +35,12 @@ func raw() void {
     }
     say(sprintf("10000 draws: xor %08x%08x sum %d", $xh, $xl, $sm));
     say("state after: " . $r->state());
+    # the reference implementation's outputs from the state 1, 2, 3, 4
+    # (11520, 0, 1509978240, 1215971899390074240)
+    $r->set_state("0000000000000001000000000000000200000000000000030000000000000004");
+    my array @v = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@v, $r->hex64()); }
+    say("state 1,2,3,4: " . join(" ", @v));
 }
 
 func floats() void {

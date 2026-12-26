@@ -1,8 +1,12 @@
 package HTTP::CookieJar;
 version "1.0.0";
 
+use Carp;
+use Time::Local;
+
 # HTTP::CookieJar - a cookie jar for HTTP::Tiny, after Perl's
-# HTTP::CookieJar (0.014) and RFC 6265.
+# HTTP::CookieJar (CPAN, version 0.014), compared with it under Perl 5.38
+# (with HTTP::Date 6.06, without Mozilla::PublicSuffix).
 #
 #   use HTTP::Tiny;
 #   use HTTP::CookieJar;
@@ -13,14 +17,15 @@ version "1.0.0";
 #   $jar->cookie_header("http://www.example.com/x");   # "sid=42"
 #   my @cookies = $jar->cookies_for("http://www.example.com/x");   # hash references
 #   my @lines = $jar->dump_cookies();                  # text, one cookie per item
-#   $jar->load_cookies(@lines);
+#   my $copy = HTTP::CookieJar->new()->load_cookies(@lines);
 #   $jar->clear();
 #
 # add(URL, SET_COOKIE)    stores the cookie of one Set-Cookie header value
 #     received from URL. Returns 1, or undef when it was refused (no name,
 #     or a Domain attribute the URL's host does not belong to). A cookie
-#     that is already expired (Max-Age <= 0, Expires in the past) removes
-#     the stored cookie of that name, domain and path.
+#     that is already expired (Max-Age <= 0, Expires in the past or not
+#     readable as a date) is not stored and removes the stored cookie of
+#     that name, domain and path; add still returns 1.
 # cookie_header(URL)      the Cookie header value for a request to URL
 #     ("name=value; name2=value2"), "" when there is none.
 # cookies_for(URL)        the cookies that would be sent, as copies: hash
@@ -29,59 +34,87 @@ version "1.0.0";
 #     httponly, hostonly.
 # dump_cookies([{ persistent => 1 }])   every cookie as text; with
 #     persistent only those with an expiry time.
-# load_cookies(TEXT...)   adds cookies from such text.
+# load_cookies(TEXT...)   adds cookies from such text (each needs a Domain
+#     and a Path); returns the jar.
 # clear()                 empties the jar.
+# add, cookies_for and cookie_header throw (Carp::croak) "No URL provided"
+# for an undef or empty URL and "Cannot parse URL: 'TEXT'" for one without
+# "scheme://".
 #
-# The rules (RFC 6265): without a Domain attribute a cookie goes back only
-# to the host that set it; with one, to that domain and its subdomains (a
-# leading dot is ignored; an IP address matches only itself). The Path
-# defaults to the directory of the URL that set the cookie, and a cookie
-# is sent for that path and everything below it. Secure cookies are sent
-# over https only. Max-Age wins over Expires. Cookies are sent longest
-# path first, then oldest first.
+# The rules, which are Perl's module's: without a Domain attribute a
+# cookie goes back only to the host that set it; with one, to that domain
+# and its subdomains (one leading dot is ignored; an IP address matches
+# only itself; a Domain without a dot that is the host itself makes a
+# host-only cookie). The host of a URL is lower-cased, a Domain attribute
+# is not, so "Domain=Example.COM" is refused. The Path defaults to the
+# directory of the URL that set the cookie, and a cookie is sent for that
+# path and everything below it; %XX is decoded in a URL's path and in a
+# Path attribute. Secure cookies are sent over https only. Max-Age wins
+# over Expires, and is read as a number ("soon" is 0). Attribute names
+# other than Domain, Path, Expires, Max-Age, Secure and HttpOnly are
+# ignored; an attribute without a value is too, except the two flags and
+# Expires. "name" without "=" is a cookie with an empty value. Cookies
+# are sent longest path first, then oldest first.
+# Expires is read by a port of HTTP::Date::str2time: the HTTP formats,
+# "09 Feb 1994 22:23:32 GMT", "08-Feb-94", ctime ("Wed Feb  9 22:23:32
+# 1994"), ISO 8601 ("1994-02-09T22:23:32Z"), "02-09-94 10:23PM", "Feb  3
+# 17:03" and so on; a date without a time zone is local time ($TZ), a
+# two-digit year is the one nearest to now. Time zones are GMT, UT, UTC,
+# Z, numeric offsets ("+0100") and the names of Perl's Time::Zone (EST,
+# PDT, CEST, JST ...), which HTTP::Date uses when it is installed; a date
+# with any other zone name is not readable.
 #
 # Different from Perl:
 # - No public-suffix check (Perl makes one only when Mozilla::PublicSuffix
 #   is installed): "Domain=com" is accepted from "www.example.com".
-# - Expires is read with RFC 6265's date algorithm (Perl: HTTP::Date). A
-#   date it cannot read is ignored, and the cookie lasts for the session.
-# - Cookies of the same path made in the same second are sent in the order
-#   they were added (Perl: unspecified).
-# - "name" without "=" is stored as a cookie with an empty value, as
-#   Perl's module does (RFC 6265 says to ignore it).
-# - A URL that cannot be parsed throws "Cannot parse URL: 'TEXT'" without
-#   a source location.
-# Perl's module is not installed where this was written: it follows the
-# module's documentation and RFC 6265, not a comparison run.
+# - Cookies of the same path length made in the same second are sent in
+#   the order they were added, and dump_cookies lists cookies in the order
+#   they were first added (Perl: the order of its hashes, which changes
+#   from run to run).
+# - The errors carry the caller's location; for cookie_header Perl's names
+#   a line of HTTP/CookieJar.pm.
+# - Perl prints warnings for some input ('Argument "soon" isn't numeric'
+#   for such a Max-Age, uninitialized-value warnings for a bare "Expires"
+#   attribute); this module prints none.
 
 private func split_url(scalar $url) array {
-    my str $u = defined($url) ? "" . $url : "";
+    if (!defined($url) || "" . $url eq "") {
+        die("No URL provided\n");
+    }
+    my str $u = "" . $url;
     if ($u !~ /^([^:\/?#]+):\/\/([^\/?#]*)([^#?]*)/) {
         die("Cannot parse URL: '" . $u . "'\n");
     }
     my str $scheme = lc($1);
-    my str $host = lc($2);
+    my str $authority = $2;
     my str $path = $3;
     if ($path !~ /^\//) {
         $path = "/" . $path;
     }
-    my int $at = index($host, "\@");
-    while ($at >= 0) {
-        $host = substr($host, $at + 1, length($host) - $at - 1);
-        $at = index($host, "\@");
-    }
+    $path = HTTP::CookieJar::unescape($path);
+    my str $host = length($authority) > 0 ? lc($authority) : "localhost";
+    $host =~ s/^[^\@]*\@//;
     my scalar $port = undef;
-    if ($host =~ /^(.*):(\d*)$/s) {
+    if ($host =~ /^(.*):([0-9]*)$/s) {
         $host = $1;
         if ($2 ne "") {
             $port = $2;
         }
     }
     if (!defined($port)) {
-        $port = $scheme eq "https" ? 443 : 80;
+        $port = $scheme eq "http" ? 80 : ($scheme eq "https" ? 443 : undef);
     }
     my array @r = ($scheme, $host, $port, $path);
     return @r;
+}
+
+private func unescape(str $s) str {
+    if (index($s, "%") < 0) {
+        return $s;
+    }
+    my str $t = $s;
+    $t =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/eg;
+    return $t;
 }
 
 private func trim(scalar $s) str {
@@ -91,113 +124,263 @@ private func trim(scalar $s) str {
     return $t;
 }
 
-# RFC 6265 section 5.1.1; epoch seconds, or undef
-private func parse_date(str $s) scalar {
-    my int $have_time = 0;
-    my int $have_day = 0;
-    my int $have_mon = 0;
-    my int $have_year = 0;
-    my int $hour = 0;
-    my int $min = 0;
-    my int $sec = 0;
-    my int $day = 0;
-    my int $mon = 0;
-    my int $year = 0;
-    foreach my str $tok (split(/[\x09\x20-\x2F\x3B-\x40\x5B-\x60\x7B-\x7E]+/, $s)) {
-        if ($tok eq "") {
-            next;
-        }
-        if ($have_time == 0 && $tok =~ /^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\D.*)?$/) {
-            $hour = int($1);
-            $min = int($2);
-            $sec = int($3);
-            $have_time = 1;
-        } elsif ($have_day == 0 && $tok =~ /^(\d{1,2})(?:\D.*)?$/) {
-            $day = int($1);
-            $have_day = 1;
-        } elsif ($have_mon == 0 && $tok =~ /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i) {
-            $mon = int(index("janfebmaraprmayjunjulaugsepoctnovdec", lc($1)) / 3) + 1;
-            $have_mon = 1;
-        } elsif ($have_year == 0 && $tok =~ /^(\d{2,4})(?:\D.*)?$/) {
-            $year = int($1);
-            $have_year = 1;
-        }
+# "Jan" .. "Dec" as 1 .. 12, else 0
+private func month_number(str $m) int {
+    if (length($m) != 3) {
+        return 0;
     }
-    if ($have_time == 0 || $have_day == 0 || $have_mon == 0 || $have_year == 0) {
-        return undef;
+    my int $at = index("JanFebMarAprMayJunJulAugSepOctNovDec", $m);
+    if ($at < 0 || $at % 3 != 0) {
+        return 0;
     }
-    if ($year >= 70 && $year <= 99) {
-        $year = $year + 1900;
-    } elsif ($year >= 0 && $year <= 69) {
-        $year = $year + 2000;
-    }
-    if ($day < 1 || $day > 31 || $year < 1601 || $hour > 23 || $min > 59 || $sec > 59) {
-        return undef;
-    }
-    my int $y = $mon <= 2 ? $year - 1 : $year;
-    my int $era = int($y / 400);
-    my int $yoe = $y - $era * 400;
-    my int $mp = $mon > 2 ? $mon - 3 : $mon + 9;
-    my int $doy = int((153 * $mp + 2) / 5) + $day - 1;
-    my int $doe = $yoe * 365 + int($yoe / 4) - int($yoe / 100) + $doy;
-    my int $days = $era * 146097 + $doe - 719468;
-    return $days * 86400 + $hour * 3600 + $min * 60 + $sec;
+    return int($at / 3) + 1;
 }
 
-private func http_date(int $t) str {
-    my hash %g = core::gmtime($t);
+# HTTP::Date::parse_date: (year, month, day, hour, min, sec, zone) or ();
+# zone is undef when the text names none
+private func parse_date(str $text) array {
+    my array @none = ();
+    if (length($text) > 64) {
+        return @none;
+    }
+    my str $s = $text;
+    $s =~ s/^\s+//;
+    $s =~ s/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*,?\s*//i;
+    my scalar $day = undef;
+    my scalar $mon = undef;
+    my scalar $yr = undef;
+    my scalar $hr = undef;
+    my scalar $min = undef;
+    my scalar $sec = undef;
+    my scalar $tz = undef;
+    my scalar $ampm = undef;
+    if ($s =~ /^(\d\d?)(?:\s+|[-\/])(\w+)(?:\s+|[-\/])(\d+)(?:(?:\s+|:)(\d\d?):(\d\d)(?::(\d\d))?)?\s*([-+]?\d{2,4}|(?![APap][Mm]\b)[A-Za-z]+)?\s*(?:\(\w+\)|\w{3,})?\s*$/) {
+        $day = $1; $mon = $2; $yr = $3; $hr = $4; $min = $5; $sec = $6; $tz = $7;
+    } elsif ($s =~ /^(\w{1,3})\s+(\d\d?)\s+(\d\d?):(\d\d)(?::(\d\d))?\s+(?:([A-Za-z]+)\s+)?(\d+)\s*$/) {
+        # ctime and asctime
+        $mon = $1; $day = $2; $hr = $3; $min = $4; $sec = $5; $tz = $6; $yr = $7;
+    } elsif ($s =~ /^(\w{3})\s+(\d\d?)\s+(?:(\d\d\d\d)|(\d{1,2}):(\d{2})(?::(\d\d))?)\s*$/) {
+        # ls -l
+        $mon = $1; $day = $2; $yr = $3; $hr = $4; $min = $5; $sec = $6;
+    } elsif ($s =~ /^(\d{4})[-\/]?(\d\d?)[-\/]?(\d\d?)(?:(?:\s+|[-:Tt])(\d\d?):?(\d\d)(?::?(\d\d(?:\.\d*)?))?)?\s*([-+]?\d\d?:?(:?\d\d)?|Z|z)?\s*$/) {
+        # ISO 8601
+        $yr = $1; $mon = $2; $day = $3; $hr = $4; $min = $5; $sec = $6; $tz = $7;
+    } elsif ($s =~ /^(\d{2})-(\d{2})-(\d{2,4})\s+(\d\d?):(\d\d)([APap][Mm])\s*$/) {
+        # Windows dir
+        $mon = $1; $day = $2; $yr = $3; $hr = $4; $min = $5; $ampm = $6;
+    } else {
+        return @none;
+    }
+    my int $m = HTTP::CookieJar::month_number("" . $mon);
+    if ($m == 0) {
+        $m = HTTP::CookieJar::month_number(ucfirst(lc("" . $mon)));
+    }
+    if ($m == 0 && $mon =~ /^\d\d?$/ && $mon >= 1 && $mon <= 12) {
+        $m = int($mon);
+    }
+    if ($m == 0) {
+        return @none;
+    }
+    my hash %now = core::localtime(core::time());
+    if (!defined($yr)) {
+        # no year: the latest such date before now
+        $yr = $now{"year"} + 1900;
+        if ($m > $now{"mon"} + 1) {
+            $yr = $yr - 1;
+        }
+    } elsif (length("" . $yr) < 3) {
+        my int $cur = $now{"year"} + 1900;
+        my int $c2 = $cur % 100;
+        my int $two = int($yr);
+        my int $y = $two + $cur - $c2;
+        $c2 = $c2 - $two;
+        if ($c2 > 50 || $c2 < -50) {
+            $y = $y + ($c2 > 0 ? 100 : -100);
+        }
+        $yr = $y;
+    }
+    my int $h = defined($hr) ? int($hr) : 0;
+    if (defined($ampm)) {
+        my str $ap = uc("" . $ampm);
+        if ($h == 12 && $ap eq "AM") {
+            $h = 0;
+        }
+        if ($ap eq "PM" && $h != 12) {
+            $h = $h + 12;
+        }
+    }
+    my array @r = ($yr, $m, int($day), $h, defined($min) ? int($min) : 0, defined($sec) ? $sec : 0, $tz);
+    return @r;
+}
+
+# Time::Zone::tz_offset for a zone name (lower case): seconds east of
+# Greenwich, or undef. The names and offsets are Time::Zone's table.
+private func zone_offset(str $z) scalar {
+    if ($z !~ /^[a-z0-9]+$/) {
+        return undef;
+    }
+    my str $table = " brst=-2 adt=-3 edt=-4 cdt=-5 mdt=-6 pdt=-7 akdt=-8 ydt=-8 hdt=-9 bst=1 mest=2 metdst=2 sst=2 fst=2"
+        . " cest=2 eest=3 msd=4 wadt=8 kdt=10 aedt=11 eadt=11 nzd=13 nzdt=13"
+        . " gmt=0 ut=0 utc=0 wet=0 wat=-1 at=-2 fnt=-2 brt=-3 mnt=-4 ewt=-4 ast=-4 est=-5 act=-5 cst=-6 mst=-7 pst=-8"
+        . " akst=-9 yst=-9 hst=-10 cat=-10 ahst=-10 nt=-11 idlw=-12 cet=1 mez=1 ect=1 met=1 mewt=1 swt=1 set=1 fwt=1"
+        . " eet=2 ukr=2 bt=3 msk=3 zp4=4 zp5=5 zp6=6 wst=8 hkt=8 cct=8 jst=9 kst=9 aest=10 east=10 gst=10 nzt=12"
+        . " nzst=12 idle=12 ";
+    my int $at = index($table, " " . $z . "=");
+    if ($at < 0) {
+        return undef;
+    }
+    my str $rest = substr($table, $at + length($z) + 2, 4);
+    my int $sp = index($rest, " ");
+    return 3600 * int(substr($rest, 0, $sp));
+}
+
+# HTTP::Date::str2time: epoch seconds, or undef
+private func str2time(scalar $text) scalar {
+    if (!defined($text)) {
+        return undef;
+    }
+    my str $s = "" . $text;
+    my scalar $t = undef;
+    if ($s =~ /^[SMTWF][a-z][a-z], (\d\d) ([JFMAJSOND][a-z][a-z]) (\d\d\d\d) (\d\d):(\d\d):(\d\d) GMT$/) {
+        my int $mday = int($1);
+        my int $mo = HTTP::CookieJar::month_number($2);
+        my int $year = int($3);
+        my int $hh = int($4);
+        my int $mi = int($5);
+        my int $ss = int($6);
+        if ($mo == 0) {
+            return undef;
+        }
+        try {
+            $t = Time::Local::timegm($ss, $mi, $hh, $mday, $mo - 1, $year);
+        } catch ($e) {
+            $t = undef;
+        }
+        if (defined($t) && $t < 0) {
+            return undef;
+        }
+        return $t;
+    }
+    my array @d = HTTP::CookieJar::parse_date($s);
+    if (scalar(@d) == 0) {
+        return undef;
+    }
+    my scalar $tz = $d[6];
+    my int $whole = int($d[5]);
+    my scalar $frac = $d[5] - $whole;
+    if (!defined($tz)) {
+        try {
+            $t = Time::Local::timelocal($whole, $d[4], $d[3], $d[2], $d[1] - 1, $d[0]);
+        } catch ($e) {
+            $t = undef;
+        }
+        if (!defined($t)) {
+            return undef;
+        }
+        if ($frac != 0) {
+            $t = $t + $frac;
+        }
+        return $t < 0 ? undef : $t;
+    }
+    my int $offset = 0;
+    my str $z = uc("" . $tz);
+    if ($z eq "GMT" || $z eq "UTC" || $z eq "UT" || $z eq "Z") {
+        $offset = 0;
+    } elsif ($tz =~ /^([-+])?(\d\d?):?(\d\d)?$/) {
+        my scalar $sign = $1;
+        my scalar $mm = $3;
+        $offset = 3600 * int($2);
+        if (defined($mm) && "" . $mm ne "" && int($mm) != 0) {
+            $offset = $offset + 60 * int($mm);
+        }
+        if (defined($sign) && "" . $sign eq "-") {
+            $offset = 0 - $offset;
+        }
+    } else {
+        my scalar $named = HTTP::CookieJar::zone_offset(lc("" . $tz));
+        if (!defined($named)) {
+            return undef;
+        }
+        $offset = $named;
+    }
+    try {
+        $t = Time::Local::timegm($whole, $d[4], $d[3], $d[2], $d[1] - 1, $d[0]);
+    } catch ($e) {
+        $t = undef;
+    }
+    if (!defined($t)) {
+        return undef;
+    }
+    if ($frac != 0) {
+        $t = $t + $frac;
+    }
+    return $t < 0 ? undef : $t - $offset;
+}
+
+private func http_date(scalar $t) str {
+    my hash %g = core::gmtime(int($t));
     return sprintf("%s, %02d %s %04d %02d:%02d:%02d GMT", substr("SunMonTueWedThuFriSat", $g{"wday"} * 3, 3), $g{"mday"},
         substr("JanFebMarAprMayJunJulAugSepOctNovDec", $g{"mon"} * 3, 3), $g{"year"} + 1900, $g{"hour"}, $g{"min"}, $g{"sec"});
 }
 
-# The cookie of a Set-Cookie value as a hash reference, or undef
+# (key, value) of "key=value", both trimmed; value undef without "="
+private func split_pair(str $s) array {
+    my int $e = index($s, "=");
+    my array @r = ();
+    if ($e < 0) {
+        @r = (HTTP::CookieJar::trim($s), undef);
+    } else {
+        @r = (HTTP::CookieJar::trim(substr($s, 0, $e)), HTTP::CookieJar::trim(substr($s, $e + 1, length($s) - $e - 1)));
+    }
+    return @r;
+}
+
+# The cookie of a Set-Cookie value as a hash reference, or undef; with
+# $stored the attributes dump_cookies adds are read too
 private func parse_cookie(scalar $cookie, int $stored) scalar {
     my array @parts = split(/;/, defined($cookie) ? "" . $cookie : "");
     if (scalar(@parts) == 0) {
         return undef;
     }
     my str $kvp = shift(@parts);
-    my int $eq = index($kvp, "=");
-    my str $name = HTTP::CookieJar::trim($eq >= 0 ? substr($kvp, 0, $eq) : $kvp);
-    my str $value = $eq >= 0 ? HTTP::CookieJar::trim(substr($kvp, $eq + 1, length($kvp) - $eq - 1)) : "";
+    if ($kvp eq "") {
+        return undef;
+    }
+    my array @nv = HTTP::CookieJar::split_pair($kvp);
+    my str $name = $nv[0];
     if ($name eq "") {
         return undef;
     }
-    my hash %p = ("name" => $name, "value" => $value);
+    my hash %p = ("name" => $name, "value" => defined($nv[1]) ? $nv[1] : "");
     foreach my str $s (@parts) {
         if ($s !~ /\S/) {
             next;
         }
-        my int $e = index($s, "=");
-        my str $k = lc(HTTP::CookieJar::trim($e >= 0 ? substr($s, 0, $e) : $s));
-        my str $v = $e >= 0 ? HTTP::CookieJar::trim(substr($s, $e + 1, length($s) - $e - 1)) : "";
-        if ($k eq "secure" || $k eq "httponly") {
+        my array @kv = HTTP::CookieJar::split_pair($s);
+        my str $k = lc($kv[0]);
+        my scalar $v = $kv[1];
+        if ($k eq "secure" || $k eq "httponly" || ($stored == 1 && $k eq "hostonly")) {
             $p{$k} = 1;
-        } elsif ($k eq "expires") {
-            my scalar $t = HTTP::CookieJar::parse_date($v);
-            if (defined($t)) {
-                $p{"expires"} = $t;
-            }
-        } elsif ($k eq "max-age") {
-            if ($v =~ /^-?\d+$/) {
-                $p{"max-age"} = int($v);
-            }
-        } elsif ($k eq "domain") {
-            $v =~ s/^\.//;
-            if ($v ne "") {
-                $p{"domain"} = lc($v);
-            }
-        } elsif ($k eq "path") {
-            if ($v ne "") {
-                $p{"path"} = $v;
-            }
-        } elsif ($stored == 1) {
-            if ($k eq "hostonly") {
-                $p{"hostonly"} = 1;
-            } elsif (($k eq "creation_time" || $k eq "last_access_time") && $v =~ /^\d+$/) {
-                $p{$k} = int($v);
-            }
+            next;
         }
+        if ($k eq "expires") {
+            my scalar $t = HTTP::CookieJar::str2time($v);
+            $p{"expires"} = defined($t) && $t != 0 ? $t : 0;
+            next;
+        }
+        if ($k ne "domain" && $k ne "path" && $k ne "max-age"
+            && !($stored == 1 && ($k eq "creation_time" || $k eq "last_access_time"))) {
+            next;
+        }
+        if (!defined($v) || "" . $v eq "") {
+            next;
+        }
+        if ($k eq "domain") {
+            $v =~ s/^\.//;
+        } elsif ($k eq "path") {
+            $v = HTTP::CookieJar::unescape("" . $v);
+        }
+        $p{$k} = $v;
     }
     return \%p;
 }
@@ -211,10 +394,10 @@ private func domain_match(str $host, str $domain) int {
     }
     my int $hl = length($host);
     my int $dl = length($domain);
-    if ($dl == 0 || $hl <= $dl + 0) {
+    if ($hl <= $dl || substr($host, $hl - $dl, $dl) ne $domain) {
         return 0;
     }
-    return substr($host, $hl - $dl - 1, $dl + 1) eq "." . $domain ? 1 : 0;
+    return substr($host, $hl - $dl - 1, 1) eq "." ? 1 : 0;
 }
 
 private func default_path(str $path) str {
@@ -233,8 +416,11 @@ private func path_match(str $req, str $cookie) int {
         return 1;
     }
     my int $cl = length($cookie);
-    if (length($req) > $cl && substr($req, 0, $cl) eq $cookie) {
-        if (substr($cookie, $cl - 1, 1) eq "/" || substr($req, $cl, 1) eq "/") {
+    if (length($req) >= $cl && substr($req, 0, $cl) eq $cookie) {
+        if ($cl > 0 && substr($cookie, $cl - 1, 1) eq "/") {
+            return 1;
+        }
+        if (length($req) > $cl && substr($req, $cl, 1) eq "/") {
             return 1;
         }
     }
@@ -262,7 +448,7 @@ private func find(scalar $self, str $domain, str $path, str $name) int {
 }
 
 private func put(scalar $self, scalar $p) void {
-    my int $at = HTTP::CookieJar::find($self, $p->{"domain"}, $p->{"path"}, $p->{"name"});
+    my int $at = HTTP::CookieJar::find($self, "" . $p->{"domain"}, "" . $p->{"path"}, "" . $p->{"name"});
     if ($at >= 0) {
         $p->{"seq"} = $self->{"store"}->[$at]->{"seq"};
         $self->{"store"}->[$at] = $p;
@@ -277,14 +463,26 @@ func add(scalar $self, scalar $request, scalar $cookie) scalar {
     if (!defined($cookie) || "" . $cookie eq "") {
         return undef;
     }
-    my array @u = HTTP::CookieJar::split_url($request);
+    my array @u = ();
+    my str $err = "";
+    try {
+        @u = HTTP::CookieJar::split_url($request);
+    } catch ($e) {
+        $err = "" . $e;
+    }
+    if ($err ne "") {
+        Carp::croak($err);
+    }
     my str $host = $u[1];
     my scalar $p = HTTP::CookieJar::parse_cookie($cookie, 0);
     if (!defined($p)) {
         return undef;
     }
     if (exists($p->{"domain"})) {
-        if (HTTP::CookieJar::domain_match($host, $p->{"domain"}) == 0) {
+        my str $d = "" . $p->{"domain"};
+        if (index($d, ".") < 0 && $d eq $host) {
+            $p->{"hostonly"} = 1;
+        } elsif (HTTP::CookieJar::domain_match($host, $d) == 0) {
             return undef;
         }
     } else {
@@ -298,10 +496,11 @@ func add(scalar $self, scalar $request, scalar $cookie) scalar {
     $p->{"creation_time"} = $now;
     $p->{"last_access_time"} = $now;
     if (exists($p->{"max-age"})) {
-        $p->{"expires"} = $p->{"max-age"} <= 0 ? 0 : $now + $p->{"max-age"};
+        my scalar $age = $p->{"max-age"} + 0;
+        $p->{"expires"} = $age <= 0 ? 0 : $now + $age;
         delete($p->{"max-age"});
     }
-    my int $at = HTTP::CookieJar::find($self, $p->{"domain"}, $p->{"path"}, $p->{"name"});
+    my int $at = HTTP::CookieJar::find($self, "" . $p->{"domain"}, "" . $p->{"path"}, "" . $p->{"name"});
     if ($at >= 0) {
         $p->{"creation_time"} = $self->{"store"}->[$at]->{"creation_time"};
     }
@@ -321,8 +520,7 @@ func clear(scalar $self) int {
     return 1;
 }
 
-private func matching(scalar $self, scalar $request) array {
-    my array @u = HTTP::CookieJar::split_url($request);
+private func matching(scalar $self, array @u) array {
     my str $scheme = $u[0];
     my str $host = $u[1];
     my str $path = $u[3];
@@ -338,10 +536,10 @@ private func matching(scalar $self, scalar $request) array {
         if (exists($c->{"expires"}) && $c->{"expires"} < $now) {
             next;
         }
-        if (HTTP::CookieJar::domain_match($host, $c->{"domain"}) == 0) {
+        if (HTTP::CookieJar::domain_match($host, "" . $c->{"domain"}) == 0) {
             next;
         }
-        if (HTTP::CookieJar::path_match($path, $c->{"path"}) == 0) {
+        if (HTTP::CookieJar::path_match($path, "" . $c->{"path"}) == 0) {
             next;
         }
         $c->{"last_access_time"} = $now;
@@ -354,8 +552,18 @@ private func matching(scalar $self, scalar $request) array {
 }
 
 func cookies_for(scalar $self, scalar $request) array {
+    my array @u = ();
+    my str $err = "";
+    try {
+        @u = HTTP::CookieJar::split_url($request);
+    } catch ($e) {
+        $err = "" . $e;
+    }
+    if ($err ne "") {
+        Carp::croak($err);
+    }
     my array @out = ();
-    foreach my $c (HTTP::CookieJar::matching($self, $request)) {
+    foreach my $c (HTTP::CookieJar::matching($self, @u)) {
         my hash %copy = ();
         foreach my str $k (keys(%{$c})) {
             if ($k ne "seq") {
@@ -368,8 +576,18 @@ func cookies_for(scalar $self, scalar $request) array {
 }
 
 func cookie_header(scalar $self, scalar $request) str {
+    my array @u = ();
+    my str $err = "";
+    try {
+        @u = HTTP::CookieJar::split_url($request);
+    } catch ($e) {
+        $err = "" . $e;
+    }
+    if ($err ne "") {
+        Carp::croak($err);
+    }
     my array @parts = ();
-    foreach my $c (HTTP::CookieJar::matching($self, $request)) {
+    foreach my $c (HTTP::CookieJar::matching($self, @u)) {
         push(@parts, $c->{"name"} . "=" . $c->{"value"});
     }
     return join("; ", @parts);
@@ -403,14 +621,11 @@ func dump_cookies(scalar $self, scalar ...@opt) array {
     return @list;
 }
 
-func load_cookies(scalar $self, scalar ...@cookies) int {
+func load_cookies(scalar $self, scalar ...@cookies) scalar {
     foreach my $cookie (@cookies) {
         my scalar $p = HTTP::CookieJar::parse_cookie($cookie, 1);
         if (!defined($p) || !exists($p->{"domain"}) || !exists($p->{"path"})) {
             next;
-        }
-        if (exists($p->{"max-age"})) {
-            delete($p->{"max-age"});
         }
         foreach my str $k ("creation_time", "last_access_time") {
             if (!exists($p->{$k})) {
@@ -419,5 +634,5 @@ func load_cookies(scalar $self, scalar ...@cookies) int {
         }
         HTTP::CookieJar::put($self, $p);
     }
-    return 1;
+    return $self;
 }

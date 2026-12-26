@@ -3,30 +3,52 @@ read_binary: {one\ntwo\nthree\n}
 read_lines: 3:{one}{two}{three}
 read_lines skip_chomp: 3:{one\n}{two\n}{three\n}
 no final newline: 2:{no final newline}{last} keep 2:{no final newline\n}{last}
-empty: {} {} lines 0: size 0
+empty: {} {} lines 0: keep 0: size 0
 blank lines: 4:{}{}{x}{}
+one newline: 1:{} {\n}
 overwrite: {2}
+number: {42}
 utf-8 bytes: 636166c3a920e298ba20f09f98800a
 utf-8 back: length 9 same 1 ord 233 9786 128512
 binary length: 15 text length: 9
 utf-8 lines: 1 length 8
+bom is kept: efbbbf626f6d0a 65279 5
+encoding name utf-8: c3a9e282ac 2
+encoding name UTF-8: c3a9e282ac 2
+encoding name utf8: c3a9e282ac 2
+encoding name UTF8: c3a9e282ac 2
+encoding name utf-8-strict: c3a9e282ac 2
 latin-1 bytes: 636166e90a
 latin-1 back: length 5 ord 233
+latin-1 lines: 1 4
 iso-8859-1 bytes: 636166e90a
 cp1252 bytes: 618062 back ord 8364
 utf-16le bytes: 680069003a26 back 3
 utf-16be bytes: 00680069263a
+utf-16 bytes: feff00680069d83dde00000a back 4 128512
+utf-32le bytes: 610000003a260000 back 2
+utf-16le lines: 2:{a}{b}
 ascii: {plain}
 empty encoding name is utf-8: 636166c3a9
+encoding 0 is utf-8: 636166c3a9 4
 crlf write: 610d0a620d0a
 crlf read off: {a\r\nb\r\n} on: {a\nb\n}
 crlf lines off: 2:{a\r}{b\r} on: 2:{a}{b} on, keep: 2:{a\n}{b\n}
-lone cr: {x\ry\nz\r}
+crlf auto read: {a\r\nb\r\n} lines 2:{a\r}{b\r}
+crlf auto write: 610a620a
+crlf write of crlf: 610d0d0a620d0a
+lone cr: {x\ry\nz\r} lines 2:{x\ry}{z\r}
+cr cr lf: {a\r\nb\n\n}
+crlf utf-16le: 61000d000a0062000d000a00 {a\nb\n} 2:{a}{b}
+crlf latin-1: 636166e90d0a 5
 binary: size 256 same 1 length 256 byte 0 0 byte 200 200 byte 255 255
 nul: 6162006364
+binary keeps crlf: 610d0a620a
+binary empty: 0 {}
 big: 1120000 same 1 lines 1
 binary e-acute as text: length 1 ord 233
-read_dir: .hidden,a,b,dir
+binary high byte as latin-1 text: 4 233
+read_dir: ...,..x,.hidden,a,b,dir
 read_dir empty: 0
 error: [Couldn't open DIR/missing: No such file or directory]
 error: [Couldn't open DIR/missing: No such file or directory]
@@ -34,12 +56,35 @@ error: [Couldn't open DIR/missing: No such file or directory]
 error: [Couldn't open DIR/nodir/x: No such file or directory]
 error: [Couldn't open DIR/nodir/x: No such file or directory]
 error: [Couldn't write to /dev/full: No space left on device]
+error: [Couldn't write to /dev/full: No space left on device]
 error: [Could not open DIR/missing: No such file or directory]
 error: [Could not open DIR/f: Not a directory]
 error: [Couldn't open DIR/sub: Is a directory]
+error: [Couldn't open DIR/sub: Is a directory]
+error: [Couldn't read DIR/sub: Is a directory]
+error: [Couldn't open DIR/sub: Is a directory]
+error: [Couldn't open DIR/sub: Is a directory]
+error: [UTF-8 "\xFF" does not map to Unicode]
 error: [UTF-8 "\xFF" does not map to Unicode]
 bad utf-8 as latin-1: 10
-error: ["\x{263a}" does not map to iso-8859-1]
-error: [Unknown encoding 'no-such-encoding']
+cut at the end: {cut } 1:{cut }
+error: [UTF-8 "\xF0\x9F\x98" does not map to Unicode]
+error: [UTF-8 "\xC0\x80" does not map to Unicode]
+error: [UTF-8 "\xED\xA0\x80" does not map to Unicode]
+error: [Close with partial character]
+after a failed write: 0
+error: [Close with partial character]
+error: [ascii "\xE9" does not map to Unicode]
+error: [cp1252 "\x81" does not map to Unicode]
+error: [UTF-16LE:Partial character]
+error: [Couldn't open DIR/f: Invalid argument]
+error: [Couldn't open DIR/f: Invalid argument]
+error: [Couldn't open DIR/f: Invalid argument]
+wide write_binary: 77c3a9e298ba
+characters below 256 through write_binary: 77e9
 cleaned: 1
 --- stderr ---
+Cannot find encoding "no-such-encoding"
+Cannot find encoding "no-such-encoding"
+Cannot find encoding "no-such-encoding"
+Wide character in print

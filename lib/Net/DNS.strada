@@ -1,16 +1,19 @@
 package Net::DNS;
-version "1.0.0";
+version "1.1.0";
 
 use IO::Socket::INET;
 
-# Net::DNS - a DNS resolver, a small subset of Perl's Net::DNS. One file
-# holds Net::DNS, Net::DNS::Resolver, Net::DNS::Packet, Net::DNS::Header,
+# Net::DNS - a DNS resolver, a subset of Perl's Net::DNS (compared with
+# Net::DNS 1.58 from CPAN: the packet bytes, the record, question, header
+# and packet texts, the error texts and the resolver's query / search /
+# send rules are that module's). One file holds Net::DNS,
+# Net::DNS::Resolver, Net::DNS::Packet, Net::DNS::Header,
 # Net::DNS::Question and Net::DNS::RR (with Net::DNS::RR::A, ::AAAA, ::MX,
 # ::TXT, ::CNAME, ::NS, ::PTR, ::SOA, ::SRV).
 #
 #   use Net::DNS qw(mx rr);
 #
-#   my $res = Net::DNS::Resolver->new(nameservers => ["192.0.2.53"], udp_timeout => 3);
+#   my $res = Net::DNS::Resolver->new(nameservers => ["192.0.2.53"], retrans => 2, retry => 2);
 #   my $reply = $res->query("example.com", "A");
 #   if (defined($reply)) {
 #       foreach my $rr ($reply->answer()) {
@@ -22,194 +25,313 @@ use IO::Socket::INET;
 #   foreach my $m (mx($res, "example.com")) { say($m->preference() . " " . $m->exchange()); }
 #
 # Net::DNS::Resolver
-#   new(nameservers => [...], port => 53, udp_timeout => SECONDS,
-#       tcp_timeout => 120, retry => 4, retrans => 5, recurse => 1,
-#       searchlist => [...], domain => NAME, defnames => 1, dnsrch => 1,
-#       ndots => 1, usevc => 0, igntc => 0, config_file => PATH)
-#       Without nameservers, /etc/resolv.conf (or config_file) is read:
-#       nameserver, domain, search and "options ndots:N" lines.
+#   new(nameservers => [...], port => 53, retry => 4, retrans => 5,
+#       tcp_timeout => 120, recurse => 1, searchlist => [...],
+#       domain => NAME, defnames => 1, dnsrch => 1, ndots => 1, usevc => 0,
+#       igntc => 0, adflag => 0, cdflag => 0, config_file => PATH)
+#       config_file (default /etc/resolv.conf) gives nameserver, domain,
+#       search and options lines (ndots:N, attempts:N, timeout:N, or any
+#       attribute name). A config_file that cannot be opened dies
+#       "PATH: REASON". Unknown arguments are ignored, as in Perl.
 #   query(NAME [, TYPE [, CLASS]])   one query; a name without a dot gets
-#       the default domain. The reply packet, or undef when it has no
-#       answers (errorstring() is then the reply code, e.g. "NXDOMAIN").
+#       the first domain of the search list (defnames). The reply packet,
+#       or undef when it has no answers (errorstring() is then the reply
+#       code, e.g. "NXDOMAIN").
 #   search(NAME [, TYPE [, CLASS]])  the same, trying the search list.
 #   send(NAME [, TYPE [, CLASS]]) / send(PACKET)   the reply whatever it
 #       says; undef only when no server answered ("query timed out").
-#   A NAME that is an IPv4 address is looked up as its in-addr.arpa PTR
-#   name (query and search).
-#   nameservers([LIST]), port, udp_timeout, tcp_timeout, retry, retrans,
-#   recurse, usevc, igntc, defnames, dnsrch, ndots, domain, searchlist
-#   (read, or set with an argument), errorstring(), answerfrom().
+#   A NAME that is an IP address is looked up as its in-addr.arpa /
+#   ip6.arpa PTR name.
+#   Each round of tries waits retrans seconds shared between the servers
+#   and doubles the wait; there are retry rounds. A server whose answer is
+#   neither NOERROR nor NXDOMAIN is not asked again; its reply is returned
+#   when nothing better comes.
+#   nameservers([LIST]), searchlist([LIST]), domain([NAME]) (the first of
+#   the search list), port, retry, retrans, tcp_timeout, udp_timeout,
+#   recurse, usevc, igntc, defnames, dnsrch, ndots, debug, adflag, cdflag
+#   (read, or set with an argument), errorstring(), answerfrom() /
+#   replyfrom(), string(), print().
 # Net::DNS::Packet
-#   new(NAME [, TYPE [, CLASS]])  a query; new(\$bytes)  a decoded packet
-#       (undef when the bytes are not a DNS packet:
-#       Net::DNS::Packet::errstr() says why)
+#   new(NAME [, TYPE [, CLASS]])  a query; new()  an empty packet;
+#   new(\$bytes) / decode(\$bytes)  a decoded packet
 #   header(), question(), answer(), authority(), additional(),
-#   push(SECTION, RR...), data() (the bytes, names compressed),
-#   answerfrom(), string()
-# Net::DNS::Header   id, qr, opcode, aa, tc, rd, ra, ad, cd, rcode (text),
-#   qdcount, ancount, nscount, arcount; id/rd/... take a value to set
-# Net::DNS::Question  qname (name), qtype (type), qclass (class), string
+#   push(SECTION, RR...), data() / encode() (the bytes, names compressed),
+#   from() / answerfrom(), string(), print()
+# Net::DNS::Header   id, qr, opcode, aa, tc, rd, ra, z, ad, cd, rcode,
+#   qdcount, ancount, nscount, arcount, string, print; id / the flags /
+#   opcode / rcode take a value to set
+# Net::DNS::Question  new(NAME [, TYPE [, CLASS]]), qname (name), qtype
+#   (type), qclass (class), string, print
 # Net::DNS::RR
 #   new("name ttl class type rdata") or new(name => ..., type => ...,
 #   ttl => ..., address => ...); name() / owner(), type(), class(), ttl(),
-#   rdstring() / rdatastr(), string(); by type: address (A, AAAA; AAAA
-#   also address_short), preference and exchange (MX), txtdata (TXT),
-#   cname, nsdname, ptrdname, mname rname serial refresh retry expire
-#   minimum (SOA), priority weight port target (SRV). Other types keep
-#   their bytes: rdata().
+#   rdata(), rdlength(), rdstring(), string(), plain(), token(), print(),
+#   encode(); by type: address (A, AAAA; AAAA also address_short and
+#   address_long), preference and exchange (MX), txtdata and
+#   char_str_list (TXT), cname, nsdname, ptrdname, mname rname serial
+#   refresh retry expire minimum (SOA), priority weight port target (SRV).
 # Functions: mx([RESOLVER,] NAME) - the MX records sorted by preference;
-#   rr([RESOLVER,] NAME [, TYPE]) - the answer records.
+#   rr([RESOLVER,] NAME [, TYPE]) - the answer records;
+#   typebyname typebyval classbyname classbyval rcodebyname rcodebyval
+#   opcodebyname opcodebyval (Perl: Net::DNS::Parameters).
+# This module's own helpers (Perl has classes for them):
+#   Net::DNS::encode_name(NAME, \%OFFSETS, AT) - the wire form, compressed
+#       against OFFSETS when given (Net::DNS::DomainName1035->encode);
+#   Net::DNS::decode_name(\$DATA, OFFSET) - [NAME, NEXT OFFSET]
+#       (Net::DNS::DomainName->decode);
+#   Net::DNS::name_labels(NAME) - the labels as text (Net::DNS::Domain->label);
+#   Net::DNS::ptr_name(ADDRESS) - the reverse-lookup name of an address,
+#       else the name unchanged (what Net::DNS::Question->new does).
 #
-# Different from Perl's Net::DNS:
-# - UDP and TCP over IPv4 only (a name server given as an IPv6 address is
-#   skipped). A truncated UDP reply is asked again over TCP unless igntc.
-# - No EDNS, DNSSEC, TSIG, dynamic update, zone transfer (axfr),
-#   background queries (bgsend), persistent sockets, IDN, or rrsort.
-# - Each attempt waits udp_timeout seconds when it is set, else retrans
-#   seconds (Perl doubles the wait with every retry).
-# - Record types other than the nine above have only rdata(), and print
-#   in RFC 3597 form (\# LENGTH HEX).
-# - txtdata() where one value is wanted is the strings joined by a space,
-#   in a list the strings, as in Perl; char_str_list() is the list.
-# - Packet string() is a short text of this module's own, not Perl's.
-# - Packet new(\$bytes) returns undef for a bad packet and keeps the
-#   reason in Net::DNS::Packet::errstr() (Perl: $@, or a second value).
+# Different from Perl's Net::DNS 1.58:
+# - Strada has no $@: after Packet->new(\$bytes) or Packet->decode the
+#   error text is Net::DNS::Packet::errstr() ("" when there was none). As
+#   in Perl the result is undef only for fewer than 12 bytes; otherwise it
+#   is the packet as far as it could be decoded. In a list the call
+#   returns the packet only (Perl: the packet and the offset reached).
+# - Error texts are Perl's without the " at FILE line N." tail. Rdata that
+#   cannot be decoded is reported on standard error the same way.
+# - UDP and TCP over IPv4 only: a name server given as an IPv6 address
+#   stays in nameservers() but is not asked.
+# - A UDP reply is accepted only from one of the name servers' addresses
+#   (Perl accepts any sender); from() / answerfrom() is the sender.
+# - Record types other than the nine above are Net::DNS::RR objects with
+#   only rdata(), written in RFC 3597 form (\# LENGTH HEX); Perl has a
+#   class for about fifty more (HINFO, NAPTR, CAA, ...).
+# - TXT strings are bytes. Perl takes txtdata as characters: it sends
+#   them as UTF-8, returns them decoded, and writes valid UTF-8 as
+#   characters in rdstring(); here a byte string is sent as it is (a
+#   character string as UTF-8), txtdata() returns the bytes, and every
+#   byte above 126 is written \DDD.
+# - No IDN: a name with non-ASCII characters is sent as its UTF-8 bytes.
+# - Resolver: new() without config_file reads /etc/resolv.conf only (Perl
+#   also takes a default domain from the host name, reads ~/.resolv.conf
+#   and ./.resolv.conf and the RES_* / LOCALDOMAIN environment variables,
+#   and makes the first config_file the default of later resolvers). A
+#   name server given by name is resolved with the system resolver
+#   (Perl: with a DNS query of its own). The arguments srcaddr, srcport,
+#   persistent_tcp, persistent_udp, dnssec, udppacketsize, force_v4,
+#   force_v6, prefer_v4, prefer_v6 are kept and do nothing.
+# - No EDNS, DNSSEC, TSIG, dynamic update helpers, zone transfer (axfr),
+#   background queries (bgsend), persistent sockets, or rrsort.
+# - rdatastr() is rdstring() without Perl's "deprecated method" warning;
+#   header counts cannot be set (Perl warns that they are read-only).
 # - Calling an accessor of another record type (address() on an MX
 #   record) dies with Strada's "no method" error, not Perl's text.
-# - Perl's $res->errorstring after a timeout: "query timed out"; kept.
-# - Not checked against Perl: Net::DNS is not installed where this was
-#   written; behaviour follows its documentation and RFC 1035.
+# - A part of an IPv4 address above 255 is cut to its low byte without
+#   Perl's pack warning.
+# - A record whose rdata could not be decoded keeps the fields read so
+#   far and prints them; a name that was not read prints as "." (Perl
+#   prints such a record without rdata, with a second warning).
 
-our hash %type_num = ("A" => 1, "NS" => 2, "CNAME" => 5, "SOA" => 6, "PTR" => 12, "HINFO" => 13, "MX" => 15,
-    "TXT" => 16, "AAAA" => 28, "SRV" => 33, "NAPTR" => 35, "OPT" => 41, "DS" => 43, "RRSIG" => 46, "DNSKEY" => 48,
-    "SPF" => 99, "AXFR" => 252, "ANY" => 255, "CAA" => 257);
+our hash %type_num = ("A" => 1, "NS" => 2, "MD" => 3, "MF" => 4, "CNAME" => 5, "SOA" => 6, "MB" => 7, "MG" => 8, "MR" => 9,
+    "NULL" => 10, "WKS" => 11, "PTR" => 12, "HINFO" => 13, "MINFO" => 14, "MX" => 15, "TXT" => 16, "RP" => 17, "AFSDB" => 18,
+    "X25" => 19, "ISDN" => 20, "RT" => 21, "NSAP" => 22, "NSAP-PTR" => 23, "SIG" => 24, "KEY" => 25, "PX" => 26, "GPOS" => 27,
+    "AAAA" => 28, "LOC" => 29, "NXT" => 30, "EID" => 31, "NIMLOC" => 32, "SRV" => 33, "ATMA" => 34, "NAPTR" => 35, "KX" => 36,
+    "CERT" => 37, "A6" => 38, "DNAME" => 39, "SINK" => 40, "OPT" => 41, "APL" => 42, "DS" => 43, "SSHFP" => 44, "IPSECKEY" => 45,
+    "RRSIG" => 46, "NSEC" => 47, "DNSKEY" => 48, "DHCID" => 49, "NSEC3" => 50, "NSEC3PARAM" => 51, "TLSA" => 52, "SMIMEA" => 53,
+    "DELEGPARAM" => 54, "HIP" => 55, "NINFO" => 56, "RKEY" => 57, "TALINK" => 58, "CDS" => 59, "CDNSKEY" => 60, "OPENPGPKEY" => 61,
+    "CSYNC" => 62, "ZONEMD" => 63, "SVCB" => 64, "HTTPS" => 65, "DSYNC" => 66, "HHIT" => 67, "BRID" => 68, "UNECE" => 69, "ISO" => 70,
+    "SPF" => 99, "UINFO" => 100, "UID" => 101, "GID" => 102, "UNSPEC" => 103, "NID" => 104, "L32" => 105, "L64" => 106, "LP" => 107,
+    "EUI48" => 108, "EUI64" => 109, "NXNAME" => 128, "TKEY" => 249, "TSIG" => 250, "IXFR" => 251, "AXFR" => 252, "MAILB" => 253,
+    "MAILA" => 254, "ANY" => 255, "URI" => 256, "CAA" => 257, "AVC" => 258, "DOA" => 259, "AMTRELAY" => 260, "RESINFO" => 261,
+    "WALLET" => 262, "CLA" => 263, "IPN" => 264, "TA" => 32768, "DLV" => 32769);
+our hash %type_name = ();
 our hash %class_num = ("IN" => 1, "CH" => 3, "HS" => 4, "NONE" => 254, "ANY" => 255);
+our array @rcode_names = ("NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH",
+    "NOTZONE", "DSOTYPENI", "", "", "", "", "BADSIG", "BADKEY", "BADTIME", "BADMODE", "BADNAME", "BADALG", "BADTRUNC", "BADCOOKIE");
+our array @opcode_names = ("QUERY", "IQUERY", "STATUS", "", "NOTIFY", "UPDATE", "DSO");
 our scalar $default_resolver = undef;
 
 func typebyname(scalar $name) int {
-    my str $n = uc("" . $name);
+    my str $n = "" . $name;
+    if ($n eq "*") {
+        return 255;
+    }
     if (exists($type_num{$n})) {
         return $type_num{$n};
     }
-    if ($n =~ /^TYPE(\d+)$/) {
-        return int($1);
+    if ($n =~ /^(TYPE)?(\d+)/i) {
+        my int $val = int($2);
+        if ($val > 65535) {
+            die("typebyname(\"" . $n . "\") out of range");
+        }
+        return $val;
     }
-    if ($n =~ /^\d+$/) {
-        return int($n);
+    if (exists($type_num{uc($n)})) {
+        return $type_num{uc($n)};
     }
-    die("Net::DNS: unknown type " . $name);
+    die("unknown type \"" . $n . "\"");
 }
 
-func typebyval(int $num) str {
-    foreach my $k (keys(%type_num)) {
-        if ($type_num{$k} == $num) {
-            return $k;
+func typebyval(scalar $num) str {
+    my int $val = int($num);
+    if (scalar(keys(%type_name)) == 0) {
+        foreach my $k (keys(%type_num)) {
+            $type_name{"" . $type_num{$k}} = $k;
         }
     }
-    return "TYPE" . $num;
+    if (exists($type_name{"" . $val})) {
+        return $type_name{"" . $val};
+    }
+    if ($val > 65535) {
+        die("typebyval(" . $val . ") out of range");
+    }
+    return "TYPE" . $val;
 }
 
 func classbyname(scalar $name) int {
-    my str $n = uc("" . $name);
-    if (exists($class_num{$n})) {
-        return $class_num{$n};
+    my str $n = "" . $name;
+    if ($n eq "*") {
+        return 255;
     }
-    if ($n =~ /^CLASS(\d+)$/) {
-        return int($1);
+    if (exists($class_num{uc($n)}) && ($n eq uc($n) || $n eq lc($n))) {
+        return $class_num{uc($n)};
     }
-    if ($n =~ /^\d+$/) {
-        return int($n);
+    if ($n =~ /^(CLASS)?(\d+)/i) {
+        my int $val = int($2);
+        if ($val > 32767) {
+            die("classbyname(\"" . $n . "\") out of range");
+        }
+        return $val;
     }
-    die("Net::DNS: unknown class " . $name);
+    if (exists($class_num{uc($n)})) {
+        return $class_num{uc($n)};
+    }
+    die("unknown class \"" . $n . "\"");
 }
 
-func classbyval(int $num) str {
+func classbyval(scalar $num) str {
+    my int $arg = int($num);
     foreach my $k (keys(%class_num)) {
-        if ($class_num{$k} == $num) {
+        if ($class_num{$k} == $arg) {
             return $k;
         }
     }
-    return "CLASS" . $num;
+    if ($arg > 65535) {
+        die("classbyval(" . $arg . ") out of range");
+    }
+    my int $val = $arg & 32767;
+    foreach my $k (keys(%class_num)) {
+        if ($class_num{$k} == $val) {
+            return $k;
+        }
+    }
+    return "CLASS" . $val;
 }
 
-func rcodebyval(int $num) str {
-    my array @names = ("NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE");
-    if ($num >= 0 && $num < scalar(@names)) {
-        return $names[$num];
+func rcodebyval(scalar $num) str {
+    my int $val = int($num);
+    if ($val >= 0 && $val < scalar(@rcode_names) && $rcode_names[$val] ne "") {
+        return $rcode_names[$val];
     }
-    return "RCODE" . $num;
+    return "" . $val;
 }
 
 func rcodebyname(scalar $name) int {
-    my str $n = uc("" . $name);
-    my array @names = ("NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE");
-    my int $i = 0;
-    foreach my $x (@names) {
-        if ($x eq $n) { return $i; }
-        $i++;
-    }
-    if ($n =~ /^(RCODE)?(\d+)$/) {
-        return int($2);
-    }
-    die("Net::DNS: unknown rcode " . $name);
-}
-
-func opcodebyval(int $num) str {
-    my array @names = ("QUERY", "IQUERY", "STATUS", "OPCODE3", "NOTIFY", "UPDATE");
-    if ($num >= 0 && $num < scalar(@names)) {
-        return $names[$num];
-    }
-    return "OPCODE" . $num;
-}
-
-# The labels of a presentation-format name ("a\.b.example.com" has three)
-func name_labels(scalar $name) array {
-    my array @labels = ();
-    my str $n = defined($name) ? "" . $name : "";
-    if ($n eq "" || $n eq ".") {
-        return @labels;
-    }
-    my str $cur = "";
-    my int $len = core::byte_length($n);
-    my int $i = 0;
-    while ($i < $len) {
-        my int $c = core::get_byte($n, $i);
-        if ($c == 92 && $i + 1 < $len) {
-            my int $d = core::get_byte($n, $i + 1);
-            if ($d >= 48 && $d <= 57 && $i + 3 < $len) {
-                $cur .= core::byte(int(core::byte_substr($n, $i + 1, 3)) & 255);
-                $i = $i + 4;
-            } else {
-                $cur .= core::byte($d);
-                $i = $i + 2;
-            }
-            next;
-        }
-        if ($c == 46) {
-            push(@labels, $cur);
-            $cur = "";
+    my str $n = "" . $name;
+    if ($n eq uc($n) || $n eq lc($n)) {
+        my int $i = 0;
+        foreach my $x (@rcode_names) {
+            if ($x ne "" && $x eq uc($n)) { return $i; }
             $i++;
-            next;
         }
-        $cur .= core::byte($c);
-        $i++;
     }
-    if ($cur ne "") {
-        push(@labels, $cur);
+    if ($n =~ /^(\d+)/) {
+        return int($1);
     }
-    return @labels;
+    die("unknown rcode \"" . $n . "\"");
 }
 
-# One label as text: dots and backslashes escaped, other bytes as \DDD
-private func label_text(str $label) str {
+func opcodebyval(scalar $num) str {
+    my int $val = int($num);
+    if ($val >= 0 && $val < scalar(@opcode_names) && $opcode_names[$val] ne "") {
+        return $opcode_names[$val];
+    }
+    return "" . $val;
+}
+
+func opcodebyname(scalar $name) int {
+    my str $n = "" . $name;
+    if ($n eq "NS_NOTIFY_OP") {
+        return 4;
+    }
+    if ($n eq uc($n) || $n eq lc($n)) {
+        my int $i = 0;
+        foreach my $x (@opcode_names) {
+            if ($x ne "" && $x eq uc($n)) { return $i; }
+            $i++;
+        }
+    }
+    if ($n =~ /^(\d+)/) {
+        return int($1);
+    }
+    die("unknown opcode \"" . $n . "\"");
+}
+
+# Is N a class (type) mnemonic of the tables, as written
+func known_class(str $n) int {
+    if ($n eq "*") { return 1; }
+    if ($n eq "" || ($n ne uc($n) && $n ne lc($n))) { return 0; }
+    return exists($class_num{uc($n)}) ? 1 : 0;
+}
+
+func known_type(str $n) int {
+    if ($n eq "*") { return 1; }
+    return exists($type_num{$n}) ? 1 : 0;
+}
+
+# A character string as its UTF-8 bytes; a byte string as it is
+func to_bytes(scalar $s) str {
+    my str $t = "" . $s;
+    if (length($t) != core::byte_length($t)) {
+        return core::pack("a*", $t);
+    }
+    return $t;
+}
+
+# \DDD is the byte DDD, \X is X (names and TXT strings)
+func unescape(str $s) str {
+    my str $out = "";
+    my int $n = core::byte_length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = core::get_byte($s, $i);
+        if ($c == 92 && $i + 1 < $n) {
+            if ($i + 3 < $n) {
+                my int $d1 = core::get_byte($s, $i + 1);
+                my int $d2 = core::get_byte($s, $i + 2);
+                my int $d3 = core::get_byte($s, $i + 3);
+                if ($d1 >= 48 && $d1 <= 57 && $d2 >= 48 && $d2 <= 57 && $d3 >= 48 && $d3 <= 57) {
+                    my int $v = ($d1 - 48) * 100 + ($d2 - 48) * 10 + ($d3 - 48);
+                    if ($v < 256) {
+                        $out .= core::byte($v);
+                    }
+                    $i = $i + 4;
+                    next;
+                }
+            }
+            $out .= core::byte(core::get_byte($s, $i + 1));
+            $i = $i + 2;
+            next;
+        }
+        $out .= core::byte($c);
+        $i++;
+    }
+    return $out;
+}
+
+# One label as text: letters, digits and "-" as they are, ( ) . ; with a
+# backslash, control bytes, space, " \ and bytes above 126 as \DDD
+func label_text(str $label) str {
     my str $out = "";
     my int $n = core::byte_length($label);
     my int $i = 0;
     while ($i < $n) {
         my int $c = core::get_byte($label, $i);
-        if ($c == 46 || $c == 92) {
+        if ($c == 40 || $c == 41 || $c == 46 || $c == 59) {
             $out .= "\\" . chr($c);
-        } elsif ($c < 33 || $c > 126) {
+        } elsif ($c < 33 || $c == 34 || $c == 92 || $c > 126) {
             $out .= sprintf("\\%03d", $c);
         } else {
             $out .= chr($c);
@@ -219,101 +341,288 @@ private func label_text(str $label) str {
     return $out;
 }
 
-# encode_name(NAME, \%OFFSETS, AT) - the wire form of NAME for position
-# AT of a packet. With OFFSETS (suffix => position) a suffix written
-# before becomes a pointer and new suffixes are noted; undef: no
-# compression.
-func encode_name(scalar $name, scalar $offsets, int $at) str {
-    my array @labels = Net::DNS::name_labels($name);
+# The labels (bytes) of a name written as text; dies on an empty label
+# or one longer than 63 bytes
+func dn_new(scalar $name) scalar {
+    if (!defined($name)) {
+        die("domain identifier undefined");
+    }
+    my str $s = Net::DNS::to_bytes($name);
+    $s = str::replace($s, "\\\\", "\\092");
+    $s = str::replace($s, "\\.", "\\046");
+    my array @labels = ();
+    if ($s eq "@" || $s eq "") {
+        return \@labels;
+    }
+    my array @parts = split(/\./, $s);
+    foreach my $p (@parts) {
+        if ("" . $p eq "") {
+            die("empty label in \"" . $s . "\"");
+        }
+        my str $l = Net::DNS::unescape("" . $p);
+        if (core::byte_length($l) > 63) {
+            die("label too long in \"" . $s . "\"");
+        }
+        push(@labels, $l);
+    }
+    return \@labels;
+}
+
+# The name as text, without the final dot ("." for the root)
+func dn_name(scalar $labels) str {
+    if (scalar(@{$labels}) == 0) {
+        return ".";
+    }
+    return join(".", map { Net::DNS::label_text($_); } @{$labels});
+}
+
+func dn_fqdn(scalar $labels) str {
+    my str $n = Net::DNS::dn_name($labels);
+    if ($n =~ /\.$/) {
+        return $n;
+    }
+    return $n . ".";
+}
+
+private func dn_plain(scalar $labels, int $lower) str {
     my str $out = "";
-    my int $pos = $at;
-    my int $i = 0;
-    my int $n = scalar(@labels);
-    while ($i < $n) {
-        if (defined($offsets)) {
-            my array @rest = @labels[$i .. $n - 1];
-            my str $key = lc(join(".", map { Net::DNS::label_text($_); } @rest));
-            if (exists($offsets->{$key})) {
-                my int $ptr = 49152 + $offsets->{$key};
-                return $out . core::pack("n", $ptr);
-            }
-            if ($pos < 16384) {
-                $offsets->{$key} = $pos;
-            }
+    foreach my $l (@{$labels}) {
+        my str $x = "" . $l;
+        if ($lower) {
+            $x =~ tr/A-Z/a-z/;
         }
-        my int $len = core::byte_length($labels[$i]);
-        if ($len == 0 || $len > 63) {
-            die("Net::DNS: bad label in name '" . $name . "'");
-        }
-        $out .= core::byte($len) . $labels[$i];
-        $pos = $pos + 1 + $len;
-        $i++;
+        $out .= core::byte(core::byte_length($x)) . $x;
     }
     return $out . core::byte(0);
 }
 
-# decode_name(\$DATA, OFFSET) - [NAME, NEXT OFFSET]; dies on a name that
-# runs out of the packet or whose pointers go round in a circle
-func decode_name(scalar $dref, int $offset) scalar {
-    my int $total = core::byte_length($$dref);
-    my array @labels = ();
-    my int $pos = $offset;
-    my int $next = -1;
-    my int $hops = 0;
-    my int $size = 0;
-    while (1) {
-        if ($pos >= $total) {
-            die("corrupt packet: name runs past the end");
-        }
-        my int $len = core::get_byte($$dref, $pos);
-        if ($len == 0) {
-            $pos++;
-            last;
-        }
-        if (($len & 192) == 192) {
-            if ($pos + 1 >= $total) {
-                die("corrupt packet: name runs past the end");
-            }
-            my int $target = (($len & 63) << 8) | core::get_byte($$dref, $pos + 1);
-            if ($next < 0) {
-                $next = $pos + 2;
-            }
-            $hops++;
-            if ($hops > 127 || $target >= $total) {
-                die("corrupt packet: bad compression pointer");
-            }
-            $pos = $target;
-            next;
-        }
-        if (($len & 192) != 0) {
-            die("corrupt packet: bad label type");
-        }
-        if ($pos + 1 + $len > $total) {
-            die("corrupt packet: name runs past the end");
-        }
-        $size = $size + 1 + $len;
-        if ($size > 255) {
-            die("corrupt packet: name too long");
-        }
-        push(@labels, Net::DNS::label_text(core::byte_substr($$dref, $pos + 1, $len)));
-        $pos = $pos + 1 + $len;
+# The wire form at position AT. With HASH (name => position) a name or
+# the end of one written before becomes a pointer, and what is written
+# is noted; without HASH: no compression, lower case.
+func dn_encode(scalar $labels, scalar $hash, int $at) str {
+    if (!defined($hash)) {
+        return Net::DNS::dn_plain($labels, 1);
     }
-    if ($next < 0) {
-        $next = $pos;
+    my array @rest = @{$labels};
+    my str $data = "";
+    my int $offset = $at;
+    while (scalar(@rest) > 0) {
+        my str $key = join(".", @rest);
+        if (defined($hash->{$key})) {
+            return $data . core::pack("n", 49152 | int($hash->{$key}));
+        }
+        my str $label = "" . shift(@rest);
+        my int $len = core::byte_length($label);
+        $data .= core::byte($len) . $label;
+        if ($offset < 16384) {
+            $hash->{$key} = $offset;
+            $offset = $offset + 1 + $len;
+        }
     }
-    return [join(".", @labels), $next];
+    return $data . core::byte(0);
 }
 
-# "192.0.2.5" as "5.2.0.192.in-addr.arpa"; anything else unchanged
+# The same for a name that is never compressed but may be pointed at
+# (RFC 2535 names: SRV targets)
+func dn_encode_plain(scalar $labels, scalar $hash, int $at) str {
+    if (!defined($hash)) {
+        return Net::DNS::dn_plain($labels, 1);
+    }
+    if ($at < 16384) {
+        $hash->{join(".", @{$labels})} = $at;
+    }
+    return Net::DNS::dn_plain($labels, 0);
+}
+
+# [LABELS, NEXT OFFSET] of the name at OFFSET
+func dn_decode(scalar $dref, int $offset, int $depth) scalar {
+    my array @labels = ();
+    my int $buflen = core::byte_length($$dref);
+    my int $index = $offset;
+    while ($index < $buflen) {
+        my int $h = core::get_byte($$dref, $index);
+        if ($h == 0) {
+            return [\@labels, $index + 1];
+        }
+        if ($h < 64) {
+            if ($index + 1 + $h > $buflen) {
+                die("corrupt wire-format data");
+            }
+            push(@labels, core::byte_substr($$dref, $index + 1, $h));
+            $index = $index + 1 + $h;
+        } elsif ($h < 192) {
+            die("unimplemented label type");
+        } else {
+            my int $link = 0;
+            if ($index + 1 < $buflen) {
+                $link = (($h & 63) << 8) | core::get_byte($$dref, $index + 1);
+            }
+            if ($link >= $offset) {
+                die("corrupt compression pointer");
+            }
+            if ($depth > 120) {
+                die("deep compression recursion");
+            }
+            my scalar $o = Net::DNS::dn_decode($dref, $link, $depth + 1);
+            foreach my $l (@{$o->[0]}) {
+                push(@labels, $l);
+            }
+            return [\@labels, $index + 2];
+        }
+    }
+    die("corrupt wire-format data");
+}
+
+func name_labels(scalar $name) array {
+    my array @out = ();
+    foreach my $l (@{Net::DNS::dn_new($name)}) {
+        push(@out, Net::DNS::label_text($l));
+    }
+    return @out;
+}
+
+func encode_name(scalar $name, scalar $offsets, int $at) str {
+    return Net::DNS::dn_encode(Net::DNS::dn_new($name), $offsets, $at);
+}
+
+func decode_name(scalar $dref, int $offset) scalar {
+    my scalar $d = Net::DNS::dn_decode($dref, $offset, 0);
+    return [Net::DNS::dn_name($d->[0]), $d->[1]];
+}
+
+# The reverse-lookup name of an IP address ("" when TEXT is not one):
+# in-addr.arpa for IPv4 (also a prefix: "192.0.2" or "192.0.2.0/24"),
+# ip6.arpa for IPv6. With a final dot, as Perl's _dns_addr.
+func dns_addr(str $text) str {
+    my str $t = $text;
+    $t =~ s/[%].+$//;
+    if ($t !~ /^[a-fA-F0-9:.\/]+$/) {
+        return "";
+    }
+    my array @ap = split(/\//, $t);
+    my str $address = scalar(@ap) > 0 ? "" . $ap[0] : "";
+    my int $pfxlen = scalar(@ap) > 1 ? int($ap[1]) : 0;
+    if ($t =~ /^\d*[.\d]*\d(\/\d+)?$/) {
+        my array @parse = split(/\./, $address);
+        if ($pfxlen == 0) {
+            $pfxlen = scalar(@parse) << 3;
+        }
+        my int $last_i = $pfxlen > 24 ? 3 : ($pfxlen - 1) >> 3;
+        push(@parse, 0, 0, 0);
+        my array @out = ();
+        my int $i = $last_i;
+        while ($i >= 0) {
+            push(@out, "" . $parse[$i]);
+            $i--;
+        }
+        return join(".", @out) . ".in-addr.arpa.";
+    }
+    my str $rhs = "";
+    if ($t =~ /^[:\w]+:([.\w]*)(\/\d+)?$/) {
+        $rhs = "" . $1;
+    } else {
+        return "";
+    }
+    if ($rhs eq "" || $rhs eq "0") {
+        $rhs = "0";
+    }
+    if ($t =~ /^[:0]*:0*:[fF]{4}:[^:]+$/) {
+        return Net::DNS::dns_addr($rhs);
+    }
+    if (index($t, ".") >= 0) {
+        my array @q = split(/\./, $rhs, 4);
+        while (scalar(@q) < 4) { push(@q, 0); }
+        $rhs = sprintf("%x%02x:%x%02x", int($q[0] eq "" ? 0 : $q[0]), int($q[1] eq "" ? 0 : $q[1]), int($q[2] eq "" ? 0 : $q[2]), int($q[3] eq "" ? 0 : $q[3]));
+    }
+    $address =~ s/:[^:]*$//;
+    $address = $address . ":0" . $rhs;
+    my str $rev = join("", reverse(split(//, "0" . $address)));
+    my array @parse = split(/:/, $rev, 9);
+    my array @xpand = ();
+    foreach my $p (@parse) {
+        if ("" . $p ne "") {
+            push(@xpand, "" . $p);
+        } else {
+            my int $fill = 9 - scalar(@parse);
+            while ($fill > 0) { push(@xpand, "0"); $fill--; }
+        }
+    }
+    if ($pfxlen == 0) {
+        $pfxlen = scalar(@xpand) << 4;
+    }
+    my int $len = $pfxlen > 124 ? 32 : ($pfxlen + 3) >> 2;
+    my str $hex = "";
+    my int $pad = 8 - scalar(@xpand);
+    while ($pad > 0) { $hex .= "0000"; $pad--; }
+    my int $taken = 8 - scalar(@xpand);
+    if ($taken < 0) { $taken = 0; }
+    foreach my $x (@xpand) {
+        if ($taken >= 8) { last; }
+        $hex .= substr($x . "000", 0, 4);
+        $taken++;
+    }
+    if ($len > length($hex)) {
+        $len = length($hex);
+    }
+    my str $tail = substr($hex, length($hex) - $len, $len);
+    return join(".", split(//, $tail)) . ".ip6.arpa.";
+}
+
 func ptr_name(str $name) str {
-    if ($name =~ /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/) {
-        return $4 . "." . $3 . "." . $2 . "." . $1 . ".in-addr.arpa";
+    if ($name =~ /:|\d$/) {
+        my str $r = Net::DNS::dns_addr($name);
+        if ($r ne "") {
+            $r =~ s/\.$//;
+            return $r;
+        }
     }
     return $name;
 }
 
+# Words, "quoted strings" (kept with their quotes) and nothing else:
+# white space, parentheses and ; comments separate (zone-file text)
+func rr_tokens(str $text) array {
+    my str $s = $text;
+    $s = str::replace($s, "\\\\", "\\092");
+    $s = str::replace($s, "\\\"", "\\034");
+    $s = str::replace($s, "\\(", "\\040");
+    $s = str::replace($s, "\\)", "\\041");
+    $s = str::replace($s, "\\;", "\\059");
+    my array @out = ();
+    my str $cur = "";
+    my int $n = core::byte_length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = core::get_byte($s, $i);
+        if ($c == 34) {
+            my int $j = $i + 1;
+            while ($j < $n && core::get_byte($s, $j) != 34) { $j++; }
+            if ($j < $n) {
+                if ($cur ne "") { push(@out, $cur); $cur = ""; }
+                push(@out, core::byte_substr($s, $i, $j - $i + 1));
+                $i = $j + 1;
+                next;
+            }
+        }
+        if ($c == 59) {
+            if ($cur ne "") { push(@out, $cur); $cur = ""; }
+            while ($i < $n && core::get_byte($s, $i) != 10) { $i++; }
+            next;
+        }
+        if ($c == 32 || $c == 9 || $c == 10 || $c == 13 || $c == 12 || $c == 40 || $c == 41) {
+            if ($cur ne "") { push(@out, $cur); $cur = ""; }
+            $i++;
+            next;
+        }
+        $cur .= core::byte($c);
+        $i++;
+    }
+    if ($cur ne "") { push(@out, $cur); }
+    return @out;
+}
+
 private func resolver_arg(scalar $args) scalar {
-    if (scalar(@{$args}) > 0 && ref($args->[0]) ne "" && ref($args->[0]) ne "ARRAY" && ref($args->[0]) ne "HASH") {
+    if (scalar(@{$args}) > 0 && ref($args->[0]) ne "") {
         return shift(@{$args});
     }
     if (!defined($default_resolver)) {
@@ -322,30 +631,12 @@ private func resolver_arg(scalar $args) scalar {
     return $default_resolver;
 }
 
-# mx([RESOLVER,] NAME) - the MX records of NAME, lowest preference first
-func mx(scalar ...@args) array {
-    my array @av = @args;
-    my scalar $res = Net::DNS::resolver_arg(\@av);
-    my array @out = ();
-    my scalar $reply = $res->query($av[0], "MX", scalar(@av) > 1 ? $av[1] : "IN");
-    if (!defined($reply)) {
-        return @out;
-    }
-    foreach my $rr ($reply->answer()) {
-        if ($rr->type() eq "MX") {
-            push(@out, $rr);
-        }
-    }
-    my array @sorted = sort { $a->preference() <=> $b->preference(); } @out;
-    return @sorted;
-}
-
 # rr([RESOLVER,] NAME [, TYPE [, CLASS]]) - the answer records
 func rr(scalar ...@args) array {
     my array @av = @args;
     my scalar $res = Net::DNS::resolver_arg(\@av);
     my array @out = ();
-    my scalar $reply = $res->query($av[0], scalar(@av) > 1 ? $av[1] : "A", scalar(@av) > 2 ? $av[2] : "IN");
+    my scalar $reply = $res->query(@av);
     if (!defined($reply)) {
         return @out;
     }
@@ -353,737 +644,1178 @@ func rr(scalar ...@args) array {
     return @out;
 }
 
+# mx([RESOLVER,] NAME [, CLASS]) - the MX records of NAME, lowest preference first
+func mx(scalar ...@args) array {
+    my array @av = @args;
+    my scalar $res = Net::DNS::resolver_arg(\@av);
+    my array @out = ();
+    my scalar $name = shift(@av);
+    foreach my $r (Net::DNS::rr($res, $name, "MX", @av)) {
+        if ($r->type() eq "MX") {
+            push(@out, $r);
+        }
+    }
+    my array @sorted = sort { $a->preference() <=> $b->preference(); } @out;
+    return @sorted;
+}
+
 # ----------------------------------------------------------------------
 package Net::DNS::Question;
 
-func new(scalar $class, scalar $name, scalar ...@tc) scalar {
+# new(NAME [, TYPE [, CLASS]]); TYPE and CLASS may be swapped. An IP
+# address becomes its reverse-lookup name, with PTR as the default type.
+func new(scalar $class, scalar ...@args) scalar {
     my hash %self = ();
-    my str $n = defined($name) ? "" . $name : "";
-    $n =~ s/\.$//;
-    $self{"qname"} = $n;
-    $self{"qtype"} = uc(scalar(@tc) > 0 && defined($tc[0]) ? "" . $tc[0] : "A");
-    $self{"qclass"} = uc(scalar(@tc) > 1 && defined($tc[1]) ? "" . $tc[1] : "IN");
+    my scalar $qname = scalar(@args) > 0 ? $args[0] : undef;
+    my str $qtype = scalar(@args) > 1 && defined($args[1]) && "" . $args[1] ne "0" ? "" . $args[1] : "";
+    my str $qclass = scalar(@args) > 2 && defined($args[2]) && "" . $args[2] ne "0" ? "" . $args[2] : "";
+    if (!Net::DNS::known_class($qclass)) {
+        if (Net::DNS::known_class($qtype)) {
+            my str $t = $qtype; $qtype = $qclass; $qclass = $t;
+        }
+        if ($qtype =~ /CLASS/) {
+            my str $t = $qtype; $qtype = $qclass; $qclass = $t;
+        }
+    }
+    if (!Net::DNS::known_type($qtype)) {
+        if (Net::DNS::known_type($qclass)) {
+            my str $t = $qtype; $qtype = $qclass; $qclass = $t;
+        }
+        if ($qclass =~ /TYPE/) {
+            my str $t = $qtype; $qtype = $qclass; $qclass = $t;
+        }
+    }
+    my str $qtext = defined($qname) ? "" . $qname : "";
+    if ($qtext =~ /:|\d$/) {
+        my str $reverse = Net::DNS::dns_addr("" . $qname);
+        if ($reverse ne "") {
+            $qname = $reverse;
+            if ($qtype eq "") { $qtype = "PTR"; }
+        }
+    }
+    $self{"qname"} = Net::DNS::dn_new($qname);
+    $self{"qtype"} = Net::DNS::typebyname($qtype eq "" ? "A" : $qtype);
+    $self{"qclass"} = Net::DNS::classbyname($qclass eq "" ? "IN" : $qclass);
     return bless(\%self, "Net::DNS::Question");
 }
 
-func qname(scalar $self) str { return $self->{"qname"}; }
-func name(scalar $self) str { return $self->{"qname"}; }
-func qtype(scalar $self) str { return $self->{"qtype"}; }
-func type(scalar $self) str { return $self->{"qtype"}; }
-func qclass(scalar $self) str { return $self->{"qclass"}; }
-func class(scalar $self) str { return $self->{"qclass"}; }
+# decode(\$DATA, OFFSET) - [QUESTION, NEXT OFFSET]
+func decode(scalar $dref, int $offset) scalar {
+    my hash %self = ();
+    my scalar $d = Net::DNS::dn_decode($dref, $offset, 0);
+    my int $pos = $d->[1];
+    if (core::byte_length($$dref) < $pos + 4) {
+        die("corrupt wire-format data");
+    }
+    my array @tc = core::unpack("nn", core::byte_substr($$dref, $pos, 4));
+    $self{"qname"} = $d->[0];
+    $self{"qtype"} = $tc[0];
+    $self{"qclass"} = $tc[1];
+    return [bless(\%self, "Net::DNS::Question"), $pos + 4];
+}
+
+func encode(scalar $self, int $offset, scalar $hash) str {
+    return Net::DNS::dn_encode($self->{"qname"}, $hash, $offset) . core::pack("nn", $self->{"qtype"}, $self->{"qclass"});
+}
+
+func qname(scalar $self) str { return Net::DNS::dn_name($self->{"qname"}); }
+func name(scalar $self) str { return Net::DNS::dn_name($self->{"qname"}); }
+func zname(scalar $self) str { return Net::DNS::dn_name($self->{"qname"}); }
+func qtype(scalar $self) str { return Net::DNS::typebyval($self->{"qtype"}); }
+func type(scalar $self) str { return Net::DNS::typebyval($self->{"qtype"}); }
+func ztype(scalar $self) str { return Net::DNS::typebyval($self->{"qtype"}); }
+func qclass(scalar $self) str { return Net::DNS::classbyval($self->{"qclass"}); }
+func class(scalar $self) str { return Net::DNS::classbyval($self->{"qclass"}); }
+func zclass(scalar $self) str { return Net::DNS::classbyval($self->{"qclass"}); }
 
 func string(scalar $self) str {
-    return $self->{"qname"} . ".\t" . $self->{"qclass"} . "\t" . $self->{"qtype"};
+    return Net::DNS::dn_fqdn($self->{"qname"}) . "\t" . Net::DNS::classbyval($self->{"qclass"}) . "\t" . Net::DNS::typebyval($self->{"qtype"});
+}
+
+func print(scalar $self) void {
+    say(Net::DNS::Question::string($self));
 }
 
 # ----------------------------------------------------------------------
 package Net::DNS::Header;
 
-# The header of a packet: a view of the packet's own fields
+# The header of a packet: a view of the packet's id, status word and
+# sections
 func new(scalar $class, scalar $packet) scalar {
     my hash %self = ();
     $self{"p"} = $packet;
     return bless(\%self, "Net::DNS::Header");
 }
 
-private func field(scalar $self, str $key, array @v) scalar {
+func flag(scalar $self, int $mask, array @v) int {
+    my scalar $p = $self->{"p"};
     if (scalar(@v) > 0) {
-        $self->{"p"}->{$key} = int($v[0]);
+        my int $st = int($p->{"status"}) | $mask;
+        if (!$v[0]) {
+            $st = $st ^ $mask;
+        }
+        $p->{"status"} = $st;
     }
-    return $self->{"p"}->{$key};
+    return (int($p->{"status"}) & $mask) ? 1 : 0;
 }
 
-func id(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "id", @v); }
+func id(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"p"}->{"id"} = $x; }
+    return $self->{"p"}->{"id"};
+}
 # qr() cannot be written as a function here ("qr" starts a regex literal):
 # calls to it arrive through AUTOLOAD
 func AUTOLOAD(scalar $self, str $method, scalar ...@v) scalar {
     if ($method eq "qr") {
-        return Net::DNS::Header::field($self, "qr", @v);
+        return Net::DNS::Header::flag($self, 32768, @v);
     }
     die("Can't locate object method \"" . $method . "\" via package \"Net::DNS::Header\"");
 }
-func aa(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "aa", @v); }
-func tc(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "tc", @v); }
-func rd(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "rd", @v); }
-func ra(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "ra", @v); }
-func ad(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "ad", @v); }
-func cd(scalar $self, scalar ...@v) scalar { return Net::DNS::Header::field($self, "cd", @v); }
+func aa(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 1024, @v); }
+func tc(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 512, @v); }
+func rd(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 256, @v); }
+func ra(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 128, @v); }
+func z(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 64, @v); }
+func ad(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 32, @v); }
+func cd(scalar $self, scalar ...@v) int { return Net::DNS::Header::flag($self, 16, @v); }
 
-func opcode(scalar $self, scalar ...@v) str {
-    if (scalar(@v) > 0) {
-        my str $n = uc("" . $v[0]);
-        my int $num = 0;
-        if ($n =~ /^\d+$/) {
-            $num = int($n);
-        } else {
-            my int $found = -1;
-            foreach my $i (0 .. 15) {
-                if (Net::DNS::opcodebyval($i) eq $n) { $found = $i; }
-            }
-            if ($found < 0) { die("Net::DNS: unknown opcode " . $v[0]); }
-            $num = $found;
-        }
-        $self->{"p"}->{"opcode"} = $num;
+# opcode() - the name; opcode(NAME or NUMBER) sets it and returns the number
+func opcode(scalar $self, scalar ...@v) scalar {
+    my scalar $p = $self->{"p"};
+    if (scalar(@v) == 0 || !defined($v[0])) {
+        return Net::DNS::opcodebyval((int($p->{"status"}) >> 11) & 15);
     }
-    return Net::DNS::opcodebyval($self->{"p"}->{"opcode"});
+    my int $num = Net::DNS::opcodebyname($v[0]);
+    $p->{"status"} = (int($p->{"status"}) & 34815) | (($num & 15) << 11);
+    return $num;
 }
 
-func rcode(scalar $self, scalar ...@v) str {
-    if (scalar(@v) > 0) {
-        $self->{"p"}->{"rcode"} = Net::DNS::rcodebyname($v[0]);
+# rcode() - the name; rcode(NAME or NUMBER) sets it and returns the number
+func rcode(scalar $self, scalar ...@v) scalar {
+    my scalar $p = $self->{"p"};
+    if (scalar(@v) == 0 || !defined($v[0])) {
+        return Net::DNS::rcodebyval(int($p->{"status"}) & 15);
     }
-    return Net::DNS::rcodebyval($self->{"p"}->{"rcode"});
+    my int $num = Net::DNS::rcodebyname($v[0]);
+    $p->{"status"} = (int($p->{"status"}) & 65520) | ($num & 15);
+    return $num;
 }
 
-func qdcount(scalar $self) int { return scalar(@{$self->{"p"}->{"question"}}); }
-func ancount(scalar $self) int { return scalar(@{$self->{"p"}->{"answer"}}); }
-func nscount(scalar $self) int { return scalar(@{$self->{"p"}->{"authority"}}); }
-func arcount(scalar $self) int { return scalar(@{$self->{"p"}->{"additional"}}); }
+func count(scalar $self, int $i, str $section) int {
+    my scalar $p = $self->{"p"};
+    if (scalar(@{$p->{"count"}}) > $i && $p->{"count"}->[$i]) {
+        return int($p->{"count"}->[$i]);
+    }
+    return scalar(@{$p->{$section}});
+}
+
+func qdcount(scalar $self) int { return Net::DNS::Header::count($self, 0, "question"); }
+func ancount(scalar $self) int { return Net::DNS::Header::count($self, 1, "answer"); }
+func nscount(scalar $self) int { return Net::DNS::Header::count($self, 2, "authority"); }
+func arcount(scalar $self) int { return Net::DNS::Header::count($self, 3, "additional"); }
 
 func string(scalar $self) str {
     my scalar $p = $self->{"p"};
-    my array @flags = ();
-    foreach my $f ("qr", "aa", "tc", "rd", "ra", "ad", "cd") {
-        if ($p->{$f}) { push(@flags, $f); }
+    my str $id = defined($p->{"id"}) ? "" . $p->{"id"} : "undef";
+    my scalar $opcode = Net::DNS::Header::opcode($self);
+    my scalar $rcode = Net::DNS::Header::rcode($self);
+    my int $qd = Net::DNS::Header::qdcount($self);
+    my int $an = Net::DNS::Header::ancount($self);
+    my int $ns = Net::DNS::Header::nscount($self);
+    my int $ar = Net::DNS::Header::arcount($self);
+    my int $qrf = Net::DNS::Header::flag($self, 32768);
+    if ($opcode eq "DSO") {
+        return ";;\tid = " . $id . "\tqr = " . $qrf . "\n;;\topcode = " . $opcode . "\trcode = " . $rcode . "\n";
     }
-    return ";; id = " . $p->{"id"} . "\n;; " . Net::DNS::Header::opcode($self) . " " . Net::DNS::Header::rcode($self)
-        . " flags: " . join(" ", @flags) . "\n;; qdcount = " . Net::DNS::Header::qdcount($self) . " ancount = " . Net::DNS::Header::ancount($self)
-        . " nscount = " . Net::DNS::Header::nscount($self) . " arcount = " . Net::DNS::Header::arcount($self) . "\n";
+    if ($opcode eq "UPDATE") {
+        return ";;\tid = " . $id . "\tqr = " . $qrf . "\n;;\topcode = " . $opcode . "\trcode = " . $rcode . "\n;;\tzocount = " . $qd . "\tprcount = " . $an
+            . "\n;;\tupcount = " . $ns . "\tadcount = " . $ar . "\n";
+    }
+    return ";;\tid = " . $id . "\n;;\tqr = " . $qrf . "\taa = " . Net::DNS::Header::flag($self, 1024) . "\ttc = " . Net::DNS::Header::flag($self, 512)
+        . "\trd = " . Net::DNS::Header::flag($self, 256) . "\topcode = " . $opcode . "\n;;\tra = " . Net::DNS::Header::flag($self, 128)
+        . "\tz  = " . Net::DNS::Header::flag($self, 64) . "\tad = " . Net::DNS::Header::flag($self, 32) . "\tcd = " . Net::DNS::Header::flag($self, 16)
+        . "\trcode  = " . $rcode . "\n;;\tdo = 0\tco = 0\tde = 0\n;;\tqdcount = " . $qd . "\tancount = " . $an . "\n;;\tnscount = " . $ns . "\tarcount = " . $ar . "\n";
+}
+
+func print(scalar $self) void {
+    print(Net::DNS::Header::string($self));
 }
 
 # ----------------------------------------------------------------------
 package Net::DNS::RR;
 
-private func ipv4_bytes(str $text) str {
-    if ($text !~ /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/) {
-        die("Net::DNS::RR: bad IPv4 address '" . $text . "'");
-    }
-    my array @p = (int($1), int($2), int($3), int($4));
-    foreach my $x (@p) {
-        if ($x > 255) { die("Net::DNS::RR: bad IPv4 address '" . $text . "'"); }
-    }
-    return core::pack("C4", @p);
-}
-
-# The 8 groups of an IPv6 address text
-private func ipv6_groups(str $text) array {
-    my str $t = $text;
-    my array @tail4 = ();
-    if ($t =~ /^(.*:)(\d+\.\d+\.\d+\.\d+)$/) {
-        my str $head = $1;
-        my str $b4 = Net::DNS::RR::ipv4_bytes($2);
-        @tail4 = core::unpack("n2", $b4);
-        $t = $head . sprintf("%x:%x", $tail4[0], $tail4[1]);
-    }
-    my array @g = ();
-    if (index($t, "::") >= 0) {
-        my array @halves = split(/::/, $t, -1);
-        if (scalar(@halves) != 2) {
-            die("Net::DNS::RR: bad IPv6 address '" . $text . "'");
-        }
-        my array @l = $halves[0] eq "" ? () : split(/:/, $halves[0], -1);
-        my array @r = $halves[1] eq "" ? () : split(/:/, $halves[1], -1);
-        my int $fill = 8 - scalar(@l) - scalar(@r);
-        if ($fill < 1) {
-            die("Net::DNS::RR: bad IPv6 address '" . $text . "'");
-        }
-        push(@g, @l);
-        foreach my $z (1 .. $fill) { push(@g, "0"); }
-        push(@g, @r);
-    } else {
-        @g = split(/:/, $t, -1);
-    }
-    if (scalar(@g) != 8) {
-        die("Net::DNS::RR: bad IPv6 address '" . $text . "'");
-    }
-    my array @n = ();
-    foreach my $x (@g) {
-        if ($x !~ /^[0-9a-fA-F]{1,4}$/) {
-            die("Net::DNS::RR: bad IPv6 address '" . $text . "'");
-        }
-        push(@n, hex($x));
-    }
-    return @n;
-}
-
-private func no_dot(scalar $name) str {
-    my str $n = defined($name) ? "" . $name : "";
-    if ($n ne ".") {
-        $n =~ s/\.$//;
-    } else {
-        $n = "";
-    }
-    return $n;
-}
-
-# A character-string as zone-file text: quoted unless it is one plain word
-private func text_string(str $s) str {
-    my str $out = "";
-    my int $n = core::byte_length($s);
-    my int $i = 0;
-    my int $plain = $n > 0 ? 1 : 0;
-    while ($i < $n) {
-        my int $c = core::get_byte($s, $i);
-        if ($c == 34 || $c == 92) {
-            $out .= "\\" . chr($c);
-            if ($c == 34) { $plain = 0; }
-        } elsif ($c < 32 || $c > 126) {
-            $out .= sprintf("\\%03d", $c);
-        } else {
-            $out .= core::byte($c);
-            if ($c == 32 || $c == 36 || $c == 39 || $c == 40 || $c == 41 || $c == 59 || $c == 64) { $plain = 0; }
-        }
-        $i++;
-    }
-    if ($plain) {
-        return $out;
-    }
-    return "\"" . $out . "\"";
-}
-
-# The strings of TXT rdata text: "a b" c "d"
-private func parse_strings(str $text) array {
-    my array @out = ();
-    my int $n = core::byte_length($text);
-    my int $i = 0;
-    while ($i < $n) {
-        my int $c = core::get_byte($text, $i);
-        if ($c == 32 || $c == 9) {
-            $i++;
-            next;
-        }
-        my str $cur = "";
-        my int $quoted = $c == 34 ? 1 : 0;
-        if ($quoted) { $i++; }
-        while ($i < $n) {
-            my int $d = core::get_byte($text, $i);
-            if ($d == 92 && $i + 1 < $n) {
-                my int $e = core::get_byte($text, $i + 1);
-                if ($e >= 48 && $e <= 57 && $i + 3 < $n) {
-                    $cur .= core::byte(int(core::byte_substr($text, $i + 1, 3)) & 255);
-                    $i = $i + 4;
-                } else {
-                    $cur .= core::byte($e);
-                    $i = $i + 2;
-                }
-                next;
-            }
-            if ($quoted && $d == 34) {
-                $i++;
-                last;
-            }
-            if (!$quoted && ($d == 32 || $d == 9)) {
-                last;
-            }
-            $cur .= core::byte($d);
-            $i++;
-        }
-        push(@out, $cur);
-    }
-    return @out;
-}
-
-private func class_for(str $type) str {
-    if ($type =~ /^(A|AAAA|MX|TXT|CNAME|NS|PTR|SOA|SRV)$/) {
-        return "Net::DNS::RR::" . $type;
+func class_for(int $type) str {
+    my str $t = Net::DNS::typebyval($type);
+    if ($t =~ /^(A|AAAA|MX|TXT|CNAME|NS|PTR|SOA|SRV)$/) {
+        return "Net::DNS::RR::" . $t;
     }
     return "Net::DNS::RR";
 }
 
-# Fills the type's fields from rdata text
-private func set_rdata_text(scalar $self, str $text) void {
-    my str $type = $self->{"type"};
-    my str $t = $text;
-    $t =~ s/^\s+//;
-    $t =~ s/\s+$//;
-    my array @w = split(/\s+/, $t);
-    if ($type eq "A") {
-        Net::DNS::RR::ipv4_bytes($t);
-        $self->{"address"} = $t;
-    } elsif ($type eq "AAAA") {
-        my array @g = Net::DNS::RR::ipv6_groups($t);
-        $self->{"groups"} = \@g;
-    } elsif ($type eq "MX") {
-        $self->{"preference"} = int($w[0]);
-        $self->{"exchange"} = Net::DNS::RR::no_dot($w[1]);
-    } elsif ($type eq "TXT") {
-        my array @s = Net::DNS::RR::parse_strings($t);
-        $self->{"txt"} = \@s;
-    } elsif ($type eq "CNAME") {
-        $self->{"cname"} = Net::DNS::RR::no_dot($t);
-    } elsif ($type eq "NS") {
-        $self->{"nsdname"} = Net::DNS::RR::no_dot($t);
-    } elsif ($type eq "PTR") {
-        $self->{"ptrdname"} = Net::DNS::RR::no_dot($t);
-    } elsif ($type eq "SOA") {
-        $self->{"mname"} = Net::DNS::RR::no_dot($w[0]);
-        $self->{"rname"} = Net::DNS::RR::no_dot($w[1]);
-        $self->{"serial"} = int($w[2] // 0);
-        $self->{"refresh"} = int($w[3] // 0);
-        $self->{"retry"} = int($w[4] // 0);
-        $self->{"expire"} = int($w[5] // 0);
-        $self->{"minimum"} = int($w[6] // 0);
-    } elsif ($type eq "SRV") {
-        $self->{"priority"} = int($w[0]);
-        $self->{"weight"} = int($w[1]);
-        $self->{"port"} = int($w[2]);
-        $self->{"target"} = Net::DNS::RR::no_dot($w[3]);
-    } elsif ($t =~ /^\\#\s+(\d+)\s*(.*)$/) {
-        my str $hex = $2;
-        $hex =~ s/\s+//g;
-        $self->{"rdata"} = core::pack("H*", $hex);
-    } else {
-        die("Net::DNS::RR: no text form for type " . $type . " (use \\# LENGTH HEX)");
-    }
-}
-
-# new("name [ttl] [class] type rdata...") or new(name => ..., type => ..., ...)
-func new(scalar $class, scalar ...@args) scalar {
+# A new record of TYPE (name or number); POPULATED: with the type's
+# default values (MX preference 10, the SOA timers)
+func subclass(scalar $type, int $populated) scalar {
     my hash %self = ();
-    $self{"name"} = "";
-    $self{"type"} = "A";
-    $self{"class"} = "IN";
-    $self{"ttl"} = 0;
-    if (scalar(@args) == 1) {
-        my str $line = "" . $args[0];
-        $line =~ s/^\s+//;
-        my array @w = split(/\s+/, $line);
-        if (scalar(@w) < 2) {
-            die("Net::DNS::RR: cannot parse '" . $args[0] . "'");
+    my int $num = Net::DNS::typebyname($type);
+    $self{"type"} = $num;
+    my scalar $obj = bless(\%self, Net::DNS::RR::class_for($num));
+    if ($populated) {
+        if ($num == 15) {
+            $obj->{"preference"} = 10;
+        } elsif ($num == 6) {
+            my array @none = ();
+            my array @none2 = ();
+            $obj->{"mname"} = \@none;
+            $obj->{"rname"} = \@none2;
+            $obj->{"refresh"} = 14400;
+            $obj->{"retry"} = 3600;
+            $obj->{"expire"} = 1814400;
+            $obj->{"minimum"} = 3600;
         }
-        $self{"name"} = Net::DNS::RR::no_dot(shift(@w));
-        if (scalar(@w) > 0 && $w[0] =~ /^\d+$/) {
-            $self{"ttl"} = int(shift(@w));
-        }
-        if (scalar(@w) > 0 && $w[0] =~ /^(IN|CH|HS|ANY|NONE|CLASS\d+)$/i) {
-            $self{"class"} = uc(shift(@w));
-        }
-        if (scalar(@w) > 0 && $w[0] =~ /^\d+$/) {
-            $self{"ttl"} = int(shift(@w));
-        }
-        if (scalar(@w) == 0) {
-            die("Net::DNS::RR: cannot parse '" . $args[0] . "'");
-        }
-        $self{"type"} = uc(shift(@w));
-        Net::DNS::typebyname($self{"type"});
-        my scalar $obj = bless(\%self, Net::DNS::RR::class_for($self{"type"}));
-        # the rdata is the rest of the line as it was written
-        my str $rest = $line;
-        if ($rest =~ /^\S+\s+(?:\d+\s+)?(?:(?:IN|CH|HS|ANY|NONE|CLASS\d+)\s+)?(?:\d+\s+)?\S+\s*(.*)$/is) {
-            $rest = $1;
-        } else {
-            $rest = join(" ", @w);
-        }
-        Net::DNS::RR::set_rdata_text($obj, $rest);
-        return $obj;
-    }
-    my hash %a = ();
-    my int $i = 0;
-    while ($i + 1 < scalar(@args)) {
-        $a{lc("" . $args[$i])} = $args[$i + 1];
-        $i = $i + 2;
-    }
-    $self{"name"} = Net::DNS::RR::no_dot(exists($a{"name"}) ? $a{"name"} : $a{"owner"});
-    if (defined($a{"type"})) { $self{"type"} = uc("" . $a{"type"}); }
-    if (defined($a{"class"})) { $self{"class"} = uc("" . $a{"class"}); }
-    if (defined($a{"ttl"})) { $self{"ttl"} = int($a{"ttl"}); }
-    Net::DNS::typebyname($self{"type"});
-    my str $type = $self{"type"};
-    my scalar $obj = bless(\%self, Net::DNS::RR::class_for($type));
-    if ($type eq "A") {
-        Net::DNS::RR::set_rdata_text($obj, "" . ($a{"address"} // "0.0.0.0"));
-    } elsif ($type eq "AAAA") {
-        Net::DNS::RR::set_rdata_text($obj, "" . ($a{"address"} // "::"));
-    } elsif ($type eq "TXT") {
-        my array @s = ();
-        if (ref($a{"txtdata"}) eq "ARRAY") {
-            foreach my $x (@{$a{"txtdata"}}) { push(@s, "" . $x); }
-        } else {
-            push(@s, "" . ($a{"txtdata"} // ""));
-        }
-        $obj->{"txt"} = \@s;
-    } elsif ($type =~ /^(MX|CNAME|NS|PTR|SOA|SRV)$/) {
-        foreach my $k ("preference", "serial", "refresh", "retry", "expire", "minimum", "priority", "weight", "port") {
-            if (exists($a{$k})) { $obj->{$k} = int($a{$k}); }
-        }
-        foreach my $k ("exchange", "cname", "nsdname", "ptrdname", "mname", "rname", "target") {
-            if (exists($a{$k})) { $obj->{$k} = Net::DNS::RR::no_dot($a{$k}); }
-        }
-    } else {
-        $obj->{"rdata"} = defined($a{"rdata"}) ? "" . $a{"rdata"} : "";
     }
     return $obj;
 }
 
-func name(scalar $self) str { return $self->{"name"}; }
-func owner(scalar $self) str { return $self->{"name"}; }
-func type(scalar $self) str { return $self->{"type"}; }
-func class(scalar $self) str { return $self->{"class"}; }
-func ttl(scalar $self, scalar ...@v) int {
-    if (scalar(@v) > 0) { $self->{"ttl"} = int($v[0]); }
-    return $self->{"ttl"};
-}
-func rdata(scalar $self) str {
-    return Net::DNS::RR::encode_rdata($self, undef, 0);
-}
-func rdlength(scalar $self) int {
-    return core::byte_length(Net::DNS::RR::encode_rdata($self, undef, 0));
+# Has the record no rdata (nothing but owner, type, class, ttl)
+func is_empty(scalar $self) int {
+    foreach my $k (keys(%{$self})) {
+        if ($k ne "owner" && $k ne "type" && $k ne "class" && $k ne "ttl" && $k ne "rdlength") {
+            return 0;
+        }
+    }
+    return 1;
 }
 
-private func dotted(scalar $name) str {
-    return (defined($name) ? "" . $name : "") . ".";
+# Seconds of "3600", "1h30m", "2w"
+func ttl_seconds(scalar $time) int {
+    my str $t = "" . $time . "S";
+    my int $total = 0;
+    while ($t ne "") {
+        if ($t =~ /^(\d*)(\D)\D*/) {
+            my str $num = "" . $1;
+            my str $u = uc("" . $2);
+            my int $scale = 0;
+            if ($u eq "W") { $scale = 604800; }
+            elsif ($u eq "D") { $scale = 86400; }
+            elsif ($u eq "H") { $scale = 3600; }
+            elsif ($u eq "M") { $scale = 60; }
+            elsif ($u eq "S") { $scale = 1; }
+            else { die("bad time: " . $num . $2); }
+            $total = $total + ($num eq "" ? 0 : int($num)) * $scale;
+            $t =~ s/^\d*\D\D*//;
+        } else {
+            last;
+        }
+    }
+    return $total;
+}
+
+# A TXT character-string from its zone-file text
+func text_new(scalar $text) str {
+    my str $s = Net::DNS::to_bytes($text);
+    my int $n = core::byte_length($s);
+    if ($n >= 2 && core::get_byte($s, 0) == 34 && core::get_byte($s, $n - 1) == 34) {
+        $s = core::byte_substr($s, 1, $n - 2);
+    }
+    return Net::DNS::unescape($s);
+}
+
+# and back: control bytes, " \ and bytes above 126 as \DDD, in quotes
+# when empty or holding white space, parentheses or a semicolon
+func text_string(str $s) str {
+    my str $out = "";
+    my int $n = core::byte_length($s);
+    my int $i = 0;
+    my int $quote = $n == 0 ? 1 : 0;
+    while ($i < $n) {
+        my int $c = core::get_byte($s, $i);
+        if ($c < 32 || $c == 34 || $c == 92 || $c > 126) {
+            $out .= sprintf("\\%03d", $c);
+        } else {
+            $out .= chr($c);
+            if ($c == 32 || $c == 40 || $c == 41 || $c == 59) { $quote = 1; }
+        }
+        $i++;
+    }
+    if ($quote) {
+        return "\"" . $out . "\"";
+    }
+    return $out;
+}
+
+# The strings a text of any length is sent as (at most 255 bytes each;
+# a cut never falls inside a UTF-8 character)
+func text_chunks(str $s) array {
+    my array @out = ();
+    my str $rest = $s;
+    while (core::byte_length($rest) > 255) {
+        my int $take = 255;
+        my int $j = 254;
+        while ($j >= 0 && core::get_byte($rest, $j) >= 128 && core::get_byte($rest, $j) < 192) { $j--; }
+        if ($j > 0 && core::get_byte($rest, $j) >= 192) {
+            $take = $j;
+        }
+        push(@out, core::byte_substr($rest, 0, $take));
+        $rest = core::byte_substr($rest, $take, core::byte_length($rest) - $take);
+    }
+    push(@out, $rest);
+    return @out;
+}
+
+# A mailbox (SOA rname) as a name: "user@example.com", "user.example.com"
+func mailbox_new(scalar $text) scalar {
+    if (!defined($text)) {
+        die("undefined mail address");
+    }
+    my str $s = "" . $text;
+    $s =~ s/^.*<//g;
+    $s =~ s/>.*$//g;
+    $s =~ s/^\@.+://;
+    $s = str::replace($s, "\\.", "\\046");
+    my str $local = $s;
+    my str $domain = "";
+    my int $have_domain = 0;
+    if ($s =~ /^(.*?)[\@.]([^\@;:"]*)$/) {
+        $local = "" . $1;
+        $domain = "" . $2;
+        $have_domain = 1;
+    }
+    $local = str::replace($local, ".", "\\046");
+    if ($have_domain) {
+        return Net::DNS::dn_new($local . "." . $domain);
+    }
+    return Net::DNS::dn_new($local);
+}
+
+func mailbox_address(scalar $labels) str {
+    if (scalar(@{$labels}) == 0) {
+        return "<>";
+    }
+    my str $l = Net::DNS::label_text($labels->[0]);
+    $l = str::replace($l, "\\\\", "");
+    if ($l =~ /^\\034(.*)\\034$/) {
+        $l = "\"" . $1 . "\"";
+    }
+    $l =~ s/\\\d\d\d//g;
+    $l = str::replace($l, "\\.", ".");
+    $l = str::replace($l, "\\", "");
+    if (scalar(@{$labels}) == 1) {
+        return $l;
+    }
+    my array @rest = ();
+    my int $i = 1;
+    while ($i < scalar(@{$labels})) {
+        push(@rest, Net::DNS::label_text($labels->[$i]));
+        $i++;
+    }
+    return $l . "\@" . join(".", @rest);
+}
+
+# The 16 bytes of an IPv6 address text (Perl's parser: no errors)
+func ipv6_bytes(str $addr) str {
+    my array @parse = split(/:/, "0" . $addr);
+    my int $np = scalar(@parse);
+    if ($np > 0 && index("" . $parse[$np - 1], ".") >= 0) {
+        my array @ip4 = split(/\./, "" . pop(@parse));
+        my scalar $rhs = pop(@ip4);
+        my array @ip6 = ();
+        foreach my $p (@parse) {
+            if ("" . $p ne "") {
+                push(@ip6, hex("" . $p) & 65535);
+            } else {
+                my int $fill = 7 - scalar(@parse);
+                while ($fill > 0) { push(@ip6, 0); $fill--; }
+            }
+        }
+        while (scalar(@ip6) < 6) { push(@ip6, 0); }
+        my array @four = ();
+        foreach my $x (@ip4) { push(@four, int($x) & 255); }
+        while (scalar(@four) < 3) { push(@four, 0); }
+        push(@four, int($rhs) & 255);
+        return core::pack("n6", @ip6[0 .. 5]) . core::pack("C4", @four[0 .. 3]);
+    }
+    my array @expand = ();
+    foreach my $p (@parse) {
+        if ("" . $p ne "") {
+            push(@expand, hex("" . $p) & 65535);
+        } else {
+            my int $fill = 9 - scalar(@parse);
+            while ($fill > 0) { push(@expand, 0); $fill--; }
+        }
+    }
+    while (scalar(@expand) < 8) { push(@expand, 0); }
+    return core::pack("n8", @expand[0 .. 7]);
+}
+
+func ipv4_bytes(str $addr) str {
+    my array @part = split(/\./, $addr);
+    my scalar $last_part = scalar(@part) > 0 ? pop(@part) : 0;
+    my array @four = ();
+    foreach my $x (@part) { push(@four, int($x) & 255); }
+    while (scalar(@four) < 3) { push(@four, 0); }
+    push(@four, int($last_part) & 255);
+    return core::pack("C4", @four[0 .. 3]);
+}
+
+# Fills the record's fields from the rdata at OFFSET of the packet
+func decode_rdata(scalar $self, scalar $dref, int $offset) void {
+    my int $type = $self->{"type"};
+    my int $limit = int($self->{"rdlength"});
+    my int $total = core::byte_length($$dref);
+    if ($type == 1 || $type == 28) {
+        my int $want = $type == 1 ? 4 : 16;
+        if ($offset + $want > $total) { $want = $total - $offset; }
+        $self->{"address"} = $want > 0 ? core::byte_substr($$dref, $offset, $want) : "";
+    } elsif ($type == 15) {
+        my int $pref = 0;
+        if ($offset + 2 <= $total) {
+            my array @p = core::unpack("n", core::byte_substr($$dref, $offset, 2));
+            $pref = $p[0];
+        }
+        $self->{"preference"} = $pref;
+        $self->{"exchange"} = Net::DNS::dn_decode($dref, $offset + 2, 0)->[0];
+    } elsif ($type == 16) {
+        my array @s = ();
+        $self->{"txtdata"} = \@s;
+        my int $i = 0;
+        while ($i < $limit) {
+            my int $l = core::get_byte($$dref, $offset + $i);
+            if ($i + 1 + $l > $limit) {
+                die("corrupt wire-format data");
+            }
+            push(@{$self->{"txtdata"}}, core::byte_substr($$dref, $offset + $i + 1, $l));
+            $i = $i + 1 + $l;
+        }
+    } elsif ($type == 5) {
+        $self->{"cname"} = Net::DNS::dn_decode($dref, $offset, 0)->[0];
+    } elsif ($type == 2) {
+        $self->{"nsdname"} = Net::DNS::dn_decode($dref, $offset, 0)->[0];
+    } elsif ($type == 12) {
+        $self->{"ptrdname"} = Net::DNS::dn_decode($dref, $offset, 0)->[0];
+    } elsif ($type == 6) {
+        my scalar $m = Net::DNS::dn_decode($dref, $offset, 0);
+        $self->{"mname"} = $m->[0];
+        my scalar $r = Net::DNS::dn_decode($dref, $m->[1], 0);
+        $self->{"rname"} = $r->[0];
+        my array @n = (0, 0, 0, 0, 0);
+        if ($r->[1] + 20 <= $total) {
+            @n = core::unpack("N5", core::byte_substr($$dref, $r->[1], 20));
+        }
+        $self->{"serial"} = $n[0];
+        $self->{"refresh"} = $n[1];
+        $self->{"retry"} = $n[2];
+        $self->{"expire"} = $n[3];
+        $self->{"minimum"} = $n[4];
+    } elsif ($type == 33) {
+        my array @n = (0, 0, 0);
+        if ($offset + 6 <= $total) {
+            @n = core::unpack("n3", core::byte_substr($$dref, $offset, 6));
+        }
+        $self->{"priority"} = $n[0];
+        $self->{"weight"} = $n[1];
+        $self->{"port"} = $n[2];
+        $self->{"target"} = Net::DNS::dn_decode($dref, $offset + 6, 0)->[0];
+    } else {
+        $self->{"rdata"} = core::byte_substr($$dref, $offset, $limit);
+    }
+}
+
+# The rdata bytes for position OFFSET of a packet whose names are in HASH
+func encode_rdata(scalar $self, int $offset, scalar $hash) str {
+    my int $type = $self->{"type"};
+    if ($type == 1) {
+        return core::pack("a4", "" . ($self->{"address"} // ""));
+    }
+    if ($type == 28) {
+        return core::pack("a16", "" . ($self->{"address"} // ""));
+    }
+    if ($type == 15) {
+        return core::pack("n", int($self->{"preference"} // 0)) . Net::DNS::dn_encode($self->{"exchange"}, $hash, $offset + 2);
+    }
+    if ($type == 16) {
+        my str $out = "";
+        foreach my $s (@{$self->{"txtdata"}}) {
+            foreach my $c (Net::DNS::RR::text_chunks("" . $s)) {
+                $out .= core::byte(core::byte_length($c)) . $c;
+            }
+        }
+        return $out;
+    }
+    if ($type == 5) { return Net::DNS::dn_encode($self->{"cname"}, $hash, $offset); }
+    if ($type == 2) { return Net::DNS::dn_encode($self->{"nsdname"}, $hash, $offset); }
+    if ($type == 12) { return Net::DNS::dn_encode($self->{"ptrdname"}, $hash, $offset); }
+    if ($type == 6) {
+        my str $m = Net::DNS::dn_encode($self->{"mname"}, $hash, $offset);
+        my str $r = Net::DNS::dn_encode($self->{"rname"}, $hash, $offset + core::byte_length($m));
+        return $m . $r . core::pack("N5", int($self->{"serial"} // 0), int($self->{"refresh"} // 0), int($self->{"retry"} // 0),
+            int($self->{"expire"} // 0), int($self->{"minimum"} // 0));
+    }
+    if ($type == 33) {
+        return core::pack("n3", int($self->{"priority"} // 0), int($self->{"weight"} // 0), int($self->{"port"} // 0))
+            . Net::DNS::dn_encode_plain($self->{"target"}, $hash, $offset + 6);
+    }
+    return defined($self->{"rdata"}) ? "" . $self->{"rdata"} : "";
+}
+
+# The rdata as the words of a zone-file line
+func format_rdata(scalar $self) array {
+    my int $type = $self->{"type"};
+    my array @out = ();
+    if ($type == 1) {
+        push(@out, Net::DNS::RR::A::address($self));
+    } elsif ($type == 28) {
+        push(@out, Net::DNS::RR::AAAA::address_short($self));
+    } elsif ($type == 15) {
+        push(@out, int($self->{"preference"} // 0) . " " . Net::DNS::dn_fqdn($self->{"exchange"}));
+    } elsif ($type == 16) {
+        foreach my $s (@{$self->{"txtdata"}}) {
+            push(@out, Net::DNS::RR::text_string("" . $s));
+        }
+    } elsif ($type == 5) {
+        push(@out, Net::DNS::dn_fqdn($self->{"cname"}));
+    } elsif ($type == 2) {
+        push(@out, Net::DNS::dn_fqdn($self->{"nsdname"}));
+    } elsif ($type == 12) {
+        push(@out, Net::DNS::dn_fqdn($self->{"ptrdname"}));
+    } elsif ($type == 6) {
+        my str $serial = "" . int($self->{"serial"} // 0);
+        my str $spacer = length($serial) > 7 ? "" : "\t";
+        push(@out, Net::DNS::dn_fqdn($self->{"mname"}));
+        push(@out, Net::DNS::dn_fqdn($self->{"rname"}));
+        push(@out, join("\n\t\t\t\t", "\t\t\t" . $serial . $spacer . "\t;serial", $self->{"refresh"} . "\t\t;refresh", $self->{"retry"} . "\t\t;retry",
+            $self->{"expire"} . "\t\t;expire", $self->{"minimum"} . "\t\t;minimum\n"));
+    } elsif ($type == 33) {
+        push(@out, "" . int($self->{"priority"} // 0));
+        push(@out, "" . int($self->{"weight"} // 0));
+        push(@out, "" . int($self->{"port"} // 0));
+        push(@out, Net::DNS::dn_fqdn($self->{"target"}));
+    } else {
+        my str $raw = defined($self->{"rdata"}) ? "" . $self->{"rdata"} : "";
+        my str $hex = lc(join("", core::unpack("H*", $raw)));
+        push(@out, "\\#");
+        push(@out, "" . core::byte_length($raw));
+        # 32 hex digits a word; Perl's split leaves an empty word in front of each
+        while (length($hex) >= 32) {
+            push(@out, "");
+            push(@out, substr($hex, 0, 32));
+            $hex = substr($hex, 32);
+        }
+        if ($hex ne "") {
+            push(@out, $hex);
+        }
+    }
+    return @out;
+}
+
+# Fills the record from the words of a zone-file line
+func parse_rdata(scalar $self, array @tok) void {
+    my int $type = $self->{"type"};
+    if ($type == 1 || $type == 28) {
+        $self->address($tok[0]);
+    } elsif ($type == 15) {
+        $self->preference($tok[0]);
+        if (scalar(@tok) > 1) { $self->exchange($tok[1]); }
+    } elsif ($type == 16) {
+        my array @s = ();
+        foreach my $t (@tok) { push(@s, Net::DNS::RR::text_new($t)); }
+        $self->{"txtdata"} = \@s;
+    } elsif ($type == 5) {
+        $self->cname($tok[0]);
+    } elsif ($type == 2) {
+        $self->nsdname($tok[0]);
+    } elsif ($type == 12) {
+        $self->ptrdname($tok[0]);
+    } elsif ($type == 6) {
+        $self->mname($tok[0]);
+        if (scalar(@tok) > 1) { $self->rname($tok[1]); }
+        if (scalar(@tok) > 2) { $self->serial($tok[2]); }
+        if (scalar(@tok) > 3) { $self->refresh(Net::DNS::RR::ttl_seconds($tok[3])); }
+        if (scalar(@tok) > 4) { $self->retry(Net::DNS::RR::ttl_seconds($tok[4])); }
+        if (scalar(@tok) > 5) { $self->expire(Net::DNS::RR::ttl_seconds($tok[5])); }
+        if (scalar(@tok) > 6) { $self->minimum(Net::DNS::RR::ttl_seconds($tok[6])); }
+    } elsif ($type == 33) {
+        $self->priority($tok[0]);
+        if (scalar(@tok) > 1) { $self->weight($tok[1]); }
+        if (scalar(@tok) > 2) { $self->port($tok[2]); }
+        if (scalar(@tok) > 3) { $self->target($tok[3]); }
+    } else {
+        die("type " . Net::DNS::typebyval($type) . " not implemented");
+    }
+}
+
+func new_string(scalar $string) scalar {
+    if (!defined($string)) {
+        die("argument absent or undefined");
+    }
+    if (ref($string) ne "") {
+        die("non-scalar argument");
+    }
+    my array @token = Net::DNS::rr_tokens(Net::DNS::to_bytes($string));
+    my scalar $owner = scalar(@token) > 0 ? shift(@token) : undef;
+    if (scalar(@token) == 0) {
+        die("unable to parse RR string");
+    }
+    my str $t1 = "" . $token[0];
+    my scalar $ttl = undef;
+    my scalar $class = undef;
+    if (scalar(@token) < 2) {
+        if (Net::DNS::known_class(uc($t1))) {
+            @token = ("ANY");
+        }
+    } else {
+        my str $t2 = "" . $token[1];
+        if ($t1 =~ /^\d/) {
+            $ttl = shift(@token);
+            if (Net::DNS::known_class(uc($t2)) || $t2 =~ /^CLASS\d/i) {
+                $class = shift(@token);
+            }
+        } elsif (Net::DNS::known_class(uc($t1)) || $t1 =~ /^CLASS\d/i) {
+            $class = shift(@token);
+            if ($t2 =~ /^\d/) {
+                $ttl = shift(@token);
+            }
+        }
+    }
+    my scalar $type = shift(@token);
+    my int $populated = scalar(@token);
+    my scalar $self = Net::DNS::RR::subclass($type, $populated);
+    $self->{"owner"} = Net::DNS::dn_new($owner);
+    if (defined($class)) { $self->{"class"} = Net::DNS::classbyname($class); }
+    if (defined($ttl)) { $self->{"ttl"} = Net::DNS::RR::ttl_seconds($ttl); }
+    if ($populated == 0) {
+        return $self;
+    }
+    if (scalar(@token) > 1 && ("" . $token[0] eq "\\#" || "" . $token[0] eq "#")) {
+        shift(@token);
+        my scalar $rdlen = shift(@token);
+        my str $rdata = core::pack("H*", join("", @token));
+        if (int($rdlen) != core::byte_length($rdata)) {
+            die("length and hexadecimal data inconsistent");
+        }
+        Net::DNS::RR::set_rdata($self, $rdata);
+    } else {
+        Net::DNS::RR::parse_rdata($self, @token);
+    }
+    return $self;
+}
+
+func set_rdata(scalar $self, str $data) void {
+    $self->{"rdlength"} = core::byte_length($data);
+    if (core::byte_length($data) > 0) {
+        my str $copy = $data;
+        Net::DNS::RR::decode_rdata($self, \$copy, 0);
+    }
+}
+
+func new_hash(array @list) scalar {
+    my hash %arg = ();
+    my array @attribute = ();
+    my int $i = 0;
+    while ($i < scalar(@list)) {
+        my scalar $key = $list[$i];
+        if (!$key) { last; }
+        push(@attribute, "" . $key);
+        $arg{lc("" . $key)} = $i + 1 < scalar(@list) ? $list[$i + 1] : undef;
+        $i = $i + 2;
+    }
+    my scalar $owner = exists($arg{"owner"}) ? $arg{"owner"} : ".";
+    my scalar $name = $arg{"name"};
+    my scalar $type = exists($arg{"type"}) ? $arg{"type"} : "NULL";
+    my scalar $class = $arg{"class"};
+    my scalar $ttl = $arg{"ttl"};
+    my int $others = 0;
+    foreach my $k (keys(%arg)) {
+        if ($k ne "owner" && $k ne "name" && $k ne "type" && $k ne "class" && $k ne "ttl" && $k ne "rdlength") { $others++; }
+    }
+    my scalar $self = Net::DNS::RR::subclass($type, $others);
+    $self->{"owner"} = Net::DNS::dn_new($name ? $name : $owner);
+    if (defined($class)) { $self->{"class"} = Net::DNS::classbyname($class); }
+    if (defined($ttl)) { $self->{"ttl"} = Net::DNS::RR::ttl_seconds($ttl); }
+    my int $failed = 0;
+    try {
+        foreach my $attribute (@attribute) {
+            my str $k = lc($attribute);
+            if ($k eq "owner" || $k eq "name" || $k eq "type" || $k eq "class" || $k eq "ttl" || $k eq "rdlength") { next; }
+            my scalar $value = $arg{$k};
+            if (!defined($value)) { next; }
+            if (ref($value) eq "ARRAY") {
+                my array @vals = @{$value};
+                $self->$k(@vals);
+            } else {
+                $self->$k($value);
+            }
+        }
+    } catch ($e) {
+        $failed = 1;
+    }
+    if ($failed) {
+        if (ref($self) eq "Net::DNS::RR") {
+            die("type " . $type . " not implemented");
+        }
+        die("Died");
+    }
+    return $self;
+}
+
+# new("name [ttl] [class] type rdata...") or new(name => ..., type => ..., ...)
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $rr = undef;
+    my str $err = "";
+    try {
+        if (scalar(@args) > 1) {
+            $rr = Net::DNS::RR::new_hash(@args);
+        } else {
+            $rr = Net::DNS::RR::new_string(scalar(@args) > 0 ? $args[0] : undef);
+        }
+    } catch ($e) {
+        $err = "" . $e;
+        $err =~ s/\n\z//;
+        $rr = undef;
+    }
+    if (defined($rr)) {
+        return $rr;
+    }
+    my array @param = ();
+    foreach my $a (@args) {
+        if (defined($a)) {
+            foreach my $w (split(/\s+/, "" . $a)) { push(@param, $w); }
+        } else {
+            push(@param, "undef");
+        }
+    }
+    my str $stmnt = substr("Net::DNS::RR->new( " . join(" ", @param) . " )", 0, 80);
+    die($err . "\nin " . $stmnt . "\n");
+}
+
+# decode(\$DATA, OFFSET) - [RR, NEXT OFFSET]
+func decode(scalar $dref, int $offset) scalar {
+    my int $total = core::byte_length($$dref);
+    my scalar $nm = Net::DNS::dn_decode($dref, $offset, 0);
+    my int $fixed = $nm->[1];
+    my int $index = $fixed + 10;
+    if ($total < $index) {
+        die("corrupt wire-format data");
+    }
+    my array @f = core::unpack("nnNn", core::byte_substr($$dref, $fixed, 10));
+    my scalar $self = Net::DNS::RR::subclass($f[0], 0);
+    $self->{"owner"} = $nm->[0];
+    $self->{"class"} = $f[1];
+    $self->{"ttl"} = $f[2];
+    $self->{"rdlength"} = $f[3];
+    my int $next_at = $index + $f[3];
+    if ($total < $next_at) {
+        die("corrupt wire-format data");
+    }
+    if ($next_at > $index) {
+        try {
+            Net::DNS::RR::decode_rdata($self, $dref, $index);
+        } catch ($e) {
+            my str $m = "" . $e;
+            $m =~ s/\n\z//;
+            warn($m . "\n");
+        }
+    }
+    return [$self, $next_at];
+}
+
+# encode(OFFSET, \%HASH) - the record as bytes for position OFFSET
+func encode(scalar $self, scalar ...@opt) str {
+    my int $offset = scalar(@opt) > 0 && defined($opt[0]) ? int($opt[0]) : 16384;
+    my scalar $hash = scalar(@opt) > 1 ? $opt[1] : undef;
+    if (scalar(@opt) == 0 || !defined($opt[0])) {
+        my hash %fresh = ();
+        $hash = \%fresh;
+    }
+    my str $owner = Net::DNS::dn_encode($self->{"owner"}, $hash, $offset);
+    my str $rdata = Net::DNS::RR::is_empty($self) ? "" : Net::DNS::RR::encode_rdata($self, $offset + core::byte_length($owner) + 10, $hash);
+    my int $cls = defined($self->{"class"}) && int($self->{"class"}) != 0 ? int($self->{"class"}) : 1;
+    return $owner . core::pack("nnNn", $self->{"type"}, $cls, int($self->{"ttl"} // 0), core::byte_length($rdata)) . $rdata;
+}
+
+func owner(scalar $self, scalar ...@v) str {
+    foreach my $x (@v) { $self->{"owner"} = Net::DNS::dn_new($x); }
+    return Net::DNS::dn_name($self->{"owner"});
+}
+func name(scalar $self, scalar ...@v) str {
+    foreach my $x (@v) { $self->{"owner"} = Net::DNS::dn_new($x); }
+    return Net::DNS::dn_name($self->{"owner"});
+}
+func type(scalar $self, scalar ...@v) str {
+    if (scalar(@v) > 0) { die("not possible to change RR->type"); }
+    return Net::DNS::typebyval($self->{"type"});
+}
+func class(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0 && defined($v[0])) {
+        $self->{"class"} = Net::DNS::classbyname($v[0]);
+        return $self->{"class"};
+    }
+    return defined($self->{"class"}) ? Net::DNS::classbyval($self->{"class"}) : "IN";
+}
+func ttl(scalar $self, scalar ...@v) int {
+    if (scalar(@v) == 0 || !defined($v[0])) {
+        return int($self->{"ttl"} // 0);
+    }
+    $self->{"ttl"} = Net::DNS::RR::ttl_seconds($v[0]);
+    return $self->{"ttl"};
+}
+
+# rdata() - the rdata bytes (names not compressed); rdata(BYTES) sets them
+func rdata(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) == 0) {
+        if (Net::DNS::RR::is_empty($self)) {
+            return "";
+        }
+        my hash %fresh = ();
+        return Net::DNS::RR::encode_rdata($self, 16384, \%fresh);
+    }
+    Net::DNS::RR::set_rdata($self, defined($v[0]) ? "" . $v[0] : "");
+    return undef;
+}
+func rdlength(scalar $self) int {
+    return core::byte_length("" . Net::DNS::RR::rdata($self));
+}
+
+# Lines of at most 80 columns from words; a word ending in a newline
+# ends its line
+func wrap(array @text) array {
+    my array @line = ();
+    my array @fill = ();
+    my int $coln = 0;
+    foreach my $t (@text) {
+        my str $w = "" . $t;
+        if (length($w) == 0) { next; }
+        $coln = $coln + length($w) + 1;
+        if ($coln > 80) {
+            if (scalar(@fill) > 0) { push(@line, join(" ", @fill)); }
+            $coln = length($w);
+            @fill = ();
+        }
+        if ($w =~ /\n\z/) {
+            $w =~ s/\n\z//;
+            $coln = 80;
+        }
+        if (length($w) > 0) { push(@fill, $w); }
+    }
+    push(@line, join(" ", @fill));
+    return @line;
 }
 
 # The rdata in zone-file form
 func rdstring(scalar $self) str {
-    my str $type = $self->{"type"};
-    if ($type eq "A") {
-        return $self->{"address"};
+    my array @rdata = ();
+    if (!Net::DNS::RR::is_empty($self)) {
+        @rdata = Net::DNS::RR::format_rdata($self);
     }
-    if ($type eq "AAAA") {
-        return Net::DNS::RR::AAAA::address_short($self);
-    }
-    if ($type eq "MX") {
-        return ($self->{"preference"} // 0) . " " . Net::DNS::RR::dotted($self->{"exchange"});
-    }
-    if ($type eq "TXT") {
-        return join(" ", map { Net::DNS::RR::text_string($_); } @{$self->{"txt"}});
-    }
-    if ($type eq "CNAME") { return Net::DNS::RR::dotted($self->{"cname"}); }
-    if ($type eq "NS") { return Net::DNS::RR::dotted($self->{"nsdname"}); }
-    if ($type eq "PTR") { return Net::DNS::RR::dotted($self->{"ptrdname"}); }
-    if ($type eq "SOA") {
-        return Net::DNS::RR::dotted($self->{"mname"}) . " " . Net::DNS::RR::dotted($self->{"rname"}) . " " . ($self->{"serial"} // 0) . " "
-            . ($self->{"refresh"} // 0) . " " . ($self->{"retry"} // 0) . " " . ($self->{"expire"} // 0) . " " . ($self->{"minimum"} // 0);
-    }
-    if ($type eq "SRV") {
-        return ($self->{"priority"} // 0) . " " . ($self->{"weight"} // 0) . " " . ($self->{"port"} // 0) . " " . Net::DNS::RR::dotted($self->{"target"});
-    }
-    my str $raw = defined($self->{"rdata"}) ? "" . $self->{"rdata"} : "";
-    my int $len = core::byte_length($raw);
-    if ($len == 0) {
-        return "\\# 0";
-    }
-    return "\\# " . $len . " " . lc(join("", core::unpack("H*", $raw)));
+    return join("\n\t", Net::DNS::RR::wrap(@rdata));
 }
 
 func rdatastr(scalar $self) str {
     return Net::DNS::RR::rdstring($self);
 }
 
+private func core_words(scalar $self) array {
+    my array @core = (Net::DNS::dn_fqdn($self->{"owner"}));
+    if (defined($self->{"ttl"})) { push(@core, "" . $self->{"ttl"}); }
+    if (defined($self->{"class"})) { push(@core, Net::DNS::classbyval($self->{"class"})); }
+    push(@core, Net::DNS::typebyval($self->{"type"}));
+    return @core;
+}
+
+# The record as a zone-file line; a long one over several lines, in
+# parentheses
 func string(scalar $self) str {
-    return $self->{"name"} . ".\t" . $self->{"ttl"} . "\t" . $self->{"class"} . "\t" . $self->{"type"} . "\t" . Net::DNS::RR::rdstring($self);
+    my array @core = Net::DNS::RR::core_words($self);
+    my int $empty = Net::DNS::RR::is_empty($self);
+    my array @rdata = ();
+    if (!$empty) {
+        @rdata = Net::DNS::RR::format_rdata($self);
+    }
+    my str $tab = length("" . $core[0]) < 72 ? "\t" : " ";
+    my array @first = (join($tab, @core, "("));
+    foreach my $r (@rdata) { push(@first, $r); }
+    push(@first, ")");
+    my array @line = Net::DNS::RR::wrap(@first);
+    my str $last_line = "" . pop(@line);
+    if (scalar(@line) == 0) {
+        $last_line = join($tab, @core, join(" ", @rdata));
+    }
+    my array @tail = ($last_line);
+    if ($empty) { push(@tail, "\t; no data"); }
+    foreach my $t (Net::DNS::RR::wrap(@tail)) { push(@line, $t); }
+    return join("\n\t", @line);
+}
+
+# The words of the record: owner, ttl, class, type, then the rdata
+func token(scalar $self) array {
+    my array @out = Net::DNS::RR::core_words($self);
+    if (!Net::DNS::RR::is_empty($self)) {
+        foreach my $t (Net::DNS::rr_tokens(join(" ", Net::DNS::RR::format_rdata($self)))) { push(@out, $t); }
+    }
+    return @out;
+}
+
+# The record on one line, without parentheses or comments
+func plain(scalar $self) str {
+    return join(" ", Net::DNS::RR::token($self));
 }
 
 func print(scalar $self) void {
     say(Net::DNS::RR::string($self));
 }
 
-# The wire form of the rdata for position AT; OFFSETS as in encode_name
-func encode_rdata(scalar $self, scalar $offsets, int $at) str {
-    my str $type = $self->{"type"};
-    if ($type eq "A") {
-        return Net::DNS::RR::ipv4_bytes($self->{"address"});
-    }
-    if ($type eq "AAAA") {
-        return core::pack("n8", @{$self->{"groups"}});
-    }
-    if ($type eq "MX") {
-        return core::pack("n", $self->{"preference"} // 0) . Net::DNS::encode_name($self->{"exchange"}, $offsets, $at + 2);
-    }
-    if ($type eq "TXT") {
-        my str $out = "";
-        foreach my $s (@{$self->{"txt"}}) {
-            my str $rest = "" . $s;
-            if (length($rest) != core::byte_length($rest)) {
-                $rest = core::pack("a*", $rest);
-            }
-            # a string longer than 255 bytes is cut into several
-            while (1) {
-                my int $n = core::byte_length($rest);
-                my int $take = $n > 255 ? 255 : $n;
-                $out .= core::byte($take) . core::byte_substr($rest, 0, $take);
-                if ($n <= 255) { last; }
-                $rest = core::byte_substr($rest, 255, $n - 255);
-            }
-        }
-        return $out;
-    }
-    if ($type eq "CNAME") { return Net::DNS::encode_name($self->{"cname"}, $offsets, $at); }
-    if ($type eq "NS") { return Net::DNS::encode_name($self->{"nsdname"}, $offsets, $at); }
-    if ($type eq "PTR") { return Net::DNS::encode_name($self->{"ptrdname"}, $offsets, $at); }
-    if ($type eq "SOA") {
-        my str $m = Net::DNS::encode_name($self->{"mname"}, $offsets, $at);
-        my str $r = Net::DNS::encode_name($self->{"rname"}, $offsets, $at + core::byte_length($m));
-        return $m . $r . core::pack("N5", $self->{"serial"} // 0, $self->{"refresh"} // 0, $self->{"retry"} // 0, $self->{"expire"} // 0, $self->{"minimum"} // 0);
-    }
-    if ($type eq "SRV") {
-        # RFC 2782: the target is not compressed
-        return core::pack("n3", $self->{"priority"} // 0, $self->{"weight"} // 0, $self->{"port"} // 0) . Net::DNS::encode_name($self->{"target"}, undef, 0);
-    }
-    return defined($self->{"rdata"}) ? "" . $self->{"rdata"} : "";
-}
-
-# decode(\$DATA, OFFSET) - [RR, NEXT OFFSET]
-func decode(scalar $dref, int $offset) scalar {
-    my int $total = core::byte_length($$dref);
-    my scalar $nm = Net::DNS::decode_name($dref, $offset);
-    my int $pos = $nm->[1];
-    if ($pos + 10 > $total) {
-        die("corrupt packet: record runs past the end");
-    }
-    my array @f = core::unpack("nnNn", core::byte_substr($$dref, $pos, 10));
-    my int $rdlen = $f[3];
-    my int $rstart = $pos + 10;
-    if ($rstart + $rdlen > $total) {
-        die("corrupt packet: record data runs past the end");
-    }
-    my hash %self = ();
-    $self{"name"} = $nm->[0];
-    $self{"type"} = Net::DNS::typebyval($f[0]);
-    $self{"class"} = Net::DNS::classbyval($f[1]);
-    $self{"ttl"} = $f[2];
-    my str $type = $self{"type"};
-    my scalar $obj = bless(\%self, Net::DNS::RR::class_for($type));
-    my str $rd = core::byte_substr($$dref, $rstart, $rdlen);
-    if ($type eq "A") {
-        if ($rdlen != 4) { die("corrupt packet: A record with " . $rdlen . " bytes"); }
-        $obj->{"address"} = join(".", core::unpack("C4", $rd));
-    } elsif ($type eq "AAAA") {
-        if ($rdlen != 16) { die("corrupt packet: AAAA record with " . $rdlen . " bytes"); }
-        my array @g = core::unpack("n8", $rd);
-        $obj->{"groups"} = \@g;
-    } elsif ($type eq "MX") {
-        if ($rdlen < 3) { die("corrupt packet: short MX record"); }
-        my array @p = core::unpack("n", $rd);
-        $obj->{"preference"} = $p[0];
-        $obj->{"exchange"} = Net::DNS::decode_name($dref, $rstart + 2)->[0];
-    } elsif ($type eq "TXT") {
-        my array @s = ();
-        my int $i = 0;
-        while ($i < $rdlen) {
-            my int $l = core::get_byte($rd, $i);
-            if ($i + 1 + $l > $rdlen) { die("corrupt packet: TXT string runs past the record"); }
-            push(@s, core::byte_substr($rd, $i + 1, $l));
-            $i = $i + 1 + $l;
-        }
-        $obj->{"txt"} = \@s;
-    } elsif ($type eq "CNAME") {
-        $obj->{"cname"} = Net::DNS::decode_name($dref, $rstart)->[0];
-    } elsif ($type eq "NS") {
-        $obj->{"nsdname"} = Net::DNS::decode_name($dref, $rstart)->[0];
-    } elsif ($type eq "PTR") {
-        $obj->{"ptrdname"} = Net::DNS::decode_name($dref, $rstart)->[0];
-    } elsif ($type eq "SOA") {
-        my scalar $m = Net::DNS::decode_name($dref, $rstart);
-        my scalar $r = Net::DNS::decode_name($dref, $m->[1]);
-        if ($r->[1] + 20 > $total) { die("corrupt packet: short SOA record"); }
-        my array @n = core::unpack("N5", core::byte_substr($$dref, $r->[1], 20));
-        $obj->{"mname"} = $m->[0];
-        $obj->{"rname"} = $r->[0];
-        $obj->{"serial"} = $n[0];
-        $obj->{"refresh"} = $n[1];
-        $obj->{"retry"} = $n[2];
-        $obj->{"expire"} = $n[3];
-        $obj->{"minimum"} = $n[4];
-    } elsif ($type eq "SRV") {
-        if ($rdlen < 7) { die("corrupt packet: short SRV record"); }
-        my array @n = core::unpack("n3", $rd);
-        $obj->{"priority"} = $n[0];
-        $obj->{"weight"} = $n[1];
-        $obj->{"port"} = $n[2];
-        $obj->{"target"} = Net::DNS::decode_name($dref, $rstart + 6)->[0];
-    } else {
-        $obj->{"rdata"} = $rd;
-    }
-    return [$obj, $rstart + $rdlen];
-}
-
 package Net::DNS::RR::A;
 extends Net::DNS::RR;
-func address(scalar $self) str { return $self->{"address"}; }
+func address(scalar $self, scalar ...@v) str {
+    if (scalar(@v) > 0 && defined($v[0])) {
+        $self->{"address"} = Net::DNS::RR::ipv4_bytes("" . $v[0]);
+        return $self->{"address"};
+    }
+    my str $a = (defined($self->{"address"}) ? "" . $self->{"address"} : "") . core::pack("C4", 0, 0, 0, 0);
+    return join(".", core::unpack("C4", $a));
+}
 
 package Net::DNS::RR::AAAA;
 extends Net::DNS::RR;
-func address_long(scalar $self) str {
-    return join(":", map { sprintf("%x", $_); } @{$self->{"groups"}});
+private func groups(scalar $self) array {
+    my str $a = core::pack("a16", defined($self->{"address"}) ? "" . $self->{"address"} : "");
+    my array @g = core::unpack("n8", $a);
+    return @g;
 }
-func address(scalar $self) str { return Net::DNS::RR::AAAA::address_long($self); }
-# RFC 5952: the longest run of two or more zero groups becomes "::"
+func address_long(scalar $self) str {
+    return join(":", map { sprintf("%x", $_); } Net::DNS::RR::AAAA::groups($self));
+}
 func address_short(scalar $self) str {
-    my array @g = @{$self->{"groups"}};
-    my int $best = -1;
-    my int $best_len = 0;
-    my int $i = 0;
-    while ($i < 8) {
-        if ($g[$i] == 0) {
-            my int $j = $i;
-            while ($j < 8 && $g[$j] == 0) { $j++; }
-            if ($j - $i > $best_len) {
-                $best = $i;
-                $best_len = $j - $i;
-            }
-            $i = $j;
-        } else {
-            $i++;
-        }
+    my str $s = ":" . Net::DNS::RR::AAAA::address_long($self) . ":";
+    $s =~ s/(:0[:0]+:)(?!.+:0\1)/::/;
+    if ($s !~ /^::/) { $s =~ s/^://; }
+    if ($s !~ /::$/) { $s =~ s/:$//; }
+    return $s;
+}
+func address(scalar $self, scalar ...@v) str {
+    if (scalar(@v) > 0 && defined($v[0])) {
+        $self->{"address"} = Net::DNS::RR::ipv6_bytes("" . $v[0]);
+        return $self->{"address"};
     }
-    if ($best_len < 2) {
-        return Net::DNS::RR::AAAA::address_long($self);
-    }
-    my array @l = ();
-    my array @r = ();
-    $i = 0;
-    while ($i < $best) { push(@l, sprintf("%x", $g[$i])); $i++; }
-    $i = $best + $best_len;
-    while ($i < 8) { push(@r, sprintf("%x", $g[$i])); $i++; }
-    return join(":", @l) . "::" . join(":", @r);
+    return Net::DNS::RR::AAAA::address_long($self);
 }
 
 package Net::DNS::RR::MX;
 extends Net::DNS::RR;
-func preference(scalar $self) int { return $self->{"preference"} // 0; }
-func exchange(scalar $self) str { return $self->{"exchange"}; }
+func preference(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"preference"} = int($x); }
+    return int($self->{"preference"} // 0);
+}
+func exchange(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"exchange"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"exchange"})) { return undef; }
+    return Net::DNS::dn_name($self->{"exchange"});
+}
 
 package Net::DNS::RR::TXT;
 extends Net::DNS::RR;
-func char_str_list(scalar $self) array {
-    my array @s = @{$self->{"txt"}};
-    return @s;
-}
-func txtdata(scalar $self) scalar {
-    if (core::wantarray()) {
-        my array @s = @{$self->{"txt"}};
-        return @s;
+# txtdata() - the strings (in a list), or joined by a space;
+# txtdata(LIST) sets them (zone-file text: \DDD and \X escapes)
+func txtdata(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        my array @s = ();
+        foreach my $x (@v) { push(@s, Net::DNS::RR::text_new($x)); }
+        $self->{"txtdata"} = \@s;
     }
-    return join(" ", @{$self->{"txt"}});
+    my array @out = ();
+    if (defined($self->{"txtdata"})) {
+        @out = @{$self->{"txtdata"}};
+    }
+    if (core::wantarray()) {
+        return @out;
+    }
+    return join(" ", @out);
+}
+func char_str_list(scalar $self) array {
+    my array @out = ();
+    if (defined($self->{"txtdata"})) {
+        @out = @{$self->{"txtdata"}};
+    }
+    return @out;
 }
 
 package Net::DNS::RR::CNAME;
 extends Net::DNS::RR;
-func cname(scalar $self) str { return $self->{"cname"}; }
+func cname(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"cname"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"cname"})) { return undef; }
+    return Net::DNS::dn_name($self->{"cname"});
+}
 
 package Net::DNS::RR::NS;
 extends Net::DNS::RR;
-func nsdname(scalar $self) str { return $self->{"nsdname"}; }
+func nsdname(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"nsdname"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"nsdname"})) { return undef; }
+    return Net::DNS::dn_name($self->{"nsdname"});
+}
 
 package Net::DNS::RR::PTR;
 extends Net::DNS::RR;
-func ptrdname(scalar $self) str { return $self->{"ptrdname"}; }
+func ptrdname(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"ptrdname"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"ptrdname"})) { return undef; }
+    return Net::DNS::dn_name($self->{"ptrdname"});
+}
 
 package Net::DNS::RR::SOA;
 extends Net::DNS::RR;
-func mname(scalar $self) str { return $self->{"mname"}; }
-func rname(scalar $self) str { return $self->{"rname"}; }
-func serial(scalar $self) int { return $self->{"serial"}; }
-func refresh(scalar $self) int { return $self->{"refresh"}; }
-func retry(scalar $self) int { return $self->{"retry"}; }
-func expire(scalar $self) int { return $self->{"expire"}; }
-func minimum(scalar $self) int { return $self->{"minimum"}; }
+func mname(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"mname"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"mname"})) { return undef; }
+    return Net::DNS::dn_name($self->{"mname"});
+}
+# rname() - the mailbox as an address: "hostmaster@example.com"
+func rname(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"rname"} = Net::DNS::RR::mailbox_new($x); }
+    if (!defined($self->{"rname"})) { return undef; }
+    return Net::DNS::RR::mailbox_address($self->{"rname"});
+}
+# Is serial number N2 after N1 (RFC 1982 arithmetic)
+private func ordered(scalar $n1, scalar $n2) int {
+    if (!defined($n2)) { return 0; }
+    if (!defined($n1)) { return 1; }
+    my int $a = (int($n1) & 4294967295) ^ (int($n2) & 2147483648);
+    my int $b = int($n2) & 2147483647;
+    if ($a < $b) {
+        return $a > ($b - 2147483648) ? 1 : 0;
+    }
+    return $b < ($a - 2147483648) ? 1 : 0;
+}
+# serial() - the number; serial(N) sets it when N is after the present
+# one, and otherwise adds one to the present one (as Perl)
+func serial(scalar $self, scalar ...@v) int {
+    if (scalar(@v) == 0) {
+        return int($self->{"serial"} // 0);
+    }
+    if (Net::DNS::RR::SOA::ordered($self->{"serial"}, $v[0])) {
+        $self->{"serial"} = int($v[0]) & 4294967295;
+        return $self->{"serial"};
+    }
+    my int $cur = int($self->{"serial"} // 0) & 4294967295;
+    if ($cur == 2147483647) { $self->{"serial"} = 2147483648; }
+    elsif ($cur == 4294967295) { $self->{"serial"} = 0; }
+    else { $self->{"serial"} = $cur + 1; }
+    return $self->{"serial"};
+}
+func refresh(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"refresh"} = int($x); }
+    return int($self->{"refresh"} // 0);
+}
+func retry(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"retry"} = int($x); }
+    return int($self->{"retry"} // 0);
+}
+func expire(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"expire"} = int($x); }
+    return int($self->{"expire"} // 0);
+}
+func minimum(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"minimum"} = int($x); }
+    return int($self->{"minimum"} // 0);
+}
 
 package Net::DNS::RR::SRV;
 extends Net::DNS::RR;
-func priority(scalar $self) int { return $self->{"priority"}; }
-func weight(scalar $self) int { return $self->{"weight"}; }
-func port(scalar $self) int { return $self->{"port"}; }
-func target(scalar $self) str { return $self->{"target"}; }
+func priority(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"priority"} = int($x); }
+    return int($self->{"priority"} // 0);
+}
+func weight(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"weight"} = int($x); }
+    return int($self->{"weight"} // 0);
+}
+func port(scalar $self, scalar ...@v) int {
+    foreach my $x (@v) { $self->{"port"} = int($x); }
+    return int($self->{"port"} // 0);
+}
+func target(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"target"} = Net::DNS::dn_new($x); }
+    if (!defined($self->{"target"})) { return undef; }
+    return Net::DNS::dn_name($self->{"target"});
+}
 
 # ----------------------------------------------------------------------
 package Net::DNS::Packet;
 
 our str $errstr = "";
 
+# The error of the last new(\$bytes) / decode in this thread's program:
+# what Perl leaves in $@ ("" for none)
 func errstr() str {
     return $errstr;
 }
 
 private func blank() scalar {
     my hash %self = ();
-    $self{"id"} = 0;
-    foreach my $f ("qr", "opcode", "aa", "tc", "rd", "ra", "ad", "cd", "rcode") {
-        $self{$f} = 0;
-    }
+    $self{"id"} = undef;
+    $self{"status"} = 0;
+    $self{"count"} = [];
     $self{"question"} = [];
     $self{"answer"} = [];
     $self{"authority"} = [];
     $self{"additional"} = [];
-    $self{"answerfrom"} = undef;
     return bless(\%self, "Net::DNS::Packet");
 }
 
-private func decode(scalar $dref) scalar {
-    my scalar $self = Net::DNS::Packet::blank();
-    my int $total = core::byte_length($$dref);
-    if ($total < 12) {
-        die("corrupt packet: shorter than a header");
-    }
-    my array @h = core::unpack("n6", core::byte_substr($$dref, 0, 12));
-    my int $flags = $h[1];
-    $self->{"id"} = $h[0];
-    $self->{"qr"} = ($flags >> 15) & 1;
-    $self->{"opcode"} = ($flags >> 11) & 15;
-    $self->{"aa"} = ($flags >> 10) & 1;
-    $self->{"tc"} = ($flags >> 9) & 1;
-    $self->{"rd"} = ($flags >> 8) & 1;
-    $self->{"ra"} = ($flags >> 7) & 1;
-    $self->{"ad"} = ($flags >> 5) & 1;
-    $self->{"cd"} = ($flags >> 4) & 1;
-    $self->{"rcode"} = $flags & 15;
-    my int $pos = 12;
-    my int $q = 0;
-    while ($q < $h[2]) {
-        my scalar $nm = Net::DNS::decode_name($dref, $pos);
-        $pos = $nm->[1];
-        if ($pos + 4 > $total) {
-            die("corrupt packet: question runs past the end");
+# decode(\$BYTES) - the packet those bytes hold. undef when there are
+# fewer than 12; a packet that ends early or holds a bad name is
+# returned as far as it could be read, and errstr() says what was wrong.
+func decode(scalar $class, scalar $dref) scalar {
+    my scalar $self = undef;
+    $errstr = "";
+    try {
+        my int $total = core::byte_length($$dref);
+        if ($total < 12) {
+            die("corrupt wire-format data");
         }
-        my array @tc = core::unpack("nn", core::byte_substr($$dref, $pos, 4));
-        $pos = $pos + 4;
-        push(@{$self->{"question"}}, Net::DNS::Question->new($nm->[0], Net::DNS::typebyval($tc[0]), Net::DNS::classbyval($tc[1])));
-        $q++;
-    }
-    my array @sections = ("answer", "authority", "additional");
-    my int $s = 0;
-    while ($s < 3) {
-        my int $n = 0;
-        while ($n < $h[3 + $s]) {
-            my scalar $r = Net::DNS::RR::decode($dref, $pos);
+        my array @h = core::unpack("n6", core::byte_substr($$dref, 0, 12));
+        $self = Net::DNS::Packet::blank();
+        $self->{"id"} = $h[0];
+        $self->{"status"} = $h[1];
+        $self->{"count"} = [$h[2], $h[3], $h[4], $h[5]];
+        $self->{"replysize"} = $total;
+        my int $pos = 12;
+        my int $q = 0;
+        while ($q < $h[2]) {
+            my scalar $r = Net::DNS::Question::decode($dref, $pos);
             $pos = $r->[1];
-            push(@{$self->{$sections[$s]}}, $r->[0]);
-            $n++;
+            push(@{$self->{"question"}}, $r->[0]);
+            $q++;
         }
-        $s++;
+        my array @sections = ("answer", "authority", "additional");
+        my int $s = 0;
+        while ($s < 3) {
+            my int $n = 0;
+            while ($n < $h[3 + $s]) {
+                my scalar $r = Net::DNS::RR::decode($dref, $pos);
+                $pos = $r->[1];
+                push(@{$self->{$sections[$s]}}, $r->[0]);
+                $n++;
+            }
+            $s++;
+        }
+    } catch ($e) {
+        my str $m = "" . $e;
+        $m =~ s/\n\z//;
+        $errstr = $m;
     }
     return $self;
 }
 
-# new(NAME [, TYPE [, CLASS]]) - a query packet with a random id;
-# new(\$BYTES) - the packet those bytes hold, or undef
+# new(NAME [, TYPE [, CLASS]]) - a query packet; new() - an empty one;
+# new(\$BYTES) - decode(\$BYTES)
 func new(scalar $class, scalar ...@args) scalar {
-    if (scalar(@args) > 0 && (ref($args[0]) eq "SCALAR" || ref($args[0]) eq "REF")) {
-        my scalar $p = undef;
-        $errstr = "";
-        try {
-            $p = Net::DNS::Packet::decode($args[0]);
-        } catch ($e) {
-            my str $m = "" . $e;
-            $m =~ s/ at \S+ line \d+.*//s;
-            $errstr = $m;
-            $p = undef;
-        }
-        return $p;
+    if (scalar(@args) > 0 && ref($args[0]) ne "") {
+        return Net::DNS::Packet::decode($class, $args[0]);
     }
     my scalar $self = Net::DNS::Packet::blank();
-    my array @rid = core::unpack("n", core::random_bytes(2));
-    $self->{"id"} = $rid[0];
-    $self->{"rd"} = 1;
-    if (scalar(@args) > 0 && defined($args[0])) {
-        my str $type = uc(scalar(@args) > 1 && defined($args[1]) ? "" . $args[1] : "A");
-        my str $cls = uc(scalar(@args) > 2 && defined($args[2]) ? "" . $args[2] : "IN");
-        Net::DNS::typebyname($type);
-        Net::DNS::classbyname($cls);
-        push(@{$self->{"question"}}, Net::DNS::Question->new($args[0], $type, $cls));
+    if (scalar(@args) > 0) {
+        push(@{$self->{"question"}}, Net::DNS::Question->new(@args));
     }
     return $self;
 }
@@ -1093,24 +1825,35 @@ func header(scalar $self) scalar {
 }
 
 func question(scalar $self) array { my array @l = @{$self->{"question"}}; return @l; }
+func zone(scalar $self) array { my array @l = @{$self->{"question"}}; return @l; }
 func answer(scalar $self) array { my array @l = @{$self->{"answer"}}; return @l; }
+func pre(scalar $self) array { my array @l = @{$self->{"answer"}}; return @l; }
+func prerequisite(scalar $self) array { my array @l = @{$self->{"answer"}}; return @l; }
 func authority(scalar $self) array { my array @l = @{$self->{"authority"}}; return @l; }
+func update(scalar $self) array { my array @l = @{$self->{"authority"}}; return @l; }
 func additional(scalar $self) array { my array @l = @{$self->{"additional"}}; return @l; }
 
+# from() - the address the packet came from (set by the resolver)
+func from(scalar $self, scalar ...@v) scalar {
+    foreach my $x (@v) { $self->{"replyfrom"} = $x; }
+    return $self->{"replyfrom"};
+}
 func answerfrom(scalar $self, scalar ...@v) scalar {
-    if (scalar(@v) > 0) { $self->{"answerfrom"} = $v[0]; }
-    return $self->{"answerfrom"};
+    foreach my $x (@v) { $self->{"replyfrom"} = $x; }
+    return $self->{"replyfrom"};
 }
 
-# push(SECTION, RR...) - SECTION is question, answer (or pre / prereq),
-# authority (or update), additional
+# push(SECTION, RR...) - SECTION is question, answer (or pre...),
+# authority (or upd...), additional; only its first three letters count.
+# The number of records the section then has.
 func push(scalar $self, str $section, scalar ...@rrs) int {
-    my str $s = lc($section);
-    if ($s eq "pre" || $s eq "prereq" || $s eq "ans") { $s = "answer"; }
-    if ($s eq "update" || $s eq "auth") { $s = "authority"; }
-    if ($s eq "add") { $s = "additional"; }
-    if ($s ne "question" && $s ne "answer" && $s ne "authority" && $s ne "additional") {
-        die("Net::DNS::Packet: no section '" . $section . "'");
+    my str $abbr = substr($section, 0, 3);
+    my str $s = $section;
+    if ($abbr eq "ans" || $abbr eq "pre") { $s = "answer"; }
+    elsif ($abbr eq "aut" || $abbr eq "upd") { $s = "authority"; }
+    elsif ($abbr eq "add") { $s = "additional"; }
+    if (!defined($self->{$s})) {
+        $self->{$s} = [];
     }
     foreach my $r (@rrs) {
         push(@{$self->{$s}}, $r);
@@ -1118,38 +1861,64 @@ func push(scalar $self, str $section, scalar ...@rrs) int {
     return scalar(@{$self->{$s}});
 }
 
-# data() - the packet as bytes, with names compressed
-func data(scalar $self) str {
-    my int $flags = (($self->{"qr"} ? 1 : 0) << 15) | (($self->{"opcode"} & 15) << 11) | (($self->{"aa"} ? 1 : 0) << 10)
-        | (($self->{"tc"} ? 1 : 0) << 9) | (($self->{"rd"} ? 1 : 0) << 8) | (($self->{"ra"} ? 1 : 0) << 7)
-        | (($self->{"ad"} ? 1 : 0) << 5) | (($self->{"cd"} ? 1 : 0) << 4) | ($self->{"rcode"} & 15);
-    my str $out = core::pack("n6", $self->{"id"} & 65535, $flags, scalar(@{$self->{"question"}}), scalar(@{$self->{"answer"}}),
+# encode() / data() - the packet as bytes, with names compressed. A
+# packet without an id gets a random one.
+func encode(scalar $self) str {
+    if (!defined($self->{"id"})) {
+        my array @rid = core::unpack("n", core::random_bytes(2));
+        $self->{"id"} = $rid[0];
+    }
+    my str $out = core::pack("n6", int($self->{"id"}) & 65535, int($self->{"status"}) & 65535, scalar(@{$self->{"question"}}), scalar(@{$self->{"answer"}}),
         scalar(@{$self->{"authority"}}), scalar(@{$self->{"additional"}}));
-    my hash %offsets = ();
+    $self->{"count"} = [];
+    my hash %hash = ();
     foreach my $q (@{$self->{"question"}}) {
-        $out .= Net::DNS::encode_name($q->{"qname"}, \%offsets, core::byte_length($out));
-        $out .= core::pack("nn", Net::DNS::typebyname($q->{"qtype"}), Net::DNS::classbyname($q->{"qclass"}));
+        $out .= $q->encode(core::byte_length($out), \%hash);
     }
     foreach my $sec ("answer", "authority", "additional") {
         foreach my $r (@{$self->{$sec}}) {
-            $out .= Net::DNS::encode_name($r->{"name"}, \%offsets, core::byte_length($out));
-            my str $rd = Net::DNS::RR::encode_rdata($r, \%offsets, core::byte_length($out) + 10);
-            $out .= core::pack("nnNn", Net::DNS::typebyname($r->{"type"}), Net::DNS::classbyname($r->{"class"}), $r->{"ttl"}, core::byte_length($rd));
-            $out .= $rd;
+            $out .= $r->encode(core::byte_length($out), \%hash);
         }
     }
     return $out;
 }
 
+func data(scalar $self) str {
+    return Net::DNS::Packet::encode($self);
+}
+
+private func section_text(str $title, scalar $list) str {
+    my int $n = scalar(@{$list});
+    return ";; " . $title . " SECTION (" . $n . " record" . ($n != 1 ? "s" : "") . ")";
+}
+
 func string(scalar $self) str {
-    my str $out = Net::DNS::Header::string(Net::DNS::Header->new($self));
-    $out .= ";; QUESTION\n";
-    foreach my $q (@{$self->{"question"}}) { $out .= ";; " . $q->string() . "\n"; }
-    foreach my $sec ("answer", "authority", "additional") {
-        $out .= ";; " . uc($sec) . "\n";
-        foreach my $r (@{$self->{$sec}}) { $out .= $r->string() . "\n"; }
+    my scalar $header = Net::DNS::Header->new($self);
+    my scalar $opcode = $header->opcode();
+    my array @record = ();
+    my str $origin = "";
+    if ($self->{"replyfrom"}) {
+        $origin = ";; " . (Net::DNS::Header::flag($header, 32768) ? "Response" : "Query") . " received from [" . $self->{"replyfrom"} . "] "
+            . ($self->{"replysize"} // "") . " octets\n";
     }
-    return $out;
+    push(@record, $origin . ";; HEADER SECTION");
+    push(@record, $header->string());
+    if ($opcode eq "DSO") {
+        push(@record, ";; DSO SECTION");
+        push(@record, "\n");
+        return join("\n", @record);
+    }
+    my array @titles = $opcode eq "UPDATE" ? ("ZONE", "PREREQUISITE", "UPDATE") : ("QUESTION", "ANSWER", "AUTHORITY");
+    push(@record, Net::DNS::Packet::section_text($titles[0], $self->{"question"}));
+    foreach my $q (@{$self->{"question"}}) { push(@record, ";; " . $q->string()); }
+    push(@record, "\n" . Net::DNS::Packet::section_text($titles[1], $self->{"answer"}));
+    foreach my $r (@{$self->{"answer"}}) { push(@record, $r->string()); }
+    push(@record, "\n" . Net::DNS::Packet::section_text($titles[2], $self->{"authority"}));
+    foreach my $r (@{$self->{"authority"}}) { push(@record, $r->string()); }
+    push(@record, "\n" . Net::DNS::Packet::section_text("ADDITIONAL", $self->{"additional"}));
+    foreach my $r (@{$self->{"additional"}}) { push(@record, $r->string()); }
+    push(@record, "\n");
+    return join("\n", @record);
 }
 
 func print(scalar $self) void {
@@ -1159,103 +1928,136 @@ func print(scalar $self) void {
 # ----------------------------------------------------------------------
 package Net::DNS::Resolver;
 
-# The settings a resolv.conf file gives: nameservers, searchlist, domain, ndots
-func read_config(str $path) hash {
-    my hash %c = ();
-    my array @ns = ();
+private func is_ipv4(str $s) int {
+    if ($s =~ /[^.0-9]/) { return 0; }
+    return $s =~ /\.\d+\./ ? 1 : 0;
+}
+
+private func is_ipv6(str $s) int {
+    if ($s !~ /:.*:/) { return 0; }
+    if ($s !~ /[^:0-9A-Fa-f]/) { return 1; }
+    if ($s =~ /^[:.0-9A-Fa-f]+\%.+$/) { return 1; }
+    return $s =~ /^[:0-9A-Fa-f]+:[.0-9]+$/ ? 1 : 0;
+}
+
+private func attr_known(str $k) int {
+    return $k =~ /^(nameservers|nameserver|port|srcaddr|srcport|searchlist|domain|retrans|retry|usevc|igntc|recurse|defnames|dnsrch|ndots|debug|tcp_timeout|udp_timeout|persistent_tcp|persistent_udp|dnssec|adflag|cdflag|udppacketsize|force_v4|force_v6|prefer_v4|prefer_v6)$/ ? 1 : 0;
+}
+
+# Sets attribute K from the values V (new() arguments, resolv.conf options)
+private func set_attr(scalar $self, str $k, array @v) void {
+    if ($k eq "nameservers" || $k eq "nameserver") {
+        Net::DNS::Resolver::nameservers($self, @v);
+    } elsif ($k eq "searchlist" || $k eq "domain") {
+        Net::DNS::Resolver::searchlist($self, @v);
+    } elsif (scalar(@v) > 0) {
+        $self->{$k} = $v[0] ? $v[0] : 0;
+    }
+}
+
+# One resolv.conf option: "ndots:2", "attempts:3", "timeout:2", "debug"
+private func option(scalar $self, str $text) void {
+    my array @p = split(/:/, $text);
+    if (scalar(@p) == 0) { return; }
+    my str $name = lc("" . shift(@p));
+    if ($name eq "attempts") { $name = "retry"; }
+    elsif ($name eq "inet6") { $name = "prefer_v6"; }
+    elsif ($name eq "timeout") { $name = "retrans"; }
+    if (!Net::DNS::Resolver::attr_known($name)) { return; }
+    if (scalar(@p) == 0) { push(@p, 1); }
+    Net::DNS::Resolver::set_attr($self, $name, @p);
+}
+
+# Reads a resolv.conf file: nameserver, domain, search and options lines
+# (the keyword at the start of the line; ; and # begin a comment)
+func read_config_file(scalar $self, str $path) void {
+    my scalar $fh = core::open($path, "r");
+    if (!defined($fh)) {
+        die($path . ": " . core::strerror(core::errno()));
+    }
+    my array @nameserver = ();
     my array @search = ();
-    if (!(-f $path) || !(-r $path)) {
-        $c{"nameservers"} = \@ns;
-        $c{"searchlist"} = \@search;
-        return %c;
-    }
-    my str $text = "" . core::slurp($path);
-    foreach my $raw (split(/\n/, $text)) {
-        my str $line = $raw;
-        $line =~ s/[#;].*//;
-        $line =~ s/^\s+//;
-        $line =~ s/\s+$//;
-        if ($line eq "") {
-            next;
-        }
-        my array @w = split(/\s+/, $line);
-        my str $kw = lc(shift(@w));
-        if ($kw eq "nameserver") {
-            foreach my $x (@w) { push(@ns, $x); }
-        } elsif ($kw eq "domain") {
-            if (scalar(@w) > 0) { $c{"domain"} = $w[0]; }
-        } elsif ($kw eq "search") {
-            @search = @w;
-        } elsif ($kw eq "options") {
-            foreach my $o (@w) {
-                if ($o =~ /^ndots:(\d+)$/) { $c{"ndots"} = int($1); }
-            }
+    while (defined(my $raw = <$fh>)) {
+        my str $line = "" . $raw;
+        $line =~ s/[;#].*$//;
+        my array @w = split(" ", $line);
+        if ($line =~ /^nameserver/) {
+            shift(@w);
+            foreach my $x (@w) { push(@nameserver, $x); }
+        } elsif ($line =~ /^domain/) {
+            if (scalar(@w) > 1) { Net::DNS::Resolver::searchlist($self, $w[1]); }
+        } elsif ($line =~ /^search/) {
+            shift(@w);
+            foreach my $x (@w) { push(@search, $x); }
+        } elsif ($line =~ /^option/) {
+            shift(@w);
+            foreach my $o (@w) { Net::DNS::Resolver::option($self, "" . $o); }
         }
     }
-    $c{"nameservers"} = \@ns;
-    $c{"searchlist"} = \@search;
-    return %c;
+    core::close($fh);
+    if (scalar(@nameserver) > 0) { Net::DNS::Resolver::nameservers($self, @nameserver); }
+    if (scalar(@search) > 0) { Net::DNS::Resolver::searchlist($self, @search); }
 }
 
 func new(scalar $class, scalar ...@args) scalar {
-    my hash %a = ();
-    my int $i = 0;
-    if (scalar(@args) % 2 == 1) {
-        die("Net::DNS::Resolver: new() takes name => value pairs");
-    }
-    while ($i < scalar(@args)) {
-        $a{lc("" . $args[$i])} = $args[$i + 1];
-        $i = $i + 2;
-    }
     my hash %self = ();
+    $self{"nameservers"} = ["::1", "127.0.0.1"];
     $self{"port"} = 53;
-    $self{"udp_timeout"} = undef;
-    $self{"tcp_timeout"} = 120;
-    $self{"retry"} = 4;
+    $self{"srcaddr4"} = "0.0.0.0";
+    $self{"srcaddr6"} = "::";
+    $self{"srcport"} = 0;
+    $self{"searchlist"} = [];
     $self{"retrans"} = 5;
+    $self{"retry"} = 4;
+    $self{"usevc"} = 0;
+    $self{"igntc"} = 0;
     $self{"recurse"} = 1;
     $self{"defnames"} = 1;
     $self{"dnsrch"} = 1;
     $self{"ndots"} = 1;
-    $self{"usevc"} = 0;
-    $self{"igntc"} = 0;
     $self{"debug"} = 0;
-    $self{"domain"} = undef;
-    $self{"searchlist"} = [];
-    $self{"nameservers"} = [];
+    $self{"tcp_timeout"} = 120;
+    $self{"udp_timeout"} = 30;
+    $self{"persistent_tcp"} = 0;
+    $self{"persistent_udp"} = 0;
+    $self{"dnssec"} = 0;
+    $self{"adflag"} = 0;
+    $self{"cdflag"} = 0;
+    $self{"udppacketsize"} = 0;
+    $self{"force_v4"} = 0;
+    $self{"force_v6"} = 0;
+    $self{"prefer_v4"} = 0;
+    $self{"prefer_v6"} = 0;
     $self{"errorstring"} = "";
-    $self{"answerfrom"} = undef;
     my scalar $obj = bless(\%self, "Net::DNS::Resolver");
-    my str $conf = defined($a{"config_file"}) ? "" . $a{"config_file"} : "/etc/resolv.conf";
-    my hash %c = Net::DNS::Resolver::read_config($conf);
-    $obj->{"nameservers"} = $c{"nameservers"};
-    $obj->{"searchlist"} = $c{"searchlist"};
-    if (defined($c{"domain"})) { $obj->{"domain"} = $c{"domain"}; }
-    if (defined($c{"ndots"})) { $obj->{"ndots"} = $c{"ndots"}; }
-    if (!defined($obj->{"domain"}) && scalar(@{$obj->{"searchlist"}}) > 0) {
-        $obj->{"domain"} = $obj->{"searchlist"}->[0];
+    my scalar $conf = undef;
+    my int $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        if ("" . $args[$i] eq "config_file") { $conf = $args[$i + 1]; }
+        $i = $i + 2;
     }
-    if (defined($obj->{"domain"}) && scalar(@{$obj->{"searchlist"}}) == 0) {
-        $obj->{"searchlist"} = [$obj->{"domain"}];
+    if ($conf) {
+        Net::DNS::Resolver::read_config_file($obj, "" . $conf);
+    } elsif (-f "/etc/resolv.conf" && -r "/etc/resolv.conf") {
+        Net::DNS::Resolver::read_config_file($obj, "/etc/resolv.conf");
     }
-    foreach my $k (keys(%a)) {
-        if ($k eq "config_file") {
+    $i = 0;
+    while ($i + 1 < scalar(@args)) {
+        my str $k = "" . $args[$i];
+        my scalar $value = $args[$i + 1];
+        $i = $i + 2;
+        if (!Net::DNS::Resolver::attr_known($k)) {
             next;
         }
-        if ($k eq "nameservers" || $k eq "nameserver") {
-            my array @ns = ref($a{$k}) eq "ARRAY" ? @{$a{$k}} : ($a{$k});
-            Net::DNS::Resolver::nameservers($obj, @ns);
-        } elsif ($k eq "searchlist") {
-            my array @sl = ref($a{$k}) eq "ARRAY" ? @{$a{$k}} : ($a{$k});
-            $obj->{"searchlist"} = \@sl;
-        } elsif ($k =~ /^(port|udp_timeout|tcp_timeout|retry|retrans|recurse|defnames|dnsrch|ndots|usevc|igntc|debug|domain)$/) {
-            $obj->{$k} = $a{$k};
-        } else {
-            die("Net::DNS::Resolver: unknown argument '" . $k . "'");
+        if (ref($value) ne "" && ref($value) ne "ARRAY") {
+            die("usage: Net::DNS::Resolver->new( " . $k . " => [...] )");
         }
-    }
-    if (scalar(@{$obj->{"nameservers"}}) == 0) {
-        $obj->{"nameservers"} = ["127.0.0.1"];
+        if (ref($value) eq "ARRAY") {
+            my array @vals = @{$value};
+            Net::DNS::Resolver::set_attr($obj, $k, @vals);
+        } else {
+            Net::DNS::Resolver::set_attr($obj, $k, $value);
+        }
     }
     return $obj;
 }
@@ -1266,19 +2068,25 @@ func nameservers(scalar $self, scalar ...@v) array {
     if (scalar(@v) > 0) {
         my array @ns = ();
         foreach my $n (@v) {
+            if (!defined($n)) { next; }
             my str $s = "" . $n;
-            if ($s =~ /^\d+\.\d+\.\d+\.\d+$/ || index($s, ":") >= 0) {
+            if (Net::DNS::Resolver::is_ipv4($s) || Net::DNS::Resolver::is_ipv6($s)) {
                 push(@ns, $s);
             } else {
                 my scalar $ip = core::gethostbyname($s);
                 if (defined($ip) && "" . $ip ne "") {
                     push(@ns, "" . $ip);
+                } else {
+                    warn("unresolvable name: " . $s . "\n");
                 }
             }
         }
         $self->{"nameservers"} = \@ns;
     }
     my array @out = @{$self->{"nameservers"}};
+    if (scalar(@out) == 0) {
+        $self->{"errorstring"} = "no nameservers";
+    }
     return @out;
 }
 
@@ -1286,18 +2094,32 @@ func nameserver(scalar $self, scalar ...@v) array {
     return Net::DNS::Resolver::nameservers($self, @v);
 }
 
+# searchlist() - the domains search() tries; searchlist(LIST) sets them
 func searchlist(scalar $self, scalar ...@v) array {
     if (scalar(@v) > 0) {
-        my array @sl = @v;
+        my array @sl = ();
+        foreach my $d (@v) {
+            push(@sl, Net::DNS::dn_name(Net::DNS::dn_new($d)));
+        }
         $self->{"searchlist"} = \@sl;
     }
     my array @out = @{$self->{"searchlist"}};
     return @out;
 }
 
+# domain() - the first domain of the search list (undef when it is
+# empty); domain(NAME) makes the search list that one domain
+func domain(scalar $self, scalar ...@v) scalar {
+    my array @sl = Net::DNS::Resolver::searchlist($self, @v);
+    if (scalar(@sl) == 0) {
+        return undef;
+    }
+    return $sl[0];
+}
+
 private func setting(scalar $self, str $key, array @v) scalar {
     if (scalar(@v) > 0) {
-        $self->{$key} = $v[0];
+        $self->{$key} = $v[0] ? $v[0] : 0;
     }
     return $self->{$key};
 }
@@ -1314,192 +2136,277 @@ func ndots(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setti
 func usevc(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "usevc", @v); }
 func igntc(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "igntc", @v); }
 func debug(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "debug", @v); }
-func domain(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "domain", @v); }
-func errorstring(scalar $self) str { return $self->{"errorstring"}; }
-func answerfrom(scalar $self) scalar { return $self->{"answerfrom"}; }
+func adflag(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "adflag", @v); }
+func cdflag(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "cdflag", @v); }
+func dnssec(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "dnssec", @v); }
+func srcport(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "srcport", @v); }
+func persistent_tcp(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "persistent_tcp", @v); }
+func persistent_udp(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "persistent_udp", @v); }
+func force_v4(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "force_v4", @v); }
+func force_v6(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "force_v6", @v); }
+func prefer_v4(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "prefer_v4", @v); }
+func prefer_v6(scalar $self, scalar ...@v) scalar { return Net::DNS::Resolver::setting($self, "prefer_v6", @v); }
+
+# errorstring() - why the last query gave nothing: the reply code
+# ("NXDOMAIN"), "query timed out", or a system error text
+func errorstring(scalar $self, scalar ...@v) str {
+    if (scalar(@v) > 0 && $v[0]) {
+        $self->{"errorstring"} = "" . $v[0];
+    }
+    return $self->{"errorstring"};
+}
+func replyfrom(scalar $self) scalar { return $self->{"replyfrom"}; }
+func answerfrom(scalar $self) scalar { return $self->{"replyfrom"}; }
 
 func string(scalar $self) str {
-    return ";; RESOLVER state:\n;; nameservers = " . join(" ", @{$self->{"nameservers"}}) . "\n;; searchlist = " . join(" ", @{$self->{"searchlist"}})
-        . "\n;; domain = " . ($self->{"domain"} // "") . "\n;; port = " . $self->{"port"} . " retry = " . $self->{"retry"} . " retrans = " . $self->{"retrans"}
-        . " recurse = " . $self->{"recurse"} . " usevc = " . $self->{"usevc"} . "\n";
+    my str $force = $self->{"force_v6"} ? "force_v6" : "force_v4";
+    my str $prefer = $self->{"prefer_v6"} ? "prefer_v6" : "prefer_v4";
+    return ";; RESOLVER state:\n;; nameservers\t= " . join(" ", @{$self->{"nameservers"}}) . "\n;; searchlist\t= " . join(" ", @{$self->{"searchlist"}})
+        . "\n;; defnames\t= " . $self->{"defnames"} . "\tdnsrch\t\t= " . $self->{"dnsrch"}
+        . "\n;; igntc\t= " . $self->{"igntc"} . "\tusevc\t\t= " . $self->{"usevc"}
+        . "\n;; recurse\t= " . $self->{"recurse"} . "\tport\t\t= " . $self->{"port"}
+        . "\n;; retrans\t= " . $self->{"retrans"} . "\tretry\t\t= " . $self->{"retry"}
+        . "\n;; tcp_timeout\t= " . $self->{"tcp_timeout"} . "\tpersistent_tcp\t= " . $self->{"persistent_tcp"}
+        . "\n;; udp_timeout\t= " . $self->{"udp_timeout"} . "\tpersistent_udp\t= " . $self->{"persistent_udp"}
+        . "\n;; " . $prefer . "\t= " . $self->{$prefer} . "\t" . $force . "\t= " . $self->{$force}
+        . "\n;; debug\t= " . $self->{"debug"} . "\tndots\t\t= " . $self->{"ndots"} . "\n";
 }
 
-# The reply to $query from one server over TCP, or undef
-private func ask_tcp(scalar $self, str $ns, str $bytes, int $id) scalar {
-    my scalar $sock = IO::Socket::INET->new(PeerAddr => $ns, PeerPort => int($self->{"port"}), Timeout => $self->{"tcp_timeout"});
-    if (!defined($sock)) {
-        return undef;
+func print(scalar $self) void {
+    print(Net::DNS::Resolver::string($self));
+}
+
+# Is REPLY an answer to QUERY; notes its reply code as the error text
+private func accept_reply(scalar $self, scalar $reply, scalar $query) int {
+    if (!defined($reply)) {
+        return 0;
     }
-    my scalar $reply = undef;
-    if (defined($sock->send(core::pack("n", core::byte_length($bytes)) . $bytes))) {
-        my scalar $lenb = $sock->read_bytes(2);
-        if (defined($lenb) && core::byte_length($lenb) == 2) {
-            my array @l = core::unpack("n", $lenb);
-            my scalar $body = $sock->read_bytes($l[0]);
-            if (defined($body) && core::byte_length($body) == $l[0]) {
-                my str $b = "" . $body;
-                my scalar $p = Net::DNS::Packet->new(\$b);
-                if (defined($p) && $p->{"id"} == $id && $p->{"qr"} == 1) {
-                    $reply = $p;
-                }
+    my scalar $h = $reply->header();
+    if (!Net::DNS::Header::flag($h, 32768)) {
+        return 0;
+    }
+    if (!defined($reply->{"id"}) || int($reply->{"id"}) != int($query->{"id"})) {
+        return 0;
+    }
+    $self->{"errorstring"} = "" . $h->rcode();
+    return 1;
+}
+
+# The name servers that can be asked (IPv4 addresses)
+private func usable_servers(scalar $self) array {
+    my array @servers = ();
+    foreach my $ns (Net::DNS::Resolver::nameservers($self)) {
+        if (Net::DNS::Resolver::is_ipv4("" . $ns)) {
+            push(@servers, "" . $ns);
+        }
+    }
+    return @servers;
+}
+
+private func send_tcp(scalar $self, scalar $query, str $bytes) scalar {
+    my scalar $fallback = undef;
+    foreach my $ns (Net::DNS::Resolver::usable_servers($self)) {
+        my scalar $sock = undef;
+        try {
+            $sock = IO::Socket::INET->new(PeerAddr => $ns, PeerPort => int($self->{"port"}), Proto => "tcp", Timeout => $self->{"tcp_timeout"});
+        } catch ($e) {
+            $sock = undef;
+        }
+        if (!defined($sock)) {
+            Net::DNS::Resolver::errorstring($self, IO::Socket::errstr());
+            next;
+        }
+        $sock->timeout($self->{"tcp_timeout"});
+        my scalar $reply = undef;
+        if (defined($sock->send(core::pack("n", core::byte_length($bytes)) . $bytes))) {
+            my scalar $lenb = $sock->read_bytes(2);
+            if (defined($lenb) && core::byte_length($lenb) == 2) {
+                my array @l = core::unpack("n", $lenb);
+                my scalar $body = $sock->read_bytes($l[0]);
+                my str $b = defined($body) ? "" . $body : "";
+                $self->{"replyfrom"} = $ns;
+                $reply = Net::DNS::Packet->decode(\$b);
+                Net::DNS::Resolver::errorstring($self, Net::DNS::Packet::errstr());
             }
         }
+        $sock->close();
+        if (!Net::DNS::Resolver::accept_reply($self, $reply, $query)) {
+            next;
+        }
+        $reply->from($ns);
+        my str $rcode = "" . $reply->header()->rcode();
+        if ($rcode eq "NOERROR" || $rcode eq "NXDOMAIN") {
+            return $reply;
+        }
+        $fallback = $reply;
     }
-    $sock->close();
-    return $reply;
+    if (defined($fallback)) {
+        $self->{"errorstring"} = "" . $fallback->header()->rcode();
+    }
+    if ($self->{"errorstring"} eq "") {
+        $self->{"errorstring"} = "query timed out";
+    }
+    return $fallback;
 }
 
-# The reply from one server over UDP within $wait seconds, or undef
-private func ask_udp(scalar $self, scalar $sock, str $ns, str $bytes, int $id, num $wait) scalar {
-    if (!defined($sock->send_to($bytes, $ns, int($self->{"port"})))) {
-        return undef;
-    }
-    my int $deadline = core::mono_ms() + int($wait * 1000);
-    while (1) {
-        my int $left = $deadline - core::mono_ms();
-        if ($left <= 0) {
-            return undef;
+private func send_udp(scalar $self, scalar $query, str $bytes) scalar {
+    my array @servers = Net::DNS::Resolver::usable_servers($self);
+    my hash %is_server = ();
+    foreach my $ns (@servers) { $is_server{$ns} = 1; }
+    my hash %failed = ();
+    my num $retrans = $self->{"retrans"} ? $self->{"retrans"} + 0.0 : 1.0;
+    my int $rounds = $self->{"retry"} ? int($self->{"retry"}) : 1;
+    my num $timeout = scalar(@servers) > 0 ? $retrans / scalar(@servers) : 0.0;
+    my scalar $fallback = undef;
+    my scalar $sock = undef;
+    if (scalar(@servers) > 0) {
+        try {
+            $sock = IO::Socket::INET->new(Proto => "udp");
+        } catch ($e) {
+            $sock = undef;
         }
-        $sock->timeout($left / 1000.0);
-        my array @got = $sock->recv_from(4096);
-        if (scalar(@got) == 0) {
-            return undef;
-        }
-        my str $b = "" . $got[0];
-        my scalar $p = Net::DNS::Packet->new(\$b);
-        # anything that is not the answer to this question is ignored
-        if (defined($p) && $p->{"id"} == $id && $p->{"qr"} == 1 && "" . $got[1] eq $ns) {
-            return $p;
+        if (!defined($sock)) {
+            Net::DNS::Resolver::errorstring($self, IO::Socket::errstr());
+            $rounds = 0;
         }
     }
-    return undef;
+    my int $round = 0;
+    while ($round < $rounds) {
+        foreach my $ns (@servers) {
+            if (exists($failed{$ns})) { next; }
+            if (!defined($sock->send_to($bytes, $ns, int($self->{"port"})))) {
+                $failed{$ns} = 1;
+                Net::DNS::Resolver::errorstring($self, IO::Socket::errstr());
+                next;
+            }
+            my scalar $reply = undef;
+            while (1) {
+                $sock->timeout($timeout);
+                my array @got = $sock->recv_from(9000);
+                if (scalar(@got) == 0) {
+                    last;
+                }
+                if (!exists($is_server{"" . $got[1]})) {
+                    next;
+                }
+                my str $b = "" . $got[0];
+                $self->{"replyfrom"} = $ns;
+                my scalar $p = Net::DNS::Packet->decode(\$b);
+                Net::DNS::Resolver::errorstring($self, Net::DNS::Packet::errstr());
+                if (!Net::DNS::Resolver::accept_reply($self, $p, $query)) {
+                    next;
+                }
+                $p->from("" . $got[1]);
+                $reply = $p;
+                last;
+            }
+            if (!defined($reply)) { next; }
+            my str $rcode = "" . $reply->header()->rcode();
+            if ($rcode eq "NOERROR" || $rcode eq "NXDOMAIN") {
+                $sock->close();
+                return $reply;
+            }
+            $fallback = $reply;
+            $failed{$ns} = 1;
+        }
+        $timeout = $timeout + $timeout;
+        $round++;
+    }
+    if (defined($sock)) { $sock->close(); }
+    if (defined($fallback)) {
+        $self->{"errorstring"} = "" . $fallback->header()->rcode();
+    }
+    if ($self->{"errorstring"} eq "") {
+        $self->{"errorstring"} = "query timed out";
+    }
+    return $fallback;
 }
 
 # send(PACKET) or send(NAME [, TYPE [, CLASS]]) - the reply, or undef
 # when no name server answered
 func send(scalar $self, scalar ...@args) scalar {
     my scalar $query = undef;
-    if (scalar(@args) > 0 && ref($args[0]) eq "Net::DNS::Packet") {
+    if (scalar(@args) > 0 && ref($args[0]) ne "") {
         $query = $args[0];
     } else {
         $query = Net::DNS::Packet->new(@args);
-        $query->{"rd"} = $self->{"recurse"} ? 1 : 0;
+        my scalar $h = $query->header();
+        $h->ad($self->{"adflag"});
+        $h->cd($self->{"cdflag"});
+        $h->rd($self->{"recurse"});
     }
-    my str $bytes = $query->data();
-    my int $id = $query->{"id"};
+    my str $bytes = $query->encode();
     $self->{"errorstring"} = "";
-    $self->{"answerfrom"} = undef;
-    my array @servers = ();
-    foreach my $ns (@{$self->{"nameservers"}}) {
-        if (index("" . $ns, ":") < 0) {
-            push(@servers, "" . $ns);
-        }
+    if ($self->{"usevc"} || core::byte_length($bytes) > 512) {
+        return Net::DNS::Resolver::send_tcp($self, $query, $bytes);
     }
-    if (scalar(@servers) == 0) {
-        $self->{"errorstring"} = "no nameservers";
-        return undef;
-    }
-    my scalar $reply = undef;
-    my str $from = "";
-    if ($self->{"usevc"}) {
-        foreach my $ns (@servers) {
-            $reply = Net::DNS::Resolver::ask_tcp($self, $ns, $bytes, $id);
-            if (defined($reply)) {
-                $from = $ns;
-                last;
-            }
-        }
-    } else {
-        my scalar $sock = IO::Socket::INET->new(Proto => "udp");
-        if (!defined($sock)) {
-            $self->{"errorstring"} = "cannot make a UDP socket: " . IO::Socket::errstr();
-            return undef;
-        }
-        my num $wait = defined($self->{"udp_timeout"}) ? $self->{"udp_timeout"} + 0.0 : $self->{"retrans"} + 0.0;
-        my int $tries = int($self->{"retry"}) > 0 ? int($self->{"retry"}) : 1;
-        my int $t = 0;
-        while ($t < $tries && !defined($reply)) {
-            foreach my $ns (@servers) {
-                $reply = Net::DNS::Resolver::ask_udp($self, $sock, $ns, $bytes, $id, $wait);
-                if (defined($reply)) {
-                    $from = $ns;
-                    last;
-                }
-            }
-            $t++;
-        }
-        $sock->close();
-        if (defined($reply) && $reply->{"tc"} == 1 && !$self->{"igntc"}) {
-            my scalar $full = Net::DNS::Resolver::ask_tcp($self, $from, $bytes, $id);
-            if (defined($full)) {
-                $reply = $full;
-            }
-        }
-    }
-    if (!defined($reply)) {
-        $self->{"errorstring"} = "query timed out";
-        return undef;
-    }
-    $reply->{"answerfrom"} = $from;
-    $self->{"answerfrom"} = $from;
-    $self->{"errorstring"} = Net::DNS::rcodebyval($reply->{"rcode"});
-    return $reply;
-}
-
-private func ask(scalar $self, str $name, array @tc) scalar {
-    my scalar $reply = Net::DNS::Resolver::send($self, $name, @tc);
+    my scalar $reply = Net::DNS::Resolver::send_udp($self, $query, $bytes);
     if (!defined($reply)) {
         return undef;
     }
-    if (scalar(@{$reply->{"answer"}}) == 0) {
-        return undef;
+    if ($self->{"igntc"} || !$reply->header()->tc()) {
+        return $reply;
     }
-    return $reply;
+    return Net::DNS::Resolver::send_tcp($self, $query, $bytes);
 }
 
 # query(NAME [, TYPE [, CLASS]]) - the reply when it has answers
-func query(scalar $self, scalar $name, scalar ...@tc) scalar {
-    my str $n = Net::DNS::ptr_name("" . $name);
-    my array @rest = @tc;
-    if ($n ne "" . $name && scalar(@rest) == 0) {
-        push(@rest, "PTR");
+func query(scalar $self, scalar ...@args) scalar {
+    my array @rest = @args;
+    my scalar $first = scalar(@rest) > 0 ? shift(@rest) : undef;
+    my str $name = $first ? "" . $first : ".";
+    if ($self->{"defnames"} && $name !~ /[.:]/ && scalar(@{$self->{"searchlist"}}) > 0) {
+        $name = $name . "." . $self->{"searchlist"}->[0];
     }
-    if (index($n, ".") < 0 && $self->{"defnames"} && defined($self->{"domain"}) && "" . $self->{"domain"} ne "") {
-        $n = $n . "." . $self->{"domain"};
+    my scalar $packet = Net::DNS::Resolver::send($self, $name, @rest);
+    if (!defined($packet)) {
+        return undef;
     }
-    return Net::DNS::Resolver::ask($self, $n, @rest);
+    if ($packet->header()->ancount() > 0) {
+        return $packet;
+    }
+    return undef;
 }
 
-# search(NAME [, TYPE [, CLASS]]) - like query, trying the search list
-func search(scalar $self, scalar $name, scalar ...@tc) scalar {
-    my str $n = Net::DNS::ptr_name("" . $name);
-    my array @rest = @tc;
-    if ($n ne "" . $name && scalar(@rest) == 0) {
-        push(@rest, "PTR");
+# search(NAME [, TYPE [, CLASS]]) - like query, trying the search list:
+# a name with fewer dots than ndots gets each domain of the list in
+# turn (a name with a dot is tried as it is first); a name ending in a
+# dot or a digit, or holding a colon, is only tried as it is
+func search(scalar $self, scalar ...@args) scalar {
+    if (!$self->{"dnsrch"}) {
+        return Net::DNS::Resolver::query($self, @args);
     }
-    if ($n =~ /\.$/ || $n ne "" . $name) {
-        return Net::DNS::Resolver::ask($self, $n, @rest);
+    my array @rest = @args;
+    my scalar $first = scalar(@rest) > 0 ? shift(@rest) : undef;
+    my str $name = $first ? "" . $first : ".";
+    my int $dots = 0;
+    my int $i = 0;
+    while ($i < length($name)) {
+        if (substr($name, $i, 1) eq ".") { $dots++; }
+        $i++;
     }
-    my array @parts = split(/\./, $n);
-    my int $dots = scalar(@parts) - 1;
-    my array @names = ();
-    if ($dots >= int($self->{"ndots"})) {
-        push(@names, $n);
-    }
-    if ($self->{"dnsrch"}) {
-        foreach my $d (@{$self->{"searchlist"}}) {
-            push(@names, $n . "." . $d);
-        }
-    } elsif ($self->{"defnames"} && defined($self->{"domain"}) && $dots == 0) {
-        push(@names, $n . "." . $self->{"domain"});
-    }
+    my array @sfix = ();
     if ($dots < int($self->{"ndots"})) {
-        push(@names, $n);
+        @sfix = @{$self->{"searchlist"}};
     }
-    foreach my $try (@names) {
-        my scalar $reply = Net::DNS::Resolver::ask($self, $try, @rest);
-        if (defined($reply)) {
-            return $reply;
+    my array @tries = ();
+    if ($name =~ /:|\.\d*$/) {
+        push(@tries, "");
+    } elsif ($dots > 0) {
+        push(@tries, "");
+        foreach my $s (@sfix) { push(@tries, $s); }
+    } else {
+        foreach my $s (@sfix) { push(@tries, $s); }
+        if (scalar(@tries) == 0) { push(@tries, ""); }
+    }
+    foreach my $suffix (@tries) {
+        my str $fqname = $suffix ne "" ? $name . "." . $suffix : $name;
+        my scalar $packet = Net::DNS::Resolver::send($self, $fqname, @rest);
+        if (!defined($packet)) {
+            next;
+        }
+        if ($packet->header()->ancount() > 0) {
+            return $packet;
         }
     }
     return undef;

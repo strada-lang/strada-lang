@@ -1,64 +1,92 @@
 package Digest::CRC;
 version "1.0.0";
 
-# Digest::CRC - cyclic redundancy checks of any width up to 64 bits, in
-# the style of Perl's Digest::CRC.
+# Digest::CRC - cyclic redundancy checks, after Perl's Digest::CRC (CPAN,
+# version 0.24; compared with its XS code path).
 #
-#   use Digest::CRC qw(crc32 crc16 crcccitt crc8 crc64 crc);
+#   use Digest::CRC qw(crc32 crc16 crcccitt crc8 crc64 crcopenpgparmor crcsaej1850 crc);
 #
 #   my int $c = crc32("123456789");                 # 3421780262
 #   my str $h = Digest::CRC::crc32_hex("123456789");  # "cbf43926"
 #   my $n = crc($data, 16, 0xffff, 0, 0, 0x1021, 0, 0);   # any CRC
+#   $c = crc32("6789", crc32("12345"));             # continue a message
 #
 #   my $ctx = Digest::CRC->new(type => "crc32");
 #   $ctx->add($part1)->add($part2);
 #   say($ctx->hexdigest());
 #
 # Functions (each returns the CRC as a number):
-#   crc8(DATA)             width 8,  poly 0x07                       ("123456789": 0xF4)
-#   crcccitt(DATA)         width 16, poly 0x1021, init 0xFFFF        (0x29B1)
-#   crc16(DATA)            width 16, poly 0x8005, reflected (ARC)    (0xBB3D)
-#   crcopenpgparmor(DATA)  width 24, poly 0x864CFB, init 0xB704CE    (0x21CF02)
-#   crc32(DATA)            width 32, poly 0x04C11DB7, reflected,
-#                          init and xorout 0xFFFFFFFF                (0xCBF43926)
-#   crc64(DATA)            width 64, poly 0x42F0E1EBA9EA3693 (ECMA-182)
-#                                                                    (0x6C40DF5F0B497347)
+#   crc8(DATA [, PREV])         width 8,  poly 0x07                   ("123456789": 0xF4)
+#   crcsaej1850(DATA [, PREV])  width 8,  poly 0x1D, init and xorout 0xFF      (0x4B)
+#   crcccitt(DATA [, PREV])     width 16, poly 0x1021, init 0xFFFF           (0x29B1)
+#   crc16(DATA [, PREV])        width 16, poly 0x8005, reflected (ARC)       (0xBB3D)
+#   crcopenpgparmor(DATA)       width 24, poly 0x864CFB, init 0xB704CE     (0x21CF02)
+#   crc32(DATA [, PREV])        width 32, poly 0x04C11DB7, reflected,
+#                               init and xorout 0xFFFFFFFF                (0xCBF43926)
+#   crc64(DATA [, PREV])        width 64, poly 0x1B (ISO 3309), reflected, init 0,
+#                               no xorout: Perl's crc64    (0x46A5A9388A5BEFFE)
 #   crc(DATA, WIDTH, INIT, XOROUT, REFOUT, POLY, REFIN, CONT)
 #       the general form: REFIN / REFOUT say whether input bytes / the
 #       result are bit-reflected. With CONT true, INIT is the result of
 #       an earlier call with the same parameters, and DATA continues
-#       that message.
-# Every NAME has NAME_hex (lower-case hex, no leading zeros, as Perl's)
-# and NAME_base64 forms.
+#       that message. Parameters left out are 0.
+#   With PREV (the result of an earlier call of the same function) DATA
+#   continues that message.
+# crc8, crcccitt, crc16, crcopenpgparmor, crc32, crc64 and crc have NAME_hex
+# forms (lower-case hex, padded with zeros to 2, 4, 4, 6, 8, 16 and 2
+# digits) and NAME_base64 forms: the bytes of the unpadded hex text (an
+# odd number of digits gets a 0 digit appended), base64 encoded, followed
+# by a newline. All as Perl's.
 #
 # Object:
-#   Digest::CRC->new(type => "crc32")      type: one of the names above
+#   Digest::CRC->new(type => "crc32")      type: crc8, crcsaej1850, crcccitt,
+#                                          crc16, crcopenpgparmor, crc32, crc64
 #   Digest::CRC->new(width => 16, init => 0, xorout => 0, refout => 1,
 #                    poly => 0x8005, refin => 1, cont => 0)
+#   Digest::CRC->new()                     crc32
 #   add(DATA...)   addfile(FH)   reset()     each returns the object
-#   digest()       the number;  hexdigest();  b64digest()
-#   (a digest call starts the object afresh, as Digest objects do; with
-#   cont => 1 the next data continues the message instead)
+#   digest()       the number;  hexdigest();  b64digest();  clone()
+# As in Perl: a digest call empties the object's data; cont => 1 means
+# that init is the CRC of an earlier part and the data continues it; an
+# object of type "crc64", or of width 64, computes crc64 whatever the
+# other parameters say; hexdigest pads to width / 4 digits, and not at all
+# for type "crc64"; a type is case-sensitive; parameters given next to a
+# type are used until reset(), except poly (the type's stays).
 #
-# Differences from Perl's Digest::CRC (which is not installed where this
-# was written: the behaviour follows its documentation and the standard
-# check values; core::crc32 agrees for width 32):
-# - A CRC with bit 63 set (crc64) is returned as an unsigned integer;
-#   Perl needs a 64-bit build for that too.
-# - hexdigest and the _hex functions do not pad with zeros; the _base64
-#   forms encode the decimal text of the number, as Perl's module does.
-# - Widths 1 to 64. Tables are built on first use and kept.
-# - Data is a byte string; a string with characters above 255 is taken
-#   as its UTF-8 bytes.
+# Differences from Perl's Digest::CRC:
+# - Perl's pure-Perl fallback (used when its XS part is not built) has no
+#   crc64, and gives other results than the XS for refin != refout
+#   (refin without refout is not reflected back) and for cont with refout
+#   only. This module follows the XS code.
+# - A CRC that is not reflected and narrower than 8 bits is computed
+#   properly (CRC-3/GSM, CRC-7/MMC ...); Perl shifts by a negative count
+#   there and returns something else. A width outside 1..64 throws
+#   "Digest::CRC: width must be between 1 and 64"; Perl computes nonsense.
+# - hexdigest of a width that is not a multiple of 4 pads to the next
+#   whole digit (width 12: 3 digits, as Perl; width 5: 2 digits, where
+#   Perl's format becomes "%01.25x" and prints 25 digits).
+# - new() with an unknown type throws "Died" without a source location
+#   (Perl: "Died at .../Digest/CRC.pm line 138.").
+# - addfile reads to the end of the file and leaves the object as it was
+#   otherwise. Perl's sets cont for good (a later add / digest on the
+#   object is then wrong until reset()), ignores data added after addfile
+#   and before digest (here it continues the message), computes a
+#   type-crc64 object's CRC over the last 32 KiB block only, and takes a
+#   file whose CRC is 0 for an empty one.
+# - Data is a byte string. A string with characters above 255 is taken as
+#   its UTF-8 bytes (as in Perl); a string literal "\xE9" is the character
+#   U+00E9 in Strada, so two bytes (one in Perl): build bytes with
+#   core::byte / core::pack.
+# - No add_bits (it is empty in Perl too).
 
 our hash %tables = ();
 our hash %types = (
     "crc8"            => [8, 0, 0, 0, 0x07, 0, 0],
+    "crcsaej1850"     => [8, 0xff, 0xff, 0, 0x1D, 0, 0],
     "crcccitt"        => [16, 0xffff, 0, 0, 0x1021, 0, 0],
     "crc16"           => [16, 0, 0, 1, 0x8005, 1, 0],
     "crcopenpgparmor" => [24, 0xB704CE, 0, 0, 0x864CFB, 0, 0],
     "crc32"           => [32, 0xffffffff, 0xffffffff, 1, 0x04C11DB7, 1, 0],
-    "crc64"           => [64, 0, 0, 0, 0x42F0E1EBA9EA3693, 0, 0],
 );
 
 private func width_mask(int $width) int {
@@ -199,117 +227,190 @@ private func finish_reg(int $reg, int $width, int $xorout, int $refout, int $ref
     return unsigned(($r ^ $xorout) & width_mask($width));
 }
 
-func crc(str $data, int $width, int $init, int $xorout, int $refout, int $poly, int $refin, int $cont = 0) scalar {
+func crc(str $data, int $width, scalar $init = 0, scalar $xorout = 0, scalar $refout = 0, scalar $poly = 0, scalar $refin = 0, scalar $cont = 0) scalar {
     if ($width < 1 || $width > 64) {
         die("Digest::CRC: width must be between 1 and 64\n");
     }
     my int $ri = $refin ? 1 : 0;
     my int $ro = $refout ? 1 : 0;
-    my int $reg = start_reg($width, $init, $xorout, $ro, $ri, $cont);
-    $reg = update($reg, $data, $width, $poly, $ri);
-    return finish_reg($reg, $width, $xorout, $ro, $ri);
+    my int $in = defined($init) ? $init : 0;
+    my int $xo = defined($xorout) ? $xorout : 0;
+    my int $po = defined($poly) ? $poly : 0;
+    my int $reg = start_reg($width, $in, $xo, $ro, $ri, $cont ? 1 : 0);
+    $reg = update($reg, $data, $width, $po, $ri);
+    return finish_reg($reg, $width, $xo, $ro, $ri);
 }
 
-private func by_type(str $type, str $data) scalar {
+# TYPE's CRC of DATA; with PREV defined, DATA continues the message whose
+# CRC was PREV
+private func by_type(str $type, str $data, scalar $prev) scalar {
     my scalar $p = $types{$type};
+    if (defined($prev)) {
+        return crc($data, $p->[0], $prev, $p->[2], $p->[3], $p->[4], $p->[5], 1);
+    }
     return crc($data, $p->[0], $p->[1], $p->[2], $p->[3], $p->[4], $p->[5], $p->[6]);
 }
 
-private func encode_hex(scalar $v) str {
-    return sprintf("%x", $v);
+private func encode_hex(scalar $v, int $digits) str {
+    if ($digits < 1) {
+        return sprintf("%x", $v);
+    }
+    return sprintf("%0" . $digits . "x", $v);
 }
 
 private func encode_base64(scalar $v) str {
-    return core::base64_encode("" . $v);
+    my str $hex = sprintf("%x", $v);
+    if (length($hex) % 2 == 1) {
+        $hex .= "0";
+    }
+    my str $bytes = "";
+    my int $i = 0;
+    while ($i < length($hex)) {
+        $bytes .= core::byte(hex(substr($hex, $i, 2)));
+        $i = $i + 2;
+    }
+    return core::base64_encode($bytes) . "\n";
 }
 
-func crc8(str $data) scalar { return by_type("crc8", $data); }
-func crcccitt(str $data) scalar { return by_type("crcccitt", $data); }
-func crc16(str $data) scalar { return by_type("crc16", $data); }
-func crcopenpgparmor(str $data) scalar { return by_type("crcopenpgparmor", $data); }
-func crc32(str $data) scalar { return by_type("crc32", $data); }
-func crc64(str $data) scalar { return by_type("crc64", $data); }
+func crc8(str $data, scalar $prev = undef) scalar { return by_type("crc8", $data, $prev); }
+func crcsaej1850(str $data, scalar $prev = undef) scalar { return by_type("crcsaej1850", $data, $prev); }
+func crcccitt(str $data, scalar $prev = undef) scalar { return by_type("crcccitt", $data, $prev); }
+func crc16(str $data, scalar $prev = undef) scalar { return by_type("crc16", $data, $prev); }
+func crcopenpgparmor(str $data) scalar { return by_type("crcopenpgparmor", $data, undef); }
+func crc32(str $data, scalar $prev = undef) scalar { return by_type("crc32", $data, $prev); }
+func crc64(str $data, scalar $prev = undef) scalar {
+    return crc($data, 64, defined($prev) ? $prev : 0, 0, 1, 0x1B, 1, 1);
+}
 
-func crc8_hex(str $data) str { return encode_hex(crc8($data)); }
-func crcccitt_hex(str $data) str { return encode_hex(crcccitt($data)); }
-func crc16_hex(str $data) str { return encode_hex(crc16($data)); }
-func crcopenpgparmor_hex(str $data) str { return encode_hex(crcopenpgparmor($data)); }
-func crc32_hex(str $data) str { return encode_hex(crc32($data)); }
-func crc64_hex(str $data) str { return encode_hex(crc64($data)); }
+func crc_hex(str $data, int $width, scalar $init = 0, scalar $xorout = 0, scalar $refout = 0, scalar $poly = 0, scalar $refin = 0, scalar $cont = 0) str {
+    return encode_hex(crc($data, $width, $init, $xorout, $refout, $poly, $refin, $cont), 2);
+}
+func crc_base64(str $data, int $width, scalar $init = 0, scalar $xorout = 0, scalar $refout = 0, scalar $poly = 0, scalar $refin = 0, scalar $cont = 0) str {
+    return encode_base64(crc($data, $width, $init, $xorout, $refout, $poly, $refin, $cont));
+}
 
-func crc8_base64(str $data) str { return encode_base64(crc8($data)); }
-func crcccitt_base64(str $data) str { return encode_base64(crcccitt($data)); }
-func crc16_base64(str $data) str { return encode_base64(crc16($data)); }
+func crc8_hex(str $data, scalar $prev = undef) str { return encode_hex(crc8($data, $prev), 2); }
+func crcccitt_hex(str $data, scalar $prev = undef) str { return encode_hex(crcccitt($data, $prev), 4); }
+func crc16_hex(str $data, scalar $prev = undef) str { return encode_hex(crc16($data, $prev), 4); }
+func crcopenpgparmor_hex(str $data) str { return encode_hex(crcopenpgparmor($data), 6); }
+func crc32_hex(str $data, scalar $prev = undef) str { return encode_hex(crc32($data, $prev), 8); }
+func crc64_hex(str $data, scalar $prev = undef) str { return encode_hex(crc64($data, $prev), 16); }
+
+func crc8_base64(str $data, scalar $prev = undef) str { return encode_base64(crc8($data, $prev)); }
+func crcccitt_base64(str $data, scalar $prev = undef) str { return encode_base64(crcccitt($data, $prev)); }
+func crc16_base64(str $data, scalar $prev = undef) str { return encode_base64(crc16($data, $prev)); }
 func crcopenpgparmor_base64(str $data) str { return encode_base64(crcopenpgparmor($data)); }
-func crc32_base64(str $data) str { return encode_base64(crc32($data)); }
-func crc64_base64(str $data) str { return encode_base64(crc64($data)); }
+func crc32_base64(str $data, scalar $prev = undef) str { return encode_base64(crc32($data, $prev)); }
+func crc64_base64(str $data, scalar $prev = undef) str { return encode_base64(crc64($data, $prev)); }
 
 func new(scalar $class, hash %o) scalar {
-    my hash %self = ();
-    my scalar $p = undef;
-    if (defined($o{"type"})) {
-        my str $type = lc("" . $o{"type"});
-        if (!exists($types{$type})) {
-            die("Digest::CRC: unknown type '" . $o{"type"} . "'\n");
-        }
-        $p = $types{$type};
-    } else {
-        $p = $types{"crc32"};
+    if (defined($o{"type"}) && !exists($types{"" . $o{"type"}}) && "" . $o{"type"} ne "crc64") {
+        die("Died");
     }
-    $self{"width"} = $o{"width"} // $p->[0];
-    $self{"init"} = $o{"init"} // $p->[1];
-    $self{"xorout"} = $o{"xorout"} // $p->[2];
-    $self{"refout"} = ($o{"refout"} // $p->[3]) ? 1 : 0;
-    $self{"poly"} = $o{"poly"} // $p->[4];
-    $self{"refin"} = ($o{"refin"} // $p->[5]) ? 1 : 0;
-    $self{"cont"} = ($o{"cont"} // $p->[6]) ? 1 : 0;
-    if ($self{"width"} < 1 || $self{"width"} > 64) {
-        die("Digest::CRC: width must be between 1 and 64\n");
+    my hash %self = ();
+    foreach my str $k ("type", "width", "init", "xorout", "refout", "poly", "refin", "cont") {
+        $self{$k} = exists($o{$k}) ? $o{$k} : undef;
     }
     my scalar $obj = bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
     $obj->reset();
+    # what was given next to a type holds until reset(); the table (poly)
+    # is the type's
+    foreach my str $k ("width", "init", "xorout", "refout", "poly", "refin", "cont") {
+        if (defined($o{$k})) {
+            $obj->{$k} = $o{$k};
+        }
+    }
     return $obj;
 }
 
 func reset(scalar $self) scalar {
-    $self->{"reg"} = start_reg($self->{"width"}, $self->{"init"}, $self->{"xorout"},
-        $self->{"refout"}, $self->{"refin"}, 0);
+    if (!defined($self->{"type"}) && !defined($self->{"width"})) {
+        $self->{"type"} = "crc32";
+    }
+    if (defined($self->{"type"}) && exists($types{"" . $self->{"type"}})) {
+        my scalar $p = $types{"" . $self->{"type"}};
+        $self->{"width"} = $p->[0];
+        $self->{"init"} = $p->[1];
+        $self->{"xorout"} = $p->[2];
+        $self->{"refout"} = $p->[3];
+        $self->{"poly"} = $p->[4];
+        $self->{"refin"} = $p->[5];
+        $self->{"cont"} = $p->[6];
+    }
+    if (defined($self->{"width"}) && ($self->{"width"} < 1 || $self->{"width"} > 64)) {
+        die("Digest::CRC: width must be between 1 and 64\n");
+    }
+    $self->{"tab_poly"} = defined($self->{"poly"}) ? $self->{"poly"} : 0;
+    $self->{"data"} = "";
+    $self->{"have_crc"} = 0;
+    $self->{"crc"} = 0;
     return $self;
 }
 
-func add(scalar $self, scalar ...@parts) scalar {
-    my int $reg = $self->{"reg"};
-    foreach my $p (@parts) {
-        $reg = update($reg, "" . $p, $self->{"width"}, $self->{"poly"}, $self->{"refin"});
+private func is64(scalar $self) int {
+    if (defined($self->{"type"}) && "" . $self->{"type"} eq "crc64") {
+        return 1;
     }
-    $self->{"reg"} = $reg;
+    if (defined($self->{"width"}) && $self->{"width"} == 64) {
+        return 1;
+    }
+    return 0;
+}
+
+# the CRC of DATA under the object's parameters; with HAVE true DATA
+# continues the message whose CRC is PREV
+private func compute(scalar $self, str $data, int $have, scalar $prev) scalar {
+    if (is64($self)) {
+        return crc64($data, $have ? $prev : undef);
+    }
+    my scalar $init = $have ? $prev : $self->{"init"};
+    my scalar $cont = $have ? 1 : $self->{"cont"};
+    return crc($data, $self->{"width"}, $init, $self->{"xorout"}, $self->{"refout"}, $self->{"tab_poly"}, $self->{"refin"}, $cont);
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    foreach my $p (@parts) {
+        $self->{"data"} .= "" . $p;
+    }
     return $self;
 }
 
 func addfile(scalar $self, scalar $fh) scalar {
     while (1) {
-        my scalar $chunk = core::fread($fh, 65536);
+        my scalar $chunk = core::fread($fh, 32768);
         if (!defined($chunk) || core::byte_length($chunk) == 0) {
             last;
         }
-        $self->add($chunk);
+        $self->{"crc"} = compute($self, $self->{"data"} . $chunk, $self->{"have_crc"}, $self->{"crc"});
+        $self->{"have_crc"} = 1;
+        $self->{"data"} = "";
     }
     return $self;
 }
 
 func digest(scalar $self) scalar {
-    my scalar $v = finish_reg($self->{"reg"}, $self->{"width"}, $self->{"xorout"},
-        $self->{"refout"}, $self->{"refin"});
-    if (!$self->{"cont"}) {
-        $self->reset();
+    my scalar $v = undef;
+    if ($self->{"have_crc"} && core::byte_length($self->{"data"}) == 0) {
+        $v = $self->{"crc"};
+    } else {
+        $v = compute($self, $self->{"data"}, $self->{"have_crc"}, $self->{"crc"});
     }
+    $self->{"data"} = "";
+    $self->{"have_crc"} = 0;
+    $self->{"crc"} = 0;
     return $v;
 }
 
 func hexdigest(scalar $self) str {
-    return encode_hex($self->digest());
+    my int $digits = defined($self->{"width"}) ? int(($self->{"width"} + 3) / 4) : 0;
+    return encode_hex($self->digest(), $digits);
 }
 
 func b64digest(scalar $self) str {
     return encode_base64($self->digest());
+}
+
+func clone(scalar $self) scalar {
+    my hash %c = %{$self};
+    return bless(\%c, ref($self));
 }

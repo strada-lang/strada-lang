@@ -1,8 +1,9 @@
-# MIME::Lite. Perl 5.38 here has no MIME::Lite, so the expected output was
-# derived from the module's documentation and source (3.033) and from RFC
-# 2045-2047; the quoted-printable and base64 bodies were compared with
-# Perl's MIME::QuotedPrint / MIME::Base64, and the encoded-words decoded
-# with Perl's Encode ("MIME-Header").
+# MIME::Lite. The expected output is what Perl 5.38 with MIME::Lite 3.039
+# (CPAN; with Mail::Address, without MIME::Types) prints for a twin of
+# this program, except the lines after "--- only in Strada": RFC 2047
+# encoded-words, scrub() without arguments (it dies in Perl's 3.039), the
+# file-extension table of Type => "AUTO", the X-Mailer text and a part
+# with binary encoding sent by SMTP.
 use MIME::Lite;
 
 func show(str $label, str $text) void {
@@ -20,13 +21,22 @@ func err_of(scalar $code) str {
     return $m;
 }
 
-# A server that speaks enough SMTP for two connections and writes down
+# Text as the bytes of its UTF-8 form (Perl's twin encodes here)
+func u(str $s) str {
+    return $s;
+}
+
+func dv(scalar $v) str {
+    return defined($v) ? "[" . $v . "]" : "undef";
+}
+
+# A server that speaks enough SMTP for COUNT connections and writes down
 # what the client said
-func smtp_server(scalar $srv, str $log) void {
+func smtp_server(scalar $srv, str $log, int $count) void {
     my str $seen = "";
     my int $conns = 0;
     $srv->timeout(10);
-    while ($conns < 2) {
+    while ($conns < $count) {
         my $c = $srv->accept();
         if (!defined($c)) { last; }
         $conns++;
@@ -41,7 +51,7 @@ func smtp_server(scalar $srv, str $log) void {
                 if ($line eq ".\r\n") { $in_data = 0; $c->print("250 queued\r\n"); }
                 next;
             }
-            if ($line =~ /^EHLO/) { $c->print("250-fake greets you\r\n250-AUTH LOGIN PLAIN\r\n250 SIZE 1000000\r\n"); }
+            if ($line =~ /^EHLO/) { $c->print("250-fake greets you\r\n250-AUTH PLAIN\r\n250 SIZE 1000000\r\n"); }
             elsif ($line =~ /^AUTH PLAIN/) { $c->print("235 ok\r\n"); }
             elsif ($line =~ /^MAIL FROM/) { $c->print("250 sender ok\r\n"); }
             elsif ($line =~ /^RCPT TO:<nobody@/) { $c->print("550-no such user\r\n550 here\r\n"); }
@@ -56,48 +66,70 @@ func smtp_server(scalar $srv, str $log) void {
     core::spew($log, $seen);
 }
 
+func at(int $i, scalar ...@list) scalar {
+    return $list[$i];
+}
+
 func main() int {
     my str $dir = core::mkdtemp("/tmp/mimelite-XXXXXX");
     $MIME::Lite::VANILLA = 1;
 
     # --- a plain text message
     my $m = MIME::Lite->new(
-        From => "me@example.com", To => "you@example.com", Cc => "a@example.com, b@example.com",
+        From => "me\@example.com", To => "you\@example.com", Cc => "a\@example.com, b\@example.com",
         Subject => "Hello", Date => "Fri, 25 Dec 2026 10:00:00 +0000",
-        "Message-Id" => "<1@example.com>", Data => "Just a line.\nAnd another.\n");
+        "Message-Id" => "<1\@example.com>", Data => "Just a line.\nAnd another.\n");
     show("simple", $m->as_string());
     show("simple header", $m->header_as_string());
     show("simple body", $m->body_as_string());
     say("stringify same: " . ($m->stringify() eq $m->as_string() ? 1 : 0) . ($m->stringify_header() eq $m->header_as_string() ? 1 : 0) . ($m->stringify_body() eq $m->body_as_string() ? 1 : 0));
+    my $e0 = MIME::Lite->new(From => "me\@example.com", Datestamp => 0, Data => "");
+    show("empty data", $e0->as_string());
+    my $nonl = MIME::Lite->new(Top => 0, Data => "no newline");
+    show("data without a newline", $nonl->as_string());
 
     # --- types, encodings, lengths
-    my $h = MIME::Lite->new(Type => "HTML", Data => ["<p>", "caf\x{e9}", "</p>\n"], Top => 0);
-    show("html part (8bit, array data)", $h->as_string());
+    my $h = MIME::Lite->new(Type => "HTML", Data => ["<p>", u("caf\x{e9}"), "</p>\n"], Top => 0);
+    show("html part (binary, array data)", $h->as_string());
     my $b = MIME::Lite->new(Type => "BINARY", Data => "abc" . core::byte(0) . core::byte(255), Encoding => "binary", Top => 0);
     my str $bs = $b->as_string();
     $bs =~ s/\n\nabc.*//s;
     show("binary header", $bs);
     say("binary length attr: " . $b->attr("content-length") . " get_length: " . $b->get_length());
     my $q = MIME::Lite->new(Type => "text/plain", Encoding => "quoted-printable", Top => 0,
-        Data => "Caf\x{e9} = coffee \nA long line: " . ("word " x 20) . "end\ntrailing tab\t\nlast");
+        Data => u("Caf\x{e9} = coffee \nA long line: ") . ("word " x 20) . "end\ntrailing tab\t\n\n\nwindows line\r\nlast");
     $q->attr("content-type.charset" => "UTF-8");
     show("quoted-printable", $q->as_string());
-    my $s7 = MIME::Lite->new(Type => "TEXT", Encoding => "7bit", Data => "na\x{ef}ve caf\x{e9}\n" . ("x" x 1000) . "\nshort\n", Top => 0);
+    say("no length for encoded data: " . dv($q->attr("content-length")) . " " . dv($q->get_length()));
+    my str $all = "";
+    foreach my $i (0 .. 255) { $all .= core::byte($i); }
+    my $qb = MIME::Lite->new(Type => "application/octet-stream", Encoding => "quoted-printable", Top => 0, Data => $all);
+    show("quoted-printable, every byte", $qb->body_as_string());
+    my $bb = MIME::Lite->new(Type => "application/octet-stream", Top => 0, Data => $all);
+    show("base64, every byte", $bb->as_string());
+    my $s7 = MIME::Lite->new(Type => "TEXT", Encoding => "7bit", Data => u("na\x{ef}ve caf\x{e9}\n") . ("x" x 1000) . "\nshort\n" . ("z" x 2000), Top => 0);
     my array @l7 = split(/\n/, $s7->body_as_string());
-    say("7bit: " . $l7[0] . " | lines " . scalar(@l7) . " lengths " . join(",", map { length($_); } @l7));
-    my $s8 = MIME::Lite->new(Type => "TEXT", Data => ("y" x 995) . "\n", Top => 0);
+    say("7bit: " . $l7[0] . " | lines " . scalar(@l7) . " lengths " . join(",", map { core::byte_length($_); } @l7));
+    my $s8 = MIME::Lite->new(Type => "TEXT", Encoding => "8bit", Data => ("y" x 995) . u("\n\x{e9}t\x{e9}\n") . ("w" x 990) . "\n", Top => 0);
     my array @l8 = split(/\n/, $s8->body_as_string());
-    say("8bit long line: " . join(",", map { length($_); } @l8));
-    my $b64 = MIME::Lite->new(Type => "image/gif", Data => "GIF89a" . ("\x01\x02\x03" x 30), Filename => "dot.gif", Id => "dot\@example", Disposition => "attachment", Top => 0);
+    say("8bit long line: " . join(",", map { core::byte_length($_); } @l8) . " " . $l8[2]);
+    my $b64 = MIME::Lite->new(Type => "image/gif", Data => "GIF89a" . ((core::byte(1) . core::byte(2) . core::byte(3)) x 30), Filename => "dot.gif", Id => "dot\@example", Disposition => "attachment", Top => 0);
     show("base64 in core", $b64->as_string());
-    say("encoding defaults: " . join(" ", map { MIME::Lite->new(Type => $_, Top => 0)->attr("content-transfer-encoding"); } ("text/plain", "message/rfc822", "multipart/mixed", "image/png", "application/pdf")));
+    say("encoding defaults: " . join(" ", map { MIME::Lite->new(Type => $_, Top => 0)->attr("content-transfer-encoding"); } ("text/plain", "TEXT", "HTML", "BINARY", "message/rfc822", "multipart/mixed", "image/png", "application/pdf", "Text/X-Odd")));
+    say("suggest_encoding: " . join(" ", map { MIME::Lite->suggest_encoding($_); } ("text/plain", "MESSAGE/rfc822", "multipart/related", "audio/mpeg", "nothing")));
+    $MIME::Lite::AUTO_ENCODE = 0;
+    say("without AUTO_ENCODE: " . MIME::Lite->new(Type => "image/png", Top => 0)->attr("content-transfer-encoding") . " " . MIME::Lite->new(Type => "image/png", Top => 0, Encoding => "BASE64")->attr("content-transfer-encoding"));
+    $MIME::Lite::AUTO_ENCODE = 1;
+    my $ids = MIME::Lite->new(Type => "image/png", Data => "x", Id => " <already\@there> ", Length => 77, Disposition => "attachment", Filename => "a \"b\" c\\d.png", Top => 0);
+    $ids->attr("content-disposition.filename*" => "UTF-8''na%C3%AFve.png");
+    $ids->attr("content-type.x-odd" => "line\r\nbreak");
+    show("id, length, quoted parameters", $ids->header_as_string());
 
     # --- attach: a message becomes multipart/mixed
     my str $file = $dir . "/data.bin";
     my str $bin = "";
     foreach my $i (0 .. 99) { $bin .= core::byte(($i * 37) % 256); }
     core::spew($file, $bin);
-    $MIME::Lite::BCount = 0;
     my $mm = MIME::Lite->new(From => "me\@example.com", To => "you\@example.com", Subject => "With attachment",
         Datestamp => 0, Data => "See the file.\n");
     my $part = $mm->attach(Type => "application/octet-stream", Path => $file, Disposition => "attachment");
@@ -105,11 +137,18 @@ func main() int {
     $mm->attach(Type => "TEXT", Data => "Second text.\n", Encoding => "quoted-printable");
     show("multipart/mixed", $mm->as_string());
     say("parts " . scalar(my @pp = $mm->parts()) . " DFS " . scalar(my @dfs = $mm->parts_DFS()) . " top type " . $mm->attr("content-type") . " boundary " . $mm->attr("content-type.boundary"));
-    my $auto = MIME::Lite->new(Type => "AUTO", Path => $file, Top => 0, ReadNow => 1);
-    say("AUTO: " . $auto->attr("content-type") . " | " . MIME::Lite::suggest_type("x/y.PNG") . " | " . MIME::Lite::suggest_type("notes.txt") . " | read now " . core::byte_length($auto->data()));
+    my $auto = MIME::Lite->new(Type => "AUTO", Path => "<" . $file, Top => 0, ReadNow => 1);
+    say("AUTO: " . $auto->attr("content-type") . " | " . MIME::Lite->suggest_type("x/y.unknown-ext") . " | " . MIME::Lite->suggest_type("") . " | read now " . core::byte_length($auto->data())
+        . " path " . ($auto->path() eq "<" . $file ? 1 : 0) . " filename " . $auto->filename() . " length " . dv($auto->attr("content-length")));
+    $MIME::Lite::AUTO_CONTENT_TYPE = 1;
+    say("AUTO_CONTENT_TYPE: " . MIME::Lite->new(Data => "x", Top => 0)->attr("content-type") . " " . MIME::Lite->new(Data => "x", Top => 0, Type => "TEXT")->attr("content-type"));
+    $MIME::Lite::AUTO_CONTENT_TYPE = 0;
+    my $pb = MIME::Lite->new(Type => "application/octet-stream", Path => $file, Encoding => "binary", Top => 0);
+    say("binary from a path: length " . $pb->attr("content-length") . " body same " . ($pb->body_as_string() eq $bin ? 1 : 0));
+    my $pq = MIME::Lite->new(Type => "application/octet-stream", Path => $file, Encoding => "quoted-printable", Filename => "other.name", Top => 0);
+    show("quoted-printable from a path", $pq->as_string());
 
     # --- multipart/alternative inside multipart/mixed, own boundaries
-    $MIME::Lite::BCount = 0;
     my $top = MIME::Lite->new(From => "me\@example.com", To => "you\@example.com", Subject => "Alternative",
         Type => "multipart/mixed", Datestamp => 0);
     my $alt = MIME::Lite->new(Type => "multipart/alternative", Top => 0);
@@ -120,23 +159,29 @@ func main() int {
     $top->attach(Type => "text/csv", Data => "a,b\n1,2\n", Filename => "t.csv", Disposition => "attachment");
     $top->preamble("");
     show("nested", $top->as_string());
-    say("preamble: [" . $top->preamble() . "] DFS " . scalar(my @d2 = $top->parts_DFS()));
+    say("preamble: [" . $top->preamble() . "] DFS " . scalar(my @d2 = $top->parts_DFS()) . " default " . dv($alt->preamble()));
+    my $rel = MIME::Lite->new(Type => "multipart/related", Top => 0);
+    $rel->attr("content-type.boundary" => "REL");
+    $rel->preamble("Own preamble\n");
+    show("multipart without parts", $rel->as_string());
 
     # --- header operations
     my $hd = MIME::Lite->new(From => "a\@x", To => "b\@x", Subject => "first", Datestamp => 0, Data => "x\n",
-        "X-Custom" => "one", "Reply-To:" => "r\@x", "-received" => "from somewhere", "Ignored" => "nothing", "Approved" => "yes");
+        "X-Custom" => "one", "Reply-To:" => "r\@x", "-received" => "from somewhere", "Ignored" => "nothing", "Approved" => "yes",
+        "Odd_Name.here:" => "kept", "Resent-From" => "rf\@x", "X-Empty" => "");
     $hd->add("X-Custom", "two");
     $hd->add("Keywords", ["k1", "k2"]);
     $hd->add("Comments", "line one\nline two");
     show("fields", $hd->header_as_string());
     my array @xc = $hd->get("x-custom");
     my $first = $hd->get("X-Custom");
-    say("get list " . join("+", @xc) . " scalar " . $first . " index " . $hd->get("X-Custom", 1) . " last " . $hd->get("X-Custom", -1) . " none " . (defined($hd->get("Nope")) ? "def" : "undef"));
+    my $nope = $hd->get("Nope");
+    say("get list " . join("+", @xc) . " scalar " . $first . " index " . $hd->get("X-Custom", 1) . " last " . $hd->get("X-Custom", -1) . " none " . dv($nope) . " past " . dv($hd->get("X-Custom", 5)) . " list of none " . scalar(my @nopes = $hd->get("Nope")) . " comments " . join("/", split(/\n/, $hd->get("comments"))));
     $hd->replace("Subject", "second");
-    $hd->delete("X-Custom");
+    $hd->delete("X-Custom")->delete("approved");
     $hd->replace("Keywords", undef);
     say("after replace/delete: subject " . $hd->get("subject") . " custom " . scalar(my @none = $hd->get("X-Custom")) . " keywords " . scalar(my @nk = $hd->get("keywords")));
-    say("attr get: " . $hd->attr("content-type") . " | " . $hd->attr("Content-Disposition") . " | " . (defined($hd->attr("content-type.charset")) ? "def" : "undef"));
+    say("attr get: " . $hd->attr("content-type") . " | " . $hd->attr("Content-Disposition") . " | " . dv($hd->attr("content-type.charset")));
     $hd->attr("content-type.charset" => "us-ascii");
     $hd->attr("content-type.format" => "flowed");
     $hd->attr("content-disposition" => undef);
@@ -144,114 +189,209 @@ func main() int {
     show("after attr", $hd->header_as_string());
     $hd->field_order("From", "To", "Subject", "MIME-Version");
     show("field_order", $hd->header_as_string());
-    $hd->scrub();
-    show("scrubbed", $hd->header_as_string());
     my $sc = MIME::Lite->new(Type => "image/png", Data => "x", Filename => "p.png", Top => 0);
-    $sc->scrub(["content-id", "content-disposition"]);
-    show("scrub list", $sc->header_as_string());
+    my $scp = MIME::Lite->new(Type => "multipart/mixed", Top => 0);
+    $scp->attr("content-type.boundary" => "SCRUB");
+    $scp->attach($sc);
+    $scp->scrub(["content-id", "content-disposition", "Content-Transfer-Encoding"]);
+    show("scrub list", $scp->as_string());
     say("get on MIME field: " . err_of(func () { $hd->get("Content-Type"); }));
     $hd->add("Content-Language", "en");
-    $MIME::Lite::QUIET = 1;
+    say("quiet: " . dv(MIME::Lite->quiet()) . " set " . MIME::Lite->quiet(1));
     $hd->add("Content-Description", "quiet");
     say("quiet: " . MIME::Lite->quiet() . " then " . MIME::Lite->quiet(0));
     my $fl = $hd->fields();
-    say("fields() first: " . $fl->[0]->[0] . " = " . $fl->[0]->[1] . " of " . scalar(@{$fl}));
+    say("fields() first: " . $fl->[0]->[0] . " = " . $fl->[0]->[1] . " of " . scalar(@{$fl}) . " tags " . join(",", map { $_->[0]; } @{$fl}));
+    MIME::Lite->field_order("subject", "to");
+    my $fo = MIME::Lite->new(From => "a\@x", To => "b\@x", Subject => "s", Datestamp => 0, Data => "x");
+    say("class field_order: " . join(",", map { $_->[0]; } @{$fo->fields()}));
+    $fo->field_order("content-type");
+    say("own field_order: " . join(",", map { $_->[0]; } @{$fo->fields()}));
+    MIME::Lite->field_order();
+    say("no field_order: " . join(",", map { $_->[0]; } @{$m->fields()}));
+    say("fields_as_string: " . join("|", split(/\n/, $fo->fields_as_string([["x-one", "1"], ["mime-thing", "2"], ["empty", ""], ["message-id", "<3>"], ["a_b-c.d", "4"]]))));
+
+    # --- long header lines are folded
+    my $lg = MIME::Lite->new(From => "a\@x", Datestamp => 0, Data => "x",
+        To => join(", ", map { "recipient-number-" . $_ . "\@a-long-domain.example.com"; } (1 .. 6)),
+        Subject => "A subject that is long enough to need folding: " . ("several words " x 6) . "end",
+        "X-No-Space" => "n" x 100,
+        "X-Seventy-Two" => "s" x 72,
+        "X-Seventy-Three" => ("t" x 36) . " " . ("t" x 36),
+        "X-Long-Word-First" => ("f" x 80) . " then short words " . ("g" x 75) . " tail",
+        "X-Semicolons" => join("; ", map { "parameter-" . $_ . "=value-" . $_; } (1 .. 8)),
+        "X-Newline" => ("a" x 50) . "\n" . ("b" x 50) . " " . ("c" x 50));
+    $lg->attr("content-type.name" => "a-very-long-file-name-for-an-attachment-that-goes-on-and-on-and-on.txt");
+    show("folded", $lg->header_as_string());
+    say("fold_header: " . join("|", split(/\n/, MIME::Lite::fold_header(("one two, three; " x 12) . "end"))) . " # " . MIME::Lite::fold_header("short") . " # [" . MIME::Lite::fold_header("") . "]");
+    say("fold_header with a line end: " . MIME::Lite::fold_header(("w" x 40) . " " . ("v" x 40) . " u", "<EOL>") . " | unfolds first: " . join("|", split(/\n/, MIME::Lite::fold_header(("a" x 30) . "\n " . ("b" x 30) . "\r\n\t" . ("c" x 30)))));
 
     # --- sign, data, path
     my $sg = MIME::Lite->new(Data => "Body.\n", Encoding => "binary", Top => 0);
-    $sg->sign(Data => "Me\nmy address\n");
+    say("sign returns " . $sg->sign(Data => "Me\nmy address\n"));
     show("signed", $sg->body_as_string());
     say("signed length " . $sg->attr("content-length"));
+    $sg->sign(Data => ["x", "y"]);
+    say("signed with a list: " . join("/", split(/\n/, $sg->data())));
     core::spew($dir . "/sig", "From a file\n");
     my $sg2 = MIME::Lite->new(Path => $dir . "/sig", Top => 0);
     $sg2->sign(Path => $dir . "/sig");
     show("signed from path", $sg2->body_as_string());
     $sg2->data("replaced\n");
-    say("data(): " . $sg2->data() . "binmode text " . $sg2->binmode() . " image " . $b64->binmode() . " set " . $sg2->binmode(1));
-
-    # --- RFC 2047 encoded-words
-    my $u = MIME::Lite->new(From => "\"J\x{f6}rg M\x{fc}ller\" <joerg\@example.com>", To => "Zo\x{eb} Smith <zoe\@example.com>, plain\@example.com",
-        Cc => "\x{65e5}\x{672c} <jp\@example.com>", Subject => "Gr\x{fc}\x{df}e aus M\x{fc}nchen", Datestamp => 0, Data => "x\n",
-        "X-Long" => "\x{65e5}\x{672c}\x{8a9e}" x 12, "X-Plain" => "only ascii = here");
-    show("encoded words", $u->header_as_string());
-    my $u2 = MIME::Lite->new(From => "\x{418}\x{432}\x{430}\x{43d} \x{418}\x{432}\x{430}\x{43d}\x{43e}\x{432}\x{438}\x{447} \x{41f}\x{435}\x{442}\x{440}\x{43e}\x{432}-\x{412}\x{43e}\x{434}\x{43a}\x{438}\x{43d} <ivan.petrov-vodkin\@mail.example.com>",
-        To => "Ren\x{e9}e <r\@example.com>, \"Fran\x{e7}ois, the 2nd\" <f\@example.com>, Zo\x{eb} Zo\x{eb} Zo\x{eb} Zo\x{eb} Zo\x{eb} <a.rather.long.address.for.zoe\@a-long-domain.example.com>",
-        Subject => "\x{e9}" x 60, Datestamp => 0, Data => "x\n",
-        "X-A-Header-With-A-Very-Long-Name-That-Leaves-Almost-No-Room-On-Its-Line" => "\x{e9}t\x{e9}", "X-Latin" => core::byte(233) . " " . (core::byte(228) x 70));
-    my str $u2h = $u2->header_as_string();
-    show("encoded words, long", $u2h);
-    my int $longest = 0;
-    foreach my $hl (split(/\n/, $u2h . $u->header_as_string())) {
-        if (index($hl, "=?") >= 0 && length($hl) > $longest) { $longest = length($hl); }
-    }
-    say("longest line with an encoded word: " . ($longest <= 76 ? "at most 76" : "TOO LONG " . $longest));
-    say("encode_word: " . MIME::Lite::encode_word("\x{e9}") . " " . MIME::Lite::encode_word(core::byte(233) . "t" . core::byte(233)));
-    $MIME::Lite::ENCODE_HEADERS = 0;
-    my str $raw = $u->header_as_string();
-    say("raw subject kept: " . ($raw =~ /Subject: Gr\x{fc}\x{df}e aus M\x{fc}nchen\n/ ? 1 : 0));
-    $MIME::Lite::ENCODE_HEADERS = 1;
+    say("data(): " . $sg2->data() . "binmode text [" . $sg2->binmode() . "] image [" . $b64->binmode() . "] set [" . $sg2->binmode(1) . "] [" . $sg2->binmode() . "] cleared [" . $sg2->binmode(0) . "]");
+    say("missing signature: " . str::replace(err_of(func () { $sg->sign(Path => $dir . "/no-sig"); }), $dir, "DIR"));
+    my $rn = MIME::Lite->new(Path => $dir . "/sig", Top => 0, ReadNow => 1, Encoding => "8bit");
+    core::unlink($dir . "/sig");
+    say("read now, file gone: data " . join("/", split(/\n/, $rn->data())) . " as_string: " . str::replace(err_of(func () { $rn->as_string(); }), $dir, "DIR") . " body: " . join("/", split(/\n/, $rn->body_as_string())));
+    say("verify_data: " . $m->verify_data() . " " . str::replace(err_of(func () { $rn->verify_data(); }), $dir, "DIR"));
+    $MIME::Lite::AUTO_VERIFY = 0;
+    say("without AUTO_VERIFY: " . join("/", split(/\n/, $rn->as_string())));
+    $MIME::Lite::AUTO_VERIFY = 1;
 
     # --- X-Mailer, Date and boundaries without VANILLA
     $MIME::Lite::VANILLA = 0;
     my $nv = MIME::Lite->new(From => "a\@x", To => "b\@x", Subject => "s", Type => "multipart/mixed");
     my str $nh = $nv->header_as_string();
-    say("X-Mailer: " . ($nh =~ /^X-Mailer: MIME::Lite 3\.033 \(Strada\)$/m ? 1 : 0)
+    say("X-Mailer: " . ($nh =~ /^X-Mailer: MIME::Lite 3\.039 \(.+\)$/m ? 1 : 0)
         . " Date: " . ($nh =~ /^Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} [A-Z][a-z][a-z] \d{4} \d\d:\d\d:\d\d [+-]\d{4}$/m ? 1 : 0)
-        . " boundary: " . ($nv->attr("content-type.boundary") =~ /^_----------=_\d+$/ ? 1 : 0)
+        . " boundary: " . ($nv->attr("content-type.boundary") =~ /^_----------=_[0-9a-f]{32}$/ ? 1 : 0)
+        . " another: " . ($nv->attr("content-type.boundary") ne MIME::Lite->new(Type => "multipart/mixed")->attr("content-type.boundary") ? 1 : 0)
         . " order: " . join(",", map { $_->[0]; } @{$nv->fields()}));
-    say("email_date format: " . (MIME::Lite::email_date(31536000) =~ /^(Thu|Fri), (31 Dec 1970|1 Jan 1971) \d\d:\d\d:00 [+-]\d{4}$/ ? 1 : 0));
+    my $np = MIME::Lite->new(Type => "TEXT", Data => "x", Top => 0, Datestamp => 1);
+    say("part with Datestamp: " . join(",", map { $_->[0]; } @{$np->fields()}));
+    my $nt = MIME::Lite->new(From => "a\@x", Data => "x");
+    $nt->attach(Type => "TEXT", Data => "y");
+    say("after attach: " . join(",", map { $_->[0]; } @{$nt->fields()}) . " part: " . join(",", map { $_->[0]; } @{at(0, $nt->parts())->fields()}));
+    $nt->top_level(0);
+    say("top_level(0): " . join(",", map { $_->[0]; } @{$nt->fields()}));
+    say("email_date: " . MIME::Lite::email_date(31536000) . " | " . MIME::Lite::email_date(1798196400) . " | " . MIME::Lite::email_date(1782900000) . " | " . MIME::Lite::email_date(0));
     $MIME::Lite::VANILLA = 1;
 
     # --- errors
     say("data and path: " . err_of(func () { MIME::Lite->new(Data => "x", Path => "/nonexistent"); }));
-    say("multipart base64: " . err_of(func () { MIME::Lite->new(Type => "multipart/mixed", Encoding => "base64"); }));
+    say("multipart base64: " . err_of(func () { MIME::Lite->new(Type => "multipart/mixed", Encoding => "base64"); }) . " ; " . err_of(func () { MIME::Lite->new(Type => "message/rfc822", Encoding => "quoted-printable"); }));
     say("bad encoding: " . err_of(func () { MIME::Lite->new(Data => "x", Encoding => "rot13", Top => 0)->as_string(); }));
     say("no data: " . err_of(func () { MIME::Lite->new(Type => "TEXT", Top => 0)->as_string(); }));
-    my str $missing = err_of(func () { MIME::Lite->new(Path => $dir . "/missing.txt", Top => 0)->as_string(); });
-    $missing =~ s/^.*\///;
-    say("missing file: " . $missing);
-    say("FH: " . err_of(func () { MIME::Lite->new(FH => 1); }));
+    say("missing file: " . str::replace(err_of(func () { MIME::Lite->new(Path => $dir . "/missing.txt", Top => 0)->as_string(); }), $dir, "DIR")
+        . " ; " . str::replace(err_of(func () { MIME::Lite->new(Path => $dir . "/missing.txt", Top => 0)->body_as_string(); }), $dir, "DIR")
+        . " ; " . str::replace(err_of(func () { MIME::Lite->new(Path => $dir . "/missing.txt", Top => 0, ReadNow => 1); }), $dir, "DIR"));
+    my $inpart = MIME::Lite->new(Type => "multipart/mixed", Top => 0);
+    $inpart->attach(Type => "TEXT", Path => $dir . "/missing.txt");
+    say("missing file in a part: " . str::replace(err_of(func () { $inpart->as_string(); }), $dir, "DIR") . " ; " . str::replace(err_of(func () { $inpart->body_as_string(); }), $dir, "DIR"));
     my $two = MIME::Lite->new(Type => "message/rfc822", Top => 0);
+    say("message without parts: " . err_of(func () { $two->as_string(); }));
     $two->attach(Type => "TEXT", Data => "inner one\n");
     show("message/rfc822 with one part", $two->as_string());
     $two->attach(Type => "TEXT", Data => "inner two\n");
     say("message with two parts: " . err_of(func () { $two->as_string(); }));
+    my $mdata = MIME::Lite->new(Type => "message/rfc822", Top => 0, Data => "Subject: inner\n\ntext\n");
+    show("message/rfc822 from data", $mdata->as_string());
 
     # --- sending: to a file, to a function, to a command, over SMTP
     my $out = MIME::Lite->new(From => "Sender <from\@example.com>", To => "\"One, The\" <one\@example.com>, two\@example.com (Two)",
         Cc => "three\@example.com", Bcc => "hidden\@example.com", Subject => "Sending", Datestamp => 0,
         Data => "Line one\n.leading dot\n..two dots\nlast line\n");
-    say("addresses: " . join(" ", MIME::Lite::extract_only_addrs("\"One, The\" <one\@example.com>, two\@example.com (Two); <x\@y>")));
-    say("before send: " . $out->last_send_successful());
+    say("addresses: " . join(" ", MIME::Lite::extract_only_addrs("\"One, The\" <one\@example.com>, two\@example.com (Two), Plain Name <x\@y.example>")) . " | " . scalar(my @noad = MIME::Lite::extract_only_addrs("")));
+    say("before send: " . dv($out->last_send_successful()));
     say("testfile: " . $out->send("testfile", $dir . "/mail.out") . $out->send_by_testfile($dir . "/mail.out") . " ok " . $out->last_send_successful());
     my str $tf = core::slurp($dir . "/mail.out");
     say("testfile holds two copies: " . ($tf eq $out->as_string() . $out->as_string() ? 1 : 0));
-    say("sub: " . $out->send("sub", func ($msg, $x, $y) { return "called with " . ref($msg) . " " . $x . " " . $y; }, "p", "q"));
+    say("testfile without a name: " . err_of(func () { $out->send("testfile", ""); }));
+    say("sub: " . $out->send("sub", func ($msg, $x, $y) { return "called with " . ref($msg) . " " . $x . " " . $y; }, "p", "q") . " ok " . $out->last_send_successful());
     say("sendmail: " . $out->send("sendmail", "cat > " . $dir . "/sendmail.out") . " same " . (core::slurp($dir . "/sendmail.out") eq $out->as_string() ? 1 : 0) . " ok " . $out->last_send_successful());
-    say("sendmail failing: " . $out->send_by_sendmail("cat > /dev/null; exit 3") . " ok " . $out->last_send_successful());
-    say("unknown method: " . err_of(func () { $out->send("pigeon"); }));
-    say("class send without args: " . err_of(func () { MIME::Lite->send(); }));
+    say("sendmail(): " . $out->sendmail("cat", ">", $dir . "/sendmail2.out") . " same " . (core::slurp($dir . "/sendmail2.out") eq $out->as_string() ? 1 : 0));
+    say("sendmail failing: " . dv($out->send_by_sendmail("cat > /dev/null; exit 3")) . " ok " . dv($out->last_send_successful()));
+    say("sendmail without a command: " . err_of(func () { $out->send_by_sendmail(""); }));
+    say("sendmail with parameters: " . $out->send("sendmail", Sendmail => "/bin/sh", BaseArgs => ["-c", 'echo "$0" > ' . $dir . '/sm.arg; cat > ' . $dir . '/sm.out'])
+        . " same " . (core::slurp($dir . "/sm.out") eq $out->as_string() ? 1 : 0) . " argument " . join("", split(/\n/, core::slurp($dir . "/sm.arg"))));
+    $out->send_by_sendmail(Sendmail => "/bin/sh", BaseArgs => ["-c", 'echo "$0" > ' . $dir . '/sm.arg; cat > /dev/null'], FromSender => "Other <bounce\@example.com>");
+    say("  FromSender: " . join("", split(/\n/, core::slurp($dir . "/sm.arg"))));
+    $out->send_by_sendmail({ Sendmail => "/bin/sh", SetSender => 0 }, [BaseArgs => ["-c", 'echo "$0" > ' . $dir . '/sm.arg; cat > /dev/null']]);
+    say("  SetSender 0, parameters in references: " . join("", split(/\n/, core::slurp($dir . "/sm.arg"))));
+    say("unknown method: " . err_of(func () { $out->send("pigeon", 1); }));
+    say("class send without args: " . err_of(func () { MIME::Lite->send(); }) . " ; " . err_of(func () { MIME::Lite->send("sendmail"); }));
+    my array @old0 = MIME::Lite->send("testfile", $dir . "/default.out");
+    say("old default: " . join(" ", @old0));
+    say("default method: " . $out->send() . " a method name alone uses the default too: " . $out->send("pigeon") . " file holds " . (core::slurp($dir . "/default.out") eq $out->as_string() . $out->as_string() ? "two copies" : "something else"));
 
     my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
     my int $port = $srv->sockport();
     core::flush(STDOUT);
     my int $pid = core::fork();
     if ($pid == 0) {
-        smtp_server($srv, $dir . "/smtp.log");
+        smtp_server($srv, $dir . "/smtp.log", 4);
         core::_exit(0);
     }
     $srv->close();
-    say("smtp: " . $out->send("smtp", "127.0.0.1", Port => $port, Hello => "client.example", AuthUser => "user", AuthPass => "secret", Timeout => 10) . " ok " . $out->last_send_successful());
+    my $so = MIME::Lite->new(From => "Sender <from\@example.com>", To => "\"One, The\" <one\@example.com>, two\@example.com (Two)",
+        Cc => "three\@example.com", Bcc => "hidden\@example.com", Subject => "Sending", Datestamp => 0, Encoding => "8bit",
+        Data => "Line one\n.leading dot\n..two dots\nlast line\n");
+    say("smtp: " . $so->send("smtp", "127.0.0.1", Port => $port, Hello => "client.example", Timeout => 10) . " ok " . $so->last_send_successful());
     my array @old = MIME::Lite->send("smtp", "127.0.0.1", Port => $port, Timeout => 10);
-    say("old default: " . join(" ", @old));
+    say("old default: " . join(" ", map { str::replace($_, $dir, "DIR"); } @old));
     my $rej = MIME::Lite->new(From => "from\@example.com", To => "nobody\@example.com", Subject => "No", Datestamp => 0, Data => "x\n");
     say("rejected: " . err_of(func () { $rej->send(); }) . " ok " . $rej->last_send_successful());
+    my $mp = MIME::Lite->new(From => "from\@example.com", To => "a\@example.com", Subject => "Parts", Datestamp => 0, Data => "no newline at end", "Return-Path" => "<bounce\@example.com>");
+    $mp->attach(Type => "image/gif", Data => "GIF89a");
+    $MIME::Lite::AUTO_CC = 0;
+    say("smtp, To given: " . $mp->send("smtp", "127.0.0.1", Port => $port, Timeout => 10, To => ["x\@example.com", "y\@example.com"]));
+    $MIME::Lite::AUTO_CC = 1;
+    my $au = MIME::Lite->new(From => "from\@example.com", To => "nobody\@example.com", Subject => "Auth", Datestamp => 0, Data => "x\n", Encoding => "7bit");
+    say("smtp with AUTH: " . $au->send("smtp", "127.0.0.1", Port => $port, Hello => "client.example", AuthUser => "user", AuthPass => "secret", To => ["somebody\@example.com"], Timeout => 10));
     core::waitpid($pid, 0);
     show("smtp conversation", core::slurp($dir . "/smtp.log"));
-    say("refused: " . (err_of(func () { $rej->send("smtp", "127.0.0.1", Port => $port, Timeout => 5); }) =~ /^Failed to connect to mail server: / ? 1 : 0));
+    say("refused: " . err_of(func () { $rej->send("smtp", "127.0.0.1", Port => $port, Timeout => 5); }));
     say("nobody: " . err_of(func () { MIME::Lite->new(From => "a\@x", Subject => "s", Datestamp => 0, Data => "x")->send("smtp", "127.0.0.1", Port => $port); }));
 
-    foreach my $f ("data.bin", "sig", "mail.out", "sendmail.out", "smtp.log") { core::unlink($dir . "/" . $f); }
+    say("--- only in Strada");
+    # scrub() without arguments (Perl's 3.039 dies in it)
+    $hd->scrub();
+    show("scrubbed", $hd->header_as_string());
+    # the file-extension table (Perl: MIME::Types when installed)
+    say("AUTO: " . MIME::Lite->new(Type => "AUTO", Path => $dir . "/picture.PNG", Top => 0)->attr("content-type") . " | " . MIME::Lite->suggest_type("x/y.PNG") . " | " . MIME::Lite::suggest_type("notes.txt"));
+    # RFC 2047 encoded-words
+    my $w = MIME::Lite->new(From => "\"J\x{f6}rg M\x{fc}ller\" <joerg\@example.com>", To => "Zo\x{eb} Smith <zoe\@example.com>, plain\@example.com",
+        Cc => "\x{65e5}\x{672c} <jp\@example.com>", Subject => "Gr\x{fc}\x{df}e aus M\x{fc}nchen", Datestamp => 0, Data => "x\n",
+        "X-Long" => "\x{65e5}\x{672c}\x{8a9e}" x 12, "X-Plain" => "only ascii = here");
+    show("encoded words", $w->header_as_string());
+    my $w2 = MIME::Lite->new(From => "\x{418}\x{432}\x{430}\x{43d} \x{418}\x{432}\x{430}\x{43d}\x{43e}\x{432}\x{438}\x{447} \x{41f}\x{435}\x{442}\x{440}\x{43e}\x{432}-\x{412}\x{43e}\x{434}\x{43a}\x{438}\x{43d} <ivan.petrov-vodkin\@mail.example.com>",
+        To => "Ren\x{e9}e <r\@example.com>, \"Fran\x{e7}ois, the 2nd\" <f\@example.com>, Zo\x{eb} Zo\x{eb} Zo\x{eb} Zo\x{eb} Zo\x{eb} <a.rather.long.address.for.zoe\@a-long-domain.example.com>",
+        Subject => "\x{e9}" x 60, Datestamp => 0, Data => "x\n",
+        "X-A-Header-With-A-Very-Long-Name-That-Leaves-Almost-No-Room-On-Its-Line" => "\x{e9}t\x{e9}", "X-Latin" => core::byte(233) . " " . (core::byte(228) x 70));
+    my str $w2h = $w2->header_as_string();
+    show("encoded words, long", $w2h);
+    my int $longest = 0;
+    foreach my $hl (split(/\n/, $w2h . $w->header_as_string())) {
+        if (index($hl, "=?") >= 0 && length($hl) > $longest) { $longest = length($hl); }
+    }
+    say("longest line with an encoded word: " . ($longest <= 76 ? "at most 76" : "TOO LONG " . $longest));
+    say("encode_word: " . MIME::Lite::encode_word("\x{e9}") . " " . MIME::Lite::encode_word(core::byte(233) . "t" . core::byte(233)));
+    $MIME::Lite::ENCODE_HEADERS = 0;
+    my str $raw = $w->header_as_string();
+    say("raw subject kept: " . ($raw =~ /Subject: Gr\x{fc}\x{df}e aus M\x{fc}nchen\n/ ? 1 : 0));
+    $MIME::Lite::ENCODE_HEADERS = 1;
+    # X-Mailer
+    $MIME::Lite::VANILLA = 0;
+    say("X-Mailer: " . MIME::Lite->new(Data => "x", Datestamp => 0)->get("X-Mailer"));
+    $MIME::Lite::VANILLA = 1;
+    # a part with binary encoding that ends in a newline goes out as it is, and
+    # the message is the same afterwards (Perl's send_by_smtp turns that
+    # newline into a carriage return, in the message, and sends it)
+    my $srv2 = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my int $port2 = $srv2->sockport();
+    core::flush(STDOUT);
+    my int $pid2 = core::fork();
+    if ($pid2 == 0) {
+        smtp_server($srv2, $dir . "/smtp2.log", 1);
+        core::_exit(0);
+    }
+    $srv2->close();
+    say("smtp, binary encoding: " . $rej->send("smtp", "127.0.0.1", Port => $port2, Hello => "client.example", To => ["somebody\@example.com"], Timeout => 10));
+    core::waitpid($pid2, 0);
+    show("smtp conversation", core::slurp($dir . "/smtp2.log"));
+    show("body after smtp", $rej->body_as_string());
+
+    foreach my $f ("data.bin", "mail.out", "sendmail.out", "sendmail2.out", "sm.out", "sm.arg", "default.out", "smtp.log", "smtp2.log") { core::unlink($dir . "/" . $f); }
     core::rmdir($dir);
     say("cleaned: " . ((-e $dir) ? 0 : 1));
     return 0;

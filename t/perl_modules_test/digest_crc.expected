@@ -1,10 +1,10 @@
 crc8: 244 0xF4
+crcsaej1850: 75 0x4B
 crcccitt: 10673 0x29B1
 crc16: 47933 0xBB3D
 crcopenpgparmor: 2215682 0x21CF02
 crc32: 3421780262 0xCBF43926
-crc64: 7800480153909949255 0x6C40DF5F0B497347
-crc32 against core::crc32: same
+crc64: 5090661014116757502 0x46A5A9388A5BEFFE
 CRC-3/GSM          4 ok
 CRC-4/G-704        7 ok
 CRC-5/USB          19 ok
@@ -32,50 +32,101 @@ CRC-64/ECMA-182    6c40df5f0b497347 ok
 CRC-64/XZ          995dc9bbdf1939fa ok
 CRC-64/WE          62ec59e3f1a4f00a ok
 CRC-64/GO-ISO      b90956c775a41001 ok
+refin only: 48349 1687957459
+parameters left out: 0 0 244
 crc8_hex: f4
 crcccitt_hex: 29b1
 crc16_hex: bb3d
 crcopenpgparmor_hex: 21cf02
 crc32_hex: cbf43926
-crc64_hex: 6c40df5f0b497347
-crc32_hex no padding: 40663ef6
-crc8_base64: MjQ0
-crc16_base64: NDc5MzM=
-crc32_base64: MzQyMTc4MDI2Mg==
-crc64_base64: NzgwMDQ4MDE1MzkwOTk0OTI1NQ==
-empty crc32: 0
-empty crcccitt: 65535
-empty crc64: 0
-one byte crc32: 3904355907
-fox crc32: 414fa339
-fox crc16: fcdf
-fox crc64: 41e05242ffa9883b
-all bytes crc32: 688229491 same
-all bytes crc64: 62b0da1c1b130a91
-all bytes crc8: 20
-long crc32: 3150855069 same
-crc64 with the top bit set is positive: yes 16827469044354936264
-cont crc32: 3421780262
-cont ccitt: 10673
-cont crc12 (refout only): 3503
-cont crc64/xz: 995dc9bbdf1939fa
-oo crc8: f4
-oo crcccitt: 29b1
-oo crc16: bb3d
-oo crcopenpgparmor: 21cf02
-oo crc32: cbf43926
-oo crc64: 6c40df5f0b497347
+crc64_hex: 46a5a9388a5beffe
+crc_hex: bb3d 00 20 daf
+padding []: 00 ffff 0000 b704ce 00000000 0000000000000000
+padding [a]: 20 9d77 e8c1 f25713 e8b7be43 5bb0000000000000
+padding [cfzqy]: 14 5356 eb1e 5f70fe 40663ef6 4d70ffbff8d00000
+padding [\0]: 00 e1f0 0000 6169d3 d202ef8d 0000000000000000
+padding [\0\0\0\0]: 00 84c0 0000 f659f3 2144df1c 0000000000000000
+padding [1234567]: 78 7718 9d68 16e5f6 5003699f 29388a5beffe4cb0
+leading zero n0: b3 742c 0379 7821ce 9c7e647a 2d52200000000000
+leading zero n21: ad 69b5 0973 d2be80 01a66b73 2c9e322000000000
+leading zero n88: 10 cf73 7791 008e64 82953b5d 20a0d22000000000
+leading zero n161: 0b 539b 049c 209ae8 07d641c4 2c988ce220000000
+leading zero n175: 02 009b 7729 d5f341 19a0b49c 2a593ce220000000
+leading zero n182: d4 32df 17f0 c58fe3 005c3df0 2e40ace220000000
+leading zero n228: dd 95a9 0021 187073 1820823d 20ae4e3220000000
+leading zero n338: a3 c5f9 0420 fdf6ec 00f9d94b 20afff8220000000
+crc8_base64: {9A==\n} {AA==\n}
+crcccitt_base64: {KbE=\n}
+crc16_base64: {uz0=\n} {AA==\n}
+crcopenpgparmor_base64: {Ic8C\n}
+crc32_base64: {y/Q5Jg==\n} {AA==\n} {QGY+9g==\n}
+crc64_base64: {RqWpOIpb7/4=\n} {AA==\n}
+crc_base64: {2vA=\n} {uz0=\n}
+empty: 0 0 65535 0 11994318 0 0
+one byte: 32 178 40311 59585 15882003 3904355907 6606780653352517632
+fox: c1 8fdd fcdf a2618c 414fa339 b10eb1b03e5a1d71
+all bytes: 20 5 16317 47827 6012212 688229491 7793455685511149602
+nul bytes: 3523407757 1104745215 0 11299 0
+high bytes: 4294967295 16608 15605131038513168384 243
+long: 2584611980 36646 9869112218382520228
+crc64 with the top bit set is positive: yes 6440147467139809280
+utf-8 bytes of a wide string: 99815608
+cont crc8: 244
+cont crcsaej1850: 75
+cont crcccitt: 10673
+cont crc16: 47933
+cont crc32: 3421780262 3421780262 3421780262
+cont crc64: 5090661014116757502 5090661014116757502
+cont hex: cbf43926 bb3d 46a5a9388a5beffe
+cont crc(32): 3421780262
+cont crc(ccitt): 10673
+cont crc(12, refout only): 3503
+cont crc(64/xz): 995dc9bbdf1939fa
+oo crc8: f4 244 {9A==\n}
+oo crcsaej1850: 4b 75 {Sw==\n}
+oo crcccitt: 29b1 10673 {KbE=\n}
+oo crc16: bb3d 47933 {uz0=\n}
+oo crcopenpgparmor: 21cf02 2215682 {Ic8C\n}
+oo crc32: cbf43926 3421780262 {y/Q5Jg==\n}
+oo crc64: 46a5a9388a5beffe 5090661014116757502 {RqWpOIpb7/4=\n}
+oo padding crc8: d4 00
+oo padding crcccitt: 17f0 ffff
+oo padding crc16: 32df 0000
+oo padding crcopenpgparmor: c58fe3 b704ce
+oo padding crc32: 005c3df0 00000000
+oo padding crc64: 2e40ace220000000 0
 oo empty: 0
 oo digest: 3421780262
 oo after digest: 0
 oo chain: cbf43926
-oo reset: MzQyMTc4MDI2Mg==
+oo reset: {y/Q5Jg==\n}
+oo returns: 1 1
 oo default type: cbf43926
 oo custom: b4c8
-oo cont first: cbf53a1c
-oo cont whole: cbf43926
-oo type in capitals: bb3d
-addfile: same
-error: Digest::CRC: unknown type 'crc99'
+oo custom, the rest left out: 31c3
+oo custom width 12: daf
+oo custom width 12, padded: 05e
+oo custom width 40: d4164fc646
+oo custom width 24: 008e64 008e64
+oo custom width 5: 25
+hexdigest width 5: 19
+oo width 64: 5bb0000000000000
+oo type crc64: 5bb0000000000000
+oo cont: cbf43926
+oo cont again: 3421780262
+oo type and cont: cbf43926
+oo type and cont, after reset: 9dbabf87
+oo type with init and poly: 31c3 31c3
+clone: bb3d ba48 ba48 Digest::CRC
+addfile small: cbf43926 bb3d 29b1 f4 same
+addfile one block: ba3e1bc1 2200 1e6f 65 same
+addfile long: 9a0e0c8c 8f26 ce67 a5 same
+addfile empty: 00000000 0000 ffff 00 same
+add, then addfile: cbf43926
+addfile crc64: 2110a938a0000000 2110a938a0000000
+addfile custom: e4c3 e4c3
+unknown type [crc99]: error: Died
+unknown type [CRC16]: error: Died
+unknown type []: error: Died
 error: Digest::CRC: width must be between 1 and 64
 --- stderr ---

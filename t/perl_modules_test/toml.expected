@@ -296,6 +296,21 @@ inflate: {"b"="bool:true","c"=["bool:false","date:2000-01-01"]}
 typed: SCALAR 1 TOML::DateTime 12:00:00
 bytes: 19 bytes, {"name"="Jos\u{e9} \u{263a}"}
 bad bytes: undef "Invalid UTF-8 in the document"
+noncharacter bytes: {"a"="\u{ffff}\u{10ffff}\u{fdd0}"}
+surrogate bytes: undef "Invalid UTF-8 in the document"
+bytes above U+10FFFF: undef "Invalid UTF-8 in the document"
+overlong bytes: undef "Invalid UTF-8 in the document"
+negative-zero: {"a"=f-0,"b"=f0,"c"=f-0,"d"=f0,"e"=i0}
+  written and read again: same
+  | a = -0.0
+  | b = 0.0
+  | c = -0.0
+  | d = 0.0
+  | e = 0
+empty: {}
+  written and read again: same
+only-comment: {}
+  written and read again: same
 w1: ""
 w2: "a = 1\u{a}b = \"x\"\u{a}c = [1, \"2\"]\u{a}f = false\u{a}w = true\u{a}[t]\u{a}[t.u]\u{a}v = 1.5\u{a}"
 w3: "s = \"q\\\"b\\\\n\\nr\\rt\\tf\\fb\\bz\\u0000e\\u001fd\\u007f\"\u{a}"

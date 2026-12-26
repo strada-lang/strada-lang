@@ -1,21 +1,37 @@
-use Digest::CRC qw(crc32 crc16 crcccitt crc8 crc64 crcopenpgparmor crc);
+# Digest::CRC: every function Perl's Digest::CRC (0.24) exports, the _hex
+# and _base64 forms (zero padding), continuation, the object interface
+# (types, custom parameters, cont, clone, addfile). The expected output is
+# that of a Perl twin run with Perl 5.38 and Digest::CRC 0.24 (XS), except
+# the lines marked "not from Perl" below.
+use Digest::CRC qw(crc8 crcsaej1850 crcccitt crc16 crcopenpgparmor crc32 crc64 crc crc_hex crc_base64
+    crcccitt_hex crcccitt_base64 crc8_hex crc8_base64 crc16_hex crc16_base64
+    crcopenpgparmor_hex crcopenpgparmor_base64 crc32_hex crc32_base64 crc64_hex crc64_base64);
 
 func show(str $label, scalar $v, int $digits) void {
     say($label . ": " . $v . " 0x" . sprintf("%0" . $digits . "X", $v));
 }
 
+func b64(str $s) str {
+    my str $t = $s;
+    $t =~ s/\n/\\n/g;
+    return "{" . $t . "}";
+}
+
 func main() int {
     my str $chk = "123456789";
+    my str $nul = core::byte(0);
     show("crc8", crc8($chk), 2);
+    show("crcsaej1850", crcsaej1850($chk), 2);
     show("crcccitt", crcccitt($chk), 4);
     show("crc16", crc16($chk), 4);
     show("crcopenpgparmor", crcopenpgparmor($chk), 6);
     show("crc32", crc32($chk), 8);
     show("crc64", crc64($chk), 16);
-    say("crc32 against core::crc32: " . (crc32($chk) == core::crc32($chk) ? "same" : "DIFFERENT"));
 
     # the catalogue of parametrised CRCs, check values for "123456789"
     #   name, width, init, xorout, refout, poly, refin, check
+    # (CRC-3/GSM and CRC-7/MMC are not from Perl: it cannot compute a CRC
+    # that is not reflected and narrower than 8 bits)
     my array @cat = (
         ["CRC-3/GSM", 3, 0, 7, 0, 3, 0, 4],
         ["CRC-4/G-704", 4, 0, 0, 1, 3, 1, 7],
@@ -49,92 +65,202 @@ func main() int {
         my $got = crc($chk, $c->[1], $c->[2], $c->[3], $c->[4], $c->[5], $c->[6], 0);
         say(sprintf("%-18s %x %s", $c->[0], $got, $got == $c->[7] ? "ok" : sprintf("WRONG (want %x)", $c->[7])));
     }
+    # reflected input only (the XS code reflects the result back)
+    say("refin only: " . crc($chk, 16, 0, 0, 0, 0x8005, 1, 0) . " " . crc($chk, 32, 0xffffffff, 0xffffffff, 0, 0x04C11DB7, 1));
+    say("parameters left out: " . crc($chk, 16) . " " . crc($chk, 16, 0xffff) . " " . crc($chk, 8, 0, 0, 0, 7));
 
     # hex and base64 forms
-    say("crc8_hex: " . Digest::CRC::crc8_hex($chk));
-    say("crcccitt_hex: " . Digest::CRC::crcccitt_hex($chk));
-    say("crc16_hex: " . Digest::CRC::crc16_hex($chk));
-    say("crcopenpgparmor_hex: " . Digest::CRC::crcopenpgparmor_hex($chk));
-    say("crc32_hex: " . Digest::CRC::crc32_hex($chk));
-    say("crc64_hex: " . Digest::CRC::crc64_hex($chk));
-    say("crc32_hex no padding: " . Digest::CRC::crc32_hex("cfzqy"));
-    say("crc8_base64: " . Digest::CRC::crc8_base64($chk));
-    say("crc16_base64: " . Digest::CRC::crc16_base64($chk));
-    say("crc32_base64: " . Digest::CRC::crc32_base64($chk));
-    say("crc64_base64: " . Digest::CRC::crc64_base64($chk));
+    say("crc8_hex: " . crc8_hex($chk));
+    say("crcccitt_hex: " . crcccitt_hex($chk));
+    say("crc16_hex: " . crc16_hex($chk));
+    say("crcopenpgparmor_hex: " . crcopenpgparmor_hex($chk));
+    say("crc32_hex: " . crc32_hex($chk));
+    say("crc64_hex: " . crc64_hex($chk));
+    say("crc_hex: " . crc_hex($chk, 16, 0, 0, 1, 0x8005, 1, 0) . " " . crc_hex("", 16, 0, 0, 1, 0x8005, 1, 0) . " " . crc_hex("a", 8, 0, 0, 0, 7, 0, 0) . " " . crc_hex($chk, 12, 0, 0, 1, 0x80f, 0));
+    # values with leading zero nibbles
+    foreach my str $s ("", "a", "cfzqy", $nul, $nul x 4, "1234567") {
+        my str $v = $s;
+        $v =~ s/\x00/\\0/g;
+        say("padding [" . $v . "]: " . crc8_hex($s) . " " . crcccitt_hex($s) . " " . crc16_hex($s) . " " . crcopenpgparmor_hex($s) . " " . crc32_hex($s) . " " . crc64_hex($s));
+    }
+    foreach my int $n (0, 21, 88, 161, 175, 182, 228, 338) {
+        my str $s = "n" . $n;
+        say("leading zero " . $s . ": " . join(" ", crc8_hex($s), crc16_hex($s), crcccitt_hex($s), crcopenpgparmor_hex($s), crc32_hex($s), crc64_hex($s)));
+    }
+    say("crc8_base64: " . b64(crc8_base64($chk)) . " " . b64(crc8_base64("")));
+    say("crcccitt_base64: " . b64(crcccitt_base64($chk)));
+    say("crc16_base64: " . b64(crc16_base64($chk)) . " " . b64(crc16_base64("")));
+    say("crcopenpgparmor_base64: " . b64(crcopenpgparmor_base64($chk)));
+    say("crc32_base64: " . b64(crc32_base64($chk)) . " " . b64(crc32_base64("")) . " " . b64(crc32_base64("cfzqy")));
+    say("crc64_base64: " . b64(crc64_base64($chk)) . " " . b64(crc64_base64("")));
+    say("crc_base64: " . b64(crc_base64($chk, 12, 0, 0, 1, 0x80f, 0, 0)) . " " . b64(crc_base64($chk, 16, 0, 0, 1, 0x8005, 1)));
 
     # other inputs
-    say("empty crc32: " . crc32(""));
-    say("empty crcccitt: " . crcccitt(""));
-    say("empty crc64: " . crc64(""));
-    say("one byte crc32: " . crc32("a"));
-    say("fox crc32: " . Digest::CRC::crc32_hex("The quick brown fox jumps over the lazy dog"));
-    say("fox crc16: " . Digest::CRC::crc16_hex("The quick brown fox jumps over the lazy dog"));
-    say("fox crc64: " . Digest::CRC::crc64_hex("The quick brown fox jumps over the lazy dog"));
+    say("empty: " . join(" ", crc8(""), crcsaej1850(""), crcccitt(""), crc16(""), crcopenpgparmor(""), crc32(""), crc64("")));
+    say("one byte: " . join(" ", crc8("a"), crcsaej1850("a"), crcccitt("a"), crc16("a"), crcopenpgparmor("a"), crc32("a"), crc64("a")));
+    my str $fox = "The quick brown fox jumps over the lazy dog";
+    say("fox: " . join(" ", crc8_hex($fox), crcccitt_hex($fox), crc16_hex($fox), crcopenpgparmor_hex($fox), crc32_hex($fox), crc64_hex($fox)));
     my str $bin = "";
     my int $i = 0;
     while ($i < 256) { $bin .= core::byte($i); $i = $i + 1; }
-    say("all bytes crc32: " . crc32($bin) . " " . (crc32($bin) == core::crc32($bin) ? "same" : "DIFFERENT"));
-    say("all bytes crc64: " . Digest::CRC::crc64_hex($bin));
-    say("all bytes crc8: " . crc8($bin));
-    my str $long = $bin x 40;
-    say("long crc32: " . crc32($long) . " " . (crc32($long) == core::crc32($long) ? "same" : "DIFFERENT"));
-    say("crc64 with the top bit set is positive: " . (crc64("ab") > 0 ? "yes" : "no") . " " . crc64("ab"));
+    say("all bytes: " . join(" ", crc8($bin), crcsaej1850($bin), crcccitt($bin), crc16($bin), crcopenpgparmor($bin), crc32($bin), crc64($bin)));
+    say("nul bytes: " . join(" ", crc32($nul), crc32($nul . $nul), crc16($nul x 3), crcccitt("a" . $nul . "b"), crc64($nul x 2)));
+    say("high bytes: " . join(" ", crc32(core::byte(0xff) x 4), crc16(core::byte(0x80) . core::byte(0xfe)), crc64(core::byte(0xff) . core::byte(0x80)), crc8(core::byte(0xff))));
+    my str $long = $bin x 400;
+    say("long: " . join(" ", crc32($long), crc16($long), crc64($long)));
+    say("crc64 with the top bit set is positive: " . (crc64("b") > 0 ? "yes" : "no") . " " . crc64("b"));
+    my str $wide = "caf\x{e9} \x{263a}";
+    say("utf-8 bytes of a wide string: " . crc32($wide));
 
     # continuing a message
+    say("cont crc8: " . crc8("6789", crc8("12345")));
+    say("cont crcsaej1850: " . crcsaej1850("6789", crcsaej1850("12345")));
+    say("cont crcccitt: " . crcccitt("6789", crcccitt("12345")));
+    say("cont crc16: " . crc16("6789", crc16("12345")));
+    say("cont crc32: " . crc32("6789", crc32("12345")) . " " . crc32("", crc32($chk)) . " " . crc32("9", crc32("678", crc32("12345"))));
+    say("cont crc64: " . crc64("6789", crc64("12345")) . " " . crc64($chk, 0));
+    say("cont hex: " . crc32_hex("6789", crc32("12345")) . " " . crc16_hex("6789", crc16("12345")) . " " . crc64_hex("6789", crc64("12345")));
     my $first = crc("12345", 32, 0xffffffff, 0xffffffff, 1, 0x04C11DB7, 1, 0);
-    say("cont crc32: " . crc("6789", 32, $first, 0xffffffff, 1, 0x04C11DB7, 1, 1));
+    say("cont crc(32): " . crc("6789", 32, $first, 0xffffffff, 1, 0x04C11DB7, 1, 1));
     $first = crc("12345", 16, 0xffff, 0, 0, 0x1021, 0, 0);
-    say("cont ccitt: " . crc("6789", 16, $first, 0, 0, 0x1021, 0, 1));
+    say("cont crc(ccitt): " . crc("6789", 16, $first, 0, 0, 0x1021, 0, 1));
     $first = crc("12345", 12, 0, 0, 1, 0x80f, 0, 0);
-    say("cont crc12 (refout only): " . crc("6789", 12, $first, 0, 1, 0x80f, 0, 1));
+    say("cont crc(12, refout only): " . crc("6789", 12, $first, 0, 1, 0x80f, 0, 1));
     $first = crc("12345", 64, 0xffffffffffffffff, 0xffffffffffffffff, 1, 0x42F0E1EBA9EA3693, 1, 0);
-    say("cont crc64/xz: " . sprintf("%x", crc("6789", 64, $first, 0xffffffffffffffff, 1, 0x42F0E1EBA9EA3693, 1, 1)));
+    say("cont crc(64/xz): " . sprintf("%x", crc("6789", 64, $first, 0xffffffffffffffff, 1, 0x42F0E1EBA9EA3693, 1, 1)));
 
     # objects
-    foreach my str $type ("crc8", "crcccitt", "crc16", "crcopenpgparmor", "crc32", "crc64") {
+    foreach my str $type ("crc8", "crcsaej1850", "crcccitt", "crc16", "crcopenpgparmor", "crc32", "crc64") {
         my $ctx = Digest::CRC->new(type => $type);
         $ctx->add("1234");
         $ctx->add("56", "789");
-        say("oo " . $type . ": " . $ctx->hexdigest());
+        my str $h = $ctx->hexdigest();
+        $ctx->add($chk);
+        my $d = $ctx->digest();
+        $ctx->add($chk);
+        say("oo " . $type . ": " . $h . " " . $d . " " . b64($ctx->b64digest()));
+    }
+    foreach my str $type ("crc8", "crcccitt", "crc16", "crcopenpgparmor", "crc32", "crc64") {
+        my $ctx = Digest::CRC->new(type => $type);
+        $ctx->add("n182");
+        my str $h = $ctx->hexdigest();
+        $ctx->add("");
+        say("oo padding " . $type . ": " . $h . " " . $ctx->hexdigest());
     }
     my $ctx = Digest::CRC->new(type => "crc32");
+    $ctx->add("");
     say("oo empty: " . $ctx->digest());
     $ctx->add($chk);
     say("oo digest: " . $ctx->digest());
+    $ctx->add("");
     say("oo after digest: " . $ctx->digest());
     say("oo chain: " . $ctx->add("12345")->add("6789")->hexdigest());
     $ctx->add("junk");
     $ctx->reset();
     $ctx->add($chk);
-    say("oo reset: " . $ctx->b64digest());
+    say("oo reset: " . b64($ctx->b64digest()));
+    say("oo returns: " . (ref($ctx->add("x")) eq "Digest::CRC" ? 1 : 0) . " " . (ref($ctx->reset()) eq "Digest::CRC" ? 1 : 0));
     my $dflt = Digest::CRC->new();
     $dflt->add($chk);
     say("oo default type: " . $dflt->hexdigest());
     my $cu = Digest::CRC->new(width => 16, init => 0xffff, xorout => 0xffff, refout => 1, poly => 0x8005, refin => 1);
     $cu->add($chk);
     say("oo custom: " . $cu->hexdigest());
-    my $cc = Digest::CRC->new(type => "crc32", cont => 1);
-    $cc->add("12345");
-    say("oo cont first: " . $cc->hexdigest());
+    $cu = Digest::CRC->new(width => 16, poly => 0x1021);
+    $cu->add($chk);
+    say("oo custom, the rest left out: " . $cu->hexdigest());
+    $cu = Digest::CRC->new(width => 12, init => 0, xorout => 0, refout => 1, poly => 0x80f, refin => 0);
+    $cu->add($chk);
+    say("oo custom width 12: " . $cu->hexdigest());
+    $cu->add("a17");
+    say("oo custom width 12, padded: " . $cu->hexdigest());
+    $cu = Digest::CRC->new(width => 40, init => 0, xorout => 0xffffffffff, refout => 0, poly => 0x0004820009, refin => 0);
+    $cu->add($chk);
+    say("oo custom width 40: " . $cu->hexdigest());
+    $cu = Digest::CRC->new(width => 24, init => 0xB704CE, xorout => 0, refout => 0, poly => 0x864CFB, refin => 0);
+    $cu->add("n88");
+    say("oo custom width 24: " . $cu->hexdigest() . " " . crcopenpgparmor_hex("n88"));
+    $cu = Digest::CRC->new(width => 5, init => 0x1f, xorout => 0x1f, refout => 1, poly => 0x05, refin => 1);
+    $cu->add($chk);
+    say("oo custom width 5: " . $cu->digest());
+    # not from Perl: its format for width 5 is "%01.25x" (25 digits)
+    $cu->add($chk);
+    say("hexdigest width 5: " . $cu->hexdigest());
+    # width 64 is always crc64, whatever the other parameters say
+    $cu = Digest::CRC->new(width => 64, init => 0xffffffffffffffff, xorout => 0xffffffffffffffff, refout => 1, poly => 0x42F0E1EBA9EA3693, refin => 1);
+    $cu->add("a");
+    say("oo width 64: " . $cu->hexdigest());
+    $cu = Digest::CRC->new(type => "crc64");
+    $cu->add("a");
+    say("oo type crc64: " . $cu->hexdigest());
+    # cont: init is the CRC of an earlier part
+    my $part = crc32("12345");
+    my $cc = Digest::CRC->new(width => 32, init => $part, xorout => 0xffffffff, refout => 1, poly => 0x04C11DB7, refin => 1, cont => 1);
     $cc->add("6789");
-    say("oo cont whole: " . $cc->hexdigest());
-    my $up = Digest::CRC->new(type => "CRC16");
-    $up->add($chk);
-    say("oo type in capitals: " . $up->hexdigest());
+    say("oo cont: " . $cc->hexdigest());
+    $cc->add("6", "789");
+    say("oo cont again: " . $cc->digest());
+    $cc = Digest::CRC->new(type => "crc32", cont => 1, init => $part);
+    $cc->add("6789");
+    say("oo type and cont: " . $cc->hexdigest());
+    $cc->reset();
+    $cc->add("6789");
+    say("oo type and cont, after reset: " . $cc->hexdigest());
+    $cc = Digest::CRC->new(type => "crcccitt", init => 0, poly => 0x8005);
+    $cc->add($chk);
+    say("oo type with init and poly: " . $cc->hexdigest() . " " . crc_hex($chk, 16, 0, 0, 0, 0x1021, 0, 0));
+    # clone
+    my $o1 = Digest::CRC->new(type => "crc16");
+    $o1->add("12345");
+    my $o2 = $o1->clone();
+    $o1->add("6789");
+    $o2->add("xyz");
+    say("clone: " . $o1->hexdigest() . " " . $o2->hexdigest() . " " . crc16_hex("12345xyz") . " " . ref($o2));
 
+    # addfile
     my str $dir = core::mkdtemp("/tmp/crc-XXXXXX");
     my str $f = $dir . "/data";
-    core::spew($f, $long);
+    foreach my $case (["small", $chk], ["one block", "x" x 32768], ["long", $long], ["empty", ""]) {
+        core::spew($f, $case->[1]);
+        my array @r = ();
+        foreach my str $type ("crc32", "crc16", "crcccitt", "crc8") {
+            my scalar $fh = core::open($f, "r");
+            my $af = Digest::CRC->new(type => $type);
+            my $ret = $af->addfile($fh);
+            core::close($fh);
+            push(@r, $af->hexdigest() . (ref($ret) eq "Digest::CRC" ? "" : " (no object)"));
+        }
+        say("addfile " . $case->[0] . ": " . join(" ", @r) . " " . (crc32_hex($case->[1]) eq $r[0] ? "same" : "DIFFERENT"));
+    }
+    core::spew($f, "6789");
     my scalar $fh = core::open($f, "r");
     my $af = Digest::CRC->new(type => "crc32");
+    $af->add("12345");
     $af->addfile($fh);
     core::close($fh);
-    say("addfile: " . ($af->digest() == core::crc32($long) ? "same" : "DIFFERENT"));
+    say("add, then addfile: " . $af->hexdigest());
+    $fh = core::open($f, "r");
+    $af = Digest::CRC->new(type => "crc64");
+    $af->addfile($fh);
+    core::close($fh);
+    say("addfile crc64: " . $af->hexdigest() . " " . crc64_hex("6789"));
+    $fh = core::open($f, "r");
+    $af = Digest::CRC->new(width => 16, init => 0xffff, xorout => 0, refout => 0, poly => 0x1021, refin => 0);
+    $af->addfile($fh);
+    core::close($fh);
+    say("addfile custom: " . $af->hexdigest() . " " . crcccitt_hex("6789"));
     core::unlink($f);
     core::rmdir($dir);
 
-    try { Digest::CRC->new(type => "crc99"); } catch ($e) { print("error: " . $e); }
+    foreach my str $type ("crc99", "CRC16", "") {
+        try {
+            Digest::CRC->new(type => $type);
+            say("unknown type [" . $type . "]: no error");
+        } catch ($e) {
+            say("unknown type [" . $type . "]: error: " . $e);
+        }
+    }
+    # not from Perl, which has no such check
     try { crc("x", 65, 0, 0, 0, 1, 0, 0); } catch ($e) { print("error: " . $e); }
     return 0;
 }

@@ -789,6 +789,20 @@ func main() int {
     say("bytes: " . length($bytes) . " bytes, " . dump_v($d6));
     @f = from_toml("a = \"" . core::byte(0xFF) . core::byte(0xFE) . "\"\n");
     say("bad bytes: " . dump_v($f[0]) . " " . esc($f[1]));
+    # noncharacters are Unicode scalar values, so TOML takes them (tomllib
+    # does); surrogates and values above U+10FFFF are not UTF-8
+    my $d7 = from_toml("a = \"" . core::pack("C*", 0xEF, 0xBF, 0xBF, 0xF4, 0x8F, 0xBF, 0xBF, 0xEF, 0xB7, 0x90) . "\" # "
+        . core::pack("C*", 0xEF, 0xBF, 0xBE) . "\n");
+    say("noncharacter bytes: " . dump_v($d7));
+    @f = from_toml("a = \"" . core::pack("C*", 0xED, 0xA0, 0x80) . "\"\n");
+    say("surrogate bytes: " . dump_v($f[0]) . " " . esc($f[1]));
+    @f = from_toml("a = \"" . core::pack("C*", 0xF4, 0x90, 0x80, 0x80) . "\"\n");
+    say("bytes above U+10FFFF: " . dump_v($f[0]) . " " . esc($f[1]));
+    @f = from_toml("a = \"" . core::pack("C*", 0xC0, 0xAF) . "\"\n");
+    say("overlong bytes: " . dump_v($f[0]) . " " . esc($f[1]));
+    doc("negative-zero", 1, "a = -0.0\nb = +0.0\nc = -0e0\nd = 0.0\ne = -0\n");
+    doc("empty", 1, "");
+    doc("only-comment", 1, "# nothing\n");
 
     # ---- to_toml
     say("w1: " . esc(to_toml({})));
