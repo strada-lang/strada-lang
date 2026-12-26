@@ -1,0 +1,13 @@
+# EXPECT: module main
+# A frame of a function written in a module names the module's file
+# (core::caller, stack traces, Carp); compiled code named the main file.
+use lib "lib";
+use List;
+func kind(str $p) str { if (index($p, "List.strada") >= 0) { return "module"; } if (index($p, "caller_file_of_module_function") >= 0) { return "main"; } return "other:" . $p; }
+func here() str { my $c = core::caller(); return kind($c->{"file"}); }
+func main() int {
+    my str $in_mod = "";
+    List::any(func ($v) { my $c = core::caller(); $in_mod = kind($c->{"file"}); return 1; }, [1]);
+    say($in_mod . " " . here());
+    return 0;
+}

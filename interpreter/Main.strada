@@ -187,9 +187,7 @@ func repl_quoted_regex_end(str $input, int $i, int $len) int {
     }
     if ($j >= $len) { return 0; }
     my int $open = char_at($input, $j);
-    if (char_at($input, $i) == 109) {
-        if ($open != 47) { return 0; }
-    } elsif (lex_qr_delim_ok($open) != 1) {
+    if (lex_qr_delim_ok($open) != 1) {
         return 0;
     }
     my int $close = $open;

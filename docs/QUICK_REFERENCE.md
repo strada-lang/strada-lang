@@ -889,6 +889,8 @@ if ($str =~ /pattern/) { ... }       # Match
 if ($str !~ /pattern/) { ... }       # Negated match
 $str =~ s/old/new/;                  # Substitute first
 $str =~ s/old/new/g;                 # Substitute all
+$path =~ s|/usr/|/opt/|;             # other delimiters after =~: | , ! # and brackets
+$str =~ s{old}{new}g;                # s{..}{..}, s(..)(..); also m|..|, m{..}, m,..,
 
 # With anchors and special patterns
 if ($str =~ /^start/) { ... }        # Start anchor

@@ -1,0 +1,16 @@
+# EXPECT: a/b/a/b s/s/s 0,z,z,9 4 abab 6
+# (X) x N where a list is wanted repeats the list (Perl): it was the string
+# "sss" for a single parenthesized item, and the VM printed ARRAY(0x..)
+# for any list repetition used as a list item.
+func cnt(scalar ...@a) int { return scalar(@a); }
+func main() int {
+    my array @o = ();
+    push(@o, join("/", ("a", "b") x 2));
+    push(@o, join("/", ("s") x 3));
+    my @l = (0, ("z") x 2, 9); push(@o, join(",", @l));
+    push(@o, cnt(("q") x 4));
+    my $s = ("ab") x 2; push(@o, $s);
+    push(@l, ("p") x 2); push(@o, scalar(@l));
+    say(join(" ", @o));
+    return 0;
+}

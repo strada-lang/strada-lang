@@ -1,0 +1,17 @@
+# EXPECT: REF REF REF REF SCALAR ARRAY HASH CODE 1,2 x 2
+# \[...], \{...}, \\$x and \func are references to references: ref() is
+# "REF" (compiled said ARRAY / HASH / CODE, so \["sql", 1] looked like
+# ["sql", 1]); what they refer to is unchanged.
+func main() int {
+    my $ra = \[1, 2];
+    my $rh = \{ k => "x" };
+    my $v = 5;
+    my $rr = \\$v;
+    my $rc = \func () { return 2; };
+    my array @o = (ref($ra), ref($rh), ref($rr), ref($rc), ref(\$v), ref([1]), ref({}), ref(func () { return 1; }));
+    push(@o, join(",", @{$$ra}));
+    push(@o, ${$rh}->{"k"});
+    push(@o, ${$rc}->());
+    say(join(" ", @o));
+    return 0;
+}

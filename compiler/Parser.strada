@@ -60,6 +60,9 @@ func parser_bi(scalar $parser) scalar {
     # VM registers them as globals before it compiles anything
     my hash %pq = ();
     $rec{"pq"} = \%pq;
+    # method calls written with parentheses: "name<tab>package" => place
+    my hash %mc = ();
+    $rec{"mc"} = \%mc;
     # `$obj->name` written without parentheses (field_access_fix), and the
     # field names of every native struct declared
     my array @fa_nodes = ();
@@ -3531,6 +3534,15 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     # - base_object: the original object (needed for OOP method calls)
                     my scalar $call = ast_new_method_call($field, $field_tok->{"value"});
                     $call->{"base_object"} = $left;
+                    # noted for private_method_check: name + package -> place
+                    my scalar $mc_bi = parser_bi($parser);
+                    my scalar $mc_map = $mc_bi->{"mc"};
+                    if (length(reftype($mc_map)) > 0) {
+                        my str $mc_key = "" . $field_tok->{"value"} . "\t" . $parser->{"current_package"};
+                        if (!defined($mc_map->{$mc_key})) {
+                            $mc_map->{$mc_key} = "" . $parser->{"filename"} . ":" . $field_tok->{"line"};
+                        }
+                    }
 
                     # Parse arguments (with spread operator support)
                     if (!parser_check($parser, "RPAREN")) {

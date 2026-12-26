@@ -1,0 +1,14 @@
+# COMPILE-ERROR: method 'secret' is private to package K and cannot be called from package main
+# VM-COMPILE-ERROR: method 'secret' is private to package K
+# A private function used to be callable as a method from any package.
+package K;
+func new(str $c) scalar { return bless({}, $c); }
+private func secret(scalar $self) str { return "secret"; }
+func open_one(scalar $self) str { return $self->secret() . "!"; }
+package main;
+func main() int {
+    my $o = K::new("K");
+    say($o->open_one());
+    say($o->secret());
+    return 0;
+}

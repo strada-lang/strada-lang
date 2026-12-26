@@ -1,0 +1,21 @@
+# EXPECT: 11 Pa|b,c!d a|bCc!d a|b,cEd [x]|b,c!d <a>|b,c!d a|B,c!d a::b a#b xy nomatch 3
+# m and s take delimiters other than "/" after =~ / !~ (results are Perl's):
+# s|a|b|, s,a,b,, s!a!b!, s{a}{b}, s{a} {b}, s(a)(b), s#a#b#, m|a|, m,a,, m{a}.
+func main() int {
+    my str $s = "a|b,c!d";
+    my str $o = "";
+    $o .= ($s =~ m|a\|b|) ? "1" : "0"; $o .= ("xa" =~ m|a\|b|) ? "1" : "0";
+    my str $t = $s; $t =~ s|\||P|; $o .= " " . $t;
+    $t = $s; $t =~ s,\,,C,; $o .= " " . $t;
+    $t = $s; $t =~ s!\!!E!; $o .= " " . $t;
+    $t = $s; $t =~ s{a}{[x]}; $o .= " " . $t;
+    $t = $s; $t =~ s{(a)} {<$1>}; $o .= " " . $t;
+    $t = $s; $t =~ s(b)(B)g; $o .= " " . $t;
+    $t = "a/b"; $t =~ s|/|::|; $o .= " " . $t;
+    $t = "a.b"; $t =~ s#\.#\##; $o .= " " . $t;
+    if ("x,y" =~ m,(\w)\,(\w),) { $o .= " " . $1 . $2; }
+    if ("AbC" !~ m{abd}i) { $o .= " nomatch"; }
+    my int $m = 6; my int $q = $m / 2;
+    say($o . " " . $q);
+    return 0;
+}

@@ -7948,6 +7948,21 @@ func gen_expression_ref(scalar $cg, scalar $expr) void {
     } elsif ($ref_type eq "$" && ($cg->{"uses_tie"} + 0) == 0 && elem_ref_node_kind($expr->{"target"}) > 0) {
         gen_elem_ref($cg, $expr->{"target"});
     } else {
+        # \[...], \{...}, \\X, \func: a reference to a reference (ref() is
+        # "REF"; it was "ARRAY" / "HASH", so \["sql", 1] could not be told
+        # from ["sql", 1])
+        my int $rr_tt = $expr->{"target"}->{"type"};
+        if ($ref_type eq "$" && (($rr_tt == NODE_ANON_ARRAY() && !$expr->{"target"}->{"is_list"})
+            || $rr_tt == NODE_ANON_HASH() || $rr_tt == NODE_REF() || $rr_tt == NODE_ANON_FUNC())) {
+            emit($cg, "strada_new_ref_to_ref(");
+            gen_expression($cg, $expr->{"target"});
+            if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr->{"target"}) == 1) {
+                emit($cg, ", 1)");
+            } else {
+                emit($cg, ", 0)");
+            }
+            return;
+        }
         # \"lit", \(f()), \[...]: the target is an owned temporary, so the
         # new reference takes it over. strada_new_ref() increfs, which
         # leaked the temporary (e.g. 32 bytes per `\"str"`).

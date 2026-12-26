@@ -1,0 +1,18 @@
+# EXPECT: secret! pub
+# A private function called as a method from its own package works, and a
+# name that is public somewhere is not refused.
+package K;
+func new(str $c) scalar { return bless({}, $c); }
+private func secret(scalar $self) str { return "secret"; }
+private func both(scalar $self) str { return "priv"; }
+func open_one(scalar $self) str { return $self->secret() . "!"; }
+package L;
+func new(str $c) scalar { return bless({}, $c); }
+func both(scalar $self) str { return "pub"; }
+package main;
+func main() int {
+    my $o = K::new("K");
+    my $l = L::new("L");
+    say($o->open_one() . " " . $l->both());
+    return 0;
+}

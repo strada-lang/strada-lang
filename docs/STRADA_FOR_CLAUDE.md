@@ -990,6 +990,8 @@ Match modifiers:
 $str =~ s/old/new/;                  # first match
 $str =~ s/old/new/g;                 # all matches
 $str =~ s/(\d+)/uc($1)/eg;           # /e: replacement is Strada code
+$path =~ s|/usr/|/opt/|;             # other delimiters after =~: | , ! # and brackets
+$str =~ s{old}{new}g;                # s{..}{..}, s(..)(..); also m|..|, m{..}, m,..,
 ```
 
 ### Transliteration

@@ -182,6 +182,7 @@ static inline int64_t strada_floored_mod(int64_t a, int64_t b) {
 #define STRADA_SVf_BOOL         ((uint16_t)(1u << 6))  /* STRADA_INT: canonical boolean (JSON true/false) */
 #define STRADA_SVf_MAY_SELF_REF ((uint16_t)(1u << 7))  /* ARRAY/HASH: may hold direct self-cycle */
 #define STRADA_SVf_CC_BUFFERED  ((uint16_t)(1u << 8))  /* Cycle GC purple root buffer membership */
+#define STRADA_SVf_REF_TO_REF  ((uint16_t)(1u << 6))  /* STRADA_REF (shares the bit of the INT-only BOOL): made by \\[...] / \\{...} / \\\\X, a reference to a reference */
 #define STRADA_SVf_SLOT_REF     ((uint16_t)(1u << 9))  /* STRADA_REF: stack StradaValue** slot reference */
 #define STRADA_SVf_CELL_REF     ((uint16_t)(1u << 10)) /* STRADA_REF: closure cell StradaValue** reference */
 /* bits 11-13: cycle-collector colour (BLACK=0 outside a collection); while
@@ -1919,6 +1920,7 @@ StradaValue* strada_ref_hash(StradaHash **ptr);       /* Reference to hash */
 /* New Perl-style reference functions */
 StradaValue* strada_new_ref(StradaValue *target, char ref_type);  /* \$var, \@arr, \%hash */
 StradaValue* strada_new_ref_take(StradaValue *target, char ref_type);
+StradaValue* strada_new_ref_to_ref(StradaValue *target, int take);   /* \[...]: ref() is "REF" */
 StradaValue* strada_elem_ref_av(StradaValue *container, int64_t idx);   /* \$a[i]: aliases the element */
 StradaValue* strada_elem_ref_hv(StradaValue *container, StradaValue *key); /* \$h{k}: aliases the element */  /* takes ownership — no incref */
 StradaValue* strada_call_named_guarded(StradaValue *name_sv, StradaValue *arg_sv);  /* dlsym + try frame; [status, payload] */

@@ -29402,6 +29402,10 @@ const char* strada_reftype(StradaValue *ref) {
         StradaValue *target = ref->value.rv;
         if (!target) return "";
         if (STRADA_IS_TAGGED_INT(target)) return "SCALAR";
+        /* \[...] / \{...} / \\X: a reference to a reference (Perl: "REF").
+         * Without the mark it looks like the wrapper of a container
+         * variable, which the chain below reads through. */
+        if (ref->flags & STRADA_SVf_REF_TO_REF) return "REF";
 
         /* Follow reference chain until we reach non-REF value */
         /* This handles cases like \@arr where @arr is already a reference */
@@ -29946,6 +29950,27 @@ StradaValue* strada_elem_ref_hv(StradaValue *c, StradaValue *key) {
     StradaValue *er = strada_new_ref(e, '$');
     if (e && e != strada_undef_static()) elem_ref_register(er, csv, 0, key);
     return er;
+}
+
+/* \EXPR where EXPR is itself a reference value (\[1, 2], \{...}, \\$x):
+ * a reference to it, marked so that ref() says "REF". take: the caller's
+ * reference to target is handed over. */
+StradaValue* strada_new_ref_to_ref(StradaValue *target, int take) {
+    if (!target) return strada_new_undef();
+    StradaValue *ref = strada_value_alloc();
+    ref->type = STRADA_REF;
+    ref->refcount = 1;
+    if (STRADA_IS_TAGGED_INT(target)) {
+        ref->value.rv = strada_value_alloc();
+        ref->value.rv->type = STRADA_INT;
+        ref->value.rv->refcount = 1;
+        ref->value.rv->value.iv = STRADA_TAGGED_INT_VAL(target);
+        return ref;
+    }
+    ref->value.rv = target;
+    if (!take) strada_incref(target);
+    if (target->type == STRADA_REF || target->type == STRADA_CLOSURE) ref->flags |= STRADA_SVf_REF_TO_REF;
+    return ref;
 }
 
 StradaValue* strada_new_ref_take(StradaValue *target, char ref_type) {

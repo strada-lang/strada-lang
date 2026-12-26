@@ -1,0 +1,29 @@
+# EXPECT: CLEAR EXTEND2 STORE0 STORE1 | FETCHy
+# List assignment to a tied array calls EXTEND with the count (the VM did
+# not), and push(@{$h{k}}, v) on a tied hash reads the element without
+# calling STORE (the VM stored the same array back).
+package TA;
+our str $log = "";
+func TIEARRAY(str $c) scalar { return bless({ a => [] }, $c); }
+func CLEAR(scalar $s) void { $log .= "CLEAR "; $s->{"a"} = []; }
+func EXTEND(scalar $s, int $n) void { $log .= "EXTEND" . $n . " "; }
+func STORE(scalar $s, int $i, scalar $v) void { $log .= "STORE" . $i . " "; $s->{"a"}->[$i] = $v; }
+func FETCH(scalar $s, int $i) scalar { return $s->{"a"}->[$i]; }
+func FETCHSIZE(scalar $s) int { return scalar(@{$s->{"a"}}); }
+func take() str { my str $l = $log; $log = ""; return $l; }
+package TH;
+func TIEHASH(str $c) scalar { return bless({ y => [1] }, $c); }
+func FETCH(scalar $s, scalar $k) scalar { $TA::log .= "FETCH" . $k . " "; return $s->{$k}; }
+func STORE(scalar $s, scalar $k, scalar $v) void { $TA::log .= "STORE" . $k . " "; $s->{$k} = $v; }
+package main;
+func main() int {
+    my array @a; tie(@a, "TA");
+    @a = (7, 8);
+    my str $o = TA::take() . "| ";
+    my hash %h; tie(%h, "TH");
+    push(@{$h{"y"}}, 2);
+    $o .= TA::take();
+    $o =~ s/ $//;
+    say($o);
+    return 0;
+}

@@ -972,8 +972,30 @@ func ast_new_call(str $name) scalar {
 }
 
 # Add argument to call
+# `(X) x N` where a list is wanted: the parenthesized left side is a list
+# of one item, repeated (Perl). join("/", ("s") x 3) was "sss".
+func ast_rep_list(scalar $e) void {
+    if (!$e) { return; }
+    if ($e->{"type"} != NODE_BINARY_OP()) { return; }
+    if ("" . $e->{"op"} ne "x") { return; }
+    my scalar $rl_left = $e->{"left"};
+    if (!$rl_left) { return; }
+    if (($rl_left->{"in_parens"} + 0) != 1) { return; }
+    if ($rl_left->{"type"} == NODE_ANON_ARRAY() && $rl_left->{"is_list"}) { return; }
+    my scalar $rl_wrap = ast_new_anon_array();
+    $rl_wrap->{"is_list"} = 1;
+    $rl_left->{"in_parens"} = 0;
+    ast_add_array_elem($rl_wrap, $rl_left);
+    $e->{"left"} = $rl_wrap;
+}
+
 func ast_add_arg(scalar $call, scalar $arg) void {
     my scalar $args = $call->{"args"};
+    # a list-taking builtin or a user function takes (X) x N as a list
+    if ($arg && $arg->{"type"} == NODE_BINARY_OP() && builtin_max_args("" . $call->{"name"}) == 0
+        && "" . $call->{"name"} ne "scalar") {
+        ast_rep_list($arg);
+    }
     # push(@a, ()) / f(1, (), 2): an empty list passes no argument.
     if ($arg && $arg->{"is_empty_list"}) { return; }
     # f(@a = LIST): the array's elements (scalar(@a = LIST) counts them)
@@ -1301,6 +1323,7 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
     # two elements and [()] is empty, as in Perl.
     if ($elem && $elem->{"is_empty_list"}) { return; }
     if ($elem && $elem->{"type"} == NODE_ASSIGN()) { $elem = ast_cont_assign_list($elem); }
+    if ($elem && $elem->{"type"} == NODE_BINARY_OP()) { ast_rep_list($elem); }
     # `k => v` in a list is two elements (Perl: => is a comma), so
     # (a => 1, b => 2) and [a => 1] are flat 4- and 2-element lists.
     if ($elem && $elem->{"is_pair"}) {
@@ -2137,8 +2160,75 @@ func bi_args_call_error(scalar $ck, scalar $rec) str {
 # arguments than the builtin takes; an empty list when there are none. The
 # parser noted the candidates (parser_note_call), so a program without one
 # costs nothing here.
+# A method call written outside package K to a name that is only ever a
+# `private` function (of K, or of other packages) is an error: private
+# functions are still registered for dispatch, so the call used to work.
+# Decided on names alone: when any public function of that name exists
+# anywhere in the program, or a unit's functions are not all known, nothing
+# is reported.
+func private_method_check(scalar $program, scalar $errs) void {
+    my scalar $bi = $program->{"bi"};
+    if (length(reftype($bi)) == 0) { return; }
+    my scalar $mc = $bi->{"mc"};
+    if (length(reftype($mc)) == 0) { return; }
+    my scalar $hs = $program->{"hold_state"};
+    if (length(reftype($hs)) > 0) {
+        if ($hs->{"deferred_units"}) { return; }
+    }
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"} + 0;
+    # nearly every program has no private function outside package main:
+    # look before building anything
+    my int $pre = 0;
+    my int $pi = 0;
+    while ($pi < $fc) {
+        if (($funcs->[$pi]->{"is_private"} + 0) == 1) { $pre = 1; last; }
+        $pi = $pi + 1;
+    }
+    if ($pre == 0) { return; }
+    my hash %priv = ();
+    my hash %pub = ();
+    my int $any = 0;
+    my int $fi = 0;
+    while ($fi < $fc) {
+        my scalar $fn = $funcs->[$fi];
+        $fi = $fi + 1;
+        my str $bn = "" . $fn->{"bare_name"};
+        if (length($bn) == 0) { $bn = "" . $fn->{"name"}; }
+        if (($fn->{"is_private"} + 0) == 1 && "" . $fn->{"package"} ne "main" && length("" . $fn->{"package"}) > 0) {
+            $priv{$bn} = "" . $priv{$bn} . " " . $fn->{"package"} . " ";
+            $any = 1;
+        } else {
+            $pub{$bn} = 1;
+        }
+    }
+    if ($any == 0) { return; }
+    my array @keys = keys(%{$mc});
+    my int $ki = 0;
+    while ($ki < scalar(@keys)) {
+        my str $k = $keys[$ki];
+        $ki = $ki + 1;
+        my int $tab = index($k, "\t");
+        if ($tab < 0) { next; }
+        my str $mname = substr($k, 0, $tab);
+        my str $mpkg = substr($k, $tab + 1, length($k) - $tab - 1);
+        if (length($mpkg) == 0) { $mpkg = "main"; }
+        if (!defined($priv{$mname})) { next; }
+        if (defined($pub{$mname})) { next; }
+        my str $owners = "" . $priv{$mname};
+        if (index($owners, " " . $mpkg . " ") >= 0) { next; }
+        my str $where = "" . $mc->{$k};
+        my str $own1 = substr($owners, 1, length($owners) - 2);
+        my int $sp = index($own1, " ");
+        if ($sp > 0) { $own1 = substr($own1, 0, $sp); }
+        push(@{$errs}, $where . ": error: method '" . $mname . "' is private to package " . $own1
+            . " and cannot be called from package " . $mpkg);
+    }
+}
+
 func builtin_args_check(scalar $program, str $filename) scalar {
     my array @errs = ();
+    private_method_check($program, \@errs);
     my scalar $bi = $program->{"bi"};
     if (length(reftype($bi)) == 0) { return \@errs; }
     my scalar $over = $bi->{"over"};

@@ -4005,6 +4005,32 @@ static void compile_mutable_array_target(CompCtx *ctx, StradaValue *a) {
         if (it == NI_DEREF_HASH) ok_inner = 1;
         if (sg && sg[0] == '@' && ok_inner) {
             VMLValueTarget lv = compile_lvalue_prepare(ctx, inner);
+            if (lv.kind != LV_NONE && g_vm_uses_tie) {
+                /* in a program with tie the array is stored back only when
+                 * it was just created: storing an existing one called a tied
+                 * container's STORE (compiled code and Perl do not) */
+                compile_lvalue_load(ctx, &lv);
+                int oslot = ctx_add_local(ctx, "__avv_o", '$');
+                emit_reset_store_local(ctx, oslot);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)oslot);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_AUTOVIV_ARRAY);
+                vm_chunk_emit(ctx->chunk, 1);
+                int tslot = ctx_add_local(ctx, "__avv_t", '$');
+                emit_reset_store_local(ctx, tslot);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)oslot);
+                vm_chunk_emit(ctx->chunk, OP_DEFINED);
+                vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                size_t had_patch = emit_patch_u16(ctx);
+                compile_lvalue_store_slot(ctx, &lv, tslot, 0);
+                patch_u16(ctx, had_patch, (uint16_t)ctx->chunk->code_len);
+                compile_lvalue_finish(ctx, &lv);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)tslot);
+                return;
+            }
             if (lv.kind != LV_NONE) {
                 compile_lvalue_load(ctx, &lv);
                 vm_chunk_emit(ctx->chunk, OP_BUILTIN);
@@ -4261,6 +4287,10 @@ static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
     if (t == NI_BINARY_OP) {
         if (ast_int(a, "list_or_empty") == 1) return 1;
         const char *oop = ast_str(a, "op");
+        if (oop && strcmp(oop, "x") == 0) {
+            StradaValue *xl = ast_deref(ast_get(a, "left"));
+            if (xl && !STRADA_IS_TAGGED_INT(xl) && (int)ast_int(xl, "type") == NI_ANON_ARRAY && ast_int(xl, "is_list") == 1) return 1;
+        }
         if (oop && (strcmp(oop, "//") == 0 || strcmp(oop, "||") == 0) && vm_is_empty_list_node(ast_get(a, "right"))) return 1;
         return 0;
     }
@@ -4418,6 +4448,15 @@ static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem) {
         /* A // () / A || () in a list: A as one item, or nothing (Perl) */
         if (ast_int(elem, "list_or_empty") == 1) return 2;
         const char *oop = ast_str(elem, "op");
+        /* (LIST) x N as a list item: the repeated list's elements */
+        if (ast_int(elem, "list_rep") == 1) return 2;
+        if (oop && strcmp(oop, "x") == 0) {
+            StradaValue *xl = ast_deref(ast_get(elem, "left"));
+            if (xl && !STRADA_IS_TAGGED_INT(xl) && (int)ast_int(xl, "type") == NI_ANON_ARRAY && ast_int(xl, "is_list") == 1) {
+                strada_hash_set(elem->value.hv, "list_rep", STRADA_MAKE_TAGGED_INT(1));
+                return 2;
+            }
+        }
         if (oop && (strcmp(oop, "//") == 0 || strcmp(oop, "||") == 0) && vm_is_empty_list_node(ast_get(elem, "right"))) {
             strada_hash_set(elem->value.hv, "list_or_empty", STRADA_MAKE_TAGGED_INT(1));
             return 2;
@@ -5199,6 +5238,15 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
     }
 
     case NI_BINARY_OP: {
+        if (ast_int(node, "list_rep") == 1) {
+            /* flagged by vm_array_flatten_kind: (LIST) x N as a new array */
+            compile_expr(ctx, ast_get(node, "left"));
+            compile_expr(ctx, ast_get(node, "right"));
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_LIST_REPEAT);
+            vm_chunk_emit(ctx->chunk, 2);
+            break;
+        }
         if (ast_int(node, "list_or_empty") == 1) {
             /* flagged by vm_array_flatten_kind: a new 0- or 1-element array */
             int oe_slot = ctx_get_or_add_local(ctx, "__oe_tmp", '$');
@@ -7526,6 +7574,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (strcmp(name, "warn") == 0) { for (int i = 0; i < argc; i++) compile_expr(ctx, ast_arr_get(args, i)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_WARN); vm_chunk_emit(ctx->chunk, (uint8_t)argc); break; }
         if (strcmp(name, "named_captures") == 0 && argc == 0) { vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_NAMED_CAPTURES); vm_chunk_emit(ctx->chunk, 0); break; }
         if (strcmp(name, "captures") == 0 && argc == 0) { vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CAPTURES); vm_chunk_emit(ctx->chunk, 0); break; }
+        if (strcmp(name, "capture") == 0 && argc < 2 && ast_int(node, "bi_bare") == 1) {
+            /* compiled: "too few arguments to 'capture'" at compile time */
+            fprintf(stderr, "VM compile error (line %d): too few arguments to 'capture': expected 2, got %d\n",
+                    (int)ast_int(node, "line"), argc);
+            ctx->errors++;
+            vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+            break;
+        }
         if (strcmp(name, "capture") == 0 && argc == 2) { compile_expr(ctx, ast_arr_get(args, 0)); compile_expr(ctx, ast_arr_get(args, 1)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CAPTURE); vm_chunk_emit(ctx->chunk, 2); break; }
         if (strcmp(name, "repeat") == 0 && argc == 2) { compile_expr(ctx, ast_arr_get(args, 0)); compile_expr(ctx, ast_arr_get(args, 1)); vm_chunk_emit(ctx->chunk, OP_STR_REPEAT); break; }
         if (strcmp(name, "slurp") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CORE_SLURP); vm_chunk_emit(ctx->chunk, 1); break; }

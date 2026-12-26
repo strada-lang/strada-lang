@@ -1,4 +1,5 @@
 # COMPILE-ERROR: too few arguments to 'capture'
+# VM-COMPILE-ERROR: too few arguments to 'capture'
 # A program's own function named like the builtin, called bare with one
 # argument: it reached gcc as invalid C.
 func capture(scalar $code) str { $code->(); return "captured"; }

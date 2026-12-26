@@ -935,10 +935,36 @@ func lex_pp_try_skip_quote_op(str $src, int $len, int $ws, int $sc, str $kw, int
     my int $open_c = 0;
     my int $close_c = 0;
     if ($kw eq "s" || $kw eq "tr" || $kw eq "y" || $kw eq "m") {
-        # Real lexer only recognizes m/, s///, tr///, y/// with no whitespace before '/'.
-        if ($had_ws == 1 || $d != '/') { return -1; }
-        $open_c = '/';
-        $close_c = '/';
+        # Real lexer only recognizes m/, s///, tr///, y/// with no whitespace
+        # before the delimiter; m and s take other delimiters after =~ / !~.
+        if ($had_ws == 1) { return -1; }
+        if ($d == '/') {
+            $open_c = '/';
+            $close_c = '/';
+        } elsif (($kw eq "s" || $kw eq "m") && $can_subst == 1 && lex_ms_delim_ok($d) == 1) {
+            $open_c = $d;
+            $close_c = lex_hd_close_delim($d);
+            if ($open_c != $close_c && $parts == 2) {
+                # s{a}{b}: two bracketed parts
+                my hash %bx = ();
+                $bx{"n"} = $line_box->{"n"};
+                my int $bc = lex_pp_skip_delim_body($src, $len, $j + 1, $open_c, $close_c, \%bx);
+                if ($bc < 0) { return -1; }
+                while ($bc < $len && (char_at($src, $bc) == ' ' || char_at($src, $bc) == '\t')) { $bc = $bc + 1; }
+                if ($bc >= $len) { return -1; }
+                my int $o2 = char_at($src, $bc);
+                $bc = lex_pp_skip_delim_body($src, $len, $bc + 1, $o2, lex_hd_close_delim($o2), \%bx);
+                if ($bc < 0) { return -1; }
+                while ($bc < $len) {
+                    my int $bf = char_at($src, $bc);
+                    if ($bf >= 'a' && $bf <= 'z') { $bc = $bc + 1; } else { last; }
+                }
+                $line_box->{"n"} = $bx{"n"};
+                return $bc;
+            }
+        } else {
+            return -1;
+        }
     } elsif ($d == '(') {
         $open_c = '('; $close_c = ')';
     } elsif ($d == '[') {
@@ -2906,6 +2932,18 @@ func lex_qr_delim_ok(int $d) int {
 # an escaped bracket as it is; with any other delimiter an escaped
 # delimiter is that character (Perl). Called at the opening delimiter.
 func lex_read_qr_delimited(scalar $lexer, int $token_line, int $open) str {
+    return lex_read_delimited_msg($lexer, $token_line, $open, "Unterminated qr// literal");
+}
+
+# Delimiters m and s take besides "/": the qr set and ",". Only right
+# after =~ or !~, so `m(1)` elsewhere is still a call.
+func lex_ms_delim_ok(int $d) int {
+    if ($d == '/') { return 0; }
+    if ($d == ',') { return 1; }
+    return lex_qr_delim_ok($d);
+}
+
+func lex_read_delimited_msg(scalar $lexer, int $token_line, int $open, str $unterm_msg) str {
     my int $close = $open;
     if ($open == '{') { $close = '}'; }
     if ($open == '(') { $close = ')'; }
@@ -2944,8 +2982,86 @@ func lex_read_qr_delimited(scalar $lexer, int $token_line, int $open) str {
         sb_append($sb, substr_bytes($source, $lexer->{"pos"}, 1));
         lex_advance($lexer);
     }
-    lex_error($lexer, "Unterminated qr// literal", $token_line, $lexer->{"tok_col"});
+    lex_error($lexer, $unterm_msg, $token_line, $lexer->{"tok_col"});
     return "";
+}
+
+# m|pattern|flags, m{pattern}flags, ... (the lexer stands at the `m`)
+func lex_read_match_delimited(scalar $lexer, int $token_line) scalar {
+    lex_advance($lexer);
+    my str $pat = lex_read_delimited_msg($lexer, $token_line, lex_current_code($lexer), "Unterminated regex literal");
+    my scalar $flags_sb = sb_new();
+    while (!lex_at_end($lexer)) {
+        my int $f = lex_current_code($lexer);
+        if ($f == 'g' || $f == 'i' || $f == 'm' || $f == 's' || $f == 'x') {
+            sb_append($flags_sb, chr($f));
+            lex_advance($lexer);
+        } else {
+            last;
+        }
+    }
+    my hash %token = ();
+    $token{"type"} = "REGEX_LITERAL";
+    $token{"pattern"} = $pat;
+    $token{"flags"} = sb_to_string($flags_sb);
+    $token{"line"} = $token_line;
+    return \%token;
+}
+
+# s|pattern|replacement|flags, s{pattern}{replacement}flags, ... (the lexer
+# stands at the `s`). With brackets, white space may separate the two parts.
+func lex_read_subst_delimited(scalar $lexer, int $token_line) scalar {
+    my int $saved_hd_pos = $lexer->{"heredoc_resume_pos"};
+    my int $saved_hd_line = $lexer->{"heredoc_resume_line"};
+    $lexer->{"heredoc_resume_pos"} = 0;
+    $lexer->{"heredoc_resume_line"} = 0;
+    lex_advance($lexer);
+    my int $open = lex_current_code($lexer);
+    my str $pat_str = lex_read_delimited_msg($lexer, $token_line, $open, "Unterminated substitution literal");
+    my str $repl_str = "";
+    if ($open == '{' || $open == '(' || $open == '[' || $open == '<') {
+        while (!lex_at_end($lexer)) {
+            my int $wc = lex_current_code($lexer);
+            if ($wc == ' ' || $wc == '\t' || $wc == '\n' || $wc == '\r') {
+                lex_advance($lexer);
+            } else {
+                last;
+            }
+        }
+        my int $open2 = lex_current_code($lexer);
+        if (lex_at_end($lexer) || !($open2 == '{' || $open2 == '(' || $open2 == '[' || $open2 == '<')) {
+            lex_error($lexer, "Substitution replacement not found: expected an opening bracket after the pattern", $token_line, $lexer->{"tok_col"});
+        }
+        $repl_str = lex_read_delimited_msg($lexer, $token_line, $open2, "Unterminated substitution literal");
+    } else {
+        # the pattern reader consumed the middle delimiter: step back onto
+        # it, since the replacement reader starts at an opening delimiter
+        $lexer->{"pos"} = $lexer->{"pos"} - 1;
+        $repl_str = lex_read_delimited_msg($lexer, $token_line, $open, "Unterminated substitution literal");
+    }
+    my scalar $flags_sb = sb_new();
+    while (!lex_at_end($lexer)) {
+        my int $f = lex_current_code($lexer);
+        if ($f == 'g' || $f == 'i' || $f == 'm' || $f == 's' || $f == 'x' || $f == 'e' || $f == 'r') {
+            sb_append($flags_sb, chr($f));
+            lex_advance($lexer);
+        } else {
+            last;
+        }
+    }
+    my str $flags_str = sb_to_string($flags_sb);
+    if (index($flags_str, "e") < 0) {
+        $repl_str = lex_unescape_subst_repl($repl_str);
+    }
+    $lexer->{"heredoc_resume_pos"} = $saved_hd_pos;
+    $lexer->{"heredoc_resume_line"} = $saved_hd_line;
+    my hash %token = ();
+    $token{"type"} = "SUBST_LITERAL";
+    $token{"pattern"} = $pat_str;
+    $token{"replacement"} = $repl_str;
+    $token{"flags"} = $flags_str;
+    $token{"line"} = $token_line;
+    return \%token;
 }
 
 # qr/pattern/flags (the lexer stands at the opening delimiter)
@@ -3993,6 +4109,26 @@ func lex_hd_find_line_end(str $source, int $src_len, int $scan_pos) scalar {
                         next;
                     }
                 }
+                if ($can_subst == 1 && ($word eq "s" || $word eq "m") && $scan_pos < $src_len
+                    && lex_ms_delim_ok(char_at($source, $scan_pos)) == 1) {
+                    my int $msd = char_at($source, $scan_pos);
+                    $scan_pos = lex_hd_scan_delim($source, $src_len, $scan_pos, $msd, \%st);
+                    if ($word eq "s" && $scan_pos > 0) {
+                        if ($msd == '{' || $msd == '(' || $msd == '[' || $msd == '<') {
+                            while ($scan_pos < $src_len && (char_at($source, $scan_pos) == ' ' || char_at($source, $scan_pos) == '\t')) {
+                                $scan_pos = $scan_pos + 1;
+                            }
+                            if ($scan_pos < $src_len) {
+                                $scan_pos = lex_hd_scan_delim($source, $src_len, $scan_pos, char_at($source, $scan_pos), \%st);
+                            }
+                        } elsif ($scan_pos < $src_len) {
+                            $scan_pos = lex_hd_scan_delim($source, $src_len, $scan_pos - 1, $msd, \%st);
+                        }
+                    }
+                    $can_regex = 0;
+                    $can_subst = 0;
+                    next;
+                }
                 if ($can_regex == 1 && $word eq "m" && $scan_pos < $src_len && char_at($source, $scan_pos) == '/') {
                     $scan_pos = lex_hd_scan_delim($source, $src_len, $scan_pos, 47, \%st); # '/'
                     $can_regex = 0;
@@ -4473,6 +4609,18 @@ func lex_next_token(scalar $lexer) scalar {
                 $lexer->{"expect_subst"} = 0;
                 lex_advance($lexer);
                 return lex_read_regex_literal($lexer, $token_line);
+            }
+        }
+        # other delimiters, right after =~ (1) or !~ (2): m|a|, m{a}, m,a,
+        # and after =~ also s|a|b|, s{a}{b}
+        if (($code == 'm' && $saved_expect_subst >= 1) || ($code == 's' && $saved_expect_subst == 1)) {
+            if (lex_ms_delim_ok(char_at($lexer->{"source"}, $lexer->{"pos"} + 1)) == 1) {
+                $lexer->{"expect_regex"} = 0;
+                $lexer->{"expect_subst"} = 0;
+                if ($code == 's') {
+                    return lex_read_subst_delimited($lexer, $token_line);
+                }
+                return lex_read_match_delimited($lexer, $token_line);
             }
         }
         # s/// and tr/// and y/// are only valid immediately after =~ (expect_subst == 1),
@@ -4970,6 +5118,7 @@ func lex_next_token(scalar $lexer) scalar {
         lex_advance($lexer);
         lex_advance($lexer);
         $lexer->{"expect_regex"} = 1;
+        $lexer->{"expect_subst"} = 2;   # 2: after !~ (m with any delimiter, no s///)
         my hash %token = ();
         $token{"type"} = "NOT_MATCH_OP";
         $token{"value"} = "!~";

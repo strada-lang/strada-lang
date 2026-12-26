@@ -13754,6 +13754,17 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 VMValue z = VM_MAKE_INT(0);
                 if (ssf >= 0) { VMValue r = vm_tied_array_call(vm, tobj, ssf, &z, 1); vm_temp_free(&r); }
             }
+            /* a tied array is told the size first (Perl; the compiled
+             * runtime's strada_array_assign_if_tied) */
+            if (tkind == 2 && !vm->has_pending_exc && VM_IS_PTR(nv) && VM_PTR_TYPE(nv) == VM_OBJ_ARRAY
+                && VM_AS_ARRAY(nv)->size > 0) {
+                int ef = vm_tied_array_find_method(vm, tobj, "EXTEND");
+                if (ef >= 0) {
+                    VMValue en = VM_MAKE_INT(VM_AS_ARRAY(nv)->size);
+                    VMValue r = vm_tied_array_call(vm, tobj, ef, &en, 1);
+                    vm_temp_free(&r);
+                }
+            }
             int sf = vm_tied_array_find_method(vm, tobj, "STORE");
             if (sf >= 0 && !vm->has_pending_exc) {
                 if (tkind == 2 && VM_IS_PTR(nv) && VM_PTR_TYPE(nv) == VM_OBJ_ARRAY) {

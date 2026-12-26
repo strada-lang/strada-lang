@@ -5201,6 +5201,9 @@ func gen_function(scalar $cg, scalar $fn) void {
 
         # Push stack frame for stack traces (if enabled)
         my str $src_file_c = c_str_lit($cg->{"filename"});
+        # the file the function is written in: a module's functions were
+        # reported under the main file (traces, core::caller, Carp)
+        if (length("" . $fn->{"file"}) > 0) { $src_file_c = c_str_lit("" . $fn->{"file"}); }
         if ($cg->{"func_tracks_depth"} == 1) {
             emit($cg, "strada_stack_push_il(" . c_str_lit($name) . ", " . $src_file_c . ");\n");
         } elsif ($cg->{"func_tracks_depth"} == 2) {

@@ -4757,15 +4757,73 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     Unicode::Normalize, Unicode 15.0); the generated table holds four
     parts per entry. Tests `int_from_large_hex_literal`,
     `tied_assign_exception_at_statement`, `nfkd_long_decompositions`.
-  - **Open** (reproducers in `~/p/strada-lang-bug-repros/`): `s|a|b|`,
-    `s!a!b!`, `m|..|`, `m,..,` delimiters (a parse error, reported far
-    from the cause); `ref(\[...])` is "ARRAY" compiled, "REF" in the VM
-    (so `\["sql", 1]` cannot be told from `["sql", 1]`); VM:
-    `push(@{$h{k}}, v)` on a tied hash calls STORE; Carp and
-    uncaught-exception traces name different files compiled and VM for
-    code in modules; tied scalar arguments and tied EXTEND differ;
-    private functions are reachable as methods; a socket dropped without
-    `close` stays open in the VM until a collection.
+  - **Third commit (2026-12-26).**
+    - **`m` and `s` take other delimiters** right after `=~` (and `m`
+      after `!~`): `s|a|b|`, `s,a,b,`, `s!a!b!`, `s#a#b#`, `s{a}{b}`,
+      `s{a} {b}`, `s(a)(b)`, `m|a|`, `m,a,`, `m{a}`. The set is qr's plus
+      `,` (`lex_ms_delim_ok`); brackets nest; an escaped delimiter is that
+      character, as in Perl (`m|a\|b|` is the alternation). Only in that
+      position, so `m(1)` elsewhere is still a call. Lexer:
+      `lex_read_match_delimited`, `lex_read_subst_delimited` over
+      `lex_read_delimited_msg`; `expect_subst` is 2 after `!~`; both
+      pre-scanners (`lex_pp_try_skip_quote_op`, the heredoc scan) know the
+      forms. Strada::Source and the tree-sitter grammar already did. `tr`
+      / `y` still take `/` only. Test `regex_other_delimiters`.
+    - **`ref(\[...])`, `ref(\{...})`, `ref(\\$x)`, `ref(\func ...)` are
+      "REF" compiled** (the VM and Perl said so; compiled said ARRAY / HASH
+      / CODE). `strada_new_ref_to_ref` marks the reference
+      `STRADA_SVf_REF_TO_REF` (bit 6 on a REF, shared with the INT-only
+      BOOL); `strada_reftype` reads the mark before it looks through the
+      chain. Only `\` applied to an anonymous array, hash, function or
+      another `\` is marked: `\@a` and `\$x` are generated as before.
+      Test `ref_of_reference_literal`.
+    - **A frame names the file its function is written in** (compiled:
+      `strada_stack_push_il` got the main file for every function, so
+      `core::caller`, traces and Carp named the main file for module
+      code; the VM named the module). Test `caller_file_of_module_function`.
+    - **`(X) x N` where a list is wanted repeats the list**, for a single
+      parenthesized item too: `join("/", ("s") x 3)` is "s/s/s" (it was
+      "sss"). `ast_rep_list` (AST.strada) wraps the left side in
+      `ast_add_array_elem` and, for list-taking builtins and user
+      functions (`builtin_max_args` 0), in `ast_add_arg`; a scalar target
+      is still string repetition. VM: `(LIST) x N` as a list item was the
+      text `ARRAY(0x..)` for any list (`list_rep` flag in
+      `vm_array_flatten_kind`, `vm_arg_list_cap`, `compile_expr`). Test
+      `repeat_list_in_list_context`.
+    - **A method call to a name that is only ever a private function of
+      other packages is a compile error** on both backends ("method
+      'secret' is private to package K and cannot be called from package
+      main"). `private_method_check` (AST.strada, run from
+      `builtin_args_check`) decides on names: the parser notes each
+      `->name(...)` with its package (`mc` in the shared record); nothing
+      is reported when a public function of that name exists anywhere in
+      the program or when imported records are deferred. Private
+      functions are still registered for dispatch, so a dynamic name
+      (`$o->$n()`), a call without parentheses and `can()` still reach
+      them. Tests `private_method_called_from_outside`,
+      `private_method_inside_package`.
+    - **VM, tied containers**: `@a = LIST` on a tied array calls
+      `EXTEND(count)` before the stores (compiled and Perl did);
+      `push(@{$h{k}}, v)` on an existing array no longer stores it back
+      (a tied hash's STORE was called). The store-back is skipped only
+      in programs that use tie (`g_vm_uses_tie`). Test
+      `tied_array_assign_extend_and_push`.
+    - **VM: `capture(x)` with one argument** is a compile error there too.
+    - **Baseline rewritten** for this commit: VM bench_startup +1.61%
+      (2,536,092 -> 2,576,949). Profiled against the previous commit from
+      paths of equal length the difference is 18,070 instructions, 12,143
+      of them `strcmp` in the dynamic loader (symbol lookups for the
+      functions this change adds to the binary); the count moves by more
+      than that with the binary's path alone. Once per interpreter start.
+      `private_method_check` returns before building anything when the
+      program has no private function (about 1,000 instructions).
+  - **Open, each needs a decision**: a tied scalar passed as an argument
+    stays tied in the callee compiled (every read FETCHes, an assignment
+    STOREs into the caller's variable: the 2026-11 rule) and is FETCHed
+    once at the call in the VM (what Perl's `my ($x) = @_` gives); a
+    socket or file handle dropped without `close` is closed at once
+    compiled and at the next collection in the VM; VM traces give no line
+    for the innermost frames of module code.
 
 ### Stack Traces and Introspection
 
