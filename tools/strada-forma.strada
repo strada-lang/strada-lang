@@ -1,0 +1,161 @@
+# strada-forma - put a directory of Forma templates into a program.
+#
+# Usage: strada-forma [options] DIR -o FILE.strada
+#
+# Checks every template and writes a Strada module that holds them. A program
+# that says `use FILE;` renders them without the directory.
+
+use lib "lib";
+use Forma;
+
+my int $g_errors = 0;
+
+func usage() void {
+    say("Usage: strada-forma [options] DIR -o FILE.strada");
+    say("       strada-forma [options] --check DIR");
+    say("");
+    say("Checks the Forma templates in DIR and writes them into a Strada module.");
+    say("");
+    say("Options:");
+    say("  -o FILE            the module to write");
+    say("  --package NAME     its package (default: the name of FILE)");
+    say("  --ext A,B          only files with these extensions (default: every file)");
+    say("  --check            check the templates, write nothing");
+    say("  -q, --quiet        print only errors");
+    say("  -h, --help         this text");
+    say("");
+    say("Hidden files and editor backups (.name, name~) are left out.");
+    say("Exit status: 0 done, 1 a template has a mistake, 2 a wrong option or file.");
+}
+
+func stop(str $msg) void {
+    say(STDERR, "strada-forma: " . $msg);
+    core::exit(2);
+}
+
+func problem(str $msg) void {
+    say(STDERR, $msg);
+    $g_errors++;
+}
+
+# The files below $dir, as names relative to it, sorted
+func collect(str $dir, str $prefix, scalar $exts, scalar $out, int $depth) void {
+    if ($depth > 40) { stop($dir . ": too many levels (a link to a directory above it?)"); }
+    foreach my str $f (sort(core::readdir($dir))) {
+        if (substr($f, 0, 1) eq "." || substr($f, length($f) - 1, 1) eq "~") { next; }
+        my str $path = $dir . "/" . $f;
+        if (core::is_dir($path)) {
+            collect($path, $prefix . $f . "/", $exts, $out, $depth + 1);
+            next;
+        }
+        if (!core::is_file($path)) { next; }
+        if (scalar(keys(%{$exts})) > 0) {
+            my str $e = $f =~ /\.([^.]+)$/ ? "" . $1 : "";
+            if (!exists($exts->{$e})) { next; }
+        }
+        push(@{$out}, $prefix . $f);
+    }
+}
+
+# $s as a double-quoted Strada string
+func literal(str $s) str {
+    my str $t = $s;
+    $t =~ s/\\/\\\\/g;
+    $t =~ s/"/\\"/g;
+    $t =~ s/\$/\\\$/g;
+    $t =~ s/\n/\\n/g;
+    $t =~ s/\r/\\r/g;
+    $t = "\"" . $t . "\"";
+    # a file is read as bytes; so is this
+    return $s =~ /[^\x00-\x7F]/ ? "core::pack(\"a*\", " . $t . ")" : $t;
+}
+
+func module_text(str $pkg, str $dir, scalar $names, scalar $texts) str {
+    my scalar $sb = sb::new();
+    sb::append($sb, "# Written by strada-forma from " . $dir . ". Do not edit: change the templates\n");
+    sb::append($sb, "# there and run it again.\n\nuse Forma;\n\npackage " . $pkg . ";\n\n");
+    sb::append($sb, "func import(str \$pkg, array @list) void {\n");
+    foreach my str $n (@{$names}) {
+        sb::append($sb, "    Forma::add_template(" . literal($n) . ", " . literal("" . $texts->{$n}) . ");\n");
+    }
+    sb::append($sb, "}\n");
+    return sb::to_string($sb);
+}
+
+func main(int $argc, array @argv) int {
+    my str $dir = "";
+    my str $out = "";
+    my str $pkg = "";
+    my int $check = 0;
+    my int $quiet = 0;
+    my hash %exts = ();
+    for (my int $i = 1; $i < $argc; $i++) {
+        my str $a = "" . $argv[$i];
+        if ($a eq "-h" || $a eq "--help") { usage(); return 0; }
+        elsif ($a eq "--check") { $check = 1; }
+        elsif ($a eq "-q" || $a eq "--quiet") { $quiet = 1; }
+        elsif ($a eq "-o" || $a eq "--package" || $a eq "--ext") {
+            $i++;
+            if ($i >= $argc) { stop($a . " needs a value"); }
+            my str $v = "" . $argv[$i];
+            if ($a eq "-o") { $out = $v; }
+            elsif ($a eq "--package") { $pkg = $v; }
+            else { foreach my str $e (split(",", $v)) { $e =~ s/^\s*\.?//; $e =~ s/\s+$//; $exts{$e} = 1; } }
+        }
+        elsif (substr($a, 0, 1) eq "-") { stop("unknown option " . $a . " (see --help)"); }
+        elsif ($dir eq "") { $dir = $a; }
+        else { stop("one directory at a time: " . $dir . ", " . $a); }
+    }
+    if ($dir eq "") { usage(); return 2; }
+    if (!core::is_dir($dir)) { stop($dir . " is not a directory"); }
+    $dir =~ s/(.)\/+$/$1/;
+    if ($check == 0) {
+        if ($out eq "") { stop("where to? Give -o FILE.strada, or --check"); }
+        if (!($out =~ /\.strada$/)) { stop("the output must be a .strada file: " . $out); }
+        if ($pkg eq "") {
+            $pkg = core::basename($out);
+            $pkg =~ s/\.strada$//;
+        }
+        if (!($pkg =~ /^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$/)) { stop("'" . $pkg . "' cannot be a package name; give --package"); }
+        if ($pkg eq "Forma" || $pkg eq "main") { stop("the package cannot be called " . $pkg); }
+    }
+
+    my array @names = ();
+    collect($dir, "", \%exts, \@names, 0);
+    if (scalar(@names) == 0) { stop("no templates in " . $dir); }
+    my hash %texts = ();
+    my array @uses = ();
+    foreach my str $n (@names) {
+        my scalar $text = core::slurp($dir . "/" . $n);
+        if (!defined($text)) { stop("cannot read " . $dir . "/" . $n); }
+        if (index($text, chr(0)) >= 0 || !utf8::valid($text)) {
+            problem($n . ": not a UTF-8 text file (use --ext to choose the templates)");
+            next;
+        }
+        $texts{$n} = $text;
+        try { push(@uses, @{Forma::check("" . $text, $n)}); }
+        catch ($e) { problem("" . $e); }
+    }
+    foreach my scalar $u (@uses) {
+        if (!core::is_file($dir . "/" . $u->[0])) {
+            problem("Forma: " . $u->[1] . ": partial '" . $u->[0] . "' not found in " . $dir);
+        } elsif (!exists($texts{$u->[0]}) && $g_errors == 0) {
+            problem("Forma: " . $u->[1] . ": partial '" . $u->[0] . "' is left out by --ext");
+        }
+    }
+    if ($g_errors > 0) {
+        say(STDERR, "strada-forma: " . $g_errors . ($g_errors == 1 ? " problem" : " problems") . ($check == 0 ? "; nothing written" : ""));
+        return 1;
+    }
+    if ($check == 1) {
+        if ($quiet == 0) { say(scalar(@names) . " templates are fine"); }
+        return 0;
+    }
+    my str $tmp = $out . ".tmp" . core::getpid();
+    if (core::spew($tmp, module_text($pkg, $dir, \@names, \%texts)) != 1 || core::rename($tmp, $out) != 0) {
+        core::unlink($tmp);
+        stop("cannot write " . $out);
+    }
+    if ($quiet == 0) { say($out . ": " . scalar(@names) . " templates, use it with: use " . $pkg . ";"); }
+    return 0;
+}

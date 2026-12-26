@@ -54,5 +54,14 @@ func main() int {
     foreach my str $f (core::glob($d . "/*.html")) { core::unlink($f); }
     core::rmdir($d);
     say($sum > 0 ? "ok" : "nothing rendered");
+    # templates without files, and the check strada-forma makes
+    for (my int $k = 0; $k < 20; $k++) {
+        Forma::add_template("in.html", "<b>" . $k . "</b>{{> part.html}}");
+        Forma::add_template("part.html", "[{{name}}]");
+        Forma::render_safe("in.html", {"name" => "é" . $k});
+        Forma::check("{{#if a}}{{> x.html}}{{/if}}{{> y.html q=1}}", "t.html");
+        try { Forma::check("{{#if a}}", "t.html"); } catch ($e) { }
+        try { Forma::add_template("../x", "y"); } catch ($e) { }
+    }
     return 0;
 }

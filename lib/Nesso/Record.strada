@@ -319,7 +319,7 @@ model-specific methods.
     }
 
     func authenticate(scalar $self, str $password) int {
-        return crypt::check_password($password, $self->{"password_hash"});
+        return crypt::verify($password, $self->{"password_hash"});
     }
 
     func posts(scalar $self) scalar {

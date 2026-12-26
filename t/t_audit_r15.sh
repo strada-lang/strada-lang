@@ -134,7 +134,12 @@ if [ "${STRADA_HAVE_SSL:-0}" = "1" ] && command -v openssl >/dev/null 2>&1; then
     std_libs="$std_libs ${STRADA_SSL_LIBS:--lssl -lcrypto}"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$r15_dir/key.pem" -out "$r15_dir/cert.pem" \
         -days 1 -subj "/CN=127.0.0.1" >/dev/null 2>&1
+    # a port nothing listens on (the PID alone met one in use, 2026-12-26)
     ssl_port=$((28000 + ($$ % 2000)))
+    for _try in 1 2 3 4 5 6 7 8 9 10; do
+        (exec 3<>"/dev/tcp/127.0.0.1/$ssl_port") 2>/dev/null || break
+        ssl_port=$((ssl_port + 7))
+    done
     ssl_args="$r15_dir/cert.pem $r15_dir/key.pem $ssl_port"
 fi
 std_out=$("$PROJECT_DIR/strada" -O0 -L "$PROJECT_DIR/lib" "$SCRIPT_DIR/audit_r15/stdlib_tools.strada" $std_libs -o "$r15_dir/stdlib" 2>&1 \

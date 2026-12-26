@@ -81,7 +81,7 @@ variable stands for itself: `{{#if_eq status active}}`.
 {{#range 1 pages}}{{.}}{{/range}}
 ```
 
-`each` takes an array or a hash, a hash in its key order. Without a loop name,
+`each` takes an array or a hash, a hash in the order its keys were added. Without a loop name,
 the fields of an item that is a hash are variables in the body.
 
 | Name | |
@@ -210,6 +210,44 @@ a second or misplaced `{{else}}`; text between the cases of a `switch`.
 Mistakes in the structure are found when the template is first read; unknown
 helpers and partials when the tag runs.
 
+## Templates inside the program
+
+Templates are files, read when the program runs. `strada-forma` can put them
+into the program instead, so that there is one file to install and no template
+can be missing:
+
+```sh
+strada-forma templates -o lib/Pages.strada
+strada -DBUILTIN_PAGES app.strada
+```
+
+```strada
+use Forma;
+#ifdef BUILTIN_PAGES
+use Pages;
+#endif
+```
+
+Without `-DBUILTIN_PAGES` the same program reads the directory, so while you
+work on the templates a change needs no compiling. Nothing else in the program
+differs: `render("page.html", ...)`, partials and layouts look in the program
+first and then in the directory.
+
+`strada-forma` first checks every template: a block that is not closed, a
+broken expression or a partial that does not exist stops the build. Unknown
+helpers are found when the tag runs, because your own are registered then.
+`strada-forma --check templates` only checks.
+
+In a Makefile:
+
+```make
+lib/Pages.strada: $(wildcard templates/*)
+	strada-forma templates -o $@
+```
+
+The templates are stored as text and parsed at their first use, like files.
+Anyone who has the program can read them.
+
 ## Functions
 
 | Function | |
@@ -220,6 +258,8 @@ helpers and partials when the tag runs.
 | `render_with_layout($name, $layout, $vars)`, `include($name, $vars)`, `load($name)` | |
 | `compile($text)`, `execute($nodes, $vars)` | parse once, run often (not safe mode) |
 | `set_cache(0 or 1)`, `clear_cache()` | templates are read once by default |
+| `add_template($name, $text)`, `has_template($name)` | a template without a file |
+| `check($text, $name)` | parse only: throws for a mistake, returns the partials it names |
 | `register_helper`, `unregister_helper`, `has_helper`, `list_helpers` | |
 | `register_block_helper`, `unregister_block_helper`, `has_block_helper`, `clear_helpers` | |
 | `get_var($path, $vars)`, `resolve_value($expression, $vars)` | what a tag would see |

@@ -5044,6 +5044,15 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `{{upper (escape x)}}` escapes twice (`{{x | escape | upper}}` does
       not). Tests: `forma_engine`, `forma_partials_and_api`,
       `t/leak_tests/test_forma_engine.strada`.
+      Templates inside the program (optional, the user's request):
+      `tools/strada-forma DIR -o lib/Pages.strada` checks every template
+      (`Forma::check`: structure, partials named outright) and writes a
+      module whose `import` calls `Forma::add_template(NAME, TEXT)`;
+      `load` / `template_exists` look there before the directory. The
+      program decides with `#ifdef` around `use Pages;`. Texts with
+      non-ASCII characters are written as `core::pack("a*", "...")`,
+      because a file is read as bytes. Text only: parsed at first use.
+      Test: `t/tools_test/run.sh`; man page `docs/strada-forma.1.md`.
     - Tests: `vm_cblock_leaves_objects_alone`, `vm_json_booleans`,
       `utf8_cursor_and_temporaries`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),

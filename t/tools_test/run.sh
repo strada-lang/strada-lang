@@ -36,7 +36,7 @@ expect() {
 }
 
 cd "$REPO_DIR"
-for tool in strada-fmt strada-lint strada-lsp; do
+for tool in strada-fmt strada-lint strada-lsp strada-forma; do
     if ! "$STRADA" -O0 "tools/$tool.strada" -o "$WORK/$tool" > "$WORK/build.log" 2>&1; then
         fail "build $tool" "$(tail -5 "$WORK/build.log")"
     fi
@@ -84,7 +84,7 @@ printf 'func main() int {  \n\tmy int $n = 1;\n    sys::exit($n);\n    return 0;
 "$LINT" --list-rules | grep -q '^bare-interpolation' && pass "lint: --list-rules" || fail "lint: --list-rules"
 "$LINT" -q --no-compiler "$WORK/lint_input.strada" > "$WORK/q.out" 2>&1; rc=$?
 [ $rc -eq 1 ] && [ ! -s "$WORK/q.out" ] && pass "lint: --quiet prints nothing, exit 1" || fail "lint: --quiet" "rc=$rc"
-"$LINT" --no-compiler lib/XML.strada lib/HTML.strada lib/HTTP/Server.strada lib/WebSocket.strada lib/IO/Select.strada lib/Strada/Source.strada lib/Strada/Format.strada lib/Strada/Lint.strada tools/strada-fmt.strada tools/strada-lint.strada tools/strada-lsp.strada > "$WORK/own.out" 2>&1; rc=$?
+"$LINT" --no-compiler lib/XML.strada lib/HTML.strada lib/HTTP/Server.strada lib/WebSocket.strada lib/IO/Select.strada lib/Strada/Source.strada lib/Strada/Format.strada lib/Strada/Lint.strada tools/strada-fmt.strada tools/strada-lint.strada tools/strada-lsp.strada tools/strada-forma.strada > "$WORK/own.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && pass "lint: the tools' own sources are clean" || fail "lint: own sources" "$(head -5 "$WORK/own.out")"
 
 # ---------------------------------------------------------- language server
@@ -100,6 +100,58 @@ if command -v perl > /dev/null 2>&1 && perl -MJSON::PP -MIPC::Open2 -e 1 2>/dev/
 else
     echo "skip - perl with JSON::PP is needed to drive the language server"
 fi
+
+# -------------------------------------------------- templates in the program
+FORMA="$WORK/strada-forma"
+mkdir -p "$WORK/fa/templates/sub" "$WORK/fa/lib" "$WORK/fa/bad"
+cd "$WORK/fa" || exit 1
+printf '<h1>{{title}}</h1>\r\n{{> sub/card.html n="1"}} "q" \\n $x ${title} @a %%s \303\251 \\{{lit}} # // /* __C__ <<EOT\ttab ?? {{{html}}}' > templates/page.html
+printf 'card {{n}} {{truncate "\303\251\303\251\303\251" 2}}' > templates/sub/card.html
+printf '<html>{{{content}}}</html>\n' > templates/layout.html
+: > templates/empty.html
+echo '{{#if' > templates/page.html~
+cat > app.strada <<'EOF'
+use lib "lib";
+use Forma;
+#ifdef BUILTIN_PAGES
+use Pages;
+#endif
+func main() int {
+    Forma::init("templates");
+    my scalar $v = {"title" => "T<", "html" => "<i>", "n" => 9};
+    foreach my str $n ("page.html", "sub/card.html", "layout.html", "empty.html") {
+        my str $t = Forma::load($n);
+        say($n . " " . length($t) . " " . core::crc32($t));
+        say(Forma::render_safe($n, $v) . "|" . Forma::render($n, $v));
+    }
+    say(Forma::render_with_layout("sub/card.html", "layout.html", $v));
+    try { Forma::render("nope.html", $v); } catch ($e) { say(substr("" . $e, 0, 38)); }
+    return 0;
+}
+EOF
+"$FORMA" templates -o lib/Pages.strada > w.out 2>&1; rc=$?
+[ $rc -eq 0 ] && grep -q '^lib/Pages.strada: 4 templates' w.out && pass "forma: writes the module" || fail "forma: module" "$(cat w.out)"
+"$STRADA" -O0 app.strada -o files > b1.log 2>&1 &
+"$STRADA" -O0 -DBUILTIN_PAGES app.strada -o inside > b2.log 2>&1
+wait
+./files > files.out 2>&1
+mv templates gone
+./inside > inside.out 2>&1
+[ "$(wc -l < files.out)" -ge 12 ] && cmp -s files.out inside.out && pass "forma: a program with its templates inside behaves as with the files" || fail "forma: inside" "$(cat b1.log b2.log; diff files.out inside.out | head -8)"
+if [ -x "$REPO_DIR/interpreter/strada-interp" ]; then
+    grep -v '^#ifdef\|^#endif' app.strada > vm.strada
+    "$REPO_DIR/interpreter/strada-interp" vm.strada > vm.out 2>&1
+    cmp -s files.out vm.out && pass "forma: the same in the VM" || fail "forma: VM" "$(diff files.out vm.out | head -8)"
+fi
+printf '{{#if x}}\n' > bad/a.html
+printf 'x\n{{#if y}}{{> gone.html}}{{/if}}' > bad/b.html
+printf 'a\0b' > bad/c.png
+"$FORMA" bad -o lib/Bad.strada > bad.out 2>&1; rc=$?
+[ $rc -eq 1 ] && [ ! -e lib/Bad.strada ] && grep -q 'a.html line 1: {{#if}} is never closed' bad.out && grep -q "b.html line 2: partial 'gone.html' not found" bad.out && grep -q '^c.png: not a UTF-8' bad.out && pass "forma: mistakes stop the build, all are named" || fail "forma: mistakes" "$(cat bad.out)"
+"$FORMA" --check --ext html gone > chk.out 2>&1 && grep -q '^4 templates are fine' chk.out && pass "forma: --check" || fail "forma: --check" "$(cat chk.out)"
+"$FORMA" gone -o my-pages.strada > opt.out 2>&1; rc=$?
+[ $rc -eq 2 ] && grep -q 'cannot be a package name' opt.out && pass "forma: a file name that is no package" || fail "forma: bad package" "$(cat opt.out)"
+cd "$REPO_DIR"
 
 echo "tools_test: $PASS passed, $FAILED failed"
 [ $FAILED -eq 0 ]

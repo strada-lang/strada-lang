@@ -73,7 +73,7 @@
 #   #   }
 #   #
 #   #   func authenticate(scalar $self, str $password) int {
-#   #       return crypt::check_password($password, $self->{"password_hash"});
+#   #       return crypt::verify($password, $self->{"password_hash"});
 #   #   }
 #   #
 #   # Now all records from the "users" model are blessed as User objects:
@@ -2945,7 +2945,7 @@ Custom classes must inherit from Nesso::Record.
     }
 
     func authenticate(scalar $self, str $password) int {
-        return crypt::check_password($password, $self->{"password_hash"});
+        return crypt::verify($password, $self->{"password_hash"});
     }
 
     func full_name(scalar $self) str {

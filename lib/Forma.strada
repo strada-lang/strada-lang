@@ -201,7 +201,33 @@ for every render, which suits development; clear_cache() forgets what was read.
 
 =head2 load($name)
 
-The text of a template file.
+The text of a template.
+
+=head2 add_template($name, $text), has_template($name)
+
+Make a text the template C<$name>, for render(), partials and layouts. It is used
+in place of a file of that name.
+
+=head2 check($text, $name)
+
+Parse a template without rendering it. Throws for a mistake in its structure
+and returns the partials it uses, as C<[name, "NAME line N"]> pairs.
+
+=head1 TEMPLATES INSIDE THE PROGRAM
+
+Templates are files that are read when the program runs. To put them into the
+program instead, let C<strada-forma> write them into a module:
+
+    strada-forma templates -o lib/Pages.strada
+
+and use it, here only when the program is compiled with C<-DBUILTIN_PAGES>:
+
+    #ifdef BUILTIN_PAGES
+    use Pages;
+    #endif
+
+Nothing else changes: render("page.html", ...) then finds the page in the
+program. A name that is not in it is still looked for in the directory.
 
 =head2 render($name, $vars), render_string($template, $vars)
 
@@ -277,6 +303,7 @@ my str $g_forma_dir = "./templates";
 my int $g_forma_cache_enabled = 1;
 my hash %g_forma_ast_cache = ();    # template name (and start state) -> compiled form
 my hash %g_forma_busy = ();         # templates being annotated (partials may be recursive)
+my hash %g_forma_builtin = ();      # templates that are part of the program: name -> text
 my hash %g_forma_helpers = ();
 my hash %g_forma_block_helpers = ();
 my int $g_forma_escape = 0;         # 1 during render_safe / render_string_safe
@@ -403,18 +430,59 @@ private func fail(str $at, str $msg) void {
 # Loading
 # ============================================================
 
-# Load a template file (with caching). A missing file or a path that leaves
-# the template directory is an error.
+# Make $text the template $name, for render(), partials and layouts, in place
+# of a file. tools/strada-forma writes a module that does this for a directory.
+func add_template(str $name, str $text) void {
+    if (Forma::_is_unsafe_path($name) == 1) {
+        throw "Forma: template name '" . $name . "' is not allowed (empty, absolute, or leaves the template directory)";
+    }
+    $g_forma_builtin{$name} = $text;
+    Forma::clear_cache();
+}
+
+# Was the template $name given with add_template()?
+func has_template(str $name) int {
+    return exists($g_forma_builtin{$name}) ? 1 : 0;
+}
+
+private func where_looked() str {
+    if (scalar(keys(%g_forma_builtin)) == 0) { return $g_forma_dir; }
+    return $g_forma_dir . " or in the program";
+}
+
+# Parse $text without rendering it: throws for a mistake in its structure.
+# Returns the partials it names outright, as [name, "NAME line N"] pairs.
+func check(str $text, str $name = "(string)") scalar {
+    my array @found = ();
+    Forma::find_partials(Forma::compile_named($text, $name), \@found);
+    return \@found;
+}
+
+private func find_partials(scalar $v, scalar $found) void {
+    if (ref($v) eq "ARRAY") {
+        foreach my scalar $x (@{$v}) { if (ref($x) ne "") { Forma::find_partials($x, $found); } }
+        return;
+    }
+    if (ref($v) ne "HASH") { return; }
+    if (("" . ($v->{"k"} // "")) eq "p" && ("" . ($v->{"name"}->{"x"} // "")) eq "s") {
+        push(@{$found}, ["" . $v->{"name"}->{"v"}, "" . $v->{"at"}]);
+    }
+    foreach my scalar $x (values(%{$v})) { if (ref($x) ne "") { Forma::find_partials($x, $found); } }
+}
+
+# Load a template: one built into the program, else a file (with caching). A
+# missing file or a path that leaves the template directory is an error.
 func load(str $name) str {
     if (Forma::_is_unsafe_path($name) == 1) {
         throw "Forma: template name '" . $name . "' is not allowed (empty, absolute, or leaves the template directory)";
     }
+    if (exists($g_forma_builtin{$name})) { return $g_forma_builtin{$name}; }
     if ($g_forma_cache_enabled == 1 && exists(%g_forma_cache, $name)) {
         return $g_forma_cache{$name};
     }
     my str $path = $g_forma_dir . "/" . $name;
     if (core::is_file($path) == 0) {
-        throw "Forma: template '" . $name . "' not found in " . $g_forma_dir;
+        throw "Forma: template '" . $name . "' not found in " . Forma::where_looked();
     }
     my str $content = slurp($path);
     if ($g_forma_cache_enabled == 1) {
@@ -425,6 +493,7 @@ func load(str $name) str {
 
 private func template_exists(str $name) int {
     if (Forma::_is_unsafe_path($name) == 1) { return 0; }
+    if (exists($g_forma_builtin{$name})) { return 1; }
     if ($g_forma_cache_enabled == 1 && exists(%g_forma_cache, $name)) { return 1; }
     return core::is_file($g_forma_dir . "/" . $name) ? 1 : 0;
 }
@@ -1970,7 +2039,7 @@ private func run_partial(scalar $node, scalar $vars) str {
         if (exists($node->{"st"})) { $state = $node->{"st"}; } else { $state = Forma::st_new(); }
     }
     if (Forma::template_exists($name) == 0) {
-        Forma::fail($node->{"at"}, "partial '" . $name . "' not found in " . $g_forma_dir);
+        Forma::fail($node->{"at"}, "partial '" . $name . "' not found in " . Forma::where_looked());
     }
     my str $out = "";
     $g_forma_depth = $g_forma_depth + 1;
