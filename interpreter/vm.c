@@ -124,6 +124,16 @@ typedef struct {
 static VMImmortalStr1 g_empty_str_byte;
 static VMImmortalStr1 g_empty_str_utf8;
 static VMImmortalStr1 g_ascii_strs[2][128];
+/* The runtime's booleans (strada_new_bool: what JSON true / false decode to)
+ * are integers with a flag. In the VM they are these two immortal boxed
+ * integers, so the flag survives being stored and handed back to C; any
+ * arithmetic, and a conversion to int, gives a plain integer. */
+static VMInt64 g_vm_bool[2] = {
+    { .hdr = { .obj_type = VM_OBJ_INT64, .gc_immortal = 2 }, .val = 0 },
+    { .hdr = { .obj_type = VM_OBJ_INT64, .gc_immortal = 2 }, .val = 1 },
+};
+#define VM_BOOL_VAL(b) VM_MAKE_PTR(&g_vm_bool[(b) ? 1 : 0])
+#define VM_IS_BOOL(v) ((v) == VM_MAKE_PTR(&g_vm_bool[0]) || (v) == VM_MAKE_PTR(&g_vm_bool[1]))
 static pthread_once_t g_static_str_once = PTHREAD_ONCE_INIT;
 static int g_static_str_ready = 0;
 static uint32_t g_next_prog_id = 1;
@@ -328,6 +338,10 @@ VMValue vm_make_str_n(const char *s, size_t len) {
 }
 
 static void vm_elem_ref_unlink(VMScalarRef *sr);
+/* Bumped before any string object is freed: a remembered position in a long
+ * string (VMU8Cur) holds only while its object is certainly alive. */
+static uint64_t g_vm_str_epoch = 1;
+#define VM_STR_EPOCH_BUMP() ((void)__atomic_add_fetch(&g_vm_str_epoch, 1, __ATOMIC_RELEASE))
 static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
     if (!hdr || hdr->gc_immortal >= 2) return;
     uint8_t pclass = hdr->pool_class;
@@ -1903,6 +1917,7 @@ void vm_program_free(VMProgram *p) {
     free(p->runtime_include_path);
     free(p->cblock_prelude);
     VMObjHeader *co = p->compile_objects;
+    VM_STR_EPOCH_BUMP();
     while (co) {
         VMObjHeader *next = co->gc_next;
         vm_gc_free_one(NULL, co);
@@ -2337,9 +2352,11 @@ static void vm_gc_mark_vm_roots(VM *tvm, VMObjHeader ***work, size_t *wlen, size
     }
 }
 
+static void vm_cb_spans_mark(VMObjHeader ***work, size_t *wlen, size_t *wcap);
 static void vm_gc_mark_all(VM *vm) {
     VMObjHeader **work = NULL;
     size_t wlen = 0, wcap = 0;
+    vm_cb_spans_mark(&work, &wlen, &wcap);
 
     vm_gc_mark_vm_roots(vm, &work, &wlen, &wcap);
     if (vm->globals) {
@@ -3883,6 +3900,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
     vm_gc_stw_end(vm, stw);
 
     if (__builtin_expect(g_dz_vm != NULL, 0)) vm_dz_sweeping(dead_list);   /* (also after g_vm_dz went off: the lists live until vm_dz_off) */
+    VM_STR_EPOCH_BUMP();
     while (dead_list) {
         VMObjHeader *next = dead_list->gc_next;
         vm_gc_free_one(vm, dead_list);
@@ -4021,6 +4039,7 @@ void vm_free(VM *vm) {
         vm->gc_objects = NULL;
         vm->gc_count = 0;
         pthread_mutex_unlock(&vm->gc_mutex);
+        VM_STR_EPOCH_BUMP();
         while (obj) {
             VMObjHeader *next = obj->gc_next;
             vm_gc_free_one(NULL, obj);
@@ -4144,6 +4163,7 @@ static void __attribute__((destructor)) vm_static_cleanup(void) {
     VMObjHeader *o = g_orphan_objects;
     g_orphan_objects = NULL;
     pthread_mutex_unlock(&g_orphan_mutex);
+    VM_STR_EPOCH_BUMP();
     while (o) {
         VMObjHeader *next = o->gc_next;
         vm_gc_free_one(NULL, o);
@@ -5756,6 +5776,8 @@ typedef struct { VMConvSlot *t; size_t cap, n; } VMConvMap;
 static VM_CONV_TLS VMConvMap g_conv_v2s;   /* VM object -> StradaValue* (memo holds a ref) */
 static VM_CONV_TLS VMConvMap g_conv_s2v;   /* SV container -> VMValue */
 static VM_CONV_TLS int g_conv_depth = 0;
+static VM_CONV_TLS int g_conv_cb = 0;      /* converting for a __C__ block (vm_run_cblock) */
+static VM_CONV_TLS int g_conv_cut = 0;     /* something lay deeper than VM_CONV_MAX_DEPTH */
 #define VM_CONV_MAX_DEPTH 10000
 
 static inline size_t vm_conv_hash(const void *k, size_t mask) {
@@ -5858,10 +5880,12 @@ static int vm_prog_has_class(VMProgram *p, const char *cls) {
 
 /* Convert VMValue to StradaValue* for passing to __C__ blocks / the host. */
 static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
-    if (VM_IS_ANY_INT(v)) return strada_new_int(VM_ANY_INT_VAL(v));
+    if (VM_IS_INT(v)) return strada_new_int(VM_INT_VAL(v));
     if (VM_IS_FLOAT(v)) return strada_new_num(VM_FLOAT_VAL(v));
     if (VM_IS_UNDEF(v)) return strada_new_undef();
-    if (depth >= VM_CONV_MAX_DEPTH) return strada_new_undef();
+    if (VM_IS_BOOL(v)) return strada_new_bool(v == VM_BOOL_VAL(1));
+    if (VM_IS_ANY_INT(v)) return strada_new_int(VM_ANY_INT_VAL(v));
+    if (depth >= VM_CONV_MAX_DEPTH) { g_conv_cut = 1; return strada_new_undef(); }
     if (VM_IS_PTR(v)) {
         switch (VM_PTR_TYPE(v)) {
         case VM_OBJ_UINT64: return strada_new_uint(VM_AS_UINT64(v)->val);
@@ -5910,6 +5934,7 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
         case VM_OBJ_NATIVE_SV: {
             VMNativeSV *nsv = (VMNativeSV*)VM_TO_PTR(v);
             strada_incref(nsv->sv);
+            if (g_conv_cb) vm_conv_remember_sv(nsv, nsv->sv);
             return nsv->sv;
         }
         case VM_OBJ_CELL:
@@ -5920,12 +5945,15 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
             if (!g_active_vm || g_active_vm->has_pending_exc) return strada_new_undef();
             VMValue fv = vm_tied_scalar_fetch(g_active_vm, v);
             if (g_active_vm->has_pending_exc) return strada_new_undef();
-            return vm_to_sv_depth(fv, depth + 1, nested);
+            StradaValue *tsv = vm_to_sv_depth(fv, depth + 1, nested);
+            if (g_conv_cb) vm_conv_remember_sv(VM_TO_PTR(v), tsv);
+            return tsv;
         }
         case VM_OBJ_FILEHANDLE: {
             VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(v);
             StradaValue *sv = vm_fh_ensure_sv(fh);
             strada_incref(sv);
+            if (g_conv_cb) vm_conv_remember_sv(fh, sv);
             return sv;
         }
         case VM_OBJ_CLOSURE: {
@@ -5951,6 +5979,12 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
         }
         case VM_OBJ_SREF: {
             VMScalarRef *sr = VM_AS_SREF(v);
+            uintptr_t srhit;
+            if (g_conv_cb && vm_conv_get(&g_conv_v2s, sr, &srhit)) {
+                strada_incref((StradaValue *)srhit);
+                return (StradaValue *)srhit;
+            }
+            if (g_conv_cb && sr->elem_mode) vm_sref_elem_readsync(sr);
             VMValue tv = VM_UNDEF_VAL;
             if (sr->global_name) {
                 if (g_active_vm && g_active_vm->globals) {
@@ -5961,6 +5995,7 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
             }
             StradaValue *rv = strada_ref_create_take(vm_to_sv_depth(tv, depth + 1, 1));
             if (sr->class_name) strada_bless(rv, sr->class_name);
+            if (g_conv_cb) vm_conv_remember_sv(sr, rv);
             return rv;
         }
         default: return strada_new_undef();
@@ -6038,6 +6073,7 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
             if (uv <= (uint64_t)INT64_MAX) return VM_MAKE_INT((int64_t)uv);
             return vm_box_uint64(uv);
         }
+        if (STRADA_INT_IS_BOOL(sv)) return VM_BOOL_VAL(sv->value.iv != 0);
         return VM_MAKE_INT(sv->value.iv);
     case STRADA_NUM: return VM_MAKE_FLOAT(sv->value.nv);
     case STRADA_STR: {
@@ -6066,6 +6102,12 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
         StradaValue *rv = sv->value.rv;
         int is_cont = (rv && !STRADA_IS_TAGGED_INT(rv) &&
                        (rv->type == STRADA_ARRAY || rv->type == STRADA_HASH));
+        if (g_conv_cb) {
+            /* a value the block was given comes back as the VM's own object */
+            uintptr_t chit;
+            if (vm_conv_get(&g_conv_s2v, sv, &chit)) return (VMValue)chit;
+            if (is_cont && vm_conv_get(&g_conv_s2v, rv, &chit)) return (VMValue)chit;
+        }
         /* A blessed ref stays wrapped (host objects dispatch to host
          * methods) unless its class lives in the VM program: then it is a
          * VM object that went out to the host and comes back. */
@@ -6080,6 +6122,8 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
         break;
     }
     case STRADA_FILEHANDLE: {
+        uintptr_t fhit;
+        if (g_conv_cb && vm_conv_get(&g_conv_s2v, sv, &fhit)) return (VMValue)fhit;
         VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
         vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
         fh->fp = sv->value.fh;
@@ -7323,8 +7367,47 @@ static int vm_utf8_is_valid_str(const char *s, size_t len, int *out_nonascii) {
     return 1;
 }
 
+/* Where the last access to a long character string ended, so that a substr()
+ * or index() loop over it does not start from the beginning (and check the
+ * whole text) every time. Strings do not change once made and string buffers
+ * only grow, so object, data and length name the text. */
+typedef struct {
+    const void *obj;
+    const char *s;
+    size_t blen;
+    uint64_t epoch;
+    int chars;          /* valid UTF-8 with a character above 127 */
+    int64_t clen;       /* length in characters */
+    int64_t last_c;     /* a character position ... */
+    size_t last_b;      /* ... and its byte offset */
+} VMU8Cur;
+static VM_CONV_TLS VMU8Cur g_u8_cur[2];
+static VM_CONV_TLS int g_u8_hand = 0;
+static size_t vm_utf8_char_count(const char *s, size_t blen);
+
+static VMU8Cur *vm_u8_cur(VMValue v, const char *s, size_t blen) {
+    if (blen < 64 || !VM_IS_PTR(v)) return NULL;
+    if (VM_PTR_TYPE(v) == VM_OBJ_STR ? VM_AS_STR(v)->data != s
+                                     : (VM_PTR_TYPE(v) != VM_OBJ_STRBUF || VM_AS_STRBUF(v)->data != s)) return NULL;
+    uint64_t ep = __atomic_load_n(&g_vm_str_epoch, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < 2; i++) {
+        VMU8Cur *c = &g_u8_cur[i];
+        if (c->obj == VM_TO_PTR(v) && c->s == s && c->blen == blen && c->epoch == ep) return c;
+    }
+    VMU8Cur *c = &g_u8_cur[g_u8_hand];
+    g_u8_hand ^= 1;
+    int nonascii = 0;
+    c->obj = VM_TO_PTR(v); c->s = s; c->blen = blen; c->epoch = ep;
+    c->chars = vm_utf8_is_valid_str(s, blen, &nonascii) && nonascii;
+    c->clen = c->chars ? (int64_t)vm_utf8_char_count(s, blen) : (int64_t)blen;
+    c->last_c = 0; c->last_b = 0;
+    return c;
+}
+
 static inline int vm_str_is_utf8_chars(VMValue v, const char *s, size_t blen) {
     if (!vm_is_utf8(v)) return 0;
+    VMU8Cur *cur = vm_u8_cur(v, s, blen);
+    if (cur) return cur->chars;
     int nonascii = 0;
     return vm_utf8_is_valid_str(s, blen, &nonascii) && nonascii;
 }
@@ -7357,6 +7440,37 @@ static int64_t vm_utf8_byte_to_char(const char *s, size_t byte_off) {
         if (((unsigned char)s[i] & 0xC0) != 0x80) c++;
     }
     return c;
+}
+
+/* The three above for V's own text S (vm_str_is_utf8_chars said 1). */
+static size_t vm_u8_count(VMValue v, const char *s, size_t blen) {
+    VMU8Cur *c = vm_u8_cur(v, s, blen);
+    return c ? (size_t)c->clen : vm_utf8_char_count(s, blen);
+}
+static size_t vm_u8_c2b(VMValue v, const char *s, size_t blen, int64_t idx) {
+    VMU8Cur *c = vm_u8_cur(v, s, blen);
+    if (!c) return vm_utf8_char_to_byte(s, blen, idx);
+    if (idx <= 0) return 0;
+    if (idx >= c->clen) return blen;
+    size_t b = 0; int64_t n = 0;
+    int64_t dcur = idx > c->last_c ? idx - c->last_c : c->last_c - idx;
+    if (dcur <= idx && dcur <= c->clen - idx) { b = c->last_b; n = c->last_c; }
+    else if (c->clen - idx < idx) { b = blen; n = c->clen; }
+    while (n < idx) { b++; while (b < blen && ((unsigned char)s[b] & 0xC0) == 0x80) b++; n++; }
+    while (n > idx) { b--; while (b > 0 && ((unsigned char)s[b] & 0xC0) == 0x80) b--; n--; }
+    c->last_c = idx; c->last_b = b;
+    return b;
+}
+static int64_t vm_u8_b2c(VMValue v, const char *s, size_t blen, size_t off) {
+    VMU8Cur *c = vm_u8_cur(v, s, blen);
+    if (!c || off > blen) return vm_utf8_byte_to_char(s, off);
+    size_t b = 0; int64_t n = 0;
+    size_t dcur = off > c->last_b ? off - c->last_b : c->last_b - off;
+    if (dcur <= off) { b = c->last_b; n = c->last_c; }
+    while (b < off) { if (((unsigned char)s[b] & 0xC0) != 0x80) n++; b++; }
+    while (b > off) { b--; if (((unsigned char)s[b] & 0xC0) != 0x80) n--; }
+    if (off == blen || ((unsigned char)s[off] & 0xC0) != 0x80) { c->last_c = n; c->last_b = off; }
+    return n;
 }
 
 static VMValue vm_reverse_str_val(VMValue v) {
@@ -11383,7 +11497,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     if (VM_IS_INT(v)) continue;
                     int64_t iv;
                     if (VM_IS_PTR(v)) {
-                        if (VM_PTR_TYPE(v) == VM_OBJ_INT64) continue;
+                        if (VM_PTR_TYPE(v) == VM_OBJ_INT64 && !VM_IS_BOOL(v)) continue;
                         iv = vm_to_int_ov(vm, v, 0);
                     } else {
                         iv = vm_to_int(v);
@@ -14640,14 +14754,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 if (nlen == 0) {
                     /* Perl: an empty needle is found at the position
                      * clamped to [0, length] */
-                    int64_t total = is_u8 ? (int64_t)vm_utf8_char_count(h, hlen) : (int64_t)hlen;
+                    int64_t total = is_u8 ? (int64_t)vm_u8_count(args[0], h, hlen) : (int64_t)hlen;
                     pos = offset > total ? total : offset;
                 } else if (is_u8) {
-                    int64_t clen = (int64_t)vm_utf8_char_count(h, hlen);
+                    int64_t clen = (int64_t)vm_u8_count(args[0], h, hlen);
                     if (offset <= clen) {
-                        size_t start_b = vm_utf8_char_to_byte(h, hlen, offset);
+                        size_t start_b = vm_u8_c2b(args[0], h, hlen, offset);
                         const char *f = vm_memmem(h + start_b, hlen - start_b, n, nlen);
-                        if (f) pos = vm_utf8_byte_to_char(h, (size_t)(f - h));
+                        if (f) pos = vm_u8_b2c(args[0], h, hlen, (size_t)(f - h));
                     }
                 } else {
                     if ((size_t)offset <= hlen) {
@@ -16372,7 +16486,7 @@ static __attribute__((noinline)) int vm_jit_cast_slow(VM *vm, const VMInsn *di) 
         return VM_JIT_OK;
     }
     if (di->op == OP_CAST_INT || di->op == OP_CAST_ASSIGN_INT) {
-        if (!VM_IS_INT(v) && (!VM_IS_PTR(v) || VM_PTR_TYPE(v) != VM_OBJ_INT64)) {
+        if (!VM_IS_INT(v) && (!VM_IS_PTR(v) || VM_PTR_TYPE(v) != VM_OBJ_INT64 || VM_IS_BOOL(v))) {
             vm->gc_pause++;
             int64_t iv = vm_to_int_ov(vm, v, 0);
             vm->gc_pause--;
@@ -17157,7 +17271,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         if (VM_IS_PTR(s) && (VM_PTR_TYPE(s) == VM_OBJ_STR || VM_PTR_TYPE(s) == VM_OBJ_STRBUF)) {
             size_t blen = (VM_PTR_TYPE(s) == VM_OBJ_STR) ? VM_AS_STR(s)->len : VM_AS_STRBUF(s)->len;
             const char *p = (VM_PTR_TYPE(s) == VM_OBJ_STR) ? VM_AS_STR(s)->data : VM_AS_STRBUF(s)->data;
-            len = vm_str_is_utf8_chars(s, p, blen) ? (int64_t)vm_utf8_char_count(p, blen) : (int64_t)blen;
+            len = vm_str_is_utf8_chars(s, p, blen) ? (int64_t)vm_u8_count(s, p, blen) : (int64_t)blen;
         } else if (!VM_IS_UNDEF(s)) {
             char b[64]; size_t bl = 0; (void)vm_bytes_view(s, b, sizeof(b), &bl); len = (int64_t)bl;
         }
@@ -20247,6 +20361,272 @@ static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMVa
     return vm_execute_call_full(vm, func_idx, closure, cargs, cargc, passed_argc, -1, NULL, 0, 0);
 }
 
+/* ===== Running a __C__ block =====
+ * The block works on StradaValue copies of the locals it names. Afterwards
+ * the VM's own objects are brought up to date with what the block changed:
+ * a container keeps its identity, and so does every value inside it that the
+ * block left alone (nested objects, weak references, tied scalars, scalar
+ * references, handles). Rebuilding a container from the copies gave nested
+ * objects a second life: the collector ran DESTROY on the first one, which
+ * closed a database handle the program was still using. */
+typedef struct VMCbSpan { VMConvMap v2s; struct VMCbSpan *next; } VMCbSpan;
+static VMCbSpan *g_cb_spans = NULL;
+static pthread_mutex_t g_cb_spans_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* The VM objects running blocks were given are written to when the block
+ * ends: they stay alive even if other code dropped them meanwhile. */
+static void vm_cb_spans_mark(VMObjHeader ***work, size_t *wlen, size_t *wcap) {
+    pthread_mutex_lock(&g_cb_spans_mutex);
+    for (VMCbSpan *sp = g_cb_spans; sp; sp = sp->next)
+        for (size_t i = 0; i < sp->v2s.cap; i++)
+            if (sp->v2s.t[i].k) vm_gc_mark_val(VM_MAKE_PTR((void *)sp->v2s.t[i].k), work, wlen, wcap);
+    pthread_mutex_unlock(&g_cb_spans_mutex);
+}
+
+/* Is S still the value O was converted to? 1 yes, 0 no, -1 look at what S
+ * converts to. */
+static int vm_cb_same(VMValue o, StradaValue *s) {
+    if (VM_IS_PTR(o) && VM_PTR_TYPE(o) == VM_OBJ_CELL) o = VM_AS_CELL(o)->val;
+    if (VM_IS_PTR(o) && VM_PTR_TYPE(o) == VM_OBJ_WEAKREF) o = VM_AS_WEAKREF(o)->target;
+    if (VM_IS_UNDEF(o)) return !s || (!STRADA_IS_TAGGED_INT(s) && s->type == STRADA_UNDEF);
+    if (VM_IS_PTR(o) && VM_PTR_TYPE(o) == VM_OBJ_TIED_SCALAR) {
+        uintptr_t hit;
+        return vm_conv_get(&g_conv_v2s, VM_TO_PTR(o), &hit) && (StradaValue *)hit == s;
+    }
+    if (!s) return 0;
+    if (VM_IS_ANY_INT(o)) {
+        if (STRADA_IS_TAGGED_INT(s)) return !VM_IS_BOOL(o) && STRADA_TAGGED_INT_VAL(s) == VM_ANY_INT_VAL(o);
+        return s->type == STRADA_INT && !STRADA_INT_IS_UV(s) && s->value.iv == VM_ANY_INT_VAL(o) &&
+               (STRADA_INT_IS_BOOL(s) ? 1 : 0) == (VM_IS_BOOL(o) ? 1 : 0);
+    }
+    if (STRADA_IS_TAGGED_INT(s)) return 0;
+    if (VM_IS_FLOAT(o)) return s->type == STRADA_NUM && VM_MAKE_FLOAT(s->value.nv) == o;
+    const char *data; size_t len; int rx = 0;
+    switch (VM_PTR_TYPE(o)) {
+    case VM_OBJ_UINT64:
+        return s->type == STRADA_INT && STRADA_INT_IS_UV(s) && (uint64_t)s->value.iv == VM_AS_UINT64(o)->val;
+    case VM_OBJ_STR:
+        data = VM_AS_STR(o)->data; len = VM_AS_STR(o)->len;
+        rx = (VM_AS_STR(o)->hdr.d_flags & VM_STR_REGEX) != 0;
+        break;
+    case VM_OBJ_STRBUF:
+        data = VM_AS_STRBUF(o)->data; len = VM_AS_STRBUF(o)->len;
+        break;
+    default:
+        return -1;
+    }
+    if (s->type != STRADA_STR || !s->value.pv || STRADA_STR_BYTELEN(s) != len) return 0;
+    if ((s->meta && s->meta->blessed_package ? 1 : 0) != rx) return 0;
+    if ((STRADA_STR_IS_UTF8(s) ? 1 : 0) != (((VMObjHeader *)VM_TO_PTR(o))->is_utf8 ? 1 : 0)) return 0;
+    return len == 0 || memcmp(s->value.pv, data, len) == 0;
+}
+
+/* The VM value for S, which stands where O was; *KEEP is set when O itself
+ * is to stay. */
+static VMValue vm_cb_value(VMValue o, StradaValue *s, int *keep) {
+    int same = vm_cb_same(o, s);
+    if (same == 1) { *keep = 1; return o; }
+    VMValue nv = sv_to_vm_depth(s, 1);
+    VMValue cur = o;
+    if (VM_IS_PTR(cur) && VM_PTR_TYPE(cur) == VM_OBJ_CELL) cur = VM_AS_CELL(cur)->val;
+    if (VM_IS_PTR(cur) && VM_PTR_TYPE(cur) == VM_OBJ_WEAKREF) cur = VM_AS_WEAKREF(cur)->target;
+    *keep = (nv == cur) || (g_conv_cut && VM_IS_UNDEF(nv) && same == -1);
+    return nv;
+}
+static void vm_cb_slot(void *cont, VMValue *slot, StradaValue *s) {
+    int keep = 0;
+    VMValue nv = vm_cb_value(*slot, s, &keep);
+    if (!keep) vm_dz_slot_set(cont, slot, nv);
+}
+
+static void vm_cb_class(VMValue v, char **cls, uint32_t *cid, StradaValue *c) {
+    const char *b = c->meta ? c->meta->blessed_package : NULL;
+    if (!b || (*cls && strcmp(*cls, b) == 0)) return;
+    *cls = (char *)vm_cls_intern(b);
+    *cid = 0;
+    vm_dz_track_any(v);
+}
+
+static void vm_cb_sync_array(VMArray *a, StradaValue *c) {
+    StradaArray *av = c->value.av;
+    int n = av ? (int)av->size : 0;
+    vm_cb_class(VM_MAKE_PTR(a), &a->class_name, &a->class_id, c);
+    int m = n < a->size ? n : a->size;
+    for (int k = 0; k < m; k++) {
+        VMValue before = a->items[k];
+        vm_cb_slot(a, &a->items[k], strada_array_get(av, (int64_t)k));
+        if (a->holes && a->items[k] != before) a->holes[k] = 0;
+    }
+    for (int k = n; k < a->size; k++) { vm_dz_dec(a->items[k]); a->items[k] = VM_UNDEF_VAL; }
+    if (n < a->size) a->size = n;
+    for (int k = a->size; k < n; k++) vm_array_push(a, sv_to_vm_depth(strada_array_get(av, (int64_t)k), 1));
+}
+
+static void vm_cb_sync_hash(VMHash *h, StradaValue *c) {
+    StradaHash *hv = c->value.hv;
+    vm_cb_class(VM_MAKE_PTR(h), &h->class_name, &h->class_id, c);
+    int live = 0, i = 0;
+    size_t ns = (hv && hv->entries) ? hv->next_slot : 0;
+    for (size_t k = 0; k < ns; k++) {
+        StradaString *key = hv->entries[k].key;
+        if (!key) continue;
+        live++;
+        /* the copy was made in this order: usually the next entry is it */
+        while (i < h->used && h->entries[i].occupied != 1) i++;
+        VMValue *slot;
+        if (i < h->used && h->entries[i].keylen == key->len && memcmp(h->entries[i].key, key->data, key->len) == 0)
+            slot = &h->entries[i++].value;
+        else
+            slot = vm_hash_slot_ptr_n(h, key->data, key->len);
+        if (slot) vm_cb_slot(h, slot, hv->entries[k].value);
+        else vm_hash_set_n(h, key->data, key->len, sv_to_vm_depth(hv->entries[k].value, 1));
+    }
+    if (h->size == live) return;
+    for (int k = 0; k < h->used && h->size > live; k++) {
+        if (h->entries[k].occupied != 1) continue;
+        StradaValue *ksv = strada_new_str_len(h->entries[k].key, h->entries[k].keylen);
+        int there = strada_hash_exists_sv(hv, ksv);
+        strada_decref(ksv);
+        if (!there) vm_hash_delete_n(h, h->entries[k].key, h->entries[k].keylen);
+    }
+}
+
+static void vm_cb_sync_sref(VM *vm, VMScalarRef *sr, StradaValue *r) {
+    if (r->type != STRADA_REF || !r->value.rv) return;
+    VMValue cur = VM_UNDEF_VAL;
+    int cell = !sr->global_name && VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL;
+    if (cell) cur = VM_AS_CELL(sr->cell)->val;
+    else if (sr->global_name && vm->globals) cur = vm_globals_get(vm, sr->global_name);
+    else return;
+    int keep = 0;
+    VMValue nv = vm_cb_value(cur, r->value.rv, &keep);
+    if (keep) return;
+    if (!cell) { vm_globals_set(vm, sr->global_name, nv); return; }
+    vm_dz_cell_set(sr->cell, nv);
+    vm_sref_elem_writeback(sr);
+}
+
+/* Bring every VM object the block was given up to date (memo in place). */
+static void vm_cb_sync(VM *vm) {
+    for (size_t i = 0; i < g_conv_v2s.cap; i++) {
+        const VMObjHeader *k = g_conv_v2s.t[i].k;
+        if (!k) continue;
+        if (k->obj_type != VM_OBJ_TIED_SCALAR && k->obj_type != VM_OBJ_CLOSURE)
+            vm_conv_put(&g_conv_s2v, (void *)g_conv_v2s.t[i].v, (uintptr_t)VM_MAKE_PTR((void *)k));
+    }
+    for (size_t i = 0; i < g_conv_v2s.cap; i++) {
+        VMObjHeader *k = (VMObjHeader *)g_conv_v2s.t[i].k;
+        if (!k) continue;
+        StradaValue *c = (StradaValue *)g_conv_v2s.t[i].v;
+        if (k->obj_type == VM_OBJ_ARRAY && c->type == STRADA_ARRAY) vm_cb_sync_array((VMArray *)k, c);
+        else if (k->obj_type == VM_OBJ_HASH && c->type == STRADA_HASH) vm_cb_sync_hash((VMHash *)k, c);
+        else if (k->obj_type == VM_OBJ_SREF) vm_cb_sync_sref(vm, (VMScalarRef *)k, c);
+        else if (k->obj_type == VM_OBJ_FILEHANDLE) vm_fh_sync_from_sv(VM_MAKE_PTR(k));
+    }
+}
+
+/* Run CB on the locals at stack index BASE. 0: done; 1: *OUT is an exception
+ * to throw; 2: the block returned *OUT from the function. */
+static __attribute__((noinline)) int vm_run_cblock(VM *vm, VMCBlock *cb, size_t base, VMValue *out) {
+    int n = cb->var_count, rc = 0;
+    VMValue *stores = NULL;    /* new values for tied variables */
+    VMValue orig_buf[32];
+    StradaValue *sv_buf[32], *orig_sv_buf[32];
+    VMValue *orig = n > 32 ? malloc((size_t)n * sizeof(VMValue)) : orig_buf;
+    StradaValue **sv = n > 32 ? malloc((size_t)n * sizeof(StradaValue *)) : sv_buf;
+    StradaValue **osv = n > 32 ? malloc((size_t)n * sizeof(StradaValue *)) : orig_sv_buf;
+
+    /* a block can run inside another conversion (a closure called from C):
+     * this one has a memo of its own */
+    VMConvMap out_v2s = g_conv_v2s, out_s2v = g_conv_s2v;
+    int out_depth = g_conv_depth, out_cb = g_conv_cb, out_cut = g_conv_cut;
+    memset(&g_conv_v2s, 0, sizeof(g_conv_v2s));
+    memset(&g_conv_s2v, 0, sizeof(g_conv_s2v));
+    g_conv_depth = 1; g_conv_cb = 1; g_conv_cut = 0;
+
+    int have = 0;
+    for (; have < n; have++) {
+        VMValue v = vm->stack[base + (size_t)cb->var_slots[have]];
+        if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_CELL) v = VM_AS_CELL(v)->val;
+        orig[have] = v;
+        sv[have] = osv[have] = vm_to_sv_depth(v, 0, 0);
+        if (__builtin_expect(vm->has_pending_exc, 0)) { have++; break; }
+    }
+    if (vm->has_pending_exc) {
+        *out = vm->pending_exc;
+        vm->pending_exc = VM_UNDEF_VAL;
+        vm->has_pending_exc = 0;
+        rc = 1;
+    } else {
+        VMCbSpan span;
+        int cut = g_conv_cut, listed = g_conv_v2s.t != NULL;
+        span.v2s = g_conv_v2s;
+        if (listed) {
+            pthread_mutex_lock(&g_cb_spans_mutex);
+            span.next = g_cb_spans;
+            g_cb_spans = &span;
+            pthread_mutex_unlock(&g_cb_spans_mutex);
+        }
+        memset(&g_conv_v2s, 0, sizeof(g_conv_v2s));
+        g_conv_depth = 0; g_conv_cb = 0;
+        StradaValue *ret = NULL;
+        VMValue exc = VM_UNDEF_VAL;
+        rc = vm_c_call_cblock(vm, cb->fn, sv, &exc, &ret) ? 1 : 0;
+        *out = exc;
+        g_conv_v2s = span.v2s;
+        memset(&g_conv_s2v, 0, sizeof(g_conv_s2v));
+        g_conv_depth = 1; g_conv_cb = 1; g_conv_cut = cut;
+        if (listed) vm_cb_sync(vm);
+        for (int i = 0; i < n && rc == 0; i++) {
+            VMValue o = orig[i];
+            int tied = VM_IS_PTR(o) && VM_PTR_TYPE(o) == VM_OBJ_TIED_SCALAR;
+            /* a variable the block did not assign stays as it is (code the
+             * block called may have changed it) */
+            if (sv[i] == osv[i] && (tied || vm_cb_same(o, sv[i]) != 0)) continue;
+            VMValue nv = sv_to_vm_depth(sv[i], 0);
+            if (tied) {   /* STORE runs program code: after the conversion */
+                if (!stores) stores = calloc((size_t)n, sizeof(VMValue));
+                if (stores) stores[i] = nv;
+                continue;
+            }
+            VMValue *dst = &vm->stack[base + (size_t)cb->var_slots[i]];
+            if (VM_IS_PTR(*dst) && VM_PTR_TYPE(*dst) == VM_OBJ_CELL) vm_dz_cell_set(*dst, nv);
+            else *dst = nv;
+        }
+        if (ret) {
+            if (rc == 0) { *out = sv_to_vm_depth(ret, 0); rc = 2; }
+            strada_decref(ret);
+        }
+        if (listed) {
+            pthread_mutex_lock(&g_cb_spans_mutex);
+            VMCbSpan **pp = &g_cb_spans;
+            while (*pp && *pp != &span) pp = &(*pp)->next;
+            if (*pp) *pp = span.next;
+            pthread_mutex_unlock(&g_cb_spans_mutex);
+        }
+    }
+    for (int i = 0; i < have; i++) if (sv[i]) strada_decref(sv[i]);
+    g_conv_depth = 1;
+    vm_conv_end();
+    g_conv_v2s = out_v2s; g_conv_s2v = out_s2v;
+    g_conv_depth = out_depth; g_conv_cb = out_cb; g_conv_cut = out_cut;
+    for (int i = 0; stores && i < n; i++) {
+        if (VM_IS_UNDEF(orig[i]) || !VM_IS_PTR(orig[i]) || VM_PTR_TYPE(orig[i]) != VM_OBJ_TIED_SCALAR) continue;
+        if (sv[i] == osv[i]) continue;
+        vm_tied_scalar_store(vm, orig[i], stores[i]);
+        if (vm->has_pending_exc) {
+            *out = vm->pending_exc;
+            vm->pending_exc = VM_UNDEF_VAL;
+            vm->has_pending_exc = 0;
+            rc = 1;
+            break;
+        }
+    }
+    free(stores);
+    if (orig != orig_buf) { free(orig); free(sv); free(osv); }
+    return rc;
+}
+
 /* resume_rc < 0: a normal call. resume_rc >= 0: vm_execute_call_cl already
  * pushed the frame and ran the JIT code, which returned resume_rc without
  * finishing (a bail into the interpreter or an exception); continue from there
@@ -20656,7 +21036,7 @@ L_resume_frame_ready:;
         if (__builtin_expect(!VM_IS_INT(v), 0)) {
             if (VM_IS_PTR(v)) {
                 if ((di->op != OP_CAST_ASSIGN_INT || vm_obj_class_name(v) == NULL) &&
-                    VM_PTR_TYPE(v) != VM_OBJ_INT64) {
+                    (VM_PTR_TYPE(v) != VM_OBJ_INT64 || VM_IS_BOOL(v))) {
                     frame->ip = ip; vm->stack_top = sp;
                     vm->gc_pause++;
                     int64_t iv = vm_to_int_ov(vm, v, 0);
@@ -23599,7 +23979,7 @@ L_resume_frame_ready:;
             size_t blen = (VM_PTR_TYPE(v) == VM_OBJ_STR) ? VM_AS_STR(v)->len : VM_AS_STRBUF(v)->len;
             const char *s = (VM_PTR_TYPE(v) == VM_OBJ_STR) ? VM_AS_STR(v)->data : VM_AS_STRBUF(v)->data;
             if (vm_str_is_utf8_chars(v, s, blen)) {
-                len_val = (int64_t)vm_utf8_char_count(s, blen);
+                len_val = (int64_t)vm_u8_count(v, s, blen);
             } else {
                 len_val = (int64_t)blen;
             }
@@ -23685,12 +24065,12 @@ L_resume_frame_ready:;
         int64_t start = vm_to_int(start_v);
         int64_t len = vm_to_int(len_v);
         if (vm_str_is_utf8_chars(str_v, s, blen)) {
-            int64_t clen = (int64_t)vm_utf8_char_count(s, blen);
+            int64_t clen = (int64_t)vm_u8_count(str_v, s, blen);
             if (!strada_substr_span(clen, start, len, &ss_off, &ss_cnt)) {
                 SP_PUSH(VM_UNDEF_VAL);
             } else {
-                size_t b0 = vm_utf8_char_to_byte(s, blen, ss_off);
-                size_t b1 = vm_utf8_char_to_byte(s, blen, ss_off + ss_cnt);
+                size_t b0 = vm_u8_c2b(str_v, s, blen, ss_off);
+                size_t b1 = vm_u8_c2b(str_v, s, blen, ss_off + ss_cnt);
                 SP_PUSH(vm_make_str_flag(s + b0, b1 - b0, 1));
             }
         } else {
@@ -23714,7 +24094,7 @@ L_resume_frame_ready:;
         int64_t pos = -1;
         if (f) {
             size_t boff = (size_t)(f - h);
-            pos = vm_str_is_utf8_chars(haystack, h, hlen) ? vm_utf8_byte_to_char(h, boff) : (int64_t)boff;
+            pos = vm_str_is_utf8_chars(haystack, h, hlen) ? vm_u8_b2c(haystack, h, hlen, boff) : (int64_t)boff;
         }
         SP_PUSH(VM_MAKE_INT(pos));
         vm_val_free(&haystack); vm_val_free(&needle);
@@ -26437,143 +26817,19 @@ L_resume_frame_ready:;
             }
         }
 
-        /* Marshal VM locals → StradaValue* array */
-        VMValue orig_buf[32];
-        StradaValue *sv_buf[32];
-        StradaValue *orig_sv_buf[32];
-        VMValue *orig_vars = (cb->var_count > 32) ? malloc((size_t)cb->var_count * sizeof(VMValue)) : orig_buf;
-        StradaValue **sv_vars = (cb->var_count > 32) ? malloc((size_t)cb->var_count * sizeof(StradaValue*)) : sv_buf;
-        StradaValue **orig_sv = (cb->var_count > 32) ? malloc((size_t)cb->var_count * sizeof(StradaValue*)) : orig_sv_buf;
         frame->ip = ip; vm->stack_top = sp;
-for (int i = 0; i < cb->var_count; i++) {
-            int slot = cb->var_slots[i];
-            VMValue raw_v = locals[slot];
-            if (VM_IS_PTR(raw_v) && VM_PTR_TYPE(raw_v) == VM_OBJ_CELL) raw_v = VM_AS_CELL(raw_v)->val;
-            orig_vars[i] = raw_v;
-            sv_vars[i] = vm_to_sv(orig_vars[i]);
-            orig_sv[i] = sv_vars[i];
-            if (__builtin_expect(vm->has_pending_exc, 0)) {
-                for (int k = 0; k <= i; k++) {
-                    if (sv_vars[k]) strada_decref(sv_vars[k]);
-                }
-                if (orig_vars != orig_buf) { free(orig_vars); free(sv_vars); free(orig_sv); }
-                stack = vm->stack;
-                RELOAD();
-                VM_CHECK_EXC();
-            }
-        }
-
-        /* Call the compiled C block */
-        StradaValue *cb_ret = NULL;
-        if (vm_c_call_cblock(vm, cb->fn, sv_vars, &throw_exc, &cb_ret)) {
-            stack = vm->stack;
-            RELOAD();
-            for (int i = 0; i < cb->var_count; i++) {
-                if (VM_IS_PTR(orig_vars[i]) && VM_PTR_TYPE(orig_vars[i]) == VM_OBJ_FILEHANDLE)
-                    vm_fh_sync_from_sv(orig_vars[i]);
-                if (sv_vars[i]) strada_decref(sv_vars[i]);
-            }
-            if (orig_vars != orig_buf) { free(orig_vars); free(sv_vars); free(orig_sv); }
-            goto L_vm_throw_exc;
-        }
+        VMValue cb_out = VM_UNDEF_VAL;
+        int cb_rc = vm_run_cblock(vm, cb, (size_t)(locals - vm->stack), &cb_out);
         stack = vm->stack;
         RELOAD();
-
-        /* Marshal back: StradaValue* → VMValue */
-        for (int i = 0; i < cb->var_count; i++) {
-            int slot = cb->var_slots[i];
-            VMValue *dst = &locals[slot];
-            if (VM_IS_PTR(*dst) && VM_PTR_TYPE(*dst) == VM_OBJ_CELL) dst = &VM_AS_CELL(*dst)->val;
-            if (VM_IS_PTR(orig_vars[i]) && VM_PTR_TYPE(orig_vars[i]) == VM_OBJ_FILEHANDLE) {
-                vm_fh_sync_from_sv(orig_vars[i]);
-                if (sv_vars[i] == orig_sv[i]) {
-                    *dst = orig_vars[i];
-                    if (sv_vars[i]) strada_decref(sv_vars[i]);
-                    continue;
-                }
-            }
-            if (VM_IS_PTR(orig_vars[i]) && VM_PTR_TYPE(orig_vars[i]) == VM_OBJ_TIED_SCALAR) {
-                *dst = orig_vars[i];
-                if (sv_vars[i] != orig_sv[i]) {
-                    frame->ip = ip; vm->stack_top = sp;
-                    VMValue newv = sv_to_vm(sv_vars[i]);
-                    if (sv_vars[i]) { strada_decref(sv_vars[i]); sv_vars[i] = NULL; }
-                    vm_tied_scalar_store(vm, orig_vars[i], newv);
-                    stack = vm->stack; RELOAD();
-                    if (__builtin_expect(vm->has_pending_exc, 0)) {
-                        for (int k = i + 1; k < cb->var_count; k++) {
-                            if (sv_vars[k]) strada_decref(sv_vars[k]);
-                        }
-                        if (orig_vars != orig_buf) { free(orig_vars); free(sv_vars); free(orig_sv); }
-                        VM_CHECK_EXC();
-                    }
-                } else {
-                    if (sv_vars[i]) strada_decref(sv_vars[i]);
-                }
-                continue;
-            }
-            if (sv_vars[i] == orig_sv[i] &&
-                VM_IS_PTR(orig_vars[i]) && VM_PTR_TYPE(orig_vars[i]) == VM_OBJ_ARRAY &&
-                sv_vars[i] && !STRADA_IS_TAGGED_INT(sv_vars[i]) && sv_vars[i]->type == STRADA_ARRAY) {
-                VMArray *va = VM_AS_ARRAY(orig_vars[i]);
-                StradaArray *sav = sv_vars[i]->value.av;
-                int n = sav ? (int)sav->size : 0;
-                if (n > va->cap) {
-                    int ncap = va->cap < 8 ? 8 : va->cap;
-                    while (ncap < n) ncap *= 2;
-                    vm_array_ensure_cap(va, ncap);
-                }
-                if (__builtin_expect(g_vm_dz, 0)) { for (int k = 0; k < va->size; k++) vm_dz_dec(va->items[k]); }
-                va->size = n;
-                if (va->holes && n > 0) memset(va->holes, 0, (size_t)n);
-                for (int k = 0; k < n; k++) {
-                    va->items[k] = sv_to_vm(strada_array_get(sav, (int64_t)k));
-                    vm_dz_put(va, va->items[k]);
-                }
-                *dst = orig_vars[i];
-                strada_decref(sv_vars[i]);
-                continue;
-            }
-            if (sv_vars[i] == orig_sv[i] &&
-                VM_IS_PTR(orig_vars[i]) && VM_PTR_TYPE(orig_vars[i]) == VM_OBJ_HASH &&
-                sv_vars[i] && !STRADA_IS_TAGGED_INT(sv_vars[i]) && sv_vars[i]->type == STRADA_HASH) {
-                VMHash *vh = VM_AS_HASH(orig_vars[i]);
-                StradaHash *shv = sv_vars[i]->value.hv;
-                for (int k = 0; k < vh->capacity; k++) {
-                    if (vh->entries[k].occupied == 1) {
-                        key_free_entry(&vh->entries[k]);
-                        vm_dz_dec(vh->entries[k].value); vm_val_free(&vh->entries[k].value);
-                    }
-                }
-                vm_hash_reset_storage(vh);
-                if (shv && shv->entries) {
-                    for (size_t k = 0; k < shv->next_slot; k++) {
-                        if (!shv->entries[k].key) continue;
-                        vm_hash_set_n(vh, shv->entries[k].key->data, shv->entries[k].key->len,
-                                      sv_to_vm(shv->entries[k].value));
-                    }
-                }
-                const char *bpkg = strada_blessed_name_cstr(sv_vars[i]);
-                if (bpkg && (!vh->class_name || strcmp(vh->class_name, bpkg) != 0)) {
-                    vh->class_name = (char*)vm_cls_intern(bpkg);
-                } else if (!bpkg && vh->class_name) {
-                    vh->class_name = NULL;
-                }
-                *dst = orig_vars[i];
-                strada_decref(sv_vars[i]);
-                continue;
-            }
-            *dst = sv_to_vm(sv_vars[i]);
-            if (sv_vars[i]) strada_decref(sv_vars[i]);
+        if (__builtin_expect(cb_rc == 1, 0)) {
+            throw_exc = cb_out;
+            goto L_vm_throw_exc;
         }
-        if (orig_vars != orig_buf) { free(orig_vars); free(sv_vars); free(orig_sv); }
-
-        if (cb_ret) {
+        if (cb_rc == 2) {
             /* `return EXPR;` inside the block returns from the Strada
              * function (as in the compiled backend); the value is owned */
-            VMValue crv = sv_to_vm(cb_ret);
-            strada_decref(cb_ret);
-            SP_PUSH(crv);
+            SP_PUSH(cb_out);
             goto L_OP_RETURN;
         }
         DISPATCH();

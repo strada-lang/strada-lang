@@ -249,6 +249,8 @@ EXTRA_LDFLAGS="$EXTRA_LDFLAGS -lsqlite3"
 test_output_contains "lib/Nesso/test_nesso.strada" "test_nesso" "PASS: All Nesso tests passed" "Nesso ORM"
 # Test: Nesso identifier injection (ORDER BY / condition-key SQLi, CWE-89)
 test_output_contains "lib/Nesso/test_nesso_sqli.strada" "test_nesso_sqli" "PASS: All Nesso SQLi tests passed" "Nesso SQLi guard"
+# Test: Nesso errors, nested transactions, rules, hooks, joins, soft delete, migrations
+test_output_contains "lib/Nesso/test_nesso_v3.strada" "test_nesso_v3" "PASS: All Nesso v3 tests passed" "Nesso v3 features"
 # Test: DBI::quote (native escaper) + DBI::quote_identifier
 test_output_contains "lib/dbi/test_dbi_quote.strada" "test_dbi_quote" "PASS: All DBI quote tests passed" "DBI quote/quote_identifier"
 # Test: SQLite TEXT fetched UTF-8 flagged; wrong bind-value count fails (audit 20 S1-19/S1-20)
@@ -256,6 +258,7 @@ test_output_contains "lib/dbi/test_dbi_r20_utf8_bind.strada" "test_dbi_r20_utf8_
 EXTRA_LDFLAGS="$SAVED_EXTRA_LDFLAGS"
 else
 test_skip "Nesso ORM" "SQLite (libsqlite3-dev) not installed"
+test_skip "Nesso v3 features" "SQLite (libsqlite3-dev) not installed"
 test_skip "Nesso SQLi guard" "SQLite (libsqlite3-dev) not installed"
 test_skip "DBI quote/quote_identifier" "SQLite (libsqlite3-dev) not installed"
 test_skip "DBI UTF-8 fetch + bind count" "SQLite (libsqlite3-dev) not installed"

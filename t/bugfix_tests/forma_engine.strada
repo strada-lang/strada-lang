@@ -1,0 +1,181 @@
+# EXPECT: forma engine: 66 checks, 0 failed
+# Forma template language: conditions, loops, paths, helpers, whitespace, errors,
+# and what safe mode writes in each place of a page.
+use lib "lib";
+use Forma;
+package main;
+my int $n_bad = 0;
+my int $n_all = 0;
+
+func ck(str $name, str $tpl, str $got, str $want) void {
+    $n_all++;
+    if ($got eq $want) { return; }
+    $n_bad++;
+    say("FAIL " . $name . ": " . $tpl . "\n  got  " . $got . "\n  want " . $want);
+}
+
+# Render a string plainly; an error counts as "!! MESSAGE"
+func t(str $name, str $tpl, scalar $v, str $want) void {
+    my str $o = "";
+    try { $o = Forma::render_string($tpl, $v); } catch ($e) { $o = "!! " . $e; }
+    ck($name, $tpl, $o, $want);
+}
+
+# The same in safe mode
+func s(str $name, str $tpl, scalar $v, str $want) void {
+    my str $o = "";
+    try { $o = Forma::render_string_safe($tpl, $v); } catch ($e) { $o = "!! " . $e; }
+    ck($name, $tpl, $o, $want);
+}
+
+func shout(scalar $a, scalar $v) str { return uc(defined($a->[0]) ? "" . $a->[0] : "UNDEF") . "!"; }
+func nothing(scalar $a, scalar $v) str { return "none:" . scalar(@{$a}); }
+func panel(scalar $a, scalar $v, scalar $b) str {
+    return "<p>" . $b->render($b->scope({title => $a->[0]})) . "|" . $b->inverse() . "</p>";
+}
+func main() int {
+    my hash %h = ();
+    $h{"n"} = 3; $h{"zero"} = 0; $h{"name"} = "bob"; $h{"role"} = "owner"; $h{"lim"} = 2;
+    $h{"list"} = ["a", "b", "c"]; $h{"empty"} = []; $h{"eh"} = {};
+    $h{"conf"} = {alpha => 1, beta => "two"};
+    $h{"users"} = [{name => "Al", age => 5, tags => ["x", "y"]}, {name => "Bo", age => 7, tags => []}];
+    $h{"p"} = {"unit price" => 9, k => {z => "deep"}}; $h{"key"} = "k"; $h{"i"} = 1;
+    $h{"full name"} = "Full N"; $h{"ts"} = 1700000000;
+    my scalar $v = \%h;
+    t("elseif1", "{{#if n == 1}}one{{else if n == 2}}two{{else if n == 3}}three{{else}}many{{/if}}", $v,
+        "three");
+    t("elseif2", "{{#if zero}}a{{elsif name eq}}{{/if}}", $v,
+        "!! Forma: (string) line 1: unknown helper 'name' in {{name eq}}");
+    t("elsif", "{{#if zero}}a{{elsif name}}b{{else}}c{{/if}}{{#unless n}}a{{else}}b{{/unless}}", $v,
+        "bb");
+    t("elseq", "{{#if_eq role \"x\"}}a{{else if_eq role owner}}b{{/if_eq}}", $v,
+        "b");
+    t("ops", "{{#if n > lim && (role == \"owner\" || zero) && !empty}}yes{{/if}}{{#if not n or zero}}no{{else}}ok{{/if}}", $v,
+        "yesok");
+    t("cmp", "{{#if 10 > 9}}1{{/if}}{{#if \"b\" > \"a\"}}2{{/if}}{{#if n>=3}}3{{/if}}{{#if n != lim}}4{{/if}}{{#if_gt n lim}}5{{/if_gt}}{{#if (upper name) == \"BOB\"}}6{{/if}}", $v,
+        "123456");
+    t("hash", "{{#each conf}}[{{@key}}={{this}} {{@index}}{{@first}}{{@last}}]{{/each}}", $v,
+        "[alpha=1 010][beta=two 101]");
+    t("kv", "{{#each k, x in conf}}{{k}}:{{x}};{{/each}}{{#each i, x in list}}{{i}}{{x}}{{/each}}", $v,
+        "alpha:1;beta:two;0a1b2c");
+    t("eachelse", "{{#each empty}}x{{else}}none{{/each}}{{#each eh}}x{{else}}none{{/each}}{{#each nope}}x{{else}}none{{/each}}{{#each u in users}}{{u.name}}{{else}}x{{/each}}", $v,
+        "nonenonenoneAlBo");
+    t("paths", "{{list.length}}{{conf.length}}{{name.length}} {{list[1]}}{{list[-1]}}{{list.0}}{{list[i]}} {{p[\"unit price\"]}} {{p[key].z}} {{lookup p key \"z\"}} {{lookup list 2}}", $v,
+        "323 bcab 9 deep deep c");
+    t("root", "{{#each users}}{{#each tags}}{{@root.name}}{{../name}}{{.}}{{../../name}}{{@root.list[@index]}} {{/each}}{{/each}}", $v,
+        "bobAlxboba bobAlybobb ");
+    t("nested", "{{upper (truncate name 2)}} {{add (multiply n 2) lim}} {{upper(name)}} {{replace(name, \"b\", \"c\")}} {{add n 1 | multiply 3}}", $v,
+        "BO... 8 BOB coc 12");
+    t("fullname", "{{full name}}|{{missing}}|{{missing.a.b}}|{{default missing \"d\"}}|{{missing | default No title}}|{{name | default \"x\"}}", $v,
+        "Full N|||d|No title|bob");
+    t("raw", "\\{{name}} {{#raw}}{{name}} {{#if}}{{/raw}} {{{{raw}}}}{{x}}{{{{/raw}}}} \\\\{{name}}", $v,
+        "{{name}} {{name}} {{#if}} {{x}} \\bob");
+    t("ws", "a  {{~name~}}  b {{~#if n~}} c {{~/if~}} d\n{{!-- x --~}}  e", $v,
+        "abobbcd\ne");
+    t("json", "{{conf | json}} {{json list}} {{length conf}} {{list | length}} {{list | join \"-\"}} {{list | first}}", $v,
+        "{\"alpha\":1,\"beta\":\"two\"} [\"a\",\"b\",\"c\"] 2 3 a-b-c a");
+    t("date", "{{date_format ts \"YYYY\"}} {{date_format \"2026-03-04 15:07:09\" \"%Y-%m-%d\"}} {{\"2026-03-04T15:07:09\" | date_format \"MMM D, YYYY at h:mm:ss A\"}} {{date_format \"2026-12-26 09:30:00\" \"ddd DD MMMM YY [on] H:mm\"}} {{date_format \"2026-12-26\" \"MM/DD\"}} {{date_format missing \"YYYY\"}}|{{date_format \"soon\" \"YYYY\"}}", $v,
+        "2023 2026-03-04 Mar 4, 2026 at 3:07:09 PM Sat 26 December 26 on 9:30 12/26 |soon");
+    t("setloop", "{{#set tot = 0}}{{#each users}}{{#set tot = (add tot age)}}{{/each}}{{tot}} {{#each u in users}}{{#set tot = add tot u.age}}{{/each}}{{tot}}", $v,
+        "12 24");
+    t("setfilter", "{{#set x = name | upper}}{{x}}{{#set y = \"lit\"}}{{y}}{{#set z = 5}}{{z}}{{#set l = list}}{{l.1}}", $v,
+        "BOBlit5b");
+    t("range", "{{#range 1 n}}{{.}}{{#unless @last}},{{/unless}}{{/range}}{{#range 3 1}}x{{else}}no{{/range}}", $v,
+        "1,2,3no");
+    t("with", "{{#with conf}}{{alpha}}{{name}}{{else}}x{{/with}}{{#with nope}}x{{else}}y{{/with}}", $v,
+        "1boby");
+    t("switch", "{{#switch role}} {{#case \"admin\" \"owner\"}}A{{/case}} {{#default}}D{{/default}} {{/switch}}", $v,
+        "A");
+    t("section", "{{#users}}{{name}},{{/users}}{{#conf}}{{beta}}{{/conf}}{{#empty}}x{{else}}y{{/empty}}", $v,
+        "Al,Bo,twoy");
+    Forma::register_helper("shout", \&shout); Forma::register_helper("nothing", \&nothing);
+    Forma::register_block_helper("panel", \&panel);
+    t("custom", "{{shout name}} {{name | shout}} {{shout nope}} {{nothing}} {{upper (nothing)}} {{upper (shout \"a b\")}} {{#if (shout name) == \"BOB!\"}}y{{/if}}", $v,
+        "BOB! BOB! UNDEF! none:0 NONE:0 A B! y");
+    t("block", "{{#panel \"T\"}}{{title}} {{name}}{{else}}E{{n}}{{/panel}}", $v,
+        "<p>T bob|E3</p>");
+    t("error", "{{uper name}}", $v,
+        "!! Forma: (string) line 1: unknown helper 'uper' in {{uper name}}");
+    t("error", "{{name | uper}}", $v,
+        "!! Forma: (string) line 1: unknown filter 'uper'");
+    t("error", "{{> nofile.html}}", $v,
+        "!! Forma: (string) line 1: partial 'nofile.html' not found in ./templates");
+    t("error", "{{#if n}}x", $v,
+        "!! Forma: (string) line 1: {{#if}} is never closed");
+    t("error", "{{#if n}}\n\n{{/each}}", $v,
+        "!! Forma: (string) line 3: {{/each}} does not match {{#if}} opened at (string) line 1");
+    t("error", "a\nb{{/if}}", $v,
+        "!! Forma: (string) line 2: {{/if}} closes nothing: no block is open");
+    t("error", "{{else}}", $v,
+        "!! Forma: (string) line 1: {{else}} outside a block");
+    t("error", "{{#zork a}}x{{/zork}}", $v,
+        "!! Forma: (string) line 1: unknown block {{#zork}}: no block helper or variable of that name");
+    t("error", "{{#zork}}x{{/zork}}", $v,
+        "!! Forma: (string) line 1: unknown block {{#zork}}: no block helper or variable of that name");
+    t("error", "{{name", $v,
+        "!! Forma: (string) line 1: tag is never closed: {{name");
+    t("error", "{{#each}}x{{/each}}", $v,
+        "!! Forma: (string) line 1: {{#each}} needs a list or hash");
+    t("error", "{{#if}}x{{/if}}", $v,
+        "!! Forma: (string) line 1: {{#if}} needs a condition");
+    t("error", "{{#if n >}}x{{/if}}", $v,
+        "!! Forma: (string) line 1: unexpected end in {{n >}}");
+    t("error", "{{#if (n}}x{{/if}}", $v,
+        "!! Forma: (string) line 1: unexpected end in {{(n}}");
+    t("error", "{{add n}}", $v,
+        "!! Forma: (string) line 1: helper 'add' needs 2 arguments, got 1");
+    t("error", "{{!-- never", $v,
+        "!! Forma: (string) line 1: comment is never closed");
+    t("error", "{{#raw}} x", $v,
+        "!! Forma: (string) line 1: {{#raw}} is never closed");
+    t("error", "{{#set x}}", $v,
+        "!! Forma: (string) line 1: {{#set}} needs NAME = VALUE");
+    t("error", "{{#if n}}a{{else}}b{{else}}c{{/if}}", $v,
+        "!! Forma: (string) line 1: {{else}} is not allowed here (block {{#if}} opened at (string) line 1)");
+    t("error", "{{#each list}}a{{else if n}}b{{/each}}", $v,
+        "!! Forma: (string) line 1: {{else if n}} is only for {{#if}} blocks, not {{#each}}");
+    t("error", "{{#case 1}}x{{/case}}", $v,
+        "!! Forma: (string) line 1: {{#case}} outside a {{#switch}}");
+    t("error", "{{#switch n}}junk{{/switch}}", $v,
+        "!! Forma: (string) line 1: text inside {{#switch}} outside any {{#case}}: junk");
+    t("error", "{{a b c | upper}}", $v,
+        "!! Forma: (string) line 1: unknown helper 'a' in {{a b c | upper}}");
+    t("error", "{{list[1}}", $v,
+        "!! Forma: (string) line 1: '[' is never closed in {{list[1}}");
+    t("error", "{{name name)}}", $v,
+        "!! Forma: (string) line 1: unexpected ')' in {{name name)}}");
+    t("error", "{{> ../etc/passwd}}", $v,
+        "!! Forma: (string) line 1: partial '../etc/passwd' not found in ./templates");
+    s("text", "<b>{{a}}</b><i title=\"{{a}}\" class={{a}}>{{{a}}}{{a | raw}}{{a | upper}}", {a => "<x y='1'>"},
+        "<b>&lt;x y=&#39;1&#39;&gt;</b><i title=\"&lt;x y=&#39;1&#39;&gt;\" class=&lt;x&#32;y&#61;&#39;1&#39;&gt;><x y='1'><x y='1'>&lt;X Y=&#39;1&#39;&gt;");
+    s("url", "<a href=\"{{u}}\">{{u}}</a><a href='{{u}}/x'><a href=\"/p?q={{u}}\"><img src={{w}}>", {u => "javascript:alert(1)", w => "http://a/b?c=1&d"},
+        "<a href=\"#\">javascript:alert(1)</a><a href='#/x'><a href=\"/p?q=javascript:alert(1)\"><img src=http://a/b?c&#61;1&amp;d>");
+    s("js", "<script>var a = {{l}}; var b = \"{{s}}\"; var c = {{s}}, d = {{n}}, e = {{t}}; // {{s}}\nvar r = /\"/; f({{s}}); g(`x$" . "{ {{n}} }{{s}}`)</script>{{s}}", {l => [1, "</script>"], s => "a\"'</script>", n => 5, t => "true"},
+        "<script>var a = [1,\"\\u003C\\/script\\u003E\"]; var b = \"a\\u0022\\u0027\\u003C\\u002Fscript\\u003E\"; var c = \"a\\\"'\\u003C\\/script\\u003E\", d = 5, e = true; // a\\u0022\\u0027\\u003C\\u002Fscript\\u003E\nvar r = /\"/; f(\"a\\\"'\\u003C\\/script\\u003E\"); g(`x$" . "{ 5 }a\\u0022\\u0027\\u003C\\u002Fscript\\u003E`)</script>a&quot;&#39;&lt;/script&gt;");
+    s("on", "<b onclick=\"go('{{s}}', {{l}})\" style=\"color:{{c}};width:{{w}}\" {{at}}>", {s => "x');alert('", l => {a => "\"q\""}, c => "red;x:url(javascript:1)", w => "10px", at => "checked onclick=alert(1)"},
+        "<b onclick=\"go('x\\u0027\\u0029;alert\\u0028\\u0027', {&quot;a&quot;:&quot;\\&quot;q\\&quot;&quot;})\" style=\"color:red\\3B x\\3A url\\28 javascript\\3A 1\\29 ;width:10px\" checked data-onclick&#61;alert(1)>");
+    s("style", "<style>a { color: {{c}}; background: {{d}} }</style>", {c => "rgb(1, 2, 3)", d => "url(x)</style>"},
+        "<style>a { color: rgb(1, 2, 3); background: url\\28 x\\29 \\3C \\2F style\\3E  }</style>");
+    s("branch", "<a {{#if n}}class=\"x\"{{/if}} href=\"{{#if n}}/a{{else}}{{u}}{{/if}}{{u}}\">", {n => 0, u => "javascript:1"},
+        "<a  href=\"##\">");
+    s("badbranch", "<a {{#if n}}title=\"{{/if}}>", {n => 0},
+        "!! Forma: (string) line 1: in safe mode the branches of a block must end in the same place, but one ends inside the <a> tag and another in the value of title=");
+    s("loop", "{{#each l}}<li data-x=\"{{.}}\">{{.}}</li>{{/each}}<textarea>{{a}}</textarea><!-- {{a}} -->", {l => ["<", "&"], a => "</textarea>-->"},
+        "<li data-x=\"&lt;\">&lt;</li><li data-x=\"&amp;\">&amp;</li><textarea>&lt;/textarea&gt;--&gt;</textarea><!-- &lt;/textarea&gt;--&gt; -->");
+    t("misc", "{{contains list \"b\"}}{{contains conf \"beta\"}}{{contains name \"z\"}} {{iif (contains name \"o\") \"y\" \"n\"}} {{plural n \"item\" \"items\"}} {{round 2.345 1}} {{percent 0.25}} {{pad_left n 3 \"0\"}} {{name | reverse}} {{list | reverse | join \"\"}} {{commas 1234567}} {{currency 5 EUR}}", $v,
+        "110 y 3 items 2.3 25% 003 bob cba 1,234,567 €5.00");
+    t("scope", "{{#each u in users}}{{#each t in u.tags}}{{u.name}}{{t}}{{@index}}{{../@index}};{{/each}}{{/each}}{{#with p.k}}{{z}}{{this.z}}{{/with}}{{#each users}}{{#with this}}{{name}}{{/with}}{{/each}}", $v,
+        "Alx00;Aly10;deepdeepAlBo");
+    t("words", "{{#if zero}}a{{ else }}b{{/ if }}{{# if n }}c{{/if}}{{#if name == \"bob\" and not zero}}d{{/if}}{{#if missing == \"\"}}e{{/if}}{{#if \"10\" == 10.0}}f{{/if}}", $v,
+        "bcdef");
+    t("braces", "{ {{n}} } {{{n}}} {{}} function(){{{n}}} {{ \"}}\" }} }}", $v,
+        "{ 3 } 3 {{}} function()3 }} }}");
+    s("safejson", "<script>x({{conf | json}}, '{{name | js}}', {{missing}}, {{u}});</script>{{conf | json}}{{u | json}}<a href={{u}} onclick='a(\"{{u}}\")'>", {conf => {a => "</script>"}, name => "o'k", u => "0123"},
+        "<script>x({\"a\":\"\\u003C\\/script\\u003E\"}, 'o\\u0027k', null, \"0123\");</script>{&quot;a&quot;:&quot;&lt;\\/script&gt;&quot;}&quot;0123&quot;<a href=0123 onclick='a(\"0123\")'>");
+    s("safehelpers", "{{escape a}}{{nl2br a}}{{a | escape | upper}}{{raw a}}{{default a \"x\"}}{{upper (escape a)}}", {a => "<\n"},
+        "&lt;\n&lt;<br>\n&LT;\n<\n&lt;\n&amp;LT;\n");
+    s("template", "<script type=\"text/template\"><b>{{a}}</b></script><script>/* {{a}} */ y = a / {{n}} / 2; z = \"{{a}}\";</script><p style='width:{{n}}px'>", {a => "<", n => 4},
+        "<script type=\"text/template\"><b>&lt;</b></script><script>/* \\u003C */ y = a / 4 / 2; z = \"\\u003C\";</script><p style='width:4px'>");
+    say("forma engine: " . $n_all . " checks, " . $n_bad . " failed");
+    return 0;
+}

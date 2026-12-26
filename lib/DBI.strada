@@ -2838,6 +2838,7 @@ func fetchrow_hashref(scalar $sth) scalar {
         col_count = strada_new_int(dbi_column_count(s));
     }
 
+    $sth->{"_step_rc"} = $rc;
     if ($rc != 1) {
         return undef;
     }
@@ -2965,6 +2966,40 @@ func begin_work(scalar $dbh) int {
         DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_begin_work(h));
+    }
+    return $result;
+}
+
+# Is a transaction open on this connection (begin_work, or AutoCommit off)?
+func in_transaction(scalar $dbh) int {
+    if (!defined($dbh)) { return 0; }
+    my int $dbh_ptr = $dbh->{"_ptr"};
+    my int $result = 0;
+    __C__ {
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
+        strada_decref(result);
+        result = strada_new_int((h && h->in_transaction) ? 1 : 0);
+    }
+    return $result;
+}
+
+# Run a statement without preparing it: SAVEPOINT and friends, which MySQL
+# cannot prepare. No parameters. Returns the affected rows, or -1.
+func do_direct(scalar $dbh, str $sql) int {
+    if (!defined($dbh)) { return -1; }
+    my int $dbh_ptr = $dbh->{"_ptr"};
+    my int $result = 0;
+    __C__ {
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
+        char *sql_str = strada_to_str(sql);
+        int saved_raise = h ? h->raise_error : 0;
+        if (h) h->raise_error = 0;   /* a throw here would leak sql_str */
+        int rc = dbi_do_sql(h, sql_str);
+        if (h) h->raise_error = saved_raise;
+        free(sql_str);
+        if (rc < 0 && saved_raise && h->error_msg) strada_throw(h->error_msg);
+        strada_decref(result);
+        result = strada_new_int(rc);
     }
     return $result;
 }
@@ -3281,6 +3316,10 @@ func selectall_hashref(scalar $dbh, str $sql, scalar $params) scalar {
         while (defined($row)) {
             push(@results, $row);
             $row = DBI::fetchrow_hashref($sth);
+        }
+        if (defined($sth->{"_step_rc"}) && $sth->{"_step_rc"} < 0) {
+            DBI::_destroy_st($sth);
+            return undef;
         }
     } catch ($e) {
         DBI::_destroy_st($sth);

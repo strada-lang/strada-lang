@@ -1,0 +1,39 @@
+# EXPECT: X b 10 40 | X b 10 40 | é a z 100 | ok
+# substr/index over a long non-ASCII text scanned all of it on every call (quadratic); and the
+# positions remembered for one object's text must not be used for another's of the same size.
+package Txt;
+use overload '""' => "text";
+func new(str $s) scalar { return bless({"s" => $s}, "Txt"); }
+func text(scalar $self) str { return $self->{"s"}; }
+package main;
+func look(scalar $a, scalar $b) str {
+    # one position in each text, one text after the other, through the same buffers
+    my str $o = substr($a, 10, 1);
+    $o .= " " . substr($b, 50, 1);
+    return $o . " " . index($a, "X") . " " . index($b, "Y");
+}
+func main() int {
+    # both are 100 bytes: the wide characters come first in one, last in the other
+    my str $s1 = ("é" x 10) . "X" . ("a" x 79);
+    my str $s2 = ("b" x 40) . "Y" . ("b" x 39) . ("é" x 10);
+    my str $out = "";
+    for (my int $i = 0; $i < 3; $i++) { $out = look(Txt::new($s1), Txt::new($s2)); }
+    $out .= " | " . look($s1, $s2);
+    # changed in place: the same length in bytes, another in characters
+    my str $m = ("é" x 40) . ("a" x 60);
+    my str $c = substr($m, 39, 1) . " " . substr($m, 41, 1);
+    substr($m, 0, 1) = "zz";
+    $c .= " " . substr($m, 1, 1);
+    $m .= "é" x 30;
+    $c .= " " . index($m . "", "a" . "é") . "";
+    $out .= " | " . $c;
+    # a walk over 40,000 characters: a tenth of a second at most, not a minute
+    my str $t = "abcdéfgh<>\n" x 40000;
+    my int $n = length($t);
+    my int $k = 0;
+    for (my int $i = 0; $i < $n; $i++) { if (substr($t, $i, 1) eq "<") { $k++; } }
+    my int $p = index($t, "<");
+    while ($p >= 0) { $k--; $p = index($t, "<", $p + 1); }
+    say($out . " | " . ($k == 0 ? "ok" : $k));
+    return 0;
+}

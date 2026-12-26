@@ -49,6 +49,8 @@
 #   $user->update({ "email" => "a@b.com" });
 #   $user->delete();
 #
+#   # Failed statements, invalid records and unknown names throw.
+#
 #   # Custom model classes:
 #   # You can subclass Nesso::Record for specific models to add custom methods.
 #   # Specify the class name in the schema definition:
@@ -81,372 +83,134 @@
 #   #   if (isa($user, "Nesso::Record")) { }     # True - User inherits from Nesso::Record
 
 use DBI;
+use JSON;
 
 package Nesso;
 
-# --- Internal helpers ---
+# ---------------------------------------------------------------------------
+# Errors: everything Nesso raises is a string starting with "Nesso: ". A
+# failed SQL statement always throws, whatever the connection's RaiseError
+# setting is (PrintError still decides whether DBI also prints it).
+# ---------------------------------------------------------------------------
 
 # Log SQL when debug mode is enabled
 func log_sql(scalar $self, str $sql, scalar $params) void {
-    if ($self->{"_debug"}) {
-        say("[Nesso] SQL: " . $sql);
-        my str $param_str = "";
-        my int $n = size($params);
-        my int $i = 0;
-        while ($i < $n) {
-            if ($i > 0) {
-                $param_str = $param_str . ", ";
-            }
-            my scalar $p = $params->[$i];
-            if (defined($p)) {
-                $param_str = $param_str . "\"" . $p . "\"";
-            } else {
-                $param_str = $param_str . "NULL";
-            }
-            $i++;
+    if (!$self->{"_debug"}) { return; }
+    my array @shown = ();
+    if (defined($params)) {
+        foreach my scalar $p (@{$params}) {
+            push(@shown, defined($p) ? "\"" . $p . "\"" : "NULL");
         }
-        say("[Nesso] PARAMS: [" . $param_str . "]");
     }
+    say("[Nesso] SQL: " . $sql);
+    say("[Nesso] PARAMS: [" . join(", ", @shown) . "]");
 }
 
-# Get schema for a model, throwing if unknown
-func get_schema(scalar $self, str $model) scalar {
-    my scalar $schema = $self->{"_models"}->{$model};
-    if (!defined($schema)) {
-        throw "Nesso: unknown model '" . $model . "'";
-    }
-    return $schema;
+private func sql_failed(scalar $dbh, str $sql, str $msg) void {
+    my str $why = $msg;
+    if ($why eq "") { $why = DBI::errstr($dbh); }
+    if ($why eq "") { $why = "the statement failed"; }
+    throw "Nesso: " . $why . " (SQL: " . $sql . ")";
 }
 
-# Build a WHERE clause (AND of per-column conditions) from a conditions hash.
-# Keys starting with "_" are directives and skipped here. Each column value
-# may be:
-#   scalar          -> col = ?            (NULL value becomes "col IS NULL")
-#   undef           -> col IS NULL
-#   arrayref        -> col IN (?, ?, ...) (empty array -> matches nothing)
-#   hashref         -> operator form, AND of each: { ">=" => 18, "<" => 65 }
-# Operator hashes support: = != <> > >= < <= LIKE "NOT LIKE" ILIKE
-# "NOT ILIKE" IN "NOT IN" BETWEEN(=>[lo,hi]) "IS NULL" "IS NOT NULL"
-# (plus word aliases eq/ne/gt/ge/gte/lt/le/lte). All operands are bound as
-# parameters and the operator itself is whitelisted (unknown -> throw), so
-# neither values nor operators can inject SQL. Column names ARE interpolated
-# (they can't be bound), so each condition key is now validated against the
-# schema's declared columns — an unknown column throws, closing the
-# identifier-injection vector when a conditions hash is built from request data.
-func build_where_clause(scalar $self, scalar $schema, scalar $conds, scalar $params) str {
-    my array @cond_keys = keys($conds);
-    my str $where = "";
-    my int $first = 1;
-    my int $i = 0;
-    my int $nkeys = scalar(@cond_keys);
-    while ($i < $nkeys) {
-        my str $key = $cond_keys[$i];
-        # Skip the query directives. Every other key -- including a declared
-        # column whose name starts with "_" -- is a condition: skipping all
-        # "_" keys silently dropped such conditions, so delete_all({_x => 1})
-        # deleted every row.
-        if ($key ne "_order" && $key ne "_limit" && $key ne "_offset") {
-            if ($self->col_allowed($schema, $key) == 0) {
-                throw "Nesso: condition references unknown column '" . $key . "'";
-            }
-            my str $frag = $self->build_cond_fragment($key, $conds->{$key}, $params);
-            if ($first == 0) {
-                $where = $where . " AND ";
-            }
-            $where = $where . $frag;
-            $first = 0;
-        }
-        $i++;
-    }
-    return $where;
+# Run a statement; the number of affected rows. Throws when it fails.
+func execute(scalar $self, str $sql, scalar $params = undef) int {
+    my scalar $dbh = $self->{"_dbh"};
+    my scalar $bind = defined($params) ? $params : [];
+    $self->log_sql($sql, $bind);
+    my int $rc = -1;
+    my str $msg = "";
+    try { $rc = DBI::exec($dbh, $sql, $bind); }
+    catch ($e) { $msg = "" . $e; }
+    if ($rc < 0) { Nesso::sql_failed($dbh, $sql, $msg); }
+    return $rc;
 }
+
+# Run a query; an array reference of row hashes. Throws when it fails.
+func query(scalar $self, str $sql, scalar $params = undef) scalar {
+    my scalar $dbh = $self->{"_dbh"};
+    my scalar $bind = defined($params) ? $params : [];
+    $self->log_sql($sql, $bind);
+    my scalar $rows = undef;
+    my str $msg = "";
+    try { $rows = DBI::selectall_hashref($dbh, $sql, $bind); }
+    catch ($e) { $msg = "" . $e; }
+    if (!defined($rows)) { Nesso::sql_failed($dbh, $sql, $msg); }
+    return $rows;
+}
+
+# ---------------------------------------------------------------------------
+# Identifiers, dialect, small helpers
+# ---------------------------------------------------------------------------
 
 # Quote a validated SQL identifier (MySQL backticks via DBI, ANSI double quotes otherwise)
 private func quote_ident(str $ident, scalar $dbh = undef) str {
     if (core::byte_index($ident, chr(0)) >= 0) {
         throw "Nesso::quote_identifier: cannot quote identifier containing embedded NUL byte";
     }
-    if (defined($dbh)) {
-        return DBI::quote_identifier($dbh, $ident);
-    }
+    if (defined($dbh)) { return DBI::quote_identifier($dbh, $ident); }
     return "\"" . replace_all($ident, "\"", "\"\"") . "\"";
 }
 
-# Build the SQL fragment for one column's condition (dispatching on value type).
-func build_cond_fragment(scalar $self, str $col, scalar $val, scalar $params) str {
-    my str $qcol = Nesso::quote_ident($col, $self->{"_dbh"});
-    # undef -> IS NULL (NOT "= ?" with a NULL bind, which never matches in SQL)
-    if (!defined($val)) {
-        return $qcol . " IS NULL";
-    }
-
-    my str $r = ref($val);
-
-    # arrayref shorthand -> IN (...)
-    if ($r eq "ARRAY") {
-        return $self->build_in_fragment($col, $val, $params, 0);
-    }
-
-    # hashref -> operator form (AND of each operator on this column)
-    if ($r eq "HASH") {
-        my array @ops = keys($val);
-        my int $nops = scalar(@ops);
-        if ($nops == 0) {
-            return "1=1";
-        }
-        my str $frag = "";
-        my int $j = 0;
-        while ($j < $nops) {
-            my str $rawop = $ops[$j];
-            if ($j > 0) {
-                $frag = $frag . " AND ";
-            }
-            $frag = $frag . $self->build_op_fragment($col, $rawop, $val->{$rawop}, $params);
-            $j++;
-        }
-        if ($nops > 1) {
-            return "(" . $frag . ")";
-        }
-        return $frag;
-    }
-
-    # plain scalar -> equality
-    push(@{$params}, $val);
-    return $qcol . " = ?";
+func qi(scalar $self, str $ident) str {
+    return Nesso::quote_ident($ident, $self->{"_dbh"});
 }
 
-# Build "col IN (...)" / "col NOT IN (...)" and bind each element.
-func build_in_fragment(scalar $self, str $col, scalar $vals, scalar $params, int $negate) str {
-    my str $qcol = Nesso::quote_ident($col, $self->{"_dbh"});
-    if (ref($vals) ne "ARRAY") {
-        throw "Nesso: IN on '" . $col . "' requires an array";
-    }
-    my int $n = size($vals);
-    if ($n == 0) {
-        # empty IN matches nothing; empty NOT IN matches everything
-        if ($negate == 1) { return "1=1"; }
-        return "0=1";
-    }
-    my str $ph = "";
-    my int $i = 0;
-    while ($i < $n) {
-        if ($i > 0) { $ph = $ph . ", "; }
-        $ph = $ph . "?";
-        push(@{$params}, $vals->[$i]);
-        $i++;
-    }
-    if ($negate == 1) {
-        return $qcol . " NOT IN (" . $ph . ")";
-    }
-    return $qcol . " IN (" . $ph . ")";
+# "sqlite", "mysql" or "postgres", from the connection's DSN
+func dialect(scalar $self) str {
+    my scalar $dbh = $self->{"_dbh"};
+    my str $dsn = defined($dbh) ? "" . $dbh->{"dsn"} : "";
+    if (defined($self->{"_dsn"}) && $self->{"_dsn"} eq $dsn) { return $self->{"_dialect"}; }
+    my str $d = "sqlite";
+    if (lc($dsn) =~ /^dbi:(mysql|mariadb)/) { $d = "mysql"; }
+    elsif (lc($dsn) =~ /^dbi:(pg|postgres)/) { $d = "postgres"; }
+    $self->{"_dsn"} = $dsn;
+    $self->{"_dialect"} = $d;
+    return $d;
 }
 
-# Build the fragment for a single { operator => operand } pair (whitelisted).
-func build_op_fragment(scalar $self, str $col, str $rawop, scalar $operand, scalar $params) str {
-    my str $qcol = Nesso::quote_ident($col, $self->{"_dbh"});
-    my str $op = uc(trim($rawop));
+private func is_list(scalar $v) int { return ref($v) eq "ARRAY" ? 1 : 0; }
 
-    # Normalize aliases / symbolic spellings to a canonical form
-    if ($op eq "<>") { $op = "!="; }
-    elsif ($op eq "EQ") { $op = "="; }
-    elsif ($op eq "NE") { $op = "!="; }
-    elsif ($op eq "GT") { $op = ">"; }
-    elsif ($op eq "GE" || $op eq "GTE") { $op = ">="; }
-    elsif ($op eq "LT") { $op = "<"; }
-    elsif ($op eq "LE" || $op eq "LTE") { $op = "<="; }
-    elsif ($op eq "NIN" || $op eq "NOT_IN") { $op = "NOT IN"; }
-
-    # Null-checks (operand ignored)
-    if ($op eq "IS NULL") { return $qcol . " IS NULL"; }
-    if ($op eq "IS NOT NULL" || $op eq "NOT NULL") { return $qcol . " IS NOT NULL"; }
-
-    # Set membership
-    if ($op eq "IN") { return $self->build_in_fragment($col, $operand, $params, 0); }
-    if ($op eq "NOT IN") { return $self->build_in_fragment($col, $operand, $params, 1); }
-
-    # Range
-    if ($op eq "BETWEEN") {
-        if (ref($operand) ne "ARRAY" || size($operand) != 2) {
-            throw "Nesso: BETWEEN on '" . $col . "' requires a 2-element array";
-        }
-        push(@{$params}, $operand->[0]);
-        push(@{$params}, $operand->[1]);
-        return $qcol . " BETWEEN ? AND ?";
-    }
-
-    # A NULL operand collapses comparisons to IS [NOT] NULL (or never-true)
-    if (!defined($operand)) {
-        if ($op eq "=") { return $qcol . " IS NULL"; }
-        if ($op eq "!=") { return $qcol . " IS NOT NULL"; }
-        return "0=1";
-    }
-
-    # Whitelisted binary operators (operand bound as a parameter)
-    if ($op eq "=" || $op eq "!=" || $op eq ">" || $op eq ">=" || $op eq "<" || $op eq "<="
-        || $op eq "LIKE" || $op eq "NOT LIKE" || $op eq "ILIKE" || $op eq "NOT ILIKE") {
-        push(@{$params}, $operand);
-        return $qcol . " " . $op . " ?";
-    }
-
-    throw "Nesso: unsupported operator '" . $rawop . "' on column '" . $col . "'";
+# A name or a list of names as a list
+private func as_list(scalar $v) scalar {
+    if (!defined($v)) { return []; }
+    if (ref($v) eq "ARRAY") { return $v; }
+    return [$v];
 }
 
-# True if $col is one of the model's declared columns. The schema's "columns"
-# list is the identifier whitelist that keeps interpolated column/sort names
-# (which, unlike values, cannot be bound as ? parameters) free of injection.
-func col_allowed(scalar $self, scalar $schema, str $col) int {
-    my scalar $cols = $schema->{"columns"};
-    if (!defined($cols)) { return 0; }
-    my int $i = 0;
-    my int $n = size($cols);
-    while ($i < $n) {
-        if (("" . $cols->[$i]) eq $col) { return 1; }
-        $i = $i + 1;
+private func in_list(scalar $list, str $what) int {
+    foreach my scalar $x (@{$list}) {
+        if (("" . $x) eq $what) { return 1; }
     }
     return 0;
 }
 
-# Build a safe " ORDER BY ..." clause from an _order directive. ORDER BY is a
-# valid injection position and the sort key is the input most often wired
-# straight from a request (?sort=...), so every column is validated against the
-# schema's declared columns and every direction against ASC/DESC. Supports
-# comma-separated terms ("created_at DESC, id"). Throws on any unknown column
-# or bad direction, so SQL cannot be smuggled through it; an empty spec yields
-# no clause. For genuinely dynamic raw ordering, use query() with raw SQL.
-func build_order_clause(scalar $self, scalar $schema, scalar $spec) str {
-    my str $spec_s = trim("" . $spec);
-    if (length($spec_s) == 0) { return ""; }
-    my array @terms = split(",", $spec_s);
-    my str $out = "";
-    my int $i = 0;
-    my int $nt = size(@terms);
-    while ($i < $nt) {
-        my str $term = trim($terms[$i]);
-        if (length($term) == 0) {
-            throw "Nesso: empty term in _order";
-        }
-        # "column [direction]" — split on the first space. The column must be a
-        # declared column; the optional direction must be ASC or DESC.
-        my str $col = $term;
-        my str $dir = "";
-        my int $sp = index($term, " ");
-        if ($sp >= 0) {
-            $col = substr($term, 0, $sp);
-            $dir = uc(trim(substr($term, $sp + 1)));
-        }
-        if ($self->col_allowed($schema, $col) == 0) {
-            throw "Nesso: _order references unknown column '" . $col . "'";
-        }
-        my str $qcol = Nesso::quote_ident($col, $self->{"_dbh"});
-        my str $piece = $qcol;
-        if ($dir ne "") {
-            if ($dir ne "ASC" && $dir ne "DESC") {
-                throw "Nesso: invalid _order direction '" . $dir . "'";
-            }
-            $piece = $qcol . " " . $dir;
-        }
-        if ($out ne "") { $out = $out . ", "; }
-        $out = $out . $piece;
-        $i = $i + 1;
+private func whole_number(scalar $v, str $what) int {
+    my str $s = trim("" . $v);
+    if (!($s =~ /^\d{1,18}$/)) {
+        throw "Nesso: " . $what . " must be a whole number, not '" . $s . "'";
     }
-    if ($out eq "") { return ""; }
-    return " ORDER BY " . $out;
+    return int($s);
 }
 
 # Left-pad an integer with zeros to the given width (for timestamp formatting).
 func zpad(int $n, int $width) str {
     my str $s = "" . $n;
-    while (length($s) < $width) {
-        $s = "0" . $s;
-    }
+    while (length($s) < $width) { $s = "0" . $s; }
     return $s;
 }
 
 # Current UTC time as a SQL datetime string: "YYYY-MM-DD HH:MM:SS".
 func now_timestamp() str {
     my scalar $t = core::gmtime(core::time());
-    my int $year = $t->{"year"} + 1900;
-    my int $mon  = $t->{"mon"} + 1;     # gmtime months are 0-11
-    my int $mday = $t->{"mday"} + 0;
-    my int $hour = $t->{"hour"} + 0;
-    my int $min  = $t->{"min"} + 0;
-    my int $sec  = $t->{"sec"} + 0;
-    return Nesso::zpad($year, 4) . "-" . Nesso::zpad($mon, 2) . "-" . Nesso::zpad($mday, 2)
-        . " " . Nesso::zpad($hour, 2) . ":" . Nesso::zpad($min, 2) . ":" . Nesso::zpad($sec, 2);
+    return Nesso::zpad($t->{"year"} + 1900, 4) . "-" . Nesso::zpad($t->{"mon"} + 1, 2)
+        . "-" . Nesso::zpad($t->{"mday"} + 0, 2) . " " . Nesso::zpad($t->{"hour"} + 0, 2)
+        . ":" . Nesso::zpad($t->{"min"} + 0, 2) . ":" . Nesso::zpad($t->{"sec"} + 0, 2);
 }
 
-# Wrap a raw hash as a NessoRecord object
-func wrap_record(scalar $self, str $model, scalar $row) scalar {
-    if (!defined($row)) {
-        return undef;
-    }
-    $row->{"_model"} = $model;
-    $row->{"_nesso"} = $self;
-
-    # Snapshot column values as the "clean" baseline so save() can write only
-    # the columns that actually changed (dirty tracking).
-    Nesso::snapshot_clean($self, $row);
-
-    # Check if model has a custom class defined
-    my scalar $schema = $self->{"_models"}->{$model};
-    my str $class = "Nesso::Record";
-    if (defined($schema) && defined($schema->{"class"})) {
-        $class = $schema->{"class"};
-    }
-
-    return bless($row, $class);
-}
-
-# Record the current column values as the dirty-tracking baseline. Called when a
-# record is loaded/created (wrap_record) and refreshed after each save, so a
-# record's "clean" state always mirrors what's in the database.
-func snapshot_clean(scalar $self, scalar $record) void {
-    my scalar $schema = $self->{"_models"}->{$record->{"_model"}};
-    if (!defined($schema)) { return; }
-    my scalar $cols = $schema->{"columns"};
-    my scalar $clean = {};
-    my int $i = 0;
-    my int $n = size($cols);
-    while ($i < $n) {
-        my str $c = $cols->[$i];
-        $clean->{$c} = $record->{$c};
-        $i = $i + 1;
-    }
-    $record->{"_clean"} = $clean;
-}
-
-# Has $col changed since the clean snapshot? A record with no snapshot (e.g.
-# hand-built, not loaded via Nesso) is treated as fully dirty so its whole row
-# is written. Comparison is undef-aware and otherwise string-based, which is
-# safe for dirty tracking: a "false clean" only happens when the value is
-# effectively unchanged, and a "false dirty" just writes an unchanged value.
-func col_dirty(scalar $record, str $col) int {
-    my scalar $clean = $record->{"_clean"};
-    if (!defined($clean)) { return 1; }
-    my scalar $old = $clean->{$col};
-    my scalar $new = $record->{$col};
-    my int $od = defined($old) ? 1 : 0;
-    my int $nd = defined($new) ? 1 : 0;
-    if ($od == 0 && $nd == 0) { return 0; }
-    if ($od != $nd) { return 1; }
-    return (("" . $old) ne ("" . $new)) ? 1 : 0;
-}
-
-# Wrap all rows in a result set as NessoRecord objects
-func tag_rows(scalar $self, str $model, scalar $rows) scalar {
-    if (!defined($rows)) {
-        return [];
-    }
-    my int $nrows = size($rows);
-    my int $i = 0;
-    while ($i < $nrows) {
-        $rows->[$i] = $self->wrap_record($model, $rows->[$i]);
-        $i++;
-    }
-    return $rows;
-}
-
-# --- Constructor ---
+# ---------------------------------------------------------------------------
+# Constructor, handle, debug
+# ---------------------------------------------------------------------------
 
 # Create a new Nesso instance with the given DBI handle
 func new(scalar $dbh) scalar {
@@ -454,684 +218,15 @@ func new(scalar $dbh) scalar {
     $self{"_dbh"} = $dbh;
     $self{"_models"} = {};
     $self{"_relations"} = {};
+    $self{"_gen"} = {};
     $self{"_debug"} = 0;
     return bless(\%self, "Nesso");
 }
 
-# --- DB handle management ---
-
-func set_db(scalar $self, scalar $db) void {
-    $self->{"_dbh"} = $db;
-}
-
-func get_db(scalar $self) scalar {
-    return $self->{"_dbh"};
-}
-
-# --- Debug mode ---
-
-func set_debug(scalar $self, int $on) void {
-    $self->{"_debug"} = $on;
-}
-
-func get_debug(scalar $self) int {
-    return $self->{"_debug"};
-}
-
-# --- Schema definition ---
-
-func define(scalar $self, str $name, scalar $schema) void {
-    $self->{"_models"}->{$name} = $schema;
-}
-
-func columns(scalar $self, str $model) scalar {
-    my scalar $schema = $self->get_schema($model);
-    return $schema->{"columns"};
-}
-
-# Return the value of a column in a record (undef if the record is undef or the
-# column has no value). The data-mapper counterpart of $record->get_column($col).
-func get_column(scalar $self, scalar $record, str $col) scalar {
-    if (!defined($record)) {
-        return undef;
-    }
-    return $record->{$col};
-}
-
-# --- CRUD ---
-
-# Create a new record (not saved yet)
-func create(scalar $self, str $model, scalar $attrs) scalar {
-    my scalar $schema = $self->get_schema($model);
-
-    my hash %record = ();
-
-    # Copy attributes
-    my scalar $cols = $schema->{"columns"};
-    my int $ncols = size($cols);
-    my int $i = 0;
-    while ($i < $ncols) {
-        my str $col = $cols->[$i];
-        my scalar $val = $attrs->{$col};
-        if (defined($val)) {
-            $record{$col} = $val;
-        }
-        $i++;
-    }
-
-    my scalar $rec = $self->wrap_record($model, \%record);
-    $rec->{"_is_new"} = 1;
-    return $rec;
-}
-
-# Save a record (INSERT or UPDATE). Returns the primary key value (or -1 on exec error).
-func save(scalar $self, scalar $record) scalar {
-    my str $model_name = $record->{"_model"};
-    my scalar $schema = $self->get_schema($model_name);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $table = $schema->{"table"};
-    my str $qtable = Nesso::quote_ident($table, $self->{"_dbh"});
-    my str $pk = $schema->{"primary"};
-    my str $qpk = Nesso::quote_ident($pk, $self->{"_dbh"});
-    my scalar $cols = $schema->{"columns"};
-    my int $ncols = size($cols);
-
-    # Determine INSERT vs UPDATE without coercing strings/UUIDs or numeric 0 PKs
-    my scalar $pk_val = $record->{$pk};
-    my int $is_update = 0;
-    if (defined($record->{"_is_new"})) {
-        $is_update = ($record->{"_is_new"} + 0) ? 0 : 1;
-    } elsif (defined($pk_val) && ("" . $pk_val) ne "") {
-        $is_update = 1;
-    }
-    my int $ts = (defined($schema->{"timestamps"}) && $schema->{"timestamps"}) ? 1 : 0;
-
-    if ($is_update == 1) {
-        # UPDATE — dirty tracking
-        my array @dirty = ();
-        my int $i = 0;
-        while ($i < $ncols) {
-            my str $col = $cols->[$i];
-            if ($col ne $pk) {
-                if ($ts == 1 && ($col eq "created_at" || $col eq "updated_at")) {
-                    # skip — handled after the scan
-                } elsif (Nesso::col_dirty($record, $col)) {
-                    push(@dirty, $col);
-                }
-            }
-            $i++;
-        }
-
-        if ($ts == 1 && scalar(@dirty) > 0) {
-            $record->{"updated_at"} = Nesso::now_timestamp();
-            push(@dirty, "updated_at");
-        }
-
-        if (scalar(@dirty) == 0) {
-            return $pk_val;   # nothing changed — no-op
-        }
-
-        my str $sql = "UPDATE " . $qtable . " SET ";
-        my array @params = ();
-        my int $first = 1;
-        my int $d = 0;
-        while ($d < scalar(@dirty)) {
-            my str $col = $dirty[$d];
-            if ($first == 0) {
-                $sql = $sql . ", ";
-            }
-            $sql = $sql . Nesso::quote_ident($col, $self->{"_dbh"}) . " = ?";
-            push(@params, $record->{$col});
-            $first = 0;
-            $d++;
-        }
-        $sql = $sql . " WHERE " . $qpk . " = ?";
-        push(@params, $pk_val);
-        $self->log_sql($sql, \@params);
-        my int $rc = DBI::exec($db, $sql, \@params);
-        if ($rc < 0) {
-            return -1;
-        }
-        $self->snapshot_clean($record);   # record now matches the database
-        return $pk_val;
-    } else {
-        # INSERT
-        if ($ts == 1) {
-            my str $now = Nesso::now_timestamp();
-            if (!defined($record->{"created_at"})) {
-                $record->{"created_at"} = $now;
-            }
-            $record->{"updated_at"} = $now;
-        }
-        my str $col_list = "";
-        my str $placeholders = "";
-        my array @params = ();
-        my int $first = 1;
-        my int $has_explicit_pk = (defined($pk_val) && ("" . $pk_val) ne "") ? 1 : 0;
-        my int $i = 0;
-        while ($i < $ncols) {
-            my str $col = $cols->[$i];
-            if ($col ne $pk || $has_explicit_pk == 1) {
-                my scalar $val = $record->{$col};
-                if (defined($val)) {
-                    if ($first == 0) {
-                        $col_list = $col_list . ", ";
-                        $placeholders = $placeholders . ", ";
-                    }
-                    $col_list = $col_list . Nesso::quote_ident($col, $self->{"_dbh"});
-                    $placeholders = $placeholders . "?";
-                    push(@params, $val);
-                    $first = 0;
-                }
-            }
-            $i++;
-        }
-        my str $sql = "";
-        if ($col_list eq "") {
-            $sql = "INSERT INTO " . $qtable . " DEFAULT VALUES";
-        } else {
-            $sql = "INSERT INTO " . $qtable . " (" . $col_list . ") VALUES (" . $placeholders . ")";
-        }
-        $self->log_sql($sql, \@params);
-        if ($has_explicit_pk == 1) {
-            my int $rc = DBI::exec($db, $sql, \@params);
-            if ($rc < 0) { return -1; }
-            $record->{"_is_new"} = 0;
-            $self->snapshot_clean($record);
-            return $pk_val;
-        }
-        my int $id = DBI::insert_get_id($db, $sql, \@params);
-        if ($id < 0) { return -1; }
-        $record->{$pk} = $id;
-        $record->{"_is_new"} = 0;
-        $self->snapshot_clean($record);   # now clean for future dirty tracking
-        return $id;
-    }
-}
-
-# Find a record by primary key (accepts int or string/UUID primary keys)
-func find(scalar $self, str $model, scalar $id) scalar {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $qpk = Nesso::quote_ident($schema->{"primary"}, $self->{"_dbh"});
-    my str $sql = "SELECT * FROM " . $qtable . " WHERE " . $qpk . " = ?";
-    $self->log_sql($sql, [$id]);
-    my scalar $row = DBI::selectrow_hashref($db, $sql, [$id]);
-    return $self->wrap_record($model, $row);
-}
-
-# Find first record matching conditions
-func find_by(scalar $self, str $model, scalar $conds) scalar {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $sql = "SELECT * FROM " . $qtable;
-    my array @params = ();
-
-    my str $wc = $self->build_where_clause($schema, $conds, \@params);
-    if ($wc ne "") {
-        $sql = $sql . " WHERE " . $wc;
-    }
-
-    # Check for directives
-    if (defined($conds->{"_order"})) {
-        $sql = $sql . $self->build_order_clause($schema, $conds->{"_order"});
-    }
-
-    $sql = $sql . " LIMIT 1";
-
-    $self->log_sql($sql, \@params);
-    my scalar $row = DBI::selectrow_hashref($db, $sql, \@params);
-    return $self->wrap_record($model, $row);
-}
-
-# Find the first record matching the conditions, or create and save one.
-# The new record's attributes are taken from the plain-equality entries in
-# $conds (operator hashes / arrays / "_" directives are used only to find,
-# not to build the new row). Returns the found or newly-created record.
-#
-#   my scalar $tag = $n->find_or_create("tags", { "name" => "strada" });
-func find_or_create(scalar $self, str $model, scalar $conds) scalar {
-    my scalar $found = $self->find_by($model, $conds);
-    if (defined($found)) {
-        return $found;
-    }
-
-    # Build create attributes from plain-equality conditions only.
-    my hash %attrs = ();
-    my array @ckeys = keys($conds);
-    my int $i = 0;
-    my int $nk = scalar(@ckeys);
-    while ($i < $nk) {
-        my str $k = $ckeys[$i];
-        if ($k ne "_order" && $k ne "_limit" && $k ne "_offset") {
-            my scalar $v = $conds->{$k};
-            my str $r = ref($v);
-            if ($r ne "HASH" && $r ne "ARRAY") {
-                $attrs{$k} = $v;
-            }
-        }
-        $i++;
-    }
-
-    my scalar $rec = $self->create($model, \%attrs);
-    $self->save($rec);
-    return $rec;
-}
-
-# Find all records matching conditions
-func where(scalar $self, str $model, scalar $conds) scalar {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $sql = "SELECT * FROM " . $qtable;
-    my array @params = ();
-
-    my str $wc = $self->build_where_clause($schema, $conds, \@params);
-    if ($wc ne "") {
-        $sql = $sql . " WHERE " . $wc;
-    }
-
-    # Check for directives
-    if (defined($conds->{"_order"})) {
-        $sql = $sql . $self->build_order_clause($schema, $conds->{"_order"});
-    }
-    # Cast LIMIT/OFFSET to integers — they are interpolated (not bound), so a
-    # non-integer here (e.g. a page number straight from a query string) would
-    # otherwise be an injection vector.
-    if (defined($conds->{"_limit"})) {
-        my int $limit_val = $conds->{"_limit"} + 0;
-        $sql = $sql . " LIMIT " . $limit_val;
-    }
-    if (defined($conds->{"_offset"})) {
-        # SQLite and MySQL only accept OFFSET after a LIMIT.
-        if (!defined($conds->{"_limit"})) {
-            $sql = $sql . " LIMIT 9223372036854775807";
-        }
-        my int $offset_val = $conds->{"_offset"} + 0;
-        $sql = $sql . " OFFSET " . $offset_val;
-    }
-
-    $self->log_sql($sql, \@params);
-    my scalar $rows = DBI::selectall_hashref($db, $sql, \@params);
-    return $self->tag_rows($model, $rows);
-}
-
-# Get all records for a model
-func all(scalar $self, str $model) scalar {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $sql = "SELECT * FROM " . $qtable;
-    $self->log_sql($sql, []);
-    my scalar $rows = DBI::selectall_hashref($db, $sql, []);
-    return $self->tag_rows($model, $rows);
-}
-
-# Count records matching conditions
-func count(scalar $self, str $model, scalar $conds) int {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $sql = "SELECT COUNT(*) FROM " . $qtable;
-    my array @params = ();
-
-    my str $wc = $self->build_where_clause($schema, $conds, \@params);
-    if ($wc ne "") {
-        $sql = $sql . " WHERE " . $wc;
-    }
-
-    $self->log_sql($sql, \@params);
-    my scalar $result = DBI::selectcol($db, $sql, \@params);
-    if (defined($result)) {
-        return $result + 0;
-    }
-    return 0;
-}
-
-# Delete a record by primary key
-func delete(scalar $self, scalar $record) int {
-    my str $model_name = $record->{"_model"};
-    my scalar $schema = $self->get_schema($model_name);
-    my scalar $db = $self->{"_dbh"};
-
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $pk = $schema->{"primary"};
-    my str $qpk = Nesso::quote_ident($pk, $self->{"_dbh"});
-    my scalar $pk_val = $record->{$pk};
-
-    my str $sql = "DELETE FROM " . $qtable . " WHERE " . $qpk . " = ?";
-    $self->log_sql($sql, [$pk_val]);
-    return DBI::exec($db, $sql, [$pk_val]);
-}
-
-# Bulk UPDATE without loading rows: set the given columns on every row matching
-# the conditions, in one statement. Returns the number of affected rows.
-# $attrs sets columns (only schema columns, primary key excluded) to bound
-# values; $conds uses the same operator syntax as where() (see "Condition
-# operators"). Like Rails' update_all this is a raw bulk op: it does NOT run
-# timestamps or any per-record logic — pass updated_at in $attrs if you want it.
-# An empty $attrs is a no-op (returns 0); empty $conds updates every row.
-func update_all(scalar $self, str $model, scalar $conds, scalar $attrs) int {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-    my str $pk = $schema->{"primary"};
-    my scalar $cols = $schema->{"columns"};
-
-    my array @params = ();
-    my str $set = "";
-    my int $first = 1;
-    my int $i = 0;
-    my int $nc = size($cols);
-    while ($i < $nc) {
-        my str $col = $cols->[$i];
-        if ($col ne $pk && exists(%{$attrs}, $col)) {
-            if ($first == 0) { $set = $set . ", "; }
-            $set = $set . Nesso::quote_ident($col, $self->{"_dbh"}) . " = ?";
-            push(@params, $attrs->{$col});
-            $first = 0;
-        }
-        $i++;
-    }
-    if ($set eq "") { return 0; }
-
-    my str $sql = "UPDATE " . $qtable . " SET " . $set;
-    # WHERE params are appended AFTER the SET params (correct bind order).
-    my str $wc = $self->build_where_clause($schema, $conds, \@params);
-    if ($wc ne "") {
-        $sql = $sql . " WHERE " . $wc;
-    }
-    $self->log_sql($sql, \@params);
-    return DBI::exec($db, $sql, \@params);
-}
-
-# Bulk DELETE without loading rows: removes every row matching the conditions
-# in one statement. Returns the number of affected rows. $conds uses the same
-# operator syntax as where(). An empty $conds deletes EVERY row in the table.
-func delete_all(scalar $self, str $model, scalar $conds) int {
-    my scalar $schema = $self->get_schema($model);
-    my scalar $db = $self->{"_dbh"};
-    my str $qtable = Nesso::quote_ident($schema->{"table"}, $self->{"_dbh"});
-
-    my str $sql = "DELETE FROM " . $qtable;
-    my array @params = ();
-    my str $wc = $self->build_where_clause($schema, $conds, \@params);
-    if ($wc ne "") {
-        $sql = $sql . " WHERE " . $wc;
-    }
-    $self->log_sql($sql, \@params);
-    return DBI::exec($db, $sql, \@params);
-}
-
-# Raw SQL query - returns array of hash refs
-func query(scalar $self, str $sql, scalar $params) scalar {
-    my scalar $db = $self->{"_dbh"};
-    $self->log_sql($sql, $params);
-    return DBI::selectall_hashref($db, $sql, $params);
-}
-
-# Transaction wrapper - auto-commits on success, rolls back on throw
-func transaction(scalar $self, scalar $cb) void {
-    my scalar $db = $self->{"_dbh"};
-    DBI::begin_work($db);
-    try {
-        $cb->();
-        DBI::commit($db);
-    } catch ($e) {
-        DBI::rollback($db);
-        throw $e;
-    }
-}
-
-# --- Relationships ---
-
-# Declare a has_many relationship: owner has many name (via fk on target table)
-func has_many(scalar $self, str $owner, str $name, str $fk) void {
-    my str $key = $owner . ":" . $name;
-    my hash %rel = ();
-    $rel{"type"} = "has_many";
-    $rel{"model"} = $name;
-    $rel{"key"} = $fk;
-    $self->{"_relations"}->{$key} = \%rel;
-}
-
-# Declare a belongs_to relationship: owner belongs_to name (which is target model, via fk)
-func belongs_to(scalar $self, str $owner, str $name, str $target, str $fk) void {
-    my str $key = $owner . ":" . $name;
-    my hash %rel = ();
-    $rel{"type"} = "belongs_to";
-    $rel{"model"} = $target;
-    $rel{"key"} = $fk;
-    $self->{"_relations"}->{$key} = \%rel;
-}
-
-# Declare a has_one relationship: owner has_one name (which is target model, via fk)
-func has_one(scalar $self, str $owner, str $name, str $target, str $fk) void {
-    my str $key = $owner . ":" . $name;
-    my hash %rel = ();
-    $rel{"type"} = "has_one";
-    $rel{"model"} = $target;
-    $rel{"key"} = $fk;
-    $self->{"_relations"}->{$key} = \%rel;
-}
-
-# Fetch related records for a given record and relation name.
-# If the relation was eager-loaded via preload()/with(), the cached result is
-# returned with no query (the fix for N+1: load once for a whole result set).
-func related(scalar $self, scalar $record, str $name) scalar {
-    my str $cache_key = "_rel_" . $name;
-    if (exists(%{$record}, $cache_key)) {
-        return $record->{$cache_key};
-    }
-
-    my str $model_name = $record->{"_model"};
-    my str $rel_key = $model_name . ":" . $name;
-    my scalar $rel = $self->{"_relations"}->{$rel_key};
-    if (!defined($rel)) {
-        throw "Nesso: unknown relation '" . $name . "' on model '" . $model_name . "'";
-    }
-
-    my str $type = $rel->{"type"};
-    my str $rel_model = $rel->{"model"};
-    my str $fk = $rel->{"key"};
-
-    if ($type eq "has_many") {
-        my scalar $schema = $self->get_schema($model_name);
-        my str $pk = $schema->{"primary"};
-        my scalar $pk_val = $record->{$pk};
-        # An unsaved owner has no children; `fk IS NULL` would return orphans.
-        if (!defined($pk_val)) {
-            my array @none = ();
-            return \@none;
-        }
-        my hash %conds = ();
-        $conds{$fk} = $pk_val;
-        return $self->where($rel_model, \%conds);
-    }
-
-    if ($type eq "belongs_to") {
-        my scalar $fk_val = $record->{$fk};
-        if (!defined($fk_val)) {
-            return undef;
-        }
-        return $self->find($rel_model, $fk_val);
-    }
-
-    if ($type eq "has_one") {
-        my scalar $schema = $self->get_schema($model_name);
-        my str $pk = $schema->{"primary"};
-        my scalar $pk_val = $record->{$pk};
-        if (!defined($pk_val)) {
-            return undef;
-        }
-        my hash %conds = ();
-        $conds{$fk} = $pk_val;
-        return $self->find_by($rel_model, \%conds);
-    }
-
-    throw "Nesso: unknown relation type '" . $type . "'";
-}
-
-# Eager-load a relation for a whole list of records in ONE query (fixes N+1).
-# $records is an array ref of records of the same model. After this call, each
-# record's related($name) returns the preloaded result with no further query:
-#   has_many -> array ref (possibly empty), has_one/belongs_to -> record or undef.
-func preload(scalar $self, scalar $records, str $name) void {
-    if (!defined($records)) { return; }
-    my int $nrec = size($records);
-    if ($nrec == 0) { return; }
-
-    my str $model_name = $records->[0]->{"_model"};
-    my str $rel_key = $model_name . ":" . $name;
-    my scalar $rel = $self->{"_relations"}->{$rel_key};
-    if (!defined($rel)) {
-        throw "Nesso: unknown relation '" . $name . "' on model '" . $model_name . "'";
-    }
-
-    my str $type = $rel->{"type"};
-    my str $rel_model = $rel->{"model"};
-    my str $fk = $rel->{"key"};
-    my str $cache_key = "_rel_" . $name;
-
-    if ($type eq "has_many" || $type eq "has_one") {
-        # foreign key lives on the related table, pointing at the owner's pk
-        my scalar $owner_schema = $self->get_schema($model_name);
-        my str $owner_pk = $owner_schema->{"primary"};
-
-        # Collect distinct owner pk values
-        my hash %seen = ();
-        my array @ids = ();
-        my int $i = 0;
-        while ($i < $nrec) {
-            my scalar $pkv = $records->[$i]->{$owner_pk};
-            if (defined($pkv)) {
-                my str $sk = "" . $pkv;
-                if (!exists(%seen, $sk)) {
-                    $seen{$sk} = 1;
-                    push(@ids, $pkv);
-                }
-            }
-            $i++;
-        }
-
-        # One query: SELECT * FROM related WHERE fk IN (...); group by fk value
-        my hash %grouped = ();
-        if (scalar(@ids) > 0) {
-            my hash %conds = ();
-            $conds{$fk} = \@ids;
-            my scalar $rows = $self->where($rel_model, \%conds);
-            my int $r = 0;
-            my int $nr = size($rows);
-            while ($r < $nr) {
-                my scalar $row = $rows->[$r];
-                my str $gk = "" . $row->{$fk};
-                if (!exists(%grouped, $gk)) {
-                    $grouped{$gk} = [];
-                }
-                push(@{$grouped{$gk}}, $row);
-                $r++;
-            }
-        }
-
-        # Attach to each owner record
-        $i = 0;
-        while ($i < $nrec) {
-            my scalar $rec = $records->[$i];
-            my str $gk = "" . $rec->{$owner_pk};
-            my scalar $matches = exists(%grouped, $gk) ? $grouped{$gk} : [];
-            if ($type eq "has_one") {
-                if (size($matches) > 0) {
-                    $rec->{$cache_key} = $matches->[0];
-                } else {
-                    $rec->{$cache_key} = undef;
-                }
-            } else {
-                $rec->{$cache_key} = $matches;
-            }
-            $i++;
-        }
-        return;
-    }
-
-    if ($type eq "belongs_to") {
-        # foreign key lives on the owner, pointing at the target's pk
-        my scalar $target_schema = $self->get_schema($rel_model);
-        my str $target_pk = $target_schema->{"primary"};
-
-        my hash %seen = ();
-        my array @ids = ();
-        my int $i = 0;
-        while ($i < $nrec) {
-            my scalar $fkv = $records->[$i]->{$fk};
-            if (defined($fkv)) {
-                my str $sk = "" . $fkv;
-                if (!exists(%seen, $sk)) {
-                    $seen{$sk} = 1;
-                    push(@ids, $fkv);
-                }
-            }
-            $i++;
-        }
-
-        my hash %by_id = ();
-        if (scalar(@ids) > 0) {
-            my hash %conds = ();
-            $conds{$target_pk} = \@ids;
-            my scalar $rows = $self->where($rel_model, \%conds);
-            my int $r = 0;
-            my int $nr = size($rows);
-            while ($r < $nr) {
-                my scalar $row = $rows->[$r];
-                $by_id{"" . $row->{$target_pk}} = $row;
-                $r++;
-            }
-        }
-
-        $i = 0;
-        while ($i < $nrec) {
-            my scalar $rec = $records->[$i];
-            my scalar $fkv = $rec->{$fk};
-            if (defined($fkv) && exists(%by_id, "" . $fkv)) {
-                $rec->{$cache_key} = $by_id{"" . $fkv};
-            } else {
-                $rec->{$cache_key} = undef;
-            }
-            $i++;
-        }
-        return;
-    }
-
-    throw "Nesso: cannot preload relation type '" . $type . "'";
-}
-
-# Convenience: where() + eager-load the given relation names in one call.
-# $names is an array ref of relation names. Returns the records with the named
-# relations preloaded (so related() on each is query-free).
-# (Named with_related because `with` is a reserved keyword in Strada.)
-#
-#   my scalar $users = $n->with_related("users", { "active" => 1 }, ["posts", "company"]);
-func with_related(scalar $self, str $model, scalar $conds, scalar $names) scalar {
-    my scalar $records = $self->where($model, $conds);
-    if (defined($names)) {
-        my int $i = 0;
-        my int $nn = size($names);
-        while ($i < $nn) {
-            $self->preload($records, $names->[$i]);
-            $i++;
-        }
-    }
-    return $records;
-}
-
-# --- Cloning ---
+func set_db(scalar $self, scalar $db) void { $self->{"_dbh"} = $db; }
+func get_db(scalar $self) scalar { return $self->{"_dbh"}; }
+func set_debug(scalar $self, int $on) void { $self->{"_debug"} = $on; }
+func get_debug(scalar $self) int { return $self->{"_debug"}; }
 
 # Clone this Nesso instance with a different db handle but same schemas and relations
 func clone(scalar $self, scalar $new_dbh) scalar {
@@ -1139,8 +234,2002 @@ func clone(scalar $self, scalar $new_dbh) scalar {
     $new_self{"_dbh"} = $new_dbh;
     $new_self{"_models"} = $self->{"_models"};
     $new_self{"_relations"} = $self->{"_relations"};
+    $new_self{"_gen"} = {};
     $new_self{"_debug"} = $self->{"_debug"};
     return bless(\%new_self, "Nesso");
+}
+
+# ---------------------------------------------------------------------------
+# Schema definition
+# ---------------------------------------------------------------------------
+
+private func check_known(scalar $h, scalar $known, str $where, str $what) void {
+    foreach my str $k (keys(%{$h})) {
+        if (Nesso::in_list($known, $k) == 0) {
+            throw "Nesso: " . $where . ": unknown " . $what . " '" . $k . "'";
+        }
+    }
+}
+
+private func need_columns(scalar $s, str $name, scalar $cols, str $where) void {
+    foreach my scalar $c (@{$cols}) {
+        if (!exists($s->{"_colset"}->{"" . $c})) {
+            throw "Nesso: model '" . $name . "': " . $where . " names unknown column '" . $c . "'";
+        }
+    }
+}
+
+# Declare a model. A misspelled option, rule, hook, type or column name is an
+# error here rather than something that is quietly never applied.
+func define(scalar $self, str $name, scalar $schema) void {
+    if (ref($schema) ne "HASH") { throw "Nesso: model '" . $name . "': the schema must be a hash"; }
+    my str $where = "model '" . $name . "'";
+    Nesso::check_known($schema, ["table", "columns", "primary", "class", "timestamps", "types",
+        "validate", "hooks", "soft_delete", "version", "hidden", "refresh"], $where, "option");
+    my hash %copy = %{$schema};
+    my scalar $s = \%copy;
+    if (!defined($s->{"table"})) { $s->{"table"} = $name; }
+    if (!defined($s->{"primary"})) { $s->{"primary"} = "id"; }
+    if (Nesso::is_list($s->{"columns"}) == 0) { throw "Nesso: " . $where . ": 'columns' must be a list"; }
+    my scalar $set = {};
+    foreach my scalar $c (@{$s->{"columns"}}) {
+        if (Nesso::in_list(["_model", "_nesso", "_is_new", "_is_deleted", "_clean", "_errors"], "" . $c) == 1
+            || substr("" . $c, 0, 5) eq "_rel_" || substr("" . $c, 0, 5) eq "_rlg_") {
+            throw "Nesso: " . $where . ": column name '" . $c . "' is reserved";
+        }
+        $set->{"" . $c} = 1;
+    }
+    $s->{"_colset"} = $set;
+    $s->{"_pk"} = Nesso::as_list($s->{"primary"});
+    if (scalar(@{$s->{"_pk"}}) == 0) { throw "Nesso: " . $where . ": empty primary key"; }
+    Nesso::need_columns($s, $name, $s->{"_pk"}, "primary");
+
+    # types: "int" or { "type" => "str", "size" => 80, ... }
+    my scalar $types = {};
+    if (defined($s->{"types"})) {
+        Nesso::need_columns($s, $name, [keys(%{$s->{"types"}})], "types");
+        foreach my str $tc (keys(%{$s->{"types"}})) {
+            my scalar $t = $s->{"types"}->{$tc};
+            if (ref($t) ne "HASH") { $t = { "type" => "" . $t }; }
+            Nesso::check_known($t, ["type", "size", "null", "unique", "default", "references"],
+                $where . ", column '" . $tc . "'", "type option");
+            if (Nesso::in_list(["int", "num", "decimal", "str", "text", "bool", "json", "datetime",
+                "date", "blob", "uuid"], "" . $t->{"type"}) == 0) {
+                throw "Nesso: " . $where . ", column '" . $tc . "': unknown type '" . $t->{"type"} . "'";
+            }
+            $types->{$tc} = $t;
+        }
+    }
+    $s->{"_types"} = $types;
+    $s->{"_typed"} = [keys(%{$types})];
+
+    if (defined($s->{"validate"})) {
+        Nesso::need_columns($s, $name, [keys(%{$s->{"validate"}})], "validate");
+        foreach my str $vc (keys(%{$s->{"validate"}})) {
+            Nesso::check_known($s->{"validate"}->{$vc}, ["required", "min_length", "max_length", "min",
+                "max", "in", "format", "unique", "with", "message"],
+                $where . ", column '" . $vc . "'", "validation rule");
+        }
+    }
+    if (defined($s->{"hooks"})) {
+        Nesso::check_known($s->{"hooks"}, Nesso::hook_names(), $where, "hook");
+    }
+    if (defined($s->{"hidden"})) { Nesso::need_columns($s, $name, $s->{"hidden"}, "hidden"); }
+    if ($s->{"soft_delete"}) {
+        if (("" . $s->{"soft_delete"}) eq "1") { $s->{"soft_delete"} = "deleted_at"; }
+        Nesso::need_columns($s, $name, [$s->{"soft_delete"}], "soft_delete");
+    } else { $s->{"soft_delete"} = undef; }
+    if ($s->{"version"}) {
+        if (("" . $s->{"version"}) eq "1") { $s->{"version"} = "lock_version"; }
+        Nesso::need_columns($s, $name, [$s->{"version"}], "version");
+    } else { $s->{"version"} = undef; }
+    $s->{"_name"} = $name;
+    # nothing to call or check: saving can skip those steps
+    $s->{"_plain"} = (!defined($s->{"hooks"}) && !defined($s->{"class"})) ? 1 : 0;
+    $s->{"_unchecked"} = (scalar(@{$s->{"_typed"}}) == 0 && !defined($s->{"validate"})) ? 1 : 0;
+    $self->{"_models"}->{$name} = $s;
+}
+
+# Get schema for a model, throwing if unknown
+func get_schema(scalar $self, str $model) scalar {
+    my scalar $schema = $self->{"_models"}->{$model};
+    if (!defined($schema)) { throw "Nesso: unknown model '" . $model . "'"; }
+    return $schema;
+}
+
+func columns(scalar $self, str $model) scalar {
+    return $self->get_schema($model)->{"columns"};
+}
+
+# True if $col is one of the model's declared columns. The schema's "columns"
+# list is the identifier whitelist that keeps interpolated column/sort names
+# (which, unlike values, cannot be bound as ? parameters) free of injection.
+func col_allowed(scalar $self, scalar $schema, str $col) int {
+    return exists($schema->{"_colset"}->{$col}) ? 1 : 0;
+}
+
+# Return the value of a column in a record (undef if the record is undef or the
+# column has no value). The data-mapper counterpart of $record->get_column($col).
+func get_column(scalar $self, scalar $record, str $col) scalar {
+    if (!defined($record)) { return undef; }
+    return $record->{$col};
+}
+
+# ---------------------------------------------------------------------------
+# Column values: to and from the database
+# ---------------------------------------------------------------------------
+
+private func col_type(scalar $schema, str $col) str {
+    my scalar $t = $schema->{"_types"}->{$col};
+    return defined($t) ? "" . $t->{"type"} : "";
+}
+
+private func bool_value(scalar $v) int {
+    my str $s = lc("" . $v);
+    return ($s eq "" || $s eq "0" || $s eq "f" || $s eq "false" || $s eq "0.0") ? 0 : 1;
+}
+
+# Why a value cannot be stored in a column of this type; "" when it can
+private func type_problem(str $type, scalar $v) str {
+    if (!defined($v)) { return ""; }
+    if ($type eq "json") { return ""; }
+    if ($type eq "int" && !(("" . $v) =~ /^\s*[-+]?\d+\s*$/)) { return "is not a whole number"; }
+    if (($type eq "num" || $type eq "decimal")
+        && !(("" . $v) =~ /^\s*[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*$/)) {
+        return "is not a number";
+    }
+    my str $r = ref($v);
+    if ($r eq "ARRAY" || $r eq "HASH" || $r eq "CODE" || $r eq "SCALAR" || $r eq "REF") {
+        return "is a reference (declare the column's type as \"json\" to store it)";
+    }
+    return "";
+}
+
+# The value as it is bound: json encoded, bool as 1/0, numbers as numbers
+func to_db(scalar $self, scalar $schema, str $col, scalar $v) scalar {
+    if (!defined($v)) { return undef; }
+    my str $type = Nesso::col_type($schema, $col);
+    if ($type eq "json") { return JSON::encode_opts($v, { "canonical" => 1, "convert_blessed" => 1 }); }
+    my str $bad = Nesso::type_problem($type, $v);
+    if ($bad ne "") { throw "Nesso: " . $schema->{"_name"} . "." . $col . " " . $bad; }
+    if ($type eq "bool") { return Nesso::bool_value($v); }
+    if ($type eq "int") { return int(trim("" . $v)); }
+    return $v;
+}
+
+private func from_db(scalar $schema, str $col, scalar $v) scalar {
+    if (!defined($v)) { return undef; }
+    my str $type = Nesso::col_type($schema, $col);
+    if ($type eq "") { return $v; }
+    if ($type eq "int") { return int($v); }
+    if ($type eq "num") { return $v + 0; }
+    if ($type eq "bool") { return Nesso::bool_value($v); }
+    if ($type eq "json") {
+        try { return JSON::decode_strict("" . $v); }
+        catch ($e) { throw "Nesso: " . $schema->{"_name"} . "." . $col . " does not hold valid JSON: " . $e; }
+    }
+    return $v;
+}
+
+# ---------------------------------------------------------------------------
+# Records: wrapping, dirty tracking
+# ---------------------------------------------------------------------------
+
+# Turn a raw row hash into a record of the model
+func wrap_record(scalar $self, str $model, scalar $row) scalar {
+    if (!defined($row)) { return undef; }
+    return Nesso::wrap_row($self, $self->get_schema($model), $row);
+}
+
+private func wrap_row(scalar $self, scalar $schema, scalar $row) scalar {
+    # what the database holds is the clean state; a typed column's is the form
+    # it would be written in, so that loading alone never looks like a change
+    my hash %clean = ();
+    foreach my scalar $c (@{$schema->{"columns"}}) {
+        if (exists($row->{$c})) { $clean{$c} = $row->{$c}; }
+    }
+    foreach my scalar $t (@{$schema->{"_typed"}}) {
+        if (exists($row->{$t})) {
+            $row->{$t} = Nesso::from_db($schema, "" . $t, $row->{$t});
+            $clean{$t} = Nesso::to_db($self, $schema, "" . $t, $row->{$t});
+        }
+    }
+    $row->{"_clean"} = \%clean;
+    $row->{"_model"} = $schema->{"_name"};
+    $row->{"_nesso"} = $self;
+    if ($schema->{"_plain"} == 1) { return bless($row, "Nesso::Record"); }
+    my scalar $rec = bless($row, defined($schema->{"class"}) ? "" . $schema->{"class"} : "Nesso::Record");
+    if ($self->hook_wanted($schema, $rec, "after_load") == 1) { $self->fire($schema, $rec, "after_load"); }
+    return $rec;
+}
+
+func bless_record(scalar $self, scalar $schema, scalar $row) scalar {
+    $row->{"_model"} = $schema->{"_name"};
+    $row->{"_nesso"} = $self;
+    return bless($row, defined($schema->{"class"}) ? "" . $schema->{"class"} : "Nesso::Record");
+}
+
+# Record the current column values as the dirty-tracking baseline: what the
+# database holds. Only columns the record really has are in it, so a record
+# loaded with _select is known to be partial.
+func snapshot_clean(scalar $self, scalar $record) void {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    my scalar $clean = {};
+    foreach my scalar $c (@{$schema->{"columns"}}) {
+        if (exists($record->{$c})) { $clean->{$c} = $self->to_db($schema, $c, $record->{$c}); }
+    }
+    $record->{"_clean"} = $clean;
+}
+
+# Has $col changed since the clean snapshot? A record without a snapshot is
+# dirty as a whole. The comparison is undef-aware and otherwise by string.
+func col_dirty(scalar $record, str $col) int {
+    my scalar $n = $record->{"_nesso"};
+    my scalar $schema = defined($n) ? Nesso::get_schema($n, "" . $record->{"_model"}) : undef;
+    return Nesso::is_dirty($n, $schema, $record, $col);
+}
+
+private func is_dirty(scalar $self, scalar $schema, scalar $record, str $col) int {
+    my scalar $clean = $record->{"_clean"};
+    if (!defined($clean)) { return 1; }
+    if (!exists($record->{$col})) { return 0; }
+    my scalar $new = $record->{$col};
+    if (!exists($clean->{$col})) { return 1; }
+    my scalar $old = $clean->{$col};
+    if (!defined($old) && !defined($new)) { return 0; }
+    if (!defined($old) || !defined($new)) { return 1; }
+    if (defined($schema) && exists($schema->{"_types"}->{$col})) { $new = Nesso::to_db($self, $schema, $col, $new); }
+    return (("" . $old) ne ("" . $new)) ? 1 : 0;
+}
+
+# Wrap all rows in a result set as records
+func tag_rows(scalar $self, str $model, scalar $rows) scalar {
+    if (!defined($rows)) { return []; }
+    my scalar $schema = $self->get_schema($model);
+    my int $n = scalar(@{$rows});
+    for (my int $i = 0; $i < $n; $i++) { $rows->[$i] = Nesso::wrap_row($self, $schema, $rows->[$i]); }
+    return $rows;
+}
+
+private func refuse_unknown(scalar $self, scalar $schema, scalar $attrs, str $what) void {
+    foreach my str $k (keys(%{$attrs})) {
+        if ($self->col_allowed($schema, $k) == 0) {
+            throw "Nesso: " . $what . ": model '" . $schema->{"_name"} . "' has no column '" . $k . "'";
+        }
+    }
+}
+
+# Create a new record (not saved yet). A key that is not a column is an error;
+# an undef value means "not given", so the database's default applies.
+func create(scalar $self, str $model, scalar $attrs = undef) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my hash %record = ();
+    if (defined($attrs)) {
+        Nesso::refuse_unknown($self, $schema, $attrs, "create");
+        foreach my scalar $c (@{$schema->{"columns"}}) {
+            if (defined($attrs->{$c})) { $record{$c} = $attrs->{$c}; }
+        }
+    }
+    my scalar $rec = $self->bless_record($schema, \%record);
+    $rec->{"_is_new"} = 1;
+    return $rec;
+}
+
+# The primary key value: a scalar, or a list for a composite key. undef while
+# any part is missing.
+func pk_value(scalar $self, scalar $record) scalar {
+    my scalar $pk = $self->get_schema("" . $record->{"_model"})->{"_pk"};
+    my array @vals = ();
+    foreach my scalar $c (@{$pk}) {
+        my scalar $v = $record->{$c};
+        if (!defined($v) || ("" . $v) eq "") { return undef; }
+        push(@vals, $v);
+    }
+    if (scalar(@vals) == 1) { return $vals[0]; }
+    return \@vals;
+}
+
+# Conditions that select one row by primary key: a value, a list in key order
+# or a hash of the key's columns
+private func pk_conds(scalar $schema, scalar $id) scalar {
+    my scalar $pk = $schema->{"_pk"};
+    my hash %c = ();
+    my int $n = scalar(@{$pk});
+    if (ref($id) eq "HASH") {
+        if (scalar(keys(%{$id})) != $n) { throw "Nesso: '" . $schema->{"_name"} . "' key needs " . join(", ", @{$pk}); }
+        foreach my scalar $k (@{$pk}) {
+            if (!exists($id->{$k})) { throw "Nesso: '" . $schema->{"_name"} . "' key needs " . join(", ", @{$pk}); }
+            $c{$k} = $id->{$k};
+        }
+        return \%c;
+    }
+    my scalar $vals = Nesso::as_list($id);
+    if ($n == 1 && !defined($id)) { $vals = [undef]; }
+    if (scalar(@{$vals}) != $n) {
+        throw "Nesso: '" . $schema->{"_name"} . "' key has " . $n . " column(s) (" . join(", ", @{$pk}) . "), got "
+            . scalar(@{$vals}) . " value(s)";
+    }
+    for (my int $i = 0; $i < $n; $i++) { $c{$pk->[$i]} = $vals->[$i]; }
+    return \%c;
+}
+
+# ---------------------------------------------------------------------------
+# Conditions. A context ($ctx) says how a column name is written in the
+# statement being built: plain, or with the table alias when there are joins.
+# ---------------------------------------------------------------------------
+
+private func directives() scalar {
+    return ["_order", "_limit", "_offset", "_or", "_and", "_not", "_select", "_distinct", "_join",
+        "_left_join", "_with", "_with_deleted", "_only_deleted", "_having"];
+}
+
+# The three oldest directives always are; a declared column wins over a newer one
+private func is_directive(scalar $schema, str $key) int {
+    if (substr($key, 0, 1) ne "_") { return 0; }
+    if ($key eq "_order" || $key eq "_limit" || $key eq "_offset") { return 1; }
+    if (exists($schema->{"_colset"}->{$key})) { return 0; }
+    return Nesso::in_list(Nesso::directives(), $key);
+}
+
+private func directive(scalar $schema, scalar $conds, str $key) scalar {
+    if (!defined($conds) || !exists($conds->{$key})) { return undef; }
+    if (Nesso::is_directive($schema, $key) == 0) { return undef; }
+    return $conds->{$key};
+}
+
+private func plain_ctx(scalar $schema) scalar {
+    return { "schema" => $schema, "base" => "", "joins" => {}, "sql" => "" };
+}
+
+# "col" or "relation.col" -> { sql, schema, col }
+private func resolve_col(scalar $self, scalar $ctx, str $key, str $what) scalar {
+    my scalar $schema = $ctx->{"schema"};
+    if (exists($schema->{"_colset"}->{$key})) {
+        return { "sql" => $ctx->{"base"} . $self->qi($key), "schema" => $schema, "col" => $key };
+    }
+    my int $dot = rindex($key, ".");
+    if ($dot > 0) {
+        my str $path = substr($key, 0, $dot);
+        my str $col = substr($key, $dot + 1);
+        my scalar $j = $ctx->{"joins"}->{$path};
+        if (defined($j) && exists($j->{"schema"}->{"_colset"}->{$col})) {
+            return { "sql" => $j->{"alias"} . "." . $self->qi($col), "schema" => $j->{"schema"}, "col" => $col };
+        }
+        if (!defined($j)) {
+            throw "Nesso: " . $what . " references '" . $key . "', but '" . $path . "' is not in _join";
+        }
+    }
+    throw "Nesso: " . $what . " references unknown column '" . $key . "'";
+}
+
+private func bind_value(scalar $rc, scalar $v) scalar {
+    if (Nesso::col_type($rc->{"schema"}, "" . $rc->{"col"}) eq "bool" && defined($v)) {
+        return Nesso::bool_value($v);
+    }
+    my str $r = ref($v);
+    if ($r eq "ARRAY" || $r eq "HASH" || $r eq "CODE" || $r eq "SCALAR" || $r eq "REF") {
+        throw "Nesso: condition on '" . $rc->{"col"} . "' holds a reference";
+    }
+    return $v;
+}
+
+private func in_sql(scalar $rc, scalar $vals, scalar $params, int $negate) str {
+    if (ref($vals) ne "ARRAY") { throw "Nesso: IN on '" . $rc->{"col"} . "' requires an array"; }
+    my array @ph = ();
+    my int $nulls = 0;
+    foreach my scalar $v (@{$vals}) {
+        if (!defined($v)) { $nulls = 1; }
+        else { push(@ph, "?"); push(@{$params}, Nesso::bind_value($rc, $v)); }
+    }
+    # NULL never matches inside IN (...), and makes NOT IN match nothing
+    my str $sql = "";
+    if (scalar(@ph) > 0) {
+        $sql = $rc->{"sql"} . ($negate == 1 ? " NOT IN (" : " IN (") . join(", ", @ph) . ")";
+    }
+    if ($nulls == 1) {
+        my str $n = $rc->{"sql"} . ($negate == 1 ? " IS NOT NULL" : " IS NULL");
+        if ($sql eq "") { return $n; }
+        return "(" . $sql . ($negate == 1 ? " AND " : " OR ") . $n . ")";
+    }
+    if ($sql eq "") { return $negate == 1 ? "1=1" : "0=1"; }
+    return $sql;
+}
+
+# The SQL for one { operator => operand } pair (whitelisted)
+private func op_sql(scalar $self, scalar $rc, str $rawop, scalar $operand, scalar $params) str {
+    my str $q = $rc->{"sql"};
+    my str $op = uc(trim($rawop));
+    if ($op eq "<>" || $op eq "NE") { $op = "!="; }
+    elsif ($op eq "EQ") { $op = "="; }
+    elsif ($op eq "GT") { $op = ">"; }
+    elsif ($op eq "GE" || $op eq "GTE") { $op = ">="; }
+    elsif ($op eq "LT") { $op = "<"; }
+    elsif ($op eq "LE" || $op eq "LTE") { $op = "<="; }
+    elsif ($op eq "NIN" || $op eq "NOT_IN") { $op = "NOT IN"; }
+
+    if ($op eq "IS NULL") { return $q . " IS NULL"; }
+    if ($op eq "IS NOT NULL" || $op eq "NOT NULL") { return $q . " IS NOT NULL"; }
+    if ($op eq "IN") { return Nesso::in_sql($rc, $operand, $params, 0); }
+    if ($op eq "NOT IN") { return Nesso::in_sql($rc, $operand, $params, 1); }
+    if ($op eq "BETWEEN") {
+        if (ref($operand) ne "ARRAY" || scalar(@{$operand}) != 2) {
+            throw "Nesso: BETWEEN on '" . $rc->{"col"} . "' requires a 2-element array";
+        }
+        push(@{$params}, Nesso::bind_value($rc, $operand->[0]), Nesso::bind_value($rc, $operand->[1]));
+        return $q . " BETWEEN ? AND ?";
+    }
+    # A NULL operand collapses comparisons to IS [NOT] NULL (or never-true)
+    if (!defined($operand)) {
+        if ($op eq "=") { return $q . " IS NULL"; }
+        if ($op eq "!=") { return $q . " IS NOT NULL"; }
+        return "0=1";
+    }
+    if ($op eq "ILIKE" || $op eq "NOT ILIKE") {
+        push(@{$params}, Nesso::bind_value($rc, $operand));
+        if ($self->dialect() eq "postgres") { return $q . " " . $op . " ?"; }
+        return "LOWER(" . $q . ") " . ($op eq "ILIKE" ? "LIKE" : "NOT LIKE") . " LOWER(?)";
+    }
+    if (Nesso::in_list(["=", "!=", ">", ">=", "<", "<=", "LIKE", "NOT LIKE"], $op) == 1) {
+        push(@{$params}, Nesso::bind_value($rc, $operand));
+        return $q . " " . $op . " ?";
+    }
+    throw "Nesso: unsupported operator '" . $rawop . "' on column '" . $rc->{"col"} . "'";
+}
+
+private func cond_sql(scalar $self, scalar $rc, scalar $val, scalar $params) str {
+    # undef -> IS NULL (NOT "= ?" with a NULL bind, which never matches in SQL)
+    if (!defined($val)) { return $rc->{"sql"} . " IS NULL"; }
+    if (ref($val) eq "ARRAY") { return Nesso::in_sql($rc, $val, $params, 0); }
+    if (ref($val) eq "HASH") {
+        my array @parts = ();
+        foreach my str $op (keys(%{$val})) {
+            push(@parts, Nesso::op_sql($self, $rc, $op, $val->{$op}, $params));
+        }
+        if (scalar(@parts) == 0) {
+            throw "Nesso: empty operator hash on column '" . $rc->{"col"} . "'";
+        }
+        if (scalar(@parts) == 1) { return $parts[0]; }
+        return "(" . join(" AND ", @parts) . ")";
+    }
+    push(@{$params}, Nesso::bind_value($rc, $val));
+    return $rc->{"sql"} . " = ?";
+}
+
+# AND of the conditions in a hash. Each column value may be:
+#   scalar   -> col = ?       undef -> col IS NULL      arrayref -> col IN (...)
+#   hashref  -> operator form, AND of each: { ">=" => 18, "<" => 65 }
+# and _or => [ {...}, {...} ], _and => [ ... ], _not => { ... } combine further
+# condition hashes. Values are bound and operators whitelisted; column names,
+# which cannot be bound, must be declared columns.
+private func conds_sql(scalar $self, scalar $ctx, scalar $conds, scalar $params, int $top) str {
+    if (!defined($conds)) { return ""; }
+    if (ref($conds) ne "HASH") { throw "Nesso: conditions must be a hash"; }
+    my scalar $schema = $ctx->{"schema"};
+    my array @parts = ();
+    foreach my str $key (keys(%{$conds})) {
+        if (Nesso::is_directive($schema, $key) == 0) {
+            my scalar $rc = Nesso::resolve_col($self, $ctx, $key, "condition");
+            push(@parts, Nesso::cond_sql($self, $rc, $conds->{$key}, $params));
+            next;
+        }
+        if ($key eq "_or" || $key eq "_and") {
+            if (ref($conds->{$key}) ne "ARRAY") { throw "Nesso: " . $key . " needs a list of condition hashes"; }
+            my array @alts = ();
+            foreach my scalar $alt (@{$conds->{$key}}) {
+                my str $a = Nesso::conds_sql($self, $ctx, $alt, $params, 0);
+                push(@alts, $a eq "" ? "1=1" : "(" . $a . ")");
+            }
+            if (scalar(@alts) == 0) { push(@parts, $key eq "_or" ? "0=1" : "1=1"); }
+            else { push(@parts, "(" . join($key eq "_or" ? " OR " : " AND ", @alts) . ")"); }
+            next;
+        }
+        if ($key eq "_not") {
+            my str $n = Nesso::conds_sql($self, $ctx, $conds->{$key}, $params, 0);
+            push(@parts, "NOT (" . ($n eq "" ? "1=1" : $n) . ")");
+            next;
+        }
+        if ($top == 0) { throw "Nesso: " . $key . " cannot be used inside _or, _and or _not"; }
+    }
+    return join(" AND ", @parts);
+}
+
+# The WHERE clause (without the word) for a conditions hash
+func build_where_clause(scalar $self, scalar $schema, scalar $conds, scalar $params) str {
+    return Nesso::conds_sql($self, Nesso::plain_ctx($schema), $conds, $params, 1);
+}
+
+# Does a conditions hash mention the column anywhere?
+private func mentions(scalar $conds, str $col) int {
+    if (!defined($conds)) { return 0; }
+    if (exists($conds->{$col})) { return 1; }
+    foreach my str $k ("_or", "_and") {
+        if (exists($conds->{$k}) && ref($conds->{$k}) eq "ARRAY") {
+            foreach my scalar $c (@{$conds->{$k}}) {
+                if (Nesso::mentions($c, $col) == 1) { return 1; }
+            }
+        }
+    }
+    if (exists($conds->{"_not"}) && ref($conds->{"_not"}) eq "HASH") { return Nesso::mentions($conds->{"_not"}, $col); }
+    return 0;
+}
+
+# WHERE clause of a statement: the conditions plus the soft-delete filter
+private func full_where(scalar $self, scalar $ctx, scalar $conds, scalar $params) str {
+    my str $w = Nesso::conds_sql($self, $ctx, $conds, $params, 1);
+    my scalar $schema = $ctx->{"schema"};
+    my scalar $soft = $schema->{"soft_delete"};
+    if (defined($soft)) {
+        my str $f = "";
+        if (Nesso::directive($schema, $conds, "_only_deleted")) { $f = " IS NOT NULL"; }
+        elsif (!Nesso::directive($schema, $conds, "_with_deleted") && Nesso::mentions($conds, "" . $soft) == 0) {
+            $f = " IS NULL";
+        }
+        if ($f ne "") { $w = $w . ($w eq "" ? "" : " AND ") . $ctx->{"base"} . $self->qi("" . $soft) . $f; }
+    }
+    return $w eq "" ? "" : " WHERE " . $w;
+}
+
+# " ORDER BY ..." from "col [ASC|DESC], ...". Every column must be declared
+# (or an alias in $extra), every direction ASC or DESC: the sort key is the
+# input most often wired straight from a request.
+private func order_sql(scalar $self, scalar $ctx, scalar $spec, scalar $extra) str {
+    my str $s = defined($spec) ? trim("" . $spec) : "";
+    if ($s eq "") { return ""; }
+    my array @out = ();
+    foreach my str $raw (split(",", $s, -1)) {
+        my str $term = trim($raw);
+        if ($term eq "") { throw "Nesso: empty term in _order"; }
+        my str $col = $term;
+        my str $dir = "";
+        my int $sp = index($term, " ");
+        if ($sp >= 0) {
+            $col = substr($term, 0, $sp);
+            $dir = uc(trim(substr($term, $sp + 1)));
+        }
+        my str $q = "";
+        if (defined($extra) && exists($extra->{$col})) { $q = $self->qi($col); }
+        else { $q = Nesso::resolve_col($self, $ctx, $col, "_order")->{"sql"}; }
+        if ($dir ne "" && $dir ne "ASC" && $dir ne "DESC") {
+            throw "Nesso: invalid _order direction '" . $dir . "'";
+        }
+        push(@out, $dir eq "" ? $q : $q . " " . $dir);
+    }
+    return " ORDER BY " . join(", ", @out);
+}
+
+func build_order_clause(scalar $self, scalar $schema, scalar $spec) str {
+    return Nesso::order_sql($self, Nesso::plain_ctx($schema), $spec, undef);
+}
+
+# LIMIT and OFFSET are written into the statement, so they must be numbers
+private func limit_sql(scalar $schema, scalar $conds) str {
+    my scalar $limit = Nesso::directive($schema, $conds, "_limit");
+    my scalar $offset = Nesso::directive($schema, $conds, "_offset");
+    my str $sql = "";
+    if (defined($limit)) { $sql = " LIMIT " . Nesso::whole_number($limit, "_limit"); }
+    if (defined($offset)) {
+        # SQLite and MySQL only accept OFFSET after a LIMIT.
+        if ($sql eq "") { $sql = " LIMIT 9223372036854775807"; }
+        $sql = $sql . " OFFSET " . Nesso::whole_number($offset, "_offset");
+    }
+    return $sql;
+}
+
+# ---------------------------------------------------------------------------
+# Joins
+# ---------------------------------------------------------------------------
+
+private func soft_on(scalar $self, scalar $schema, str $alias) str {
+    if (!defined($schema->{"soft_delete"})) { return ""; }
+    return " AND " . $alias . "." . $self->qi("" . $schema->{"soft_delete"}) . " IS NULL";
+}
+
+private func on_sql(scalar $self, str $la, scalar $lcols, str $ra, scalar $rcols) str {
+    my array @p = ();
+    for (my int $i = 0; $i < scalar(@{$lcols}); $i++) {
+        push(@p, $la . "." . $self->qi("" . $lcols->[$i]) . " = " . $ra . "." . $self->qi("" . $rcols->[$i]));
+    }
+    return join(" AND ", @p);
+}
+
+private func add_join(scalar $self, scalar $ctx, str $path, str $kind) void {
+    if (exists($ctx->{"joins"}->{$path})) { return; }
+    my int $dot = rindex($path, ".");
+    my str $rname = $path;
+    my str $la = "" . $ctx->{"alias"};
+    my scalar $ls = $ctx->{"schema"};
+    if ($dot > 0) {
+        my str $parent = substr($path, 0, $dot);
+        $rname = substr($path, $dot + 1);
+        Nesso::add_join($self, $ctx, $parent, $kind);
+        $la = $ctx->{"joins"}->{$parent}->{"alias"};
+        $ls = $ctx->{"joins"}->{$parent}->{"schema"};
+    }
+    my scalar $rel = $self->get_relation("" . $ls->{"_name"}, $rname);
+    my scalar $rs = $self->get_schema("" . $rel->{"model"});
+    my str $ra = $self->qi("j" . (scalar(keys(%{$ctx->{"joins"}})) + 1));
+    my str $rt = $self->qi("" . $rs->{"table"}) . " AS " . $ra;
+    my str $type = $rel->{"type"};
+    my str $sql = "";
+    if ($type eq "belongs_to") {
+        $sql = $kind . $rt . " ON " . Nesso::on_sql($self, $la, $rel->{"key"}, $ra, $rs->{"_pk"});
+    } elsif ($type eq "many_to_many") {
+        my str $ja = $self->qi("l" . (scalar(keys(%{$ctx->{"joins"}})) + 1));
+        $sql = $kind . $self->qi("" . $rel->{"through"}) . " AS " . $ja . " ON "
+            . Nesso::on_sql($self, $la, $ls->{"_pk"}, $ja, $rel->{"key"})
+            . $kind . $rt . " ON " . Nesso::on_sql($self, $ja, $rel->{"target_key"}, $ra, $rs->{"_pk"});
+    } else {
+        $sql = $kind . $rt . " ON " . Nesso::on_sql($self, $la, $ls->{"_pk"}, $ra, $rel->{"key"});
+    }
+    $ctx->{"sql"} = $ctx->{"sql"} . $sql . Nesso::soft_on($self, $rs, $ra);
+    $ctx->{"joins"}->{$path} = { "alias" => $ra, "schema" => $rs };
+}
+
+# The context of a SELECT: with _join / _left_join the tables get aliases
+private func select_ctx(scalar $self, scalar $schema, scalar $conds) scalar {
+    my scalar $ctx = Nesso::plain_ctx($schema);
+    my scalar $inner = Nesso::as_list(Nesso::directive($schema, $conds, "_join"));
+    my scalar $left = Nesso::as_list(Nesso::directive($schema, $conds, "_left_join"));
+    if (scalar(@{$inner}) + scalar(@{$left}) > 0) {
+        $ctx->{"alias"} = $self->qi("t0");
+        $ctx->{"base"} = $ctx->{"alias"} . ".";
+        foreach my scalar $p (@{$inner}) { Nesso::add_join($self, $ctx, "" . $p, " JOIN "); }
+        foreach my scalar $q (@{$left}) { Nesso::add_join($self, $ctx, "" . $q, " LEFT JOIN "); }
+    }
+    return $ctx;
+}
+
+private func from_sql(scalar $self, scalar $ctx) str {
+    my str $t = $self->qi("" . $ctx->{"schema"}->{"table"});
+    if ($ctx->{"base"} eq "") { return " FROM " . $t; }
+    return " FROM " . $t . " AS " . $ctx->{"alias"} . $ctx->{"sql"};
+}
+
+# The select list: "col", "relation.col" or "relation.col AS name"
+private func select_list(scalar $self, scalar $ctx, scalar $spec) str {
+    if (!defined($spec)) { return $ctx->{"base"} . "*"; }
+    my array @out = ();
+    foreach my scalar $item (@{Nesso::as_list($spec)}) {
+        my str $s = trim("" . $item);
+        my str $as = "";
+        if ($s =~ /^(\S+)\s+[Aa][Ss]\s+([A-Za-z][A-Za-z0-9_]*)$/) { $s = "" . $1; $as = "" . $2; }
+        my scalar $rc = Nesso::resolve_col($self, $ctx, $s, "_select");
+        if ($as eq "" && index($s, ".") > 0) { $as = "" . $rc->{"col"}; }
+        push(@out, $rc->{"sql"} . ($as eq "" ? "" : " AS " . $self->qi($as)));
+    }
+    if (scalar(@out) == 0) { throw "Nesso: _select is empty"; }
+    return join(", ", @out);
+}
+
+# The whole SELECT for a conditions hash
+private func select_sql(scalar $self, scalar $schema, scalar $conds, scalar $params, str $tail) str {
+    my scalar $ctx = Nesso::select_ctx($self, $schema, $conds);
+    my str $sql = "SELECT " . (Nesso::directive($schema, $conds, "_distinct") ? "DISTINCT " : "")
+        . Nesso::select_list($self, $ctx, Nesso::directive($schema, $conds, "_select"))
+        . Nesso::from_sql($self, $ctx) . Nesso::full_where($self, $ctx, $conds, $params)
+        . Nesso::order_sql($self, $ctx, Nesso::directive($schema, $conds, "_order"), undef);
+    return $sql . ($tail eq "" ? Nesso::limit_sql($schema, $conds) : $tail);
+}
+
+# ---------------------------------------------------------------------------
+# Finding
+# ---------------------------------------------------------------------------
+
+# Find a record by primary key: a value (int, string, UUID), or a list or hash
+# for a composite key. undef when there is none.
+func find(scalar $self, str $model, scalar $id) scalar {
+    my scalar $schema = $self->get_schema($model);
+    if (scalar(@{$schema->{"_pk"}}) > 1 || defined($schema->{"soft_delete"}) || !defined($id) || ref($id) ne "") {
+        return $self->find_by($model, Nesso::pk_conds($schema, $id));
+    }
+    my str $d = $self->dialect();
+    if (!defined($schema->{"_find_for"}) || $schema->{"_find_for"} ne $d) {
+        $schema->{"_find_for"} = $d;
+        $schema->{"_find_sql"} = "SELECT * FROM " . $self->qi("" . $schema->{"table"}) . " WHERE "
+            . $self->qi("" . $schema->{"_pk"}->[0]) . " = ? LIMIT 1";
+    }
+    my scalar $rows = $self->query("" . $schema->{"_find_sql"}, [$id]);
+    return scalar(@{$rows}) == 0 ? undef : Nesso::wrap_row($self, $schema, $rows->[0]);
+}
+
+# Find first record matching conditions
+func find_by(scalar $self, str $model, scalar $conds = undef) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my array @params = ();
+    my str $tail = " LIMIT 1";
+    my scalar $off = Nesso::directive($schema, $conds, "_offset");
+    if (defined($off)) { $tail = $tail . " OFFSET " . Nesso::whole_number($off, "_offset"); }
+    my scalar $rows = $self->query(Nesso::select_sql($self, $schema, $conds, \@params, $tail), \@params);
+    if (scalar(@{$rows}) == 0) { return undef; }
+    my scalar $recs = [$self->wrap_record($model, $rows->[0])];
+    $self->load_with($schema, $recs, $conds);
+    return $recs->[0];
+}
+
+# Find all records matching conditions
+func where(scalar $self, str $model, scalar $conds = undef) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my array @params = ();
+    my scalar $rows = $self->query(Nesso::select_sql($self, $schema, $conds, \@params, ""), \@params);
+    $self->tag_rows($model, $rows);
+    $self->load_with($schema, $rows, $conds);
+    return $rows;
+}
+
+func load_with(scalar $self, scalar $schema, scalar $records, scalar $conds) void {
+    my scalar $with = Nesso::directive($schema, $conds, "_with");
+    if (defined($with)) { $self->preload_all($records, Nesso::as_list($with)); }
+}
+
+# Get all records for a model
+func all(scalar $self, str $model) scalar { return $self->where($model, undef); }
+
+# Find the first record matching the conditions, or create and save one.
+# The new record's attributes are taken from the plain-equality entries in
+# $conds (operator hashes / lists / directives are used only to find).
+func find_or_create(scalar $self, str $model, scalar $conds) scalar {
+    my scalar $found = $self->find_by($model, $conds);
+    if (defined($found)) { return $found; }
+    my scalar $schema = $self->get_schema($model);
+    my hash %attrs = ();
+    foreach my str $k (keys(%{$conds})) {
+        my str $r = ref($conds->{$k});
+        if (Nesso::is_directive($schema, $k) == 0 && index($k, ".") < 0 && $r ne "HASH" && $r ne "ARRAY") {
+            $attrs{$k} = $conds->{$k};
+        }
+    }
+    my scalar $rec = $self->create($model, \%attrs);
+    $self->save($rec);
+    return $rec;
+}
+
+# ---------------------------------------------------------------------------
+# Counting, sums, groups
+# ---------------------------------------------------------------------------
+
+# One aggregate over the matching rows. _limit, _offset and _distinct apply to
+# the rows first, so counting with _limit => 10 gives at most 10.
+private func aggregate(scalar $self, str $model, str $fn, str $col, scalar $conds) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my scalar $ctx = Nesso::select_ctx($self, $schema, $conds);
+    my array @params = ();
+    my str $expr = "*";
+    if ($col ne "*") { $expr = "" . Nesso::resolve_col($self, $ctx, $col, $fn)->{"sql"}; }
+    my str $limit = Nesso::limit_sql($schema, $conds);
+    my int $distinct = Nesso::directive($schema, $conds, "_distinct") ? 1 : 0;
+    my str $sql = "";
+    if ($limit eq "" && $distinct == 0) {
+        $sql = "SELECT " . $fn . "(" . $expr . ") AS " . $self->qi("v") . Nesso::from_sql($self, $ctx)
+            . Nesso::full_where($self, $ctx, $conds, \@params);
+    } else {
+        my str $inner = "";
+        if ($col ne "*") { $inner = $expr . " AS " . $self->qi("c"); }
+        elsif ($distinct == 1) { $inner = Nesso::select_list($self, $ctx, Nesso::directive($schema, $conds, "_select")); }
+        else { $inner = "1 AS " . $self->qi("c"); }
+        $sql = "SELECT " . $fn . "(" . ($col eq "*" ? "*" : $self->qi("c")) . ") AS " . $self->qi("v") . " FROM (SELECT "
+            . ($distinct == 1 ? "DISTINCT " : "") . $inner . Nesso::from_sql($self, $ctx)
+            . Nesso::full_where($self, $ctx, $conds, \@params);
+        if ($distinct == 0) {
+            $sql = $sql . Nesso::order_sql($self, $ctx, Nesso::directive($schema, $conds, "_order"), undef);
+        }
+        $sql = $sql . $limit . ") AS " . $self->qi("x");
+    }
+    return $self->query($sql, \@params)->[0]->{"v"};
+}
+
+# Count records matching conditions
+func count(scalar $self, str $model, scalar $conds = undef) int {
+    my scalar $v = Nesso::aggregate($self, $model, "COUNT", "*", $conds);
+    return defined($v) ? $v + 0 : 0;
+}
+
+# sum() is 0 over no rows; avg(), min() and max() are undef
+func sum(scalar $self, str $model, str $col, scalar $conds = undef) scalar {
+    my scalar $v = Nesso::aggregate($self, $model, "SUM", $col, $conds);
+    return defined($v) ? $v + 0 : 0;
+}
+func avg(scalar $self, str $model, str $col, scalar $conds = undef) scalar {
+    my scalar $v = Nesso::aggregate($self, $model, "AVG", $col, $conds);
+    return defined($v) ? $v + 0 : undef;
+}
+func min(scalar $self, str $model, str $col, scalar $conds = undef) scalar {
+    return Nesso::aggregate($self, $model, "MIN", $col, $conds);
+}
+func max(scalar $self, str $model, str $col, scalar $conds = undef) scalar {
+    return Nesso::aggregate($self, $model, "MAX", $col, $conds);
+}
+
+# The values of one column, as a list
+func pluck(scalar $self, str $model, str $col, scalar $conds = undef) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my hash %c = ();
+    if (defined($conds)) { %c = %{$conds}; }
+    $c{"_select"} = [$col . " AS v"];
+    my array @params = ();
+    my scalar $rows = $self->query(Nesso::select_sql($self, $schema, \%c, \@params, ""), \@params);
+    my scalar $rc = Nesso::resolve_col($self, Nesso::select_ctx($self, $schema, \%c), $col, "pluck");
+    my array @out = ();
+    foreach my scalar $r (@{$rows}) { push(@out, Nesso::from_db($rc->{"schema"}, "" . $rc->{"col"}, $r->{"v"})); }
+    return \@out;
+}
+
+# Grouped totals, as plain hashes:
+#   $n->group("orders", "status", { "n" => ["count", "*"], "total" => ["sum", "amount"] },
+#             { "paid" => 1, "_having" => { "total" => { ">" => 100 } }, "_order" => "total DESC" });
+func group(scalar $self, str $model, scalar $by, scalar $aggs, scalar $conds = undef) scalar {
+    my scalar $schema = $self->get_schema($model);
+    my scalar $ctx = Nesso::select_ctx($self, $schema, $conds);
+    my array @params = ();
+    my array @sel = ();
+    my array @grp = ();
+    my scalar $names = {};
+    foreach my scalar $b (@{Nesso::as_list($by)}) {
+        my scalar $rc = Nesso::resolve_col($self, $ctx, "" . $b, "group");
+        push(@grp, $rc->{"sql"});
+        push(@sel, $rc->{"sql"} . " AS " . $self->qi("" . $b));
+        $names->{"" . $b} = "" . $rc->{"sql"};
+    }
+    foreach my str $name (keys(%{$aggs})) {
+        my scalar $a = $aggs->{$name};
+        if (!($name =~ /^[A-Za-z][A-Za-z0-9_]*$/)) { throw "Nesso: group: bad result name '" . $name . "'"; }
+        if (ref($a) ne "ARRAY" || scalar(@{$a}) != 2) { throw "Nesso: group: '" . $name . "' needs [function, column]"; }
+        my str $fn = uc("" . $a->[0]);
+        if (Nesso::in_list(["COUNT", "SUM", "AVG", "MIN", "MAX"], $fn) == 0) {
+            throw "Nesso: group: unknown function '" . $a->[0] . "'";
+        }
+        my str $e = "*";
+        if (("" . $a->[1]) ne "*") { $e = "" . Nesso::resolve_col($self, $ctx, "" . $a->[1], "group")->{"sql"}; }
+        elsif ($fn ne "COUNT") { throw "Nesso: group: " . $fn . " needs a column"; }
+        $names->{$name} = $fn . "(" . $e . ")";
+        push(@sel, $names->{$name} . " AS " . $self->qi($name));
+    }
+    if (scalar(@sel) == 0) { throw "Nesso: group: nothing to select"; }
+    my str $sql = "SELECT " . join(", ", @sel) . Nesso::from_sql($self, $ctx)
+        . Nesso::full_where($self, $ctx, $conds, \@params);
+    if (scalar(@grp) > 0) { $sql = $sql . " GROUP BY " . join(", ", @grp); }
+    my scalar $having = Nesso::directive($schema, $conds, "_having");
+    if (defined($having)) {
+        my array @hs = ();
+        foreach my str $h (keys(%{$having})) {
+            if (!exists($names->{$h})) { throw "Nesso: _having references unknown result '" . $h . "'"; }
+            my scalar $hrc = { "sql" => $names->{$h}, "schema" => $schema, "col" => $h };
+            push(@hs, Nesso::cond_sql($self, $hrc, $having->{$h}, \@params));
+        }
+        if (scalar(@hs) > 0) { $sql = $sql . " HAVING " . join(" AND ", @hs); }
+    }
+    $sql = $sql . Nesso::order_sql($self, $ctx, Nesso::directive($schema, $conds, "_order"), $names)
+        . Nesso::limit_sql($schema, $conds);
+    return $self->query($sql, \@params);
+}
+
+# ---------------------------------------------------------------------------
+# Hooks and validation
+# ---------------------------------------------------------------------------
+
+private func hook_names() scalar {
+    return ["before_validate", "before_save", "after_save", "before_create", "after_create",
+        "before_update", "after_update", "before_delete", "after_delete", "after_load"];
+}
+
+# Is there a hook of this name: in the schema, or a method of the model's class?
+func hook_wanted(scalar $self, scalar $schema, scalar $rec, str $name) int {
+    if (defined($schema->{"hooks"}) && defined($schema->{"hooks"}->{$name})) { return 1; }
+    if (!defined($schema->{"class"})) { return 0; }
+    my scalar $have = $schema->{"_class_hooks"};
+    if (!defined($have)) {
+        $have = {};
+        foreach my scalar $h (@{Nesso::hook_names()}) {
+            if ($rec->can("" . $h)) { $have->{"" . $h} = 1; }
+        }
+        $schema->{"_class_hooks"} = $have;
+    }
+    return exists($have->{$name}) ? 1 : 0;
+}
+
+func fire(scalar $self, scalar $schema, scalar $rec, str $name) void {
+    if ($schema->{"_plain"} == 1) { return; }
+    if (defined($schema->{"hooks"})) {
+        foreach my scalar $h (@{Nesso::as_list($schema->{"hooks"}->{$name})}) { $h->($rec); }
+    }
+    if ($self->hook_wanted($schema, $rec, $name) == 1 && defined($schema->{"_class_hooks"})
+        && exists($schema->{"_class_hooks"}->{$name})) {
+        $rec->$name();
+    }
+}
+
+private func add_error(scalar $errs, str $col, str $msg) void {
+    if (!exists($errs->{$col})) { $errs->{$col} = []; }
+    push(@{$errs->{$col}}, $msg);
+}
+
+# Check a record against its column types and the model's rules. Returns a hash
+# of column => list of messages, empty when the record is valid; also kept for
+# $record->errors(). Columns a partial record did not load are not checked.
+func validate(scalar $self, scalar $rec) scalar {
+    my scalar $schema = $self->get_schema("" . $rec->{"_model"});
+    my scalar $errs = {};
+    my int $partial = defined($rec->{"_clean"}) ? 1 : 0;
+    foreach my str $tc (keys(%{$schema->{"_types"}})) {
+        my str $bad = Nesso::type_problem(Nesso::col_type($schema, $tc), $rec->{$tc});
+        if ($bad ne "") { Nesso::add_error($errs, $tc, $bad); }
+    }
+    my scalar $rules = $schema->{"validate"};
+    if (defined($rules)) {
+        foreach my str $col (keys(%{$rules})) {
+            if ($partial == 1 && !exists($rec->{$col})) { next; }
+            if (exists($errs->{$col})) { next; }
+            foreach my str $msg (@{Nesso::rule_problems($self, $schema, $rec, $col, $rules->{$col})}) {
+                Nesso::add_error($errs, $col, $msg);
+            }
+        }
+    }
+    $rec->{"_errors"} = $errs;
+    return $errs;
+}
+
+private func rule_problems(scalar $self, scalar $schema, scalar $rec, str $col, scalar $r) scalar {
+    my array @bad = ();
+    my scalar $v = $rec->{$col};
+    my int $blank = (!defined($v) || (ref($v) eq "" && trim("" . $v) eq "")) ? 1 : 0;
+    if ($blank == 1) {
+        if ($r->{"required"}) { push(@bad, "is required"); }
+    } else {
+        my int $len = ref($v) eq "ARRAY" ? scalar(@{$v}) : length("" . $v);
+        if (defined($r->{"min_length"}) && $len < $r->{"min_length"}) {
+            push(@bad, "is too short (at least " . $r->{"min_length"} . ")");
+        }
+        if (defined($r->{"max_length"}) && $len > $r->{"max_length"}) {
+            push(@bad, "is too long (at most " . $r->{"max_length"} . ")");
+        }
+        if (defined($r->{"min"}) || defined($r->{"max"})) {
+            if (Nesso::type_problem("num", $v) ne "") { push(@bad, "is not a number"); }
+            else {
+                if (defined($r->{"min"}) && $v < $r->{"min"}) { push(@bad, "must be at least " . $r->{"min"}); }
+                if (defined($r->{"max"}) && $v > $r->{"max"}) { push(@bad, "must be at most " . $r->{"max"}); }
+            }
+        }
+        if (defined($r->{"in"}) && Nesso::in_list($r->{"in"}, "" . $v) == 0) { push(@bad, "is not an allowed value"); }
+        if (defined($r->{"format"})) {
+            my scalar $re = $r->{"format"};
+            if (!(("" . $v) =~ $re)) { push(@bad, "has the wrong format"); }
+        }
+        if ($r->{"unique"} && scalar(@bad) == 0 && Nesso::col_dirty($rec, $col) == 1) {
+            my hash %c = ();
+            $c{$col} = $v;
+            $c{"_with_deleted"} = 1;
+            if (!$rec->{"_is_new"} && defined($rec->{"_clean"})) { $c{"_not"} = Nesso::clean_pk($schema, $rec); }
+            if ($self->count("" . $schema->{"_name"}, \%c) > 0) { push(@bad, "is already taken"); }
+        }
+    }
+    if (defined($r->{"with"})) {
+        my scalar $f = $r->{"with"};
+        my scalar $m = $f->($v, $rec);
+        if (defined($m) && ("" . $m) ne "") { push(@bad, "" . $m); }
+    }
+    if (scalar(@bad) > 0 && defined($r->{"message"})) { @bad = ("" . $r->{"message"}); }
+    return \@bad;
+}
+
+private func throw_invalid(scalar $schema, scalar $errs) void {
+    my array @all = ();
+    foreach my str $c (keys(%{$errs})) {
+        foreach my scalar $m (@{$errs->{$c}}) { push(@all, $c . " " . $m); }
+    }
+    throw "Nesso: " . $schema->{"_name"} . " is not valid: " . join("; ", @all);
+}
+
+# ---------------------------------------------------------------------------
+# Saving
+# ---------------------------------------------------------------------------
+
+# The key the row has in the database (the record's key may have been changed)
+private func clean_pk(scalar $schema, scalar $rec) scalar {
+    my hash %c = ();
+    my scalar $clean = $rec->{"_clean"};
+    foreach my scalar $k (@{$schema->{"_pk"}}) {
+        my scalar $v = defined($clean) ? $clean->{$k} : $rec->{$k};
+        if (!defined($v)) {
+            throw "Nesso: this " . $schema->{"_name"} . " record has no primary key ('" . $k
+                . "'; was it left out of _select?)";
+        }
+        $c{$k} = $v;
+    }
+    return \%c;
+}
+
+private func key_where(scalar $self, scalar $conds, scalar $params) str {
+    my array @p = ();
+    foreach my str $k (keys(%{$conds})) {
+        if (defined($conds->{$k})) { push(@p, $self->qi($k) . " = ?"); push(@{$params}, $conds->{$k}); }
+        else { push(@p, $self->qi($k) . " IS NULL"); }
+    }
+    return " WHERE " . join(" AND ", @p);
+}
+
+# A row was not changed by a statement that names its key: MySQL reports 0 for
+# a row that already had the values, so look before complaining.
+private func explain_missed(scalar $self, scalar $schema, scalar $key, str $what) void {
+    my array @p = ();
+    my str $sql = "SELECT 1 AS v FROM " . $self->qi("" . $schema->{"table"}) . Nesso::key_where($self, $key, \@p);
+    if (scalar(@{$self->query($sql, \@p)}) == 0) {
+        throw "Nesso: " . $what . ": the " . $schema->{"_name"} . " row no longer exists";
+    }
+    if (defined($schema->{"version"})) {
+        throw "Nesso: " . $what . ": the " . $schema->{"_name"} . " row was changed by someone else";
+    }
+}
+
+# Save a record (INSERT or UPDATE) and return its primary key. Throws when the
+# record is not valid, was deleted, was changed by someone else (models with
+# "version") or when the database refuses it.
+func save(scalar $self, scalar $record) scalar {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    if ($record->{"_is_deleted"}) { throw "Nesso: save: this " . $schema->{"_name"} . " record was deleted"; }
+    if ($schema->{"_plain"} == 1) {
+        Nesso::save_now($self, $schema, $record);
+        return $self->pk_value($record);
+    }
+    my int $hooked = 0;
+    foreach my str $h ("after_save", "after_create", "after_update", "before_save", "before_create", "before_update") {
+        if ($self->hook_wanted($schema, $record, $h) == 1) { $hooked = 1; }
+    }
+    if ($hooked == 1) { $self->transaction(func () { Nesso::save_now($self, $schema, $record); return; }); }
+    else { Nesso::save_now($self, $schema, $record); }
+    return $self->pk_value($record);
+}
+
+private func save_now(scalar $self, scalar $schema, scalar $rec) void {
+    my int $is_new = 0;
+    if (defined($rec->{"_is_new"})) { $is_new = $rec->{"_is_new"} ? 1 : 0; }
+    elsif (!defined($rec->{"_clean"}) && !defined($self->pk_value($rec))) { $is_new = 1; }
+    $self->fire($schema, $rec, "before_validate");
+    if ($schema->{"_unchecked"} == 0) {
+        my scalar $errs = $self->validate($rec);
+        if (scalar(keys(%{$errs})) > 0) { Nesso::throw_invalid($schema, $errs); }
+    }
+    $self->fire($schema, $rec, "before_save");
+    $self->fire($schema, $rec, $is_new == 1 ? "before_create" : "before_update");
+    if ($is_new == 1) { Nesso::insert_row($self, $schema, $rec); }
+    else { Nesso::update_row($self, $schema, $rec); }
+    $self->fire($schema, $rec, $is_new == 1 ? "after_create" : "after_update");
+    $self->fire($schema, $rec, "after_save");
+}
+
+private func update_row(scalar $self, scalar $schema, scalar $rec) void {
+    my scalar $ver = $schema->{"version"};
+    my int $ts = $schema->{"timestamps"} ? 1 : 0;
+    my int $whole = defined($rec->{"_clean"}) ? 0 : 1;
+    my array @set = ();
+    my array @params = ();
+    foreach my scalar $c (@{$schema->{"columns"}}) {
+        if (($ts == 1 && ($c eq "created_at" || $c eq "updated_at")) || (defined($ver) && $c eq $ver)) { next; }
+        if (Nesso::is_dirty($self, $schema, $rec, "" . $c) == 1) {
+            push(@set, "" . $c);
+            push(@params, $self->to_db($schema, "" . $c, $rec->{$c}));
+        }
+    }
+    if (scalar(@set) == 0) { return; }
+    my scalar $key = Nesso::clean_pk($schema, $rec);
+    my scalar $undo = Nesso::undo_entry($self, $schema, $rec);
+    if ($ts == 1 && $self->col_allowed($schema, "updated_at") == 1) {
+        $rec->{"updated_at"} = Nesso::now_timestamp();
+        push(@set, "updated_at");
+        push(@params, $rec->{"updated_at"});
+    }
+    my hash %w = %{$key};
+    my scalar $new_ver = undef;
+    if (defined($ver)) {
+        my scalar $old = $whole == 1 ? $rec->{$ver} : $rec->{"_clean"}->{$ver};
+        if ($whole == 0 && !exists($rec->{"_clean"}->{$ver})) { throw "Nesso: save: '" . $ver . "' was left out of _select"; }
+        $new_ver = (defined($old) ? $old : 0) + 1;
+        push(@set, "" . $ver);
+        push(@params, $new_ver);
+        $w{$ver} = $old;
+    }
+    my array @written = @params;
+    my array @q = ();
+    foreach my str $s (@set) { push(@q, $self->qi($s) . " = ?"); }
+    my str $sql = "UPDATE " . $self->qi("" . $schema->{"table"}) . " SET " . join(", ", @q)
+        . Nesso::key_where($self, \%w, \@params);
+    if ($self->execute($sql, \@params) == 0) { Nesso::explain_missed($self, $schema, $key, "save"); }
+    if (defined($ver)) { $rec->{$ver} = $new_ver; }
+    Nesso::undo_note($self, $undo);
+    if (Nesso::touches_relation($self, "" . $schema->{"_name"}, \@set) == 1) { $self->bump("" . $schema->{"_name"}); }
+    if ($whole == 1) { $self->snapshot_clean($rec); return; }
+    my scalar $clean = $rec->{"_clean"};
+    for (my int $i = 0; $i < scalar(@set); $i++) { $clean->{$set[$i]} = $written[$i]; }
+}
+
+private func insert_row(scalar $self, scalar $schema, scalar $rec) void {
+    my scalar $undo = Nesso::undo_entry($self, $schema, $rec);
+    if ($schema->{"timestamps"}) {
+        my str $now = Nesso::now_timestamp();
+        if (!defined($rec->{"created_at"}) && $self->col_allowed($schema, "created_at") == 1) { $rec->{"created_at"} = $now; }
+        if ($self->col_allowed($schema, "updated_at") == 1) { $rec->{"updated_at"} = $now; }
+    }
+    if (defined($schema->{"version"}) && !defined($rec->{$schema->{"version"}})) { $rec->{$schema->{"version"}} = 1; }
+    my scalar $pk = $schema->{"_pk"};
+    foreach my scalar $u (@{$pk}) {
+        if (Nesso::col_type($schema, "" . $u) eq "uuid" && !defined($rec->{$u})) { $rec->{$u} = core::uuid(); }
+    }
+    my scalar $have_pk = $self->pk_value($rec);
+    if (!defined($have_pk)) {
+        my str $pt = Nesso::col_type($schema, "" . $pk->[0]);
+        if (scalar(@{$pk}) > 1 || ($pt ne "" && $pt ne "int")) {
+            throw "Nesso: save: a new " . $schema->{"_name"} . " needs its primary key (" . join(", ", @{$pk}) . ")";
+        }
+    }
+    my array @cols = ();
+    my array @ph = ();
+    my array @params = ();
+    my array @omitted = ();
+    my hash %clean = ();
+    foreach my scalar $c (@{$schema->{"columns"}}) {
+        if (!defined($have_pk) && $c eq $pk->[0]) { next; }
+        if (defined($rec->{$c})) {
+            push(@cols, $self->qi("" . $c));
+            push(@ph, "?");
+            my scalar $w = $self->to_db($schema, "" . $c, $rec->{$c});
+            push(@params, $w);
+            $clean{$c} = $w;
+        } else { push(@omitted, "" . $c); }
+    }
+    my str $sql = "INSERT INTO " . $self->qi("" . $schema->{"table"});
+    if (scalar(@cols) > 0) { $sql = $sql . " (" . join(", ", @cols) . ") VALUES (" . join(", ", @ph) . ")"; }
+    elsif ($self->dialect() eq "mysql") { $sql = $sql . " () VALUES ()"; }
+    else { $sql = $sql . " DEFAULT VALUES"; }
+    $self->execute($sql, \@params);
+    if (!defined($have_pk)) {
+        my int $id = DBI::last_insert_id($self->{"_dbh"});
+        if ($id < 0) { throw "Nesso: save: the database gave no id for the new " . $schema->{"_name"} . " row"; }
+        $rec->{$pk->[0]} = $id;
+        $clean{$pk->[0]} = $id;
+    }
+    $rec->{"_is_new"} = 0;
+    # Columns that were not given may have got a default: read them back
+    # ("refresh" => 0 in the schema saves this query)
+    if (scalar(@omitted) > 0 && (!defined($schema->{"refresh"}) || $schema->{"refresh"})) {
+        my hash %k = ();
+        foreach my scalar $kc (@{$pk}) { $k{$kc} = $rec->{$kc}; }
+        my array @kp = ();
+        my array @oq = ();
+        foreach my str $o (@omitted) { push(@oq, $self->qi($o)); }
+        my scalar $got = $self->query("SELECT " . join(", ", @oq) . " FROM " . $self->qi("" . $schema->{"table"})
+            . Nesso::key_where($self, \%k, \@kp), \@kp);
+        if (scalar(@{$got}) > 0) {
+            foreach my str $g (@omitted) {
+                $rec->{$g} = Nesso::from_db($schema, $g, $got->[0]->{$g});
+                $clean{$g} = $self->to_db($schema, $g, $rec->{$g});
+            }
+        }
+    }
+    Nesso::undo_note($self, $undo);
+    $self->bump("" . $schema->{"_name"});
+    $rec->{"_clean"} = \%clean;
+}
+
+# Set several columns and save. A key that is not a column is an error, and so
+# is a different primary key.
+func update(scalar $self, scalar $record, scalar $attrs) scalar {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    Nesso::refuse_unknown($self, $schema, $attrs, "update");
+    foreach my scalar $k (@{$schema->{"_pk"}}) {
+        if (exists($attrs->{$k}) && ("" . (defined($attrs->{$k}) ? $attrs->{$k} : "")) ne ("" . $record->{$k})) {
+            throw "Nesso: update: the primary key '" . $k . "' cannot be changed this way";
+        }
+    }
+    foreach my str $c (keys(%{$attrs})) { $record->{$c} = $attrs->{$c}; }
+    return $self->save($record);
+}
+
+# Read a record again from the database, dropping unsaved changes. Throws when
+# the row is gone. A soft-deleted row is still found.
+func reload(scalar $self, scalar $record) scalar {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    if ($record->{"_is_new"}) { throw "Nesso: reload: this " . $schema->{"_name"} . " record was never saved"; }
+    my scalar $conds = Nesso::clean_pk($schema, $record);
+    $conds->{"_with_deleted"} = 1;
+    my scalar $fresh = $self->find_by("" . $schema->{"_name"}, $conds);
+    if (!defined($fresh)) { throw "Nesso: reload: the " . $schema->{"_name"} . " row no longer exists"; }
+    foreach my str $k (keys(%{$record})) {
+        if (substr($k, 0, 5) eq "_rel_" || substr($k, 0, 5) eq "_rlg_") { delete($record->{$k}); }
+    }
+    foreach my scalar $c (@{$schema->{"columns"}}) { $record->{$c} = $fresh->{$c}; }
+    $record->{"_is_new"} = 0;
+    delete($record->{"_errors"});
+    $self->snapshot_clean($record);
+    return $record;
+}
+
+# ---------------------------------------------------------------------------
+# Deleting
+# ---------------------------------------------------------------------------
+
+# Delete a record. With "soft_delete" the row is only marked; purge() removes
+# it. Returns the number of rows (0: never saved, or already gone).
+func delete(scalar $self, scalar $record) int {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    return Nesso::delete_record($self, $schema, $record, defined($schema->{"soft_delete"}) ? 0 : 1);
+}
+
+# Really remove the row, soft delete or not
+func purge(scalar $self, scalar $record) int {
+    return Nesso::delete_record($self, $self->get_schema("" . $record->{"_model"}), $record, 1);
+}
+
+private func delete_record(scalar $self, scalar $schema, scalar $rec, int $hard) int {
+    if ($rec->{"_is_new"} || $rec->{"_is_deleted"}) { return 0; }
+    my scalar $rels = Nesso::cascades($self, "" . $schema->{"_name"});
+    if (scalar(@{$rels}) == 0 && $self->hook_wanted($schema, $rec, "before_delete") == 0
+        && $self->hook_wanted($schema, $rec, "after_delete") == 0) {
+        return Nesso::delete_row($self, $schema, $rec, $hard);
+    }
+    my scalar $n = $self->transaction(func () {
+        $self->fire($schema, $rec, "before_delete");
+        foreach my scalar $rel (@{$rels}) { Nesso::cascade($self, $schema, $rec, $rel, $hard); }
+        my int $rows = Nesso::delete_row($self, $schema, $rec, $hard);
+        $self->fire($schema, $rec, "after_delete");
+        return $rows;
+    });
+    return $n + 0;
+}
+
+private func delete_row(scalar $self, scalar $schema, scalar $rec, int $hard) int {
+    my scalar $key = Nesso::clean_pk($schema, $rec);
+    my scalar $undo = Nesso::undo_entry($self, $schema, $rec);
+    my hash %w = %{$key};
+    my scalar $ver = $schema->{"version"};
+    if (defined($ver) && defined($rec->{"_clean"}) && exists($rec->{"_clean"}->{$ver})) { $w{$ver} = $rec->{"_clean"}->{$ver}; }
+    my array @params = ();
+    my str $table = $self->qi("" . $schema->{"table"});
+    my str $sql = "";
+    my str $now = Nesso::now_timestamp();
+    if ($hard == 1) { $sql = "DELETE FROM " . $table . Nesso::key_where($self, \%w, \@params); }
+    else {
+        push(@params, $now);
+        $sql = "UPDATE " . $table . " SET " . $self->qi("" . $schema->{"soft_delete"}) . " = ?"
+            . Nesso::key_where($self, \%w, \@params);
+    }
+    my int $n = $self->execute($sql, \@params);
+    if ($n == 0 && defined($ver)) {
+        my array @p = ();
+        my str $q = "SELECT 1 AS v FROM " . $table . Nesso::key_where($self, $key, \@p);
+        if (scalar(@{$self->query($q, \@p)}) > 0) { Nesso::explain_missed($self, $schema, $key, "delete"); }
+    }
+    Nesso::undo_note($self, $undo);
+    $self->bump("" . $schema->{"_name"});
+    if ($hard == 1) { $rec->{"_is_deleted"} = 1; }
+    else {
+        $rec->{$schema->{"soft_delete"}} = $now;
+        if (defined($rec->{"_clean"})) { $rec->{"_clean"}->{$schema->{"soft_delete"}} = $now; }
+    }
+    return $n;
+}
+
+# Take back a soft delete
+func restore(scalar $self, scalar $record) scalar {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    if (!defined($schema->{"soft_delete"})) { throw "Nesso: restore: '" . $schema->{"_name"} . "' has no soft_delete"; }
+    $record->{$schema->{"soft_delete"}} = undef;
+    my scalar $id = $self->save($record);
+    $self->bump("" . $schema->{"_name"});
+    return $id;
+}
+
+private func cascades(scalar $self, str $model) scalar {
+    my array @out = ();
+    foreach my str $k (keys(%{$self->{"_relations"}})) {
+        my scalar $rel = $self->{"_relations"}->{$k};
+        if ($rel->{"owner"} eq $model && defined($rel->{"on_delete"})) { push(@out, $rel); }
+    }
+    return \@out;
+}
+
+private func cascade(scalar $self, scalar $schema, scalar $rec, scalar $rel, int $hard) void {
+    my str $how = $rel->{"on_delete"};
+    if ($rel->{"type"} eq "many_to_many") {
+        # the links stay while the row is only marked as deleted
+        if ($hard == 1) { $self->detach_all($rec, "" . $rel->{"name"}); }
+        return;
+    }
+    my scalar $c = Nesso::child_conds($schema, $rec, $rel);
+    if ($hard == 1) { $c->{"_with_deleted"} = 1; }
+    my str $target = $rel->{"model"};
+    if ($how eq "restrict") {
+        my int $n = $self->count($target, $c);
+        if ($n > 0) {
+            throw "Nesso: delete: this " . $schema->{"_name"} . " still has " . $n . " " . $rel->{"name"};
+        }
+        return;
+    }
+    if ($how eq "nullify") {
+        my hash %set = ();
+        foreach my scalar $k (@{$rel->{"key"}}) { $set{$k} = undef; }
+        $self->update_all($target, $c, \%set);
+        return;
+    }
+    foreach my scalar $child (@{$self->where($target, $c)}) {
+        if ($hard == 1) { $self->purge($child); }
+        else { $self->delete($child); }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Bulk statements: no records loaded, no hooks, no validation
+# ---------------------------------------------------------------------------
+
+# WHERE for UPDATE / DELETE. LIMIT, OFFSET and joins are not portable there,
+# so those go through a list of primary keys (the extra derived table is what
+# lets MySQL read the table it is changing).
+private func bulk_where(scalar $self, scalar $schema, scalar $conds, scalar $params) str {
+    foreach my str $d ("_select", "_distinct", "_with", "_having") {
+        if (defined(Nesso::directive($schema, $conds, $d))) { throw "Nesso: " . $d . " cannot be used in a bulk update or delete"; }
+    }
+    if (Nesso::limit_sql($schema, $conds) eq "" && !defined(Nesso::directive($schema, $conds, "_join"))
+        && !defined(Nesso::directive($schema, $conds, "_left_join"))) {
+        return Nesso::full_where($self, Nesso::plain_ctx($schema), $conds, $params);
+    }
+    my hash %c = %{$conds};
+    $c{"_select"} = $schema->{"_pk"};
+    my array @q = ();
+    foreach my scalar $k (@{$schema->{"_pk"}}) { push(@q, $self->qi("" . $k)); }
+    my str $list = join(", ", @q);
+    return " WHERE " . (scalar(@q) == 1 ? $list : "(" . $list . ")") . " IN (SELECT " . $list . " FROM ("
+        . Nesso::select_sql($self, $schema, \%c, $params, "") . ") AS " . $self->qi("x") . ")";
+}
+
+# Bulk UPDATE: set the given columns on every row matching the conditions.
+# Returns the number of rows. Does not touch updated_at; empty $conds updates
+# every row.
+func update_all(scalar $self, str $model, scalar $conds, scalar $attrs) int {
+    my scalar $schema = $self->get_schema($model);
+    Nesso::refuse_unknown($self, $schema, $attrs, "update_all");
+    my array @params = ();
+    my array @set = ();
+    my array @names = keys(%{$attrs});
+    foreach my str $col (@names) {
+        if (Nesso::in_list($schema->{"_pk"}, $col) == 1) { throw "Nesso: update_all cannot change the primary key '" . $col . "'"; }
+        push(@set, $self->qi($col) . " = ?");
+        push(@params, $self->to_db($schema, $col, $attrs->{$col}));
+    }
+    if (scalar(@set) == 0) { return 0; }
+    if (defined($schema->{"version"}) && !exists($attrs->{$schema->{"version"}})) {
+        my str $v = $self->qi("" . $schema->{"version"});
+        push(@set, $v . " = COALESCE(" . $v . ", 0) + 1");
+    }
+    my str $sql = "UPDATE " . $self->qi("" . $schema->{"table"}) . " SET " . join(", ", @set);
+    $sql = $sql . Nesso::bulk_where($self, $schema, $conds, \@params);
+    my int $n = $self->execute($sql, \@params);
+    $self->bump($model);
+    return $n;
+}
+
+# Bulk DELETE of every row matching the conditions (soft delete where the
+# model has it). Returns the number of rows. An empty $conds means EVERY row.
+func delete_all(scalar $self, str $model, scalar $conds) int {
+    my scalar $schema = $self->get_schema($model);
+    if (!defined($schema->{"soft_delete"})) { return $self->purge_all($model, $conds); }
+    return $self->update_all($model, $conds, { "" . $schema->{"soft_delete"} => Nesso::now_timestamp() });
+}
+
+# Bulk DELETE that really removes the rows
+func purge_all(scalar $self, str $model, scalar $conds) int {
+    my scalar $schema = $self->get_schema($model);
+    my array @params = ();
+    my str $sql = "DELETE FROM " . $self->qi("" . $schema->{"table"});
+    $sql = $sql . Nesso::bulk_where($self, $schema, $conds, \@params);
+    my int $n = $self->execute($sql, \@params);
+    $self->bump($model);
+    return $n;
+}
+
+# ---------------------------------------------------------------------------
+# Transactions
+# ---------------------------------------------------------------------------
+
+# Run $cb in a transaction: commit when it returns, roll back and rethrow when
+# it throws. Inside another transaction it is a savepoint, so a failed inner
+# one that the caller catches undoes only its own work. Records saved in a
+# transaction that is rolled back become unsaved again. Returns what $cb
+# returned (one value).
+func transaction(scalar $self, scalar $cb) scalar {
+    my scalar $db = $self->{"_dbh"};
+    if (!defined($db->{"_nesso_undo"})) { $db->{"_nesso_undo"} = []; }
+    my scalar $undo = $db->{"_nesso_undo"};
+    my int $nested = DBI::in_transaction($db);
+    my str $sp = "nesso_sp_" . scalar(@{$undo});
+    if ($nested == 1) { $self->tx_sql("SAVEPOINT " . $sp); }
+    else { $self->tx_step("begin", "BEGIN"); }
+    push(@{$undo}, []);
+    my scalar $result = undef;
+    try {
+        $result = $cb->();
+        if ($nested == 1) { $self->tx_sql("RELEASE SAVEPOINT " . $sp); }
+        else { $self->tx_step("commit", "COMMIT"); }
+    } catch ($e) {
+        my scalar $frame = pop(@{$undo});
+        # the database may have ended the transaction itself (a deadlock); what
+        # the caller must see is the first error
+        try {
+            if ($nested == 1) {
+                $self->tx_sql("ROLLBACK TO SAVEPOINT " . $sp);
+                $self->tx_sql("RELEASE SAVEPOINT " . $sp);
+            } else { DBI::rollback($db); }
+        } catch ($ignored) { $self->log_sql("rollback failed: " . $ignored, []); }
+        Nesso::undo_run($frame);
+        $self->{"_gen"} = {};
+        $self->{"_epoch"} = ($self->{"_epoch"} // 0) + 1;
+        throw $e;
+    }
+    my scalar $done = pop(@{$undo});
+    if (scalar(@{$undo}) > 0) { push(@{$undo->[scalar(@{$undo}) - 1]}, @{$done}); }
+    return $result;
+}
+
+func tx_sql(scalar $self, str $sql) void {
+    my int $rc = -1;
+    my str $msg = "";
+    $self->log_sql($sql, []);
+    try { $rc = DBI::do_direct($self->{"_dbh"}, $sql); }
+    catch ($e) { $msg = "" . $e; }
+    if ($rc < 0) { Nesso::sql_failed($self->{"_dbh"}, $sql, $msg); }
+}
+
+func tx_step(scalar $self, str $what, str $sql) void {
+    my int $rc = -1;
+    my str $msg = "";
+    $self->log_sql($sql, []);
+    try { $rc = $what eq "begin" ? DBI::begin_work($self->{"_dbh"}) : DBI::commit($self->{"_dbh"}); }
+    catch ($e) { $msg = "" . $e; }
+    if ($rc < 0) { Nesso::sql_failed($self->{"_dbh"}, $sql, $msg); }
+}
+
+# What a record looked like before a statement changed it, for a rollback.
+# undef outside a transaction.
+private func undo_entry(scalar $self, scalar $schema, scalar $rec) scalar {
+    my scalar $undo = $self->{"_dbh"}->{"_nesso_undo"};
+    if (!defined($undo) || scalar(@{$undo}) == 0) { return undef; }
+    my scalar $e = { "rec" => $rec, "is_new" => $rec->{"_is_new"}, "gone" => $rec->{"_is_deleted"},
+        "clean" => $rec->{"_clean"}, "vals" => {}, "cols" => [] };
+    my array @cols = @{$schema->{"_pk"}};
+    if (defined($schema->{"version"})) { push(@cols, $schema->{"version"}); }
+    if (defined($schema->{"soft_delete"})) { push(@cols, $schema->{"soft_delete"}); }
+    foreach my scalar $c (@cols) {
+        push(@{$e->{"cols"}}, "" . $c);
+        if (exists($rec->{$c})) { $e->{"vals"}->{"" . $c} = $rec->{$c}; }
+    }
+    # a copy: a soft delete writes into the snapshot in place
+    if (defined($e->{"clean"})) { my hash %cl = %{$e->{"clean"}}; $e->{"clean"} = \%cl; }
+    core::weaken($e->{"rec"});
+    return $e;
+}
+
+private func undo_note(scalar $self, scalar $e) void {
+    if (!defined($e)) { return; }
+    my scalar $undo = $self->{"_dbh"}->{"_nesso_undo"};
+    push(@{$undo->[scalar(@{$undo}) - 1]}, $e);
+}
+
+private func undo_run(scalar $frame) void {
+    for (my int $i = scalar(@{$frame}) - 1; $i >= 0; $i--) {
+        my scalar $e = $frame->[$i];
+        my scalar $rec = $e->{"rec"};
+        if (!defined($rec)) { next; }
+        $rec->{"_is_new"} = $e->{"is_new"};
+        $rec->{"_is_deleted"} = $e->{"gone"};
+        if (defined($e->{"clean"})) { $rec->{"_clean"} = $e->{"clean"}; }
+        else { delete($rec->{"_clean"}); }
+        foreach my scalar $c (@{$e->{"cols"}}) {
+            if (exists($e->{"vals"}->{$c})) { $rec->{$c} = $e->{"vals"}->{$c}; }
+            else { delete($rec->{$c}); }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Relationships
+# ---------------------------------------------------------------------------
+
+private func add_relation(scalar $self, str $type, str $owner, str $name, str $target, scalar $fk, scalar $opts) scalar {
+    my scalar $rel = { "type" => $type, "owner" => $owner, "name" => $name, "model" => $target,
+        "key" => Nesso::as_list($fk) };
+    if (defined($opts)) {
+        Nesso::check_known($opts, ["model", "on_delete"], "relation '" . $owner . "." . $name . "'", "option");
+        if (defined($opts->{"model"})) { $rel->{"model"} = "" . $opts->{"model"}; }
+        if (defined($opts->{"on_delete"})) {
+            my scalar $ok = $type eq "many_to_many" ? ["delete"] : ["delete", "nullify", "restrict"];
+            if ($type eq "belongs_to" || Nesso::in_list($ok, "" . $opts->{"on_delete"}) == 0) {
+                throw "Nesso: relation '" . $owner . "." . $name . "': bad on_delete '" . $opts->{"on_delete"} . "'";
+            }
+            $rel->{"on_delete"} = "" . $opts->{"on_delete"};
+        }
+    }
+    $self->{"_relations"}->{$owner . ":" . $name} = $rel;
+    return $rel;
+}
+
+# owner has many name (the target model, unless $opts->{"model"} names it); fk
+# is on the target's table. $opts->{"on_delete"}: "delete", "nullify", "restrict".
+func has_many(scalar $self, str $owner, str $name, scalar $fk, scalar $opts = undef) void {
+    Nesso::add_relation($self, "has_many", $owner, $name, $name, $fk, $opts);
+}
+
+# owner belongs to one target; fk is on the owner's table
+func belongs_to(scalar $self, str $owner, str $name, str $target, scalar $fk) void {
+    Nesso::add_relation($self, "belongs_to", $owner, $name, $target, $fk, undef);
+}
+
+# owner has one target; fk is on the target's table
+func has_one(scalar $self, str $owner, str $name, str $target, scalar $fk, scalar $opts = undef) void {
+    Nesso::add_relation($self, "has_one", $owner, $name, $target, $fk, $opts);
+}
+
+# owner and target are linked through a table that holds both keys
+func many_to_many(scalar $self, str $owner, str $name, str $target, str $through, str $owner_key,
+        str $target_key, scalar $opts = undef) void {
+    my scalar $rel = Nesso::add_relation($self, "many_to_many", $owner, $name, $target, $owner_key, $opts);
+    $rel->{"through"} = $through;
+    $rel->{"target_key"} = [$target_key];
+}
+
+func get_relation(scalar $self, str $model, str $name) scalar {
+    my scalar $rel = $self->{"_relations"}->{$model . ":" . $name};
+    if (!defined($rel)) { throw "Nesso: unknown relation '" . $name . "' on model '" . $model . "'"; }
+    my str $side = ($rel->{"type"} eq "belongs_to") ? "" . $rel->{"model"} : $model;
+    my int $n = scalar(@{$self->get_schema($side)->{"_pk"}});
+    if (scalar(@{$rel->{"key"}}) != $n || ($rel->{"type"} eq "many_to_many"
+        && scalar(@{$self->get_schema("" . $rel->{"model"})->{"_pk"}}) != 1)) {
+        throw "Nesso: relation '" . $name . "' on model '" . $model . "' does not match the primary key";
+    }
+    return $rel;
+}
+
+# Preloaded relations remember how often the target table had changed. A row
+# added, removed or moved through Nesso makes them stale, and related() then
+# asks the database again.
+func bump(scalar $self, str $model) void {
+    $self->{"_gen"}->{$model} = ($self->{"_gen"}->{$model} // 0) + 1;
+}
+
+private func gen_of(scalar $self, scalar $rel) str {
+    my str $g = ($self->{"_epoch"} // 0) . ":" . ($self->{"_gen"}->{$rel->{"model"}} // 0);
+    if ($rel->{"type"} eq "many_to_many") { $g = $g . ":" . ($self->{"_gen"}->{"link " . $rel->{"through"}} // 0); }
+    return $g;
+}
+
+private func set_cached(scalar $self, scalar $rec, scalar $rel, scalar $value) void {
+    $rec->{"_rel_" . $rel->{"name"}} = $value;
+    $rec->{"_rlg_" . $rel->{"name"}} = join(",", @{Nesso::own_key($self, $rec, $rel)}) . "|" . Nesso::gen_of($self, $rel);
+}
+
+private func is_cached(scalar $self, scalar $rec, scalar $rel) int {
+    my scalar $g = $rec->{"_rlg_" . $rel->{"name"}};
+    if (!defined($g)) { return 0; }
+    return $g eq join(",", @{Nesso::own_key($self, $rec, $rel)}) . "|" . Nesso::gen_of($self, $rel) ? 1 : 0;
+}
+
+# The columns on the record's own side of the relation, as strings
+private func own_key(scalar $self, scalar $rec, scalar $rel) scalar {
+    my scalar $cols = $rel->{"type"} eq "belongs_to" ? $rel->{"key"}
+        : $self->get_schema("" . $rec->{"_model"})->{"_pk"};
+    my array @k = ();
+    foreach my scalar $c (@{$cols}) { push(@k, defined($rec->{$c}) ? "" . $rec->{$c} : "undef"); }
+    return \@k;
+}
+
+private func touches_relation(scalar $self, str $model, scalar $cols) int {
+    foreach my str $k (keys(%{$self->{"_relations"}})) {
+        my scalar $rel = $self->{"_relations"}->{$k};
+        if ($rel->{"model"} eq $model && ($rel->{"type"} eq "has_many" || $rel->{"type"} eq "has_one")) {
+            foreach my scalar $c (@{$rel->{"key"}}) {
+                if (Nesso::in_list($cols, "" . $c) == 1) { return 1; }
+            }
+        }
+    }
+    return 0;
+}
+
+private func child_conds(scalar $schema, scalar $rec, scalar $rel) scalar {
+    my hash %c = ();
+    for (my int $i = 0; $i < scalar(@{$rel->{"key"}}); $i++) { $c{$rel->{"key"}->[$i]} = $rec->{$schema->{"_pk"}->[$i]}; }
+    return \%c;
+}
+
+# Fetch related records for a given record and relation name: a list for
+# has_many and many_to_many, a record or undef for has_one and belongs_to.
+# A relation loaded with preload() / _with needs no query.
+func related(scalar $self, scalar $record, str $name) scalar {
+    my str $model = $record->{"_model"};
+    my scalar $rel = $self->get_relation($model, $name);
+    if (Nesso::is_cached($self, $record, $rel) == 1) { return $record->{"_rel_" . $name}; }
+    my str $type = $rel->{"type"};
+    my str $target = $rel->{"model"};
+    if ($type eq "belongs_to") {
+        my array @vals = ();
+        foreach my scalar $k (@{$rel->{"key"}}) {
+            if (!defined($record->{$k})) { return undef; }
+            push(@vals, $record->{$k});
+        }
+        return $self->find($target, \@vals);
+    }
+    # An unsaved owner has no children; `fk IS NULL` would return orphans.
+    if (!defined($self->pk_value($record))) { return $type eq "has_one" ? undef : []; }
+    if ($type eq "many_to_many") { return Nesso::linked($self, $rel, [$self->pk_value($record)])->[0]; }
+    my scalar $conds = Nesso::child_conds($self->get_schema($model), $record, $rel);
+    if ($type eq "has_one") { return $self->find_by($target, $conds); }
+    return $self->where($target, $conds);
+}
+
+# The records linked to these owner keys: [all records, { owner key => list }]
+private func linked(scalar $self, scalar $rel, scalar $ids) scalar {
+    my scalar $ts = $self->get_schema("" . $rel->{"model"});
+    my str $t = $self->qi("t0");
+    my str $l = $self->qi("l0");
+    my str $okey = $l . "." . $self->qi("" . $rel->{"key"}->[0]);
+    my array @params = ();
+    my scalar $rc = { "sql" => $okey, "schema" => $ts, "col" => "" };
+    my str $sql = "SELECT " . $t . ".*, " . $okey . " AS " . $self->qi("_nesso_owner") . " FROM "
+        . $self->qi("" . $rel->{"through"}) . " AS " . $l . " JOIN " . $self->qi("" . $ts->{"table"}) . " AS " . $t . " ON "
+        . Nesso::on_sql($self, $l, $rel->{"target_key"}, $t, $ts->{"_pk"}) . Nesso::soft_on($self, $ts, $t)
+        . " WHERE " . Nesso::in_sql($rc, $ids, \@params, 0);
+    my array @all = ();
+    my scalar $by = {};
+    foreach my scalar $row (@{$self->query($sql, \@params)}) {
+        my str $o = "" . $row->{"_nesso_owner"};
+        delete($row->{"_nesso_owner"});
+        my scalar $rec = $self->wrap_record("" . $rel->{"model"}, $row);
+        if (!exists($by->{$o})) { $by->{$o} = []; }
+        push(@{$by->{$o}}, $rec);
+        push(@all, $rec);
+    }
+    return [\@all, $by];
+}
+
+# Eager-load relations for a whole list of records with one query per relation
+# (fixes N+1); a path such as "posts.comments" goes on to the next level.
+func preload(scalar $self, scalar $records, str $path) void {
+    $self->preload_all($records, [$path]);
+}
+
+func preload_all(scalar $self, scalar $records, scalar $paths) void {
+    my scalar $seen = {};
+    foreach my scalar $p (@{$paths}) { Nesso::preload_path($self, $records, "" . $p, $seen); }
+}
+
+private func preload_path(scalar $self, scalar $records, str $path, scalar $seen) void {
+    my scalar $level = $records;
+    my array @names = split(/\./, $path);
+    if (scalar(@names) == 0) { throw "Nesso: empty relation name"; }
+    my str $prefix = "";
+    for (my int $i = 0; $i < scalar(@names); $i++) {
+        if (!defined($level) || scalar(@{$level}) == 0) { return; }
+        my scalar $rel = $self->get_relation("" . $level->[0]->{"_model"}, $names[$i]);
+        $prefix = $prefix . "." . $names[$i];
+        if (!exists($seen->{$prefix})) {
+            my int $have = $i < scalar(@names) - 1 ? 1 : 0;
+            if ($have == 1) {
+                foreach my scalar $r (@{$level}) { if (Nesso::is_cached($self, $r, $rel) == 0) { $have = 0; last; } }
+            }
+            if ($have == 0) { Nesso::load_relation($self, $level, $rel); }
+            $seen->{$prefix} = 1;
+        }
+        my array @next = ();
+        foreach my scalar $o (@{$level}) {
+            my scalar $v = $o->{"_rel_" . $rel->{"name"}};
+            if (ref($v) eq "ARRAY") { push(@next, @{$v}); }
+            elsif (defined($v)) { push(@next, $v); }
+        }
+        $level = \@next;
+    }
+}
+
+private func load_relation(scalar $self, scalar $records, scalar $rel) void {
+    my str $type = $rel->{"type"};
+    my scalar $ts = $self->get_schema("" . $rel->{"model"});
+    my scalar $own = $type eq "belongs_to" ? $rel->{"key"} : $self->get_schema("" . $rel->{"owner"})->{"_pk"};
+    my scalar $their = $type eq "belongs_to" ? $ts->{"_pk"} : $rel->{"key"};
+    # distinct keys of the owners
+    my scalar $seen = {};
+    my array @keys = ();
+    foreach my scalar $r (@{$records}) {
+        my str $k = Nesso::key_string($r, $own);
+        if ($k ne "" && !exists($seen->{$k})) {
+            $seen->{$k} = 1;
+            my array @vals = ();
+            foreach my scalar $c (@{$own}) { push(@vals, $r->{$c}); }
+            push(@keys, \@vals);
+        }
+    }
+    # at most 500 keys per statement: databases limit the number of parameters
+    my scalar $by = {};
+    for (my int $from = 0; $from < scalar(@keys); $from = $from + 500) {
+        my array @ids = ();
+        my array @alts = ();
+        for (my int $i = $from; $i < scalar(@keys) && $i < $from + 500; $i++) {
+            if (scalar(@{$own}) == 1) { push(@ids, $keys[$i]->[0]); }
+            else {
+                my hash %one = ();
+                for (my int $j = 0; $j < scalar(@{$their}); $j++) { $one{$their->[$j]} = $keys[$i]->[$j]; }
+                push(@alts, \%one);
+            }
+        }
+        if ($type eq "many_to_many") {
+            my scalar $got = Nesso::linked($self, $rel, \@ids)->[1];
+            foreach my str $o (keys(%{$got})) { $by->{length($o) . ":" . $o} = $got->{$o}; }
+            next;
+        }
+        my hash %c = ();
+        if (scalar(@{$own}) == 1) { $c{$their->[0]} = \@ids; }
+        else { $c{"_or"} = \@alts; }
+        foreach my scalar $row (@{$self->where("" . $rel->{"model"}, \%c)}) {
+            my str $rk = Nesso::key_string($row, $their);
+            if (!exists($by->{$rk})) { $by->{$rk} = []; }
+            push(@{$by->{$rk}}, $row);
+        }
+    }
+    foreach my scalar $rec (@{$records}) {
+        my str $k2 = Nesso::key_string($rec, $own);
+        my scalar $hits = ($k2 ne "" && exists($by->{$k2})) ? $by->{$k2} : [];
+        if ($type eq "has_many" || $type eq "many_to_many") { Nesso::set_cached($self, $rec, $rel, $hits); }
+        else { Nesso::set_cached($self, $rec, $rel, scalar(@{$hits}) > 0 ? $hits->[0] : undef); }
+    }
+}
+
+# The values of some columns as one string; "" when one is NULL
+private func key_string(scalar $rec, scalar $cols) str {
+    my str $k = "";
+    foreach my scalar $c (@{$cols}) {
+        if (!defined($rec->{$c})) { return ""; }
+        $k = $k . length("" . $rec->{$c}) . ":" . $rec->{$c};
+    }
+    return $k;
+}
+
+# Convenience: where() + eager-load the given relation names in one call.
+# (Named with_related because `with` is a reserved keyword in Strada.)
+func with_related(scalar $self, str $model, scalar $conds, scalar $names) scalar {
+    my scalar $records = $self->where($model, $conds);
+    if (defined($names)) { $self->preload_all($records, $names); }
+    return $records;
+}
+
+# --- Many-to-many links ---
+
+private func link_relation(scalar $self, scalar $rec, str $name) scalar {
+    my scalar $rel = $self->get_relation("" . $rec->{"_model"}, $name);
+    if ($rel->{"type"} ne "many_to_many") { throw "Nesso: '" . $name . "' is not a many_to_many relation"; }
+    if ($rec->{"_is_new"} || !defined($self->pk_value($rec))) { throw "Nesso: save the record before linking '" . $name . "'"; }
+    return $rel;
+}
+
+# Records or keys, one or a list, as a list of keys
+private func target_keys(scalar $self, scalar $targets) scalar {
+    my array @out = ();
+    foreach my scalar $t (@{Nesso::as_list($targets)}) {
+        my scalar $k = $t;
+        if (blessed($t) ne "" && defined($t->{"_model"})) { $k = $self->pk_value($t); }
+        if (!defined($k)) { throw "Nesso: cannot link a record that was not saved"; }
+        push(@out, $k);
+    }
+    return \@out;
+}
+
+private func linked_keys(scalar $self, scalar $rec, scalar $rel) scalar {
+    my str $tk = $self->qi("" . $rel->{"target_key"}->[0]);
+    my scalar $rows = $self->query("SELECT " . $tk . " AS v FROM " . $self->qi("" . $rel->{"through"}) . " WHERE "
+        . $self->qi("" . $rel->{"key"}->[0]) . " = ?", [$self->pk_value($rec)]);
+    my scalar $have = {};
+    foreach my scalar $r (@{$rows}) { $have->{"" . $r->{"v"}} = $r->{"v"}; }
+    return $have;
+}
+
+# Link records (or their keys) to $record; links that exist are left alone.
+# Returns the number of new links.
+func attach(scalar $self, scalar $record, str $name, scalar $targets) int {
+    my scalar $rel = Nesso::link_relation($self, $record, $name);
+    my scalar $keys = Nesso::target_keys($self, $targets);
+    my scalar $n = $self->transaction(func () {
+        my scalar $have = Nesso::linked_keys($self, $record, $rel);
+        my int $added = 0;
+        foreach my scalar $k (@{$keys}) {
+            if (exists($have->{"" . $k})) { next; }
+            $self->execute("INSERT INTO " . $self->qi("" . $rel->{"through"}) . " (" . $self->qi("" . $rel->{"key"}->[0])
+                . ", " . $self->qi("" . $rel->{"target_key"}->[0]) . ") VALUES (?, ?)", [$self->pk_value($record), $k]);
+            $have->{"" . $k} = $k;
+            $added++;
+        }
+        return $added;
+    });
+    $self->bump("link " . $rel->{"through"});
+    return $n + 0;
+}
+
+# Remove links; the linked records themselves stay. Returns how many.
+func detach(scalar $self, scalar $record, str $name, scalar $targets) int {
+    my scalar $rel = Nesso::link_relation($self, $record, $name);
+    my int $n = 0;
+    foreach my scalar $k (@{Nesso::target_keys($self, $targets)}) {
+        $n = $n + $self->execute("DELETE FROM " . $self->qi("" . $rel->{"through"}) . " WHERE "
+            . $self->qi("" . $rel->{"key"}->[0]) . " = ? AND " . $self->qi("" . $rel->{"target_key"}->[0]) . " = ?",
+            [$self->pk_value($record), $k]);
+    }
+    $self->bump("link " . $rel->{"through"});
+    return $n;
+}
+
+func detach_all(scalar $self, scalar $record, str $name) int {
+    my scalar $rel = Nesso::link_relation($self, $record, $name);
+    my int $n = $self->execute("DELETE FROM " . $self->qi("" . $rel->{"through"}) . " WHERE "
+        . $self->qi("" . $rel->{"key"}->[0]) . " = ?", [$self->pk_value($record)]);
+    $self->bump("link " . $rel->{"through"});
+    return $n;
+}
+
+# Make the links exactly these
+func set_related(scalar $self, scalar $record, str $name, scalar $targets) void {
+    my scalar $rel = Nesso::link_relation($self, $record, $name);
+    my scalar $keys = Nesso::target_keys($self, $targets);
+    $self->transaction(func () {
+        my scalar $want = {};
+        foreach my scalar $k (@{$keys}) { $want->{"" . $k} = 1; }
+        my scalar $have = Nesso::linked_keys($self, $record, $rel);
+        my array @drop = ();
+        foreach my str $h (keys(%{$have})) { if (!exists($want->{$h})) { push(@drop, $have->{$h}); } }
+        $self->detach($record, $name, \@drop);
+        $self->attach($record, $name, $keys);
+        return;
+    });
+}
+
+# ---------------------------------------------------------------------------
+# Records as data
+# ---------------------------------------------------------------------------
+
+# The record's columns as a plain hash, without the model's "hidden" columns,
+# plus the relations that are loaded.
+func to_hash(scalar $self, scalar $record) scalar {
+    my scalar $schema = $self->get_schema("" . $record->{"_model"});
+    my scalar $hidden = defined($schema->{"hidden"}) ? $schema->{"hidden"} : [];
+    my hash %out = ();
+    foreach my scalar $c (@{$schema->{"columns"}}) {
+        if (exists($record->{$c}) && Nesso::in_list($hidden, "" . $c) == 0) {
+            my scalar $v = $record->{$c};
+            if (defined($v) && Nesso::col_type($schema, "" . $c) eq "bool") { $v = $v ? JSON::true() : JSON::false(); }
+            $out{$c} = $v;
+        }
+    }
+    foreach my str $k (keys(%{$self->{"_relations"}})) {
+        my scalar $rel = $self->{"_relations"}->{$k};
+        if ($rel->{"owner"} ne $schema->{"_name"} || Nesso::is_cached($self, $record, $rel) == 0) { next; }
+        my scalar $r = $record->{"_rel_" . $rel->{"name"}};
+        if (ref($r) eq "ARRAY") {
+            my array @l = ();
+            foreach my scalar $x (@{$r}) { push(@l, $self->to_hash($x)); }
+            $out{$rel->{"name"}} = \@l;
+        } else { $out{$rel->{"name"}} = defined($r) ? $self->to_hash($r) : undef; }
+    }
+    return \%out;
+}
+
+# A record, or a list of records, as JSON text
+func to_json(scalar $self, scalar $what) str {
+    if (ref($what) ne "ARRAY") { return JSON::encode($self->to_hash($what)); }
+    my array @l = ();
+    foreach my scalar $r (@{$what}) { push(@l, $self->to_hash($r)); }
+    return JSON::encode(\@l);
+}
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+
+private func sql_type(str $d, str $type, scalar $size) str {
+    my str $sz = defined($size) ? "" . $size : "";
+    if ($sz ne "" && !($sz =~ /^\d+(,\s*\d+)?$/)) { throw "Nesso: bad column size '" . $sz . "'"; }
+    if ($type eq "int") { return $d eq "sqlite" ? "INTEGER" : "BIGINT"; }
+    if ($type eq "num") { return $d eq "sqlite" ? "REAL" : "DOUBLE PRECISION"; }
+    if ($type eq "decimal") { return "DECIMAL(" . ($sz eq "" ? "18,4" : $sz) . ")"; }
+    if ($type eq "bool") { return $d eq "sqlite" ? "INTEGER" : ($d eq "mysql" ? "TINYINT(1)" : "BOOLEAN"); }
+    if ($type eq "blob") { return $d eq "postgres" ? "BYTEA" : ($d eq "mysql" ? "LONGBLOB" : "BLOB"); }
+    if ($d eq "sqlite") { return "TEXT"; }
+    if ($type eq "json") { return $d eq "mysql" ? "JSON" : "JSONB"; }
+    if ($type eq "datetime") { return $d eq "mysql" ? "DATETIME" : "TIMESTAMP"; }
+    if ($type eq "date") { return "DATE"; }
+    if ($type eq "uuid") { return $d eq "mysql" ? "CHAR(36)" : "UUID"; }
+    if ($type eq "str") { return "VARCHAR(" . ($sz eq "" ? "255" : $sz) . ")"; }
+    return $d eq "mysql" ? "LONGTEXT" : "TEXT";
+}
+
+# One column of a CREATE TABLE / ADD COLUMN
+private func column_sql(scalar $self, scalar $schema, str $col) str {
+    my scalar $t = $schema->{"_types"}->{$col};
+    if (!defined($t)) {
+        if (scalar(@{$schema->{"_pk"}}) == 1 && $col eq $schema->{"_pk"}->[0]) { $t = { "type" => "int" }; }
+        elsif ($schema->{"timestamps"} && ($col eq "created_at" || $col eq "updated_at")) { $t = { "type" => "datetime" }; }
+        elsif (defined($schema->{"soft_delete"}) && $col eq $schema->{"soft_delete"}) { $t = { "type" => "datetime" }; }
+        elsif (defined($schema->{"version"}) && $col eq $schema->{"version"}) { $t = { "type" => "int", "null" => 0, "default" => 1 }; }
+        else { throw "Nesso: '" . $schema->{"_name"} . "." . $col . "' has no type in the model's \"types\""; }
+    }
+    my str $d = $self->dialect();
+    my str $type = "" . $t->{"type"};
+    my str $q = $self->qi($col);
+    if (scalar(@{$schema->{"_pk"}}) == 1 && $col eq $schema->{"_pk"}->[0]) {
+        if ($type eq "int") {
+            if ($d eq "sqlite") { return $q . " INTEGER PRIMARY KEY"; }
+            return $q . ($d eq "mysql" ? " BIGINT AUTO_INCREMENT PRIMARY KEY" : " BIGSERIAL PRIMARY KEY");
+        }
+        return $q . " " . Nesso::sql_type($d, $type, $t->{"size"}) . " NOT NULL PRIMARY KEY";
+    }
+    my str $sql = $q . " " . Nesso::sql_type($d, $type, $t->{"size"});
+    if (defined($t->{"null"}) && !$t->{"null"}) { $sql = $sql . " NOT NULL"; }
+    if (defined($t->{"default"})) {
+        my scalar $v = $self->to_db($schema, $col, $t->{"default"});
+        if ($d eq "postgres" && $type eq "bool") { $sql = $sql . " DEFAULT " . ($v ? "TRUE" : "FALSE"); }
+        elsif ($type eq "int" || $type eq "num" || $type eq "decimal" || $type eq "bool") { $sql = $sql . " DEFAULT " . $v; }
+        else { $sql = $sql . " DEFAULT " . DBI::quote($self->{"_dbh"}, $v); }
+    }
+    if ($t->{"unique"}) { $sql = $sql . " UNIQUE"; }
+    return $sql;
+}
+
+# "references" => "companies" or "companies.id"
+private func reference_sql(scalar $self, scalar $t) str {
+    my str $table = "" . $t->{"references"};
+    my str $rc = "id";
+    if ($table =~ /^([^.]+)\.([^.]+)$/) { $table = "" . $1; $rc = "" . $2; }
+    return "REFERENCES " . $self->qi($table) . " (" . $self->qi($rc) . ")";
+}
+
+# The CREATE TABLE statement for a model, from its columns and types
+func create_table_sql(scalar $self, str $model) str {
+    my scalar $schema = $self->get_schema($model);
+    my array @parts = ();
+    foreach my scalar $c (@{$schema->{"columns"}}) { push(@parts, Nesso::column_sql($self, $schema, "" . $c)); }
+    if (scalar(@{$schema->{"_pk"}}) > 1) {
+        my array @k = ();
+        foreach my scalar $p (@{$schema->{"_pk"}}) { push(@k, $self->qi("" . $p)); }
+        push(@parts, "PRIMARY KEY (" . join(", ", @k) . ")");
+    }
+    foreach my scalar $f (@{$schema->{"columns"}}) {
+        my scalar $t = $schema->{"_types"}->{$f};
+        if (defined($t) && defined($t->{"references"})) {
+            push(@parts, "FOREIGN KEY (" . $self->qi("" . $f) . ") " . Nesso::reference_sql($self, $t));
+        }
+    }
+    return "CREATE TABLE " . $self->qi("" . $schema->{"table"}) . " (" . join(", ", @parts) . ")";
+}
+
+func create_table(scalar $self, str $model) void { $self->execute($self->create_table_sql($model)); }
+
+func drop_table(scalar $self, str $table) void { $self->execute("DROP TABLE " . $self->qi($table)); }
+
+# Add a column the model declares to its existing table
+func add_column(scalar $self, str $model, str $col) void {
+    my scalar $schema = $self->get_schema($model);
+    Nesso::need_columns($schema, $model, [$col], "add_column");
+    my str $table = $self->qi("" . $schema->{"table"});
+    my str $sql = Nesso::column_sql($self, $schema, $col);
+    my scalar $t = $schema->{"_types"}->{$col};
+    my int $ref = (defined($t) && defined($t->{"references"})) ? 1 : 0;
+    # MySQL ignores REFERENCES written behind a column
+    if ($ref == 1 && $self->dialect() ne "mysql") { $sql = $sql . " " . Nesso::reference_sql($self, $t); }
+    $self->execute("ALTER TABLE " . $table . " ADD COLUMN " . $sql);
+    if ($ref == 1 && $self->dialect() eq "mysql") {
+        $self->execute("ALTER TABLE " . $table . " ADD FOREIGN KEY (" . $self->qi($col) . ") " . Nesso::reference_sql($self, $t));
+    }
+}
+
+func drop_column(scalar $self, str $table, str $col) void {
+    $self->execute("ALTER TABLE " . $self->qi($table) . " DROP COLUMN " . $self->qi($col));
+}
+
+# Index one column or a list; the name is TABLE_COL_COL_idx
+func add_index(scalar $self, str $table, scalar $cols, int $unique = 0) void {
+    my array @q = ();
+    foreach my scalar $c (@{Nesso::as_list($cols)}) { push(@q, $self->qi("" . $c)); }
+    $self->execute("CREATE " . ($unique == 1 ? "UNIQUE " : "") . "INDEX "
+        . $self->qi($table . "_" . join("_", @{Nesso::as_list($cols)}) . "_idx") . " ON " . $self->qi($table)
+        . " (" . join(", ", @q) . ")");
 }
 
 /*
@@ -1257,40 +2346,87 @@ printed to stdout.
 
 Returns 1 if debug mode is enabled, 0 otherwise.
 
+=head1 ERRORS
+
+Everything that goes wrong throws a string that starts with C<"Nesso: ">: a
+failed statement (whatever the connection's C<RaiseError> is), a record that is
+not valid, a column, relation, option or operator that does not exist. C<save>
+therefore either saved the record or threw; nothing returns -1.
+
+    try { $user->save(); }
+    catch ($e) { say("not saved: " . $e); }
+
+DBI also prints failed statements to standard error unless the connection was
+made with C<< { "PrintError" => 0 } >>.
+
 =head1 SCHEMA DEFINITION
 
 =head2 define
 
     $n->define($model_name, $schema);
 
-Defines a model with the given name and schema hash. The schema hash
-should contain:
+Defines a model. An unknown key, type, rule or column name in the schema
+throws. The keys:
 
 =over 4
 
-=item * B<table> - The database table name
+=item * B<columns> - The column names (required). Only these can be used in conditions and sorting
 
-=item * B<columns> - Array of column names
+=item * B<table> - The table name (default: the model name)
 
-=item * B<primary> - The primary key column name
+=item * B<primary> - The primary key column (default C<id>), or a list for a composite key
 
-=item * B<class> - (Optional) Custom class name for records (must inherit Nesso::Record)
+=item * B<class> - Class of the records (must inherit Nesso::Record)
 
-=item * B<timestamps> - (Optional) Set to 1 to auto-manage C<created_at> and
-C<updated_at>. On save, C<created_at> is set on insert (if unset) and
-C<updated_at> on every save, as UTC C<"YYYY-MM-DD HH:MM:SS"> strings. Both
-columns must be listed in C<columns> (and exist in the table).
+=item * B<timestamps> - 1 sets C<created_at> on insert (if unset) and C<updated_at>
+on every save that changes something, as UTC C<"YYYY-MM-DD HH:MM:SS">
+
+=item * B<types> - Column types, see below
+
+=item * B<validate> - Rules checked before every save, see L</VALIDATION>
+
+=item * B<hooks> - Functions called around saving and deleting, see L</HOOKS>
+
+=item * B<soft_delete> - A column name (1 means C<deleted_at>): deleting only marks the row
+
+=item * B<version> - An integer column (1 means C<lock_version>) that detects
+changes made by someone else, see L</save>
+
+=item * B<hidden> - Columns left out of C<to_hash> and C<to_json>
+
+=item * B<refresh> - 0 saves the query that reads database defaults back after an insert
 
 =back
 
-Example:
+Types are optional. A type is a name or a hash with C<type>, C<size>, C<null>
+(0: NOT NULL), C<unique>, C<default> and C<references> (C<"table"> or
+C<"table.column">); all but C<type> only matter to C<create_table>. The names:
+
+=over 4
+
+=item * B<int>, B<num> - checked and converted to numbers
+
+=item * B<bool> - 1 or 0 in the program
+
+=item * B<json> - a hash or list, stored as JSON text; a change inside it is noticed by C<save>
+
+=item * B<uuid> - as a primary key it is filled in on insert
+
+=item * B<str>, B<text>, B<decimal>, B<datetime>, B<date>, B<blob> - kept as strings
+
+=back
 
     $n->define("users", {
-        "table"      => "users",
-        "columns"    => ["id", "username", "email", "password_hash", "created_at", "updated_at"],
-        "primary"    => "id",
-        "timestamps" => 1,     # Optional: auto created_at / updated_at
-        "class"      => "User" # Optional: use custom User class
+        "columns"    => ["id", "username", "email", "prefs", "password_hash", "created_at", "updated_at"],
+        "timestamps" => 1,
+        "class"      => "User",
+        "types"      => {
+            "username" => { "type" => "str", "size" => 40, "null" => 0 },
+            "email"    => { "type" => "str", "unique" => 1 },
+            "prefs"    => "json"
+        },
+        "validate"   => { "username" => { "required" => 1, "max_length" => 40 } },
+        "hidden"     => ["password_hash"]
     });
 
 =head2 columns
@@ -1306,7 +2442,8 @@ Returns the array of column names for the given model.
     my scalar $record = $n->create($model_name, $attributes);
 
 Creates a new record object with the given attributes. The record is
-B<not saved> to the database until C<save()> is called.
+B<not saved> to the database until C<save()> is called. A key that is not a
+column throws. An C<undef> value counts as not given.
 
     my scalar $user = $n->create("users", {
         "username" => "alice",
@@ -1318,8 +2455,15 @@ B<not saved> to the database until C<save()> is called.
 
     my int $id = $n->save($record);
 
-Saves a record to the database. If the record has a primary key value > 0,
-it performs an UPDATE; otherwise, it performs an INSERT.
+Saves a record: an INSERT for a new one, otherwise an UPDATE. The model's rules
+are checked first. After an insert, columns that were not given are read back,
+so database defaults are visible in the record.
+
+It throws when the record is not valid, when the database refuses it, when the
+record was deleted, and when its row no longer exists. In a model with
+C<version> it also throws when someone else saved the row since it was loaded;
+C<reload> the record and try again. Without C<version> the last save wins (for
+the columns it changed).
 
 B<Dirty tracking>: an UPDATE writes only the columns that changed since the
 record was loaded (records snapshot their values on load/create). If nothing
@@ -1334,7 +2478,8 @@ Returns the primary key value (the new ID for inserts).
 
     my scalar $record = $n->find($model_name, $id);
 
-Finds a record by its primary key value. Returns C<undef> if not found.
+Finds a record by its primary key value. Returns C<undef> if not found. A
+composite key is a list in the order of C<primary>, or a hash.
 
     my scalar $user = $n->find("users", 42);
 
@@ -1375,26 +2520,40 @@ reference of record objects.
 
     my scalar $active_users = $n->where("users", { "status" => "active" });
 
-Supports special directives in the conditions hash:
+The conditions hash also takes these directives:
 
 =over 4
 
-=item * B<_order> - ORDER BY clause (e.g., "created_at DESC")
+=item * B<_order> - C<"created_at DESC, id">
 
-=item * B<_limit> - LIMIT clause (e.g., 10)
+=item * B<_limit>, B<_offset> - whole numbers; anything else throws
 
-=item * B<_offset> - OFFSET clause (e.g., 20)
+=item * B<_or>, B<_and> - a list of condition hashes; B<_not> - one condition hash
+
+=item * B<_with> - relations to load with the records: C<"posts"> or C<["posts.comments", "company"]>
+
+=item * B<_join>, B<_left_join> - relations to join, so that C<"company.name"> can be
+used in conditions, C<_order> and C<_select>. Joining a "many" relation gives a
+record once per match; add C<_distinct>
+
+=item * B<_select> - the columns to load: C<["id", "name", "company.name AS employer"]>
+
+=item * B<_distinct> - 1 leaves out duplicate rows
+
+=item * B<_with_deleted>, B<_only_deleted> - include, or find only, soft-deleted rows
 
 =back
 
-Example with directives:
-
     my scalar $recent = $n->where("posts", {
-        "status"  => "published",
-        "_order"  => "created_at DESC",
-        "_limit"  => 10,
-        "_offset" => 0
+        "status" => "published",
+        "_or"    => [{ "score" => { ">" => 10 } }, { "author.name" => "alice" }],
+        "_join"  => "author",
+        "_order" => "created_at DESC",
+        "_limit" => 10
     });
+
+A record loaded with C<_select> can be saved when its primary key was selected;
+only the loaded columns are validated and written.
 
 =head3 Condition operators
 
@@ -1432,9 +2591,9 @@ operand on C<=>/C<!=> collapses to C<IS NULL>/C<IS NOT NULL>.
 
 All operands are bound as query parameters and the operator is whitelisted
 (an unknown operator throws), so values and operators cannot inject SQL.
-B<Column names and C<_order> are interpolated, not bound> — keep them from
-trusted code/schema, not raw user input. C<_limit> and C<_offset> are coerced
-to integers.
+Column names and C<_order> cannot be bound; they must be declared columns, or
+the call throws. An empty operator hash throws too. C<ILIKE> becomes a
+C<LOWER(...) LIKE LOWER(...)> on databases without it.
 
 =head2 all
 
@@ -1446,18 +2605,57 @@ Returns all records for the given model as an array reference.
 
     my int $count = $n->count($model_name, $conditions);
 
-Counts records matching the given conditions. Pass an empty hash
-to count all records.
+Counts records matching the given conditions; without conditions, all of them.
+C<_limit>, C<_offset> and C<_distinct> are applied first, so leave the paging
+directives out to count every match.
 
     my int $total = $n->count("users", {});
     my int $active = $n->count("users", { "status" => "active" });
 
-=head2 delete
+=head2 sum, avg, min, max
+
+    my scalar $total = $n->sum("orders", "amount", { "paid" => 1 });
+
+C<sum> over no rows is 0, the others are C<undef>.
+
+=head2 pluck
+
+    my scalar $emails = $n->pluck("users", "email", { "active" => 1 });
+
+The values of one column as an array reference.
+
+=head2 group
+
+    my scalar $rows = $n->group("orders", "status",
+        { "n" => ["count", "*"], "total" => ["sum", "amount"] },
+        { "year" => 2026, "_having" => { "total" => { ">" => 100 } }, "_order" => "total DESC" });
+    # [ { "status" => "paid", "n" => 12, "total" => 340 }, ... ]
+
+Totals per group, as plain hashes. The second argument is a column or a list
+of columns; the functions are C<count>, C<sum>, C<avg>, C<min> and C<max>.
+
+=head2 update
+
+    $n->update($record, { "email" => "new@example.com" });
+
+Sets the columns and saves. A key that is not a column throws, and so does a
+different primary key.
+
+=head2 reload
+
+    $n->reload($record);
+
+Reads the record again, dropping unsaved changes. Throws when the row is gone.
+
+=head2 delete, purge, restore
 
     my int $rows = $n->delete($record);
 
-Deletes the given record from the database by its primary key.
-Returns the number of affected rows.
+Deletes the record and returns the number of rows (0: never saved, or already
+gone). In a model with C<soft_delete> the row is only marked, and is left out
+of every query from then on; C<restore($record)> takes that back and
+C<purge($record)> really removes the row. Relations declared with C<on_delete>
+are followed.
 
 =head2 update_all
 
@@ -1468,7 +2666,8 @@ the conditions, in one statement. Returns the number of affected rows. The
 conditions use the same operator syntax as C<where> (see L</"Condition
 operators">). Like a raw bulk op, it does B<not> run timestamps or per-record
 logic — pass C<updated_at> in C<$attributes> if you want it. An empty
-C<$attributes> is a no-op; empty C<$conditions> updates every row.
+C<$attributes> is a no-op; empty C<$conditions> updates every row. C<_order>
+with C<_limit> picks the rows; C<_join> works too.
 
     $n->update_all("sessions", { "expires" => { "<" => $now } }, { "active" => 0 });
 
@@ -1478,7 +2677,9 @@ C<$attributes> is a no-op; empty C<$conditions> updates every row.
 
 Bulk DELETE without loading rows: removes every row matching the conditions in
 one statement. Returns the number of affected rows. Conditions use the same
-operator syntax as C<where>. B<An empty C<$conditions> deletes every row.>
+operator syntax as C<where>, C<_limit> and C<_join> included. B<An empty
+C<$conditions> deletes every row.> Hooks and C<on_delete> do not run. A model
+with C<soft_delete> marks the rows; C<purge_all> removes them.
 
     $n->delete_all("sessions", { "active" => 0 });
 
@@ -1495,7 +2696,9 @@ C<$record-E<gt>get_column($column)>.
     my scalar $rows = $n->query($sql, $params);
 
 Executes a raw SQL query and returns the results as an array of hash
-references. Use this for complex queries that don't fit the ORM model.
+references. Use this for complex queries that don't fit the ORM model. For
+other statements C<< $n->execute($sql, $params) >> returns the number of
+affected rows. Both throw when the statement fails.
 
     my scalar $stats = $n->query(
         "SELECT status, COUNT(*) as count FROM users GROUP BY status",
@@ -1513,12 +2716,60 @@ references. Use this for complex queries that don't fit the ORM model.
     });
 
 Wraps the given callback in a database transaction. If the callback
-completes normally, the transaction is committed. If an exception is
-thrown, the transaction is rolled back and the exception is re-thrown.
+completes normally, the transaction is committed and the callback's value is
+returned. If an exception is thrown, the transaction is rolled back and the
+exception is re-thrown; records saved in it count as unsaved again.
+
+Transactions nest. An inner one is a savepoint: when it fails and the outer
+callback catches the error, only the inner work is undone.
+
+=head1 VALIDATION
+
+    "validate" => {
+        "email" => { "required" => 1, "format" => qr/@/, "unique" => 1 },
+        "age"   => { "min" => 18, "max" => 120 },
+        "role"  => { "in" => ["admin", "user"], "message" => "must be admin or user" },
+        "code"  => { "with" => func (scalar $value, scalar $record) { return $value eq "x" ? "is taken" : ""; } }
+    }
+
+The rules are C<required>, C<min_length>, C<max_length>, C<min>, C<max>,
+C<in>, C<format>, C<unique>, C<with> (returns the problem, or C<"">) and
+C<message>, which replaces the text. All but C<required> and C<with> skip an
+empty value. C<save> throws the problems; C<< $record->valid() >> and
+C<< $record->errors() >> (C<< { column => [messages] } >>) ask first. C<unique>
+is a query: only a unique index in the database stops two programs that save
+at the same moment.
+
+=head1 HOOKS
+
+C<before_validate>, C<before_save>, C<before_create>, C<before_update>,
+C<after_create>, C<after_update>, C<after_save>, C<before_delete>,
+C<after_delete> and C<after_load> are called with the record. Give a function
+or a list of them in the schema's C<hooks>, or write a method of that name in
+the model's class. A hook that throws stops the operation, and the save or
+delete is rolled back. The bulk methods run no hooks.
+
+=head1 RECORDS AS DATA
+
+C<< $n->to_hash($record) >> is a plain hash of the columns, without C<hidden>
+ones, with the relations that are loaded. C<< $n->to_json($what) >> takes a
+record or a list of records.
+
+=head1 TABLES
+
+    $n->create_table("users");              # from the model's columns and types
+    $n->add_column("users", "phone");       # a column the model declares
+    $n->add_index("users", ["name", "city"], 1);   # 1: unique
+    $n->drop_column("users", "phone");
+    $n->drop_table("users");
+
+C<create_table_sql> returns the statement instead of running it. For changes
+that must run once per database, see C<Nesso::Migrate>.
 
 =head1 RELATIONSHIPS
 
-Nesso supports three types of relationships: has_many, belongs_to, and has_one.
+Nesso supports has_many, belongs_to, has_one and many_to_many. A relation to a
+composite key names its foreign key columns as a list.
 
 =head2 has_many
 
@@ -1529,6 +2780,13 @@ the related model's table.
 
     # A user has many posts (posts.user_id references users.id)
     $n->has_many("users", "posts", "user_id");
+
+    # another name than the model's, and what happens when the owner is deleted
+    $n->has_many("users", "articles", "user_id", { "model" => "posts", "on_delete" => "delete" });
+
+C<on_delete> is C<"delete"> (each record, with its own hooks and relations),
+C<"nullify"> (the foreign key becomes NULL) or C<"restrict"> (deleting the
+owner throws while there are any). C<has_one> takes the same options.
 
 =head2 belongs_to
 
@@ -1550,6 +2808,17 @@ the target model's table.
     # A user has one profile (profiles.user_id references users.id)
     $n->has_one("users", "profile", "profiles", "user_id");
 
+=head2 many_to_many
+
+    $n->many_to_many("posts", "tags", "tags", "post_tags", "post_id", "tag_id");
+
+Owner model, relation name, target model, the table between them and its two
+key columns. C<< { "on_delete" => "delete" } >> removes the links with the owner.
+
+    $post->attach("tags", $tag);            # records or keys, one or a list
+    $post->detach("tags", [3, 4]);
+    $post->set_related("tags", [1, 2]);     # exactly these
+
 =head2 related
 
     my scalar $related = $n->related($record, $relation_name);
@@ -1558,7 +2827,7 @@ Fetches related records for the given record and relation name.
 
 =over 4
 
-=item * For B<has_many>: Returns an array reference of related records
+=item * For B<has_many> and B<many_to_many>: Returns an array reference of related records
 
 =item * For B<belongs_to>: Returns a single record or C<undef>
 
@@ -1596,7 +2865,12 @@ each record returns the preloaded result without a query.
 Works for C<has_many> (caches an array ref), C<has_one> and C<belongs_to>
 (cache a record or C<undef>). Without it, iterating N records and calling
 C<related> issues N queries; with it, the whole set costs one query per
-relation regardless of N.
+relation regardless of N. A path loads several levels:
+C<< $n->preload($users, "posts.comments") >>.
+
+When a row of the related table is added, deleted or moved through the same
+Nesso object, the loaded lists are stale and C<related> asks again. Changes
+made with plain SQL or by another program are not noticed.
 
 =head2 with_related
 

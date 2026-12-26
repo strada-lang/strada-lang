@@ -1,0 +1,58 @@
+# Leak test: Forma compile, render, safe mode, helpers, partials and errors.
+use lib "lib";
+use Forma;
+package main;
+
+func dbl(scalar $a, scalar $v) str { return "" . ($a->[0] * 2); }
+func boom(scalar $a, scalar $v) str { throw "boom " . $a->[0]; }
+func box(scalar $a, scalar $v, scalar $b) str {
+    return "[" . $b->render($b->scope({t => $a->[0]})) . $b->inverse() . "]";
+}
+
+func one(str $dir, int $i) int {
+    my hash %h = ();
+    $h{"n"} = $i;
+    $h{"name"} = "it's <" . $i . ">";
+    $h{"users"} = [{name => "a", tags => ["x", "y"]}, {name => "b", tags => []}];
+    $h{"conf"} = {k1 => 1, "k 2" => "</script>"};
+    my scalar $v = \%h;
+    my int $len = 0;
+    foreach my str $t (
+        "{{#if n > 1 && (name || users)}}a{{else if n == 1}}b{{else}}c{{/if}}{{#unless n}}z{{/unless}}",
+        "{{#each u in users}}{{#each u.tags}}{{../u.name}}{{.}}{{@root.n}}{{/each}}{{else}}none{{/each}}{{#each k, x in conf}}{{k}}{{x}}{{/each}}",
+        "{{#set t = 0}}{{#each users}}{{#set t = (add t 1)}}{{/each}}{{t}}{{#range 1 3}}{{@number}}{{/range}}{{#with conf}}{{k1}}{{else}}x{{/with}}",
+        "{{name | upper | truncate 4}}{{upper (truncate name 2)}}{{conf[\"k 2\"]}}{{users[0].tags.length}}{{lookup conf \"k1\"}}{{replace(name, \"i\", \"o\")}}",
+        "{{users | json}}{{dump conf}}{{join users.0.tags \"-\"}}{{date_format \"2026-01-02 03:04:05\" \"ddd D MMM YYYY\"}}{{time_ago 5}}{{currency n EUR}}",
+        "{{dbl n}}{{n | dbl}}{{#box name}}{{t}}{{else}}e{{/box}}{{#users}}{{name}}{{/users}}{{#switch n}}{{#case 1 2}}q{{/case}}{{#default}}d{{/default}}{{/switch}}",
+        "<a href=\"{{name}}\" class={{name}} {{#if n}}id=\"{{n}}\"{{/if}}>{{name}}</a><script>f({{conf}}, '{{name}}')</script><p style=\"color:{{name}}\" onclick=\"g({{users}})\">",
+        "{{> card.html u=conf.k1 name=\"p\"}}{{> card.html conf}}{{#raw}}{{x}}{{/raw}}\\{{n}} {{~n~}} ",
+        "{{boom n}}", "{{#each users}}{{#box n}}{{boom name}}{{/box}}{{/each}}", "{{> loop.html}}", "{{> none.html}}",
+        "{{nope n}}", "{{n | nope}}", "{{#if n}}x", "{{#each users}}{{/if}}", "{{(n}}", "<a {{#if n}}title='{{/if}}>") {
+        try { $len = $len + length(Forma::render_string($t, $v)); } catch ($e) { $len = $len + length("" . $e); }
+        try { $len = $len + length(Forma::render_string_safe($t, $v)); } catch ($e) { $len = $len + length("" . $e); }
+    }
+    $len = $len + length(Forma::render_safe("page.html", $v)) + length(Forma::render_with_layout("card.html", "layout.html", $v));
+    if ($i == 2) { Forma::clear_cache(); }
+    if ($i == 3) { Forma::set_cache(0); }
+    return $len;
+}
+
+func main() int {
+    my str $d = core::mkdtemp("/tmp/forma_leak_XXXXXX");
+    core::spew($d . "/card.html", "({{name}}{{u}})");
+    core::spew($d . "/loop.html", "{{> loop.html}}");
+    core::spew($d . "/page.html", "{{#each users}}{{> card.html}}{{/each}}<script>{{> card.html}}</script>");
+    core::spew($d . "/layout.html", "{{{content}}}");
+    Forma::init($d);
+    Forma::register_helper("dbl", \&dbl);
+    Forma::register_helper("boom", \&boom);
+    Forma::register_block_helper("box", \&box);
+    my int $sum = 0;
+    for (my int $i = 0; $i < 5; $i++) { $sum = $sum + one($d, $i); }
+    Forma::clear_helpers();
+    Forma::clear_cache();
+    foreach my str $f (core::glob($d . "/*.html")) { core::unlink($f); }
+    core::rmdir($d);
+    say($sum > 0 ? "ok" : "nothing rendered");
+    return 0;
+}

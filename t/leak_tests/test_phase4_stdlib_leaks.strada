@@ -47,7 +47,7 @@ func main() int {
         my scalar $rec = $n->create("t", { "id" => "k" . $i, "v" => $un });
         $rec->save();
         my scalar $f = $n->find("t", "k" . $i);
-        $f->update({"v" => "u" . $i, "badcol" => "x"});
+        $f->update({"v" => "u" . $i});
         $f->reload();
 
         $i = $i + 1;

@@ -1,0 +1,123 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+# Nesso::Migrate - versioned changes to a database's tables
+#
+#   use Nesso::Migrate;
+#   my scalar $m = Nesso::Migrate::new($n);          # $n: a Nesso object
+#   $m->add("2026-01-05 create users",
+#       func (scalar $n) { $n->create_table("users"); return; },
+#       func (scalar $n) { $n->drop_table("users"); return; });
+#   $m->up();          # runs what has not run yet, in the order added
+#   $m->down();        # takes back the last one; down(3) the last three
+#
+# The names that ran are kept in the table nesso_migrations. Each migration
+# runs in a transaction together with that note, so a failing one leaves
+# nothing behind and stops up() with its error. MySQL commits by itself at
+# every CREATE / ALTER / DROP, so there a migration that fails half-way must
+# be cleaned up by hand: keep one table change per migration.
+
+use Nesso;
+
+package Nesso::Migrate;
+
+func new(scalar $nesso, str $table = "nesso_migrations") scalar {
+    my hash %self = ();
+    $self{"n"} = $nesso;
+    $self{"table"} = $table;
+    $self{"list"} = [];
+    $self{"byname"} = {};
+    return bless(\%self, "Nesso::Migrate");
+}
+
+# Register a migration. $down may be left out; it then cannot be taken back.
+func add(scalar $self, str $name, scalar $up, scalar $down = undef) void {
+    if (exists($self->{"byname"}->{$name})) { throw "Nesso::Migrate: '" . $name . "' was added twice"; }
+    my scalar $m = { "name" => $name, "up" => $up, "down" => $down };
+    push(@{$self->{"list"}}, $m);
+    $self->{"byname"}->{$name} = $m;
+}
+
+private func ensure_table(scalar $self) void {
+    my scalar $n = $self->{"n"};
+    $n->execute("CREATE TABLE IF NOT EXISTS " . $n->qi("" . $self->{"table"}) . " (" . $n->qi("seq") . " INTEGER NOT NULL, "
+        . $n->qi("name") . " VARCHAR(190) NOT NULL PRIMARY KEY, " . $n->qi("applied_at") . " VARCHAR(19) NOT NULL)");
+}
+
+# The names that have run, oldest first
+func applied(scalar $self) scalar {
+    Nesso::Migrate::ensure_table($self);
+    my scalar $n = $self->{"n"};
+    my array @out = ();
+    foreach my scalar $r (@{$n->query("SELECT " . $n->qi("name") . " AS v FROM " . $n->qi("" . $self->{"table"}) . " ORDER BY "
+        . $n->qi("seq"))}) {
+        push(@out, "" . $r->{"v"});
+    }
+    return \@out;
+}
+
+# The names still to run, in order
+func pending(scalar $self) scalar {
+    my hash %done = map { $_ => 1 } @{$self->applied()};
+    my array @out = ();
+    foreach my scalar $m (@{$self->{"list"}}) {
+        if (!exists($done{$m->{"name"}})) { push(@out, "" . $m->{"name"}); }
+    }
+    return \@out;
+}
+
+# Run every pending migration; returns the names that ran
+func up(scalar $self) scalar {
+    my scalar $n = $self->{"n"};
+    Nesso::Migrate::ensure_table($self);
+    my int $seq = $n->query("SELECT MAX(" . $n->qi("seq") . ") AS v FROM " . $n->qi("" . $self->{"table"}))->[0]->{"v"} // 0;
+    my array @ran = ();
+    foreach my str $name (@{$self->pending()}) {
+        $seq++;
+        my scalar $m = $self->{"byname"}->{$name};
+        $n->transaction(func () {
+            my scalar $f = $m->{"up"};
+            $f->($n);
+            $n->execute("INSERT INTO " . $n->qi("" . $self->{"table"}) . " (" . $n->qi("seq") . ", " . $n->qi("name") . ", "
+                . $n->qi("applied_at") . ") VALUES (?, ?, ?)", [$seq, $name, Nesso::now_timestamp()]);
+            return;
+        });
+        push(@ran, $name);
+    }
+    return \@ran;
+}
+
+# Take back the last $count migrations, newest first; returns their names
+func down(scalar $self, int $count = 1) scalar {
+    my scalar $n = $self->{"n"};
+    my scalar $done = $self->applied();
+    my array @undone = ();
+    for (my int $i = scalar(@{$done}) - 1; $i >= 0 && scalar(@undone) < $count; $i--) {
+        my str $name = $done->[$i];
+        my scalar $m = $self->{"byname"}->{$name};
+        if (!defined($m)) { throw "Nesso::Migrate: '" . $name . "' has run but was not added to this program"; }
+        if (!defined($m->{"down"})) { throw "Nesso::Migrate: '" . $name . "' has no way back"; }
+        $n->transaction(func () {
+            my scalar $f = $m->{"down"};
+            $f->($n);
+            $n->execute("DELETE FROM " . $n->qi("" . $self->{"table"}) . " WHERE " . $n->qi("name") . " = ?", [$name]);
+            return;
+        });
+        push(@undone, $name);
+    }
+    return \@undone;
+}

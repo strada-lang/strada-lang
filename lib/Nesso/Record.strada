@@ -29,106 +29,81 @@ use Nesso;
 
 package Nesso::Record;
 
-# Save this record to the database (INSERT or UPDATE)
-func save(scalar $self) scalar {
-    my scalar $nesso = $self->{"_nesso"};
-    return Nesso::save($nesso, $self);
+# Every method hands the work to the Nesso object the record came from.
+
+# Save this record to the database (INSERT or UPDATE); returns its key
+func save(scalar $self) scalar { return Nesso::save($self->{"_nesso"}, $self); }
+
+# Set several columns and save in one call
+func update(scalar $self, scalar $attrs) scalar { return Nesso::update($self->{"_nesso"}, $self, $attrs); }
+
+# Delete this record (only marked, when the model has soft_delete)
+func delete(scalar $self) int { return Nesso::delete($self->{"_nesso"}, $self); }
+
+# Really remove the row
+func purge(scalar $self) int { return Nesso::purge($self->{"_nesso"}, $self); }
+
+# Take back a soft delete
+func restore(scalar $self) scalar { return Nesso::restore($self->{"_nesso"}, $self); }
+
+# Read this record again from the database
+func reload(scalar $self) scalar { return Nesso::reload($self->{"_nesso"}, $self); }
+
+# Check the model's rules: 1 when the record could be saved
+func valid(scalar $self) int {
+    return scalar(keys(%{Nesso::validate($self->{"_nesso"}, $self)})) == 0 ? 1 : 0;
 }
 
-# Update attributes and save in one call (enforces schema col_allowed; ignores internal _* and PK)
-func update(scalar $self, scalar $attrs) scalar {
-    my scalar $nesso = $self->{"_nesso"};
-    my str $model = $self->{"_model"};
-    my scalar $schema = Nesso::get_schema($nesso, $model);
-    my str $pk = $schema->{"primary"};
-    my array @keys = keys($attrs);
-    my int $i = 0;
-    my int $n = scalar(@keys);
-    while ($i < $n) {
-        my str $key = $keys[$i];
-        if (substr($key, 0, 1) ne "_" && $key ne $pk && Nesso::col_allowed($nesso, $schema, $key) == 1) {
-            $self->{$key} = $attrs->{$key};
-        }
-        $i++;
+# The problems the last valid() or save() found: { column => [messages] }
+func errors(scalar $self) scalar {
+    return defined($self->{"_errors"}) ? $self->{"_errors"} : {};
+}
+
+# Has a column (or, without a name, any column) been changed since it was
+# loaded or saved?
+func changed(scalar $self, scalar $col = undef) int {
+    if (defined($col)) { return Nesso::col_dirty($self, "" . $col); }
+    foreach my scalar $c (@{Nesso::columns($self->{"_nesso"}, "" . $self->{"_model"})}) {
+        if (exists($self->{$c}) && Nesso::col_dirty($self, "" . $c) == 1) { return 1; }
     }
-    return $self->save();
-}
-
-# Delete this record from the database
-func delete(scalar $self) int {
-    my scalar $nesso = $self->{"_nesso"};
-    return Nesso::delete($nesso, $self);
-}
-
-# Reload this record from the database
-func reload(scalar $self) scalar {
-    my scalar $nesso = $self->{"_nesso"};
-    my str $model = $self->{"_model"};
-    my scalar $schema = Nesso::get_schema($nesso, $model);
-    my str $pk = $schema->{"primary"};
-    my scalar $pk_val = $self->{$pk};
-
-    my scalar $fresh = Nesso::find($nesso, $model, $pk_val);
-    if (defined($fresh)) {
-        # Clear any cached relation entries from previous state
-        my array @cur_keys = keys(%{$self});
-        foreach my str $ck (@cur_keys) {
-            if (length($ck) >= 5 && substr($ck, 0, 5) eq "_rel_") {
-                delete($self->{$ck});
-            }
-        }
-        # Copy all fields from fresh record
-        my array @keys = keys($fresh);
-        my int $i = 0;
-        my int $n = scalar(@keys);
-        while ($i < $n) {
-            my str $key = $keys[$i];
-            if ($key ne "_nesso") {
-                $self->{$key} = $fresh->{$key};
-            }
-            $i++;
-        }
-        $self->{"_is_new"} = 0;
-        Nesso::snapshot_clean($nesso, $self);
-    }
-    return $self;
+    return 0;
 }
 
 # Fetch related records
-func related(scalar $self, str $name) scalar {
-    my scalar $nesso = $self->{"_nesso"};
-    return Nesso::related($nesso, $self, $name);
+func related(scalar $self, str $name) scalar { return Nesso::related($self->{"_nesso"}, $self, $name); }
+
+# Many-to-many links: add, remove, or set exactly
+func attach(scalar $self, str $name, scalar $targets) int {
+    return Nesso::attach($self->{"_nesso"}, $self, $name, $targets);
 }
+func detach(scalar $self, str $name, scalar $targets) int {
+    return Nesso::detach($self->{"_nesso"}, $self, $name, $targets);
+}
+func set_related(scalar $self, str $name, scalar $targets) void {
+    Nesso::set_related($self->{"_nesso"}, $self, $name, $targets);
+}
+
+# The columns (without hidden ones) and loaded relations as a plain hash
+func to_hash(scalar $self) scalar { return Nesso::to_hash($self->{"_nesso"}, $self); }
+
+func to_json(scalar $self) str { return Nesso::to_json($self->{"_nesso"}, $self); }
+
+# What JSON::encode_opts(..., { "convert_blessed" => 1 }) calls
+func TO_JSON(scalar $self) scalar { return $self->to_hash(); }
 
 # Get the model name
-func model(scalar $self) str {
-    return $self->{"_model"};
-}
+func model(scalar $self) str { return $self->{"_model"}; }
 
 # Get the value of a column on this record (undef if the column has no value).
-func get_column(scalar $self, str $col) scalar {
-    return $self->{$col};
-}
+func get_column(scalar $self, str $col) scalar { return $self->{$col}; }
 
-# Get the primary key value
-func id(scalar $self) scalar {
-    my scalar $nesso = $self->{"_nesso"};
-    my str $model = $self->{"_model"};
-    my scalar $schema = Nesso::get_schema($nesso, $model);
-    my str $pk = $schema->{"primary"};
-    return $self->{$pk};
-}
+# Get the primary key value (a list for a composite key)
+func id(scalar $self) scalar { return Nesso::pk_value($self->{"_nesso"}, $self); }
 
 # Check if this is a new record (not yet saved)
 func is_new(scalar $self) int {
-    if (defined($self->{"_is_new"})) {
-        return ($self->{"_is_new"} + 0) ? 1 : 0;
-    }
-    my scalar $id_val = $self->id();
-    if (!defined($id_val) || ("" . $id_val) eq "") {
-        return 1;
-    }
-    return 0;
+    if (defined($self->{"_is_new"})) { return $self->{"_is_new"} ? 1 : 0; }
+    return defined($self->id()) ? 0 : 1;
 }
 
 /*
@@ -189,7 +164,8 @@ if specified in the model definition).
 Saves the record to the database. Performs an INSERT if the record is new
 (no primary key), or an UPDATE if it already exists.
 
-Returns the primary key value.
+Returns the primary key value. Throws when the record is not valid or could
+not be saved.
 
     my scalar $user = $n->create("users", { "username" => "alice" });
     $user->save();    # INSERT INTO users ...
@@ -202,8 +178,8 @@ Returns the primary key value.
 
     my int $id = $record->update($attributes);
 
-Updates multiple attributes and saves in one call. This is a convenience
-method equivalent to setting each attribute and calling save().
+Updates multiple attributes and saves in one call. A key that is not a column
+throws, and so does a different primary key.
 
     $user->update({
         "email"    => "newemail@example.com",
@@ -227,13 +203,40 @@ Returns the number of affected rows (typically 1).
     $record->reload();
 
 Reloads the record from the database, refreshing all attributes to their
-current database values. Useful after another process may have modified
+current database values; throws when the row no longer exists. Useful after another process may have modified
 the record.
 
     $user->reload();
     say("Current email: " . $user->{"email"});
 
 Returns the record itself (for chaining).
+
+=head2 purge, restore
+
+In a model with C<soft_delete>, C<delete> only marks the row: C<restore> takes
+that back, C<purge> really removes the row.
+
+=head2 valid, errors
+
+    if (!$user->valid()) {
+        my scalar $e = $user->errors();     # { "email" => ["is already taken"] }
+    }
+
+=head2 changed
+
+    $user->changed();            # any unsaved change?
+    $user->changed("email");
+
+=head2 attach, detach, set_related
+
+    $post->attach("tags", [$red, $blue]);
+
+Change the links of a C<many_to_many> relation; see L<Nesso>.
+
+=head2 to_hash, to_json
+
+The columns (without the model's C<hidden> ones) and loaded relations as a
+plain hash or as JSON text.
 
 =head2 related
 
@@ -344,7 +347,8 @@ Now records are blessed as User objects:
 
 =head1 INTERNAL FIELDS
 
-Each record has two internal fields that should not be modified:
+Keys that start with an underscore belong to Nesso and should not be modified.
+Two of them:
 
 =over 4
 

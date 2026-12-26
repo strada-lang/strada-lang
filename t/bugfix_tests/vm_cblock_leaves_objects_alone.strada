@@ -1,0 +1,110 @@
+# EXPECT: a=1 b=1 c=1 d=1 e=5/5 f=9 g=x,k1,k3 h=1,2,30,4 i=1 j=1 k=new l=1 m=Kid n=7 dead=0
+# VM: a __C__ block given a container rebuilt it from copies: nested objects got a second life
+# (and DESTROY ran on the first), references inside no longer reached their variables.
+package Conn;
+our int $dead = 0;
+func new() scalar { return bless({"open" => 1}, "Conn"); }
+func DESTROY(scalar $self) void { $dead = $dead + 1; $self->{"open"} = 0; }
+
+package Kid;
+func hi(scalar $s) int { return 1; }
+
+package main;
+
+func touch(scalar $v) int {
+    my int $r = 0;
+    __C__ { strada_decref(r); r = strada_new_int(v ? 1 : 0); }
+    return $r;
+}
+func same_back(scalar $v) scalar {
+    __C__ { strada_incref(v); return v; }
+}
+func setref(scalar $r, scalar $v) void {
+    __C__ { strada_deref_set(r, v); }
+}
+func edit_ref(scalar $h) scalar {
+    __C__ {
+        StradaHash *hv = strada_deref_hash(h);
+        strada_hash_delete(hv, "k1");
+        strada_hash_delete(hv, "k2");
+        strada_hash_set_take(hv, "k3", strada_new_int(3));
+        strada_hash_set_take(hv, "k1", strada_new_int(1));
+    }
+    return $h;
+}
+func edit_array(scalar $a) void {
+    __C__ {
+        StradaArray *av = strada_deref_array(a);
+        strada_array_set(av, 2, strada_new_int(30));
+        strada_array_push_take(av, strada_new_int(4));
+    }
+}
+func put(scalar $h, scalar $v) void {
+    __C__ { strada_hash_set(strada_deref_hash(h), "new", v); }
+}
+func throws(scalar $h) void {
+    __C__ {
+        strada_hash_set_take(strada_deref_hash(h), "t", strada_new_str("new"));
+        strada_die("boom");
+    }
+}
+func blessed_by_c(scalar $h) void {
+    __C__ { strada_bless(h, "Kid"); }
+}
+
+func main() int {
+    my scalar $conn = Conn::new();
+    my scalar $app = {"db" => $conn, "list" => [1, {"in" => 2}]};
+    my scalar $list = $app->{"list"};
+    my scalar $outer = {"app" => $app, "conn" => $conn, "n" => 1.5, "s" => "text"};
+    for (my int $i = 0; $i < 3; $i++) { touch($outer); touch($app); }
+    core::gc_collect();
+    my str $out = "a=" . ($outer->{"app"} == $app && $app->{"db"} == $conn ? 1 : 0);
+    $out .= " b=" . ($app->{"list"} == $list && $list->[1]->{"in"} == 2 ? 1 : 0);
+    $out .= " c=" . $conn->{"open"};
+    $out .= " d=" . (same_back($app) == $app ? 1 : 0);
+
+    # a reference inside a container still reaches its variable
+    my scalar $x = 1;
+    my scalar $box = {"r" => \$x};
+    touch($box);
+    ${$box->{"r"}} = 5;
+    $out .= " e=" . $x . "/" . ${$box->{"r"}};
+    # and a write through one from C does too
+    setref(\$x, 9);
+    $out .= " f=" . $x;
+
+    my scalar $eh = {"x" => 0, "k1" => 0, "k2" => 0};
+    edit_ref($eh);
+    $out .= " g=" . join(",", keys(%{$eh}));
+    my scalar $ea = [1, 2, 3];
+    my scalar $ea2 = $ea;
+    edit_array($ea);
+    $out .= " h=" . join(",", @{$ea2});
+
+    # a value of the program stored by C is that value, not a copy
+    put($app, $list);
+    push(@{$app->{"new"}}, 3);
+    $out .= " i=" . ($app->{"new"} == $list && scalar(@{$list}) == 3 ? 1 : 0);
+    # a weak reference stays weak
+    my scalar $wk = {"w" => $app};
+    core::weaken($wk->{"w"});
+    touch($wk);
+    $out .= " j=" . core::isweak($wk->{"w"});
+    # what a block stored before it threw is stored
+    my scalar $th = {};
+    try { throws($th); } catch ($e) { }
+    $out .= " k=" . ($th->{"t"} // "lost");
+    my scalar $fn = func () int { return 1; };
+    my scalar $fh = {"f" => $fn};
+    touch($fh);
+    $out .= " l=" . ($fh->{"f"} == $fn && $fh->{"f"}->() == 1 ? 1 : 0);
+    my scalar $kid = {};
+    blessed_by_c($kid);
+    $out .= " m=" . ref($kid);
+    my scalar $cnt = [0];
+    for (my int $i = 0; $i < 7; $i++) { $cnt->[0]++; touch($cnt); }
+    $out .= " n=" . $cnt->[0];
+    say($out . " dead=" . $Conn::dead);
+    return 0;
+}

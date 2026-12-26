@@ -1,0 +1,428 @@
+# test_nesso_v3.strada - errors, nested transactions, validation, hooks, types,
+# soft delete, versions, joins, groups, many-to-many, tables and migrations.
+use lib "lib";
+use DBI;
+use JSON;
+use Nesso;
+use Nesso::Record;
+use Nesso::Migrate;
+
+package Tag;
+inherit Nesso::Record;
+our int $loads = 0;
+func after_load(scalar $self) void { $loads++; }
+func before_save(scalar $self) void { $self->{"name"} = lc("" . $self->{"name"}); }
+func loads() int { return $loads; }
+
+package main;
+
+my int $g_pass = 0;
+my int $g_fail = 0;
+
+func is(scalar $got, scalar $want, str $msg) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    my str $w = defined($want) ? "" . $want : "undef";
+    if ($g eq $w) { $g_pass++; return; }
+    say("  FAIL: " . $msg . "\n    got  " . $g . "\n    want " . $w);
+    $g_fail++;
+}
+
+# The error must contain $want
+func dies(str $want, scalar $f, str $msg) void {
+    try { $f->(); }
+    catch ($e) {
+        if (index("" . $e, $want) >= 0) { $g_pass++; return; }
+        say("  FAIL: " . $msg . ": threw " . $e);
+        $g_fail++;
+        return;
+    }
+    say("  FAIL: " . $msg . ": did not throw");
+    $g_fail++;
+}
+
+func names(scalar $rows, str $col) str { return join(",", map { $_->{$col} } @{$rows}); }
+
+func quiet_db() scalar {
+    return DBI::connect_attrs("dbi:SQLite::memory:", "", "", { "PrintError" => 0 });
+}
+
+func setup(scalar $n) void {
+    $n->define("companies", { "columns" => ["id", "name"], "types" => { "name" => "str" } });
+    $n->define("users", {
+        "columns" => ["id", "name", "email", "age", "active", "prefs", "company_id", "secret"],
+        "types" => {
+            "name" => { "type" => "str", "null" => 0 }, "email" => { "type" => "str", "unique" => 1 },
+            "age" => { "type" => "int", "default" => 7 }, "active" => { "type" => "bool", "default" => 1 },
+            "prefs" => "json", "company_id" => { "type" => "int", "references" => "companies" }, "secret" => "str"
+        },
+        "validate" => {
+            "name" => { "required" => 1, "max_length" => 10 },
+            "email" => { "format" => qr/^[^@]+@[^@]+$/, "unique" => 1 },
+            "age" => { "min" => 0, "max" => 150 }
+        },
+        "hidden" => ["secret"]
+    });
+    $n->define("posts", { "columns" => ["id", "user_id", "title", "score", "deleted_at"], "soft_delete" => 1,
+        "types" => { "user_id" => "int", "title" => "str", "score" => "num" } });
+    $n->define("comments", { "columns" => ["id", "post_id", "body"], "types" => { "post_id" => "int", "body" => "text" } });
+    $n->define("tags", { "columns" => ["id", "name"], "types" => { "name" => "str" }, "class" => "Tag" });
+    $n->define("docs", { "columns" => ["id", "text", "lock_version"], "version" => 1, "types" => { "text" => "str" } });
+    $n->define("seats", { "columns" => ["hall", "num", "who"], "primary" => ["hall", "num"],
+        "types" => { "hall" => "str", "num" => "int", "who" => "str" } });
+    $n->define("keys", { "columns" => ["id", "v"], "types" => { "id" => "uuid", "v" => "str" } });
+    $n->define("empties", { "columns" => ["id"] });
+    $n->belongs_to("users", "company", "companies", "company_id");
+    $n->has_many("companies", "staff", "company_id", { "model" => "users", "on_delete" => "restrict" });
+    $n->has_many("users", "posts", "user_id", { "on_delete" => "delete" });
+    $n->belongs_to("posts", "author", "users", "user_id");
+    $n->has_many("posts", "comments", "post_id", { "on_delete" => "nullify" });
+    $n->many_to_many("posts", "tags", "tags", "post_tags", "post_id", "tag_id", { "on_delete" => "delete" });
+    foreach my str $m ("companies", "users", "posts", "comments", "tags", "docs", "seats", "keys", "empties") { $n->create_table($m); }
+    $n->execute("CREATE TABLE post_tags (post_id INTEGER, tag_id INTEGER, UNIQUE (post_id, tag_id))");
+}
+
+func test_errors(scalar $n) void {
+    $n->define("ghost", { "columns" => ["id"] });
+    dies("no such table: ghost", func () { $n->where("ghost", {}); }, "where on a missing table");
+    dies("no such table: ghost", func () { $n->count("ghost", {}); }, "count on a missing table");
+    dies("no such table: ghost", func () { $n->find("ghost", 1); }, "find on a missing table");
+    dies("no column 'emial'", func () { $n->create("users", { "emial" => 1 }); }, "create, misspelled column");
+    my scalar $u = $n->create("users", { "name" => "ann", "email" => "a@x" });
+    is($u->save(), 1, "save returns the key");
+    is($u->{"age"}, 7, "database default is visible after the insert");
+    is($u->{"active"}, 1, "bool default");
+    dies("no column 'nmae'", func () { $u->update({ "nmae" => 1 }); }, "update, misspelled column");
+    dies("primary key 'id' cannot be changed", func () { $u->update({ "id" => 9 }); }, "update of the key");
+    $u->update({ "id" => 1, "age" => 8 });
+    is($n->find("users", 1)->{"age"}, 8, "update with the same key is fine");
+    dies("no column 'x'", func () { $n->update_all("users", {}, { "x" => 1 }); }, "update_all, misspelled column");
+    # the database's own refusal (the rule is bypassed with a race-like insert)
+    dies("UNIQUE constraint failed", func () { $n->execute("INSERT INTO users (name, email) VALUES ('q', 'a@x')"); }, "execute throws");
+    dies("syntax error", func () { $n->query("SELEC 1"); }, "query throws");
+    dies("unknown option 'colums'", func () { $n->define("z", { "columns" => ["id"], "colums" => 1 }); }, "misspelled schema option");
+    dies("unknown validation rule 'requird'", func () {
+        $n->define("z", { "columns" => ["id"], "validate" => { "id" => { "requird" => 1 } } }); }, "misspelled rule");
+    dies("unknown type 'integer'", func () { $n->define("z", { "columns" => ["id"], "types" => { "id" => "integer" } }); }, "unknown type");
+    dies("names unknown column 'nope'", func () { $n->define("z", { "columns" => ["id"], "hidden" => ["nope"] }); }, "unknown hidden column");
+    dies("empty operator hash", func () { $n->delete_all("users", { "id" => {} }); }, "empty operator hash");
+    dies("_limit must be a whole number", func () { $n->where("users", { "_limit" => "5; DROP" }); }, "_limit injection");
+}
+
+func test_records(scalar $n) void {
+    my scalar $u = $n->create("users", { "name" => "gone" });
+    is($u->delete(), 0, "delete of an unsaved record");
+    $u->save();
+    my scalar $other = $n->find("users", $u->id());
+    is($u->delete(), 1, "delete");
+    dies("was deleted", func () { $u->save(); }, "save after delete");
+    $other->{"age"} = 50;
+    dies("no longer exists", func () { $other->save(); }, "save of a row deleted elsewhere");
+    dies("no longer exists", func () { $other->reload(); }, "reload of a row deleted elsewhere");
+    dies("never saved", func () { $n->create("users", { "name" => "x" })->reload(); }, "reload of an unsaved record");
+    my scalar $k = $n->create("empties", {});
+    is($k->save(), 1, "record without values");
+    my scalar $id = $n->create("keys", { "v" => "a" });
+    is(length($id->save()), 36, "uuid key is generated");
+    is($n->find("keys", $id->id())->{"v"}, "a", "find by uuid");
+    # changing the key updates the row that was loaded, not another one
+    $k->{"id"} = 5;
+    $k->save();
+    is(join(",", @{$n->pluck("empties", "id")}), "5", "changed key");
+}
+
+func test_types(scalar $n) void {
+    my scalar $u = $n->create("users", { "name" => "typ", "prefs" => { "theme" => "dark", "n" => [1, 2] }, "active" => "false", "secret" => "s3" });
+    $u->save();
+    my scalar $r = $n->find("users", $u->id());
+    is($r->{"prefs"}->{"n"}->[1], 2, "json column round trip");
+    is($r->{"active"}, 0, "bool from \"false\"");
+    is($r->changed(), 0, "nothing changed after loading");
+    $r->{"prefs"}->{"theme"} = "light";
+    is($r->changed("prefs"), 1, "a change inside a json column is seen");
+    $r->save();
+    is($n->find("users", $u->id())->{"prefs"}->{"theme"}, "light", "and saved");
+    $r->{"age"} = "abc";
+    dies("age is not a whole number", func () { $r->save(); }, "int column checks its value");
+    $r->reload();
+    $r->{"secret"} = [1];
+    dies("secret is a reference", func () { $r->save(); }, "a reference in a plain column");
+    $r->reload();
+    is(JSON::encode_opts($r, { "convert_blessed" => 1, "canonical" => 1 }),
+        "{\"active\":" . JSON::encode(JSON::false()) . ",\"age\":7,\"company_id\":null,\"email\":null,\"id\":" . $u->id()
+        . ",\"name\":\"typ\",\"prefs\":{\"n\":[1,2],\"theme\":\"light\"}}", "JSON without the hidden column");
+    is(JSON::decode($r->to_json())->{"name"}, "typ", "to_json");
+    is(scalar(@{$n->where("users", { "active" => "false" })}), 1, "bool condition is converted");
+    $r->delete();
+}
+
+func test_validation(scalar $n) void {
+    my scalar $u = $n->create("users", { "email" => "bad", "age" => 200 });
+    is($u->valid(), 0, "not valid");
+    is(join("|", map { $_ . "=" . $u->errors()->{$_}->[0] } sort(keys(%{$u->errors()}))),
+        "age=must be at most 150|email=has the wrong format|name=is required", "errors by column");
+    dies("users is not valid: name is required", func () { $u->save(); }, "save throws the problems");
+    is($u->is_new(), 1, "still new");
+    dies("email is already taken", func () { $n->create("users", { "name" => "b", "email" => "a@x" })->save(); }, "unique rule");
+    my scalar $a = $n->find_by("users", { "email" => "a@x" });
+    is($a->valid(), 1, "a record does not clash with itself");
+    dies("name is too long (at most 10)", func () { $a->update({ "name" => "abcdefghijkl" }); }, "max_length");
+    dies("not valid", func () { $n->find_or_create("users", { "email" => "no-at" }); }, "find_or_create reports failure");
+    my scalar $part = $n->find_by("users", { "email" => "a@x", "_select" => ["id", "age"] });
+    $part->{"age"} = 9;
+    is($part->save(), 1, "a partial record validates only what it loaded");
+    is($n->find("users", 1)->{"name"}, "ann", "and leaves the rest alone");
+    my scalar $nokey = $n->find_by("users", { "_select" => ["age"] });
+    $nokey->{"age"} = 10;
+    dies("has no primary key", func () { $nokey->save(); }, "partial record without its key");
+    $n->define("custom", { "table" => "tags", "columns" => ["id", "name"], "validate" => {
+        "name" => { "with" => func (scalar $v, scalar $rec) { return $v eq "bad" ? "is a bad word" : ""; } } } });
+    dies("name is a bad word", func () { $n->create("custom", { "name" => "bad" })->save(); }, "custom rule");
+}
+
+func test_transactions(scalar $n) void {
+    my int $before = $n->count("companies");
+    $n->transaction(func () {
+        $n->create("companies", { "name" => "outer" })->save();
+        try { $n->transaction(func () { $n->create("companies", { "name" => "inner" })->save(); throw "inner failed"; }); }
+        catch ($e) { is($e, "inner failed", "inner error reaches the caller"); }
+        $n->transaction(func () { $n->create("companies", { "name" => "second" })->save(); return; });
+        return;
+    });
+    is(names($n->where("companies", { "_order" => "id" }), "name"), "outer,second", "only the failed inner part is undone");
+    is($n->transaction(func () { return 42; }), 42, "transaction returns the callback's value");
+    my scalar $c = $n->create("companies", { "name" => "later" });
+    dies("no", func () { $n->transaction(func () { $c->save(); throw "no"; }); }, "outer rollback");
+    is($c->is_new(), 1, "a rolled back insert is unsaved again");
+    is(defined($c->id()) ? 1 : 0, 0, "and has no key");
+    my scalar $o = $n->find_by("companies", { "name" => "outer" });
+    dies("no", func () { $n->transaction(func () { $o->update({ "name" => "changed" }); throw "no"; }); }, "rollback of an update");
+    is($o->changed("name"), 1, "a rolled back update is unsaved again");
+    $o->save();
+    is($n->find("companies", $o->id())->{"name"}, "changed", "and can be saved");
+    dies("UNIQUE", func () { $n->transaction(func () {
+        $n->create("companies", { "name" => "x" })->save();
+        $n->execute("INSERT INTO companies (id, name) VALUES (1, 'dup')");
+        return; }); }, "a failed statement ends the transaction");
+    is($n->count("companies", { "name" => "x" }), 0, "nothing of it stays");
+    # inside a transaction the program opened itself
+    DBI::begin_work($n->get_db());
+    $n->create("companies", { "name" => "raw" })->save();
+    try { $n->transaction(func () { $n->create("companies", { "name" => "raw2" })->save(); throw "x"; }); } catch ($e) { }
+    DBI::commit($n->get_db());
+    is($n->count("companies", { "name" => { "LIKE" => "raw%" } }), 1, "transaction() inside begin_work");
+    $n->delete_all("companies", {});
+}
+
+func test_queries(scalar $n) void {
+    my scalar $acme = $n->create("companies", { "name" => "Acme" });
+    $acme->save();
+    my scalar $beta = $n->create("companies", { "name" => "Beta" });
+    $beta->save();
+    $n->delete_all("users", {});
+    my int $i = 0;
+    foreach my str $nm ("ann", "bob", "cid", "dan") {
+        $i++;
+        $n->create("users", { "name" => $nm, "age" => $i * 10, "company_id" => $i < 4 ? $acme->id() : undef })->save();
+    }
+    is(names($n->where("users", { "_or" => [{ "name" => "ann" }, { "age" => { ">" => 30 } }], "_order" => "id" }), "name"), "ann,dan", "_or");
+    is(names($n->where("users", { "active" => 1, "_or" => [{ "name" => "ann" }, { "_and" => [{ "age" => 20 }, { "name" => "bob" }] }], "_order" => "id" }), "name"), "ann,bob", "_and in _or");
+    is(names($n->where("users", { "_not" => { "name" => ["ann", "bob"] }, "_order" => "id" }), "name"), "cid,dan", "_not");
+    is(scalar(@{$n->where("users", { "_or" => [] })}), 0, "an empty _or matches nothing");
+    is(scalar(@{$n->where("users", { "company_id" => [undef, 999] })}), 1, "NULL in a list");
+    is(scalar(@{$n->where("users", { "name" => { "ILIKE" => "AN%" } })}), 1, "ILIKE on SQLite");
+    dies("cannot be used inside", func () { $n->where("users", { "_or" => [{ "_limit" => 1 }] }); }, "directive inside _or");
+    is(names($n->where("users", { "_join" => "company", "company.name" => "Acme", "_order" => "company.name, name DESC" }), "name"), "cid,bob,ann", "join");
+    is(names($n->where("users", { "_left_join" => "company", "company.name" => undef }), "name"), "dan", "left join");
+    dies("not in _join", func () { $n->where("users", { "company.name" => "Acme" }); }, "relation used without _join");
+    dies("unknown column 'company.nme'", func () { $n->where("users", { "_join" => "company", "company.nme" => 1 }); }, "unknown joined column");
+    my scalar $sel = $n->where("users", { "_join" => "company", "_select" => ["name", "company.name AS employer"], "_order" => "name", "_limit" => 1 });
+    is($sel->[0]->{"name"} . "/" . $sel->[0]->{"employer"} . "/" . (exists($sel->[0]->{"age"}) ? 1 : 0), "ann/Acme/0", "_select with an alias");
+    is($n->count("users", { "_limit" => 2 }), 2, "count honours _limit");
+    is($n->count("users", { "_offset" => 3 }), 1, "count honours _offset");
+    is($n->count("companies", { "_join" => "staff" }) . "/" . $n->count("companies", { "_join" => "staff", "_distinct" => 1 }), "3/1", "count over a join, plain and distinct");
+    is($n->sum("users", "age") . " " . $n->avg("users", "age") . " " . $n->min("users", "age") . " " . $n->max("users", "age"), "100 25 10 40", "sum avg min max");
+    is($n->sum("users", "age", { "name" => "nobody" }), 0, "sum of nothing");
+    is($n->max("users", "age", { "name" => "nobody" }), undef, "max of nothing");
+    is($n->sum("users", "age", { "_order" => "age DESC", "_limit" => 2 }), 70, "sum of the first two");
+    is(join(",", @{$n->pluck("users", "name", { "_order" => "name DESC" })}), "dan,cid,bob,ann", "pluck");
+    my scalar $g = $n->group("users", "company_id", { "n" => ["count", "*"], "total" => ["sum", "age"] }, { "_order" => "n DESC" });
+    is(join(" ", map { ($_->{"company_id"} // "-") . ":" . $_->{"n"} . ":" . $_->{"total"} } @{$g}), $acme->id() . ":3:60 -:1:40", "group");
+    is(scalar(@{$n->group("users", "company_id", { "n" => ["count", "*"] }, { "_having" => { "n" => { ">" => 1 } } })}), 1, "_having");
+    is($n->group("users", "company.name", { "n" => ["count", "*"] }, { "_join" => "company" })->[0]->{"company.name"}, "Acme", "group over a join");
+    dies("unknown function", func () { $n->group("users", "name", { "n" => ["evil", "*"] }); }, "group function whitelist");
+    is($n->update_all("users", { "_order" => "age DESC", "_limit" => 1 }, { "age" => 41 }), 1, "update_all honours _limit");
+    is($n->find_by("users", { "name" => "dan" })->{"age"}, 41, "and picks by _order");
+    is($n->update_all("users", { "_join" => "company", "company.name" => "Acme" }, { "secret" => "x" }), 3, "update_all over a join");
+    is($n->delete_all("users", { "_order" => "id DESC", "_limit" => 1 }), 1, "delete_all honours _limit");
+    is(join(",", @{$n->pluck("users", "name")}), "ann,bob,cid", "the right row went");
+    is($n->find_by("users", { "_order" => "id", "_offset" => 1 })->{"name"}, "bob", "find_by with _offset");
+}
+
+func test_relations(scalar $n) void {
+    my scalar $ann = $n->find_by("users", { "name" => "ann" });
+    my scalar $bob = $n->find_by("users", { "name" => "bob" });
+    foreach my str $t ("p1", "p2", "p3") { $n->create("posts", { "user_id" => $t eq "p3" ? $bob->id() : $ann->id(), "title" => $t, "score" => 1.5 })->save(); }
+    my scalar $p1 = $n->find_by("posts", { "title" => "p1" });
+    my scalar $p2 = $n->find_by("posts", { "title" => "p2" });
+    $n->create("comments", { "post_id" => $p1->id(), "body" => "c1" })->save();
+    $n->create("comments", { "post_id" => $p1->id(), "body" => "c2" })->save();
+    my scalar $us = $n->where("users", { "_with" => ["posts.comments", "company"], "_order" => "id" });
+    is(scalar(@{$us->[0]->related("posts")}) . "/" . scalar(@{$us->[0]->related("posts")->[0]->related("comments")}), "2/2", "nested preload");
+    is($us->[0]->related("company")->{"name"}, "Acme", "second preload");
+    dies("empty relation name", func () { $n->preload($us, ""); }, "empty relation path");
+    dies("unknown relation 'nope'", func () { $n->preload($us, "posts.nope"); }, "unknown nested relation");
+    $n->execute("UPDATE posts SET title = 'changed behind its back' WHERE title = 'p3'");
+    is($us->[1]->related("posts")->[0]->{"title"}, "p3", "a preloaded relation needs no query");
+    $n->create("posts", { "user_id" => $ann->id(), "title" => "p4" })->save();
+    is(scalar(@{$us->[0]->related("posts")}), 3, "a new row makes the preloaded list stale");
+    my scalar $q = $n->where("users", { "_with" => "posts", "_order" => "id" });
+    my scalar $p4 = $n->find_by("posts", { "title" => "p4" });
+    $p4->update({ "user_id" => $bob->id() });
+    is(scalar(@{$q->[0]->related("posts")}) . scalar(@{$q->[1]->related("posts")}), "22", "so does a row that moved");
+
+    # many to many
+    my scalar $red = $n->create("tags", { "name" => "RED" });
+    $red->save();
+    is($red->{"name"}, "red", "before_save method of the model's class");
+    my scalar $blue = $n->create("tags", { "name" => "blue" });
+    $blue->save();
+    is($p1->attach("tags", [$red, $blue->id()]), 2, "attach records and keys");
+    is($p1->attach("tags", $red), 0, "attach twice");
+    $p2->attach("tags", $red);
+    is(join(",", sort(map { $_->{"name"} } @{$p1->related("tags")})), "blue,red", "many_to_many related");
+    is(Tag::loads() > 0 ? 1 : 0, 1, "after_load method ran");
+    my scalar $ps = $n->where("posts", { "_with" => "tags", "_order" => "id" });
+    is(join(" ", map { scalar(@{$_->related("tags")}) } @{$ps}), "2 1 0 0", "many_to_many preload");
+    is(names($n->where("posts", { "_join" => "tags", "tags.name" => "red", "_order" => "id" }), "title"), "p1,p2", "many_to_many join");
+    is(scalar(@{$n->where("users", { "_join" => "posts.tags", "posts.tags.name" => "blue" })}), 1, "join over two relations");
+    is($p1->detach("tags", $blue), 1, "detach");
+    is(scalar(@{$ps->[0]->related("tags")}), 1, "links changed: the preloaded list is stale");
+    $p1->set_related("tags", [$blue]);
+    is($p1->related("tags")->[0]->{"name"}, "blue", "set_related");
+    dies("save the record before linking", func () { $n->create("posts", {})->attach("tags", $red); }, "attach to an unsaved record");
+
+    # to_hash with loaded relations
+    my scalar $h = $n->find_by("users", { "name" => "ann", "_with" => "posts" })->to_hash();
+    is(scalar(@{$h->{"posts"}}) . (exists($h->{"secret"}) ? "secret" : ""), "2", "to_hash");
+
+    # cascades and soft delete
+    dies("still has 3 staff", func () { $n->find_by("companies", { "name" => "Acme" })->delete(); }, "on_delete restrict");
+    is($p1->delete(), 1, "soft delete");
+    is($n->count("posts") . "/" . $n->count("posts", { "_with_deleted" => 1 }) . "/" . $n->count("posts", { "_only_deleted" => 1 }), "3/4/1", "soft-deleted rows are left out");
+    is($n->count("comments", { "post_id" => undef }), 2, "on_delete nullify");
+    is(defined($n->find("posts", $p1->id())) ? 1 : 0, 0, "find leaves it out too");
+    is($n->count("users", { "_join" => "posts", "posts.title" => "p1" }), 0, "and so does a join");
+    $p1->restore();
+    is($n->count("posts"), 4, "restore");
+    is($p1->purge(), 1, "purge");
+    is($n->count("posts", { "_with_deleted" => 1 }), 3, "purge removes the row");
+    is($n->query("SELECT COUNT(*) AS c FROM post_tags WHERE post_id = " . $p1->id())->[0]->{"c"}, 0, "and its links");
+    $bob->delete();
+    is($n->count("posts", { "user_id" => $bob->id(), "_with_deleted" => 1 }), 0, "on_delete delete follows a real delete");
+    is($n->delete_all("posts", {}) . "/" . $n->count("posts", { "_with_deleted" => 1 }), "1/1", "delete_all marks rows");
+    is($n->purge_all("posts", { "_with_deleted" => 1 }), 1, "purge_all");
+}
+
+func test_versions_and_keys(scalar $n) void {
+    my scalar $d = $n->create("docs", { "text" => "a" });
+    $d->save();
+    my scalar $x = $n->find("docs", 1);
+    my scalar $y = $n->find("docs", 1);
+    $x->update({ "text" => "x" });
+    dies("changed by someone else", func () { $y->update({ "text" => "y" }); }, "stale save");
+    dies("changed by someone else", func () { $y->delete(); }, "stale delete");
+    $y->reload();
+    $y->update({ "text" => "y" });
+    is($n->find("docs", 1)->{"text"} . $y->{"lock_version"}, "y3", "works after reload");
+    $n->create("seats", { "hall" => "A", "num" => 1, "who" => "ann" })->save();
+    $n->create("seats", { "hall" => "A", "num" => 2, "who" => "bob" })->save();
+    is($n->find("seats", ["A", 2])->{"who"}, "bob", "composite key as a list");
+    my scalar $s = $n->find("seats", { "num" => 1, "hall" => "A" });
+    is(join("-", @{$s->id()}), "A-1", "composite key as a hash");
+    $s->update({ "who" => "eve" });
+    is(join(",", @{$n->pluck("seats", "who", { "_order" => "num" })}), "eve,bob", "only that row");
+    $n->has_many("seats", "guests", ["hall", "num"], { "model" => "seats" });
+    is($n->with_related("seats", { "num" => 2 }, ["guests"])->[0]->related("guests")->[0]->{"who"}, "bob", "composite relation");
+    is($n->delete_all("seats", { "_order" => "num", "_limit" => 1 }) . $n->pluck("seats", "who")->[0], "1bob", "delete_all with a composite key");
+    dies("key has 2 column(s)", func () { $n->find("seats", 1); }, "wrong number of key values");
+    dies("needs its primary key", func () { $n->create("seats", { "hall" => "B" })->save(); }, "missing part of a key");
+}
+
+func test_hooks(scalar $n) void {
+    my array @log = ();
+    $n->define("hooked", { "table" => "tags", "columns" => ["id", "name"], "hooks" => {
+        "before_validate" => func (scalar $r) { push(@log, "bv"); return; },
+        "before_create" => [func (scalar $r) { push(@log, "bc1"); return; }, func (scalar $r) { push(@log, "bc2"); return; }],
+        "after_save" => func (scalar $r) { push(@log, "as:" . $r->id()); if ($r->{"name"} eq "boom") { throw "boom"; } return; },
+        "after_delete" => func (scalar $r) { push(@log, "ad"); return; }
+    } });
+    my scalar $h = $n->create("hooked", { "name" => "ok" });
+    my int $id = $h->save();
+    is(join(" ", @log), "bv bc1 bc2 as:" . $id, "hook order");
+    my scalar $b = $n->create("hooked", { "name" => "boom" });
+    dies("boom", func () { $b->save(); }, "a failing after_save");
+    is($n->count("hooked", { "name" => "boom" }) . $b->is_new(), "01", "undoes the insert");
+    $h->delete();
+    is($log[scalar(@log) - 1], "ad", "after_delete");
+    dies("unknown hook 'after_sav'", func () { $n->define("z", { "columns" => ["id"], "hooks" => { "after_sav" => 1 } }); }, "misspelled hook");
+}
+
+func test_migrations() void {
+    my scalar $n = Nesso::new(quiet_db());
+    $n->define("things", { "columns" => ["id", "name", "size"], "types" => { "name" => "str", "size" => "int" } });
+    my scalar $m = Nesso::Migrate::new($n);
+    $m->add("1 things", func (scalar $x) { $x->execute("CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT)"); return; },
+        func (scalar $x) { $x->drop_table("things"); return; });
+    $m->add("2 size", func (scalar $x) { $x->add_column("things", "size"); $x->add_index("things", ["name", "size"], 1); return; },
+        func (scalar $x) { $x->execute("DROP INDEX things_name_size_idx"); $x->drop_column("things", "size"); return; });
+    is(join(",", @{$m->up()}), "1 things,2 size", "up");
+    is(scalar(@{$m->up()}), 0, "up again does nothing");
+    $n->create("things", { "name" => "a", "size" => 3 })->save();
+    $m->add("3 broken", func (scalar $x) { $x->execute("CREATE TABLE half (id INTEGER)"); $x->execute("NONSENSE"); return; });
+    dies("syntax error", func () { $m->up(); }, "a failing migration");
+    is(scalar(@{$n->query("SELECT name FROM sqlite_master WHERE name = 'half'")}), 0, "leaves nothing behind");
+    is(join(",", @{$m->pending()}), "3 broken", "and stays pending");
+    is(join(",", @{$m->down()}), "2 size", "down");
+    is(join(",", @{$m->applied()}), "1 things", "applied");
+    dies("added twice", func () { $m->add("1 things", func (scalar $x) { return; }); }, "duplicate name");
+}
+
+# The statements for the other databases, as text: no server is needed
+func test_dialects() void {
+    my scalar $n = Nesso::new(quiet_db());
+    $n->define("t", { "columns" => ["id", "ok", "doc", "at", "ref"], "types" => { "ok" => { "type" => "bool", "default" => 1, "null" => 0 },
+        "doc" => "json", "at" => "datetime", "ref" => { "type" => "int", "references" => "u.key" } } });
+    $n->get_db()->{"dsn"} = "dbi:mysql:x";
+    is($n->create_table_sql("t"), "CREATE TABLE \"t\" (\"id\" BIGINT AUTO_INCREMENT PRIMARY KEY, \"ok\" TINYINT(1) NOT NULL DEFAULT 1, "
+        . "\"doc\" JSON, \"at\" DATETIME, \"ref\" BIGINT, FOREIGN KEY (\"ref\") REFERENCES \"u\" (\"key\"))", "MySQL table");
+    dies("INSERT INTO \"t\" () VALUES ()", func () { $n->create("t", {})->save(); }, "MySQL insert without values");
+    $n->get_db()->{"dsn"} = "dbi:Pg:dbname=x";
+    is($n->create_table_sql("t"), "CREATE TABLE \"t\" (\"id\" BIGSERIAL PRIMARY KEY, \"ok\" BOOLEAN NOT NULL DEFAULT TRUE, "
+        . "\"doc\" JSONB, \"at\" TIMESTAMP, \"ref\" BIGINT, FOREIGN KEY (\"ref\") REFERENCES \"u\" (\"key\"))", "Postgres table");
+}
+
+func run_all(int $raise) void {
+    my scalar $db = quiet_db();
+    DBI::set_raise_error($db, $raise);
+    my scalar $n = Nesso::new($db);
+    setup($n);
+    test_errors($n);
+    test_records($n);
+    test_types($n);
+    test_validation($n);
+    test_transactions($n);
+    test_queries($n);
+    test_relations($n);
+    test_versions_and_keys($n);
+    test_hooks($n);
+}
+
+func main() int {
+    run_all(0);
+    run_all(1);      # the same with RaiseError on
+    test_migrations();
+    test_dialects();
+    say("Results: " . $g_pass . " passed, " . $g_fail . " failed");
+    say($g_fail == 0 ? "PASS: All Nesso v3 tests passed" : "FAIL: Nesso v3 tests failed");
+    return $g_fail == 0 ? 0 : 1;
+}

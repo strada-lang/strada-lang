@@ -4971,6 +4971,75 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       nothing but such a comparison and an add: 7 -> 9 instructions per
       iteration (about 0.1 ns), nested loops unchanged.
     - Tests `private_method_by_dynamic_name`, `int_compare_overflow`.
+  - **Seventh commit (2026-12-26, the user's "do all of these" on the gaps
+    of Nesso and Forma, and "fix the vm bug along the way").**
+    - **VM: a `__C__` block leaves the program's objects alone.** The
+      block works on StradaValue copies of the locals it names; writing
+      them back rebuilt every container it was given from the copies.
+      Nested objects got a second life: the collector ran DESTROY on the
+      first one, which closed a DBI handle still in use; scalar and weak
+      references inside a container lost their targets. `vm_run_cblock`
+      (interpreter/vm.c) keeps the conversion memo of the way in
+      (`g_conv_cb`; one memo for all the locals), seeds the way back with
+      it, so a value the block was given comes back as the VM's own
+      object, and then updates each container in place, only where it
+      differs (`vm_cb_sync`, `vm_cb_same`). Containers are also written
+      back when the block throws. A variable the block did not assign is
+      not touched. The objects a running block was given are collector
+      roots (`g_cb_spans`). A new object type in `vm_to_sv_depth` needs a
+      memo entry there and a case in `vm_cb_sync`. Builtins called through
+      the bridge still convert and copy, as before.
+    - **VM: JSON true / false stay booleans** (they became 1 and 0):
+      two immortal boxed integers, `g_vm_bool`, tested with `VM_IS_BOOL`;
+      arithmetic and a conversion to `int` give plain integers.
+    - **`substr`, `index`, `rindex` and `length` loops over a long
+      non-ASCII string are linear.** Each call checked the whole text for
+      valid UTF-8 again. Compiled: `utf8_is_valid_cached` keeps the answer
+      in the position cache (`StradaUtf8Cursor.valid`). VM: it had no
+      position cache; `VMU8Cur` is one, keyed by string object, data and
+      length, valid until the next sweep (`g_vm_str_epoch`; anything new
+      that frees string objects must call `VM_STR_EPOCH_BUMP()` first).
+      Found on the way, compiled: the position cache was also used for the
+      temporary text of an overloaded object, whose buffer has the same
+      address every time, so `index($obj, ..)` could answer with another
+      object's positions.
+    - **DBI**: `in_transaction`, `do_direct` (a statement that cannot be
+      prepared, such as SAVEPOINT on MySQL); `selectall_hashref` returns
+      undef when reading a row fails (it returned the rows before it).
+    - **Nesso rewritten** (lib/Nesso.strada; reference: its POD; only
+      SQLite was run, the MySQL and Postgres statements are checked as
+      text). Every failure throws `Nesso: ...`, whatever RaiseError says:
+      a failed statement, a rule that is not met, and an unknown column,
+      option, rule, type, hook or relation (`update` used to skip unknown
+      names silently). Nested transactions are savepoints, and a rollback
+      also restores the records' state. Conditions, joins, aggregates,
+      types, validation, hooks, soft delete, optimistic locking
+      (`version`, opt-in), many-to-many, composite and uuid keys,
+      `on_delete`, JSON, tables from the schema, and `Nesso::Migrate`. A
+      model without types, rules or hooks skips that work: keep those
+      tests (`_plain`, `_unchecked`, `_typed`) in the save and load paths.
+      Tests: `lib/Nesso/test_nesso_v3.strada`,
+      `t/leak_tests/test_nesso_orm.strada`.
+    - **Forma, one engine**: `lib/Forma.strada` was rewritten (reference:
+      `docs/FORMA.md`). `lex_template` (text to items) -> `build` (node
+      tree) -> `execute` is the only path; `process_*`, `exec_*` and
+      `helper_*` are wrappers over it. Expressions (`parse_or` ...
+      `parse_operand`) serve `#if`, arguments, filters and `[...]`
+      indexes; every built-in helper is one branch of `builtin()`, and a
+      filter is the same helper with the piped value first. Mistakes throw
+      `Forma: NAME line N: ...`; only a missing variable is silent. A
+      child scope copies its parent's variables and carries `"@scope"`
+      (`up`, `root`, `lv`, `kv`, `item`), which `set_var` follows
+      outwards; partials have no `up`. Safe mode: `annotate` follows the
+      HTML and JavaScript of the literal text once per template and
+      starting state (the cache key of `get_ast`) and stamps each output
+      node with its place (`m`, `q`), which `emit` escapes for; branches
+      must end in the same place (`st_join`). Known gap: in safe mode
+      `{{upper (escape x)}}` escapes twice (`{{x | escape | upper}}` does
+      not). Tests: `forma_engine`, `forma_partials_and_api`,
+      `t/leak_tests/test_forma_engine.strada`.
+    - Tests: `vm_cblock_leaves_objects_alone`, `vm_json_booleans`,
+      `utf8_cursor_and_temporaries`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

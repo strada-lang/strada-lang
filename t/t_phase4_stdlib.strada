@@ -136,11 +136,17 @@ func test_nesso() void {
     my scalar $found = $n->find("items", "uuid-1");
     ok(defined($found) && $found->{"name"} eq "widget", "Nesso find with string PK");
 
-    $found->update({
-        "name" => "gadget",
-        "_model" => "hacked",
-        "evil; DROP TABLE items; --" => "x"
-    });
+    my str $refused = "";
+    try {
+        $found->update({
+            "name" => "gadget",
+            "_model" => "hacked",
+            "evil; DROP TABLE items; --" => "x"
+        });
+    } catch ($e) { $refused = "" . $e; }
+    ok(index($refused, "has no column") > 0 && $found->{"name"} eq "widget" && $found->{"_model"} eq "items",
+        "Nesso Record::update refuses names that are not columns");
+    $found->update({ "name" => "gadget" });
     ok($found->{"name"} eq "gadget" && $found->{"_model"} eq "items", "Nesso Record::update enforces column allowlist");
 
     my scalar $reread = $n->find("items", "uuid-1");

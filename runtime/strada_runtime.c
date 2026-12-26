@@ -191,6 +191,7 @@ typedef struct {
     size_t last_char_idx;
     size_t last_byte_off;
     uint64_t epoch;
+    int valid;          /* found to be valid UTF-8 (utf8_is_valid_cached) */
 } StradaUtf8Cursor;
 static STRADA_TLS StradaUtf8Cursor utf8_cursor_cache[2];
 static STRADA_TLS int utf8_cursor_hand = 0;
@@ -8956,7 +8957,26 @@ static StradaUtf8Cursor* utf8_cursor_get(const char *pv, size_t byte_len) {
     c->last_char_idx = 0;
     c->last_byte_off = 0;
     c->epoch = epoch;
+    c->valid = 0;
     return c;
+}
+
+/* utf8_is_valid for a string that is read piece by piece: a long string found
+ * valid is not scanned again while its cursor stays cached. A substr() or
+ * index() loop over a non-ASCII text used to scan all of it every time.
+ * Only for the text of a string value: a temporary buffer is not
+ * invalidated when its bytes change. */
+static int utf8_is_valid_cached(const char *pv, size_t byte_len) {
+    if (byte_len < 64) return utf8_is_valid(pv, byte_len);
+    uint64_t epoch = strada_threading_active
+        ? __sync_fetch_and_add(&utf8_free_epoch, 0) : utf8_free_epoch;
+    for (int i = 0; i < 2; i++) {
+        StradaUtf8Cursor *c = &utf8_cursor_cache[i];
+        if (c->pv == pv && c->byte_len == byte_len && c->epoch == epoch && c->valid) return 1;
+    }
+    if (!utf8_is_valid(pv, byte_len)) return 0;
+    utf8_cursor_get(pv, byte_len)->valid = 1;
+    return 1;
 }
 
 static size_t utf8_cached_char_len(const char *pv, size_t byte_len) {
@@ -9090,7 +9110,7 @@ size_t strada_length_chars_sv(StradaValue *sv) {
          * (Also O(1) for the common ASCII/non-flagged case instead of an O(n)
          * continuation-byte scan.) */
         if (STRADA_STR_IS_ASCII(sv) || !STRADA_STR_IS_UTF8(sv)
-            || !utf8_is_valid(sv->value.pv, n)) {
+            || !utf8_is_valid_cached(sv->value.pv, n)) {
             return n;
         }
         return utf8_cached_char_len(sv->value.pv, n);
@@ -9199,6 +9219,7 @@ StradaValue* strada_substr(StradaValue *str, int64_t offset, int64_t length) {
         src_utf8 = (!STRADA_STR_IS_ASCII(str) && STRADA_STR_IS_UTF8(str)) ? 1 : 0;
     } else {
         s = strada_sv_raw_bytes_flags(str, _tb, sizeof(_tb), &byte_len, &owned, &src_utf8);
+        utf8_cache_invalidate_pv(s);    /* a temporary: its address says nothing about its text */
     }
 
     /* Fast path: byte offset == char offset, so substr() is O(1). This holds
@@ -9219,7 +9240,7 @@ StradaValue* strada_substr(StradaValue *str, int64_t offset, int64_t length) {
 
     /* If the byte sequence isn't UTF-8-flagged or isn't valid UTF-8, fall back
      * to byte semantics. */
-    if (!src_utf8 || !utf8_is_valid(s, byte_len)) {
+    if (!src_utf8 || !(plain_str ? utf8_is_valid_cached(s, byte_len) : utf8_is_valid(s, byte_len))) {
         int64_t slen = (int64_t)byte_len;
         if (!strada_substr_span(slen, offset, length, &offset, &length)) { substr_tmp_free(owned); return strada_new_undef(); }
         StradaValue *r = strada_new_str_len(s + offset, (size_t)length);
@@ -9512,7 +9533,7 @@ int64_t strada_index_sv(StradaValue *haystack_sv, const char *needle) {
      * offset while substr expected a BYTE offset — the two disagreed and the
      * slice was shifted. */
     if (STRADA_STR_IS_ASCII(haystack_sv) || !STRADA_STR_IS_UTF8(haystack_sv)
-        || !utf8_is_valid(haystack, haystack_len)) {
+        || !utf8_is_valid_cached(haystack, haystack_len)) {
         return (int64_t)byte_off;
     }
     return (int64_t)byte_to_char_offset(haystack, byte_off);
@@ -9549,7 +9570,7 @@ static int64_t strada_index_sv2__g(StradaValue *haystack_sv, StradaValue *needle
         haystack_is_ascii = STRADA_STR_IS_ASCII(haystack_sv);
         haystack_char_oriented = (!haystack_is_ascii
             && STRADA_STR_IS_UTF8(haystack_sv)
-            && utf8_is_valid(haystack, haystack_len));
+            && utf8_is_valid_cached(haystack, haystack_len));
     } else if (!STRADA_IS_TAGGED_INT(haystack_sv) && haystack_sv && (haystack_sv->type == STRADA_REF || SV_BLESSED(haystack_sv))
                && !SV_NEEDS_STR_DISPATCH(haystack_sv)) {
         haystack_tmp = strada_to_str(haystack_sv);
@@ -9561,6 +9582,7 @@ static int64_t strada_index_sv2__g(StradaValue *haystack_sv, StradaValue *needle
     } else {
         int raw_utf8 = 0;
         haystack = strada_sv_raw_bytes_flags(haystack_sv, _hb, sizeof(_hb), &haystack_len, &haystack_tmp, &raw_utf8);
+        utf8_cache_invalidate_pv(haystack);    /* a temporary, as in strada_substr */
         if (haystack_tmp) strada_cleanup_push(strada_cstruct_guard(haystack_tmp));
         haystack_is_ascii = (strada_detect_ascii_flag(haystack, haystack_len) != 0);
         haystack_char_oriented = (!haystack_is_ascii && raw_utf8 && utf8_is_valid(haystack, haystack_len));
@@ -24084,7 +24106,7 @@ static int64_t strada_rindex_sv__g(StradaValue *haystack_sv, StradaValue *needle
 
     int char_oriented = (hsv && !STRADA_STR_IS_ASCII(hsv)
                          && STRADA_STR_IS_UTF8(hsv)
-                         && utf8_is_valid(hay, hay_len));
+                         && utf8_is_valid_cached(hay, hay_len));
     /* Perl: with a negative position an empty needle is found at 0
      * (rindex("abc", "", -5) is 0; it returned -1); any other needle is
      * not found. */

@@ -2791,10 +2791,14 @@ while making it pass:
   never vivify. A scalar root is not vivified (parity with compiled codegen).
 - **`__C__` block locals**: the JIT wrapper declares one C variable per
   marshalled local; `vm_code_names_ident` restricts the list to identifiers
-  the block text contains. The marshal-back path rebuilds containers from the
-  StradaValue copy (`sv_to_vm` of nested values makes new VM objects), so a
-  block that does name an object local still replaces nested objects with
-  copies -- a remaining VM limit.
+  the block text contains. Until 2026-12-26 the way back rebuilt containers
+  from the StradaValue copies, so nested objects became copies. Now
+  `vm_run_cblock` (vm.c) converts all the locals under one memo, puts the
+  memo aside while the block runs (code it calls has its own), seeds the
+  reverse memo from it, updates each converted container, scalar reference
+  and handle in place (`vm_cb_sync`), and then assigns the locals the block
+  changed. `vm_cb_same` decides whether a slot still holds the value it was
+  converted from; only slots that do not are written.
 - **Semantic rewrites** (compiled): `my $x = @{E}` / `$x = @{E}` ->
   `scalar(@{E})` for scalar-variable targets; `my @a = deref_array(E)` /
   `@a = deref_array(E)` (and `%`/`deref_hash`) -> `NODE_DEREF_SCALAR` so the

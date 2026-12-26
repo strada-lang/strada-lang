@@ -1,0 +1,167 @@
+# EXPECT: forma partials and api: 55 checks, 0 failed
+# Forma: partials, layouts, caching, recursion, safe mode across files, scopes,
+# helpers that render, and the functions that take pieces of a template.
+use lib "lib";
+use Forma;
+
+package Acct;
+func new(str $n) scalar { my hash %h = (); $h{"owner"} = $n; return bless(\%h, "Acct"); }
+
+package main;
+
+my int $n_ok = 0;
+my int $n_bad = 0;
+
+func ck(str $name, str $got, str $want) void {
+    if ($got eq $want) { $n_ok++; return; }
+    $n_bad++;
+    say("FAIL " . $name . "\n  got  " . $got . "\n  want " . $want);
+}
+
+# The error a template gives, "" when it gives none
+func err(str $kind, str $t, scalar $v) str {
+    try {
+        if ($kind eq "file") { Forma::render($t, $v); }
+        elsif ($kind eq "safefile") { Forma::render_safe($t, $v); }
+        elsif ($kind eq "layout") { Forma::render_with_layout("card.html", $t, $v); }
+        elsif ($kind eq "load") { Forma::load($t); }
+        else { Forma::render_string($t, $v); }
+    } catch ($e) { return "" . $e; }
+    return "";
+}
+
+func inner(scalar $a, scalar $v) str { return Forma::render_string("<{{x}}>", {x => $a->[0]}); }
+func boom(scalar $a, scalar $v) str { throw "boom"; }
+func keep(scalar $a, scalar $v, scalar $b) str { return $b->render() . "+" . $b->render({name => "own"}); }
+
+func main() int {
+    my str $d = core::mkdtemp("/tmp/forma_test_XXXXXX");
+    Forma::init($d);
+    core::spew($d . "/card.html", "[{{title}}:{{name}}]");
+    core::spew($d . "/self.html", "x{{> self.html}}");
+    core::spew($d . "/tree.html", "({{label}}{{#each kids}}{{> tree.html}}{{/each}})");
+    core::spew($d . "/bad.html", "one\ntwo\n{{#if a}}\nthree");
+    core::spew($d . "/uses_bad.html", "{{> bad.html}}");
+    core::spew($d . "/empty.html", "");
+    core::spew($d . "/sets.html", "{{#set name = \"changed\"}}{{name}}");
+    core::spew($d . "/layout.html", "<html>{{{content}}}</html>");
+    core::spew($d . "/val.html", "{{v}}");
+    core::spew($d . "/ctx.html", "<a href=\"{{> val.html}}\" title=\"{{> val.html}}\">{{> val.html}}</a><script>f({{> val.html}}, '{{> val.html}}')</script>");
+    core::spew($d . "/open.html", "<script>var s = ");
+    core::spew($d . "/open_user.html", "{{> open.html}}{{v}};</script>{{v}}");
+    core::spew($d . "/grow.html", "<script>{ {{> grow.html}}");
+
+    my hash %h = ();
+    $h{"name"} = "bob"; $h{"title"} = "T"; $h{"n"} = 2; $h{"which"} = "card.html";
+    $h{"user"} = {name => "Ann", title => "Dr"};
+    my scalar $v = \%h;
+
+    # partials
+    ck("plain", Forma::render_string("{{> card.html}}", $v), "[T:bob]");
+    ck("args", Forma::render_string("{{> card.html title=\"a b\" name=(add n 1)}}", $v), "[a b:3]");
+    ck("arg from variable", Forma::render_string("{{> card.html title=user.title name=word}}", $v), "[Dr:word]");
+    ck("object", Forma::render_string("{{> card.html user}}|{{> card.html user title=\"x\"}}", $v), "[Dr:Ann]|[x:Ann]");
+    ck("quoted name", Forma::render_string("{{> \"card.html\" title=1}}", $v), "[1:bob]");
+    ck("name from expression", Forma::render_string("{{> (which)}}{{> (lookup @root \"which\") title=2}}", $v), "[T:bob][2:bob]");
+    ck("empty file", "<" . Forma::render("empty.html", $v) . ">", "<>");
+    ck("sets stay inside", Forma::render_string("{{> sets.html}} {{name}}", $v), "changed bob");
+    ck("tree", Forma::render("tree.html", {label => "a", kids => [{label => "b", kids => []}, {label => "c", kids => [{label => "d", kids => []}]}]}), "(a(b)(c(d)))");
+    ck("layout", Forma::render_with_layout("card.html", "layout.html", {name => 1, title => 2}), "<html>[2:1]</html>");
+    ck("layout, no vars", Forma::render_with_layout("empty.html", "layout.html", undef), "<html></html>");
+
+    # what fails
+    my str $deep = err("file", "self.html", $v);
+    ck("self include", ($deep =~ /self\.html line 1: partial 'self\.html' is nested more than 50 deep/) ? "yes" : $deep, "yes");
+    ck("usable after it", Forma::render("card.html", $v), "[T:bob]");
+    $deep = err("safefile", "self.html", $v);
+    ck("self include, safe", ($deep =~ /nested more than 50 deep/) ? "yes" : $deep, "yes");
+    $deep = err("safefile", "grow.html", $v);
+    ck("self include, new place each time", ($deep =~ /nested more than 50 deep/) ? "yes" : $deep, "yes");
+    ck("missing file", err("file", "nope.html", $v), "Forma: template 'nope.html' not found in " . $d);
+    ck("missing partial", err("str", "a\n{{> nope.html}}", $v), "Forma: (string) line 2: partial 'nope.html' not found in " . $d);
+    ck("missing layout", err("layout", "nope.html", $v), "Forma: template 'nope.html' not found in " . $d);
+    ck("unsafe path", (err("load", "../x", $v) =~ /not allowed/) ? "yes" : "no", "yes");
+    ck("error in partial", err("file", "uses_bad.html", $v), "Forma: bad.html line 3: {{#if}} is never closed");
+
+    # cache
+    core::spew($d . "/c.html", "1");
+    ck("cache 1", Forma::render("c.html", $v), "1");
+    core::spew($d . "/c.html", "2");
+    ck("cache kept", Forma::render("c.html", $v), "1");
+    Forma::clear_cache();
+    ck("cache cleared", Forma::render("c.html", $v), "2");
+    Forma::set_cache(0);
+    core::spew($d . "/c.html", "3");
+    ck("cache off", Forma::render("c.html", $v) . Forma::render_safe("c.html", $v), "33");
+    Forma::set_cache(1);
+
+    # safe mode follows the place a partial stands in
+    my str $ctx = "<a href=\"#\" title=\"javascript:&#39;&lt;\">javascript:&#39;&lt;</a><script>f(\"javascript:'\\u003C\", 'javascript:\\u0027\\u003C')</script>";
+    ck("partial in place", Forma::render_safe("ctx.html", {v => "javascript:'<"}), $ctx);
+    ck("same, from the cache", Forma::render_safe("ctx.html", {v => "javascript:'<"}), $ctx);
+    ck("plain render not escaped", Forma::render("val.html", {v => "<"}), "<");
+    ck("partial leaves a script open", Forma::render_safe("open_user.html", {v => "<"}), "<script>var s = \"\\u003C\";</script>&lt;");
+    ck("branches", (err2("<a {{#if n}}title='{{/if}}>") =~ /branches of a block must end in the same place/) ? "yes" : "no", "yes");
+    ck("attribute in a branch", Forma::render_string_safe("<tr{{#if n}} class=dim{{/if}} id=\"{{q}}\">{{q}}", {n => 1, q => "<"}), "<tr class=dim id=\"&lt;\">&lt;");
+
+    # helpers
+    Forma::register_helper("inner", \&inner);
+    Forma::register_helper("boom", \&boom);
+    ck("helper renders, escaped once", Forma::render_string_safe("{{inner \"&\"}}{{{inner \"&\"}}}{{t}}", {t => "<"}), "&lt;&amp;&gt;<&>&lt;");
+    ck("helper throws", err("str", "{{boom 1}}", $v), "boom");
+    ck("not safe after a throw", err2("{{boom 1}}") . Forma::render_string("{{t}}", {t => "<"}), "boom<");
+    Forma::register_block_helper("keep", \&keep);
+    ck("block helper", Forma::render_string("{{#keep}}{{name}}{{/keep}}", $v), "bob+own");
+    ck("has", Forma::has_block_helper("keep") . Forma::has_helper("inner") . Forma::has_helper("keep"), "110");
+    my str $e1 = "";
+    try { Forma::register_block_helper("each", \&keep); } catch ($e) { $e1 = "" . $e; }
+    ck("built-in block", $e1, "Forma: the block {{#each}} is built in");
+    Forma::register_helper("upper", \&inner);
+    ck("own upper", Forma::render_string("{{upper name}}{{name | upper}}", $v), "<bob><bob>");
+    Forma::unregister_helper("upper");
+    ck("built-in upper again", Forma::render_string("{{upper name}}", $v), "BOB");
+    Forma::clear_helpers();
+    ck("cleared", Forma::has_block_helper("keep") . Forma::has_helper("inner"), "00");
+
+    # objects, compile once
+    ck("object fields", Forma::render_string("{{a.owner}}{{#with a}}{{owner}}{{/with}}{{#each a}}{{@key}}{{/each}}{{json a}}", {a => Acct::new("me")}), "memeowner{\"owner\":\"me\"}");
+    my scalar $c = Forma::compile("{{name}}!");
+    ck("compile", Forma::execute($c, $v) . Forma::execute($c, {name => "x"}) . Forma::execute($c, undef), "bob!x!!");
+    ck("dump hides scopes", Forma::render_string("{{#each l}}{{json this}}{{/each}}", {l => [{a => 1}]}), "{\"a\":1}");
+
+    # functions that take template pieces
+    ck("get_var", Forma::resolve_var("user.name", $v) . Forma::resolve_var("nope.x", $v), "Ann");
+    ck("resolve_value", "" . Forma::resolve_value("(add n 2)", $v), "4");
+    ck("cond_value", Forma::is_truthy(Forma::cond_value("n > 5 || name", $v)) . Forma::is_truthy(Forma::cond_value("n > 5", $v)), "10");
+    ck("apply_filter", Forma::apply_filter("name", "upper", $v), "BOB");
+    ck("process", Forma::process_if("n", "a", "b", $v) . Forma::process_if_cmp("n 3", "lt", "a", "b", $v) . Forma::process_range("1 3", "{{.}}", $v) . Forma::process_each_named("user", "", "{{this}}", $v) . Forma::process_partial("card.html title=9", $v), "aa123AnnDr[9:bob]");
+    ck("exec", Forma::exec_range("1 2", $c, $v) . Forma::exec_with("user", $c, $v) . Forma::exec_if("n", $c, [], $v) . Forma::exec_each("user", "name", $c, $v), "bob!bob!Ann!bob!Ann!Dr!");
+    ck("helper functions", Forma::helper_add("n 3", $v) . Forma::helper_join("l \"-\"", {l => [1, 2]}) . Forma::helper_iif("n \"y\" \"z\"", $v) . Forma::helper_currency("n EUR", $v), "51-2y€2.00");
+    Forma::exec_set("fresh = n", $v);
+    ck("exec_set", "" . $v->{"fresh"}, "2");
+    ck("escapes", Forma::escape_js("a'b") . Forma::escape_css("a;b") . Forma::safe_url("vbscript:x") . Forma::safe_url("/a?b=c:d") . Forma::safe_url(" JaVa\tScript:x"), "a\\u0027ba\\3B b#/a?b=c:d#");
+    ck("vars stay clean", exists($v->{"@scope"}) ? "dirty" : "clean", "clean");
+
+    # a long template is read a piece at a time: every tag form at every offset
+    my str $form = "{{name}}\\{{x}}{{! c\nd }}{{!-- {{e}}\n --~}} {{#if n\n > 1}}y{{/if}}{{{name}}}{{default e \"}}\"}}{{#raw}}{{q}}" . ("r\n" x 900) . "{{/raw}}{{{{raw}}}}{{/raw}}{{{{/raw}}}} <\n{{name~}}\n é";
+    my str $want = "bob{{x}}ybob}}{{q}}" . ("r\n" x 900) . "{{/raw}} <\nbobé";
+    my int $wrong = 0;
+    for (my int $k = 0; $k < 3300; $k = $k + 101) {
+        my str $pad = ("é234567\n" x ($k / 8)) . ("x" x ($k % 8));
+        if (Forma::render_string($pad . $form . $pad . $form, $v) ne $pad . $want . $pad . $want) { $wrong++; }
+        if (Forma::render_string_safe($pad . $form, $v) ne $pad . $want) { $wrong++; }
+    }
+    ck("offsets", "" . $wrong, "0");
+    ck("line number far down", err("str", ("{{name}} x\n" x 2000) . "{{/if}}", $v), "Forma: (string) line 2001: {{/if}} closes nothing: no block is open");
+    ck("long value", "" . length(Forma::escape_js("é'" x 20000)), "140000");
+
+    foreach my str $f (core::glob($d . "/*.html")) { core::unlink($f); }
+    core::rmdir($d);
+    say("forma partials and api: " . $n_ok . " checks, " . $n_bad . " failed");
+    return 0;
+}
+
+func err2(str $t) str {
+    try { Forma::render_string_safe($t, {n => 0}); } catch ($e) { return "" . $e; }
+    return "";
+}

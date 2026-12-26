@@ -1,0 +1,20 @@
+# EXPECT: {"t":true,"f":false,"n":[true,0,1]} 1 1 0 | 2 0 int 1/0 yes no 1 1 | [1,1,true] {"a":true,"b":null}
+# VM: JSON true and false turned into the integers 1 and 0 once a program held them.
+use lib "lib";
+use JSON;
+func pass(scalar $v) scalar { return $v; }
+func main() int {
+    my scalar $d = JSON::decode("{\"t\":true,\"f\":false,\"n\":[true,0,1]}");
+    my str $o = JSON::encode($d) . " " . JSON::is_bool($d->{"t"}) . " " . JSON::is_bool(pass($d->{"f"})) . " " . JSON::is_bool($d->{"n"}->[2]);
+    my scalar $t = $d->{"t"};
+    my scalar $f = $d->{"f"};
+    $o .= " | " . ($t + 1) . " " . ($f * 5) . " " . typeof($t) . " " . $t . "/" . $f;
+    $o .= " " . ($t ? "yes" : "no") . " " . ($f ? "yes" : "no");
+    $o .= " " . ($t == 1 && $f == 0 && $t eq "1" ? 1 : 0) . " " . ($t > $f ? 1 : 0);
+    my int $i = $t;
+    my scalar $sum = $f;
+    $sum++;
+    $o .= " | " . JSON::encode([$i, $sum, JSON::true()]) . " " . JSON::encode({"a" => JSON::true(), "b" => undef});
+    say($o);
+    return 0;
+}
