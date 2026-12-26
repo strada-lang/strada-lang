@@ -375,7 +375,9 @@ static int ssl_bind_host_and_verify(SSL *ssl, const char *host_str, int do_verif
                 ok = 0;
             }
         } else {
-            if (SSL_set1_host(ssl, clean_host) != 1) {
+            /* what SSL_set1_host does for a name; that one is deprecated in OpenSSL 4.
+             * An empty name ("[]") would switch the check off. */
+            if (!clean_host[0] || X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), clean_host, 0) != 1) {
                 ok = 0;
             }
         }
@@ -1191,7 +1193,7 @@ func http_get(str $host, int $port, str $path) str {
 # Sets the fd non-blocking. Returns conn handle or 0.
 #
 # When $verify is true a non-empty $host is REQUIRED: SSL_VERIFY_PEER only
-# validates the certificate CHAIN, while SSL_set1_host is what binds the
+# validates the certificate CHAIN, while X509_VERIFY_PARAM_set1_host binds the
 # expected hostname (checked against the cert's SAN/CN). Enabling verification
 # without a host would accept any CA-valid certificate for ANY hostname — i.e.
 # trivial MITM — so this case is refused (returns 0) rather than silently
@@ -1521,7 +1523,7 @@ func attach_client(int $fd, int $verify, str $name, str $sni, str $ca_file, str 
                 if (inet_pton(AF_INET, c_name, &v4) == 1 || inet_pton(AF_INET6, c_name, &v6) == 1)
                     ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), c_name) == 1;
                 else
-                    ok = SSL_set1_host(ssl, c_name) == 1;
+                    ok = c_name[0] && X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), c_name, 0) == 1;
             }
         }
         if (ok) {
