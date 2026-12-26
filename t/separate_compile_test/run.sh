@@ -1270,6 +1270,34 @@ got=$("$STRADA" -O0 -o t40main t40main.strada >>"$WORK/t40.log" 2>&1 && ./t40mai
 [ $t40_ok -eq 1 ] && pass "a module with functions port and _port builds as an object" || fail "port/_port module object" "$t40_why"
 cd "$WORK/proj"
 
+# --- T41: names inside packages. `func main` in a package is PKG::main when
+# the program has its own; a function declared by its C name (P_M_cname in
+# package P::M) is P::M::cname in a `use`d module too; a bare call, \&f and
+# an imported name inside a package are that package's, not package main's.
+# From source, through objects, and in the VM.
+mkdir -p "$WORK/t41" && cp -r "$SCRIPT_DIR/t41/." "$WORK/t41/" && cd "$WORK/t41"
+cat > want <<'EOT'
+m1:2,3 m4: m5:6 module module module module hid 8 2 3
+m1:2,3
+m8:9
+8 4 99
+meth 1
+module MAIN MAIN loc
+loc-main a loc loc; loc-main again loc loc
+EOT
+t41_ok=1; t41_why=""
+"$STRADA" -O0 -L . -o t41src main.strada > "$WORK/t41.log" 2>&1 && ./t41src > got 2>&1
+diff want got > d.txt 2>&1 || { t41_ok=0; t41_why="from source: $(head -4 d.txt)"; }
+if [ -x "$REPO_DIR/interpreter/strada-interp" ]; then
+    "$REPO_DIR/interpreter/strada-interp" -L . main.strada > gotvm 2>&1
+    diff want gotvm > d.txt 2>&1 || { t41_ok=0; t41_why="$t41_why; VM: $(head -4 d.txt)"; }
+fi
+{ "$STRADA" -O0 -M -L . P/M.strada && "$STRADA" -O0 -M -L . Imp.strada; } >> "$WORK/t41.log" 2>&1 && [ -f P/M.o ] || { t41_ok=0; t41_why="$t41_why; objects did not build"; }
+"$STRADA" -O0 -L . -o t41obj main.strada >> "$WORK/t41.log" 2>&1 && ./t41obj > gotobj 2>&1
+diff want gotobj > d.txt 2>&1 || { t41_ok=0; t41_why="$t41_why; through objects: $(head -4 d.txt)"; }
+[ $t41_ok -eq 1 ] && pass "main, C-named and bare names inside packages" || fail "names inside packages" "$t41_why: $(tail -3 "$WORK/t41.log")"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

@@ -14,7 +14,7 @@ c:bench_functions 37959276
 c:bench_gc 6775986964
 c:bench_hotpaths 8364931042
 c:bench_interp 9270563288
-c:bench_json 1947480614
+c:bench_json 1926810624
 c:bench_oop 469908026
 c:bench_pipeline 2840009847
 c:bench_regex 9703460363
@@ -25,7 +25,7 @@ c:bench_startup 509101
 c:bench_strings 972165903
 c:bench_utf8 3070459623
 v:bench_array_hash 218050685
-v:bench_binary 382613577
+v:bench_binary 386467722
 v:bench_binary_trees 3323816113
 v:bench_closures 259207176
 v:bench_compute 8437307280
@@ -35,7 +35,7 @@ v:bench_functions 421881547
 v:bench_gc 2778439845
 v:bench_hotpaths 3176377205
 v:bench_interp 12245309943
-v:bench_json 4287841252
+v:bench_json 3933742874
 v:bench_oop 282951417
 v:bench_pipeline 2088523765
 v:bench_regex 937164886

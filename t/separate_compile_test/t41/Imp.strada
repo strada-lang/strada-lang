@@ -1,0 +1,3 @@
+package Imp;
+use P::M qw(helper);
+func go() str { return helper(); }

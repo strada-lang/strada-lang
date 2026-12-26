@@ -1,0 +1,21 @@
+# EXPECT: P P P P main|P-main 4|3|main
+# A bare call or \&f inside a package is the package's own function, also
+# when package main has one of that name (both backends called main's), and
+# `func main` in a package is an ordinary function when the program has a
+# main of its own ("function 'main' already defined").
+package P;
+func f() str { return "P"; }
+func main(int $n) str { return "P-main " . $n; }
+func go() str {
+    my scalar $r = \&f;
+    my scalar $c = func () { return f(); };
+    return f() . " " . $r->() . " " . $c->() . " " . ::f() . " " . main::f();
+}
+func run() str { return main(4); }
+func P_count(array @a) int { return scalar(@a); }
+package main;
+func f() str { return "main"; }
+func main() int {
+    print(P::go(), "|", P::run(), "|", P::count(1, 2, 3), "|", f());
+    return 0;
+}

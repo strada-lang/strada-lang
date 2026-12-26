@@ -67,6 +67,11 @@ func parser_bi(scalar $parser) scalar {
     # field names of every native struct declared
     my array @fa_nodes = ();
     $rec{"fa"} = \@fa_nodes;
+    # calls and \&NAME for package_names_fix; qualified names classified
+    my array @pn_nodes = ();
+    $rec{"pn"} = \@pn_nodes;
+    my hash %qn_names = ();
+    $rec{"qn"} = \%qn_names;
     my hash %sf_names = ();
     $rec{"sf"} = \%sf_names;
     $parser->{"bi"} = \%rec;
@@ -169,6 +174,167 @@ func main_qualified_fix(scalar $parser, scalar $program) void {
     $bi->{"mainq"} = \@mq_done;
 }
 
+# PKG as it stands in a C name: "::" is "_".
+func parser_c_pkg(str $pkg) str {
+    my str $c_pkg = $pkg;
+    my int $ci = index($c_pkg, "::");
+    while ($ci >= 0) {
+        $c_pkg = substr($c_pkg, 0, $ci) . "_" . substr($c_pkg, $ci + 2, length($c_pkg) - $ci - 2);
+        $ci = index($c_pkg, "::");
+    }
+    return $c_pkg;
+}
+
+# NAME without the C form of its package in front ("P_C_f" in package P::C
+# is "f"), or "" when it does not start with that.
+func parser_strip_c_prefix(str $pkg, str $name) str {
+    my str $pre = parser_c_pkg($pkg) . "_";
+    my int $pre_len = length($pre);
+    if (length($name) <= $pre_len) { return ""; }
+    if (substr($name, 0, $pre_len) ne $pre) { return ""; }
+    return substr($name, $pre_len, length($name) - $pre_len);
+}
+
+# A call of NAME, or \&NAME, was written: package_names_fix looks at the
+# bare names inside packages, and at Pkg::name forms that need a second look.
+func parser_note_name(scalar $parser, scalar $node, str $name) void {
+    my scalar $bi = parser_bi($parser);
+    my int $col_at = rindex($name, "::");
+    if ($col_at < 0) {
+        my str $pkg = "" . $parser->{"current_package"};
+        if (length($pkg) == 0 || $pkg eq "main") { return; }
+        $node->{"npkg"} = $pkg;
+        push($bi->{"pn"}, $node);
+        return;
+    }
+    my scalar $qseen = $bi->{"qn"};
+    my int $kind = $qseen->{$name} + 0;
+    if ($kind == 0) {
+        $kind = 1;
+        my str $q_pkg = substr($name, 0, $col_at);
+        my str $q_fn = substr($name, $col_at + 2, length($name) - $col_at - 2);
+        if ($col_at > 0 && $q_pkg ne "main") {
+            if ($q_fn eq "main") { $bi->{"qmain"} = 1; }
+            if (length(parser_strip_c_prefix($q_pkg, $q_fn)) > 0) { $kind = 2; }
+        }
+        $qseen->{$name} = $kind;
+    }
+    if ($kind == 2) { push($bi->{"pn"}, $node); }
+}
+
+# `func main` in a package other than main is the program's entry point only
+# when the program has no other: otherwise it is PKG::main, a function like
+# any other. In a module object (-M) and in a `use`d module it is that too,
+# unless the module's main is the only one there is.
+func package_main_fix(scalar $parser, scalar $program) void {
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"} + 0;
+    my array @mains = ();
+    my int $have_main = 0;
+    my int $own = 0;
+    my int $used = 0;
+    my int $i = 0;
+    while ($i < $fc) {
+        my scalar $fn = $funcs->[$i];
+        $i = $i + 1;
+        if ("" . $fn->{"name"} ne "main") { next; }
+        my str $fp = "" . $fn->{"package"};
+        if (length($fp) == 0 || $fp eq "main") { $have_main = 1; next; }
+        if ($fn->{"type"} == NODE_EXTERN_FUNC()) { next; }
+        push(@mains, $fn);
+        if (($fn->{"from_use"} + 0) == 1) { $used = $used + 1; } else { $own = $own + 1; }
+    }
+    if (size(@mains) == 0) { return; }
+    my scalar $bi = parser_bi($parser);
+    my int $all = 0;
+    if ($have_main == 1 || ($parser->{"iface_mo"} + 0) == 1) { $all = 1; }
+    my int $all_used = 0;
+    if ($own > 0 || $used > 1 || ($bi->{"qmain"} + 0) == 1) { $all_used = 1; }
+    my int $mi = 0;
+    while ($mi < size(@mains)) {
+        my scalar $mfn = $mains[$mi];
+        $mi = $mi + 1;
+        my int $fu = $mfn->{"from_use"} + 0;
+        if ($all == 0 && !($fu == 1 && $all_used == 1)) { next; }
+        my str $mp = "" . $mfn->{"package"};
+        $mfn->{"bare_name"} = "main";
+        if ($fu == 1) {
+            $mfn->{"name"} = $mp . "::main";
+        } else {
+            $mfn->{"name"} = parser_c_pkg($mp) . "_main";
+        }
+        # left alone while it could be the entry point
+        parser_slurpy_params($mfn, $mp . "::main");
+    }
+}
+
+# Run once the program is read, on the names parser_note_name kept.
+# - f(...) and \&f inside package P are P's own f (or one P imported by
+#   name) when package main has an f too; later passes try the bare name,
+#   which is package main's, first.
+# - Pkg::Pkg_f, for a function declared by its C name in a module, is
+#   Pkg::f (load_module registers it so).
+func package_names_fix(scalar $parser, scalar $program) void {
+    package_main_fix($parser, $program);
+    my scalar $bi = parser_bi($parser);
+    my scalar $pn = $bi->{"pn"};
+    my int $n = size($pn);
+    if ($n == 0) { return; }
+    my scalar $funcs = $program->{"functions"};
+    my int $fc = $program->{"function_count"} + 0;
+    my hash %in_main = ();
+    my hash %in_pkg = ();
+    my int $i = 0;
+    while ($i < $fc) {
+        my scalar $fn = $funcs->[$i];
+        $i = $i + 1;
+        my str $fname = "" . $fn->{"name"};
+        my str $fp = "" . $fn->{"package"};
+        if (length($fp) == 0 || $fp eq "main") { $in_main{$fname} = 1; next; }
+        my str $bare = "" . $fn->{"bare_name"};
+        if (length($bare) == 0) {
+            my int $fq = rindex($fname, "::");
+            if ($fq >= 0) {
+                $bare = substr($fname, $fq + 2, length($fname) - $fq - 2);
+            } else {
+                $bare = parser_strip_c_prefix($fp, $fname);
+            }
+        }
+        if (length($bare) > 0) { $in_pkg{$fp . "::" . $bare} = 1; }
+    }
+    my scalar $qwi = $program->{"qw_imports"};
+    my int $have_qwi = 0;
+    if (length(reftype($qwi)) > 0) { $have_qwi = 1; }
+    $i = 0;
+    while ($i < $n) {
+        my scalar $node = $pn->[$i];
+        $i = $i + 1;
+        my str $nm = "" . $node->{"name"};
+        my int $col_at = rindex($nm, "::");
+        if ($col_at < 0) {
+            if (($in_main{$nm} + 0) != 1) { next; }
+            my str $own = "" . $node->{"npkg"} . "::" . $nm;
+            if (($in_pkg{$own} + 0) == 1) {
+                $node->{"name"} = $own;
+            } elsif ($have_qwi == 1 && length("" . $qwi->{$own}) > 0) {
+                $node->{"name"} = "" . $qwi->{$own};
+            }
+            next;
+        }
+        if (($in_pkg{$nm} + 0) == 1) { next; }
+        my str $q_pkg = substr($nm, 0, $col_at);
+        my str $short_nm = parser_strip_c_prefix($q_pkg, substr($nm, $col_at + 2, length($nm) - $col_at - 2));
+        if (length($short_nm) == 0) { next; }
+        # (a linked unit's function goes by its C name)
+        if (($in_pkg{$q_pkg . "::" . $short_nm} + 0) == 1
+            || program_import_defines($program, parser_c_pkg($q_pkg) . "_" . $short_nm) == 1) {
+            $node->{"name"} = $q_pkg . "::" . $short_nm;
+        }
+    }
+    my array @pn_done = ();
+    $bi->{"pn"} = \@pn_done;
+}
+
 func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
     my scalar $bi = parser_bi($parser);
@@ -205,6 +371,7 @@ func parser_note_call(scalar $parser, scalar $call) void {
         $bare->{$name} = $bk;
     }
     if ($bk == 1) { $call->{"bi_bare"} = 1; }
+    if ($bk == 3) { parser_note_name($parser, $call, $name); }
     if ($bk == 2) {
         if (length(reftype($bi->{"mainq"})) == 0) {
             my array @mq_new = ();
@@ -2353,7 +2520,9 @@ func parse_primary_backslash(scalar $parser) scalar {
             parser_expect_ident_like($parser);
             $rf_name = $rf_name . "::" . $rf_seg->{"value"};
         }
-        return ast_new_ref(ast_new_func_ref($rf_name), "&");
+        my scalar $rf_node = ast_new_func_ref($rf_name);
+        parser_note_name($parser, $rf_node, $rf_name);
+        return ast_new_ref($rf_node, "&");
     }
     # \ applies to the whole postfix chain (Perl): \$h{a}{b} is
     # \($h{a}{b}), not (\$h{a})->{b}
@@ -7767,7 +7936,11 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
         } elsif ($fn_pkg eq "main" || $fn_name eq "main") {
             $fn->{"name"} = $fn_name;
         } else {
-            # Create qualified name version for Strada functions in their own package
+            # Create qualified name version for Strada functions in their own package.
+            # One declared by its C name (`func P_C_f` in package P::C) is
+            # P::C::f, as in a file that holds the package itself.
+            my str $short_name = parser_strip_c_prefix($fn_pkg, $fn_name);
+            if (length($short_name) > 0) { $fn_name = $short_name; }
             $fn->{"bare_name"} = $fn_name;
             $fn->{"name"} = $fn_pkg . "::" . $fn_name;
         }
@@ -11122,6 +11295,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     # when its own module is compiled.
     flush_late_constructors($program);
     materialize_deferred_imports($parser, $program);
+    package_names_fix($parser, $program);
     main_qualified_fix($parser, $program);
     field_access_fix($parser, $program);
 

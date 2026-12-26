@@ -1,0 +1,25 @@
+use P::M;
+use Imp;
+package Loc;
+our str $at = "";
+BEGIN { $at = tag(); }
+func tag() str { return "loc"; }
+func main(str $x) str { return "loc-main " . $x . " " . tag() . " " . $at; }
+func again() str { return main("again"); }
+package main;
+func helper() str { return "MAIN"; }
+func hidden() str { return "MAIN"; }
+func tag() str { return "MAIN"; }
+func cname() int { return 99; }
+func main(int $argc, array @argv) int {
+    say(P::M::inside());
+    say(P::M::main(1, (2, 3)));
+    my scalar $r = \&P::M::main;
+    say($r->(8, 9));
+    say(P::M::cname(), " ", P::M::P_M_cname(3), " ", cname());
+    my scalar $o = P::M::new();
+    say($o->meth(), " ", $o->can("main"));
+    say(Imp::go(), " ", helper(), " ", tag(), " ", Loc::tag());
+    say(Loc::main("a"), "; ", Loc::again());
+    return 0;
+}

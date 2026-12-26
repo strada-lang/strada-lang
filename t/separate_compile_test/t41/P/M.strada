@@ -1,0 +1,15 @@
+package P::M;
+func main(int $a, array @rest) str { return "m" . $a . ":" . join(",", @rest); }
+func helper() str { return "module"; }
+func P_M_cname(int $n = 7) int { return $n + 1; }
+func new() scalar { my hash %h = (); return bless(\%h, "P::M"); }
+func P_M_meth(scalar $self) str { return "meth"; }
+private func hidden() str { return "hid"; }
+func inside() str {
+    my scalar $r = \&helper;
+    my scalar $c = fn () { return helper(); };
+    my str $s = "x";
+    $s =~ s/x/helper()/e;
+    return join(" ", main(1, 2, 3), ::main(4), __PACKAGE__::main(5, 6), helper(), $r->(), $c->(), $s, hidden(),
+        cname(), P_M_cname(1), ::cname(2));
+}

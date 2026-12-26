@@ -5173,6 +5173,25 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `my` did), as do the operands of `& | ^ << >>`; `core::slurp` reads
       `/proc` files. Tests `int_arith_in_bit_operand_wraps`,
       `slurp_proc_file`.
+  - **Ninth commit (2026-12-26): names inside packages** (found converting
+    Cannoli to modules). `package_names_fix` (Parser.strada, end of
+    `parse_program`, so both backends) works on the calls and `\&NAME`
+    nodes `parser_note_name` kept.
+    - **A bare `f(...)` / `\&f` in package P is P's own `f`** (or one P
+      imported by name) when package main has an `f` too. It silently
+      called package main's, on both backends: Semantic, the code generator
+      and the VM all try the bare name first. The node is renamed to
+      `P::f`, only when both exist; other calls are untouched.
+    - **`func main` in a package** is `P::main` when the program has a main
+      in package main, in a module object, and in a `use`d module unless it
+      is the only main there is (`package_main_fix`). A file whose one main
+      stands in a named package still starts there.
+    - **`func P_C_f` in package P::C of a `use`d module is `P::C::f`**, as
+      in one file or an object (`load_module`); `P::C::P_C_f(...)` still
+      reaches it. A module with both `f` and `P_C_f` is an error, as it
+      was in one file.
+    - Test: `t/separate_compile_test/run.sh` T41,
+      `t/bugfix_tests/package_function_before_main.strada`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.
