@@ -13182,7 +13182,17 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     VM *saved_vm = NULL;
     vm_gc_set_compiling_prog(prog, &saved_vm);
     g_prog_has_overloads = ast_program_has_overloads(ast);
-    { extern int g_vm_dz_force; g_prog_dtor = g_vm_whole_program ? (g_vm_dz_force || ast_program_has_destroy(ast)) : 0; }
+    {
+        extern int g_vm_dz_force;
+        g_prog_dtor = g_vm_whole_program ? (g_vm_dz_force || ast_program_has_destroy(ast)) : 0;
+        /* a program that opens files or sockets (the parser notes the
+         * calls: `hnd` in the shared record) follows its handles, so that
+         * one dropped without close() is closed at once, as compiled */
+        if (!g_prog_dtor && g_vm_whole_program) {
+            StradaValue *pbi = ast_deref(ast_get(ast, "bi"));
+            if (pbi && !STRADA_IS_TAGGED_INT(pbi) && pbi->type == STRADA_HASH && ast_int(pbi, "hnd") == 1) g_prog_dtor = 2;
+        }
+    }
     prog->dtor_mode = g_prog_dtor;
     {
         StradaValue *qwi = ast_deref(ast_get(ast, "qw_imports"));

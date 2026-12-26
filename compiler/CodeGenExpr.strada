@@ -5219,7 +5219,21 @@ func gen_method_call_node_meth_obj_cleanup_else(scalar $cg, int $no_tmp_pure, st
     emit($cg, "strada_tmps_free(" . $nt_tm . "); __meth_res; })");
 }
 
+# A method call records its line in the caller's frame, as a function call
+# does: a trace or core::caller named no line for a frame that was inside
+# a method call.
 func gen_method_call_node(scalar $cg, scalar $expr) void {
+    my int $mc_line = $expr->{"line"} + 0;
+    if ($cg->{"enable_stack_trace"} == 1 && $mc_line > 0 && $cg->{"func_tracks_depth"} == 1) {
+        emit($cg, "(strada_stack_line_il(" . $mc_line . "), ");
+        gen_method_call_node_body($cg, $expr);
+        emit($cg, ")");
+        return;
+    }
+    gen_method_call_node_body($cg, $expr);
+}
+
+func gen_method_call_node_body(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
         my int $arg_count = $expr->{"arg_count"};

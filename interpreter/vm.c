@@ -233,7 +233,15 @@ static VM *g_dz_vm = NULL;       /* the one VM that destroys at the last referen
 static int g_dz_dead = 0;        /* a worker VM was created: the collector decides from now on */
 static int g_vm_created = 0;
 #define VM_DZ_TYPES ((1u << VM_OBJ_ARRAY) | (1u << VM_OBJ_HASH) | (1u << VM_OBJ_CLOSURE) | \
-                     (1u << VM_OBJ_SREF) | (1u << VM_OBJ_CELL))
+                     (1u << VM_OBJ_SREF) | (1u << VM_OBJ_CELL) | \
+                     (1u << VM_OBJ_FILEHANDLE) | (1u << VM_OBJ_NATIVE_SV))
+/* dtor_mode 2: the program has no DESTROY, only file handles and sockets
+ * are followed (closed at the last reference, as compiled code does).
+ * Closures and scalar references are then not followed from birth: a
+ * handle one of them holds is closed by the collector, later. */
+static int g_dz_light = 0;
+static void vm_dz_track_handle(VMObjHeader *h);
+static void vm_dz_close_handle(VMObjHeader *h);
 static void vm_dz_inc_s(VMValue v);
 static void vm_dz_dec_s(VMValue v);
 static void vm_dz_put_s(void *cont, VMValue v);
@@ -3252,6 +3260,7 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
                 }
             }
         }
+        if (h->obj_type == VM_OBJ_FILEHANDLE || h->obj_type == VM_OBJ_NATIVE_SV) vm_dz_close_handle(h);
         size_t w0 = vm->dz_work_n;
         vm_dz_release(h);
         /* children were appended in order; the stack pops the last first */
@@ -3636,9 +3645,43 @@ static void vm_dz_fresh(VM *vm, VMValue v) {
  * captured variables, and a cell may get an object with a DESTROY long
  * after the closure took it. An unfollowed closure that died would then
  * still count as the cell's holder. */
-static void vm_dz_track_new(VMObjHeader *h) {
+/* A file handle or socket wrapper was just made: followed from birth, so
+ * that it is closed when its last reference goes. */
+static void vm_dz_track_handle(VMObjHeader *h) {
     VM *vm = g_dz_vm;
     if (!vm || !vm->dz_on) return;
+    vm_dz_track_h(vm, h);
+}
+
+/* The last reference to a handle is gone: close it, as compiled code does
+ * when the value's count reaches zero. The wrapper itself stays the
+ * collector's. A stream the runtime still refers to elsewhere (another
+ * wrapper of the same value, a standard stream) and an in-memory handle
+ * are left alone. */
+static void vm_dz_close_handle(VMObjHeader *h) {
+    if (h->obj_type == VM_OBJ_FILEHANDLE) {
+        VMFileHandle *fh = (VMFileHandle*)h;
+        if (fh->mem_buf || !VM_IS_UNDEF(fh->mem_sref)) return;
+        if (fh->owner_sv) {
+            StradaValue *o = fh->owner_sv;
+            if (STRADA_IS_TAGGED_INT(o) || STRADA_SV_IS_NONRC(o) || o->refcount != 1) return;
+            if (o->type == STRADA_SOCKET) { StradaValue *r = strada_socket_close(o); if (r) strada_decref(r); }
+            else if (o->type == STRADA_FILEHANDLE && o->value.fh) { StradaValue *r = strada_close(o); if (r) strada_decref(r); fh->fp = NULL; }
+        } else if (fh->fp) {
+            if (fh->is_popen) pclose((FILE*)fh->fp);
+            else fclose((FILE*)fh->fp);
+            fh->fp = NULL;
+        }
+    } else if (h->obj_type == VM_OBJ_NATIVE_SV) {
+        StradaValue *o = ((VMNativeSV*)h)->sv;
+        if (!o || STRADA_IS_TAGGED_INT(o) || STRADA_SV_IS_NONRC(o) || o->refcount != 1) return;
+        if (o->type == STRADA_SOCKET) { StradaValue *r = strada_socket_close(o); if (r) strada_decref(r); }
+    }
+}
+
+static void vm_dz_track_new(VMObjHeader *h) {
+    VM *vm = g_dz_vm;
+    if (!vm || !vm->dz_on || g_dz_light) return;
     vm_dz_track_h(vm, h);
     vm_dz_fresh(vm, VM_MAKE_PTR(h));
 }
@@ -3649,6 +3692,7 @@ void vm_dz_enable(VM *vm) {
     vm->dz_on = 1;
     g_dz_vm = vm;
     g_vm_dz = 1;
+    g_dz_light = (vm->program->dtor_mode == 2);
     if (vm->globals) vm_dz_pin(VM_MAKE_PTR(vm->globals));
 }
 
@@ -4012,6 +4056,7 @@ void vm_free(VM *vm) {
     free(vm->exc_trace);
     vm->exc_trace = NULL;
     VM *root = vm->root_vm;
+    free(vm->dz_un); free(vm->dz_hm); free(vm->dz_work); free(vm->dz_stk);
     free(vm);
     if (root) vm_free(root);
 }
@@ -6024,7 +6069,7 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
     }
     case STRADA_FILEHANDLE: {
         VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-        vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+        vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
         fh->fp = sv->value.fh;
         strada_incref(sv);
         fh->owner_sv = sv;
@@ -6053,6 +6098,7 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
     vm_gc_init_hdr(&nsv->hdr, VM_OBJ_NATIVE_SV);
     nsv->sv = sv;
     vm_conv_put(&g_conv_s2v, sv, (uintptr_t)VM_MAKE_PTR(nsv));
+    if (sv->type == STRADA_SOCKET) vm_dz_track_handle(&nsv->hdr);
     return VM_MAKE_PTR(nsv);
 }
 
@@ -9996,7 +10042,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         FILE *fp = (dlen > 0 && copy) ? fmemopen(copy, dlen, "r") : fopen("/dev/null", "r");
                         if (fp) {
                             VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-                            vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+                            vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
                             fh->fp = fp;
                             fh->mem_buf = copy;
                             fh->mem_len = dlen;
@@ -10022,7 +10068,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                             }
                         }
                         VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-                        vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+                        vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
                         FILE *fp = open_memstream(&fh->mem_buf, &fh->mem_len);
                         if (fp) {
                             fh->fp = fp;
@@ -10062,7 +10108,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 strada_cloexec_fp(fp);   /* not inherited by exec'd programs (runtime: strada_cloexec_fd) */
                 if (fp) {
                     VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
                     fh->fp = fp;
                     SP_PUSH(VM_MAKE_PTR(fh));
                 } else {
@@ -10082,7 +10128,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 strada_decref(s1);
                 if (fsv && !STRADA_IS_TAGGED_INT(fsv) && fsv->type == STRADA_FILEHANDLE && fsv->value.fh) {
                     VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
                     fh->fp = fsv->value.fh;
                     fh->owner_sv = fsv;
                     fh->is_mem = (mode[0] == '>' || mode[0] == 'w' || mode[0] == 'a') ? 2 : 1;
@@ -12639,7 +12685,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 strada_decref(s1);
                 if (fsv && !STRADA_IS_TAGGED_INT(fsv) && fsv->type == STRADA_FILEHANDLE && fsv->value.fh) {
                     VMFileHandle *fh = calloc(1, sizeof(VMFileHandle));
-                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE);
+                    vm_gc_init_hdr(&fh->hdr, VM_OBJ_FILEHANDLE); vm_dz_track_handle(&fh->hdr);
                     fh->fp = fsv->value.fh;
                     fh->is_popen = 1;
                     fh->owner_sv = fsv;

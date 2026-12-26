@@ -3197,8 +3197,8 @@ compiler:
   - `StradaStackArgs1` (header helper for a one-element argument array on the C stack; the Strada compiler does not emit it) has `elems` directly after `av`, so `array_elems_inline` sees a buffer it must not `realloc`/`free`: growing `@_` moves the elements to the heap. Callers end with `strada_stack_args1_done(&sa)`, which frees a grown buffer. Test: `t/bugfix_tests/stack_args1_grows.strada`.
   - `strada_runtime.h` under tcc with `-DHAVE_PCRE2` defines `PCRE2_SIZE` (it is a macro in pcre2.h, which that mode does not include). Checked in `t/tcc_shared_test/run.sh`.
 - `$_` in a module without `main()` is a weak C definition (it was undeclared).
-- Assigning to a tied **parameter** (`func f($v) { $v = ...; }` called with a
-  tied scalar) STOREs into the caller's tied scalar; rebind with a new `my`.
+- (Superseded 2026-12-26: a tied scalar argument is read once on entry; assigning
+  the parameter does not STORE. See "Thirteenth pass", fourth commit.)
 - **Strings (M2g)**: `split(" ", S, LIMIT)` with a nonzero LIMIT keeps a
   trailing empty field and awk mode splits on Unicode spaces; split of `""` is
   always `()`; the VM rewrites `/ /`, `/^/` and regex flags exactly like the
@@ -4817,13 +4817,57 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       than that with the binary's path alone. Once per interpreter start.
       `private_method_check` returns before building anything when the
       program has no private function (about 1,000 instructions).
-  - **Open, each needs a decision**: a tied scalar passed as an argument
-    stays tied in the callee compiled (every read FETCHes, an assignment
-    STOREs into the caller's variable: the 2026-11 rule) and is FETCHed
-    once at the call in the VM (what Perl's `my ($x) = @_` gives); a
-    socket or file handle dropped without `close` is closed at once
-    compiled and at the next collection in the VM; VM traces give no line
-    for the innermost frames of module code.
+  - **Fourth commit (2026-12-26, the user's "fix what remains").**
+    - **A tied scalar passed as an argument is read once, on entry**
+      (compiled; the VM always did, and it is what Perl's
+      `my ($x) = @_` gives). It used to stay tied in the callee: every
+      read called FETCH and an assignment called the caller's STORE (the
+      2026-11 note "Assigning to a tied parameter STOREs into the
+      caller's tied scalar" is no longer true). `gen_function`
+      (CodeGenStmt.strada): in a unit with `uses_tie`, a `$` parameter
+      that is not `int` is taken with `if (strada_scalar_is_tied(p)) p =
+      strada_tied_scalar_fetch(p); else strada_incref(p);` (a boxed one
+      the same way into its cell); such a parameter is never taken
+      without a reference (`skip_wrap` 1 becomes 2). Only a unit that
+      uses tie itself: a module object built on its own keeps a tied
+      argument tied. Elements of a slurpy `array @p` are still the tied
+      values (each is read when it is used). Test
+      `tied_scalar_argument_read_once`.
+    - **VM: a file handle or socket is closed at its last reference**, as
+      compiled code does (it was closed at the next collection: a peer
+      waited for end of input, and output written to a dropped handle
+      was not in the file yet). `VMProgram.dtor_mode` 2: a whole program
+      from a file that has no DESTROY but calls something that can make
+      a handle (the parser notes call names containing open / socket /
+      accept / pipe / unix_: `hnd` in the shared record) runs with the
+      last-reference machinery on. `VM_DZ_TYPES` includes
+      `VM_OBJ_FILEHANDLE` and `VM_OBJ_NATIVE_SV`; a handle wrapper is
+      followed from birth (`vm_dz_track_handle`, at the six
+      `vm_gc_init_hdr(.., VM_OBJ_FILEHANDLE)` sites and for a
+      `STRADA_SOCKET` wrapped as a native value) and `vm_dz_kill` calls
+      `vm_dz_close_handle`: fclose / pclose, or the runtime's close when
+      the wrapper holds the value's only reference; in-memory handles,
+      standard streams and a value another wrapper also holds are left
+      to the collector. The wrapper's memory is still the collector's.
+      In mode 2 closures and scalar references are NOT followed from
+      birth (`g_dz_light`): a handle one of them holds is closed by the
+      collector, later. In a program with a DESTROY (mode 1) handles are
+      followed too. `vm_free` frees the `dz_un` / `dz_hm` / `dz_work` /
+      `dz_stk` arrays (they leaked in every program with the mode on).
+      Checked with `interpreter/test/dz_check` (775 programs, forced and
+      unforced, JIT on and off: 0 failures). **Cost**: VM bench_data
+      +3.25% (562,908,709 -> 581,175,316), the one benchmark that opens
+      a file; baseline rewritten. Test `handle_closed_at_last_reference`.
+    - **A method call records its line in the caller's frame** (compiled:
+      only function calls did, so `core::caller` and traces had no line
+      for a frame inside a method call). The parser stamps `line` on the
+      call node; `gen_method_call_node` wraps the call in
+      `(strada_stack_line_il(N), ...)` when the function tracks a frame.
+      Test `method_call_line_in_trace`.
+  - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
+    so that function is missing from a trace unless the program calls
+    `caller` / `stack_trace` / `exception_trace`; `tr` and `y` take `/`
+    only.
 
 ### Stack Traces and Introspection
 

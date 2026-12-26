@@ -1,0 +1,34 @@
+# EXPECT: 5,6,7 F 00 F 0
+# A parameter is a copy of its argument: a tied scalar is read once, when
+# the function is entered, and assigning the parameter does not STORE.
+# Compiled code kept it tied in the callee (6,8,10; STORE 9).
+package Counter;
+func TIESCALAR(str $class, int $start) scalar { my int $n = $start; return bless(\$n, $class); }
+func FETCH(scalar $self) scalar { my $v = $$self; $$self = $v + 1; return $v; }
+package C;
+our str $log = "";
+func TIESCALAR(str $class) scalar { my int $n = 0; return bless(\$n, $class); }
+func FETCH(scalar $self) scalar { $log .= "F"; return $$self; }
+func STORE(scalar $self, scalar $v) void { $log .= "S" . $v; $$self = $v; }
+func take() str { my str $l = $log; $log = ""; return $l; }
+package main;
+func v(scalar $x) str { return defined($x) ? "" . $x : "undef"; }
+func out(array @r) str {
+    my array @p = ();
+    foreach my $x (@r) { push(@p, v($x)); }
+    return join(",", @p);
+}
+func setit(scalar $v) void { $v = 9; }
+func rd(scalar $v) str { return $v . $v; }
+func main() int {
+    my $c;
+    tie($c, "Counter", 5);
+    my array @o = (out($c, $c, $c));
+    my $t; tie($t, "C");
+    setit($t); push(@o, C::take());
+    push(@o, rd($t)); push(@o, C::take());
+    push(@o, "" . $t);
+    C::take();
+    say(join(" ", @o));
+    return 0;
+}

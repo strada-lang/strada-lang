@@ -5342,6 +5342,9 @@ func gen_function(scalar $cg, scalar $fn) void {
                     }
                     if ($p_sigil eq "@" || $p_sigil eq "%") {
                         emit($cg, "strada_incref(__rawp_" . $c_param_name . "); (*__cell_" . $c_param_name . ") = __rawp_" . $c_param_name . ";\n");
+                    } elsif ($cg->{"uses_tie"} == 1 && $is_int_param == 0) {
+                        # a tied scalar argument is read once, here (below)
+                        emit($cg, "if (strada_scalar_is_tied(__rawp_" . $c_param_name . ")) { (*__cell_" . $c_param_name . ") = strada_tied_scalar_fetch(__rawp_" . $c_param_name . "); } else { (*__cell_" . $c_param_name . ") = strada_copy_scalar_il(__rawp_" . $c_param_name . "); }\n");
                     } else {
                         emit($cg, "(*__cell_" . $c_param_name . ") = strada_copy_scalar_il(__rawp_" . $c_param_name . ");\n");
                     }
@@ -5362,8 +5365,24 @@ func gen_function(scalar $cg, scalar $fn) void {
                     } elsif (cleanup_push_useful($cg) == 0) {
                         $skip_wrap = 2;
                     }
+                    # A parameter is a copy of its argument (Perl's
+                    # `my ($x) = @_`): a tied scalar is read once, on entry.
+                    # It used to stay tied in the callee: every read called
+                    # FETCH again and an assignment called the caller's STORE
+                    # (the VM always took the value). Only in a unit that
+                    # uses tie itself.
+                    my int $tie_take = 0;
+                    if ($cg->{"uses_tie"} == 1 && $is_int_param == 0 && $p_sigil eq "$") {
+                        $tie_take = 1;
+                        if ($skip_wrap == 1) { $skip_wrap = 2; }
+                    }
                     $cg->{"func_param_skip_wrap"}->[$pc] = $skip_wrap;
-                    if ($skip_wrap == 0) {
+                    if ($tie_take == 1) {
+                        emit($cg, "if (strada_scalar_is_tied(" . $c_param_name . ")) { " . $c_param_name . " = strada_tied_scalar_fetch(" . $c_param_name . "); } else { strada_incref(" . $c_param_name . "); }\n");
+                        if ($skip_wrap == 0) {
+                            emit($cg, "strada_cleanup_push_slot((StradaValue **)&" . $c_param_name . ");\n");
+                        }
+                    } elsif ($skip_wrap == 0) {
                         emit($cg, "strada_incref(" . $c_param_name . ");\n");
                         # Push to cleanup stack for exception unwinding
                         # by address: it may be reassigned before a callee throws

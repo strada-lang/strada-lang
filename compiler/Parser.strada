@@ -178,6 +178,12 @@ func parser_note_call(scalar $parser, scalar $call) void {
     my scalar $bare = $bi->{"bare"};
     my int $bk = $bare->{$name} + 0;
     if ($bk == 0) {
+        # a call that can make a file handle or socket (the VM then closes
+        # handles at their last reference)
+        if (index($name, "open") >= 0 || index($name, "socket") >= 0 || index($name, "accept") >= 0
+            || index($name, "pipe") >= 0 || index($name, "unix_") >= 0) {
+            $bi->{"hnd"} = 1;
+        }
         $bk = 3;
         if (index($name, "::") < 0) {
             # one table lookup answers this and the argument limit below
@@ -3534,6 +3540,8 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     # - base_object: the original object (needed for OOP method calls)
                     my scalar $call = ast_new_method_call($field, $field_tok->{"value"});
                     $call->{"base_object"} = $left;
+                    # the call's line, for traces and core::caller
+                    $call->{"line"} = $field_tok->{"line"};
                     # noted for private_method_check: name + package -> place
                     my scalar $mc_bi = parser_bi($parser);
                     my scalar $mc_map = $mc_bi->{"mc"};

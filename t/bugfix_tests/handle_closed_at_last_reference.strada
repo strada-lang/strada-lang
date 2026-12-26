@@ -1,0 +1,31 @@
+# EXPECT: [hello] [] [kept+more] [n1n2n3]
+# A file handle dropped without close() is closed (and its output written)
+# when its last reference goes. The VM kept it open until a collection.
+func writer(str $p) void {
+    my scalar $fh = core::open($p, "w");
+    print($fh, "hello");
+}
+func holder(str $p) scalar {
+    my scalar $fh = core::open($p, "w");
+    print($fh, "kept");
+    my hash %o = (fh => $fh);
+    return \%o;
+}
+func main() int {
+    my str $p = "/tmp/strada_hclr_" . core::getpid();
+    my array @o = ();
+    writer($p);
+    push(@o, "[" . core::slurp($p) . "]");
+    my $k = holder($p);
+    push(@o, "[" . core::slurp($p) . "]");
+    print($k->{"fh"}, "+more");
+    $k = undef;
+    push(@o, "[" . core::slurp($p) . "]");
+    my @hs = ();
+    foreach my $i (1..3) { push(@hs, core::open($p . $i, "w")); print($hs[-1], "n" . $i); }
+    @hs = ();
+    push(@o, "[" . core::slurp($p . "1") . core::slurp($p . "2") . core::slurp($p . "3") . "]");
+    core::unlink($p); core::unlink($p . "1"); core::unlink($p . "2"); core::unlink($p . "3");
+    say(join(" ", @o));
+    return 0;
+}

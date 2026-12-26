@@ -1,0 +1,17 @@
+# EXPECT: 14
+# The frame of a function that is inside a method call knows the call's
+# line (core::caller, traces); compiled code recorded it for function calls only.
+package K;
+func new(str $c) scalar { return bless({}, $c); }
+func where(scalar $self) int {
+    my $c = core::caller();
+    return $c->{"line"};
+}
+package main;
+func main() int {
+    my $o = K::new("K");
+    my int $n = 0;
+    try { $n = $o->where(); } catch ($e) { $n = -1; }
+    say($n);
+    return 0;
+}
