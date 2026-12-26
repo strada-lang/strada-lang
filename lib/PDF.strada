@@ -1,0 +1,1649 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+
+=head1 NAME
+
+PDF - write PDF files
+
+=head1 SYNOPSIS
+
+    use PDF;
+
+    my $pdf = PDF->new({ size => "A4", margin => 50, title => "Hello" });
+    my $page = $pdf->page();
+    $page->text(50, 80, "Hello, world", { font => "Helvetica-Bold", size => 24, color => "#003366" });
+    $page->line(50, 90, 545, 90, { width => 0.5 });
+    $page->rect(50, 110, 100, 40, { fill => "#EEEEEE", stroke => "#888888" });
+    $pdf->save("hello.pdf");
+
+=head1 AN INVOICE
+
+    use PDF;
+
+    my $pdf = PDF->new({ size => "A4", margin => [50, 50, 60, 50], title => "Invoice 2026-0042",
+                         font => "Helvetica", font_size => 10 });
+
+    $pdf->footer(func ($page, $n, $total) {
+        $page->text(50, $page->height() - 30, "Example Ltd, 1 Sample Street, Sampletown", { size => 8, color => "#666666" });
+        $page->text($page->width() - 50, $page->height() - 30, "Page " . $n . " of " . $total,
+                    { size => 8, color => "#666666", align => "right" });
+    });
+
+    my $page = $pdf->page();
+    $page->text(50, 75, "Example Ltd", { font => "Helvetica-Bold", size => 20, color => "#003366" });
+    $page->text($page->width() - 50, 75, "INVOICE", { size => 20, align => "right" });
+    $page->line(50, 85, $page->width() - 50, 85, { color => "#003366" });
+
+    $page->text_box(50, 105, 200, "A. Customer\n2 Other Street\nOthertown", { line_height => 14 });
+    $page->text_box(345, 105, 200, "Invoice no. 2026-0042\nDate 2026-12-26\nDue 2027-01-25", { align => "right", line_height => 14 });
+
+    my array @rows = ();
+    my num $sum = 0;
+    foreach my $i (["Consulting, December", 12, 95.00], ["Hosting, 12 months", 1, 240.00], ["Support", 3, 80.50]) {
+        push(@rows, [$i->[0], $i->[1], sprintf("%.2f", $i->[2]), sprintf("%.2f", $i->[1] * $i->[2])]);
+        $sum += $i->[1] * $i->[2];
+    }
+    push(@rows, [{ text => "Total EUR", colspan => 3, align => "right", font => "Helvetica-Bold" },
+                 { text => sprintf("%.2f", $sum), font => "Helvetica-Bold" }]);
+
+    $pdf->y(190);
+    $pdf->table(\@rows, {
+        columns => [{}, { width => 50, align => "right" }, { width => 80, align => "right" }, { width => 80, align => "right" }],
+        header  => ["Description", "Hours", "Price", "Amount"],
+        header_style => { font => "Helvetica-Bold", fill => "#003366", color => "#FFFFFF" },
+        stripe  => "#F2F5F9",
+    });
+    $pdf->space(20);
+    $pdf->paragraph("Please pay within 30 days. Thank you for your order.");
+    $pdf->save("invoice.pdf");
+
+=head1 DESCRIPTION
+
+Makes PDF 1.5 files. Places and sizes are in points (1/72 inch). B<x> goes to
+the right and B<y> goes down from the upper left corner of the page.
+
+There are two ways to put text on pages, and they can be mixed. The methods of
+a page draw at a place that the program gives. C<paragraph>, C<table> and
+C<space> of the document go on from the current height and begin a new page
+when the current one is full.
+
+Texts are character strings. A mistake (an unknown option, a colour that is
+none, a character the font does not have) is an error that begins with
+"PDF:".
+
+=head2 The document
+
+=over 4
+
+=item C<PDF-E<gt>new(\%options)>
+
+C<size> (C<A3 A4 A5 A6 B5 Letter Legal>, or C<[WIDTH, HEIGHT]>; A4),
+C<landscape> (1), C<margin> (a number, or C<[TOP, RIGHT, BOTTOM, LEFT]>; 50),
+C<font> (C<Helvetica>), C<font_size> (11), C<color> (C<#000000>),
+C<compress> (1; 0 leaves the text and drawing of the pages readable in the
+file, pictures stay packed), C<title>, C<author>, C<subject>, C<keywords>,
+C<creator>, C<created> (seconds since 1970; now).
+
+=item C<page([\%options])>
+
+A new page, which becomes the current one. Options: C<size>, C<landscape>,
+C<margin>; what is not given is as in C<new>.
+
+=item C<pages()>, C<current()>
+
+All pages (a list); the current page, or undef.
+
+=item C<font_file(PATH [, { index =E<gt> N }])>, C<font_data(BYTES [, \%options])>
+
+A TrueType font. The result is given as C<font>. Only the characters in use
+are put into the file, with a map that gives the right text when it is copied
+or searched. The names of the standard fonts (C<Helvetica>, C<Times-Roman>,
+C<Courier>, each also C<-Bold>, C<-Oblique> / C<-Italic>, C<-BoldOblique> /
+C<-BoldItalic>, with C<Times-Bold>, C<Times-Italic>, C<Times-BoldItalic>;
+C<Symbol>, C<ZapfDingbats>) are given as they are; they have the characters of
+Windows-1252 (Western Europe).
+
+=item C<image_file(PATH)>, C<image_data(BYTES)>
+
+A JPEG or PNG picture for C<image> of a page. It is stored once, however
+often it is drawn. C<$i-E<gt>width()> and C<$i-E<gt>height()> are its size in
+pixels.
+
+=item C<header(FUNCTION)>, C<footer(FUNCTION)>
+
+Called for every page when the file is made, with the page, its number (from
+1) and the number of pages. It draws with the methods of the page.
+
+=item C<paragraph(TEXT [, \%options])>
+
+Text over the width between the margins. Options: those of C<text_box>, and
+C<after> (space below; 6), C<x> and C<width> (another left edge and width).
+
+=item C<table(\@rows [, \%options])>
+
+See below.
+
+=item C<space(HEIGHT)>, C<y([Y])>, C<break_page()>
+
+Go down; tell or set the current height; go on with a new page.
+
+=item C<text_width(TEXT [, { font, size }])>, C<wrap(TEXT, WIDTH [, { font, size }])>
+
+The width of one line; the lines (a list) of a text that is broken at spaces
+and "\n". A word that is wider than WIDTH is broken where it must be.
+
+=item C<to_string()>, C<save(PATH)>
+
+The file. More pages can be added afterwards and the file made again.
+
+=back
+
+=head2 A page
+
+=over 4
+
+=item C<text(X, Y, TEXT [, \%options])>
+
+One line; Y is the baseline. Returns the width. Options: C<font>, C<size>,
+C<color>, C<align> (C<left>, C<center>, C<right>: what of the text is at X),
+C<underline>, C<rotate> (degrees, against the clock, around X, Y), C<link>
+(an address, or a page).
+
+=item C<text_box(X, Y, WIDTH, TEXT [, \%options])>
+
+Lines of text; Y is the upper edge. Returns the height used. Options:
+C<font>, C<size>, C<color>, C<underline>, C<align> (also C<justify>),
+C<line_height> (points; 1.25 times the size).
+
+=item C<line(X1, Y1, X2, Y2 [, { width, color, dash }])>
+
+C<dash> is a list like C<[3, 2]>: 3 drawn, 2 not.
+
+=item C<rect(X, Y, WIDTH, HEIGHT [, \%options])>, C<ellipse(X, Y, RX, RY [, \%options])>, C<polygon([[X, Y], ...] [, \%options])>
+
+C<fill>, C<stroke> (colours), C<width> (of the line; 1), C<dash>. Without
+C<fill> and C<stroke> the outline is drawn in black. The X, Y of an ellipse
+are its middle.
+
+=item C<image(IMAGE, X, Y [, { width, height }])>
+
+X, Y is the upper left corner. With one of the two sizes the other follows;
+with none a pixel is a point.
+
+=item C<link(X, Y, WIDTH, HEIGHT, TARGET)>
+
+An area to click on. TARGET is an address (C<http>, C<https>, C<ftp>,
+C<mailto>, C<tel>) or a page of the document.
+
+=item C<width()>, C<height()>, C<number()>
+
+=back
+
+=head2 Tables
+
+Each row is a list of cells; a cell is a text, undef, or a hash reference:
+C<text>, C<colspan>, C<font>, C<size>, C<color>, C<fill>, C<align>.
+
+Options: C<columns> (a list, one hash reference for each column: C<width>,
+C<align>, C<font>, C<size>, C<color>; columns without a width share what is
+left), C<header> (a row that is repeated on every page), C<header_style>
+(C<font size color fill align>), C<stripe> (the background of every second
+row), C<border> (the colour of the lines, C<#BBBBBB>; "" for none),
+C<border_width> (0.5), C<padding> (4), C<x>, C<width>, C<font>, C<size>,
+C<color>, C<line_height>, C<after> (10).
+
+A row that does not fit goes to the next page as a whole. A row that is higher
+than a page is divided between its lines.
+
+=head2 Colours
+
+C<"#RRGGBB">.
+
+=head1 LIMITS
+
+Characters are placed one after the other: there is no shaping (Arabic, Indic
+scripts), no right-to-left order, no ligatures and no kerning. Lines are not
+broken inside Chinese or Japanese text unless they are too long, and words are
+not hyphenated. A character that the font lacks is an error; there is no
+second font to fall back on. No encryption, forms, bookmarks or PDF/A, and
+existing files are not read. See L<PDF::TrueType> and L<PDF::Image> for the
+fonts and pictures that can be used.
+
+The whole file is built in memory.
+
+=head1 SEE ALSO
+
+L<PDF::TrueType>, L<PDF::Image>, L<XLSX>
+
+=cut
+
+package PDF;
+
+use PDF::Metrics;
+use PDF::TrueType;
+use PDF::Image;
+
+version "1.0.0";
+
+# ---------------------------------------------------------------- checks
+
+# every key of OPTS must be one of the words of KNOWN
+func _known(str $what, scalar $opts, str $known) scalar {
+    if (!defined($opts)) {
+        return {};
+    }
+    if (ref($opts) ne "HASH") {
+        throw "PDF: " . $what . ": the options must be a hash reference";
+    }
+    foreach my str $k (keys(%{$opts})) {
+        if ($k !~ /^[a-z_]+$/ || index(" " . $known . " ", " " . $k . " ") < 0) {
+            throw "PDF: " . $what . ": unknown option '" . $k . "'";
+        }
+    }
+    return $opts;
+}
+
+func _num(str $what, scalar $v) num {
+    my str $t = typeof($v);
+    if ($t eq "int") {
+        return $v;
+    }
+    if (!defined($v) || ref($v) ne "" || $v !~ /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/) {
+        throw "PDF: " . $what . " must be a number, not " . (defined($v) ? "'" . $v . "'" : "undef");
+    }
+    my num $n = $v;
+    if ($n > 1000000 || $n < -1000000) {
+        throw "PDF: " . $what . " is out of range: " . $v;
+    }
+    return $n;
+}
+
+func _positive(str $what, scalar $v) num {
+    my num $n = PDF::_num($what, $v);
+    if ($n <= 0 || $n > 1000000) {
+        throw "PDF: " . $what . " must be more than 0, not " . $v;
+    }
+    return $n;
+}
+
+func _not_negative(str $what, scalar $v) num {
+    my num $n = PDF::_num($what, $v);
+    if ($n < 0) {
+        throw "PDF: " . $what . " must not be negative: " . $v;
+    }
+    return $n;
+}
+
+# a number as PDF writes it
+func _n(num $v) str {
+    my str $s = sprintf("%.3f", $v);
+    $s =~ s/\.?0+$//;
+    return $s eq "-0" || $s eq "" ? "0" : $s;
+}
+
+# "R G B", each 0 to 1
+func _rgb(str $what, scalar $c) str {
+    if (!defined($c) || $c !~ /^#[0-9A-Fa-f]{6}$/) {
+        throw "PDF: " . $what . ": '" . ($c // "undef") . "' is not a colour like #RRGGBB";
+    }
+    return PDF::_n(hex(substr($c, 1, 2)) / 255.0) . " " . PDF::_n(hex(substr($c, 3, 2)) / 255.0) . " " . PDF::_n(hex(substr($c, 5, 2)) / 255.0);
+}
+
+# a string object from bytes
+func _string(str $b) str {
+    if ($b =~ /[\\()\r\n]/) {
+        $b =~ s/\\/\\\\/g;
+        $b =~ s/\(/\\(/g;
+        $b =~ s/\)/\\)/g;
+        $b =~ s/\r/\\r/g;
+        $b =~ s/\n/\\n/g;
+    }
+    return "(" . $b . ")";
+}
+
+# a text for the document information: ASCII, or UTF-16
+func _info(str $s) str {
+    if ($s =~ /^[\x20-\x7E]*$/) {
+        return PDF::_string($s);
+    }
+    my array @h = ("FEFF");
+    my int $i = 0;
+    my int $n = length($s);
+    while ($i < $n) {
+        push(@h, PDF::_utf16(ord(substr($s, $i, 1))));
+        $i++;
+    }
+    return "<" . join("", @h) . ">";
+}
+
+func _utf16(int $c) str {
+    if ($c > 0xFFFF) {
+        return sprintf("%04X%04X", 0xD800 + (($c - 0x10000) >> 10), 0xDC00 + (($c - 0x10000) & 1023));
+    }
+    return sprintf("%04X", $c);
+}
+
+func _chars(str $what, scalar $s) str {
+    if (!defined($s) || ref($s) ne "") {
+        throw "PDF: " . $what . " needs a text, not " . (defined($s) ? "a reference" : "undef");
+    }
+    if (!utf8::valid($s)) {
+        throw "PDF: " . $what . ": the text is not valid UTF-8";
+    }
+    return $s;
+}
+
+# ---------------------------------------------------------------- document
+
+func new(str $class, scalar $opts = undef) scalar {
+    my $o = PDF::_known("new", $opts, "size landscape margin font font_size color compress title author subject keywords creator created");
+    my hash %self = ();
+    $self{"pages"} = [];
+    $self{"cur"} = undef;
+    $self{"y"} = 0;
+    $self{"fonts"} = {};
+    $self{"nfont"} = 0;
+    $self{"images"} = [];
+    $self{"info"} = {};
+    $self{"making"} = 0;
+    my $s = bless(\%self, $class);
+    foreach my str $k ("title", "author", "subject", "keywords", "creator") {
+        if (defined($o->{$k})) {
+            $s->{"info"}->{$k} = PDF::_chars($k, $o->{$k});
+        }
+    }
+    $s->{"created"} = $o->{"created"} // core::time();
+    if ($s->{"created"} !~ /^[0-9]{1,11}$/) {
+        throw "PDF: created must be a number of seconds since 1970, not '" . $s->{"created"} . "'";
+    }
+    my $z = $o->{"compress"} // 1;
+    if ($z ne "0" && $z ne "1") {
+        throw "PDF: compress must be 0 or 1, not '" . $z . "'";
+    }
+    $s->{"compress"} = $z ? 1 : 0;
+    ($s->{"w"}, $s->{"h"}) = PDF::_paper($o->{"size"} // "A4", $o->{"landscape"});
+    $s->{"margin"} = PDF::_margin($o->{"margin"} // 50);
+    $s->{"font"} = $s->_font($o->{"font"} // "Helvetica");
+    $s->{"font_size"} = PDF::_positive("font_size", $o->{"font_size"} // 11);
+    $s->{"color"} = $o->{"color"} // "#000000";
+    PDF::_rgb("color", $s->{"color"});
+    return $s;
+}
+
+func _paper(scalar $size, scalar $landscape) array {
+    my num $w = 0;
+    my num $h = 0;
+    if (ref($size) eq "ARRAY") {
+        if (scalar(@{$size}) != 2) {
+            throw "PDF: size must be a name or [WIDTH, HEIGHT]";
+        }
+        $w = PDF::_positive("the width of the page", $size->[0]);
+        $h = PDF::_positive("the height of the page", $size->[1]);
+    } else {
+        my hash %named = (a3 => [841.89, 1190.551], a4 => [595.276, 841.89], a5 => [419.528, 595.276], a6 => [297.638, 419.528],
+                          b5 => [498.898, 708.661], letter => [612, 792], legal => [612, 1008]);
+        my $p = $named{lc($size)};
+        if (!defined($p)) {
+            throw "PDF: unknown page size '" . $size . "' (A3 A4 A5 A6 B5 Letter Legal or [WIDTH, HEIGHT])";
+        }
+        $w = $p->[0];
+        $h = $p->[1];
+    }
+    if ($w < 3 || $h < 3 || $w > 14400 || $h > 14400) {
+        throw "PDF: a page must be between 3 and 14400 points wide and high";
+    }
+    if ($landscape) {
+        return ($h, $w);
+    }
+    return ($w, $h);
+}
+
+func _margin(scalar $m) scalar {
+    if (ref($m) eq "ARRAY") {
+        if (scalar(@{$m}) != 4) {
+            throw "PDF: margin must be a number or [TOP, RIGHT, BOTTOM, LEFT]";
+        }
+        return [map { PDF::_not_negative("margin", $_); } @{$m}];
+    }
+    my num $v = PDF::_not_negative("margin", $m);
+    return [$v, $v, $v, $v];
+}
+
+func page(scalar $self, scalar $opts = undef) scalar {
+    my $o = PDF::_known("page", $opts, "size landscape margin");
+    if ($self->{"making"}) {
+        throw "PDF: a header or footer cannot add pages";
+    }
+    my num $w = $self->{"w"};
+    my num $h = $self->{"h"};
+    if (defined($o->{"size"})) {
+        ($w, $h) = PDF::_paper($o->{"size"}, $o->{"landscape"});
+    } elsif (defined($o->{"landscape"})) {
+        if (($o->{"landscape"} ? 1 : 0) != ($w > $h ? 1 : 0)) {
+            ($w, $h) = ($h, $w);
+        }
+    }
+    my $m = defined($o->{"margin"}) ? PDF::_margin($o->{"margin"}) : $self->{"margin"};
+    if ($m->[0] + $m->[2] >= $h || $m->[1] + $m->[3] >= $w) {
+        throw "PDF: the margins leave no room on the page";
+    }
+    return $self->_add_page($w, $h, $m);
+}
+
+func _add_page(scalar $self, num $w, num $h, scalar $m) scalar {
+    if ($self->{"making"}) {
+        throw "PDF: a header or footer cannot add pages";
+    }
+    my hash %p = ();
+    $p{"doc"} = $self;
+    core::weaken($p{"doc"});
+    $p{"w"} = $w;
+    $p{"h"} = $h;
+    $p{"margin"} = $m;
+    $p{"number"} = scalar(@{$self->{"pages"}}) + 1;
+    $p{"out"} = [];
+    $p{"links"} = [];
+    my $page = bless(\%p, "PDF::Page");
+    push(@{$self->{"pages"}}, $page);
+    $self->{"cur"} = $page;
+    $self->{"y"} = $m->[0];
+    return $page;
+}
+
+func pages(scalar $self) array {
+    return @{$self->{"pages"}};
+}
+
+func current(scalar $self) scalar {
+    return $self->{"cur"};
+}
+
+func header(scalar $self, scalar $f) void {
+    $self->{"header"} = PDF::_hook("header", $f);
+}
+
+func footer(scalar $self, scalar $f) void {
+    $self->{"footer"} = PDF::_hook("footer", $f);
+}
+
+func _hook(str $what, scalar $f) scalar {
+    if (defined($f) && ref($f) ne "CODE") {
+        throw "PDF: " . $what . " needs a function";
+    }
+    return $f;
+}
+
+# ---------------------------------------------------------------- fonts
+
+func font_file(scalar $self, str $path, scalar $opts = undef) scalar {
+    if (!(-f $path)) {
+        throw "PDF: there is no font file " . $path;
+    }
+    return $self->font_data(core::slurp($path), $opts);
+}
+
+func font_data(scalar $self, str $data, scalar $opts = undef) scalar {
+    my $t = PDF::TrueType->new($data, $opts);
+    if (!$t->may_embed()) {
+        throw "PDF: the licence of the font " . $t->name() . " does not allow it to be embedded";
+    }
+    $self->{"nfont"}++;
+    my hash %f = ();
+    $f{"id"} = "F" . $self->{"nfont"};
+    $f{"name"} = $t->name();
+    $f{"tt"} = $t;
+    $f{"raw"} = $t->may_subset() ? "" : $data;
+    $f{"units"} = $t->units();
+    $f{"ascent"} = $t->ascent() * 1000.0 / $t->units();
+    $f{"descent"} = $t->descent() * 1000.0 / $t->units();
+    $f{"cid"} = {};
+    $f{"used"} = [];
+    $f{"wide"} = {};
+    $f{"words"} = {};
+    $f{"nwords"} = 0;
+    my $font = bless(\%f, "PDF::Font");
+    $self->{"fonts"}->{$f{"id"}} = $font;
+    return $font;
+}
+
+# the font object for a name or a font object
+func _font(scalar $self, scalar $f) scalar {
+    if (ref($f) eq "PDF::Font") {
+        my $mine = $self->{"fonts"}->{$f->{"id"}};
+        if (!defined($mine) || $mine != $f) {
+            throw "PDF: the font " . $f->{"name"} . " belongs to another document";
+        }
+        return $f;
+    }
+    if (!defined($f) || ref($f) ne "") {
+        throw "PDF: font must be the name of a standard font or the result of font_file";
+    }
+    my $known = $self->{"fonts"}->{$f};
+    if (defined($known) && !defined($known->{"tt"})) {
+        return $known;
+    }
+    $self->{"nfont"}++;
+    my hash %n = ();
+    $n{"id"} = "F" . $self->{"nfont"};
+    $n{"name"} = $f;
+    $n{"wide"} = {};
+    $n{"code"} = {};
+    $n{"words"} = {};
+    $n{"nwords"} = 0;
+    if ($f =~ /^Courier(?:-Bold|-Oblique|-BoldOblique)?$/) {
+        PDF::_load_widths(\%n, "32" . (" 600" x 224) . "||629 -157");
+    } else {
+        my str $t = PDF::Metrics::table($f);
+        if ($t eq "") {
+            throw "PDF: '" . $f . "' is not one of the standard fonts (give a TrueType font with font_file)";
+        }
+        PDF::_load_widths(\%n, $t);
+    }
+    my $font = bless(\%n, "PDF::Font");
+    # by name for the lookup above; the file is written from this table too
+    $self->{"fonts"}->{$f} = $font;
+    return $font;
+}
+
+func _load_widths(scalar $n, str $table) void {
+    my ($w, $u, $a) = split(/\|/, $table);
+    my array @w = split(" ", $w);
+    my int $first = shift(@w);
+    my array @u = $u eq "" ? () : split(" ", $u);
+    my ($up, $down) = split(" ", $a);
+    $n->{"ascent"} = $up + 0;
+    $n->{"descent"} = $down + 0;
+    # Windows-1252, 0x80 to 0x9F
+    my array @cp = (0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+                    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178);
+    my int $i = 0;
+    my hash %map = ();
+    foreach my str $x (@w) {
+        my int $c = $first + $i;
+        my int $ch = $c;
+        if (scalar(@u)) {
+            $ch = hex($u[$i]);
+        } elsif ($c == 127) {
+            $ch = 0;
+        } elsif ($c >= 128 && $c < 160) {
+            $ch = $cp[$c - 128];
+        }
+        if ($ch != 0 && $x ne "0") {
+            my str $s = chr($ch);
+            $n->{"code"}->{$s} = $c;
+            $n->{"wide"}->{$s} = $x + 0;
+            $map{$c} = $ch;
+        }
+        $i++;
+    }
+    if (scalar(@u)) {
+        $n->{"map"} = \%map;
+        # both letters that look like these signs
+        foreach my $two ([0x2206, 0x0394], [0x2126, 0x03A9], [0x00B5, 0x03BC]) {
+            foreach my $pair ([$two->[0], $two->[1]], [$two->[1], $two->[0]]) {
+                my str $have = chr($pair->[0]);
+                my str $not = chr($pair->[1]);
+                if (defined($n->{"code"}->{$have}) && !defined($n->{"code"}->{$not})) {
+                    $n->{"code"}->{$not} = $n->{"code"}->{$have};
+                    $n->{"wide"}->{$not} = $n->{"wide"}->{$have};
+                }
+            }
+        }
+    }
+}
+
+# font, size and colour out of options, with those of BASE for what is not there
+func _style(scalar $self, str $what, scalar $o, scalar $base) scalar {
+    my hash %s = ();
+    $s{"font"} = defined($o->{"font"}) ? $self->_font($o->{"font"}) : $base->{"font"};
+    $s{"size"} = defined($o->{"size"}) ? PDF::_positive($what . ": size", $o->{"size"}) : $base->{"size"};
+    $s{"color"} = $o->{"color"} // $base->{"color"};
+    if (defined($o->{"color"})) {
+        PDF::_rgb($what . ": color", $s{"color"});
+    }
+    return \%s;
+}
+
+func _base(scalar $self) scalar {
+    return { font => $self->{"font"}, size => $self->{"font_size"}, color => $self->{"color"} };
+}
+
+func text_width(scalar $self, scalar $text, scalar $opts = undef) num {
+    my $o = PDF::_known("text_width", $opts, "font size");
+    my $s = $self->_style("text_width", $o, $self->_base());
+    return $s->{"font"}->_width(PDF::_one_line("text_width", $text)) * $s->{"size"} / 1000;
+}
+
+func wrap(scalar $self, scalar $text, num $width, scalar $opts = undef) array {
+    my $o = PDF::_known("wrap", $opts, "font size");
+    my $s = $self->_style("wrap", $o, $self->_base());
+    my array @l = map { $_->[0]; } $s->{"font"}->_wrap(PDF::_chars("wrap", $text), PDF::_positive("wrap: width", $width) * 1000 / $s->{"size"});
+    return @l;
+}
+
+func _one_line(str $what, scalar $text) str {
+    my str $t = PDF::_chars($what, $text);
+    if ($t =~ /[\x00-\x1F\x7F]/) {
+        throw "PDF: " . $what . ": the text has a control character; use text_box for more than one line";
+    }
+    return $t;
+}
+
+# ---------------------------------------------------------------- pictures
+
+func image_file(scalar $self, str $path) scalar {
+    if (!(-f $path)) {
+        throw "PDF: there is no picture " . $path;
+    }
+    return $self->image_data(core::slurp($path));
+}
+
+func image_data(scalar $self, str $data) scalar {
+    my $i = PDF::Image::read($data);
+    $i->{"id"} = "I" . (scalar(@{$self->{"images"}}) + 1);
+    my $img = bless($i, "PDF::Picture");
+    push(@{$self->{"images"}}, $img);
+    return $img;
+}
+
+# ---------------------------------------------------------------- flowing text
+
+func _here(scalar $self) scalar {
+    if ($self->{"making"}) {
+        throw "PDF: a header or footer draws with the methods of the page";
+    }
+    if (!defined($self->{"cur"})) {
+        $self->page();
+    }
+    return $self->{"cur"};
+}
+
+func break_page(scalar $self) scalar {
+    my $p = $self->_here();
+    return $self->_add_page($p->{"w"}, $p->{"h"}, $p->{"margin"});
+}
+
+func y(scalar $self, scalar $y = undef) num {
+    my $p = $self->_here();
+    if (defined($y)) {
+        my num $v = PDF::_not_negative("y", $y);
+        if ($v > $p->{"h"}) {
+            throw "PDF: y " . $y . " is below the page";
+        }
+        $self->{"y"} = $v;
+    }
+    return $self->{"y"};
+}
+
+func space(scalar $self, scalar $h) void {
+    $self->_here();
+    $self->{"y"} = $self->{"y"} + PDF::_not_negative("space", $h);
+}
+
+# the lowest y for text on the current page
+func _bottom(scalar $self) num {
+    my $p = $self->{"cur"};
+    return $p->{"h"} - $p->{"margin"}->[2];
+}
+
+func paragraph(scalar $self, scalar $text, scalar $opts = undef) void {
+    my $o = PDF::_known("paragraph", $opts, "font size color underline align line_height after x width");
+    my $p = $self->_here();
+    my $b = PDF::Page::_box_options($self, "paragraph", $o);
+    my num $x = PDF::_num("paragraph: x", $o->{"x"} // $p->{"margin"}->[3]);
+    my num $w = PDF::_positive("paragraph: width", $o->{"width"} // $p->{"w"} - $p->{"margin"}->[1] - $x);
+    my num $after = PDF::_not_negative("paragraph: after", $o->{"after"} // 6);
+    foreach my $l ($b->{"font"}->_wrap(PDF::_chars("paragraph", $text), $w * 1000 / $b->{"size"})) {
+        if ($self->{"y"} + $b->{"lead"} > $self->_bottom() + 0.001) {
+            if ($self->{"y"} > $self->{"cur"}->{"margin"}->[0]) {
+                $self->break_page();
+            }
+            $p = $self->{"cur"};
+        }
+        $p->_line_of_box($x, $self->{"y"}, $w, $l, $b);
+        $self->{"y"} = $self->{"y"} + $b->{"lead"};
+    }
+    $self->{"y"} = $self->{"y"} + $after;
+}
+
+# ---------------------------------------------------------------- tables
+
+func table(scalar $self, scalar $rows, scalar $opts = undef) void {
+    my $o = PDF::_known("table", $opts, "columns header header_style stripe border border_width padding x width font size color line_height after");
+    if (ref($rows) ne "ARRAY") {
+        throw "PDF: table needs a reference to a list of rows";
+    }
+    my $p = $self->_here();
+    my hash %t = ();
+    $t{"x"} = PDF::_num("table: x", $o->{"x"} // $p->{"margin"}->[3]);
+    my num $width = PDF::_positive("table: width", $o->{"width"} // $p->{"w"} - $p->{"margin"}->[1] - $t{"x"});
+    $t{"pad"} = PDF::_not_negative("table: padding", $o->{"padding"} // 4);
+    $t{"lh"} = defined($o->{"line_height"}) ? PDF::_positive("table: line_height", $o->{"line_height"}) : 0;
+    $t{"border"} = $o->{"border"} // "#BBBBBB";
+    if ($t{"border"} ne "") {
+        PDF::_rgb("table: border", $t{"border"});
+    }
+    $t{"bw"} = PDF::_positive("table: border_width", $o->{"border_width"} // 0.5);
+    if (defined($o->{"stripe"})) {
+        PDF::_rgb("table: stripe", $o->{"stripe"});
+    }
+    my $base = $self->_style("table", $o, $self->_base());
+    $base->{"align"} = "left";
+
+    # the columns
+    my $cols = $o->{"columns"};
+    my int $n = 0;
+    if (defined($cols)) {
+        if (ref($cols) ne "ARRAY" || scalar(@{$cols}) == 0) {
+            throw "PDF: table: columns must be a list of hash references";
+        }
+        $n = scalar(@{$cols});
+    } else {
+        my $first = $o->{"header"} // $rows->[0];
+        if (!defined($first)) {
+            return;
+        }
+        if (ref($first) ne "ARRAY") {
+            throw "PDF: table: a row must be a list of cells";
+        }
+        foreach my $c (@{$first}) {
+            $n += ref($c) eq "HASH" ? int($c->{"colspan"} // 1) : 1;
+        }
+        $cols = [];
+    }
+    my array @styles = ();
+    my array @w = ();
+    my num $given = 0;
+    my int $open = 0;
+    my int $i = 0;
+    while ($i < $n) {
+        my $c = PDF::_known("table: column", $cols->[$i], "width align font size color");
+        push(@styles, $self->_cell_style("table: column", $c, $base));
+        if (defined($c->{"width"})) {
+            push(@w, PDF::_positive("table: column width", $c->{"width"}));
+            $given += $w[$i];
+        } else {
+            push(@w, 0);
+            $open++;
+        }
+        $i++;
+    }
+    if ($open > 0) {
+        my num $share = ($width - $given) / $open;
+        if ($share <= 2 * $t{"pad"}) {
+            throw "PDF: table: the widths of the columns leave no room for the others";
+        }
+        @w = map { $_ == 0 ? $share : $_; } @w;
+    }
+    $t{"n"} = $n;
+    $t{"w"} = \@w;
+    $t{"styles"} = \@styles;
+
+    my scalar $head = undef;
+    if (defined($o->{"header"})) {
+        my $hs = PDF::_known("table: header_style", $o->{"header_style"}, "font size color fill align");
+        $head = $self->_layout_row(\%t, $o->{"header"}, $hs, undef, "the header");
+    } elsif (defined($o->{"header_style"})) {
+        throw "PDF: table: header_style without a header";
+    }
+    my num $top = $self->{"y"};
+    my int $drawn = 0;
+    my int $r = 0;
+    my int $total = scalar(@{$rows});
+    while ($r < $total) {
+        my $row = $self->_layout_row(\%t, $rows->[$r], undef, $r % 2 == 1 ? $o->{"stripe"} : undef, "row " . ($r + 1));
+        my num $need = $row->{"h"} + ($drawn || !defined($head) ? 0 : $head->{"h"});
+        if ($self->{"y"} + $need > $self->_bottom() + 0.001 && $self->{"y"} > $self->{"cur"}->{"margin"}->[0]) {
+            $self->break_page();
+            $drawn = 0;
+        }
+        if (!$drawn) {
+            $self->_draw_head(\%t, $head);
+            $drawn = 1;
+        }
+        # a row that is higher than the page: as many lines as there is room for
+        while ($self->{"y"} + $row->{"h"} > $self->_bottom() + 0.001) {
+            my $two = $self->_split_row(\%t, $row, $self->_bottom() - $self->{"y"});
+            $self->_draw_row(\%t, $two->[0]);
+            $row = $two->[1];
+            $self->break_page();
+            $self->_draw_head(\%t, $head);
+        }
+        $self->_draw_row(\%t, $row);
+        $r++;
+    }
+    if ($total == 0 && defined($head)) {
+        if ($self->{"y"} + $head->{"h"} > $self->_bottom() && $self->{"y"} > $self->{"cur"}->{"margin"}->[0]) {
+            $self->break_page();
+        }
+        $self->_draw_head(\%t, $head);
+    }
+    $self->{"y"} = $self->{"y"} + PDF::_not_negative("table: after", $o->{"after"} // 10);
+}
+
+func _cell_style(scalar $self, str $what, scalar $o, scalar $base) scalar {
+    my $s = $self->_style($what, $o, $base);
+    $s->{"align"} = $o->{"align"} // $base->{"align"};
+    PDF::_align($what, $s->{"align"}, 1);
+    return $s;
+}
+
+func _align(str $what, scalar $a, int $justify) void {
+    if ($a ne "left" && $a ne "center" && $a ne "right" && !($justify && $a eq "justify")) {
+        throw "PDF: " . $what . ": align must be left, center" . ($justify ? ", right or justify" : " or right") . ", not '" . $a . "'";
+    }
+}
+
+func _layout_row(scalar $self, scalar $t, scalar $cells, scalar $over, scalar $fill, str $name) scalar {
+    if (ref($cells) ne "ARRAY") {
+        throw "PDF: table: " . $name . " must be a list of cells";
+    }
+    my array @out = ();
+    my int $col = 0;
+    my num $x = $t->{"x"};
+    my num $high = 0;
+    my num $pad = $t->{"pad"};
+    foreach my $c (@{$cells}) {
+        my str $what = "table: " . $name . ", cell " . (scalar(@out) + 1);
+        my $o = ref($c) eq "HASH" ? PDF::_known($what, $c, "text colspan font size color fill align") : { text => $c };
+        my $span = $o->{"colspan"} // 1;
+        if ($span !~ /^[1-9][0-9]{0,4}$/) {
+            throw "PDF: " . $what . ": colspan must be a whole number from 1, not '" . $span . "'";
+        }
+        if ($col + $span > $t->{"n"}) {
+            throw "PDF: table: " . $name . " has more than " . $t->{"n"} . " columns";
+        }
+        my $s = $t->{"styles"}->[$col];
+        if (defined($over)) {
+            $s = $self->_cell_style("table: header_style", $over, $s);
+        }
+        if (ref($c) eq "HASH") {
+            $s = $self->_cell_style($what, $o, $s);
+        }
+        my num $w = 0;
+        my int $k = 0;
+        while ($k < $span) {
+            $w += $t->{"w"}->[$col + $k];
+            $k++;
+        }
+        if ($w <= 2 * $pad) {
+            throw "PDF: " . $what . ": the column is narrower than its padding";
+        }
+        my hash %b = ();
+        $b{"x"} = $x;
+        $b{"w"} = $w;
+        $b{"style"} = PDF::Page::_with_lead($s, $t->{"lh"});
+        $b{"fill"} = $o->{"fill"} // (defined($over) ? $over->{"fill"} : undef) // $fill;
+        if (defined($b{"fill"})) {
+            PDF::_rgb($what . ": fill", $b{"fill"});
+        }
+        my $text = $o->{"text"} // "";
+        $b{"lines"} = $text eq "" ? [] : [$s->{"font"}->_wrap(PDF::_chars($what, $text), ($w - 2 * $pad) * 1000 / $s->{"size"})];
+        my int $nl = scalar(@{$b{"lines"}});
+        my num $h = ($nl ? $nl : 1) * $b{"style"}->{"lead"} + 2 * $pad;
+        if ($h > $high) {
+            $high = $h;
+        }
+        push(@out, \%b);
+        $x += $w;
+        $col += $span;
+    }
+    if ($col != $t->{"n"}) {
+        throw "PDF: table: " . $name . " has " . $col . " columns, not " . $t->{"n"};
+    }
+    return { cells => \@out, h => $high };
+}
+
+func _draw_head(scalar $self, scalar $t, scalar $head) void {
+    if (defined($head)) {
+        if ($self->{"y"} + $head->{"h"} > $self->_bottom() + 0.001) {
+            throw "PDF: table: the header is higher than the page";
+        }
+        $self->_draw_row($t, $head);
+    }
+}
+
+func _draw_row(scalar $self, scalar $t, scalar $row) void {
+    my $p = $self->{"cur"};
+    my num $y = $self->{"y"};
+    foreach my $c (@{$row->{"cells"}}) {
+        if (defined($c->{"fill"})) {
+            $p->rect($c->{"x"}, $y, $c->{"w"}, $row->{"h"}, { fill => $c->{"fill"} });
+        }
+    }
+    foreach my $c (@{$row->{"cells"}}) {
+        if ($t->{"border"} ne "") {
+            $p->rect($c->{"x"}, $y, $c->{"w"}, $row->{"h"}, { stroke => $t->{"border"}, width => $t->{"bw"} });
+        }
+        my num $at = $y + $t->{"pad"};
+        foreach my $l (@{$c->{"lines"}}) {
+            $p->_line_of_box($c->{"x"} + $t->{"pad"}, $at, $c->{"w"} - 2 * $t->{"pad"}, $l, $c->{"style"});
+            $at += $c->{"style"}->{"lead"};
+        }
+    }
+    $self->{"y"} = $y + $row->{"h"};
+}
+
+# the lines of ROW that fit in ROOM, and the others, as two rows
+func _split_row(scalar $self, scalar $t, scalar $row, num $room) scalar {
+    my array @a = ();
+    my array @b = ();
+    my num $ha = 0;
+    my num $hb = 0;
+    my num $pad = $t->{"pad"};
+    my int $moved = 0;
+    foreach my $c (@{$row->{"cells"}}) {
+        my num $lead = $c->{"style"}->{"lead"};
+        my int $fit = int(($room - 2 * $pad) / $lead + 0.001);
+        my array @l = @{$c->{"lines"}};
+        if ($fit < 0) {
+            $fit = 0;
+        }
+        if ($fit > scalar(@l)) {
+            $fit = scalar(@l);
+        }
+        $moved += $fit;
+        my hash %x = %{$c};
+        my hash %z = %{$c};
+        my array @now = splice(@l, 0, $fit);
+        $x{"lines"} = [@now];
+        $z{"lines"} = [@l];
+        push(@a, \%x);
+        push(@b, \%z);
+        my num $h1 = ($fit ? $fit : 1) * $lead + 2 * $pad;
+        my num $h2 = (scalar(@l) ? scalar(@l) : 1) * $lead + 2 * $pad;
+        if ($h1 > $ha) { $ha = $h1; }
+        if ($h2 > $hb) { $hb = $h2; }
+    }
+    if ($moved == 0) {
+        throw "PDF: table: a line of a cell is higher than the page";
+    }
+    return [{ cells => \@a, h => $ha }, { cells => \@b, h => $hb }];
+}
+
+# ---------------------------------------------------------------- the file
+
+func to_string(scalar $self) str {
+    my int $n = scalar(@{$self->{"pages"}});
+    if ($n == 0) {
+        throw "PDF: the document has no pages";
+    }
+    if ($self->{"making"}) {
+        throw "PDF: a header or footer cannot make the file";
+    }
+    # what headers and footers draw is kept apart, so the file can be made again
+    my array @extra = ();
+    $self->{"making"} = 1;
+    try {
+        my int $i = 0;
+        while ($i < $n) {
+            my $p = $self->{"pages"}->[$i];
+            my $out = $p->{"out"};
+            my $links = $p->{"links"};
+            $p->{"out"} = [];
+            $p->{"links"} = [];
+            try {
+                foreach my str $k ("header", "footer") {
+                    if (defined($self->{$k})) {
+                        $self->{$k}->($p, $i + 1, $n);
+                    }
+                }
+                push(@extra, [$p->{"out"}, $p->{"links"}]);
+            } finally {
+                $p->{"out"} = $out;
+                $p->{"links"} = $links;
+            }
+            $i++;
+        }
+    } finally {
+        $self->{"making"} = 0;
+    }
+
+    # objects: 1 catalog, 2 page tree, 3 information, 4 the names of fonts and
+    # pictures, then two for each page, then the rest
+    my array @obj = ();
+    my int $first = 5;
+    my int $next = $first + 2 * $n;
+    $obj[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+    my array @fonts = ();
+    foreach my str $k (sort(keys(%{$self->{"fonts"}}))) {
+        my $f = $self->{"fonts"}->{$k};
+        if ($f->{"in_use"}) {
+            push(@fonts, "/" . $f->{"id"} . " " . $next . " 0 R");
+            my array @o = $f->_objects($next, $self->{"compress"});
+            foreach my str $x (@o) {
+                $obj[$next] = $x;
+                $next++;
+            }
+        }
+    }
+    my array @pics = ();
+    foreach my $i (@{$self->{"images"}}) {
+        if ($i->{"in_use"}) {
+            push(@pics, "/" . $i->{"id"} . " " . $next . " 0 R");
+            my str $m = "";
+            if (defined($i->{"mask"})) {
+                $m = " /SMask " . ($next + 1) . " 0 R";
+                $obj[$next + 1] = PDF::_stream("/Type /XObject /Subtype /Image " . $i->{"mask"}->{"dict"}, $i->{"mask"}->{"data"});
+            }
+            $obj[$next] = PDF::_stream("/Type /XObject /Subtype /Image " . $i->{"dict"} . $m, $i->{"data"});
+            $next += defined($i->{"mask"}) ? 2 : 1;
+        }
+    }
+    $obj[4] = "<< /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] /Font << " . join(" ", @fonts) . " >> /XObject << " . join(" ", @pics) . " >> >>";
+    my array @kids = ();
+    my int $i = 0;
+    while ($i < $n) {
+        my $p = $self->{"pages"}->[$i];
+        my int $o = $first + 2 * $i;
+        push(@kids, $o . " 0 R");
+        my array @an = ();
+        foreach my $l (@{$p->{"links"}}, @{$extra[$i]->[1]}) {
+            my str $go = "";
+            if (ref($l->[4]) eq "PDF::Page") {
+                my $to = $l->[4];
+                $go = "/Dest [" . ($first + 2 * ($to->{"number"} - 1)) . " 0 R /XYZ 0 " . PDF::_n($to->{"h"}) . " null]";
+            } else {
+                $go = "/A << /S /URI /URI " . PDF::_string($l->[4]) . " >>";
+            }
+            push(@an, "<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [" . join(" ", map { PDF::_n($_); } ($l->[0], $l->[1], $l->[2], $l->[3])) . "] " . $go . " >>");
+        }
+        $obj[$o] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " . PDF::_n($p->{"w"}) . " " . PDF::_n($p->{"h"}) . "] /Resources 4 0 R /Contents " . ($o + 1) . " 0 R"
+            . (scalar(@an) ? " /Annots [" . join("\n", @an) . "]" : "") . " >>";
+        $obj[$o + 1] = PDF::_packed("", join("", @{$p->{"out"}}, @{$extra[$i]->[0]}), $self->{"compress"});
+        $i++;
+    }
+    $obj[2] = "<< /Type /Pages /Count " . $n . " /Kids [" . join(" ", @kids) . "] >>";
+    my array @info = ();
+    foreach my str $k ("title", "author", "subject", "keywords", "creator") {
+        if (defined($self->{"info"}->{$k})) {
+            push(@info, "/" . ucfirst($k) . " " . PDF::_info($self->{"info"}->{$k}));
+        }
+    }
+    my $tm = core::gmtime($self->{"created"});
+    $obj[3] = "<< " . join(" ", @info) . " /Producer (Strada PDF) /CreationDate (D:"
+        . sprintf("%04d%02d%02d%02d%02d%02dZ", $tm->{"year"} + 1900, $tm->{"mon"} + 1, $tm->{"mday"}, $tm->{"hour"}, $tm->{"min"}, $tm->{"sec"}) . ") >>";
+
+    my str $start = "%PDF-1.5\n%" . core::pack("C*", 0xE2, 0xE3, 0xCF, 0xD3) . "\n";
+    my array @file = ($start);
+    my int $at = core::byte_length($start);
+    my array @xref = ("0000000000 65535 f \n");
+    my int $k = 1;
+    my str $id = "";
+    while ($k < $next) {
+        my str $x = $k . " 0 obj\n" . $obj[$k] . "\nendobj\n";
+        push(@xref, sprintf("%010d 00000 n \n", $at));
+        push(@file, $x);
+        $at += core::byte_length($x);
+        # the file's identifier comes from its contents
+        $id = $id . sprintf("%08x", core::crc32($x));
+        if (length($id) > 4000) {
+            $id = PDF::_digest($id);
+        }
+        $k++;
+    }
+    $id = PDF::_digest($id);
+    push(@file, "xref\n0 " . $next . "\n" . join("", @xref) . "trailer\n<< /Size " . $next . " /Root 1 0 R /Info 3 0 R /ID [<" . $id . "> <" . $id . ">] >>\nstartxref\n" . $at . "\n%%EOF\n");
+    return join("", @file);
+}
+
+func _digest(str $s) str {
+    return join("", map { sprintf("%08x", core::crc32($_ . $s)); } (1 .. 4));
+}
+
+func _stream(str $dict, str $data) str {
+    return "<< " . $dict . ($dict eq "" ? "" : " ") . "/Length " . core::byte_length($data) . " >>\nstream\n" . $data . "\nendstream";
+}
+
+# a stream that is compressed when COMPRESS says so
+func _packed(str $dict, str $data, int $compress) str {
+    if ($compress && $data ne "") {
+        return PDF::_stream($dict . ($dict eq "" ? "" : " ") . "/Filter /FlateDecode", PDF::Image::zlib($data));
+    }
+    return PDF::_stream($dict, $data);
+}
+
+func save(scalar $self, str $path) void {
+    my str $data = $self->to_string();
+    my str $to = $path;
+    # write beside the file and rename, so that an old one stays whole when
+    # something goes wrong; a device or pipe is written to directly
+    my int $aside = !(-e $path) || (-f $path);
+    my scalar $fh = undef;
+    if ($aside) {
+        my int $umask = core::umask(0);
+        core::umask($umask);
+        my int $mode = 0666 & ~$umask;
+        if (-e $path) {
+            $path = core::realpath($path);
+            $mode = core::stat($path)->{"mode"} & 0777;
+        }
+        # "wx": never through a file or link that is there already
+        my int $try = 0;
+        while ($try < 100 && !defined($fh)) {
+            $to = $path . "." . core::getpid() . "-" . $try . ".tmp";
+            my int $fd = core::open_fd($to, "wx", $mode);
+            if ($fd >= 0) {
+                core::close_fd($fd);
+                core::chmod($to, $mode);
+                $fh = core::open($to, "w");
+            } elsif (!(-e $to)) {
+                last;
+            }
+            $try++;
+        }
+    } else {
+        $fh = core::open($path, "w");
+    }
+    if (!defined($fh)) {
+        throw "PDF: " . $path . " cannot be written: " . core::strerror(core::errno());
+    }
+    my int $n = core::byte_length($data);
+    my int $ok = core::fwrite($fh, $data, $n) == $n && core::flush($fh) && !core::ferror($fh) ? 1 : 0;
+    my str $why = core::strerror(core::errno());
+    core::close($fh);
+    if ($ok && $aside) {
+        $ok = core::rename($to, $path) == 0 ? 1 : 0;
+        $why = core::strerror(core::errno());
+    }
+    if (!$ok) {
+        if ($aside) {
+            core::unlink($to);
+        }
+        throw "PDF: " . $path . " cannot be written: " . $why;
+    }
+}
+
+# ================================================================ fonts
+
+package PDF::Font;
+
+func name(scalar $self) str {
+    return $self->{"name"};
+}
+
+# the width of one character, in thousandths of the size
+func _char(scalar $self, str $c) num {
+    my $w = $self->{"wide"}->{$c};
+    if (defined($w)) {
+        return $w;
+    }
+    my int $u = ord($c);
+    my int $g = defined($self->{"tt"}) ? $self->{"tt"}->glyph($u) : 0;
+    if ($g == 0) {
+        throw "PDF: the font " . $self->{"name"} . " has no character U+" . sprintf("%04X", $u) . ($u >= 32 && $u != 127 ? " (" . $c . ")" : "")
+            . (defined($self->{"tt"}) ? "" : "; use a TrueType font (font_file)");
+    }
+    my num $v = $self->{"tt"}->width($g) * 1000.0 / $self->{"units"};
+    $self->{"wide"}->{$c} = $v;
+    return $v;
+}
+
+func _width(scalar $self, str $s) num {
+    my $known = $self->{"words"}->{$s};
+    if (defined($known)) {
+        return $known;
+    }
+    my num $w = 0;
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        $w += $self->_char(substr($s, $i, 1));
+        $i++;
+    }
+    if ($n < 40) {
+        if ($self->{"nwords"} > 20000) {
+            $self->{"words"} = {};
+            $self->{"nwords"} = 0;
+        }
+        $self->{"words"}->{$s} = $w;
+        $self->{"nwords"}++;
+    }
+    return $w;
+}
+
+# lines of at most MAX: [text, width, 1 at the end of a paragraph]
+func _wrap(scalar $self, str $text, num $max) array {
+    $text =~ s/\r\n?/\n/g;
+    $text =~ s/\t/ /g;
+    if ($text =~ /[\x00-\x09\x0B-\x1F\x7F]/) {
+        throw "PDF: the text has a control character";
+    }
+    my num $space = $self->_width(" ");
+    my array @lines = ();
+    foreach my str $para (split("\n", $text, -1)) {
+        my array @line = ();
+        my num $w = 0;
+        foreach my str $word (split(/ +/, $para)) {
+            if ($word eq "") {
+                next;
+            }
+            my num $ww = $self->_width($word);
+            if (scalar(@line) && $w + $space + $ww > $max + 0.01) {
+                push(@lines, [join(" ", @line), $w, 0]);
+                @line = ();
+                $w = 0;
+            }
+            if ($ww > $max + 0.01) {
+                # wider than the line: broken where it must be
+                my int $n = length($word);
+                my int $i = 0;
+                my int $from = 0;
+                my num $pw = 0;
+                while ($i < $n) {
+                    my num $cw = $self->_char(substr($word, $i, 1));
+                    if ($i > $from && $pw + $cw > $max + 0.01) {
+                        push(@lines, [substr($word, $from, $i - $from), $pw, 0]);
+                        $from = $i;
+                        $pw = 0;
+                    }
+                    $pw += $cw;
+                    $i++;
+                }
+                $word = substr($word, $from, $n - $from);
+                $ww = $pw;
+            }
+            $w += $ww + (scalar(@line) ? $space : 0);
+            push(@line, $word);
+        }
+        push(@lines, [join(" ", @line), $w, 1]);
+    }
+    return @lines;
+}
+
+# TEXT as the string object of a page's content
+func _show(scalar $self, str $s) str {
+    $self->{"in_use"} = 1;
+    my array @o = ();
+    my int $n = length($s);
+    my int $i = 0;
+    if (defined($self->{"tt"})) {
+        my $cid = $self->{"cid"};
+        while ($i < $n) {
+            my str $c = substr($s, $i, 1);
+            my $k = $cid->{$c};
+            if (!defined($k)) {
+                # a number of its own for every character: two that share a
+                # glyph can still be told apart when the text is copied
+                my num $w = $self->_char($c);
+                push(@{$self->{"used"}}, [ord($c), $self->{"tt"}->glyph(ord($c)), $w]);
+                my int $new = scalar(@{$self->{"used"}});
+                if ($new > 65534) {
+                    throw "PDF: more than 65534 different characters in the font " . $self->{"name"};
+                }
+                $k = sprintf("%04X", $new);
+                $cid->{$c} = $k;
+            }
+            push(@o, $k);
+            $i++;
+        }
+        return "<" . join("", @o) . ">";
+    }
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        my $k = $self->{"code"}->{$c};
+        if (!defined($k)) {
+            $self->_char($c);
+        }
+        push(@o, $k);
+        $i++;
+    }
+    return PDF::_string(core::pack("C*", @o));
+}
+
+# the objects of this font; the first has the number AT
+func _objects(scalar $self, int $at, int $compress) array {
+    if (!defined($self->{"tt"})) {
+        my str $d = "<< /Type /Font /Subtype /Type1 /BaseFont /" . $self->{"name"};
+        if (!defined($self->{"map"})) {
+            return ($d . " /Encoding /WinAnsiEncoding >>");
+        }
+        # Symbol and ZapfDingbats have their own codes: say what they mean
+        my array @m = ();
+        foreach my int $c (nsort(keys(%{$self->{"map"}}))) {
+            push(@m, sprintf("<%02X> <", $c) . PDF::_utf16($self->{"map"}->{$c}) . ">");
+        }
+        my str $more = "";
+        if ($self->{"name"} eq "ZapfDingbats") {
+            # some readers do not know the widths of its brackets
+            my hash %wide = ();
+            foreach my str $c (keys(%{$self->{"code"}})) {
+                $wide{$self->{"code"}->{$c}} = $self->{"wide"}->{$c};
+            }
+            $more = "<< /Type /FontDescriptor /FontName /ZapfDingbats /Flags 4 /FontBBox [-1 -143 981 820] /ItalicAngle 0 /Ascent 820 /Descent -143 /CapHeight 820 /StemV 90 >>";
+            $d .= " /FirstChar 32 /LastChar 254 /Widths [" . join(" ", map { $wide{$_} // 0; } (32 .. 254))
+                . "] /FontDescriptor " . ($at + 2) . " 0 R";
+        }
+        my array @o = ($d . " /ToUnicode " . ($at + 1) . " 0 R >>", PDF::_packed("", PDF::Font::_to_unicode(\@m, "<00> <FF>"), $compress));
+        if ($more ne "") {
+            push(@o, $more);
+        }
+        return @o;
+    }
+    my $t = $self->{"tt"};
+    my array @used = @{$self->{"used"}};
+    my array @gid = (0);
+    my array @wide = ();
+    my array @m = ();
+    my int $i = 1;
+    foreach my $u (@used) {
+        push(@gid, $u->[1]);
+        push(@wide, PDF::_n($u->[2]));
+        push(@m, sprintf("<%04X> <", $i) . PDF::_utf16($u->[0]) . ">");
+        $i++;
+    }
+    my str $name = $self->{"name"};
+    my str $file = $self->{"raw"};
+    if ($file eq "") {
+        $file = $t->subset(\@gid);
+        my int $h = core::crc32($name . join(",", map { $_->[0]; } @used));
+        my str $tag = "";
+        while (length($tag) < 6) {
+            $tag = $tag . chr(65 + $h % 26);
+            $h = int($h / 26);
+        }
+        $name = $tag . "+" . $name;
+    }
+    my num $k = 1000.0 / $self->{"units"};
+    my int $flags = 32 + ($t->fixed() ? 1 : 0) + ($t->italic_angle() != 0 ? 64 : 0);
+    return (
+        "<< /Type /Font /Subtype /Type0 /BaseFont /" . $name . " /Encoding /Identity-H /DescendantFonts [" . ($at + 1) . " 0 R] /ToUnicode " . ($at + 4) . " 0 R >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /" . $name . " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor "
+            . ($at + 2) . " 0 R /DW 1000 /W [1 [" . join(" ", @wide) . "]] /CIDToGIDMap " . ($at + 5) . " 0 R >>",
+        "<< /Type /FontDescriptor /FontName /" . $name . " /Flags " . $flags . " /FontBBox [" . join(" ", map { PDF::_n($_ * $k); } $t->box())
+            . "] /ItalicAngle " . PDF::_n($t->italic_angle()) . " /Ascent " . PDF::_n($t->ascent() * $k) . " /Descent " . PDF::_n($t->descent() * $k)
+            . " /CapHeight " . PDF::_n($t->cap_height() * $k) . " /StemV 80 /FontFile2 " . ($at + 3) . " 0 R >>",
+        PDF::_packed("/Length1 " . core::byte_length($file), $file, 1),
+        PDF::_packed("", PDF::Font::_to_unicode(\@m, "<0000> <FFFF>"), $compress),
+        PDF::_packed("", core::pack("n*", @gid), 1)
+    );
+}
+
+func _to_unicode(scalar $m, str $range) str {
+    my array @o = ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        . "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n" . $range . "\nendcodespacerange\n");
+    my int $i = 0;
+    my int $n = scalar(@{$m});
+    while ($i < $n) {
+        my int $k = $n - $i < 100 ? $n - $i : 100;
+        push(@o, $k . " beginbfchar\n");
+        my int $to = $i + $k;
+        while ($i < $to) {
+            push(@o, $m->[$i], "\n");
+            $i++;
+        }
+        push(@o, "endbfchar\n");
+    }
+    push(@o, "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    return join("", @o);
+}
+
+# ================================================================ pictures
+
+package PDF::Picture;
+
+func width(scalar $self) int { return $self->{"width"}; }
+func height(scalar $self) int { return $self->{"height"}; }
+
+# ================================================================ pages
+
+package PDF::Page;
+
+func width(scalar $self) num { return $self->{"w"}; }
+func height(scalar $self) num { return $self->{"h"}; }
+func number(scalar $self) int { return $self->{"number"}; }
+
+func _doc(scalar $self) scalar {
+    my $d = $self->{"doc"};
+    if (!defined($d)) {
+        throw "PDF: the document of this page does not exist any more";
+    }
+    return $d;
+}
+
+func text(scalar $self, scalar $x, scalar $y, scalar $text, scalar $opts = undef) num {
+    my $o = PDF::_known("text", $opts, "font size color align underline rotate link");
+    my $doc = $self->_doc();
+    my $s = $doc->_style("text", $o, $doc->_base());
+    my num $px = PDF::_num("text: x", $x);
+    my num $py = $self->{"h"} - PDF::_num("text: y", $y);
+    my str $t = PDF::_one_line("text", $text);
+    my num $w = $s->{"font"}->_width($t) * $s->{"size"} / 1000;
+    my str $align = $o->{"align"} // "left";
+    PDF::_align("text", $align, 0);
+    my num $dx = $align eq "left" ? 0 : ($align eq "right" ? -$w : -$w / 2);
+    my num $turn = PDF::_num("text: rotate", $o->{"rotate"} // 0);
+    my $link = $o->{"link"};
+    if ($turn != 0) {
+        if (defined($link)) {
+            throw "PDF: text: link and rotate cannot be used together";
+        }
+        my num $a = $turn * 3.14159265358979 / 180;
+        my str $c = sprintf("%.6f", math::cos($a));
+        my str $n = sprintf("%.6f", math::sin($a));
+        push(@{$self->{"out"}}, "q " . $c . " " . $n . " " . sprintf("%.6f", -math::sin($a)) . " " . $c . " " . PDF::_n($px) . " " . PDF::_n($py) . " cm\n");
+        $self->_put($dx, 0, $t, $w, $s, $o->{"underline"}, 0);
+        push(@{$self->{"out"}}, "Q\n");
+    } else {
+        $self->_put($px + $dx, $py, $t, $w, $s, $o->{"underline"}, 0);
+        if (defined($link)) {
+            my num $up = $s->{"font"}->{"ascent"} * $s->{"size"} / 1000;
+            my num $down = $s->{"font"}->{"descent"} * $s->{"size"} / 1000;
+            $self->link($px + $dx, $self->{"h"} - $py - $up, $w, $up - $down, $link);
+        }
+    }
+    return $w;
+}
+
+# one line at X, Y (from below); GAP is added to every space
+func _put(scalar $self, num $x, num $y, str $t, num $w, scalar $s, scalar $underline, num $gap) void {
+    if ($t eq "") {
+        return;
+    }
+    my $f = $s->{"font"};
+    my str $show = "";
+    if ($gap == 0) {
+        $show = $f->_show($t) . " Tj";
+    } else {
+        my str $kern = " " . PDF::_n(-$gap * 1000 / $s->{"size"}) . " ";
+        my array @words = split(" ", $t);
+        my int $last = scalar(@words) - 1;
+        my int $i = 0;
+        my array @o = ();
+        while ($i <= $last) {
+            push(@o, $f->_show($words[$i] . ($i < $last ? " " : "")));
+            $i++;
+        }
+        $show = "[" . join($kern, @o) . "] TJ";
+    }
+    my str $c = PDF::_rgb("color", $s->{"color"});
+    push(@{$self->{"out"}}, "BT /" . $f->{"id"} . " " . PDF::_n($s->{"size"}) . " Tf " . $c . " rg " . PDF::_n($x) . " " . PDF::_n($y) . " Td " . $show . " ET\n");
+    if ($underline) {
+        push(@{$self->{"out"}}, PDF::_n($x) . " " . PDF::_n($y - $s->{"size"} * 0.15) . " " . PDF::_n($w) . " " . PDF::_n($s->{"size"} * 0.06) . " re f\n");
+    }
+}
+
+# a style with the distance of lines and the place of the baseline
+func _with_lead(scalar $s, num $lead) scalar {
+    my hash %b = %{$s};
+    $b{"lead"} = $lead > 0 ? $lead : $s->{"size"} * 1.25;
+    my $f = $s->{"font"};
+    # the letters stand in the middle of the line
+    $b{"base"} = $b{"lead"} / 2 + ($f->{"ascent"} + $f->{"descent"}) * $s->{"size"} / 2000;
+    return \%b;
+}
+
+func _box_options(scalar $doc, str $what, scalar $o) scalar {
+    my $s = $doc->_style($what, $o, $doc->_base());
+    $s->{"align"} = $o->{"align"} // "left";
+    PDF::_align($what, $s->{"align"}, 1);
+    $s->{"underline"} = $o->{"underline"} ? 1 : 0;
+    return PDF::Page::_with_lead($s, defined($o->{"line_height"}) ? PDF::_positive($what . ": line_height", $o->{"line_height"}) : 0);
+}
+
+func text_box(scalar $self, scalar $x, scalar $y, scalar $width, scalar $text, scalar $opts = undef) num {
+    my $o = PDF::_known("text_box", $opts, "font size color underline align line_height");
+    my $b = PDF::Page::_box_options($self->_doc(), "text_box", $o);
+    my num $px = PDF::_num("text_box: x", $x);
+    my num $at = PDF::_num("text_box: y", $y);
+    my num $w = PDF::_positive("text_box: width", $width);
+    my num $h = 0;
+    foreach my $l ($b->{"font"}->_wrap(PDF::_chars("text_box", $text), $w * 1000 / $b->{"size"})) {
+        $self->_line_of_box($px, $at + $h, $w, $l, $b);
+        $h += $b->{"lead"};
+    }
+    return $h;
+}
+
+# a line from _wrap; Y is the upper edge
+func _line_of_box(scalar $self, num $x, num $y, num $w, scalar $l, scalar $b) void {
+    my num $lw = $l->[1] * $b->{"size"} / 1000;
+    my num $gap = 0;
+    my str $a = $b->{"align"};
+    if ($a eq "right") {
+        $x += $w - $lw;
+    } elsif ($a eq "center") {
+        $x += ($w - $lw) / 2;
+    } elsif ($a eq "justify" && !$l->[2]) {
+        my int $spaces = scalar(split(" ", $l->[0])) - 1;
+        if ($spaces > 0) {
+            $gap = ($w - $lw) / $spaces;
+            $lw = $w;
+        }
+    }
+    $self->_put($x, $self->{"h"} - $y - $b->{"base"}, $l->[0], $lw, $b, $b->{"underline"}, $gap);
+}
+
+# "WIDTH w [DASH] 0 d", the settings of a line
+func _pen(str $what, scalar $o) str {
+    my str $s = PDF::_n(PDF::_positive($what . ": width", $o->{"width"} // 1)) . " w ";
+    my $d = $o->{"dash"};
+    if (defined($d)) {
+        if (ref($d) ne "ARRAY" || scalar(@{$d}) == 0) {
+            throw "PDF: " . $what . ": dash must be a list like [3, 2]";
+        }
+        $s .= "[" . join(" ", map { PDF::_n(PDF::_positive($what . ": dash", $_)); } @{$d}) . "] 0 d ";
+    }
+    return $s;
+}
+
+func line(scalar $self, scalar $x1, scalar $y1, scalar $x2, scalar $y2, scalar $opts = undef) void {
+    my $o = PDF::_known("line", $opts, "width color dash");
+    my str $c = PDF::_rgb("line: color", $o->{"color"} // "#000000");
+    my num $h = $self->{"h"};
+    push(@{$self->{"out"}}, "q " . $c . " RG " . PDF::Page::_pen("line", $o)
+        . PDF::_n(PDF::_num("line: x1", $x1)) . " " . PDF::_n($h - PDF::_num("line: y1", $y1)) . " m "
+        . PDF::_n(PDF::_num("line: x2", $x2)) . " " . PDF::_n($h - PDF::_num("line: y2", $y2)) . " l S Q\n");
+}
+
+# PATH filled and stroked as the options say
+func _paint(scalar $self, str $what, str $path, scalar $o) void {
+    my str $set = "";
+    my str $op = "";
+    if (defined($o->{"fill"})) {
+        $set = PDF::_rgb($what . ": fill", $o->{"fill"}) . " rg ";
+        $op = "f";
+    }
+    if (defined($o->{"stroke"}) || $op eq "") {
+        $set = $set . PDF::_rgb($what . ": stroke", $o->{"stroke"} // "#000000") . " RG " . PDF::Page::_pen($what, $o);
+        $op = $op eq "" ? "S" : "B";
+    } elsif (defined($o->{"width"}) || defined($o->{"dash"})) {
+        throw "PDF: " . $what . ": width and dash need stroke";
+    }
+    push(@{$self->{"out"}}, "q " . $set . $path . " " . $op . " Q\n");
+}
+
+func rect(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $opts = undef) void {
+    my $o = PDF::_known("rect", $opts, "fill stroke width dash");
+    my num $rw = PDF::_not_negative("rect: width", $w);
+    my num $rh = PDF::_not_negative("rect: height", $h);
+    $self->_paint("rect", PDF::_n(PDF::_num("rect: x", $x)) . " " . PDF::_n($self->{"h"} - PDF::_num("rect: y", $y) - $rh) . " " . PDF::_n($rw) . " " . PDF::_n($rh) . " re", $o);
+}
+
+func ellipse(scalar $self, scalar $x, scalar $y, scalar $rx, scalar $ry, scalar $opts = undef) void {
+    my $o = PDF::_known("ellipse", $opts, "fill stroke width dash");
+    my num $cx = PDF::_num("ellipse: x", $x);
+    my num $cy = $self->{"h"} - PDF::_num("ellipse: y", $y);
+    my num $a = PDF::_positive("ellipse: rx", $rx);
+    my num $b = PDF::_positive("ellipse: ry", $ry);
+    my num $k = 0.5522847498;
+    my array @p = (PDF::_n($cx + $a) . " " . PDF::_n($cy) . " m");
+    foreach my $q ([1, $k, $k, 1, 0, 1], [-$k, 1, -1, $k, -1, 0], [-1, -$k, -$k, -1, 0, -1], [$k, -1, 1, -$k, 1, 0]) {
+        push(@p, join(" ", map { PDF::_n($cx + $a * $q->[2 * $_]) . " " . PDF::_n($cy + $b * $q->[2 * $_ + 1]); } (0, 1, 2)) . " c");
+    }
+    $self->_paint("ellipse", join(" ", @p) . " h", $o);
+}
+
+func polygon(scalar $self, scalar $points, scalar $opts = undef) void {
+    my $o = PDF::_known("polygon", $opts, "fill stroke width dash");
+    if (ref($points) ne "ARRAY" || scalar(@{$points}) < 2) {
+        throw "PDF: polygon needs a list of points [[X, Y], ...]";
+    }
+    my array @p = ();
+    foreach my $q (@{$points}) {
+        if (ref($q) ne "ARRAY" || scalar(@{$q}) != 2) {
+            throw "PDF: polygon needs a list of points [[X, Y], ...]";
+        }
+        push(@p, PDF::_n(PDF::_num("polygon: x", $q->[0])) . " " . PDF::_n($self->{"h"} - PDF::_num("polygon: y", $q->[1])) . (scalar(@p) ? " l" : " m"));
+    }
+    $self->_paint("polygon", join(" ", @p) . " h", $o);
+}
+
+func image(scalar $self, scalar $img, scalar $x, scalar $y, scalar $opts = undef) void {
+    my $o = PDF::_known("image", $opts, "width height");
+    if (ref($img) ne "PDF::Picture") {
+        throw "PDF: image needs the result of image_file or image_data";
+    }
+    my int $mine = 0;
+    foreach my $i (@{$self->_doc()->{"images"}}) {
+        if ($i == $img) {
+            $mine = 1;
+        }
+    }
+    if (!$mine) {
+        throw "PDF: the picture belongs to another document";
+    }
+    my num $w = $img->{"width"};
+    my num $h = $img->{"height"};
+    if (defined($o->{"width"})) {
+        my num $nw = PDF::_positive("image: width", $o->{"width"});
+        $h = defined($o->{"height"}) ? PDF::_positive("image: height", $o->{"height"}) : $h * $nw / $w;
+        $w = $nw;
+    } elsif (defined($o->{"height"})) {
+        my num $nh = PDF::_positive("image: height", $o->{"height"});
+        $w = $w * $nh / $h;
+        $h = $nh;
+    }
+    $img->{"in_use"} = 1;
+    push(@{$self->{"out"}}, "q " . PDF::_n($w) . " 0 0 " . PDF::_n($h) . " " . PDF::_n(PDF::_num("image: x", $x)) . " "
+        . PDF::_n($self->{"h"} - PDF::_num("image: y", $y) - $h) . " cm /" . $img->{"id"} . " Do Q\n");
+}
+
+func link(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $to) void {
+    if (ref($to) eq "PDF::Page") {
+        my $a = $to->{"doc"};
+        if (!defined($a) || $a != $self->_doc()) {
+            throw "PDF: link: the page belongs to another document";
+        }
+    } elsif (!defined($to) || ref($to) ne "" || $to !~ /^(?:https?:\/\/|ftp:\/\/|mailto:|tel:)[\x21-\x7E]+$/i) {
+        throw "PDF: link: '" . ($to // "undef") . "' is not a page or an address (http, https, ftp, mailto, tel; other signs as %XX)";
+    }
+    my num $px = PDF::_num("link: x", $x);
+    my num $top = $self->{"h"} - PDF::_num("link: y", $y);
+    push(@{$self->{"links"}}, [$px, $top - PDF::_not_negative("link: height", $h), $px + PDF::_not_negative("link: width", $w), $top, $to]);
+}

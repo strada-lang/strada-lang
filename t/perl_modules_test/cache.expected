@@ -1,0 +1,36 @@
+get: 1 ARRAY undef undef has 10
+full, b goes: d,a,c
+add: 01 1 a,e,d
+delete: 10 count 2
+bytes=0 deletes=1 entries=2 evicted=2 expired=0 hits=5 misses=1 sets=5
+half a second later: 1undef x,z
+purge: 1 z 2
+default ttl: undef1
+bytes: 11 100 1 k3,k2
+too large: 0 k3 2
+of a structure: 94
+own sizes: b,a 10
+get_or_set: v1v1 v2 calls 2
+again: v3
+throws: no luck has 0 then v4
+nested: <v5>
+itself: Cache: get_or_set('me') inside its own function has 0
+undef is a value: undef1
+8 threads: done,done,done,done,done,done,done,done computed 1
+some fail: none,none,try 1,try 2 computed 3 ok
+4 threads: consistent 1
+model: 0 differences, many evictions
+new max: Cache: max must be a whole number of at least 1, not '0'
+new max: Cache: max must be a whole number of at least 1, not 'x'
+new max_bytes: Cache: max_bytes must be a whole number of at least 1, not '-1'
+new ttl: Cache: ttl must be a number of at least 0, not 'undef'
+new size: Cache: size must be a function
+new maxx: Cache: unknown option 'maxx'
+Cache: a key must be a string
+Cache: the time to live must be a number of at least 0, not '-5'
+Cache: get_or_set() takes a key, a time to live if wanted, and a function
+Cache: the time to live must be a number of at least 0, not 'soon'
+nulemptytextundef
+after DESTROY: 2
+Cache::Redis: redis must be a Redis object
+--- stderr ---

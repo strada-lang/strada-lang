@@ -1,7 +1,7 @@
 package MIME::Lite;
-version "1.0.0";
+version "1.1.0";
 
-use IO::Socket::INET;
+use IO::Socket::IP;
 
 # MIME::Lite - build (and send) single-part and multipart mail messages,
 # after Perl's MIME::Lite 3.039. The message text, the header rules, the
@@ -23,6 +23,13 @@ use IO::Socket::INET;
 #                Filename => "report.pdf", Disposition => "attachment");
 #   print($msg->as_string());
 #   $msg->send("smtp", "mail.example.com", Port => 25);
+#
+# Over TLS, with a user name (the program also says "use IO::Socket::SSL;"):
+#
+#   $msg->send("smtp", "mail.example.com", SSL => 1,              # port 465
+#              AuthUser => "me", AuthPass => $password);
+#   $msg->send("smtp", "mail.example.com", SSL => "starttls",     # port 587
+#              AuthUser => "me", AuthPass => $password);
 #
 # new() / build() parameters, as in Perl: Type (TEXT, HTML, BINARY, AUTO or
 # a MIME type), Data (a string or a reference to an array of strings), Path
@@ -101,20 +108,35 @@ use IO::Socket::INET;
 #   Email::Date::Format::email_date gives).
 # - Messages of errors and of the warning for add() on a MIME field have
 #   no " at FILE line N." tail.
-# - send("smtp", HOST, ARGS) speaks SMTP itself over IO::Socket::INET
+# - send("smtp", HOST, ARGS) speaks SMTP itself over IO::Socket::IP
 #   (Perl uses Net::SMTP); for the same message the two send the same
-#   lines. ARGS are Port (25), Hello (default "localhost.localdomain"),
+#   lines. ARGS are Port (25; with SSL 465 or 587), SSL, SSL_... options
+#   of IO::Socket::SSL (SSL_ca_file, SSL_verify_mode, ...), Hello (default "localhost.localdomain"),
 #   Timeout (seconds, default 120), AuthUser / AuthPass (AUTH PLAIN with
 #   the user as authorization id too, as Authen::SASL sends it, or LOGIN
 #   when the server offers only that; Perl leaves the choice to
 #   Authen::SASL, which takes LOGIN first when both are offered, and
 #   needs that module), NoAuth, From and To (envelope addresses; default the
-#   Return-Path or From field, and the To, Cc and Bcc fields). No TLS, no
-#   Debug, no Size / Return / Bits / SkipBad / Notify. The Bcc field is
+#   Return-Path or From field, and the To, Cc and Bcc fields). Any other
+#   name is an error (no Debug, Size, Return, Bits, SkipBad, Notify), and
+#   so is AuthUser without AuthPass. The Bcc field is
 #   not transmitted. It returns 1 or dies: "SMTP mail() command failed: "
 #   and so on, a newline, the server's text (where Perl puts the text of
 #   $! after the colon, nothing is put), or "SMTP Failed to connect to
 #   mail server: REASON".
+# - SSL => 1 speaks TLS from the first byte. SSL => "starttls" (not in
+#   Perl) connects in the clear and switches to TLS before anything but
+#   EHLO is sent; when the server does not offer it, refuses it or shows a
+#   certificate that does not check out, send() dies: it never goes on
+#   without encryption. The certificate must be valid for HOST (Perl's
+#   Net::SMTP checks that too). Without SSL, AuthUser and AuthPass cross
+#   the network readable by anyone on the way.
+# - An address or Hello with a control character, a space or "<" or ">" is
+#   refused, so that text from outside cannot add SMTP commands, and a
+#   carriage return alone in the message is sent as a line end.
+# - A line end inside a header value is always followed by a space, and a
+#   carriage return there counts as a line end (Perl writes some of them
+#   as they are, which lets a value start a header line of its own).
 # - Sending by SMTP leaves the message as it was. Perl's send_by_smtp
 #   replaces the last newline of a part with binary encoding by a carriage
 #   return, in the message itself, and with a current Net::SMTP that
@@ -985,6 +1007,14 @@ func fields_as_string(scalar $self, scalar $fields) str {
         if (core::byte_length($value) > 72 && index($value, "\n") < 0) {
             $value = MIME::Lite::fold_header($value);
         }
+        # a value never starts a header line of its own
+        if (index($value, "\r") >= 0) {
+            $value =~ s/\r\n?/\n/g;
+        }
+        if (index($value, "\n") >= 0) {
+            $value =~ s/\n+$//;
+            $value =~ s/\n(?![ \t])/\n /g;
+        }
         $out .= MIME::Lite::pretty_tag("" . $f->[0]) . ": " . $value . "\n";
     }
     return $out;
@@ -1578,7 +1608,9 @@ func sendmail(scalar $self, scalar ...@words) scalar {
 # One SMTP reply: [CODE, TEXT] (TEXT: every line of it), or undef
 private func smtp_reply(scalar $sock) scalar {
     my str $text = "";
-    while (1) {
+    my int $count = 0;
+    while ($count < 1000) {
+        $count = $count + 1;
         my scalar $line = $sock->getline();
         if (!defined($line)) {
             return undef;
@@ -1600,10 +1632,40 @@ private func smtp_reply(scalar $sock) scalar {
 }
 
 private func smtp_cmd(scalar $sock, str $cmd) scalar {
+    if ($cmd =~ /[\r\n]/ || index($cmd, core::byte(0)) >= 0) {
+        $sock->close();
+        MIME::Lite::croak("send_by_smtp: a line end in an SMTP command\n");
+    }
     if (!$sock->print($cmd . "\r\n")) {
         return undef;
     }
     return MIME::Lite::smtp_reply($sock);
+}
+
+# TLS on $sock, or undef; $ssl holds the SSL_ options
+private func smtp_tls(scalar $sock, str $host, scalar $ssl) scalar {
+    my str $name = $host;
+    $name =~ s/^\[(.*)\]$/$1/;
+    my hash %a = (SSL_hostname => $name, %{$ssl});
+    my scalar $cls = "IO::Socket::SSL";
+    my scalar $tls = $cls->start_SSL($sock, %a);
+    if (!defined($tls)) {
+        MIME::Lite::croak("SMTP TLS with " . $host . " failed: " . $cls->errstr() . "\n");
+    }
+    return $tls;
+}
+
+# EHLO, or HELO for an old server: the EHLO reply's text ("" after HELO)
+private func smtp_hello(scalar $sock, str $hello) str {
+    my scalar $r = MIME::Lite::smtp_cmd($sock, "EHLO " . $hello);
+    if (MIME::Lite::smtp_ok($r, 2)) {
+        return "" . $r->[1];
+    }
+    $r = MIME::Lite::smtp_cmd($sock, "HELO " . $hello);
+    if (!MIME::Lite::smtp_ok($r, 2)) {
+        MIME::Lite::smtp_fail($sock, "hello()", $r);
+    }
+    return "";
 }
 
 private func smtp_ok(scalar $r, int $class) int {
@@ -1618,7 +1680,7 @@ private func smtp_fail(scalar $sock, str $what, scalar $r) void {
 # The message as it goes over SMTP: CRLF line ends, leading dots doubled
 private func smtp_data_text(str $text) str {
     my str $t = $text;
-    $t =~ s/\r\n/\n/g;
+    $t =~ s/\r\n?/\n/g;
     my array @lines = split(/\n/, $t, -1);
     if (scalar(@lines) > 0 && $lines[-1] eq "") {
         pop(@lines);
@@ -1639,15 +1701,43 @@ func send_by_smtp(scalar $self, scalar ...@args) scalar {
     my array @a = @args;
     my scalar $host = scalar(@a) % 2 == 1 ? shift(@a) : undef;
     my hash %o = ();
+    my hash %ssl = ();
     my int $i = 0;
     while ($i + 1 < scalar(@a)) {
-        $o{"" . $a[$i]} = $a[$i + 1];
+        my str $k = "" . $a[$i];
+        if ($k =~ /^SSL_/) {
+            $ssl{$k} = $a[$i + 1];
+        } elsif ($k =~ /^(Host|Port|Hello|Timeout|From|To|AuthUser|AuthPass|NoAuth|SSL)$/) {
+            $o{$k} = $a[$i + 1];
+        } else {
+            MIME::Lite::croak("send_by_smtp: unknown option '" . $k . "'\n");
+        }
         $i = $i + 2;
+    }
+    my int $tls = 0;              # 1 from the start, 2 STARTTLS
+    if ($o{"SSL"}) {
+        $tls = lc("" . $o{"SSL"}) eq "starttls" ? 2 : 1;
+        if ($tls == 1 && "" . $o{"SSL"} ne "1") {
+            MIME::Lite::croak("send_by_smtp: SSL must be 0, 1 or \"starttls\"\n");
+        }
+        my scalar $cls = "IO::Socket::SSL";
+        if (!$cls->can("start_SSL")) {
+            MIME::Lite::croak("send_by_smtp: IO::Socket::SSL must be loaded for SSL: add 'use IO::Socket::SSL;' to the program\n");
+        }
+    } elsif (scalar(keys(%ssl)) > 0) {
+        MIME::Lite::croak("send_by_smtp: SSL_ options without SSL\n");
+    }
+    if (!$o{"NoAuth"} && (defined($o{"AuthUser"}) ? 1 : 0) != (defined($o{"AuthPass"}) ? 1 : 0)) {
+        MIME::Lite::croak("send_by_smtp: AuthUser and AuthPass must be given together\n");
+    }
+    my str $hello = defined($o{"Hello"}) ? "" . $o{"Hello"} : "localhost.localdomain";
+    if ($hello !~ /^[\x21-\x7E]+$/ || index($hello, "\n") >= 0) {
+        MIME::Lite::croak("send_by_smtp: bad Hello\n");
     }
     if (!defined($host)) {
         $host = defined($o{"Host"}) ? $o{"Host"} : "localhost";
     }
-    my int $port = defined($o{"Port"}) ? int($o{"Port"}) : 25;
+    my int $port = defined($o{"Port"}) ? int($o{"Port"}) : ($tls == 1 ? 465 : ($tls == 2 ? 587 : 25));
     my scalar $from = undef;
     if (defined($o{"From"})) {
         $from = $o{"From"};
@@ -1676,7 +1766,7 @@ func send_by_smtp(scalar $self, scalar ...@args) scalar {
         @to = @hdr_to;
     }
     foreach my $addr ($sender, @to) {
-        if ($addr =~ /[\r\n<>]/) {
+        if ($addr =~ /[\x01-\x20\x7F<>]/ || index($addr, core::byte(0)) >= 0) {
             MIME::Lite::croak("send_by_smtp: bad address\n");
         }
     }
@@ -1697,34 +1787,30 @@ func send_by_smtp(scalar $self, scalar ...@args) scalar {
     $self->{"Header"} = $saved;
 
     my scalar $timeout = defined($o{"Timeout"}) ? $o{"Timeout"} : 120;
-    my int $began = core::mono_ms();
-    my scalar $sock = IO::Socket::INET->new(PeerAddr => "" . $host, PeerPort => $port, Timeout => $timeout);
+    my scalar $sock = IO::Socket::IP->new(PeerHost => "" . $host, PeerPort => $port, Timeout => $timeout);
     if (!defined($sock)) {
-        # the reason, as the system names it
-        my str $why = "Connection timed out";
-        if (core::mono_ms() - $began < int($timeout * 1000)) {
-            my scalar $again = core::socket_client("" . $host, $port);
-            if (defined($again)) {
-                core::socket_close($again);
-                $why = "Connection refused";
-            } else {
-                $why = core::strerror(core::errno());
-            }
-        }
-        MIME::Lite::croak("SMTP Failed to connect to mail server: " . $why . "\n");
+        MIME::Lite::croak("SMTP Failed to connect to mail server: " . IO::Socket::errstr() . "\n");
+    }
+    if ($tls == 1) {
+        $sock = MIME::Lite::smtp_tls($sock, "" . $host, \%ssl);
     }
     my scalar $r = MIME::Lite::smtp_reply($sock);
     if (!MIME::Lite::smtp_ok($r, 2)) {
         MIME::Lite::smtp_fail($sock, "connect()", $r);
     }
-    my str $hello = defined($o{"Hello"}) ? "" . $o{"Hello"} : "localhost.localdomain";
-    $r = MIME::Lite::smtp_cmd($sock, "EHLO " . $hello);
-    my str $caps = MIME::Lite::smtp_ok($r, 2) ? "" . $r->[1] : "";
-    if (!MIME::Lite::smtp_ok($r, 2)) {
-        $r = MIME::Lite::smtp_cmd($sock, "HELO " . $hello);
-        if (!MIME::Lite::smtp_ok($r, 2)) {
-            MIME::Lite::smtp_fail($sock, "hello()", $r);
+    my str $caps = MIME::Lite::smtp_hello($sock, $hello);
+    if ($tls == 2) {
+        if ($caps !~ /^STARTTLS\s*$/mi) {
+            $sock->close();
+            MIME::Lite::croak("SMTP server " . $host . " does not offer STARTTLS\n");
         }
+        $r = MIME::Lite::smtp_cmd($sock, "STARTTLS");
+        if (!defined($r) || $r->[0] != 220) {
+            MIME::Lite::smtp_fail($sock, "starttls()", $r);
+        }
+        $sock = MIME::Lite::smtp_tls($sock, "" . $host, \%ssl);
+        # what the server said before the encryption does not count
+        $caps = MIME::Lite::smtp_hello($sock, $hello);
     }
     if (defined($o{"AuthUser"}) && defined($o{"AuthPass"}) && !$o{"NoAuth"}) {
         my str $user = "" . $o{"AuthUser"};
@@ -1758,8 +1844,8 @@ func send_by_smtp(scalar $self, scalar ...@args) scalar {
     if (!MIME::Lite::smtp_ok($r, 3)) {
         MIME::Lite::smtp_fail($sock, "data()", $r);
     }
-    $sock->print(MIME::Lite::smtp_data_text($text));
-    $r = MIME::Lite::smtp_cmd($sock, ".");
+    # a half-sent message must not be ended with "."
+    $r = $sock->print(MIME::Lite::smtp_data_text($text)) ? MIME::Lite::smtp_cmd($sock, ".") : undef;
     if (!MIME::Lite::smtp_ok($r, 2)) {
         MIME::Lite::smtp_fail($sock, "dataend()", $r);
     }

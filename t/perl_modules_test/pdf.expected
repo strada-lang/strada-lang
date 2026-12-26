@@ -1,0 +1,399 @@
+width 57.24
+width 64
+jpeg 7x5
+the same again: 1
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [5 0 R 7 0 R] >>
+endobj
+3 0 obj
+<< /Title (T \(1\) \\) /Author <FEFF00C40020D83DDE00> /Producer (Strada PDF) /CreationDate (D:20231114221320Z) >>
+endobj
+4 0 obj
+<< /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] /Font << /F2 9 0 R /F1 15 0 R /F4 16 0 R /F3 18 0 R >> /XObject << /I1 19 0 R /I2 21 0 R >> >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources 4 0 R /Contents 6 0 R /Annots [<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [20 167.93 77.24 177.18] /A << /S /URI /URI (https://example.com/a\(b\)) >> >>] >>
+endobj
+6 0 obj
+<< /Length 708 >>
+stream
+BT /F1 10 Tf 1 0 0.502 rg 20 170 Td (Grüße \(a\) \\ €) Tj ET
+20 168.5 57.24 0.6 re f
+BT /F2 20 Tf 0 0 0 rg 20 150 Td <00010002000300010004> Tj ET
+q 0.000000 1.000000 -1.000000 0.000000 100 100 cm
+BT /F3 10 Tf 0 0 0 rg 0 0 Td (up) Tj ET
+Q
+BT /F4 10 Tf 0 0 0 rg 100 80 Td (aD) Tj ET
+q 0 0 0 RG 1 w 1 198 m 3.142 196 l S Q
+q 1 1 1 rg 0 0 0 RG 2 w [3 1] 0 d 10 140 30 40 re B Q
+q 0 0 0 RG 1 w 60 150 m 60 161.046 55.523 170 50 170 c 44.477 170 40 161.046 40 150 c 40 138.954 44.477 130 50 130 c 55.523 130 60 138.954 60 150 c h S Q
+q 0 1 0 rg 0 200 m 10 200 l 0 190 l h f Q
+q 20 0 0 20 200 170 cm /I1 Do Q
+q 3 0 0 1 200 149 cm /I2 Do Q
+q 5 0 0 5 200 125 cm /I1 Do Q
+BT /F1 8 Tf 0 0 0 rg 144.44 10 Td (1/2) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources 4 0 R /Contents 8 0 R /Annots [<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [0 290 10 300] /Dest [5 0 R /XYZ 0 200 null] >>] >>
+endobj
+8 0 obj
+<< /Length 194 >>
+stream
+BT /F1 10 Tf 0 0 0 rg 20 271.195 Td [(aa ) -276.667 (bb ) -276.667 (cc ) -276.667 (dd)] TJ ET
+BT /F1 10 Tf 0 0 0 rg 20 258.695 Td (ee ff gg) Tj ET
+BT /F1 8 Tf 0 0 0 rg 144.44 110 Td (2/2) Tj ET
+
+endstream
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /IKLHYD+TinyFont /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 13 0 R >>
+endobj
+10 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /IKLHYD+TinyFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 11 0 R /DW 1000 /W [1 [700 600 600 600]] /CIDToGIDMap 14 0 R >>
+endobj
+11 0 obj
+<< /Type /FontDescriptor /FontName /IKLHYD+TinyFont /Flags 32 /FontBBox [0 0 600 700] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 12 0 R >>
+endobj
+12 0 obj
+<< /Length1 440 /Filter /FlateDecode /Length N >>
+stream
+(440 bytes) 5c478a2e
+endstream
+endobj
+13 0 obj
+<< /Length 384 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+4 beginbfchar
+<0001> <0041>
+<0002> <00C4>
+<0003> <0020>
+<0004> <D83DDE00>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+14 0 obj
+<< /Filter /FlateDecode /Length N >>
+stream
+(10 bytes) 00000001000300040002
+endstream
+endobj
+15 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+16 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Symbol /ToUnicode 17 0 R >>
+endobj
+17 0 obj
+<< /Length 2255 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+100 beginbfchar
+<20> <0020>
+<21> <0021>
+<22> <2200>
+<23> <0023>
+<24> <2203>
+<25> <0025>
+<26> <0026>
+<27> <220B>
+<28> <0028>
+<29> <0029>
+<2A> <2217>
+<2B> <002B>
+<2C> <002C>
+<2D> <2212>
+<2E> <002E>
+<2F> <002F>
+<30> <0030>
+<31> <0031>
+<32> <0032>
+<33> <0033>
+<34> <0034>
+<35> <0035>
+<36> <0036>
+<37> <0037>
+<38> <0038>
+<39> <0039>
+<3A> <003A>
+<3B> <003B>
+<3C> <003C>
+<3D> <003D>
+<3E> <003E>
+<3F> <003F>
+<40> <2245>
+<41> <0391>
+<42> <0392>
+<43> <03A7>
+<44> <0394>
+<45> <0395>
+<46> <03A6>
+<47> <0393>
+<48> <0397>
+<49> <0399>
+<4A> <03D1>
+<4B> <039A>
+<4C> <039B>
+<4D> <039C>
+<4E> <039D>
+<4F> <039F>
+<50> <03A0>
+<51> <0398>
+<52> <03A1>
+<53> <03A3>
+<54> <03A4>
+<55> <03A5>
+<56> <03C2>
+<57> <03A9>
+<58> <039E>
+<59> <03A8>
+<5A> <0396>
+<5B> <005B>
+<5C> <2234>
+<5D> <005D>
+<5E> <22A5>
+<5F> <005F>
+<61> <03B1>
+<62> <03B2>
+<63> <03C7>
+<64> <03B4>
+<65> <03B5>
+<66> <03C6>
+<67> <03B3>
+<68> <03B7>
+<69> <03B9>
+<6A> <03D5>
+<6B> <03BA>
+<6C> <03BB>
+<6D> <03BC>
+<6E> <03BD>
+<6F> <03BF>
+<70> <03C0>
+<71> <03B8>
+<72> <03C1>
+<73> <03C3>
+<74> <03C4>
+<75> <03C5>
+<76> <03D6>
+<77> <03C9>
+<78> <03BE>
+<79> <03C8>
+<7A> <03B6>
+<7B> <007B>
+<7C> <007C>
+<7D> <007D>
+<7E> <223C>
+<A1> <03D2>
+<A2> <2032>
+<A3> <2264>
+<A4> <2044>
+<A5> <221E>
+<A6> <0192>
+endbfchar
+59 beginbfchar
+<A7> <2663>
+<A8> <2666>
+<A9> <2665>
+<AA> <2660>
+<AB> <2194>
+<AC> <2190>
+<AD> <2191>
+<AE> <2192>
+<AF> <2193>
+<B0> <00B0>
+<B1> <00B1>
+<B2> <2033>
+<B3> <2265>
+<B4> <00D7>
+<B5> <221D>
+<B6> <2202>
+<B7> <2022>
+<B8> <00F7>
+<B9> <2260>
+<BA> <2261>
+<BB> <2248>
+<BC> <2026>
+<BF> <21B5>
+<C0> <2135>
+<C1> <2111>
+<C2> <211C>
+<C3> <2118>
+<C4> <2297>
+<C5> <2295>
+<C6> <2205>
+<C7> <2229>
+<C8> <222A>
+<C9> <2283>
+<CA> <2287>
+<CB> <2284>
+<CC> <2282>
+<CD> <2286>
+<CE> <2208>
+<CF> <2209>
+<D0> <2220>
+<D1> <2207>
+<D5> <220F>
+<D6> <221A>
+<D7> <22C5>
+<D8> <00AC>
+<D9> <2227>
+<DA> <2228>
+<DB> <21D4>
+<DC> <21D0>
+<DD> <21D1>
+<DE> <21D2>
+<DF> <21D3>
+<E0> <25CA>
+<E1> <2329>
+<E5> <2211>
+<F1> <232A>
+<F2> <222B>
+<F3> <2320>
+<F5> <2321>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+18 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding >>
+endobj
+19 0 obj
+<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 2 >> /SMask 20 0 R /Length N >>
+stream
+(14 bytes) 0001020305060701090a0b0d0e0f
+endstream
+endobj
+20 0 obj
+<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 2 >> /Length N >>
+stream
+(6 bytes) 000408010c10
+endstream
+endobj
+21 0 obj
+<< /Type /XObject /Subtype /Image /Width 3 /Height 1 /ColorSpace [/Indexed /DeviceRGB 2 <010203040506070809>] /BitsPerComponent 4 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 4 /Columns 3 >> /SMask 22 0 R /Length N >>
+stream
+(3 bytes) 000120
+endstream
+endobj
+22 0 obj
+<< /Type /XObject /Subtype /Image /Width 3 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length N >>
+stream
+(3 bytes) 0080ff
+endstream
+endobj
+subset 396 bytes 190916fd sum B1B0AFBA
+== lines
+a b c|
+one two|three four|
+incompr|ehensibil|ities is a|long|word|
+a||b|c|
+|
+|
+x|
+mm|mm|
+ends with newline||
+22.780 30.000 0.000
+== flow
+2 pages, y 30
+4 pages, y 82
+11 pages
+heads: 7
+== mistakes
+no pages: PDF: the document has no pages
+option: PDF: new: unknown option 'papersize'
+options: PDF: new: the options must be a hash reference
+size: PDF: unknown page size 'A9' (A3 A4 A5 A6 B5 Letter Legal or [WIDTH, HEIGHT])
+size 2: PDF: a page must be between 3 and 14400 points wide and high
+margins: PDF: the margins leave no room on the page
+font: PDF: 'Arial' is not one of the standard fonts (give a TrueType font with font_file)
+compress: PDF: compress must be 0 or 1, not 'yes'
+created: PDF: created must be a number of seconds since 1970, not 'today'
+character: PDF: the font Helvetica has no character U+65E5 (æ—¥); use a TrueType font (font_file)
+character 2: PDF: the font TinyFont has no character U+0042 (B)
+newline: PDF: text: the text has a control character; use text_box for more than one line
+control: PDF: the text has a control character
+bytes: PDF: text: the text is not valid UTF-8
+undef: PDF: text needs a text, not undef
+place: PDF: text: x must be a number, not '1cm'
+place 2: PDF: line: y1 must be a number, not 'Inf'
+colour: PDF: text: color: 'red' is not a colour like #RRGGBB
+colour 2: PDF: rect: fill: '#FFF' is not a colour like #RRGGBB
+align: PDF: text: align must be left, center or right, not 'justify'
+font size: PDF: text: size must be more than 0, not 0
+negative: PDF: rect: width must not be negative: -1
+dash: PDF: line: dash must be a list like [3, 2]
+width without stroke: PDF: rect: width and dash need stroke
+link: PDF: link: 'javascript:alert(1)' is not a page or an address (http, https, ftp, mailto, tel; other signs as %XX)
+link 2: PDF: link: 'http://a/b c' is not a page or an address (http, https, ftp, mailto, tel; other signs as %XX)
+link 3: PDF: link: the page belongs to another document
+font of another document: PDF: the font TinyFont belongs to another document
+picture of another document: PDF: the picture belongs to another document
+rows: PDF: table needs a reference to a list of rows
+cells: PDF: table: row 2 has 1 columns, not 2
+cells 2: PDF: table: row 2 has more than 1 columns
+cell option: PDF: table: row 1, cell 1: unknown option 'txt'
+colspan: PDF: table: row 1, cell 1: colspan must be a whole number from 1, not '0'
+columns: PDF: table: the widths of the columns leave no room for the others
+table option: PDF: table: unknown option 'heading'
+high letters: PDF: table: a line of a cell is higher than the page
+page in a footer: PDF: a header or footer cannot add pages
+save: PDF: /no/such/dir/a.pdf cannot be written: No such file or directory
+no font file: PDF: there is no font file /no/such.ttf
+no picture: PDF: there is no picture /no/such.png
+== fonts
+not a font: PDF::TrueType: this is not a TrueType font
+otf: PDF::TrueType: this font has CFF outlines (OpenType .otf), which are not supported
+cut: PDF::TrueType: the font file is damaged
+no cmap: PDF::TrueType: the font has no cmap table
+cmap: PDF::TrueType: the font has no Unicode character map
+cmap 2: PDF::TrueType: the font file is damaged
+loca: PDF::TrueType: the font file is damaged
+licence: PDF: the licence of the font TinyFont does not allow it to be embedded
+font of a collection: PDF::TrueType: the file holds one font, so there is no font 1
+loop 268
+== pictures
+other: PDF::Image: this is neither a JPEG nor a PNG picture
+cut: PDF::Image: the PNG is damaged or cut off
+checksum: PDF::Image: the PNG is damaged (wrong checksum)
+interlaced: PDF::Image: an interlaced PNG is not supported; save it without interlacing
+depth: PDF::Image: the PNG has a header with impossible values
+too little data: PDF::Image: the PNG is damaged (picture data)
+large: PDF::Image: the PNG is too large (900000 x 900000)
+no palette: PDF::Image: the PNG has no usable palette
+filter: PDF::Image: the PNG is damaged (row filter)
+needed part: PDF::Image: the PNG has a part of an unknown kind that must not be left out
+jpeg cut: PDF::Image: the JPEG is damaged or cut off
+jpeg without size: PDF::Image: the JPEG has no size
+jpeg kind: PDF::Image: a JPEG of this kind (lossless, hierarchical or arithmetic coding) is not supported
+changed bytes: 400 of 400
+--- stderr ---

@@ -1,0 +1,56 @@
+# Drawing, text boxes, paragraphs and tables to the PDF file ARGV[1]; ARGV[2]
+# is a TrueType font, ARGV[3] a picture. ARGV[4]: rows of the long table.
+use PDF;
+
+func main(int $argc, array @argv) int {
+    my $pdf = PDF->new({ size => "A5", margin => [60, 40, 50, 40], created => 0, title => "Layout", font => "Times-Roman" });
+    my $f = $pdf->font_file($argv[2]);
+    my str $lorem = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco.";
+    $pdf->header(func ($p, $n, $all) {
+        $p->text($p->width() / 2, 30, "Header " . $n, { align => "center", size => 9 });
+        $p->line(40, 36, $p->width() - 40, 36, { width => 0.3 });
+    });
+    $pdf->footer(func ($p, $n, $all) { $p->text($p->width() - 40, $p->height() - 25, "Page " . $n . " of " . $all, { align => "right", size => 9 }); });
+
+    my $p = $pdf->page();
+    my int $y = 50;
+    foreach my str $a ("left", "center", "right", "justify") {
+        $p->rect(40, $y, 160, 105, { fill => "#EEF5FF", stroke => "#8899AA", width => 0.5 });
+        $p->text_box(40, $y, 160, $lorem, { align => $a, size => 9.5, font => $a eq "justify" ? $f : "Times-Roman" });
+        $y += 115;
+    }
+    $p->image($pdf->image_file($argv[3]), 220, 50, { width => 150 });
+    $p->ellipse(260, 240, 40, 25, { fill => "#FFCC00", stroke => "#AA0000", width => 2 });
+    $p->polygon([[310, 265], [360, 265], [335, 215]], { fill => "#00AA66" });
+    $p->line(220, 290, 370, 290, { dash => [6, 3], color => "#0000FF", width => 2 });
+    $p->line(220, 300, 370, 330, {});
+    $p->text(300, 420, "Rotated", { rotate => 45, size => 30, color => "#CC0000", underline => 1, align => "center" });
+    $p->text(220, 480, "a link", { link => "https://example.com/(a)?b=1&c=2", underline => 1, color => "#0000EE" });
+
+    my $first = $p;
+    $pdf->break_page();
+    my int $i = 1;
+    while ($i <= 6) {
+        $pdf->paragraph("Paragraph " . $i . ". " . $lorem . " " . $lorem . " End " . $i . ".", { align => "justify", size => 12 });
+        $i++;
+    }
+    $pdf->table([
+        ["one", "two", "three"],
+        [{ text => "wide", colspan => 2, fill => "#FFEEDD", align => "center" }, "Zażółć gęślą jaźń and a longer text that needs some lines"],
+        [undef, "", { text => "right", align => "right", font => "Courier", color => "#008800", size => 14 }],
+    ], { columns => [{ width => 60 }, { align => "center" }, { font => $f, size => 9 }] });
+    my array @rows = ();
+    $i = 1;
+    while ($i <= $argv[4]) {
+        push(@rows, ["row" . $i, $i % 7 == 0 ? "a text of more lines, " . $lorem : "short " . $i, $i * 3]);
+        $i++;
+    }
+    push(@rows, ["high", join(" ", map { "w" . $_; } (1 .. 900)), "end"]);
+    $pdf->table(\@rows, { header => ["Name", "Text", "Number"], header_style => { font => "Times-Bold", fill => "#DDDDDD" }, stripe => "#F7F7F7",
+                          columns => [{ width => 50 }, {}, { width => 60, align => "right" }] });
+    $pdf->current()->text(40, 540, "back to the first page", { link => $first });
+    $pdf->paragraph("The end.");
+    $pdf->save($argv[1]);
+    say(scalar($pdf->pages()) . " pages");
+    return 0;
+}

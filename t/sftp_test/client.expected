@@ -1,0 +1,177 @@
+=== the server program itself
+mkdir again: SFTP: mkdir TMP/remote: Failure
+made a:dir:755 private:dir:700 | b | 
+0: put 0 get 0 size 0 same
+1: put 1 get 1 size 1 same
+32767: put 32767 get 32767 size 32767 same
+32768: put 32768 get 32768 size 32768 same
+32769: put 32769 get 32769 size 32769 same
+2097152: put 2097152 get 2097152 size 2097152 same
+2097153: put 2097153 get 2097153 size 2097153 same
+5000000: put 5000000 get 5000000 size 5000000 same
+progress put 5000000 5000000 0
+progress get 5000000 5000000 0
+content 10 café ☺
+mode 600
+replaced short
+max: SFTP: get TMP/remote/f: the file is larger than 4999999 bytes
+no size known: same
+preserved 640 1000000000 1100000000 uid 1
+and back 444 1300000000
+truncate 3000000000
+odd names 9 as on disk 9
+link t link file dangling 01 dirlink 1
+realpath TMP/remote/t
+rename over: SFTP: rename TMP/remote/n1 to TMP/remote/n2: Failure
+renamed 1 00
+get_dir 13 files 5000075 skipped TMP/remote/dangling,TMP/remote/dirlink,TMP/remote/link
+put_dir 13 files 5000075 skipped TMP/local/tree/fifo,TMP/local/tree/pw
+same trees 0
+a link where a directory goes: SFTP: cannot make TMP/local/tree/a/b2: a symbolic link is in its place
+get none: SFTP: get TMP/remote/none: No such file
+status 2 left behind 0
+ls none: SFTP: ls TMP/remote/none: No such file
+ls file: SFTP: ls TMP/remote/t: No such file
+get directory: SFTP: get TMP/remote/a: it is a directory
+get to directory: SFTP: get TMP/remote/t: the local name must be that of a file
+get to nowhere: SFTP: cannot write TMP/local/no/x.PID.part: No such file or directory
+put none: SFTP: cannot read TMP/local/none: not a file
+put to nowhere: SFTP: put TMP/remote/no/x: No such file
+disk full: SFTP: put /dev/full: Failure
+progress dies: enough
+rmdir full: SFTP: rmdir TMP/remote/a: Failure
+remove none: SFTP: remove TMP/remote/none: No such file
+mkpath over file: SFTP: mkdir TMP/remote/t: Failure
+remove_dir link: SFTP: remove_dir TMP/remote/dirlink: not a directory
+readlink file: SFTP: readlink TMP/remote/t: Bad message
+NUL: SFTP: a path cannot hold a NUL byte
+empty: SFTP: a path is needed
+undef: SFTP: a path is needed
+option: SFTP: unknown option 'perserve'
+mode: SFTP: mode must be a number from 0 to 07777
+time: SFTP: a time must be a whole number from 0 to 4294967295
+still works short
+removed 00 messages []
+closed: SFTP: the connection is closed
+=== through ssh
+mkdir again: SFTP: mkdir TMP/remote: Failure
+made a:dir:755 private:dir:700 | b | 
+0: put 0 get 0 size 0 same
+1: put 1 get 1 size 1 same
+32767: put 32767 get 32767 size 32767 same
+32768: put 32768 get 32768 size 32768 same
+32769: put 32769 get 32769 size 32769 same
+2097152: put 2097152 get 2097152 size 2097152 same
+2097153: put 2097153 get 2097153 size 2097153 same
+5000000: put 5000000 get 5000000 size 5000000 same
+progress put 5000000 5000000 0
+progress get 5000000 5000000 0
+content 10 café ☺
+mode 600
+replaced short
+max: SFTP: get TMP/remote/f: the file is larger than 4999999 bytes
+no size known: same
+preserved 640 1000000000 1100000000 uid 1
+and back 444 1300000000
+truncate 3000000000
+odd names 9 as on disk 9
+link t link file dangling 01 dirlink 1
+realpath TMP/remote/t
+rename over: SFTP: rename TMP/remote/n1 to TMP/remote/n2: Failure
+renamed 1 00
+get_dir 13 files 5000075 skipped TMP/remote/dangling,TMP/remote/dirlink,TMP/remote/link
+put_dir 13 files 5000075 skipped TMP/local/tree/fifo,TMP/local/tree/pw
+same trees 0
+a link where a directory goes: SFTP: cannot make TMP/local/tree/a/b2: a symbolic link is in its place
+get none: SFTP: get TMP/remote/none: No such file
+status 2 left behind 0
+ls none: SFTP: ls TMP/remote/none: No such file
+ls file: SFTP: ls TMP/remote/t: No such file
+get directory: SFTP: get TMP/remote/a: it is a directory
+get to directory: SFTP: get TMP/remote/t: the local name must be that of a file
+get to nowhere: SFTP: cannot write TMP/local/no/x.PID.part: No such file or directory
+put none: SFTP: cannot read TMP/local/none: not a file
+put to nowhere: SFTP: put TMP/remote/no/x: No such file
+disk full: SFTP: put /dev/full: Failure
+progress dies: enough
+rmdir full: SFTP: rmdir TMP/remote/a: Failure
+remove none: SFTP: remove TMP/remote/none: No such file
+mkpath over file: SFTP: mkdir TMP/remote/t: Failure
+remove_dir link: SFTP: remove_dir TMP/remote/dirlink: not a directory
+readlink file: SFTP: readlink TMP/remote/t: Bad message
+NUL: SFTP: a path cannot hold a NUL byte
+empty: SFTP: a path is needed
+undef: SFTP: a path is needed
+option: SFTP: unknown option 'perserve'
+mode: SFTP: mode must be a number from 0 to 07777
+time: SFTP: a time must be a whole number from 0 to 4294967295
+still works short
+removed 00 messages []
+closed: SFTP: the connection is closed
+=== ssh refuses
+unknown host key: SFTP: ssh ended the connection: Host key verification failed.
+changed host key: refused by ssh
+empty stays empty 0
+accepted when asked 1
+wrong key: SFTP: ssh ended the connection: no such identity: TMP/none: No such file or directory ME@127.0.0.1: Permission denied (publickey).
+nobody there: SFTP: ssh ended the connection: ssh: connect to host 127.0.0.1 port 1: Connection refused
+killed: SFTP: ssh ended the connection
+=== arguments
+host: SFTP: bad Host '-oProxyCommand=touch TMP/owned'
+host: SFTP: Host is required
+host: SFTP: bad Host 'a b'
+host: SFTP: bad Host 'h;x'
+host: SFTP: bad Host 'h'
+host: SFTP: bad Host '-'
+host: SFTP: bad Host '$(x)'
+host: SFTP: bad Host 'a/b'
+user: SFTP: bad User '-oProxyCommand=x'
+user: SFTP: bad User 'a b'
+user: SFTP: bad User 'a;b'
+user: SFTP: bad User '`x`'
+user: SFTP: bad User 'a'
+user: SFTP: bad User ''
+port: SFTP: Port must be from 1 to 65535
+key: SFTP: no key file TMP/nokey
+options: SFTP: Options must look like "NAME=VALUE"
+password: SFTP: unknown option 'Password'
+both: SFTP: Host has no meaning together with Command
+no program: SFTP: /nonexistent/ssh ended the connection: cannot run /nonexistent/ssh: No such file or directory
+timeout: SFTP: Timeout must be a number of seconds
+nothing ran ok
+=== a server that misbehaves
+text: SFTP: the server sent text where SFTP was expected (does its shell print something at login?): Welcome to the machine!
+huge: SFTP: the server sent a packet of 4294967295 bytes
+exit: SFTP: python3 ended the connection: go away
+silent: SFTP: no answer within 1.5 seconds
+version2: SFTP: the server speaks version 2 of the protocol; 3 is needed
+notversion: SFTP: the server did not answer with its version
+shortext: SFTP: the server sent a packet that is too short
+hang: SFTP: no answer within 1.5 seconds
+dies: SFTP: python3 ended the connection: Connection to host closed by remote host.
+wrongid: SFTP: the server answered a request that was not made
+wrongtype: SFTP: the server's answer makes no sense
+okfordata: SFTP: the server's answer makes no sense
+stub: SFTP: the server sent a packet that is too short
+nomessage: SFTP: get f: permission denied
+longhandle: SFTP: the server sent a handle that is too long
+manyext: SFTP: the server sent a packet that is too short
+bigsize: SFTP: the server sent an impossible file size
+toolong: SFTP: the server's answer makes no sense
+nodata: SFTP: the server's answer makes no sense
+lyinglength: SFTP: the server sent a packet that is too short
+readerror: SFTP: get f: disk [31m on fire
+short: 102400 8b77024839e8dbd39af4052466122d9ec5d90aac
+backwards: 102400 8b77024839e8dbd39af4052466122d9ec5d90aac
+good: 102400 8b77024839e8dbd39af4052466122d9ec5d90aac
+slash: SFTP: the server sent a file name that cannot be one: '../../x'
+dotdot: 
+nul: SFTP: the server sent a file name that cannot be one: 'a b'
+emptyname: SFTP: the server sent a file name that cannot be one: ''
+manynames: SFTP: the server sent a packet that is too short
+good: f
+full: SFTP: put f: No space left on device
+full: then 100000
+readerror: goes on 100000
+SFTP: this connection belongs to another process
+after a fork 1

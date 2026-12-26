@@ -1,7 +1,7 @@
-# Redis (lib/Redis.strada). Neither a Redis server nor Perl's Redis module
-# is installed where this was written: the expected output was derived
-# from the RESP2 specification and the module's documentation. The client
-# talks to a small in-memory server forked here on 127.0.0.1.
+# Redis (lib/Redis.strada) against a small in-memory server forked here on
+# 127.0.0.1, so that it runs where no Redis is installed; t/redis_test runs it
+# on a real one. The expected output was derived from the RESP2 specification
+# and the documentation of Perl's Redis module.
 use Redis;
 use IO::Socket::INET;
 
@@ -414,7 +414,15 @@ func main() int {
     say("wrong arguments: " . err_of(func () { $r->get(); }));
     say("still usable: " . val($r->ping()));
     say("reference argument: " . err_of(func () { $r->set("k", [1, 2]); }));
-    say("callback argument: " . err_of(func () { $r->get("k", func () { return 1; }); }));
+    my str $piped = "";
+    $r->get("greeting", func (scalar $v, scalar $e) { $piped .= "1:" . val($v) . val($e); });
+    $r->incr("greeting", func (scalar $v, scalar $e) { $piped .= " 2:" . val($v) . val($e); });
+    $r->rpush("piped", "a", "b", func (scalar $v, scalar $e) { $piped .= " 3:" . val($v) . val($e); });
+    $r->lrange("piped", 0, -1, func (scalar $v, scalar $e) { $piped .= " 4:" . val($v) . val($e); });
+    say("pipelined, before: '" . $piped . "'");
+    $r->wait_one_response();
+    say("one response: " . $piped);
+    say("the rest come before the next reply: " . val($r->del("piped")) . " " . $piped);
     say("empty command: " . err_of(func () { $r->command(); }));
     say("select: " . val($r->select(3)) . " db " . val($r->whichdb()) . " bad: " . err_of(func () { $r->select(99); }) . " db " . val($r->whichdb()));
 

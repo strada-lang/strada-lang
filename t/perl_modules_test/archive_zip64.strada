@@ -1,0 +1,204 @@
+# Archive::Zip: zip64, damaged archives, extraction into hostile places. The
+# archives written here are read by Python's zipfile and by unzip, archives
+# made by Python are read here ("py" and "unzip" lines are their output). The
+# 5 GB archive is a sparse file made with Python's struct module; zipfile and
+# unzip accept it. No Perl was compared (Archive::Zip is not installed here).
+use Archive::Zip;
+
+our array @errors = ();
+our str $dir = "";
+
+func sh(str $cmd) str {
+    my str $o = core::qx("export LC_ALL=C; cd " . $dir . " && " . $cmd . " 2>&1");
+    return $o;
+}
+
+func errs() str {
+    my str $e = join(" ;; ", @errors);
+    @errors = ();
+    $e =~ s/\/tmp\/arzip64-\w+/DIR/g;
+    return $e eq "" ? "(none)" : $e;
+}
+
+func try_read(str $what, str $bytes) void {
+    my $z = Archive::Zip->new();
+    my int $st = $z->readFromString($bytes);
+    say($what . ": " . $st . " " . errs() . ($st == 0 ? " members=" . $z->numberOfMembers() : ""));
+}
+
+func put(str $s, int $at, str $new) str {
+    my int $n = core::byte_length($new);
+    return core::byte_substr($s, 0, $at) . $new . core::byte_substr($s, $at + $n, core::byte_length($s) - $at - $n);
+}
+
+func main() int {
+    Archive::Zip::setErrorHandler(func (str $msg) { push(@errors, $msg); });
+    $dir = core::mkdtemp("/tmp/arzip64-XXXXXX");
+    core::spew($dir . "/list.py", <<'PY');
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+l = z.infolist()
+print("py", len(l), z.testzip() if len(sys.argv) < 3 else "")
+for i in l[:3] + l[-2:]:
+    print("py", i.filename, i.file_size, i.extract_version, len(i.extra), i.header_offset)
+PY
+
+    # ---- zip64 records asked for, small data ----
+    foreach my int $mode (0, 1, 2) {
+        my $z = Archive::Zip->new();
+        $z->desiredZip64Mode($mode);
+        $z->addString("hello\n", "a.txt");
+        $z->addString("caf\x{e9} \x{65e5}\n" x 50, "b/caf\x{e9}.txt", 9);
+        $z->addDirectory("d");
+        $z->addString("", "empty");
+        $z->zipfileComment("a comment");
+        say("== mode " . $mode . ": write " . $z->writeToFileNamed($dir . "/m.zip") . " zip64=" . $z->zip64());
+        print(sh("python3 list.py m.zip"));
+        print(sh("unzip -tq m.zip"));
+        my $r = Archive::Zip->new($dir . "/m.zip");
+        say("read: zip64=" . $r->zip64() . " " . join(",", $r->memberNames()) . " [" . $r->zipfileComment() . "] " . length($r->contents("b/caf\x{e9}.txt")));
+        say("copy is the same: " . (do { $r->desiredZip64Mode($mode); $r->writeToString(); } eq core::slurp($dir . "/m.zip") ? 1 : 0));
+    }
+
+    # ---- made by python, zip64 fields forced ----
+    core::spew($dir . "/force.py", <<'PY');
+import zipfile
+z = zipfile.ZipFile("f.zip", "w", zipfile.ZIP_DEFLATED)
+with z.open("forced.txt", "w", force_zip64=True) as f: f.write(b"forced " * 100)
+z.close()
+z = zipfile.ZipFile("many.zip", "w")
+for i in range(66000): z.writestr(zipfile.ZipInfo("n%d" % i), "%d" % i)
+z.close()
+PY
+    print(sh("python3 force.py"));
+    say("forced: " . length(Archive::Zip->new($dir . "/f.zip")->contents("forced.txt")));
+
+    # ---- more than 65535 members ----
+    my $many = Archive::Zip->new($dir . "/many.zip");
+    say("many: " . $many->numberOfMembers() . " zip64=" . $many->zip64() . " " . $many->contents("n65999") . " " . $many->contents("n65535"));
+    my int $sum = 0;
+    foreach my str $n ($many->memberNames()) { $sum = $sum + $many->memberNamed($n)->uncompressedSize(); }
+    say("sum of sizes " . $sum);
+    say("rewrite " . $many->writeToFileNamed($dir . "/many2.zip"));
+    print(sh("python3 list.py many2.zip"));
+    print(sh("unzip -tq many2.zip"));
+    $many = undef;
+
+    # ---- a member of 5 GB and one behind it ----
+    core::spew($dir . "/big.py", <<'PY');
+import struct
+P = struct.pack
+S = 5 * 2**30 + 7
+f = open("big.zip", "wb")
+f.write(P("<4s5H3L2H", b"PK\3\4", 45, 0, 0, 0, 33, 0x1234, 0xffffffff, 0xffffffff, 3, 20) + b"big" + P("<HHQQ", 1, 16, S, S))
+s = f.tell(); f.seek(s + S)
+o = f.tell()
+import zlib
+f.write(P("<4s5H3L2H", b"PK\3\4", 20, 0, 0, 0, 33, zlib.crc32(b"behind"), 6, 6, 5, 0) + b"small" + b"behind")
+c = f.tell()
+f.write(P("<4s6H3L5H2L", b"PK\1\2", 45, 45, 0, 0, 0, 33, 0x1234, 0xffffffff, 0xffffffff, 3, 20, 0, 0, 0, 0, 0) + b"big" + P("<HHQQ", 1, 16, S, S))
+f.write(P("<4s6H3L5H2L", b"PK\1\2", 45, 45, 0, 0, 0, 33, zlib.crc32(b"behind"), 6, 6, 5, 12, 0, 0, 0, 0, 0xffffffff) + b"small" + P("<HHQ", 1, 8, o))
+e = f.tell()
+f.write(P("<4sQ2H2L4Q", b"PK\6\6", 44, 45, 45, 0, 0, 2, 2, e - c, c) + P("<4sLQL", b"PK\6\7", 0, e, 1) + P("<4s4H2LH", b"PK\5\6", 0, 0, 0xffff, 0xffff, 0xffffffff, 0xffffffff, 0))
+PY
+    print(sh("python3 big.py; python3 list.py big.zip notest; unzip -p big.zip small; echo; unzip -l big.zip | tail -1"));
+    my $big = Archive::Zip->new($dir . "/big.zip");
+    foreach my $m ($big->members()) { say("big: " . $m->fileName() . " " . $m->uncompressedSize() . " " . $m->compressedSize()); }
+    say("big: " . $big->contents("small"));
+    $big->removeMember("big");
+    say("without the large member: " . $big->writeToFileNamed($dir . "/big.zip") . " " . core::file_size($dir . "/big.zip") . " " . Archive::Zip->new($dir . "/big.zip")->contents("small"));
+
+    # ---- damaged ----
+    my $z = Archive::Zip->new();
+    $z->desiredZip64Mode(2);
+    $z->addString("one", "one");
+    $z->addString("two", "two");
+    my str $g = $z->writeToString();
+    my int $n = core::byte_length($g);
+    my int $end = $n - 22;                    # end record; locator at -20, zip64 record at -76
+    my int $rec = $end - 76;
+    my int $cd = $rec - 2 * (46 + 3 + 28);
+    my str $ff = core::byte(255);
+    try_read("intact", $g);
+    try_read("with a stub in front", "#!/bin/sh\nexit\n" . $g);
+    try_read("no locator", put($g, $end - 20, "XX"));
+    try_read("no zip64 record", put($g, $rec, "XX"));
+    try_read("record size", put($g, $rec + 4, core::byte(45)));
+    try_read("2**63 members", put($g, $rec + 24, core::byte(0) x 7 . core::byte(128) . core::byte(0) x 7 . core::byte(128)));
+    try_read("2**40 members", put($g, $rec + 24, core::pack("Q<Q<", 1 << 40, 1 << 40)));
+    try_read("counts differ", put($g, $rec + 24, core::byte(1)));
+    try_read("directory size 2**62", put($g, $rec + 40, core::pack("Q<", 1 << 62)));
+    try_read("directory at 2**62", put($g, $rec + 48, core::pack("Q<", 1 << 62)));
+    try_read("disk 1", put($g, $rec + 16, core::byte(1)));
+    try_read("contradiction", put(do { my $y = Archive::Zip->new(); $y->desiredZip64Mode(1); $y->addString("x", "x"); $y->writeToString(); }, 31 + 1 + 47 + 24, core::pack("Q<Q<", 2, 2)));
+    try_read("no zip64 field", put($g, $cd + 49, core::byte(2)));
+    try_read("zip64 field cut short", put($g, $cd + 51, core::byte(16)));
+    try_read("size 2**63", put($g, $cd + 53 + 7, core::byte(128)));
+    try_read("size 2**62", put($g, $cd + 53, core::pack("Q<Q<", 1 << 62, 1 << 62)));
+    try_read("offset 2**62", put($g, $cd + 53 + 16, core::pack("Q<", 1 << 62)));
+    try_read("sizes of a stored member differ", put($g, $cd + 53, core::byte(4)));
+    try_read("both members at one place", put($g, $cd + 77 + 46, "one" . core::byte_substr($g, $cd + 49, 28)));
+    try_read("another name in the local header", put($g, 30, "ONE"));
+    try_read("name longer than the directory", put($g, $cd + 28, $ff . $ff));
+    # every byte of the records changed: an error or a readable archive
+    my int $ok = 0;
+    my int $refused = 0;
+    my int $p = 0;
+    while ($p < $n) {
+        foreach my int $v (0, 1, 127, 255) {
+            my $x = Archive::Zip->new();
+            if ($x->readFromString(put($g, $p, core::byte($v))) == 0) {
+                $ok++;
+                foreach my $m ($x->members()) { $m->contents(); }
+            } else {
+                $refused++;
+            }
+        }
+        if ($p % 3 == 0) { Archive::Zip->new()->readFromString(core::byte_substr($g, 0, $p)); }
+        $p++;
+    }
+    @errors = ();
+    say("changed bytes: " . ($ok + $refused) . " archives, " . ($refused > 200 ? "most of the directory's refused" : "TOO FEW REFUSED"));
+
+    # a deflated member that says it is small, and one that says it is huge
+    my $lie = Archive::Zip->new();
+    $lie->addString("x" x 100000, "bomb", 9);
+    my str $l = $lie->writeToString();
+    my int $c = core::byte_length($l) - 22 - 50;
+    my $small = Archive::Zip->new();
+    $small->readFromString(put($l, $c + 24, core::pack("V", 10)));
+    say("says 10 bytes: " . (defined($small->contents("bomb")) ? "ACCEPTED" : errs()));
+    $small = Archive::Zip->new();
+    $small->readFromString(put($l, $c + 24, core::pack("V", 200000000)));
+    say("says 200 MB: " . (defined($small->contents("bomb")) ? "ACCEPTED" : errs()));
+
+    # ---- extraction ----
+    core::mkdir($dir . "/out", 0755);
+    core::spew($dir . "/victim", "safe");
+    core::symlink("../victim", $dir . "/out/hello");
+    my $e = Archive::Zip->new();
+    $e->addString("new", "hello");
+    my $s = $e->addString("suid", "prog");
+    $s->unixFileAttributes(0106755);
+    say("over a link: " . $e->extractTree("", $dir . "/out/") . " victim=" . core::slurp($dir . "/victim") . " hello=" . core::slurp($dir . "/out/hello"));
+    say("mode of prog: " . sprintf("%o", core::stat($dir . "/out/prog")->{"mode"}));
+    my $w = Archive::Zip->new();
+    my str $body = "0123456789abcdef" x 200000;
+    core::spew($dir . "/large", $body);
+    $w->addFile($dir . "/large", "large", 0);
+    say("stored: " . $w->writeToFileNamed($dir . "/l.zip"));
+    my $lr = Archive::Zip->new($dir . "/l.zip");
+    say("extracted in pieces: " . $lr->extractMember("large", $dir . "/out/large") . " " . (core::slurp($dir . "/out/large") eq $body ? "same" : "DIFFERENT"));
+    my str $raw = core::slurp($dir . "/l.zip");
+    core::spew($dir . "/l2.zip", put($raw, 2000000, "X"));
+    say("damaged: " . Archive::Zip->new($dir . "/l2.zip")->extractMember("large", $dir . "/out/bad") . " " . errs() . " " . (-e $dir . "/out/bad" ? "LEFT" : "nothing left"));
+    say("full disk: " . $lr->extractMember("large", "/dev/full") . " " . errs());
+    my $full = core::open("/dev/full", "w");
+    say("write to a full disk: " . $lr->writeToFileHandle($full) . " " . errs());
+    say("not a handle: " . $lr->writeToFileHandle("x") . " " . errs());
+    say("over itself: " . $lr->writeToFileNamed($dir . "/l.zip") . " " . (core::slurp($dir . "/l.zip") eq $raw ? "same" : "DIFFERENT") . " " . join(",", sort(grep { $_ =~ /tmp/; } core::readdir($dir))));
+    try { $lr->desiredZip64Mode(7); } catch ($x) { say($x); }
+    sh("rm -rf out *.zip *.py large victim");
+    say("left: " . core::rmdir($dir));
+    return 0;
+}

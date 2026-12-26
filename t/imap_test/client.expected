@@ -1,0 +1,88 @@
+unknown authority: IMAP: TLS with localhost failed: certificate verify failed: self-signed certificate
+wrong name: IMAP: TLS with 127.0.0.1 failed: certificate verify failed: IP address mismatch
+nobody there: IMAP: cannot connect to 127.0.0.1:1: Connection refused
+unknown option: IMAP: unknown option 'Prot'
+silent server: IMAP: timed out waiting for the server
+plain: STARTTLS 1
+after STARTTLS: LOGINDISABLED 0 AUTH=PLAIN 1
+wrong password: IMAP: login failed: [AUTHENTICATIONFAILED] Authentication failed.
+authenticated
+no folder open: IMAP: no folder is open (use select)
+folder [Entwürfe & mehr] / Entw&APw-rfe &- mehr
+folder [INBOX] / INBOX
+folder [q"uo\te] / q"uo\te
+folder [日本] / &ZeVnLA-
+folder [日本/子] / &ZeVnLA-/&W1A-
+one level: Entwürfe & mehr INBOX q"uo\te 日本
+pattern: Entwürfe & mehr
+delete a missing folder: IMAP: DELETE failed: [NONEXISTENT] Mailbox doesn't exist: nope (TIME).
+select a missing folder: IMAP: SELECT failed: Mailbox doesn't exist: nope (TIME).
+append 1
+append to a missing folder: IMAP: APPEND failed: [TRYCREATE] Mailbox doesn't exist: nope (TIME).
+append, bad flag: IMAP: '\Seen) (x' is not a flag
+status messages=4 uidnext=5 uidvalidity=N unseen=3
+select exists=4 uidnext=5 read_only=0 validity=same flags=$Work \Answered \Deleted \Draft \Flagged \Seen folder=INBOX count=4
+all: 1 2 3 4
+unseen: 1 2 4
+from: 1
+subject, utf-8: 1
+text: 1
+header: 2
+or, not: 1 2
+larger: 3
+before 2018: 2 / 2
+keyword: 2, uid: 1 3
+nothing: []
+unknown word: IMAP: unknown search word 'UNSEEN ALL'
+a date: IMAP: 'yesterday' is not a date like 1-Dec-2026
+message: Attached ☃ | Zoë | =tester@example.com,Last, First=l@example.com
+text: Der Text: äöü
+html: <b>hé</b>
+attachment data.bin 70000 same bytes
+raw equals what was sent: 1
+large: 3264018 818f44811e1af75bf5db7fc9a6ba822668be9d9bede1e77dc5c758acd79e49d0
+save: 3264018
+saved the same: 1
+headers: "quoted\" (paren) {5}
+part 1: f80ee80897b50175486e8e08c08b37d04d4a2861a814632e877a99151583602f part 3 mime: 1
+flags: $Work \Flagged; first still unseen: []
+info 1 144 now [Grüße an alle] bob@example.com -> <tester@example.com> <1@x>
+info 2 96622 14-Jul-2017 02:40:00 +0000 [Attached ☃] zoe@example.com -> <tester@example.com>,Last, First<l@example.com> <2@x>
+info 3 3264018 now [large]  ->  
+info 4 53 now ["quoted\" (paren) {5}] a@b ->  
+fetch: 2 application 1
+no such message: IMAP: there is no message with the UID 999
+a UID with a command: IMAP: '1 FLAGS) X DELETE INBOX' is not a UID
+an item with a command: IMAP: 'FLAGS) X LOGOUT' is not something that can be fetched
+flags now: \Answered \Seen / $Work / Neu / Neu
+left: 1 2 3 count 3
+after one expunge: 1 2 3 6
+after expunge: 1 2 3
+an empty list: 0
+copy to a missing folder: IMAP: COPY failed: [TRYCREATE] Mailbox doesn't exist: nope (TIME).
+many UIDs: 3 1
+idle, nothing: 0 after half a second
+idle, news: EXISTS 4 count 4
+after idle: 1 2 3 7
+noop: 0
+examine read_only 1
+store in a read-only folder: IMAP: the folder is open read-only
+after logout: IMAP: not connected
+MaxSize: IMAP: the answer is larger than MaxSize (100000 bytes)
+the connection is closed then: IMAP: not connected
+--- imaplib
+(\HasNoChildren) "/" "Entw&APw-rfe &- mehr"
+(\HasNoChildren) "/" "q\"uo\\te"
+(\HasNoChildren) "/" &ZeVnLA-/&W1A-
+(\HasNoChildren) "/" INBOX
+(\Noselect \HasChildren) "/" &ZeVnLA-
+INBOX OK 4
+1 [\Answered \Seen] now 144 cd708ca273f90eeb
+2 [$Work] 14-Jul-2017 02:40:00 +0000 96622 fc9a01618bb5d4b9
+3 [Neu] now 3264018 818f44811e1af75b
+7 [] now 26 07b1446341887822
+"Entw&APw-rfe &- mehr" OK 2
+1 [\Answered \Seen] now 144 cd708ca273f90eeb
+2 [$Work] 14-Jul-2017 02:40:00 +0000 96622 fc9a01618bb5d4b9
+"q\"uo\\te" OK 1
+1 [Neu] now 53 e2050cbd086b6275

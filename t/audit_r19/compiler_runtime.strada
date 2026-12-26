@@ -403,14 +403,14 @@ func test_l_fixes() void {
     check($dn eq "42\n" || $dn eq "42", "L5 YAML::Dump tied int unquoted got=" . $dn);
     check(index($da, "ARRAY(") < 0 && index($da, "- 1") >= 0, "L5 YAML::Dump tied arrayref");
 
-    # L6: YAML::Load throws on malformed inline mapping entry
-    my int $yerr1 = 0;
-    try { my scalar $bad = YAML::Load("{a: 1, garbage}"); } catch ($e1) { $yerr1 = 1; }
-    my int $yerr2 = 0;
-    try { my scalar $bad2 = YAML::Load("{: 1}"); } catch ($e2) { $yerr2 = 1; }
+    # L6: flow mapping entries: a key alone has a null value and a missing key
+    # is the empty key (YAML 1.2); an empty entry is an error
+    my scalar $yf1 = YAML::Load("{a: 1, garbage}");
+    my scalar $yf2 = YAML::Load("{: 1}");
     my int $yerr3 = 0;
     try { my scalar $bad3 = YAML::Load("{a: 1, , b: 2}"); } catch ($e3) { $yerr3 = 1; }
-    check($yerr1 == 1 && $yerr2 == 1 && $yerr3 == 1, "L6 YAML rejects malformed flow mapping");
+    check(exists($yf1->{"garbage"}) && !defined($yf1->{"garbage"}) && $yf1->{"a"} == 1 &&
+          $yf2->{""} == 1 && $yerr3 == 1, "L6 YAML flow mapping entries");
 
     # L7: Digest::MD5 correctness with chunked compute helper
     check(Digest::MD5::md5_hex("abc") eq "900150983cd24fb0d6963f7d28e17f72", "L7 Digest::MD5");

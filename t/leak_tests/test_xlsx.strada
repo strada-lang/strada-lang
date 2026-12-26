@@ -1,0 +1,42 @@
+# XLSX: writing and reading, and errors half-way through both.
+use lib "lib";
+use XLSX;
+
+func main() int {
+    my int $round = 0;
+    while ($round < 3) {
+        my $b = XLSX::Writer->new({ title => "t", created => 5 });
+        my $st = $b->style({ bold => 1, border => { top => ["thin", "#112233"] } });
+        my $s = $b->sheet("one");
+        $s->column("A:B", { width => 9, style => $st });
+        my int $i = 0;
+        while ($i < 60) {
+            $s->row([$i, "text " . $i, XLSX::date("2024-01-02 03:04"), XLSX::formula("A1", "x"), XLSX::link("https://example.com/" . $i, "l"), undef, XLSX::cell("c", { italic => 1 }), 1.5], { style => $i % 2 ? $st : undef });
+            $i++;
+        }
+        $s->freeze(1, 0); $s->autofilter("A1:B2"); $s->merge("J1:K2");
+        try { $s->row(["a", "b", [1]]); say("wrong"); } catch ($e) { }
+        try { $s->row([XLSX::cell("a", { bad => 1 })]); say("wrong"); } catch ($e) { }
+        try { $b->sheet("one"); say("wrong"); } catch ($e) { }
+        try { $b->save("/no/such/x.xlsx"); say("wrong"); } catch ($e) { }
+        my str $d = $b->to_string();
+        my $r = XLSX::Reader->from_string($d);
+        my $rs = $r->sheet("one");
+        my @all = $rs->all();
+        $rs->rewind();
+        while (my $row = $rs->next_cells()) { }
+        my @m = $rs->merged();
+        try { $r->sheet("two"); say("wrong"); } catch ($e) { }
+        my $z = Archive::Zip->new();
+        $z->readFromString($d);
+        my str $x = $z->contents("xl/worksheets/sheet1.xml");
+        foreach my str $bad ("<v>1<b/></v>", "<v>&x;</v>", "<v>1") {
+            $z->contents("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>a&#65;</t></is></c><c>" . $bad);
+            try { my @l = XLSX::Reader->from_string($z->writeToString())->sheet(0)->all(); say("wrong"); } catch ($e) { }
+        }
+        try { XLSX::Reader->from_string(core::byte_substr($d, 0, 500)); say("wrong"); } catch ($e) { }
+        $round++;
+    }
+    say("done");
+    return 0;
+}

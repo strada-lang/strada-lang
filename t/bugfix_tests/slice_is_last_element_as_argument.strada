@@ -1,0 +1,22 @@
+# EXPECT: 1 42 9 42|2 42 42 42|3 2|4 bb42|5 42 4 3 2 98|6 42 42 42 a,42|7 6 2 7|8 B17 eq -2 xxx|9 42 43 7 0
+# int((f())[2]) was the number of elements (compiled) or an address (VM):
+# a slice where one value is wanted is its last element (Perl).
+our $g_out = "";
+func add(str $s) void { $g_out .= ($g_out eq "" ? "" : "|") . $s; }
+func f() array { return ("a", "b", "42"); }
+func g(scalar $x) str { return "" . $x; }
+func gi(int $x) int { return $x; }
+func main() int {
+    my @a = (5, 6, 7); my %h = (a => 1, b => 2); my $r = {}; my @t = ();
+    add("1 " . int((f())[2]) . " " . int((split(/ /, "7 8 9"))[2]) . " " . ((f())[2] + 0));
+    my int $x = (f())[2]; my str $s = (f())[2]; my num $n = (f())[2];
+    add("2 " . $x . " " . $s . " " . $n);
+    $x = (split(/,/, "1,2,3"))[1]; add("3 " . $x);
+    my $u = (f())[1]; $r->{k} = (f())[1]; $t[0] = (f())[2]; add("4 " . $u . $r->{k} . $t[0]);
+    add("5 " . num((f())[2]) . " " . abs((-3, -4)[1]) . " " . math::sqrt((4, 9)[1]) . " " . length((f())[2]) . " " . ord((f())[1]));
+    add("6 " . gi((f())[2]) . " " . g((f())[2]) . " " . sprintf("%d", (f())[2]) . " " . join(",", (f())[0, 2]));
+    my int $y = @a[1]; my int $z = @h{"b"}; add("7 " . $y . " " . $z . " " . int(@a[1, 2]));
+    add("8 " . chr((65, 66)[1]) . hex((10, 11)[1]) . " " . (((f())[2] == 42) ? "eq" : "ne") . " " . -((1, 2)[1]) . " " . ("x" x (2, 3)[1]));
+    our int $o = 0; $o = (f())[2]; my int $w = 1; $w += (f())[2]; add("9 " . $o . " " . $w . " " . $a[(0, 2)[1]] . " " . (defined((f())[7]) ? 1 : 0));
+    say($g_out);
+    return 0; }

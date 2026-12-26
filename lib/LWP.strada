@@ -38,6 +38,11 @@ LWP - Library for WWW access in Strada
 
 =head1 DESCRIPTION
 
+B<For new programs use L<HTTP::Tiny>.> It is the recommended HTTP client:
+https with the certificate and host name checked (with C<use IO::Socket::SSL;>),
+kept connections, redirects, cookies, proxies, IPv6, limits on time and size,
+and bodies in pieces. LWP stays for the programs that use it.
+
 LWP provides functions for making HTTP requests, similar to Perl's
 LWP::UserAgent module. It supports GET, POST, PUT, DELETE, and HEAD requests.
 

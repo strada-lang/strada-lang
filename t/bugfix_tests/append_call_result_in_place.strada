@@ -1,0 +1,32 @@
+# EXPECT: 600000 600000 20000 ok|v5v5|1:12 2:1212|tt|ab4ab4
+# `$s .= f()` copied all of $s for every append
+func one(int $n) str { return $n % 2 ? "x" : "y"; }
+our $o = "1";
+func seto() str { $o = "4"; return "ab" . $o; }
+func main() int {
+    my num $t = core::hires_time();
+    my str $s = "";
+    my str $b = "";
+    my str $c = "";
+    my $f = func (int $n) { $c .= one($n); };
+    my int $i = 0;
+    while ($i < 600000) { $s .= one($i); $b .= core::byte(200); if ($i < 20000) { $f->($i); } $i++; }
+    my str $r = length($s) . " " . core::byte_length($b) . " " . length($c) . (core::hires_time() - $t < 30 ? " ok" : " slow");
+    # the variable on the right side, a value that is shared, a call that
+    # assigns the variable
+    my $v = "v" . one(1);
+    $v = "v" . length($v . "abc");
+    $v .= ("" . $v);
+    my $p = "12";
+    my $q = $p;
+    $q .= "" . one(1);
+    $q = $p;
+    $q .= substr($p . "x", 0, 2);
+    my $w = "t";
+    $w .= uc($w) eq "T" ? $w : "no";
+    my $z = "";
+    $z .= seto();
+    $z .= seto();
+    say($r . "|" . $v . "|1:" . $p . " 2:" . $q . "|" . $w . "|" . $z);
+    return 0;
+}

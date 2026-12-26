@@ -1,0 +1,1179 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+SFTP - copy and manage files on another machine through ssh
+
+=head1 SYNOPSIS
+
+    use SFTP;
+
+    my $sftp = SFTP->new(Host => "files.example.com", User => "backup");
+
+    $sftp->put("/tmp/report.pdf", "in/report.pdf");
+    $sftp->get("out/data.csv", "/tmp/data.csv");
+
+    foreach my $f ($sftp->ls("out")) {
+        say($f->{"name"} . " " . $f->{"type"} . " " . $f->{"size"});
+    }
+    if ($sftp->exists("old.txt")) { $sftp->remove("old.txt"); }
+    $sftp->put_dir("/srv/site", "www");
+    $sftp->close();
+
+=head1 DESCRIPTION
+
+Runs the system's C<ssh> program and speaks the SFTP protocol (version 3) with
+the server's sftp subsystem. Keys, the agent, known hosts and
+C<~/.ssh/config> therefore work as they do for C<ssh>. In particular the
+server's host key is always checked by ssh, and a host that is not known is
+refused. Nothing is typed: ssh runs in batch mode, so log in with a key or an
+agent; passwords are not supported.
+
+What goes wrong throws C<"SFTP: ..."> with the server's text or ssh's own message.
+File names are text and are sent as UTF-8; contents are bytes.
+
+=head2 SFTP->new(NAME => VALUE, ...)
+
+C<Host> (required; a name, an address, or an alias of the ssh configuration),
+C<User>, C<Port>, C<KeyFile> (a private key), C<ConfigFile> (instead of
+C<~/.ssh/config>), C<Options> (an array reference of C<"NAME=VALUE"> settings of
+L<ssh_config(5)>, such as C<"StrictHostKeyChecking=accept-new">), C<Timeout> (seconds
+without any progress before giving up, default 60, 0 for none), C<Program> (default
+C<"ssh">). Any other name is an error. A host or user that begins with C<"-"> or holds
+anything unusual is refused, as ssh could take it for an option. C<Options>
+can make ssh run programs (C<ProxyCommand>): never take them from outside.
+
+C<Command> in place of all of the above but Timeout: an array reference with a
+program and its arguments that speaks SFTP on its standard input and output,
+for example C<["/usr/lib/openssh/sftp-server"]>.
+
+=head2 Files
+
+C<get(REMOTE, LOCAL, OPTIONS)>, C<put(LOCAL, REMOTE, OPTIONS)> copy one file and
+return its size. LOCAL appears, or is replaced, only when everything has
+arrived; REMOTE is written directly, and a part of it stays when put() fails.
+Options: C<preserve =E<gt> 1> (permissions and times), C<mode =E<gt> 0600> (put; default: the
+server's), C<progress =E<gt> CODE> (called with the bytes so far and the total).
+
+C<get_content(REMOTE, OPTIONS)> returns the bytes; option C<max>: more is an error.
+C<put_content(REMOTE, BYTES, OPTIONS)>; option C<mode>.
+
+C<get_dir(REMOTE, LOCAL, OPTIONS)>, C<put_dir(LOCAL, REMOTE, OPTIONS)> copy a
+directory with everything in it. The target directory is made when missing;
+files in it that the source does not have are left alone. Options as above.
+They return C<{files, bytes, skipped}>; skipped is an array reference of
+symbolic links and special files, which are not copied.
+
+=head2 Directories and names
+
+C<ls(PATH)>: hash references sorted by name, without C<.> and C<..>: C<name>, C<long>
+(the server's line for people) and what stat() returns.
+C<names(PATH)>: the names alone.
+
+C<stat(PATH)>, C<lstat(PATH)> (does not follow a link): C<{type, size, mode, uid, gid,
+atime, mtime}>, or undef when there is no such file. type is C<"file">, C<"dir">,
+C<"link"> or C<"other">; mode holds the permission bits. What the server does not
+tell is undef. C<exists(PATH)>, C<is_dir(PATH)>: 1 or 0.
+
+C<mkdir(PATH [, MODE])>, C<mkpath(PATH)> (parents too; no error when it exists),
+C<rmdir(PATH)>, C<remove(PATH)>, C<remove_dir(PATH)> (with all that is in it; links
+are removed, not followed).
+
+C<rename(FROM, TO)> fails when TO exists. C<replace(FROM, TO)> replaces TO in one
+step (OpenSSH's extension; an error when the server lacks it).
+
+C<symlink(TARGET, LINK)>, C<readlink(PATH)>, C<realpath(PATH)>. C<chmod(PATH, MODE)>,
+C<chown(PATH, UID, GID)>, C<utime(PATH, ATIME, MTIME)>, C<truncate(PATH, SIZE)>.
+
+=head2 Connection
+
+C<status()>: the SFTP status code of the last failed request (2 no such file, 3
+permission denied, 4 failure, 8 unsupported), 0 when none failed.
+C<extensions()>: a hash of what the server offers. C<messages()>: what ssh wrote to
+its standard error. C<close()>; also done when the object goes away. After an
+error of the connection itself every call fails.
+
+=head1 LIMITS
+
+Protocol version 3 has whole seconds for times and no text encoding for names.
+symlink() sends its arguments in OpenSSH's order; a server that follows the
+draft's wording makes the link the other way round. One object is for one
+thread. Interrupted copies start again from the beginning.
+
+=head1 SEE ALSO
+
+L<ssh(1)>, L<ssh_config(5)>, L<S3>
+
+=cut
+
+package SFTP;
+version "1.0.0";
+
+const int BLOCK = 32768;
+const int WINDOW = 64;           # requests on the way at one time
+const int MAX_PACKET = 1048576;
+
+private func fail(str $text) void {
+    die("SFTP: " . $text . "\n");
+}
+
+private func bytes_of(scalar $s) str {
+    my str $t = "" . $s;
+    return length($t) == core::byte_length($t) ? $t : core::pack("a*", $t);
+}
+
+private func text_of(str $b) str {
+    return utf8::valid($b) ? core::pack("U0a*", $b) : $b;
+}
+
+private func clean(scalar $text) str {
+    my str $t = "" . $text;
+    $t = str::replace($t, core::byte(0), " ");
+    $t =~ s/[\x01-\x1F\x7F]+/ /g;
+    $t = trim($t);
+    return length($t) > 500 ? substr($t, 0, 500) . "..." : $t;
+}
+
+private func path_bytes(scalar $p) str {
+    if (!defined($p) || ref($p) ne "") {
+        SFTP::fail("a path is needed");
+    }
+    my str $b = SFTP::bytes_of($p);
+    if ($b eq "") {
+        SFTP::fail("a path is needed");
+    }
+    if (index($b, core::byte(0)) >= 0) {
+        SFTP::fail("a path cannot hold a NUL byte");
+    }
+    if (length($b) > 65536) {
+        SFTP::fail("a path is too long");
+    }
+    return $b;
+}
+
+private func u32(scalar $n) str {
+    return core::pack("N", int($n));
+}
+
+private func u64(int $n) str {
+    return core::pack("NN", ($n >> 32) & 0xFFFFFFFF, $n & 0xFFFFFFFF);
+}
+
+private func string(str $b) str {
+    return core::pack("N", length($b)) . $b;
+}
+
+private func options(str $known, array @opts) hash {
+    if (scalar(@opts) % 2 == 1) {
+        SFTP::fail("options must be NAME => VALUE pairs");
+    }
+    my hash %o = @opts;
+    foreach my str $k (sort(keys(%o))) {
+        if (index("|" . $known . "|", "|" . $k . "|") < 0) {
+            SFTP::fail("unknown option '" . SFTP::clean($k) . "'");
+        }
+    }
+    if (defined($o{"mode"}) && ("" . $o{"mode"} !~ /^[0-9]+$/ || $o{"mode"} > 4095)) {
+        SFTP::fail("mode must be a number from 0 to 07777");
+    }
+    if (defined($o{"progress"}) && ref($o{"progress"}) ne "CODE") {
+        SFTP::fail("progress must be a function");
+    }
+    return %o;
+}
+
+# ------------------------------------------------------------------
+# Starting
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) {
+        SFTP::fail("new() takes NAME => VALUE pairs");
+    }
+    my hash %a = @args;
+    foreach my str $k (sort(keys(%a))) {
+        if ($k !~ /^(Host|User|Port|KeyFile|ConfigFile|Options|Timeout|Program|Command)$/) {
+            SFTP::fail("unknown option '" . SFTP::clean($k) . "'");
+        }
+    }
+    my scalar $timeout = defined($a{"Timeout"}) ? $a{"Timeout"} : 60;
+    if ("" . $timeout !~ /^[0-9]{1,7}(\.[0-9]+)?$/) {
+        SFTP::fail("Timeout must be a number of seconds");
+    }
+    my array @cmd = ();
+    if (defined($a{"Command"})) {
+        if (ref($a{"Command"}) ne "ARRAY" || scalar(@{$a{"Command"}}) == 0) {
+            SFTP::fail("Command must be an array reference: [PROGRAM, ARGUMENTS]");
+        }
+        foreach my str $k ("Host", "User", "Port", "KeyFile", "ConfigFile", "Options", "Program") {
+            if (defined($a{$k})) {
+                SFTP::fail($k . " has no meaning together with Command");
+            }
+        }
+        @cmd = @{$a{"Command"}};
+    } else {
+        @cmd = SFTP::ssh_command(\%a);
+    }
+    foreach my $c (@cmd) {
+        if (!defined($c) || ref($c) ne "" || index("" . $c, core::byte(0)) >= 0) {
+            SFTP::fail("bad argument for the program");
+        }
+    }
+    my hash %self = ("timeout" => $timeout + 0, "owner" => core::getpid(), "next" => 0, "status" => 0, "wait" => {}, "got" => {},
+        "in" => "", "pos" => 0, "out" => [], "err" => "", "ext" => {}, "dead" => "", "what" => "" . $cmd[0], "stderr" => -1, "pid" => 0);
+    my scalar $self = bless(\%self, "" . $class);
+    SFTP::start($self, \@cmd);
+    # INIT, answered by VERSION; neither has an id
+    push(@{$self->{"out"}}, core::pack("NCN", 5, 1, 3));
+    my scalar $v = undef;
+    while (!defined($v)) {
+        $v = SFTP::packet($self);
+        if (!defined($v)) {
+            SFTP::pump($self);
+        }
+    }
+    if (core::get_byte($v, 0) != 2 || length($v) < 5) {
+        SFTP::broken($self, "the server did not answer with its version");
+    }
+    my int $version = SFTP::int_at($self, $v, 1);
+    if ($version < 3) {
+        SFTP::broken($self, "the server speaks version " . $version . " of the protocol; 3 is needed");
+    }
+    my scalar $at = [5];
+    while ($at->[0] < length($v)) {
+        my str $name = SFTP::take($self, $v, $at);
+        $self->{"ext"}->{$name} = SFTP::take($self, $v, $at);
+    }
+    return $self;
+}
+
+private func ssh_command(scalar $a) array {
+    my str $host = defined($a->{"Host"}) ? "" . $a->{"Host"} : "";
+    if ($host eq "") {
+        SFTP::fail("Host is required");
+    }
+    if ($host !~ /^[A-Za-z0-9_\[:][A-Za-z0-9._:%\[\]-]*$/ || index($host, "\n") >= 0) {
+        SFTP::fail("bad Host '" . SFTP::clean($host) . "'");
+    }
+    my array @cmd = (defined($a->{"Program"}) ? "" . $a->{"Program"} : "ssh");
+    if (defined($a->{"ConfigFile"})) {
+        push(@cmd, "-F", "" . $a->{"ConfigFile"});
+    }
+    # The caller's settings come first: ssh uses the first value it sees
+    if (defined($a->{"Options"})) {
+        if (ref($a->{"Options"}) ne "ARRAY") {
+            SFTP::fail("Options must be an array reference");
+        }
+        foreach my $o (@{$a->{"Options"}}) {
+            if (!defined($o) || "" . $o !~ /^[A-Za-z0-9]+[= ]/ || "" . $o =~ /[\x01-\x1F]/) {
+                SFTP::fail("Options must look like \"NAME=VALUE\"");
+            }
+            push(@cmd, "-o", "" . $o);
+        }
+    }
+    foreach my str $o ("BatchMode=yes", "ForwardX11=no", "ForwardAgent=no", "PermitLocalCommand=no", "ClearAllForwardings=yes") {
+        push(@cmd, "-o", $o);
+    }
+    if (defined($a->{"Timeout"}) && $a->{"Timeout"} >= 1) {
+        push(@cmd, "-o", "ConnectTimeout=" . int($a->{"Timeout"}));
+    }
+    if (defined($a->{"Port"})) {
+        if ("" . $a->{"Port"} !~ /^[0-9]{1,5}$/ || $a->{"Port"} < 1 || $a->{"Port"} > 65535) {
+            SFTP::fail("Port must be from 1 to 65535");
+        }
+        push(@cmd, "-p", int($a->{"Port"}) . "");
+    }
+    if (defined($a->{"User"})) {
+        my str $u = "" . $a->{"User"};
+        if ($u !~ /^[A-Za-z0-9_.][A-Za-z0-9_.\@+\\-]*\$?$/ || index($u, "\n") >= 0) {
+            SFTP::fail("bad User '" . SFTP::clean($u) . "'");
+        }
+        push(@cmd, "-l", $u);
+    }
+    if (defined($a->{"KeyFile"})) {
+        if (!(-e $a->{"KeyFile"})) {
+            SFTP::fail("no key file " . SFTP::clean($a->{"KeyFile"}));
+        }
+        push(@cmd, "-i", "" . $a->{"KeyFile"});
+    }
+    $host =~ s/^\[(.*)\]$/$1/;
+    push(@cmd, "-s", "--", $host, "sftp");
+    return @cmd;
+}
+
+private func start(scalar $self, scalar $cmd) void {
+    my scalar $pair = core::socketpair();
+    my scalar $err = core::pipe();
+    # A socket value for our end, so that writing to a program that has gone
+    # is an error and not a signal: its descriptor becomes the pair's.
+    my scalar $sock = core::udp_socket();
+    if (!defined($pair) || !defined($err) || !defined($sock)) {
+        SFTP::fail("cannot start " . $cmd->[0] . ": " . core::strerror(core::errno()));
+    }
+    my int $fd = core::socket_fd($sock);
+    core::dup2($pair->[0], $fd);
+    core::fcntl($fd, 2, 1);               # close-on-exec
+    core::close_fd($pair->[0]);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        # A descriptor below 3 would be overwritten: move both away first
+        my int $io = core::fcntl($pair->[1], 0, 3);
+        my int $e = core::fcntl($err->[1], 0, 3);
+        core::dup2($io, 0);
+        core::dup2($io, 1);
+        core::dup2($e, 2);
+        if ($io > 2) { core::fcntl($io, 2, 1); }
+        if ($e > 2) { core::fcntl($e, 2, 1); }
+        core::exec_argv($cmd->[0], $cmd);
+        core::write_fd(2, "cannot run " . $cmd->[0] . ": " . core::strerror(core::errno()) . "\n");
+        core::_exit(127);
+    }
+    core::close_fd($pair->[1]);
+    core::close_fd($err->[1]);
+    if ($pid < 0) {
+        core::close_fd($err->[0]);
+        core::socket_close($sock);
+        SFTP::fail("cannot start " . $cmd->[0] . ": " . core::strerror(core::errno()));
+    }
+    $self->{"pid"} = $pid;
+    $self->{"sock"} = $sock;
+    $self->{"fd"} = $fd;
+    $self->{"stderr"} = $err->[0];
+}
+
+# Ends the program: closing its input is enough for ssh; a program that
+# does not leave is stopped
+private func stop(scalar $self, int $patience) void {
+    if (defined($self->{"sock"})) {
+        core::socket_close($self->{"sock"});
+        $self->{"sock"} = undef;
+    }
+    if ($self->{"pid"} > 0) {
+        my int $pid = $self->{"pid"};
+        $self->{"pid"} = 0;
+        my int $tries = 0;
+        while (1) {
+            SFTP::read_errors($self);
+            if (defined(core::waitpid($pid, 1))) {
+                last;               # gone (or reaped by someone else)
+            }
+            if ($tries == $patience) {
+                core::kill($pid, 15);
+            } elsif ($tries == $patience + 50) {
+                core::kill($pid, 9);
+                core::waitpid($pid, 0);
+                last;
+            }
+            $tries = $tries + 1;
+            core::usleep(10000);
+        }
+    }
+    if ($self->{"stderr"} >= 0) {
+        SFTP::read_errors($self);
+        core::close_fd($self->{"stderr"});
+        $self->{"stderr"} = -1;
+    }
+}
+
+func close(scalar $self) void {
+    if ($self->{"owner"} != core::getpid()) {
+        SFTP::fail("this connection belongs to another process");
+    }
+    SFTP::stop($self, 200);
+    if ($self->{"dead"} eq "") {
+        $self->{"dead"} = "the connection is closed";
+    }
+}
+
+func DESTROY(scalar $self) void {
+    if ($self->{"owner"} == core::getpid()) {
+        SFTP::stop($self, 100);
+        return;
+    }
+    # a forked child: only its copies of the descriptors
+    if (defined($self->{"sock"})) {
+        core::close_fd($self->{"fd"});
+    }
+    if ($self->{"stderr"} >= 0) {
+        core::close_fd($self->{"stderr"});
+    }
+}
+
+# The connection cannot be used any more
+private func broken(scalar $self, str $why) void {
+    SFTP::stop($self, 20);
+    my str $said = SFTP::clean($self->{"err"});
+    $self->{"dead"} = $why . ($said ne "" ? ": " . $said : "");
+    SFTP::fail($self->{"dead"});
+}
+
+# ------------------------------------------------------------------
+# Packets
+
+# What waits on standard error, without waiting for more
+private func read_errors(scalar $self) void {
+    while ($self->{"stderr"} >= 0) {
+        my scalar $p = [{ "fd" => $self->{"stderr"}, "events" => 1 }];
+        if (core::poll($p, 0) <= 0) {
+            return;
+        }
+        my str $t = core::read_fd($self->{"stderr"}, 4096);
+        if ($t eq "") {
+            core::close_fd($self->{"stderr"});
+            $self->{"stderr"} = -1;
+            return;
+        }
+        SFTP::note_error($self, $t);
+    }
+}
+
+private func note_error(scalar $self, str $t) void {
+    my str $all = $self->{"err"} . SFTP::bytes_of($t);
+    my int $n = length($all);
+    $self->{"err"} = $n > 4096 ? core::byte_substr($all, $n - 4096, 4096) : $all;
+}
+
+# Sends and receives what is possible, waiting for at least one of them
+private func pump(scalar $self) void {
+    if ($self->{"dead"} ne "") {
+        SFTP::fail($self->{"dead"});
+    }
+    if ($self->{"owner"} != core::getpid()) {
+        SFTP::fail("this connection belongs to another process");
+    }
+    my scalar $out = $self->{"out"};
+    my int $until = $self->{"timeout"} > 0 ? core::mono_ms() + int($self->{"timeout"} * 1000) : 0;
+    while (1) {
+        my scalar $io = { "fd" => $self->{"fd"}, "events" => scalar(@{$out}) > 0 ? 5 : 1 };
+        my array @p = ($io);
+        if ($self->{"stderr"} >= 0) {
+            push(@p, { "fd" => $self->{"stderr"}, "events" => 1 });
+        }
+        my int $left = -1;
+        if ($until > 0) {
+            $left = $until - core::mono_ms();
+            if ($left <= 0) {
+                SFTP::broken($self, "no answer within " . $self->{"timeout"} . " seconds");
+            }
+        }
+        core::poll(\@p, $left);
+        if (scalar(@p) > 1 && $p[1]->{"revents"}) {
+            SFTP::read_errors($self);
+        }
+        my int $r = int($io->{"revents"});
+        my int $moved = 0;
+        if ($r & 4) {
+            while (scalar(@{$out}) > 0) {
+                my str $d = $out->[0];
+                my int $n = core::socket_try_send($self->{"sock"}, $d);
+                if ($n <= 0) {
+                    # an error shows as the end of the input below
+                    last;
+                }
+                $moved = 1;
+                if ($n < length($d)) {
+                    $out->[0] = core::byte_substr($d, $n, length($d) - $n);
+                    last;
+                }
+                shift(@{$out});
+            }
+        }
+        if ($r & 0x39) {
+            my str $d = core::read_fd($self->{"fd"}, 262144);
+            if ($d eq "") {
+                SFTP::broken($self, $self->{"what"} . " ended the connection");
+            }
+            if ($self->{"pos"} > 0) {
+                $self->{"in"} = core::byte_substr($self->{"in"}, $self->{"pos"}, length($self->{"in"}) - $self->{"pos"});
+                $self->{"pos"} = 0;
+            }
+            my str $b = SFTP::bytes_of($d);
+            $self->{"in"} .= $b;
+            $moved = 1;
+        }
+        if ($moved == 1) {
+            return;
+        }
+    }
+}
+
+# The next whole packet from the input, without its length; or undef
+private func packet(scalar $self) scalar {
+    my int $have = length($self->{"in"}) - $self->{"pos"};
+    if ($have < 4) {
+        return undef;
+    }
+    my str $head = core::byte_substr($self->{"in"}, $self->{"pos"}, 4);
+    my array @n = core::unpack("N", $head);
+    my int $len = $n[0];
+    if ($len < 5 || $len > SFTP::MAX_PACKET) {
+        my str $text = core::byte_substr($self->{"in"}, $self->{"pos"}, $have > 200 ? 200 : $have);
+        if ($text =~ /^[\x09-\x0D\x20-\x7E]{4}/) {
+            SFTP::broken($self, "the server sent text where SFTP was expected (does its shell print something at login?): " . SFTP::clean($text));
+        }
+        SFTP::broken($self, "the server sent a packet of " . $len . " bytes");
+    }
+    if ($have < 4 + $len) {
+        return undef;
+    }
+    my str $p = core::byte_substr($self->{"in"}, $self->{"pos"} + 4, $len);
+    $self->{"pos"} = $self->{"pos"} + 4 + $len;
+    return $p;
+}
+
+private func int_at(scalar $self, str $p, int $at) int {
+    if ($at + 4 > length($p)) {
+        SFTP::broken($self, "the server sent a packet that is too short");
+    }
+    my array @n = core::unpack("N", core::byte_substr($p, $at, 4));
+    return $n[0];
+}
+
+private func take(scalar $self, str $p, scalar $at) str {
+    my int $n = SFTP::int_at($self, $p, $at->[0]);
+    if ($at->[0] + 4 + $n > length($p)) {
+        SFTP::broken($self, "the server sent a packet that is too short");
+    }
+    my str $s = core::byte_substr($p, $at->[0] + 4, $n);
+    $at->[0] = $at->[0] + 4 + $n;
+    return $s;
+}
+
+# Queues a request and returns its id
+private func ask(scalar $self, int $type, str $body) int {
+    if ($self->{"dead"} ne "") {
+        SFTP::fail($self->{"dead"});
+    }
+    my int $id = $self->{"next"};
+    $self->{"next"} = ($id + 1) & 0xFFFFFFFF;
+    push(@{$self->{"out"}}, core::pack("NCN", length($body) + 5, $type, $id) . $body);
+    $self->{"wait"}->{$id} = 1;
+    return $id;
+}
+
+# The answer to a request: its type byte and everything after the id
+private func answer(scalar $self, int $id) array {
+    while (!exists($self->{"got"}->{$id})) {
+        my scalar $p = SFTP::packet($self);
+        if (!defined($p)) {
+            SFTP::pump($self);
+            next;
+        }
+        my int $for = SFTP::int_at($self, $p, 1);
+        my scalar $state = $self->{"wait"}->{$for};
+        if (!defined($state)) {
+            SFTP::broken($self, "the server answered a request that was not made");
+        }
+        delete($self->{"wait"}->{$for});
+        if ($state == 1) {
+            $self->{"got"}->{$for} = $p;
+        }
+    }
+    my str $r = delete($self->{"got"}->{$id});
+    my array @a = (core::get_byte($r, 0), core::byte_substr($r, 5, length($r) - 5));
+    return @a;
+}
+
+# Nobody will ask for this answer
+private func forget(scalar $self, int $id) void {
+    if (exists($self->{"got"}->{$id})) {
+        delete($self->{"got"}->{$id});
+    } elsif (exists($self->{"wait"}->{$id})) {
+        $self->{"wait"}->{$id} = 2;
+    }
+}
+
+# Code and text of a STATUS answer
+private func status_of(scalar $self, str $body) array {
+    my int $code = SFTP::int_at($self, $body, 0);
+    my str $text = "";
+    if (length($body) >= 8) {
+        $text = SFTP::clean(SFTP::text_of(SFTP::take($self, $body, [4])));
+    }
+    if ($text eq "") {
+        my array @names = ("no error", "end of file", "no such file", "permission denied", "failure", "bad message", "no connection", "connection lost", "operation not supported");
+        $text = $code < 9 ? $names[$code] : "error " . $code;
+    }
+    my array @r = ($code, $text);
+    return @r;
+}
+
+private func refused(scalar $self, str $what, str $body) void {
+    my array @s = SFTP::status_of($self, $body);
+    if ($s[0] == 0) {
+        SFTP::broken($self, "the server's answer makes no sense");
+    }
+    $self->{"status"} = $s[0];
+    SFTP::fail($what . ": " . $s[1]);
+}
+
+# A request answered by a STATUS alone
+private func simple(scalar $self, str $what, int $type, str $body) void {
+    my array @a = SFTP::answer($self, SFTP::ask($self, $type, $body));
+    if ($a[0] != 101) {
+        SFTP::broken($self, "the server's answer makes no sense");
+    }
+    if (SFTP::int_at($self, $a[1], 0) != 0) {
+        SFTP::refused($self, $what, $a[1]);
+    }
+}
+
+# A request answered by packet type $want
+private func fetch(scalar $self, str $what, int $type, str $body, int $want) str {
+    my array @a = SFTP::answer($self, SFTP::ask($self, $type, $body));
+    if ($a[0] == 101) {
+        SFTP::refused($self, $what, $a[1]);
+    }
+    if ($a[0] != $want) {
+        SFTP::broken($self, "the server's answer makes no sense");
+    }
+    return $a[1];
+}
+
+private func handle(scalar $self, str $what, int $type, str $body) str {
+    my str $r = SFTP::fetch($self, $what, $type, $body, 102);
+    my str $h = SFTP::take($self, $r, [0]);
+    if (length($h) > 256) {
+        SFTP::broken($self, "the server sent a handle that is too long");
+    }
+    return SFTP::string($h);
+}
+
+# File attributes from a packet, moving $at behind them
+private func attrs(scalar $self, str $p, scalar $at) scalar {
+    my int $flags = SFTP::int_at($self, $p, $at->[0]);
+    $at->[0] = $at->[0] + 4;
+    my hash %a = ("size" => undef, "uid" => undef, "gid" => undef, "mode" => undef, "atime" => undef, "mtime" => undef, "type" => "other");
+    if ($flags & 1) {
+        my int $hi = SFTP::int_at($self, $p, $at->[0]);
+        if ($hi >= 0x40000000) {
+            SFTP::broken($self, "the server sent an impossible file size");
+        }
+        $a{"size"} = ($hi << 32) + SFTP::int_at($self, $p, $at->[0] + 4);
+        $at->[0] = $at->[0] + 8;
+    }
+    if ($flags & 2) {
+        $a{"uid"} = SFTP::int_at($self, $p, $at->[0]);
+        $a{"gid"} = SFTP::int_at($self, $p, $at->[0] + 4);
+        $at->[0] = $at->[0] + 8;
+    }
+    if ($flags & 4) {
+        my int $m = SFTP::int_at($self, $p, $at->[0]);
+        $at->[0] = $at->[0] + 4;
+        $a{"mode"} = $m & 4095;
+        my int $t = $m & 0xF000;
+        $a{"type"} = $t == 0x8000 ? "file" : ($t == 0x4000 ? "dir" : ($t == 0xA000 ? "link" : "other"));
+    }
+    if ($flags & 8) {
+        $a{"atime"} = SFTP::int_at($self, $p, $at->[0]);
+        $a{"mtime"} = SFTP::int_at($self, $p, $at->[0] + 4);
+        $at->[0] = $at->[0] + 8;
+    }
+    if ($flags & 0x80000000) {
+        my int $n = SFTP::int_at($self, $p, $at->[0]);
+        $at->[0] = $at->[0] + 4;
+        while ($n > 0) {
+            SFTP::take($self, $p, $at);
+            SFTP::take($self, $p, $at);
+            $n = $n - 1;
+        }
+    }
+    return \%a;
+}
+
+# ------------------------------------------------------------------
+# Names and directories
+
+func status(scalar $self) int { return $self->{"status"}; }
+
+func extensions(scalar $self) hash { return %{$self->{"ext"}}; }
+
+func messages(scalar $self) str {
+    SFTP::read_errors($self);
+    return $self->{"err"};
+}
+
+private func stat_with(scalar $self, scalar $path, int $type) scalar {
+    my str $b = SFTP::path_bytes($path);
+    my array @a = SFTP::answer($self, SFTP::ask($self, $type, SFTP::string($b)));
+    if ($a[0] == 101) {
+        if (SFTP::int_at($self, $a[1], 0) == 2) {
+            return undef;
+        }
+        SFTP::refused($self, "stat " . SFTP::clean($path), $a[1]);
+    }
+    if ($a[0] != 105) {
+        SFTP::broken($self, "the server's answer makes no sense");
+    }
+    return SFTP::attrs($self, $a[1], [0]);
+}
+
+func stat(scalar $self, scalar $path) scalar { return SFTP::stat_with($self, $path, 17); }
+
+func lstat(scalar $self, scalar $path) scalar { return SFTP::stat_with($self, $path, 7); }
+
+func exists(scalar $self, scalar $path) int {
+    return defined(SFTP::stat_with($self, $path, 17)) ? 1 : 0;
+}
+
+func is_dir(scalar $self, scalar $path) int {
+    my scalar $s = SFTP::stat_with($self, $path, 17);
+    return defined($s) && $s->{"type"} eq "dir" ? 1 : 0;
+}
+
+func ls(scalar $self, scalar $path) array {
+    my str $what = "ls " . SFTP::clean($path);
+    my str $h = SFTP::handle($self, $what, 11, SFTP::string(SFTP::path_bytes($path)));
+    my hash %by = ();
+    while (1) {
+        my array @a = SFTP::answer($self, SFTP::ask($self, 12, $h));
+        if ($a[0] == 101 && SFTP::int_at($self, $a[1], 0) == 1) {
+            last;
+        }
+        if ($a[0] == 101) {
+            SFTP::forget($self, SFTP::ask($self, 4, $h));
+            SFTP::refused($self, $what, $a[1]);
+        }
+        if ($a[0] != 104) {
+            SFTP::broken($self, "the server's answer makes no sense");
+        }
+        my int $n = SFTP::int_at($self, $a[1], 0);
+        if ($n == 0) {
+            last;
+        }
+        my scalar $at = [4];
+        while ($n > 0) {
+            my str $name = SFTP::take($self, $a[1], $at);
+            my str $long = SFTP::take($self, $a[1], $at);
+            my scalar $e = SFTP::attrs($self, $a[1], $at);
+            $n = $n - 1;
+            if ($name eq "." || $name eq "..") {
+                next;
+            }
+            if ($name eq "" || index($name, "/") >= 0 || index($name, core::byte(0)) >= 0) {
+                SFTP::broken($self, "the server sent a file name that cannot be one: '" . SFTP::clean(SFTP::text_of($name)) . "'");
+            }
+            $e->{"name"} = SFTP::text_of($name);
+            $e->{"long"} = SFTP::text_of($long);
+            $by{$name} = $e;
+        }
+    }
+    SFTP::simple($self, $what, 4, $h);
+    my array @out = map { $by{$_} } sort(keys(%by));
+    return @out;
+}
+
+func names(scalar $self, scalar $path) array {
+    my array @out = map { $_->{"name"} } $self->ls($path);
+    return @out;
+}
+
+func mkdir(scalar $self, scalar $path, scalar $mode = undef) void {
+    if (defined($mode)) {
+        SFTP::options("mode", "mode", $mode);
+    }
+    SFTP::simple($self, "mkdir " . SFTP::clean($path), 14, SFTP::string(SFTP::path_bytes($path)) . (defined($mode) ? SFTP::u32(4) . SFTP::u32($mode) : SFTP::u32(0)));
+}
+
+func mkpath(scalar $self, scalar $path) void {
+    my str $p = SFTP::text_of(SFTP::path_bytes($path));
+    if ($self->is_dir($p)) {
+        return;
+    }
+    my str $done = "";
+    my array @parts = split("/", $p);
+    foreach my str $part (@parts) {
+        $done .= $part;
+        if ($part ne "" && $part ne "." && $part ne ".." && !$self->is_dir($done)) {
+            $self->mkdir($done);
+        }
+        $done .= "/";
+    }
+}
+
+func rmdir(scalar $self, scalar $path) void {
+    SFTP::simple($self, "rmdir " . SFTP::clean($path), 15, SFTP::string(SFTP::path_bytes($path)));
+}
+
+func remove(scalar $self, scalar $path) void {
+    SFTP::simple($self, "remove " . SFTP::clean($path), 13, SFTP::string(SFTP::path_bytes($path)));
+}
+
+private func join_path(str $dir, str $name) str {
+    return $dir =~ /\/$/ ? $dir . $name : $dir . "/" . $name;
+}
+
+func remove_dir(scalar $self, scalar $path) void {
+    my str $p = SFTP::text_of(SFTP::path_bytes($path));
+    my scalar $s = $self->lstat($p);
+    if (!defined($s) || $s->{"type"} ne "dir") {
+        SFTP::fail("remove_dir " . SFTP::clean($p) . ": not a directory");
+    }
+    foreach my $e ($self->ls($p)) {
+        my str $n = SFTP::join_path($p, $e->{"name"});
+        if ($e->{"type"} eq "dir") {
+            $self->remove_dir($n);
+        } else {
+            $self->remove($n);
+        }
+    }
+    $self->rmdir($p);
+}
+
+func rename(scalar $self, scalar $from, scalar $to) void {
+    SFTP::simple($self, "rename " . SFTP::clean($from) . " to " . SFTP::clean($to), 18, SFTP::string(SFTP::path_bytes($from)) . SFTP::string(SFTP::path_bytes($to)));
+}
+
+func replace(scalar $self, scalar $from, scalar $to) void {
+    if (!exists($self->{"ext"}->{"posix-rename\@openssh.com"})) {
+        SFTP::fail("replace: the server cannot do that (no posix-rename\@openssh.com)");
+    }
+    SFTP::simple($self, "replace " . SFTP::clean($to) . " by " . SFTP::clean($from), 200, SFTP::string("posix-rename\@openssh.com") . SFTP::string(SFTP::path_bytes($from)) . SFTP::string(SFTP::path_bytes($to)));
+}
+
+func symlink(scalar $self, scalar $target, scalar $link) void {
+    SFTP::simple($self, "symlink " . SFTP::clean($link), 20, SFTP::string(SFTP::path_bytes($target)) . SFTP::string(SFTP::path_bytes($link)));
+}
+
+private func one_name(scalar $self, str $what, int $type, scalar $path) str {
+    my str $r = SFTP::fetch($self, $what . " " . SFTP::clean($path), $type, SFTP::string(SFTP::path_bytes($path)), 104);
+    if (SFTP::int_at($self, $r, 0) != 1) {
+        SFTP::broken($self, "the server's answer makes no sense");
+    }
+    return SFTP::text_of(SFTP::take($self, $r, [4]));
+}
+
+func readlink(scalar $self, scalar $path) str { return SFTP::one_name($self, "readlink", 19, $path); }
+
+func realpath(scalar $self, scalar $path) str { return SFTP::one_name($self, "realpath", 16, $path); }
+
+func chmod(scalar $self, scalar $path, scalar $mode) void {
+    SFTP::options("mode", "mode", defined($mode) ? $mode : "");
+    SFTP::simple($self, "chmod " . SFTP::clean($path), 9, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(4) . SFTP::u32($mode));
+}
+
+# A whole number that fits into 32 bits
+private func small(str $what, scalar $n) str {
+    if (!defined($n) || "" . $n !~ /^[0-9]{1,10}$/ || $n > 4294967295) {
+        SFTP::fail($what . " must be a whole number from 0 to 4294967295");
+    }
+    return SFTP::u32($n);
+}
+
+func chown(scalar $self, scalar $path, scalar $uid, scalar $gid) void {
+    SFTP::simple($self, "chown " . SFTP::clean($path), 9, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(2) . SFTP::small("the user id", $uid) . SFTP::small("the group id", $gid));
+}
+
+func utime(scalar $self, scalar $path, scalar $atime, scalar $mtime) void {
+    SFTP::simple($self, "utime " . SFTP::clean($path), 9, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(8) . SFTP::small("a time", $atime) . SFTP::small("a time", $mtime));
+}
+
+func truncate(scalar $self, scalar $path, scalar $size) void {
+    if (!defined($size) || "" . $size !~ /^[0-9]{1,18}$/) {
+        SFTP::fail("a size must be a whole number");
+    }
+    SFTP::simple($self, "truncate " . SFTP::clean($path), 9, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(1) . SFTP::u64(int($size)));
+}
+
+# ------------------------------------------------------------------
+# Contents
+
+# Reads a remote file and hands its bytes to $sink in order. Returns the size.
+private func download(scalar $self, scalar $path, scalar $sink, scalar $o) int {
+    my str $what = "get " . SFTP::clean($path);
+    my str $h = SFTP::handle($self, $what, 3, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(1) . SFTP::u32(0));
+    my array @slots = ();
+    my int $done = 0;
+    try {
+        my scalar $st = SFTP::attrs($self, SFTP::fetch($self, $what, 8, $h, 105), [0]);
+        if ($st->{"type"} eq "dir") {
+            SFTP::fail($what . ": it is a directory");
+        }
+        my int $size = defined($st->{"size"}) ? $st->{"size"} : 0;
+        my scalar $max = $o->{"max"};
+        my int $next = 0;
+        my int $end = 0;
+        while ($end == 0 || scalar(@slots) > 0) {
+            # as many requests as the file needs, and one more to see its end
+            while ($end == 0 && scalar(@slots) < SFTP::WINDOW && ($next < $size || scalar(@slots) == 0)) {
+                push(@slots, { "off" => $next, "need" => SFTP::BLOCK, "id" => SFTP::ask($self, 5, $h . SFTP::u64($next) . SFTP::u32(SFTP::BLOCK)) });
+                $next = $next + SFTP::BLOCK;
+            }
+            my scalar $s = $slots[0];
+            my array @a = SFTP::answer($self, $s->{"id"});
+            if ($a[0] == 101 && SFTP::int_at($self, $a[1], 0) == 1) {
+                shift(@slots);
+                $end = 1;
+                next;
+            }
+            if ($a[0] == 101) {
+                shift(@slots);
+                SFTP::refused($self, $what, $a[1]);
+            }
+            my str $d = $a[0] == 103 ? SFTP::take($self, $a[1], [0]) : "";
+            my int $n = length($d);
+            if ($n == 0 || $n > $s->{"need"}) {
+                SFTP::broken($self, "the server's answer makes no sense");
+            }
+            if ($end == 1) {
+                shift(@slots);
+                SFTP::fail($what . ": the file changed while it was read");
+            }
+            if (defined($max) && $done + $n > $max) {
+                shift(@slots);
+                SFTP::fail($what . ": the file is larger than " . $max . " bytes");
+            }
+            $done = $done + $n;
+            if ($n == $s->{"need"}) {
+                shift(@slots);
+            } else {
+                # a short answer: ask for the rest before going on
+                $s->{"off"} = $s->{"off"} + $n;
+                $s->{"need"} = $s->{"need"} - $n;
+                $s->{"id"} = SFTP::ask($self, 5, $h . SFTP::u64($s->{"off"}) . SFTP::u32($s->{"need"}));
+            }
+            $sink->($d);
+            if (defined($o->{"progress"})) {
+                $o->{"progress"}->($done, $size > $done ? $size : $done);
+            }
+        }
+        if (defined($o->{"attrs"})) {
+            $o->{"attrs"}->[0] = $st;
+        }
+    } catch ($e) {
+        if ($self->{"dead"} eq "") {
+            foreach my $s (@slots) {
+                SFTP::forget($self, $s->{"id"});
+            }
+            SFTP::forget($self, SFTP::ask($self, 4, $h));
+        }
+        throw $e;
+    }
+    SFTP::simple($self, $what, 4, $h);
+    return $done;
+}
+
+# Writes what $source gives (up to N bytes a call, "" at the end)
+private func upload(scalar $self, scalar $path, scalar $source, int $size, scalar $o) int {
+    my str $what = "put " . SFTP::clean($path);
+    my str $at = defined($o->{"mode"}) ? SFTP::u32(4) . SFTP::u32($o->{"mode"}) : SFTP::u32(0);
+    my str $h = SFTP::handle($self, $what, 3, SFTP::string(SFTP::path_bytes($path)) . SFTP::u32(0x1A) . $at);
+    my array @ids = ();
+    my int $off = 0;
+    try {
+        my int $end = 0;
+        while ($end == 0 || scalar(@ids) > 0) {
+            while ($end == 0 && scalar(@ids) < SFTP::WINDOW) {
+                my str $d = $source->(SFTP::BLOCK);
+                if ($d eq "") {
+                    $end = 1;
+                    last;
+                }
+                push(@ids, SFTP::ask($self, 6, $h . SFTP::u64($off) . SFTP::string($d)));
+                $off = $off + length($d);
+            }
+            if (scalar(@ids) == 0) {
+                last;
+            }
+            my array @a = SFTP::answer($self, shift(@ids));
+            if ($a[0] != 101) {
+                SFTP::broken($self, "the server's answer makes no sense");
+            }
+            if (SFTP::int_at($self, $a[1], 0) != 0) {
+                SFTP::refused($self, $what, $a[1]);
+            }
+            if (defined($o->{"progress"})) {
+                my int $sure = $off - scalar(@ids) * SFTP::BLOCK;
+                $o->{"progress"}->($sure < 0 ? 0 : $sure, $size > $off ? $size : $off);
+            }
+        }
+        if (defined($o->{"final"})) {
+            SFTP::simple($self, $what, 10, $h . $o->{"final"});
+        }
+    } catch ($e) {
+        if ($self->{"dead"} eq "") {
+            foreach my int $id (@ids) {
+                SFTP::forget($self, $id);
+            }
+            SFTP::forget($self, SFTP::ask($self, 4, $h));
+        }
+        throw $e;
+    }
+    SFTP::simple($self, $what, 4, $h);
+    return $off;
+}
+
+func get_content(scalar $self, scalar $path, scalar ...@opts) str {
+    my hash %o = SFTP::options("max|progress", @opts);
+    if (defined($o{"max"}) && "" . $o{"max"} !~ /^[0-9]{1,18}$/) {
+        SFTP::fail("max must be a number of bytes");
+    }
+    my scalar $sb = sb::new();
+    SFTP::download($self, $path, func (str $d) { sb::append($sb, $d); }, \%o);
+    return sb::to_string($sb);
+}
+
+func put_content(scalar $self, scalar $path, scalar $data, scalar ...@opts) int {
+    my hash %o = SFTP::options("mode|progress", @opts);
+    if (!defined($data) || ref($data) ne "") {
+        SFTP::fail("put_content() needs the content as a string");
+    }
+    my str $b = SFTP::bytes_of($data);
+    my scalar $at = [0];
+    my int $size = length($b);
+    return SFTP::upload($self, $path, func (int $n) {
+        my str $d = $at->[0] < $size ? core::byte_substr($b, $at->[0], $n) : "";
+        $at->[0] = $at->[0] + length($d);
+        return $d;
+    }, $size, \%o);
+}
+
+func get(scalar $self, scalar $path, scalar $local, scalar ...@opts) int {
+    my hash %o = SFTP::options("preserve|progress", @opts);
+    SFTP::path_bytes($path);
+    if (!defined($local) || "" . $local eq "" || -d $local) {
+        SFTP::fail("get " . SFTP::clean($path) . ": the local name must be that of a file");
+    }
+    my str $tmp = $local . "." . core::getpid() . ".part";
+    # a new file only: in a shared directory the name could be a trap
+    core::unlink($tmp);
+    my scalar $fh = core::open($tmp, "wbx");
+    if (!defined($fh)) {
+        SFTP::fail("cannot write " . SFTP::clean($tmp) . ": " . core::strerror(core::errno()));
+    }
+    my int $size = 0;
+    try {
+        $o{"attrs"} = [undef];
+        $size = SFTP::download($self, $path, func (str $d) {
+            if (!print($fh, $d)) {
+                SFTP::fail("cannot write " . SFTP::clean($tmp) . ": " . core::strerror(core::errno()));
+            }
+        }, \%o);
+        core::close($fh);
+        if (core::file_size($tmp) != $size) {
+            SFTP::fail("cannot write " . SFTP::clean($tmp) . ": the disk may be full");
+        }
+        my scalar $st = $o{"attrs"}->[0];
+        if ($o{"preserve"}) {
+            if (defined($st->{"mode"})) {
+                core::chmod($tmp, $st->{"mode"} & 511);
+            }
+            if (defined($st->{"mtime"})) {
+                core::utime($tmp, $st->{"atime"}, $st->{"mtime"});
+            }
+        }
+        if (core::rename($tmp, "" . $local) != 0) {
+            SFTP::fail("cannot write " . SFTP::clean($local) . ": " . core::strerror(core::errno()));
+        }
+    } catch ($e) {
+        core::close($fh);
+        core::unlink($tmp);
+        throw $e;
+    }
+    return $size;
+}
+
+func put(scalar $self, scalar $local, scalar $path, scalar ...@opts) int {
+    my hash %o = SFTP::options("preserve|mode|progress", @opts);
+    SFTP::path_bytes($path);
+    if (!defined($local) || !(-f $local)) {
+        SFTP::fail("cannot read " . SFTP::clean(defined($local) ? $local : "") . ": not a file");
+    }
+    my scalar $fh = core::open("" . $local, "rb");
+    if (!defined($fh)) {
+        SFTP::fail("cannot read " . SFTP::clean($local) . ": " . core::strerror(core::errno()));
+    }
+    my scalar $st = core::stat("" . $local);
+    if ($o{"preserve"}) {
+        my int $mode = defined($o{"mode"}) ? $o{"mode"} : $st->{"mode"} & 511;
+        $o{"final"} = SFTP::u32(12) . SFTP::u32($mode) . SFTP::u32($st->{"atime"}) . SFTP::u32($st->{"mtime"});
+    }
+    return SFTP::upload($self, $path, func (int $n) {
+        return SFTP::bytes_of(core::fread($fh, $n));
+    }, int($st->{"size"}), \%o);
+}
+
+# ------------------------------------------------------------------
+# Whole directories
+
+func get_dir(scalar $self, scalar $path, scalar $local, scalar ...@opts) scalar {
+    SFTP::options("preserve|progress", @opts);
+    my hash %sum = ("files" => 0, "bytes" => 0, "skipped" => []);
+    if (!defined($local) || "" . $local eq "") {
+        SFTP::fail("a local directory is needed");
+    }
+    SFTP::get_tree($self, SFTP::text_of(SFTP::path_bytes($path)), "" . $local, \@opts, \%sum);
+    return \%sum;
+}
+
+private func get_tree(scalar $self, str $path, str $local, scalar $opts, scalar $sum) void {
+    my array @l = $self->ls($path);
+    if (!(-d $local) && core::mkdir($local, 511) != 0) {
+        SFTP::fail("cannot make " . SFTP::clean($local) . ": " . core::strerror(core::errno()));
+    }
+    foreach my $e (@l) {
+        my str $from = SFTP::join_path($path, $e->{"name"});
+        my str $to = SFTP::join_path($local, $e->{"name"});
+        if ($e->{"type"} eq "dir") {
+            if (-l $to) {
+                SFTP::fail("cannot make " . SFTP::clean($to) . ": a symbolic link is in its place");
+            }
+            SFTP::get_tree($self, $from, $to, $opts, $sum);
+        } elsif ($e->{"type"} eq "file") {
+            $sum->{"bytes"} = $sum->{"bytes"} + $self->get($from, $to, @{$opts});
+            $sum->{"files"} = $sum->{"files"} + 1;
+        } else {
+            push(@{$sum->{"skipped"}}, $from);
+        }
+    }
+}
+
+func put_dir(scalar $self, scalar $local, scalar $path, scalar ...@opts) scalar {
+    SFTP::options("preserve|mode|progress", @opts);
+    my hash %sum = ("files" => 0, "bytes" => 0, "skipped" => []);
+    if (!defined($local) || !(-d $local)) {
+        SFTP::fail("cannot read " . SFTP::clean(defined($local) ? $local : "") . ": not a directory");
+    }
+    SFTP::put_tree($self, "" . $local, SFTP::text_of(SFTP::path_bytes($path)), \@opts, \%sum);
+    return \%sum;
+}
+
+private func put_tree(scalar $self, str $local, str $path, scalar $opts, scalar $sum) void {
+    my scalar $d = core::opendir($local);
+    if (!defined($d)) {
+        SFTP::fail("cannot read " . SFTP::clean($local) . ": " . core::strerror(core::errno()));
+    }
+    core::closedir($d);
+    if (!$self->is_dir($path)) {
+        $self->mkdir($path);
+    }
+    my array @l = core::readdir($local);
+    foreach my str $name (sort(@l)) {
+        my str $from = SFTP::join_path($local, $name);
+        my str $to = SFTP::join_path($path, $name);
+        if (-l $from) {
+            push(@{$sum->{"skipped"}}, $from);
+        } elsif (-d $from) {
+            SFTP::put_tree($self, $from, $to, $opts, $sum);
+        } elsif (-f $from) {
+            $sum->{"bytes"} = $sum->{"bytes"} + $self->put($from, $to, @{$opts});
+            $sum->{"files"} = $sum->{"files"} + 1;
+        } else {
+            push(@{$sum->{"skipped"}}, $from);
+        }
+    }
+}

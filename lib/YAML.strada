@@ -17,158 +17,100 @@
 
 =head1 NAME
 
-YAML - Simple YAML parser and dumper for Strada
+YAML - read and write YAML
 
 =head1 SYNOPSIS
 
     use lib "lib";
     use YAML;
 
-    # Parse YAML string
-    my scalar $data = YAML::Load($yaml_string);
+    my scalar $conf = YAML::LoadFile("config.yaml");
+    say($conf->{"server"}->{"port"});
 
-    # Dump data structure to YAML
-    my str $yaml = YAML::Dump($data);
+    my scalar $data = YAML::Load("name: Alice\nroles: [admin, staff]\n");
+    say($data->{"roles"}->[0]);                 # admin
 
-=head1 DESCRIPTION
-
-YAML provides functions for parsing YAML documents into Strada data structures
-and dumping Strada data back to YAML format.
-
-This is a simple YAML 1.1 implementation that supports:
-
-=over 4
-
-=item * Mappings (hashes)
-
-=item * Sequences (arrays)
-
-=item * Scalars (strings, numbers, booleans, null)
-
-=item * Multi-line literal blocks (|)
-
-=item * Inline notation ({} and [])
-
-=item * Comments (#)
-
-=item * Quoted strings (single and double)
-
-=back
+    $data->{"age"} = 30;
+    print(YAML::Dump($data));
 
 =head1 FUNCTIONS
 
-=head2 Load($yaml)
+=over 4
 
-Parse a YAML string and return the corresponding Strada data structure.
+=item Load(TEXT)
 
-    my str $yaml = "name: Alice\nage: 30\n";
-    my scalar $data = YAML::Load($yaml);
-    say($data->{"name"});  # Alice
+The value of the first document in TEXT: a hash reference, an array
+reference, a string, a number or undef. Text that is not YAML throws
+"YAML parse error: ... at line N".
 
-=head2 Dump($data)
+=item LoadAll(TEXT)
 
-Convert a Strada data structure to a YAML string.
+An array with the values of all documents (separated by C<--->).
 
-    my hash %user = ();
-    $user{"name"} = "Bob";
-    $user{"scores"} = [85, 90, 78];
-    my str $yaml = YAML::Dump(\%user);
+    foreach my scalar $doc (YAML::LoadAll($text)) { ... }
 
-=head1 YAML SYNTAX
+=item LoadFile(PATH), LoadAllFile(PATH)
 
-=head2 Basic Mappings
+The same for a file. A file that cannot be read throws.
 
-    key: value
-    name: Alice
-    age: 30
+=item Dump(VALUE)
 
-=head2 Nested Mappings
+The YAML text of VALUE.
 
-    database:
-      host: localhost
-      port: 5432
+=item DumpFile(PATH, VALUE)
 
-=head2 Sequences
+Writes it to a file.
 
-    colors:
-      - red
-      - green
-      - blue
+=back
 
-=head2 Inline Notation
+=head1 WHAT IS READ
 
-    servers: [web1, web2, web3]
-    config: {debug: true, timeout: 30}
+YAML 1.2: mappings and sequences in both notations, over several lines;
+plain, quoted and block (C<|> and C<< > >>) text; comments; several documents;
+C<%YAML> and C<%TAG> lines.
 
-=head2 Multi-line Strings
+B<Anchors and aliases.> C<&name> names a value and C<*name> uses it again.
+Every use refers to the same hash or array, not to a copy: a change made
+through one place shows in all of them. Use C<clone()> for a copy.
 
-    description: |
-      This is a multi-line
-      string that preserves
-      newlines.
+    defaults: &base
+      image: app:1.4
+      restart: always
+    web:
+      <<: *base
+      ports: [80]
 
-=head2 Special Values
+B<Merge keys.> C<<< <<: *base >>> adds the keys of another mapping (or of
+several: C<<< <<: [*a, *b] >>>, the first one wins). Keys written in the mapping
+itself always win.
 
-    enabled: true     # or yes, on -> 1
-    disabled: false   # or no, off -> 0
-    nothing: null     # or ~ -> undef
+B<Values.> C<true>, C<yes>, C<on> are 1; C<false>, C<no>, C<off> are 0;
+C<null>, C<~> and nothing are undef, in any case of letters. Decimal numbers
+are numbers (C<0755> is 755). Everything else is a string, dates and C<0x1F>
+too. Quoted text is always a string.
 
-=head1 EXAMPLE
+B<Tags.> C<!!str>, C<!!int>, C<!!float>, C<!!bool>, C<!!null>, C<!!binary>
+(base64), C<!!map>, C<!!seq>, C<!!set>, C<!!omap>, C<!!pairs> and
+C<!!timestamp> (a string). Any other tag, such as C<!Ref>, is an error: its
+meaning belongs to the program that defined it.
 
-    use lib "lib";
-    use YAML;
+=head1 LIMITS
 
-    my str $config_yaml = "
-    server:
-      host: localhost
-      port: 8080
-    database:
-      driver: sqlite
-      name: app.db
-    features:
-      - logging
-      - caching
-      - compression
-    ";
+Keys are strings; a mapping or sequence as a key is an error. If a key stands
+twice in one mapping the last one counts. A value may not contain itself
+through an alias. Nesting ends at 64 levels.
 
-    my scalar $config = YAML::Load($config_yaml);
-
-    say("Server: " . $config->{"server"}->{"host"});
-    say("DB: " . $config->{"database"}->{"name"});
-
-    # Modify and dump back
-    $config->{"server"}->{"port"} = 9000;
-    say(YAML::Dump($config));
+Dump writes a value that is used in several places once for each place, and
+objects as the hashes or arrays they are.
 
 =head1 SEE ALSO
 
-L<JSON>
+L<JSON>, L<TOML>, L<Config::Tiny>
 
 =cut
 
 package YAML;
-version "1.1.0";
-
-# ============================================================
-# YAML Parsing
-# ============================================================
-
-# Get indentation level of a line (number of leading spaces)
-func get_indent(str $line) int {
-    my int $len = length($line);
-    my int $indent = 0;
-
-    while ($indent < $len) {
-        my str $ch = substr($line, $indent, 1);
-        if ($ch eq " ") {
-            $indent = $indent + 1;
-        } else {
-            return $indent;
-        }
-    }
-
-    return $indent;
-}
+version "2.0.0";
 
 # Strip leading whitespace
 func ltrim(str $s) str {
@@ -245,17 +187,50 @@ func trim(str $s) str {
     return substr($s, $start, $end - $start);
 }
 
-# Check if line is empty or comment
-func is_empty_or_comment(str $line) int {
-    my str $trimmed = YAML::trim($line);
-    if (length($trimmed) == 0) {
-        return 1;
+# Check if a string looks like a number (decimal int/float/scientific)
+func looks_like_num(str $s) int {
+    my int $len = length($s);
+    if ($len == 0) {
+        return 0;
     }
-    if (substr($trimmed, 0, 1) eq "#") {
-        return 1;
+
+    my int $i = 0;
+    my str $ch = substr($s, 0, 1);
+    if ($ch eq "-" || $ch eq "+") {
+        $i = 1;
+        if ($len == 1) {
+            return 0;
+        }
     }
-    return 0;
+
+    my int $has_dot = 0;
+    my int $has_exp = 0;
+    my int $has_digit = 0;
+
+    while ($i < $len) {
+        $ch = substr($s, $i, 1);
+        if ($ch ge "0" && $ch le "9") {
+            $has_digit = 1;
+        } elsif ($ch eq "." && !$has_dot && !$has_exp) {
+            $has_dot = 1;
+        } elsif (($ch eq "e" || $ch eq "E") && $has_digit && !$has_exp) {
+            $has_exp = 1;
+            $has_digit = 0;
+            if ($i + 1 < $len) {
+                my str $nx = substr($s, $i + 1, 1);
+                if ($nx eq "+" || $nx eq "-") {
+                    $i = $i + 1;
+                }
+            }
+        } else {
+            return 0;
+        }
+        $i = $i + 1;
+    }
+
+    return $has_digit;
 }
+
 
 func hex_val(str $ch) int {
     my int $o = ord($ch);
@@ -331,8 +306,7 @@ func process_escapes(str $s) str {
                     $result = $result . chr($h1 * 16 + $h2);
                     $i = $i + 4;
                 } else {
-                    $result = $result . $ch;
-                    $i = $i + 1;
+                    throw "YAML parse error: invalid \\x escape in double-quoted string";
                 }
             } elsif ($next eq "u" || $next eq "U") {
                 # \uXXXX / \UXXXXXXXX (a \u surrogate pair is combined)
@@ -382,9 +356,7 @@ func process_escapes(str $s) str {
                 $result = $result . "\t";
                 $i = $i + 2;
             } else {
-                # Unknown escape, keep as-is
-                $result = $result . $ch;
-                $i = $i + 1;
+                throw "YAML parse error: unknown escape \\" . $next . " in double-quoted string";
             }
         } else {
             $result = $result . $ch;
@@ -395,1211 +367,1257 @@ func process_escapes(str $s) str {
     return $result;
 }
 
-# Strip trailing # comment outside quotes (when preceded by whitespace/SOL/closing quote)
-func strip_comment(str $s) str {
-    my int $len = length($s);
-    my int $i = 0;
-    my int $in_single = 0;
-    my int $in_double = 0;
-    my int $just_closed_quote = 0;
 
-    while ($i < $len) {
-        my str $ch = substr($s, $i, 1);
-
-        if ($in_single) {
-            if ($ch eq "'") {
-                if ($i + 1 < $len && substr($s, $i + 1, 1) eq "'") {
-                    $i = $i + 2;
-                    next;
-                }
-                $in_single = 0;
-                $just_closed_quote = 1;
-            }
-            $i = $i + 1;
-            next;
-        }
-
-        if ($in_double) {
-            if ($ch eq "\\" && $i + 1 < $len) {
-                $i = $i + 2;
-                next;
-            }
-            if ($ch eq "\"") {
-                $in_double = 0;
-                $just_closed_quote = 1;
-            }
-            $i = $i + 1;
-            next;
-        }
-
-        if ($ch eq "'") {
-            $in_single = 1;
-            $just_closed_quote = 0;
-            $i = $i + 1;
-            next;
-        }
-        if ($ch eq "\"") {
-            $in_double = 1;
-            $just_closed_quote = 0;
-            $i = $i + 1;
-            next;
-        }
-
-        if ($ch eq "#") {
-            if ($i == 0 || $just_closed_quote) {
-                return YAML::trim(substr($s, 0, $i));
-            }
-            my str $prev = substr($s, $i - 1, 1);
-            if ($prev eq " " || $prev eq "\t") {
-                return YAML::trim(substr($s, 0, $i));
-            }
-        }
-
-        $just_closed_quote = 0;
-        $i = $i + 1;
-    }
-
-    return YAML::trim($s);
-}
-
-# Find YAML mapping colon (outside quotes/brackets, followed by space/tab or EOL)
-func find_mapping_colon(str $s) int {
-    my int $len = length($s);
-    if ($len == 0) {
-        return -1;
-    }
-    my str $first = substr($s, 0, 1);
-    if ($first eq "{" || $first eq "[") {
-        return -1;
-    }
-
-    my int $i = 0;
-    if ($first eq "'") {
-        $i = 1;
-        while ($i < $len) {
-            my str $ch = substr($s, $i, 1);
-            if ($ch eq "'") {
-                if ($i + 1 < $len && substr($s, $i + 1, 1) eq "'") {
-                    $i = $i + 2;
-                    next;
-                }
-                $i = $i + 1;
-                last;
-            }
-            $i = $i + 1;
-        }
-        while ($i < $len && (substr($s, $i, 1) eq " " || substr($s, $i, 1) eq "\t")) {
-            $i = $i + 1;
-        }
-        if ($i < $len && substr($s, $i, 1) eq ":") {
-            if ($i + 1 == $len || substr($s, $i + 1, 1) eq " " || substr($s, $i + 1, 1) eq "\t") {
-                return $i;
-            }
-        }
-        return -1;
-    }
-
-    if ($first eq "\"") {
-        $i = 1;
-        while ($i < $len) {
-            my str $ch = substr($s, $i, 1);
-            if ($ch eq "\\" && $i + 1 < $len) {
-                $i = $i + 2;
-                next;
-            }
-            if ($ch eq "\"") {
-                $i = $i + 1;
-                last;
-            }
-            $i = $i + 1;
-        }
-        while ($i < $len && (substr($s, $i, 1) eq " " || substr($s, $i, 1) eq "\t")) {
-            $i = $i + 1;
-        }
-        if ($i < $len && substr($s, $i, 1) eq ":") {
-            if ($i + 1 == $len || substr($s, $i + 1, 1) eq " " || substr($s, $i + 1, 1) eq "\t") {
-                return $i;
-            }
-        }
-        return -1;
-    }
-
-    while ($i < $len) {
-        my str $ch = substr($s, $i, 1);
-        if ($ch eq ":" && $i > 0) {
-            if ($i + 1 == $len) {
-                return $i;
-            }
-            my str $nx = substr($s, $i + 1, 1);
-            if ($nx eq " " || $nx eq "\t") {
-                return $i;
-            }
-        }
-        $i = $i + 1;
-    }
-    return -1;
-}
-
-private func scan_quoted_end(str $s, str $quote) int {
-    my int $len = length($s);
-    my int $i = 1;
-    while ($i < $len) {
-        my str $ch = substr($s, $i, 1);
-        if ($quote eq "'") {
-            if ($ch eq "'") {
-                if ($i + 1 < $len && substr($s, $i + 1, 1) eq "'") {
-                    $i = $i + 2;
-                    next;
-                }
-                return $i;
-            }
-        } else {
-            if ($ch eq "\\") {
-                if ($i + 1 >= $len) {
-                    return -1;
-                }
-                $i = $i + 2;
-                next;
-            }
-            if ($ch eq "\"") {
-                return $i;
-            }
-        }
-        $i = $i + 1;
-    }
-    return -1;
-}
-
-# Unquote a YAML key if wrapped in single or double quotes
-func unquote_key(str $k) str {
-    my str $t = YAML::trim($k);
-    my int $len = length($t);
-    if ($len >= 1) {
-        my str $f = substr($t, 0, 1);
-        if ($f eq "'" || $f eq "\"") {
-            my int $end_pos = YAML::scan_quoted_end($t, $f);
-            if ($end_pos < 0) {
-                throw "YAML parse error: unterminated quoted key";
-            }
-            if ($end_pos != $len - 1) {
-                throw "YAML parse error: unexpected trailing content in quoted key";
-            }
-            my str $inner = substr($t, 1, $end_pos - 1);
-            if ($f eq "'") {
-                return replace_all($inner, "''", "'");
-            }
-            return YAML::process_escapes($inner);
-        }
-    }
-    return $t;
-}
-
-# Parse a YAML value (handles quotes, numbers, booleans)
-func parse_value(str $s) scalar {
-    return YAML::parse_value_d($s, 0);
-}
-
-func parse_value_d(str $s, int $depth) scalar {
-    if ($depth >= 64) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    my str $trimmed = YAML::strip_comment($s);
-    my int $len = length($trimmed);
-
-    if ($len == 0) {
-        # An empty node is null (YAML 1.1/1.2), as for "- " sequence entries
-        return undef;
-    }
-
-    # Check for quoted string
-    my str $first = substr($trimmed, 0, 1);
-    if ($first eq "'" || $first eq "\"") {
-        my int $end_pos = YAML::scan_quoted_end($trimmed, $first);
-        if ($end_pos < 0) {
-            throw "YAML parse error: unterminated quoted string";
-        }
-        if ($end_pos != $len - 1) {
-            throw "YAML parse error: unexpected trailing content after quoted string";
-        }
-        my str $content = substr($trimmed, 1, $end_pos - 1);
-        # Process escape sequences for double-quoted strings
-        if ($first eq "\"") {
-            return YAML::process_escapes($content);
-        }
-        return replace_all($content, "''", "'");
-    }
-
-    # Check for inline hash { ... }
-    if ($first eq "{") {
-        return YAML::parse_inline_hash_d($trimmed, $depth);
-    }
-
-    # Check for inline array [ ... ]
-    if ($first eq "[") {
-        return YAML::parse_inline_array_d($trimmed, $depth);
-    }
-
-    # Check for boolean/null values (case-insensitive YAML 1.1)
-    my str $low = lc($trimmed);
+# The value of unquoted text: number, true / false, null, or the text
+func plain_value(str $s) scalar {
+    my str $low = lc($s);
     if ($low eq "true" || $low eq "yes" || $low eq "on") {
         return 1;
     }
     if ($low eq "false" || $low eq "no" || $low eq "off") {
         return 0;
     }
-    if ($low eq "null" || $trimmed eq "~") {
+    if ($low eq "null" || $s eq "~" || $s eq "") {
         return undef;
     }
-
-    # Check if it looks like a number
-    if (YAML::looks_like_num($trimmed)) {
-        if (index($trimmed, ".") < 0 && index($trimmed, "e") < 0 && index($trimmed, "E") < 0) {
-            # 19+ digits may not fit int64: numify like Perl (IV -> UV -> NV)
-            # instead of saturating
-            my str $digits = $trimmed;
-            my str $sg = substr($trimmed, 0, 1);
-            if ($sg eq "-" || $sg eq "+") {
-                $digits = substr($trimmed, 1, length($trimmed) - 1);
-            }
-            if (length($digits) >= 19) {
-                return $trimmed + 0;
-            }
-            return cast_int($trimmed);
-        }
-        return $trimmed + 0;
+    if (YAML::looks_like_num($s) == 1) {
+        # Integers of any size and decimals convert as Perl does
+        return $s + 0;
     }
-
-    return $trimmed;
+    return $s;
 }
 
-# Parse a value that starts on the current line ($s) and may continue as a
-# multi-line plain scalar: following lines indented more than $min_indent are
-# folded in (a line break becomes a space, each blank line a newline), as in
-# YAML 1.1/1.2. Quoted and flow values are parsed as single-line values.
-func parse_value_folded(scalar $state, str $s, int $min_indent) scalar {
-    my str $first = YAML::strip_comment($s);
-    my str $c0 = substr($first, 0, 1);
-    if (length($first) == 0 || $c0 eq "\"" || $c0 eq "'" || $c0 eq "[" || $c0 eq "{" ||
-        length($first) != length(YAML::trim($s))) {
-        # empty, quoted, flow, or the line ended in a comment
-        return YAML::parse_value($s);
-    }
-    my scalar $lines = $state->{"lines"};
-    my int $count = $state->{"count"};
-    my int $p = $state->{"pos"};
-    my str $folded = $first;
-    my int $blanks = 0;
-    my int $more = 0;
-    while ($p < $count) {
-        my str $ln = $lines->[$p];
-        my str $t = YAML::trim($ln);
-        if ($t eq "") {
-            $blanks = $blanks + 1;
-            $p = $p + 1;
-            next;
-        }
-        my int $ind = YAML::get_indent($ln);
-        if ($ind <= $min_indent || substr($t, 0, 1) eq "#") {
-            last;
-        }
-        if ($ind == 0 && (YAML::is_doc_end($ln) == 1 || YAML::is_doc_start($ln) == 1)) {
-            last;
-        }
-        my str $piece = YAML::strip_comment($t);
-        if (YAML::find_mapping_colon($piece) > 0) {
-            # "key: value" is not a continuation; leave it to the caller
-            last;
-        }
-        if ($blanks == 0) {
-            $folded = $folded . " ";
-        } else {
-            my int $b = 0;
-            while ($b < $blanks) {
-                $folded = $folded . "\n";
-                $b = $b + 1;
-            }
-        }
-        $folded = $folded . $piece;
-        $blanks = 0;
-        $more = 1;
-        $p = $p + 1;
-        $state->{"pos"} = $p;
-        if (length($piece) != length($t)) {
-            # a comment ends the scalar
-            last;
-        }
-    }
-    if ($more == 0) {
-        return YAML::parse_value($s);
-    }
-    return $folded;
+# ============================================================
+# YAML Parsing
+#
+# A recursive descent parser over the lines of the text. $p is the parser's
+# state: L the lines, n their number, ln/line/len the current line, its text
+# and byte length, col the byte offset in it, tab 1 when the white space
+# skipped last held a tab, depth the nesting depth, anchors the values by
+# anchor name, busy the anchors whose node is being read. All offsets are
+# bytes: every character YAML gives a meaning is ASCII.
+# ============================================================
+
+private func _err(scalar $p, str $msg) void {
+    throw "YAML parse error: " . $msg . " at line " . ($p->{"ln"} + 1);
 }
 
-# Check if a string looks like a number (decimal int/float/scientific)
-func looks_like_num(str $s) int {
-    my int $len = length($s);
-    if ($len == 0) {
+# The same for something that began on line $ln
+private func _err_at(scalar $p, int $ln, str $msg) void {
+    $p->{"ln"} = $ln;
+    _err($p, $msg);
+}
+
+private func _go(scalar $p, int $ln) void {
+    $p->{"ln"} = $ln;
+    $p->{"col"} = 0;
+    if ($ln < $p->{"n"}) {
+        my str $line = $p->{"L"}->[$ln];
+        my int $len = core::byte_length($line);
+        if ($len > 0 && core::get_byte($line, $len - 1) == 13) {
+            $len = $len - 1;
+            $line = core::byte_substr($line, 0, $len);
+        }
+        $p->{"line"} = $line;
+        $p->{"len"} = $len;
+    } else {
+        $p->{"line"} = "";
+        $p->{"len"} = 0;
+    }
+}
+
+# The byte at offset $i of the current line; 10 at and after its end
+private func _at(scalar $p, int $i) int {
+    if ($i >= $p->{"len"}) {
+        return 10;
+    }
+    return core::get_byte($p->{"line"}, $i);
+}
+
+private func _is_ws(int $b) int {
+    return ($b == 32 || $b == 9 || $b == 10) ? 1 : 0;
+}
+
+# , [ ] { }
+private func _is_flow_ind(int $b) int {
+    return ($b == 44 || $b == 91 || $b == 93 || $b == 123 || $b == 125) ? 1 : 0;
+}
+
+# 1 for "---", 2 for "..." at the start of the current line, else 0
+private func _marker(scalar $p) int {
+    if ($p->{"len"} < 3 || _is_ws(_at($p, 3)) == 0) {
         return 0;
     }
+    my str $m = core::byte_substr($p->{"line"}, 0, 3);
+    if ($m eq "---") { return 1; }
+    if ($m eq "...") { return 2; }
+    return 0;
+}
 
-    my int $i = 0;
-    my str $ch = substr($s, 0, 1);
-    if ($ch eq "-" || $ch eq "+") {
-        $i = 1;
-        if ($len == 1) {
+# Move to the next character that is not white space or comment. 0 at the
+# end of the document (a marker line or the end of the text).
+private func _next(scalar $p) int {
+    my int $n = $p->{"n"};
+    $p->{"tab"} = 0;
+    while ($p->{"ln"} < $n) {
+        my int $c = $p->{"col"};
+        if ($c == 0 && _marker($p) != 0) {
             return 0;
         }
-    }
-
-    my int $has_dot = 0;
-    my int $has_exp = 0;
-    my int $has_digit = 0;
-
-    while ($i < $len) {
-        $ch = substr($s, $i, 1);
-        if ($ch ge "0" && $ch le "9") {
-            $has_digit = 1;
-        } elsif ($ch eq "." && !$has_dot && !$has_exp) {
-            $has_dot = 1;
-        } elsif (($ch eq "e" || $ch eq "E") && $has_digit && !$has_exp) {
-            $has_exp = 1;
-            $has_digit = 0;
-            if ($i + 1 < $len) {
-                my str $nx = substr($s, $i + 1, 1);
-                if ($nx eq "+" || $nx eq "-") {
-                    $i = $i + 1;
-                }
+        my int $len = $p->{"len"};
+        my str $line = $p->{"line"};
+        while ($c < $len) {
+            my int $b = core::get_byte($line, $c);
+            if ($b == 9) {
+                $p->{"tab"} = 1;
+            } elsif ($b != 32) {
+                last;
             }
-        } else {
-            return 0;
+            $c = $c + 1;
         }
-        $i = $i + 1;
-    }
-
-    return $has_digit;
-}
-
-# Parse inline hash { key: value, key2: value2 }
-func verify_outer_flow_enclosure(str $s, str $open_ch, str $close_ch, str $kind) void {
-    my int $len = length($s);
-    if ($len < 2 || substr($s, 0, 1) ne $open_ch || substr($s, $len - 1, 1) ne $close_ch) {
-        throw "YAML parse error: unclosed inline " . $kind;
-    }
-    my int $bdepth = 0;
-    my int $sdepth = 0;
-    my int $in_sq = 0;
-    my int $in_dq = 0;
-    my int $i = 0;
-    while ($i < $len) {
-        my str $ch = substr($s, $i, 1);
-        if ($in_dq == 1) {
-            if ($ch eq "\\") {
-                $i = $i + 2;
-                next;
-            }
-            if ($ch eq "\"") { $in_dq = 0; }
-        } elsif ($in_sq == 1) {
-            if ($ch eq "'") {
-                if ($i + 1 < $len && substr($s, $i + 1, 1) eq "'") {
-                    $i = $i + 2;
-                    next;
-                }
-                $in_sq = 0;
-            }
-        } else {
-            if ($ch eq "\"") {
-                $in_dq = 1;
-            } elsif ($ch eq "'") {
-                $in_sq = 1;
-            } elsif ($ch eq "{") {
-                $bdepth = $bdepth + 1;
-            } elsif ($ch eq "}") {
-                $bdepth = $bdepth - 1;
-                if ($bdepth < 0) {
-                    throw "YAML parse error: unexpected '}' in inline " . $kind;
-                }
-            } elsif ($ch eq "[") {
-                $sdepth = $sdepth + 1;
-            } elsif ($ch eq "]") {
-                $sdepth = $sdepth - 1;
-                if ($sdepth < 0) {
-                    throw "YAML parse error: unexpected ']' in inline " . $kind;
-                }
-            }
-            if ($i < $len - 1 && $bdepth == 0 && $sdepth == 0) {
-                throw "YAML parse error: trailing content after inline " . $kind;
+        if ($c < $len) {
+            my int $b2 = core::get_byte($line, $c);
+            if ($b2 != 35 || ($c > 0 && _is_ws(core::get_byte($line, $c - 1)) == 0)) {
+                $p->{"col"} = $c;
+                return 1;
             }
         }
-        $i = $i + 1;
-    }
-    if ($in_dq == 1 || $in_sq == 1) {
-        throw "YAML parse error: unterminated quoted string in inline " . $kind;
-    }
-    if ($bdepth != 0 || $sdepth != 0) {
-        throw "YAML parse error: unclosed inline " . $kind;
-    }
-}
-
-func split_inline_items(str $s) array {
-    my array @items = ();
-    my str $trimmed = YAML::trim($s);
-    if (length($trimmed) == 0) {
-        return @items;
-    }
-    my int $len = length($s);
-    my int $i = 0;
-    my int $start = 0;
-    my int $brace_depth = 0;
-    my int $bracket_depth = 0;
-    my int $in_sq = 0;
-    my int $in_dq = 0;
-
-    while ($i < $len) {
-        my str $ch = substr($s, $i, 1);
-        if ($in_dq == 1) {
-            if ($ch eq "\\") {
-                $i = $i + 2;
-                next;
-            }
-            if ($ch eq "\"") {
-                $in_dq = 0;
-            }
-        } elsif ($in_sq == 1) {
-            if ($ch eq "'") {
-                if ($i + 1 < $len && substr($s, $i + 1, 1) eq "'") {
-                    $i = $i + 2;
-                    next;
-                }
-                $in_sq = 0;
-            }
-        } else {
-            if ($ch eq "\"") {
-                $in_dq = 1;
-            } elsif ($ch eq "'") {
-                $in_sq = 1;
-            } elsif ($ch eq "{") {
-                $brace_depth = $brace_depth + 1;
-            } elsif ($ch eq "}") {
-                $brace_depth = $brace_depth - 1;
-                if ($brace_depth < 0) {
-                    throw "YAML parse error: unexpected '}' in inline collection";
-                }
-            } elsif ($ch eq "[") {
-                $bracket_depth = $bracket_depth + 1;
-            } elsif ($ch eq "]") {
-                $bracket_depth = $bracket_depth - 1;
-                if ($bracket_depth < 0) {
-                    throw "YAML parse error: unexpected ']' in inline collection";
-                }
-            } elsif ($ch eq "," && $brace_depth == 0 && $bracket_depth == 0) {
-                push(@items, substr($s, $start, $i - $start));
-                $start = $i + 1;
-            }
-        }
-        $i = $i + 1;
-    }
-    if ($in_dq == 1 || $in_sq == 1) {
-        throw "YAML parse error: unterminated quoted string in inline collection";
-    }
-    if ($brace_depth != 0 || $bracket_depth != 0) {
-        throw "YAML parse error: unclosed inline collection";
-    }
-    push(@items, substr($s, $start, $len - $start));
-    return @items;
-}
-
-func parse_inline_hash(str $s) scalar {
-    return YAML::parse_inline_hash_d($s, 0);
-}
-
-func parse_inline_hash_d(str $s, int $depth) scalar {
-    if ($depth >= 64) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    YAML::verify_outer_flow_enclosure($s, "{", "}", "mapping");
-    my scalar $result = {};
-    my int $len = length($s);
-    $s = substr($s, 1, $len - 2);
-
-    my array @parts = YAML::split_inline_items($s);
-    my int $count = size(@parts);
-    my int $i = 0;
-
-    while ($i < $count) {
-        my str $part = YAML::trim($parts[$i]);
-
-        # Find the colon outside quotes
-        my int $colon_pos = YAML::find_mapping_colon($part);
-        if ($colon_pos > 0) {
-            my str $key = YAML::unquote_key(substr($part, 0, $colon_pos));
-            my str $val_str = "";
-            if ($colon_pos + 1 < length($part)) {
-                $val_str = substr($part, $colon_pos + 1, length($part) - $colon_pos - 1);
-            }
-            my scalar $val = YAML::parse_value_d($val_str, $depth + 1);
-            $result->{$key} = $val;
-        } elsif (length($part) > 0) {
-            throw "YAML parse error: invalid entry in inline mapping: " . $part;
-        } elsif ($i < $count - 1) {
-            throw "YAML parse error: empty entry in inline mapping";
-        }
-
-        $i = $i + 1;
-    }
-
-    return $result;
-}
-
-# Parse inline array [ item1, item2 ]
-func parse_inline_array(str $s) scalar {
-    return YAML::parse_inline_array_d($s, 0);
-}
-
-func parse_inline_array_d(str $s, int $depth) scalar {
-    if ($depth >= 64) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    YAML::verify_outer_flow_enclosure($s, "[", "]", "sequence");
-    my scalar $result = [];
-    my int $len = length($s);
-    $s = substr($s, 1, $len - 2);
-
-    my array @parts = YAML::split_inline_items($s);
-    my int $count = size(@parts);
-    my int $i = 0;
-
-    while ($i < $count) {
-        my str $part = YAML::trim($parts[$i]);
-        if (length($part) > 0) {
-            push($result, YAML::parse_value_d($part, $depth + 1));
-        }
-        $i = $i + 1;
-    }
-
-    return $result;
-}
-
-func is_doc_start(str $line) int {
-    if (YAML::get_indent($line) != 0) { return 0; }
-    my str $c = YAML::trim(YAML::strip_comment($line));
-    if ($c eq "---") { return 1; }
-    if (length($c) >= 4 && (substr($c, 0, 4) eq "--- " || substr($c, 0, 4) eq "---\t")) {
-        return 1;
+        _go($p, $p->{"ln"} + 1);
+        $p->{"tab"} = 0;
     }
     return 0;
 }
 
-func is_doc_end(str $line) int {
-    if (YAML::get_indent($line) != 0) { return 0; }
-    my str $c = YAML::trim(YAML::strip_comment($line));
-    if ($c eq "...") { return 1; }
-    if (length($c) >= 4 && (substr($c, 0, 4) eq "... " || substr($c, 0, 4) eq "...\t")) {
+# Nothing but a comment may follow a finished value on its line
+private func _end_of_line(scalar $p) void {
+    my int $c = $p->{"col"};
+    my int $s = $c;
+    my int $len = $p->{"len"};
+    while ($c < $len && _is_ws(_at($p, $c)) == 1) {
+        $c = $c + 1;
+    }
+    if ($c < $len) {
+        if (_at($p, $c) != 35 || ($c == $s && $c > 0)) {
+            _err($p, "unexpected text after a value");
+        }
+    }
+    _go($p, $p->{"ln"} + 1);
+}
+
+private func _skip_word(scalar $p, int $i) int {
+    my int $len = $p->{"len"};
+    while ($i < $len && _is_ws(_at($p, $i)) == 0) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+private func _skip_blank(scalar $p, int $i) int {
+    my int $len = $p->{"len"};
+    while ($i < $len && _is_ws(_at($p, $i)) == 1) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+# The offset of the quote that closes the one at $i on this line, or -1
+private func _close_quote(scalar $p, int $i) int {
+    my str $line = $p->{"line"};
+    my int $len = $p->{"len"};
+    my int $q = core::get_byte($line, $i);
+    $i = $i + 1;
+    while ($i < $len) {
+        my int $b = core::get_byte($line, $i);
+        if ($b == 92 && $q == 34) {
+            $i = $i + 2;
+            next;
+        }
+        if ($b == $q) {
+            if ($q == 39 && _at($p, $i + 1) == 39) {
+                $i = $i + 2;
+                next;
+            }
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    return -1;
+}
+
+# Can a plain (unquoted) scalar start with the character at $i?
+private func _plain_start(scalar $p, int $i, int $flow) int {
+    my int $b = _at($p, $i);
+    if ($b == 45 || $b == 63 || $b == 58) {       # - ? :
+        my int $nx = _at($p, $i + 1);
+        if (_is_ws($nx) == 1 || ($flow == 1 && _is_flow_ind($nx) == 1)) {
+            return 0;
+        }
         return 1;
     }
-    return 0;
+    # , [ ] { } # & * ! | > ' " % @ `
+    if (_is_ws($b) == 1 || _is_flow_ind($b) == 1 || $b == 35 || $b == 38 || $b == 42 || $b == 33 ||
+        $b == 124 || $b == 62 || $b == 39 || $b == 34 || $b == 37 || $b == 64 || $b == 96) {
+        return 0;
+    }
+    return 1;
 }
 
-# Main YAML Load function - parse YAML string into Strada data structure
-func Load(str $yaml) scalar {
-    # limit -1 keeps trailing blank lines (needed by "|+" keep chomping)
-    my array @lines = split("\n", $yaml, -1);
-    if (length($yaml) > 0 && substr($yaml, length($yaml) - 1, 1) eq "\n" &&
-        size(@lines) > 0 && $lines[size(@lines) - 1] eq "") {
-        pop(@lines);
-    }
-    my int $line_count = size(@lines);
-
-    # Index for tracking current position
-    my scalar $state = {
-        "lines" => \@lines,
-        "count" => $line_count,
-        "pos" => 0
-    };
-
-    # Skip leading empty/comment lines and consume document start marker (---)
-    while ($state->{"pos"} < $line_count && YAML::is_empty_or_comment($lines[$state->{"pos"}])) {
-        $state->{"pos"} = $state->{"pos"} + 1;
-    }
-    if ($state->{"pos"} < $line_count && YAML::is_doc_start($lines[$state->{"pos"}]) == 1) {
-        my str $doc_clean = YAML::trim(YAML::strip_comment($lines[$state->{"pos"}]));
-        $state->{"pos"} = $state->{"pos"} + 1;
-        if (length($doc_clean) > 3) {
-            my str $after_doc = YAML::trim(substr($doc_clean, 3, length($doc_clean) - 3));
-            if (length($after_doc) > 0) {
-                if (YAML::is_block_scalar_spec($after_doc) == 1) {
-                    return YAML::parse_block_scalar($state, 0 - 1, $after_doc);
-                }
-                return YAML::parse_value($after_doc);
+# Where the plain text at $i stops on this line: at ": ", " #", in a flow
+# collection at one of , [ ] { }, or at the end of the line
+private func _plain_stop(scalar $p, int $i, int $flow) int {
+    my str $line = $p->{"line"};
+    my int $len = $p->{"len"};
+    my int $prev = 0;
+    my int $first = $i;
+    while ($i < $len) {
+        my int $b = core::get_byte($line, $i);
+        if ($b == 58) {
+            my int $nx = _at($p, $i + 1);
+            if (_is_ws($nx) == 1 || ($flow == 1 && _is_flow_ind($nx) == 1)) {
+                return $i;
             }
+        } elsif ($b == 35) {
+            if ($i > $first && ($prev == 32 || $prev == 9)) {
+                return $i;
+            }
+        } elsif ($flow == 1 && _is_flow_ind($b) == 1) {
+            return $i;
         }
+        $prev = $b;
+        $i = $i + 1;
     }
-
-    my scalar $doc = YAML::parse_block($state, 0);
-    # Everything up to the end of the document must have been consumed
-    while ($state->{"pos"} < $line_count && YAML::is_empty_or_comment($lines[$state->{"pos"}])) {
-        $state->{"pos"} = $state->{"pos"} + 1;
-    }
-    if ($state->{"pos"} < $line_count && YAML::is_doc_end($lines[$state->{"pos"}]) == 0 &&
-        YAML::is_doc_start($lines[$state->{"pos"}]) == 0) {
-        throw "YAML parse error: unexpected content at line " . ($state->{"pos"} + 1);
-    }
-    return $doc;
+    return $len;
 }
 
-# Parse a block of YAML at a given indentation level
-func parse_block(scalar $state, int $base_indent) scalar {
-    my int $depth = 0;
-    if (defined($state->{"depth"})) {
-        $depth = $state->{"depth"} + 0;
+# If "KEY:" stands at the cursor on this line, the offset of the ":";
+# otherwise -1. KEY may have an anchor and a tag in front.
+private func _scan_key(scalar $p) int {
+    my int $i = $p->{"col"};
+    my int $len = $p->{"len"};
+    my int $np = 0;
+    my int $b = _at($p, $i);
+    while (($b == 38 || $b == 33) && $np < 2) {
+        $i = _skip_blank($p, _skip_word($p, $i));
+        $b = _at($p, $i);
+        $np = $np + 1;
     }
-    if ($depth >= 64) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    $state->{"depth"} = $depth + 1;
-    my scalar $res = YAML::parse_block_inner($state, $base_indent);
-    $state->{"depth"} = $depth;
-    return $res;
-}
-
-func parse_block_inner(scalar $state, int $base_indent) scalar {
-    my scalar $lines = $state->{"lines"};
-    my int $count = $state->{"count"};
-
-    # Skip empty/comment lines and find first real line
-    my int $found = 0;
-    while ($state->{"pos"} < $count && !$found) {
-        my str $line = $lines->[$state->{"pos"}];
-        if (YAML::is_empty_or_comment($line)) {
-            $state->{"pos"} = $state->{"pos"} + 1;
-        } else {
-            $found = 1;
+    if ($b == 34 || $b == 39) {
+        $i = _close_quote($p, $i);
+        if ($i < 0) {
+            return -1;
         }
-    }
-
-    if ($state->{"pos"} >= $count) {
-        return undef;
-    }
-
-    my str $first_line = $lines->[$state->{"pos"}];
-    if (YAML::is_doc_end($first_line) == 1 || YAML::is_doc_start($first_line) == 1) {
-        return undef;
-    }
-    my int $indent = YAML::get_indent($first_line);
-    my str $content = YAML::trim($first_line);
-
-    # Check if this line starts an array (- prefix)
-    if (substr($content, 0, 2) eq "- ") {
-        return YAML::parse_array($state, $indent);
-    }
-    if ($content eq "-") {
-        return YAML::parse_array($state, $indent);
-    }
-
-    # Check if this line is a key: value
-    my int $colon_pos = YAML::find_mapping_colon($content);
-    if ($colon_pos > 0) {
-        return YAML::parse_hash($state, $indent);
-    }
-
-    # Simple value (a multi-line plain scalar continues on lines indented
-    # at least as far as the block)
-    $state->{"pos"} = $state->{"pos"} + 1;
-    return YAML::parse_value_folded($state, $content, $base_indent - 1);
-}
-
-# Parse a hash (key: value pairs)
-func parse_hash(scalar $state, int $base_indent) scalar {
-    my scalar $result = {};
-    my scalar $lines = $state->{"lines"};
-    my int $count = $state->{"count"};
-
-    while ($state->{"pos"} < $count) {
-        my str $line = $lines->[$state->{"pos"}];
-
-        # Skip empty/comment lines
-        if (YAML::is_empty_or_comment($line)) {
-            $state->{"pos"} = $state->{"pos"} + 1;
-            next;
-        }
-
-        if (YAML::is_doc_end($line) == 1 || YAML::is_doc_start($line) == 1) {
-            return $result;
-        }
-
-        my int $indent = YAML::get_indent($line);
-
-        # If indent is less than base, we're done with this block
-        if ($indent < $base_indent) {
-            return $result;
-        }
-
-        my str $content = YAML::trim($line);
-
-        # Parse key: value
-        my int $colon_pos = YAML::find_mapping_colon($content);
-        if ($colon_pos <= 0) {
-            # A line at or inside this mapping that is not "key: value"
-            # (continuation lines were already folded into the value)
-            throw "YAML parse error: unexpected content at line " . ($state->{"pos"} + 1);
-        }
-
-        my str $key = YAML::unquote_key(substr($content, 0, $colon_pos));
-        my str $after_colon = "";
-        if ($colon_pos + 1 < length($content)) {
-            $after_colon = substr($content, $colon_pos + 1, length($content) - $colon_pos - 1);
-        }
-        $after_colon = YAML::strip_comment($after_colon);
-
-        $state->{"pos"} = $state->{"pos"} + 1;
-
-        if (length($after_colon) > 0) {
-            # Value on same line
-            if (YAML::is_block_scalar_spec($after_colon) == 1) {
-                $result->{$key} = YAML::parse_block_scalar($state, $indent, $after_colon);
-            } else {
-                $result->{$key} = YAML::parse_value_folded($state, $after_colon, $indent);
-            }
-        } else {
-            # Value might be on next lines (nested structure)
-            # Look ahead to see what's next
-            while ($state->{"pos"} < $count && YAML::is_empty_or_comment($lines->[$state->{"pos"}])) {
-                $state->{"pos"} = $state->{"pos"} + 1;
-            }
-
-            if ($state->{"pos"} < $count) {
-                my str $next_line = $lines->[$state->{"pos"}];
-                my int $next_indent = YAML::get_indent($next_line);
-                my str $next_trim = YAML::trim($next_line);
-
-                if ($next_indent > $indent || ($next_indent == $indent && (substr($next_trim, 0, 2) eq "- " || $next_trim eq "-"))) {
-                    # Nested block (including indentless YAML sequences at same indent)
-                    $result->{$key} = YAML::parse_block($state, $next_indent);
-                } else {
-                    # Empty value
-                    $result->{$key} = undef;
+        $i = _skip_blank($p, $i + 1);
+    } elsif ($b == 42) {
+        $i = _skip_blank($p, _skip_word($p, $i));
+    } elsif ($b == 91 || $b == 123) {
+        my int $lvl = 0;
+        while ($i < $len) {
+            $b = _at($p, $i);
+            if ($b == 34 || $b == 39) {
+                my int $e = _close_quote($p, $i);
+                if ($e >= 0) {
+                    $i = $e;
                 }
-            } else {
-                $result->{$key} = undef;
-            }
-        }
-    }
-
-    return $result;
-}
-
-# Parse an array (- prefixed items)
-func parse_array(scalar $state, int $base_indent) scalar {
-    my scalar $result = [];
-    my scalar $lines = $state->{"lines"};
-    my int $count = $state->{"count"};
-
-    while ($state->{"pos"} < $count) {
-        my str $line = $lines->[$state->{"pos"}];
-
-        # Skip empty/comment lines
-        if (YAML::is_empty_or_comment($line)) {
-            $state->{"pos"} = $state->{"pos"} + 1;
-            next;
-        }
-
-        if (YAML::is_doc_end($line) == 1 || YAML::is_doc_start($line) == 1) {
-            return $result;
-        }
-
-        my int $indent = YAML::get_indent($line);
-
-        # If indent is less than base, we're done with this block
-        if ($indent < $base_indent) {
-            return $result;
-        }
-
-        my str $content = YAML::trim($line);
-
-        # Must start with "- " or be bare "-"
-        if (substr($content, 0, 2) ne "- " && $content ne "-") {
-            return $result;
-        }
-
-        # Get content after - (and the column it starts at)
-        my str $after_dash = "";
-        my int $key_col = $indent + 2;
-        if (length($content) > 1) {
-            $after_dash = substr($content, 1, length($content) - 1);
-            my int $ws = 0;
-            while ($ws < length($after_dash) && (substr($after_dash, $ws, 1) eq " " || substr($after_dash, $ws, 1) eq "\t")) {
-                $ws = $ws + 1;
-            }
-            $key_col = $indent + 1 + $ws;
-            $after_dash = substr($after_dash, $ws, length($after_dash) - $ws);
-        }
-        $after_dash = YAML::strip_comment($after_dash);
-
-        $state->{"pos"} = $state->{"pos"} + 1;
-
-        if (substr($after_dash, 0, 2) eq "- " || $after_dash eq "-") {
-            # Compact nested sequence ("- - x"): the entry is a block sequence
-            # whose first item sits on this line at column $key_col
-            $state->{"pos"} = $state->{"pos"} - 1;
-            my str $raw_line = $lines->[$state->{"pos"}];
-            $lines->[$state->{"pos"}] = YAML::make_indent($key_col) . substr($raw_line, $key_col, length($raw_line) - $key_col);
-            push($result, YAML::parse_block($state, $key_col));
-            next;
-        }
-
-        if (length($after_dash) > 0) {
-            # Check if after dash is an inline hash or a mapping entry (colon followed by space/tab/EOL outside quotes)
-            my int $colon_pos = YAML::find_mapping_colon($after_dash);
-            if (substr($after_dash, 0, 1) eq "{") {
-                # Inline hash
-                push($result, YAML::parse_inline_hash($after_dash));
-            } elsif ($colon_pos > 0) {
-                # This is a hash entry starting on the - line
-                # Parse as nested hash
-                my scalar $item = {};
-                my str $key = YAML::unquote_key(substr($after_dash, 0, $colon_pos));
-                my str $val_str = "";
-                if ($colon_pos + 1 < length($after_dash)) {
-                    $val_str = YAML::strip_comment(substr($after_dash, $colon_pos + 1, length($after_dash) - $colon_pos - 1));
-                }
-
-                if (length($val_str) > 0) {
-                    if (YAML::is_block_scalar_spec($val_str) == 1) {
-                        $item->{$key} = YAML::parse_block_scalar($state, $key_col, $val_str);
-                    } else {
-                        $item->{$key} = YAML::parse_value_folded($state, $val_str, $key_col);
-                    }
-                } else {
-                    my int $look = $state->{"pos"};
-                    while ($look < $count && YAML::is_empty_or_comment($lines->[$look]) == 1) {
-                        $look = $look + 1;
-                    }
-                    if ($look < $count) {
-                        my int $sub_indent = YAML::get_indent($lines->[$look]);
-                        my str $sub_trim = YAML::trim($lines->[$look]);
-                        my int $sub_is_arr = (substr($sub_trim, 0, 2) eq "- " || $sub_trim eq "-") ? 1 : 0;
-                        if (($sub_is_arr == 1 && $sub_indent > $indent) || $sub_indent > $indent + 2) {
-                            $state->{"pos"} = $look;
-                            $item->{$key} = YAML::parse_block($state, $sub_indent);
-                        } else {
-                            $item->{$key} = undef;
-                        }
-                    } else {
-                        $item->{$key} = undef;
-                    }
-                }
-
-                # Check for more key:value pairs at higher indent
-                my int $done_item = 0;
-                while ($state->{"pos"} < $count && !$done_item) {
-                    my str $next_line = $lines->[$state->{"pos"}];
-                    if (YAML::is_empty_or_comment($next_line)) {
-                        $state->{"pos"} = $state->{"pos"} + 1;
-                    } else {
-                        my int $next_indent = YAML::get_indent($next_line);
-                        if ($next_indent <= $indent) {
-                            $done_item = 1;
-                        } else {
-                            my str $next_content = YAML::trim($next_line);
-                            my int $next_colon = YAML::find_mapping_colon($next_content);
-                            if ($next_colon > 0) {
-                                my str $next_key = YAML::unquote_key(substr($next_content, 0, $next_colon));
-                                my str $next_val_str = "";
-                                if ($next_colon + 1 < length($next_content)) {
-                                    $next_val_str = YAML::strip_comment(substr($next_content, $next_colon + 1, length($next_content) - $next_colon - 1));
-                                }
-
-                                $state->{"pos"} = $state->{"pos"} + 1;
-
-                                if (length($next_val_str) > 0) {
-                                    if (YAML::is_block_scalar_spec($next_val_str) == 1) {
-                                        $item->{$next_key} = YAML::parse_block_scalar($state, $next_indent, $next_val_str);
-                                    } else {
-                                        $item->{$next_key} = YAML::parse_value_folded($state, $next_val_str, $next_indent);
-                                    }
-                                } else {
-                                    # Check for nested structure
-                                    while ($state->{"pos"} < $count && YAML::is_empty_or_comment($lines->[$state->{"pos"}])) {
-                                        $state->{"pos"} = $state->{"pos"} + 1;
-                                    }
-                                    if ($state->{"pos"} < $count) {
-                                        my str $sub_line = $lines->[$state->{"pos"}];
-                                        my int $sub_indent = YAML::get_indent($sub_line);
-                                        my str $sub_trim = YAML::trim($sub_line);
-                                        if ($sub_indent > $next_indent || ($sub_indent == $next_indent && (substr($sub_trim, 0, 2) eq "- " || $sub_trim eq "-"))) {
-                                            $item->{$next_key} = YAML::parse_block($state, $sub_indent);
-                                        } else {
-                                            $item->{$next_key} = undef;
-                                        }
-                                    } else {
-                                        $item->{$next_key} = undef;
-                                    }
-                                }
-                            } else {
-                                $done_item = 1;
-                            }
-                        }
-                    }
-                }
-
-                push($result, $item);
-            } elsif (YAML::is_block_scalar_spec($after_dash) == 1) {
-                push($result, YAML::parse_block_scalar($state, $indent, $after_dash));
-            } else {
-                # Simple value
-                push($result, YAML::parse_value_folded($state, $after_dash, $indent));
-            }
-        } else {
-            # Check next line for nested content
-            while ($state->{"pos"} < $count && YAML::is_empty_or_comment($lines->[$state->{"pos"}])) {
-                $state->{"pos"} = $state->{"pos"} + 1;
-            }
-
-            if ($state->{"pos"} < $count) {
-                my str $next_line = $lines->[$state->{"pos"}];
-                my int $next_indent = YAML::get_indent($next_line);
-
-                if ($next_indent > $indent) {
-                    push($result, YAML::parse_block($state, $next_indent));
-                } else {
-                    push($result, undef);
-                }
-            } else {
-                push($result, undef);
-            }
-        }
-    }
-
-    return $result;
-}
-
-# Internal: read raw block scalar text along with leading/trailing blank metadata
-private func _read_block_scalar_raw(scalar $state, int $base_indent, int $explicit_indent) hash {
-    my str $result = "";
-    my scalar $lines = $state->{"lines"};
-    my int $count = $state->{"count"};
-    my int $block_indent = -1;
-    my int $leading_blanks = 0;
-    my int $trailing_blanks = 0;
-    my int $has_content = 0;
-
-    while ($state->{"pos"} < $count) {
-        my str $line = $lines->[$state->{"pos"}];
-        my int $llen = length($line);
-        if ($llen > 0 && substr($line, $llen - 1, 1) eq "\r") {
-            $line = substr($line, 0, $llen - 1);
-        }
-        my int $indent = YAML::get_indent($line);
-
-        # Empty / whitespace-only lines inside block scalar
-        if (YAML::trim($line) eq "") {
-            if ($block_indent < 0) {
-                $leading_blanks = $leading_blanks + 1;
-            } else {
-                $trailing_blanks = $trailing_blanks + 1;
-            }
-            $state->{"pos"} = $state->{"pos"} + 1;
-            next;
-        }
-
-        # Check if we've exited the block (including empty block before next key at <= base_indent
-        # or document start/end markers at column 0)
-        if ($indent <= $base_indent) {
-            last;
-        }
-        if ($indent == 0 && (YAML::is_doc_end($line) == 1 || YAML::is_doc_start($line) == 1)) {
-            last;
-        }
-
-        # Set block indent on first content line
-        if ($block_indent < 0) {
-            $block_indent = $indent;
-            if ($explicit_indent > 0) {
-                if ($indent < $explicit_indent) {
-                    throw "YAML parse error: block scalar line indented less than block indent";
-                }
-                $block_indent = $explicit_indent;
-            }
-            my int $lb = 0;
-            while ($lb < $leading_blanks) {
-                $result = $result . "\n";
-                $lb = $lb + 1;
-            }
-        } else {
-            if ($indent < $block_indent) {
-                if (substr(YAML::trim($line), 0, 1) eq "#") {
+            } elsif ($b == 91 || $b == 123) {
+                $lvl = $lvl + 1;
+            } elsif ($b == 93 || $b == 125) {
+                $lvl = $lvl - 1;
+                if ($lvl == 0) {
                     last;
                 }
-                throw "YAML parse error: block scalar line indented less than block indent";
             }
-            my int $tb = 0;
-            while ($tb <= $trailing_blanks) {
-                $result = $result . "\n";
-                $tb = $tb + 1;
-            }
-            $trailing_blanks = 0;
+            $i = $i + 1;
         }
-
-        $has_content = 1;
-        $result = $result . substr($line, $block_indent, length($line) - $block_indent);
-        $state->{"pos"} = $state->{"pos"} + 1;
+        $i = _skip_blank($p, $i + 1);
+    } elsif ($b != 58 || _is_ws(_at($p, $i + 1)) == 0) {
+        if (_plain_start($p, $i, 0) == 0) {
+            return -1;
+        }
+        $i = _plain_stop($p, $i, 0);
     }
-
-    my hash %info = ();
-    $info{"raw"} = $result;
-    $info{"has_content"} = $has_content;
-    $info{"leading_blanks"} = $leading_blanks;
-    $info{"trailing_blanks"} = $trailing_blanks;
-    return %info;
+    if ($i < $len && _at($p, $i) == 58 && _is_ws(_at($p, $i + 1)) == 1) {
+        return $i;
+    }
+    return -1;
 }
 
-# Parse literal block (|)
-func parse_literal_block(scalar $state, int $base_indent) str {
-    return YAML::parse_block_scalar($state, $base_indent, "|");
+private func _anchor_name(scalar $p) str {
+    # at "&" or "*"
+    my int $s = $p->{"col"} + 1;
+    my int $i = $s;
+    my int $len = $p->{"len"};
+    while ($i < $len && _is_ws(_at($p, $i)) == 0 && _is_flow_ind(_at($p, $i)) == 0) {
+        $i = $i + 1;
+    }
+    if ($i == $s) {
+        _err($p, "an anchor or alias without a name");
+    }
+    $p->{"col"} = $i;
+    return core::byte_substr($p->{"line"}, $s, $i - $s);
 }
 
-func clean_block_spec(str $s) str {
-    return YAML::trim(YAML::strip_comment($s));
+private func _alias(scalar $p) scalar {
+    my str $name = _anchor_name($p);
+    if (exists($p->{"busy"}->{$name})) {
+        _err($p, "alias *" . $name . " is inside the value it names");
+    }
+    if (!exists($p->{"anchors"}->{$name})) {
+        _err($p, "unknown alias *" . $name);
+    }
+    return $p->{"anchors"}->{$name};
 }
 
-# Block scalar header: "|" or ">" then an optional indentation indicator
-# (1-9) and an optional chomping indicator (+/-), in either order.
-# Returns [chomp, explicit_indent] (indent 0 = auto-detect) or undef.
-func parse_block_header(str $s) scalar {
-    my str $c = YAML::clean_block_spec($s);
-    my int $len = length($c);
-    if ($len == 0 || $len > 3) {
+private func _tag(scalar $p) str {
+    my int $s = $p->{"col"};
+    my int $i = $s;
+    my int $len = $p->{"len"};
+    if (_at($p, $s + 1) == 60) {                  # !<...>
+        while ($i < $len && _at($p, $i) != 62) {
+            $i = $i + 1;
+        }
+        if ($i >= $len) {
+            _err($p, "a tag without its >");
+        }
+        $p->{"col"} = $i + 1;
+        my str $uri = core::byte_substr($p->{"line"}, $s + 2, $i - $s - 2);
+        if (index($uri, "tag:yaml.org,2002:") == 0) {
+            return "!!" . substr($uri, 18);
+        }
+        return $uri;
+    }
+    while ($i < $len && _is_ws(_at($p, $i)) == 0 && _is_flow_ind(_at($p, $i)) == 0) {
+        $i = $i + 1;
+    }
+    $p->{"col"} = $i;
+    return core::byte_substr($p->{"line"}, $s, $i - $s);
+}
+
+# Read the anchor or tag at the cursor into $pr
+private func _prop(scalar $p, scalar $pr) void {
+    if (_at($p, $p->{"col"}) == 38) {
+        if ($pr->{"anchor"} ne "") {
+            _err($p, "a value with two anchors");
+        }
+        my str $a = _anchor_name($p);
+        $pr->{"anchor"} = $a;
+        $p->{"busy"}->{$a} = 1;
+    } else {
+        if ($pr->{"tag"} ne "") {
+            _err($p, "a value with two tags");
+        }
+        $pr->{"tag"} = _tag($p);
+        $pr->{"ln"} = $p->{"ln"};
+    }
+    if (_is_ws(_at($p, $p->{"col"})) == 0 && _is_flow_ind(_at($p, $p->{"col"})) == 0) {
+        _err($p, "unexpected text after an anchor or tag");
+    }
+}
+
+# The value of a node: $kind 0 plain text, 1 quoted or block text,
+# 2 mapping, 3 sequence, 4 nothing there
+private func _finish(scalar $p, scalar $pr, int $kind, scalar $v) scalar {
+    my str $tag = $pr->{"tag"};
+    my scalar $r = $v;
+    if ($tag eq "") {
+        if ($kind == 0) {
+            $r = YAML::plain_value($v);
+        }
+    } else {
+        $p->{"tag_ln"} = $pr->{"ln"};
+        $r = _tagged($p, $tag, $kind, $v);
+    }
+    if ($pr->{"anchor"} ne "") {
+        my str $a = $pr->{"anchor"};
+        delete($p->{"busy"}->{$a});
+        $p->{"anchors"}->{$a} = $r;
+    }
+    return $r;
+}
+
+private func _tagged(scalar $p, str $tag, int $kind, scalar $v) scalar {
+    if ($tag eq "!!map" || $tag eq "!!set") {
+        if ($kind == 4) { return {}; }
+        if ($kind != 2) { _err_at($p, $p->{"tag_ln"}, "a value tagged " . $tag . " that is not a mapping"); }
+        return $v;
+    }
+    if ($tag eq "!!seq" || $tag eq "!!omap" || $tag eq "!!pairs") {
+        if ($kind == 4) { return []; }
+        if ($kind != 3) { _err_at($p, $p->{"tag_ln"}, "a value tagged " . $tag . " that is not a sequence"); }
+        return $v;
+    }
+    if ($tag eq "!") {
+        return ($kind == 4) ? "" : $v;
+    }
+    if ($tag ne "!!str" && $tag ne "!!int" && $tag ne "!!float" && $tag ne "!!bool" &&
+        $tag ne "!!null" && $tag ne "!!binary" && $tag ne "!!timestamp") {
+        _err_at($p, $p->{"tag_ln"}, "unknown tag " . $tag);
+    }
+    if ($kind == 2 || $kind == 3) {
+        _err_at($p, $p->{"tag_ln"}, "a collection tagged " . $tag);
+    }
+    my str $s = ($kind == 4) ? "" : $v;
+    if ($tag eq "!!str" || $tag eq "!!timestamp") {
+        return $s;
+    }
+    if ($tag eq "!!null") {
         return undef;
     }
-    my str $style = substr($c, 0, 1);
-    if ($style ne "|" && $style ne ">") {
-        return undef;
+    if ($tag eq "!!binary") {
+        my str $b64 = $s;
+        $b64 =~ s/\s+//g;
+        if ($b64 !~ /^[A-Za-z0-9+\/]*={0,2}$/ || length($b64) % 4 != 0) {
+            _err_at($p, $p->{"tag_ln"}, "!!binary text that is not base64");
+        }
+        return core::base64_decode($b64);
     }
-    my str $chomp = "";
-    my int $ind = 0;
-    my int $i = 1;
-    while ($i < $len) {
-        my str $ch = substr($c, $i, 1);
-        if (($ch eq "+" || $ch eq "-") && $chomp eq "") {
-            $chomp = $ch;
-        } elsif ($ch ge "1" && $ch le "9" && $ind == 0) {
-            $ind = ord($ch) - 48;
+    if ($tag eq "!!bool") {
+        my str $low = lc($s);
+        if ($low eq "true" || $low eq "yes" || $low eq "on") { return 1; }
+        if ($low eq "false" || $low eq "no" || $low eq "off") { return 0; }
+    } elsif (YAML::looks_like_num($s) == 1) {
+        if ($tag eq "!!float") {
+            return num($s);
+        }
+        if ($s =~ /^[-+]?[0-9]+$/) {
+            return YAML::plain_value($s);
+        }
+    }
+    _err_at($p, $p->{"tag_ln"}, "'" . $s . "' is not a value for " . $tag);
+    return undef;
+}
+
+private func _enter(scalar $p) void {
+    if ($p->{"depth"} >= 64) {
+        throw "YAML: maximum nesting depth (64) exceeded";
+    }
+    $p->{"depth"} = $p->{"depth"} + 1;
+}
+
+private func _dash(scalar $p) int {
+    return (_at($p, $p->{"col"}) == 45 && _is_ws(_at($p, $p->{"col"} + 1)) == 1) ? 1 : 0;
+}
+
+# Is the cursor, on a new line, inside a node whose parent has indentation
+# $n? $seq: a sequence may stand at $n itself (the value of a mapping key).
+private func _inside(scalar $p, int $n, int $seq) int {
+    if ($p->{"col"} > $n) {
+        return 1;
+    }
+    return ($seq == 1 && $p->{"col"} == $n && _dash($p) == 1) ? 1 : 0;
+}
+
+# A block node. $compact: a mapping or sequence may start on this line.
+# Leaves the cursor at the start of a line or at the next node's first
+# character.
+private func _node(scalar $p, int $n, int $seq, int $compact) scalar {
+    my hash %pr = ("tag" => "", "anchor" => "");
+    my int $ln = $p->{"ln"};
+    my int $block = ($p->{"col"} == 0) ? 1 : $compact;
+    my int $same = ($p->{"col"} == 0) ? 0 : 1;
+    while (1) {
+        if (_next($p) == 0) {
+            return _finish($p, \%pr, 4, undef);
+        }
+        if ($p->{"ln"} != $ln) {
+            $same = 0;
+            $block = 1;
+            $ln = $p->{"ln"};
+        }
+        if ($same == 0 && _inside($p, $n, $seq) == 0) {
+            return _finish($p, \%pr, 4, undef);
+        }
+        if (_dash($p) == 1) {
+            if ($block == 0) {
+                _err($p, "a sequence cannot start here");
+            }
+            return _finish($p, \%pr, 3, _seq($p));
+        }
+        my int $b = _at($p, $p->{"col"});
+        if (($b == 63 && _is_ws(_at($p, $p->{"col"} + 1)) == 1) || _scan_key($p) >= 0) {
+            if ($block == 0) {
+                _err($p, "a mapping cannot start here");
+            }
+            return _finish($p, \%pr, 2, _map($p));
+        }
+        if ($b != 38 && $b != 33) {
+            last;
+        }
+        _prop($p, \%pr);
+        $block = 0;
+        $same = 1;
+    }
+
+    my int $c = _at($p, $p->{"col"});
+    if ($c == 42) {
+        if ($pr{"tag"} ne "" || $pr{"anchor"} ne "") {
+            _err($p, "an alias with an anchor or tag");
+        }
+        my scalar $al = _alias($p);
+        _end_of_line($p);
+        return $al;
+    }
+    if ($c == 124 || $c == 62) {
+        return _finish($p, \%pr, 1, _block_scalar($p, $n));
+    }
+    if ($c == 34 || $c == 39) {
+        my str $q = _quoted($p);
+        _end_of_line($p);
+        return _finish($p, \%pr, 1, $q);
+    }
+    if ($c == 91 || $c == 123) {
+        my scalar $f = _flow_coll($p);
+        _end_of_line($p);
+        return _finish($p, \%pr, ($c == 91) ? 3 : 2, $f);
+    }
+    if (_plain_start($p, $p->{"col"}, 0) == 0) {
+        _err($p, "unexpected '" . chr($c) . "'");
+    }
+    my str $t = _plain($p, $n, 0);
+    return _finish($p, \%pr, 0, $t);
+}
+
+private func _seq(scalar $p) scalar {
+    my int $s = $p->{"col"};
+    my array @out = ();
+    _enter($p);
+    while (1) {
+        if ($p->{"tab"} == 1) {
+            _err($p, "a tab used for indentation");
+        }
+        $p->{"col"} = $s + 1;
+        push(@out, _one(_node($p, $s, 0, 1)));
+        if (_next($p) == 0 || $p->{"col"} < $s) {
+            last;
+        }
+        if ($p->{"col"} > $s) {
+            _err($p, "wrong indentation");
+        }
+        if (_dash($p) == 0) {
+            last;
+        }
+    }
+    $p->{"depth"} = $p->{"depth"} - 1;
+    return \@out;
+}
+
+private func _one(scalar $v) scalar {
+    return $v;
+}
+
+# Keys are strings in Strada
+private func _key_text(scalar $p, scalar $v) str {
+    if (ref($v) ne "") {
+        _err($p, "a collection as a mapping key");
+    }
+    return defined($v) ? "" . $v : "";
+}
+
+# The key at the cursor, whose ":" is at $colon. Sets $p->{"merge"} for <<.
+private func _key(scalar $p, int $colon) str {
+    my hash %pr = ("tag" => "", "anchor" => "");
+    my int $b = _at($p, $p->{"col"});
+    while ($b == 38 || $b == 33) {
+        _prop($p, \%pr);
+        $p->{"col"} = _skip_blank($p, $p->{"col"});
+        $b = _at($p, $p->{"col"});
+    }
+    $p->{"merge"} = 0;
+    my str $k = "";
+    if ($b == 42) {
+        $k = _key_text($p, _alias($p));
+        if (_skip_blank($p, $p->{"col"}) != $colon) {
+            _err($p, "unexpected text after an alias");
+        }
+    } elsif ($b == 34 || $b == 39) {
+        $k = _quoted($p);
+    } elsif ($b == 91 || $b == 123) {
+        _err($p, "a collection as a mapping key");
+    } else {
+        $k = core::byte_substr($p->{"line"}, $p->{"col"}, $colon - $p->{"col"});
+        $k =~ s/[ \t]+$//;
+        if ($k eq "<<" && $pr{"tag"} eq "") {
+            $p->{"merge"} = 1;
+        }
+    }
+    if ($pr{"anchor"} ne "") {
+        delete($p->{"busy"}->{$pr{"anchor"}});
+        $p->{"anchors"}->{$pr{"anchor"}} = $k;
+    }
+    $p->{"col"} = $colon + 1;
+    return $k;
+}
+
+# "<<: *base": the keys of $v that the mapping does not have itself
+private func _merge(scalar $p, scalar $into, scalar $mv) void {
+    my scalar $v = $mv->[0];
+    my int $ln = $mv->[1];
+    my array @from = ();
+    if (ref($v) eq "HASH") {
+        push(@from, $v);
+    } elsif (ref($v) eq "ARRAY") {
+        @from = @{$v};
+    } else {
+        _err_at($p, $ln, "the value of << must be a mapping or a list of mappings");
+    }
+    foreach my scalar $m (@from) {
+        if (ref($m) ne "HASH") {
+            _err_at($p, $ln, "the value of << must be a mapping or a list of mappings");
+        }
+        foreach my str $k (keys(%{$m})) {
+            if (!exists($into->{$k})) {
+                $into->{$k} = $m->{$k};
+            }
+        }
+    }
+}
+
+private func _map(scalar $p) scalar {
+    my int $m = $p->{"col"};
+    my hash %out = ();
+    my array @merges = ();
+    _enter($p);
+    while (1) {
+        if ($p->{"tab"} == 1) {
+            _err($p, "a tab used for indentation");
+        }
+        my str $k = "";
+        my scalar $v = undef;
+        my int $is_merge = 0;
+        my int $key_ln = 0;
+        my int $colon = _scan_key($p);
+        if ($colon >= 0) {
+            $k = _key($p, $colon);
+            $is_merge = $p->{"merge"};
+            $key_ln = $p->{"ln"};
+            $v = _node($p, $m, 1, 0);
+        } elsif (_at($p, $p->{"col"}) == 63 && _is_ws(_at($p, $p->{"col"} + 1)) == 1) {
+            $p->{"col"} = $m + 1;
+            $k = _key_text($p, _node($p, $m, 1, 1));
+            if (_next($p) == 1 && $p->{"col"} == $m && _at($p, $m) == 58 && _is_ws(_at($p, $m + 1)) == 1) {
+                $p->{"col"} = $m + 1;
+                $v = _node($p, $m, 1, 1);
+            }
         } else {
-            return undef;
+            _err($p, "expected 'key: value'");
+        }
+        if ($is_merge == 1) {
+            push(@merges, [$v, $key_ln]);
+        } else {
+            $out{$k} = $v;
+        }
+        if (_next($p) == 0 || $p->{"col"} < $m) {
+            last;
+        }
+        if ($p->{"col"} > $m) {
+            _err($p, "wrong indentation");
+        }
+    }
+    foreach my scalar $mv (@merges) {
+        _merge($p, \%out, $mv);
+    }
+    $p->{"depth"} = $p->{"depth"} - 1;
+    return \%out;
+}
+
+# The line break and $blanks empty lines between two lines of folded text
+private func _fold(int $blanks) str {
+    return ($blanks == 0) ? " " : "\n" x $blanks;
+}
+
+private func _rtrim_end(scalar $p, int $from, int $end) int {
+    while ($end > $from && _is_ws(_at($p, $end - 1)) == 1) {
+        $end = $end - 1;
+    }
+    return $end;
+}
+
+# A plain scalar, with its continuation lines
+private func _plain(scalar $p, int $n, int $flow) str {
+    my scalar $sb = sb::new();
+    my int $blanks = 0;
+    my int $s = $p->{"col"};
+    while (1) {
+        my int $e = _plain_stop($p, $s, $flow);
+        if ($flow == 0 && $e < $p->{"len"} && _at($p, $e) == 58) {
+            _err($p, "a mapping cannot start here");
+        }
+        my int $t = _rtrim_end($p, $s, $e);
+        sb::append($sb, core::byte_substr($p->{"line"}, $s, $t - $s));
+        if ($e < $p->{"len"}) {
+            # stopped by a comment, or in a flow collection by its punctuation
+            if ($flow == 0) {
+                _go($p, $p->{"ln"} + 1);
+            } else {
+                $p->{"col"} = $e;
+            }
+            last;
+        }
+        # does the next line with text continue it?
+        my int $at = $p->{"ln"};
+        my int $ec = $p->{"len"};
+        $blanks = 0;
+        my int $more = 0;
+        _go($p, $at + 1);
+        while ($p->{"ln"} < $p->{"n"}) {
+            my int $c = _skip_blank($p, 0);
+            if ($c >= $p->{"len"}) {
+                $blanks = $blanks + 1;
+                _go($p, $p->{"ln"} + 1);
+                next;
+            }
+            if (_marker($p) != 0) {
+                last;
+            }
+            my int $ind = 0;
+            while (_at($p, $ind) == 32) {
+                $ind = $ind + 1;
+            }
+            if ($flow == 0) {
+                if ($ind > $n && _at($p, $c) != 35) {
+                    $more = 1;
+                }
+            } elsif (_at($p, $c) != 35 && _plain_stop($p, $c, 1) > $c) {
+                $more = 1;
+            }
+            $s = $c;
+            last;
+        }
+        if ($more == 0) {
+            if ($flow == 1) {
+                _go($p, $at);
+                $p->{"col"} = $ec;
+            } else {
+                _go($p, $at + 1);
+            }
+            last;
+        }
+        sb::append($sb, _fold($blanks));
+    }
+    my str $r = sb::to_string($sb);
+    return $r;
+}
+
+# A quoted scalar, which may run over several lines
+private func _quoted(scalar $p) str {
+    my int $q = _at($p, $p->{"col"});
+    my int $start = $p->{"ln"};
+    my int $e = _close_quote($p, $p->{"col"});
+    my int $s = $p->{"col"} + 1;
+    if ($e >= 0) {
+        $p->{"col"} = $e + 1;
+        return _unquote(core::byte_substr($p->{"line"}, $s, $e - $s), $q);
+    }
+    my scalar $sb = sb::new();
+    while (1) {
+        # the rest of this line, without trailing white space
+        my int $end = $p->{"len"};
+        my int $bs = 0;
+        my int $t = $end;
+        if ($q == 34) {
+            while ($t > $s && _at($p, $t - 1) == 92) {
+                $t = $t - 1;
+                $bs = $bs + 1;
+            }
+        }
+        my int $joined = $bs % 2;                 # a \ at the end of the line
+        if ($joined == 1) {
+            $end = $end - 1;
+        } else {
+            my int $t2 = _rtrim_end($p, $s, $end);
+            if ($q == 34 && $t2 < $end) {
+                # "\ " (an escaped space) is text
+                my int $n2 = 0;
+                while ($t2 - $n2 > $s && _at($p, $t2 - $n2 - 1) == 92) {
+                    $n2 = $n2 + 1;
+                }
+                if ($n2 % 2 == 1) {
+                    $t2 = $t2 + 1;
+                }
+            }
+            $end = $t2;
+        }
+        if ($end > $s) {
+            sb::append($sb, _unquote(core::byte_substr($p->{"line"}, $s, $end - $s), $q));
+        }
+        my int $blanks = 0;
+        _go($p, $p->{"ln"} + 1);
+        while ($p->{"ln"} < $p->{"n"} && _skip_blank($p, 0) >= $p->{"len"}) {
+            $blanks = $blanks + 1;
+            _go($p, $p->{"ln"} + 1);
+        }
+        if ($p->{"ln"} >= $p->{"n"} || _marker($p) != 0) {
+            $p->{"ln"} = $start;
+            _err($p, "unterminated quoted string");
+        }
+        if ($joined == 1) {
+            if ($blanks > 0) {
+                sb::append($sb, "\n" x $blanks);
+            }
+        } else {
+            sb::append($sb, _fold($blanks));
+        }
+        $s = _skip_blank($p, 0);
+        # look for the closing quote from $s: _close_quote starts after a quote
+        my int $close = _close_from($p, $s, $q);
+        if ($close >= 0) {
+            sb::append($sb, _unquote(core::byte_substr($p->{"line"}, $s, $close - $s), $q));
+            $p->{"col"} = $close + 1;
+            my str $r = sb::to_string($sb);
+            return $r;
+        }
+    }
+    return "";
+}
+
+private func _close_from(scalar $p, int $i, int $q) int {
+    my int $len = $p->{"len"};
+    while ($i < $len) {
+        my int $b = _at($p, $i);
+        if ($b == 92 && $q == 34) {
+            $i = $i + 2;
+            next;
+        }
+        if ($b == $q) {
+            if ($q == 39 && _at($p, $i + 1) == 39) {
+                $i = $i + 2;
+                next;
+            }
+            return $i;
         }
         $i = $i + 1;
     }
-    return [$chomp, $ind];
+    return -1;
 }
 
-func is_block_scalar_spec(str $s) int {
-    if (defined(YAML::parse_block_header($s))) {
-        return 1;
+private func _unquote(str $s, int $q) str {
+    if ($q == 39) {
+        return replace_all($s, "''", "'");
     }
-    return 0;
+    if (index($s, "\\") < 0) {
+        return $s;
+    }
+    return YAML::process_escapes($s);
 }
 
-func parse_block_scalar(scalar $state, int $base_indent, str $spec) str {
-    $spec = YAML::clean_block_spec($spec);
-    my int $is_folded = (substr($spec, 0, 1) eq ">") ? 1 : 0;
-    my scalar $hdr = YAML::parse_block_header($spec);
-    if (!defined($hdr)) {
-        throw "YAML parse error: invalid block scalar header '" . $spec . "'";
-    }
-    my str $chomp = $hdr->[0];
+# "|" and ">" text; $n: the parent's indentation
+private func _block_scalar(scalar $p, int $n) str {
+    my int $folded = (_at($p, $p->{"col"}) == 62) ? 1 : 0;
+    my int $i = $p->{"col"} + 1;
+    my str $chomp = "";
     my int $explicit = 0;
-    if ($hdr->[1] > 0) {
-        # Indentation indicator: content indent relative to the parent node
-        $explicit = (($base_indent >= 0) ? $base_indent : 0) + $hdr->[1];
-    }
-    my hash %info = YAML::_read_block_scalar_raw($state, $base_indent, $explicit);
-    my int $has_content = $info{"has_content"};
-    if ($has_content == 0) {
-        if ($chomp eq "+") {
-            my str $bl = "";
-            my int $bi = 0;
-            while ($bi < $info{"leading_blanks"}) {
-                $bl = $bl . "\n";
-                $bi = $bi + 1;
-            }
-            return $bl;
+    while ($i < $p->{"len"} && _is_ws(_at($p, $i)) == 0) {
+        my int $b = _at($p, $i);
+        if (($b == 43 || $b == 45) && $chomp eq "") {
+            $chomp = chr($b);
+        } elsif ($b >= 49 && $b <= 57 && $explicit == 0) {
+            $explicit = $b - 48;
+        } else {
+            _err($p, "invalid block scalar header");
         }
-        return "";
+        $i = $i + 1;
     }
+    $p->{"col"} = $i;
+    _end_of_line($p);
 
-    my str $raw = $info{"raw"};
-    my str $out = $raw;
-    if ($is_folded == 1 && length($raw) > 0) {
-        my array @lines = split("\n", $raw);
-        my str $folded = "";
-        my int $n = size(@lines);
-        my int $li = 0;
-        my int $blanks = 0;
-        my int $seen = 0;
-        my int $prev_more = 0;
-        while ($li < $n) {
-            my str $ln = $lines[$li];
-            if (length($ln) == 0) {
-                $blanks = $blanks + 1;
+    my int $ind = -1;
+    if ($explicit > 0) {
+        $ind = (($n >= 0) ? $n : 0) + $explicit;
+    }
+    my array @lines = ();                         # the text lines, "" for blank ones
+    my int $widest = 0;
+    my int $last_text = -1;
+    while ($p->{"ln"} < $p->{"n"}) {
+        my int $len = $p->{"len"};
+        my int $sp = 0;
+        while ($sp < $len && _at($p, $sp) == 32) {
+            $sp = $sp + 1;
+        }
+        if ($sp >= $len) {
+            # only spaces: the ones beyond the indentation are text
+            if ($ind >= 0 && $len > $ind) {
+                push(@lines, " " x ($len - $ind));
+                $last_text = scalar(@lines) - 1;
             } else {
-                # Lines indented more than the block (starting with
-                # whitespace) are not folded: their line breaks are kept
-                my str $lc0 = substr($ln, 0, 1);
-                my int $more = ($lc0 eq " " || $lc0 eq "\t") ? 1 : 0;
-                if ($seen == 0) {
-                    my int $b0 = 0;
-                    while ($b0 < $blanks) {
-                        $folded = $folded . "\n";
-                        $b0 = $b0 + 1;
-                    }
-                } elsif ($blanks == 0 && $more == 0 && $prev_more == 0) {
-                    $folded = $folded . " ";
-                } else {
-                    my int $nb = $blanks;
-                    if ($more == 1 || $prev_more == 1) {
-                        $nb = $nb + 1;
-                    }
-                    my int $b1 = 0;
-                    while ($b1 < $nb) {
-                        $folded = $folded . "\n";
-                        $b1 = $b1 + 1;
-                    }
+                if ($sp > $widest) {
+                    $widest = $sp;
                 }
-                $folded = $folded . $ln;
-                $blanks = 0;
-                $seen = 1;
-                $prev_more = $more;
+                push(@lines, "");
             }
-            $li = $li + 1;
+            _go($p, $p->{"ln"} + 1);
+            next;
         }
-        $out = $folded;
+        if ($sp <= $n || ($sp == 0 && _marker($p) != 0)) {
+            last;
+        }
+        if ($ind < 0) {
+            if ($widest > $sp) {
+                _err($p, "a blank line indented more than the block text after it");
+            }
+            $ind = $sp;
+        }
+        if ($sp < $ind) {
+            if (_at($p, $sp) == 35) {
+                last;
+            }
+            _err($p, "block scalar line indented less than block indent");
+        }
+        push(@lines, core::byte_substr($p->{"line"}, $ind, $len - $ind));
+        $last_text = scalar(@lines) - 1;
+        _go($p, $p->{"ln"} + 1);
     }
 
+    my int $total = scalar(@lines);
+    my scalar $sb = sb::new();
+    my int $j = 0;
+    my int $blanks = 0;
+    my int $prev_more = 1;                        # no fold in front of the first line
+    while ($j <= $last_text) {
+        my str $l = $lines[$j];
+        if ($folded == 0) {
+            if ($j > 0) {
+                sb::append($sb, "\n");
+            }
+            sb::append($sb, $l);
+        } elsif ($l eq "") {
+            $blanks = $blanks + 1;
+        } else {
+            my str $c0 = substr($l, 0, 1);
+            my int $more = ($c0 eq " " || $c0 eq "\t") ? 1 : 0;
+            if (sb::length($sb) == 0) {
+                sb::append($sb, "\n" x $blanks);
+            } elsif ($more == 1 || $prev_more == 1) {
+                sb::append($sb, "\n" x ($blanks + 1));
+            } else {
+                sb::append($sb, _fold($blanks));
+            }
+            sb::append($sb, $l);
+            $blanks = 0;
+            $prev_more = $more;
+        }
+        $j = $j + 1;
+    }
+    my str $text = sb::to_string($sb);
+    if ($last_text < 0) {
+        return ($chomp eq "+") ? "\n" x $total : "";
+    }
     if ($chomp eq "-") {
-        return $out;
+        return $text;
     }
     if ($chomp eq "+") {
-        my int $tb = 0;
-        while ($tb <= $info{"trailing_blanks"}) {
-            $out = $out . "\n";
-            $tb = $tb + 1;
-        }
-        return $out;
+        return $text . "\n" x ($total - $last_text);
     }
-    return $out . "\n";
+    return $text . "\n";
+}
+
+# ---- flow collections: [a, b] {k: v} ----
+
+private func _need(scalar $p) void {
+    if (_next($p) == 0) {
+        $p->{"ln"} = $p->{"flow_ln"};
+        _err($p, "unterminated [ or {");
+    }
+}
+
+# The next flow node; $p->{"kind"} and $p->{"raw"} describe it (for a key)
+private func _flow_node(scalar $p) scalar {
+    my hash %pr = ("tag" => "", "anchor" => "");
+    _need($p);
+    my int $b = _at($p, $p->{"col"});
+    while ($b == 38 || $b == 33) {
+        _prop($p, \%pr);
+        _need($p);
+        $b = _at($p, $p->{"col"});
+    }
+    if ($b == 42) {
+        if ($pr{"tag"} ne "" || $pr{"anchor"} ne "") {
+            _err($p, "an alias with an anchor or tag");
+        }
+        my scalar $al = _alias($p);
+        $p->{"kind"} = (ref($al) eq "") ? 4 : 2;
+        $p->{"raw"} = (ref($al) eq "") ? _key_text($p, $al) : "";
+        return $al;
+    }
+    if ($b == 34 || $b == 39) {
+        my str $q = _quoted($p);
+        my scalar $qv = _finish($p, \%pr, 1, $q);
+        $p->{"kind"} = 1;
+        $p->{"raw"} = $q;
+        return $qv;
+    }
+    if ($b == 91 || $b == 123) {
+        my scalar $c = _finish($p, \%pr, ($b == 91) ? 3 : 2, _flow_coll($p));
+        $p->{"kind"} = 2;
+        return $c;
+    }
+    if ($b == 44 || $b == 93 || $b == 125 || _flow_colon($p, 0) == 1) {
+        my scalar $nv = _finish($p, \%pr, 4, undef);
+        $p->{"kind"} = 3;
+        $p->{"raw"} = "";
+        return $nv;
+    }
+    if (_plain_start($p, $p->{"col"}, 1) == 0) {
+        _err($p, "unexpected '" . chr($b) . "'");
+    }
+    my str $t = _plain($p, 0, 1);
+    my scalar $pv = _finish($p, \%pr, 0, $t);
+    $p->{"kind"} = 0;
+    $p->{"raw"} = $t;
+    return $pv;
+}
+
+# Is the cursor at a ":" that separates key and value? After a quoted key or
+# a collection ($json) the value may follow without a space.
+private func _flow_colon(scalar $p, int $json) int {
+    if (_at($p, $p->{"col"}) != 58) {
+        return 0;
+    }
+    my int $nx = _at($p, $p->{"col"} + 1);
+    return ($json == 1 || _is_ws($nx) == 1 || _is_flow_ind($nx) == 1) ? 1 : 0;
+}
+
+private func _flow_coll(scalar $p) scalar {
+    my int $is_map = (_at($p, $p->{"col"}) == 123) ? 1 : 0;
+    my int $close = ($is_map == 1) ? 125 : 93;
+    if ($p->{"flow"} == 0) {
+        $p->{"flow_ln"} = $p->{"ln"};
+    }
+    $p->{"flow"} = $p->{"flow"} + 1;
+    _enter($p);
+    my hash %h = ();
+    my array @a = ();
+    my array @merges = ();
+    $p->{"col"} = $p->{"col"} + 1;
+    while (1) {
+        _need($p);
+        my int $b = _at($p, $p->{"col"});
+        if ($b == $close) {
+            last;
+        }
+        if ($b == 44 || $b == 93 || $b == 125) {
+            _err($p, "unexpected '" . chr($b) . "'");
+        }
+        my int $explicit = 0;
+        if ($b == 63 && _is_ws(_at($p, $p->{"col"} + 1)) == 1) {
+            $explicit = 1;
+            $p->{"col"} = $p->{"col"} + 1;
+        }
+        my scalar $v = _flow_node($p);
+        my int $kind = $p->{"kind"};
+        my str $k = ($kind == 2) ? "" : $p->{"raw"};
+        _need($p);
+        my int $pair = _flow_colon($p, ($kind == 1 || $kind == 2 || $kind == 4) ? 1 : 0);
+        if ($pair == 1 || $is_map == 1 || $explicit == 1) {
+            if ($kind == 2) {
+                _err($p, "a collection as a mapping key");
+            }
+            my scalar $val = undef;
+            if ($pair == 1) {
+                $p->{"col"} = $p->{"col"} + 1;
+                $val = _flow_node($p);
+            }
+            if ($is_map == 0) {
+                my hash %one = ();
+                $one{$k} = $val;
+                push(@a, \%one);
+            } elsif ($k eq "<<" && $kind == 0 && $pair == 1) {
+                push(@merges, [$val, $p->{"ln"}]);
+            } else {
+                $h{$k} = $val;
+            }
+        } else {
+            push(@a, _one($v));
+        }
+        _need($p);
+        $b = _at($p, $p->{"col"});
+        if ($b == 44) {
+            $p->{"col"} = $p->{"col"} + 1;
+        } elsif ($b != $close) {
+            _err($p, ($is_map == 1) ? "expected ',' or '}'" : "expected ',' or ']'");
+        }
+    }
+    $p->{"col"} = $p->{"col"} + 1;
+    $p->{"depth"} = $p->{"depth"} - 1;
+    $p->{"flow"} = $p->{"flow"} - 1;
+    foreach my scalar $mv (@merges) {
+        _merge($p, \%h, $mv);
+    }
+    if ($is_map == 1) {
+        return \%h;
+    }
+    return \@a;
+}
+
+# ---- documents ----
+
+# The documents of a text; with $first only the first one is read
+private func _documents(str $yaml, int $first) scalar {
+    my array @lines = split("\n", $yaml, -1);
+    if (scalar(@lines) > 0 && core::byte_length($lines[0]) >= 3 && core::get_byte($lines[0], 0) == 0xEF &&
+        core::get_byte($lines[0], 1) == 0xBB && core::get_byte($lines[0], 2) == 0xBF) {
+        $lines[0] = core::byte_substr($lines[0], 3, core::byte_length($lines[0]) - 3);
+    }
+    if (scalar(@lines) > 0 && $lines[scalar(@lines) - 1] eq "") {
+        pop(@lines);
+    }
+    my hash %st = ();
+    $st{"L"} = \@lines;
+    $st{"n"} = scalar(@lines);
+    $st{"flow"} = 0;
+    $st{"flow_ln"} = 0;
+    my scalar $p = \%st;
+    my array @docs = ();
+    _go($p, 0);
+    while (1) {
+        $p->{"anchors"} = {};
+        $p->{"busy"} = {};
+        $p->{"depth"} = 0;
+        my int $found = _next($p);
+        my int $directives = 0;
+        while ($found == 1 && $p->{"col"} == 0 && _at($p, 0) == 37) {
+            my str $d = $p->{"line"};
+            if ($d =~ /^%YAML\s+(\d+)\.\d+\s*(#.*)?$/) {
+                if ($1 ne "1") {
+                    _err($p, "YAML version " . $1 . " is not supported");
+                }
+            } elsif ($d =~ /^%TAG\s+!!\s/) {
+                _err($p, "a %TAG that changes !! is not supported");
+            } elsif ($d !~ /^%TAG\s+\S+\s+\S+/) {
+                _err($p, "unknown directive");
+            }
+            $directives = 1;
+            _go($p, $p->{"ln"} + 1);
+            $found = _next($p);
+        }
+        my int $mark = ($found == 0 && $p->{"ln"} < $p->{"n"}) ? _marker($p) : 0;
+        if ($mark == 1) {
+            $p->{"col"} = 3;
+        } elsif ($directives == 1) {
+            _err($p, "a directive without the --- of its document");
+        } elsif ($mark == 2) {
+            $p->{"col"} = 3;
+            _end_of_line($p);
+            next;
+        } elsif ($found == 0) {
+            last;
+        } else {
+            $p->{"col"} = 0;
+        }
+        push(@docs, _one(_node($p, -1, 0, 0)));
+        if (_next($p) == 1) {
+            _err($p, "unexpected content");
+        }
+        if ($first == 1) {
+            last;
+        }
+    }
+    return \@docs;
+}
+
+
+func Load(str $yaml) scalar {
+    my scalar $docs = _documents($yaml, 1);
+    return (scalar(@{$docs}) > 0) ? $docs->[0] : undef;
+}
+
+func LoadAll(str $yaml) array {
+    return @{_documents($yaml, 0)};
+}
+
+func LoadFile(str $path) scalar {
+    return YAML::Load(_read_file($path));
+}
+
+func LoadAllFile(str $path) array {
+    return @{_documents(_read_file($path), 0)};
+}
+
+private func _read_file(str $path) str {
+    my scalar $fh = core::open($path, "r");
+    if (!defined($fh)) {
+        throw "YAML: cannot read '" . $path . "': " . core::strerror(core::errno());
+    }
+    core::close($fh);
+    return core::slurp($path);
+}
+
+func DumpFile(str $path, scalar $data) void {
+    if (core::spew($path, YAML::Dump($data)) != 1) {
+        throw "YAML: cannot write '" . $path . "': " . core::strerror(core::errno());
+    }
 }
 
 # ============================================================
 # YAML Dumping
 # ============================================================
 
-# Dump a Strada data structure to YAML string
 func Dump(scalar $data) str {
-    return YAML::dump_value($data, 0);
+    my scalar $sb = sb::new();
+    my scalar $v = YAML::_unwrap_tied_scalar($data);
+    my str $t = reftype($v) // "";
+    if ($t eq "HASH" || $t eq "ARRAY") {
+        if (_is_empty($v, $t) == 1) {
+            return ($t eq "HASH") ? "{}\n" : "[]\n";
+        }
+        _dump($sb, $v, $t, 0, 0, 0);
+    } else {
+        sb::append($sb, _scalar_text($v));
+    }
+    my str $out = sb::to_string($sb);
+    return $out;
 }
 
-# Dump a value with indentation
-func dump_value(scalar $value, int $indent) str {
-    return YAML::dump_value_d($value, $indent, 0);
+private func _is_empty(scalar $v, str $type) int {
+    if ($type eq "HASH") {
+        return (scalar(keys(%{$v})) == 0) ? 1 : 0;
+    }
+    return (scalar(@{$v}) == 0) ? 1 : 0;
+}
+
+# Write the entries of a mapping or sequence, each on a line of its own.
+# $inline: the cursor already stands where the first entry goes ("- " of a
+# mapping in a sequence).
+private func _dump(scalar $sb, scalar $v, str $type, int $indent, int $depth, int $inline) void {
+    if ($depth >= 64) {
+        throw "YAML: maximum nesting depth (64) exceeded";
+    }
+    my str $pad = " " x $indent;
+    if ($type eq "HASH") {
+        foreach my str $k (keys(%{$v})) {
+            if ($inline == 1) {
+                $inline = 0;
+            } else {
+                sb::append($sb, $pad);
+            }
+            sb::append($sb, YAML::format_key($k));
+            sb::append($sb, ":");
+            _dump_item($sb, $v->{$k}, $indent, $depth, 0);
+        }
+    } else {
+        my int $n = scalar(@{$v});
+        for (my int $i = 0; $i < $n; $i++) {
+            sb::append($sb, $pad);
+            sb::append($sb, "-");
+            _dump_item($sb, $v->[$i], $indent, $depth, 1);
+        }
+    }
+}
+
+private func _dump_item(scalar $sb, scalar $item, int $indent, int $depth, int $in_seq) void {
+    my scalar $v = YAML::_unwrap_tied_scalar($item);
+    my str $type = reftype($v) // "";
+    if ($type ne "HASH" && $type ne "ARRAY") {
+        sb::append($sb, " ");
+        sb::append($sb, _scalar_text($v));
+        sb::append($sb, "\n");
+    } elsif (_is_empty($v, $type) == 1) {
+        sb::append($sb, ($type eq "HASH") ? " {}\n" : " []\n");
+    } elsif ($in_seq == 1 && $type eq "HASH") {
+        sb::append($sb, " ");
+        _dump($sb, $v, $type, $indent + 2, $depth + 1, 1);
+    } else {
+        sb::append($sb, "\n");
+        _dump($sb, $v, $type, $indent + 2, $depth + 1, 0);
+    }
 }
 
 private func _unwrap_tied_scalar(scalar $v) scalar {
@@ -1616,35 +1634,11 @@ private func _unwrap_tied_scalar(scalar $v) scalar {
     return $cur;
 }
 
-func dump_value_d(scalar $value_in, int $indent, int $depth) str {
-    if ($depth >= 64 || $indent > 512) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    # A fresh local, not `$value_in = ...`: assigning to a tied parameter
-    # would STORE into the caller's tied scalar instead of rebinding.
-    my scalar $value = YAML::_unwrap_tied_scalar($value_in);
+# The text of a value that is not a collection
+private func _scalar_text(scalar $value) str {
     if (!defined($value)) {
         return "~";
     }
-
-    my str $rtype = ref($value);
-
-    if ($rtype eq "HASH") {
-        if ($depth == 0 && size(keys($value)) == 0) {
-            # Empty top-level mapping: flow form so it loads back as {}
-            return "{}\n";
-        }
-        return YAML::dump_hash_d($value, $indent, $depth);
-    }
-
-    if ($rtype eq "ARRAY") {
-        if ($depth == 0 && size($value) == 0) {
-            return "[]\n";
-        }
-        return YAML::dump_array_d($value, $indent, $depth);
-    }
-
-    # Scalar value
     my str $vtype = typeof($value);
     my str $str_val = "" . $value;
     if ($vtype eq "int" || $vtype eq "num") {
@@ -1740,7 +1734,7 @@ func needs_quote(str $s) int {
         $first eq "-" || $first eq ":" || $first eq "#" || $first eq "&" ||
         $first eq "*" || $first eq "!" || $first eq "|" || $first eq ">" ||
         $first eq "%" || $first eq "@" || $first eq "`" || $first eq "?" ||
-        $first eq "~") {
+        $first eq "~" || $first eq "," || $first eq "]" || $first eq "}" || $first eq "=" || $first eq "<" || $first eq ".") {
         return 1;
     }
 
@@ -1752,8 +1746,9 @@ func needs_quote(str $s) int {
         return 1;
     }
 
-    # Numeric-looking strings must be quoted so they stay strings on Load
-    if (YAML::looks_like_num($s)) {
+    # Text that is a number or a date, here or for another YAML reader
+    # (0x1F, 0o17, 1_000, .inf, 2024-01-01)
+    if ($s =~ /^[-+.]?[0-9][-0-9a-fA-FxXoOtTzZ_.+]*$/ || $low =~ /^[-+]?\.(inf|nan)$/) {
         return 1;
     }
 
@@ -1795,156 +1790,3 @@ func format_key(str $k) str {
     return $k;
 }
 
-# Dump hash
-func dump_hash(scalar $hval, int $indent) str {
-    return YAML::dump_hash_d($hval, $indent, 0);
-}
-
-func dump_hash_d(scalar $hval, int $indent, int $depth) str {
-    if ($depth >= 64 || $indent > 512) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    my str $result = "";
-    my array @keys = keys($hval);
-    my int $count = size(@keys);
-    my int $i = 0;
-    my str $pad = YAML::make_indent($indent);
-
-    while ($i < $count) {
-        my str $key = $keys[$i];
-        my scalar $val = YAML::_unwrap_tied_scalar($hval->{$key});
-        my str $rtype = ref($val);
-
-        my str $qkey = YAML::format_key($key);
-        if ($rtype eq "HASH") {
-            my array @hk = keys($val);
-            if (size(@hk) == 0) {
-                $result = $result . $pad . $qkey . ": {}\n";
-            } else {
-                $result = $result . $pad . $qkey . ":\n";
-                $result = $result . YAML::dump_value_d($val, $indent + 2, $depth + 1);
-            }
-        } elsif ($rtype eq "ARRAY") {
-            if (size($val) == 0) {
-                $result = $result . $pad . $qkey . ": []\n";
-            } else {
-                $result = $result . $pad . $qkey . ":\n";
-                $result = $result . YAML::dump_value_d($val, $indent + 2, $depth + 1);
-            }
-        } else {
-            $result = $result . $pad . $qkey . ": " . YAML::dump_value_d($val, 0, $depth + 1) . "\n";
-        }
-
-        $i = $i + 1;
-    }
-
-    return $result;
-}
-
-# Dump array
-func dump_array(scalar $arr, int $indent) str {
-    return YAML::dump_array_d($arr, $indent, 0);
-}
-
-func dump_array_d(scalar $arr, int $indent, int $depth) str {
-    if ($depth >= 64 || $indent > 512) {
-        throw "YAML: maximum nesting depth (64) exceeded";
-    }
-    my str $result = "";
-    my int $count = size($arr);
-    my int $i = 0;
-    my str $pad = YAML::make_indent($indent);
-
-    while ($i < $count) {
-        my scalar $val = YAML::_unwrap_tied_scalar($arr->[$i]);
-        my str $rtype = ref($val);
-
-        if ($rtype eq "HASH") {
-            # First key on same line as dash
-            my array @keys = keys($val);
-            if (size(@keys) > 0) {
-                my str $first_key = $keys[0];
-                my scalar $first_val = YAML::_unwrap_tied_scalar($val->{$first_key});
-                my str $first_rtype = ref($first_val);
-
-                my str $qfirst_key = YAML::format_key($first_key);
-                if ($first_rtype eq "HASH") {
-                    my array @fk = keys($first_val);
-                    if (size(@fk) == 0) {
-                        $result = $result . $pad . "- " . $qfirst_key . ": {}\n";
-                    } else {
-                        $result = $result . $pad . "- " . $qfirst_key . ":\n";
-                        $result = $result . YAML::dump_value_d($first_val, $indent + 4, $depth + 1);
-                    }
-                } elsif ($first_rtype eq "ARRAY") {
-                    if (size($first_val) == 0) {
-                        $result = $result . $pad . "- " . $qfirst_key . ": []\n";
-                    } else {
-                        $result = $result . $pad . "- " . $qfirst_key . ":\n";
-                        $result = $result . YAML::dump_value_d($first_val, $indent + 4, $depth + 1);
-                    }
-                } else {
-                    $result = $result . $pad . "- " . $qfirst_key . ": " . YAML::dump_value_d($first_val, 0, $depth + 1) . "\n";
-                }
-
-                # Rest of keys
-                my int $j = 1;
-                while ($j < size(@keys)) {
-                    my str $key = $keys[$j];
-                    my scalar $kval = YAML::_unwrap_tied_scalar($val->{$key});
-                    my str $krtype = ref($kval);
-
-                    my str $qkey = YAML::format_key($key);
-                    if ($krtype eq "HASH") {
-                        my array @kk = keys($kval);
-                        if (size(@kk) == 0) {
-                            $result = $result . $pad . "  " . $qkey . ": {}\n";
-                        } else {
-                            $result = $result . $pad . "  " . $qkey . ":\n";
-                            $result = $result . YAML::dump_value_d($kval, $indent + 4, $depth + 1);
-                        }
-                    } elsif ($krtype eq "ARRAY") {
-                        if (size($kval) == 0) {
-                            $result = $result . $pad . "  " . $qkey . ": []\n";
-                        } else {
-                            $result = $result . $pad . "  " . $qkey . ":\n";
-                            $result = $result . YAML::dump_value_d($kval, $indent + 4, $depth + 1);
-                        }
-                    } else {
-                        $result = $result . $pad . "  " . $qkey . ": " . YAML::dump_value_d($kval, 0, $depth + 1) . "\n";
-                    }
-
-                    $j = $j + 1;
-                }
-            } else {
-                $result = $result . $pad . "- {}\n";
-            }
-        } elsif ($rtype eq "ARRAY") {
-            if (size($val) == 0) {
-                $result = $result . $pad . "- []\n";
-            } else {
-                $result = $result . $pad . "-\n";
-                $result = $result . YAML::dump_array_d($val, $indent + 2, $depth + 1);
-            }
-        } else {
-            $result = $result . $pad . "- " . YAML::dump_value_d($val, 0, $depth + 1) . "\n";
-        }
-
-        $i = $i + 1;
-    }
-
-    return $result;
-}
-
-# Make indentation string
-func make_indent(int $n) str {
-    my str $result = "";
-    my int $i = 0;
-
-    while ($i < $n) {
-        $result = $result . " ";
-        $i = $i + 1;
-    }
-
-    return $result;
-}

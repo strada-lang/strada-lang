@@ -1,0 +1,394 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+
+=head1 NAME
+
+PDF::Image - prepares JPEG and PNG pictures for a PDF file
+
+=head1 SYNOPSIS
+
+    use PDF::Image;
+
+    my $i = PDF::Image::read(core::slurp("logo.png"));
+    say($i->{"width"} . " x " . $i->{"height"});
+
+=head1 DESCRIPTION
+
+Used by lib/PDF.strada. C<read(DATA)> looks at the picture and returns a hash
+reference: C<width>, C<height>, C<dict> (the entries of the PDF image
+object), C<data>, and for a picture with transparency C<mask>, a hash
+reference with C<dict> and C<data> of its own. An error begins with
+"PDF::Image:".
+
+A JPEG is put into the PDF as it is. The rows of a PNG are not unpacked into
+pixels either: PDF knows the same row filters, and a picture with an alpha
+channel is only divided into its colours and its alpha.
+
+=head1 LIMITS
+
+JPEG: 8 bits, baseline or progressive; grey, colour or CMYK. The orientation
+an EXIF block names is not applied. PNG: every colour type and depth, but not
+interlaced (Adam7). Colour profiles and gamma of a PNG are not used. A PNG
+may unpack to 256 MB at most. A PNG with an alpha channel takes about a second
+for each million pixels, one without next to nothing.
+
+=head1 SEE ALSO
+
+lib/PDF.strada
+
+=cut
+
+package PDF::Image;
+
+use compress;
+
+func read(str $d) scalar {
+    if (core::byte_length($d) >= 8 && core::byte_substr($d, 0, 8) eq core::pack("C*", 137, 80, 78, 71, 13, 10, 26, 10)) {
+        return PDF::Image::_png($d);
+    }
+    if (core::byte_length($d) >= 4 && core::byte_substr($d, 0, 3) eq core::pack("C*", 255, 216, 255)) {
+        return PDF::Image::_jpeg($d);
+    }
+    throw "PDF::Image: this is neither a JPEG nor a PNG picture";
+}
+
+func _u16(str $d, int $o) int {
+    return core::get_byte($d, $o) * 256 + core::get_byte($d, $o + 1);
+}
+
+func _jpeg(str $d) scalar {
+    my int $n = core::byte_length($d);
+    my int $p = 2;
+    my int $adobe = 0;
+    while (1) {
+        if ($p + 4 > $n || core::get_byte($d, $p) != 0xFF) {
+            throw "PDF::Image: the JPEG is damaged or cut off";
+        }
+        my int $m = core::get_byte($d, $p + 1);
+        if ($m == 0xFF) {
+            $p++;
+            next;
+        }
+        if ($m == 0x01 || ($m >= 0xD0 && $m <= 0xD7)) {
+            $p += 2;
+            next;
+        }
+        my int $l = PDF::Image::_u16($d, $p + 2);
+        if ($l < 2 || $p + 2 + $l > $n) {
+            throw "PDF::Image: the JPEG is damaged or cut off";
+        }
+        if ($m == 0xD9 || $m == 0xDA) {
+            throw "PDF::Image: the JPEG has no size";
+        }
+        if ($m == 0xEE && $l >= 14 && core::byte_substr($d, $p + 4, 5) eq "Adobe") {
+            $adobe = 1;
+        }
+        if ($m >= 0xC0 && $m <= 0xCF && $m != 0xC4 && $m != 0xC8 && $m != 0xCC) {
+            if ($m > 0xC2) {
+                throw "PDF::Image: a JPEG of this kind (lossless, hierarchical or arithmetic coding) is not supported";
+            }
+            if ($l < 8) {
+                throw "PDF::Image: the JPEG is damaged or cut off";
+            }
+            my int $bits = core::get_byte($d, $p + 4);
+            my int $h = PDF::Image::_u16($d, $p + 5);
+            my int $w = PDF::Image::_u16($d, $p + 7);
+            my int $c = core::get_byte($d, $p + 9);
+            if ($bits != 8) {
+                throw "PDF::Image: a JPEG with " . $bits . " bits is not supported";
+            }
+            if ($w == 0 || $h == 0 || ($c != 1 && $c != 3 && $c != 4)) {
+                throw "PDF::Image: the JPEG has no usable size or colours";
+            }
+            my str $space = $c == 1 ? "/DeviceGray" : ($c == 3 ? "/DeviceRGB" : "/DeviceCMYK");
+            my str $dict = "/Width " . $w . " /Height " . $h . " /ColorSpace " . $space . " /BitsPerComponent 8 /Filter /DCTDecode";
+            if ($c == 4 && $adobe) {
+                # Adobe's programs store the inks upside down
+                $dict .= " /Decode [1 0 1 0 1 0 1 0]";
+            }
+            return { width => $w, height => $h, dict => $dict, data => $d };
+        }
+        $p += 2 + $l;
+    }
+}
+
+func _png(str $d) scalar {
+    my int $n = core::byte_length($d);
+    my int $p = 8;
+    my array @idat = ();
+    my str $head = "";
+    my str $pal = "";
+    my scalar $trns = undef;
+    my int $end = 0;
+    while (!$end) {
+        if ($p + 12 > $n) {
+            throw "PDF::Image: the PNG is damaged or cut off";
+        }
+        my int $l = PDF::Image::_u16($d, $p) * 65536 + PDF::Image::_u16($d, $p + 2);
+        if ($l > $n - $p - 12) {
+            throw "PDF::Image: the PNG is damaged or cut off";
+        }
+        my str $k = core::byte_substr($d, $p + 4, 4);
+        my int $crc = PDF::Image::_u16($d, $p + 8 + $l) * 65536 + PDF::Image::_u16($d, $p + 10 + $l);
+        if (core::crc32(core::byte_substr($d, $p + 4, $l + 4)) != $crc) {
+            throw "PDF::Image: the PNG is damaged (wrong checksum)";
+        }
+        my str $body = core::byte_substr($d, $p + 8, $l);
+        if ($p == 8 && ($k ne "IHDR" || $l != 13)) {
+            throw "PDF::Image: the PNG has no header";
+        }
+        if ($k eq "IHDR") {
+            $head = $body;
+        } elsif ($k eq "PLTE") {
+            $pal = $body;
+        } elsif ($k eq "tRNS") {
+            $trns = $body;
+        } elsif ($k eq "IDAT") {
+            push(@idat, $body);
+        } elsif ($k eq "IEND") {
+            $end = 1;
+        } elsif ((core::get_byte($k, 0) & 32) == 0) {
+            throw "PDF::Image: the PNG has a part of an unknown kind that must not be left out";
+        }
+        $p += 12 + $l;
+    }
+    my int $w = PDF::Image::_u16($head, 0) * 65536 + PDF::Image::_u16($head, 2);
+    my int $h = PDF::Image::_u16($head, 4) * 65536 + PDF::Image::_u16($head, 6);
+    my int $bits = core::get_byte($head, 8);
+    my int $type = core::get_byte($head, 9);
+    my hash %chans = (0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4);
+    my hash %depths = (0 => " 1 2 4 8 16 ", 2 => " 8 16 ", 3 => " 1 2 4 8 ", 4 => " 8 16 ", 6 => " 8 16 ");
+    if ($w < 1 || $h < 1 || $w > 1000000 || $h > 1000000 || !exists($chans{$type})
+        || index($depths{$type}, " " . $bits . " ") < 0 || core::get_byte($head, 10) != 0 || core::get_byte($head, 11) != 0) {
+        throw "PDF::Image: the PNG has a header with impossible values";
+    }
+    if (core::get_byte($head, 12) != 0) {
+        throw "PDF::Image: an interlaced PNG is not supported; save it without interlacing";
+    }
+    my int $ch = $chans{$type};
+    my int $row = 1 + int(($w * $ch * $bits + 7) / 8);
+    if ($row * $h > 256 * 1024 * 1024) {
+        throw "PDF::Image: the PNG is too large (" . $w . " x " . $h . ")";
+    }
+    my str $z = join("", @idat);
+    my int $zl = core::byte_length($z);
+    if ($zl < 6 || (core::get_byte($z, 0) & 15) != 8 || PDF::Image::_u16($z, 0) % 31 != 0 || (core::get_byte($z, 1) & 32)) {
+        throw "PDF::Image: the PNG is damaged (picture data)";
+    }
+    my str $raw = compress::inflate(core::byte_substr($z, 2, $zl - 6));
+    if (core::byte_length($raw) != $row * $h) {
+        throw "PDF::Image: the PNG is damaged (picture data)";
+    }
+    my str $size = "/Width " . $w . " /Height " . $h;
+    my str $space = "";
+    my scalar $mask = undef;
+    if ($type == 3) {
+        my int $np = core::byte_length($pal);
+        if ($np == 0 || $np % 3 != 0 || $np > 768) {
+            throw "PDF::Image: the PNG has no usable palette";
+        }
+        my ($hex) = core::unpack("H*", $pal);
+        $space = "[/Indexed /DeviceRGB " . ($np / 3 - 1) . " <" . $hex . ">]";
+        if (defined($trns) && $trns ne "") {
+            $mask = { dict => $size . " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                      data => PDF::Image::zlib(PDF::Image::_palette_alpha($raw, $row, $h, $w, $bits, $trns)) };
+        }
+    } else {
+        $space = $type == 0 || $type == 4 ? "/DeviceGray" : "/DeviceRGB";
+    }
+    my int $colours = $type == 0 || $type == 3 || $type == 4 ? 1 : 3;
+    my str $data = $z;
+    if ($type == 4 || $type == 6) {
+        # The row filters work on each channel for itself, so the filtered
+        # bytes of the colours and those of the alpha can be parted as they are.
+        my int $ab = $bits / 8;
+        my int $cb = $colours * $ab;
+        my array @c = ();
+        my array @a = ();
+        my int $y = 0;
+        while ($y < $h) {
+            my str $f = core::byte_substr($raw, $y * $row, 1);
+            my str $x = core::byte_substr($raw, $y * $row + 1, $row - 1);
+            push(@c, $f . PDF::Image::_part($x, $cb, $ab, 0));
+            push(@a, $f . PDF::Image::_part($x, $cb, $ab, 1));
+            $y++;
+        }
+        $data = PDF::Image::zlib(join("", @c));
+        $mask = { dict => $size . " /ColorSpace /DeviceGray /BitsPerComponent " . $bits
+                      . " /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent " . $bits . " /Columns " . $w . " >>",
+                  data => PDF::Image::zlib(join("", @a)) };
+    }
+    my str $dict = $size . " /ColorSpace " . $space . " /BitsPerComponent " . $bits
+        . " /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors " . $colours . " /BitsPerComponent " . $bits . " /Columns " . $w . " >>";
+    if (defined($trns) && ($type == 0 || $type == 2)) {
+        # one colour that is transparent
+        if (core::byte_length($trns) != 2 * $colours) {
+            throw "PDF::Image: the PNG is damaged (transparency)";
+        }
+        if ($bits == 16) {
+            # programs that show PDF files do not agree about such a colour
+            # with 16 bits, so write out what is transparent
+            $mask = { dict => $size . " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                      data => PDF::Image::zlib(PDF::Image::_key_alpha($raw, $row, $h, $w, 2 * $colours, $trns)) };
+        } else {
+            my array @m = ();
+            my int $i = 0;
+            while ($i < $colours) {
+                my int $v = PDF::Image::_u16($trns, 2 * $i);
+                push(@m, $v, $v);
+                $i++;
+            }
+            $dict .= " /Mask [" . join(" ", @m) . "]";
+        }
+    }
+    my $r = { width => $w, height => $h, dict => $dict, data => $data };
+    if (defined($mask)) {
+        $r->{"mask"} = $mask;
+    }
+    return $r;
+}
+
+# of a row of CB colour bytes and AB alpha bytes, by turns, the one or the other
+func _part(str $x, int $cb, int $ab, int $alpha) str {
+    if ($alpha) {
+        if ($ab == 1) {
+            if ($cb == 1) { $x =~ s/.(.)/$1/gs; } else { $x =~ s/...(.)/$1/gs; }
+        } else {
+            if ($cb == 2) { $x =~ s/..(..)/$1/gs; } else { $x =~ s/......(..)/$1/gs; }
+        }
+    } else {
+        if ($ab == 1) {
+            if ($cb == 1) { $x =~ s/(.)./$1/gs; } else { $x =~ s/(...)./$1/gs; }
+        } else {
+            if ($cb == 2) { $x =~ s/(..)../$1/gs; } else { $x =~ s/(......)../$1/gs; }
+        }
+    }
+    return $x;
+}
+
+# one byte of alpha for each pixel of a picture with a palette
+func _palette_alpha(str $raw, int $row, int $h, int $w, int $bits, str $trns) str {
+    # what a byte of the picture stands for: 8 / BITS pixels
+    my int $per = 8 / $bits;
+    my int $nt = core::byte_length($trns);
+    my array @means = ();
+    my int $b = 0;
+    while ($b < 256) {
+        my array @px = ();
+        my int $k = $per - 1;
+        while ($k >= 0) {
+            my int $v = ($b >> ($k * $bits)) & ((1 << $bits) - 1);
+            push(@px, $v < $nt ? core::get_byte($trns, $v) : 255);
+            $k--;
+        }
+        push(@means, core::pack("C*", @px));
+        $b++;
+    }
+    my array @out = ();
+    my array @rows = PDF::Image::_unfilter($raw, $row, $h, 1);
+    foreach my str $x (@rows) {
+        push(@out, core::byte_substr(join("", map { $means[$_]; } core::unpack("C*", $x)), 0, $w));
+    }
+    return join("", @out);
+}
+
+# one byte of alpha for each pixel: 0 for those with the colour KEY
+func _key_alpha(str $raw, int $row, int $h, int $w, int $bpp, str $key) str {
+    my array @out = ();
+    my array @rows = PDF::Image::_unfilter($raw, $row, $h, $bpp);
+    foreach my str $x (@rows) {
+        my int $i = 0;
+        while ($i < $w) {
+            push(@out, core::byte_substr($x, $i * $bpp, $bpp) eq $key ? 0 : 255);
+            $i++;
+        }
+    }
+    return core::pack("C*", @out);
+}
+
+# the rows without their filters; BPP is the distance to the byte on the left
+func _unfilter(str $raw, int $row, int $h, int $bpp) array {
+    my array @rows = ();
+    my array @prev = (0) x ($row - 1);
+    my int $y = 0;
+    while ($y < $h) {
+        my int $f = core::get_byte($raw, $y * $row);
+        my str $line = core::byte_substr($raw, $y * $row + 1, $row - 1);
+        if ($f > 4) {
+            throw "PDF::Image: the PNG is damaged (row filter)";
+        }
+        my array @x = core::unpack("C*", $line);
+        if ($f != 0) {
+            my int $i = 0;
+            my int $m = scalar(@x);
+            while ($i < $m) {
+                my int $left = $i >= $bpp ? $x[$i - $bpp] : 0;
+                my int $up = $prev[$i];
+                my int $v = $x[$i];
+                if ($f == 1) {
+                    $v += $left;
+                } elsif ($f == 2) {
+                    $v += $up;
+                } elsif ($f == 3) {
+                    $v += ($left + $up) >> 1;
+                } else {
+                    my int $ul = $i >= $bpp ? $prev[$i - $bpp] : 0;
+                    my int $e = $left + $up - $ul;
+                    my int $da = abs($e - $left);
+                    my int $db = abs($e - $up);
+                    my int $dc = abs($e - $ul);
+                    $v += $da <= $db && $da <= $dc ? $left : ($db <= $dc ? $up : $ul);
+                }
+                $x[$i] = $v & 255;
+                $i++;
+            }
+            $line = core::pack("C*", @x);
+        }
+        push(@rows, $line);
+        @prev = @x;
+        $y++;
+    }
+    return @rows;
+}
+
+# DATA deflated, in the wrapping (zlib) that PDF's FlateDecode wants
+func zlib(str $data) str {
+    my str $z = compress::deflate($data);
+    if ($z eq "") {
+        throw "PDF: the data could not be compressed";
+    }
+    return core::pack("CC", 0x78, 0x9C) . $z . core::pack("N", PDF::Image::adler32($data));
+}
+
+func adler32(str $data) int {
+    my int $a = 1;
+    my int $b = 0;
+    my int $n = core::byte_length($data);
+    my int $p = 0;
+    while ($p < $n) {
+        my int $to = $p + 5000 < $n ? $p + 5000 : $n;
+        while ($p < $to) {
+            $a += core::get_byte($data, $p);
+            $b += $a;
+            $p++;
+        }
+        $a = $a % 65521;
+        $b = $b % 65521;
+    }
+    return $b * 65536 + $a;
+}

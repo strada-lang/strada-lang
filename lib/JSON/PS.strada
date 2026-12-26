@@ -189,23 +189,23 @@ func escape_str(str $s) str {
         my int $b = core::get_byte($s, $i);
 
         if ($b == 34) {
-            $result = $result . "\\\"";
+            $result .= "\\\"";
         } elsif ($b == 92) {
-            $result = $result . "\\\\";
+            $result .= "\\\\";
         } elsif ($b == 8) {
-            $result = $result . "\\b";
+            $result .= "\\b";
         } elsif ($b == 12) {
-            $result = $result . "\\f";
+            $result .= "\\f";
         } elsif ($b == 10) {
-            $result = $result . "\\n";
+            $result .= "\\n";
         } elsif ($b == 13) {
-            $result = $result . "\\r";
+            $result .= "\\r";
         } elsif ($b == 9) {
-            $result = $result . "\\t";
+            $result .= "\\t";
         } elsif ($b < 32) {
             my int $hi = ($b / 16) % 16;
             my int $lo = $b % 16;
-            $result = $result . "\\u00" . substr($hex, $hi, 1) . substr($hex, $lo, 1);
+            $result .= "\\u00" . substr($hex, $hi, 1) . substr($hex, $lo, 1);
         } else {
             my int $start = $i;
             $i = $i + 1;
@@ -216,7 +216,7 @@ func escape_str(str $s) str {
                 }
                 $i = $i + 1;
             }
-            $result = $result . core::byte_substr($s, $start, $i - $start);
+            $result .= core::byte_substr($s, $start, $i - $start);
             next;
         }
 
@@ -379,11 +379,11 @@ func do_encode(scalar $value, int $canonical, int $depth) str {
         my int $i = 0;
         while ($i < $len) {
             if ($i > 0) {
-                $result = $result . ",";
+                $result .= ",";
             }
             my str $key = $k[$i];
-            $result = $result . "\"" . JSON::PS::escape_str($key) . "\":";
-            $result = $result . JSON::PS::do_encode($value->{$key}, $canonical, $depth + 1);
+            $result .= "\"" . JSON::PS::escape_str($key) . "\":";
+            $result .= JSON::PS::do_encode($value->{$key}, $canonical, $depth + 1);
             $i = $i + 1;
         }
         return $result . "}";
@@ -397,9 +397,9 @@ func do_encode(scalar $value, int $canonical, int $depth) str {
 
         while ($i < $len) {
             if ($i > 0) {
-                $result = $result . ",";
+                $result .= ",";
             }
-            $result = $result . JSON::PS::do_encode($value->[$i], $canonical, $depth + 1);
+            $result .= JSON::PS::do_encode($value->[$i], $canonical, $depth + 1);
             $i = $i + 1;
         }
         return $result . "]";
@@ -537,7 +537,23 @@ func parse_str(scalar $p) str {
     # Skip opening quote
     JSON::PS::advance($p);
 
-    while ($p->{"pos"} < $p->{"len"}) {
+    my str $json = $p->{"json"};
+    my int $len = $p->{"len"};
+    while ($p->{"pos"} < $len) {
+        # the text up to the next quote, backslash or control character
+        my int $from = $p->{"pos"};
+        my int $to = $from;
+        while ($to < $len) {
+            my int $c = core::get_byte($json, $to);
+            if ($c == ord("\"") || $c == ord("\\") || $c < 32) { last; }
+            $to = $to + 1;
+        }
+        if ($to > $from) {
+            my str $run = core::byte_substr($json, $from, $to - $from);
+            $result .= $run;
+            $p->{"pos"} = $to;
+            if ($to >= $len) { last; }
+        }
         my str $ch = JSON::PS::advance($p);
 
         if ($ch eq "\"") {
@@ -565,21 +581,21 @@ func parse_str(scalar $p) str {
             }
             my str $escaped = JSON::PS::advance($p);
             if ($escaped eq "\"") {
-                $result = $result . "\"";
+                $result .= "\"";
             } elsif ($escaped eq "\\") {
-                $result = $result . "\\";
+                $result .= "\\";
             } elsif ($escaped eq "/") {
-                $result = $result . "/";
+                $result .= "/";
             } elsif ($escaped eq "n") {
-                $result = $result . "\n";
+                $result .= "\n";
             } elsif ($escaped eq "r") {
-                $result = $result . "\r";
+                $result .= "\r";
             } elsif ($escaped eq "t") {
-                $result = $result . "\t";
+                $result .= "\t";
             } elsif ($escaped eq "b") {
-                $result = $result . core::byte(8);
+                $result .= core::byte(8);
             } elsif ($escaped eq "f") {
-                $result = $result . core::byte(12);
+                $result .= core::byte(12);
             } elsif ($escaped eq "u") {
                 # \uXXXX escape (with surrogate-pair handling) -> UTF-8
                 my int $cp = JSON::PS::parse_hex4($p);
@@ -611,7 +627,7 @@ func parse_str(scalar $p) str {
                 } elsif ($cp >= 56320 && $cp <= 57343) {
                     $cp = 65533;
                 }
-                $result = $result . JSON::PS::cp_to_utf8($cp);
+                $result .= JSON::PS::cp_to_utf8($cp);
             } else {
                 # RFC 8259 7: no other escapes are valid
                 $p->{"err"} = 1;
@@ -624,7 +640,7 @@ func parse_str(scalar $p) str {
                 $p->{"err_msg"} = "Unescaped control character in JSON string at char " . $p->{"pos"};
                 return "";
             }
-            $result = $result . $ch;
+            $result .= $ch;
         }
     }
 

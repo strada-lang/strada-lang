@@ -1,0 +1,8 @@
+# EXPECT: 9 a??/b ??= ??? ??' k??(
+# ??/ in a literal reached C as a trigraph (a backslash)
+func main() int {
+    my %h = ("k??(" => 1);
+    my str $s = "a??/b ??=";
+    say(length($s) . " " . $s . " ??? ??' " . join("", keys(%h)));
+    return 0;
+}

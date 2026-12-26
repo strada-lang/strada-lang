@@ -1,0 +1,349 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Cron - when a cron expression is due
+
+=head1 SYNOPSIS
+
+    use Cron;
+
+    my scalar $c = Cron->new("*/15 9-17 * * mon-fri");
+    my scalar $t = $c->next(core::time());           # seconds since 1970
+    if ($c->matches(core::time())) { say("now"); }
+    foreach my scalar $x ($c->upcoming(3, core::time())) { say($x); }
+
+    defined(Cron->new("0 0 30 2 *")->next()) ? say("?") : say("never");
+    say(Cron::check("61 * * * *"));                  # says what is wrong
+
+=head1 DESCRIPTION
+
+Reads the time expressions of cron and computes when they are due. It starts
+nothing by itself: L<Jobs> does that.
+
+=head2 The expression
+
+Five fields, separated by blanks:
+
+    minute          0-59
+    hour            0-23
+    day of month    1-31
+    month           1-12 or jan-dec
+    day of week     0-7 or sun-sat (0 and 7 are Sunday)
+
+A field is a list, separated by commas, of C<*>, a number or name, a range
+C<A-B>, and C<*/N> or C<A-B/N>: every Nth of them, counted from the first. In a
+range that ends on Sunday, write C<fri-sun> or C<5-7>.
+
+When both day fields are restricted, a day that matches B<either> is due; when
+one of them begins with C<*>, a day must match both. (C<*/2> begins with C<*>:
+that is cron's rule.)
+
+C<@hourly>, C<@daily> (C<@midnight>), C<@weekly>, C<@monthly> and C<@yearly>
+(C<@annually>) stand for C<0 * * * *>, C<0 0 * * *>, C<0 0 * * 0>,
+C<0 0 1 * *> and C<0 0 1 1 *>.
+
+=head2 Cron->new(EXPRESSION [, utc => 1])
+
+Throws "Cron: ..." when the expression is wrong. Times are local times of the
+process (C<TZ>), or UTC with C<utc>.
+
+=head2 next([AFTER])
+
+The first full minute after AFTER (default: now) that matches, in seconds since
+1970; undef when the expression names only dates that do not exist, like
+30 February.
+
+=head2 upcoming(COUNT [, AFTER])
+
+A list of the next COUNT times (fewer when there are none).
+
+=head2 matches(TIME)
+
+1 when the minute TIME lies in matches.
+
+=head2 expression()
+
+The text given to new().
+
+=head2 Cron::check(EXPRESSION)
+
+"" when the expression is right, else what is wrong with it.
+
+=head1 LIMITS
+
+A time is due when a clock on the wall shows it. When the clock is put
+forward, the times in the hour that is left out are not due that day; when it is
+put back, the times in the repeated hour are due twice. Use C<utc>, or an hour
+that is never changed, where that matters.
+
+Not supported: seconds, years, C<@reboot>, and the letters C<L>, C<W>, C<#>, C<?>
+of other programs.
+
+=head1 SEE ALSO
+
+L<Jobs>
+
+=cut
+
+package Cron;
+
+my hash %MACROS = ("\@hourly" => "0 * * * *", "\@daily" => "0 0 * * *", "\@midnight" => "0 0 * * *",
+    "\@weekly" => "0 0 * * 0", "\@monthly" => "0 0 1 * *", "\@yearly" => "0 0 1 1 *", "\@annually" => "0 0 1 1 *");
+my hash %MONTHS = ("jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+    "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, "dec" => 12);
+my hash %DAYS = ("sun" => 0, "mon" => 1, "tue" => 2, "wed" => 3, "thu" => 4, "fri" => 5, "sat" => 6);
+
+private func value_of(str $text, str $what, int $lo, int $hi, scalar $names) int {
+    my str $low = lc($text);
+    if (defined($names) && exists($names->{$low})) { return $names->{$low}; }
+    if (!($text =~ /^[0-9]{1,4}$/)) { throw "Cron: bad " . $what . " '" . $text . "'"; }
+    my int $v = int($text);
+    if ($v < $lo || $v > $hi) { throw "Cron: " . $what . " " . $v . " is not in " . $lo . "-" . $hi; }
+    return $v;
+}
+
+# A field as an array indexed by value: 1 where it matches
+private func field(str $text, str $what, int $lo, int $hi, scalar $names) scalar {
+    my array @on = ();
+    for (my int $i = 0; $i <= $hi; $i++) { push(@on, 0); }
+    foreach my str $item (split(/,/, $text, -1)) {
+        my int $step = 1;
+        my str $range = $item;
+        my int $slash = index($item, "/");
+        if ($slash >= 0) {
+            my str $s = substr($item, $slash + 1);
+            $range = substr($item, 0, $slash);
+            if (!($s =~ /^[0-9]{1,4}$/) || int($s) == 0) { throw "Cron: bad step '" . $s . "' in " . $what . " '" . $item . "'"; }
+            $step = int($s);
+        }
+        my int $from = $lo;
+        my int $to = $hi;
+        if ($range eq "*") {
+            if ($what eq "day of week") { $to = 6; }
+        } else {
+            my int $dash = index($range, "-");
+            if ($dash > 0) {
+                $from = Cron::value_of(substr($range, 0, $dash), $what, $lo, $hi, $names);
+                my str $end = substr($range, $dash + 1);
+                $to = Cron::value_of($end, $what, $lo, $hi, $names);
+                if ($to == 0 && lc($end) eq "sun" && $from > 0) { $to = 7; }
+                if ($to < $from) { throw "Cron: the range '" . $range . "' in " . $what . " runs backwards"; }
+            } else {
+                if ($slash >= 0) { throw "Cron: a step needs * or a range, not '" . $item . "' in " . $what; }
+                $from = Cron::value_of($range, $what, $lo, $hi, $names);
+                $to = $from;
+            }
+        }
+        for (my int $v = $from; $v <= $to; $v += $step) { $on[$v] = 1; }
+    }
+    return \@on;
+}
+
+func new(scalar $class, scalar $expression, scalar ...@options) scalar {
+    my int $utc = 0;
+    if (scalar(@options) % 2 == 1) { throw "Cron: new() takes an expression and name => value pairs"; }
+    for (my int $i = 0; $i < scalar(@options); $i += 2) {
+        if ($options[$i] ne "utc") { throw "Cron: unknown option '" . $options[$i] . "'"; }
+        $utc = $options[$i + 1] ? 1 : 0;
+    }
+    if (!defined($expression) || ref($expression) ne "") { throw "Cron: the expression must be a string"; }
+    my str $text = trim("" . $expression);
+    if (length($text) > 1000) { throw "Cron: the expression is too long"; }
+    my str $five = $text;
+    if (substr($text, 0, 1) eq "\@") {
+        if (!exists($MACROS{lc($text)})) { throw "Cron: unknown name '" . $text . "'"; }
+        $five = $MACROS{lc($text)};
+    }
+    my array @f = split(/[ \t]+/, $five);
+    if ($text eq "" || scalar(@f) != 5) { throw "Cron: five fields are needed, '" . $text . "' has " . ($text eq "" ? 0 : scalar(@f)); }
+    my hash %self = ();
+    $self{"text"} = "" . $expression;
+    $self{"utc"} = $utc;
+    $self{"min"} = Cron::field($f[0], "minute", 0, 59, undef);
+    $self{"hour"} = Cron::field($f[1], "hour", 0, 23, undef);
+    $self{"mday"} = Cron::field($f[2], "day of month", 1, 31, undef);
+    $self{"mon"} = Cron::field($f[3], "month", 1, 12, \%MONTHS);
+    my scalar $w = Cron::field($f[4], "day of week", 0, 7, \%DAYS);
+    if ($w->[7]) { $w->[0] = 1; }
+    $self{"wday"} = $w;
+    $self{"both"} = substr($f[2], 0, 1) eq "*" || substr($f[4], 0, 1) eq "*" ? 1 : 0;
+    return bless(\%self, "Cron");
+}
+
+func check(scalar $expression) str {
+    try { Cron->new($expression); } catch ($e) { return "" . $e; }
+    return "";
+}
+
+func expression(scalar $self) str { return $self->{"text"}; }
+
+private func month_days(int $y, int $m) int {
+    if ($m == 2) { return ($y % 4 == 0 && $y % 100 != 0) || $y % 400 == 0 ? 29 : 28; }
+    return $m == 4 || $m == 6 || $m == 9 || $m == 11 ? 30 : 31;
+}
+
+# 0 = Sunday (Sakamoto)
+private func week_day(int $y, int $m, int $d) int {
+    my array @t = (0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4);
+    my int $yy = $m < 3 ? $y - 1 : $y;
+    return ($yy + int($yy / 4) - int($yy / 100) + int($yy / 400) + $t[$m - 1] + $d) % 7;
+}
+
+private func day_matches(scalar $self, int $m, int $d, int $wday) int {
+    if (!$self->{"mon"}->[$m]) { return 0; }
+    my int $a = $self->{"mday"}->[$d];
+    my int $b = $self->{"wday"}->[$wday];
+    return $self->{"both"} ? ($a && $b ? 1 : 0) : ($a || $b ? 1 : 0);
+}
+
+private func clock(scalar $self, int $t) scalar {
+    my hash %h = $self->{"utc"} ? core::gmtime($t) : core::localtime($t);
+    return [$h{"year"} + 1900, $h{"mon"} + 1, $h{"mday"}, $h{"hour"}, $h{"min"}, $h{"sec"}, $h{"wday"}];
+}
+
+private func whole_time(scalar $t, str $what) int {
+    if (ref($t) ne "" || !(("" . $t) =~ /^-?[0-9]{1,12}(\.[0-9]+)?$/)) { throw "Cron: " . $what . " needs a time in seconds, not '" . $t . "'"; }
+    my num $n = num($t);
+    return int(math::floor($n));
+}
+
+func matches(scalar $self, scalar $time) int {
+    my scalar $c = Cron::clock($self, Cron::whole_time($time, "matches()"));
+    return $self->{"min"}->[$c->[4]] && $self->{"hour"}->[$c->[3]] && Cron::day_matches($self, $c->[1], $c->[2], $c->[6]) ? 1 : 0;
+}
+
+# The first date from Y-M-D on that matches, as [Y, M, D], by the calendar
+# alone; undef when there is none. The calendar repeats after 400 years.
+private func next_date(scalar $self, int $y0, int $m0, int $d0) scalar {
+    my int $y = $y0;
+    my int $m = $m0;
+    my int $d = $d0;
+    my int $possible = 0;
+    for (my int $k = 1; $k <= 12; $k++) {
+        if (!$self->{"mon"}->[$k]) { next; }
+        if (!$self->{"both"}) { $possible = 1; }
+        for (my int $j = 1; $j <= Cron::month_days(2000, $k); $j++) {
+            if ($self->{"mday"}->[$j]) { $possible = 1; last; }
+        }
+    }
+    if (!$possible) { return undef; }
+    while ($y <= $y0 + 400) {
+        if ($self->{"mon"}->[$m]) {
+            my int $n = Cron::month_days($y, $m);
+            my int $w = $d <= $n ? Cron::week_day($y, $m, $d) : 0;
+            while ($d <= $n) {
+                if (Cron::day_matches($self, $m, $d, $w)) { return [$y, $m, $d]; }
+                $d++;
+                $w = ($w + 1) % 7;
+            }
+        }
+        $d = 1;
+        $m++;
+        if ($m > 12) { $m = 1; $y++; }
+    }
+    return undef;
+}
+
+private func date_cmp(scalar $c, scalar $date) int {
+    for (my int $i = 0; $i < 3; $i++) {
+        if ($c->[$i] != $date->[$i]) { return $c->[$i] < $date->[$i] ? -1 : 1; }
+    }
+    return 0;
+}
+
+# An instant before the date begins on the local clock
+private func before_date(scalar $self, scalar $date) int {
+    my hash %p = ("year" => $date->[0] - 1900, "mon" => $date->[1] - 1, "mday" => $date->[2], "hour" => 12, "min" => 0, "sec" => 0);
+    if (!$self->{"utc"}) { return core::mktime(\%p) - 54000; }
+    # days since 1970 by the civil calendar
+    my int $y = $date->[1] <= 2 ? $date->[0] - 1 : $date->[0];
+    my int $era = int($y / 400);
+    my int $yoe = $y - $era * 400;
+    my int $doy = int((153 * ($date->[1] + ($date->[1] > 2 ? -3 : 9)) + 2) / 5) + $date->[2] - 1;
+    my int $doe = $yoe * 365 + int($yoe / 4) - int($yoe / 100) + $doy;
+    return ($era * 146097 + $doe - 719468) * 86400;
+}
+
+func next(scalar $self, scalar $after = undef) scalar {
+    my int $t = defined($after) ? Cron::whole_time($after, "next()") : core::time();
+    my scalar $c = Cron::clock($self, $t);
+    if ($c->[0] < 1600 || $c->[0] > 9000) { throw "Cron: next() works for the years 1600 to 9000"; }
+    # to the start of the next minute
+    $t = $t - $c->[5] + 60;
+    $c = Cron::clock($self, $t);
+    my scalar $date = Cron::next_date($self, $c->[0], $c->[1], $c->[2]);
+    my int $minutely = 0;       # minutes to go one by one: the clock is changed in this hour
+    while (defined($date)) {
+        my int $cmp = Cron::date_cmp($c, $date);
+        if ($cmp > 0) {
+            # past it: no time of that day was right
+            $date = Cron::next_date($self, $c->[0], $c->[1], $c->[2]);
+            next;
+        }
+        if ($cmp < 0 && $minutely == 0) {
+            my int $jump = Cron::before_date($self, $date);
+            my int $sec = $jump > $t ? Cron::clock($self, $jump)->[5] : 0;
+            if ($jump - $sec > $t) {
+                $t = $jump - $sec;
+                $c = Cron::clock($self, $t);
+                next;
+            }
+        }
+        my int $go = 60 - $c->[4];
+        if ($cmp == 0 && $self->{"hour"}->[$c->[3]]) {
+            if ($self->{"min"}->[$c->[4]]) { return $t; }
+            for (my int $m = $c->[4] + 1; $m < 60; $m++) {
+                if ($self->{"min"}->[$m]) { $go = $m - $c->[4]; last; }
+            }
+        }
+        if ($minutely > 0) {
+            $go = 1;
+            $minutely--;
+        }
+        my scalar $n = Cron::clock($self, $t + $go * 60);
+        my int $want = $c->[4] + $go;
+        if ($go > 1 && ($n->[4] != $want % 60 || $n->[5] != 0 || $n->[3] != ($want == 60 ? ($c->[3] + 1) % 24 : $c->[3]))) {
+            # the clock was changed on the way: look at each minute
+            $minutely = $go;
+            next;
+        }
+        $t += $go * 60;
+        if ($n->[5] != 0) {
+            $t -= $n->[5];
+            $n = Cron::clock($self, $t);
+        }
+        $c = $n;
+        if ($cmp == 0 && Cron::date_cmp($c, $date) > 0) {
+            $date = Cron::next_date($self, $c->[0], $c->[1], $c->[2]);
+        }
+    }
+    return undef;
+}
+
+func upcoming(scalar $self, scalar $count, scalar $after = undef) array {
+    if (ref($count) ne "" || !(("" . $count) =~ /^[0-9]{1,6}$/)) { throw "Cron: upcoming() needs a count"; }
+    my array @out = ();
+    my scalar $t = defined($after) ? $after : core::time();
+    while (scalar(@out) < $count) {
+        $t = $self->next($t);
+        if (!defined($t)) { last; }
+        push(@out, $t);
+    }
+    return @out;
+}

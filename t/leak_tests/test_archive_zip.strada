@@ -1,0 +1,49 @@
+# Archive::Zip: writing, reading, copying, extracting, and each kind of error.
+use lib "lib";
+use Archive::Zip;
+
+func main() int {
+    Archive::Zip::setErrorHandler(func ($m) { });
+    my str $dir = core::mkdtemp("/tmp/lzip-XXXXXX");
+    my int $round = 0;
+    while ($round < 3) {
+        my $z = Archive::Zip->new();
+        $z->desiredZip64Mode($round);
+        $z->addString("text " x 500, "a/text", 9);
+        $z->addString("x", "caf\x{e9}");
+        $z->addDirectory("d");
+        core::spew($dir . "/f", "file " x 700000);
+        $z->addFile($dir . "/f", "f", 0);
+        $z->addFile($dir . "/none", "none");
+        $z->writeToFileNamed($dir . "/z.zip");
+        my $r = Archive::Zip->new($dir . "/z.zip");
+        $r->contents("a/text");
+        $r->contents("nope");
+        $r->memberNamed("caf\x{e9}")->desiredCompressionLevel(9);
+        $r->removeMember("d/");
+        $r->extractTree("", $dir . "/out/");
+        $r->extractMember("f", "/dev/full");
+        $r->writeToFileNamed($dir . "/z.zip");
+        $r->writeToFileNamed("/no/such/dir/z.zip");
+        my str $s = $r->writeToString();
+        my int $n = core::byte_length($s);
+        my int $p = 0;
+        while ($p < 400 && $p < $n) {
+            my int $at = $n - 1 - $p;
+            my $b = Archive::Zip->new();
+            if ($p % 7 == 0) {
+                $b->readFromString(core::byte_substr($s, 0, $at) . core::byte(77) . core::byte_substr($s, $at + 1, $p));
+                $b->contents("a/text");
+            }
+            $p++;
+        }
+        my $lie = Archive::Zip->new();
+        $lie->addString("x", "x");
+        try { $lie->_write(func ($d) int { throw "stop"; }); } catch ($e) { }
+        $round++;
+    }
+    core::unlink($dir . "/out/a/text"); core::unlink($dir . "/out/f"); core::unlink($dir . "/out/caf\x{e9}");
+    core::rmdir($dir . "/out/a"); core::rmdir($dir . "/out"); core::unlink($dir . "/f"); core::unlink($dir . "/z.zip");
+    say("done " . core::rmdir($dir));
+    return 0;
+}

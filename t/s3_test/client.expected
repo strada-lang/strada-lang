@@ -1,0 +1,152 @@
+buckets bkt,other
+same again: S3: PUT bkt: 409 BucketAlreadyOwnedByYou: yours
+etag 5d41402abc4b2a76b9719d911017c592
+hello|5|5d41402abc4b2a76b9719d911017c592|text/plain|me  two |no-cache
+ranges he|lo|lo
+range: S3: GET bkt/a.txt: 416 InvalidRange: The requested range is not satisfiable
+head 5 text/plain 0 none: 0 exists 10
+get none: S3: GET bkt/nope: 404 NoSuchKey: The specified key does not exist.
+no bucket: S3: PUT nobucket/x: 404 NoSuchBucket: The specified bucket does not exist
+bytes 1
+empty [] 0
+text 9 bytes
+copy 5d41402abc4b2a76b9719d911017c592 me  two 
+copied with new data a/b x=1
+copy of nothing: S3: PUT other/d: 404 NoSuchKey: The specified key does not exist.
+copy that fails late: S3: PUT bkt/fault/copy: 200 InternalError: copy failed late
+file in parts dcba599c6b65c5530ae558c792d21aab-3 12348000 3
+get_file 12348000 same
+exactly two parts ae815532c0b4baab24dd3d59f9f189e6-2 10485760
+empty file 0 0
+stream dcba599c6b65c5530ae558c792d21aab-3 same
+small stream 4
+stream that dies: disk gone
+part 2 fails: S3: PUT bkt/fault/part2: 400 EntityTooSmall: no
+not stored 00
+get_file none: S3: GET bkt/nope: 404 NoSuchKey: The specified key does not exist.
+get_file broken: S3: GET bkt/fault/drop-always: Unexpected end of stream 
+kept old, left behind: 
+get_file nowhere: S3: cannot write TMP/nodir/x.PID.part: No such file or directory
+broken off once 5 whole
+retried
+always 500: S3: PUT bkt/fault/500: 500 InternalError: we are sorry
+moved: S3: PUT bkt/fault/region: 301 Moved Permanently (the bucket's region is eu-west-9)
+wrong secret: S3: GET bkt/a.txt: 403 SignatureDoesNotMatch: signature
+list that never ends: S3: the server's list has no way to go on
+not XML: S3: cannot read the server's answer: XML: <p> is not closed at line 1, column 15 
+nobody there: S3: GET: Could not connect to '127.0.0.1:1': Connection refused 
+session token hello
+250 keys stored and read, 0 wrong
+listed 250 the same keys
+first of them etag=ed4fc596ff65d668b0d17105eba295f4 modified=2026-01-02T03:04:05.000Z size=3 storage_class=STANDARD
+max 100 max 0 0 after 150
+signed URL 200 1 attachment; filename="a b+c.txt"
+signed PUT 200 z
+left 0
+delete_many: S3: delete fault/undeletable: AccessDenied: Access Denied
+page a.txt big bin empty exact small stream text via url zero / fault/ next 0
+not empty: S3: DELETE bkt: 409 BucketNotEmpty: The bucket you tried to delete is not empty
+buckets other
+750 signed URLs compared with botocore, 0 differ
+--- requests
+PUT /bkt  signed
+PUT /other  signed
+GET /  signed
+PUT /bkt  signed
+PUT /bkt/a.txt  signed
+GET /bkt/a.txt  signed
+GET /bkt/a.txt  signed
+GET /bkt/a.txt  signed
+GET /bkt/a.txt  signed
+GET /bkt/a.txt  signed
+HEAD /bkt/a.txt  signed
+HEAD /bkt/nope  signed
+HEAD /bkt/a.txt  signed
+HEAD /bkt/nope  signed
+GET /bkt/nope  signed
+PUT /nobucket/x  signed
+PUT /bkt/bin  signed
+GET /bkt/bin  signed
+PUT /bkt/empty  signed
+GET /bkt/empty  signed
+HEAD /bkt/empty  signed
+PUT /bkt/text  signed
+GET /bkt/text  signed
+PUT /other/b%20%2B%C3%BC.txt  signed
+HEAD /other/b%20%2B%C3%BC.txt  signed
+PUT /other/c  signed
+HEAD /other/c  signed
+PUT /other/d  signed
+PUT /bkt/fault/copy  signed
+POST /bkt/big uploads signed
+PUT /bkt/big partNumber uploadId signed
+PUT /bkt/big partNumber uploadId signed
+PUT /bkt/big partNumber uploadId signed
+POST /bkt/big uploadId signed
+HEAD /bkt/big  signed
+HEAD /bkt/big  signed
+GET /bkt/big  signed
+POST /bkt/exact uploads signed
+PUT /bkt/exact partNumber uploadId signed
+PUT /bkt/exact partNumber uploadId signed
+POST /bkt/exact uploadId signed
+HEAD /bkt/exact  signed
+PUT /bkt/zero  signed
+GET /bkt/zero  signed
+POST /bkt/stream uploads signed
+PUT /bkt/stream partNumber uploadId signed
+PUT /bkt/stream partNumber uploadId signed
+PUT /bkt/stream partNumber uploadId signed
+POST /bkt/stream uploadId signed
+GET /bkt/stream  signed
+PUT /bkt/small  signed
+GET /bkt/small  signed
+POST /bkt/never uploads signed
+PUT /bkt/never partNumber uploadId signed
+DELETE /bkt/never uploadId signed
+POST /bkt/fault/part2 uploads signed
+PUT /bkt/fault/part2 partNumber uploadId signed
+PUT /bkt/fault/part2 partNumber uploadId signed
+DELETE /bkt/fault/part2 uploadId signed
+HEAD /bkt/never  signed
+HEAD /bkt/fault/part2  signed
+GET /bkt/nope  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop-always  signed
+GET /bkt/fault/drop  signed
+GET /bkt/fault/drop  signed
+PUT /bkt/fault/503-once  signed
+PUT /bkt/fault/503-once  signed
+PUT /bkt/fault/500  signed
+PUT /bkt/fault/500  signed
+PUT /bkt/fault/region  signed
+GET /bkt/a.txt  BAD signature
+GET /loop encoding-type list-type signed
+GET /loop continuation-token encoding-type list-type signed
+GET /garbage encoding-type list-type signed
+GET /bkt/a.txt  signed
+GET /bkt encoding-type list-type prefix signed
+GET /bkt continuation-token encoding-type list-type prefix signed
+GET /bkt continuation-token encoding-type list-type prefix signed
+GET /bkt continuation-token encoding-type list-type prefix signed
+GET /bkt encoding-type list-type max-keys prefix signed
+GET /bkt continuation-token encoding-type list-type max-keys prefix signed
+GET /bkt encoding-type list-type prefix start-after signed
+GET /bkt continuation-token encoding-type list-type prefix start-after signed
+GET /bkt continuation-token encoding-type list-type prefix start-after signed
+PUT /bkt/via%20url  signed
+GET /bkt/via%20url  signed
+POST /bkt delete signed
+GET /bkt encoding-type list-type prefix signed
+POST /bkt delete signed
+GET /bkt delimiter encoding-type list-type signed
+DELETE /bkt/nope  signed
+DELETE /bkt  signed
+GET /bkt encoding-type list-type signed
+POST /bkt delete signed
+DELETE /bkt  signed
+GET /  signed

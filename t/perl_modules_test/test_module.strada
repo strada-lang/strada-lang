@@ -1,0 +1,103 @@
+# The Test and Test::Mock modules: every check passing and failing. The
+# output is TAP; `prove` reads it (checked 2026-12-26).
+use lib "../../lib";
+use Test;
+use Test::Mock;
+
+package NotFound;
+func new(str $class, str $what) scalar { my hash %s = ("what" => $what); return bless(\%s, "NotFound"); }
+func what(scalar $self) str { return $self->{"what"}; }
+
+package main;
+
+func shop(scalar $db, scalar $log) str {
+    my scalar $u = $db->find(7, "active");
+    $log->log("found " . $u->{"name"});
+    $log->set($db->count());
+    return $u->{"name"};
+}
+
+func main() int {
+    Test::ok(1);
+    Test::ok(0, "ok fails");
+    Test::nok("", "nok");
+    Test::is(undef, "", "undef is not empty");
+    Test::is("a#b\nc", "a#b\nc", "odd # name\nhere");
+    Test::isnt(1, 1, "isnt fails");
+    Test::is_num("1.0", 1, "1.0 == 1");
+    Test::is_num(1, undef, "number and undef");
+    Test::cmp_ok(3, "<", 10, "3 < 10");
+    Test::cmp_ok("3", "lt", "10", "3 lt 10");
+    try { Test::cmp_ok(1, "~~", 2); } catch ($e) { say($e); }
+    Test::like("Hello", qr/^h/i, "qr");
+    Test::like(undef, "x", "undef matches nothing");
+    Test::unlike("Hello", "l+", "unlike fails");
+
+    # structures
+    my scalar $deep = { "a" => [1, { "b" => undef }], "c" => "x" };
+    Test::is_deeply($deep, { "c" => "x", "a" => [1, { "b" => undef }] }, "same");
+    Test::is_deeply($deep, { "c" => "x", "a" => [1, { "b" => "" }] }, "undef inside");
+    Test::is_deeply([1, 2, 3], [1, 2], "too long");
+    Test::is_deeply([1], [1, 2], "too short");
+    Test::is_deeply({ "a" => 1 }, { "b" => 1 }, "other key");
+    Test::is_deeply(\"s", \"t", "scalar references");
+    Test::is_deeply("x", ["x"], "text and list") if 0;
+    Test::is_deeply(1, "1", "1 and text 1");
+    my scalar $r1 = [1]; push(@{$r1}, $r1);
+    my scalar $r2 = [1]; push(@{$r2}, $r2);
+    Test::is_deeply($r1, $r2, "structures that contain themselves");
+
+    # exceptions
+    Test::throws(func () { die("no user 7\n"); }, "no user", "throws text");
+    Test::throws(func () { throw NotFound->new("x"); }, "NotFound", "throws an object");
+    Test::throws(func () { my int $x = 1; }, "x", "nothing thrown");
+    Test::throws(func () { die("other\n"); }, qr/user/, "wrong exception");
+    Test::lives(func () { my int $x = 1; }, "lives");
+    Test::lives(func () { throw NotFound->new("y") if 0; die("oops\n"); }, "does not live");
+    Test::is(Test::exception(func () { throw NotFound->new("z"); })->what(), "z", "exception()");
+
+    # objects
+    my scalar $o = NotFound->new("o");
+    Test::isa_ok($o, "NotFound");
+    Test::isa_ok($o, "Exception");
+    Test::isa_ok(undef, "NotFound", "undef is no object");
+    Test::can_ok($o, "what", "new");
+    Test::can_ok($o, "what", "fly", "swim");
+
+    # groups
+    Test::subtest("all good", func () {
+        Test::plan(2);
+        Test::pass("one");
+        Test::subtest("inner", func () { Test::pass("two\nlines"); });
+    });
+    Test::subtest("one bad", func () { Test::pass("one"); Test::is(1, 2, "two"); });
+    Test::subtest("throws", func () { Test::pass("one"); die("gone\n"); });
+    Test::subtest("empty", func () { my int $x = 1; });
+    Test::subtest("wrong plan", func () { Test::plan(3); Test::pass(); });
+    Test::todo("not written yet", func () { Test::ok(0, "later"); Test::ok(1, "works already"); });
+    Test::skip("no network", "fetch");
+    Test::note("two\nlines\n");
+
+    # mocks
+    my scalar $db = Test::Mock->new(
+        "find"  => func (int $id, str $state) { return { "id" => $id, "name" => "Ann" }; },
+        "count" => Test::Mock::in_turn(5, func { throw "down"; })
+    );
+    my scalar $log = Test::Mock->new("log" => 1, "set" => 1);
+    Test::is(shop($db, $log), "Ann", "code that uses mocks");
+    Test::is_deeply([Test::Mock::log($db)], [["find", [7, "active"]], ["count", []]], "all calls");
+    Test::is_deeply([Test::Mock::calls($log, "log")], [["found Ann"]], "calls of one method");
+    Test::throws(func () { $db->count(); }, "down", "the second answer throws");
+    Test::throws(func () { $db->count(); }, "called 3 times, but there are 2", "no more answers");
+    Test::throws(func () { $db->drop("t"); }, "unexpected call of 'drop'", "a method it does not have");
+    Test::is_num(Test::Mock::called($db), 4, "called, all methods");
+    Test::is_num(Test::Mock::called($db, "count"), 3, "called, one method");
+    Test::Mock::forget($db);
+    Test::Mock::set($db, "count", 9);
+    Test::is($db->count(), 9, "set");
+    Test::is_num(Test::Mock::called($db), 1, "forget");
+    Test::throws(func () { Test::Mock::set($db, "isa", 1); }, "cannot have", "isa");
+    Test::throws(func () { Test::Mock::called($o); }, "is not a mock", "not a mock");
+    say("status ", Test::done_testing());
+    return 0;
+}

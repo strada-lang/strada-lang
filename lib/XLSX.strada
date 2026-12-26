@@ -1,0 +1,2207 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+XLSX - write and read spreadsheets (.xlsx)
+
+=head1 SYNOPSIS
+
+    use XLSX;
+
+    my $book = XLSX::Writer->new({ title => "Sales" });
+    my $head = $book->style({ bold => 1, fill => "#DDEEFF", border => "thin", align => "center" });
+    my $money = $book->style({ format => "#,##0.00" });
+
+    my $sheet = $book->sheet("Sales");
+    $sheet->column("A", { width => 24 });
+    $sheet->column("C:D", { width => 12, style => $money });
+    $sheet->row(["Item", "Day", "Price", "With tax"], { style => $head });
+    $sheet->row(["Pencil", XLSX::date("2026-12-01"), 1.5, XLSX::formula("C2*1.2", 1.8)]);
+    $sheet->row(["=not a formula", XLSX::date("2026-12-02 14:30"), 20, XLSX::formula("C3*1.2", 24)]);
+    $sheet->row(["Shop", undef, XLSX::boolean(1), XLSX::link("https://example.com/", "site")]);
+    $sheet->freeze(1, 0);
+    $sheet->autofilter("A1:D4");
+    $sheet->merge("A6:D6");
+    $book->save("sales.xlsx");
+
+    my $in = XLSX::Reader->new("sales.xlsx");
+    foreach my $name ($in->sheet_names()) {
+        my $s = $in->sheet($name);
+        while (my $row = $s->next_row()) {
+            say($s->row_number() . ": " . join(" | ", map { $_ // ""; } @{$row}));
+        }
+    }
+
+=head1 WRITING
+
+=head2 XLSX::Writer->new([\%options])
+
+Options: C<title>, C<author>, C<subject>, C<keywords>, C<comments> (text for
+the document's properties), C<created> (Unix time, default now; give it to get
+the same bytes every time), C<date1904> (1: count days from 1904).
+
+=over 4
+
+=item $book->sheet(NAME)
+
+Adds a sheet. Names have 1 to 31 characters, none of C<[ ] : * ? / \>, and
+differ in more than case.
+
+=item $book->style(\%settings)
+
+A style for cells, rows and columns:
+
+    font => "Arial", size => 12, bold => 1, italic => 1, underline => 1,
+    strike => 1, color => "#CC0000", fill => "#FFFF00" (background),
+    border => "thin", or { left => "thin", bottom => ["double", "#0000FF"] }
+        (thin medium thick dashed dotted double hair; sides left right top
+        bottom),
+    format => "0.00%" (a number format as in Excel),
+    align => "left|center|right|fill|justify",
+    valign => "top|center|bottom", wrap => 1, indent => 1, rotate => 45
+
+=item $book->save(FILE), $book->to_string()
+
+Writes the file, or returns its bytes. A book needs at least one sheet. You may
+go on adding rows and save again.
+
+=back
+
+=head2 A sheet
+
+=over 4
+
+=item $sheet->row(\@values [, \%options])
+
+Adds a row. Rows are written from top to bottom and are turned into XML at
+once, so a long sheet needs memory for its text only. Options: C<style> for the
+row's cells, C<styles> (an array of styles, one for each cell, undef for none),
+C<height> in points, C<at> (the row's number, larger than that of the last row),
+C<hidden>.
+
+The type of a value decides what is written: C<undef> an empty cell, an C<int>
+or C<num> a number, a B<string always text>, also when it looks like a number
+or begins with "=". Everything else is asked for by name:
+
+    XLSX::number("12.50")           a string that holds a number
+    XLSX::formula("SUM(A1:A9)" [, RESULT])
+    XLSX::date("2026-12-26")        "YYYY-MM-DD", "YYYY-MM-DD HH:MM[:SS[.sss]]"
+                                    or a time of day "HH:MM[:SS]"
+    XLSX::epoch($seconds)           a Unix time, in UTC
+    XLSX::boolean(1)
+    XLSX::link(URL [, TEXT])        http, https, ftp, mailto, file, or
+                                    "#Sheet2!A1" for a place in the book
+    XLSX::cell(VALUE, STYLE)        any of these with a style of its own
+
+A formula is given in English with commas, without the "=". RESULT is what
+readers that do not calculate show; Excel calculates when it opens the file.
+
+=item $sheet->column("B" or "B:D", { width => 12, style => S, hidden => 1 })
+
+WIDTH in characters. A column's style is for cells that have no other one, and
+must be set before the first row.
+
+=item $sheet->merge("A1:C1")
+
+Shows the cells as one, with the value of the first. Merged areas must not
+overlap.
+
+=item $sheet->freeze(ROWS, COLUMNS)
+
+Keeps the first rows and columns in view.
+
+=item $sheet->autofilter("A1:D10")
+
+Filter buttons on the area's first row.
+
+=item $sheet->rows_written(), $sheet->name()
+
+=back
+
+=head1 READING
+
+=head2 XLSX::Reader->new(FILE [, \%options]), XLSX::Reader->from_string(BYTES [, \%options])
+
+Dies when the file is not a readable .xlsx. Options: C<dates>, how a date is
+returned: C<"iso"> (default) as text "2026-12-26" or "2026-12-26 14:30:00",
+C<"serial"> as the number in the file; C<max_part>, the largest
+uncompressed size of one part of the file (a sheet, the table of texts) in
+bytes, at most and by default 268435456.
+
+=over 4
+
+=item $in->sheet_names(), $in->sheet(NAME or NUMBER)
+
+NUMBER counts from 0. Dies when there is no such sheet. C<< $s->name() >>,
+C<< $s->hidden() >>.
+
+=item $s->next_row()
+
+The next row that is in the file, as a reference to an array of values, undef at
+the end. C<< $s->row_number() >> is its number (rows without cells may be
+missing in the file). Empty cells are undef, booleans 1 and 0, errors their
+text ("#DIV/0!"), formulas their stored result.
+
+=item $s->next_cells()
+
+The same with a hash reference for each cell that is there: C<ref> ("B7"),
+C<column> (0 for A), C<type> (C<number text bool error date datetime time
+duration empty>), C<value>, C<formula> (when it has one), C<format> (its number
+format).
+
+=item $s->all()
+
+All rows at once: a list of array references, the first for row 1.
+
+=item $s->rewind()
+
+Starts again at the first row.
+
+=item $s->merged()
+
+The merged areas, as "A1:C1".
+
+=back
+
+A number is a date when its format has date or time letters in it, as in Excel;
+the two date systems are both understood. Days before 1900-03-01 follow Excel,
+which counts a 29 February 1900.
+
+=head1 FUNCTIONS
+
+    XLSX::column_name(27)           "AB" (0 is A)
+    XLSX::column_number("AB")       27
+    XLSX::serial_to_text(46382.5 [, DATE1904])   "2026-12-26 12:00:00"
+    XLSX::is_date_format("d/m/yy")  1
+
+=head1 LIMITS
+
+Excel's: 1048576 rows, 16384 columns, 32767 characters in a cell, about 15
+digits of a number, 65530 links in a sheet. Exceeding the first three or the
+last is an error. NaN and infinity cannot be written.
+
+Not written: charts, pictures, comments, conditional formats, several formats
+inside one cell, page setup, passwords. Not read: these, and column widths and
+styles; the text of a formula that shares another cell's (C<formula> is "" then);
+.xls, .xlsb and encrypted files. Chart sheets are left out of sheet_names.
+
+The reader holds one sheet's XML and the table of texts in memory. A document
+type declaration, an entity that XML does not define, a part larger than
+C<max_part>, cells outside the limits or out of order are errors. Newer Excel
+functions need their prefix in a formula ("_xlfn.XLOOKUP(...)").
+
+=head1 SEE ALSO
+
+L<Archive::Zip>, L<Text::CSV>
+
+=cut
+
+package XLSX;
+version "1.0.0";
+
+use Archive::Zip;
+
+# ---- values --------------------------------------------------------------
+
+private func _cell(str $kind, scalar $v, scalar $extra = undef) scalar {
+    return bless({ k => $kind, v => $v, x => $extra }, "XLSX::Cell");
+}
+
+func number(scalar $v) scalar {
+    if (!defined($v) || ref($v) ne "" || "" . $v !~ /^\s*[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*$/) {
+        die("XLSX::number: '" . ($v // "undef") . "' is not a number");
+    }
+    my str $t = "" . $v;
+    if ($t =~ /^\s*\+?(-?\d{1,15})\s*$/) {
+        return _cell("n", int($1));
+    }
+    return _cell("n", $t + 0.0);
+}
+
+func boolean(scalar $v) scalar {
+    return _cell("b", $v ? 1 : 0);
+}
+
+func formula(scalar $text, scalar $result = undef) scalar {
+    my str $f = "" . ($text // "");
+    $f =~ s/^=//;
+    if ($f eq "") {
+        die("XLSX::formula: the formula is empty");
+    }
+    if (length($f) > 8192) {
+        die("XLSX::formula: the formula is longer than 8192 characters");
+    }
+    return _cell("f", $f, $result);
+}
+
+func link(scalar $url, scalar $text = undef) scalar {
+    my str $u = "" . ($url // "");
+    if ($u !~ /^(https?:\/\/|ftp:\/\/|mailto:|file:|#.)/i) {
+        die("XLSX::link: '" . $u . "' is not a http, https, ftp, mailto or file address or a place (#Sheet!A1)");
+    }
+    if (length($u) > 2079) {
+        die("XLSX::link: the address is longer than 2079 characters");
+    }
+    if ($u =~ /[\x00-\x20<>"]/ && $u !~ /^#/) {
+        die("XLSX::link: the address has a character in it that must be escaped (%XX)");
+    }
+    return _cell("l", $u, "" . ($text // $u));
+}
+
+func date(scalar $text) scalar {
+    my str $t = "" . ($text // "");
+    if ($t =~ /^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?Z?)?$/) {
+        my array @p = ($1, $2, $3, $4, $5, $6, $7);
+        my int $y = int($p[0]);
+        my int $m = int($p[1]);
+        my int $d = int($p[2]);
+        my int $clock = (defined($p[3]) && $p[3] ne "") ? 1 : 0;
+        if ($m >= 1 && $m <= 12 && $d >= 1 && $d <= _month_days($y, $m) && (!$clock || ($p[3] < 24 && $p[4] < 60 && ($p[5] || 0) < 60))) {
+            my num $f = $clock ? ($p[3] * 3600 + $p[4] * 60 + ($p[5] || 0) + ($p[6] || 0)) / 86400.0 : 0.0;
+            return _cell("d", _days($y, $m, $d) + $f, $clock);
+        }
+    } elsif ($t =~ /^(\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?$/) {
+        my array @p = ($1, $2, $3, $4);
+        if ($p[0] < 24 && $p[1] < 60 && ($p[2] || 0) < 60) {
+            return _cell("t", ($p[0] * 3600 + $p[1] * 60 + ($p[2] || 0) + ($p[3] || 0)) / 86400.0);
+        }
+    }
+    die("XLSX::date: '" . $t . "' is not a date (YYYY-MM-DD, YYYY-MM-DD HH:MM:SS) or a time (HH:MM:SS)");
+}
+
+func epoch(scalar $seconds) scalar {
+    if (!defined($seconds) || ref($seconds) ne "" || "" . $seconds !~ /^-?\d+(\.\d+)?$/) {
+        die("XLSX::epoch: '" . ($seconds // "undef") . "' is not a number of seconds");
+    }
+    return _cell("d", $seconds / 86400.0, 1);
+}
+
+func cell(scalar $value, scalar $style) scalar {
+    my scalar $c = undef;
+    if (ref($value) eq "XLSX::Cell") {
+        my hash %h = %{$value};
+        $c = bless(\%h, "XLSX::Cell");
+    } else {
+        $c = _cell("v", $value);
+    }
+    $c->{"s"} = $style;
+    return $c;
+}
+
+# ---- dates ---------------------------------------------------------------
+
+func _month_days(int $y, int $m) int {
+    if ($m == 2) {
+        return (($y % 4 == 0 && $y % 100 != 0) || $y % 400 == 0) ? 29 : 28;
+    }
+    return ($m == 4 || $m == 6 || $m == 9 || $m == 11) ? 30 : 31;
+}
+
+# days since 1970-01-01
+func _days(int $y, int $m, int $d) int {
+    if ($m <= 2) {
+        $y = $y - 1;
+        $m = $m + 12;
+    }
+    my int $era = $y >= 0 ? int($y / 400) : int(($y - 399) / 400);
+    my int $yoe = $y - $era * 400;
+    my int $doy = int((153 * ($m - 3) + 2) / 5) + $d - 1;
+    return $era * 146097 + $yoe * 365 + int($yoe / 4) - int($yoe / 100) + $doy - 719468;
+}
+
+func _civil(int $z) str {
+    $z = $z + 719468;
+    my int $era = $z >= 0 ? int($z / 146097) : int(($z - 146096) / 146097);
+    my int $doe = $z - $era * 146097;
+    my int $yoe = int(($doe - int($doe / 1460) + int($doe / 36524) - int($doe / 146096)) / 365);
+    my int $doy = $doe - (365 * $yoe + int($yoe / 4) - int($yoe / 100));
+    my int $mp = int((5 * $doy + 2) / 153);
+    my int $d = $doy - int((153 * $mp + 2) / 5) + 1;
+    my int $m = $mp < 10 ? $mp + 3 : $mp - 9;
+    my int $y = $yoe + $era * 400 + ($m <= 2 ? 1 : 0);
+    return sprintf("%04d-%02d-%02d", $y, $m, $d);
+}
+
+# days since 1970 -> the number in the file; -1: before the first day
+func _to_serial(num $days, int $d1904) num {
+    if ($d1904) {
+        return $days + 24107.0 >= 0 ? $days + 24107.0 : -1.0;
+    }
+    my num $s = $days + 25569.0;
+    if ($s < 61.0) {
+        $s = $s - 1.0;
+    }
+    return $s >= 1.0 ? $s : -1.0;
+}
+
+func _clock(int $ms) str {
+    my str $t = sprintf("%02d:%02d:%02d", int($ms / 3600000), int($ms / 60000) % 60, int($ms / 1000) % 60);
+    return $ms % 1000 ? $t . sprintf(".%03d", $ms % 1000) : $t;
+}
+
+# "" when the number is no date
+func serial_to_text(scalar $serial, int $d1904 = 0, str $kind = "") str {
+    my num $v = 0.0 + $serial;
+    if ($kind eq "duration") {
+        my int $ms = int(($v < 0 ? -$v : $v) * 86400000.0 + 0.5);
+        return $v > -1.0e7 && $v < 1.0e7 ? ($v < 0 ? "-" : "") . _clock($ms) : "";
+    }
+    if (!($v >= 0.0 && $v < 2958466.0)) {
+        return "";
+    }
+    my int $day = int($v);
+    my int $ms = int(($v - $day) * 86400000.0 + 0.5);
+    if ($ms >= 86400000) {
+        $day = $day + 1;
+        $ms = 0;
+    }
+    if ($kind eq "time") {
+        return _clock($ms);
+    }
+    my str $d = "";
+    if ($d1904) {
+        $d = _civil($day - 24107);
+    } elsif ($day == 60) {
+        $d = "1900-02-29";
+    } else {
+        $d = _civil($day - ($day < 60 ? 25568 : 25569));
+    }
+    if ($kind eq "date" || ($kind eq "" && $ms == 0)) {
+        return $d;
+    }
+    return $d . " " . _clock($ms);
+}
+
+# What a number with this format is: "" (a number), "date", "datetime",
+# "time" or "duration".
+func _format_kind(str $format) str {
+    my str $f = $format;
+    $f =~ s/;.*$//s;
+    if ($f =~ /"/ || $format =~ /"[^"]*;/) {
+        # a ";" may be inside quotes: take those away first
+        $f = $format;
+        $f =~ s/"[^"]*"?//g;
+        $f =~ s/;.*$//s;
+    }
+    $f =~ s/\\.//gs;
+    $f =~ s/[_*].//gs;
+    my int $elapsed = $f =~ /\[(h+|m+|s+)\]/i ? 1 : 0;
+    $f =~ s/\[[^\]]*\]//g;
+    if ($elapsed) {
+        return "duration";
+    }
+    $f =~ s/general//ig;
+    $f =~ s/am\/pm|a\/p/h/ig;
+    my int $clock = $f =~ /[hs]/i ? 1 : 0;
+    my int $day = $f =~ /[dy]/i ? 1 : 0;
+    if (!$clock && !$day) {
+        return $f =~ /m/i ? "date" : "";
+    }
+    if ($clock && !$day) {
+        # an "m" next to h or s is minutes; a month otherwise
+        return $f =~ /mmm/i ? "datetime" : "time";
+    }
+    return $clock ? "datetime" : "date";
+}
+
+func is_date_format(scalar $format) int {
+    return _format_kind("" . ($format // "")) ne "" ? 1 : 0;
+}
+
+# ---- places --------------------------------------------------------------
+
+func column_name(int $n) str {
+    if ($n < 0) {
+        die("XLSX::column_name: " . $n . " is not a column");
+    }
+    my str $s = "";
+    $n = $n + 1;
+    while ($n > 0) {
+        $s = chr(65 + ($n - 1) % 26) . $s;
+        $n = int(($n - 1) / 26);
+    }
+    return $s;
+}
+
+func column_number(scalar $name) int {
+    my str $s = uc("" . ($name // ""));
+    if ($s !~ /^[A-Z]{1,3}$/) {
+        die("XLSX::column_number: '" . ($name // "undef") . "' is not a column");
+    }
+    my int $n = 0;
+    foreach my str $c (split(//, $s)) {
+        $n = $n * 26 + ord($c) - 64;
+    }
+    if ($n > 16384) {
+        die("XLSX::column_number: column " . $s . " is behind the last one, XFD");
+    }
+    return $n - 1;
+}
+
+# "B2:D9" -> [row, column, row, column], from 0
+func _area(scalar $ref, str $who) array {
+    if (!defined($ref) || "" . $ref !~ /^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})(?::\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6}))?$/) {
+        die($who . ": '" . ($ref // "undef") . "' is not an area like A1:C5");
+    }
+    my array @p = ($1, $2, $3, $4);
+    if (!defined($p[2]) || $p[2] eq "") {
+        $p[2] = $p[0];
+        $p[3] = $p[1];
+    }
+    my array @a = (int($p[1]) - 1, column_number($p[0]), int($p[3]) - 1, column_number($p[2]));
+    if ($a[0] > $a[2] || $a[1] > $a[3]) {
+        die($who . ": the area " . $ref . " does not go from the upper left to the lower right");
+    }
+    if ($a[2] >= 1048576) {
+        die($who . ": the area " . $ref . " goes beyond the last row, 1048576");
+    }
+    return @a;
+}
+
+func _area_text(scalar $a) str {
+    return column_name($a->[1]) . ($a->[0] + 1) . ":" . column_name($a->[3]) . ($a->[2] + 1);
+}
+
+# ---- text in XML ---------------------------------------------------------
+
+func _utf8(str $s, str $who) str {
+    if (!utf8::is_utf8($s)) {
+        die($who . ": the text is not valid UTF-8");
+    }
+    return $s;
+}
+
+# element text: characters XML does not allow become _xHHHH_, as in Excel
+func _esc(str $s) str {
+    if ($s =~ /[&<>\x00-\x08\x0b-\x1f_]|\xef\xbf[\xbe\xbf]|\x{fffe}|\x{ffff}/) {
+        $s =~ s/_(?=x[0-9A-Fa-f]{4}_)/_x005F_/g;
+        $s = str::replace($s, "&", "&amp;");
+        $s = str::replace($s, "<", "&lt;");
+        $s = str::replace($s, ">", "&gt;");
+        $s =~ s/([\x00-\x08\x0b-\x1f])/sprintf("_x%04X_", ord($1))/eg;
+        $s = str::replace($s, "\x{fffe}", "_xFFFE_");
+        $s = str::replace($s, "\x{ffff}", "_xFFFF_");
+    }
+    return $s;
+}
+
+# an attribute value, or text where _xHHHH_ is not known: such characters are
+# an error
+func _attr(str $s, str $who) str {
+    _utf8($s, $who);
+    if ($s =~ /[\x00-\x1f]/) {
+        die($who . ": the text has a control character in it");
+    }
+    if ($s =~ /[&<>"]/) {
+        $s = str::replace($s, "&", "&amp;");
+        $s = str::replace($s, "<", "&lt;");
+        $s = str::replace($s, ">", "&gt;");
+        $s = str::replace($s, "\"", "&quot;");
+    }
+    return $s;
+}
+
+func _number_text(scalar $v, str $where) str {
+    if (typeof($v) eq "int") {
+        return "" . $v;
+    }
+    my num $n = $v;
+    if ($n != $n || $n - $n != 0.0) {
+        die("XLSX: " . $where . ": " . $n . " cannot be written as a number");
+    }
+    my str $t = sprintf("%.15g", $n);
+    return $t + 0.0 == $n ? $t : sprintf("%.17g", $n);
+}
+
+# ==== writer ==============================================================
+
+package XLSX::Writer;
+
+func new(scalar $class, scalar $options = undef) scalar {
+    my hash %o = ();
+    if (defined($options)) {
+        if (ref($options) ne "HASH") {
+            die("XLSX::Writer->new: the options are not a hash reference");
+        }
+        %o = %{$options};
+    }
+    foreach my $k (keys(%o)) {
+        if ($k !~ /^(title|author|subject|keywords|comments|created|date1904)$/) {
+            die("XLSX::Writer->new: unknown option '" . $k . "'");
+        }
+    }
+    my hash %self = ();
+    $self{"o"} = \%o;
+    $self{"created"} = int($o{"created"} // core::time());
+    $self{"d1904"} = $o{"date1904"} ? 1 : 0;
+    $self{"sheets"} = [];
+    $self{"names"} = {};
+    $self{"sst"} = {};
+    $self{"sst_n"} = 0;
+    $self{"sst_uses"} = 0;
+    $self{"sst_xml"} = sb::new();
+    # the tables of styles.xml; a style is an index into xfs
+    $self{"fonts"} = ["<font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font>"];
+    $self{"fills"} = ["<fill><patternFill patternType=\"none\"/></fill>", "<fill><patternFill patternType=\"gray125\"/></fill>"];
+    $self{"borders"} = ["<border><left/><right/><top/><bottom/><diagonal/></border>"];
+    $self{"formats"} = [];
+    $self{"xfs"} = ["<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"];
+    $self{"defs"} = [{}];          # the settings of each style
+    $self{"known"} = {};           # settings as text -> style
+    $self{"with"} = {};            # a style and an added setting -> style
+    return bless(\%self, "" . $class);
+}
+
+private func _entry(scalar $list, str $xml) int {
+    my int $i = 0;
+    my int $n = scalar(@{$list});
+    while ($i < $n) {
+        if ($list->[$i] eq $xml) {
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    push(@{$list}, $xml);
+    return $n;
+}
+
+private func _color(scalar $c, str $what) str {
+    if (!defined($c) || "" . $c !~ /^#?([0-9A-Fa-f]{6})$/) {
+        die("XLSX: " . $what . ": '" . ($c // "undef") . "' is not a colour like #RRGGBB");
+    }
+    return "FF" . uc($1);
+}
+
+private func _number_format(scalar $self, scalar $format) int {
+    my str $f = "" . ($format // "");
+    if ($f eq "" || length($f) > 255) {
+        die("XLSX: a number format must have 1 to 255 characters");
+    }
+    my hash %builtin = (
+        "General" => 0, "0" => 1, "0.00" => 2, "#,##0" => 3, "#,##0.00" => 4, "0%" => 9, "0.00%" => 10,
+        "0.00E+00" => 11, "\@" => 49, "h:mm" => 20, "h:mm:ss" => 21, "[h]:mm:ss" => 46,
+    );
+    if (exists($builtin{$f})) {
+        return $builtin{$f};
+    }
+    return 164 + _entry($self->{"formats"}, XLSX::_attr($f, "XLSX: number format"));
+}
+
+private func _border(scalar $b) str {
+    my hash %side = ();
+    if (ref($b) eq "HASH") {
+        %side = %{$b};
+        foreach my $k (keys(%side)) {
+            if ($k !~ /^(left|right|top|bottom)$/) {
+                die("XLSX: unknown side '" . $k . "' of a border");
+            }
+        }
+    } else {
+        foreach my str $k ("left", "right", "top", "bottom") {
+            $side{$k} = $b;
+        }
+    }
+    my str $xml = "<border>";
+    foreach my str $k ("left", "right", "top", "bottom") {
+        my scalar $s = $side{$k};
+        my str $color = "";
+        if (ref($s) eq "ARRAY") {
+            $color = _color($s->[1], "border");
+            $s = $s->[0];
+        }
+        if (!defined($s) || "" . $s eq "") {
+            $xml .= "<" . $k . "/>";
+            next;
+        }
+        if ("" . $s !~ /^(thin|medium|thick|dashed|dotted|double|hair)$/) {
+            die("XLSX: unknown border '" . $s . "'");
+        }
+        $xml .= "<" . $k . " style=\"" . $s . "\">" . ($color eq "" ? "<color auto=\"1\"/>" : "<color rgb=\"" . $color . "\"/>") . "</" . $k . ">";
+    }
+    return $xml . "<diagonal/></border>";
+}
+
+private func _choice(scalar $v, str $key, str $choices) str {
+    foreach my str $c (split(/ /, $choices)) {
+        if ("" . ($v // "") eq $c) {
+            return $c;
+        }
+    }
+    die("XLSX: " . $key . " must be one of: " . $choices);
+}
+
+private func _amount(scalar $v, str $key, num $low, num $high) str {
+    if (!defined($v) || "" . $v !~ /^-?\d+(\.\d+)?$/ || $v < $low || $v > $high) {
+        die("XLSX: " . $key . " must be a number from " . $low . " to " . $high);
+    }
+    return "" . $v;
+}
+
+func style(scalar $self, scalar $set) scalar {
+    return bless({ id => $self->_style_id($set), book => $self->{"known"} }, "XLSX::Style");
+}
+
+# the index of a style given as an object or a hash
+func _style_id(scalar $self, scalar $s) int {
+    if (ref($s) eq "XLSX::Style") {
+        if ($s->{"book"} != $self->{"known"}) {
+            die("XLSX: the style belongs to another book");
+        }
+        return $s->{"id"};
+    }
+    if (ref($s) ne "HASH") {
+        die("XLSX: a style is made with \$book->style({...}) or is a hash reference");
+    }
+    my str $key = "";
+    foreach my str $k (sort(keys(%{$s}))) {
+        my scalar $v = $s->{$k};
+        if (!defined($v)) {
+            next;
+        }
+        if (ref($v) eq "HASH") {
+            my scalar $h = $v;
+            $v = join(",", map { $_ . "=" . (ref($h->{$_}) eq "ARRAY" ? join("/", @{$h->{$_}}) : $h->{$_} // ""); } sort(keys(%{$h})));
+        }
+        $key .= $k . "\x01" . $v . "\x02";
+    }
+    if (exists($self->{"known"}->{$key})) {
+        return $self->{"known"}->{$key};
+    }
+    my str $font = "";
+    my str $align = "";
+    my int $fmt = 0;
+    my int $fill = 0;
+    my int $border = 0;
+    my hash %f = (size => "11", font => "Calibri", b => "", i => "", s => "", u => "", color => "");
+    foreach my str $k (sort(keys(%{$s}))) {
+        my scalar $v = $s->{$k};
+        if (!defined($v)) {
+            next;
+        }
+        if ($k eq "font") {
+            if ("" . $v eq "" || length("" . $v) > 31) {
+                die("XLSX: a font name must have 1 to 31 characters");
+            }
+            $f{"font"} = XLSX::_attr("" . $v, "XLSX: font");
+        } elsif ($k eq "size") {
+            $f{"size"} = _amount($v, "size", 1.0, 409.0);
+        } elsif ($k eq "bold") {
+            $f{"b"} = $v ? "<b/>" : "";
+        } elsif ($k eq "italic") {
+            $f{"i"} = $v ? "<i/>" : "";
+        } elsif ($k eq "strike") {
+            $f{"s"} = $v ? "<strike/>" : "";
+        } elsif ($k eq "underline") {
+            $f{"u"} = $v ? "<u/>" : "";
+        } elsif ($k eq "color") {
+            $f{"color"} = "<color rgb=\"" . _color($v, "color") . "\"/>";
+        } elsif ($k eq "fill") {
+            $fill = _entry($self->{"fills"}, "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"" . _color($v, "fill") . "\"/><bgColor indexed=\"64\"/></patternFill></fill>");
+        } elsif ($k eq "border") {
+            $border = _entry($self->{"borders"}, _border($v));
+        } elsif ($k eq "format") {
+            $fmt = _number_format($self, $v);
+        } elsif ($k eq "align") {
+            $align .= " horizontal=\"" . _choice($v, "align", "left center right fill justify") . "\"";
+        } elsif ($k eq "valign") {
+            $align .= " vertical=\"" . _choice($v, "valign", "top center bottom") . "\"";
+        } elsif ($k eq "wrap") {
+            $align .= $v ? " wrapText=\"1\"" : "";
+        } elsif ($k eq "indent") {
+            $align .= " indent=\"" . int(_amount($v, "indent", 0.0, 250.0)) . "\"";
+        } elsif ($k eq "rotate") {
+            my int $r = int(_amount($v, "rotate", -90.0, 90.0));
+            $align .= " textRotation=\"" . ($r < 0 ? 90 - $r : $r) . "\"";
+        } else {
+            die("XLSX: unknown style setting '" . $k . "'");
+        }
+    }
+    $font = "<font>" . $f{"b"} . $f{"i"} . $f{"s"} . $f{"u"} . "<sz val=\"" . $f{"size"} . "\"/>" . $f{"color"} . "<name val=\"" . $f{"font"} . "\"/><family val=\"2\"/></font>";
+    my int $fo = _entry($self->{"fonts"}, $font);
+    my str $xf = "<xf numFmtId=\"" . $fmt . "\" fontId=\"" . $fo . "\" fillId=\"" . $fill . "\" borderId=\"" . $border . "\" xfId=\"0\""
+        . ($fmt ? " applyNumberFormat=\"1\"" : "") . ($fo ? " applyFont=\"1\"" : "") . ($fill ? " applyFill=\"1\"" : "") . ($border ? " applyBorder=\"1\"" : "")
+        . ($align ne "" ? " applyAlignment=\"1\"><alignment" . $align . "/></xf>" : "/>");
+    my int $id = _entry($self->{"xfs"}, $xf);
+    if ($id >= 65000) {
+        die("XLSX: more than 65000 different styles");
+    }
+    if ($id == scalar(@{$self->{"defs"}})) {
+        my hash %copy = %{$s};
+        push(@{$self->{"defs"}}, \%copy);
+    }
+    $self->{"known"}->{$key} = $id;
+    return $id;
+}
+
+# the style with these settings added where it has none of them
+func _style_with(scalar $self, int $id, str $tag, scalar $add) int {
+    my str $key = $id . $tag;
+    if (!exists($self->{"with"}->{$key})) {
+        my hash %h = %{$self->{"defs"}->[$id]};
+        foreach my str $k (keys(%{$add})) {
+            # a date needs a date format, whatever the row or column has
+            if (!defined($h{$k}) || ($k eq "format" && !XLSX::is_date_format($h{$k}))) {
+                $h{$k} = $add->{$k};
+            }
+        }
+        $self->{"with"}->{$key} = $self->_style_id(\%h);
+    }
+    return $self->{"with"}->{$key};
+}
+
+func sheet(scalar $self, scalar $name) scalar {
+    my str $n = "" . ($name // "");
+    if ($n eq "" || length($n) > 31) {
+        die("XLSX: a sheet name must have 1 to 31 characters: '" . $n . "'");
+    }
+    if ($n =~ /[\[\]:*?\/\\\x00-\x1f]/ || $n =~ /^'|'$/) {
+        die("XLSX: the sheet name '" . $n . "' has a character that is not allowed ([ ] : * ? / \\, or ' at an end)");
+    }
+    XLSX::_utf8($n, "XLSX: sheet name");
+    if (lc($n) eq "history") {
+        die("XLSX: Excel keeps the sheet name 'History' for itself");
+    }
+    if (exists($self->{"names"}->{lc($n)})) {
+        die("XLSX: there is a sheet '" . $n . "' already");
+    }
+    $self->{"names"}->{lc($n)} = 1;
+    my hash %s = ();
+    $s{"name"} = $n;
+    $s{"xml"} = sb::new();
+    $s{"next"} = 0;                # the next row, from 0
+    $s{"rows"} = 0;
+    $s{"cols"} = {};
+    $s{"colstyle"} = {};
+    $s{"min"} = 16384;
+    $s{"max"} = -1;
+    $s{"first"} = -1;
+    $s{"merges"} = [];
+    $s{"links"} = [];
+    $s{"targets"} = [];
+    $s{"freeze"} = undef;
+    $s{"filter"} = undef;
+    # the tables all sheets share, without a reference back to the book's list
+    $s{"book"} = $self;
+    my scalar $sheet = bless(\%s, "XLSX::Sheet");
+    push(@{$self->{"sheets"}}, $sheet);
+    core::weaken($s{"book"});
+    return $sheet;
+}
+
+func _string(scalar $self, str $s, str $where) int {
+    $self->{"sst_uses"} = $self->{"sst_uses"} + 1;
+    my scalar $i = $self->{"sst"}->{$s};
+    if (defined($i)) {
+        return $i;
+    }
+    XLSX::_utf8($s, "XLSX: " . $where);
+    my int $l = length($s);
+    if ($l > 16383) {
+        # Excel counts UTF-16 units
+        my str $rest = $s;
+        $rest =~ s/[\x00-\x{ffff}]+//g;
+        if ($l + length($rest) > 32767) {
+            die("XLSX: " . $where . ": the text is longer than 32767 characters");
+        }
+    }
+    my int $n = $self->{"sst_n"};
+    $self->{"sst"}->{$s} = $n;
+    $self->{"sst_n"} = $n + 1;
+    sb::append($self->{"sst_xml"}, ($s =~ /^\s|\s$|\n/ ? "<si><t xml:space=\"preserve\">" : "<si><t>") . XLSX::_esc($s) . "</t></si>");
+    return $n;
+}
+
+private func _prop(scalar $o, str $key, str $tag) str {
+    if (!defined($o->{$key}) || "" . $o->{$key} eq "") {
+        return "";
+    }
+    return "<" . $tag . ">" . XLSX::_attr("" . $o->{$key}, "XLSX: " . $key) . "</" . $tag . ">";
+}
+
+private func _table(str $tag, scalar $list) str {
+    return "<" . $tag . " count=\"" . scalar(@{$list}) . "\">" . join("", @{$list}) . "</" . $tag . ">";
+}
+
+func _zip(scalar $self) scalar {
+    my scalar $sheets = $self->{"sheets"};
+    my int $n = scalar(@{$sheets});
+    if ($n == 0) {
+        die("XLSX: the book has no sheets");
+    }
+    my str $xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+    my str $main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    my str $odr = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    my str $pkg = "http://schemas.openxmlformats.org/package/2006/";
+    my str $ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    my scalar $zip = Archive::Zip->new();
+    my array @parts = ();
+
+    my str $types = $xml . "<Types xmlns=\"" . $pkg . "content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        . "<Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"" . $ct . "sheet.main+xml\"/>";
+    my str $list = "";
+    my str $rels = "";
+    my str $names = "";
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $s = $sheets->[$i];
+        my int $k = $i + 1;
+        my str $file = "worksheets/sheet" . $k . ".xml";
+        $types .= "<Override PartName=\"/xl/" . $file . "\" ContentType=\"" . $ct . "worksheet+xml\"/>";
+        $list .= "<sheet name=\"" . XLSX::_attr($s->{"name"}, "XLSX: sheet name") . "\" sheetId=\"" . $k . "\" r:id=\"rId" . $k . "\"/>";
+        $rels .= "<Relationship Id=\"rId" . $k . "\" Type=\"" . $odr . "/worksheet\" Target=\"" . $file . "\"/>";
+        if (defined($s->{"filter"})) {
+            my scalar $a = $s->{"filter"};
+            my str $q = str::replace($s->{"name"}, "'", "''");
+            $names .= "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"" . $i . "\" hidden=\"1\">'" . XLSX::_attr($q, "XLSX: sheet name") . "'!\$"
+                . XLSX::column_name($a->[1]) . "\$" . ($a->[0] + 1) . ":\$" . XLSX::column_name($a->[3]) . "\$" . ($a->[2] + 1) . "</definedName>";
+        }
+        push(@parts, ["xl/" . $file, $s->_xml($xml, $main, $odr, $i)]);
+        if (scalar(@{$s->{"targets"}})) {
+            my scalar $r = sb::new();
+            sb::append($r, $xml . "<Relationships xmlns=\"" . $pkg . "relationships\">");
+            my int $t = 1;
+            foreach my str $u (@{$s->{"targets"}}) {
+                sb::append($r, "<Relationship Id=\"rId" . $t . "\" Type=\"" . $odr . "/hyperlink\" Target=\"" . $u . "\" TargetMode=\"External\"/>");
+                $t = $t + 1;
+            }
+            sb::append($r, "</Relationships>");
+            push(@parts, ["xl/worksheets/_rels/sheet" . $k . ".xml.rels", sb::to_string($r)]);
+        }
+        $i = $i + 1;
+    }
+    $types .= "<Override PartName=\"/xl/styles.xml\" ContentType=\"" . $ct . "styles+xml\"/><Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"" . $ct . "sharedStrings+xml\"/>"
+        . "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>"
+        . "<Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/></Types>";
+    $rels .= "<Relationship Id=\"rId" . ($n + 1) . "\" Type=\"" . $odr . "/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId" . ($n + 2) . "\" Type=\"" . $odr . "/sharedStrings\" Target=\"sharedStrings.xml\"/>";
+
+    my str $formats = "";
+    my int $id = 164;
+    foreach my str $f (@{$self->{"formats"}}) {
+        $formats .= "<numFmt numFmtId=\"" . $id . "\" formatCode=\"" . $f . "\"/>";
+        $id = $id + 1;
+    }
+    if ($formats ne "") {
+        $formats = "<numFmts count=\"" . ($id - 164) . "\">" . $formats . "</numFmts>";
+    }
+    my str $styles = $xml . "<styleSheet xmlns=\"" . $main . "\">" . $formats . _table("fonts", $self->{"fonts"}) . _table("fills", $self->{"fills"}) . _table("borders", $self->{"borders"})
+        . "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" . _table("cellXfs", $self->{"xfs"})
+        . "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles><dxfs count=\"0\"/>"
+        . "<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium9\" defaultPivotStyle=\"PivotStyleLight16\"/></styleSheet>";
+    my scalar $sst = sb::new();
+    sb::append($sst, $xml . "<sst xmlns=\"" . $main . "\" count=\"" . $self->{"sst_uses"} . "\" uniqueCount=\"" . $self->{"sst_n"} . "\">");
+    sb::append($sst, sb::to_string($self->{"sst_xml"}));
+    sb::append($sst, "</sst>");
+
+    my scalar $o = $self->{"o"};
+    my scalar $g = core::gmtime($self->{"created"});
+    my str $when = sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", $g->{"year"} + 1900, $g->{"mon"} + 1, $g->{"mday"}, $g->{"hour"}, $g->{"min"}, $g->{"sec"});
+    my str $core = $xml . "<cp:coreProperties xmlns:cp=\"" . $pkg . "metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
+        . _prop($o, "title", "dc:title") . _prop($o, "subject", "dc:subject") . _prop($o, "author", "dc:creator") . _prop($o, "keywords", "cp:keywords") . _prop($o, "comments", "dc:description") . _prop($o, "author", "cp:lastModifiedBy")
+        . "<dcterms:created xsi:type=\"dcterms:W3CDTF\">" . $when . "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">" . $when . "</dcterms:modified></cp:coreProperties>";
+
+    my array @all = (
+        ["[Content_Types].xml", $types],
+        ["_rels/.rels", $xml . "<Relationships xmlns=\"" . $pkg . "relationships\"><Relationship Id=\"rId1\" Type=\"" . $odr . "/officeDocument\" Target=\"xl/workbook.xml\"/>"
+            . "<Relationship Id=\"rId2\" Type=\"" . $pkg . "relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"" . $odr . "/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>"],
+        ["docProps/app.xml", $xml . "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Microsoft Excel</Application></Properties>"],
+        ["docProps/core.xml", $core],
+        ["xl/workbook.xml", $xml . "<workbook xmlns=\"" . $main . "\" xmlns:r=\"" . $odr . "\"><workbookPr" . ($self->{"d1904"} ? " date1904=\"1\"" : "") . "/><bookViews><workbookView activeTab=\"0\"/></bookViews><sheets>"
+            . $list . "</sheets>" . ($names ne "" ? "<definedNames>" . $names . "</definedNames>" : "") . "<calcPr calcId=\"124519\" fullCalcOnLoad=\"1\"/></workbook>"],
+        ["xl/_rels/workbook.xml.rels", $xml . "<Relationships xmlns=\"" . $pkg . "relationships\">" . $rels . "</Relationships>"],
+        ["xl/styles.xml", $styles],
+        ["xl/sharedStrings.xml", sb::to_string($sst)],
+        @parts
+    );
+    foreach my $p (@all) {
+        my scalar $m = $zip->addString($p->[1], $p->[0], 6);
+        $m->setLastModFileDateTimeFromUnix($self->{"created"});
+        $m->unixFileAttributes(0644);
+    }
+    return $zip;
+}
+
+func save(scalar $self, scalar $file) void {
+    if (!defined($file) || "" . $file eq "") {
+        die("XLSX: save needs a file name");
+    }
+    my scalar $zip = $self->_zip();
+    my str $why = "";
+    my scalar $old = Archive::Zip::setErrorHandler(func ($m) { $why = $m; });
+    my int $st = $zip->writeToFileNamed("" . $file);
+    Archive::Zip::setErrorHandler($old);
+    if ($st != 0) {
+        die("XLSX: cannot write " . $file . ": " . $why);
+    }
+}
+
+func to_string(scalar $self) str {
+    my scalar $zip = $self->_zip();
+    my str $why = "";
+    my scalar $old = Archive::Zip::setErrorHandler(func ($m) { $why = $m; });
+    my scalar $s = $zip->writeToString();
+    Archive::Zip::setErrorHandler($old);
+    if (!defined($s)) {
+        die("XLSX: cannot make the file: " . $why);
+    }
+    return $s;
+}
+
+package XLSX::Style;
+
+func id(scalar $self) int {
+    return $self->{"id"};
+}
+
+package XLSX::Sheet;
+
+func name(scalar $self) str {
+    return $self->{"name"};
+}
+
+func rows_written(scalar $self) int {
+    return $self->{"rows"};
+}
+
+private func _book(scalar $self) scalar {
+    if (!defined($self->{"book"})) {
+        die("XLSX: the book of sheet '" . $self->{"name"} . "' is gone (keep the XLSX::Writer object)");
+    }
+    return $self->{"book"};
+}
+
+func column(scalar $self, scalar $which, scalar $options) void {
+    my str $w = "" . ($which // "");
+    if ($w !~ /^([A-Za-z]{1,3})(?::([A-Za-z]{1,3}))?$/) {
+        die("XLSX: '" . $w . "' is not a column like B or B:D");
+    }
+    my str $l = $2 // "";
+    my int $a = XLSX::column_number($1);
+    my int $b = $l ne "" ? XLSX::column_number($l) : $a;
+    if ($b < $a) {
+        die("XLSX: the columns " . $w . " are in the wrong order");
+    }
+    if (ref($options) ne "HASH") {
+        die("XLSX: column needs a hash reference with settings");
+    }
+    my scalar $width = undef;
+    my scalar $style = undef;
+    my int $hidden = 0;
+    foreach my $k (keys(%{$options})) {
+        my scalar $v = $options->{$k};
+        if ($k eq "width") {
+            if (!defined($v) || "" . $v !~ /^\d+(\.\d+)?$/ || $v > 255) {
+                die("XLSX: a column's width is a number from 0 to 255");
+            }
+            # as Excel stores it, with 5 pixels of space at 7 pixels a digit
+            $width = $v < 1 ? int(int($v * 12 + 0.5) / 7 * 256) / 256 : int((int($v * 7 + 0.5) + 5) / 7 * 256) / 256;
+        } elsif ($k eq "style") {
+            if ($self->{"next"} > 0) {
+                die("XLSX: set a column's style before the first row");
+            }
+            $style = _book($self)->_style_id($v);
+        } elsif ($k eq "hidden") {
+            $hidden = $v ? 1 : 0;
+        } else {
+            die("XLSX: unknown column setting '" . $k . "'");
+        }
+    }
+    my int $c = $a;
+    while ($c <= $b) {
+        my scalar $o = $self->{"cols"}->{$c} // {};
+        if (defined($width)) {
+            $o->{"width"} = $width;
+        }
+        if (defined($style)) {
+            $o->{"style"} = $style;
+            $self->{"colstyle"}->{$c} = $style;
+        }
+        if (exists($options->{"hidden"})) {
+            $o->{"hidden"} = $hidden;
+        }
+        $self->{"cols"}->{$c} = $o;
+        $c = $c + 1;
+    }
+}
+
+func freeze(scalar $self, scalar $rows, scalar $cols = 0) void {
+    if ("" . ($rows // "") !~ /^\d{1,7}$/ || "" . ($cols // "") !~ /^\d{1,5}$/ || $rows >= 1048576 || $cols >= 16384) {
+        die("XLSX: freeze needs a number of rows and a number of columns");
+    }
+    $self->{"freeze"} = [int($rows), int($cols)];
+}
+
+func autofilter(scalar $self, scalar $area) void {
+    my array @a = XLSX::_area($area, "XLSX: autofilter");
+    $self->{"filter"} = \@a;
+}
+
+func merge(scalar $self, scalar $area) void {
+    my array @a = XLSX::_area($area, "XLSX: merge");
+    if ($a[0] == $a[2] && $a[1] == $a[3]) {
+        die("XLSX: merge: " . $area . " is one cell");
+    }
+    push(@{$self->{"merges"}}, \@a);
+}
+
+func row(scalar $self, scalar $values, scalar $options = undef) void {
+    if (ref($values) ne "ARRAY") {
+        die("XLSX: row needs a reference to an array of values");
+    }
+    my scalar $book = _book($self);
+    my int $r = $self->{"next"};
+    my str $attrs = "";
+    my int $rowstyle = -1;
+    my scalar $styles = undef;
+    if (defined($options)) {
+        if (ref($options) ne "HASH") {
+            die("XLSX: the options of a row are not a hash reference");
+        }
+        foreach my str $k (sort(keys(%{$options}))) {
+            my scalar $v = $options->{$k};
+            if ($k eq "at") {
+                if ("" . ($v // "") !~ /^\d{1,7}$/ || $v <= $r) {
+                    die("XLSX: row " . ($v // "undef") . " comes after row " . $r . ": rows are written from top to bottom");
+                }
+                $r = int($v) - 1;
+            } elsif ($k eq "height") {
+                if ("" . ($v // "") !~ /^\d+(\.\d+)?$/ || $v > 409.5) {
+                    die("XLSX: a row's height is a number from 0 to 409.5");
+                }
+                $attrs .= " ht=\"" . $v . "\" customHeight=\"1\"";
+            } elsif ($k eq "hidden") {
+                $attrs .= $v ? " hidden=\"1\"" : "";
+            } elsif ($k eq "style") {
+                if (defined($v)) {
+                    $rowstyle = $book->_style_id($v);
+                }
+            } elsif ($k eq "styles") {
+                if (defined($v) && ref($v) ne "ARRAY") {
+                    die("XLSX: styles is not an array reference");
+                }
+                $styles = $v;
+            } else {
+                die("XLSX: unknown row option '" . $k . "'");
+            }
+        }
+    }
+    if ($r >= 1048576) {
+        die("XLSX: more than 1048576 rows");
+    }
+    my int $n = scalar(@{$values});
+    if ($n > 16384) {
+        die("XLSX: row " . ($r + 1) . " has more than 16384 cells");
+    }
+    if (defined($styles) && scalar(@{$styles}) > $n) {
+        die("XLSX: row " . ($r + 1) . " has more styles than cells");
+    }
+    my scalar $names = $self->{"colnames"};
+    if (!defined($names)) {
+        $names = [];
+        $self->{"colnames"} = $names;
+    }
+    my scalar $colstyle = $self->{"colstyle"};
+    my int $has_cs = scalar(keys(%{$colstyle})) > 0 ? 1 : 0;
+    my str $rn = "" . ($r + 1);
+    my array @out = ();
+    my array @links = ();
+    my int $first = -1;
+    my int $last = -1;
+    my int $c = 0;
+    while ($c < $n) {
+        my scalar $v = $values->[$c];
+        my int $st = $rowstyle;
+        if (defined($styles) && defined($styles->[$c])) {
+            $st = $book->_style_id($styles->[$c]);
+        }
+        my str $type = typeof($v);
+        if ($type ne "int" && $type ne "num" && $type ne "str" && ref($v) eq "XLSX::Cell" && exists($v->{"s"})) {
+            $st = $book->_style_id($v->{"s"});
+        }
+        if ($st < 0) {
+            $st = $has_cs ? int($colstyle->{$c} // 0) : 0;
+        }
+        if ($c >= scalar(@{$names})) {
+            push(@{$names}, XLSX::column_name($c));
+        }
+        my str $ref = $names->[$c] . $rn;
+        my str $t = "";
+        my str $x = "";
+        if ($type eq "int") {
+            $x = "<v>" . $v . "</v>";
+        } elsif ($type eq "num") {
+            $x = "<v>" . XLSX::_number_text($v, "cell " . $ref) . "</v>";
+        } elsif ($type eq "str" && ref($v) eq "") {
+            if ($v ne "") {
+                $t = " t=\"s\"";
+                $x = "<v>" . $book->_string($v, "cell " . $ref) . "</v>";
+            }
+        } elsif (ref($v) eq "XLSX::Cell") {
+            my str $k = $v->{"k"};
+            my scalar $w = $v->{"v"};
+            if ($k eq "v") {
+                if (!defined($w)) {
+                    $k = "";
+                } elsif (typeof($w) eq "int" || typeof($w) eq "num") {
+                    $k = "n";
+                } elsif (ref($w) ne "") {
+                    die("XLSX: cell " . $ref . ": a reference (" . ref($w) . ") cannot be written");
+                } else {
+                    $k = "s";
+                }
+            }
+            if ($k eq "n") {
+                $x = "<v>" . XLSX::_number_text($w, "cell " . $ref) . "</v>";
+            } elsif ($k eq "s") {
+                if ("" . $w ne "") {
+                    $t = " t=\"s\"";
+                    $x = "<v>" . $book->_string("" . $w, "cell " . $ref) . "</v>";
+                }
+            } elsif ($k eq "b") {
+                $t = " t=\"b\"";
+                $x = "<v>" . $w . "</v>";
+            } elsif ($k eq "d" || $k eq "t") {
+                my num $serial = $w;
+                if ($k eq "d") {
+                    $serial = XLSX::_to_serial($w, $book->{"d1904"});
+                    if ($serial < 0 || $serial >= 2958466.0) {
+                        die("XLSX: cell " . $ref . ": the date is outside the years " . ($book->{"d1904"} ? "1904" : "1900") . " to 9999");
+                    }
+                }
+                my str $f = $k eq "t" ? "hh:mm:ss" : ($v->{"x"} ? "yyyy-mm-dd hh:mm:ss" : "yyyy-mm-dd");
+                $st = $book->_style_with($st, $f, { format => $f });
+                $x = "<v>" . XLSX::_number_text($serial, "cell " . $ref) . "</v>";
+            } elsif ($k eq "f") {
+                XLSX::_utf8($w, "XLSX: cell " . $ref);
+                $x = "<f>" . XLSX::_esc($w) . "</f>";
+                my scalar $res = $v->{"x"};
+                if (ref($res) eq "XLSX::Cell" && $res->{"k"} eq "b") {
+                    $t = " t=\"b\"";
+                    $x .= "<v>" . $res->{"v"} . "</v>";
+                } elsif (ref($res) ne "") {
+                    die("XLSX: cell " . $ref . ": the result of a formula is a number, a text or XLSX::boolean");
+                } elsif (defined($res)) {
+                    if (typeof($res) eq "int" || typeof($res) eq "num") {
+                        $x .= "<v>" . XLSX::_number_text($res, "cell " . $ref) . "</v>";
+                    } else {
+                        $t = " t=\"str\"";
+                        XLSX::_utf8("" . $res, "XLSX: cell " . $ref);
+                        $x .= "<v>" . XLSX::_esc("" . $res) . "</v>";
+                    }
+                }
+            } elsif ($k eq "l") {
+                $st = $book->_style_with($st, "link", { color => "#0563C1", underline => 1 });
+                $t = " t=\"s\"";
+                $x = "<v>" . $book->_string($v->{"x"}, "cell " . $ref) . "</v>";
+                push(@links, [$ref, XLSX::_attr($w, "XLSX: cell " . $ref)]);
+            }
+        } elsif (defined($v)) {
+            die("XLSX: cell " . $ref . ": a " . (ref($v) ne "" ? "reference (" . ref($v) . ")" : $type) . " cannot be written");
+        }
+        if ($x ne "" || $st > 0) {
+            push(@out, "<c r=\"" . $ref . ($st > 0 ? "\" s=\"" . $st . "\"" : "\"") . $t . ($x ne "" ? ">" . $x . "</c>" : "/>"));
+            if ($first < 0) {
+                $first = $c;
+            }
+            $last = $c;
+        }
+        $c = $c + 1;
+    }
+    if (scalar(@links) + scalar(@{$self->{"links"}}) > 65530) {
+        die("XLSX: more than 65530 links in sheet '" . $self->{"name"} . "'");
+    }
+    # nothing of the row is kept when something above failed
+    foreach my $l (@links) {
+        push(@{$self->{"links"}}, $l);
+    }
+    if (scalar(@out) || $attrs ne "" || $rowstyle > 0) {
+        if ($rowstyle > 0) {
+            $attrs .= " s=\"" . $rowstyle . "\" customFormat=\"1\"";
+        }
+        sb::append($self->{"xml"}, "<row r=\"" . $rn . "\"" . $attrs . (scalar(@out) ? ">" . join("", @out) . "</row>" : "/>"));
+        if ($first >= 0) {
+            if ($self->{"first"} < 0) {
+                $self->{"first"} = $r;
+            }
+            $self->{"last"} = $r;
+            if ($first < $self->{"min"}) {
+                $self->{"min"} = $first;
+            }
+            if ($last > $self->{"max"}) {
+                $self->{"max"} = $last;
+            }
+        }
+    }
+    $self->{"next"} = $r + 1;
+    $self->{"rows"} = $self->{"rows"} + 1;
+}
+
+private func _check_merges(scalar $self) void {
+    my array @open = ();
+    foreach my $m (sort { $a->[0] <=> $b->[0] } @{$self->{"merges"}}) {
+        my array @still = ();
+        foreach my $o (@open) {
+            if ($o->[2] >= $m->[0]) {
+                if ($o->[1] <= $m->[3] && $m->[1] <= $o->[3]) {
+                    die("XLSX: the merged areas " . XLSX::_area_text($o) . " and " . XLSX::_area_text($m) . " overlap");
+                }
+                push(@still, $o);
+            }
+        }
+        push(@still, $m);
+        @open = @still;
+    }
+}
+
+func _xml(scalar $self, str $head, str $main, str $odr, int $index) str {
+    _check_merges($self);
+    my scalar $out = sb::new();
+    my str $dim = $self->{"max"} < 0 ? "A1" : XLSX::_area_text([$self->{"first"}, $self->{"min"}, $self->{"last"}, $self->{"max"}]);
+    if ($dim =~ /^(.*):(.*)$/ && $1 eq $2) {
+        $dim = $1;
+    }
+    sb::append($out, $head . "<worksheet xmlns=\"" . $main . "\" xmlns:r=\"" . $odr . "\">"
+        . "<dimension ref=\"" . $dim . "\"/><sheetViews><sheetView" . ($index == 0 ? " tabSelected=\"1\"" : "") . " workbookViewId=\"0\"");
+    my scalar $f = $self->{"freeze"};
+    if (defined($f) && ($f->[0] > 0 || $f->[1] > 0)) {
+        my str $cell = XLSX::column_name($f->[1]) . ($f->[0] + 1);
+        my str $pane = $f->[0] > 0 && $f->[1] > 0 ? "bottomRight" : ($f->[0] > 0 ? "bottomLeft" : "topRight");
+        sb::append($out, "><pane" . ($f->[1] > 0 ? " xSplit=\"" . $f->[1] . "\"" : "") . ($f->[0] > 0 ? " ySplit=\"" . $f->[0] . "\"" : "")
+            . " topLeftCell=\"" . $cell . "\" activePane=\"" . $pane . "\" state=\"frozen\"/><selection pane=\"" . $pane . "\"/></sheetView></sheetViews>");
+    } else {
+        sb::append($out, "/></sheetViews>");
+    }
+    sb::append($out, "<sheetFormatPr defaultRowHeight=\"15\"/>");
+    my scalar $cols = $self->{"cols"};
+    if (scalar(keys(%{$cols}))) {
+        sb::append($out, "<cols>");
+        foreach my int $c (sort { $a <=> $b } keys(%{$cols})) {
+            my scalar $o = $cols->{$c};
+            sb::append($out, "<col min=\"" . ($c + 1) . "\" max=\"" . ($c + 1) . "\" width=\"" . ($o->{"width"} // 9.140625) . "\""
+                . ($o->{"style"} ? " style=\"" . $o->{"style"} . "\"" : "") . ($o->{"hidden"} ? " hidden=\"1\"" : "") . (defined($o->{"width"}) ? " customWidth=\"1\"" : "") . "/>");
+        }
+        sb::append($out, "</cols>");
+    }
+    sb::append($out, "<sheetData>");
+    sb::append($out, sb::to_string($self->{"xml"}));
+    sb::append($out, "</sheetData>");
+    if (defined($self->{"filter"})) {
+        sb::append($out, "<autoFilter ref=\"" . XLSX::_area_text($self->{"filter"}) . "\"/>");
+    }
+    my scalar $m = $self->{"merges"};
+    if (scalar(@{$m})) {
+        sb::append($out, "<mergeCells count=\"" . scalar(@{$m}) . "\">");
+        foreach my $a (@{$m}) {
+            sb::append($out, "<mergeCell ref=\"" . XLSX::_area_text($a) . "\"/>");
+        }
+        sb::append($out, "</mergeCells>");
+    }
+    $self->{"targets"} = [];
+    if (scalar(@{$self->{"links"}})) {
+        sb::append($out, "<hyperlinks>");
+        foreach my $l (@{$self->{"links"}}) {
+            if ($l->[1] =~ /^#(.*)$/) {
+                sb::append($out, "<hyperlink ref=\"" . $l->[0] . "\" location=\"" . $1 . "\"/>");
+            } else {
+                push(@{$self->{"targets"}}, $l->[1]);
+                sb::append($out, "<hyperlink ref=\"" . $l->[0] . "\" r:id=\"rId" . scalar(@{$self->{"targets"}}) . "\"/>");
+            }
+        }
+        sb::append($out, "</hyperlinks>");
+    }
+    sb::append($out, "<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>");
+    return sb::to_string($out);
+}
+
+# ==== a scanner for XML ===================================================
+#
+# Goes through the bytes of a document tag by tag. After next(): kind is 1 (a
+# start tag), 2 (an end tag) or 0 (the end); name is the tag's name without its
+# prefix, tag its text, empty 1 for <x/>; text() is what stood in front of it.
+
+package XLSX::Scan;
+
+func new(scalar $class, str $xml, str $part) scalar {
+    # bytes: index() and substr() count them one by one
+    my str $s = core::pack("a*", $xml);
+    my str $head = core::byte_substr($s, 0, 200);
+    if ($head =~ /^(\xff\xfe|\xfe\xff|<\x00|\x00<)/ || ($head =~ /^(\xef\xbb\xbf)?<\?xml[^>]*encoding\s*=\s*["']([^"']*)/ && lc($2) !~ /^(utf-?8|us-ascii)$/)) {
+        die("XLSX: " . $part . " is not in UTF-8");
+    }
+    if (!utf8::is_utf8($s)) {
+        die("XLSX: " . $part . " is not valid UTF-8");
+    }
+    my hash %self = ();
+    $self{"s"} = $s;
+    $self{"p"} = 0;
+    $self{"from"} = 0;
+    $self{"to"} = 0;
+    $self{"part"} = $part;
+    $self{"kind"} = 0;
+    $self{"name"} = "";
+    $self{"tag"} = "";
+    $self{"empty"} = 0;
+    $self{"extra"} = "";
+    return bless(\%self, "" . $class);
+}
+
+func fail(scalar $self, str $why) void {
+    die("XLSX: " . $self->{"part"} . ": " . $why);
+}
+
+func next(scalar $self) int {
+    my scalar $s = $self->{"s"};
+    my int $p = $self->{"p"};
+    $self->{"from"} = $p;
+    $self->{"extra"} = "";
+    while (1) {
+        my int $q = index($s, "<", $p);
+        if ($q < 0) {
+            $self->{"to"} = $self->{"from"};
+            $self->{"kind"} = 0;
+            $self->{"name"} = "";
+            return 0;
+        }
+        my int $c = core::get_byte($s, $q + 1);
+        if ($c == 33 || $c == 63) {
+            # <? ... ?>, <!-- ... -->, <![CDATA[ ... ]]>
+            my str $open = core::byte_substr($s, $q, 9);
+            my str $close = "?>";
+            my int $cdata = 0;
+            if ($c == 33) {
+                if ($open eq "<![CDATA[") {
+                    $close = "]]>";
+                    $cdata = 1;
+                } elsif (core::byte_substr($open, 0, 4) eq "<!--") {
+                    $close = "-->";
+                } else {
+                    $self->fail("it has a document type declaration");
+                }
+            }
+            my int $e = index($s, $close, $q + ($c == 33 ? 4 : 2));
+            if ($e < 0) {
+                $self->fail("it is cut off");
+            }
+            # the text goes on behind it: keep what is there so far
+            my str $more = XLSX::Scan::plain(core::byte_substr($s, $self->{"from"}, $q - $self->{"from"}), $self->{"part"})
+                . ($cdata ? core::byte_substr($s, $q + 9, $e - $q - 9) : "");
+            $self->{"extra"} .= $more;
+            $p = $e + core::byte_length($close);
+            $self->{"from"} = $p;
+            next;
+        }
+        $self->{"to"} = $q;
+        my int $from = $q + 1;
+        my int $e = 0;
+        while (1) {
+            $e = index($s, ">", $from);
+            if ($e < 0) {
+                $self->fail("it is cut off");
+            }
+            # a ">" inside quotes does not end the tag
+            my str $piece = core::byte_substr($s, $from, $e - $from);
+            $piece =~ s/"[^"]*"|'[^']*'//g;
+            if ($piece !~ /(["'])/) {
+                last;
+            }
+            my str $quote = $1;
+            my int $end = index($s, $quote, $e);
+            if ($end < 0) {
+                $self->fail("it is cut off");
+            }
+            $from = $end + 1;
+        }
+        my str $tag = core::byte_substr($s, $q + 1, $e - $q - 1);
+        $self->{"p"} = $e + 1;
+        my int $kind = 1;
+        $self->{"empty"} = 0;
+        if ($c == 47) {
+            $kind = 2;
+        } elsif (core::get_byte($s, $e - 1) == 47) {
+            $self->{"empty"} = 1;
+        }
+        if ($tag !~ /^\/?(?:[^\s:\/>"'=]+:)?([^\s:\/>"'=]+)/) {
+            $self->fail("it is not well-formed");
+        }
+        $self->{"name"} = $1;
+        $self->{"tag"} = $tag;
+        $self->{"kind"} = $kind;
+        return $kind;
+    }
+    return 0;
+}
+
+# text with its entities replaced; still bytes
+func plain(str $t, str $part) str {
+    if (index($t, "&") < 0) {
+        return $t;
+    }
+    if ($t =~ /&(?!(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[0-9A-Fa-f]{1,6});)/) {
+        die("XLSX: " . $part . ": it uses an entity that is not defined");
+    }
+    $t =~ s/&#(x?)([0-9A-Fa-f]+);/XLSX::Scan::_char($1, $2, $part)/eg;
+    $t = str::replace($t, "&lt;", "<");
+    $t = str::replace($t, "&gt;", ">");
+    $t = str::replace($t, "&quot;", "\"");
+    $t = str::replace($t, "&apos;", "'");
+    return core::pack("a*", str::replace($t, "&amp;", "&"));
+}
+
+# "&" comes back as an entity: it is replaced last
+func _char(str $x, str $digits, str $part) str {
+    my int $n = $x ne "" ? hex($digits) : int($digits);
+    if ($n == 38) {
+        return "&amp;";
+    }
+    if (($n < 32 && $n != 9 && $n != 10 && $n != 13) || ($n >= 0xd800 && $n < 0xe000) || $n > 0x10ffff) {
+        die("XLSX: " . $part . ": &#" . $x . $digits . "; is not a character");
+    }
+    return core::pack("a*", chr($n));
+}
+
+func text(scalar $self) str {
+    my str $t = core::byte_substr($self->{"s"}, $self->{"from"}, $self->{"to"} - $self->{"from"});
+    return $self->{"extra"} . plain($t, $self->{"part"});
+}
+
+# the text of the current element, which holds no other
+func leaf(scalar $self, str $what) str {
+    my int $k = $self->next();
+    if ($k != 2) {
+        $self->fail($k == 0 ? "it is cut off" : "there is an element inside " . $what);
+    }
+    return $self->text();
+}
+
+# an attribute of the current tag (the prefix belongs to its name), or undef
+func attr(scalar $self, str $name) scalar {
+    if ($self->{"tag"} =~ /\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)')/) {
+        my scalar $a = $1;
+        my scalar $b = $2;
+        return plain((defined($a) && $a ne "") ? $a : ($b // ""), $self->{"part"});
+    }
+    return undef;
+}
+
+# skips to the end of the element whose start tag is the current one
+func skip(scalar $self) void {
+    if ($self->{"empty"}) {
+        return;
+    }
+    my int $depth = 1;
+    while ($depth > 0) {
+        my int $k = $self->next();
+        if ($k == 0) {
+            $self->fail("it is cut off");
+        }
+        if ($k == 2) {
+            $depth = $depth - 1;
+        } elsif (!$self->{"empty"}) {
+            $depth = $depth + 1;
+        }
+    }
+}
+
+# characters, not bytes
+func chars(str $t) str {
+    return $t =~ /[\x80-\xff]/ ? core::pack("U0a*", $t) : $t;
+}
+
+# Excel's _xHHHH_
+func unescape(str $t) str {
+    if (index($t, "_x") >= 0) {
+        $t =~ s/_x([0-9A-Fa-f]{4})_/chr(hex($1))/eg;
+    }
+    return $t;
+}
+
+# the text of the current <si> or <is>: its <t> elements, without the reading
+# aids (<rPh>)
+func rich_text(scalar $self) str {
+    if ($self->{"empty"}) {
+        return "";
+    }
+    my str $out = "";
+    my str $end = $self->{"name"};
+    while (1) {
+        my int $k = $self->next();
+        if ($k == 0) {
+            $self->fail("it is cut off");
+        }
+        my str $n = $self->{"name"};
+        if ($k == 2) {
+            if ($n eq $end) {
+                return unescape(chars($out));
+            }
+        } elsif ($n eq "rPh") {
+            $self->skip();
+        } elsif ($n eq "t" && !$self->{"empty"}) {
+            $out .= $self->leaf("a text");
+        }
+    }
+    return "";
+}
+
+# ==== reader ==============================================================
+
+package XLSX::Reader;
+
+func new(scalar $class, scalar $file, scalar $options = undef) scalar {
+    if (!defined($file) || ref($file) ne "" || "" . $file eq "") {
+        die("XLSX::Reader->new: no file name given");
+    }
+    return _open("" . $class, $file, undef, $options);
+}
+
+func from_string(scalar $class, scalar $bytes, scalar $options = undef) scalar {
+    if (!defined($bytes) || ref($bytes) ne "") {
+        die("XLSX::Reader->from_string: no data given");
+    }
+    return _open("" . $class, undef, "" . $bytes, $options);
+}
+
+private func _open(str $class, scalar $file, scalar $bytes, scalar $options) scalar {
+    my hash %self = ();
+    $self{"dates"} = "iso";
+    $self{"max"} = 268435456;
+    if (defined($options)) {
+        if (ref($options) ne "HASH") {
+            die("XLSX::Reader: the options are not a hash reference");
+        }
+        foreach my $k (keys(%{$options})) {
+            my str $v = "" . ($options->{$k} // "");
+            if ($k eq "dates") {
+                if ($v ne "iso" && $v ne "serial") {
+                    die("XLSX::Reader: dates must be iso or serial");
+                }
+                $self{"dates"} = $v;
+            } elsif ($k eq "max_part") {
+                if ($v !~ /^\d{1,9}$/ || $v < 1 || $v > 268435456) {
+                    die("XLSX::Reader: max_part must be a number from 1 to 268435456");
+                }
+                $self{"max"} = int($v);
+            } else {
+                die("XLSX::Reader: unknown option '" . $k . "'");
+            }
+        }
+    }
+    my str $what = $file // "the data";
+    my str $why = "";
+    my scalar $old = Archive::Zip::setErrorHandler(func ($m) { $why = $m; });
+    my scalar $zip = Archive::Zip->new();
+    my int $st = defined($file) ? $zip->read($file) : $zip->readFromString($bytes);
+    Archive::Zip::setErrorHandler($old);
+    if ($st != 0) {
+        my str $hint = "";
+        if (defined($bytes) ? core::byte_substr($bytes, 0, 4) eq "\xd0\xcf\x11\xe0" : 0) {
+            $hint = " (an .xls or an encrypted file?)";
+        }
+        die("XLSX: " . $what . " cannot be read: " . $why . $hint);
+    }
+    $self{"zip"} = $zip;
+    my scalar $o = bless(\%self, $class);
+    $o->_load();
+    return $o;
+}
+
+func _part(scalar $self, str $name, int $needed) scalar {
+    my scalar $m = $self->{"zip"}->memberNamed($name);
+    if (!defined($m)) {
+        if ($needed) {
+            die("XLSX: there is no " . $name . " in the file; it is not an .xlsx or it is damaged");
+        }
+        return undef;
+    }
+    if ($m->uncompressedSize() > $self->{"max"}) {
+        die("XLSX: " . $name . " has " . $m->uncompressedSize() . " bytes, more than the limit of " . $self->{"max"});
+    }
+    my str $why = "";
+    my scalar $old = Archive::Zip::setErrorHandler(func ($e) { $why = $e; });
+    my scalar $d = $m->contents();
+    Archive::Zip::setErrorHandler($old);
+    if (!defined($d)) {
+        die("XLSX: " . $name . " cannot be read: " . $why);
+    }
+    return $d;
+}
+
+# the relationships of a part: Id -> [end of the type, path]
+func _rels(scalar $self, str $of) scalar {
+    my hash %r = ();
+    my str $dir = "";
+    my str $base = $of;
+    if ($of =~ /^(.*\/)([^\/]*)$/s) {
+        $dir = $1;
+        $base = $2;
+    }
+    my str $file = $dir . "_rels/" . $base . ".rels";
+    my scalar $xml = $self->_part($file, 0);
+    if (!defined($xml)) {
+        return \%r;
+    }
+    my scalar $x = XLSX::Scan->new($xml, $file);
+    while ($x->next()) {
+        if ($x->{"kind"} == 1 && $x->{"name"} eq "Relationship") {
+            my scalar $id = $x->attr("Id");
+            my scalar $target = $x->attr("Target");
+            if (!defined($id) || !defined($target) || ($x->attr("TargetMode") // "") eq "External") {
+                next;
+            }
+            my str $type = $x->attr("Type") // "";
+            $type =~ s/^.*\///s;
+            my array @path = ();
+            foreach my str $p (split(/\//, $target =~ /^\// ? $target : $dir . $target)) {
+                if ($p eq "..") {
+                    pop(@path);
+                } elsif ($p ne "" && $p ne ".") {
+                    push(@path, $p);
+                }
+            }
+            $r{$id} = [$type, join("/", @path)];
+        }
+    }
+    return \%r;
+}
+
+func _load(scalar $self) void {
+    my str $book = "xl/workbook.xml";
+    my scalar $top = $self->_rels("");
+    foreach my $id (sort(keys(%{$top}))) {
+        if ($top->{$id}->[0] eq "officeDocument") {
+            $book = $top->{$id}->[1];
+        }
+    }
+    my scalar $rels = {};
+    my array @sheets = ();
+    $self->{"d1904"} = 0;
+    my scalar $x = XLSX::Scan->new($self->_part($book, 1), $book);
+    $rels = $self->_rels($book);
+    while ($x->next()) {
+        if ($x->{"kind"} != 1) {
+            next;
+        }
+        if ($x->{"name"} eq "workbookPr") {
+            $self->{"d1904"} = ($x->attr("date1904") // "0") =~ /^(1|true|on)$/ ? 1 : 0;
+        } elsif ($x->{"name"} eq "sheet") {
+            my scalar $name = $x->attr("name");
+            my scalar $id = $x->attr("[A-Za-z0-9_.-]+:id");
+            if (!defined($name) || !defined($id) || !exists($rels->{$id})) {
+                die("XLSX: " . $book . ": a sheet without a name or without a part");
+            }
+            if ($rels->{$id}->[0] eq "worksheet") {
+                push(@sheets, [XLSX::Scan::chars($name), $rels->{$id}->[1], ($x->attr("state") // "visible") ne "visible" ? 1 : 0]);
+            }
+        }
+    }
+    $self->{"sheets"} = \@sheets;
+    my str $sst = "";
+    my str $styles = "";
+    foreach my $id (sort(keys(%{$rels}))) {
+        if ($rels->{$id}->[0] eq "sharedStrings") {
+            $sst = $rels->{$id}->[1];
+        } elsif ($rels->{$id}->[0] eq "styles") {
+            $styles = $rels->{$id}->[1];
+        }
+    }
+    $self->{"sst_file"} = $sst;
+    $self->{"sst"} = undef;
+    $self->_load_styles($styles);
+}
+
+private func _builtin_format(int $id) str {
+    if ($id >= 14 && $id <= 22) {
+        return ("mm-dd-yy", "d-mmm-yy", "d-mmm", "mmm-yy", "h:mm AM/PM", "h:mm:ss AM/PM", "h:mm", "h:mm:ss", "m/d/yy h:mm")[$id - 14];
+    }
+    if (($id >= 27 && $id <= 36) || ($id >= 50 && $id <= 58)) {
+        # dates in East Asian versions of Excel
+        return $id >= 32 && $id <= 35 ? "h:mm:ss" : "yyyy/m/d";
+    }
+    if ($id >= 45 && $id <= 49) {
+        return ("mm:ss", "[h]:mm:ss", "mmss.0", "##0.0E+0", "\@")[$id - 45];
+    }
+    if ($id >= 1 && $id <= 4) {
+        return ("0", "0.00", "#,##0", "#,##0.00")[$id - 1];
+    }
+    if ($id >= 9 && $id <= 13) {
+        return ("0%", "0.00%", "0.00E+00", "# ?" . "/?", "# ?" . "?/" . "?" . "?")[$id - 9];
+    }
+    if ($id >= 37 && $id <= 40) {
+        return ("#,##0 ;(#,##0)", "#,##0 ;[Red](#,##0)", "#,##0.00;(#,##0.00)", "#,##0.00;[Red](#,##0.00)")[$id - 37];
+    }
+    return "General";
+}
+
+# for each cell style [format, kind]
+func _load_styles(scalar $self, str $file) void {
+    my array @xf = ();
+    my hash %fmt = ();
+    my hash %made = ();
+    my scalar $xml = $file ne "" ? $self->_part($file, 0) : undef;
+    if (defined($xml)) {
+        my scalar $x = XLSX::Scan->new($xml, $file);
+        my int $in = 0;
+        while ($x->next()) {
+            my str $n = $x->{"name"};
+            if ($n eq "cellXfs") {
+                $in = $x->{"kind"} == 1 && !$x->{"empty"} ? 1 : 0;
+            } elsif ($x->{"kind"} != 1) {
+                next;
+            } elsif ($n eq "numFmt") {
+                $fmt{$x->attr("numFmtId") // ""} = XLSX::Scan::chars($x->attr("formatCode") // "");
+            } elsif ($n eq "xf" && $in) {
+                my str $id = $x->attr("numFmtId") // "0";
+                if (!exists($made{$id})) {
+                    my str $f = $fmt{$id} // ($id =~ /^\d{1,6}$/ ? _builtin_format(int($id)) : "General");
+                    $made{$id} = [$f, XLSX::_format_kind($f)];
+                }
+                push(@xf, $made{$id});
+            }
+        }
+    }
+    $self->{"xf"} = \@xf;
+}
+
+func _strings(scalar $self) scalar {
+    if (!defined($self->{"sst"})) {
+        my array @l = ();
+        my str $file = $self->{"sst_file"};
+        my scalar $xml = $file ne "" ? $self->_part($file, 0) : undef;
+        if (defined($xml)) {
+            my scalar $x = XLSX::Scan->new($xml, $file);
+            my int $last = 1;
+            while ($last) {
+                $last = $x->next();
+                if ($last == 1 && $x->{"name"} eq "si") {
+                    push(@l, $x->rich_text());
+                }
+            }
+        }
+        $self->{"sst"} = \@l;
+    }
+    return $self->{"sst"};
+}
+
+func sheet_names(scalar $self) array {
+    return map { $_->[0]; } @{$self->{"sheets"}};
+}
+
+func sheet(scalar $self, scalar $which = 0) scalar {
+    my scalar $list = $self->{"sheets"};
+    my scalar $found = undef;
+    if (typeof($which) eq "int") {
+        if ($which >= 0 && $which < scalar(@{$list})) {
+            $found = $list->[$which];
+        }
+    } else {
+        foreach my $s (@{$list}) {
+            if ($s->[0] eq "" . ($which // "")) {
+                $found = $s;
+                last;
+            }
+        }
+    }
+    if (!defined($found)) {
+        die("XLSX: there is no sheet '" . ($which // "undef") . "'");
+    }
+    my hash %s = ();
+    $s{"book"} = $self;
+    $s{"name"} = $found->[0];
+    $s{"hidden"} = $found->[2];
+    $s{"x"} = XLSX::Scan->new($self->_part($found->[1], 1), $found->[1]);
+    $s{"row"} = 0;
+    $s{"plain"} = 1;               # rows may be read whole (_quick)
+    $s{"row_end"} = -1;
+    $s{"state"} = 0;               # 0 in front of the rows, 1 in them, 2 behind
+    return bless(\%s, "XLSX::ReaderSheet");
+}
+
+package XLSX::ReaderSheet;
+
+func name(scalar $self) str {
+    return $self->{"name"};
+}
+
+func hidden(scalar $self) int {
+    return $self->{"hidden"};
+}
+
+func row_number(scalar $self) int {
+    return $self->{"row"};
+}
+
+func rewind(scalar $self) void {
+    $self->{"x"}->{"p"} = 0;
+    $self->{"row_end"} = -1;
+    $self->{"row"} = 0;
+    $self->{"state"} = 0;
+}
+
+func next_row(scalar $self) scalar {
+    return $self->_row(0);
+}
+
+func next_cells(scalar $self) scalar {
+    return $self->_row(1);
+}
+
+func _row(scalar $self, int $full) scalar {
+    my scalar $x = $self->{"x"};
+    while ($self->{"state"} < 2) {
+        my int $k = $x->next();
+        my str $n = $x->{"name"};
+        if ($k == 0) {
+            if ($self->{"state"} == 1) {
+                $x->fail("it is cut off");
+            }
+            $self->{"state"} = 2;
+        } elsif ($n eq "sheetData") {
+            $self->{"state"} = ($k == 1 && !$x->{"empty"} && $self->{"state"} == 0) ? 1 : 2;
+        } elsif ($k == 1 && $n eq "row" && $self->{"state"} == 1) {
+            my scalar $r = $x->attr("r");
+            my int $at = $self->{"row"} + 1;
+            if (defined($r)) {
+                if ($r !~ /^\d{1,7}$/ || $r < $at) {
+                    $x->fail("row " . $r . " comes after row " . $self->{"row"});
+                }
+                $at = int($r);
+            }
+            if ($at > 1048576) {
+                $x->fail("it has more than 1048576 rows");
+            }
+            $self->{"row"} = $at;
+            return $self->_cells($x, $full);
+        } elsif ($k == 1 && $self->{"state"} == 1) {
+            $x->skip();
+        }
+    }
+    return undef;
+}
+
+# the value of a cell from what is in the file: [type, value]
+private func _value(scalar $self, int $c, str $t, int $st, scalar $raw, scalar $text) array {
+    my scalar $x = $self->{"x"};
+    my scalar $book = $self->{"book"};
+    my scalar $xf = $book->{"xf"};
+    my str $type = "empty";
+    my scalar $v = undef;
+    if ($t eq "inlineStr") {
+        if (defined($text)) {
+            $type = "text";
+            $v = $text;
+        }
+    } elsif (defined($raw) && ($raw ne "" || $t eq "str")) {
+        if ($t eq "s") {
+            my scalar $sst = $book->{"sst"} // $book->_strings();
+            if ($raw !~ /^\s*\d{1,9}\s*$/ || $raw >= scalar(@{$sst})) {
+                $x->fail("cell " . XLSX::column_name($c) . $self->{"row"} . ": there is no text " . $raw);
+            }
+            $type = "text";
+            $v = $sst->[int($raw)];
+        } elsif ($t eq "n") {
+            if ($raw =~ /^-?\d{1,15}$/) {
+                $v = int($raw);
+            } elsif ($raw =~ /^\s*[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*$/) {
+                $v = $raw + 0.0;
+            } else {
+                $x->fail("cell " . XLSX::column_name($c) . $self->{"row"} . ": '" . core::byte_substr($raw, 0, 40) . "' is not a number");
+            }
+            $type = "number";
+            my scalar $style = $st < scalar(@{$xf}) ? $xf->[$st] : undef;
+            if (defined($style) && $style->[1] ne "") {
+                my str $kind = $style->[1];
+                # as Excel's day 0: a time of day
+                if ($kind ne "duration" && $kind ne "time" && $v >= 0 && $v < 1 && !$book->{"d1904"}) {
+                    $kind = "time";
+                } elsif ($kind eq "time" && $v >= 1) {
+                    $kind = "datetime";
+                } elsif ($kind eq "date" && $v != int($v)) {
+                    $kind = "datetime";
+                }
+                my str $d = XLSX::serial_to_text($v, $book->{"d1904"}, $kind);
+                if ($d ne "") {
+                    $type = $kind;
+                    if ($book->{"dates"} ne "serial") {
+                        $v = $d;
+                    }
+                }
+            }
+        } elsif ($t eq "b") {
+            $type = "bool";
+            $v = $raw =~ /^\s*(1|true)\s*$/ ? 1 : 0;
+        } elsif ($t eq "e") {
+            $type = "error";
+            $v = $raw;
+        } elsif ($t eq "str") {
+            $type = "text";
+            $v = XLSX::Scan::unescape(XLSX::Scan::chars($raw));
+        } elsif ($t eq "d") {
+            # a date as text (strict files)
+            $raw =~ s/Z$//;
+            $raw =~ s/T/ /;
+            $type = $raw =~ /:/ ? ($raw =~ /-/ ? "datetime" : "time") : "date";
+            $v = $raw;
+        } else {
+            $x->fail("cell " . XLSX::column_name($c) . $self->{"row"} . ": unknown type " . $t);
+        }
+    }
+    my array @r = ($type, $v);
+    return @r;
+}
+
+# adds a cell to the row
+private func _put(scalar $self, scalar $out, int $c, str $t, int $st, scalar $raw, scalar $text, scalar $formula, int $full) void {
+    my ($type, $v) = _value($self, $c, $t, $st, $raw, $text);
+    if ($full) {
+        my scalar $xf = $self->{"book"}->{"xf"};
+        my hash %h = ();
+        $h{"ref"} = XLSX::column_name($c) . $self->{"row"};
+        $h{"column"} = $c;
+        $h{"type"} = $type;
+        $h{"value"} = $v;
+        if (defined($formula)) {
+            $h{"formula"} = $formula;
+        }
+        $h{"format"} = $st < scalar(@{$xf}) ? $xf->[$st]->[0] : "General";
+        push(@{$out}, \%h);
+    } elsif ($type ne "empty") {
+        my int $gap = $c - scalar(@{$out});
+        while ($gap > 0) {
+            push(@{$out}, undef);
+            $gap = $gap - 1;
+        }
+        push(@{$out}, $v);
+    }
+}
+
+# A row in the usual form, whole: every byte of it must be part of a cell like
+# <c r="A1" s="1" t="s"><v>5</v></c>. Returns 0, with nothing done, otherwise.
+private func _quick(scalar $self, scalar $x, scalar $out, int $full) int {
+    my scalar $s = $x->{"s"};
+    my int $p = $x->{"p"};
+    if ($self->{"plain"} == 0) {
+        return 0;
+    }
+    # the next "</row>"; looked for again only behind the last one
+    my int $e = $self->{"row_end"};
+    if ($e < $p) {
+        $e = index($s, "</row>", $p);
+        if ($e < 0) {
+            $self->{"plain"} = 0;
+            return 0;
+        }
+        $self->{"row_end"} = $e;
+    }
+    my str $row = core::byte_substr($s, $p, $e - $p);
+    my array @m = ($row =~ /(<c r="([A-Z]{1,3})([0-9]{1,7})"(?: s="([0-9]{1,6})")?(?: t="([a-z]+)")?(?:\/>|>(?:<f>([^<&]*)<\/f>)?<v>([^<&]*)<\/v><\/c>))/g);
+    my int $n = scalar(@m);
+    my int $i = 0;
+    my int $len = 0;
+    while ($i < $n) {
+        $len = $len + core::byte_length($m[$i]);
+        $i = $i + 7;
+    }
+    if ($len != $e - $p) {
+        if ($e - $p > 1000000) {
+            $self->{"plain"} = 0;
+        }
+        return 0;
+    }
+    my str $rn = "" . $self->{"row"};
+    my scalar $book = $self->{"book"};
+    my scalar $xf = $book->{"xf"};
+    my scalar $sst = $book->{"sst"};
+    my int $nx = scalar(@{$xf});
+    my int $ns = defined($sst) ? scalar(@{$sst}) : 0;
+    my int $next = 0;
+    $i = 0;
+    while ($i < $n) {
+        my str $l = $m[$i + 1];
+        my int $c = _col($l);
+        if ($c < $next || $c >= 16384 || $m[$i + 2] ne $rn) {
+            $x->fail("cell " . $l . $m[$i + 2] . " is not where it belongs");
+        }
+        $next = $c + 1;
+        my str $t = $m[$i + 4] // "";
+        my str $sid = $m[$i + 3] // "";
+        my int $st = $sid ne "" ? int($sid) : 0;
+        my scalar $raw = $m[$i + 6];
+        if (!$full) {
+            # texts and plain whole numbers without a call
+            if ($t eq "s") {
+                if (defined($raw) && $raw =~ /^\d{1,9}$/ && $raw < $ns) {
+                    while (scalar(@{$out}) < $c) {
+                        push(@{$out}, undef);
+                    }
+                    push(@{$out}, $sst->[int($raw)]);
+                    $i = $i + 7;
+                    next;
+                }
+            } elsif ($t eq "" && defined($raw) && $raw =~ /^-?\d{1,15}$/ && ($st >= $nx || $xf->[$st]->[1] eq "")) {
+                while (scalar(@{$out}) < $c) {
+                    push(@{$out}, undef);
+                }
+                push(@{$out}, int($raw));
+                $i = $i + 7;
+                next;
+            }
+        }
+        my scalar $f = $m[$i + 5];
+        if (defined($f)) {
+            $f = $f eq "" ? undef : XLSX::Scan::chars($f);
+        }
+        _put($self, $out, $c, $t eq "" ? "n" : $t, $st, $raw, undef, $f, $full);
+        $i = $i + 7;
+    }
+    $x->{"p"} = $e + 6;
+    return 1;
+}
+
+private func _cells(scalar $self, scalar $x, int $full) scalar {
+    my array @out = ();
+    if ($x->{"empty"}) {
+        return \@out;
+    }
+    if (_quick($self, $x, \@out, $full)) {
+        return \@out;
+    }
+    my int $next = 0;
+    while (1) {
+        my int $k = $x->next();
+        if ($k == 0) {
+            $x->fail("it is cut off");
+        }
+        if ($k == 2) {
+            if ($x->{"name"} eq "row") {
+                return \@out;
+            }
+            next;
+        }
+        if ($x->{"name"} ne "c") {
+            $x->skip();
+            next;
+        }
+        my str $tag = $x->{"tag"};
+        my int $empty = $x->{"empty"};
+        my int $c = $next;
+        if ($tag =~ /\sr="([A-Z]{1,3})(\d+)"/) {
+            my str $rn = $2;
+            $c = _col($1);
+            if ($c < $next || $c >= 16384 || $rn ne "" . $self->{"row"}) {
+                $x->fail("cell " . $1 . $2 . " is not where it belongs");
+            }
+        } elsif (defined($x->attr("r"))) {
+            my str $r = $x->attr("r");
+            if ($r !~ /^([A-Za-z]{1,3})(\d+)$/ || $2 ne "" . $self->{"row"}) {
+                $x->fail("cell " . $r . " is not where it belongs");
+            }
+            $r =~ s/\d+$//;
+            $c = _col(uc($r));
+            if ($c < $next || $c >= 16384) {
+                $x->fail("cell " . $r . $self->{"row"} . " is not where it belongs");
+            }
+        }
+        if ($c >= 16384) {
+            $x->fail("row " . $self->{"row"} . " has more than 16384 cells");
+        }
+        $next = $c + 1;
+        my str $t = $tag =~ /\st=["']([A-Za-z]+)["']/ ? $1 : "n";
+        my int $st = $tag =~ /\ss=["'](\d{1,6})["']/ ? int($1) : 0;
+        my scalar $raw = undef;
+        my scalar $text = undef;
+        my scalar $formula = undef;
+        if (!$empty) {
+            while (1) {
+                my int $j = $x->next();
+                if ($j == 0) {
+                    $x->fail("it is cut off");
+                }
+                my str $n = $x->{"name"};
+                if ($j == 2) {
+                    if ($n eq "c") {
+                        last;
+                    }
+                } elsif ($n eq "v" || $n eq "f") {
+                    my str $got = "";
+                    if (!$x->{"empty"}) {
+                        $got = $x->leaf("<" . $n . ">");
+                    }
+                    if ($n eq "v") {
+                        $raw = $got;
+                    } else {
+                        $formula = XLSX::Scan::chars($got);
+                    }
+                } elsif ($n eq "is") {
+                    $text = $x->rich_text();
+                } else {
+                    $x->skip();
+                }
+            }
+        }
+        _put($self, \@out, $c, $t, $st, $raw, $text, $formula, $full);
+    }
+    return \@out;
+}
+
+private func _col(str $s) int {
+    my int $n = 0;
+    my int $i = 0;
+    my int $l = core::byte_length($s);
+    while ($i < $l) {
+        $n = $n * 26 + core::get_byte($s, $i) - 64;
+        $i = $i + 1;
+    }
+    return $n - 1;
+}
+
+func all(scalar $self) array {
+    my array @rows = ();
+    my int $cells = 0;
+    $self->rewind();
+    while (my $r = $self->next_row()) {
+        while (scalar(@rows) < $self->{"row"} - 1) {
+            push(@rows, []);
+        }
+        $cells = $cells + scalar(@{$r});
+        if ($cells > 50000000) {
+            die("XLSX: sheet '" . $self->{"name"} . "' has more than 50000000 cells; read it with next_row");
+        }
+        push(@rows, $r);
+    }
+    return @rows;
+}
+
+func merged(scalar $self) array {
+    my array @m = ();
+    my scalar $x = XLSX::Scan->new($self->{"x"}->{"s"}, $self->{"x"}->{"part"});
+    # they come after the rows
+    my int $p = index($x->{"s"}, "mergeCells", 0);
+    if ($p < 0) {
+        return @m;
+    }
+    while ($p > 0 && core::get_byte($x->{"s"}, $p) != 60) {
+        $p = $p - 1;
+    }
+    $x->{"p"} = $p;
+    while ($x->next()) {
+        if ($x->{"kind"} == 1 && $x->{"name"} eq "mergeCell") {
+            push(@m, $x->attr("ref") // "");
+        } elsif ($x->{"kind"} == 2 && $x->{"name"} eq "mergeCells") {
+            last;
+        }
+    }
+    return @m;
+}

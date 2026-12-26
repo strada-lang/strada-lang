@@ -1,0 +1,59 @@
+alias: [{"a":{"k":1},"b":{"k":1},"c":[{"k":1},"str","str"]}]
+merge: [{"base":{"image":"app","n":1},"two":{"image":"app","n":1,"n2":1,"z":6},"web":{"image":"app","n":2},"x":{"n":5,"z":6}}]
+compose: [{"services":{"web":{"command":["nginx","-g","daemon off;"],"image":"nginx:1.25","logging":{"driver":"json-file","options":{"max-size":"10m"}},"ports":["80:80","443:443"]}},"x-logging":{"driver":"json-file","options":{"max-size":"10m"}}}]
+anchor on own line: [{"a":[1,2],"b":[3],"c":{"d":[1,2]}}]
+anchored keys: [{"b":"key","key":"again"}]
+quoted lines: [{"a":"one two\nthreefour  five","b":"it's folded"}]
+plain lines: [{"a":"one two\nthree","b":"http://x/y#z","c":"a:b"}]
+blocks: [{"f":"a b\nc\n  d\ne\n","i":"  q\n","k":"x\n\n","l":"a\n b\n\nc\n","s":"y z"}]
+sequences: [[[1,2],{"a":1,"b":["x"]},["z"],null,{"k":null}]]
+flow: [{"a":[1,2,{"b":"c"}],"d":1,"e":null,"f":null,"g":"h","i":[{"k":"v"},{"q":"r"}],"u":"http://x:1/"}]
+explicit keys: [{"a":1,"block\n":["x"],"lonely":null}]
+scalars: [[null,null,null,1,0,1,12,-3,4,1.5,1000,755,"0x1F","2024-01-01",18446744073709551615,"12",0.5]]
+tags: [["12",12,3,"hello",null,1,"7"]]
+documents: ["a","b\n",null,{"d":1}]
+escapes: ["Aé😀😀\t/\u001b"]
+text: [{"b":2,"kéy":"日本"}]
+empty: []
+e1: error: YAML parse error: unknown alias *nope at line 1
+e2: error: YAML parse error: alias *a is inside the value it names at line 1
+e3: error: YAML parse error: a mapping cannot start here at line 1
+e4: error: YAML parse error: a mapping cannot start here at line 2
+e5: error: YAML parse error: a tab used for indentation at line 2
+e6: error: YAML parse error: unterminated [ or { at line 1
+e7: error: YAML parse error: unterminated quoted string at line 1
+e8: error: YAML parse error: unknown tag !Ref at line 1
+e9: error: YAML parse error: unexpected text after a value at line 1
+e10: error: YAML parse error: expected 'key: value' at line 2
+e11: error: YAML parse error: a collection as a mapping key at line 1
+e12: error: YAML parse error: unknown escape \d in double-quoted string
+e13: error: YAML parse error: the value of << must be a mapping or a list of mappings at line 1
+e14: error: YAML parse error: unexpected '@' at line 1
+e15: error: YAML: maximum nesting depth (64) exceeded
+e16: error: YAML parse error: block scalar line indented less than block indent at line 3
+e17: error: YAML parse error: unexpected text after a value at line 1
+e18: error: YAML parse error: a sequence cannot start here at line 1
+shared: 21 x
+changed
+k:
+  - '<<'
+  - '...'
+  - '0x1F'
+  - '1_000'
+  - '2024-01-01'
+  - ''
+  - ' s'
+  - 'a: b'
+  - 'yes'
+  - "a\nb\tc"
+  - 1
+  - '1'
+  - 2.5
+  - ~
+  - '='
+  - ',x'
+  - it's
+  - ']'
+same
+YAML: cannot read 'no/such/file.yaml': No such file or directory
+--- stderr ---

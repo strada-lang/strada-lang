@@ -1,0 +1,232 @@
+== Unified
+--- a.txt	Thu Jan  1 00:00:00 1970
++++ b.txt	Tue Feb 10 00:00:00 1970
+@@ -1,10 +1,11 @@
+ one
+-two
++2
+ three
+ four
+ five
+ six
+ seven
+-eight
++eight and a half
+ nine
+ ten
++eleven
+\ No newline at end of file
+== Unified, context 1
+@@ -1,3 +1,3 @@
+ one
+-two
++2
+ three
+@@ -7,4 +7,5 @@
+ seven
+-eight
++eight and a half
+ nine
+ ten
++eleven
+\ No newline at end of file
+== Context
+*** a.txt	Thu Jan  1 00:00:00 1970
+--- b.txt	Tue Feb 10 00:00:00 1970
+***************
+*** 1,10 ****
+  one
+! two
+  three
+  four
+  five
+  six
+  seven
+! eight
+  nine
+  ten
+--- 1,11 ----
+  one
+! 2
+  three
+  four
+  five
+  six
+  seven
+! eight and a half
+  nine
+  ten
++ eleven
+\ No newline at end of file
+== Context, context 1
+***************
+*** 1,3 ****
+  one
+! two
+  three
+--- 1,3 ----
+  one
+! 2
+  three
+***************
+*** 7,10 ****
+  seven
+! eight
+  nine
+  ten
+--- 7,11 ----
+  seven
+! eight and a half
+  nine
+  ten
++ eleven
+\ No newline at end of file
+== OldStyle
+2c2
+< two
+---
+> 2
+8c8
+< eight
+---
+> eight and a half
+10a11
+> eleven
+\ No newline at end of file
+== OldStyle, context 1
+2c2
+< two
+---
+> 2
+8c8
+< eight
+---
+> eight and a half
+10a11
+> eleven
+\ No newline at end of file
+== Table
++---+--------------------------+---+--------------------------+
+|   |a.txt                     |   |b.txt                     |
+|   |Thu Jan  1 00:00:00 1970  |   |Tue Feb 10 00:00:00 1970  |
++---+--------------------------+---+--------------------------+
+|  1|one                       |  1|one                       |
+*  2|two                       *  2|2                         *
+|  3|three                     |  3|three                     |
+|  4|four                      |  4|four                      |
+|  5|five                      |  5|five                      |
+|  6|six                       |  6|six                       |
+|  7|seven                     |  7|seven                     |
+*  8|eight                     *  8|eight and a half          *
+|  9|nine                      |  9|nine                      |
+| 10|ten                       | 10|ten                       |
+|   |                          * 11|eleven                    *
++---+--------------------------+---+--------------------------+
+== Table, context 1
++---+-------+---+------------------+
+| Ln|       | Ln|                  |
++---+-------+---+------------------+
+|  1|one    |  1|one               |
+*  2|two    *  2|2                 *
+|  3|three  |  3|three             |
++---+-------+---+------------------+
+|  7|seven  |  7|seven             |
+*  8|eight  *  8|eight and a half  *
+|  9|nine   |  9|nine              |
+| 10|ten    | 10|ten               |
+|   |       * 11|eleven            *
++---+-------+---+------------------+
+== same
+== to nothing
+@@ -1,10 +0,0 @@
+-one
+-two
+-three
+-four
+-five
+-six
+-seven
+-eight
+-nine
+-ten
++-+--+--+---+
+| |  * 1|x  *
++-+--+--+---+
+== arrays
++--+---+--+---+
+* 0|a  *  |   |
+| 1|b  | 0|b  |
+|  |   * 1|c  *
++--+---+--+---+
+== key
+@@ -1,2 +1,2 @@
+ A
+-b
++c
+== output 3 hunks in 11 parts
+@@ -2 +2 @@
+-two
++2
+@@ -8 +8 @@
+-eight
++eight and a half
+@@ -10,0 +11 @@
++eleven
+\ No newline at end of file
+200 pairs, 4 styles: 4098296007
+--- patch
+round trips that failed: 0
+--- DIR/a	Thu Jan  1 00:00:00 1970
++++ DIR/b	Thu Jan  1 00:01:00 1970
+@@ -2 +2 @@
+-two
++2
+@@ -8 +8 @@
+-eight
++eight and a half
+@@ -10,0 +11 @@
++eleven
+\ No newline at end of file
+2c2
+< two
+---
+> 2
+8c8
+< eight
+---
+> eight and a half
+10a11
+> eleven
+\ No newline at end of file
+a
+B
+BB
+c
+x
+[same
+]
+other text: Text::Diff::apply_unified: hunk 1: line 2 of the text is not what the diff says
+moved: Text::Diff::apply_unified: hunk 1: line 1 of the text is not what the diff says
+short text: Text::Diff::apply_unified: hunk 1: the text ends at line 1
+beyond the text: Text::Diff::apply_unified: hunk 1: it starts at line 9, the text has 1
+count too high: Text::Diff::apply_unified: hunk 1: the diff ends inside it
+count too low: Text::Diff::apply_unified: line 5 of the diff is not a hunk header
+new line number: Text::Diff::apply_unified: hunk 1: its line numbers do not fit together (new text at 2, the diff says 7)
+order: Text::Diff::apply_unified: hunk 2: it overlaps the hunk before it or is out of order
+newline missing in the text: Text::Diff::apply_unified: hunk 1: line 2 of the text is not what the diff says
+goes on after the end: Text::Diff::apply_unified: hunk 1: the text would go on after a line without a newline
+cut off: Text::Diff::apply_unified: hunk 1: the diff is cut off in line 3
+empty context line: Text::Diff::apply_unified: hunk 1: line 3 of the diff is empty (an empty context line is a space)
+bad sign: Text::Diff::apply_unified: hunk 1: line 3 of the diff does not begin with ' ', '-' or '+'
+two files: Text::Diff::apply_unified: line 6 of the diff is not a hunk header (a diff of several files?)
+no hunks: Text::Diff::apply_unified: the diff has no hunks
+not a diff: Text::Diff::apply_unified: line 1 of the diff is not part of a unified diff
+huge numbers: Text::Diff::apply_unified: hunk 1: the diff ends inside it
+option: Text::Diff: unknown option 'STYEL'
+style: Text::Diff: unknown STYLE 'Fancy'
+context: Text::Diff: CONTEXT is not a number of lines: -1
+input: Text::Diff: cannot read input A of type HASH
+no file: Text::Diff: cannot read /no/such/file: No such file or directory
+undef: Text::Diff: input A is undefined
+output: Text::Diff: unrecognized OUTPUT type: str
+--- stderr ---

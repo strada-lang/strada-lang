@@ -1,0 +1,32 @@
+GET Object: f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41 as published host;range;x-amz-content-sha256;x-amz-date
+PUT Object: 98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd as published date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class
+GET Bucket Lifecycle: fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543 as published host;x-amz-content-sha256;x-amz-date
+List Objects: 34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7 as published host;x-amz-content-sha256;x-amz-date
+query parameters: aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404 as published host
+https://my-bucket.s3.us-east-1.amazonaws.com/a%20b/%C3%BC%2B%25%3F.txt
+http://localhost:9000/my-bucket/a%20b/%C3%BC%2B%25%3F.txt
+http://my-bucket.localhost/a%20b/%C3%BC%2B%25%3F.txt
+https://my-bucket.s3.cn-north-1.amazonaws.com.cn/a%20b/%C3%BC%2B%25%3F.txt
+https://[::1]:9000/my-bucket/a%20b/%C3%BC%2B%25%3F.txt
+https://s3.us-east-1.amazonaws.com/Old_Bucket/k
+https://s3.us-east-1.amazonaws.com/with.dots/k
+no key: S3: SecretKey is required
+option: S3: unknown option 'Regoin'
+endpoint: S3: Endpoint must look like https://HOST or https://HOST:PORT
+endpoint path: S3: Endpoint must look like https://HOST or https://HOST:PORT
+region: S3: bad Region
+part size: S3: PartSize must be from 5242880 to 5368709120 bytes
+bucket: S3: 'a/b' is not a bucket name
+bucket host: S3: 'evil.com#' is not a bucket name
+empty key: S3: a key is needed
+long key: S3: a key can be 1024 bytes long at most
+undef content: S3: put() needs the content as a string
+put option: S3: unknown option 'contenttype'
+header injection: S3: header x-amz-meta-a: names and values must be printable ASCII
+header name: S3: header x-amz-meta-a b: names and values must be printable ASCII
+own header: S3: header host is set by this module
+expires: S3: expires must be from 1 to 604800 seconds
+method: S3: presign() is for GET, PUT, HEAD and DELETE
+range: S3: range must look like 0-99, 100- or -50
+no file: S3: cannot read /nonexistent: not a file
+--- stderr ---

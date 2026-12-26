@@ -46,7 +46,8 @@ Create SMTP connection. Returns blessed object or undef on failure.
 
 =head2 debug($on)
 
-Enable/disable debug output (prints SMTP conversation).
+Enable/disable debug output (prints the SMTP conversation; user names and
+passwords are left out).
 
     $smtp->debug(1);
 
@@ -383,6 +384,16 @@ func command(scalar $self, str $cmd) int {
     return $self->{"last_code"};
 }
 
+# A command that carries credentials: the debug output shows $shown instead
+private func _secret_command(scalar $self, str $cmd, str $shown) int {
+    if ($self->{"debug"} == 1) {
+        say("C: " . $shown);
+    }
+    SMTP::send_raw($self, $cmd . "\r\n");
+    SMTP::recv_response($self);
+    return $self->{"last_code"};
+}
+
 func _has_crlf(str $s) int {
     return (core::byte_index($s, "\r") >= 0 || core::byte_index($s, "\n") >= 0) ? 1 : 0;
 }
@@ -427,11 +438,11 @@ func auth(scalar $self, str $username, str $password) int {
     if ($code != 334) {
         return 0;
     }
-    $code = SMTP::command($self, core::base64_encode($username));
+    $code = SMTP::_secret_command($self, core::base64_encode($username), "(user name)");
     if ($code != 334) {
         return 0;
     }
-    $code = SMTP::command($self, core::base64_encode($password));
+    $code = SMTP::_secret_command($self, core::base64_encode($password), "(password)");
     return ($code == 235);
 }
 
@@ -439,7 +450,7 @@ func auth(scalar $self, str $username, str $password) int {
 func auth_plain(scalar $self, str $username, str $password) int {
     # PLAIN format: \0username\0password
     my str $auth_str = core::byte(0) . $username . core::byte(0) . $password;
-    my int $code = SMTP::command($self, "AUTH PLAIN " . core::base64_encode($auth_str));
+    my int $code = SMTP::_secret_command($self, "AUTH PLAIN " . core::base64_encode($auth_str), "AUTH PLAIN (credentials)");
     return ($code == 235);
 }
 

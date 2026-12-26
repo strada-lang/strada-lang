@@ -4557,10 +4557,12 @@ static int vm_regex_find_u8(VM *vm, const char *str, size_t slen, int is_utf8, c
     uint32_t opts = is_utf8 ? (PCRE2_UTF | PCRE2_UCP) : 0;
     pcre2_code *re = regex_cache_get(vm, pattern, pat_len, opts, &md, &need_free);
     if (!re) return 0;
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, start, 0, md, NULL);
+    /* is_utf8 2: a //g loop goes on in a text known to be valid UTF-8 */
+    int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, start,
+                         is_utf8 == 2 && start > 0 ? PCRE2_NO_UTF_CHECK : 0, md, NULL);
     if (rc > 0) {
         PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
-        vm_rx_record(vm, re, str, is_utf8, ov, rc, need_free);
+        vm_rx_record(vm, re, str, is_utf8 != 0, ov, rc, need_free);
         *mstart = ov[0]; *mend = ov[1];
         if (need_free) {
             pcre2_match_data_free(md);
@@ -10584,7 +10586,8 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     if (fstat(fileno(fp), &st) != 0 || S_ISDIR(st.st_mode)) {
                         fclose(fp);
                         SP_PUSH(VM_UNDEF_VAL);
-                    } else if (S_ISREG(st.st_mode)) {
+                    } else if (S_ISREG(st.st_mode) && st.st_size > 0) {
+                        /* (a /proc file says it has 0 bytes: read below) */
                         fseek(fp, 0, SEEK_END);
                         long sz = ftell(fp);
                         rewind(fp);
@@ -14634,7 +14637,19 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_BYTE_INDEX: {
-            if (argc >= 2) {
+            if (argc >= 2 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_STR
+                && VM_IS_PTR(args[1]) && VM_PTR_TYPE(args[1]) == VM_OBJ_STR) {
+                /* two strings: searched where they are, not copied */
+                VMString *hs = VM_AS_STR(args[0]), *ns = VM_AS_STR(args[1]);
+                size_t hl = hs->len, nl = ns->len;
+                int64_t off = argc >= 3 ? vm_to_int(args[2]) : 0, r = -1;
+                if (off < 0) off = 0;
+                if ((size_t)off <= hl) {
+                    const char *hit = nl == 0 ? hs->data + off : memmem(hs->data + off, hl - (size_t)off, ns->data, nl);
+                    if (hit) r = hit - hs->data;
+                }
+                SP_PUSH(VM_MAKE_INT(r));
+            } else if (argc >= 2) {
                 StradaValue *h_sv = vm_to_sv(args[0]);
                 StradaValue *n_sv = vm_to_sv(args[1]);
                 int64_t off = argc >= 3 ? vm_to_int(args[2]) : 0;
@@ -15738,7 +15753,12 @@ static void vm_op_regex_find(VM *vm, VMValue str_val, const char *s, size_t slen
     size_t mstart = 0, mend = 0;
     int64_t start = vm_to_int(pos_val);
     if (start < 0) start = 0;
-    if (vm_regex_find_u8(vm, s, slen, vm_is_utf8(str_val), pattern, plen, (size_t)start, &mstart, &mend)) {
+    int u8 = vm_is_utf8(str_val) ? 1 : 0;
+    if (u8 && start > 0 && (size_t)start <= slen && ((unsigned char)s[start] & 0xC0) != 0x80) {
+        VMU8Cur *cur = vm_u8_cur(str_val, s, slen);
+        if (cur && cur->chars) u8 = 2;
+    }
+    if (vm_regex_find_u8(vm, s, slen, u8, pattern, plen, (size_t)start, &mstart, &mend)) {
         *ms = (int64_t)mstart; *me = (int64_t)mend;
     } else {
         *ms = -1; *me = -1;

@@ -1258,6 +1258,45 @@ func sem_local_hides_func(scalar $ctx, str $name) int {
     return 1;
 }
 
+func sem_local_named_in_c(scalar $ctx, str $name, scalar $init) int {
+    my scalar $cf = $ctx->{"current_func"};
+    if (is_valid_node($cf) == 0) { return 0; }
+    if (!exists($cf->{"__has_cblock"})) {
+        my hash %cb_seen = ();
+        $cf->{"__has_cblock"} = sem_has_cblock($cf->{"body"}, \%cb_seen);
+    }
+    if (($cf->{"__has_cblock"} + 0) == 0) { return 0; }
+    my hash %in_seen = ();
+    if (sem_mentions_var($init, $name, \%in_seen) == 1) { return 0; }
+    return 1;
+}
+
+func sem_mentions_var(scalar $n, str $name, scalar $seen) int {
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $len = size($n);
+        for (my int $i = 0; $i < $len; $i = $i + 1) {
+            my scalar $e = $n->[$i];
+            if (length(reftype($e)) > 0) {
+                if (sem_mentions_var($e, $name, $seen) == 1) { return 1; }
+            }
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my str $id = "" . $n;
+    if (exists($seen->{$id})) { return 0; }
+    $seen->{$id} = 1;
+    if (exists($n->{"name"}) && ("" . $n->{"name"}) eq $name) { return 1; }
+    foreach my str $k (keys(%{$n})) {
+        my scalar $v = $n->{$k};
+        if (length(reftype($v)) > 0) {
+            if (sem_mentions_var($v, $name, $seen) == 1) { return 1; }
+        }
+    }
+    return 0;
+}
+
 func sem_has_cblock(scalar $n, scalar $seen) int {
     my str $rt = reftype($n);
     if ($rt eq "ARRAY") {
@@ -1284,10 +1323,17 @@ func sem_has_cblock(scalar $n, scalar $seen) int {
     return 0;
 }
 
-func sem_alloc_local_cname(scalar $ctx, scalar $scope, str $name) str {
+func sem_alloc_local_cname(scalar $ctx, scalar $scope, str $name, scalar $init) str {
     my scalar $p = $scope->{"parent"};
     while (is_valid_scope($p) == 1) {
         my scalar $pvars = $p->{"vars"};
+        # The root scope holds the file-level names of every package of the
+        # program. A function with a __C__ block refers to its locals by
+        # name, so it keeps them: in C a local may hide a global. Only an
+        # initializer that reads the outer variable needs two names.
+        if (is_valid_scope($p->{"parent"}) == 0 && sem_local_named_in_c($ctx, $name, $init) == 1) {
+            return "";
+        }
         if (exists($pvars->{$name}) || exists($pvars->{"$:" . $name}) || exists($pvars->{"@:" . $name}) || exists($pvars->{"%:" . $name})) {
             my int $id = ($ctx->{"local_shadow_id"} + 0) + 1;
             $ctx->{"local_shadow_id"} = $id;
@@ -3192,7 +3238,7 @@ func sem_scalar_decl_count(scalar $ctx, scalar $decl) void {
 # string reversed (Perl). Elsewhere it reverses the list.
 func sem_rev_scalar(scalar $n) void {
     if (is_valid_node($n) == 0) { return; }
-    if ($n->{"type"} == NODE_CALL() && ("" . $n->{"name"}) eq "reverse") { $n->{"scalar_ctx"} = 1; }
+    if ($n->{"type"} == NODE_CALL() && (("" . $n->{"name"}) eq "reverse" || ("" . $n->{"name"}) eq "splice")) { $n->{"scalar_ctx"} = 1; }
     # a slice in scalar context is its last element (Perl): "" . @a[0]
     if ($n->{"type"} == NODE_ARRAY_SLICE() || $n->{"type"} == NODE_HASH_SLICE()) { $n->{"scalar_ctx"} = 1; }
 }
@@ -3330,7 +3376,7 @@ func analyze_expression_anon_func(scalar $ctx, scalar $expr, int $line) void {
             $af_pi = $af_pi + 1;
             next;
         }
-        my str $af_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $af_pname);
+        my str $af_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $af_pname, 0);
         scope_add_var($ctx->{"scope"}, $af_pname, $af_p->{"sigil"}, $af_p->{"param_type"}, ast_get_line($af_p));
         if (length($af_calias) > 0) {
             $af_p->{"orig_name"} = $af_pname;
@@ -4625,7 +4671,7 @@ func analyze_statement_var_decl(scalar $ctx, scalar $stmt, int $line) void {
     }
     scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
 
-    my str $c_alias = sem_alloc_local_cname($ctx, $current_scope, $name);
+    my str $c_alias = sem_alloc_local_cname($ctx, $current_scope, $name, $stmt->{"init"});
     if (length($c_alias) == 0 && $other_sigil == 0 && sem_local_hides_func($ctx, $name) == 1) {
         # `my $cnt = cnt();`: in C the local would hide the function
         $c_alias = $name . "__fnv";
@@ -4705,7 +4751,7 @@ func analyze_statement_our_decl(scalar $ctx, scalar $stmt, int $line) void {
     my str $our_cname = sem_our_cname($opkg, $sigil, $name);
 
     my scalar $current_scope = $ctx->{"scope"};
-    my str $our_shadow = sem_alloc_local_cname($ctx, $current_scope, $name);
+    my str $our_shadow = sem_alloc_local_cname($ctx, $current_scope, $name, 0);
     if (length($our_shadow) > 0) {
         my int $sid = ($ctx->{"local_shadow_id"} + 0);
         $our_cname = $our_cname . "__lsh" . $sid;
@@ -4874,7 +4920,7 @@ func analyze_statement_destructure(scalar $ctx, scalar $stmt, int $line) void {
             }
             scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
 
-            my str $d_calias = sem_alloc_local_cname($ctx, $current_scope, $name);
+            my str $d_calias = sem_alloc_local_cname($ctx, $current_scope, $name, 0);
             # Add variable to scope
             scope_add_var($current_scope, $name, $sigil, $var_type, $line);
             if (length($d_calias) > 0) {
@@ -5027,7 +5073,7 @@ func analyze_statement_foreach_stmt(scalar $ctx, scalar $stmt, int $line) void {
         my str $fe_vname = $fe_decl->{"name"};
         my str $fe_sigil = $fe_decl->{"sigil"};
         my int $fe_vtype = $fe_decl->{"var_type"};
-        my str $fe_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $fe_vname);
+        my str $fe_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $fe_vname, 0);
         scope_add_var($ctx->{"scope"}, $fe_vname, $fe_sigil, $fe_vtype, $line);
         scope_mark_used_sigil($ctx->{"scope"}, $fe_vname, $fe_sigil);
         if ($ctx->{"strict_types"} == 1) {
@@ -5095,7 +5141,7 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
         }
         scope_check_param_redecl($ctx, $current_scope, $name, "$", "constant", $line);
 
-        my str $const_calias = sem_alloc_local_cname($ctx, $current_scope, $name);
+        my str $const_calias = sem_alloc_local_cname($ctx, $current_scope, $name, 0);
         my scalar $init_expr = $stmt->{"init"};
         my int $c_init_before = 0;
         if (length($const_calias) > 0 && is_valid_node($init_expr) == 1 && $init_expr->{"type"} != NODE_ANON_FUNC()) {
@@ -5281,7 +5327,7 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
 
             my str $catch_var = "" . $clause->{"catch_var"};
             if (length($catch_var) > 0) {
-                my str $c_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $catch_var);
+                my str $c_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $catch_var, 0);
                 scope_add_var($ctx->{"scope"}, $catch_var, "$", TYPE_SCALAR(), $line);
                 sem_note_obj_class($ctx, $ctx->{"scope"}, $catch_var, "" . $clause->{"catch_type"}, 0);
                 scope_mark_used_sigil($ctx->{"scope"}, $catch_var, "$");

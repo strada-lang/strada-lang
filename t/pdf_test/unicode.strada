@@ -1,0 +1,52 @@
+# Texts in the TrueType font ARGV[1], to the PDF file ARGV[2] and the text file
+# ARGV[3].
+use PDF;
+
+func in_font(scalar $pdf, scalar $f, str $c) int {
+    try { $pdf->text_width($c, { font => $f }); return 1; } catch ($e) { }
+    return 0;
+}
+
+func main(int $argc, array @argv) int {
+    my $pdf = PDF->new({ size => "A4", created => 0, title => "Zażółć \x{1f600}", author => "A (b) \\ c", keywords => "" });
+    my $f = $pdf->font_file($argv[1]);
+    my $p = $pdf->page();
+    my array @t = ("Zażółć gęślą jaźń", "Příliš žluťoučký kůň", "Ελληνικά: ξεσκεπάζω", "Съешь же ещё этих булок", "Tiếng Việt ở đây",
+                   "a\x{a0}b hard\x{2011}hyphen \x{2010} - \x{2212}", "\x{1D54F} \x{1F600} \x{2603} \x{20ac} (a) \\ <b>", "ﬁn fin", "\x{2126} \x{3a9} \x{b5} \x{3bc}");
+    my int $y = 60;
+    foreach my str $s (@t) {
+        # without the characters this font does not have
+        $s = join("", grep { in_font($pdf, $f, $_); } split("", $s));
+        $p->text(50, $y, $s, { font => $f, size => 18 });
+        $y += 40;
+    }
+    # every character the font has below U+3000, forty in a line, on more pages
+    my str $line = "";
+    my int $u = 0x21;
+    my int $n = 0;
+    $p = $pdf->page();
+    $y = 40;
+    while ($u < 0x3000) {
+        my str $c = chr($u);
+        # not: control characters, marks that combine, right-to-left letters, spaces, invisible signs
+        if (($u < 127 || $u > 0xAD) && ($u < 0x300 || $u > 0x36F) && ($u < 0x483 || $u > 0x489) && ($u < 0x590 || $u > 0x1CFF)
+            && ($u < 0x1DC0 || $u > 0x1DFF) && ($u < 0x2000 || $u > 0x200F) && ($u < 0x2028 || $u > 0x202F) && ($u < 0x205F || $u > 0x206F) && ($u < 0x20D0 || $u > 0x20FF)) {
+            if (in_font($pdf, $f, $c)) {
+                $line .= $c;
+                $n++;
+            }
+        }
+        $u++;
+        if (length($line) == 30 || $u == 0x3000) {
+            if ($y > 800) { $p = $pdf->page(); $y = 40; }
+            $p->text(20, $y, $line, { font => $f, size => 12 });
+            push(@t, $line);
+            $line = "";
+            $y += 24;
+        }
+    }
+    $pdf->save($argv[2]);
+    core::spew($argv[3], join("\n", @t) . "\n");
+    say($n . " characters");
+    return 0;
+}

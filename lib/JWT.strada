@@ -1,0 +1,750 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+JWT - signed JSON Web Tokens (RFC 7519, 7515, 7518, 8037, 8725)
+
+=head1 SYNOPSIS
+
+    use lib "lib";
+    use JWT;
+
+    # One program makes and checks the token: a shared secret
+    my str $secret = Crypto::new_key();
+    my str $token = JWT::encode({ sub => "42", admin => JSON::PS::true() },
+        alg => "HS256", secret => $secret, expires_in => 3600);
+    my scalar $claims = JWT::decode($token, alg => "HS256", secret => $secret);
+    say($claims->{"sub"});
+
+    # Others check it: a private key signs, the public key verifies
+    my scalar $pair = Crypto::generate_key("ec", "P-256");
+    my str $t2 = JWT::encode({ iss => "https://me.example", aud => "api", sub => "42" },
+        alg => "ES256", key => $pair, kid => "k1", expires_in => 300);
+    my scalar $c2 = JWT::decode($t2, alg => "ES256", key => $pair->public(),
+        iss => "https://me.example", aud => "api", require => ["exp", "sub"]);
+
+    # Keys published as a JWK Set
+    my scalar $jwk = $pair->jwk();
+    $jwk->{"kid"} = "k1";
+    my scalar $set = JWT::key_set({ keys => [$jwk] });
+    my scalar $c3 = JWT::decode($t2, alg => ["ES256", "RS256"], keys => $set, aud => "api");
+
+    # Why it failed
+    try {
+        JWT::decode($t2, alg => "ES256", keys => $set, aud => "other");
+    } catch ($e) {
+        say(JWT::error_code($e));     # audience
+    }
+
+=head1 DESCRIPTION
+
+A JWT is a list of claims with a signature. Anybody can read it; only the
+holder of the key can make it. This module makes and checks tokens in the
+compact form with the algorithms
+
+    HS256 HS384 HS512    HMAC with a shared secret
+    RS256 RS384 RS512    RSA, PKCS#1 v1.5
+    PS256 PS384 PS512    RSA, PSS
+    ES256 ES384          ECDSA with P-256 / P-384
+    EdDSA                Ed25519
+
+It uses L<Crypto>, so a program that uses it is linked with OpenSSL 3.
+
+The caller of C<decode> always says which algorithm it accepts. The token's
+own C<alg> is only compared with that list. C<none> is not an algorithm
+here, in any spelling. Shared secrets and public keys are different options
+(C<secret> and C<key> / C<keys>), and one call cannot accept both kinds, so
+a public key is never used as an HMAC secret.
+
+=head1 FUNCTIONS
+
+=head2 encode(\%claims, NAME => VALUE, ...)
+
+Returns the token. The claims hash is not changed.
+
+    alg         one of the names above (required)
+    secret      for HS*: the secret, at least as long as the hash (32, 48
+                or 64 bytes)
+    key         for the others: a private Crypto::Key or PEM text. RSA keys
+                need 2048 bits.
+    kid         the key's name, put into the header
+    typ         the header's typ (default "JWT")
+    headers     a hash reference of other header fields
+    expires_in  seconds: sets exp, and iat unless the claims have it
+    now         the time to use instead of the clock
+
+C<exp>, C<nbf> and C<iat> must be numbers (seconds since 1970).
+
+=head2 decode($token, NAME => VALUE, ...)
+
+Checks the token and returns its claims as a hash reference, or throws.
+
+    alg         the accepted algorithm, or an array reference of several
+                (required)
+    secret      for HS*: the secret, or a hash reference from kid to secret
+    key         one public key: a Crypto::Key or PEM text
+    keys        a set of public keys, looked up by the token's kid: a key
+                set from key_set(), or a function called with (KID, ALG)
+                that returns a key or undef
+    iss         the accepted issuer, or an array reference of several
+    aud         the name of this program; the token's aud must contain it
+                (or one of an array reference of several)
+    sub         the expected subject
+    typ         the expected header typ ("at+jwt" for example)
+    require     an array reference of claims that must be there
+    leeway      seconds of clock difference to accept (default 0, at most
+                3600)
+    ignore_aud  1: accept a token with an aud although aud is not given
+    max_size    the longest token to look at (default 65536 bytes,
+                at most 1048576)
+    now         the time to use instead of the clock
+
+C<exp>, C<nbf> and C<iat> are always checked when they are there. A token
+without C<exp> never expires: put C<exp> into C<require> unless that is
+what you want. A token that names an audience is refused when the call has
+no C<aud>. An option whose value is undef is an error, so that a missing
+setting does not turn a check off.
+
+=head2 decode_full($token, NAME => VALUE, ...)
+
+The same, returning C<{ header =E<gt> {...}, claims =E<gt> {...} }>.
+
+=head2 unverified($token)
+
+The header and claims of a token B<without checking anything>, in the form
+of C<decode_full>. For looking at tokens, and for finding out which issuer
+to ask for keys. Do not decide anything with it.
+
+=head2 key_set($jwks)
+
+A JWK Set (a hash reference, or its JSON text) as an object for C<keys>.
+Making it parses the keys once; keep it. Keys that cannot be used for
+signatures here (encryption keys, symmetric keys, other curves) are left
+out; C<$set-E<gt>skipped()> says which and why, C<$set-E<gt>kids()> lists the
+names of the others, C<$set-E<gt>size()> counts them.
+
+A token without a C<kid> is accepted only when the set has exactly one key
+for its algorithm. A JWK's own C<alg>, C<use> and C<key_ops> are obeyed.
+
+=head2 error_code($error)
+
+The code of an exception thrown for a bad token, or C<""> for any other
+error. The text of the exception is C<JWT: CODE: explanation>.
+
+    malformed      not a token: form, base64url, JSON, duplicate names
+    algorithm      an algorithm that the call does not accept
+    key            no usable key for this token
+    signature      the signature is wrong
+    expired        exp has passed
+    not-yet-valid  nbf or iat is in the future
+    issuer  audience  subject  type
+    claim          a required claim is missing or has the wrong type
+
+Mistakes in the call have no code: C<JWT: explanation>.
+
+=head1 WHAT IS REFUSED
+
+Base64 with padding, white space or non-zero unused bits; JSON with
+duplicate names at any depth, invalid UTF-8, more than 32 levels or
+anything after the value; a header with C<crit>. The header fields C<jwk>,
+C<jku>, C<x5c> and C<x5u> are never used. A secret that is a PEM, DER, JWK
+or SSH key is refused.
+
+An ECDSA signature can be changed into another valid one by anybody. To
+recognise a token again use its C<jti> claim, not its text.
+
+=head1 LIMITS
+
+Signed tokens only: no encryption (JWE), no JSON serialization, no nested
+or detached content, no ES512, ES256K or Ed448.
+
+=head1 SEE ALSO
+
+L<Crypto>, L<OAuth2>, L<TOTP>, L<JSON::PS>
+
+=cut
+
+package JWT;
+version "1.0.0";
+
+use Crypto;
+use JSON::PS;
+
+# name => FAMILY HASH; the family is hmac, pkcs1, pss, P-256, P-384 or ed25519
+private func alg_info(str $alg) array {
+    if ($alg =~ /^(HS|RS|PS)(256|384|512)\z/) {
+        my str $f = $1;
+        my str $h = "sha" . $2;
+        return ($f eq "HS" ? "hmac" : ($f eq "RS" ? "pkcs1" : "pss"), $h);
+    }
+    if ($alg eq "ES256") { return ("P-256", "sha256"); }
+    if ($alg eq "ES384") { return ("P-384", "sha384"); }
+    if ($alg eq "EdDSA") { return ("ed25519", ""); }
+    return ("", "");
+}
+
+private func bad(str $code, str $text) void {
+    throw "JWT: " . $code . ": " . $text;
+}
+
+func error_code(scalar $e) str {
+    if (!defined($e) || ref($e) ne "") {
+        return "";
+    }
+    if ("" . $e =~ /^JWT: (malformed|algorithm|key|signature|expired|not-yet-valid|issuer|audience|subject|type|claim): /) {
+        return $1;
+    }
+    return "";
+}
+
+private func check_options(scalar $o, str $func, array @known) void {
+    foreach my $k (sort(keys(%{$o}))) {
+        my int $ok = 0;
+        foreach my $n (@known) {
+            if ($n eq $k) { $ok = 1; }
+        }
+        if (!$ok) {
+            throw "JWT: " . $func . ": unknown option '" . $k . "'";
+        }
+        if (!defined($o->{$k})) {
+            throw "JWT: " . $func . ": option '" . $k . "' is undefined";
+        }
+    }
+}
+
+private func text_option(scalar $o, str $name) str {
+    my scalar $v = $o->{$name};
+    if (ref($v) ne "" || "" . $v eq "") {
+        throw "JWT: option '" . $name . "' must be a string that is not empty";
+    }
+    return "" . $v;
+}
+
+private func whole_option(scalar $o, str $name, int $dflt, int $min, int $max) int {
+    if (!exists($o->{$name})) { return $dflt; }
+    my scalar $v = $o->{$name};
+    if (ref($v) ne "" || !("" . $v =~ /^[0-9]{1,15}\z/) || int($v) < $min || int($v) > $max) {
+        throw "JWT: option '" . $name . "' must be a whole number from " . $min . " to " . $max;
+    }
+    return int($v);
+}
+
+# a string, or a reference to an array of strings, as a list
+private func list_option(scalar $o, str $name) array {
+    my scalar $v = $o->{$name};
+    my array @l = ref($v) eq "ARRAY" ? @{$v} : ($v);
+    if (scalar(@l) == 0) {
+        throw "JWT: option '" . $name . "' is an empty list";
+    }
+    foreach my $x (@l) {
+        if (!defined($x) || ref($x) ne "" || "" . $x eq "") {
+            throw "JWT: option '" . $name . "' must be a string or a list of strings, none empty";
+        }
+    }
+    return @l;
+}
+
+# ---------------------------------------------------------------------
+# strict JSON: JSON::PS keeps the last of two equal names; two readers of
+# one token must not see different claims, so names must be unique here
+
+private func json_fail(scalar $p) void {
+    $p->{"err"} = 1;
+}
+
+private func json_value(scalar $p, int $depth) scalar {
+    if ($depth > 32) {
+        JWT::json_fail($p);
+        return undef;
+    }
+    JSON::PS::skip_ws($p);
+    my str $ch = JSON::PS::peek($p);
+    if ($ch ne "{" && $ch ne "[") {
+        return JSON::PS::do_parse($p, 0);     # a string, number or word
+    }
+    my int $is_hash = $ch eq "{" ? 1 : 0;
+    my str $end = $is_hash ? "}" : "]";
+    my scalar $res = undef;
+    if ($is_hash) { $res = {}; } else { $res = []; }
+    JSON::PS::advance($p);
+    JSON::PS::skip_ws($p);
+    if (JSON::PS::peek($p) eq $end) {
+        JSON::PS::advance($p);
+        return $res;
+    }
+    while (1) {
+        my str $name = "";
+        if ($is_hash) {
+            JSON::PS::skip_ws($p);
+            if (JSON::PS::peek($p) ne "\"") { JWT::json_fail($p); return undef; }
+            $name = JSON::PS::parse_str($p);
+            if ($p->{"err"} || exists($res->{$name})) { JWT::json_fail($p); return undef; }
+            JSON::PS::skip_ws($p);
+            if (JSON::PS::advance($p) ne ":") { JWT::json_fail($p); return undef; }
+        }
+        my scalar $v = JWT::json_value($p, $depth + 1);
+        if ($p->{"err"}) { return undef; }
+        if ($is_hash) { $res->{$name} = $v; } else { push(@{$res}, $v); }
+        JSON::PS::skip_ws($p);
+        my str $sep = JSON::PS::advance($p);
+        if ($sep eq $end) { return $res; }
+        if ($sep ne ",") { JWT::json_fail($p); return undef; }
+    }
+    return undef;
+}
+
+# the object in TEXT, or undef
+private func json_object(str $text) scalar {
+    if (!utf8::valid($text)) { return undef; }
+    my scalar $p = JSON::PS::make_parser($text);
+    my scalar $v = JWT::json_value($p, 1);
+    JSON::PS::skip_ws($p);
+    if ($p->{"err"} || $p->{"pos"} != $p->{"len"} || ref($v) ne "HASH") {
+        return undef;
+    }
+    return $v;
+}
+
+# what encode() writes must be readable by decode()
+private func check_value(scalar $v, str $where, int $depth) void {
+    if ($depth > 32) {
+        throw "JWT: " . $where . " is nested too deeply";
+    }
+    if (!defined($v)) { return; }
+    my str $r = ref($v);
+    if ($r eq "HASH") {
+        foreach my $k (keys(%{$v})) {
+            if (!utf8::valid($k)) { throw "JWT: a name in " . $where . " is not UTF-8 text"; }
+            JWT::check_value($v->{$k}, $where . "." . $k, $depth + 1);
+        }
+    } elsif ($r eq "ARRAY") {
+        foreach my $x (@{$v}) {
+            JWT::check_value($x, $where, $depth + 1);
+        }
+    } elsif ($r ne "") {
+        throw "JWT: " . $where . " holds a " . $r . ", which has no JSON form";
+    } elsif (typeof($v) eq "str" && !utf8::valid($v)) {
+        throw "JWT: " . $where . " is not UTF-8 text";
+    }
+}
+
+# ---------------------------------------------------------------------
+# keys
+
+private func check_secret(scalar $secret, str $hash) str {
+    if (!defined($secret) || ref($secret) ne "") {
+        throw "JWT: the secret must be a string";
+    }
+    my int $need = int(int(substr($hash, 3)) / 8);
+    my str $s = "" . $secret;
+    if (Crypto::looks_like_key($s)) {
+        throw "JWT: the secret is a public or private key; HS algorithms need a shared secret";
+    }
+    if (core::byte_length($s) < $need) {
+        throw "JWT: the secret has " . core::byte_length($s) . " bytes, " . $need . " are needed for this algorithm";
+    }
+    return $s;
+}
+
+# "" when KEY (a Crypto::Key) can be used with the algorithm family
+private func key_problem(scalar $key, str $family) str {
+    my str $type = $key->type();
+    if ($family eq "pkcs1" || $family eq "pss") {
+        if ($type ne "rsa") { return "an RSA key is needed"; }
+        if ($key->bits() < 2048) { return "the RSA key has fewer than 2048 bits"; }
+        return "";
+    }
+    if ($family eq "ed25519") {
+        return $type eq "ed25519" ? "" : "an Ed25519 key is needed";
+    }
+    return $key->curve() eq $family ? "" : "an EC key on " . $family . " is needed";
+}
+
+private func sig_opts(str $family, str $hash) hash {
+    my hash %o = ();
+    if ($family ne "ed25519") { $o{"hash"} = $hash; }
+    if ($family eq "pkcs1" || $family eq "pss") { $o{"padding"} = $family; }
+    if ($family eq "P-256" || $family eq "P-384") { $o{"format"} = "raw"; }
+    return %o;
+}
+
+func key_set(scalar $jwks) scalar {
+    my scalar $set = $jwks;
+    if (defined($set) && ref($set) eq "") {
+        if (core::byte_length("" . $set) > 1048576) { throw "JWT: the key set is too long"; }
+        $set = JWT::json_object("" . $set);
+    }
+    if (ref($set) ne "HASH" || ref($set->{"keys"}) ne "ARRAY") {
+        throw "JWT: not a JWK Set (an object with a 'keys' list)";
+    }
+    if (scalar(@{$set->{"keys"}}) > 256) {
+        throw "JWT: the key set has more than 256 keys";
+    }
+    my array @good = ();
+    my array @skipped = ();
+    my int $i = 0;
+    foreach my $j (@{$set->{"keys"}}) {
+        $i++;
+        my str $name = "key " . $i;
+        my str $why = "";
+        my hash %e = ();
+        if (ref($j) ne "HASH") {
+            $why = "not an object";
+        } elsif (exists($j->{"kid"}) && typeof($j->{"kid"}) ne "str") {
+            $why = "kid is not a string";
+        } elsif (exists($j->{"alg"}) && typeof($j->{"alg"}) ne "str") {
+            $why = "alg is not a string";
+        } elsif (exists($j->{"use"}) && (typeof($j->{"use"}) ne "str" || $j->{"use"} ne "sig")) {
+            $why = "not a signature key";
+        } elsif (exists($j->{"key_ops"}) && !JWT::has_verify($j->{"key_ops"})) {
+            $why = "not a verification key";
+        } else {
+            try {
+                $e{"key"} = Crypto::public_key_from_jwk($j);
+            } catch ($err) {
+                $why = "" . $err;
+                $why =~ s/^Crypto: (JWK: )?//;
+            }
+        }
+        if (ref($j) eq "HASH" && defined($j->{"kid"}) && typeof($j->{"kid"}) eq "str") {
+            $e{"kid"} = $j->{"kid"};
+            $name .= " (" . $j->{"kid"} . ")";
+        }
+        if ($why ne "") {
+            push(@skipped, $name . ": " . $why);
+            next;
+        }
+        $e{"alg"} = exists($j->{"alg"}) ? $j->{"alg"} : "";
+        push(@good, \%e);
+    }
+    return bless({ "keys" => \@good, "skipped" => \@skipped }, "JWT::KeySet");
+}
+
+private func has_verify(scalar $ops) int {
+    if (ref($ops) ne "ARRAY") { return 0; }
+    foreach my $o (@{$ops}) {
+        if (defined($o) && ref($o) eq "" && $o eq "verify") { return 1; }
+    }
+    return 0;
+}
+
+# ---------------------------------------------------------------------
+# encode
+
+func encode(scalar $claims, hash %o) str {
+    JWT::check_options(\%o, "encode", "alg", "secret", "key", "kid", "typ", "headers", "expires_in", "now");
+    if (ref($claims) ne "HASH") {
+        throw "JWT: encode: the claims must be a hash reference";
+    }
+    if (!exists($o{"alg"})) { throw "JWT: encode: 'alg' is required"; }
+    my str $alg = JWT::text_option(\%o, "alg");
+    my (str $family, str $hash) = JWT::alg_info($alg);
+    if ($family eq "") { throw "JWT: encode: unknown algorithm '" . $alg . "'"; }
+
+    my hash %h = ();
+    if (exists($o{"headers"})) {
+        if (ref($o{"headers"}) ne "HASH") { throw "JWT: encode: 'headers' must be a hash reference"; }
+        foreach my $k (keys(%{$o{"headers"}})) {
+            if ($k eq "alg" || $k eq "kid" || $k eq "typ" || $k eq "crit" || $k eq "b64") {
+                throw "JWT: encode: header '" . $k . "' cannot be set with 'headers'";
+            }
+            $h{$k} = $o{"headers"}->{$k};
+        }
+    }
+    $h{"alg"} = $alg;
+    $h{"typ"} = exists($o{"typ"}) ? JWT::text_option(\%o, "typ") : "JWT";
+    if (exists($o{"kid"})) { $h{"kid"} = JWT::text_option(\%o, "kid"); }
+
+    my hash %c = %{$claims};
+    my int $now = JWT::whole_option(\%o, "now", core::time(), 0, 999999999999);
+    if (exists($o{"expires_in"})) {
+        if (exists($c{"exp"})) { throw "JWT: encode: both 'expires_in' and an exp claim"; }
+        $c{"exp"} = $now + JWT::whole_option(\%o, "expires_in", 0, 1, 99999999999);
+        if (!exists($c{"iat"})) { $c{"iat"} = $now; }
+    }
+    foreach my str $t ("exp", "nbf", "iat") {
+        if (exists($c{$t}) && !JWT::is_time($c{$t})) {
+            throw "JWT: encode: claim '" . $t . "' must be a number of seconds";
+        }
+    }
+    JWT::check_value(\%h, "the header", 1);
+    JWT::check_value(\%c, "the claims", 1);
+    my str $input = Crypto::base64url_encode(JSON::PS::encode_opts(\%h, { "canonical" => 1 }))
+        . "." . Crypto::base64url_encode(JSON::PS::encode_opts(\%c, { "canonical" => 1 }));
+
+    if ($family eq "hmac") {
+        if (exists($o{"key"})) { throw "JWT: encode: " . $alg . " takes 'secret', not 'key'"; }
+        if (!exists($o{"secret"})) { throw "JWT: encode: 'secret' is required for " . $alg; }
+        return $input . "." . Crypto::base64url_encode(Crypto::hmac($hash, JWT::check_secret($o{"secret"}, $hash), $input));
+    }
+    if (exists($o{"secret"})) { throw "JWT: encode: " . $alg . " takes 'key', not 'secret'"; }
+    if (!exists($o{"key"})) { throw "JWT: encode: 'key' is required for " . $alg; }
+    my scalar $key = Crypto::is_key($o{"key"}) ? $o{"key"} : Crypto::private_key($o{"key"});
+    my str $problem = JWT::key_problem($key, $family);
+    if ($problem ne "") { throw "JWT: encode: " . $alg . ": " . $problem; }
+    my hash %so = JWT::sig_opts($family, $hash);
+    return $input . "." . Crypto::base64url_encode(Crypto::sign($key, $input, %so));
+}
+
+# ---------------------------------------------------------------------
+# decode
+
+# seconds as a JSON number, in a range where arithmetic is exact
+private func is_time(scalar $v) int {
+    if (!defined($v) || ref($v) ne "" || JSON::PS::is_bool($v)) { return 0; }
+    my str $t = typeof($v);
+    if ($t ne "int" && $t ne "num") { return 0; }
+    return ($v >= 0 && $v <= 999999999999999) ? 1 : 0;
+}
+
+private func is_text(scalar $v) int {
+    return (defined($v) && ref($v) eq "" && typeof($v) eq "str") ? 1 : 0;
+}
+
+# the three parts: (HEADER, CLAIMS TEXT, SIGNATURE, SIGNED TEXT)
+private func split_token(scalar $token, int $max) scalar {
+    if (!defined($token) || ref($token) ne "") {
+        JWT::bad("malformed", "the token is not a string");
+    }
+    my str $t = "" . $token;
+    if (core::byte_length($t) > $max) {
+        JWT::bad("malformed", "the token is longer than " . $max . " bytes");
+    }
+    if (!($t =~ /^([A-Za-z0-9_-]++)\.([A-Za-z0-9_-]++)\.([A-Za-z0-9_-]*+)\z/)) {
+        JWT::bad("malformed", "the token does not have three base64url parts");
+    }
+    my str $h64 = $1;
+    my str $c64 = $2;
+    my str $s64 = $3;
+    my hash %p = ();
+    try {
+        $p{"header_text"} = Crypto::base64url_decode($h64);
+        $p{"claims_text"} = Crypto::base64url_decode($c64);
+        $p{"signature"} = Crypto::base64url_decode($s64);
+    } catch ($e) {
+        JWT::bad("malformed", "a part of the token is not base64url text");
+    }
+    $p{"signed"} = $h64 . "." . $c64;
+    $p{"header"} = JWT::json_object($p{"header_text"});
+    if (!defined($p{"header"})) {
+        JWT::bad("malformed", "the header is not a JSON object");
+    }
+    return \%p;
+}
+
+private func parse_claims(scalar $p) scalar {
+    my scalar $c = JWT::json_object($p->{"claims_text"});
+    if (!defined($c)) {
+        JWT::bad("malformed", "the claims are not a JSON object");
+    }
+    return $c;
+}
+
+func unverified(scalar $token) scalar {
+    my scalar $p = JWT::split_token($token, 65536);
+    return { "header" => $p->{"header"}, "claims" => JWT::parse_claims($p) };
+}
+
+func decode(scalar $token, hash %o) scalar {
+    my scalar $r = JWT::decode_full($token, %o);
+    return $r->{"claims"};
+}
+
+func decode_full(scalar $token, hash %o) scalar {
+    # the call itself first: its mistakes must not depend on the token
+    JWT::check_options(\%o, "decode", "alg", "secret", "key", "keys", "iss", "aud", "sub", "typ", "require",
+        "leeway", "ignore_aud", "max_size", "now");
+    if (!exists($o{"alg"})) { throw "JWT: decode: 'alg' is required"; }
+    my hash %accept = ();
+    my int $n_hmac = 0;
+    foreach my $a (JWT::list_option(\%o, "alg")) {
+        my (str $f) = JWT::alg_info($a);
+        if ($f eq "") { throw "JWT: decode: unknown algorithm '" . $a . "'"; }
+        if ($f eq "hmac") { $n_hmac++; }
+        $accept{$a} = 1;
+    }
+    if ($n_hmac > 0) {
+        if ($n_hmac < scalar(keys(%accept))) {
+            throw "JWT: decode: 'alg' mixes shared-secret and public-key algorithms";
+        }
+        if (exists($o{"key"}) || exists($o{"keys"})) { throw "JWT: decode: HS algorithms take 'secret', not 'key' or 'keys'"; }
+        if (!exists($o{"secret"})) { throw "JWT: decode: 'secret' is required for HS algorithms"; }
+    } else {
+        if (exists($o{"secret"})) { throw "JWT: decode: 'secret' is for HS algorithms only"; }
+        if ((exists($o{"key"}) ? 1 : 0) + (exists($o{"keys"}) ? 1 : 0) != 1) {
+            throw "JWT: decode: one of 'key' and 'keys' is required";
+        }
+    }
+    my int $now = JWT::whole_option(\%o, "now", core::time(), 0, 999999999999);
+    my int $leeway = JWT::whole_option(\%o, "leeway", 0, 0, 3600);
+    my int $max = JWT::whole_option(\%o, "max_size", 65536, 1, 1048576);
+    my int $ignore_aud = JWT::whole_option(\%o, "ignore_aud", 0, 0, 1);
+    if ($ignore_aud && exists($o{"aud"})) { throw "JWT: decode: both 'aud' and 'ignore_aud'"; }
+    my array @want_iss = exists($o{"iss"}) ? JWT::list_option(\%o, "iss") : ();
+    my array @want_aud = exists($o{"aud"}) ? JWT::list_option(\%o, "aud") : ();
+    my array @want_req = exists($o{"require"}) ? JWT::list_option(\%o, "require") : ();
+    my str $want_sub = exists($o{"sub"}) ? JWT::text_option(\%o, "sub") : "";
+    my str $want_typ = exists($o{"typ"}) ? JWT::text_option(\%o, "typ") : "";
+    my scalar $fixed = undef;
+    if (exists($o{"key"})) {
+        $fixed = Crypto::is_key($o{"key"}) ? $o{"key"} : Crypto::public_key($o{"key"});
+    }
+    if (exists($o{"keys"}) && ref($o{"keys"}) ne "CODE" && ref($o{"keys"}) ne "JWT::KeySet") {
+        throw "JWT: decode: 'keys' must come from JWT::key_set() or be a function";
+    }
+
+    my scalar $p = JWT::split_token($token, $max);
+    my scalar $h = $p->{"header"};
+    if (exists($h->{"crit"})) {
+        JWT::bad("malformed", "the header has critical extensions, none is supported");
+    }
+    if (!JWT::is_text($h->{"alg"}) || !exists($accept{$h->{"alg"}})) {
+        JWT::bad("algorithm", "the token's algorithm is not accepted");
+    }
+    my str $alg = $h->{"alg"};
+    my (str $family, str $hash) = JWT::alg_info($alg);
+    if (exists($h->{"kid"}) && !JWT::is_text($h->{"kid"})) {
+        JWT::bad("malformed", "kid is not a string");
+    }
+    my scalar $kid = $h->{"kid"};
+    if ($p->{"signature"} eq "") {
+        JWT::bad("signature", "the token has no signature");
+    }
+
+    my int $good = 0;
+    if ($family eq "hmac") {
+        my scalar $secret = $o{"secret"};
+        if (ref($secret) eq "HASH") {
+            if (!defined($kid)) { JWT::bad("key", "the token has no kid"); }
+            if (!defined($secret->{$kid})) { JWT::bad("key", "there is no secret for the token's kid"); }
+            $secret = $secret->{$kid};
+        }
+        my str $s = JWT::check_secret($secret, $hash);
+        $good = Crypto::equal(Crypto::hmac($hash, $s, $p->{"signed"}), $p->{"signature"});
+    } else {
+        my scalar $key = $fixed;
+        if (ref($o{"keys"}) eq "CODE") {
+            $key = $o{"keys"}->($kid, $alg);
+            if (defined($key) && !Crypto::is_key($key)) { $key = Crypto::public_key($key); }
+            if (!defined($key)) { JWT::bad("key", "there is no key for this token"); }
+        } elsif (exists($o{"keys"})) {
+            $key = $o{"keys"}->find($kid, $alg);
+            if (!defined($key)) { JWT::bad("key", "the key set has no key for this token"); }
+        }
+        my str $problem = JWT::key_problem($key, $family);
+        if ($problem ne "") { JWT::bad("key", $problem . " for " . $alg); }
+        my hash %so = JWT::sig_opts($family, $hash);
+        $good = Crypto::verify($key, $p->{"signed"}, $p->{"signature"}, %so);
+    }
+    if ($good != 1) {
+        JWT::bad("signature", "the signature is wrong");
+    }
+
+    my scalar $c = JWT::parse_claims($p);
+    if ($want_typ ne "") {
+        my str $typ = JWT::is_text($h->{"typ"}) ? lc($h->{"typ"}) : "";
+        $typ =~ s/^application\///;
+        my str $wt = lc($want_typ);
+        $wt =~ s/^application\///;
+        if ($typ ne $wt) { JWT::bad("type", "the token's typ is not " . $want_typ); }
+    }
+    foreach my $r (@want_req) {
+        if (!defined($c->{$r})) { JWT::bad("claim", "'" . $r . "' is missing"); }
+    }
+    foreach my str $t ("exp", "nbf", "iat") {
+        if (exists($c->{$t}) && !JWT::is_time($c->{$t})) {
+            JWT::bad("claim", "'" . $t . "' is not a number of seconds");
+        }
+    }
+    if (exists($c->{"exp"}) && $now >= $c->{"exp"} + $leeway) {
+        JWT::bad("expired", "the token has expired");
+    }
+    if (exists($c->{"nbf"}) && $now + $leeway < $c->{"nbf"}) {
+        JWT::bad("not-yet-valid", "the token is not valid yet (nbf)");
+    }
+    if (exists($c->{"iat"}) && $now + $leeway < $c->{"iat"}) {
+        JWT::bad("not-yet-valid", "the token was made in the future (iat)");
+    }
+    if (scalar(@want_iss) > 0) {
+        if (!JWT::is_text($c->{"iss"}) || !JWT::member($c->{"iss"}, \@want_iss)) {
+            JWT::bad("issuer", "the token is from another issuer");
+        }
+    }
+    if ($want_sub ne "" && (!JWT::is_text($c->{"sub"}) || $c->{"sub"} ne $want_sub)) {
+        JWT::bad("subject", "the token is about another subject");
+    }
+    JWT::check_aud($c, \@want_aud, $ignore_aud);
+    return { "header" => $h, "claims" => $c };
+}
+
+private func member(str $x, scalar $list) int {
+    foreach my $y (@{$list}) {
+        if ($x eq $y) { return 1; }
+    }
+    return 0;
+}
+
+private func check_aud(scalar $c, scalar $want, int $ignore) void {
+    my array @have = ();
+    if (exists($c->{"aud"})) {
+        @have = ref($c->{"aud"}) eq "ARRAY" ? @{$c->{"aud"}} : ($c->{"aud"});
+        foreach my $a (@have) {
+            if (!JWT::is_text($a)) { JWT::bad("claim", "'aud' is not a string or a list of strings"); }
+        }
+    }
+    if (scalar(@{$want}) == 0) {
+        if (exists($c->{"aud"}) && !$ignore) {
+            JWT::bad("audience", "the token names an audience and the call has no 'aud'");
+        }
+        return;
+    }
+    foreach my $a (@have) {
+        if (JWT::member($a, $want)) { return; }
+    }
+    JWT::bad("audience", "the token is for another audience");
+}
+
+package JWT::KeySet;
+
+func size(scalar $self) int { return scalar(@{$self->{"keys"}}); }
+func skipped(scalar $self) array { return @{$self->{"skipped"}}; }
+
+func kids(scalar $self) array {
+    my array @k = ();
+    foreach my $e (@{$self->{"keys"}}) {
+        if (defined($e->{"kid"})) { push(@k, $e->{"kid"}); }
+    }
+    return @k;
+}
+
+# the key for (KID or undef, ALG), or undef. Two keys may share a kid when
+# their types differ; two that both fit are no answer.
+func find(scalar $self, scalar $kid, str $alg) scalar {
+    my str $family = $alg =~ /^[RP]S/ ? "rsa" : ($alg eq "ES256" ? "P-256" : ($alg eq "ES384" ? "P-384" : "ed25519"));
+    my scalar $found = undef;
+    my int $n = 0;
+    foreach my $e (@{$self->{"keys"}}) {
+        if (defined($kid) && (!defined($e->{"kid"}) || $e->{"kid"} ne $kid)) { next; }
+        if ($e->{"alg"} ne "" && $e->{"alg"} ne $alg) { next; }
+        my scalar $k = $e->{"key"};
+        if ($k->type() ne $family && $k->curve() ne $family) { next; }
+        $found = $k;
+        $n++;
+    }
+    return $n == 1 ? $found : undef;
+}

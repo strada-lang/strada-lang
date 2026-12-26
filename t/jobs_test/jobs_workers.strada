@@ -1,0 +1,424 @@
+# Jobs (lib/Jobs.strada) with several worker processes.
+#   jobs_workers TRACE-FILE [SQLITE-FILE]
+# Uses the Postgres server PG_TEST_DSN names (user PG_TEST_USER), or the scratch
+# MySQL database DB_TEST_DSN names (DB_TEST_USER, DB_TEST_PASSWORD), else the
+# SQLite file. Every job writes to the trace file when it starts and ends; what
+# is checked is that file, not what the module says about itself. Every line
+# of the output must start with "ok".
+use DBI;
+use Jobs;
+
+my int $g_bad = 0;
+my int $g_pg = 0;
+my str $g_dsn = "";
+my str $g_user = "";
+my str $g_password = "";
+my str $g_trace = "";
+
+func is(scalar $got, scalar $want, str $what) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    if ($g eq "" . $want) { say("ok - " . $what); return; }
+    say("FAIL - " . $what . ": got " . $g . ", want " . $want);
+    $g_bad++;
+}
+func thrown(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "nothing"; }
+func like(str $got, str $want, str $what) void { is(index($got, $want) >= 0 ? $want : $got, $want, $what); }
+
+func jobs(scalar ...@opt) scalar { return Jobs->new(dsn => $g_dsn, user => $g_user, password => $g_password, ...@opt); }
+
+func open_db() scalar {
+    my scalar $db = DBI::connect_attrs($g_dsn, $g_user, $g_password, { "RaiseError" => 1, "PrintError" => 0 });
+    if (index($g_dsn, "dbi:SQLite:") == 0) { DBI::do_direct($db, "PRAGMA busy_timeout = 5000"); }
+    return $db;
+}
+
+# One line, added in one write: several processes use the file
+func trace(str $line) void {
+    my int $fd = core::open_fd($g_trace, "a", 0600);
+    core::write_fd($fd, $line . "\n");
+    core::close_fd($fd);
+}
+func trace_lines(str $first) array {
+    if (!(-e $g_trace)) { return (); }
+    return grep { $_ =~ /\S/ && (split(/ /, $_))[0] eq $first } split(/\n/, core::slurp($g_trace));
+}
+# The process of the job that began first. An init process here would make
+# every "has it ended?" below true.
+func first_child() int {
+    my array @l = trace_lines("start");
+    my array @f = split(/ /, $l[0]);
+    my int $pid = $f[3];
+    if (!is_alive($pid) || $pid < 2) { throw "the test does not know the process of the job (" . $pid . ")"; }
+    return $pid;
+}
+func clear_trace() void { core::spew($g_trace, ""); }
+
+func traced(scalar $job, scalar $body) void {
+    trace("start " . $job->id() . " " . $job->attempt() . " " . core::getpid() . " " . core::mono_ms());
+    $body->();
+    trace("end " . $job->id() . " " . $job->attempt() . " " . core::getpid() . " " . core::mono_ms());
+}
+
+our int $g_lease = 4;
+
+# A worker process; $setup registers the functions
+func worker(scalar $setup, scalar ...@opt) int {
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my str $err = thrown(func () {
+            my scalar $j = jobs(lease => $g_lease, backoff => 0.05);
+            $setup->($j);
+            $j->work(poll => 0.05, ...@opt);
+        });
+        if ($err ne "nothing") { trace("error " . $err); }
+        core::_exit($err eq "nothing" ? 0 : 1);
+    }
+    return $pid;
+}
+func wait_until(scalar $f, num $seconds) int {
+    my int $end = core::mono_ms() + int($seconds * 1000);
+    while (core::mono_ms() < $end) {
+        if ($f->()) { return 1; }
+        core::usleep(20000);
+    }
+    return 0;
+}
+func stop_all(array @pids) str {
+    foreach my int $p (@pids) { core::kill($p, 15); }
+    my str $codes = "";
+    foreach my int $q (@pids) { $codes .= core::waitpid($q, 0); }
+    return $codes;
+}
+
+func test_queue() void {
+    my scalar $j = jobs();
+    $j->install();
+    $j->install();
+    my int $a = $j->enqueue("t", { "n" => 1, "s" => "h\x{e9}\x{1f600}", "l" => [1.5, undef, "007"] });
+    my scalar $g = $j->get($a);
+    is($g->{"args"}->{"s"} . $g->{"args"}->{"l"}->[0] . $g->{"args"}->{"l"}->[2] . $g->{"state"} . $g->{"attempts"}, "h\x{e9}\x{1f600}1.5007ready0", "arguments come back");
+    is(defined($j->get($j->enqueue("t"))->{"args"}) ? 1 : 0, 0, "no arguments");
+    is($j->get(999999) // "undef", "undef", "get of an unknown job");
+    my int $k = $j->enqueue("t", undef, key => "once");
+    is($k > 0 ? 1 : 0, 1, "a key");
+    is($j->enqueue("t", undef, key => "once"), 0, "twice adds nothing");
+    is($j->enqueue("t", undef, key => "ONCE") > 0 ? 1 : 0, 1, "keys differ in case");
+    $j->enqueue("t", undef, delay => 100);
+    my scalar $c = $j->counts();
+    is($c->{"waiting"} . $c->{"delayed"} . $c->{"running"}, "410", "counts");
+    is($j->remove($a) . $j->remove($a), "10", "remove");
+    foreach my scalar $bad ([[""], "a job's name must be"], [["t", func () { return 1; }], "type CODE cannot be stored"], [["t", core::pack("C*", 200, 65)], "bytes that are not text"],
+            [["t", 1, "dely", 5], "unknown option 'dely'"], [["t", 1, "delay", -1], "delay must be"], [["t", 1, "priority", "high"], "priority must be"], [["t", 1, "max_attempts", 0], "max_attempts must be"],
+            [["t", 1, "delay", 1, "at", 1], "not both"], [["t", 1, "key", "x" x 200], "a key must be"]) {
+        my array @args = @{$bad->[0]};
+        like(thrown(func () { $j->enqueue(...@args); }), $bad->[1], "refused: " . $bad->[1]);
+    }
+    like(thrown(func () { Jobs->new(); }), "needs one of dsn", "new without a database");
+    like(thrown(func () { jobs(table => "x; drop"); }), "bad table name", "a bad table name");
+    like(thrown(func () { jobs()->work(); }), "call on() first", "a worker without functions");
+    like(thrown(func () { my scalar $n = jobs(table => "nowhere"); $n->on("t", func (scalar $x) { return; }); $n->work(); }), "nowhere", "tables that are not there");
+    # inside the program's own transaction
+    my scalar $db = open_db();
+    my scalar $in = Jobs->new(dbh => $db);
+    my int $before = $j->counts()->{"waiting"};
+    DBI::begin_work($db);
+    $in->enqueue("t");
+    is($in->enqueue("t", undef, key => "once"), 0, "a taken key does not end the transaction");
+    DBI::rollback($db);
+    is($j->counts()->{"waiting"}, $before, "a job of a transaction that is rolled back");
+    DBI::begin_work($db);
+    $in->enqueue("t");
+    DBI::commit($db);
+    is($j->counts()->{"waiting"}, $before + 1, "and of one that is committed");
+    # order, in one worker
+    DBI::exec($db, "DELETE FROM jobs", []);
+    clear_trace();
+    foreach my scalar $x (["a", 0], ["b", 5], ["c", -1], ["d", 5], ["e", 0]) { $j->enqueue("order", $x->[0], priority => $x->[1]); }
+    $j->enqueue("other");
+    $j->enqueue("order", "later", delay => 50);
+    $j->on("order", func (scalar $job) { trace("order " . $job->args()); return; });
+    is($j->work(drain => 1), 5, "drain runs what is due");
+    is(join(",", map { (split(/ /, $_))[1] } trace_lines("order")), "b,d,a,e,c", "by priority, then age");
+    is($j->counts()->{"waiting"}, 1, "a job nobody has a function for stays");
+    $j->enqueue("order", "x"); $j->enqueue("order", "y");
+    is($j->work(max_jobs => 1), 1, "max_jobs");
+    DBI::exec($db, "DELETE FROM jobs", []);
+}
+
+func test_failing() void {
+    my str $log = "";
+    my scalar $j = jobs(backoff => func (int $n) { return $n / 100; }, keep_done => 1, log => func (scalar $e, scalar $job, scalar $t) { $log .= $e . " "; });
+    $j->on("bad", func (scalar $job) { throw "no luck " . $job->attempt() . " of " . $job->max_attempts(); });
+    $j->on("second", func (scalar $job) { if ($job->attempt() < 2) { throw "first"; } });
+    my int $b = $j->enqueue("bad", undef, max_attempts => 3, key => "k");
+    my int $s = $j->enqueue("second");
+    while ($j->counts()->{"delayed"} + $j->counts()->{"waiting"} > 0) { $j->work(drain => 1); core::usleep(20000); }
+    my scalar $r = $j->get($b);
+    is($r->{"state"} . $r->{"attempts"} . $r->{"error"}, "failed3no luck 3 of 3", "failed after all attempts");
+    is($j->get($s)->{"state"} . $j->get($s)->{"attempts"}, "done2", "the second attempt succeeds");
+    is(scalar(split(/start/, $log)) - 1, 5, "five runs");
+    my array @f = $j->failed();
+    is(scalar(@f) . $f[0]->{"id"} . ($f[0]->{"finished_at"} >= $f[0]->{"created_at"} ? 1 : 0), "1" . $b . "1", "failed()");
+    my int $again = $j->enqueue("bad", undef, key => "k", max_attempts => 1);
+    is($again > 0 ? 1 : 0, 1, "a failed job gives its key free");
+    is($j->retry($b), 0, "and cannot be retried while it is taken");
+    $j->remove($again);
+    is($j->retry($b) . $j->retry($b) . $j->get($b)->{"state"} . $j->get($b)->{"attempts"}, "10ready0", "retry");
+    is($j->enqueue("bad", undef, key => "k"), 0, "takes the key again");
+    $j->remove($b);
+    # ways to die
+    $j->on("exit", func (scalar $job) { core::_exit(7); });
+    $j->on("signal", func (scalar $job) { core::kill(core::getpid(), 9); core::sleep(5); });
+    $j->on("slow", func (scalar $job) { core::sleep(20); }, timeout => 0.3);
+    $j->on("long", func (scalar $job) { throw "e\0\x{e9}" x 20000; });
+    $j->on("binary", func (scalar $job) { throw "x" . core::byte(200); });
+    foreach my str $n ("exit", "signal", "slow", "long", "binary") { $j->enqueue($n, undef, max_attempts => 1); }
+    my int $t0 = core::mono_ms();
+    is($j->work(drain => 1, concurrency => 5), 5, "five that die");
+    is(core::mono_ms() - $t0 < 5000 ? 1 : 0, 1, "the slow one is not waited for");
+    my hash %why = map { $_->{"name"} => $_->{"error"} } $j->failed();
+    is($why{"exit"}, "the process of the job ended with exit code 7", "exit");
+    is($why{"signal"}, "the process of the job was killed by signal 9", "a signal");
+    is($why{"slow"}, "timeout: killed after 0.3 seconds", "timeout");
+    my str $long = $why{"long"};
+    if (!utf8::is_utf8($long)) { utf8::decode($long); }      # MySQL returns bytes
+    is(length($long), 10003, "a long message is cut");
+    is($why{"binary"}, "x?", "a message that is not text");
+    is($j->retry_failed(), 5, "retry_failed");
+    is($j->cleanup(1) . ($j->cleanup(0) > 0 ? 1 : 0) . $j->counts()->{"done"}, "010", "cleanup");
+    my scalar $db = open_db();
+    DBI::exec($db, "DELETE FROM jobs", []);
+}
+
+# Several workers, hundreds of jobs, one worker killed in the middle
+func test_many() void {
+    clear_trace();
+    my scalar $j = jobs();
+    my int $total = 400;
+    my hash %fails = ();
+    for (my int $i = 1; $i <= $total; $i++) {
+        my int $id = $j->enqueue($i % 10 == 0 ? "flaky" : "quick", $i);
+        if ($i % 10 == 0) { $fails{$id} = 1; }
+    }
+    my scalar $setup = func (scalar $w) {
+        $w->on("quick", func (scalar $job) { traced($job, func () { core::usleep(3000 + ($job->id() % 7) * 3000); return; }); });
+        $w->on("flaky", func (scalar $job) { traced($job, func () { core::usleep(3000); return; }); if ($job->attempt() == 1) { throw "once"; } });
+        return;
+    };
+    my array @w = ();
+    # On a busy machine a worker may wait some seconds for SQLite's lock, and
+    # with a lease of 4 its finished jobs then run again (as documented)
+    $g_lease = 12;
+    for (my int $k = 0; $k < 5; $k++) { push(@w, worker($setup, concurrency => 2)); }
+    $g_lease = 4;
+    wait_until(func () { my array @t = trace_lines("end"); return scalar(@t) > 100; }, 30);
+    my int $victim = pop(@w);
+    core::kill($victim, 9);
+    is(core::waitpid($victim, 0) & 127, 9, "a worker is killed with signal 9");
+    my int $lost = $j->counts()->{"running"};
+    is(wait_until(func () { my scalar $c = $j->counts(); return $c->{"waiting"} + $c->{"running"} + $c->{"delayed"} == 0; }, 60), 1, "all jobs come to an end");
+    is(stop_all(@w), "0000", "SIGTERM ends the others");
+    is($j->counts()->{"failed"}, 0, "none failed");
+    my hash %spans = ();
+    my hash %pids = ();
+    my int $starts = 0;
+    foreach my str $l (trace_lines("start")) {
+        my array @f = split(/ /, $l);
+        push(@{$spans{$f[1]}}, [$f[4] + 0, 0, $f[2] + 0]);
+        $pids{$f[3]} = 1;
+        $starts++;
+    }
+    foreach my str $m (trace_lines("end")) {
+        my array @f = split(/ /, $m);
+        foreach my scalar $sp (@{$spans{$f[1]}}) { if ($sp->[2] == $f[2]) { $sp->[1] = $f[4] + 0; } }
+    }
+    my int $overlap = 0;
+    my int $unfinished = 0;
+    my int $wrong = 0;
+    my int $again = 0;
+    foreach my str $id (keys(%spans)) {
+        my array @s = sort { $a->[0] <=> $b->[0] } @{$spans{$id}};
+        my int $full = 0;
+        for (my int $q = 0; $q < scalar(@s); $q++) {
+            if ($s[$q]->[1] > 0) { $full++; }
+            else { $unfinished++; }
+            if ($q > 0 && $s[$q]->[0] < $s[$q - 1]->[1]) { $overlap++; }
+        }
+        my int $want = $fails{$id} ? 2 : 1;
+        if ($full < $want) { $wrong++; }
+        if (scalar(@s) > $want) { $again++; }
+    }
+    is(scalar(keys(%spans)), $total, "every job ran");
+    is($overlap, 0, "none twice at the same time");
+    is($wrong, 0, "all to their end");
+    is($again <= 2 && $unfinished <= 2 ? 1 : 0, 1, "only jobs of the killed worker ran again");
+    is(scalar(trace_lines("error")), 0, "no worker stopped with an error");
+    say("ok - (" . $starts . " starts, " . $again . " again, " . $unfinished . " cut off)");
+}
+
+func test_takeover() void {
+    clear_trace();
+    my scalar $j = jobs();
+    my scalar $setup = func (scalar $w) {
+        $w->on("long", func (scalar $job) { traced($job, func () { my int $n = 0; while ($n < 200) { core::usleep(20000); $n++; } return; }); });
+        return;
+    };
+    # the job's process must not go on when its worker is gone
+    my int $id = $j->enqueue("long");
+    my int $a = worker($setup);
+    wait_until(func () { return scalar(trace_lines("start")) == 1; }, 10);
+    my int $child = first_child();
+    core::kill($a, 9);
+    core::waitpid($a, 0);
+    is(wait_until(func () { return core::kill($child, 0) != 0 || !is_alive($child); }, 2), 1, "the process of the job ends with its worker");
+    my int $b = worker($setup);
+    is(wait_until(func () { return scalar(trace_lines("end")) == 1; }, 20), 1, "another worker does the job");
+    is(join(",", map { (split(/ /, $_))[2] } trace_lines("end")) . scalar(trace_lines("start")), "22", "as the second attempt");
+    is(wait_until(func () { return !defined($j->get($id)); }, 5), 1, "and it is done");
+    # a job that is taken away from a living worker
+    clear_trace();
+    $id = $j->enqueue("long");
+    wait_until(func () { return scalar(trace_lines("start")) == 1; }, 10);
+    $child = first_child();
+    my scalar $db = open_db();
+    DBI::exec($db, "UPDATE jobs SET token = 'stolen', locked_until = locked_until + 100000 WHERE id = ?", [$id]);
+    is(wait_until(func () { return !is_alive($child); }, 3), 1, "a worker that lost its job stops it");
+    is($j->get($id)->{"state"} . scalar(trace_lines("end")), "running0", "and leaves the row alone");
+    if ($g_pg) {
+        # the database connection of a worker breaks
+        $j->enqueue("long");
+        wait_until(func () { return scalar(trace_lines("start")) == 2; }, 10);
+        DBI::selectall_hashref($db, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()", []);
+        is(wait_until(func () { return scalar(trace_lines("end")) == 1 && jobs()->counts()->{"running"} == 1; }, 10), 1, "a broken connection is made again and the job finished");
+        $j = jobs();
+    }
+    is(stop_all($b), "0", "the worker is still well");
+    DBI::exec($db, "DELETE FROM jobs", []);
+}
+
+func is_alive(int $pid) int {
+    # a killed process whose parent is gone may stay as a zombie for a moment
+    if (core::kill($pid, 0) != 0) { return 0; }
+    # (not core::slurp: in the VM it finds nothing in files of /proc)
+    my scalar $fh = core::open("/proc/" . $pid . "/stat", "r");
+    my scalar $s = defined($fh) ? <$fh> : undef;
+    return defined($s) && $s =~ /\) Z/ ? 0 : 1;
+}
+
+# A worker that is stopped (not dead) for longer than its lease cannot renew it:
+# the process of its job must be gone before another worker begins the job.
+func test_frozen() void {
+    clear_trace();
+    my scalar $j = jobs();
+    my scalar $setup = func (scalar $w) {
+        # one handler that lets others run, one that seldom does
+        $w->on("slices", func (scalar $job) { traced($job, func () { my int $n = 0; while ($n < 400) { trace("tick " . $job->id() . " " . $job->attempt() . " 0 " . core::mono_ms()); core::usleep(20000); $n++; } return; }); });
+        $w->on("blocks", func (scalar $job) { traced($job, func () { my int $n = 0; while ($n < 8) { __C__ { usleep(1000000); } $n++; } return; }); });
+        return;
+    };
+    foreach my str $name ("slices", "blocks") {
+        clear_trace();
+        my int $id = $j->enqueue($name);
+        my int $a = worker($setup);
+        wait_until(func () { return scalar(trace_lines("start")) == 1; }, 10);
+        my int $child = first_child();
+        core::kill($a, 19);                                   # SIGSTOP
+        my int $b = worker($setup);
+        my int $both = 0;
+        is(wait_until(func () { if (scalar(trace_lines("start")) == 2 && is_alive($child)) { $both = 1; } return scalar(trace_lines("start")) == 2; }, 15), 1, $name . ": another worker takes the job of a stopped one");
+        is($both, 0, $name . ": the first process of the job had ended by then");
+        if ($name eq "slices") {
+            my int $second = int("" . (split(/ /, "" . (trace_lines("start"))[1]))[4]);
+            my array @late = grep { my array @f = split(/ /, $_); $f[2] == 1 && $f[4] >= $second } trace_lines("tick");
+            my array @early = grep { my array @f = split(/ /, $_); $f[2] == 1 && $f[4] < $second } trace_lines("tick");
+            is(scalar(@late) . (scalar(@early) > 50 ? 1 : 0), "01", $name . ": and did nothing after the second had begun");
+        }
+        core::kill($a, 18);                                   # SIGCONT
+        is(wait_until(func () { return !defined($j->get($id)); }, 20), 1, $name . ": the second one finishes it");
+        is(stop_all($a, $b), "00", $name . ": both workers are well");
+        is(join(",", map { (split(/ /, $_))[2] } trace_lines("end")), "2", $name . ": one full run");
+    }
+}
+
+func test_stop() void {
+    clear_trace();
+    my scalar $j = jobs();
+    my scalar $setup = func (scalar $w) {
+        $w->on("half", func (scalar $job) { traced($job, func () { core::usleep(500000); return; }); });
+        $w->on("ages", func (scalar $job) { traced($job, func () { core::usleep(8000000); return; }); });
+        return;
+    };
+    $j->enqueue("half"); $j->enqueue("half");
+    my int $a = worker($setup);
+    wait_until(func () { return scalar(trace_lines("start")) == 1; }, 10);
+    is(stop_all($a), "0", "SIGTERM");
+    is(scalar(trace_lines("end")) . scalar(trace_lines("start")) . $j->counts()->{"waiting"}, "111", "the running job is finished, no other begun");
+    clear_trace();
+    my int $id = $j->enqueue("ages", undef, priority => 1);
+    my int $b = worker($setup, grace => 0.2);
+    wait_until(func () { return scalar(trace_lines("start")) == 1; }, 10);
+    my int $t0 = core::mono_ms();
+    is(stop_all($b) . (core::mono_ms() - $t0 < 3000 ? 1 : 0), "01", "SIGTERM with a short grace");
+    is($j->get($id)->{"state"} . $j->get($id)->{"attempts"}, "ready0", "the job waits for another worker, the attempt not counted");
+    my scalar $db = open_db();
+    DBI::exec($db, "DELETE FROM jobs", []);
+}
+
+func test_schedule() void {
+    clear_trace();
+    my scalar $j = jobs();
+    like(thrown(func () { $j->schedule("x", "61 * * * *", "tick"); }), "Cron: minute 61", "a wrong expression");
+    $j->schedule("every", "0 0 1 1 *", "tick", "x", utc => 1);
+    my array @s = $j->schedules();
+    is(scalar(@s) . $s[0]->{"name"} . $s[0]->{"cron"} . (core::gmtime($s[0]->{"next_at"})->{"yday"}), "1every0 0 1 1 *0", "schedules()");
+    my scalar $db = open_db();
+    my scalar $setup = func (scalar $w) {
+        $w->schedule("every", "0 0 1 1 *", "tick", "x", utc => 1);
+        $w->on("tick", func (scalar $job) { trace("tick " . $job->run_at() . " " . $job->args()); return; });
+        return;
+    };
+    my array @w = ();
+    for (my int $k = 0; $k < 4; $k++) { push(@w, worker($setup)); }
+    # its time comes three times
+    for (my int $n = 1; $n <= 3; $n++) {
+        DBI::exec($db, "UPDATE jobs_schedule SET next_at = ? WHERE name = 'every'", [$n * 1000]);
+        wait_until(func () { return scalar(trace_lines("tick")) >= $n; }, 10);
+        core::usleep(1200000);
+    }
+    is(join(",", trace_lines("tick")), "tick 1 x,tick 2 x,tick 3 x", "four workers, once each time");
+    is(($j->schedules())[0]->{"next_at"} > core::time() ? 1 : 0, 1, "the next time is in the future");
+    is(stop_all(@w), "0000", "the workers end");
+    is($j->unschedule("every") . $j->unschedule("every") . scalar(@{[$j->schedules()]}), "100", "unschedule");
+    $j->schedule("never", "0 0 30 2 *", "tick");
+    is(($j->schedules())[0]->{"next_at"} // "undef", "undef", "a date that never comes");
+    is(scalar(trace_lines("error")), 0, "no worker stopped with an error");
+}
+
+func main(int $argc, array @argv) int {
+    if ($argc < 2) { say("usage: jobs_workers TRACE-FILE [SQLITE-FILE]"); return 2; }
+    $g_trace = $argv[1];
+    $g_dsn = core::getenv("PG_TEST_DSN") // "";
+    $g_user = core::getenv("PG_TEST_USER") // "";
+    $g_pg = $g_dsn ne "" ? 1 : 0;
+    if (!$g_pg && defined(core::getenv("DB_TEST_DSN"))) {
+        $g_dsn = core::getenv("DB_TEST_DSN");
+        $g_user = core::getenv("DB_TEST_USER") // "";
+        $g_password = core::getenv("DB_TEST_PASSWORD") // "";
+        if (!($g_dsn =~ /database=nesso_test_\w+(;|$)/)) { die("DB_TEST_DSN must name a scratch database called nesso_test_..."); }
+        my scalar $db = open_db();
+        DBI::do_sql($db, "DROP TABLE IF EXISTS jobs");
+        DBI::do_sql($db, "DROP TABLE IF EXISTS jobs_schedule");
+    } elsif (!$g_pg) {
+        if ($argc < 3) { say("usage: jobs_workers TRACE-FILE SQLITE-FILE"); return 2; }
+        $g_dsn = "dbi:SQLite:" . $argv[2];
+    }
+    test_queue();
+    test_failing();
+    test_many();
+    test_takeover();
+    test_frozen();
+    test_stop();
+    test_schedule();
+    say($g_bad == 0 ? "PASS" : "FAILED " . $g_bad);
+    return $g_bad == 0 ? 0 : 1;
+}

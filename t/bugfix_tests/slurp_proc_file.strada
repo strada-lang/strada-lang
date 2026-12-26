@@ -1,0 +1,8 @@
+# EXPECT: 1 1
+# A file of /proc has size 0 and content: the VM read nothing
+func main() int {
+    my $v = core::slurp("/proc/self/status");
+    my $e = core::slurp("/dev/null");
+    say((length($v) > 20 ? 1 : 0) . " " . (defined($e) && $e eq "" ? 1 : 0));
+    return 0;
+}

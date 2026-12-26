@@ -1,0 +1,76 @@
+# YAML::Load / LoadAll / Dump. The values were compared with PyYAML 6 (yes/no/
+# true/false are 1/0 here); the module as a whole with the official YAML test
+# suite (github.com/yaml/yaml-test-suite): no wrong value, 2026-12-26.
+use lib "../../lib";
+use YAML;
+use JSON;
+
+func show(str $name, str $text) void {
+    my str $out = "";
+    try {
+        my array @docs = YAML::LoadAll($text);
+        $out = JSON::encode_opts(\@docs, { "canonical" => 1 });
+    } catch ($e) {
+        $out = "error: " . $e;
+    }
+    say($name . ": " . $out);
+}
+
+func main() int {
+    show("alias", "a: &x\n  k: 1\nb: *x\nc: [*x, &s str, *s]\n");
+    show("merge", "base: &b {image: app, n: 1}\nx: &x {n: 5, z: 6}\nweb:\n  <<: *b\n  n: 2\ntwo:\n  n2: 1\n  <<: [*b, *x]\n");
+    show("compose", "x-logging: &log\n  driver: json-file\n  options:\n    max-size: \"10m\"\n\nservices:\n  web:\n    image: nginx:1.25\n    logging: *log\n    ports:\n    - \"80:80\"\n    - 443:443\n    command: [\"nginx\", \"-g\",\n              \"daemon off;\"]\n");
+    show("anchor on own line", "a: &x\n- 1\n- 2\nb: !!seq\n  - 3\nc: &y !!map\n  d: *x\n");
+    show("anchored keys", "&k key: v\n*k : again\nb: *k\n");
+    show("quoted lines", "a: \"one\n  two\n\n  three\\\n  four\\ \n  five\"\nb: 'it''s\n  folded'\n");
+    show("plain lines", "a: one\n  two\n\n  three   # comment\nb: http://x/y#z\nc: a:b\n");
+    show("blocks", "l: |\n  a\n   b\n\n  c\n\nf: >\n  a\n  b\n\n  c\n    d\n  e\nk: |+\n  x\n\ns: >-\n  y\n  z\n\ni: |2\n    q\n");
+    show("sequences", "- - 1\n  - 2\n- a: 1\n  b:\n  - x\n-\n  - z\n-\n- k:\n");
+    show("flow", "{a: [1, 2, {b: c}], \"d\":1, e, f: , 'g': \"h\", u: http://x:1/,\n # note\n i: [k: v, ? q : r]}");
+    show("explicit keys", "? a\n: 1\n? |\n  block\n: - x\n? lonely\n");
+    show("scalars", "[~, null, Null, yes, No, TRUE, 12, -3, +4, 1.5, 1e3, 0755, 0x1F, 2024-01-01, 18446744073709551615, '12', .5]");
+    show("tags", "[!!str 12, !!int \"12\", !!float 3, !!binary aGVsbG8=, !!null x, !!bool \"yes\", ! 7]");
+    show("documents", "%YAML 1.2\n---\na\n--- |\n b\n...\n# c\n---\n---\nd: 1\n");
+    show("escapes", "\"\\x41\\u00e9\\U0001F600\\ud83d\\ude00\\t\\/\\e\"");
+    show("text", "\x{FEFF}k\x{E9}y: \x{65E5}\x{672C}\r\nb: 2\r\n");
+    show("empty", "# nothing\n");
+
+    show("e1", "a: *nope");
+    show("e2", "a: &a [1, *a]");
+    show("e3", "a: b: c");
+    show("e4", "a: 1\n  b: 2");
+    show("e5", "a:\n\t- 1");
+    show("e6", "a: [1, 2\nb: 3");
+    show("e7", "a: \"x\nb: 1\n");
+    show("e8", "a: !Ref x");
+    show("e9", "a: 'x' y");
+    show("e10", "a: 1\n- b\n");
+    show("e11", "[a]: 1");
+    show("e12", "a: \"C:\\dir\"");
+    show("e13", "<<: 1");
+    show("e14", "a: @x");
+    show("e15", "[" x 100);
+    show("e16", "a: |\n    x\n  y\n");
+    show("e17", "[1]]");
+    show("e18", "a: - b");
+
+    # many uses of one value cost nothing extra
+    my str $laugh = "a: &a [x, x, x, x, x, x, x, x, x]\n";
+    my int $c = 98;
+    while ($c < 118) {
+        my str $p = "*" . chr($c - 1);
+        $laugh .= chr($c) . ": &" . chr($c) . " [" . join(", ", ($p) x 9) . "]\n";
+        $c++;
+    }
+    my scalar $l = YAML::Load($laugh);
+    say("shared: ", scalar(keys(%{$l})), " ", $l->{"b"}->[0]->[8]);
+    $l->{"a"}->[8] = "changed";
+    say($l->{"b"}->[3]->[8]);
+
+    my scalar $v = { "k" => ["<<", "...", "0x1F", "1_000", "2024-01-01", "", " s", "a: b", "yes", "a\nb\tc", 1, "1", 2.5, undef, "=", ",x", "it's", "]"] };
+    my str $t = YAML::Dump($v);
+    print($t);
+    say(JSON::encode(YAML::Load($t)) eq JSON::encode($v) ? "same" : "different");
+    try { YAML::LoadFile("no/such/file.yaml"); } catch ($e) { say($e); }
+    return 0;
+}

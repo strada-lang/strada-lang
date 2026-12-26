@@ -1,0 +1,303 @@
+# lib/JWT.strada against the published tokens of RFC 7515 (A.1 HS256, A.2
+# RS256, A.3 ES256) and RFC 8037 (A.4 EdDSA), then the module's rules and the
+# known attacks (alg none, a public key as HMAC secret, stripped and reshaped
+# signatures, duplicate names, ...). Prints one line per check. Run by run.sh.
+use lib "../../lib";
+use JWT;
+
+our int $failed = 0;
+our int $total = 0;
+
+func ok(scalar $good, str $name) void {
+    $total++;
+    if (!$good) { $failed++; }
+    say(($good ? "ok - " : "not ok - ") . $name);
+}
+
+func is(scalar $got, scalar $want, str $name) void {
+    my int $good = defined($got) && $got eq $want ? 1 : 0;
+    ok($good, $name);
+    if (!$good) { say("#  got: " . ($got // "undef")); say("# want: " . $want); }
+}
+
+func err(scalar $f) str {
+    try { $f->(); } catch ($e) { return "" . $e; }
+    return "(no error)";
+}
+
+# the code of a refused token
+func code(str $want, str $name, scalar $token, hash %o) void {
+    my str $e = err(func () { JWT::decode($token, %o); });
+    is(JWT::error_code($e), $want, $name);
+    if (JWT::error_code($e) ne $want) { say("# " . $e); }
+}
+
+func dies(scalar $f, str $want, str $name) void { is(err($f), $want, $name); }
+
+func b(str $t) str { return Crypto::base64url_encode($t); }
+
+# a token with any header and claims text, signed for HS256
+func forge(str $header, str $claims, str $secret) str {
+    my str $in = b($header) . "." . b($claims);
+    return $in . "." . b(Crypto::hmac("sha256", $secret, $in));
+}
+
+func rfc() void {
+    my str $k = Crypto::base64url_decode("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow");
+    my str $t = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+        . ".dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    my scalar $c = JWT::decode($t, alg => "HS256", secret => $k, now => 1300819379, iss => "joe");
+    is($c->{"exp"} . JSON::PS::is_bool($c->{"http://example.com/is_root"}), "13008193801", "RFC 7515 A.1 (HS256)");
+    code("expired", "A.1 one second later", $t, alg => "HS256", secret => $k, now => 1300819380);
+    ok(defined(JWT::decode($t, alg => "HS256", secret => $k, now => 1300819380, leeway => 1)), "A.1 with leeway");
+    code("expired", "A.1 with the clock", $t, alg => "HS256", secret => $k);
+
+    my scalar $es = Crypto::public_key_from_jwk({ kty => "EC", crv => "P-256", x => "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+        y => "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0" });
+    my str $body = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
+    my str $e3 = "eyJhbGciOiJFUzI1NiJ9." . $body . ".DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q";
+    is(JWT::decode($e3, alg => "ES256", key => $es, now => 1300819000)->{"iss"}, "joe", "RFC 7515 A.3 (ES256)");
+
+    my scalar $rs = Crypto::public_key_from_jwk({ kty => "RSA", e => "AQAB",
+        n => "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ" });
+    my str $e2 = "eyJhbGciOiJSUzI1NiJ9." . $body . ".cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw";
+    is(JWT::decode($e2, alg => "RS256", key => $rs, now => 1300819000)->{"iss"}, "joe", "RFC 7515 A.2 (RS256)");
+
+    # the payload of RFC 8037 A.4 is not JSON: a good signature, then "malformed"
+    my scalar $ed = Crypto::public_key_from_jwk({ kty => "OKP", crv => "Ed25519", x => "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" });
+    my str $e4 = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg";
+    dies(func () { JWT::decode($e4, alg => "EdDSA", key => $ed); }, "JWT: malformed: the claims are not a JSON object", "RFC 8037 A.4 (EdDSA)");
+}
+
+func round_trips() void {
+    my scalar $rsa = Crypto::generate_key("rsa", 2048);
+    my scalar $p256 = Crypto::generate_key("ec", "P-256");
+    my scalar $p384 = Crypto::generate_key("ec", "P-384");
+    my scalar $ed = Crypto::generate_key("ed25519");
+    my str $secret = "s" x 64;
+    my scalar $claims = { sub => "jürgen", n => 1.5, big => 9007199254740993, list => [1, "2", undef], t => JSON::PS::true(), o => { a => {} } };
+    foreach my str $alg ("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA") {
+        my hash %s = $alg =~ /^HS/ ? (secret => $secret) : (key => $alg =~ /^.S/ && $alg !~ /^E/ ? $rsa : ($alg eq "ES256" ? $p256 : ($alg eq "ES384" ? $p384 : $ed)));
+        my hash %v = %s;
+        if (exists($v{"key"})) { $v{"key"} = $v{"key"}->public()->pem(); }
+        my str $t = JWT::encode($claims, alg => $alg, %s, expires_in => 60);
+        my scalar $c = JWT::decode($t, alg => $alg, %v);
+        ok($c->{"sub"} eq "jürgen" && $c->{"n"} == 1.5 && $c->{"big"} == 9007199254740993 && $c->{"list"}->[1] eq "2" && !defined($c->{"list"}->[2])
+            && $c->{"exp"} == $c->{"iat"} + 60, $alg);
+        # every byte of the signature and one in each other part
+        my int $wrong = 0;
+        my array @p = split(/\./, $t);
+        my str $sig = Crypto::base64url_decode($p[2]);
+        my int $i = 0;
+        my int $step = core::byte_length($sig) > 100 ? 16 : 1;
+        while ($i < core::byte_length($sig)) {
+            my str $m = core::byte_substr($sig, 0, $i) . core::byte(core::get_byte($sig, $i) ^ 1) . core::byte_substr($sig, $i + 1, core::byte_length($sig));
+            my str $e = err(func () { JWT::decode($p[0] . "." . $p[1] . "." . b($m), alg => $alg, %v); });
+            if (JWT::error_code($e) ne "signature") { $wrong++; }
+            $i += $step;
+        }
+        foreach my str $m ("", $sig . "\0", core::byte_substr($sig, 1, 1000), "\0" x core::byte_length($sig)) {
+            my str $e = err(func () { JWT::decode($p[0] . "." . $p[1] . "." . b($m), alg => $alg, %v); });
+            if (JWT::error_code($e) ne "signature") { $wrong++; }
+        }
+        is($wrong, 0, $alg . ": changed signatures");
+        code("signature", $alg . ": changed claims", $p[0] . "." . b("{\"sub\":\"admin\"}") . "." . $p[2], alg => $alg, %v);
+    }
+
+    # ----- algorithm confusion
+    my str $t = JWT::encode({ sub => "x" }, alg => "RS256", key => $rsa);
+    code("algorithm", "RS256 token, PS256 accepted", $t, alg => "PS256", key => $rsa);
+    code("algorithm", "RS256 token, HS256 accepted", $t, alg => "HS256", secret => $secret);
+    my str $pem = $rsa->public()->pem();
+    my str $conf = forge("{\"alg\":\"HS256\"}", "{\"sub\":\"admin\"}", $pem);
+    code("algorithm", "signed with the public key as HMAC secret", $conf, alg => "RS256", key => $pem);
+    code("algorithm", "the same with a key set", $conf, alg => ["RS256", "ES256"], keys => JWT::key_set({ keys => [$rsa->jwk()] }));
+    my str $m = "JWT: the secret is a public or private key; HS algorithms need a shared secret";
+    dies(func () { JWT::decode($conf, alg => "HS256", secret => $pem); }, $m, "a PEM key as secret");
+    dies(func () { JWT::decode($conf, alg => "HS256", secret => "\n" . $pem); }, $m, "a PEM key with a line in front");
+    my str $der = core::base64_decode(join("", grep { !($_ =~ /-/); } split(/\n/, $pem)));
+    dies(func () { JWT::decode($conf, alg => "HS256", secret => $der); }, $m, "a DER key as secret");
+    dies(func () { JWT::encode({}, alg => "HS256", secret => $pem); }, $m, "a PEM key as secret in encode");
+    dies(func () { JWT::decode($t, alg => ["RS256", "HS256"], key => $rsa); }, "JWT: decode: 'alg' mixes shared-secret and public-key algorithms", "mixed list");
+    dies(func () { JWT::decode($t, alg => "HS256", key => $rsa); }, "JWT: decode: HS algorithms take 'secret', not 'key' or 'keys'", "key for HS256");
+    dies(func () { JWT::decode($t, alg => "RS256", secret => $pem); }, "JWT: decode: 'secret' is for HS algorithms only", "secret for RS256");
+    code("key", "an EC key for RS256", $t, alg => "RS256", key => $p256);
+    my str $e2 = JWT::encode({}, alg => "ES256", key => $p256);
+    code("key", "a P-384 key for ES256", $e2, alg => "ES256", key => $p384);
+    dies(func () { JWT::encode({}, alg => "ES256", key => $p384); }, "JWT: encode: ES256: an EC key on P-256 is needed", "encode with the wrong curve");
+    # the signature of ES256 in DER, as OpenSSL writes it
+    my str $in = b("{\"alg\":\"ES256\"}") . "." . b("{}");
+    code("signature", "ES256 with a DER signature", $in . "." . b(Crypto::sign($p256, $in)), alg => "ES256", key => $p256);
+    code("signature", "ES256 with r = s = 0", $in . "." . b("\0" x 64), alg => "ES256", key => $p256);
+
+    # (r, n - s) is a second good signature for the same text: ECDSA is like
+    # that, and refusing it would refuse good tokens of others
+    my str $t3 = JWT::encode({ jti => "7" }, alg => "ES256", key => $p256);
+    my array @t3p = split(/\./, $t3);
+    my str $sig3 = Crypto::base64url_decode($t3p[2]);
+    my str $order = core::pack("H*", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    my str $s2 = "";
+    my int $borrow = 0;
+    my int $at = 31;
+    while ($at >= 0) {
+        my int $d = core::get_byte($order, $at) - core::get_byte($sig3, 32 + $at) - $borrow;
+        $borrow = $d < 0 ? 1 : 0;
+        $s2 = core::byte($d & 255) . $s2;
+        $at--;
+    }
+    my str $t4 = $t3p[0] . "." . $t3p[1] . "." . b(core::byte_substr($sig3, 0, 32) . $s2);
+    ok($t4 ne $t3 && JWT::decode($t4, alg => "ES256", key => $p256)->{"jti"} eq "7", "ES256: the other signature of the same token");
+
+    # ----- key sets
+    my scalar $j1 = $p256->jwk();
+    $j1->{"kid"} = "a";
+    my scalar $j2 = Crypto::generate_key("ec", "P-256")->jwk();
+    $j2->{"kid"} = "b";
+    $j2->{"use"} = "sig";
+    my scalar $enc = $rsa->jwk();
+    $enc->{"kid"} = "c";
+    $enc->{"use"} = "enc";
+    my scalar $set = JWT::key_set({ keys => [$j1, $j2, $enc, { kty => "oct", k => "AAAA", kid => "d" }, { kty => "EC", crv => "P-521", x => "AA", y => "AA" }, 5] });
+    is($set->size() . " " . join(",", $set->kids()), "2 a,b", "key set");
+    is(join("|", $set->skipped()), "key 3 (c): not a signature key|key 4 (d): 'k' is secret, only public keys are read|key 5: unsupported curve 'P-521' for EC|key 6: not an object",
+        "keys left out");
+    ok(defined(JWT::decode(JWT::encode({}, alg => "ES256", key => $p256, kid => "a"), alg => "ES256", keys => $set)), "kid a");
+    code("signature", "kid b names another key", JWT::encode({}, alg => "ES256", key => $p256, kid => "b"), alg => "ES256", keys => $set);
+    code("key", "unknown kid", JWT::encode({}, alg => "ES256", key => $p256, kid => "z"), alg => "ES256", keys => $set);
+    code("key", "no kid and two keys", $e2, alg => "ES256", keys => $set);
+    ok(defined(JWT::decode($e2, alg => "ES256", keys => JWT::key_set({ keys => [$j1] }))), "no kid and one key");
+    code("key", "an encryption key", JWT::encode({}, alg => "RS256", key => $rsa, kid => "c"), alg => "RS256", keys => $set);
+    my scalar $j3 = $rsa->jwk();
+    $j3->{"alg"} = "PS256";
+    code("key", "the JWK is for PS256", $t, alg => "RS256", keys => JWT::key_set({ keys => [$j3] }));
+    my scalar $asked = [];
+    my str $ka = JWT::encode({}, alg => "ES256", key => $p256, kid => "a");
+    JWT::decode($ka, alg => "ES256", keys => func ($kid, $alg) { push(@{$asked}, $kid . "/" . $alg); return $p256->public(); });
+    is(join(",", @{$asked}), "a/ES256", "a key function");
+    code("key", "a key function without an answer", $ka, alg => "ES256", keys => func ($kid, $alg) { return undef; });
+    foreach my $bad ("[]", "{}", "{\"keys\":{}}", "nonsense", "{\"keys\":[],\"keys\":[]}") {
+        dies(func () { JWT::key_set($bad); }, "JWT: not a JWK Set (an object with a 'keys' list)", "key set " . $bad);
+    }
+}
+
+func tokens() void {
+    my str $s = "0123456789abcdef0123456789abcdef";
+    my hash %o = (alg => "HS256", secret => $s, now => 1000);
+    my str $h = "{\"alg\":\"HS256\"}";
+    ok(defined(JWT::decode(forge($h, "{}", $s), %o)), "the least token");
+
+    # ----- none
+    foreach my str $a ("none", "None", "NONE", "nOnE", "", "hs256", "HS256 ", "HS256\\u0000") {
+        my str $hh = "{\"alg\":\"" . $a . "\"}";
+        code("algorithm", "alg '" . $a . "' without signature", b($hh) . "." . b("{}") . ".", %o);
+        code("algorithm", "alg '" . $a . "' with an HMAC", forge($hh, "{}", $s), %o);
+    }
+    foreach my str $a ("null", "[\"HS256\"]", "{\"HS256\":1}", "1", "true") {
+        code("algorithm", "alg of the wrong type: " . $a, forge("{\"alg\":" . $a . "}", "{}", $s), %o);
+    }
+    code("algorithm", "no alg", forge("{}", "{}", $s), %o);
+    foreach my str $a ("none", "None", "HS128", "ES256K", "RS256 ") {
+        dies(func () { JWT::decode("a.b.c", alg => $a, secret => $s); }, "JWT: decode: unknown algorithm '" . $a . "'", "accepting " . $a);
+        dies(func () { JWT::encode({}, alg => $a, secret => $s); }, "JWT: encode: unknown algorithm '" . $a . "'", "encoding with " . $a);
+    }
+    dies(func () { JWT::decode("a.b.c", secret => $s); }, "JWT: decode: 'alg' is required", "no accepted algorithm");
+    my str $good = forge($h, "{}", $s);
+    my array @p = split(/\./, $good);
+    code("signature", "empty signature", $p[0] . "." . $p[1] . ".", %o);
+
+    # ----- form
+    foreach my $t ("", ".", "..", "a", "a.b", $p[0] . "." . $p[1], $good . ".", $good . ".x", "." . $good, " " . $good, $good . " ", $good . "\n", $good . "=",
+            $good . "\0", "Bearer " . $good, $p[0] . ".." . $p[2], "." . $p[1] . "." . $p[2], $p[0] . "\n." . $p[1] . "." . $p[2], $p[0] . "=." . $p[1] . "." . $p[2],
+            "\xff.\xff.\xff", "A" x 70000) {
+        code("malformed", "not a token: " . substr(join("", map { $_ eq "\n" ? "\\n" : ($_ eq "\0" ? "\\0" : $_); } split("", $t)), 0, 60), $t, %o);
+    }
+    code("malformed", "undef", undef, %o);
+    code("malformed", "a reference", [$good], %o);
+    # the last character of HMAC-SHA256's 43 has two unused bits
+    my str $last = substr($good, length($good) - 1);
+    my str $abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    code("malformed", "unused bits set in the signature", substr($good, 0, length($good) - 1) . substr($abc, index($abc, $last) + 1, 1), %o);
+    foreach my $j ("[]", "\"x\"", "null", "1", "", "{", "{}x", "{} {}", "{\"a\":1,}", "{'a':1}", "{\"a\":01}", "{\"a\":NaN}", "{\"a\":1,\"a\":2}", "{\"a\":{\"b\":1,\"\\u0062\":2}}",
+            "{\"exp\":99999,\"\\u0065xp\":1}", "{\"a\":\"" . core::byte(255) . "\"}", "{\"a\":\"x\ny\"}", "{\"a\":" . ("[" x 40) . ("]" x 40) . "}", "{\"a\":" . ("[" x 9000), "\xEF\xBB\xBF{}") {
+        if ($j eq "") { next; }
+        code("malformed", "claims " . substr($j =~ /[^ -~]/ ? "with odd bytes" : $j, 0, 40), forge($h, $j, $s), %o);
+        code("malformed", "header " . substr($j =~ /[^ -~]/ ? "with odd bytes" : $j, 0, 40), forge($j, "{}", $s), %o);
+    }
+    code("malformed", "alg twice", forge("{\"alg\":\"none\",\"alg\":\"HS256\"}", "{}", $s), %o);
+    code("malformed", "crit", forge("{\"alg\":\"HS256\",\"crit\":[\"exp\"],\"exp\":1}", "{}", $s), %o);
+    code("malformed", "b64 with crit", forge("{\"alg\":\"HS256\",\"b64\":false,\"crit\":[\"b64\"]}", "{}", $s), %o);
+    foreach my str $k ("1", "null", "[\"a\"]", "{\"a\":1}", "true") {
+        code("malformed", "kid of the wrong type: " . $k, forge("{\"alg\":\"HS256\",\"kid\":" . $k . "}", "{}", $s), %o);
+    }
+    my scalar $odd = JWT::decode_full(forge("{\"alg\":\"HS256\",\"jku\":\"http://evil.example/\",\"jwk\":{\"kty\":\"oct\"},\"kid\":\"../../etc/passwd\"}", "{}", $s), %o);
+    is($odd->{"header"}->{"kid"}, "../../etc/passwd", "jku, jwk and a strange kid do nothing");
+    ok(defined(JWT::decode(forge($h, "{\"a\":\"" . ("x" x 100000) . "\"}", $s), %o, max_size => 200000)), "max_size");
+
+    # ----- secrets by kid
+    my scalar $sec = { old => $s, new => "f" x 32 };
+    ok(defined(JWT::decode(JWT::encode({}, alg => "HS256", secret => $s, kid => "old"), alg => "HS256", secret => $sec)), "secret by kid");
+    code("signature", "secret of another kid", JWT::encode({}, alg => "HS256", secret => $s, kid => "new"), alg => "HS256", secret => $sec);
+    code("key", "secret of an unknown kid", JWT::encode({}, alg => "HS256", secret => $s, kid => "x"), alg => "HS256", secret => $sec);
+    code("key", "secrets by kid, no kid", $good, alg => "HS256", secret => $sec);
+    dies(func () { JWT::encode({}, alg => "HS256", secret => "short"); }, "JWT: the secret has 5 bytes, 32 are needed for this algorithm", "short secret");
+    dies(func () { JWT::encode({}, alg => "HS512", secret => $s); }, "JWT: the secret has 32 bytes, 64 are needed for this algorithm", "secret too short for HS512");
+    dies(func () { JWT::decode($good, alg => "HS256", secret => ""); }, "JWT: the secret has 0 bytes, 32 are needed for this algorithm", "empty secret");
+    dies(func () { JWT::decode($good, alg => "HS256", secret => undef); }, "JWT: decode: option 'secret' is undefined", "undef secret");
+
+    # ----- claims (now is 1000)
+    foreach my $c (["{\"exp\":1001}", ""], ["{\"exp\":1000}", "expired"], ["{\"exp\":1000.5}", ""], ["{\"exp\":0}", "expired"], ["{\"exp\":\"9999\"}", "claim"],
+            ["{\"exp\":null}", "claim"], ["{\"exp\":true}", "claim"], ["{\"exp\":[9999]}", "claim"], ["{\"exp\":-1}", "claim"], ["{\"exp\":1e400}", "claim"],
+            ["{\"exp\":1e308}", "claim"], ["{\"exp\":99999999999999999999}", "claim"], ["{\"nbf\":1000}", ""], ["{\"nbf\":1001}", "not-yet-valid"],
+            ["{\"iat\":1000}", ""], ["{\"iat\":1001}", "not-yet-valid"], ["{\"iat\":\"x\"}", "claim"], ["{\"aud\":\"a\"}", "audience"], ["{\"aud\":5}", "claim"], ["{\"aud\":[]}", "audience"]) {
+        code($c->[1], "claims " . $c->[0], forge($h, $c->[0], $s), %o);
+    }
+    ok(defined(JWT::decode(forge($h, "{\"exp\":941,\"nbf\":1059,\"iat\":1060}", $s), %o, leeway => 60)), "leeway");
+    code("expired", "leeway ends", forge($h, "{\"exp\":940}", $s), %o, leeway => 60);
+    code("claim", "require", forge($h, "{\"sub\":null}", $s), %o, require => ["sub"]);
+    code("claim", "require exp", $good, %o, require => "exp");
+    foreach my $c (["\"me\"", ""], ["[\"x\",\"me\"]", ""], ["\"ME\"", "audience"], ["\"me \"", "audience"], ["[\"x\"]", "audience"], ["[]", "audience"], ["[\"me\",5]", "claim"], ["{\"me\":1}", "claim"]) {
+        code($c->[1], "aud " . $c->[0], forge($h, "{\"aud\":" . $c->[0] . "}", $s), %o, aud => "me");
+    }
+    code("audience", "aud wanted, none there", $good, %o, aud => "me");
+    ok(defined(JWT::decode(forge($h, "{\"aud\":\"b\"}", $s), %o, aud => ["a", "b"])), "one of two audiences");
+    ok(defined(JWT::decode(forge($h, "{\"aud\":\"b\"}", $s), %o, ignore_aud => 1)), "ignore_aud");
+    code("issuer", "another issuer", forge($h, "{\"iss\":\"https://a.example/\"}", $s), %o, iss => "https://a.example");
+    code("issuer", "issuers in a list", forge($h, "{\"iss\":[\"https://a.example\"]}", $s), %o, iss => "https://a.example");
+    ok(defined(JWT::decode(forge($h, "{\"iss\":\"b\"}", $s), %o, iss => ["a", "b"])), "one of two issuers");
+    code("subject", "another subject", forge($h, "{\"sub\":\"1\"}", $s), %o, sub => "01");
+    code("type", "typ missing", $good, %o, typ => "at+jwt");
+    ok(defined(JWT::decode(forge("{\"alg\":\"HS256\",\"typ\":\"application/AT+jwt\"}", "{}", $s), %o, typ => "at+jwt")), "typ");
+
+    # ----- the call
+    dies(func () { JWT::decode($good, %o, audience => "me"); }, "JWT: decode: unknown option 'audience'", "unknown option");
+    dies(func () { JWT::decode($good, %o, aud => undef); }, "JWT: decode: option 'aud' is undefined", "aud => undef");
+    dies(func () { JWT::decode($good, %o, iss => ""); }, "JWT: option 'iss' must be a string or a list of strings, none empty", "empty iss");
+    dies(func () { JWT::decode($good, %o, leeway => -1); }, "JWT: option 'leeway' must be a whole number from 0 to 3600", "negative leeway");
+    dies(func () { JWT::decode($good, alg => "RS256"); }, "JWT: decode: one of 'key' and 'keys' is required", "no key");
+    dies(func () { JWT::encode({ exp => "tomorrow" }, alg => "HS256", secret => $s); }, "JWT: encode: claim 'exp' must be a number of seconds", "exp as text");
+    dies(func () { JWT::encode({ exp => 5 }, alg => "HS256", secret => $s, expires_in => 5); }, "JWT: encode: both 'expires_in' and an exp claim", "exp twice");
+    dies(func () { JWT::encode({ f => func () { return 1; } }, alg => "HS256", secret => $s); }, "JWT: the claims.f holds a CODE, which has no JSON form", "a function in the claims");
+    dies(func () { JWT::encode({ f => core::byte(255) }, alg => "HS256", secret => $s); }, "JWT: the claims.f is not UTF-8 text", "bytes in the claims");
+    dies(func () { JWT::encode({}, alg => "HS256", secret => $s, headers => { crit => [] }); }, "JWT: encode: header 'crit' cannot be set with 'headers'", "crit in encode");
+    dies(func () { JWT::encode([], alg => "HS256", secret => $s); }, "JWT: encode: the claims must be a hash reference", "claims as a list");
+    my scalar $loop = {};
+    $loop->{"me"} = $loop;
+    ok(err(func () { JWT::encode($loop, alg => "HS256", secret => $s); }) =~ /is nested too deeply/, "claims that contain themselves");
+    delete($loop->{"me"});
+    my scalar $keep = { a => 1 };
+    JWT::encode($keep, alg => "HS256", secret => $s, expires_in => 5);
+    is(join(",", keys(%{$keep})), "a", "encode leaves the claims alone");
+    is(JWT::encode({ b => 2, a => "x" }, alg => "HS256", secret => $s, kid => "k", headers => { z => 1 }),
+        forge("{\"alg\":\"HS256\",\"kid\":\"k\",\"typ\":\"JWT\",\"z\":1}", "{\"a\":\"x\",\"b\":2}", $s), "names are sorted: one text for one content");
+    my scalar $u = JWT::unverified(forge("{\"alg\":\"none\"}", "{\"iss\":\"x\"}", $s));
+    is($u->{"header"}->{"alg"} . $u->{"claims"}->{"iss"}, "nonex", "unverified");
+    is(JWT::error_code("JWT: decode: x") . JWT::error_code(undef) . JWT::error_code("key: x") . JWT::error_code({}), "", "error_code of other errors");
+}
+
+func main() int {
+    rfc();
+    round_trips();
+    tokens();
+    say($failed == 0 ? "all " . $total . " passed" : $failed . " of " . $total . " FAILED");
+    return $failed == 0 ? 0 : 1;
+}

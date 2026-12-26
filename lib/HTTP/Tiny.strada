@@ -1,8 +1,8 @@
 package HTTP::Tiny;
-version "1.0.0";
+version "1.1.0";
 
 use IO::Socket;
-use IO::Socket::INET;
+use IO::Socket::IP;
 use IO::Select;
 use MIME::Base64;
 
@@ -32,12 +32,33 @@ use MIME::Base64;
 #   max_redirect     redirects followed per request (default 5)
 #   max_size         largest response body accepted, in bytes
 #   timeout          seconds to wait for a connection or for data (60)
-#   verify_SSL       verify the server certificate of https (default 1)
+#   verify_SSL       for https: check that the server's certificate is
+#                    signed by a trusted authority and made out to the
+#                    URL's host (default 1)
+#   SSL_options      a hash reference of SSL_... settings for
+#                    IO::Socket::SSL, which override verify_SSL:
+#                    SSL_ca_file, SSL_ca_path, SSL_cert_file, SSL_key_file,
+#                    SSL_hostname, SSL_verifycn_name, SSL_verify_mode
+#   http_proxy       URL of the proxy for http requests
+#   https_proxy      URL of the proxy for https requests (an http:// URL;
+#                    the connection goes through it with CONNECT, and is
+#                    encrypted from here to the server)
+#   proxy            URL of a proxy for both, where the two above are not
+#                    given
+#   no_proxy         host name endings that are reached directly: "a.com,
+#                    localhost" or an array reference
 #   allow_downgrade  follow a redirect from https to http (default 0)
 #   allow_credentialed_redirects  keep Authorization and Cookie headers on
 #                    a redirect to another server (default 0)
 # Each attribute is also a method that returns the value and, with an
-# argument, sets it.
+# argument, sets it. An unknown attribute is an error.
+#
+# Proxies: a proxy URL is http://[USER:PASSWORD@]HOST:PORT/ (https:// too,
+# for http requests: the connection to the proxy is then encrypted). User
+# and password are sent to the proxy only (Proxy-Authorization, Basic). When
+# a proxy refuses a CONNECT, its response is the result (407 when it wants
+# a password). No environment variable is read: a program that wants
+# $http_proxy to count says http_proxy => core::getenv("http_proxy").
 #
 # get, head, put, post, patch, delete (URL [, OPTIONS]) and
 # request(METHOD, URL [, OPTIONS]) return a hash reference:
@@ -77,12 +98,15 @@ use MIME::Base64;
 # IO::Socket::SSL;' to the program".
 #
 # Different from Perl:
-# - https needs "use IO::Socket::SSL;" in the program (above). The
-#   certificate check is all or nothing (verify_SSL); SSL_options is
-#   accepted and only its SSL_verify_mode is used.
-# - No proxies: the proxy, http_proxy, https_proxy and no_proxy attributes
-#   are refused by new(), and the *_proxy environment variables are not
-#   read. No local_address.
+# - https needs "use IO::Socket::SSL;" in the program (above).
+#   SSL_options takes the settings that module has; others are errors.
+# - The *_proxy environment variables are not read (nor is any other).
+#   An empty item in no_proxy is ignored (Perl: it matches every host).
+#   Connections through a proxy are kept alive too. No local_address.
+# - An unknown attribute or request option is an error (Perl ignores it),
+#   and so are a control character anywhere in the URL or in any header
+#   value and a method that is not one word (Perl lets some of them through,
+#   which allows a request to be forged from untrusted text).
 # - Request headers are written host first and the others in the order
 #   of their names (Perl: hash order).
 # - content must be bytes. As in Perl, a character string is sent as
@@ -92,7 +116,8 @@ use MIME::Base64;
 # - Options are read from OPTIONS, never written to it (Perl keeps
 #   state in the caller's hash during a request).
 # - The default agent is "HTTP-Tiny/1.0.0".
-# - Connections are IPv4 (what IO::Socket::INET offers).
+# - Connections are made by IO::Socket::IP (IPv6 and IPv4; the addresses
+#   of a host are tried in turn, timeout applies to each).
 # - Messages that carry a system error text ("Could not connect to
 #   'h:80': ...") have this library's wording after the colon.
 # - mirror() names its temporary file FILE.<number>.tmp.
@@ -146,6 +171,9 @@ func new(scalar $class, scalar ...@args) scalar {
     HTTP::Tiny::setup();
     my hash %a = ();
     my int $i = 0;
+    if (scalar(@args) % 2 == 1) {
+        die("HTTP::Tiny: odd number of arguments to new()\n");
+    }
     while ($i + 1 < scalar(@args)) {
         $a{"" . $args[$i]} = $args[$i + 1];
         $i = $i + 2;
@@ -155,9 +183,12 @@ func new(scalar $class, scalar ...@args) scalar {
             $a{"verify_SSL"} = $a{"verify_ssl"};
         }
     }
-    foreach my str $k ("proxy", "http_proxy", "https_proxy", "no_proxy", "local_address") {
-        if (exists($a{$k}) && defined($a{$k})) {
+    foreach my str $k (sort(keys(%a))) {
+        if ($k eq "local_address") {
             die("HTTP::Tiny: the " . $k . " attribute is not supported\n");
+        }
+        if ($k !~ /^(agent|allow_credentialed_redirects|allow_downgrade|cookie_jar|default_headers|keep_alive|max_redirect|max_size|SSL_options|timeout|verify_SSL|verify_ssl|proxy|http_proxy|https_proxy|no_proxy)$/) {
+            die("HTTP::Tiny: unknown attribute '" . $k . "'\n");
         }
     }
     my hash %self = ();
@@ -175,6 +206,19 @@ func new(scalar $class, scalar ...@args) scalar {
         }
     }
     my scalar $obj = bless(\%self, "HTTP::Tiny");
+    foreach my str $k ("proxy", "http_proxy", "https_proxy") {
+        if (exists($a{$k}) && defined($a{$k}) && "" . $a{$k} ne "") {
+            HTTP::Tiny::split_proxy($k eq "proxy" ? "generic proxy" : $k, "" . $a{$k});
+            $self{$k} = "" . $a{$k};
+        }
+    }
+    # an http_proxy given as undef or "" means none, whatever proxy says
+    foreach my str $k ("http_proxy", "https_proxy") {
+        if (!exists($a{$k}) && exists($self{"proxy"})) {
+            $self{$k} = $self{"proxy"};
+        }
+    }
+    $self{"no_proxy"} = HTTP::Tiny::no_proxy_list(exists($a{"no_proxy"}) ? $a{"no_proxy"} : undef);
     if (exists($a{"agent"})) {
         $obj->agent($a{"agent"});
     } else {
@@ -240,6 +284,87 @@ func allow_credentialed_redirects(scalar $self, scalar ...@v) scalar { return HT
 func keep_alive(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "keep_alive", 1, @v); }
 func verify_SSL(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "verify_SSL", 1, @v); }
 func SSL_options(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::attr($self, "SSL_options", 1, @v); }
+
+# Checks a proxy URL: (scheme, host, port, userinfo)
+private func split_proxy(str $type, str $proxy) array {
+    my array @u = ();
+    try {
+        @u = HTTP::Tiny::split_url($proxy);
+    } catch ($e) {
+        @u = ();
+    }
+    if (scalar(@u) < 5 || ($u[0] ne "http" && $u[0] ne "https") || !defined($u[2]) || $u[3] ne "/") {
+        die($type . " URL must be in format http[s]://[auth\@]<host>:<port>/\n");
+    }
+    my array @r = ($u[0], $u[1], $u[2], $u[4]);
+    return @r;
+}
+
+private func no_proxy_list(scalar $v) scalar {
+    my array @in = ();
+    if (ref($v) eq "ARRAY") {
+        @in = @{$v};
+    } elsif (defined($v)) {
+        @in = split(/\s*,\s*/, "" . $v);
+    }
+    my array @out = ();
+    foreach my $one (@in) {
+        my str $t = defined($one) ? lc("" . $one) : "";
+        $t =~ s/^\s+//;
+        $t =~ s/\s+$//;
+        if ($t ne "") {
+            push(@out, $t);
+        }
+    }
+    return \@out;
+}
+
+private func proxy_attr(scalar $self, str $name, array @v) scalar {
+    if (scalar(@v) > 0) {
+        HTTP::Tiny::drop_handle($self);
+        delete($self->{$name});
+        if (defined($v[0]) && "" . $v[0] ne "") {
+            HTTP::Tiny::split_proxy($name, "" . $v[0]);
+            $self->{$name} = "" . $v[0];
+        }
+    }
+    return exists($self->{$name}) ? $self->{$name} : undef;
+}
+
+func http_proxy(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::proxy_attr($self, "http_proxy", @v); }
+func https_proxy(scalar $self, scalar ...@v) scalar { return HTTP::Tiny::proxy_attr($self, "https_proxy", @v); }
+
+# proxy(URL) after new() sets both of the above
+func proxy(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        HTTP::Tiny::proxy_attr($self, "http_proxy", @v);
+        HTTP::Tiny::proxy_attr($self, "https_proxy", @v);
+    }
+    return HTTP::Tiny::proxy_attr($self, "proxy", @v);
+}
+
+func no_proxy(scalar $self, scalar ...@v) scalar {
+    if (scalar(@v) > 0) {
+        HTTP::Tiny::drop_handle($self);
+        $self->{"no_proxy"} = HTTP::Tiny::no_proxy_list($v[0]);
+    }
+    return $self->{"no_proxy"};
+}
+
+# The proxy URL for a request, or ""
+private func proxy_for(scalar $self, str $scheme, str $host) str {
+    my str $key = $scheme . "_proxy";
+    if (!exists($self->{$key})) {
+        return "";
+    }
+    foreach my str $end (@{$self->{"no_proxy"}}) {
+        my int $n = length($end);
+        if (length($host) >= $n && substr($host, length($host) - $n, $n) eq $end) {
+            return "";
+        }
+    }
+    return $self->{$key};
+}
 
 private func opts(str $name, array @rest) scalar {
     if (scalar(@rest) == 0) {
@@ -436,7 +561,7 @@ func connected(scalar $self) scalar {
     if (!defined($host) || !defined($port)) {
         return undef;
     }
-    return $host . ":" . $port;
+    return IO::Socket::IP->join_addr($host, $port);
 }
 
 # --- dates -------------------------------------------------------------
@@ -564,8 +689,13 @@ func request(scalar $self, scalar $method, scalar $url, scalar ...@rest) scalar 
     HTTP::Tiny::setup();
     my hash %none = ();
     my scalar $args = scalar(@rest) == 1 ? $rest[0] : \%none;
+    foreach my str $k (keys(%{$args})) {
+        if ($k !~ /^(headers|content|trailer_callback|data_callback|peer)$/) {
+            die("HTTP::Tiny: unknown request option '" . $k . "'\n");
+        }
+    }
     my array @redirects = ();
-    my hash %state = ("redirects" => \@redirects, "strip" => 0);
+    my hash %state = ("redirects" => \@redirects, "strip" => 0, "fresh" => 0);
     my scalar $response = undef;
     my scalar $err = undef;
     my int $round = 0;
@@ -582,6 +712,10 @@ func request(scalar $self, scalar $method, scalar $url, scalar ...@rest) scalar 
         if (ref($err) ne "" || !exists($idempotent{"" . $method}) || "" . $err !~ /^(?:Socket closed|Unexpected end|SSL read error)/) {
             last;
         }
+        # The usual reason is a kept connection that the other side was just
+        # closing; the second try does not use kept ones, also not for the
+        # targets of redirects.
+        $state{"fresh"} = 1;
         $round = $round + 1;
     }
     if (defined($err)) {
@@ -605,6 +739,9 @@ func request(scalar $self, scalar $method, scalar $url, scalar ...@rest) scalar 
 
 # [scheme, host, port, path and query, userinfo]
 private func split_url(str $url) array {
+    if ($url =~ /[\x01-\x1F\x7F]/ || index($url, core::byte(0)) >= 0) {
+        die("Cannot parse URL: it contains a control character\n");
+    }
     if ($url !~ /^([^:\/?#]+):\/\/([^\/?#]*)([^#]*)/) {
         die("Cannot parse URL: '" . $url . "'\n");
     }
@@ -646,6 +783,9 @@ private func do_request(scalar $self, str $method, str $url, scalar $args, scala
     if ($scheme ne "http" && $scheme ne "https") {
         die("Unsupported URL scheme '" . $scheme . "'\n");
     }
+    if ($method !~ /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/) {
+        die("Invalid HTTP method\n");
+    }
     my int $port = int($u[2]);
     my int $dflt = $scheme eq "http" ? 80 : 443;
     my hash %hd = ();
@@ -657,20 +797,35 @@ private func do_request(scalar $self, str $method, str $url, scalar $args, scala
     if (ref($peer) eq "CODE") {
         $peer = $peer->($host);
     }
+    my str $proxy = HTTP::Tiny::proxy_for($self, $scheme, $host);
+    HTTP::Tiny::prepare_headers($self, \%request, $args, $url, $u[4], $state);
     my scalar $handle = exists($self->{"handle"}) ? $self->{"handle"} : undef;
     delete($self->{"handle"});
     if (defined($handle)) {
-        if (HTTP::Tiny::h_can_reuse($handle, $scheme, $host, $port, "" . $peer) == 0) {
+        if ($state->{"fresh"} == 1 || $handle->{"proxy"} ne $proxy || HTTP::Tiny::h_can_reuse($handle, $scheme, $host, $port, "" . $peer) == 0) {
             HTTP::Tiny::h_close($handle);
             $handle = undef;
         }
     }
     if (!defined($handle)) {
-        $handle = HTTP::Tiny::h_connect($self, $scheme, $host, $port, "" . $peer);
+        if ($proxy eq "") {
+            $handle = HTTP::Tiny::h_connect($self, $scheme, $host, $port, "" . $peer);
+            $handle->{"proxy"} = "";
+        } else {
+            $handle = HTTP::Tiny::proxy_connect($self, \%request, $proxy, "" . $peer);
+        }
+    }
+    if ($proxy ne "") {
+        if ($scheme eq "http") {
+            HTTP::Tiny::add_proxy_auth(\%request, $proxy);
+            $request{"uri"} = "http://" . $request{"host_port"} . $request{"uri"};
+        } else {
+            # it was for the proxy: the server does not get to see it
+            delete($hd{"proxy-authorization"});
+        }
     }
     my scalar $response = undef;
     try {
-        HTTP::Tiny::prepare_headers($self, \%request, $args, $url, $u[4], $state);
         HTTP::Tiny::h_write_request($handle, \%request);
         while (1) {
             $response = HTTP::Tiny::h_read_response_header($handle);
@@ -866,45 +1021,113 @@ private func printable(scalar $s) str {
     return sb::to_string($sb);
 }
 
-private func h_connect(scalar $self, str $scheme, str $host, int $port, str $peer) scalar {
-    my scalar $fh = undef;
-    my scalar $timeout = $self->{"timeout"};
+private func add_proxy_auth(scalar $request, str $proxy) void {
+    my array @p = HTTP::Tiny::split_proxy("proxy", $proxy);
+    if ($p[3] ne "" && !defined($request->{"headers"}->{"proxy-authorization"})) {
+        $request->{"headers"}->{"proxy-authorization"} = "Basic " . MIME::Base64::encode_base64($p[3], "");
+    }
+}
+
+# A connection for $request through the proxy; for https the tunnel is
+# made and encrypted
+private func proxy_connect(scalar $self, scalar $request, str $proxy, str $peer) scalar {
+    my str $scheme = $request->{"scheme"};
+    my array @p = HTTP::Tiny::split_proxy($scheme . "_proxy", $proxy);
+    if ($scheme eq "https" && $p[0] eq "https") {
+        die("Can't proxy https over https: " . $request->{"host_port"} . "\n");
+    }
+    if ($scheme eq "https" && HTTP::Tiny::ssl_loaded() == 0) {
+        die(HTTP::Tiny::ssl_missing_text());
+    }
+    my scalar $h = HTTP::Tiny::h_connect($self, $p[0], $p[1], int($p[2]), $p[1]);
     if ($scheme eq "https") {
-        if (HTTP::Tiny::ssl_loaded() == 0) {
-            die(HTTP::Tiny::ssl_missing_text());
-        }
-        my int $verify = $self->{"verify_SSL"} ? 1 : 0;
-        if (exists($self->{"SSL_options"}) && ref($self->{"SSL_options"}) eq "HASH" && exists($self->{"SSL_options"}->{"SSL_verify_mode"})) {
-            $verify = $self->{"SSL_options"}->{"SSL_verify_mode"} ? 1 : 0;
-        }
-        my scalar $cls = "IO::Socket::SSL";
-        my scalar $why = undef;
         try {
-            $fh = $cls->new("PeerAddr", $peer, "PeerPort", $port, "SSL_verify_mode", $verify, "Timeout", $timeout);
+            HTTP::Tiny::open_tunnel($self, $request, $proxy, $h);
         } catch ($e) {
-            $why = $e;
-        }
-        if (!defined($fh)) {
-            if (!defined($why)) {
-                try {
-                    $why = $cls->errstr();
-                } catch ($e2) {
-                    $why = "connection failed";
-                }
-            }
-            my str $w = "" . $why;
-            $w =~ s/\s+$//;
-            die("SSL connection failed for " . $host . ": " . $w . "\n");
-        }
-    } else {
-        $fh = IO::Socket::INET->new("PeerAddr", $peer, "PeerPort", $port, "Timeout", $timeout);
-        if (!defined($fh)) {
-            die("Could not connect to '" . $host . ":" . $port . "': " . IO::Socket::errstr() . "\n");
+            HTTP::Tiny::h_close($h);
+            throw $e;
         }
     }
-    $fh->timeout($timeout);
+    $h->{"proxy"} = $proxy;
+    $h->{"scheme"} = $scheme;
+    $h->{"host"} = $request->{"host"};
+    $h->{"port"} = $request->{"port"};
+    $h->{"peer"} = $peer;
+    return $h;
+}
+
+private func open_tunnel(scalar $self, scalar $request, str $proxy, scalar $h) void {
+    my str $to = $request->{"host"} . ":" . $request->{"port"};
+    my hash %hd = ("host" => $to, "user-agent" => $request->{"headers"}->{"user-agent"});
+    my hash %case = ();
+    HTTP::Tiny::add_proxy_auth($request, $proxy);
+    if (defined($request->{"headers"}->{"proxy-authorization"})) {
+        $hd{"proxy-authorization"} = $request->{"headers"}->{"proxy-authorization"};
+    }
+    my hash %connect = ("method" => "CONNECT", "uri" => $to, "headers" => \%hd, "header_case" => \%case);
+    HTTP::Tiny::h_write_request($h, \%connect);
+    my scalar $r = undef;
+    while (1) {
+        $r = HTTP::Tiny::h_read_response_header($h);
+        if (substr($r->{"status"}, 0, 1) ne "1") {
+            last;
+        }
+    }
+    if (substr($r->{"status"}, 0, 1) ne "2") {
+        # the proxy's answer is the result of the request
+        $r->{"success"} = "";
+        $r->{"url"} = "https://" . $request->{"host_port"} . $request->{"uri"};
+        die($r);
+    }
+    if ($h->{"rbuf"} ne "") {
+        die("The proxy sent data before the TLS handshake\n");
+    }
+    HTTP::Tiny::h_start_ssl($self, $h, $request->{"host"});
+}
+
+private func h_start_ssl(scalar $self, scalar $h, str $host) void {
+    my str $name = $host;
+    if ($name =~ /^\[(.*)\]$/) {
+        $name = $1;
+    }
+    my hash %o = ("SSL_hostname" => $name, "SSL_verify_mode" => ($self->{"verify_SSL"} ? 1 : 0), "Timeout" => $self->{"timeout"});
+    if (exists($self->{"SSL_options"}) && ref($self->{"SSL_options"}) eq "HASH") {
+        foreach my str $k (keys(%{$self->{"SSL_options"}})) {
+            $o{$k} = $self->{"SSL_options"}->{$k};
+        }
+    }
+    my scalar $cls = "IO::Socket::SSL";
+    my scalar $fh = undef;
+    my str $why = "";
+    try {
+        $fh = $cls->start_SSL($h->{"fh"}, %o);
+        if (!defined($fh)) {
+            $why = "" . $cls->errstr();
+        }
+    } catch ($e) {
+        $why = "" . $e;
+    }
+    if (!defined($fh)) {
+        $why =~ s/\s+$//;
+        die("SSL connection failed for " . $host . ": " . $why . "\n");
+    }
+    $h->{"fh"} = $fh;
+}
+
+private func h_connect(scalar $self, str $scheme, str $host, int $port, str $peer) scalar {
+    my scalar $timeout = $self->{"timeout"};
+    if ($scheme eq "https" && HTTP::Tiny::ssl_loaded() == 0) {
+        die(HTTP::Tiny::ssl_missing_text());
+    }
+    my scalar $fh = IO::Socket::IP->new("PeerHost", $peer, "PeerPort", $port, "Timeout", $timeout);
+    if (!defined($fh)) {
+        die("Could not connect to '" . $host . ":" . $port . "': " . IO::Socket::errstr() . "\n");
+    }
     my hash %h = ("fh" => $fh, "rbuf" => "", "timeout" => $timeout, "scheme" => $scheme, "host" => $host,
-        "port" => $port, "peer" => $peer, "pid" => core::getpid(), "max_line_size" => 16384, "max_header_lines" => 64);
+        "port" => $port, "peer" => $peer, "proxy" => "", "pid" => core::getpid(), "max_line_size" => 16384, "max_header_lines" => 64);
+    if ($scheme eq "https") {
+        HTTP::Tiny::h_start_ssl($self, \%h, $host);
+    }
     return \%h;
 }
 
@@ -945,6 +1168,9 @@ private func h_write(scalar $h, str $buf) void {
         return;
     }
     if (!$h->{"fh"}->print($buf)) {
+        if ($h->{"fh"}->timed_out()) {
+            die("Timed out while waiting for socket to become ready for writing\n");
+        }
         my int $en = core::errno();
         if ($en == 32) {
             die("Socket closed by remote server: " . core::strerror($en) . "\n");
@@ -962,7 +1188,7 @@ private func h_fill(scalar $h) int {
     if (core::byte_length("" . $chunk) == 0) {
         return 0;
     }
-    $h->{"rbuf"} = $h->{"rbuf"} . $chunk;
+    $h->{"rbuf"} .= $chunk;
     return 1;
 }
 
@@ -984,7 +1210,7 @@ private func h_read(scalar $h, int $len, int $allow_partial) str {
 
 private func h_readline(scalar $h) str {
     while (1) {
-        my int $at = index($h->{"rbuf"}, "\n");
+        my int $at = core::byte_index($h->{"rbuf"}, "\n");
         if ($at >= 0) {
             my int $have = core::byte_length($h->{"rbuf"});
             my str $line = core::byte_substr($h->{"rbuf"}, 0, $at + 1);
@@ -1083,6 +1309,9 @@ private func header_lines(scalar $headers, scalar $case, str $prefix) str {
             push(@vals, $headers->{$k});
         }
         foreach my $v (@vals) {
+            if (defined($v) && ("" . $v =~ /[\x01-\x08\x0A-\x1F\x7F]/ || index("" . $v, core::byte(0)) >= 0)) {
+                die("Invalid HTTP header field value (" . $header_case{$k} . "): " . HTTP::Tiny::printable($v) . "\n");
+            }
             sb::append($sb, $header_case{$k} . ": " . (defined($v) ? "" . $v : "") . "\r\n");
         }
     }
@@ -1188,7 +1417,7 @@ private func body_piece(scalar $response, scalar $cb, scalar $max, str $data) vo
         $cb->($data, $response);
         return;
     }
-    $response->{"content"} = $response->{"content"} . $data;
+    $response->{"content"} .= $data;
     if (defined($max) && core::byte_length($response->{"content"}) > $max) {
         die("Size of response body exceeds the maximum allowed of " . $max . "\n");
     }

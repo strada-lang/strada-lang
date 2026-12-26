@@ -1,0 +1,873 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Text::Diff - compare files and texts, and apply a diff
+
+=head1 SYNOPSIS
+
+    use Text::Diff qw(diff apply_unified);
+
+    my str $old = "one\ntwo\nthree\n";
+    my str $new = "one\n2\nthree\n";
+
+    print(diff(\$old, \$new));                            # unified, no header
+    print(diff(\$old, \$new, { STYLE => "Table" }));      # side by side
+    my str $patch = diff(\$old, \$new, {
+        FILENAME_A => "list.txt", FILENAME_B => "list.txt", CONTEXT => 1,
+    });
+    say(apply_unified($old, $patch) eq $new);             # 1
+    say(apply_unified($new, $patch, { REVERSE => 1 }) eq $old);
+
+    # two files: diff("a.txt", "b.txt", { STYLE => "Context" })
+
+=head1 FUNCTIONS
+
+=head2 diff(A, B [, \%options])
+
+Returns the differences as text, "" when there are none. It follows Perl's
+Text::Diff 1.45 (CPAN). A and B are each
+
+=over 4
+
+=item * a string: the name of a file, which is read;
+
+=item * a reference to a string: the text itself;
+
+=item * a reference to an array: its elements are the lines (with their
+newlines);
+
+=item * an open filehandle: read to its end;
+
+=item * a function: called with the options, it returns one of the others.
+
+=back
+
+Options:
+
+    STYLE        "Unified" (default), "Context", "OldStyle", "Table", or the
+                 name or an object of a class with the methods described below
+    CONTEXT      lines shown around a change, 3 (OldStyle shows none)
+    OUTPUT       where the text goes instead of being returned: a function, a
+                 reference to a string or an array, or a filehandle. diff
+                 then returns the number of hunks
+    FILENAME_A, FILENAME_B, MTIME_A, MTIME_B
+                 what the header says; filled in for files. Without both
+                 names there is no header
+    FILENAME_PREFIX_A, FILENAME_PREFIX_B     "---" and "+++"
+    OFFSET_A, OFFSET_B     number of the first line in a Table: 1, or 0 for
+                 an array
+    INDEX_LABEL  heading of the number columns in a Table
+    KEYGEN, KEYGEN_ARGS    a function that maps a line to the text it is
+                 compared by, and an array of arguments for it
+
+An option that is not in this list is an error, except with a style class of
+your own, whose methods see all options.
+
+=head2 apply_unified(TEXT, DIFF [, { REVERSE => 1 }])
+
+Applies a unified diff of one file to TEXT and returns the new text. It is
+strict: every context and removed line must be in TEXT at the line the hunk
+names, counts must agree, and there may be nothing in DIFF but one file's
+header and hunks. Otherwise it dies ("Text::Diff::apply_unified: hunk 2: line
+14 of the text is not what the diff says") and nothing is changed. There is no
+search for a hunk that moved. DIFF may come from diff(), C<diff -u> or C<git
+diff>; REVERSE turns the new text back into the old one.
+
+=head1 STYLE CLASSES
+
+A class (use C<extends Text::Diff::Base>) may define
+
+    file_header($self, $a, $b, $options)
+    hunk_header($self, $a, $b, $ops, $options)
+    hunk($self, $a, $b, $ops, $options)
+    hunk_footer($self, $a, $b, $ops, $options)
+    file_footer($self, $a, $b, $options)
+
+each returning text. C<$a> and C<$b> are references to the arrays of lines.
+C<$ops> is a reference to an array of C<[INDEX_A, INDEX_B, SIGN]> with the sign
+" ", "-" or "+".
+
+=head1 DIFFERENCES FROM PERL
+
+=over 4
+
+=item * Nothing is exported unless it is named in the C<use> line.
+
+=item * The caller's options hash is not changed (Perl stores the names and
+times it found in it).
+
+=item * An unknown option, a negative CONTEXT or a wrong type is an error.
+
+=item * A style class must be part of the program: it is not loaded by name.
+
+=item * Table escapes characters above 255 as \x{NNNN}, as Perl does by
+default; C<$Text::Diff::Config::Output_Unicode = 1> shows them. There is no
+environment variable for it.
+
+=item * apply_unified is not in Perl's module.
+
+=back
+
+=head1 LIMITS
+
+Both texts are held in memory. Time: see L<Algorithm::Diff>. As in Perl, lines
+after the last common line are shown removed and added in turn.
+
+=head1 SEE ALSO
+
+L<Algorithm::Diff>
+
+=cut
+
+package Text::Diff;
+version "1.0.0";
+
+use Algorithm::Diff;
+
+private func _known(str $k) int {
+    foreach my str $n (qw(FILENAME_A FILENAME_B MTIME_A MTIME_B OFFSET_A OFFSET_B STYLE CONTEXT OUTPUT FILENAME_PREFIX_A FILENAME_PREFIX_B INDEX_LABEL KEYGEN KEYGEN_ARGS)) {
+        if ($n eq $k) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+private func _lines(str $text) scalar {
+    my array @l = split(/^/m, $text);
+    return \@l;
+}
+
+# the lines of one input; fills in the options that describe it
+private func _input(scalar $in, str $which, scalar $o) scalar {
+    my scalar $seq = $in;
+    my int $depth = 0;
+    while (ref($seq) eq "CODE") {
+        if ($depth > 100) {
+            die("Text::Diff: the input function keeps returning functions");
+        }
+        $seq = $seq->($o);
+        $depth = $depth + 1;
+    }
+    if (!defined($seq)) {
+        die("Text::Diff: input " . $which . " is undefined");
+    }
+    my str $type = ref($seq);
+    if ($type eq "ARRAY") {
+        $o->{"OFFSET_" . $which} //= 0;
+        return $seq;
+    }
+    $o->{"OFFSET_" . $which} //= 1;
+    if (typeof($seq) eq "filehandle") {
+        return _lines(core::slurp_fh($seq) // "");
+    }
+    if ($type eq "SCALAR") {
+        return _lines("" . $$seq);
+    }
+    if ($type ne "") {
+        die("Text::Diff: cannot read input " . $which . " of type " . $type);
+    }
+    my str $file = "" . $seq;
+    if (-d $file) {
+        die("Text::Diff: " . $file . " is a directory");
+    }
+    my scalar $text = core::slurp($file);
+    if (!defined($text)) {
+        die("Text::Diff: cannot read " . $file . ": " . core::strerror(core::errno()));
+    }
+    $o->{"FILENAME_" . $which} //= $file;
+    if (!defined($o->{"MTIME_" . $which})) {
+        my scalar $st = core::stat($file);
+        if (defined($st)) {
+            $o->{"MTIME_" . $which} = $st->{"mtime"};
+        }
+    }
+    return _lines($text);
+}
+
+func diff(scalar $a_in, scalar $b_in, scalar $options = undef) scalar {
+    my hash %o = ();
+    if (defined($options)) {
+        if (ref($options) ne "HASH") {
+            die("Text::Diff: the options are not a hash reference");
+        }
+        %o = %{$options};
+    }
+    my scalar $style = $o{"STYLE"} // "Unified";
+    if (ref($style) eq "" && ($style eq "Unified" || $style eq "Context" || $style eq "OldStyle" || $style eq "Table")) {
+        foreach my $k (keys(%o)) {
+            if (!_known($k)) {
+                die("Text::Diff: unknown option '" . $k . "'");
+            }
+        }
+        $style = "Text::Diff::" . $style;
+    }
+    if (ref($style) eq "HASH" || ref($style) eq "ARRAY" || ref($style) eq "CODE" || !$style->can("hunk")) {
+        die("Text::Diff: unknown STYLE '" . $style . "'");
+    }
+    if (ref($style) eq "" && $style->can("new")) {
+        $style = $style->new();
+    }
+    my int $ctx_lines = 3;
+    if (defined($o{"CONTEXT"})) {
+        if ("" . $o{"CONTEXT"} !~ /^\d{1,9}$/) {
+            die("Text::Diff: CONTEXT is not a number of lines: " . $o{"CONTEXT"});
+        }
+        $ctx_lines = int($o{"CONTEXT"});
+    }
+    if ($style->isa("Text::Diff::OldStyle")) {
+        $ctx_lines = 0;
+    }
+    my scalar $key_fn = $o{"KEYGEN"};
+    my array @key_args = ();
+    if (defined($key_fn) && ref($key_fn) ne "CODE") {
+        die("Text::Diff: KEYGEN is not a function");
+    }
+    if (defined($o{"KEYGEN_ARGS"})) {
+        if (ref($o{"KEYGEN_ARGS"}) ne "ARRAY") {
+            die("Text::Diff: KEYGEN_ARGS is not an array reference");
+        }
+        @key_args = @{$o{"KEYGEN_ARGS"}};
+    }
+
+    my scalar $out = $o{"OUTPUT"};
+    my str $text = "";
+    my scalar $emit = undef;
+    if (!defined($out)) {
+        $emit = func (str $s) void { $text .= $s; };
+    } elsif (typeof($out) eq "filehandle") {
+        $emit = func (str $s) void { print($out, $s); };
+    } elsif (ref($out) eq "CODE") {
+        $emit = $out;
+    } elsif (ref($out) eq "SCALAR") {
+        $emit = func (str $s) void { $$out = ($$out // "") . $s; };
+    } elsif (ref($out) eq "ARRAY") {
+        $emit = func (str $s) void { push(@{$out}, $s); };
+    } else {
+        die("Text::Diff: unrecognized OUTPUT type: " . (ref($out) eq "" ? typeof($out) : ref($out)));
+    }
+
+    my scalar $a = _input($a_in, "A", \%o);
+    my scalar $b = _input($b_in, "B", \%o);
+
+    my int $diffs = 0;         # changes in the hunk being collected
+    my int $ctx = 0;           # equal lines since the last change
+    my int $hunks = 0;
+    my scalar $ops = [];
+    my scalar $emit_ops = func (scalar $h) void {
+        if ($hunks == 0) {
+            $emit->("" . $style->file_header($a, $b, \%o));
+        }
+        $hunks = $hunks + 1;
+        $emit->("" . $style->hunk_header($a, $b, $h, \%o));
+        $emit->("" . $style->hunk($a, $b, $h, \%o));
+        $emit->("" . $style->hunk_footer($a, $b, $h, \%o));
+    };
+    my scalar $key = $key_fn;
+    if (scalar(@key_args)) {
+        $key = func ($line) { return $key_fn->($line, @key_args); };
+    }
+    Algorithm::Diff::traverse_sequences($a, $b, {
+        MATCH => func (int $i, int $j) void {
+            push(@{$ops}, [$i, $j, " "]);
+            if ($diffs > 0) {
+                $ctx = $ctx + 1;
+                if ($ctx > $ctx_lines * 2) {
+                    my array @h = splice(@{$ops}, 0, scalar(@{$ops}) - 1 - $ctx_lines);
+                    $emit_ops->(\@h);
+                    $ctx = 0;
+                    $diffs = 0;
+                }
+            }
+            if ($diffs == 0 && scalar(@{$ops}) > $ctx_lines) {
+                shift(@{$ops});
+            }
+        },
+        DISCARD_A => func (int $i, int $j) void {
+            push(@{$ops}, [$i, $j, "-"]);
+            $diffs = $diffs + 1;
+            $ctx = 0;
+        },
+        DISCARD_B => func (int $i, int $j) void {
+            push(@{$ops}, [$i, $j, "+"]);
+            $diffs = $diffs + 1;
+            $ctx = 0;
+        },
+    }, $key);
+    if ($diffs > 0) {
+        if ($ctx > $ctx_lines) {
+            splice(@{$ops}, scalar(@{$ops}) - ($ctx - $ctx_lines));
+        }
+        $emit_ops->($ops);
+    }
+    if ($hunks > 0) {
+        $emit->("" . $style->file_footer($a, $b, \%o));
+    }
+    return defined($out) ? $hunks : $text;
+}
+
+# ---- parts the styles share ---------------------------------------------
+
+func _time(scalar $t) str {
+    my str $s = core::ctime(int($t));
+    $s =~ s/\n$//;
+    return $s;
+}
+
+func _header(scalar $o, str $p1, str $p2) str {
+    if (!defined($o->{"FILENAME_A"}) || !defined($o->{"FILENAME_B"})) {
+        return "";
+    }
+    return ($o->{"FILENAME_PREFIX_A"} // $p1) . " " . $o->{"FILENAME_A"}
+        . (defined($o->{"MTIME_A"}) ? "\t" . _time($o->{"MTIME_A"}) : "") . "\n"
+        . ($o->{"FILENAME_PREFIX_B"} // $p2) . " " . $o->{"FILENAME_B"}
+        . (defined($o->{"MTIME_B"}) ? "\t" . _time($o->{"MTIME_B"}) : "") . "\n";
+}
+
+# the line numbers a hunk covers in one of the two texts
+func _range(scalar $ops, int $which, int $unified) str {
+    my scalar $final = $ops->[scalar(@{$ops}) - 1];
+    my int $start = $ops->[0]->[$which];
+    my int $after = $final->[$which];
+    if ($final->[2] ne ($which == 0 ? "+" : "-")) {
+        $after = $after + 1;
+    }
+    my int $empty = $start == $after ? 1 : 0;
+    if (!$empty) {
+        $start = $start + 1;
+    }
+    if ($start == $after) {
+        return ($unified && $empty) ? $start . ",0" : "" . $start;
+    }
+    return $unified ? $start . "," . ($after - $start + 1) : $start . "," . $after;
+}
+
+func _line(scalar $seq, int $at, str $mark) str {
+    my str $l = $mark . $seq->[$at];
+    if ($seq->[$at] !~ /\n$/) {
+        $l .= "\n\\ No newline at end of file\n";
+    }
+    return $l;
+}
+
+# ---- applying a diff ----------------------------------------------------
+
+func apply_unified(scalar $text, scalar $diff, scalar $options = undef) str {
+    my str $me = "Text::Diff::apply_unified: ";
+    my int $reverse = 0;
+    if (defined($options)) {
+        if (ref($options) ne "HASH") {
+            die($me . "the options are not a hash reference");
+        }
+        foreach my $k (keys(%{$options})) {
+            if ($k ne "REVERSE") {
+                die($me . "unknown option '" . $k . "'");
+            }
+        }
+        $reverse = $options->{"REVERSE"} ? 1 : 0;
+    }
+    if (!defined($text) || ref($text) ne "" || !defined($diff) || ref($diff) ne "") {
+        die($me . "the text and the diff must be strings");
+    }
+    my scalar $old = _lines("" . $text);
+    my scalar $d = _lines("" . $diff);
+    my int $nd = scalar(@{$d});
+    my int $n = scalar(@{$old});
+    my scalar $out = sb::new();
+    my int $i = 0;
+    # the header: up to the first hunk
+    my int $names = 0;
+    while ($i < $nd && $d->[$i] !~ /^@@ /) {
+        if ($d->[$i] =~ /^--- / && $i + 1 < $nd && $d->[$i + 1] =~ /^\+\+\+ /) {
+            $names = $names + 1;
+            $i = $i + 2;
+            next;
+        }
+        if ($names > 0 || $d->[$i] !~ /^(diff |index |old mode |new mode |new file mode |deleted file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Index: |=+$)/) {
+            die($me . "line " . ($i + 1) . " of the diff is not part of a unified diff");
+        }
+        $i = $i + 1;
+    }
+    if ($i >= $nd) {
+        if ($nd > 0) {
+            die($me . "the diff has no hunks");
+        }
+        return "" . $text;
+    }
+    my int $at = 0;            # lines of the text used so far
+    my int $made = 0;          # lines written so far
+    my int $hunk = 0;
+    my int $open_end = 0;      # the last line written has no newline
+    while ($i < $nd) {
+        $hunk = $hunk + 1;
+        my str $where = $me . "hunk " . $hunk . ": ";
+        if ($d->[$i] !~ /^@@ -(\d{1,15})(?:,(\d{1,15}))? \+(\d{1,15})(?:,(\d{1,15}))? @@(?: .*)?\r?\n?$/) {
+            die($me . "line " . ($i + 1) . " of the diff is not a hunk header" . ($d->[$i] =~ /^(---|diff) / ? " (a diff of several files?)" : ""));
+        }
+        my array @g = ($1, $2, $3, $4);
+        my int $s1 = int($g[0]);
+        my int $c1 = (defined($g[1]) && $g[1] ne "") ? int($g[1]) : 1;
+        my int $s2 = int($g[2]);
+        my int $c2 = (defined($g[3]) && $g[3] ne "") ? int($g[3]) : 1;
+        if ($reverse) {
+            my int $t = $s1; $s1 = $s2; $s2 = $t;
+            $t = $c1; $c1 = $c2; $c2 = $t;
+        }
+        $i = $i + 1;
+        # a range of no lines names the line in front of it
+        my int $from = $c1 == 0 ? $s1 : $s1 - 1;
+        my int $to = $c2 == 0 ? $s2 : $s2 - 1;
+        if ($from < $at || $s1 < 0 || $from < 0) {
+            die($where . "it overlaps the hunk before it or is out of order");
+        }
+        if ($from > $n) {
+            die($where . "it starts at line " . ($from + 1) . ", the text has " . $n);
+        }
+        while ($at < $from) {
+            if ($open_end) {
+                die($where . "the text would go on after a line without a newline");
+            }
+            my str $l = $old->[$at];
+            sb::append($out, $l);
+            $at = $at + 1;
+            $made = $made + 1;
+        }
+        if ($to != $made) {
+            die($where . "its line numbers do not fit together (new text at " . ($made + 1) . ", the diff says " . ($to + 1) . ")");
+        }
+        my int $used = 0;
+        my int $wrote = 0;
+        while ($used < $c1 || $wrote < $c2) {
+            if ($i >= $nd) {
+                die($where . "the diff ends inside it");
+            }
+            my str $l = $d->[$i];
+            my str $sign = core::byte_substr($l, 0, 1);
+            my str $body = core::byte_substr($l, 1, core::byte_length($l) - 1);
+            if ($body eq "" && $sign eq "\n") {
+                die($where . "line " . ($i + 1) . " of the diff is empty (an empty context line is a space)");
+            }
+            $i = $i + 1;
+            if ($i < $nd && $d->[$i] =~ /^\\ /) {
+                if ($body !~ /\n$/) {
+                    die($where . "line " . ($i + 1) . " of the diff is out of place");
+                }
+                $body = core::byte_substr($body, 0, core::byte_length($body) - 1);
+                $i = $i + 1;
+            } elsif ($body !~ /\n$/) {
+                die($where . "the diff is cut off in line " . $i);
+            }
+            if ($reverse && $sign ne " ") {
+                $sign = $sign eq "-" ? "+" : ($sign eq "+" ? "-" : $sign);
+            }
+            if ($sign ne " " && $sign ne "-" && $sign ne "+") {
+                die($where . "line " . $i . " of the diff does not begin with ' ', '-' or '+'");
+            }
+            if ($sign ne "+") {
+                if ($used >= $c1) {
+                    die($where . "it has more lines of the old text than its header says");
+                }
+                if ($at >= $n) {
+                    die($where . "the text ends at line " . $n);
+                }
+                if ($old->[$at] ne $body) {
+                    die($where . "line " . ($at + 1) . " of the text is not what the diff says");
+                }
+                $at = $at + 1;
+                $used = $used + 1;
+            }
+            if ($sign ne "-") {
+                if ($wrote >= $c2) {
+                    die($where . "it has more lines of the new text than its header says");
+                }
+                if ($open_end) {
+                    die($where . "the text would go on after a line without a newline");
+                }
+                sb::append($out, $body);
+                if ($body !~ /\n$/) {
+                    $open_end = 1;
+                }
+                $wrote = $wrote + 1;
+                $made = $made + 1;
+            }
+        }
+    }
+    if ($at < $n && $open_end) {
+        die($me . "hunk " . $hunk . ": the text would go on after a line without a newline");
+    }
+    while ($at < $n) {
+        my str $l = $old->[$at];
+        sb::append($out, $l);
+        $at = $at + 1;
+    }
+    return sb::to_string($out);
+}
+
+# ---- styles -------------------------------------------------------------
+
+package Text::Diff::Base;
+
+func new(scalar $class) scalar {
+    my hash %self = ();
+    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func file_header(scalar $self, scalar ...@args) str { return ""; }
+func hunk_header(scalar $self, scalar ...@args) str { return ""; }
+func hunk(scalar $self, scalar ...@args) str { return ""; }
+func hunk_footer(scalar $self, scalar ...@args) str { return ""; }
+func file_footer(scalar $self, scalar ...@args) str { return ""; }
+
+package Text::Diff::Unified;
+extends Text::Diff::Base;
+
+# the options may be the only argument, as in Perl
+func file_header(scalar $self, scalar ...@args) str {
+    return Text::Diff::_header($args[-1], "---", "+++");
+}
+
+func hunk_header(scalar $self, scalar $a, scalar $b, scalar $ops, scalar $o = undef) str {
+    return "@@ -" . Text::Diff::_range($ops, 0, 1) . " +" . Text::Diff::_range($ops, 1, 1) . " @@\n";
+}
+
+func hunk(scalar $self, scalar $a, scalar $b, scalar $ops, scalar $o = undef) str {
+    my scalar $out = sb::new();
+    foreach my $op (@{$ops}) {
+        my str $sign = $op->[2];
+        sb::append($out, $sign eq "+" ? Text::Diff::_line($b, $op->[1], $sign) : Text::Diff::_line($a, $op->[0], $sign));
+    }
+    return sb::to_string($out);
+}
+
+package Text::Diff::Context;
+extends Text::Diff::Base;
+
+func file_header(scalar $self, scalar ...@args) str {
+    return Text::Diff::_header($args[-1], "***", "---");
+}
+
+func hunk_header(scalar $self, scalar ...@args) str {
+    return "***************\n";
+}
+
+func hunk(scalar $self, scalar $a, scalar $b, scalar $ops, scalar $o = undef) str {
+    # a run of changes with both signs is marked "!"
+    my int $n = scalar(@{$ops});
+    my array @mark = ();
+    my int $i = 0;
+    while ($i < $n) {
+        my str $sign = $ops->[$i]->[2];
+        my int $to = $i + 1;
+        my int $mixed = 0;
+        if ($sign ne " ") {
+            while ($to < $n && $ops->[$to]->[2] ne " ") {
+                if ($ops->[$to]->[2] ne $sign) {
+                    $mixed = 1;
+                }
+                $to = $to + 1;
+            }
+        }
+        while ($i < $to) {
+            push(@mark, ($mixed ? "!" : $sign) . " ");
+            $i = $i + 1;
+        }
+    }
+    my scalar $out = sb::new();
+    foreach my int $w (0, 1) {
+        my str $skip = $w == 0 ? "+" : "-";
+        sb::append($out, $w == 0 ? "*** " . Text::Diff::_range($ops, 0, 0) . " ****\n" : "--- " . Text::Diff::_range($ops, 1, 0) . " ----\n");
+        $i = 0;
+        while ($i < $n) {
+            my scalar $op = $ops->[$i];
+            if ($op->[2] ne $skip) {
+                sb::append($out, Text::Diff::_line($w == 0 ? $a : $b, $op->[$w], $mark[$i]));
+            }
+            $i = $i + 1;
+        }
+    }
+    return sb::to_string($out);
+}
+
+package Text::Diff::OldStyle;
+extends Text::Diff::Base;
+
+private func _op(scalar $ops) str {
+    my str $op = $ops->[0]->[2];
+    foreach my $x (@{$ops}) {
+        if ($x->[2] ne $op) {
+            return "c";
+        }
+    }
+    return $op eq "+" ? "a" : ($op eq "-" ? "d" : $op);
+}
+
+func hunk_header(scalar $self, scalar $a, scalar $b, scalar $ops, scalar $o = undef) str {
+    return Text::Diff::_range($ops, 0, 0) . _op($ops) . Text::Diff::_range($ops, 1, 0) . "\n";
+}
+
+func hunk(scalar $self, scalar $a, scalar $b, scalar $ops, scalar $o = undef) str {
+    my str $old = "";
+    my str $new = "";
+    foreach my $op (@{$ops}) {
+        if ($op->[2] eq "-") {
+            $old .= Text::Diff::_line($a, $op->[0], "< ");
+        } elsif ($op->[2] eq "+") {
+            $new .= Text::Diff::_line($b, $op->[1], "> ");
+        }
+    }
+    return $old . (_op($ops) eq "c" ? "---\n" : "") . $new;
+}
+
+package Text::Diff::Config;
+
+our int $Output_Unicode = 0;
+
+package Text::Diff::Table;
+extends Text::Diff::Base;
+
+func expand_tabs(str $s) str {
+    if (index($s, "\t") < 0) {
+        return $s;
+    }
+    my str $out = "";
+    my int $count = 0;
+    while ($s =~ /(\t+)|([^\t]+)/g) {
+        my scalar $t = $1;
+        my scalar $o = $2;
+        if (defined($t) && $t ne "") {
+            $out .= " " x (8 - $count % 8 + 8 * (length($t) - 1));
+            $count = 0;
+        } else {
+            $out .= $o;
+            $count = $count + length($o);
+        }
+    }
+    return $out;
+}
+
+func trim_ends(str $s) str {
+    $s =~ s/[\r\n]+(?!\n)$//;
+    return $s;
+}
+
+func escape(str $s) str {
+    if ($s !~ /[^ -~]/) {
+        return $s;
+    }
+    my str $out = "";
+    foreach my str $c (split(//, $s)) {
+        my int $n = ord($c);
+        if ($n >= 32 && $n <= 126) {
+            $out .= $c;
+        } elsif ($n == 9) {
+            $out .= "\\t";
+        } elsif ($n == 10) {
+            $out .= "\\n";
+        } elsif ($n == 13) {
+            $out .= "\\r";
+        } elsif ($n == 12) {
+            $out .= "\\f";
+        } elsif ($n == 8) {
+            $out .= "\\b";
+        } elsif ($n == 7) {
+            $out .= "\\a";
+        } elsif ($n == 27) {
+            $out .= "\\e";
+        } elsif ($n < 256) {
+            $out .= sprintf("\\x%02x", $n);
+        } elsif ($Text::Diff::Config::Output_Unicode) {
+            $out .= $c;
+        } else {
+            $out .= sprintf("\\x{%04x}", $n);
+        }
+    }
+    return $out;
+}
+
+# leading space, body, trailing space
+private func _parts(str $s) array {
+    if ($s =~ /^(\s*?)([^ \t].*?)?(\s*)(?![\n\r])$/s) {
+        my array @p = ($1, $2 // "", $3);
+        return @p;
+    }
+    my array @p = ("", $s, "");
+    return @p;
+}
+
+private func _escapes(str $s) str {
+    my str $out = "";
+    while ($s =~ /(\\.)/g) {
+        $out .= $1;
+    }
+    return $out;
+}
+
+# two different lines, with what differs in white space made visible
+private func _pair(str $la, str $lb) array {
+    my ($l1, $b1, $t1) = _parts($la);
+    my ($l2, $b2, $t2) = _parts($lb);
+    my int $added = 0;
+    if ($l1 ne $l2) {
+        if ($l1 =~ s/\t/\\t/g) { $added = 1; }
+        if ($l2 =~ s/\t/\\t/g) { $added = 1; }
+    }
+    if ($t1 ne $t2) {
+        if ($t1 =~ s/ /\\s/g) { $added = 1; }
+        if ($t2 =~ s/ /\\s/g) { $added = 1; }
+        if ($t1 =~ s/\t/\\t/g) { $added = 1; }
+        if ($t2 =~ s/\t/\\t/g) { $added = 1; }
+    } else {
+        $t1 = "";
+        $t2 = "";
+    }
+    my str $x1 = expand_tabs($l1 . $b1 . $t1);
+    my str $x2 = expand_tabs($l2 . $b2 . $t2);
+    my int $tabs = ($added || $x1 eq $x2) ? 1 : 0;
+    my int $back = $tabs;
+    if (!$back && _escapes($x1) ne _escapes($x2) && _escapes(escape($x1)) eq _escapes(escape($x2))) {
+        $back = 1;
+    }
+    if ($back) {
+        $b1 = str::replace($b1, "\\", "\\\\");
+        $b2 = str::replace($b2, "\\", "\\\\");
+    }
+    my str $r1 = $l1 . $b1 . $t1;
+    my str $r2 = $l2 . $b2 . $t2;
+    if (!$tabs) {
+        $r1 = expand_tabs($r1);
+        $r2 = expand_tabs($r2);
+    }
+    my array @r = (escape($r1), escape($r2));
+    return @r;
+}
+
+# Rows are [NUMBER_A, TEXT_A, NUMBER_B, TEXT_B, KIND]; the table is made when
+# all are known (file_footer).
+func hunk(scalar $self, scalar $sa, scalar $sb, scalar $ops, scalar $o) str {
+    my array @a = ();
+    my array @b = ();
+    foreach my $op (@{$ops}) {
+        my str $sign = $op->[2];
+        if ($sign eq " ") {
+            while (scalar(@a) < scalar(@b)) { push(@a, undef); }
+            while (scalar(@b) < scalar(@a)) { push(@b, undef); }
+        }
+        if ($sign ne "+") {
+            push(@a, [$op->[0] + ($o->{"OFFSET_A"} // 0), "" . $sa->[$op->[0]]]);
+        }
+        if ($sign ne "-") {
+            push(@b, [$op->[1] + ($o->{"OFFSET_B"} // 0), "" . $sb->[$op->[1]]]);
+        }
+    }
+    while (scalar(@a) < scalar(@b)) { push(@a, undef); }
+    while (scalar(@b) < scalar(@a)) { push(@b, undef); }
+    my int $i = 0;
+    my int $n = scalar(@a);
+    while ($i < $n) {
+        my scalar $x = $a[$i];
+        my scalar $y = $b[$i];
+        my str $kind = !defined($y) ? "A" : (!defined($x) ? "B" : ($x->[1] eq $y->[1] ? "=" : "*"));
+        my str $ta = defined($x) ? $x->[1] : "";
+        my str $tb = defined($y) ? $y->[1] : "";
+        if ($kind eq "*") {
+            my ($p, $q) = _pair($ta, $tb);
+            $ta = $p;
+            $tb = $q;
+        } elsif ($kind eq "=" || $ta =~ /\S/ || $tb =~ /\S/) {
+            $ta = escape(trim_ends(expand_tabs($ta)));
+            $tb = escape(trim_ends(expand_tabs($tb)));
+        } else {
+            $ta = escape($ta);
+            $tb = escape($tb);
+        }
+        push(@{$self->{"ELTS"}}, [defined($x) ? "" . $x->[0] : "", $ta, defined($y) ? "" . $y->[0] : "", $tb, $kind]);
+        $i = $i + 1;
+    }
+    push(@{$self->{"ELTS"}}, ["bar"]);
+    return "";
+}
+
+private func _pad(str $s, int $w, int $right) str {
+    my int $n = $w - length($s);
+    my str $fill = $n > 0 ? " " x $n : "";
+    return $right ? $fill . $s : $s . $fill;
+}
+
+private func _row(scalar $c, scalar $w, int $four, str $kind) str {
+    my str $l = ($kind eq "=" || $kind eq "B") ? "| " : "* ";
+    my str $m = $kind eq "=" ? "  | " : ($four ? "  * " : "  |");
+    my str $r = ($kind eq "=" || $kind eq "A") ? "  |\n" : "  *\n";
+    if (!$four) {
+        return $l . _pad($c->[0], $w->[0], 1) . "|" . _pad($c->[1], $w->[1], 0) . "  |" . _pad($c->[3], $w->[3], 0) . $r;
+    }
+    return $l . _pad($c->[0], $w->[0], 1) . "|" . _pad($c->[1], $w->[1], 0) . $m . _pad($c->[2], $w->[2], 1) . "|" . _pad($c->[3], $w->[3], 0) . $r;
+}
+
+func file_footer(scalar $self, scalar $sa, scalar $sb, scalar $o) str {
+    my array @head = ();
+    if (defined($o->{"FILENAME_A"}) || defined($o->{"FILENAME_B"})) {
+        push(@head, ["", escape("" . ($o->{"FILENAME_A"} // "<undef>")), "", escape("" . ($o->{"FILENAME_B"} // "<undef>")), "="]);
+    }
+    if (defined($o->{"MTIME_A"}) || defined($o->{"MTIME_B"})) {
+        my str $ta = "" . ($o->{"MTIME_A"} // "");
+        my str $tb = "" . ($o->{"MTIME_B"} // "");
+        push(@head, ["", $ta ne "" ? Text::Diff::_time($ta) : "", "", $tb ne "" ? Text::Diff::_time($tb) : "", "="]);
+    }
+    if (defined($o->{"INDEX_LABEL"})) {
+        if (scalar(@head) == 0) {
+            push(@head, ["", "", "", "", "="]);
+        }
+        $head[-1]->[0] = "" . $o->{"INDEX_LABEL"};
+        $head[-1]->[2] = "" . $o->{"INDEX_LABEL"};
+    }
+    my int $four = 0;
+    my array @w = (0, 0, 0, 0);
+    foreach my $list (\@head, $self->{"ELTS"}) {
+        foreach my $c (@{$list}) {
+            if (scalar(@{$c}) == 1) {
+                next;
+            }
+            if ($c->[0] ne $c->[2]) {
+                $four = 1;
+            }
+            foreach my int $i (0, 1, 2, 3) {
+                my int $n = length($c->[$i]);
+                if ($n > $w[$i]) {
+                    $w[$i] = $n;
+                }
+            }
+        }
+    }
+    my str $bar = _row(["", "", "", ""], \@w, $four, "=");
+    $bar =~ s/\S/+/g;
+    $bar =~ s/ /-/g;
+    my scalar $out = sb::new();
+    sb::append($out, $bar);
+    foreach my $c (@head) {
+        sb::append($out, _row($c, \@w, $four, "="));
+    }
+    if (scalar(@head)) {
+        sb::append($out, $bar);
+    }
+    foreach my $c (@{$self->{"ELTS"}}) {
+        sb::append($out, scalar(@{$c}) == 1 ? $bar : _row($c, \@w, $four, $c->[4]));
+    }
+    $self->{"ELTS"} = [];
+    return sb::to_string($out);
+}

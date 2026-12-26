@@ -1,0 +1,88 @@
+== mode 0: write 0 zip64=0
+py 4 None
+py a.txt 6 20 0 0
+py b/café.txt 500 20 0 41
+py d/ 0 20 0 100
+py d/ 0 20 0 100
+py empty 0 20 0 132
+No errors detected in compressed data of m.zip.
+read: zip64=0 a.txt,b/café.txt,d/,empty [a comment] 500
+copy is the same: 1
+== mode 1: write 0 zip64=1
+py 4 None
+py a.txt 6 20 0 0
+py b/café.txt 500 20 0 41
+py d/ 0 20 0 100
+py d/ 0 20 0 100
+py empty 0 20 0 132
+No errors detected in compressed data of m.zip.
+read: zip64=1 a.txt,b/café.txt,d/,empty [a comment] 500
+copy is the same: 1
+== mode 2: write 0 zip64=1
+py 4 None
+py a.txt 6 45 28 0
+py b/café.txt 500 45 28 61
+py d/ 0 45 28 140
+py d/ 0 45 28 140
+py empty 0 45 28 192
+No errors detected in compressed data of m.zip.
+read: zip64=1 a.txt,b/café.txt,d/,empty [a comment] 500
+copy is the same: 1
+forced: 700
+many: 66000 zip64=1 65999 65535
+sum of sizes 318890
+rewrite 0
+py 66000 None
+py n0 1 20 0 0
+py n1 1 20 0 33
+py n2 1 20 0 66
+py n65998 5 20 0 2683698
+py n65999 5 20 0 2683739
+No errors detected in compressed data of many2.zip.
+py 2 
+py big 5368709127 45 20 0
+py small 6 45 12 5368709180
+py big 5368709127 45 20 0
+py small 6 45 12 5368709180
+behind
+5368709133                     2 files
+big: big 5368709127 5368709127
+big: small 6 6
+big: behind
+without the large member: 0 114 behind
+intact: 0 (none) members=2
+with a stub in front: 0 (none) members=2
+no locator: 3 format error: bad signature in central directory entry 0
+no zip64 record: 3 format error: bad signature in central directory entry 0
+record size: 3 format error: bad size of the zip64 end record
+2**63 members: 3 format error: impossible value in the zip64 end record
+2**40 members: 3 format error: the zip64 end record contradicts the end record
+counts differ: 3 format error: the zip64 end record contradicts the end record
+directory size 2**62: 3 format error: the zip64 end record contradicts the end record
+directory at 2**62: 3 format error: the zip64 end record contradicts the end record
+disk 1: 3 format error: the zip64 end record contradicts the end record
+contradiction: 3 format error: the zip64 end record contradicts the end record
+no zip64 field: 3 format error: the zip64 field of one is missing or too short
+zip64 field cut short: 3 format error: the zip64 field of one is missing or too short
+size 2**63: 3 format error: impossible value in the zip64 field of one
+size 2**62: 3 format error: data of one is outside the file
+offset 2**62: 3 format error: bad signature in local header of one
+sizes of a stored member differ: 3 format error: the sizes of the stored member one differ
+both members at one place: 3 format error: the member one overlaps another one
+another name in the local header: 3 format error: the local header of one has another name
+name longer than the directory: 3 format error: central directory entry 0 is cut off
+changed bytes: 1456 archives, most of the directory's refused
+says 10 bytes: format error: size mismatch in bomb: 100000 bytes, expected 10
+says 200 MB: format error: size mismatch in bomb: 114 bytes cannot hold 200000000
+over a link: 0 victim=safe hello=new
+mode of prog: 100755
+stored: 0
+extracted in pieces: 0 same
+damaged: 3 format error: CRC mismatch in large: 31fcbf6c, expected fff2125c nothing left
+full disk: 4 IO error: writing /dev/full : No space left on device
+write to a full disk: 4 IO error: writing the archive : No space left on device
+not a handle: 2 error: No filehandle given
+over itself: 0 same 
+Archive::Zip::desiredZip64Mode: the mode is not 0, 1 or 2
+left: 0
+--- stderr ---

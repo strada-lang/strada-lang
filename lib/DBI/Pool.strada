@@ -1,0 +1,454 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+DBI::Pool - database connections shared by the threads of a program
+
+=head1 SYNOPSIS
+
+    use DBI::Pool;
+
+    my scalar $pool = DBI::Pool->new(dsn => "dbi:SQLite:app.db", max => 5);
+
+    my scalar $n = $pool->with(func (scalar $db) {
+        DBI::do_sql($db, "CREATE TABLE IF NOT EXISTS visits (page TEXT)");
+        DBI::exec($db, "INSERT INTO visits VALUES (?)", ["/home"]);
+        return DBI::selectcol($db, "SELECT COUNT(*) FROM visits", []);
+    });
+
+    my scalar $db = $pool->get();        # or by hand
+    # ... use $db ...
+    $pool->put($db);
+
+    say($pool->stats()->{"opened"});     # 1
+    $pool->close();
+
+=head1 DESCRIPTION
+
+Opening a connection is slow and a database accepts only so many of them. A
+pool opens at most C<max>, lends each to one thread at a time and keeps the
+ones that come back for the next request.
+
+=head2 DBI::Pool->new(NAME => VALUE, ...)
+
+    dsn, user, password   where to connect, as for DBI::connect_attrs
+    attrs                 its attributes; default RaiseError 1, PrintError 0.
+                          AutoCommit 0 is refused: use begin_work.
+    connect               instead of dsn: a function that returns a new handle
+    on_connect            called with every new handle ("SET ..." statements)
+    max                   connections at most, lent and idle (default 10)
+    max_idle              idle connections kept (default: max)
+    idle_timeout          seconds an idle connection is kept (default 300)
+    max_lifetime          seconds after which a connection is replaced
+                          (default 3600); 0 means no limit, here and above
+    timeout               seconds get() waits for a free one (default 30)
+    check_after           a connection idle for this many seconds or more is
+                          tested with DBI::ping before it is lent (default 0:
+                          always). A dead one is replaced.
+
+An unknown name is an error. No connection is opened before the first request.
+
+=head2 with(FUNC)
+
+Calls FUNC with a connection and returns its value (one value). The connection
+goes back in every case. When FUNC leaves a transaction open, by throwing or by
+forgetting it, the transaction is rolled back.
+
+With Nesso, give each request a copy of the model for its connection:
+
+    $pool->with(func (scalar $db) {
+        my scalar $m = $n->clone($db);
+        return $m->count("users");
+    });
+
+=head2 get([SECONDS]), put(HANDLE), discard(HANDLE)
+
+C<get> lends a connection, waiting at most SECONDS (default: C<timeout>) when
+all are lent; then it throws "DBI::Pool: no connection free after ...". Those
+who wait are served in order. Every C<get> needs one C<put>, or C<discard> to
+close the connection instead of keeping it. Giving back a handle that is not
+lent is an error.
+
+=head2 stats()
+
+A hash: C<max>, C<total>, C<idle>, C<in_use>, C<waiting> now; and since the
+start C<opened>, C<closed>, C<gets>, C<waits>, C<timeouts>, C<dead> (failed the
+test), C<rolled_back>, C<connect_errors>.
+
+=head2 reap()
+
+Closes idle connections past their limits; returns how many. C<get> and C<put>
+do it too, so this is only for programs with long quiet times.
+
+=head2 close()
+
+Closes the idle connections now and the lent ones when they come back. A
+C<get> after it, or one that is waiting, throws.
+
+=head1 LIMITS
+
+After C<fork> the child starts with an empty pool; the parent's connections are
+left alone. Do not use a handle in the child that the parent had taken.
+
+Settings made on a connection (C<SET ...>, temporary tables) stay on it for the
+next user. C<dbi:SQLite::memory:> is a database of its own per connection.
+
+A thread that asks for a second connection while it holds one can wait for
+itself when all are lent; it gets the timeout error.
+
+=head1 SEE ALSO
+
+L<DBI>, L<Nesso>, L<Jobs>
+
+=cut
+
+package DBI::Pool;
+
+use DBI;
+
+private func number_option(str $name, scalar $v, num $least) num {
+    if (!defined($v) || ref($v) ne "" || !(("" . $v) =~ /^\d+(\.\d+)?$/) || $v < $least) {
+        throw "DBI::Pool: " . $name . " must be a number of at least " . $least . ", not '" . (defined($v) ? $v : "undef") . "'";
+    }
+    return $v + 0;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) { throw "DBI::Pool: new() takes name => value pairs"; }
+    my hash %self = ();
+    $self{"dsn"} = undef;
+    $self{"user"} = "";
+    $self{"password"} = "";
+    $self{"attrs"} = undef;
+    $self{"connect"} = undef;
+    $self{"on_connect"} = undef;
+    $self{"max"} = 10;
+    $self{"max_idle"} = undef;
+    $self{"idle_timeout"} = 300;
+    $self{"max_lifetime"} = 3600;
+    $self{"timeout"} = 30;
+    $self{"check_after"} = 0;
+    for (my int $i = 0; $i < scalar(@args); $i += 2) {
+        my str $k = "" . $args[$i];
+        if (!exists($self{$k})) { throw "DBI::Pool: unknown option '" . $k . "'"; }
+        $self{$k} = $args[$i + 1];
+    }
+    if (defined($self{"connect"})) {
+        if (ref($self{"connect"}) ne "CODE") { throw "DBI::Pool: connect must be a function"; }
+        if (defined($self{"dsn"})) { throw "DBI::Pool: give dsn or connect, not both"; }
+    } elsif (!defined($self{"dsn"})) { throw "DBI::Pool: dsn is missing"; }
+    if (defined($self{"on_connect"}) && ref($self{"on_connect"}) ne "CODE") { throw "DBI::Pool: on_connect must be a function"; }
+    my hash %attrs = ("RaiseError" => 1, "PrintError" => 0);
+    if (defined($self{"attrs"})) {
+        if (ref($self{"attrs"}) ne "HASH") { throw "DBI::Pool: attrs must be a hash reference"; }
+        foreach my str $a (keys(%{$self{"attrs"}})) {
+            if ($a ne "RaiseError" && $a ne "PrintError" && $a ne "AutoCommit") { throw "DBI::Pool: unknown attribute '" . $a . "'"; }
+            $attrs{$a} = $self{"attrs"}->{$a};
+        }
+        if (exists($attrs{"AutoCommit"}) && !$attrs{"AutoCommit"}) {
+            throw "DBI::Pool: AutoCommit cannot be off in a pool; use begin_work";
+        }
+    }
+    $self{"attrs"} = \%attrs;
+    foreach my str $o ("max", "idle_timeout", "max_lifetime", "timeout", "check_after") {
+        $self{$o} = DBI::Pool::number_option($o, $self{$o}, $o eq "max" ? 1 : 0);
+    }
+    $self{"max"} = int($self{"max"});
+    $self{"max_idle"} = defined($self{"max_idle"}) ? int(DBI::Pool::number_option("max_idle", $self{"max_idle"}, 0)) : $self{"max"};
+    $self{"closed"} = 0;
+    my scalar $obj = bless(\%self, "DBI::Pool");
+    DBI::Pool::fresh_state($obj);
+    return $obj;
+}
+
+private func fresh_state(scalar $self) void {
+    $self->{"pid"} = core::getpid();
+    $self->{"lock"} = async::mutex();
+    $self->{"idle"} = [];        # entries, the longest unused first
+    $self->{"lent"} = {};        # entry id => entry without its handle
+    $self->{"queue"} = [];       # one channel per waiting thread, in order
+    $self->{"total"} = 0;        # lent + idle + being opened or tested
+    $self->{"next_id"} = 1;
+    $self->{"count"} = { "opened" => 0, "closed" => 0, "gets" => 0, "waits" => 0, "timeouts" => 0,
+        "dead" => 0, "rolled_back" => 0, "connect_errors" => 0 };
+}
+
+# A forked child has none of the parent's threads and must not touch the
+# parent's connections: dropping them is all it does (DBI leaves the sockets
+# of the parent alone).
+private func check_fork(scalar $self) void {
+    if ($self->{"pid"} != core::getpid()) { DBI::Pool::fresh_state($self); }
+}
+
+private func hang_up(scalar $entry) void {
+    try { DBI::disconnect($entry->{"dbh"}); } catch ($e) { }
+}
+
+# With the lock held: a place is free again. The first in the queue gets it,
+# with $entry (a connection) or without (it opens a new one).
+private func pass_on(scalar $self, scalar $entry) void {
+    if (scalar(@{$self->{"queue"}}) > 0) {
+        my scalar $ch = shift(@{$self->{"queue"}});
+        async::send($ch, { "entry" => $entry });
+        return;
+    }
+    if (defined($entry)) { push(@{$self->{"idle"}}, $entry); }
+    else { $self->{"total"} = $self->{"total"} - 1; }
+}
+
+private func outlived(scalar $self, scalar $entry, num $now) int {
+    return $self->{"max_lifetime"} > 0 && $now - $entry->{"born"} >= $self->{"max_lifetime"} ? 1 : 0;
+}
+
+# With the lock held: takes the idle connections past their limits out of the
+# pool. The caller closes them after unlocking.
+private func take_expired(scalar $self) scalar {
+    my num $now = core::mono_ms() / 1000;
+    my array @keep = ();
+    my array @out = ();
+    foreach my scalar $e (@{$self->{"idle"}}) {
+        if (DBI::Pool::outlived($self, $e, $now) || ($self->{"idle_timeout"} > 0 && $now - $e->{"used"} >= $self->{"idle_timeout"})) {
+            push(@out, $e);
+        } else { push(@keep, $e); }
+    }
+    if (scalar(@out) > 0) {
+        $self->{"idle"} = \@keep;
+        $self->{"total"} = $self->{"total"} - scalar(@out);
+        my int $gone = scalar(@out);
+        $self->{"count"}->{"closed"} += $gone;
+    }
+    return \@out;
+}
+
+# Open a connection for a place that is already counted
+private func open_entry(scalar $self) scalar {
+    my scalar $dbh = undef;
+    my str $why = "";
+    try {
+        if (defined($self->{"connect"})) { $dbh = $self->{"connect"}->(); }
+        else {
+            my hash %a = %{$self->{"attrs"}};
+            $a{"RaiseError"} = 1;
+            $dbh = DBI::connect_attrs($self->{"dsn"}, $self->{"user"}, $self->{"password"}, \%a);
+            DBI::set_raise_error($dbh, $self->{"attrs"}->{"RaiseError"} ? 1 : 0);
+        }
+        if (!defined($dbh)) { $why = "the connect function returned no handle"; }
+        elsif (defined($self->{"on_connect"})) { $self->{"on_connect"}->($dbh); }
+    } catch ($e) {
+        $why = "" . $e;
+        if ($why eq "") { $why = "unknown error"; }
+    }
+    async::lock($self->{"lock"});
+    if ($why ne "") {
+        $self->{"count"}->{"connect_errors"} += 1;
+        DBI::Pool::pass_on($self, undef);
+        async::unlock($self->{"lock"});
+        if (defined($dbh)) { DBI::Pool::hang_up({ "dbh" => $dbh }); }
+        throw "DBI::Pool: cannot connect: " . $why;
+    }
+    $self->{"count"}->{"opened"} += 1;
+    my int $id = $self->{"next_id"};
+    $self->{"next_id"} = $id + 1;
+    async::unlock($self->{"lock"});
+    my num $now = core::mono_ms() / 1000;
+    return { "id" => $id, "dbh" => $dbh, "born" => $now, "used" => $now };
+}
+
+# Turn a place, with or without a connection in it, into a lent handle
+private func lend(scalar $self, scalar $entry) scalar {
+    my scalar $e = $entry;
+    if (defined($e)) {
+        my num $now = core::mono_ms() / 1000;
+        my int $ok = 1;
+        if (DBI::Pool::outlived($self, $e, $now)) { $ok = 0; }
+        elsif ($now - $e->{"used"} >= $self->{"check_after"}) {
+            $ok = 0;
+            try { $ok = DBI::ping($e->{"dbh"}); } catch ($x) { }
+            if (!$ok) {
+                async::lock($self->{"lock"});
+                $self->{"count"}->{"dead"} += 1;
+                async::unlock($self->{"lock"});
+            }
+        }
+        if (!$ok) {
+            DBI::Pool::hang_up($e);
+            async::lock($self->{"lock"});
+            $self->{"count"}->{"closed"} += 1;
+            async::unlock($self->{"lock"});
+            $e = undef;
+        }
+    }
+    if (!defined($e)) { $e = DBI::Pool::open_entry($self); }
+    my scalar $dbh = $e->{"dbh"};
+    $dbh->{"_pool_id"} = $e->{"id"};
+    $dbh->{"_pool_pid"} = $self->{"pid"};
+    async::lock($self->{"lock"});
+    $self->{"lent"}->{$e->{"id"}} = { "id" => $e->{"id"}, "born" => $e->{"born"} };
+    $self->{"count"}->{"gets"} += 1;
+    async::unlock($self->{"lock"});
+    return $dbh;
+}
+
+func get(scalar $self, scalar $seconds = undef) scalar {
+    my num $limit = defined($seconds) ? DBI::Pool::number_option("the time to wait", $seconds, 0) : $self->{"timeout"};
+    DBI::Pool::check_fork($self);
+    async::lock($self->{"lock"});
+    if ($self->{"closed"}) {
+        async::unlock($self->{"lock"});
+        throw "DBI::Pool: the pool is closed";
+    }
+    my scalar $old = DBI::Pool::take_expired($self);
+    my scalar $entry = undef;
+    my scalar $ch = undef;
+    if (scalar(@{$self->{"idle"}}) > 0) { $entry = pop(@{$self->{"idle"}}); }
+    elsif ($self->{"total"} < $self->{"max"}) { $self->{"total"} = $self->{"total"} + 1; }
+    else {
+        $ch = async::channel(1);
+        push(@{$self->{"queue"}}, $ch);
+        $self->{"count"}->{"waits"} += 1;
+    }
+    async::unlock($self->{"lock"});
+    foreach my scalar $x (@{$old}) { DBI::Pool::hang_up($x); }
+    if (defined($ch)) {
+        my array @got = async::select([$ch], int($limit * 1000));
+        if ($got[0] < 0) {
+            # out of the queue; unless a place arrived at this very moment
+            async::lock($self->{"lock"});
+            my array @rest = grep { $_ != $ch } @{$self->{"queue"}};
+            if (scalar(@rest) < scalar(@{$self->{"queue"}})) {
+                $self->{"queue"} = \@rest;
+                $self->{"count"}->{"timeouts"} += 1;
+                async::unlock($self->{"lock"});
+                throw "DBI::Pool: no connection free after " . $limit . " seconds (all " . $self->{"max"} . " are in use)";
+            }
+            async::unlock($self->{"lock"});
+            @got = (0, async::recv($ch));
+        }
+        if (exists($got[1]->{"closed"})) { throw "DBI::Pool: the pool is closed"; }
+        $entry = $got[1]->{"entry"};
+    }
+    return DBI::Pool::lend($self, $entry);
+}
+
+private func give_back(scalar $self, scalar $dbh, int $keep) void {
+    if (ref($dbh) eq "" || !exists($dbh->{"_pool_id"})) { throw "DBI::Pool: this handle is not from the pool"; }
+    my scalar $id = $dbh->{"_pool_id"};
+    if ($dbh->{"_pool_pid"} != core::getpid()) {
+        # taken before a fork: it is the parent's
+        DBI::Pool::check_fork($self);
+        delete($dbh->{"_pool_id"});
+        DBI::Pool::hang_up({ "dbh" => $dbh });
+        return;
+    }
+    async::lock($self->{"lock"});
+    my scalar $e = $self->{"lent"}->{$id};
+    if (!defined($e)) {
+        async::unlock($self->{"lock"});
+        throw "DBI::Pool: this handle is not lent by this pool";
+    }
+    delete($self->{"lent"}->{$id});
+    async::unlock($self->{"lock"});
+    delete($dbh->{"_pool_id"});
+    my int $ok = $keep && $dbh->{"_ptr"} != 0 ? 1 : 0;
+    my int $undone = 0;
+    if ($ok) {
+        try {
+            if (DBI::open_transaction($dbh)) {
+                $undone = 1;
+                $ok = DBI::rollback($dbh) >= 0 ? 1 : 0;
+            }
+            DBI::set_raise_error($dbh, $self->{"attrs"}->{"RaiseError"} ? 1 : 0);
+        } catch ($x) { $ok = 0; }
+        delete($dbh->{"_nesso_undo"});
+        delete($dbh->{"_nesso_lost"});
+    }
+    my num $now = core::mono_ms() / 1000;
+    $e->{"dbh"} = $dbh;
+    $e->{"used"} = $now;
+    async::lock($self->{"lock"});
+    if ($undone) { $self->{"count"}->{"rolled_back"} += 1; }
+    if ($ok && (DBI::Pool::outlived($self, $e, $now) || $self->{"closed"}
+            || (scalar(@{$self->{"queue"}}) == 0 && scalar(@{$self->{"idle"}}) >= $self->{"max_idle"}))) { $ok = 0; }
+    if (!$ok) { $self->{"count"}->{"closed"} += 1; }
+    my scalar $old = DBI::Pool::take_expired($self);
+    if ($ok) { DBI::Pool::pass_on($self, $e); }
+    async::unlock($self->{"lock"});
+    foreach my scalar $x (@{$old}) { DBI::Pool::hang_up($x); }
+    if (!$ok) {
+        # its place is free only when the server has let go of it
+        DBI::Pool::hang_up($e);
+        async::lock($self->{"lock"});
+        DBI::Pool::pass_on($self, undef);
+        async::unlock($self->{"lock"});
+    }
+}
+
+func put(scalar $self, scalar $dbh) void { DBI::Pool::give_back($self, $dbh, 1); }
+
+func discard(scalar $self, scalar $dbh) void { DBI::Pool::give_back($self, $dbh, 0); }
+
+func with(scalar $self, scalar $code) scalar {
+    if (ref($code) ne "CODE") { throw "DBI::Pool: with() needs a function"; }
+    my scalar $dbh = $self->get();
+    my scalar $result = undef;
+    try { $result = $code->($dbh); }
+    catch ($e) {
+        $self->put($dbh);
+        throw $e;
+    }
+    $self->put($dbh);
+    return $result;
+}
+
+func reap(scalar $self) int {
+    DBI::Pool::check_fork($self);
+    async::lock($self->{"lock"});
+    my scalar $old = DBI::Pool::take_expired($self);
+    async::unlock($self->{"lock"});
+    foreach my scalar $x (@{$old}) { DBI::Pool::hang_up($x); }
+    return scalar(@{$old});
+}
+
+func stats(scalar $self) scalar {
+    DBI::Pool::check_fork($self);
+    async::lock($self->{"lock"});
+    my hash %s = %{$self->{"count"}};
+    $s{"max"} = $self->{"max"};
+    $s{"total"} = $self->{"total"};
+    $s{"idle"} = scalar(@{$self->{"idle"}});
+    $s{"in_use"} = scalar(keys(%{$self->{"lent"}}));
+    $s{"waiting"} = scalar(@{$self->{"queue"}});
+    async::unlock($self->{"lock"});
+    return \%s;
+}
+
+func close(scalar $self) void {
+    DBI::Pool::check_fork($self);
+    async::lock($self->{"lock"});
+    $self->{"closed"} = 1;
+    my scalar $old = $self->{"idle"};
+    $self->{"idle"} = [];
+    my int $gone = scalar(@{$old});
+    $self->{"total"} = $self->{"total"} - $gone;
+    $self->{"count"}->{"closed"} += $gone;
+    my scalar $waiting = $self->{"queue"};
+    $self->{"queue"} = [];
+    foreach my scalar $ch (@{$waiting}) { async::send($ch, { "closed" => 1 }); }
+    async::unlock($self->{"lock"});
+    foreach my scalar $x (@{$old}) { DBI::Pool::hang_up($x); }
+}

@@ -5802,6 +5802,8 @@ func gen_builtin_g5_scalar(scalar $cg, scalar $expr) int {
     if (cg_ucall_kind($cg, $arg) != 0) {
         $arg->{"uc_ctx"} = 0;
         $sc_is_value = 1;
+    } elsif (($arg->{"scalar_ctx"} + 0) == 1) {
+        $sc_is_value = 1;       # a slice, splice(...): its last element
     } elsif (array_flatten_kind($cg, $arg) == 0) {
         if ($sc_t == NODE_CALL()) {
             my int $sc_rt = resolve_call_return_type($cg, $arg->{"name"});
@@ -9942,7 +9944,7 @@ func arg_list_cap(scalar $cg, scalar $arg) int {
         }
         if ($lc_nm eq "split" || $lc_nm eq "keys" || $lc_nm eq "values" || $lc_nm eq "reverse"
             || $lc_nm eq "sys::split" || $lc_nm eq "sys::keys" || $lc_nm eq "sys::values" || $lc_nm eq "sys::reverse"
-            || $lc_nm eq "sort" || $lc_nm eq "nsort" || $lc_nm eq "captures" || $lc_nm eq "glob" || $lc_nm eq "sys::unpack") {
+            || $lc_nm eq "splice" || $lc_nm eq "sort" || $lc_nm eq "nsort" || $lc_nm eq "captures" || $lc_nm eq "glob" || $lc_nm eq "sys::unpack") {
             return 1;
         }
         my int $lc_rt = resolve_call_return_type($cg, $arg->{"name"});

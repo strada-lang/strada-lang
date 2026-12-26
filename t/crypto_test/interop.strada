@@ -1,0 +1,91 @@
+# The Strada side of interop.py: "make DIR" writes keys, signatures and
+# encrypted texts for Python and the openssl command to read; "check DIR"
+# reads theirs. Run by run.sh.
+use lib "../../lib";
+use Crypto;
+use JSON::PS;
+
+our int $failed = 0;
+
+func ok(scalar $good, str $name) void {
+    if (!$good) { $failed++; }
+    say(($good ? "ok - " : "not ok - ") . $name);
+}
+
+func hex(str $b) str { my array @p = core::unpack("H*", $b); return $p[0]; }
+func raw(str $h) str { return core::pack("H*", $h); }
+
+func variants(str $type) array {
+    if ($type eq "rsa") {
+        return ({ hash => "sha256", padding => "pss" }, { hash => "sha384", padding => "pss" }, { hash => "sha512", padding => "pss" },
+            { hash => "sha256", padding => "pkcs1" }, { hash => "sha384", padding => "pkcs1" }, { hash => "sha512", padding => "pkcs1" });
+    }
+    if ($type eq "ec") {
+        return ({ hash => "sha256", format => "der" }, { hash => "sha384", format => "raw" }, { hash => "sha512", format => "raw" });
+    }
+    my scalar $none = {};
+    return ($none, $none);
+}
+
+func make(str $dir) void {
+    my str $data = core::slurp($dir . "/data");
+    my array @keys = ();
+    foreach my $spec (["rsa", 2048], ["ec", "P-256"], ["ec", "P-384"], ["ed25519"]) {
+        my scalar $k = Crypto::generate_key(@{$spec});
+        my array @sigs = ();
+        foreach my $o (variants($k->type())) {
+            push(@sigs, { opts => $o, sig => main::hex(Crypto::sign($k, $data, %{$o})) });
+        }
+        push(@keys, { type => $k->type(), curve => $k->curve(), pem => $k->pem(), enc => $k->pem("s3cret"),
+            pub => $k->public()->pem(), jwk => $k->jwk(), thumb => $k->thumbprint(), sigs => \@sigs });
+    }
+    my str $key = Crypto::new_key();
+    my hash %out = (keys => \@keys, key => $key, box => Crypto::encrypt($key, $data, "the context"),
+        pwbox => Crypto::encrypt_password("pass word", $data, "the context", 14));
+    core::spew($dir . "/strada.json", JSON::PS::encode(\%out));
+}
+
+func check(str $dir) void {
+    my str $data = core::slurp($dir . "/data");
+    my scalar $in = JSON::PS::decode_strict(core::slurp($dir . "/python.json"));
+    ok(Crypto::decrypt($in->{"key"}, $in->{"box"}, "the context") eq $data, "a text encrypted by Python");
+    ok(Crypto::decrypt_password("pass word", $in->{"pwbox"}, "the context") eq $data, "a password-encrypted text by Python");
+    foreach my $v (@{$in->{"kdf"}}) {
+        my str $got = "";
+        if ($v->{"f"} eq "hkdf") {
+            $got = Crypto::hkdf(raw($v->{"key"}), $v->{"len"}, salt => raw($v->{"salt"}), info => raw($v->{"info"}), hash => $v->{"hash"});
+        } elsif ($v->{"f"} eq "pbkdf2") {
+            $got = Crypto::pbkdf2(raw($v->{"key"}), raw($v->{"salt"}), $v->{"n"}, $v->{"len"}, $v->{"hash"});
+        } elsif ($v->{"f"} eq "scrypt") {
+            $got = Crypto::scrypt(raw($v->{"key"}), raw($v->{"salt"}), $v->{"n"}, $v->{"r"}, $v->{"p"}, $v->{"len"});
+        } elsif ($v->{"f"} eq "gcm") {
+            $got = Crypto::aes_gcm_encrypt(raw($v->{"key"}), raw($v->{"salt"}), raw($v->{"text"}), raw($v->{"info"}));
+        } elsif ($v->{"f"} eq "hmac") {
+            $got = Crypto::hmac($v->{"hash"}, raw($v->{"key"}), raw($v->{"text"}));
+        }
+        ok(main::hex($got) eq $v->{"want"}, $v->{"f"} . " " . $v->{"name"});
+    }
+    foreach my $k (@{$in->{"keys"}}) {
+        my str $n = $k->{"name"};
+        my scalar $priv = $k->{"pass"} eq "" ? Crypto::private_key($k->{"pem"}) : Crypto::private_key($k->{"pem"}, $k->{"pass"});
+        my scalar $pub = Crypto::public_key($k->{"pub"});
+        ok($priv->public()->pem() eq $pub->pem(), $n . ": the private and the public key belong together");
+        ok(Crypto::public_key_from_jwk($k->{"jwk"})->pem() eq $pub->pem(), $n . ": the JWK is the same key");
+        foreach my $s (@{$k->{"sigs"}}) {
+            my str $sig = raw($s->{"sig"});
+            my str $o = join(" ", map { $_ . "=" . $s->{"opts"}->{$_}; } sort(keys(%{$s->{"opts"}})));
+            ok(Crypto::verify($pub, $data, $sig, %{$s->{"opts"}}) == 1 && Crypto::verify($pub, $data . "x", $sig, %{$s->{"opts"}}) == 0,
+                $n . ": signature " . $o);
+        }
+    }
+    foreach my $b (@{$in->{"bad_keys"}}) {
+        my str $e = "";
+        try { Crypto::public_key($b->{"pem"}); } catch ($x) { $e = "" . $x; }
+        ok($e =~ /^Crypto: /, "refused: " . $b->{"name"} . " (" . $e . ")");
+    }
+}
+
+func main(int $argc, array @argv) int {
+    if ($argv[1] eq "make") { make($argv[2]); } else { check($argv[2]); }
+    return $failed == 0 ? 0 : 1;
+}

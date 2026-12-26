@@ -1,0 +1,33 @@
+# The Strada side of interop.py: "make DIR" writes tokens for PyJWT, "check
+# DIR" reads PyJWT's. Run by run.sh.
+use lib "../../lib";
+use JWT;
+
+func main(int $argc, array @argv) int {
+    my str $dir = $argv[2];
+    my scalar $in = JSON::PS::decode_strict(core::slurp($dir . "/in.json"));
+    my array @out = ();
+    if ($argv[1] eq "make") {
+        foreach my $c (@{$in->{"make"}}) {
+            my hash %k = $c->{"alg"} =~ /^HS/ ? (secret => $c->{"key"}) : (key => $c->{"key"});
+            push(@out, JWT::encode($c->{"claims"}, alg => $c->{"alg"}, kid => $c->{"kid"}, %k));
+        }
+    } else {
+        my scalar $set = JWT::key_set(JSON::PS::encode($in->{"jwks"}));
+        foreach my $c (@{$in->{"check"}}) {
+            my str $alg = $c->{"alg"};
+            my hash %o = (alg => $alg, now => $c->{"now"}, aud => "api", iss => "https://py.example");
+            if ($alg =~ /^HS/) { $o{"secret"} = $c->{"key"}; } else { $o{"keys"} = $set; }
+            my str $r = "";
+            try {
+                $r = JSON::PS::encode_opts(JWT::decode($c->{"token"}, %o), { canonical => 1 });
+            } catch ($e) {
+                $r = JWT::error_code($e);
+                if ($r eq "") { $r = "" . $e; }
+            }
+            push(@out, $r);
+        }
+    }
+    core::spew($dir . "/out.json", JSON::PS::encode(\@out));
+    return 0;
+}

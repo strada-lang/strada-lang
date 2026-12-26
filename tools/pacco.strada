@@ -1,0 +1,1543 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+# pacco - the package manager of Strada.
+#
+# A package is a Git repository with a pacco.toml and its modules in lib/.
+# The registry (github.com/strada-lang/pacco-registry) lists packages: one
+# file per version, packages/NAME/VERSION.toml, with the commit and a
+# checksum. Listing happens by pull request, which `pacco publish` prepares
+# and `pacco registry-check` (run by the registry's workflow) verifies.
+#
+# Installed modules go to pacco_modules/ in the project, and pacco.lock says
+# exactly which. Nothing of a package runs while it is installed.
+#
+# Git does all network work, so its settings (proxy, credentials) apply.
+
+use lib "lib";
+use TOML;
+use Digest::SHA;
+use File::Path;
+use Strada::Source;
+
+const str REGISTRY = "https://github.com/strada-lang/pacco-registry";
+const str MODULES = "pacco_modules";
+const int MAX_FILES = 5000;
+const int MAX_BYTES = 52428800;
+
+my str $g_registry = "";
+my str $g_cache = "";
+my int $g_quiet = 0;
+my int $g_yes = 0;
+my int $g_refreshed = 0;
+my hash %g_fetched = ();      # repositories already brought up to date by this run
+
+# ---------------------------------------------------------------- basics
+
+func usage() void {
+    say("Usage: pacco COMMAND [ARGUMENTS] [OPTIONS]");
+    say("");
+    say("Using packages:");
+    say("  search [WORD...]     packages in the registry");
+    say("  info NAME            what the registry says about one");
+    say("  add PACKAGE...       add to pacco.toml and install:");
+    say("                       NAME, NAME@1.2, github.com/OWNER/REPO[@TAG]");
+    say("  remove NAME...       take out again");
+    say("  install              install what pacco.lock says (or make it)");
+    say("  update [NAME...]     newer versions that pacco.toml allows");
+    say("  list                 what is installed");
+    say("  verify               are the installed files unchanged?");
+    say("");
+    say("Making packages:");
+    say("  init [NAME]          write a pacco.toml here");
+    say("  check                is this directory a good package?");
+    say("  publish              check, tag, and prepare the pull request");
+    say("");
+    say("The registry's own check:");
+    say("  registry-check BASE  verify the packages added since commit BASE");
+    say("");
+    say("Options:");
+    say("  --registry WHERE     another registry (an https address or a directory)");
+    say("  --cache DIR          downloads (default: ~/.cache/pacco)");
+    say("  --fork LOGIN         publish: push the change to LOGIN's fork of the registry");
+    say("  --no-tests           check, publish, registry-check: do not run the tests");
+    say("  -y, --yes            publish: do not ask before making and pushing the tag");
+    say("  --force              replace installed files that were changed");
+    say("  -q, --quiet          only errors and results");
+    say("  -h, --help           this text");
+    say("");
+    say("Listed packages were looked at when they were first added. That is no");
+    say("guarantee: read the code you depend on.");
+}
+
+func fail(str $msg) void {
+    throw "pacco: " . $msg;
+}
+
+func note(str $msg) void {
+    if ($g_quiet == 0) {
+        say($msg);
+    }
+}
+
+func plural(int $n, str $one) str {
+    return $n . " " . $one . ($n == 1 ? "" : "s");
+}
+
+func sq(str $s) str {
+    if (index($s, chr(0)) >= 0) {
+        fail("a NUL character in an argument");
+    }
+    my str $t = $s;
+    $t =~ s/'/'\\''/g;
+    return "'" . $t . "'";
+}
+
+# Run a program: [status, standard output]. Errors go to the terminal
+# unless $hush.
+func run(scalar $argv, str $dir = "", int $hush = 0) scalar {
+    my str $cmd = join(" ", map { sq("" . $_) } @{$argv});
+    if ($dir ne "") {
+        $cmd = "cd " . sq($dir) . " && " . $cmd;
+    }
+    if ($hush == 1) {
+        $cmd = "{ " . $cmd . "; } 2>/dev/null";
+    }
+    my scalar $fh = core::popen($cmd, "r");
+    if (!defined($fh)) {
+        fail("cannot run " . $argv->[0]);
+    }
+    my scalar $sb = sb::new();
+    while (1) {
+        my scalar $d = core::fread($fh, 65536);
+        if (!defined($d) || core::byte_length($d) == 0) {
+            last;
+        }
+        sb::append($sb, $d);
+    }
+    my int $rc = core::pclose($fh);
+    my str $out = sb::to_string($sb);
+    return [$rc, $out];
+}
+
+func git(str $dir, str ...@args) scalar {
+    return run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", @args], $dir, 1);
+}
+
+func git_ok(str $dir, str $what, str ...@args) str {
+    my scalar $r = run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", @args], $dir, 0);
+    if ($r->[0] != 0) {
+        fail($what);
+    }
+    return $r->[1];
+}
+
+func read_file(str $path) str {
+    my scalar $fh = core::open($path, "r");
+    if (!defined($fh)) {
+        fail("cannot read " . $path);
+    }
+    core::close($fh);
+    return "" . core::slurp($path);
+}
+
+# Written beside and renamed: never half a file
+func write_file(str $path, str $text) void {
+    my str $tmp = $path . ".tmp" . core::getpid();
+    if (core::spew($tmp, $text) != 1 || core::rename($tmp, $path) != 0) {
+        core::unlink($tmp);
+        fail("cannot write " . $path);
+    }
+}
+
+func make_dir(str $path) void {
+    if (!core::is_dir($path)) {
+        File::Path::make_path($path);
+        if (!core::is_dir($path)) {
+            fail("cannot make the directory " . $path);
+        }
+    }
+}
+
+func cache_dir() str {
+    if ($g_cache eq "") {
+        my scalar $xdg = core::getenv("XDG_CACHE_HOME");
+        my scalar $home = core::getenv("HOME");
+        if (defined($xdg) && $xdg ne "") { $g_cache = $xdg . "/pacco"; }
+        elsif (defined($home) && $home ne "") { $g_cache = $home . "/.cache/pacco"; }
+        else { fail("no home directory: give --cache DIR"); }
+    }
+    make_dir($g_cache);
+    return $g_cache;
+}
+
+# TOML text of a string
+func ts(str $s) str {
+    my str $t = $s;
+    $t =~ s/\\/\\\\/g;
+    $t =~ s/"/\\"/g;
+    $t =~ s/\n/\\n/g;
+    $t =~ s/\r/\\r/g;
+    $t =~ s/\t/\\t/g;
+    return "\"" . $t . "\"";
+}
+
+func tlist(scalar $l) str {
+    return "[" . join(", ", map { ts("" . $_) } @{$l}) . "]";
+}
+
+func parse_toml(str $text, str $what) scalar {
+    my ($d, $err) = TOML::from_toml($text);
+    if (!defined($d)) {
+        $err = "" . $err;
+        $err =~ s/\s+$//;
+        fail($what . ": " . $err);
+    }
+    return $d;
+}
+
+# ---------------------------------------------------------------- names and versions
+
+func good_name(str $n) int {
+    return ($n =~ /\A[a-z][a-z0-9]*(-[a-z0-9]+)*\z/ && length($n) >= 2 && length($n) <= 40) ? 1 : 0;
+}
+
+func good_version(str $v) int {
+    return ($v =~ /\A(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z/) ? 1 : 0;
+}
+
+func ver_cmp(str $a, str $b) int {
+    my array @x = split(/\./, $a);
+    my array @y = split(/\./, $b);
+    for (my int $i = 0; $i < 3; $i++) {
+        my int $c = int($x[$i]) <=> int($y[$i]);
+        if ($c != 0) { return $c; }
+    }
+    return 0;
+}
+
+# "1.2": from 1.2.0 on, below 2.0.0 (for 0.3: below 0.4.0). "=1.2.3": that
+# one only. "*": any. [lowest, first one too high or ""]
+func ver_range(str $req, str $what) scalar {
+    if ($req eq "*") {
+        return ["0.0.0", ""];
+    }
+    if ($req =~ /\A=\s*(.+)\z/ && good_version("" . $1) == 1) {
+        my str $v = "" . $1;
+        my array @p = split(/\./, $v);
+        return [$v, $p[0] . "." . $p[1] . "." . (int($p[2]) + 1)];
+    }
+    if ($req !~ /\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){0,2}\z/) {
+        fail($what . ": '" . $req . "' is not a version (1, 1.2, 1.2.3, =1.2.3 or *)");
+    }
+    my array @q = split(/\./, $req);
+    my int $given = scalar(@q);
+    while (scalar(@q) < 3) { push(@q, "0"); }
+    my str $hi = "";
+    if (int($q[0]) > 0 || $given == 1) { $hi = (int($q[0]) + 1) . ".0.0"; }
+    else { $hi = "0." . (int($q[1]) + 1) . ".0"; }
+    return [join(".", @q), $hi];
+}
+
+func ver_ok(str $v, str $req) int {
+    my scalar $r = ver_range($req, "version");
+    return (ver_cmp($v, $r->[0]) >= 0 && ($r->[1] eq "" || ver_cmp($v, $r->[1]) < 0)) ? 1 : 0;
+}
+
+# The address of a repository in one form, or a failure
+func repo_url(str $s) str {
+    my str $u = $s;
+    $u =~ s/\/+\z//;
+    $u =~ s/\.git\z//;
+    if ($u =~ /\A(?:https:\/\/|git@|ssh:\/\/git@)?github\.com[\/:]([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)\z/) {
+        my str $o = "" . $1;
+        my str $r = "" . $2;
+        if ($r ne "." && $r ne "..") {
+            return "https://github.com/" . lc($o) . "/" . lc($r);
+        }
+    }
+    if ($u =~ /\Ahttps:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~-]+)+\z/ && index($u, "/../") < 0) {
+        return $u;
+    }
+    # a registry in a directory (tests, a company's own) may name directories
+    if ($u =~ /\Afile:\/\/\/[A-Za-z0-9._\/~-]+\z/ && substr(registry_place(), 0, 1) eq "/") {
+        return $u;
+    }
+    fail("'" . $s . "' is not the address of a repository (github.com/OWNER/REPO)");
+    return "";
+}
+
+func short_repo(str $url) str {
+    my str $u = $url;
+    $u =~ s/\Ahttps:\/\///;
+    return $u;
+}
+
+# ---------------------------------------------------------------- repositories
+
+# A local copy of a repository, brought up to date unless it has $commit
+func repo_copy(str $url, str $commit = "") str {
+    my str $id = $url;
+    $id =~ s/\A[a-z]+:\/\///;
+    $id =~ s/[^A-Za-z0-9._-]+/_/g;
+    my str $dir = cache_dir() . "/git/" . $id . "-" . substr(Digest::SHA::sha256_hex($url), 0, 8);
+    if (!core::is_dir($dir . "/objects")) {
+        make_dir($dir);
+        git_ok($dir, "cannot make " . $dir, "init", "-q", "--bare", ".");
+    }
+    if ($commit ne "" && has_commit($dir, $commit) == 1) {
+        return $dir;
+    }
+    if (exists($g_fetched{$url})) {
+        return $dir;
+    }
+    $g_fetched{$url} = 1;
+    note("Fetching " . short_repo($url));
+    git_ok($dir, "cannot fetch " . $url, "fetch", "-q", "--force", "--prune", "--", $url,
+           "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", "+HEAD:refs/pacco/head");
+    return $dir;
+}
+
+func has_commit(str $dir, str $commit) int {
+    return (git($dir, "cat-file", "-e", $commit . "^{commit}")->[0] == 0) ? 1 : 0;
+}
+
+func commit_of(str $dir, str $ref) str {
+    my scalar $r = git($dir, "rev-parse", "-q", "--verify", "--end-of-options", $ref . "^{commit}");
+    my str $c = $r->[1];
+    $c =~ s/\s+\z//;
+    return ($r->[0] == 0 && $c =~ /\A[0-9a-f]{40,64}\z/) ? $c : "";
+}
+
+# The commit tagged v1.2.3 (or 1.2.3)
+func tag_commit(str $dir, str $version) str {
+    my str $c = commit_of($dir, "refs/tags/v" . $version);
+    return ($c ne "") ? $c : commit_of($dir, "refs/tags/" . $version);
+}
+
+func newest_tag(str $dir) str {
+    my str $best = "";
+    foreach my str $t (split("\n", git_ok($dir, "cannot list tags", "tag", "--list"))) {
+        my str $v = $t;
+        $v =~ s/\Av//;
+        if (good_version($v) == 1 && ($best eq "" || ver_cmp($v, $best) > 0)) {
+            $best = $v;
+        }
+    }
+    return $best;
+}
+
+# The files a package consists of, from the commit's tree:
+# { path => blob id }. The working copy is not looked at.
+func package_files(str $dir, str $commit) scalar {
+    my str $out = git_ok($dir, "cannot read commit " . $commit, "ls-tree", "-r", "-z", "-l", "--full-tree", $commit);
+    my hash %files = ();
+    my hash %lower = ();
+    my int $bytes = 0;
+    foreach my str $line (split(chr(0), $out)) {
+        if ($line !~ /\A([0-7]+) (\w+) ([0-9a-f]+) +(\d+|-)\t(.*)\z/s) {
+            next;
+        }
+        my str $mode = "" . $1;
+        my str $id = "" . $3;
+        my str $size = "" . $4;
+        my str $path = "" . $5;
+        if ($path !~ /\Alib\// && $path !~ /\A(pacco\.toml|(LICENSE|LICENCE|COPYING|README)[A-Za-z0-9._-]*)\z/) {
+            next;
+        }
+        if ($mode ne "100644" && $mode ne "100755") {
+            fail($path . " is a link or a submodule; a package may hold only plain files");
+        }
+        foreach my str $part (split("/", $path)) {
+            if ($part !~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z/) {
+                fail("a file name that is not allowed in a package: " . $path);
+            }
+        }
+        # strada takes a compiled object that lies beside a module in place
+        # of the module's source
+        if ($path =~ /\.(o|a|so|dylib|dll|obj|smeta|ifstamp)\z/i) {
+            fail($path . ": compiled files are not allowed in a package");
+        }
+        if (exists($lower{lc($path)})) {
+            fail($path . " and " . $lower{lc($path)} . " differ only in capital letters");
+        }
+        $lower{lc($path)} = $path;
+        $files{$path} = $id;
+        $bytes += int($size);
+    }
+    if (scalar(keys(%files)) > MAX_FILES || $bytes > MAX_BYTES) {
+        fail("the package is too big (" . plural(scalar(keys(%files)), "file") . ", " . $bytes . " bytes)");
+    }
+    return \%files;
+}
+
+func blob(str $dir, str $id) str {
+    return git_ok($dir, "cannot read " . $id, "cat-file", "blob", $id);
+}
+
+# { path => content } and the checksum over both
+func package_content(str $dir, str $commit) scalar {
+    my scalar $files = package_files($dir, $commit);
+    my hash %content = ();
+    foreach my str $p (keys(%{$files})) {
+        $content{$p} = blob($dir, "" . $files->{$p});
+    }
+    return { "files" => \%content, "checksum" => checksum(\%content) };
+}
+
+func checksum(scalar $content) str {
+    my str $all = "";
+    foreach my str $p (sort(keys(%{$content}))) {
+        $all .= Digest::SHA::sha256_hex("" . $content->{$p}) . "  " . $p . "\n";
+    }
+    return "sha256:" . Digest::SHA::sha256_hex($all);
+}
+
+# ---------------------------------------------------------------- the package description
+
+func str_field(scalar $t, str $key, str $what, int $need) str {
+    if (!exists($t->{$key})) {
+        if ($need == 1) { fail($what . ": " . $key . " is missing"); }
+        return "";
+    }
+    if (ref($t->{$key}) ne "" || typeof($t->{$key}) ne "str") {
+        fail($what . ": " . $key . " must be a string");
+    }
+    my str $v = "" . $t->{$key};
+    if ($v =~ /[\x00-\x1f\x7f]/) { fail($what . ": " . $key . " must be one line of text"); }
+    if ($need == 1 && $v eq "") { fail($what . ": " . $key . " is empty"); }
+    return $v;
+}
+
+func list_field(scalar $t, str $key, str $what) scalar {
+    my array @out = ();
+    if (exists($t->{$key})) {
+        if (ref($t->{$key}) ne "ARRAY") { fail($what . ": " . $key . " must be a list of strings"); }
+        foreach my scalar $v (@{$t->{$key}}) {
+            if (ref($v) ne "" || "" . $v =~ /[\x00-\x1f\x7f]/) { fail($what . ": " . $key . " must be a list of strings"); }
+            push(@out, "" . $v);
+        }
+    }
+    return \@out;
+}
+
+# TOML gives booleans as the texts "true" and "false"
+func bool_field(scalar $t, str $key, str $what) int {
+    my str $v = exists($t->{$key}) ? "" . $t->{$key} : "false";
+    if ($v ne "true" && $v ne "false" && $v ne "1" && $v ne "0") { fail($what . ": " . $key . " must be true or false"); }
+    return ($v eq "true" || $v eq "1") ? 1 : 0;
+}
+
+func only_keys(scalar $t, str $what, str ...@known) void {
+    foreach my str $k (sort(keys(%{$t}))) {
+        my int $ok = 0;
+        foreach my str $n (@known) { if ($n eq $k) { $ok = 1; } }
+        if ($ok == 0) { fail($what . ": unknown entry '" . $k . "'"); }
+    }
+}
+
+# { name => { "req" => "1.2" } or { "repo" => URL, "rev" => .. } }
+func parse_deps(scalar $t, str $what) scalar {
+    my hash %deps = ();
+    if (!defined($t)) { return \%deps; }
+    if (ref($t) ne "HASH") { fail($what . " must be a table"); }
+    foreach my str $n (sort(keys(%{$t}))) {
+        my scalar $v = $t->{$n};
+        my str $w = $what . "." . $n;
+        if (good_name($n) == 0) { fail($what . ": '" . $n . "' is not a package name"); }
+        if (ref($v) eq "HASH") {
+            only_keys($v, $w, "github", "git", "rev", "version");
+            my str $where = str_field($v, "github", $w, 0);
+            my str $url = ($where ne "") ? "github.com/" . $where : str_field($v, "git", $w, 1);
+            my str $req = str_field($v, "version", $w, 0);
+            if ($req ne "") { ver_range($req, $w); }
+            $deps{$n} = { "repo" => repo_url($url), "rev" => str_field($v, "rev", $w, 0), "req" => ($req eq "" ? "*" : $req) };
+        } elsif (ref($v) eq "" && typeof($v) eq "str") {
+            ver_range("" . $v, $w);
+            $deps{$n} = { "req" => "" . $v };
+        } else {
+            fail($w . " must be a version in quotes, such as \"1.2\"");
+        }
+    }
+    return \%deps;
+}
+
+# pacco.toml of a project or package. $strict: it must describe a package.
+func parse_manifest(str $text, str $what, int $strict) scalar {
+    my scalar $d = parse_toml($text, $what);
+    only_keys($d, $what, "package", "dependencies", "dev-dependencies");
+    my hash %m = ("deps" => parse_deps($d->{"dependencies"}, $what . ": dependencies"),
+                  "dev" => parse_deps($d->{"dev-dependencies"}, $what . ": dev-dependencies"),
+                  "name" => "", "version" => "");
+    if (exists($d->{"package"})) {
+        my scalar $p = $d->{"package"};
+        my str $w = $what . ": package";
+        if (ref($p) ne "HASH") { fail($w . " must be a table"); }
+        only_keys($p, $w, "name", "version", "description", "license", "keywords", "owners");
+        $m{"name"} = str_field($p, "name", $w, 1);
+        $m{"version"} = str_field($p, "version", $w, 1);
+        $m{"description"} = str_field($p, "description", $w, $strict);
+        $m{"license"} = str_field($p, "license", $w, $strict);
+        $m{"keywords"} = list_field($p, "keywords", $w);
+        $m{"owners"} = list_field($p, "owners", $w);
+        if (good_name($m{"name"}) == 0) {
+            fail($w . ": '" . $m{"name"} . "' is not a package name (small letters, digits, single dashes; 2 to 40 characters)");
+        }
+        if (good_version($m{"version"}) == 0) {
+            fail($w . ": '" . $m{"version"} . "' is not a version (1.2.3)");
+        }
+        if (length($m{"description"}) > 200) { fail($w . ": the description is longer than 200 characters"); }
+        if (scalar(@{$m{"keywords"}}) > 10) { fail($w . ": more than 10 keywords"); }
+    } elsif ($strict == 1) {
+        fail($what . ": no [package] table");
+    }
+    return \%m;
+}
+
+# What the modules of a package declare: { "modules" => [..], "c" => 0/1 }
+func scan_modules(scalar $content) scalar {
+    my hash %mods = ();
+    my int $c = 0;
+    my int $sources = 0;
+    foreach my str $p (sort(keys(%{$content}))) {
+        if ($p !~ /\Alib\/.*\.strada\z/) { next; }
+        $sources++;
+        my scalar $toks = [];
+        try { $toks = [Strada::Source::scan("" . $content->{$p})]; }
+        catch ($e) { fail($p . ": " . $e); }
+        my int $n = scalar(@{$toks});
+        for (my int $i = 0; $i < $n; $i++) {
+            my scalar $t = $toks->[$i];
+            if ($t->[0] eq "cblock") { $c = 1; }
+            if ($t->[0] ne "word" || $t->[1] ne "package") { next; }
+            my str $name = "";
+            for (my int $j = $i + 1; $j < $n; $j++) {
+                my scalar $u = $toks->[$j];
+                if ($u->[0] eq "word" || $u->[1] eq "::") { $name .= $u->[1]; }
+                elsif ($u->[0] eq "ws" || $u->[0] eq "nl" || $u->[0] eq "comment") { next; }
+                else { if ($u->[1] ne ";") { $name = ""; } last; }
+            }
+            if ($name ne "" && $name ne "main") { $mods{$name} = 1; }
+        }
+    }
+    if ($sources == 0) { fail("no modules: a package keeps them in lib/ (lib/Name.strada)"); }
+    if (scalar(keys(%mods)) == 0) { fail("no module in lib/ says which package it is (package Name;)"); }
+    return { "modules" => [sort(keys(%mods))], "c" => $c };
+}
+
+# ---------------------------------------------------------------- the registry
+
+func registry_place() str {
+    return ($g_registry ne "") ? $g_registry : REGISTRY;
+}
+
+# The registry's files, not older than an hour (or fetched now with $now)
+func registry_dir(int $now = 0) str {
+    my str $where = registry_place();
+    if (substr($where, 0, 1) eq "/") {
+        if (!core::is_dir($where . "/packages")) { fail($where . " is not a registry (no packages directory)"); }
+        return $where;
+    }
+    my str $dir = cache_dir() . "/registry-" . substr(Digest::SHA::sha256_hex($where), 0, 12);
+    my str $stamp = $dir . "/.git/pacco-fetched";
+    if (!core::is_dir($dir . "/.git")) {
+        note("Fetching the registry");
+        my str $tmp = $dir . ".tmp" . core::getpid();
+        git_ok("", "cannot fetch the registry " . $where, "clone", "-q", "--depth", "1", "--", $where, $tmp);
+        core::rename($tmp, $dir);
+        write_file($stamp, "");
+        $g_refreshed = 1;
+    }
+    my scalar $st = core::stat($stamp);
+    my int $age = defined($st) ? core::time() - $st->{"mtime"} : 999999;
+    if ($g_refreshed == 0 && ($now == 1 || $age > 3600 || $age < 0)) {
+        note("Updating the registry");
+        git_ok($dir, "cannot update the registry", "fetch", "-q", "--depth", "1", "origin", "HEAD");
+        git_ok($dir, "cannot update the registry", "reset", "-q", "--hard", "FETCH_HEAD");
+        write_file($stamp, "");
+        $g_refreshed = 1;
+    }
+    return $dir;
+}
+
+func parse_entry(str $text, str $what) scalar {
+    my scalar $d = parse_toml($text, $what);
+    only_keys($d, $what, "name", "version", "description", "license", "keywords", "owners", "repo",
+              "commit", "checksum", "modules", "c_code", "yanked", "dependencies");
+    my hash %e = ("listed" => 1);
+    foreach my str $k ("name", "version", "description", "license", "repo", "commit", "checksum") {
+        $e{$k} = str_field($d, $k, $what, 1);
+    }
+    $e{"yanked"} = str_field($d, "yanked", $what, 0);
+    foreach my str $l ("keywords", "owners", "modules") {
+        $e{$l} = list_field($d, $l, $what);
+    }
+    $e{"c_code"} = bool_field($d, "c_code", $what);
+    $e{"deps"} = parse_deps($d->{"dependencies"}, $what . ": dependencies");
+    if (good_name($e{"name"}) == 0) { fail($what . ": bad name"); }
+    if (good_version($e{"version"}) == 0) { fail($what . ": bad version"); }
+    if ($e{"commit"} !~ /\A[0-9a-f]{40,64}\z/) { fail($what . ": bad commit"); }
+    if ($e{"checksum"} !~ /\Asha256:[0-9a-f]{64}\z/) { fail($what . ": bad checksum"); }
+    if (repo_url($e{"repo"}) ne $e{"repo"}) { fail($what . ": the repository should be written " . repo_url($e{"repo"})); }
+    return \%e;
+}
+
+# The one way to write an entry: registry-check compares the text
+func entry_text(scalar $e) str {
+    my str $t = "name = " . ts($e->{"name"}) . "\nversion = " . ts($e->{"version"}) .
+        "\ndescription = " . ts($e->{"description"}) . "\nlicense = " . ts($e->{"license"}) .
+        "\nkeywords = " . tlist($e->{"keywords"}) . "\nowners = " . tlist($e->{"owners"}) .
+        "\nrepo = " . ts($e->{"repo"}) . "\ncommit = " . ts($e->{"commit"}) .
+        "\nchecksum = " . ts($e->{"checksum"}) . "\nmodules = " . tlist($e->{"modules"}) .
+        "\nc_code = " . ($e->{"c_code"} == 1 ? "true" : "false") . "\n";
+    return $t . deps_text($e->{"deps"}, "\n[dependencies]\n");
+}
+
+func dep_value(scalar $d) str {
+    if (!exists($d->{"repo"})) { return ts($d->{"req"}); }
+    my str $r = $d->{"repo"};
+    my str $v = ($r =~ /\Ahttps:\/\/github\.com\/(.+)\z/) ? "github = " . ts("" . $1) : "git = " . ts($r);
+    if ($d->{"rev"} ne "") { $v .= ", rev = " . ts($d->{"rev"}); }
+    if ($d->{"req"} ne "*") { $v .= ", version = " . ts($d->{"req"}); }
+    return "{ " . $v . " }";
+}
+
+func deps_text(scalar $deps, str $head) str {
+    my str $t = "";
+    foreach my str $n (sort(keys(%{$deps}))) {
+        $t .= $n . " = " . dep_value($deps->{$n}) . "\n";
+    }
+    return ($t eq "") ? "" : $head . $t;
+}
+
+# The versions of one package, newest first
+func reg_versions(str $name) array {
+    my str $dir = registry_dir() . "/packages/" . $name;
+    my array @out = ();
+    if (good_name($name) == 0 || !core::is_dir($dir)) { return @out; }
+    foreach my str $f (core::readdir($dir)) {
+        if ($f !~ /\A([0-9.]+)\.toml\z/) { next; }
+        my scalar $e = parse_entry(read_file($dir . "/" . $f), "registry: " . $name . "/" . $f);
+        if ($e->{"name"} ne $name || $e->{"version"} . ".toml" ne $f) { fail("registry: " . $name . "/" . $f . " describes something else"); }
+        push(@out, $e);
+    }
+    return sort { ver_cmp($b->{"version"}, $a->{"version"}) } @out;
+}
+
+func reg_names() array {
+    my array @out = ();
+    foreach my str $n (sort(core::readdir(registry_dir() . "/packages"))) {
+        if (good_name($n) == 1) { push(@out, $n); }
+    }
+    return @out;
+}
+
+# The newest version of a package that was not withdrawn, or undef
+func reg_newest(str $name) scalar {
+    foreach my scalar $e (reg_versions($name)) {
+        if ($e->{"yanked"} eq "") { return $e; }
+    }
+    return undef;
+}
+
+# ---------------------------------------------------------------- choosing versions
+
+# A package straight from its repository
+func source_package(str $name, scalar $spec) scalar {
+    my str $url = $spec->{"repo"};
+    my str $dir = repo_copy($url);
+    my str $rev = $spec->{"rev"};
+    my str $commit = "";
+    my str $version = "";
+    if ($rev ne "") {
+        $commit = commit_of($dir, "refs/tags/" . $rev);
+        if ($commit eq "") { $commit = commit_of($dir, "refs/heads/" . $rev); }
+        if ($commit eq "" && $rev =~ /\A[0-9a-f]{7,64}\z/) { $commit = commit_of($dir, $rev); }
+        if ($commit eq "") { fail(short_repo($url) . " has no tag, branch or commit '" . $rev . "'"); }
+        $version = $rev;
+        $version =~ s/\Av//;
+    } else {
+        foreach my str $t (split("\n", git_ok($dir, "cannot list tags", "tag", "--list"))) {
+            my str $v = $t;
+            $v =~ s/\Av//;
+            if (good_version($v) == 1 && ver_ok($v, $spec->{"req"}) == 1 && ($version eq "" || ver_cmp($v, $version) > 0)) {
+                $version = $v;
+            }
+        }
+        if ($version ne "") {
+            $commit = tag_commit($dir, $version);
+        } elsif ($spec->{"req"} eq "*") {
+            $commit = commit_of($dir, "refs/pacco/head");
+        } else {
+            fail(short_repo($url) . " has no tag for version " . $spec->{"req"});
+        }
+        if ($commit eq "") { fail(short_repo($url) . " is empty"); }
+    }
+    my scalar $pc = package_content($dir, $commit);
+    my scalar $deps = {};
+    my str $own = "";
+    if (exists($pc->{"files"}->{"pacco.toml"})) {
+        my scalar $m = parse_manifest("" . $pc->{"files"}->{"pacco.toml"}, short_repo($url) . ": pacco.toml", 0);
+        $deps = $m->{"deps"};
+        $own = $m->{"name"};
+        if ($m->{"version"} ne "") { $version = $m->{"version"}; }
+    }
+    if ($own ne "" && $name ne "" && $own ne $name) {
+        fail(short_repo($url) . " is the package '" . $own . "', not '" . $name . "'");
+    }
+    if (good_version($version) == 0) { $version = "0.0.0"; }
+    my scalar $s = scan_modules($pc->{"files"});
+    return { "name" => ($own ne "" ? $own : $name), "version" => $version, "repo" => $url, "rev" => $rev, "commit" => $commit,
+             "checksum" => $pc->{"checksum"}, "listed" => 0, "deps" => $deps, "yanked" => "", "c_code" => $s->{"c"} };
+}
+
+func dep_words(scalar $spec) str {
+    return exists($spec->{"repo"}) ? "from " . short_repo($spec->{"repo"}) : $spec->{"req"};
+}
+
+func fits(scalar $p, scalar $spec) int {
+    if (exists($spec->{"repo"}) && ($p->{"listed"} == 1 || $p->{"repo"} ne $spec->{"repo"} || ($p->{"rev"} // "") ne $spec->{"rev"})) {
+        return 0;
+    }
+    return ver_ok($p->{"version"}, $spec->{"req"});
+}
+
+# $pend: every requirement so far, [name, spec, who asks]. Takes the newest
+# version that fits (the locked one first) and goes back when a later
+# requirement cannot be met.
+func solve(scalar $pend, int $i, scalar $chosen, scalar $st) int {
+    if ($i >= scalar(@{$pend})) { return 1; }
+    $st->{"steps"} += 1;
+    if ($st->{"steps"} > 20000) { fail("cannot find versions that fit together (gave up)"); }
+    my str $n = $pend->[$i]->[0];
+    my scalar $spec = $pend->[$i]->[1];
+    my str $who = $pend->[$i]->[2];
+    if (exists($chosen->{$n})) {
+        if (fits($chosen->{$n}, $spec) == 1) { return solve($pend, $i + 1, $chosen, $st); }
+        if ($i >= $st->{"deep"}) {
+            $st->{"deep"} = $i;
+            my array @asks = ();
+            foreach my scalar $p (@{$pend}) {
+                if ($p->[0] eq $n) { push(@asks, "  " . $p->[2] . " needs " . $n . " " . dep_words($p->[1])); }
+            }
+            $st->{"why"} = "no version of " . $n . " suits everyone:\n" . join("\n", @asks);
+        }
+        return 0;
+    }
+    my array @cand = ();
+    my scalar $old = $st->{"locked"}->{$n};
+    if (defined($old) && fits($old, $spec) == 1) { push(@cand, $old); }
+    my int $asked = 0;
+    my int $k = 0;
+    while (1) {
+        if ($k >= scalar(@cand)) {
+            if ($asked == 1) { last; }
+            $asked = 1;
+            if (exists($spec->{"repo"})) {
+                push(@cand, source_package($n, $spec));
+            } else {
+                my int $any = 0;
+                foreach my scalar $e (reg_versions($n)) {
+                    $any = 1;
+                    if ($e->{"yanked"} eq "" && fits($e, $spec) == 1) { push(@cand, $e); }
+                }
+                if ($any == 0) { fail($who . " needs " . $n . ", which is not in the registry"); }
+            }
+            next;
+        }
+        my scalar $c = $cand[$k];
+        $k++;
+        $chosen->{$n} = $c;
+        my array @more = @{$pend};
+        foreach my str $d (sort(keys(%{$c->{"deps"}}))) {
+            push(@more, [$d, $c->{"deps"}->{$d}, $n . " " . $c->{"version"}]);
+        }
+        if (solve(\@more, $i + 1, $chosen, $st) == 1) { return 1; }
+        delete($chosen->{$n});
+    }
+    if (scalar(@cand) == 0 && $i >= $st->{"deep"}) {
+        $st->{"deep"} = $i;
+        $st->{"why"} = $who . " needs " . $n . " " . dep_words($spec) . ", and there is no such version";
+    }
+    return 0;
+}
+
+func resolve(scalar $m, scalar $locked) scalar {
+    my array @pend = ();
+    foreach my str $n (sort(keys(%{$m->{"deps"}}))) { push(@pend, [$n, $m->{"deps"}->{$n}, "pacco.toml"]); }
+    foreach my str $d (sort(keys(%{$m->{"dev"}}))) { push(@pend, [$d, $m->{"dev"}->{$d}, "pacco.toml"]); }
+    my hash %chosen = ();
+    my hash %st = ("steps" => 0, "deep" => 0, "why" => "", "locked" => $locked);
+    if (solve(\@pend, 0, \%chosen, \%st) == 0) { fail($st{"why"}); }
+    return \%chosen;
+}
+
+# ---------------------------------------------------------------- pacco.lock
+
+func lock_text(scalar $chosen) str {
+    my str $t = "# Written by pacco. Keep it with your sources; do not edit.\n";
+    foreach my str $n (sort(keys(%{$chosen}))) {
+        my scalar $p = $chosen->{$n};
+        $t .= "\n[[package]]\nname = " . ts($n) . "\nversion = " . ts($p->{"version"}) . "\nrepo = " . ts($p->{"repo"}) .
+            (($p->{"rev"} // "") ne "" ? "\nrev = " . ts($p->{"rev"}) : "") .
+            "\ncommit = " . ts($p->{"commit"}) . "\nchecksum = " . ts($p->{"checksum"}) .
+            "\nlisted = " . ($p->{"listed"} == 1 ? "true" : "false") . "\n";
+        my array @d = ();
+        foreach my str $k (sort(keys(%{$p->{"deps"}}))) { push(@d, $k . " = " . dep_value($p->{"deps"}->{$k})); }
+        if (scalar(@d) > 0) { $t .= "dependencies = { " . join(", ", @d) . " }\n"; }
+    }
+    return $t;
+}
+
+func read_lock() scalar {
+    my hash %out = ();
+    if (!core::is_file("pacco.lock")) { return \%out; }
+    my scalar $d = parse_toml(read_file("pacco.lock"), "pacco.lock");
+    my scalar $l = $d->{"package"} // [];
+    if (ref($l) ne "ARRAY") { fail("pacco.lock is damaged"); }
+    foreach my scalar $p (@{$l}) {
+        my str $n = str_field($p, "name", "pacco.lock", 1);
+        my str $w = "pacco.lock: " . $n;
+        my hash %e = ("name" => $n, "version" => str_field($p, "version", $w, 1), "repo" => repo_url(str_field($p, "repo", $w, 1)),
+            "rev" => str_field($p, "rev", $w, 0), "commit" => str_field($p, "commit", $w, 1), "checksum" => str_field($p, "checksum", $w, 1),
+            "listed" => bool_field($p, "listed", $w), "deps" => parse_deps($p->{"dependencies"}, $w), "yanked" => "");
+        if (good_name($n) == 0 || good_version($e{"version"}) == 0 || $e{"commit"} !~ /\A[0-9a-f]{40,64}\z/) {
+            fail("pacco.lock is damaged at " . $n);
+        }
+        $out{$n} = \%e;
+    }
+    return \%out;
+}
+
+# ---------------------------------------------------------------- installing
+
+func walk(str $dir, str $prefix, scalar $out) void {
+    foreach my str $f (sort(core::readdir($dir))) {
+        if ($f eq "." || $f eq "..") { next; }
+        my str $p = $dir . "/" . $f;
+        my scalar $link = core::readlink($p);
+        if (core::is_dir($p) && (!defined($link) || $link eq "")) { walk($p, $prefix . $f . "/", $out); }
+        else { push(@{$out}, $prefix . $f); }
+    }
+}
+
+# What differs from what was installed: a list of messages
+func modified() array {
+    my array @bad = ();
+    my str $list = MODULES . "/.pacco/files";
+    if (!core::is_file($list)) { fail(MODULES . " was not made by pacco"); }
+    my hash %want = ();
+    foreach my str $l (split("\n", read_file($list))) {
+        if ($l =~ /\A([0-9a-f]{64})  (.+)\z/) { $want{"" . $2} = "" . $1; }
+    }
+    my array @have = ();
+    walk(MODULES, "", \@have);
+    my hash %seen = ();
+    foreach my str $f (@have) {
+        $seen{$f} = 1;
+        if ($f eq ".pacco/files" || $f eq ".pacco/lock") { next; }
+        if (!exists($want{$f})) {
+            # what strada -M leaves beside a module goes with the module
+            if ($f !~ /\.(o|smeta|ifstamp)\z/) { push(@bad, "added:   " . $f); }
+        } elsif (Digest::SHA::sha256_hex(read_file(MODULES . "/" . $f)) ne $want{$f}) {
+            push(@bad, "changed: " . $f);
+        }
+    }
+    foreach my str $w (sort(keys(%want))) {
+        if (!exists($seen{$w})) { push(@bad, "missing: " . $w); }
+    }
+    return @bad;
+}
+
+func locked_content(scalar $p) scalar {
+    my str $dir = repo_copy($p->{"repo"}, $p->{"commit"});
+    if (has_commit($dir, $p->{"commit"}) == 0) {
+        # not on a branch or tag any more: ask for the commit itself
+        git($dir, "fetch", "-q", "--", $p->{"repo"}, $p->{"commit"});
+        if (has_commit($dir, $p->{"commit"}) == 0) {
+            fail($p->{"name"} . " " . $p->{"version"} . ": commit " . $p->{"commit"} . " is not in " . short_repo($p->{"repo"}) . " any more");
+        }
+    }
+    my scalar $pc = package_content($dir, $p->{"commit"});
+    if ($pc->{"checksum"} ne $p->{"checksum"}) {
+        fail($p->{"name"} . " " . $p->{"version"} . " is not what was recorded: the checksum differs. Nothing was installed.");
+    }
+    return $pc->{"files"};
+}
+
+func install_set(scalar $chosen, int $force) void {
+    my str $lock = lock_text($chosen);
+    my int $there = core::is_dir(MODULES);
+    if ($there == 1 && $force == 0) {
+        my array @bad = modified();
+        if (scalar(@bad) > 0) {
+            fail("files in " . MODULES . " are not as they were installed:\n  " . join("\n  ", @bad) .
+                 "\nInstalling would lose that. Use --force to go on.");
+        }
+        if (core::is_file(MODULES . "/.pacco/lock") && read_file(MODULES . "/.pacco/lock") eq $lock) {
+            write_file("pacco.lock", $lock);
+            note("Up to date: " . plural(scalar(keys(%{$chosen})), "package"));
+            return;
+        }
+    } elsif ($there == 1 && !core::is_file(MODULES . "/.pacco/files")) {
+        fail(MODULES . " was not made by pacco");
+    }
+    # everything is read and checked before anything is written
+    my hash %out = ();
+    my hash %from = ();
+    foreach my str $n (sort(keys(%{$chosen}))) {
+        my scalar $files = locked_content($chosen->{$n});
+        foreach my str $p (sort(keys(%{$files}))) {
+            my str $to = ($p =~ /\Alib\/(.+)\z/s) ? "" . $1 : ".pacco/" . $n . "/" . $p;
+            if (exists($from{lc($to)})) {
+                fail($n . " and " . $from{lc($to)} . " both have the file lib/" . $to);
+            }
+            $from{lc($to)} = $n;
+            $out{$to} = $files->{$p};
+        }
+    }
+    my str $tmp = MODULES . ".new" . core::getpid();
+    my str $old = MODULES . ".old" . core::getpid();
+    make_dir($tmp . "/.pacco");
+    my str $list = "";
+    foreach my str $f (sort(keys(%out))) {
+        my str $path = $tmp . "/" . $f;
+        make_dir(core::dirname($path));
+        if (core::spew($path, "" . $out{$f}) != 1) { fail("cannot write " . $path); }
+        $list .= Digest::SHA::sha256_hex("" . $out{$f}) . "  " . $f . "\n";
+    }
+    write_file($tmp . "/.pacco/files", $list);
+    write_file($tmp . "/.pacco/lock", $lock);
+    if ($there == 1 && core::rename(MODULES, $old) != 0) { fail("cannot replace " . MODULES); }
+    if (core::rename($tmp, MODULES) != 0) { fail("cannot make " . MODULES); }
+    if ($there == 1) { File::Path::remove_tree($old); }
+    write_file("pacco.lock", $lock);
+    foreach my str $k (sort(keys(%{$chosen}))) {
+        my scalar $c = $chosen->{$k};
+        note("  " . $k . " " . $c->{"version"} . ($c->{"listed"} == 1 ? "" : "  (not in the registry: " . short_repo($c->{"repo"}) . ")"));
+    }
+    note("Installed " . plural(scalar(keys(%{$chosen})), "package") . " in " . MODULES);
+}
+
+# ---------------------------------------------------------------- pacco.toml
+
+func manifest() scalar {
+    if (!core::is_file("pacco.toml")) { fail("no pacco.toml here (make one with: pacco init, or pacco add NAME)"); }
+    return parse_manifest(read_file("pacco.toml"), "pacco.toml", 0);
+}
+
+# Set (or with $value "" remove) one line of [dependencies], leaving the
+# rest of the file as the author wrote it
+func edit_dep(str $text, str $name, str $value) str {
+    my array @lines = split("\n", $text, -1);
+    my array @out = ();
+    my str $sec = "";
+    my int $done = 0;
+    my int $at = -1;
+    foreach my str $l (@lines) {
+        if ($l =~ /\A\s*\[\s*([^\]]*?)\s*\]/) { $sec = "" . $1; }
+        elsif (($sec eq "dependencies" || ($value eq "" && $sec eq "dev-dependencies")) && $l =~ /\A\s*"?([a-z0-9-]+)"?\s*=/ && $1 eq $name) {
+            if ($value ne "") { push(@out, $name . " = " . $value); }
+            $done = 1;
+            $at = scalar(@out);
+            next;
+        }
+        push(@out, $l);
+        if ($sec eq "dependencies" && $l !~ /\A\s*(#|\z)/) { $at = scalar(@out); }
+    }
+    if ($value eq "" || $done == 1) { return join("\n", @out); }
+    if ($at >= 0) {
+        splice(@out, $at, 0, $name . " = " . $value);
+        return join("\n", @out);
+    }
+    my str $t = $text;
+    $t =~ s/\s*\z//;
+    return $t . ($t eq "" ? "" : "\n\n") . "[dependencies]\n" . $name . " = " . $value . "\n";
+}
+
+# ---------------------------------------------------------------- commands: using packages
+
+func cmd_search(scalar $words) int {
+    my int $found = 0;
+    registry_dir();
+    foreach my str $n (reg_names()) {
+        my scalar $e = reg_newest($n);
+        if (!defined($e)) { next; }
+        my str $hay = lc(join(" ", $n, $e->{"description"}, @{$e->{"keywords"}}, @{$e->{"modules"}}));
+        my int $all = 1;
+        foreach my scalar $w (@{$words}) { if (index($hay, lc("" . $w)) < 0) { $all = 0; } }
+        if ($all == 0) { next; }
+        $found++;
+        say(sprintf("%-24s %-9s %s", $n, $e->{"version"}, $e->{"description"}));
+    }
+    if ($found == 0) { say("Nothing found."); }
+    return ($found > 0) ? 0 : 1;
+}
+
+func cmd_info(str $name) int {
+    my array @v = reg_versions($name);
+    if (scalar(@v) == 0) { fail("no package '" . $name . "' in the registry"); }
+    my scalar $e = reg_newest($name) // $v[0];
+    say($e->{"name"} . " " . $e->{"version"});
+    say("  " . $e->{"description"});
+    say("  License:   " . $e->{"license"});
+    say("  Source:    " . $e->{"repo"});
+    say("  Modules:   " . join(", ", @{$e->{"modules"}}));
+    say("  C code:    " . ($e->{"c_code"} == 1 ? "yes" : "no"));
+    my array @d = map { $_ . " " . dep_words($e->{"deps"}->{$_}) } sort(keys(%{$e->{"deps"}}));
+    say("  Needs:     " . (scalar(@d) > 0 ? join(", ", @d) : "nothing"));
+    say("  Versions:  " . join(", ", map { $_->{"version"} . ($_->{"yanked"} ne "" ? " (withdrawn: " . $_->{"yanked"} . ")" : "") } @v));
+    return 0;
+}
+
+func cmd_add(scalar $args, int $force) int {
+    if (scalar(@{$args}) == 0) { fail("add what? (pacco search finds names)"); }
+    my str $text = core::is_file("pacco.toml") ? read_file("pacco.toml") : "";
+    my int $unlisted = 0;
+    foreach my scalar $a0 (@{$args}) {
+        my str $a = "" . $a0;
+        my str $want = "";
+        if ($a =~ /\A(.+)@([^@\/:]+)\z/) { $want = "" . $2; $a = "" . $1; }
+        my str $name = $a;
+        my str $value = "";
+        if (index($a, "/") >= 0) {
+            my scalar $spec = { "repo" => repo_url($a), "rev" => $want, "req" => "*" };
+            my scalar $p = source_package("", $spec);
+            $name = $p->{"name"};
+            if ($name eq "") {
+                $name = lc(core::basename($spec->{"repo"}));
+                $name =~ s/[^a-z0-9]+/-/g;
+                $name =~ s/\A-+|-+\z//g;
+                if (good_name($name) == 0) { fail("cannot make a package name of " . $spec->{"repo"}); }
+            }
+            $value = dep_value($spec);
+            $unlisted = 1;
+        } else {
+            if (good_name($a) == 0) { fail("'" . $a . "' is neither a package name nor a repository"); }
+            if ($want eq "") {
+                registry_dir(1);
+                my scalar $e = reg_newest($a);
+                if (!defined($e)) { fail("no package '" . $a . "' in the registry (from GitHub: pacco add github.com/OWNER/REPO)"); }
+                $want = $e->{"version"};
+                $want =~ s/\.\d+\z//;
+            }
+            ver_range($want, $a);
+            $value = ts($want);
+        }
+        $text = edit_dep($text, $name, $value);
+        my scalar $m = parse_manifest($text, "pacco.toml", 0);
+        if (!exists($m->{"deps"}->{$name}) || dep_value($m->{"deps"}->{$name}) ne $value) {
+            fail("cannot change [dependencies] in pacco.toml; add this line yourself: " . $name . " = " . $value);
+        }
+    }
+    my scalar $chosen = resolve(parse_manifest($text, "pacco.toml", 0), read_lock());
+    install_set($chosen, $force);
+    write_file("pacco.toml", $text);
+    if ($unlisted == 1) {
+        note("Note: a package from a repository was not looked at by anyone. Read its code.");
+    }
+    note("Use the modules with: use lib \"" . MODULES . "\";");
+    return 0;
+}
+
+func cmd_remove(scalar $args, int $force) int {
+    if (scalar(@{$args}) == 0) { fail("remove what?"); }
+    my scalar $m = manifest();
+    my str $text = read_file("pacco.toml");
+    foreach my scalar $a (@{$args}) {
+        if (!exists($m->{"deps"}->{$a}) && !exists($m->{"dev"}->{$a})) { fail($a . " is not in pacco.toml"); }
+        $text = edit_dep($text, "" . $a, "");
+    }
+    my scalar $n = parse_manifest($text, "pacco.toml", 0);
+    foreach my scalar $b (@{$args}) {
+        if (exists($n->{"deps"}->{$b}) || exists($n->{"dev"}->{$b})) { fail("cannot take " . $b . " out of pacco.toml; please do it yourself and run: pacco install"); }
+    }
+    install_set(resolve($n, read_lock()), $force);
+    write_file("pacco.toml", $text);
+    return 0;
+}
+
+func cmd_update(scalar $args, int $force) int {
+    my scalar $m = manifest();
+    my scalar $locked = read_lock();
+    foreach my scalar $a (@{$args}) {
+        if (!exists($locked->{$a})) { fail($a . " is not installed"); }
+        delete($locked->{$a});
+    }
+    if (scalar(@{$args}) == 0) { $locked = {}; }
+    registry_dir(1);
+    install_set(resolve($m, $locked), $force);
+    return 0;
+}
+
+func cmd_list() int {
+    my scalar $l = read_lock();
+    foreach my str $n (sort(keys(%{$l}))) {
+        my scalar $p = $l->{$n};
+        say(sprintf("%-24s %-9s %s", $n, $p->{"version"}, $p->{"listed"} == 1 ? short_repo($p->{"repo"}) : short_repo($p->{"repo"}) . "  (not in the registry)"));
+    }
+    if (scalar(keys(%{$l})) == 0) { say("No packages."); }
+    return 0;
+}
+
+func cmd_verify() int {
+    if (!core::is_dir(MODULES)) { fail("nothing is installed here"); }
+    my array @bad = modified();
+    if (!core::is_file("pacco.lock") || read_file("pacco.lock") ne read_file(MODULES . "/.pacco/lock")) {
+        push(@bad, "pacco.lock is not what was installed (run: pacco install)");
+    }
+    foreach my str $b (@bad) { say($b); }
+    if (scalar(@bad) == 0) { note("All files are as installed."); }
+    return (scalar(@bad) == 0) ? 0 : 1;
+}
+
+# ---------------------------------------------------------------- commands: making packages
+
+func home_dir() str {
+    my str $exe = "" . core::readlink("/proc/self/exe");
+    $exe =~ s/\/[^\/]*\z//;
+    return $exe;
+}
+
+func find_strada() str {
+    my str $h = home_dir();
+    if (core::is_file($h . "/../strada")) { return $h . "/../strada"; }
+    if (core::is_file($h . "/strada")) { return $h . "/strada"; }
+    return "strada";
+}
+
+# Where the standard library is, or ""
+func std_lib() str {
+    my str $h = home_dir();
+    if (core::is_file($h . "/../stradac") && core::is_dir($h . "/../lib")) { return $h . "/../lib"; }
+    if (core::is_dir($h . "/../lib/strada/lib")) { return $h . "/../lib/strada/lib"; }
+    return "";
+}
+
+func std_clashes(scalar $content) array {
+    my array @bad = ();
+    my str $std = std_lib();
+    if ($std eq "") { return @bad; }
+    foreach my str $p (sort(keys(%{$content}))) {
+        if ($p =~ /\Alib\/(.+\.strada)\z/ && core::is_file($std . "/" . $1)) {
+            push(@bad, $p . " has the name of a module of Strada itself");
+        }
+    }
+    return @bad;
+}
+
+func cmd_init(str $name) int {
+    if (core::is_file("pacco.toml")) { fail("there is a pacco.toml already"); }
+    if ($name eq "") {
+        $name = lc(core::basename("" . core::getcwd()));
+        $name =~ s/[^a-z0-9]+/-/g;
+        $name =~ s/\A-+|-+\z//g;
+    }
+    if (good_name($name) == 0) { fail("'" . $name . "' is not a package name (small letters, digits, single dashes); give one: pacco init NAME"); }
+    write_file("pacco.toml", "[package]\nname = " . ts($name) . "\nversion = \"0.1.0\"\ndescription = \"\"      # one line: what it is for\n" .
+        "license = \"\"          # such as MIT or GPL-2.0\nkeywords = []\n# owners = [\"your-github-login\"]   # who may publish; default: the repository's owner\n\n[dependencies]\n");
+    note("Wrote pacco.toml. Fill in the description and license; modules go in lib/.");
+    return 0;
+}
+
+# The package in the current directory, from its files (not from Git)
+func work_content() scalar {
+    my hash %c = ();
+    my array @files = ();
+    if (core::is_dir("lib")) { walk("lib", "lib/", \@files); }
+    foreach my str $f (sort(core::readdir("."))) {
+        if ($f =~ /\A(pacco\.toml|(LICENSE|LICENCE|COPYING|README)[A-Za-z0-9._-]*)\z/) { push(@files, $f); }
+    }
+    foreach my str $p (@files) { $c{$p} = read_file($p); }
+    return \%c;
+}
+
+# Compile every module and run the tests, in the current directory
+func try_package(scalar $content, int $tests) void {
+    my str $strada = find_strada();
+    my array @paths = ("-L", "lib");
+    if (core::is_dir(MODULES)) { push(@paths, "-L", MODULES); }
+    my array @bad = ();
+    foreach my str $p (sort(keys(%{$content}))) {
+        if ($p !~ /\Alib\/.*\.strada\z/) { next; }
+        note("  compile " . $p);
+        if (run([$strada, "--check", @paths, $p], "", 0)->[0] != 0) { push(@bad, $p . " does not compile"); }
+    }
+    if ($tests == 1 && scalar(@bad) == 0 && core::is_dir("t")) {
+        my str $bin = cache_dir() . "/test-" . core::getpid();
+        foreach my str $t (sort(core::readdir("t"))) {
+            if ($t !~ /\A[A-Za-z0-9_.-]+\.strada\z/) { next; }
+            note("  test    t/" . $t);
+            my scalar $r = run([$strada, "-O0", @paths, "-o", $bin, "t/" . $t], "", 0);
+            if ($r->[0] == 0) { $r = run([$bin], "", 0); }
+            if ($r->[0] != 0) { print($r->[1]); push(@bad, "t/" . $t . " failed"); }
+            core::unlink($bin);
+        }
+    }
+    if (scalar(@bad) > 0) { fail(join("\npacco: ", @bad)); }
+}
+
+func check_here(int $tests) scalar {
+    my scalar $m = parse_manifest(read_file("pacco.toml"), "pacco.toml", 1);
+    my scalar $c = work_content();
+    my array @bad = ();
+    foreach my str $p (sort(keys(%{$c}))) {
+        if ($p =~ /\.(o|a|so|dylib|dll|obj|smeta|ifstamp)\z/i) { next; }       # built here; Git decides what is published
+        if ($p =~ /[^A-Za-z0-9_.+\/-]/) { push(@bad, "a file name that is not allowed: " . $p); }
+    }
+    my scalar $s = scan_modules($c);
+    if (scalar(grep { $_ =~ /\A(LICENSE|LICENCE|COPYING)/ } keys(%{$c})) == 0) { push(@bad, "no LICENSE file"); }
+    if (scalar(grep { $_ =~ /\AREADME/ } keys(%{$c})) == 0) { push(@bad, "no README file"); }
+    push(@bad, std_clashes($c));
+    foreach my str $n (sort(keys(%{$m->{"deps"}}))) {
+        if (exists($m->{"deps"}->{$n}->{"repo"})) { push(@bad, "a listed package can only need listed packages; " . $n . " comes from a repository"); }
+    }
+    if (scalar(@bad) > 0) { fail(join("\npacco: ", @bad)); }
+    if (scalar(keys(%{$m->{"deps"}})) + scalar(keys(%{$m->{"dev"}})) > 0) { install_set(resolve($m, read_lock()), 0); }
+    try_package($c, $tests);
+    say($m->{"name"} . " " . $m->{"version"} . " is a good package: " . join(", ", @{$s->{"modules"}}) . ($s->{"c"} == 1 ? " (contains C code)" : ""));
+    return $m;
+}
+
+# The registry entry of one version, made from the repository alone
+func make_entry(str $repo, str $version) scalar {
+    my str $dir = repo_copy($repo);
+    my str $commit = tag_commit($dir, $version);
+    if ($commit eq "") { fail(short_repo($repo) . " has no tag v" . $version); }
+    my scalar $pc = package_content($dir, $commit);
+    my scalar $files = $pc->{"files"};
+    if (!exists($files->{"pacco.toml"})) { fail(short_repo($repo) . " has no pacco.toml at v" . $version); }
+    my scalar $m = parse_manifest("" . $files->{"pacco.toml"}, "pacco.toml of v" . $version, 1);
+    if ($m->{"version"} ne $version) { fail("pacco.toml says version " . $m->{"version"} . ", the tag says " . $version); }
+    if (scalar(grep { $_ =~ /\A(LICENSE|LICENCE|COPYING)/ } keys(%{$files})) == 0) { fail("no LICENSE file in v" . $version); }
+    my scalar $s = scan_modules($files);
+    my scalar $owners = $m->{"owners"};
+    if (scalar(@{$owners}) == 0) {
+        $owners = [($repo =~ /\Ahttps:\/\/github\.com\/([^\/]+)\//) ? "" . $1 : "local"];
+    }
+    my hash %e = ("name" => $m->{"name"}, "version" => $version, "description" => $m->{"description"}, "license" => $m->{"license"},
+        "keywords" => $m->{"keywords"}, "owners" => $owners, "repo" => $repo, "commit" => $commit, "checksum" => $pc->{"checksum"},
+        "modules" => $s->{"modules"}, "c_code" => $s->{"c"}, "deps" => $m->{"deps"}, "files" => $files, "yanked" => "", "listed" => 1);
+    return \%e;
+}
+
+func top_name(str $module) str {
+    return "" . split("::", $module)->[0];
+}
+
+# Does the entry fit into the registry? Throws, or gives what a person
+# should look at.
+func registry_fit(scalar $e) array {
+    my array @look = ();
+    my str $name = $e->{"name"};
+    my array @old = grep { $_->{"version"} ne $e->{"version"} } reg_versions($name);
+    if (scalar(@old) == 0) {
+        push(@look, "a new package");
+    } else {
+        my scalar $last = $old[0];
+        if ($last->{"repo"} ne $e->{"repo"}) { fail($name . " belongs to " . $last->{"repo"}); }
+        if (join(",", @{$last->{"owners"}}) ne join(",", @{$e->{"owners"}})) { push(@look, "the owners changed"); }
+        if ($last->{"c_code"} == 0 && $e->{"c_code"} == 1) { push(@look, "it has C code now"); }
+        if (ver_cmp($e->{"version"}, $last->{"version"}) < 0) { push(@look, "older than the newest version " . $last->{"version"}); }
+    }
+    my array @bad = std_clashes($e->{"files"});
+    if (scalar(@bad) > 0) { fail(join("\npacco: ", @bad)); }
+    my hash %mine = ();
+    my hash %tops = ();
+    foreach my str $m (@{$e->{"modules"}}) { $mine{$m} = 1; $tops{top_name($m)} = 1; }
+    my hash %known = ();
+    foreach my str $om (map { @{$_->{"modules"}} } @old) { $known{$om} = 1; }
+    my str $bare = $name;
+    $bare =~ s/-//g;
+    foreach my str $n (reg_names()) {
+        if ($n eq $name) { next; }
+        my str $nb = $n;
+        $nb =~ s/-//g;
+        if ($nb eq $bare) { fail("the name is too close to the package " . $n); }
+        my scalar $o = reg_newest($n);
+        if (!defined($o)) { next; }
+        my hash %shared = ();
+        foreach my str $x (@{$o->{"modules"}}) {
+            if (exists($mine{$x})) { fail("the module " . $x . " belongs to the package " . $n); }
+            if (exists($tops{top_name($x)}) && $o->{"repo"} ne $e->{"repo"}) { $shared{top_name($x)} = 1; }
+        }
+        if (scalar(@old) == 0 && scalar(keys(%shared)) > 0) { push(@look, "shares the name " . join(", ", sort(keys(%shared))) . ":: with " . $n); }
+    }
+    if (scalar(@old) > 0) {
+        foreach my str $nm (sort(keys(%mine))) { if (!exists($known{$nm})) { push(@look, "a new module: " . $nm); } }
+    }
+    foreach my str $d (sort(keys(%{$e->{"deps"}}))) {
+        my scalar $spec = $e->{"deps"}->{$d};
+        if (exists($spec->{"repo"})) { fail("a listed package can only need listed packages; " . $d . " comes from a repository"); }
+        if (scalar(grep { $_->{"yanked"} eq "" && fits($_, $spec) == 1 } reg_versions($d)) == 0) { fail("needs " . $d . " " . $spec->{"req"} . ", which is not in the registry"); }
+    }
+    return @look;
+}
+
+func url_encode(str $s) str {
+    my str $out = "";
+    my int $n = core::byte_length($s);
+    for (my int $i = 0; $i < $n; $i++) {
+        my int $b = core::get_byte($s, $i);
+        my str $c = chr($b);
+        $out .= ($b < 128 && $c =~ /[A-Za-z0-9._~\/-]/) ? $c : sprintf("%%%02X", $b);
+    }
+    return $out;
+}
+
+func ask(str $question) void {
+    if ($g_yes == 1) { return; }
+    if (core::isatty(0) == 0) { fail($question . " Say so with --yes."); }
+    print($question . " [y/N] ");
+    core::flush(STDOUT);
+    my scalar $a = <STDIN>;
+    if (!defined($a) || $a !~ /\A\s*y(es)?\s*\z/i) { fail("stopped; nothing was published"); }
+}
+
+func open_page(str $url) void {
+    say("");
+    say($url);
+    say("");
+    if (core::isatty(1) == 1) {
+        foreach my str $p ("xdg-open", "open") {
+            if (run(["sh", "-c", "command -v " . $p], "", 1)->[0] == 0) {
+                run([$p, $url], "", 1);
+                return;
+            }
+        }
+    }
+}
+
+func cmd_publish(str $fork, int $tests) int {
+    if (!core::is_file("pacco.toml")) { fail("no pacco.toml here"); }
+    if (git(".", "rev-parse", "--git-dir")->[0] != 0) { fail("this directory is not in a Git repository"); }
+    my str $top = git_ok(".", "git failed", "rev-parse", "--show-prefix");
+    if ($top !~ /\A\s*\z/) { fail("run this in the top directory of the repository"); }
+    my str $dirty = git_ok(".", "git failed", "status", "--porcelain");
+    if ($dirty ne "") { fail("there are changes that are not committed:\n" . $dirty); }
+    my scalar $r = git(".", "remote", "get-url", "origin");
+    if ($r->[0] != 0) { fail("the repository has no remote called origin"); }
+    my str $origin = $r->[1];
+    $origin =~ s/\s+\z//;
+    my str $repo = repo_url($origin);
+    if (substr(registry_place(), 0, 1) ne "/" && index($repo, "https://github.com/") != 0) { fail("listed packages live on github.com; origin is " . $origin); }
+    my scalar $m = check_here($tests);
+    my str $v = $m->{"version"};
+    registry_dir(1);
+    foreach my scalar $o (reg_versions($m->{"name"})) {
+        if ($o->{"version"} eq $v) { fail($m->{"name"} . " " . $v . " is in the registry already; a new release needs a new version in pacco.toml"); }
+    }
+    # the tag
+    my str $head = commit_of(".", "HEAD");
+    my str $tag = "v" . $v;
+    my str $have = tag_commit(".", $v);
+    if ($have ne "" && $have ne $head) { fail("the tag for " . $v . " is on another commit. Publish that one, or raise the version."); }
+    if ($have eq "") {
+        ask("Tag this commit " . $tag . " and push the tag to origin?");
+        git_ok(".", "cannot make the tag", "tag", $tag);
+    } else {
+        ask("Push the tag for " . $v . " to origin?");
+        if (commit_of(".", "refs/tags/" . $tag) eq "") { $tag = $v; }
+    }
+    git_ok(".", "cannot push the tag", "push", "-q", "origin", "refs/tags/" . $tag);
+    delete($g_fetched{$repo});
+    my scalar $e = make_entry($repo, $v);
+    if ($e->{"commit"} ne $head) { fail("the tag in " . short_repo($repo) . " is on another commit"); }
+    my array @look = registry_fit($e);
+    foreach my str $l (@look) { note("For the reviewer: " . $l); }
+    my str $file = "packages/" . $e->{"name"} . "/" . $v . ".toml";
+    my str $text = entry_text($e);
+    my str $title = $e->{"name"} . " " . $v;
+    if ($fork ne "") { return publish_fork($fork, $file, $text, $title); }
+    my str $place = (substr(registry_place(), 0, 1) eq "/") ? REGISTRY : registry_place();
+    my str $url = $place . "/new/main?filename=" . url_encode($file) . "&message=" . url_encode($title) . "&value=" . url_encode($text);
+    if (length($url) > 7500) { fail("the entry is too long for a web address; use --fork LOGIN"); }
+    say("");
+    say("Ready. Open this page while signed in to GitHub, choose \"Propose changes\",");
+    say("then \"Create pull request\":");
+    open_page($url);
+    return 0;
+}
+
+# With a fork of the registry: push a branch there
+func publish_fork(str $fork, str $file, str $text, str $title) int {
+    my str $to = $fork;
+    if ($fork =~ /\A[A-Za-z0-9][A-Za-z0-9-]*\z/) { $to = "git@github.com:" . $fork . "/" . core::basename(REGISTRY) . ".git"; }
+    elsif (substr($fork, 0, 1) ne "/") { fail("--fork needs a GitHub login"); }
+    my str $branch = $title;
+    $branch =~ s/ /-/g;
+    my str $tmp = cache_dir() . "/publish-" . core::getpid();
+    git_ok("", "cannot copy the registry", "clone", "-q", "--depth", "1", "--", (substr(registry_place(), 0, 1) eq "/" ? "file://" : "") . registry_place(), $tmp);
+    try {
+        git_ok($tmp, "cannot make the branch", "checkout", "-q", "-b", $branch);
+        make_dir(core::dirname($tmp . "/" . $file));
+        write_file($tmp . "/" . $file, $text);
+        git_ok($tmp, "cannot commit", "add", "--", $file);
+        git_ok($tmp, "cannot commit (does Git know your name and address?)", "commit", "-q", "-m", $title);
+        git_ok($tmp, "cannot push to " . $to . " (is there a fork of the registry?)", "push", "-q", "--force", "--", $to, "HEAD:refs/heads/" . $branch);
+    } finally {
+        File::Path::remove_tree($tmp);
+    }
+    say("");
+    say("Pushed the branch " . $branch . ". Open the pull request here:");
+    open_page(REGISTRY . "/compare/main..." . url_encode(core::basename($fork)) . ":" . url_encode($branch) . "?expand=1");
+    return 0;
+}
+
+# ---------------------------------------------------------------- commands: the registry
+
+# In a checkout of the registry with a proposed change: is every package
+# file that was added since $base true and acceptable?
+func cmd_registry_check(str $base, int $tests) int {
+    if (!core::is_dir("packages")) { fail("this is not a registry (no packages directory)"); }
+    $g_registry = "" . core::getcwd();
+    if (commit_of(".", $base) eq "") { fail("no commit " . $base); }
+    my str $diff = git_ok(".", "git failed", "diff", "--no-renames", "--name-status", "-z", $base . "...HEAD");
+    my array @f = split(chr(0), $diff);
+    my int $bad = 0;
+    my int $n = 0;
+    for (my int $i = 0; $i + 1 < scalar(@f); $i += 2) {
+        my str $how = $f[$i];
+        my str $file = $f[$i + 1];
+        if (index($file, "packages/") != 0) { say("REVIEW " . $file . ": not a package file"); next; }
+        $n++;
+        try {
+            if ($file !~ /\Apackages\/([a-z0-9-]+)\/([0-9.]+)\.toml\z/) { fail("package files are packages/NAME/VERSION.toml"); }
+            my str $name = "" . $1;
+            my str $ver = "" . $2;
+            if ($how eq "D") { fail("a version cannot be removed; withdraw it with a line yanked = \"REASON\""); }
+            my str $text = read_file($file);
+            my scalar $got = parse_entry($text, $file);
+            if ($got->{"name"} ne $name || $got->{"version"} ne $ver) { fail("the file name does not fit its content"); }
+            if ($how eq "M") {
+                my str $was = git_ok(".", "git failed", "show", $base . ":" . $file);
+                my str $rest = $text;
+                $rest =~ s/^yanked = .*\n//m;
+                if ($got->{"yanked"} eq "" || $rest ne $was) { fail("a published version never changes, except for a line yanked = \"REASON\""); }
+                say("REVIEW " . $name . " " . $ver . ": withdrawn: " . $got->{"yanked"});
+                next;
+            }
+            my scalar $e = make_entry($got->{"repo"}, $ver);
+            my str $want = entry_text($e);
+            $text =~ s/\s*\z/\n/;
+            $want =~ s/\s*\z/\n/;
+            if ($text ne $want) { fail("the file is not what `pacco publish` writes for this version. It should be:\n" . $want); }
+            my array @look = registry_fit($e);
+            my str $here = "" . core::getcwd();
+            my str $tmp = cache_dir() . "/check-" . core::getpid();
+            try {
+                export_package($e, $tmp);
+                core::chdir($tmp);
+                check_here($tests);
+            } finally {
+                core::chdir($here);
+                File::Path::remove_tree($tmp);
+            }
+            foreach my str $l (@look) { say("REVIEW " . $name . " " . $ver . ": " . $l); }
+            say("OK " . $name . " " . $ver);
+        } catch ($err) {
+            $bad++;
+            my str $msg = "" . $err;
+            $msg =~ s/\Apacco: //;
+            say("BAD " . $file . ": " . $msg);
+        }
+    }
+    if ($n == 0) { say("No package files changed."); }
+    return ($bad > 0) ? 1 : 0;
+}
+
+# The files of a version and its tests, in a new directory
+func export_package(scalar $e, str $to) void {
+    my str $dir = repo_copy($e->{"repo"}, $e->{"commit"});
+    my hash %all = %{$e->{"files"}};
+    foreach my str $line (split(chr(0), git_ok($dir, "cannot read the tests", "ls-tree", "-r", "-z", "--full-tree", $e->{"commit"}, "--", "t"))) {
+        if ($line =~ /\A100(?:644|755) blob ([0-9a-f]+)\t(t\/[A-Za-z0-9_][A-Za-z0-9_.\/-]*)\z/ && index("" . $2, "..") < 0) { $all{"" . $2} = blob($dir, "" . $1); }
+    }
+    foreach my str $p (keys(%all)) {
+        make_dir(core::dirname($to . "/" . $p));
+        if (core::spew($to . "/" . $p, "" . $all{$p}) != 1) { fail("cannot write " . $to . "/" . $p); }
+    }
+}
+
+# ---------------------------------------------------------------- main
+
+func dispatch(str $cmd, scalar $args, scalar $opt) int {
+    my int $n = scalar(@{$args});
+    my hash %most = ("info" => 1, "install" => 0, "list" => 0, "verify" => 0, "init" => 1, "check" => 0, "publish" => 0, "registry-check" => 1);
+    my hash %least = ("info" => 1, "registry-check" => 1);
+    if (exists($most{$cmd}) && $n > $most{$cmd}) { fail($cmd . ": too many arguments"); }
+    if ($n < ($least{$cmd} // 0)) { fail($cmd . ": an argument is missing (see pacco --help)"); }
+    if ($cmd eq "search") { return cmd_search($args); }
+    if ($cmd eq "info") { return cmd_info("" . $args->[0]); }
+    if ($cmd eq "add") { return cmd_add($args, $opt->{"force"}); }
+    if ($cmd eq "remove") { return cmd_remove($args, $opt->{"force"}); }
+    if ($cmd eq "install") { install_set(resolve(manifest(), read_lock()), $opt->{"force"}); return 0; }
+    if ($cmd eq "update") { return cmd_update($args, $opt->{"force"}); }
+    if ($cmd eq "list") { return cmd_list(); }
+    if ($cmd eq "verify") { return cmd_verify(); }
+    if ($cmd eq "init") { return cmd_init($n > 0 ? "" . $args->[0] : ""); }
+    if ($cmd eq "check") {
+        if (!core::is_file("pacco.toml")) { fail("no pacco.toml here"); }
+        check_here($opt->{"tests"});
+        return 0;
+    }
+    if ($cmd eq "publish") { return cmd_publish($opt->{"fork"}, $opt->{"tests"}); }
+    if ($cmd eq "registry-check") { return cmd_registry_check("" . $args->[0], $opt->{"tests"}); }
+    say(STDERR, "pacco: unknown command '" . $cmd . "' (see pacco --help)");
+    return 2;
+}
+
+func main(int $argc, array @argv) int {
+    my str $cmd = "";
+    my array @args = ();
+    my hash %opt = ("force" => 0, "tests" => 1, "fork" => "");
+    for (my int $i = 1; $i < $argc; $i++) {
+        my str $a = "" . $argv[$i];
+        if ($a eq "-h" || $a eq "--help" || ($cmd eq "" && $a eq "help")) { usage(); return 0; }
+        elsif ($a eq "-q" || $a eq "--quiet") { $g_quiet = 1; }
+        elsif ($a eq "-y" || $a eq "--yes") { $g_yes = 1; }
+        elsif ($a eq "--force") { $opt{"force"} = 1; }
+        elsif ($a eq "--no-tests") { $opt{"tests"} = 0; }
+        elsif ($a eq "--registry" || $a eq "--cache" || $a eq "--fork") {
+            $i++;
+            if ($i >= $argc || $argv[$i] eq "") { say(STDERR, "pacco: " . $a . " needs a value"); return 2; }
+            my str $v = "" . $argv[$i];
+            if ($a eq "--fork") { $opt{"fork"} = $v; next; }
+            if (index($v, "https://") != 0) {
+                if (!core::is_dir($v) && $a eq "--registry") { say(STDERR, "pacco: " . $v . " is neither an https address nor a directory"); return 2; }
+                if (substr($v, 0, 1) ne "/") { $v = core::getcwd() . "/" . $v; }
+            }
+            $v =~ s/(.)\/+\z/$1/;
+            if ($a eq "--cache") { $g_cache = $v; } else { $g_registry = $v; }
+        }
+        elsif (substr($a, 0, 1) eq "-") { say(STDERR, "pacco: unknown option " . $a . " (see pacco --help)"); return 2; }
+        elsif ($cmd eq "") { $cmd = $a; }
+        else { push(@args, $a); }
+    }
+    if ($cmd eq "") { usage(); return 2; }
+    core::setenv("GIT_TERMINAL_PROMPT", "0");
+    core::setenv("LC_ALL", "C.UTF-8");
+    core::set_recursion_limit(20000);
+    try {
+        return dispatch($cmd, \@args, \%opt);
+    } catch ($e) {
+        my str $m = "" . $e;
+        $m =~ s/\s+\z//;
+        say(STDERR, $m);
+        return 1;
+    }
+    return 1;
+}

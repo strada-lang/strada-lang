@@ -1402,9 +1402,13 @@ private func insert_row(scalar $self, scalar $schema, scalar $rec) void {
     if (scalar(@cols) > 0) { $sql = $sql . " (" . join(", ", @cols) . ") VALUES (" . join(", ", @ph) . ")"; }
     elsif ($self->dialect() eq "mysql") { $sql = $sql . " () VALUES ()"; }
     else { $sql = $sql . " DEFAULT VALUES"; }
-    $self->execute($sql, \@params);
+    my int $id = -1;
+    if (!defined($have_pk) && $self->dialect() eq "postgres") {
+        my scalar $made = $self->query($sql . " RETURNING " . $self->qi("" . $pk->[0]) . " AS id", \@params);
+        if (scalar(@{$made}) > 0 && defined($made->[0]->{"id"})) { $id = int($made->[0]->{"id"}); }
+    } else { $self->execute($sql, \@params); }
     if (!defined($have_pk)) {
-        my int $id = DBI::last_insert_id($self->{"_dbh"});
+        if ($self->dialect() ne "postgres") { $id = DBI::last_insert_id($self->{"_dbh"}); }
         if ($id < 0) { throw "Nesso: save: the database gave no id for the new " . $schema->{"_name"} . " row"; }
         $rec->{$pk->[0]} = $id;
         $clean{$pk->[0]} = $id;

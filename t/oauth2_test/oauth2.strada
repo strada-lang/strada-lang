@@ -1,0 +1,420 @@
+# lib/OAuth2.strada against a provider in a forked child (lib/HTTP/Server):
+# the logins that must work, and one for each way in which a provider or
+# somebody between can be wrong. The PKCE pair is RFC 7636 appendix B's.
+# Arguments: CERT KEY, a certificate for "localhost", for the https checks.
+# Prints one line per check. Run by run.sh.
+use lib "../../lib";
+use OAuth2;
+use HTTP::Server;
+use HTTP::Server::TLS;
+
+our int $failed = 0;
+our int $total = 0;
+
+func ok(scalar $good, str $name) void {
+    $total++;
+    if (!$good) { $failed++; }
+    say(($good ? "ok - " : "not ok - ") . $name);
+}
+
+func is(scalar $got, scalar $want, str $name) void {
+    my int $good = defined($got) && $got eq $want ? 1 : 0;
+    ok($good, $name);
+    if (!$good) { say("#  got: " . ($got // "undef")); say("# want: " . $want); }
+}
+
+func err(scalar $f) str {
+    try { $f->(); } catch ($e) { return "" . $e; }
+    return "(no error)";
+}
+
+func dies(scalar $f, str $want, str $name) void { is(err($f), $want, $name); }
+
+# ---------------------------------------------------------------------
+# The provider. What it does wrong is said in the login_hint of a login, or
+# by a request to /control.
+
+func json(scalar $res, scalar $data, int $status) void {
+    $res->status($status)->json(JSON::PS::encode($data));
+}
+
+func id_token(scalar $st, scalar $login, str $access) str {
+    my str $bad = $login->{"hint"};
+    my int $now = core::time();
+    my hash %c = (iss => $login->{"iss"}, sub => "user-1", aud => $login->{"client_id"}, iat => $now, exp => $now + 300,
+        nonce => $login->{"nonce"}, email => "a\@example.com", auth_time => $now - 100,
+        at_hash => Crypto::base64url_encode(core::byte_substr(Crypto::digest("sha256", $access), 0, 16)));
+    if ($bad eq "iss") { $c{"iss"} = $st->{"base"} . "/"; }
+    if ($bad eq "aud") { $c{"aud"} = "another"; }
+    if ($bad eq "aud2") { $c{"aud"} = [$login->{"client_id"}, "another"]; }
+    if ($bad eq "aud2azp") { $c{"aud"} = [$login->{"client_id"}, "another"]; $c{"azp"} = $login->{"client_id"}; }
+    if ($bad eq "azp") { $c{"azp"} = "another"; }
+    if ($bad eq "nonce") { $c{"nonce"} = "x" . $c{"nonce"}; }
+    if ($bad eq "nononce") { delete($c{"nonce"}); }
+    if ($bad eq "exp") { $c{"exp"} = $now - 61; $c{"iat"} = $now - 400; }
+    if ($bad eq "expskew") { $c{"exp"} = $now - 30; $c{"iat"} = $now - 400; }
+    if ($bad eq "noexp") { delete($c{"exp"}); }
+    if ($bad eq "nosub") { delete($c{"sub"}); }
+    if ($bad eq "numsub") { $c{"sub"} = 5; }
+    if ($bad eq "longsub") { $c{"sub"} = "x" x 256; }
+    if ($bad eq "athash") { $c{"at_hash"} = "AAAAAAAAAAAAAAAAAAAAAA"; }
+    if ($bad eq "noathash") { delete($c{"at_hash"}); }
+    if ($bad eq "noauthtime") { delete($c{"auth_time"}); }
+    if ($bad eq "none") {
+        return Crypto::base64url_encode("{\"alg\":\"none\"}") . "." . Crypto::base64url_encode(JSON::PS::encode(\%c)) . ".";
+    }
+    if ($bad eq "hs-public") {
+        # the public key as HMAC secret: JWT::encode refuses to make it
+        my str $in = Crypto::base64url_encode("{\"alg\":\"HS256\",\"kid\":\"k1\"}") . "." . Crypto::base64url_encode(JSON::PS::encode(\%c));
+        return $in . "." . Crypto::base64url_encode(Crypto::hmac("sha256", $st->{"rsa"}->public()->pem(), $in));
+    }
+    if ($bad eq "hs-secret") { return JWT::encode(\%c, alg => "HS256", secret => $st->{"secret"}); }
+    my scalar $key = $bad eq "wrongkey" ? Crypto::generate_key("rsa", 2048) : $st->{"rsa"};
+    return JWT::encode(\%c, alg => $bad eq "ps256" ? "PS256" : "RS256", key => $key, kid => $bad eq "kid" ? "k9" : $st->{"kid"});
+}
+
+func provider(scalar $srv, scalar $st) void {
+    my scalar $doc = { issuer => $st->{"base"}, authorization_endpoint => $st->{"base"} . "/authorize?tenant=a%20b",
+        token_endpoint => $st->{"base"} . "/token", userinfo_endpoint => $st->{"base"} . "/userinfo", jwks_uri => $st->{"base"} . "/jwks",
+        id_token_signing_alg_values_supported => ["HS256", "none", "RS256"], authorization_response_iss_parameter_supported => JSON::PS::true() };
+    $srv->get("/.well-known/openid-configuration", func ($req, $res) { json($res, $doc, 200); });
+    foreach my str $v ("other-issuer", "no-token", "http-only", "redirect", "text", "missing", "post-only", "jwt-only", "ps", "huge") {
+        $srv->get("/" . $v . "/.well-known/openid-configuration", func ($req, $res) {
+            my hash %d = %{$doc};
+            $d{"issuer"} = $st->{"base"} . "/" . $v;
+            $d{"authorization_endpoint"} .= "&v=" . $v;
+            if ($v eq "other-issuer") { $d{"issuer"} = $st->{"base"}; }
+            if ($v eq "no-token") { delete($d{"token_endpoint"}); }
+            if ($v eq "http-only") { $d{"token_endpoint"} = "ftp://x/"; }
+            if ($v eq "post-only") { $d{"token_endpoint_auth_methods_supported"} = ["private_key_jwt", "client_secret_post"]; }
+            if ($v eq "jwt-only") { $d{"token_endpoint_auth_methods_supported"} = ["private_key_jwt"]; }
+            if ($v eq "ps") { $d{"id_token_signing_alg_values_supported"} = ["PS256", "ES256K"]; }
+            if ($v eq "huge") { $d{"x"} = "x" x 1100000; }
+            if ($v eq "redirect") { $res->status(302)->header("Location", $st->{"base"} . "/.well-known/openid-configuration"); return; }
+            if ($v eq "text") { $res->status(200)->text("<html>"); return; }
+            json($res, \%d, $v eq "missing" ? 404 : 200);
+        });
+    }
+    $srv->get("/jwks", func ($req, $res) {
+        $st->{"jwks_reads"} = $st->{"jwks_reads"} + 1;
+        my scalar $j = $st->{"rsa"}->jwk();
+        $j->{"kid"} = $st->{"kid"};
+        json($res, { keys => [{ kty => "oct", k => "AAAA" }, $j] }, 200);
+    });
+    $srv->get("/control", func ($req, $res) {
+        if (defined($req->query("rotate"))) { $st->{"rsa"} = Crypto::generate_key("rsa", 2048); $st->{"kid"} = "k2"; }
+        if (defined($req->query("token"))) { $st->{"token_mode"} = $req->query("token"); }
+        json($res, { jwks_reads => $st->{"jwks_reads"}, last => $st->{"last"} }, 200);
+    });
+    $srv->get("/authorize", func ($req, $res) {
+        my hash %l = (client_id => $req->query("client_id"), nonce => $req->query("nonce") // "", challenge => $req->query("code_challenge"),
+            redirect_uri => $req->query("redirect_uri"), hint => $req->query("login_hint") // "",
+            iss => $st->{"base"} . (defined($req->query("v")) ? "/" . $req->query("v") : ""));
+        my int $good = $req->query("response_type") eq "code" && $req->query("code_challenge_method") eq "S256" && $req->query("tenant") eq "a b" ? 1 : 0;
+        my str $code = Crypto::random_token();
+        $st->{"codes"}->{$code} = \%l;
+        my str $q = $good ? "code=" . $code : "error=invalid_request";
+        if ($l{"hint"} eq "deny") { $q = "error=access_denied&error_description=no%0Athanks"; }
+        $res->status(302)->header("Location", $l{"redirect_uri"} . "?" . $q . "&state=" . $req->query("state") . "&iss=" . $l{"iss"});
+    });
+    $srv->post("/token", func ($req, $res) {
+        $st->{"last"} = { auth => $req->header("Authorization") // "", body => $req->body(), type => $req->header("Content-Type") };
+        my str $mode = $st->{"token_mode"};
+        $st->{"token_mode"} = "";
+        if ($mode eq "500") { $res->status(500)->text("oops"); return; }
+        if ($mode eq "307") { $res->status(307)->header("Location", $st->{"base"} . "/steal"); return; }
+        if ($mode eq "list") { json($res, [1], 200); return; }
+        if ($mode eq "err200") { json($res, { error => "bad_verification_code" }, 200); return; }
+        if ($mode eq "deep") { $res->status(200)->json(("[" x 100000)); return; }
+        my str $id = $req->form("client_id") // "";
+        my str $secret = $req->form("client_secret") // "";
+        if (($req->header("Authorization") // "") =~ /^Basic (.+)$/) {
+            my array @p = map { HTTP::Server::url_decode($_); } split(/:/, core::base64_decode($1));
+            $id = $p[0];
+            $secret = $p[1];
+        }
+        if ($id ne "public" && $secret ne $st->{"secret"}) {
+            json($res, { error => "invalid_client", error_description => "wrong \"secret\"\n\x01" }, 401);
+            return;
+        }
+        my str $access = Crypto::random_token();
+        my hash %t = (access_token => $access, token_type => "bearer", expires_in => 3600, refresh_token => "refresh-1", scope => "openid");
+        my str $g = $req->form("grant_type") // "";
+        if ($g eq "authorization_code") {
+            my scalar $l = $st->{"codes"}->{$req->form("code")};
+            delete($st->{"codes"}->{$req->form("code")});
+            if (!defined($l) || $l->{"client_id"} ne $id || $l->{"redirect_uri"} ne $req->form("redirect_uri")
+                || Crypto::base64url_encode(Crypto::digest("sha256", $req->form("code_verifier") // "")) ne $l->{"challenge"}) {
+                json($res, { error => "invalid_grant" }, 400);
+                return;
+            }
+            $t{"id_token"} = main::id_token($st, $l, $access);
+            if ($l->{"hint"} eq "noidtoken") { delete($t{"id_token"}); }
+        } elsif ($g eq "refresh_token") {
+            if ($req->form("refresh_token") ne "refresh-1") { json($res, { error => "invalid_grant" }, 400); return; }
+            delete($t{"refresh_token"});
+            $t{"id_token"} = main::id_token($st, { client_id => $id, nonce => "old", hint => "", iss => $st->{"base"} }, $access);
+        } elsif ($g eq "client_credentials") {
+            delete($t{"refresh_token"});
+            $t{"scope"} = $req->form("scope") // "";
+        } else {
+            json($res, { error => "unsupported_grant_type" }, 400);
+            return;
+        }
+        if ($mode eq "mac") { $t{"token_type"} = "mac"; }
+        if ($mode eq "notype") { delete($t{"token_type"}); }
+        if ($mode eq "noaccess") { delete($t{"access_token"}); }
+        if ($mode eq "crlf") { $t{"access_token"} = "a\r\nX: y"; }
+        if ($mode eq "strexp") { $t{"expires_in"} = "3600"; }
+        if ($mode eq "badexp") { $t{"expires_in"} = -5; }
+        if ($mode eq "badrefresh") { $t{"refresh_token"} = { a => 1 }; }
+        $st->{"access"} = $access;
+        json($res, \%t, 200);
+    });
+    $srv->get("/userinfo", func ($req, $res) {
+        if (($req->header("Authorization") // "") ne "Bearer " . $st->{"access"}) { $res->status(401)->text(""); return; }
+        json($res, { sub => "user-1", email => "a\@example.com", name => "Jürgen" }, 200);
+    });
+    $srv->get("/list", func ($req, $res) { json($res, [{ email => "a\@example.com" }], 200); });
+}
+
+# ---------------------------------------------------------------------
+# the browser
+
+our scalar $browser = undef;
+
+# what the redirect address gets
+func back(str $location) hash {
+    my scalar $r = $browser->get($location);
+    my str $to = $r->{"headers"}->{"location"};
+    if (!($to =~ /^https:\/\/app\.example\/cb\?(.*)$/)) { throw "browser: sent to " . $to; }
+    my hash %p = HTTP::Server::parse_pairs($1);
+    foreach my str $k (keys(%p)) {
+        if (ref($p{$k}) eq "ARRAY" && scalar(@{$p{$k}}) == 1) { $p{$k} = $p{$k}->[0]; }
+    }
+    return %p;
+}
+
+func control(str $base, str $q) scalar {
+    return JSON::PS::decode($browser->get($base . "/control?" . $q)->{"content"});
+}
+
+func login(scalar $c, str $hint, hash %o) scalar {
+    my scalar $saved = $c->authorization(extra => { login_hint => $hint }, %o);
+    my hash %p = back($saved->{"url"});
+    return $c->finish(\%p, $saved);
+}
+
+func logins(str $base, str $secret) void {
+    my hash %app = (client_id => "my app:1", client_secret => $secret, redirect_uri => "https://app.example/cb", insecure_http => 1);
+    my scalar $c = OAuth2->discover(issuer => $base, scope => "openid email", %app);
+
+    my scalar $t = login($c, "");
+    is(join(" ", sort(keys(%{$t}))), "access_token claims expires_at expires_in id_token refresh_token scope token_type", "a login");
+    is($t->{"claims"}->{"sub"} . " " . $t->{"claims"}->{"email"}, "user-1 a\@example.com", "claims");
+    ok(abs($t->{"expires_at"} - core::time() - 3600) < 5, "expires_at");
+    my scalar $l = control($base, "x=1")->{"last"};
+    is($l->{"auth"}, "Basic " . core::base64_encode("my%20app%3A1:" . "s%3A3%20cr%C3%A9t%2F" . ("%2B" x 32)), "basic authentication, both parts encoded first");
+    ok($l->{"body"} !~ /secret|client_id/ && $l->{"body"} =~ /code_verifier=[A-Za-z0-9_-]{43}(&|$)/, "the body has the verifier and no secret");
+    is($c->userinfo($t->{"access_token"}, "user-1")->{"name"}, "Jürgen", "userinfo");
+    dies(func () { $c->userinfo($t->{"access_token"}, "user-2"); }, "OAuth2: server: userinfo is about another user", "userinfo of somebody else");
+    dies(func () { $c->userinfo("wrong", "user-1"); }, "OAuth2: refused: http-401 (userinfo)", "userinfo with a wrong token");
+    is($c->get_json($base . "/list", "x")->[0]->{"email"}, "a\@example.com", "get_json with a list");
+
+    my scalar $r = $c->refresh($t->{"refresh_token"}, sub => "user-1");
+    ok($r->{"refresh_token"} eq "refresh-1" && $r->{"access_token"} ne $t->{"access_token"} && $r->{"claims"}->{"nonce"} eq "old", "refresh");
+    dies(func () { $c->refresh("refresh-1", sub => "user-2"); }, "OAuth2: id-token: the token is about another user", "refresh gives another user");
+    my str $e = err(func () { $c->refresh("used"); });
+    is($e . "|" . OAuth2::error_code($e) . "|" . OAuth2::provider_error($e), "OAuth2: refused: invalid_grant|refused|invalid_grant", "refresh token used up");
+    $t = $c->client_credentials(scope => "a b", extra => { audience => "https://api/" });
+    ok($t->{"scope"} eq "a b" && !exists($t->{"id_token"}), "client credentials");
+    is(control($base, "x=1")->{"last"}->{"body"}, "audience=https%3A%2F%2Fapi%2F&grant_type=client_credentials&scope=a%20b", "their request");
+    is(control($base, "x=1")->{"jwks_reads"}, 1, "the keys were read once");
+
+    # ----- ID tokens
+    foreach my $x (["iss", "issuer: the token is from another issuer"], ["aud", "audience: the token is for another audience"],
+            ["aud2", "the token was issued to another client (azp)"], ["azp", "the token was issued to another client (azp)"],
+            ["nonce", "the token belongs to another login (nonce)"], ["nononce", "the token belongs to another login (nonce)"],
+            ["exp", "expired: the token has expired"], ["noexp", "claim: 'exp' is missing"], ["nosub", "claim: 'sub' is missing"],
+            ["numsub", "sub is not a string of 1 to 255 bytes"], ["longsub", "sub is not a string of 1 to 255 bytes"],
+            ["athash", "the token belongs to another access token (at_hash)"], ["none", "algorithm: the token's algorithm is not accepted"],
+            ["hs-public", "algorithm: the token's algorithm is not accepted"], ["hs-secret", "algorithm: the token's algorithm is not accepted"],
+            ["ps256", "algorithm: the token's algorithm is not accepted"], ["wrongkey", "signature: the signature is wrong"],
+            ["kid", "key: there is no key for this token"]) {
+        dies(func () { login($c, $x->[0]); }, "OAuth2: id-token: " . $x->[1], "ID token: " . $x->[0]);
+    }
+    foreach my str $x ("aud2azp", "expskew", "noathash") { ok(defined(login($c, $x)->{"claims"}), "ID token accepted: " . $x); }
+    dies(func () { login($c, "noidtoken"); }, "OAuth2: server: the token answer has no id_token", "no ID token");
+    ok(defined(login($c, "", max_age => 100)), "max_age");
+    dies(func () { login($c, "", max_age => 10); }, "OAuth2: id-token: the user logged in too long ago (max_age)", "max_age passed");
+    dies(func () { login($c, "noauthtime", max_age => 100); }, "OAuth2: id-token: the token does not say when the user logged in (auth_time)", "max_age without auth_time");
+    is(control($base, "x=1")->{"jwks_reads"}, 1, "an unknown kid within a minute reads no keys");
+
+    # ----- the way back
+    my scalar $s = $c->authorization();
+    my hash %p = back($s->{"url"});
+    my scalar $other = $c->authorization();
+    dies(func () { $c->finish(\%p, $other); }, "OAuth2: state: the answer does not belong to this login", "state of another login");
+    foreach my $x (["state", undef, "OAuth2: state: the answer does not belong to this login"], ["state", "", "OAuth2: state: the answer does not belong to this login"],
+            ["state", ["a", "b"], "OAuth2: server: parameter 'state' came more than once"], ["code", undef, "OAuth2: server: the answer has no code"],
+            ["iss", "https://evil.example", "OAuth2: server: the answer is from another issuer"], ["iss", undef, "OAuth2: server: the answer does not name its issuer"],
+            ["code", "guess", "OAuth2: refused: invalid_grant"], ["error", "a b\n", "OAuth2: refused: unknown"]) {
+        my hash %q = %p;
+        $q{$x->[0]} = $x->[1];
+        dies(func () { $c->finish(\%q, $s); }, $x->[2], "way back: " . $x->[0] . " " . (ref($x->[1]) ? "twice" : ($x->[1] // "missing") =~ s/\n/\\n/r));
+    }
+    ok(defined($c->finish(\%p, $s)), "the right answer");
+    dies(func () { $c->finish(\%p, $s); }, "OAuth2: refused: invalid_grant", "the same code again");
+    dies(func () { $c->finish(\%p, { code_verifier => "x" }); }, "OAuth2: finish: the saved state must be a string that is not empty", "nothing saved");
+    dies(func () { $c->finish({ state => "" }, { state => "" }); }, "OAuth2: finish: the saved state must be a string that is not empty", "empty state on both sides");
+    dies(func () { login($c, "deny"); }, "OAuth2: refused: access_denied (no?thanks)", "the user says no");
+    my hash %wrong = %{$c->authorization()};
+    %p = back($wrong{"url"});
+    $wrong{"code_verifier"} = OAuth2::random_verifier();
+    dies(func () { $c->finish(\%p, \%wrong); }, "OAuth2: refused: invalid_grant", "PKCE: another verifier");
+
+    # ----- odd token answers
+    foreach my $x (["500", "server: the token request: status 500"], ["307", "server: the token request: the answer is a redirect (status 307)"],
+            ["list", "server: the token request: the answer is not a JSON object"], ["deep", "server: the token request: the answer is not a JSON object"],
+            ["err200", "refused: bad_verification_code"], ["mac", "server: the token answer has a token_type other than Bearer"],
+            ["notype", "server: the token answer has a token_type other than Bearer"], ["noaccess", "server: the token answer has no access_token"],
+            ["crlf", "server: the token answer has no access_token"], ["badexp", "server: the token answer has a wrong expires_in"],
+            ["badrefresh", "server: the token answer has a wrong refresh_token"]) {
+        control($base, "token=" . $x->[0]);
+        dies(func () { $c->client_credentials(); }, "OAuth2: " . $x->[1], "token answer: " . $x->[0]);
+    }
+    control($base, "token=strexp");
+    is($c->client_credentials()->{"expires_in"} + 1, 3601, "expires_in as text");
+
+    # ----- other clients
+    my hash %a2 = %app;
+    $a2{"client_secret"} = "wrong-secret";
+    $e = err(func () { OAuth2->discover(issuer => $base, %a2)->client_credentials(); });
+    is($e, "OAuth2: refused: invalid_client (wrong \"secret\"?)", "wrong secret");
+    my scalar $post = OAuth2->discover(issuer => $base . "/post-only", scope => "x", %app);
+    ok(defined(login($post, "")) && control($base, "x=1")->{"last"}->{"auth"} eq "", "secret in the body when the provider wants that");
+    my scalar $pub = OAuth2->discover(issuer => $base, client_id => "public", redirect_uri => "https://app.example/cb", scope => "openid", insecure_http => 1);
+    ok(defined(login($pub, "")->{"claims"}), "a public client");
+    dies(func () { $pub->client_credentials(); }, "OAuth2: client_credentials needs a client_secret", "client credentials without a secret");
+    my scalar $plain = OAuth2->new(authorize_url => $base . "/authorize?tenant=a+b", token_url => $base . "/token", scope => "email", %app);
+    my scalar $pt = login($plain, "");
+    ok(!exists($pt->{"id_token"}) && !exists($pt->{"claims"}), "OAuth without OpenID: an ID token is dropped");
+    my scalar $hs = OAuth2->discover(issuer => $base, scope => "openid", id_token_alg => "HS256", %app);
+    ok(defined(login($hs, "hs-secret")->{"claims"}), "HS256 when asked for");
+    dies(func () { login($hs, ""); }, "OAuth2: id-token: algorithm: the token's algorithm is not accepted", "then nothing else");
+    my scalar $ps = OAuth2->discover(issuer => $base . "/ps", scope => "openid", %app);
+    dies(func () { login($ps, ""); }, "OAuth2: id-token: algorithm: the token's algorithm is not accepted", "the algorithms of the discovery document");
+
+    # ----- keys change
+    our int $clock = core::time();
+    my scalar $k = OAuth2->discover(issuer => $base, scope => "openid", clock => func () { return $clock; }, %app);
+    login($k, "");
+    control($base, "rotate=1");
+    my int $before = control($base, "x=1")->{"jwks_reads"};
+    dies(func () { login($k, ""); }, "OAuth2: id-token: key: there is no key for this token", "a new key within a minute");
+    $clock = $clock + 60;
+    ok(defined(login($k, "")), "a new key after a minute");
+    is(control($base, "x=1")->{"jwks_reads"} - $before, 1, "with one read");
+    $clock = $clock + 3600;
+    dies(func () { login($k, ""); }, "OAuth2: id-token: expired: the token has expired", "clock runs ahead");
+    is(control($base, "x=1")->{"jwks_reads"} - $before, 2, "the keys are read again after jwks_ttl");
+
+    # ----- discovery
+    foreach my $x (["other-issuer", "the discovery document names another issuer than '" . $base . "/other-issuer'"], ["no-token", "the discovery document is incomplete"],
+            ["http-only", "discovery document: token_endpoint is not a web address"], ["redirect", "the discovery document: the answer is a redirect (status 302)"],
+            ["text", "the discovery document: the answer is not a JSON object"], ["missing", "the discovery document: status 404"],
+            ["jwt-only", "the provider does not take a client_secret at its token address"]) {
+        dies(func () { OAuth2->discover(issuer => $base . "/" . $x->[0], %app); }, "OAuth2: server: " . $x->[1], "discovery: " . $x->[0]);
+    }
+    ok(OAuth2::error_code(err(func () { OAuth2->discover(issuer => $base . "/huge", %app); })) eq "network", "discovery: huge");
+    dies(func () { OAuth2->discover(issuer => $base . "/", %app); }, "OAuth2: server: the discovery document names another issuer than '" . $base . "/'", "discovery: a slash more");
+}
+
+func calls() void {
+    is(OAuth2::challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "RFC 7636 appendix B");
+    my hash %b = (client_id => "a&b=c", redirect_uri => "http://localhost:3000/cb?x=1", authorize_url => "https://p.example/auth", token_url => "https://p.example/token");
+    my scalar $c = OAuth2->new(%b, scope => "read write");
+    my scalar $a = $c->authorization(extra => { prompt => "é &" });
+    my str $u = $a->{"url"};
+    $u =~ s/(state|code_challenge)=[A-Za-z0-9_-]{43}(&|$)/$1=X$2/g;
+    is($u, "https://p.example/auth?client_id=a%26b%3Dc&code_challenge=X&code_challenge_method=S256&prompt=%C3%A9%20%26"
+        . "&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcb%3Fx%3D1&response_type=code&scope=read%20write&state=X", "the authorization address");
+    is(join(" ", sort(keys(%{$a}))), "code_verifier state url", "no nonce without openid");
+    my scalar $a2 = $c->authorization();
+    ok($a2->{"state"} ne $a->{"state"} && $a2->{"code_verifier"} ne $a->{"code_verifier"}, "new values each time");
+    foreach my $x (
+            [{}, "OAuth2: new: option 'client_id' must be a string that is not empty"], [{ %b, clientid => 1 }, "OAuth2: new: unknown option 'clientid'"],
+            [{ %b, scope => undef }, "OAuth2: new: option 'scope' is undefined"], [{ %b, token_url => "http://p.example/" }, "OAuth2: option 'token_url' must start with https://"],
+            [{ %b, token_url => "http://localhost/" }, "OAuth2: option 'token_url' must start with https://"],
+            [{ %b, token_url => "https://user\@p.example/" }, "OAuth2: option 'token_url' is not a web address"], [{ %b, token_url => "https://p.example/#x" }, "OAuth2: option 'token_url' is not a web address"],
+            [{ %b, token_url => "https://p.example/\r\nX: y" }, "OAuth2: option 'token_url' is not a web address"], [{ %b, token_url => "file:///etc/passwd" }, "OAuth2: option 'token_url' is not a web address"],
+            [{ %b, redirect_uri => "http://app.example/" }, "OAuth2: option 'redirect_uri' must start with https://"], [{ %b, redirect_uri => "http://localhost.evil.example/" }, "OAuth2: option 'redirect_uri' must start with https://"],
+            [{ %b, redirect_uri => "/cb" }, "OAuth2: option 'redirect_uri' is not an address"], [{ %b, scope => "openid" }, "OAuth2: the openid scope needs 'issuer' and 'jwks_url', or discover()"],
+            [{ %b, scope => "a  b" }, "OAuth2: option 'scope' must be words separated by single spaces"], [{ %b, auth_method => "post" }, "OAuth2: auth_method 'post' without a client_secret"],
+            [{ %b, auth_method => "none", client_secret => "x" }, "OAuth2: auth_method 'none' with a client_secret"], [{ %b, auth_method => "jwt" }, "OAuth2: option 'auth_method' must be basic, post or none"],
+            [{ %b, id_token_alg => "none" }, "OAuth2: unknown algorithm 'none'"], [{ %b, id_token_alg => ["RS256", "HS256"] }, "OAuth2: option 'id_token_alg' must name HS algorithms or public-key algorithms, not both"],
+            [{ %b, id_token_alg => [] }, "OAuth2: option 'id_token_alg' must name HS algorithms or public-key algorithms, not both"], [{ %b, id_token_alg => "HS256" }, "OAuth2: HS algorithms need a client_secret"],
+            [{ %b, http => {} }, "OAuth2: option 'http' must be an object with a request method"], [{ %b, leeway => 4000 }, "OAuth2: option 'leeway' must be a whole number from 0 to 3600"],
+            [{ %b, timeout => 0 }, "OAuth2: option 'timeout' must be a whole number from 1 to 600"], [{ %b, clock => 5 }, "OAuth2: option 'clock' must be a function"]) {
+        dies(func () { OAuth2->new(%{$x->[0]}); }, $x->[1], "new: " . $x->[1]);
+    }
+    dies(func () { OAuth2->discover(client_id => "a"); }, "OAuth2: discover: option 'issuer' is required", "discover without issuer");
+    dies(func () { $c->authorization(extra => { state => "mine" }); }, "OAuth2: parameter 'state' cannot be set with 'extra'", "extra state");
+    dies(func () { $c->authorization(extra => { nonce => "mine" }); }, "OAuth2: parameter 'nonce' cannot be set with 'extra'", "extra nonce");
+    dies(func () { $c->authorization(max_age => 5); }, "OAuth2: option 'max_age' needs the openid scope", "max_age without openid");
+    dies(func () { $c->authorization(scope => "openid"); }, "OAuth2: the openid scope needs 'issuer' and 'jwks_url', or discover()", "openid later");
+    dies(func () { $c->userinfo("t", undef); }, "OAuth2: userinfo: the user (sub) must be a string that is not empty", "userinfo without sub");
+    dies(func () { $c->userinfo("t", "s"); }, "OAuth2: this client has no userinfo_url", "userinfo without address");
+    dies(func () { $c->get_json("https://p.example/", "a\r\nX: y"); }, "OAuth2: the access token has characters that cannot be sent", "a token with a line break");
+    dies(func () { $c->get_json("http://p.example/", "a"); }, "OAuth2: the address must start with https://", "get_json over http");
+    dies(func () { $c->verify_id_token("a.b.c"); }, "OAuth2: this client has no issuer", "verify_id_token without issuer");
+    is(OAuth2::error_code(undef) . OAuth2::error_code("x") . OAuth2::error_code({}) . OAuth2::provider_error("OAuth2: state: x"), "", "error_code of other values");
+}
+
+func child(scalar $srv) int {
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        try { $srv->run(); } catch ($e) { say(STDERR, "server: " . $e); }
+        core::_exit(0);
+    }
+    return $pid;
+}
+
+func main(int $argc, array @argv) int {
+    calls();
+    $browser = HTTP::Tiny->new(max_redirect => 0, timeout => 10);
+    my str $secret = "s:3 crét/" . ("+" x 32);
+    my scalar $srv = HTTP::Server->new(Host => "127.0.0.1", Port => 0);
+    my str $base = "http://127.0.0.1:" . $srv->port();
+    my hash %st = (base => $base, secret => $secret, rsa => Crypto::generate_key("rsa", 2048), kid => "k1", codes => {}, jwks_reads => 0, token_mode => "", access => "");
+    provider($srv, \%st);
+    my int $pid = child($srv);
+    try {
+        logins($base, $secret);
+    } catch ($e) {
+        ok(0, "exception: " . $e);
+    }
+    core::kill($pid, 15);
+    core::waitpid($pid, 0);
+    $srv->close();
+    my str $e = err(func () { OAuth2->discover(issuer => $base, client_id => "x", insecure_http => 1); });
+    is(OAuth2::error_code($e), "network", "nobody answers");
+
+    if ($argc > 2) {
+        my scalar $tls = HTTP::Server::TLS->new(Host => "127.0.0.1", Port => 0, Cert => $argv[1], Key => $argv[2]);
+        my str $tb = "https://localhost:" . $tls->port();
+        $tls->get("/.well-known/openid-configuration", func ($req, $res) {
+            json($res, { issuer => $tb, authorization_endpoint => $tb . "/a", token_endpoint => $tb . "/t", jwks_uri => $tb . "/j" }, 200);
+        });
+        $pid = child($tls);
+        $e = err(func () { OAuth2->discover(issuer => $tb, client_id => "x"); });
+        ok($e =~ /^OAuth2: network: .*certificate/i, "https: an unknown certificate is refused");
+        say("# " . $e);
+        my scalar $http = HTTP::Tiny->new(SSL_options => { SSL_ca_file => $argv[1] }, max_redirect => 0);
+        ok(defined(OAuth2->discover(issuer => $tb, client_id => "x", http => $http)), "https: a known one is taken");
+        core::kill($pid, 15);
+        core::waitpid($pid, 0);
+    }
+    say($failed == 0 ? "all " . $total . " passed" : $failed . " of " . $total . " FAILED");
+    return $failed == 0 ? 0 : 1;
+}

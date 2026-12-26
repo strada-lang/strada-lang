@@ -1,214 +1,496 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
 =head1 NAME
 
-Test - TAP-emitting unit-test framework for Strada
+Test - unit tests with TAP output
 
 =head1 SYNOPSIS
 
     use lib "lib";
     use Test;
 
-    Test::plan(4);                       # optional; or rely on done_testing
-    ok(1 + 1 == 2, "arithmetic works");
-    is(uc("hi"), "HI", "uc");
-    like("hello world", "wor\\w+", "regex match");
-    isnt("a", "b", "different");
-    return Test::done_testing();         # exit code: 0 = all passed
+    func main() int {
+        Test::ok(1 + 1 == 2, "arithmetic works");
+        Test::is(uc("hi"), "HI", "uc");
+        Test::like("hello world", "wor\\w+", "regex match");
+        Test::is_deeply([1, { a => 2 }], [1, { a => 2 }], "same structure");
+        Test::throws(func () { die("no such user\n"); }, "no such", "it refuses");
 
-=head1 DESCRIPTION
+        Test::subtest("prices", func () {
+            Test::is_num(2 * 5, 10, "two items");
+        });
+        return Test::done_testing();     # exit code: 0 = all passed
+    }
 
-Test::More-style assertions with TAP (Test Anything Protocol) output, so
-suites run under any TAP harness (`prove`, CI parsers) as well as bare.
-Counter and failure state are module-internal — no object to thread
-through. `done_testing()` prints the plan (if `plan()` wasn't called),
-a summary diagnostic on failure, and returns the exit code for `main`.
+Run it by itself or with C<prove>.
 
 =head1 FUNCTIONS
 
-ok($cond, $name) / nok($cond, $name) — truthy / falsy assertion.
-is($got, $expected, $name) — string equality (eq), undef-safe.
-isnt($got, $unexpected, $name) — string inequality.
-is_num($got, $expected, $name) — numeric equality (==).
-like($str, $pattern, $name) / unlike(...) — dynamic regex match.
-pass($name) / fail($name) — unconditional results.
-diag($msg) — TAP comment ("# ...") to stderr-safe stdout.
-plan($n) — declare the expected test count up front.
-skip($reason, $name) — report a skipped test (counts as ok).
-done_testing() — emit plan/summary; returns 0 if all passed, 1 otherwise.
+Every check returns 1 or 0 and takes the name of the check last; the name may
+be left out.
+
+=over 4
+
+=item ok(COND, NAME), nok(COND, NAME)
+
+COND is true; COND is false.
+
+=item is(GOT, EXPECTED, NAME), isnt(GOT, UNWANTED, NAME)
+
+The two are the same text (C<eq>); undef equals only undef.
+
+=item is_num(GOT, EXPECTED, NAME)
+
+The two are the same number (C<==>).
+
+=item cmp_ok(GOT, OP, EXPECTED, NAME)
+
+C<cmp_ok($n, "E<lt>", 10, "small")>. OP is one of
+C<== != E<lt> E<lt>= E<gt> E<gt>= eq ne lt le gt ge>.
+
+=item like(TEXT, PATTERN, NAME), unlike(TEXT, PATTERN, NAME)
+
+PATTERN is the text of a regular expression or a C<qr//> value.
+
+=item is_deeply(GOT, EXPECTED, NAME)
+
+Compares two structures of hashes, arrays and scalars through all levels and
+shows the first place where they differ. Scalars are compared as text, as
+C<is> does. The class of an object does not count.
+
+=item throws(CODE, PATTERN, NAME)
+
+CODE is called and must throw. The exception must match PATTERN (text or
+C<qr//>); a PATTERN that is a class name of the exception object is enough
+too. Returns the check's result; C<exception(CODE)> gives the exception
+itself, or undef.
+
+=item lives(CODE, NAME)
+
+CODE is called and must not throw.
+
+=item isa_ok(OBJECT, CLASS, NAME), can_ok(OBJECT, METHOD...)
+
+=item pass(NAME), fail(NAME)
+
+=item subtest(NAME, CODE)
+
+The checks CODE makes count as one check, which passes when all of them pass
+and there was at least one. An exception in CODE fails it and goes on.
+
+=item skip(REASON, NAME)
+
+A check that was not made. It counts as passed.
+
+=item skip_all(REASON)
+
+Ends the program with a plan that says nothing was tested (not in a subtest).
+
+=item todo(REASON, CODE)
+
+Failures of the checks in CODE are expected and do not count.
+
+=item diag(TEXT), note(TEXT)
+
+Lines of comment.
+
+=item bail_out(REASON)
+
+Stops the whole test run: writes C<Bail out!> and ends with status 255.
+
+=item plan(N)
+
+States the number of checks in advance.
+
+=item done_testing()
+
+Writes the plan if there was none and the number of failures. Returns the
+exit status: 0, or 1 when a check failed, the number of checks was not the
+planned one, or none was made.
+
+=back
+
+For objects that stand in for a database or a web service see L<Test::Mock>.
 
 =cut
 
 package Test;
-version "1.0.0";
+version "2.0.0";
 
-# Counter state lives in C statics (module-level `our` registration is
-# not wired for use-included modules; the __C__ pattern is the
-# established alternative and is faster anyway).
-__C__ {
-static int64_t __test_count = 0;
-static int64_t __test_fails = 0;
-static int64_t __test_planned = 0;
-static int __test_plan_emitted = 0;
-}
+use Scalar::Util;
 
-private func _next() int {
-    my int $n = 0;
-    __C__ {
-        strada_decref(n);
-        n = strada_new_int(++__test_count);
+our int $count = 0;
+our int $fails = 0;
+our int $planned = -1;
+our str $prefix = "";          # the indentation of a subtest's lines
+our scalar $todo = undef;      # the reason, inside todo()
+
+private func _out(str $line) void {
+    if ($prefix ne "") {
+        $line =~ s/\n(?!\z)/\n$prefix/g;
     }
-    return $n;
+    say($prefix . $line);
 }
 
-private func _count() int {
-    my int $n = 0;
-    __C__ { strada_decref(n); n = strada_new_int(__test_count); }
-    return $n;
-}
-
-private func _failed() int {
-    my int $n = 0;
-    __C__ { strada_decref(n); n = strada_new_int(__test_fails); }
-    return $n;
-}
-
-private func _mark_fail() void {
-    __C__ { __test_fails++; }
-}
-
-private func _set_plan(int $n) void {
-    __C__ {
-        __test_planned = strada_to_int(n);
-        __test_plan_emitted = 1;
+private func _result(int $ok, str $name, str $after) int {
+    $count += 1;
+    # a "#" in a name would start a TAP directive, a line break a new line
+    $name =~ s/#/\\#/g;
+    $name =~ s/\s*\n\s*/ /g;
+    my str $line = ($ok == 1 ? "ok " : "not ok ") . $count . ($name eq "" ? "" : " - " . $name) . $after;
+    if (defined($todo)) {
+        $line .= " # TODO " . $todo;
+    } elsif ($ok == 0) {
+        $fails += 1;
     }
+    _out($line);
+    return $ok;
 }
 
-private func _planned() int {
-    my int $n = 0;
-    __C__ { strada_decref(n); n = strada_new_int(__test_planned); }
-    return $n;
+private func _show(scalar $v) str {
+    if (!defined($v)) {
+        return "undef";
+    }
+    return (ref($v) ne "") ? "" . $v : "'" . $v . "'";
 }
 
-private func _plan_emitted() int {
-    my int $n = 0;
-    __C__ { strada_decref(n); n = strada_new_int(__test_plan_emitted); }
-    return $n;
+private func _differ(str $got, str $expected) void {
+    diag("  got:      " . $got);
+    diag("  expected: " . $expected);
 }
 
 func plan(int $n) void {
-    _set_plan($n);
-    say("1.." . $n);
+    if ($n < 1) {
+        throw "Test::plan: the number of checks must be at least 1";
+    }
+    if ($planned >= 0) {
+        throw "Test::plan: there is a plan already";
+    }
+    $planned = $n;
+    _out("1.." . $n);
 }
 
 func diag(str $msg) void {
-    say("# " . $msg);
+    $msg =~ s/\n\z//;
+    $msg =~ s/\n/\n# /g;
+    _out("# " . $msg);
 }
 
-func pass(str $name) int {
-    say("ok " . _next() . " - " . $name);
-    return 1;
+func note(str $msg) void {
+    diag($msg);
 }
 
-func fail(str $name) int {
-    _mark_fail();
-    say("not ok " . _next() . " - " . $name);
-    return 0;
+func pass(str $name = "") int {
+    return _result(1, $name, "");
 }
 
-func ok(scalar $cond, str $name) int {
-    if ($cond) {
-        return pass($name);
+func fail(str $name = "") int {
+    return _result(0, $name, "");
+}
+
+func ok(scalar $cond, str $name = "") int {
+    return _result($cond ? 1 : 0, $name, "");
+}
+
+func nok(scalar $cond, str $name = "") int {
+    return _result($cond ? 0 : 1, $name, "");
+}
+
+private func _same(scalar $a, scalar $b) int {
+    if (!defined($a) || !defined($b)) {
+        return (!defined($a) && !defined($b)) ? 1 : 0;
     }
-    return fail($name);
+    return (("" . $a) eq ("" . $b)) ? 1 : 0;
 }
 
-func nok(scalar $cond, str $name) int {
-    if ($cond) {
-        return fail($name);
-    }
-    return pass($name);
-}
-
-func is(scalar $got, scalar $expected, str $name) int {
-    my int $both_undef = 0;
-    if (!defined($got) && !defined($expected)) { $both_undef = 1; }
-    if ($both_undef == 1 || (defined($got) && defined($expected) && ("" . $got) eq ("" . $expected))) {
-        return pass($name);
-    }
-    fail($name);
-    diag("  got:      " . (defined($got) ? "'" . $got . "'" : "undef"));
-    diag("  expected: " . (defined($expected) ? "'" . $expected . "'" : "undef"));
-    return 0;
-}
-
-func isnt(scalar $got, scalar $unexpected, str $name) int {
-    if (defined($got) != defined($unexpected)) {
-        return pass($name);
-    }
-    if (!defined($got)) {
-        fail($name);
-        diag("  both undef");
-        return 0;
-    }
-    if (("" . $got) ne ("" . $unexpected)) {
+func is(scalar $got, scalar $expected, str $name = "") int {
+    if (_same($got, $expected) == 1) {
         return pass($name);
     }
     fail($name);
-    diag("  got unwanted: '" . $got . "'");
+    _differ(_show($got), _show($expected));
     return 0;
 }
 
-func is_num(scalar $got, scalar $expected, str $name) int {
-    if (defined($got) == defined($expected)) {
-        if (!defined($got) || ($got + 0) == ($expected + 0)) {
+func isnt(scalar $got, scalar $unexpected, str $name = "") int {
+    if (_same($got, $unexpected) == 0) {
+        return pass($name);
+    }
+    fail($name);
+    diag(defined($got) ? "  got unwanted: " . _show($got) : "  both undef");
+    return 0;
+}
+
+func is_num(scalar $got, scalar $expected, str $name = "") int {
+    if (defined($got) && defined($expected)) {
+        if ($got == $expected) {
             return pass($name);
         }
-    }
-    fail($name);
-    diag("  got:      " . (defined($got) ? "" . $got : "undef"));
-    diag("  expected: " . (defined($expected) ? "" . $expected : "undef"));
-    return 0;
-}
-
-func like(scalar $s, str $pattern, str $name) int {
-    my str $str = "" . $s;
-    if ($str =~ /$pattern/) {
+    } elsif (!defined($got) && !defined($expected)) {
         return pass($name);
     }
     fail($name);
-    diag("  '" . $str . "' does not match /" . $pattern . "/");
+    _differ(defined($got) ? "" . $got : "undef", defined($expected) ? "" . $expected : "undef");
     return 0;
 }
 
-func unlike(scalar $s, str $pattern, str $name) int {
-    my str $str = "" . $s;
-    if ($str =~ /$pattern/) {
-        fail($name);
-        diag("  '" . $str . "' unexpectedly matches /" . $pattern . "/");
-        return 0;
+func cmp_ok(scalar $got, str $op, scalar $expected, str $name = "") int {
+    my int $r = 0;
+    if ($op eq "==") { $r = ($got == $expected) ? 1 : 0; }
+    elsif ($op eq "!=") { $r = ($got != $expected) ? 1 : 0; }
+    elsif ($op eq "<") { $r = ($got < $expected) ? 1 : 0; }
+    elsif ($op eq "<=") { $r = ($got <= $expected) ? 1 : 0; }
+    elsif ($op eq ">") { $r = ($got > $expected) ? 1 : 0; }
+    elsif ($op eq ">=") { $r = ($got >= $expected) ? 1 : 0; }
+    elsif ($op eq "eq") { $r = ($got eq $expected) ? 1 : 0; }
+    elsif ($op eq "ne") { $r = ($got ne $expected) ? 1 : 0; }
+    elsif ($op eq "lt") { $r = ($got lt $expected) ? 1 : 0; }
+    elsif ($op eq "le") { $r = ($got le $expected) ? 1 : 0; }
+    elsif ($op eq "gt") { $r = ($got gt $expected) ? 1 : 0; }
+    elsif ($op eq "ge") { $r = ($got ge $expected) ? 1 : 0; }
+    else { throw "Test::cmp_ok: unknown operator '" . $op . "'"; }
+    _result($r, $name, "");
+    if ($r == 0) {
+        diag("  " . _show($got) . " " . $op . " " . _show($expected) . " is not true");
     }
-    return pass($name);
+    return $r;
 }
 
-func skip(str $reason, str $name) int {
-    say("ok " . _next() . " - " . $name . " # SKIP " . $reason);
+func like(scalar $s, scalar $pattern, str $name = "") int {
+    if (defined($s) && $s =~ $pattern) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  " . _show($s) . " does not match /" . $pattern . "/");
+    return 0;
+}
+
+func unlike(scalar $s, scalar $pattern, str $name = "") int {
+    if (!defined($s) || $s !~ $pattern) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  " . _show($s) . " unexpectedly matches /" . $pattern . "/");
+    return 0;
+}
+
+# ---- structures ----
+
+# undef when the two are the same, else [path, got, expected] as text
+private func _deep(scalar $a, scalar $b, str $path, scalar $seen) scalar {
+    my str $ta = defined($a) ? (reftype($a) // "") : "";
+    my str $tb = defined($b) ? (reftype($b) // "") : "";
+    if ($ta ne $tb) {
+        return [$path, _show($a), _show($b)];
+    }
+    if ($ta ne "HASH" && $ta ne "ARRAY") {
+        if (($ta eq "SCALAR" || $ta eq "REF") && ref($a) eq $ta && ref($b) eq $ta) {
+            return _deep($$a, $$b, "\${" . $path . "}", $seen);
+        }
+        return (_same($a, $b) == 1) ? undef : [$path, _show($a), _show($b)];
+    }
+    # The same pair inside itself: nothing new to compare
+    my str $pair = Scalar::Util::refaddr($a) . "/" . Scalar::Util::refaddr($b);
+    if (exists($seen->{$pair})) {
+        return undef;
+    }
+    $seen->{$pair} = 1;
+    my str $arrow = ($path =~ /[\]}]$/) ? "" : "->";
+    if ($ta eq "ARRAY") {
+        my int $na = scalar(@{$a});
+        my int $nb = scalar(@{$b});
+        my int $n = ($na > $nb) ? $na : $nb;
+        for (my int $i = 0; $i < $n; $i++) {
+            my str $at = $path . $arrow . "[" . $i . "]";
+            if ($i >= $na) { return [$at, "does not exist", _show($b->[$i])]; }
+            if ($i >= $nb) { return [$at, _show($a->[$i]), "does not exist"]; }
+            my scalar $d = _deep($a->[$i], $b->[$i], $at, $seen);
+            if (defined($d)) { return $d; }
+        }
+        return undef;
+    }
+    my hash %all = ();
+    foreach my str $k1 (keys(%{$a})) { $all{$k1} = 1; }
+    foreach my str $k2 (keys(%{$b})) { $all{$k2} = 1; }
+    foreach my str $k (sort(keys(%all))) {
+        my str $at = $path . $arrow . "{" . $k . "}";
+        if (!exists($a->{$k})) { return [$at, "does not exist", _show($b->{$k})]; }
+        if (!exists($b->{$k})) { return [$at, _show($a->{$k}), "does not exist"]; }
+        my scalar $d = _deep($a->{$k}, $b->{$k}, $at, $seen);
+        if (defined($d)) { return $d; }
+    }
+    return undef;
+}
+
+func is_deeply(scalar $got, scalar $expected, str $name = "") int {
+    my scalar $d = _deep($got, $expected, "\$x", {});
+    if (!defined($d)) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  first difference at " . $d->[0]);
+    _differ($d->[1], $d->[2]);
+    return 0;
+}
+
+# ---- exceptions ----
+
+func exception(scalar $code) scalar {
+    try {
+        $code->();
+    } catch ($e) {
+        return defined($e) ? $e : "";
+    }
+    return undef;
+}
+
+func throws(scalar $code, scalar $pattern, str $name = "") int {
+    my scalar $e = exception($code);
+    if (!defined($e)) {
+        fail($name);
+        diag("  nothing was thrown");
+        return 0;
+    }
+    if (defined(blessed($e)) && ref($pattern) eq "" && $e->isa($pattern)) {
+        return pass($name);
+    }
+    if (("" . $e) =~ $pattern) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  thrown: " . _show($e));
+    diag("  which does not match /" . $pattern . "/");
+    return 0;
+}
+
+func lives(scalar $code, str $name = "") int {
+    my scalar $e = exception($code);
+    if (!defined($e)) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  thrown: " . _show($e));
+    return 0;
+}
+
+# ---- objects ----
+
+func isa_ok(scalar $obj, str $class, str $name = "") int {
+    if ($name eq "") {
+        $name = "it is a " . $class;
+    }
+    if (defined($obj) && defined(blessed($obj)) && $obj->isa($class)) {
+        return pass($name);
+    }
+    fail($name);
+    diag("  it is " . (defined($obj) && defined(blessed($obj)) ? "a " . blessed($obj) : _show($obj)));
+    return 0;
+}
+
+func can_ok(scalar $obj, str ...@methods) int {
+    if (scalar(@methods) == 0) {
+        throw "Test::can_ok: no method names";
+    }
+    my str $class = (defined($obj) && defined(blessed($obj))) ? blessed($obj) : "";
+    my array @missing = ();
+    foreach my str $m (@methods) {
+        if ($class eq "" || !$obj->can($m)) {
+            push(@missing, $m);
+        }
+    }
+    _result(scalar(@missing) == 0 ? 1 : 0, ($class eq "" ? _show($obj) : $class) . " can " . join(", ", @methods), "");
+    if (scalar(@missing) > 0) {
+        diag("  missing: " . join(", ", @missing));
+        return 0;
+    }
     return 1;
+}
+
+# ---- groups ----
+
+func subtest(str $name, scalar $code) int {
+    my int $o_count = $count;
+    my int $o_fails = $fails;
+    my int $o_planned = $planned;
+    my str $o_prefix = $prefix;
+    my scalar $o_todo = $todo;
+    _out("# Subtest: " . $name);
+    $count = 0;
+    $fails = 0;
+    $planned = -1;
+    $prefix = $o_prefix . "    ";
+    $todo = undef;
+    my scalar $e = exception($code);
+    if (defined($e)) {
+        fail("the subtest threw an exception");
+        diag("  thrown: " . _show($e));
+    }
+    my int $bad = done_testing();
+    $count = $o_count;
+    $fails = $o_fails;
+    $planned = $o_planned;
+    $prefix = $o_prefix;
+    $todo = $o_todo;
+    return _result($bad == 0 ? 1 : 0, $name, "");
+}
+
+func todo(str $reason, scalar $code) void {
+    my scalar $o_todo = $todo;
+    $todo = $reason;
+    my scalar $e = exception($code);
+    if (defined($e)) {
+        fail("the checks threw an exception");
+        diag("  thrown: " . _show($e));
+    }
+    $todo = $o_todo;
+}
+
+func skip(str $reason, str $name = "") int {
+    return _result(1, $name, " # SKIP " . $reason);
+}
+
+func skip_all(str $reason) void {
+    if ($prefix ne "" || $count > 0 || $planned >= 0) {
+        throw "Test::skip_all: only before the first check of the program";
+    }
+    say("1..0 # SKIP " . $reason);
+    core::exit(0);
+}
+
+func bail_out(str $reason) void {
+    say("Bail out!  " . $reason);
+    core::exit(255);
 }
 
 func done_testing() int {
-    my int $count = _count();
-    my int $fails = _failed();
-    if (_plan_emitted() == 0) {
-        say("1.." . $count);
-    } else {
-        my int $want = _planned();
-        if ($want != $count) {
-            say("# Looks like you planned " . $want . " tests but ran " . $count . ".");
-            $fails = $fails + 1;
+    my int $bad = $fails;
+    if ($planned < 0) {
+        _out("1.." . $count);
+        if ($count == 0) {
+            _out("# No tests run!");
+            return 1;
         }
+    } elsif ($planned != $count) {
+        _out("# Looks like you planned " . $planned . " tests but ran " . $count . ".");
+        $bad += 1;
     }
     if ($fails > 0) {
-        say("# FAILED " . $fails . " of " . $count . " tests");
-        return 1;
+        _out("# FAILED " . $fails . " of " . $count . " tests");
     }
-    return 0;
+    return ($bad > 0) ? 1 : 0;
 }

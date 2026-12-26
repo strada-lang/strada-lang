@@ -1674,6 +1674,35 @@ use Logger;                               # a Strada module, not a Perl one
   unquoted attributes, named entities); the nodes are XML's, so
   `$doc->select("a[href]")`, `->attr("href")`, `->text()` work;
   `HTML::to_html($node)`, `HTML::trim_text($s)`, `HTML::unescape($s)`.
+- **HTTP::Tiny** is the HTTP client for new programs: `HTTP::Tiny->new(timeout
+  => 20)->get($url)` gives `{ success, status, reason, content, headers }`.
+  https needs `use IO::Socket::SSL;`; proxies are options (`proxy`,
+  `http_proxy`, `https_proxy`, `no_proxy`), never the environment.
+- **MIME::Lite** sends mail (`send("smtp", HOST, SSL => 1)` or `SSL =>
+  "starttls"`, with `AuthUser` / `AuthPass`); **IMAP** reads it: `my $m =
+  $imap->message($uid)`, then `subject`, `text`, `attachments`.
+- **S3**: `S3->new(AccessKey, SecretKey, Region [, Endpoint])`, `put(BUCKET,
+  KEY, DATA)`, `get(...)->{"content"}`, `put_file`, `get_file`, `list`,
+  `presign`. **SFTP**: `SFTP->new(Host, User)`, `put`, `get`, `ls` (runs
+  `ssh`: keys or an agent, no passwords).
+- **Crypto** (OpenSSL 3): `Crypto::new_key()`, `encrypt($key, $text)`,
+  `decrypt($key, $box)`, `random_token()`, `equal($a, $b)`, `sign` /
+  `verify`. **JWT**: `JWT::encode(\%claims, alg => "HS256", secret => $s,
+  expires_in => 3600)`, `JWT::decode($token, alg => "HS256", secret => $s)`
+  (throws). **TOTP**: `TOTP::secret()`, `TOTP::uri(...)`, `TOTP::verify($secret,
+  $typed, after => $last)`. **OAuth2**: login with an OpenID Connect provider.
+- **Redis** (`Redis->new(server => "HOST:PORT")`, one method per command),
+  **DBI::Pool** (`$pool->with(func ($db) {...})`), **Cache**
+  (`get_or_set(KEY, TTL, FUNC)`; `Cache::Redis` has the same calls),
+  **Cron** (`Cron->new("*/15 * * * *")->next(core::time())`), **Jobs**
+  (background jobs in a database: `enqueue`, `on`, `schedule`, `work`).
+- **XLSX** writes and reads spreadsheets, **PDF** writes PDF files,
+  **Text::Diff** makes and applies patches, **YAML** and **TOML** read and
+  write configuration (`YAML::LoadFile`, `YAML::Load`, `YAML::Dump`).
+- **Test** prints TAP (`ok`, `is`, `is_deeply`, `throws`, `subtest`,
+  `done_testing`); **Test::Mock** makes stand-in objects that record calls.
+  The comment block at the top of each file is the full reference; `stradadoc
+  Module` shows it.
 - **Logger**: `Logger->new(name => "app", level => "info", file => PATH)`,
   then `$log->info("x=%d", $x)`, `debug`, `warn`, `error`, `fatal`,
   `is_debug()`; destinations `file`, `to => "stderr"|"stdout"`, `handle`,

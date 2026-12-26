@@ -1,0 +1,5 @@
+# Prints every cell of ARGV[1]; texts and formulas in hex.
+use XLSX;
+func hexs(str $s) str { my ($h) = core::unpack("H*", core::pack("a*", $s)); return $h; }
+func main(int $ac, array @v) int { my $b = XLSX::Reader->new($v[1]); foreach my str $n ($b->sheet_names()) { my $s = $b->sheet($n); say("== " . $n . " " . $s->hidden() . " " . join(",", $s->merged()));
+ while (my $r = $s->next_cells()) { foreach my $c (@{$r}) { if ($c->{"type"} eq "empty" && !defined($c->{"formula"})) { next; } my str $t = $c->{"type"}; my $x = $c->{"value"}; say($c->{"ref"} . " " . $t . " " . ($t eq "text" ? hexs($x) : ($t eq "number" ? sprintf("%.15g", $x) : ($x // ""))) . (defined($c->{"formula"}) ? " =" . hexs($c->{"formula"}) : "")); } } } return 0; }

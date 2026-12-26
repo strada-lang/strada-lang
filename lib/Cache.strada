@@ -1,0 +1,605 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Cache - keep computed values for a while, in memory or in Redis
+
+=head1 SYNOPSIS
+
+    use Cache;
+
+    my scalar $c = Cache->new(max => 1000, ttl => 300);
+    $c->set("user:1", { "name" => "Ann" });
+    say($c->get("user:1")->{"name"});
+    my scalar $page = $c->get_or_set("page:/home", 60, func () {
+        return "<h1>Home</h1>";            # only when it is not there
+    });
+    $c->delete("user:1");
+    say($c->stats()->{"hits"});
+
+    # the same calls, shared by several processes or machines
+    # use Redis;
+    # my scalar $shared = Cache::Redis->new(redis => Redis->new(), prefix => "app:", ttl => 300);
+
+=head1 DESCRIPTION
+
+A cache maps keys (strings) to values, each for a limited time. C<Cache> keeps
+them in the memory of the process and drops the one that was not used for the
+longest time when it is full. C<Cache::Redis> keeps them on a Redis server.
+Both can be used from several threads.
+
+=head2 Cache->new(NAME => VALUE, ...)
+
+    max => N          entries at most (default 1000)
+    max_bytes => N    size of keys and values together (default: no limit)
+    ttl => SECONDS    how long an entry lives (default 0: until it is dropped)
+    size => FUNC      FUNC(VALUE) gives a value's size for max_bytes. Default:
+                      the bytes of its strings, 8 for a number, 16 more for
+                      each array or hash and element.
+    clock => FUNC     the time in seconds, instead of a clock that only runs
+                      forward; for tests
+
+=head2 Cache::Redis->new(NAME => VALUE, ...)
+
+    redis => OBJECT   a connection (see Redis), used for nothing else
+    prefix => TEXT    put in front of every key (default "cache:")
+    ttl => SECONDS    as above
+
+=head2 Methods
+
+    get(KEY)                      the value, undef when there is none
+    has(KEY)                      1 when there is one (it may be undef)
+    set(KEY, VALUE [, TTL])       store it; TTL replaces the cache's own,
+                                  0 means no limit. 1, or 0 when the value
+                                  alone is larger than max_bytes.
+    add(KEY, VALUE [, TTL])       store it unless the key is there; 1 or 0
+    delete(KEY)                   1 when it was there
+    get_or_set(KEY, [TTL,] FUNC)  the value, or what FUNC returns, which is
+                                  stored
+    keys()                        the keys, in no order
+    count()                       how many entries
+    clear()                       remove everything (Redis: with this prefix)
+    purge()                       remove what has expired now; returns how many
+                                  (Redis does it by itself: 0)
+    stats()                       a hash: hits, misses, sets, deletes, and for
+                                  Cache expired, evicted, entries, bytes
+
+C<get_or_set>: when FUNC throws, nothing is stored and the error goes to the
+caller. When several threads ask for a missing key, one calls FUNC and the
+others wait for its value; if it throws, the next one tries. (With
+C<Cache::Redis> that holds within one process, not between processes.) Asking for
+the same key inside FUNC is an error.
+
+=head1 LIMITS
+
+C<Cache> stores a reference as it is: whoever changes the array or hash changes
+the cached one. C<Cache::Redis> stores a copy: strings, numbers, undef, and
+arrays and hashes of them; an object or a function is an error. The data is read
+back as it is found, so only trusted programs may write to that Redis database.
+
+An expired entry takes up space until it is asked for, pushed out or purged.
+C<keys> of a C<Cache::Redis> walks through the whole database.
+
+=head1 SEE ALSO
+
+L<Redis>, L<Memoize>
+
+=cut
+
+package Cache;
+
+# (The functions of this package that are neither private nor listed above are
+# for Cache::Redis.)
+
+private func number_option(str $name, scalar $v, int $whole, num $least) num {
+    if (!defined($v) || ref($v) ne "" || !(("" . $v) =~ ($whole ? /^[0-9]{1,15}$/ : /^[0-9]{1,12}(\.[0-9]+)?$/)) || $v < $least) {
+        throw "Cache: " . $name . " must be " . ($whole ? "a whole number" : "a number") . " of at least " . $least . ", not '" . (defined($v) ? $v : "undef") . "'";
+    }
+    return $v + 0;
+}
+
+func options(str $class, scalar $defaults, scalar $args) scalar {
+    my hash %o = %{$defaults};
+    if (scalar(@{$args}) % 2 == 1) { throw $class . ": new() takes name => value pairs"; }
+    for (my int $i = 0; $i < scalar(@{$args}); $i += 2) {
+        my str $k = "" . $args->[$i];
+        if (!exists($o{$k})) { throw $class . ": unknown option '" . $k . "'"; }
+        $o{$k} = $args->[$i + 1];
+    }
+    foreach my str $f ("size", "clock") {
+        if (exists($o{$f}) && defined($o{$f}) && ref($o{$f}) ne "CODE") { throw $class . ": " . $f . " must be a function"; }
+    }
+    $o{"ttl"} = Cache::number_option("ttl", $o{"ttl"}, 0, 0);
+    $o{"lock"} = async::mutex();
+    $o{"pid"} = core::getpid();
+    $o{"busy"} = {};
+    $o{"hits"} = 0;
+    $o{"misses"} = 0;
+    $o{"sets"} = 0;
+    $o{"deletes"} = 0;
+    return \%o;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $o = Cache::options("Cache", { "max" => 1000, "max_bytes" => undef, "ttl" => 0, "size" => undef, "clock" => undef }, \@args);
+    $o->{"max"} = int(Cache::number_option("max", $o->{"max"}, 1, 1));
+    if (defined($o->{"max_bytes"})) { $o->{"max_bytes"} = int(Cache::number_option("max_bytes", $o->{"max_bytes"}, 1, 1)); }
+    $o->{"expired"} = 0;
+    $o->{"evicted"} = 0;
+    my scalar $self = bless($o, "Cache");
+    Cache::wipe($self);
+    return $self;
+}
+
+# Entries live in arrays, one place each; "next" and "prev" chain them from the
+# last used to the first to go. Place 0 is the ring's start, not an entry.
+private func wipe(scalar $self) void {
+    $self->{"where"} = {};
+    $self->{"key"} = [undef];
+    $self->{"value"} = [undef];
+    $self->{"until"} = [0];
+    $self->{"bytes_of"} = [0];
+    $self->{"next"} = [0];
+    $self->{"prev"} = [0];
+    $self->{"free"} = [];
+    $self->{"entries"} = 0;
+    $self->{"bytes"} = 0;
+}
+
+private func now(scalar $self) num {
+    return defined($self->{"clock"}) ? $self->{"clock"}->() : core::mono_ms() / 1000;
+}
+
+# In a forked child a lock may be held by a thread that is not there
+func lock_it(scalar $self) void {
+    if ($self->{"pid"} != core::getpid()) {
+        $self->{"pid"} = core::getpid();
+        $self->{"lock"} = async::mutex();
+        $self->{"busy"} = {};
+    }
+    async::lock($self->{"lock"});
+}
+
+func unlock_it(scalar $self) void { async::unlock($self->{"lock"}); }
+
+func check_key(scalar $key) str {
+    if (!defined($key) || ref($key) ne "") { throw "Cache: a key must be a string"; }
+    return "" . $key;
+}
+
+func ttl_of(scalar $self, scalar $ttl) num {
+    return defined($ttl) ? Cache::number_option("the time to live", $ttl, 0, 0) : $self->{"ttl"};
+}
+
+private func measure(scalar $v, int $depth) int {
+    if (!defined($v)) { return 0; }
+    if ($depth > 100) { throw "Cache: a value nested more than 100 deep has no size (give a size function)"; }
+    my str $r = reftype($v) // "";
+    if ($r eq "ARRAY") {
+        my int $n = 16;
+        foreach my scalar $x (@{$v}) { $n += 16 + Cache::measure($x, $depth + 1); }
+        return $n;
+    }
+    if ($r eq "HASH") {
+        my int $n = 16;
+        foreach my str $k (keys(%{$v})) { $n += 16 + core::byte_length($k) + Cache::measure($v->{$k}, $depth + 1); }
+        return $n;
+    }
+    if ($r ne "") { return 16; }
+    return typeof($v) eq "str" ? core::byte_length($v) : 8;
+}
+
+# --- with the lock held
+
+private func unlink_at(scalar $self, int $i) void {
+    my int $n = $self->{"next"}->[$i];
+    my int $p = $self->{"prev"}->[$i];
+    $self->{"next"}->[$p] = $n;
+    $self->{"prev"}->[$n] = $p;
+}
+
+private func link_first(scalar $self, int $i) void {
+    my int $n = $self->{"next"}->[0];
+    $self->{"next"}->[$i] = $n;
+    $self->{"prev"}->[$i] = 0;
+    $self->{"prev"}->[$n] = $i;
+    $self->{"next"}->[0] = $i;
+}
+
+# Takes an entry out and returns its value, which the caller drops after
+# unlocking: a DESTROY may use the cache
+private func remove_at(scalar $self, int $i) scalar {
+    my scalar $v = $self->{"value"}->[$i];
+    Cache::unlink_at($self, $i);
+    delete($self->{"where"}->{$self->{"key"}->[$i]});
+    $self->{"bytes"} = $self->{"bytes"} - $self->{"bytes_of"}->[$i];
+    $self->{"key"}->[$i] = undef;
+    $self->{"value"}->[$i] = undef;
+    push(@{$self->{"free"}}, $i);
+    $self->{"entries"} -= 1;
+    return $v;
+}
+
+# The place of a live entry, or 0
+private func find(scalar $self, str $key, num $now, scalar $gone) int {
+    my scalar $i = $self->{"where"}->{$key};
+    if (!defined($i)) { return 0; }
+    my num $until = $self->{"until"}->[$i];
+    if ($until > 0 && $now >= $until) {
+        push(@{$gone}, Cache::remove_at($self, $i));
+        $self->{"expired"} += 1;
+        return 0;
+    }
+    return $i;
+}
+
+private func store(scalar $self, str $key, scalar $value, int $size, num $until, scalar $gone) int {
+    my scalar $old = $self->{"where"}->{$key};
+    if (defined($old)) { push(@{$gone}, Cache::remove_at($self, $old)); }
+    if (defined($self->{"max_bytes"}) && $size > $self->{"max_bytes"}) { return 0; }
+    while ($self->{"entries"} >= $self->{"max"}
+            || (defined($self->{"max_bytes"}) && $self->{"bytes"} + $size > $self->{"max_bytes"})) {
+        push(@{$gone}, Cache::remove_at($self, $self->{"prev"}->[0]));
+        $self->{"evicted"} += 1;
+    }
+    my int $i = scalar(@{$self->{"free"}}) > 0 ? pop(@{$self->{"free"}}) : scalar(@{$self->{"key"}});
+    $self->{"key"}->[$i] = $key;
+    $self->{"value"}->[$i] = $value;
+    $self->{"until"}->[$i] = $until;
+    $self->{"bytes_of"}->[$i] = $size;
+    $self->{"where"}->{$key} = $i;
+    $self->{"bytes"} = $self->{"bytes"} + $size;
+    Cache::link_first($self, $i);
+    $self->{"entries"} += 1;
+    $self->{"sets"} += 1;
+    return 1;
+}
+
+# --- the calls
+
+# [1, VALUE] or [0]
+private func look(scalar $self, str $key, int $count) scalar {
+    my array @gone = ();
+    my num $now = Cache::now($self);
+    my scalar $r = [0];
+    Cache::lock_it($self);
+    my int $i = Cache::find($self, $key, $now, \@gone);
+    if ($i > 0) {
+        $r = [1, $self->{"value"}->[$i]];
+        if ($self->{"next"}->[0] != $i) {
+            Cache::unlink_at($self, $i);
+            Cache::link_first($self, $i);
+        }
+    }
+    if ($count) {
+        if ($i > 0) { $self->{"hits"} += 1; } else { $self->{"misses"} += 1; }
+    }
+    Cache::unlock_it($self);
+    return $r;
+}
+
+func get(scalar $self, scalar $key) scalar {
+    my scalar $r = Cache::look($self, Cache::check_key($key), 1);
+    return $r->[1];
+}
+
+func has(scalar $self, scalar $key) int {
+    my str $k = Cache::check_key($key);
+    my array @gone = ();
+    my num $now = Cache::now($self);
+    Cache::lock_it($self);
+    my int $i = Cache::find($self, $k, $now, \@gone);
+    Cache::unlock_it($self);
+    return $i > 0 ? 1 : 0;
+}
+
+private func put(scalar $self, scalar $key, scalar $value, scalar $ttl, int $only_new) int {
+    my str $k = Cache::check_key($key);
+    my num $t = Cache::ttl_of($self, $ttl);
+    my num $now = Cache::now($self);
+    my int $size = 0;
+    if (defined($self->{"max_bytes"})) {
+        $size = core::byte_length($k) + (defined($self->{"size"}) ? int(Cache::number_option("a value's size", $self->{"size"}->($value), 0, 0)) : Cache::measure($value, 0));
+    }
+    my array @gone = ();
+    my int $ok = 0;
+    Cache::lock_it($self);
+    if (!$only_new || Cache::find($self, $k, $now, \@gone) == 0) {
+        $ok = Cache::store($self, $k, $value, $size, $t > 0 ? $now + $t : 0, \@gone);
+    }
+    Cache::unlock_it($self);
+    return $ok;
+}
+
+func set(scalar $self, scalar $key, scalar $value, scalar $ttl = undef) int { return Cache::put($self, $key, $value, $ttl, 0); }
+
+func add(scalar $self, scalar $key, scalar $value, scalar $ttl = undef) int { return Cache::put($self, $key, $value, $ttl, 1); }
+
+func delete(scalar $self, scalar $key) int {
+    my str $k = Cache::check_key($key);
+    my array @gone = ();
+    my num $now = Cache::now($self);
+    Cache::lock_it($self);
+    my int $i = Cache::find($self, $k, $now, \@gone);
+    if ($i > 0) {
+        push(@gone, Cache::remove_at($self, $i));
+        $self->{"deletes"} += 1;
+    }
+    Cache::unlock_it($self);
+    return $i > 0 ? 1 : 0;
+}
+
+func get_or_set(scalar $self, scalar $key, scalar ...@more) scalar {
+    my str $k = Cache::check_key($key);
+    my int $n = scalar(@more);
+    if ($n < 1 || $n > 2 || ref($more[$n - 1]) ne "CODE") { throw "Cache: get_or_set() takes a key, a time to live if wanted, and a function"; }
+    my scalar $code = $more[$n - 1];
+    my scalar $ttl = $n == 2 ? $more[0] : undef;
+    $self->check_ttl($ttl);
+    my scalar $r = $self->look($k, 1);
+    while (!$r->[0]) {
+        my scalar $wait = undef;
+        Cache::lock_it($self);
+        my scalar $b = $self->{"busy"}->{$k};
+        if (!defined($b)) { $self->{"busy"}->{$k} = { "thread" => thread::self(), "waiting" => [] }; }
+        elsif ($b->{"thread"} == thread::self()) {
+            Cache::unlock_it($self);
+            throw "Cache: get_or_set('" . $k . "') inside its own function";
+        } else {
+            $wait = async::channel(1);
+            push(@{$b->{"waiting"}}, $wait);
+        }
+        Cache::unlock_it($self);
+        if (defined($wait)) {
+            $r = async::recv($wait);
+            next;
+        }
+        # it may have been stored just before this thread's turn
+        my scalar $failed = undef;
+        my scalar $error = undef;
+        try {
+            $r = $self->look($k, 0);
+            if (!$r->[0]) {
+                my scalar $v = $code->();
+                $r = [1, $v];
+                $self->set($k, $v, $ttl);
+            }
+        } catch ($e) {
+            $failed = 1;
+            $error = $e;
+        }
+        Cache::lock_it($self);
+        my scalar $mine = $self->{"busy"}->{$k};
+        delete($self->{"busy"}->{$k});
+        Cache::unlock_it($self);
+        if (defined($mine)) {
+            foreach my scalar $ch (@{$mine->{"waiting"}}) { async::send($ch, $failed ? [0] : $r); }
+        }
+        if ($failed) { throw $error; }
+    }
+    return $r->[1];
+}
+
+private func check_ttl(scalar $self, scalar $ttl) void { Cache::ttl_of($self, $ttl); }
+
+func keys(scalar $self) array {
+    my num $now = Cache::now($self);
+    my array @out = ();
+    Cache::lock_it($self);
+    my int $i = $self->{"next"}->[0];
+    while ($i > 0) {
+        my num $until = $self->{"until"}->[$i];
+        if ($until == 0 || $now < $until) { push(@out, $self->{"key"}->[$i]); }
+        $i = $self->{"next"}->[$i];
+    }
+    Cache::unlock_it($self);
+    return @out;
+}
+
+func count(scalar $self) int {
+    my array @k = $self->keys();
+    return scalar(@k);
+}
+
+func clear(scalar $self) void {
+    Cache::lock_it($self);
+    my scalar $old = $self->{"value"};
+    Cache::wipe($self);
+    Cache::unlock_it($self);
+    $old = undef;
+}
+
+func purge(scalar $self) int {
+    my num $now = Cache::now($self);
+    my array @gone = ();
+    Cache::lock_it($self);
+    my int $i = $self->{"next"}->[0];
+    while ($i > 0) {
+        my int $n = $self->{"next"}->[$i];
+        my num $until = $self->{"until"}->[$i];
+        if ($until > 0 && $now >= $until) { push(@gone, Cache::remove_at($self, $i)); }
+        $i = $n;
+    }
+    my int $count = scalar(@gone);
+    $self->{"expired"} += $count;
+    Cache::unlock_it($self);
+    return $count;
+}
+
+func stats(scalar $self) scalar {
+    Cache::lock_it($self);
+    my hash %s = ();
+    foreach my str $k ("hits", "misses", "sets", "deletes", "expired", "evicted", "bytes", "entries") { $s{$k} = $self->{$k}; }
+    Cache::unlock_it($self);
+    return \%s;
+}
+
+package Cache::Redis;
+extends Cache;
+
+use Storable;
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $o = Cache::options("Cache::Redis", { "redis" => undef, "prefix" => "cache:", "ttl" => 0 }, \@args);
+    if (ref($o->{"redis"}) eq "" || !blessed($o->{"redis"})) { throw "Cache::Redis: redis must be a Redis object"; }
+    if (!defined($o->{"prefix"}) || ref($o->{"prefix"}) ne "") { throw "Cache::Redis: prefix must be a string"; }
+    $o->{"wire"} = async::mutex();
+    return bless($o, "Cache::Redis");
+}
+
+# One command at a time on the connection
+private func ask(scalar $self, scalar ...@words) scalar {
+    if ($self->{"pid"} != core::getpid()) {
+        $self->{"wire"} = async::mutex();
+        Cache::lock_it($self);
+        Cache::unlock_it($self);
+    }
+    my scalar $r = undef;
+    async::lock($self->{"wire"});
+    try { $r = $self->{"redis"}->command(@words); }
+    catch ($e) {
+        async::unlock($self->{"wire"});
+        throw $e;
+    }
+    async::unlock($self->{"wire"});
+    return $r;
+}
+
+private func add_to(scalar $self, str $counter) void {
+    Cache::lock_it($self);
+    $self->{$counter} += 1;
+    Cache::unlock_it($self);
+}
+
+private func check_plain(scalar $v, int $depth) void {
+    if ($depth > 100) { throw "Cache::Redis: the value is nested more than 100 deep"; }
+    my str $r = ref($v);
+    if ($r eq "") { return; }
+    if ($r eq "ARRAY") { foreach my scalar $x (@{$v}) { Cache::Redis::check_plain($x, $depth + 1); } return; }
+    if ($r eq "HASH") { foreach my str $k (keys(%{$v})) { Cache::Redis::check_plain($v->{$k}, $depth + 1); } return; }
+    throw "Cache::Redis: a value of type " . $r . " cannot be stored";
+}
+
+# The first byte says what follows: s bytes, t text in UTF-8, i and n
+# numbers, u undef, r an array or hash in Storable's format
+private func pack_value(scalar $v) str {
+    if (!defined($v)) { return "u"; }
+    if (ref($v) ne "") {
+        Cache::Redis::check_plain($v, 0);
+        return "r" . Storable::nfreeze($v);
+    }
+    my str $t = typeof($v);
+    if ($t eq "int") { return "i" . $v; }
+    if ($t eq "num") { return "n" . sprintf("%.17g", $v); }
+    my str $s = "" . $v;
+    return length($s) == core::byte_length($s) ? "s" . $s : "t" . core::pack("a*", $s);
+}
+
+private func unpack_value(str $raw) scalar {
+    my str $kind = core::byte_substr($raw, 0, 1);
+    my str $rest = core::byte_substr($raw, 1, core::byte_length($raw));
+    if ($kind eq "s") { return $rest; }
+    if ($kind eq "t") { return core::pack("U0a*", $rest); }
+    if ($kind eq "i") { return int($rest); }
+    if ($kind eq "n") { return num($rest); }
+    if ($kind eq "u") { return undef; }
+    if ($kind eq "r") { return Storable::thaw($rest); }
+    throw "Cache::Redis: the server has a value this module did not store";
+}
+
+private func look(scalar $self, str $key, int $count) scalar {
+    my scalar $raw = Cache::Redis::ask($self, "GET", $self->{"prefix"} . $key);
+    if ($count) { Cache::Redis::add_to($self, defined($raw) ? "hits" : "misses"); }
+    if (!defined($raw)) { return [0]; }
+    my scalar $v = Cache::Redis::unpack_value($raw);
+    return [1, $v];
+}
+
+func get(scalar $self, scalar $key) scalar {
+    my scalar $r = Cache::Redis::look($self, Cache::check_key($key), 1);
+    return $r->[1];
+}
+
+func has(scalar $self, scalar $key) int {
+    my scalar $n = Cache::Redis::ask($self, "EXISTS", $self->{"prefix"} . Cache::check_key($key));
+    return $n > 0 ? 1 : 0;
+}
+
+private func put(scalar $self, scalar $key, scalar $value, scalar $ttl, int $only_new) int {
+    my array @words = ("SET", $self->{"prefix"} . Cache::check_key($key), Cache::Redis::pack_value($value));
+    my num $t = Cache::ttl_of($self, $ttl);
+    if ($t > 0) {
+        my int $ms = int($t * 1000);
+        push(@words, "PX", $ms < 1 ? 1 : $ms);
+    }
+    if ($only_new) { push(@words, "NX"); }
+    my scalar $r = Cache::Redis::ask($self, @words);
+    if (!defined($r)) { return 0; }
+    Cache::Redis::add_to($self, "sets");
+    return 1;
+}
+
+func set(scalar $self, scalar $key, scalar $value, scalar $ttl = undef) int { return Cache::Redis::put($self, $key, $value, $ttl, 0); }
+
+func add(scalar $self, scalar $key, scalar $value, scalar $ttl = undef) int { return Cache::Redis::put($self, $key, $value, $ttl, 1); }
+
+func delete(scalar $self, scalar $key) int {
+    my scalar $n = Cache::Redis::ask($self, "DEL", $self->{"prefix"} . Cache::check_key($key));
+    if ($n > 0) { Cache::Redis::add_to($self, "deletes"); }
+    return $n > 0 ? 1 : 0;
+}
+
+# Calls FUNC with each batch of keys, as they are on the server
+private func walk(scalar $self, scalar $code) void {
+    my str $pattern = $self->{"prefix"};
+    $pattern =~ s/([*?\[\]\\])/\\$1/g;
+    my str $cursor = "0";
+    while (1) {
+        my scalar $r = Cache::Redis::ask($self, "SCAN", $cursor, "MATCH", $pattern . "*", "COUNT", 500);
+        $cursor = "" . $r->[0];
+        $code->($r->[1]);
+        if ($cursor eq "0") { return; }
+    }
+}
+
+func keys(scalar $self) array {
+    my hash %seen = ();
+    my int $skip = core::byte_length($self->{"prefix"});
+    Cache::Redis::walk($self, func (scalar $batch) {
+        foreach my str $k (@{$batch}) { $seen{core::byte_substr($k, $skip, core::byte_length($k))} = 1; }
+        return;
+    });
+    return keys(%seen);
+}
+
+func clear(scalar $self) void {
+    Cache::Redis::walk($self, func (scalar $batch) {
+        if (scalar(@{$batch}) > 0) { Cache::Redis::ask($self, "UNLINK", ...@{$batch}); }
+        return;
+    });
+}
+
+func purge(scalar $self) int { return 0; }
+
+func stats(scalar $self) scalar {
+    Cache::lock_it($self);
+    my hash %s = ();
+    foreach my str $k ("hits", "misses", "sets", "deletes") { $s{$k} = $self->{$k}; }
+    Cache::unlock_it($self);
+    return \%s;
+}

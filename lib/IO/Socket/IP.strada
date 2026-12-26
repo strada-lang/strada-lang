@@ -1,0 +1,364 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+IO::Socket::IP - TCP sockets over IPv6 and IPv4
+
+=head1 SYNOPSIS
+
+    use IO::Socket::IP;
+
+    my $srv = IO::Socket::IP->new(LocalHost => "::1", LocalPort => 0, Listen => 5);
+    my $c = IO::Socket::IP->new(PeerHost => "::1", PeerPort => $srv->sockport(), Timeout => 10);
+    if (!defined($c)) { die("connect: " . IO::Socket::errstr() . "\n"); }
+    $c->print("hello\n");
+    my $s = $srv->accept();
+    print($s->getline());                    # hello
+    say($s->peerhost());                     # ::1
+
+=head1 DESCRIPTION
+
+A TCP socket object that works with IPv6 and IPv4 addresses and with host
+names that have both. The interface is that of Perl's IO::Socket::IP; the
+reading and writing methods are those of L<IO::Socket>.
+
+=head2 IO::Socket::IP->new(NAME => VALUE, ...)
+
+To connect: C<PeerHost> (or C<PeerAddr>; C<"host:port">, C<"[::1]:port"> and
+C<"[::1]"> are accepted) and C<PeerPort> (or C<PeerService>). A host name is
+looked up and its addresses are tried in turn until one accepts. With one
+argument, that argument is the PeerHost.
+
+To listen: C<Listen> (queue length) with C<LocalHost> (or C<LocalAddr>) and
+C<LocalPort> (or C<LocalService>). C<LocalPort> 0 lets the system choose:
+C<sockport()> says which. Without LocalHost, or with C<"::">, the socket takes
+IPv6 and IPv4 connections; C<"0.0.0.0"> takes IPv4 only.
+
+C<Timeout> is in seconds: for the connection attempt to each address, and
+then for reads, writes and accept(). C<Family> is 2 (C<AF_INET>) or
+C<IO::Socket::IP::AF_INET6()> and limits the addresses tried.
+
+A port may be a number or a service name (C<"http">); a name followed by a
+number in parentheses (C<"http(80)">) uses the number when the system does
+not know the name.
+
+Returns undef when no socket could be made; C<IO::Socket::errstr()> has the
+reason, for example C<"Connection refused"> or C<"Name or service not known">.
+
+=head2 Methods
+
+C<peerhost()> C<peerport()> C<sockhost()> C<sockport()> are addresses as text
+and port numbers. C<peerservice()> and C<sockservice()> are the port numbers too.
+C<sockdomain()> is 2 or C<AF_INET6()>.
+
+=head2 IO::Socket::IP->split_addr(TEXT)
+
+C<"host:port"> as the list (HOST, PORT); PORT is undef when there is none.
+
+=head2 IO::Socket::IP->join_addr(HOST, PORT)
+
+The reverse; an IPv6 address gets its brackets.
+
+=head2 IO::Socket::IP::addresses(HOST)
+
+The numeric addresses that new() would try for HOST, in order; an empty list
+when the name is not known. (Not in Perl.)
+
+=head1 DIFFERENCES FROM PERL
+
+=over 4
+
+=item * new() stores the reason of a failure in C<IO::Socket::errstr()>, not C<$@>.
+
+=item * For a name with several IPv6 addresses only the first one is tried,
+then every IPv4 address (the runtime's lookup gives no more).
+
+=item * A connecting socket cannot be bound (LocalHost without Listen throws).
+
+=item * TCP only: Proto other than "tcp" and Type other than SOCK_STREAM throw;
+use L<IO::Socket::INET> for UDP. Blocking => 0, V6Only, PeerAddrInfo,
+LocalAddrInfo, GetAddrInfoFlags, Broadcast and Sockopts throw as well, and
+so does any unknown name.
+
+=item * peerservice() and sockservice() never look up a service name.
+
+=back
+
+=head1 SEE ALSO
+
+L<IO::Socket>, L<IO::Socket::INET>, L<IO::Socket::SSL>, L<IO::Select>
+
+=cut
+
+package IO::Socket::IP;
+version "1.0.0";
+
+use IO::Socket;
+use IO::Socket::INET;
+extends IO::Socket::INET;
+
+func AF_INET() int { return 2; }
+
+# The number differs between systems; learned from the name Linux uses.
+func AF_INET6() int { return core::uname()->{"sysname"} eq "Linux" ? 10 : (core::uname()->{"sysname"} eq "Darwin" ? 30 : 28); }
+
+private func is_v4(str $a) int {
+    return $a =~ /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/ ? 1 : 0;
+}
+
+func split_addr(scalar $class, scalar $addr) array {
+    my str $a = "" . $addr;
+    my array @r = ($a, undef);
+    if ($a =~ /^\[([^\]]*)\](?::([^:]*))?$/) {
+        @r = ($1, $2);
+    } elsif ($a =~ /^([^:]*):([^:]*)$/) {
+        @r = ($1, $2);
+    }
+    if (defined($r[1]) && $r[1] eq "") {
+        $r[1] = undef;
+    }
+    return @r;
+}
+
+func join_addr(scalar $class, scalar $host, scalar $port) str {
+    my str $h = "" . $host;
+    if (index($h, ":") >= 0) {
+        $h = "[" . $h . "]";
+    }
+    return defined($port) ? $h . ":" . $port : $h;
+}
+
+func addresses(str $host) array {
+    my array @out = ();
+    my str $h = $host;
+    if ($h =~ /^\[(.*)\]$/) {
+        $h = $1;
+    }
+    if ($h eq "" || index($h, core::byte(0)) >= 0) {
+        return @out;
+    }
+    if (IO::Socket::IP::is_v4($h) || index($h, ":") >= 0) {
+        push(@out, $h);
+        return @out;
+    }
+    my scalar $first = core::getaddrinfo($h, "");
+    if (defined($first) && "" . $first ne "") {
+        push(@out, "" . $first);
+    }
+    my scalar $v4 = core::gethostbyname_all($h);
+    if (defined($v4)) {
+        foreach my $a (@{$v4}) {
+            if (scalar(@out) == 0 || $out[0] ne "" . $a) {
+                push(@out, "" . $a);
+            }
+        }
+    }
+    if (lc($h) eq "localhost") {
+        # both loopback addresses, whatever the hosts file lists
+        foreach my str $lo ("127.0.0.1", "::1") {
+            my int $have = 0;
+            foreach my $a (@out) {
+                if ($a eq $lo) { $have = 1; }
+            }
+            if ($have == 0) { push(@out, $lo); }
+        }
+    }
+    return @out;
+}
+
+# A connection to one numeric address: [SOCKET, undef] or [undef, REASON]
+private func connect_one(str $ip, int $port, int $ms) array {
+    my scalar $sock = core::socket_try_connect($ip, $port);
+    if (!defined($sock)) {
+        my int $en = core::errno();
+        return (undef, $en == 0 ? "cannot connect" : core::strerror($en));
+    }
+    my int $fd = core::socket_fd($sock);
+    my hash %pe = ("fd" => $fd, "events" => 4);
+    my int $n = core::poll([\%pe], $ms);
+    if ($n == 0) {
+        core::socket_close($sock);
+        return (undef, "Connection timed out");
+    }
+    my int $err = IO::Socket::IP::so_error($fd);
+    if ($err != 0) {
+        core::socket_close($sock);
+        return (undef, core::strerror($err));
+    }
+    if (core::socket_connect_check($sock) != 0) {
+        core::socket_close($sock);
+        return (undef, "Connection failed");
+    }
+    return ($sock, undef);
+}
+
+# The pending error of a socket (SO_ERROR), 0 when there is none
+private func so_error(int $fd) int {
+    if (core::uname()->{"sysname"} eq "Linux") {
+        return core::getsockopt($fd, 1, 4);
+    }
+    return core::getsockopt($fd, 65535, 4103);
+}
+
+# A port number from a number, a service name or "name(number)"; -1 when
+# there is none
+private func port_number(scalar $p) int {
+    my str $t = defined($p) ? "" . $p : "";
+    if ($t =~ /^[0-9]{1,5}$/) {
+        return int($t) <= 65535 ? int($t) : -1;
+    }
+    my int $dflt = -1;
+    if ($t =~ /^([^()]+)\(([0-9]{1,5})\)$/) {
+        $dflt = int($2);
+        $t = $1;
+    }
+    if ($t eq "" || $t !~ /^[A-Za-z0-9_-]+$/) {
+        return -1;
+    }
+    my scalar $n = core::getservbyname($t, "tcp");
+    return defined($n) ? int($n) : $dflt;
+}
+
+private func pick(scalar $a, str $one, str $two) scalar {
+    if (exists($a->{$one}) && defined($a->{$one})) {
+        return $a->{$one};
+    }
+    return exists($a->{$two}) ? $a->{$two} : undef;
+}
+
+# connect_any(HOST, PORT, TIMEOUT, FAMILY) - a runtime socket connected to
+# the first address of HOST that accepts, or undef (IO::Socket::errstr()).
+# TIMEOUT in seconds, undef or 0: no limit. FAMILY 0: any.
+func connect_any(str $host, int $port, scalar $timeout, int $family) scalar {
+    my int $ms = defined($timeout) && $timeout > 0 ? int($timeout * 1000) : -1;
+    if ($ms == 0) {
+        $ms = 1;
+    }
+    my array @ips = IO::Socket::IP::addresses($host);
+    if (scalar(@ips) == 0) {
+        IO::Socket::set_errstr("Name or service not known");
+        return undef;
+    }
+    my str $why = "No address of the wanted family";
+    foreach my str $ip (@ips) {
+        if ($family == 2 && IO::Socket::IP::is_v4($ip) == 0) { next; }
+        if ($family != 0 && $family != 2 && IO::Socket::IP::is_v4($ip) == 1) { next; }
+        my array @got = IO::Socket::IP::connect_one($ip, $port, $ms);
+        if (defined($got[0])) {
+            return $got[0];
+        }
+        $why = "" . $got[1];
+    }
+    IO::Socket::set_errstr($why);
+    return undef;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = IO::Socket::args_hash("PeerHost", @args);
+    foreach my str $k (keys(%a)) {
+        if ($k !~ /^(PeerHost|PeerAddr|PeerPort|PeerService|LocalHost|LocalAddr|LocalPort|LocalService|Listen|Timeout|Family|Proto|Type|Blocking|ReuseAddr|ReusePort|MultiHomed)$/) {
+            die("IO::Socket::IP: " . $k . " is not supported\n");
+        }
+    }
+    if (defined($a{"Proto"}) && lc("" . $a{"Proto"}) ne "tcp" && "" . $a{"Proto"} ne "6") {
+        die("IO::Socket::IP: Proto '" . $a{"Proto"} . "' is not supported (tcp only)\n");
+    }
+    if (defined($a{"Type"}) && "" . $a{"Type"} ne "1") {
+        die("IO::Socket::IP: Type is not supported (stream sockets only)\n");
+    }
+    if (exists($a{"Blocking"}) && !$a{"Blocking"}) {
+        die("IO::Socket::IP: Blocking => 0 is not supported\n");
+    }
+    my int $family = defined($a{"Family"}) ? int($a{"Family"}) : 0;
+    if ($family != 0 && $family != 2 && $family != IO::Socket::IP::AF_INET6()) {
+        die("IO::Socket::IP: Family must be AF_INET or AF_INET6\n");
+    }
+    my str $cls = ref($class) ne "" ? ref($class) : "" . $class;
+    my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+    my scalar $peer = IO::Socket::IP::pick(\%a, "PeerHost", "PeerAddr");
+    my scalar $pport = IO::Socket::IP::pick(\%a, "PeerPort", "PeerService");
+    my scalar $local = IO::Socket::IP::pick(\%a, "LocalHost", "LocalAddr");
+    my scalar $lport = IO::Socket::IP::pick(\%a, "LocalPort", "LocalService");
+    if (defined($peer)) {
+        if (defined($local) || defined($lport) || defined($a{"Listen"})) {
+            die("IO::Socket::IP: binding a connecting socket to a local address is not supported\n");
+        }
+        my array @hp = IO::Socket::IP->split_addr($peer);
+        if (!defined($pport)) {
+            $pport = $hp[1];
+        }
+        my int $port = IO::Socket::IP::port_number($pport);
+        if ($port < 0) {
+            IO::Socket::set_errstr("Servname not supported for ai_socktype");
+            return undef;
+        }
+        my scalar $sock = IO::Socket::IP::connect_any("" . $hp[0], $port, $timeout, $family);
+        if (!defined($sock)) {
+            return undef;
+        }
+        my scalar $self = IO::Socket::wrap($cls, $sock, 0);
+        $self->{"timeout"} = $timeout;
+        return $self;
+    }
+    if (!defined($a{"Listen"}) || int($a{"Listen"}) <= 0) {
+        die("IO::Socket::IP: give PeerHost to connect, or Listen to listen\n");
+    }
+    my str $host = $family == 2 ? "0.0.0.0" : "";
+    if (defined($local)) {
+        my array @hp = IO::Socket::IP->split_addr($local);
+        $host = "" . $hp[0];
+        if (!defined($lport)) {
+            $lport = $hp[1];
+        }
+    }
+    my int $port = defined($lport) ? IO::Socket::IP::port_number($lport) : 0;
+    if ($port < 0) {
+        IO::Socket::set_errstr("Servname not supported for ai_socktype");
+        return undef;
+    }
+    my scalar $sock = core::socket_server_host($host, $port, int($a{"Listen"}));
+    if (!defined($sock)) {
+        IO::Socket::set_errstr(core::strerror(core::errno()));
+        return undef;
+    }
+    my scalar $self = IO::Socket::wrap($cls, $sock, 1);
+    $self->{"timeout"} = $timeout;
+    return $self;
+}
+
+# An IPv4 client of a socket that takes both families is "::ffff:1.2.3.4"
+# to the system; it is reported as 1.2.3.4
+private func plain_v4(scalar $h) scalar {
+    if (defined($h) && "" . $h =~ /^::ffff:([0-9.]+)$/i) {
+        return $1;
+    }
+    return $h;
+}
+
+func peerhost(scalar $self) scalar { return IO::Socket::IP::plain_v4(IO::Socket::INET::peerhost($self)); }
+func sockhost(scalar $self) scalar { return IO::Socket::IP::plain_v4(IO::Socket::INET::sockhost($self)); }
+func peerservice(scalar $self) scalar { return IO::Socket::INET::peerport($self); }
+func sockservice(scalar $self) scalar { return IO::Socket::INET::sockport($self); }
+
+func sockdomain(scalar $self) scalar {
+    my scalar $h = IO::Socket::INET::sockhost($self);
+    if (!defined($h)) {
+        return undef;
+    }
+    return IO::Socket::IP::is_v4("" . $h) ? 2 : IO::Socket::IP::AF_INET6();
+}

@@ -1,0 +1,238 @@
+# PDF, PDF::TrueType, PDF::Image. The files that these modules write were
+# checked with qpdf, pdftotext, pdffonts, pdftoppm and pypdf: t/pdf_test/run.sh
+# does it again where those programs are installed. This program needs none: it
+# prints the uncompressed file of a small document, with a font and pictures
+# made here, the breaking of lines and tables, and the errors.
+use PDF;
+
+func wrong(str $what, scalar $f) void {
+    try { $f->(); say($what . ": ACCEPTED"); } catch ($e) { say($what . ": " . $e); }
+}
+
+# a font with a square for A, a triangle for U+1F600 and both for U+00C4
+func font(hash %change) str {
+    my str $sq = core::pack("n*", 1, 100, 0, 600, 700, 3, 0) . core::pack("C*", 1, 1, 1, 1) . core::pack("n*", 100, 500, 0, 65036, 0, 0, 700, 0);
+    my str $tri = core::pack("n*", 1, 0, 0, 500, 500, 2, 0) . core::pack("C*", 1, 1, 1, 0) . core::pack("n*", 0, 250, 250, 0, 500, 65036) . core::pack("n", 0);
+    my str $both = core::pack("n*", 65535, 0, 0, 600, 700) . core::pack("n*", 0x22, 1) . core::pack("C*", 0, 0) . core::pack("n*", 0x02, 2) . core::pack("C*", 5, 5);
+    my array @g = ($sq, $sq, $tri, $both, $sq);
+    my array @loca = (0);
+    my str $glyf = "";
+    foreach my str $x (@g) {
+        $x = $x . ("\x00" x ((4 - core::byte_length($x) % 4) % 4));
+        $glyf = $glyf . $x;
+        push(@loca, core::byte_length($glyf));
+    }
+    my str $name = "TinyFont";
+    my hash %t = (
+        "head" => core::pack("N4n2x16n4nnnnn", 0x10000, 0x10000, 0, 0x5F0F3CF5, 0, 1000, 0, 0, 600, 700, 0, 8, 2, 1, 0),
+        "hhea" => core::pack("Nn3x24n", 0x10000, 800, 65336, 0, 3),
+        "maxp" => core::pack("Nn", 0x10000, 5) . ("\x00" x 26),
+        "hmtx" => core::pack("n*", 500, 0, 700, 100, 600, 0, 0, 0),
+        "loca" => core::pack("N*", @loca),
+        "glyf" => $glyf,
+        "cmap" => core::pack("nnnnN", 0, 1, 3, 10, 12) . core::pack("nnNNN", 12, 0, 16 + 12 * 4, 0, 4)
+            . core::pack("N*", 0x20, 0x20, 4, 0x41, 0x41, 1, 0xC4, 0xC4, 3, 0x1F600, 0x1F600, 2),
+        "name" => core::pack("n3", 0, 1, 18) . core::pack("n6", 3, 1, 0x409, 6, length($name), 0) . $name,
+        "OS/2" => core::pack("n5", 4, 500, 400, 5, 0) . ("\x00" x 78) . core::pack("n4", 700, 0, 0, 0),
+    );
+    foreach my str $k (keys(%change)) {
+        if (defined($change{$k})) { $t{$k} = $change{$k}; } else { delete($t{$k}); }
+    }
+    return PDF::TrueType::_font_file(\%t);
+}
+
+func chunk(str $k, str $b) str {
+    return core::pack("N", core::byte_length($b)) . $k . $b . core::pack("N", core::crc32($k . $b));
+}
+
+func png(int $w, int $h, int $bits, int $type, str $raw, str $more = "", int $inter = 0) str {
+    return core::pack("C*", 137, 80, 78, 71, 13, 10, 26, 10) . chunk("IHDR", core::pack("NNC5", $w, $h, $bits, $type, 0, 0, $inter)) . $more
+        . chunk("IDAT", PDF::Image::zlib($raw)) . chunk("IEND", "");
+}
+
+func hex_of(str $b) str {
+    my ($h) = core::unpack("H*", $b);
+    return $h;
+}
+
+# the packed streams made readable: only their length and contents in hex
+func shown(str $pdf) void {
+    my int $p = 0;
+    my array @o = ();
+    while (1) {
+        my int $a = core::byte_index($pdf, "stream\n", $p);
+        if ($a < 0) { last; }
+        my int $b = core::byte_index($pdf, "\nendstream", $a);
+        my str $head = core::byte_substr($pdf, $p, $a + 7 - $p);
+        my str $data = core::byte_substr($pdf, $a + 7, $b - $a - 7);
+        if (index($head, "/FlateDecode") >= 0) {
+            my str $raw = compress::inflate(core::byte_substr($data, 2, core::byte_length($data) - 6));
+            $head =~ s/\/Length [0-9]+ /\/Length N /;
+            push(@o, $head, "(" . core::byte_length($raw) . " bytes) " . (core::byte_length($raw) < 40 ? hex_of($raw) : sprintf("%08x", core::crc32($raw))));
+        } else {
+            push(@o, $head, $data);
+        }
+        push(@o, "\nendstream");
+        $p = $b + 10;
+    }
+    my str $all = join("", @o) . core::byte_substr($pdf, $p, 100000);
+    $all =~ s/^.*?1 0 obj/1 0 obj/s;
+    $all =~ s/xref.*$//s;
+    print($all);
+}
+
+func main() int {
+    my $pdf = PDF->new({ size => [300, 200], margin => 20, compress => 0, created => 1700000000, title => "T (1) \\", author => "Ä \x{1f600}", font_size => 10 });
+    my $f = $pdf->font_data(font());
+    $pdf->footer(func ($p, $n, $all) { $p->text(150, 190, $n . "/" . $all, { align => "center", size => 8 }); });
+    my $p = $pdf->page();
+    say("width " . $p->text(20, 30, "Grüße (a) \\ €", { color => "#ff0080", underline => 1, link => "https://example.com/a(b)" }));
+    say("width " . $p->text(20, 50, "AÄ A\x{1f600}", { font => $f, size => 20 }));
+    $p->text(100, 100, "up", { rotate => 90, font => "Times-BoldItalic" });
+    $p->text(100, 120, "αΔ", { font => "Symbol" });
+    $p->line(1, 2, 3.14159, 4);
+    $p->rect(10, 20, 30, 40, { fill => "#FFFFFF", stroke => "#000000", width => 2, dash => [3, 1] });
+    $p->ellipse(50, 50, 10, 20, {});
+    $p->polygon([[0, 0], [10, 0], [0, 10]], { fill => "#00FF00" });
+    my $rgba = $pdf->image_data(png(2, 2, 8, 6, core::pack("C*", 0, 1, 2, 3, 4, 5, 6, 7, 8, 1, 9, 10, 11, 12, 13, 14, 15, 16)));
+    my $pal = $pdf->image_data(png(3, 1, 4, 3, core::pack("C*", 0, 0x01, 0x20), chunk("PLTE", core::pack("C*", 1, 2, 3, 4, 5, 6, 7, 8, 9)) . chunk("tRNS", core::pack("C*", 0, 128))));
+    $p->image($rgba, 200, 10, { width => 20 });
+    $p->image($pal, 200, 50);
+    $p->image($rgba, 200, 70, { height => 5 });
+    my str $jpg = core::pack("C*", 0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 1, 0xFF, 0xC2, 0, 17, 8, 0, 5, 0, 7, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0, 0xFF, 0xD9);
+    my $j = $pdf->image_data($jpg);
+    say("jpeg " . $j->width() . "x" . $j->height());
+    my $second = $pdf->page({ landscape => 0 });
+    $second->link(0, 0, 10, 10, $p);
+    $second->text_box(20, 20, 60, "aa bb cc dd ee ff gg", { align => "justify" });
+    my str $one = $pdf->to_string();
+    say("the same again: " . ($one eq $pdf->to_string() ? 1 : 0));
+    shown($one);
+    my $sub = PDF::TrueType->new(font())->subset([3]);
+    my $again = PDF::TrueType->new(core::byte_substr($sub, 0, 0) . font());
+    say("subset " . core::byte_length($sub) . " bytes " . sprintf("%08x", core::crc32($sub)) . " sum " . sprintf("%08X", PDF::TrueType::_sum($sub)));
+
+    say("== lines");
+    my $d = PDF->new({ created => 0 });
+    foreach my $x (["a b  c", 100], ["one two three four", 50], ["incomprehensibilities is a long word", 40], ["a\n\nb\r\nc", 40], ["", 10], ["   ", 10], ["x", 1], ["mm mm", 16.66 * 2], ["ends with newline\n", 200]) {
+        say(join("|", $d->wrap($x->[0], $x->[1], { size => 10 })) . "|");
+    }
+    say(sprintf("%.3f %.3f %.3f", $d->text_width("Hello", { size => 10 }), $d->text_width("Hello", { font => "Courier-Bold", size => 10 }), $d->text_width("", {})));
+
+    say("== flow");
+    my $g = PDF->new({ size => [200, 100], margin => 10, created => 0, compress => 0, font_size => 8 });
+    $g->paragraph("w " x 200, { after => 0 });
+    say(scalar($g->pages()) . " pages, y " . $g->y());
+    $g->y(10);
+    my array @rows = map { ["r" . $_, $_]; } (1 .. 9);
+    $g->table(\@rows, { header => ["a", "b"], after => 0 });
+    say(scalar($g->pages()) . " pages, y " . $g->y());
+    $g->table([["x", "l\n" x 30]], { header => [{ text => "both", colspan => 2 }], columns => [{ width => 30 }, {}] });
+    say(scalar($g->pages()) . " pages");
+    $g->table([], {});
+    $g->table([], { header => ["only", "a head"] });
+    my str $t = $g->to_string();
+    my @m = ($t =~ /\(both\)/g);
+    say("heads: " . scalar(@m));
+
+    say("== mistakes");
+    wrong("no pages", func () { PDF->new()->to_string(); });
+    wrong("option", func () { PDF->new({ papersize => "A4" }); });
+    wrong("options", func () { PDF->new("A4"); });
+    wrong("size", func () { PDF->new({ size => "A9" }); });
+    wrong("size 2", func () { PDF->new({ size => [1, 2] }); });
+    wrong("margins", func () { PDF->new({ margin => 500 })->page(); });
+    wrong("font", func () { PDF->new({ font => "Arial" }); });
+    wrong("compress", func () { PDF->new({ compress => "yes" }); });
+    wrong("created", func () { PDF->new({ created => "today" }); });
+    my $q = $d->page();
+    wrong("character", func () { $q->text(1, 1, "日"); });
+    wrong("character 2", func () { $q->text(1, 1, "B", { font => $d->font_data(font()) }); });
+    wrong("newline", func () { $q->text(1, 1, "a\nb"); });
+    wrong("control", func () { $q->text_box(1, 1, 50, "a\x00b"); });
+    wrong("bytes", func () { $q->text(1, 1, core::byte(200) . "a"); });
+    wrong("undef", func () { $q->text(1, 1, undef); });
+    wrong("place", func () { $q->text("1cm", 1, "a"); });
+    wrong("place 2", func () { $q->line(1, 9**9**9, 1, 1); });
+    wrong("colour", func () { $q->text(1, 1, "a", { color => "red" }); });
+    wrong("colour 2", func () { $q->rect(1, 1, 1, 1, { fill => "#FFF" }); });
+    wrong("align", func () { $q->text(1, 1, "a", { align => "justify" }); });
+    wrong("font size", func () { $q->text(1, 1, "a", { size => 0 }); });
+    wrong("negative", func () { $q->rect(1, 1, -1, 1); });
+    wrong("dash", func () { $q->line(1, 1, 1, 1, { dash => 3 }); });
+    wrong("width without stroke", func () { $q->rect(1, 1, 1, 1, { fill => "#000000", width => 3 }); });
+    wrong("link", func () { $q->link(1, 1, 1, 1, "javascript:alert(1)"); });
+    wrong("link 2", func () { $q->link(1, 1, 1, 1, "http://a/b c"); });
+    wrong("link 3", func () { $q->link(1, 1, 1, 1, $p); });
+    wrong("font of another document", func () { $q->text(1, 1, "A", { font => $f }); });
+    wrong("picture of another document", func () { $q->image($rgba, 1, 1); });
+    wrong("rows", func () { $d->table("x"); });
+    wrong("cells", func () { $d->table([["a", "b"], ["a"]]); });
+    wrong("cells 2", func () { $d->table([["a"], ["a", "b"]]); });
+    wrong("cell option", func () { $d->table([[{ txt => "a" }]]); });
+    wrong("colspan", func () { $d->table([[{ text => "a", colspan => 0 }]]); });
+    wrong("columns", func () { $d->table([["a", "b"]], { columns => [{ width => 600 }, {}] }); });
+    wrong("table option", func () { $d->table([["a"]], { heading => ["x"] }); });
+    wrong("high letters", func () { $g->table([[{ text => "A", size => 200 }]]); });
+    wrong("page in a footer", func () { my $x = PDF->new(); $x->page(); $x->footer(func ($p, $n, $a) { $x->page(); }); $x->to_string(); });
+    wrong("save", func () { $d->save("/no/such/dir/a.pdf"); });
+    wrong("no font file", func () { $d->font_file("/no/such.ttf"); });
+    wrong("no picture", func () { $d->image_file("/no/such.png"); });
+
+    say("== fonts");
+    wrong("not a font", func () { $d->font_data("hello"); });
+    wrong("otf", func () { $d->font_data("OTTO" . core::byte_substr(font(), 4, 1000)); });
+    wrong("cut", func () { $d->font_data(core::byte_substr(font(), 0, 300)); });
+    wrong("no cmap", func () { $d->font_data(font("cmap" => undef)); });
+    wrong("cmap", func () { $d->font_data(font("cmap" => core::pack("nn", 0, 0))); });
+    wrong("cmap 2", func () { my $x = $d->font_data(font("cmap" => core::pack("nnnnN", 0, 1, 3, 10, 12) . core::pack("nnNNN", 12, 0, 16, 0, 400000000) . core::pack("N*", 0x21, 0x21, 1))); $q->text(1, 1, "A", { font => $x }); });
+    wrong("loca", func () { my $x = PDF->new(); $x->page()->text(1, 1, "A", { font => $x->font_data(font("loca" => core::pack("N*", 0, 9999, 3, 4, 5, 6))) }); $x->to_string(); });
+    wrong("licence", func () { $d->font_data(font("OS/2" => core::pack("n5", 4, 500, 400, 5, 2) . ("\x00" x 86))); });
+    wrong("font of a collection", func () { $d->font_data(font(), { index => 1 }); });
+    # a glyph that is made of itself ends
+    my $loop = PDF::TrueType->new(font("glyf" => core::pack("n*", 65535, 0, 0, 1, 1, 0x02, 1, 0), "loca" => core::pack("N*", 0, 0, 16, 16, 16, 16)));
+    say("loop " . core::byte_length($loop->subset([1])));
+
+    say("== pictures");
+    my str $ok = png(1, 1, 8, 0, "\x00\x07");
+    wrong("other", func () { $d->image_data("GIF89a"); });
+    wrong("cut", func () { $d->image_data(core::byte_substr($ok, 0, 40)); });
+    wrong("checksum", func () { $d->image_data(core::byte_substr($ok, 0, 20) . "\x07" . core::byte_substr($ok, 21, 1000)); });
+    wrong("interlaced", func () { $d->image_data(png(1, 1, 8, 0, "\x00\x07", "", 1)); });
+    wrong("depth", func () { $d->image_data(png(1, 1, 4, 2, "\x00\x07")); });
+    wrong("too little data", func () { $d->image_data(png(9, 9, 8, 0, "\x00\x07")); });
+    wrong("large", func () { $d->image_data(png(900000, 900000, 8, 6, "\x00\x07")); });
+    wrong("no palette", func () { $d->image_data(png(1, 1, 8, 3, "\x00\x07")); });
+    wrong("filter", func () { $d->image_data(png(1, 1, 8, 3, "\x09\x07", chunk("PLTE", "abc") . chunk("tRNS", "a"))); });
+    wrong("needed part", func () { $d->image_data(png(1, 1, 8, 0, "\x00\x07", chunk("ABCD", "x"))); });
+    wrong("jpeg cut", func () { $d->image_data(core::byte_substr($jpg, 0, 15)); });
+    wrong("jpeg without size", func () { $d->image_data(core::byte_substr($jpg, 0, 8) . core::pack("C*", 0xFF, 0xD9, 0, 2)); });
+    wrong("jpeg kind", func () { my str $x = $jpg; $d->image_data(core::byte_substr($x, 0, 9) . core::byte(0xC9) . core::byte_substr($x, 10, 100)); });
+
+    # changed bytes: a result or an error of this module
+    my int $seed = 3;
+    my int $n = 0;
+    my int $k = 0;
+    my str $tt = font();
+    while ($k < 400) {
+        my str $x = $k % 2 ? $tt : $ok;
+        my int $c = 0;
+        while ($c < 1 + $k % 4) {
+            $seed = ($seed * 1103515245 + 12345) % 2147483648;
+            my int $at = ($seed >> 9) % core::byte_length($x);
+            $x = core::byte_substr($x, 0, $at) . core::byte(($seed >> 3) % 256) . core::byte_substr($x, $at + 1, core::byte_length($x));
+            $c++;
+        }
+        try {
+            my $y = PDF->new();
+            if ($k % 2) { $y->page()->text(1, 90, "AÄ\x{1f600}", { font => $y->font_data($x) }); } else { $y->page()->image($y->image_data($x), 1, 1); }
+            $y->to_string();
+            $n++;
+        } catch ($e) {
+            if ($e =~ /^PDF(::Image|::TrueType)?: /) { $n++; } else { say("?? " . $e); }
+        }
+        $k++;
+    }
+    say("changed bytes: " . $n . " of " . $k);
+    return 0;
+}

@@ -1,0 +1,120 @@
+ok 1
+not ok 2 - ok fails
+ok 3 - nok
+not ok 4 - undef is not empty
+#   got:      undef
+#   expected: ''
+ok 5 - odd \# name here
+not ok 6 - isnt fails
+#   got unwanted: '1'
+ok 7 - 1.0 == 1
+not ok 8 - number and undef
+#   got:      1
+#   expected: undef
+ok 9 - 3 < 10
+not ok 10 - 3 lt 10
+#   '3' lt '10' is not true
+Test::cmp_ok: unknown operator '~~'
+ok 11 - qr
+not ok 12 - undef matches nothing
+#   undef does not match /x/
+not ok 13 - unlike fails
+#   'Hello' unexpectedly matches /l+/
+ok 14 - same
+not ok 15 - undef inside
+#   first difference at $x->{a}[1]{b}
+#   got:      undef
+#   expected: ''
+not ok 16 - too long
+#   first difference at $x->[2]
+#   got:      '3'
+#   expected: does not exist
+not ok 17 - too short
+#   first difference at $x->[1]
+#   got:      does not exist
+#   expected: '2'
+not ok 18 - other key
+#   first difference at $x->{a}
+#   got:      '1'
+#   expected: does not exist
+not ok 19 - scalar references
+#   first difference at ${$x}
+#   got:      's'
+#   expected: 't'
+ok 20 - 1 and text 1
+ok 21 - structures that contain themselves
+ok 22 - throws text
+ok 23 - throws an object
+not ok 24 - nothing thrown
+#   nothing was thrown
+not ok 25 - wrong exception
+#   thrown: 'other
+# '
+#   which does not match /(?^:user)/
+ok 26 - lives
+not ok 27 - does not live
+#   thrown: 'oops
+# '
+ok 28 - exception()
+ok 29 - it is a NotFound
+not ok 30 - it is a Exception
+#   it is a NotFound
+not ok 31 - undef is no object
+#   it is undef
+ok 32 - NotFound can what, new
+not ok 33 - NotFound can what, fly, swim
+#   missing: fly, swim
+# Subtest: all good
+    1..2
+    ok 1 - one
+    # Subtest: inner
+        ok 1 - two lines
+        1..1
+    ok 2 - inner
+ok 34 - all good
+# Subtest: one bad
+    ok 1 - one
+    not ok 2 - two
+    #   got:      '1'
+    #   expected: '2'
+    1..2
+    # FAILED 1 of 2 tests
+not ok 35 - one bad
+# Subtest: throws
+    ok 1 - one
+    not ok 2 - the subtest threw an exception
+    #   thrown: 'gone
+    # '
+    1..2
+    # FAILED 1 of 2 tests
+not ok 36 - throws
+# Subtest: empty
+    1..0
+    # No tests run!
+not ok 37 - empty
+# Subtest: wrong plan
+    1..3
+    ok 1
+    # Looks like you planned 3 tests but ran 1.
+not ok 38 - wrong plan
+not ok 39 - later # TODO not written yet
+ok 40 - works already # TODO not written yet
+ok 41 - fetch # SKIP no network
+# two
+# lines
+ok 42 - code that uses mocks
+ok 43 - all calls
+ok 44 - calls of one method
+ok 45 - the second answer throws
+ok 46 - no more answers
+ok 47 - a method it does not have
+ok 48 - called, all methods
+ok 49 - called, one method
+ok 50 - set
+ok 51 - forget
+ok 52 - isa
+ok 53 - not a mock
+1..53
+# FAILED 22 of 53 tests
+status 1
+--- stderr ---

@@ -20,10 +20,10 @@
 # cookiejar, slurper, digest_crc, mime_lite, dns and unicode_collate were
 # compared with the Perl modules (2026-12-26; each file's first comment
 # says which lines are not Perl's), toml with Python's tomllib, random
-# with a C reference of xoshiro256**; redis has no real server behind it.
+# with a C reference of xoshiro256**. yaml_load was compared with PyYAML.
 #
-# Usage: run.sh [--update]   (--update rewrites the .expected files from
-# the compiled output)
+# Usage: run.sh [--update] [NAME...]   (--update rewrites the .expected
+# files from the compiled output)
 #
 # Exits non-zero on any failure.
 
@@ -78,9 +78,9 @@ run_one() {
     fi
 }
 
-for src in "$SCRIPT_DIR"/*.strada; do
-    name="$(basename "$src" .strada)"
-    want_file="$SCRIPT_DIR/$name.expected"
+# check_one NAME: both modes; the result lines go to $WORK/NAME.res
+check_one() {
+    local name="$1" want_file="$SCRIPT_DIR/$1.expected" got_c got want modes mode
     got_c="$(run_one "$name" c)"
     if [ $UPDATE -eq 1 ]; then
         printf '%s\n' "$got_c" > "$want_file"
@@ -95,9 +95,25 @@ for src in "$SCRIPT_DIR"/*.strada; do
         else
             echo "not ok - $name ($mode)"
             diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -20
-            fail=1
         fi
-    done
+    done > "$WORK/$name.res"
+}
+
+# With names as arguments, only those programs. PM_JOBS programs at a time.
+names=("$@")
+[ $UPDATE -eq 1 ] && names=("${@:2}")
+if [ ${#names[@]} -eq 0 ]; then
+    for src in "$SCRIPT_DIR"/*.strada; do names+=("$(basename "$src" .strada)"); done
+fi
+jobs_max="${PM_JOBS:-$(nproc 2>/dev/null || echo 2)}"
+for name in "${names[@]}"; do
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do wait -n; done
+    check_one "$name" &
+done
+wait
+for name in "${names[@]}"; do
+    cat "$WORK/$name.res" 2>/dev/null || echo "not ok - $name (no result)"
+    if ! [ -s "$WORK/$name.res" ] || grep -q '^not ok' "$WORK/$name.res"; then fail=1; fi
 done
 
 exit $fail

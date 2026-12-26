@@ -1,0 +1,53 @@
+# Cron (lib/Cron.strada). The times were computed by a Python program that
+# steps through the minutes with zoneinfo (the same program found no difference
+# over 3500 random expressions in nine time zones); the messages were written
+# out by hand. Expects TZ America/New_York.
+use Cron;
+
+func main() int {
+    my array @cases = (
+        ["* * * * *", 1798297230],
+        ["*/15 9-17 * * mon-fri", 1798238700],
+        ["0 0 13 * fri", 1767243600],
+        ["0 0 13 * *", 1768280400],
+        ["0 0 */2 * mon", 1796101200],
+        ["30 2 * * *", 1772902800],
+        ["30 2 * * *", 1772953140],
+        ["30 1 * * *", 1793462400],
+        ["30 1 * * *", 1793511000],
+        ["0 3 8 3 *", 1772341200],
+        ["59 23 31 12 *", 1798779480],
+        ["59 23 31 12 *", 1798779540],
+        ["0 0 29 2 *", 1767243600],
+        ["0 0 29 2 mon", 1767243600],
+        ["5,10-20/3,50 */7 1,15 jan,Jul *", 1782929760],
+        ["0 12 * * 7", 1798261200],
+        ["0 12 * * 0", 1798261200],
+        ["0 12 * * 5-7", 1798308000],
+        ["*/25 * * * *", 1798300200],
+        ["0 0 31 * *", 1775016000],
+        ["0 0 1 1 *", 946702799],
+        ["0 * * * *", 1793507400],
+        ["0 * * * *", 1793509200],
+        ["7 3 * 2 *", 1772341200],
+        ["0 0 * * 6", -1],
+        ["0 0 1 3 *", 4105141200]);
+    foreach my scalar $c (@cases) {
+        my scalar $l = Cron->new($c->[0])->next($c->[1]);
+        say("local " . $c->[0] . " after " . $c->[1] . ": " . ($l // "never"));
+        my scalar $u = Cron->new($c->[0], utc => 1)->next($c->[1]);
+        say("utc " . $c->[0] . " after " . $c->[1] . ": " . ($u // "never"));
+    }
+    foreach my str $e ("61 * * * *", "* * * *", "", "*/0 * * * *", "5/10 * * * *", "* * * foo *", "5-1 * * * *",
+            "* * L * *", "\@reboot", "1,,2 * * * *", "* * * * 8", "1- * * * *", "* * * * fri-sun", "\@DAILY", "  0 0 * * * ", "0 0 0 * * *") {
+        say("check '" . $e . "': " . Cron::check($e));
+    }
+    foreach my str $never ("0 0 30 2 *", "* * 31 2,4,6,9,11 *") { say($never . ": " . (Cron->new($never)->next() // "never")); }
+    my scalar $w = Cron->new("\@weekly", utc => 1);
+    say($w->expression() . " " . join(" ", $w->upcoming(3, 0)) . " " . $w->matches(259200) . $w->matches(259259) . $w->matches(259260));
+    foreach my scalar $bad (undef, [], "soon") {
+        try { $w->next($bad); say("ok"); } catch ($e) { say("next: " . ($e =~ /needs a time in seconds/ ? "needs a time" : $e)); }
+    }
+    try { Cron->new("* * * * *", zone => "x"); } catch ($e) { say($e); }
+    return 0;
+}

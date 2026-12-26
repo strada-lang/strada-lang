@@ -1,0 +1,112 @@
+# HTTP::Tiny through tinyproxy, over IPv6 and with certificate checks,
+# against HTTP::Server and HTTP::Server::TLS in forked children.
+# Usage: client PROXYPORT AUTHPROXYPORT CERT KEY OTHERCERT SCRATCHDIR
+use lib "../../lib";
+use HTTP::Tiny;
+use HTTP::Server;
+use HTTP::Server::TLS;
+use IO::Socket::SSL;
+
+func serve(scalar $s, str $name) int {
+    $s->get("/who", func ($req, $res) {
+        my $via = $req->header("Via");
+        my $pa = $req->header("Proxy-Authorization");
+        $res->text($name . " " . $req->method() . " " . $req->path() . " via=" . (defined($via) && $via ne "" ? 1 : 0)
+            . " proxy-authorization=" . (defined($pa) && $pa ne "" ? "SEEN" : "no"));
+    });
+    $s->get("/big", func ($req, $res) { $res->text("0123456789" x 100000); });
+    $s->post("/len", func ($req, $res) { $res->text("" . length($req->body())); });
+    $s->get("/go", func ($req, $res) { $res->redirect("/who"); });
+    $s->run();
+    return 0;
+}
+
+func show(str $what, scalar $r) void {
+    my str $c = "" . $r->{"content"};
+    $c =~ s/:[0-9]{4,5}/:PORT/g;
+    $c =~ s/\s+$//;
+    if ($c =~ /<html|<\?xml/i) { $c = "(the proxy's page)"; }
+    if (length($c) > 160) { $c = length($c) . " characters"; }
+    say($what . ": " . $r->{"status"} . " " . ($r->{"status"} == 599 ? "" : $r->{"reason"} . " ") . "success=" . ($r->{"success"} ? 1 : 0) . " | " . $c);
+}
+
+func start(scalar $s, str $name) int {
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        serve($s, $name);
+        core::_exit(0);
+    }
+    return $pid;
+}
+
+func main(int $argc, array @argv) int {
+    my str $px = "http://127.0.0.1:" . $argv[1];
+    my str $apx = "127.0.0.1:" . $argv[2];
+    my str $cert = $argv[3]; my str $key = $argv[4]; my str $other = $argv[5];
+    my $h = HTTP::Server->new(LocalAddr => "127.0.0.1", LocalPort => 0);
+    my $t = HTTP::Server::TLS->new(LocalAddr => "127.0.0.1", LocalPort => 0, Cert => $cert, Key => $key);
+    my $six = HTTP::Server->new(Listener => IO::Socket::IP->new(LocalHost => "::1", LocalPort => 0, Listen => 10));
+    my int $hp = $h->port(); my int $tp = $t->port(); my int $sp = $six->port();
+    my array @pids = (start($h, "http"), start($t, "https"), start($six, "six"));
+    my str $hu = "http://127.0.0.1:" . $hp; my str $tu = "https://localhost:" . $tp;
+    my hash %ca = (SSL_ca_file => $cert);
+
+    # --- certificates: checked by default
+    my $plain = HTTP::Tiny->new(timeout => 10);
+    show("unknown authority, default settings", $plain->get($tu . "/who"));
+    my $good = HTTP::Tiny->new(timeout => 10, SSL_options => \%ca);
+    show("known authority", $good->get($tu . "/who"));
+    show("address in the certificate", $good->get("https://127.0.0.1:" . $tp . "/who"));
+    show("name not in the certificate", $good->get("https://ip6-localhost:" . $tp . "/who", { peer => "127.0.0.1" }));
+    show("wrong authority", HTTP::Tiny->new(timeout => 10, SSL_options => { SSL_ca_file => $other })->get($tu . "/who"));
+    show("verify_SSL => 0", HTTP::Tiny->new(timeout => 10, verify_SSL => 0)->get($tu . "/who"));
+
+    # --- http through the proxy
+    my $p = HTTP::Tiny->new(timeout => 10, proxy => $px, SSL_options => \%ca);
+    show("http, proxy", $p->get($hu . "/who"));
+    show("again on the same connection", $p->get($hu . "/who"));
+    show("redirect through the proxy", $p->get($hu . "/go"));
+    # (tinyproxy closes after every answer: a POST on a kept connection could meet that, and is not repeated)
+    show("post through the proxy", HTTP::Tiny->new(timeout => 10, proxy => $px)->post($hu . "/len", { content => "x" x 50000 }));
+    show("no server behind the proxy", $p->get("http://127.0.0.1:1/x"));
+
+    # --- https through CONNECT
+    show("https, proxy", $p->get($tu . "/who"));
+    show("large, through the tunnel", $p->get($tu . "/big"));
+    show("tunnel, authority unknown", HTTP::Tiny->new(timeout => 10, https_proxy => $px)->get($tu . "/who"));
+    show("CONNECT that the proxy cannot make", $p->get("https://127.0.0.1:1/x"));
+
+    # --- which requests use the proxy
+    show("no_proxy", HTTP::Tiny->new(timeout => 10, proxy => $px, no_proxy => "example.com, 0.0.1")->get($hu . "/who"));
+    show("no_proxy, list", HTTP::Tiny->new(timeout => 10, proxy => $px, no_proxy => ["example.com"])->get($hu . "/who"));
+    show("only https_proxy", HTTP::Tiny->new(timeout => 10, https_proxy => $px)->get($hu . "/who"));
+    show("http_proxy undef", HTTP::Tiny->new(timeout => 10, proxy => $px, http_proxy => undef)->get($hu . "/who"));
+    core::setenv("http_proxy", "http://127.0.0.1:1/");
+    core::setenv("https_proxy", "http://127.0.0.1:1/");
+    core::setenv("all_proxy", "http://127.0.0.1:1/");
+    show("the environment is not read", HTTP::Tiny->new(timeout => 10)->get($hu . "/who"));
+
+    # --- a proxy with a password
+    show("no password, http", HTTP::Tiny->new(timeout => 10, proxy => "http://" . $apx)->get($hu . "/who"));
+    show("no password, https", HTTP::Tiny->new(timeout => 10, proxy => "http://" . $apx, SSL_options => \%ca)->get($tu . "/who"));
+    show("wrong password", HTTP::Tiny->new(timeout => 10, proxy => "http://bob:no\@" . $apx)->get($hu . "/who"));
+    my $au = HTTP::Tiny->new(timeout => 10, proxy => "http://bob:pw%31\@" . $apx, SSL_options => \%ca);
+    show("password, http", $au->get($hu . "/who"));
+    show("password, https", $au->get($tu . "/who"));
+    show("password, https again", $au->get($tu . "/who"));
+
+    # --- IPv6
+    show("literal address", $plain->get("http://[::1]:" . $sp . "/who"));
+    show("name with both, server on IPv6 only", $plain->get("http://localhost:" . $sp . "/who"));
+    show("name with both, server on IPv4 only", $plain->get("http://localhost:" . $hp . "/who"));
+    show("nobody listens", $plain->get("http://[::1]:1/"));
+
+    # --- mistakes
+    foreach my $bad ("127.0.0.1:3128", "http://h:1/path", "ftp://h:1/", "http://h:1/\r\nX: y") {
+        try { HTTP::Tiny->new(http_proxy => $bad); say("ACCEPTED " . $bad); } catch ($e) { chomp($e); say("refused: " . $e); }
+    }
+    show("https proxy for https", HTTP::Tiny->new(timeout => 10, https_proxy => "https://127.0.0.1:1/")->get($tu . "/who"));
+
+    foreach my $pid (@pids) { core::kill($pid, 15); core::waitpid($pid, 0); }
+    return 0;
+}

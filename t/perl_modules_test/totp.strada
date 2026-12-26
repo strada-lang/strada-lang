@@ -1,0 +1,117 @@
+# lib/TOTP.strada. The codes of RFC 4226 (appendix D) and RFC 6238 (appendix
+# B), 60 more codes and the two addresses are the output of Python's pyotp;
+# the part after "rules" is the module's own, read line by line when it was
+# written.
+use TOTP;
+
+func err(scalar $f) str {
+    try { $f->(); } catch ($e) { return "" . $e; }
+    return "(no error)";
+}
+
+func show(scalar $v) str { return defined($v) ? "" . $v : "undef"; }
+
+our int $seed = 1;
+func rnd() int {
+    $seed = ($seed * 1103515245 + 12345) % 2147483648;
+    return $seed >> 16;
+}
+
+func vectors() void {
+    say("RFC 4226 appendix D");
+    my str $s = TOTP::base32_encode("12345678901234567890");
+    foreach my int $c (0 .. 9) { say(TOTP::hotp($s, $c)); }
+    say("RFC 6238 appendix B");
+    my hash %size = (sha1 => 20, sha256 => 32, sha512 => 64);
+    foreach my $t (59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000) {
+        foreach my str $a ("sha1", "sha256", "sha512") {
+            my str $k = TOTP::base32_encode(substr("1234567890" x 7, 0, $size{$a}));
+            say($t . " " . $a . " " . TOTP::code($k, time => $t, digits => 8, algorithm => $a));
+        }
+    }
+    say("other secrets");
+    foreach my int $i (0 .. 59) {
+        my int $n = 10 + rnd() % 130;
+        my array @k = ();
+        while (scalar(@k) < $n) { push(@k, rnd() & 255); }
+        my str $alg = ("sha1", "sha256", "sha512")[$i % 3];
+        my int $d = 6 + $i % 3;
+        my int $p = (30, 60, 45, 1)[$i % 4];
+        my int $t = rnd() * 100003;
+        my str $b = TOTP::base32_encode(core::pack("C*", @k));
+        say(substr($b, 0, 16) . " " . $alg . " " . $d . " " . $p . " " . $t . " "
+            . TOTP::code($b, time => $t, period => $p, digits => $d, algorithm => $alg));
+    }
+    say("addresses");
+    my str $j = "JBSWY3DPEHPK3PXP";
+    say(TOTP::uri($j, "alice\@example.com", "Example Shop"));
+    say(TOTP::uri($j, "jürgen & co/x?y=1", "Größe+Co. ~_-", digits => 8, algorithm => "SHA256", period => 60));
+}
+
+func rules() void {
+    say("--- rules: verify");
+    my str $s = "gezd gnbv-GY3T QOJQ gezdgnbvgy3tqojq";
+    my str $now = TOTP::code($s, time => 1000000);
+    say($now . " " . show(TOTP::verify($s, $now, time => 1000000)));
+    foreach my int $t (999959, 999960, 999990, 1000019, 1000020, 1000049, 1000050) {
+        say($t . " " . show(TOTP::verify($s, TOTP::code($s, time => $t), time => 1000000))
+            . " window 0: " . show(TOTP::verify($s, TOTP::code($s, time => $t), time => 1000000, window => 0)));
+    }
+    say("used once: " . show(TOTP::verify($s, $now, time => 1000000, after => 33333)));
+    say("the next one: " . show(TOTP::verify($s, TOTP::code($s, time => 1000020), time => 1000000, after => 33333)));
+    say("after far ahead: " . show(TOTP::verify($s, $now, time => 1000000, after => 999999999)));
+    say("step 0: " . show(TOTP::verify($s, TOTP::code($s, time => 5), time => 5)) . " " . show(TOTP::verify($s, TOTP::code($s, time => 5), time => 5, after => 0)));
+    say("spaces: " . show(TOTP::verify($s, " " . substr($now, 0, 3) . " " . substr($now, 3) . "\n", time => 1000000)));
+    foreach my $c (undef, "", "0", substr($now, 1), $now . "0", "+" . substr($now, 1), "x" x 6, "-" . $now, $now . "\0", "٣٣٣٣٣٣", [$now], "9" x 5000, "1e5") {
+        my scalar $r = TOTP::verify($s, $c, time => 1000000);
+        if (defined($r)) { say("accepted " . $c); }
+    }
+    # leading zeros are digits, not decoration
+    my int $t = 0;
+    while (TOTP::code($s, time => $t) !~ /^0/) { $t += 30; }
+    my str $z = TOTP::code($s, time => $t);
+    say($z . " " . show(TOTP::verify($s, $z, time => $t)) . " " . show(TOTP::verify($s, substr($z, 1), time => $t)) . " " . show(TOTP::verify($s, int($z), time => $t)));
+    say("hotp: " . show(TOTP::hotp_verify($s, "755224", 0)) . " " . show(TOTP::hotp_verify($s, "520489", 0)) . " "
+        . show(TOTP::hotp_verify($s, "520489", 0, look_ahead => 8)) . " " . show(TOTP::hotp_verify($s, "755224", 1)));
+
+    say("--- rules: base32");
+    foreach my $p (["", ""], ["f", "MY"], ["fo", "MZXQ"], ["foo", "MZXW6"], ["foob", "MZXW6YQ"], ["fooba", "MZXW6YTB"], ["foobar", "MZXW6YTBOI"]) {
+        say(TOTP::base32_encode($p->[0]) . " " . (TOTP::base32_encode($p->[0]) eq $p->[1] && TOTP::base32_decode($p->[1]) eq $p->[0]
+            && TOTP::base32_decode(lc($p->[1]) . "====") eq $p->[0] ? "ok" : "WRONG"));
+    }
+    my str $all = core::pack("C*", 0 .. 255);
+    say(TOTP::base32_decode(TOTP::base32_encode($all)) eq $all ? "all bytes" : "WRONG");
+    foreach my $b ("M", "MZX", "MZXW6Y", "MZ1W", "MZ8W", "MZ=W", "MZXé", "MZ\0XQ", undef, ["MY"]) {
+        say(err(func () { TOTP::base32_decode($b); }));
+    }
+
+    say("--- rules: secrets and recovery codes");
+    my str $a = TOTP::secret();
+    say(length($a) . " " . length(TOTP::secret(64)) . " " . ($a =~ /^[A-Z2-7]+$/ ? "base32" : "WRONG") . " " . ($a ne TOTP::secret() ? "random" : "WRONG"));
+    my array @codes = TOTP::recovery_codes();
+    say(scalar(@codes) . " " . scalar(grep { $_ =~ /^[a-z2-7]{4}(?:-[a-z2-7]{4}){3}$/; } @codes) . " " . scalar(TOTP::recovery_codes(3)));
+    say(TOTP::recovery_hash("abcd-efgh-ijkl-mnop") . " " . (TOTP::recovery_hash(" ABCDEFGH 1JK1 MN0P\n") eq TOTP::recovery_hash("abcdefghljklmnop") ? "same" : "WRONG"));
+    my array @h = map { TOTP::recovery_hash($_); } @codes;
+    say(TOTP::use_recovery_code(uc($codes[3]), \@h) . scalar(@h) . " again " . TOTP::use_recovery_code($codes[3], \@h) . scalar(@h)
+        . " others " . TOTP::use_recovery_code($codes[9], \@h) . TOTP::use_recovery_code($codes[0], \@h) . scalar(@h));
+    say("wrong: " . join("", map { TOTP::use_recovery_code($_, \@h); } ("", "x", undef, $h[0], "a" x 100000)) . " " . TOTP::use_recovery_code($codes[1], []));
+
+    say("--- rules: errors");
+    my array @bad = (
+        func () { TOTP::code(""); }, func () { TOTP::code(undef); }, func () { TOTP::code("not base32!"); }, func () { TOTP::code("A" x 2000); },
+        func () { TOTP::code($s, digits => 5); }, func () { TOTP::code($s, digits => 9); }, func () { TOTP::code($s, digits => "6x"); },
+        func () { TOTP::code($s, period => 0); }, func () { TOTP::code($s, time => -1); }, func () { TOTP::code($s, time => 1.5); }, func () { TOTP::code($s, time => undef); },
+        func () { TOTP::code($s, algorithm => "md5"); }, func () { TOTP::code($s, algorithm => undef); }, func () { TOTP::code($s, Digits => 6); },
+        func () { TOTP::verify($s, "123456", window => 11); }, func () { TOTP::verify($s, "123456", window => -1); }, func () { TOTP::verify($s, "123456", after => undef); },
+        func () { TOTP::verify("", "x"); }, func () { TOTP::hotp($s, -1); }, func () { TOTP::hotp($s, "9" x 30); }, func () { TOTP::hotp($s, 1, period => 30); },
+        func () { TOTP::uri($s, "a:b", "c"); }, func () { TOTP::uri($s, "a", ""); }, func () { TOTP::uri("!", "a", "b"); }, func () { TOTP::uri($s, "a", "b", window => 1); },
+        func () { TOTP::secret(8); }, func () { TOTP::recovery_codes(0); }, func () { TOTP::recovery_hash(undef); },
+        func () { TOTP::use_recovery_code("x", "y"); }, func () { TOTP::use_recovery_code("x", [undef]); });
+    foreach my $f (@bad) { say(err($f)); }
+}
+
+func main() int {
+    vectors();
+    rules();
+    return 0;
+}

@@ -1,0 +1,8 @@
+# One statement for run.sh: sql "CREATE DATABASE x"
+use DBI;
+
+func main(int $argc, array @argv) int {
+    my scalar $d = DBI::connect_attrs(core::getenv("PG_TEST_DSN"), core::getenv("PG_TEST_USER"), "", {});
+    if (!defined($d)) { return 1; }
+    return DBI::do_direct($d, $argv[1]) < 0 ? 1 : 0;
+}

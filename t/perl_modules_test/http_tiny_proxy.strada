@@ -1,0 +1,86 @@
+# HTTP::Tiny's proxy attributes for http requests: what a proxy receives.
+# The expected output is that of Perl 5.38's HTTP::Tiny 0.082 run by the
+# same program written in Perl, except the lines after "Strada:".
+use lib "../../lib";
+use HTTP::Tiny;
+use IO::Socket::INET;
+
+# A "proxy" that answers every request with the request it got, headers sorted
+func proxy(scalar $srv) void {
+    while (defined(my $c = $srv->accept())) {
+        while (defined(my $line = $c->getline())) {
+            $line =~ s/\r?\n$//;
+            my str $first = $line;
+            my @h = ();
+            my int $len = 0;
+            while (defined(my $l = $c->getline())) {
+                $l =~ s/\r?\n$//;
+                if ($l eq "") { last; }
+                if ($l =~ /^content-length: ([0-9]+)/i) { $len = int($1); }
+                push(@h, lc($l));
+            }
+            my str $body = $len > 0 ? "" . $c->read_bytes($len) : "";
+            my str $out = $first . "\n" . join("", map { "  " . $_ . "\n" } sort(@h)) . "  [" . $body . "]\n";
+            if ($first =~ /quit/) { core::_exit(0); }
+            $c->print("HTTP/1.1 200 OK\r\nContent-Length: " . length($out) . "\r\n\r\n" . $out);
+        }
+        $c->close();
+    }
+}
+
+func show(str $what, scalar $r) void {
+    my str $c = $r->{"content"};
+    $c =~ s/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/;
+    say($what . " " . $r->{"status"});
+    print($c);
+}
+
+func try_new(str $what, scalar $f) void {
+    try { $f->(); say($what . ": accepted"); } catch ($e) { my str $m = "" . $e; $m =~ s/ at .*//; $m =~ s/\s+$//; say($what . ": " . $m); }
+}
+
+func main() int {
+    my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5);
+    my $pid = core::fork();
+    if ($pid == 0) { proxy($srv); core::_exit(0); }
+    my str $at = "127.0.0.1:" . $srv->sockport();
+    my $h = HTTP::Tiny->new(agent => "t", http_proxy => "http://" . $at, timeout => 10);
+    show("get", $h->get("http://a.test/x/y?q=1"));
+    show("port", $h->get("http://a.test:8000"));
+    show("default port", $h->get("http://A.test:80/"));
+    show("ipv6", $h->get("http://[2001:db8::1]:8000/z"));
+    show("userinfo", $h->get("http://u:p\@b.test/"));
+    show("post", $h->post("http://b.test/p", { content => "abc", headers => { "X-Y" => "1" } }));
+    $h->no_proxy(undef);      # closes the connection: the proxy serves one at a time
+    my $a = HTTP::Tiny->new(agent => "t", proxy => "http://bob:s%40c%3Aret\@" . $at . "/", timeout => 10);
+    show("auth", $a->get("http://b.test/"));
+    show("own proxy header", $a->get("http://b.test/", { headers => { "Proxy-Authorization" => "Mine" } }));
+    $a->no_proxy(undef);
+    my $n = HTTP::Tiny->new(agent => "t", proxy => "http://" . $at, no_proxy => "x.test,127.0.0.1", timeout => 10);
+    show("no_proxy", $n->get("http://" . $at . "/direct") );
+    $n->get("http://c.test/");
+    say("attributes " . join(",", @{$n->no_proxy()}));
+    foreach my $u ("127.0.0.1:1", "http://h/", "http://h:1", "http://:1/", "http://h:1/p", "http://u:p\@h:1/", "h") {
+        try_new($u, func () { HTTP::Tiny->new(http_proxy => $u); });
+    }
+    try_new("generic", func () { HTTP::Tiny->new(proxy => "x"); });
+    say("Strada:");
+    $n->no_proxy(undef);
+    $h = HTTP::Tiny->new(agent => "t", http_proxy => "http://" . $at, timeout => 10);
+    try_new("socks", func () { HTTP::Tiny->new(http_proxy => "socks://h:1/"); });
+    try_new("unknown attribute", func () { HTTP::Tiny->new(prxy => "x"); });
+    foreach my $u ("http://b.test/a\r\nX: 1", "http://b.test/\x01", "http://b.te\nst/") {
+        my str $c = $h->get($u)->{"content"};
+        chomp($c);
+        say("url: " . $c);
+    }
+    my str $c = $h->get("http://b.test/", { headers => { "X" => "a\r\nB: 1" } })->{"content"};
+    chomp($c);
+    say("header: " . $c);
+    $c = $h->request("GET / HTTP/1.1\r\nX: y\r\n\r\nGET", "http://b.test/")->{"content"};
+    chomp($c);
+    say("method: " . $c);
+    $h->get("http://b.test/quit");
+    core::waitpid($pid, 0);
+    return 0;
+}

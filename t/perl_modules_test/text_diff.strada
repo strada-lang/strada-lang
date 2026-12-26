@@ -1,0 +1,118 @@
+# Text::Diff. Everything up to "--- patch" is the output of Perl's Text::Diff
+# 1.45 for a translation of this program (2026-12-26). apply_unified has no
+# Perl counterpart; it was compared with patch(1) on diffs made by GNU diff -u
+# and by this module (see below for the cases it must refuse).
+use Text::Diff qw(diff apply_unified);
+
+our int $seed = 5;
+func rnd(int $n) int { $seed = ($seed * 1103515245 + 12345) % 2147483648; return ($seed >> 8) % $n; }
+
+func line() str {
+    my @w = ("alpha", "beta", "}", "", "\treturn 0;", "gamma \\ delta", "x", "trailing  ", "\ttab\tbed\t", "\x01\x1b", "quote \" \$");
+    return $w[rnd(scalar(@w))];
+}
+
+func text(int $max) str {
+    my str $t = "";
+    my int $n = rnd($max + 1);
+    while ($n > 0) { $t .= line() . (rnd(15) == 0 ? "\r\n" : "\n"); $n--; }
+    return $t;
+}
+
+func change(str $t) str {
+    my @l = split(/^/m, $t);
+    my int $n = rnd(5);
+    while ($n > 0) {
+        my int $at = scalar(@l) ? rnd(scalar(@l)) : 0;
+        my int $how = rnd(4);
+        if ($how == 0) { splice(@l, $at, 1 + rnd(2)); }
+        elsif ($how == 1) { splice(@l, $at, 0, line() . "\n"); }
+        elsif ($how == 2 && @l) { $l[$at] = "  " . $l[$at]; }
+        elsif (@l) { $l[$at] = "new " . rnd(9) . " \n"; }
+        $n--;
+    }
+    return join("", @l);
+}
+
+func refuse(str $what, str $text, str $diff) void {
+    try { apply_unified($text, $diff); say($what . ": ACCEPTED"); } catch ($e) { say($what . ": " . $e); }
+}
+
+func wrong(str $what, scalar $f) void {
+    try { $f->(); say($what . ": ACCEPTED"); } catch ($e) { say($what . ": " . $e); }
+}
+
+func main() int {
+    core::setenv("TZ", "UTC");
+    my str $a = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    my str $b = "one\n2\nthree\nfour\nfive\nsix\nseven\neight and a half\nnine\nten\neleven";
+    foreach my str $style (qw(Unified Context OldStyle Table)) {
+        print("== " . $style . "\n" . diff(\$a, \$b, { STYLE => $style, FILENAME_A => "a.txt", FILENAME_B => "b.txt", MTIME_A => 0, MTIME_B => 86400 * 40 }));
+        print("== " . $style . ", context 1\n" . diff(\$a, \$b, { STYLE => $style, CONTEXT => 1, INDEX_LABEL => "Ln" }));
+    }
+    print("== same\n" . diff(\$a, \$a));
+    print("== to nothing\n" . diff(\$a, \"") . diff(\"", \"x\n", { STYLE => "Table" }));
+    print("== arrays\n" . diff(["a\n", "b\n"], ["b\n", "c\n"], { STYLE => "Table" }));
+    print("== key\n" . diff(["A\n", "b\n"], ["a\n", "c\n"], { KEYGEN => func ($l, $x) { return lc($l) . $x; }, KEYGEN_ARGS => ["!"] }));
+    my @parts = ();
+    say("== output " . diff(\$a, \$b, { OUTPUT => \@parts, CONTEXT => 0 }) . " hunks in " . scalar(@parts) . " parts");
+    print(join("", @parts));
+    my int $crc = 0;
+    my int $n = 0;
+    my int $bad = 0;
+    while ($n < 200) {
+        my str $x = text(20);
+        my str $y = $n % 5 ? change($x) : text(12);
+        if ($n % 7 == 0) { chomp($x); }
+        if ($n % 9 == 0) { chomp($y); }
+        foreach my str $style (qw(Unified Context OldStyle Table)) {
+            my str $d = diff(\$x, \$y, { STYLE => $style, CONTEXT => $n % 4 });
+            $crc = core::crc32($crc . $d);
+            if ($style eq "Unified") {
+                if (apply_unified($x, $d) ne $y || apply_unified($y, $d, { REVERSE => 1 }) ne $x) { $bad++; }
+            }
+        }
+        $n++;
+    }
+    say("200 pairs, 4 styles: " . $crc);
+    say("--- patch");
+    say("round trips that failed: " . $bad);
+    my str $dir = core::mkdtemp("/tmp/tdiff-XXXXXX");
+    core::spew($dir . "/a", $a); core::spew($dir . "/b", $b);
+    core::utime($dir . "/a", 0, 0); core::utime($dir . "/b", 60, 60);
+    my str $files = diff($dir . "/a", $dir . "/b", { CONTEXT => 0 });
+    $files =~ s/\/tmp\/tdiff-\w+/DIR/g;
+    print($files);
+    my $fh = core::open($dir . "/a", "r");
+    print(diff($fh, func ($o) { return \$b; }, { CONTEXT => 0, STYLE => "OldStyle" }));
+    core::close($fh);
+    core::unlink($dir . "/a"); core::unlink($dir . "/b"); core::rmdir($dir);
+    print(apply_unified("a\nb\nc\n", "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -2 +2,2 @@ func x\n-b\n+B\n+BB\n"));
+    say(apply_unified("", "@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n"));
+    say("[" . apply_unified("same\n", "") . "]");
+    refuse("other text", "a\nX\nc\n", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n");
+    refuse("moved", "0\na\nb\nc\n", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n");
+    refuse("short text", "a\n", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n");
+    refuse("beyond the text", "a\n", "@@ -9 +9 @@\n-a\n+B\n");
+    refuse("count too high", "a\nb\nc\n", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n");
+    refuse("count too low", "a\nb\nc\n", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n c\n");
+    refuse("new line number", "a\nb\nc\n", "@@ -2 +7 @@\n-b\n+B\n");
+    refuse("order", "a\nb\nc\n", "@@ -3 +3 @@\n-c\n+C\n@@ -1 +1 @@\n-a\n+A\n");
+    refuse("newline missing in the text", "a\nb", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n");
+    refuse("goes on after the end", "a\nb\n", "@@ -1 +1 @@\n-a\n+A\n\\ No newline at end of file\n");
+    refuse("cut off", "a\nb\n", "@@ -1 +1 @@\n-a\n+A");
+    refuse("empty context line", "a\n\nb\n", "@@ -1,3 +1,3 @@\n a\n\n-b\n+B\n");
+    refuse("bad sign", "a\n", "@@ -1 +1 @@\n-a\n*A\n");
+    refuse("two files", "a\n", "--- a\n+++ a\n@@ -1 +1 @@\n-a\n+A\n--- b\n+++ b\n@@ -1 +1 @@\n-a\n+A\n");
+    refuse("no hunks", "a\n", "--- a\n+++ a\n");
+    refuse("not a diff", "a\n", "hello\n");
+    refuse("huge numbers", "a\n", "@@ -1,999999999999999 +1 @@\n-a\n+A\n");
+    wrong("option", func () { diff(\"a", \"b", { STYEL => "Table" }); });
+    wrong("style", func () { diff(\"a", \"b", { STYLE => "Fancy" }); });
+    wrong("context", func () { diff(\"a", \"b", { CONTEXT => -1 }); });
+    wrong("input", func () { diff({}, \"b"); });
+    wrong("no file", func () { diff("/no/such/file", \"b"); });
+    wrong("undef", func () { diff(undef, \"b"); });
+    wrong("output", func () { diff(\"a", \"b", { OUTPUT => "x" }); });
+    return 0;
+}

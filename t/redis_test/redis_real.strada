@@ -1,0 +1,337 @@
+# lib/Redis.strada against a real Redis server; run.sh starts one.
+#   redis_real HOST:PORT SOCKET-PATH PASSWORD
+# Every line of the output must start with "ok". The expected values are
+# written out by hand from the Redis documentation of each command.
+use Redis;
+
+my int $g_bad = 0;
+my str $g_server = "";
+my str $g_password = "";
+
+func is(scalar $got, scalar $want, str $what) void {
+    my str $g = show($got);
+    my str $w = ref($want) ne "" || !defined($want) ? show($want) : "" . $want;
+    if ($g eq $w) { say("ok - " . $what); return; }
+    say("FAIL - " . $what . ": got " . $g . ", want " . $w);
+    $g_bad++;
+}
+func show(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    if (ref($v) eq "ARRAY") { return "[" . join(",", map { show($_); } @{$v}) . "]"; }
+    return "" . $v;
+}
+func thrown(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "nothing"; }
+func like(str $got, str $want, str $what) void { is(index($got, $want) >= 0 ? $want : $got, $want, $what); }
+func client(scalar ...@opt) scalar { return Redis->new(server => $g_server, password => $g_password, ...@opt); }
+
+func test_strings(scalar $r) void {
+    is($r->ping(), 1, "ping");
+    is($r->set("s", "hello"), "OK", "set");
+    is($r->get("s"), "hello", "get");
+    is($r->get("missing"), undef, "nil");
+    is($r->set("s", "x", "NX"), undef, "set NX on an existing key");
+    is($r->set("s", "x", "GET"), "hello", "set GET");
+    is($r->getset("s", "y") . $r->getdel("s"), "xy", "getset, getdel");
+    is($r->exists("s"), 0, "exists");
+    is($r->append("a", "abc") . $r->append("a", "def") . $r->strlen("a"), "366", "append, strlen");
+    is($r->getrange("a", 1, -2) . $r->setrange("a", 1, "ZZ") . $r->get("a"), "bcde6aZZdef", "getrange, setrange");
+    is($r->incr("n") . $r->incrby("n", 41) . $r->decr("n") . $r->decrby("n", 2) . $r->incrbyfloat("n", "0.5"), "142413939.5", "counters");
+    is($r->incrby("max", 9223372036854775807), 9223372036854775807, "the largest integer");
+    like(thrown(func () { $r->incr("max"); }), "[incr] ERR increment or decrement would overflow, ", "overflow");
+    is($r->mset("k1", 1, "k2", "two"), "OK", "mset");
+    is([$r->mget("k1", "nope", "k2")], "[1,undef,two]", "mget with a nil");
+    is($r->setex("t", 100, "v") . $r->ttl("t") . $r->persist("t") . $r->ttl("t") . $r->ttl("nope"), "OK1001-1-2", "setex, ttl, persist");
+    is($r->expire("t", 50) . ($r->pttl("t") > 49000 ? 1 : 0) . $r->expireat("t", 1) . $r->exists("t"), "1110", "expire, pttl, expireat");
+    is($r->psetex("p", 30, "v") . $r->get("p"), "OKv", "psetex");
+    core::usleep(60000);
+    is($r->get("p"), undef, "expired");
+    is($r->setbit("bits", 7, 1) . $r->getbit("bits", 7) . $r->bitcount("bits"), "011", "bits");
+    is($r->type("a") . $r->type("nope") . $r->rename("a", "b") . $r->get("b") . $r->del("b", "k1", "k2", "nope"), "stringnoneOKaZZdef3", "type, rename, del");
+    is($r->echo("e"), "e", "echo");
+    is([$r->time()] == 0 ? 1 : scalar(@{[$r->time()]}), 2, "time");
+}
+
+func test_bytes(scalar $r) void {
+    my str $all = core::pack("C*", 0..255);
+    $r->set("bin" . core::byte(0) . "\r\n", $all . "\r\n");
+    my str $b = $r->get("bin" . core::byte(0) . "\r\n");
+    is(core::byte_length($b) . (core::base64_encode($b) eq core::base64_encode($all . "\r\n") ? "same" : "different"), "258same", "all bytes, in a key with NUL and line end");
+    $r->set("u", "h\x{e9}llo \x{6f22}\x{1f600}");
+    is($r->strlen("u"), 14, "characters go out as UTF-8");
+    is(core::byte_length($r->get("u")), 14, "and come back as bytes");
+    $r->set("empty", "");
+    is($r->get("empty") . "|" . $r->exists("empty"), "|1", "empty string");
+    my str $big = $all x 40000;
+    my int $t0 = core::mono_ms();
+    $r->set("big", $big);
+    my str $back = $r->get("big");
+    is(core::byte_length($back) . ($back eq $big ? "same" : "different"), "10240000same", "ten megabytes");
+    is(core::mono_ms() - $t0 < 5000 ? 1 : 0, 1, "in reasonable time");
+    $r->del("big");
+    # a reply of many small pieces
+    my array @many = map { "v" . $_ } (1..100000);
+    $t0 = core::mono_ms();
+    for (my int $i = 0; $i < 100000; $i += 5000) { $r->rpush("many", ...@many[$i..$i + 4999]); }
+    my array @got = $r->lrange("many", 0, -1);
+    is(scalar(@got) . $got[0] . $got[99999], "100000v1v100000", "a list of 100000");
+    is(core::mono_ms() - $t0 < 6000 ? 1 : 0, 1, "in reasonable time too");
+    $r->del("many");
+}
+
+func test_types(scalar $r) void {
+    is($r->rpush("l", "a", "b", "c") . $r->lpush("l", "z") . $r->llen("l"), "344", "push");
+    is([$r->lrange("l", 0, -1)], "[z,a,b,c]", "lrange");
+    my scalar $ref = $r->lrange("l", 0, 1);
+    is($ref, "[z,a]", "as a reference");
+    is($r->lpop("l") . $r->rpop("l") . $r->lindex("l", 1) . show($r->lpop("nope")), "zcbundef", "lpop, rpop, lindex");
+    is([$r->lpop("l", 5)], "[a,b]", "lpop with a count");
+    is([$r->lrange("nope", 0, -1)], "[]", "an empty list");
+    is($r->hset("h", "f", 1, "g", "two") . $r->hget("h", "g") . $r->hincrby("h", "f", 4) . $r->hlen("h") . $r->hexists("h", "x") . $r->hdel("h", "f", "x"), "2two5201", "hashes");
+    my %h = $r->hgetall("h");
+    is(join(",", map { $_ . "=" . $h{$_} } sort(keys(%h))), "g=two", "hgetall");
+    is([$r->hmget("h", "g", "x")], "[two,undef]", "hmget");
+    is($r->sadd("set", "a", "b", "b") . $r->sismember("set", "a") . $r->scard("set") . $r->srem("set", "a"), "2121", "sets");
+    is([$r->smembers("set")], "[b]", "smembers");
+    is($r->zadd("z", 1, "one", 2.5, "two") . $r->zscore("z", "two") . $r->zrank("z", "two") . $r->zcard("z"), "22.512", "sorted sets");
+    is([$r->zrange("z", 0, -1, "WITHSCORES")], "[one,1,two,2.5]", "zrange with scores");
+    is([$r->zrangebyscore("z", "(1", "+inf")], "[two]", "zrangebyscore");
+    my str $id = $r->xadd("x", "*", "f", "v");
+    is([$r->xrange("x", "-", "+")], "[[" . $id . ",[f,v]]]", "streams: arrays inside arrays");
+    my scalar $nil = $r->xread("STREAMS", "x", "\$");
+    is($nil, undef, "a nil array");
+    is([$r->xread("STREAMS", "x", "\$")], "[]", "a nil array where a list is wanted");
+    is([$r->eval("return {KEYS[1], ARGV[1], 3, {1, 'x'}, false}", 1, "k", "arg")], "[k,arg,3,[1,x],undef]", "eval");
+    my str $sha = $r->script_load("return ARGV[1] .. '!'");
+    is($r->evalsha($sha, 0, "hey"), "hey!", "script_load, evalsha");
+    like(thrown(func () { $r->evalsha("0" x 40, 0); }), "[evalsha] NOSCRIPT", "an unknown script");
+    like(thrown(func () { $r->eval("return redis.error_reply('MY own')", 0); }), "[eval] MY own", "an error a script returns");
+    is($r->pfadd("hll", "a", "b") . $r->pfcount("hll"), "12", "hyperloglog");
+    is($r->geoadd("geo", "13.361389", "38.115556", "Palermo"), 1, "geo");
+    is($r->object_encoding("z"), "listpack", "two-word commands");
+    is($r->command("OBJECT", "REFCOUNT", "z"), 1, "command()");
+    $r->command("CONFIG", "SET", "maxmemory-policy", "noeviction");
+    is([$r->config_get("maxmemory-policy")], "[maxmemory-policy,noeviction]", "config_get");
+    is($r->info("server")->{"redis_mode"}, "standalone", "info");
+    is($r->client_setname("tester") . $r->client_getname(), "OKtester", "client_setname, client_getname");
+    is($r->dbsize() > 5 ? 1 : 0, 1, "dbsize");
+}
+
+func test_errors(scalar $r) void {
+    like(thrown(func () { $r->lpush("s2"); }), "[lpush] ERR wrong number of arguments for 'lpush' command, ", "too few arguments");
+    $r->set("s2", "x");
+    like(thrown(func () { $r->lpush("s2", 1); }), "[lpush] WRONGTYPE ", "wrong type");
+    like(thrown(func () { $r->no_such_thing(); }), "[no_such_thing] ERR unknown command 'NO'", "unknown command");
+    like(thrown(func () { $r->set("s2", undef); }), "[set] an argument is undef", "undef is refused");
+    like(thrown(func () { $r->command("SUBSCRIBE", "x"); }), "use the method subscribe()", "SUBSCRIBE as a plain command");
+    like(thrown(func () { $r->monitor(); }), "MONITOR cannot be sent", "MONITOR");
+    is($r->get("s2"), "x", "the connection still works");
+    like(thrown(func () { client(password => "wrong"); }), "[auth] WRONGPASS", "wrong password");
+    my scalar $n = Redis->new(server => $g_server);
+    like(thrown(func () { $n->get("s2"); }), "[get] NOAUTH", "no password");
+    is($n->auth($g_password) . $n->get("s2"), "OKx", "auth by hand");
+    $r->command("ACL", "SETUSER", "bob", "on", ">pw", "~*", "+@all");
+    is(client(username => "bob", password => "pw", name => "w-1")->client_getname(), "w-1", "username and name");
+    my scalar $d = client();
+    is($d->select(3) . $d->set("only3", 1) . show($r->get("only3")), "OKOKundef", "select");
+    $r->client_kill("TYPE", "normal", "SKIPME", "yes");
+    like(thrown(func () { $d->get("only3"); }), "Connection closed by the server", "a lost connection");
+    like(thrown(func () { $d->get("only3"); }), "Not connected to any server", "stays lost");
+    is($d->ping(), undef, "ping says so");
+    is($d->connect() . $d->get("only3"), "11", "connect() goes back to the database");
+    $d->flushdb();
+    my scalar $a = client(reconnect => 2, every => 50000);
+    $a->select(4);
+    $a->set("k", "v");
+    $r->client_kill("TYPE", "normal", "SKIPME", "yes");
+    is($a->get("k"), "v", "reconnect, and the database again");
+    $a->flushdb();
+}
+
+func test_pipeline(scalar $r, scalar $a) void {
+    my int $sum = 0;
+    my int $t0 = core::mono_ms();
+    for (my int $i = 1; $i <= 10000; $i++) {
+        $r->incrby("pipe", 1, func (scalar $v, scalar $e) { $sum += $v; });
+    }
+    is($sum == 50005000 ? 1 : 0, 0, "replies are not read yet");
+    is($r->get("pipe") . " " . $sum, "10000 50005000", "10000 pipelined commands, read before the next one");
+    my str $log = "";
+    my scalar $note = func (scalar $v, scalar $e) { $log .= "(" . show($v) . ";" . show($e) . ")"; };
+    $r->set("w", "text", $note);
+    $r->incr("w", $note);
+    $r->get("nope", $note);
+    $r->mget("w", "nope", $note);
+    $r->wait_one_response();
+    is($log, "(OK;undef)", "wait_one_response");
+    $r->wait_all_responses();
+    is($log, "(OK;undef)(undef;ERR value is not an integer or out of range)(undef;undef)([text,undef];undef)", "values, errors, nil, lists");
+    $log = "";
+    $r->multi($note);
+    $r->set("w", 1, $note);
+    $r->lpush("w", 1, $note);
+    $r->exec($note);
+    $r->info("server", func (scalar $v, scalar $e) { $log .= ref($v); });
+    $r->wait_all_responses();
+    is($log, "(OK;undef)(QUEUED;undef)(QUEUED;undef)([[OK,undef],[undef,WRONGTYPE Operation against a key holding the wrong kind of value]];undef)HASH", "a pipelined transaction with an error in it");
+    # a function that sends commands itself
+    $log = "";
+    $r->get("w", func (scalar $v, scalar $e) { $log .= $r->incr("w") . ","; });
+    $r->get("w", $note);
+    $r->wait_all_responses();
+    is($log, "(1;undef)2,", "a command inside a function: the replies keep their order");
+    like(thrown(func () { $r->get("w", func (scalar $v, scalar $e) { throw "mine"; }); $r->get("w", $note); $r->wait_all_responses(); }), "mine", "a function that throws");
+    $log = "";
+    $r->wait_all_responses();
+    is($log . $r->get("w"), "(2;undef)2", "loses nothing");
+    like(thrown(func () { $r->ping($note); }), "[ping] only works in synchronous mode", "ping with a function");
+    # replies due when the connection breaks
+    $a->get("w", $note);
+    $a->wait_all_responses();
+    like(thrown(func () { $a->get("w", $note); $r->client_kill("TYPE", "normal", "SKIPME", "yes"); $a->get("w", $note); $a->wait_all_responses(); }), "Connection closed by the server", "replies that never come");
+    is($a->get("w"), 2, "and the next command connects again");
+}
+
+func test_transactions(scalar $r, scalar $a) void {
+    is($r->multi() . $r->set("t", 1) . $r->incr("t"), "OKQUEUEDQUEUED", "multi");
+    is([$r->exec()], "[OK,2]", "exec");
+    $r->multi();
+    $r->set("t", "x");
+    is($r->discard() . $r->get("t"), "OK2", "discard");
+    $r->multi();
+    $r->lpush("t", 1);
+    $r->set("t", 5);
+    like(thrown(func () { $r->exec(); }), "[exec] WRONGTYPE", "exec dies at an error inside");
+    is($r->get("t"), 5, "but the rest was done, as Redis does");
+    $r->multi();
+    like(thrown(func () { $r->set("t"); }), "ERR wrong number", "a command the server refuses");
+    like(thrown(func () { $r->exec(); }), "[exec] EXECABORT", "ends the transaction");
+    $r->watch("t");
+    $a->set("t", "other");
+    $r->multi();
+    $r->set("t", "mine");
+    my scalar $none = $r->exec();
+    is($none, undef, "a watched key that changed: undef");
+    is($r->get("t"), "other", "and nothing done");
+    # lost inside a transaction: the rest must not run by itself
+    $a->multi();
+    $a->set("t", "half");
+    $r->client_kill("TYPE", "normal", "SKIPME", "yes");
+    like(thrown(func () { $a->set("t2", "half"); }), "Connection closed by the server", "lost inside multi, in spite of reconnect");
+    like(thrown(func () { $a->set("t2", "half"); }), "lost inside a transaction", "no command until it is ended");
+    like(thrown(func () { $a->exec(); }), "nothing was done", "exec says so");
+    is($a->get("t") . $a->exists("t2"), "other0", "then it goes on");
+}
+
+func test_blocking(scalar $r) void {
+    my scalar $c = client(read_timeout => 0.3);
+    my int $t0 = core::mono_ms();
+    my scalar $got = $c->blpop("queue", 1);
+    is($got, undef, "blpop times out");
+    is(core::mono_ms() - $t0 >= 950 ? 1 : 0, 1, "after its own time, not read_timeout");
+    is([$c->blpop("queue", 0.01)], "[]", "as a list");
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        core::usleep(500000);
+        $r->rpush("queue", "job");       # the child makes its own connection
+        core::exit(0);
+    }
+    is([$c->brpop("queue", "queue2", 0)], "[queue,job]", "brpop without limit waits longer than read_timeout");
+    core::waitpid($pid, 0);
+    is($r->ping(), 1, "the parent's connection is undisturbed by the child");
+    is([$c->xread("BLOCK", 400, "STREAMS", "x", "\$")], "[]", "xread BLOCK");
+    like(thrown(func () { $c->debug_sleep("0.6"); }), "timed out", "read_timeout for everything else");
+    is($c->connected(), 0, "closes the connection");
+}
+
+func test_iterators(scalar $r) void {
+    $r->flushdb();
+    is($r->scan_iter()->(), undef, "scan_iter without keys");
+    my array @kv = map { ("key:" . $_, $_) } (1..2500);
+    $r->mset(...@kv);
+    $r->set("other", 1);
+    my hash %seen = ();
+    my scalar $next = $r->scan_iter("MATCH", "key:*", "COUNT", 100);
+    while (defined(my scalar $k = $next->())) { $seen{$k} = 1; }
+    is(scalar(keys(%seen)) . (exists($seen{"other"}) ? "other" : ""), 2500, "scan_iter");
+    is(defined($next->()) ? 1 : 0, 0, "stays at its end");
+    $r->hset("h", ...@kv);
+    my int $sum = 0;
+    $next = $r->hscan_iter("h");
+    while (defined(my scalar $p = $next->())) { $sum += $p->[1]; }
+    is($sum, 3126250, "hscan_iter");
+    $r->sadd("set", ...@kv);
+    $next = $r->sscan_iter("set", "MATCH", "key:1?");
+    my array @m = ();
+    while (defined(my scalar $x = $next->())) { push(@m, $x); }
+    is(join(",", sort(@m)), join(",", map { "key:" . $_ } (10..19)), "sscan_iter");
+    $r->zadd("z", 1, "a", 2, "b");
+    $next = $r->zscan_iter("z");
+    is([$next->(), $next->(), $next->()], "[[a,1],[b,2],undef]", "zscan_iter");
+    like(thrown(func () { $r->scan_iter("COUNT"); }), "name => value pairs", "odd options");
+    like(thrown(func () { $r->scan_iter("MACTH", "x")->(); }), "ERR syntax error", "a wrong option");
+}
+
+func test_messages(scalar $r) void {
+    my scalar $s = client(reconnect => 2, every => 20000);
+    my str $log = "";
+    my scalar $f = func (scalar $m, scalar $t, scalar $sub) { $log .= "f(" . $m . "," . $t . "," . $sub . ")"; };
+    my scalar $g = func (scalar $m, scalar $t, scalar $sub) { $log .= "g(" . $m . ")"; };
+    is($s->subscribe("news", "sport", $f) . $s->subscribe("news", $g) . $s->psubscribe("log.*", $f), "223", "subscribe, psubscribe");
+    is($r->publish("news", "hi") . $r->publish("log.web", "x" . core::byte(0) . "\r\n") . $r->publish("nobody", "x"), "110", "publish");
+    is($s->wait_for_messages(0.2), 2, "wait_for_messages counts");
+    is($log, "f(hi,news,news)g(hi)f(x" . core::byte(0) . "\r\n,log.web,log.*)", "what the functions get");
+    like(thrown(func () { $s->get("x"); }), "Cannot use command 'GET' while in SUBSCRIBE mode", "no other command");
+    my int $t0 = core::mono_ms();
+    is($s->wait_for_messages(0.3) . (core::mono_ms() - $t0 >= 290 && core::mono_ms() - $t0 < 1000 ? 1 : 0), "01", "the time limit");
+    $s->unsubscribe("news", $f);
+    $r->publish("news", "2");
+    $log = "";
+    $s->wait_for_messages(0.1);
+    is($log . $s->is_subscriber(), "g(2)3", "one function removed");
+    # the server drops the connection: subscribed again after a reconnect
+    $r->client_kill("TYPE", "pubsub");
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my scalar $p = client();
+        my int $n = 0;
+        while ($p->publish("sport", "goal") == 0 && $n < 100) { core::usleep(20000); $n++; }
+        core::_exit(0);
+    }
+    $log = "";
+    $s->wait_for_messages(1);
+    core::waitpid($pid, 0);
+    is($log, "f(goal,sport,sport)", "messages after a reconnect");
+    is($s->punsubscribe() . $s->unsubscribe("sport", "news"), "20", "all unsubscribed");
+    is($s->ping() . show($s->get("nope")), "1undef", "an ordinary connection again");
+    # a function that ends the subscription, with more messages on the way
+    my int $n = 0;
+    $s->subscribe("q", func (scalar $m, scalar $t, scalar $sub) { $n++; if ($n == 2) { $s->unsubscribe("q"); } });
+    $r->publish("q", 1); $r->publish("q", 2); $r->publish("q", 3);
+    is($s->wait_for_messages() . $n . $s->ping(), "321", "ends when the last subscription does");
+    like(thrown(func () { $s->wait_for_messages(1); }), "without a subscription", "nothing to wait for");
+    like(thrown(func () { $s->subscribe("x"); }), "Missing required callback", "no function");
+}
+
+func main(int $argc, array @argv) int {
+    if ($argc < 4) { say("usage: redis_real HOST:PORT SOCKET-PATH PASSWORD"); return 2; }
+    $g_server = $argv[1];
+    $g_password = $argv[3];
+    my scalar $r = client();
+    my scalar $a = client(reconnect => 2, every => 50000);
+    test_strings($r);
+    test_bytes($r);
+    test_types($r);
+    test_errors($r);
+    test_pipeline($r, $a);
+    test_transactions($r, $a);
+    test_iterators($r);
+    test_messages($r);
+    my scalar $u = Redis->new(sock => $argv[2], password => $g_password);
+    is($u->set("unix", 1) . $u->get("unix"), "OK1", "over a Unix socket");
+    test_blocking($r);
+    is($r->quit() . $r->connected(), "10", "quit");
+    is(client()->shutdown(), 1, "shutdown");
+    like(thrown(func () { client(); }), "Could not connect to Redis server at " . $g_server, "nobody there");
+    say($g_bad == 0 ? "PASS" : "FAILED " . $g_bad);
+    return $g_bad == 0 ? 0 : 1;
+}

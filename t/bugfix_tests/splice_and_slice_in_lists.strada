@@ -1,0 +1,38 @@
+# EXPECT: 2 0,1,2 1 1,2;x;y 3 a2 3 4|7 8|1,2|1 2 3|5 6 13 undef 2 9
+# splice(...) as a list item was one nested array; @{(f())[1]} was the text
+# ARRAY(0x..).
+func rows() array { my @r = ([1, 2], [3, 4]); return @r; }
+func cnt(...@a) int { return scalar(@a); }
+func one() str {
+    my @a = (4, 5, 6, 7, 8);
+    my @b = (1, 2, 9, 7);
+    my $x = splice(@a, 0, 2);
+    my $y = 0;
+    $y = splice(@a, 0, 1);
+    my int $z = splice(@a, 0, 1) + splice(@a, 0, 1) - 2;
+    my $u = splice(@a, 0, 1);
+    return $x . " " . $y . " " . $z . " " . (defined($u) ? "def" : "undef") . " " . scalar(splice(@b, 0, 2)) . " " . scalar(@b[1, 0]);
+}
+func main() int {
+    my @l = (1, 2, 3, 4);
+    my $r = [splice(@l, 0, 2)];
+    my @m = (1, 2, 3);
+    my str $o = scalar(@{$r}) . " " . join(",", (0, splice(@m, 0, 2)));
+    my @k = splice(@l, 0, 1);
+    my @n = (1, 2, "x", "y");
+    my @p = ();
+    push(@p, splice(@n, 0, 2));
+    $o .= " " . scalar(@k) . " " . join(",", @p) . ";" . join(";", splice(@n, 0));
+    my @q = (1, 2, 3, "a", "b");
+    $o .= " " . cnt(splice(@q, 0, 3));
+    my @v = (7, "a2");
+    $o .= " " . splice(@v, 0, 2);
+    $o .= " " . join(" ", @{(rows())[1]});
+    my $x = [[5, 6]];
+    $o .= "|" . join(" ", map { $_; } @{($x->[0], [7, 8])[1]}) . "|";
+    my str $c = "";
+    foreach my $v (@{(rows())[0]}) { $c .= ($c eq "" ? "" : ",") . $v; }
+    my @one = ([1, 2, 3]);
+    say($o . $c . "|" . join(" ", @{$one[0]}) . "|" . one());
+    return 0;
+}

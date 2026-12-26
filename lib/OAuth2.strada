@@ -1,0 +1,826 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+OAuth2 - log in with, and call, an OAuth 2.0 / OpenID Connect provider
+
+=head1 SYNOPSIS
+
+    use lib "lib";
+    use OAuth2;
+
+    # Once, when the program starts
+    my scalar $login = OAuth2->discover(
+        issuer        => "https://login.example.com",
+        client_id     => "my-app",
+        client_secret => "from the configuration",
+        redirect_uri  => "https://app.example.com/callback",
+        scope         => "openid email");
+
+    # /login: keep $saved in the user's session, send the browser to the URL
+    my scalar $saved = $login->authorization();
+    my str $location = $saved->{"url"};
+
+    # /callback: %params are the parameters of the request
+    my hash %params = provider_sends_back($location);
+    try {
+        my scalar $tokens = $login->finish(\%params, $saved);
+        my str $user = $tokens->{"claims"}->{"sub"};
+        my scalar $info = $login->userinfo($tokens->{"access_token"}, $user);
+        say("hello " . $info->{"email"});
+        # later
+        my scalar $new = $login->refresh($tokens->{"refresh_token"}, sub => $user);
+    } catch ($e) {
+        say("login failed: " . $e);
+    }
+
+=head1 DESCRIPTION
+
+The authorization code flow with PKCE (RFC 6749, 7636), refresh tokens and
+client credentials, and for OpenID Connect the discovery document, the
+provider's keys and the checks on the ID token. The implicit flow and the
+password flow are not here: they should not be used any more (RFC 9700).
+
+=head1 MAKING A CLIENT
+
+=head2 OAuth2->discover(issuer => URL, NAME => VALUE, ...)
+
+Reads the provider's discovery document
+(C<ISSUER/.well-known/openid-configuration>) and takes the addresses from
+it. The document must name exactly the issuer that was asked for.
+
+=head2 OAuth2->new(NAME => VALUE, ...)
+
+For a provider without such a document: the addresses are given.
+
+    authorize_url  where the browser goes
+    token_url      where codes are exchanged
+    userinfo_url   for userinfo()
+    issuer         the "iss" of its ID tokens
+    jwks_url       its public keys
+
+All addresses may be left out; a method that needs a missing one says so. A
+scope with C<openid> needs C<issuer> and C<jwks_url>.
+
+=head2 Options of both
+
+    client_id      as registered with the provider; required
+    client_secret  leave it out for a public client (a program on the
+                   user's own machine)
+    redirect_uri   as registered with the provider
+    scope          words separated by spaces
+    auth_method    how the secret is sent: "basic" (default) or "post";
+                   "none" without a secret. discover() picks one that the
+                   provider supports
+    id_token_alg   signature algorithm(s) accepted in ID tokens. Default:
+                   the public-key algorithms that the discovery document
+                   lists, or RS256. "HS256" must be asked for, and needs a
+                   client_secret of 32 bytes or more
+    leeway         seconds that clocks may differ, 0 to 3600 (default 60)
+    timeout        seconds, 1 to 600 (default 15)
+    jwks_ttl       seconds to keep the provider's keys (default 3600)
+    http           an object to use in place of HTTP::Tiny, with the method
+                   request(METHOD, URL, { headers => {}, content => TEXT }).
+                   It must check certificates and must not follow redirects
+    insecure_http  1 allows http:// addresses. For tests on one machine
+                   only: tokens and secrets are then readable on the way
+    clock          a function returning the time, for tests
+
+=head1 METHODS
+
+=head2 $c->authorization(NAME => VALUE, ...)
+
+Starts a login. Returns a hash reference with C<url>, where the browser is
+sent, and C<state>, C<nonce>, C<code_verifier>: keep them in the user's
+session on the server, for one use.
+
+    scope    in place of the client's
+    max_age  how many seconds ago the user may have logged in at the
+             provider; finish() checks it (needs the openid scope)
+    extra    a hash reference of more parameters, such as
+             { prompt => "consent", login_hint => "alice" }
+
+=head2 $c->finish(\%params, \%saved)
+
+Ends it: C<%params> are the parameters the browser brought to the redirect
+address, C<%saved> is what C<authorization> returned. Checks the state,
+exchanges the code, checks the ID token, and returns the tokens:
+
+    access_token   for calls to the provider
+    token_type     "Bearer"
+    expires_in     seconds, when the provider said so
+    expires_at     the same as a time
+    refresh_token  when there is one
+    scope          when the provider said so
+    id_token       with the openid scope: the token, checked
+    claims         its content. claims->{sub} (with claims->{iss}) is what
+                   identifies the user; an e-mail address does not
+
+Remove the saved values from the session before the call, whatever
+the result.
+
+=head2 $c->exchange($code, \%saved)
+
+The second half of C<finish> alone, for a caller that has compared the state
+itself.
+
+=head2 $c->refresh($refresh_token, NAME => VALUE, ...)
+
+New tokens. C<refresh_token> in the result is the one to store from now on
+(the old one, when the provider sent no new one). Options: C<scope>, and
+C<sub>, the user that a new ID token must name.
+
+=head2 $c->client_credentials(NAME => VALUE, ...)
+
+A token for the program itself. Options: C<scope>, and C<extra>, a hash
+reference of more parameters (C<audience>, C<resource>).
+
+=head2 $c->userinfo($access_token, $sub)
+
+What the provider says about the user, a hash reference. C<$sub> comes from
+the ID token; an answer about somebody else is an error.
+
+=head2 $c->get_json($url, $access_token)
+
+GET with the token; the JSON object or list in the answer. For providers without OpenID
+Connect, whose user data has an address of its own.
+
+=head2 $c->verify_id_token($token, NAME => VALUE, ...)
+
+The claims of an ID token that came some other way, checked: signature, iss,
+aud, azp, exp, iat, nbf. Options: C<nonce> (required when the token has
+one), C<sub>, C<access_token> (compared with C<at_hash> when the token has
+that), C<max_age>.
+
+=head2 OAuth2::random_verifier()
+
+=head2 OAuth2::challenge($verifier)
+
+The PKCE pair of RFC 7636 (S256).
+
+=head1 ERRORS
+
+Everything that fails throws. What the program can react to has the form
+C<OAuth2: CODE: explanation>, and C<OAuth2::error_code($e)> gives the
+code:
+
+    state      the answer does not belong to this browser's login
+    refused    the provider said no; OAuth2::provider_error($e) is its
+               error name: "access_denied" when the user declined,
+               "invalid_grant" when a code or refresh token is used up
+    network    no answer
+    server     an answer that is not what the protocol says
+    id-token   the ID token failed a check
+
+Other texts are mistakes in the call. Secrets, codes and tokens are never
+part of the text.
+
+=head1 LIMITS
+
+Not here: device flow, private_key_jwt and mutual TLS, DPoP, encrypted ID
+tokens, signed userinfo, logout and revocation. Providers whose discovery
+document has a placeholder in the issuer (Microsoft's "common") need the
+address of one tenant. The provider's keys are kept in the object, so make
+it once per process, not per request; a token with an unknown key makes
+it read the keys again, at most once a minute.
+
+=head1 SEE ALSO
+
+L<JWT>, L<Crypto>, L<HTTP::Tiny>
+
+=cut
+
+package OAuth2;
+version "1.0.0";
+
+use Crypto;
+use JWT;
+use JSON::PS;
+use HTTP::Tiny;
+use IO::Socket::SSL;
+use MIME::Base64;
+
+private func bad(str $code, str $text) void {
+    throw "OAuth2: " . $code . ": " . $text;
+}
+
+func error_code(scalar $e) str {
+    if (defined($e) && ref($e) eq "" && "" . $e =~ /^OAuth2: (state|refused|network|server|id-token): /) {
+        return $1;
+    }
+    return "";
+}
+
+func provider_error(scalar $e) str {
+    if (defined($e) && ref($e) eq "" && "" . $e =~ /^OAuth2: refused: ([A-Za-z0-9_.-]+)/) {
+        return $1;
+    }
+    return "";
+}
+
+# ---------------------------------------------------------------------
+# arguments
+
+private func check_options(scalar $o, str $func, array @known) void {
+    foreach my $k (sort(keys(%{$o}))) {
+        my int $ok = 0;
+        foreach my $n (@known) {
+            if ($n eq $k) { $ok = 1; }
+        }
+        if (!$ok) { throw "OAuth2: " . $func . ": unknown option '" . $k . "'"; }
+        if (!defined($o->{$k})) { throw "OAuth2: " . $func . ": option '" . $k . "' is undefined"; }
+    }
+}
+
+private func text(scalar $v, str $what) str {
+    if (!defined($v) || ref($v) ne "" || "" . $v eq "") {
+        throw "OAuth2: " . $what . " must be a string that is not empty";
+    }
+    return "" . $v;
+}
+
+private func whole(scalar $o, str $name, int $dflt, int $min, int $max) int {
+    if (!exists($o->{$name})) { return $dflt; }
+    my scalar $v = $o->{$name};
+    if (ref($v) ne "" || !("" . $v =~ /^[0-9]{1,12}\z/) || int($v) < $min || int($v) > $max) {
+        throw "OAuth2: option '" . $name . "' must be a whole number from " . $min . " to " . $max;
+    }
+    return int($v);
+}
+
+private func is_loopback(str $host) int {
+    return $host =~ /^(?:localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])\z/i ? 1 : 0;
+}
+
+# an address that requests are sent to
+private func check_url(scalar $v, str $what, int $insecure) str {
+    my str $u = OAuth2::text($v, $what);
+    if (!($u =~ /^(https?):\/\/(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:[\/?][\x21-\x7e]*)?\z/i) || $u =~ /#/) {
+        throw "OAuth2: " . $what . " is not a web address";
+    }
+    if ($u =~ /^http:/i && !$insecure) { throw "OAuth2: " . $what . " must start with https://"; }
+    return $u;
+}
+
+private func check_scope(scalar $v) str {
+    my str $s = OAuth2::text($v, "option 'scope'");
+    if (!($s =~ /^[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*\z/)) {
+        throw "OAuth2: option 'scope' must be words separated by single spaces";
+    }
+    return $s;
+}
+
+private func has_openid(str $scope) int {
+    return index(" " . $scope . " ", " openid ") >= 0 ? 1 : 0;
+}
+
+# application/x-www-form-urlencoded
+private func escape(str $s) str {
+    my scalar $sb = sb::new();
+    my int $n = core::byte_length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $c = core::get_byte($s, $i);
+        if (($c >= 97 && $c <= 122) || ($c >= 65 && $c <= 90) || ($c >= 48 && $c <= 57) || $c == 45 || $c == 46 || $c == 95 || $c == 126) {
+            sb::append($sb, chr($c));
+        } else {
+            sb::append($sb, sprintf("%%%02X", $c));
+        }
+        $i++;
+    }
+    return sb::to_string($sb);
+}
+
+private func form(scalar $pairs) str {
+    my array @out = ();
+    foreach my $k (sort(keys(%{$pairs}))) {
+        push(@out, OAuth2::escape("" . $k) . "=" . OAuth2::escape("" . $pairs->{$k}));
+    }
+    return join("&", @out);
+}
+
+# adds the caller's parameters to %$to
+private func add_extra(scalar $to, scalar $o, array @reserved) void {
+    if (!exists($o->{"extra"})) { return; }
+    if (ref($o->{"extra"}) ne "HASH") { throw "OAuth2: option 'extra' must be a hash reference"; }
+    foreach my $k (keys(%{$o->{"extra"}})) {
+        if (exists($to->{$k}) || scalar(grep { $_ eq $k; } @reserved) > 0) {
+            throw "OAuth2: parameter '" . $k . "' cannot be set with 'extra'";
+        }
+        my scalar $v = $o->{"extra"}->{$k};
+        if (!defined($v) || ref($v) ne "") { throw "OAuth2: parameter '" . $k . "' must be a string"; }
+        $to->{$k} = "" . $v;
+    }
+}
+
+# ---------------------------------------------------------------------
+# the client
+
+private func make(scalar $o, str $func, scalar $endpoints) scalar {
+    my int $insecure = OAuth2::whole($o, "insecure_http", 0, 0, 1);
+    my hash %c = ("insecure" => $insecure);
+    $c{"client_id"} = OAuth2::text($o->{"client_id"}, $func . ": option 'client_id'");
+    if (exists($o->{"client_secret"})) {
+        $c{"client_secret"} = OAuth2::text($o->{"client_secret"}, "option 'client_secret'");
+    }
+    if (exists($o->{"redirect_uri"})) {
+        my str $r = OAuth2::text($o->{"redirect_uri"}, "option 'redirect_uri'");
+        if (!($r =~ /^[A-Za-z][A-Za-z0-9+.-]*:[\x21-\x7e]+\z/) || $r =~ /#/) {
+            throw "OAuth2: option 'redirect_uri' is not an address";
+        }
+        if (!$insecure && $r =~ /^http:\/\/(\[[^\]]*\]|[^\/:?]*)/i && !OAuth2::is_loopback($1)) {
+            throw "OAuth2: option 'redirect_uri' must start with https://";
+        }
+        $c{"redirect_uri"} = $r;
+    }
+    $c{"scope"} = exists($o->{"scope"}) ? OAuth2::check_scope($o->{"scope"}) : "";
+    if (exists($o->{"auth_method"})) {
+        my str $m = OAuth2::text($o->{"auth_method"}, "option 'auth_method'");
+        if ($m ne "basic" && $m ne "post" && $m ne "none") {
+            throw "OAuth2: option 'auth_method' must be basic, post or none";
+        }
+        if (($m eq "none") == exists($c{"client_secret"})) {
+            throw "OAuth2: auth_method '" . $m . "' " . ($m eq "none" ? "with" : "without") . " a client_secret";
+        }
+        $c{"auth_method"} = $m;
+    } else {
+        $c{"auth_method"} = exists($c{"client_secret"}) ? "basic" : "none";
+    }
+    $c{"leeway"} = OAuth2::whole($o, "leeway", 60, 0, 3600);
+    $c{"jwks_ttl"} = OAuth2::whole($o, "jwks_ttl", 3600, 60, 604800);
+    my int $timeout = OAuth2::whole($o, "timeout", 15, 1, 600);
+    if (exists($o->{"clock"})) {
+        if (ref($o->{"clock"}) ne "CODE") { throw "OAuth2: option 'clock' must be a function"; }
+        $c{"clock"} = $o->{"clock"};
+    }
+    if (exists($o->{"http"})) {
+        if (!defined(blessed($o->{"http"})) || !$o->{"http"}->can("request")) {
+            throw "OAuth2: option 'http' must be an object with a request method";
+        }
+        $c{"http"} = $o->{"http"};
+    } else {
+        $c{"http"} = HTTP::Tiny->new(timeout => $timeout, max_redirect => 0, max_size => 1048576, verify_SSL => 1);
+    }
+    if (exists($o->{"id_token_alg"})) {
+        my array @a = ref($o->{"id_token_alg"}) eq "ARRAY" ? @{$o->{"id_token_alg"}} : ($o->{"id_token_alg"});
+        my int $hs = 0;
+        foreach my $x (@a) {
+            my str $n = OAuth2::text($x, "option 'id_token_alg'");
+            if (!($n =~ /^(?:HS|RS|PS)(?:256|384|512)\z|^ES(?:256|384)\z|^EdDSA\z/)) {
+                throw "OAuth2: unknown algorithm '" . $n . "'";
+            }
+            if ($n =~ /^HS/) { $hs++; }
+        }
+        if (scalar(@a) == 0 || ($hs > 0 && $hs < scalar(@a))) {
+            throw "OAuth2: option 'id_token_alg' must name HS algorithms or public-key algorithms, not both";
+        }
+        if ($hs > 0 && !exists($c{"client_secret"})) { throw "OAuth2: HS algorithms need a client_secret"; }
+        $c{"algs"} = \@a;
+    } else {
+        $c{"algs"} = ["RS256"];
+    }
+    foreach my str $u ("authorize_url", "token_url", "userinfo_url", "jwks_url", "issuer") {
+        if (exists($endpoints->{$u})) {
+            $c{$u} = OAuth2::check_url($endpoints->{$u}, "option '" . $u . "'", $insecure);
+        }
+    }
+    return bless(\%c, "OAuth2");
+}
+
+our array @COMMON = ("client_id", "client_secret", "redirect_uri", "scope", "auth_method", "id_token_alg", "leeway",
+    "timeout", "jwks_ttl", "http", "insecure_http", "clock", "issuer");
+
+private func check_openid(scalar $self, str $scope) void {
+    if (OAuth2::has_openid($scope) && (!exists($self->{"issuer"}) || !exists($self->{"jwks_url"}))) {
+        throw "OAuth2: the openid scope needs 'issuer' and 'jwks_url', or discover()";
+    }
+}
+
+func new(scalar $class, hash %o) scalar {
+    OAuth2::check_options(\%o, "new", @COMMON, "authorize_url", "token_url", "userinfo_url", "jwks_url");
+    my scalar $self = OAuth2::make(\%o, "new", \%o);
+    OAuth2::check_openid($self, $self->{"scope"});
+    return $self;
+}
+
+func discover(scalar $class, hash %o) scalar {
+    OAuth2::check_options(\%o, "discover", @COMMON);
+    if (!exists($o{"issuer"})) { throw "OAuth2: discover: option 'issuer' is required"; }
+    my scalar $self = OAuth2::make(\%o, "discover", { issuer => $o{"issuer"} });
+    my str $url = $self->{"issuer"};
+    if (index($url, "?") >= 0) { throw "OAuth2: option 'issuer' must not have a query"; }
+    $url =~ s/\/\z//;
+    my scalar $d = OAuth2::call_json($self, "GET", $url . "/.well-known/openid-configuration", {}, undef, "the discovery document");
+    if (!OAuth2::is_text($d->{"issuer"}) || $d->{"issuer"} ne $self->{"issuer"}) {
+        OAuth2::bad("server", "the discovery document names another issuer than '" . $self->{"issuer"} . "'");
+    }
+    my hash %names = ("authorization_endpoint" => "authorize_url", "token_endpoint" => "token_url",
+        "userinfo_endpoint" => "userinfo_url", "jwks_uri" => "jwks_url");
+    foreach my $n (sort(keys(%names))) {
+        if (!defined($d->{$n})) { next; }
+        try {
+            $self->{$names{$n}} = OAuth2::check_url($d->{$n}, $n, $self->{"insecure"});
+        } catch ($e) {
+            my str $m = "" . $e;
+            $m =~ s/^OAuth2: //;
+            OAuth2::bad("server", "discovery document: " . $m);
+        }
+    }
+    foreach my str $n ("authorize_url", "token_url", "jwks_url") {
+        if (!exists($self->{$n})) { OAuth2::bad("server", "the discovery document is incomplete"); }
+    }
+    if (!exists($o{"id_token_alg"})) {
+        my array @a = grep { $_ =~ /^(?:RS|PS)(?:256|384|512)\z|^ES(?:256|384)\z|^EdDSA\z/; }
+            OAuth2::strings($d->{"id_token_signing_alg_values_supported"});
+        if (scalar(@a) > 0) { $self->{"algs"} = \@a; }
+    }
+    if (!exists($o{"auth_method"}) && $self->{"auth_method"} eq "basic" && defined($d->{"token_endpoint_auth_methods_supported"})) {
+        my str $all = " " . join(" ", OAuth2::strings($d->{"token_endpoint_auth_methods_supported"})) . " ";
+        if (index($all, " client_secret_basic ") < 0) {
+            if (index($all, " client_secret_post ") < 0) {
+                OAuth2::bad("server", "the provider does not take a client_secret at its token address");
+            }
+            $self->{"auth_method"} = "post";
+        }
+    }
+    my scalar $iss = $d->{"authorization_response_iss_parameter_supported"};
+    $self->{"needs_iss"} = (JSON::PS::is_bool($iss) && $iss) ? 1 : 0;
+    return $self;
+}
+
+private func is_text(scalar $v) int {
+    return (defined($v) && ref($v) eq "" && typeof($v) eq "str" && $v ne "") ? 1 : 0;
+}
+
+private func strings(scalar $list) array {
+    my array @out = ();
+    if (ref($list) eq "ARRAY") {
+        foreach my $x (@{$list}) {
+            if (OAuth2::is_text($x)) { push(@out, $x); }
+        }
+    }
+    return @out;
+}
+
+private func now(scalar $self) int {
+    return exists($self->{"clock"}) ? int($self->{"clock"}->()) : core::time();
+}
+
+private func need(scalar $self, str $name) str {
+    if (!exists($self->{$name})) { throw "OAuth2: this client has no " . $name; }
+    return $self->{$name};
+}
+
+# ---------------------------------------------------------------------
+# requests
+
+# text from a provider, fit for an error message
+private func clean(scalar $v) str {
+    if (!OAuth2::is_text($v)) { return ""; }
+    my str $t = "" . $v;
+    if (core::byte_length($t) > 800) { $t = core::byte_substr($t, 0, 800); }
+    $t =~ s/[^\x20-\x7e]+/?/g;
+    return substr($t, 0, 200);
+}
+
+# one request; the JSON object in the answer. FORM (or undef) is the body.
+private func call_json(scalar $self, str $method, str $url, scalar $headers, scalar $form, str $what, int $any = 0) scalar {
+    my hash %h = %{$headers};
+    $h{"Accept"} = "application/json";
+    my hash %req = ("headers" => \%h);
+    if (defined($form)) {
+        $h{"Content-Type"} = "application/x-www-form-urlencoded";
+        $req{"content"} = OAuth2::form($form);
+    }
+    my scalar $r = undef;
+    try {
+        $r = $self->{"http"}->request($method, $url, \%req);
+    } catch ($e) {
+        OAuth2::bad("network", $what . ": the request failed");
+    }
+    if (ref($r) ne "HASH" || !defined($r->{"status"})) {
+        OAuth2::bad("network", $what . ": the http object gave no answer");
+    }
+    my str $status = "" . $r->{"status"};
+    my str $body = defined($r->{"content"}) ? "" . $r->{"content"} : "";
+    if ($status eq "599") {
+        $body =~ s/\s+\z//;
+        OAuth2::bad("network", $what . ": " . OAuth2::clean($body));
+    }
+    if ($status =~ /^3/) {
+        OAuth2::bad("server", $what . ": the answer is a redirect (status " . $status . ")");
+    }
+    my scalar $j = undef;
+    if (core::byte_length($body) <= 1048576) {
+        try { $j = JSON::PS::decode_strict($body); } catch ($e) { $j = undef; }
+    }
+    if ($status ne "200") {
+        # RFC 6749 5.2 for the token address, RFC 6750 3 for the others
+        my scalar $code = ref($j) eq "HASH" ? $j->{"error"} : undef;
+        if (OAuth2::is_text($code) && $code =~ /^[A-Za-z0-9_.-]{1,64}\z/) {
+            my str $d = OAuth2::clean($j->{"error_description"});
+            OAuth2::bad("refused", $code . ($d ne "" ? " (" . $d . ")" : ""));
+        }
+        if ($status eq "401" || $status eq "403") {
+            OAuth2::bad("refused", "http-" . $status . " (" . $what . ")");
+        }
+        OAuth2::bad("server", $what . ": status " . OAuth2::clean($status));
+    }
+    if (ref($j) ne "HASH" && !($any && ref($j) eq "ARRAY")) {
+        OAuth2::bad("server", $what . ": the answer is not a JSON object" . ($any ? " or list" : ""));
+    }
+    return $j;
+}
+
+private func token_request(scalar $self, scalar $form) scalar {
+    my str $url = OAuth2::need($self, "token_url");
+    my hash %h = ();
+    my str $m = $self->{"auth_method"};
+    if ($m eq "basic") {
+        $h{"Authorization"} = "Basic " . MIME::Base64::encode_base64(
+            OAuth2::escape($self->{"client_id"}) . ":" . OAuth2::escape($self->{"client_secret"}), "");
+    } else {
+        $form->{"client_id"} = $self->{"client_id"};
+        if ($m eq "post") { $form->{"client_secret"} = $self->{"client_secret"}; }
+    }
+    my scalar $j = OAuth2::call_json($self, "POST", $url, \%h, $form, "the token request");
+    if (defined($j->{"error"})) {
+        # some providers send errors with status 200
+        my str $c = OAuth2::clean($j->{"error"});
+        OAuth2::bad("refused", $c =~ /^[A-Za-z0-9_.-]{1,64}\z/ ? $c : "unknown");
+    }
+    if (!OAuth2::is_text($j->{"access_token"}) || !($j->{"access_token"} =~ /^[\x21-\x7e]+\z/)) {
+        OAuth2::bad("server", "the token answer has no access_token");
+    }
+    if (!OAuth2::is_text($j->{"token_type"}) || lc($j->{"token_type"}) ne "bearer") {
+        OAuth2::bad("server", "the token answer has a token_type other than Bearer");
+    }
+    my hash %t = ("access_token" => $j->{"access_token"}, "token_type" => "Bearer");
+    if (defined($j->{"expires_in"})) {
+        # a number; some providers send it as text
+        if (ref($j->{"expires_in"}) ne "" || !("" . $j->{"expires_in"} =~ /^[0-9]{1,10}\z/)) {
+            OAuth2::bad("server", "the token answer has a wrong expires_in");
+        }
+        $t{"expires_in"} = int($j->{"expires_in"});
+        $t{"expires_at"} = OAuth2::now($self) + int($j->{"expires_in"});
+    }
+    foreach my str $k ("refresh_token", "id_token", "scope") {
+        if (!defined($j->{$k}) || ($k eq "scope" && typeof($j->{$k}) eq "str" && $j->{$k} eq "")) { next; }
+        if (!OAuth2::is_text($j->{$k})) { OAuth2::bad("server", "the token answer has a wrong " . $k); }
+        $t{$k} = $j->{$k};
+    }
+    return \%t;
+}
+
+# ---------------------------------------------------------------------
+# the login
+
+func random_verifier() str {
+    return Crypto::random_token(32);
+}
+
+func challenge(scalar $verifier) str {
+    my str $v = OAuth2::text($verifier, "the verifier");
+    if (!($v =~ /^[A-Za-z0-9._~-]{43,128}\z/)) { throw "OAuth2: a verifier has 43 to 128 letters, digits and -._~"; }
+    return Crypto::base64url_encode(Crypto::digest("sha256", $v));
+}
+
+func authorization(scalar $self, hash %o) scalar {
+    OAuth2::check_options(\%o, "authorization", "scope", "max_age", "extra");
+    my str $url = OAuth2::need($self, "authorize_url");
+    my str $scope = exists($o{"scope"}) ? OAuth2::check_scope($o{"scope"}) : $self->{"scope"};
+    OAuth2::check_openid($self, $scope);
+    my hash %saved = ("state" => Crypto::random_token(32), "code_verifier" => OAuth2::random_verifier());
+    my hash %p = ("response_type" => "code", "client_id" => $self->{"client_id"}, "redirect_uri" => OAuth2::need($self, "redirect_uri"),
+        "state" => $saved{"state"}, "code_challenge" => OAuth2::challenge($saved{"code_verifier"}), "code_challenge_method" => "S256");
+    if ($scope ne "") { $p{"scope"} = $scope; }
+    if (OAuth2::has_openid($scope)) {
+        $saved{"nonce"} = Crypto::random_token(32);
+        $p{"nonce"} = $saved{"nonce"};
+    }
+    if (exists($o{"max_age"})) {
+        if (!OAuth2::has_openid($scope)) { throw "OAuth2: option 'max_age' needs the openid scope"; }
+        $saved{"max_age"} = OAuth2::whole(\%o, "max_age", 0, 0, 999999999);
+        $p{"max_age"} = $saved{"max_age"};
+    }
+    OAuth2::add_extra(\%p, \%o, "scope", "nonce", "max_age");
+    $saved{"url"} = $url . (index($url, "?") >= 0 ? "&" : "?") . OAuth2::form(\%p);
+    return \%saved;
+}
+
+func finish(scalar $self, scalar $params, scalar $saved) scalar {
+    if (ref($params) ne "HASH" || ref($saved) ne "HASH") {
+        throw "OAuth2: finish needs the request's parameters and the saved values, both as hash references";
+    }
+    my str $want = OAuth2::text($saved->{"state"}, "finish: the saved state");
+    my hash %p = ();
+    foreach my str $k ("state", "code", "error", "error_description", "iss") {
+        if (!defined($params->{$k})) { next; }
+        if (ref($params->{$k}) ne "") { OAuth2::bad("server", "parameter '" . $k . "' came more than once"); }
+        $p{$k} = "" . $params->{$k};
+    }
+    # the state first: until it is right nothing in the request counts
+    if (!exists($p{"state"}) || !Crypto::equal($p{"state"}, $want)) {
+        OAuth2::bad("state", "the answer does not belong to this login");
+    }
+    if (exists($p{"iss"}) && exists($self->{"issuer"}) && $p{"iss"} ne $self->{"issuer"}) {
+        OAuth2::bad("server", "the answer is from another issuer");
+    }
+    if (!exists($p{"iss"}) && $self->{"needs_iss"}) {
+        OAuth2::bad("server", "the answer does not name its issuer");
+    }
+    if (exists($p{"error"})) {
+        my str $c = $p{"error"} =~ /^[A-Za-z0-9_.-]{1,64}\z/ ? $p{"error"} : "unknown";
+        my str $d = OAuth2::clean($p{"error_description"});
+        OAuth2::bad("refused", $c . ($d ne "" ? " (" . $d . ")" : ""));
+    }
+    if (!exists($p{"code"}) || $p{"code"} eq "") {
+        OAuth2::bad("server", "the answer has no code");
+    }
+    return $self->exchange($p{"code"}, $saved);
+}
+
+func exchange(scalar $self, scalar $code, scalar $saved) scalar {
+    my str $c = OAuth2::text($code, "the code");
+    if (ref($saved) ne "HASH") { throw "OAuth2: exchange needs the saved values as a hash reference"; }
+    my str $v = OAuth2::text($saved->{"code_verifier"}, "exchange: the saved code_verifier");
+    my scalar $t = OAuth2::token_request($self, { "grant_type" => "authorization_code", "code" => $c,
+        "redirect_uri" => OAuth2::need($self, "redirect_uri"), "code_verifier" => $v });
+    if (!defined($saved->{"nonce"})) {
+        # not an OpenID Connect login: nothing vouches for an ID token
+        delete($t->{"id_token"});
+        return $t;
+    }
+    if (!exists($t->{"id_token"})) {
+        OAuth2::bad("server", "the token answer has no id_token");
+    }
+    my hash %o = ("nonce" => $saved->{"nonce"}, "access_token" => $t->{"access_token"});
+    if (defined($saved->{"max_age"})) { $o{"max_age"} = $saved->{"max_age"}; }
+    $t->{"claims"} = $self->verify_id_token($t->{"id_token"}, %o);
+    return $t;
+}
+
+func refresh(scalar $self, scalar $refresh_token, hash %o) scalar {
+    OAuth2::check_options(\%o, "refresh", "scope", "sub");
+    my str $r = OAuth2::text($refresh_token, "the refresh token");
+    my hash %f = ("grant_type" => "refresh_token", "refresh_token" => $r);
+    if (exists($o{"scope"})) { $f{"scope"} = OAuth2::check_scope($o{"scope"}); }
+    my hash %v = ();
+    if (exists($o{"sub"})) { $v{"sub"} = OAuth2::text($o{"sub"}, "option 'sub'"); }
+    my scalar $t = OAuth2::token_request($self, \%f);
+    if (!exists($t->{"refresh_token"})) { $t->{"refresh_token"} = $r; }
+    if (exists($t->{"id_token"})) {
+        if (exists($self->{"issuer"}) && exists($self->{"jwks_url"})) {
+            $v{"access_token"} = $t->{"access_token"};
+            # it may repeat the nonce of the login, which is long forgotten
+            $t->{"claims"} = OAuth2::check_id_token($self, $t->{"id_token"}, \%v, 0);
+        } else {
+            delete($t->{"id_token"});
+        }
+    }
+    return $t;
+}
+
+func client_credentials(scalar $self, hash %o) scalar {
+    OAuth2::check_options(\%o, "client_credentials", "scope", "extra");
+    if (!exists($self->{"client_secret"})) { throw "OAuth2: client_credentials needs a client_secret"; }
+    my hash %f = ("grant_type" => "client_credentials");
+    if (exists($o{"scope"})) { $f{"scope"} = OAuth2::check_scope($o{"scope"}); }
+    OAuth2::add_extra(\%f, \%o, "client_id", "client_secret", "scope");
+    my scalar $t = OAuth2::token_request($self, \%f);
+    delete($t->{"id_token"});
+    return $t;
+}
+
+# ---------------------------------------------------------------------
+# the ID token
+
+private func load_keys(scalar $self) void {
+    $self->{"jwks_tried"} = OAuth2::now($self);
+    my scalar $j = OAuth2::call_json($self, "GET", OAuth2::need($self, "jwks_url"), {}, undef, "the provider's keys");
+    my scalar $set = undef;
+    try { $set = JWT::key_set($j); } catch ($e) { OAuth2::bad("server", "the provider's keys: not a JWK Set"); }
+    $self->{"jwks"} = $set;
+    $self->{"jwks_at"} = $self->{"jwks_tried"};
+}
+
+private func find_key(scalar $self, scalar $kid, str $alg) scalar {
+    my int $now = OAuth2::now($self);
+    if (!exists($self->{"jwks"}) || $now >= $self->{"jwks_at"} + $self->{"jwks_ttl"} || $now < $self->{"jwks_at"}) {
+        OAuth2::load_keys($self);
+    }
+    my scalar $k = $self->{"jwks"}->find($kid, $alg);
+    if (!defined($k) && $now >= $self->{"jwks_tried"} + 60) {
+        OAuth2::load_keys($self);
+        $k = $self->{"jwks"}->find($kid, $alg);
+    }
+    return $k;
+}
+
+func verify_id_token(scalar $self, scalar $token, hash %o) scalar {
+    OAuth2::check_options(\%o, "verify_id_token", "nonce", "sub", "access_token", "max_age");
+    return OAuth2::check_id_token($self, $token, \%o, 1);
+}
+
+private func check_id_token(scalar $self, scalar $token, scalar $o, int $strict_nonce) scalar {
+    my str $iss = OAuth2::need($self, "issuer");
+    OAuth2::whole($o, "max_age", 0, 0, 999999999);
+    foreach my str $k ("nonce", "sub") {
+        if (exists($o->{$k})) { OAuth2::text($o->{$k}, "option '" . $k . "'"); }
+    }
+    my int $now = OAuth2::now($self);
+    my hash %how = ("alg" => $self->{"algs"}, "iss" => $iss, "aud" => $self->{"client_id"}, "leeway" => $self->{"leeway"},
+        "now" => $now, "require" => ["iss", "sub", "aud", "exp", "iat"]);
+    if ($self->{"algs"}->[0] =~ /^HS/) {
+        $how{"secret"} = $self->{"client_secret"};
+    } else {
+        OAuth2::need($self, "jwks_url");
+        $how{"keys"} = func ($kid, $alg) { return OAuth2::find_key($self, $kid, $alg); };
+    }
+    my scalar $full = undef;
+    try {
+        $full = JWT::decode_full($token, %how);
+    } catch ($e) {
+        if (JWT::error_code($e) eq "") { throw $e; }
+        my str $m = "" . $e;
+        $m =~ s/^JWT: //;
+        OAuth2::bad("id-token", $m);
+    }
+    my scalar $c = $full->{"claims"};
+    if (!OAuth2::is_text($c->{"sub"}) || core::byte_length($c->{"sub"}) > 255) {
+        OAuth2::bad("id-token", "sub is not a string of 1 to 255 bytes");
+    }
+    if (exists($c->{"azp"}) || (ref($c->{"aud"}) eq "ARRAY" && scalar(@{$c->{"aud"}}) > 1)) {
+        if (!OAuth2::is_text($c->{"azp"}) || $c->{"azp"} ne $self->{"client_id"}) {
+            OAuth2::bad("id-token", "the token was issued to another client (azp)");
+        }
+    }
+    if (exists($o->{"nonce"})) {
+        if (!OAuth2::is_text($c->{"nonce"}) || !Crypto::equal($c->{"nonce"}, "" . $o->{"nonce"})) {
+            OAuth2::bad("id-token", "the token belongs to another login (nonce)");
+        }
+    } elsif ($strict_nonce && exists($c->{"nonce"})) {
+        OAuth2::bad("id-token", "the token has a nonce and the call has none");
+    }
+    if (exists($o->{"sub"}) && $c->{"sub"} ne $o->{"sub"}) {
+        OAuth2::bad("id-token", "the token is about another user");
+    }
+    if (exists($o->{"access_token"}) && exists($c->{"at_hash"})) {
+        my str $alg = $full->{"header"}->{"alg"};
+        my str $h = $alg =~ /256$/ ? "sha256" : ($alg =~ /384$/ ? "sha384" : "sha512");
+        my str $d = Crypto::digest($h, "" . $o->{"access_token"});
+        my str $half = Crypto::base64url_encode(core::byte_substr($d, 0, int(core::byte_length($d) / 2)));
+        if (!OAuth2::is_text($c->{"at_hash"}) || !Crypto::equal($c->{"at_hash"}, $half)) {
+            OAuth2::bad("id-token", "the token belongs to another access token (at_hash)");
+        }
+    }
+    if (exists($o->{"max_age"})) {
+        my scalar $at = $c->{"auth_time"};
+        if (!defined($at) || ref($at) ne "" || JSON::PS::is_bool($at) || (typeof($at) ne "int" && typeof($at) ne "num")) {
+            OAuth2::bad("id-token", "the token does not say when the user logged in (auth_time)");
+        }
+        if ($now > $at + $o->{"max_age"} + $self->{"leeway"}) {
+            OAuth2::bad("id-token", "the user logged in too long ago (max_age)");
+        }
+    }
+    return $c;
+}
+
+# ---------------------------------------------------------------------
+# calls with an access token
+
+private func bearer(scalar $token) scalar {
+    my str $t = OAuth2::text($token, "the access token");
+    if (!($t =~ /^[\x21-\x7e]+\z/)) { throw "OAuth2: the access token has characters that cannot be sent"; }
+    return { "Authorization" => "Bearer " . $t };
+}
+
+func get_json(scalar $self, scalar $url, scalar $access_token) scalar {
+    return OAuth2::call_json($self, "GET", OAuth2::check_url($url, "the address", $self->{"insecure"}),
+        OAuth2::bearer($access_token), undef, "the request", 1);
+}
+
+func userinfo(scalar $self, scalar $access_token, scalar $sub) scalar {
+    my str $s = OAuth2::text($sub, "userinfo: the user (sub)");
+    my str $url = OAuth2::need($self, "userinfo_url");
+    my scalar $u = OAuth2::call_json($self, "GET", $url, OAuth2::bearer($access_token), undef, "userinfo");
+    if (!OAuth2::is_text($u->{"sub"}) || $u->{"sub"} ne $s) {
+        OAuth2::bad("server", "userinfo is about another user");
+    }
+    return $u;
+}

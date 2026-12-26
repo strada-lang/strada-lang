@@ -1,0 +1,35 @@
+unknown authority, default settings: 599 success=0 | SSL connection failed for localhost: certificate verify failed: self-signed certificate
+known authority: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+address in the certificate: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+name not in the certificate: 599 success=0 | SSL connection failed for ip6-localhost: certificate verify failed: hostname mismatch
+wrong authority: 599 success=0 | SSL connection failed for localhost: certificate verify failed: self-signed certificate
+verify_SSL => 0: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+http, proxy: 200 OK success=1 | http GET /who via=1 proxy-authorization=no
+again on the same connection: 200 OK success=1 | http GET /who via=1 proxy-authorization=no
+redirect through the proxy: 200 OK success=1 | http GET /who via=1 proxy-authorization=no
+post through the proxy: 200 OK success=1 | 50000
+no server behind the proxy: 500 Unable to connect success=0 | (the proxy's page)
+https, proxy: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+large, through the tunnel: 200 OK success=1 | 1000000 characters
+tunnel, authority unknown: 599 success=0 | SSL connection failed for localhost: certificate verify failed: self-signed certificate
+CONNECT that the proxy cannot make: 500 Unable to connect success=0 | 
+no_proxy: 200 OK success=1 | http GET /who via=0 proxy-authorization=no
+no_proxy, list: 200 OK success=1 | http GET /who via=1 proxy-authorization=no
+only https_proxy: 200 OK success=1 | http GET /who via=0 proxy-authorization=no
+http_proxy undef: 200 OK success=1 | http GET /who via=0 proxy-authorization=no
+the environment is not read: 200 OK success=1 | http GET /who via=0 proxy-authorization=no
+no password, http: 407 Proxy Authentication Required success=0 | (the proxy's page)
+no password, https: 407 Proxy Authentication Required success=0 | 
+wrong password: 401 Unauthorized success=0 | (the proxy's page)
+password, http: 200 OK success=1 | http GET /who via=1 proxy-authorization=no
+password, https: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+password, https again: 200 OK success=1 | https GET /who via=0 proxy-authorization=no
+literal address: 200 OK success=1 | six GET /who via=0 proxy-authorization=no
+name with both, server on IPv6 only: 200 OK success=1 | six GET /who via=0 proxy-authorization=no
+name with both, server on IPv4 only: 200 OK success=1 | http GET /who via=0 proxy-authorization=no
+nobody listens: 599 success=0 | Could not connect to '[::1]:1': Connection refused
+refused: http_proxy URL must be in format http[s]://[auth@]<host>:<port>/
+refused: http_proxy URL must be in format http[s]://[auth@]<host>:<port>/
+refused: http_proxy URL must be in format http[s]://[auth@]<host>:<port>/
+refused: http_proxy URL must be in format http[s]://[auth@]<host>:<port>/
+https proxy for https: 599 success=0 | Can't proxy https over https: localhost:PORT

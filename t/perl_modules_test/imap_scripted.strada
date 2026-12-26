@@ -1,0 +1,153 @@
+# lib/IMAP.strada against scripted servers: answers real servers give that
+# are hard to provoke, and broken or hostile ones. The server only sends
+# what the script says; the lines it received are shown after "C:".
+# There is no such module in Perl: the expected output follows from the
+# scripts and RFC 3501, 4315, 6851 and 7628, and was read line by line.
+use lib "../../lib";
+use IMAP;
+use IO::Socket::INET;
+
+# run(NAME, SCRIPT, CLIENT): SCRIPT is a list; each item is sent after one
+# line has been read ("" reads another line first, undef hangs up). T is
+# the tag of the last line. A number n reads n bytes of a literal.
+func run(str $name, scalar $script, scalar $client, scalar ...@opts) void {
+    my $srv = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1);
+    my $pair = core::socketpair();
+    my $pid = core::fork();
+    if ($pid == 0) {
+        $srv->timeout(1);
+        my $c = $srv->accept();
+        if (!defined($c)) { core::_exit(0); }
+        $c->timeout(5);
+        my str $seen = "";
+        my str $tag = "";
+        my int $first = 1;
+        foreach my $step (@{$script}) {
+            if ($first == 0) {
+                my $l = $c->getline();
+                if (!defined($l)) { last; }
+                $l =~ s/\r?\n$//;
+                $seen .= "  C: " . $l . "\n";
+                if ($l =~ /^(S[0-9]+) /) { $tag = $1; }
+            }
+            $first = 0;
+            if (!defined($step)) { last; }
+            my str $out = "" . $step;
+            $out =~ s/^T /${tag} /mg;
+            $c->print($out);
+        }
+        $c->close();
+        core::write_fd($pair->[1], $seen);
+        core::_exit(0);
+    }
+    core::close_fd($pair->[1]);
+    say("== " . $name);
+    my $m = undef;
+    try {
+        $m = IMAP->new(Host => "127.0.0.1", Port => $srv->sockport(), SSL => 0, Timeout => 5, @opts);
+        $client->($m);
+    } catch ($e) {
+        print("threw " . $e);
+    }
+    if (defined($m)) { $m->close(); }
+    $srv->close();
+    my str $got = "";
+    while (1) {
+        my str $x = core::read_fd($pair->[0], 65536);
+        if ($x eq "") { last; }
+        $got .= $x;
+    }
+    core::close_fd($pair->[0]);
+    core::waitpid($pid, 0);
+    if (length($got) > 1500) { $got = "  (" . length($got) . " bytes)\n"; }
+    print($got);
+}
+
+func opened(scalar $rest, scalar $caps = "IMAP4rev1 MOVE UIDPLUS IDLE") scalar {
+    my @s = ("* OK [CAPABILITY " . $caps . "] hi\r\n", "* 5 EXISTS\r\nT OK done\r\n", @{$rest});
+    return \@s;
+}
+
+func inbox(scalar $f) scalar {
+    return func ($m) { $m->select("INBOX"); $f->($m); };
+}
+
+func main() int {
+    # --- logging in
+    run("login", ["* OK hi\r\n", "* CAPABILITY IMAP4rev1\r\nT OK\r\n", "+ go\r\n", "+\r\n", "T OK [CAPABILITY IMAP4rev1 IDLE] in\r\n"],
+        func ($m) { $m->login("bäb", "p\"\\\r\nw"); say("IDLE " . $m->has("IDLE")); });
+    run("login not allowed", ["* OK [CAPABILITY IMAP4rev1 LOGINDISABLED] hi\r\n"], func ($m) { $m->login("a", "b"); });
+    run("login disabled, AUTH=PLAIN", ["* OK [CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN] hi\r\n", "+ \r\n", "T OK\r\n"], func ($m) { $m->login("a", "b"); say("in"); });
+    run("SASL-IR", ["* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] hi\r\n", "T NO [AUTHENTICATIONFAILED] bad\x07\r\n"], func ($m) { $m->authenticate("plain", "a", "b"); });
+    run("XOAUTH2", ["* OK [CAPABILITY IMAP4rev1 SASL-IR] hi\r\n", "T OK\r\n"], func ($m) { $m->authenticate("XOAUTH2", "me\@x", "tok"); say("in"); });
+    run("XOAUTH2 refused", ["* OK [CAPABILITY IMAP4rev1 SASL-IR] hi\r\n", "+ eyJzdGF0dXMiOiI0MDEifQ==\r\n", "T NO no\r\n"], func ($m) { $m->authenticate("XOAUTH2", "me\@x", "tok"); });
+    run("token with a control character", ["* OK [CAPABILITY IMAP4rev1] hi\r\n"], func ($m) { $m->authenticate("XOAUTH2", "me", "t\x01x"); });
+    run("other method", ["* OK [CAPABILITY IMAP4rev1] hi\r\n"], func ($m) { $m->authenticate("CRAM-MD5", "me", "t"); });
+    run("refused at once", ["* BYE too busy\r\n"], func ($m) { });
+    run("not IMAP", ["HTTP/1.0 400 Bad Request\r\n"], func ($m) { });
+    run("already logged in", ["* PREAUTH [CAPABILITY IMAP4rev1] hi\r\n", "* 0 EXISTS\r\nT OK\r\n"], func ($m) { $m->select("INBOX"); say("count " . $m->count()); });
+
+    # --- unusual but right
+    run("list", ["* OK [CAPABILITY IMAP4rev1] hi\r\n", "* LIST (\\Noselect \\HasChildren) NIL top\r\n* LIST () \"\\\\\" {5}\r\na(\"b)\r\n* 3 EXISTS\r\n* LIST () \".\" \"a \\\"q\\\" b\"\r\n* LIST () \".\" \"&Broken\"\r\nT OK\r\n", "T OK\r\n"],
+        func ($m) {
+            my @l = $m->list();
+            foreach my $f (@l) { say("[" . $f->{"name"} . "] " . (defined($f->{"delimiter"}) ? $f->{"delimiter"} : "undef") . " (" . join(" ", @{$f->{"flags"}}) . ")"); }
+            $m->select($l[3]);
+        });
+    run("fetch", opened(["* 1 FETCH (FLAGS (\\Seen))\r\n* 2 FETCH (UID 7 BODY[HEADER.FIELDS (\"X Y\" (A))]<0> {4}\r\na\r\nb X-GM-MSGID 12 RFC822.SIZE 4 NOTHING NIL TEXT \"NIL\" N (1 (2 () \"\")))\r\n* 3 EXPUNGE\r\n* 2 FETCH (FLAGS (\\Recent $a) UID 7)\r\n* OK still here\r\nT OK\r\n"]),
+        inbox(func ($m) {
+            foreach my $f ($m->fetch(7, "FLAGS")) {
+                foreach my $k (sort(keys(%{$f}))) { my $v = $f->{$k}; $v = defined($v) ? (ref($v) ne "" ? "(" . scalar(@{$v}) . ")" : $v) : "undef"; $v =~ s/\r\n/\\r\\n/g; say($k . " = " . $v); }
+            }
+            say("count " . $m->count());
+        }));
+    run("groups in an envelope", opened(["* 1 FETCH (UID 1 FLAGS () INTERNALDATE \"x\" RFC822.SIZE 9 ENVELOPE (NIL \"=?utf-8?Q?=C3=A9?=\" NIL NIL NIL ((NIL NIL \"list\" NIL)(\"N\" NIL \"a\" \"b\")(NIL NIL NIL NIL)) NIL NIL NIL NIL))\r\nT OK\r\n"]),
+        inbox(func ($m) { my @i = $m->info(1); say($i[0]->{"subject"} . " " . join(",", map { $_->{"name"} . "/" . $_->{"address"} } @{$i[0]->{"to"}}) . " from " . scalar(@{$i[0]->{"from"}})); }));
+    run("search", opened(["* SEARCH 5 3\r\n* SEARCH\r\n* SEARCH 4\r\nT OK\r\n", "+ ok\r\n", "* SEARCH\r\nT OK\r\n"]),
+        inbox(func ($m) { say(join(" ", $m->search(NOT => "SEEN", OR => ["UNSEEN", [FROM => "a\"b", "NEW"]], ON => 0))); say(scalar($m->search(TO => "ü"))); }));
+    run("literal refused", opened(["T NO [TOOBIG] too large\r\n"]), inbox(func ($m) { $m->append("INBOX", "Subject: x\n\ny\n"); }));
+    run("move without MOVE", opened(["T OK\r\n", "T OK\r\n", "T OK\r\n"], "IMAP4rev1 UIDPLUS"), inbox(func ($m) { $m->move([3, 1, 2, 9], "x"); say("moved"); }));
+    run("move, neither", opened([], "IMAP4rev1"), inbox(func ($m) { $m->move(3, "x"); }));
+    run("expunge one, no UIDPLUS", opened([], "IMAP4rev1"), inbox(func ($m) { $m->expunge(3); }));
+    run("idle", opened(["+ idling\r\n* OK still here\r\n* 6 EXISTS\r\n* 2 EXPUNGE\r\n", "T OK\r\n"]), inbox(func ($m) { say(join(",", map { $_->{"type"} . $_->{"number"} } $m->idle(5)) . " count " . $m->count()); }));
+    run("idle, nothing", opened(["+ idling\r\n", "T OK\r\n"]), inbox(func ($m) { say(scalar($m->idle(0.2))); }));
+    run("idle, a line in two pieces", opened(["+ idling\r\n* 9 EX", "ISTS\r\nT OK\r\n"]), inbox(func ($m) { try { my @e = $m->idle(0.2); say($e[0]->{"type"} . " " . $e[0]->{"number"}); } catch ($e) { print($e); } }));
+    run("idle refused", opened(["T BAD no\r\n"]), inbox(func ($m) { $m->idle(5); }));
+    run("save", opened(["* 1 FETCH (UID 4 BODY[]<0> {3}\r\nabc)\r\nT OK\r\n"]), inbox(func ($m) { say("bytes " . $m->save(4, core::open("/dev/null", "w"))); }));
+
+    # --- broken and hostile
+    run("bye in a command", opened(["* BYE shutting down\r\n"]), inbox(func ($m) { $m->noop(); }));
+    run("hang up", opened([undef]), inbox(func ($m) { $m->noop(); }));
+    run("hang up in a literal", opened(["* 1 FETCH (UID 1 BODY[] {100}\r\nabc"]), inbox(func ($m) { $m->raw(1); }));
+    run("huge literal", opened(["* 1 FETCH (UID 1 BODY[] {999999999}\r\nabc"]), inbox(func ($m) { $m->raw(1); }));
+    run("absurd literal", opened(["* 1 FETCH (UID 1 BODY[] {99999999999999999999999}\r\nabc"]), inbox(func ($m) { $m->raw(1); }));
+    run("negative literal", opened(["* 1 FETCH (UID 1 BODY[] {-5})\r\nT OK\r\n"]), inbox(func ($m) { say("[" . $m->raw(1) . "]"); }));
+    run("endless line", ["* OK " . ("x" x 200000)], func ($m) { }, MaxSize => 100000);
+    run("many answers", opened([("* OK filler filler filler\r\n" x 10000) . "T OK\r\n"]), inbox(func ($m) { $m->noop(); }), MaxSize => 100000);
+    run("wrong tag", opened(["S99 OK\r\n"]), inbox(func ($m) { $m->noop(); }));
+    run("deep", opened(["* 1 FETCH " . ("(" x 5000) . "\r\nT OK\r\n"]), inbox(func ($m) { $m->fetch(1, "FLAGS"); }));
+    run("unbalanced", opened(["* 1 FETCH (UID 1))\r\nT OK\r\n"]), inbox(func ($m) { $m->fetch(1, "FLAGS"); }));
+    run("open string", opened(["* 1 FETCH (UID \"1)\r\nT OK\r\n"]), inbox(func ($m) { $m->fetch(1, "FLAGS"); }));
+    run("odd list", opened(["* 1 FETCH (UID 1 FLAGS)\r\nT OK\r\n"]), inbox(func ($m) { $m->fetch(1, "FLAGS"); }));
+    run("a list as a name", opened(["* 1 FETCH ((A) B UID (1) X)\r\nT OK\r\n"]), inbox(func ($m) { $m->fetch(1, "FLAGS"); }));
+    run("garbage", opened([core::byte(0) . core::byte(255) . "\r\n"]), inbox(func ($m) { $m->noop(); }));
+    run("empty line", opened(["\r\n"]), inbox(func ($m) { $m->noop(); }));
+    run("search garbage", opened(["* SEARCH 1 2;rm\r\nT OK\r\n"]), inbox(func ($m) { $m->search(); }));
+    run("search numbers too large", opened(["* SEARCH 99999999999999999999\r\nT OK\r\n"]), inbox(func ($m) { $m->search(); }));
+    run("another message's answer", opened(["* 1 FETCH (UID 2 BODY[] {1}\r\nx)\r\nT OK\r\n"]), inbox(func ($m) { $m->raw(1); }));
+    run("plus out of place", opened(["+ more?\r\n"]), inbox(func ($m) { $m->noop(); }));
+    run("TLS without IO::Socket::SSL", [], func ($m) { }, SSL => "starttls");
+
+    # --- mistakes of the caller
+    run("arguments", opened([]), inbox(func ($m) {
+        foreach my $f (func () { $m->copy("1:2,x", "a"); }, func () { $m->copy([1, "2 3"], "a"); }, func () { $m->copy(0, "a"); }, func () { $m->copy(1, ""); }, func () { $m->copy(1, undef); },
+            func () { $m->fetch(1); }, func () { $m->fetch(1, "BODY[]\n"); }, func () { $m->part(1, "1.0"); }, func () { $m->add_flags(1, "a b"); }, func () { $m->append("x", ""); },
+            func () { $m->append("x", "a" . core::byte(0)); }, func () { $m->append("x", "a", flag => 1); }, func () { $m->search("FROM"); }, func () { $m->search(FROM => ["a"]); },
+            func () { $m->search(FROM => "a" . core::byte(0)); }, func () { $m->search(OR => ["SEEN"]); }, func () { $m->search(NOT => []); }, func () { $m->search(HEADER => ["a b", "c"]); },
+            func () { $m->search(UID => []); }, func () { $m->search(LARGER => "x"); }, func () { $m->search(undef); }, func () { $m->idle("x"); }, func () { $m->create("a" . core::byte(0)); },
+            func () { $m->expunge(1, 2); }) {
+            try { $f->(); say("ACCEPTED"); } catch ($e) { print($e); }
+        }
+    }));
+    return 0;
+}

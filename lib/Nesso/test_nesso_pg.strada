@@ -1,0 +1,186 @@
+# test_nesso_pg.strada - what only a real Postgres server shows: column types,
+# simultaneous writers, a deadlock, an error inside a transaction, a lost
+# connection. Needs the environment test_nesso_v3.strada describes, with an empty
+# database; t/pg_test/run.sh provides both.
+use lib "lib";
+use DBI;
+use JSON;
+use Nesso;
+use Nesso::Record;
+
+my int $g_pass = 0;
+my int $g_fail = 0;
+
+func is(scalar $got, scalar $want, str $msg) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    if ($g eq "" . $want) { $g_pass++; return; }
+    say("  FAIL: " . $msg . "\n    got  " . $g . "\n    want " . $want);
+    $g_fail++;
+}
+func thrown(scalar $f) str {
+    try { $f->(); } catch ($e) { return "" . $e; }
+    return "nothing";
+}
+func like(str $got, str $want, str $msg) void { is(index($got, $want) >= 0 ? $want : $got, $want, $msg); }
+
+func model() scalar {
+    my scalar $db = DBI::connect_attrs(core::getenv("NESSO_TEST_DSN"), core::getenv("NESSO_TEST_USER"),
+        core::getenv("NESSO_TEST_PASSWORD"), { "PrintError" => 0 });
+    if (!defined($db)) { die("cannot connect to Postgres"); }
+    my scalar $n = Nesso::new($db);
+    $n->define("t", { "columns" => ["id", "s", "body", "n", "big", "dec", "b", "at", "d", "j", "bl", "u", "order"], "types" => {
+        "s" => "str", "body" => "text", "n" => "num", "big" => "int", "dec" => { "type" => "decimal", "size" => "20,2" }, "b" => "bool",
+        "at" => "datetime", "d" => "date", "j" => "json", "bl" => "blob", "u" => "uuid", "order" => "int" } });
+    $n->define("v", { "columns" => ["id", "x", "ver"], "version" => "ver", "types" => { "x" => "str" } });
+    $n->define("a", { "columns" => ["id", "cnt"], "types" => { "cnt" => "int" } });
+    return $n;
+}
+
+func test_types(scalar $n) void {
+    my scalar $r = $n->create("t", { "s" => "né 漢 😀 \"q\" 'x' \\ % _ z", "body" => "é" x 70000, "n" => 0.1,
+        "big" => 9223372036854775807, "dec" => "123456789012345678.25", "b" => 1, "at" => "2026-12-26 10:11:12", "d" => "2026-12-26",
+        "j" => { "k" => [1, "é"] }, "bl" => core::pack("C*", 0..255), "u" => "123e4567-e89b-12d3-a456-426614174000", "order" => 3 });
+    $r->save();
+    my scalar $g = $n->find("t", $r->id());
+    foreach my str $c ("s", "body", "n", "big", "dec", "b", "at", "d", "bl", "u", "order") {
+        is(("" . $g->{$c}) eq ("" . $r->{$c}) ? 1 : 0, 1, "round trip: " . $c);
+    }
+    is(JSON::encode($g->{"j"}), "{\"k\":[1,\"é\"]}", "round trip: json");
+    is(length($g->{"s"}), length($r->{"s"}), "text comes back as characters");
+    is(core::byte_length($g->{"bl"}), 256, "a blob as bytes");
+    is($n->count("t", { "bl" => $r->{"bl"} }), 1, "a condition on a blob");
+    is(typeof($g->{"n"}) . typeof($g->{"big"}) . typeof($g->{"b"}), "numintint", "number types");
+    is($g->changed(), 0, "loading changes nothing");
+    is($n->count("t", { "s" => $r->{"s"} }), 1, "a condition with quotes and emoji");
+    is($n->count("t", { "s" => { "ILIKE" => "né 漢%\"Q\"%" } }), 1, "ILIKE");
+    is($n->where("t", { "order" => 3, "_order" => "order DESC" })->[0]->id(), $r->id(), "a column named like a keyword");
+    like(thrown(func () { $n->create("t", { "s" => "x" x 300 })->save(); }), "value too long", "a value that is too long is refused");
+    like(thrown(func () { $n->create("t", { "at" => "2026-13-45 00:00:00" })->save(); }), "out of range", "a date that does not exist");
+    like(thrown(func () { $n->create("t", { "s" => "a\0b" })->save(); }), "0x00", "text with a NUL is refused, not cut");
+    foreach my scalar $odd (core::pack("C*", 200, 201), "a\\101b", "\\x4142", "", "né") {
+        my scalar $o = $n->create("t", { "bl" => $odd });
+        $o->save();
+        is(core::base64_encode($n->find("t", $o->id())->{"bl"}), core::base64_encode($odd), "blob " . core::base64_encode($odd));
+        $o->delete();
+    }
+    $n->create("t", { "s" => "2" })->save();
+    is(scalar(@{$n->where("t", { "_offset" => 1 })}), 1, "_offset without _limit");
+}
+
+func test_two_writers(scalar $n, scalar $m) void {
+    $n->create("v", { "x" => "a" })->save();
+    my scalar $p = $n->find("v", 1);
+    my scalar $q = $m->find("v", 1);
+    $p->update({ "x" => "p" });
+    like(thrown(func () { $q->update({ "x" => "q" }); }), "changed by someone else", "stale save");
+    my scalar $c1 = $n->create("a", { "cnt" => 1 });
+    $c1->save();
+    my scalar $c2 = $m->find("a", 1);
+    $c1->update({ "cnt" => 5 });
+    is(thrown(func () { $c2->update({ "cnt" => 5 }); }), "nothing", "writing the value the row already has");
+    DBI::do_sql($m->get_db(), "SET lock_timeout = '300ms'");
+    $n->transaction(func () {
+        $c1->update({ "cnt" => 6 });
+        like(thrown(func () { $c2->update({ "cnt" => 7 }); }), "lock timeout", "a locked row");
+        return;
+    });
+    is($m->find("a", 1)->{"cnt"}, 6, "the first writer's value stays");
+}
+
+# The other process holds row 2 and then wants row 1; this one the other way round.
+# This one looks for a deadlock first (its deadlock_timeout is shorter), so it is
+# the one Postgres stops. Unlike MySQL, a savepoint brings the transaction back.
+func test_deadlock(scalar $n, int $nested) void {
+    my str $how = $nested == 1 ? " (nested)" : "";
+    my scalar $ready = core::pipe();     # the child has its rows
+    my scalar $go = core::pipe();        # this process has row 1
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my scalar $db = model()->get_db();
+        DBI::do_sql($db, "SET deadlock_timeout = '20s'");
+        DBI::begin_work($db);
+        DBI::do_sql($db, "UPDATE a SET cnt = cnt + 10 WHERE id > 1");
+        core::write_fd($ready->[1], "x");
+        core::read_fd($go->[0], 1);
+        DBI::do_sql($db, "UPDATE a SET cnt = cnt + 10 WHERE id = 1");
+        DBI::rollback($db);
+        core::_exit(0);
+    }
+    my str $inner = "";
+    my scalar $rec = $n->create("a", { "cnt" => -1 });
+    my str $outer = thrown(func () { $n->transaction(func () {
+        $n->update_all("a", { "id" => 1 }, { "cnt" => 1000 });
+        core::read_fd($ready->[0], 1);
+        core::write_fd($go->[1], "x");
+        my scalar $second = func () { $n->update_all("a", { "id" => 2 }, { "cnt" => 1000 }); return; };
+        $inner = thrown($nested == 1 ? func () { $n->transaction($second); } : $second);
+        $rec->save();
+        return;
+    }); });
+    core::waitpid($pid, 0);
+    foreach my int $fd (@{$ready}, @{$go}) { core::close_fd($fd); }
+    like($inner, "deadlock detected", "deadlock" . $how);
+    if ($nested == 1) {
+        is($outer, "nothing", "the transaction goes on after a failed inner one");
+        is($n->count("a", { "cnt" => [-1, 1000] }) . $rec->is_new(), "20", "and all of it is saved");
+        $rec->delete();
+        $n->update_all("a", { "id" => 1 }, { "cnt" => 6 });
+    } else {
+        like($outer, "the database ended this transaction", "going on after it is refused" . $how);
+        is($n->count("a", { "cnt" => [-1, 1000] }) . $rec->is_new(), "01", "nothing is half saved" . $how);
+    }
+    is($n->transaction(func () { return $n->count("a"); }), 20, "the next transaction works" . $how);
+}
+
+func test_ending(scalar $n, scalar $m) void {
+    # an error in the middle, caught by the program: the rest must not be saved alone
+    my str $e = thrown(func () { $n->transaction(func () {
+        $n->create("a", { "cnt" => -2 })->save();
+        try { $n->query("SELECT 1/0"); } catch ($x) { like("" . $x, "division by zero", "the error"); }
+        $n->create("a", { "cnt" => -3 })->save();
+        return; }); });
+    like($e, "the database ended this transaction", "going on after an error without a savepoint");
+    is($n->count("a", { "cnt" => [-2, -3] }), 0, "nothing of it is saved");
+    # with an inner transaction around the statement that fails, it is
+    $n->transaction(func () {
+        $n->create("a", { "cnt" => -2 })->save();
+        try { $n->transaction(func () { $n->query("SELECT 1/0"); return; }); } catch ($x) { }
+        $n->create("a", { "cnt" => -3 })->save();
+        return; });
+    is($n->count("a", { "cnt" => [-2, -3] }), 2, "an inner transaction keeps the outer one alive");
+    # CREATE TABLE takes part in the transaction
+    like(thrown(func () { $n->transaction(func () { $n->execute("CREATE TABLE made (id INT)"); throw "undo"; }); }), "undo", "own error");
+    is($n->query("SELECT to_regclass('made') AS t")->[0]->{"t"}, undef_text(), "CREATE TABLE is undone too");
+    # DBI by itself: COMMIT after an error is a rollback, and says so
+    my scalar $db = $n->get_db();
+    DBI::begin_work($db);
+    DBI::do_sql($db, "INSERT INTO a (cnt) VALUES (-4)");
+    is(DBI::do_sql($db, "SELECT 1/0") . DBI::state($db), "-122012", "SQLSTATE");
+    is(DBI::commit($db), -1, "commit of a failed transaction is an error");
+    is(DBI::in_transaction($db) . $n->count("a", { "cnt" => -4 }), "00", "and nothing is open or saved");
+    is(typeof($n->group("a", undef_list(), { "v" => ["avg", "cnt"] })->[0]->{"v"}) eq "str" ? 1 : 0, 0, "group averages are numbers");
+    my scalar $id = $m->query("SELECT pg_backend_pid() AS c")->[0]->{"c"};
+    $n->query("SELECT pg_terminate_backend(?)", [$id]);
+    core::usleep(100000);
+    like(thrown(func () { $m->where("a", {}); }), "terminating connection", "reading over a lost connection");
+    is(DBI::ping($m->get_db()), 0, "ping of a lost connection");
+    like(thrown(func () { $m->create("a", { "cnt" => 1 })->save(); }), "no connection to the server", "writing over a lost connection");
+    like(thrown(func () { $m->transaction(func () { return 1; }); }), "no connection", "a transaction over a lost connection");
+}
+func undef_text() str { return "undef"; }
+func undef_list() scalar { return []; }
+
+func main() int {
+    my scalar $n = model();
+    foreach my str $t ("t", "v", "a") { $n->create_table($t); }
+    my scalar $m = model();
+    test_types($n);
+    test_two_writers($n, $m);
+    for (my int $i = 0; $i < 19; $i++) { $n->create("a", { "cnt" => 0 })->save(); }
+    test_deadlock($n, 1);
+    test_deadlock($n, 0);
+    test_ending($n, $m);
+    say("Results: " . $g_pass . " passed, " . $g_fail . " failed");
+    say($g_fail == 0 ? "PASS: All Nesso Postgres tests passed" : "FAIL: Nesso Postgres tests failed");
+    return $g_fail == 0 ? 0 : 1;
+}

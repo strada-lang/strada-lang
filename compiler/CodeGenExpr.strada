@@ -1852,7 +1852,7 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
             return;
         }
         my int $oa_rt = $oa_rhs->{"type"};
-        if ($oa_rt == NODE_ANON_HASH() && $oa_rhs->{"pair_count"} == 0) {
+        if ($oa_rt == NODE_ANON_HASH() && $oa_rhs->{"pair_count"} == 0 && $oa_rhs->{"is_empty_list"}) {
             if ($is_void == 0) {
                 emit($cg, "({ StradaValue *__oa_val = strada_new_array(); __oa_val = strada_global_assign_cont_cstr(" . c_str_lit($arr_our_key) . ", __oa_val); strada_incref(__oa_val); __oa_val; })");
             } else {
@@ -1921,7 +1921,7 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
         }
         emit($cg, "; ");
         emit_container_replace($cg, $target, "a");
-    } elsif ($val_type == NODE_ANON_HASH() && $val->{"pair_count"} == 0) {
+    } elsif ($val_type == NODE_ANON_HASH() && $val->{"pair_count"} == 0 && $val->{"is_empty_list"}) {
         if ($cg->{"uses_tie"} == 1) {
             emit($cg, "({ StradaValue *__ta_chk = strada_av_unwrap_tied(");
             gen_expression($cg, $target);
@@ -2538,24 +2538,23 @@ func gen_assign_node_variable3(scalar $cg, scalar $rhs_val, scalar $target, int 
     gen_expression($cg, $rhs_val);
     emit($cg, "; ");
     if ($dot_push == 1 && $dot_rhs_cl == 1) { emit($cg, "strada_cleanup_push(__dot_r); "); }
-    emit($cg, "StradaValue *__dot_l = " . $dot_tref . "; strada_incref(__dot_l); ");
-    if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_l); "); }
-    emit($cg, "StradaValue *__dot_res = strada_concat_sv(__dot_l, __dot_r); ");
+    # Appended in place: a new string per append made building a text with
+    # `$s .= f()` quadratic.
+    if ($cg->{"uses_tie"} == 1) {
+        emit($cg, "if (strada_scalar_is_tied(" . $dot_tref . ")) { StradaValue *__dot_l = " . $dot_tref . "; strada_incref(__dot_l); ");
+        if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_l); "); }
+        emit($cg, "StradaValue *__dot_res = strada_concat_sv(__dot_l, __dot_r); ");
+        if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_res); "); }
+        emit($cg, "strada_tied_scalar_store(__dot_l, __dot_res); ");
+        if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dot_res); strada_cleanup_pop_decref(__dot_l); "); }
+        else { emit($cg, "strada_decref(__dot_res); strada_decref(__dot_l); "); }
+        emit($cg, "} else { strada_concat_slot_inplace((StradaValue **)&(" . $dot_tref . "), __dot_r); } ");
+    } else {
+        emit($cg, "strada_concat_slot_inplace((StradaValue **)&(" . $dot_tref . "), __dot_r); ");
+    }
     if ($dot_rhs_cl == 1) {
         if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dot_r); "); }
         else { emit($cg, "strada_decref(__dot_r); "); }
-    }
-    if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dot_l); "); }
-    else { emit($cg, "strada_decref(__dot_l); "); }
-    if ($cg->{"uses_tie"} == 1) {
-        emit($cg, "if (strada_scalar_is_tied(" . $dot_tref . ")) { ");
-        if ($dot_push == 1) { emit($cg, "strada_cleanup_push(__dot_res); "); }
-        emit($cg, "strada_tied_scalar_store(" . $dot_tref . ", __dot_res); ");
-        if ($dot_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dot_res); "); }
-        else { emit($cg, "strada_decref(__dot_res); "); }
-        emit($cg, "} else { strada_decref(" . $dot_tref . "); " . $dot_tref . " = __dot_res; } ");
-    } else {
-        emit($cg, "strada_decref(" . $dot_tref . "); " . $dot_tref . " = __dot_res; ");
     }
     if ($is_void == 1) {
         emit($cg, "(StradaValue*)NULL; })");
@@ -6279,7 +6278,7 @@ func array_flatten_kind(scalar $cg, scalar $elem) int {
         if (length($nm) > 6 && substr($nm, 0, 6) eq "core::") {
             $nm = "sys::" . substr($nm, 6, length($nm) - 6);
         }
-        if ($nm eq "split" || $nm eq "keys" || $nm eq "values" || $nm eq "reverse"
+        if ($nm eq "split" || $nm eq "keys" || $nm eq "values" || $nm eq "reverse" || $nm eq "splice"
             || $nm eq "sys::split" || $nm eq "sys::keys" || $nm eq "sys::values" || $nm eq "sys::reverse") {
             return 2;
         }
@@ -6350,6 +6349,8 @@ func gen_expression_str_literal(scalar $cg, scalar $expr, int $in_extern) void {
             emit($cg, "\\\"");
         } elsif ($code == '\\') {
             emit($cg, "\\\\");
+        } elsif ($code == 63 && $i > 0 && char_at($val, $i - 1) == 63) {
+            emit($cg, "\\?");       # ??/ would be a C trigraph
         } elsif ($code >= ' ' && $code <= '~') {
             # Printable ASCII - output as-is
             emit($cg, chr($code));
@@ -7366,7 +7367,8 @@ func gen_expression_call(scalar $cg, scalar $expr) void {
     my str $name = $expr->{"name"};
 
     # Warn if user wrote sys:: directly (deprecated, use core:: instead)
-    if (length($name) > 5 && substr($name, 0, 5) eq "sys::") {
+    # (not for a core:: call generated a second time, as in a finally block)
+    if (length($name) > 5 && substr($name, 0, 5) eq "sys::" && ($expr->{"was_core"} + 0) == 0) {
         my str $core_name = "core::" . substr($name, 5, length($name) - 5);
         warn("Warning: sys:: is deprecated, use " . $core_name . " instead\n");
     }
@@ -7375,6 +7377,7 @@ func gen_expression_call(scalar $cg, scalar $expr) void {
     if (length($name) > 6 && substr($name, 0, 6) eq "core::") {
         $name = "sys::" . substr($name, 6, length($name) - 6);
         $expr->{"name"} = $name;
+        $expr->{"was_core"} = 1;
     }
 
     # Handle constant references (e.g., enum values like Color::RED)

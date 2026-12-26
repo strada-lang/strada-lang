@@ -3181,6 +3181,32 @@ func main() int {
 
 ## Packages and Modules
 
+### Application modules
+
+Each file under `lib/` starts with its reference; `stradadoc Jobs` shows it.
+
+| Module | For |
+|---|---|
+| `HTTP::Tiny` | HTTP requests (the client for new programs); proxies, IPv6, TLS with `use IO::Socket::SSL;` |
+| `MIME::Lite`, `IMAP` | sending mail (TLS, STARTTLS), reading mail |
+| `S3`, `SFTP` | files on S3-compatible storage, and over ssh |
+| `Crypto`, `JWT`, `TOTP`, `OAuth2` | encryption and signatures, signed tokens, one-time codes, login through a provider |
+| `DBI::Pool`, `Redis`, `Cache` | shared database connections, a Redis client, caching in memory or on Redis |
+| `Cron`, `Jobs` | schedules, background jobs kept in a database |
+| `XLSX`, `PDF`, `Archive::Zip` | spreadsheets, PDF files, zip archives (zip64) |
+| `YAML`, `TOML`, `Text::Diff` | configuration files, patches |
+| `Test`, `Test::Mock` | tests in TAP format, stand-in objects |
+
+```strada
+use DBI;
+use Jobs;
+my scalar $jobs = Jobs->new(dsn => "dbi:SQLite:app.db");
+$jobs->install();                                  # makes the tables
+$jobs->enqueue("mail", { "to" => "ann\@example.org" });
+$jobs->on("mail", func (scalar $job) { say("mail to " . $job->args()->{"to"}); });
+$jobs->work(concurrency => 4, drain => 1);         # without drain: until SIGTERM
+```
+
 ### Network and markup modules
 
 These are written in Strada and need no build step. Each file's header

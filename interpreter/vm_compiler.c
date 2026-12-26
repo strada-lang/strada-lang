@@ -4318,7 +4318,7 @@ static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
         const char *cn = nm;
         if (strncmp(nm, "core::", 6) == 0 || strncmp(nm, "sys::", 5) == 0) cn = strchr(nm, ':') + 2;
         if (strcmp(cn, "split") == 0 || strcmp(cn, "keys") == 0 || strcmp(cn, "values") == 0 || strcmp(cn, "reverse") == 0
-            || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0) return 1;
+            || strcmp(nm, "splice") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0) return 1;
         int uk = vm_ucall_kind(ctx, a);
         if (uk == 2) return 1;
         if (uk == 1) return 2;
@@ -4518,14 +4518,14 @@ static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem) {
         const char *check_nm = nm;
         char nbuf[256];
         /* reverse(...) in scalar context is a string */
-        if (nm && strcmp(nm, "reverse") == 0 && (int)ast_int(elem, "scalar_ctx") == 1) return 0;
+        if (nm && (strcmp(nm, "reverse") == 0 || strcmp(nm, "splice") == 0) && (int)ast_int(elem, "scalar_ctx") == 1) return 0;
         if (strncmp(nm, "core::", 6) == 0) {
             snprintf(nbuf, sizeof(nbuf), "sys::%s", nm + 6);
             check_nm = nbuf;
         }
         if (strcmp(check_nm, "split") == 0 || strcmp(check_nm, "keys") == 0 ||
             strcmp(check_nm, "values") == 0 || strcmp(check_nm, "reverse") == 0 ||
-            strcmp(check_nm, "sys::split") == 0 || strcmp(check_nm, "sys::keys") == 0 ||
+            strcmp(check_nm, "splice") == 0 || strcmp(check_nm, "sys::split") == 0 || strcmp(check_nm, "sys::keys") == 0 ||
             strcmp(check_nm, "sys::values") == 0 || strcmp(check_nm, "sys::reverse") == 0) {
             return 2;
         }
@@ -5455,6 +5455,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        /* int-typed arithmetic that is an operand of a bit operator is int64
+         * arithmetic, as in compiled code (emit_int_operand): every step
+         * wraps. (1 << 63) - 1 is the mask of 63 ones, not a double. */
+        if (op == OP_AST_BIT_AND || op == OP_AST_BIT_OR || op == OP_AST_BIT_XOR ||
+            op == OP_AST_BIT_SHL || op == OP_AST_BIT_SHR) {
+            vm_int_wrap_mark(ctx, lnode, 0);
+            vm_int_wrap_mark(ctx, rnode, 0);
+        }
         compile_expr(ctx, lnode);
         compile_expr(ctx, rnode);
 
@@ -6450,7 +6458,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 compile_expr(ctx, sc0);    /* scalar(reverse(...)): the reversed string */
                 break;
             }
-            if (strcmp(name, "scalar") == 0 && vm_ucall_kind(ctx, sc0) != 0) {
+            if (strcmp(name, "scalar") == 0 && (vm_ucall_kind(ctx, sc0) != 0
+                || (sc0 && !STRADA_IS_TAGGED_INT(sc0) && (int)ast_int(sc0, "scalar_ctx") == 1))) {
                 /* scalar(f()): f in scalar context; a reference it returns
                  * as one value is counted as scalar($ref) always was */
                 compile_expr(ctx, sc0);
@@ -6925,6 +6934,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_BUILTIN);
             vm_chunk_emit_u16(ctx->chunk, BUILTIN_ARRAY_SPLICE);
             vm_chunk_emit(ctx->chunk, (uint8_t)emit_argc);
+            /* one value wanted: the last removed element */
+            if (ast_int(node, "scalar_ctx") == 1) vm_chunk_emit(ctx->chunk, OP_ARRAY_POP);
             break;
         }
 
@@ -10253,6 +10264,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                     } else if (strcmp(op, "=") == 0 && sc == '$' && ctx->local_types[slot] == 1 && vm_try_char_code(ctx, value)) {
                         /* $c = '(' on an int: the character code */
                     } else if (strcmp(op, "=") == 0) {
+                        if (sc == '$' && ctx->local_types[slot] == 1) vm_int_wrap_prep(ctx, value);
                         compile_assign_var_rhs(ctx, sc, value);
                     } else if (cop >= 0) {
                         if (cop == OP_ADD && sc == '$') {
@@ -10745,7 +10757,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         } else if (init && !STRADA_IS_TAGGED_INT(init) && vm_is_splice_call(init)) {
             /* my $x = splice(...): scalar context is the last removed element */
             compile_expr(ctx, init);
-            vm_chunk_emit(ctx->chunk, OP_ARRAY_POP);
+            if (ast_int(init, "scalar_ctx") != 1) vm_chunk_emit(ctx->chunk, OP_ARRAY_POP);
             if (ltype != 0) emit_scalar_type_coerce(ctx, ltype);
         } else if (init && !STRADA_IS_TAGGED_INT(init)) {
             if (ltype == 1) vm_int_wrap_prep(ctx, init);
@@ -12941,7 +12953,8 @@ static void vm_rev_scalar(StradaValue *n) {
     if (rt == NI_ARRAY_SLICE || rt == NI_HASH_SLICE) { strada_hash_set_take(n->value.hv, "scalar_ctx", strada_new_int(1)); return; }
     if (rt != NI_CALL) return;
     const char *nm = ast_str(n, "name");
-    if (nm && strcmp(nm, "reverse") == 0) strada_hash_set_take(n->value.hv, "scalar_ctx", strada_new_int(1));
+    if (nm && (strcmp(nm, "reverse") == 0 || strcmp(nm, "splice") == 0))
+        strada_hash_set_take(n->value.hv, "scalar_ctx", strada_new_int(1));
 }
 /* `return reverse(...)` in a function returning a scalar type */
 static void vm_rev_mark_returns(StradaValue *v, int depth) {

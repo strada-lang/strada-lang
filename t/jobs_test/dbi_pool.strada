@@ -1,0 +1,229 @@
+# DBI::Pool. Runs on the Postgres server PG_TEST_DSN names (user
+# PG_TEST_USER), on the scratch MySQL database DB_TEST_DSN names (DB_TEST_USER,
+# DB_TEST_PASSWORD), or on a SQLite file given as the argument. Each check prints
+# what it got; the lines must all start with "ok".
+use DBI;
+use DBI::Pool;
+use Nesso;
+use Nesso::Record;
+
+my str $g_dsn = "";
+my str $g_user = "";
+my str $g_password = "";
+my int $g_pg = 0;
+my int $g_bad = 0;
+
+func is(scalar $got, scalar $want, str $what) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    if ($g eq "" . $want) { say("ok - " . $what); return; }
+    say("FAIL - " . $what . ": got " . $g . ", want " . $want);
+    $g_bad++;
+}
+func thrown(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "nothing"; }
+func like(str $got, str $want, str $what) void { is(index($got, $want) >= 0 ? $want : $got, $want, $what); }
+
+func pool(scalar ...@opt) scalar { return DBI::Pool->new(dsn => $g_dsn, user => $g_user, password => $g_password, ...@opt); }
+
+func slow(scalar $db, num $s) void {
+    if ($g_pg) { DBI::exec($db, "SELECT pg_sleep(?)", [$s]); }
+    else { core::usleep(int($s * 1000000)); }
+}
+
+func test_basic() void {
+    like(thrown(func () { DBI::Pool->new(dsn => "x", maxx => 1); }), "unknown option 'maxx'", "misspelled option");
+    like(thrown(func () { DBI::Pool->new(max => 1); }), "dsn is missing", "no dsn");
+    like(thrown(func () { pool(max => 0); }), "max must be a number of at least 1", "max 0");
+    like(thrown(func () { pool(attrs => { "AutoCommit" => 0 }); }), "AutoCommit cannot be off", "AutoCommit off");
+    my scalar $p = pool(max => 2);
+    is($p->stats()->{"opened"}, 0, "nothing opened yet");
+    is($p->with(func (scalar $db) { return DBI::selectcol($db, "SELECT 41 + 1", []); }), 42, "with returns the value");
+    like(thrown(func () { $p->with(func (scalar $db) { DBI::do_sql($db, "CREATE TABLE IF NOT EXISTS pt (v INTEGER)");
+        DBI::do_sql($db, "DELETE FROM pt"); DBI::begin_work($db); DBI::do_sql($db, "INSERT INTO pt VALUES (1)"); throw "stop"; }); }), "stop", "with passes the error on");
+    is($p->with(func (scalar $db) { return DBI::in_transaction($db) . DBI::selectcol($db, "SELECT COUNT(*) FROM pt", []); }), "00", "the open transaction was rolled back");
+    $p->with(func (scalar $db) { DBI::do_direct($db, "BEGIN"); DBI::do_sql($db, "INSERT INTO pt VALUES (2)"); return; });
+    is($p->with(func (scalar $db) { return DBI::selectcol($db, "SELECT COUNT(*) FROM pt", []); }), 0, "also one opened with a BEGIN statement");
+    my scalar $s = $p->stats();
+    is(join(" ", map { $_ . "=" . $s->{$_} } ("opened", "gets", "total", "idle", "in_use", "rolled_back")), "opened=1 gets=5 total=1 idle=1 in_use=0 rolled_back=2", "stats");
+    my scalar $a = $p->get();
+    my scalar $b = $p->get();
+    is($a->{"_ptr"} != $b->{"_ptr"} ? 1 : 0, 1, "two connections");
+    my int $t0 = core::mono_ms();
+    like(thrown(func () { $p->get(0.3); }), "no connection free after 0.3 seconds (all 2 are in use)", "timeout");
+    is(core::mono_ms() - $t0 >= 290 && core::mono_ms() - $t0 < 1500 ? 1 : 0, 1, "after the time given");
+    $p->put($a);
+    like(thrown(func () { $p->put($a); }), "not from the pool", "given back twice");
+    like(thrown(func () { $p->put(DBI::connect("dbi:SQLite::memory:", "", "")); }), "not from the pool", "a strange handle");
+    $p->discard($b);
+    is($p->stats()->{"total"}, 1, "discard closes");
+    my scalar $c = $p->get();
+    DBI::disconnect($c);
+    $p->put($c);
+    is($p->stats()->{"total"}, 0, "a handle the program closed is not kept");
+    $p->close();
+    like(thrown(func () { $p->get(); }), "the pool is closed", "get after close");
+    my scalar $q = DBI::Pool->new(connect => func () { return DBI::connect_attrs($g_pg ? "dbi:Pg:host=127.0.0.1;port=1" : "dbi:SQLite:/nonexistent/x/y.db", "", "", { "PrintError" => 0 }); }, max => 1);
+    like(thrown(func () { $q->get(); }), "returned no handle", "connect function without a handle");
+    like(thrown(func () { $q->get(0); }), "returned no handle", "and its place is free again");
+    my int $n = 0;
+    my scalar $o = pool(on_connect => func (scalar $db) { $n++; return; });
+    $o->with(func (scalar $db) { return 1; });
+    $o->with(func (scalar $db) { return 1; });
+    is($n, 1, "on_connect once per connection");
+}
+
+func test_limits() void {
+    my scalar $p = pool(max => 3, max_idle => 1, idle_timeout => 0.2);
+    my array @h = ($p->get(), $p->get(), $p->get());
+    foreach my scalar $x (@h) { $p->put($x); }
+    is($p->stats()->{"idle"}, 1, "max_idle");
+    core::usleep(250000);
+    is($p->reap() . $p->stats()->{"total"}, "10", "idle_timeout");
+    my scalar $q = pool(max => 1, max_lifetime => 0.2);
+    $q->with(func (scalar $db) { return 1; });
+    $q->with(func (scalar $db) { return 1; });
+    is($q->stats()->{"opened"}, 1, "young connection is used again");
+    core::usleep(250000);
+    $q->with(func (scalar $db) { return 1; });
+    is($q->stats()->{"opened"} . $q->stats()->{"total"}, "21", "max_lifetime");
+    if ($g_pg) {
+        my scalar $r = pool(max => 2);
+        my scalar $pid = $r->with(func (scalar $db) { return DBI::selectcol($db, "SELECT pg_backend_pid()", []); });
+        $q->with(func (scalar $db) { DBI::exec($db, "SELECT pg_terminate_backend(?)", [$pid]); return; });
+        core::usleep(100000);
+        is($r->with(func (scalar $db) { return DBI::selectcol($db, "SELECT 5", []); }), 5, "a dead connection is replaced");
+        is($r->stats()->{"dead"} . $r->stats()->{"total"}, "11", "and counted");
+        like(thrown(func () { $r->with(func (scalar $db) {
+            DBI::begin_work($db);
+            my scalar $me = DBI::selectcol($db, "SELECT pg_backend_pid()", []);
+            $q->with(func (scalar $d2) { DBI::exec($d2, "SELECT pg_terminate_backend(?)", [$me]); return; });
+            core::usleep(100000);
+            DBI::do_sql($db, "SELECT 1");
+            return; }); }), "terminating connection", "lost inside a transaction");
+        is($r->with(func (scalar $db) { return DBI::selectcol($db, "SELECT 6", []); }), 6, "the pool goes on");
+    }
+}
+
+func test_threads() void {
+    my scalar $p = pool(max => 3, timeout => 20);
+    my int $now = 0;
+    my int $most = 0;
+    my hash %busy = ();
+    my int $clash = 0;
+    my array @th = ();
+    for (my int $i = 0; $i < 12; $i++) {
+        push(@th, thread::create(func () {
+            my int $sum = 0;
+            for (my int $k = 0; $k < 5; $k++) {
+                $sum += $p->with(func (scalar $db) {
+                    my str $id = "" . $db->{"_ptr"};
+                    $now++;
+                    if ($now > $most) { $most = $now; }
+                    if ($busy{$id}) { $clash++; }
+                    $busy{$id} = 1;
+                    slow($db, 0.01);
+                    my scalar $v = DBI::selectcol($db, "SELECT 2", []);
+                    $busy{$id} = 0;
+                    $now--;
+                    return $v;
+                });
+            }
+            return $sum;
+        }));
+    }
+    my int $sum = 0;
+    foreach my scalar $t (@th) { $sum += thread::join($t); }
+    my scalar $s = $p->stats();
+    is($sum, 120, "12 threads, 60 requests");
+    is($most . " " . $clash . " " . $s->{"opened"} . " " . $s->{"total"} . " " . $s->{"in_use"} . " " . $s->{"waiting"}, "3 0 3 3 0 0", "never more than max, never one handle twice");
+    # the wait ends on time though every connection is inside a statement
+    my scalar $one = pool(max => 1);
+    my scalar $t = thread::create(func () { $one->with(func (scalar $db) { slow($db, 0.8); return 1; }); return 1; });
+    core::usleep(100000);
+    my int $t0 = core::mono_ms();
+    like(thrown(func () { $one->get(0.2); }), "no connection free", "timeout beside a running statement");
+    is(core::mono_ms() - $t0 < 600 ? 1 : 0, 1, "on time");
+    # in order
+    my str $order = "";
+    my array @w = ();
+    for (my int $j = 1; $j <= 4; $j++) {
+        my int $me = $j;
+        push(@w, thread::create(func () { $one->with(func (scalar $db) { $order .= $me; return 1; }); return 1; }));
+        core::usleep(20000);
+    }
+    foreach my scalar $x (@w) { thread::join($x); }
+    thread::join($t);
+    is($order, "1234", "waiting threads are served in order");
+    my scalar $held = $one->get();
+    my str $msg = "";
+    my scalar $u = thread::create(func () { $msg = thrown(func () { $one->get(10); }); return 1; });
+    core::usleep(100000);
+    $one->close();
+    thread::join($u);
+    is($msg, "DBI::Pool: the pool is closed", "close wakes who waits");
+    $one->put($held);
+    is($one->stats()->{"total"}, 0, "and a lent handle is closed when it comes back");
+}
+
+func test_fork() void {
+    my scalar $p = pool(max => 2);
+    my scalar $held = $p->get();
+    $p->with(func (scalar $db) { return 1; });
+    my str $q = $g_pg ? "SELECT pg_backend_pid()" : "SELECT 7";
+    my scalar $mine = $p->with(func (scalar $db) { return DBI::selectcol($db, $q, []); });
+    my scalar $pipe = core::pipe();
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my str $r = "";
+        try {
+            $p->put($held);
+            my scalar $other = $p->with(func (scalar $db) { return DBI::selectcol($db, $q, []); });
+            $r = $p->stats()->{"opened"} . ($g_pg == 0 || $other != $mine ? "own" : "SHARED");
+        } catch ($e) { $r = "" . $e; }
+        $held = undef;
+        core::write_fd($pipe->[1], $r);
+        $p = undef;
+        core::exit(0);
+    }
+    core::close_fd($pipe->[1]);
+    is(core::read_fd($pipe->[0], 200), "1own", "the child opens its own connection");
+    core::waitpid($pid, 0);
+    core::close_fd($pipe->[0]);
+    is(DBI::selectcol($held, $q, []) == $mine ? "same" : "ok", $g_pg ? "ok" : "same", "the lent handle still works in the parent");
+    is($p->with(func (scalar $db) { return DBI::selectcol($db, $q, []); }), $mine, "and so does the idle one");
+    is($p->stats()->{"dead"}, 0, "nothing was lost");
+    $p->put($held);
+}
+
+func test_nesso() void {
+    my scalar $p = pool(max => 2);
+    my scalar $n = Nesso::new(undef);
+    $n->define("pool_items", { "columns" => ["id", "name"], "types" => { "name" => "str" } });
+    $p->with(func (scalar $db) { my scalar $m = $n->clone($db); $m->execute("DROP TABLE IF EXISTS pool_items"); $m->create_table("pool_items"); return; });
+    like(thrown(func () { $p->with(func (scalar $db) {
+        my scalar $m = $n->clone($db);
+        $m->transaction(func () { $m->create("pool_items", { "name" => "x" })->save(); throw "no"; });
+        return; }); }), "no", "Nesso transaction");
+    is($p->with(func (scalar $db) { my scalar $m = $n->clone($db); $m->create("pool_items", { "name" => "y" })->save(); return $m->count("pool_items"); }), 1, "Nesso on pooled connections");
+}
+
+func main(int $argc, array @argv) int {
+    $g_dsn = core::getenv("PG_TEST_DSN") // "";
+    $g_user = core::getenv("PG_TEST_USER") // "";
+    $g_pg = $g_dsn ne "" ? 1 : 0;
+    if (!$g_pg && defined(core::getenv("DB_TEST_DSN"))) {
+        $g_dsn = core::getenv("DB_TEST_DSN");
+        $g_user = core::getenv("DB_TEST_USER") // "";
+        $g_password = core::getenv("DB_TEST_PASSWORD") // "";
+        if (!($g_dsn =~ /database=nesso_test_\w+(;|$)/)) { die("DB_TEST_DSN must name a scratch database called nesso_test_..."); }
+    } elsif (!$g_pg) {
+        if ($argc < 2) { say("usage: dbi_pool SQLITE-FILE, or set PG_TEST_DSN"); return 2; }
+        $g_dsn = "dbi:SQLite:" . $argv[1];
+    }
+    test_basic();
+    test_limits();
+    test_threads();
+    test_fork();
+    test_nesso();
+    say($g_bad == 0 ? "PASS" : "FAILED " . $g_bad);
+    return $g_bad == 0 ? 0 : 1;
+}

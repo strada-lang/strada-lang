@@ -1,0 +1,50 @@
+# EXPECT: 5 12 7 100 9 3
+# A function with a __C__ block keeps the names of its locals, whatever
+# file-level variables the program has (the local was renamed in C, its use
+# in the block was not: "'count' undeclared").
+package Mod;
+func f(scalar $n) int {
+    my int $count = int($n);
+    my int $r = 0;
+    __C__ {
+        strada_decref(r);
+        r = strada_new_int(strada_to_int(count) + 1);
+    }
+    return $r;
+}
+package main;
+our int $count = 100;
+my int $total = 5;
+func g() int {
+    my int $total = 11;
+    my int $r = 0;
+    __C__ {
+        strada_decref(r);
+        r = strada_new_int(strada_to_int(total) + 1);
+    }
+    return $r;
+}
+# reads the outer variable, then has its own
+func h() int {
+    my int $total = $total + 2;
+    __C__ { (void)0; }
+    return $total;
+}
+func inner() int {
+    my int $x = 1;
+    my int $r = 0;
+    if ($x == 1) {
+        my int $count = 8;
+        __C__ {
+            strada_decref(r);
+            r = strada_new_int(strada_to_int(count) + 1);
+        }
+    }
+    return $r;
+}
+func main() int {
+    my str $a = Mod::f(4) . " " . g() . " " . h() . " " . $count . " " . inner();
+    $total = 3;
+    say($a . " " . $total);
+    return 0;
+}

@@ -39,6 +39,11 @@ LWP_SSL - HTTP/HTTPS client library with SSL support for Strada
 
 =head1 DESCRIPTION
 
+B<For new programs use L<HTTP::Tiny>.> It is the recommended HTTP client:
+https with the certificate and host name checked (with C<use IO::Socket::SSL;>),
+kept connections, redirects, cookies, proxies, IPv6, limits on time and size,
+and bodies in pieces. LWP_SSL stays for the programs that use it.
+
 LWP_SSL is a standalone HTTP client that supports both HTTP and HTTPS.
 It provides a simple interface for making web requests. SSL/TLS support
 is provided via the ssl module using extern "C".

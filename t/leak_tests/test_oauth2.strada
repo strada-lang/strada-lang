@@ -1,0 +1,62 @@
+# Leak test: lib/OAuth2.strada, its error paths included. The provider is an
+# object with a request method: no sockets.
+use lib "lib";
+use OAuth2;
+
+package FakeProvider;
+
+func request(scalar $self, scalar $method, scalar $url, scalar $o) scalar {
+    my str $u = "https://p.example";
+    my scalar $j = {};
+    if ($url =~ /openid-configuration$/) {
+        $j = { issuer => $u, authorization_endpoint => $u . "/a", token_endpoint => $u . "/t", userinfo_endpoint => $u . "/u", jwks_uri => $u . "/j",
+            id_token_signing_alg_values_supported => ["ES256"] };
+    } elsif ($url =~ /\/j$/) {
+        $j = { keys => [$self->{"jwk"}] };
+    } elsif ($url =~ /\/u$/) {
+        $j = { sub => "s", email => "e" };
+    } else {
+        if ($o->{"content"} =~ /code=bad/) { return { status => "400", content => "{\"error\":\"invalid_grant\",\"error_description\":\"no\"}" }; }
+        if ($o->{"content"} =~ /code=die/) { die("broken"); }
+        if ($o->{"content"} =~ /code=net/) { return { status => "599", content => "no route\n" }; }
+        my int $now = core::time();
+        $j = { access_token => "at", token_type => "Bearer", expires_in => 5, refresh_token => "rt",
+            id_token => JWT::encode({ iss => $u, sub => "s", aud => "me", iat => $now, exp => $now + 9, nonce => $self->{"nonce"} }, alg => "ES256", key => $self->{"key"}, kid => "k") };
+    }
+    return { status => "200", content => JSON::PS::encode($j) };
+}
+
+package main;
+
+func fails(scalar $f) int {
+    try { $f->(); } catch ($e) { return OAuth2::error_code($e) ne "" ? 1 : 100; }
+    return 0;
+}
+
+func main() int {
+    my scalar $k = Crypto::generate_key("ec", "P-256");
+    my scalar $jwk = $k->jwk();
+    $jwk->{"kid"} = "k";
+    my scalar $http = bless({ "key" => $k, "jwk" => $jwk, "nonce" => "" }, "FakeProvider");
+    foreach my int $i (1 .. 3) {
+        my scalar $c = OAuth2->discover(issuer => "https://p.example", client_id => "me", client_secret => "x", redirect_uri => "https://me.example/", scope => "openid", http => $http);
+        my scalar $s = $c->authorization(extra => { prompt => "login" });
+        $http->{"nonce"} = $s->{"nonce"};
+        my scalar $t = $c->finish({ state => $s->{"state"}, code => "c" }, $s);
+        my int $n = $t->{"claims"}->{"sub"} eq $c->userinfo("at", "s")->{"sub"} ? 1 : 0;
+        $n += defined($c->refresh("rt", sub => "s")) ? 1 : 0;
+        $n += fails(func () { $c->refresh("rt", sub => "t"); });
+        $n += fails(func () { $c->userinfo("at", "t"); });
+        $n += fails(func () { $c->finish({ state => "x", code => "c" }, $s); });
+        $n += fails(func () { $c->finish({ state => $s->{"state"}, error => "access_denied" }, $s); });
+        foreach my str $code ("bad", "die", "net") {
+            $n += fails(func () { $c->exchange($code, $s); });
+        }
+        $http->{"nonce"} = "other";
+        $n += fails(func () { $c->exchange("c", $s); });
+        $n += fails(func () { $c->verify_id_token("x.y.z"); });
+        $n += fails(func () { OAuth2->new(client_id => ""); });
+        say($n);
+    }
+    return 0;
+}

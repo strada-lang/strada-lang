@@ -1,0 +1,26 @@
+# YAML: anchors, merges, block and flow text, errors half-way
+use lib "../../lib";
+use YAML;
+
+func try_load(str $t) int {
+    try { my array @d = YAML::LoadAll($t); return scalar(@d); } catch ($e) { return -1; }
+    return 0;
+}
+
+func main() int {
+    my int $n = 0;
+    for (my int $i = 0; $i < 20; $i++) {
+        $n += try_load("a: &x\n  k: [1, {b: c}]\nb: *x\nc:\n  <<: [*x, *x]\n  z: |\n    t\n     u\n---\n- 'q\n  r'\n- \"s\\n\n  t\"\n");
+        $n += try_load("a: &x [1, {b: 'c'}, *x]");
+        $n += try_load("a:\n  b: [1, 2\n");
+        $n += try_load("a: &y {k: v}\nb: !Foo x");
+        $n += try_load("a: 1\nb:\n  <<: 3\n");
+        $n += try_load("k: \"\\q\"");
+        $n += try_load("k: \"abc\n  def\n");
+        $n += try_load("k: !!binary '*'");
+        my str $t = YAML::Dump(YAML::Load("a: {b: [1, ~, 'x y', \"\\n\"]}"));
+        $n += length($t);
+    }
+    say($n);
+    return 0;
+}

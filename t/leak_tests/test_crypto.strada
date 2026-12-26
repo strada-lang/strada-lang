@@ -1,0 +1,140 @@
+# Leak test: lib/Crypto.strada and lib/JWT.strada, their error paths
+# included. The RSA key was made for this file and is used nowhere else.
+use lib "lib";
+use JWT;
+
+func rsa_pem() str {
+    return <<'PEM';
+-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDo9K7NeTNiT/Cr
+VYhAa4SRhKCrwjQzuFJJsGMyxfJJ0SmuLx+g9uXSUwMJXzqXvJ8L9SLoCVFZUN/B
+OJehewdO2M6AQrQNagrOr8oSn7hCn8h9zrcO+9YQCgVGf1/LIscqNBF6lwps2v2e
+5pxGv/Q5Xiqcj2yBjQr/lAxGWzd/knUNbgpt3VMg9JSDtcLnwvb+taLpLvzK1doz
+ryBoAfLzLCuBCx10iTW9JvCMpSPzOCcFu9YLLSjygPeO7AiVUc8xwdBr9Sa5OXKk
+QHQ4p6lqL/kJqu08rdrj+6TcVjYaYMiJ3hdJ2MDQtFz/56D4klMD+fXYuVjZIqn8
+1iFvkq1nAgMBAAECggEAD8U7bY7o8EeNJBbe6c2IOfm1OYDPho4nM/SMTUxNQhC2
+Nk6GYPVAoGPHmYN9ifbWUDmWKrMxc08gTApdaYHUqtJ5QwGWWC93mn/CuaQKa1Lk
+gG/Va17tIkTWD+xg5crtmhPQTcZFNGgBh20BOLZB/ag8UOunYtXTish7qZT/RX7Z
+pPNUAff6jd5FjIhta9XeksfhBJWc3ERJ3j/0H4Pu0uHL1/9tW1Q2KbvXkvduwKu9
+OTQ6NZ3Qup91Zgr5lX7nXfPjIfViDP9qtEwJy8CKZA4Ep0l5R3nEs1Fe2sVhzl5F
+kkt5SMttQUdY7Y4Gpg5SXVpivn9nScmwCu3Q30vNgQKBgQD4/Ycb0wXpSF7teT/5
+W5b/Opzj+QUEWGvAzEJT1Ry59B1zRA/Ne8kmoS7O7p9pgZGC2RJa7GxHWQXGGz/z
+4DamhOMyLiLaYtNUTwL/YUyq3EYkRA34fg+/CMtlJ8acaOl+fUTK3yi1FF3cXVct
+VJKIRssbUgFtRy2etVGOfwSFBwKBgQDvg5gYf3QZYZiSONphyTjK1k3XpVjbEJpK
+fuZ8+iNxdTF9oDsg4ezw9DtzWiV649UAIkTiYBuk6UpC8dyl7tFAecBIHz+pBZJB
++GAmCKawldBm31ckxiKeWgLY83D8TKN93tbe2KnF1p1ixVJ4GR1ZWynY5eqh6dZR
+hgkRIA/coQKBgGTV39qf2lwAaBlKKmNk+UDBzvnwRlzdJj49OntS6kBQoYClxrST
+9gGD8z3wm3SR+YkBOhLCfpNidRkmvf6ZBejoFk6jKpBAx470NKWSFQd5D5ruSK4i
+92OJPz3nHuMHBdCpEKwMNiMnbV+qGX0NLA6uhOC6lENaORp2GeJYhE8PAoGBAI0G
+cruZ8AYxzN/r0cnZ7TKhVFww40y5Td+nMJdNwSjA1E8f1TDbVePaKlcVMRRWqcfW
+ZbDU3fIP2sXoGv8oytSn22ub2qPuv9tQH2zFk0BONdMclfb1ItUSMrMDQ/eKOImY
+d/Pmpq/yWeEaRiCoyPsgDlfDqI+FW8fMn/IRasWBAoGBALe+KEO0yHuEICzSbRvq
+hu2TreHkocs9NDm2Rni4OkWZs7sBOFoI0i+oKYNCDhtNcQKEkbZxu4Hcq/ehF7IP
+TqXNbMvgbzoNYrWdQcghIiuwYIU8PPE+pJ7lemFgiywqk3sFoJu1M4LqzniBOpJq
+lJFPlYvtTyzGaIAlMAwPjkpF
+-----END PRIVATE KEY-----
+PEM
+}
+
+func fails(scalar $f) int {
+    try { $f->(); } catch ($e) { return 1; }
+    return 0;
+}
+
+func boxes() void {
+    my str $k = Crypto::new_key();
+    my str $b = Crypto::encrypt($k, "the text", "ctx");
+    my int $n = Crypto::decrypt($k, $b, "ctx") eq "the text" ? 1 : 0;
+    $n += fails(func () { Crypto::decrypt($k, $b, "other"); });
+    $n += fails(func () { Crypto::decrypt($k, substr($b, 0, 20)); });
+    $n += fails(func () { Crypto::decrypt("short", $b); });
+    $n += fails(func () { Crypto::decrypt($k, undef); });
+    my str $p = Crypto::encrypt_password("pw", "text", "", 14);
+    $n += Crypto::decrypt_password("pw", $p) eq "text" ? 1 : 0;
+    $n += fails(func () { Crypto::decrypt_password("no", $p); });
+    $n += fails(func () { Crypto::decrypt_password("pw", "p1.99.x.y"); });
+    my str $raw = "k" x 32;
+    my str $g = Crypto::aes_gcm_encrypt($raw, "n" x 12, "text", "aad");
+    $n += Crypto::aes_gcm_decrypt($raw, "n" x 12, $g, "aad") eq "text" ? 1 : 0;
+    $n += fails(func () { Crypto::aes_gcm_decrypt($raw, "n" x 12, $g, "aae"); });
+    $n += fails(func () { Crypto::aes_gcm_encrypt("k", "n" x 12, "text"); });
+    $n += length(Crypto::random_token()) > 10 ? 1 : 0;
+    $n += Crypto::equal("a", "a") + Crypto::equal("a", "b");
+    Crypto::hkdf("k", 50, salt => "s", info => "i");
+    Crypto::pbkdf2("p", "s", 3, 40);
+    Crypto::scrypt("p", "s", 16, 1, 1, 40);
+    Crypto::hmac("sha512", "k", "d");
+    Crypto::digest("sha384", "d");
+    $n += fails(func () { Crypto::digest("md4", "d"); });
+    $n += fails(func () { Crypto::scrypt("p", "s", 15, 1, 1, 40); });
+    $n += fails(func () { Crypto::base64url_decode("a"); });
+    say("boxes " . $n);
+}
+
+# PASS: also with an encrypted PEM (600000 rounds each time, slow in valgrind)
+func keys_of(scalar $k, int $pass) void {
+    my str $pem = $k->pem();
+    my scalar $pub = Crypto::public_key($k->public()->pem());
+    my scalar $jwk = $k->jwk();
+    my int $n = Crypto::private_key($pem)->thumbprint() eq Crypto::public_key_from_jwk($jwk)->thumbprint() ? 1 : 0;
+    $n += Crypto::verify($pub, "data", Crypto::sign(Crypto::private_key($pem), "data"));
+    $n += Crypto::verify($pub, "datb", Crypto::sign($k, "data"));
+    $n += Crypto::verify($pub, "data", "junk");
+    if ($pass) {
+        my str $enc = $k->pem("pw");
+        $n += Crypto::private_key($enc, "pw")->is_private();
+        $n += fails(func () { Crypto::private_key($enc, "no"); });
+        $n += fails(func () { Crypto::private_key($enc); });
+    }
+    $n += fails(func () { Crypto::private_key(substr($pem, 0, 100)); });
+    $n += fails(func () { Crypto::private_key("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n"); });
+    $n += fails(func () { Crypto::sign($pub, "data"); });
+    $n += fails(func () { Crypto::sign($k, "data", hash => "sha1"); });
+    foreach my str $f ("x", "n", "e", "y") {
+        if (exists($jwk->{$f})) {
+            my hash %bad = %{$jwk};
+            $bad{$f} = "AAAA";
+            $n += fails(func () { Crypto::public_key_from_jwk(\%bad); });
+        }
+    }
+    say($k->type() . " " . $n);
+}
+
+func tokens() void {
+    my scalar $rsa = Crypto::private_key(rsa_pem());
+    my scalar $ec = Crypto::generate_key("ec", "P-256");
+    my scalar $ed = Crypto::generate_key("ed25519");
+    keys_of($rsa, 0);
+    keys_of($ec, 0);
+    keys_of($ed, 1);
+    my scalar $j = $ec->jwk();
+    $j->{"kid"} = "a";
+    my scalar $set = JWT::key_set({ keys => [$j, $rsa->jwk(), { kty => "x" }, 3] });
+    my int $n = scalar($set->skipped());
+    my str $s = Crypto::new_key();
+    foreach my $c (["HS256", undef], ["RS256", $rsa], ["PS256", $rsa], ["ES256", $ec], ["EdDSA", $ed]) {
+        my str $alg = $c->[0];
+        my hash %k = defined($c->[1]) ? (key => $c->[1]) : (secret => $s);
+        my str $t = JWT::encode({ sub => "x", aud => ["a", "b"], deep => { l => [1, { m => undef }] } }, alg => $alg, expires_in => 60, kid => "a", %k);
+        $n += JWT::decode($t, alg => $alg, aud => "a", %k)->{"sub"} eq "x" ? 1 : 0;
+        $n += fails(func () { JWT::decode($t, alg => $alg, %k); });
+        $n += fails(func () { JWT::decode($t . "x", alg => $alg, aud => "a", %k); });
+        $n += fails(func () { JWT::decode($t, alg => $alg, aud => "a", now => 9999999999, %k); });
+        $n += fails(func () { JWT::decode($t, alg => "ES384", aud => "a", key => $ec); });
+        $n += fails(func () { JWT::decode($t, alg => "ES256", keys => $set); });
+        $n += fails(func () { JWT::encode({ f => func () { return 1; } }, alg => $alg, %k); });
+    }
+    foreach my str $c ("{\"a\":1,\"a\":2}", "{\"a\":[1,{\"b\":", "[]", "{\"a\":\"\\ud800\"}", "{\"exp\":\"x\"}") {
+        my str $in = Crypto::base64url_encode("{\"alg\":\"HS256\"}") . "." . Crypto::base64url_encode($c);
+        $n += fails(func () { JWT::decode($in . "." . Crypto::base64url_encode(Crypto::hmac("sha256", $s, $in)), alg => "HS256", secret => $s); });
+    }
+    $n += fails(func () { JWT::key_set("{"); });
+    $n += fails(func () { JWT::unverified("a.b"); });
+    say("tokens " . $n);
+}
+
+func main() int {
+    boxes();
+    tokens();
+    return 0;
+}

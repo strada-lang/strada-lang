@@ -922,12 +922,11 @@ valgrind. Each module's header comment lists its differences from Perl.
 all pure Strada (no `__C__`), each with a test program in
 `t/perl_modules_test/` (compiled and VM) and a header comment listing its
 differences from Perl. Web: `URI`, `URI::Escape`, `MIME::QuotedPrint`,
-`HTTP::Tiny` (https only when the program says `use IO::Socket::SSL;`; no
-proxies, IPv4), `HTTP::CookieJar`. Network and mail: `Sys::Hostname`,
-`MIME::Lite` (its own SMTP client, no TLS), `Net::DNS` (a subset: UDP with
+`HTTP::Tiny` (https only when the program says `use IO::Socket::SSL;`),
+`HTTP::CookieJar`. Network and mail: `Sys::Hostname`,
+`MIME::Lite` (its own SMTP client), `Net::DNS` (a subset: UDP with
 TCP fallback, A AAAA MX TXT CNAME NS PTR SOA SRV), `Net::Ping` (tcp only),
-`Redis` (RESP2; tested against a stand-in server only, never a real
-Redis). Text and configuration: `Text::ParseWords`, `Text::Tabs`,
+`Redis`. Text and configuration: `Text::ParseWords`, `Text::Tabs`,
 `Text::Abbrev`, `Text::Balanced` (no `pos()`), `Text::Table`,
 `Config::Tiny`, `TOML` (1.0; checked against Python's tomllib). Files and
 system: `File::Find`, `File::Glob`, `File::stat`, `File::Compare`,
@@ -936,7 +935,7 @@ system: `File::Find`, `File::Glob`, `File::stat`, `File::Compare`,
 `Pod::Usage` (needs `-input FILE`), `Benchmark`. Archives, digests, dates:
 `Digest::HMAC` (+ `HMAC_MD5`, `HMAC_SHA1`), `Digest::CRC`, `Digest::SHA3`,
 `Archive::Tar` (gzip through lib/compress), `Archive::Zip` (stored and
-deflate; no zip64), `Date::Parse`, `Time::Duration`. Lists, math, tie,
+deflate), `Date::Parse`, `Time::Duration`. Lists, math, tie,
 SQL: `List::MoreUtils`, `Hash::Util` (emulated with tie: the runtime's key
 lock is not reachable from Strada), `Tie::Hash` / `Tie::Array` /
 `Tie::Scalar`, `Memoize` (returns the caching closure: a named function
@@ -949,6 +948,60 @@ MIME::Lite, Net::DNS, Redis, Math::Random and TOML. `Unicode::Collate` was writt
 strada-interp now always sets `STRADA_USE_ARTIFACTS=0` (it did only when
 the variable was unset): with `1` inherited, `use Digest::SHA;` resolved
 to `lib/Digest/SHA.o` and the VM threw "Undefined function".
+
+**Application modules (2026-12-26, the user's request: the gaps and the
+missing modules)**. Each file's POD is its reference. The tests that need a
+server start their own on a free port and skip when the program is not
+installed (`t/t_security_modules.sh`, `t_data_services.sh`,
+`t_network_clients.sh`, `t_documents.sh` run the `t/*_test/run.sh`); leak
+tests are in the runner's list.
+- **Which HTTP client**: `HTTP::Tiny` is the one for new programs. It has
+  proxies (`proxy`, `http_proxy`, `https_proxy`, `no_proxy`: constructor
+  options, never the environment), CONNECT, IPv6, and checks certificates
+  by default. An unknown option is an error, as in `IO::Socket::SSL` and
+  `MIME::Lite`. `LWP` stays for old programs.
+- **Sockets**: `IO::Socket::IP` (IPv6 and IPv4); `IO::Socket::SSL` gained
+  `start_SSL`, CA and client certificates and timeouts, on
+  `ssl::attach_client`, `handshake_step`, `try_write`, `abandon` in
+  lib/ssl.strada. A forked child must not send the parent's TLS goodbye:
+  `close` looks at the pid.
+- **Mail**: `MIME::Lite` `SSL => 1` (465) or `"starttls"` (587); it never
+  falls back to plain text, and forgets what the server said before TLS.
+  `IMAP` + `IMAP::Message` read mail (checked against dovecot and Python's
+  `email`).
+- **Storage**: `S3` (signature V4; checked against Amazon's published
+  signatures and botocore, never a real S3 service), `SFTP` (runs the
+  system's `ssh`, protocol version 3; key or agent login only).
+- **Security**: `Crypto` (authenticated encryption, passwords, signatures,
+  keys: OpenSSL 3 in `__C__`), `JWT` (the caller names the accepted
+  algorithms and the key's type must fit), `TOTP` (pure Strada), `OAuth2`
+  (OAuth 2.0 / OpenID Connect client, PKCE, state and nonce; never tried
+  against a real provider).
+- **Data**: `Redis` 2.0 (rewritten; pipelines, transactions, pub/sub,
+  scripts, streams; an undef argument is an error, `lpop` / `rpop` with a
+  count return lists). `DBI` on Postgres: the commit of a transaction that
+  failed is an error (the server rolls it back). `Nesso` uses RETURNING on
+  Postgres. `DBI::Pool` (connections shared by threads; closed after a
+  fork), `Cache` (in memory, bounded, least recently used first out) and
+  `Cache::Redis`, `Cron` (cron
+  expressions with time zones and daylight-saving rules), `Jobs`
+  (background jobs in a database table: forked workers, leases, retries,
+  schedules). MySQL returns text as bytes: decode before `length`.
+- **`YAML` 2.0** (rewritten): YAML 1.2, checked with yaml-test-suite and
+  PyYAML. Unknown escapes and application tags (`!Ref`) are errors.
+- **`Test` 2.0** (subtests, `is_deeply` with a path to the difference,
+  `throws`, `todo`, `bail_out`; the old calls keep working) and
+  `Test::Mock` (objects made of closures that stand in for others and
+  record their calls).
+- **Documents**: `XLSX` (writes and reads .xlsx, rows streamed; text that
+  starts with "=" stays text), `PDF` (pages, tables, pictures, TrueType
+  subsets; no shaping, right-to-left text, kerning or CFF fonts),
+  `Archive::Zip` 2.0 (zip64, members copied in pieces, stricter
+  extraction), `Algorithm::Diff` and `Text::Diff` (as on CPAN, plus
+  `Text::Diff::apply_unified`). Checked against openpyxl, poppler, qpdf,
+  unzip and the Perl modules; never opened in Excel or Acrobat.
+- `t/perl_modules_test/run.sh` runs its programs in parallel (`PM_JOBS`)
+  and takes names; `--update NAME` rewrites an expected file.
 
 **System additions (2026-11-22)**: `core::environ()` (hash of the whole
 environment), `core::uname()` (hash), `core::nproc()` (CPUs this process may
@@ -967,6 +1020,35 @@ values, so an alias would be a Perl name with non-Perl behaviour) and
 would be a no-op). Test: `t/bugfix_tests/sys_info_posix_additions.strada`.
 
 Build tools with: `make tools` or `./strada tools/<tool>.strada`
+
+## pacco, the package manager (2026-12-26)
+
+`tools/pacco.strada` (pure Strada; git does all network work), man page
+`docs/pacco.1.md`, test `t/pacco_test/run.sh` (75 checks, offline: a registry
+in a directory and `file://` repositories). A package is a repository with a
+`pacco.toml` and its modules in `lib/`; the registry is
+`github.com/strada-lang/pacco-registry`, one file per version
+(`packages/NAME/VERSION.toml`: commit, checksum, owners, modules).
+- **What is taken from a repository** is decided in one place,
+  `package_files`: `pacco.toml`, LICENSE / README files and `lib/**`. Links,
+  submodules, odd names, names that differ only in case and compiled files
+  are refused (a sibling `Foo.o` would be linked in place of `Foo.strada`).
+  The checksum covers exactly these files. Nothing of a package runs at
+  install; `check`, `publish` and `registry-check` compile it and run `t/`.
+- **`entry_text` is the only writer of a registry entry.** `registry-check`
+  recomputes the entry from the tagged commit and compares the text, so a
+  change to its format makes every open pull request fail: change both the
+  tool and the entries together.
+- `solve` takes the locked version first, then the newest that fits, and goes
+  back on a conflict; one version per package. TOML booleans arrive as the
+  texts "true" / "false" (`bool_field`; `"false"` is true in Strada).
+- Installing builds `pacco_modules.newPID`, checks everything first and swaps;
+  it refuses when installed files were changed (`--force`).
+- `file://` repositories are accepted only with a registry in a directory.
+- The registry's workflows (check, merge, index) and `merge.py`, which decides
+  what is merged without a person, live in that repository. The website's
+  `packages.html` reads `index.json` from its branch `index`.
+- Strada has no version number, so a package cannot state the Strada it needs.
 
 ## Perla (Perl 5 Compiler, experimental)
 
@@ -4924,7 +5006,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       Math::Random against a C xoshiro256** reference) and fixed where
       they differed: `crc64` was the wrong polynomial, MIME::Lite's
       default encodings were wrong, Net::DNS was largely rewritten.
-      Redis is still unchecked (no server on the dev box).
+      Redis was checked against a real server later that day.
     - **`Unicode::Collate`** (lib/Unicode/Collate.strada, table in
       lib/Unicode/Collate/Keys.strada, generated by
       tools/gen-unicode-collate-keys.pl from Perl's allkeys.txt, DUCET
@@ -5055,6 +5137,42 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       Test: `t/tools_test/run.sh`; man page `docs/strada-forma.1.md`.
     - Tests: `vm_cblock_leaves_objects_alone`, `vm_json_booleans`,
       `utf8_cursor_and_temporaries`.
+  - **Eighth commit (2026-12-26): bugs found while writing the application
+    modules.** Tests in `t/bugfix_tests/`.
+    - **`$s .= f(...)` appends in place** (compiled). Every append whose
+      right side is a call copied the whole string, so building a text in a
+      loop was quadratic (320,000 appends of one byte: 1.4 s, now under 0.02 s).
+      `gen_assign_node_variable3` evaluates the right side, then calls
+      `strada_concat_slot_inplace`. Test `append_call_result_in_place`.
+    - **A slice where one value is wanted is its last element**:
+      `int((f())[2])` was the number of elements (compiled) or an address
+      (VM). `builtin_takes_values` (AST.strada) names the builtins whose
+      slice arguments are marked `scalar_ctx`; subscripts and `@{(f())[1]}`
+      too (`ast_slice_scalar`). Test
+      `slice_is_last_element_as_argument`.
+    - **`splice(...)` as a list item gives its elements**, and its last
+      removed element as an operand (`sem_rev_scalar`, `vm_rev_scalar`).
+      Test `splice_and_slice_in_lists`.
+    - **`({})` / `my @a = {}` is one empty hash**; only `()`
+      (`is_empty_list`) is the empty list. Test `array_of_one_empty_hash`.
+    - **A local named like a file-level variable, in a function with a
+      `__C__` block**, keeps its C name (it was renamed and the block used
+      the global). Test `cblock_local_named_like_a_global`.
+    - **`??/` in a literal** reached C as a trigraph: a `?` after a `?` is
+      written `\?`. A new literal writer must do it too. Test
+      `string_literal_trigraphs`.
+    - `num(EXPR)` as an argument leaked; `move_gen` was not set in malloc'd
+      containers (valgrind reports, no wrong result); `core::close` in a
+      `finally` block printed "sys:: is deprecated".
+    - **`while (/re/g)` over a long non-ASCII text** checked the whole text
+      for valid UTF-8 at every match (464 KB: 3.5 s, now 0.01 s;
+      `utf8_is_valid_cached`, VM `vm_u8_cur`), and VM `core::byte_index`
+      copied its string. Test `long_utf8_match_loop`. `JSON::PS` strings
+      are read in runs, not character by character.
+    - VM: `$x = $a + $a + $a` on `int` variables wraps as compiled (only
+      `my` did), as do the operands of `& | ^ << >>`; `core::slurp` reads
+      `/proc` files. Tests `int_arith_in_bit_operand_wraps`,
+      `slurp_proc_file`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

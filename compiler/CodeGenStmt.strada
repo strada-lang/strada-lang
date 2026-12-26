@@ -20,8 +20,9 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
 
     # Empty `()` is parsed as an empty NODE_ANON_HASH regardless of sigil.
     if ($it == NODE_ANON_HASH() && $init->{"pair_count"} == 0) {
-        if ($is_array_target == 1) { emit($cg, "strada_new_array()"); return; }
-        if ($is_hash_target == 1) { emit($cg, "strada_new_hash()"); return; }
+        # (`our @a = ({})` is a list of one empty hash)
+        if ($is_array_target == 1 && $init->{"is_empty_list"}) { emit($cg, "strada_new_array()"); return; }
+        if ($is_array_target == 0 && $is_hash_target == 1) { emit($cg, "strada_new_hash()"); return; }
     }
 
     # A hash global initialized from a pair-list `("a" => 1)` (which parses as a
@@ -65,7 +66,7 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
         }
         # @A = ("solo") / (42) / ($x) / (\$x): a one-element array (a single
         # scalar used to be stored as the array itself).
-        if (is_scalar_expr($init) == 1 || ($it == NODE_ANON_HASH() && $init->{"pair_count"} > 0)
+        if (is_scalar_expr($init) == 1 || $it == NODE_ANON_HASH()
             || $it == NODE_CALL() && resolve_call_return_type($cg, $init->{"name"}) != TYPE_ARRAY() && resolve_call_return_type($cg, $init->{"name"}) > 0) {
             emit($cg, "({ StradaValue *__o1 = strada_new_array(); ");
             if (needs_temp_cleanup($cg, $init) == 1) {
@@ -1115,7 +1116,7 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                 } else {
                     emit($cg, "strada_read_all_lines(" . scalar_var_c_ref($cg, $varname, $rl_cname) . ")");
                 }
-            } elsif ($init_type == NODE_ANON_HASH() && $init->{"pair_count"} == 0) {
+            } elsif ($init_type == NODE_ANON_HASH() && $init->{"pair_count"} == 0 && $init->{"is_empty_list"}) {
                 emit($cg, "strada_new_array()");
             } elsif ($init_type == NODE_ANON_HASH()) {
                 # my array @a = ({"k" => 1}): a one-element list holding

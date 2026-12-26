@@ -1,0 +1,15 @@
+# One page for each of the pictures ARGV[2..], as large as the picture, to the
+# PDF file ARGV[1].
+use PDF;
+
+func main(int $argc, array @argv) int {
+    my $pdf = PDF->new({ created => 0 });
+    my int $i = 2;
+    while ($i < scalar(@argv)) {
+        my $img = $pdf->image_file($argv[$i]);
+        $pdf->page({ size => [$img->width(), $img->height()], margin => 0 })->image($img, 0, 0);
+        $i++;
+    }
+    $pdf->save($argv[1]);
+    return 0;
+}

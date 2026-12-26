@@ -1,0 +1,7 @@
+# Writes the cells listed in ARGV[1] (made by gen.py) to ARGV[2].
+use XLSX;
+func main(int $ac, array @v) int { my $b = XLSX::Writer->new({ created => 86400 * 9000, date1904 => $v[3] }); my $bold = $b->style({ bold => 1 }); my $s = $b->sheet("R\x{e9}sum\x{e9} & 'co' x"); my int $n = 0;
+ foreach my str $l (split(/\n/, core::slurp($v[1]), -1)) { my @r = (); foreach my str $c (split(/\x1e/, $l)) { my ($t, $x) = split(/\t/, $c, 2); 
+  if ($t eq "u") { push(@r, undef); } elsif ($t eq "i") { push(@r, int($x)); } elsif ($t eq "f") { push(@r, $x + 0.0); } elsif ($t eq "s") { push(@r, core::pack("H*", $x)); } elsif ($t eq "b") { push(@r, XLSX::boolean($x)); } elsif ($t eq "=") { push(@r, XLSX::formula($x)); } else { push(@r, XLSX::date($x)); } }
+  $s->row(\@r, $n % 5 ? undef : { style => $bold }); $n++; }
+ $b->save($v[2]); return 0; }

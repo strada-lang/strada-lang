@@ -1,0 +1,6 @@
+# 100,000 rows of 10 cells to ARGV[1] and back, with the times.
+use XLSX;
+func main(int $c, array @v) int { my $t = core::hires_time(); my $b = XLSX::Writer->new({ created => 1700000000 }); my $s = $b->sheet("big"); my $m = $b->style({ format => "0.00" }); $s->column("C", { style => $m }); my int $i = 0;
+ while ($i < 100000) { $s->row([$i, "text number " . $i, $i * 0.37, "same", XLSX::epoch(1600000000 + $i * 3600), undef, "caf\x{e9} " . ($i % 100), $i % 2 ? "x" : "y", $i * 2, 1.5]); $i++; }
+ say(sprintf("rows %.2f", core::hires_time() - $t)); $b->save($v[1]); say(sprintf("saved %.2f size %d", core::hires_time() - $t, core::file_size($v[1]))); $b = undef; $s = undef; $t = core::hires_time();
+ my $r = XLSX::Reader->new($v[1])->sheet(0); my num $sum = 0; my int $n = 0; while (my $row = $r->next_row()) { $sum = $sum + $row->[2]; $n++; } say(sprintf("read %.2f", core::hires_time() - $t)); say($n . " " . $sum); return 0; }

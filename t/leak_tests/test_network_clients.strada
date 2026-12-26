@@ -1,0 +1,126 @@
+# Leak test: IO::Socket::IP, HTTP::Tiny through a proxy, S3, MIME::Lite and
+# IMAP against small scripted servers, with their error paths.
+use lib "lib";
+use IO::Socket::IP;
+use HTTP::Tiny;
+use MIME::Lite;
+use S3;
+use IMAP;
+
+# A server in a child process: $serve->(CONNECTION) for each connection
+func server(scalar $serve) array {
+    my $srv = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 10);
+    my int $port = $srv->sockport();
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        $srv->timeout(20);         # not left behind when the test dies
+        while (defined(my $c = $srv->accept())) {
+            $c->timeout(5);
+            $serve->($c);
+            $c->close();
+        }
+        core::_exit(0);
+    }
+    $srv->close();
+    return ($port, $pid);
+}
+
+func stop(int $pid) void { core::kill($pid, 9); core::waitpid($pid, 0); }
+
+func http(scalar $c) void {
+    # one request per connection, as the server takes one at a time
+    if (defined(my $line = $c->getline())) {
+        my int $len = 0;
+        while (defined(my $l = $c->getline())) {
+            if ($l =~ /^content-length: ([0-9]+)/i) { $len = int($1); }
+            if ($l =~ /^\r?\n$/) { last; }
+        }
+        if ($len > 0) { $c->read_bytes($len); }
+        my str $body = "0123456789";
+        my str $status = "200 OK";
+        if ($line =~ /list-type/) {
+            $body = "<ListBucketResult><IsTruncated>false</IsTruncated><EncodingType>url</EncodingType><Contents><Key>a%20b</Key><Size>1</Size><ETag>&quot;x&quot;</ETag></Contents></ListBucketResult>";
+        } elsif ($line =~ / \/?\S*missing/) {
+            $status = "404 Not Found";
+            $body = "<Error><Code>NoSuchKey</Code><Message>none</Message></Error>";
+        } elsif ($line =~ /broken/) {
+            $c->print("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc");
+            return;
+        }
+        $c->print("HTTP/1.1 " . $status . "\r\nConnection: close\r\nETag: \"t\"\r\nx-amz-meta-a: b\r\nContent-Length: " . length($body) . "\r\n\r\n" . ($line =~ /^HEAD/ ? "" : $body));
+    }
+}
+
+func smtp(scalar $c) void {
+    $c->print("220 hi\r\n");
+    my int $data = 0;
+    while (defined(my $l = $c->getline())) {
+        if ($data == 1) { if ($l =~ /^\.\r?\n$/) { $data = 0; $c->print("250 taken\r\n"); } next; }
+        if ($l =~ /^DATA/) { $data = 1; $c->print("354 go\r\n"); }
+        elsif ($l =~ /bad/) { $c->print("550 no such user\r\n"); }
+        elsif ($l =~ /^QUIT/) { $c->print("221 bye\r\n"); return; }
+        else { $c->print("250 ok\r\n"); }
+    }
+}
+
+func imap(scalar $c) void {
+    $c->print("* OK [CAPABILITY IMAP4rev1 UIDPLUS] hi\r\n");
+    while (defined(my $l = $c->getline())) {
+        my str $t = $l =~ /^(\S+)/ ? $1 : "";
+        if ($l =~ / SELECT /) { $c->print("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] x\r\n" . $t . " OK [READ-WRITE] ok\r\n"); }
+        elsif ($l =~ / LIST /) { $c->print("* LIST (\\HasNoChildren) \"/\" INBOX\r\n* LIST () \"/\" {3}\r\na&b\r\n" . $t . " OK\r\n"); }
+        elsif ($l =~ / SEARCH /) { $c->print("* SEARCH 4 9\r\n" . $t . " OK\r\n"); }
+        elsif ($l =~ / FETCH 9/) { $c->print("* 1 FETCH (UID 9 BODY[] {100}\r\nabc"); return; }
+        elsif ($l =~ / FETCH /) { $c->print("* 1 FETCH (UID 4 FLAGS (\\Seen) RFC822.SIZE 20 BODY[] {20}\r\nSubject: x\r\n\r\nbody\r\n)\r\n" . $t . " OK\r\n"); }
+        elsif ($l =~ / STORE /) { $c->print($t . " NO never\r\n"); }
+        elsif ($l =~ / LOGOUT/) { $c->print("* BYE\r\n" . $t . " OK\r\n"); return; }
+        else { $c->print($t . " OK\r\n"); }
+    }
+}
+
+func attempt(scalar $f) str {
+    try { $f->(); return "ok"; } catch ($e) { return "threw"; }
+}
+
+func main() int {
+    my @h = server(\&http);
+    my @s = server(\&smtp);
+    my @i = server(\&imap);
+    my str $file = "/tmp/strada_leak_net." . core::getpid();
+    my str $last = "";
+    foreach my int $n (1 .. 5) {
+        # HTTP::Tiny through a proxy
+        my $p = HTTP::Tiny->new(http_proxy => "http://u:p\@127.0.0.1:" . $h[0], no_proxy => ["x.test"], timeout => 5);
+        $last = $p->get("http://a.test/x")->{"content"} . $p->post("http://a.test/", { content => "abc" })->{"status"} . $p->get("http://a.test/broken")->{"status"} . $p->get("bad url")->{"status"};
+        $last .= attempt(func () { HTTP::Tiny->new(proxy => "ftp://x"); }) . attempt(func () { $p->request("GET", "http://a.test/", { what => 1 }); });
+        $last .= HTTP::Tiny->new(proxy => "http://127.0.0.1:1", timeout => 2)->get("http://a.test/")->{"status"};
+
+        # S3
+        my $s3 = S3->new(AccessKey => "a", SecretKey => "b", Endpoint => "http://127.0.0.1:" . $h[0], Retries => 0, Timeout => 5);
+        core::spew($file, "x" x 5300000);
+        $last .= "\nS3 " . $s3->put("bkt", "k \x{263a}", "data", metadata => { a => "b" }) . $s3->get("bkt", "k")->{"metadata"}->{"a"} . $s3->list("bkt", prefix => "a")[0]->{"key"} . $s3->exists("bkt", "missing") . length($s3->presign("GET", "bkt", "k"));
+        $last .= $s3->get_file("bkt", "k", $file) . attempt(func () { $s3->get_file("bkt", "broken", $file); }) . attempt(func () { $s3->get("bkt", "missing"); }) . attempt(func () { $s3->put("bkt", "", "x"); })
+            . attempt(func () { $s3->put_file("bkt", "k", $file); }) . attempt(func () { $s3->delete_many("bkt", ["a", "b"]); }) . attempt(func () { S3->new(Nope => 1); })
+            . attempt(func () { $s3->put_stream("bkt", "big", func () { return "y" x 3000000; }); });
+
+        # mail
+        my $m = MIME::Lite->new(From => "a\@x", To => "b\@y", Subject => "caf\x{e9}", Type => "multipart/mixed");
+        $m->attach(Type => "TEXT", Data => "hello\n.\n");
+        $m->attach(Type => "application/octet-stream", Data => "abc", Filename => "x");
+        $last .= "\nmail " . attempt(func () { $m->send("smtp", "127.0.0.1", Port => $s[0], Timeout => 5); }) . attempt(func () { $m->send("smtp", "127.0.0.1", Port => $s[0], Nope => 5); })
+            . attempt(func () { $m->replace("To", "bad\@y"); $m->send("smtp", "127.0.0.1", Port => $s[0], Timeout => 5); });
+
+        # IMAP
+        my $im = IMAP->new(Host => "127.0.0.1", Port => $i[0], SSL => 0, Timeout => 5);
+        $im->select("INBOX");
+        my @u = $im->search("UNSEEN", FROM => "x");
+        $last .= "\nIMAP " . join(",", @u) . " " . scalar(@{[$im->list()]}) . attempt(func () { $im->add_flags(4, "\\Seen"); }) . attempt(func () { $im->search(NOSUCH => 1); });
+        $last .= $im->message(4)->subject() . attempt(func () { $im->message(9); }) . attempt(func () { $im->message(4); });
+        $im->close();
+        $last .= attempt(func () { IMAP->new(Host => "127.0.0.1", Port => $s[0], SSL => 0, Timeout => 1); });
+    }
+    core::unlink($file);
+    stop($h[1]); stop($s[1]); stop($i[1]);
+    say($last);
+    return 0;
+}

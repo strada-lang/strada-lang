@@ -1,0 +1,178 @@
+# IMAP against dovecot. Usage: client CERT PLAINPORT TLSPORT DIR
+use lib "../../lib";
+use IMAP;
+use IO::Socket::SSL;
+use MIME::Lite;
+use Digest::SHA;
+
+func oops(str $what, scalar $f) void {
+    try {
+        $f->();
+        say($what . ": no error");
+    } catch ($e) {
+        my str $t = "" . $e;
+        $t =~ s/:[0-9]{5}/:PORT/g;
+        $t =~ s/\([0-9.]+ \+ [^)]*secs?\)/(TIME)/g;
+        chomp($t);
+        say($what . ": " . $t);
+    }
+}
+
+func names(array @l) str { return join(" ", @l); }
+
+func main(int $argc, array @argv) int {
+    my str $ca = $argv[1]; my int $plain = int($argv[2]); my int $tls = int($argv[3]); my str $dir = $argv[4];
+    my str $pw = "pa\"ss\\wörd";
+
+    # --- connecting
+    oops("unknown authority", func () { IMAP->new(Host => "localhost", Port => $tls); });
+    oops("wrong name", func () { IMAP->new(Host => "127.0.0.1", Port => $tls, SSL_ca_file => $ca); });
+    oops("nobody there", func () { IMAP->new(Host => "127.0.0.1", Port => 1, SSL => 0); });
+    oops("unknown option", func () { IMAP->new(Host => "x", Prot => 1); });
+    oops("silent server", func () { IMAP->new(Host => "localhost", Port => $tls, SSL => 0, Timeout => 0.5); });
+    my $p = IMAP->new(Host => "127.0.0.1", Port => $plain, SSL => 0);
+    say("plain: STARTTLS " . $p->has("starttls"));
+    $p->logout();
+    my $s = IMAP->new(Host => "localhost", Port => $plain, SSL => "starttls", SSL_ca_file => $ca);
+    say("after STARTTLS: LOGINDISABLED " . $s->has("LOGINDISABLED") . " AUTH=PLAIN " . $s->has("AUTH=PLAIN"));
+    oops("wrong password", func () { $s->login("tester", "x"); });
+    $s->authenticate("PLAIN", "tester", $pw);
+    say("authenticated");
+    $s->close();
+
+    my $i = IMAP->new(Host => "localhost", Port => $tls, SSL_ca_file => $ca);
+    oops("no folder open", func () { $i->search(); });
+    $i->login("tester", $pw);
+
+    # --- folders
+    $i->create("Entwürfe & mehr");
+    $i->create("q\"uo\\te");
+    $i->create("日本/子");
+    $i->create("x*y");
+    $i->rename("x*y", "gone");
+    $i->delete("gone");
+    $i->subscribe("Entwürfe & mehr");
+    foreach my $f (sort { $a->{"name"} cmp $b->{"name"} } $i->list()) {
+        say("folder [" . $f->{"name"} . "] " . (defined($f->{"delimiter"}) ? $f->{"delimiter"} : "none") . " " . $f->{"raw"});
+    }
+    say("one level: " . names(sort(map { $_->{"name"} } $i->list("%"))));
+    say("pattern: " . names(map { $_->{"name"} } $i->list("Entw*")));
+    oops("delete a missing folder", func () { $i->delete("nope"); });
+    oops("select a missing folder", func () { $i->select("nope"); });
+
+    # --- append
+    my str $m1 = "From: Bob <bob\@example.com>\nTo: tester\@example.com\nSubject: =?utf-8?Q?Gr=C3=BC=C3=9Fe?= an alle\nMessage-ID: <1\@x>\n\nfirst body with needle\n";
+    my scalar $u1 = $i->append("INBOX", $m1);
+    say("append " . $u1);
+    $MIME::Lite::VANILLA = 1;
+    my $lite = MIME::Lite->new(From => "Zoë <zoe\@example.com>", To => "tester\@example.com, \"Last, First\" <l\@example.com>", Subject => "Attached ☃", Type => "multipart/mixed", Datestamp => 0, "Message-Id" => "<2\@x>");
+    $lite->attach(Type => "text/plain; charset=utf-8", Data => "Der Text: äöü\n");
+    my str $bin = "";
+    my int $k = 0;
+    while ($k < 70000) { $bin .= core::byte(($k * 7 + int($k / 251)) % 256); $k++; }
+    $lite->attach(Type => "application/octet-stream", Data => $bin, Filename => "data.bin", Disposition => "attachment", Encoding => "base64");
+    $lite->attach(Type => "text/html; charset=utf-8", Data => "<b>hé</b>\n", Encoding => "quoted-printable");
+    my scalar $u2 = $i->append("INBOX", $lite->as_string(), flags => ["\\Flagged", "\$Work"], date => 1500000000);
+    my scalar $u3 = $i->append("INBOX", "Subject: large\n\n" . (("0123456789abcde\n" x 64) x 3000), flags => ["\\Seen"]);
+    my scalar $u4 = $i->append("INBOX", "Subject: \"quoted\\\" (paren) {5}\nFrom: a\@b\n\n{3}\n)\n", flags => ["\\Draft"]);
+    oops("append to a missing folder", func () { $i->append("nope", "Subject: x\n\nx\n"); });
+    oops("append, bad flag", func () { $i->append("INBOX", "Subject: x\n\nx\n", flags => ["\\Seen) (x"]); });
+
+    # --- select and status
+    my $st = $i->status("INBOX");
+    say("status " . join(" ", map { $_ . "=" . ($_ eq "uidvalidity" ? "N" : $st->{$_}) } grep { $_ ne "recent" } sort(keys(%{$st}))));
+    my $inf = $i->select("INBOX");
+    say("select exists=" . $inf->{"exists"} . " uidnext=" . $inf->{"uidnext"} . " read_only=" . $inf->{"read_only"} . " validity=" . ($inf->{"uidvalidity"} == $st->{"uidvalidity"} ? "same" : "DIFFERENT")
+        . " flags=" . names(sort(@{$inf->{"flags"}})) . " folder=" . $i->folder() . " count=" . $i->count());
+
+    # --- search
+    say("all: " . names($i->search()));
+    say("unseen: " . names($i->search("UNSEEN")));
+    say("from: " . names($i->search(FROM => "bob")));
+    say("subject, utf-8: " . names($i->search(SUBJECT => "grüße")));
+    say("text: " . names($i->search(BODY => "needle")));
+    say("header: " . names($i->search(HEADER => ["Message-ID", "2\@x"])));
+    say("or, not: " . names($i->search(OR => [["FLAGGED"], [FROM => "bob"]], NOT => ["SEEN", "DRAFT"])));
+    say("larger: " . names($i->search(LARGER => 1000000)));
+    say("before 2018: " . names($i->search(BEFORE => "1-Jan-2018")) . " / " . names($i->search(BEFORE => 1514764800)));
+    say("keyword: " . names($i->search(KEYWORD => "\$Work")) . ", uid: " . names($i->search(UID => [$u1, $u3])));
+    say("nothing: [" . names($i->search(SUBJECT => "\") ALL (\"")) . "]");
+    oops("unknown word", func () { $i->search("UNSEEN ALL"); });
+    oops("a date", func () { $i->search(SINCE => "yesterday"); });
+
+    # --- reading
+    my $a = $i->message($u2);
+    say("message: " . $a->subject() . " | " . $a->from()->{"name"} . " | " . join(",", map { $_->{"name"} . "=" . $_->{"address"} } $a->to()));
+    print("text: " . $a->text());
+    print("html: " . $a->html());
+    foreach my $at ($a->attachments()) { say("attachment " . $at->{"filename"} . " " . $at->{"size"} . " " . ($at->{"content"} eq $bin ? "same bytes" : "DIFFERENT")); }
+    say("raw equals what was sent: " . ($i->raw($u1) eq join("\r\n", split(/\n/, $m1, -1)) ? 1 : 0));
+    my str $large = $i->raw($u3);
+    say("large: " . length($large) . " " . Digest::SHA::sha256_hex($large));
+    my $fh = core::open($dir . "/large", "w");
+    say("save: " . $i->save($u3, $fh));
+    core::close($fh);
+    say("saved the same: " . (core::slurp($dir . "/large") eq $large ? 1 : 0));
+    say("headers: " . $i->headers($u4)->subject());
+    say("part 1: " . Digest::SHA::sha256_hex("" . $i->part($u2, "1")) . " part 3 mime: " . (index($i->part($u2, "3.MIME"), "text/html") >= 0 ? 1 : 0));
+    say("flags: " . names(sort(grep { $_ ne "\\Recent" } $i->flags($u2))) . "; first still unseen: [" . names(grep { $_ ne "\\Recent" } $i->flags($u1)) . "]");
+    foreach my $x ($i->info("1:*")) {
+        say("info " . $x->{"uid"} . " " . $x->{"size"} . " " . (index($x->{"date"}, "14-Jul-2017") >= 0 ? $x->{"date"} : "now") . " [" . $x->{"subject"} . "] " . join(",", map { $_->{"address"} } @{$x->{"from"}}) . " -> " . join(",", map { $_->{"name"} . "<" . $_->{"address"} . ">" } @{$x->{"to"}}) . " " . $x->{"message_id"});
+    }
+    my @f = $i->fetch($u2, "BODYSTRUCTURE", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]");
+    say("fetch: " . $f[0]->{"UID"} . " " . $f[0]->{"BODYSTRUCTURE"}->[1]->[0] . " " . (exists($f[0]->{"BODY[HEADER.FIELDS (SUBJECT)]"}) ? 1 : 0));
+    oops("no such message", func () { $i->raw(999); });
+    oops("a UID with a command", func () { $i->raw("1 FLAGS)\r\nX DELETE INBOX"); });
+    oops("an item with a command", func () { $i->fetch(1, "FLAGS)\r\nX LOGOUT"); });
+
+    # --- flags, copy, move, expunge
+    $i->add_flags($u1, "\\Seen", "\\Answered");
+    $i->remove_flags($u2, "\\Flagged");
+    $i->set_flags([$u3, $u4], "Neu");
+    say("flags now: " . join(" / ", map { names(sort(grep { $_ ne "\\Recent" } $i->flags($_))) } ($u1, $u2, $u3, $u4)));
+    $i->copy([$u1, $u2], "Entwürfe & mehr");
+    $i->move($u4, "q\"uo\\te");
+    say("left: " . names($i->search()) . " count " . $i->count());
+    my scalar $u5 = $i->append("INBOX", "Subject: d1\n\n1\n", flags => ["\\Deleted"]);
+    my scalar $u6 = $i->append("INBOX", "Subject: d2\n\n2\n", flags => ["\\Deleted"]);
+    $i->expunge($u5);
+    say("after one expunge: " . names($i->search()));
+    $i->expunge();
+    say("after expunge: " . names($i->search()));
+    say("an empty list: " . scalar($i->fetch([], "FLAGS")));
+    oops("copy to a missing folder", func () { $i->copy($u1, "nope"); });
+    my @many = $i->fetch([1 .. 3000], "FLAGS");
+    my @odd = map { $_ * 2 } (1 .. 4000);
+    say("many UIDs: " . scalar(@many) . " " . scalar($i->fetch(\@odd, "FLAGS")));
+
+    # --- idle
+    my int $t0 = core::mono_ms();
+    my @none = $i->idle(0.5);
+    my int $took = core::mono_ms() - $t0;
+    say("idle, nothing: " . scalar(@none) . " after " . ($took >= 450 && $took < 5000 ? "half a second" : $took . " ms"));
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        core::usleep(700000);
+        my $o = IMAP->new(Host => "localhost", Port => $tls, SSL_ca_file => $ca);
+        $o->login("tester", $pw);
+        $o->append("INBOX", "Subject: while idle\n\nx\n");
+        $o->logout();
+        core::_exit(0);
+    }
+    my @news = $i->idle(20);
+    core::waitpid($pid, 0);
+    say("idle, news: " . join(" ", grep { $_ =~ /EXISTS/ } map { $_->{"type"} . " " . $_->{"number"} } @news) . " count " . $i->count());
+    say("after idle: " . names($i->search()));
+    say("noop: " . scalar($i->noop()));
+    my $ro = $i->examine("INBOX");
+    say("examine read_only " . $ro->{"read_only"});
+    oops("store in a read-only folder", func () { $i->add_flags($u1, "\\Deleted"); });
+    $i->logout();
+    oops("after logout", func () { $i->select("INBOX"); });
+    my $small = IMAP->new(Host => "localhost", Port => $tls, SSL_ca_file => $ca, MaxSize => 100000);
+    $small->login("tester", $pw);
+    $small->select("INBOX");
+    oops("MaxSize", func () { $small->raw($u3); });
+    oops("the connection is closed then", func () { $small->raw($u1); });
+    return 0;
+}

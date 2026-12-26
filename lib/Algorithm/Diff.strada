@@ -1,0 +1,992 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Algorithm::Diff - the differences between two lists
+
+=head1 SYNOPSIS
+
+    use Algorithm::Diff qw(LCS diff sdiff traverse_sequences);
+
+    my array @a = qw(a b c e h j l m n p);
+    my array @b = qw(b c d e f j k l m r s t);
+
+    my array @lcs = LCS(\@a, \@b);                 # b c e j l m
+    foreach my $hunk (diff(\@a, \@b)) {
+        foreach my $c (@{$hunk}) {                 # [SIGN, INDEX, ITEM]
+            say(join(" ", @{$c}));
+        }
+    }
+    foreach my $row (sdiff(\@a, \@b)) {            # [u|c|-|+, ITEM_A, ITEM_B]
+        say(join("|", @{$row}));
+    }
+    traverse_sequences(\@a, \@b, {
+        MATCH     => func ($i, $j) { say("  " . $a[$i]); },
+        DISCARD_A => func ($i, $j) { say("- " . $a[$i]); },
+        DISCARD_B => func ($i, $j) { say("+ " . $b[$j]); },
+    });
+
+    my $d = Algorithm::Diff->new(\@a, \@b);        # hunk by hunk
+    while ($d->Next()) {
+        if ($d->Same()) { next; }
+        say("a: " . join(" ", $d->Items(1)) . "  b: " . join(" ", $d->Items(2)));
+    }
+
+=head1 DESCRIPTION
+
+This module follows Perl's Algorithm::Diff 1.201 (CPAN): the same functions,
+the same results, also where several longest common subsequences exist.
+Lists are passed as array references. Items are compared as strings.
+
+=head1 FUNCTIONS
+
+Each takes two array references and optionally a key function followed by
+arguments for it. The key function gets an item (and the arguments) and
+returns the text that stands for it in comparisons:
+
+    my array @same = LCS(\@a, \@b, func ($line) { return lc($line); });
+
+=over 4
+
+=item LCS(\@a, \@b [, KEYFN [, ARGS]])
+
+A longest common subsequence: the list of its items (taken from C<@a>), or a
+reference to it where one value is wanted.
+
+=item LCS_length(\@a, \@b ...)
+
+Its length.
+
+=item LCSidx(\@a, \@b ...)
+
+Two array references: the indexes of its items in C<@a> and in C<@b>.
+
+=item diff(\@a, \@b ...)
+
+The hunks of differences. A hunk is an array reference of changes, a change
+is C<[SIGN, INDEX, ITEM]> with the sign C<-> (item of C<@a> removed) or C<+>
+(item of C<@b> added).
+
+=item sdiff(\@a, \@b ...)
+
+One row for each line of a side-by-side display: C<[u, A, B]> unchanged,
+C<[c, A, B]> changed, C<[-, A, ""]> removed, C<[+, "", B]> added.
+
+=item compact_diff(\@a, \@b ...)
+
+A flat list of index pairs: where each run of equal or different items
+starts in the two lists.
+
+=item traverse_sequences(\@a, \@b, \%callbacks ...)
+
+Walks both lists and calls C<MATCH>, C<DISCARD_A> and C<DISCARD_B> with the
+two current indexes (and ARGS). C<A_FINISHED> / C<B_FINISHED>, when given,
+are called with the last index of the list that ended first, in place of the
+other list's remaining discards of that step.
+
+=item traverse_balanced(\@a, \@b, \%callbacks ...)
+
+The same, with a C<CHANGE> callback for an item of each list that differ;
+without one, C<DISCARD_A> and C<DISCARD_B> are called.
+
+=item prepare(\@b [, KEYFN [, ARGS]])
+
+An index of C<@b> that LCS, LCS_length and LCSidx accept in place of
+C<\@b>, for comparing many lists with one.
+
+=back
+
+=head1 OBJECTS
+
+C<< Algorithm::Diff->new(\@a, \@b [, { keyGen => FN, keyGenArgs => [..] }]) >>
+gives an object that stands in front of the first hunk. A hunk here is a run
+of equal items or a run of differences.
+
+    Next([N])  Prev([N])  Reset([POS])     move; the new position, 0 at the end
+    Same()     the items of an equal hunk (none, 0, for a difference)
+    Diff()     0 equal, 1 only in a, 2 only in b, 3 changed
+    Items(1|2) the hunk's items of @a / @b (their count as a scalar)
+    Range(1|2 [, BASE])   their indexes (the count as a scalar)
+    Min(1|2 [, BASE])  Max(1|2 [, BASE])   the first and last index
+    Base([N])  what is added to indexes (0); returns the old value
+    Copy([POS [, BASE]])   another object on the same comparison
+    Get("min1 max1 1min2 same items2")     several of these at once
+
+=head1 DIFFERENCES FROM PERL
+
+=over 4
+
+=item * Nothing is exported unless it is named in the C<use> line (as in Perl).
+
+=item * An unknown callback name or option is an error; Perl ignores it.
+
+=item * The object functions return 0 where Perl returns its false value "".
+
+=item * C<keyGen> may be called for every item once, in order; Perl calls it
+while comparing, more often.
+
+=back
+
+=head1 LIMITS
+
+The time is about proportional to the size of the lists plus the number of
+differences times how often items repeat. Two large lists that are very
+different and consist of few distinct items take time proportional to the
+product of their lengths: that is the nature of the problem, and the result
+is always a longest common subsequence.
+
+=head1 SEE ALSO
+
+L<Text::Diff>
+
+=cut
+
+package Algorithm::Diff;
+version "1.0.0";
+
+# ---- the longest common subsequence -------------------------------------
+#
+# The method is the one of Perl's module (Hunt and Szymanski, with the equal
+# head and tail taken off first), so ties are broken the same way. For large
+# inputs with many equal pairs only pairs near the diagonal are looked at:
+# with a guess L0 for the length, a pair (i, j) can belong to a longest
+# common subsequence only when i - (n - L0) <= j <= i + (m - L0). When the
+# length found is at least L0 the guess was right and leaving the others out
+# changed nothing; otherwise the guess is lowered and the work is repeated.
+
+private func _keys(scalar $list, scalar $key_fn, scalar $args) scalar {
+    my array @out = ();
+    if (!defined($key_fn)) {
+        return $list;
+    }
+    my int $extra = scalar(@{$args});
+    foreach my $item (@{$list}) {
+        push(@out, $extra ? scalar($key_fn->($item, @{$args})) : scalar($key_fn->($item)));
+    }
+    return \@out;
+}
+
+private func _need_list(scalar $v, str $who) void {
+    if (ref($v) ne "ARRAY" && ref($v) ne "HASH") {
+        die("error: must pass array or hash references to Algorithm::Diff::" . $who);
+    }
+}
+
+# For each index of @a up to the last matched one: the index in @b, or -1.
+func _match(scalar $a_in, scalar $b_in, scalar $key_fn, scalar $args, str $who) scalar {
+    my scalar $a = $a_in;
+    my scalar $b = $b_in;
+    _need_list($a, $who);
+    _need_list($b, $who);
+    if (ref($a) eq "HASH") {
+        if (ref($b) eq "HASH") {
+            die("error: must pass at least one array reference to Algorithm::Diff::" . $who);
+        }
+        $a = $b_in;
+        $b = $a_in;
+    }
+    if (defined($key_fn) && ref($key_fn) ne "CODE") {
+        die("Algorithm::Diff::" . $who . ": the key function is not a function");
+    }
+    my scalar $ka = _keys($a, $key_fn, $args);
+    my int $n = scalar(@{$ka});
+    my int $m = 0;
+    my array @ia = ();         # item numbers of @a, -1 for one that is not in @b
+    my array @prev = ();       # the next lower position of the same item in @b
+    my array @follow = ();     # the next higher one
+    my array @last = ();       # the highest position of each item
+    my array @first = ();
+    my array @count = ();
+    my hash %id = ();
+    my int $ids = 0;
+    my int $lo = 0;            # the part of @a and @b that is left to compare
+    my int $ahi = $n - 1;
+    my int $bhi = -1;
+
+    if (ref($b) eq "HASH") {
+        foreach my $k (keys(%{$b})) {
+            $id{$k} = $ids;
+            my int $above = -1;
+            my int $c = 0;
+            foreach my int $p (@{$b->{$k}}) {
+                if ($c == 0) {
+                    push(@last, $p);
+                } else {
+                    $prev[$above] = $p;
+                }
+                $follow[$p] = $above;
+                $prev[$p] = -1;
+                $above = $p;
+                $c = $c + 1;
+                if ($p > $bhi) {
+                    $bhi = $p;
+                }
+            }
+            push(@first, $above);
+            push(@count, $c);
+            $ids = $ids + 1;
+        }
+        $m = $bhi + 1;
+    } else {
+        my scalar $kb = _keys($b, $key_fn, $args);
+        $m = scalar(@{$kb});
+        $bhi = $m - 1;
+        while ($lo <= $ahi && $lo <= $bhi && $ka->[$lo] eq $kb->[$lo]) {
+            $lo = $lo + 1;
+        }
+        while ($lo <= $ahi && $lo <= $bhi && $ka->[$ahi] eq $kb->[$bhi]) {
+            $ahi = $ahi - 1;
+            $bhi = $bhi - 1;
+        }
+        my int $j = $lo;
+        while ($j <= $bhi) {
+            my scalar $nr = $id{$kb->[$j]};
+            my int $at = $j - $lo;
+            if (defined($nr)) {
+                my int $l = $last[$nr];
+                push(@prev, $l);
+                push(@follow, -1);
+                $follow[$l] = $at;
+                $last[$nr] = $at;
+                $count[$nr] = $count[$nr] + 1;
+            } else {
+                $id{$kb->[$j]} = $ids;
+                push(@prev, -1);
+                push(@follow, -1);
+                push(@last, $at);
+                push(@first, $at);
+                push(@count, 1);
+                $ids = $ids + 1;
+            }
+            $j = $j + 1;
+        }
+    }
+
+    my num $pairs = 0;
+    my int $i = $lo;
+    while ($i <= $ahi) {
+        my scalar $nr = $id{$ka->[$i]};
+        if (defined($nr)) {
+            push(@ia, $nr);
+            $pairs = $pairs + $count[$nr];
+        } else {
+            push(@ia, -1);
+        }
+        $i = $i + 1;
+    }
+
+    my int $an = $ahi - $lo + 1;
+    my int $bn = $bhi - $lo + 1;
+    my array @found = ();
+    if ($an > 0 && $bn > 0 && $pairs > 0) {
+        if ($pairs <= 4.0 * ($an + $bn) + 200000) {
+            _chains(\@found, \@ia, $an, \@prev, \@follow, \@first, \@last, $an, $bn);
+        } else {
+            my int $short = $an < $bn ? $an : $bn;
+            my int $gap = 64;
+            while (1) {
+                my int $guess = $short - $gap;
+                if ($guess < 0) {
+                    $guess = 0;
+                }
+                my int $got = _chains(\@found, \@ia, $an, \@prev, \@follow, \@first, \@last, $an - $guess, $bn - $guess);
+                if ($got >= $guess) {
+                    last;
+                }
+                $gap = $gap * 4;
+            }
+        }
+    }
+
+    my array @match = ();
+    $i = 0;
+    while ($i < $lo) {
+        push(@match, $i);
+        $i = $i + 1;
+    }
+    foreach my int $f (@found) {
+        push(@match, $f < 0 ? -1 : $f + $lo);
+    }
+    if ($ahi < $n - 1) {
+        while (scalar(@match) <= $ahi) {
+            push(@match, -1);
+        }
+        my int $d = $bhi - $ahi;
+        $i = $ahi + 1;
+        while ($i < $n) {
+            push(@match, $i + $d);
+            $i = $i + 1;
+        }
+    }
+    return \@match;
+}
+
+# Fills @$found (index -> index or -1, up to the last match) and returns the
+# length. Only pairs with i - $below <= j <= i + $above are considered.
+private func _chains(scalar $found, scalar $ia, int $an, scalar $prev, scalar $follow, scalar $first, scalar $last, int $below, int $above) int {
+    my array @thresh = ();     # the lowest end of a chain of each length
+    my array @link = ();       # the chain that ends there, a number into:
+    my array @lp = ();         #   the chain it continues (-1: none)
+    my array @li = ();         #   its last pair
+    my array @lj = ();
+    my array @cur = @{$last};
+    my int $banded = 0;
+    my int $top = $an + $above;
+    if ($below < $an || $above < scalar(@{$prev})) {
+        $banded = 1;
+        @cur = @{$first};
+    }
+    my int $nt = 0;
+    my int $nl = 0;
+    my int $limit = 4000000;
+    my int $i = 0;
+    while ($i < $an) {
+        my int $nr = $ia->[$i];
+        if ($nr < 0) {
+            $i = $i + 1;
+            next;
+        }
+        my int $j = $cur[$nr];
+        my int $low = 0;
+        if ($banded) {
+            my int $hi = $i + $above;
+            $low = $i - $below;
+            my int $up = $follow->[$j];
+            while ($up >= 0 && $up <= $hi) {
+                $j = $up;
+                $up = $follow->[$j];
+            }
+            $cur[$nr] = $j;
+            if ($j > $hi) {
+                $i = $i + 1;
+                next;
+            }
+        }
+        my int $k = 0;
+        my int $slot = -1;     # the length whose link was made last in this row
+        while ($j >= $low && $j >= 0) {
+            my int $set = 1;
+            if (!($k > 0 && $thresh[$k] > $j && $thresh[$k - 1] < $j)) {
+                my int $h = $k > 0 ? $k : $nt - 1;
+                if ($h == -1 || $j > $thresh[$nt - 1]) {
+                    $k = $h + 1;
+                    $nt = $nt + 1;
+                    push(@thresh, $j);
+                    push(@link, -1);
+                } else {
+                    my int $l = 0;
+                    while ($l <= $h) {
+                        my int $mid = ($h + $l) >> 1;
+                        my int $t = $thresh[$mid];
+                        if ($j == $t) {
+                            $set = 0;
+                            last;
+                        }
+                        if ($j > $t) {
+                            $l = $mid + 1;
+                        } else {
+                            $h = $mid - 1;
+                        }
+                    }
+                    $k = $set ? $l : 0;
+                }
+            }
+            if ($set) {
+                $thresh[$k] = $j;
+                if ($slot == $k) {
+                    $lj[$nl - 1] = $j;
+                } else {
+                    push(@lp, $k > 0 ? $link[$k - 1] : -1);
+                    push(@li, $i);
+                    push(@lj, $j);
+                    $link[$k] = $nl;
+                    $nl = $nl + 1;
+                    $slot = $k;
+                }
+            }
+            $j = $prev->[$j];
+        }
+        if ($nl > $limit) {
+            $nl = _compact(\@link, \@lp, \@li, \@lj, $nl);
+            $limit = $nl * 2 + 4000000;
+        }
+        $i = $i + 1;
+    }
+    @{$found} = ();
+    if ($nt > 0) {
+        my int $l = $link[$nt - 1];
+        my int $size = $li[$l] + 1;
+        $i = 0;
+        while ($i < $size) {
+            push(@{$found}, -1);
+            $i = $i + 1;
+        }
+        while ($l >= 0) {
+            $found->[$li[$l]] = $lj[$l];
+            $l = $lp[$l];
+        }
+    }
+    return $nt;
+}
+
+# Drops the chains nothing refers to any more; returns how many are left.
+private func _compact(scalar $link, scalar $lp, scalar $li, scalar $lj, int $nl) int {
+    my array @to = ();
+    my int $i = 0;
+    while ($i < $nl) {
+        push(@to, 0);
+        $i = $i + 1;
+    }
+    foreach my int $l (@{$link}) {
+        my int $c = $l;
+        while ($c >= 0 && $to[$c] == 0) {
+            $to[$c] = 1;
+            $c = $lp->[$c];
+        }
+    }
+    my int $n = 0;
+    $i = 0;
+    while ($i < $nl) {
+        if ($to[$i]) {
+            my int $p = $lp->[$i];
+            $lp->[$n] = $p < 0 ? -1 : $to[$p];
+            $li->[$n] = $li->[$i];
+            $lj->[$n] = $lj->[$i];
+            $to[$i] = $n;
+            $n = $n + 1;
+        }
+        $i = $i + 1;
+    }
+    $i = 0;
+    my int $k = scalar(@{$link});
+    while ($i < $k) {
+        $link->[$i] = $to[$link->[$i]];
+        $i = $i + 1;
+    }
+    splice(@{$lp}, $n);
+    splice(@{$li}, $n);
+    splice(@{$lj}, $n);
+    return $n;
+}
+
+# ---- functions ----------------------------------------------------------
+
+func prepare(scalar $list, scalar $key_fn = undef, array @args) scalar {
+    if (ref($list) ne "ARRAY") {
+        die("error: must pass an array reference to Algorithm::Diff::prepare");
+    }
+    my hash %at = ();
+    my scalar $k = _keys($list, $key_fn, \@args);
+    my int $i = scalar(@{$k}) - 1;
+    while ($i >= 0) {
+        push(@{$at{$k->[$i]}}, $i);
+        $i = $i - 1;
+    }
+    return \%at;
+}
+
+func LCS(scalar $a, scalar $b, scalar $key_fn = undef, array @args) dynamic {
+    my scalar $match = _match($a, $b, $key_fn, \@args, "LCS");
+    my scalar $from = ref($a) eq "HASH" ? $b : $a;
+    my array @out = ();
+    my int $i = 0;
+    foreach my int $j (@{$match}) {
+        if ($j >= 0) {
+            push(@out, $from->[$i]);
+        }
+        $i = $i + 1;
+    }
+    if (core::wantarray()) {
+        return @out;
+    }
+    return \@out;
+}
+
+func LCS_length(scalar $a, scalar $b, scalar $key_fn = undef, array @args) int {
+    my int $n = 0;
+    foreach my int $j (@{_match($a, $b, $key_fn, \@args, "LCS_length")}) {
+        if ($j >= 0) {
+            $n = $n + 1;
+        }
+    }
+    return $n;
+}
+
+func LCSidx(scalar $a, scalar $b, scalar $key_fn = undef, array @args) array {
+    my array @am = ();
+    my array @bm = ();
+    my int $i = 0;
+    foreach my int $j (@{_match($a, $b, $key_fn, \@args, "LCSidx")}) {
+        if ($j >= 0) {
+            push(@am, $i);
+            push(@bm, $j);
+        }
+        $i = $i + 1;
+    }
+    return (\@am, \@bm);
+}
+
+private func _compact_diff(scalar $a, scalar $b, scalar $key_fn, scalar $args) scalar {
+    if (ref($a) ne "ARRAY" || ref($b) ne "ARRAY") {
+        die("error: must pass array references to Algorithm::Diff::compact_diff");
+    }
+    my scalar $match = _match($a, $b, $key_fn, $args, "compact_diff");
+    my array @c = (0, 0);
+    my int $ai = 0;
+    my int $bi = 0;
+    my int $n = scalar(@{$match});
+    my int $an = scalar(@{$a});
+    my int $bn = scalar(@{$b});
+    while (1) {
+        while ($ai < $n && $match->[$ai] == $bi) {
+            $ai = $ai + 1;
+            $bi = $bi + 1;
+        }
+        push(@c, $ai, $bi);
+        while ($ai < $n && $match->[$ai] < 0) {
+            $ai = $ai + 1;
+        }
+        if ($ai >= $n) {
+            $ai = $c[-2];
+            last;
+        }
+        $bi = $match->[$ai];
+        push(@c, $ai, $bi);
+    }
+    if ($ai < $an || $bi < $bn) {
+        push(@c, $an, $bn);
+    }
+    return \@c;
+}
+
+func compact_diff(scalar $a, scalar $b, scalar $key_fn = undef, array @args) dynamic {
+    my scalar $c = _compact_diff($a, $b, $key_fn, \@args);
+    if (core::wantarray()) {
+        return @{$c};
+    }
+    return $c;
+}
+
+private func _callbacks(scalar $cb, str $who) scalar {
+    if (!defined($cb)) {
+        return {};
+    }
+    if (ref($cb) ne "HASH") {
+        die("Algorithm::Diff::" . $who . ": the callbacks are not a hash reference");
+    }
+    foreach my $k (keys(%{$cb})) {
+        if ($k ne "MATCH" && $k ne "DISCARD_A" && $k ne "DISCARD_B" && $k ne "CHANGE" && $k ne "A_FINISHED" && $k ne "B_FINISHED") {
+            die("Algorithm::Diff::" . $who . ": unknown callback '" . $k . "'");
+        }
+        if (defined($cb->{$k}) && ref($cb->{$k}) ne "CODE") {
+            die("Algorithm::Diff::" . $who . ": the callback " . $k . " is not a function");
+        }
+    }
+    return $cb;
+}
+
+private func _call(scalar $f, int $i, int $j, scalar $args) void {
+    if (defined($f)) {
+        if (scalar(@{$args})) {
+            $f->($i, $j, @{$args});
+        } else {
+            $f->($i, $j);
+        }
+    }
+}
+
+private func _call1(scalar $f, int $i, scalar $args) void {
+    if (scalar(@{$args})) {
+        $f->($i, @{$args});
+    } else {
+        $f->($i);
+    }
+}
+
+func traverse_sequences(scalar $a, scalar $b, scalar $callbacks = undef, scalar $key_fn = undef, array @args) int {
+    my scalar $cb = _callbacks($callbacks, "traverse_sequences");
+    if (ref($a) ne "ARRAY" || ref($b) ne "ARRAY") {
+        die("error: must pass array references to Algorithm::Diff::traverse_sequences");
+    }
+    my scalar $match = _match($a, $b, $key_fn, \@args, "traverse_sequences");
+    my scalar $on_match = $cb->{"MATCH"};
+    my scalar $on_a = $cb->{"DISCARD_A"};
+    my scalar $on_b = $cb->{"DISCARD_B"};
+    my scalar $a_done = $cb->{"A_FINISHED"};
+    my scalar $b_done = $cb->{"B_FINISHED"};
+    my int $last_a = scalar(@{$a}) - 1;
+    my int $last_b = scalar(@{$b}) - 1;
+    my int $ai = 0;
+    my int $bi = 0;
+    foreach my int $to (@{$match}) {
+        if ($to >= 0) {
+            while ($bi < $to) {
+                _call($on_b, $ai, $bi, \@args);
+                $bi = $bi + 1;
+            }
+            _call($on_match, $ai, $bi, \@args);
+            $bi = $bi + 1;
+        } else {
+            _call($on_a, $ai, $bi, \@args);
+        }
+        $ai = $ai + 1;
+    }
+    # what is left after the last match: items of @a and @b in turn
+    while ($ai <= $last_a || $bi <= $last_b) {
+        if ($ai == $last_a + 1 && $bi <= $last_b) {
+            if (defined($a_done)) {
+                _call1($a_done, $last_a, \@args);
+                $a_done = undef;
+            } else {
+                while ($bi <= $last_b) {
+                    _call($on_b, $ai, $bi, \@args);
+                    $bi = $bi + 1;
+                }
+            }
+        }
+        if ($bi == $last_b + 1 && $ai <= $last_a) {
+            if (defined($b_done)) {
+                _call1($b_done, $last_b, \@args);
+                $b_done = undef;
+            } else {
+                while ($ai <= $last_a) {
+                    _call($on_a, $ai, $bi, \@args);
+                    $ai = $ai + 1;
+                }
+            }
+        }
+        if ($ai <= $last_a) {
+            _call($on_a, $ai, $bi, \@args);
+            $ai = $ai + 1;
+        }
+        if ($bi <= $last_b) {
+            _call($on_b, $ai, $bi, \@args);
+            $bi = $bi + 1;
+        }
+    }
+    return 1;
+}
+
+func traverse_balanced(scalar $a, scalar $b, scalar $callbacks = undef, scalar $key_fn = undef, array @args) int {
+    my scalar $cb = _callbacks($callbacks, "traverse_balanced");
+    if (ref($a) ne "ARRAY" || ref($b) ne "ARRAY") {
+        die("error: must pass array references to Algorithm::Diff::traverse_balanced");
+    }
+    my scalar $match = _match($a, $b, $key_fn, \@args, "traverse_balanced");
+    my scalar $on_match = $cb->{"MATCH"};
+    my scalar $on_a = $cb->{"DISCARD_A"};
+    my scalar $on_b = $cb->{"DISCARD_B"};
+    my scalar $on_change = $cb->{"CHANGE"};
+    my int $n = scalar(@{$match});
+    my int $ai = 0;
+    my int $bi = 0;
+    my int $ma = 0;
+    while (1) {
+        while ($ma < $n && $match->[$ma] < 0) {
+            $ma = $ma + 1;
+        }
+        my int $end = $ma >= $n ? 1 : 0;
+        my int $to_a = $end ? scalar(@{$a}) : $ma;
+        my int $to_b = $end ? scalar(@{$b}) : $match->[$ma];
+        while ($ai < $to_a || $bi < $to_b) {
+            if ($ai < $to_a && $bi < $to_b) {
+                if (defined($on_change)) {
+                    _call($on_change, $ai, $bi, \@args);
+                    $ai = $ai + 1;
+                } else {
+                    _call($on_a, $ai, $bi, \@args);
+                    $ai = $ai + 1;
+                    _call($on_b, $ai, $bi, \@args);
+                }
+                $bi = $bi + 1;
+            } elsif ($ai < $to_a) {
+                _call($on_a, $ai, $bi, \@args);
+                $ai = $ai + 1;
+            } else {
+                _call($on_b, $ai, $bi, \@args);
+                $bi = $bi + 1;
+            }
+        }
+        if ($end) {
+            last;
+        }
+        _call($on_match, $ai, $bi, \@args);
+        $ai = $ai + 1;
+        $bi = $bi + 1;
+        $ma = $ma + 1;
+    }
+    return 1;
+}
+
+func diff(scalar $a, scalar $b, scalar $key_fn = undef, array @args) dynamic {
+    my array @out = ();
+    my scalar $hunk = [];
+    traverse_sequences($a, $b, {
+        MATCH => func (int $i, int $j) void {
+            if (scalar(@{$hunk}) > 0) {
+                push(@out, $hunk);
+                $hunk = [];
+            }
+        },
+        DISCARD_A => func (int $i, int $j) void { push(@{$hunk}, ["-", $i, $a->[$i]]); },
+        DISCARD_B => func (int $i, int $j) void { push(@{$hunk}, ["+", $j, $b->[$j]]); },
+    }, _with_args($key_fn, \@args));
+    if (scalar(@{$hunk}) > 0) {
+        push(@out, $hunk);
+    }
+    if (core::wantarray()) {
+        return @out;
+    }
+    return \@out;
+}
+
+func sdiff(scalar $a, scalar $b, scalar $key_fn = undef, array @args) dynamic {
+    my array @out = ();
+    traverse_balanced($a, $b, {
+        MATCH => func (int $i, int $j) void { push(@out, ["u", $a->[$i], $b->[$j]]); },
+        DISCARD_A => func (int $i, int $j) void { push(@out, ["-", $a->[$i], ""]); },
+        DISCARD_B => func (int $i, int $j) void { push(@out, ["+", "", $b->[$j]]); },
+        CHANGE => func (int $i, int $j) void { push(@out, ["c", $a->[$i], $b->[$j]]); },
+    }, _with_args($key_fn, \@args));
+    if (core::wantarray()) {
+        return @out;
+    }
+    return \@out;
+}
+
+# the key function with its arguments bound to it
+private func _with_args(scalar $key_fn, scalar $args) scalar {
+    if (!defined($key_fn) || scalar(@{$args}) == 0) {
+        return $key_fn;
+    }
+    return func ($item) { return $key_fn->($item, @{$args}); };
+}
+
+# ---- objects ------------------------------------------------------------
+
+func new(scalar $class, scalar $a, scalar $b, scalar $opts = undef) scalar {
+    my scalar $fn = undef;
+    my scalar $args = [];
+    if (defined($opts)) {
+        if (ref($opts) ne "HASH") {
+            die("Algorithm::Diff->new: the options are not a hash reference");
+        }
+        foreach my $k (keys(%{$opts})) {
+            if ($k eq "keyGen") {
+                $fn = $opts->{$k};
+            } elsif ($k eq "keyGenArgs") {
+                if (defined($opts->{$k})) {
+                    $args = $opts->{$k};
+                }
+            } else {
+                die("Algorithm::Diff->new: unknown option '" . $k . "'");
+            }
+        }
+        if (ref($args) ne "ARRAY") {
+            die("Algorithm::Diff->new: keyGenArgs is not an array reference");
+        }
+    }
+    my scalar $idx = _compact_diff($a, $b, $fn, $args);
+    my int $same = 1;
+    if ($idx->[2] == 0 && $idx->[3] == 0) {
+        $same = 0;
+        splice(@{$idx}, 0, 2);
+    }
+    my hash %self = ();
+    $self{"idx"} = $idx;
+    $self{"a"} = $a;
+    $self{"b"} = $b;
+    $self{"end"} = (1 + scalar(@{$idx})) >> 1;
+    $self{"same"} = $same;
+    $self{"base"} = 0;
+    $self{"pos"} = 0;
+    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func Reset(scalar $self, scalar $to = undef) scalar {
+    my int $pos = defined($to) ? int($to) : 0;
+    if ($pos < 0) {
+        $pos = $pos + $self->{"end"};
+    }
+    if ($pos < 0 || $self->{"end"} <= $pos) {
+        $pos = 0;
+    }
+    $self->{"pos"} = $pos;
+    return $self;
+}
+
+func Base(scalar $self, scalar $base = undef) int {
+    my int $old = $self->{"base"};
+    if (defined($base)) {
+        $self->{"base"} = int($base);
+    }
+    return $old;
+}
+
+func Copy(scalar $self, scalar $pos = undef, scalar $base = undef) scalar {
+    my hash %copy = %{$self};
+    my scalar $you = bless(\%copy, ref($self));
+    if (defined($pos)) {
+        $you->Reset($pos);
+    }
+    $you->Base($base);
+    return $you;
+}
+
+func Next(scalar $self, scalar $steps = undef) int {
+    my int $n = defined($steps) ? int($steps) : 1;
+    if ($n != 0) {
+        my int $pos = $self->{"pos"};
+        my int $to = $pos + $n;
+        if ($pos != 0 && $to < 0) {
+            $to = 0;
+        }
+        $self->Reset($to);
+    }
+    return $self->{"pos"};
+}
+
+func Prev(scalar $self, scalar $steps = undef) int {
+    my int $n = defined($steps) ? int($steps) : 1;
+    my int $pos = $self->Next(-$n);
+    return $pos != 0 ? $pos - $self->{"end"} : 0;
+}
+
+private func _at(scalar $self, str $who) int {
+    if ($self->{"pos"} == 0) {
+        die("Algorithm::Diff: called " . $who . " on a 'reset' object");
+    }
+    return 2 * $self->{"pos"} - 1;
+}
+
+private func _seq(scalar $seq, str $who) int {
+    if (!defined($seq) || ("" . $seq ne "1" && "" . $seq ne "2")) {
+        die("Algorithm::Diff: " . $who . ": invalid sequence number (" . (defined($seq) ? "" . $seq : "undef") . "); must be 1 or 2");
+    }
+    return int($seq);
+}
+
+func Diff(scalar $self) int {
+    my int $off = _at($self, "Diff");
+    if ($self->{"same"} == ($self->{"pos"} & 1)) {
+        return 0;
+    }
+    my scalar $x = $self->{"idx"};
+    return ($x->[$off - 1] < $x->[$off + 1] ? 1 : 0) | ($x->[$off] < $x->[$off + 2] ? 2 : 0);
+}
+
+func Min(scalar $self, scalar $seq = undef, scalar $base = undef) int {
+    my int $off = _at($self, "Min") + _seq($seq, "Min");
+    return (defined($base) ? int($base) : $self->{"base"}) + $self->{"idx"}->[$off - 2];
+}
+
+func Max(scalar $self, scalar $seq = undef, scalar $base = undef) int {
+    my int $off = _at($self, "Max") + _seq($seq, "Max");
+    return (defined($base) ? int($base) : $self->{"base"}) + $self->{"idx"}->[$off] - 1;
+}
+
+func Range(scalar $self, scalar $seq = undef, scalar $base = undef) dynamic {
+    my int $off = _at($self, "Range") + _seq($seq, "Range");
+    my int $from = $self->{"idx"}->[$off - 2];
+    my int $to = $self->{"idx"}->[$off];
+    if (!core::wantarray()) {
+        return $to - $from;
+    }
+    my int $add = defined($base) ? int($base) : $self->{"base"};
+    my array @r = (($add + $from) .. ($add + $to - 1));
+    return @r;
+}
+
+func Items(scalar $self, scalar $seq = undef) dynamic {
+    my int $s = _seq($seq, "Items");
+    my int $off = _at($self, "Items") + $s;
+    my int $from = $self->{"idx"}->[$off - 2];
+    my int $to = $self->{"idx"}->[$off];
+    if (!core::wantarray()) {
+        return $to - $from;
+    }
+    my scalar $list = $self->{$s == 1 ? "a" : "b"};
+    my array @out = ();
+    while ($from < $to) {
+        push(@out, $list->[$from]);
+        $from = $from + 1;
+    }
+    return @out;
+}
+
+func Same(scalar $self) dynamic {
+    _at($self, "Same");
+    my int $list = core::wantarray() ? 1 : 0;
+    my array @none = ();
+    if ($self->{"same"} != ($self->{"pos"} & 1)) {
+        if ($list) {
+            return @none;
+        }
+        return 0;
+    }
+    if ($list) {
+        my array @i = $self->Items(1);
+        return @i;
+    }
+    return scalar($self->Items(1));
+}
+
+func Get(scalar $self, array @what) dynamic {
+    my int $list = core::wantarray() ? 1 : 0;
+    _at($self, "Get");
+    my array @out = ();
+    foreach my $arg (@what) {
+        foreach my str $word (split(" ", $arg)) {
+            if ($word !~ /^(-?\d+)?([a-zA-Z]+)([12])?$/) {
+                die("Algorithm::Diff, Get: Invalid request (" . $word . ")");
+            }
+            my scalar $base = $1;
+            my str $name = lc($2);
+            my scalar $seq = $3;
+            if (defined($base) && $base eq "") {
+                $base = undef;
+            }
+            my scalar $v = undef;
+            if ($name eq "same") {
+                $v = scalar($self->Same());
+            } elsif ($name eq "diff") {
+                $v = $self->Diff();
+            } elsif ($name eq "base") {
+                $v = $self->Base();
+            } elsif ($name eq "min") {
+                $v = $self->Min($seq, $base);
+            } elsif ($name eq "max") {
+                $v = $self->Max($seq, $base);
+            } elsif ($name eq "range") {
+                $v = scalar($self->Range($seq));
+            } elsif ($name eq "items") {
+                $v = scalar($self->Items($seq));
+            } else {
+                die("Algorithm::Diff, Get: Invalid request (" . $word . ")");
+            }
+            push(@out, $v);
+        }
+    }
+    if ($list) {
+        return @out;
+    }
+    if (scalar(@out) == 1) {
+        return $out[0];
+    }
+    die("Algorithm::Diff: " . scalar(@out) . " values requested from Get in scalar context");
+}

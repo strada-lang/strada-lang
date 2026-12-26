@@ -1,0 +1,143 @@
+== date1904 0 rows=5 same bytes again: 1 first differs: 1
+A 'quoted' & <name> / Two
+row 1: A1=text<Head> B1=text<café 😀> C1=text<a
+b> D1=text< sp >
+row 2: A2=number<1> B2=number<-2.5> C2=number<0.1> D2=number<1e+100> E2=number<123456789012345> F2=text<007> G2=text<=1+1> J2=text<x>
+row 3: A3=bool<1> B3=bool<0> C3=number<12.5> D3=number<12> E3=number<2>{A2+1} F3=text<<b>{"<"&"b"} G3=bool<1>{A1=1} H3=empty<undef>{NOW()}
+row 10: A10=date<2026-12-26> B10=datetime<1999-12-31 23:59:59> C10=datetime<2024-02-29 01:02:03.250> D10=time<18:30:00> E10=datetime<2023-11-14 22:13:20> F10=date<2001-02-03>
+row 11: A11=text<_x0041_   ]]> &amp;> B11=text<link> C11=text<#'Two'!A1> D11=text<own> E11=number<5>
+merged A20:B21,C20:C21,A22:C22
+all: 4,10,7,0,0,0,0,0,0,6,5
+Head|café 😀|a
+b| sp  6
+added after the first save
+serial 46382 36525.9999884259 45351.0430931713 0.770833333333333 45244.9259259259 36925
+[Content_Types].xml _rels/.rels docProps/app.xml docProps/core.xml xl/workbook.xml xl/_rels/workbook.xml.rels xl/styles.xml xl/sharedStrings.xml xl/worksheets/sheet1.xml xl/worksheets/_rels/sheet1.xml.rels xl/worksheets/sheet2.xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dimension ref="A1:J11"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="bottomRight"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30.7109375" customWidth="1"/><col min="3" max="3" width="0.85546875" style="2" hidden="1" customWidth="1"/><col min="4" max="4" width="0.85546875" style="2" hidden="1" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1" s="1" customFormat="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="1" t="s"><v>1</v></c><c r="C1" s="1" t="s"><v>2</v></c><c r="D1" s="1" t="s"><v>3</v></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>-2.5</v></c><c r="C2" s="2"><v>0.1</v></c><c r="D2" s="2"><v>1e+100</v></c><c r="E2"><v>123456789012345</v></c><c r="F2" t="s"><v>4</v></c><c r="G2" t="s"><v>5</v></c><c r="J2" t="s"><v>6</v></c></row><row r="3"><c r="A3" t="b"><v>1</v></c><c r="B3" t="b"><v>0</v></c><c r="C3" s="2"><v>12.5</v></c><c r="D3" s="2"><v>12</v></c><c r="E3"><f>A2+1</f><v>2</v></c><c r="F3" t="str"><f>"&lt;"&amp;"b"</f><v>&lt;b</v></c><c r="G3" t="b"><f>A1=1</f><v>1</v></c><c r="H3"><f>NOW()</f></c></row><row r="10"><c r="A10" s="3"><v>46382</v></c><c r="B10" s="4"><v>36525.999988425923</v></c><c r="C10" s="5"><v>45351.0430931713</v></c><c r="D10" s="6"><v>0.77083333333333337</v></c><c r="E10" s="4"><v>45244.925925925927</v></c><c r="F10" s="7"><v>36925</v></c></row><row r="11"><c r="A11" s="1" t="s"><v>7</v></c><c r="B11" s="8" t="s"><v>8</v></c><c r="C11" s="2" t="s"><v>9</v></c><c r="D11" s="9" t="s"><v>10</v></c><c r="E11" s="2"><v>5</v></c></row></sheetData><autoFilter ref="A1:D3"/><mergeCells count="3"><mergeCell ref="A20:B21"/><mergeCell ref="C20:C21"/><mergeCell ref="A22:C22"/></mergeCells><hyperlinks><hyperlink ref="B11" r:id="rId1"/><hyperlink ref="C11" location="'Two'!A1"/></hyperlinks><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/?a=1&amp;b=%222%22" TargetMode="External"/></Relationships>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="5"><numFmt numFmtId="164" formatCode="#,##0.00 &quot;EUR&quot;"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss"/><numFmt numFmtId="167" formatCode="hh:mm:ss"/><numFmt numFmtId="168" formatCode="d. mmmm yyyy"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><i/><strike/><u/><sz val="9.5"/><color rgb="FF008000"/><name val="Arial"/><family val="2"/></font><font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDEEFF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right/><top/><bottom style="double"><color rgb="FFFF0000"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="10"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="164" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment indent="1" textRotation="120" vertical="top"/></xf><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment indent="1" textRotation="120" vertical="top"/></xf><xf numFmtId="167" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment indent="1" textRotation="120" vertical="top"/></xf><xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium9" defaultPivotStyle="PivotStyleLight16"/></styleSheet>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr/><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="A 'quoted' &amp; &lt;name&gt;" sheetId="1" r:id="rId1"/><sheet name="Two" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'A ''quoted'' &amp; &lt;name&gt;'!$A$1:$D$3</definedName></definedNames><calcPr calcId="124519" fullCalcOnLoad="1"/></workbook>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>T &amp; &lt;T&gt;</dc:title><dc:creator>me</dc:creator><cp:lastModifiedBy>me</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">2023-11-14T22:13:20Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">2023-11-14T22:13:20Z</dcterms:modified></cp:coreProperties>
+== date1904 1 rows=5 same bytes again: 1 first differs: 1
+A 'quoted' & <name> / Two
+row 1: A1=text<Head> B1=text<café 😀> C1=text<a
+b> D1=text< sp >
+row 2: A2=number<1> B2=number<-2.5> C2=number<0.1> D2=number<1e+100> E2=number<123456789012345> F2=text<007> G2=text<=1+1> J2=text<x>
+row 3: A3=bool<1> B3=bool<0> C3=number<12.5> D3=number<12> E3=number<2>{A2+1} F3=text<<b>{"<"&"b"} G3=bool<1>{A1=1} H3=empty<undef>{NOW()}
+row 10: A10=date<2026-12-26> B10=datetime<1999-12-31 23:59:59> C10=datetime<2024-02-29 01:02:03.250> D10=time<18:30:00> E10=datetime<2023-11-14 22:13:20> F10=date<2001-02-03>
+row 11: A11=text<_x0041_   ]]> &amp;> B11=text<link> C11=text<#'Two'!A1> D11=text<own> E11=number<5>
+merged A20:B21,C20:C21,A22:C22
+all: 4,10,7,0,0,0,0,0,0,6,5
+Head|café 😀|a
+b| sp  6
+added after the first save
+serial 44920 35063.9999884259 43889.0430931713 0.770833333333333 43782.9259259259 35463
+== mistakes
+no sheets: XLSX: the book has no sheets
+option: XLSX::Writer->new: unknown option 'titel'
+sheet name again: XLSX: there is a sheet 's' already
+sheet name long: XLSX: a sheet name must have 1 to 31 characters: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+sheet name sign: XLSX: the sheet name 'a/b' has a character that is not allowed ([ ] : * ? / \, or ' at an end)
+sheet name empty: XLSX: a sheet name must have 1 to 31 characters: ''
+style key: XLSX: unknown style setting 'bolt'
+style colour: XLSX: color: 'red' is not a colour like #RRGGBB
+style border: XLSX: unknown border 'thik'
+style align: XLSX: align must be one of: left center right fill justify
+style of another book: XLSX: the style belongs to another book
+row option: XLSX: unknown row option 'heigth'
+not a row: XLSX: row needs a reference to an array of values
+reference in a cell: XLSX: cell B1: a reference (ARRAY) cannot be written
+infinity: XLSX: cell A1: Inf cannot be written as a number
+long text: XLSX: cell A1: the text is longer than 32767 characters
+bad bytes: XLSX: cell A1: the text is not valid UTF-8
+too many cells: XLSX: row 1 has more than 16384 cells
+date: XLSX::date: '2023-02-29' is not a date (YYYY-MM-DD, YYYY-MM-DD HH:MM:SS) or a time (HH:MM:SS)
+date text: XLSX::date: 'tomorrow' is not a date (YYYY-MM-DD, YYYY-MM-DD HH:MM:SS) or a time (HH:MM:SS)
+early date: XLSX: cell A1: the date is outside the years 1900 to 9999
+number: XLSX::number: '12a' is not a number
+formula: XLSX::formula: the formula is empty
+link: XLSX::link: 'javascript:alert(1)' is not a http, https, ftp, mailto or file address or a place (#Sheet!A1)
+merge: XLSX: merge: A1 is one cell
+merge order: XLSX: merge: the area B2:A1 does not go from the upper left to the lower right
+column: XLSX: 'AAAA' is not a column like B or B:D
+behind XFD: XLSX::column_number: column XFE is behind the last one, XFD
+rows so far: 0
+backwards: XLSX: row 1 comes after row 1: rows are written from top to bottom
+last row: XLSX: more than 1048576 rows
+column style late: XLSX: set a column's style before the first row
+merges overlap: XLSX: the merged areas A1:C3 and B2:D4 overlap
+save: XLSX: cannot write /no/such/dir/x.xlsx: IO error: Can't open /no/such/dir/x.xlsx for write : No such file or directory
+== forms
+- types
+row 2: A2=text<one > C2=text<in日&lt;> D2=bool<1> E2=error<#N/A> F2=text<>{"a"} G2=datetime<2020-01-02 03:04:05>
+- dates
+row 1: A1=date<1900-02-29> B1=date<1900-01-01> C1=datetime<2020-01-01 12:00:00> D1=number<5> E1=duration<30:00:00> F1=time<00:00:00> G1=number<-1> H1=number<1000>
+- without places
+row 1: A1=number<1> B1=text<zero>
+row 2: 
+row 3: A3=number<3>
+- prefixes, comments, CDATA
+row 1: A1=text<a<&>b>{1>0} B1=number<7>
+- no styles, no texts
+row 1: A1=number<5>
+== broken
+- text number
+error: XLSX: xl/s.xml: cell A1: there is no text 4
+- not a number
+error: XLSX: xl/s.xml: cell A1: '12,5' is not a number
+- type
+error: XLSX: xl/s.xml: cell A1: unknown type zz
+- column order
+error: XLSX: xl/s.xml: cell A1 is not where it belongs
+- column twice
+error: XLSX: xl/s.xml: cell B1 is not where it belongs
+- wrong row in a cell
+error: XLSX: xl/s.xml: cell B2 is not where it belongs
+- row order
+row 5: 
+error: XLSX: xl/s.xml: row 4 comes after row 5
+- row 9999999
+error: XLSX: xl/s.xml: it has more than 1048576 rows
+- column ZZZ
+error: XLSX: xl/s.xml: cell ZZZ1 is not where it belongs
+- cut off
+error: XLSX: xl/s.xml: it is cut off
+- cut off in a tag
+error: XLSX: xl/s.xml: it is cut off
+- element in a value
+error: XLSX: xl/s.xml: there is an element inside <v>
+- entity
+error: XLSX: xl/s.xml: it uses an entity that is not defined
+- character 0
+error: XLSX: xl/s.xml: &#0; is not a character
+- DOCTYPE
+error: XLSX: xl/sst.xml: it has a document type declaration
+- UTF-16
+error: XLSX: xl/s.xml is not in UTF-8
+- encoding
+error: XLSX: xl/s.xml is not in UTF-8
+- bad UTF-8
+error: XLSX: xl/s.xml is not valid UTF-8
+- no sheet part
+error: XLSX: there is no xl/s.xml in the file; it is not an .xlsx or it is damaged
+- no workbook
+error: XLSX: there is no xl/workbook.xml in the file; it is not an .xlsx or it is damaged
+- not XML
+error: XLSX: xl/workbook.xml: it is not well-formed
+- sheet without a part
+error: XLSX: xl/workbook.xml: a sheet without a name or without a part
+large part: XLSX: xl/s.xml has 3000023 bytes, more than the limit of 1000000
+not a zip: XLSX: the data cannot be read: format error: can't find EOCD signature
+missing: XLSX: /no/such/file.xlsx cannot be read: IO error: opening /no/such/file.xlsx for read : No such file or directory
+no such sheet: XLSX: there is no sheet 'T'
+option: XLSX::Reader: unknown option 'date'
+wide row: 16384
+damaged: 300 of 300 ended in rows or an XLSX error
+formats: 0 0 1 0 0 0 1 1 1 0 1
+columns: A0 Z25 AA26 ZZ701 AAA702 XFD16383
+--- stderr ---

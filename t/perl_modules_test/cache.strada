@@ -1,0 +1,156 @@
+# Cache (lib/Cache.strada). A Strada module without a Perl twin. The
+# expected output was written out by hand; the least-recently-used order is
+# compared with a plain model kept beside the cache (20000 random operations).
+use Cache;
+
+func show(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    return ref($v) eq "" ? "" . $v : ref($v);
+}
+func err_of(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "none"; }
+func stat_line(scalar $c) str {
+    my scalar $s = $c->stats();
+    return join(" ", map { $_ . "=" . $s->{$_} } sort(keys(%{$s})));
+}
+
+# The same operations on a cache and on a list searched from end to end
+func model_test() void {
+    my num $now = 0;
+    my scalar $c = Cache->new(max => 20, clock => func () { return $now; });
+    my array @list = ();       # [key, value, until], last used first
+    my int $seed = 12345;
+    my int $wrong = 0;
+    for (my int $n = 0; $n < 20000; $n++) {
+        $seed = ($seed * 1103515245 + 12345) % 2147483648;
+        my str $k = "k" . (int($seed / 65536) % 40);
+        my int $op = int($seed / 8192) % 10;
+        $now += 0.25;
+        my array @live = grep { $_->[0] ne $k || $_->[2] == 0 || $now < $_->[2] } @list;
+        my scalar $hit = undef;
+        my array @others = ();
+        foreach my scalar $e (@live) { if ($e->[0] eq $k) { $hit = $e; } else { push(@others, $e); } }
+        if ($op < 5) {
+            my scalar $got = $c->get($k);
+            if (show($got) ne show(defined($hit) ? $hit->[1] : undef)) { $wrong++; }
+            @list = defined($hit) ? ($hit, @others) : @others;
+        } elsif ($op < 9) {
+            my int $ttl = $op == 8 ? 3 : 0;
+            $c->set($k, $n, $ttl);
+            if (!defined($hit) && scalar(@others) >= 20) { pop(@others); }
+            @list = ([$k, $n, $ttl > 0 ? $now + $ttl : 0], @others);
+        } else {
+            my int $d = $c->delete($k);
+            if ($d != (defined($hit) ? 1 : 0)) { $wrong++; }
+            @list = @others;
+        }
+        if ($n % 50 == 0) {
+            my str $want = join(",", map { $_->[0] } (grep { $_->[2] == 0 || $now < $_->[2] } @list));
+            if (join(",", $c->keys()) ne $want) { $wrong++; }
+        }
+    }
+    say("model: " . $wrong . " differences, " . ($c->stats()->{"evicted"} > 1000 ? "many" : "few") . " evictions");
+}
+
+func main() int {
+    my num $now = 1000;
+    my scalar $c = Cache->new(max => 3, clock => func () { return $now; });
+    $c->set("a", 1);
+    $c->set("b", [1, 2]);
+    $c->set("c", undef);
+    say("get: " . show($c->get("a")) . " " . show($c->get("b")) . " " . show($c->get("c")) . " " . show($c->get("d")) . " has " . $c->has("c") . $c->has("d"));
+    $c->get("a");
+    $c->set("d", 4);
+    say("full, b goes: " . join(",", $c->keys()));
+    say("add: " . $c->add("a", 9) . $c->add("e", 5) . " " . $c->get("a") . " " . join(",", $c->keys()));
+    say("delete: " . $c->delete("a") . $c->delete("a") . " count " . $c->count());
+    say(stat_line($c));
+    $c->clear();
+    $c->set("x", 1, 10);
+    $c->set("y", 2, 0.5);
+    $c->set("z", 3);
+    $now = 1000.5;
+    say("half a second later: " . show($c->get("x")) . show($c->get("y")) . " " . join(",", $c->keys()));
+    $now = 1010;
+    say("purge: " . $c->purge() . " " . join(",", $c->keys()) . " " . $c->stats()->{"expired"});
+    my scalar $t = Cache->new(ttl => 5, clock => func () { return $now; });
+    $t->set("k", 1);
+    $t->set("forever", 1, 0);
+    $now = 1015;
+    say("default ttl: " . show($t->get("k")) . show($t->get("forever")));
+
+    # sizes
+    my scalar $b = Cache->new(max_bytes => 100);
+    say("bytes: " . $b->set("k1", "x" x 48) . $b->set("k2", "y" x 48) . " " . $b->stats()->{"bytes"} . " " . $b->set("k3", "") . " " . join(",", $b->keys()));
+    say("too large: " . $b->set("k2", "z" x 99) . " " . join(",", $b->keys()) . " " . $b->stats()->{"bytes"});
+    $b->clear();
+    $b->set("h", { "ab" => [1, "xyz"] });
+    say("of a structure: " . $b->stats()->{"bytes"});
+    my scalar $own = Cache->new(max_bytes => 10, size => func (scalar $v) { return $v; });
+    $own->set("a", 4); $own->set("b", 4);
+    say("own sizes: " . join(",", $own->keys()) . " " . $own->stats()->{"bytes"});
+
+    # get_or_set
+    my int $calls = 0;
+    my scalar $f = func () { $calls++; return "v" . $calls; };
+    say("get_or_set: " . $c->get_or_set("n", $f) . $c->get_or_set("n", $f) . " " . $c->get_or_set("m", 5, $f) . " calls " . $calls);
+    $now += 5;
+    say("again: " . $c->get_or_set("m", 5, $f));
+    say("throws: " . err_of(func () { $c->get_or_set("bad", func () { throw "no luck"; }); }) . " has " . $c->has("bad") . " then " . $c->get_or_set("bad", $f));
+    say("nested: " . $c->get_or_set("out", func () { return "<" . $c->get_or_set("in", $f) . ">"; }));
+    say("itself: " . err_of(func () { $c->get_or_set("me", func () { return $c->get_or_set("me", $f); }); }) . " has " . $c->has("me"));
+    say("undef is a value: " . show($c->get_or_set("u", func () { return undef; })) . $c->has("u"));
+
+    # threads: one computes, the others wait
+    my scalar $s = Cache->new();
+    my int $n = 0;
+    my array @th = ();
+    for (my int $i = 0; $i < 8; $i++) {
+        push(@th, thread::create(func () { return $s->get_or_set("slow", func () { $n++; core::usleep(100000); return "done"; }); }));
+    }
+    my str $all = join(",", map { thread::join($_) } @th);
+    say("8 threads: " . $all . " computed " . $n);
+    $n = 0;
+    @th = ();
+    for (my int $j = 0; $j < 4; $j++) {
+        push(@th, thread::create(func () {
+            return err_of(func () { $s->get_or_set("fails", func () { $n++; core::usleep(20000); if ($n < 3) { throw "try " . $n; } return "ok"; }); });
+        }));
+    }
+    say("some fail: " . join(",", sort(map { thread::join($_) } @th)) . " computed " . $n . " " . $s->get("fails"));
+    @th = ();
+    my scalar $m = Cache->new(max => 50);
+    for (my int $k = 0; $k < 4; $k++) {
+        my int $me = $k;
+        push(@th, thread::create(func () {
+            for (my int $q = 0; $q < 2000; $q++) { $m->set("k" . (($q * 7 + $me) % 90), $q); $m->get("k" . ($q % 90)); if ($q % 5 == 0) { $m->delete("k" . ($q % 90)); } }
+            return 1;
+        }));
+    }
+    foreach my scalar $x (@th) { thread::join($x); }
+    my scalar $st = $m->stats();
+    say("4 threads: consistent " . ($st->{"entries"} == $m->count() && $st->{"entries"} <= 50 && $st->{"sets"} == 8000 && $st->{"hits"} + $st->{"misses"} == 8000 ? 1 : 0));
+    model_test();
+
+    # mistakes
+    foreach my scalar $bad (["max", 0], ["max", "x"], ["max_bytes", -1], ["ttl", undef], ["size", 5], ["maxx", 1]) {
+        say("new " . $bad->[0] . ": " . err_of(func () { Cache->new($bad->[0], $bad->[1]); }));
+    }
+    say(err_of(func () { $c->get(undef); }));
+    say(err_of(func () { $c->set("k", 1, -5); }));
+    say(err_of(func () { $c->get_or_set("k", 5); }));
+    say(err_of(func () { $c->get_or_set("new", "soon", $f); }));
+    my str $odd = "a" . core::byte(0) . "b";
+    $c->set($odd, "nul"); $c->set("", "empty"); $c->set("h\x{e9}", "text");
+    say($c->get($odd) . $c->get("") . $c->get("h\x{e9}") . show($c->get("a")));
+    # a value whose DESTROY uses the cache (when it runs depends on the backend)
+    my scalar $d = Cache->new(max => 2);
+    $d->set("o", bless({ "c" => $d }, "Dropped"));
+    $d->set("p", 1);
+    $d->set("q", 2);
+    say("after DESTROY: " . $d->count());
+    say(err_of(func () { Cache::Redis->new(redis => "x"); }));
+    return 0;
+}
+
+package Dropped;
+func DESTROY(scalar $self) void { if (defined($self->{"c"})) { $self->{"c"}->set("from DESTROY", 1); $self->{"c"} = undef; } }

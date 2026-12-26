@@ -1,8 +1,9 @@
 # test_nesso_v3.strada - errors, nested transactions, validation, hooks, types,
 # soft delete, versions, joins, groups, many-to-many, tables and migrations.
-# Runs on an in-memory SQLite database, or on the empty scratch MySQL database
-# that NESSO_TEST_DSN names (NESSO_TEST_USER, NESSO_TEST_PASSWORD): every table
-# in that database is dropped, so its name must start with nesso_test_. t/t_nesso_mysql.sh makes one and removes it.
+# Runs on an in-memory SQLite database, or on the empty scratch MySQL or
+# Postgres database that NESSO_TEST_DSN names (NESSO_TEST_USER, NESSO_TEST_PASSWORD): every table
+# in that database is dropped, so its name must start with nesso_test_. 
+# t/t_nesso_mysql.sh and t/pg_test/run.sh make one and remove it.
 use lib "lib";
 use DBI;
 use JSON;
@@ -45,17 +46,26 @@ func dies(str $want, scalar $f, str $msg) void {
 
 func names(scalar $rows, str $col) str { return join(",", map { $_->{$col} } @{$rows}); }
 
-my str $g_dsn = "";      # the MySQL server to use; "" is SQLite
+my str $g_dsn = "";      # the MySQL or Postgres server to use; "" is SQLite
+my int $g_pg = 0;
 
 # What each database calls its own refusals
-func no_table(str $t) str { return $g_dsn eq "" ? "no such table: " . $t : "." . $t . "' doesn't exist"; }
-func not_unique() str { return $g_dsn eq "" ? "UNIQUE constraint failed" : "Duplicate entry"; }
+func no_table(str $t) str {
+    if ($g_pg) { return "relation \"" . $t . "\" does not exist"; }
+    return $g_dsn eq "" ? "no such table: " . $t : "." . $t . "' doesn't exist";
+}
+func not_unique() str { return $g_pg ? "violates unique constraint" : $g_dsn eq "" ? "UNIQUE constraint failed" : "Duplicate entry"; }
 
 func quiet_db() scalar {
     if ($g_dsn ne "") {
-        if (!($g_dsn =~ /database=nesso_test_\w+(;|$)/)) { die("NESSO_TEST_DSN: the database must be named nesso_test_..., its tables are dropped"); }
+        if (!($g_dsn =~ /(database|dbname)=nesso_test_\w+(;|$)/)) { die("NESSO_TEST_DSN: the database must be named nesso_test_..., its tables are dropped"); }
         my scalar $db = DBI::connect_attrs($g_dsn, core::getenv("NESSO_TEST_USER") // "", core::getenv("NESSO_TEST_PASSWORD") // "", { "PrintError" => 0 });
         if (!defined($db)) { die("cannot connect to " . $g_dsn); }
+        if ($g_pg) {
+            DBI::do_sql($db, "DROP SCHEMA public CASCADE");
+            DBI::do_sql($db, "CREATE SCHEMA public");
+            return $db;
+        }
         DBI::do_sql($db, "SET FOREIGN_KEY_CHECKS = 0");
         foreach my scalar $t (@{DBI::selectall_hashref($db, "SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE()", [])}) {
             DBI::do_sql($db, "DROP TABLE " . DBI::quote_identifier($db, "" . $t->{"t"}));
@@ -275,7 +285,7 @@ func test_queries(scalar $n) void {
     is($n->find_by("users", { "name" => "dan" })->{"age"}, 41, "and picks by _order");
     is($n->update_all("users", { "_join" => "company", "company.name" => "Acme" }, { "secret" => "x" }), 3, "update_all over a join");
     is($n->delete_all("users", { "_order" => "id DESC", "_limit" => 1 }), 1, "delete_all honours _limit");
-    is(join(",", @{$n->pluck("users", "name")}), "ann,bob,cid", "the right row went");
+    is(join(",", @{$n->pluck("users", "name", { "_order" => "id" })}), "ann,bob,cid", "the right row went");
     is($n->find_by("users", { "_order" => "id", "_offset" => 1 })->{"name"}, "bob", "find_by with _offset");
 }
 
@@ -392,7 +402,7 @@ func test_migrations() void {
     my scalar $n = Nesso::new(quiet_db());
     $n->define("things", { "columns" => ["id", "name", "size"], "types" => { "name" => "str", "size" => "int" } });
     my scalar $m = Nesso::Migrate::new($n);
-    $m->add("1 things", func (scalar $x) { $x->execute("CREATE TABLE things (id INTEGER PRIMARY KEY" . ($g_dsn eq "" ? "" : " AUTO_INCREMENT") . ", name VARCHAR(50))"); return; },
+    $m->add("1 things", func (scalar $x) { $x->execute("CREATE TABLE things (id " . ($g_pg ? "SERIAL PRIMARY KEY" : "INTEGER PRIMARY KEY" . ($g_dsn eq "" ? "" : " AUTO_INCREMENT")) . ", name VARCHAR(50))"); return; },
         func (scalar $x) { $x->drop_table("things"); return; });
     $m->add("2 size", func (scalar $x) { $x->add_column("things", "size"); $x->add_index("things", ["name", "size"], 1); return; },
         func (scalar $x) { $x->drop_index("things", ["name", "size"]); $x->drop_column("things", "size"); return; });
@@ -403,6 +413,7 @@ func test_migrations() void {
     dies("syntax", func () { $m->up(); }, "a failing migration");
     # (MySQL commits at every CREATE TABLE: there the first statement stays)
     if ($g_dsn eq "") { is(scalar(@{$n->query("SELECT name FROM sqlite_master WHERE name = 'half'")}), 0, "leaves nothing behind"); }
+    if ($g_pg) { is($n->query("SELECT to_regclass('half') AS t")->[0]->{"t"}, undef, "leaves nothing behind"); }
     is(join(",", @{$m->pending()}), "3 broken", "and stays pending");
     is(join(",", @{$m->down()}), "2 size", "down");
     is(join(",", @{$m->applied()}), "1 things", "applied");
@@ -441,6 +452,7 @@ func run_all(int $raise) void {
 
 func main() int {
     $g_dsn = core::getenv("NESSO_TEST_DSN") // "";
+    $g_pg = lc($g_dsn) =~ /^dbi:(pg|postgres):/ ? 1 : 0;
     run_all(0);
     run_all(1);      # the same with RaiseError on
     test_migrations();

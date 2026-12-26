@@ -1,0 +1,17 @@
+# EXPECT: 120000 120000 120000 ok
+# while (/re/g) over a long text with a non-ASCII character checked all of
+# it for every match; core::byte_index copied it for every call in the VM
+func main() int {
+    my str $s = ("<v>12</v>" x 10000) . "caf\x{e9}\x{65e5}";
+    my num $t = core::hires_time();
+    my int $a = 0;
+    while ($s =~ /<v>([^<]*)<\/v>/g) { $a = $a + $1; }
+    my int $b = 0;
+    my int $q = 0;
+    while (($q = core::byte_index($s, "<v>", $q)) >= 0) { $b = $b + core::byte_substr($s, $q + 3, 2); $q = $q + 3; }
+    my int $c = 0;
+    $q = 0;
+    while (($q = index($s, "<v>", $q)) >= 0) { $c = $c + substr($s, $q + 3, 2); $q = $q + 3; }
+    say($a . " " . $b . " " . $c . (core::hires_time() - $t < 20 ? " ok" : " slow"));
+    return 0;
+}

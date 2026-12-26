@@ -1,0 +1,62 @@
+# S3 request signing: the five examples of Amazon's documentation
+# ("Authenticating Requests: Using the Authorization Header" and "Using
+# Query Parameters", AWS Signature Version 4). The expected signatures are
+# the published ones. t/s3_test compares many more with botocore.
+use lib "../../lib";
+use S3;
+
+func sign(str $what, str $method, str $path, scalar $query, scalar $headers, str $payload, str $expect) void {
+    my hash %h = %{$headers};
+    $h{"host"} = "examplebucket.s3.amazonaws.com";
+    my str $hash = $payload eq "UNSIGNED-PAYLOAD" ? $payload : Digest::SHA::sha256_hex($payload);
+    if ($payload ne "UNSIGNED-PAYLOAD") {
+        $h{"x-amz-content-sha256"} = $hash;
+        $h{"x-amz-date"} = "20130524T000000Z";
+    }
+    my $s = S3::signature({ method => $method, path => $path, query => $query, headers => \%h, payload_hash => $hash,
+        access_key => "AKIAIOSFODNN7EXAMPLE", secret_key => "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        region => "us-east-1", service => "s3", time => 1369353600 });
+    say($what . ": " . $s->{"signature"} . " " . ($s->{"signature"} eq $expect ? "as published" : "WRONG") . " " . $s->{"signed_headers"});
+}
+
+func refuse(str $what, scalar $f) void {
+    try { $f->(); say($what . ": ACCEPTED"); } catch ($e) { print($what . ": " . $e); }
+}
+
+func main() int {
+    sign("GET Object", "GET", "/test.txt", {}, { Range => "bytes=0-9" }, "", "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
+    sign("PUT Object", "PUT", "/test%24file.text", {}, { "Date" => "Fri, 24 May 2013 00:00:00 GMT", "x-amz-storage-class" => "REDUCED_REDUNDANCY" }, "Welcome to Amazon S3.", "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd");
+    sign("GET Bucket Lifecycle", "GET", "/", { lifecycle => "" }, {}, "", "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543");
+    sign("List Objects", "GET", "/", { "prefix" => "J", "max-keys" => 2 }, {}, "", "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
+    sign("query parameters", "GET", "/test.txt", { "X-Amz-Algorithm" => "AWS4-HMAC-SHA256", "X-Amz-Credential" => "AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request",
+        "X-Amz-Date" => "20130524T000000Z", "X-Amz-Expires" => 86400, "X-Amz-SignedHeaders" => "host" }, {}, "UNSIGNED-PAYLOAD", "aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404");
+
+    my @k = (AccessKey => "AK", SecretKey => "sk");
+    foreach my $o ([], [Endpoint => "http://localhost:9000/"], [Endpoint => "http://localhost:80", PathStyle => 0], [Region => "cn-north-1"], [Endpoint => "https://[::1]:9000", PathStyle => 0]) {
+        my str $u = S3->new(@k, @{$o})->presign("get", "my-bucket", "a b/ü+%?.txt");
+        $u =~ s/\?.*//;
+        say($u);
+    }
+    foreach my $b ("Old_Bucket", "with.dots") { my str $u = S3->new(@k)->presign("GET", $b, "k"); $u =~ s/\?.*//; say($u); }
+    my $s = S3->new(@k);
+    refuse("no key", func () { S3->new(AccessKey => "a"); });
+    refuse("option", func () { S3->new(@k, Regoin => "x"); });
+    refuse("endpoint", func () { S3->new(@k, Endpoint => "localhost:9000"); });
+    refuse("endpoint path", func () { S3->new(@k, Endpoint => "http://h/x"); });
+    refuse("region", func () { S3->new(@k, Region => "a/b"); });
+    refuse("part size", func () { S3->new(@k, PartSize => 1000); });
+    refuse("bucket", func () { $s->put("a/b", "k", "x"); });
+    refuse("bucket host", func () { $s->put("evil.com#", "k", "x"); });
+    refuse("empty key", func () { $s->put("bucket", "", "x"); });
+    refuse("long key", func () { $s->put("bucket", "x" x 1025, "x"); });
+    refuse("undef content", func () { $s->put("bucket", "k", undef); });
+    refuse("put option", func () { $s->put("bucket", "k", "x", contenttype => "x"); });
+    refuse("header injection", func () { $s->put("bucket", "k", "x", metadata => { a => "b\r\nX: y" }); });
+    refuse("header name", func () { $s->put("bucket", "k", "x", metadata => { "a b" => "b" }); });
+    refuse("own header", func () { $s->put("bucket", "k", "x", headers => { Host => "b" }); });
+    refuse("expires", func () { $s->presign("GET", "bucket", "k", expires => 604801); });
+    refuse("method", func () { $s->presign("POST", "bucket", "k"); });
+    refuse("range", func () { $s->get("bucket", "k", range => "a"); });
+    refuse("no file", func () { $s->put_file("bucket", "k", "/nonexistent"); });
+    return 0;
+}

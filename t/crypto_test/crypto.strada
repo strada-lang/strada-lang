@@ -1,0 +1,243 @@
+# lib/Crypto.strada against published vectors: AES-GCM (McGrew and Viega,
+# test cases 4, 10 (key), 13, 14, 16), HKDF (RFC 5869 A.1 to A.3), PBKDF2 and
+# scrypt (RFC 7914 11 and 12), HMAC (RFC 4231), Ed25519 (RFC 8032 7.1), key
+# thumbprints (RFC 7638 3.1, RFC 8037 A.3); then the module's own rules.
+# Prints one line per check. Run by run.sh.
+use lib "../../lib";
+use Crypto;
+
+our int $failed = 0;
+our int $count = 0;
+
+func ok(scalar $good, str $name) void {
+    $count++;
+    if (!$good) { $failed++; }
+    say(($good ? "ok - " : "not ok - ") . $name);
+}
+
+func is(scalar $got, scalar $want, str $name) void {
+    ok(defined($got) && $got eq $want, $name);
+    if (!defined($got) || $got ne $want) { say("#  got: " . ($got // "undef")); say("# want: " . $want); }
+}
+
+func err(scalar $f) str {
+    try { $f->(); } catch ($e) { return "" . $e; }
+    return "(no error)";
+}
+
+func dies(scalar $f, str $want, str $name) void { is(err($f), $want, $name); }
+
+func hx(str $h) str { return core::pack("H*", $h); }
+func un(str $b) str { my array @p = core::unpack("H*", $b); return $p[0]; }
+
+func vectors() void {
+    my str $text = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39";
+    my str $aad = "feedfacedeadbeeffeedfacedeadbeefabaddad2";
+    my str $iv = "cafebabefacedbaddecaf888";
+    is(un(Crypto::aes_gcm_encrypt(hx("feffe9928665731c6d6a8f9467308308"), hx($iv), hx($text), hx($aad))),
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091"
+        . "5bc94fbc3221a5db94fae95ae7121a47", "AES-128-GCM case 4");
+    my str $k3 = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308";
+    my str $c16 = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
+        . "76fc6ece0f4e1768cddf8853bb2d551b";
+    is(un(Crypto::aes_gcm_encrypt(hx($k3), hx($iv), hx($text), hx($aad))), $c16, "AES-256-GCM case 16");
+    is(un(Crypto::aes_gcm_decrypt(hx($k3), hx($iv), hx($c16), hx($aad))), $text, "AES-256-GCM case 16 back");
+    is(un(Crypto::aes_gcm_encrypt("\0" x 32, "\0" x 12, "")), "530f8afbc74536b9a963b4f1c4cb738b", "AES-256-GCM case 13 (empty)");
+    is(un(Crypto::aes_gcm_encrypt("\0" x 32, "\0" x 12, "\0" x 16)),
+        "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919", "AES-256-GCM case 14");
+
+    is(un(Crypto::hkdf(hx("0b" x 22), 42, salt => hx("000102030405060708090a0b0c"), info => hx("f0f1f2f3f4f5f6f7f8f9"))),
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "HKDF A.1");
+    is(un(Crypto::hkdf(hx("0b" x 22), 42)),
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8", "HKDF A.3 (no salt, no info)");
+    is(un(Crypto::pbkdf2("passwd", "salt", 1, 64)),
+        "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783", "PBKDF2 RFC 7914");
+    is(un(Crypto::scrypt("", "", 16, 1, 1, 64)),
+        "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906", "scrypt 1");
+    is(un(Crypto::scrypt("password", "NaCl", 1024, 8, 16, 64)),
+        "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640", "scrypt 2");
+    is(un(Crypto::hmac("sha256", "Jefe", "what do ya want for nothing?")),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC-SHA256 RFC 4231 case 2");
+    is(un(Crypto::hmac("sha512", "Jefe", "what do ya want for nothing?")),
+        "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+        "HMAC-SHA512 RFC 4231 case 2");
+    is(un(Crypto::digest("sha384", "abc")),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", "SHA-384 abc");
+    is(un(Crypto::digest("sha256", "")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of nothing");
+
+    # RFC 8032 7.1: the seeds wrapped as PKCS#8
+    foreach my $v (["9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"],
+        ["4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "72",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"]) {
+        my scalar $k = Crypto::private_key("-----BEGIN PRIVATE KEY-----\n"
+            . core::base64_encode(hx("302e020100300506032b657004220420" . $v->[0])) . "\n-----END PRIVATE KEY-----\n");
+        is(un(Crypto::sign($k, hx($v->[1]))), $v->[2], "Ed25519 RFC 8032, message of " . (length($v->[1]) / 2) . " bytes");
+        is(Crypto::verify($k->public(), hx($v->[1]), hx($v->[2])), 1, "and it verifies");
+    }
+    is(Crypto::public_key_from_jwk({ kty => "OKP", crv => "Ed25519", x => "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" })->thumbprint(),
+        "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", "thumbprint RFC 8037 A.3");
+    is(Crypto::public_key_from_jwk({ kty => "RSA", e => "AQAB", alg => "RS256", kid => "2011-04-29",
+        n => "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw" })->thumbprint(),
+        "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", "thumbprint RFC 7638 3.1");
+}
+
+func boxes() void {
+    my str $bad = "Crypto: cannot decrypt: wrong key or changed data";
+    my str $key = Crypto::new_key();
+    my str $all = "";
+    my int $i = 0;
+    while ($i < 256) { $all .= core::byte($i); $i++; }
+    is(Crypto::decrypt($key, Crypto::encrypt($key, $all)), $all, "all byte values");
+    is(Crypto::decrypt($key, Crypto::encrypt($key, "")), "", "empty text");
+    is(Crypto::decrypt(Crypto::base64url_decode($key), Crypto::encrypt($key, "x")), "x", "the raw and the printable key are the same key");
+    my str $big = "0123456789" x 200000;
+    ok(Crypto::decrypt($key, Crypto::encrypt($key, $big)) eq $big, "2 MB");
+    ok(Crypto::encrypt($key, "x") ne Crypto::encrypt($key, "x"), "never the same output");
+    my str $box = Crypto::encrypt($key, "attack at dawn", "ctx");
+    dies(func () { Crypto::decrypt($key, $box); }, $bad, "missing context");
+    dies(func () { Crypto::decrypt($key, $box, "ctx\0"); }, $bad, "context with a NUL more");
+    dies(func () { Crypto::decrypt(Crypto::new_key(), $box, "ctx"); }, $bad, "another key");
+    my int $wrong = 0;
+    my int $n = length($box);
+    $i = 0;
+    while ($i < $n) {        # every character changed, every length
+        my str $c = substr($box, $i, 1) eq "A" ? "B" : "A";
+        my str $m = substr($box, 0, $i) . $c . substr($box, $i + 1);
+        if (err(func () { Crypto::decrypt($key, $m, "ctx"); }) ne $bad) { $wrong++; }
+        my str $s = substr($box, 0, $i);
+        if (err(func () { Crypto::decrypt($key, $s, "ctx"); }) ne $bad) { $wrong++; }
+        $i++;
+    }
+    foreach my str $m ("", "s1", "s1.", "s2" . substr($box, 2), $box . "A", $box . "=", $box . "\n", " " . $box, "s1.\0", $box . "\0") {
+        if (err(func () { Crypto::decrypt($key, $m, "ctx"); }) ne $bad) { $wrong++; }
+    }
+    is($wrong, 0, "every change of the text gives the one message");
+    dies(func () { Crypto::encrypt("password", "x"); }, "Crypto: not a key: use new_key(), or encrypt_password() for a password", "a password is not a key");
+    dies(func () { Crypto::encrypt(undef, "x"); }, "Crypto: the key is undefined", "undef key");
+    dies(func () { Crypto::encrypt($key, undef); }, "Crypto: the text is undefined", "undef text");
+    dies(func () { Crypto::encrypt($key, ["x"]); }, "Crypto: the text must be a string, not a reference", "a reference");
+
+    my str $pb = Crypto::encrypt_password("pässword", "secret", "ctx", 14);
+    is(Crypto::decrypt_password("pässword", $pb, "ctx"), "secret", "password form");
+    dies(func () { Crypto::decrypt_password("password", $pb, "ctx"); }, $bad, "wrong password");
+    dies(func () { Crypto::decrypt_password("pässword", $pb); }, $bad, "password form, missing context");
+    my str $costly = $pb;
+    $costly =~ s/^p1\.14/p1.31/;
+    dies(func () { Crypto::decrypt_password("pässword", $costly, "ctx"); }, $bad, "a huge cost is refused");
+    my str $other = $pb;
+    $other =~ s/^p1\.14/p1.15/;
+    dies(func () { Crypto::decrypt_password("pässword", $other, "ctx"); }, $bad, "a changed cost");
+    foreach my str $m ("", "p1.", "p1.14.", "p1.14.AAAAAAAAAAAAAAAAAAAAAA.", "p1.14.AAAAAAAAAAAAAAAAAAAAAB." . ("A" x 60), "p1.014" . substr($pb, 5), $box) {
+        dies(func () { Crypto::decrypt_password("pässword", $m, "ctx"); }, $bad, "damaged password form, " . length($m) . " characters");
+    }
+    dies(func () { Crypto::encrypt_password("", "x"); }, "Crypto: the password is empty", "empty password");
+    dies(func () { Crypto::encrypt_password("x", "x", "", 13); }, "Crypto: the cost must be a whole number from 14 to 18", "cost too low");
+
+    my str $k = "\0" x 32;
+    dies(func () { Crypto::aes_gcm_encrypt("short", "\0" x 12, ""); }, "Crypto: an AES key has 16, 24 or 32 bytes, this one has 5", "AES key length");
+    dies(func () { Crypto::aes_gcm_encrypt($k, "\0" x 8, ""); }, "Crypto: the nonce must have 12 bytes, this one has 8", "nonce length");
+    dies(func () { Crypto::aes_gcm_decrypt($k, "\0" x 12, "short"); }, $bad, "shorter than a tag");
+}
+
+func small_things() void {
+    is(core::byte_length(Crypto::random_bytes(1000)), 1000, "random_bytes");
+    dies(func () { Crypto::random_bytes(0); }, "Crypto: the number of random bytes must be a whole number from 1 to 1048576", "random_bytes(0)");
+    dies(func () { Crypto::random_bytes("ten"); }, "Crypto: the number of random bytes must be a whole number from 1 to 1048576", "random_bytes(text)");
+    ok(Crypto::random_token() =~ /^[A-Za-z0-9_-]{43}\z/, "random_token");
+    is(length(Crypto::random_token(16)), 22, "random_token(16)");
+    is(Crypto::equal("a\0b", "a\0b") . Crypto::equal("a\0b", "a\0c") . Crypto::equal("a", "ab") . Crypto::equal("", ""), "1001", "equal");
+    is(Crypto::base64url_encode(core::byte(251) . core::byte(255)), "-_8", "base64url_encode");
+    is(un(Crypto::base64url_decode("-_8")), "fbff", "base64url_decode");
+    foreach my str $t ("-_9", "-_8=", "+/8", "A", "-_8\n", " -_8", "-_\0") {
+        dies(func () { Crypto::base64url_decode($t); }, "Crypto: not base64url text", "base64url refuses " . un($t));
+    }
+    dies(func () { Crypto::digest("md5", "x"); }, "Crypto: unknown hash 'md5' (sha256, sha384 or sha512)", "unknown hash");
+    dies(func () { Crypto::hkdf("k", 32, slat => "x"); }, "Crypto: hkdf: unknown option 'slat'", "unknown option");
+    dies(func () { Crypto::hkdf("k", 8161); }, "Crypto: the length must be a whole number from 1 to 8160", "HKDF length");
+    dies(func () { Crypto::scrypt("p", "s", 1000, 8, 1, 32); }, "Crypto: scrypt's N must be a power of two", "scrypt N");
+    dies(func () { Crypto::scrypt("p", "s", 1048576, 16, 1, 32); }, "Crypto: these scrypt parameters need more than 1 GB", "scrypt memory");
+}
+
+func keys_and_signatures() void {
+    my str $data = "some data\0with a NUL";
+    foreach my $spec (["rsa", 2048], ["ec", "P-256"], ["ec", "P-384"], ["ed25519"]) {
+        my scalar $k = Crypto::generate_key(@{$spec});
+        my str $name = join(" ", @{$spec});
+        my scalar $pub = $k->public();
+        is($k->is_private() . $pub->is_private(), "10", $name . ": is_private");
+        my array @variants = ();
+        if ($k->type() eq "ed25519") { push(@variants, {}); }
+        if ($k->type() eq "rsa") {
+            @variants = ();
+            foreach my str $h ("sha256", "sha384", "sha512") { push(@variants, { hash => $h, padding => "pss" }, { hash => $h, padding => "pkcs1" }); }
+        } elsif ($k->type() eq "ec") {
+            @variants = ({ format => "der" }, { format => "raw" }, { format => "raw", hash => "sha512" });
+        }
+        foreach my $o (@variants) {
+            my str $s = Crypto::sign($k, $data, %{$o});
+            my str $r = "" . Crypto::verify($pub, $data, $s, %{$o}) . Crypto::verify($k, $data, $s, %{$o}) . Crypto::verify($pub->pem(), $data, $s, %{$o});
+            $r .= Crypto::verify($pub, $data . "x", $s, %{$o}) . Crypto::verify($pub, $data, $s . "x", %{$o});
+            $r .= Crypto::verify($pub, $data, "", %{$o}) . Crypto::verify($pub, $data, core::byte_substr($s, 0, core::byte_length($s) - 1), %{$o});
+            $r .= Crypto::verify($pub, $data, "\0" x core::byte_length($s), %{$o}) . Crypto::verify($pub, $data, "x" x 5000, %{$o});
+            is($r, "111000000", $name . ": sign and verify " . join(" ", map { $_ . "=" . $o->{$_}; } sort(keys(%{$o}))));
+        }
+        is(Crypto::public_key_from_jwk($k->jwk())->pem(), $pub->pem(), $name . ": JWK there and back");
+        is(Crypto::private_key($k->pem())->pem(), $k->pem(), $name . ": PEM there and back");
+    }
+    my scalar $ec = Crypto::generate_key("ec");
+    my scalar $ed = Crypto::generate_key("ed25519");
+    my str $enc = $ec->pem("pass");
+    is(Crypto::private_key($enc, "pass")->thumbprint(), $ec->thumbprint(), "encrypted PEM");
+    dies(func () { Crypto::private_key($enc); }, "Crypto: the key is encrypted: a passphrase is needed", "no passphrase");
+    dies(func () { Crypto::private_key($enc, "Pass"); }, "Crypto: wrong passphrase or damaged key", "wrong passphrase");
+    is(Crypto::verify($ec, "d", Crypto::sign($ec, "d", format => "raw")), 0, "a raw signature is not a DER one");
+    is(Crypto::verify($ec, "d", Crypto::sign($ec, "d"), format => "raw"), 0, "a DER signature is not a raw one");
+    dies(func () { Crypto::private_key($ec->public()->pem()); }, "Crypto: no private key in PEM form", "public as private");
+    dies(func () { Crypto::public_key($ec->pem()); }, "Crypto: this is a private key, a public key is wanted", "private as public");
+    dies(func () { Crypto::sign($ec->public(), "x"); }, "Crypto: sign needs a private key, this is a public key", "sign with a public key");
+    dies(func () { Crypto::public_key("nonsense"); }, "Crypto: no public key in PEM form", "not PEM");
+    ok(err(func () { Crypto::public_key("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"); }) =~ /^Crypto: damaged public key/, "damaged PEM");
+    dies(func () { Crypto::sign($ed, "x", hash => "sha256"); }, "Crypto: sign: Ed25519 has no 'hash' option", "hash for Ed25519");
+    dies(func () { Crypto::sign($ec, "x", padding => "pss"); }, "Crypto: sign: 'padding' is for RSA keys only", "padding for EC");
+    dies(func () { Crypto::verify($ec, "x", "y", fromat => "raw"); }, "Crypto: verify: unknown option 'fromat'", "misspelt option");
+    dies(func () { Crypto::generate_key("rsa", 1024); }, "Crypto: the size of an RSA key must be a whole number from 2048 to 8192", "small RSA key");
+    dies(func () { Crypto::generate_key("ec", "P-521"); }, "Crypto: unknown curve 'P-521' (P-256 or P-384)", "unknown curve");
+
+    my scalar $j = $ec->jwk();
+    $j->{"y"} = $j->{"x"};
+    ok(err(func () { Crypto::public_key_from_jwk($j); }) =~ /^Crypto: JWK: not a valid public key/, "a point that is not on the curve");
+    my scalar $z = { kty => "EC", crv => "P-256", x => Crypto::base64url_encode("\0" x 32), y => Crypto::base64url_encode("\0" x 32) };
+    ok(err(func () { Crypto::public_key_from_jwk($z); }) =~ /^Crypto: JWK: not a valid public key/, "the point 0,0");
+    dies(func () { Crypto::public_key_from_jwk({ kty => "EC", crv => "P-256", x => "AA", y => "AA" }); }, "Crypto: JWK: 'x' must have 32 bytes", "short coordinate");
+    dies(func () { Crypto::public_key_from_jwk({ kty => "RSA", n => 5, e => "AQAB" }); }, "Crypto: JWK: 'n' is missing or not a string", "n of the wrong type");
+    dies(func () { Crypto::public_key_from_jwk({ kty => "RSA", n => "AQAB", e => "AQAB", d => "AA" }); }, "Crypto: JWK: 'd' is secret, only public keys are read", "a private JWK");
+    dies(func () { Crypto::public_key_from_jwk({ kty => "oct", x => "AA" }); }, "Crypto: JWK: unsupported key type 'oct'", "a symmetric JWK");
+    ok(err(func () { Crypto::public_key_from_jwk({ kty => "RSA", n => "AQAB", e => "AQAB" }); }) =~ /^Crypto: JWK: /, "a tiny RSA modulus");
+    is(Crypto::looks_like_key($ec->public()->pem()) . Crypto::looks_like_key("ssh-ed25519 AAAA me") . Crypto::looks_like_key("{\"kty\":\"RSA\"}")
+        . Crypto::looks_like_key(Crypto::new_key()) . Crypto::looks_like_key("0" x 64), "11100", "looks_like_key");
+}
+
+func nul_bytes() void {
+    my str $k = Crypto::new_key();
+    my str $p = Crypto::encrypt_password("a\0b", "text", "c\0d", 14);
+    is(Crypto::decrypt_password("a\0b", $p, "c\0d"), "text", "NUL in password and context");
+    my str $no = "Crypto: cannot decrypt: wrong key or changed data";
+    dies(func () { Crypto::decrypt_password("a", $p, "c\0d"); }, $no, "password up to the NUL");
+    dies(func () { Crypto::decrypt_password("a\0b", $p, "c"); }, $no, "context up to the NUL");
+    my str $e = Crypto::encrypt($k, "x", "c\0d");
+    dies(func () { Crypto::decrypt($k, $e, "c"); }, $no, "encrypt: context up to the NUL");
+    my str $pem = Crypto::generate_key("ed25519")->pem("a\0b");
+    is(Crypto::private_key($pem, "a\0b")->type(), "ed25519", "NUL in a passphrase");
+    dies(func () { Crypto::private_key($pem, "a"); }, "Crypto: wrong passphrase or damaged key", "passphrase up to the NUL");
+}
+
+func main() int {
+    nul_bytes();
+    vectors();
+    boxes();
+    small_things();
+    keys_and_signatures();
+    say($failed == 0 ? "all " . $count . " passed" : $failed . " of " . $count . " FAILED");
+    return $failed == 0 ? 0 : 1;
+}

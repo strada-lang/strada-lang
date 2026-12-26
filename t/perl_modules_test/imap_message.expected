@@ -1,0 +1,60 @@
+== plain, Latin-1
+subject [café] from [Doe, J.][j@x.org] to [Al][a@x] [][b@x] [é][c@x] [][d@x] epoch 1499992800
+text [café\n] html []
+  1 text/plain iso-8859-1 size 6 attachment 0 inline 0 name [] safe [attachment] id []
+== words
+subject [Jörg & x äü =?x?y?z?= =?utf-8?q?open] from [A, B][a@b] to  epoch undef
+text [x] html []
+  1 text/plain  size 1 attachment 0 inline 0 name [] safe [attachment] id []
+== mixed
+subject [] from none to  epoch undef
+text [plain] html [<b>é</b>!]
+  1.1 text/plain  size 5 attachment 0 inline 0 name [] safe [attachment] id []
+  1.2 text/html utf-8 size 10 attachment 0 inline 0 name [] safe [attachment] id []
+  2 image/png  size 4 attachment 1 inline 1 name [x.png] safe [x.png] id [pic@x]
+  3 application/pdf  size 4 attachment 1 inline 0 name [€ rates.pdf] safe [€ rates.pdf] id []
+  4 message/rfc822  size 18 attachment 1 inline 0 name [] safe [attachment] id []
+[../../etc/passwd] -> [passwd]
+[C:\\x\\y.exe] -> [y.exe]
+[.bashrc] -> [bashrc]
+[a\0b] -> [a_b]
+[☃.txt] -> [☃.txt]
+[/] -> [attachment]
+[a:b*?.txt] -> [a_b__.txt]
+[x. . ] -> [x]
+== no boundary at all
+subject [] from none to  epoch undef
+text [lost text\n] html []
+  1 text/plain  size 10 attachment 0 inline 0 name [] safe [attachment] id []
+== closed at once
+subject [] from none to  epoch undef
+text [--zz--\nlost text\n] html []
+  1 text/plain  size 17 attachment 0 inline 0 name [] safe [attachment] id []
+== not closed
+subject [] from none to  epoch undef
+text [one\n--zzz\ntwo] html []
+  1 text/plain  size 9 attachment 0 inline 0 name [] safe [attachment] id []
+  2 text/plain  size 3 attachment 0 inline 0 name [] safe [attachment] id []
+== no header
+subject [] from none to  epoch undef
+text [just text\nSubject: no\n] html []
+  1 text/plain  size 22 attachment 0 inline 0 name [] safe [attachment] id []
+== only a header
+subject [x] from none to  epoch undef
+text [] html []
+  1 text/plain  size 0 attachment 0 inline 0 name [] safe [attachment] id []
+== mbox line, unknown charset
+subject [] from none to  epoch undef
+text [é\n] html []
+  1 text/plain klingon size 2 attachment 0 inline 0 name [] safe [attachment] id []
+== utf-8 without a charset
+subject [grü] from none to  epoch undef
+text [grü\n] html []
+  1 text/plain  size 5 attachment 0 inline 0 name [] safe [attachment] id []
+== empty
+subject [] from none to  epoch undef
+text [] html []
+  1 text/plain  size 0 attachment 0 inline 0 name [] safe [attachment] id []
+X-A,Received,received a	b|c undef [a	b]
+IMAP::Message: parse() needs the message as a string
+--- stderr ---

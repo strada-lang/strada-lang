@@ -1,0 +1,49 @@
+# IMAP::Message. The module was compared with Python 3.12's email package on
+# 1000 generated messages (subjects, addresses, dates, every part's type,
+# file name and bytes, text and HTML: no difference) and on 1600 damaged
+# ones (no crash; the readings of broken structure differ). This is a
+# fixed selection; its output was checked by hand against the same package.
+use lib "../../lib";
+use IMAP::Message;
+
+func vis(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $t = "" . $s;
+    $t =~ s/\\/\\\\/g; $t =~ s/\r/\\r/g; $t =~ s/\n/\\n/g; $t =~ s/\x{0}/\\0/g;
+    return "[" . $t . "]";
+}
+
+func show(str $name, str $raw) void {
+    say("== " . $name);
+    my $m = IMAP::Message->parse($raw);
+    my $f = $m->from();
+    say("subject " . vis($m->subject()) . " from " . (defined($f) ? vis($f->{"name"}) . vis($f->{"address"}) : "none") . " to " . join(" ", map { vis($_->{"name"}) . vis($_->{"address"}) } $m->to()) . " epoch " . (defined($m->epoch()) ? $m->epoch() : "undef"));
+    say("text " . vis($m->text()) . " html " . vis($m->html()));
+    foreach my $p ($m->parts()) {
+        say("  " . $p->{"number"} . " " . $p->{"type"} . " " . $p->{"charset"} . " size " . $p->{"size"} . " attachment " . $p->{"attachment"} . " inline " . $p->{"inline"} . " name " . vis($p->{"filename"}) . " safe " . vis($p->{"safe_name"}) . " id " . vis($p->{"content_id"}));
+    }
+}
+
+func main() int {
+    my str $e9 = core::byte(233);
+    show("plain, Latin-1", "From: \"Doe, J.\" <j\@x.org>\r\nTo: a\@x (Al), Group: b\@x, =?utf-8?b?w6k=?= <c\@x>;, <d\@x>\r\nSubject: caf" . $e9 . "\r\nDate: Fri, 14 Jul 2017 02:40:00 +0200 (CEST)\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n\r\ncaf" . $e9 . "\r\n");
+    show("words", "Subject: =?utf-8?Q?J=C3?=\n =?utf-8?Q?=B6rg_=26?= x =?iso-8859-1?q?=E4?=  =?utf-8*de?b?w7w=?= =?x?y?z?= =?utf-8?q?open\nFrom: =?utf-8?q?A=2C_B?= <a\@b>\n\nx");
+    show("mixed", "Content-Type: multipart/mixed; boundary=\"a b\"\n\npreamble\n--a b\nContent-Type: multipart/alternative; boundary=c\n\n--c\n\nplain\n--c\nContent-Type: text/html; charset=\"utf-8\"\nContent-Transfer-Encoding: quoted-printable\n\n<b>=C3=A9</b>=\n!\n--c--\n--a b  \nContent-Type: image/png; name=x.png\nContent-ID: <pic\@x>\nContent-Disposition: inline\nContent-Transfer-Encoding: BASE64\n\nAAEC\n/w==\n--a b\nContent-Type: application/pdf\nContent-Disposition: attachment;\n filename*0*=utf-8''%e2%82%ac;\n filename*1=\" rates.pdf\"\n\n%PDF\n--a b\nContent-Type: message/rfc822\n\nSubject: inner\n\nhi\n--a b--\nepilogue\n");
+    foreach my $n ("../../etc/passwd", "C:\\x\\y.exe", ".bashrc", "a" . core::byte(0) . "b", "=?utf-8?q?=E2=98=83.txt?=", "/", "a:b*?.txt", "x. . ") {
+        my $m = IMAP::Message->parse("Content-Type: a/b\nContent-Disposition: attachment; filename=\"" . ($n =~ /\\/ ? "C:\\\\x\\\\y.exe" : $n) . "\"\n\n");
+        my @a = $m->attachments();
+        say(vis($a[0]->{"filename"}) . " -> " . vis($a[0]->{"safe_name"}));
+    }
+    show("no boundary at all", "Content-Type: multipart/mixed; boundary=zz\n\nlost text\n");
+    show("closed at once", "Content-Type: multipart/mixed; boundary=zz\n\n--zz--\nlost text\n");
+    show("not closed", "Content-Type: multipart/mixed; boundary=zz\n\n--zz\n\none\n--zzz\n--zz\n\ntwo");
+    show("no header", "just text\nSubject: no\n");
+    show("only a header", "Subject: x\nSubject: y");
+    show("mbox line, unknown charset", "From a\@b Fri\nContent-Type: text/plain; charset=klingon\n\n" . $e9 . "\n");
+    show("utf-8 without a charset", "Subject: gr" . core::byte(195) . core::byte(188) . "\n\ngr" . core::byte(195) . core::byte(188) . "\n");
+    show("empty", "");
+    my $m = IMAP::Message->parse("X-A: 1\r\nReceived: a\r\n\tb\r\nreceived: c\r\n\r\n");
+    say(join(",", $m->header_names()) . " " . join("|", $m->headers("RECEIVED")) . " " . vis($m->header("nope")) . " " . vis($m->raw_header("received")));
+    try { IMAP::Message->parse(undef); } catch ($e) { print($e); }
+    return 0;
+}

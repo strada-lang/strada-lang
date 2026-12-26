@@ -1,0 +1,151 @@
+# DBI's Postgres driver against the server PG_TEST_DSN names (user
+# PG_TEST_USER). Each check prints a line that starts with "ok". What the
+# values must be is what Postgres and Perl's DBD::Pg give.
+use DBI;
+
+my int $g_bad = 0;
+my str $g_dsn = "";
+my str $g_user = "";
+
+func is(scalar $got, scalar $want, str $what) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    if ($g eq "" . $want) { say("ok - " . $what); return; }
+    say("FAIL - " . $what . ": got " . $g . ", want " . $want);
+    $g_bad++;
+}
+func thrown(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "nothing"; }
+func like(str $got, str $want, str $what) void { is(index($got, $want) >= 0 ? $want : $got, $want, $what); }
+func kind(scalar $v) str { return defined($v) ? typeof($v) . ":" . $v : "undef"; }
+func one(scalar $d, str $sql, scalar ...@p) scalar { return DBI::selectcol($d, $sql, \@p); }
+func open_db(str $more = "") scalar {
+    my scalar $d = DBI::connect_attrs($g_dsn . $more, $g_user, "", { "PrintError" => 0 });
+    if (!defined($d)) { die("cannot connect to " . $g_dsn); }
+    return $d;
+}
+
+func test_values(scalar $d) void {
+    DBI::do_sql($d, "DROP TABLE IF EXISTS x1");
+    is(DBI::do_sql($d, "CREATE TABLE x1 (id serial PRIMARY KEY, t text, b bytea, f float8, bo boolean, n numeric(20,2), j jsonb, i8 bigint, ts timestamp, d date, r real)"), 0, "create table");
+    my str $text = "t\x{e9}\\n\x{1f600}'\"";
+    my str $json = "{\"a\": \"x\\ny\\\\\"}";
+    my array @blobs = (core::pack("C*", 0..255), core::pack("C*", 200, 201, 65), "a\\101b", "\\x4142", "plain", "h\x{e9}llo", "", "x" x 3000000);
+    my int $k = 0;
+    foreach my str $b (@blobs) {
+        $k++;
+        my int $id = DBI::insert_get_id($d, "INSERT INTO x1 (t, b, f, bo, n, j, i8, ts, d, r) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [$text, $b, 0.1, 1, "123456789012345678.25", $json, 9223372036854775807, "2026-12-26 10:11:12.5", "2026-12-26", 1.5]);
+        is($id, $k, "insert_get_id " . $k);
+        my scalar $r = DBI::selectrow_hashref($d, "SELECT * FROM x1 WHERE id = ?", [$id]);
+        is(core::byte_length($r->{"b"}) == core::byte_length($b) && core::base64_encode($r->{"b"}) eq core::base64_encode($b) ? 1 : 0, 1, "bytea round trip " . $k);
+        is($r->{"t"} eq $text && $r->{"j"} eq $json ? 1 : 0, 1, "text and jsonb beside it");
+        if ($k == 1) {
+            is(length($r->{"t"}), 7, "text is characters");
+            is(kind($r->{"f"}) . " " . kind($r->{"bo"}) . " " . kind($r->{"n"}) . " " . kind($r->{"i8"}) . " " . kind($r->{"r"}),
+                "num:0.1 int:1 str:123456789012345678.25 int:9223372036854775807 num:1.5", "numbers");
+            is($r->{"ts"} . " " . $r->{"d"}, "2026-12-26 10:11:12.5 2026-12-26", "timestamp and date");
+        }
+    }
+    is(one($d, "SELECT count(*) FROM x1 WHERE b = ?", $blobs[0]), 1, "a condition on bytea");
+    is(kind(one($d, "SELECT NULL::int")), "undef", "NULL");
+    is(kind(one($d, "SELECT false")), "int:0", "false");
+    is(kind(one($d, "SELECT 0.1::float8 + 0.2")) . " " . one($d, "SELECT ?::float8 = 0.1::float8 + 0.2", 0.1 + 0.2), "num:0.3 0", "a parameter is written with 15 digits, as numbers print");
+    is(DBI::exec($d, "UPDATE x1 SET f = ? WHERE id < 4", [undef]), 3, "affected rows");
+    is(kind(one($d, "SELECT f FROM x1 WHERE id = 1")), "undef", "undef is NULL");
+    is(one($d, "SELECT '{\"a\":1}'::jsonb \\? ?", "a"), 1, "the ? operator");
+    is(one($d, "SELECT 'a?b' || ?::text /* ? */ -- ?\n", "c"), "a?bc", "? in strings and comments");
+    like(DBI::exec($d, "INSERT INTO x1 (t) VALUES (?)", ["a" . core::byte(0) . "b"]) . DBI::errstr($d), "-1ERROR:  invalid byte sequence", "text with NUL is refused");
+    like(DBI::exec($d, "INSERT INTO x1 (t) VALUES (?)", [core::pack("C*", 200, 65)]) . DBI::errstr($d), "-1ERROR:  invalid byte sequence", "text that is not UTF-8 is refused");
+    is(one($d, "SELECT " . DBI::quote($d, "a'b\\c\x{e9}")), "a'b\\c\x{e9}", "quote");
+    is(DBI::quote_identifier($d, "a\"b"), "\"a\"\"b\"", "quote_identifier");
+    is(join(",", map { $_->[0] } @{DBI::selectall_arrayref_bind($d, "SELECT id FROM x1 WHERE id <= ? ORDER BY id", [3])}), "1,2,3", "selectall_arrayref_bind");
+    my scalar $sth = DBI::prepare($d, "SELECT ?::int AS a, 2 AS b");
+    DBI::execute($sth, [5]);
+    is(join(",", @{DBI::column_names($sth)}) . DBI::fetchrow_array($sth)->[0], "a,b5", "column names");
+    DBI::execute($sth, [6]);
+    is(DBI::fetchrow_hashref($sth)->{"a"} . (defined(DBI::fetchrow_hashref($sth)) ? 1 : 0), "60", "a statement used again");
+    is(DBI::execute($sth, [1, 2]), -1, "wrong number of parameters");
+}
+
+func test_errors(scalar $d) void {
+    is(DBI::do_sql($d, "SELEC 1") . DBI::state($d), "-142601", "syntax error");
+    like(DBI::errstr($d), "ERROR:  syntax error at or near \"SELEC\"\nLINE 1", "its text");
+    is(substr(DBI::errstr($d), length(DBI::errstr($d)) - 1, 1), "^", "without a line end");
+    is(DBI::do_sql($d, "INSERT INTO x1 (id) VALUES (1)") . DBI::state($d), "-123505", "duplicate key");
+    is(DBI::do_sql($d, "COPY x1 FROM STDIN") . DBI::errstr($d) . one($d, "SELECT 5"), "-1COPY from or to the client is not supported5", "COPY");
+    is(DBI::do_sql($d, "") . DBI::errstr($d), "-1empty statement", "empty statement");
+    like(thrown(func () { DBI::connect_attrs("dbi:Pg:dbname=x;host=127.0.0.1;sslmod=x", $g_user, "", { "PrintError" => 0, "RaiseError" => 1 }); }), "sslmod", "unknown connection option");
+    like(thrown(func () { DBI::connect_attrs("dbi:Pg:dbname=x;host=127.0.0.1;port=1", $g_user, "", { "PrintError" => 0, "RaiseError" => 1 }); }), "Connection refused", "no server");
+    my scalar $r = open_db();
+    DBI::set_raise_error($r, 1);
+    like(thrown(func () { DBI::exec($r, "SELECT 1/?", [0]); }), "division by zero", "RaiseError");
+}
+
+func test_transactions(scalar $d) void {
+    DBI::do_sql($d, "DROP TABLE IF EXISTS x2");
+    DBI::do_sql($d, "CREATE TABLE x2 (u text)");
+    DBI::begin_work($d);
+    is(DBI::in_transaction($d) . DBI::open_transaction($d), "11", "begin_work");
+    DBI::do_sql($d, "INSERT INTO x2 VALUES ('a')");
+    DBI::do_sql($d, "DISCARD SEQUENCES");
+    is(DBI::insert_get_id($d, "INSERT INTO x2 VALUES (?)", ["b"]), -1, "no id when no sequence was used");
+    is(DBI::commit($d) . one($d, "SELECT count(*) FROM x2"), "02", "which does not end the transaction");
+    DBI::begin_work($d);
+    DBI::do_sql($d, "INSERT INTO x2 VALUES ('c')");
+    DBI::do_sql($d, "SELECT 1/0");
+    is(DBI::ping($d), 1, "ping inside a failed transaction");
+    is(DBI::do_sql($d, "SELECT 1") . DBI::state($d), "-125P02", "nothing works there");
+    is(DBI::commit($d), -1, "commit of a failed transaction is an error");
+    like(DBI::errstr($d), "it was rolled back", "that says what happened");
+    is(DBI::in_transaction($d) . DBI::open_transaction($d) . one($d, "SELECT count(*) FROM x2"), "002", "and nothing is open or saved");
+    DBI::do_sql($d, "BEGIN");
+    is(DBI::in_transaction($d) . DBI::open_transaction($d), "01", "open_transaction sees a BEGIN statement");
+    DBI::rollback($d);
+    my scalar $m = DBI::connect_attrs($g_dsn, $g_user, "", { "PrintError" => 0, "AutoCommit" => 0 });
+    DBI::do_sql($m, "INSERT INTO x2 VALUES ('m')");
+    DBI::disconnect($m);
+    is(one($d, "SELECT count(*) FROM x2"), 2, "AutoCommit off: disconnect rolls back");
+}
+
+func test_processes_and_threads(scalar $d) void {
+    my scalar $e = open_db(";application_name=strada_test");
+    is(one($e, "SHOW application_name"), "strada_test", "options reach libpq");
+    my int $pid = core::fork();
+    if ($pid == 0) { $d = undef; $e = undef; core::exit(0); }
+    core::waitpid($pid, 0);
+    is(DBI::ping($d) . DBI::ping($e), "11", "a child that drops the handles leaves them working");
+    my scalar $be = one($e, "SELECT pg_backend_pid()");
+    one($d, "SELECT pg_terminate_backend(?)", $be);
+    core::usleep(100000);
+    is(DBI::do_sql($e, "SELECT 1") . DBI::state($e), "-108006", "a connection the server closed");
+    is(DBI::ping($e) . DBI::do_sql($e, "SELECT 1") . DBI::state($e), "0-108006", "stays closed");
+    # a statement that waits does not stop the other threads
+    my int $done = 0;
+    my int $t0 = core::mono_ms();
+    my scalar $t = thread::create(func () { DBI::do_sql($d, "SELECT pg_sleep(0.8)"); $done = 1; return 1; });
+    core::usleep(200000);
+    is($done, 0, "the main thread runs beside pg_sleep");
+    is(one($d, "SELECT 7") . (core::mono_ms() - $t0 >= 750 ? 1 : 0), "71", "the same handle waits its turn");
+    thread::join($t);
+    # two threads that lock each other's rows in turn: the waiting one must not keep the other from committing
+    my scalar $a = open_db();
+    my scalar $b = open_db();
+    DBI::begin_work($a);
+    DBI::do_sql($a, "UPDATE x2 SET u = 'A'");
+    my scalar $w = thread::create(func () { return DBI::do_sql($b, "UPDATE x2 SET u = u || 'B'"); });
+    core::usleep(200000);
+    DBI::commit($a);
+    is(thread::join($w) . one($d, "SELECT min(u) FROM x2"), "2AB", "a row lock is waited for beside the thread that holds it");
+}
+
+func main() int {
+    $g_dsn = core::getenv("PG_TEST_DSN") // "";
+    $g_user = core::getenv("PG_TEST_USER") // "";
+    if ($g_dsn eq "") { say("set PG_TEST_DSN"); return 2; }
+    my scalar $d = open_db();
+    test_values($d);
+    test_errors($d);
+    test_transactions($d);
+    test_processes_and_threads($d);
+    say($g_bad == 0 ? "PASS" : "FAILED " . $g_bad);
+    return $g_bad == 0 ? 0 : 1;
+}

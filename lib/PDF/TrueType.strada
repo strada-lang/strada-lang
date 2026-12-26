@@ -1,0 +1,483 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+
+=head1 NAME
+
+PDF::TrueType - reads a TrueType font and cuts out the glyphs in use
+
+=head1 SYNOPSIS
+
+    use PDF::TrueType;
+
+    my $f = PDF::TrueType->new(core::slurp("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
+    say($f->name());                              # DejaVuSans
+    my int $g = $f->glyph(ord("A"));              # 0: the font has no such character
+    say($f->width($g) / $f->units());
+    my str $small = $f->subset([$g]);             # the outlines of "A" (and what it is made of)
+
+=head1 DESCRIPTION
+
+Used by lib/PDF.strada. It reads fonts with TrueType outlines (.ttf, and one
+font of a .ttc). Every offset and count in the file is checked before it is
+used; a mistake in the file is an error that begins with "PDF::TrueType:".
+
+=over 4
+
+=item C<new(DATA [, { index =E<gt> N }])>
+
+DATA is the content of the file. C<index> chooses a font of a collection.
+
+=item C<name()>, C<units()>, C<ascent()>, C<descent()>, C<cap_height()>, C<italic_angle()>, C<box()>, C<fixed()>, C<glyphs()>
+
+The PostScript name, the units per em, and measures in those units (box:
+left, bottom, right, top).
+
+=item C<glyph(CODE POINT)>, C<width(GLYPH)>
+
+=item C<may_embed()>, C<may_subset()>
+
+What the font says about its licence (OS/2 fsType).
+
+=item C<subset(\@GLYPHS)>
+
+A font file for a PDF with these glyphs, glyph 0 and the parts of composite
+glyphs. The numbers of the glyphs stay as they are. It holds no character
+map and no names.
+
+=back
+
+=head1 LIMITS
+
+No outlines of the CFF kind (most .otf files), no bitmap or colour fonts, no
+variable font settings (the default shape is used), no ligatures and no
+kerning.
+
+=head1 SEE ALSO
+
+lib/PDF.strada
+
+=cut
+
+package PDF::TrueType;
+
+func new(str $class, str $data, scalar $opts = undef) scalar {
+    my hash %self = ();
+    my int $index = 0;
+    foreach my str $k (keys(%{$opts // {}})) {
+        if ($k ne "index") {
+            throw "PDF::TrueType: unknown option '" . $k . "'";
+        }
+        $index = $opts->{$k};
+    }
+    $self{"d"} = $data;
+    $self{"len"} = core::byte_length($data);
+    $self{"gid"} = {};
+    my $s = bless(\%self, $class);
+    my int $at = 0;
+    my str $kind = $s->{"len"} >= 12 ? core::byte_substr($data, 0, 4) : "";
+    if ($kind eq "ttcf") {
+        my int $n = $s->_u32(8);
+        if ($index < 0 || $index >= $n) {
+            throw "PDF::TrueType: the collection has fonts 0 to " . ($n - 1) . ", not " . $index;
+        }
+        $at = $s->_u32(12 + 4 * $index);
+        $kind = core::byte_substr($data, $at, 4);
+    } elsif ($index != 0) {
+        throw "PDF::TrueType: the file holds one font, so there is no font " . $index;
+    }
+    if ($kind eq "OTTO") {
+        throw "PDF::TrueType: this font has CFF outlines (OpenType .otf), which are not supported";
+    }
+    if ($kind ne "\x00\x01\x00\x00" && $kind ne "true") {
+        throw "PDF::TrueType: this is not a TrueType font";
+    }
+    my hash %t = ();
+    my int $n = $s->_u16($at + 4);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $e = $at + 12 + 16 * $i;
+        my int $o = $s->_u32($e + 8);
+        my int $l = $s->_u32($e + 12);
+        if ($o + $l > $s->{"len"}) {
+            $s->_bad();
+        }
+        $t{core::byte_substr($data, $e, 4)} = [$o, $l];
+        $i++;
+    }
+    $s->{"t"} = \%t;
+    foreach my str $need ("head", "hhea", "hmtx", "maxp", "cmap", "loca", "glyf") {
+        if (!exists($t{$need})) {
+            throw "PDF::TrueType: the font has no " . $need . " table";
+        }
+    }
+    my int $head = $s->_table("head", 54);
+    $s->{"units"} = $s->_u16($head + 18);
+    if ($s->{"units"} < 16 || $s->{"units"} > 16384) {
+        $s->_bad();
+    }
+    $s->{"box"} = [$s->_s16($head + 36), $s->_s16($head + 38), $s->_s16($head + 40), $s->_s16($head + 42)];
+    $s->{"long"} = $s->_u16($head + 50);
+    my int $hhea = $s->_table("hhea", 36);
+    $s->{"ascent"} = $s->_s16($hhea + 4);
+    $s->{"descent"} = $s->_s16($hhea + 6);
+    $s->{"nh"} = $s->_u16($hhea + 34);
+    $s->{"n"} = $s->_u16($s->_table("maxp", 6) + 4);
+    if ($s->{"n"} < 1 || $s->{"nh"} < 1 || $s->{"nh"} > $s->{"n"}
+        || $t{"hmtx"}->[1] < 4 * $s->{"nh"} + 2 * ($s->{"n"} - $s->{"nh"})
+        || $t{"loca"}->[1] < ($s->{"n"} + 1) * ($s->{"long"} ? 4 : 2)) {
+        $s->_bad();
+    }
+    $s->{"fs"} = 0;
+    $s->{"cap"} = $s->{"ascent"};
+    if (exists($t{"OS/2"}) && $t{"OS/2"}->[1] >= 78) {
+        my int $os = $t{"OS/2"}->[0];
+        $s->{"fs"} = $s->_u16($os + 8);
+        if ($s->_u16($os) >= 2 && $t{"OS/2"}->[1] >= 90) {
+            $s->{"cap"} = $s->_s16($os + 88);
+        }
+    }
+    $s->{"angle"} = 0;
+    $s->{"fixed"} = 0;
+    if (exists($t{"post"}) && $t{"post"}->[1] >= 16) {
+        my int $po = $t{"post"}->[0];
+        $s->{"angle"} = $s->_s16($po + 4) + $s->_u16($po + 6) / 65536;
+        $s->{"fixed"} = $s->_u32($po + 12) != 0 ? 1 : 0;
+    }
+    $s->_find_name();
+    $s->_find_cmap();
+    return $s;
+}
+
+func _bad(scalar $self) void {
+    throw "PDF::TrueType: the font file is damaged";
+}
+
+func _u16(scalar $self, int $o) int {
+    if ($o < 0 || $o + 2 > $self->{"len"}) {
+        $self->_bad();
+    }
+    return core::get_byte($self->{"d"}, $o) * 256 + core::get_byte($self->{"d"}, $o + 1);
+}
+
+func _s16(scalar $self, int $o) int {
+    my int $v = $self->_u16($o);
+    return $v >= 32768 ? $v - 65536 : $v;
+}
+
+func _u32(scalar $self, int $o) int {
+    return $self->_u16($o) * 65536 + $self->_u16($o + 2);
+}
+
+# where a table begins; it has at least MIN bytes
+func _table(scalar $self, str $name, int $min) int {
+    my $t = $self->{"t"}->{$name};
+    if ($t->[1] < $min) {
+        $self->_bad();
+    }
+    return $t->[0];
+}
+
+func _find_name(scalar $self) void {
+    $self->{"name"} = "Font";
+    if (!exists($self->{"t"}->{"name"})) {
+        return;
+    }
+    my int $o = $self->_table("name", 6);
+    my int $n = $self->_u16($o + 2);
+    my int $text = $o + $self->_u16($o + 4);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $e = $o + 6 + 12 * $i;
+        if ($self->_u16($e + 6) == 6) {
+            my int $l = $self->_u16($e + 8);
+            my int $p = $text + $self->_u16($e + 10);
+            if ($p + $l > $self->{"len"}) {
+                $self->_bad();
+            }
+            my str $name = core::byte_substr($self->{"d"}, $p, $l);
+            # a PostScript name is ASCII: drop the zero bytes of UTF-16
+            $name =~ s/[^A-Za-z0-9._+-]//g;
+            if ($name ne "") {
+                $self->{"name"} = substr($name, 0, 63);
+                return;
+            }
+        }
+        $i++;
+    }
+}
+
+func _find_cmap(scalar $self) void {
+    my int $o = $self->_table("cmap", 4);
+    my int $n = $self->_u16($o + 2);
+    my int $best = 0;
+    my int $i = 0;
+    while ($i < $n) {
+        my int $pl = $self->_u16($o + 4 + 8 * $i);
+        my int $en = $self->_u16($o + 6 + 8 * $i);
+        my int $sub = $o + $self->_u32($o + 8 + 8 * $i);
+        my int $f = $self->_u16($sub);
+        my int $score = 0;
+        if ($pl == 3 && $en == 10 || $pl == 0 && ($en == 4 || $en == 6)) {
+            $score = $f == 12 ? 4 : 0;
+        } elsif ($pl == 3 && $en == 1 || $pl == 0 && $en <= 3) {
+            $score = $f == 4 ? 3 : 0;
+        } elsif ($pl == 3 && $en == 0) {
+            $score = $f == 4 ? 1 : 0;
+        }
+        if ($score > $best) {
+            $best = $score;
+            $self->{"cm"} = $sub;
+            $self->{"cf"} = $f;
+            $self->{"symbol"} = $score == 1 ? 1 : 0;
+        }
+        $i++;
+    }
+    if ($best == 0) {
+        throw "PDF::TrueType: the font has no Unicode character map";
+    }
+    $self->{"cn"} = $self->{"cf"} == 12 ? $self->_u32($self->{"cm"} + 12) : $self->_u16($self->{"cm"} + 6) / 2;
+}
+
+func name(scalar $self) str { return $self->{"name"}; }
+func units(scalar $self) int { return $self->{"units"}; }
+func ascent(scalar $self) int { return $self->{"ascent"}; }
+func descent(scalar $self) int { return $self->{"descent"}; }
+func cap_height(scalar $self) int { return $self->{"cap"}; }
+func italic_angle(scalar $self) num { return $self->{"angle"}; }
+func box(scalar $self) array { return @{$self->{"box"}}; }
+func fixed(scalar $self) int { return $self->{"fixed"}; }
+func glyphs(scalar $self) int { return $self->{"n"}; }
+
+func may_embed(scalar $self) int {
+    # bit 1: restricted licence, unless a freer bit is set too
+    return ($self->{"fs"} & 0x000E) == 0x0002 || ($self->{"fs"} & 0x0200) ? 0 : 1;
+}
+
+func may_subset(scalar $self) int {
+    return ($self->{"fs"} & 0x0100) ? 0 : 1;
+}
+
+func glyph(scalar $self, int $c) int {
+    my $known = $self->{"gid"}->{$c};
+    if (defined($known)) {
+        return $known;
+    }
+    my int $g = $self->_lookup($c);
+    if ($g == 0 && $self->{"symbol"} && $c < 256) {
+        $g = $self->_lookup(0xF000 + $c);
+    }
+    if ($g >= $self->{"n"}) {
+        $g = 0;
+    }
+    $self->{"gid"}->{$c} = $g;
+    return $g;
+}
+
+func _lookup(scalar $self, int $c) int {
+    my int $m = $self->{"cm"};
+    my int $n = $self->{"cn"};
+    my int $lo = 0;
+    my int $hi = $n - 1;
+    if ($self->{"cf"} == 12) {
+        while ($lo <= $hi) {
+            my int $mid = int(($lo + $hi) / 2);
+            my int $e = $m + 16 + 12 * $mid;
+            if ($c < $self->_u32($e)) {
+                $hi = $mid - 1;
+            } elsif ($c > $self->_u32($e + 4)) {
+                $lo = $mid + 1;
+            } else {
+                return $self->_u32($e + 8) + $c - $self->_u32($e);
+            }
+        }
+        return 0;
+    }
+    if ($c > 65535) {
+        return 0;
+    }
+    # the first segment that ends at or behind C
+    while ($lo < $hi) {
+        my int $mid = int(($lo + $hi) / 2);
+        if ($self->_u16($m + 14 + 2 * $mid) < $c) {
+            $lo = $mid + 1;
+        } else {
+            $hi = $mid;
+        }
+    }
+    if ($n == 0 || $self->_u16($m + 14 + 2 * $lo) < $c) {
+        return 0;
+    }
+    my int $start = $self->_u16($m + 16 + 2 * $n + 2 * $lo);
+    if ($start > $c) {
+        return 0;
+    }
+    my int $delta = $self->_u16($m + 16 + 4 * $n + 2 * $lo);
+    my int $ro = $m + 16 + 6 * $n + 2 * $lo;
+    my int $range = $self->_u16($ro);
+    if ($range == 0) {
+        return ($c + $delta) % 65536;
+    }
+    if ($range == 65535) {
+        return 0;
+    }
+    my int $g = $self->_u16($ro + $range + 2 * ($c - $start));
+    return $g == 0 ? 0 : ($g + $delta) % 65536;
+}
+
+func width(scalar $self, int $g) int {
+    if ($g < 0 || $g >= $self->{"n"}) {
+        throw "PDF::TrueType: there is no glyph " . $g;
+    }
+    my int $i = $g < $self->{"nh"} ? $g : $self->{"nh"} - 1;
+    return $self->_u16($self->{"t"}->{"hmtx"}->[0] + 4 * $i);
+}
+
+# the outline of a glyph: where it begins and how long it is
+func _outline(scalar $self, int $g) array {
+    my int $l = $self->{"t"}->{"loca"}->[0];
+    my int $a = $self->{"long"} ? $self->_u32($l + 4 * $g) : 2 * $self->_u16($l + 2 * $g);
+    my int $b = $self->{"long"} ? $self->_u32($l + 4 * $g + 4) : 2 * $self->_u16($l + 2 * $g + 2);
+    if ($b < $a || $b > $self->{"t"}->{"glyf"}->[1] || ($b != $a && $b - $a < 10)) {
+        $self->_bad();
+    }
+    return ($self->{"t"}->{"glyf"}->[0] + $a, $b - $a);
+}
+
+func subset(scalar $self, scalar $list) str {
+    my hash %use = ();
+    my array @todo = (0, @{$list});
+    my int $max = 0;
+    while (scalar(@todo)) {
+        my int $g = pop(@todo);
+        if ($g < 0 || $g >= $self->{"n"}) {
+            $self->_bad();
+        }
+        if (exists($use{$g})) {
+            next;
+        }
+        if ($g > $max) {
+            $max = $g;
+        }
+        my ($o, $len) = $self->_outline($g);
+        $use{$g} = [$o, $len];
+        if ($len > 0 && $self->_s16($o) < 0) {
+            my int $p = $o + 10;
+            my int $flags = 32;
+            while ($flags & 32) {
+                if ($p + 4 > $o + $len) {
+                    $self->_bad();
+                }
+                $flags = $self->_u16($p);
+                push(@todo, $self->_u16($p + 2));
+                $p += 4 + ($flags & 1 ? 4 : 2) + ($flags & 8 ? 2 : ($flags & 64 ? 4 : ($flags & 128 ? 8 : 0)));
+            }
+        }
+    }
+    my array @glyf = ();
+    my array @loca = ();
+    my array @hmtx = ();
+    my int $at = 0;
+    my int $i = 0;
+    my str $d = $self->{"d"};
+    my int $hm = $self->{"t"}->{"hmtx"}->[0];
+    my int $nh = $self->{"nh"};
+    while ($i <= $max) {
+        push(@loca, $at);
+        my $u = $use{$i};
+        if (defined($u)) {
+            if ($u->[1] > 0) {
+                push(@glyf, core::byte_substr($d, $u->[0], $u->[1]));
+                $at += $u->[1];
+                if ($at % 4) {
+                    push(@glyf, "\x00" x (4 - $at % 4));
+                    $at += 4 - $at % 4;
+                }
+            }
+            push(@hmtx, core::byte_substr($d, $hm + 4 * ($i < $nh ? $i : $nh - 1), 2)
+                . core::byte_substr($d, $i < $nh ? $hm + 4 * $i + 2 : $hm + 4 * $nh + 2 * ($i - $nh), 2));
+        } else {
+            push(@hmtx, "\x00\x00\x00\x00");
+        }
+        $i++;
+    }
+    push(@loca, $at);
+    if ($at == 0) {
+        push(@glyf, "\x00\x00\x00\x00");
+    }
+    my hash %new = ();
+    $new{"glyf"} = join("", @glyf);
+    $new{"loca"} = core::pack("N*", @loca);
+    $new{"hmtx"} = join("", @hmtx);
+    my int $h = $self->{"t"}->{"head"}->[0];
+    # the sum of the whole file (at 8) is left 0; long offsets (at 50)
+    $new{"head"} = core::byte_substr($d, $h, 8) . "\x00\x00\x00\x00" . core::byte_substr($d, $h + 12, 38) . "\x00\x01\x00\x00";
+    $new{"hhea"} = core::byte_substr($d, $self->{"t"}->{"hhea"}->[0], 34) . core::pack("n", $max + 1);
+    my $m = $self->{"t"}->{"maxp"};
+    $new{"maxp"} = core::byte_substr($d, $m->[0], 4) . core::pack("n", $max + 1) . core::byte_substr($d, $m->[0] + 6, $m->[1] - 6);
+    foreach my str $k ("cvt ", "fpgm", "prep") {
+        my $x = $self->{"t"}->{$k};
+        if (defined($x)) {
+            $new{$k} = core::byte_substr($d, $x->[0], $x->[1]);
+        }
+    }
+    return PDF::TrueType::_font_file(\%new);
+}
+
+func _font_file(scalar $tables) str {
+    my array @names = sort(keys(%{$tables}));
+    my int $n = scalar(@names);
+    my int $pow = 1;
+    my int $log = 0;
+    while ($pow * 2 <= $n) {
+        $pow *= 2;
+        $log++;
+    }
+    my array @dir = (core::pack("Nnnnn", 0x00010000, $n, $pow * 16, $log, $n * 16 - $pow * 16));
+    my array @body = ();
+    my int $at = 12 + 16 * $n;
+    my int $head = 0;
+    my int $total = 0;
+    foreach my str $k (@names) {
+        my str $t = $tables->{$k};
+        my int $l = core::byte_length($t);
+        if ($l % 4) {
+            $t = $t . ("\x00" x (4 - $l % 4));
+        }
+        my int $sum = PDF::TrueType::_sum($t);
+        if ($k eq "head") {
+            $head = $at;
+        }
+        push(@dir, $k . core::pack("NNN", $sum, $at, $l));
+        push(@body, $t);
+        $at += core::byte_length($t);
+        $total = ($total + $sum) % 4294967296;
+    }
+    my str $front = join("", @dir);
+    $total = (0xB1B0AFBA - $total - PDF::TrueType::_sum($front)) % 4294967296;
+    if ($total < 0) {
+        $total += 4294967296;
+    }
+    my str $all = $front . join("", @body);
+    return core::byte_substr($all, 0, $head + 8) . core::pack("N", $total) . core::byte_substr($all, $head + 12, core::byte_length($all) - $head - 12);
+}
+
+# the sum of the 32-bit numbers of a table
+func _sum(str $t) int {
+    my ($s) = core::unpack("%32N*", $t);
+    return $s % 4294967296;
+}

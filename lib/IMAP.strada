@@ -1,0 +1,1437 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+IMAP - read and manage mail on an IMAP server
+
+=head1 SYNOPSIS
+
+    use IMAP;
+    use IO::Socket::SSL;          # needed for TLS
+
+    my $imap = IMAP->new(Host => "mail.example.com");       # TLS, port 993
+    $imap->login("me", $password);
+
+    $imap->select("INBOX");
+    foreach my $uid ($imap->search("UNSEEN", FROM => "bob", SINCE => "1-Dec-2026")) {
+        my $m = $imap->message($uid);
+        say($m->subject());
+        foreach my $a ($m->attachments()) {
+            core::spew($a->{"safe_name"}, $a->{"content"});
+        }
+        $imap->add_flags($uid, "\\Seen");
+    }
+    $imap->logout();
+
+=head1 DESCRIPTION
+
+An IMAP4rev1 client (RFC 3501, with UIDPLUS, MOVE, IDLE, SASL-IR, LITERAL
+handling of any size and the XOAUTH2 login). Everything that goes wrong throws
+C<"IMAP: ..."> with the server's own words. Messages are always named by UID,
+which stays the same while other messages come and go, never by sequence number.
+
+=head2 IMAP->new(NAME => VALUE, ...)
+
+Connects. C<Host> is required. C<SSL> is 1 (TLS from the start, the default),
+C<"starttls"> (switches before anything is sent; throws when the server does not
+offer it) or 0 (no encryption). C<Port> defaults to 993 with SSL => 1, else 143.
+C<Timeout> (60) is how many seconds the server may be silent. C<MaxSize>
+(268435456) is how many bytes one command may bring back. C<SSL_...> options go
+to L<IO::Socket::SSL>. Any other name is an error.
+
+=head2 Logging in
+
+C<login(USER, PASSWORD)> uses LOGIN, or AUTHENTICATE PLAIN when the server
+forbids LOGIN. C<authenticate("PLAIN", USER, PASSWORD)> and
+C<authenticate("XOAUTH2", USER, ACCESS_TOKEN)> choose the method.
+C<logout()> ends the session. C<close()> just drops the connection.
+C<has(NAME)> says whether the server has a capability; C<capabilities()> lists them.
+
+=head2 Folders
+
+Folder names are ordinary text: C<"Entwürfe"> is sent in IMAP's own encoding.
+Where a folder is wanted an entry from list() can be given too.
+
+C<list([PATTERN])>: hash references with C<name>, C<delimiter> (undef when the
+server has none), C<flags> (a list reference: C<\Noselect>, C<\Sent>, ...), C<raw>
+(the name as the server wrote it). PATTERN may use C<*> (anything) and C<%>
+(anything within one level); default C<*>.
+
+C<select(FOLDER)> and C<examine(FOLDER)> (read-only) open a folder and return
+C<{exists, recent, uidvalidity, uidnext, flags, permanent_flags, read_only}>.
+C<folder()> is the open folder's name, C<count()> its number of messages.
+
+C<status(FOLDER)> returns C<{messages, recent, unseen, uidnext, uidvalidity}>
+without opening it.
+
+C<create(F)> C<delete(F)> C<rename(OLD, NEW)> C<subscribe(F)> C<unsubscribe(F)>
+
+=head2 Finding messages
+
+C<search(WORDS)> returns UIDs in ascending order. Words are IMAP's:
+
+    $imap->search();                                        # all
+    $imap->search("UNSEEN", "FLAGGED");                     # both
+    $imap->search(FROM => "bob", SUBJECT => "Grüße");
+    $imap->search(SINCE => "1-Dec-2026", LARGER => 100000);
+    $imap->search(NOT => ["SEEN"], OR => [["TO", "a"], ["CC", "a"]]);
+    $imap->search(HEADER => ["List-Id", "strada"], UID => "100:*");
+
+Without a value: ALL ANSWERED DELETED DRAFT FLAGGED NEW OLD RECENT SEEN
+UNANSWERED UNDELETED UNDRAFT UNFLAGGED UNSEEN. With text: BCC BODY CC FROM
+SUBJECT TEXT TO KEYWORD UNKEYWORD. With a date (C<"1-Dec-2026"> or seconds since
+1970, taken in UTC): BEFORE ON SINCE SENTBEFORE SENTON SENTSINCE. With a number:
+LARGER SMALLER. UID takes UIDs. Values are quoted, so text from outside is safe.
+
+=head2 Reading messages
+
+UIDS below is a number, a range (C<"5:9">, C<"5:*">), a list with commas, or a
+reference to an array of numbers (any length).
+
+C<info(UIDS)>: hash references with C<uid>, C<flags> (list reference), C<size>,
+C<date> (the server's INTERNALDATE), C<subject>, C<from>, C<to> (address lists as in
+L<IMAP::Message>), C<message_id>, in UID order.
+
+C<raw(UID)>: the message's bytes. C<message(UID)>: the same as an
+L<IMAP::Message>. C<headers(UID)>: an IMAP::Message of the header only.
+C<part(UID, "2.1")>: one part's bytes, not decoded. C<flags(UID)>: a list. They
+throw when there is no such message, and never mark it as read.
+
+C<save(UID, HANDLE)> writes a message to an open file, a megabyte at a time, so
+that its size does not matter; it returns the number of bytes.
+
+C<fetch(UIDS, ITEMS)> gives the server's data: ITEMS are names such as C<FLAGS>,
+C<RFC822.SIZE>, C<ENVELOPE>, C<BODYSTRUCTURE>, C<BODY.PEEK[HEADER.FIELDS (LIST-ID)]>.
+It returns hash references keyed by the names in the answer (upper case, C<UID>
+always there), lists as array references, NIL as undef.
+
+=head2 Changing messages
+
+C<add_flags(UIDS, FLAGS)>, C<remove_flags(UIDS, FLAGS)>, C<set_flags(UIDS, FLAGS)>:
+flags are C<"\\Seen">, C<"\\Flagged">, C<"\\Deleted">, C<"\\Answered">, C<"\\Draft"> or a
+keyword such as C<"$Forwarded">.
+
+C<copy(UIDS, FOLDER)>. C<move(UIDS, FOLDER)> uses MOVE; on a server without it,
+copy, C<\Deleted> and expunge of just those messages (UIDPLUS); it throws when the
+server has neither.
+
+C<append(FOLDER, BYTES, flags =E<gt> [...], date =E<gt> SECONDS)> stores a message
+(line ends become CRLF) and returns its UID when the server says it, else undef.
+
+C<expunge()> removes every message marked C<\Deleted>; C<expunge(UIDS)> only those
+(needs UIDPLUS).
+
+=head2 Waiting
+
+C<idle(SECONDS)> waits until something changes in the open folder, or the time is
+over, and returns the changes: hash references with C<type> (C<"EXISTS">,
+C<"EXPUNGE">, C<"RECENT">, C<"FETCH">) and C<number>. An empty list means the time was up.
+C<noop()> asks for news without waiting and returns the same.
+
+=head2 Functions
+
+C<IMAP::encode_folder(TEXT)> and C<IMAP::decode_folder(BYTES)>: IMAP's modified UTF-7.
+
+=head1 LIMITS
+
+One command at a time on one connection. After a timeout or a broken answer the
+connection is closed. No COMPRESS, CONDSTORE, THREAD, SORT, ACL, quota or
+SCRAM/GSSAPI login. raw() and message() hold the message in memory.
+
+=head1 SEE ALSO
+
+L<IMAP::Message>, L<IO::Socket::SSL>, L<MIME::Lite>, L<Net::SMTP>
+
+=cut
+
+package IMAP;
+version "1.0.0";
+
+use IO::Socket::IP;
+use IMAP::Message;
+use MIME::Base64;
+use Encode;
+
+private func fail(str $text) void {
+    die("IMAP: " . $text . "\n");
+}
+
+# Text of the server for an error message: one line, not endless
+private func clean(scalar $text) str {
+    my str $t = defined($text) ? "" . $text : "";
+    $t =~ s/[\x01-\x1F\x7F]+/ /g;
+    if (length($t) > 300) {
+        $t = substr($t, 0, 300) . "...";
+    }
+    return $t;
+}
+
+private func bytes_of(scalar $s) str {
+    my str $t = "" . $s;
+    return length($t) == core::byte_length($t) ? $t : core::pack("a*", $t);
+}
+
+# ------------------------------------------------------------------
+# connecting
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) {
+        IMAP::fail("new() takes NAME => VALUE pairs");
+    }
+    my hash %a = @args;
+    my hash %ssl = ();
+    foreach my str $k (sort(keys(%a))) {
+        if ($k =~ /^SSL_/) {
+            $ssl{$k} = $a{$k};
+        } elsif ($k !~ /^(Host|Port|SSL|Timeout|MaxSize)$/) {
+            IMAP::fail("unknown option '" . $k . "'");
+        }
+    }
+    if (!defined($a{"Host"}) || "" . $a{"Host"} eq "") {
+        IMAP::fail("Host is required");
+    }
+    my str $mode = exists($a{"SSL"}) ? (defined($a{"SSL"}) ? lc("" . $a{"SSL"}) : "0") : "1";
+    if ($mode eq "") {
+        $mode = "0";
+    }
+    if ($mode ne "0" && $mode ne "1" && $mode ne "starttls") {
+        IMAP::fail("SSL must be 0, 1 or \"starttls\"");
+    }
+    if ($mode eq "0" && scalar(keys(%ssl)) > 0) {
+        IMAP::fail("SSL_ options without SSL");
+    }
+    my scalar $cls = "IO::Socket::SSL";
+    if ($mode ne "0" && !$cls->can("start_SSL")) {
+        IMAP::fail("IO::Socket::SSL must be loaded for TLS: add 'use IO::Socket::SSL;' to the program");
+    }
+    my str $host = "" . $a{"Host"};
+    my scalar $port = defined($a{"Port"}) ? $a{"Port"} : ($mode eq "1" ? 993 : 143);
+    my scalar $timeout = defined($a{"Timeout"}) ? $a{"Timeout"} : 60;
+    if ("" . $timeout !~ /^[0-9]+(\.[0-9]+)?$/ || $timeout <= 0) {
+        IMAP::fail("Timeout must be a number above 0");
+    }
+    my scalar $max = defined($a{"MaxSize"}) ? $a{"MaxSize"} : 268435456;
+    if ("" . $max !~ /^[0-9]{1,15}$/) {
+        IMAP::fail("MaxSize must be a number of bytes");
+    }
+    my scalar $sock = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => $timeout);
+    if (!defined($sock)) {
+        IMAP::fail("cannot connect to " . IO::Socket::IP->join_addr($host, $port) . ": " . IO::Socket::errstr());
+    }
+    my hash %self = ("host" => $host, "sock" => $sock, "timeout" => $timeout, "max" => int($max), "buf" => "", "pos" => 0,
+        "tag" => 0, "caps" => undef, "folder" => undef, "exists" => 0, "events" => [], "left" => int($max), "tls" => 0, "read_only" => 0);
+    my scalar $self = bless(\%self, "" . $class);
+    if ($mode eq "1") {
+        IMAP::go_tls($self, \%ssl);
+    }
+    my scalar $g = IMAP::read_response($self);
+    if ($g->{"kind"} ne "*" || ($g->{"word"} ne "OK" && $g->{"word"} ne "PREAUTH")) {
+        IMAP::drop($self);
+        IMAP::fail("the server refused the connection: " . IMAP::clean($g->{"line"}));
+    }
+    IMAP::note($self, $g);
+    if ($mode eq "starttls") {
+        if ($g->{"word"} eq "PREAUTH") {
+            # a server that has logged us in cannot switch any more
+            IMAP::drop($self);
+            IMAP::fail("STARTTLS is not possible: the server skipped the login");
+        }
+        $self{"caps"} = undef;
+        if (!$self->has("STARTTLS")) {
+            IMAP::drop($self);
+            IMAP::fail("the server does not offer STARTTLS");
+        }
+        IMAP::command($self, "STARTTLS", ["STARTTLS"]);
+        if ($self{"pos"} < length($self{"buf"})) {
+            IMAP::drop($self);
+            IMAP::fail("unencrypted data arrived before the TLS handshake");
+        }
+        IMAP::go_tls($self, \%ssl);
+        $self{"caps"} = undef;      # what was said in the clear does not count
+    }
+    return $self;
+}
+
+private func go_tls(scalar $self, scalar $ssl) void {
+    my str $name = $self->{"host"};
+    $name =~ s/^\[(.*)\]$/$1/;
+    my hash %o = (SSL_hostname => $name, %{$ssl});
+    my scalar $cls = "IO::Socket::SSL";
+    my scalar $s = $cls->start_SSL($self->{"sock"}, %o);
+    if (!defined($s)) {
+        $self->{"sock"} = undef;
+        IMAP::fail("TLS with " . $self->{"host"} . " failed: " . $cls->errstr());
+    }
+    $self->{"sock"} = $s;
+    $self->{"tls"} = 1;
+}
+
+private func drop(scalar $self) void {
+    if (defined($self->{"sock"})) {
+        $self->{"sock"}->close();
+        $self->{"sock"} = undef;
+    }
+    $self->{"folder"} = undef;
+}
+
+func close(scalar $self) void { IMAP::drop($self); }
+
+func DESTROY(scalar $self) void { IMAP::drop($self); }
+
+# A fault after which the two sides no longer agree: closes, throws
+private func broken(scalar $self, str $why) void {
+    IMAP::drop($self);
+    IMAP::fail($why);
+}
+
+# ------------------------------------------------------------------
+# reading
+
+# More input into the buffer; 0 when the time was up
+private func fill(scalar $self) int {
+    if ($self->{"pos"} > 0) {
+        $self->{"buf"} = substr($self->{"buf"}, $self->{"pos"}, length($self->{"buf"}) - $self->{"pos"});
+        $self->{"pos"} = 0;
+    }
+    my scalar $got = $self->{"sock"}->read_some(65536);
+    if (!defined($got)) {
+        if ($self->{"sock"}->timed_out()) {
+            return 0;
+        }
+        IMAP::broken($self, "the connection was lost");
+    }
+    if (length($got) == 0) {
+        IMAP::broken($self, "the server closed the connection");
+    }
+    $self->{"buf"} .= $got;
+    return 1;
+}
+
+private func spend(scalar $self, int $n) void {
+    $self->{"left"} = $self->{"left"} - $n;
+    if ($self->{"left"} < 0) {
+        IMAP::broken($self, "the answer is larger than MaxSize (" . $self->{"max"} . " bytes)");
+    }
+}
+
+# One line without its line end. undef when the time was up and $soft is 1
+private func read_line(scalar $self, int $soft) scalar {
+    my int $seen = $self->{"pos"};
+    while (1) {
+        my int $nl = index($self->{"buf"}, "\n", $seen);
+        if ($nl >= 0) {
+            my str $line = substr($self->{"buf"}, $self->{"pos"}, $nl - $self->{"pos"});
+            $self->{"pos"} = $nl + 1;
+            IMAP::spend($self, length($line) + 1);
+            if (substr($line, -1) eq "\r") {
+                $line = substr($line, 0, length($line) - 1);
+            }
+            return $line;
+        }
+        my int $have = length($self->{"buf"}) - $self->{"pos"};
+        if ($have > $self->{"left"} || $have > 67108864) {
+            IMAP::broken($self, "the server sent a line without an end");
+        }
+        if (IMAP::fill($self) == 0) {
+            if ($soft == 1) {
+                return undef;
+            }
+            IMAP::broken($self, "timed out waiting for the server");
+        }
+        $seen = $have;
+    }
+    return undef;
+}
+
+private func read_literal(scalar $self, int $n) str {
+    IMAP::spend($self, $n);
+    my int $have = length($self->{"buf"}) - $self->{"pos"};
+    if ($have >= $n) {
+        my str $all = substr($self->{"buf"}, $self->{"pos"}, $n);
+        $self->{"pos"} = $self->{"pos"} + $n;
+        return $all;
+    }
+    my scalar $sb = sb::new();
+    sb::append($sb, substr($self->{"buf"}, $self->{"pos"}, $have));
+    $self->{"buf"} = "";
+    $self->{"pos"} = 0;
+    my int $need = $n - $have;
+    while ($need > 0) {
+        my scalar $got = $self->{"sock"}->read_some($need > 262144 ? 262144 : $need);
+        if (!defined($got)) {
+            IMAP::broken($self, $self->{"sock"}->timed_out() ? "timed out waiting for the server" : "the connection was lost");
+        }
+        if (length($got) == 0) {
+            IMAP::broken($self, "the server closed the connection in the middle of a message");
+        }
+        sb::append($sb, $got);
+        $need = $need - length($got);
+    }
+    return sb::to_string($sb);
+}
+
+# One response: {kind ("*", "+" or the tag), word (first word after it,
+# upper case), line (the text after kind), pieces (text and literals in
+# turn, after kind)}
+private func read_response(scalar $self, int $soft = 0) scalar {
+    my scalar $line = IMAP::read_line($self, $soft);
+    if (!defined($line)) {
+        return undef;
+    }
+    my str $l = "" . $line;
+    my int $sp = index($l, " ");
+    my str $kind = $sp < 0 ? $l : substr($l, 0, $sp);
+    my str $rest = $sp < 0 ? "" : substr($l, $sp + 1, length($l) - $sp - 1);
+    if ($kind ne "*" && $kind ne "+" && $kind ne "S" . $self->{"tag"}) {
+        IMAP::broken($self, "unexpected answer: " . IMAP::clean($l));
+    }
+    my array @pieces = ();
+    my str $first = $rest;
+    while ($kind eq "*" && substr($rest, -1) eq "}" && $rest =~ /\{([0-9]+)\}$/) {
+        my str $num = $1;
+        if (length($num) > 15) {
+            IMAP::broken($self, "the answer is larger than MaxSize (" . $self->{"max"} . " bytes)");
+        }
+        push(@pieces, substr($rest, 0, length($rest) - length($num) - 2));
+        push(@pieces, IMAP::read_literal($self, int($num)));
+        $rest = "" . IMAP::read_line($self, 0);
+    }
+    push(@pieces, $rest);
+    my str $word = $first;
+    my int $w = index($word, " ");
+    if ($w >= 0) {
+        $word = substr($word, 0, $w);
+    }
+    my hash %r = ("kind" => $kind, "word" => uc($word), "line" => $first, "pieces" => \@pieces);
+    return \%r;
+}
+
+# The words of a response as data: atoms and strings as text, NIL as undef,
+# (...) as array references. A literal stands between two pieces.
+private func tokens(scalar $self, scalar $pieces) scalar {
+    my array @top = ();
+    my array @stack = (\@top);
+    my scalar $cur = \@top;
+    my int $k = 0;
+    my int $np = scalar(@{$pieces});
+    while ($k < $np) {
+        if ($k % 2 == 1) {
+            push(@{$cur}, $pieces->[$k]);
+            $k = $k + 1;
+            next;
+        }
+        my str $t = "" . $pieces->[$k];
+        my int $n = length($t);
+        my int $i = 0;
+        while ($i < $n) {
+            my str $c = substr($t, $i, 1);
+            if ($c eq " ") {
+                $i = $i + 1;
+            } elsif ($c eq "(") {
+                if (scalar(@stack) > 100) {
+                    IMAP::broken($self, "the answer is nested too deeply");
+                }
+                my scalar $sub = [];
+                push(@{$cur}, $sub);
+                push(@stack, $sub);
+                $cur = $sub;
+                $i = $i + 1;
+            } elsif ($c eq ")") {
+                if (scalar(@stack) < 2) {
+                    IMAP::broken($self, "the answer has a ) too many");
+                }
+                pop(@stack);
+                $cur = $stack[scalar(@stack) - 1];
+                $i = $i + 1;
+            } elsif ($c eq "\"") {
+                my int $q = index($t, "\"", $i + 1);
+                my int $b = index($t, "\\", $i + 1);
+                if ($q >= 0 && ($b < 0 || $b > $q)) {
+                    push(@{$cur}, substr($t, $i + 1, $q - $i - 1));
+                    $i = $q + 1;
+                } else {
+                    my scalar $sb = sb::new();
+                    my int $closed = 0;
+                    $i = $i + 1;
+                    while ($i < $n) {
+                        my str $d = substr($t, $i, 1);
+                        $i = $i + 1;
+                        if ($d eq "\"") {
+                            $closed = 1;
+                            last;
+                        }
+                        if ($d eq "\\" && $i < $n) {
+                            $d = substr($t, $i, 1);
+                            $i = $i + 1;
+                        }
+                        sb::append($sb, $d);
+                    }
+                    if ($closed == 0) {
+                        IMAP::broken($self, "the answer has a string without an end");
+                    }
+                    push(@{$cur}, sb::to_string($sb));
+                }
+            } else {
+                # an atom; "BODY[HEADER.FIELDS (A B)]" is one too
+                my int $s = $i;
+                my int $in = 0;
+                while ($i < $n) {
+                    $c = substr($t, $i, 1);
+                    if ($c eq "[") {
+                        $in = 1;
+                    } elsif ($c eq "]") {
+                        $in = 0;
+                    } elsif ($in == 0 && ($c eq " " || $c eq "(" || $c eq ")" || $c eq "\"")) {
+                        last;
+                    }
+                    $i = $i + 1;
+                }
+                my str $atom = substr($t, $s, $i - $s);
+                push(@{$cur}, uc($atom) eq "NIL" ? undef : $atom);
+            }
+        }
+        $k = $k + 1;
+    }
+    if (scalar(@stack) != 1) {
+        IMAP::broken($self, "the answer has a ( too many");
+    }
+    return \@top;
+}
+
+# ------------------------------------------------------------------
+# commands
+
+# A piece to send as a literal, whatever it holds
+private func lit(str $data) scalar {
+    my hash %l = ("lit" => $data);
+    return \%l;
+}
+
+# Text as a quoted string, or as a literal when it cannot be quoted
+private func quoted(scalar $v) scalar {
+    my str $s = IMAP::bytes_of($v);
+    if (length($s) > 1000 || $s =~ /[^\x20-\x7E]/) {
+        if (index($s, core::byte(0)) >= 0) {
+            IMAP::fail("a text for the server cannot hold a NUL byte");
+        }
+        return IMAP::lit($s);
+    }
+    $s =~ s/(["\\])/\\$1/g;
+    return "\"" . $s . "\"";
+}
+
+private func put(scalar $self, str $data) void {
+    if (!$self->{"sock"}->print($data)) {
+        IMAP::broken($self, $self->{"sock"}->timed_out() ? "timed out sending to the server" : "the connection was lost");
+    }
+}
+
+# What every untagged answer may tell
+private func note(scalar $self, scalar $r) void {
+    my str $w = $r->{"word"};
+    if ($w =~ /^[0-9]{1,10}$/ && $r->{"line"} =~ /^[0-9]+ ([A-Za-z]+)/) {
+        my str $what = uc($1);
+        my int $n = int($w);
+        if ($what eq "EXISTS") {
+            $self->{"exists"} = $n;
+        } elsif ($what eq "EXPUNGE" && $self->{"exists"} > 0) {
+            $self->{"exists"} = $self->{"exists"} - 1;
+        }
+        if ($what eq "EXISTS" || $what eq "EXPUNGE" || $what eq "RECENT" || $what eq "FETCH") {
+            my hash %e = ("type" => $what, "number" => $n);
+            push(@{$self->{"events"}}, \%e);
+        }
+    } elsif ($w eq "CAPABILITY") {
+        IMAP::set_caps($self, substr($r->{"line"}, 10, length($r->{"line"}) - 10));
+    } elsif ($r->{"line"} =~ /^[A-Za-z]+ \[CAPABILITY ([^\]]*)\]/) {
+        IMAP::set_caps($self, $1);
+    }
+}
+
+private func set_caps(scalar $self, str $list) void {
+    my hash %c = ();
+    foreach my str $one (split(/ +/, uc($list))) {
+        if ($one ne "") {
+            $c{$one} = 1;
+        }
+    }
+    $self->{"caps"} = \%c;
+}
+
+# Sends PIECES (text, or literals from lit()) as one command and returns
+# {untagged => [...], text => the OK line}. Throws when it is refused.
+# $name is what an error calls the command.
+private func command(scalar $self, str $name, scalar $pieces, scalar $on_plus = undef) scalar {
+    if (!defined($self->{"sock"})) {
+        IMAP::fail("not connected");
+    }
+    $self->{"tag"} = $self->{"tag"} + 1;
+    $self->{"left"} = $self->{"max"};
+    $self->{"events"} = [];
+    my array @got = ();
+    my str $out = "S" . $self->{"tag"} . " ";
+    foreach my $p (@{$pieces}) {
+        if (ref($p) eq "") {
+            if ($p =~ /[\r\n]/ || index($p, core::byte(0)) >= 0) {
+                IMAP::fail("a line end in a command");
+            }
+            $out .= $p;
+            next;
+        }
+        # a literal: announce it, wait for the go-ahead, send it
+        IMAP::put($self, $out . "{" . length($p->{"lit"}) . "}\r\n");
+        while (1) {
+            my scalar $r = IMAP::read_response($self);
+            if ($r->{"kind"} eq "+") {
+                last;
+            }
+            if ($r->{"kind"} ne "*") {
+                return IMAP::finish($self, $name, $r, \@got);
+            }
+            IMAP::note($self, $r);
+            push(@got, $r);
+        }
+        IMAP::put($self, $p->{"lit"});
+        $out = "";
+    }
+    IMAP::put($self, $out . "\r\n");
+    while (1) {
+        my scalar $r = IMAP::read_response($self);
+        if ($r->{"kind"} eq "+") {
+            if (!defined($on_plus)) {
+                IMAP::broken($self, "unexpected answer: + " . IMAP::clean($r->{"line"}));
+            }
+            IMAP::put($self, $on_plus->($r->{"line"}) . "\r\n");
+            next;
+        }
+        if ($r->{"kind"} ne "*") {
+            return IMAP::finish($self, $name, $r, \@got);
+        }
+        if ($r->{"word"} eq "BYE" && $name ne "LOGOUT") {
+            IMAP::broken($self, "the server ended the session: " . IMAP::clean($r->{"line"}));
+        }
+        IMAP::note($self, $r);
+        push(@got, $r);
+    }
+    return undef;
+}
+
+private func finish(scalar $self, str $name, scalar $r, scalar $got) scalar {
+    if ($r->{"word"} ne "OK") {
+        my str $t = IMAP::clean($r->{"line"});
+        $t =~ s/^(NO|BAD) //i;
+        IMAP::fail($name . " failed: " . $t);
+    }
+    IMAP::note($self, $r);
+    my hash %res = ("untagged" => $got, "text" => $r->{"line"});
+    return \%res;
+}
+
+func capabilities(scalar $self) array {
+    if (!defined($self->{"caps"})) {
+        IMAP::command($self, "CAPABILITY", ["CAPABILITY"]);
+        if (!defined($self->{"caps"})) {
+            $self->{"caps"} = {};
+        }
+    }
+    return sort(keys(%{$self->{"caps"}}));
+}
+
+func has(scalar $self, str $name) int {
+    $self->capabilities();
+    return exists($self->{"caps"}->{uc($name)}) ? 1 : 0;
+}
+
+func login(scalar $self, str $user, str $password) void {
+    if ($self->has("LOGINDISABLED")) {
+        if (!$self->has("AUTH=PLAIN")) {
+            IMAP::fail("the server does not allow a login with a password" . ($self->{"tls"} == 1 ? "" : " on an unencrypted connection"));
+        }
+        $self->authenticate("PLAIN", $user, $password);
+        return;
+    }
+    $self->{"caps"} = undef;
+    IMAP::command($self, "login", ["LOGIN ", IMAP::quoted($user), " ", IMAP::quoted($password)]);
+}
+
+func authenticate(scalar $self, str $method, str $user, str $secret) void {
+    my str $m = uc($method);
+    my str $u = IMAP::bytes_of($user);
+    my str $s = IMAP::bytes_of($secret);
+    my str $data = "";
+    if ($m eq "PLAIN") {
+        if (index($u . $s, core::byte(0)) >= 0) {
+            IMAP::fail("a user name or password cannot hold a NUL byte");
+        }
+        $data = core::byte(0) . $u . core::byte(0) . $s;
+    } elsif ($m eq "XOAUTH2") {
+        if (($u . $s) =~ /[\x01-\x1F]/ || index($u . $s, core::byte(0)) >= 0) {
+            IMAP::fail("a user name or token cannot hold a control character");
+        }
+        $data = "user=" . $u . core::byte(1) . "auth=Bearer " . $s . core::byte(1) . core::byte(1);
+    } else {
+        IMAP::fail("unknown login method '" . IMAP::clean($method) . "' (PLAIN and XOAUTH2 are supported)");
+    }
+    my str $b64 = MIME::Base64::encode_base64($data, "");
+    my int $ir = $self->has("SASL-IR");
+    my scalar $sent = [$ir];
+    my scalar $why = [""];
+    $self->{"caps"} = undef;
+    try {
+        IMAP::command($self, "login", ["AUTHENTICATE " . $m . ($ir ? " " . $b64 : "")], func (str $line) {
+            if ($sent->[0]) {
+                # XOAUTH2 explains a refusal and wants an empty answer
+                $why->[0] = MIME::Base64::decode_base64($line);
+                return "";
+            }
+            $sent->[0] = 1;
+            return $b64;
+        });
+    } catch ($e) {
+        my str $t = "" . $e;
+        chomp($t);
+        die($t . ($why->[0] ne "" ? " (" . IMAP::clean($why->[0]) . ")" : "") . "\n");
+    }
+}
+
+func logout(scalar $self) void {
+    if (!defined($self->{"sock"})) {
+        return;
+    }
+    try {
+        IMAP::command($self, "LOGOUT", ["LOGOUT"]);
+    } catch ($e) {
+        # a server that just hangs up has logged us out as well
+    }
+    IMAP::drop($self);
+}
+
+# ------------------------------------------------------------------
+# folders
+
+# encode_folder(TEXT) - modified UTF-7 (RFC 3501, 5.1.3)
+func encode_folder(scalar $name) str {
+    my str $s = "" . $name;
+    if ($s !~ /[^\x20-\x7E]/) {
+        $s =~ s/&/&-/g;
+        return $s;
+    }
+    my scalar $out = sb::new();
+    my scalar $run = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i <= $n) {
+        my int $c = $i < $n ? ord(substr($s, $i, 1)) : 32;
+        if ($c >= 32 && $c <= 126) {
+            if (sb::length($run) > 0) {
+                my str $b = MIME::Base64::encode_base64(sb::to_string($run), "");
+                $b =~ s/=+$//;
+                $b =~ tr/\//,/;
+                sb::append($out, "&" . $b . "-");
+                $run = sb::new();
+            }
+            if ($i < $n) {
+                sb::append($out, $c == 38 ? "&-" : chr($c));
+            }
+        } elsif ($c == 0) {
+            IMAP::fail("a folder name cannot hold a NUL character");
+        } elsif ($c > 65535) {
+            my int $v = $c - 65536;
+            sb::append($run, core::pack("nn", 55296 + int($v / 1024), 56320 + $v % 1024));
+        } else {
+            sb::append($run, core::pack("n", $c));
+        }
+        $i = $i + 1;
+    }
+    return sb::to_string($out);
+}
+
+# decode_folder(BYTES) - the text; a name that is not proper modified UTF-7
+# comes back as it is
+func decode_folder(scalar $raw) str {
+    my str $s = IMAP::bytes_of($raw);
+    if ($s =~ /[^\x20-\x7E]/) {
+        return IMAP::Message::to_text($s, "");
+    }
+    if (index($s, "&") < 0) {
+        return $s;
+    }
+    my scalar $out = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my int $a = index($s, "&", $i);
+        if ($a < 0) {
+            sb::append($out, substr($s, $i, $n - $i));
+            last;
+        }
+        sb::append($out, substr($s, $i, $a - $i));
+        my int $e = index($s, "-", $a);
+        if ($e < 0) {
+            return $s;
+        }
+        if ($e == $a + 1) {
+            sb::append($out, "&");
+        } else {
+            my str $b = substr($s, $a + 1, $e - $a - 1);
+            if ($b !~ /^[A-Za-z0-9+,]+$/) {
+                return $s;
+            }
+            $b =~ tr/,/\//;
+            my str $u = MIME::Base64::decode_base64($b . ("=" x ((4 - length($b) % 4) % 4)));
+            if (length($u) == 0 || length($u) % 2 == 1) {
+                return $s;
+            }
+            try {
+                sb::append($out, Encode::decode("UTF-16BE", $u, Encode::FB_CROAK()));
+            } catch ($x) {
+                return $s;
+            }
+        }
+        $i = $e + 1;
+    }
+    return sb::to_string($out);
+}
+
+# The name to send for a folder given as text or as an entry of list()
+private func folder_arg(scalar $f) scalar {
+    if (ref($f) eq "HASH" && defined($f->{"raw"})) {
+        return IMAP::quoted($f->{"raw"});
+    }
+    if (!defined($f) || ref($f) ne "" || "" . $f eq "") {
+        IMAP::fail("a folder name is needed");
+    }
+    return IMAP::quoted(IMAP::encode_folder($f));
+}
+
+private func strings(scalar $list) scalar {
+    my array @o = ();
+    if (ref($list) eq "ARRAY") {
+        foreach my $x (@{$list}) {
+            if (defined($x) && ref($x) eq "") {
+                push(@o, "" . $x);
+            }
+        }
+    }
+    return \@o;
+}
+
+func list(scalar $self, scalar $pattern = "*") array {
+    # wildcards are printable, so the encoding leaves them alone
+    my scalar $r = IMAP::command($self, "LIST", ["LIST \"\" ", IMAP::quoted(IMAP::encode_folder($pattern))]);
+    my array @out = ();
+    foreach my $u (@{$r->{"untagged"}}) {
+        if ($u->{"word"} ne "LIST") {
+            next;
+        }
+        my scalar $t = IMAP::tokens($self, $u->{"pieces"});
+        if (scalar(@{$t}) < 4 || ref($t->[1]) ne "ARRAY" || ref($t->[3]) ne "") {
+            IMAP::broken($self, "cannot read the folder list: " . IMAP::clean($u->{"line"}));
+        }
+        my str $raw = defined($t->[3]) ? "" . $t->[3] : "NIL";
+        my hash %f = ("name" => IMAP::decode_folder($raw), "raw" => $raw, "delimiter" => $t->[2], "flags" => IMAP::strings($t->[1]));
+        push(@out, \%f);
+    }
+    return @out;
+}
+
+private func open_folder(scalar $self, str $verb, scalar $folder) scalar {
+    my scalar $arg = IMAP::folder_arg($folder);
+    $self->{"folder"} = undef;
+    $self->{"exists"} = 0;
+    my scalar $r = IMAP::command($self, $verb, [$verb . " ", $arg]);
+    my hash %i = ("exists" => $self->{"exists"}, "recent" => 0, "uidvalidity" => undef, "uidnext" => undef, "flags" => [], "permanent_flags" => [],
+        "read_only" => $r->{"text"} =~ /^OK \[READ-ONLY\]/i || $verb eq "EXAMINE" ? 1 : 0);
+    foreach my $u (@{$r->{"untagged"}}) {
+        my str $l = $u->{"line"};
+        if ($l =~ /^OK \[UIDVALIDITY ([0-9]{1,10})\]/i) {
+            $i{"uidvalidity"} = int($1);
+        } elsif ($l =~ /^OK \[UIDNEXT ([0-9]{1,10})\]/i) {
+            $i{"uidnext"} = int($1);
+        } elsif ($l =~ /^OK \[PERMANENTFLAGS \(([^)]*)\)\]/i) {
+            $i{"permanent_flags"} = [split(" ", $1)];
+        } elsif ($l =~ /^FLAGS \(([^)]*)\)/i) {
+            $i{"flags"} = [split(" ", $1)];
+        } elsif ($l =~ /^([0-9]{1,10}) RECENT/i) {
+            $i{"recent"} = int($1);
+        }
+    }
+    $self->{"folder"} = ref($folder) eq "HASH" ? $folder->{"name"} : "" . $folder;
+    $self->{"read_only"} = $i{"read_only"};
+    return \%i;
+}
+
+func select(scalar $self, scalar $folder) scalar { return IMAP::open_folder($self, "SELECT", $folder); }
+func examine(scalar $self, scalar $folder) scalar { return IMAP::open_folder($self, "EXAMINE", $folder); }
+func folder(scalar $self) scalar { return $self->{"folder"}; }
+func count(scalar $self) int { return $self->{"exists"}; }
+
+func status(scalar $self, scalar $folder) scalar {
+    my scalar $r = IMAP::command($self, "STATUS", ["STATUS ", IMAP::folder_arg($folder), " (MESSAGES RECENT UNSEEN UIDNEXT UIDVALIDITY)"]);
+    my hash %s = ();
+    foreach my $u (@{$r->{"untagged"}}) {
+        if ($u->{"word"} eq "STATUS") {
+            my scalar $t = IMAP::tokens($self, $u->{"pieces"});
+            my scalar $v = $t->[scalar(@{$t}) - 1];
+            if (ref($v) eq "ARRAY") {
+                my int $i = 0;
+                while ($i + 1 < scalar(@{$v})) {
+                    if (defined($v->[$i + 1]) && "" . $v->[$i + 1] =~ /^[0-9]{1,18}$/) {
+                        $s{lc("" . $v->[$i])} = int($v->[$i + 1]);
+                    }
+                    $i = $i + 2;
+                }
+            }
+        }
+    }
+    return \%s;
+}
+
+func create(scalar $self, scalar $f) void { IMAP::command($self, "CREATE", ["CREATE ", IMAP::folder_arg($f)]); }
+func delete(scalar $self, scalar $f) void { IMAP::command($self, "DELETE", ["DELETE ", IMAP::folder_arg($f)]); }
+func rename(scalar $self, scalar $f, scalar $new) void { IMAP::command($self, "RENAME", ["RENAME ", IMAP::folder_arg($f), " ", IMAP::folder_arg($new)]); }
+func subscribe(scalar $self, scalar $f) void { IMAP::command($self, "SUBSCRIBE", ["SUBSCRIBE ", IMAP::folder_arg($f)]); }
+func unsubscribe(scalar $self, scalar $f) void { IMAP::command($self, "UNSUBSCRIBE", ["UNSUBSCRIBE ", IMAP::folder_arg($f)]); }
+
+# ------------------------------------------------------------------
+# sets of messages
+
+# UIDs as the texts of one or more sequence sets, short enough for a line
+private func sets(scalar $uids) array {
+    my array @out = ();
+    if (ref($uids) eq "") {
+        my str $s = defined($uids) ? "" . $uids : "";
+        if ($s !~ /^([1-9][0-9]{0,9}|\*)(:([1-9][0-9]{0,9}|\*))?(,([1-9][0-9]{0,9}|\*)(:([1-9][0-9]{0,9}|\*))?)*$/ || substr($s, -1) eq "\n") {
+            IMAP::fail("'" . IMAP::clean($s) . "' is not a UID or a range of UIDs");
+        }
+        push(@out, $s);
+        return @out;
+    }
+    if (ref($uids) ne "ARRAY") {
+        IMAP::fail("UIDs must be a number, a range or an array reference");
+    }
+    my array @n = ();
+    foreach my $u (@{$uids}) {
+        if (!defined($u) || "" . $u !~ /^[1-9][0-9]{0,9}$/ || substr("" . $u, -1) eq "\n") {
+            IMAP::fail("'" . IMAP::clean($u) . "' is not a UID");
+        }
+        push(@n, int($u));
+    }
+    @n = sort { $a <=> $b } @n;
+    my str $cur = "";
+    my int $i = 0;
+    my int $total = scalar(@n);
+    while ($i < $total) {
+        my int $from = $n[$i];
+        my int $to = $from;
+        while ($i + 1 < $total && $n[$i + 1] <= $to + 1) {
+            $i = $i + 1;
+            $to = $n[$i];
+        }
+        $i = $i + 1;
+        if (length($cur) > 4000) {
+            push(@out, $cur);
+            $cur = "";
+        }
+        $cur .= ($cur eq "" ? "" : ",") . ($from == $to ? "" . $from : $from . ":" . $to);
+    }
+    if ($cur ne "") {
+        push(@out, $cur);
+    }
+    return @out;
+}
+
+private func need_folder(scalar $self) void {
+    if (!defined($self->{"sock"})) {
+        IMAP::fail("not connected");
+    }
+    if (!defined($self->{"folder"})) {
+        IMAP::fail("no folder is open (use select)");
+    }
+}
+
+# Some servers answer OK to a change in a read-only folder and drop it
+private func need_writable(scalar $self) void {
+    IMAP::need_folder($self);
+    if ($self->{"read_only"} == 1) {
+        IMAP::fail("the folder is open read-only");
+    }
+}
+
+# ------------------------------------------------------------------
+# search
+
+private func search_date(scalar $v) str {
+    my str $d = defined($v) ? "" . $v : "";
+    if ($d =~ /^[0-9]{1,2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{4}$/i && length($d) <= 11) {
+        return $d;
+    }
+    if ($d =~ /^[0-9]{1,12}$/) {
+        my array @m = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+        my scalar $t = core::gmtime(int($d));
+        return $t->{"mday"} . "-" . $m[$t->{"mon"}] . "-" . ($t->{"year"} + 1900);
+    }
+    IMAP::fail("'" . IMAP::clean($d) . "' is not a date like 1-Dec-2026");
+    return "";
+}
+
+# Adds the pieces for the search words in $args to $out
+private func search_words(scalar $args, scalar $out, int $depth) void {
+    my int $n = scalar(@{$args});
+    if ($n == 0 || $depth > 20) {
+        IMAP::fail($n == 0 ? "an empty list in a search" : "a search nested too deeply");
+    }
+    my int $i = 0;
+    while ($i < $n) {
+        my str $k = defined($args->[$i]) && ref($args->[$i]) eq "" ? uc("" . $args->[$i]) : "?";
+        $i = $i + 1;
+        push(@{$out}, " ");
+        if ($k =~ /^(ALL|ANSWERED|DELETED|DRAFT|FLAGGED|NEW|OLD|RECENT|SEEN|UNANSWERED|UNDELETED|UNDRAFT|UNFLAGGED|UNSEEN)$/ && index($k, "\n") < 0) {
+            push(@{$out}, $k);
+            next;
+        }
+        if ($k !~ /^(BCC|BODY|CC|FROM|SUBJECT|TEXT|TO|KEYWORD|UNKEYWORD|BEFORE|ON|SINCE|SENTBEFORE|SENTON|SENTSINCE|LARGER|SMALLER|UID|HEADER|NOT|OR)$/ || index($k, "\n") >= 0) {
+            IMAP::fail("unknown search word '" . IMAP::clean($k) . "'");
+        }
+        if ($i >= $n) {
+            IMAP::fail("search word " . $k . " needs a value");
+        }
+        my scalar $v = $args->[$i];
+        $i = $i + 1;
+        if ($k eq "NOT") {
+            push(@{$out}, "NOT (");
+            IMAP::search_group($v, $out, $depth);
+            push(@{$out}, ")");
+        } elsif ($k eq "OR") {
+            if (ref($v) ne "ARRAY" || scalar(@{$v}) != 2) {
+                IMAP::fail("OR needs a reference to two lists: OR => [[...], [...]]");
+            }
+            push(@{$out}, "OR (");
+            IMAP::search_group($v->[0], $out, $depth);
+            push(@{$out}, ") (");
+            IMAP::search_group($v->[1], $out, $depth);
+            push(@{$out}, ")");
+        } elsif ($k eq "HEADER") {
+            if (ref($v) ne "ARRAY" || scalar(@{$v}) != 2 || "" . $v->[0] !~ /^[!-9;-~]+$/ || index("" . $v->[0], "\n") >= 0) {
+                IMAP::fail("HEADER needs a reference to a name and a text: HEADER => [NAME, TEXT]");
+            }
+            push(@{$out}, "HEADER ", IMAP::quoted($v->[0]), " ", IMAP::quoted($v->[1]));
+        } elsif (ref($v) ne "" && $k ne "UID" || !defined($v)) {
+            IMAP::fail("search word " . $k . " needs a value");
+        } elsif ($k eq "KEYWORD" || $k eq "UNKEYWORD") {
+            push(@{$out}, $k . " " . IMAP::flag_arg($v));
+        } elsif ($k eq "LARGER" || $k eq "SMALLER") {
+            if ("" . $v !~ /^[0-9]{1,10}$/ || substr("" . $v, -1) eq "\n") {
+                IMAP::fail($k . " needs a number of bytes");
+            }
+            push(@{$out}, $k . " " . $v);
+        } elsif ($k eq "UID") {
+            my array @s = IMAP::sets($v);
+            if (scalar(@s) != 1) {
+                IMAP::fail("UID in a search needs at least one UID and not too many");
+            }
+            push(@{$out}, "UID " . $s[0]);
+        } elsif ($k =~ /(BEFORE|ON|SINCE)$/) {
+            push(@{$out}, $k . " " . IMAP::search_date($v));
+        } else {
+            push(@{$out}, $k . " ", IMAP::quoted($v));
+        }
+    }
+}
+
+private func search_group(scalar $v, scalar $out, int $depth) void {
+    my array @one = ($v);
+    my array @tmp = ();
+    IMAP::search_words(ref($v) eq "ARRAY" ? $v : \@one, \@tmp, $depth + 1);
+    shift(@tmp);         # the space in front
+    push(@{$out}, @tmp);
+}
+
+func search(scalar $self, scalar ...@words) array {
+    IMAP::need_folder($self);
+    my array @args = scalar(@words) > 0 ? @words : ("ALL");
+    my array @p = ();
+    IMAP::search_words(\@args, \@p, 0);
+    my int $wide = 0;
+    foreach my $x (@p) {
+        if (ref($x) ne "" && $x->{"lit"} =~ /[^\x01-\x7F]/) {
+            $wide = 1;
+        }
+    }
+    unshift(@p, $wide == 1 ? "UID SEARCH CHARSET UTF-8" : "UID SEARCH");
+    my scalar $r = IMAP::command($self, "SEARCH", \@p);
+    my array @out = ();
+    foreach my $u (@{$r->{"untagged"}}) {
+        if ($u->{"word"} eq "SEARCH") {
+            foreach my str $w (split(" ", substr($u->{"line"}, 6))) {
+                if ($w !~ /^[0-9]{1,10}$/) {
+                    IMAP::broken($self, "cannot read the search result: " . IMAP::clean($w));
+                }
+                push(@out, int($w));
+            }
+        }
+    }
+    return sort { $a <=> $b } @out;
+}
+
+# ------------------------------------------------------------------
+# fetching
+
+func fetch(scalar $self, scalar $uids, scalar ...@items) array {
+    IMAP::need_folder($self);
+    my array @names = ();
+    foreach my $it (@items) {
+        my str $t = defined($it) ? "" . $it : "";
+        if ($t !~ /^[A-Za-z0-9.]+(\[[A-Za-z0-9. ()"_-]*\](<[0-9]+\.[0-9]+>)?)?$/ || index($t, "\n") >= 0) {
+            IMAP::fail("'" . IMAP::clean($t) . "' is not something that can be fetched");
+        }
+        push(@names, $t);
+    }
+    if (scalar(@names) == 0) {
+        IMAP::fail("fetch needs the names of what to fetch");
+    }
+    my array @order = ();
+    my hash %by = ();
+    foreach my str $set (IMAP::sets($uids)) {
+        my scalar $r = IMAP::command($self, "FETCH", ["UID FETCH " . $set . " (UID " . join(" ", @names) . ")"]);
+        foreach my $u (@{$r->{"untagged"}}) {
+            if ($u->{"line"} !~ /^[0-9]+ FETCH /i) {
+                next;
+            }
+            my scalar $t = IMAP::tokens($self, $u->{"pieces"});
+            my scalar $l = $t->[2];
+            if (ref($l) ne "ARRAY" || scalar(@{$l}) % 2 == 1) {
+                IMAP::broken($self, "cannot read the answer to FETCH: " . IMAP::clean($u->{"line"}));
+            }
+            my hash %one = ();
+            my int $i = 0;
+            while ($i < scalar(@{$l})) {
+                if (ref($l->[$i]) eq "") {
+                    $one{uc("" . $l->[$i])} = $l->[$i + 1];
+                }
+                $i = $i + 2;
+            }
+            if (!defined($one{"UID"}) || "" . $one{"UID"} !~ /^[0-9]{1,10}$/) {
+                next;        # news about another message
+            }
+            my int $id = int($one{"UID"});
+            $one{"UID"} = $id;
+            if (exists($by{$id})) {
+                foreach my str $k (keys(%one)) {
+                    $by{$id}->{$k} = $one{$k};
+                }
+            } else {
+                $by{$id} = \%one;
+                push(@order, $id);
+            }
+        }
+    }
+    return map { $by{$_} } sort { $a <=> $b } @order;
+}
+
+private func one_uid(scalar $uid) int {
+    if (!defined($uid) || ref($uid) ne "" || "" . $uid !~ /^[1-9][0-9]{0,9}$/ || substr("" . $uid, -1) eq "\n") {
+        IMAP::fail("'" . IMAP::clean($uid) . "' is not a UID");
+    }
+    return int($uid);
+}
+
+# One message's $item; $key is its name in the answer
+private func fetch_one(scalar $self, scalar $uid, str $item, str $key) scalar {
+    my int $id = IMAP::one_uid($uid);
+    foreach my $m ($self->fetch($id, $item)) {
+        if ($m->{"UID"} == $id && exists($m->{$key})) {
+            return $m->{$key};
+        }
+    }
+    IMAP::fail("there is no message with the UID " . $id);
+    return undef;
+}
+
+func raw(scalar $self, scalar $uid) str {
+    my scalar $r = IMAP::fetch_one($self, $uid, "BODY.PEEK[]", "BODY[]");
+    return defined($r) ? $r : "";
+}
+
+func message(scalar $self, scalar $uid) scalar {
+    return IMAP::Message->parse($self->raw($uid));
+}
+
+func headers(scalar $self, scalar $uid) scalar {
+    my scalar $h = IMAP::fetch_one($self, $uid, "BODY.PEEK[HEADER]", "BODY[HEADER]");
+    return IMAP::Message->parse(defined($h) ? $h : "");
+}
+
+func part(scalar $self, scalar $uid, str $number) scalar {
+    if ($number !~ /^[1-9][0-9]*(\.[1-9][0-9]*)*(\.(MIME|HEADER|TEXT))?$/ || length($number) > 200 || index($number, "\n") >= 0) {
+        IMAP::fail("'" . IMAP::clean($number) . "' is not a part number");
+    }
+    return IMAP::fetch_one($self, $uid, "BODY.PEEK[" . $number . "]", "BODY[" . $number . "]");
+}
+
+func flags(scalar $self, scalar $uid) array {
+    return @{IMAP::strings(IMAP::fetch_one($self, $uid, "FLAGS", "FLAGS"))};
+}
+
+func save(scalar $self, scalar $uid, scalar $fh) int {
+    my int $id = IMAP::one_uid($uid);
+    my int $at = 0;
+    my int $step = 1048576;
+    while (1) {
+        my scalar $d = IMAP::fetch_one($self, $id, "BODY.PEEK[]<" . $at . "." . $step . ">", "BODY[]<" . $at . ">");
+        my int $n = defined($d) ? length($d) : 0;
+        if ($n > 0 && !print($fh, $d)) {
+            IMAP::fail("cannot write the message: " . core::strerror(core::errno()));
+        }
+        $at = $at + $n;
+        if ($n < $step) {
+            last;
+        }
+    }
+    return $at;
+}
+
+private func envelope_addresses(scalar $l) scalar {
+    my array @o = ();
+    if (ref($l) eq "ARRAY") {
+        foreach my $a (@{$l}) {
+            # (name, route, mailbox, host); without a host it marks a group
+            if (ref($a) eq "ARRAY" && scalar(@{$a}) >= 4 && defined($a->[3]) && ref($a->[2]) eq "" && ref($a->[3]) eq "" && ref($a->[0]) eq "") {
+                my hash %one = ("name" => defined($a->[0]) ? IMAP::Message::decode_words($a->[0]) : "",
+                    "address" => IMAP::Message::to_text((defined($a->[2]) ? $a->[2] : "") . "@" . $a->[3], ""));
+                push(@o, \%one);
+            }
+        }
+    }
+    return \@o;
+}
+
+func info(scalar $self, scalar $uids) array {
+    my array @out = ();
+    foreach my $m ($self->fetch($uids, "FLAGS", "RFC822.SIZE", "INTERNALDATE", "ENVELOPE")) {
+        my scalar $e = ref($m->{"ENVELOPE"}) eq "ARRAY" ? $m->{"ENVELOPE"} : [];
+        my scalar $subj = $e->[1];
+        my scalar $mid = $e->[9];
+        my str $size = defined($m->{"RFC822.SIZE"}) ? "" . $m->{"RFC822.SIZE"} : "0";
+        my hash %i = ("uid" => $m->{"UID"}, "flags" => IMAP::strings($m->{"FLAGS"}),
+            "size" => $size =~ /^[0-9]{1,18}$/ ? int($size) : 0,
+            "date" => defined($m->{"INTERNALDATE"}) ? "" . $m->{"INTERNALDATE"} : "",
+            "subject" => defined($subj) && ref($subj) eq "" ? IMAP::Message::decode_words($subj) : "",
+            "message_id" => defined($mid) && ref($mid) eq "" ? IMAP::Message::to_text($mid, "") : "",
+            "from" => IMAP::envelope_addresses($e->[2]), "to" => IMAP::envelope_addresses($e->[5]));
+        push(@out, \%i);
+    }
+    return @out;
+}
+
+# ------------------------------------------------------------------
+# changing
+
+private func flag_arg(scalar $f) str {
+    my str $t = defined($f) ? "" . $f : "";
+    if ($t !~ /^\\?[A-Za-z0-9\$_.!#&'+,\/:;<=>?@^`|~-]+$/ || index($t, "\n") >= 0) {
+        IMAP::fail("'" . IMAP::clean($t) . "' is not a flag");
+    }
+    return $t;
+}
+
+private func flag_list(array @flags) str {
+    my array @f = ();
+    foreach my $x (@flags) {
+        push(@f, IMAP::flag_arg($x));
+    }
+    return "(" . join(" ", @f) . ")";
+}
+
+private func store(scalar $self, scalar $uids, str $how, array @flags) void {
+    IMAP::need_writable($self);
+    my str $f = IMAP::flag_list(@flags);
+    foreach my str $set (IMAP::sets($uids)) {
+        IMAP::command($self, "STORE", ["UID STORE " . $set . " " . $how . "FLAGS.SILENT " . $f]);
+    }
+}
+
+func add_flags(scalar $self, scalar $uids, scalar ...@flags) void { IMAP::store($self, $uids, "+", @flags); }
+func remove_flags(scalar $self, scalar $uids, scalar ...@flags) void { IMAP::store($self, $uids, "-", @flags); }
+func set_flags(scalar $self, scalar $uids, scalar ...@flags) void { IMAP::store($self, $uids, "", @flags); }
+
+func copy(scalar $self, scalar $uids, scalar $folder) void {
+    IMAP::need_folder($self);
+    my scalar $to = IMAP::folder_arg($folder);
+    foreach my str $set (IMAP::sets($uids)) {
+        IMAP::command($self, "COPY", ["UID COPY " . $set . " ", $to]);
+    }
+}
+
+func move(scalar $self, scalar $uids, scalar $folder) void {
+    IMAP::need_writable($self);
+    my scalar $to = IMAP::folder_arg($folder);
+    my int $have = $self->has("MOVE");
+    if (!$have && !$self->has("UIDPLUS")) {
+        IMAP::fail("the server cannot move messages (it has neither MOVE nor UIDPLUS)");
+    }
+    foreach my str $set (IMAP::sets($uids)) {
+        if ($have) {
+            IMAP::command($self, "MOVE", ["UID MOVE " . $set . " ", $to]);
+        } else {
+            IMAP::command($self, "COPY", ["UID COPY " . $set . " ", $to]);
+            IMAP::command($self, "STORE", ["UID STORE " . $set . " +FLAGS.SILENT (\\Deleted)"]);
+            IMAP::command($self, "EXPUNGE", ["UID EXPUNGE " . $set]);
+        }
+    }
+}
+
+func expunge(scalar $self, scalar ...@uids) void {
+    IMAP::need_writable($self);
+    if (scalar(@uids) == 0) {
+        IMAP::command($self, "EXPUNGE", ["EXPUNGE"]);
+        return;
+    }
+    if (scalar(@uids) > 1) {
+        IMAP::fail("expunge takes one argument: a UID, a range or an array reference");
+    }
+    my array @sets = IMAP::sets($uids[0]);
+    if (!$self->has("UIDPLUS")) {
+        IMAP::fail("the server cannot expunge single messages (no UIDPLUS)");
+    }
+    foreach my str $set (@sets) {
+        IMAP::command($self, "EXPUNGE", ["UID EXPUNGE " . $set]);
+    }
+}
+
+func append(scalar $self, scalar $folder, scalar $message, scalar ...@opts) scalar {
+    if (scalar(@opts) % 2 == 1) {
+        IMAP::fail("append() takes a folder, a message and NAME => VALUE pairs");
+    }
+    my hash %o = @opts;
+    foreach my str $k (keys(%o)) {
+        if ($k ne "flags" && $k ne "date") {
+            IMAP::fail("unknown option '" . $k . "' for append");
+        }
+    }
+    my array @p = ("APPEND ", IMAP::folder_arg($folder), " ");
+    if (defined($o{"flags"})) {
+        if (ref($o{"flags"}) ne "ARRAY") {
+            IMAP::fail("flags must be an array reference");
+        }
+        push(@p, IMAP::flag_list(@{$o{"flags"}}) . " ");
+    }
+    if (defined($o{"date"})) {
+        if ("" . $o{"date"} !~ /^[0-9]{1,12}$/) {
+            IMAP::fail("date must be seconds since 1970");
+        }
+        my array @m = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+        my scalar $t = core::gmtime(int($o{"date"}));
+        push(@p, sprintf("\"%2d-%s-%04d %02d:%02d:%02d +0000\" ", $t->{"mday"}, $m[$t->{"mon"}], $t->{"year"} + 1900, $t->{"hour"}, $t->{"min"}, $t->{"sec"}));
+    }
+    if (!defined($message) || "" . $message eq "") {
+        IMAP::fail("append needs a message");
+    }
+    my str $msg = IMAP::bytes_of($message);
+    if (index($msg, core::byte(0)) >= 0) {
+        IMAP::fail("a message cannot hold a NUL byte");
+    }
+    if ($msg =~ /(^|[^\r])\n/) {
+        $msg =~ s/\r?\n/\r\n/g;
+    }
+    push(@p, IMAP::lit($msg));
+    my scalar $r = IMAP::command($self, "APPEND", \@p);
+    return $r->{"text"} =~ /^OK \[APPENDUID [0-9]+ ([0-9]{1,10})\]/i ? int($1) : undef;
+}
+
+# ------------------------------------------------------------------
+# news
+
+private func take_events(scalar $self) array {
+    my array @e = @{$self->{"events"}};
+    $self->{"events"} = [];
+    return @e;
+}
+
+func noop(scalar $self) array {
+    IMAP::command($self, "NOOP", ["NOOP"]);
+    return IMAP::take_events($self);
+}
+
+func idle(scalar $self, scalar $seconds) array {
+    IMAP::need_folder($self);
+    if (!defined($seconds) || "" . $seconds !~ /^[0-9]+(\.[0-9]+)?$/) {
+        IMAP::fail("idle needs a number of seconds");
+    }
+    if (!$self->has("IDLE")) {
+        IMAP::fail("the server does not support IDLE");
+    }
+    my int $end = core::mono_ms() + int($seconds * 1000);
+    while (1) {
+        # servers end an IDLE that lasts half an hour
+        my int $now = core::mono_ms();
+        my int $until = $end - $now > 1500000 ? $now + 1500000 : $end;
+        my array @e = IMAP::idle_once($self, $until);
+        if (scalar(@e) > 0 || core::mono_ms() >= $end) {
+            return @e;
+        }
+    }
+    return ();
+}
+
+private func idle_once(scalar $self, int $until) array {
+    $self->{"tag"} = $self->{"tag"} + 1;
+    $self->{"left"} = $self->{"max"};
+    $self->{"events"} = [];
+    IMAP::put($self, "S" . $self->{"tag"} . " IDLE\r\n");
+    my int $going = 0;
+    while (scalar(@{$self->{"events"}}) == 0) {
+        if ($going == 1) {
+            my int $left = $until - core::mono_ms();
+            if ($left <= 0 && index($self->{"buf"}, "\n", $self->{"pos"}) < 0) {
+                last;
+            }
+            $self->{"sock"}->timeout($left < 1 ? 0.001 : $left / 1000.0);
+        }
+        my scalar $r = IMAP::read_response($self, $going);
+        if (defined($self->{"sock"})) {
+            $self->{"sock"}->timeout($self->{"timeout"});
+        }
+        if (!defined($r)) {
+            next;
+        }
+        if ($r->{"kind"} eq "+") {
+            $going = 1;
+        } elsif ($r->{"kind"} ne "*") {
+            IMAP::finish($self, "IDLE", $r, []);
+            IMAP::broken($self, "the server ended IDLE by itself");
+        } elsif ($r->{"word"} eq "BYE") {
+            IMAP::broken($self, "the server ended the session: " . IMAP::clean($r->{"line"}));
+        } else {
+            IMAP::note($self, $r);
+        }
+    }
+    IMAP::put($self, "DONE\r\n");
+    while (1) {
+        my scalar $r = IMAP::read_response($self);
+        if ($r->{"kind"} eq "+") {
+            next;           # news came before the go-ahead
+        }
+        if ($r->{"kind"} ne "*") {
+            IMAP::finish($self, "IDLE", $r, []);
+            last;
+        }
+        IMAP::note($self, $r);
+    }
+    return IMAP::take_events($self);
+}

@@ -4453,7 +4453,7 @@ StradaArray* strada_array_new(void) {
     av->head = 0;
     av->elements = sr_xmalloc(av->capacity * sizeof(StradaValue*));
     memset(av->elements, 0, av->capacity * sizeof(StradaValue*));
-    av->refcount = 1;
+    av->refcount = 1; av->move_gen = 0;
     return av;
 }
 
@@ -4500,7 +4500,7 @@ StradaArray* strada_array_new_cap(size_t cap) {
         av->capacity = cap;
         av->size = 0;
         av->head = 0;
-        av->refcount = 1;
+        av->refcount = 1; av->move_gen = 0;
         return av;
     }
     StradaArray *av = malloc(sizeof(StradaArray));
@@ -4508,7 +4508,7 @@ StradaArray* strada_array_new_cap(size_t cap) {
     av->size = 0;
     av->head = 0;
     av->elements = calloc(cap, sizeof(StradaValue*));
-    av->refcount = 1;
+    av->refcount = 1; av->move_gen = 0;
     return av;
 }
 
@@ -5764,7 +5764,7 @@ static inline void strada_hash_init(StradaHash *hv, size_t nbuckets) {
     hv->refcount = 1;
     hv->iter_index = 0;
     hv->index_dirty = 0;
-    hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0;
+    hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0; hv->move_gen = 0;
 }
 
 /* Register pool drains so valgrind sees them as freed at exit.
@@ -5893,7 +5893,7 @@ StradaHash* strada_hash_new_presized(int capacity) {
         hv->refcount = 1;
         hv->iter_index = 0;
         hv->index_dirty = 0;
-        hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0;
+        hv->seeded = HV_SEEDED_AT_BIRTH; hv->long_runs = 0; hv->move_gen = 0;
         return hv;
     }
 
@@ -16297,7 +16297,13 @@ int strada_regex_match_global(const char *str, const char *pattern, const char *
     if (*pos > subject_length) return 0;
 
     pcre2_match_data *match_data = strada_md_acquire(re);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, *pos, 0, match_data, NULL);
+    /* The next match of a loop over a string value: PCRE2 would check all of
+     * the text for valid UTF-8 each time. */
+    uint32_t mopt = 0;
+    if (*pos > 0 && strada_regex_subject_utf8 && str == strada_regex_subject_pv
+        && ((unsigned char)str[*pos] & 0xC0) != 0x80 && utf8_is_valid_cached(str, subject_length))
+        mopt = PCRE2_NO_UTF_CHECK;
+    int rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, *pos, mopt, match_data, NULL);
 
     if (rc >= 0) {
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);

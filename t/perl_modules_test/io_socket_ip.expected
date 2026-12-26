@@ -1,0 +1,17 @@
+hello
+peer 1 same port 1 domain 1 IO::Socket::IP
+end of file
+by name 1
+nobody: Connection refused
+IPv4 127.0.0.1 127.0.0.1
+write gave up, timed out 1
+accept timed out
+[::1]:80 = ::1 | 80
+example.com:http = example.com | http
+::1 = ::1 | undef
+[::1] = ::1 | undef
+h = h | undef
+1.2.3.4:5 = 1.2.3.4 | 5
+[::1]:80 h:80
+IO::Socket::IP: Foo is not supported
+--- stderr ---

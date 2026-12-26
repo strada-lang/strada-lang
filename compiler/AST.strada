@@ -989,6 +989,24 @@ func ast_rep_list(scalar $e) void {
     $e->{"left"} = $rl_wrap;
 }
 
+# A slice where one value is wanted is its last element (Perl): int((f())[2]),
+# $a[(0, 2)[1]]. (Operands, conditions and assignments: sem_rev_scalar and
+# the VM's vm_rev_scalar.)
+func ast_slice_scalar(scalar $n) void {
+    if ($n && ($n->{"type"} == NODE_ARRAY_SLICE() || $n->{"type"} == NODE_HASH_SLICE())) { $n->{"scalar_ctx"} = 1; }
+}
+
+# Does the builtin NAME take plain values only? (the ones that can do
+# something with an array, or that take an element as their target, do not)
+func builtin_takes_values(str $name) int {
+    if (builtin_max_args($name) < 2) { return 0; }
+    if (index(" pop shift size nsort keys values each clone dump dumper dumper_str typeof deref refto is_ref is_refto derefto reftype ", " " . $name . " ") >= 0) { return 0; }
+    if (index(" blessed reserve exists delete tied untie weaken inherit bless chomp chop deref_array deref_hash deref_set unlink sys::unlink ", " " . $name . " ") >= 0) { return 0; }
+    if (index(" async::all async::race async::select async::map sys::poll sys::setgroups sys::array_reserve scalar caller sys::weaken sys::release ", " " . $name . " ") >= 0) { return 0; }
+    if (index($name, "_argv") >= 0) { return 0; }
+    return 1;
+}
+
 func ast_add_arg(scalar $call, scalar $arg) void {
     my scalar $args = $call->{"args"};
     # a list-taking builtin or a user function takes (X) x N as a list
@@ -1026,6 +1044,10 @@ func ast_add_arg(scalar $call, scalar $arg) void {
                 $arg = ast_new_ref($arg, "$");
             }
         }
+    }
+    if ($arg && ($arg->{"type"} == NODE_ARRAY_SLICE() || $arg->{"type"} == NODE_HASH_SLICE())
+        && builtin_takes_values("" . $call->{"name"}) == 1) {
+        $arg->{"scalar_ctx"} = 1;
     }
     push($args, $arg);
     $call->{"arg_count"} = $call->{"arg_count"} + 1;
@@ -1144,6 +1166,7 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
 
 # Create array subscript
 func ast_new_subscript(scalar $arr, scalar $index) scalar {
+    ast_slice_scalar($index);
     my scalar $node = ast_new_node(NODE_SUBSCRIPT());
     $node->{"array"} = $arr;
     $node->{"index"} = $index;
@@ -1194,6 +1217,7 @@ func ast_new_deref_hash(scalar $ref_expr, scalar $key) scalar {
 
 # Create array dereference ($ref->[index])
 func ast_new_deref_array(scalar $ref_expr, scalar $index) scalar {
+    ast_slice_scalar($index);
     my scalar $node = ast_new_node(NODE_DEREF_ARRAY());
     $node->{"ref"} = $ref_expr;
     $node->{"index"} = $index;
@@ -1202,6 +1226,7 @@ func ast_new_deref_array(scalar $ref_expr, scalar $index) scalar {
 
 # Create scalar dereference ($$ref) or array/hash dereference (@{}, %{})
 func ast_new_deref_scalar(scalar $ref_expr, str $sigil) scalar {
+    ast_slice_scalar($ref_expr);
     my scalar $node = ast_new_node(NODE_DEREF_SCALAR());
     $node->{"ref"} = $ref_expr;
     $node->{"sigil"} = $sigil;

@@ -1,0 +1,132 @@
+# S3 against server.py: client URL KEYFILE DIR
+use lib "../../lib";
+use S3;
+use HTTP::Tiny;
+
+my scalar $s3;
+
+func refuse(str $what, scalar $f) void {
+    try { $f->(); say($what . ": NO ERROR"); } catch ($e) { print($what . ": " . $e); }
+}
+
+func hexkey(str $k) str { return core::unpack("H*", length($k) == core::byte_length($k) ? $k : core::pack("a*", $k)) . ""; }
+
+func main(int $argc, array @argv) int {
+    my str $url = $argv[1];
+    my str $dir = $argv[3];
+    my @cred = (AccessKey => "AKTEST", SecretKey => "se/cret+key", Region => "eu-test-1");
+    $s3 = S3->new(@cred, Endpoint => $url, PartSize => 5242880, Timeout => 20);
+
+    # --- buckets
+    $s3->create_bucket("bkt");
+    $s3->create_bucket("other");
+    say("buckets " . join(",", $s3->buckets()));
+    refuse("same again", func () { $s3->create_bucket("bkt"); });
+
+    # --- objects
+    say("etag " . $s3->put("bkt", "a.txt", "hello", content_type => "text/plain", metadata => { Owner => "me  two " }, headers => { "Cache-Control" => "no-cache" }));
+    my $o = $s3->get("bkt", "a.txt");
+    say(join("|", $o->{"content"}, $o->{"size"}, $o->{"etag"}, $o->{"type"}, $o->{"metadata"}->{"owner"}, $o->{"headers"}->{"cache-control"}));
+    say("ranges " . join("|", map { $s3->get("bkt", "a.txt", range => $_)->{"content"} } ("0-1", "3-", "-2")));
+    refuse("range", func () { $s3->get("bkt", "a.txt", range => "9-"); });
+    my $h = $s3->head("bkt", "a.txt");
+    say("head " . $h->{"size"} . " " . $h->{"type"} . " " . exists($h->{"content"}) . " none: " . defined($s3->head("bkt", "nope")) . " exists " . $s3->exists("bkt", "a.txt") . $s3->exists("bkt", "nope"));
+    refuse("get none", func () { $s3->get("bkt", "nope"); });
+    refuse("no bucket", func () { $s3->put("nobucket", "x", "y"); });
+    my str $bin = join("", map { core::byte($_) } (0 .. 255));
+    $s3->put("bkt", "bin", $bin);
+    say("bytes " . ($s3->get("bkt", "bin")->{"content"} eq $bin ? 1 : 0));
+    $s3->put("bkt", "empty", "");
+    say("empty [" . $s3->get("bkt", "empty")->{"content"} . "] " . $s3->head("bkt", "empty")->{"size"});
+    $s3->put("bkt", "text", "caf\x{e9} \x{263a}");
+    say("text " . $s3->get("bkt", "text")->{"size"} . " bytes");
+    say("copy " . $s3->copy("bkt", "a.txt", "other", "b +\x{fc}.txt") . " " . $s3->head("other", "b +\x{fc}.txt")->{"metadata"}->{"owner"});
+    $s3->copy("other", "b +\x{fc}.txt", "other", "c", metadata => { x => "1" }, content_type => "a/b");
+    $h = $s3->head("other", "c");
+    say("copied with new data " . $h->{"type"} . " " . join(",", map { $_ . "=" . $h->{"metadata"}->{$_} } keys(%{$h->{"metadata"}})));
+    refuse("copy of nothing", func () { $s3->copy("bkt", "nope", "other", "d"); });
+    refuse("copy that fails late", func () { S3->new(@cred, Endpoint => $url, Retries => 0)->copy("bkt", "a.txt", "bkt", "fault/copy"); });
+
+    # --- files
+    my $sb = sb::new();
+    foreach my int $i (1 .. 12000) { sb::append($sb, sprintf("%05d", $i) . $bin x 4); }
+    my str $big = sb::to_string($sb);       # 12348000 bytes
+    core::spew($dir . "/big", $big);
+    say("file in parts " . $s3->put_file("bkt", "big", $dir . "/big", metadata => { n => "3" }) . " " . $s3->head("bkt", "big")->{"size"} . " " . $s3->head("bkt", "big")->{"metadata"}->{"n"});
+    say("get_file " . $s3->get_file("bkt", "big", $dir . "/copy") . " " . (core::slurp($dir . "/copy") eq $big ? "same" : "DIFFERENT"));
+    core::spew($dir . "/exact", core::byte_substr($big, 0, 10485760));
+    say("exactly two parts " . $s3->put_file("bkt", "exact", $dir . "/exact") . " " . $s3->head("bkt", "exact")->{"size"});
+    core::spew($dir . "/zero", "");
+    $s3->put_file("bkt", "zero", $dir . "/zero");
+    say("empty file " . $s3->get_file("bkt", "zero", $dir . "/zero2") . " " . core::file_size($dir . "/zero2"));
+    my int $sent = 0;
+    my str $etag = $s3->put_stream("bkt", "stream", func () {
+        if ($sent >= length($big)) { return undef; }
+        my str $p = core::byte_substr($big, $sent, 700001);
+        $sent = $sent + length($p);
+        return $p;
+    });
+    say("stream " . $etag . " " . ($s3->get("bkt", "stream")->{"content"} eq $big ? "same" : "DIFFERENT"));
+    $s3->put_stream("bkt", "small", func () { return $sent > 0 ? do { $sent = 0; "x\x{263a}"; } : ""; });
+    say("small stream " . $s3->get("bkt", "small")->{"size"});
+    refuse("stream that dies", func () { my int $n = 0; $s3->put_stream("bkt", "never", func () { $n = $n + 1; if ($n > 8) { die("disk gone\n"); } return core::byte_substr($big, 0, 1000000); }); });
+    refuse("part 2 fails", func () { $s3->put_file("bkt", "fault/part2", $dir . "/big"); });
+    say("not stored " . $s3->exists("bkt", "never") . $s3->exists("bkt", "fault/part2"));
+    core::spew($dir . "/keep", "old");
+    refuse("get_file none", func () { $s3->get_file("bkt", "nope", $dir . "/keep"); });
+    refuse("get_file broken", func () { $s3->get_file("bkt", "fault/drop-always", $dir . "/keep"); });
+    say("kept " . core::slurp($dir . "/keep") . ", left behind: " . join(",", grep { $_ =~ /part/ } @{[core::readdir($dir)]}));
+    refuse("get_file nowhere", func () { $s3->get_file("bkt", "a.txt", $dir . "/nodir/x"); });
+    say("broken off once " . $s3->get_file("bkt", "fault/drop", $dir . "/keep") . " " . core::slurp($dir . "/keep"));
+
+    # --- errors
+    $s3->put("bkt", "fault/503-once", "x");
+    say("retried");
+    refuse("always 500", func () { S3->new(@cred, Endpoint => $url, Retries => 1)->put("bkt", "fault/500", "x"); });
+    refuse("moved", func () { $s3->put("bkt", "fault/region", "x"); });
+    refuse("wrong secret", func () { S3->new(AccessKey => "AKTEST", SecretKey => "x", Region => "eu-test-1", Endpoint => $url)->get("bkt", "a.txt"); });
+    refuse("list that never ends", func () { $s3->list("loop"); });
+    refuse("not XML", func () { $s3->list("garbage"); });
+    refuse("nobody there", func () { S3->new(@cred, Endpoint => "http://127.0.0.1:1", Retries => 0)->buckets(); });
+    say("session token " . S3->new(@cred, SessionToken => "to/k+en==", Endpoint => $url)->get("bkt", "a.txt")->{"content"});
+
+    # --- many odd keys: store, read back, list, sign, delete
+    my @keys = map { core::pack("H*", $_) } grep { $_ ne "" } split("\n", core::slurp($argv[2]));
+    my int $bad = 0;
+    my $urls = core::open($dir . "/urls", "w");
+    my @aws = (S3->new(@cred), S3->new(@cred, SessionToken => "to/k+en=="));
+    my $path = S3->new(@cred, Endpoint => "http://localhost:9000");
+    my hash %q = ("response-content-disposition" => "attachment; filename=\"a b+c.txt\"");
+    foreach my $k (@keys) {
+        # the module takes text or its UTF-8 bytes
+        $s3->put("bkt", core::pack("U0a*", $k), $k);
+        if ($s3->get("bkt", $k)->{"content"} ne $k) { $bad = $bad + 1; }
+        my str $hex = join("", map { sprintf("%02x", core::get_byte($k, $_)) } (0 .. length($k) - 1));
+        print($urls, "host - get_object " . $hex . " " . $aws[0]->presign("GET", "bkt", $k, query => \%q, expires => 60) . "\n");
+        print($urls, "host to/k+en== put_object " . $hex . " " . $aws[1]->presign("PUT", "bkt", $k) . "\n");
+        print($urls, "path - delete_object " . $hex . " " . $path->presign("DELETE", "bkt", $k) . "\n");
+    }
+    core::close($urls);
+    say(scalar(@keys) . " keys stored and read, " . $bad . " wrong");
+    my @l = $s3->list("bkt", prefix => "k/");
+    say("listed " . scalar(@l) . " " . (join("\n", sort(map { my str $x = $_->{"key"}; core::pack("a*", $x); } @l)) eq join("\n", sort(@keys)) ? "the same keys" : "DIFFERENT KEYS"));
+    say("first of them " . join(" ", map { $_ . "=" . $l[0]->{$_} } sort(grep { $_ ne "key" } keys(%{$l[0]}))));
+    my @m = $s3->list("bkt", prefix => "k/", max => 100);
+    say("max " . scalar(@m) . " max 0 " . scalar(@{[$s3->list("bkt", max => 0)]}) . " after " . scalar(@{[$s3->list("bkt", prefix => "k/", start_after => $m[99]->{"key"})]}));
+    my $http = HTTP::Tiny->new();
+    my $res = $http->get($s3->presign("GET", "bkt", $keys[3], query => \%q));
+    say("signed URL " . $res->{"status"} . " " . ($res->{"content"} eq $keys[3] ? 1 : 0) . " " . $res->{"headers"}->{"content-disposition"});
+    say("signed PUT " . $http->put($s3->presign("PUT", "bkt", "via url"), { content => "z" })->{"status"} . " " . $s3->get("bkt", "via url")->{"content"});
+    $s3->delete_many("bkt", \@keys);
+    say("left " . scalar(@{[$s3->list("bkt", prefix => "k/")]}));
+    refuse("delete_many", func () { $s3->delete_many("bkt", ["fault/undeletable"]); });
+    my $p = $s3->list_page("bkt", delimiter => "/");
+    say("page " . join(" ", map { $_->{"key"} } @{$p->{"objects"}}) . " / " . join(" ", @{$p->{"prefixes"}}) . " next " . defined($p->{"next"}));
+
+    $s3->delete("bkt", "nope");
+    refuse("not empty", func () { $s3->delete_bucket("bkt"); });
+    $s3->delete_many("bkt", [map { $_->{"key"} } $s3->list("bkt")]);
+    $s3->delete_bucket("bkt");
+    say("buckets " . join(",", $s3->buckets()));
+    return 0;
+}

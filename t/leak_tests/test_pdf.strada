@@ -1,0 +1,89 @@
+# PDF: a document with everything in it, made twice, and errors half-way.
+use lib "lib";
+use PDF;
+
+func fails(scalar $f) void {
+    try { $f->(); say("wrong"); } catch ($e) { }
+}
+
+# a font with a square for A, a triangle for U+1F600 and both for U+00C4
+func font(hash %change) str {
+    my str $sq = core::pack("n*", 1, 100, 0, 600, 700, 3, 0) . core::pack("C*", 1, 1, 1, 1) . core::pack("n*", 100, 500, 0, 65036, 0, 0, 700, 0);
+    my str $tri = core::pack("n*", 1, 0, 0, 500, 500, 2, 0) . core::pack("C*", 1, 1, 1, 0) . core::pack("n*", 0, 250, 250, 0, 500, 65036) . core::pack("n", 0);
+    my str $both = core::pack("n*", 65535, 0, 0, 600, 700) . core::pack("n*", 0x22, 1) . core::pack("C*", 0, 0) . core::pack("n*", 0x02, 2) . core::pack("C*", 5, 5);
+    my array @g = ($sq, $sq, $tri, $both, $sq);
+    my array @loca = (0);
+    my str $glyf = "";
+    foreach my str $x (@g) {
+        $x = $x . ("\x00" x ((4 - core::byte_length($x) % 4) % 4));
+        $glyf = $glyf . $x;
+        push(@loca, core::byte_length($glyf));
+    }
+    my str $name = "TinyFont";
+    my hash %t = (
+        "head" => core::pack("N4n2x16n4nnnnn", 0x10000, 0x10000, 0, 0x5F0F3CF5, 0, 1000, 0, 0, 600, 700, 0, 8, 2, 1, 0),
+        "hhea" => core::pack("Nn3x24n", 0x10000, 800, 65336, 0, 3),
+        "maxp" => core::pack("Nn", 0x10000, 5) . ("\x00" x 26),
+        "hmtx" => core::pack("n*", 500, 0, 700, 100, 600, 0, 0, 0),
+        "loca" => core::pack("N*", @loca),
+        "glyf" => $glyf,
+        "cmap" => core::pack("nnnnN", 0, 1, 3, 10, 12) . core::pack("nnNNN", 12, 0, 16 + 12 * 4, 0, 4)
+            . core::pack("N*", 0x20, 0x20, 4, 0x41, 0x41, 1, 0xC4, 0xC4, 3, 0x1F600, 0x1F600, 2),
+        "name" => core::pack("n3", 0, 1, 18) . core::pack("n6", 3, 1, 0x409, 6, length($name), 0) . $name,
+        "OS/2" => core::pack("n5", 4, 500, 400, 5, 0) . ("\x00" x 78) . core::pack("n4", 700, 0, 0, 0),
+    );
+    foreach my str $k (keys(%change)) {
+        if (defined($change{$k})) { $t{$k} = $change{$k}; } else { delete($t{$k}); }
+    }
+    return PDF::TrueType::_font_file(\%t);
+}
+
+func chunk(str $k, str $b) str {
+    return core::pack("N", core::byte_length($b)) . $k . $b . core::pack("N", core::crc32($k . $b));
+}
+
+func png(int $w, int $h, int $bits, int $type, str $raw, str $more = "", int $inter = 0) str {
+    return core::pack("C*", 137, 80, 78, 71, 13, 10, 26, 10) . chunk("IHDR", core::pack("NNC5", $w, $h, $bits, $type, 0, 0, $inter)) . $more
+        . chunk("IDAT", PDF::Image::zlib($raw)) . chunk("IEND", "");
+}
+
+func main() int {
+    my int $round = 0;
+    while ($round < 3) {
+        my $pdf = PDF->new({ size => "A6", margin => 20, title => "é", compress => $round % 2 });
+        my $f = $pdf->font_data(font());
+        $pdf->header(func ($p, $n, $all) { $p->text(20, 15, $n . "/" . $all, { size => 6 }); });
+        my $p = $pdf->page();
+        $p->text(20, 30, "AÄ", { font => $f, underline => 1, link => "https://example.com/" });
+        $p->text(20, 30, "α", { font => "Symbol", rotate => 10 });
+        $p->text(20, 30, "Text", { font => "Times-Roman", link => $p });
+        $p->text_box(20, 50, 80, "some words to be broken into lines", { align => "justify" });
+        $p->rect(1, 1, 2, 2, { fill => "#112233", stroke => "#000000", dash => [1, 2] });
+        $p->ellipse(9, 9, 2, 2); $p->polygon([[1, 1], [2, 2], [3, 1]]); $p->line(1, 1, 2, 2);
+        $p->image($pdf->image_data(png(2, 2, 8, 6, core::pack("C*", 0, 1, 2, 3, 4, 5, 6, 7, 8, 1, 9, 10, 11, 12, 13, 14, 15, 16))), 1, 1);
+        $p->image($pdf->image_data(png(3, 1, 4, 3, core::pack("C*", 4, 1, 32), chunk("PLTE", "abcdefghi") . chunk("tRNS", "ab"))), 1, 1);
+        $p->image($pdf->image_data(png(1, 1, 16, 0, core::pack("C*", 1, 1, 32), chunk("tRNS", "ab"))), 1, 1);
+        $pdf->paragraph("words " x 300);
+        my array @rows = map { ["r" . $_, { text => "cell " x $_, align => "right" }]; } (1 .. 20);
+        $pdf->table(\@rows, { header => ["a", "b"], stripe => "#EEEEEE", header_style => { fill => "#CCCCCC" } });
+        $pdf->table([["tall", "l\n" x 60]]);
+        my str $a = $pdf->to_string();
+        if ($a ne $pdf->to_string()) { say("differs"); }
+        fails(func () { $p->text(1, 1, "日"); });
+        fails(func () { $p->text(1, 1, "a", { colour => 1 }); });
+        fails(func () { $pdf->table([["a"], ["b"], ["c", "d"]], { header => ["h"] }); });
+        fails(func () { $pdf->font_data(font("cmap" => undef)); });
+        fails(func () { $pdf->font_data(core::byte_substr(font(), 0, 250)); });
+        fails(func () { $pdf->image_data(png(9, 9, 8, 0, "ab")); });
+        fails(func () { $pdf->save("/no/such/x.pdf"); });
+        my $q = PDF->new();
+        $q->page();
+        my int $calls = 0;
+        $q->footer(func ($p, $n, $all) { $calls++; if ($calls < 2) { throw "stop"; } });
+        fails(func () { $q->to_string(); });
+        $q->to_string();
+        $round++;
+    }
+    say("done");
+    return 0;
+}

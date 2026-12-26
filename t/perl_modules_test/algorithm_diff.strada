@@ -1,0 +1,95 @@
+# Algorithm::Diff. The expected output is that of Perl's Algorithm::Diff
+# 1.201 from a translation of this program (2026-12-26); the lines after
+# "--- errors" are this module's own messages.
+use Algorithm::Diff qw(LCS LCS_length LCSidx diff sdiff compact_diff traverse_sequences traverse_balanced prepare);
+
+our int $seed = 1;
+func rnd(int $n) int { $seed = ($seed * 1103515245 + 12345) % 2147483648; return ($seed >> 8) % $n; }
+
+func items(int $max, int $kinds) array {
+    my array @l = ();
+    my int $n = rnd($max + 1);
+    my int $i = 0;
+    while ($i < $n) { push(@l, substr("abcdefghijklmnopABCDEFGH", rnd($kinds), 1)); $i++; }
+    return @l;
+}
+
+func rows(array @r) str { return join(";", map { join(",", @{$_}); } @r); }
+
+func events(scalar $a, scalar $b, int $all) str {
+    my str $o = "";
+    my %c = (MATCH => func ($i, $j) { $o .= "M" . $i . "," . $j . " "; },
+        DISCARD_A => func ($i, $j) { $o .= "A" . $i . "," . $j . " "; },
+        DISCARD_B => func ($i, $j) { $o .= "B" . $i . "," . $j . " "; });
+    if ($all) {
+        $c{"A_FINISHED"} = func ($i) { $o .= "AF" . $i . " "; };
+        $c{"B_FINISHED"} = func ($i) { $o .= "BF" . $i . " "; };
+    }
+    traverse_sequences($a, $b, \%c);
+    $o .= "| ";
+    if ($all) { $c{"CHANGE"} = func ($i, $j) { $o .= "C" . $i . "," . $j . " "; }; }
+    traverse_balanced($a, $b, \%c);
+    return $o;
+}
+
+func show(scalar $a, scalar $b) str {
+    my str $o = "a " . join(" ", @{$a}) . "\nb " . join(" ", @{$b}) . "\n";
+    foreach my $k ([], [func ($v, $x) { return lc($v) . $x; }, "z"]) {
+        my ($p, $q) = LCSidx($a, $b, @{$k});
+        $o .= "idx " . join(" ", @{$p}) . " : " . join(" ", @{$q}) . "\n";
+        $o .= "lcs " . join(" ", LCS($a, $b, @{$k})) . " " . LCS_length($a, $b, @{$k}) . "\n";
+        $o .= "diff " . join(" / ", map { rows(@{$_}); } diff($a, $b, @{$k})) . "\n";
+        $o .= "sdiff " . rows(sdiff($a, $b, @{$k})) . "\n";
+        $o .= "compact " . join(" ", compact_diff($a, $b, @{$k})) . "\n";
+        my ($p2, $q2) = LCSidx($a, prepare($b, @{$k}), @{$k});
+        $o .= "prepared " . join(" ", @{$p2}) . " : " . join(" ", @{$q2}) . "\n";
+    }
+    $o .= events($a, $b, 0) . "\n" . events($a, $b, 1) . "\n";
+    my $d = Algorithm::Diff->new($a, $b, { keyGen => func ($v) { return lc($v); } });
+    $d->Base(1);
+    while ($d->Next()) {
+        $o .= "hunk " . join(" ", $d->Diff(), scalar($d->Same()), $d->Same(), "|", $d->Items(1), "|", $d->Items(2),
+            "|", $d->Range(1), "|", $d->Range(2, 5), "|", scalar($d->Range(2)),
+            $d->Get("min1 Max1 0min2 7max2 items1 range2 base diff same")) . "\n";
+    }
+    while ($d->Prev()) { $o .= "back " . $d->Min(1) . " "; }
+    return $o . "\n";
+}
+
+func wrong(str $what, scalar $f) void {
+    try { $f->(); say($what . ": accepted"); } catch ($e) { say($what . ": " . $e); }
+}
+
+func main() int {
+    my @a = qw(a b c e h j l m n p);
+    my @b = qw(b c d e f j k l m r s t);
+    print(show(\@a, \@b));
+    print(show([], [])); print(show(["x"], [])); print(show([], ["x", "y"])); print(show(["", "0", ""], ["0", "", "0"]));
+    my int $crc = 0;
+    my int $n = 0;
+    while ($n < 150) {
+        my @x = items(25, 2 + $n % 20);
+        my @y = $n % 2 ? items(25, 2 + $n % 20) : (@x, items(3, 5));
+        if ($n % 4 == 0) { splice(@y, rnd(5), rnd(4), items(3, 24)); }
+        my str $o = show(\@x, \@y);
+        $crc = core::crc32($crc . $o);
+        if ($n % 50 == 7) { print($o); }
+        $n++;
+    }
+    say("150 pairs: " . $crc);
+    # large: equal lines that repeat, changes all over
+    @a = (); my int $i = 0;
+    while ($i < 6000) { push(@a, $i % 3 ? "line " . $i : "}"); $i++; }
+    @b = @a; $i = 0;
+    while ($i < 60) { my int $at = rnd(5900); if ($i % 3 == 0) { splice(@b, $at, 1); } elsif ($i % 3 == 1) { $b[$at] = "}"; } else { splice(@b, $at, 0, "}", "new"); } $i++; }
+    my ($p, $q) = LCSidx(\@a, \@b);
+    say("large: " . scalar(@{$p}) . " " . core::crc32(join(" ", @{$p}) . ":" . join(" ", @{$q})));
+    say("--- errors");
+    wrong("not a list", func () { LCS("abc", ["a"]); });
+    wrong("callback name", func () { traverse_sequences(["a"], ["b"], { MATCHES => func ($i, $j) { } }); });
+    wrong("option", func () { Algorithm::Diff->new(["a"], ["b"], { keygen => 1 }); });
+    wrong("no hunk", func () { Algorithm::Diff->new(["a"], ["b"])->Items(1); });
+    wrong("sequence", func () { my $d = Algorithm::Diff->new(["a"], ["b"]); $d->Next(); $d->Min(3); });
+    wrong("Get", func () { my $d = Algorithm::Diff->new(["a"], ["b"]); $d->Next(); my @x = $d->Get("min1 nope"); });
+    return 0;
+}

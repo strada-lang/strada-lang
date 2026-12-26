@@ -1,0 +1,904 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+S3 - store and fetch objects in Amazon S3 and compatible storage
+
+=head1 SYNOPSIS
+
+    use S3;
+    use IO::Socket::SSL;          # needed for https
+
+    my $s3 = S3->new(AccessKey => $id, SecretKey => $secret, Region => "eu-central-1");
+    # another provider, or a server of your own:
+    # S3->new(..., Endpoint => "https://storage.example.com:9000");
+
+    $s3->put("bucket", "notes/a.txt", "hello", content_type => "text/plain");
+    say($s3->get("bucket", "notes/a.txt")->{"content"});
+
+    $s3->put_file("bucket", "backup.tar", "/tmp/backup.tar");     # any size
+    $s3->get_file("bucket", "backup.tar", "/tmp/copy.tar");
+
+    foreach my $o ($s3->list("bucket", prefix => "notes/")) {
+        say($o->{"key"} . " " . $o->{"size"});
+    }
+    my str $url = $s3->presign("GET", "bucket", "notes/a.txt", expires => 600);
+    $s3->delete("bucket", "notes/a.txt");
+
+=head1 DESCRIPTION
+
+A client for the S3 protocol over L<HTTP::Tiny>, with AWS signature version 4.
+Every request carries a checksum of its body in the signature. What goes wrong
+throws C<"S3: ..."> with the server's error code and message. Contents are
+bytes; keys are text and are sent as UTF-8.
+
+=head2 S3->new(NAME => VALUE, ...)
+
+C<AccessKey> and C<SecretKey> are required (they are not read from the
+environment or from files). C<SessionToken>: for temporary credentials.
+C<Region>: default C<"us-east-1">. C<Endpoint>: C<"http[s]://HOST[:PORT]">, default
+Amazon's for the region. C<PathStyle>: 1 puts the bucket into the path, 0 into
+the host name; default 1 with an Endpoint, else 0. Bucket names that cannot be
+part of a host name always go into the path. C<Timeout>: seconds, default 60.
+C<PartSize>: bytes, default 8388608, at least 5242880; larger files are sent in
+parts of this size. C<Retries>: how often a request is repeated after a
+server error (500, 502, 503, 504) or a lost connection, default 2.
+C<HTTP>: a hash reference of further L<HTTP::Tiny> attributes, such as
+C<https_proxy> or C<SSL_options>. Any other name is an error.
+
+=head2 Objects
+
+C<put(BUCKET, KEY, BYTES, OPTIONS)> stores an object and returns its ETag.
+Options: C<content_type> (default application/octet-stream), C<metadata> (hash
+reference; printable ASCII), C<headers> (hash reference of other headers, such as
+C<Cache-Control> or C<x-amz-storage-class>).
+
+C<put_file(BUCKET, KEY, PATH, OPTIONS)>: the same from a file. Files larger than
+PartSize go up in parts; when that fails, the parts sent so far are removed.
+
+C<put_stream(BUCKET, KEY, CODE, OPTIONS)>: CODE is called for piece after piece
+until it returns "" or undef; the total length need not be known.
+
+C<get(BUCKET, KEY, OPTIONS)> returns a hash reference: C<content>, C<size>,
+C<etag>, C<type>, C<modified> (as the server says it), C<metadata>, C<headers>. Option
+C<range>: C<"0-99">, C<"100-">, C<"-50">.
+
+C<get_file(BUCKET, KEY, PATH)> writes the object to PATH without holding it in
+memory and returns its size. PATH appears, or is replaced, only when everything
+has arrived.
+
+C<head(BUCKET, KEY)>: what get() returns without the content; undef when there is
+no such object. C<exists(BUCKET, KEY)>: 1 or 0.
+
+C<delete(BUCKET, KEY)>: no error when the object does not exist (S3's rule).
+C<delete_many(BUCKET, KEYS)>: KEYS is an array reference of any length.
+
+C<copy(BUCKET, KEY, TO_BUCKET, TO_KEY, OPTIONS)>: on the server, up to 5 GB. The
+copy keeps type and metadata of the original; with C<metadata> or C<content_type>
+it gets both from the options instead. Returns the ETag.
+
+=head2 Lists
+
+C<list(BUCKET, OPTIONS)>: hash references with C<key>, C<size>, C<etag>, C<modified>,
+C<storage_class>, in the server's order, from as many requests as it takes.
+Options: C<prefix>, C<start_after>, C<max> (stop after this many).
+
+C<list_page(BUCKET, OPTIONS)>: one request: C<{objects, prefixes, next}>. Options as
+above plus C<delimiter> (C<"/"> makes prefixes behave like folders), C<page_size> (up
+to 1000) and C<token> (C<next> of the page before; undef at the end).
+
+=head2 Buckets
+
+C<buckets()>: a list of names. C<create_bucket(NAME)>, C<delete_bucket(NAME)>.
+
+=head2 Signed URLs
+
+C<presign(METHOD, BUCKET, KEY, OPTIONS)>: a URL that lets whoever has it make this
+one request, without credentials. C<expires>: seconds, default 3600, at most
+604800. C<query>: a hash reference of parameters that are part of it, such as
+C<response-content-disposition>. No request is made.
+
+=head2 S3::signature(HASHREF)
+
+The signing step alone: C<method>, C<path> (already escaped), C<query> (hash
+reference, not escaped), C<headers> (hash reference, C<host> included),
+C<payload_hash>, C<access_key>, C<secret_key>, C<region>, C<service>, C<time> (seconds).
+Returns C<{signature, authorization, signed_headers, canonical_request}>.
+
+=head1 LIMITS
+
+No versioning, ACL, policy, lifecycle, encryption or tagging calls (their
+headers can be given in C<headers>). No signature version 2, no
+S3 Express, no access points. Parts are sent one after the other.
+
+=head1 SEE ALSO
+
+L<HTTP::Tiny>, L<IO::Socket::SSL>, L<Digest::SHA>
+
+=cut
+
+package S3;
+version "1.0.0";
+
+use HTTP::Tiny;
+use Digest::SHA;
+use Digest::MD5;
+use MIME::Base64;
+use XML;
+
+private func fail(str $text) void {
+    die("S3: " . $text . "\n");
+}
+
+private func bytes_of(scalar $s) str {
+    my str $t = "" . $s;
+    return length($t) == core::byte_length($t) ? $t : core::pack("a*", $t);
+}
+
+# Percent-encoding as signature version 4 wants it: everything but the
+# unreserved characters, and "/" when $slash is 1
+private func esc(scalar $text, int $slash) str {
+    my str $s = S3::bytes_of($text);
+    if ($s =~ /^[A-Za-z0-9._~-]*$/ && index($s, "\n") < 0) {
+        return $s;
+    }
+    my scalar $sb = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c =~ /[A-Za-z0-9._~-]/ || ($c eq "/" && $slash == 1)) {
+            sb::append($sb, $c);
+        } else {
+            sb::append($sb, sprintf("%%%02X", core::get_byte($c, 0)));
+        }
+        $i = $i + 1;
+    }
+    return sb::to_string($sb);
+}
+
+private func unesc(str $text) str {
+    my str $s = S3::bytes_of($text);
+    my scalar $sb = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "%" && substr($s, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            sb::append($sb, core::byte(hex(substr($s, $i + 1, 2))));
+            $i = $i + 2;
+        } else {
+            sb::append($sb, $c eq "+" ? " " : $c);
+        }
+        $i = $i + 1;
+    }
+    return S3::text_of(sb::to_string($sb));
+}
+
+# Bytes to characters, when they are UTF-8
+private func text_of(str $b) str {
+    return utf8::valid($b) ? core::pack("U0a*", $b) : $b;
+}
+
+# {a => 1} as a sorted, escaped query string
+private func query_string(scalar $q) str {
+    # sorted by the escaped name
+    my hash %e = ();
+    foreach my str $k (keys(%{$q})) {
+        $e{S3::esc($k, 0)} = S3::esc(defined($q->{$k}) ? $q->{$k} : "", 0);
+    }
+    return join("&", map { $_ . "=" . $e{$_} } sort(keys(%e)));
+}
+
+private func amz_date(int $t) str {
+    my scalar $g = core::gmtime($t);
+    return sprintf("%04d%02d%02dT%02d%02d%02dZ", $g->{"year"} + 1900, $g->{"mon"} + 1, $g->{"mday"}, $g->{"hour"}, $g->{"min"}, $g->{"sec"});
+}
+
+func signature(scalar $r) scalar {
+    my str $date = S3::amz_date(int($r->{"time"}));
+    my str $day = substr($date, 0, 8);
+    my str $scope = $day . "/" . $r->{"region"} . "/" . $r->{"service"} . "/aws4_request";
+    my hash %low = ();
+    foreach my str $k (keys(%{$r->{"headers"}})) {
+        my str $v = S3::bytes_of($r->{"headers"}->{$k});
+        $v =~ s/[ \t]+/ /g;
+        $v =~ s/^ | $//g;
+        $low{lc($k)} = $v;
+    }
+    my array @names = sort(keys(%low));
+    my str $signed = join(";", @names);
+    my str $canon = $r->{"method"} . "\n" . $r->{"path"} . "\n" . S3::query_string($r->{"query"}) . "\n"
+        . join("", map { $_ . ":" . $low{$_} . "\n" } @names) . "\n" . $signed . "\n" . $r->{"payload_hash"};
+    my str $text = "AWS4-HMAC-SHA256\n" . $date . "\n" . $scope . "\n" . Digest::SHA::sha256_hex($canon);
+    my str $k = Digest::SHA::hmac_sha256("AWS4" . $r->{"secret_key"}, $day);
+    $k = Digest::SHA::hmac_sha256($k, "" . $r->{"region"});
+    $k = Digest::SHA::hmac_sha256($k, "" . $r->{"service"});
+    $k = Digest::SHA::hmac_sha256($k, "aws4_request");
+    my str $sig = Digest::SHA::hmac_sha256_hex($k, $text);
+    my hash %out = ("signature" => $sig, "signed_headers" => $signed, "canonical_request" => $canon,
+        "authorization" => "AWS4-HMAC-SHA256 Credential=" . $r->{"access_key"} . "/" . $scope . ",SignedHeaders=" . $signed . ",Signature=" . $sig);
+    return \%out;
+}
+
+# ------------------------------------------------------------------
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) {
+        S3::fail("new() takes NAME => VALUE pairs");
+    }
+    my hash %a = @args;
+    foreach my str $k (sort(keys(%a))) {
+        if ($k !~ /^(AccessKey|SecretKey|SessionToken|Region|Endpoint|PathStyle|Timeout|PartSize|Retries|HTTP)$/) {
+            S3::fail("unknown option '" . $k . "'");
+        }
+    }
+    foreach my str $k ("AccessKey", "SecretKey") {
+        if (!defined($a{$k}) || "" . $a{$k} eq "") {
+            S3::fail($k . " is required");
+        }
+    }
+    if ("" . $a{"AccessKey"} !~ /^[!-~]+$/ || (defined($a{"SessionToken"}) && "" . $a{"SessionToken"} !~ /^[!-~]*$/)) {
+        S3::fail("AccessKey and SessionToken must be printable ASCII without spaces");
+    }
+    my str $region = defined($a{"Region"}) ? "" . $a{"Region"} : "us-east-1";
+    if ($region !~ /^[A-Za-z0-9-]+$/) {
+        S3::fail("bad Region");
+    }
+    my int $own = defined($a{"Endpoint"}) ? 1 : 0;
+    my str $end = $own ? "" . $a{"Endpoint"} : "https://s3." . $region . ($region =~ /^cn-/ ? ".amazonaws.com.cn" : ".amazonaws.com");
+    $end =~ s/\/$//;
+    if ($end !~ /^(https?):\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]{1,5}))?$/i) {
+        S3::fail("Endpoint must look like https://HOST or https://HOST:PORT");
+    }
+    my str $scheme = lc($1);
+    my str $host = lc($2);
+    my str $port = defined($3) ? "" . $3 : "";
+    if (($scheme eq "https" && $port eq "443") || ($scheme eq "http" && $port eq "80")) {
+        $port = "";
+    }
+    my scalar $part = defined($a{"PartSize"}) ? $a{"PartSize"} : 8388608;
+    if ("" . $part !~ /^[0-9]{1,10}$/ || $part < 5242880 || $part > 5368709120) {
+        S3::fail("PartSize must be from 5242880 to 5368709120 bytes");
+    }
+    my scalar $retries = defined($a{"Retries"}) ? $a{"Retries"} : 2;
+    if ("" . $retries !~ /^[0-9]{1,2}$/) {
+        S3::fail("Retries must be a number from 0 to 99");
+    }
+    my hash %h = ("timeout" => defined($a{"Timeout"}) ? $a{"Timeout"} : 60, "agent" => "strada-s3");
+    if (defined($a{"HTTP"})) {
+        if (ref($a{"HTTP"}) ne "HASH") {
+            S3::fail("HTTP must be a hash reference");
+        }
+        foreach my str $k (keys(%{$a{"HTTP"}})) {
+            $h{$k} = $a{"HTTP"}->{$k};
+        }
+    }
+    $h{"max_redirect"} = 0;        # a signature is for one host
+    my hash %self = ("id" => "" . $a{"AccessKey"}, "secret" => S3::bytes_of($a{"SecretKey"}),
+        "token" => defined($a{"SessionToken"}) ? "" . $a{"SessionToken"} : "", "region" => $region,
+        "scheme" => $scheme, "host" => $host, "port" => $port, "part" => int($part), "retries" => int($retries),
+        "path_style" => exists($a{"PathStyle"}) ? ($a{"PathStyle"} ? 1 : 0) : $own, "http" => HTTP::Tiny->new(%h));
+    return bless(\%self, "" . $class);
+}
+
+# The host (with port) and escaped path for a bucket and key ("" = none)
+private func place(scalar $self, scalar $bucket, scalar $key) array {
+    my str $port = $self->{"port"} eq "" ? "" : ":" . $self->{"port"};
+    my str $b = defined($bucket) ? "" . $bucket : "";
+    if ($b eq "") {
+        return ($self->{"host"} . $port, "/");
+    }
+    if ($b !~ /^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$/ || index($b, "\n") >= 0 || index($b, "..") >= 0) {
+        S3::fail("'" . S3::clean($b) . "' is not a bucket name");
+    }
+    my str $k = "";
+    if (defined($key)) {
+        $k = S3::bytes_of($key);
+        if (length($k) > 1024) {
+            S3::fail("a key can be 1024 bytes long at most");
+        }
+    }
+    my int $in_path = $self->{"path_style"};
+    if ($b =~ /[A-Z_]/ || ($self->{"scheme"} eq "https" && index($b, ".") >= 0) || $self->{"host"} =~ /^(\[|[0-9.]+$)/) {
+        $in_path = 1;
+    }
+    if ($in_path) {
+        return ($self->{"host"} . $port, "/" . $b . ($k eq "" ? "" : "/" . S3::esc($k, 1)));
+    }
+    return ($b . "." . $self->{"host"} . $port, "/" . S3::esc($k, 1));
+}
+
+private func need_key(scalar $key) void {
+    if (!defined($key) || ref($key) ne "" || "" . $key eq "") {
+        S3::fail("a key is needed");
+    }
+}
+
+private func clean(scalar $text) str {
+    my str $t = defined($text) ? "" . $text : "";
+    $t = str::replace($t, core::byte(0), " ");
+    $t =~ s/[\x01-\x1F\x7F]+/ /g;
+    return length($t) > 300 ? substr($t, 0, 300) . "..." : $t;
+}
+
+# The Code and Message of an error document
+private func error_text(scalar $res) str {
+    my str $c = defined($res->{"content"}) ? "" . $res->{"content"} : "";
+    if ($res->{"status"} == 599) {
+        return S3::clean($c);
+    }
+    my str $t = $res->{"status"} . "";
+    my str $code = $c =~ /<Code>([^<]*)<\/Code>/ ? $1 : "";
+    my str $msg = $c =~ /<Message>([^<]*)<\/Message>/ ? $1 : "";
+    if ($code eq "" && $msg eq "") {
+        $t .= " " . S3::clean($res->{"reason"});
+    } else {
+        $t .= " " . S3::clean($code) . ($msg ne "" ? ": " . S3::clean($msg) : "");
+    }
+    my scalar $where = $res->{"headers"}->{"x-amz-bucket-region"};
+    if (defined($where) && ref($where) eq "" && ($res->{"status"} == 301 || $res->{"status"} == 400 || $res->{"status"} == 307)) {
+        $t .= " (the bucket's region is " . S3::clean($where) . ")";
+    }
+    return $t;
+}
+
+# One signed request. %opt: query, headers, body, callback, allow (status
+# codes that are not an error besides 2xx). $what names it in errors.
+private func call(scalar $self, str $method, scalar $bucket, scalar $key, scalar $opt) scalar {
+    my array @p = S3::place($self, $bucket, $key);
+    my str $host = $p[0];
+    my str $path = $p[1];
+    my str $what = $method . " " . (defined($bucket) ? S3::clean($bucket) : "") . (defined($key) ? "/" . S3::clean($key) : "");
+    my scalar $q = defined($opt->{"query"}) ? $opt->{"query"} : {};
+    my str $body = defined($opt->{"body"}) ? $opt->{"body"} : "";
+    my str $hash = Digest::SHA::sha256_hex($body);
+    my str $qs = S3::query_string($q);
+    my str $url = $self->{"scheme"} . "://" . $host . $path . ($qs eq "" ? "" : "?" . $qs);
+    my int $round = 0;
+    while (1) {
+        my int $now = core::time();
+        my hash %h = ();
+        if (defined($opt->{"headers"})) {
+            foreach my str $k (keys(%{$opt->{"headers"}})) {
+                my str $v = S3::bytes_of($opt->{"headers"}->{$k});
+                if ($k !~ /^[A-Za-z0-9-]+$/ || index($k, "\n") >= 0 || $v =~ /[^\x20-\x7E]/) {
+                    S3::fail("header " . S3::clean($k) . ": names and values must be printable ASCII");
+                }
+                if (lc($k) =~ /^(host|authorization|content-length|transfer-encoding|x-amz-date|x-amz-content-sha256|x-amz-security-token|connection|user-agent)$/) {
+                    S3::fail("header " . $k . " is set by this module");
+                }
+                $h{lc($k)} = $v;
+            }
+        }
+        if ($body ne "" && !exists($h{"content-type"})) {
+            $h{"content-type"} = "application/octet-stream";     # HTTP::Tiny would add it unsigned
+        }
+        $h{"x-amz-date"} = S3::amz_date($now);
+        $h{"x-amz-content-sha256"} = $hash;
+        if ($self->{"token"} ne "") {
+            $h{"x-amz-security-token"} = $self->{"token"};
+        }
+        my hash %signed = (%h, "host" => $host);
+        my scalar $s = S3::signature({ method => $method, path => $path, query => $q, headers => \%signed, payload_hash => $hash,
+            access_key => $self->{"id"}, secret_key => $self->{"secret"}, region => $self->{"region"}, service => "s3", time => $now });
+        $h{"Authorization"} = $s->{"authorization"};
+        my hash %args = ("headers" => \%h);
+        if ($body ne "") {
+            $args{"content"} = $body;
+        }
+        if (defined($opt->{"callback"})) {
+            $args{"data_callback"} = $opt->{"callback"};
+        }
+        my scalar $res = $self->{"http"}->request($method, $url, \%args);
+        my int $st = int($res->{"status"});
+        # a 200 whose body is an error: copy and complete answer that way
+        my int $hidden = $st == 200 && $opt->{"check"} && $res->{"content"} =~ /<Error>/ ? 1 : 0;
+        if ($res->{"success"} && !$hidden) {
+            return $res;
+        }
+        if (defined($opt->{"allow"}) && $st == $opt->{"allow"}) {
+            return $res;
+        }
+        my int $again = $hidden || $st == 500 || $st == 502 || $st == 503 || $st == 504
+            || ($st == 599 && $res->{"content"} =~ /^(Socket closed|Unexpected end|Timed out|Could not|SSL read)/) ? 1 : 0;
+        if (!$again || $round >= $self->{"retries"}) {
+            $what =~ s/ $//;
+            S3::fail($what . ": " . S3::error_text($res));
+        }
+        core::usleep(200000 * (1 << ($round > 5 ? 5 : $round)));
+        $round = $round + 1;
+    }
+    return undef;
+}
+
+private func check_opts(str $known, array @opts) hash {
+    if (scalar(@opts) % 2 == 1) {
+        S3::fail("options must be NAME => VALUE pairs");
+    }
+    my hash %o = @opts;
+    foreach my str $k (sort(keys(%o))) {
+        if (index("|" . $known . "|", "|" . $k . "|") < 0) {
+            S3::fail("unknown option '" . S3::clean($k) . "'");
+        }
+    }
+    return %o;
+}
+
+# Request headers for the options of put()
+private func put_headers(scalar $o) scalar {
+    my hash %h = ();
+    if (defined($o->{"headers"})) {
+        foreach my str $k (keys(%{$o->{"headers"}})) {
+            $h{lc($k)} = $o->{"headers"}->{$k};
+        }
+    }
+    if (defined($o->{"content_type"})) {
+        $h{"content-type"} = $o->{"content_type"};
+    } elsif (!exists($h{"content-type"})) {
+        $h{"content-type"} = "application/octet-stream";
+    }
+    if (defined($o->{"metadata"})) {
+        foreach my str $k (keys(%{$o->{"metadata"}})) {
+            $h{"x-amz-meta-" . lc($k)} = $o->{"metadata"}->{$k};
+        }
+    }
+    return \%h;
+}
+
+private func one(scalar $res, str $name) str {
+    my scalar $v = $res->{"headers"}->{$name};
+    return defined($v) ? (ref($v) eq "ARRAY" ? "" . $v->[0] : "" . $v) : "";
+}
+
+private func etag(scalar $res) str {
+    my str $e = S3::one($res, "etag");
+    $e =~ s/^"|"$//g;
+    return $e;
+}
+
+func put(scalar $self, scalar $bucket, scalar $key, scalar $data, scalar ...@opts) str {
+    S3::need_key($key);
+    my hash %o = S3::check_opts("content_type|metadata|headers", @opts);
+    if (!defined($data) || ref($data) ne "") {
+        S3::fail("put() needs the content as a string");
+    }
+    my scalar $r = S3::call($self, "PUT", $bucket, $key, { body => S3::bytes_of($data), headers => S3::put_headers(\%o) });
+    return S3::etag($r);
+}
+
+func put_file(scalar $self, scalar $bucket, scalar $key, scalar $path, scalar ...@opts) str {
+    S3::need_key($key);
+    my hash %o = S3::check_opts("content_type|metadata|headers", @opts);
+    if (!(-f $path)) {
+        S3::fail("cannot read " . $path . ": not a file");
+    }
+    my scalar $fh = core::open($path, "rb");
+    if (!defined($fh)) {
+        S3::fail("cannot read " . $path . ": " . core::strerror(core::errno()));
+    }
+    my int $size = core::file_size($path);
+    my int $part = $self->{"part"};
+    while (int(($size + $part - 1) / $part) > 10000) {
+        $part = $part * 2;
+    }
+    my scalar $sent = [0];
+    my scalar $next = func (int $want) {
+        my str $d = "" . core::fread($fh, $want);
+        $sent->[0] = $sent->[0] + core::byte_length($d);
+        return $d;
+    };
+    my scalar $done = func () {
+        if ($sent->[0] != $size) {
+            S3::fail($path . " changed while it was being read");
+        }
+    };
+    return S3::upload($self, $bucket, $key, $next, $done, $part, \%o);
+}
+
+func put_stream(scalar $self, scalar $bucket, scalar $key, scalar $code, scalar ...@opts) str {
+    S3::need_key($key);
+    my hash %o = S3::check_opts("content_type|metadata|headers", @opts);
+    if (ref($code) ne "CODE") {
+        S3::fail("put_stream() needs a function");
+    }
+    my scalar $held = [""];
+    my scalar $end = [0];
+    my scalar $next = func (int $want) {
+        my scalar $sb = sb::new();
+        my int $n = core::byte_length($held->[0]);
+        sb::append($sb, $held->[0]);
+        $held->[0] = "";
+        while ($n < $want && $end->[0] == 0) {
+            my scalar $d = $code->();
+            if (!defined($d) || "" . $d eq "") {
+                $end->[0] = 1;
+                last;
+            }
+            my str $b = S3::bytes_of($d);
+            sb::append($sb, $b);
+            $n = $n + length($b);
+        }
+        my str $all = sb::to_string($sb);
+        if ($n > $want) {
+            $held->[0] = core::byte_substr($all, $want, $n - $want);
+            $all = core::byte_substr($all, 0, $want);
+        }
+        return $all;
+    };
+    # the length is not known: parts grow so that 10000 of them hold 5 TB
+    return S3::upload($self, $bucket, $key, $next, undef, $self->{"part"}, \%o, 1);
+}
+
+# $next->(N) gives up to N bytes, fewer only at the end
+private func upload(scalar $self, scalar $bucket, scalar $key, scalar $next, scalar $done, int $part, scalar $o, int $grow = 0) str {
+    my str $data = S3::bytes_of($next->($part));
+    if (length($data) < $part) {
+        if (defined($done)) {
+            $done->();
+        }
+        return $self->put($bucket, $key, $data, %{$o});
+    }
+    my scalar $r = S3::call($self, "POST", $bucket, $key, { query => { uploads => "" }, headers => S3::put_headers($o) });
+    my scalar $doc = S3::document($r);
+    my str $id = S3::child($doc, "UploadId");
+    if ($id eq "") {
+        S3::fail("the server did not start the upload");
+    }
+    my str $tag = "";
+    try {
+        my scalar $xml = sb::new();
+        my int $n = 1;
+        while ($data ne "") {
+            if ($n > 10000) {
+                S3::fail("too much data for one upload (10000 parts)");
+            }
+            my scalar $pr = S3::call($self, "PUT", $bucket, $key, { query => { partNumber => $n, uploadId => $id }, body => $data });
+            sb::append($xml, "<Part><PartNumber>" . $n . "</PartNumber><ETag>" . XML::escape(S3::one($pr, "etag")) . "</ETag></Part>");
+            if ($grow == 1 && $n % 1000 == 0) {
+                $part = $part * 2;
+            }
+            $n = $n + 1;
+            $data = S3::bytes_of($next->($part));
+        }
+        if (defined($done)) {
+            $done->();
+        }
+        my scalar $cr = S3::call($self, "POST", $bucket, $key, { query => { uploadId => $id }, check => 1,
+            headers => { "content-type" => "application/xml" },
+            body => "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" . sb::to_string($xml) . "</CompleteMultipartUpload>" });
+        $tag = S3::child(S3::document($cr), "ETag");
+        $tag =~ s/^"|"$//g;
+    } catch ($e) {
+        # parts that stay behind cost money
+        try {
+            S3::call($self, "DELETE", $bucket, $key, { query => { uploadId => $id }, allow => 404 });
+        } catch ($e2) {
+        }
+        throw $e;
+    }
+    return $tag;
+}
+
+# ------------------------------------------------------------------
+
+private func document(scalar $res) scalar {
+    my scalar $d = undef;
+    try {
+        $d = XML::parse($res->{"content"});
+    } catch ($e) {
+        S3::fail("cannot read the server's answer: " . S3::clean($e));
+    }
+    return $d;
+}
+
+private func child(scalar $node, str $name) str {
+    my scalar $c = $node->first($name);
+    return defined($c) ? "" . $c->text() : "";
+}
+
+private func describe(scalar $res) scalar {
+    my hash %meta = ();
+    foreach my str $k (keys(%{$res->{"headers"}})) {
+        if (substr($k, 0, 11) eq "x-amz-meta-") {
+            $meta{substr($k, 11, length($k) - 11)} = S3::one($res, $k);
+        }
+    }
+    my str $len = S3::one($res, "content-length");
+    my hash %d = ("size" => $len =~ /^[0-9]{1,18}$/ ? int($len) : undef, "etag" => S3::etag($res), "type" => S3::one($res, "content-type"),
+        "modified" => S3::one($res, "last-modified"), "metadata" => \%meta, "headers" => $res->{"headers"});
+    return \%d;
+}
+
+func get(scalar $self, scalar $bucket, scalar $key, scalar ...@opts) scalar {
+    S3::need_key($key);
+    my hash %o = S3::check_opts("range", @opts);
+    my hash %h = ();
+    if (defined($o{"range"})) {
+        if ("" . $o{"range"} !~ /^([0-9]+-[0-9]*|-[0-9]+)$/) {
+            S3::fail("range must look like 0-99, 100- or -50");
+        }
+        $h{"range"} = "bytes=" . $o{"range"};
+    }
+    my scalar $r = S3::call($self, "GET", $bucket, $key, { headers => \%h });
+    my scalar $d = S3::describe($r);
+    $d->{"content"} = defined($r->{"content"}) ? $r->{"content"} : "";
+    $d->{"size"} = core::byte_length($d->{"content"});
+    return $d;
+}
+
+func get_file(scalar $self, scalar $bucket, scalar $key, str $path) int {
+    S3::need_key($key);
+    my str $tmp = $path . "." . core::getpid() . ".part";
+    my scalar $st = { fh => undef, res => undef, size => 0, err => "" };
+    my scalar $open = func () {
+        if (defined($st->{"fh"})) {
+            core::close($st->{"fh"});
+        }
+        # a new file only: in a shared directory the name could be a trap
+        core::unlink($tmp);
+        $st->{"fh"} = core::open($tmp, "wbx");
+        $st->{"size"} = 0;
+        if (!defined($st->{"fh"})) {
+            S3::fail("cannot write " . $tmp . ": " . core::strerror(core::errno()));
+        }
+    };
+    my int $size = 0;
+    $open->();
+    try {
+        my scalar $res = S3::call($self, "GET", $bucket, $key, { callback => func (scalar $data, scalar $res) {
+            if (!exists($res->{"s3_seen"})) {
+                # a new answer (the first, or after a lost connection)
+                $res->{"s3_seen"} = 1;
+                if ($st->{"size"} > 0) {
+                    $open->();
+                }
+            }
+            my str $b = "" . $data;
+            if (!print($st->{"fh"}, $b)) {
+                S3::fail("cannot write " . $tmp . ": " . core::strerror(core::errno()));
+            }
+            $st->{"size"} = $st->{"size"} + core::byte_length($b);
+        } });
+        if (!exists($res->{"s3_seen"}) && $st->{"size"} > 0) {
+            $open->();         # the last answer was empty, an earlier one not
+        }
+        $size = $st->{"size"};
+        my scalar $fh = $st->{"fh"};
+        $st->{"fh"} = undef;
+        core::close($fh);
+        if (core::file_size($tmp) != $size) {
+            S3::fail("cannot write " . $tmp . ": the disk may be full");
+        }
+        if (core::rename($tmp, $path) != 0) {
+            S3::fail("cannot write " . $path . ": " . core::strerror(core::errno()));
+        }
+    } catch ($e) {
+        if (defined($st->{"fh"})) {
+            core::close($st->{"fh"});
+            $st->{"fh"} = undef;
+        }
+        core::unlink($tmp);
+        throw $e;
+    }
+    return $size;
+}
+
+func head(scalar $self, scalar $bucket, scalar $key) scalar {
+    S3::need_key($key);
+    my scalar $r = S3::call($self, "HEAD", $bucket, $key, { allow => 404 });
+    return $r->{"status"} == 404 ? undef : S3::describe($r);
+}
+
+func exists(scalar $self, scalar $bucket, scalar $key) int {
+    return defined($self->head($bucket, $key)) ? 1 : 0;
+}
+
+func delete(scalar $self, scalar $bucket, scalar $key) void {
+    S3::need_key($key);
+    S3::call($self, "DELETE", $bucket, $key, { allow => 404 });
+}
+
+func delete_many(scalar $self, scalar $bucket, scalar $keys) void {
+    if (ref($keys) ne "ARRAY") {
+        S3::fail("delete_many() needs an array reference of keys");
+    }
+    my int $n = scalar(@{$keys});
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $sb = sb::new();
+        my int $k = 0;
+        while ($i < $n && $k < 1000) {
+            S3::need_key($keys->[$i]);
+            my str $b = S3::bytes_of($keys->[$i]);
+            my str $t = S3::text_of($b);
+            if (!utf8::valid($b) || $t =~ /[\x01-\x1F\x{FFFE}\x{FFFF}]/ || index($t, core::byte(0)) >= 0) {
+                # XML cannot say these
+                $self->delete($bucket, $keys->[$i]);
+            } else {
+                sb::append($sb, "<Object><Key>" . XML::escape($t) . "</Key></Object>");
+                $k = $k + 1;
+            }
+            $i = $i + 1;
+        }
+        if ($k == 0) {
+            next;
+        }
+        my str $body = S3::bytes_of("<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Quiet>true</Quiet>" . sb::to_string($sb) . "</Delete>");
+        my scalar $r = S3::call($self, "POST", $bucket, undef, { query => { delete => "" }, body => $body,
+            headers => { "content-type" => "application/xml", "content-md5" => MIME::Base64::encode_base64(Digest::MD5::md5($body), "") } });
+        foreach my $e (S3::document($r)->find("Error")) {
+            S3::fail("delete " . S3::clean(S3::child($e, "Key")) . ": " . S3::clean(S3::child($e, "Code") . ": " . S3::child($e, "Message")));
+        }
+    }
+}
+
+func copy(scalar $self, scalar $bucket, scalar $key, scalar $to_bucket, scalar $to_key, scalar ...@opts) str {
+    S3::need_key($key);
+    S3::need_key($to_key);
+    my hash %o = S3::check_opts("content_type|metadata|headers", @opts);
+    S3::place($self, $bucket, $key);       # checks the names
+    my hash %h = ();
+    if (defined($o{"content_type"}) || defined($o{"metadata"})) {
+        %h = %{S3::put_headers(\%o)};
+        $h{"x-amz-metadata-directive"} = "REPLACE";
+    } elsif (defined($o{"headers"})) {
+        foreach my str $k (keys(%{$o{"headers"}})) {
+            $h{lc($k)} = $o{"headers"}->{$k};
+        }
+    }
+    $h{"x-amz-copy-source"} = "/" . $bucket . "/" . S3::esc($key, 1);
+    my scalar $r = S3::call($self, "PUT", $to_bucket, $to_key, { headers => \%h, check => 1 });
+    my str $tag = S3::child(S3::document($r), "ETag");
+    $tag =~ s/^"|"$//g;
+    return $tag;
+}
+
+# ------------------------------------------------------------------
+
+func list_page(scalar $self, scalar $bucket, scalar ...@opts) scalar {
+    my hash %o = S3::check_opts("prefix|start_after|delimiter|page_size|token", @opts);
+    my hash %q = ("list-type" => "2", "encoding-type" => "url");
+    if (defined($o{"prefix"})) { $q{"prefix"} = $o{"prefix"}; }
+    if (defined($o{"start_after"})) { $q{"start-after"} = $o{"start_after"}; }
+    if (defined($o{"delimiter"})) { $q{"delimiter"} = $o{"delimiter"}; }
+    if (defined($o{"token"})) { $q{"continuation-token"} = $o{"token"}; }
+    if (defined($o{"page_size"})) {
+        if ("" . $o{"page_size"} !~ /^[0-9]{1,4}$/ || $o{"page_size"} < 1 || $o{"page_size"} > 1000) {
+            S3::fail("page_size must be from 1 to 1000");
+        }
+        $q{"max-keys"} = $o{"page_size"};
+    }
+    if (!defined($bucket) || "" . $bucket eq "") {
+        S3::fail("a bucket name is needed");
+    }
+    my scalar $d = S3::document(S3::call($self, "GET", $bucket, undef, { query => \%q }));
+    my int $coded = S3::child($d, "EncodingType") eq "url" ? 1 : 0;
+    my array @objects = ();
+    foreach my $c ($d->find("Contents")) {
+        my str $k = S3::child($c, "Key");
+        my str $size = S3::child($c, "Size");
+        my str $tag = S3::child($c, "ETag");
+        $tag =~ s/^"|"$//g;
+        my hash %e = ("key" => $coded ? S3::unesc($k) : $k, "size" => $size =~ /^[0-9]{1,18}$/ ? int($size) : undef, "etag" => $tag,
+            "modified" => S3::child($c, "LastModified"), "storage_class" => S3::child($c, "StorageClass"));
+        push(@objects, \%e);
+    }
+    my array @prefixes = ();
+    foreach my $c ($d->find("CommonPrefixes")) {
+        my str $k = S3::child($c, "Prefix");
+        push(@prefixes, $coded ? S3::unesc($k) : $k);
+    }
+    my scalar $next = undef;
+    if (S3::child($d, "IsTruncated") eq "true") {
+        $next = S3::child($d, "NextContinuationToken");
+        if ($next eq "" || (defined($o{"token"}) && $next eq "" . $o{"token"})) {
+            S3::fail("the server's list has no way to go on");
+        }
+    }
+    my hash %page = ("objects" => \@objects, "prefixes" => \@prefixes, "next" => $next);
+    return \%page;
+}
+
+func list(scalar $self, scalar $bucket, scalar ...@opts) array {
+    my hash %o = S3::check_opts("prefix|start_after|max", @opts);
+    my scalar $max = $o{"max"};
+    if (defined($max) && "" . $max !~ /^[0-9]{1,15}$/) {
+        S3::fail("max must be a number");
+    }
+    delete($o{"max"});
+    my array @all = ();
+    while (!defined($max) || scalar(@all) < $max) {
+        if (defined($max) && $max - scalar(@all) < 1000) {
+            $o{"page_size"} = $max - scalar(@all);
+        }
+        my scalar $p = $self->list_page($bucket, %o);
+        push(@all, @{$p->{"objects"}});
+        if (!defined($p->{"next"})) {
+            last;
+        }
+        $o{"token"} = $p->{"next"};
+    }
+    if (defined($max) && scalar(@all) > $max) {
+        splice(@all, $max);
+    }
+    return @all;
+}
+
+func buckets(scalar $self) array {
+    my scalar $d = S3::document(S3::call($self, "GET", undef, undef, {}));
+    my array @out = ();
+    my scalar $l = $d->first("Buckets");
+    if (defined($l)) {
+        foreach my $b ($l->find("Bucket")) {
+            push(@out, S3::child($b, "Name"));
+        }
+    }
+    return @out;
+}
+
+func create_bucket(scalar $self, str $name) void {
+    my str $body = "";
+    my hash %h = ();
+    if ($self->{"region"} ne "us-east-1") {
+        $body = "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>" . $self->{"region"} . "</LocationConstraint></CreateBucketConfiguration>";
+        $h{"content-type"} = "application/xml";
+    }
+    if ($name eq "") {
+        S3::fail("a bucket name is needed");
+    }
+    S3::call($self, "PUT", $name, undef, { body => $body, headers => \%h });
+}
+
+func delete_bucket(scalar $self, str $name) void {
+    if ($name eq "") {
+        S3::fail("a bucket name is needed");
+    }
+    S3::call($self, "DELETE", $name, undef, {});
+}
+
+func presign(scalar $self, str $method, scalar $bucket, scalar $key, scalar ...@opts) str {
+    S3::need_key($key);
+    my hash %o = S3::check_opts("expires|query", @opts);
+    my str $m = uc($method);
+    if ($m !~ /^(GET|PUT|HEAD|DELETE)$/ || index($m, "\n") >= 0) {
+        S3::fail("presign() is for GET, PUT, HEAD and DELETE");
+    }
+    my scalar $ex = defined($o{"expires"}) ? $o{"expires"} : 3600;
+    if ("" . $ex !~ /^[0-9]{1,6}$/ || $ex < 1 || $ex > 604800) {
+        S3::fail("expires must be from 1 to 604800 seconds");
+    }
+    my array @p = S3::place($self, $bucket, $key);
+    return S3::presign_at($self, $m, $p[0], $p[1], int($ex), defined($o{"query"}) ? $o{"query"} : {}, core::time());
+}
+
+private func presign_at(scalar $self, str $method, str $host, str $path, int $expires, scalar $query, int $now) str {
+    my str $date = S3::amz_date($now);
+    my hash %q = %{$query};
+    $q{"X-Amz-Algorithm"} = "AWS4-HMAC-SHA256";
+    $q{"X-Amz-Credential"} = $self->{"id"} . "/" . substr($date, 0, 8) . "/" . $self->{"region"} . "/s3/aws4_request";
+    $q{"X-Amz-Date"} = $date;
+    $q{"X-Amz-Expires"} = $expires;
+    $q{"X-Amz-SignedHeaders"} = "host";
+    if ($self->{"token"} ne "") {
+        $q{"X-Amz-Security-Token"} = $self->{"token"};
+    }
+    my scalar $s = S3::signature({ method => $method, path => $path, query => \%q, headers => { host => $host }, payload_hash => "UNSIGNED-PAYLOAD",
+        access_key => $self->{"id"}, secret_key => $self->{"secret"}, region => $self->{"region"}, service => "s3", time => $now });
+    return $self->{"scheme"} . "://" . $host . $path . "?" . S3::query_string(\%q) . "&X-Amz-Signature=" . $s->{"signature"};
+}

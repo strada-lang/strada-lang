@@ -66,7 +66,9 @@ unknown command: [frobnicate] ERR unknown command 'FROBNICATE', with args beginn
 wrong arguments: [get] ERR wrong number of arguments for 'get' command, 
 still usable: '1'
 reference argument: Redis: [set] an argument is a reference, not a string
-callback argument: Redis: [get] a callback argument (pipelining) is not supported
+pipelined, before: ''
+one response: 1:'hello, world'undef
+the rest come before the next reply: '1' 1:'hello, world'undef 2:undef'ERR value is not an integer or out of range' 3:'2'undef 4:['a', 'b']undef
 empty command: Redis: command() needs a command name
 select: 'OK' db '3' bad: [select] ERR DB index is out of range,  db '3'
 after quit: connected 0

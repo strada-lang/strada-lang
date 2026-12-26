@@ -1,0 +1,16 @@
+# EXPECT: 5956004585235454840 5956004585235454840 -1 9223372036854775807 -7692195539245016124 -7692195539245016124 2
+# int-typed arithmetic wraps as an operand of a bit operator and at every
+# step of an assignment to an int variable, on both backends
+func shr(int $x, int $n) int { return ($x >> $n) & ((1 << (64 - $n)) - 1); }
+func main() int {
+    my int $x = -6534734903238641935;
+    my int $n = 1;
+    my int $big = 9223372036854775807;
+    my int $s = 0;
+    $s = $x + $x + $x + $x;
+    my int $t = 0;
+    if ($n == 1) { $t = $x + $x + $x + $x; }
+    my int $i = 6;
+    say(join(" ", ($x >> $n) & ((1 << (64 - $n)) - 1), shr($x, 1), ($big + $big + 1) | 0, ($big + 1 - 1) ^ 0, $s, $t, ($i + 4) & 7));
+    return 0;
+}

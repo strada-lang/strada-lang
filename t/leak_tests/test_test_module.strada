@@ -1,0 +1,22 @@
+# Test and Test::Mock: failing checks, exceptions, subtests, mocks
+use lib "../../lib";
+use Test;
+use Test::Mock;
+
+func main() int {
+    for (my int $i = 0; $i < 10; $i++) {
+        Test::subtest("round", func () {
+            Test::is_deeply({ "a" => [1, { "b" => 2 }] }, { "a" => [1, { "b" => 3 }] }, "deep");
+            Test::throws(func () { die("x\n"); }, "y", "wrong");
+            my scalar $m = Test::Mock->new("get" => Test::Mock::in_turn([1], func { throw "down"; }));
+            $m->get(1, "a");
+            Test::throws(func () { $m->get(2); }, "down", "second");
+            Test::throws(func () { $m->put(2); }, "unexpected", "unknown");
+            Test::is_num(scalar(Test::Mock::calls($m, "get")), 2, "calls");
+            die("end\n");
+        });
+    }
+    Test::todo("later", func () { Test::fail("f"); });
+    say(Test::done_testing());
+    return 0;
+}

@@ -1,0 +1,105 @@
+# Leak test: DBI::Pool, Jobs, Cache, Cron and Redis' protocol functions,
+# error paths included. SQLite in a temporary file; no server.
+use DBI;
+use DBI::Pool;
+use Jobs;
+use Cache;
+use Cron;
+use Redis;
+
+func thrown(scalar $f) int { try { $f->(); } catch ($e) { return length("" . $e) > 0 ? 1 : 0; } return 0; }
+
+func pool_part(str $file) int {
+    my int $n = 0;
+    my scalar $p = DBI::Pool->new(dsn => "dbi:SQLite:" . $file, max => 2, timeout => 0.02, on_connect => func (scalar $db) { DBI::do_sql($db, "PRAGMA user_version"); return; });
+    $p->with(func (scalar $db) { DBI::do_sql($db, "CREATE TABLE t (v INTEGER)"); return; });
+    for (my int $i = 0; $i < 5; $i++) {
+        $n += thrown(func () { $p->with(func (scalar $db) { DBI::begin_work($db); DBI::exec($db, "INSERT INTO t VALUES (?)", [$i]); throw "x" . $i; }); });
+        $n += thrown(func () { $p->with(func (scalar $db) { DBI::do_sql($db, "SELEC"); return; }); });
+    }
+    my scalar $a = $p->get();
+    my scalar $b = $p->get();
+    $n += thrown(func () { $p->get(); });
+    my scalar $t = thread::create(func () { return $p->with(func (scalar $db) { return DBI::selectcol($db, "SELECT COUNT(*) FROM t", []); }); });
+    $p->put($a);
+    $n += thread::join($t);
+    $p->discard($b);
+    $n += thrown(func () { $p->put($b); });
+    $n += thrown(func () { DBI::Pool->new(dsn => "x", bad => 1); });
+    my scalar $q = DBI::Pool->new(connect => func () { throw "no"; });
+    $n += thrown(func () { $q->get(); });
+    $p->stats();
+    $p->close();
+    $n += thrown(func () { $p->get(); });
+    return $n;
+}
+
+func jobs_part(str $file) int {
+    my int $n = 0;
+    my scalar $j = Jobs->new(dsn => "dbi:SQLite:" . $file, backoff => 0, keep_done => 1, log => func (scalar $e, scalar $job, scalar $t) { $n++; return; });
+    $j->install();
+    $j->on("good", func (scalar $job) { my scalar $a = $job->args(); $job->dbh(); return; });
+    $j->on("bad", func (scalar $job) { throw "bad " . $job->id(); });
+    $j->enqueue("good", { "a" => [1, "x", undef] }, key => "k");
+    $j->enqueue("good", 5, key => "k");
+    my int $b = $j->enqueue("bad", undef, max_attempts => 2);
+    $j->schedule("s", "* * * * *", "good", [1]);
+    $j->schedule("s", "0 * * * *", "good", [2]);
+    $n += thrown(func () { $j->schedule("s", "nonsense", "good"); });
+    $n += thrown(func () { $j->enqueue("good", func () { return 1; }); });
+    $n += thrown(func () { $j->enqueue("good", 1, dealy => 1); });
+    $n += $j->work(drain => 1, concurrency => 2);
+    my array @f = $j->failed();
+    $n += scalar(@f) + $j->retry($b) + $j->remove($b) + $j->unschedule("s") + $j->cleanup(0);
+    return $n;
+}
+
+func cache_part() int {
+    my int $n = 0;
+    my scalar $c = Cache->new(max => 5, max_bytes => 500, ttl => 100);
+    for (my int $i = 0; $i < 50; $i++) { $c->set("k" . ($i % 9), { "v" => [$i] }); $c->get("k" . ($i % 4)); $c->delete("k" . ($i % 11)); }
+    $n += thrown(func () { $c->get_or_set("x", func () { throw "no"; }); });
+    $n += thrown(func () { $c->get_or_set("x", func () { return $c->get_or_set("x", func () { return 1; }); }); });
+    $c->get_or_set("x", 5, func () { return [1, 2]; });
+    $n += thrown(func () { $c->set(undef, 1); });
+    $n += scalar(@{[$c->keys()]}) > 0 ? 1 : 0;
+    $c->purge();
+    $c->clear();
+    return $n;
+}
+
+func cron_part() int {
+    my int $n = 0;
+    foreach my str $e ("*/5 * * * *", "0 3 * * mon-fri", "0 0 30 2 *", "61 * * * *", "* *", "\@daily", "5-1 * * * *") {
+        $n += thrown(func () { my scalar $c = Cron->new($e, utc => 1); $c->next(1000000); $c->upcoming(3, 5); $c->matches(60); });
+    }
+    return $n;
+}
+
+func redis_part() int {
+    my int $n = 0;
+    foreach my str $b ("+OK\r\n", "*2\r\n\$3\r\nabc\r\n:5\r\n", "-ERR x\r\n", "*-1\r\n", "\$-1\r\n", "?\r\n", "\$5\r\nabc", ":x\r\n", "*1\r\n-ERR in\r\n") {
+        $n += thrown(func () { my str $s = $b; my scalar $d = Redis::decode_reply(\$s, 0); if ($d->[0]) { Redis::reply_value([$d->[1], $d->[2]]); } });
+    }
+    Redis::encode_command("SET", "k", "h\x{e9}\x{1f600}");
+    my scalar $r = Redis->new(server => "127.0.0.1:1", no_auto_connect_on_new => 1);
+    $n += thrown(func () { $r->get("x"); }) + thrown(func () { $r->connect(); }) + thrown(func () { $r->set("a", [1]); });
+    $n += thrown(func () { $r->subscribe("x"); }) + thrown(func () { $r->wait_for_messages(1); }) + thrown(func () { Redis->new(bad => 1); });
+    $n += thrown(func () { $r->get("x", func (scalar $v, scalar $e) { return; }); });
+    return $n;
+}
+
+func main() int {
+    my str $dir = core::mkdtemp("/tmp/strada_leak_data_XXXXXX");
+    for (my int $i = 0; $i < 2; $i++) {
+        say("pool " . pool_part($dir . "/p" . $i . ".db"));
+        say("jobs " . jobs_part($dir . "/j" . $i . ".db"));
+        say("cache " . cache_part());
+        say("cron " . cron_part());
+        say("redis " . redis_part());
+        core::unlink($dir . "/p" . $i . ".db");
+        core::unlink($dir . "/j" . $i . ".db");
+    }
+    core::rmdir($dir);
+    return 0;
+}

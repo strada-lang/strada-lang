@@ -1,0 +1,186 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Test::Mock - objects that stand in for others in a test
+
+=head1 SYNOPSIS
+
+    use lib "lib";
+    use Test;
+    use Test::Mock;
+
+    # an object with two methods
+    my scalar $db = Test::Mock->new(
+        "find" => func (int $id) { return { "id" => $id, "name" => "Ann" }; },
+        "ping" => 1
+    );
+    my scalar $user = $db->find(7);
+    Test::is($user->{"name"}, "Ann", "found");
+
+    Test::is_num(Test::Mock::called($db, "find"), 1, "asked once");
+    Test::is_deeply([Test::Mock::calls($db, "find")], [[7]], "with the id");
+
+=head1 DESCRIPTION
+
+A mock answers the methods it was given and writes down every call. A method
+it was not given throws, so a test notices calls it did not expect. Hand the
+mock to the code under test in place of the real object.
+
+A method is given as code, which gets the arguments of the call (not the
+mock itself), or as any other value, which is what every call returns.
+
+=head1 FUNCTIONS
+
+They are functions, not methods, so that a mock can have methods of these
+names.
+
+=over 4
+
+=item Test::Mock->new(NAME => ANSWER, ...)
+
+=item Test::Mock::set(MOCK, NAME, ANSWER)
+
+Adds or replaces a method.
+
+=item Test::Mock::in_turn(VALUE, ...)
+
+An answer that returns the values one after the other. A call after the last
+one throws. A value that is code is called; use C<func { throw "down"; }>
+for a call that fails (without a parameter list the code takes any arguments).
+
+=item Test::Mock::called(MOCK [, NAME])
+
+How many calls there were, of one method or in all.
+
+=item Test::Mock::calls(MOCK, NAME)
+
+A list with one array reference per call: its arguments.
+
+=item Test::Mock::log(MOCK)
+
+A list with C<[NAME, ARGUMENTS]> for every call, in order.
+
+=item Test::Mock::forget(MOCK)
+
+Empties the record of calls.
+
+=back
+
+=head1 LIMITS
+
+C<isa> and C<can> do not know the class or the methods a mock stands for: code that asks for the class
+of what it was given needs a small class of its own in the test.
+
+=cut
+
+package Test::Mock;
+version "1.0.0";
+
+func new(str $class, hash %methods) scalar {
+    my hash %self = ();
+    $self{"answers"} = {};
+    $self{"log"} = [];
+    my scalar $m = bless(\%self, "Test::Mock::Object");
+    foreach my str $k (keys(%methods)) {
+        Test::Mock::set($m, $k, $methods{$k});
+    }
+    return $m;
+}
+
+private func _check(scalar $m, str $what) void {
+    if (!defined($m) || !defined(blessed($m)) || blessed($m) ne "Test::Mock::Object") {
+        throw "Test::Mock::" . $what . ": the first argument is not a mock";
+    }
+}
+
+func set(scalar $m, str $name, scalar $answer) void {
+    _check($m, "set");
+    if ($name !~ /^[A-Za-z_]\w*$/) {
+        throw "Test::Mock: '" . $name . "' is not a method name";
+    }
+    if ($name eq "isa" || $name eq "can" || $name eq "DESTROY" || $name eq "AUTOLOAD") {
+        throw "Test::Mock: a mock cannot have a method '" . $name . "'";
+    }
+    $m->{"answers"}->{$name} = $answer;
+}
+
+func in_turn(scalar ...@values) scalar {
+    my int $next = 0;
+    return func (scalar ...@args) {
+        if ($next >= scalar(@values)) {
+            throw "Test::Mock: called " . ($next + 1) . " times, but there are " . scalar(@values) . " answers";
+        }
+        my scalar $v = $values[$next];
+        $next += 1;
+        if (ref($v) eq "CODE") {
+            return $v->(@args);
+        }
+        return $v;
+    };
+}
+
+func called(scalar $m, scalar $name = undef) int {
+    _check($m, "called");
+    my int $n = 0;
+    foreach my scalar $c (@{$m->{"log"}}) {
+        if (!defined($name) || $c->[0] eq $name) {
+            $n += 1;
+        }
+    }
+    return $n;
+}
+
+func calls(scalar $m, str $name) array {
+    _check($m, "calls");
+    my array @out = ();
+    foreach my scalar $c (@{$m->{"log"}}) {
+        if ($c->[0] eq $name) {
+            push(@out, $c->[1]);
+        }
+    }
+    return @out;
+}
+
+func log(scalar $m) array {
+    _check($m, "log");
+    return @{$m->{"log"}};
+}
+
+func forget(scalar $m) void {
+    _check($m, "forget");
+    $m->{"log"} = [];
+}
+
+# The mocks themselves: a class without methods, so every name is free
+package Test::Mock::Object;
+
+func AUTOLOAD(scalar $self, str $method, scalar ...@args) scalar {
+    if (ref($self) eq "") {
+        throw "Test::Mock: no function '" . $method . "'";
+    }
+    if (!exists($self->{"answers"}->{$method})) {
+        throw "Test::Mock: unexpected call of '" . $method . "'";
+    }
+    push(@{$self->{"log"}}, [$method, [@args]]);
+    my scalar $a = $self->{"answers"}->{$method};
+    if (ref($a) eq "CODE") {
+        return $a->(@args);
+    }
+    return $a;
+}

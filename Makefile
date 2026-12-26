@@ -576,9 +576,9 @@ test-suite: stradac $(RUNTIME_OBJ)
 # DEV=1 skips the profile-report tools (strada-proftext, strada-profhtml) since
 # they're slow to build and rarely needed during iterative development.
 ifeq ($(DEV),1)
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-fmt tools/strada-lint tools/strada-lsp tools/strada-forma
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-fmt tools/strada-lint tools/strada-lsp tools/strada-forma tools/pacco
 else
-TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml tools/strada-fmt tools/strada-lint tools/strada-lsp tools/strada-forma
+TOOL_BINS = tools/stradadoc tools/strada-soinfo tools/strada-md2man tools/strada-md2html tools/strada-jit tools/stradapp tools/strada-proftext tools/strada-profhtml tools/strada-fmt tools/strada-lint tools/strada-lsp tools/strada-forma tools/pacco
 endif
 
 tools: $(TOOL_BINS)
@@ -646,6 +646,10 @@ tools/strada-lsp: tools/strada-lsp.strada $(TOOL_SRC_LIBS) lib/JSON/PS.strada st
 tools/strada-forma: tools/strada-forma.strada lib/Forma.strada stradac
 	@echo "Building strada-forma..."
 	@./strada tools/strada-forma.strada -o tools/strada-forma
+
+tools/pacco: tools/pacco.strada lib/TOML.strada lib/Strada/Source.strada stradac
+	@echo "Building pacco..."
+	@./strada tools/pacco.strada -o tools/pacco
 
 tools/strada-proftext: tools/strada-proftext.strada stradac
 	@echo "Building strada-proftext (profile text report)..."
@@ -872,7 +876,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@# Build and install man pages
 	@echo "Installing man pages..."
 	@if [ -x tools/strada-md2man ]; then \
-	    for manmd in docs/stradac.1.md docs/strada.1.md docs/strada-fmt.1.md docs/strada-lint.1.md docs/strada-lsp.1.md docs/strada-forma.1.md; do \
+	    for manmd in docs/stradac.1.md docs/strada.1.md docs/strada-fmt.1.md docs/strada-lint.1.md docs/strada-lsp.1.md docs/strada-forma.1.md docs/pacco.1.md; do \
 	        if [ -f "$$manmd" ]; then \
 	            name=$$(basename "$$manmd" .1.md); \
 	            echo "  Generating $$name.1..."; \
@@ -1011,6 +1015,7 @@ help:
 	@echo "  tools/strada-lint      - Find likely mistakes in Strada source"
 	@echo "  tools/strada-lsp       - Language server (diagnostics, definitions, hover, completion)"
 	@echo "  tools/strada-forma     - Put a directory of Forma templates into a program"
+	@echo "  tools/pacco            - Package manager"
 	@echo "  tools/strada-soinfo    - Inspect Strada shared libraries"
 	@echo "  tools/strada-md2man    - Convert Markdown to man pages"
 	@echo "  tools/strada-md2html   - Convert Markdown to HTML"

@@ -1,0 +1,84 @@
+# Cache::Redis (lib/Cache.strada) on a real Redis server; run.sh starts one.
+#   cache_redis HOST:PORT SOCKET-PATH PASSWORD
+# Every line of the output must start with "ok".
+use Redis;
+use Cache;
+
+my int $g_bad = 0;
+
+func is(scalar $got, scalar $want, str $what) void {
+    my str $g = defined($got) ? "" . $got : "undef";
+    if ($g eq "" . $want) { say("ok - " . $what); return; }
+    say("FAIL - " . $what . ": got " . $g . ", want " . $want);
+    $g_bad++;
+}
+func thrown(scalar $f) str { try { $f->(); } catch ($e) { return "" . $e; } return "nothing"; }
+func like(str $got, str $want, str $what) void { is(index($got, $want) >= 0 ? $want : $got, $want, $what); }
+
+func main(int $argc, array @argv) int {
+    if ($argc < 4) { say("usage: cache_redis HOST:PORT SOCKET-PATH PASSWORD"); return 2; }
+    my scalar $r = Redis->new(server => $argv[1], password => $argv[3]);
+    $r->set("other", "not mine");
+    my scalar $c = Cache::Redis->new(redis => Redis->new(server => $argv[1], password => $argv[3]), prefix => "a[*]?\\:", ttl => 100);
+    is($c->get("k") // "none", "none", "get of a missing key");
+    is($c->set("k", "v") . $c->get("k") . $c->has("k") . $c->has("x"), "1v10", "set, get, has");
+    is($r->ttl("a[*]?\\:k") > 90 ? 1 : 0, 1, "the default time to live");
+    $c->set("k", "v", 0);
+    is($r->ttl("a[*]?\\:k"), -1, "none with 0");
+    is($c->add("k", 1) . $c->add("k2", 1), "01", "add");
+    my str $all = core::pack("C*", 0..255);
+    foreach my scalar $v ($all, "", "h\x{e9}\x{1f600}", 42, -9223372036854775807, 0.1, 1e300, "007", "1e3") {
+        $c->set("v", $v);
+        my scalar $b = $c->get("v");
+        is(typeof($b) . length($b) . ($b eq $v ? "same" : "different"), typeof($v) . length($v) . "same", "a value comes back: " . typeof($v) . " " . length($v));
+    }
+    $c->set("v", 0.1 + 0.2);
+    is($c->get("v") == 0.1 + 0.2 ? 1 : 0, 1, "a number to the last bit");
+    $c->set("v", undef);
+    is((defined($c->get("v")) ? "defined" : "undef") . $c->has("v"), "undef1", "undef");
+    my scalar $deep = { "list" => [1, "two", undef, { "x" => 2.5 }], "bytes" => $all, "text" => "\x{6f22}" };
+    $c->set("d", $deep);
+    my scalar $d = $c->get("d");
+    is($d->{"list"}->[1] . $d->{"list"}->[3]->{"x"} . (defined($d->{"list"}->[2]) ? 1 : 0) . ($d->{"bytes"} eq $all ? 1 : 0) . length($d->{"text"}), "two2.5011", "a structure");
+    $d->{"list"}->[0] = 9;
+    is($c->get("d")->{"list"}->[0], 1, "is a copy");
+    like(thrown(func () { $c->set("o", bless({}, "Thing")); }), "a value of type Thing cannot be stored", "an object");
+    like(thrown(func () { $c->set("o", [func () { return 1; }]); }), "a value of type CODE cannot be stored", "a function");
+    is($c->set("short", 1, 0.05) . ($c->get("short") // "gone"), "11", "a short life");
+    core::usleep(80000);
+    is($c->get("short") // "gone", "gone", "is over");
+    my int $n = 0;
+    is($c->get_or_set("g", 50, func () { $n++; return "x"; }) . $c->get_or_set("g", func () { $n++; return "y"; }) . $n, "xx1", "get_or_set");
+    like(thrown(func () { $c->get_or_set("bad", func () { throw "no luck"; }); }), "no luck", "that throws");
+    is($c->has("bad"), 0, "stores nothing");
+    is($c->delete("g") . $c->delete("g"), "10", "delete");
+    is(join(",", sort($c->keys())) . $c->count(), "d,k,k2,v4", "keys, count");
+    $n = 0;
+    my array @th = ();
+    for (my int $i = 0; $i < 6; $i++) {
+        my int $me = $i;
+        push(@th, thread::create(func () {
+            my int $good = 0;
+            for (my int $j = 0; $j < 50; $j++) { $c->set("t" . $me, $j); if ($c->get("t" . $me) == $j) { $good++; } }
+            $c->get_or_set("one", func () { $n++; core::usleep(50000); return 1; });
+            return $good;
+        }));
+    }
+    my int $good = 0;
+    foreach my scalar $t (@th) { $good += thread::join($t); }
+    is($good . " " . $n, "300 1", "six threads on one connection");
+    for (my int $k = 0; $k < 1500; $k++) { $c->set("many" . $k, $k); }
+    is($c->count(), 1511, "many keys");
+    $c->clear();
+    is($c->count() . $r->get("other"), "0not mine", "clear leaves other keys alone");
+    is($c->stats()->{"sets"} > 1800 && $c->stats()->{"hits"} > 300 ? 1 : 0, 1, "stats");
+    $r->set("a[*]?\\:raw", "zzz");
+    like(thrown(func () { $c->get("raw"); }), "a value this module did not store", "somebody else's value");
+    my int $pid = core::fork();
+    if ($pid == 0) { $c->set("child", core::getpid()); core::_exit(0); }
+    core::waitpid($pid, 0);
+    is($c->get("child"), $pid, "a forked child can use it");
+    is($c->set("after", 1) . $c->get("after"), "11", "and the parent goes on");
+    say($g_bad == 0 ? "PASS" : "FAILED " . $g_bad);
+    return $g_bad == 0 ? 0 : 1;
+}

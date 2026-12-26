@@ -1,0 +1,76 @@
+local * * * * * after 1798297230: 1798297260
+utc * * * * * after 1798297230: 1798297260
+local */15 9-17 * * mon-fri after 1798238700: 1798466400
+utc */15 9-17 * * mon-fri after 1798238700: 1798448400
+local 0 0 13 * fri after 1767243600: 1767330000
+utc 0 0 13 * fri after 1767243600: 1767312000
+local 0 0 13 * * after 1768280400: 1770958800
+utc 0 0 13 * * after 1768280400: 1770940800
+local 0 0 */2 * mon after 1796101200: 1796619600
+utc 0 0 */2 * mon after 1796101200: 1796601600
+local 30 2 * * * after 1772902800: 1773037800
+utc 30 2 * * * after 1772902800: 1772937000
+local 30 2 * * * after 1772953140: 1773037800
+utc 30 2 * * * after 1772953140: 1773023400
+local 30 1 * * * after 1793462400: 1793511000
+utc 30 1 * * * after 1793462400: 1793496600
+local 30 1 * * * after 1793511000: 1793514600
+utc 30 1 * * * after 1793511000: 1793583000
+local 0 3 8 3 * after 1772341200: 1772953200
+utc 0 3 8 3 * after 1772341200: 1772938800
+local 59 23 31 12 * after 1798779480: 1798779540
+utc 59 23 31 12 * after 1798779480: 1830297540
+local 59 23 31 12 * after 1798779540: 1830315540
+utc 59 23 31 12 * after 1798779540: 1830297540
+local 0 0 29 2 * after 1767243600: 1835413200
+utc 0 0 29 2 * after 1767243600: 1835395200
+local 0 0 29 2 mon after 1767243600: 1770008400
+utc 0 0 29 2 mon after 1767243600: 1769990400
+local 5,10-20/3,50 */7 1,15 jan,Jul * after 1782929760: 1782929940
+utc 5,10-20/3,50 */7 1,15 jan,Jul * after 1782929760: 1782939900
+local 0 12 * * 7 after 1798261200: 1798390800
+utc 0 12 * * 7 after 1798261200: 1798372800
+local 0 12 * * 0 after 1798261200: 1798390800
+utc 0 12 * * 0 after 1798261200: 1798372800
+local 0 12 * * 5-7 after 1798308000: 1798390800
+utc 0 12 * * 5-7 after 1798308000: 1798372800
+local */25 * * * * after 1798300200: 1798300800
+utc */25 * * * * after 1798300200: 1798300800
+local 0 0 31 * * after 1775016000: 1780200000
+utc 0 0 31 * * after 1775016000: 1780185600
+local 0 0 1 1 * after 946702799: 946702800
+utc 0 0 1 1 * after 946702799: 978307200
+local 0 * * * * after 1793507400: 1793509200
+utc 0 * * * * after 1793507400: 1793509200
+local 0 * * * * after 1793509200: 1793512800
+utc 0 * * * * after 1793509200: 1793512800
+local 7 3 * 2 * after 1772341200: 1801469220
+utc 7 3 * 2 * after 1772341200: 1801451220
+local 0 0 * * 6 after -1: 190800
+utc 0 0 * * 6 after -1: 172800
+local 0 0 1 3 * after 4105141200: 4107560400
+utc 0 0 1 3 * after 4105141200: 4107542400
+check '61 * * * *': Cron: minute 61 is not in 0-59
+check '* * * *': Cron: five fields are needed, '* * * *' has 4
+check '': Cron: five fields are needed, '' has 0
+check '*/0 * * * *': Cron: bad step '0' in minute '*/0'
+check '5/10 * * * *': Cron: a step needs * or a range, not '5/10' in minute
+check '* * * foo *': Cron: bad month 'foo'
+check '5-1 * * * *': Cron: the range '5-1' in minute runs backwards
+check '* * L * *': Cron: bad day of month 'L'
+check '@reboot': Cron: unknown name '@reboot'
+check '1,,2 * * * *': Cron: bad minute ''
+check '* * * * 8': Cron: day of week 8 is not in 0-7
+check '1- * * * *': Cron: bad minute ''
+check '* * * * fri-sun': 
+check '@DAILY': 
+check '  0 0 * * * ': 
+check '0 0 0 * * *': Cron: five fields are needed, '0 0 0 * * *' has 6
+0 0 30 2 *: never
+* * 31 2,4,6,9,11 *: never
+@weekly 259200 864000 1468800 110
+ok
+next: needs a time
+next: needs a time
+Cron: unknown option 'zone'
+--- stderr ---

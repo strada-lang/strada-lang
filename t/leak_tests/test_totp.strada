@@ -1,0 +1,32 @@
+# Leak test: lib/TOTP.strada, its error paths included.
+use lib "lib";
+use TOTP;
+
+func fails(scalar $f) int {
+    try { $f->(); } catch ($e) { return 1; }
+    return 0;
+}
+
+func main() int {
+    foreach my int $i (1 .. 3) {
+        my str $s = TOTP::secret();
+        my int $n = 0;
+        foreach my str $a ("sha1", "sha256", "sha512") {
+            my str $c = TOTP::code($s, algorithm => $a, digits => 8);
+            $n += defined(TOTP::verify($s, $c, algorithm => $a, digits => 8)) ? 1 : 0;
+            $n += defined(TOTP::verify($s, $c, algorithm => $a, digits => 8, after => 999999999)) ? 0 : 1;
+        }
+        $n += defined(TOTP::hotp_verify($s, TOTP::hotp($s, 5), 3)) ? 1 : 0;
+        $n += length(TOTP::uri($s, "a", "b", period => 60)) > 20 ? 1 : 0;
+        my array @codes = TOTP::recovery_codes(3);
+        my array @h = map { TOTP::recovery_hash($_); } @codes;
+        $n += TOTP::use_recovery_code($codes[1], \@h) + TOTP::use_recovery_code("no", \@h);
+        $n += fails(func () { TOTP::code("!"); });
+        $n += fails(func () { TOTP::code($s, digits => 3); });
+        $n += fails(func () { TOTP::verify($s, "1", nothing => 3); });
+        $n += fails(func () { TOTP::uri($s, "a:", "b"); });
+        $n += fails(func () { TOTP::use_recovery_code("a", [undef]); });
+        say($n . " " . scalar(@h));
+    }
+    return 0;
+}

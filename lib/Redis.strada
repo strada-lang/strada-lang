@@ -1,99 +1,203 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Redis - a client for Redis servers
+
+=head1 SYNOPSIS
+
+    use Redis;
+
+    my scalar $r = Redis->new(server => "127.0.0.1:6379");
+    $r->set("greeting", "hello");
+    say($r->get("greeting"));                  # hello; undef for a missing key
+    $r->del("jobs");
+    $r->rpush("jobs", "a", "b", "c");
+    my @jobs = $r->lrange("jobs", 0, -1);      # ("a", "b", "c")
+    my scalar $job = $r->blpop("jobs", 5);     # ["jobs", "a"], or undef after 5 s
+
+    # many commands without waiting for each reply
+    for (my int $i = 0; $i < 1000; $i++) {
+        $r->set("n:" . $i, $i, func (scalar $reply, scalar $error) {
+            if (defined($error)) { say("set failed: " . $error); }
+        });
+    }
+    $r->wait_all_responses();
+
+    # a transaction
+    $r->multi();
+    $r->incr("visits");
+    $r->expire("visits", 3600);
+    my scalar $replies = $r->exec();           # [1, 1]
+
+    # every key that matches, without blocking the server as KEYS does
+    my scalar $next = $r->scan_iter("MATCH", "n:*", "COUNT", 100);
+    while (defined(my scalar $key = $next->())) { $r->del($key); }
+    $r->quit();
+
+=head1 DESCRIPTION
+
+A client in the style of Perl's Redis module (the one named "Redis" on CPAN).
+It speaks the RESP2 protocol over TCP or a Unix socket.
+
+=head2 Redis->new(NAME => VALUE, ...)
+
+    server => "HOST:PORT"      default "127.0.0.1:6379"
+    sock => PATH               a Unix socket, instead of server
+    password => TEXT           sent as AUTH when connecting
+    username => NAME           with password: AUTH NAME TEXT
+    name => TEXT               CLIENT SETNAME when connecting
+    reconnect => SECONDS       when the connection is found closed, try to
+                               connect again for up to SECONDS and send the
+                               command again (default 0: die)
+    every => MICROSECONDS      pause between those tries (default 1000000)
+    cnx_timeout => SECONDS     limit for connecting
+    read_timeout => SECONDS    limit for one read (default: none)
+    on_connect => func ($r)    called after each connect
+    no_auto_connect_on_new => 1    connect() is called later
+
+=head2 Commands
+
+Commands are methods, lower case: C<get>, C<set>, C<hgetall>, C<zadd>,
+C<eval>, C<xadd> ... Any name is sent to the server; an underscore separates two
+words: C<< $r->client_getname() >> sends C<CLIENT GETNAME>, as Perl's module does.
+C<command(WORD, ...)> sends its arguments as they are.
+
+What a command returns follows the reply:
+
+    status ("OK")      the text
+    integer            the number
+    bulk string        the bytes; undef for nil
+    array              where a list is wanted, the elements; where one value
+                       is wanted (my $ref = $r->keys("*")), a reference to an
+                       array of them, undef for a nil array. Arrays inside
+                       arrays are array references.
+    error              the method dies: "[get] ERR wrong number ..., "
+
+(C<< scalar($r->keys("*")) >> is the count: Strada's C<scalar()> counts the
+elements of a list.) Strings are sent as bytes, characters above 255 as UTF-8;
+replies are bytes (decode them with L<Encode> when they hold text).
+
+C<ping()> is 1 when the server answers, undef when the connection is gone.
+C<quit()> closes the connection and returns 1, C<shutdown()> stops the server.
+C<info()> returns a reference to a hash of the C<key:value> lines. C<select()>
+is remembered and repeated after a reconnect.
+
+=head2 Pipelining
+
+With a function as the last argument a command is sent without waiting for its
+reply. The function is called as C<FUNC(REPLY, ERROR)> when the reply is read:
+by C<wait_all_responses()>, by C<wait_one_response()>, or by the next command
+without a function. One of the two arguments is undef (both for a nil reply). An
+array reply is an array reference. For C<exec> with a function, each element
+is a C<[REPLY, ERROR]> pair, so one failed command does not hide the others;
+without one, C<exec> dies at the first error.
+
+=head2 Messages
+
+    $r->subscribe("news", "sport", func (scalar $message, scalar $topic, scalar $subscribed) { ... });
+    $r->psubscribe("log.*", FUNC);
+    while ($running) { $r->wait_for_messages(10); }
+    $r->unsubscribe("news", FUNC);
+
+C<$subscribed> is the topic or pattern that was asked for. C<wait_for_messages
+([SECONDS])> calls the functions for the messages that arrive and returns how
+many there were, once none has come for SECONDS (default: it waits for ever),
+or when a function has ended the last subscription. A topic can have several
+functions; C<unsubscribe> / C<punsubscribe> remove the one given, or, without
+one, all of the topics named (of every topic when none is named).
+C<is_subscriber()> is the number of topics and patterns. While it is not 0
+the connection takes no other command: publish on another one.
+
+=head2 Iterators
+
+    scan_iter([NAME, VALUE ...])       every key
+    sscan_iter(KEY, ...)               every member of a set
+    hscan_iter(KEY, ...)               every [FIELD, VALUE] of a hash
+    zscan_iter(KEY, ...)               every [MEMBER, SCORE] of a sorted set
+
+Each returns a function that gives the next element, undef at the end. The
+options are those of SCAN (C<MATCH>, C<COUNT>, C<TYPE>). As with SCAN itself an
+element can come twice when the data changes meanwhile.
+
+=head2 Lost connections
+
+A command that finds the connection closed dies; with C<reconnect> the module
+connects and sends it again. The server may have done it already before the connection
+broke, so with C<reconnect> an C<incr> can count twice. Inside a transaction
+(or after C<watch>), and while pipelined replies are due, nothing is sent again:
+the command dies. After losing a transaction every command dies until
+C<discard()> or C<exec()> (which dies too), so that the rest of the transaction
+does not run on its own.
+
+After a reply that is not RESP, or a read timeout, the connection is closed.
+C<read_timeout> does not cut blocking commands short: C<blpop>, C<brpop>,
+C<xread> with BLOCK and the others get their own timeout in addition.
+
+A forked child makes a connection of its own at its first command. Threads must
+not share an object.
+
+=head2 Protocol functions
+
+These need no connection:
+
+    Redis::encode_command(WORD, ...)   the bytes of a command
+    Redis::decode_reply(\$BYTES, POS)  [1, KIND, VALUE, NEXT POS], or [0] when
+        the reply is not complete. KIND is "+" status, "-" error, ":" integer,
+        "$" bulk string, "*" array (VALUE: a reference to an array of
+        [KIND, VALUE] pairs), and VALUE is undef for nil. A reply that is not
+        RESP dies "Redis: protocol error: ...".
+    Redis::reply_value([KIND, VALUE])  the plain value of a decoded reply
+
+=head1 DIFFERENCES FROM PERL'S MODULE
+
+=over 4
+
+=item * No Sentinel support, no TLS, no RESP3, no C<encoding> (this is Perl's
+C<< encoding => undef >>, its default since 2.000).
+
+=item * MONITOR, SYNC and sharded subscriptions (SSUBSCRIBE) are refused:
+their replies do not fit the one command, one reply pattern.
+
+=item * The iterators, and C<unsubscribe> without a function, are additions.
+
+=item * A method name this module uses for itself is not sent as a command:
+C<new>, C<connect>, C<connected>, C<command> and the helpers. Send such a
+command with C<command("NAME", ...)>.
+
+=item * Perl's module was not at hand: its behaviour is taken from its
+documentation. What the server does was checked on Redis 7.0
+(F<t/redis_test>).
+
+=back
+
+=head1 SEE ALSO
+
+L<Cache>, L<IO::Socket>
+
+=cut
+
 package Redis;
-version "1.0.0";
+version "2.0.0";
 
 use IO::Socket::INET;
-
-# Redis - a client for Redis servers, in the style of Perl's Redis module
-# (the one on CPAN named "Redis"). It speaks the RESP2 protocol over a TCP
-# socket (IO::Socket::INET).
-#
-#   use Redis;
-#
-#   my $r = Redis->new(server => "127.0.0.1:6379", password => "secret", name => "worker-1");
-#   $r->set("greeting", "hello");
-#   my $v = $r->get("greeting");                # "hello"; undef for a missing key
-#   $r->rpush("jobs", "a", "b", "c");
-#   my @jobs = $r->lrange("jobs", 0, -1);       # ("a", "b", "c")
-#   my %h = $r->hgetall("user:1");
-#   $r->command("OBJECT", "ENCODING", "jobs");  # any command, by words
-#   $r->quit();
-#
-#   new(server => "HOST:PORT"      default "127.0.0.1:6379"
-#       password => TEXT           sent as AUTH when connecting
-#       username => NAME           with password: AUTH NAME TEXT
-#       name => TEXT               CLIENT SETNAME when connecting
-#       reconnect => SECONDS       when the connection is found closed, try
-#                                  to connect again for up to SECONDS and
-#                                  send the command again (default 0: die)
-#       every => MICROSECONDS      pause between those tries (default
-#                                  1000000)
-#       cnx_timeout => SECONDS     limit for connecting
-#       read_timeout => SECONDS    limit for one reply (default: none)
-#       on_connect => func ($r)    called after each connect
-#       no_auto_connect_on_new => 1    connect() is called later)
-#
-# Commands are methods, lower case: get set del exists incr decr incrby
-# decrby expire ttl keys mget mset hget hset hgetall hdel lpush rpush lpop
-# rpop lrange llen sadd smembers srem publish ping echo select quit ...
-# Any other name is sent as a command too (through AUTOLOAD); an
-# underscore separates two words: $r->client_getname() sends CLIENT
-# GETNAME, as Perl's module does. command(WORD, ...) sends its arguments
-# as they are.
-#
-# What a command returns follows the reply:
-#   status ("+OK")       the text ("OK")
-#   integer              the number
-#   bulk string          the bytes; undef for nil
-#   array                where a list is wanted, the elements; where one
-#                        value is wanted (my $ref = $r->keys("*")), a
-#                        reference to an array of them (undef for a nil
-#                        array). Arrays inside arrays are array references.
-#                        (scalar($r->keys("*")) is the COUNT: Strada's
-#                        scalar() counts the elements of a list.)
-#   error ("-ERR ...")   the method dies: "[get] ERR wrong number ..., "
-# ping() is 1 when the server answers PONG (undef when the connection is
-# gone); quit() closes the connection and returns 1; info() returns a
-# reference to a hash of the "key:value" lines; select() is remembered
-# and repeated after a reconnect.
-#
-# Strings are sent as bytes: a string with characters above 255 is sent in
-# UTF-8, and replies are bytes (decode them with Encode when they hold
-# text).
-#
-# Functions for the protocol itself, usable without a connection:
-#   Redis::encode_command(WORD, ...)   the bytes of a command
-#   Redis::decode_reply(\$BYTES, POS)  [1, KIND, VALUE, NEXT POS], or [0]
-#       when the reply is not complete. KIND is "+" status, "-" error,
-#       ":" integer, "$" bulk string, "*" array (VALUE: a reference to an
-#       array of [KIND, VALUE] pairs), and VALUE is undef for nil.
-#       A reply that is not RESP dies "Redis: protocol error: ...".
-#   Redis::reply_value([KIND, VALUE])  the plain value of a decoded reply
-#       (arrays as array references; dies on an error inside)
-#
-# Different from Perl's Redis module:
-# - No pipelining: every command waits for its reply. A function as the
-#   last argument (Perl's callback form) is not accepted, and there is no
-#   wait_all_responses / wait_one_response.
-# - No subscribe / psubscribe / wait_for_messages (publish works: it is an
-#   ordinary command). No Sentinel support, no Unix socket (sock =>), no
-#   TLS, no RESP3.
-# - multi / exec work as plain commands: exec returns the replies as a
-#   list; an error inside it dies (Perl returns [value, error] pairs).
-# - A method name this module uses for itself is not sent as a command:
-#   new, connect, connected, command, and the helpers (run_command,
-#   close_socket, ...). Send such a command with command("NAME", ...).
-# - After a reply that is not RESP, or a read timeout, the connection is
-#   closed.
-# - encoding: this is Perl's module with encoding => undef, its default
-#   since 2.000.
-# - Error texts for a failed connect: "Could not connect to Redis server
-#   at HOST:PORT" followed by the reason IO::Socket gives.
-# - Never run against a real Redis server: where this was written none is
-#   installed, and Perl's Redis module is not either. It was tested
-#   against a small server written for the test, and the protocol
-#   functions on bytes written out by hand from the RESP specification.
-
-our str $CRLF = "\r\n";
+use IO::Socket::UNIX;
+use IO::Select;
 
 private func to_bytes(scalar $v) str {
     my str $s = defined($v) ? "" . $v : "";
@@ -128,7 +232,29 @@ private func whole_number(str $text, str $what) int {
     return int($text);
 }
 
-# decode_reply(\$BYTES, POS) - see the header
+private func check_kind(str $kind) void {
+    if ($kind ne "+" && $kind ne "-" && $kind ne ":" && $kind ne "\$" && $kind ne "*") {
+        die("Redis: protocol error: unknown reply type '" . ($kind =~ /^[\x20-\x7e]$/ ? $kind : sprintf("\\x%02x", core::get_byte($kind, 0))) . "'");
+    }
+}
+
+private func bulk_length(str $line) int {
+    my int $len = Redis::whole_number($line, "bulk length");
+    if ($len < -1 || $len > 536870912) {
+        die("Redis: protocol error: bad bulk length '" . $line . "'");
+    }
+    return $len;
+}
+
+private func array_length(str $line) int {
+    my int $count = Redis::whole_number($line, "array length");
+    if ($count < -1) {
+        die("Redis: protocol error: bad array length '" . $line . "'");
+    }
+    return $count;
+}
+
+# decode_reply(\$BYTES, POS) - see "Protocol functions"
 func decode_reply(scalar $bref, int $pos) scalar {
     return Redis::decode_at($bref, $pos, 0);
 }
@@ -142,9 +268,7 @@ private func decode_at(scalar $bref, int $pos, int $depth) scalar {
         die("Redis: protocol error: arrays nested too deeply");
     }
     my str $kind = core::byte_substr($$bref, $pos, 1);
-    if ($kind ne "+" && $kind ne "-" && $kind ne ":" && $kind ne "\$" && $kind ne "*") {
-        die("Redis: protocol error: unknown reply type '" . ($kind =~ /^[\x20-\x7e]$/ ? $kind : sprintf("\\x%02x", core::get_byte($kind, 0))) . "'");
-    }
+    Redis::check_kind($kind);
     my int $eol = Redis::line_end($bref, $pos + 1);
     if ($eol < 0) {
         return [0];
@@ -158,12 +282,9 @@ private func decode_at(scalar $bref, int $pos, int $depth) scalar {
         return [1, ":", Redis::whole_number($line, "integer"), $next];
     }
     if ($kind eq "\$") {
-        my int $len = Redis::whole_number($line, "bulk length");
+        my int $len = Redis::bulk_length($line);
         if ($len == -1) {
             return [1, "\$", undef, $next];
-        }
-        if ($len < 0 || $len > 536870912) {
-            die("Redis: protocol error: bad bulk length '" . $line . "'");
         }
         if ($next + $len + 2 > $total) {
             return [0];
@@ -173,12 +294,9 @@ private func decode_at(scalar $bref, int $pos, int $depth) scalar {
         }
         return [1, "\$", core::byte_substr($$bref, $next, $len), $next + $len + 2];
     }
-    my int $count = Redis::whole_number($line, "array length");
+    my int $count = Redis::array_length($line);
     if ($count == -1) {
         return [1, "*", undef, $next];
-    }
-    if ($count < 0) {
-        die("Redis: protocol error: bad array length '" . $line . "'");
     }
     my array @items = ();
     my int $i = 0;
@@ -215,7 +333,8 @@ func new(scalar $class, scalar ...@args) scalar {
         die("Redis: new() takes name => value pairs");
     }
     my hash %self = ();
-    $self{"server"} = "127.0.0.1:6379";
+    $self{"server"} = undef;
+    $self{"sock"} = undef;
     $self{"password"} = undef;
     $self{"username"} = undef;
     $self{"name"} = undef;
@@ -234,15 +353,41 @@ func new(scalar $class, scalar ...@args) scalar {
         $self{$k} = $args[$i + 1];
         $i = $i + 2;
     }
-    if ("" . $self{"server"} !~ /^(.+):(\d+)$/) {
-        die("Redis: server must be \"host:port\", not '" . $self{"server"} . "'");
+    if (defined($self{"sock"})) {
+        if (defined($self{"server"})) {
+            die("Redis: give server or sock, not both");
+        }
+        $self{"path"} = "" . $self{"sock"};
+        $self{"server"} = $self{"path"};
+    } else {
+        $self{"path"} = undef;
+        if (!defined($self{"server"})) {
+            $self{"server"} = "127.0.0.1:6379";
+        }
+        if ("" . $self{"server"} !~ /^(.+):(\d+)$/) {
+            die("Redis: server must be \"host:port\", not '" . $self{"server"} . "'");
+        }
+        $self{"host"} = $1;
+        $self{"port"} = int($2);
     }
-    $self{"host"} = $1;
-    $self{"port"} = int($2);
+    foreach my str $n ("reconnect", "every", "cnx_timeout", "read_timeout") {
+        if (defined($self{$n}) && !(("" . $self{$n}) =~ /^\d+(\.\d+)?$/)) {
+            die("Redis: " . $n . " must be a number, not '" . $self{$n} . "'");
+        }
+    }
+    if (defined($self{"on_connect"}) && ref($self{"on_connect"}) ne "CODE") {
+        die("Redis: on_connect must be a function");
+    }
     $self{"sock"} = undef;
-    $self{"rbuf"} = "";
+    $self{"rbuf"} = "";          # bytes read, taken up to rpos
+    $self{"rpos"} = 0;
     $self{"database"} = undef;
     $self{"connecting"} = 0;
+    $self{"queue"} = [];         # replies due: [NAME, FUNC, COLLECT ERRORS, TIMEOUT]
+    $self{"tx"} = 0;             # 1 inside MULTI or after WATCH, 2 when that was lost
+    $self{"subs"} = {};          # "message:TOPIC" / "pmessage:PATTERN" => functions
+    $self{"inbox"} = [];         # messages not given to a function yet
+    $self{"pid"} = 0;
     my scalar $obj = bless(\%self, "Redis");
     if (!$self{"no_auto_connect_on_new"}) {
         Redis::connect($obj);
@@ -253,7 +398,9 @@ func new(scalar $class, scalar ...@args) scalar {
 private func open_socket(scalar $self) scalar {
     my scalar $sock = undef;
     try {
-        if (defined($self->{"cnx_timeout"})) {
+        if (defined($self->{"path"})) {
+            $sock = IO::Socket::UNIX->new(Peer => $self->{"path"});
+        } elsif (defined($self->{"cnx_timeout"})) {
             $sock = IO::Socket::INET->new(PeerAddr => $self->{"host"}, PeerPort => $self->{"port"}, Timeout => $self->{"cnx_timeout"});
         } else {
             $sock = IO::Socket::INET->new(PeerAddr => $self->{"host"}, PeerPort => $self->{"port"});
@@ -265,9 +412,11 @@ private func open_socket(scalar $self) scalar {
 }
 
 # connect() - opens the connection (new() does, unless told not to) and
-# sends AUTH, CLIENT SETNAME and SELECT as the object was set up
+# sends AUTH, CLIENT SETNAME, SELECT and the subscriptions as the object was
+# set up
 func connect(scalar $self) int {
     Redis::close_socket($self);
+    $self->{"tx"} = 0;
     my scalar $sock = Redis::open_socket($self);
     if (!defined($sock) && $self->{"reconnect"} > 0) {
         my int $deadline = core::mono_ms() + int($self->{"reconnect"} * 1000);
@@ -280,25 +429,26 @@ func connect(scalar $self) int {
         my str $why = IO::Socket::errstr();
         die("Could not connect to Redis server at " . $self->{"server"} . ($why ne "" ? ": " . $why : ""));
     }
-    if (defined($self->{"read_timeout"})) {
-        $sock->timeout($self->{"read_timeout"});
-    }
     $self->{"sock"} = $sock;
-    $self->{"rbuf"} = "";
+    $self->{"pid"} = core::getpid();
     $self->{"connecting"} = 1;
     try {
         if (defined($self->{"password"})) {
             if (defined($self->{"username"})) {
-                Redis::run_command($self, "auth", ["AUTH", $self->{"username"}, $self->{"password"}]);
+                Redis::ask($self, "auth", ["AUTH", $self->{"username"}, $self->{"password"}]);
             } else {
-                Redis::run_command($self, "auth", ["AUTH", $self->{"password"}]);
+                Redis::ask($self, "auth", ["AUTH", $self->{"password"}]);
             }
         }
         if (defined($self->{"name"})) {
-            Redis::run_command($self, "client_setname", ["CLIENT", "SETNAME", $self->{"name"}]);
+            Redis::ask($self, "client_setname", ["CLIENT", "SETNAME", $self->{"name"}]);
         }
         if (defined($self->{"database"})) {
-            Redis::run_command($self, "select", ["SELECT", $self->{"database"}]);
+            Redis::ask($self, "select", ["SELECT", $self->{"database"}]);
+        }
+        foreach my str $sub (keys(%{$self->{"subs"}})) {
+            my int $c = index($sub, ":");
+            Redis::change_subs($self, substr($sub, 0, $c) eq "message" ? "SUBSCRIBE" : "PSUBSCRIBE", [substr($sub, $c + 1)]);
         }
     } catch ($e) {
         $self->{"connecting"} = 0;
@@ -318,6 +468,11 @@ private func close_socket(scalar $self) void {
     }
     $self->{"sock"} = undef;
     $self->{"rbuf"} = "";
+    $self->{"rpos"} = 0;
+    $self->{"queue"} = [];
+    if ($self->{"tx"}) {
+        $self->{"tx"} = 2;
+    }
 }
 
 # 1 while the object holds an open connection
@@ -325,66 +480,319 @@ func connected(scalar $self) int {
     return defined($self->{"sock"}) ? 1 : 0;
 }
 
-# One reply from the connection as [KIND, VALUE]; undef when it closed
-private func read_reply(scalar $self) scalar {
+# --- reading
+
+# More bytes into rbuf: 1, 0 when the server closed, -1 after the time limit
+private func fill(scalar $self, scalar $limit, int $size = 16384) int {
+    $self->{"sock"}->timeout($limit);
+    my scalar $more = $self->{"sock"}->read_some($size);
+    if (!defined($more)) {
+        return -1;
+    }
+    if (core::byte_length($more) == 0) {
+        return 0;
+    }
+    if ($self->{"rpos"} > 0) {
+        my int $have = core::byte_length($self->{"rbuf"});
+        $self->{"rbuf"} = $self->{"rpos"} >= $have ? "" : core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, $have - $self->{"rpos"});
+        $self->{"rpos"} = 0;
+    }
+    $self->{"rbuf"} .= $more;
+    return 1;
+}
+
+# In the middle of a reply: more bytes, or it is over with this connection
+private func fill_or_die(scalar $self, scalar $limit, int $size = 16384) void {
+    my int $got = Redis::fill($self, $limit, $size);
+    if ($got > 0) {
+        return;
+    }
+    Redis::close_socket($self);
+    if ($got < 0) {
+        die("Error while reading from Redis server: timed out");
+    }
+    throw "\0closed";
+}
+
+private func read_line(scalar $self, scalar $limit) str {
+    my int $from = $self->{"rpos"};
     while (1) {
-        my scalar $d = undef;
-        try {
-            $d = Redis::decode_at(\$self->{"rbuf"}, 0, 0);
-        } catch ($e) {
-            # what follows on this connection cannot be trusted
-            Redis::close_socket($self);
-            throw $e;
+        my int $at = byte_index($self->{"rbuf"}, "\r\n", $from);
+        if ($at >= 0) {
+            my str $line = core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, $at - $self->{"rpos"});
+            $self->{"rpos"} = $at + 2;
+            return $line;
         }
-        if ($d->[0] == 1) {
-            my int $have = core::byte_length($self->{"rbuf"});
-            $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $d->[3], $have - $d->[3]);
-            return [$d->[1], $d->[2]];
+        my int $seen = core::byte_length($self->{"rbuf"}) - $self->{"rpos"};
+        Redis::fill_or_die($self, $limit);
+        $from = $seen > 0 ? $seen - 1 : 0;
+    }
+    return "";
+}
+
+private func read_bulk(scalar $self, int $len, scalar $limit) str {
+    my int $have = core::byte_length($self->{"rbuf"}) - $self->{"rpos"};
+    if ($have < $len) {
+        # a long string is put together from its pieces
+        my scalar $sb = sb::new();
+        my int $need = $len;
+        while ($need > 0) {
+            $have = core::byte_length($self->{"rbuf"}) - $self->{"rpos"};
+            if ($have == 0) {
+                Redis::fill_or_die($self, $limit, $need > 262144 ? 262144 : ($need < 16384 ? 16384 : $need));
+                next;
+            }
+            my int $take = $have < $need ? $have : $need;
+            sb::append($sb, core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, $take));
+            $self->{"rpos"} = $self->{"rpos"} + $take;
+            $need -= $take;
         }
-        my scalar $more = $self->{"sock"}->read_some(65536);
-        if (!defined($more)) {
-            Redis::close_socket($self);
-            die("Error while reading from Redis server: timed out");
-        }
-        if (core::byte_length($more) == 0) {
-            return undef;
-        }
-        $self->{"rbuf"} .= $more;
+        my str $long = sb::to_string($sb);
+        Redis::skip_line_end($self, $limit);
+        return $long;
+    }
+    my str $s = core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, $len);
+    $self->{"rpos"} = $self->{"rpos"} + $len;
+    Redis::skip_line_end($self, $limit);
+    return $s;
+}
+
+private func skip_line_end(scalar $self, scalar $limit) void {
+    while (core::byte_length($self->{"rbuf"}) - $self->{"rpos"} < 2) {
+        Redis::fill_or_die($self, $limit);
+    }
+    if (core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, 2) ne "\r\n") {
+        die("Redis: protocol error: bulk string without its line end");
+    }
+    $self->{"rpos"} = $self->{"rpos"} + 2;
+}
+
+private func read_item(scalar $self, scalar $limit, int $depth) scalar {
+    if ($depth > 64) {
+        die("Redis: protocol error: arrays nested too deeply");
+    }
+    while (core::byte_length($self->{"rbuf"}) - $self->{"rpos"} < 1) {
+        Redis::fill_or_die($self, $limit);
+    }
+    my str $kind = core::byte_substr($self->{"rbuf"}, $self->{"rpos"}, 1);
+    Redis::check_kind($kind);
+    my str $line = core::byte_substr(Redis::read_line($self, $limit), 1, 1073741824);
+    if ($kind eq "+" || $kind eq "-") {
+        return [$kind, $line];
+    }
+    if ($kind eq ":") {
+        return [":", Redis::whole_number($line, "integer")];
+    }
+    if ($kind eq "\$") {
+        my int $len = Redis::bulk_length($line);
+        return ["\$", $len < 0 ? undef : Redis::read_bulk($self, $len, $limit)];
+    }
+    my int $count = Redis::array_length($line);
+    if ($count < 0) {
+        return ["*", undef];
+    }
+    my array @items = ();
+    for (my int $i = 0; $i < $count; $i++) {
+        push(@items, Redis::read_item($self, $limit, $depth + 1));
+    }
+    return ["*", \@items];
+}
+
+# One reply from the connection as [KIND, VALUE]. Dies "\0closed" when the
+# server has closed the connection.
+private func read_reply(scalar $self, scalar $limit) scalar {
+    try {
+        return Redis::read_item($self, $limit, 0);
+    } catch ($e) {
+        # what follows on this connection cannot be trusted
+        Redis::close_socket($self);
+        throw $e;
     }
     return undef;
 }
 
-# Sends one command and returns its reply as [KIND, VALUE]. A closed
-# connection is opened again once when reconnect is set.
-private func run_command(scalar $self, str $name, scalar $words) scalar {
-    my str $bytes = Redis::encode_command(@{$words});
-    my int $attempt = 0;
-    while (1) {
-        if (!defined($self->{"sock"})) {
-            if ($self->{"reconnect"} > 0 && !$self->{"connecting"}) {
-                Redis::connect($self);
-            } else {
-                die("Not connected to any server");
+# --- sending
+
+# The time limit for the reply: a command that waits on the server may take
+# its own timeout on top of read_timeout; one that waits for ever has none
+private func reply_limit(scalar $self, scalar $words) scalar {
+    my scalar $limit = $self->{"read_timeout"};
+    if (!defined($limit) || $limit <= 0) {
+        return undef;
+    }
+    my str $c = uc("" . $words->[0]);
+    my int $n = scalar(@{$words});
+    my scalar $wait = undef;
+    if ($c eq "BLPOP" || $c eq "BRPOP" || $c eq "BRPOPLPUSH" || $c eq "BLMOVE" || $c eq "BZPOPMIN" || $c eq "BZPOPMAX") {
+        $wait = $words->[$n - 1];
+    } elsif (($c eq "BLMPOP" || $c eq "BZMPOP") && $n > 1) {
+        $wait = $words->[1];
+    } elsif ($c eq "WAIT" && $n > 2) {
+        $wait = $words->[2] / 1000;
+    } elsif ($c eq "XREAD" || $c eq "XREADGROUP") {
+        for (my int $i = 1; $i + 1 < $n; $i++) {
+            my str $w = uc("" . $words->[$i]);
+            if ($w eq "STREAMS") {
+                last;
+            }
+            if ($w eq "BLOCK") {
+                $wait = $words->[$i + 1] / 1000;
+                last;
             }
         }
+    }
+    if (!defined($wait)) {
+        return $limit;
+    }
+    return $wait > 0 ? $limit + $wait : undef;
+}
+
+private func lost(scalar $self, str $what) void {
+    Redis::close_socket($self);
+    die("Error while " . $what . " Redis server: Connection closed by the server");
+}
+
+# An open connection for the next command
+private func ready(scalar $self) void {
+    if (defined($self->{"sock"}) && $self->{"pid"} != core::getpid()) {
+        # a forked child: the connection is the parent's
+        if ($self->{"tx"} || scalar(keys(%{$self->{"subs"}})) > 0) {
+            die("Redis: this connection belongs to the parent process, inside a transaction or a subscription");
+        }
+        Redis::connect($self);
+    }
+    if ($self->{"reconnect"} > 0 && defined($self->{"sock"}) && $self->{"tx"} == 0 && scalar(@{$self->{"queue"}}) == 0
+            && scalar(keys(%{$self->{"subs"}})) == 0) {
+        # nothing is due: when there is something to read, it is the end
+        my scalar $watch = IO::Select->new($self->{"sock"});
+        my array @r = $watch->can_read(0);
+        if (scalar(@r) > 0) {
+            Redis::close_socket($self);
+        }
+    }
+    if ($self->{"tx"} == 2) {
+        die("Redis: the connection was lost inside a transaction; call discard()");
+    }
+    if (!defined($self->{"sock"})) {
+        if ($self->{"reconnect"} > 0 && !$self->{"connecting"}) {
+            Redis::connect($self);
+        } else {
+            die("Not connected to any server");
+        }
+    }
+}
+
+private func note_state(scalar $self, str $command) void {
+    if ($command eq "MULTI" || $command eq "WATCH") {
+        $self->{"tx"} = 1;
+    } elsif ($command eq "EXEC" || $command eq "DISCARD" || $command eq "UNWATCH") {
+        $self->{"tx"} = 0;
+    }
+}
+
+# Sends one command and returns its reply as [KIND, VALUE]; dies on an error
+# reply. A closed connection is opened again once when reconnect is set.
+private func ask(scalar $self, str $name, scalar $words) scalar {
+    my str $bytes = Redis::encode_command(@{$words});
+    my scalar $limit = Redis::reply_limit($self, $words);
+    my int $attempt = 0;
+    while (1) {
+        if (!$self->{"connecting"}) {
+            Redis::ready($self);
+        }
+        my int $may_repeat = $self->{"reconnect"} > 0 && !$self->{"connecting"} && $attempt == 0
+            && $self->{"tx"} == 0 && scalar(@{$self->{"queue"}}) == 0 ? 1 : 0;
         my scalar $reply = undef;
+        my int $sent = 0;
         if (defined($self->{"sock"}->send($bytes))) {
-            $reply = Redis::read_reply($self);
+            $sent = 1;
+            try {
+                Redis::wait_all_responses($self);
+                $reply = Redis::read_reply($self, $limit);
+            } catch ($e) {
+                if ("" . $e ne "\0closed") {
+                    throw $e;
+                }
+            }
         }
         if (defined($reply)) {
+            Redis::note_state($self, uc("" . $words->[0]));
             if ($reply->[0] eq "-") {
                 die("[" . $name . "] " . $reply->[1] . ", ");
             }
             return $reply;
         }
+        if (!$may_repeat) {
+            Redis::lost($self, $sent ? "reading from" : "writing to");
+        }
         Redis::close_socket($self);
         $attempt++;
-        if ($self->{"reconnect"} > 0 && !$self->{"connecting"} && $attempt < 2) {
-            next;
-        }
-        die("Error while reading from Redis server: Connection closed by the server");
     }
     return undef;
+}
+
+# Sends one command whose reply goes to a function later
+private func ask_later(scalar $self, str $name, scalar $words, scalar $code) void {
+    my str $command = uc("" . $words->[0]);
+    Redis::ready($self);
+    if (!defined($self->{"sock"}->send(Redis::encode_command(@{$words})))) {
+        Redis::lost($self, "writing to");
+    }
+    push(@{$self->{"queue"}}, [$name, $code, $command eq "EXEC" ? 1 : 0, Redis::reply_limit($self, $words)]);
+    Redis::note_state($self, $command);
+}
+
+# wait_one_response() - reads the next reply that is due and calls its function
+func wait_one_response(scalar $self) void {
+    if (scalar(@{$self->{"queue"}}) == 0) {
+        return;
+    }
+    if ($self->{"pid"} != core::getpid()) {
+        die("Redis: the replies that are due belong to the parent process");
+    }
+    my scalar $q = shift(@{$self->{"queue"}});
+    my scalar $reply = undef;
+    try {
+        $reply = Redis::read_reply($self, $q->[3]);
+    } catch ($e) {
+        if ("" . $e eq "\0closed") {
+            Redis::lost($self, "reading from");
+        }
+        throw $e;
+    }
+    my scalar $v = undef;
+    my scalar $error = undef;
+    if ($reply->[0] eq "-") {
+        $error = $reply->[1];
+    } elsif ($q->[2] && $reply->[0] eq "*" && defined($reply->[1])) {
+        my array @pairs = ();
+        foreach my scalar $item (@{$reply->[1]}) {
+            push(@pairs, Redis::value_and_error($item));
+        }
+        $v = \@pairs;
+    } else {
+        my scalar $both = Redis::value_and_error($reply);
+        $v = $both->[0];
+        $error = $both->[1];
+    }
+    $q->[1]->($v, $error);
+}
+
+private func value_and_error(scalar $reply) scalar {
+    try {
+        my scalar $v = Redis::reply_value($reply);
+        return [$v, undef];
+    } catch ($e) {
+        return [undef, "" . $e];
+    }
+    return undef;
+}
+
+# wait_all_responses() - reads every reply that is due
+func wait_all_responses(scalar $self) void {
+    while (scalar(@{$self->{"queue"}}) > 0) {
+        Redis::wait_one_response($self);
+    }
 }
 
 # What a method returns for a reply, by the caller's context
@@ -405,26 +813,61 @@ private func deliver_reply(str $name, scalar $reply, int $list) scalar {
     return $v;
 }
 
-private func check_words(str $name, array @words) void {
-    foreach my $w (@words) {
-        if (ref($w) eq "CODE") {
-            die("Redis: [" . $name . "] a callback argument (pipelining) is not supported");
-        }
+private func check_words(str $name, scalar $words) void {
+    foreach my $w (@{$words}) {
         if (ref($w) ne "") {
             die("Redis: [" . $name . "] an argument is a reference, not a string");
         }
+        if (!defined($w)) {
+            die("Redis: [" . $name . "] an argument is undef");
+        }
     }
+}
+
+# Every command goes through here. $words: the command's own words;
+# $args: the caller's, perhaps with a function at the end
+private func call(scalar $self, str $name, scalar $words, scalar $args, int $list) scalar {
+    my scalar $code = undef;
+    my array @all = @{$words};
+    push(@all, @{$args});
+    my int $n = scalar(@all);
+    if ($n > 0 && ref($all[$n - 1]) eq "CODE") {
+        $code = pop(@all);
+    }
+    if (scalar(@all) == 0) {
+        die("Redis: command() needs a command name");
+    }
+    Redis::check_words($name, \@all);
+    my str $command = uc("" . $all[0]);
+    if (scalar(keys(%{$self->{"subs"}})) > 0) {
+        die("Cannot use command '" . $command . "' while in SUBSCRIBE mode, ");
+    }
+    if ($command =~ /^(P|S)?(UN)?SUBSCRIBE$/ || $command eq "MONITOR" || $command eq "SYNC" || $command eq "PSYNC"
+            || ($command eq "CLIENT" && scalar(@all) > 1 && uc("" . $all[1]) eq "REPLY")
+            || ($command eq "HELLO" && scalar(@all) > 1 && "" . $all[1] ne "2")) {
+        die("Redis: [" . $name . "] " . $command . " cannot be sent as a plain command"
+            . ($command =~ /^P?(UN)?SUBSCRIBE$/ ? "; use the method " . lc($command) . "()" : ""));
+    }
+    if ($self->{"tx"} == 2 && ($command eq "DISCARD" || $command eq "EXEC")) {
+        # the server undid the transaction when the connection broke
+        $self->{"tx"} = 0;
+        if ($command eq "EXEC") {
+            die("Redis: [exec] the connection was lost inside the transaction; nothing was done");
+        }
+        return "OK";
+    }
+    if (defined($code)) {
+        Redis::ask_later($self, $name, \@all, $code);
+        return 1;
+    }
+    return Redis::deliver_reply($name, Redis::ask($self, $name, \@all), $list);
 }
 
 # command(WORD, ...) - any command
 func command(scalar $self, scalar ...@words) scalar {
     my int $list = core::wantarray() ? 1 : 0;
-    if (scalar(@words) == 0) {
-        die("Redis: command() needs a command name");
-    }
-    my str $name = lc("" . $words[0]);
-    Redis::check_words($name, @words);
-    return Redis::deliver_reply($name, Redis::run_command($self, $name, \@words), $list);
+    my str $name = scalar(@words) > 0 && ref($words[0]) eq "" ? lc("" . $words[0]) : "command";
+    return Redis::call($self, $name, [], \@words, $list);
 }
 
 # A method that is not written out below: its name is the command
@@ -434,82 +877,70 @@ func AUTOLOAD(scalar $self, str $method, scalar ...@args) scalar {
         return undef;
     }
     my array @words = split(/_/, uc($method));
-    Redis::check_words($method, @args);
-    push(@words, @args);
-    return Redis::deliver_reply($method, Redis::run_command($self, $method, \@words), $list);
+    return Redis::call($self, $method, \@words, \@args, $list);
 }
 
-private func single_reply(scalar $self, str $name, array @args) scalar {
-    Redis::check_words($name, @args);
-    my array @words = (uc($name));
-    push(@words, @args);
-    return Redis::reply_value(Redis::run_command($self, $name, \@words));
+# The most used commands, without AUTOLOAD's detour
+func get(scalar $self, scalar ...@a) scalar { return Redis::call($self, "get", ["GET"], \@a, core::wantarray() ? 1 : 0); }
+func set(scalar $self, scalar ...@a) scalar { return Redis::call($self, "set", ["SET"], \@a, core::wantarray() ? 1 : 0); }
+func del(scalar $self, scalar ...@a) scalar { return Redis::call($self, "del", ["DEL"], \@a, core::wantarray() ? 1 : 0); }
+func exists(scalar $self, scalar ...@a) scalar { return Redis::call($self, "exists", ["EXISTS"], \@a, core::wantarray() ? 1 : 0); }
+func incr(scalar $self, scalar ...@a) scalar { return Redis::call($self, "incr", ["INCR"], \@a, core::wantarray() ? 1 : 0); }
+func decr(scalar $self, scalar ...@a) scalar { return Redis::call($self, "decr", ["DECR"], \@a, core::wantarray() ? 1 : 0); }
+func incrby(scalar $self, scalar ...@a) scalar { return Redis::call($self, "incrby", ["INCRBY"], \@a, core::wantarray() ? 1 : 0); }
+func decrby(scalar $self, scalar ...@a) scalar { return Redis::call($self, "decrby", ["DECRBY"], \@a, core::wantarray() ? 1 : 0); }
+func append(scalar $self, scalar ...@a) scalar { return Redis::call($self, "append", ["APPEND"], \@a, core::wantarray() ? 1 : 0); }
+func strlen(scalar $self, scalar ...@a) scalar { return Redis::call($self, "strlen", ["STRLEN"], \@a, core::wantarray() ? 1 : 0); }
+func expire(scalar $self, scalar ...@a) scalar { return Redis::call($self, "expire", ["EXPIRE"], \@a, core::wantarray() ? 1 : 0); }
+func ttl(scalar $self, scalar ...@a) scalar { return Redis::call($self, "ttl", ["TTL"], \@a, core::wantarray() ? 1 : 0); }
+func type(scalar $self, scalar ...@a) scalar { return Redis::call($self, "type", ["TYPE"], \@a, core::wantarray() ? 1 : 0); }
+func mset(scalar $self, scalar ...@a) scalar { return Redis::call($self, "mset", ["MSET"], \@a, core::wantarray() ? 1 : 0); }
+func echo(scalar $self, scalar ...@a) scalar { return Redis::call($self, "echo", ["ECHO"], \@a, core::wantarray() ? 1 : 0); }
+func publish(scalar $self, scalar ...@a) scalar { return Redis::call($self, "publish", ["PUBLISH"], \@a, core::wantarray() ? 1 : 0); }
+func keys(scalar $self, scalar ...@a) scalar { return Redis::call($self, "keys", ["KEYS"], \@a, core::wantarray() ? 1 : 0); }
+func mget(scalar $self, scalar ...@a) scalar { return Redis::call($self, "mget", ["MGET"], \@a, core::wantarray() ? 1 : 0); }
+func hget(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hget", ["HGET"], \@a, core::wantarray() ? 1 : 0); }
+func hset(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hset", ["HSET"], \@a, core::wantarray() ? 1 : 0); }
+func hdel(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hdel", ["HDEL"], \@a, core::wantarray() ? 1 : 0); }
+func hexists(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hexists", ["HEXISTS"], \@a, core::wantarray() ? 1 : 0); }
+func hlen(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hlen", ["HLEN"], \@a, core::wantarray() ? 1 : 0); }
+func hgetall(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hgetall", ["HGETALL"], \@a, core::wantarray() ? 1 : 0); }
+func hkeys(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hkeys", ["HKEYS"], \@a, core::wantarray() ? 1 : 0); }
+func hvals(scalar $self, scalar ...@a) scalar { return Redis::call($self, "hvals", ["HVALS"], \@a, core::wantarray() ? 1 : 0); }
+func lpush(scalar $self, scalar ...@a) scalar { return Redis::call($self, "lpush", ["LPUSH"], \@a, core::wantarray() ? 1 : 0); }
+func rpush(scalar $self, scalar ...@a) scalar { return Redis::call($self, "rpush", ["RPUSH"], \@a, core::wantarray() ? 1 : 0); }
+func lpop(scalar $self, scalar ...@a) scalar { return Redis::call($self, "lpop", ["LPOP"], \@a, core::wantarray() ? 1 : 0); }
+func rpop(scalar $self, scalar ...@a) scalar { return Redis::call($self, "rpop", ["RPOP"], \@a, core::wantarray() ? 1 : 0); }
+func llen(scalar $self, scalar ...@a) scalar { return Redis::call($self, "llen", ["LLEN"], \@a, core::wantarray() ? 1 : 0); }
+func lrange(scalar $self, scalar ...@a) scalar { return Redis::call($self, "lrange", ["LRANGE"], \@a, core::wantarray() ? 1 : 0); }
+func sadd(scalar $self, scalar ...@a) scalar { return Redis::call($self, "sadd", ["SADD"], \@a, core::wantarray() ? 1 : 0); }
+func srem(scalar $self, scalar ...@a) scalar { return Redis::call($self, "srem", ["SREM"], \@a, core::wantarray() ? 1 : 0); }
+func sismember(scalar $self, scalar ...@a) scalar { return Redis::call($self, "sismember", ["SISMEMBER"], \@a, core::wantarray() ? 1 : 0); }
+func scard(scalar $self, scalar ...@a) scalar { return Redis::call($self, "scard", ["SCARD"], \@a, core::wantarray() ? 1 : 0); }
+func smembers(scalar $self, scalar ...@a) scalar { return Redis::call($self, "smembers", ["SMEMBERS"], \@a, core::wantarray() ? 1 : 0); }
+
+private func only_sync(str $name, scalar $args) void {
+    my int $n = scalar(@{$args});
+    if ($n > 0 && ref($args->[$n - 1]) eq "CODE") {
+        die("[" . $name . "] only works in synchronous mode, ");
+    }
+    if ($n > 0) {
+        die("Redis: " . $name . "() takes no arguments");
+    }
 }
 
-private func list_reply(scalar $self, str $name, int $list, array @args) scalar {
-    Redis::check_words($name, @args);
-    my array @words = (uc($name));
-    push(@words, @args);
-    return Redis::deliver_reply($name, Redis::run_command($self, $name, \@words), $list);
-}
-
-# --- strings and keys
-func get(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "get", @a); }
-func set(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "set", @a); }
-func del(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "del", @a); }
-func exists(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "exists", @a); }
-func incr(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "incr", @a); }
-func decr(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "decr", @a); }
-func incrby(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "incrby", @a); }
-func decrby(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "decrby", @a); }
-func append(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "append", @a); }
-func strlen(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "strlen", @a); }
-func expire(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "expire", @a); }
-func ttl(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "ttl", @a); }
-func type(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "type", @a); }
-func mset(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "mset", @a); }
-func echo(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "echo", @a); }
-func publish(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "publish", @a); }
-func keys(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "keys", core::wantarray() ? 1 : 0, @a); }
-func mget(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "mget", core::wantarray() ? 1 : 0, @a); }
-
-# --- hashes
-func hget(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "hget", @a); }
-func hset(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "hset", @a); }
-func hdel(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "hdel", @a); }
-func hexists(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "hexists", @a); }
-func hlen(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "hlen", @a); }
-func hgetall(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "hgetall", core::wantarray() ? 1 : 0, @a); }
-func hkeys(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "hkeys", core::wantarray() ? 1 : 0, @a); }
-func hvals(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "hvals", core::wantarray() ? 1 : 0, @a); }
-
-# --- lists
-func lpush(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "lpush", @a); }
-func rpush(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "rpush", @a); }
-func lpop(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "lpop", @a); }
-func rpop(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "rpop", @a); }
-func llen(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "llen", @a); }
-func lrange(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "lrange", core::wantarray() ? 1 : 0, @a); }
-
-# --- sets
-func sadd(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "sadd", @a); }
-func srem(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "srem", @a); }
-func sismember(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "sismember", @a); }
-func scard(scalar $self, scalar ...@a) scalar { return Redis::single_reply($self, "scard", @a); }
-func smembers(scalar $self, scalar ...@a) scalar { return Redis::list_reply($self, "smembers", core::wantarray() ? 1 : 0, @a); }
-
-# --- the connection
 # ping() - 1 when the server answers, undef when there is no connection
-func ping(scalar $self) scalar {
+func ping(scalar $self, scalar ...@a) scalar {
+    Redis::only_sync("ping", \@a);
     if (!defined($self->{"sock"}) && $self->{"reconnect"} <= 0) {
         return undef;
     }
     my scalar $r = undef;
     try {
-        $r = Redis::reply_value(Redis::run_command($self, "ping", ["PING"]));
+        $r = Redis::call($self, "ping", ["PING"], [], 0);
     } catch ($e) {
         my str $m = "" . $e;
-        if ($m =~ /^\[ping\]/) {
+        if ($m =~ /^\[ping\]/ || $m =~ /^Cannot use/) {
             throw $e;
         }
         return undef;
@@ -518,30 +949,67 @@ func ping(scalar $self) scalar {
 }
 
 # select(INDEX) - the database; repeated after a reconnect
-func select(scalar $self, scalar $index) scalar {
-    my scalar $r = Redis::single_reply($self, "select", $index);
+func select(scalar $self, scalar $index, scalar $code = undef) scalar {
+    if (defined($code)) {
+        return Redis::call($self, "select", ["SELECT", $index], [func (scalar $reply, scalar $error) {
+            if (!defined($error)) {
+                $self->{"database"} = $index;
+            }
+            $code->($reply, $error);
+            return;
+        }], 0);
+    }
+    my scalar $r = Redis::call($self, "select", ["SELECT", $index], [], 0);
     $self->{"database"} = $index;
     return $r;
 }
 
 # quit() - says QUIT and closes; 1
-func quit(scalar $self) int {
+func quit(scalar $self, scalar ...@a) int {
+    Redis::only_sync("quit", \@a);
     if (!defined($self->{"sock"})) {
         return 1;
     }
-    try {
-        $self->{"sock"}->send(Redis::encode_command("QUIT"));
-        Redis::read_reply($self);
-    } catch ($e) {
-        # the server may close before it answers
+    if ($self->{"pid"} == core::getpid()) {
+        Redis::wait_all_responses($self);
+        try {
+            if (defined($self->{"sock"}->send(Redis::encode_command("QUIT")))) {
+                Redis::read_reply($self, $self->{"read_timeout"});
+            }
+        } catch ($e) {
+            # the server may close before it answers
+        }
+    }
+    $self->{"subs"} = {};
+    $self->{"inbox"} = [];
+    $self->{"tx"} = 0;
+    Redis::close_socket($self);
+    return 1;
+}
+
+# shutdown() - stops the server and closes; 1
+func shutdown(scalar $self, scalar ...@a) int {
+    Redis::only_sync("shutdown", \@a);
+    Redis::ready($self);
+    Redis::wait_all_responses($self);
+    my scalar $reply = undef;
+    if (defined($self->{"sock"}->send(Redis::encode_command("SHUTDOWN")))) {
+        try {
+            $reply = Redis::read_reply($self, $self->{"read_timeout"});
+        } catch ($e) {
+            if ("" . $e ne "\0closed") {
+                throw $e;
+            }
+        }
+    }
+    if (defined($reply) && $reply->[0] eq "-") {
+        die("[shutdown] " . $reply->[1] . ", ");
     }
     Redis::close_socket($self);
     return 1;
 }
 
-# info([SECTION]) - a reference to a hash of the server's "key:value" lines
-func info(scalar $self, scalar ...@a) scalar {
-    my scalar $text = Redis::single_reply($self, "info", @a);
+private func info_hash(scalar $text) scalar {
     my hash %h = ();
     foreach my $raw (split(/\r?\n/, defined($text) ? "" . $text : "")) {
         my str $line = $raw;
@@ -554,4 +1022,248 @@ func info(scalar $self, scalar ...@a) scalar {
         }
     }
     return \%h;
+}
+
+# info([SECTION]) - a reference to a hash of the server's "key:value" lines
+func info(scalar $self, scalar ...@a) scalar {
+    my int $n = scalar(@a);
+    if ($n > 0 && ref($a[$n - 1]) eq "CODE") {
+        my scalar $code = pop(@a);
+        return Redis::call($self, "info", ["INFO", @a], [func (scalar $reply, scalar $error) {
+            $code->(defined($error) ? undef : Redis::info_hash($reply), $error);
+            return;
+        }], 0);
+    }
+    return Redis::info_hash(Redis::call($self, "info", ["INFO"], \@a, 0));
+}
+
+# --- iterators
+
+private func iterator(scalar $self, str $command, scalar $args, int $pairs) scalar {
+    my str $cursor = "0";
+    my int $over = 0;
+    my scalar $items = [];
+    my int $at = 0;
+    my scalar $rest = $args;
+    my scalar $key = undef;
+    if ($command ne "SCAN") {
+        if (scalar(@{$rest}) == 0) {
+            die("Redis: " . lc($command) . "_iter() needs a key");
+        }
+        $key = shift(@{$rest});
+    }
+    if (scalar(@{$rest}) % 2 == 1) {
+        die("Redis: " . lc($command) . "_iter() takes name => value pairs" . (defined($key) ? " after the key" : ""));
+    }
+    return func () {
+        while ($at >= scalar(@{$items})) {
+            if ($over) {
+                return undef;
+            }
+            my scalar $r = Redis::call($self, lc($command), defined($key) ? [$command, $key, $cursor] : [$command, $cursor], $rest, 0);
+            $cursor = "" . $r->[0];
+            $items = $r->[1];
+            $at = 0;
+            if ($cursor eq "0") {
+                $over = 1;
+            }
+        }
+        if ($pairs) {
+            my scalar $pair = [$items->[$at], $items->[$at + 1]];
+            $at += 2;
+            return $pair;
+        }
+        $at++;
+        return $items->[$at - 1];
+    };
+}
+
+func scan_iter(scalar $self, scalar ...@a) scalar { return Redis::iterator($self, "SCAN", \@a, 0); }
+func sscan_iter(scalar $self, scalar ...@a) scalar { return Redis::iterator($self, "SSCAN", \@a, 0); }
+func hscan_iter(scalar $self, scalar ...@a) scalar { return Redis::iterator($self, "HSCAN", \@a, 1); }
+func zscan_iter(scalar $self, scalar ...@a) scalar { return Redis::iterator($self, "ZSCAN", \@a, 1); }
+
+# --- messages
+
+# Sends (P)(UN)SUBSCRIBE and waits until the server has confirmed each topic.
+# Messages that arrive in between are kept for wait_for_messages().
+private func change_subs(scalar $self, str $command, scalar $topics) void {
+    my int $due = scalar(@{$topics});
+    if ($due == 0) {
+        return;
+    }
+    if (!defined($self->{"sock"}->send(Redis::encode_command($command, @{$topics})))) {
+        Redis::lost($self, "writing to");
+    }
+    while ($due > 0) {
+        my scalar $reply = undef;
+        try {
+            $reply = Redis::read_reply($self, $self->{"read_timeout"});
+        } catch ($e) {
+            if ("" . $e eq "\0closed") {
+                Redis::lost($self, "reading from");
+            }
+            throw $e;
+        }
+        my scalar $m = undef;
+        try {
+            $m = Redis::reply_value($reply);
+        } catch ($e) {
+            die("[" . lc($command) . "] " . $e . ", ");
+        }
+        if (ref($m) ne "ARRAY" || scalar(@{$m}) < 3) {
+            Redis::close_socket($self);
+            die("Redis: protocol error: not a reply to " . $command);
+        }
+        if ($m->[0] eq "message" || $m->[0] eq "pmessage") {
+            push(@{$self->{"inbox"}}, $m);
+        } else {
+            $due--;
+        }
+    }
+}
+
+private func subscribe_as(scalar $self, str $kind, str $command, scalar $args) int {
+    my int $n = scalar(@{$args});
+    if ($n == 0 || ref($args->[$n - 1]) ne "CODE") {
+        die("Missing required callback in call to " . lc($command) . "(), ");
+    }
+    my scalar $code = pop(@{$args});
+    if ($n == 1) {
+        die("Redis: " . lc($command) . "() needs a topic");
+    }
+    Redis::check_words(lc($command), $args);
+    if ($self->{"tx"}) {
+        die("Redis: " . lc($command) . "() inside a transaction");
+    }
+    Redis::ready($self);
+    Redis::wait_all_responses($self);
+    my array @fresh = ();
+    my hash %seen = ();
+    foreach my scalar $t (@{$args}) {
+        if (!exists($self->{"subs"}->{$kind . ":" . $t}) && !exists($seen{$t})) {
+            $seen{$t} = 1;
+            push(@fresh, $t);
+        }
+    }
+    Redis::change_subs($self, $command, \@fresh);
+    foreach my scalar $t (@{$args}) {
+        push(@{$self->{"subs"}->{$kind . ":" . $t}}, $code);
+    }
+    return Redis::is_subscriber($self);
+}
+
+private func unsubscribe_as(scalar $self, str $kind, str $command, scalar $args) int {
+    my int $n = scalar(@{$args});
+    my scalar $code = undef;
+    if ($n > 0 && ref($args->[$n - 1]) eq "CODE") {
+        $code = pop(@{$args});
+    }
+    Redis::check_words(lc($command), $args);
+    my array @topics = @{$args};
+    if (scalar(@topics) == 0) {
+        foreach my str $k (keys(%{$self->{"subs"}})) {
+            if (index($k, $kind . ":") == 0) {
+                push(@topics, substr($k, length($kind) + 1));
+            }
+        }
+    }
+    my array @gone = ();
+    foreach my str $t (@topics) {
+        my str $k = $kind . ":" . $t;
+        if (!exists($self->{"subs"}->{$k})) {
+            next;
+        }
+        my array @left = ();
+        if (defined($code)) {
+            foreach my scalar $c (@{$self->{"subs"}->{$k}}) {
+                if ($c != $code) {
+                    push(@left, $c);
+                }
+            }
+        }
+        if (scalar(@left) > 0) {
+            $self->{"subs"}->{$k} = \@left;
+        } else {
+            delete($self->{"subs"}->{$k});
+            push(@gone, $t);
+        }
+    }
+    if (defined($self->{"sock"})) {
+        Redis::change_subs($self, $command, \@gone);
+    }
+    return Redis::is_subscriber($self);
+}
+
+func subscribe(scalar $self, scalar ...@a) int { return Redis::subscribe_as($self, "message", "SUBSCRIBE", \@a); }
+func psubscribe(scalar $self, scalar ...@a) int { return Redis::subscribe_as($self, "pmessage", "PSUBSCRIBE", \@a); }
+func unsubscribe(scalar $self, scalar ...@a) int { return Redis::unsubscribe_as($self, "message", "UNSUBSCRIBE", \@a); }
+func punsubscribe(scalar $self, scalar ...@a) int { return Redis::unsubscribe_as($self, "pmessage", "PUNSUBSCRIBE", \@a); }
+
+# How many topics and patterns the connection listens to
+func is_subscriber(scalar $self) int {
+    return scalar(keys(%{$self->{"subs"}}));
+}
+
+# wait_for_messages([SECONDS]) - see "Messages"
+func wait_for_messages(scalar $self, scalar $seconds = undef) int {
+    if (defined($seconds) && !(("" . $seconds) =~ /^\d+(\.\d+)?$/)) {
+        die("Redis: wait_for_messages() takes a number of seconds, not '" . $seconds . "'");
+    }
+    my int $count = 0;
+    while (1) {
+        while (scalar(@{$self->{"inbox"}}) > 0) {
+            my scalar $m = shift(@{$self->{"inbox"}});
+            my int $last = scalar(@{$m}) - 1;
+            my scalar $codes = $self->{"subs"}->{$m->[0] . ":" . $m->[1]};
+            $count++;
+            if (defined($codes)) {
+                my array @now = @{$codes};
+                foreach my scalar $c (@now) {
+                    $c->($m->[$last], $m->[$last - 1], $m->[1]);
+                }
+            }
+        }
+        if (Redis::is_subscriber($self) == 0) {
+            if ($count == 0) {
+                die("Redis: wait_for_messages() without a subscription");
+            }
+            return $count;
+        }
+        if (!defined($self->{"sock"})) {
+            Redis::ready($self);
+        }
+        if ($self->{"pid"} != core::getpid()) {
+            die("Redis: this subscription belongs to the parent process");
+        }
+        if ($self->{"rpos"} >= core::byte_length($self->{"rbuf"})) {
+            my int $got = Redis::fill($self, defined($seconds) ? ($seconds < 0.001 ? 0.001 : $seconds) : undef);
+            if ($got < 0) {
+                return $count;
+            }
+            if ($got == 0) {
+                Redis::close_socket($self);
+                if ($self->{"reconnect"} <= 0) {
+                    Redis::lost($self, "reading from");
+                }
+                next;
+            }
+        }
+        my scalar $m = undef;
+        try {
+            $m = Redis::reply_value(Redis::read_reply($self, $self->{"read_timeout"}));
+        } catch ($e) {
+            if ("" . $e ne "\0closed") {
+                throw $e;
+            }
+            if ($self->{"reconnect"} <= 0) {
+                Redis::lost($self, "reading from");
+            }
+            next;
+        }
+        if (ref($m) eq "ARRAY" && scalar(@{$m}) >= 3 && ($m->[0] eq "message" || $m->[0] eq "pmessage")) {
+            push(@{$self->{"inbox"}}, $m);
+        }
+    }
+    return $count;
 }

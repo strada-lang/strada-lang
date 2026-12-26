@@ -1,0 +1,214 @@
+# SFTP: client DIR PORT USER, see run.sh
+use lib "../../lib";
+use SFTP;
+use Digest::SHA;
+
+my str $dir = "";
+
+func refuse(str $what, scalar $f) void {
+    try { $f->(); say($what . ": NO ERROR"); } catch ($e) { print($what . ": " . $e); }
+}
+
+func run(...@a) int { return core::system_argv($a[0], \@a); }
+
+func show(scalar $l) str {
+    return join(" ", map { my str $n = $_->{"name"}; $n =~ s/\n/\\n/g; $n . ":" . $_->{"type"} . ":" . sprintf("%o", $_->{"mode"}) . ($_->{"type"} eq "file" ? ":" . $_->{"size"} : ""); } @{$l});
+}
+
+func session(scalar $s, str $r) void {
+    my str $l = $dir . "/local";
+    core::mkdir($l, 493);
+    $s->mkdir($r);
+    refuse("mkdir again", func () { $s->mkdir($r); });
+    $s->mkdir($r . "/private", 448);
+    $s->mkpath($r . "/a/b/c");
+    $s->mkpath($r . "/a//b/./c/");
+    say("made " . show([$s->ls($r)]) . " | " . join(",", $s->names($r . "/a")) . " | " . show([$s->ls($r . "/a/b/c")]));
+
+    # sizes around the block size and the window, all bytes
+    my str $all = join("", map { core::byte($_) } (0 .. 255));
+    foreach my int $n (0, 1, 32767, 32768, 32769, 2097152, 2097153, 5000000) {
+        my str $d = core::byte_substr($all x (int($n / 256) + 1), 0, $n);
+        core::spew($l . "/f", $d);
+        my int $p = $s->put($l . "/f", $r . "/f");
+        my int $g = $s->get($r . "/f", $l . "/g");
+        say($n . ": put " . $p . " get " . $g . " size " . $s->stat($r . "/f")->{"size"} . " " . (Digest::SHA::sha1_hex(core::slurp($l . "/g")) eq Digest::SHA::sha1_hex($d) && core::slurp($r . "/f") eq $d && $s->get_content($r . "/f") eq $d ? "same" : "DIFFERENT"));
+    }
+    my scalar $seen = [0, 0, 0];
+    my scalar $cb = func (int $now, int $total) { if ($now < $seen->[0]) { $seen->[2] = 1; } $seen->[0] = $now; $seen->[1] = $total; };
+    $s->put($l . "/f", $r . "/f", progress => $cb);
+    say("progress put " . join(" ", @{$seen}));
+    $seen->[0] = 0;
+    $s->get($r . "/f", $l . "/g", progress => $cb);
+    say("progress get " . join(" ", @{$seen}));
+    say("content " . $s->put_content($r . "/t", "caf\x{e9} \x{263a}\n", mode => 384) . " " . $s->get_content($r . "/t", max => 10) . "mode " . sprintf("%o", $s->stat($r . "/t")->{"mode"}));
+    $s->put_content($r . "/t", "short");
+    say("replaced " . $s->get_content($r . "/t"));
+    refuse("max", func () { $s->get_content($r . "/f", max => 4999999); });
+    say("no size known: " . ($s->get_content("/proc/version") eq core::qx("cat /proc/version") ? "same" : "DIFFERENT"));
+
+    # times and permissions
+    core::chmod($l . "/f", 416);
+    core::utime($l . "/f", 1000000000, 1100000000);
+    $s->put($l . "/f", $r . "/p", preserve => 1);
+    my $st = $s->stat($r . "/p");
+    say("preserved " . sprintf("%o", $st->{"mode"}) . " " . $st->{"atime"} . " " . $st->{"mtime"} . " uid " . ($st->{"uid"} == core::getuid() ? 1 : 0));
+    $s->chmod($r . "/p", 292);
+    $s->utime($r . "/p", 1200000000, 1300000000);
+    $s->chown($r . "/p", core::getuid(), core::getgid());
+    $s->get($r . "/p", $l . "/p", preserve => 1);
+    $st = core::stat($l . "/p");
+    say("and back " . sprintf("%o", $st->{"mode"} & 4095) . " " . $st->{"mtime"});
+    $s->truncate($r . "/f", 3000000000);
+    say("truncate " . $s->stat($r . "/f")->{"size"});
+    $s->truncate($r . "/f", 3);
+
+    # names
+    my @odd = ("a b", "-rf", "q'\"\$(x)`", "new\nline", "\x{fc}\x{263a}", "*", "x" . core::byte(255) . "y", ".hidden", "back\\slash");
+    $s->mkdir($r . "/odd");
+    foreach my $n (@odd) { $s->put_content($r . "/odd/" . $n, "[" . $n . "]"); }
+    my @back = $s->names($r . "/odd");
+    my @disk = core::readdir($r . "/odd");
+    say("odd names " . scalar(@back) . " " . (join("/", sort(@back)) eq join("/", sort(@disk)) ? "as on disk" : "DIFFERENT") . " " . scalar(grep { my str $n = $_; scalar(grep { $_ eq $n } @back) == 1 } @odd));
+
+    # links
+    $s->symlink("t", $r . "/link");
+    $s->symlink("nowhere", $r . "/dangling");
+    $s->symlink($r . "/a", $r . "/dirlink");
+    say("link " . $s->readlink($r . "/link") . " " . $s->lstat($r . "/link")->{"type"} . " " . $s->stat($r . "/link")->{"type"} . " dangling " . $s->exists($r . "/dangling") . defined($s->lstat($r . "/dangling")) . " dirlink " . $s->is_dir($r . "/dirlink"));
+    say("realpath " . $s->realpath($r . "/dirlink/../t"));
+
+    # renaming
+    $s->put_content($r . "/n1", "1");
+    $s->put_content($r . "/n2", "2");
+    refuse("rename over", func () { $s->rename($r . "/n1", $r . "/n2"); });
+    $s->replace($r . "/n1", $r . "/n2");
+    $s->rename($r . "/n2", $r . "/n3");
+    say("renamed " . $s->get_content($r . "/n3") . " " . $s->exists($r . "/n1") . $s->exists($r . "/n2"));
+
+    # trees
+    my $sum = $s->get_dir($r, $l . "/tree", preserve => 1);
+    say("get_dir " . $sum->{"files"} . " files " . $sum->{"bytes"} . " skipped " . join(",", sort(@{$sum->{"skipped"}})));
+    run("mkfifo", $l . "/tree/fifo");
+    core::symlink("/etc/passwd", $l . "/tree/pw");
+    $sum = $s->put_dir($l . "/tree", $r . "2");
+    say("put_dir " . $sum->{"files"} . " files " . $sum->{"bytes"} . " skipped " . join(",", @{$sum->{"skipped"}}));
+    say("same trees " . run("diff", "-r", "-x", "fifo", "-x", "pw", $l . "/tree", $r . "2"));
+    core::symlink($dir, $l . "/tree/a/b2");
+    $s->mkpath($r . "/a/b2");
+    refuse("a link where a directory goes", func () { $s->get_dir($r, $l . "/tree"); });
+
+    # mistakes
+    refuse("get none", func () { $s->get($r . "/none", $l . "/none"); });
+    say("status " . $s->status() . " left behind " . scalar(grep { $_ =~ /part|none/ } @{[core::readdir($l)]}));
+    refuse("ls none", func () { $s->ls($r . "/none"); });
+    refuse("ls file", func () { $s->ls($r . "/t"); });
+    refuse("get directory", func () { $s->get($r . "/a", $l . "/x"); });
+    refuse("get to directory", func () { $s->get($r . "/t", $l); });
+    refuse("get to nowhere", func () { $s->get($r . "/t", $l . "/no/x"); });
+    refuse("put none", func () { $s->put($l . "/none", $r . "/x"); });
+    refuse("put to nowhere", func () { $s->put($l . "/f", $r . "/no/x"); });
+    refuse("disk full", func () { $s->put($l . "/f", "/dev/full"); });
+    refuse("progress dies", func () { $s->get($r . "2/p", $l . "/x", progress => func (int $a, int $b) { die("enough\n"); }); });
+    refuse("rmdir full", func () { $s->rmdir($r . "/a"); });
+    refuse("remove none", func () { $s->remove($r . "/none"); });
+    refuse("mkpath over file", func () { $s->mkpath($r . "/t/x"); });
+    refuse("remove_dir link", func () { $s->remove_dir($r . "/dirlink"); });
+    refuse("readlink file", func () { $s->readlink($r . "/t"); });
+    refuse("NUL", func () { $s->remove("a" . core::byte(0)); });
+    refuse("empty", func () { $s->ls(""); });
+    refuse("undef", func () { $s->ls(undef); });
+    refuse("option", func () { $s->put($l . "/f", $r . "/x", perserve => 1); });
+    refuse("mode", func () { $s->chmod($r . "/t", "rwx"); });
+    refuse("time", func () { $s->utime($r . "/t", -1, 5); });
+    say("still works " . $s->get_content($r . "/t"));
+    $s->remove_dir($r);
+    $s->remove_dir($r . "2");
+    say("removed " . $s->exists($r) . $s->exists($r . "2") . " messages [" . $s->messages() . "]");
+    run("rm", "-rf", $l);
+    $s->close();
+    $s->close();
+    refuse("closed", func () { $s->ls("/"); });
+}
+
+func hostile(str $mode, scalar $f) void {
+    my int $t = core::mono_ms();
+    try {
+        my $s = SFTP->new(Command => ["python3", "hostile.py", $mode], Timeout => 1.5);
+        say($mode . ": " . $f->($s));
+        $s->close();
+    } catch ($e) { print($mode . ": " . $e); }
+    if (core::mono_ms() - $t > 4500) { say("  took too long"); }
+}
+
+func main(int $argc, array @argv) int {
+    $dir = $argv[1];
+    my int $port = int($argv[2]);
+    my str $user = $argv[3];
+    say("=== the server program itself");
+    session(SFTP->new(Command => [$argv[4]]), $dir . "/remote");
+
+    my @to = (Host => "127.0.0.1", Port => $port, User => $user, ConfigFile => $dir . "/ssh_config");
+    my @key = (KeyFile => $dir . "/key");
+    if ($port > 0) {
+        say("=== through ssh");
+        my $s = SFTP->new(@to, @key);
+        session($s, $dir . "/remote");
+        say("=== ssh refuses");
+        refuse("unknown host key", func () { SFTP->new(@to, @key, Options => ["UserKnownHostsFile=" . $dir . "/empty"]); });
+        try {
+            SFTP->new(@to, @key, Options => ["UserKnownHostsFile=" . $dir . "/wrong"]);
+            say("changed host key: NO ERROR");
+        } catch ($e) { say("changed host key: " . ($e =~ /^SFTP: ssh ended the connection: .*IDENTIFICATION HAS CHANGED/ ? "refused by ssh" : $e)); }
+        say("empty stays empty " . core::file_size($dir . "/empty"));
+        SFTP->new(@to, @key, Options => ["UserKnownHostsFile=" . $dir . "/empty", "StrictHostKeyChecking=accept-new"])->close();
+        say("accepted when asked " . (core::file_size($dir . "/empty") > 0 ? 1 : 0));
+        refuse("wrong key", func () { SFTP->new(@to, KeyFile => $dir . "/key2"); });
+        refuse("nobody there", func () { SFTP->new(Host => "127.0.0.1", Port => 1, ConfigFile => $dir . "/ssh_config"); });
+        # a killed server while files are on their way
+        my $c = SFTP->new(@to, @key);
+        refuse("killed", func () {
+            my scalar $done = [0];
+            $c->put($dir . "/large", $dir . "/r1", progress => func (int $n, int $t) {
+                if ($done->[0] == 0) { $done->[0] = 1; core::kill($c->{"pid"}, 9); }
+            });
+        });
+    }
+    say("=== arguments");
+    foreach my $h ("-oProxyCommand=touch " . $dir . "/owned", "", "a b", "h;x", "h\n", "-", "\$(x)", "a/b") { refuse("host", func () { SFTP->new(Host => $h); }); }
+    foreach my $u ("-oProxyCommand=x", "a b", "a;b", "`x`", "a\n", "") { refuse("user", func () { SFTP->new(Host => "h", User => $u); }); }
+    refuse("port", func () { SFTP->new(Host => "h", Port => "22 -oX"); });
+    refuse("key", func () { SFTP->new(Host => "h", KeyFile => $dir . "/nokey"); });
+    refuse("options", func () { SFTP->new(Host => "h", Options => ["-oX"]); });
+    refuse("password", func () { SFTP->new(Host => "h", Password => "x"); });
+    refuse("both", func () { SFTP->new(Host => "h", Command => ["x"]); });
+    refuse("no program", func () { SFTP->new(Host => "h", Program => "/nonexistent/ssh"); });
+    refuse("timeout", func () { SFTP->new(Host => "h", Timeout => "soon"); });
+    say("nothing ran " . (-e $dir . "/owned" ? "IT DID" : "ok"));
+
+    say("=== a server that misbehaves");
+    my $ls = func (scalar $s) { return join(",", $s->names("d")); };
+    my $get = func (scalar $s) { my str $d = $s->get_content("f"); return length($d) . " " . Digest::SHA::sha1_hex($d); };
+    foreach my $m ("text", "huge", "exit", "silent", "version2", "notversion", "shortext", "hang", "dies", "wrongid", "wrongtype", "okfordata", "stub", "nomessage", "longhandle", "manyext", "bigsize",
+        "toolong", "nodata", "lyinglength", "readerror", "short", "backwards", "good") { hostile($m, $get); }
+    foreach my $m ("slash", "dotdot", "nul", "emptyname", "manynames", "good") { hostile($m, $ls); }
+    hostile("full", func (scalar $s) {
+        try { $s->put_content("f", "x" x 9000000); } catch ($e) { print("full: " . $e); }
+        return "then " . $s->stat("f")->{"size"};
+    });
+    hostile("readerror", func (scalar $s) {
+        try { $s->get_content("f"); } catch ($e) { }
+        return "goes on " . $s->stat("f")->{"size"};
+    });
+    # a forked child must not end the parent's connection
+    my $p = SFTP->new(Command => [$argv[4]]);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        try { $p->ls("/"); } catch ($e) { print($e); core::flush(STDOUT); }
+        $p = undef;
+        core::_exit(0);
+    }
+    core::waitpid($pid, 0);
+    say("after a fork " . $p->is_dir("/"));
+    return 0;
+}

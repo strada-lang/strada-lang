@@ -1,0 +1,730 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+IMAP::Message - take a mail message apart: headers, text, HTML, attachments
+
+=head1 SYNOPSIS
+
+    use IMAP::Message;
+
+    my str $raw = "From: =?UTF-8?Q?J=C3=B6rg?= <jo\@example.com>\r\n"
+        . "Subject: Hi\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\ncaf" . core::byte(233) . "\r\n";
+    my $m = IMAP::Message->parse($raw);
+    say($m->subject());                          # Hi
+    say($m->from()->{"name"});                   # Jörg
+    say($m->from()->{"address"});                # jo@example.com
+    print($m->text());                           # café
+    foreach my $a ($m->attachments()) {
+        core::spew($a->{"safe_name"}, $a->{"content"});
+    }
+
+=head1 DESCRIPTION
+
+Parses the bytes of one mail message (RFC 5322 and MIME) as L<IMAP> fetches
+them or as they are in a file. Header words (RFC 2047), file names (RFC 2231),
+base64, quoted-printable and character sets are decoded. Broken messages are
+common: parse() makes the best of them and does not throw for bad input,
+only for the limits named below.
+
+=head2 IMAP::Message->parse(BYTES)
+
+=head2 Headers
+
+All of these take a header name without regard to case.
+
+C<header(NAME)>: the first value, decoded to characters, or undef.
+C<headers(NAME)>: the list of all values. C<raw_header(NAME)>: the first value
+as it was sent, with line breaks removed. C<header_names()>: the names in order.
+
+C<addresses(NAME)>: a list of C<{name, address}> from every header of that name
+(From, To, Cc, ...). C<from()>: the first From address, or undef. C<to()> and
+C<cc()>: lists.
+C<subject()>, C<message_id()>, C<date()>: text, "" when absent. C<epoch()>: the
+Date header as seconds since 1970, or undef when it is missing or unreadable.
+
+=head2 Body
+
+C<text()>: the plain text parts that are not attachments, as characters with
+"\n" line ends; "" when there are none. C<html()>: the same for HTML.
+
+C<attachments()>: a list of hash references: C<filename> (as the sender wrote it:
+never use it as a path), C<safe_name> (the last path component without control
+characters or leading dots; "attachment" when there is no name), C<type>
+(lower case), C<content> (decoded bytes), C<size>, C<content_id> (without the
+angle brackets), C<inline> (1 when the message asks to show it in place).
+Every part that is not shown by text() or html() is in this list; a forwarded
+message has the type message/rfc822.
+
+C<parts()>: every part that is not a multipart, in order, with the same keys and
+C<number> (its IMAP part number, "1.2"), C<charset>, C<headers> (an
+IMAP::Message of just that part's headers), C<attachment> (0 or 1).
+
+=head2 Functions
+
+C<IMAP::Message::decode_words(TEXT)> decodes a header value.
+C<IMAP::Message::parse_addresses(TEXT)> gives the list of {name, address}.
+C<IMAP::Message::to_text(BYTES, CHARSET)> decodes with L<Encode>.
+
+=head1 LIMITS
+
+Character sets are those of L<Encode>: UTF-8, UTF-16, UTF-32, ISO-8859-1,
+US-ASCII and windows-1252. Text in another one is given with one character per
+byte (C<parts()> says which charset it was). The whole message is in memory. Multipart nesting deeper than 50 and
+messages with more than 10000 parts throw. No S/MIME, PGP or uuencode.
+
+=head1 SEE ALSO
+
+L<IMAP>, L<MIME::Lite> (making messages), L<Encode>
+
+=cut
+
+package IMAP::Message;
+version "1.0.0";
+
+use Encode;
+use MIME::Base64;
+use MIME::QuotedPrint;
+use Date::Parse;
+
+func parse(scalar $class, scalar $raw) scalar {
+    if (!defined($raw) || ref($raw) ne "") {
+        die("IMAP::Message: parse() needs the message as a string\n");
+    }
+    my str $t = IMAP::Message::octets($raw);
+    my hash %state = ("parts" => 0);
+    my hash %self = ("raw" => $t);
+    my scalar $m = bless(\%self, "IMAP::Message");
+    my int $body = IMAP::Message::read_headers($m, $t, 0, length($t));
+    my array @list = ();
+    $self{"list"} = \@list;
+    IMAP::Message::walk($m, $t, $body, length($t), "", 0, \@list, \%state);
+    delete($self{"raw"});
+    return $m;
+}
+
+# The bytes of a string (a character string's UTF-8)
+private func octets(scalar $s) str {
+    my str $t = "" . $s;
+    return length($t) == core::byte_length($t) ? $t : core::pack("a*", $t);
+}
+
+# ------------------------------------------------------------------
+# structure
+
+# Reads the header lines at $pos into $m; the position of the body
+private func read_headers(scalar $m, str $t, int $pos, int $end) int {
+    my array @names = ();
+    my array @values = ();
+    my hash %at = ();
+    my scalar $sb = undef;
+    my int $p = $pos;
+    my int $first = 1;
+    while ($p < $end) {
+        my int $nl = index($t, "\n", $p);
+        my int $next = $nl < 0 || $nl >= $end ? $end : $nl + 1;
+        my str $line = substr($t, $p, $next - $p);
+        $line = IMAP::Message::cut_end($line, "\r\n");
+        if ($line eq "") {
+            $p = $next;
+            last;
+        }
+        if (defined($sb) && $line =~ /^[ \t]/) {
+            sb::append($sb, $line);
+        } elsif ($line =~ /^([\x21-\x39\x3B-\x7E]+)[ \t]*:[ \t]*(.*)$/s) {
+            my str $n = $1;
+            my str $v = $2;
+            if (defined($sb)) {
+                push(@values, sb::to_string($sb));
+            }
+            $sb = sb::new();
+            sb::append($sb, $v);
+            push(@names, $n);
+            my str $k = lc($n);
+            if (!exists($at{$k})) {
+                $at{$k} = [];
+            }
+            push(@{$at{$k}}, scalar(@names) - 1);
+        } elsif ($first == 1 && $line =~ /^From /) {
+            # an mbox separator line
+        } else {
+            last;      # not a header: the body starts here
+        }
+        $first = 0;
+        $p = $next;
+    }
+    if (defined($sb)) {
+        push(@values, sb::to_string($sb));
+    }
+    $m->{"names"} = \@names;
+    $m->{"values"} = \@values;
+    $m->{"at"} = \%at;
+    return $p;
+}
+
+# The start of the next line "--BOUNDARY" at or after $from, -1 when there
+# is none before $end
+private func find_boundary(str $t, str $mark, int $from, int $end) int {
+    my int $p = $from;
+    while (1) {
+        my int $i = index($t, $mark, $p);
+        if ($i < 0 || $i >= $end) {
+            return -1;
+        }
+        if ($i == $from || substr($t, $i - 1, 1) eq "\n") {
+            # only "--", spaces and the line end may follow
+            my int $j = $i + length($mark);
+            if (substr($t, $j, 2) eq "--") {
+                return $i;
+            }
+            while ($j < $end && (substr($t, $j, 1) eq " " || substr($t, $j, 1) eq "\t" || substr($t, $j, 1) eq "\r")) {
+                $j = $j + 1;
+            }
+            if ($j >= $end || substr($t, $j, 1) eq "\n") {
+                return $i;
+            }
+        }
+        $p = $i + 1;
+    }
+    return -1;
+}
+
+private func walk(scalar $m, str $t, int $pos, int $end, str $number, int $depth, scalar $list, scalar $state) void {
+    if ($depth > 50) {
+        die("IMAP::Message: multipart nesting is too deep\n");
+    }
+    my str $ct = defined($m->raw_header("Content-Type")) ? "" . $m->raw_header("Content-Type") : "";
+    my array @cp = IMAP::Message::params($ct);
+    my str $type = lc("" . $cp[0]);
+    my scalar $p = $cp[1];
+    if ($type !~ /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+'%*{}|~`-]+$/) {
+        $type = $state->{"digest"} ? "message/rfc822" : "text/plain";
+    }
+    my int $digest = $type eq "multipart/digest" ? 1 : 0;
+    if ($type =~ /^multipart\// && defined($p->{"boundary"}) && "" . $p->{"boundary"} ne "") {
+        my str $mark = "--" . $p->{"boundary"};
+        my int $at = IMAP::Message::find_boundary($t, $mark, $pos, $end);
+        if ($at >= 0) {
+            my int $n = 0;
+            while ($at >= 0) {
+                if (substr($t, $at + length($mark), 2) eq "--") {
+                    last;
+                }
+                my int $nl = index($t, "\n", $at);
+                if ($nl < 0 || $nl >= $end) {
+                    last;
+                }
+                my int $start = $nl + 1;
+                my int $next = IMAP::Message::find_boundary($t, $mark, $start, $end);
+                my int $stop = $next < 0 ? $end : $next;
+                if ($next > $start) {
+                    # the line end before the boundary belongs to it
+                    $stop = $stop - 1;
+                    if ($stop > $start && substr($t, $stop - 1, 1) eq "\r") {
+                        $stop = $stop - 1;
+                    }
+                }
+                $n = $n + 1;
+                my hash %sub = ();
+                my scalar $s = bless(\%sub, "IMAP::Message");
+                my int $body = IMAP::Message::read_headers($s, $t, $start, $stop);
+                $state->{"digest"} = $digest;
+                IMAP::Message::walk($s, $t, $body, $stop, $number eq "" ? "" . $n : $number . "." . $n, $depth + 1, $list, $state);
+                $at = $next;
+            }
+            if ($n > 0) {
+                return;
+            }
+        }
+        $type = "text/plain";      # a multipart without its parts
+    }
+    $state->{"parts"} = $state->{"parts"} + 1;
+    if ($state->{"parts"} > 10000) {
+        die("IMAP::Message: too many parts\n");
+    }
+    IMAP::Message::leaf($m, $t, $pos, $end, $number eq "" ? "1" : $number, $type, $p, $list);
+}
+
+private func leaf(scalar $m, str $t, int $pos, int $end, str $number, str $type, scalar $p, scalar $list) void {
+    my str $data = $end > $pos ? substr($t, $pos, $end - $pos) : "";
+    my scalar $te = $m->raw_header("Content-Transfer-Encoding");
+    my str $enc = defined($te) ? lc("" . $te) : "";
+    $enc =~ s/[;(].*$//s;
+    $enc = trim($enc);
+    if ($enc eq "base64") {
+        $data = MIME::Base64::decode_base64($data);
+    } elsif ($enc eq "quoted-printable") {
+        $data = MIME::QuotedPrint::decode_qp($data);
+    }
+    my scalar $cd = $m->raw_header("Content-Disposition");
+    my array @dp = IMAP::Message::params(defined($cd) ? "" . $cd : "");
+    my str $disp = lc("" . $dp[0]);
+    my str $name = "";
+    if (defined($dp[1]->{"filename"})) {
+        $name = $dp[1]->{"filename"};
+    } elsif (defined($p->{"name"})) {
+        $name = $p->{"name"};
+    }
+    my scalar $cid = $m->raw_header("Content-ID");
+    my str $id = defined($cid) ? "" . $cid : "";
+    $id = trim($id);
+    $id =~ s/^<|>$//g;
+    my int $shown = ($type eq "text/plain" || $type eq "text/html") && $disp ne "attachment" && $name eq "" ? 1 : 0;
+    my hash %leaf = ("number" => $number, "type" => $type, "charset" => defined($p->{"charset"}) ? lc("" . $p->{"charset"}) : "",
+        "filename" => $name, "safe_name" => IMAP::Message::safe_name($name), "content" => $data, "size" => length($data),
+        "content_id" => IMAP::Message::to_text($id, ""), "inline" => ($disp eq "inline" || ($disp ne "attachment" && $id ne "")) ? 1 : 0,
+        "attachment" => 1 - $shown, "headers" => $m);
+    push(@{$list}, \%leaf);
+}
+
+# $s without the characters of $set at its end
+private func cut_end(str $s, str $set) str {
+    my int $n = length($s);
+    while ($n > 0 && index($set, substr($s, $n - 1, 1)) >= 0) {
+        $n = $n - 1;
+    }
+    return $n == length($s) ? $s : substr($s, 0, $n);
+}
+
+private func safe_name(str $name) str {
+    my str $n = $name;
+    $n =~ s/^.*[\/\\]//s;
+    $n =~ s/[\x01-\x1F\x7F:*?"<>|]/_/g;
+    $n =~ s/\x{0}/_/g;
+    $n =~ s/^[. ]+//;
+    $n = IMAP::Message::cut_end($n, ". ");
+    if (length($n) > 150) {
+        my str $ext = $n =~ /(\.[A-Za-z0-9]{1,10})$/ ? $1 : "";
+        $n = substr($n, 0, 150 - length($ext)) . $ext;
+    }
+    return $n eq "" ? "attachment" : $n;
+}
+
+# ------------------------------------------------------------------
+# header values
+
+# params(VALUE) - (first word, reference to its parameters, decoded).
+# RFC 2231 continuations and charsets, and RFC 2047 words, which senders
+# use there although they should not.
+private func params(str $v) array {
+    my hash %out = ();
+    my hash %pieces = ();
+    my array @order = ();
+    my int $n = length($v);
+    my int $semi = index($v, ";");
+    my str $main = $semi < 0 ? $v : substr($v, 0, $semi);
+    $main =~ s/\([^()]*\)//g;
+    $main = trim($main);
+    my int $i = $semi < 0 ? $n : $semi + 1;
+    my int $count = 0;
+    while ($i < $n && $count < 1000) {
+        $count = $count + 1;
+        my int $eq = index($v, "=", $i);
+        if ($eq < 0) {
+            last;
+        }
+        my str $key = lc(substr($v, $i, $eq - $i));
+        $key =~ s/^[\s;]+//;
+        $key = trim($key);
+        $i = $eq + 1;
+        while ($i < $n && (substr($v, $i, 1) eq " " || substr($v, $i, 1) eq "\t")) {
+            $i = $i + 1;
+        }
+        my str $val = "";
+        if ($i < $n && substr($v, $i, 1) eq "\"") {
+            my scalar $sb = sb::new();
+            $i = $i + 1;
+            while ($i < $n) {
+                my str $c = substr($v, $i, 1);
+                $i = $i + 1;
+                if ($c eq "\"") {
+                    last;
+                }
+                if ($c eq "\\" && $i < $n) {
+                    $c = substr($v, $i, 1);
+                    $i = $i + 1;
+                }
+                sb::append($sb, $c);
+            }
+            $val = sb::to_string($sb);
+            my int $s2 = index($v, ";", $i);
+            $i = $s2 < 0 ? $n : $s2 + 1;
+        } else {
+            my int $s2 = index($v, ";", $i);
+            my int $stop = $s2 < 0 ? $n : $s2;
+            $val = substr($v, $i, $stop - $i);
+            $val = trim($val);
+            $i = $stop + 1;
+        }
+        if ($key =~ /^([^*]+)\*(?:([0-9]{1,3})(\*?))?$/) {
+            my str $base = $1;
+            my int $num = defined($2) && $2 ne "" ? int($2) : 0;
+            my int $coded = !defined($2) || $2 eq "" || (defined($3) && $3 eq "*") ? 1 : 0;
+            if (!exists($pieces{$base})) {
+                $pieces{$base} = {};
+                push(@order, $base);
+            }
+            if (!exists($pieces{$base}->{$num})) {
+                $pieces{$base}->{$num} = [$coded, $val];
+            }
+        } elsif ($key ne "" && !exists($out{$key})) {
+            $out{$key} = IMAP::Message::decode_words($val);
+        }
+    }
+    foreach my str $base (@order) {
+        my str $charset = "";
+        my str $bytes = "";
+        my int $k = 0;
+        while (exists($pieces{$base}->{$k})) {
+            my scalar $pc = $pieces{$base}->{$k};
+            my str $val = "" . $pc->[1];
+            if ($pc->[0] == 1) {
+                if ($k == 0 && $val =~ /^([^']*)'[^']*'(.*)$/s) {
+                    $charset = $1;
+                    $val = $2;
+                }
+                $val = IMAP::Message::unpercent($val);
+            }
+            $bytes .= $val;
+            $k = $k + 1;
+        }
+        $out{$base} = IMAP::Message::to_text($bytes, $charset);
+    }
+    return ($main, \%out);
+}
+
+private func unpercent(str $s) str {
+    if (index($s, "%") < 0) {
+        return $s;
+    }
+    my scalar $sb = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "%" && substr($s, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            sb::append($sb, core::byte(hex(substr($s, $i + 1, 2))));
+            $i = $i + 3;
+        } else {
+            sb::append($sb, $c);
+            $i = $i + 1;
+        }
+    }
+    return sb::to_string($sb);
+}
+
+# to_text(BYTES, CHARSET) - characters. Without a charset: UTF-8 when the
+# bytes are that, else one character per byte.
+func to_text(scalar $bytes, scalar $charset) str {
+    my str $b = IMAP::Message::octets(defined($bytes) ? $bytes : "");
+    my str $cs = defined($charset) ? lc("" . $charset) : "";
+    $cs = trim($cs);
+    # sent as Latin-1 or ASCII in name, windows-1252 in fact
+    if ($cs eq "iso-8859-1" || $cs eq "latin1") {
+        $cs = "cp1252";
+    }
+    if ($cs eq "" || $cs eq "us-ascii" || $cs eq "ascii" || $cs eq "unknown-8bit" || !defined(Encode::find_encoding($cs))) {
+        if (($cs eq "" || $cs eq "us-ascii" || $cs eq "ascii" || $cs eq "unknown-8bit") && $b =~ /[^\x01-\x7F]/) {
+            try {
+                return Encode::decode("UTF-8", $b, Encode::FB_CROAK());
+            } catch ($e) {
+            }
+        }
+        return Encode::decode("iso-8859-1", $b);
+    }
+    return Encode::decode($cs, $b);
+}
+
+# decode_words(TEXT) - RFC 2047 encoded words to characters
+func decode_words(scalar $text) str {
+    my str $s = IMAP::Message::octets(defined($text) ? $text : "");
+    if (index($s, "=?") < 0) {
+        return $s =~ /[^\x01-\x7F]/ ? IMAP::Message::to_text($s, "") : $s;
+    }
+    my scalar $out = sb::new();
+    my str $charset = "";        # of the words gathered in $held
+    my str $held = "";
+    my int $holding = 0;
+    my int $pos = 0;             # end of what has been handled
+    my int $from = 0;
+    while (1) {
+        my int $i = index($s, "=?", $from);
+        if ($i < 0) {
+            last;
+        }
+        # =?CHARSET?E?DATA?= , read by hand: a pattern would try every pair
+        my int $q1 = index($s, "?", $i + 2);
+        my int $q2 = $q1 < 0 ? -1 : $q1 + 2;
+        my int $end = -1;
+        my str $enc = "";
+        if ($q1 > $i + 2 && $q1 - $i < 100 && substr($s, $q2, 1) eq "?") {
+            $enc = uc(substr($s, $q1 + 1, 1));
+            $end = index($s, "?=", $q2 + 1);
+        }
+        if ($end < 0 && $enc ne "") {
+            last;      # no word can end after this point
+        }
+        if ($end < 0 || ($enc ne "B" && $enc ne "Q")) {
+            $from = $i + 2;
+            next;
+        }
+        my str $data = substr($s, $q2 + 1, $end - $q2 - 1);
+        my str $cs = lc(substr($s, $i + 2, $q1 - $i - 2));
+        $cs =~ s/\*.*$//;
+        if (index($data, "?") >= 0 || $cs =~ /[\s"()<>@,;:\/\[\]=]/) {
+            $from = $i + 2;
+            next;
+        }
+        my str $gap = substr($s, $pos, $i - $pos);
+        if ($holding == 1 && $gap =~ /^\s*$/ && $cs eq $charset) {
+            # white space between two encoded words is not part of the text
+        } else {
+            if ($holding == 1) {
+                sb::append($out, IMAP::Message::to_text($held, $charset));
+                if ($gap !~ /^\s*$/) {
+                    sb::append($out, IMAP::Message::to_text($gap, ""));
+                }
+            } else {
+                sb::append($out, IMAP::Message::to_text($gap, ""));
+            }
+            $held = "";
+        }
+        if ($enc eq "B") {
+            $held .= MIME::Base64::decode_base64($data);
+        } else {
+            $data =~ s/_/ /g;
+            $held .= IMAP::Message::unq($data);
+        }
+        $charset = $cs;
+        $holding = 1;
+        $pos = $end + 2;
+        $from = $pos;
+    }
+    if ($holding == 1) {
+        sb::append($out, IMAP::Message::to_text($held, $charset));
+    }
+    sb::append($out, IMAP::Message::to_text(substr($s, $pos, length($s) - $pos), ""));
+    return sb::to_string($out);
+}
+
+# =XX of a Q word
+private func unq(str $s) str {
+    my scalar $sb = sb::new();
+    my int $n = length($s);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($s, $i, 1);
+        if ($c eq "=" && substr($s, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            sb::append($sb, core::byte(hex(substr($s, $i + 1, 2))));
+            $i = $i + 3;
+        } else {
+            sb::append($sb, $c);
+            $i = $i + 1;
+        }
+    }
+    return sb::to_string($sb);
+}
+
+private func add_address(scalar $out, str $phrase, str $addr, str $comment) void {
+    my str $a = $addr;
+    $a =~ s/\s+//g;
+    my str $n = $phrase;
+    $n =~ s/\s+/ /g;
+    $n =~ s/^ | $//g;
+    if ($n eq "") {
+        $n = $comment;
+        $n = trim($n);
+    }
+    if ($a eq "" && $n eq "") {
+        return;
+    }
+    my hash %one = ("name" => IMAP::Message::decode_words($n), "address" => IMAP::Message::to_text($a, ""));
+    push(@{$out}, \%one);
+}
+
+func parse_addresses(scalar $text) array {
+    my str $s = IMAP::Message::octets(defined($text) ? $text : "");
+    my array @out = ();
+    my int $n = length($s);
+    my int $i = 0;
+    my scalar $word = sb::new();        # phrase, or a bare address
+    my str $addr = "";
+    my int $has = 0;                    # an <address> was seen
+    my scalar $comment = sb::new();
+    while ($i <= $n) {
+        my str $c = $i < $n ? substr($s, $i, 1) : ",";
+        if ($c eq "\"") {
+            $i = $i + 1;
+            while ($i < $n && substr($s, $i, 1) ne "\"") {
+                if (substr($s, $i, 1) eq "\\" && $i + 1 < $n) {
+                    $i = $i + 1;
+                }
+                sb::append($word, substr($s, $i, 1));
+                $i = $i + 1;
+            }
+        } elsif ($c eq "(") {
+            my int $level = 1;
+            $i = $i + 1;
+            while ($i < $n) {
+                my str $d = substr($s, $i, 1);
+                if ($d eq "\\" && $i + 1 < $n) {
+                    $i = $i + 1;
+                    $d = substr($s, $i, 1);
+                } elsif ($d eq "(") {
+                    $level = $level + 1;
+                } elsif ($d eq ")") {
+                    $level = $level - 1;
+                    if ($level == 0) {
+                        last;
+                    }
+                }
+                sb::append($comment, $d);
+                $i = $i + 1;
+            }
+        } elsif ($c eq "<") {
+            my int $gt = index($s, ">", $i);
+            if ($gt < 0) {
+                $gt = $n;
+            }
+            $addr = substr($s, $i + 1, $gt - $i - 1);
+            $addr =~ s/^\s*@[^:]*://;      # an old source route
+            $has = 1;
+            $i = $gt;
+        } elsif ($c eq ":" && $has == 0 && index(sb::to_string($word), "@") < 0) {
+            $word = sb::new();             # "Group name: a, b;"
+        } elsif ($c eq "," || $c eq ";") {
+            if ($has == 1) {
+                IMAP::Message::add_address(\@out, sb::to_string($word), $addr, sb::to_string($comment));
+            } else {
+                IMAP::Message::add_address(\@out, "", sb::to_string($word), sb::to_string($comment));
+            }
+            $word = sb::new();
+            $comment = sb::new();
+            $addr = "";
+            $has = 0;
+        } else {
+            sb::append($word, $c);
+        }
+        $i = $i + 1;
+    }
+    return @out;
+}
+
+# ------------------------------------------------------------------
+# methods
+
+func raw_header(scalar $self, str $name) scalar {
+    my scalar $at = $self->{"at"}->{lc($name)};
+    return defined($at) ? $self->{"values"}->[$at->[0]] : undef;
+}
+
+func header(scalar $self, str $name) scalar {
+    my scalar $v = $self->raw_header($name);
+    return defined($v) ? IMAP::Message::decode_words($v) : undef;
+}
+
+func headers(scalar $self, str $name) array {
+    my array @out = ();
+    my scalar $at = $self->{"at"}->{lc($name)};
+    if (defined($at)) {
+        foreach my $i (@{$at}) {
+            push(@out, IMAP::Message::decode_words($self->{"values"}->[$i]));
+        }
+    }
+    return @out;
+}
+
+func header_names(scalar $self) array {
+    return @{$self->{"names"}};
+}
+
+func addresses(scalar $self, str $name) array {
+    my array @out = ();
+    my scalar $at = $self->{"at"}->{lc($name)};
+    if (defined($at)) {
+        foreach my $i (@{$at}) {
+            push(@out, IMAP::Message::parse_addresses($self->{"values"}->[$i]));
+        }
+    }
+    return @out;
+}
+
+func from(scalar $self) scalar {
+    my array @a = $self->addresses("From");
+    return scalar(@a) > 0 ? $a[0] : undef;
+}
+
+func to(scalar $self) array { return $self->addresses("To"); }
+func cc(scalar $self) array { return $self->addresses("Cc"); }
+
+private func plain(scalar $self, str $name) str {
+    my scalar $v = $self->header($name);
+    return defined($v) ? "" . $v : "";
+}
+
+func subject(scalar $self) str { return IMAP::Message::plain($self, "Subject"); }
+func date(scalar $self) str { return IMAP::Message::plain($self, "Date"); }
+func message_id(scalar $self) str { return IMAP::Message::plain($self, "Message-ID"); }
+
+func epoch(scalar $self) scalar {
+    my str $d = $self->date();
+    $d =~ s/\([^()]*\)//g;
+    if ($d eq "" || length($d) > 100) {
+        return undef;
+    }
+    my scalar $t = undef;
+    try {
+        $t = Date::Parse::str2time($d);
+    } catch ($e) {
+        $t = undef;
+    }
+    return $t;
+}
+
+private func shown(scalar $self, str $type) str {
+    my scalar $sb = sb::new();
+    my str $last = "";
+    foreach my $p (@{$self->{"list"}}) {
+        if ($p->{"attachment"} == 0 && $p->{"type"} eq $type) {
+            if ($last ne "" && $last !~ /\n$/) {
+                sb::append($sb, "\n");
+            }
+            $last = IMAP::Message::to_text($p->{"content"}, $p->{"charset"});
+            $last =~ s/\r\n/\n/g;
+            sb::append($sb, $last);
+        }
+    }
+    return sb::to_string($sb);
+}
+
+func text(scalar $self) str { return IMAP::Message::shown($self, "text/plain"); }
+func html(scalar $self) str { return IMAP::Message::shown($self, "text/html"); }
+
+func parts(scalar $self) array {
+    return @{$self->{"list"}};
+}
+
+func attachments(scalar $self) array {
+    my array @out = ();
+    foreach my $p (@{$self->{"list"}}) {
+        if ($p->{"attachment"} == 1) {
+            push(@out, $p);
+        }
+    }
+    return @out;
+}

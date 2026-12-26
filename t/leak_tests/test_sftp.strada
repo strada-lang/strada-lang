@@ -1,0 +1,39 @@
+# Leak test: SFTP with OpenSSH's sftp-server run directly, and its errors.
+# Without that program only the errors are tested.
+use lib "lib";
+use SFTP;
+
+func attempt(scalar $f) str {
+    try { $f->(); return "ok "; } catch ($e) { return "threw "; }
+}
+
+func main() int {
+    my str $server = "";
+    foreach my str $p ("/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/lib/ssh/sftp-server", "/usr/libexec/sftp-server") {
+        if (-x $p) { $server = $p; }
+    }
+    my str $d = core::mkdtemp("/tmp/strada_leak_sftp.XXXXXX");
+    my str $last = "";
+    foreach my int $n (1 .. 4) {
+        $last = attempt(func () { SFTP->new(Host => "-x"); }) . attempt(func () { SFTP->new(Command => ["/nonexistent/x"]); }) . attempt(func () { SFTP->new(Command => ["cat"], Timeout => 1); })
+            . attempt(func () { SFTP->new(Command => ["sh", "-c", "echo hello there"], Timeout => 2); });
+        if ($server eq "") { next; }
+        my $s = SFTP->new(Command => [$server], Timeout => 10);
+        core::spew($d . "/f", "0123456789" x 50000);
+        $s->mkpath($d . "/a/b");
+        $last .= $s->put($d . "/f", $d . "/a/f", preserve => 1) . " " . $s->get($d . "/a/f", $d . "/g", preserve => 1) . " ";
+        $s->put_content($d . "/a/t", "caf\x{e9}");
+        $s->symlink("t", $d . "/a/l");
+        $last .= length($s->get_content($d . "/a/t")) . scalar(@{[$s->ls($d . "/a")]}) . $s->readlink($d . "/a/l") . $s->stat($d . "/f")->{"size"} . $s->exists($d . "/no") . " ";
+        $last .= $s->put_dir($d . "/a", $d . "/c")->{"files"} . $s->get_dir($d . "/c", $d . "/e")->{"files"} . " ";
+        $last .= attempt(func () { $s->get($d . "/no", $d . "/x"); }) . attempt(func () { $s->ls($d . "/no"); }) . attempt(func () { $s->put($d . "/f", "/dev/full"); })
+            . attempt(func () { $s->get($d . "/f", $d . "/x", progress => func (int $a, int $b) { die("no\n"); }); }) . attempt(func () { $s->get_content($d . "/f", max => 5); })
+            . attempt(func () { $s->put($d . "/f", $d . "/x", nope => 1); });
+        $s->remove_dir($d . "/a"); $s->remove_dir($d . "/c"); $s->remove_dir($d . "/e");
+        if ($n % 2 == 0) { $s->close(); $last .= attempt(func () { $s->ls("/"); }); }
+    }
+    foreach my str $f (core::readdir($d)) { core::unlink($d . "/" . $f); }
+    core::rmdir($d);
+    say($last);
+    return 0;
+}

@@ -1,7 +1,9 @@
 package IO::Socket::SSL;
-version "1.0.0";
+version "1.1.0";
 
 use ssl;
+use IO::Socket;
+use IO::Socket::IP;
 
 # IO::Socket::SSL - a TLS client connection as an object, with the reading
 # and writing methods of IO::Socket. A small part of Perl's IO::Socket::SSL:
@@ -14,25 +16,48 @@ use ssl;
 #   while (defined(my $line = $s->getline())) { print($line); }
 #   $s->close();
 #
+# The server's certificate is checked by default: it must be signed by a
+# trusted authority and be made out to the host connected to. The name is
+# sent to the server too (SNI). TLS 1.2 and newer only.
+#
 # new(NAME => VALUE, ...):
-#   PeerAddr / PeerHost   host name or address ("host:port" is accepted)
+#   PeerAddr / PeerHost   host name or address, IPv4 or IPv6 ("host:port"
+#                         and "[::1]:port" are accepted)
 #   PeerPort              port (default 443)
+#   Timeout               seconds: to connect to each address of the host,
+#                         for the handshake, and for each later read or
+#                         write to make progress (default: for ever)
 #   SSL_verify_mode       0 (Perl's SSL_VERIFY_NONE): do not check the
-#                         certificate or the host name. The default checks
-#                         both against the system's certificate store.
-#   Timeout               seconds the read methods wait (default: for ever)
-# new() returns undef when the connection or the handshake fails;
-# IO::Socket::SSL::errstr() has the reason.
+#                         certificate or the name. Anything else checks.
+#   SSL_hostname          the name to send and to check, when it is not the
+#                         PeerAddr; "" sends none
+#   SSL_verifycn_name     the name to check, when it is not SSL_hostname
+#   SSL_ca_file           PEM file of the authorities to trust in place of
+#                         the system's
+#   SSL_ca_path           directory of such files, hashed by c_rehash
+#   SSL_cert_file, SSL_key_file   a client certificate (PEM) and its key
+# Any other name is an error. new() returns undef when the connection or
+# the handshake fails; IO::Socket::SSL::errstr() has the reason.
+#
+# start_SSL(SOCKET, SSL_... => VALUE): TLS on a connected IO::Socket::INET
+# or IO::Socket::IP object (after STARTTLS, or a proxy's CONNECT). As in
+# Perl the object itself changes: it is an IO::Socket::SSL afterwards, and
+# is returned. SSL_hostname is required unless SSL_verify_mode is 0;
+# Timeout defaults to the socket's. When it fails it returns undef and the
+# socket is closed. Data that arrived before the handshake is a failure
+# too (someone may have slipped it in ahead of the encryption).
 #
 # Methods: print(LIST) say(LIST) send(DATA) getline() (keeps the newline)
 # read_bytes(N) read_some(N) read(\$buf, LEN [, OFFSET]) eof() timeout([S])
-# close() opened() fileno() peerhost() peerport() get_cipher()
-# get_sslversion(). They behave as IO::Socket's; a read returns undef on a
-# timeout.
+# timed_out() close() opened() fileno() peerhost() peerport() get_cipher()
+# get_sslversion() peer_certificate() (the subject, as text). They behave
+# as IO::Socket's; a read returns undef on a timeout, a write undef on a
+# timeout or an error.
 #
-# Not provided: servers (HTTP::Server::TLS is one), client certificates,
-# start_SSL on an existing socket, the SSL_* options other than
-# SSL_verify_mode.
+# Not provided: servers (HTTP::Server::TLS is one), passwords for keys,
+# certificate revocation, SSL_* options other than those above. An object
+# that goes away closes its connection; in a forked child it only drops the
+# child's copy.
 
 our str $errstr = "";
 
@@ -40,36 +65,166 @@ func errstr() str {
     return $errstr;
 }
 
+private func opt(scalar $a, str $name) str {
+    return exists($a->{$name}) && defined($a->{$name}) ? "" . $a->{$name} : "";
+}
+
+private func ms_of(scalar $t) int {
+    if (!defined($t) || $t <= 0) {
+        return -1;
+    }
+    my int $ms = int($t * 1000);
+    return $ms > 0 ? $ms : 1;
+}
+
+private func wait_fd(int $fd, int $dir, int $ms) int {
+    my hash %pe = ("fd" => $fd, "events" => $dir == 2 ? 4 : 1);
+    return core::poll([\%pe], $ms);
+}
+
+private func tls_reason(int $conn) str {
+    my str $why = $conn != 0 ? ssl::verify_error($conn) : "";
+    if ($why ne "") {
+        return "certificate verify failed: " . $why;
+    }
+    $why = ssl::error();
+    if ($why eq "No error") {
+        return "the peer closed the connection during the TLS handshake";
+    }
+    # error:0A00010B:SSL routines::wrong version number -> the last part
+    $why =~ s/^error:[0-9A-Fa-f]+:[^:]*:[^:]*://;
+    return $why;
+}
+
+# TLS on a connected socket: the connection handle, or 0 with $errstr set
+private func negotiate(int $fd, str $peer, scalar $a, scalar $timeout) int {
+    my int $verify = exists($a->{"SSL_verify_mode"}) && defined($a->{"SSL_verify_mode"}) && int($a->{"SSL_verify_mode"}) == 0 ? 0 : 1;
+    my str $sni = exists($a->{"SSL_hostname"}) && defined($a->{"SSL_hostname"}) ? "" . $a->{"SSL_hostname"} : $peer;
+    my str $name = IO::Socket::SSL::opt($a, "SSL_verifycn_name");
+    if ($name eq "") {
+        $name = $sni ne "" ? $sni : $peer;
+    }
+    if ($verify == 1 && $name eq "") {
+        $errstr = "no host name to check the certificate against (give SSL_hostname)";
+        return 0;
+    }
+    foreach my str $f ("SSL_ca_file", "SSL_ca_path", "SSL_cert_file", "SSL_key_file") {
+        my str $v = IO::Socket::SSL::opt($a, $f);
+        if ($v ne "" && !(-e $v)) {
+            $errstr = $f . " " . $v . " does not exist";
+            return 0;
+        }
+    }
+    my int $conn = ssl::attach_client($fd, $verify, $name, $sni, IO::Socket::SSL::opt($a, "SSL_ca_file"),
+        IO::Socket::SSL::opt($a, "SSL_ca_path"), IO::Socket::SSL::opt($a, "SSL_cert_file"), IO::Socket::SSL::opt($a, "SSL_key_file"));
+    if ($conn == 0) {
+        my str $why = ssl::error();
+        $errstr = $why eq "No error" ? "cannot start TLS with these settings" : $why;
+        return 0;
+    }
+    my int $limit = IO::Socket::SSL::ms_of($timeout);
+    my int $end = core::mono_ms() + $limit;
+    while (1) {
+        my int $st = ssl::handshake_step($conn);
+        if ($st == 0) {
+            return $conn;
+        }
+        if ($st < 0) {
+            $errstr = IO::Socket::SSL::tls_reason($conn);
+            ssl::close($conn);
+            return 0;
+        }
+        my int $left = $limit < 0 ? -1 : $end - core::mono_ms();
+        if (($limit >= 0 && $left <= 0) || IO::Socket::SSL::wait_fd($fd, $st, $left) == 0) {
+            $errstr = "TLS handshake timed out";
+            ssl::abandon($conn);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+private func check_names(scalar $a, str $also) void {
+    foreach my str $k (keys(%{$a})) {
+        if ($k !~ /^SSL_(verify_mode|hostname|verifycn_name|ca_file|ca_path|cert_file|key_file)$/ && $k ne "Timeout"
+            && index($also, "|" . $k . "|") < 0) {
+            die("IO::Socket::SSL: " . $k . " is not supported\n");
+        }
+    }
+}
+
 func new(scalar $class, scalar ...@args) scalar {
-    my hash %a = ();
-    my int $i = 0;
-    while ($i + 1 < scalar(@args)) {
-        $a{"" . $args[$i]} = $args[$i + 1];
-        $i = $i + 2;
+    my hash %a = IO::Socket::args_hash("PeerAddr", @args);
+    IO::Socket::SSL::check_names(\%a, "|PeerAddr|PeerHost|PeerPort|PeerService|Proto|");
+    if (defined($a{"Proto"}) && lc("" . $a{"Proto"}) ne "tcp") {
+        die("IO::Socket::SSL: Proto '" . $a{"Proto"} . "' is not supported\n");
     }
-    my str $host = exists($a{"PeerAddr"}) ? "" . $a{"PeerAddr"} : (exists($a{"PeerHost"}) ? "" . $a{"PeerHost"} : "");
-    my int $port = exists($a{"PeerPort"}) ? int($a{"PeerPort"}) : 443;
-    if ($host =~ /^(.*):([0-9]+)$/) {
-        $host = $1;
-        $port = int($2);
-    }
-    if ($host eq "") {
+    my scalar $peer = defined($a{"PeerAddr"}) ? $a{"PeerAddr"} : $a{"PeerHost"};
+    if (!defined($peer) || "" . $peer eq "") {
         $errstr = "no PeerAddr";
         return undef;
     }
-    my int $verify = 1;
-    if (exists($a{"SSL_verify_mode"}) && int($a{"SSL_verify_mode"}) == 0) {
-        $verify = 0;
-    }
-    my int $conn = $verify == 1 ? ssl::connect($host, $port) : ssl::connect_insecure($host, $port);
-    if ($conn == 0) {
-        my str $why = ssl::error();
-        $errstr = "cannot connect to " . $host . ":" . $port . ($why ne "" ? ": " . $why : "");
+    my array @hp = IO::Socket::IP->split_addr($peer);
+    my str $host = "" . $hp[0];
+    my scalar $port = defined($a{"PeerPort"}) ? $a{"PeerPort"} : (defined($a{"PeerService"}) ? $a{"PeerService"} : (defined($hp[1]) ? $hp[1] : 443));
+    my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
+    my scalar $self = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => $timeout);
+    if (!defined($self)) {
+        $errstr = "cannot connect to " . IO::Socket::IP->join_addr($host, $port) . ": " . IO::Socket::errstr();
         return undef;
     }
-    my hash %self = ("conn" => $conn, "fd" => ssl::fd($conn), "rbuf" => "", "at_eof" => 0, "open" => 1);
-    $self{"timeout"} = exists($a{"Timeout"}) ? $a{"Timeout"} : undef;
-    return bless(\%self, ref($class) ne "" ? ref($class) : "" . $class);
+    my int $conn = IO::Socket::SSL::negotiate(core::socket_fd($self->{"sock"}), $host, \%a, $timeout);
+    if ($conn == 0) {
+        $self->close();
+        $errstr = "cannot connect to " . IO::Socket::IP->join_addr($host, $port) . ": " . $errstr;
+        return undef;
+    }
+    return IO::Socket::SSL::become($self, $conn, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+private func become(scalar $self, int $conn, str $class) scalar {
+    $self->{"conn"} = $conn;
+    $self->{"fd"} = core::socket_fd($self->{"sock"});
+    $self->{"open"} = 1;
+    $self->{"pid"} = core::getpid();
+    return bless($self, $class);
+}
+
+func start_SSL(scalar $class, scalar $sock, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) {
+        die("Odd number of arguments to start_SSL()\n");
+    }
+    my hash %a = @args;
+    IO::Socket::SSL::check_names(\%a, "");
+    if (ref($sock) eq "" || !blessed($sock) || !$sock->isa("IO::Socket::INET") || $sock->{"listening"} == 1 || exists($sock->{"udp"})) {
+        die("IO::Socket::SSL: start_SSL needs a connected IO::Socket::INET or IO::Socket::IP object\n");
+    }
+    if (!defined($sock->{"sock"})) {
+        $errstr = "the socket is closed";
+        return undef;
+    }
+    if (core::byte_length($sock->{"rbuf"}) > 0) {
+        $sock->close();
+        $errstr = "unencrypted data arrived before the TLS handshake";
+        return undef;
+    }
+    my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : $sock->{"timeout"};
+    my int $conn = IO::Socket::SSL::negotiate(core::socket_fd($sock->{"sock"}), "", \%a, $timeout);
+    if ($conn == 0) {
+        $sock->close();
+        return undef;
+    }
+    return IO::Socket::SSL::become($sock, $conn, ref($class) ne "" ? ref($class) : "" . $class);
+}
+
+func DESTROY(scalar $self) void {
+    if (exists($self->{"open"}) && $self->{"open"} == 1) {
+        IO::Socket::SSL::close($self);
+    }
+}
+
+func timed_out(scalar $self) int {
+    return exists($self->{"timed_out"}) && $self->{"timed_out"} ? 1 : 0;
 }
 
 func opened(scalar $self) int { return $self->{"open"}; }
@@ -77,6 +232,7 @@ func fileno(scalar $self) int { return $self->{"fd"}; }
 func buffered(scalar $self) int { return core::byte_length($self->{"rbuf"}); }
 func get_cipher(scalar $self) str { return ssl::cipher($self->{"conn"}); }
 func get_sslversion(scalar $self) str { return ssl::get_version($self->{"conn"}); }
+func peer_certificate(scalar $self) str { return ssl::peer_cert($self->{"conn"}); }
 
 func timeout(scalar $self, scalar ...@t) scalar {
     my scalar $old = $self->{"timeout"};
@@ -94,11 +250,26 @@ func send(scalar $self, scalar $data) scalar {
     if (core::byte_length($bytes) == 0) {
         return 0;
     }
-    my int $n = ssl::write_binary($self->{"conn"}, $bytes);
-    if ($n < 0) {
-        return undef;
+    my int $total = core::byte_length($bytes);
+    my int $ms = IO::Socket::SSL::ms_of($self->{"timeout"});
+    my int $pos = 0;
+    $self->{"timed_out"} = 0;
+    while ($pos < $total) {
+        # one piece at a time: a write that has to wait is repeated with
+        # the same bytes
+        my int $k = $total - $pos > 262144 ? 262144 : $total - $pos;
+        my str $piece = $k == $total ? $bytes : core::byte_substr($bytes, $pos, $k);
+        my int $n = ssl::try_write($self->{"conn"}, $piece);
+        if ($n < 0) {
+            return undef;
+        }
+        if ($n == 0 && IO::Socket::SSL::wait_fd($self->{"fd"}, ssl::want($self->{"conn"}), $ms) == 0) {
+            $self->{"timed_out"} = 1;
+            return undef;
+        }
+        $pos = $pos + $n;
     }
-    return $n;
+    return $total;
 }
 
 func print(scalar $self, scalar ...@items) int {
@@ -114,22 +285,26 @@ private func fill(scalar $self) int {
     if ($self->{"at_eof"} == 1 || $self->{"open"} == 0) {
         return 0;
     }
-    my scalar $t = $self->{"timeout"};
-    if (defined($t) && $t > 0) {
-        my hash %pe = ("fd" => $self->{"fd"}, "events" => 1);
-        if (core::poll([\%pe], int($t * 1000)) <= 0) {
+    my int $limit = IO::Socket::SSL::ms_of($self->{"timeout"});
+    my int $end = core::mono_ms() + $limit;
+    $self->{"timed_out"} = 0;
+    my scalar $chunk = undef;
+    while (1) {
+        $chunk = ssl::try_read($self->{"conn"}, 16384);
+        if (defined($chunk)) {
+            last;
+        }
+        my int $left = $limit < 0 ? -1 : $end - core::mono_ms();
+        if (($limit >= 0 && $left <= 0) || IO::Socket::SSL::wait_fd($self->{"fd"}, ssl::want($self->{"conn"}), $left) == 0) {
+            $self->{"timed_out"} = 1;
             return -1;
         }
     }
-    my str $chunk = ssl::read_binary($self->{"conn"}, 16384);
     if (core::byte_length($chunk) == 0) {
-        if (ssl::timed_out($self->{"conn"}) == 1) {
-            return -1;
-        }
         $self->{"at_eof"} = 1;
         return 0;
     }
-    $self->{"rbuf"} = $self->{"rbuf"} . $chunk;
+    $self->{"rbuf"} .= $chunk;
     return 1;
 }
 
@@ -142,8 +317,10 @@ private func take(scalar $self, int $n) str {
 }
 
 func getline(scalar $self) scalar {
+    my int $seen = 0;
     while (1) {
-        my int $at = index($self->{"rbuf"}, "\n");
+        my int $at = core::byte_index($self->{"rbuf"}, "\n", $seen);
+        $seen = core::byte_length($self->{"rbuf"});
         if ($at >= 0) {
             return IO::Socket::SSL::take($self, $at + 1);
         }
@@ -240,7 +417,14 @@ func close(scalar $self) int {
         return 0;
     }
     $self->{"open"} = 0;
-    ssl::close($self->{"conn"});
+    if ($self->{"pid"} == core::getpid()) {
+        ssl::close($self->{"conn"});
+    } else {
+        ssl::abandon($self->{"conn"});
+    }
+    core::socket_close($self->{"sock"});
+    $self->{"sock"} = undef;
+    $self->{"at_eof"} = 1;
     return 1;
 }
 

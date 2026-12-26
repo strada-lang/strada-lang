@@ -1,0 +1,39 @@
+# Algorithm::Diff and Text::Diff: every function, each style, errors half-way.
+use lib "lib";
+use Algorithm::Diff qw(LCS LCSidx sdiff compact_diff traverse_sequences prepare);
+use Text::Diff qw(diff apply_unified);
+
+func main() int {
+    my int $round = 0;
+    while ($round < 3) {
+        my str $a = "";
+        my str $b = "";
+        my int $i = 0;
+        while ($i < 80) {
+            $a .= "line " . ($i % 11) . "\n";
+            $b .= $i % 9 == 0 ? "other " . $i . "\t\n" : "line " . ($i % 11) . "\n";
+            $i++;
+        }
+        foreach my str $s (qw(Unified Context OldStyle Table)) {
+            my str $d = diff(\$a, \$b, { STYLE => $s, FILENAME_A => "a", FILENAME_B => "b", KEYGEN => func ($l) { return $l; } });
+            if ($s eq "Unified" && apply_unified($a, $d) ne $b) { say("wrong"); }
+        }
+        my @x = split(/\n/, $a);
+        my @y = split(/\n/, $b);
+        my @l = LCS(\@x, \@y);
+        my ($p, $q) = LCSidx(\@x, prepare(\@y));
+        my @s = sdiff(\@x, \@y, func ($v, $w) { return $v . $w; }, "z");
+        my @c = compact_diff(\@x, \@y);
+        my $o = Algorithm::Diff->new(\@x, \@y);
+        while ($o->Next()) { my @i = $o->Items(2); my @g = $o->Get("min1 max2"); }
+        try { traverse_sequences(\@x, \@y, { DISCARD_A => func ($i, $j) { throw "stop"; } }); } catch ($e) { }
+        try { diff(\$a, \$b, { OUTPUT => func ($t) { throw "stop"; } }); } catch ($e) { }
+        try { diff(\$a, \$b, { STYLE => "None" }); } catch ($e) { }
+        try { diff(\$a, "/no/such/file"); } catch ($e) { }
+        try { apply_unified($b, diff(\$a, \$b)); say("wrong"); } catch ($e) { }
+        try { apply_unified($a, "@@ -1,2 +1,2 @@\n line 0\n-line 1\n"); say("wrong"); } catch ($e) { }
+        $round++;
+    }
+    say("done");
+    return 0;
+}

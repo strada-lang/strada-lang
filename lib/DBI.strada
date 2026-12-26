@@ -70,7 +70,34 @@ For PostgreSQL: C<-lpq> and compile with C<-DHAVE_POSTGRES>
 
     dbi:Pg:dbname=test;host=localhost;port=5432
 
+Every C<KEY=VALUE> is handed to libpq, so C<sslmode>, C<connect_timeout>,
+C<application_name> and its other options work; an option it does not know is
+an error. The connection uses UTF-8.
+
 =back
+
+=head1 WHAT THE DRIVERS RETURN
+
+Integer columns come back as integers, floating point columns as numbers,
+C<NULL> as C<undef>, everything else as strings. On SQLite and Postgres text
+comes back as characters and blobs (C<bytea>) as bytes; on MySQL all strings
+are bytes. A Postgres C<boolean> is 1 or 0, its C<numeric> stays a string, so
+that no digit is lost.
+
+On Postgres write C<\?> for the operator C<?> (C<jsonb \? 'key'>). A
+statement that fails inside a Postgres transaction ends that transaction:
+C<commit> then returns -1 (or throws, with RaiseError), because the server
+undid everything.
+
+=head1 THREADS AND PROCESSES
+
+A handle can be used from several threads, one call at a time: a call waits
+until the one before it is done. A transaction belongs to the connection, not to the
+thread, so give each thread a connection of its own (L<DBI::Pool>). While a
+statement waits for the server the other threads of the program run.
+
+A forked child must connect again. It may drop the handles it inherited: that
+does not disturb the parent's connections.
 
 =head1 CONNECTION FUNCTIONS
 
@@ -110,7 +137,7 @@ Close the database connection.
 
 =head2 ping($dbh)
 
-Check if connection is still alive. Returns 1 if connected, 0 otherwise.
+Asks the server whether the connection is still alive. Returns 1 or 0.
 
 =head1 QUERY FUNCTIONS
 
@@ -251,6 +278,23 @@ Get the last error message.
 
 Get the last error code.
 
+=head2 state($dbh)
+
+The five-character SQLSTATE of the last error, on MySQL and Postgres
+(C<23505> is a duplicate key on Postgres, C<40P01> a deadlock). C<S1000> when
+there is no code, as always on SQLite; C<""> before the first error.
+
+=head2 in_transaction($dbh), open_transaction($dbh)
+
+C<in_transaction> is 1 between C<begin_work> and C<commit> / C<rollback> (and
+with AutoCommit off). C<open_transaction> asks the client library, so it also
+sees a transaction the program opened with C<BEGIN> as a statement.
+
+=head2 do_direct($dbh, $sql)
+
+Run a statement without parameters and without preparing it (C<SAVEPOINT> on
+MySQL). Returns the affected rows, or -1.
+
 =head2 rows($sth)
 
 Get number of rows affected by last statement.
@@ -348,6 +392,9 @@ __C__ {
 #include <limits.h>
 #include <errno.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/types.h>
 
 /* strdup/strtok_r come from <string.h> and strcasecmp/strncasecmp from
    <strings.h>. strada_runtime.h already defines _GNU_SOURCE before it
@@ -396,6 +443,12 @@ typedef struct DbiHandle {
     int connected;
     int refcount;
     struct DbiStatement *sth_head;
+    char sqlstate[6];       /* of the last error */
+    char next_state[6];     /* dbi_set_error() takes it from here */
+    pid_t pid;              /* the process that last used the connection */
+    int busy;               /* a thread is inside a client library call */
+    pthread_t busy_owner;
+    int busy_depth;
 } DbiHandle;
 
 typedef struct {
@@ -408,8 +461,24 @@ static pthread_mutex_t dbi_htable_mu = PTHREAD_MUTEX_INITIALIZER;
 static DbiPtrSlot *dbi_htable = NULL;
 static size_t dbi_htable_cap = 0;
 
+/* Calls that can wait for the server give the interpreter lock back, so that
+ * other threads run meanwhile (one of them may hold the row lock this one
+ * waits for). A connection serves one thread at a time: others queue here. */
+static pthread_mutex_t dbi_busy_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dbi_busy_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t dbi_fork_once = PTHREAD_ONCE_INIT;
+
+/* In a forked child the other threads are gone, and what they held with them */
+static void dbi_after_fork(void) {
+    pthread_mutex_init(&dbi_busy_mu, NULL);
+    pthread_cond_init(&dbi_busy_cv, NULL);
+    pthread_mutex_init(&dbi_htable_mu, NULL);
+}
+static void dbi_fork_setup(void) { pthread_atfork(NULL, NULL, dbi_after_fork); }
+
 static int64_t dbi_handle_alloc(void *ptr, uint8_t kind) {
     if (!ptr) return 0;
+    pthread_once(&dbi_fork_once, dbi_fork_setup);
     pthread_mutex_lock(&dbi_htable_mu);
     size_t idx = dbi_htable_cap;
     for (size_t i = 0; i < dbi_htable_cap; i++) {
@@ -506,21 +575,53 @@ typedef struct DbiStatement {
 } DbiStatement;
 
 #ifdef HAVE_POSTGRES
-/* Append escaped conninfo key='value' to buffer */
-static void dbi_pg_append_conn_kv(char *dst, size_t cap, size_t *off, const char *key, const char *val) {
-    if (!val) val = "";
-    size_t klen = strlen(key);
-    if (*off > 0 && *off + 1 < cap) dst[(*off)++] = ' ';
-    for (size_t i = 0; i < klen && *off + 1 < cap; i++) dst[(*off)++] = key[i];
-    if (*off + 2 < cap) { dst[(*off)++] = '='; dst[(*off)++] = '\''; }
-    for (const char *p = val; *p && *off + 4 < cap; p++) {
-        if (*p == '\'' || *p == '\\') {
-            dst[(*off)++] = '\\';
+/* Notices ("table ... does not exist, skipping") follow PrintError */
+static void dbi_pg_notice(void *arg, const char *msg) {
+    DbiHandle *dbh = (DbiHandle *)arg;
+    if (dbh->print_error) fprintf(stderr, "DBI: %s", msg);
+}
+
+/* Open the connection a "dbi:Pg:KEY=VALUE;..." string describes. Every key is
+ * handed to libpq, which refuses the ones it does not know. */
+#define DBI_PG_MAXOPT 40
+static PGconn *dbi_pg_connect(const char *dsn, const char *user, const char *pass) {
+    const char *keys[DBI_PG_MAXOPT + 6];
+    const char *vals[DBI_PG_MAXOPT + 6];
+    int n = 0, have_host = 0, have_enc = 0;
+    const char *p = dsn + 4;
+    p = strchr(p, ':');
+    char *copy = strdup(p ? p + 1 : "");
+    if (!copy) return NULL;
+    char *save = NULL;
+    for (char *tok = strtok_r(copy, ";", &save); tok && n < DBI_PG_MAXOPT; tok = strtok_r(NULL, ";", &save)) {
+        char *eq = strchr(tok, '=');
+        const char *k = "dbname", *v = tok;
+        if (eq) {
+            *eq = '\0';
+            while (isspace((unsigned char)*tok)) tok++;
+            char *e = eq;
+            while (e > tok && isspace((unsigned char)e[-1])) *--e = '\0';
+            k = tok;
+            v = eq + 1;
+            while (isspace((unsigned char)*v)) v++;
+            if (strcasecmp(k, "database") == 0 || strcasecmp(k, "db") == 0) k = "dbname";
         }
-        dst[(*off)++] = *p;
+        if (strcmp(k, "host") == 0 || strcmp(k, "hostaddr") == 0 || strcmp(k, "service") == 0) have_host = 1;
+        if (strcmp(k, "client_encoding") == 0) have_enc = 1;
+        keys[n] = k;
+        vals[n++] = v;
     }
-    if (*off + 1 < cap) dst[(*off)++] = '\'';
-    dst[*off] = '\0';
+    if (!have_host) { keys[n] = "host"; vals[n++] = "localhost"; }
+    if (!have_enc) { keys[n] = "client_encoding"; vals[n++] = "UTF8"; }
+    if (user && *user) { keys[n] = "user"; vals[n++] = user; }
+    if (pass && *pass) { keys[n] = "password"; vals[n++] = pass; }
+    keys[n] = NULL;
+    vals[n] = NULL;
+    strada_gil_release();
+    PGconn *pg = PQconnectdbParams(keys, vals, 0);
+    strada_gil_acquire();
+    free(copy);
+    return pg;
 }
 #endif
 
@@ -665,6 +766,10 @@ static char* dbi_pg_rewrite_placeholders(const char *sql, int *out_nparams) {
                     i = end_pos - 1;
                     continue;
                 }
+            } else if (c == '\\' && i + 1 < slen && sql[i + 1] == '?') {
+                /* \? is the operator, not a placeholder (as in DBD::Pg) */
+                c = '?';
+                i++;
             } else if (c == '?') {
                 count++;
                 char num[24];
@@ -690,12 +795,19 @@ static void dbi_set_error(DbiHandle *dbh, int code, const char *msg) {
     if (dbh->error_msg) free(dbh->error_msg);
     dbh->error_code = code;
     dbh->error_msg = msg ? strdup(msg) : NULL;
+    memcpy(dbh->sqlstate, dbh->next_state[0] ? dbh->next_state : "S1000", 6);
+    dbh->next_state[0] = '\0';
     if (dbh->print_error && msg) {
         fprintf(stderr, "DBI Error: %s\n", msg);
     }
     if (dbh->raise_error && msg) {
         strada_throw(msg);
     }
+}
+
+/* The SQLSTATE that belongs to the dbi_set_error() call that follows */
+static void dbi_note_state(DbiHandle *dbh, const char *state) {
+    if (dbh && state && strlen(state) == 5 && strcmp(state, "00000") != 0) memcpy(dbh->next_state, state, 6);
 }
 
 /* Release reference to DbiHandle; frees handle when refcount drops to 0. */
@@ -706,6 +818,115 @@ static void dbi_handle_release(DbiHandle *dbh) {
     free(dbh->username);
     free(dbh->error_msg);
     free(dbh);
+}
+
+#ifdef HAVE_MYSQL
+/* The MySQL library wants each thread that uses a connection announced */
+static pthread_key_t dbi_mysql_key;
+static pthread_once_t dbi_mysql_key_once = PTHREAD_ONCE_INIT;
+static void dbi_mysql_thread_gone(void *p) { (void)p; mysql_thread_end(); }
+static void dbi_mysql_key_make(void) { pthread_key_create(&dbi_mysql_key, dbi_mysql_thread_gone); }
+static void dbi_mysql_thread(void) {
+    pthread_once(&dbi_mysql_key_once, dbi_mysql_key_make);
+    if (pthread_getspecific(dbi_mysql_key)) return;
+    mysql_thread_init();
+    pthread_setspecific(dbi_mysql_key, (void *)1);
+}
+#endif
+
+/* Around a client library call that can wait. Between the two no Strada value
+ * may be touched. dbi_call_end() releases the reference it took, so the caller
+ * must hold one of its own if it goes on using the handle. */
+static void dbi_call_begin(DbiHandle *h) {
+    pthread_t me = pthread_self();
+    pthread_mutex_lock(&dbi_busy_mu);
+    if (h->busy && pthread_equal(h->busy_owner, me)) {
+        h->busy_depth++;
+        pthread_mutex_unlock(&dbi_busy_mu);
+        return;
+    }
+    h->refcount++;
+    if (h->busy) {
+        pthread_mutex_unlock(&dbi_busy_mu);
+        strada_gil_release();
+        pthread_mutex_lock(&dbi_busy_mu);
+        while (h->busy) pthread_cond_wait(&dbi_busy_cv, &dbi_busy_mu);
+        h->busy = 1;
+        h->busy_owner = me;
+        pthread_mutex_unlock(&dbi_busy_mu);
+    } else {
+        h->busy = 1;
+        h->busy_owner = me;
+        pthread_mutex_unlock(&dbi_busy_mu);
+        strada_gil_release();
+    }
+    h->pid = getpid();
+#ifdef HAVE_MYSQL
+    if (h->driver == DBI_DRIVER_MYSQL) dbi_mysql_thread();
+#endif
+}
+
+static void dbi_call_end(DbiHandle *h) {
+    pthread_mutex_lock(&dbi_busy_mu);
+    if (h->busy_depth > 0) {
+        h->busy_depth--;
+        pthread_mutex_unlock(&dbi_busy_mu);
+        return;
+    }
+    pthread_mutex_unlock(&dbi_busy_mu);
+    strada_gil_acquire();
+    pthread_mutex_lock(&dbi_busy_mu);
+    h->busy = 0;
+    pthread_cond_broadcast(&dbi_busy_cv);
+    pthread_mutex_unlock(&dbi_busy_mu);
+    dbi_handle_release(h);
+}
+
+/* Before a handle's pointers are freed: wait until no thread is inside it */
+static void dbi_wait_idle(DbiHandle *h) {
+    if (!h->busy) return;
+    if (h->pid != getpid()) { h->busy = 0; h->busy_depth = 0; return; }   /* a thread of the parent process */
+    if (pthread_equal(h->busy_owner, pthread_self())) return;
+    h->refcount++;
+    strada_gil_release();
+    pthread_mutex_lock(&dbi_busy_mu);
+    while (h->busy) pthread_cond_wait(&dbi_busy_cv, &dbi_busy_mu);
+    pthread_mutex_unlock(&dbi_busy_mu);
+    strada_gil_acquire();
+    dbi_handle_release(h);
+}
+
+/* The connection was opened by the parent process and never used in this one:
+ * closing it here in the usual way would say goodbye to the server in the
+ * parent's name. Its socket is swapped for /dev/null first. */
+static int dbi_disown(DbiHandle *h) {
+    if (!h->conn || h->pid == getpid()) return 0;
+    dbi_wait_idle(h);
+    int sock = -1;
+#ifdef HAVE_MYSQL
+    if (h->driver == DBI_DRIVER_MYSQL) sock = (int)((MYSQL*)h->conn)->net.fd;
+#endif
+#ifdef HAVE_POSTGRES
+    if (h->driver == DBI_DRIVER_POSTGRES) sock = PQsocket((PGconn*)h->conn);
+#endif
+    if (h->driver == DBI_DRIVER_SQLITE) {
+        if (!h->in_transaction) return 0;
+        /* undoing the parent's open transaction from here would damage it:
+         * the connection is left alone (and its memory with it) */
+        for (DbiStatement *s = h->sth_head; s; s = s->next_sth) s->stmt = NULL;
+        h->conn = NULL;
+        h->connected = 0;
+        h->in_transaction = 0;
+        return 1;
+    }
+    if (sock >= 0) {
+        int nul = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (nul >= 0) { dup2(nul, sock); close(nul); }
+        else close(sock);
+    }
+    h->in_transaction = 0;
+    h->pid = getpid();
+    return 1;
 }
 
 /* Set raise_error flag */
@@ -794,6 +1015,7 @@ static DbiHandle* dbi_connect_raw_ex(const char *dsn, const char *user, const ch
     dbh->raise_error = 0; /* kept 0 until connect succeeds so error paths free cleanly */
     dbh->print_error = print_error;
     dbh->refcount = 1;
+    dbh->pid = getpid();
 
     char *database = NULL;
     char *host = NULL;
@@ -842,8 +1064,13 @@ static DbiHandle* dbi_connect_raw_ex(const char *dsn, const char *user, const ch
                 dbi_handle_release(dbh);
                 return NULL;
             }
-            if (!mysql_real_connect(mysql, host ? host : "localhost", user, pass,
-                                   database, port ? port : 3306, NULL, 0)) {
+            strada_gil_release();
+            dbi_mysql_thread();
+            MYSQL *opened = mysql_real_connect(mysql, host ? host : "localhost", user, pass,
+                                   database, port ? port : 3306, NULL, 0);
+            strada_gil_acquire();
+            if (!opened) {
+                dbi_note_state(dbh, mysql_sqlstate(mysql));
                 dbi_set_error(dbh, mysql_errno(mysql), mysql_error(mysql));
                 if (err_out && err_cap > 0 && dbh->error_msg) {
                     snprintf(err_out, err_cap, "%s", dbh->error_msg);
@@ -863,17 +1090,15 @@ static DbiHandle* dbi_connect_raw_ex(const char *dsn, const char *user, const ch
 
 #ifdef HAVE_POSTGRES
         case DBI_DRIVER_POSTGRES: {
-            char conninfo[2048];
-            size_t coff = 0;
-            conninfo[0] = '\0';
-            char portbuf[32];
-            snprintf(portbuf, sizeof(portbuf), "%d", port ? port : 5432);
-            dbi_pg_append_conn_kv(conninfo, sizeof(conninfo), &coff, "host", host ? host : "localhost");
-            dbi_pg_append_conn_kv(conninfo, sizeof(conninfo), &coff, "port", portbuf);
-            dbi_pg_append_conn_kv(conninfo, sizeof(conninfo), &coff, "dbname", database ? database : "");
-            dbi_pg_append_conn_kv(conninfo, sizeof(conninfo), &coff, "user", user ? user : "");
-            dbi_pg_append_conn_kv(conninfo, sizeof(conninfo), &coff, "password", pass ? pass : "");
-            PGconn *pg = PQconnectdb(conninfo);
+            PGconn *pg = dbi_pg_connect(dsn, user, pass);
+            if (!pg) {
+                dbi_set_error(dbh, -1, "Out of memory");
+                if (err_out && err_cap > 0) snprintf(err_out, err_cap, "Out of memory");
+                free(database);
+                free(host);
+                dbi_handle_release(dbh);
+                return NULL;
+            }
             if (PQstatus(pg) != CONNECTION_OK) {
                 dbi_set_error(dbh, -1, PQerrorMessage(pg));
                 if (err_out && err_cap > 0 && dbh->error_msg) {
@@ -887,6 +1112,7 @@ static DbiHandle* dbi_connect_raw_ex(const char *dsn, const char *user, const ch
             }
             dbh->conn = pg;
             dbh->connected = 1;
+            PQsetNoticeProcessor(pg, dbi_pg_notice, dbh);
             if (!dbh->auto_commit) {
                 PGresult *br = PQexec(pg, "BEGIN");
                 if (br && PQresultStatus(br) == PGRES_COMMAND_OK) dbh->in_transaction = 1;
@@ -919,6 +1145,7 @@ static DbiHandle* dbi_connect_raw(const char *dsn, const char *user, const char 
 }
 
 /* Forward declarations for transaction & cleanup helpers */
+static int dbi_is_nonascii_utf8(const unsigned char *s, unsigned long len);
 static int dbi_do_sql(DbiHandle *dbh, const char *sql);
 static int dbi_rollback(DbiHandle *dbh);
 #ifdef HAVE_MYSQL
@@ -930,7 +1157,15 @@ static void dbi_disconnect(DbiHandle *dbh) {
     if (!dbh) return;
 
     if (dbh->connected) {
-        if (dbh->in_transaction) {
+        dbi_wait_idle(dbh);
+        dbi_disown(dbh);
+    }
+    if (dbh->connected) {
+        int alive = 1;
+#ifdef HAVE_POSTGRES
+        if (dbh->driver == DBI_DRIVER_POSTGRES) alive = PQstatus((PGconn*)dbh->conn) == CONNECTION_OK;
+#endif
+        if (dbh->in_transaction && alive) {
             int saved_raise = dbh->raise_error;
             dbh->raise_error = 0;
             dbh->auto_commit = 1;
@@ -1003,11 +1238,23 @@ static int dbi_ping(DbiHandle *dbh) {
 #endif
 #ifdef HAVE_MYSQL
         case DBI_DRIVER_MYSQL:
-            return mysql_ping((MYSQL*)dbh->conn) == 0;
+        {
+            dbi_call_begin(dbh);
+            int up = mysql_ping((MYSQL*)dbh->conn) == 0;
+            dbi_call_end(dbh);
+            return up;
+        }
 #endif
 #ifdef HAVE_POSTGRES
-        case DBI_DRIVER_POSTGRES:
-            return PQstatus((PGconn*)dbh->conn) == CONNECTION_OK;
+        case DBI_DRIVER_POSTGRES: {
+            /* an empty statement: allowed in an aborted transaction too */
+            dbi_call_begin(dbh);
+            PGresult *pr = PQexec((PGconn*)dbh->conn, "");
+            int up = PQresultStatus(pr) == PGRES_EMPTY_QUERY && PQstatus((PGconn*)dbh->conn) == CONNECTION_OK;
+            PQclear(pr);
+            dbi_call_end(dbh);
+            return up;
+        }
 #endif
         default:
             return 0;
@@ -1119,8 +1366,12 @@ static DbiStatement* dbi_prepare(DbiHandle *dbh, const char *sql) {
 
 #ifdef HAVE_MYSQL
         case DBI_DRIVER_MYSQL: {
+            dbi_call_begin(dbh);
             MYSQL_STMT *stmt = mysql_stmt_init((MYSQL*)dbh->conn);
-            if (!stmt || mysql_stmt_prepare(stmt, sql, strlen(sql)) != 0) {
+            int prep_rc = stmt ? mysql_stmt_prepare(stmt, sql, strlen(sql)) : 1;
+            dbi_call_end(dbh);
+            if (prep_rc != 0) {
+                if (stmt) dbi_note_state(dbh, mysql_stmt_sqlstate(stmt));
                 int eno = stmt ? (int)mysql_stmt_errno(stmt) : -1;
                 char errbuf[1024];
                 const char *errmsg = stmt ? mysql_stmt_error(stmt) : "mysql_stmt_init failed";
@@ -1230,6 +1481,51 @@ static void dbi_free_mysql_results(DbiStatement *sth) {
 }
 #endif
 
+#ifdef HAVE_POSTGRES
+/* 1 when the text form of a parameter could be read differently from its
+ * bytes by a bytea column: a NUL, a backslash, or bytes that are not UTF-8 */
+static int dbi_pg_param_odd(const char *v, int len) {
+    int hi = 0;
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)v[i];
+        if (c == 0 || c == '\\') return 1;
+        if (c >= 0x80) hi = 1;
+    }
+    return hi && !dbi_is_nonascii_utf8((const unsigned char *)v, (unsigned long)len);
+}
+
+/* Send a statement and wait for its result. Runs without the interpreter lock. */
+static PGresult *dbi_pg_run(DbiStatement *sth, PGconn *pg, const char *q) {
+    int n = sth->num_params;
+    if (n == 0 || !sth->pg_param_values) return PQexec(pg, q);
+    const char * const *vals = (const char * const *)sth->pg_param_values;
+    int odd = 0;
+    for (int i = 0; i < n && !odd; i++) {
+        if (vals[i]) odd = dbi_pg_param_odd(vals[i], sth->pg_param_lengths[i]);
+    }
+    if (!odd) return PQexecParams(pg, q, n, NULL, vals, sth->pg_param_lengths, NULL, 0);
+    /* The server says which parameters are bytea: those go as raw bytes */
+    PGresult *r = PQprepare(pg, "", q, n, NULL);
+    if (PQresultStatus(r) != PGRES_COMMAND_OK) return r;
+    PQclear(r);
+    r = PQdescribePrepared(pg, "");
+    if (PQresultStatus(r) != PGRES_COMMAND_OK) return r;
+    int *fmt = calloc((size_t)n, sizeof(int));
+    if (!fmt) { PQclear(r); return NULL; }
+    for (int i = 0; i < n; i++) {
+        if (PQparamtype(r, i) == 17) fmt[i] = 1;
+        else if (vals[i] && memchr(vals[i], '\0', (size_t)sth->pg_param_lengths[i])) {
+            /* text ends at the NUL for libpq: let the server refuse it whole */
+            fmt[i] = 1;
+        }
+    }
+    PQclear(r);
+    r = PQexecPrepared(pg, "", n, vals, sth->pg_param_lengths, fmt, 0);
+    free(fmt);
+    return r;
+}
+#endif
+
 /* Execute statement */
 static int dbi_execute_raw(DbiStatement *sth) {
     if (!sth || !sth->dbh || !sth->dbh->connected) return -1;
@@ -1248,7 +1544,9 @@ static int dbi_execute_raw(DbiStatement *sth) {
                 sth->finished = 1;
                 return 0;
             }
+            dbi_call_begin(dbh);     /* may wait for another writer (busy_timeout) */
             int rc = sqlite3_step(stmt);
+            dbi_call_end(dbh);
             if (rc == SQLITE_DONE) {
                 sth->affected_rows = sqlite3_changes((sqlite3*)dbh->conn);
                 sth->finished = 1;
@@ -1277,7 +1575,11 @@ static int dbi_execute_raw(DbiStatement *sth) {
                 }
             }
 
-            if (mysql_stmt_execute(stmt) != 0) {
+            dbi_call_begin(dbh);
+            int exec_rc = mysql_stmt_execute(stmt);
+            dbi_call_end(dbh);
+            if (exec_rc != 0) {
+                dbi_note_state(dbh, mysql_stmt_sqlstate(stmt));
                 dbi_set_error(dbh, mysql_stmt_errno(stmt), mysql_stmt_error(stmt));
                 return -1;
             }
@@ -1290,7 +1592,11 @@ static int dbi_execute_raw(DbiStatement *sth) {
                 mysql_stmt_attr_set(stmt, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max);
 
                 /* This is a SELECT - store results and bind columns */
-                if (mysql_stmt_store_result(stmt) != 0) {
+                dbi_call_begin(dbh);
+                int store_rc = mysql_stmt_store_result(stmt);
+                dbi_call_end(dbh);
+                if (store_rc != 0) {
+                    dbi_note_state(dbh, mysql_stmt_sqlstate(stmt));
                     int eno = mysql_stmt_errno(stmt);
                     char errbuf[1024];
                     const char *emsg = mysql_stmt_error(stmt);
@@ -1382,26 +1688,22 @@ static int dbi_execute_raw(DbiStatement *sth) {
             sth->affected_rows = 0;
 
             const char *q = sth->pg_sql ? sth->pg_sql : sth->sql;
-            PGresult *res = NULL;
-            if (sth->num_params > 0 && sth->pg_param_values) {
-                int *pg_fmts = calloc((size_t)sth->num_params, sizeof(int));
-                if (pg_fmts) {
-                    for (int pi = 0; pi < sth->num_params; pi++) {
-                        if (sth->pg_param_values[pi] && sth->pg_param_lengths[pi] > 0 &&
-                            memchr(sth->pg_param_values[pi], '\0', (size_t)sth->pg_param_lengths[pi]) != NULL) {
-                            pg_fmts[pi] = 1;
-                        }
-                    }
+            for (int pi = 0; pi < sth->num_params; pi++) {
+                if (sth->pg_param_values && !sth->pg_param_values[pi] && sth->pg_param_lengths[pi] < 0) {
+                    dbi_set_error(dbh, -1, "Out of memory");
+                    return -1;
                 }
-                res = PQexecParams(pg, q, sth->num_params, NULL,
-                                   (const char * const *)sth->pg_param_values,
-                                   sth->pg_param_lengths, pg_fmts, 0);
-                free(pg_fmts);
-            } else {
-                res = PQexec(pg, q);
             }
+            dbi_call_begin(dbh);
+            PGresult *res = dbi_pg_run(sth, pg, q);
+            dbi_call_end(dbh);
             if (!res) {
-                dbi_set_error(dbh, -1, PQerrorMessage(pg));
+                char lostbuf[1024];
+                snprintf(lostbuf, sizeof(lostbuf), "%s", PQerrorMessage(pg));
+                size_t ll = strlen(lostbuf);
+                while (ll > 0 && lostbuf[ll - 1] == '\n') lostbuf[--ll] = '\0';
+                if (PQstatus(pg) == CONNECTION_BAD) dbi_note_state(dbh, "08006");
+                dbi_set_error(dbh, -1, lostbuf);
                 return -1;
             }
             ExecStatusType st = PQresultStatus(res);
@@ -1438,7 +1740,9 @@ static int dbi_execute_raw(DbiStatement *sth) {
                             return -1;
                         }
                         Oid oid = PQftype(res, i);
-                        if (oid == 16 || oid == 20 || oid == 21 || oid == 23) {
+                        if (oid == 17) {
+                            sth->column_types[i] = 4;    /* bytea */
+                        } else if (oid == 16 || oid == 20 || oid == 21 || oid == 23 || oid == 26) {
                             sth->column_types[i] = 1;
                         } else if (oid == 700 || oid == 701) {
                             sth->column_types[i] = 2;
@@ -1459,6 +1763,14 @@ static int dbi_execute_raw(DbiStatement *sth) {
                 char errbuf[1024];
                 const char *emsg = PQerrorMessage(pg);
                 snprintf(errbuf, sizeof(errbuf), "%s", emsg ? emsg : "PostgreSQL query failed");
+                size_t el = strlen(errbuf);
+                while (el > 0 && errbuf[el - 1] == '\n') errbuf[--el] = '\0';
+                if (st == PGRES_EMPTY_QUERY) snprintf(errbuf, sizeof(errbuf), "empty statement");
+                else if (st == PGRES_COPY_IN || st == PGRES_COPY_OUT || st == PGRES_COPY_BOTH) {
+                    snprintf(errbuf, sizeof(errbuf), "COPY from or to the client is not supported");
+                }
+                dbi_note_state(dbh, PQresultErrorField(res, PG_DIAG_SQLSTATE));
+                if (!dbh->next_state[0] && PQstatus(pg) == CONNECTION_BAD) dbi_note_state(dbh, "08006");
                 PQclear(res);
                 dbi_set_error(dbh, (int)st, errbuf);
                 return -1;
@@ -2028,6 +2340,17 @@ static char* dbi_column_str_len(DbiStatement *sth, int idx, unsigned long *out_l
             int n = PQgetlength(res, row, idx);
             const char *v = PQgetvalue(res, row, idx);
             if (!v || n <= 0) return strdup("");
+            if (sth->column_types && sth->column_types[idx] == 4) {
+                size_t bl = 0;
+                unsigned char *raw = PQunescapeBytea((const unsigned char *)v, &bl);
+                char *bp = raw ? malloc(bl + 1) : NULL;
+                if (!bp) { PQfreemem(raw); return strdup(""); }
+                memcpy(bp, raw, bl);
+                bp[bl] = 0;
+                PQfreemem(raw);
+                *out_len = (unsigned long)bl;
+                return bp;
+            }
             char *p = malloc((size_t)n + 1);
             if (!p) return strdup("");
             memcpy(p, v, (size_t)n);
@@ -2042,14 +2365,19 @@ static char* dbi_column_str_len(DbiStatement *sth, int idx, unsigned long *out_l
 }
 
 /* True if the column holds character TEXT that should come back as a
- * character (UTF-8 flagged) string. SQLite stores TEXT as UTF-8; BLOBs stay
- * byte strings. Must be called before dbi_column_str_len (sqlite3_column_type
+ * character (UTF-8 flagged) string. SQLite stores TEXT as UTF-8, and the
+ * Postgres connection is a UTF-8 one; BLOBs and bytea stay byte strings. Must be called before dbi_column_str_len (sqlite3_column_type
  * is unreliable after a type conversion). */
 static int dbi_column_is_utf8_text(DbiStatement *sth, int idx) {
     if (!sth || !sth->dbh || idx < 0 || idx >= sth->num_columns) return 0;
 #ifdef HAVE_SQLITE3
     if (sth->dbh->driver == DBI_DRIVER_SQLITE && sth->stmt) {
         return sqlite3_column_type((sqlite3_stmt*)sth->stmt, idx) == SQLITE_TEXT;
+    }
+#endif
+#ifdef HAVE_POSTGRES
+    if (sth->dbh->driver == DBI_DRIVER_POSTGRES) {
+        return sth->column_types && sth->column_types[idx] != 4;
     }
 #endif
     return 0;
@@ -2162,6 +2490,8 @@ static void dbi_finish(DbiStatement *sth) {
     sth->sqlite_has_prefetched_row = 0;
 
     if (!sth->dbh) return;
+    dbi_wait_idle(sth->dbh);
+    dbi_disown(sth->dbh);
 
 #ifdef HAVE_SQLITE3
     if (sth->dbh->driver == DBI_DRIVER_SQLITE && sth->stmt) {
@@ -2187,6 +2517,8 @@ static void dbi_free_statement(DbiStatement *sth) {
     if (!sth) return;
 
     if (sth->dbh) {
+        dbi_wait_idle(sth->dbh);
+        dbi_disown(sth->dbh);
         if (sth->prev_sth) {
             sth->prev_sth->next_sth = sth->next_sth;
         } else if (sth->dbh->sth_head == sth) {
@@ -2279,14 +2611,20 @@ static int dbi_do_sql(DbiHandle *dbh, const char *sql) {
     if (dbh->driver == DBI_DRIVER_MYSQL) {
         MYSQL *my = (MYSQL*)dbh->conn;
         if (!my) return -1;
-        if (mysql_real_query(my, sql, (unsigned long)strlen(sql)) != 0) {
+        dbi_call_begin(dbh);
+        int q_rc = mysql_real_query(my, sql, (unsigned long)strlen(sql));
+        if (q_rc == 0) {
+            do {
+                MYSQL_RES *res = mysql_store_result(my);
+                if (res) mysql_free_result(res);
+            } while (mysql_next_result(my) == 0);
+        }
+        dbi_call_end(dbh);
+        if (q_rc != 0) {
+            dbi_note_state(dbh, mysql_sqlstate(my));
             dbi_set_error(dbh, (int)mysql_errno(my), mysql_error(my));
             return -1;
         }
-        do {
-            MYSQL_RES *res = mysql_store_result(my);
-            if (res) mysql_free_result(res);
-        } while (mysql_next_result(my) == 0);
         uint64_t n = mysql_affected_rows(my);
         return (n == (uint64_t)-1) ? 0 : (int)n;
     }
@@ -2318,11 +2656,22 @@ static int dbi_begin_work(DbiHandle *dbh) {
 
 static int dbi_commit(DbiHandle *dbh) {
     if (!dbh || !dbh->connected) return -1;
+    int refused = 0;
+#ifdef HAVE_POSTGRES
+    /* After an error Postgres answers COMMIT with a rollback, and calls that
+     * success. It is not what the program asked for. */
+    if (dbh->driver == DBI_DRIVER_POSTGRES) refused = PQtransactionStatus((PGconn*)dbh->conn) == PQTRANS_INERROR;
+#endif
     int rc = dbi_do_sql(dbh, "COMMIT");
     dbh->in_transaction = 0;
     if (rc >= 0 && !dbh->auto_commit &&
         (dbh->driver == DBI_DRIVER_SQLITE || dbh->driver == DBI_DRIVER_POSTGRES)) {
         if (dbi_do_sql(dbh, "BEGIN") >= 0) dbh->in_transaction = 1;
+    }
+    if (refused && rc >= 0) {
+        dbi_note_state(dbh, "25P02");
+        dbi_set_error(dbh, -1, "commit: an earlier statement of this transaction failed, so it was rolled back");
+        return -1;
     }
     return rc;
 }
@@ -2482,14 +2831,22 @@ static int64_t dbi_last_insert_id(DbiHandle *dbh) {
 #endif
 #ifdef HAVE_POSTGRES
         case DBI_DRIVER_POSTGRES: {
-            PGresult *res = PQexec((PGconn*)dbh->conn, "SELECT lastval()");
+            /* lastval() is an error when no sequence was used, and an error
+             * would end an open transaction: a savepoint keeps it open */
+            PGconn *pg = (PGconn*)dbh->conn;
+            int64_t id = -1;
+            dbi_call_begin(dbh);
+            int intx = PQtransactionStatus(pg) == PQTRANS_INTRANS;
+            if (intx) PQclear(PQexec(pg, "SAVEPOINT dbi_lastval"));
+            PGresult *res = PQexec(pg, "SELECT lastval()");
             if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
-                int64_t id = strtoll(PQgetvalue(res, 0, 0), NULL, 10);
-                PQclear(res);
-                return id;
+                id = strtoll(PQgetvalue(res, 0, 0), NULL, 10);
             }
             PQclear(res);
-            return -1;
+            if (intx) PQclear(PQexec(pg, id >= 0 ? "RELEASE SAVEPOINT dbi_lastval"
+                                                 : "ROLLBACK TO SAVEPOINT dbi_lastval; RELEASE SAVEPOINT dbi_lastval"));
+            dbi_call_end(dbh);
+            return id;
         }
 #endif
         default:
@@ -3160,6 +3517,54 @@ func err(scalar $dbh) int {
         DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
         strada_decref(result);
         result = strada_new_int(dbi_err(h));
+    }
+    return $result;
+}
+
+# The five-character SQLSTATE of the last error ("40P01" is a Postgres
+# deadlock, "23505" a duplicate key); "S1000" when the driver gave none (always
+# on SQLite), "" when there was no error yet
+func state(scalar $dbh) str {
+    if (!defined($dbh)) {
+        return "";
+    }
+    my int $dbh_ptr = $dbh->{"_ptr"};
+    my str $result = "";
+    __C__ {
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
+        strada_decref(result);
+        result = strada_new_str(h ? h->sqlstate : "");
+    }
+    return $result;
+}
+
+# Does the database have a transaction open on this connection, however it was
+# started (begin_work, a BEGIN the program sent itself, AutoCommit off)? Used
+# by DBI::Pool before a connection is handed on.
+func open_transaction(scalar $dbh) int {
+    if (!defined($dbh)) { return 0; }
+    my int $dbh_ptr = $dbh->{"_ptr"};
+    my int $result = 0;
+    __C__ {
+        DbiHandle *h = (DbiHandle *)dbi_handle_lookup(strada_to_int(dbh_ptr), 1);
+        int is_open = 0;
+        if (h && h->connected && h->conn) {
+            is_open = h->in_transaction;
+#ifdef HAVE_SQLITE3
+            if (h->driver == DBI_DRIVER_SQLITE) is_open = !sqlite3_get_autocommit((sqlite3*)h->conn);
+#endif
+#ifdef HAVE_MYSQL
+            if (h->driver == DBI_DRIVER_MYSQL) is_open = (((MYSQL*)h->conn)->server_status & SERVER_STATUS_IN_TRANS) != 0;
+#endif
+#ifdef HAVE_POSTGRES
+            if (h->driver == DBI_DRIVER_POSTGRES) {
+                PGTransactionStatusType ts = PQtransactionStatus((PGconn*)h->conn);
+                is_open = ts == PQTRANS_INTRANS || ts == PQTRANS_INERROR || ts == PQTRANS_ACTIVE;
+            }
+#endif
+        }
+        strada_decref(result);
+        result = strada_new_int(is_open ? 1 : 0);
     }
     return $result;
 }

@@ -1,0 +1,1556 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Crypto - encryption, signatures and key derivation with OpenSSL 3
+
+=head1 SYNOPSIS
+
+    use lib "lib";
+    use Crypto;
+
+    # Encrypt with a key that the program keeps in its configuration
+    my str $key = Crypto::new_key();            # printable, 43 characters
+    my str $box = Crypto::encrypt($key, "the text");
+    my str $text = Crypto::decrypt($key, $box); # throws if anything changed
+
+    # Tie the text to a place: it decrypts only with the same context
+    my str $cell = Crypto::encrypt($key, "4111-1111", "user:42/card");
+    say(Crypto::decrypt($key, $cell, "user:42/card"));
+
+    # Encrypt with a password that a person types
+    my str $file = Crypto::encrypt_password("correct horse", "the text");
+    say(Crypto::decrypt_password("correct horse", $file));
+
+    # Tokens
+    my str $token = Crypto::random_token();     # 256 bits, URL-safe
+    if (Crypto::equal($token, $token)) { say("same"); }
+
+    # Signatures
+    my scalar $pair = Crypto::generate_key("ed25519");
+    my str $sig = Crypto::sign($pair, "message");
+    my scalar $pub = Crypto::public_key($pair->public()->pem());
+    if (Crypto::verify($pub, "message", $sig)) { say("good signature"); }
+
+=head1 DESCRIPTION
+
+Crypto calls libcrypto (OpenSSL 3.0 or later); a program that uses the
+module is linked with it. Nothing here is implemented by the module
+itself except the two small text formats described under FORMATS.
+
+Start with C<encrypt> and C<decrypt>. The functions under LOWER LEVEL are
+for programs that must follow someone else's protocol.
+
+All data are bytes. A text with characters above 127 is taken as its UTF-8
+bytes, and C<decrypt> gives those bytes back; use
+C<Encode::decode("UTF-8", ...)> to get characters again.
+
+=head1 ERRORS
+
+Every mistake throws a string that starts with C<Crypto: >. When OpenSSL
+reports the problem, its reason is part of the text. C<decrypt> and
+C<decrypt_password> have one message for everything that can be wrong with
+the encrypted text:
+
+    Crypto: cannot decrypt: wrong key or changed data
+
+C<verify> returns 1 or 0. It throws only when the call itself is wrong (not
+a key, an unknown option).
+
+=head1 ENCRYPTION
+
+=head2 new_key()
+
+A new random 256-bit key as 43 URL-safe characters.
+
+=head2 encrypt($key, $text [, $context])
+
+Encrypts and authenticates C<$text> with AES-256-GCM. C<$key> comes from
+C<new_key()>, or is a string of exactly 32 random bytes. It is not a
+password: use C<encrypt_password> for one. The result is printable and
+URL-safe, one third longer than the text, and different on every call.
+
+C<$context> is not secret and is not stored. The same value must be given
+to C<decrypt>. Put into it where the text belongs (table, column, user), so
+that nobody can move an encrypted value to another place.
+
+=head2 decrypt($key, $box [, $context])
+
+The text, or an exception.
+
+=head2 encrypt_password($password, $text [, $context [, $cost]])
+
+As C<encrypt>, with a key derived from the password by scrypt. The random
+salt and the cost are stored in the result. C<$cost> is the base-2
+logarithm of scrypt's N, from 14 to 18; the default 17 takes 128 MB of
+memory and some tenths of a second on purpose (r is 8, p is 1).
+
+=head2 decrypt_password($password, $box [, $context])
+
+The text, or an exception. A result with a cost outside 14 to 18 is refused
+before any work is done, so an untrusted file cannot demand more than
+256 MB.
+
+=head1 RANDOM DATA AND COMPARISON
+
+=head2 random_bytes($n)
+
+C<$n> random bytes (1 to 1048576).
+
+=head2 random_token([$bytes])
+
+A random token as URL-safe text without padding, from 32 random bytes
+unless C<$bytes> (16 to 1024) is given.
+
+=head2 equal($a, $b)
+
+1 when both strings have the same bytes, else 0. The time does not depend
+on where they differ. It does show whether the lengths are equal.
+
+=head1 SIGNATURES
+
+=head2 generate_key($type [, $size])
+
+A new private key: C<("rsa", BITS)> with 2048 to 8192 bits (default 3072),
+C<("ec", CURVE)> with C<"P-256"> (default) or C<"P-384">, or
+C<("ed25519")>. Without a reason for another one, take C<"ed25519">.
+
+=head2 private_key($pem [, $passphrase])
+
+Reads a private key in PEM form: PKCS#8 (also encrypted), or the older
+C<RSA PRIVATE KEY> and C<EC PRIVATE KEY>. An encrypted key without a
+passphrase is an error; nothing is asked on the terminal.
+
+=head2 public_key($pem)
+
+Reads a public key in PEM form: C<PUBLIC KEY>, C<RSA PUBLIC KEY>, or the
+key of a C<CERTIFICATE>. Only the first PEM block counts. The certificate
+itself is not checked. A private key is refused.
+
+=head2 public_key_from_jwk(\%jwk)
+
+The public key in a JSON Web Key: C<RSA> (n, e), C<EC> (crv, x, y) or
+C<OKP> with C<Ed25519> (crv, x). Points that are not on the curve are
+refused, and so is a JWK with private members.
+
+These four return a Crypto::Key. RSA keys below 1024 bits are refused.
+
+=head2 sign($private_key, $data, NAME => VALUE, ...)
+
+The signature as bytes. The key is a Crypto::Key or a PEM string.
+
+    hash     "sha256", "sha384" or "sha512". Default sha256; for a P-384
+             key sha384. Not allowed for Ed25519.
+    padding  RSA only: "pss" (default; the salt is as long as the hash)
+             or "pkcs1" (PKCS#1 v1.5)
+    format   EC only: "der" (default) or "raw" (r and s, each at full
+             length, as JWT and WebCrypto use it)
+
+=head2 verify($public_key, $data, $signature, NAME => VALUE, ...)
+
+1 when the signature is good, else 0, with the options of C<sign>. A
+private key works too (its public half is used).
+
+An ECDSA signature is not unique: anybody can turn a good one into a second
+good one for the same data. Never use a signature as an identifier or to
+detect a repeated message.
+
+=head1 KEY OBJECTS
+
+    $key->type()        "rsa", "ec" or "ed25519"
+    $key->curve()       "P-256" or "P-384", "" for other types
+    $key->bits()        size of the key
+    $key->is_private()  1 or 0
+    $key->public()      the public half as a Crypto::Key
+    $key->pem([PASS])   PEM text: PKCS#8, or PUBLIC KEY. With a passphrase
+                        a private key is encrypted (AES-256-CBC, PBKDF2
+                        with 600000 rounds of SHA-256)
+    $key->jwk()         the public half as a JWK (a hash reference)
+    $key->thumbprint()  RFC 7638 SHA-256 thumbprint, a good "kid"
+
+=head1 LOWER LEVEL
+
+=head2 aes_gcm_encrypt($key, $nonce, $text [, $aad])
+
+AES-GCM with a key of 16, 24 or 32 bytes and a nonce of 12 bytes. Returns
+the ciphertext followed by the 16-byte tag. Using a nonce twice with one
+key gives away both texts and lets others forge messages.
+
+=head2 aes_gcm_decrypt($key, $nonce, $data [, $aad])
+
+The text, or the same exception as C<decrypt>.
+
+=head2 digest($hash, $data)
+
+=head2 hmac($hash, $key, $data)
+
+Raw bytes; C<$hash> is C<"sha256">, C<"sha384"> or C<"sha512">.
+
+=head2 hkdf($key, $length, NAME => VALUE, ...)
+
+HKDF (RFC 5869) with the options C<salt>, C<info> and C<hash> (default
+sha256). For a key that is already random; not for passwords.
+
+=head2 pbkdf2($password, $salt, $iterations, $length [, $hash])
+
+=head2 scrypt($password, $salt, $n, $r, $p, $length)
+
+Password-based key derivation. C<scrypt> refuses parameters that need more
+than 1 GB. To store passwords for a login use L<crypt>.
+
+=head2 is_key($value)
+
+1 when C<$value> is a key object of this module, else 0.
+
+=head2 looks_like_key($bytes)
+
+1 when C<$bytes> is a key in PEM or DER form, else 0. For code that takes a
+shared secret and wants to refuse a public key given by mistake, as L<JWT>
+does.
+
+=head2 base64url_encode($bytes)
+
+=head2 base64url_decode($text)
+
+Base64 with the URL-safe alphabet and without padding. Decoding is strict:
+any other character, padding, an impossible length or unused bits that are
+not zero throw.
+
+=head1 FORMATS
+
+C<encrypt> returns C<s1.> and the base64url form of
+
+    nonce (12 bytes) | ciphertext | tag (16 bytes)
+
+with the additional data C<"s1" "\0" context>. C<encrypt_password> returns
+
+    p1.COST.SALT.BOX
+
+COST is a decimal number, SALT is 16 bytes in base64url, BOX is as above.
+The key is scrypt(password, salt, N = 2**COST, r = 8, p = 1, 32 bytes) and
+the additional data are C<"p1.COST.SALT" "\0" context>.
+
+=head1 LIMITS
+
+=over 4
+
+=item * One key should encrypt at most 2**32 texts (random 96-bit nonces).
+
+=item * The text is held in memory; there is no streaming interface.
+
+=item * Keys and passwords stay in the program's memory as ordinary strings
+until it reuses that memory. The module wipes only its own C buffers.
+
+=item * No RSA encryption, no key agreement, no certificates.
+
+=back
+
+=head1 SEE ALSO
+
+L<JWT>, L<TOTP>, L<crypt>, L<ssl>, L<Digest::SHA>
+
+=cut
+
+package Crypto;
+version "1.0.0";
+
+link_lib "crypto";
+
+__C__ {
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <stdint.h>
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "Crypto needs OpenSSL 3.0 or later"
+#endif
+#include <openssl/evp.h>
+#include <openssl/err.h>
+#include <openssl/rand.h>
+#include <openssl/rsa.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/bn.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/pkcs12.h>
+#include <openssl/hmac.h>
+#include <openssl/kdf.h>
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
+#include <openssl/crypto.h>
+
+/* Conventions: the Strada functions hand over plain strings (private
+ * copies, see bytes()), so nothing here runs Strada code or throws. Each
+ * function returns a new value, or NULL after scry_fail() put the reason in
+ * scry_err; the Strada side throws. All OpenSSL objects live only during
+ * one call. */
+#ifdef __TINYC__
+static char scry_err[256];
+#else
+static __thread char scry_err[256];
+#endif
+
+#define SCRY_TAG 16
+#define SCRY_NONCE 12
+
+typedef struct { const unsigned char *p; size_t n; } scry_buf;
+
+static scry_buf scry_in(StradaValue *sv) {
+    scry_buf b;
+    b.p = (const unsigned char *)"";
+    b.n = 0;
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_STR && sv->value.pv) {
+        b.p = (const unsigned char *)sv->value.pv;
+        b.n = STRADA_STR_BYTELEN(sv);
+    }
+    return b;
+}
+
+/* Remember a reason: OpenSSL's when it has one, else TEXT. */
+static StradaValue *scry_fail(const char *text) {
+    unsigned long e = ERR_peek_last_error();
+    const char *r = e ? ERR_reason_error_string(e) : NULL;
+    if (r && text && *text) snprintf(scry_err, sizeof(scry_err), "%s: %s", text, r);
+    else snprintf(scry_err, sizeof(scry_err), "%s", r ? r : text);
+    ERR_clear_error();
+    return NULL;
+}
+
+static const EVP_MD *scry_md(int bits) {
+    if (bits == 256) return EVP_sha256();
+    if (bits == 384) return EVP_sha384();
+    if (bits == 512) return EVP_sha512();
+    return NULL;
+}
+
+static StradaValue *scry_random(int n) {
+    unsigned char *buf = (unsigned char *)malloc((size_t)n);
+    StradaValue *res;
+    if (!buf) return scry_fail("out of memory");
+    ERR_clear_error();
+    if (RAND_priv_bytes(buf, n) != 1) { free(buf); return scry_fail("no random data"); }
+    res = strada_new_str_len((const char *)buf, (size_t)n);
+    OPENSSL_cleanse(buf, (size_t)n);
+    free(buf);
+    return res;
+}
+
+static const EVP_CIPHER *scry_gcm_cipher(size_t n) {
+    if (n == 16) return EVP_aes_128_gcm();
+    if (n == 24) return EVP_aes_192_gcm();
+    if (n == 32) return EVP_aes_256_gcm();
+    return NULL;
+}
+
+/* AES-GCM both ways. IN / the result of encryption is ciphertext | tag. */
+static StradaValue *scry_gcm(int enc, StradaValue *ksv, StradaValue *nsv, StradaValue *dsv, StradaValue *asv) {
+    scry_buf k = scry_in(ksv), nonce = scry_in(nsv), d = scry_in(dsv), a = scry_in(asv);
+    const EVP_CIPHER *ciph = scry_gcm_cipher(k.n);
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char *out = NULL;
+    size_t textlen, outlen, done = 0;
+    int l = 0, ok = 0;
+    StradaValue *res = NULL;
+    ERR_clear_error();
+    if (!ciph || nonce.n != SCRY_NONCE) return scry_fail("bad key or nonce length");
+    if (!enc && d.n < SCRY_TAG) return scry_fail("too short");
+    textlen = enc ? d.n : d.n - SCRY_TAG;
+    if (textlen > ((size_t)1 << 36) - 32) return scry_fail("text too long for AES-GCM");
+    outlen = enc ? textlen + SCRY_TAG : textlen;
+    out = (unsigned char *)malloc(outlen + 16);
+    if (!out) return scry_fail("out of memory");
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) goto end;
+    if (EVP_CipherInit_ex(ctx, ciph, NULL, k.p, nonce.p, enc) != 1) goto end;
+    while (done < a.n) {
+        size_t part = a.n - done;
+        if (part > (1u << 30)) part = 1u << 30;
+        if (EVP_CipherUpdate(ctx, NULL, &l, a.p + done, (int)part) != 1) goto end;
+        done += part;
+    }
+    done = 0;
+    while (done < textlen) {
+        size_t part = textlen - done;
+        if (part > (1u << 30)) part = 1u << 30;
+        if (EVP_CipherUpdate(ctx, out + done, &l, d.p + done, (int)part) != 1 || (size_t)l != part) goto end;
+        done += part;
+    }
+    if (!enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, SCRY_TAG, (void *)(d.p + textlen)) != 1) goto end;
+    if (EVP_CipherFinal_ex(ctx, out + textlen, &l) != 1) goto end;
+    if (enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, SCRY_TAG, out + textlen) != 1) goto end;
+    ok = 1;
+end:
+    if (ok) res = strada_new_str_len((const char *)out, outlen);
+    else scry_fail("AES-GCM failed");
+    if (!enc) OPENSSL_cleanse(out, outlen);
+    free(out);
+    EVP_CIPHER_CTX_free(ctx);
+    return res;
+}
+
+static StradaValue *scry_digest(int bits, StradaValue *dsv) {
+    scry_buf d = scry_in(dsv);
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int n = 0;
+    ERR_clear_error();
+    if (EVP_Digest(d.p, d.n, md, &n, scry_md(bits), NULL) != 1) return scry_fail("digest failed");
+    return strada_new_str_len((const char *)md, n);
+}
+
+static StradaValue *scry_hmac(int bits, StradaValue *ksv, StradaValue *dsv) {
+    scry_buf k = scry_in(ksv), d = scry_in(dsv);
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int n = 0;
+    ERR_clear_error();
+    if (k.n > INT_MAX) return scry_fail("key too long");
+    if (!HMAC(scry_md(bits), k.p, (int)k.n, d.p, d.n, md, &n)) return scry_fail("HMAC failed");
+    return strada_new_str_len((const char *)md, n);
+}
+
+static StradaValue *scry_secret(unsigned char *buf, size_t n, int ok, const char *what) {
+    StradaValue *res = NULL;
+    if (ok) res = strada_new_str_len((const char *)buf, n);
+    else scry_fail(what);
+    OPENSSL_cleanse(buf, n);
+    free(buf);
+    return res;
+}
+
+static StradaValue *scry_hkdf(int bits, StradaValue *ksv, StradaValue *ssv, StradaValue *isv, size_t len) {
+    scry_buf k = scry_in(ksv), s = scry_in(ssv), i = scry_in(isv);
+    OSSL_PARAM p[5];
+    int np = 0, ok = 0;
+    unsigned char *out = (unsigned char *)malloc(len);
+    EVP_KDF *kdf = NULL;
+    EVP_KDF_CTX *ctx = NULL;
+    if (!out) return scry_fail("out of memory");
+    ERR_clear_error();
+    kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
+    if (kdf) ctx = EVP_KDF_CTX_new(kdf);
+    if (ctx) {
+        p[np++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+            (char *)(bits == 256 ? "SHA256" : (bits == 384 ? "SHA384" : "SHA512")), 0);
+        p[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)k.p, k.n);
+        if (s.n) p[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)s.p, s.n);
+        if (i.n) p[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, (void *)i.p, i.n);
+        p[np] = OSSL_PARAM_construct_end();
+        ok = EVP_KDF_derive(ctx, out, len, p) == 1;
+    }
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+    return scry_secret(out, len, ok, "HKDF failed");
+}
+
+static StradaValue *scry_pbkdf2(int bits, StradaValue *psv, StradaValue *ssv, int iter, size_t len) {
+    scry_buf pw = scry_in(psv), s = scry_in(ssv);
+    unsigned char *out;
+    int ok;
+    if (pw.n > INT_MAX || s.n > INT_MAX) return scry_fail("password or salt too long");
+    out = (unsigned char *)malloc(len);
+    if (!out) return scry_fail("out of memory");
+    ERR_clear_error();
+    strada_gil_release();
+    ok = PKCS5_PBKDF2_HMAC((const char *)pw.p, (int)pw.n, s.p, (int)s.n, iter, scry_md(bits), (int)len, out) == 1;
+    strada_gil_acquire();
+    return scry_secret(out, len, ok, "PBKDF2 failed");
+}
+
+static StradaValue *scry_scrypt(StradaValue *psv, StradaValue *ssv, uint64_t n, uint64_t r, uint64_t p, size_t len) {
+    scry_buf pw = scry_in(psv), s = scry_in(ssv);
+    unsigned char *out = (unsigned char *)malloc(len);
+    int ok;
+    if (!out) return scry_fail("out of memory");
+    ERR_clear_error();
+    strada_gil_release();
+    ok = EVP_PBE_scrypt((const char *)pw.p, pw.n, s.p, s.n, n, r, p,
+                        128 * r * (n + p + 2) + 1048576, out, len) == 1;
+    strada_gil_acquire();
+    return scry_secret(out, len, ok, "scrypt failed");
+}
+
+/* ---- keys: DER in, DER out ---- */
+
+static EVP_PKEY *scry_pkey(StradaValue *dersv, int priv) {
+    scry_buf d = scry_in(dersv);
+    const unsigned char *p = d.p;
+    if (d.n > LONG_MAX) return NULL;
+    return priv ? d2i_AutoPrivateKey(NULL, &p, (long)d.n) : d2i_PUBKEY(NULL, &p, (long)d.n);
+}
+
+/* An EC key may spell out its curve in place of the name. Such a curve can be
+   made to look like a known one (CVE-2020-0601): refused altogether. */
+static int scry_curve_by_value(EVP_PKEY *k) {
+    char e[32];
+    size_t n = 0;
+    e[0] = 0;
+    if (EVP_PKEY_get_base_id(k) != EVP_PKEY_EC) return 0;
+    return EVP_PKEY_get_utf8_string_param(k, OSSL_PKEY_PARAM_EC_ENCODING, e, sizeof(e), &n) != 1
+        || strcmp(e, OSSL_PKEY_EC_ENCODING_GROUP) != 0;
+}
+
+/* 1 rsa, 2 ec P-256, 3 ec P-384, 4 ed25519, 0 unsupported */
+static int scry_kind(EVP_PKEY *k) {
+    int id = EVP_PKEY_get_base_id(k);
+    if (id == EVP_PKEY_RSA) return 1;
+    if (id == EVP_PKEY_ED25519) return 4;
+    if (id == EVP_PKEY_EC) {
+        char g[64];
+        size_t gl = 0;
+        g[0] = 0;
+        if (EVP_PKEY_get_group_name(k, g, sizeof(g), &gl) == 1) {
+            if (strcmp(g, "prime256v1") == 0) return 2;
+            if (strcmp(g, "secp384r1") == 0) return 3;
+        }
+    }
+    return 0;
+}
+
+/* "KIND BITS DER": the key in the form the module keeps; frees K. */
+static StradaValue *scry_export(EVP_PKEY *k, int priv) {
+    unsigned char *der = NULL, *all;
+    int n = -1, kind, bits, h;
+    char head[32];
+    StradaValue *res;
+    if (!k) return scry_fail("not a usable key");
+    if (scry_curve_by_value(k)) {
+        EVP_PKEY_free(k);
+        ERR_clear_error();
+        return scry_fail("the EC key describes its curve in numbers, only named curves are read");
+    }
+    kind = scry_kind(k);
+    bits = EVP_PKEY_get_bits(k);
+    if (!kind) {
+        EVP_PKEY_free(k);
+        ERR_clear_error();
+        return scry_fail("unsupported key type (RSA, EC P-256 / P-384 and Ed25519 are supported)");
+    }
+    if (kind == 1 && (bits < 1024 || bits > 16384)) {
+        EVP_PKEY_free(k);
+        ERR_clear_error();
+        return scry_fail("RSA keys must have 1024 to 16384 bits");
+    }
+    if (priv) {
+        PKCS8_PRIV_KEY_INFO *p8 = EVP_PKEY2PKCS8(k);
+        if (p8) n = i2d_PKCS8_PRIV_KEY_INFO(p8, &der);
+        PKCS8_PRIV_KEY_INFO_free(p8);
+    } else {
+        n = i2d_PUBKEY(k, &der);
+    }
+    EVP_PKEY_free(k);
+    if (n <= 0 || !der) return scry_fail("cannot write the key");
+    h = snprintf(head, sizeof(head), "%d %d ", kind, bits);
+    all = (unsigned char *)malloc((size_t)h + (size_t)n);
+    if (!all) { OPENSSL_clear_free(der, (size_t)n); return scry_fail("out of memory"); }
+    memcpy(all, head, (size_t)h);
+    memcpy(all + h, der, (size_t)n);
+    res = strada_new_str_len((const char *)all, (size_t)h + (size_t)n);
+    OPENSSL_cleanse(all, (size_t)h + (size_t)n);
+    free(all);
+    OPENSSL_clear_free(der, (size_t)n);
+    return res;
+}
+
+typedef struct { const unsigned char *p; size_t n; int given; int asked; } scry_pass;
+
+/* never NULL to OpenSSL: its own callback would ask on the terminal */
+static int scry_pass_cb(char *buf, int size, int rw, void *u) {
+    scry_pass *w = (scry_pass *)u;
+    (void)rw;
+    w->asked = 1;
+    if (!w->given || size < 0 || w->n > (size_t)size) return -1;
+    memcpy(buf, w->p, w->n);
+    return (int)w->n;
+}
+
+static StradaValue *scry_load_private(StradaValue *pemsv, StradaValue *passsv, int given) {
+    scry_buf pem = scry_in(pemsv), pw = scry_in(passsv);
+    scry_pass w;
+    BIO *b;
+    EVP_PKEY *k;
+    if (pem.n > 1048576) return scry_fail("PEM text too long");
+    if (pw.n > 1023) return scry_fail("passphrase too long");
+    w.p = pw.p; w.n = pw.n; w.given = given; w.asked = 0;
+    ERR_clear_error();
+    b = BIO_new_mem_buf(pem.p, (int)pem.n);
+    if (!b) return scry_fail("out of memory");
+    k = PEM_read_bio_PrivateKey(b, NULL, scry_pass_cb, &w);
+    BIO_free(b);
+    if (!k) {
+        if (w.asked) {
+            ERR_clear_error();
+            return scry_fail(given ? "wrong passphrase or damaged key" : "the key is encrypted: a passphrase is needed");
+        }
+        ERR_clear_error();
+        return scry_fail("no private key in PEM form");
+    }
+    ERR_clear_error();
+    return scry_export(k, 1);
+}
+
+static StradaValue *scry_load_public(StradaValue *pemsv) {
+    scry_buf pem = scry_in(pemsv);
+    char *name = NULL, *header = NULL;
+    unsigned char *data = NULL;
+    const unsigned char *p;
+    long len = 0;
+    BIO *b;
+    EVP_PKEY *k = NULL;
+    const char *why = NULL;
+    if (pem.n > 1048576) return scry_fail("PEM text too long");
+    ERR_clear_error();
+    b = BIO_new_mem_buf(pem.p, (int)pem.n);
+    if (!b) return scry_fail("out of memory");
+    if (PEM_read_bio(b, &name, &header, &data, &len) != 1) {
+        BIO_free(b);
+        ERR_clear_error();
+        return scry_fail("no public key in PEM form");
+    }
+    BIO_free(b);
+    p = data;
+    if (strcmp(name, "PUBLIC KEY") == 0) {
+        k = d2i_PUBKEY(NULL, &p, len);
+    } else if (strcmp(name, "RSA PUBLIC KEY") == 0) {
+        k = d2i_PublicKey(EVP_PKEY_RSA, NULL, &p, len);
+    } else if (strcmp(name, "CERTIFICATE") == 0) {
+        X509 *x = d2i_X509(NULL, &p, len);
+        if (x) k = X509_get_pubkey(x);
+        X509_free(x);
+    } else if (strstr(name, "PRIVATE KEY")) {
+        why = "this is a private key, a public key is wanted";
+    } else {
+        why = "no public key in PEM form";
+    }
+    if (k && p != data + len) {
+        EVP_PKEY_free(k);
+        k = NULL;
+        why = "damaged public key";
+    }
+    OPENSSL_free(name);
+    OPENSSL_free(header);
+    OPENSSL_clear_free(data, (size_t)len);
+    if (!k) {
+        if (why) ERR_clear_error();
+        return scry_fail(why ? why : "damaged public key");
+    }
+    return scry_export(k, 0);
+}
+
+/* the public half of a private key */
+static StradaValue *scry_public_of(StradaValue *der) {
+    ERR_clear_error();
+    return scry_export(scry_pkey(der, 1), 0);
+}
+
+static StradaValue *scry_generate(int kind, int bits) {
+    EVP_PKEY *k = NULL;
+    ERR_clear_error();
+    strada_gil_release();
+    if (kind == 1) k = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)bits);
+    else if (kind == 2) k = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+    else if (kind == 3) k = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-384");
+    else if (kind == 4) k = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    strada_gil_acquire();
+    if (!k) return scry_fail("cannot make a key");
+    return scry_export(k, 1);
+}
+
+/* KIND 1: a = n, b = e; 2 and 3: a = x, b = y; 4: a = x */
+static StradaValue *scry_from_numbers(int kind, StradaValue *asv, StradaValue *bsv) {
+    scry_buf a = scry_in(asv), b = scry_in(bsv);
+    EVP_PKEY *k = NULL;
+    ERR_clear_error();
+    if (kind == 4) {
+        k = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, a.p, a.n);
+        if (!k) return scry_fail("bad Ed25519 key");
+        return scry_export(k, 0);
+    }
+    {
+        OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+        OSSL_PARAM *params = NULL;
+        EVP_PKEY_CTX *ctx = NULL, *chk = NULL;
+        BIGNUM *n = NULL, *e = NULL;
+        unsigned char pt[1 + 2 * 48];
+        int ok = bld != NULL;
+        if (ok && kind == 1) {
+            n = BN_bin2bn(a.p, (int)a.n, NULL);
+            e = BN_bin2bn(b.p, (int)b.n, NULL);
+            ok = n && e && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, n) == 1
+                 && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, e) == 1;
+        } else if (ok) {
+            size_t f = kind == 2 ? 32 : 48;
+            ok = a.n == f && b.n == f;
+            if (ok) {
+                pt[0] = 4;
+                memcpy(pt + 1, a.p, f);
+                memcpy(pt + 1 + f, b.p, f);
+                ok = OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME,
+                         kind == 2 ? "prime256v1" : "secp384r1", 0) == 1
+                     && OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, pt, 1 + 2 * f) == 1;
+            }
+        }
+        if (ok) params = OSSL_PARAM_BLD_to_param(bld);
+        if (params) ctx = EVP_PKEY_CTX_new_from_name(NULL, kind == 1 ? "RSA" : "EC", NULL);
+        if (!ctx || EVP_PKEY_fromdata_init(ctx) != 1
+            || EVP_PKEY_fromdata(ctx, &k, EVP_PKEY_PUBLIC_KEY, params) != 1) {
+            EVP_PKEY_free(k);
+            k = NULL;
+        }
+        if (k) {
+            chk = EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL);
+            if (!chk || EVP_PKEY_public_check(chk) != 1) {
+                EVP_PKEY_free(k);
+                k = NULL;
+            }
+        }
+        EVP_PKEY_CTX_free(chk);
+        EVP_PKEY_CTX_free(ctx);
+        OSSL_PARAM_free(params);
+        OSSL_PARAM_BLD_free(bld);
+        BN_free(n);
+        BN_free(e);
+    }
+    if (!k) return scry_fail("not a valid public key");
+    return scry_export(k, 0);
+}
+
+/* one number of a public key as bytes: WHICH 0 = n / x, 1 = e / y */
+static StradaValue *scry_number(StradaValue *der, int priv, int which) {
+    EVP_PKEY *k;
+    int kind;
+    StradaValue *res = NULL;
+    ERR_clear_error();
+    k = scry_pkey(der, priv);
+    if (!k) return scry_fail("not a usable key");
+    kind = scry_kind(k);
+    if (kind == 4) {
+        unsigned char raw[32];
+        size_t n = sizeof(raw);
+        if (EVP_PKEY_get_raw_public_key(k, raw, &n) == 1) res = strada_new_str_len((const char *)raw, n);
+    } else {
+        BIGNUM *bn = NULL;
+        const char *name = kind == 1 ? (which ? OSSL_PKEY_PARAM_RSA_E : OSSL_PKEY_PARAM_RSA_N)
+                                     : (which ? OSSL_PKEY_PARAM_EC_PUB_Y : OSSL_PKEY_PARAM_EC_PUB_X);
+        if (EVP_PKEY_get_bn_param(k, name, &bn) == 1) {
+            int n = kind == 1 ? BN_num_bytes(bn) : (kind == 2 ? 32 : 48);
+            unsigned char *buf = (unsigned char *)malloc((size_t)n + 1);
+            if (buf && BN_bn2binpad(bn, buf, n) == n) res = strada_new_str_len((const char *)buf, (size_t)n);
+            free(buf);
+        }
+        BN_free(bn);
+    }
+    EVP_PKEY_free(k);
+    if (!res) return scry_fail("cannot read the key");
+    return res;
+}
+
+static StradaValue *scry_pem(StradaValue *der, int priv, StradaValue *passsv, int given) {
+    scry_buf pw = scry_in(passsv);
+    BIO *b = BIO_new(BIO_s_mem());
+    EVP_PKEY *k;
+    int ok = 0;
+    StradaValue *res = NULL;
+    ERR_clear_error();
+    k = scry_pkey(der, priv);
+    if (k && b) {
+        if (!priv) {
+            ok = PEM_write_bio_PUBKEY(b, k) == 1;
+        } else {
+            PKCS8_PRIV_KEY_INFO *p8 = EVP_PKEY2PKCS8(k);
+            if (p8 && !given) {
+                ok = PEM_write_bio_PKCS8_PRIV_KEY_INFO(b, p8) == 1;
+            } else if (p8) {
+                unsigned char salt[16];
+                X509_SIG *enc = NULL;
+                if (RAND_bytes(salt, sizeof(salt)) == 1)
+                    enc = PKCS8_encrypt(-1, EVP_aes_256_cbc(), (const char *)pw.p, (int)pw.n,
+                                        salt, sizeof(salt), 600000, p8);
+                if (enc) ok = PEM_write_bio_PKCS8(b, enc) == 1;
+                X509_SIG_free(enc);
+            }
+            PKCS8_PRIV_KEY_INFO_free(p8);
+        }
+    }
+    if (ok) {
+        char *t = NULL;
+        long n = BIO_get_mem_data(b, &t);
+        res = strada_new_str_len(t, (size_t)n);
+        OPENSSL_cleanse(t, (size_t)n);
+    } else {
+        scry_fail("cannot write the key");
+    }
+    EVP_PKEY_free(k);
+    BIO_free(b);
+    return res;
+}
+
+/* BITS of the hash (0: Ed25519), PSS 1 / 0 */
+static int scry_sig_init(EVP_MD_CTX *ctx, EVP_PKEY *k, int kind, int bits, int pss, int signing) {
+    EVP_PKEY_CTX *pc = NULL;
+    const EVP_MD *md = kind == 4 ? NULL : scry_md(bits);
+    if (signing ? EVP_DigestSignInit(ctx, &pc, md, NULL, k) != 1 : EVP_DigestVerifyInit(ctx, &pc, md, NULL, k) != 1) return 0;
+    if (kind == 1) {
+        if (EVP_PKEY_CTX_set_rsa_padding(pc, pss ? RSA_PKCS1_PSS_PADDING : RSA_PKCS1_PADDING) <= 0) return 0;
+        if (pss && (EVP_PKEY_CTX_set_rsa_mgf1_md(pc, md) <= 0
+                    || EVP_PKEY_CTX_set_rsa_pss_saltlen(pc, RSA_PSS_SALTLEN_DIGEST) <= 0)) return 0;
+    }
+    return 1;
+}
+
+static StradaValue *scry_sign(StradaValue *der, StradaValue *dsv, int bits, int pss, int raw) {
+    scry_buf d = scry_in(dsv);
+    EVP_PKEY *k;
+    EVP_MD_CTX *ctx = NULL;
+    unsigned char *sig = NULL;
+    size_t n = 0;
+    int kind = 0;
+    StradaValue *res = NULL;
+    ERR_clear_error();
+    k = scry_pkey(der, 1);
+    if (k) ctx = EVP_MD_CTX_new();
+    if (ctx) {
+        kind = scry_kind(k);
+        if (scry_sig_init(ctx, k, kind, bits, pss, 1) && EVP_DigestSign(ctx, NULL, &n, d.p, d.n) == 1
+            && (sig = (unsigned char *)malloc(n + 1)) != NULL && EVP_DigestSign(ctx, sig, &n, d.p, d.n) == 1) {
+            if (raw && (kind == 2 || kind == 3)) {
+                const unsigned char *p = sig;
+                ECDSA_SIG *es = d2i_ECDSA_SIG(NULL, &p, (long)n);
+                int f = kind == 2 ? 32 : 48;
+                unsigned char rs[96];
+                if (es && BN_bn2binpad(ECDSA_SIG_get0_r(es), rs, f) == f
+                    && BN_bn2binpad(ECDSA_SIG_get0_s(es), rs + f, f) == f)
+                    res = strada_new_str_len((const char *)rs, (size_t)(2 * f));
+                ECDSA_SIG_free(es);
+            } else {
+                res = strada_new_str_len((const char *)sig, n);
+            }
+        }
+    }
+    if (!res) scry_fail("cannot sign");
+    free(sig);
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(k);
+    return res;
+}
+
+/* 1 good, 0 bad, -1 the key or the options do not work */
+static int scry_verify(StradaValue *der, int priv, StradaValue *dsv, StradaValue *ssv, int bits, int pss, int raw) {
+    scry_buf d = scry_in(dsv), s = scry_in(ssv);
+    EVP_PKEY *k;
+    EVP_MD_CTX *ctx = NULL;
+    unsigned char *der_sig = NULL;
+    const unsigned char *sp = s.p;
+    size_t sn = s.n;
+    int kind, rc = -1;
+    ERR_clear_error();
+    k = scry_pkey(der, priv);
+    if (!k) { scry_fail("not a usable key"); return -1; }
+    kind = scry_kind(k);
+    ctx = EVP_MD_CTX_new();
+    if (ctx && scry_sig_init(ctx, k, kind, bits, pss, 0)) {
+        int usable = sn > 0 && sn <= 4096;
+        rc = 0;
+        if (usable && raw && (kind == 2 || kind == 3)) {
+            size_t f = kind == 2 ? 32 : 48;
+            usable = 0;
+            if (sn == 2 * f) {
+                ECDSA_SIG *es = ECDSA_SIG_new();
+                BIGNUM *r = BN_bin2bn(s.p, (int)f, NULL);
+                BIGNUM *t = BN_bin2bn(s.p + f, (int)f, NULL);
+                if (es && r && t && ECDSA_SIG_set0(es, r, t) == 1) {
+                    int l;
+                    r = NULL;    /* now owned by es */
+                    t = NULL;
+                    l = i2d_ECDSA_SIG(es, &der_sig);
+                    if (l > 0) { sp = der_sig; sn = (size_t)l; usable = 1; }
+                }
+                BN_free(r);
+                BN_free(t);
+                ECDSA_SIG_free(es);
+            }
+        }
+        if (usable && EVP_DigestVerify(ctx, sp, sn, d.p, d.n) == 1) rc = 1;
+        ERR_clear_error();
+    } else {
+        scry_fail("cannot verify with this key");
+    }
+    OPENSSL_free(der_sig);
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(k);
+    return rc;
+}
+
+/* put the result of a call into the Strada variables OUT / ERR. The block
+ * must name them itself: strada-interp hands over only the names it sees. */
+#define SCRY_SET(out, err, call) do { \
+        StradaValue *scry_r = (call); \
+        if (scry_r) { strada_decref(out); out = scry_r; } \
+        else { strada_decref(err); err = strada_new_str(scry_err); } \
+    } while (0)
+}
+
+# In the functions below every variable that a __C__ block names starts with
+# "c_": the compiler renames a local that has the name of an "our" variable
+# of the main program, and the C text would not follow.
+
+our str $BAD_BOX = "Crypto: cannot decrypt: wrong key or changed data";
+
+# ---------------------------------------------------------------------
+# argument checks
+
+# a value as a plain string of its own; undef and references are mistakes
+private func bytes(scalar $v, str $what) str {
+    if (!defined($v)) {
+        throw "Crypto: " . $what . " is undefined";
+    }
+    if (ref($v) ne "") {
+        throw "Crypto: " . $what . " must be a string, not a reference";
+    }
+    return "" . $v;
+}
+
+private func whole(scalar $v, str $what, int $min, int $max) int {
+    if (!defined($v) || ref($v) ne "" || !("" . $v =~ /^[0-9]{1,18}\z/) || int($v) < $min || int($v) > $max) {
+        throw "Crypto: " . $what . " must be a whole number from " . $min . " to " . $max;
+    }
+    return int($v);
+}
+
+private func hash_bits(scalar $name) int {
+    my str $n = Crypto::bytes($name, "the hash name");
+    if ($n eq "sha256") { return 256; }
+    if ($n eq "sha384") { return 384; }
+    if ($n eq "sha512") { return 512; }
+    throw "Crypto: unknown hash '" . $n . "' (sha256, sha384 or sha512)";
+}
+
+private func check_options(scalar $o, str $func, array @known) void {
+    foreach my $k (sort(keys(%{$o}))) {
+        my int $ok = 0;
+        foreach my $n (@known) {
+            if ($n eq $k) { $ok = 1; }
+        }
+        if (!$ok) {
+            throw "Crypto: " . $func . ": unknown option '" . $k . "'";
+        }
+    }
+}
+
+# ---------------------------------------------------------------------
+# base64url, random data, comparison
+
+func base64url_encode(scalar $data) str {
+    my str $b = core::base64_encode(Crypto::bytes($data, "the data"));
+    $b =~ tr/+\//-_/;
+    $b =~ s/=+\z//;
+    return $b;
+}
+
+# the bytes, or undef when TEXT is not canonical base64url
+private func b64_or_undef(str $text) scalar {
+    my int $n = core::byte_length($text);
+    if ($n % 4 == 1 || !($text =~ /^[A-Za-z0-9_-]*+\z/)) {
+        return undef;
+    }
+    if ($n == 0) {
+        return "";
+    }
+    my str $b = $text;
+    $b =~ tr/-_/+\//;
+    my str $raw = core::base64_decode($b . ("=" x ((4 - $n % 4) % 4)));
+    # the unused bits of the last character must be zero: one text per value
+    if ($n % 4 != 0) {
+        my str $tail = Crypto::base64url_encode(core::byte_substr($raw, core::byte_length($raw) - ($n % 4 - 1), $n % 4 - 1));
+        if ($tail ne core::byte_substr($text, $n - $n % 4, $n % 4)) {
+            return undef;
+        }
+    }
+    return $raw;
+}
+
+func base64url_decode(scalar $text) str {
+    my scalar $raw = Crypto::b64_or_undef(Crypto::bytes($text, "the text"));
+    if (!defined($raw)) {
+        throw "Crypto: not base64url text";
+    }
+    return $raw;
+}
+
+func random_bytes(scalar $n) str {
+    my int $c_count = Crypto::whole($n, "the number of random bytes", 1, 1048576);
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_random((int)strada_to_int(c_count)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func random_token(scalar $n = 32) str {
+    return Crypto::base64url_encode(Crypto::random_bytes(Crypto::whole($n, "the token size", 16, 1024)));
+}
+
+func new_key() str {
+    return Crypto::base64url_encode(Crypto::random_bytes(32));
+}
+
+func equal(scalar $a, scalar $b) int {
+    my str $c_x = Crypto::bytes($a, "the first string");
+    my str $c_y = Crypto::bytes($b, "the second string");
+    my int $c_same = 0;
+    __C__ {
+        scry_buf bx = scry_in(c_x), by = scry_in(c_y);
+        int r = bx.n == by.n && CRYPTO_memcmp(bx.p, by.p, bx.n) == 0;
+        strada_decref(c_same);
+        c_same = strada_new_int(r);
+    }
+    return $c_same;
+}
+
+# ---------------------------------------------------------------------
+# hashes and key derivation
+
+func digest(scalar $hash, scalar $data) str {
+    my int $c_bits = Crypto::hash_bits($hash);
+    my str $c_d = Crypto::bytes($data, "the data");
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_digest((int)strada_to_int(c_bits), c_d));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func hmac(scalar $hash, scalar $key, scalar $data) str {
+    my int $c_bits = Crypto::hash_bits($hash);
+    my str $c_k = Crypto::bytes($key, "the key");
+    my str $c_d = Crypto::bytes($data, "the data");
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_hmac((int)strada_to_int(c_bits), c_k, c_d));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func hkdf(scalar $key, scalar $length, hash %o) str {
+    Crypto::check_options(\%o, "hkdf", "salt", "info", "hash");
+    my int $c_bits = Crypto::hash_bits(exists($o{"hash"}) ? $o{"hash"} : "sha256");
+    my str $c_k = Crypto::bytes($key, "the key");
+    if ($c_k eq "") { throw "Crypto: the key is empty"; }
+    my str $c_s = exists($o{"salt"}) ? Crypto::bytes($o{"salt"}, "the salt") : "";
+    my str $c_i = exists($o{"info"}) ? Crypto::bytes($o{"info"}, "info") : "";
+    my int $c_len = Crypto::whole($length, "the length", 1, 255 * int($c_bits / 8));
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_hkdf((int)strada_to_int(c_bits), c_k, c_s, c_i, (size_t)strada_to_int(c_len)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func pbkdf2(scalar $password, scalar $salt, scalar $iterations, scalar $length, scalar $hash = "sha256") str {
+    my int $c_bits = Crypto::hash_bits($hash);
+    my str $c_p = Crypto::bytes($password, "the password");
+    my str $c_s = Crypto::bytes($salt, "the salt");
+    my int $c_iter = Crypto::whole($iterations, "the number of iterations", 1, 100000000);
+    my int $c_len = Crypto::whole($length, "the length", 1, 1048576);
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_pbkdf2((int)strada_to_int(c_bits), c_p, c_s, (int)strada_to_int(c_iter), (size_t)strada_to_int(c_len)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func scrypt(scalar $password, scalar $salt, scalar $n, scalar $r, scalar $p, scalar $length) str {
+    my str $c_pw = Crypto::bytes($password, "the password");
+    my str $c_s = Crypto::bytes($salt, "the salt");
+    my int $c_in = Crypto::whole($n, "scrypt's N", 2, 1048576);
+    if (($c_in & ($c_in - 1)) != 0) { throw "Crypto: scrypt's N must be a power of two"; }
+    my int $c_ir = Crypto::whole($r, "scrypt's r", 1, 1024);
+    my int $c_ip = Crypto::whole($p, "scrypt's p", 1, 1024);
+    if (128 * $c_in * $c_ir > 1073741824 || 128 * $c_ir * $c_ip > 1073741824) {
+        throw "Crypto: these scrypt parameters need more than 1 GB";
+    }
+    my int $c_len = Crypto::whole($length, "the length", 1, 1048576);
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_scrypt(c_pw, c_s, (uint64_t)strada_to_int(c_in), (uint64_t)strada_to_int(c_ir),
+                             (uint64_t)strada_to_int(c_ip), (size_t)strada_to_int(c_len)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+# ---------------------------------------------------------------------
+# AES-GCM
+
+private func gcm_args(str $k, str $nonce) void {
+    my int $kn = core::byte_length($k);
+    if ($kn != 16 && $kn != 24 && $kn != 32) {
+        throw "Crypto: an AES key has 16, 24 or 32 bytes, this one has " . $kn;
+    }
+    if (core::byte_length($nonce) != 12) {
+        throw "Crypto: the nonce must have 12 bytes, this one has " . core::byte_length($nonce);
+    }
+}
+
+func aes_gcm_encrypt(scalar $key, scalar $nonce, scalar $text, scalar $aad = "") str {
+    my str $c_k = Crypto::bytes($key, "the key");
+    my str $c_nn = Crypto::bytes($nonce, "the nonce");
+    my str $c_t = Crypto::bytes($text, "the text");
+    my str $c_a = Crypto::bytes($aad, "the additional data");
+    Crypto::gcm_args($c_k, $c_nn);
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_gcm(1, c_k, c_nn, c_t, c_a));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func aes_gcm_decrypt(scalar $key, scalar $nonce, scalar $data, scalar $aad = "") str {
+    my str $c_k = Crypto::bytes($key, "the key");
+    my str $c_nn = Crypto::bytes($nonce, "the nonce");
+    my str $c_t = Crypto::bytes($data, "the data");
+    my str $c_a = Crypto::bytes($aad, "the additional data");
+    Crypto::gcm_args($c_k, $c_nn);
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_gcm(0, c_k, c_nn, c_t, c_a));
+    }
+    if (!defined($c_out)) { throw $BAD_BOX; }
+    return $c_out;
+}
+
+# ---------------------------------------------------------------------
+# encrypt / decrypt
+
+private func raw_key(scalar $key) str {
+    my str $k = Crypto::bytes($key, "the key");
+    if (core::byte_length($k) == 32) {
+        return $k;
+    }
+    if (core::byte_length($k) == 43) {
+        my scalar $raw = Crypto::b64_or_undef($k);
+        if (defined($raw)) { return $raw; }
+    }
+    throw "Crypto: not a key: use new_key(), or encrypt_password() for a password";
+}
+
+private func seal(str $key, str $text, str $aad) str {
+    my str $nonce = Crypto::random_bytes(12);
+    return Crypto::base64url_encode($nonce . Crypto::aes_gcm_encrypt($key, $nonce, $text, $aad));
+}
+
+private func unseal(str $key, str $box, str $aad) str {
+    my scalar $raw = Crypto::b64_or_undef($box);
+    if (!defined($raw) || core::byte_length($raw) < 28) {
+        throw $BAD_BOX;
+    }
+    my str $r = $raw;
+    return Crypto::aes_gcm_decrypt($key, core::byte_substr($r, 0, 12),
+        core::byte_substr($r, 12, core::byte_length($r) - 12), $aad);
+}
+
+func encrypt(scalar $key, scalar $text, scalar $context = "") str {
+    my str $k = Crypto::raw_key($key);
+    my str $c = Crypto::bytes($context, "the context");
+    return "s1." . Crypto::seal($k, Crypto::bytes($text, "the text"), "s1" . core::byte(0) . $c);
+}
+
+func decrypt(scalar $key, scalar $box, scalar $context = "") str {
+    my str $k = Crypto::raw_key($key);
+    my str $c = Crypto::bytes($context, "the context");
+    my str $b = Crypto::bytes($box, "the encrypted text");
+    if (core::byte_substr($b, 0, 3) ne "s1.") {
+        throw $BAD_BOX;
+    }
+    return Crypto::unseal($k, core::byte_substr($b, 3, core::byte_length($b) - 3), "s1" . core::byte(0) . $c);
+}
+
+private func password(scalar $v) str {
+    my str $p = Crypto::bytes($v, "the password");
+    if ($p eq "") { throw "Crypto: the password is empty"; }
+    return $p;
+}
+
+func encrypt_password(scalar $password, scalar $text, scalar $context = "", scalar $cost = 17) str {
+    my str $p = Crypto::password($password);
+    my str $c = Crypto::bytes($context, "the context");
+    my str $t = Crypto::bytes($text, "the text");
+    my int $ln = Crypto::whole($cost, "the cost", 14, 18);
+    my str $salt = Crypto::random_bytes(16);
+    my str $head = "p1." . $ln . "." . Crypto::base64url_encode($salt);
+    my str $k = Crypto::scrypt($p, $salt, 1 << $ln, 8, 1, 32);
+    return $head . "." . Crypto::seal($k, $t, $head . core::byte(0) . $c);
+}
+
+func decrypt_password(scalar $password, scalar $box, scalar $context = "") str {
+    my str $p = Crypto::password($password);
+    my str $c = Crypto::bytes($context, "the context");
+    my str $b = Crypto::bytes($box, "the encrypted text");
+    if (!($b =~ /^p1\.(1[4-8])\.([A-Za-z0-9_-]{22})\./)) {
+        throw $BAD_BOX;
+    }
+    my int $ln = int($1);
+    my str $salt_text = $2;
+    my scalar $salt = Crypto::b64_or_undef($salt_text);
+    # 3 + 2 + 1 + 22 + 1 characters in front of the box; 28 bytes are the least
+    my str $rest = core::byte_substr($b, 29, core::byte_length($b) - 29);
+    if (!defined($salt) || core::byte_length($rest) < 38 || !($rest =~ /^[A-Za-z0-9_-]*+\z/)) {
+        throw $BAD_BOX;
+    }
+    my str $k = Crypto::scrypt($p, $salt, 1 << $ln, 8, 1, 32);
+    return Crypto::unseal($k, $rest, "p1." . $ln . "." . $salt_text . core::byte(0) . $c);
+}
+
+# ---------------------------------------------------------------------
+# keys
+
+# "KIND BITS DER" from the C side as an object
+private func key_object(str $packed, int $priv) scalar {
+    my int $a = index($packed, " ");
+    my int $b = index($packed, " ", $a + 1);
+    my int $kind = int(core::byte_substr($packed, 0, $a));
+    my hash %self = ();
+    $self{"type"} = $kind == 1 ? "rsa" : ($kind == 4 ? "ed25519" : "ec");
+    $self{"curve"} = $kind == 2 ? "P-256" : ($kind == 3 ? "P-384" : "");
+    $self{"bits"} = int(core::byte_substr($packed, $a + 1, $b - $a - 1));
+    $self{"private"} = $priv;
+    $self{"der"} = core::byte_substr($packed, $b + 1, core::byte_length($packed) - $b - 1);
+    return bless(\%self, "Crypto::Key");
+}
+
+func is_key(scalar $v) int {
+    return (ref($v) ne "" && defined(blessed($v)) && $v->isa("Crypto::Key")) ? 1 : 0;
+}
+
+func generate_key(scalar $type, scalar ...@size) scalar {
+    my str $t = Crypto::bytes($type, "the key type");
+    if (scalar(@size) > 1) { throw "Crypto: generate_key: too many arguments"; }
+    my int $c_kind = 0;
+    my int $c_bits = 0;
+    if ($t eq "rsa") {
+        $c_kind = 1;
+        $c_bits = Crypto::whole(scalar(@size) > 0 ? $size[0] : 3072, "the size of an RSA key", 2048, 8192);
+    } elsif ($t eq "ec") {
+        my str $curve = scalar(@size) > 0 ? Crypto::bytes($size[0], "the curve") : "P-256";
+        if ($curve ne "P-256" && $curve ne "P-384") {
+            throw "Crypto: unknown curve '" . $curve . "' (P-256 or P-384)";
+        }
+        $c_kind = $curve eq "P-256" ? 2 : 3;
+    } elsif ($t eq "ed25519") {
+        if (scalar(@size) > 0) { throw "Crypto: an Ed25519 key has no size"; }
+        $c_kind = 4;
+    } else {
+        throw "Crypto: unknown key type '" . $t . "' (rsa, ec or ed25519)";
+    }
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_generate((int)strada_to_int(c_kind), (int)strada_to_int(c_bits)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return Crypto::key_object($c_out, 1);
+}
+
+func private_key(scalar $pem, scalar ...@pass) scalar {
+    my str $c_p = Crypto::bytes($pem, "the private key");
+    if (scalar(@pass) > 1) { throw "Crypto: private_key: too many arguments"; }
+    my int $c_given = scalar(@pass);
+    my str $c_w = $c_given ? Crypto::bytes($pass[0], "the passphrase") : "";
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_load_private(c_p, c_w, (int)strada_to_int(c_given)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return Crypto::key_object($c_out, 1);
+}
+
+func public_key(scalar $pem) scalar {
+    my str $c_p = Crypto::bytes($pem, "the public key");
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_load_public(c_p));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return Crypto::key_object($c_out, 0);
+}
+
+private func jwk_number(scalar $jwk, str $name, int $size) str {
+    my scalar $v = $jwk->{$name};
+    if (!defined($v) || ref($v) ne "" || typeof($v) ne "str") {
+        throw "Crypto: JWK: '" . $name . "' is missing or not a string";
+    }
+    if (core::byte_length($v) > 2752) {
+        throw "Crypto: JWK: '" . $name . "' is too long";
+    }
+    my scalar $raw = Crypto::b64_or_undef("" . $v);
+    if (!defined($raw) || $raw eq "") {
+        throw "Crypto: JWK: '" . $name . "' is not base64url text";
+    }
+    if ($size > 0 && core::byte_length($raw) != $size) {
+        throw "Crypto: JWK: '" . $name . "' must have " . $size . " bytes";
+    }
+    return $raw;
+}
+
+func public_key_from_jwk(scalar $jwk) scalar {
+    if (ref($jwk) ne "HASH") {
+        throw "Crypto: a JWK must be a hash reference";
+    }
+    my scalar $kty = $jwk->{"kty"};
+    if (!defined($kty) || ref($kty) ne "") {
+        throw "Crypto: JWK: 'kty' is missing";
+    }
+    foreach my str $n ("d", "p", "q", "dp", "dq", "qi", "oth", "k") {
+        if (exists($jwk->{$n})) {
+            throw "Crypto: JWK: '" . $n . "' is secret, only public keys are read";
+        }
+    }
+    my int $c_kind = 0;
+    my str $c_a = "";
+    my str $c_b = "";
+    if ($kty eq "RSA") {
+        $c_kind = 1;
+        $c_a = Crypto::jwk_number($jwk, "n", 0);
+        $c_b = Crypto::jwk_number($jwk, "e", 0);
+        if (core::byte_length($c_b) > 8) {
+            throw "Crypto: JWK: 'e' is too large";
+        }
+    } elsif ($kty eq "EC" || $kty eq "OKP") {
+        my str $crv = (defined($jwk->{"crv"}) && ref($jwk->{"crv"}) eq "") ? "" . $jwk->{"crv"} : "";
+        if ($kty eq "OKP" && $crv eq "Ed25519") {
+            $c_kind = 4;
+            $c_a = Crypto::jwk_number($jwk, "x", 32);
+        } elsif ($kty eq "EC" && ($crv eq "P-256" || $crv eq "P-384")) {
+            $c_kind = $crv eq "P-256" ? 2 : 3;
+            $c_a = Crypto::jwk_number($jwk, "x", $c_kind == 2 ? 32 : 48);
+            $c_b = Crypto::jwk_number($jwk, "y", $c_kind == 2 ? 32 : 48);
+        } else {
+            throw "Crypto: JWK: unsupported curve '" . $crv . "' for " . $kty;
+        }
+    } else {
+        throw "Crypto: JWK: unsupported key type '" . $kty . "'";
+    }
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_from_numbers((int)strada_to_int(c_kind), c_a, c_b));
+    }
+    if (!defined($c_out)) { throw "Crypto: JWK: " . $c_err; }
+    return Crypto::key_object($c_out, 0);
+}
+
+# 1 when TEXT is a key in PEM, DER or JWK form or an SSH public key: what
+# must never be taken for a shared secret
+func looks_like_key(scalar $text) int {
+    if (ref($text) ne "") { return 1; }
+    my str $c_t = Crypto::bytes($text, "the text");
+    if ($c_t =~ /-----BEGIN / || $c_t =~ /^\s*(ssh-(rsa|dss|ed25519)|ecdsa-sha2-\S+)\s/ || $c_t =~ /^\s*\{.*"kty"/s) {
+        return 1;
+    }
+    my int $c_der = 0;
+    __C__ {
+        scry_buf d = scry_in(c_t);
+        if (d.n > 32 && d.p[0] == 0x30 && d.n < 65536) {
+            const unsigned char *p = d.p;
+            EVP_PKEY *k = d2i_PUBKEY(NULL, &p, (long)d.n);
+            if (!k) { p = d.p; k = d2i_PublicKey(EVP_PKEY_RSA, NULL, &p, (long)d.n); }
+            if (!k) { p = d.p; k = d2i_AutoPrivateKey(NULL, &p, (long)d.n); }
+            if (!k) {
+                X509 *x;
+                p = d.p;
+                x = d2i_X509(NULL, &p, (long)d.n);
+                if (x) k = X509_get_pubkey(x);
+                X509_free(x);
+            }
+            if (k) { strada_decref(c_der); c_der = strada_new_int(1); }
+            EVP_PKEY_free(k);
+            ERR_clear_error();
+        }
+    }
+    return $c_der;
+}
+
+# ---------------------------------------------------------------------
+# signatures
+
+# the options of sign / verify for this key: (BITS, PSS, RAW)
+private func sig_options(scalar $key, str $func, scalar $o) array {
+    Crypto::check_options($o, $func, "hash", "padding", "format");
+    my str $type = $key->{"type"};
+    if ($type eq "ed25519" && exists($o->{"hash"})) {
+        throw "Crypto: " . $func . ": Ed25519 has no 'hash' option";
+    }
+    if ($type ne "rsa" && exists($o->{"padding"})) {
+        throw "Crypto: " . $func . ": 'padding' is for RSA keys only";
+    }
+    if ($type ne "ec" && exists($o->{"format"})) {
+        throw "Crypto: " . $func . ": 'format' is for EC keys only";
+    }
+    my int $bits = $key->{"curve"} eq "P-384" ? 384 : 256;
+    if (exists($o->{"hash"})) { $bits = Crypto::hash_bits($o->{"hash"}); }
+    my str $pad = exists($o->{"padding"}) ? Crypto::bytes($o->{"padding"}, "the padding") : "pss";
+    if ($pad ne "pss" && $pad ne "pkcs1") {
+        throw "Crypto: " . $func . ": unknown padding '" . $pad . "' (pss or pkcs1)";
+    }
+    my str $fmt = exists($o->{"format"}) ? Crypto::bytes($o->{"format"}, "the format") : "der";
+    if ($fmt ne "der" && $fmt ne "raw") {
+        throw "Crypto: " . $func . ": unknown format '" . $fmt . "' (der or raw)";
+    }
+    return ($bits, $pad eq "pss" ? 1 : 0, $fmt eq "raw" ? 1 : 0);
+}
+
+func sign(scalar $key, scalar $data, hash %o) str {
+    my scalar $k = Crypto::is_key($key) ? $key : Crypto::private_key($key);
+    if (!$k->{"private"}) {
+        throw "Crypto: sign needs a private key, this is a public key";
+    }
+    my (int $c_bits, int $c_pss, int $c_raw) = Crypto::sig_options($k, "sign", \%o);
+    my str $c_d = Crypto::bytes($data, "the data");
+    my str $c_der = $k->{"der"};
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_sign(c_der, c_d, (int)strada_to_int(c_bits), (int)strada_to_int(c_pss), (int)strada_to_int(c_raw)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func verify(scalar $key, scalar $data, scalar $signature, hash %o) int {
+    my scalar $k = Crypto::is_key($key) ? $key : Crypto::public_key($key);
+    my (int $c_bits, int $c_pss, int $c_raw) = Crypto::sig_options($k, "verify", \%o);
+    my str $c_d = Crypto::bytes($data, "the data");
+    my str $c_s = Crypto::bytes($signature, "the signature");
+    my str $c_der = $k->{"der"};
+    my int $c_priv = $k->{"private"};
+    my int $c_rc = 0;
+    my str $c_err = "";
+    __C__ {
+        int r = scry_verify(c_der, (int)strada_to_int(c_priv), c_d, c_s, (int)strada_to_int(c_bits),
+                            (int)strada_to_int(c_pss), (int)strada_to_int(c_raw));
+        strada_decref(c_rc);
+        c_rc = strada_new_int(r);
+        if (r < 0) { strada_decref(c_err); c_err = strada_new_str(scry_err); }
+    }
+    if ($c_rc < 0) { throw "Crypto: " . $c_err; }
+    return $c_rc;
+}
+
+# used by Crypto::Key
+func _public_of(str $der) scalar {
+    my str $c_d = "" . $der;
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_public_of(c_d));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return Crypto::key_object($c_out, 0);
+}
+
+func _pem(str $der, int $priv, str $pass, int $given) str {
+    my str $c_d = "" . $der;
+    my str $c_w = "" . $pass;
+    if ($given && ($c_w eq "" || core::byte_length($c_w) > 1023)) {
+        throw "Crypto: the passphrase must have 1 to 1023 bytes";
+    }
+    my int $c_ip = $priv;
+    my int $c_ig = $given;
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_pem(c_d, (int)strada_to_int(c_ip), c_w, (int)strada_to_int(c_ig)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return $c_out;
+}
+
+func _number(str $der, int $priv, int $which) str {
+    my str $c_d = "" . $der;
+    my int $c_ip = $priv;
+    my int $c_iw = $which;
+    my scalar $c_out = undef;
+    my str $c_err = "";
+    __C__ {
+        SCRY_SET(c_out, c_err, scry_number(c_d, (int)strada_to_int(c_ip), (int)strada_to_int(c_iw)));
+    }
+    if (!defined($c_out)) { throw "Crypto: " . $c_err; }
+    return Crypto::base64url_encode($c_out);
+}
+
+package Crypto::Key;
+
+func type(scalar $self) str { return $self->{"type"}; }
+func curve(scalar $self) str { return $self->{"curve"}; }
+func bits(scalar $self) int { return $self->{"bits"}; }
+func is_private(scalar $self) int { return $self->{"private"}; }
+
+func public(scalar $self) scalar {
+    if (!$self->{"private"}) { return $self; }
+    return Crypto::_public_of($self->{"der"});
+}
+
+func pem(scalar $self, scalar ...@pass) str {
+    if (scalar(@pass) > 1) { throw "Crypto: pem: too many arguments"; }
+    if (scalar(@pass) == 1) {
+        if (!$self->{"private"}) { throw "Crypto: a public key is not encrypted"; }
+        if (!defined($pass[0]) || ref($pass[0]) ne "") { throw "Crypto: the passphrase must be a string"; }
+        return Crypto::_pem($self->{"der"}, 1, "" . $pass[0], 1);
+    }
+    return Crypto::_pem($self->{"der"}, $self->{"private"}, "", 0);
+}
+
+func jwk(scalar $self) scalar {
+    my str $t = $self->{"type"};
+    my str $first = Crypto::_number($self->{"der"}, $self->{"private"}, 0);
+    if ($t eq "ed25519") {
+        return { "kty" => "OKP", "crv" => "Ed25519", "x" => $first };
+    }
+    my str $second = Crypto::_number($self->{"der"}, $self->{"private"}, 1);
+    if ($t eq "rsa") {
+        return { "kty" => "RSA", "n" => $first, "e" => $second };
+    }
+    return { "kty" => "EC", "crv" => $self->{"curve"}, "x" => $first, "y" => $second };
+}
+
+func thumbprint(scalar $self) str {
+    # the required members in the order of their names, no white space
+    my scalar $j = $self->jwk();
+    my array @p = ();
+    foreach my $k (sort(keys(%{$j}))) {
+        push(@p, "\"" . $k . "\":\"" . $j->{$k} . "\"");
+    }
+    return Crypto::base64url_encode(Crypto::digest("sha256", "{" . join(",", @p) . "}"));
+}

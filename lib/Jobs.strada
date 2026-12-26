@@ -1,0 +1,968 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Jobs - background jobs kept in a database table
+
+=head1 SYNOPSIS
+
+    use DBI;
+    use Jobs;
+
+    my scalar $jobs = Jobs->new(dsn => "dbi:SQLite:app.db");
+    $jobs->install();                                    # makes the tables
+
+    # anywhere in the application
+    $jobs->enqueue("mail", { "to" => "ann\@example.org" });
+    $jobs->enqueue("report", [2026, 12], delay => 60, priority => 5, key => "report-2026-12");
+
+    # in the worker programs, as many as wanted
+    $jobs->on("mail", func (scalar $job) {
+        say("mail to " . $job->args()->{"to"});
+    });
+    $jobs->on("report", func (scalar $job) { core::sleep(1); }, timeout => 600);
+    $jobs->schedule("nightly", "30 3 * * *", "report", ["night"]);
+    $jobs->work(concurrency => 4, drain => 1);           # without drain: until SIGTERM
+
+=head1 DESCRIPTION
+
+A job is a name and its arguments. C<enqueue> writes it into a table; worker
+processes take jobs from there and call the function registered for the name. The
+table can be in SQLite, Postgres or MySQL.
+
+A job that throws is tried again later, up to a number of attempts, and then kept
+as failed. When a worker dies (even by C<kill -9>), its jobs are taken over by
+another one. So a job runs B<at least once>, never twice at the same time; a job
+that was half done runs again. Write handlers that can bear that.
+
+=head2 Jobs->new(NAME => VALUE, ...)
+
+    dsn, user, password   where the tables are, as for DBI::connect_attrs
+    connect => FUNC       instead: a function that returns a new DBI handle
+    dbh => HANDLE         instead: an open handle. Enough for enqueue (also
+                          inside the program's own transaction: the job
+                          appears when that is committed) and for a worker,
+                          which then cannot connect again
+    table => NAME         default "jobs"; the schedule is in NAME_schedule
+    max_attempts => N     tries before a job is failed (default 5)
+    backoff => SECONDS    pause after the first failure (default 15); it
+                          doubles each time, up to an hour. Or a function
+                          FUNC(ATTEMPT) that returns the seconds.
+    lease => SECONDS      how long a worker may be silent before its jobs are
+                          given to another (default 60, at least 3)
+    keep_done => 1        keep finished jobs in the table (see cleanup)
+    log => FUNC           called by the worker as FUNC(EVENT, JOB, TEXT); EVENT
+                          is start, done, retry, failed, lost, released or
+                          error (with JOB undef)
+
+=head2 enqueue(NAME [, ARGS] [, OPTION => VALUE ...])
+
+Returns the job's id. ARGS is anything JSON can hold: text, numbers, undef,
+arrays and hashes. Options:
+
+    delay => SECONDS      not before then
+    at => TIME            not before this time (seconds since 1970)
+    priority => N         higher goes first (default 0)
+    key => TEXT           at most one job with this key waits or runs at a
+                          time: a second enqueue adds nothing and returns 0
+    max_attempts => N
+
+=head2 on(NAME, FUNC [, timeout => SECONDS])
+
+Registers the function for a name. A worker takes only jobs it has functions for.
+FUNC gets the job; when it returns the job is done, when it throws it has failed.
+After C<timeout> seconds (default 0: never) the job is killed and counts as
+failed.
+
+The function runs in a process of its own, forked for the job. It must open its
+own database connection: C<< $job->dbh() >> does (with C<dsn> or C<connect>).
+
+The job has C<id()>, C<name()>, C<args()>, C<attempt()> (1 the first time),
+C<max_attempts()>, C<run_at()> (when it was due; for a scheduled job its place in
+the schedule) and C<key()>.
+
+=head2 work([NAME => VALUE ...])
+
+Runs jobs until SIGTERM or SIGINT, or C<stop()>. Returns the number of jobs it
+ran.
+
+    concurrency => N      jobs at the same time (default 1)
+    poll => SECONDS       how often to look for new jobs (default 1)
+    drain => 1            return when nothing is waiting that is due
+    max_jobs => N         return after this many
+    grace => SECONDS      when stopped, running jobs may finish for so long
+                          (default 30); then they are killed and wait for
+                          another worker, without counting the attempt
+
+=head2 schedule(NAME, CRON, JOB [, ARGS] [, OPTION => VALUE ...])
+
+Enqueues JOB whenever the L<Cron> expression is due, once, however many workers
+there are. The entry is stored under NAME; calling it again replaces it, so
+every worker may do it at its start. Options: C<priority>, C<max_attempts> as
+above and C<< utc => 1 >>. While the job of the last time still waits or runs, no
+other is added. After a pause of all workers a missed time is made up for once,
+not for each.
+
+C<unschedule(NAME)> removes an entry. C<schedules()> lists them as hashes: name,
+cron, job, next_at.
+
+=head2 Looking after the table
+
+    counts()              a hash: waiting, delayed, running, failed, done
+    get(ID)               a job as a hash, or undef: id, name, args, state,
+                          priority, attempts, max_attempts, run_at, key,
+                          worker, error, created_at, finished_at
+    failed([LIMIT])       the failed jobs, latest first (default 100)
+    retry(ID)             a failed job waits again, with all its attempts;
+                          1, or 0 when it is not failed or its key is taken
+    retry_failed()        all of them; returns how many
+    remove(ID)            deletes a job that does not run; 1 or 0
+    cleanup(DAYS)         deletes done and failed jobs older than DAYS
+
+=head1 HOW IT WORKS
+
+A worker claims a job in one statement (C<FOR UPDATE SKIP LOCKED> on Postgres and
+MySQL 8) and notes until when it is alive; it extends that time three times per
+lease. Every later change names the claim, so a worker that lost its job cannot
+finish it for the new owner; it kills its own process first. The process of a
+job knows when its lease ends and ends itself before that, unless the worker has
+sent it a new time. So a worker that is killed, hangs or is stopped cannot leave a
+job running that another worker begins again. Times are the database server's.
+
+=head1 LIMITS
+
+A handler that sits in one long call of a C library, or in one long loop of pure
+arithmetic, does not get the new time and is ended after C<lease> seconds; choose
+C<lease> longer than such calls. (Queries through DBI, sleeping, waiting for
+sockets and programs are no problem.) A handler must not use C<core::alarm>.
+Programs a handler has started are not ended with it. When a whole machine is
+suspended and wakes after the lease, its jobs may go on for a moment beside their
+second run.
+
+SQLite has one writer at a time: fine for a few workers, not for thousands of
+jobs a second. A worker that waits its turn there for longer than C<lease> looks
+dead to the others, so keep C<lease> well above a few seconds. Do not share a Jobs object between threads.
+
+=head1 SEE ALSO
+
+L<Cron>, L<DBI>, L<DBI::Pool>
+
+=cut
+
+package Jobs;
+
+use DBI;
+use JSON;
+use Cron;
+
+private func number_option(str $name, scalar $v, int $whole, num $least) num {
+    if (!defined($v) || ref($v) ne "" || !(("" . $v) =~ ($whole ? /^-?[0-9]{1,15}$/ : /^[0-9]{1,12}(\.[0-9]+)?$/)) || $v < $least) {
+        throw "Jobs: " . $name . " must be " . ($whole ? "a whole number" : "a number") . " of at least " . $least . ", not '" . (defined($v) ? $v : "undef") . "'";
+    }
+    return $v + 0;
+}
+
+# NAME => VALUE pairs over the defaults; other names are an error
+private func options(str $what, scalar $defaults, scalar $pairs) scalar {
+    my hash %o = %{$defaults};
+    if (scalar(@{$pairs}) % 2 == 1) { throw "Jobs: " . $what . " takes name => value pairs"; }
+    for (my int $i = 0; $i < scalar(@{$pairs}); $i += 2) {
+        my str $k = "" . $pairs->[$i];
+        if (!exists($o{$k})) { throw "Jobs: " . $what . ": unknown option '" . $k . "'"; }
+        $o{$k} = $pairs->[$i + 1];
+    }
+    return \%o;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $s = Jobs::options("new()", { "dsn" => undef, "user" => "", "password" => "", "connect" => undef, "dbh" => undef,
+        "table" => "jobs", "max_attempts" => 5, "backoff" => 15, "lease" => 60, "keep_done" => 0, "log" => undef }, \@args);
+    if ((defined($s->{"dsn"}) ? 1 : 0) + (defined($s->{"connect"}) ? 1 : 0) + (defined($s->{"dbh"}) ? 1 : 0) != 1) {
+        throw "Jobs: new() needs one of dsn, connect and dbh";
+    }
+    foreach my str $f ("connect", "log") {
+        if (defined($s->{$f}) && ref($s->{$f}) ne "CODE") { throw "Jobs: " . $f . " must be a function"; }
+    }
+    if (ref($s->{"table"}) ne "" || !(("" . $s->{"table"}) =~ /^[A-Za-z_][A-Za-z0-9_]{0,40}$/)) { throw "Jobs: bad table name '" . $s->{"table"} . "'"; }
+    Jobs::number_option("max_attempts", $s->{"max_attempts"}, 1, 1);
+    if (ref($s->{"backoff"}) ne "CODE") { Jobs::number_option("backoff", $s->{"backoff"}, 0, 0); }
+    $s->{"lease_ms"} = int(Jobs::number_option("lease", $s->{"lease"}, 0, 3) * 1000);
+    $s->{"own"} = defined($s->{"dbh"}) ? 0 : 1;
+    $s->{"pid"} = core::getpid();
+    $s->{"clock_at"} = undef;
+    $s->{"clock_off"} = 0;
+    $s->{"on"} = {};
+    $s->{"stopping"} = 0;
+    $s->{"worker"} = "";
+    return bless($s, "Jobs");
+}
+
+# --- the database
+
+func open_dbh(scalar $self) scalar {
+    my scalar $d = undef;
+    if (defined($self->{"connect"})) {
+        $d = $self->{"connect"}->();
+        if (!defined($d)) { throw "Jobs: the connect function returned no handle"; }
+    } elsif (defined($self->{"dsn"})) {
+        $d = DBI::connect_attrs($self->{"dsn"}, $self->{"user"}, $self->{"password"}, { "RaiseError" => 1, "PrintError" => 0 });
+    } else { throw "Jobs: there is only the one handle given as dbh; use dsn or connect"; }
+    if (index(lc($d->{"dsn"}), "dbi:sqlite:") == 0) { DBI::do_direct($d, "PRAGMA busy_timeout = 10000"); }
+    return $d;
+}
+
+private func db(scalar $self) scalar {
+    if ($self->{"own"} && $self->{"pid"} != core::getpid()) {
+        # a forked child leaves the parent's connection alone
+        $self->{"dbh"} = undef;
+        $self->{"pid"} = core::getpid();
+    }
+    if (!defined($self->{"dbh"})) { $self->{"dbh"} = Jobs::open_dbh($self); }
+    return $self->{"dbh"};
+}
+
+private func dialect(scalar $self) str {
+    my str $dsn = lc(Jobs::db($self)->{"dsn"} . "");
+    if (index($dsn, "dbi:sqlite:") == 0) { return "sqlite"; }
+    if (index($dsn, "dbi:pg:") == 0 || index($dsn, "dbi:postgres:") == 0) { return "postgres"; }
+    if (index($dsn, "dbi:mysql:") == 0) { return "mysql"; }
+    throw "Jobs: SQLite, Postgres or MySQL is needed, not '" . $dsn . "'";
+}
+
+# The table names in SQL are written T and TS
+private func sql(scalar $self, str $text) str {
+    my str $t = $self->{"table"};
+    my str $q = Jobs::dialect($self) eq "mysql" ? "`" : "\"";
+    my str $out = str::replace($text, "{TS}", $q . $t . "_schedule" . $q);
+    return str::replace($out, "{T}", $q . $t . $q);
+}
+
+private func run(scalar $self, str $text, scalar ...@p) int {
+    my scalar $db = Jobs::db($self);
+    my int $n = DBI::exec($db, Jobs::sql($self, $text), \@p);
+    if ($n < 0) { throw "Jobs: " . DBI::errstr($db); }
+    return $n;
+}
+
+private func rows(scalar $self, str $text, scalar ...@p) scalar {
+    my scalar $db = Jobs::db($self);
+    my scalar $r = DBI::selectall_hashref($db, Jobs::sql($self, $text), \@p);
+    if (!defined($r)) { throw "Jobs: " . DBI::errstr($db); }
+    return $r;
+}
+
+# FUNC inside a transaction; inside the program's own when there is one
+private func atomically(scalar $self, scalar $code) scalar {
+    my scalar $db = Jobs::db($self);
+    if (DBI::open_transaction($db)) { return $code->(); }
+    if (DBI::begin_work($db) < 0) { throw "Jobs: " . DBI::errstr($db); }
+    my scalar $r = undef;
+    try {
+        $r = $code->();
+        if (DBI::commit($db) < 0) { throw "Jobs: " . DBI::errstr($db); }
+    } catch ($e) {
+        try { if (DBI::open_transaction($db)) { DBI::rollback($db); } } catch ($x) { }
+        throw $e;
+    }
+    return $r;
+}
+
+# The database's time in milliseconds since 1970. It is asked once a minute and
+# counted on from there. The answer is wrong by at most the time the question
+# took; for a worker that must stay below a twentieth of the lease, because
+# leases are compared between workers.
+private func now_ms(scalar $self) int {
+    if (!defined($self->{"clock_at"}) || core::mono_ms() - $self->{"clock_at"} > 60000) {
+        my str $d = Jobs::dialect($self);
+        my str $q = $d eq "postgres" ? "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS t"
+            : ($d eq "mysql" ? "SELECT CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS SIGNED) AS t"
+            : "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS t");
+        my int $limit = int($self->{"lease_ms"} / 20);
+        my int $best = -1;
+        for (my int $try = 0; $try < 5 && ($best < 0 || $best > $limit); $try++) {
+            my int $before = core::mono_ms();
+            my int $t = int(Jobs::rows($self, $q)->[0]->{"t"});
+            my int $took = core::mono_ms() - $before;
+            if ($best < 0 || $took < $best) {
+                $best = $took;
+                $self->{"clock_off"} = $t - $before;
+            }
+        }
+        if ($best > $limit && $self->{"worker"} ne "") { throw "Jobs: the database answers too slowly for a lease of " . $self->{"lease"} . " seconds"; }
+        $self->{"clock_at"} = core::mono_ms();
+    }
+    return core::mono_ms() + $self->{"clock_off"};
+}
+
+func install(scalar $self) void {
+    my str $d = Jobs::dialect($self);
+    my str $id = $d eq "postgres" ? "BIGSERIAL PRIMARY KEY" : ($d eq "mysql" ? "BIGINT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT");
+    my str $text = $d eq "mysql" ? "LONGTEXT" : "TEXT";
+    my str $name = $d eq "mysql" ? "VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin" : "VARCHAR(190)";
+    my str $tail = $d eq "mysql" ? ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : ")";
+    my str $t = $self->{"table"};
+    my str $sql_index = $d eq "mysql" ? ", INDEX " . $t . "_due (state, run_at), INDEX " . $t . "_next (state, priority DESC, run_at, id)" : "";
+    Jobs::run($self, "CREATE TABLE IF NOT EXISTS {T} (id " . $id . ", name " . $name . " NOT NULL, args " . $text . " NOT NULL, "
+        . "state VARCHAR(10) NOT NULL, priority INTEGER NOT NULL, run_at BIGINT NOT NULL, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, "
+        . "unique_key " . $name . ", held_key " . $name . " UNIQUE, token VARCHAR(64), worker VARCHAR(190), locked_until BIGINT NOT NULL, "
+        . "error " . $text . ", created_at BIGINT NOT NULL, finished_at BIGINT" . $sql_index . $tail);
+    Jobs::run($self, "CREATE TABLE IF NOT EXISTS {TS} (name " . $name . " NOT NULL PRIMARY KEY, cron VARCHAR(1000) NOT NULL, utc INTEGER NOT NULL, "
+        . "job " . $name . " NOT NULL, args " . $text . " NOT NULL, priority INTEGER NOT NULL, max_attempts INTEGER NOT NULL, next_at BIGINT" . $tail);
+    if ($d ne "mysql") {
+        Jobs::run($self, "CREATE INDEX IF NOT EXISTS " . $t . "_due ON {T} (state, run_at)");
+        Jobs::run($self, "CREATE INDEX IF NOT EXISTS " . $t . "_next ON {T} (state, priority DESC, run_at, id)");
+    }
+}
+
+# --- enqueue
+
+private func check_name(str $what, scalar $v) str {
+    if (!defined($v) || ref($v) ne "" || "" . $v eq "" || length("" . $v) > 190 || index("" . $v, "\0") >= 0) {
+        throw "Jobs: " . $what . " must be a text of 1 to 190 characters";
+    }
+    return "" . $v;
+}
+
+private func check_args(scalar $v, int $depth) void {
+    if ($depth > 100) { throw "Jobs: the arguments are nested more than 100 deep"; }
+    my str $r = ref($v);
+    if ($r eq "" || JSON::is_bool($v)) { return; }
+    if ($r eq "ARRAY") { foreach my scalar $x (@{$v}) { Jobs::check_args($x, $depth + 1); } return; }
+    if ($r eq "HASH") { foreach my str $k (keys(%{$v})) { Jobs::check_args($v->{$k}, $depth + 1); } return; }
+    throw "Jobs: an argument of type " . $r . " cannot be stored";
+}
+
+private func args_text(scalar $args) str {
+    Jobs::check_args($args, 0);
+    my str $j = JSON::encode([$args]);
+    if (!utf8::valid($j)) { throw "Jobs: the arguments hold bytes that are not text (use base64)"; }
+    return $j;
+}
+
+# Adds a row; 0 when the key is taken
+private func insert(scalar $self, str $name, str $args, int $priority, int $run_at, int $max, scalar $key, int $now) int {
+    my str $d = Jobs::dialect($self);
+    my str $sql = "INSERT INTO {T} (name, args, state, priority, run_at, attempts, max_attempts, unique_key, held_key, locked_until, created_at) "
+        . "VALUES (?, ?, 'ready', ?, ?, 0, ?, ?, ?, 0, ?)";
+    my array @p = ($name, $args, $priority, $run_at, $max, $key, $key, $now);
+    if ($d eq "postgres") {
+        my scalar $r = Jobs::rows($self, $sql . " ON CONFLICT (held_key) DO NOTHING RETURNING id", @p);
+        return scalar(@{$r}) > 0 ? int($r->[0]->{"id"}) : 0;
+    }
+    my int $n = Jobs::run($self, $sql . ($d eq "mysql" ? " ON DUPLICATE KEY UPDATE held_key = held_key" : " ON CONFLICT (held_key) DO NOTHING"), @p);
+    return $n > 0 ? DBI::last_insert_id(Jobs::db($self)) : 0;
+}
+
+func enqueue(scalar $self, scalar $name, scalar ...@more) int {
+    my str $n = Jobs::check_name("a job's name", $name);
+    my scalar $args = undef;
+    if (scalar(@more) % 2 == 1) { $args = shift(@more); }
+    my scalar $o = Jobs::options("enqueue()", { "delay" => undef, "at" => undef, "priority" => 0, "key" => undef, "max_attempts" => $self->{"max_attempts"} }, \@more);
+    my int $now = Jobs::now_ms($self);
+    my int $at = $now;
+    if (defined($o->{"delay"})) {
+        if (defined($o->{"at"})) { throw "Jobs: give delay or at, not both"; }
+        $at = $now + int(Jobs::number_option("delay", $o->{"delay"}, 0, 0) * 1000);
+    }
+    if (defined($o->{"at"})) { $at = int(Jobs::number_option("at", $o->{"at"}, 0, 0) * 1000); }
+    my int $priority = int(Jobs::number_option("priority", $o->{"priority"}, 1, -1000000));
+    if ($priority > 1000000) { throw "Jobs: priority is at most 1000000"; }
+    my int $max = int(Jobs::number_option("max_attempts", $o->{"max_attempts"}, 1, 1));
+    my scalar $key = defined($o->{"key"}) ? Jobs::check_name("a key", $o->{"key"}) : undef;
+    return Jobs::insert($self, $n, Jobs::args_text($args), $priority, $at, $max, $key, $now);
+}
+
+# --- the schedule
+
+private func next_time(str $cron, int $utc, int $after_ms) scalar {
+    my scalar $t = Cron->new($cron, utc => $utc)->next(int($after_ms / 1000));
+    return defined($t) ? $t * 1000 : undef;
+}
+
+func schedule(scalar $self, scalar $name, scalar $cron, scalar $job, scalar ...@more) void {
+    my str $n = Jobs::check_name("a schedule's name", $name);
+    my str $j = Jobs::check_name("a job's name", $job);
+    my scalar $args = undef;
+    if (scalar(@more) % 2 == 1) { $args = shift(@more); }
+    my scalar $o = Jobs::options("schedule()", { "priority" => 0, "max_attempts" => $self->{"max_attempts"}, "utc" => 0 }, \@more);
+    my int $priority = int(Jobs::number_option("priority", $o->{"priority"}, 1, -1000000));
+    my int $max = int(Jobs::number_option("max_attempts", $o->{"max_attempts"}, 1, 1));
+    my int $utc = $o->{"utc"} ? 1 : 0;
+    my str $text = Jobs::args_text($args);
+    my scalar $next = Jobs::next_time("" . $cron, $utc, Jobs::now_ms($self));
+    my str $d = Jobs::dialect($self);
+    Jobs::atomically($self, func () {
+        my int $new = Jobs::run($self, "INSERT INTO {TS} (name, cron, utc, job, args, priority, max_attempts, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            . ($d eq "mysql" ? " ON DUPLICATE KEY UPDATE name = name" : " ON CONFLICT (name) DO NOTHING"),
+            $n, "" . $cron, $utc, $j, $text, $priority, $max, $next);
+        if ($new == 0) {
+            # the same times: the next one stays, it may be due already
+            Jobs::run($self, "UPDATE {TS} SET next_at = ? WHERE name = ? AND (cron <> ? OR utc <> ?)", $next, $n, "" . $cron, $utc);
+            Jobs::run($self, "UPDATE {TS} SET cron = ?, utc = ?, job = ?, args = ?, priority = ?, max_attempts = ? WHERE name = ?",
+                "" . $cron, $utc, $j, $text, $priority, $max, $n);
+        }
+        return 1;
+    });
+}
+
+func unschedule(scalar $self, scalar $name) int {
+    return Jobs::run($self, "DELETE FROM {TS} WHERE name = ?", Jobs::check_name("a schedule's name", $name));
+}
+
+func schedules(scalar $self) array {
+    my array @out = ();
+    foreach my scalar $r (@{Jobs::rows($self, "SELECT * FROM {TS} ORDER BY name")}) {
+        push(@out, { "name" => $r->{"name"}, "cron" => $r->{"cron"}, "job" => $r->{"job"}, "next_at" => defined($r->{"next_at"}) ? $r->{"next_at"} / 1000 : undef });
+    }
+    return @out;
+}
+
+private func run_schedule(scalar $self) void {
+    my int $now = Jobs::now_ms($self);
+    foreach my scalar $s (@{Jobs::rows($self, "SELECT * FROM {TS} WHERE next_at <= ?", $now)}) {
+        my scalar $next = Jobs::next_time($s->{"cron"}, $s->{"utc"}, $now);
+        Jobs::atomically($self, func () {
+            # only one worker finds the old time still there
+            if (Jobs::run($self, "UPDATE {TS} SET next_at = ? WHERE name = ? AND next_at = ?", $next, $s->{"name"}, $s->{"next_at"}) == 1) {
+                Jobs::insert($self, $s->{"job"}, $s->{"args"}, $s->{"priority"}, $s->{"next_at"}, $s->{"max_attempts"},
+                    substr("schedule:" . $s->{"name"}, 0, 190), $now);
+            }
+            return 1;
+        });
+    }
+}
+
+# --- looking after the table
+
+private func as_hash(scalar $r) scalar {
+    my hash %h = ();
+    foreach my str $k ("id", "name", "state", "priority", "attempts", "max_attempts", "worker", "error") { $h{$k} = $r->{$k}; }
+    $h{"key"} = $r->{"unique_key"};
+    $h{"args"} = JSON::decode($r->{"args"})->[0];
+    foreach my str $t ("run_at", "created_at", "finished_at") { $h{$t} = defined($r->{$t}) ? $r->{$t} / 1000 : undef; }
+    return \%h;
+}
+
+private func check_id(scalar $id) int { return int(Jobs::number_option("an id", $id, 1, 0)); }
+
+func get(scalar $self, scalar $id) scalar {
+    my scalar $r = Jobs::rows($self, "SELECT * FROM {T} WHERE id = ?", Jobs::check_id($id));
+    return scalar(@{$r}) > 0 ? Jobs::as_hash($r->[0]) : undef;
+}
+
+func counts(scalar $self) scalar {
+    my hash %c = ("waiting" => 0, "delayed" => 0, "running" => 0, "failed" => 0, "done" => 0);
+    my int $now = Jobs::now_ms($self);
+    foreach my scalar $r (@{Jobs::rows($self, "SELECT state, CASE WHEN state = 'ready' AND run_at > ? THEN 1 ELSE 0 END AS later, COUNT(*) AS n FROM {T} GROUP BY 1, 2", $now)}) {
+        $c{$r->{"state"} eq "ready" ? ($r->{"later"} ? "delayed" : "waiting") : $r->{"state"}} = int($r->{"n"});
+    }
+    return \%c;
+}
+
+func failed(scalar $self, scalar $limit = 100) array {
+    my int $n = int(Jobs::number_option("the limit", $limit, 1, 1));
+    return map { Jobs::as_hash($_) } @{Jobs::rows($self, "SELECT * FROM {T} WHERE state = 'failed' ORDER BY finished_at DESC, id DESC LIMIT " . $n)};
+}
+
+func retry(scalar $self, scalar $id) int {
+    my int $i = Jobs::check_id($id);
+    my int $now = Jobs::now_ms($self);
+    return Jobs::atomically($self, func () {
+        my scalar $r = Jobs::rows($self, "SELECT unique_key FROM {T} WHERE id = ? AND state = 'failed'", $i);
+        if (scalar(@{$r}) == 0) { return 0; }
+        my scalar $key = $r->[0]->{"unique_key"};
+        if (defined($key) && scalar(@{Jobs::rows($self, "SELECT id FROM {T} WHERE held_key = ?", $key)}) > 0) { return 0; }
+        return Jobs::run($self, "UPDATE {T} SET state = 'ready', attempts = 0, run_at = ?, held_key = unique_key, finished_at = NULL WHERE id = ? AND state = 'failed'", $now, $i);
+    });
+}
+
+func retry_failed(scalar $self) int {
+    my int $n = 0;
+    foreach my scalar $r (@{Jobs::rows($self, "SELECT id FROM {T} WHERE state = 'failed' ORDER BY id")}) { $n += $self->retry($r->{"id"}); }
+    return $n;
+}
+
+func remove(scalar $self, scalar $id) int {
+    return Jobs::run($self, "DELETE FROM {T} WHERE id = ? AND state <> 'running'", Jobs::check_id($id));
+}
+
+func cleanup(scalar $self, scalar $days) int {
+    my int $before = Jobs::now_ms($self) - int(Jobs::number_option("the days", $days, 0, 0) * 86400000);
+    return Jobs::run($self, "DELETE FROM {T} WHERE state IN ('done', 'failed') AND finished_at <= ?", $before);
+}
+
+# --- the worker
+
+func on(scalar $self, scalar $name, scalar $code, scalar ...@more) void {
+    my str $n = Jobs::check_name("a job's name", $name);
+    if (ref($code) ne "CODE") { throw "Jobs: on() needs a function"; }
+    my scalar $o = Jobs::options("on()", { "timeout" => 0 }, \@more);
+    $self->{"on"}->{$n} = { "code" => $code, "timeout" => Jobs::number_option("timeout", $o->{"timeout"}, 0, 0) };
+}
+
+func stop(scalar $self) void { $self->{"stopping"} = 1; }
+
+private func note(scalar $self, str $event, scalar $job, str $text) void {
+    if (defined($self->{"log"})) { $self->{"log"}->($event, $job, $text); }
+}
+
+# Jobs whose worker has been silent for too long
+private func take_back(scalar $self) void {
+    my int $now = Jobs::now_ms($self);
+    foreach my scalar $r (@{Jobs::rows($self, "SELECT * FROM {T} WHERE state = 'running' AND locked_until < ?", $now)}) {
+        my int $left = $r->{"attempts"} < $r->{"max_attempts"} ? 1 : 0;
+        my str $why = "the worker " . $r->{"worker"} . " is gone";
+        my int $n = $left
+            ? Jobs::run($self, "UPDATE {T} SET state = 'ready', token = NULL, run_at = ?, error = ? WHERE id = ? AND token = ? AND locked_until < ?",
+                $now, $why, $r->{"id"}, $r->{"token"}, $now)
+            : Jobs::run($self, "UPDATE {T} SET state = 'failed', token = NULL, held_key = NULL, finished_at = ?, error = ? WHERE id = ? AND token = ? AND locked_until < ?",
+                $now, $why, $r->{"id"}, $r->{"token"}, $now);
+        if ($n > 0) { Jobs::note($self, "lost", Jobs::Job::make($self, $r), $why); }
+    }
+}
+
+# Extends the lease of a job; 0 when it is not ours any more
+private func renew(scalar $self, scalar $row) int {
+    my int $now = Jobs::now_ms($self);
+    my int $mono = core::mono_ms();
+    if (Jobs::run($self, "UPDATE {T} SET locked_until = ? WHERE id = ? AND token = ?", $now + $self->{"lease_ms"}, $row->{"id"}, $row->{"token"}) == 0) { return 0; }
+    $row->{"until"} = $mono + $self->{"lease_ms"};
+    return 1;
+}
+
+# When the process of a job must be gone, on this machine's monotonic clock: a
+# tenth of the lease before another worker may take the job
+private func deadline(scalar $self, scalar $row) int { return $row->{"until"} - int($self->{"lease_ms"} / 10); }
+
+# Takes the next job that is due, or returns undef
+private func claim(scalar $self) scalar {
+    my str $d = Jobs::dialect($self);
+    my int $now = Jobs::now_ms($self);
+    my int $mono = core::mono_ms();
+    my array @names = keys(%{$self->{"on"}});
+    my str $where = "state = 'ready' AND run_at <= ? AND name IN (" . join(", ", map { "?" } @names) . ")";
+    my str $order = " ORDER BY priority DESC, run_at, id LIMIT 1";
+    my str $token = core::uuid();
+    my str $set = "UPDATE {T} SET state = 'running', token = ?, worker = ?, attempts = attempts + 1, locked_until = ? WHERE ";
+    my array @new = ($token, $self->{"worker"}, $now + $self->{"lease_ms"});
+    my scalar $r = undef;
+    # looking first (by the index on the time) costs less than a write that finds nothing
+    if (scalar(@{Jobs::rows($self, "SELECT id FROM {T} WHERE " . $where . " ORDER BY run_at LIMIT 1", $now, @names)}) == 0) { return undef; }
+    if ($d eq "postgres") {
+        $r = Jobs::rows($self, $set . "id = (SELECT id FROM {T} WHERE " . $where . $order . " FOR UPDATE SKIP LOCKED) RETURNING *", @new, $now, @names);
+    } else {
+        my int $n = 0;
+        if ($d eq "sqlite") {
+            # "+" makes SQLite read the index in the wanted order; it would sort all jobs that are due
+            $n = Jobs::run($self, $set . "id = (SELECT id FROM {T} WHERE " . str::replace($where, "run_at", "+run_at") . $order . ")", @new, $now, @names);
+        } elsif (Jobs::mysql_skips($self)) {
+            $n = Jobs::atomically($self, func () {
+                my scalar $c = Jobs::rows($self, "SELECT id FROM {T} WHERE " . $where . $order . " FOR UPDATE SKIP LOCKED", $now, @names);
+                return scalar(@{$c}) == 0 ? 0 : Jobs::run($self, $set . "id = ?", @new, $c->[0]->{"id"});
+            });
+        } else {
+            $n = Jobs::run($self, $set . $where . $order, @new, $now, @names);
+        }
+        if ($n == 0) { return undef; }
+        $r = Jobs::rows($self, "SELECT * FROM {T} WHERE state = 'running' AND token = ?", $token);
+    }
+    if (scalar(@{$r}) == 0) { return undef; }
+    my scalar $row = $r->[0];
+    # the lease counts from before the statement, which may have waited for a lock
+    $row->{"until"} = $mono + $self->{"lease_ms"};
+    if (core::mono_ms() - $mono > $self->{"lease_ms"} / 4 && !Jobs::renew($self, $row)) { return undef; }
+    return $row;
+}
+
+# SKIP LOCKED came with MySQL 8.0 and MariaDB 10.6
+private func mysql_skips(scalar $self) int {
+    if (!exists($self->{"mysql_skips"})) {
+        my str $v = "" . Jobs::rows($self, "SELECT VERSION() AS v")->[0]->{"v"};
+        my int $have = 0;
+        if ($v =~ /^(\d+)\.(\d+)/) {
+            my int $n = int($1) * 100 + int($2);
+            $have = $v =~ /mariadb/i ? ($n >= 1006 ? 1 : 0) : ($n >= 800 ? 1 : 0);
+        }
+        $self->{"mysql_skips"} = $have;
+    }
+    return $self->{"mysql_skips"};
+}
+
+# Writes the end of a run; the claim's token makes sure that the job is still ours
+private func settle(scalar $self, scalar $run, str $event, str $text, str $sql, scalar ...@p) void {
+    my scalar $row = $run->{"row"};
+    my int $n = Jobs::run($self, $sql . " WHERE id = ? AND token = ?", @p, $row->{"id"}, $row->{"token"});
+    if ($n > 0) { Jobs::note($self, $event, $run->{"job"}, $text); }
+    else { Jobs::note($self, "lost", $run->{"job"}, "another worker has taken the job"); }
+}
+
+private func finish(scalar $self, scalar $run) void {
+    if ($self->{"keep_done"}) {
+        Jobs::settle($self, $run, "done", "", "UPDATE {T} SET state = 'done', token = NULL, held_key = NULL, finished_at = ?, error = NULL", Jobs::now_ms($self));
+    } else {
+        Jobs::settle($self, $run, "done", "", "DELETE FROM {T}");
+    }
+}
+
+private func pause_after(scalar $self, int $attempt) int {
+    if (ref($self->{"backoff"}) eq "CODE") { return int(Jobs::number_option("the pause", $self->{"backoff"}->($attempt), 0, 0) * 1000); }
+    my num $s = $self->{"backoff"} * 2 ** ($attempt > 20 ? 20 : $attempt - 1);
+    return int(($s > 3600 ? 3600 : $s) * 1000);
+}
+
+private func fail(scalar $self, scalar $run, str $why) void {
+    my scalar $row = $run->{"row"};
+    my int $now = Jobs::now_ms($self);
+    my str $text = str::replace(length($why) > 10000 ? substr($why, 0, 10000) . "..." : $why, "\0", " ");
+    if ($row->{"attempts"} < $row->{"max_attempts"}) {
+        Jobs::settle($self, $run, "retry", $text, "UPDATE {T} SET state = 'ready', token = NULL, run_at = ?, error = ?",
+            $now + Jobs::pause_after($self, $row->{"attempts"}), $text);
+    } else {
+        Jobs::settle($self, $run, "failed", $text, "UPDATE {T} SET state = 'failed', token = NULL, held_key = NULL, finished_at = ?, error = ?", $now, $text);
+    }
+}
+
+# Back to the others as if it had not been started
+private func release_job(scalar $self, scalar $run) void {
+    Jobs::settle($self, $run, "released", "", "UPDATE {T} SET state = 'ready', token = NULL, attempts = attempts - 1");
+}
+
+# Lets the kernel end this process at a time on the monotonic clock. Rounded
+# down: early is safe, late is not.
+private func die_at(int $when) void {
+    my int $left = $when - core::mono_ms();
+    if ($left < 1000) { core::kill(core::getpid(), 9); }
+    core::alarm(int($left / 1000));
+}
+
+# The forked process of a job. Says "ok" or the error through the pipe; it
+# leaves without running the parent's END blocks and destructors.
+#
+# The worker may die, hang or be stopped; then another worker takes the job when
+# the lease is over, and this process must be gone by then. So it carries its own
+# end with it, as an alarm. The worker sends a new time after each renewal; when
+# the worker is dead the pipe ends, and so does this process.
+private func child(scalar $self, scalar $run, int $out, scalar $running) void {
+    core::signal("ALRM", "DEFAULT");
+    Jobs::die_at(Jobs::deadline($self, $run->{"row"}));
+    core::signal("TERM", func (int $sig) { return; });
+    core::signal("INT", func (int $sig) { return; });
+    core::close_fd($run->{"beat"}->[1]);
+    foreach my scalar $other (@{$running}) {
+        if ($other->{"pid"} != 0) { core::close_fd($other->{"beat"}->[1]); }
+    }
+    my int $in = $run->{"beat"}->[0];
+    my scalar $watch = thread::create(func () {
+        while (1) {
+            my scalar $times = core::read_fd($in, 4096);
+            if (!defined($times) || $times eq "") { core::kill(core::getpid(), 9); }
+            my array @t = split(/\n/, $times);
+            my int $last = $t[scalar(@t) - 1];
+            Jobs::die_at($last);
+        }
+        return 1;
+    });
+    my str $say = "ok";
+    try { $self->{"on"}->{$run->{"row"}->{"name"}}->{"code"}->($run->{"job"}); }
+    catch ($e) { $say = "error " . $e; }
+    core::flush(STDOUT);
+    core::flush(STDERR);
+    if (length($say) > 12000) { $say = substr($say, 0, 12000); }
+    core::write_fd($out, $say);
+    core::_exit(0);
+}
+
+private func start(scalar $self, scalar $row, scalar $running) scalar {
+    my hash %run = ("row" => $row, "job" => Jobs::Job::make($self, $row), "said" => "", "why" => "");
+    my scalar $pipe = core::pipe();
+    if (!defined($pipe)) { throw "Jobs: pipe failed: " . core::strerror(core::errno()); }
+    $run{"beat"} = core::pipe();
+    if (!defined($run{"beat"})) {
+        core::close_fd($pipe->[0]);
+        core::close_fd($pipe->[1]);
+        throw "Jobs: pipe failed: " . core::strerror(core::errno());
+    }
+    Jobs::note($self, "start", $run{"job"}, "");
+    core::flush(STDOUT);
+    core::flush(STDERR);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        core::close_fd($pipe->[0]);
+        Jobs::child($self, \%run, $pipe->[1], $running);
+    }
+    core::close_fd($pipe->[1]);
+    if ($pid < 0) {
+        core::close_fd($pipe->[0]);
+        core::close_fd($run{"beat"}->[0]);
+        core::close_fd($run{"beat"}->[1]);
+        throw "Jobs: fork failed: " . core::strerror(core::errno());
+    }
+    my int $now = core::mono_ms();
+    my num $limit = $self->{"on"}->{$row->{"name"}}->{"timeout"};
+    $run{"pid"} = $pid;
+    $run{"fd"} = $pipe->[0];
+    $run{"kill_at"} = $limit > 0 ? $now + int($limit * 1000) : 0;
+    return \%run;
+}
+
+# Waits for the end of a job's process, killing it if asked; once
+private func reap(scalar $run, int $kill) void {
+    if ($run->{"pid"} == 0) { return; }
+    if ($kill) { core::kill($run->{"pid"}, 9); }
+    core::close_fd($run->{"fd"});
+    # the reading end stayed open here too, so that writing never meets a closed pipe
+    core::close_fd($run->{"beat"}->[0]);
+    core::close_fd($run->{"beat"}->[1]);
+    $run->{"status"} = core::waitpid($run->{"pid"}, 0);
+    $run->{"pid"} = 0;
+}
+
+private func ended(scalar $self, scalar $run) void {
+    my int $st = $run->{"status"};
+    if ($run->{"why"} ne "") { Jobs::fail($self, $run, $run->{"why"}); }
+    elsif ($run->{"said"} eq "ok") { Jobs::finish($self, $run); }
+    elsif (index($run->{"said"}, "error ") == 0) {
+        my str $text = substr($run->{"said"}, 6);
+        if (utf8::valid($text)) { $text = core::pack("U0a*", $text); }
+        else { $text =~ s/[\x80-\xff]/?/g; }
+        Jobs::fail($self, $run, $text eq "" ? "unknown error" : $text);
+    }
+    elsif (($st & 127) == 14) { Jobs::fail($self, $run, "the lease was not renewed in time"); }
+    elsif (($st & 127) != 0) { Jobs::fail($self, $run, "the process of the job was killed by signal " . ($st & 127)); }
+    else { Jobs::fail($self, $run, "the process of the job ended with exit code " . (($st >> 8) & 255)); }
+}
+
+# Says that this worker is alive. A job that is not ours any more is killed.
+private func beat(scalar $self, scalar $running) scalar {
+    my array @still = ();
+    foreach my scalar $run (@{$running}) {
+        if ($run->{"pid"} == 0) {
+            # ended, but the result is not written yet
+            Jobs::renew($self, $run->{"row"});
+            push(@still, $run);
+        } elsif (Jobs::renew($self, $run->{"row"})) {
+            core::write_fd($run->{"beat"}->[1], Jobs::deadline($self, $run->{"row"}) . "\n");
+            push(@still, $run);
+        } else {
+            Jobs::reap($run, 1);
+            Jobs::note($self, "lost", $run->{"job"}, "another worker has taken the job");
+        }
+    }
+    return \@still;
+}
+
+# Without an answer from the database a job must not outlive its lease
+private func drop_overdue(scalar $self, scalar $running) scalar {
+    my int $now = core::mono_ms();
+    my array @still = ();
+    foreach my scalar $run (@{$running}) {
+        if ($run->{"pid"} == 0 || $now < Jobs::deadline($self, $run->{"row"})) { push(@still, $run); next; }
+        Jobs::reap($run, 1);
+        Jobs::note($self, "lost", $run->{"job"}, "the lease ran out while the database did not answer");
+    }
+    return \@still;
+}
+
+func work(scalar $self, scalar ...@more) int {
+    my scalar $o = Jobs::options("work()", { "concurrency" => 1, "poll" => 1, "drain" => 0, "max_jobs" => undef, "grace" => 30 }, \@more);
+    my int $slots = int(Jobs::number_option("concurrency", $o->{"concurrency"}, 1, 1));
+    my int $poll = int(Jobs::number_option("poll", $o->{"poll"}, 0, 0.01) * 1000);
+    my int $grace = int(Jobs::number_option("grace", $o->{"grace"}, 0, 0) * 1000);
+    my int $most = defined($o->{"max_jobs"}) ? int(Jobs::number_option("max_jobs", $o->{"max_jobs"}, 1, 1)) : 0;
+    if (scalar(keys(%{$self->{"on"}})) == 0) { throw "Jobs: work() without a function for any job; call on() first"; }
+    Jobs::counts($self);                 # are the tables there?
+    $self->{"stopping"} = 0;
+    $self->{"worker"} = substr(core::gethostname(), 0, 100) . ":" . core::getpid();
+    core::signal("TERM", func (int $sig) { $self->{"stopping"} = 1; return; });
+    core::signal("INT", func (int $sig) { $self->{"stopping"} = 1; return; });
+    my scalar $running = [];
+    my int $ran = 0;
+    my scalar $error = undef;
+    try {
+        $ran = Jobs::loop($self, $running, $slots, $poll, $grace, $most, $o->{"drain"} ? 1 : 0);
+    } catch ($e) {
+        $error = "" . $e;
+        # their jobs go to another worker when the lease is over
+        foreach my scalar $run (@{$running}) {
+            my int $over = $run->{"pid"} == 0 ? 1 : 0;
+            Jobs::reap($run, 1);
+            try { if ($over) { Jobs::ended($self, $run); } else { Jobs::release_job($self, $run); } } catch ($x) { }
+        }
+    }
+    core::signal("TERM", "DEFAULT");
+    core::signal("INT", "DEFAULT");
+    if (defined($error)) { throw $error; }
+    return $ran;
+}
+
+# $running is the caller's array: it must know the processes when this throws
+private func loop(scalar $self, scalar $running, int $slots, int $poll, int $grace, int $most, int $drain) int {
+    my int $ran = 0;
+    my int $errors = 0;
+    my int $look_at = 0;             # when to ask for new jobs
+    my int $beat_at = core::mono_ms() + int($self->{"lease_ms"} / 3);
+    my int $tidy_at = 0;             # schedule, and jobs of lost workers
+    my int $stop_at = 0;
+    my int $empty = 0;
+    while (1) {
+        my int $now = core::mono_ms();
+        my int $full = $most > 0 && $ran >= $most ? 1 : 0;
+        if ($self->{"stopping"} && $stop_at == 0) { $stop_at = $now + $grace; }
+        if (scalar(@{$running}) == 0 && ($stop_at > 0 || $full || ($drain && $empty))) { return $ran; }
+        try {
+            if ($stop_at > 0 && $now >= $stop_at) {
+                while (scalar(@{$running}) > 0) {
+                    my scalar $r = shift(@{$running});
+                    if ($r->{"pid"} == 0) { Jobs::ended($self, $r); next; }
+                    Jobs::reap($r, 1);
+                    Jobs::release_job($self, $r);
+                }
+                next;
+            }
+            if ($now >= $beat_at) {
+                my scalar $still = Jobs::beat($self, $running);
+                @{$running} = @{$still};
+                $beat_at = $now + int($self->{"lease_ms"} / 3);
+            }
+            if ($stop_at == 0 && !$full) {
+                if ($now >= $tidy_at) {
+                    Jobs::run_schedule($self);
+                    Jobs::take_back($self);
+                    $tidy_at = $now + ($poll > 1000 ? $poll : 1000);
+                }
+                if ($now >= $look_at) {
+                    $empty = 0;
+                    while (scalar(@{$running}) < $slots && ($most == 0 || $ran < $most) && !$self->{"stopping"}) {
+                        my scalar $row = Jobs::claim($self);
+                        if (!defined($row)) {
+                            $look_at = core::mono_ms() + $poll;
+                            $empty = 1;
+                            last;
+                        }
+                        $ran++;
+                        push(@{$running}, Jobs::start($self, $row, $running));
+                    }
+                }
+            }
+            $errors = 0;
+        } catch ($e) {
+            # a lost connection is made again; anything else that stays wrong ends the worker
+            my int $gone = 0;
+            if ($self->{"own"}) {
+                my int $up = 0;
+                try { $up = defined($self->{"dbh"}) ? DBI::ping($self->{"dbh"}) : 0; } catch ($x) { }
+                if (!$up) { $gone = 1; $self->{"dbh"} = undef; $self->{"clock_at"} = undef; }
+            }
+            $errors++;
+            if (!$gone && $errors >= 10) { throw $e; }
+            Jobs::note($self, "error", undef, "" . $e);
+            $look_at = core::mono_ms() + 1000;
+            $tidy_at = $look_at;
+            $beat_at = $beat_at > $look_at ? $beat_at : $look_at;
+        }
+        Jobs::watch($self, $running, $look_at, $beat_at, $tidy_at, $stop_at, $slots);
+    }
+    return $ran;
+}
+
+# Waits until a job says something or the next thing is to be done
+private func watch(scalar $self, scalar $running, int $look_at, int $beat_at, int $tidy_at, int $stop_at, int $slots) void {
+    my int $now = core::mono_ms();
+    my int $next = $beat_at;
+    if ($stop_at > 0) { if ($stop_at < $next) { $next = $stop_at; } }
+    else {
+        if ($tidy_at < $next) { $next = $tidy_at; }
+        if (scalar(@{$running}) < $slots && $look_at < $next) { $next = $look_at; }
+    }
+    my array @fds = ();
+    foreach my scalar $r (@{$running}) {
+        if ($r->{"pid"} == 0) {
+            if ($r->{"again_at"} < $next) { $next = $r->{"again_at"}; }
+            next;
+        }
+        if ($r->{"kill_at"} > 0 && $r->{"kill_at"} < $next) { $next = $r->{"kill_at"}; }
+        push(@fds, { "fd" => $r->{"fd"}, "events" => 1 });
+    }
+    my int $wait = $next > $now ? $next - $now : 0;
+    # in short pieces, so that a signal is seen soon
+    if ($wait > 200) { $wait = 200; }
+    if (scalar(@fds) > 0) { core::poll(\@fds, $wait); }
+    elsif ($wait > 0) { core::usleep($wait * 1000); }
+    my array @still = ();
+    my array @over = ();
+    $now = core::mono_ms();
+    my int $i = 0;
+    foreach my scalar $r (@{$running}) {
+        if ($r->{"pid"} == 0) {
+            if ($now >= $r->{"again_at"}) { push(@over, $r); } else { push(@still, $r); }
+            next;
+        }
+        my int $ready = $fds[$i]->{"revents"} ? 1 : 0;
+        $i++;
+        if ($ready) {
+            my scalar $piece = core::read_fd($r->{"fd"}, 65536);
+            if (defined($piece) && core::byte_length($piece) > 0) { $r->{"said"} .= $piece; push(@still, $r); }
+            else { Jobs::reap($r, 0); push(@over, $r); }
+            next;
+        }
+        if ($r->{"kill_at"} > 0 && $now >= $r->{"kill_at"}) {
+            $r->{"why"} = "timeout: killed after " . $self->{"on"}->{$r->{"row"}->{"name"}}->{"timeout"} . " seconds";
+            $r->{"kill_at"} = 0;
+            core::kill($r->{"pid"}, 9);
+        }
+        push(@still, $r);
+    }
+    my scalar $kept = Jobs::drop_overdue($self, \@still);
+    @{$running} = @{$kept};
+    foreach my scalar $r (@over) {
+        try { Jobs::ended($self, $r); }
+        catch ($e) {
+            # the result could not be written: again in a second
+            Jobs::note($self, "error", $r->{"job"}, "" . $e);
+            $r->{"again_at"} = $now + 1000;
+            push(@{$running}, $r);
+        }
+    }
+}
+
+# --- what a handler gets
+
+package Jobs::Job;
+
+func make(scalar $jobs, scalar $row) scalar {
+    my hash %j = ("row" => $row, "jobs" => $jobs, "dbh" => undef);
+    return bless(\%j, "Jobs::Job");
+}
+
+func id(scalar $self) int { return $self->{"row"}->{"id"}; }
+func name(scalar $self) str { return $self->{"row"}->{"name"}; }
+func attempt(scalar $self) int { return $self->{"row"}->{"attempts"}; }
+func max_attempts(scalar $self) int { return $self->{"row"}->{"max_attempts"}; }
+func run_at(scalar $self) num { return $self->{"row"}->{"run_at"} / 1000; }
+func key(scalar $self) scalar { return $self->{"row"}->{"unique_key"}; }
+
+func args(scalar $self) scalar {
+    my scalar $a = JSON::decode($self->{"row"}->{"args"});
+    return $a->[0];
+}
+
+# A database connection of this process, open until the job ends
+func dbh(scalar $self) scalar {
+    if (!defined($self->{"dbh"})) { $self->{"dbh"} = Jobs::open_dbh($self->{"jobs"}); }
+    return $self->{"dbh"};
+}

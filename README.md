@@ -143,7 +143,7 @@ strada/
 ├── interpreter/         # Bytecode VM interpreter (strada-interp)
 ├── examples/            # Example programs
 ├── lib/                 # Standard library modules
-├── tools/               # Dev tools (strada-driver, stradadoc, strada-jit, strada-fmt, strada-lint, strada-lsp, strada-forma, ...)
+├── tools/               # Dev tools (strada-driver, stradadoc, strada-jit, strada-fmt, strada-lint, strada-lsp, strada-forma, pacco, ...)
 ├── docs/                # Documentation
 ├── t/                   # Test suite
 ├── benchmarks/          # Benchmark programs

@@ -1,0 +1,30 @@
+# Every character of the 14 standard fonts, ten times on a line of its own, to
+# the file ARGV[1]; on standard output for each line: font, code point, the
+# width of the line as PDF.strada has it (size 100).
+use PDF;
+
+func main(int $argc, array @argv) int {
+    my $pdf = PDF->new({ size => [2400, 1000], created => 0 });
+    foreach my str $f ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique", "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+                       "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique", "Symbol", "ZapfDingbats") {
+        my int $n = 0;
+        my scalar $p = undef;
+        my int $u = 33;
+        while ($u < 0x2800) {
+            my str $s = chr($u) x 10;
+            my scalar $w = undef;
+            if ($u < 127 || $u > 160) {
+                try { $w = $pdf->text_width($s, { font => $f, size => 100 }); } catch ($e) { }
+            }
+            if (defined($w)) {
+                if ($n % 9 == 0) { $p = $pdf->page(); }
+                $p->text(20, 100 + 100 * ($n % 9), $s, { font => $f, size => 100 });
+                say($f . " " . $u . " " . sprintf("%.2f", $w));
+                $n++;
+            }
+            $u++;
+        }
+    }
+    $pdf->save($argv[1]);
+    return 0;
+}

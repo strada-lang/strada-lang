@@ -158,6 +158,20 @@ Verify the server certificate. Returns 0 if valid, error code otherwise.
 
 Get the underlying socket file descriptor.
 
+=head2 attach_client($fd, $verify, $name, $sni, $ca_file, $ca_path, $cert_file, $key_file)
+
+Wrap a connected TCP descriptor in a client session with its own trusted
+certificates and an optional client certificate; see the comment above the
+function. L<IO::Socket::SSL> uses it.
+
+=head2 verify_error($conn)
+
+Why the certificate check failed, in words (C<""> when it did not).
+
+=head2 abandon($conn)
+
+Free a connection without sending a close message to the peer.
+
 =head2 http_get($host, $port, $path)
 
 Convenience function for HTTPS GET requests.
@@ -1427,4 +1441,142 @@ func timed_out(int $conn) int {
         }
     }
     return $result;
+}
+
+# ============================================================
+# Client sessions with more settings than attach_fd
+# (IO::Socket::SSL is built on these).
+# ============================================================
+
+# Wrap a connected TCP descriptor in a client session, without a handshake
+# yet (drive it with handshake_step). Sets the descriptor non-blocking; it
+# stays the caller's to close. TLS 1.2 is the oldest version accepted.
+#   $verify     1: check the certificate chain and that it names $name
+#   $name       host name or address the certificate must be for ("" only
+#               when $verify is 0)
+#   $sni        server name sent to the server ("" or an address: none)
+#   $ca_file, $ca_path   trusted certificates (PEM file, hashed directory);
+#               both "" = the system's store
+#   $cert_file, $key_file   client certificate and its key ("" = none)
+# Returns a connection handle, or 0; ssl::error() then has the reason
+# ("No error" when an argument was refused before OpenSSL saw it).
+func attach_client(int $fd, int $verify, str $name, str $sni, str $ca_file, str $ca_path, str $cert_file, str $key_file) int {
+    init();
+    my str $s_name = "" . $name;
+    my str $s_sni = "" . $sni;
+    my str $s_caf = "" . $ca_file;
+    my str $s_cap = "" . $ca_path;
+    my str $s_crt = "" . $cert_file;
+    my str $s_key = "" . $key_file;
+    foreach my str $one ($s_name, $s_sni, $s_caf, $s_cap, $s_crt, $s_key) {
+        if (index($one, core::byte(0)) >= 0 || index($one, "\n") >= 0 || index($one, "\r") >= 0) {
+            return 0;
+        }
+    }
+    my int $result = 0;
+    __C__ {
+        int64_t fd64 = strada_to_int(fd);
+        int do_verify = strada_to_int(verify) != 0;
+        char *c_name = strada_to_str(s_name);
+        char *c_sni = strada_to_str(s_sni);
+        char *c_caf = strada_to_str(s_caf);
+        char *c_cap = strada_to_str(s_cap);
+        char *c_crt = strada_to_str(s_crt);
+        char *c_key = strada_to_str(s_key);
+        SSL_CTX *ctx = NULL;
+        SSL *ssl = NULL;
+        SSLConnection *c = NULL;
+        ERR_clear_error();
+        int ok = fd64 >= 0 && fd64 <= INT_MAX && !(do_verify && !c_name[0]);
+        if (ok) {
+            ctx = SSL_CTX_new(TLS_client_method());
+            ok = ctx != NULL;
+        }
+        if (ok) {
+            SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+            SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+            if (do_verify) {
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+                if (c_caf[0] || c_cap[0])
+                    ok = SSL_CTX_load_verify_locations(ctx, c_caf[0] ? c_caf : NULL, c_cap[0] ? c_cap : NULL) == 1;
+                else
+                    ok = SSL_CTX_set_default_verify_paths(ctx) == 1;
+            }
+        }
+        if (ok && c_crt[0]) {
+            ok = SSL_CTX_use_certificate_chain_file(ctx, c_crt) == 1
+                && SSL_CTX_use_PrivateKey_file(ctx, c_key[0] ? c_key : c_crt, SSL_FILETYPE_PEM) == 1
+                && SSL_CTX_check_private_key(ctx) == 1;
+        }
+        if (ok) {
+            ssl = SSL_new(ctx);
+            ok = ssl != NULL;
+        }
+        if (ok) {
+            struct in_addr v4;
+            struct in6_addr v6;
+            if (c_sni[0] && inet_pton(AF_INET, c_sni, &v4) != 1 && inet_pton(AF_INET6, c_sni, &v6) != 1)
+                ok = SSL_set_tlsext_host_name(ssl, c_sni) == 1;
+            if (ok && do_verify) {
+                if (inet_pton(AF_INET, c_name, &v4) == 1 || inet_pton(AF_INET6, c_name, &v6) == 1)
+                    ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), c_name) == 1;
+                else
+                    ok = SSL_set1_host(ssl, c_name) == 1;
+            }
+        }
+        if (ok) {
+            c = calloc(1, sizeof(SSLConnection));
+            ok = c != NULL && SSL_set_fd(ssl, (int)fd64) == 1;
+        }
+        if (ok) {
+            SSL_set_connect_state(ssl);
+            int fl = fcntl((int)fd64, F_GETFL, 0);
+            if (fl >= 0) fcntl((int)fd64, F_SETFL, fl | O_NONBLOCK);
+            c->socket_fd = (int)fd64;
+            c->ssl = ssl;
+            c->ctx = ctx;
+            c->borrowed_fd = 1;
+            int64_t h = ssl_handle_alloc(c);
+            if (h != 0) {
+                strada_decref(result);
+                result = strada_new_int(h);
+            } else {
+                ok = 0;
+            }
+        }
+        if (!ok) {
+            free(c);
+            if (ssl) SSL_free(ssl);
+            if (ctx) SSL_CTX_free(ctx);
+        }
+        free(c_name); free(c_sni); free(c_caf); free(c_cap); free(c_crt); free(c_key);
+    }
+    return $result;
+}
+
+# Why the certificate check of $conn failed ("" when it did not fail):
+# "self-signed certificate", "hostname mismatch", "certificate has expired"
+func verify_error(int $conn) str {
+    my str $result = "";
+    __C__ {
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
+        if (c && c->ssl) {
+            long r = SSL_get_verify_result(c->ssl);
+            if (r != X509_V_OK) {
+                strada_decref(result);
+                result = strada_new_str(X509_verify_cert_error_string(r));
+            }
+        }
+    }
+    return $result;
+}
+
+# Free a connection without telling the peer (no close_notify): for a
+# forked child that drops its copy of a connection the parent still uses.
+func abandon(int $conn) void {
+    __C__ {
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
+        if (c && c->ssl) SSL_set_quiet_shutdown(c->ssl, 1);
+    }
+    ssl::close($conn);
 }

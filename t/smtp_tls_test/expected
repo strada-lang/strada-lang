@@ -1,0 +1,156 @@
+tls: sent
+starttls: sent
+wrong password: SMTP auth() command failed: no such user 
+tls, unknown authority: SMTP TLS with localhost failed: certificate verify failed: self-signed certificate 
+starttls, unknown authority: SMTP TLS with localhost failed: certificate verify failed: self-signed certificate 
+starttls, not checked: sent
+not offered: SMTP server localhost does not offer STARTTLS 
+refused: SMTP starttls() command failed: TLS not available 
+clear text after the answer: SMTP TLS with localhost failed: unencrypted data arrived before the TLS handshake 
+tls to a plain port: SMTP TLS with localhost failed: wrong version number 
+no tls: sent
+envelope with a command: send_by_smtp: bad address 
+sender with a command: send_by_smtp: bad address 
+hello with a command: send_by_smtp: bad Hello 
+hello ending in a newline: send_by_smtp: bad Hello 
+unknown option: send_by_smtp: unknown option 'Prot' 
+AuthUser alone: send_by_smtp: AuthUser and AuthPass must be given together 
+SSL => 2: send_by_smtp: SSL must be 0, 1 or "starttls" 
+SSL_ without SSL: send_by_smtp: SSL_ options without SSL 
+SMTP_SSL new_tls 1
+C: EHLO me.test
+S: 250-test
+250-AUTH LOGIN PLAIN
+250 8BITMIME
+C: AUTH PLAIN (credentials)
+S: 235 ok
+auth 1
+C: MAIL FROM:<f@a.test>
+S: 250 ok
+C: RCPT TO:<t@b.test>
+S: 250 ok
+C: DATA
+S: 354 go
+C: (message, 17 bytes)
+C: .
+S: 250 queued
+send 1
+C: QUIT
+S: 221 bye
+--- what the server saw ---
+tls t EHLO localhost.localdomain
+tls t AUTH PLAIN bWUAbWUAcCBzc8Op
+tls t MAIL FROM:<from@a.test>
+tls t RCPT TO:<to@b.test>
+tls t RCPT TO:<hidden@b.test>
+tls t DATA
+tls t > Content-Disposition: inline$
+tls t > Content-Length: 21$
+tls t > Content-Transfer-Encoding: binary$
+tls t > Content-Type: text/plain$
+tls t > MIME-Version: 1.0$
+tls t > X-Mailer: MIME::Lite 3.039 (Strada)$
+tls t > From: from@a.test$
+tls t > To: to@b.test$
+tls t > Subject: T$
+tls t > $
+tls t > line$
+tls t > ..dot$
+tls t > last$
+tls t > ..$
+tls t > end$
+tls t > .$
+tls t QUIT
+tls t EHLO me.test
+tls t AUTH PLAIN AG1lAHAgc3PDqQ==
+tls t MAIL FROM:<f@a.test>
+tls t RCPT TO:<t@b.test>
+tls t DATA
+tls t > Subject: x$
+tls t > $
+tls t > body$
+tls t > .$
+tls t QUIT
+starttls c EHLO localhost.localdomain
+starttls c STARTTLS
+starttls t EHLO localhost.localdomain
+starttls t AUTH PLAIN bWUAbWUAcCBzc8Op
+starttls t MAIL FROM:<from@a.test>
+starttls t RCPT TO:<to@b.test>
+starttls t RCPT TO:<hidden@b.test>
+starttls t DATA
+starttls t > Content-Disposition: inline$
+starttls t > Content-Length: 21$
+starttls t > Content-Transfer-Encoding: binary$
+starttls t > Content-Type: text/plain$
+starttls t > MIME-Version: 1.0$
+starttls t > X-Mailer: MIME::Lite 3.039 (Strada)$
+starttls t > From: from@a.test$
+starttls t > To: to@b.test$
+starttls t > Subject: T$
+starttls t > $
+starttls t > line$
+starttls t > ..dot$
+starttls t > last$
+starttls t > ..$
+starttls t > end$
+starttls t > .$
+starttls t QUIT
+starttls c EHLO localhost.localdomain
+starttls c STARTTLS
+starttls t EHLO localhost.localdomain
+starttls t AUTH PLAIN bWUAbWUAeA==
+starttls c EHLO localhost.localdomain
+starttls c STARTTLS
+starttls c EHLO localhost.localdomain
+starttls c STARTTLS
+starttls t EHLO localhost.localdomain
+starttls t MAIL FROM:<from@a.test>
+starttls t RCPT TO:<to@b.test>
+starttls t RCPT TO:<hidden@b.test>
+starttls t DATA
+starttls t > Content-Disposition: inline$
+starttls t > Content-Length: 21$
+starttls t > Content-Transfer-Encoding: binary$
+starttls t > Content-Type: text/plain$
+starttls t > MIME-Version: 1.0$
+starttls t > X-Mailer: MIME::Lite 3.039 (Strada)$
+starttls t > From: from@a.test$
+starttls t > To: to@b.test$
+starttls t > Subject: T$
+starttls t > $
+starttls t > line$
+starttls t > ..dot$
+starttls t > last$
+starttls t > ..$
+starttls t > end$
+starttls t > .$
+starttls t QUIT
+none c EHLO localhost.localdomain
+none c (a TLS handshake)
+none c EHLO localhost.localdomain
+none c MAIL FROM:<from@a.test>
+none c RCPT TO:<to@b.test>
+none c RCPT TO:<hidden@b.test>
+none c DATA
+none c > Content-Disposition: inline$
+none c > Content-Length: 21$
+none c > Content-Transfer-Encoding: binary$
+none c > Content-Type: text/plain$
+none c > MIME-Version: 1.0$
+none c > X-Mailer: MIME::Lite 3.039 (Strada)$
+none c > From: from@a.test$
+none c > To: to@b.test$
+none c > Subject: T$
+none c > $
+none c > line$
+none c > ..dot$
+none c > last$
+none c > ..$
+none c > end$
+none c > .$
+none c QUIT
+refuse c EHLO localhost.localdomain
+refuse c STARTTLS
+inject c EHLO localhost.localdomain
+inject c STARTTLS

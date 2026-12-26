@@ -1,0 +1,193 @@
+# XLSX. What is written here was read with openpyxl 3.1 and what is read here
+# was compared with openpyxl's reading of files made by xlsxwriter and
+# openpyxl: see t/xlsx_test/run.sh, which needs those Python modules. This
+# program needs nothing: it reads back what it wrote, and files put together by
+# hand, broken ones among them.
+use XLSX;
+
+func wrong(str $what, scalar $f) void {
+    try { $f->(); say($what . ": ACCEPTED"); } catch ($e) { say($what . ": " . $e); }
+}
+
+func show(scalar $sheet) void {
+    while (my $row = $sheet->next_cells()) {
+        say("row " . $sheet->row_number() . ": " . join(" ", map { $_->{"ref"} . "=" . $_->{"type"} . "<" . ($_->{"value"} // "undef") . ">" . (exists($_->{"formula"}) ? "{" . $_->{"formula"} . "}" : ""); } @{$row}));
+    }
+}
+
+# a file with this sheet (or other parts)
+func file(str $rows, hash %other) str {
+    my str $m = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    my str $rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    my %p = (
+        "_rels/.rels" => "<Relationships><Relationship Id=\"r1\" Type=\"" . $rel . "officeDocument\" Target=\"/xl/workbook.xml\"/></Relationships>",
+        "xl/workbook.xml" => "<?xml version=\"1.0\"?><workbook " . $m . "><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"a\"/></sheets></workbook>",
+        "xl/_rels/workbook.xml.rels" => "<Relationships><Relationship Id=\"a\" Type=\"" . $rel . "worksheet\" Target=\"worksheets/../s.xml\"/><Relationship Id=\"b\" Type=\"" . $rel . "sharedStrings\" Target=\"sst.xml\"/><Relationship Id=\"c\" Type=\"" . $rel . "styles\" Target=\"st.xml\"/></Relationships>",
+        "xl/sst.xml" => "<sst><si><t>zero</t></si><si><r><t>o</t></r><r><rPr><b/></rPr><t xml:space=\"preserve\">ne </t></r><rPh sb=\"0\"><t>NO</t></rPh></si><si><t/></si><si/></sst>",
+        "xl/st.xml" => "<styleSheet><numFmts><numFmt numFmtId=\"200\" formatCode=\"&quot;d&quot;0\"/><numFmt formatCode=\"[h]:mm\" numFmtId=\"201\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"200\"/><xf numFmtId=\"201\"/><xf numFmtId=\"21\"/></cellXfs></styleSheet>",
+        "xl/s.xml" => "<worksheet " . $m . "><sheetData>" . $rows . "</sheetData></worksheet>",
+    );
+    foreach my $k (keys(%other)) { $p{$k} = $other{$k}; }
+    my $z = Archive::Zip->new();
+    foreach my str $k (sort(keys(%p))) { if (defined($p{$k})) { $z->addString($p{$k}, $k, 6); } }
+    return $z->writeToString();
+}
+
+func read_it(str $what, str $rows, hash %other) void {
+    say("- " . $what);
+    try { show(XLSX::Reader->from_string(file($rows, %other))->sheet("S")); } catch ($e) { say("error: " . $e); }
+}
+
+func main() int {
+    # ---- written and read back ----
+    foreach my int $d1904 (0, 1) {
+        my $b = XLSX::Writer->new({ title => "T & <T>", author => "me", created => 1700000000, date1904 => $d1904 });
+        my $h = $b->style({ bold => 1, fill => "#ddeeff", border => { bottom => ["double", "#FF0000"], left => "thin" }, align => "center", wrap => 1 });
+        my $m = $b->style({ format => "#,##0.00 \"EUR\"", color => "008000", font => "Arial", size => 9.5, italic => 1, underline => 1, strike => 1, valign => "top", indent => 1, rotate => -30 });
+        my $s = $b->sheet("A 'quoted' & <name>");
+        $s->column("A", { width => 30 });
+        $s->column("c:D", { width => 0.5, style => $m, hidden => 1 });
+        $s->row(["Head", "caf\x{e9} \x{1f600}", "a\nb", " sp "], { style => $h, height => 30 });
+        $s->row([1, -2.5, 0.1, 1e100, 123456789012345, "007", "=1+1", "", undef, "x"]);
+        $s->row([XLSX::boolean(1), XLSX::boolean(0), XLSX::number("12.50"), XLSX::number("12"), XLSX::formula("=A2+1", 2), XLSX::formula("\"<\"&\"b\"", "<b"), XLSX::formula("A1=1", XLSX::boolean(1)), XLSX::formula("NOW()")]);
+        $s->row([XLSX::date("2026-12-26"), XLSX::date("1999-12-31 23:59:59"), XLSX::date("2024-02-29T01:02:03.250"), XLSX::date("18:30"), XLSX::epoch(1700000000), XLSX::cell(XLSX::date("2001-02-03"), { format => "d. mmmm yyyy" })], { at => 10 });
+        $s->row(["_x0041_ \x01 \r ]]> &amp;", XLSX::link("https://example.com/?a=1&b=\"2\"" =~ s/"/%22/gr, "link"), XLSX::link("#'Two'!A1"), XLSX::cell("own", { bold => 1 }), XLSX::cell(5, $m)], { styles => [$h, undef, $m] });
+        $s->freeze(1, 1);
+        $s->autofilter("A1:D3");
+        $s->merge("A20:B21"); $s->merge("C20:C21"); $s->merge("A22:C22");
+        my $two = $b->sheet("Two");
+        my str $f1 = $b->to_string();
+        $two->row(["added after the first save"]);
+        my str $f2 = $b->to_string();
+        say("== date1904 " . $d1904 . " rows=" . $s->rows_written() . " same bytes again: " . ($f2 eq $b->to_string() ? 1 : 0) . " first differs: " . ($f1 ne $f2 ? 1 : 0));
+        my $r = XLSX::Reader->from_string($f2);
+        say(join(" / ", $r->sheet_names()));
+        my $rs = $r->sheet($s->name());
+        show($rs);
+        say("merged " . join(",", $rs->merged()));
+        say("all: " . join(",", map { scalar(@{$_}); } $rs->all()));
+        $rs->rewind();
+        my $first = $rs->next_row();
+        say(join("|", @{$first}) . " " . length($first->[1]));
+        say(($r->sheet(1)->all())[0]->[0]);
+        my $raw = XLSX::Reader->from_string($f2, { dates => "serial" })->sheet(0);
+        my @lines = $raw->all();
+        my $line = $lines[9];
+        say("serial " . join(" ", map { $_ // ""; } @{$line}));
+        if (!$d1904) {
+            my $z = Archive::Zip->new(); $z->readFromString($f2);
+            say(join(" ", $z->memberNames()));
+            say($z->contents("xl/worksheets/sheet1.xml"));
+            say($z->contents("xl/worksheets/_rels/sheet1.xml.rels"));
+            say($z->contents("xl/styles.xml"));
+            say($z->contents("xl/workbook.xml"));
+            say($z->contents("docProps/core.xml"));
+        }
+    }
+
+    # ---- mistakes in writing ----
+    say("== mistakes");
+    my $b = XLSX::Writer->new();
+    wrong("no sheets", func () { $b->to_string(); });
+    my $s = $b->sheet("S");
+    wrong("option", func () { XLSX::Writer->new({ titel => "x" }); });
+    wrong("sheet name again", func () { $b->sheet("s"); });
+    wrong("sheet name long", func () { $b->sheet("x" x 32); });
+    wrong("sheet name sign", func () { $b->sheet("a/b"); });
+    wrong("sheet name empty", func () { $b->sheet(""); });
+    wrong("style key", func () { $b->style({ bolt => 1 }); });
+    wrong("style colour", func () { $b->style({ color => "red" }); });
+    wrong("style border", func () { $b->style({ border => "thik" }); });
+    wrong("style align", func () { $b->style({ align => "middle" }); });
+    wrong("style of another book", func () { $s->row([1], { style => XLSX::Writer->new()->style({ bold => 1 }) }); });
+    wrong("row option", func () { $s->row([1], { heigth => 3 }); });
+    wrong("not a row", func () { $s->row("abc"); });
+    wrong("reference in a cell", func () { $s->row([1, [2]]); });
+    wrong("infinity", func () { $s->row([9**9**9]); });
+    wrong("long text", func () { $s->row(["x" x 32768]); });
+    wrong("bad bytes", func () { $s->row([core::byte(200) . "a"]); });
+    wrong("too many cells", func () { my @l = (1) x 16385; $s->row(\@l); });
+    wrong("date", func () { XLSX::date("2023-02-29"); });
+    wrong("date text", func () { XLSX::date("tomorrow"); });
+    wrong("early date", func () { $s->row([XLSX::date("1899-12-31")]); });
+    wrong("number", func () { XLSX::number("12a"); });
+    wrong("formula", func () { XLSX::formula("="); });
+    wrong("link", func () { XLSX::link("javascript:alert(1)"); });
+    wrong("merge", func () { $s->merge("A1"); });
+    wrong("merge order", func () { $s->merge("B2:A1"); });
+    wrong("column", func () { $s->column("AAAA", {}); });
+    wrong("behind XFD", func () { $s->column("XFE", {}); });
+    say("rows so far: " . $s->rows_written());
+    $s->row(["ok"]);
+    wrong("backwards", func () { $s->row([1], { at => 1 }); });
+    wrong("last row", func () { $s->row([1], { at => 1048577 }); });
+    wrong("column style late", func () { $s->column("A", { style => { bold => 1 } }); });
+    $s->merge("A1:C3"); $s->merge("B2:D4");
+    wrong("merges overlap", func () { $b->to_string(); });
+    wrong("save", func () { my $c = XLSX::Writer->new(); $c->sheet("x"); $c->save("/no/such/dir/x.xlsx"); });
+
+    # ---- reading: forms other programs write ----
+    say("== forms");
+    read_it("types", "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"C2\" t=\"inlineStr\"><is><t>in</t><r><t>&#x65e5;&amp;lt;</t></r></is></c><c r=\"D2\" t=\"b\"><v>1</v></c><c r=\"E2\" t=\"e\"><v>#N/A</v></c><c r=\"F2\" t=\"str\"><f>\"a\"</f><v></v></c><c r=\"G2\" t=\"d\"><v>2020-01-02T03:04:05Z</v></c></row>");
+    read_it("dates", "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>60</v></c><c r=\"B1\" s=\"1\"><v>1</v></c><c r=\"C1\" s=\"1\"><v>43831.5</v></c><c r=\"D1\" s=\"2\"><v>5</v></c><c r=\"E1\" s=\"3\"><v>1.25</v></c><c r=\"F1\" s=\"4\"><v>.999999999</v></c><c r=\"G1\" s=\"1\"><v>-1</v></c><c r=\"H1\" s=\"99\"><v>1e3</v></c></row>");
+    read_it("without places", "<row><c><v>1</v></c><c t=\"s\"><v> 0 </v></c></row><row/><row><c><v>3</v></c></row>");
+    read_it("prefixes, comments, CDATA", "", "xl/s.xml" => "\xef\xbb\xbf<?xml version='1.0' encoding='UTF-8'?><!-- <row> --><x:worksheet xmlns:x='u'><x:sheetData><x:row r='1' spans='1:2' ><x:c t='str' r='A1'><x:f>1&gt;0</x:f><x:v>a<!-- no --><![CDATA[<&>]]>b</x:v></x:c><x:c r='B1' foo='a>b\"' ><x:v>7</x:v><x:extLst><x:v>8</x:v></x:extLst></x:c></x:row></x:sheetData></x:worksheet>");
+    read_it("no styles, no texts", "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>5</v></c></row>", "xl/st.xml" => undef, "xl/sst.xml" => undef);
+
+    # ---- broken and hostile ----
+    say("== broken");
+    read_it("text number", "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>4</v></c></row>");
+    read_it("not a number", "<row r=\"1\"><c r=\"A1\"><v>12,5</v></c></row>");
+    read_it("type", "<row r=\"1\"><c r=\"A1\" t=\"zz\"><v>1</v></c></row>");
+    read_it("column order", "<row r=\"1\"><c r=\"B1\"><v>1</v></c><c r=\"A1\"><v>1</v></c></row>");
+    read_it("column twice", "<row r=\"1\"><c r=\"B1\"><v>1</v></c><c r=\"B1\"><v>1</v></c></row>");
+    read_it("wrong row in a cell", "<row r=\"1\"><c r=\"B2\"><v>1</v></c></row>");
+    read_it("row order", "<row r=\"5\"/><row r=\"4\"/>");
+    read_it("row 9999999", "<row r=\"9999999\"/>");
+    read_it("column ZZZ", "<row r=\"1\"><c r=\"ZZZ1\"><v>1</v></c></row>");
+    read_it("cut off", "", "xl/s.xml" => "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1");
+    read_it("cut off in a tag", "", "xl/s.xml" => "<worksheet><sheetData><row r=\"1");
+    read_it("element in a value", "<row r=\"1\"><c r=\"A1\"><v>1<b/></v></c></row>");
+    read_it("entity", "<row r=\"1\"><c r=\"A1\" t=\"str\"><v>&xxe;</v></c></row>");
+    read_it("character 0", "<row r=\"1\"><c r=\"A1\" t=\"str\"><v>&#0;</v></c></row>");
+    read_it("DOCTYPE", "", "xl/sst.xml" => "<!DOCTYPE x [<!ENTITY a \"b\">]><sst><si><t>&a;</t></si></sst>", "xl/s.xml" => "<worksheet><sheetData><row><c t=\"s\"><v>0</v></c></row></sheetData></worksheet>");
+    read_it("UTF-16", "", "xl/s.xml" => core::byte(255) . core::byte(254) . "<\x00w\x00");
+    read_it("encoding", "", "xl/s.xml" => "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><worksheet/>");
+    read_it("bad UTF-8", "", "xl/s.xml" => core::pack("a*", "<worksheet>") . core::byte(200) . "</worksheet>");
+    read_it("no sheet part", "", "xl/s.xml" => undef);
+    read_it("no workbook", "", "xl/workbook.xml" => undef);
+    read_it("not XML", "", "xl/workbook.xml" => "< >");
+    read_it("sheet without a part", "", "xl/_rels/workbook.xml.rels" => "<Relationships/>");
+    wrong("large part", func () { XLSX::Reader->from_string(file("<row r=\"1\"/>" x 1, "xl/s.xml" => "<worksheet>" . (" " x 3000000) . "</worksheet>"), { max_part => 1000000 })->sheet(0); });
+    wrong("not a zip", func () { XLSX::Reader->from_string("hello, this is no spreadsheet"); });
+    wrong("missing", func () { XLSX::Reader->new("/no/such/file.xlsx"); });
+    wrong("no such sheet", func () { XLSX::Reader->from_string(file(""))->sheet("T"); });
+    wrong("option", func () { XLSX::Reader->from_string(file(""), { date => "iso" }); });
+    # a wide cell in every row: next_row works, nothing explodes
+    my int $n = 0;
+    my $w = XLSX::Reader->from_string(file("<row><c r=\"XFD1\"><v>1</v></c></row>"))->sheet(0);
+    while (my $row = $w->next_row()) { $n = $n + scalar(@{$row}); }
+    say("wide row: " . $n);
+    # damaged at random: a result or an error, never a crash
+    our int $seed = 7;
+    my str $good = "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" s=\"1\"><v>43831.5</v></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>x &amp; y</t></is></c><c r=\"B2\"><f>1+1</f><v>2</v></c></row>";
+    my int $k = 0;
+    my int $ended = 0;
+    my str $signs = "<>\"'/&;=!?[] a1\x00";
+    while ($k < 300) {
+        my str $x = $good;
+        my int $j = 0;
+        while ($j < 1 + $k % 3) {
+            $seed = ($seed * 1103515245 + 12345) % 2147483648;
+            my int $at = ($seed >> 8) % core::byte_length($x);
+            $x = core::byte_substr($x, 0, $at) . substr($signs, ($seed >> 4) % length($signs), 1) . core::byte_substr($x, $at + ($seed >> 20) % 3, core::byte_length($x) - $at - ($seed >> 20) % 3);
+            $j++;
+        }
+        try { my @r = XLSX::Reader->from_string(file($x))->sheet(0)->all(); $ended++; } catch ($e) { if ($e =~ /^XLSX: /) { $ended++; } else { say("?? " . $e); } }
+        $k++;
+    }
+    say("damaged: " . $ended . " of " . $k . " ended in rows or an XLSX error");
+    say("formats: " . join(" ", map { XLSX::is_date_format($_); } ("General", "0.00", "d/m/yy", "\"d\"0", "0\\d", "[Red]0", "[\$-409]mmm", "[h]:mm", "hh:mm AM/PM", "0;\"x;d\"", "yyyy")));
+    say("columns: " . join(" ", map { XLSX::column_name($_) . XLSX::column_number(XLSX::column_name($_)); } (0, 25, 26, 701, 702, 16383)));
+    return 0;
+}

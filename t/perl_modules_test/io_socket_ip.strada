@@ -1,0 +1,48 @@
+# IO::Socket::IP. The expected output was derived from the documentation of
+# Perl's module and read line by line; ::1 where the machine has IPv6, else
+# the same over 127.0.0.1.
+use lib "../../lib";
+use IO::Socket::IP;
+
+func main() int {
+    my str $host = "::1";
+    my $srv = IO::Socket::IP->new(LocalHost => $host, LocalPort => 0, Listen => 5);
+    if (!defined($srv)) {
+        $host = "127.0.0.1";
+        $srv = IO::Socket::IP->new(LocalHost => $host, LocalPort => 0, Listen => 5);
+    }
+    my int $six = $host eq "::1" ? 1 : 0;
+    my str $at = ($six ? "[::1]" : $host) . ":" . $srv->sockport();
+    my $c = IO::Socket::IP->new(PeerHost => $at, Timeout => 10);
+    if (!defined($c)) { die("connect: " . IO::Socket::errstr() . "\n"); }
+    $c->print("hello\n");
+    my $s = $srv->accept();
+    print($s->getline());
+    say("peer " . ($s->peerhost() eq $host) . " same port " . ($s->peerport() == $c->sockport()) . " domain " . ($s->sockdomain() == ($six ? IO::Socket::IP::AF_INET6() : 2)) . " " . ref($s));
+    $s->close();
+    say("end " . (defined($c->getline()) ? "?" : "of file"));
+    my int $port = $srv->sockport();
+    my $l = IO::Socket::IP->new(PeerHost => "localhost", PeerPort => $port, Timeout => 3);
+    say("by name " . (defined($l) ? ($l->peerport() == $port) : IO::Socket::errstr()));
+    $srv->close();
+    say("nobody: " . (defined(IO::Socket::IP->new($at)) ? "?" : IO::Socket::errstr()));
+
+    # without a host: IPv6 and IPv4 at once
+    my $d = IO::Socket::IP->new(Listen => 3);
+    my $v = IO::Socket::IP->new(PeerHost => "127.0.0.1", PeerPort => $d->sockport(), Timeout => 5);
+    my $w = $d->accept();
+    say("IPv4 " . $w->peerhost() . " " . $w->sockhost());
+    $v->timeout(0.2);
+    say("write " . (defined($v->send("x" x 20000000)) ? "sent" : "gave up, timed out " . $v->timed_out()));
+    $w->timeout(0.2);
+    $d->timeout(0.1);
+    say("accept " . (defined($d->accept()) ? "?" : "timed out"));
+
+    foreach my $a ("[::1]:80", "example.com:http", "::1", "[::1]", "h", "1.2.3.4:5") {
+        my @l = IO::Socket::IP->split_addr($a);
+        say($a . " = " . join(" | ", map { defined($_) ? $_ : "undef" } @l));
+    }
+    say(IO::Socket::IP->join_addr("::1", 80) . " " . IO::Socket::IP->join_addr("h", 80));
+    try { IO::Socket::IP->new(PeerHost => "x", Foo => 1); } catch ($e) { print($e); }
+    return 0;
+}

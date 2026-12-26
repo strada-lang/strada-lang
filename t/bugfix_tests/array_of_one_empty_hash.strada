@@ -1,0 +1,23 @@
+# EXPECT: 1 1 1 1 1 1 0 0 0 0 HASH 1 1
+# `({})` is a list of one empty hash; only `()` is the empty list
+our array @g = ({});
+our @e = ();
+our @k = ();
+func one() int { @k = { a => 1 }; return $k[0]->{"a"}; }
+my @f = ({});
+func main() int {
+    my array @a = ({});
+    my @b = {};
+    my @c = (1, 2);
+    @c = ({});
+    @e = ({});
+    my @n = scalar(@e);
+    my array @x = ();
+    my @y = (1);
+    @y = ();
+    @e = ();
+    my hash %h = ();
+    my %i = {};
+    say(join(" ", scalar(@g), scalar(@f), scalar(@a), scalar(@b), scalar(@c), $n[0], scalar(@x), scalar(@y), scalar(@e), scalar(keys(%h)) + scalar(keys(%i)), ref($a[0]), one(), scalar(@k)));
+    return 0;
+}

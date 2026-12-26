@@ -259,6 +259,15 @@ TESTS=(
     "test_audit_r19_eval_jit_leaks"
     "test_audit_r20_eval_jit_leaks"
     "test_perl_staple_modules"
+    "test_yaml_v2"
+    "test_test_module"
+    "test_totp"
+    "test_data_modules"
+    "test_sftp"
+    "test_archive_zip"
+    "test_text_diff"
+    "test_xlsx"
+    "test_pdf"
     "test_regex_objects"
     "test_net_markup_modules"
     "test_http_server_cannoli"
@@ -272,6 +281,11 @@ TESTS=(
 # (the exit-time trampoline registry sweep is what keeps this leak-free).
 if grep -q "^export STRADA_HAVE_LIBFFI=1" "$STRADA_DIR/config.sh" 2>/dev/null; then
     TESTS+=("test_c_callback")
+fi
+
+# these bind OpenSSL
+if grep -q "^export STRADA_HAVE_SSL=1" "$STRADA_DIR/config.sh" 2>/dev/null; then
+    TESTS+=("test_crypto" "test_oauth2" "test_network_clients")
 fi
 
 if [ -f "$STRADA_DIR/config.sh" ]; then
@@ -380,8 +394,9 @@ run_one_leak() {
     local VALGRIND_OUT VALGRIND_EXIT DEFINITELY_LOST INDIRECTLY_LOST
     VALGRIND_OUT=$(valgrind --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99 "t/leak_tests/${test}" 2>&1)
     VALGRIND_EXIT=$?
-    DEFINITELY_LOST=$(echo "$VALGRIND_OUT" | grep "definitely lost:" | awk '{print $4}')
-    INDIRECTLY_LOST=$(echo "$VALGRIND_OUT" | grep "indirectly lost:" | awk '{print $4}')
+    # (a test that forks has a summary for each process: added up)
+    DEFINITELY_LOST=$(echo "$VALGRIND_OUT" | grep "definitely lost:" | awk '{gsub(",", "", $4); n += $4; seen = 1} END {if (seen) print n}')
+    INDIRECTLY_LOST=$(echo "$VALGRIND_OUT" | grep "indirectly lost:" | awk '{gsub(",", "", $4); n += $4; seen = 1} END {if (seen) print n}')
 
     if [[ "$VALGRIND_EXIT" -eq 0 ]] && [[ "$DEFINITELY_LOST" == "0" ]] && [[ "$INDIRECTLY_LOST" == "0" ]]; then
         if [[ "$VERBOSE" -eq 1 ]]; then

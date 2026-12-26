@@ -1,0 +1,53 @@
+# MIME::Lite and Net::SMTP_SSL over TLS. Usage: client CERT PORTS...
+use lib "../../lib";
+use MIME::Lite;
+use IO::Socket::SSL;
+use Net::SMTP_SSL;
+
+func attempt(str $what, int $port, scalar ...@opts) void {
+    my $m = MIME::Lite->new(From => "from\@a.test", To => "to\@b.test", Bcc => "hidden\@b.test", Subject => "T", Datestamp => 0,
+        Data => "line\n.dot\nlast\r.\rend\n");
+    try {
+        $m->send("smtp", "localhost", Port => $port, Timeout => 10, @opts);
+        say($what . ": sent");
+    } catch ($e) {
+        my str $t = "" . $e;
+        $t =~ s/\s+/ /g;
+        say($what . ": " . $t);
+    }
+}
+
+func main(int $argc, array @argv) int {
+    my str $ca = $argv[1];
+    my int $tls = int($argv[2]); my int $st = int($argv[3]); my int $none = int($argv[4]); my int $refuse = int($argv[5]); my int $inject = int($argv[6]);
+    my str $pw = "p ssé";
+    attempt("tls", $tls, SSL => 1, SSL_ca_file => $ca, AuthUser => "me", AuthPass => $pw);
+    attempt("starttls", $st, SSL => "starttls", SSL_ca_file => $ca, AuthUser => "me", AuthPass => $pw);
+    attempt("wrong password", $st, SSL => "starttls", SSL_ca_file => $ca, AuthUser => "me", AuthPass => "x");
+    attempt("tls, unknown authority", $tls, SSL => 1, AuthUser => "me", AuthPass => $pw);
+    attempt("starttls, unknown authority", $st, SSL => "starttls", AuthUser => "me", AuthPass => $pw);
+    attempt("starttls, not checked", $st, SSL => "starttls", SSL_verify_mode => 0);
+    attempt("not offered", $none, SSL => "starttls", SSL_ca_file => $ca, AuthUser => "me", AuthPass => $pw);
+    attempt("refused", $refuse, SSL => "starttls", SSL_ca_file => $ca, AuthUser => "me", AuthPass => $pw);
+    attempt("clear text after the answer", $inject, SSL => "starttls", SSL_ca_file => $ca, AuthUser => "me", AuthPass => $pw);
+    attempt("tls to a plain port", $none, SSL => 1, SSL_ca_file => $ca);
+    attempt("no tls", $none);
+    attempt("envelope with a command", $none, To => "x\@b.test>\r\nRCPT TO:<y\@b.test");
+    attempt("sender with a command", $none, From => "a\@b.test>\nDATA");
+    attempt("hello with a command", $none, Hello => "me\r\nMAIL FROM:<z\@b.test>");
+    attempt("hello ending in a newline", $none, Hello => "me\n");
+    attempt("unknown option", $none, Prot => 1);
+    attempt("AuthUser alone", $none, AuthUser => "me");
+    attempt("SSL => 2", $none, SSL => 2);
+    attempt("SSL_ without SSL", $none, SSL_ca_file => $ca);
+
+    core::setenv("SSL_CERT_FILE", $ca);
+    my $s = SMTP_SSL::new_tls("localhost", $tls, 1);
+    say("SMTP_SSL new_tls " . (defined($s) ? 1 : 0));
+    $s->debug(1);
+    $s->ehlo("me.test");
+    say("auth " . $s->auth_plain("me", $pw));
+    say("send " . $s->send_message("f\@a.test", ["t\@b.test"], "Subject: x\n\nbody\n"));
+    $s->quit();
+    return 0;
+}

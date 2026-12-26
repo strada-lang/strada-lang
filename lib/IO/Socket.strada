@@ -28,7 +28,10 @@ version "1.0.0";
 #                        timeout
 #   close()  shutdown(HOW)  opened()  connected()  fileno()
 #   timeout([SECONDS])   read or set the time accept() and the read
-#                        methods wait for input (undef or 0: for ever)
+#                        methods wait for input, and the writing methods
+#                        for room (undef or 0: for ever)
+#   timed_out()          1 when the last read or write failed because of
+#                        that limit (not in Perl)
 #
 # Reading into a buffer. A method cannot alias its caller's variable
 # here, so the buffer is passed as a REFERENCE; everything else is Perl's:
@@ -133,6 +136,34 @@ func shutdown(scalar $self, int $how) int {
     return core::shutdown(core::socket_fd($self->{"sock"}), $how) == 0 ? 1 : 0;
 }
 
+func timed_out(scalar $self) int {
+    return exists($self->{"timed_out"}) && $self->{"timed_out"} ? 1 : 0;
+}
+
+# send() with a limit: gives up when the peer takes nothing for $ms
+private func send_within(scalar $self, str $bytes, int $total, int $ms) scalar {
+    my int $fd = core::socket_fd($self->{"sock"});
+    my int $sent = 0;
+    $self->{"timed_out"} = 0;
+    core::socket_flush($self->{"sock"});
+    while ($sent < $total) {
+        my int $k = $total - $sent > 65536 ? 65536 : $total - $sent;
+        my int $n = core::socket_try_send($self->{"sock"}, $k == $total ? $bytes : core::byte_substr($bytes, $sent, $k));
+        if ($n < 0) {
+            return undef;
+        }
+        if ($n == 0) {
+            my hash %pe = ("fd" => $fd, "events" => 4);
+            if (core::poll([\%pe], $ms) == 0) {
+                $self->{"timed_out"} = 1;
+                return undef;
+            }
+        }
+        $sent = $sent + $n;
+    }
+    return $total;
+}
+
 # send(DATA) - every byte of DATA; the count, or undef when the write fails
 func send(scalar $self, scalar $data, scalar ...@flags) scalar {
     if (!defined($self->{"sock"})) {
@@ -144,6 +175,10 @@ func send(scalar $self, scalar $data, scalar ...@flags) scalar {
     my str $bytes = defined($data) ? "" . $data : "";
     my int $total = core::byte_length($bytes);
     my int $sent = 0;
+    my scalar $t = $self->{"timeout"};
+    if (defined($t) && $t > 0) {
+        return IO::Socket::send_within($self, $bytes, $total, int($t * 1000));
+    }
     while ($sent < $total) {
         my int $n = core::socket_send($self->{"sock"}, $sent == 0 ? $bytes : core::byte_substr($bytes, $sent, $total - $sent));
         if ($n <= 0) {
@@ -194,8 +229,9 @@ private func wait_readable(scalar $self) int {
     return scalar(@ready) > 0 ? 1 : 0;
 }
 
-# Reads more input into the buffer: 1 got some, 0 end of input, -1 timeout
-private func fill(scalar $self) int {
+# Reads more input (at most $want bytes) into the buffer: 1 got some,
+# 0 end of input, -1 timeout
+private func fill(scalar $self, int $want = 8192) int {
     if (exists($self->{"udp"})) {
         die("IO::Socket: this is a datagram socket (use recv_from)");
     }
@@ -203,20 +239,24 @@ private func fill(scalar $self) int {
         return 0;
     }
     if (IO::Socket::wait_readable($self) == 0) {
+        $self->{"timed_out"} = 1;
         return -1;
     }
-    my scalar $chunk = core::socket_recv($self->{"sock"}, 8192);
+    $self->{"timed_out"} = 0;
+    my scalar $chunk = core::socket_recv($self->{"sock"}, $want);
     if (!defined($chunk) || core::byte_length("" . $chunk) == 0) {
         $self->{"at_eof"} = 1;
         return 0;
     }
-    $self->{"rbuf"} = $self->{"rbuf"} . $chunk;
+    $self->{"rbuf"} .= $chunk;
     return 1;
 }
 
 func getline(scalar $self) scalar {
+    my int $seen = 0;
     while (1) {
-        my int $at = index($self->{"rbuf"}, "\n");
+        my int $at = core::byte_index($self->{"rbuf"}, "\n", $seen);
+        $seen = core::byte_length($self->{"rbuf"});
         if ($at >= 0) {
             my str $line = core::byte_substr($self->{"rbuf"}, 0, $at + 1);
             $self->{"rbuf"} = core::byte_substr($self->{"rbuf"}, $at + 1, core::byte_length($self->{"rbuf"}) - $at - 1);
@@ -252,7 +292,8 @@ func getlines(scalar $self) array {
 
 func read_bytes(scalar $self, int $n) scalar {
     while (core::byte_length($self->{"rbuf"}) < $n) {
-        my int $got = IO::Socket::fill($self);
+        my int $need = $n - core::byte_length($self->{"rbuf"});
+        my int $got = IO::Socket::fill($self, $need < 8192 ? 8192 : ($need > 262144 ? 262144 : $need));
         if ($got < 0) {
             return undef;
         }
@@ -269,7 +310,7 @@ func read_bytes(scalar $self, int $n) scalar {
 
 func read_some(scalar $self, int $n) scalar {
     if (core::byte_length($self->{"rbuf"}) == 0) {
-        my int $got = IO::Socket::fill($self);
+        my int $got = IO::Socket::fill($self, $n < 8192 ? 8192 : ($n > 262144 ? 262144 : $n));
         if ($got < 0) {
             return undef;
         }

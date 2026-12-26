@@ -35,6 +35,7 @@ tools/stradapp
 tools/strada-fmt
 tools/strada-lint
 tools/strada-forma
+tools/pacco
 tools/strada-lsp
 
 # Generated leak-test C
