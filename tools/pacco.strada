@@ -1311,14 +1311,15 @@ func open_page(str $url) void {
     say("");
     say($url);
     say("");
-    if (core::isatty(1) == 1) {
-        foreach my str $p ("xdg-open", "open") {
-            if (run(["sh", "-c", "command -v " . $p], "", 1)->[0] == 0) {
-                run([$p, $url], "", 1);
-                return;
-            }
-        }
+    # Only where there is a desktop: elsewhere xdg-open starts a text browser
+    # in this terminal. It gets a session of its own, and nobody waits for it.
+    if (core::isatty(1) == 0) { return; }
+    my str $cmd = "";
+    if (core::uname()->{"sysname"} eq "Darwin") { $cmd = "open \"$1\""; }
+    elsif ((core::getenv("DISPLAY") // "") ne "" || (core::getenv("WAYLAND_DISPLAY") // "") ne "") {
+        $cmd = "command -v xdg-open && command -v setsid && setsid xdg-open \"$1\"";
     }
+    if ($cmd ne "") { run(["sh", "-c", "{ " . $cmd . "; } </dev/null >/dev/null 2>&1 &", "sh", $url], "", 1); }
 }
 
 func cmd_publish(str $fork, int $tests) int {
@@ -1366,8 +1367,9 @@ func cmd_publish(str $fork, int $tests) int {
     my str $url = $place . "/new/main?filename=" . url_encode($file) . "&message=" . url_encode($title) . "&value=" . url_encode($text);
     if (length($url) > 7500) { fail("the entry is too long for a web address; use --fork LOGIN"); }
     say("");
-    say("Ready. Open this page while signed in to GitHub, choose \"Propose changes\",");
-    say("then \"Create pull request\":");
+    say("Ready. Open this page in a browser where you are signed in to GitHub. Choose");
+    say("\"Propose changes\" (or \"Commit changes\" and a new branch, when you may write");
+    say("to the registry), then \"Create pull request\":");
     open_page($url);
     return 0;
 }
