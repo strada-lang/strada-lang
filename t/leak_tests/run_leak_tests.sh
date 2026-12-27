@@ -280,6 +280,7 @@ TESTS=(
     "test_net_markup_modules"
     "test_append_and_hash_returns"
     "test_deref_operand_and_detached_refs"
+    "test_removed_element_object_and_ref"
     "test_http_server_cannoli"
     "test_function_attributes"
     "test_operand_hold_throw"

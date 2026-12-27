@@ -1,0 +1,12 @@
+# EXPECT: ~;~;~;~;~;~; ~;~;~;~;~;~; ~;~;~;~;~;~; .~;.~;.~;.~;.~;.~;/~;~;~;~;~;~; ~;~;~;~;~;~; ~;~;~;~;~;~; .~;.~;.~;.~;.~;.~;/~;~;~;~;~;~; ~;~;~;~;~;~; ~;~;~;~;~;~; .~;.~;.~;.~;.~;.~;/
+# While a function was about to be JIT compiled the VM ran a few calls of it
+# through a nested run, and an object that died in one was destroyed late
+package D; func DESTROY($self) { $main::log = $main::log . "~"; }
+package main;
+our $log = "";
+func mk($k) { if ($k == 0) { return bless({ a => 1 }, "D"); } if ($k == 1) { return bless([1], "D"); } my $s = "x"; return bless(\$s, "D"); }
+func two($k) { my %h = (k => mk($k)); my $p = $h{"k"}; %h = (); $p = undef; $log .= ";"; }
+func thr($k) { my $p = mk($k); $p = undef; $log .= ";"; }
+func fou($k) { my @a = (mk($k)); my $p = $a[0]; @a = (); $p = undef; $log .= ";"; }
+func fiv($k) { my @a = (mk($k)); $log .= "."; @a = (); $log .= ";"; }
+func main() int { foreach my $k (0 .. 2) { for (my $i = 0; $i < 6; $i++) { two($k); } $log .= " "; for (my $i = 0; $i < 6; $i++) { thr($k); } $log .= " "; for (my $i = 0; $i < 6; $i++) { fou($k); } $log .= " "; for (my $i = 0; $i < 6; $i++) { fiv($k); } $log .= "/"; } say($log); return 0; }

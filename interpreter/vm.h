@@ -1302,6 +1302,9 @@ typedef struct VM {
     size_t frame_cap;
     int recursion_limit;     /* core::set/get_recursion_limit; 0 = unlimited */
     size_t jit_frame_limit;  /* min(frame_cap, recursion_limit or unlimited): JIT call fast-path bound (vm_frame_limit_update) */
+    size_t dz_base;          /* exec_base of the run in which objects may be destroyed at
+                              * their last reference (vm_dz_poll): 0, or that of a run JIT
+                              * code started for an ordinary call */
     size_t exec_base;        /* frame watermark: vm_execute_call returns when
                               * frame_count pops back to this (re-entrancy) */
     VMProgram *program;

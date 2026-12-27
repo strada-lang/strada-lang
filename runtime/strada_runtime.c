@@ -29859,40 +29859,27 @@ static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, St
  * `inserted` there. A reference to a removed element is pointed at that
  * element's value one last time and forgotten (it keeps the value, as in
  * Perl); references to later elements get their new index. */
-/* a value equal to e that nothing else holds, owned by the caller; e itself
- * when a copy would be seen (weak, tied, or its class has a DESTROY) */
-static StradaValue *elem_detached_value(StradaValue *e) {
-    StradaValue *v = elem_own_value(e);
-    if (v) return v;
-    int cont = (e->type == STRADA_ARRAY || e->type == STRADA_HASH);
-    if (SV_IS_TIED(e) && !cont) { strada_incref(e); return e; }
-    if (e->type == STRADA_REF && (SV_IS_WEAK(e) || (e->flags & STRADA_SVf_ELEM_REF))) { strada_incref(e); return e; }
-    if (!cont && SV_BLESSED(e)
-#ifdef STRADA_CYCLE_GC
-        && cc_sv_may_have_destroy(e)
-#endif
-        ) { strada_incref(e); return e; }
-    v = strada_value_alloc();
-    v->type = STRADA_UNDEF;
-    v->refcount = 1;
-    if (cont) {   /* an array or hash held directly: a reference to it */
-        strada_incref(e);
-        v->type = STRADA_REF;
-        v->value.rv = e;
-        strada_set_may_self_ref(e);
-    } else {
-        strada_copy_payload_into(v, e);
-    }
-    return v;
+/* The variable (a cell, owned by the caller) that references to a departing
+ * element with value e share from here on, as references to `my $x` share its
+ * cell: a store replaces what the cell holds and never writes into e, which
+ * whoever took the element has. */
+static StradaValue *elem_ref_new_cell(StradaValue *e) {
+    StradaValue **slot = strada_cell_alloc();
+    if (e) strada_incref(e);
+    *slot = e ? e : strada_new_undef();
+    return STRADA_CELL_SV_FROM_SLOT(slot);
+}
+static void elem_ref_to_cell(StradaValue *r, StradaValue *cell) {
+    strada_incref(cell);
+    r->value.ptr = (void *)&cell->value.rv;
+    r->flags = (uint16_t)((r->flags & ~STRADA_SVf_ELEM_REF) | STRADA_SVf_CELL_REF);
 }
 static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size_t off, size_t removed, size_t inserted) {
     StradaValue **gone = NULL;
     size_t ngone = 0, cgone = 0;
     StradaValue **drop = NULL;
     size_t ndrop = 0, cdrop = 0;
-    /* The references to an element that goes share a value of their own from
-     * here on: whoever takes the element (shift, splice, a copy of the array)
-     * must not see what is written through them. By removed position. */
+    /* one cell per removed position (elem_ref_new_cell) */
     StradaValue **own = NULL;
     pthread_mutex_lock(&elem_ref_mu);
     for (size_t i = 0; i < elem_ref_cap; i++) {
@@ -29905,11 +29892,10 @@ static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size
             if (!SV_IS_WEAK(r)) {
                 size_t oi = (size_t)e->idx - off;
                 if (!own) own = (StradaValue **)calloc(removed, sizeof(*own));
-                if (!own[oi]) own[oi] = elem_detached_value(cur);
+                if (!own[oi]) own[oi] = elem_ref_new_cell(cur);
                 if (ndrop == cdrop) { cdrop = cdrop ? cdrop * 2 : 8; drop = (StradaValue **)realloc(drop, cdrop * sizeof(*drop)); }
                 drop[ndrop++] = r->value.rv;
-                strada_incref(own[oi]);
-                r->value.rv = own[oi];
+                elem_ref_to_cell(r, own[oi]);
             }
             if (ngone == cgone) { cgone = cgone ? cgone * 2 : 8; gone = (StradaValue **)realloc(gone, cgone * sizeof(*gone)); }
             gone[ngone++] = r;
@@ -29951,16 +29937,15 @@ static __attribute__((noinline, cold)) void elem_ref_key_gone(StradaHash *hv, co
         found[nf++] = e->ref;
     }
     pthread_mutex_unlock(&elem_ref_mu);
-    StradaValue *own = NULL;   /* what the references share from here on (elem_ref_moved) */
+    StradaValue *own = NULL;   /* the cell they share from here on */
     for (size_t i = 0; i < nf; i++) {
         StradaValue *r = found[i];
         elem_ref_sync(r);
         elem_ref_forget(r);
         if (!SV_IS_WEAK(r)) {
             StradaValue *old = r->value.rv;
-            if (!own) own = elem_detached_value(old);
-            strada_incref(own);
-            r->value.rv = own;
+            if (!own) own = elem_ref_new_cell(old);
+            elem_ref_to_cell(r, own);
             if (old) strada_decref(old);
         }
         strada_decref(r);

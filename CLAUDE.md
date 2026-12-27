@@ -5348,12 +5348,17 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     runs. `$$r OP= E` reads the target after E; `$$r = E` and `@{$r} = E` run
     E before reading `$r`. References to an element that has left its
     container (shift, pop, splice, delete, `@a = LIST`, `@$r = LIST`) share
-    one variable of their own: compiled `elem_detached_value` (writing through
-    the reference used to change the value `shift` had returned), VM
+    one variable from then on: compiled a cell, as `\$x` has
+    (`elem_ref_new_cell`; writing through the reference used to change the
+    value `shift` had returned, and an object lost its `DESTROY`), VM
     `vm_elem_ref_join` and `vm_elem_refs_hash_cleared`. A new way of emptying
     a container must call `ELEM_REF_MOVED` / `ELEM_REF_KEY_GONE` or the VM's
-    twins first. Kept: a removed value whose class has a `DESTROY` and that is
-    not an array or hash is not copied. Tests:
+    twins first. VM: calls that JIT code makes through a run of its own (the
+    callee is not compiled yet) destroy objects at once, as direct calls do
+    (`vm_jit_execute_call`, `VM.dz_base`). `strada-interp` on
+    `stack_overflow.strada` ends in SIGSEGV with a message, as the compiled
+    program does: the test recurses for ever with the limit off. Tests:
+    `removed_element_object_and_ref`, `vm_destroy_while_jit_warms_up`,
     `deref_operand_and_detached_refs`, `t/late_read_matrix` (`$$r` rows).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls

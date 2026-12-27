@@ -5,7 +5,8 @@
 # Typical use, from the repository root, once per binary with FLAGS "" and "--no-jit":
 #   interpreter/test/dz_check/corpus.sh BIN "" interpreter/test/*.strada examples/*.strada t/bugfix_tests/*.strada
 # One program ends in a crash on purpose (with the JIT) and is not a finding:
-# t/bugfix_tests/stack_overflow.strada.
+# t/bugfix_tests/stack_overflow.strada (it turns the recursion limit off and
+# recurses for ever; the compiled program dies the same way).
 bin=$1; flags=$2; shift 2
 n=0; bad=0
 for f in "$@"; do

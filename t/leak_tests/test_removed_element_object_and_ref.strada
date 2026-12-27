@@ -1,0 +1,25 @@
+# References to removed elements that hold objects with a DESTROY
+package D; func DESTROY($self) { $main::log = $main::log . "~"; }
+package main;
+our $log = "";
+func arr($how, $k) {
+    my @a = (make($k), "z"); my $e = \$a[0]; my $f = \$a[0]; my $p;
+    if ($how == 0) { $p = shift(@a); } elsif ($how == 1) { my @g = splice(@a, 0, 1); $p = $g[0]; @g = (); } elsif ($how == 2) { $p = $a[0]; @a = (); }
+    else { pop(@a); $p = pop(@a); }
+    $$e = 9; $log .= ref($p) . $$f; $$f .= "x"; $log .= $$e; $p = undef; $log .= ";";
+}
+func hsh($how, $k) {
+    my %h = (k => make($k)); my $e = \$h{"k"}; my $f = \$h{"k"}; my $p;
+    if ($how == 0) { $p = delete($h{"k"}); } elsif ($how == 1) { $p = $h{"k"}; %h = (); } else { $p = $h{"k"}; my $r = \%h; %$r = (j => 1); }
+    $$e = undef; $log .= ref($p) . (defined($$f) ? "bad" : "u"); $p = undef; $log .= ";";
+}
+func make($k) { my $s = "x"; if ($k == 0) { return bless({ a => 1 }, "D"); } if ($k == 1) { return bless([1], "D"); } if ($k == 2) { return bless(\$s, "D"); } my $f = func { return $s; }; return bless($f, "D"); }
+func keep() { my @a = (make(0)); my $e = \$a[0]; my $f = $e; shift(@a); $log .= "[" . ref($$f) . $$e->{"a"}; $$e->{"a"} = 5; $log .= $$f->{"a"}; $e = undef; $log .= "|"; $f = undef; $log .= "]"; }
+func cyc() { my @a = (make(0)); my $e = \$a[0]; my $o = shift(@a); $o->{"me"} = $e; }
+func main() int {
+    foreach my $k (0 .. 3) { foreach my $h (0 .. 3) { arr($h, $k); } foreach my $h (0 .. 2) { hsh($h, $k); } $log .= " "; }
+    keep(); my @a = ([1], 2); my $e = \$a[0]; my $e2 = \$a[1]; my $p = shift(@a); $log .= ref($e) . ref($$e) . ($e == $e2 ? "same" : "differ"); $$e2++; $log .= $a[0];
+    my @r = (1, 2, 3); my @t = (\$r[0], \$r[2]); my $c = func { my $q = $t[0]; $$q += 5; return $$q; }; @r = reverse(@r); $c->(); $log .= " " . ${$t[0]} . ${$t[1]} . join("", @r);
+    cyc(); core::gc_collect();
+    say($log); return 0;
+}

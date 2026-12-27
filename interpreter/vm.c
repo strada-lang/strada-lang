@@ -2690,7 +2690,7 @@ static size_t vm_collect_finalizer_items(VM *vm, VMFinalizerItem **out_items, in
  * DESTROY early, on an object still in use: build with -DVM_DZ_VERIFY to
  * check every death with a mark pass and every count against the heap.
  *
- * Polls run only in the outermost run of the root VM (exec_base == 0,
+ * Polls run only in the outermost run of the root VM (exec_base == dz_base,
  * gc_pause == 0): inside a nested run C locals of the calling builtin hold
  * values no scan can see. */
 #define VM_DZ_NOHOME ((size_t)-1)
@@ -3399,7 +3399,7 @@ static int vm_dz_in_register(VM *vm, VMObjHeader *h) {
  * one of its slots. */
 #define VM_DZ_SMALL 4
 static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
-    if (vm->dz_busy || vm->exec_base != 0 || vm->gc_pause != 0 || !vm->dz_on) return;
+    if (vm->dz_busy || vm->exec_base != vm->dz_base || vm->gc_pause != 0 || !vm->dz_on) return;
     if (__builtin_expect(g_dz_dead, 0)) { vm_dz_off(); return; }
     size_t top = vm->stack_top;        /* end of the live stack: operands, and the running frame's locals */
     size_t tlb = 0, tle = 0;           /* the running frame's local slots */
@@ -3568,7 +3568,7 @@ static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
  * scope). The caller has written vm->stack_top and the frame's ip and
  * checks has_pending_exc afterwards. */
 static __attribute__((noinline)) void vm_dz_clear_locals(VM *vm, VMValue *locals, int from, int lim) {
-    int direct = vm->exec_base == 0 && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead;
+    int direct = vm->exec_base == vm->dz_base && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead;
     size_t lbase = (size_t)(locals - vm->stack);
     for (int s = lim - 1; s >= from; s--) {
         VMValue old = locals[s];
@@ -3614,7 +3614,7 @@ static __attribute__((noinline)) void vm_dz_clear_locals(VM *vm, VMValue *locals
  * had their home in it die here, last declared first, unless the result is
  * one of them. The caller checks has_pending_exc afterwards. */
 static __attribute__((noinline)) void vm_dz_return(VM *vm, size_t base) {
-    if (!(vm->exec_base == 0 && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead && !vm->has_pending_exc) || vm->stack_top == 0) {
+    if (!(vm->exec_base == vm->dz_base && vm->gc_pause == 0 && !vm->dz_busy && !g_dz_dead && !vm->has_pending_exc) || vm->stack_top == 0) {
         vm_dz_frames_gone_c(vm, base);
         vm_dz_poll(vm);
         return;
@@ -15969,6 +15969,17 @@ static __attribute__((noinline)) void vm_chunk_ensure_dt(VMProgram *prog, VMChun
 }
 
 static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc);
+/* An ordinary call that JIT code makes through a run of its own (the callee
+ * is not compiled yet, or is variadic). Every value of the caller is on the
+ * VM stack, as in a direct call, so objects die in it at their last reference
+ * too; in a run a builtin starts (sort comparator, tie handler) they wait. */
+static VMValue vm_jit_execute_call(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc) {
+    size_t saved = vm->dz_base;
+    if (vm->exec_base == saved) vm->dz_base = vm->frame_count;   /* what the run's exec_base will be */
+    VMValue r = vm_execute_call_cl(vm, func_idx, closure, cargs, cargc, passed_argc);
+    vm->dz_base = saved;
+    return r;
+}
 
 /* Opcode helpers shared by the interpreter and the JIT. */
 /* OP_MAKE_CLOSURE: the cap_count capture values are caps[0..n) (the caller
@@ -17919,7 +17930,7 @@ static __attribute__((noinline)) int vm_jit_call_slow(VM *vm, const VMInsn *di) 
         pargs[fixed] = VM_MAKE_PTR(va);
         vm->stack_top = arg_base;
         vm->pending_call_context = cctx;
-        ret = vm_execute_call_cl(vm, fidx, NULL, pargs, pargc, argc);
+        ret = vm_jit_execute_call(vm, fidx, NULL, pargs, pargc, argc);
         if (pargs != pbuf) free(pargs);
     } else {
         VMValue abuf[16];
@@ -17927,7 +17938,7 @@ static __attribute__((noinline)) int vm_jit_call_slow(VM *vm, const VMInsn *di) 
         if (argc > 0) memcpy(acopy, cargs, (size_t)argc * sizeof(VMValue));
         vm->stack_top = arg_base;
         vm->pending_call_context = cctx;
-        ret = vm_execute_call_cl(vm, fidx, NULL, acopy, argc, argc);
+        ret = vm_jit_execute_call(vm, fidx, NULL, acopy, argc, argc);
         if (acopy != abuf) free(acopy);
     }
     if (vm->has_pending_exc) return VM_JIT_EXC;
@@ -17958,7 +17969,7 @@ static __attribute__((noinline)) int vm_jit_call_closure_slow(VM *vm, const VMIn
     /* the closure stays reachable for the GC through the callee frame */
     vm->stack_top = arg_base;
     vm->pending_call_context = cctx;
-    VMValue ret = vm_execute_call_cl(vm, cl->func_idx, cl, acopy, argc, argc);
+    VMValue ret = vm_jit_execute_call(vm, cl->func_idx, cl, acopy, argc, argc);
     if (acopy != abuf) free(acopy);
     if (vm->has_pending_exc) return VM_JIT_EXC;
     if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
@@ -18214,7 +18225,7 @@ L_jit_mcall_fidx:
         pargs[fixed] = VM_MAKE_PTR(va);
         vm->stack_top = arg_base;
         vm->pending_call_context = mcall_ctx;
-        ret = vm_execute_call_cl(vm, fidx, NULL, pargs, pargc, total);
+        ret = vm_jit_execute_call(vm, fidx, NULL, pargs, pargc, total);
         if (pargs != pbuf) free(pargs);
     } else {
         VMValue abuf[16];
@@ -18222,7 +18233,7 @@ L_jit_mcall_fidx:
         memcpy(acopy, cargs, (size_t)total * sizeof(VMValue));
         vm->stack_top = arg_base;
         vm->pending_call_context = mcall_ctx;
-        ret = vm_execute_call_cl(vm, fidx, NULL, acopy, total, total);
+        ret = vm_jit_execute_call(vm, fidx, NULL, acopy, total, total);
         if (acopy != abuf) free(acopy);
     }
     if (vm->has_pending_exc) return VM_JIT_EXC;
