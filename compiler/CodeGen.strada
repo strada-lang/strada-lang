@@ -496,6 +496,9 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"cand_boxed_vars"} = {}; # Candidate variables captured by nested closures in current function
     $cg{"active_boxed_vars"} = {}; # Active __cell_<name> variables in current lexical scope
     $cg{"file_globals"} = {};    # File-level my global C names
+    $cg{"our_types"} = {};       # registry key of a typed `our` scalar -> 1 int, 2 num
+    $cg{"file_int_vars"} = {};   # file-level `my int` / `my num` scalars, by C name
+    $cg{"file_num_vars"} = {};
     $cg{"file_my_vars"} = {};    # File-level `my` variables (not consts): assignable by any function
     $cg{"try_depth"} = 0;        # Track nesting depth in try blocks (for proper cleanup on return)
     $cg{"catch_cleanup_count"} = 0;  # Track catch vars on cleanup stack (for proper cleanup on throw)
@@ -5564,6 +5567,88 @@ func our_shadow_mark(scalar $cg) int {
     return 0 + $cg->{"our_shadow_n"};
 }
 
+# `our int $x` / `our num $x` hold values of that type, as `my int $x` does:
+# 1 = int, 2 = num, 0 = anything. Keyed by the registry key; the declarations
+# are collected before any function is generated (collect_global_types).
+func our_type(scalar $cg, str $key) int {
+    return $cg->{"our_types"}->{$key} + 0;
+}
+
+# The opening of the call that stores into an `our` variable
+func our_set_open(scalar $cg, str $key) str {
+    my int $t = our_type($cg, $key);
+    if ($t == 1) { return "strada_global_set_int_cstr(" . c_str_lit($key); }
+    if ($t == 2) { return "strada_global_set_num_cstr(" . c_str_lit($key); }
+    return "strada_global_set_cstr(" . c_str_lit($key);
+}
+
+# An owned value about to be stored that is also the value of the expression
+func our_conv(scalar $cg, str $key, str $v) str {
+    my int $t = our_type($cg, $key);
+    if ($t == 1) { return $v . " = strada_int_value_take(" . $v . "); "; }
+    if ($t == 2) { return $v . " = strada_num_value_take(" . $v . "); "; }
+    return "";
+}
+
+# The value stored into a scalar of type $t: 'a' is a character code for an
+# int, and + - * between ints wrap, as for a local variable
+func gen_typed_rhs(scalar $cg, int $t, scalar $rhs) void {
+    if ($t == 1 && $rhs->{"type"} == NODE_STR_LITERAL() && ($rhs->{"has_char_code"} + 0) == 1) {
+        emit($cg, "STRADA_MAKE_TAGGED_INT(" . c_int64_lit("" . $rhs->{"char_code"}) . ")");
+        return;
+    }
+    if ($t == 1 && is_int_wrap_binop($cg, $rhs) == 1) {
+        emit_int_wrap_binop($cg, $rhs);
+        return;
+    }
+    gen_expression($cg, $rhs);
+}
+
+# The initializer of a file-level `my` scalar
+func gen_file_my_init(scalar $cg, int $var_type, scalar $init) void {
+    my int $t = 0;
+    if ($var_type == TYPE_INT()) { $t = 1; }
+    if ($var_type == TYPE_NUM()) { $t = 2; }
+    if ($t == 0) {
+        gen_expression($cg, $init);
+        return;
+    }
+    if ($t == 1) { emit($cg, "strada_int_value_take("); } else { emit($cg, "strada_num_value_take("); }
+    if (needs_temp_cleanup($cg, $init) == 0) {
+        emit($cg, "strada_copy_scalar_il(");
+        gen_typed_rhs($cg, $t, $init);
+        emit($cg, ")");
+    } else {
+        gen_typed_rhs($cg, $t, $init);
+    }
+    emit($cg, ")");
+}
+
+func collect_global_types(scalar $cg, scalar $globals, int $count) void {
+    my int $i = 0;
+    while ($i < $count) {
+        my scalar $gv = $globals->[$i];
+        $i = $i + 1;
+        if (("" . $gv->{"sigil"}) ne "$") { next; }
+        my int $t = 0;
+        if ($gv->{"var_type"} == TYPE_INT()) { $t = 1; }
+        if ($gv->{"var_type"} == TYPE_NUM()) { $t = 2; }
+        if ($t == 0) { next; }
+        if ($gv->{"type"} == NODE_OUR_DECL()) {
+            $cg->{"our_types"}->{resolve_our_decl_key($gv, "" . $gv->{"package"})} = $t;
+        } elsif ($gv->{"type"} == NODE_VAR_DECL()) {
+            if ($t == 1) { $cg->{"file_int_vars"}->{escape_c_keyword($gv->{"name"})} = 1; }
+            else { $cg->{"file_num_vars"}->{escape_c_keyword($gv->{"name"})} = 1; }
+        }
+    }
+}
+
+# A function starts with the types of the file-level `my` variables
+func reset_type_vars(scalar $cg) void {
+    $cg->{"int_vars"} = copy_type_map($cg->{"file_int_vars"});
+    $cg->{"num_vars"} = copy_type_map($cg->{"file_num_vars"});
+}
+
 func our_shadow_begin(scalar $cg, str $c_name) void {
     my scalar $os_vars = $cg->{"our_vars"};
     my str $os_key = "" . $os_vars->{$c_name};
@@ -6409,11 +6494,12 @@ func bit_res_c(int $sgn, str $op, str $l, str $r) str {
     my str $mk = "strada_new_bits_il(";
     if ($sgn == 1) { $mk = "strada_new_int_il("; }
     if ($o eq "<<") {
-        return $mk . "(" . $r . " < 0 || " . $r . " >= 64) ? 0 : (int64_t)((uint64_t)" . $l . " << " . $r . "))";
+        if ($sgn == 1) { return $mk . "strada_shl64s(" . $l . ", " . $r . "))"; }
+        return $mk . "strada_shl64(" . $l . ", " . $r . "))";
     }
     if ($o eq ">>") {
-        if ($sgn == 1) { return $mk . "(" . $r . " < 0 || " . $r . " >= 64) ? (" . $l . " < 0 ? -1 : 0) : (" . $l . " >> " . $r . "))"; }
-        return $mk . "(" . $r . " < 0 || " . $r . " >= 64) ? 0 : (int64_t)((uint64_t)" . $l . " >> " . $r . "))";
+        if ($sgn == 1) { return $mk . "strada_shr64s(" . $l . ", " . $r . "))"; }
+        return $mk . "strada_shr64u(" . $l . ", " . $r . "))";
     }
     return $mk . $l . " " . $o . " " . $r . ")";
 }
@@ -7041,14 +7127,15 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
             emit($cg, ")))");
             ord_close($cg);
         } elsif ($op eq "<<") {
-            bit_op_prepare($cg, $expr);
+            my str $shl_fn = "strada_shl64";
+            if (bit_op_prepare($cg, $expr) == 1) { $shl_fn = "strada_shl64s"; }
             my int $uid = $cg->{"tmp_counter"} + 0;
             $cg->{"tmp_counter"} = $uid + 1;
             emit($cg, "({ int64_t __shl_l" . $uid . " = ");
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, "; int64_t __shl_r" . $uid . " = ");
             emit_int_operand($cg, $expr->{"right"});
-            emit($cg, "; (__shl_r" . $uid . " < 0 || __shl_r" . $uid . " >= 64) ? (int64_t)0 : (int64_t)((uint64_t)__shl_l" . $uid . " << (int)__shl_r" . $uid . "); })");
+            emit($cg, "; " . $shl_fn . "(__shl_l" . $uid . ", __shl_r" . $uid . "); })");
         } elsif ($op eq ">>") {
             my int $bsg = bit_op_prepare($cg, $expr);
             my int $uid = $cg->{"tmp_counter"} + 0;
@@ -7058,10 +7145,10 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
             emit($cg, "; int64_t __shr_r" . $uid . " = ");
             emit_int_operand($cg, $expr->{"right"});
             if ($bsg == 0) {
-                emit($cg, "; (__shr_r" . $uid . " < 0 || __shr_r" . $uid . " >= 64) ? (int64_t)0 : (int64_t)((uint64_t)__shr_l" . $uid . " >> (int)__shr_r" . $uid . "); })");
+                emit($cg, "; strada_shr64u(__shr_l" . $uid . ", __shr_r" . $uid . "); })");
                 return;
             }
-            emit($cg, "; (__shr_r" . $uid . " < 0 || __shr_r" . $uid . " >= 64) ? (__shr_l" . $uid . " < 0 ? (int64_t)-1 : (int64_t)0) : (__shr_l" . $uid . " >> (int)__shr_r" . $uid . "); })");
+            emit($cg, "; strada_shr64s(__shr_l" . $uid . ", __shr_r" . $uid . "); })");
         } else {
             # Non-inlineable op: fall through to generic handler
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $expr) == 1) {
@@ -7963,7 +8050,7 @@ func gen_raw_int_expr(scalar $cg, scalar $expr, str $cur_pkg) void {
             gen_raw_int_expr($cg, $expr->{"left"}, $cur_pkg);
             emit($cg, "; int64_t __rsr" . $sid . " = ");
             gen_raw_int_expr($cg, $expr->{"right"}, $cur_pkg);
-            emit($cg, "; (__rsr" . $sid . " < 0 || __rsr" . $sid . " >= 64) ? (int64_t)0 : (int64_t)((uint64_t)__rsl" . $sid . " << (int)__rsr" . $sid . "); })");
+            emit($cg, "; strada_shl64s(__rsl" . $sid . ", __rsr" . $sid . "); })");
             return;
         }
         if ($op eq ">>") {
@@ -7973,7 +8060,7 @@ func gen_raw_int_expr(scalar $cg, scalar $expr, str $cur_pkg) void {
             gen_raw_int_expr($cg, $expr->{"left"}, $cur_pkg);
             emit($cg, "; int64_t __rrr" . $sid . " = ");
             gen_raw_int_expr($cg, $expr->{"right"}, $cur_pkg);
-            emit($cg, "; (__rrr" . $sid . " < 0 || __rrr" . $sid . " >= 64) ? (__rrl" . $sid . " < 0 ? (int64_t)-1 : (int64_t)0) : (__rrl" . $sid . " >> (int)__rrr" . $sid . "); })");
+            emit($cg, "; strada_shr64s(__rrl" . $sid . ", __rrr" . $sid . "); })");
             return;
         }
         if ($op eq "%") {

@@ -314,8 +314,8 @@ func gen_unboxed_compound_overload(scalar $cg, scalar $target, scalar $rhs, str 
         elsif ($op eq "&=") { emit($cg, $uvn . " = (int64_t)((uint64_t)" . $uvn . " & (uint64_t)__uco_ri); "); }
         elsif ($op eq "|=") { emit($cg, $uvn . " = (int64_t)((uint64_t)" . $uvn . " | (uint64_t)__uco_ri); "); }
         elsif ($op eq "^=") { emit($cg, $uvn . " = (int64_t)((uint64_t)" . $uvn . " ^ (uint64_t)__uco_ri); "); }
-        elsif ($op eq "<<=") { emit($cg, $uvn . " = (__uco_ri < 0 || __uco_ri >= 64) ? 0 : (int64_t)((uint64_t)" . $uvn . " << __uco_ri); "); }
-        elsif ($op eq ">>=") { emit($cg, $uvn . " = (__uco_ri < 0 || __uco_ri >= 64) ? (" . $uvn . " < 0 ? -1 : 0) : (" . $uvn . " >> __uco_ri); "); }
+        elsif ($op eq "<<=") { emit($cg, $uvn . " = strada_shl64s(" . $uvn . ", __uco_ri); "); }
+        elsif ($op eq ">>=") { emit($cg, $uvn . " = strada_shr64s(" . $uvn . ", __uco_ri); "); }
     } else {
         if ($op eq "+=") { emit($cg, $uvn . " += __uco_rn; "); }
         elsif ($op eq "-=") { emit($cg, $uvn . " -= __uco_rn; "); }
@@ -424,7 +424,7 @@ func emit_subst_target_end_mode(scalar $cg, scalar $tgt, int $own_var) void {
         my str $our_k = "" . $cg->{"our_vars"}->{$vc};
         if (length($our_k) > 0) {
             # strada_global_set_cstr already cleanup-pushes its consumed value
-            emit($cg, "if (__subst_cnt > 0) { strada_global_set_cstr(" . c_str_lit($our_k) . ", __subst_tv); } else { strada_decref(__subst_tv); } strada_new_int(__subst_cnt); })");
+            emit($cg, "if (__subst_cnt > 0) { " . our_set_open($cg, $our_k) . ", __subst_tv); } else { strada_decref(__subst_tv); } strada_new_int(__subst_cnt); })");
             return;
         }
         my str $vref = scalar_var_c_ref($cg, $tgt->{"name"}, $vc);
@@ -1725,11 +1725,11 @@ func gen_assign_node_sf_info(scalar $cg, scalar $expr, scalar $sf_info, scalar $
             } elsif ($op eq "<<=") {
                 emit($cg, "({ int64_t __csf_sh = ");
                 emit_int_operand($cg, $sf_rhs);
-                emit($cg, "; (double)((__csf_sh < 0 || __csf_sh >= 64) ? 0 : (int64_t)((uint64_t)(int64_t)strada_cstruct_get_double(__csf_o, \"" . $sf_name . "\", " . $sf_off . ") << __csf_sh)); })");
+                emit($cg, "; (double)(strada_shl64s((int64_t)strada_cstruct_get_double(__csf_o, \"" . $sf_name . "\", " . $sf_off . "), __csf_sh)); })");
             } elsif ($op eq ">>=") {
                 emit($cg, "({ int64_t __csf_cur = (int64_t)strada_cstruct_get_double(__csf_o, \"" . $sf_name . "\", " . $sf_off . "); int64_t __csf_sh = ");
                 emit_int_operand($cg, $sf_rhs);
-                emit($cg, "; (double)((__csf_sh < 0 || __csf_sh >= 64) ? (__csf_cur < 0 ? -1 : 0) : (__csf_cur >> __csf_sh)); })");
+                emit($cg, "; (double)(strada_shr64s(__csf_cur, __csf_sh)); })");
             } else {
                 emit_num_operand($cg, $sf_rhs);
             }
@@ -1800,11 +1800,11 @@ func gen_assign_node_sf_info(scalar $cg, scalar $expr, scalar $sf_info, scalar $
             } elsif ($op eq "<<=") {
                 emit($cg, "({ int64_t __csf_sh = ");
                 emit_int_operand($cg, $sf_rhs);
-                emit($cg, "; (__csf_sh < 0 || __csf_sh >= 64) ? 0 : (int64_t)((uint64_t)strada_cstruct_get_int(__csf_o, \"" . $sf_name . "\", " . $sf_off . ") << __csf_sh); })");
+                emit($cg, "; strada_shl64s(strada_cstruct_get_int(__csf_o, \"" . $sf_name . "\", " . $sf_off . "), __csf_sh); })");
             } elsif ($op eq ">>=") {
                 emit($cg, "({ int64_t __csf_cur = strada_cstruct_get_int(__csf_o, \"" . $sf_name . "\", " . $sf_off . "); int64_t __csf_sh = ");
                 emit_int_operand($cg, $sf_rhs);
-                emit($cg, "; (__csf_sh < 0 || __csf_sh >= 64) ? (__csf_cur < 0 ? -1 : 0) : (__csf_cur >> __csf_sh); })");
+                emit($cg, "; strada_shr64s(__csf_cur, __csf_sh); })");
             } else {
                 emit_int_operand($cg, $sf_rhs);
             }
@@ -1860,7 +1860,7 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
             }
             return;
         }
-        if ($oa_rt == NODE_VARIABLE() && $oa_rhs->{"sigil"} eq "%") {
+        if (($oa_rt == NODE_VARIABLE() || $oa_rt == NODE_DEREF_SCALAR()) && $oa_rhs->{"sigil"} eq "%") {
             # @arr = %hash -> flatten to a fresh (owned) array. Capture
             # the source first: reading an `our` source emits
             # strada_global_get(), an OWNED ref that must be released
@@ -1956,7 +1956,7 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
         emit_container_replace($cg, $target, "a");
     } else {
         my int $val_type2 = $val->{"type"};
-        if ($val_type2 == NODE_VARIABLE() && $val->{"sigil"} eq "%") {
+        if (($val_type2 == NODE_VARIABLE() || $val_type2 == NODE_DEREF_SCALAR()) && $val->{"sigil"} eq "%") {
             emit($cg, "({ StradaValue *__hfa_s = ");
             gen_expression($cg, $val);
             emit($cg, "; StradaValue *__new_a = strada_hash_to_flat_array(__hfa_s); ");
@@ -2248,7 +2248,7 @@ func gen_assign_node_call(scalar $cg, scalar $expr, scalar $target, str $op, int
     } elsif ($sa_tt == NODE_VARIABLE() && length($sa_our) > 0) {
         emit($cg, "StradaValue *__sa_tv = strada_global_get_cstr(" . c_str_lit($sa_our) . "); ");
         if ($sa_push == 1) { emit($cg, "strada_cleanup_push_slot((StradaValue **)&__sa_tv); "); }
-        emit($cg, "strada_substr_assign_sv(&__sa_tv, __sa_off, __sa_len, __sa_rsv); strada_global_set_cstr(" . c_str_lit($sa_our) . ", __sa_tv); ");
+        emit($cg, "strada_substr_assign_sv(&__sa_tv, __sa_off, __sa_len, __sa_rsv); " . our_set_open($cg, $sa_our) . ", __sa_tv); ");
         if ($sa_push == 1) { emit($cg, "strada_cleanup_pop_decref(__sa_tv); "); }
         else { emit($cg, "strada_decref(__sa_tv); "); }
     } elsif ($sa_tt == NODE_VARIABLE()) {
@@ -2403,10 +2403,10 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         if ($our_push == 1) { emit($cg, "strada_cleanup_pop_decref(__our_old); "); }
         else { emit($cg, "strada_decref(__our_old); "); }
         if ($is_void == 0) {
-            emit($cg, "strada_incref(__our_rhs); ");
+            emit($cg, our_conv($cg, $our_ca_key, "__our_rhs") . "strada_incref(__our_rhs); ");
             if ($our_push == 1) { emit($cg, "strada_cleanup_push(__our_rhs); "); }
         }
-        emit($cg, "strada_global_set_cstr(" . c_str_lit($our_ca_key) . ", __our_rhs); ");
+        emit($cg, our_set_open($cg, $our_ca_key) . ", __our_rhs); ");
         if ($is_void == 0 && $our_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "__our_new = __our_rhs; } ");
         if ($is_void == 1) { emit($cg, "(StradaValue*)NULL; })"); } else { emit($cg, "__our_new; })"); }
@@ -2496,13 +2496,13 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         else { emit($cg, "strada_decref(__our_old); "); }
     }
     if ($is_void == 0) {
-        emit($cg, "strada_incref(__our_new); ");
+        emit($cg, our_conv($cg, $our_ca_key, "__our_new") . "strada_incref(__our_new); ");
         if ($our_push == 1) { emit($cg, "strada_cleanup_push(__our_new); "); }
-        emit($cg, "strada_global_set_cstr(" . c_str_lit($our_ca_key) . ", __our_new); ");
+        emit($cg, our_set_open($cg, $our_ca_key) . ", __our_new); ");
         if ($our_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "__our_new; })");
     } else {
-        emit($cg, "strada_global_set_cstr(" . c_str_lit($our_ca_key) . ", __our_new); (StradaValue*)NULL; })");
+        emit($cg, our_set_open($cg, $our_ca_key) . ", __our_new); (StradaValue*)NULL; })");
     }
     return;
 }
@@ -2697,7 +2697,7 @@ func gen_assign_node_sargc(scalar $cg, scalar $expr, scalar $sargs, int $sargc, 
             if ($sa_push == 1) { emit($cg, "strada_cleanup_push_slot((StradaValue **)&__sa_tv); "); }
             emit($cg, "strada_substr_assign_sv(&__sa_tv, __sa_off, __sa_len, __sa_rsv); ");
             if ($sa_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($sa_our) . ", __sa_tv); ");
+            emit($cg, our_set_open($cg, $sa_our) . ", __sa_tv); ");
         } else {
             my str $sa_ref = scalar_var_c_ref($cg, $sa_tgt->{"name"}, $sa_vc);
             emit($cg, "strada_substr_assign_sv((StradaValue**)&" . $sa_ref . ", __sa_off, __sa_len, __sa_rsv); ");
@@ -2820,12 +2820,26 @@ func gen_assign_node_sargc(scalar $cg, scalar $expr, scalar $sargs, int $sargc, 
     return;
 }
 
+# `$n .= E` on an `int` / `num` variable is `$n = $n . E`, whose value is
+# converted to the type (the append paths would leave the text in it)
+func typed_append_to_assign(scalar $cg, scalar $expr) void {
+    if (("" . $expr->{"op"}) ne ".=") { return; }
+    my scalar $t = $expr->{"target"};
+    if ($t->{"type"} != NODE_VARIABLE() || ("" . $t->{"sigil"}) ne "$") { return; }
+    my str $cn = escape_c_keyword($t->{"name"});
+    if (length("" . $cg->{"our_vars"}->{$cn}) > 0) { return; }
+    if (length("" . $cg->{"int_vars"}->{$cn}) == 0 && length("" . $cg->{"num_vars"}->{$cn}) == 0) { return; }
+    $expr->{"op"} = "=";
+    $expr->{"value"} = ast_new_binary_op(".", ast_new_variable($t->{"name"}, "$"), $expr->{"value"});
+}
+
 func gen_assign_node(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
     my int $is_void = 0;
     if (($expr->{"is_void_stmt"} + 0) == 1) { $is_void = 1; }
     if ($is_void == 1 && ("" . $expr->{"op"}) eq "=") { self_arith_to_compound($cg, $expr); }
+    typed_append_to_assign($cg, $expr);
         my str $op = $expr->{"op"};
         my scalar $target = $expr->{"target"};
         my int $target_type = $target->{"type"};
@@ -2921,23 +2935,23 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     my scalar $our_rhs = $expr->{"value"};
                     if ($is_void == 0) {
                         emit($cg, "({ StradaValue *__gs_v = ");
-                        gen_expression($cg, $our_rhs);
+                        gen_typed_rhs($cg, our_type($cg, $our_key2), $our_rhs);
                         if (needs_temp_cleanup($cg, $our_rhs) == 0) {
                             emit($cg, "; __gs_v = strada_copy_scalar_il(__gs_v)");
                         }
-                        emit($cg, "; strada_incref(__gs_v); ");
+                        emit($cg, "; " . our_conv($cg, $our_key2, "__gs_v") . "strada_incref(__gs_v); ");
                         if (cleanup_push_useful($cg) == 1) {
-                            emit($cg, "strada_cleanup_push(__gs_v); strada_global_set_cstr(" . c_str_lit($our_key2) . ", __gs_v); strada_cleanup_pop(); __gs_v; })");
+                            emit($cg, "strada_cleanup_push(__gs_v); " . our_set_open($cg, $our_key2) . ", __gs_v); strada_cleanup_pop(); __gs_v; })");
                         } else {
-                            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key2) . ", __gs_v); __gs_v; })");
+                            emit($cg, our_set_open($cg, $our_key2) . ", __gs_v); __gs_v; })");
                         }
                     } elsif (needs_temp_cleanup($cg, $our_rhs) == 0) {
                         emit($cg, "({ StradaValue *__gs_v = ");
-                        gen_expression($cg, $our_rhs);
-                        emit($cg, "; __gs_v = strada_copy_scalar_il(__gs_v); strada_global_set_cstr(" . c_str_lit($our_key2) . ", __gs_v); (StradaValue*)NULL; })");
+                        gen_typed_rhs($cg, our_type($cg, $our_key2), $our_rhs);
+                        emit($cg, "; __gs_v = strada_copy_scalar_il(__gs_v); " . our_set_open($cg, $our_key2) . ", __gs_v); (StradaValue*)NULL; })");
                     } else {
-                        emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key2) . ", ");
-                        gen_expression($cg, $our_rhs);
+                        emit($cg, our_set_open($cg, $our_key2) . ", ");
+                        gen_typed_rhs($cg, our_type($cg, $our_key2), $our_rhs);
                         emit($cg, ")");
                     }
                     return;
@@ -2985,7 +2999,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         emit($cg, "strada_incref(__sc_v); ");
                         if ($sc_push == 1) { emit($cg, "strada_cleanup_push(__sc_v); "); }
                     }
-                    emit($cg, "strada_global_set_cstr(" . c_str_lit($sc_our) . ", __sc_v); ");
+                    emit($cg, our_set_open($cg, $sc_our) . ", __sc_v); ");
                     if ($is_void == 0) {
                         if ($sc_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
                         emit($cg, "__sc_v; })");
@@ -3864,13 +3878,13 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     } elsif ($op eq "<<=") {
                         emit($cg, "({ int64_t __ubsr = ");
                         emit_int_operand($cg, $expr->{"value"});
-                        emit($cg, "; " . $ca_bvn . " = (__ubsr < 0 || __ubsr >= 64) ? 0 : (int64_t)((uint64_t)" . $ca_bvn . " << __ubsr); ");
+                        emit($cg, "; " . $ca_bvn . " = strada_shl64s(" . $ca_bvn . ", __ubsr); ");
                         if ($is_void == 1) { emit($cg, "(StradaValue*)NULL; })"); }
                         else { emit($cg, "strada_new_int_il(" . $ca_bvn . "); })"); }
                     } else {
                         emit($cg, "({ int64_t __ubsr = ");
                         emit_int_operand($cg, $expr->{"value"});
-                        emit($cg, "; " . $ca_bvn . " = (__ubsr < 0 || __ubsr >= 64) ? (" . $ca_bvn . " < 0 ? -1 : 0) : (" . $ca_bvn . " >> __ubsr); ");
+                        emit($cg, "; " . $ca_bvn . " = strada_shr64s(" . $ca_bvn . ", __ubsr); ");
                         if ($is_void == 1) { emit($cg, "(StradaValue*)NULL; })"); }
                         else { emit($cg, "strada_new_int_il(" . $ca_bvn . "); })"); }
                     }
@@ -4828,7 +4842,8 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, "; int64_t __shl_r = ");
             emit_int_operand($cg, $expr->{"right"});
-            emit($cg, "; " . $bmk . "(__shl_r < 0 || __shl_r >= 64) ? 0 : (int64_t)((uint64_t)__shl_l << (int)__shl_r)); })");
+            if ($bmk eq "strada_new_int_il(") { emit($cg, "; " . $bmk . "strada_shl64s(__shl_l, __shl_r)); })"); }
+            else { emit($cg, "; " . $bmk . "strada_shl64(__shl_l, __shl_r)); })"); }
         } elsif ($op eq ">>") {
             my int $bsg = bit_op_prepare($cg, $expr);
             emit($cg, "({ int64_t __shr_l = ");
@@ -7023,13 +7038,13 @@ func gen_expression_increment(scalar $cg, scalar $expr) void {
             if ($is_prefix == 1) {
                 if ($inc_push == 1) { emit($cg, "strada_cleanup_pop_decref(__incr_old); "); }
                 else { emit($cg, "strada_decref(__incr_old); "); }
-                emit($cg, "strada_incref(__incr_new); ");
+                emit($cg, our_conv($cg, $incr_our_key, "__incr_new") . "strada_incref(__incr_new); ");
                 if ($inc_push == 1) { emit($cg, "strada_cleanup_push(__incr_new); "); }
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($incr_our_key) . ", __incr_new); ");
+                emit($cg, our_set_open($cg, $incr_our_key) . ", __incr_new); ");
                 if ($inc_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
                 emit($cg, "__incr_new; })");
             } else {
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($incr_our_key) . ", __incr_new); ");
+                emit($cg, our_set_open($cg, $incr_our_key) . ", __incr_new); ");
                 if ($inc_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
                 emit($cg, "__incr_old; })");
             }

@@ -1,0 +1,15 @@
+# EXPECT: &LT;B&GT;|&LT;B&GT;|&lt;b&gt;|&LT;B&gt;|&lt;b&gt;ok|a&amp;b|&LT;I&GT;|5|&lt;b|&lt;&lt;i|&lt;&lt;i
+# Forma, safe mode: {{upper (escape x)}} escaped twice, unlike
+# {{x | escape | upper}}; an ending that truncate adds is still escaped.
+use lib "lib";
+use Forma;
+func r(str $t) str { return Forma::render_string_safe($t, { "x" => "<b>", "y" => "a&b", "e" => "<i" }); }
+func main() int {
+    my array @o = ();
+    push(@o, r("{{x | escape | upper}}"), r("{{upper (escape x)}}"), r("{{escape (escape x)}}"));
+    push(@o, "&LT;B&gt;", r("{{trim (escape x)}}ok"), r("{{lower (escape y)}}"), r("{{upper (lower (escape \"<i>\"))}}"));
+    push(@o, r("{{length (upper \"ab<cd\")}}"), r("{{truncate x 2 \"\"}}"));
+    push(@o, r("{{truncate \"<b>\" 1 e}}"), r("{{truncate (raw \"<b>\") 1 e | escape}}"));
+    say(join("|", @o));
+    return 0;
+}

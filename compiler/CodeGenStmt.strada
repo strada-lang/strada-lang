@@ -13,6 +13,10 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
         $init->{"uc_list"} = 1;
         if ($sigil eq "@") { $init->{"uc_ctx"} = 3; } else { $init->{"uc_ctx"} = 4; }
     }
+    if ($sigil eq "$" && ($var_type == TYPE_INT() || $var_type == TYPE_NUM())) {
+        gen_file_my_init($cg, $var_type, $init);
+        return;
+    }
     my int $is_hash_target = 0;
     if ($sigil eq "%" || $var_type == TYPE_HASH()) { $is_hash_target = 1; }
     my int $is_array_target = 0;
@@ -79,7 +83,7 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
             return;
         }
     }
-    if ($is_array_target == 1 && $it == NODE_VARIABLE() && $init->{"sigil"} eq "@") {
+    if ($is_array_target == 1 && ($it == NODE_VARIABLE() || $it == NODE_DEREF_SCALAR()) && $init->{"sigil"} eq "@") {
         my int $ogi_cl = needs_temp_cleanup($cg, $init);
         emit($cg, "({ StradaValue *__ogi_src = ");
         gen_expression($cg, $init);
@@ -533,7 +537,7 @@ func emit_foreach_writeback(scalar $cg, str $label) void {
 func emit_foreach_init_zero(scalar $cg, str $var_name, str $fe_our_key, int $fe_tie, int $fe_is_int, int $fe_is_num) void {
     emit_indent($cg);
     if (length($fe_our_key) > 0) {
-        emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", strada_new_undef());\n");
+        emit($cg, our_set_open($cg, $fe_our_key) . ", strada_new_undef());\n");
     } elsif ($fe_tie == 1) {
         if ($fe_is_int == 1) {
             emit($cg, "if (!strada_scalar_is_tied(" . $var_name . ")) { strada_decref(" . $var_name . "); " . $var_name . " = strada_new_int(0); }\n");
@@ -1144,7 +1148,7 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                     gen_expression($cg, $init);
                     emit($cg, ")");
                 }
-            } elsif ($init_type == NODE_VARIABLE() && $init->{"sigil"} eq "%") {
+            } elsif (($init_type == NODE_VARIABLE() || $init_type == NODE_DEREF_SCALAR()) && $init->{"sigil"} eq "%") {
                 # Hash-to-array flattening: my array @arr = %hash
                 if (needs_temp_cleanup($cg, $init) == 1) {
                     emit($cg, "({ StradaValue *__hfa_tmp = ");
@@ -1423,14 +1427,14 @@ func gen_statement_our_decl(scalar $cg, scalar $stmt) void {
         }
         if ($stmt->{"init"}) {
             emit_indent($cg);
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", ");
+            emit($cg, our_set_open($cg, $our_key) . ", ");
             emit_our_global_init($cg, $stmt->{"init"}, $sigil, $stmt->{"var_type"});
             emit($cg, ");\n");
         } else {
             emit_indent($cg);
             emit($cg, "{ StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); ");
             emit($cg, "if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { ");
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", " . $new_func . "); ");
+            emit($cg, our_set_open($cg, $our_key) . ", " . $new_func . "); ");
             emit($cg, "} strada_decref(__our_chk); }\n");
         }
         return;
@@ -1439,17 +1443,21 @@ func gen_statement_our_decl(scalar $cg, scalar $stmt) void {
     # Scalar our: register in our_vars for variable reference/assignment interception
     my scalar $our_vars_ref = $cg->{"our_vars"};
     $our_vars_ref->{$c_name} = $our_key;
+    $cg->{"int_vars"}->{$c_name} = "";
+    $cg->{"num_vars"}->{$c_name} = "";
+    if ($stmt->{"var_type"} == TYPE_INT()) { $cg->{"our_types"}->{$our_key} = 1; }
+    if ($stmt->{"var_type"} == TYPE_NUM()) { $cg->{"our_types"}->{$our_key} = 2; }
 
     # If there's an initializer, emit strada_global_set
     if ($stmt->{"init"}) {
         emit_indent($cg);
-        emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", ");
+        emit($cg, our_set_open($cg, $our_key) . ", ");
         if (needs_temp_cleanup($cg, $stmt->{"init"}) == 0) {
             emit($cg, "strada_copy_scalar_il(");
-            gen_expression($cg, $stmt->{"init"});
+            gen_typed_rhs($cg, our_type($cg, $our_key), $stmt->{"init"});
             emit($cg, ")");
         } else {
-            gen_expression($cg, $stmt->{"init"});
+            gen_typed_rhs($cg, our_type($cg, $our_key), $stmt->{"init"});
         }
         emit($cg, ");\n");
     } else {
@@ -1465,7 +1473,7 @@ func gen_statement_our_decl(scalar $cg, scalar $stmt) void {
             emit_indent($cg);
             emit($cg, "{ StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); ");
             emit($cg, "if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { ");
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", " . $o_dflt . "); ");
+            emit($cg, our_set_open($cg, $our_key) . ", " . $o_dflt . "); ");
             emit($cg, "} strada_decref(__our_chk); }\n");
         }
     }
@@ -1488,14 +1496,14 @@ func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
     # the new value)
     if ($var_name eq "_" && $sigil eq "$" && $stmt->{"is_hash_elem"} != 1) {
         emit_indent($cg);
-        emit($cg, "strada_local_save_slot(&_);\n");
-        if ($stmt->{"init"}) {
-            emit_indent($cg);
+        if (!$stmt->{"init"}) { emit($cg, "strada_local_save_slot(&_);\n"); }
+        else {
+            # the new value is computed before the old one is put away
             emit($cg, "{ StradaValue *__lv = ");
             gen_expression($cg, $stmt->{"init"});
             emit($cg, "; ");
             if (needs_temp_cleanup($cg, $stmt->{"init"}) == 0) { emit($cg, "strada_incref(__lv); "); }
-            emit($cg, "StradaValue *__lo = _; _ = __lv; strada_decref(__lo); }\n");
+            emit($cg, "strada_local_save_slot(&_); StradaValue *__lo = _; _ = __lv; strada_decref(__lo); }\n");
         }
         return;
     }
@@ -1608,22 +1616,20 @@ func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
         return;
     }
 
-    # Save current value
+    # The new value is computed first (`local $x = $x . "a"` reads the old
+    # one), then the current value is saved
+    my str $lc_save = "strada_local_save(" . c_str_lit($our_key) . "); ";
     emit_indent($cg);
-    emit($cg, "strada_local_save(" . c_str_lit($our_key) . ");\n");
-
-    # If there's an initializer, set the new value
     if ($stmt->{"init"}) {
-        emit_indent($cg);
-        if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $stmt->{"init"}) == 0) {
-            emit($cg, "{ StradaValue *__lv = ");
-            gen_expression($cg, $stmt->{"init"});
-            emit($cg, "; strada_incref(__lv); strada_global_set_cstr(" . c_str_lit($our_key) . ", __lv); }\n");
-        } else {
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", ");
-            gen_expression($cg, $stmt->{"init"});
-            emit($cg, ");\n");
-        }
+        emit($cg, "{ StradaValue *__lv = ");
+        gen_typed_rhs($cg, our_type($cg, $our_key), $stmt->{"init"});
+        emit($cg, "; ");
+        if (needs_temp_cleanup($cg, $stmt->{"init"}) == 0) { emit($cg, "strada_incref(__lv); "); }
+        emit($cg, $lc_save . our_set_open($cg, $our_key) . ", __lv); }\n");
+    } elsif (our_type($cg, $our_key) != 0) {
+        emit($cg, $lc_save . our_set_open($cg, $our_key) . ", STRADA_MAKE_TAGGED_INT(0));\n");
+    } else {
+        emit($cg, $lc_save . "\n");
     }
     return;
 }
@@ -1821,7 +1827,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
             }
             emit_indent($cg);
             if (length($ds_our_key) > 0) {
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($ds_our_key) . ", __ds_slurp);\n");
+                emit($cg, our_set_open($cg, $ds_our_key) . ", __ds_slurp);\n");
             } else {
                 my str $ds_slurp_ref = scalar_var_c_ref($cg, $var->{"name"}, $name);
                 emit($cg, "strada_decref(" . $ds_slurp_ref . "); " . $ds_slurp_ref . " = __ds_slurp;\n");
@@ -1849,7 +1855,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
             }
             if (length($ds_our_key) > 0) {
                 emit_indent($cg);
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($ds_our_key) . ", " . $ds_el_expr . ");\n");
+                emit($cg, our_set_open($cg, $ds_our_key) . ", " . $ds_el_expr . ");\n");
             } elsif ($is_decl == 0 && $cg->{"uses_tie"} == 1) {
                 emit_indent($cg);
                 emit($cg, "if (strada_scalar_is_tied(" . $ds_ref . ")) {\n");
@@ -2541,7 +2547,7 @@ func gen_statement_foreach_stmt_var_decl_else(scalar $cg, int $fe_sp, int $fe_ti
             emit($cg, "__fe_v = __fe_cv; ");
         }
         if (length($fe_our_key) > 0) {
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", __fe_v); }\n");
+            emit($cg, our_set_open($cg, $fe_our_key) . ", __fe_v); }\n");
         } else {
             emit($cg, "if (strada_scalar_is_tied(" . $var_name . ")) { ");
             if ($fe_sp == 1) { emit($cg, "strada_cleanup_push(__fe_v); "); }
@@ -2559,7 +2565,7 @@ func gen_statement_foreach_stmt_var_decl_else(scalar $cg, int $fe_sp, int $fe_ti
             emit($cg, "strada_array_get(__foreach_av_" . $foreach_id . ", __foreach_i_" . $foreach_id . "); strada_incref(__fe_v); ");
         }
         if (length($fe_our_key) > 0) {
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", __fe_v); }\n");
+            emit($cg, our_set_open($cg, $fe_our_key) . ", __fe_v); }\n");
         } else {
             emit($cg, "strada_decref(" . $var_name . "); " . $var_name . " = __fe_v; }\n");
         }
@@ -2742,7 +2748,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
                 $fr_set_val = "strada_new_num((double)__fr_i_" . $foreach_id . ")";
             }
             if (length($fe_our_key) > 0) {
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", " . $fr_set_val . ");\n");
+                emit($cg, our_set_open($cg, $fe_our_key) . ", " . $fr_set_val . ");\n");
             } elsif ($fe_tie == 1) {
                 emit($cg, "{ StradaValue *__fr_tv = " . $fr_set_val . "; if (strada_scalar_is_tied(" . $var_name . ")) { ");
                 if ($fe_sp == 1) { emit($cg, "strada_cleanup_push(__fr_tv); "); }
@@ -2852,7 +2858,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         if ($fr_restore == 1) {
             emit_indent($cg);
             if (length($fe_our_key) > 0) {
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", __fr_save_" . $foreach_id . ");\n");
+                emit($cg, our_set_open($cg, $fe_our_key) . ", __fr_save_" . $foreach_id . ");\n");
             } else {
                 emit($cg, "strada_decref(" . $var_name . "); " . $var_name . " = __fr_save_" . $foreach_id . ";\n");
             }
@@ -3118,7 +3124,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
     if ($fe_restore == 1) {
         emit_indent($cg);
         if (length($fe_our_key) > 0) {
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($fe_our_key) . ", __fe_save_" . $foreach_id . ");\n");
+            emit($cg, our_set_open($cg, $fe_our_key) . ", __fe_save_" . $foreach_id . ");\n");
         } else {
             emit($cg, "strada_decref(" . $var_name . "); " . $var_name . " = __fe_save_" . $foreach_id . ";\n");
         }
@@ -4763,8 +4769,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         $cg->{"in_main"} = 1;
         $cg->{"c_ret_is_sv"} = 0;
         $cg->{"has_local"} = 0;
-        $cg->{"int_vars"} = {};
-        $cg->{"num_vars"} = {};
+        reset_type_vars($cg);
         $cg->{"struct_vars"} = {};
         if ($cg->{"enable_stack_trace"} == 1) {
             $cg->{"func_tracks_depth"} = 1;
@@ -4913,7 +4918,7 @@ func gen_function(scalar $cg, scalar $fn) void {
                 if ($gvar_type == NODE_OUR_DECL()) {
                     my str $our_key = resolve_our_decl_key($gvar, "" . $gvar->{"package"});
                     if ($init) {
-                        emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", ");
+                        emit($cg, "    " . our_set_open($cg, $our_key) . ", ");
                         emit_our_global_init($cg, $init, $sigil, $var_type);
                         emit($cg, ");\n");
                     } elsif ($sigil eq "@" || $var_type == TYPE_ARRAY()) {
@@ -4923,15 +4928,15 @@ func gen_function(scalar $cg, scalar $fn) void {
                         # only while the global has no value: another unit that declares
                         # the same variable (a later Strada::JIT snippet, a second
                         # library) must not empty it
-                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
+                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
                     } elsif ($sigil eq "%" || $var_type == TYPE_HASH()) {
-                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
+                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
                     } elsif ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $var_type == TYPE_STR()) {
                         # `our int $x;` holds its type's empty value, like `my int $x;`
                         my str $og_dflt = "STRADA_MAKE_TAGGED_INT(0)";
                         if ($var_type == TYPE_NUM()) { $og_dflt = "strada_new_num(0.0)"; }
                         if ($var_type == TYPE_STR()) { $og_dflt = "strada_new_str(\"\")"; }
-                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", " . $og_dflt . "); } strada_decref(__our_chk); }\n");
+                        emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", " . $og_dflt . "); } strada_decref(__our_chk); }\n");
                     }
                     # Register in our_vars for codegen
                     my scalar $our_vars_ref2 = $cg->{"our_vars"};
@@ -4973,7 +4978,11 @@ func gen_function(scalar $cg, scalar $fn) void {
                         $cg->{"struct_vars"}->{$g_cname} = $gst_name;
                     }
                     if ($init) {
-                        gen_expression($cg, $init);
+                        gen_file_my_init($cg, $var_type, $init);
+                    } elsif ($var_type == TYPE_INT()) {
+                        emit($cg, "STRADA_MAKE_TAGGED_INT(0)");
+                    } elsif ($var_type == TYPE_NUM()) {
+                        emit($cg, "strada_new_num(0.0)");
                     } elsif (length($gst_name) > 0 && defined($cg->{"structs"}) && defined($cg->{"structs"}->{$gst_name})) {
                         my int $gst_sz = $cg->{"structs"}->{$gst_name}->{"size"} + 0;
                         emit($cg, "strada_cstruct_new(\"" . $gst_name . "\", " . $gst_sz . ")");
@@ -5279,8 +5288,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         $cg->{"func_param_is_int"} = [];
         $cg->{"func_param_skip_wrap"} = [];
         # Reset int_vars tracking for this function (prevents cross-function leaks)
-        $cg->{"int_vars"} = {};
-        $cg->{"num_vars"} = {};
+        reset_type_vars($cg);
         $cg->{"struct_vars"} = {};
         # Detect "leaf-safe" function bodies: bodies that contain only
         # inline-able operations (arithmetic, comparisons, inline accessor
@@ -5311,6 +5319,8 @@ func gen_function(scalar $cg, scalar $fn) void {
                 $cg->{"func_param_count"} = $pc + 1;
                 # Track int-typed parameters for arithmetic optimization
                 my int $is_int_param = 0;
+                $cg->{"int_vars"}->{$c_param_name} = "";
+                $cg->{"num_vars"}->{$c_param_name} = "";
                 if ($param->{"param_type"} == TYPE_INT()) {
                     $cg->{"int_vars"}->{$c_param_name} = 1;
                     $is_int_param = 1;
@@ -5627,8 +5637,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     $cg->{"try_finally_blocks"} = \@new_try_finally_blocks;
     $cg->{"try_local_marks"} = \@new_try_local_marks;
     $cg->{"has_local"} = 0;
-    $cg->{"int_vars"} = {};
-    $cg->{"num_vars"} = {};
+    reset_type_vars($cg);
     $cg->{"unboxed_int_vars"} = {};
     $cg->{"unboxed_num_vars"} = {};
     $cg->{"safe_str_vars"} = {};
@@ -5682,6 +5691,8 @@ func gen_async_function(scalar $cg, scalar $fn) void {
         my str $ap_c = escape_c_keyword($ap->{"name"});
         my str $ap_sig = "" . $ap->{"sigil"};
         $cg->{"func_locals_seen"}->{$ap_c} = 1;
+        $cg->{"int_vars"}->{$ap_c} = "";
+        $cg->{"num_vars"}->{$ap_c} = "";
         if ($ap->{"param_type"} == TYPE_INT()) {
             $cg->{"int_vars"}->{$ap_c} = 1;
         } elsif ($ap->{"param_type"} == TYPE_NUM()) {
@@ -6382,8 +6393,7 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
             foreach_cleanup_reset($cg);
             our_shadow_restore($cg, 0);
             $cg->{"known_types"} = {};
-            $cg->{"int_vars"} = {};
-            $cg->{"num_vars"} = {};
+            reset_type_vars($cg);
             $cg->{"unboxed_int_vars"} = {};
             $cg->{"unboxed_num_vars"} = {};
             $cg->{"safe_str_vars"} = {};
@@ -6461,8 +6471,7 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
             foreach_cleanup_reset($cg);
             our_shadow_restore($cg, 0);
             $cg->{"known_types"} = {};
-            $cg->{"int_vars"} = {};
-            $cg->{"num_vars"} = {};
+            reset_type_vars($cg);
             $cg->{"unboxed_int_vars"} = {};
             $cg->{"unboxed_num_vars"} = {};
             $cg->{"safe_str_vars"} = {};
@@ -7262,6 +7271,8 @@ func gen_program(scalar $cg, scalar $program) void {
     # Store globals in codegen context for initialization in main
     $cg->{"globals"} = $program->{"globals"};
     $cg->{"global_count"} = $program->{"global_count"};
+
+    if ($global_count > 0) { collect_global_types($cg, $program->{"globals"}, $global_count); }
 
     # Pre-register 'our' variables so function codegen can intercept references
     if ($global_count > 0) {
@@ -8816,7 +8827,7 @@ func gen_global_constructor(scalar $cg) void {
             if ($gvar_type == NODE_OUR_DECL()) {
                 my str $our_key = resolve_our_decl_key($gvar, "" . $gvar->{"package"});
                 if ($init) {
-                    emit($cg, "    strada_global_set_cstr(" . c_str_lit($our_key) . ", ");
+                    emit($cg, "    " . our_set_open($cg, $our_key) . ", ");
                     emit_our_global_init($cg, $init, $sigil, $var_type);
                     emit($cg, ");\n");
                 } elsif ($sigil eq "@" || $var_type == TYPE_ARRAY()) {
@@ -8825,15 +8836,15 @@ func gen_global_constructor(scalar $cg) void {
                     # only while the global has no value: another unit that declares
                     # the same variable (a later Strada::JIT snippet, a second
                     # library) must not empty it
-                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
+                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", strada_new_array()); } strada_decref(__our_chk); }\n");
                 } elsif ($sigil eq "%" || $var_type == TYPE_HASH()) {
-                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
+                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", strada_new_hash()); } strada_decref(__our_chk); }\n");
                 } elsif ($var_type == TYPE_INT() || $var_type == TYPE_NUM() || $var_type == TYPE_STR()) {
                     # `our int $x;` holds its type's empty value, like `my int $x;`
                     my str $og_dflt = "STRADA_MAKE_TAGGED_INT(0)";
                     if ($var_type == TYPE_NUM()) { $og_dflt = "strada_new_num(0.0)"; }
                     if ($var_type == TYPE_STR()) { $og_dflt = "strada_new_str(\"\")"; }
-                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { strada_global_set_cstr(" . c_str_lit($our_key) . ", " . $og_dflt . "); } strada_decref(__our_chk); }\n");
+                    emit($cg, "    { StradaValue *__our_chk = strada_global_get_cstr(" . c_str_lit($our_key) . "); if (!STRADA_IS_TAGGED_INT(__our_chk) && __our_chk->type == STRADA_UNDEF) { " . our_set_open($cg, $our_key) . ", " . $og_dflt . "); } strada_decref(__our_chk); }\n");
                 }
                 # Register in our_vars for codegen
                 my scalar $our_vars_ref3 = $cg->{"our_vars"};
@@ -8878,7 +8889,11 @@ func gen_global_constructor(scalar $cg) void {
                 }
             } else {
                 if ($init) {
-                    gen_expression($cg, $init);
+                    gen_file_my_init($cg, $var_type, $init);
+                } elsif ($var_type == TYPE_INT()) {
+                    emit($cg, "STRADA_MAKE_TAGGED_INT(0)");
+                } elsif ($var_type == TYPE_NUM()) {
+                    emit($cg, "strada_new_num(0.0)");
                 } else {
                     emit($cg, "strada_new_undef()");
                 }

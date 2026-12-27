@@ -3153,14 +3153,7 @@ func parse_primary(scalar $parser) scalar {
                 elsif (!parser_check($parser, "RBRACE")) { parser_expect($parser, "RBRACE"); }
             }
             parser_expect($parser, "RBRACE");
-            $parser->{"ah_seq"} = $parser->{"ah_seq"} + 1;
-            my str $ah_name = "__ahl" . $parser->{"ah_seq"};
-            my scalar $ah_decl = ast_new_var_decl($ah_name, TYPE_HASH(), "%");
-            $ah_decl->{"init"} = $ahl;
-            my scalar $ah_blk = ast_new_block();
-            ast_add_statement($ah_blk, $ah_decl);
-            ast_add_statement($ah_blk, ast_new_expr_stmt(ast_new_ref(ast_new_variable($ah_name, "%"), "%")));
-            return ast_new_do_expr($ah_blk);
+            return parser_hash_of_list($parser, $ahl);
         }
 
         # Parse key => value pairs
@@ -4993,9 +4986,45 @@ func parse_local_decl(scalar $parser) scalar {
         parser_advance($parser);
         $decl->{"init"} = ast_regex_value(parse_expression($parser));
     }
+    if ($sigil ne "$") { $decl->{"init"} = local_container_init($parser, $decl->{"init"}, $sigil); $decl->{"init_list"} = $parser->{"local_list"}; }
 
     parser_expect($parser, "SEMI");
     return $decl;
+}
+
+# local @x = LIST; / local %h = LIST; as a new array or hash made of LIST
+# (it was LIST's own container: a change reached what it came from), an
+# empty one without LIST (it was undef, and a push onto it was lost).
+func local_container_init(scalar $parser, scalar $init, str $sigil) scalar {
+    my scalar $l = $init;
+    if (!$init || $init->{"type"} != NODE_ANON_ARRAY() || $init->{"is_list"} != 1) {
+        $l = ast_new_anon_array();
+        $l->{"is_list"} = 1;
+        if ($init && $init->{"is_empty_list"} != 1) { ast_add_array_elem($l, $init); }
+    }
+    $parser->{"local_list"} = $l;   # what strict types checks
+    my scalar $r = $l;
+    if ($sigil eq "%") { $r = parser_hash_of_list($parser, $l); }
+    else {
+        $parser->{"ah_seq"} = $parser->{"ah_seq"} + 1;
+        $r = parser_cont_of_list("__ahl" . $parser->{"ah_seq"}, $l, TYPE_ARRAY(), "@");
+    }
+    return ast_new_deref_scalar($r, $sigil);
+}
+
+func parser_cont_of_list(str $name, scalar $list, int $type, str $sigil) scalar {
+    my scalar $ah_decl = ast_new_var_decl($name, $type, $sigil);
+    $ah_decl->{"init"} = $list;
+    my scalar $ah_blk = ast_new_block();
+    ast_add_statement($ah_blk, $ah_decl);
+    ast_add_statement($ah_blk, ast_new_expr_stmt(ast_new_ref(ast_new_variable($name, $sigil), $sigil)));
+    return ast_new_do_expr($ah_blk);
+}
+
+# do { my hash %tmp = (LIST); \%tmp; }
+func parser_hash_of_list(scalar $parser, scalar $list) scalar {
+    $parser->{"ah_seq"} = $parser->{"ah_seq"} + 1;
+    return parser_cont_of_list("__ahl" . $parser->{"ah_seq"}, $list, TYPE_HASH(), "%");
 }
 
 func parse_if_stmt(scalar $parser) scalar {

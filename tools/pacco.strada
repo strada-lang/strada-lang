@@ -43,6 +43,7 @@ my str $g_cache = "";
 my int $g_quiet = 0;
 my int $g_yes = 0;
 my int $g_refreshed = 0;
+my str $g_site = "";          # --user / --system: the directory worked in
 my hash %g_fetched = ();      # repositories already brought up to date by this run
 
 # ---------------------------------------------------------------- basics
@@ -61,6 +62,11 @@ func usage() void {
     say("  list                 what is installed");
     say("  verify               are the installed files unchanged?");
     say("");
+    say("With --user or --system these five and list work on packages for every");
+    say("program instead of on a project:");
+    say("  --user               yours: ~/.local/share/strada/site");
+    say("  --system             everybody's: beside Strada's library (needs sudo)");
+    say("");
     say("Making packages:");
     say("  init [NAME]          write a pacco.toml here");
     say("  check                is this directory a good package?");
@@ -74,6 +80,7 @@ func usage() void {
     say("  --cache DIR          downloads (default: ~/.cache/pacco)");
     say("  --fork LOGIN         publish: push the change to LOGIN's fork of the registry");
     say("  --no-tests           check, publish, registry-check: do not run the tests");
+    say("  --user, --system     packages for every program (see above)");
     say("  -y, --yes            publish: do not ask before making and pushing the tag");
     say("  --force              replace installed files that were changed");
     say("  -q, --quiet          only errors and results");
@@ -929,7 +936,7 @@ func install_set(scalar $chosen, int $force) void {
         my scalar $c = $chosen->{$k};
         note("  " . $k . " " . $c->{"version"} . ($c->{"listed"} == 1 ? "" : "  (not in the registry: " . short_repo($c->{"repo"}) . ")"));
     }
-    note("Installed " . plural(scalar(keys(%{$chosen})), "package") . " in " . MODULES);
+    note("Installed " . plural(scalar(keys(%{$chosen})), "package") . " in " . ($g_site eq "" ? "" : $g_site . "/") . MODULES);
 }
 
 # ---------------------------------------------------------------- pacco.toml
@@ -1049,7 +1056,8 @@ func cmd_add(scalar $args, int $force) int {
     if ($unlisted == 1) {
         note("Note: a package from a repository was not looked at by anyone. Read its code.");
     }
-    note("Use the modules with: use lib \"" . MODULES . "\";");
+    if ($g_site eq "") { note("Use the modules with: use lib \"" . MODULES . "\";"); }
+    else { note("Every program can use the modules; no `use lib` is needed."); }
     return 0;
 }
 
@@ -1127,6 +1135,47 @@ func std_lib() str {
     return "";
 }
 
+# --user / --system: work in the directory whose modules every program finds
+# (the driver's site_dirs), which is a project like any other.
+func enter_site(str $place, str $cmd) void {
+    if (index(" add remove install update list verify ", " " . $cmd . " ") < 0) { fail($cmd . " does not take --" . $place); }
+    my str $d = "";
+    if ($place eq "user") {
+        my str $h = "" . (core::getenv("HOME") // "");
+        $d = "" . (core::getenv("XDG_DATA_HOME") // "");
+        if (substr($d, 0, 1) ne "/") {
+            if (substr($h, 0, 1) ne "/") { fail("no home directory"); }
+            $d = $h . "/.local/share";
+        }
+        if (core::geteuid() == 0 && core::is_dir($h) && core::stat($h)->{"uid"} != 0) {
+            fail("--user is for " . $h . ", which is not root's: run it without sudo (or use --system)");
+        }
+        $d .= "/strada/site";
+    } else {
+        $d = std_lib();
+        if ($d eq "") { fail("cannot tell where Strada is installed"); }
+        $d = core::realpath($d);
+        $d =~ s/\/lib\z/\/site/;
+    }
+    my int $reads = ($cmd eq "list" || $cmd eq "verify") ? 1 : 0;
+    if ($reads == 1 && !core::is_dir($d)) { $g_site = $d; return; }
+    if ($reads == 0) {
+        my str $w = $d;
+        while (!core::is_dir($w)) { $w = core::dirname($w); }
+        if (core::access($w, 2) != 0) {
+            fail("cannot write in " . $w . ($place eq "system" ? " (try: sudo pacco " . $cmd . " ... --system)" : ""));
+        }
+        if ($place eq "system") {
+            core::umask(18);          # 022: others must be able to read it
+            # not root's (or, with some sudo set-ups, the user's) own cache
+            if ($g_cache eq "") { $g_cache = $d . "/.cache"; }
+        }
+        make_dir($d);
+    }
+    if (core::chdir($d) != 0) { fail("cannot go to " . $d); }
+    $g_site = $d;
+}
+
 func std_clashes(scalar $content) array {
     my array @bad = ();
     my str $std = std_lib();
@@ -1174,14 +1223,14 @@ func try_package(scalar $content, int $tests) void {
     foreach my str $p (sort(keys(%{$content}))) {
         if ($p !~ /\Alib\/.*\.strada\z/) { next; }
         note("  compile " . $p);
-        if (run([$strada, "--check", @paths, $p], "", 0)->[0] != 0) { push(@bad, $p . " does not compile"); }
+        if (run([$strada, "--check", "--no-site", @paths, $p], "", 0)->[0] != 0) { push(@bad, $p . " does not compile"); }
     }
     if ($tests == 1 && scalar(@bad) == 0 && core::is_dir("t")) {
         my str $bin = cache_dir() . "/test-" . core::getpid();
         foreach my str $t (sort(core::readdir("t"))) {
             if ($t !~ /\A[A-Za-z0-9_.-]+\.strada\z/) { next; }
             note("  test    t/" . $t);
-            my scalar $r = run([$strada, "-O0", @paths, "-o", $bin, "t/" . $t], "", 0);
+            my scalar $r = run([$strada, "-O0", "--no-site", @paths, "-o", $bin, "t/" . $t], "", 0);
             if ($r->[0] == 0) { $r = run([$bin], "", 0); }
             if ($r->[0] != 0) { print($r->[1]); push(@bad, "t/" . $t . " failed"); }
             core::unlink($bin);
@@ -1482,6 +1531,11 @@ func dispatch(str $cmd, scalar $args, scalar $opt) int {
     my hash %least = ("info" => 1, "registry-check" => 1);
     if (exists($most{$cmd}) && $n > $most{$cmd}) { fail($cmd . ": too many arguments"); }
     if ($n < ($least{$cmd} // 0)) { fail($cmd . ": an argument is missing (see pacco --help)"); }
+    if ($opt->{"place"} ne "") {
+        enter_site($opt->{"place"}, $cmd);
+        if (!core::is_dir($g_site)) { say("No packages in " . $g_site . "."); return 0; }
+        if ($cmd eq "list") { note($g_site . ":"); }
+    }
     if ($cmd eq "search") { return cmd_search($args); }
     if ($cmd eq "info") { return cmd_info("" . $args->[0]); }
     if ($cmd eq "add") { return cmd_add($args, $opt->{"force"}); }
@@ -1505,13 +1559,17 @@ func dispatch(str $cmd, scalar $args, scalar $opt) int {
 func main(int $argc, array @argv) int {
     my str $cmd = "";
     my array @args = ();
-    my hash %opt = ("force" => 0, "tests" => 1, "fork" => "");
+    my hash %opt = ("force" => 0, "tests" => 1, "fork" => "", "place" => "");
     for (my int $i = 1; $i < $argc; $i++) {
         my str $a = "" . $argv[$i];
         if ($a eq "-h" || $a eq "--help" || ($cmd eq "" && $a eq "help")) { usage(); return 0; }
         elsif ($a eq "-q" || $a eq "--quiet") { $g_quiet = 1; }
         elsif ($a eq "-y" || $a eq "--yes") { $g_yes = 1; }
         elsif ($a eq "--force") { $opt{"force"} = 1; }
+        elsif ($a eq "--user" || $a eq "--system") {
+            if ($opt{"place"} ne "" && $opt{"place"} ne substr($a, 2)) { say(STDERR, "pacco: --user or --system, not both"); return 2; }
+            $opt{"place"} = substr($a, 2);
+        }
         elsif ($a eq "--no-tests") { $opt{"tests"} = 0; }
         elsif ($a eq "--registry" || $a eq "--cache" || $a eq "--fork") {
             $i++;

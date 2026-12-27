@@ -82,6 +82,9 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
 - **--no-pch**
   Do not use a precompiled runtime header. Without debug information and without LTO (-O0, -O1, -Os, and -M objects), the compile of the generated C uses a precompiled copy of `strada_runtime.h`, kept per compiler and flag set in **STRADA_PCH_CACHE_DIR** (default `~/.cache/strada/pch`). The output is the same either way. **STRADA_PCH=0** in the environment does the same.
 
+- **--no-site**
+  Do not look for modules in the packages installed with **pacco --user** or **pacco --system**.
+
 - **-L** *path*
   Add a library search path with high priority. These paths are searched first when resolving `use`, `import_lib`, `import_object`, and `import_archive` statements.
 

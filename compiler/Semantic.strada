@@ -4875,6 +4875,7 @@ func analyze_statement_local_decl(scalar $ctx, scalar $stmt, int $line) void {
         analyze_expression($ctx, $init_expr);
         if ($ctx->{"strict_types"} == 1 && $stmt->{"is_hash_elem"} != 1 && index($name, "::") < 0 && ($sigil eq "@" || $sigil eq "%")) {
             my int $loc_et = sem_name_elem_type($ctx, $name, $sigil, $line);
+            if (is_valid_node($stmt->{"init_list"}) == 1) { $init_expr = $stmt->{"init_list"}; }
             if ($loc_et > 0 && $sigil eq "@") {
                 sem_check_elem_value($ctx, $loc_et, $init_expr, $name, "@", $line);
             }
@@ -4882,6 +4883,7 @@ func analyze_statement_local_decl(scalar $ctx, scalar $stmt, int $line) void {
                 sem_check_hash_literal($ctx, $loc_et, $init_expr, $name, $line);
             }
         }
+        $stmt->{"init_list"} = 0;   # its nodes are in init too
     }
     return;
 }

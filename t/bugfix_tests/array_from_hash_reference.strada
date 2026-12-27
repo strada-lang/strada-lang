@@ -1,0 +1,15 @@
+# EXPECT: a,x a,x a,x a,x a,x ax ax by x 1 1
+# my @l = %{$r}; was an empty array in compiled programs; my ($k, $v) = %h;
+# took nothing on either backend
+our @g = %{ mk() }; our @c = ();
+func mk() scalar { return { a => "x" }; }
+func main() int {
+    my $r = mk(); my %h = (a => "x"); my $q = { b => $r }; my @o = ();
+    my @l = %{$r}; push(@o, join(",", @l)); my @m = %$r; push(@o, join(",", @m));
+    my @n; @n = %{$q->{"b"}}; push(@o, join(",", @n)); push(@o, join(",", @g)); @c = %{$r}; push(@o, join(",", @c));
+    my ($k, $v) = %{$r}; push(@o, $k . $v); my ($a, $b) = %h; push(@o, $a . $b); $r = { b => "y" }; ($k, $v) = %{$r}; push(@o, $k . $v);
+    $l[1] = "changed"; push(@o, $q->{"b"}->{"a"});
+    my $s = [1]; our @z = @{$s}; push(@z, 2); push(@o, scalar(@{$s})); my @y = @{$s}; push(@y, 2); push(@o, scalar(@{$s}));
+    say(join(" ", @o));
+    return 0;
+}

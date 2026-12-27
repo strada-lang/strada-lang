@@ -1613,6 +1613,13 @@ func ast_new_readline(str $varname) scalar {
 # is_decl is 1 if this is a declaration (has 'my'), 0 for plain assignment
 # var_count is passed explicitly to avoid bootstrap compiler limitations
 func ast_new_destructure(scalar $vars, int $var_count, scalar $init, int $is_decl) scalar {
+    # ($k, $v) = %h: the hash's keys and values, as a list
+    if ($init && ($init->{"type"} == NODE_VARIABLE() || $init->{"type"} == NODE_DEREF_SCALAR()) && ("" . $init->{"sigil"}) eq "%") {
+        my scalar $hl = ast_new_anon_array();
+        $hl->{"is_list"} = 1;
+        ast_add_array_elem($hl, $init);
+        $init = $hl;
+    }
     my scalar $node = ast_new_node(NODE_DESTRUCTURE());
     $node->{"vars"} = $vars;
     $node->{"var_count"} = $var_count;

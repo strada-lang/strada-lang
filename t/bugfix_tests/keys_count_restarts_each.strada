@@ -1,0 +1,10 @@
+# EXPECT: aa aa ab
+# scalar(keys(%h)) restarts each(%h), as keys(%h) does (Perl)
+func main() int {
+    my %h = (a => 1, b => 2); my $r = \%h; my @o = ();
+    my ($k) = each(%h); my $n = scalar(keys(%h)); my ($l) = each(%h); push(@o, $k . $l);
+    keys(%h); ($k) = each(%{$r}); $n = scalar(keys(%{$r})); ($l) = each(%{$r}); push(@o, $k . $l);
+    keys(%h); ($k) = each(%h); $n = scalar(%h); ($l) = each(%h); push(@o, $k . $l);
+    say(join(" ", @o));
+    return 0;
+}

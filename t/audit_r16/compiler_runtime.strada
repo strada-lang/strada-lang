@@ -169,7 +169,7 @@ func test_s3_9_shr() void {
     $b >>= 100;
     my int $c = (100 >> 64);
     my int $d = (100 >> -1);
-    check($a == -1 && $b == -1 && $c == 0 && $d == 0, "S3-9 compiled >> and >>= match");
+    check($a == -1 && $b == -1 && $c == 0 && $d == 200, "S3-9 compiled >> and >>= match");
 }
 
 func main() int {

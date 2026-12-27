@@ -1,0 +1,7 @@
+# COMPILE-ERROR: too few arguments to 'substr'
+# VM-COMPILE-ERROR: too few arguments to 'substr' (got 1)
+# strada-interp said "Undefined function: substr", when the call ran
+func main() int {
+    if (0) { say(substr("abc")); }
+    return 0;
+}

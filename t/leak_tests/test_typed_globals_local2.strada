@@ -1,0 +1,11 @@
+# test_typed_globals_local without a try: the plain generated paths
+our int $n = 1; our $g = "a"; our @l = (1, 2); our %h = (k => "v"); my num $m = 1;
+func work(int $i) scalar {
+    my $r = { a => "x" . $i, b => [1, "s" . $i] };
+    $n = "12z" . $i; $m = "2.5" . $i; $n .= "4";
+    local $g = $g . "b" . $i; local @l = @{$r->{"b"}}; push(@l, "p" . $i); local %h = (%h, %{$r}); $h{"q" . $i} = "w" . $i;
+    my @a = %{$r}; our @z = @{$r->{"b"}}; push(@z, "zz" . $i); @l = %{$r}; my ($k, $v) = %{$r};
+    $r->{"a"} .= "one" . $i; $r->{"b"}[1] .= "two" . $i; local $_ = "t" . $i; local $n; local @l;
+    return $r->{"a"} . scalar(@a) . $k . scalar(keys(%h)) . $g;
+}
+func main() int { my int $t = 0; for (my int $i = 0; $i < 60; $i++) { $t += length(work($i)); } say($t . $g . scalar(@l)); return 0; }

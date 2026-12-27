@@ -38,6 +38,9 @@ tools/strada-forma
 tools/pacco
 tools/strada-lsp
 
+# Packages installed with pacco --system into this tree
+/site/
+
 # Generated leak-test C
 t/leak_tests/*.c
 

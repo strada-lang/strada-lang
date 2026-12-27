@@ -1,0 +1,21 @@
+# Typed package variables, local with old value / containers, hash to array
+# copies, appends to elements: each path many times, also with a throw.
+our int $n = 1; our num $f = 1.5; our $g = "a"; our @l = (1, 2); our %h = (k => "v"); my int $m = 1;
+func boom(int $i) scalar { if ($i % 3 == 0) { throw "b" . $i; } return "7x" . $i; }
+func work(int $i) scalar {
+    my $r = { a => "x" . $i, b => [1, "s" . $i] };
+    $n = "12z" . $i; $f = "2.5q"; $m = boom($i + 1); $n .= "4"; $m .= "5";
+    local $g = $g . "b" . $i; local @l = @{$r->{"b"}}; push(@l, "p" . $i); local %h = %{$r}; $h{"q" . $i} = "w" . $i;
+    local $_ = "t" . $i;
+    my @a = %{$r}; our @z = @{$r->{"b"}}; push(@z, "zz" . $i); @l = %h; my ($k, $v) = %{$r};
+    $r->{"a"} .= "one" . $i; $r->{"b"}[1] .= boom($i); $r->{"b"}[1] .= "two" . $i; $g .= boom($i + 2);
+    my $c = "c" . $i; my $fn = func () { $c .= "d" . $i; return $c; }; $fn->();
+    local $n = boom($i); local @l = (boom($i + 1), "x" . $i); local $g = boom($i + 2);
+    my $kc = scalar(keys(%h)) + (8 << -1);
+    return $r->{"a"} . $kc . $c . scalar(@a) . $k;
+}
+func main() int {
+    my int $t = 0; my int $c = 0;
+    for (my int $i = 0; $i < 60; $i++) { try { $t += length(work($i)); } catch ($e) { $c++; } }
+    say($t . " " . $c . " " . $g . scalar(@l) . scalar(%h)); return 0;
+}

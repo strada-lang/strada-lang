@@ -258,6 +258,7 @@ typedef struct {
  * run_vm_program): the compiled backend's static call checks apply. Eval and
  * the REPL keep Perl's leniency (extra arguments are ignored). */
 int g_vm_whole_program = 0;
+#include "vm_builtin_min_args.inc"
 /* the program's functions, for try_inline_ctor */
 static StradaValue *g_vm_ast_funcs = NULL;
 static int g_vm_ast_func_count = 0;
@@ -483,15 +484,20 @@ static const char *file_my_lexical_key(const char *name) {
     return best ? best : first_in_file;
 }
 
-/* Registry keys of the scalars declared `our int` / file-level `my int` */
+/* Registry keys of the scalars declared `our int` / `our num` / file-level
+ * `my int` / `my num`, and their types (1 int, 2 num) */
+static unsigned char *g_int_global_types = NULL;
 static char **g_int_globals = NULL;
 static int g_int_global_count = 0;
-static int is_int_global(const char *key) {
-    for (int i = 0; i < g_int_global_count; i++) if (strcmp(g_int_globals[i], key) == 0) return 1;
+static int global_scalar_type(const char *key) {
+    for (int i = 0; i < g_int_global_count; i++) if (strcmp(g_int_globals[i], key) == 0) return g_int_global_types[i];
     return 0;
 }
-static void note_int_global(const char *key) {
-    if (is_int_global(key)) return;
+static int is_int_global(const char *key) { return global_scalar_type(key) == 1; }
+static void note_typed_global(const char *key, int type) {
+    if ((type != 1 && type != 2) || global_scalar_type(key)) return;
+    g_int_global_types = realloc(g_int_global_types, (size_t)(g_int_global_count + 1));
+    g_int_global_types[g_int_global_count] = (unsigned char)type;
     g_int_globals = realloc(g_int_globals, (size_t)(g_int_global_count + 1) * sizeof(char*));
     g_int_globals[g_int_global_count++] = strdup(key);
 }
@@ -500,6 +506,8 @@ static void reset_compiler_globals(void) {
     for (int i = 0; i < g_int_global_count; i++) free(g_int_globals[i]);
     free(g_int_globals);
     g_int_globals = NULL;
+    free(g_int_global_types);
+    g_int_global_types = NULL;
     g_int_global_count = 0;
     g_vm_ast_funcs = NULL;
     g_vm_ast_func_count = 0;
@@ -1398,14 +1406,15 @@ static int try_eval_const_ast(StradaValue *node, VMConstFold *out, int depth) {
             case OP_AST_BIT_OR:  res = l.iv | r.iv; if (res < 0) ok = 0; break;
             case OP_AST_BIT_XOR: res = l.iv ^ r.iv; if (res < 0) ok = 0; break;
             case OP_AST_BIT_SHL:
-                if (r.iv >= 0 && r.iv < 64) {
+                if (r.iv < 0) ok = 0;   /* the other way: at run time */
+                else if (r.iv < 64) {
                     res = (int64_t)((uint64_t)l.iv << (int)r.iv);
                     if (res < 0 || res > VM_INT_MAX) ok = 0;
                 } else res = 0;
                 break;
             case OP_AST_BIT_SHR:
-                if (l.iv < 0) ok = 0;
-                else if (r.iv >= 0 && r.iv < 64) res = l.iv >> (int)r.iv;
+                if (l.iv < 0 || r.iv < 0) ok = 0;
+                else if (r.iv < 64) res = l.iv >> (int)r.iv;
                 else res = 0;
                 break;
             case OP_AST_NUM_EQ: res = (l.iv == r.iv); break;
@@ -1581,6 +1590,23 @@ static void emit_scalar_type_coerce_ex(CompCtx *ctx, int var_type, int preserve_
 
 static void emit_scalar_type_coerce(CompCtx *ctx, int var_type) {
     emit_scalar_type_coerce_ex(ctx, var_type, 0);
+}
+
+static int vm_try_char_code(CompCtx *ctx, StradaValue *v);
+static void vm_int_wrap_prep(CompCtx *ctx, StradaValue *v);
+static int vm_typed_int_arith(CompCtx *ctx, StradaValue *v);
+static void compile_assign_var_rhs(CompCtx *ctx, char sigil, StradaValue *value);
+/* set by compile_void_expr: an assignment whose value nobody reads, so an
+ * append may be made in place (reading the value would mark it shared) */
+static StradaValue *g_void_assign = NULL;
+
+/* the value of `$g = VALUE` for a typed global: as for a local variable */
+static void compile_typed_global_rhs(CompCtx *ctx, int type, StradaValue *value) {
+    if (type == 1 && vm_try_char_code(ctx, value)) return;
+    if (type == 1) vm_int_wrap_prep(ctx, value);
+    compile_assign_var_rhs(ctx, '$', value);
+    if (type == 1 && vm_typed_int_arith(ctx, value)) vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
+    else emit_scalar_type_coerce(ctx, type);
 }
 
 /* C structs (`struct P { int x; str s; }`) are modelled as hashes of their
@@ -3228,6 +3254,7 @@ static void compile_in_place_str_op(CompCtx *ctx, StradaValue *arg0, int is_chop
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)gk);
             }
             emit_in_place_xform(ctx, is_chop);
+            if (slot < 0 && cap < 0) emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
             vm_chunk_emit(ctx->chunk, OP_DUP);
             if (slot >= 0) {
                 vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
@@ -3528,6 +3555,7 @@ static void compile_lvalue_store_slot(CompCtx *ctx, const VMLValueTarget *lv, in
         size_t gk = vm_chunk_add_str_const(ctx->chunk, lv->global_name);
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)val_slot);
+        emit_scalar_type_coerce(ctx, global_scalar_type(lv->global_name));
         if (leave_on_stack) vm_chunk_emit(ctx->chunk, OP_DUP);
         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)gk);
@@ -6390,6 +6418,26 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         StradaValue *args = ast_get(node, "args");
         int argc = (int)ast_int(node, "arg_count");
 
+        /* a builtin with an argument missing, as compiled code reports it
+         * (it was "Undefined function" when the call ran) */
+        if (g_vm_whole_program && name && (bare_bi || strchr(name, ':')) && argc < 8) {
+            int bmin = vm_builtin_min_args(name);
+            if (argc < bmin && resolve_vm_func_idx(ctx, bare_bi ? "" : name) < 0) {
+                int spread = 0;
+                for (int ai = 0; ai < argc && !spread; ai++) {
+                    StradaValue *an = ast_deref(ast_arr_get(args, ai));
+                    if (an && !STRADA_IS_TAGGED_INT(an) && (int)ast_int(an, "type") == NI_SPREAD) spread = 1;
+                }
+                if (!spread) {
+                    fprintf(stderr, "VM compile error (line %d): too few arguments to '%s' (got %d)\n",
+                            (int)ast_int(node, "line"), name, argc);
+                    ctx->errors++;
+                    vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                    break;
+                }
+            }
+        }
+
         /* Built-in: say() / print() */
         if (strcmp(name, "say") == 0 || strcmp(name, "print") == 0) {
             int is_say = (strcmp(name, "say") == 0);
@@ -8769,6 +8817,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                  * strada_av_elem_keeps). Not in a program with tie, where
                  * the element is read first, as before. */
                 int late = vm_node_has_effect(value, 0) && !g_vm_uses_tie;
+                int in_place = g_void_assign && ast_deref(node) == g_void_assign && strcmp(op, ".=") == 0
+                    && !g_vm_uses_tie && !g_prog_has_overloads;
+                size_t ap_done = 0, ap_gone = 0;
+                g_void_assign = NULL;
                 int s_slot = -1, r_slot = -1;
                 if (late) {
                     char sbuf[32], rbuf[32];
@@ -8787,6 +8839,38 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     compile_expr(ctx, value);
                     emit_reset_store_local(ctx, r_slot);
                 }
+                if (in_place) {
+                    if (late) {
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)s_slot);
+                        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                        vm_chunk_emit_u16(ctx->chunk, BUILTIN_ELEM_KEEPS);
+                        vm_chunk_emit(ctx->chunk, 3);
+                        vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
+                        ap_gone = emit_patch_u16(ctx);
+                    } else {
+                        char rbuf[32];
+                        snprintf(rbuf, sizeof(rbuf), "__asg_r%d", d);
+                        r_slot = ctx_get_or_add_local(ctx, rbuf, '$');
+                        compile_expr(ctx, value);
+                        emit_reset_store_local(ctx, r_slot);
+                    }
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)k_slot);
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_ELEM_APPEND);
+                    vm_chunk_emit(ctx->chunk, 3);
+                    vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                    ap_done = emit_patch_u16(ctx);
+                }
 
                 /* Fetch current element */
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
@@ -8796,7 +8880,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_GET : OP_ARRAY_GET);
 
                 /* Evaluate RHS once and apply compound op */
-                if (late) {
+                if (late || in_place) {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
                 } else {
@@ -8808,7 +8892,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 emit_reset_store_local(ctx, v_slot);
 
                 size_t skip_store = 0;
-                if (late) {
+                if (late && !in_place) {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)c_slot);
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
@@ -8830,7 +8914,11 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
                 vm_chunk_emit(ctx->chunk, is_hash ? OP_HASH_SET : OP_ARRAY_SET);
-                if (late) patch_u16(ctx, skip_store, (uint16_t)ctx->chunk->code_len);
+                if (late && !in_place) patch_u16(ctx, skip_store, (uint16_t)ctx->chunk->code_len);
+                if (in_place) {
+                    patch_u16(ctx, ap_done, (uint16_t)ctx->chunk->code_len);
+                    if (late) patch_u16(ctx, ap_gone, (uint16_t)ctx->chunk->code_len);
+                }
 
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
@@ -8990,6 +9078,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         size_t skip_sc = emit_patch_u16(ctx);
                         vm_chunk_emit(ctx->chunk, OP_POP);
                         compile_expr(ctx, value);
+                        if (vsigil[0] == '$') emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
                         vm_chunk_emit(ctx->chunk, OP_DUP);
                         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
@@ -9009,11 +9098,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                         vm_chunk_emit_u16(ctx->chunk, BUILTIN_TIE_ASSIGN);
                         vm_chunk_emit(ctx->chunk, 2);
+                    } else if (strcmp(op, "=") == 0 && vsigil[0] == '$' && global_scalar_type(gkey)) {
+                        compile_typed_global_rhs(ctx, global_scalar_type(gkey), value);
                     } else if (strcmp(op, "=") == 0) {
                         compile_assign_var_rhs(ctx, vsigil[0], value);
                     } else {
                         compile_expr(ctx, value);
                     }
+                    if (cop >= 0 && vsigil[0] == '$') emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
                     vm_chunk_emit(ctx->chunk, OP_DUP);
                     vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
@@ -9056,7 +9148,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                 patch_u16(ctx, skip_sc, (uint16_t)ctx->chunk->code_len);
                 break;
-            } else if (strcmp(op, ".=") == 0) {
+            } else if (strcmp(op, ".=") == 0 && ctx->local_types[slot] == 0) {
                 /* Optimization: if RHS is a string literal, use OP_APPEND_CONST (no alloc) */
                 StradaValue *val_node = ast_deref(value);
                 if (val_node && !STRADA_IS_TAGGED_INT(val_node) &&
@@ -9166,6 +9258,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                         vm_chunk_emit_u16(ctx->chunk, BUILTIN_INCR_VALUE);
                         vm_chunk_emit(ctx->chunk, 2);
+                        if (gkey) emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
                         vm_chunk_emit(ctx->chunk, OP_DUP);
                         vm_chunk_emit(ctx->chunk, store_op);
                         vm_chunk_emit_u16(ctx->chunk, target_idx);
@@ -9178,6 +9271,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                         vm_chunk_emit_u16(ctx->chunk, BUILTIN_INCR_VALUE);
                         vm_chunk_emit(ctx->chunk, 2);
+                        if (gkey) emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
                         vm_chunk_emit(ctx->chunk, store_op);
                         vm_chunk_emit_u16(ctx->chunk, target_idx);
                     }
@@ -10375,7 +10469,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                 int slot = ctx_find_local_sigil(ctx, vname, sc);
                 if (slot >= 0) {
                     StradaValue *value = ast_get(expr, "value");
-                    if (strcmp(op, ".=") == 0) {
+                    if (strcmp(op, ".=") == 0 && ctx->local_types[slot] == 0) {
                         StradaValue *val_node = ast_deref(value);
                         if (val_node && !STRADA_IS_TAGGED_INT(val_node) &&
                             (int)ast_int(val_node, "type") == NI_STR_LITERAL) {
@@ -10518,6 +10612,45 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                     return;
                 }
+                if (sc == '$' && strcmp(op, ".=") == 0 && !g_vm_uses_tie && !g_prog_has_overloads) {
+                    int acap = ctx_resolve_capture(ctx, vname, sc);
+                    const char *agk = acap < 0 ? resolve_global_var_key(ctx, vname) : NULL;
+                    int aty = acap >= 0 ? ctx->captures[acap].var_type : (agk ? global_scalar_type(agk) : 1);
+                    if (aty != 1 && aty != 2) {
+                        char rbuf[32];
+                        int d = ctx->assign_depth++;
+                        snprintf(rbuf, sizeof(rbuf), "__asg_r%d", d);
+                        int r_slot = ctx_get_or_add_local(ctx, rbuf, '$');
+                        size_t gki = agk ? vm_chunk_add_str_const(ctx->chunk, agk) : 0;
+                        uint16_t tix = acap >= 0 ? (uint16_t)acap : (uint16_t)gki;
+                        compile_expr(ctx, ast_get(expr, "value"));
+                        emit_reset_store_local(ctx, r_slot);
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                        if (acap >= 0) {
+                            vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+                            vm_chunk_emit_i64(ctx->chunk, acap);
+                        } else {
+                            vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+                            vm_chunk_emit_u16(ctx->chunk, (uint16_t)gki);
+                        }
+                        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                        vm_chunk_emit_u16(ctx->chunk, acap >= 0 ? BUILTIN_CAPTURE_APPEND : BUILTIN_GLOBAL_APPEND);
+                        vm_chunk_emit(ctx->chunk, 2);
+                        vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                        size_t done = emit_patch_u16(ctx);
+                        vm_chunk_emit(ctx->chunk, acap >= 0 ? OP_LOAD_CAPTURE : OP_LOAD_GLOBAL);
+                        vm_chunk_emit_u16(ctx->chunk, tix);
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                        vm_chunk_emit(ctx->chunk, OP_CONCAT);
+                        vm_chunk_emit(ctx->chunk, acap >= 0 ? OP_STORE_CAPTURE : OP_STORE_GLOBAL);
+                        vm_chunk_emit_u16(ctx->chunk, tix);
+                        patch_u16(ctx, done, (uint16_t)ctx->chunk->code_len);
+                        ctx->assign_depth--;
+                        return;
+                    }
+                }
             }
             if (strcmp(op, "=") == 0) {
                 int is_hash = 0;
@@ -10555,7 +10688,9 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
             }
         }
     }
+    g_void_assign = (expr && !STRADA_IS_TAGGED_INT(expr) && (int)ast_int(expr, "type") == NI_ASSIGN) ? ast_deref(expr) : NULL;
     compile_expr(ctx, expr);
+    g_void_assign = NULL;
     vm_chunk_emit(ctx->chunk, OP_POP);
 }
 
@@ -11027,7 +11162,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         } else if (strncmp(name, "main::", 6) == 0) {
             qname = name + 6;
         }
-        if (sigil && sigil[0] == '$' && (int)ast_int(node, "var_type") == 1) note_int_global(qname);
+        if (sigil && sigil[0] == '$') note_typed_global(qname, (int)ast_int(node, "var_type"));
         /* `our @x` / `our %x`: "@x" / "Pkg::@x" (resolve_global_var_key_sig) */
         char sqbuf[300];
         if (sigil && (sigil[0] == '@' || sigil[0] == '%')) {
@@ -11047,6 +11182,8 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             compile_array_init_expr(ctx, node, init, 1);
         } else if (sigil[0] == '%') {
             compile_hash_init_expr(ctx, node, init, 1);
+        } else if (init && !STRADA_IS_TAGGED_INT(init) && global_scalar_type(qname)) {
+            compile_typed_global_rhs(ctx, global_scalar_type(qname), init);
         } else if (init && !STRADA_IS_TAGGED_INT(init)) {
             compile_expr(ctx, init);
         } else {
@@ -11121,17 +11258,22 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         const char *lkey = normalize_local_global_key(ctx, name, ast_str(node, "our_key"), lbuf, sizeof(lbuf));
         size_t key_idx = vm_chunk_add_str_const(ctx->chunk, lkey);
 
-        /* Save current value */
-        vm_chunk_emit(ctx->chunk, OP_SAVE_GLOBAL);
-        vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
-
-        /* Store new value */
-        if (init && !STRADA_IS_TAGGED_INT(init)) {
+        /* The new value first (`local $x = $x . "a"` reads the old one),
+         * then save the current one and store */
+        int has_init = init && !STRADA_IS_TAGGED_INT(init);
+        if (has_init && global_scalar_type(lkey)) {
+            compile_typed_global_rhs(ctx, global_scalar_type(lkey), init);
+        } else if (has_init) {
             compile_expr(ctx, init);
+        } else if (global_scalar_type(lkey)) {
+            emit_push_int(ctx->chunk, 0);
+            has_init = 1;
         } else {
             vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
         }
-        vm_chunk_emit(ctx->chunk, (init && !STRADA_IS_TAGGED_INT(init)) ? OP_STORE_GLOBAL : OP_INIT_GLOBAL);
+        vm_chunk_emit(ctx->chunk, OP_SAVE_GLOBAL);
+        vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
+        vm_chunk_emit(ctx->chunk, has_init ? OP_STORE_GLOBAL : OP_INIT_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
 
         /* Track for restore on scope exit / return */
@@ -11147,7 +11289,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
          * and register the name for the variable-load fallback. */
         const char *name = ast_str(node, "name");
         register_const_var(name);
-        if ((int)ast_int(node, "var_type") == 1) note_int_global(name);
+        if ((int)ast_int(node, "var_type") == 1) note_typed_global(name, 1);
         StradaValue *init = ast_get(node, "init");
         if (init && !STRADA_IS_TAGGED_INT(init)) {
             compile_expr(ctx, init);
@@ -11733,6 +11875,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)var_cap);
         } else {
             size_t gk = vm_chunk_add_str_const(ctx->chunk, var_gkey);
+            emit_scalar_type_coerce(ctx, global_scalar_type(var_gkey));
             vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)gk);
         }
@@ -12352,6 +12495,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                         const char *gkey = resolve_global_var_key_sig(ctx, vname, vsigil);
                         if (gkey) {
                             size_t gk = vm_chunk_add_str_const(ctx->chunk, gkey);
+                            if (vsigil == '$') emit_scalar_type_coerce(ctx, global_scalar_type(gkey));
                             vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
                             vm_chunk_emit_u16(ctx->chunk, (uint16_t)gk);
                         } else {
@@ -13501,6 +13645,13 @@ VMProgram *vm_compile_program(StradaValue *ast) {
         const char *fname = ast_str(func, "name");
         if (vm_is_redundant_extern_decl(funcs, func_count, func)) continue;
         int existing = vm_program_find_func(prog, fname);
+        if (existing >= 0 && g_vm_whole_program && !((int)ast_int(func, "is_extern") == 1 && (int)ast_int(func, "has_body") != 1)) {
+            /* the second definition used to replace the first silently */
+            const char *dfl = ast_str(func, "file");
+            fprintf(stderr, "%s:%d: error: function '%s' already defined\n", (dfl && dfl[0]) ? dfl : "program",
+                    (int)ast_int(func, "line"), fname);
+            total_errors++;
+        }
         VMChunk *fc = (existing < 0) ? vm_program_add_func(prog, fname) : &prog->funcs[existing];
         int fidx_pass1 = (existing < 0) ? (int)(prog->func_count - 1) : existing;
         const char *fpkg = ast_str(func, "package");

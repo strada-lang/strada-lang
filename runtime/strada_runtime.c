@@ -5075,6 +5075,25 @@ void strada_reserve_sv(StradaValue *sv, int64_t capacity) {
 }
 
 /* Generic size function - works with arrays, hashes, and references to them */
+int64_t strada_shift_slow(int64_t l, int64_t r, int kind) {
+    if (r < 0) {
+        if (r <= -64) return (kind == 3 && l < 0) ? -1 : 0;
+        int n = (int)-r;
+        if (kind == 0) return (int64_t)((uint64_t)l >> n);
+        if (kind == 3) return l >> n;
+        return (int64_t)((uint64_t)l << n);
+    }
+    if (r < 64) return kind == 2 ? l >> r : kind == 1 ? (int64_t)((uint64_t)l >> r) : (int64_t)((uint64_t)l << r);
+    return (kind == 2 && l < 0) ? -1 : 0;
+}
+
+int64_t strada_keys_count(StradaValue *sv) {
+    StradaValue *h = sv;
+    while (h && !STRADA_IS_TAGGED_INT(h) && h->type == STRADA_REF && !strada_is_slot_ref(h)) h = h->value.rv;
+    if (h && !STRADA_IS_TAGGED_INT(h) && h->type == STRADA_HASH && h->value.hv) h->value.hv->iter_index = 0;
+    return strada_size(sv);
+}
+
 int64_t strada_size(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
 
@@ -39808,6 +39827,30 @@ void strada_global_set(StradaValue *name_sv, StradaValue *val) {
     global_set_cstr_core(name ? name : "", val);
     strada_cleanup_pop_decref(val);       /* global_set/hash_set increfs; release caller's ref */
     strada_cleanup_pop_decref(name_sv);   /* Consume name temp */
+}
+
+StradaValue* strada_int_value_take(StradaValue *val) {
+    if (STRADA_IS_TAGGED_INT(val)) return val;
+    strada_cleanup_push(val);            /* an overloaded conversion may throw */
+    int64_t n = strada_to_int(val);
+    strada_cleanup_pop_decref(val);
+    return strada_new_int(n);
+}
+
+StradaValue* strada_num_value_take(StradaValue *val) {
+    if (val && !STRADA_IS_TAGGED_INT(val) && val->type == STRADA_NUM && !val->meta) return val;
+    strada_cleanup_push(val);
+    double d = strada_to_num(val);
+    strada_cleanup_pop_decref(val);
+    return strada_new_num(d);
+}
+
+void strada_global_set_int_cstr(const char *name, StradaValue *val) {
+    strada_global_set_cstr(name, strada_int_value_take(val));
+}
+
+void strada_global_set_num_cstr(const char *name, StradaValue *val) {
+    strada_global_set_cstr(name, strada_num_value_take(val));
 }
 
 void strada_global_set_cstr(const char *name, StradaValue *val) {

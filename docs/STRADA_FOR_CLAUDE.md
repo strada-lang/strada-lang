@@ -73,7 +73,7 @@ my hash %config = ("port" => 8080, "host" => "localhost");
 our int $GLOBAL_COUNTER = 0;
 ```
 
-`local $var = expr;` does dynamic scoping on an `our` variable — the old value is restored at the end of the enclosing block (function body, bare `{ }`, `if`/`elsif`/`else` or loop block; a `local` directly inside a `try` block lasts until the function returns). `local($var) = ...` with parens is not accepted.
+`local $var = expr;` does dynamic scoping on an `our` variable — the old value is restored at the end of the enclosing block (function body, bare `{ }`, `if`/`elsif`/`else` or loop block; a `local` directly inside a `try` block lasts until the function returns). `local($var) = ...` with parens is not accepted. `local @list = LIST;` and `local %opts = LIST;` work the same way (a new container; empty without `= LIST`), and `EXPR` may use the old value (`local $path = $path . "/x";`).
 
 ### Primitive types
 

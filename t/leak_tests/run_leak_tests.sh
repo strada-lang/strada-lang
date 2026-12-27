@@ -221,6 +221,8 @@ TESTS=(
     "test_phase4_stdlib_leaks"
     "test_nesso_orm"
     "test_forma_engine"
+    "test_typed_globals_local"
+    "test_typed_globals_local2"
     "test_phase5_eval_jit_leaks"
     "test_audit_r2_leaks"
     "test_audit_r3_leaks"

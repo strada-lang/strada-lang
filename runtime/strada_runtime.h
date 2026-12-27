@@ -2992,6 +2992,30 @@ void strada_full_profile_write(void);
  * ============================================================ */
 void strada_global_set(StradaValue *name, StradaValue *val);
 void strada_global_set_cstr(const char *name, StradaValue *val);
+
+/* Shifts as in Perl: a negative count shifts the other way, 64 or more
+ * leaves nothing (the sign, for a signed shift to the right). */
+int64_t strada_shift_slow(int64_t l, int64_t r, int kind);   /* 0 <<, 1 >> unsigned, 2 >> signed, 3 << signed */
+static inline int64_t strada_shl64(int64_t l, int64_t r) {
+    return __builtin_expect((uint64_t)r < 64, 1) ? (int64_t)((uint64_t)l << (int)r) : strada_shift_slow(l, r, 0);
+}
+static inline int64_t strada_shl64s(int64_t l, int64_t r) {
+    return __builtin_expect((uint64_t)r < 64, 1) ? (int64_t)((uint64_t)l << (int)r) : strada_shift_slow(l, r, 3);
+}
+static inline int64_t strada_shr64u(int64_t l, int64_t r) {
+    return __builtin_expect((uint64_t)r < 64, 1) ? (int64_t)((uint64_t)l >> (int)r) : strada_shift_slow(l, r, 1);
+}
+static inline int64_t strada_shr64s(int64_t l, int64_t r) {
+    return __builtin_expect((uint64_t)r < 64, 1) ? l >> (int)r : strada_shift_slow(l, r, 2);
+}
+/* scalar(keys(%h)): the count; like keys, it restarts each */
+int64_t strada_keys_count(StradaValue *sv);
+/* `our int $x` / `our num $x`: the value converted to the type (val is
+ * consumed), and the store of it */
+StradaValue* strada_int_value_take(StradaValue *val);
+StradaValue* strada_num_value_take(StradaValue *val);
+void strada_global_set_int_cstr(const char *name, StradaValue *val);
+void strada_global_set_num_cstr(const char *name, StradaValue *val);
 StradaValue* strada_global_get(StradaValue *name);
 StradaValue* strada_global_get_cstr(const char *name);
 StradaValue* strada_global_ref_create(const char *name);

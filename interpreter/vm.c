@@ -8152,8 +8152,8 @@ static __attribute__((noinline)) VMValue vm_bits_op(VM *vm, int op, VMValue a, V
         case OP_BIT_UAND: x &= (uint64_t)y; break;
         case OP_BIT_UOR:  x |= (uint64_t)y; break;
         case OP_BIT_UXOR: x ^= (uint64_t)y; break;
-        case OP_BIT_USHL: x = (y < 0 || y >= 64) ? 0 : x << (int)y; break;
-        case OP_BIT_USHR: x = (y < 0 || y >= 64) ? 0 : x >> (int)y; break;
+        case OP_BIT_USHL: x = (uint64_t)strada_shl64((int64_t)x, (int64_t)y); break;
+        case OP_BIT_USHR: x = (uint64_t)strada_shr64u((int64_t)x, (int64_t)y); break;
         default:          x = ~x; break;
     }
     return vm_box_uint64(x);
@@ -10039,6 +10039,99 @@ static __attribute__((noinline)) const char *vm_qr_new(VMValue pat, VMValue flag
     return NULL;
 }
 
+/* `.=` on something other than a local variable. A text of some length is
+ * kept in a growing buffer, as OP_APPEND_LOCAL does: a buffer nothing else
+ * refers to (`shared` is set by every read that hands the value out) grows in
+ * place. Without it each append copied the whole text. Returns 0, with
+ * nothing changed, for a value that is not plain. */
+static int vm_append_in_place(void *cont, VMValue *loc, VMValue rhs) {
+    VMValue old = *loc;
+    if (VM_IS_PTR(old) && VM_PTR_TYPE(old) != VM_OBJ_STR && VM_PTR_TYPE(old) != VM_OBJ_STRBUF) return 0;
+    if (VM_IS_PTR(rhs) && VM_PTR_TYPE(rhs) != VM_OBJ_STR && VM_PTR_TYPE(rhs) != VM_OBJ_STRBUF) return 0;
+    char rb[64], lb[64];
+    size_t al = 0, el = 0;
+    const char *as = VM_IS_UNDEF(rhs) ? "" : vm_bytes_view(rhs, rb, sizeof(rb), &al);
+    int u8 = VM_IS_PTR(rhs) && ((VMObjHeader*)VM_TO_PTR(rhs))->is_utf8;
+    if (VM_IS_PTR(old) && VM_PTR_TYPE(old) == VM_OBJ_STRBUF && !VM_AS_STRBUF(old)->shared && old != rhs) {
+        VMStrBuf *sb = VM_AS_STRBUF(old);
+        if (sb->len + al >= sb->cap) {
+            size_t nc = (sb->len + al) * 2 + 64;
+            char *nd = realloc(sb->data, nc);
+            if (!nd) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+            sb->data = nd;
+            sb->cap = nc;
+        }
+        if (al > 0) memcpy(sb->data + sb->len, as, al);
+        sb->len += al;
+        sb->data[sb->len] = 0;
+        if (u8) sb->hdr.is_utf8 = 1;
+        return 1;
+    }
+    const char *ex = VM_IS_UNDEF(old) ? "" : vm_bytes_view(old, lb, sizeof(lb), &el);
+    if (el + al < 256) {
+        char sb256[256];
+        if (el > 0) memcpy(sb256, ex, el);
+        if (al > 0) memcpy(sb256 + el, as, al);
+        if (VM_IS_PTR(old) && ((VMObjHeader*)VM_TO_PTR(old))->is_utf8) u8 = 1;
+        vm_dz_slot_set(cont, loc, vm_make_str_flag(sb256, el + al, u8));
+        return 1;
+    }
+    VMStrBuf *sb = malloc(sizeof(VMStrBuf));
+    size_t nc = (el + al) * 2 + 64;
+    char *nd = malloc(nc);
+    if (!sb || !nd) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+    vm_gc_init_hdr(&sb->hdr, VM_OBJ_STRBUF);
+    sb->shared = 0;
+    sb->hdr.is_utf8 = (u8 || (VM_IS_PTR(old) && ((VMObjHeader*)VM_TO_PTR(old))->is_utf8)) ? 1 : 0;
+    sb->cap = nc;
+    sb->data = nd;
+    if (el > 0) memcpy(nd, ex, el);
+    if (al > 0) memcpy(nd + el, as, al);
+    sb->len = el + al;
+    nd[sb->len] = 0;
+    vm_dz_slot_set(cont, loc, VM_MAKE_PTR(sb));
+    return 1;
+}
+
+static __attribute__((noinline)) int vm_append_op(VM *vm, int bid, VMValue *args, int argc) {
+    if (bid == BUILTIN_ELEM_APPEND) {
+        if (argc < 3 || !VM_IS_PTR(args[0])) return 0;
+        if (VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) {
+            VMArray *a = VM_AS_ARRAY(args[0]);
+            if (!VM_IS_UNDEF(a->tied_obj) || !VM_IS_ANY_INT(args[1])) return 0;
+            int64_t i = vm_to_int(args[1]);
+            if (i < 0) i += (int64_t)a->size;
+            if (i < 0 || i >= (int64_t)a->size || (a->holes && a->holes[i])) return 0;
+            return vm_append_in_place(a, &a->items[i], args[2]);
+        }
+        if (VM_PTR_TYPE(args[0]) != VM_OBJ_HASH) return 0;
+        VMHash *h = VM_AS_HASH(args[0]);
+        if (!VM_IS_UNDEF(h->tied_obj) || VM_IS_UNDEF(args[1])) return 0;
+        if (VM_IS_PTR(args[1]) && VM_PTR_TYPE(args[1]) != VM_OBJ_STR) return 0;
+        char kb[64];
+        size_t kl = 0;
+        const char *ks = vm_bytes_view(args[1], kb, sizeof(kb), &kl);
+        VMValue *slot = vm_hash_slot_ptr_n(h, ks, kl);
+        return slot ? vm_append_in_place(h, slot, args[2]) : 0;
+    }
+    if (argc < 2) return 0;
+    if (bid == BUILTIN_CAPTURE_APPEND) {
+        int64_t idx = vm_to_int(args[1]);
+        VMClosure *cl = vm->frame_count > 0 ? vm->frames[vm->frame_count - 1].closure : NULL;
+        if (!cl || idx < 0 || idx >= cl->capture_count) return 0;
+        VMValue cv = cl->captures[idx];
+        if (!VM_IS_PTR(cv) || VM_PTR_TYPE(cv) != VM_OBJ_CELL) return 0;
+        return vm_append_in_place(VM_AS_CELL(cv), &VM_AS_CELL(cv)->val, args[0]);
+    }
+    if (vm->is_worker_vm || vm->workers_head) return 0;
+    char kb[64];
+    size_t kl = 0;
+    const char *ks = vm_bytes_view(args[1], kb, sizeof(kb), &kl);
+    VMHash *gh = vm_gh_for(vm, ks);
+    VMValue *slot = gh ? vm_hash_slot_ptr_n(gh, ks, kl) : NULL;
+    return slot ? vm_append_in_place(gh, slot, args[0]) : 0;
+}
+
 static __attribute__((noinline)) int64_t vm_elem_state_op(VMValue *args, int argc, int keeps_q) {
     VMValue sc = argc >= 1 ? args[0] : VM_UNDEF_VAL;
     int64_t gen = 0, has = 1, plain = 0;
@@ -11819,6 +11912,11 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             /* a compound assignment whose right side runs code (out of
              * line: this function's frame is paid for by every builtin) */
             SP_PUSH(VM_MAKE_INT(vm_elem_state_op(args, argc, bid == BUILTIN_ELEM_KEEPS)));
+            break;
+        case BUILTIN_ELEM_APPEND:
+        case BUILTIN_CAPTURE_APPEND:
+        case BUILTIN_GLOBAL_APPEND:
+            SP_PUSH(VM_MAKE_INT(vm_append_op(vm, bid, args, argc)));
             break;
         case BUILTIN_ELEM_SREF: {
             /* \$a[i] / \$h{k}: a scalar reference to the element's value;
@@ -21972,13 +22070,13 @@ L_resume_frame_ready:;
     CASE(OP_BIT_XOR): { VM_BIT_BIN_OP("^",  lv ^ rv, av ^ bv); }
     CASE(OP_BIT_SHL): {
         VM_BIT_BIN_OP("<<",
-            (rv < 0 || rv >= 64) ? 0 : (int64_t)((uint64_t)lv << (int)rv),
-            (bv < 0 || bv >= 64) ? 0 : (int64_t)((uint64_t)av << (int)bv));
+            strada_shl64s(lv, rv),
+            strada_shl64s(av, bv));
     }
     CASE(OP_BIT_SHR): {
         VM_BIT_BIN_OP(">>",
-            (rv < 0 || rv >= 64) ? (lv < 0 ? -1 : 0) : (lv >> (int)rv),
-            (bv < 0 || bv >= 64) ? (av < 0 ? -1 : 0) : (av >> (int)bv));
+            strada_shr64s(lv, rv),
+            strada_shr64s(av, bv));
     }
     #undef VM_BIT_BIN_OP
     CASE(OP_BIT_UAND):

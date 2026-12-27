@@ -65,6 +65,7 @@ our int $CHECK_CLEANUP_WARN = 0; # --check-cleanup=warn
 our int $CHECK_CLEANUP = 0;   # --check-cleanup / STRADA_CHECK_CLEANUP=1
 our int $NO_LTO = 0;
 our int $NO_PCH = 0;
+our int $NO_SITE = 0;
 our int $DEPS = 0;          # --deps: write a make dependency file
 our str $DEPS_FILE = "";    # --deps=FILE
 our int $DEPS_IFACE = 0;    # --deps-interfaces: a module known by its object depends on the object's interface stamp
@@ -122,6 +123,25 @@ our str $YELLOW = "";
 our str $CYAN = "";
 our str $BOLD = "";
 our str $NC = "";
+
+# Packages installed for every program: `pacco add --user` (the user's own
+# directory) and `pacco add --system` (beside the standard library). They are
+# searched last, so neither a project's modules nor the standard library's
+# can be replaced by them. The user's directory counts only when it belongs
+# to that user or to root.
+func site_dirs(str $home_lib) array {
+    my array @r = ();
+    my str $u = "" . (core::getenv("XDG_DATA_HOME") // "");
+    my str $h = "" . (core::getenv("HOME") // "");
+    if (substr($u, 0, 1) ne "/") { $u = (substr($h, 0, 1) eq "/") ? $h . "/.local/share" : ""; }
+    if ($u ne "") {
+        $u = $u . "/strada/site/pacco_modules";
+        my scalar $st = core::is_dir($u) ? core::stat($u) : undef;
+        if (defined($st) && ($st->{"uid"} == core::geteuid() || $st->{"uid"} == 0)) { push(@r, $u); }
+    }
+    if ($home_lib ne "" && core::is_dir($home_lib . "/site/pacco_modules")) { push(@r, $home_lib . "/site/pacco_modules"); }
+    return @r;
+}
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -563,6 +583,7 @@ func parse_args(array @av) void {
         elsif ($a eq "--full-profile") { $FULL_PROFILE = 1; $i = $i + 1; }
         elsif ($a eq "-fno-lto" || $a eq "--no-lto") { $NO_LTO = 1; $i = $i + 1; }
         elsif ($a eq "--no-pch") { $NO_PCH = 1; $i = $i + 1; }
+        elsif ($a eq "--no-site") { $NO_SITE = 1; $i = $i + 1; }
         elsif ($a eq "--deps") { $DEPS = 1; $i = $i + 1; }
         elsif ($a eq "--deps-interfaces") { $DEPS = 1; $DEPS_IFACE = 1; $i = $i + 1; }
         elsif (length($a) > 7 && substr($a, 0, 7) eq "--deps=") { $DEPS = 1; $DEPS_FILE = substr($a, 7); $i = $i + 1; }
@@ -650,6 +671,7 @@ func usage() void {
     say("  -O LEVEL            0,1,2,3,s,fast  [default: 2; -O2+ enables LTO]");
     say("  --no-lto, -fno-lto  Disable link-time optimization");
     say("  --no-pch            Do not use a precompiled runtime header");
+    say("  --no-site           Do not use packages installed with pacco --user / --system");
     say("  --deps[=FILE]       Write a make dependency file: the output depends on the");
     say("                      input and on every module source the compile resolved");
     say("                      (default FILE: the output with its extension replaced by .d)");
@@ -1447,6 +1469,7 @@ func main() int {
                 if ($DEBUG_SYMBOLS == 1) { @cmd = (@cmd, "-g"); }
                 if ($SHOW_WARNINGS == 1) { @cmd = (@cmd, "-w"); }
                 if ($STRICT_TYPES == 1) { @cmd = (@cmd, "--strict-types"); }
+                if ($NO_SITE == 1) { @cmd = (@cmd, "--no-site"); }
                 my int $di = 0;
                 while ($di < size(@PP_DEFINES)) { @cmd = (@cmd, "-D", $PP_DEFINES[$di]); $di = $di + 1; }
                 my int $lpi = 0;
@@ -1664,6 +1687,7 @@ func main() int {
     while ($lp < size(@LIB_PATHS)) { @sc = (@sc, "-L"); @sc = (@sc, $LIB_PATHS[$lp]); $lp = $lp + 1; }
     $lp = 0;
     while ($lp < size(@LIB_PATHS_LOW)) { @sc = (@sc, "-LL"); @sc = (@sc, $LIB_PATHS_LOW[$lp]); $lp = $lp + 1; }
+    if ($NO_SITE == 0) { foreach my str $sd (site_dirs($HOME_DIR)) { @sc = (@sc, "-LL", $sd); } }
     my int $io = 0;
     while ($io < size(@IMPLICIT_IMPORT_OBJS)) { @sc = (@sc, "--import-object"); @sc = (@sc, $IMPLICIT_IMPORT_OBJS[$io]); $io = $io + 1; }
     $io = 0;
@@ -2858,6 +2882,7 @@ func warm_module_cache(str $deps_file, str $cache_dir, str $cache_key) void {
         core::setenv("STRADA_DEPS_OUT", "");
         my array @cmd = ($SHIM, "-M", "--object");
         if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
+        if ($NO_SITE == 1) { @cmd = (@cmd, "--no-site"); }
         if ($w_hold == 1) { @cmd = (@cmd, "--hold-operands"); }
         my int $di = 0;
         while ($di < size(@PP_DEFINES)) { @cmd = (@cmd, "-D"); @cmd = (@cmd, $PP_DEFINES[$di]); $di = $di + 1; }

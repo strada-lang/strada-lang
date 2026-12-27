@@ -708,6 +708,10 @@ enum {
     BUILTIN_ELEM_KEEPS,   /* (container, key, state): 1 when the update still has an element to
                            * go to: the container's elements were not moved or refilled, and an
                            * element that existed still does */
+    BUILTIN_ELEM_APPEND,  /* (container, key, text): `$h{k} .= text` in place; 1 when done, 0 when
+                           * the ordinary read, concatenate and store must run */
+    BUILTIN_CAPTURE_APPEND, /* (text, capture index): `$x .= text` on a captured variable */
+    BUILTIN_GLOBAL_APPEND,  /* (text, key): the same on a global */
 };
 
 /* Heap object type tag */

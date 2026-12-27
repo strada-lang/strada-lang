@@ -53,7 +53,7 @@ package main;
 
 our str $OUR_S = "ab";
 our int $OUR_N = 10;
-our int $OUR_DEF = undef;
+our $OUR_DEF = undef;
 our scalar $OUR_WEAK = undef;
 our scalar $OUR_FE = undef;
 our int $OUR_FE_I = 0;

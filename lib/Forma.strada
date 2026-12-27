@@ -1760,7 +1760,8 @@ private func eval_literal(scalar $e, scalar $vars) scalar {
 # The arguments of a helper. A registered helper gets values (undef for a
 # missing variable). A built-in one takes its first argument as a value and
 # the others as constants.
-private func eval_args(str $name, scalar $args, scalar $vars) scalar {
+# (from: the arguments before it are left undef for the caller)
+private func eval_args(str $name, scalar $args, scalar $vars, int $from = 0) scalar {
     my array @r = ();
     my int $own = exists($g_forma_helpers{$name}) ? 1 : 0;
     my int $n = scalar(@{$args});
@@ -1768,7 +1769,8 @@ private func eval_args(str $name, scalar $args, scalar $vars) scalar {
     while ($i < $n) {
         my scalar $a = $args->[$i];
         my scalar $v = undef;
-        if ($own == 1) {
+        if ($i < $from) {
+        } elsif ($own == 1) {
             $v = Forma::eval_expr($a, $vars);
         } elsif ($i == 0) {
             $v = Forma::eval_expr($a, $vars);
@@ -1785,6 +1787,12 @@ private func eval_args(str $name, scalar $args, scalar $vars) scalar {
         $i++;
     }
     return \@r;
+}
+
+# next_safe, but text the helper adds (truncate's ending) counts too
+private func result_safe(str $nm, int $safe, scalar $args) int {
+    if ($nm eq "truncate" && $safe == 1 && scalar(@{$args}) > 2 && Forma::to_text($args->[2]) =~ /[&<>"']/) { return 0; }
+    return Forma::next_safe($nm, $safe);
 }
 
 # value | filter | filter: returns [VALUE, SAFE] (SAFE: see emit)
@@ -1818,7 +1826,7 @@ private func eval_filters(scalar $e, scalar $vars) scalar {
             $g_forma_arg_safe = $safe;
             $v = Forma::call_helper($nm, \@args, $vars, $e->{"at"});
             $g_forma_arg_safe = 0;
-            $safe = Forma::next_safe($nm, $safe);
+            $safe = Forma::result_safe($nm, $safe, \@args);
         }
     }
     return [$v, $safe];
@@ -1834,6 +1842,20 @@ private func eval_output(scalar $e, scalar $vars) scalar {
             return [Forma::call_helper($e->{"raw"}, [], $vars, ""), 0];
         }
         return [Forma::path_value($e, $vars), 0];
+    }
+    # {{upper (escape x)}} is {{x | escape | upper}}: what the inner call
+    # escaped is not escaped again
+    if ($x eq "c" && !exists($g_forma_helpers{$e->{"name"}}) && Forma::is_helper($e->{"name"}) == 1 && scalar(@{$e->{"args"}}) > 0) {
+        my str $ix = $e->{"args"}->[0]->{"x"};
+        if ($ix eq "c" || $ix eq "f") {
+            my scalar $in = Forma::eval_output($e->{"args"}->[0], $vars);
+            my scalar $args = Forma::eval_args($e->{"name"}, $e->{"args"}, $vars, 1);
+            $args->[0] = $in->[0];
+            $g_forma_arg_safe = $in->[1];
+            my scalar $r = Forma::call_helper($e->{"name"}, $args, $vars, $e->{"at"});
+            $g_forma_arg_safe = 0;
+            return [$r, Forma::result_safe(lc($e->{"name"}), $in->[1], $args)];
+        }
     }
     my scalar $v = Forma::eval_expr($e, $vars);
     if ($x eq "c" && !exists($g_forma_helpers{$e->{"name"}})) {

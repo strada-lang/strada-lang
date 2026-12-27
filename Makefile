@@ -810,7 +810,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	install -m 644 interpreter/vm_compiler.h $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm.c $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm_compiler.c $(INSTALL_LIB)/interpreter/
-	install -m 644 interpreter/vm_generic_builtins.inc $(INSTALL_LIB)/interpreter/
+	install -m 644 interpreter/vm_generic_builtins.inc interpreter/vm_builtin_min_args.inc $(INSTALL_LIB)/interpreter/
 	@# Auxiliary headers #include'd by strada_runtime.c — required to compile
 	@# strada_runtime.c from the install (e.g. by perla's runtime archive / TCC path).
 	@for h in runtime/*.h; do install -m 644 "$$h" $(INSTALL_LIB)/runtime/; done
@@ -916,10 +916,15 @@ uninstall:
 	rm -f $(INSTALL_BIN)/strada-proftext
 	rm -f $(INSTALL_BIN)/strada-profhtml
 	rm -f $(INSTALL_BIN)/strada-interp
-	rm -rf $(INSTALL_LIB)
+	rm -f $(INSTALL_BIN)/strada-fmt $(INSTALL_BIN)/strada-lint $(INSTALL_BIN)/strada-lsp $(INSTALL_BIN)/strada-forma $(INSTALL_BIN)/pacco
+	@# site/ holds the packages of `pacco add --system`: they are the user's
+	@for f in $(INSTALL_LIB)/*; do case "$$f" in */site) ;; *) echo "rm -rf $$f"; rm -rf "$$f";; esac; done
+	@if [ -d $(INSTALL_LIB)/site ]; then echo "Kept: $(INSTALL_LIB)/site (the packages installed for the whole system)"; \
+	elif [ -d $(INSTALL_LIB) ]; then rmdir $(INSTALL_LIB); fi
 	rm -rf $(INSTALL_DOC)
 	rm -f $(INSTALL_MAN)/stradac.1
 	rm -f $(INSTALL_MAN)/strada.1
+	rm -f $(INSTALL_MAN)/strada-fmt.1 $(INSTALL_MAN)/strada-lint.1 $(INSTALL_MAN)/strada-lsp.1 $(INSTALL_MAN)/strada-forma.1 $(INSTALL_MAN)/pacco.1
 	@echo "✓ Strada uninstalled"
 
 # Clean build artifacts

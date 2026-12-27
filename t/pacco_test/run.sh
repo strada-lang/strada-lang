@@ -214,6 +214,53 @@ want "a link" 1 "a link or a submodule" bash -c "cd '$W/app' && '$PACCO' --regis
 git rm -q lib/link.txt; echo x > lib/LooseThing.o; git add -f lib/LooseThing.o; git commit -qm o; git tag v0.3.2; git push -q origin main v0.3.2
 want "a compiled file" 1 "compiled files are not allowed" bash -c "cd '$W/app' && '$PACCO' --registry '$REG' --cache '$W/cache' add 'file://$W/up/loose.git@v0.3.2'"
 
+# ---- packages for every program: --user and --system
+export HOME="$W/home" XDG_DATA_HOME=""; mkdir -p "$HOME" "$W/any"; cd "$W/any" || exit 1
+printf 'use BaseThing;\nfunc main() int { say(BaseThing::name()); return 0; }\n' > g.strada
+INTERP="$REPO_DIR/interpreter/strada-interp"
+want "nothing for the user yet" 0 "No packages in $HOME/.local/share/strada/site" P list --user
+want "not found before" 1 "cannot find module BaseThing" "$STRADA" --check g.strada
+want "add --user" 0 "Installed 1 package in $HOME/.local/share/strada/site/pacco_modules" P add base --user
+is "the project is untouched" "$(ls)" "g.strada"
+want "a program finds it" 0 "" "$STRADA" -O0 -o g g.strada
+want "and runs" 0 "" ./g
+[ -x "$INTERP" ] && want "strada-interp finds it" 0 "^$(./g)$" "$INTERP" g.strada
+[ -x "$INTERP" ] && want "strada-interp --no-site" 1 "cannot find module" "$INTERP" --no-site g.strada
+want "strada --no-site" 1 "cannot find module BaseThing" "$STRADA" --no-site --check g.strada
+want "list --user" 0 "^base " P list --user
+want "verify --user" 0 "All files are as installed" P verify --user
+mkdir lib; printf 'package BaseThing;\nfunc name() str { return "of the project"; }\n' > lib/BaseThing.strada
+want "the project's module comes first" 0 "" "$STRADA" -O0 -L lib -o g g.strada
+is "the project's module" "$(./g)" "of the project"
+echo 'package TOML; func parse { return 1; }' > "$HOME/.local/share/strada/site/pacco_modules/TOML.strada"
+printf 'use TOML;\nfunc main() int { my $t = TOML::from_toml("a = 1"); say($t->{"a"}); return 0; }\n' > s.strada
+"$STRADA" -O0 -o s s.strada > /dev/null 2>&1; is "Strada's library comes first" "$(./s)" "1"
+want "a changed file" 1 "added: +TOML.strada" P verify --user
+rm "$HOME/.local/share/strada/site/pacco_modules/TOML.strada"
+want "remove --user" 0 "." P remove base --user
+want "gone" 1 "cannot find module BaseThing" "$STRADA" --check g.strada
+want "init --user" 1 "init does not take --user" P init --user
+want "both" 2 "not both" P add base --user --system
+# --system: a copy of the tool in a prefix of its own
+mkdir -p "$W/pre/bin" "$W/pre/lib/strada/lib"; cp "$PACCO" "$W/pre/bin/pacco"
+for f in runtime vendor config.sh stradac.id; do [ -e "$REPO_DIR/$f" ] && ln -s "$REPO_DIR/$f" "$W/pre/lib/strada/$f"; done
+SP() { "$W/pre/bin/pacco" --registry "$REG" "$@"; }
+want "add --system" 0 "Installed 1 package in $W/pre/lib/strada/site/pacco_modules" SP add base --system
+want "a program finds the system's" 0 "" env STRADA_HOME="$W/pre/lib/strada" "$STRADA" -O0 -o g2 g.strada
+is "the system's mode" "$(stat -c %a "$W/pre/lib/strada/site/pacco_modules/BaseThing.strada")" "644"
+if [ -x "$INTERP" ]; then
+    # an installed interpreter finds Strada's library and C headers too
+    cp "$INTERP" "$W/pre/bin/"; cp "$REPO_DIR"/lib/JSON.strada "$W/pre/lib/strada/lib/"
+    printf 'use JSON;\nuse BaseThing;\nfunc main() int { BaseThing::name(); say(JSON::encode([1, "a"])); return 0; }\n' > j.strada
+    want "an installed strada-interp" 0 '^\[1,"a"\]$' "$W/pre/bin/strada-interp" j.strada
+fi
+if [ "$(id -u)" != 0 ]; then
+    chmod a-w "$W/pre/lib/strada/site"
+    want "no permission" 1 "sudo pacco remove" SP remove base --system
+    want "reading needs none" 0 "^base " SP list --system
+    chmod u+w "$W/pre/lib/strada/site"
+fi
+
 # ---- the rest
 mkdir "$W/My New_Thing" && cd "$W/My New_Thing" || exit 1
 want "init" 0 "Wrote pacco.toml" P init

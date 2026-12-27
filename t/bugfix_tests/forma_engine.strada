@@ -173,7 +173,7 @@ func main() int {
     s("safejson", "<script>x({{conf | json}}, '{{name | js}}', {{missing}}, {{u}});</script>{{conf | json}}{{u | json}}<a href={{u}} onclick='a(\"{{u}}\")'>", {conf => {a => "</script>"}, name => "o'k", u => "0123"},
         "<script>x({\"a\":\"\\u003C\\/script\\u003E\"}, 'o\\u0027k', null, \"0123\");</script>{&quot;a&quot;:&quot;&lt;\\/script&gt;&quot;}&quot;0123&quot;<a href=0123 onclick='a(\"0123\")'>");
     s("safehelpers", "{{escape a}}{{nl2br a}}{{a | escape | upper}}{{raw a}}{{default a \"x\"}}{{upper (escape a)}}", {a => "<\n"},
-        "&lt;\n&lt;<br>\n&LT;\n<\n&lt;\n&amp;LT;\n");
+        "&lt;\n&lt;<br>\n&LT;\n<\n&lt;\n&LT;\n");
     s("template", "<script type=\"text/template\"><b>{{a}}</b></script><script>/* {{a}} */ y = a / {{n}} / 2; z = \"{{a}}\";</script><p style='width:{{n}}px'>", {a => "<", n => 4},
         "<script type=\"text/template\"><b>&lt;</b></script><script>/* \\u003C */ y = a / 4 / 2; z = \"\\u003C\";</script><p style='width:4px'>");
     say("forma engine: " . $n_all . " checks, " . $n_bad . " failed");

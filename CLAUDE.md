@@ -1046,6 +1046,15 @@ in a directory and `file://` repositories). A package is a repository with a
   recomputes the entry from the tagged commit and compares the text, so a
   change to its format makes every open pull request fail: change both the
   tool and the entries together.
+- **`--user` / `--system`** (2026-12-27, the user's request): packages for
+  every program, in `~/.local/share/strada/site` and
+  `$STRADA_HOME/site`, each an ordinary project directory that `enter_site`
+  changes into. The driver and strada-interp add their `pacco_modules` as the
+  last search paths (`site_dirs`, the same function in both: change both), so
+  they never replace a project's or Strada's module; `--no-site` leaves them
+  out, which `pacco check` passes. `make uninstall` keeps `site`. Modules
+  only: no commands are installed. An installed strada-interp finds
+  `PREFIX/lib/strada/lib` and the runtime headers since the same day.
 - `solve` takes the locked version first, then the newest that fits, and goes
   back on a conflict; one version per package. TOML booleans arrive as the
   texts "true" / "false" (`bool_field`; `"false"` is true in Strada).
@@ -5129,9 +5138,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       HTML and JavaScript of the literal text once per template and
       starting state (the cache key of `get_ast`) and stamps each output
       node with its place (`m`, `q`), which `emit` escapes for; branches
-      must end in the same place (`st_join`). Known gap: in safe mode
-      `{{upper (escape x)}}` escapes twice (`{{x | escape | upper}}` does
-      not). Tests: `forma_engine`, `forma_partials_and_api`,
+      must end in the same place (`st_join`). Tests: `forma_engine`, `forma_partials_and_api`,
       `t/leak_tests/test_forma_engine.strada`.
       Templates inside the program (optional, the user's request):
       `tools/strada-forma DIR -o lib/Pages.strada` checks every template
@@ -5217,8 +5224,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `$255`; `{ ($c == 1) ? (k => 1) : () }`. VM: spread in `$o->$name(...)`,
     `core::readdir` failure is undef, `core::fnmatch` as compiled (`*` stops
     at a slash), `scalar(keys(%h))` does not build the
-    list, private functions of other packages are refused. Known
-    difference: compiled `scalar(keys(%h))` does not reset `each`.
+    list, private functions of other packages are refused.
     `IO::Socket::SSL::close` after a write ends its half and reads until the
     peer closes (2 s at most): unread TLS 1.3 tickets made the system reset
     the connection and a slow peer lost data (`t/http_tls_test`).
@@ -5252,6 +5258,35 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `return f();` in an `array` function kept only the count for a scalar
     caller when f returned one value. Test: `t/bits_test/run.sh` (expected
     output from Perl 5.38).
+  - **Thirteenth commit (2026-12-27): the known-bugs list.** Tests in
+    `t/bugfix_tests/`.
+    - **`our int` / `our num` and file-level `my int` / `my num` convert what
+      is stored**, as locals do (`our int $n = "7x"` kept "7x"). Compiled:
+      `our_types` / `our_set_open` / `gen_typed_rhs` (CodeGen.strada),
+      `strada_global_set_int_cstr` / `_num_cstr`; every store to a registry
+      variable must go through `our_set_open`. File-level `my` is in the
+      type tables locals use (`file_int_vars`, `reset_type_vars`). VM:
+      `global_scalar_type(key)` before each `OP_STORE_GLOBAL`. `.=` on any
+      int / num variable converts too (`typed_append_to_assign`).
+    - **VM: `.=` on an element, a captured or a package variable appends in
+      place** (it copied the text each time). `vm_append_in_place` grows a
+      `VMStrBuf` whose `shared` flag is clear; whatever reads the value sets
+      the flag (`vm_val_copy`, the element loads). A new way of reading a
+      string without either must set it:
+      `append_never_changes_a_copy` tries 339 ways. `$$r .= x` and
+      `$h{k} = $h{k} . x` still copy.
+    - **VM**: a function defined twice is a compile error, and so is a
+      builtin's missing argument (`interpreter/vm_builtin_min_args.inc`,
+      written by `tools/gen_builtin_min_args.py`: run it after adding a
+      builtin). Program files only, not the REPL or eval.
+    - `scalar(keys(%h))` restarts `each` (compiled: `strada_keys_count`).
+      Shifts by a negative count shift the other way (`strada_shl64` ...).
+      Forma safe mode: `{{upper (escape x)}}` escapes once.
+    - Found on the way: `my @l = %{$r}` was empty compiled; `our @z = @{$r}`
+      shared the array; `my ($k, $v) = %h` took nothing; `local $x = $x . "a"`
+      did not see the old value; `local @l;` lost a later push and
+      `local @l = @{$r}` shared the array; `local %h` did not parse. `local`
+      of an array or hash is rewritten in the parser (`local_container_init`).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

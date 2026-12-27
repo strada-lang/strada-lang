@@ -18,6 +18,7 @@ __C__ {
 
 # -L library search paths from command line
 my array @g_lib_paths = ();
+my int $g_no_site = 0;
 
 # Read a line with prompt (uses GNU readline when available, falls back to fgets)
 func read_line(str $prompt) str {
@@ -439,6 +440,25 @@ func get_exe_root() str {
     return find_project_root($exe_dir);
 }
 
+# Packages installed for every program: `pacco add --user` (the user's own
+# directory) and `pacco add --system` (beside the standard library). They are
+# searched last, so neither a project's modules nor the standard library's
+# can be replaced by them. The user's directory counts only when it belongs
+# to that user or to root.
+func site_dirs(str $home_lib) array {
+    my array @r = ();
+    my str $u = "" . (core::getenv("XDG_DATA_HOME") // "");
+    my str $h = "" . (core::getenv("HOME") // "");
+    if (substr($u, 0, 1) ne "/") { $u = (substr($h, 0, 1) eq "/") ? $h . "/.local/share" : ""; }
+    if ($u ne "") {
+        $u = $u . "/strada/site/pacco_modules";
+        my scalar $st = core::is_dir($u) ? core::stat($u) : undef;
+        if (defined($st) && ($st->{"uid"} == core::geteuid() || $st->{"uid"} == 0)) { push(@r, $u); }
+    }
+    if ($home_lib ne "" && core::is_dir($home_lib . "/site/pacco_modules")) { push(@r, $home_lib . "/site/pacco_modules"); }
+    return @r;
+}
+
 # Build module search path list (-L paths, project root + lib/, optional extra dir).
 func build_lib_paths(str $extra_dir) array {
     my array @lib_paths = ();
@@ -459,6 +479,14 @@ func build_lib_paths(str $extra_dir) array {
     if (length($extra_dir) > 0) {
         push(@lib_paths, $extra_dir);
     }
+    # an installed interpreter: the library is in PREFIX/lib/strada
+    my str $home = $exe_root;
+    my str $exe = "" . (core::readlink("/proc/self/exe") // "");
+    if ($home eq "" && $exe ne "" && core::is_dir(get_dirname(get_dirname($exe)) . "/lib/strada/lib")) {
+        $home = get_dirname(get_dirname($exe)) . "/lib/strada";
+        push(@lib_paths, $home . "/lib");
+    }
+    if ($g_no_site == 0) { push(@lib_paths, site_dirs($home)); }
     return @lib_paths;
 }
 
@@ -659,6 +687,11 @@ func run_vm_program(scalar $program, str $script_name, scalar $argv, str $restor
                         snprintf(__hdr, sizeof(__hdr), "%s/strada_runtime.h", __rt);
                         if (access(__hdr, R_OK) != 0) {
                             snprintf(__rt, sizeof(__rt), "%s/runtime", __exe);
+                            snprintf(__hdr, sizeof(__hdr), "%s/strada_runtime.h", __rt);
+                        }
+                        if (access(__hdr, R_OK) != 0) {
+                            /* installed: PREFIX/bin and PREFIX/lib/strada */
+                            snprintf(__rt, sizeof(__rt), "%s/../lib/strada/runtime", __exe);
                             snprintf(__hdr, sizeof(__hdr), "%s/strada_runtime.h", __rt);
                         }
                         if (access(__hdr, R_OK) == 0)
@@ -1007,6 +1040,8 @@ func main() int {
             push(@g_lib_paths, $ARGV[$i]);
         } elsif ($parsing_opts == 1 && starts_with($arg, "-L")) {
             push(@g_lib_paths, substr($arg, 2, length($arg) - 2));
+        } elsif ($parsing_opts == 1 && $arg eq "--no-site") {
+            $g_no_site = 1;
         } elsif ($parsing_opts == 1 && $arg eq "--") {
             $parsing_opts = 0;
         } elsif ($parsing_opts == 1 && starts_with($arg, "-")) {

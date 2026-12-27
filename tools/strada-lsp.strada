@@ -288,6 +288,10 @@ func lib_dirs(str $doc_path, str $text) array {
     my str $home = exe_dir();
     push(@dirs, $home . "/../lib");
     push(@dirs, $home . "/../lib/strada/lib");
+    # packages installed with pacco --user / --system
+    my str $ud = "" . (core::getenv("XDG_DATA_HOME") // "");
+    if ($ud eq "") { $ud = (core::getenv("HOME") // "") . "/.local/share"; }
+    push(@dirs, $ud . "/strada/site/pacco_modules", $home . "/../site/pacco_modules", $home . "/../lib/strada/site/pacco_modules");
     return @dirs;
 }
 

@@ -1,0 +1,26 @@
+# EXPECT: ab/1,2/k,v/5 a/1,2,3/k,v/5 a/9/k,v/5 a/1,2/k,v/6 a/1,2/k,vw/5 0a//k,v/5 a/1,2/k,v/0 a/1,2/k,x/5 a/1,2//5 a/1,2/k,v,z,1/5 1 a/7/k,v/5 xy x a/1,2/k,v/5 1 1
+# `local X = EXPR` computes EXPR before it puts the old value away; a
+# localized array or hash is a new one; `local %h` parses
+our $g = "a"; our @l = (1, 2); our %h = (k => "v"); our int $n = 5;
+func show() scalar { return $g . "/" . join(",", @l) . "/" . join(",", %h) . "/" . $n; }
+func t1() scalar { local $g = $g . "b"; return show(); }
+func t2() scalar { local @l = (@l, 3); return show(); }
+func t3() scalar { local @l; push(@l, 9); return show(); }
+func t4() scalar { local $n = $n + 1; return show(); }
+func t5() scalar { local $h{"k"} = $h{"k"} . "w"; return show(); }
+func t6() scalar { local @l; my $c = scalar(@l); foreach my $x (@l) { $c++; } return $c . show(); }
+func t7() scalar { local $n; return show(); }
+func t8() scalar { local %h = (k => "x"); return show(); }
+func t9() scalar { local %h; return show(); }
+func t10() scalar { local %h = (%h, z => 1); return show(); }
+func t11() scalar { my $r = [1]; local @l = @{$r}; push(@l, 2); return scalar(@{$r}); }
+func t12() scalar { local @l = 7; return show(); }
+func topic() scalar { return $_; }
+func main() int {
+    my @o = (t1(), t2(), t3(), t4(), t5(), t6(), t7(), t8(), t9(), t10(), t11(), t12());
+    $_ = "x"; { local $_ = $_ . "y"; push(@o, topic()); } push(@o, topic());
+    push(@o, show()); my $q = { b => 1 }; { local %h = %{$q}; $h{"c"} = 2; } push(@o, scalar(keys(%{$q})));
+    my $c = 0; for (my int $i = 0; $i < 3; $i++) { local @l; push(@l, $i); $c = scalar(@l); } push(@o, $c);
+    say(join(" ", @o));
+    return 0;
+}

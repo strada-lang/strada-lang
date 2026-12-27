@@ -1,0 +1,10 @@
+# EXPECT: 4 32 0 0 0 9223372036854775804 -4 -32 -1 0 4 32 16 9223372036854775804
+# A negative shift count shifts the other way, as in Perl (it gave 0)
+func main() int {
+    my $x = 8; my $m = -1; my int $t = -2; my $b = -64; my int $i = -8; my int $j = -1; my int $k = 64;
+    my @o = ($x << $m, $x >> $t, $x << $b, $x >> $b, $x << 64, (-8) << $m, $i << $j, $i >> $t, $i >> $k, $x >> 64);
+    my $c = 8; $c <<= -1; push(@o, $c); $c <<= 3; push(@o, $c); my %h = (n => 8); $h{"n"} >>= $m; push(@o, $h{"n"});
+    my $n = -8; $n <<= $m; push(@o, $n);
+    say(join(" ", @o));
+    return 0;
+}

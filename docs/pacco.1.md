@@ -22,6 +22,9 @@ use lib "pacco_modules";
 use Some::Module;
 ```
 
+With **--user** or **--system** a package is installed for every program
+instead (see PACKAGES FOR EVERY PROGRAM).
+
 Installing copies files and runs none of them. That a package is listed does
 not mean that it is safe: read what you depend on.
 
@@ -47,6 +50,33 @@ not mean that it is safe: read what you depend on.
   What `pacco.lock` holds.
 - **verify**
   Are the installed files unchanged? Exit status 1 if not.
+
+## PACKAGES FOR EVERY PROGRAM
+
+**add**, **remove**, **install**, **update**, **list** and **verify** take one of:
+
+- **--user**
+  Your packages, in `~/.local/share/strada/site` (`$XDG_DATA_HOME/strada/site`).
+- **--system**
+  Everybody's, in `site` beside Strada's own library
+  (`/usr/local/lib/strada/site`). Writing there usually needs **sudo**.
+
+```
+pacco add number-format --user
+sudo pacco add number-format --system
+```
+
+Programs then need only `use Number::Format;`, no `use lib`. The directory is
+a project of its own, with its `pacco.toml` and `pacco.lock`.
+
+Modules are looked for in the project first, then in Strada's library, then in
+the user's packages, then in the system's. So such a package never replaces a
+module of a project or of Strada.
+
+Nothing in a project's files says that it uses such a package: somebody else
+who compiles it gets "cannot find module". Use `pacco.toml` for whatever you
+share. **pacco check** and **strada --no-site** leave these packages out.
+**make uninstall** keeps them.
 
 ## MAKING PACKAGES
 
@@ -120,6 +150,8 @@ made again from them.
   The exact commit and checksum of every package. Written by **pacco**.
 - `pacco_modules/`
   The installed modules.
+- `~/.local/share/strada/site/`, `/usr/local/lib/strada/site/`
+  Packages for every program.
 - `~/.cache/pacco/`
   Copies of repositories; can be removed at any time.
 

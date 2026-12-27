@@ -230,7 +230,7 @@ func gen_utf8_slot_op(scalar $cg, str $slot_fn, str $rt_fn, scalar $arg0, int $h
             if ($has_fail_ok == 1) { emit($cg, ", __u8_fo"); }
             emit($cg, "); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_pop(); strada_cleanup_push(__u8_res); "); }
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($u8_our) . ", __u8_tv); ");
+            emit($cg, our_set_open($cg, $u8_our) . ", __u8_tv); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "__u8_res; })");
             return;
@@ -433,7 +433,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
             else { emit($cg, "strada_decref(__ch_ssv); strada_decref(__ch_cur); "); }
             emit($cg, "strada_incref(__ch_new); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_new); "); }
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($our_key) . ", __ch_new); ");
+            emit($cg, our_set_open($cg, $our_key) . ", __ch_new); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "__ch_new; })");
             return;
@@ -721,7 +721,7 @@ func gen_builtin_g1_substr(scalar $cg, scalar $expr) int {
                 }
                 if ($sr_sp == 1) { emit($cg, "strada_cleanup_pop_decref(__sr_cur); strada_cleanup_push(__sr_old); "); }
                 else { emit($cg, "strada_decref(__sr_cur); "); }
-                emit($cg, "strada_global_set_cstr(" . c_str_lit($sr_our_key) . ", __sr_new); ");
+                emit($cg, our_set_open($cg, $sr_our_key) . ", __sr_new); ");
                 if ($sr_sp == 1) { emit($cg, "strada_cleanup_pop(); "); }
                 emit($cg, "__sr_old; })");
                 return 1;
@@ -4432,7 +4432,7 @@ func gen_builtin_g4_vec_set(scalar $cg, scalar $expr) int {
         if (length($vs_our_key) > 0) {
             emit($cg, "StradaValue *__vs_cur = strada_global_get_cstr(" . c_str_lit($vs_our_key) . "); ");
             emit($cg, "strada_vec_set_slot(&__vs_cur, __vs_o, __vs_b, __vs_v); ");
-            emit($cg, "strada_global_set_cstr(" . c_str_lit($vs_our_key) . ", __vs_cur); ");
+            emit($cg, our_set_open($cg, $vs_our_key) . ", __vs_cur); ");
         } else {
             my str $vs_vref = scalar_var_c_ref($cg, $args->[0]->{"name"}, $vs_cname);
             if ($cg->{"uses_tie"} == 1) {
@@ -5759,9 +5759,9 @@ func gen_builtin_g5_scalar(scalar $cg, scalar $expr) int {
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $hash_arg) == 1) {
             emit($cg, "({ StradaValue *__sc_hash_tmp = ");
             gen_expression($cg, $hash_arg);
-            emit($cg, "; int64_t __sc_res = strada_size(__sc_hash_tmp); strada_decref(__sc_hash_tmp); strada_new_int(__sc_res); })");
+            emit($cg, "; int64_t __sc_res = strada_keys_count(__sc_hash_tmp); strada_decref(__sc_hash_tmp); strada_new_int(__sc_res); })");
         } else {
-            emit($cg, "strada_new_int(strada_size(");
+            emit($cg, "strada_new_int(strada_keys_count(");
             gen_expression($cg, $hash_arg);
             emit($cg, "))");
         }
@@ -7372,7 +7372,7 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
                 my str $fr_cname = escape_c_keyword($ref_arg->{"target"}->{"name"});
                 my str $fr_our = "" . $cg->{"our_vars"}->{$fr_cname};
                 if (length($fr_our) > 0) {
-                    emit($cg, "(strada_global_set_cstr(" . c_str_lit($fr_our) . ", strada_new_undef()), strada_undef_static())");
+                    emit($cg, "(" . our_set_open($cg, $fr_our) . ", strada_new_undef()), strada_undef_static())");
                 } else {
                     my str $fr_ref = scalar_var_c_ref($cg, $ref_arg->{"target"}->{"name"}, $fr_cname);
                     # Clear the variable before decref so a throwing DESTROY does not leave a dangling pointer

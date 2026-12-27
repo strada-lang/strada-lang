@@ -1,0 +1,5 @@
+# COMPILE-ERROR: function 'main' already defined
+# VM-COMPILE-ERROR: function 'main' already defined
+# strada-interp ran the second one without a word
+func main() int { say("a"); return 0; }
+func main() int { say("b"); return 0; }

@@ -1,0 +1,26 @@
+# EXPECT: 7 2.5 8 3 0 0 40|13|15|155|5|3.5|4.5|2|1|5|57|44|43|4|1 3|40 40|1 2 40|1 2 40|9 40|4 5 4 53|0,0|-9223372036854775808|own 77 88 1.25|keep in|1,2|3|6|2.5|6|q err zz|47|2.5
+# `our int`, `our num` and file-level `my int` / `my num` variables convert
+# what is stored in them, as local ones do; `.=` on any int variable too.
+our int $g = "7x"; our num $f = "2.5q"; my int $m = "8y"; my num $n = 3; our $u = "4x"; my int $e; our int $z0;
+our int $w = 9223372036854775807; our int $c = '(';
+package P; our int $z = 5; func bump() void { $z = "6q"; } package main;
+func p($m) scalar { $m = "keep"; return $m; }
+func main() int {
+    my @o = (join(" ", $g, $f, $m, $n, $e, $z0, $c));
+    $g = "12abc"; $g += 1.7; push(@o, $g); $g++; ++$g; push(@o, $g); $g .= "5z"; push(@o, $g); $g = 0; $g ||= "5q"; push(@o, $g);
+    $f = "3.5z"; push(@o, $f); $f += 1; push(@o, $f);
+    $m = 2.9; push(@o, $m); $m /= 2; push(@o, $m); $m += "4.9"; push(@o, $m); $m .= "7z"; push(@o, $m);
+    $m = 0; $m //= "1"; $m ||= "44w"; push(@o, $m); $m--; push(@o, $m);
+    $g = $u; push(@o, $g); ($g, $m) = (1.5, "3k"); push(@o, $g . " " . $m); $g = '('; $m = '('; push(@o, $g . " " . $m);
+    my $l = ""; foreach $g ("1a", "2b") { $l .= $g . " "; } push(@o, $l . $g); $l = ""; foreach $m ("1a", "2b") { $l .= $m . " "; } push(@o, $l . $m);
+    $l = ""; { local $g = "9z"; $l = $g; } push(@o, $l . " " . $g);
+    my $v = ($g = "4b"); $l = $v; $v = ($g += "1.5"); $l .= " " . $v; $v = ($m = "4b"); $l .= " " . $v; push(@o, $l . " " . ($g .= "3x"));
+    $g = undef; $m = undef; push(@o, $g . "," . $m); $w++; push(@o, $w);
+    my $h = func () { $m = "77t"; $g = "88t"; $f = "1.25t"; my $m = "own"; return $m; }; $l = $h->(); push(@o, $l . " " . $m . " " . $g . " " . $f);
+    { my $m = "in"; push(@o, p("a") . " " . $m); } my @x = map { $m = $_; $m; } ("1r", "2r"); push(@o, join(",", @x));
+    $P::z = "3.9"; push(@o, $P::z); P::bump(); push(@o, $P::z); $n = "2.50"; push(@o, $n); $g = length("abc") * 2; push(@o, $g);
+    $l = ""; foreach my $m ("q") { $l = $m; } try { throw "err"; } catch ($m) { $l .= " " . $m; } my ($m, $k) = ("zz", 1); push(@o, $l . " " . $m);
+    my int $t = 4; $t .= "7z"; push(@o, $t); my num $d = 2; $d .= ".50x"; push(@o, $d);
+    say(join("|", @o));
+    return 0;
+}
