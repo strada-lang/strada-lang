@@ -4077,6 +4077,21 @@ static void compile_flat_arg_list(CompCtx *ctx, StradaValue *args, int argc) {
     }
 }
 
+/* One argument onto the list under it (OP_DUP already emitted). Beside a
+ * ...spread (flat) every argument is an item of the same flat list. */
+static void compile_arg_onto_list(CompCtx *ctx, StradaValue *arg, int flat) {
+    if (arg && (int)ast_int(arg, "type") == NI_SPREAD) {
+        compile_list_src(ctx, ast_get(arg, "target"));
+        vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+    } else if (flat && vm_array_flatten_kind(ctx, arg) != 0) {
+        compile_list_src(ctx, arg);
+        vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+    } else {
+        compile_expr(ctx, arg);
+        vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
+    }
+}
+
 static int vm_is_hash_sigil_node(StradaValue *e) {
     StradaValue *d = ast_deref(e);
     if (!d || STRADA_IS_TAGGED_INT(d)) return 0;
@@ -5762,6 +5777,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             if (arg && (int)ast_int(arg, "type") == NI_SPREAD) flat_mask = 0;
         }
         if (argc > 60) flat_mask = 0;
+        int m_flat = has_spread;
         int mc_dyn = has_spread ? -1 : vm_method_dyn_args(ctx, args, 0, argc);
         if (mc_dyn >= 0) flat_mask |= VM_DYN_MASK_BIT;
         if (flat_mask != 0) has_spread = 1;
@@ -5773,15 +5789,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit_u32(ctx->chunk, argc > 0 ? (uint32_t)argc * 2 : 8);
             for (int i = 0; i < argc; i++) {
                 StradaValue *arg = ast_deref(ast_arr_get(args, i));
-                int atype = arg ? (int)ast_int(arg, "type") : 0;
                 vm_chunk_emit(ctx->chunk, OP_DUP);
-                if (atype == NI_SPREAD) {
-                    compile_list_src(ctx, ast_get(arg, "target"));
-                    vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
-                } else {
-                    compile_expr(ctx, arg);
-                    vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
-                }
+                compile_arg_onto_list(ctx, arg, m_flat);
             }
             size_t midx = vm_chunk_add_str_const(ctx->chunk, method);
             if (flat_mask != 0) {
@@ -5836,7 +5845,9 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         /* Push self first, then args, then method name */
         compile_expr(ctx, base_obj);
         for (int i = 0; i < argc; i++) {
-            compile_expr(ctx, ast_arr_get(args, i));
+            StradaValue *darg = ast_deref(ast_arr_get(args, i));
+            if (darg && (int)ast_int(darg, "type") == NI_SPREAD) compile_list_src(ctx, ast_get(darg, "target"));
+            else compile_expr(ctx, darg);
         }
         compile_expr(ctx, method_expr);
         {
@@ -5844,7 +5855,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             uint64_t dmask = dm_dyn >= 0 ? VM_DYN_MASK_BIT : 0;
             for (int i = 0; i < argc && i < 60; i++) {
                 StradaValue *arg = ast_deref(ast_arr_get(args, i));
-                if (arg && (int)ast_int(arg, "type") != NI_SPREAD && vm_method_arg_spreads(ctx, arg)) dmask |= ((uint64_t)1 << i);
+                if (arg && ((int)ast_int(arg, "type") == NI_SPREAD || vm_method_arg_spreads(ctx, arg))) dmask |= ((uint64_t)1 << i);
             }
             if (dmask != 0 && argc <= 60) {
                 vm_emit_spread_mask(ctx, dmask, dm_dyn);
@@ -5878,6 +5889,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         /* $f->(@a) / $f->(g()): spread into a closure that takes a list
          * (decided at run time by BUILTIN_CLOSURE_ARGS_FLAT) */
+        int cl_flat = has_spread;
         uint64_t cl_mask = 0;
         int cl_dyn = -1;
         if (!has_spread && argc > 0 && argc <= 60) {
@@ -5893,15 +5905,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit_u32(ctx->chunk, argc > 0 ? (uint32_t)argc * 2 : 8);
             for (int i = 0; i < argc; i++) {
                 StradaValue *arg = ast_deref(ast_arr_get(args, i));
-                int atype = arg ? (int)ast_int(arg, "type") : 0;
                 vm_chunk_emit(ctx->chunk, OP_DUP);
-                if (atype == NI_SPREAD) {
-                    compile_list_src(ctx, ast_get(arg, "target"));
-                    vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
-                } else {
-                    compile_expr(ctx, arg);
-                    vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
-                }
+                compile_arg_onto_list(ctx, arg, cl_flat);
             }
             if (cl_mask != 0) {
                 static int clf_serial = 0;
@@ -6199,6 +6204,17 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
          * program's own function is called as main::NAME / Pkg::NAME. */
         int bare_bi = (int)ast_int(node, "bi_bare");
 #define VM_CALL_USERFN(c, n) (bare_bi ? -1 : resolve_vm_func_idx((c), (n)))
+        /* another package's private function, as compiled code refuses it */
+        if (g_prog_has_private && name) {
+            int pfi = VM_CALL_USERFN(ctx, name);
+            const char *pown = pfi >= 0 ? ctx->prog->funcs[pfi].priv_pkg : NULL;
+            const char *pcur = (ctx->cur_package && ctx->cur_package[0]) ? ctx->cur_package : "main";
+            if (pown && strcmp(pown, pcur) != 0) {
+                fprintf(stderr, "VM compile error (line %d): cannot call private function '%s' from outside package '%s'\n",
+                        (int)ast_int(node, "line"), name, pown);
+                ctx->errors++;
+            }
+        }
         /* core::sprintf / sys::sprintf are the sprintf builtin (compiled:
          * CodeGenBuiltins accepts both spellings) */
         if (name && (strcmp(name, "core::sprintf") == 0 || strcmp(name, "sys::sprintf") == 0))
@@ -6467,6 +6483,19 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, BUILTIN_SCALAR_OF);
                 vm_chunk_emit(ctx->chunk, 1);
                 break;
+            }
+            /* scalar(keys(%h)): the count, without making the list */
+            if (!g_vm_uses_tie && sc0 && !STRADA_IS_TAGGED_INT(sc0) && (int)ast_int(sc0, "type") == NI_CALL &&
+                ast_str(sc0, "name") && strcmp(ast_str(sc0, "name"), "keys") == 0 && (int)ast_int(sc0, "arg_count") == 1) {
+                StradaValue *kh = ast_deref(ast_arr_get(ast_get(sc0, "args"), 0));
+                int kt = kh && !STRADA_IS_TAGGED_INT(kh) ? (int)ast_int(kh, "type") : 0;
+                if ((kt == NI_VARIABLE || kt == NI_DEREF_SCALAR) && ast_str(kh, "sigil")[0] == '%') {
+                    compile_expr(ctx, kh);
+                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_KEYS_COUNT);
+                    vm_chunk_emit(ctx->chunk, 1);
+                    break;
+                }
             }
             compile_expr(ctx, ast_arr_get(args, 0));
             vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);
@@ -8210,6 +8239,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 StradaValue *sarg = ast_deref(ast_arr_get(args, i));
                 if (sarg && (int)ast_int(sarg, "type") == NI_SPREAD) has_spread = 1;
             }
+            int sup_flat = has_spread;
             /* SUPER::m($self, @a): spread when the parent's method takes a list */
             uint64_t sup_mask = 0;
             if (!has_spread && argc - 1 <= 60) {
@@ -8227,15 +8257,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u32(ctx->chunk, argc > 1 ? (uint32_t)(argc - 1) * 2 : 8);
                 for (int i = 1; i < argc; i++) {
                     StradaValue *sarg = ast_deref(ast_arr_get(args, i));
-                    int st = sarg ? (int)ast_int(sarg, "type") : 0;
                     vm_chunk_emit(ctx->chunk, OP_DUP);
-                    if (st == NI_SPREAD) {
-                        compile_list_src(ctx, ast_get(sarg, "target"));
-                        vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
-                    } else {
-                        compile_expr(ctx, sarg);
-                        vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
-                    }
+                    compile_arg_onto_list(ctx, sarg, sup_flat);
                 }
                 if (sup_mask != 0) {
                     size_t sm_idx = vm_chunk_add_str_const(ctx->chunk, method);
@@ -9507,9 +9530,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
  * leaving the last expression's value on the stack. */
 static void compile_block_expr(CompCtx *ctx, StradaValue *body, int fallback_slot);
 
-/* Shape of a map block's value: 1 = a single reference ([..], {..}, \X),
- * 2 = a hash (%h / %$r: its pairs), 0 = decided at run time. */
-static int vm_map_value_kind(StradaValue *body) {
+/* Shape of a map block's value: 1 = one element, whatever it holds ([..],
+ * {..}, \X, a scalar, an element, a call that cannot return a list),
+ * 2 = a hash (%h / %$r: its pairs), 0 = a list, or decided at run time.
+ * Asked before the block is compiled: vm_array_flatten_kind marks a user
+ * call as an item of a list, and a ?: with list branches. */
+static int vm_map_value_kind(CompCtx *ctx, StradaValue *body) {
     StradaValue *b = ast_deref(body);
     if (!b || STRADA_IS_TAGGED_INT(b)) return 0;
     int n = (int)ast_int(b, "statement_count");
@@ -9523,6 +9549,14 @@ static int vm_map_value_kind(StradaValue *body) {
     if (t == NI_ANON_HASH && (int)ast_int(e, "is_empty_list") == 0) return 1;
     if (t == NI_REF) return 1;
     if ((t == NI_VARIABLE || t == NI_DEREF_SCALAR) && ast_str(e, "sigil")[0] == '%') return 2;
+    if (t == NI_DO_EXPR) return vm_map_value_kind(ctx, ast_get(e, "block")) == 1 ? 1 : 0;
+    int flat = vm_array_flatten_kind(ctx, e);
+    if (flat != 0) return 0;
+    if (t == NI_VARIABLE || t == NI_DEREF_SCALAR || t == NI_SUBSCRIPT || t == NI_HASH_ACCESS || t == NI_DEREF_HASH ||
+        t == NI_DEREF_ARRAY || t == NI_TERNARY || t == NI_BINARY_OP || t == NI_CLOSURE_CALL || t == NI_METHOD_CALL ||
+        t == NI_DYN_METHOD_CALL || t == NI_SUPER_CALL)
+        return 1;
+    if (t == NI_CALL && vm_ucall_kind(ctx, e) != 0) return 1;
     return 0;
 }
 
@@ -9725,16 +9759,15 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
     int iter_lc = ctx->local_count;
     int saved_max_lc = ctx->max_local_count;
     ctx->max_local_count = iter_lc;
+    /* A block whose value is one item yields ONE element (OP_MAP_PUSH would
+     * flatten an array value, and the VM cannot tell an array from an array
+     * ref at run time); a %h value yields its pairs. */
+    int mv_kind = vm_map_value_kind(ctx, body);
     compile_block_expr(ctx, body, underscore_slot);
     int body_max_lc = ctx->max_local_count;
     if (saved_max_lc > ctx->max_local_count) ctx->max_local_count = saved_max_lc;
 
-    /* Store expr value to tmp, then push res_arr, tmp for OP_MAP_PUSH.
-     * As in the compiled backend, a block whose value is an [..] / {..} /
-     * \X reference yields ONE element (OP_MAP_PUSH would flatten an array
-     * value, and the VM cannot tell an array from an array ref at run
-     * time); a %h value yields its pairs. */
-    int mv_kind = vm_map_value_kind(body);
+    /* Store expr value to tmp, then push res_arr, tmp for OP_MAP_PUSH. */
     if (mv_kind == 2) {
         vm_chunk_emit(ctx->chunk, OP_BUILTIN);
         vm_chunk_emit_u16(ctx->chunk, BUILTIN_HASH_FLAT);

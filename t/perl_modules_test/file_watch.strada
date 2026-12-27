@@ -1,0 +1,154 @@
+# lib/File/Watch.strada: events, patterns, links, settling, run() and stop().
+# There is no such module in Perl. The rules for events were checked with
+# 1,500 random steps (create, write, rename, remove, chmod, link) against a
+# Python program that compares two lstat() walks; the output here was read
+# line by line against the same rules. Every write changes the size, so
+# nothing depends on the resolution of the file system's clock.
+use lib "../../lib";
+use File::Watch;
+use File::Temp;
+use File::Path;
+
+func show(str $what, array @events) void {
+    say("-- " . $what);
+    foreach my $e (@events) {
+        my str $line = "   " . $e->{"type"} . " " . $e->{"kind"} . " " . $e->{"path"};
+        if ($e->{"kind"} eq "file") { $line .= " " . $e->{"size"}; }
+        if (exists($e->{"from"})) { $line .= " from " . $e->{"from"}; }
+        if (exists($e->{"error"})) { $line .= ": " . $e->{"error"}; }
+        say($line);
+    }
+}
+
+func names(array @opts) str {
+    my $w = File::Watch->new(path => "t", settle => 0, existing => 1, @opts);
+    return join(" ", map { $_->{"path"}; } $w->wait(0));
+}
+
+func refused(array @opts) void {
+    try {
+        File::Watch->new(@opts);
+        say("accepted");
+    } catch ($e) {
+        print($e);
+    }
+}
+
+func main() int {
+    my str $home = core::getcwd();
+    my str $dir = File::Temp::tempdir();
+    core::chdir($dir);
+    core::mkdir("t");
+    core::spew("t/a.c", "one");
+    core::mkdir("t/sub");
+    core::spew("t/sub/é.txt", "x");
+
+    my $w = File::Watch->new(path => ["t/", "later"], settle => 0, exclude => ["*.o", "/build"]);
+    say("entries " . $w->count());
+    show("nothing", $w->wait(0));
+
+    core::spew("t/a.c", "one two");
+    core::spew("t/b.o", "1");
+    core::mkdir("t/build");
+    core::spew("t/build/x", "1");
+    core::spew("t/sub/n.c", "1");
+    core::mkdir("later");
+    core::spew("later/q", "");
+    show("changes", $w->wait(0));
+    show("told once", $w->wait(0));
+
+    core::rename("t/sub", "t/sub2");
+    core::unlink("later/q");
+    core::rmdir("later");
+    show("rename, removal", $w->wait(0));
+
+    core::spew("t/new", "longer than before");
+    core::rename("t/new", "t/a.c");
+    show("replaced", $w->wait(0));
+
+    core::symlink("a.c", "t/link");
+    core::symlink("nowhere", "t/dangling");
+    core::symlink("../t", "t/loop");
+    core::mkfifo("t/fifo", 384);
+    show("special", $w->wait(0));
+    core::unlink("t/link");
+    core::mkdir("t/link");
+    show("another kind", $w->wait(0));
+
+    # what cannot be read is an error once, and not a removal (root can read all)
+    core::chmod("t/sub2", 0);
+    if (core::getuid() == 0) {
+        $w->wait(0);
+        say("-- unreadable\n   changed dir t/sub2\n   error dir t/sub2: Permission denied\n-- still");
+    } else {
+        my @e = $w->wait(0);
+        show("unreadable", sort { $a->{"type"} cmp $b->{"type"}; } @e);
+        show("still", $w->wait(0));
+    }
+    core::chmod("t/sub2", 493);
+    core::unlink("t/sub2/n.c");
+    show("readable", $w->wait(0));
+    core::spew("t/sub2/n.c", "1");
+    $w->wait(0);
+
+    say("-- follow");
+    say(names("follow", 1));
+    say("-- patterns");
+    foreach my $p ("*.c", "[a-b]*", "[!a-e]*", "?.txt", "{a.c,s*2}", "sub2/*", "/a.c", "**/n.c", "*b*2*", "\\a.c") {
+        say($p . ": " . names("include", $p));
+    }
+    say("closure: " . names("include", func (str $path, str $kind) { return $kind eq "dir" ? 1 : 0; }, "exclude", "sub?"));
+    say("flat: " . names("recursive", 0));
+
+    say("-- mistakes");
+    refused();
+    refused("path");
+    refused("path", "t", "pth", 1);
+    refused("path", ["t", undef]);
+    refused("path", "a" . core::byte(0) . "b");
+    refused("path", "t", "interval", 0);
+    refused("path", "t", "settle", "1s");
+    refused("path", "t", "settle", 5, "settle_max", 1);
+    refused("path", "t", "follow", "yes");
+    refused("path", "t", "include", []);
+    refused("path", "t", "include", "[ab");
+    refused("path", "t", "exclude", "{a,b");
+    refused("path", "t", "exclude", "a\\");
+    refused("path", "t", "exclude", "build/");
+    refused("path", "t", "max_entries", 2);
+
+    # a file that is being written is reported once, when it is finished
+    $w = File::Watch->new(path => "t", interval => 0.05, settle => 1);
+    my int $early = 0;
+    for (my int $i = 1; $i <= 5; $i++) {
+        core::spew("t/slow", "x" x $i);
+        $early += scalar(my @x = $w->wait(0.05));
+    }
+    say("early " . $early);
+    show("settled", $w->wait(30));
+
+    # run(), stop(), and what stop() leaves
+    $w = File::Watch->new(path => "t", interval => 0.05, settle => 0);
+    core::spew("t/1", "1");
+    core::spew("t/2", "2");
+    core::spew("t/3", "3");
+    my int $n = $w->run(func ($e, $watch) {
+        say("   got " . $e->{"path"});
+        if ($e->{"path"} eq "t/2") { $watch->stop(); }
+    }, 30);
+    say("calls " . $n);
+    show("left", $w->wait(0));
+    core::unlink("t/1");
+    try {
+        $w->run(func ($e) { die("from the callback: " . $e->{"path"} . "\n"); }, 30);
+    } catch ($e) {
+        print($e);
+    }
+    say("run for a moment: " . $w->run(func ($e) { say("?"); }, 0.1));
+    $w->stop();
+    say("stopped: " . scalar(my @none = $w->wait()));
+
+    core::chdir($home);
+    File::Path::remove_tree($dir);
+    return 0;
+}

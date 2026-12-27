@@ -1,0 +1,23 @@
+# EXPECT: 4 4 4 4|5 5 5 5|4 4 4 4|7 3 4 4|
+# Beside a ...spread the other arguments are items of the same flat list, for
+# methods, SUPER, dynamic names and closures as for functions: @a, %h or a
+# call returning a list arrived as one argument (both backends).
+package K;
+func new(scalar $c) scalar { return bless({}, "K"); }
+func m(scalar $self, scalar ...@o) int { return scalar(@o); }
+package Kid;
+extends K;
+func new(scalar $c) scalar { return bless({}, "Kid"); }
+func m2(scalar $self, scalar ...@o) int { my array @b = (1, 2); return SUPER::m($self, ...@o, @b, main::l()); }
+package main;
+func f(scalar ...@o) int { return scalar(@o); }
+func l() scalar { my array @z = (1, 2, 3); return @z; }
+func main() int {
+    my scalar $o = K->new(); my array @a = ("k", "v"); my str $m = "m"; my hash %h = (a => 1);
+    my scalar $c = func (scalar ...@o) int { return scalar(@o); };
+    print(join(" ", f(...@a, @a), $o->m(...@a, @a), $o->$m(...@a, @a), $c->(...@a, @a)), "|");
+    print(join(" ", f(...@a, l()), $o->m(...@a, l()), $o->$m(...@a, l()), $c->(...@a, l())), "|");
+    print(join(" ", f(...@a, %h), $o->m(...@a, %h), $o->$m(...@a, %h), $c->(...@a, %h)), "|");
+    print(join(" ", Kid->new()->m2(@a), $o->$m("x", ...@a), $o->m([1, 2], ...@a, \@a), $c->(...@a, $m eq "m" ? @a : ())), "|");
+    return 0;
+}

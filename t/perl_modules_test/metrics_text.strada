@@ -1,0 +1,136 @@
+# Metrics (lib/Metrics.strada): the text format, names, labels, limits. A
+# Strada module without a Perl twin. The format was compared with the output of
+# Python's prometheus_client 0.27 on 560 random registries (values, escaping,
+# buckets), and its parser reads the first page printed here.
+use Metrics;
+use HTTP::Server;
+
+func bad(scalar $f) void { try { $f->(); say("ACCEPTED"); } catch ($e) { say($e); } }
+
+func page() void {
+    my scalar $m = Metrics->new();
+    my scalar $c = $m->counter("requests_total", "Requests \"answered\"\nby C:\\route", labels => ["path", "code"]);
+    $c->with("/a", 200)->inc();
+    $c->with({ code => 200, path => "/a" })->inc(2.5);
+    $c->with("say \"hi\"\\\n", 404)->inc(0);
+    $c->with("\x{65e5}\x{e9}", "")->inc();
+    $c->with(core::pack("C*", 0xc3, 0xa9), 1)->inc();              # UTF-8 as bytes
+    $c->with(core::pack("C*", 0x61, 0xff), 1)->inc();              # not UTF-8
+    my scalar $g = $m->gauge("temperature", "");
+    $g->set(-3.5);
+    $g->inc();
+    $g->dec(0.25);
+    foreach my scalar $p (["inf", 9 ** 400], ["minf", 0 - 9 ** 400], ["nan", 9 ** 400 - 9 ** 400], ["tenth", 0.1], ["third", 1 / 3],
+        ["sum", 0.1 + 0.2], ["big", 9223372036854775807], ["e", 1.5e300], ["small", 1e-9]) { $m->gauge("n_" . $p->[0], "n")->set($p->[1]); }
+    my scalar $h = $m->histogram("size", "Sizes", labels => ["kind"], buckets => [1, 2.5, 10]);
+    foreach my scalar $v (0, 1, 1.0001, 2.5, 10, 11, -4) { $h->with("x")->observe($v); }
+    $h->with("empty");
+    $m->histogram("plain", "Default buckets")->observe(0.3);
+    my scalar $s = $m->summary("wait", "Waiting");
+    $s->observe(2);
+    $s->observe(0.5);
+    $m->counter("nothing_total", "Not used yet");
+    $m->counter("no_series_total", "Labels, not used yet", labels => ["a"]);
+    $m->gauge("asked", "From a function", func => func () { return 6 * 7; });
+    $m->gauge("asked_too", "From a function", labels => ["q"], func => func () { return [[["b"], 2], [["a"], 1]]; });
+    print($m->render());
+    say($m->content_type());
+    say(join(" ", @{Metrics::linear(1, 2, 3)}), " / ", join(" ", @{Metrics::exponential(0.5, 2, 4)}));
+    say($m->find("wait")->isa("Metrics::Metric") ? 1 : 0, defined($m->find("nope")) ? 1 : 0);
+}
+
+func lines(scalar $m, str $start) void {
+    foreach my str $l (split(/\n/, $m->render())) { if (index($l, $start) == 0) { say("  ", $l); } }
+}
+
+func series() void {
+    my scalar $m = Metrics->new(max_series => 3, max_label => 10);
+    my scalar $c = $m->counter("c_total", "c", labels => ["a", "b"]);
+    foreach my int $i (1 .. 10) { $c->with($i, "x")->inc(); }
+    $c->with(1, "x")->inc();
+    $c->with("a" x 11, "x")->inc();
+    $c->with("a" x 10, "x")->inc();
+    lines($m, "c_total{");
+    lines($m, "metrics_overflow_total");
+    my scalar $held = $c->with(2, "x");
+    say($c->remove(2, "x"), $c->remove(2, "x"));
+    $held->inc(5);
+    $held->inc(5);
+    lines($m, "c_total{a=\"2\"");
+    $c->clear();
+    lines($m, "c_total");
+    $held->inc();
+    lines($m, "c_total");
+    my scalar $g = $m->gauge("g", "g");
+    $g->set(5);
+    $g->clear();
+    lines($m, "g ");
+    # a function with too many answers
+    $m = Metrics->new(max_series => 2);
+    $m->gauge("f", "f", labels => ["n"], func => func () { return [map { [[$_], 1]; } (1 .. 5)]; });
+    lines($m, "f{");
+}
+
+func timing() void {
+    my scalar $m = Metrics->new();
+    my scalar $h = $m->histogram("t", "t", buckets => [0.2, 60]);
+    say($h->time(func () { core::usleep(300000); return "value"; }));
+    bad(func () { $h->time(func () { throw "own error"; }); });
+    lines($m, "t_bucket");
+    my scalar $s = $m->summary("s", "s", labels => ["a"]);
+    say($s->with("x")->time(func () { return $s->with("y")->time(func () { return 7; }); }));
+    lines($m, "s_count");
+}
+
+func mistakes() void {
+    my scalar $m = Metrics->new();
+    my scalar $c = $m->counter("c_total", "c");
+    my scalar $l = $m->counter("l_total", "l", labels => ["a", "b"]);
+    my scalar $g = $m->gauge("g", "g");
+    my scalar $h = $m->histogram("h", "h");
+    my scalar $other = Metrics->new();
+    my scalar $f = $other->gauge("f", "f", func => func () { return "x"; });
+    foreach my scalar $x (func () { $m->counter("1x", ""); }, func () { $m->counter("a-b", ""); }, func () { $m->counter("a\n", ""); }, func () { $m->counter(undef, ""); },
+        func () { $m->counter("x", undef); }, func () { $m->counter("c_total", ""); }, func () { $m->gauge("h_sum", ""); }, func () { $m->summary("l_total", ""); },
+        func () { $m->gauge("metrics_overflow_total", ""); }, func () { $m->counter("x", "", label => ["a"]); }, func () { $m->counter("x", "", labels => "a"); },
+        func () { $m->counter("x", "", labels => ["a", "a"]); }, func () { $m->counter("x", "", labels => ["__a"]); }, func () { $m->counter("x", "", labels => ["a:b"]); },
+        func () { $m->histogram("x", "", labels => ["le"]); }, func () { $m->summary("x", "", labels => ["quantile"]); }, func () { $m->counter("x", "", buckets => [1]); },
+        func () { $m->histogram("x", "", buckets => []); }, func () { $m->histogram("x", "", buckets => [1, 1]); }, func () { $m->histogram("x", "", buckets => [1, 9 ** 400]); },
+        func () { $m->gauge("x", "", merge => "avg"); }, func () { $m->gauge("x", "", merge => "each", labels => ["pid"]); }, func () { $m->gauge("x", "", func => 1); },
+        func () { $c->inc(-1); }, func () { $c->inc("1"); }, func () { $c->inc(undef); }, func () { $c->inc(9 ** 400); }, func () { $c->dec(); }, func () { $c->set(1); }, func () { $c->observe(1); },
+        func () { $g->observe(1); }, func () { $g->time(func () { return 1; }); }, func () { $g->set("1"); }, func () { $h->inc(); }, func () { $h->observe(9 ** 400 - 9 ** 400); }, func () { $h->time(5); },
+        func () { $l->inc(); }, func () { $l->with("a"); }, func () { $l->with("a", undef); }, func () { $l->with("a", ["b"]); }, func () { $l->with({ a => 1 }); },
+        func () { $l->with({ a => 1, b => 2, c => 3 }); }, func () { $c->with("a"); }, func () { $f->set(1); }, func () { $other->render(); }, func () { $m->save(); },
+        func () { Metrics->new(max => 1); }, func () { Metrics->new(max_series => 0); }, func () { Metrics->new(dir => ""); }, func () { Metrics->new(dir => "/nonexistent/a/b"); },
+        func () { Metrics::linear(1, 0, 3); }, func () { Metrics::exponential(0, 2, 3); }) { bad($x); }
+    # a mistake changes nothing
+    lines($m, "c_total");
+    $m->counter("x", "x is still free");
+}
+
+# What HTTP::Server hands to a route
+package Reply;
+func new(scalar $class) scalar { return bless({ "h" => "", "b" => "" }, "Reply"); }
+func header(scalar $self, str $n, str $v) scalar { $self->{"h"} = $n . ": " . $v; return $self; }
+func body(scalar $self, str $b) scalar { $self->{"b"} = $b; return $self; }
+
+package main;
+
+func main() int {
+    page();
+    series();
+    timing();
+    mistakes();
+    my scalar $m = Metrics::default_registry();
+    $m->counter("a_total", "a")->inc();
+    my scalar $r = Reply->new();
+    my scalar $handler = Metrics::default_registry()->handler();
+    $handler->(undef, $r);
+    say($r->{"h"});
+    print($r->{"b"});
+    HTTP::Server->new(Listen => 0)->get("/metrics", $handler);
+    # the process, names only
+    say(join(" ", grep { !($_ =~ /^a_/) && !($_ =~ /^process_[a-z_]+ [0-9.]+\z/); } grep { !($_ =~ /^#/); } split(/\n/, $m->add_process()->render())));
+    bad(func () { $m->add_process(); });
+    return 0;
+}

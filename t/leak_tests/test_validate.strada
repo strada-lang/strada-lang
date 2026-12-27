@@ -1,0 +1,53 @@
+# Leak test: lib/Validate.strada, its error paths included.
+use lib "lib";
+use Validate;
+use JSON;
+
+func fails(scalar $f) int {
+    try { $f->(); } catch ($e) { return 1; }
+    return 0;
+}
+
+func main() int {
+    foreach my int $i (1 .. 3) {
+        my int $n = 0;
+        my scalar $v = Validate->new({ type => "hash", fields => {
+            name => { type => "str", required => 1, min => 2, pattern => '\A\w+\z', one_of => ["Ann", "Bob"] },
+            mail => { type => "email", nullable => 1 },
+            at => { type => "datetime", min => "2024-01-01T00:00:00Z" },
+            url => "url", ip => "ip", host => "host", id => "uuid",
+            list => { type => "array", max => 3, items => { type => "num", min => 1 }, default => [1, 2] },
+            tree => "node",
+            any => "any",
+            late => { type => "bool", default => func () { return 1; } },
+            pass => "str", again => { type => "str", same_as => "pass" }
+        }, check => func (scalar $h) { return defined($h->{"any"}) ? ["odd", "is odd", "any"] : undef; } },
+            types => { node => { type => "hash", unknown => "keep", fields => { kids => { type => "array", items => "node" } } } });
+        my scalar $good = JSON::decode('{"name":"Ann","mail":null,"at":"2024-05-05T00:00:00.5+01:00","url":"http://[::1]:80/x","ip":"1.2.3.4","host":"a.b","id":"123e4567-e89b-12d3-a456-426614174000","tree":{"x":[1,{"y":2}],"kids":[{"kids":[]}]},"pass":"x","again":"x"}');
+        $n += $v->check($good)->ok();
+        $n += length(JSON::encode($v->value($good))) > 100 ? 1 : 0;
+        $good->{"any"} = [1, { "a" => undef }];
+        $n += $v->check($good)->ok() ? 0 : 1;
+        my scalar $r = $v->check(JSON::decode('{"name":"x y","mail":"q","at":"2020-01-01T00:00:00Z","list":[0,"a",null,[]],"tree":{"kids":[{"kids":5}]},"again":"z","zz":1,"url":"x","ip":"::x","any":[1]}'));
+        $n += scalar(@{$r->errors()}) > 8 ? 1 : 0;
+        $n += length($r->text()) > 100 && scalar(keys(%{$r->messages()})) > 5 && defined($r->error("name")) ? 1 : 0;
+        $n += fails(func () { $r->value(); });
+        $n += fails(func () { $v->value(undef); });
+        my scalar $f = Validate->form({ a => { type => "int", required => 1 }, l => { type => "array", items => "num" }, b => "bool" }, max_errors => 1);
+        $n += $f->check_form({ "a" => ["5"], "l" => ["1.5", "2"], "b" => ["on"] })->ok();
+        $n += $f->check_form({ "a" => ["5", "6"], "l" => ["x", "y"], "b" => ["maybe"] })->ok() ? 0 : 1;
+        $n += $f->with_messages(func (scalar $e) { return "bad " . $e->{"code"}; })->check({})->text() eq "a bad required" ? 1 : 0;
+        my hash %loop = ();
+        $loop{"kids"} = [\%loop];
+        $n += $v->check({ "name" => "Ann", "tree" => \%loop, "any" => \%loop })->ok() ? 0 : 1;
+        $loop{"kids"} = undef;
+        $n += Validate->new({ type => "array", items => "any" }, max_values => 5)->check([1, [2, 3, 4], { "a" => 5 }])->ok() ? 0 : 1;
+        $n += fails(func () { Validate->new({ type => "str", pattern => "(" }); });
+        $n += fails(func () { Validate->new({ type => "hash", fields => { a => { type => "int", default => "x" } } }); });
+        $n += fails(func () { Validate->new("int", messages => { "x" => 1 }); });
+        $n += fails(func () { Validate->new({ type => "int", check => func (scalar $x) { throw "own"; } })->check(1); });
+        $n += fails(func () { Validate->new({ type => "hash", fields => { a => { type => "array", items => { type => "zz" } } } }); });
+        say($n);
+    }
+    return 0;
+}

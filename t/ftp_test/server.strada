@@ -1,0 +1,317 @@
+# A small FTP server for the test of Net::FTP. Not for real use: it knows one
+# user, trusts its client and forks for every connection.
+#
+#   server DIR PORTFILE HOST [CERT KEY [implicit]]
+#
+# Serves DIR at HOST on a free port, whose number it writes to PORTFILE. User
+# "user", password "secret", or anonymous. RFC 959, 2428 (EPSV, EPRT), 3659 (SIZE,
+# MDTM, REST, MLSD) and with a certificate 4217 (AUTH TLS, PBSZ, PROT).
+# Uploads in ASCII mode are stored as they came, so that a test can
+# see the line ends; downloads in ASCII mode get CR LF. A file called "cut"
+# is sent by half and then the connection breaks off.
+use lib "../../lib";
+use IO::Socket::IP;
+#ifdef TLS
+use ssl;
+#endif
+
+our str $root = "";
+our str $cwd = "/";
+our scalar $ctl = undef;        # { sock, fd, conn }
+our str $inbuf = "";
+our int $tls = 0;               # handle of the TLS context
+
+func wrap(scalar $sock) scalar { return { "sock" => $sock, "fd" => $sock->fileno(), "conn" => 0 }; }
+
+func secure(scalar $ch) int {
+#ifdef TLS
+    my int $conn = ssl::attach_server_fd($tls, $ch->{"fd"});
+    while ($conn > 0) {
+        my int $s = ssl::handshake_step($conn);
+        if ($s == 0) {
+            # blocking again: F_SETFL without O_NONBLOCK
+            core::fcntl($ch->{"fd"}, 4, 0);
+            $ch->{"conn"} = $conn;
+            return 1;
+        }
+        my array @fds = ({ "fd" => $ch->{"fd"}, "events" => $s == 2 ? 4 : 1 });
+        if ($s < 0 || core::poll(\@fds, 10000) <= 0) {
+            ssl::close($conn);
+            return 0;
+        }
+    }
+#endif
+    return 0;
+}
+
+func out(scalar $ch, str $data) int {
+    my int $n = core::byte_length($data);
+    my int $at = 0;
+    while ($at < $n) {
+        my int $w = 0;
+        my str $part = core::byte_substr($data, $at, 65536);
+#ifdef TLS
+        if ($ch->{"conn"} > 0) { $w = ssl::write_binary($ch->{"conn"}, $part); }
+#endif
+        if ($ch->{"conn"} == 0) { $w = core::write_fd($ch->{"fd"}, $part); }
+        if ($w <= 0) { return 0; }
+        $at += $w;
+    }
+    return 1;
+}
+
+func in(scalar $ch) str {
+#ifdef TLS
+    if ($ch->{"conn"} > 0) { return ssl::read_binary($ch->{"conn"}, 65536); }
+#endif
+    return core::read_fd($ch->{"fd"}, 65536);
+}
+
+func done(scalar $ch) void {
+#ifdef TLS
+    if ($ch->{"conn"} > 0) { ssl::close($ch->{"conn"}); }
+#endif
+    $ch->{"conn"} = 0;
+    $ch->{"sock"}->close();
+}
+
+func reply(str $text) void {
+    my str $t = $text;
+    $t =~ s/\n/\r\n/g;
+    if (out($ctl, $t . "\r\n") == 0) { core::_exit(0); }
+}
+
+func line() scalar {
+    while (index($inbuf, "\n") < 0) {
+        my str $x = in($ctl);
+        if ($x eq "") { return undef; }
+        $inbuf .= $x;
+    }
+    my int $nl = core::byte_index($inbuf, "\n", 0);
+    my str $l = core::byte_substr($inbuf, 0, $nl);
+    $inbuf = core::byte_substr($inbuf, $nl + 1, core::byte_length($inbuf));
+    $l =~ s/\r$//;
+    $l =~ s/^[\xf0-\xff]+//;               # telnet's "interrupt", which Perl sends before ABOR
+    return $l;
+}
+
+# The path the client means, from the root and without ".."
+func full(str $p) str {
+    my array @at = ();
+    foreach my str $x (split(/\//, index($p, "/") == 0 ? $p : $cwd . "/" . $p)) {
+        if ($x eq "" || $x eq ".") { next; }
+        if ($x eq "..") {
+            if (scalar(@at) > 0) { pop(@at); }
+        } else {
+            push(@at, $x);
+        }
+    }
+    return "/" . join("/", @at);
+}
+
+func because() str { return core::strerror(core::errno()); }
+
+func quoted(str $p) str {
+    my str $q = $p;
+    $q =~ s/"/""/g;
+    return "\"" . $q . "\"";
+}
+
+func stamp(int $t) str {
+    my hash %g = core::gmtime($t);
+    return sprintf("%04d%02d%02d%02d%02d%02d", $g{"year"} + 1900, $g{"mon"} + 1, $g{"mday"}, $g{"hour"}, $g{"min"}, $g{"sec"});
+}
+
+func listing(str $cmd, str $path) scalar {
+    my str $dir = $root . full($path);
+    my scalar $st = core::lstat($dir);
+    if (!defined($st)) { return undef; }
+    my array @names = ();
+    if (-d $dir) {
+        foreach my $n (@{core::readdir($dir)}) {
+            if ($n ne "." && $n ne "..") { push(@names, $n); }
+        }
+        @names = sort(@names);
+    } elsif ($cmd eq "MLSD") {
+        return undef;
+    } else {
+        @names = ($path);
+        $dir = "";
+    }
+    my str $text = "";
+    foreach my str $n (@names) {
+        my scalar $s = core::lstat($dir eq "" ? $root . full($path) : $dir . "/" . $n);
+        my int $is_dir = ($s->{"mode"} & 61440) == 16384 ? 1 : 0;
+        if ($cmd eq "NLST") {
+            $text .= $n . "\r\n";
+        } elsif ($cmd eq "MLSD") {
+            $text .= "type=" . ($is_dir == 1 ? "dir" : "file") . ";size=" . $s->{"size"} . ";modify=" . stamp($s->{"mtime"}) . "; " . $n . "\r\n";
+        } else {
+            $text .= ($is_dir == 1 ? "drwxr-xr-x" : "-rw-r--r--") . " 1 ftp ftp " . sprintf("%10d", $s->{"size"}) . " Jan 01 2026 " . $n . "\r\n";
+        }
+    }
+    return $text;
+}
+
+func session(scalar $sock, int $implicit) void {
+    $ctl = wrap($sock);
+    core::setsockopt($ctl->{"fd"}, 6, 1, 1);         # TCP_NODELAY
+    if ($implicit == 1 && secure($ctl) == 0) { return; }
+    my str $user = "";
+    my int $in = 0;
+    my str $type = "A";
+    my str $prot = "C";
+    my int $rest = 0;
+    my str $from = "";
+    my scalar $listen = undef;
+    my scalar $port = undef;
+    my str $me = $sock->sockhost();
+    reply("220-A test server\n220 ready");
+    while (defined(my $got = line())) {
+        my str $l = $got;
+        my int $sp = index($l, " ");
+        my str $cmd = uc($sp < 0 ? $l : substr($l, 0, $sp));
+        my str $arg = $sp < 0 ? "" : substr($l, $sp + 1);
+        my str $file = $root . full($arg);
+        if ($cmd eq "USER") { $user = $arg; $in = 0; reply("331 password, please"); next; }
+        if ($cmd eq "PASS") {
+            if (($user eq "user" && $arg eq "secret") || ($user eq "anonymous" && index($arg, "@") >= 0)) {
+                $in = 1;
+                reply("230-Welcome\n 230 lines\n230 logged in");
+            } else {
+                reply("530 wrong");
+            }
+            next;
+        }
+        if ($cmd eq "QUIT") { reply("221 bye"); last; }
+        if ($cmd eq "NOOP") { reply("200 ok"); next; }
+        if ($cmd eq "SYST") { reply("215 UNIX Type: L8"); next; }
+        if ($cmd eq "FEAT") { reply("211-Features:\n SIZE\n MDTM\n REST STREAM\n MLST type*;size*;modify*;\n EPSV\n EPRT" . ($tls > 0 ? "\n AUTH TLS\n PBSZ\n PROT" : "") . "\n211 End"); next; }
+        if ($cmd eq "HELP") { reply("214-The following commands are recognized\n USER PASS DELE STOR ALLO* RETR\n214 ok"); next; }
+        if ($cmd eq "AUTH") {
+            if ($tls == 0 || uc($arg) ne "TLS" || $ctl->{"conn"} > 0) { reply("502 no TLS"); next; }
+            reply("234 go ahead");
+            if (secure($ctl) == 0) { return; }
+            next;
+        }
+        if (($cmd eq "PBSZ" || $cmd eq "PROT") && $ctl->{"conn"} > 0) {
+            if ($cmd eq "PROT") { $prot = $arg; }
+            reply("200 ok");
+            next;
+        }
+        if ($in == 0) { reply("530 log in first"); next; }
+
+        if ($cmd eq "TYPE") { $type = $arg eq "I" ? "I" : "A"; reply("200 type is " . $type); next; }
+        if ($cmd eq "PWD") { reply("257 " . quoted($cwd) . " is it"); next; }
+        if ($cmd eq "CWD" || $cmd eq "CDUP") {
+            if ($cmd eq "CDUP") { $arg = ".."; $file = $root . full($arg); }
+            if (-d $file) { $cwd = full($arg); reply("250 ok"); } else { reply("550 no such directory"); }
+            next;
+        }
+        if ($cmd eq "MKD") { if (core::mkdir($file) == 0) { reply("257 " . quoted(full($arg)) . " created"); } else { reply("550 " . because()); } next; }
+        if ($cmd eq "RMD") { if (core::rmdir($file) == 0) { reply("250 ok"); } else { reply("550 " . because()); } next; }
+        if ($cmd eq "DELE") { if (core::unlink($file) == 0) { reply("250 ok"); } else { reply("550 " . because()); } next; }
+        if ($cmd eq "RNFR") { $from = $file; reply(-e $file ? "350 to what?" : "550 no such file"); next; }
+        if ($cmd eq "RNTO") { if (core::rename($from, $file) == 0) { reply("250 ok"); } else { reply("550 " . because()); } next; }
+        if ($cmd eq "SIZE") { if (-f $file) { reply("213 " . core::stat($file)->{"size"}); } else { reply("550 no such file"); } next; }
+        if ($cmd eq "MDTM") { if (-f $file) { reply("213 " . stamp(core::stat($file)->{"mtime"})); } else { reply("550 no such file"); } next; }
+        if ($cmd eq "REST") { $rest = int($arg); reply("350 from " . $rest); next; }
+        if ($cmd eq "ABOR") { reply("226 nothing is running"); next; }
+        if ($cmd eq "PASV" || $cmd eq "EPSV") {
+            $port = undef;
+            $listen = IO::Socket::IP->new(LocalHost => $me, LocalPort => 0, Listen => 1, Timeout => 10);
+            my int $p = $listen->sockport();
+            # the address is wrong on purpose: clients must not use it
+            if ($cmd eq "EPSV") { reply("229 Extended (|||" . $p . "|)"); }
+            else { reply("227 Passive (192,0,2,1," . ($p >> 8) . "," . ($p & 255) . ")"); }
+            next;
+        }
+        if ($cmd eq "PORT" || $cmd eq "EPRT") {
+            $listen = undef;
+            if ($arg =~ /^(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)$/) { $port = [$1 . "." . $2 . "." . $3 . "." . $4, $5 * 256 + $6]; }
+            elsif ($arg =~ /^\|[12]\|([0-9a-f.:]+)\|(\d+)\|$/) { $port = [$1, int($2)]; }
+            else { reply("501 what?"); next; }
+            reply("200 ok");
+            next;
+        }
+        if ($cmd !~ /^(RETR|STOR|APPE|STOU|LIST|NLST|MLSD)$/) { reply("502 " . $cmd . " is unknown"); next; }
+
+        # everything else moves data
+        my scalar $l_srv = $listen;
+        my int $at = $rest;
+        $listen = undef;
+        $rest = 0;
+        my str $text = "";
+        my scalar $fh = undef;
+        if ($cmd eq "RETR") {
+            if (!-f $file) { reply("550 no such file"); next; }
+            $text = core::slurp($file);
+            $text = core::byte_substr($text, $at, core::byte_length($text));
+            if ($type eq "A") { $text =~ s/(?<!\r)\n/\r\n/g; }
+        } elsif ($cmd =~ /^(STOR|APPE|STOU)$/) {
+            if ($cmd eq "STOU") {
+                my int $n = 1;
+                while (-e $root . full("stou." . $n)) { $n++; }
+                $arg = "stou." . $n;
+                $file = $root . full($arg);
+            }
+            if ($at > 0 && $cmd eq "STOR") { core::truncate($file, $at); }
+            $fh = core::open($file, $cmd eq "APPE" || $at > 0 ? "a" : "w");
+            if (!defined($fh)) { reply("553 " . because()); next; }
+        } else {
+            $arg =~ s/^-\S+ ?//;
+            my scalar $x = listing($cmd, $arg);
+            if (!defined($x)) { reply($cmd eq "MLSD" ? "501 no directory" : "550 no such file or directory"); next; }
+            $text = $x;
+        }
+        my scalar $data = undef;
+        if (defined($l_srv)) { $data = $l_srv->accept(); }
+        elsif (defined($port)) { $data = IO::Socket::IP->new(PeerHost => $port->[0], PeerPort => $port->[1], Timeout => 10); }
+        $port = undef;
+        if (!defined($data)) { reply("425 no data connection"); next; }
+        reply($cmd eq "STOU" ? "150 FILE: " . $arg : "150 here it comes");
+        my scalar $d = wrap($data);
+        if ($prot eq "P" && secure($d) == 0) { done($d); reply("425 no TLS on the data connection"); next; }
+#ifdef TLS
+        # as vsftpd does by default
+        if ($prot eq "P" && ssl::session_reused($d->{"conn"}) == 0) { done($d); reply("522 session reuse required"); next; }
+#endif
+        my int $fine = 1;
+        if (defined($fh)) {
+            while ((my $x = in($d)) ne "") { core::fwrite($fh, $x, core::byte_length($x)); }
+            core::close($fh);
+        } elsif (full($arg) eq "/cut" && $cmd eq "RETR") {
+            out($d, core::byte_substr($text, 0, core::byte_length($text) >> 1));
+            $fine = 0;
+        } else {
+            $fine = out($d, $text);
+        }
+        done($d);
+        reply($fine == 1 ? "226 done" : "426 the transfer broke off");
+    }
+    done($ctl);
+}
+
+func main(int $argc, array @argv) int {
+    $root = $argv[1];
+    core::signal("PIPE", "IGNORE");
+#ifdef TLS
+    if ($argc > 5) { $tls = ssl::server_host("127.0.0.1", 0, $argv[4], $argv[5]); }
+#endif
+    my scalar $srv = IO::Socket::IP->new(LocalHost => $argv[3], LocalPort => 0, Listen => 20);
+    if (!defined($srv)) { die("cannot listen: " . IO::Socket::errstr() . "\n"); }
+    core::spew($argv[2] . ".new", "" . $srv->sockport());
+    core::rename($argv[2] . ".new", $argv[2]);
+    while (1) {
+        my scalar $c = $srv->accept();
+        while (core::waitpid(-1, 1) > 0) { }
+        if (!defined($c)) { next; }
+        if (core::fork() == 0) {
+            $srv->close();
+            session($c, $argc > 6 ? 1 : 0);
+            core::_exit(0);
+        }
+        $c->close();
+    }
+    return 0;
+}

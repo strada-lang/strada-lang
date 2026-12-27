@@ -1,0 +1,957 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Metrics - count and measure, in the text format Prometheus reads
+
+=head1 SYNOPSIS
+
+    use Metrics;
+    use HTTP::Server;
+
+    my scalar $m = Metrics->new();
+    my scalar $requests = $m->counter("http_requests_total", "Requests answered", labels => ["method", "code"]);
+    my scalar $busy = $m->gauge("jobs_running", "Jobs running now");
+    my scalar $took = $m->histogram("request_seconds", "Time to answer", buckets => [0.01, 0.1, 1]);
+
+    $requests->with("GET", 200)->inc();
+    $requests->with({ method => "POST", code => 500 })->inc();
+    $busy->set(3);
+    $busy->dec();
+    $took->observe(0.25);
+    my scalar $page = $took->time(func () { return "<h1>Hello</h1>"; });
+
+    $m->gauge("queue_length", "Jobs waiting", func => func () { return 7; });
+    $m->add_process();                      # CPU, memory, open files, start time
+
+    print($m->render());
+
+    my scalar $srv = HTTP::Server->new(Port => 0);
+    $srv->get("/metrics", $m->handler());
+
+=head1 DESCRIPTION
+
+A registry holds metrics; each metric has a name, a help text and, with labels,
+one series per set of label values. C<render> writes all of them in the
+Prometheus text format, version 0.0.4.
+
+=head2 The registry
+
+    Metrics->new(NAME => VALUE, ...)
+        max_series => 1000   label sets per metric, see LABELS
+        max_label => 1024    bytes of one label value
+        dir => PATH          combine several processes, see SEVERAL PROCESSES
+    Metrics::default_registry()   one registry for the whole program
+
+    counter(NAME, HELP, ...)      goes up only; the name should end in _total
+    gauge(NAME, HELP, ...)        any number
+    histogram(NAME, HELP, ...)    counts values by size
+    summary(NAME, HELP, ...)      count and sum of values, without quantiles
+        labels => [NAMES]
+        buckets => [NUMBERS]      histogram: upper bounds, rising, without +Inf.
+                                  Default .005 .01 .025 .05 .1 .25 .5 1 2.5 5 10
+        func => FUNC              counter, gauge: ask FUNC when rendering. It
+                                  returns a number, or with labels a list of
+                                  [[LABEL VALUES], NUMBER].
+        merge => RULE             gauge: see SEVERAL PROCESSES
+
+    find(NAME)      the metric, or undef
+    add_process()   process_cpu_seconds_total, process_resident_memory_bytes,
+                    process_virtual_memory_bytes, process_open_fds,
+                    process_max_fds and process_start_time_seconds, read from
+                    /proc on Linux. Elsewhere they are left out.
+    render()        the text
+    handler()       a function for a route of HTTP::Server
+    content_type()  what to send as Content-Type
+    save([SECONDS]) see SEVERAL PROCESSES
+
+A name that is taken, not allowed, or would clash with the C<_bucket>, C<_sum>
+and C<_count> of another metric throws.
+
+C<Metrics::linear(START, STEP, COUNT)> and C<Metrics::exponential(START, FACTOR,
+COUNT)> return lists of bucket bounds.
+
+=head2 Metrics
+
+    with(VALUES) or with({ NAME => VALUE })     the series of these labels
+    remove(VALUES)          forget a series; 1 when there was one
+    clear()                 forget all series, or start again from 0
+
+    inc([N])                counter (N not below 0), gauge
+    dec([N])  set(N)        gauge
+    observe(N)              histogram, summary
+    time(FUNC)              histogram, summary: runs FUNC, observes the seconds
+                            it took (also when it throws), returns its value
+
+The last six are called on a metric without labels, or on what C<with> returns.
+Keep that object where speed matters: it saves looking up the labels.
+
+=head2 Labels
+
+Every new label value makes a new series, which costs memory here and in
+Prometheus. When a metric has C<max_series> of them, further label sets are
+counted together in one series whose label values are all C<_other_>, so that
+the totals stay right and a stranger who invents values cannot fill the memory.
+The same happens to a label value longer than C<max_label>. The counter
+C<metrics_overflow_total{metric="NAME"}> then appears and shows how often C<with>
+ended there.
+Do not use a path or a user name as a label; use the route.
+
+Text that is not UTF-8 has its bad bytes replaced by U+FFFD.
+
+=head2 Several processes
+
+With C<dir>, a server of several processes answers with the numbers of all:
+
+    my scalar $m = Metrics->new(dir => "/run/shop/metrics");   # before fork
+    my scalar $n = $m->counter("orders_total", "Orders");
+    $n->inc();
+    $m->save();                    # in each worker, after each request
+
+Each process keeps its own file in the directory (made with mode 0700 when it is
+missing; the directory above it must exist). A child that is forked starts from
+0 by itself. C<save> writes the file at once and as a whole; C<save(5)> does
+nothing when the last one was less than 5 seconds ago, so call C<save()> once
+more when a worker ends or becomes idle. What was not saved is not seen by the
+others.
+C<save> and C<render> throw when a file cannot be written. C<render> saves,
+reads all files and combines them:
+
+    counters, histograms, summaries   the sum over all processes, also those
+                                      that have ended
+    gauges                            processes that are running, by the rule
+                                      merge => "sum" (the default), "max",
+                                      "min", or "each": one series per process
+                                      with the label pid
+    process metrics                   one series per running process, label pid
+
+C<max_series> holds for the sum as well: what is above it is added to the
+C<_other_> series. (A gauge with C<merge =E<gt> "each"> has that many per process.)
+
+The files of ended processes are added up in C<dead.metrics> and removed.
+The counts survive a restart of the server; remove the directory while nothing
+runs to start again. When two processes disagree about the type or the buckets
+or the labels of a metric (a new version is being rolled out), only those that
+agree with the first one are added up, running processes before ended ones, and
+C<metrics_merge_conflicts{metric="NAME"}> says how many were left out; the counts
+of an ended process that does not agree are lost. A file that cannot be read
+shows in C<metrics_unreadable_files>.
+
+A C<func> is asked in every process: with the default rule a number that all
+processes see alike, such as the length of a queue in a database, would be
+added up. Give it C<merge =E<gt> "max">.
+
+The processes must run on one machine and see each other's process numbers
+(one container). Only trusted programs may write to the directory.
+
+=head1 LIMITS
+
+Threads may share a registry: one statement of an update is not interrupted by
+another thread. A program built with C<--no-gil> must lock by itself. A histogram
+or summary takes finite numbers only. No exemplars, no time stamps, no native
+histograms, no OpenMetrics format, and none of the C<_created> series that the
+Python client adds. The page has no access control: do not route it to the
+outside.
+
+=head1 SEE ALSO
+
+L<HTTP::Server>, L<Logger>
+
+=cut
+
+package Metrics;
+
+const str CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8";
+const str OTHER = "_other_";
+const int MAX_FILE = 67108864;
+
+our scalar $shared = undef;
+
+private func show(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    if (ref($v) ne "") { return "a reference (" . ref($v) . ")"; }
+    if (typeof($v) ne "str") { return "" . $v; }
+    return "'" . (length($v) > 60 ? substr($v, 0, 60) . "..." : $v) . "'";
+}
+
+private func is_number(scalar $v) int {
+    if (!defined($v) || ref($v) ne "") { return 0; }
+    my str $t = typeof($v);
+    return $t eq "int" || $t eq "num" ? 1 : 0;
+}
+
+func finite(str $who, scalar $v) scalar {
+    if (!is_number($v) || $v - $v != 0) { throw "Metrics: " . $who . ": expected a number, got " . show($v); }
+    return $v;
+}
+
+private func options(str $who, scalar $defaults, scalar $args) scalar {
+    my hash %o = %{$defaults};
+    if (scalar(@{$args}) % 2 == 1) { throw "Metrics: " . $who . ": options are name => value pairs"; }
+    for (my int $i = 0; $i < scalar(@{$args}); $i += 2) {
+        my str $k = "" . $args->[$i];
+        if (!exists($o{$k})) { throw "Metrics: " . $who . ": unknown option '" . $k . "'"; }
+        $o{$k} = $args->[$i + 1];
+    }
+    return \%o;
+}
+
+func new(scalar $class, scalar ...@args) scalar {
+    my scalar $o = options("new", { "max_series" => 1000, "max_label" => 1024, "dir" => undef }, \@args);
+    foreach my str $k ("max_series", "max_label") {
+        if (!is_number($o->{$k}) || typeof($o->{$k}) ne "int" || $o->{$k} < 1) { throw "Metrics: new: " . $k . " must be a whole number above 0"; }
+    }
+    if (defined($o->{"dir"})) {
+        if (ref($o->{"dir"}) ne "" || $o->{"dir"} eq "") { throw "Metrics: new: dir must be a path"; }
+        my str $d = "" . $o->{"dir"};
+        if (!(-d $d) && core::mkdir($d, 0700) != 0 && !(-d $d)) { throw "Metrics: cannot create the directory " . $d; }
+    }
+    # "core" is what a metric needs to know of its registry. A new "gen" makes
+    # every series start again.
+    my scalar $core = { "dir" => $o->{"dir"}, "max_series" => $o->{"max_series"}, "max_label" => $o->{"max_label"},
+        "gen" => 1, "pid" => core::getpid(), "file" => undef, "begun" => 0, "done" => 0, "when" => undef };
+    return bless({ "core" => $core, "metrics" => {}, "taken" => {
+        "metrics_overflow_total" => 1, "metrics_merge_conflicts" => 1, "metrics_unreadable_files" => 1 }, "process" => 0 }, "Metrics");
+}
+
+func default_registry() scalar {
+    if (!defined($shared)) { $shared = new("Metrics"); }
+    return $shared;
+}
+
+func content_type(scalar $self) str { return Metrics::CONTENT_TYPE; }
+
+# --- making metrics
+
+private func take_names(scalar $self, str $name, scalar $names) void {
+    foreach my str $n (@{$names}) {
+        if (exists($self->{"taken"}->{$n})) { throw "Metrics: " . $name . ": the name '" . $n . "' is already used"; }
+    }
+    foreach my str $n (@{$names}) { $self->{"taken"}->{$n} = 1; }
+}
+
+private func make(scalar $self, str $type, scalar $name, scalar $help, scalar $defaults, scalar $args) scalar {
+    if (!defined($name) || ref($name) ne "" || !($name =~ /\A[a-zA-Z_:][a-zA-Z0-9_:]*\z/)) { throw "Metrics: " . show($name) . " is not a metric name"; }
+    if (!defined($help) || ref($help) ne "") { throw "Metrics: " . $name . ": the help must be a text"; }
+    my scalar $o = options($name, { "labels" => [], %{$defaults} }, $args);
+    my scalar $labels = $o->{"labels"};
+    if (!defined($labels) || ref($labels) ne "ARRAY") { throw "Metrics: " . $name . ": labels must be a list of names"; }
+    my hash %seen = ();
+    foreach my scalar $l (@{$labels}) {
+        if (!defined($l) || ref($l) ne "" || !($l =~ /\A[a-zA-Z_][a-zA-Z0-9_]*\z/) || substr($l, 0, 2) eq "__") {
+            throw "Metrics: " . $name . ": " . show($l) . " is not a label name";
+        }
+        if (($type eq "histogram" && $l eq "le") || ($type eq "summary" && $l eq "quantile") || ($l eq "pid" && $o->{"merge"} eq "each")) {
+            throw "Metrics: " . $name . ": the label " . $l . " is made by the " . $type . " itself";
+        }
+        if (exists($seen{$l})) { throw "Metrics: " . $name . ": the label " . $l . " is there twice"; }
+        $seen{$l} = 1;
+    }
+    my scalar $m = { "core" => $self->{"core"}, "type" => $type, "name" => "" . $name, "help" => clean("" . $help), "labels" => [@{$labels}],
+        "merge" => "add", "bounds" => [], "series" => {}, "over" => 0, "gen" => 0 };
+    if ($type eq "gauge") {
+        my str $r = defined($o->{"merge"}) ? "" . $o->{"merge"} : "";
+        if (!($r =~ /\A(?:sum|max|min|each)\z/)) { throw "Metrics: " . $name . ": merge must be sum, max, min or each, not " . show($o->{"merge"}); }
+        $m->{"merge"} = $r;
+    }
+    if (defined($o->{"func"})) {
+        if (ref($o->{"func"}) ne "CODE") { throw "Metrics: " . $name . ": func must be a function"; }
+        $m->{"func"} = $o->{"func"};
+    }
+    if ($type eq "histogram") {
+        my scalar $b = $o->{"buckets"};
+        if (!defined($b) || ref($b) ne "ARRAY" || scalar(@{$b}) == 0) { throw "Metrics: " . $name . ": buckets must be a list of numbers"; }
+        for (my int $i = 0; $i < scalar(@{$b}); $i++) {
+            finite($name . ": buckets", $b->[$i]);
+            if ($i > 0 && $b->[$i] <= $b->[$i - 1]) { throw "Metrics: " . $name . ": buckets must rise"; }
+        }
+        $m->{"bounds"} = [@{$b}];
+    }
+    take_names($self, "" . $name, $type eq "histogram" ? [$name, $name . "_bucket", $name . "_sum", $name . "_count"]
+        : ($type eq "summary" ? [$name, $name . "_sum", $name . "_count"] : [$name]));
+    bless($m, "Metrics::Metric");
+    $self->{"metrics"}->{$name} = $m;
+    return $m;
+}
+
+func counter(scalar $self, scalar $name, scalar $help, scalar ...@o) scalar { return make($self, "counter", $name, $help, { "func" => undef }, \@o); }
+func gauge(scalar $self, scalar $name, scalar $help, scalar ...@o) scalar { return make($self, "gauge", $name, $help, { "func" => undef, "merge" => "sum" }, \@o); }
+func summary(scalar $self, scalar $name, scalar $help, scalar ...@o) scalar { return make($self, "summary", $name, $help, {}, \@o); }
+func histogram(scalar $self, scalar $name, scalar $help, scalar ...@o) scalar {
+    return make($self, "histogram", $name, $help, { "buckets" => [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] }, \@o);
+}
+
+func find(scalar $self, str $name) scalar { return $self->{"metrics"}->{$name}; }
+
+private func series_of(str $who, scalar $start, scalar $step, scalar $count, int $times) array {
+    finite($who, $start);
+    finite($who, $step);
+    if (!is_number($count) || $count < 1 || $count > 1000) { throw "Metrics: " . $who . ": the count must be from 1 to 1000"; }
+    if ($times ? $start <= 0 || $step <= 1 : $step <= 0) { throw "Metrics: " . $who . ": the numbers would not rise"; }
+    my array @b = ();
+    for (my int $i = 0; $i < $count; $i++) { push(@b, $times ? $start * $step ** $i : $start + $step * $i); }
+    return @b;
+}
+func linear(scalar $start, scalar $step, scalar $count) scalar { return [series_of("linear", $start, $step, $count, 0)]; }
+func exponential(scalar $start, scalar $factor, scalar $count) scalar { return [series_of("exponential", $start, $factor, $count, 1)]; }
+
+# --- text
+
+# Characters, whatever came in
+func clean(str $s) str {
+    if (length($s) != core::byte_length($s) || !($s =~ /[^\x00-\x7f]/)) { return $s; }
+    if (utf8::valid($s)) { return core::pack("U0a*", $s); }
+    my array @c = map { $_ < 128 ? $_ : 0xfffd; } core::unpack("C*", $s);
+    return core::pack("U*", @c);
+}
+
+func quoted(str $s) str {
+    if ($s =~ /[\\"\n]/) {
+        $s =~ s/\\/\\\\/g;
+        $s =~ s/"/\\"/g;
+        $s =~ s/\n/\\n/g;
+    }
+    return $s;
+}
+
+private func help_text(str $s) str {
+    $s =~ s/\\/\\\\/g;
+    $s =~ s/\n/\\n/g;
+    return $s;
+}
+
+# The shortest text that reads back as the same number
+private func number_text(scalar $v) str {
+    if (typeof($v) eq "int") { return "" . ($v + 0); }
+    if ($v != $v) { return "NaN"; }
+    if ($v - $v != 0) { return $v > 0 ? "+Inf" : "-Inf"; }
+    my str $s = sprintf("%.15g", $v);
+    if ($s + 0 == $v) { return $s; }
+    $s = sprintf("%.16g", $v);
+    return $s + 0 == $v ? $s : sprintf("%.17g", $v);
+}
+
+private func number_from(str $s) scalar {
+    if ($s =~ /\A-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?\z/) { return $s + 0; }
+    my num $inf = 9 ** 400;
+    if ($s eq "+Inf") { return $inf; }
+    if ($s eq "-Inf") { return 0 - $inf; }
+    return $s eq "NaN" ? $inf - $inf : undef;
+}
+
+# --- collecting: a family is { name, type, help, merge, bounds, labels, series }, its
+# series are { LABEL TEXT => NUMBER or [SUM, COUNT, COUNT, ...] }
+
+private func family(str $name, str $type, str $help, str $merge, scalar $series) scalar {
+    return { "name" => $name, "type" => $type, "help" => $help, "merge" => $merge, "bounds" => [], "labels" => "", "series" => $series };
+}
+
+private func asked(scalar $m) scalar {
+    my scalar $r = $m->{"func"}->();
+    my str $name = $m->{"name"};
+    if (scalar(@{$m->{"labels"}}) == 0) {
+        if (!is_number($r)) { throw "Metrics: " . $name . ": func must return a number, not " . show($r); }
+        return { "" => $r };
+    }
+    if (!defined($r) || ref($r) ne "ARRAY") { throw "Metrics: " . $name . ": func must return a list of [[label values], number]"; }
+    my hash %s = ();
+    foreach my scalar $p (@{$r}) {
+        if (!defined($p) || ref($p) ne "ARRAY" || scalar(@{$p}) != 2 || ref($p->[0]) ne "ARRAY" || !is_number($p->[1])) {
+            throw "Metrics: " . $name . ": func must return a list of [[label values], number]";
+        }
+        my str $k = $m->label_text($p->[0]);
+        my str $other = $m->other_text();
+        if ($k eq "" || (!exists($s{$k}) && scalar(%s) - (exists($s{$other}) ? 1 : 0) >= $m->{"core"}->{"max_series"})) {
+            $m->{"over"} += 1;
+            $k = $other;
+            $s{$k} = ($s{$k} // 0) + $p->[1];
+        }
+        else { $s{$k} = $p->[1]; }
+    }
+    return \%s;
+}
+
+private func collect(scalar $self) scalar {
+    my array @all = ();
+    my hash %over = ();
+    foreach my str $name (keys(%{$self->{"metrics"}})) {
+        my scalar $m = $self->{"metrics"}->{$name};
+        $m->fresh();
+        my hash %s = ();
+        if (exists($m->{"func"})) { %s = %{asked($m)}; }
+        else {
+            foreach my str $k (keys(%{$m->{"series"}})) {
+                my scalar $d = $m->{"series"}->{$k};
+                if (defined($d)) { $s{$k} = exists($d->{"n"}) ? [$d->{"v"}, @{$d->{"n"}}] : $d->{"v"}; }
+            }
+        }
+        my scalar $f = family($name, $m->{"type"}, $m->{"help"}, $m->{"merge"}, \%s);
+        $f->{"bounds"} = $m->{"bounds"};
+        $f->{"labels"} = join(",", @{$m->{"labels"}});
+        push(@all, $f);
+        if ($m->{"over"} > 0) { $over{"metric=\"" . $name . "\""} = $m->{"over"}; }
+    }
+    if (scalar(keys(%over)) > 0) {
+        push(@all, family("metrics_overflow_total", "counter", "Label sets counted as " . Metrics::OTHER, "add", \%over));
+    }
+    if ($self->{"process"}) { push(@all, process_families()); }
+    return \@all;
+}
+
+private func write_out(scalar $families) str {
+    my str $out = "";
+    foreach my scalar $f (sort { $a->{"name"} cmp $b->{"name"}; } @{$families}) {
+        my str $name = $f->{"name"};
+        my str $type = $f->{"type"};
+        $out .= "# HELP " . $name . " " . help_text($f->{"help"}) . "\n# TYPE " . $name . " " . $type . "\n";
+        my scalar $s = $f->{"series"};
+        my array @le = map { "le=\"" . number_text($_) . "\"} "; } @{$f->{"bounds"}};
+        push(@le, "le=\"+Inf\"} ");
+        foreach my str $k (sort(keys(%{$s}))) {
+            my scalar $v = $s->{$k};
+            my str $l = $k eq "" ? " " : "{" . $k . "} ";
+            if (ref($v) eq "") { $out .= $name . $l . number_text($v) . "\n"; next; }
+            my scalar $n = 0;
+            for (my int $i = 1; $i < scalar(@{$v}); $i++) {
+                $n += $v->[$i];
+                if ($type eq "histogram") { $out .= $name . "_bucket{" . ($k eq "" ? "" : $k . ",") . $le[$i - 1] . $n . "\n"; }
+            }
+            $out .= $name . "_sum" . $l . number_text($v->[0]) . "\n" . $name . "_count" . $l . $n . "\n";
+        }
+    }
+    return $out;
+}
+
+func render(scalar $self) str {
+    return write_out(defined($self->{"core"}->{"dir"}) ? combined($self) : collect($self));
+}
+
+func handler(scalar $self) scalar {
+    return func (scalar $req, scalar $res) {
+        $res->header("Content-Type", Metrics::CONTENT_TYPE)->body($self->render());
+    };
+}
+
+# --- the process, from /proc
+
+func add_process(scalar $self) scalar {
+    take_names($self, "add_process", ["process_cpu_seconds_total", "process_resident_memory_bytes", "process_virtual_memory_bytes",
+        "process_open_fds", "process_max_fds", "process_start_time_seconds"]);
+    $self->{"process"} = 1;
+    return $self;
+}
+
+# [state, start in clock ticks since boot] of a process, or undef. The program's
+# name, in parentheses, may hold anything.
+private func stat_of(scalar $pid) scalar {
+    my str $path = "/proc/" . $pid . "/stat";
+    if (!(-r $path)) { return undef; }
+    my scalar $t = core::slurp($path);
+    if (!defined($t) || rindex($t, ")") < 0) { return undef; }
+    my array @f = split(" ", substr($t, rindex($t, ")") + 1));
+    return scalar(@f) > 19 ? [$f[0], $f[19]] : undef;
+}
+
+private func clock_ticks() int {
+    my scalar $aux = core::slurp("/proc/self/auxv");
+    if (defined($aux)) {
+        my array @w = core::unpack(c::sizeof_ptr() == 8 ? "Q*" : "L*", $aux);
+        for (my int $i = 0; $i + 1 < scalar(@w); $i += 2) { if ($w[$i] == 17 && $w[$i + 1] > 0) { return $w[$i + 1]; } }
+    }
+    return 100;
+}
+
+private func process_families() array {
+    my array @f = ();
+    my scalar $stat = stat_of("self");
+    if (!defined($stat)) { return @f; }
+    my scalar $u = core::getrusage(0);
+    push(@f, family("process_cpu_seconds_total", "counter", "Total user and system CPU time spent in seconds.", "each",
+        { "" => $u->{"utime_sec"} + $u->{"stime_sec"} + ($u->{"utime_usec"} + $u->{"stime_usec"}) / 1000000 }));
+    my str $status = core::slurp("/proc/self/status") // "";
+    if ($status =~ /^VmRSS:\s+([0-9]+) kB/m) {
+        push(@f, family("process_resident_memory_bytes", "gauge", "Resident memory size in bytes.", "each", { "" => $1 * 1024 }));
+    }
+    if ($status =~ /^VmSize:\s+([0-9]+) kB/m) {
+        push(@f, family("process_virtual_memory_bytes", "gauge", "Virtual memory size in bytes.", "each", { "" => $1 * 1024 }));
+    }
+    if (-r "/proc/self/fd") {
+        my array @fds = core::readdir("/proc/self/fd");       # one is the directory itself
+        push(@f, family("process_open_fds", "gauge", "Number of open file descriptors.", "each", { "" => scalar(@fds) - 1 }));
+    }
+    my str $limits = core::slurp("/proc/self/limits") // "";
+    if ($limits =~ /^Max open files\s+([0-9]+|unlimited)/m) {
+        push(@f, family("process_max_fds", "gauge", "Maximum number of open file descriptors.", "each", { "" => number_from($1 eq "unlimited" ? "+Inf" : $1) }));
+    }
+    my str $boot = core::slurp("/proc/stat") // "";
+    if ($boot =~ /^btime ([0-9]+)/m) {
+        push(@f, family("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", "each",
+            { "" => $1 + $stat->[1] / clock_ticks() }));
+    }
+    return @f;
+}
+
+# --- several processes. A file starts with "strada-metrics 1 PID START" and
+# ends with "E LINES"; between them
+#   M <tab> TYPE <tab> NAME <tab> MERGE <tab> BOUNDS <tab> LABEL NAMES <tab> HELP
+#   S <tab> NUMBERS <tab> LABELS       a series of the metric above it
+#   X <tab> FILE                       dead.metrics: a file it already contains
+
+private func now_ms() int { return core::mono_ms(); }
+
+private func file_text(int $pid, scalar $start, scalar $families, scalar $contains) str {
+    my str $out = "strada-metrics 1 " . $pid . " " . $start . "\n";
+    my int $lines = 0;
+    foreach my str $x (@{$contains}) { $out .= "X\t" . $x . "\n"; $lines++; }
+    foreach my scalar $f (@{$families}) {
+        $out .= "M\t" . $f->{"type"} . "\t" . $f->{"name"} . "\t" . $f->{"merge"} . "\t" . join(" ", map { number_text($_); } @{$f->{"bounds"}})
+            . "\t" . $f->{"labels"} . "\t" . help_text($f->{"help"}) . "\n";
+        $lines++;
+        my scalar $s = $f->{"series"};
+        foreach my str $k (keys(%{$s})) {
+            my scalar $v = $s->{$k};
+            $out .= "S\t" . (ref($v) eq "" ? number_text($v) : join(" ", map { number_text($_); } @{$v})) . "\t" . $k . "\n";
+            $lines++;
+        }
+    }
+    return $out . "E " . $lines . "\n";
+}
+
+# Writes the whole file under another name first
+private func replace_file(str $dir, str $name, str $tmp, str $text) void {
+    my str $t = $dir . "/" . $tmp;
+    my int $fd = core::open_fd($t, "w", 0600);
+    if ($fd < 0) { throw "Metrics: cannot write in " . $dir; }
+    my scalar $fh = core::fdopen_write($fd);
+    print($fh, $text);
+    core::flush($fh);
+    my int $good = core::ferror($fh) == 0 ? 1 : 0;
+    core::close($fh);
+    if (!$good || core::file_size($t) != core::byte_length($text) || core::rename($t, $dir . "/" . $name) != 0) {
+        core::unlink($t);
+        throw "Metrics: cannot write " . $dir . "/" . $name;
+    }
+}
+
+# What a file holds, or undef when it is damaged
+private func read_file(str $path) scalar {
+    if (core::file_size($path) > Metrics::MAX_FILE) { return undef; }
+    my scalar $t = core::slurp($path);
+    if (!defined($t) || !utf8::valid($t)) { return undef; }
+    my array @l = split(/\n/, clean($t), -1);
+    my int $last = scalar(@l) - 2;
+    if ($last < 1 || $l[$last + 1] ne "" || $l[$last] ne "E " . ($last - 1) || !($l[0] =~ /\Astrada-metrics 1 [0-9]+ [0-9]+\z/)) { return undef; }
+    my array @families = ();
+    my array @contains = ();
+    my scalar $f = undef;
+    my int $width = 0;
+    for (my int $i = 1; $i < $last; $i++) {
+        my str $line = $l[$i];
+        my str $kind = substr($line, 0, 2);
+        if ($kind eq "S\t") {
+            my array @p = split(/\t/, $line, 3);
+            if (scalar(@p) != 3 || !defined($f)) { return undef; }
+            my array @n = map { number_from($_); } split(/ /, $p[1], -1);
+            if (scalar(@n) != $width || scalar(grep { !defined($_); } @n) > 0) { return undef; }
+            if (!($p[2] =~ /\A(?:[a-zA-Z_][a-zA-Z0-9_]*="(?:[^"\\]++|\\["\\n])*+"(?:,(?!\z)|\z))*+\z/)) { return undef; }
+            $f->{"series"}->{$p[2]} = $width == 1 ? $n[0] : [@n];
+        } elsif ($kind eq "M\t") {
+            my array @p = split(/\t/, $line, 7);
+            if (scalar(@p) != 7 || !($p[1] =~ /\A(?:counter|gauge|histogram|summary)\z/) || !($p[2] =~ /\A[a-zA-Z_:][a-zA-Z0-9_:]*\z/)
+                || !($p[3] =~ /\A(?:add|sum|max|min|each)\z/)) { return undef; }
+            my array @b = map { number_from($_); } split(/ /, $p[4]);
+            if (scalar(grep { !defined($_); } @b) > 0) { return undef; }
+            my str $help = $p[6];
+            $help =~ s/\\(.)/$1 eq "n" ? "\n" : $1/ge;
+            $f = family($p[2], $p[1], $help, $p[3], {});
+            $f->{"bounds"} = \@b;
+            $f->{"labels"} = $p[5];
+            $width = $p[1] eq "histogram" ? scalar(@b) + 2 : ($p[1] eq "summary" ? 2 : 1);
+            push(@families, $f);
+        } elsif ($kind eq "X\t") { push(@contains, substr($line, 2)); }
+        else { return undef; }
+    }
+    return { "families" => \@families, "contains" => \@contains };
+}
+
+# Adds the families of one process to %$all. $pid is 0 for ended processes,
+# whose gauges do not count. A metric with labels gets $most series and "other".
+private func add_up(scalar $all, scalar $conflicts, scalar $families, int $pid, int $most) void {
+    foreach my scalar $f (@{$families}) {
+        my str $rule = $f->{"merge"};
+        if ($pid == 0 && $rule ne "add") { next; }
+        my str $name = $f->{"name"};
+        my scalar $t = $all->{$name};
+        if (!defined($t)) {
+            $t = family($name, $f->{"type"}, $f->{"help"}, $rule, {});
+            $t->{"bounds"} = $f->{"bounds"};
+            $t->{"labels"} = $f->{"labels"};
+            $all->{$name} = $t;
+        }
+        elsif ($t->{"type"} ne $f->{"type"} || $t->{"merge"} ne $rule || $t->{"labels"} ne $f->{"labels"} || join(" ", @{$t->{"bounds"}}) ne join(" ", @{$f->{"bounds"}})) {
+            my str $k = "metric=\"" . $name . "\"";
+            $conflicts->{$k} = ($conflicts->{$k} // 0) + 1;
+            next;
+        }
+        my scalar $to = $t->{"series"};
+        my scalar $from = $f->{"series"};
+        foreach my str $key (keys(%{$from})) {
+            my scalar $v = $from->{$key};
+            my str $k = $rule eq "each" ? $key . ($key eq "" ? "" : ",") . "pid=\"" . $pid . "\"" : $key;
+            if ($t->{"labels"} ne "" && $rule ne "each" && !exists($to->{$k}) && scalar(%{$to}) >= $most) {
+                my str $other = join(",", map { $_ . "=\"" . Metrics::OTHER . "\""; } split(/,/, $t->{"labels"}));
+                if (scalar(%{$to}) - (exists($to->{$other}) ? 1 : 0) >= $most) { $k = $other; }
+            }
+            my scalar $old = $to->{$k};
+            if (ref($v) ne "") {
+                if (!defined($old)) { $to->{$k} = [@{$v}]; next; }
+                for (my int $i = 0; $i < scalar(@{$v}); $i++) { $old->[$i] = $old->[$i] + $v->[$i]; }
+            }
+            elsif (!defined($old)) { $to->{$k} = $v; }
+            elsif ($rule eq "max") { if ($v > $old) { $to->{$k} = $v; } }
+            elsif ($rule eq "min") { if ($v < $old) { $to->{$k} = $v; } }
+            else { $to->{$k} = $old + $v; }
+        }
+    }
+}
+
+private func is_running(int $pid, str $start) int {
+    my scalar $s = stat_of($pid);
+    if (defined($s)) { return $s->[0] ne "Z" && $s->[0] ne "X" && ($start eq "0" || $s->[1] eq $start) ? 1 : 0; }
+    return core::kill($pid, 0) == 0 || core::errno() == 1 ? 1 : 0;       # EPERM: somebody else's
+}
+
+func save(scalar $self, scalar $older = undef) int {
+    my scalar $c = $self->{"core"};
+    if (!defined($c->{"dir"})) { throw "Metrics: save() needs a registry with dir"; }
+    if (defined($older)) { finite("save", $older); }
+    Metrics::Metric::after_fork($c);
+    if (defined($older) && defined($c->{"when"}) && now_ms() - $c->{"when"} < $older * 1000) { return 0; }
+    if (!defined($c->{"file"})) {
+        my scalar $s = stat_of("self");
+        $c->{"start"} = defined($s) ? $s->[1] : "0";
+        $c->{"file"} = "w-" . $c->{"pid"} . "-" . $c->{"start"} . "-" . core::uuid() . ".metrics";
+    }
+    $c->{"begun"} += 1;
+    my int $turn = $c->{"begun"};
+    $c->{"when"} = now_ms();
+    my str $text = file_text($c->{"pid"}, $c->{"start"}, collect($self), []);
+    if ($turn < $c->{"done"}) { return 1; }          # another thread has written later numbers
+    replace_file($c->{"dir"}, $c->{"file"}, "." . $c->{"file"} . "." . $turn, $text);
+    $c->{"done"} = $turn;
+    return 1;
+}
+
+private func combined(scalar $self) scalar {
+    $self->save();
+    my str $dir = $self->{"core"}->{"dir"};
+    my int $lock = core::open_fd($dir . "/lock", "rw", 0600);
+    if ($lock < 0) { throw "Metrics: cannot open " . $dir . "/lock"; }
+    my scalar $r = undef;
+    try {
+        my int $tries = 0;
+        while (core::flock($lock, 6) != 0) {
+            if (++$tries > 500) { throw "Metrics: another process keeps " . $dir . "/lock"; }
+            core::usleep(10000);
+        }
+        $r = combine_files($dir, $self->{"core"}->{"pid"}, $self->{"core"}->{"max_series"});
+    } finally { core::close_fd($lock); }
+    return $r;
+}
+
+private func combine_files(str $dir, int $self_pid, int $most) scalar {
+    my int $bad = 0;
+    my hash %in_dead = ();
+    my scalar $dead = { "families" => [], "contains" => [] };
+    if (-e $dir . "/dead.metrics") {
+        $dead = read_file($dir . "/dead.metrics");
+        if (!defined($dead)) { $bad++; }
+    }
+    if (defined($dead)) { foreach my str $x (@{$dead->{"contains"}}) { $in_dead{$x} = 1; } }
+    my array @running = ();
+    my array @ended = ();
+    my array @names = core::readdir($dir);
+    foreach my str $file (sort(@names)) {
+        if ($file =~ /\A\.w-([0-9]+)-([0-9]+)-/) {               # left by a process that ended while writing
+            if (!is_running(int($1), $2)) { core::unlink($dir . "/" . $file); }
+            next;
+        }
+        if (!($file =~ /\Aw-([0-9]+)-([0-9]+)-[0-9a-f-]+\.metrics\z/)) { next; }
+        my int $pid = int($1);
+        my str $start = $2;
+        my str $path = $dir . "/" . $file;
+        if (exists($in_dead{$file})) { core::unlink($path); next; }
+        my int $runs = $pid == $self_pid || is_running($pid, $start) ? 1 : 0;      # before reading: it may still write
+        my scalar $f = read_file($path);
+        if (!defined($f)) { $bad++; next; }
+        push(@{$runs ? \@running : \@ended}, [$file, $f->{"families"}, $pid]);
+    }
+    # The running processes say what a metric is. The ended ones are added first,
+    # so that a series keeps its place below $most.
+    my hash %sum = ();
+    my hash %conflicts = ();
+    foreach my scalar $e (@running) {
+        foreach my scalar $f (@{$e->[1]}) { if (!exists($sum{$f->{"name"}})) { $sum{$f->{"name"}} = { %{$f}, "series" => {} }; } }
+    }
+    if (defined($dead)) { add_up(\%sum, \%conflicts, $dead->{"families"}, 0, $most); }
+    my array @done = ();
+    foreach my scalar $e (@ended) {
+        add_up(\%sum, \%conflicts, $e->[1], 0, $most);
+        push(@done, $e->[0]);
+    }
+    if (scalar(@done) > 0 && defined($dead)) {
+        # Written with the names of the files in it: when this process ends before
+        # they are removed, nobody counts them twice
+        my array @keep = grep { scalar(%{$_->{"series"}}) > 0; } values(%sum);
+        replace_file($dir, "dead.metrics", ".dead.new", file_text(0, 0, \@keep, \@done));
+        foreach my str $x (@done) { core::unlink($dir . "/" . $x); }
+    }
+    my hash %all = ();
+    add_up(\%all, {}, [values(%sum)], 0, $most);
+    foreach my scalar $e (@running) { add_up(\%all, \%conflicts, $e->[1], $e->[2], $most); }
+    my array @out = values(%all);
+    if (scalar(keys(%conflicts)) > 0) {
+        push(@out, family("metrics_merge_conflicts", "gauge", "Processes whose metric has another type or other buckets", "sum", \%conflicts));
+    }
+    if ($bad > 0) { push(@out, family("metrics_unreadable_files", "gauge", "Damaged files in the metrics directory", "sum", { "" => $bad })); }
+    return \@out;
+}
+
+# ---------------------------------------------------------------------------
+# A metric: "series" maps the text of the labels to { k, gen, v } or, for a
+# histogram and a summary, { k, gen, v => SUM, n => [COUNTS] }
+# ---------------------------------------------------------------------------
+
+package Metrics::Metric;
+
+# A forked child has its parent's numbers: they are in the parent's file already
+func after_fork(scalar $c) void {
+    if (defined($c->{"dir"}) && $c->{"pid"} != core::getpid()) {
+        $c->{"pid"} = core::getpid();
+        $c->{"gen"} += 1;
+        $c->{"file"} = undef;
+        $c->{"when"} = undef;
+        $c->{"begun"} = 0;
+        $c->{"done"} = 0;
+    }
+}
+
+func fresh(scalar $m) void {
+    my scalar $c = $m->{"core"};
+    if (defined($c->{"dir"})) { Metrics::Metric::after_fork($c); }
+    if ($m->{"gen"} != $c->{"gen"}) {
+        $m->{"gen"} = $c->{"gen"};
+        $m->{"series"} = {};
+        $m->{"over"} = 0;
+        if (scalar(@{$m->{"labels"}}) == 0 && !exists($m->{"func"})) { Metrics::Metric::series($m, ""); }
+    }
+}
+
+func series(scalar $m, str $k) scalar {
+    my scalar $d = $m->{"series"}->{$k};
+    if (defined($d)) { return $d; }
+    if ($k ne "" && scalar(%{$m->{"series"}}) >= $m->{"core"}->{"max_series"}) {
+        my str $other = $m->other_text();
+        $d = $m->{"series"}->{$other};
+        if ($k ne $other && scalar(%{$m->{"series"}}) - (defined($d) ? 1 : 0) >= $m->{"core"}->{"max_series"}) {
+            $m->{"over"} += 1;
+            $k = $other;
+            if (defined($d)) { return $d; }
+        }
+    }
+    $d = { "k" => $k, "gen" => $m->{"gen"}, "v" => 0 };
+    if ($m->{"type"} eq "histogram" || $m->{"type"} eq "summary") {
+        my array @n = (0) x (scalar(@{$m->{"bounds"}}) + 1);
+        $d->{"n"} = \@n;
+    }
+    $m->{"series"}->{$k} = $d;
+    return $d;
+}
+
+func other_text(scalar $m) str {
+    return join(",", map { $_ . "=\"" . Metrics::OTHER . "\""; } @{$m->{"labels"}});
+}
+
+# The labels as they are written, or "" when a value is too long
+func label_text(scalar $m, scalar $values) str {
+    my scalar $names = $m->{"labels"};
+    my scalar $most = $m->{"core"}->{"max_label"};
+    if (scalar(@{$values}) != scalar(@{$names})) {
+        throw "Metrics: " . $m->{"name"} . " has " . scalar(@{$names}) . " labels, got " . scalar(@{$values}) . " values";
+    }
+    my str $k = "";
+    my int $i = 0;
+    foreach my str $n (@{$names}) {
+        my scalar $v = $values->[$i];
+        if (!defined($v) || ref($v) ne "") { throw "Metrics: " . $m->{"name"} . ": the value of the label " . $n . " must be a text or a number"; }
+        if (core::byte_length("" . $v) > $most) { return ""; }
+        $k .= ($i > 0 ? "," : "") . $n . "=\"" . Metrics::quoted(Metrics::clean("" . $v)) . "\"";
+        $i++;
+    }
+    return $k;
+}
+
+private func values_of(scalar $m, scalar $args) scalar {
+    if (scalar(@{$m->{"labels"}}) == 0) { throw "Metrics: " . $m->{"name"} . " has no labels"; }
+    if (exists($m->{"func"})) { throw "Metrics: " . $m->{"name"} . " is read from a function"; }
+    if (scalar(@{$args}) != 1 || ref($args->[0]) ne "HASH") { return $args; }
+    my scalar $h = $args->[0];
+    my array @v = ();
+    foreach my str $n (@{$m->{"labels"}}) {
+        if (!exists($h->{$n})) { throw "Metrics: " . $m->{"name"} . ": the label " . $n . " is missing"; }
+        push(@v, $h->{$n});
+    }
+    if (scalar(keys(%{$h})) != scalar(@v)) {
+        foreach my str $k (keys(%{$h})) {
+            if (scalar(grep { $_ eq $k; } @{$m->{"labels"}}) == 0) { throw "Metrics: " . $m->{"name"} . " has no label '" . $k . "'"; }
+        }
+    }
+    return \@v;
+}
+
+func with(scalar $m, scalar ...@values) scalar {
+    my str $k = Metrics::Metric::label_text($m, Metrics::Metric::values_of($m, \@values));
+    Metrics::Metric::fresh($m);
+    if ($k eq "") {
+        $m->{"over"} += 1;
+        $k = $m->other_text();
+    }
+    return bless({ "m" => $m, "d" => Metrics::Metric::series($m, $k) }, "Metrics::Series");
+}
+
+func remove(scalar $m, scalar ...@values) int {
+    my str $k = Metrics::Metric::label_text($m, Metrics::Metric::values_of($m, \@values));
+    Metrics::Metric::fresh($m);
+    my scalar $d = $m->{"series"}->{$k};
+    if (!defined($d)) { return 0; }
+    delete($m->{"series"}->{$k});
+    $d->{"gen"} = 0;                  # who still holds it starts a new one
+    return 1;
+}
+
+func clear(scalar $m) void {
+    foreach my scalar $d (values(%{$m->{"series"}})) { $d->{"gen"} = 0; }
+    $m->{"gen"} = 0;
+    Metrics::Metric::fresh($m);
+}
+
+private func only(scalar $m) scalar {
+    if (scalar(@{$m->{"labels"}}) > 0) { throw "Metrics: " . $m->{"name"} . " has labels: use with()"; }
+    if (exists($m->{"func"})) { throw "Metrics: " . $m->{"name"} . " is read from a function"; }
+    Metrics::Metric::fresh($m);
+    return $m->{"series"}->{""};
+}
+
+func wrong_type(scalar $m, str $what) void { throw "Metrics: " . $m->{"name"} . " is a " . $m->{"type"} . ": it has no " . $what . "()"; }
+
+func add_to(scalar $m, scalar $d, scalar $n) void {
+    if ($m->{"type"} eq "counter") {
+        Metrics::finite($m->{"name"}, $n);
+        if ($n < 0) { throw "Metrics: " . $m->{"name"} . " is a counter: it cannot go down"; }
+    }
+    elsif ($m->{"type"} ne "gauge") { wrong_type($m, "inc"); }
+    else { Metrics::finite($m->{"name"}, $n); }
+    $d->{"v"} += $n;
+}
+
+func set_to(scalar $m, scalar $d, scalar $n) void {
+    if ($m->{"type"} ne "gauge") { wrong_type($m, "set"); }
+    if (!defined($n) || ref($n) ne "" || (typeof($n) ne "int" && typeof($n) ne "num")) { Metrics::finite($m->{"name"}, $n); }
+    $d->{"v"} = $n;
+}
+
+# The bucket for a value: the first whose bound is not below it
+func place_of(scalar $m, scalar $n) int {
+    if (!exists($m->{"bounds"}) || ($m->{"type"} ne "histogram" && $m->{"type"} ne "summary")) { wrong_type($m, "observe"); }
+    Metrics::finite($m->{"name"}, $n);
+    my scalar $b = $m->{"bounds"};
+    my int $lo = 0;
+    my int $hi = scalar(@{$b});
+    while ($lo < $hi) {
+        my int $mid = int(($lo + $hi) / 2);
+        if ($n <= $b->[$mid]) { $hi = $mid; } else { $lo = $mid + 1; }
+    }
+    return $lo;
+}
+
+our int $monotonic = -1;
+
+func seconds() num {
+    if ($monotonic < 0) {
+        my str $os = core::uname()->{"sysname"};
+        $monotonic = $os eq "Darwin" ? 6 : ($os eq "FreeBSD" ? 4 : 1);
+    }
+    my scalar $t = core::clock_gettime($monotonic);
+    return $t->{"sec"} + $t->{"nsec"} / 1000000000;
+}
+
+func inc(scalar $m, scalar $n = 1) void { add_to($m, Metrics::Metric::only($m), $n); }
+func dec(scalar $m, scalar $n = 1) void {
+    if ($m->{"type"} ne "gauge") { wrong_type($m, "dec"); }
+    add_to($m, Metrics::Metric::only($m), 0 - Metrics::finite($m->{"name"}, $n));
+}
+func set(scalar $m, scalar $n) void { set_to($m, Metrics::Metric::only($m), $n); }
+func observe(scalar $m, scalar $n) void {
+    my int $i = place_of($m, $n);
+    my scalar $d = Metrics::Metric::only($m);
+    $d->{"n"}->[$i] += 1;
+    $d->{"v"} += $n;
+}
+func time(scalar $m, scalar $code) scalar {
+    place_of($m, 0);
+    Metrics::Metric::only($m);
+    return timed($m, $code);
+}
+
+func timed(scalar $target, scalar $code) scalar {
+    if (!defined($code) || ref($code) ne "CODE") { throw "Metrics: time() takes a function"; }
+    my num $start = seconds();
+    my scalar $r = undef;
+    try { $r = $code->(); } finally { $target->observe(seconds() - $start); }
+    return $r;
+}
+
+# ---------------------------------------------------------------------------
+# One series of a metric with labels
+# ---------------------------------------------------------------------------
+
+package Metrics::Series;
+
+private func data(scalar $s) scalar {
+    my scalar $m = $s->{"m"};
+    $m->fresh();
+    if ($s->{"d"}->{"gen"} != $m->{"gen"}) { $s->{"d"} = Metrics::Metric::series($m, $s->{"d"}->{"k"}); }
+    return $s->{"d"};
+}
+
+func inc(scalar $s, scalar $n = 1) void { Metrics::Metric::add_to($s->{"m"}, data($s), $n); }
+func dec(scalar $s, scalar $n = 1) void {
+    if ($s->{"m"}->{"type"} ne "gauge") { Metrics::Metric::wrong_type($s->{"m"}, "dec"); }
+    Metrics::Metric::add_to($s->{"m"}, data($s), 0 - Metrics::finite($s->{"m"}->{"name"}, $n));
+}
+func set(scalar $s, scalar $n) void { Metrics::Metric::set_to($s->{"m"}, data($s), $n); }
+func observe(scalar $s, scalar $n) void {
+    my int $i = Metrics::Metric::place_of($s->{"m"}, $n);
+    my scalar $d = data($s);
+    $d->{"n"}->[$i] += 1;
+    $d->{"v"} += $n;
+}
+func time(scalar $s, scalar $code) scalar {
+    Metrics::Metric::place_of($s->{"m"}, 0);
+    return Metrics::Metric::timed($s, $code);
+}

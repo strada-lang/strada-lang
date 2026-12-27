@@ -1,0 +1,125 @@
+# A session with Net::FTP; client.pl is the same with Perl's Net::FTP, and
+# client.expected is what Perl 5.38's printed.
+#
+#   client PORT WORKDIR MODE PASSIVE CA [HOST]      MODE: plain, v6, tls, implicit
+use lib "../../lib";
+use Net::FTP;
+#ifdef TLS
+use IO::Socket::SSL;
+#endif
+
+our $ftp = undef;
+
+func show(str $what, scalar $v) void {
+    my str $m = $ftp->message();
+    $m =~ s/\n/|/g;
+    $m =~ s/\d{14}/TIME/;
+    say($what . ": " . ($v ? $v : "no") . " " . $ftp->code() . " " . $m);
+}
+
+func names(str $what, scalar $l) void {
+    say($what . ": " . (defined($l) ? join(" ", sort(@{$l})) : "undef"));
+}
+
+func same(str $a, str $b) str { return core::slurp($a) eq core::slurp($b) ? "same" : "DIFFERENT"; }
+
+func main(int $argc, array @argv) int {
+    my str $mode = $argv[3];
+    my %o = (Port => $argv[1], Timeout => 20, Passive => $argv[4]);
+    if ($mode eq "implicit") { $o{"SSL"} = 1; }
+    if ($mode eq "tls" || $mode eq "implicit") { $o{"SSL_ca_file"} = $argv[5]; }
+    $ftp = Net::FTP->new($argc > 6 ? $argv[6] : $mode eq "v6" ? "::1" : ($mode eq "plain" ? "127.0.0.1" : "localhost"), %o);
+    if (!defined($ftp)) { die("new: " . Net::FTP::errstr() . "\n"); }
+    if ($mode eq "tls") { $ftp->starttls() or die("starttls: " . $ftp->errstr() . "\n"); }
+    core::chdir($argv[2]);
+
+    show("wrong password", $ftp->login("user", "wrong"));
+    show("login", $ftp->login("user", "secret"));
+    if ($mode eq "implicit") { $ftp->prot("P"); }
+    show("pwd", $ftp->pwd());
+
+    show("mkdir", $ftp->mkdir("a"));
+    show("again", $ftp->mkdir("a"));
+    show("deep", $ftp->mkdir("a/b/c d/e", 1));
+    show("quote", $ftp->mkdir("q\"q"));
+    show("cwd", $ftp->cwd("q\"q"));
+    show("pwd", $ftp->pwd());
+    show("cdup", $ftp->cdup());
+    show("no dir", $ftp->cwd("nowhere"));
+
+    show("binary", $ftp->binary());
+    show("put", $ftp->put("big"));
+    show("size", $ftp->size("big"));
+    show("get", $ftp->get("big", "got"));
+    say(same("big", "got"));
+    show("no file", $ftp->get("nothing", "nogot"));
+    say(-e "nogot" ? "made a file" : "no local file");
+    show("append", $ftp->append("text", "big"));
+    show("size", $ftp->size("big"));
+    show("from", $ftp->get("big", "tail", 300000));
+    say(same("text", "tail"));
+    core::spew("got", core::byte_substr(core::slurp("big"), 0, 1000));
+    $ftp->restart(1000);
+    show("restart", $ftp->get("big", "got"));
+    say(core::stat("got")->{"size"});
+    my $fh = core::open("big", "r");
+    core::seek($fh, 299990, 0);
+    $ftp->restart(299990);
+    show("the rest of a handle", $ftp->put($fh, "big"));
+    core::close($fh);
+    $fh = core::open("got", "w");
+    $ftp->hash_marks(STDOUT, 50000);
+    show("into a handle", $ftp->get("big", $fh) ? 1 : 0);
+    core::close($fh);
+    $ftp->hash_marks(undef);
+    say(same("big", "got"));
+    show("put empty", $ftp->put("empty", "a/b/nil"));
+    show("get empty", $ftp->get("a/b/nil"));
+    say(core::stat("nil")->{"size"});
+
+    show("ascii", $ftp->ascii());
+    show("put", $ftp->put("text"));
+    show("put", $ftp->put("mixed"));
+    show("get", $ftp->get("mixed", "mixed.a"));
+    show("binary", $ftp->type("I"));
+    show("raw", $ftp->get("text", "text.raw"));
+    show("raw", $ftp->get("mixed", "mixed.raw"));
+
+    show("mdtm", $ftp->mdtm("text") > 1700000000);
+    my $l = $ftp->ls();
+    names("ls", $l);
+    $l = $ftp->ls("a/b");
+    names("ls", $l);
+    $l = $ftp->ls("nowhere");
+    names("ls", $l);
+    my @l = $ftp->dir("a");
+    say(scalar(@l) . " " . $l[0]);
+    show("rename", $ftp->rename("text", "a/moved"));
+    show("rename", $ftp->rename("text", "x"));
+    show("delete", $ftp->delete("mixed"));
+    show("delete", $ftp->delete("mixed"));
+    my str $u = $ftp->put_unique("text");
+    say("unique " . $u);
+    show("delete", $ftp->delete($u));
+
+    my $d = $ftp->stor("s");
+    say($d->write("hello", 5) + $d->write("world", 3));
+    show("stored", $d->close());
+    show("size", $ftp->size("s"));
+    $d = $ftp->retr("s");
+    my str $buf = "";
+    while (my $n = $d->read(\$buf, 3)) { print($n . "=" . $buf . " "); }
+    say($d->bytes_read());
+    show("read", $d->close());
+    show("cut", $ftp->get("cut", "cut.got"));
+
+    show("not empty", $ftp->rmdir("a"));
+    show("rmdir", $ftp->rmdir("a", 1));
+    $l = $ftp->ls();
+    names("ls", $l);
+    show("syst", $ftp->quot("syst"));
+    show("unknown", $ftp->quot("xyzzy", "a", "b"));
+    say(join("|", $ftp->feature("MLST")) . " " . $ftp->supported("SIZE") . $ftp->supported("DELE") . $ftp->supported("ALLO"));
+    show("quit", $ftp->quit());
+    return 0;
+}

@@ -38357,6 +38357,14 @@ StradaValue* strada_tcgetattr(StradaValue *fd) {
     return result;
 }
 
+/* An attribute that is given: strada_hash_get answers a missing key with
+ * undef, which set the flags or the line speed to 0. */
+static StradaValue *tc_attr(StradaHash *hv, const char *key) {
+    StradaValue *v = strada_hash_get(hv, key);
+    if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_UNDEF) return NULL;
+    return v;
+}
+
 StradaValue* strada_tcsetattr(StradaValue *fd, StradaValue *when, StradaValue *attrs) {
     int f = strada_extract_fd(fd);
     int w = strada_to_int(when);
@@ -38371,20 +38379,20 @@ StradaValue* strada_tcsetattr(StradaValue *fd, StradaValue *when, StradaValue *a
     if (tcgetattr(f, &t) < 0) return strada_new_int(-1);
 
     StradaValue *v;
-    if ((v = strada_hash_get(attrs->value.hv, "iflag"))) t.c_iflag = strada_to_int(v);
-    if ((v = strada_hash_get(attrs->value.hv, "oflag"))) t.c_oflag = strada_to_int(v);
-    if ((v = strada_hash_get(attrs->value.hv, "cflag"))) t.c_cflag = strada_to_int(v);
-    if ((v = strada_hash_get(attrs->value.hv, "lflag"))) t.c_lflag = strada_to_int(v);
+    if ((v = tc_attr(attrs->value.hv, "iflag"))) t.c_iflag = strada_to_int(v);
+    if ((v = tc_attr(attrs->value.hv, "oflag"))) t.c_oflag = strada_to_int(v);
+    if ((v = tc_attr(attrs->value.hv, "cflag"))) t.c_cflag = strada_to_int(v);
+    if ((v = tc_attr(attrs->value.hv, "lflag"))) t.c_lflag = strada_to_int(v);
 
     /* Handle baud rate setting */
-    if ((v = strada_hash_get(attrs->value.hv, "ispeed"))) {
+    if ((v = tc_attr(attrs->value.hv, "ispeed"))) {
         cfsetispeed(&t, (speed_t)strada_to_int(v));
     }
-    if ((v = strada_hash_get(attrs->value.hv, "ospeed"))) {
+    if ((v = tc_attr(attrs->value.hv, "ospeed"))) {
         cfsetospeed(&t, (speed_t)strada_to_int(v));
     }
     /* Also support "speed" for setting both at once */
-    if ((v = strada_hash_get(attrs->value.hv, "speed"))) {
+    if ((v = tc_attr(attrs->value.hv, "speed"))) {
         speed_t spd = (speed_t)strada_to_int(v);
         cfsetispeed(&t, spd);
         cfsetospeed(&t, spd);
@@ -38693,7 +38701,8 @@ StradaValue* strada_quotemeta(StradaValue *str) {
 StradaValue* strada_ioctl(StradaValue *fd, StradaValue *request, StradaValue *arg) {
     int f = strada_extract_fd(fd);
     unsigned long req = (unsigned long)strada_to_int(request);
-    int a = arg ? strada_to_int(arg) : 0;
+    /* a number or an address (c::alloc): the whole word, not an int */
+    long a = arg ? (long)strada_to_int(arg) : 0;
     return strada_new_int(ioctl(f, req, a));
 }
 

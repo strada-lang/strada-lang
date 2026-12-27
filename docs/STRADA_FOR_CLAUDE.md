@@ -1082,7 +1082,7 @@ Variables interpolate in patterns, including `s///` patterns, as `$name` or `${n
 
 ### PCRE2 features available
 
-`*?`, `+?` (non-greedy), `\b` (word boundary), `(?:...)` (non-capturing), `(?=...)` (lookahead), `(?!...)` (negative lookahead), `(?<=...)` (lookbehind), `(?P<name>...)` (named captures), backreferences `$1`-`$9` in replacement strings.
+`*?`, `+?` (non-greedy), `\b` (word boundary), `(?:...)` (non-capturing), `(?=...)` (lookahead), `(?!...)` (negative lookahead), `(?<=...)` (lookbehind), `(?P<name>...)` (named captures), backreferences `$1`, `$2`, ... in replacement strings.
 
 ---
 
@@ -1696,6 +1696,17 @@ use Logger;                               # a Strada module, not a Perl one
   (`get_or_set(KEY, TTL, FUNC)`; `Cache::Redis` has the same calls),
   **Cron** (`Cron->new("*/15 * * * *")->next(core::time())`), **Jobs**
   (background jobs in a database: `enqueue`, `on`, `schedule`, `work`).
+- **CLI**: `CLI->new(name, version, about, options => [{ name, short, type,
+  default, help }], args, commands => [{ name, run => func ($r) {
+  $r->get("NAME") } }])->run()` gives parsing, `--help`, completion and the
+  exit status. **Term::UI**: `Term::UI->new()`, then `ask`, `confirm`,
+  `password`, `choose`, `progress(total => N)` (`add`, `finish`).
+- **Validate**: `Validate->new(SCHEMA)->check(DATA)` for JSON,
+  `Validate->form(FIELDS)->check(\%params)` for forms (converts text); then
+  `ok`, `value`, `errors` (path, code, message). **Metrics**: `counter`,
+  `gauge`, `histogram` with `labels`, `$m->handler()` for `/metrics`.
+- **File::Watch** reports created, changed and removed files; **Net::FTP** is
+  Perl's.
 - **XLSX** writes and reads spreadsheets, **PDF** writes PDF files,
   **Text::Diff** makes and applies patches, **YAML** and **TOML** read and
   write configuration (`YAML::LoadFile`, `YAML::Load`, `YAML::Dump`).

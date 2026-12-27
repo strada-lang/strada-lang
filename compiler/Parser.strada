@@ -1939,20 +1939,27 @@ func parser_anon_hash_has_list_item(scalar $parser, int $pos) int {
     my int $arrows = 0;
     my int $piece_len = 0;
     my str $piece_first = "";
+    my int $group_len = 0;
     while ($i < $n) {
         my str $tt = $toks->[$i]->{"type"};
         if ($tt eq "EOF") { return 0; }
         if ($depth == 0 && ($tt eq "COMMA" || $tt eq "RBRACE")) {
-            if ($piece_len > 0 && $arrows == 0 && $piece_first ne "LPAREN") { return 1; }
+            # (a => 1, b => 2) alone is a group of pairs; anything after its
+            # ")", as in ($t == 1) ? (...) : (), makes the item an expression
+            if ($piece_len > 0 && $arrows == 0 && ($piece_first ne "LPAREN" || $group_len != $piece_len)) { return 1; }
             if ($tt eq "RBRACE") { return 0; }
             $arrows = 0;
             $piece_len = 0;
             $piece_first = "";
+            $group_len = 0;
         } else {
             if ($piece_len == 0) { $piece_first = $tt; }
             $piece_len = $piece_len + 1;
             if ($tt eq "LPAREN" || $tt eq "LBRACE" || $tt eq "LBRACKET") { $depth = $depth + 1; }
-            elsif ($tt eq "RPAREN" || $tt eq "RBRACE" || $tt eq "RBRACKET") { $depth = $depth - 1; }
+            elsif ($tt eq "RPAREN" || $tt eq "RBRACE" || $tt eq "RBRACKET") {
+                $depth = $depth - 1;
+                if ($depth == 0 && $group_len == 0) { $group_len = $piece_len; }
+            }
             elsif ($tt eq "FAT_ARROW" && $depth == 0) { $arrows = $arrows + 1; }
         }
         $i = $i + 1;
@@ -2241,8 +2248,8 @@ func parse_primary_dollar(scalar $parser) scalar {
             ast_set_line($pn_var, $var_line);
             return $pn_var;
         }
-        # $1-$9 capture variables
-        if ($cap_num >= 1 && $cap_num <= 9) {
+        # $1, $2, ... $255: capture variables
+        if ($cap_num >= 1 && $cap_num <= 255) {
             parser_advance($parser);
             my scalar $cap_node = ast_new_capture_var($cap_num);
             ast_set_line($cap_node, $var_line);

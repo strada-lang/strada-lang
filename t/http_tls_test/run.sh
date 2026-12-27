@@ -82,5 +82,48 @@ else
     echo "skip - curl not installed"
 fi
 
+# Closing right after a write: the unread TLS 1.3 session tickets made the
+# system send a reset, and a slow peer lost the end of the data.
+if command -v python3 > /dev/null 2>&1; then
+    if ! (cd "$SCRIPT_DIR" && "$STRADA" -O0 -o "$WORK/upload" upload.strada) > "$WORK/build.log" 2>&1; then
+        fail "build of upload"; cat "$WORK/build.log"
+    else
+        python3 "$SCRIPT_DIR/slow_reader.py" "$WORK/cert.pem" "$WORK/key.pem" > "$WORK/slow" 2>&1 &
+        SERVER_PID=$!
+        i=0
+        while [ ! -s "$WORK/slow" ] && [ $i -lt 100 ]; do
+            sleep 0.05
+            i=$((i + 1))
+        done
+        timeout 60 "$WORK/upload" "$(head -1 "$WORK/slow")"
+        wait "$SERVER_PID" 2> /dev/null
+        SERVER_PID=""
+        got="$(tail -1 "$WORK/slow")"
+        if [ "$got" = "150001 end" ]; then pass "close after a write loses nothing"; else fail "close after a write: $got"; fi
+    fi
+    # SSL_reuse_ctx: first connection new, two resumed; another name refused;
+    # a closed connection has no session to give
+    if ! (cd "$SCRIPT_DIR" && "$STRADA" -O0 -o "$WORK/resume" resume.strada) > "$WORK/build.log" 2>&1; then
+        fail "build of resume"; cat "$WORK/build.log"
+    else
+        for v in 1.2 1.3; do
+            : > "$WORK/rport"
+            python3 "$SCRIPT_DIR/resume_server.py" "$WORK/cert.pem" "$WORK/key.pem" $v > "$WORK/rport" 2>&1 &
+            SERVER_PID=$!
+            i=0
+            while [ ! -s "$WORK/rport" ] && [ $i -lt 100 ]; do
+                sleep 0.05
+                i=$((i + 1))
+            done
+            got="$(timeout 60 "$WORK/resume" "$(head -1 "$WORK/rport")" "$WORK/cert.pem" 2>&1)"
+            kill "$SERVER_PID" 2> /dev/null; wait "$SERVER_PID" 2> /dev/null
+            SERVER_PID=""
+            if [ "$got" = "011 refused 0" ]; then pass "TLS $v session resumed"; else fail "TLS $v session: $got"; fi
+        done
+    fi
+else
+    echo "skip - no python3"
+fi
+
 echo "passed $PASS, failed $FAILED"
 [ $FAILED -eq 0 ]

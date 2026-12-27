@@ -1,0 +1,221 @@
+-- ask
+== plain
+   |Name: |
+   returns <Ann>
+== the question ends with ?
+   |Who? |
+   returns <Ann>
+== CR LF, blanks kept
+   |Name: |
+   returns <  Ann >
+== last line without an end
+   |Name: |
+   returns <Ann>
+== empty
+   |Name: |
+   returns <>
+== default
+   |Name [0]: |
+   returns <0>
+== no input
+   |Name [x]: |
+   throws Term::UI: end of input at 'Name'
+== pattern
+   |Name: |
+   |That is not a valid answer.|
+   |Name: |
+   |That is not a valid answer.|
+   |Name: |
+   returns <abc>
+== function
+   |N: |
+   |Less than 5, please.|
+   |N: |
+   returns <3>
+== bad default
+   |N [no]: |
+   |That is not a valid answer.|
+   |N [no]: |
+   returns <ok>
+== input ends while asking again
+   |Name: |
+   |That is not a valid answer.|
+   |Name: |
+   |That is not a valid answer.|
+   |Name: |
+   throws Term::UI: end of input at 'Name'
+== check throws
+   |Name: |
+   throws own error
+== control characters
+   |A [31m B [ ]: |
+   returns <7>
+-- confirm
+== y
+   |Go on? [y/n]: |
+   returns <1>
+== YES
+   |Go on? [y/n]: |
+   returns <1>
+== n
+   |Go on? [y/n]: |
+   returns <0>
+== No
+   |Go on? [y/n]: |
+   returns <0>
+== y
+   |Go on? [y/n]: |
+   |Please answer y or n.|
+   |Go on? [y/n]: |
+   returns <1>
+== maybe
+n
+   |Go on? [y/n]: |
+   |Please answer y or n.|
+   |Go on? [y/n]: |
+   returns <0>
+== default yes
+   |Go on [Y/n]: |
+   returns <1>
+== default no
+   |Go on [y/N]: |
+   returns <0>
+== input ends
+   |Go on [y/n]: |
+   |Please answer y or n.|
+   |Go on [y/n]: |
+   throws Term::UI: end of input at 'Go on'
+-- password
+== plain
+   |Password: |
+   returns < s3 >
+== repeat
+   |Password: |
+   |Again: |
+   |The two are not the same.|
+   |Password: |
+   |Again: |
+   returns <c>
+== check
+   |Password: |
+   |That is not a valid answer.|
+   |Password: |
+   returns <abc>
+== input ends
+   |Password: |
+   |Again: |
+   throws Term::UI: end of input at 'Again'
+-- choose
+== number
+   |Fruit|
+   |  1) apple|
+   |  2) a pear|
+   |  3) fig 2|
+   |Number: |
+   returns <p>
+== default
+   |Fruit|
+   |  1) apple|
+   |  2) a pear (default)|
+   |  3) fig 2|
+   |Number: |
+   returns <p>
+== wrong ones
+   |Fruit|
+   |  1) apple|
+   |  2) a pear|
+   |  3) fig 2|
+   |Number: |
+   |Please type one number.|
+   |Number: |
+   |'0' is not in 1-3.|
+   |Number: |
+   |'4' is not in 1-3.|
+   |Number: |
+   |'x' is not a number.|
+   |Number: |
+   |Please type one number.|
+   |Number: |
+   |'-1' is not a number.|
+   |Number: |
+   returns <apple>
+== input ends
+   |Fruit|
+   |  1) apple|
+   |  2) a pear|
+   |  3) fig 2|
+   |Number: |
+   |'9' is not in 1-3.|
+   |Number: |
+   throws Term::UI: end of input at 'Fruit'
+-- choose_many
+== ranges
+   |N|
+   |   1) 1|
+   |   2) 2|
+   |   3) 3|
+   |   4) 4|
+   |   5) 5|
+   |   6) 6|
+   |   7) 7|
+   |   8) 8|
+   |   9) 9|
+   |  10) 10|
+   |  11) 11|
+   |  12) 12|
+   |Numbers (like 1 3-5, or none): |
+   returns <2,9,10,11>
+== default
+   |N|
+   |  1) a (default)|
+   |  2) b|
+   |  3) c (default)|
+   |Numbers (like 1 3-5, or none): |
+   returns <a,c>
+== none
+   |N|
+   |  1) a (default)|
+   |  2) b|
+   |Numbers (like 1 3-5, or none): |
+   returns <0>
+== limits
+   |N|
+   |  1) a|
+   |  2) b|
+   |  3) c|
+   |Numbers (like 1 3-5, or none): |
+   |Choose at least 1.|
+   |Numbers (like 1 3-5, or none): |
+   |Choose at most 2.|
+   |Numbers (like 1 3-5, or none): |
+   |'3-1' is not in 1-3.|
+   |Numbers (like 1 3-5, or none): |
+   |'1-99999999999' is not a number.|
+   |Numbers (like 1 3-5, or none): |
+   returns <a,c>
+-- mistakes of the program
+Term::UI: new() takes name => value pairs
+Term::UI: new(): unknown option 'colour' (known: in out width terminal clock)
+Term::UI: 'in' must be a file handle
+Term::UI: 'width' must be a whole number, 10 or more
+Term::UI: 'clock' must be a function
+Term::UI: ask(): unknown option 'defualt' (known: default check)
+Term::UI: ask(): 'check' must be a function or a qr// object
+Term::UI: password(): 'mask' must be one visible ASCII character
+Term::UI: password(): 'check' must be a function or a qr// object
+Term::UI: choose() needs a reference to a list of items
+Term::UI: choose() needs a reference to a list of items
+Term::UI: choose(): an item is a string or [VALUE, TEXT]
+Term::UI: choose(): an item is a string or [VALUE, TEXT]
+Term::UI: choose(): the default 'b' is not one of the items
+Term::UI: choose(): the default '' is not one of the items
+Term::UI: choose_many(): 'default' must be an array reference
+Term::UI: choose_many(): 'min' is more than can be chosen
+Term::UI: choose_many(): 'max' must be a whole number, 1 or more
+Term::UI: progress(): 'total' must be a whole number
+Term::UI: progress(): 'unit' is count or bytes
+Term::UI: progress(): 'total' must be a whole number
+Term::UI: update(): the count must be a whole number
+Term::UI: add(): the count must be a whole number
+Term::UI: the line has been finished
+--- stderr ---

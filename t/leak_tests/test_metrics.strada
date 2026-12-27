@@ -1,0 +1,59 @@
+# Leak test: lib/Metrics.strada, its error paths included.
+use lib "lib";
+use Metrics;
+use File::Temp;
+
+func fails(scalar $f) int {
+    try { $f->(); } catch ($e) { return 1; }
+    return 0;
+}
+
+func main() int {
+    my str $dir = File::Temp::tempdir(CLEANUP => 1);
+    foreach my int $i (1 .. 3) {
+        my int $n = 0;
+        foreach my scalar $m (Metrics->new(max_series => 3, max_label => 5), Metrics->new(dir => $dir . "/" . $i)) {
+            my scalar $c = $m->counter("c_total", "c\n\\", labels => ["a", "b"]);
+            foreach my int $k (1 .. 6) { $c->with($k, "x\"\n")->inc(1.5); }
+            $c->with({ a => core::pack("C*", 255), b => "\x{e9}" })->inc();
+            my scalar $held = $c->with("held", "");
+            $n += $c->remove("1", "x\"\n");
+            $c->clear();
+            $held->inc();
+            my scalar $h = $m->histogram("h", "h", buckets => Metrics::exponential(0.5, 2, 5));
+            $h->observe(0.7);
+            $n += $h->time(func () { return [1]; })->[0];
+            $n += fails(func () { $h->time(func () { throw "x"; }); });
+            $m->summary("s", "s", labels => ["a"])->with(1)->observe(1.5);
+            my scalar $g = $m->gauge("g", "g", merge => "each");
+            $g->set(1.25);
+            $g->dec();
+            $m->gauge("f", "f", labels => ["q"], func => func () { return [map { [[$_], 0.5]; } (1 .. 5)]; });
+            $m->add_process();
+            my scalar $handler = $m->handler();
+            $n += length($m->render()) > 500 ? 1 : 0;
+            $n += fails(func () { $handler->(undef, undef); });
+            $n += fails(func () { $c->with("a"); }) + fails(func () { $c->with({ a => 1, z => 2 }); }) + fails(func () { $held->inc("x"); }) + fails(func () { $held->set(1); });
+            $n += fails(func () { $m->counter("c_total", ""); }) + fails(func () { $m->counter("x", "", labels => ["a", "a"]); }) + fails(func () { $m->histogram("x", "", buckets => [2, 1]); });
+            $m->gauge("wrong", "w", labels => ["a"], func => func () { return [[1]]; });
+            $n += fails(func () { $m->render(); });
+        }
+        # ended processes and damaged files
+        my str $own = $dir . "/own" . $i;
+        my scalar $m = Metrics->new(dir => $own);
+        $m->counter("c_total", "c", labels => ["a", "b"])->with(1, 2)->inc();
+        $m->histogram("h", "h", buckets => [1])->observe(3);
+        $m->save();
+        foreach my str $f (core::readdir($own)) {
+            if (substr($f, 0, 2) ne "w-") { next; }
+            my str $t = core::slurp($own . "/" . $f);
+            core::spew($own . "/w-99999999-1-aa.metrics", $t);
+            core::spew($own . "/w-99999999-1-bb.metrics", substr($t, 0, length($t) - 9));
+        }
+        my str $page = $m->render();
+        $n += index($page, "metrics_unreadable_files 1") > 0 && index($page, "c_total{a=\"1\",b=\"2\"} 2") > 0 ? 1 : 0;
+        $n += index($m->render(), "h_count 2") > 0 ? 1 : 0;
+        say($n);
+    }
+    return 0;
+}

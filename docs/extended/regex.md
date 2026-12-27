@@ -184,7 +184,7 @@ if ($text =~ /
 
 Use parentheses to capture parts of the match. After a successful match, capture groups are available via the `$1` through `$9` variables or the `captures()` function.
 
-### Capture Variables (`$1`-`$9`)
+### Capture Variables (`$1`, `$2`, ...)
 
 After a successful regex match, `$1` through `$9` provide direct access to capture groups. This is the simplest and most common way to access captures:
 
@@ -255,10 +255,10 @@ if ($line =~ /^(\w+)\s*=\s*(.*)$/) {
 }
 ```
 
-**Note:** Each call to `captures()` creates a new array. If you need multiple capture groups, prefer using `$1`-`$9` directly or call `captures()` once and store the result:
+**Note:** Each call to `captures()` creates a new array. If you need multiple capture groups, prefer using `$1`, `$2`, ... directly or call `captures()` once and store the result:
 
 ```strada
-# Most efficient: use $1-$9 directly
+# Most efficient: use $1, $2, ... directly
 my scalar $key = $1;
 my scalar $value = $2;
 
@@ -408,7 +408,7 @@ if ($text =~ /(\d+)-(\d+)/) {
 }
 ```
 
-### Capture Variables (`$1`-`$9`)
+### Capture Variables (`$1`, `$2`, ...)
 
 After a successful `=~` match, `$1` through `$9` provide direct access to capture groups. This is syntactic sugar for `captures()[N]`:
 
@@ -735,7 +735,7 @@ say($url);   # hello%20world%21
 | Positive lookbehind | `(?<=...)` | Supported |
 | Negative lookbehind | `(?<!...)` | Supported |
 | Word boundaries | `\b`, `\B` | Supported |
-| Backreferences | `$1`-`$9` | Supported |
+| Backreferences | `$1`, `$2`, ... | Supported |
 | Character class shortcuts | `\d`, `\w`, `\s` | Supported |
 | Flags | `/i`, `/m`, `/s`, `/x`, `/g`, `/e` | Supported |
 | Possessive quantifiers | `*+`, `++` | Supported |
@@ -782,10 +782,10 @@ if ($text =~ /$var$/) { ... }  # Match $var at end of string
 
 ### Captures Not Working
 
-1. Ensure pattern actually matched before calling `captures()` or using `$1`-`$9`
+1. Ensure pattern actually matched before calling `captures()` or using `$1`, `$2`, ...
 2. Remember `captures()[0]` is the full match, groups start at index 1 (and `$1`)
 3. Captures are cleared on each match - save them if needed
-4. `$1`-`$9` return `undef` if the group does not exist
+4. `$1`, `$2`, ... return `undef` if the group does not exist
 
 ```strada
 if ($text =~ /pattern/) {

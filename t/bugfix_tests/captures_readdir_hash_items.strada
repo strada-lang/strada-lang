@@ -1,0 +1,23 @@
+# EXPECT: 3:xkv 3:kvz 6:xqkvkv k-v|ajklu|jak|a1,b2,c3,d4|u0|01|
+# $10 and above (they were a parse error); a ?: item with a parenthesized
+# condition in a hash literal; VM: ...spread in a call by dynamic method name
+# lost arguments, and core::readdir of a missing directory was an empty list
+# and core::fnmatch let * match a slash.
+package K;
+func new(scalar $c) scalar { return bless({}, "K"); }
+func m(scalar $self, scalar $n, scalar ...@o) str { return (scalar(@o) + 1) . ":" . join("", ($n, @o)); }
+func two(scalar $self, scalar $a, scalar $b) str { return $a . "-" . $b; }
+package main;
+func main() int {
+    my scalar $o = K->new(); my array @a = ("k", "v"); my scalar $r = \@a; my str $m = "m"; my str $two = "two";
+    print($o->$m("x", ...@a), " ", $o->$m(...@{$r}, "z"), " ", $o->$m("x", ["q"]->[0], ...@a, @a), " ", $o->$two(...@a), "|");
+    if ("abcdefghijklm" =~ /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)?(z)?/) { print($1, $10, $11, $12, defined($13) ? "d" : "u", "|"); }
+    my str $s = "abcdefghijk"; $s =~ s/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/$10$1/; print($s, "|");
+    my int $t = 1;
+    my scalar $h = { a => 1, ($t == 1) ? (b => 2) : (), (c => 3, d => 4), ($t == 2) ? (e => 5) : () };
+    print(join(",", map { $_ . $h->{$_}; } sort(keys(%{$h}))), "|");
+    my scalar $rd = core::readdir("/nonexistent-dir"); my array @e = core::readdir("/nonexistent-dir");
+    print(defined($rd) ? "d" : "u", scalar(@e), "|");
+    print(core::fnmatch("*.c", ".a/b.c"), core::fnmatch("*/*.c", ".a/b.c"), "|");
+    return 0;
+}

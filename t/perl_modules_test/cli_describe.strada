@@ -1,0 +1,101 @@
+# CLI (lib/CLI.strada): a mistake in the description throws in new(), and run()
+# keeps its promises about exit status and where it prints. Checked by hand
+# against the module's documentation.
+use CLI;
+
+func try_new(scalar ...@spec) void {
+    try { CLI->new(...@spec); say("accepted"); } catch ($e) { say($e); }
+}
+
+func option(scalar $o) void { try_new(name => "t", options => [$o]); }
+func arg(scalar $a) void { try_new(name => "t", args => [$a]); }
+
+func main() int {
+    my scalar $ok = func ($r) { return 0; };
+    say("-- the program");
+    try_new();
+    try_new("name");
+    try_new(name => "a b");
+    try_new(name => "a\n");
+    try_new(name => "t", colour => 1);
+    try_new(name => "t", name => "u");
+    try_new(name => "t", options => {});
+    try_new(name => "t", run => "main");
+    try_new(name => "t", out => "file");
+    try_new(name => "t", width => 5);
+    try_new(name => "t", about => undef);
+    try_new(name => "t", version => "1", options => [{ name => "version" }]);
+    try_new(name => "t", args => [{ name => "a" }], commands => [{ name => "b" }]);
+
+    say("-- options");
+    option("x");
+    option({});
+    option({ name => "--x" });
+    option({ name => "x", kind => "int" });
+    option({ name => "x", type => "float" });
+    option({ name => "x", short => "xy" });
+    option({ name => "x", short => "-" });
+    option({ name => "x", required => 1 });
+    option({ name => "x", value => "V" });
+    option({ name => "x", default => "yes" });
+    option({ name => "x", choices => ["a"] });
+    option({ name => "x", type => "count", default => 2 });
+    option({ name => "x", type => "int", default => "7x" });
+    option({ name => "x", type => "int", default => undef });
+    option({ name => "x", type => "int", choices => [1, "b"] });
+    option({ name => "x", type => "str", choices => [] });
+    option({ name => "x", type => "str", choices => ["a"], default => "b" });
+    option({ name => "x", type => "str", required => 1, default => "b" });
+    option({ name => "x", type => "list", default => "b" });
+    option({ name => "x", type => "list", choices => ["a"], default => ["a", "b"] });
+    option({ name => "help" });
+    try_new(name => "t", options => [{ name => "x" }, { name => "x", type => "str" }]);
+    try_new(name => "t", options => [{ name => "xa", short => "x" }, { name => "xb", short => "x" }]);
+    try_new(name => "t", options => [{ name => "x" }, { name => "no-x" }]);
+
+    say("-- arguments");
+    arg({ name => "x", type => "flag" });
+    arg({ name => "x", short => "x" });
+    arg({ name => "x", rest => 1, default => "a" });
+    try_new(name => "t", args => [{ name => "a" }, { name => "b", required => 1 }]);
+    try_new(name => "t", args => [{ name => "a", rest => 1 }, { name => "b" }]);
+    try_new(name => "t", args => [{ name => "a" }, { name => "a" }]);
+    try_new(name => "t", options => [{ name => "a" }], args => [{ name => "a" }]);
+
+    say("-- commands");
+    try_new(name => "t", commands => ["x"]);
+    try_new(name => "t", commands => [{ about => "x" }]);
+    try_new(name => "t", commands => [{ name => "x", version => "1" }]);
+    try_new(name => "t", commands => [{ name => "x" }, { name => "y", aliases => ["x"] }]);
+    try_new(name => "t", options => [{ name => "v" }], commands => [{ name => "x", options => [{ name => "v" }] }]);
+    try_new(name => "t", options => [{ name => "v" }], commands => [{ name => "x", commands => [{ name => "y", args => [{ name => "v" }] }] }]);
+    # Two commands may use the same names
+    try_new(name => "t", commands => [{ name => "x", options => [{ name => "v" }] }, { name => "y", options => [{ name => "v" }] }]);
+
+    say("-- run");
+    my str $out = "";
+    my str $err = "";
+    my scalar $o = core::open(\$out, "w");
+    my scalar $e = core::open(\$err, "w");
+    my scalar $app = CLI->new(name => "t", version => "1.0", out => $o, err => $e, options => [{ name => "n", type => "int", default => 0 }],
+        run => func ($r) { return $r->get("n"); },
+        commands => [{ name => "nothing", run => func ($r) { return; } }, { name => "text", run => func ($r) { return "yes"; } },
+            { name => "die", run => func ($r) { die("own error\n"); } },
+            { name => "fail", run => func ($r) { $r->fail("--from is after --to"); return 0; } },
+            { name => "deep", commands => [{ name => "down", args => [{ name => "x", type => "int" }], run => func ($r) { return $r->get("x"); } }] }]);
+    foreach my scalar $w ([], ["--n=3"], ["--n=255"], ["--n=256"], ["--n=-1"], ["nothing"], ["text"], ["die"], ["fail"], ["deep", "down", "9"],
+            ["deep"], ["deep", "down", "x"], ["--version"], ["nothing", "--help"], ["nope"]) {
+        $out = ""; $err = "";
+        core::seek($o, 0, 0); core::seek($e, 0, 0);
+        try { say("[" . join(" ", @{$w}) . "] " . $app->run($w)); } catch ($x) { say("[" . join(" ", @{$w}) . "] throws " . trim("" . $x)); }
+        core::flush($o); core::flush($e);
+        if ($out ne "") { say("  out " . length($out)); }
+        if ($err ne "") { say("  err " . $err); }
+    }
+    try { CLI->new(name => "t", commands => [{ name => "x", run => $ok }, { name => "y" }])->run(["x"]); } catch ($x) { say($x); }
+    say(CLI->new(name => "t", args => [{ name => "a" }], run => $ok)->run([]) . " " . ($app->version() // "none") . " " . $app->name());
+    foreach my scalar $x (func () { $app->help("deep up"); }, func () { $app->completion("tcsh"); }) {
+        try { $x->(); } catch ($m) { say($m); }
+    }
+    return 0;
+}

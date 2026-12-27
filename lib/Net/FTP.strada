@@ -1,0 +1,1322 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Net::FTP - FTP client
+
+=head1 SYNOPSIS
+
+    use Net::FTP;
+
+    my $ftp = Net::FTP->new("ftp.example.com", Timeout => 30);
+    if (!defined($ftp)) { die("cannot connect: " . Net::FTP::errstr() . "\n"); }
+    $ftp->login("anonymous", "me@example.com") or die("login: " . $ftp->message());
+    $ftp->cwd("/pub") or die("cwd: " . $ftp->message());
+    $ftp->binary();
+    foreach my $line ($ftp->dir()) { say($line); }
+    $ftp->get("that.file", "/tmp/that.file") or die("get: " . $ftp->errstr() . "\n");
+    $ftp->quit();
+
+With TLS, the program loads the TLS module itself:
+
+    use Net::FTP;
+    use IO::Socket::SSL;
+
+    my $ftp = Net::FTP->new("ftp.example.com") or die(Net::FTP::errstr() . "\n");
+    $ftp->starttls() or die("TLS: " . $ftp->errstr() . "\n");
+    $ftp->login("user", "secret") or die($ftp->message());
+
+=head1 DESCRIPTION
+
+The interface is that of Perl's Net::FTP (libnet 3.15, with Perl 5.38); see
+L</DIFFERENCES FROM PERL>. What the server refuses makes a method return a false value; C<code()>,
+C<message()> and C<errstr()> have the reason. Wrong use of the module (an unknown option, a
+missing name, a line break in an argument) throws C<"Net::FTP: ...">.
+
+FTP sends passwords and files in the clear unless TLS is on.
+
+=head2 Net::FTP->new([HOST,] NAME => VALUE, ...)
+
+Connects and reads the greeting. Returns undef on failure; C<Net::FTP::errstr()> has the
+reason. HOST is a name or address, with C<":port"> if you like, or an array reference of
+them that are tried in turn.
+
+=over 4
+
+=item Host
+
+The same as the first argument.
+
+=item Port
+
+Default 21, or 990 with C<SSL>.
+
+=item Timeout
+
+Seconds to wait for the connection, for a reply and for each piece of data; default 120. 0: for ever.
+
+=item Passive
+
+1 (the default): the client opens the data connections, with PASV on IPv4 (EPSV when that is
+refused) and EPSV on IPv6. 0: the server opens them (PORT, EPRT).
+
+=item SSL
+
+1: TLS from the start (port 990). For TLS on port 21 call starttls().
+
+=item SSL_verify_mode, SSL_hostname, SSL_verifycn_name, SSL_ca_file, SSL_ca_path, SSL_cert_file, SSL_key_file
+
+As in L<IO::Socket::SSL>, for control and data connections. The certificate is checked against the host
+name unless SSL_verify_mode is 0.
+
+=item BlockSize
+
+Bytes read or written at a time, default 10240.
+
+=item Family or Domain
+
+2 for IPv4 only, C<IO::Socket::IP::AF_INET6()> for IPv6 only.
+
+=item Debug
+
+1: the conversation goes to STDERR, without passwords.
+
+=item Hash
+
+A file handle, or 1 for STDERR: a C<"#"> is printed for every 1024 bytes copied.
+
+=back
+
+=head2 Session
+
+C<login([USER [, PASSWORD [, ACCOUNT]]])>: default is anonymous. C<account(ACCT)>.
+C<quit()> ends the session. C<close()> only closes the connection.
+
+C<starttls()> switches an open connection to TLS and asks for it on the data connections too. It
+returns 1. If any of that fails it returns 0 and the connection is closed, so
+that no password can follow in the clear. C<prot("C")> sends data in the clear,
+C<prot("P")> with TLS. C<can_ssl()>: is IO::Socket::SSL loaded?
+
+C<site(ARGS)>, C<quot(COMMAND, ARGS)> send a command and return the first digit of the reply's code.
+C<noop()>. C<feature(NAME)>: the matching lines of the server's FEAT reply. C<supported(COMMAND)>: 1 or 0.
+
+C<host()>. C<passive([VALUE])> returns the present value; C<timeout([SECONDS])> and
+C<debug([VALUE])> return the previous one.
+
+=head2 Replies
+
+C<code()> three digits; C<status()> the first of them; C<ok()> 1 if the code is below
+400; C<message()> the text, as lines in list context. When the connection breaks or
+nothing arrives in time, code() is 421 and the connection is closed.
+
+C<errstr()>: why the last call failed. That is the server's reply, or the reason on this
+side: a local file, the data connection, TLS.
+
+=head2 Files
+
+C<binary()>, C<ascii()>, C<type(["I" or "A"])>: return the previous type. As in Perl a session
+begins in ASCII mode, which changes line ends: call binary() for
+anything but text.
+
+C<get(REMOTE [, LOCAL [, OFFSET]])>: LOCAL is a path (default: the last part of REMOTE), a file handle, or a
+reference to a scalar that receives the contents (an addition to Perl). Returns LOCAL. With an OFFSET the transfer begins
+there and is appended to LOCAL.
+
+C<put(LOCAL [, REMOTE])>: LOCAL is a path, a file handle or a reference to a scalar that holds the contents;
+the last two need REMOTE. Returns REMOTE. C<append(LOCAL [, REMOTE])> adds to the end of REMOTE.
+C<put_unique(LOCAL [, REMOTE])> lets the server choose a name and returns it (C<"?"> if
+the server does not tell); so does C<unique_name()> later.
+
+They succeed only when the server has confirmed the complete transfer. After a failure a part of the file may be
+there: at LOCAL, or on the server.
+
+C<restart(OFFSET)>: the next transfer begins there. For put() with an OFFSET,
+give a file handle that stands at that place, as LOCAL is sent from where it is.
+
+C<size(FILE)> in bytes (many servers answer only in binary mode), C<mdtm(FILE)> seconds since
+1970: undef if not known. C<delete(FILE)>, C<rename(OLD, NEW)>. C<alloc(SIZE)>.
+
+=head2 Directories
+
+C<ls([DIR])> names, C<dir([DIR])> the server's long listing: a list, or an array reference in
+scalar context; empty list and undef on failure. As an empty directory is an empty list too, ask ok().
+Options such as C<"-a"> can be given in place of DIR on most servers.
+
+C<cwd([DIR])> (default C<"/">), C<cdup()>, C<pwd()>.
+
+C<mkdir(DIR [, RECURSE])> returns the path; with RECURSE parents are made and
+an existing directory is no failure. C<rmdir(DIR [, RECURSE])>: with RECURSE
+everything in it is deleted first. A server that lists names outside of DIR is not followed.
+
+=head2 Data connections
+
+C<retr(FILE)>, C<stor(FILE)>, C<appe(FILE)>, C<stou([FILE])>, C<list([DIR])>, C<nlst([DIR])> return an object, or undef:
+
+    my $d = $ftp->retr("big.log") or die($ftp->message());
+    my $buf = "";
+    while ($d->read(\$buf, 8192)) { print($buf); }
+    $d->close() or die("incomplete: " . $ftp->errstr() . "\n");
+
+C<read(\BUFFER, SIZE [, TIMEOUT])>: the number of bytes, 0 at the end, undef on failure.
+C<write(DATA [, SIZE [, TIMEOUT]])>: the number of bytes or undef. C<bytes_read()>. C<close()>: true if the server
+confirmed the transfer. A download that was not read to its end is aborted by it. C<abort()>. Another command
+can be sent only after close() or abort().
+
+C<$ftp-E<gt>abort()> stops the transfer that is open.
+
+=head1 DIFFERENCES FROM PERL
+
+=over 4
+
+=item * No environment variable, F<.netrc> or libnet.cfg is read. Firewall, FirewallType, authorize() are missing;
+LocalAddr is, because a connecting socket cannot be bound. These and unknown options throw.
+
+=item * hash() is called C<hash_marks(HANDLE [, BYTES])>, as C<hash> is a reserved word.
+
+=item * Missing: stoptls(), pasv(), epsv(), port(), eprt(), pasv_xfer(), pasv_xfer_unique(), pasv_wait() and the
+methods that are deprecated in Perl.
+
+=item * After a timeout or a reply that is no FTP the connection is closed: what comes later would be taken for the
+answer to another command.
+
+=item * A multi-line reply ends as RFC 959 says, with the code of its first line and a space.
+
+=item * ls() and dir() fail when the listing breaks off. Perl returns what has arrived.
+
+=item * Local problems are not printed as warnings but are in errstr(); code() is 426 then.
+
+=item * starttls() closes the connection when it fails, also if only the data connections cannot be protected.
+With SSL => 1, login() asks for protected data connections (PBSZ, PROT); a refusal of that is ignored.
+
+=item * put() sends no ALLO by itself. alloc() returns 1 or 0.
+
+=item * After mkdir() with RECURSE on a directory that exists code() is the server's (550), not its first digit.
+
+=item * unique_name() is known from the first reply to STOU too. size() on a server without SIZE uses LIST, not STAT.
+type() throws for anything but A and I.
+
+=item * rmdir() with RECURSE fails when the server lists a name outside of the directory, or more than 100 levels.
+
+=item * A refused USER is not repeated in lower case.
+
+=item * read() of a data connection takes a reference to the buffer. A timeout is a failure and not an exception.
+
+=item * abort() sends ABOR as an ordinary line, without the urgent data of telnet.
+
+=item * noop(), errstr(), and scalar references for get() and put() are additions.
+
+=back
+
+=head1 LIMITS
+
+The address in the reply to PASV is ignored: data connections go to the server's own address, and with
+C<< Passive => 0 >> are taken from there alone. A reply may have 4 MB, a line of it 64 KB, a
+listing 64 MB. After an abort() the server owes two replies, for the transfer and for ABOR; with one that sends a single
+reply abort() waits for the timeout and the connection is closed. Data connections resume the TLS session of the
+control connection, which servers such as vsftpd insist on. Names are sent as the bytes they are.
+
+=head1 SEE ALSO
+
+L<SFTP>, L<HTTP::Tiny>, L<IO::Socket::SSL>, L<IO::Socket::IP>
+
+=cut
+
+package Net::FTP;
+version "1.0.0";
+
+use IO::Socket::IP;
+
+const int MAX_LINE = 65536;
+const int MAX_REPLY = 4194304;
+const int MAX_LIST = 67108864;
+const int MAX_DEPTH = 100;
+
+our str $last_error = "";
+
+private func bad(str $msg) void {
+    die("Net::FTP: " . $msg . "\n");
+}
+
+private func whole(scalar $v, str $what) int {
+    if (!defined($v) || ref($v) ne "" || "" . $v !~ /^[0-9]{1,18}$/) { bad($what . " must be a whole number"); }
+    return int("" . $v);
+}
+
+private func seconds(scalar $v) num {
+    if (!defined($v) || ref($v) ne "" || "" . $v !~ /^([0-9]{1,9}(\.[0-9]*)?|\.[0-9]+)$/) { bad("Timeout must be a number of seconds"); }
+    return num("" . $v);
+}
+
+# A name that a command cannot do without
+private func name_of(scalar $v, str $what) str {
+    if (!defined($v) || ref($v) ne "" || "" . $v eq "") { bad($what . " needs a name"); }
+    return check_arg($v);
+}
+
+private func check_arg(scalar $v) str {
+    if (!defined($v)) { bad("an argument is undef"); }
+    my str $s = "" . $v;
+    if (index($s, "\n") >= 0 || index($s, "\r") >= 0 || core::byte_index($s, core::byte(0), 0) >= 0) {
+        bad("CR, LF or NUL in an argument");
+    }
+    return $s;
+}
+
+func errstr(scalar ...@who) str {
+    if (scalar(@who) == 0 || ref($who[0]) eq "") { return $last_error; }
+    my scalar $self = $who[0];
+    if ($self->{"err"} ne "") { return $self->{"err"}; }
+    my str $m = join("", @{$self->{"resp"}});
+    $m =~ s/\s+$//;
+    return $self->{"code"} . " " . $m;
+}
+
+func can_ssl(scalar ...@who) int {
+    my scalar $cls = "IO::Socket::SSL";
+    my int $ok = 0;
+    try {
+        if ($cls->can("new")) { $ok = 1; }
+    } catch ($e) {
+        $ok = 0;
+    }
+    return $ok;
+}
+
+func can_inet6(scalar ...@who) int { return 1; }
+
+private func need_ssl() void {
+    if (can_ssl() == 0) { bad("IO::Socket::SSL must be loaded for TLS: add 'use IO::Socket::SSL;' to the program"); }
+}
+
+# ---- connection --------------------------------------------------------
+
+func new(scalar $class, scalar ...@args) scalar {
+    my hash %a = ();
+    if (scalar(@args) % 2 == 1) {
+        my scalar $first = shift(@args);
+        %a = @args;
+        $a{"Host"} = $first;
+    } else {
+        %a = @args;
+    }
+    my hash %tls = ();
+    foreach my str $k (keys(%a)) {
+        if ($k =~ /^SSL_(verify_mode|hostname|verifycn_name|ca_file|ca_path|cert_file|key_file)$/) {
+            $tls{$k} = $a{$k};
+        } elsif ($k !~ /^(Host|Port|Timeout|Passive|SSL|BlockSize|Family|Domain|Debug|Hash)$/) {
+            bad(($k =~ /^(LocalAddr|Firewall|FirewallType)$/ ? $k . " is not supported" : "unknown option '" . $k . "'"));
+        }
+    }
+    my scalar $h = exists($a{"Host"}) ? $a{"Host"} : undef;
+    my array @hosts = ref($h) eq "ARRAY" ? @{$h} : ($h);
+    if (scalar(@hosts) == 0) { bad("no host"); }
+    my int $ssl = exists($a{"SSL"}) && $a{"SSL"} ? 1 : 0;
+    if ($ssl == 1) { need_ssl(); }
+    my num $timeout = exists($a{"Timeout"}) && defined($a{"Timeout"}) ? seconds($a{"Timeout"}) : 120;
+    my int $block = exists($a{"BlockSize"}) && defined($a{"BlockSize"}) ? whole($a{"BlockSize"}, "BlockSize") : 10240;
+    if ($block < 1 || $block > 16777216) { bad("BlockSize must be 1 to 16777216"); }
+    my scalar $self = {
+        "timeout" => $timeout, "blksize" => $block, "tls" => \%tls, "ssl" => $ssl, "direct" => $ssl,
+        "passive" => exists($a{"Passive"}) ? ($a{"Passive"} ? 1 : 0) : 1,
+        "debug" => exists($a{"Debug"}) && $a{"Debug"} ? $a{"Debug"} : 0,
+        "marks" => undef, "mark_size" => 1024,
+        "type" => "A", "prot" => $ssl == 1 ? "P" : "C", "prot_sent" => 0, "rest" => 0,
+        "code" => "000", "resp" => [], "err" => "", "buf" => "", "pos" => 0,
+        "dc" => undef, "unique" => undef, "feat" => undef, "supp" => {},
+    };
+    bless($self, ref($class) ne "" ? ref($class) : "" . $class);
+    if (exists($a{"Hash"}) && defined($a{"Hash"})) { $self->hash_marks($a{"Hash"}); }
+    foreach my $one (@hosts) {
+        my str $host = name_of($one, "Host");
+        my array @hp = IO::Socket::IP->split_addr($host);
+        my scalar $port = defined($hp[1]) ? $hp[1] : (exists($a{"Port"}) && defined($a{"Port"}) ? $a{"Port"} : ($ssl == 1 ? 990 : 21));
+        if ("" . $port !~ /^[0-9]{1,5}$/ || $port < 1 || $port > 65535) { bad("Port must be 1 to 65535"); }
+        my hash %o = (PeerHost => $hp[0], PeerPort => $port);
+        if ($timeout > 0) { $o{"Timeout"} = $timeout; }
+        my scalar $fam = exists($a{"Family"}) ? $a{"Family"} : (exists($a{"Domain"}) ? $a{"Domain"} : undef);
+        if (defined($fam)) { $o{"Family"} = $fam; }
+        my scalar $s = IO::Socket::IP->new(%o);
+        if (!defined($s)) {
+            $last_error = $host . ": " . IO::Socket::errstr();
+            next;
+        }
+        $self->{"host"} = "" . $hp[0];
+        $self->{"ctl"} = $s;
+        $self->{"peer"} = $s->peerhost();
+        $self->{"local"} = $s->sockhost();
+        $self->{"v4"} = index("" . $self->{"peer"}, ":") < 0 ? 1 : 0;
+        if ($ssl == 1) {
+            my str $why = secure($self, $s);
+            if ($why ne "") {
+                $last_error = $host . ": " . $why;
+                next;
+            }
+        }
+        my int $r = response($self);
+        while ($r == 1) { $r = response($self); }        # "120 ready in some minutes"
+        if ($r == 2) { return $self; }
+        $last_error = $host . ": " . errstr($self);
+        drop($self);
+    }
+    return undef;
+}
+
+# TLS on a connected socket; the reason of a failure or ""
+private func secure(scalar $self, scalar $sock) str {
+    my hash %o = %{$self->{"tls"}};
+    if (!exists($o{"SSL_hostname"})) { $o{"SSL_hostname"} = $self->{"host"}; }
+    if ($self->{"timeout"} > 0) { $o{"Timeout"} = $self->{"timeout"}; }
+    # a data connection resumes the session of the control connection
+    my scalar $ctl = $self->{"ctl"};
+    if (defined($ctl) && ref($ctl) eq "IO::Socket::SSL") { $o{"SSL_reuse_ctx"} = $ctl; }
+    my scalar $cls = "IO::Socket::SSL";
+    if (defined($cls->start_SSL($sock, %o))) { return ""; }
+    return "TLS: " . $cls->errstr();
+}
+
+private func drop(scalar $self) void {
+    if (defined($self->{"dc"})) { shut($self->{"dc"}); }
+    if (defined($self->{"ctl"})) { $self->{"ctl"}->close(); }
+    $self->{"ctl"} = undef;
+    $self->{"buf"} = "";
+    $self->{"pos"} = 0;
+}
+
+# The end of the connection, as Net::Cmd reports it
+private func lost(scalar $self, str $why) int {
+    drop($self);
+    $self->{"code"} = "421";
+    $self->{"resp"} = ["[Net::FTP] " . $why];
+    return 5;
+}
+
+# A failure on this side; what the server said last may have been "ok"
+private func broken(scalar $self, str $why) void {
+    if ($self->{"code"} ne "421") {
+        if ($self->{"code"} < 400) {
+            $self->{"code"} = "426";
+            $self->{"resp"} = ["[Net::FTP] " . $why];
+            $self->{"err"} = $why;
+        } else {
+            $self->{"err"} = "";
+            $self->{"err"} = $why . " (" . errstr($self) . ")";
+        }
+    }
+}
+
+# (for Net::FTP::dataconn)
+func failed(scalar $self, str $why) void { broken($self, $why); }
+
+private func trace(scalar $self, str $dir, str $line) void {
+    if ($self->{"debug"}) {
+        my str $t = $line;
+        $t =~ s/\s+$//;
+        $t =~ s/[\x00-\x08\x0a-\x1f\x7f]/?/g;
+        print(STDERR, "Net::FTP" . $dir . $t . "\n");
+    }
+}
+
+# The next line without its end; undef when the connection is lost
+private func read_line(scalar $self) scalar {
+    my int $from = $self->{"pos"};
+    while (1) {
+        my int $nl = core::byte_index($self->{"buf"}, "\n", $from);
+        my int $have = core::byte_length($self->{"buf"}) - $self->{"pos"};
+        if (($nl < 0 ? $have : $nl - $self->{"pos"}) > MAX_LINE) {
+            lost($self, "Reply line too long");
+            return undef;
+        }
+        if ($nl >= 0) {
+            my str $line = core::byte_substr($self->{"buf"}, $self->{"pos"}, $nl - $self->{"pos"});
+            $self->{"pos"} = $nl + 1;
+            $line =~ s/\r$//;
+            return $line;
+        }
+        my str $rest = core::byte_substr($self->{"buf"}, $self->{"pos"}, $have);
+        $from = $have;
+        my scalar $more = $self->{"ctl"}->read_some(16384);
+        if (!defined($more) || $more eq "") {
+            lost($self, defined($more) ? "Connection closed" : "Timeout");
+            return undef;
+        }
+        $self->{"buf"} = $rest . $more;
+        $self->{"pos"} = 0;
+    }
+}
+
+# Reads one reply. The first digit of its code; 5 when the connection is lost.
+func response(scalar $self) int {
+    if (!defined($self->{"ctl"})) { return lost($self, "Connection closed"); }
+    my str $code = "";
+    my int $size = 0;
+    my array @lines = ();
+    my int $start = core::mono_ms();
+    while (1) {
+        my scalar $l = read_line($self);
+        if (!defined($l)) { return 5; }
+        my str $line = $l;
+        trace($self, "<<< ", $line);
+        my int $more = 1;
+        if ($code eq "") {
+            if ($line !~ /^([1-5][0-9][0-9])([- ].*)?$/s) { return lost($self, "Not an FTP reply"); }
+            $code = $1;
+            $more = core::byte_substr($line, 3, 1) eq "-" ? 1 : 0;
+            $line = core::byte_substr($line, 4, core::byte_length($line));
+        } else {
+            my str $head = core::byte_substr($line, 0, 4);
+            if ($head eq $code . " " || $line eq $code) { $more = 0; }
+            if ($more == 0 || $head eq $code . "-") { $line = core::byte_substr($line, 4, core::byte_length($line)); }
+        }
+        $size += core::byte_length($line) + 1;
+        if ($size > MAX_REPLY) { return lost($self, "Reply too long"); }
+        push(@lines, $line . "\n");
+        if ($more == 0) { last; }
+        # every line may take the timeout, but not the reply for ever
+        if ($self->{"timeout"} > 0 && core::mono_ms() - $start > $self->{"timeout"} * 1000) { return lost($self, "Timeout"); }
+    }
+    $self->{"code"} = $code;
+    $self->{"resp"} = \@lines;
+    return int(substr($code, 0, 1));
+}
+
+# Sends a command. 1, or 0 when the connection is lost.
+private func command(scalar $self, str $cmd, scalar ...@args) int {
+    my str $line = check_arg($cmd);
+    foreach my $x (@args) { $line .= " " . check_arg($x); }
+    if (defined($self->{"dc"}) && $cmd !~ /^(ABOR|STAT|QUIT)$/) {
+        bad($cmd . " while a transfer is open: call close() or abort() first");
+    }
+    $self->{"err"} = "";
+    if (!defined($self->{"ctl"})) {
+        lost($self, "Connection closed");
+        return 0;
+    }
+    trace($self, ">>> ", $cmd =~ /^(PASS|ACCT|RESP|ADAT)$/i ? $cmd . " ...." : $line);
+    if (!$self->{"ctl"}->print($line . "\r\n")) {
+        lost($self, "Connection closed");
+        return 0;
+    }
+    return 1;
+}
+
+private func ask(scalar $self, str $cmd, scalar ...@args) int {
+    if (command($self, $cmd, @args) == 0) { return 5; }
+    return response($self);
+}
+
+func code(scalar $self) str { return $self->{"code"}; }
+func status(scalar $self) str { return substr($self->{"code"}, 0, 1); }
+func ok(scalar $self) int { return $self->{"code"} > 0 && $self->{"code"} < 400 ? 1 : 0; }
+
+func message(scalar $self) dynamic {
+    if (core::wantarray()) { return @{$self->{"resp"}}; }
+    return join("", @{$self->{"resp"}});
+}
+
+func set_status(scalar $self, scalar $code, scalar $resp) int {
+    if ("" . $code !~ /^[0-9]{3}$/) { bad("set_status() needs a code of three digits"); }
+    $self->{"code"} = "" . $code;
+    $self->{"resp"} = ref($resp) eq "ARRAY" ? [@{$resp}] : (defined($resp) ? ["" . $resp] : []);
+    $self->{"err"} = "";
+    return 1;
+}
+
+func host(scalar $self) str { return $self->{"host"}; }
+
+func debug(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->{"debug"};
+    if (scalar(@v) > 0) { $self->{"debug"} = $v[0] ? $v[0] : 0; }
+    return $old;
+}
+
+func timeout(scalar $self, scalar ...@v) scalar {
+    my scalar $old = $self->{"timeout"};
+    if (scalar(@v) > 0) {
+        $self->{"timeout"} = seconds($v[0]);
+        if (defined($self->{"ctl"})) { $self->{"ctl"}->timeout($self->{"timeout"} > 0 ? $self->{"timeout"} : undef); }
+    }
+    return $old;
+}
+
+func passive(scalar $self, scalar ...@v) int {
+    if (scalar(@v) > 0) { $self->{"passive"} = $v[0] ? 1 : 0; }
+    return $self->{"passive"};
+}
+
+func hash_marks(scalar $self, scalar $fh, scalar $bytes = undef) void {
+    if (defined($bytes)) {
+        $self->{"mark_size"} = whole($bytes, "the size of a hash mark");
+        if ($self->{"mark_size"} == 0) { bad("the size of a hash mark must not be 0"); }
+    }
+    if (!$fh) {
+        $self->{"marks"} = undef;
+    } elsif (typeof($fh) eq "filehandle") {
+        $self->{"marks"} = $fh;
+    } elsif ("" . $fh eq "1") {
+        $self->{"marks"} = STDERR;
+    } else {
+        bad("Hash must be a file handle or 1");
+    }
+}
+
+# ---- session -----------------------------------------------------------
+
+func login(scalar $self, scalar $user = undef, scalar $pass = undef, scalar $acct = undef) int {
+    my str $u = defined($user) && "" . $user ne "" ? "" . $user : "anonymous";
+    if (!defined($pass)) { $pass = $u =~ /^anonymous/ ? "-anonymous@" : ""; }
+    # all of them before anything is sent
+    check_arg($pass);
+    if (defined($acct)) { check_arg($acct); }
+    my int $r = ask($self, "USER", $u);
+    if ($r == 3) { $r = ask($self, "PASS", $pass); }
+    if (defined($acct) && ($r == 2 || $r == 3)) { $r = ask($self, "ACCT", $acct); }
+    if ($r != 2) { return 0; }
+    if ($self->{"direct"} == 1 && $self->{"prot_sent"} == 0) {
+        my str $code = $self->{"code"};
+        my scalar $resp = $self->{"resp"};
+        if (ask($self, "PBSZ", "0") == 2) { ask($self, "PROT", "P"); }
+        if (!defined($self->{"ctl"})) { return 0; }
+        $self->{"code"} = $code;
+        $self->{"resp"} = $resp;
+    }
+    return 1;
+}
+
+func account(scalar $self, scalar $acct) int { return ask($self, "ACCT", $acct) == 2 ? 1 : 0; }
+func noop(scalar $self) int { return ask($self, "NOOP") == 2 ? 1 : 0; }
+
+func quit(scalar $self) int {
+    if (defined($self->{"dc"})) { shut($self->{"dc"}); }
+    my int $r = ask($self, "QUIT");
+    drop($self);
+    return $r == 2 ? 1 : 0;
+}
+
+func close(scalar $self) int {
+    my int $was = defined($self->{"ctl"}) ? 1 : 0;
+    drop($self);
+    return $was;
+}
+
+func quot(scalar $self, scalar $cmd, scalar ...@args) int {
+    my str $c = uc(name_of($cmd, "quot()"));
+    if ($c !~ /^[A-Z]+$/) { bad("quot(): not a command: " . $c); }
+    return ask($self, $c, @args);
+}
+
+func site(scalar $self, scalar ...@args) int { return ask($self, "SITE", @args); }
+
+func starttls(scalar $self) int {
+    need_ssl();
+    if ($self->{"ssl"} == 1) { bad("starttls(): TLS is already on"); }
+    if (ask($self, "AUTH", "TLS") != 2) {
+        my str $why = "the server refused TLS: " . errstr($self);
+        drop($self);
+        $self->{"err"} = $why;
+        $last_error = $why;
+        return 0;
+    }
+    my str $why = "";
+    if (core::byte_length($self->{"buf"}) > $self->{"pos"}) {
+        $why = "unencrypted data arrived before the TLS handshake";
+    } else {
+        $why = secure($self, $self->{"ctl"});
+    }
+    if ($why eq "") {
+        $self->{"ssl"} = 1;
+        $self->{"feat"} = undef;         # what was said in the clear may be forged
+        $self->{"supp"} = {};
+        if (prot($self, "P") == 1) { return 1; }
+        $why = "the server refused TLS for data connections: " . errstr($self);
+    }
+    lost($self, "Connection closed");
+    $self->{"err"} = $why;
+    $last_error = $why;
+    return 0;
+}
+
+func prot(scalar $self, scalar $level) int {
+    if (!defined($level) || ("" . $level ne "C" && "" . $level ne "P")) { bad("prot() needs C or P"); }
+    if ($self->{"ssl"} == 0) { bad("prot() needs TLS: call starttls() first"); }
+    if (ask($self, "PBSZ", "0") != 2 || ask($self, "PROT", $level) != 2) { return 0; }
+    $self->{"prot"} = "" . $level;
+    $self->{"prot_sent"} = 1;
+    return 1;
+}
+
+func type(scalar $self, scalar $type = undef) scalar {
+    my str $old = $self->{"type"};
+    if (!defined($type)) { return $old; }
+    my str $t = uc("" . $type);
+    if ($t ne "A" && $t ne "I") { bad("type() knows A and I"); }
+    if (ask($self, "TYPE", $t) != 2) { return undef; }
+    $self->{"type"} = $t;
+    return $old;
+}
+
+func ascii(scalar $self) scalar { return type($self, "A"); }
+func binary(scalar $self) scalar { return type($self, "I"); }
+
+func feature(scalar $self, scalar $name) array {
+    if (!defined($self->{"feat"})) {
+        my array @f = ();
+        if (ask($self, "FEAT") == 2) {
+            foreach my str $l (@{$self->{"resp"}}) {
+                if ($l =~ /^\s+(.*\S)/) { push(@f, $1); }
+            }
+        }
+        $self->{"feat"} = \@f;
+    }
+    my str $want = lc(name_of($name, "feature()"));
+    my array @r = ();
+    foreach my str $l (@{$self->{"feat"}}) {
+        my array @w = split(/[^A-Za-z0-9_-]/, lc($l));
+        if (lc($l) eq $want || (scalar(@w) > 0 && $w[0] eq $want) || index(lc($l), $want . " ") == 0) { push(@r, $l); }
+    }
+    return @r;
+}
+
+func supported(scalar $self, scalar $cmd) int {
+    my str $c = uc(name_of($cmd, "supported()"));
+    my scalar $s = $self->{"supp"};
+    if (exists($s->{$c})) { return $s->{$c}; }
+    my int $yes = scalar(feature($self, $c)) > 0 ? 1 : 0;
+    if ($yes == 0 && ask($self, "HELP", $c) == 2) {
+        my str $text = join("", @{$self->{"resp"}});
+        if ($text =~ /following.+commands/i) {
+            $text =~ s/^.*\n//;
+            while ($text =~ /(\*?)(\w+)(\*?)/g) {
+                if (uc($2) eq $c && "" . $1 . $3 eq "") { $yes = 1; }
+            }
+        } else {
+            $yes = $text =~ /unimplemented/i ? 0 : 1;
+        }
+    }
+    $s->{$c} = $yes;
+    return $yes;
+}
+
+# ---- names -------------------------------------------------------------
+
+func cwd(scalar $self, scalar $dir = undef) int {
+    my str $d = defined($dir) && "" . $dir ne "" ? "" . $dir : "/";
+    return ($d eq ".." ? ask($self, "CDUP") : ask($self, "CWD", $d)) == 2 ? 1 : 0;
+}
+
+func cdup(scalar $self) int { return ask($self, "CDUP") == 2 ? 1 : 0; }
+
+# The path in quotes in a reply, else $path
+private func quoted(scalar $self, scalar $path) scalar {
+    if (ok($self) == 1 && join("", @{$self->{"resp"}}) =~ /(?:^|\s)"(.*)"(?:$|\s)/) {
+        my str $p = $1;
+        $p =~ s/""/"/g;
+        return $p;
+    }
+    return $path;
+}
+
+func pwd(scalar $self) scalar {
+    if (ask($self, "PWD") != 2) { return undef; }
+    return quoted($self, undef);
+}
+
+func delete(scalar $self, scalar $file) int { return ask($self, "DELE", name_of($file, "delete()")) == 2 ? 1 : 0; }
+
+func rename(scalar $self, scalar $old, scalar $new) int {
+    my str $from = name_of($old, "rename()");
+    my str $to = name_of($new, "rename()");
+    return ask($self, "RNFR", $from) == 3 && ask($self, "RNTO", $to) == 2 ? 1 : 0;
+}
+
+func size(scalar $self, scalar $file) scalar {
+    my str $f = name_of($file, "size()");
+    if (supported($self, "SIZE") == 1) {
+        if (ask($self, "SIZE", $f) != 2) { return undef; }
+        return join("", @{$self->{"resp"}}) =~ /(?:^|\D)(\d{1,18})\s*(?:bytes?\s*)?$/ ? int($1) : undef;
+    }
+    my scalar $l = listing($self, "LIST", $f);
+    if (defined($l) && scalar(@{$l}) == 1 && $l->[0] =~ /^-[-rwxSsTt]{9}\S*\s+\S+\s+\S+\s+\S+\s+(\d{1,18})\s/) { return int($1); }
+    return undef;
+}
+
+func mdtm(scalar $self, scalar $file) scalar {
+    if (ask($self, "MDTM", name_of($file, "mdtm()")) != 2) { return undef; }
+    # "19100": the year of servers with a bug of the year 2000
+    if (join("", @{$self->{"resp"}}) !~ /((\d\d)(\d\d\d?))(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?!\d)/) { return undef; }
+    my int $y = $2 eq "19" && length($3) == 3 ? 1900 + int($3) : int($1);
+    my int $m = int($4);
+    my int $d = int($5);
+    if ($m < 1 || $m > 12 || $d < 1 || $d > 31 || $6 > 23 || $7 > 59 || $8 > 60) { return undef; }
+    my int $secs = $6 * 3600 + $7 * 60 + $8;
+    # days since 1970-01-01, counting years from March
+    if ($m <= 2) {
+        $y = $y - 1;
+        $m = $m + 12;
+    }
+    my int $days = 365 * $y + int($y / 4) - int($y / 100) + int($y / 400) + int((153 * ($m - 3) + 2) / 5) + $d - 719469;
+    return $days * 86400 + $secs;
+}
+
+func alloc(scalar $self, scalar $size, scalar ...@record) int {
+    whole($size, "the size for alloc()");
+    if (supported($self, "ALLO") == 0) { return 0; }
+    return ask($self, "ALLO", $size, @record) == 2 ? 1 : 0;
+}
+
+func mkdir(scalar $self, scalar $dir, scalar $recurse = 0) scalar {
+    my str $d = name_of($dir, "mkdir()");
+    if (ask($self, "MKD", $d) == 2) { return $d; }
+    if (!$recurse || !defined($self->{"ctl"})) { return undef; }
+    my str $path = "";
+    my scalar $made = undef;
+    foreach my str $part (split(/\//, $d)) {
+        if ($part eq "") {
+            if ($path eq "") { $path = "/"; }
+            next;
+        }
+        $path .= ($path eq "" || $path eq "/" ? "" : "/") . $part;
+        $made = ask($self, "MKD", $path) == 2 ? quoted($self, $path) : undef;
+        if (!defined($self->{"ctl"})) { return undef; }
+    }
+    if (defined($made)) { return $made; }
+    # is it there already?
+    my str $code = $self->{"code"};
+    my scalar $resp = $self->{"resp"};
+    my scalar $here = pwd($self);
+    if (defined($here) && $here ne "" && cwd($self, $d) == 1) {
+        $made = $d;
+        if (cwd($self, $here) == 0) { return undef; }
+    }
+    if (defined($self->{"ctl"})) {
+        $self->{"code"} = $code;
+        $self->{"resp"} = $resp;
+    }
+    return $made;
+}
+
+func rmdir(scalar $self, scalar $dir, scalar $recurse = 0) int {
+    return rmdir_at($self, name_of($dir, "rmdir()"), $recurse ? 1 : 0, 0);
+}
+
+private func rmdir_at(scalar $self, str $dir, int $recurse, int $depth) int {
+    if (ask($self, "RMD", $dir) == 2) { return 1; }
+    if ($recurse == 0 || !defined($self->{"ctl"})) { return 0; }
+    if ($depth >= MAX_DEPTH) {
+        broken($self, "directories too deep: " . $dir);
+        return 0;
+    }
+    my array @names = ();
+    my scalar $l = listing($self, "MLSD", $dir);
+    if (defined($l)) {
+        foreach my str $line (@{$l}) {
+            if ($line =~ /^(?:[^\s;]+;)+ (.+)$/s) {
+                my str $n = $1;
+                if ($line !~ /^(?:[^\s;]+;)*type=[cp]dir;/i) { push(@names, $n); }
+            }
+        }
+    }
+    if (scalar(@names) == 0) {
+        if (!defined($self->{"ctl"})) { return 0; }
+        $l = listing($self, "NLST", $dir);
+        if (!defined($l)) { return 0; }
+        foreach my str $n (@{$l}) {
+            if ($n ne "." && $n ne ".." && $n ne "") { push(@names, $n); }
+        }
+        # a file lists itself; so may a directory with an entry of its own name
+        if (scalar(@names) == 1 && $names[0] eq $dir && ask($self, "DELE", $dir) == 2) { return 1; }
+        if (!defined($self->{"ctl"})) { return 0; }
+    }
+    if (scalar(@names) == 0) { return 0; }
+    my str $base = $dir =~ /\/$/ ? $dir : $dir . "/";
+    foreach my str $n (@names) {
+        # some servers list "dir/name"
+        my str $name = index($n, $base) == 0 ? substr($n, length($base)) : $n;
+        if ($name eq "." || $name eq "..") { next; }
+        if ($name eq "" || index($name, "/") >= 0 || $name =~ /[\r\x00]/) {
+            broken($self, "the server listed a name outside of " . $dir);
+            return 0;
+        }
+        if (ask($self, "DELE", $base . $name) == 2) { next; }
+        if (!defined($self->{"ctl"}) || rmdir_at($self, $base . $name, 1, $depth + 1) == 0) { return 0; }
+    }
+    return ask($self, "RMD", $dir) == 2 ? 1 : 0;
+}
+
+# ---- data connections --------------------------------------------------
+
+# Where the server listens: a port, or 0
+private func passive_port(scalar $self) int {
+    if ($self->{"v4"} == 1) {
+        my int $r = ask($self, "PASV");
+        if ($r == 2) {
+            if (join("", @{$self->{"resp"}}) =~ /(?:^|\D)\d{1,3},\d{1,3},\d{1,3},\d{1,3},(\d{1,3}),(\d{1,3})(?!\d)/ && $1 < 256 && $2 < 256 && $1 + $2 > 0) {
+                return $1 * 256 + $2;
+            }
+            broken($self, "bad reply to PASV");
+            return 0;
+        }
+        if ($r != 5 || !defined($self->{"ctl"})) { return 0; }
+    }
+    if (ask($self, "EPSV") != 2) { return 0; }
+    if (join("", @{$self->{"resp"}}) =~ /\(([\x21-\x2f\x3a-\x7e])\1\1(\d{1,5})\1\)/ && $2 > 0 && $2 < 65536) { return int($2); }
+    broken($self, "bad reply to EPSV");
+    return 0;
+}
+
+private func active_listen(scalar $self) scalar {
+    my hash %o = (LocalHost => $self->{"local"}, LocalPort => 0, Listen => 1);
+    if ($self->{"timeout"} > 0) { $o{"Timeout"} = $self->{"timeout"}; }
+    my scalar $srv = IO::Socket::IP->new(%o);
+    if (!defined($srv)) {
+        $self->{"err"} = "";
+        broken($self, "cannot listen: " . IO::Socket::errstr());
+        return undef;
+    }
+    my int $p = $srv->sockport();
+    my int $r = 0;
+    if ($self->{"v4"} == 1) {
+        my str $h = $self->{"local"};
+        $h =~ s/\./,/g;
+        $r = ask($self, "PORT", $h . "," . ($p >> 8) . "," . ($p & 255));
+    } else {
+        $r = ask($self, "EPRT", "|2|" . $self->{"local"} . "|" . $p . "|");
+    }
+    if ($r == 2) { return $srv; }
+    $srv->close();
+    return undef;
+}
+
+# The server's connection; others are turned away
+private func active_accept(scalar $self, scalar $srv) scalar {
+    my int $start = core::mono_ms();
+    while ($self->{"timeout"} <= 0 || core::mono_ms() - $start < $self->{"timeout"} * 1000) {
+        my scalar $c = $srv->accept();
+        if (!defined($c)) { last; }
+        if ("" . $c->peerhost() eq $self->{"peer"}) { return $c; }
+        $c->close();
+    }
+    return undef;
+}
+
+private func data_cmd(scalar $self, str $cmd, scalar ...@args) scalar {
+    my int $rest = $self->{"rest"};
+    $self->{"rest"} = 0;
+    foreach my $x (@args) { check_arg($x); }
+    my scalar $c = undef;
+    my scalar $srv = undef;
+    if ($self->{"passive"} == 1) {
+        my int $port = passive_port($self);
+        if ($port == 0) { return undef; }
+        my hash %o = (PeerHost => $self->{"peer"}, PeerPort => $port);
+        if ($self->{"timeout"} > 0) { $o{"Timeout"} = $self->{"timeout"}; }
+        $c = IO::Socket::IP->new(%o);
+        if (!defined($c)) {
+            broken($self, "data connection: " . IO::Socket::errstr());
+            return undef;
+        }
+    } else {
+        $srv = active_listen($self);
+        if (!defined($srv)) { return undef; }
+    }
+    my int $r = 1;
+    if ($rest > 0 && ask($self, "REST", $rest) != 3) {
+        broken($self, "the server cannot restart a transfer");
+        $r = 0;
+    }
+    if ($r == 1) { $r = ask($self, $cmd, @args); }
+    if ($r == 1 && defined($srv)) { $c = active_accept($self, $srv); }
+    if (defined($srv)) { $srv->close(); }
+    if ($r != 1) {
+        if (defined($c)) { $c->close(); }
+        if (ok($self) == 1) { broken($self, "no transfer after " . $cmd); }
+        return undef;
+    }
+    my str $why = defined($c) ? "" : "the server opened no data connection";
+    if ($why eq "" && $self->{"ssl"} == 1 && $self->{"prot"} eq "P") {
+        $why = secure($self, $c);
+        if ($why ne "") { $why = "data connection: " . $why; }
+    }
+    if ($why ne "") {
+        response($self);                 # the server's view of it
+        broken($self, $why);
+        return undef;
+    }
+    if ($cmd eq "STOU") { note_unique($self); }
+    my scalar $d = {
+        "sock" => $c, "ftp" => $self, "cmd" => $cmd,
+        "tls" => $self->{"ssl"} == 1 && $self->{"prot"} eq "P" ? 1 : 0,
+        "ascii" => $self->{"type"} eq "A" || $cmd =~ /^(LIST|NLST|MLSD)$/ ? 1 : 0,
+        "reading" => $cmd =~ /^(RETR|LIST|NLST|MLSD)$/ ? 1 : 0,
+        "blksize" => $self->{"blksize"}, "count" => 0, "eof" => 0, "broken" => "", "stalled" => 0, "buf" => "", "cr" => 0,
+    };
+    bless($d, "Net::FTP::dataconn");
+    core::weaken($d->{"ftp"});
+    $self->{"dc"} = $d;
+    return $d;
+}
+
+# The name a server gave to a STOU file
+private func note_unique(scalar $self) void {
+    my str $m = join("", @{$self->{"resp"}});
+    if ($m =~ /unique\s+file\s*name\s*:\s*(.*)\)/i || $m =~ /"(.*)"/ || $m =~ /FILE\s*:\s*(\S.*)/i) {
+        my str $n = $1;
+        $n =~ s/\s+$//;
+        $n =~ s/^.*\///s;
+        if ($n ne "") { $self->{"unique"} = $n; }
+    }
+}
+
+private func shut(scalar $d) void {
+    if (defined($d->{"sock"})) {
+        $d->{"sock"}->close();
+        $d->{"sock"} = undef;
+    }
+    if (defined($d->{"ftp"})) { $d->{"ftp"}->{"dc"} = undef; }
+}
+
+# The end of an upload with TLS. The server may have sent something that nobody
+# reads (the session tickets of TLS 1.3). A socket that is closed with such
+# data makes the system send a reset, at which the server's system
+# throws away what the server has not read yet: the file would be cut short and
+# yet confirmed. So the connection stays open until the server has closed it or has replied.
+private func linger(scalar $self, scalar $d) void {
+    my int $fd = core::dup($d->{"sock"}->fileno());
+    if ($fd < 0) {
+        $d->{"broken"} = "data connection: " . core::strerror(core::errno());
+        return;
+    }
+    $d->{"sock"}->close();
+    core::shutdown($fd, 1);
+    my int $until = core::mono_ms() + int($self->{"timeout"} * 1000);
+    my int $ctl = $self->{"ctl"}->fileno();
+    while (1) {
+        my int $left = $self->{"timeout"} > 0 ? $until - core::mono_ms() : 60000;
+        if ($left <= 0) { last; }
+        my array @fds = ({ "fd" => $fd, "events" => 1 }, { "fd" => $ctl, "events" => 1 });
+        if (core::poll(\@fds, $left) <= 0) { next; }
+        if ($fds[1]->{"revents"} != 0) { last; }
+        if (core::read_fd($fd, 16384) eq "") { last; }
+    }
+    core::close_fd($fd);
+}
+
+# Closes the data connection and reads the final reply
+func finish(scalar $self, scalar $d) int {
+    if ($d->{"reading"} == 0 && $d->{"tls"} == 1 && $d->{"broken"} eq "" && defined($self->{"ctl"})) { linger($self, $d); }
+    my str $why = $d->{"broken"};
+    shut($d);
+    my int $r = response($self);
+    if ($r == 2 && $d->{"cmd"} eq "STOU") { note_unique($self); }
+    if ($why ne "") { broken($self, $why); }
+    return $r == 2 && $why eq "" ? 1 : 0;
+}
+
+func abort(scalar $self) int {
+    my scalar $d = $self->{"dc"};
+    if (command($self, "ABOR") == 0) { return 0; }
+    if (defined($d)) {
+        shut($d);
+        response($self);                 # of the transfer
+    }
+    return response($self) == 2 ? 1 : 0;
+}
+
+func retr(scalar $self, scalar $file) scalar { return data_cmd($self, "RETR", name_of($file, "retr()")); }
+func stor(scalar $self, scalar $file) scalar { return data_cmd($self, "STOR", name_of($file, "stor()")); }
+func appe(scalar $self, scalar $file) scalar { return data_cmd($self, "APPE", name_of($file, "appe()")); }
+func stou(scalar $self, scalar ...@file) scalar {
+    $self->{"unique"} = undef;
+    return data_cmd($self, "STOU", @file);
+}
+func list(scalar $self, scalar ...@dir) scalar { return data_cmd($self, "LIST", @dir); }
+func nlst(scalar $self, scalar ...@dir) scalar { return data_cmd($self, "NLST", @dir); }
+
+func restart(scalar $self, scalar $offset) void {
+    $self->{"rest"} = whole($offset, "the offset");
+}
+
+func unique_name(scalar $self) scalar { return $self->{"unique"}; }
+
+# The lines of a listing as an array reference, or undef
+private func listing(scalar $self, str $cmd, scalar ...@args) scalar {
+    my scalar $d = data_cmd($self, $cmd, @args);
+    if (!defined($d)) { return undef; }
+    my array @parts = ();
+    my int $size = 0;
+    my str $buf = "";
+    while ($d->read(\$buf, 65536)) {
+        push(@parts, $buf);
+        $size += core::byte_length($buf);
+        if ($size > MAX_LIST) {
+            $d->{"broken"} = "listing too long";
+            last;
+        }
+    }
+    if ($d->close() == 0) { return undef; }
+    my array @lines = split(/\n/, join("", @parts));
+    return \@lines;
+}
+
+func ls(scalar $self, scalar ...@dir) dynamic {
+    my scalar $l = listing($self, "NLST", @dir);
+    if (core::wantarray()) { return defined($l) ? @{$l} : (); }
+    return $l;
+}
+
+func dir(scalar $self, scalar ...@dir) dynamic {
+    my scalar $l = listing($self, "LIST", @dir);
+    if (core::wantarray()) { return defined($l) ? @{$l} : (); }
+    return $l;
+}
+
+# ---- get and put -------------------------------------------------------
+
+private func mark(scalar $self, int $before, int $after) void {
+    if (defined($self->{"marks"})) {
+        my int $n = $self->{"mark_size"};
+        print($self->{"marks"}, "#" x (int($after / $n) - int($before / $n)));
+    }
+}
+
+# 1 path, 2 file handle, 3 reference to a scalar
+private func place(scalar $x, str $what) int {
+    if (typeof($x) eq "filehandle") { return 2; }
+    if (ref($x) eq "SCALAR" || ref($x) eq "REF") { return 3; }
+    if (ref($x) ne "" || "" . $x eq "" || index("" . $x, core::byte(0)) >= 0) {
+        bad($what . " needs a path, a file handle or a reference to a scalar");
+    }
+    return 1;
+}
+
+private func last_part(str $path) str {
+    my str $n = $path;
+    $n =~ s/^.*\///s;
+    if ($n eq "" || $n eq "." || $n eq "..") { bad("no file name in '" . $path . "'"); }
+    return $n;
+}
+
+func get(scalar $self, scalar $remote, scalar $local = undef, scalar $offset = undef) scalar {
+    my str $from = name_of($remote, "get()");
+    if (!defined($local)) { $local = last_part($from); }
+    my int $kind = place($local, "get()");
+    if (defined($offset)) { restart($self, $offset); }
+    my int $rest = $self->{"rest"};
+    my scalar $d = retr($self, $from);
+    if (!defined($d)) { return undef; }
+    my scalar $fh = $local;
+    if ($kind == 1) {
+        $fh = core::open("" . $local, $rest > 0 ? "a" : "w");
+        if (!defined($fh)) {
+            $d->{"broken"} = "cannot write " . $local . ": " . core::strerror(core::errno());
+            $d->close();
+            return undef;
+        }
+    }
+    my array @parts = ();
+    my str $buf = "";
+    my int $count = 0;
+    while (my $n = $d->read(\$buf, $self->{"blksize"})) {
+        if ($kind == 3) {
+            push(@parts, $buf);
+        } else {
+            core::fwrite($fh, $buf, $n);
+            if (core::ferror($fh)) { last; }
+        }
+        mark($self, $count, $count + $n);
+        $count += $n;
+    }
+    if ($kind == 3) {
+        ${$local} = ($rest > 0 && defined(${$local}) ? ${$local} : "") . join("", @parts);
+    } else {
+        core::flush($fh);
+        if (core::ferror($fh) && $d->{"broken"} eq "") { $d->{"broken"} = "cannot write " . ($kind == 1 ? $local : "to the file") . ": " . core::strerror(core::errno()); }
+        if ($kind == 1) { core::close($fh); }
+    }
+    if (defined($self->{"marks"})) { print($self->{"marks"}, "\n"); }
+    return $d->close() ? $local : undef;
+}
+
+private func store(scalar $self, str $cmd, scalar $local, scalar $remote) scalar {
+    if (!defined($local)) { bad("nothing to send"); }
+    my int $kind = place($local, "put()");
+    if (!defined($remote) && $cmd ne "STOU") {
+        if ($kind != 1) { bad("the remote name is missing"); }
+        $remote = last_part("" . $local);
+    }
+    my array @args = defined($remote) ? (name_of($remote, "put()")) : ();
+    my scalar $fh = $local;
+    my str $text = "";
+    if ($kind == 1) {
+        $self->{"err"} = "";
+        $fh = -d $local ? undef : core::open("" . $local, "r");
+        if (!defined($fh)) {
+            if ($self->{"code"} eq "421") { return undef; }
+            $self->{"code"} = "000";
+            broken($self, "cannot read " . $local . ": " . (-d $local ? "Is a directory" : core::strerror(core::errno())));
+            return undef;
+        }
+    } elsif ($kind == 3) {
+        if (!defined(${$local}) || ref(${$local}) ne "") { bad("put() needs a reference to a string"); }
+        $text = "" . ${$local};
+    }
+    my scalar $d = $cmd eq "STOU" ? stou($self, @args) : data_cmd($self, $cmd, @args);
+    if (!defined($d)) {
+        if ($kind == 1) { core::close($fh); }
+        return undef;
+    }
+    my int $size = $self->{"blksize"};
+    my int $count = 0;
+    while (1) {
+        my str $buf = $kind == 3 ? core::byte_substr($text, $count, $size) : core::fread($fh, $size);
+        if ($kind != 3 && core::ferror($fh)) {
+            $d->{"broken"} = "cannot read " . ($kind == 1 ? $local : "the file") . ": " . core::strerror(core::errno());
+            last;
+        }
+        my int $n = core::byte_length($buf);
+        if ($n == 0 || !defined($d->write($buf))) { last; }
+        mark($self, $count, $count + $n);
+        $count += $n;
+    }
+    if ($kind == 1) { core::close($fh); }
+    if (defined($self->{"marks"})) { print($self->{"marks"}, "\n"); }
+    if ($d->close() == 0) { return undef; }
+    if ($cmd eq "STOU") { return defined($self->{"unique"}) ? $self->{"unique"} : "?"; }
+    return $args[0];
+}
+
+func put(scalar $self, scalar $local, scalar $remote = undef) scalar { return store($self, "STOR", $local, $remote); }
+func append(scalar $self, scalar $local, scalar $remote = undef) scalar { return store($self, "APPE", $local, $remote); }
+func put_unique(scalar $self, scalar $local, scalar $remote = undef) scalar { return store($self, "STOU", $local, $remote); }
+
+package Net::FTP::dataconn;
+
+private func limit(scalar $self, scalar $t) void {
+    my scalar $s = defined($t) ? $t : $self->{"ftp"}->{"timeout"};
+    $self->{"sock"}->timeout($s > 0 ? $s : undef);
+}
+
+private func usable(scalar $self) void {
+    if (!defined($self->{"sock"}) || !defined($self->{"ftp"})) { die("Net::FTP: the data connection is closed\n"); }
+}
+
+func read(scalar $self, scalar $buf, scalar $size, scalar $timeout = undef) scalar {
+    if (ref($buf) ne "SCALAR" && ref($buf) ne "REF") { die("Net::FTP: read() needs a reference to the buffer\n"); }
+    my int $want = int($size);
+    if ($want < 1) { die("Net::FTP: read() needs a size\n"); }
+    ${$buf} = "";
+    usable($self);
+    if ($self->{"broken"} ne "") { return undef; }
+    if ($self->{"buf"} eq "" && $self->{"eof"} == 0) {
+        limit($self, $timeout);
+        my int $max = $self->{"blksize"};
+        while ($self->{"buf"} eq "" && $self->{"eof"} == 0) {
+            my scalar $x = $self->{"sock"}->read_some($want < $max ? $want : $max);
+            if (!defined($x)) {
+                $self->{"broken"} = "data connection: Timeout";
+                return undef;
+            }
+            if ($x eq "") {
+                $self->{"eof"} = 1;
+                if ($self->{"cr"} == 1) { $self->{"buf"} = "\r"; }
+                $self->{"cr"} = 0;
+                last;
+            }
+            $self->{"count"} += core::byte_length($x);
+            if ($self->{"ascii"} == 1) {
+                if ($self->{"cr"} == 1) { $x = "\r" . $x; }
+                my int $n = core::byte_length($x);
+                $self->{"cr"} = core::byte_substr($x, $n - 1, 1) eq "\r" ? 1 : 0;
+                if ($self->{"cr"} == 1) { $x = core::byte_substr($x, 0, $n - 1); }
+                $x = str::replace($x, "\r\n", "\n");
+            }
+            $self->{"buf"} = $x;
+        }
+    }
+    my int $have = core::byte_length($self->{"buf"});
+    if ($have <= $want) {
+        ${$buf} = $self->{"buf"};
+        $self->{"buf"} = "";
+        return $have;
+    }
+    ${$buf} = core::byte_substr($self->{"buf"}, 0, $want);
+    $self->{"buf"} = core::byte_substr($self->{"buf"}, $want, $have - $want);
+    return $want;
+}
+
+func write(scalar $self, scalar $data, scalar $size = undef, scalar $timeout = undef) scalar {
+    usable($self);
+    if ($self->{"reading"} == 1) { die("Net::FTP: write() on a connection for reading\n"); }
+    if ($self->{"broken"} ne "") { return undef; }
+    my str $x = "" . $data;
+    if (defined($size) && $size < core::byte_length($x)) { $x = core::byte_substr($x, 0, int($size)); }
+    my int $n = core::byte_length($x);
+    if ($n == 0) { return 0; }
+    if ($self->{"ascii"} == 1) {
+        my int $end = core::byte_substr($x, $n - 1, 1) eq "\r" ? 1 : 0;
+        my str $first = "";
+        if ($self->{"cr"} == 1 && core::byte_substr($x, 0, 1) eq "\n") {
+            $first = "\n";               # its CR went out with the last block
+            $x = core::byte_substr($x, 1, $n - 1);
+        }
+        $x = $first . str::replace(str::replace($x, "\r\n", "\n"), "\n", "\r\n");
+        $self->{"cr"} = $end;
+    }
+    limit($self, $timeout);
+    if (!$self->{"sock"}->print($x)) {
+        $self->{"stalled"} = $self->{"sock"}->timed_out();
+        $self->{"broken"} = $self->{"stalled"} ? "data connection: Timeout" : "the data connection broke off";
+        return undef;
+    }
+    return $n;
+}
+
+func bytes_read(scalar $self) int { return $self->{"count"}; }
+
+func close(scalar $self) int {
+    if (!defined($self->{"sock"}) || !defined($self->{"ftp"})) { return 0; }
+    if ($self->{"stalled"}) {
+        # for the server a mere close would be the end of the file
+        my str $why = $self->{"broken"};
+        my scalar $ftp = $self->{"ftp"};
+        $ftp->abort();
+        Net::FTP::failed($ftp, $why);
+        return 0;
+    }
+    if ($self->{"reading"} == 1 && $self->{"eof"} == 0) {
+        # perhaps only the end was not read yet
+        my str $rest = "";
+        if ($self->{"broken"} eq "" && $self->{"buf"} eq "") { $self->read(\$rest, 1); }
+        if ($self->{"eof"} == 0 || $rest ne "") {
+            my str $why = $self->{"broken"};
+            my scalar $ftp = $self->{"ftp"};
+            my int $r = $ftp->abort();
+            if ($why ne "") {
+                Net::FTP::failed($ftp, $why);
+                return 0;
+            }
+            return $r;
+        }
+    }
+    return $self->{"ftp"}->finish($self);
+}
+
+func abort(scalar $self) int {
+    if (!defined($self->{"sock"}) || !defined($self->{"ftp"})) { return 0; }
+    if ($self->{"reading"} == 1 && $self->{"eof"} == 1) { return $self->close(); }
+    return $self->{"ftp"}->abort();
+}

@@ -675,6 +675,7 @@ enum {
     BUILTIN_UCALL_ARG,         /* (r): a call that is an argument of a function: as it came back (nothing is undef) */
     BUILTIN_UCALL_IS,          /* (r): 1 when r is the noted list (an argument of a method call: joins the spread mask) */
     BUILTIN_UCALL_APPEND,      /* (dst, r): BUILTIN_UCALL_ITEM + OP_ARRAY_EXTEND in one: the noted list's elements, or r as one item; yields dst */
+    BUILTIN_KEYS_COUNT,        /* (%h): scalar(keys(%h)) without building the list (programs without tie) */
     BUILTIN_SCALAR_OF,         /* (v): scalar(f()): an array's count, a hash's key count, anything else itself */
     BUILTIN_CLOSURE_ARGS_FLAT, /* (args, closure, mask): the arguments flagged in mask spread when the closure takes a list */
     BUILTIN_CTOR_PAIRS,   /* (%self, @args): a generated constructor's named arguments in one pass;

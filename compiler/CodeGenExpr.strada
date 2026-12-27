@@ -5888,6 +5888,10 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                         gen_expression($cg, $arg->{"target"});
                         if ($sp_cl == 1) { emit($cg, ")"); }
                         emit($cg, "; strada_av_append_all(strada_deref_array(__method_args), __spread); } ");
+                    } elsif (list_arg_flattens($cg, $arg) == 1) {
+                        # beside a ...spread the other arguments are items
+                        # of the same flat list
+                        emit_list_elem_append($cg, "strada_deref_array(__method_args)", $arg, $ma_push);
                     } else {
                         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $arg) == 1) {
                             emit($cg, "strada_array_push_take(strada_deref_array(__method_args), ");
@@ -8347,6 +8351,8 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $dm_arg->{"target"});
                 if ($dm_sp_cl == 1) { emit($cg, ")"); }
                 emit($cg, "; strada_av_append_all(strada_deref_array(__dm_pa), __dm_spread); } ");
+            } elsif (list_arg_flattens($cg, $dm_arg) == 1) {
+                emit_list_elem_append($cg, "strada_deref_array(__dm_pa)", $dm_arg, $dm_push);
             } else {
                 if ($dm_clean == 1 && needs_temp_cleanup($cg, $dm_arg) == 1) {
                     emit($cg, "strada_array_push_take(strada_deref_array(__dm_pa), ");
@@ -8361,11 +8367,7 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
 
         if ($dm_push == 1 && $dm_clean == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "STRADA_PRIVATE_GUARD(__dm_obj, __dm_mname, " . cg_caller_pkg_c($cg) . ", __dm_pa); ");
-        if ($dm_arg_count > 0 && (method_spread_mask($cg, $dm_args, 0, $dm_arg_count) != 0 || method_cand_mask($cg, $dm_args, 0, $dm_arg_count) != 0)) {
-            emit($cg, "StradaValue *__dm_res = strada_method_call_spread(__dm_obj, __dm_mname, __dm_pa); ");
-        } else {
-            emit($cg, "StradaValue *__dm_res = strada_method_call(__dm_obj, __dm_mname, __dm_pa); ");
-        }
+        emit($cg, "StradaValue *__dm_res = strada_method_call(__dm_obj, __dm_mname, __dm_pa); ");
         emit($cg, "strada_tmps_free(" . $dm_tm . "); __dm_res; })");
     } else {
         # No spread - evaluate arguments strictly LTR after receiver & method expr
@@ -8441,6 +8443,12 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
         }
         $sci = $sci + 1;
     }
+    my int $sp_exp = 0;
+    $sci = 1;
+    while ($sci < $arg_count) {
+        if ($args->[$sci]->{"type"} == NODE_SPREAD()) { $sp_exp = 1; }
+        $sci = $sci + 1;
+    }
     my int $sp_push = cleanup_push_useful($cg);
     my str $sp_tm = next_tmps_var($cg);
     emit($cg, "({ size_t " . $sp_tm . " = strada_tmps_mark(); StradaValue *__super_self = ");
@@ -8464,6 +8472,8 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $sarg->{"target"});
                 emit($cg, "; strada_av_append_all(__super_pa->value.av, __sp_v); } ");
             }
+        } elsif ($sp_exp == 1 && list_arg_flattens($cg, $sarg) == 1) {
+            emit_list_elem_append($cg, "__super_pa->value.av", $sarg, $sp_push);
         } else {
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg) == 1) {
                 emit($cg, "strada_array_push_take(__super_pa->value.av, ");
@@ -8475,8 +8485,13 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
         }
         $si = $si + 1;
     }
-    my int $sp_mask = method_spread_mask($cg, $args, 1, $arg_count);
-    my int $sp_cand = method_cand_mask($cg, $args, 1, $arg_count);
+    # (with a ...spread the list is flat already, and positions have moved)
+    my int $sp_mask = 0;
+    my int $sp_cand = 0;
+    if ($sp_exp == 0) {
+        $sp_mask = method_spread_mask($cg, $args, 1, $arg_count);
+        $sp_cand = method_cand_mask($cg, $args, 1, $arg_count);
+    }
     if ($sp_cand != 0) {
         emit($cg, "strada_args_mark_dyn(__super_pa, " . $sp_cand . "ULL, " . $sp_mask . "ULL); ");
         $sp_mask = 1;
@@ -9232,6 +9247,10 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         }
         my scalar $last_stmt = $stmts->[$stmt_count - 1];
         if ($last_stmt->{"type"} == NODE_EXPR_STMT()) {
+            # The block's value is an item of the result list. Asked before
+            # it is generated: a user call is then made in list context.
+            my scalar $mv_expr = $last_stmt->{"expr"};
+            my int $mv_flat = array_flatten_kind($cg, $mv_expr);
             my int $map_el_owned = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $last_stmt->{"expr"}) == 1;
             my int $map_push = 0;
             if ($map_el_owned == 1) { $map_push = cleanup_push_useful($cg); }
@@ -9245,12 +9264,11 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
             # run time. A reference -- [..], or a scalar holding an
             # arrayref -- stays one element, as in Perl (Schwartzian
             # transform: map { [$_, f($_)] } @x).
-            my scalar $mv_expr = $last_stmt->{"expr"};
             my int $mv_list = 0;
-            if (array_flatten_kind($cg, $mv_expr) > 0) { $mv_list = 1; }
+            if ($mv_flat > 0) { $mv_list = 1; }
             if ($mv_expr->{"type"} == NODE_ANON_ARRAY() && $mv_expr->{"is_pair"}) { $mv_list = 1; }
             if ($mv_list == 1) {
-                emit($cg, "if (strada_sv_is_array_or_aref(__map_elem_" . $map_id . ")) { ");
+                emit($cg, "if (" . flat_pred_name($cg, $mv_expr) . "(__map_elem_" . $map_id . ")) { ");
             } else {
                 emit($cg, "if (__map_elem_" . $map_id . " && !STRADA_IS_TAGGED_INT(__map_elem_" . $map_id . ") && __map_elem_" . $map_id . "->type == STRADA_ARRAY) { ");
             }
@@ -10226,6 +10244,8 @@ func gen_expression_closure_call(scalar $cg, scalar $expr) void {
                     gen_expression($cg, $sarg->{"target"});
                     emit($cg, "; strada_av_append_all(strada_deref_array(__cl_arr), __sp_sv); } ");
                 }
+            } elsif ($expr->{"has_spread"} == 1 && list_arg_flattens($cg, $sarg) == 1) {
+                emit_list_elem_append($cg, "strada_deref_array(__cl_arr)", $sarg, cleanup_push_useful($cg));
             } else {
                 if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg) == 1) {
                     emit($cg, "strada_array_push_take(strada_deref_array(__cl_arr), ");
@@ -10884,7 +10904,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
         return;
     }
 
-    # $1-$9 capture variables
+    # $1, $2, ... capture variables
     if ($type == NODE_CAPTURE_VAR()) {
         emit($cg, "strada_capture_var(");
         emit($cg, "" . $expr->{"number"});

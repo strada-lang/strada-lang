@@ -1,0 +1,77 @@
+entries 4
+-- nothing
+-- changes
+   created dir later
+   created file later/q 0
+   changed file t/a.c 7
+   created file t/sub/n.c 1
+-- told once
+-- rename, removal
+   removed file t/sub/é.txt 1
+   removed file t/sub/n.c 1
+   removed dir t/sub
+   removed file later/q 0
+   removed dir later
+   created dir t/sub2 from t/sub
+   created file t/sub2/n.c 1 from t/sub/n.c
+   created file t/sub2/é.txt 1 from t/sub/é.txt
+-- replaced
+   changed file t/a.c 18
+-- special
+   created link t/dangling
+   created other t/fifo
+   created link t/link
+   created link t/loop
+-- another kind
+   removed link t/link
+   created dir t/link
+-- unreadable
+   changed dir t/sub2
+   error dir t/sub2: Permission denied
+-- still
+-- readable
+   removed file t/sub2/n.c 1
+   changed dir t/sub2
+-- follow
+t t/a.c t/b.o t/build t/build/x t/dangling t/fifo t/link t/loop t/sub2 t/sub2/n.c t/sub2/é.txt
+-- patterns
+*.c: t t/a.c t/sub2/n.c
+[a-b]*: t t/a.c t/b.o t/build
+[!a-e]*: t t/build/x t/fifo t/link t/loop t/sub2 t/sub2/n.c t/sub2/é.txt
+?.txt: t t/sub2/é.txt
+{a.c,s*2}: t t/a.c t/sub2
+sub2/*: t t/sub2/n.c t/sub2/é.txt
+/a.c: t t/a.c
+**/n.c: t t/sub2/n.c
+*b*2*: t t/sub2
+\a.c: t t/a.c
+closure: t t/build t/link
+flat: t t/a.c t/b.o t/build t/dangling t/fifo t/link t/loop t/sub2
+-- mistakes
+File::Watch: path must be a path or an array reference of paths
+File::Watch: new() takes NAME => VALUE pairs
+File::Watch: unknown option 'pth'
+File::Watch: path must be a path or an array reference of paths
+File::Watch: a path with a NUL byte
+File::Watch: interval must be more than 0
+File::Watch: settle must be a number of seconds
+File::Watch: settle_max must not be less than settle
+File::Watch: follow must be 0 or 1
+File::Watch: include is an empty list
+File::Watch: pattern without a closing ]: [ab
+File::Watch: pattern without a closing }: {a,b
+File::Watch: pattern that ends in \: a\
+File::Watch: bad pattern for exclude: build/
+File::Watch: more than 2 entries (max_entries)
+early 0
+-- settled
+   created file t/slow 5
+   got t/1
+   got t/2
+calls 2
+-- left
+   created file t/3 1
+from the callback: t/1
+run for a moment: 0
+stopped: 0
+--- stderr ---

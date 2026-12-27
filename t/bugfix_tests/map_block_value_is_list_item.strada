@@ -1,0 +1,36 @@
+# EXPECT: fn 2 6 4 4 0 2|meth 2 6 0 2|clos 2 6|val 2 2 2 2 2|tern 2 2 2|or 2 2 2|list 6 4 4 4 2|ARRAY 2|1|
+# The value of a map block is an item of the result list, as in Perl: a call
+# is made in list context (its list flattens; it gave the count), and a
+# reference is one element however it is reached (the VM flattened $_, $r,
+# $h{k} and f() when they held an array reference). Counts are Perl 5.38's.
+package K;
+func new() scalar { my hash %h = (); $h{"r"} = [7, 8]; return bless(\%h, "K"); }
+func one(scalar $s) scalar { return [1, 2]; }
+func many(scalar $s) scalar { my array @a = (1, 2, 3); return @a; }
+func none(scalar $s) scalar { return; }
+package main;
+func one(scalar $o) scalar { return [$o, "x"]; }
+func many(scalar $o) scalar { my array @a = ($o, $o, $o); return @a; }
+func arr(scalar $o) array { my array @a = ($o, $o); return @a; }
+func hh(scalar $o) hash { my hash %a = ("k" . $o => $o); return %a; }
+func none(scalar $o) scalar { return; }
+func pass(scalar $o) scalar { return one($o); }
+func main() int {
+    my array @in = (1, 2);
+    my scalar $k = K::new(); my scalar $r = [5, 6, 7]; my hash %h = (r => $r); my array @aa = ($r, $r);
+    my scalar $c1 = func (scalar $x) scalar { return [$x, 1, 2]; };
+    my scalar $c2 = func (scalar $x) scalar { my array @q = (1, 2, 3); return @q; };
+    my str $m = "one";
+    out("fn ", scalar(map { one($_); } @in), " ", scalar(map { many($_); } @in), " ", scalar(map { arr($_); } @in), " ", scalar(map { hh($_); } @in), " ", scalar(map { none($_); } @in), " ", scalar(map { pass($_); } @in));
+    out("meth ", scalar(map { $k->one(); } @in), " ", scalar(map { $k->many(); } @in), " ", scalar(map { $k->none(); } @in), " ", scalar(map { $k->$m(); } @in));
+    out("clos ", scalar(map { $c1->($_); } @in), " ", scalar(map { $c2->($_); } @in));
+    out("val ", scalar(map { $r; } @in), " ", scalar(map { $h{"r"}; } @in), " ", scalar(map { $k->{"r"}; } @in), " ", scalar(map { $aa[0]; } @in), " ", scalar(map { $_; } @aa));
+    out("tern ", scalar(map { $_ == 1 ? $r : $r; } @in), " ", scalar(map { $_ == 1 ? (1, 2) : (); } @in), " ", scalar(map { $_ == 1 ? [1, 2] : [3]; } @in));
+    out("or ", scalar(map { $h{"zz"} // $r; } @in), " ", scalar(map { my scalar $t = one($_); $t; } @in), " ", scalar(map { do { my int $q = 1; $r; }; } @in));
+    out("list ", scalar(map { @{$r}; } @in), " ", scalar(map { ($_, 1); } @in), " ", scalar(map { split(",", "a,b"); } @in), " ", scalar(map { $_ => 1; } @in), " ", scalar(map { JSONish($_); } @in));
+    my array @e = map { one($_); } @in; out(ref($e[0]), " ", $e[1]->[0]);
+    my scalar $sh = shift(@aa); out(scalar(map { shift(@aa) // 0; } (1)));
+    return 0;
+}
+func out(array @p) void { print(join("", @p), "|"); }
+func JSONish(scalar $o) scalar { return {a => $o}; }

@@ -900,7 +900,7 @@ if ($str =~ /^start/) { ... }        # Start anchor
 if ($str =~ /end$/) { ... }          # End anchor
 if ($str =~ /\d+/) { ... }           # Digits
 
-# Capture groups: $1-$9 or captures()
+# Capture groups: $1, $2, ... or captures()
 if ($str =~ /(\w+)\s+(\w+)/) {
     say($1);                         # First capture group
     say($2);                         # Second capture group
@@ -910,7 +910,7 @@ if ($str =~ /(\w+)\s+(\w+)/) {
 # Evaluate replacement as expression (/e modifier)
 $str =~ s/(\d+)/$1 * 2/e;       # Double each number in-place
 $str =~ s/(\d+)/$1 * 2/eg;      # With /g: all occurrences
-# $1-$9 and captures() available inside /e replacement expression
+# $1, $2, ... and captures() available inside /e replacement expression
 
 # Character transliteration (tr/// or y///)
 my int $count = ($str =~ tr/a-z/A-Z/);  # Uppercase, returns count changed

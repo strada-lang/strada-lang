@@ -1,0 +1,82 @@
+# Validate (lib/Validate.strada): every mistake in a schema throws when the
+# validator is built. The expected texts were read line by line.
+use Validate;
+
+func bad(scalar $schema, scalar ...@o) void {
+    try { Validate->new($schema, @o); say("ACCEPTED"); } catch ($e) { say($e); }
+}
+func field(scalar $f) void { bad({ type => "hash", fields => { "a" => $f, "b" => "int" } }); }
+
+func main() int {
+    bad(undef);
+    bad([]);
+    bad("strr");
+    bad({});
+    bad({ type => ["str"] });
+    bad({ type => "str", minimum => 1 });
+    bad({ type => "int", pattern => "x" });
+    bad({ type => "str", required => 1 });
+    bad({ type => "str", same_as => "x" });
+    bad({ type => "str", min => -1 });
+    bad({ type => "str", min => "3" });
+    bad({ type => "str", min => 3, max => 2 });
+    bad({ type => "int", max => "x" });
+    bad({ type => "date", min => "2024-02-30" });
+    bad({ type => "datetime", min => "2024-01-01T01:00:00Z", max => "2024-01-01T01:00:00+01:00" });
+    bad({ type => "str", pattern => "(" });
+    bad({ type => "str", pattern => undef });
+    bad({ type => "str", one_of => [] });
+    bad({ type => "int", one_of => [1, "2"] });
+    bad({ type => "email", one_of => ["x"] });
+    bad({ type => "str", convert => 2 });
+    bad({ type => "str", blank => "maybe" });
+    bad({ type => "int", unknown => "drop" });
+    bad({ type => "ip", version => 5 });
+    bad({ type => "url", schemes => ["HTTP"] });
+    bad({ type => "str", check => "f" });
+    bad({ type => "str", message => "" });
+    bad({ type => "array" });
+    bad({ type => "array", items => { type => "x" } });
+    bad({ type => "array", items => { type => "int", default => 1 } });
+    bad({ type => "hash" });
+    bad({ type => "hash", fields => ["a"] });
+    bad({ type => "hash", values => "int", unknown => "drop" });
+    bad({ type => "hash", fields => {}, key_pattern => "x" });
+    field({ type => "int", required => 1, default => 1 });
+    field({ type => "int", required => "yes" });
+    field({ type => "int", default => "1" });
+    field({ type => "int", default => undef });
+    field({ type => "int", min => 3, default => 1 });
+    field({ type => "array", items => { type => "hash", fields => { c => "int" } }, default => [{ "c" => "x" }] });
+    field({ type => "int", same_as => "c" });
+    field({ type => "int", same_as => "a" });
+    field({ type => "str", same_as => "b" });
+    field({ type => "hash", fields => { "c" => { type => "nope" } } });
+    bad("int", max_error => 1);
+    bad("int", "max_errors");
+    bad("int", max_errors => 0);
+    bad("int", max_depth => 1000);
+    bad("int", messages => { "minn" => "x" });
+    bad("int", messages => { "min" => undef });
+    bad("int", types => { "int" => "str" });
+    bad("a", types => { "a" => "b", "b" => "a" });
+    bad("a", types => { "a" => { type => "b", min => 1 }, "b" => "int" });
+    bad("a", types => { "a" => { type => "c" } });
+    my hash %self = (type => "array");
+    $self{"items"} = \%self;
+    bad(\%self);
+    $self{"items"} = undef;
+
+    # mistakes of the functions in a schema show when they run
+    foreach my scalar $what (1, ["x"], ["x", "y", "z"], {}) {
+        try { Validate->new({ type => "int", check => func (scalar $v) { return $what; } })->check(1); say("ACCEPTED"); } catch ($e) { say($e); }
+    }
+    try { Validate->form({ a => { type => "int", default => func () { return "x"; } } })->check({}); say("ACCEPTED"); } catch ($e) { say($e); }
+    try { Validate->new("int")->check_form({}); say("ACCEPTED"); } catch ($e) { say($e); }
+    # the schema may be changed afterwards
+    my scalar $s = { type => "str", one_of => ["a"] };
+    my scalar $v = Validate->new($s);
+    push(@{$s->{"one_of"}}, "b");
+    say($v->check("b")->ok(), $v->check("a")->ok());
+    return 0;
+}

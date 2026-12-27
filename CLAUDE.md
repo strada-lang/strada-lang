@@ -987,6 +987,13 @@ tests are in the runner's list.
   expressions with time zones and daylight-saving rules), `Jobs`
   (background jobs in a database table: forked workers, leases, retries,
   schedules). MySQL returns text as bytes: decode before `length`.
+- **`CLI`** (subcommands, help, bash/zsh/fish completion) and **`Term::UI`**
+  (progress, questions; not CPAN's), **`Validate`** (schemas for JSON and
+  forms), **`Metrics`** (Prometheus text format; `dir` adds up several
+  processes), **`File::Watch`** (polling, no inotify), **`Net::FTP`** (Perl's
+  API, TLS; data connections resume the control connection's TLS session,
+  `IO::Socket::SSL`'s `SSL_reuse_ctx`; checked with vsftpd, `t/ftp_test`). Compared with argparse, jsonschema,
+  prometheus_client and Perl's client; never run on macOS.
 - **`YAML` 2.0** (rewritten): YAML 1.2, checked with yaml-test-suite and
   PyYAML. Unknown escapes and application tags (`!Ref`) are errors.
 - **`Test` 2.0** (subtests, `is_deeply` with a path to the difference,
@@ -5192,6 +5199,29 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       was in one file.
     - Test: `t/separate_compile_test/run.sh` T41,
       `t/bugfix_tests/package_function_before_main.strada`.
+  - **Tenth commit (2026-12-26): map blocks.** The value of a `map` block is
+    an item of the result list (`array_flatten_kind` /
+    `vm_array_flatten_kind`, asked before the block's last expression is
+    generated): `map { f($_); }` calls f in list context and flattens its
+    list (it was called in scalar context: the count), and in the VM a
+    scalar, element or call holding an array reference is one element
+    (`vm_map_value_kind`; `map { $_; } @refs` flattened the arrays).
+    Still not Perl, in any list: `C ? f() : g()` with calls as branches is
+    one value on both backends. `core::tcsetattr` leaves out what its hash
+    does not name (a missing key was 0, so writing back `tcgetattr`'s result
+    set the speed to 0); `core::ioctl` passes the argument's whole word.
+    Test: `t/bugfix_tests/map_block_value_is_list_item.strada`.
+    Also: beside a `...spread` the other arguments of a method, SUPER,
+    dynamic or closure call are items of the same flat list
+    (`m(...@a, @b)` passed `@b` as one argument on both backends); `$10` to
+    `$255`; `{ ($c == 1) ? (k => 1) : () }`. VM: spread in `$o->$name(...)`,
+    `core::readdir` failure is undef, `core::fnmatch` as compiled (`*` stops
+    at a slash), `scalar(keys(%h))` does not build the
+    list, private functions of other packages are refused. Known
+    difference: compiled `scalar(keys(%h))` does not reset `each`.
+    `IO::Socket::SSL::close` after a write ends its half and reads until the
+    peer closes (2 s at most): unread TLS 1.3 tickets made the system reset
+    the connection and a slow peer lost data (`t/http_tls_test`).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

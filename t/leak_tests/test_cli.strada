@@ -1,0 +1,43 @@
+# Leak test: CLI (lib/CLI.strada): descriptions, parsing, help, completion,
+# running, and every kind of error.
+use lib "lib";
+use CLI;
+
+func build(scalar $out, scalar $err) scalar {
+    return CLI->new(name => "t", version => "1", about => "About.", out => $out, err => $err,
+        options => [{ name => "v", short => "v", type => "count", help => "more" },
+            { name => "l", type => "list", default => ["a"], choices => ["a", "b"] }, { name => "f", short => "f", default => 1 }],
+        commands => [{ name => "add", aliases => ["a"], options => [{ name => "n", short => "n", type => "num" }],
+                args => [{ name => "x", required => 1 }, { name => "more", rest => 1, type => "int" }],
+                run => func ($r) { if ($r->get("x") eq "die") { throw "own"; } if ($r->get("x") eq "fail") { $r->fail("no"); } return $r->given("n"); } },
+            { name => "deep", commands => [{ name => "down", run => func ($r) { return "bad status"; } }] }, CLI::completion_command()]);
+}
+
+func round() void {
+    my str $out = "";
+    my str $err = "";
+    my scalar $o = core::open(\$out, "w");
+    my scalar $e = core::open(\$err, "w");
+    my scalar $app = build($o, $e);
+    foreach my str $line ("add x 1 2 3", "add -n 1.5 x", "a --l=a --l b x", "-vvf add x", "add", "add x y", "ad", "--vv", "--l=c add x", "--l", "add -n",
+            "add -n --l x", "-z", "-n=1", "--no-f --help", "--version", "deep", "deep down", "add die", "add fail", "completion bash", "completion zsh",
+            "completion fish", "completion tcsh", "-v -- add -- -x", "add é --f=1") {
+        my array @w = split(" ", $line);
+        try { $app->run(\@w); } catch ($x) { }
+        try { my scalar $r = $app->parse(\@w); my scalar $v = $r->values(); $r->get("none"); } catch ($x) { }
+    }
+    my str $h = $app->help("add") . $app->usage("deep down");
+    foreach my scalar $spec ({ name => "x", type => "zz" }, { name => "x", default => [1] }, "x", { name => "x", type => "int", choices => [1, "b"] },
+            { name => "v" }, { name => "x", type => "list", default => ["a", undef] }) {
+        try { CLI->new(name => "t", options => [{ name => "v" }, $spec]); } catch ($x) { }
+    }
+    try { CLI->new(name => "t", commands => [{ name => "a", commands => [{ name => "b", args => [{ name => "c", rest => 1 }, { name => "d" }] }] }]); } catch ($x) { }
+    try { $app->parse([undef]); } catch ($x) { }
+    try { $app->help("nope"); } catch ($x) { }
+}
+
+func main() int {
+    foreach my int $i (1 .. 3) { round(); }
+    say("ok");
+    return 0;
+}

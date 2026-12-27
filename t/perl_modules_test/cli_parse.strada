@@ -1,0 +1,188 @@
+# CLI (lib/CLI.strada): parsing. The results of the first part were computed by
+# a twin written with Python's argparse. The same comparison over 48000 random
+# command lines agreed, apart from two things argparse cannot do: options after
+# "--" as plain arguments in parse_intermixed_args, and arguments of a
+# subcommand continued after an option. Both were compared through a
+# work-around. Unknown options, bad values and --help were in the mix only for
+# the 4000 lines of the first run and for the lines below. The part after "-- the end of the options" was checked by hand
+# against the module's documentation.
+use CLI;
+
+func text(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    return ref($v) eq "ARRAY" ? "[" . join(",", @{$v}) . "]" : "" . $v;
+}
+
+func show(scalar $app, array @w) void {
+    print(join(" ", map { "<" . $_ . ">"; } @w) . ": ");
+    try {
+        my scalar $r = $app->parse(\@w);
+        my scalar $v = $r->values();
+        say($r->wants() eq "run" ? $r->command() . " " . join(" ", map { $_ . "=" . text($v->{$_}); } sort(keys(%{$v}))) : $r->wants());
+    } catch (CLI::Error $e) { say("ERR"); }
+}
+
+# The message for a wrong command line
+func wrong(scalar $app, array @w) void {
+    try { $app->parse(\@w); say("no error: " . join(" ", @w)); }
+    catch (CLI::Error $e) { say("[" . $e->command() . "] " . $e->message()); }
+}
+
+func main() int {
+    my array @opts = ({ name => "flag", short => "f" }, { name => "on", default => 1 }, { name => "count", short => "c", type => "count" },
+        { name => "str", short => "s", type => "str" }, { name => "int", short => "i", type => "int", default => 7 },
+        { name => "list", short => "l", type => "list" }, { name => "pick", short => "p", type => "str", choices => ["aa", "bb"] },
+        { name => "num", type => "num" });
+    my scalar $flat = CLI->new(name => "t", options => \@opts,
+        args => [{ name => "first", required => 1 }, { name => "second", type => "int" }, { name => "more", rest => 1 }]);
+    my scalar $sub = CLI->new(name => "t", options => [{ name => "global", short => "g", type => "count" }],
+        commands => [{ name => "add", aliases => ["a"], options => \@opts, args => [{ name => "first" }] },
+            { name => "rm", args => [{ name => "files", rest => 1, required => 1 }], options => [{ name => "str", type => "str", required => 1 }] }]);
+    my array @cases = (
+        ["sub", "rm", "--list", "--list=y", "bb", "--num=1.5", "--str"],
+        ["sub", "rm", "1e3", "x", "-cc", "--list=y", "-i", "--count"],
+        ["flat", "--int=x", "--list=y", "a b", "1e3", "a b"],
+        ["flat", "-f", "--pick=aa", "--no-on", "--on", "--no-flag"],
+        ["flat", "--num", "--flag"],
+        ["sub", "--global", "add", "--list=y", "--num=1.5", "--str"],
+        ["sub", "--global", "a", "-f", "", "-c", "--list"],
+        ["sub", "--global", "a", "-c", "-z", "-sx", "5", "--str="],
+        ["flat", "-csx"],
+        ["flat", "-cc", "-", "--int=-5", "--no-on"],
+        ["flat", "-f", "--str=x", "--str=x", "--on", "-p", "--int=-5"],
+        ["sub", "--global", "a", "--no-on", "-csx", "-1.5", "--str"],
+        ["sub", "-g", "add", "-i"],
+        ["sub", "rm", "-cf"],
+        ["flat", "--on"],
+        ["sub", "-g", "rm", "x", "--flag=1", "-fsx", "--str"],
+        ["flat", "-cf", "-l", "a b", "--int=-5", "-fc", "--int=x"],
+        ["sub", "--global", "a", "-f", "-s-"],
+        ["flat", "-sx", "-f", "1e3", "-5"],
+        ["flat", "x"],
+        ["sub", "a", "--pick=aa", "-csx", "-cf"],
+        ["flat", "", "--int=-5", "--int=-5", "--num=1.5", "-f"],
+        ["flat", "007", "-fc"],
+        ["sub", "-g", "a", "-cf", "-cf"],
+        ["flat", "--on", "-1.5"],
+        ["flat", "bb", "-c", "--no-flag"],
+        ["flat", "-cf", "007", "--flag"],
+        ["sub", "--global", "a", "--int=-5"],
+        ["sub", "add", "--str", "x"],
+        ["flat", "-s-", ""],
+        ["flat", "-csx", "--flag", "-fc", "1e3"],
+        ["flat", "aa", "-l", "-", "--pick=aa"],
+        ["sub", "--global", "a", "--num=1.5"],
+        ["sub", "--global", "a", "--count", "-fc", "-i-5", "--list=y", "-cf"],
+        ["flat", "--no-flag", "-1.5", "--on", "-f", "-s-", "-sx"],
+        ["sub", "add", "1e3"],
+        ["sub", "--global", "add", "-cf", "--no-on", "-fc", "--list=y"],
+        ["sub", "--global", "a", "-fsx", "x", "-lx"],
+        ["sub", "--global", "a", "-i-5"],
+        ["sub", "--global", "add", "--str="],
+        ["sub", "-g", "add", "-c", "-5", "-c", "-s-", "-cc"],
+        ["flat", "1e3", "--no-flag", "-l", "", "-i5", "-f"],
+        ["sub", "-g", "a", "-i", "5"],
+        ["sub", "a", "-", "-csx"],
+        ["flat", "-5", "--str", "-5"],
+        ["sub", "-g", "a", "--list=y", "-cc", "-fsx", "--int=-5", "--str=x", "bb"],
+        ["flat", "-"],
+        ["sub", "add", "-csx", "-i-5"],
+        ["sub", "--global", "a", "--count"],
+        ["sub", "--global", "a", "-l", "1e3", "007"],
+        ["sub", "add", "5"],
+        ["flat", "--str=x", "--str", "-", "007"],
+        ["flat", "5", "-i5"],
+        ["sub", "add", "--no-on"],
+        ["sub", "-g", "a", "5"],
+        ["sub", "a", "1e3", "--str=x", "--no-flag"],
+        ["sub", "add", "--int=-5", "--int=-5"],
+        ["sub", "a", "--str=a=b", "x", "-fsx"],
+        ["sub", "-g", "a", "--no-on", "--on", "007", "-s-"],
+        ["sub", "-g", "add", "--int=-5", "--pick=aa"]);
+    foreach my scalar $c (@cases) {
+        my array @w = @{$c};
+        show(shift(@w) eq "flat" ? $flat : $sub, @w);
+    }
+
+    say("-- the end of the options");
+    show($flat, "-f", "--", "-f", "--", "3");      # the second "--" is an argument, and no number
+    show($flat, "--", "-f", "3", "-x", "--help");
+    show($flat, "a", "--", "5", "--", "--");
+    show($sub, "add", "--", "-g");
+    my scalar $exec = CLI->new(name => "t", options => [{ name => "x", short => "x" }],
+        commands => [{ name => "exec", options_first => 1, args => [{ name => "prog", required => 1 }, { name => "args", rest => 1 }] }]);
+    show($exec, "-x", "exec", "-x", "ls", "-x", "--help", "--", "y");
+
+    say("-- levels");
+    show($sub, "add", "-g", "x", "-gg");
+    show($sub, "rm", "--help", "--nonsense");
+    show($sub, "-h", "add");
+    my scalar $deep = CLI->new(name => "t", version => "1", options => [{ name => "v", type => "count" }], run => func ($r) { return 0; },
+        commands => [{ name => "remote", commands => [
+            { name => "add", args => [{ name => "url" }], options => [{ name => "version", type => "str" }, { name => "host", short => "h", type => "str" }] },
+            { name => "remove", aliases => ["rm", "del"] }] }]);
+    show($deep);
+    show($deep, "--version");
+    show($deep, "remote", "--version");
+    show($deep, "remote", "add", "--version", "2", "-h", "box", "u", "--v");
+    show($deep, "remote", "del");
+    my scalar $r = $deep->parse(["remote", "add", "--v"]);
+    say($r->given("v") . $r->given("url") . $r->given("host") . " " . text($r->get("url")));
+    foreach my str $n ("urll", "") {
+        try { $r->get($n); } catch ($e) { say($e); }
+    }
+
+    say("-- values");
+    my scalar $n = CLI->new(name => "t", options => [{ name => "i", type => "int", short => "i" }, { name => "n", type => "num", short => "n" },
+        { name => "l", type => "list", default => ["p", "q"], choices => ["p", "q", "r"] }, { name => "k", type => "int", choices => [1, 2, 10] },
+        { name => "5", short => "5" }], args => [{ name => "a", default => "dflt" }]);
+    show($n, "--i=9223372036854775807", "--n=-1.5e3");
+    show($n, "--i=-9223372036854775808", "--n", "-.5");
+    show($n, "--i=+007", "--n=5.", "--k=010");
+    show($n, "--l=r", "--l", "p");
+    show($n, "-5");
+    show($n, "é\nx");
+    foreach my str $bad ("--i=9223372036854775808", "--i=-9223372036854775809", "--i=-", "--i=1.0", "--i=", "--i= 1", "--i=1\n", "--i=99999999999999999999999999",
+        "--n=1e999", "--n=nan", "--n=0x10", "--n=", "--n=.", "--k=3", "--l=x", "--i=" . ("7" x 100)) { wrong($n, $bad); }
+    wrong($n, "-i=5");
+    wrong($n, "-i", "--n");
+    wrong($n, "--n", "-x");
+    wrong($n, "-i");
+
+    say("-- mistakes");
+    wrong($flat, "--fla");
+    wrong($flat, "--flga");
+    wrong($flat, "--COUNT");
+    wrong($flat, "--zzz");
+    wrong($flat, "--no-str");
+    wrong($flat, "--no-flg");
+    wrong($flat, "-fz");
+    wrong($flat, "-str");
+    wrong($flat, "--flag=1");
+    wrong($flat, "--help=1");
+    wrong($flat, "-p", "ab");
+    wrong($flat, "--=x");
+    wrong($flat);
+    wrong($flat, "a", "b");
+    wrong($flat, "--\e[31mred");
+    wrong($flat, "--" . ("long" x 100));
+    wrong($sub);
+    wrong($sub, "ad");
+    wrong($sub, "dad");
+    wrong($sub, "--flag", "add");
+    wrong($sub, "rm", "x");
+    wrong($sub, "rm", "--str=x");
+    wrong($sub, "add", "x", "y");
+    wrong($deep, "remote");
+    wrong($deep, "remote", "remov");
+    wrong($deep, "remote", "remove", "x");
+    foreach my scalar $what (undef, "x", {}, [undef], [["x"]]) {
+        try { $flat->parse($what); } catch ($e) { say($e); }
+    }
+
+    # Many arguments, and one long one
+    my array @many = map { "-l" . $_; } (1 .. 20000);
+    say(scalar(@{$flat->parse([@many, "x", 1, (1 .. 20000)])->get("list")}));
+    say(length($flat->parse(["--str=" . ("ab" x 500000), "x"])->get("str")));
+    return 0;
+}

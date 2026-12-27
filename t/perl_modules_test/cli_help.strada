@@ -1,0 +1,36 @@
+# CLI (lib/CLI.strada): --help and usage lines at several widths. The layout was
+# checked by eye; the program itself checks that no line is wider than asked
+# (unless it is a single long word).
+use CLI;
+
+func main() int {
+    my scalar $ok = func ($r) { return 0; };
+    foreach my int $width (80, 44) {
+        my scalar $app = CLI->new(name => "store", version => "2", width => $width,
+            about => "Keeps files in a store and finds them again.\nA second line, which starts on a line of its own.",
+            notes => "Examples:\n\nstore put a.txt",
+            options => [
+                { name => "verbose", short => "v", type => "count", help => "say more" },
+                { name => "colour", short => "c", default => 1, help => "colours in the output" },
+                { name => "root", short => "r", type => "str", value => "DIR", required => 1, help => "the directory of the store, which must exist and be writable by the user" },
+                { name => "a-very-long-name-for-an-option", type => "str", value => "SOMETHING", help => "does little" }],
+            commands => [
+                { name => "put", aliases => ["add", "p"], about => "Store files.", run => $ok,
+                  options => [{ name => "level", short => "l", type => "int", default => 6, choices => [1, 6, 9], help => "how hard to compress" },
+                      { name => "tag", type => "list", default => ["new"], help => "a label" }, { name => "quiet", short => "h" }],
+                  args => [{ name => "file", required => 1, help => "what to store; 漢字 and é count as they are shown" }, { name => "more", rest => 1 }] },
+                { name => "find", about => "Find them.", run => $ok, args => [{ name => "pattern", default => "*" }] }]);
+        foreach my str $path ("", "put", "find") {
+            my str $h = $app->help($path);
+            say("==== " . $width . " " . $path);
+            print($h);
+            foreach my str $l (split(/\n/, $h)) {
+                if (length($l) > $width && $l =~ /\S\s+\S.*\s\S/ && !($l =~ /漢/)) { say("TOO WIDE: " . $l); }
+                if ($l =~ /\s\z/) { say("SPACE AT THE END: " . $l); }
+            }
+        }
+    }
+    print(CLI->new(name => "plain")->help());
+    print(CLI->new(name => "both", run => $ok, commands => [{ name => "x", options_first => 1, args => [{ name => "p", required => 1 }] }])->usage());
+    return 0;
+}

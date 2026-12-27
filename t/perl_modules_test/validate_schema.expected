@@ -1,0 +1,63 @@
+Validate: schema: a schema must be a hash or the name of a type, not undef
+Validate: schema: a schema must be a hash or the name of a type, not a reference (ARRAY)
+Validate: schema: unknown type 'strr'
+Validate: schema: has no type
+Validate: schema: type must be a name, not a reference (ARRAY)
+Validate: schema: unknown key 'minimum'
+Validate: schema: pattern does not go with type int
+Validate: schema: required has a meaning only for a field of a hash
+Validate: schema: same_as has a meaning only for a field of a hash
+Validate: schema: min must be a whole number from 0 to 9007199254740991, not -1
+Validate: schema: min must be a whole number from 0 to 9007199254740991, not '3'
+Validate: schema: min is larger than max
+Validate: schema: max must be a number, not 'x'
+Validate: schema: min must be a date, not '2024-02-30'
+Validate: schema: min is larger than max
+Validate: schema: pattern: Invalid regular expression in qr//: missing closing parenthesis in /(/
+Validate: schema: pattern must be a regex, not undef
+Validate: schema: one_of must be a list with at least one value
+Validate: schema: one_of: '2' is not of type int
+Validate: schema: one_of: 'x' is not of type email
+Validate: schema: convert must be 1 or 0, not 2
+Validate: schema: blank must be one of value, missing, not 'maybe'
+Validate: schema: unknown does not go with type int
+Validate: schema: version must be 4 or 6, not 5
+Validate: schema: schemes: 'HTTP' is not a scheme in lower case
+Validate: schema: check must be a function
+Validate: schema: message must be a text
+Validate: schema: an array needs items
+Validate: schema[]: unknown type 'x'
+Validate: schema[]: default has a meaning only for a field of a hash
+Validate: schema: a hash needs fields or values (type any takes every hash)
+Validate: schema: fields must be a hash, not a reference (ARRAY)
+Validate: schema: unknown has no meaning beside values
+Validate: schema: key_pattern needs values
+Validate: a: required and default exclude each other
+Validate: a: required must be 1 or 0, not 'yes'
+Validate: a: the default must be a whole number
+Validate: a: the default must not be null
+Validate: a: the default must be at least 3
+Validate: a: the default [0].c must be a whole number
+Validate: a: same_as: there is no other field 'c'
+Validate: a: same_as: there is no other field 'a'
+Validate: a: same_as: 'b' has another type
+Validate: a.c: unknown type 'nope'
+Validate: unknown option 'max_error'
+Validate: new() takes a schema and name => value pairs
+Validate: options: max_errors must be a whole number from 1 to 1000000, not 0
+Validate: options: max_depth must be a whole number from 1 to 200, not 1000
+Validate: messages: there is no code 'minn'
+Validate: messages: the text for 'min' must be a text
+Validate: types: 'int' is the name of a built-in type
+Validate: types: 'a' is defined by itself
+Validate: a: min does not go with type b
+Validate: a: unknown type 'c'
+Validate: schema: is nested too deep (a type that contains itself needs a name, see types)
+Validate: schema: check must return undef or a message, not 1
+Validate: schema: check must return [code, message], or for a hash [code, message, field]
+Validate: schema: check must return [code, message], or for a hash [code, message, field]
+Validate: schema: check must return undef or a message, not a reference (HASH)
+Validate: a: the default must be a whole number
+Validate: check_form() needs a schema of type hash
+01
+--- stderr ---

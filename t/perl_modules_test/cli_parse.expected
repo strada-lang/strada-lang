@@ -1,0 +1,142 @@
+<rm> <--list> <--list=y> <bb> <--num=1.5> <--str>: ERR
+<rm> <1e3> <x> <-cc> <--list=y> <-i> <--count>: ERR
+<--int=x> <--list=y> <a b> <1e3> <a b>: ERR
+<-f> <--pick=aa> <--no-on> <--on> <--no-flag>: ERR
+<--num> <--flag>: ERR
+<--global> <add> <--list=y> <--num=1.5> <--str>: ERR
+<--global> <a> <-f> <> <-c> <--list>: ERR
+<--global> <a> <-c> <-z> <-sx> <5> <--str=>: ERR
+<-csx>: ERR
+<-cc> <-> <--int=-5> <--no-on>:  count=2 first=- flag=0 int=-5 list=[] more=[] num=undef on=0 pick=undef second=undef str=undef
+<-f> <--str=x> <--str=x> <--on> <-p> <--int=-5>: ERR
+<--global> <a> <--no-on> <-csx> <-1.5> <--str>: ERR
+<-g> <add> <-i>: ERR
+<rm> <-cf>: ERR
+<--on>: ERR
+<-g> <rm> <x> <--flag=1> <-fsx> <--str>: ERR
+<-cf> <-l> <a b> <--int=-5> <-fc> <--int=x>: ERR
+<--global> <a> <-f> <-s->: add count=0 first=undef flag=1 global=1 int=7 list=[] num=undef on=1 pick=undef str=-
+<-sx> <-f> <1e3> <-5>:  count=0 first=1e3 flag=1 int=7 list=[] more=[] num=undef on=1 pick=undef second=-5 str=x
+<x>:  count=0 first=x flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<a> <--pick=aa> <-csx> <-cf>: add count=2 first=undef flag=1 global=0 int=7 list=[] num=undef on=1 pick=aa str=x
+<> <--int=-5> <--int=-5> <--num=1.5> <-f>:  count=0 first= flag=1 int=-5 list=[] more=[] num=1.5 on=1 pick=undef second=undef str=undef
+<007> <-fc>:  count=1 first=007 flag=1 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<-g> <a> <-cf> <-cf>: add count=2 first=undef flag=1 global=1 int=7 list=[] num=undef on=1 pick=undef str=undef
+<--on> <-1.5>:  count=0 first=-1.5 flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<bb> <-c> <--no-flag>:  count=1 first=bb flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<-cf> <007> <--flag>:  count=1 first=007 flag=1 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<--global> <a> <--int=-5>: add count=0 first=undef flag=0 global=1 int=-5 list=[] num=undef on=1 pick=undef str=undef
+<add> <--str> <x>: add count=0 first=undef flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=x
+<-s-> <>:  count=0 first= flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=-
+<-csx> <--flag> <-fc> <1e3>:  count=2 first=1e3 flag=1 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=x
+<aa> <-l> <-> <--pick=aa>:  count=0 first=aa flag=0 int=7 list=[-] more=[] num=undef on=1 pick=aa second=undef str=undef
+<--global> <a> <--num=1.5>: add count=0 first=undef flag=0 global=1 int=7 list=[] num=1.5 on=1 pick=undef str=undef
+<--global> <a> <--count> <-fc> <-i-5> <--list=y> <-cf>: add count=3 first=undef flag=1 global=1 int=-5 list=[y] num=undef on=1 pick=undef str=undef
+<--no-flag> <-1.5> <--on> <-f> <-s-> <-sx>:  count=0 first=-1.5 flag=1 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=x
+<add> <1e3>: add count=0 first=1e3 flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=undef
+<--global> <add> <-cf> <--no-on> <-fc> <--list=y>: add count=2 first=undef flag=1 global=1 int=7 list=[y] num=undef on=0 pick=undef str=undef
+<--global> <a> <-fsx> <x> <-lx>: add count=0 first=x flag=1 global=1 int=7 list=[x] num=undef on=1 pick=undef str=x
+<--global> <a> <-i-5>: add count=0 first=undef flag=0 global=1 int=-5 list=[] num=undef on=1 pick=undef str=undef
+<--global> <add> <--str=>: add count=0 first=undef flag=0 global=1 int=7 list=[] num=undef on=1 pick=undef str=
+<-g> <add> <-c> <-5> <-c> <-s-> <-cc>: add count=4 first=-5 flag=0 global=1 int=7 list=[] num=undef on=1 pick=undef str=-
+<1e3> <--no-flag> <-l> <> <-i5> <-f>:  count=0 first=1e3 flag=1 int=5 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<-g> <a> <-i> <5>: add count=0 first=undef flag=0 global=1 int=5 list=[] num=undef on=1 pick=undef str=undef
+<a> <-> <-csx>: add count=1 first=- flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=x
+<-5> <--str> <-5>:  count=0 first=-5 flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=-5
+<-g> <a> <--list=y> <-cc> <-fsx> <--int=-5> <--str=x> <bb>: add count=2 first=bb flag=1 global=1 int=-5 list=[y] num=undef on=1 pick=undef str=x
+<->:  count=0 first=- flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<add> <-csx> <-i-5>: add count=1 first=undef flag=0 global=0 int=-5 list=[] num=undef on=1 pick=undef str=x
+<--global> <a> <--count>: add count=1 first=undef flag=0 global=1 int=7 list=[] num=undef on=1 pick=undef str=undef
+<--global> <a> <-l> <1e3> <007>: add count=0 first=007 flag=0 global=1 int=7 list=[1e3] num=undef on=1 pick=undef str=undef
+<add> <5>: add count=0 first=5 flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=undef
+<--str=x> <--str> <-> <007>:  count=0 first=007 flag=0 int=7 list=[] more=[] num=undef on=1 pick=undef second=undef str=-
+<5> <-i5>:  count=0 first=5 flag=0 int=5 list=[] more=[] num=undef on=1 pick=undef second=undef str=undef
+<add> <--no-on>: add count=0 first=undef flag=0 global=0 int=7 list=[] num=undef on=0 pick=undef str=undef
+<-g> <a> <5>: add count=0 first=5 flag=0 global=1 int=7 list=[] num=undef on=1 pick=undef str=undef
+<a> <1e3> <--str=x> <--no-flag>: add count=0 first=1e3 flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=x
+<add> <--int=-5> <--int=-5>: add count=0 first=undef flag=0 global=0 int=-5 list=[] num=undef on=1 pick=undef str=undef
+<a> <--str=a=b> <x> <-fsx>: add count=0 first=x flag=1 global=0 int=7 list=[] num=undef on=1 pick=undef str=x
+<-g> <a> <--no-on> <--on> <007> <-s->: add count=0 first=007 flag=0 global=1 int=7 list=[] num=undef on=1 pick=undef str=-
+<-g> <add> <--int=-5> <--pick=aa>: add count=0 first=undef flag=0 global=1 int=-5 list=[] num=undef on=1 pick=aa str=undef
+-- the end of the options
+<-f> <--> <-f> <--> <3>: ERR
+<--> <-f> <3> <-x> <--help>:  count=0 first=-f flag=0 int=7 list=[] more=[-x,--help] num=undef on=1 pick=undef second=3 str=undef
+<a> <--> <5> <--> <-->:  count=0 first=a flag=0 int=7 list=[] more=[--,--] num=undef on=1 pick=undef second=5 str=undef
+<add> <--> <-g>: add count=0 first=-g flag=0 global=0 int=7 list=[] num=undef on=1 pick=undef str=undef
+<-x> <exec> <-x> <ls> <-x> <--help> <--> <y>: exec args=[-x,--help,--,y] prog=ls x=1
+-- levels
+<add> <-g> <x> <-gg>: add count=0 first=x flag=0 global=3 int=7 list=[] num=undef on=1 pick=undef str=undef
+<rm> <--help> <--nonsense>: help
+<-h> <add>: help
+:  v=0
+<--version>: version
+<remote> <--version>: version
+<remote> <add> <--version> <2> <-h> <box> <u> <--v>: remote add host=box url=u v=1 version=2
+<remote> <del>: remote remove v=0
+100 undef
+CLI: 'remote add' has no option or argument 'urll'
+CLI: 'remote add' has no option or argument ''
+-- values
+<--i=9223372036854775807> <--n=-1.5e3>:  5=0 a=dflt i=9223372036854775807 k=undef l=[p,q] n=-1500
+<--i=-9223372036854775808> <--n> <-.5>:  5=0 a=dflt i=-9223372036854775808 k=undef l=[p,q] n=-0.5
+<--i=+007> <--n=5.> <--k=010>:  5=0 a=dflt i=7 k=10 l=[p,q] n=5
+<--l=r> <--l> <p>:  5=0 a=dflt i=undef k=undef l=[r,p] n=undef
+<-5>:  5=1 a=dflt i=undef k=undef l=[p,q] n=undef
+<é
+x>:  5=0 a=é
+x i=undef k=undef l=[p,q] n=undef
+[] option --i: '9223372036854775808' is too large
+[] option --i: '-9223372036854775809' is too large
+[] option --i: '-' is not a whole number
+[] option --i: '1.0' is not a whole number
+[] option --i: '' is not a whole number
+[] option --i: ' 1' is not a whole number
+[] option --i: '1?' is not a whole number
+[] option --i: '99999999999999999999999999' is too large
+[] option --n: '1e999' is too large
+[] option --n: 'nan' is not a number
+[] option --n: '0x10' is not a number
+[] option --n: '' is not a number
+[] option --n: '.' is not a number
+[] option --k: '3' is not one of 1, 2, 10
+[] option --l: 'x' is not one of p, q, r
+[] option --i: '777777777777777777777777777777777777777777777777777777777...' is too large
+[] write -i '5', or -i '=5' if the '=' belongs to the value
+[] option -i needs a value (N), not the option '--n'; a value that begins with '-' is written --i=VALUE
+[] option --n needs a value (N), not the option '-x'; a value that begins with '-' is written --n=VALUE
+[] option -i needs a value (N)
+-- mistakes
+[] unknown option '--fla'; did you mean '--flag'?
+[] unknown option '--flga'; did you mean '--flag'?
+[] unknown option '--COUNT'; did you mean '--count'?
+[] unknown option '--zzz'
+[] unknown option '--no-str'
+[] unknown option '--no-flg'; did you mean '--no-flag'?
+[] unknown option '-z' in '-fz'
+[] missing argument FIRST
+[] option --flag takes no value
+[] option --help takes no value
+[] option -p: 'ab' is not one of aa, bb; did you mean 'aa'?
+[] unknown option '--'
+[] missing argument FIRST
+[] argument SECOND: 'b' is not a whole number
+[] unknown option '--?[31mred'
+[] unknown option '--longlonglonglonglonglonglonglonglonglonglonglonglonglon...'
+[] a command is needed: add, rm
+[] unknown command 'ad'; did you mean 'add'?
+[] unknown command 'dad'; did you mean 'add'?
+[] option --flag belongs to the command 'add': write it after the command
+[rm] option --str is required
+[rm] missing argument FILES
+[add] unexpected argument 'y'
+[remote] a command is needed: add, remove
+[remote] unknown command 'remov'; did you mean 'remove'?
+[remote remove] unexpected argument 'x'
+CLI: parse() takes an array reference
+CLI: parse() takes an array reference
+CLI: parse() takes an array reference
+CLI: an argument must be a string
+CLI: an argument must be a string
+20000
+1000000
+--- stderr ---

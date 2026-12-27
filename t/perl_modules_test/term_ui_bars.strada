@@ -1,0 +1,73 @@
+# Term::UI (lib/Term/UI.strada): progress bars and spinners with a clock of the
+# test's own, on a terminal (what is written; "R" stands for a redraw, "E" for
+# the end of a line) and elsewhere; widths of characters. Numbers checked by
+# hand. The module's width of every assigned character was compared with
+# wcwidth(): it differs from glibc 2.39 for 10 of 149186, and only U+2028 and
+# U+2029 (shown as blanks) differ from the Python package wcwidth 0.9.6 as well.
+use Term::UI;
+
+my int $NOW = 0;
+my str $OUT = "";
+my scalar $FH = undef;
+
+func ui(int $terminal, int $width) scalar {
+    $NOW = 1000;
+    $OUT = "";
+    $FH = core::open(\$OUT, "w");
+    return Term::UI->new(out => $FH, terminal => $terminal, width => $width, clock => func () { return $NOW; });
+}
+
+func show(str $title) void {
+    core::flush($FH);
+    my str $t = $OUT;
+    $t =~ s/\e\[\?7l\r/R|/g;
+    $t =~ s/\e\[K\n\e\[\?7h/|E\n/g;
+    $t =~ s/\e\[K\e\[\?7h/|\n/g;
+    $t =~ s/\r\e\[K/C /g;
+    $t =~ s/\e/ESC/g;
+    say("== " . $title);
+    print($t);
+}
+
+func main() int {
+    foreach my int $terminal (1, 0) {
+        say("---- terminal " . $terminal);
+        my scalar $b = ui($terminal, 61)->progress(label => "Copying", total => 200);
+        foreach my int $i (1 .. 200) { $NOW += 25; $b->add(); if ($i == 100) { $b->say("half\tway"); } }
+        $b->finish();
+        show("200 steps of 25 ms: redrawn every 100 ms");
+
+        $b = ui($terminal, 70)->progress(total => 5000000000, unit => "bytes", interval => 0);
+        foreach my int $n (0, 999, 1500000, 1249999999, 2500000000, 4999999999, 5000000000, 6000000000) { $NOW += 1000; $b->update($n); }
+        $b->finish();
+        show("bytes, each second");
+
+        $b = ui($terminal, 50)->progress(label => "Reading", unit => "bytes", interval => 0);
+        $NOW += 500; $b->add(1000);
+        $NOW += 3700000; $b->add(1000);
+        $b->total(4000); $b->label("Almost");
+        $b->finish();
+        show("total known late");
+
+        $b = ui($terminal, 30)->progress(label => "漢字漢字漢字漢字漢字", total => 0);
+        $b->finish();
+        show("nothing to do, narrow");
+
+        my scalar $s = ui($terminal, 24)->spinner("Waiting\e[1m");
+        foreach my int $i (1 .. 12) { $NOW += 50; $s->tick(); }
+        $s->say("a line"); $s->label("Still waiting for the other side");
+        $s->finish(); $s->finish();
+        try { $s->tick(); } catch ($e) { say($e); }
+        show("spinner");
+    }
+
+    say("---- widths");
+    foreach my str $t ("", "abc", "é", "e\x{301}", "漢字", "カナ", "ｶﾅ", "한글", "\x{1112}\x{1161}\x{11ab}", "😀", "👨\x{200d}👩", "\x{200b}", "a\tb", "naïve—“ok”", "\x{fe0f}", "\x{ad}", "\x{20000}") {
+        say(join("+", map { sprintf("%04X", $_); } core::unpack("U0U*", $t)) . " " . Term::UI::width($t));
+    }
+    say(Term::UI::width(core::pack("C*", 0xe6, 0xbc, 0xa2)) . " " . Term::UI::width(core::pack("C*", 0x61, 0xff, 0xfe)) . " " . Term::UI::width(undef));
+    foreach my int $w (0 .. 9) { say($w . " <" . Term::UI::cut("ab漢字cd", $w) . "> <" . Term::UI::cut("e\x{301}abcdef", $w) . ">"); }
+    try { Term::UI::cut("a", -1); } catch ($e) { say($e); }
+    say(length(Term::UI::cut("漢" x 200000, 11)) . " " . Term::UI::width("漢" x 200000));
+    return 0;
+}

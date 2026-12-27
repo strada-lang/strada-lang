@@ -1,0 +1,167 @@
+# HELP asked From a function
+# TYPE asked gauge
+asked 42
+# HELP asked_too From a function
+# TYPE asked_too gauge
+asked_too{q="a"} 1
+asked_too{q="b"} 2
+# HELP n_big n
+# TYPE n_big gauge
+n_big 9223372036854775807
+# HELP n_e n
+# TYPE n_e gauge
+n_e 1.5e+300
+# HELP n_inf n
+# TYPE n_inf gauge
+n_inf +Inf
+# HELP n_minf n
+# TYPE n_minf gauge
+n_minf -Inf
+# HELP n_nan n
+# TYPE n_nan gauge
+n_nan NaN
+# HELP n_small n
+# TYPE n_small gauge
+n_small 1e-09
+# HELP n_sum n
+# TYPE n_sum gauge
+n_sum 0.30000000000000004
+# HELP n_tenth n
+# TYPE n_tenth gauge
+n_tenth 0.1
+# HELP n_third n
+# TYPE n_third gauge
+n_third 0.3333333333333333
+# HELP no_series_total Labels, not used yet
+# TYPE no_series_total counter
+# HELP nothing_total Not used yet
+# TYPE nothing_total counter
+nothing_total 0
+# HELP plain Default buckets
+# TYPE plain histogram
+plain_bucket{le="0.005"} 0
+plain_bucket{le="0.01"} 0
+plain_bucket{le="0.025"} 0
+plain_bucket{le="0.05"} 0
+plain_bucket{le="0.1"} 0
+plain_bucket{le="0.25"} 0
+plain_bucket{le="0.5"} 1
+plain_bucket{le="1"} 1
+plain_bucket{le="2.5"} 1
+plain_bucket{le="5"} 1
+plain_bucket{le="10"} 1
+plain_bucket{le="+Inf"} 1
+plain_sum 0.3
+plain_count 1
+# HELP requests_total Requests "answered"\nby C:\\route
+# TYPE requests_total counter
+requests_total{path="/a",code="200"} 3.5
+requests_total{path="a�",code="1"} 1
+requests_total{path="say \"hi\"\\\n",code="404"} 0
+requests_total{path="é",code="1"} 1
+requests_total{path="日é",code=""} 1
+# HELP size Sizes
+# TYPE size histogram
+size_bucket{kind="empty",le="1"} 0
+size_bucket{kind="empty",le="2.5"} 0
+size_bucket{kind="empty",le="10"} 0
+size_bucket{kind="empty",le="+Inf"} 0
+size_sum{kind="empty"} 0
+size_count{kind="empty"} 0
+size_bucket{kind="x",le="1"} 3
+size_bucket{kind="x",le="2.5"} 5
+size_bucket{kind="x",le="10"} 6
+size_bucket{kind="x",le="+Inf"} 7
+size_sum{kind="x"} 21.5001
+size_count{kind="x"} 7
+# HELP temperature 
+# TYPE temperature gauge
+temperature -2.75
+# HELP wait Waiting
+# TYPE wait summary
+wait_sum 2.5
+wait_count 2
+text/plain; version=0.0.4; charset=utf-8
+1 3 5 / 0.5 1 2 4
+10
+  c_total{a="1",b="x"} 2
+  c_total{a="2",b="x"} 1
+  c_total{a="3",b="x"} 1
+  c_total{a="_other_",b="_other_"} 9
+  metrics_overflow_total{metric="c_total"} 9
+10
+  c_total{a="2",b="x"} 10
+  c_total{a="2",b="x"} 1
+  g 0
+  f{n="1"} 1
+  f{n="2"} 1
+  f{n="_other_"} 3
+value
+own error
+  t_bucket{le="0.2"} 1
+  t_bucket{le="60"} 2
+  t_bucket{le="+Inf"} 2
+7
+  s_count{a="x"} 1
+  s_count{a="y"} 1
+Metrics: '1x' is not a metric name
+Metrics: 'a-b' is not a metric name
+Metrics: 'a
+' is not a metric name
+Metrics: undef is not a metric name
+Metrics: x: the help must be a text
+Metrics: c_total: the name 'c_total' is already used
+Metrics: h_sum: the name 'h_sum' is already used
+Metrics: l_total: the name 'l_total' is already used
+Metrics: metrics_overflow_total: the name 'metrics_overflow_total' is already used
+Metrics: x: unknown option 'label'
+Metrics: x: labels must be a list of names
+Metrics: x: the label a is there twice
+Metrics: x: '__a' is not a label name
+Metrics: x: 'a:b' is not a label name
+Metrics: x: the label le is made by the histogram itself
+Metrics: x: the label quantile is made by the summary itself
+Metrics: x: unknown option 'buckets'
+Metrics: x: buckets must be a list of numbers
+Metrics: x: buckets must rise
+Metrics: x: buckets: expected a number, got Inf
+Metrics: x: merge must be sum, max, min or each, not 'avg'
+Metrics: x: the label pid is made by the gauge itself
+Metrics: x: func must be a function
+Metrics: c_total is a counter: it cannot go down
+Metrics: c_total: expected a number, got '1'
+Metrics: c_total: expected a number, got undef
+Metrics: c_total: expected a number, got Inf
+Metrics: c_total is a counter: it has no dec()
+Metrics: c_total is a counter: it has no set()
+Metrics: c_total is a counter: it has no observe()
+Metrics: g is a gauge: it has no observe()
+Metrics: g is a gauge: it has no observe()
+Metrics: g: expected a number, got '1'
+Metrics: h is a histogram: it has no inc()
+Metrics: h: expected a number, got NaN
+Metrics: time() takes a function
+Metrics: l_total has labels: use with()
+Metrics: l_total has 2 labels, got 1 values
+Metrics: l_total: the value of the label b must be a text or a number
+Metrics: l_total: the value of the label b must be a text or a number
+Metrics: l_total: the label b is missing
+Metrics: l_total has no label 'c'
+Metrics: c_total has no labels
+Metrics: f is read from a function
+Metrics: f: func must return a number, not 'x'
+Metrics: save() needs a registry with dir
+Metrics: new: unknown option 'max'
+Metrics: new: max_series must be a whole number above 0
+Metrics: new: dir must be a path
+Metrics: cannot create the directory /nonexistent/a/b
+Metrics: linear: the numbers would not rise
+Metrics: exponential: the numbers would not rise
+  c_total 0
+Content-Type: text/plain; version=0.0.4; charset=utf-8
+# HELP a_total a
+# TYPE a_total counter
+a_total 1
+
+Metrics: add_process: the name 'process_cpu_seconds_total' is already used
+--- stderr ---

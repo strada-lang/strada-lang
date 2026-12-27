@@ -1,0 +1,53 @@
+[] -> <remote> <report> <completion>
+[r] -> <remote> <report>
+[rem] -> <remote>
+[remote ] -> <add> <remove>
+[r a] -> <add>
+[remote add ] -> <ssh> <http>
+[remote add s] -> <ssh>
+[remote add ssh cli_completion.s] -> <cli_completion.strada>
+[remote add ssh x cli_completion.s] -> <cli_completion.strada>
+[r rm ] ->
+[--f] -> <--format> <--file>
+[-] -> <--format> <-F> <--file> <--level> <--color> <--no-color> <--help> <--version>
+[remote add -] -> <--format> <-F> <--file> <--level> <--color> <--no-color> <--force> <--no-force> <-f> <--help> <--version>
+[-- --f] ->
+[report ] ->
+[nosuch ] -> <remote> <report> <completion>
+[completion ] -> <bash> <zsh> <fish>
+[--format ] -> <json> <a\ b> <it\'s> <\$\(echo\ RUN\ \>\&2\)> <\`echo\ RUN\ \>\&2\`> <\*>
+[--format =] -> <json> <a\ b> <it\'s> <\$\(echo\ RUN\ \>\&2\)> <\`echo\ RUN\ \>\&2\`> <\*>
+[--format = js] -> <json>
+[--format=j] -> <--format=json>
+[--format=a] -> <--format=a\ b>
+[-F i] -> <it\'s>
+[-F json r] -> <remote> <report>
+[--file cli_completion.s] -> <cli_completion.strada>
+[--file = cli_completion.s] -> <cli_completion.strada>
+[--file=cli_completion.s] -> <--file=cli_completion.strada>
+[--level ] ->
+[--color --file x --level 3 -F json remote --force add --f] -> <--format> <--file> <--force>
+[--file = x remote ad] -> <add>
+complete -F _my_tool my-tool
+status 0
+'|--format'|'|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'remote|--format'|'remote|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'remote add|--format'|'remote add|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'remote remove|--format'|'remote remove|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'report|--format'|'report|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'completion|--format'|'completion|-F') list=('json' 'a b' 'it'\''s' '$(echo RUN >&2)' '`echo RUN >&2`' '*') ;;
+'') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--help:show help' '--version:show the version') ;;
+'remote') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--help:show help' '--version:show the version') ;;
+'remote add') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--force' '--no-force' '-f' '--help:show help' '--version:show the version') ;;
+'remote remove') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--help:show help' '--version:show the version') ;;
+'report') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--help:show help' '--version:show the version') ;;
+'completion') list=('--format:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '-F:it'\''s $(echo RUN >&2) `echo RUN >&2`\: [x] line' '--file' '--level' '--color' '--no-color' '--help:show help' '--version:show the version') ;;
+complete -c my-tool -n '__my_tool_at \'\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+complete -c my-tool -n '__my_tool_at \'remote\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+complete -c my-tool -n '__my_tool_at \'remote add\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+complete -c my-tool -n '__my_tool_at \'remote remove\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+complete -c my-tool -n '__my_tool_at \'report\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+complete -c my-tool -n '__my_tool_at \'completion\'' -s F -l format -r -a '(printf \'%s\\n\' \'json\' \'a b\' \'it\\\'s\' \'$(echo RUN >&2)\' \'`echo RUN >&2`\' \'*\')' -d 'it\'s $(echo RUN >&2) `echo RUN >&2`: [x] line'
+0
+same
+--- stderr ---

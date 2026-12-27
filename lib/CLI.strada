@@ -1,0 +1,1136 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+CLI - command-line programs with subcommands
+
+=head1 SYNOPSIS
+
+    use CLI;
+
+    func main() int {
+        my scalar $app = CLI->new(
+            name => "notes", version => "1.2", about => "Keeps short notes.",
+            options => [
+                { name => "verbose", short => "v", type => "count", help => "say more" },
+                { name => "file", short => "f", type => "str", value => "FILE",
+                  default => "notes.txt", help => "where the notes are" },
+            ],
+            commands => [
+                { name => "add", about => "Add a note.",
+                  options => [{ name => "tag", short => "t", type => "list", help => "a label" }],
+                  args => [{ name => "text", required => 1, help => "the note" }],
+                  run => func ($r) {
+                      say("add '" . $r->get("text") . "' to " . $r->get("file")
+                          . " [" . join(",", @{$r->get("tag")}) . "]");
+                      return 0;
+                  } },
+                { name => "list", aliases => ["ls"], about => "Show the notes.",
+                  options => [{ name => "limit", type => "int", default => 10, help => "how many" }],
+                  run => func ($r) { say("at most " . $r->get("limit")); return 0; } },
+                CLI::completion_command(),
+            ]);
+        return $app->run();
+    }
+
+    # notes add -t home -t todo "buy milk"
+    # notes ls --limit=3
+    # notes --help         notes add --help         notes --version
+
+=head1 DESCRIPTION
+
+A program describes its options, arguments and commands once. From that come
+the parsing, the C<--help> of every level, the messages for mistakes, and the
+completion scripts for shells. A mistake in the description (an unknown key,
+an option defined twice, a required argument after an optional one) throws
+"CLI: ..." in C<new>, whatever the user typed.
+
+=head2 CLI->new(KEY => VALUE, ...)
+
+    name      the program's name (needed)
+    version   gives the program --version
+    about     one or two sentences for the top of --help
+    notes     longer text for the end of --help
+    options   a list of options, see below
+    args      a list of arguments, see below
+    commands  a list of commands, see below
+    run       the function to call; it gets a CLI::Result
+    options_first  1: the first argument ends the options, so that
+              "tool exec prog -x" hands -x to exec's arguments
+    out, err  handles to print to (STDOUT, STDERR)
+    width     columns for --help; without it the width of the terminal,
+              between 40 and 100, or 80 when the output is no terminal
+
+=head2 Options
+
+    { name => "output", short => "o", type => "str", value => "FILE",
+      default => "-", help => "where to write" }
+
+    name      the long name, typed --output
+    short     one letter or digit, typed -o
+    type      flag (default), str, int, num, count or list
+    default   the value when the option is not given
+    required  1: it must be given
+    choices   the list of allowed values (str, int, num, list)
+    value     the word for the value in --help
+    help      a description
+
+What get() returns: B<flag> 0 or 1; B<count> how often it was given; B<list>
+a reference to an array, one string per use of the option; B<str>, B<int>
+and B<num> the value, or undef when there is none. An int must fit in 64 bits.
+
+The options of a level also work after its commands: with the program above,
+C<notes -v add x> and C<notes add x -v> are the same. So an option may not have
+the name of an option of an outer level.
+
+=head2 Arguments
+
+    { name => "file", required => 1, type => "str", help => "..." }
+
+C<name>, C<help>, C<required>, C<choices>, C<default> and C<type> (str, int or
+num) are as for options. C<rest =E<gt> 1>, for the last argument only, takes all that
+remain; get() then returns a reference to an array. An argument is optional
+unless it says C<required>. An option and an argument may not share a name.
+
+=head2 Commands
+
+    { name => "add", aliases => ["a"], about => "...", notes => "...",
+      options => [...], args => [...], commands => [...], run => func ($r) {...} }
+
+Commands may have commands. A level has arguments or commands, not both. A
+level with commands may have a C<run> of its own, called when no command is
+given; without one that is a usage error.
+
+=head2 run([\@ARGS])
+
+Parses ARGS (default: the program's own arguments), then prints the help or the
+version, or calls the C<run> function of the command. Returns the exit status: what
+that function returned (nothing counts as 0), 0 after help and version, and 2
+after a mistake in the arguments, which is reported on C<err>. It never exits.
+Other exceptions of the function are not caught.
+
+=head2 parse(\@ARGS)
+
+Returns a CLI::Result, prints nothing and calls nothing. A mistake in the
+arguments throws a CLI::Error, an object with C<message()>, C<usage()> (the usage
+line) and C<command()>.
+
+    my scalar $r = $app->parse(["add", "-v", "hello"]);
+    say($r->command() . ": " . $r->get("text"));       # add: hello
+
+    try { $app->parse(["ad"]); }
+    catch (CLI::Error $e) { say($e->message()); }      # ... did you mean 'add'?
+
+=head2 The result
+
+    get(NAME)      the value of an option or argument
+    given(NAME)    1 when it was typed, 0 when it has its default
+    values()       a hash reference with all of them
+    command()      "remote add", or "" for the program itself
+    wants()        "run", "help" or "version": what the user asked for
+    app()          the CLI object
+    fail(MESSAGE)  for a run function: reports a usage error as the parser does
+
+get() and given() throw for a name that the command does not have.
+
+=head2 help([COMMAND])
+
+The text of --help, e.g. C<help("remote add")>.
+
+=head2 completion(SHELL)
+
+A script that completes commands, options, choices and file names, for
+"bash", "zsh" or "fish". C<CLI::completion_command()> is a ready-made
+command that prints it; the user then writes in F<~/.bashrc>:
+
+    source <(notes completion bash)
+
+=head1 HOW ARGUMENTS ARE READ
+
+=over 4
+
+=item * C<--name=value>, C<--name value>, C<-nvalue>, C<-n value>. C<-abc> is C<-a -b -c>.
+
+=item * C<--no-name> sets a flag to 0. The last use of an option counts.
+
+=item * A value that begins with C<-> must be written C<--name=-value>, so that a
+forgotten value is noticed. C<-> alone and negative numbers may follow.
+
+=item * C<-n=value> is an error (is the C<=> part of the value?).
+
+=item * C<--> ends the options. C<-> alone is an argument, and so is a negative
+number, unless there is an option with that digit.
+
+=item * Options and arguments may be mixed. Names cannot be shortened.
+
+=item * C<-h> is C<--help>, unless an option has that letter.
+
+=back
+
+=head1 LIMITS
+
+Values are the bytes the user typed: decode them before counting characters.
+Completion of an option value does not work after bundled letters (C<-vo FILE>).
+The columns of --help allow for the usual wide characters; L<Term::UI> has the full
+table.
+
+=head1 SEE ALSO
+
+L<Getopt::Long>, L<Term::UI>
+
+=cut
+
+package CLI::Error;
+
+func new(scalar $class, str $message, str $command, str $usage) scalar {
+    my hash %self = (message => $message, command => $command, usage => $usage);
+    return bless(\%self, "CLI::Error");
+}
+
+func message(scalar $self) str { return $self->{"message"}; }
+func command(scalar $self) str { return $self->{"command"}; }
+func usage(scalar $self) str { return $self->{"usage"}; }
+
+package CLI::Result;
+
+private func check_name(scalar $self, scalar $name) str {
+    my str $n = "" . ($name // "");
+    if (!exists($self->{"values"}->{$n})) {
+        throw "CLI: '" . ($self->{"command"} || $self->{"app"}->name()) . "' has no option or argument '" . $n . "'";
+    }
+    return $n;
+}
+
+func get(scalar $self, scalar $name) scalar { return $self->{"values"}->{check_name($self, $name)}; }
+func given(scalar $self, scalar $name) int { return exists($self->{"given"}->{check_name($self, $name)}) ? 1 : 0; }
+func values(scalar $self) scalar { return $self->{"values"}; }
+func command(scalar $self) str { return $self->{"command"}; }
+func wants(scalar $self) str { return $self->{"wants"}; }
+func app(scalar $self) scalar { return $self->{"app"}; }
+
+func fail(scalar $self, str $message) void {
+    throw CLI::Error->new($message, $self->{"command"}, $self->{"app"}->usage($self->{"command"}));
+}
+
+package CLI;
+
+my hash %LEVEL_KEYS = map { $_ => 1; } qw(name about notes options args commands run options_first);
+my hash %OPTION_KEYS = map { $_ => 1; } qw(name short type default required choices value help);
+my hash %ARG_KEYS = map { $_ => 1; } qw(name type default required choices rest help);
+my hash %TYPES = map { $_ => 1; } qw(flag str int num count list);
+
+# ---- the description ----
+
+private func bad(str $where, str $what) void {
+    throw "CLI: " . ($where eq "" ? "" : $where . ": ") . $what;
+}
+
+# \%spec with only known keys, all of the right shape
+private func check_keys(str $where, scalar $spec, scalar $known) void {
+    if (ref($spec) ne "HASH") { bad($where, "a hash reference is needed"); }
+    foreach my str $k (sort(keys(%{$spec}))) {
+        if (!exists($known->{$k})) {
+            my scalar $n = $spec->{"name"};
+            bad($where, "unknown key '" . $k . "'" . (!defined($n) || ref($n) ne "" ? "" : " in '" . $n . "'") . " (known: " . join(" ", sort(keys(%{$known}))) . ")");
+        }
+        my scalar $v = $spec->{$k};
+        if ($k eq "options" || $k eq "args" || $k eq "commands" || $k eq "choices" || $k eq "aliases") {
+            if (ref($v) ne "ARRAY") { bad($where, "'" . $k . "' must be an array reference"); }
+        } elsif ($k eq "run") {
+            if (ref($v) ne "CODE") { bad($where, "'run' must be a function"); }
+        } elsif ($k ne "default" && $k ne "out" && $k ne "err") {
+            if (!defined($v) || ref($v) ne "") { bad($where, "'" . $k . "' must be a string or a number"); }
+        }
+    }
+}
+
+private func check_word(str $where, scalar $spec) str {
+    my scalar $n = $spec->{"name"};
+    if (!defined($n)) { bad($where, "'name' is missing"); }
+    if (!($n =~ /^[A-Za-z0-9][A-Za-z0-9._-]*\z/)) { bad($where, "the name '" . $n . "' needs letters, digits, '-', '_' and '.' only"); }
+    return "" . $n;
+}
+
+# A typed value from text: [value] or, when the text does not fit, a string with the reason
+private func convert(str $type, scalar $text) scalar {
+    if ($type eq "int") {
+        if (!($text =~ /^([+-]?)0*([0-9]+)\z/)) { return "is not a whole number"; }
+        # Digits are compared as text: below -2**63 a number would be rounded
+        my str $digits = $2;
+        my str $most = $1 eq "-" ? "9223372036854775808" : "9223372036854775807";
+        if (length($digits) > 19 || (length($digits) == 19 && $digits gt $most)) { return "is too large"; }
+        return [int($text)];
+    }
+    if ($type eq "num") {
+        if (!($text =~ /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\z/)) { return "is not a number"; }
+        my num $f = num($text);
+        if ($f - $f != 0) { return "is too large"; }
+        return [$f];
+    }
+    return ["" . $text];
+}
+
+private func is_choice(scalar $spec, scalar $v) int {
+    my int $text = $spec->{"type"} eq "str" || $spec->{"type"} eq "list" ? 1 : 0;
+    foreach my scalar $c (@{$spec->{"choices"}}) {
+        if ($text ? $c eq $v : $c == $v) { return 1; }
+    }
+    return 0;
+}
+
+private func own_value(str $where, scalar $spec, scalar $v, str $what) scalar {
+    if (!defined($v) || ref($v) ne "") { bad($where, "a " . $what . " must be a string or a number"); }
+    my scalar $c = convert($spec->{"type"}, $v);
+    if (ref($c) eq "") { bad($where, "the " . $what . " '" . $v . "' " . $c); }
+    return $c->[0];
+}
+
+# What options and arguments have in common: type, choices, default, required
+private func check_value(str $where, scalar $in, scalar $out) void {
+    my str $type = $out->{"type"};
+    $out->{"help"} = "" . ($in->{"help"} // "");
+    $out->{"required"} = $in->{"required"} ? 1 : 0;
+    if (exists($in->{"choices"})) {
+        if ($type eq "flag" || $type eq "count") { bad($where, "a " . $type . " has no choices"); }
+        if (scalar(@{$in->{"choices"}}) == 0) { bad($where, "'choices' is empty"); }
+        my array @c = map { own_value($where, $out, $_, "choice"); } @{$in->{"choices"}};
+        $out->{"choices"} = \@c;
+    }
+    if (!exists($in->{"default"})) { return; }
+    my scalar $d = $in->{"default"};
+    if ($out->{"required"}) { bad($where, "a required value has no default"); }
+    if ($type eq "count" || $out->{"rest"}) { bad($where, "'default' is not possible here"); }
+    if ($type eq "flag") {
+        if (!defined($d) || !("" . $d =~ /^[01]\z/)) { bad($where, "the default of a flag is 0 or 1"); }
+        $out->{"default"} = int($d);
+        return;
+    }
+    my array @list = ($d);
+    if ($type eq "list") {
+        if (ref($d) ne "ARRAY") { bad($where, "the default of a list must be an array reference"); }
+        @list = @{$d};
+    }
+    my array @vals = map { own_value($where, $out, $_, "default"); } @list;
+    foreach my scalar $v (@vals) {
+        if (exists($out->{"choices"}) && !is_choice($out, $v)) { bad($where, "the default '" . $v . "' is not one of the choices"); }
+    }
+    $out->{"default"} = $type eq "list" ? \@vals : $vals[0];
+}
+
+private func build_option(str $where, scalar $spec) scalar {
+    check_keys($where, $spec, \%OPTION_KEYS);
+    my str $name = check_word($where, $spec);
+    my str $w = ($where eq "" ? "" : $where . ": ") . "option '" . $name . "'";
+    my str $type = $spec->{"type"} // "flag";
+    if (!exists($TYPES{$type})) { bad($w, "unknown type '" . $type . "' (flag, str, int, num, count or list)"); }
+    my hash %o = (name => $name, type => $type, takes => $type eq "flag" || $type eq "count" ? 0 : 1);
+    if (exists($spec->{"short"})) {
+        if (!($spec->{"short"} =~ /^[A-Za-z0-9]\z/)) { bad($w, "'short' must be one letter or digit"); }
+        $o{"short"} = "" . $spec->{"short"};
+    }
+    if (exists($spec->{"value"}) && !$o{"takes"}) { bad($w, "a " . $type . " takes no value"); }
+    if (!$o{"takes"} && $spec->{"required"}) { bad($w, "a " . $type . " cannot be required"); }
+    $o{"value"} = "" . ($spec->{"value"} // ($type eq "int" || $type eq "num" ? "N" : uc($name)));
+    check_value($w, $spec, \%o);
+    return \%o;
+}
+
+private func build_arg(str $where, scalar $spec) scalar {
+    check_keys($where, $spec, \%ARG_KEYS);
+    my str $name = check_word($where, $spec);
+    my str $w = ($where eq "" ? "" : $where . ": ") . "argument '" . $name . "'";
+    my str $type = $spec->{"type"} // "str";
+    if ($type ne "str" && $type ne "int" && $type ne "num") { bad($w, "unknown type '" . $type . "' (str, int or num)"); }
+    my hash %a = (name => $name, type => $type, value => uc($name), rest => $spec->{"rest"} ? 1 : 0);
+    check_value($w, $spec, \%a);
+    return \%a;
+}
+
+private func claim(str $where, scalar $used, str $key, str $what) void {
+    if (exists($used->{$key})) { bad($where, $what . " is defined twice"); }
+    $used->{$key} = 1;
+}
+
+# One level (the program or a command). %used: the names of the outer levels,
+# "--name", "-n", and "=name" for what get() finds
+private func build_level(scalar $spec, str $path, hash %used) scalar {
+    my str $where = $path eq "" ? "" : "command '" . $path . "'";
+    my hash %level = (path => $path, about => "" . ($spec->{"about"} // ""), notes => "" . ($spec->{"notes"} // ""),
+        options_first => $spec->{"options_first"} ? 1 : 0);
+    if (exists($spec->{"run"})) { $level{"run"} = $spec->{"run"}; }
+    my array @options = ();
+    my hash %long = ();
+    my hash %short = ();
+    foreach my scalar $s (@{$spec->{"options"} // []}) {
+        my scalar $o = build_option($where, $s);
+        my str $n = $o->{"name"};
+        claim($where, \%used, "--" . $n, "option --" . $n);
+        claim($where, \%used, "=" . $n, "the name '" . $n . "'");
+        $long{$n} = [$o, 0];
+        if ($o->{"type"} eq "flag") {
+            claim($where, \%used, "--no-" . $n, "option --no-" . $n);
+            $long{"no-" . $n} = [$o, 1];
+        }
+        if (exists($o->{"short"})) {
+            claim($where, \%used, "-" . $o->{"short"}, "option -" . $o->{"short"});
+            $short{$o->{"short"}} = $o;
+        }
+        push(@options, $o);
+    }
+    my array @args = ();
+    my str $before = "";
+    foreach my scalar $s (@{$spec->{"args"} // []}) {
+        my scalar $a = build_arg($where, $s);
+        claim($where, \%used, "=" . $a->{"name"}, "the name '" . $a->{"name"} . "'");
+        if ($before eq "rest") { bad($where, "argument '" . $a->{"name"} . "' comes after the one that takes the rest"); }
+        if ($before eq "optional" && $a->{"required"}) { bad($where, "required argument '" . $a->{"name"} . "' comes after an optional one"); }
+        $before = $a->{"rest"} ? "rest" : ($a->{"required"} ? "" : "optional");
+        push(@args, $a);
+    }
+    my array @commands = ();
+    my hash %by_name = ();
+    foreach my scalar $s (@{$spec->{"commands"} // []}) {
+        my hash %known = (%LEVEL_KEYS, aliases => 1);
+        check_keys(($where eq "" ? "" : $where . ": ") . "a command", $s, \%known);
+        my str $n = check_word("a command", $s);
+        my scalar $c = build_level($s, $path eq "" ? $n : $path . " " . $n, %used);
+        $c->{"name"} = $n;
+        $c->{"aliases"} = [];
+        foreach my scalar $word ($n, @{$s->{"aliases"} // []}) {
+            check_word("command '" . $n . "': an alias", { name => $word });
+            if (exists($by_name{$word})) { bad($where, "command '" . $word . "' is defined twice"); }
+            $by_name{$word} = $c;
+            if ($word ne $n) { push(@{$c->{"aliases"}}, "" . $word); }
+        }
+        push(@commands, $c);
+    }
+    if (scalar(@args) > 0 && scalar(@commands) > 0) { bad($where, "a level has 'args' or 'commands', not both"); }
+    $level{"options"} = \@options;
+    $level{"long"} = \%long;
+    $level{"short"} = \%short;
+    $level{"args"} = \@args;
+    $level{"commands"} = \@commands;
+    $level{"by_name"} = \%by_name;
+    return \%level;
+}
+
+func new(scalar $class, scalar ...@spec) scalar {
+    if (scalar(@spec) % 2 == 1) { throw "CLI: new() takes name => value pairs"; }
+    my hash %s = ();
+    for (my int $i = 0; $i < scalar(@spec); $i += 2) {
+        if (exists($s{$spec[$i]})) { throw "CLI: '" . $spec[$i] . "' is given twice"; }
+        $s{$spec[$i]} = $spec[$i + 1];
+    }
+    my hash %known = (%LEVEL_KEYS, version => 1, out => 1, err => 1, width => 1);
+    check_keys("", \%s, \%known);
+    my hash %self = (name => check_word("", \%s), out => $s{"out"} // STDOUT, err => $s{"err"} // STDERR);
+    foreach my str $h ("out", "err") {
+        if (typeof($self{$h}) ne "filehandle") { throw "CLI: '" . $h . "' must be a file handle"; }
+    }
+    if (exists($s{"width"})) {
+        if (!($s{"width"} =~ /^[0-9]{2,4}\z/) || $s{"width"} < 20) { throw "CLI: 'width' must be a number of columns, 20 or more"; }
+        $self{"width"} = int($s{"width"});
+    }
+    my hash %used = ("--help" => 1);
+    if (exists($s{"version"})) { $self{"version"} = "" . $s{"version"}; }
+    foreach my scalar $o (@{$s{"options"} // []}) {
+        if (exists($s{"version"}) && ref($o) eq "HASH" && ($o->{"name"} // "") eq "version") {
+            throw "CLI: option --version is defined twice (the program has a 'version')";
+        }
+    }
+    $self{"root"} = build_level(\%s, "", %used);
+    return bless(\%self, "CLI");
+}
+
+func name(scalar $self) str { return $self->{"name"}; }
+func version(scalar $self) scalar { return $self->{"version"}; }
+
+# The levels from the program down to PATH ("remote add")
+private func chain_of(scalar $self, str $path) scalar {
+    my array @chain = ($self->{"root"});
+    foreach my str $w (split(/ +/, trim($path))) {
+        my scalar $c = $chain[-1]->{"by_name"}->{$w};
+        if (!defined($c)) { throw "CLI: there is no command '" . $path . "'"; }
+        push(@chain, $c);
+    }
+    return \@chain;
+}
+
+# ---- parsing ----
+
+# What the user typed, fit to print
+private func show(str $s) str {
+    my str $t = length($s) > 60 ? substr($s, 0, 57) . "..." : $s;
+    $t =~ s/[\x00-\x1f\x7f]/?/g;
+    return "'" . $t . "'";
+}
+
+# Letters to insert, delete, replace or swap to get from $a to $b
+private func distance(str $a, str $b) int {
+    my array @x = split(//, $a);
+    my array @y = split(//, $b);
+    my int $m = scalar(@y);
+    my array @before = ();
+    my array @last = (0 .. $m);
+    for (my int $i = 1; $i <= scalar(@x); $i++) {
+        my array @row = ($i);
+        for (my int $j = 1; $j <= $m; $j++) {
+            my int $same = $x[$i - 1] eq $y[$j - 1] ? 1 : 0;
+            my int $d = $last[$j - 1] + 1 - $same;
+            if ($last[$j] + 1 < $d) { $d = $last[$j] + 1; }
+            if ($row[$j - 1] + 1 < $d) { $d = $row[$j - 1] + 1; }
+            if ($i > 1 && $j > 1 && $x[$i - 1] eq $y[$j - 2] && $x[$i - 2] eq $y[$j - 1] && $before[$j - 2] + 1 < $d) {
+                $d = $before[$j - 2] + 1;
+            }
+            push(@row, $d);
+        }
+        @before = @last;
+        @last = @row;
+    }
+    return $last[$m];
+}
+
+# "; did you mean '--output'?" or ""
+private func meant(str $typed, str $prefix, array @names) str {
+    my str $t = lc($typed);
+    if (length($t) < 2 || length($t) > 40) { return ""; }
+    my int $best = length($t) <= 4 ? 2 : 3;          # the first distance that is too far
+    my str $found = "";
+    foreach my str $n (sort(@names)) {
+        if (length($n) > 45) { next; }
+        my int $d = distance($t, lc($n));
+        if ($d >= $best && $found eq "" && length($t) >= 3 && index(lc($n), $t) == 0) { $d = $best - 1; }
+        if ($d < $best && $d < length($n)) { $best = $d; $found = $n; }
+    }
+    return $found eq "" ? "" : "; did you mean '" . $prefix . $found . "'?";
+}
+
+private func wrong(scalar $self, scalar $chain, str $message) void {
+    my str $path = $chain->[-1]->{"path"};
+    throw CLI::Error->new($message, $path, $self->usage($path));
+}
+
+private func typed_value(scalar $self, scalar $chain, scalar $spec, str $label, str $text) scalar {
+    my scalar $c = convert($spec->{"type"}, $text);
+    if (ref($c) eq "") { wrong($self, $chain, $label . ": " . show($text) . " " . $c); }
+    if (exists($spec->{"choices"}) && !is_choice($spec, $c->[0])) {
+        wrong($self, $chain, $label . ": " . show($text) . " is not one of " . join(", ", @{$spec->{"choices"}})
+            . meant($text, "", @{$spec->{"choices"}}));
+    }
+    return $c->[0];
+}
+
+# Stores one use of an option; $text is undef for flags and counts
+private func store(scalar $self, scalar $chain, scalar $r, scalar $o, str $label, scalar $text, int $negated) void {
+    my str $n = $o->{"name"};
+    my scalar $vals = $r->{"values"};
+    my str $type = $o->{"type"};
+    if ($type eq "flag") { $vals->{$n} = $negated ? 0 : 1; }
+    elsif ($type eq "count") { $vals->{$n} = ($vals->{$n} // 0) + 1; }
+    else {
+        my scalar $v = typed_value($self, $chain, $o, $label, $text);
+        if ($type ne "list") { $vals->{$n} = $v; }
+        else {
+            if (!exists($vals->{$n})) { $vals->{$n} = []; }
+            push(@{$vals->{$n}}, $v);
+        }
+    }
+    $r->{"given"}->{$n} = 1;
+}
+
+private func find_long(scalar $chain, str $name) scalar {
+    foreach my scalar $l (@{$chain}) {
+        if (exists($l->{"long"}->{$name})) { return $l->{"long"}->{$name}; }
+    }
+    return undef;
+}
+
+private func find_short(scalar $chain, str $letter) scalar {
+    foreach my scalar $l (@{$chain}) {
+        if (exists($l->{"short"}->{$letter})) { return $l->{"short"}->{$letter}; }
+    }
+    return undef;
+}
+
+private func unknown_long(scalar $self, scalar $chain, str $name) void {
+    foreach my scalar $c (@{$chain->[-1]->{"commands"}}) {
+        if (exists($c->{"long"}->{$name})) {
+            wrong($self, $chain, "option --" . $name . " belongs to the command '" . $c->{"name"} . "': write it after the command");
+        }
+    }
+    my array @names = ("help");
+    if (exists($self->{"version"})) { push(@names, "version"); }
+    foreach my scalar $l (@{$chain}) { push(@names, keys(%{$l->{"long"}})); }
+    wrong($self, $chain, "unknown option " . show("--" . $name) . meant($name, "--", @names));
+}
+
+private func is_negative(str $w) int {
+    return $w =~ /^-([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\z/ ? 1 : 0;
+}
+
+# The value of an option that has none attached: the next word
+private func next_word(scalar $self, scalar $chain, scalar $o, str $label, scalar $argv, int $i) str {
+    if ($i >= scalar(@{$argv})) { wrong($self, $chain, "option " . $label . " needs a value (" . $o->{"value"} . ")"); }
+    my str $w = "" . $argv->[$i];
+    if (substr($w, 0, 1) eq "-" && $w ne "-" && !is_negative($w)) {
+        wrong($self, $chain, "option " . $label . " needs a value (" . $o->{"value"} . "), not the option " . show($w)
+            . "; a value that begins with '-' is written --" . $o->{"name"} . "=VALUE");
+    }
+    return $w;
+}
+
+private func finish(scalar $self, scalar $chain, scalar $r, scalar $words) void {
+    my scalar $level = $chain->[-1];
+    my scalar $vals = $r->{"values"};
+    if (scalar(@{$level->{"commands"}}) > 0 && !exists($level->{"run"})) {
+        wrong($self, $chain, "a command is needed: " . join(", ", map { $_->{"name"}; } @{$level->{"commands"}}));
+    }
+    my int $at = 0;
+    my int $n = scalar(@{$words});
+    foreach my scalar $a (@{$level->{"args"}}) {
+        my str $label = "argument " . $a->{"value"};
+        if ($at >= $n && $a->{"required"}) { wrong($self, $chain, "missing " . $label); }
+        if ($at < $n) { $r->{"given"}->{$a->{"name"}} = 1; }
+        if ($a->{"rest"}) {
+            my array @rest = ();
+            while ($at < $n) { push(@rest, typed_value($self, $chain, $a, $label, $words->[$at])); $at++; }
+            $vals->{$a->{"name"}} = \@rest;
+        } elsif ($at < $n) {
+            $vals->{$a->{"name"}} = typed_value($self, $chain, $a, $label, $words->[$at]);
+            $at++;
+        } else {
+            $vals->{$a->{"name"}} = $a->{"default"};
+        }
+    }
+    if ($at < $n) { wrong($self, $chain, "unexpected argument " . show($words->[$at])); }
+    foreach my scalar $l (@{$chain}) {
+        foreach my scalar $o (@{$l->{"options"}}) {
+            my str $name = $o->{"name"};
+            if (exists($vals->{$name})) { next; }
+            if ($o->{"required"}) { wrong($self, $chain, "option --" . $name . " is required"); }
+            if ($o->{"type"} eq "list") { $vals->{$name} = [@{$o->{"default"} // []}]; }
+            elsif ($o->{"takes"}) { $vals->{$name} = $o->{"default"}; }
+            else { $vals->{$name} = $o->{"default"} // 0; }
+        }
+    }
+}
+
+func parse(scalar $self, scalar $argv) scalar {
+    if (ref($argv) ne "ARRAY") { throw "CLI: parse() takes an array reference"; }
+    foreach my scalar $w (@{$argv}) {
+        if (!defined($w) || ref($w) ne "") { throw "CLI: an argument must be a string"; }
+    }
+    my array @chain = ($self->{"root"});
+    my scalar $r = bless({ values => {}, given => {}, command => "", wants => "run", app => $self }, "CLI::Result");
+    my array @words = ();
+    my int $plain = 0;                   # 1 after "--"
+    my int $n = scalar(@{$argv});
+    my int $i = 0;
+    while ($i < $n) {
+        my str $w = "" . $argv->[$i];
+        $i++;
+        my scalar $level = $chain[-1];
+        if (!$plain && $w eq "--") { $plain = 1; next; }
+        if (!$plain && substr($w, 0, 2) eq "--") {
+            my int $eq = index($w, "=");
+            my str $name = $eq < 0 ? substr($w, 2) : substr($w, 2, $eq - 2);
+            my scalar $f = find_long(\@chain, $name);
+            my str $special = defined($f) ? "" : ($name eq "help" ? "help" : ($name eq "version" && exists($self->{"version"}) ? "version" : ""));
+            if (!defined($f) && $special eq "") { unknown_long($self, \@chain, $name); }
+            if ($eq >= 0 && ($special ne "" || !$f->[0]->{"takes"})) { wrong($self, \@chain, "option --" . $name . " takes no value"); }
+            if ($special ne "") { $r->{"wants"} = $special; return $r; }
+            my scalar $text = undef;
+            if ($eq >= 0) { $text = substr($w, $eq + 1); }
+            elsif ($f->[0]->{"takes"}) { $text = next_word($self, \@chain, $f->[0], "--" . $name, $argv, $i); $i++; }
+            store($self, \@chain, $r, $f->[0], "option --" . $name, $text, $f->[1]);
+            next;
+        }
+        if (!$plain && length($w) > 1 && substr($w, 0, 1) eq "-"
+            && !(is_negative($w) && !defined(find_short(\@chain, substr($w, 1, 1))))) {
+            my int $p = 1;
+            my int $len = length($w);
+            while ($p < $len) {
+                my str $letter = substr($w, $p, 1);
+                $p++;
+                my scalar $o = find_short(\@chain, $letter);
+                if (!defined($o)) {
+                    if ($letter eq "h") { $r->{"wants"} = "help"; return $r; }
+                    my str $in = $len > 2 ? " in " . show($w) : "";
+                    my str $hint = $len > 2 && defined(find_long(\@chain, substr($w, 1))) ? "; did you mean '-" . $w . "'?" : "";
+                    wrong($self, \@chain, "unknown option " . show("-" . $letter) . $in . $hint);
+                }
+                if (!$o->{"takes"}) { store($self, \@chain, $r, $o, "option -" . $letter, undef, 0); next; }
+                my str $text = "";
+                if ($p < $len) {
+                    $text = substr($w, $p);
+                    if (substr($text, 0, 1) eq "=") {
+                        wrong($self, \@chain, "write -" . $letter . " " . show(substr($text, 1)) . ", or -" . $letter . " " . show($text) . " if the '=' belongs to the value");
+                    }
+                } else { $text = next_word($self, \@chain, $o, "-" . $letter, $argv, $i); $i++; }
+                store($self, \@chain, $r, $o, "option -" . $letter, $text, 0);
+                last;
+            }
+            next;
+        }
+        if (scalar(@{$level->{"commands"}}) > 0) {
+            my scalar $c = $level->{"by_name"}->{$w};
+            if (!defined($c)) { wrong($self, \@chain, "unknown command " . show($w) . meant($w, "", keys(%{$level->{"by_name"}}))); }
+            push(@chain, $c);
+            $r->{"command"} = $c->{"path"};
+            next;
+        }
+        push(@words, $w);
+        if ($level->{"options_first"}) { $plain = 1; }
+    }
+    finish($self, \@chain, $r, \@words);
+    return $r;
+}
+
+# ---- running ----
+
+private func check_runs(scalar $level) void {
+    if (scalar(@{$level->{"commands"}}) == 0 && !exists($level->{"run"})) {
+        bad($level->{"path"} eq "" ? "" : "command '" . $level->{"path"} . "'", "there is no 'run' function");
+    }
+    foreach my scalar $c (@{$level->{"commands"}}) { check_runs($c); }
+}
+
+private func report(scalar $self, scalar $e) int {
+    my str $who = $self->{"name"} . ($e->command() eq "" ? "" : " " . $e->command());
+    core::flush($self->{"out"});
+    print($self->{"err"}, $who . ": " . $e->message() . "\n" . $e->usage() . "Try '" . $who . " --help'.\n");
+    core::flush($self->{"err"});
+    return 2;
+}
+
+func run(scalar $self, scalar $argv = undef) int {
+    check_runs($self->{"root"});
+    my scalar $r = undef;
+    my array @own = defined($argv) ? () : @{core::argv()};
+    try { $r = $self->parse($argv // \@own); }
+    catch (CLI::Error $e) { return report($self, $e); }
+    if ($r->wants() ne "run") {
+        print($self->{"out"}, $r->wants() eq "help" ? $self->help($r->command()) : $self->{"name"} . " " . $self->{"version"} . "\n");
+        core::flush($self->{"out"});
+        return 0;
+    }
+    my scalar $chain = chain_of($self, $r->command());
+    my scalar $status = undef;
+    try { $status = $chain->[-1]->{"run"}->($r); }
+    catch (CLI::Error $e) { return report($self, $e); }
+    if (!defined($status)) { return 0; }
+    if (ref($status) ne "" || !("" . $status =~ /^[0-9]{1,3}\z/) || $status > 255) {
+        throw "CLI: the function of '" . ($r->command() || $self->{"name"}) . "' must return an exit status from 0 to 255";
+    }
+    return int($status);
+}
+
+# ---- help ----
+
+# Columns on a terminal; CLI needs no more than the common wide characters
+private func columns(str $s) int {
+    if (length($s) == core::byte_length($s) && $s =~ /^[\x00-\x7f]*\z/) { return length($s); }
+    my int $w = 0;
+    foreach my int $c (core::unpack("U0U*", $s)) {
+        if (($c >= 0x300 && $c <= 0x36F) || ($c >= 0x200B && $c <= 0x200F) || ($c >= 0xFE00 && $c <= 0xFE0F)) { next; }
+        $w += ($c >= 0x1100 && $c <= 0x115F) || ($c >= 0x2E80 && $c <= 0xD7A3 && $c != 0x303F && !($c >= 0xA4D0 && $c <= 0xA95F))
+            || ($c >= 0xF900 && $c <= 0xFAFF) || ($c >= 0xFE30 && $c <= 0xFE6F) || ($c >= 0xFF01 && $c <= 0xFF60)
+            || ($c >= 0xFFE0 && $c <= 0xFFE6) || ($c >= 0x1F300 && $c <= 0x1F64F) || ($c >= 0x1F900 && $c <= 0x1F9FF)
+            || ($c >= 0x20000 && $c <= 0x3FFFD) ? 2 : 1;
+    }
+    return $w;
+}
+
+# $text in lines of at most $width columns; lines of the text stay apart
+private func wrap(str $text, int $width) scalar {
+    my array @out = ();
+    foreach my str $para (split(/\n/, $text)) {
+        my str $line = "";
+        my int $have = 0;
+        foreach my str $word (split(" ", $para)) {
+            my int $w = columns($word);
+            if ($have > 0 && $have + 1 + $w > $width) { push(@out, $line); $line = ""; $have = 0; }
+            $line .= ($have > 0 ? " " : "") . $word;
+            $have += $w + ($have > 0 ? 1 : 0);
+        }
+        push(@out, $line);
+    }
+    return \@out;
+}
+
+private func help_width(scalar $self) int {
+    if (exists($self->{"width"})) { return $self->{"width"}; }
+    # core::term_cols() asks standard output
+    if (!core::isatty(1) || !core::isatty(core::fileno($self->{"out"}))) { return 80; }
+    my int $w = core::term_cols();
+    return $w < 40 ? 40 : ($w > 100 ? 100 : $w);
+}
+
+# A titled block of [left, text] rows
+private func block(str $title, scalar $rows, int $width) str {
+    if (scalar(@{$rows}) == 0) { return ""; }
+    my int $limit = int($width * 2 / 5);
+    my int $col = 0;
+    foreach my scalar $r (@{$rows}) {
+        my int $w = columns($r->[0]);
+        if ($w > $col && $w <= $limit) { $col = $w; }
+    }
+    if ($col == 0) { $col = 8; }
+    my str $out = "\n" . $title . ":\n";
+    foreach my scalar $r (@{$rows}) {
+        my scalar $lines = wrap($r->[1], $width - $col - 4);
+        my int $w = columns($r->[0]);
+        $out .= "  " . $r->[0];
+        if (scalar(@{$lines}) == 0) { $out .= "\n"; next; }
+        $out .= $w > $col ? "\n" . (" " x ($col + 4)) : " " x ($col - $w + 2);
+        $out .= join("\n" . (" " x ($col + 4)), @{$lines}) . "\n";
+    }
+    return $out;
+}
+
+private func details(scalar $spec, str $also) str {
+    my array @more = ();
+    if (exists($spec->{"choices"})) { push(@more, "one of: " . join(", ", @{$spec->{"choices"}})); }
+    if (defined($spec->{"default"}) && ($spec->{"type"} ne "flag" || $spec->{"default"})) {
+        my str $d = $spec->{"type"} eq "list" ? join(", ", @{$spec->{"default"}}) : "" . $spec->{"default"};
+        if ($spec->{"type"} eq "flag") { $d = "on"; }
+        if ($d ne "") { push(@more, "default: " . $d); }
+    }
+    if ($also ne "") { push(@more, $also); }
+    my str $tail = scalar(@more) > 0 ? "(" . join("; ", @more) . ")" : "";
+    return $spec->{"help"} . ($spec->{"help"} ne "" && $tail ne "" ? " " : "") . $tail;
+}
+
+private func option_row(scalar $o) scalar {
+    my int $on = $o->{"type"} eq "flag" && $o->{"default"} ? 1 : 0;     # then --no-x is what the user needs
+    my str $left = (exists($o->{"short"}) && !$on ? "-" . $o->{"short"} . ", " : "    ") . ($on ? "--no-" : "--") . $o->{"name"};
+    if ($o->{"takes"}) { $left .= " " . $o->{"value"}; }
+    my str $also = $o->{"required"} ? "required" : "";
+    if ($o->{"type"} eq "list" || $o->{"type"} eq "count") { $also .= ($also eq "" ? "" : "; ") . "may be repeated"; }
+    return [$left, details($o, $also)];
+}
+
+func usage(scalar $self, str $path = "") str {
+    my scalar $chain = chain_of($self, $path);
+    my scalar $level = $chain->[-1];
+    my str $head = "Usage: " . $self->{"name"} . ($level->{"path"} eq "" ? "" : " " . $level->{"path"});
+    my array @parts = ("[options]");
+    foreach my scalar $l (@{$chain}) {
+        foreach my scalar $o (@{$l->{"options"}}) {
+            if ($o->{"required"}) { push(@parts, "--" . $o->{"name"} . " " . $o->{"value"}); }
+        }
+    }
+    if (scalar(@{$level->{"commands"}}) > 0) { push(@parts, exists($level->{"run"}) ? "[COMMAND ...]" : "COMMAND ..."); }
+    foreach my scalar $a (@{$level->{"args"}}) {
+        my str $w = $a->{"value"} . ($a->{"rest"} ? "..." : "");
+        push(@parts, $a->{"required"} ? $w : "[" . $w . "]");
+    }
+    my int $width = help_width($self);
+    my str $out = $head;
+    my int $have = columns($head);
+    foreach my str $p (@parts) {
+        my int $w = columns($p);
+        if ($have + 1 + $w > $width && $have > 8) { $out .= "\n       "; $have = 7; }
+        $out .= " " . $p;
+        $have += 1 + $w;
+    }
+    return $out . "\n";
+}
+
+func help(scalar $self, str $path = "") str {
+    my scalar $chain = chain_of($self, $path);
+    my scalar $level = $chain->[-1];
+    my int $width = help_width($self);
+    my str $out = $self->usage($path);
+    if ($level->{"about"} ne "") { $out .= "\n" . join("\n", @{wrap($level->{"about"}, $width)}) . "\n"; }
+    my array @rows = map { [$_->{"value"}, details($_, $_->{"required"} ? "required" : "")]; } @{$level->{"args"}};
+    $out .= block("Arguments", \@rows, $width);
+    @rows = ();
+    foreach my scalar $c (@{$level->{"commands"}}) {
+        push(@rows, [join(", ", $c->{"name"}, @{$c->{"aliases"}}), $c->{"about"}]);
+    }
+    $out .= block("Commands", \@rows, $width);
+    @rows = ();
+    foreach my scalar $o (@{$level->{"options"}}) { push(@rows, option_row($o)); }
+    push(@rows, [defined(find_short($chain, "h")) ? "    --help" : "-h, --help", "show this help"]);
+    if (scalar(@{$chain}) == 1 && exists($self->{"version"})) { push(@rows, ["    --version", "show the version"]); }
+    $out .= block("Options", \@rows, $width);
+    @rows = ();
+    for (my int $i = 0; $i < scalar(@{$chain}) - 1; $i++) {
+        foreach my scalar $o (@{$chain->[$i]->{"options"}}) { push(@rows, option_row($o)); }
+    }
+    $out .= block("Options of every command", \@rows, $width);
+    if ($level->{"notes"} ne "") { $out .= "\n" . join("\n", @{wrap($level->{"notes"}, $width)}) . "\n"; }
+    return $out;
+}
+
+# ---- completion ----
+
+# A word for bash and zsh, and one for fish
+private func sh(str $s) str { my str $t = $s; $t =~ s/'/'\\''/g; return "'" . $t . "'"; }
+private func fish(str $s) str { my str $t = $s; $t =~ s/\n/ /g; $t =~ s/([\\'])/\\$1/g; return "'" . $t . "'"; }
+
+private func all_chains(scalar $chain, scalar $out) void {
+    push(@{$out}, $chain);
+    foreach my scalar $c (@{$chain->[-1]->{"commands"}}) { all_chains([@{$chain}, $c], $out); }
+}
+
+# [word, help] for every option that works at this level
+private func option_words(scalar $self, scalar $chain) scalar {
+    my array @w = ();
+    foreach my scalar $l (@{$chain}) {
+        foreach my scalar $o (@{$l->{"options"}}) {
+            push(@w, ["--" . $o->{"name"}, $o->{"help"}]);
+            if ($o->{"type"} eq "flag") { push(@w, ["--no-" . $o->{"name"}, $o->{"help"}]); }
+            if (exists($o->{"short"})) { push(@w, ["-" . $o->{"short"}, $o->{"help"}]); }
+        }
+    }
+    push(@w, ["--help", "show help"]);
+    if (exists($self->{"version"}) && !defined(find_long($chain, "version"))) { push(@w, ["--version", "show the version"]); }
+    return \@w;
+}
+
+# What to offer for a value: the choices, files for text, nothing for numbers
+private func offer(scalar $spec) str {
+    if (exists($spec->{"choices"})) { return "list=(" . join(" ", map { sh("" . $_); } @{$spec->{"choices"}}) . ")"; }
+    return $spec->{"type"} eq "int" || $spec->{"type"} eq "num" ? ":" : "files=1";
+}
+
+# The case branches that bash and zsh share: [walk the words, option values,
+# option names, commands and arguments]
+private func branches(scalar $self, int $zsh) scalar {
+    my array @chains = ();
+    all_chains([$self->{"root"}], \@chains);
+    my str $takes = "";
+    my str $steps = "";
+    my str $values = "";
+    my str $names = "";
+    my str $plain = "";
+    foreach my scalar $chain (@chains) {
+        my scalar $level = $chain->[-1];
+        my str $at = $level->{"path"};
+        my array @with = ();
+        foreach my scalar $l (@{$chain}) {
+            foreach my scalar $o (@{$l->{"options"}}) {
+                if (!$o->{"takes"}) { next; }
+                my str $pat = sh($at . "|--" . $o->{"name"}) . (exists($o->{"short"}) ? "|" . sh($at . "|-" . $o->{"short"}) : "");
+                push(@with, $pat);
+                $values .= "            " . $pat . ") " . offer($o) . " ;;\n";
+            }
+        }
+        if (scalar(@with) > 0) { $takes .= "                " . join("|", @with) . ") want=$word ;;\n"; }
+        my array @w = @{option_words($self, $chain)};
+        my array @o = map { sh($zsh ? describe($_->[0], $_->[1]) : $_->[0]); } @w;
+        $names .= "            " . sh($at) . ") list=(" . join(" ", @o) . ") ;;\n";
+        my array @c = ();
+        foreach my scalar $c (@{$level->{"commands"}}) {
+            $steps .= "            " . join("|", map { sh($at . "|" . $_); } ($c->{"name"}, @{$c->{"aliases"}})) . ") at=" . sh($c->{"path"}) . " ;;\n";
+            push(@c, sh($zsh ? describe($c->{"name"}, $c->{"about"}) : $c->{"name"}));
+        }
+        if (scalar(@c) > 0) { $plain .= "            " . sh($at . "|") . "*) list=(" . join(" ", @c) . ") ;;\n"; }
+        my int $i = 0;
+        foreach my scalar $a (@{$level->{"args"}}) {
+            $plain .= "            " . sh($at . "|" . ($a->{"rest"} ? "" : $i)) . ($a->{"rest"} ? "*" : "") . ") " . offer($a) . ($zsh ? "; plain=1" : "") . " ;;\n";
+            $i++;
+        }
+    }
+    return [$takes, $steps, $values, $names, $plain];
+}
+
+# zsh's _describe wants word:text, one line
+private func describe(str $word, str $help) str {
+    my str $h = $help;
+    $h =~ s/\s+/ /g;
+    $h =~ s/([\\:])/\\$1/g;
+    return $h eq "" ? $word : $word . ":" . $h;
+}
+
+# A `case` that may be empty
+private func sh_case(str $on, str $branches, str $indent) str {
+    if ($branches eq "") { return $indent . ":\n"; }
+    return $indent . "case \"" . $on . "\" in\n" . $branches . $indent . "esac\n";
+}
+
+private func walk(scalar $b, str $words, str $from, str $to) str {
+    return "    for ((i = " . $from . "; i < " . $to . "; i++)); do\n"
+        . "        word=" . $words . "\n"
+        . "        if [[ -n $want ]]; then\n"
+        . "            if [[ $word != '=' ]]; then want=''; fi\n"
+        . "            continue\n"
+        . "        fi\n"
+        . "        if [[ -z $ended && $word == '--' ]]; then ended=1; continue; fi\n"
+        . "        if [[ -z $ended && $word == -?* ]]; then\n"
+        . sh_case("$at|$word", $b->[0], "            ")
+        . "            continue\n"
+        . "        fi\n"
+        . "        case \"$at|$word\" in\n" . $b->[1]
+        . "            *) count=$((count + 1)) ;;\n"
+        . "        esac\n"
+        . "    done\n";
+}
+
+private func bash_script(scalar $self, str $f) str {
+    my scalar $b = branches($self, 0);
+    my str $n = $self->{"name"};
+    return "# bash completion for " . $n . "\n"
+        . $f . "() {\n"
+        . "    local cur=\${COMP_WORDS[COMP_CWORD]} at='' want='' ended='' files='' lead='' word i count=0\n"
+        . "    local -a list=()\n"
+        . "    COMPREPLY=()\n"
+        . walk($b, "\${COMP_WORDS[i]}", "1", "COMP_CWORD")
+        . "    if [[ -z $want && -z $ended && $cur == --*=* ]]; then\n"
+        . "        want=\${cur%%=*} lead=\"\${cur%%=*}=\" cur=\${cur#*=}\n"
+        . "    elif [[ -n $want && $cur == '=' ]]; then\n"
+        . "        cur=''\n"
+        . "    fi\n"
+        . "    if [[ -n $want ]]; then\n"
+        . sh_case("$at|$want", $b->[2], "        ")
+        . "    elif [[ -z $ended && $cur == -* ]]; then\n"
+        . sh_case("$at", $b->[3], "        ")
+        . "    else\n"
+        . sh_case("$at|$count", $b->[4], "        ")
+        . "    fi\n"
+        . "    if [[ -n $files ]]; then\n"
+        . "        compopt -o filenames 2>/dev/null\n"
+        . "        while IFS= read -r word; do COMPREPLY+=(\"$lead$word\"); done < <(compgen -f -- \"$cur\")\n"
+        . "    else\n"
+        . "        for word in \${list[@]+\"\${list[@]}\"}; do\n"
+        . "            if [[ $word == \"$cur\"* ]]; then COMPREPLY+=(\"$lead$(printf '%q' \"$word\")\"); fi\n"
+        . "        done\n"
+        . "    fi\n"
+        . "}\n"
+        . "complete -F " . $f . " " . $n . "\n";
+}
+
+private func zsh_script(scalar $self, str $f) str {
+    my scalar $b = branches($self, 1);
+    my str $n = $self->{"name"};
+    return "#compdef " . $n . "\n"
+        . "# zsh completion for " . $n . "\n"
+        . $f . "() {\n"
+        . "    local at='' want='' ended='' files='' plain='' word i count=0\n"
+        . "    local -a list\n"
+        . walk($b, "\${(Q)words[i]}", "2", "CURRENT")
+        . "    if [[ -z $want && -z $ended && $PREFIX == --*=* ]]; then\n"
+        . "        want=\${PREFIX%%=*}\n"
+        . "        compset -P 1 '*='\n"
+        . "    fi\n"
+        . "    if [[ -n $want ]]; then\n"
+        . "        plain=1\n"
+        . sh_case("$at|$want", $b->[2], "        ")
+        . "    elif [[ -z $ended && $PREFIX == -* ]]; then\n"
+        . sh_case("$at", $b->[3], "        ")
+        . "    else\n"
+        . sh_case("$at|$count", $b->[4], "        ")
+        . "    fi\n"
+        . "    if [[ -n $files ]]; then _files\n"
+        . "    elif [[ -n $plain ]]; then compadd -- \"\${list[@]}\"\n"
+        . "    elif [[ $PREFIX == -* ]]; then _describe -o option list\n"
+        . "    else _describe command list\n"
+        . "    fi\n"
+        . "}\n"
+        . "if [[ $funcstack[1] == " . $f . " ]]; then " . $f . " \"$@\"; else compdef " . $f . " " . $n . "; fi\n";
+}
+
+private func fish_offer(scalar $spec) str {
+    if (exists($spec->{"choices"})) {
+        return " -a " . fish("(printf '%s\\n' " . join(" ", map { fish("" . $_); } @{$spec->{"choices"}}) . ")");
+    }
+    return $spec->{"type"} eq "int" || $spec->{"type"} eq "num" ? "" : " -F";
+}
+
+private func fish_script(scalar $self, str $f) str {
+    my str $n = $self->{"name"};
+    my array @chains = ();
+    all_chains([$self->{"root"}], \@chains);
+    my str $takes = "";
+    my str $steps = "";
+    my str $rules = "";
+    foreach my scalar $chain (@chains) {
+        my scalar $level = $chain->[-1];
+        my str $at = $level->{"path"};
+        my str $rule = "complete -c " . $n . " -n " . fish("_" . $f . "_at " . fish($at));
+        foreach my scalar $l (@{$chain}) {
+            foreach my scalar $o (@{$l->{"options"}}) {
+                my str $s = exists($o->{"short"}) ? " -s " . $o->{"short"} : "";
+                my str $d = $o->{"help"} eq "" ? "" : " -d " . fish($o->{"help"});
+                if ($o->{"takes"}) {
+                    $takes .= "            case " . fish($at . "|--" . $o->{"name"}) . (exists($o->{"short"}) ? " " . fish($at . "|-" . $o->{"short"}) : "")
+                        . "\n                set want 1\n";
+                }
+                $rules .= $rule . $s . " -l " . $o->{"name"} . ($o->{"takes"} ? " -r" . fish_offer($o) : "") . $d . "\n";
+                if ($o->{"type"} eq "flag") { $rules .= $rule . " -l no-" . $o->{"name"} . $d . "\n"; }
+            }
+        }
+        $rules .= $rule . " -l help -d 'show help'\n";
+        if (exists($self->{"version"}) && !defined(find_long($chain, "version"))) { $rules .= $rule . " -l version -d 'show the version'\n"; }
+        foreach my scalar $c (@{$level->{"commands"}}) {
+            $steps .= "            case " . join(" ", map { fish($at . "|" . $_); } ($c->{"name"}, @{$c->{"aliases"}}))
+                . "\n                set at " . fish($c->{"path"}) . "\n";
+            $rules .= $rule . " -a " . $c->{"name"} . ($c->{"about"} eq "" ? "" : " -d " . fish($c->{"about"})) . "\n";
+        }
+        my int $i = 0;
+        foreach my scalar $a (@{$level->{"args"}}) {
+            my str $where = "_" . $f . "_at " . fish($at) . " " . $i . ($a->{"rest"} ? " rest" : "");
+            my str $give = fish_offer($a);
+            if ($give ne "") { $rules .= "complete -c " . $n . " -n " . fish($where) . $give . "\n"; }
+            $i++;
+        }
+    }
+    return "# fish completion for " . $n . "\n"
+        . "function _" . $f . "_at\n"
+        . "    set -l at ''\n    set -l want ''\n    set -l ended ''\n    set -l count 0\n"
+        . "    set -l typed (commandline -opc)\n"
+        . "    set -e typed[1]\n"
+        . "    for word in $typed\n"
+        . "        if test -n \"$want\"\n            set want ''\n            continue\n        end\n"
+        . "        if test -z \"$ended\"; and test \"$word\" = '--'\n            set ended 1\n            continue\n        end\n"
+        . "        if test -z \"$ended\"; and string match -q -- '-?*' \"$word\"\n"
+        . "            switch \"$at|$word\"\n" . $takes . "            end\n"
+        . "            continue\n        end\n"
+        . "        switch \"$at|$word\"\n" . $steps
+        . "            case '*'\n                set count (math $count + 1)\n        end\n"
+        . "    end\n"
+        . "    test \"$at\" = \"$argv[1]\"; or return 1\n"
+        . "    test (count $argv) -lt 2; and return 0\n"
+        . "    test $count -eq $argv[2]; and return 0\n"
+        . "    test (count $argv) -gt 2; and test $count -gt $argv[2]\n"
+        . "end\n"
+        . "complete -c " . $n . " -f\n" . $rules;
+}
+
+func completion(scalar $self, str $shell) str {
+    my str $f = "_" . $self->{"name"};
+    $f =~ s/[^A-Za-z0-9_]/_/g;
+    if ($shell eq "bash") { return bash_script($self, $f); }
+    if ($shell eq "zsh") { return zsh_script($self, $f); }
+    if ($shell eq "fish") { return fish_script($self, $f); }
+    throw "CLI: there is completion for bash, zsh and fish, not for '" . $shell . "'";
+}
+
+func completion_command() scalar {
+    return {
+        name => "completion", about => "Print a script that completes this program's arguments in a shell.",
+        args => [{ name => "shell", required => 1, choices => ["bash", "zsh", "fish"], help => "the shell" }],
+        run => func ($r) {
+            my scalar $app = $r->app();
+            print($app->{"out"}, $app->completion($r->get("shell")));
+            return 0;
+        },
+    };
+}

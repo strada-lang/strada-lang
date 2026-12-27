@@ -36,6 +36,12 @@ use IO::Socket::IP;
 #                         the system's
 #   SSL_ca_path           directory of such files, hashed by c_rehash
 #   SSL_cert_file, SSL_key_file   a client certificate (PEM) and its key
+#   SSL_reuse_ctx         an open IO::Socket::SSL object: resume its TLS
+#                         session, which is quicker, and which FTP servers ask
+#                         for. The certificate is not checked again, so the
+#                         names and the other SSL_ settings must be the same
+#                         (else it dies). When the server does not agree, the
+#                         handshake is an ordinary one: get_session_reused().
 # Any other name is an error. new() returns undef when the connection or
 # the handshake fails; IO::Socket::SSL::errstr() has the reason.
 #
@@ -50,7 +56,7 @@ use IO::Socket::IP;
 # Methods: print(LIST) say(LIST) send(DATA) getline() (keeps the newline)
 # read_bytes(N) read_some(N) read(\$buf, LEN [, OFFSET]) eof() timeout([S])
 # timed_out() close() opened() fileno() peerhost() peerport() get_cipher()
-# get_sslversion() peer_certificate() (the subject, as text). They behave
+# get_sslversion() get_session_reused() peer_certificate() (the subject, as text). They behave
 # as IO::Socket's; a read returns undef on a timeout, a write undef on a
 # timeout or an error.
 #
@@ -97,7 +103,8 @@ private func tls_reason(int $conn) str {
 }
 
 # TLS on a connected socket: the connection handle, or 0 with $errstr set
-private func negotiate(int $fd, str $peer, scalar $a, scalar $timeout) int {
+private func negotiate(scalar $sock, str $peer, scalar $a, scalar $timeout) int {
+    my int $fd = core::socket_fd($sock->{"sock"});
     my int $verify = exists($a->{"SSL_verify_mode"}) && defined($a->{"SSL_verify_mode"}) && int($a->{"SSL_verify_mode"}) == 0 ? 0 : 1;
     my str $sni = exists($a->{"SSL_hostname"}) && defined($a->{"SSL_hostname"}) ? "" . $a->{"SSL_hostname"} : $peer;
     my str $name = IO::Socket::SSL::opt($a, "SSL_verifycn_name");
@@ -115,12 +122,30 @@ private func negotiate(int $fd, str $peer, scalar $a, scalar $timeout) int {
             return 0;
         }
     }
+    # what a session was made with: only the same may resume it
+    my array @made = ($verify, $name, $sni);
+    foreach my str $f ("SSL_ca_file", "SSL_ca_path", "SSL_cert_file", "SSL_key_file") {
+        push(@made, IO::Socket::SSL::opt($a, $f));
+    }
+    $sock->{"made"} = join("\n", @made);
+    my scalar $from = $a->{"SSL_reuse_ctx"};
+    if (defined($from)) {
+        if (ref($from) eq "" || !blessed($from) || !$from->isa("IO::Socket::SSL")) {
+            die("IO::Socket::SSL: SSL_reuse_ctx must be an IO::Socket::SSL object\n");
+        }
+        if ($from->{"made"} ne $sock->{"made"}) {
+            die("IO::Socket::SSL: SSL_reuse_ctx: that connection has another host name or other SSL_ settings\n");
+        }
+    }
     my int $conn = ssl::attach_client($fd, $verify, $name, $sni, IO::Socket::SSL::opt($a, "SSL_ca_file"),
         IO::Socket::SSL::opt($a, "SSL_ca_path"), IO::Socket::SSL::opt($a, "SSL_cert_file"), IO::Socket::SSL::opt($a, "SSL_key_file"));
     if ($conn == 0) {
         my str $why = ssl::error();
         $errstr = $why eq "No error" ? "cannot start TLS with these settings" : $why;
         return 0;
+    }
+    if (defined($from) && $from->{"open"} == 1) {
+        ssl::resume_session($conn, $from->{"conn"});
     }
     my int $limit = IO::Socket::SSL::ms_of($timeout);
     my int $end = core::mono_ms() + $limit;
@@ -146,7 +171,7 @@ private func negotiate(int $fd, str $peer, scalar $a, scalar $timeout) int {
 
 private func check_names(scalar $a, str $also) void {
     foreach my str $k (keys(%{$a})) {
-        if ($k !~ /^SSL_(verify_mode|hostname|verifycn_name|ca_file|ca_path|cert_file|key_file)$/ && $k ne "Timeout"
+        if ($k !~ /^SSL_(verify_mode|hostname|verifycn_name|ca_file|ca_path|cert_file|key_file|reuse_ctx)$/ && $k ne "Timeout"
             && index($also, "|" . $k . "|") < 0) {
             die("IO::Socket::SSL: " . $k . " is not supported\n");
         }
@@ -173,7 +198,7 @@ func new(scalar $class, scalar ...@args) scalar {
         $errstr = "cannot connect to " . IO::Socket::IP->join_addr($host, $port) . ": " . IO::Socket::errstr();
         return undef;
     }
-    my int $conn = IO::Socket::SSL::negotiate(core::socket_fd($self->{"sock"}), $host, \%a, $timeout);
+    my int $conn = IO::Socket::SSL::negotiate($self, $host, \%a, $timeout);
     if ($conn == 0) {
         $self->close();
         $errstr = "cannot connect to " . IO::Socket::IP->join_addr($host, $port) . ": " . $errstr;
@@ -209,7 +234,7 @@ func start_SSL(scalar $class, scalar $sock, scalar ...@args) scalar {
         return undef;
     }
     my scalar $timeout = exists($a{"Timeout"}) ? $a{"Timeout"} : $sock->{"timeout"};
-    my int $conn = IO::Socket::SSL::negotiate(core::socket_fd($sock->{"sock"}), "", \%a, $timeout);
+    my int $conn = IO::Socket::SSL::negotiate($sock, "", \%a, $timeout);
     if ($conn == 0) {
         $sock->close();
         return undef;
@@ -232,6 +257,7 @@ func fileno(scalar $self) int { return $self->{"fd"}; }
 func buffered(scalar $self) int { return core::byte_length($self->{"rbuf"}); }
 func get_cipher(scalar $self) str { return ssl::cipher($self->{"conn"}); }
 func get_sslversion(scalar $self) str { return ssl::get_version($self->{"conn"}); }
+func get_session_reused(scalar $self) int { return ssl::session_reused($self->{"conn"}); }
 func peer_certificate(scalar $self) str { return ssl::peer_cert($self->{"conn"}); }
 
 func timeout(scalar $self, scalar ...@t) scalar {
@@ -260,6 +286,7 @@ func send(scalar $self, scalar $data) scalar {
         my int $k = $total - $pos > 262144 ? 262144 : $total - $pos;
         my str $piece = $k == $total ? $bytes : core::byte_substr($bytes, $pos, $k);
         my int $n = ssl::try_write($self->{"conn"}, $piece);
+        $self->{"wrote"} = 1;
         if ($n < 0) {
             return undef;
         }
@@ -305,6 +332,7 @@ private func fill(scalar $self) int {
         return 0;
     }
     $self->{"rbuf"} .= $chunk;
+    $self->{"wrote"} = 0;
     return 1;
 }
 
@@ -412,6 +440,24 @@ func eof(scalar $self) int {
     return $got == 1 ? 0 : 1;
 }
 
+# After a write that no answer was read to: the peer may have sent something
+# nobody read (the session tickets of TLS 1.3). Closing a socket that holds
+# such data makes the system send a reset, and the peer then loses what it has
+# not read yet. So this side ends its half, and what arrives is read until
+# the peer closes too, for two seconds at most.
+private func linger(scalar $self) void {
+    core::shutdown($self->{"fd"}, 1);
+    my int $until = core::mono_ms() + 2000;
+    while (1) {
+        my int $left = $until - core::mono_ms();
+        if ($left <= 0) { return; }
+        my array @fds = ({ "fd" => $self->{"fd"}, "events" => 1 });
+        if (core::poll(\@fds, $left) <= 0) { next; }
+        my scalar $got = core::read_fd($self->{"fd"}, 16384);
+        if (!defined($got) || $got eq "") { return; }
+    }
+}
+
 func close(scalar $self) int {
     if ($self->{"open"} == 0) {
         return 0;
@@ -419,6 +465,9 @@ func close(scalar $self) int {
     $self->{"open"} = 0;
     if ($self->{"pid"} == core::getpid()) {
         ssl::close($self->{"conn"});
+        if ($self->{"at_eof"} == 0 && $self->{"wrote"} == 1) {
+            IO::Socket::SSL::linger($self);
+        }
     } else {
         ssl::abandon($self->{"conn"});
     }

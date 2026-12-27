@@ -1,0 +1,87 @@
+# Term::UI (lib/Term/UI.strada): questions when input and output are no
+# terminal. Checked by hand against the module's documentation. Keys, password
+# echo and Ctrl-C need a real terminal and are not covered here.
+use Term::UI;
+
+my str $OUT = "";
+my scalar $FH = undef;
+
+# A new object that reads $input
+func ui(str $input) scalar {
+    $OUT = "";
+    $FH = core::open(\$OUT, "w");
+    return Term::UI->new(in => core::open_str($input, "r"), out => $FH, width => 40);
+}
+
+func test(str $title, str $input, scalar $f) void {
+    my scalar $ui = ui($input);
+    my str $r = "";
+    try { $r = "returns <" . $f->($ui) . ">"; } catch ($e) { $r = "throws " . $e; }
+    core::flush($FH);
+    say("== " . $title);
+    foreach my str $l (split(/\n/, $OUT)) { say("   |" . $l . "|"); }
+    say("   " . $r);
+}
+
+func main() int {
+    say("-- ask");
+    test("plain", "Ann\n", func ($u) { return $u->ask("Name"); });
+    test("the question ends with ?", "Ann\n", func ($u) { return $u->ask("Who?"); });
+    test("CR LF, blanks kept", "  Ann \r\n", func ($u) { return $u->ask("Name"); });
+    test("last line without an end", "Ann", func ($u) { return $u->ask("Name"); });
+    test("empty", "\n", func ($u) { return $u->ask("Name"); });
+    test("default", "\n", func ($u) { return $u->ask("Name", default => 0); });
+    test("no input", "", func ($u) { return $u->ask("Name", default => "x"); });
+    test("pattern", "A\n12\nabc\n", func ($u) { return $u->ask("Name", check => qr/^[a-z]+$/); });
+    test("function", "7\n3\n", func ($u) { return $u->ask("N", check => func ($v) { return $v < 5 ? undef : "Less than 5, please."; }); });
+    test("bad default", "\nok\n", func ($u) { return $u->ask("N", default => "no", check => qr/ok/); });
+    test("input ends while asking again", "A\nB\n", func ($u) { return $u->ask("Name", check => qr/^[a-z]+$/); });
+    test("check throws", "A\n", func ($u) { return $u->ask("Name", check => func ($v) { throw "own error"; }); });
+    test("control characters", "\e[2Jx\0y\n", func ($u) { my str $a = $u->ask("A\e[31m\nB", default => "\x07"); return length($a); });
+
+    say("-- confirm");
+    foreach my str $in ("y\n", "YES\n", "n\n", " No \n", "\ny\n", "maybe\nn\n") {
+        test(trim($in), $in, func ($u) { return $u->confirm("Go on?"); });
+    }
+    test("default yes", "\n", func ($u) { return $u->confirm("Go on", default => 1); });
+    test("default no", "\n", func ($u) { return $u->confirm("Go on", default => 0); });
+    test("input ends", "x\n", func ($u) { return $u->confirm("Go on"); });
+
+    say("-- password");
+    test("plain", " s3 \n", func ($u) { return $u->password("Password"); });
+    test("repeat", "a\nb\nc\nc\n", func ($u) { return $u->password("Password", repeat => 1, mask => "*"); });
+    test("check", "ab\nabc\n", func ($u) { return $u->password("Password", check => qr/.../); });
+    test("input ends", "a\n", func ($u) { return $u->password("Password", repeat => 1); });
+
+    say("-- choose");
+    my array @fruit = ("apple", ["p", "a pear"], "fig\n2");
+    test("number", "2\n", func ($u) { return $u->choose("Fruit", \@fruit); });
+    test("default", "\n", func ($u) { return $u->choose("Fruit", \@fruit, default => "p"); });
+    test("wrong ones", "\n0\n4\nx\n1 2\n-1\n1\n", func ($u) { return $u->choose("Fruit", \@fruit); });
+    test("input ends", "9\n", func ($u) { return $u->choose("Fruit", \@fruit); });
+
+    say("-- choose_many");
+    my array @n = (1 .. 12);
+    test("ranges", "9-11, 2 2\n", func ($u) { return join(",", $u->choose_many("N", \@n)); });
+    test("default", "\n", func ($u) { return join(",", $u->choose_many("N", ["a", "b", "c"], default => ["c", "a"])); });
+    test("none", "none\n", func ($u) { return scalar($u->choose_many("N", ["a", "b"], default => ["a"])); });
+    test("limits", "none\n1-3\n3-1\n1-99999999999\n1 3\n", func ($u) { return join(",", $u->choose_many("N", ["a", "b", "c"], min => 1, max => 2)); });
+
+    say("-- mistakes of the program");
+    foreach my scalar $f (
+            func ($u) { return Term::UI->new("x"); }, func ($u) { return Term::UI->new(colour => 1); }, func ($u) { return Term::UI->new(in => "x"); },
+            func ($u) { return Term::UI->new(width => 5); }, func ($u) { return Term::UI->new(clock => 5); },
+            func ($u) { return $u->ask("x", defualt => 1); }, func ($u) { return $u->ask("x", check => "abc"); },
+            func ($u) { return $u->password("x", mask => "**"); }, func ($u) { return $u->password("x", check => []); },
+            func ($u) { return $u->choose("x", []); }, func ($u) { return $u->choose("x", "abc"); }, func ($u) { return $u->choose("x", [undef]); },
+            func ($u) { return $u->choose("x", [["a", "b", "c"]]); }, func ($u) { return $u->choose("x", ["a"], default => "b"); },
+            func ($u) { return $u->choose("x", ["a"], default => undef); }, func ($u) { return $u->choose_many("x", ["a"], default => "a"); },
+            func ($u) { return $u->choose_many("x", ["a"], min => 2); }, func ($u) { return $u->choose_many("x", ["a"], max => 0); },
+            func ($u) { return $u->progress(total => "many"); }, func ($u) { return $u->progress(unit => "km"); },
+            func ($u) { return $u->progress(total => -1); }, func ($u) { return $u->progress()->update(1.5); }, func ($u) { return $u->progress()->add(-1); },
+            func ($u) { my scalar $b = $u->progress(); $b->finish(); $b->finish(); return $b->add(1); }) {
+        my scalar $u = ui("1\n1\n");
+        try { $f->($u); say("accepted"); } catch ($e) { say($e); }
+    }
+    return 0;
+}

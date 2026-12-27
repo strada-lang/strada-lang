@@ -1,0 +1,65 @@
+wrong password: no 530 wrong|
+login: 1 230 Welcome| 230 lines|logged in|
+pwd: / 257 "/" is it|
+mkdir: a 257 "/a" created|
+again: no 550 File exists|
+deep: /a/b/c d/e 257 "/a/b/c d/e" created|
+quote: q"q 257 "/q""q" created|
+cwd: 1 250 ok|
+pwd: /q"q 257 "/q""q" is it|
+cdup: 1 250 ok|
+no dir: no 550 no such directory|
+binary: A 200 type is I|
+put: big 226 done|
+size: 300000 213 300000|
+get: got 226 done|
+same
+no file: no 550 no such file|
+no local file
+append: big 226 done|
+size: 331890 213 331890|
+from: tail 226 done|
+same
+restart: got 226 done|
+331890
+the rest of a handle: big 226 done|
+######
+into a handle: 1 226 done|
+same
+put empty: a/b/nil 226 done|
+get empty: nil 226 done|
+0
+ascii: I 200 type is A|
+put: text 226 done|
+put: mixed 226 done|
+get: mixed.a 226 done|
+binary: A 200 type is I|
+raw: text.raw 226 done|
+raw: mixed.raw 226 done|
+mdtm: 1 213 TIME|
+ls: a big cut mixed q"q text
+ls: c d nil
+ls: undef
+1 drwxr-xr-x 1 ftp ftp       4096 Jan 01 2026 b
+rename: 1 250 ok|
+rename: no 550 no such file|
+delete: 1 250 ok|
+delete: no 550 No such file or directory|
+unique stou.1
+delete: 1 250 ok|
+8
+stored: 1 226 done|
+size: 8 213 8|
+3=hel 3=low 2=or 8
+read: 1 226 done|
+cut: no 426 the transfer broke off|
+not empty: no 550 Directory not empty|
+rmdir: 1 250 ok|
+ls: big cut q"q s
+syst: 2 215 UNIX Type: L8|
+unknown: 5 502 XYZZY is unknown|
+MLST type*;size*;modify*; 110
+quit: 1 221 bye|
+2773981604 10242 mixed.a
+1240761194 10246 mixed.raw
+4009283 37890 text.raw

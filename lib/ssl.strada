@@ -1556,6 +1556,50 @@ func attach_client(int $fd, int $verify, str $name, str $sni, str $ca_file, str 
     return $result;
 }
 
+# Makes $conn, which has not begun its handshake, resume the TLS session of
+# $from, a client connection to the same server. The server is not asked for
+# its certificate again (the result of $from's check counts), so the caller
+# sees to it that both were made for the same name with the same settings.
+# Returns 1 when there was a session to offer. Whether the server took it is
+# known after the handshake: session_reused($conn); if not, the
+# handshake was an ordinary one. A TLS 1.3 session arrives after the
+# handshake, with the first data that is read from $from.
+func resume_session(int $conn, int $from) int {
+    my int $result = 0;
+    __C__ {
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
+        SSLConnection *f = ssl_handle_lookup(strada_to_int(from));
+        if (c && f && c->ssl && f->ssl) {
+            SSL_SESSION *s = SSL_get1_session(f->ssl);
+            /* a copy: a connection that breaks marks its session as unusable */
+            SSL_SESSION *d = s && SSL_SESSION_is_resumable(s) ? SSL_SESSION_dup(s) : NULL;
+            if (d && SSL_set_session(c->ssl, d) == 1) {
+                strada_decref(result);
+                result = strada_new_int(1);
+            }
+            if (d) SSL_SESSION_free(d);
+            if (s) SSL_SESSION_free(s);
+            ERR_clear_error();
+        }
+#endif
+    }
+    return $result;
+}
+
+# 1 when the handshake resumed an earlier session
+func session_reused(int $conn) int {
+    my int $result = 0;
+    __C__ {
+        SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
+        if (c && c->ssl && SSL_session_reused(c->ssl)) {
+            strada_decref(result);
+            result = strada_new_int(1);
+        }
+    }
+    return $result;
+}
+
 # Why the certificate check of $conn failed ("" when it did not fail):
 # "self-signed certificate", "hostname mismatch", "certificate has expired"
 func verify_error(int $conn) str {

@@ -1,0 +1,161 @@
+# Metrics (lib/Metrics.strada) with dir: the numbers of several processes.
+# The sums were worked out by hand; prometheus_client's parser reads the page
+# this program writes to the file named as its argument (not done in the suite).
+use Metrics;
+use File::Temp;
+
+our str $dir = "";
+
+func files(str $end) int { my array @n = core::readdir($dir); return scalar(grep { substr($_, 0 - length($end)) eq $end && $_ ne "dead.metrics"; } @n); }
+
+# The page with the process numbers taken out
+func page(str $title, scalar $m, scalar $pids = {}) void {
+    my str $p = $m->render();
+    foreach my str $k (keys(%{$pids})) {
+        my str $name = $pids->{$k};
+        $p =~ s/pid="${k}"/pid="${name}"/g;
+    }
+    say("-- ", $title);
+    foreach my str $l (sort(split(/\n/, $p))) { if (index($l, "#") != 0) { say($l); } }
+}
+
+func child(scalar $f) int {
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my int $rc = 0;
+        try { $f->(); } catch ($e) { say(STDERR, "child: ", $e); $rc = 1; }
+        core::_exit($rc);
+    }
+    return $pid;
+}
+func ended(int $pid) void { core::waitpid($pid, 0); }
+
+# A child that stays until it is told to go
+func staying(scalar $f) scalar {
+    my scalar $a = core::pipe();
+    my scalar $b = core::pipe();
+    my int $pid = child(func () {
+        core::close_fd($b->[1]);
+        $f->();
+        core::write_fd($a->[1], "x");
+        core::read_fd($b->[0], 1);
+    });
+    core::close_fd($a->[1]);
+    core::close_fd($b->[0]);
+    core::read_fd($a->[0], 1);
+    core::close_fd($a->[0]);
+    return { "pid" => $pid, "fd" => $b->[1] };
+}
+func go(scalar $c) void { core::close_fd($c->{"fd"}); ended($c->{"pid"}); }
+
+func registry() scalar {
+    my scalar $m = Metrics->new(dir => $dir);
+    $m->counter("c_total", "c \\ \"help\"\nsecond line");
+    $m->counter("l_total", "l", labels => ["a"]);
+    $m->histogram("h", "h", buckets => [0.1, 2]);
+    $m->summary("s", "s");
+    foreach my str $r ("sum", "max", "min", "each") { $m->gauge("g_" . $r, "g", merge => $r); }
+    return $m;
+}
+
+func work(scalar $m, int $n) void {
+    $m->find("c_total")->inc($n);
+    $m->find("l_total")->with("tab\there \"q\" \\ \n\x{e9}")->inc($n);
+    $m->find("l_total")->with("w" . $n)->inc();
+    $m->find("h")->observe($n);
+    $m->find("h")->observe(0.1);
+    $m->find("s")->observe($n);
+    foreach my str $r ("sum", "max", "min", "each") { $m->find("g_" . $r)->set($n); }
+}
+
+func main() int {
+    my scalar $t = File::Temp::tempdir(CLEANUP => 1);
+    $dir = $t . "/metrics";
+    my scalar $m = registry();
+    my scalar $held = $m->find("l_total")->with("held");
+    say(sprintf("%o", core::stat($dir)->{"mode"} & 511));
+    work($m, 5);
+    $held->inc(100);
+    # each child starts from 0, also through a series made before the fork
+    foreach my int $i (1, 2) { ended(child(func () { $held->inc(1); work($m, 3); $m->save(); })); }
+    say(files(".metrics"));
+    page("5 + 3 + 3, the children have ended", $m, { "" . core::getpid() => "P" });
+    say(join("", grep { index($_, "# HELP c_") == 0; } split(/\n/, $m->render())));
+    if (scalar(@ARGV) > 0) { core::spew($ARGV[0], $m->render()); }
+    say("files ", files(".metrics"), ", dead ", (-e $dir . "/dead.metrics") ? 1 : 0);
+    my str $one = $m->render();
+    say("the same again ", $one eq $m->render() ? 1 : 0);
+
+    my scalar $c = staying(func () { work($m, 7); $m->save(); });
+    page("one more runs", $m, { "" . core::getpid() => "P", "" . $c->{"pid"} => "C" });
+    go($c);
+    my array @l = grep { $_ =~ /^(?:c_total|g_|s_)/; } split(/\n/, $m->render());
+    say(join(" ", map { $_ =~ s/pid="[0-9]+"/pid/r; } @l));
+
+    # not saved is not seen; save(SECONDS) waits
+    ended(child(func () { $m->find("c_total")->inc(1000); my int $first = $m->save(60); $m->find("c_total")->inc(1000);
+        core::spew($dir . "/answers", "saved " . $first . " " . $m->save(60)); }));
+    say(core::slurp($dir . "/answers"));
+    say(join(" ", grep { index($_, "c_total") == 0; } split(/\n/, $m->render())));
+
+    # a process that ended between writing dead.metrics and removing the file
+    my array @w = grep { $_ =~ /^w-/; } core::readdir($dir);
+    my str $mine = $w[0];
+    ended(child(func () { $m->find("c_total")->inc(10); $m->save();
+        my array @n = grep { $_ =~ /^w-/ && $_ ne $mine; } core::readdir($dir);
+        core::spew($dir . "/keep", core::slurp($dir . "/" . $n[0]));
+        core::spew($dir . "/name", $n[0]); }));
+    $m->render();
+    my str $name = core::slurp($dir . "/name");
+    core::spew($dir . "/" . $name, core::slurp($dir . "/keep"));
+    say(join(" ", grep { index($_, "c_total") == 0; } split(/\n/, $m->render())), ", removed ", (-e $dir . "/" . $name) ? 0 : 1);
+
+    # damaged files: cut short, a wrong number, not text, empty, foreign
+    my str $good = core::slurp($dir . "/keep");
+    my str $bad = "w-1-1-";
+    my int $i = 0;
+    foreach my str $x ("", substr($good, 0, length($good) - 5), $good . "x", "strada-metrics 2 1 1\nE 0\n", "\0\0", core::pack("C*", 255, 254)) { core::spew($dir . "/w-1-1-" . $i++ . ".metrics", $x); }
+    foreach my str $x ("S\t1\t\n", "M\tcounter\tx\tadd\t\t\th\nS\tx1\t\n", "M\tcounter\tx\tadd\t\t\th\nS\t1 2\t\n", "M\tcounter\tx y\tadd\t\t\th\n", "M\tcounter\tx\tadd\t\t\th\nS\t1\ta=\"b\n", "Q\t\n") {
+        my int $n = scalar(split(/\n/, $x));
+        core::spew($dir . "/w-1-1-" . $i++ . ".metrics", "strada-metrics 1 1 1\n" . $x . "E " . $n . "\n");
+    }
+    core::spew($dir . "/other", "x");
+    say(join(" ", grep { $_ =~ /^(?:metrics_|c_total)/; } split(/\n/, $m->render())));
+    foreach my str $x (core::readdir($dir)) { if (index($x, "w-1-1-") == 0) { core::unlink($dir . "/" . $x); } }
+
+    # a new version with other buckets and another type
+    my scalar $new = staying(func () {
+        my scalar $n = Metrics->new(dir => $dir);
+        $n->gauge("c_total", "c")->set(1);
+        $n->histogram("h", "h", buckets => [0.1, 3])->observe(1);
+        $n->save();
+    });
+    say(join(" ", grep { $_ =~ /^metrics_/; } split(/\n/, $m->render())));
+    go($new);
+    # what runs decides; the file of the old ones follows
+    core::unlink($dir . "/" . $mine);
+    my scalar $only = Metrics->new(dir => $dir);
+    $only->histogram("h", "h", buckets => [7])->observe(1);
+    say(join(" ", grep { $_ =~ /^(?:h_|metrics_)/; } split(/\n/, $only->render())));
+    say(join(" ", grep { $_ =~ /^(?:h_count|metrics_|s_)/; } split(/\n/, $only->render())));
+    say(files(".tmp"), " ", scalar(grep { substr($_, 0, 2) eq ".w"; } core::readdir($dir)));
+
+    # at most max_series label sets, however many processes there were
+    core::mkdir($dir . "/few", 0700);
+    my scalar $few = Metrics->new(dir => $dir . "/few", max_series => 3);
+    my scalar $k = $few->counter("k_total", "k", labels => ["a", "b"]);
+    foreach my int $i (1 .. 4) { ended(child(func () { $k->with("n" . $i, "x")->inc(); $k->with("m" . $i, "x")->inc(); $few->save(); })); $few->render(); }
+    $k->with("n1", "x")->inc(10);
+    my array @k = grep { index($_, "k_total") == 0; } split(/\n/, $few->render());
+    my num $sum = 0;
+    foreach my str $x (@k) { my array @p = split(/ /, $x); $sum += $p[1]; }
+    say(scalar(@k), " series, sum ", $sum, " ", join(" ", grep { $_ =~ /n1|_other_/; } @k));
+    foreach my str $x (core::readdir($dir . "/few")) { core::unlink($dir . "/few/" . $x); }
+    core::rmdir($dir . "/few");
+
+    # the directory goes away
+    foreach my str $x (core::readdir($dir)) { core::unlink($dir . "/" . $x); }
+    core::rmdir($dir);
+    try { $only->render(); say("ACCEPTED"); } catch ($e) { my str $s = "" . $e; $s =~ s/\Q${dir}\E/DIR/g; $s =~ s/w-[0-9a-f-]+/FILE/g; say($s); }
+    return 0;
+}

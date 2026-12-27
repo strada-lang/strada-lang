@@ -1,0 +1,27 @@
+# SSL_reuse_ctx (run.sh): resume.strada PORT CERT, against resume_server.py
+use lib "../../lib";
+use IO::Socket::SSL;
+
+func open_one(scalar $port, scalar $cert, scalar ...@more) scalar {
+    my scalar $s = IO::Socket::SSL->new(PeerHost => "127.0.0.1", PeerPort => $port, Timeout => 10,
+        SSL_hostname => "localhost", SSL_ca_file => $cert, @more);
+    if (!defined($s)) { die(IO::Socket::SSL::errstr() . "\n"); }
+    $s->print("hello\n");
+    $s->getline();                          # a TLS 1.3 session arrives before it
+    return $s;
+}
+
+func main(int $argc, array @argv) int {
+    my scalar $a = open_one($argv[1], $argv[2]);
+    my scalar $b = open_one($argv[1], $argv[2], SSL_reuse_ctx => $a);
+    my scalar $c = open_one($argv[1], $argv[2], SSL_reuse_ctx => $a);
+    my str $how = $a->get_session_reused() . $b->get_session_reused() . $c->get_session_reused();
+    try {
+        open_one($argv[1], $argv[2], SSL_reuse_ctx => $a, SSL_verifycn_name => "other");
+        $how .= " taken";
+    } catch ($e) { $how .= $e =~ /another host name/ ? " refused" : " " . $e; }
+    $a->close();
+    my scalar $d = open_one($argv[1], $argv[2], SSL_reuse_ctx => $a);
+    say($how . " " . $d->get_session_reused());
+    return 0;
+}

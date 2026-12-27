@@ -1,0 +1,43 @@
+# Leak test: Term::UI (lib/Term/UI.strada): questions, bars and spinners with
+# in-memory handles, errors included. The keys of a real terminal need a pty.
+use lib "lib";
+use Term::UI;
+
+my int $NOW = 0;
+
+func round(int $terminal) void {
+    my str $out = "";
+    my scalar $fh = core::open(\$out, "w");
+    my scalar $in = core::open_str("\nab\nabc\ny\nx\nn\npw\npw2\npw\npw\n9\n2\n1 x\n1-2\nnone\nlast\n", "r");
+    my scalar $ui = Term::UI->new(in => $in, out => $fh, terminal => $terminal, width => 40, clock => func () { $NOW += 30; return $NOW; });
+    my array @got = ();
+    push(@got, $ui->ask("漢字?", default => "x", check => qr/^...$/));
+    push(@got, $ui->confirm("Sure"), $ui->confirm("Sure"));
+    push(@got, $ui->password("Pw", repeat => 1, check => func ($p) { return length($p) > 1 ? "" : "Too short."; }));
+    push(@got, $ui->choose("One", ["a", ["b", "text"]], default => "a"));
+    push(@got, $ui->choose_many("Many", ["a", "b", "c"], default => ["c"], max => 2));
+    push(@got, $ui->choose_many("Many", ["a", "b", "c"], default => ["c"]));
+    if (join(",", @got) ne "abc,1,0,pw,b,a,b") { die("wrong answers: " . join(",", @got)); }
+    foreach my scalar $f (func () { $ui->ask("x", check => func ($a) { throw "own " . $a; }); }, func () { $ui->ask("x"); }, func () { $ui->confirm("x"); },
+            func () { $ui->password("x"); }, func () { $ui->choose("x", ["a", "b"]); }, func () { $ui->choose_many("x", ["a", "b"]); },
+            func () { $ui->choose("x", ["a", {}]); }, func () { $ui->choose("x", ["a"], default => "z"); }, func () { $ui->ask("x", no => [1]); },
+            func () { $ui->progress(total => "x"); }, func () { Term::UI->new(in => "x"); }) {
+        my int $threw = 0;
+        try { $f->(); } catch ($e) { $threw = 1; }
+        if (!$threw) { die("no exception"); }
+    }
+    my scalar $b = $ui->progress(label => "漢字\t", total => 20, unit => "bytes", interval => 50);
+    foreach my int $i (1 .. 20) { $b->add(); }
+    $b->say("x"); $b->total(30); $b->label("y"); $b->finish();
+    try { $b->add(); } catch ($e) { }
+    my scalar $s = $ui->spinner("s");
+    foreach my int $i (1 .. 9) { $s->tick(); }
+    $s->finish("ok");
+    my scalar $open = $ui->progress();        # never finished
+}
+
+func main() int {
+    foreach my int $i (1 .. 3) { round(0); round(1); }
+    say("ok");
+    return 0;
+}

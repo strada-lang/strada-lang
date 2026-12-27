@@ -1,0 +1,96 @@
+# Leak test: Net::FTP (replies, listings, get and put, errors on both sides,
+# aborted transfers, dropped objects)
+use lib "lib";
+use Net::FTP;
+use IO::Socket::IP;
+
+# What the server does in one session
+func serve(scalar $c) void {
+    core::signal("PIPE", "IGNORE");
+    my scalar $l = undef;
+    $c->print("220-x\r\n220 y\r\n");
+    while (defined(my $got = $c->getline())) {
+        my str $x = $got;
+        $x =~ s/\r?\n$//;
+        if ($x =~ /^PASV/) {
+            $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+            $c->print("227 (1,2,3,4," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")\r\n");
+        } elsif ($x =~ /^(NLST|MLSD|RETR|STOR)(?: (.*))?$/) {
+            my str $cmd = $1;
+            my str $file = defined($2) ? $2 : "";
+            if ($file eq "no") { $c->print("550 no\r\n"); next; }
+            $c->print("150 x\r\n");
+            my $d = $l->accept();
+            if ($cmd eq "STOR") {
+                if ($file ne "refuse") { while ($d->read_some(65536) ne "") { } }
+            } elsif ($cmd eq "RETR") {
+                $d->print("line\r\n" x 5000);
+            } else {
+                $d->print($cmd eq "MLSD" ? "type=file; a\r\ntype=file; ../b\r\n" : "a\r\nb\r\n");
+            }
+            $d->close();
+            $c->print($file eq "cut" || $file eq "refuse" ? "426 broke\r\n" : "226 ok\r\n");
+        } elsif ($x =~ /^RMD/) { $c->print("550 not empty\r\n");
+        } elsif ($x =~ /^USER/) { $c->print("331 p\r\n");
+        } elsif ($x =~ /^FEAT/) { $c->print("211-f\r\n SIZE\r\n MLST x\r\n211 e\r\n");
+        } elsif ($x =~ /^SIZE/) { $c->print("213 42\r\n");
+        } elsif ($x =~ /^MDTM/) { $c->print("213 20260101000000\r\n");
+        } elsif ($x =~ /^PWD/) { $c->print("257 \"/a\"\r\n");
+        } elsif ($x =~ /^SITE/) { $c->print("not ftp\r\n");
+        } else { $c->print("200 ok\r\n"); }
+    }
+}
+
+func main() int {
+    my $srv = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 5);
+    core::flush(STDOUT);
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        for (my int $i = 0; $i < 3; $i++) {
+            my $c = $srv->accept();
+            serve($c);
+        }
+        core::_exit(0);
+    }
+    my int $ok = 0;
+    for (my int $round = 0; $round < 3; $round++) {
+        my $f = Net::FTP->new("127.0.0.1", Port => $srv->sockport(), Timeout => 5, BlockSize => 1000);
+        $ok += $f->login("u", "p");
+        if ($f->pwd() eq "/a" && $f->size("x") == 42 && $f->mdtm("x") == 1767225600) { $ok++; }
+        my str $t = "";
+        if (defined($f->get("x", \$t)) && length($t) == 25000) { $ok++; }
+        if (!defined($f->get("cut", \$t)) && $f->errstr() eq "426 broke") { $ok++; }
+        if (!defined($f->get("no", \$t)) && !$f->ok()) { $ok++; }
+        if (!defined($f->get("x", "/nonexistent/x")) && $f->errstr() =~ /cannot write/) { $ok++; }
+        if (defined($f->put(\$t, "x"))) { $ok++; }
+        my str $big = "x" x 8000000;
+        if (!defined($f->put(\$big, "refuse"))) { $ok++; }
+        my @l = $f->ls();
+        my @m = $f->message();
+        if (scalar(@l) == 2 && scalar(@m) == 1) { $ok++; }
+        if ($f->rmdir("d", 1) == 0 && $f->errstr() =~ /outside/) { $ok++; }
+        my $d = $f->retr("x");
+        my str $b = "";
+        $d->read(\$b, 10);
+        try { $f->noop(); } catch ($e) { $ok++; }
+        try { $d->write("x"); } catch ($e) { $ok++; }
+        try { $f->cwd("a\nb"); } catch ($e) { $ok++; }
+        $d->abort();
+        $d = $f->retr("x");
+        if ($round == 1) {
+            # nothing is closed by hand
+            $f = undef;
+            try { $d->read(\$b, 10); } catch ($e) { $ok++; }
+            next;
+        }
+        $d->close();
+        if ($f->site("x") == 5 && $f->code() eq "421" && $f->noop() == 0) { $ok++; }
+        $f->close();
+    }
+    core::kill($pid, 15);
+    core::waitpid($pid, 0);
+    if (!defined(Net::FTP->new("127.0.0.1", Port => 1, Timeout => 1)) && Net::FTP::errstr() ne "") { $ok++; }
+    try { Net::FTP->new("x", Nope => 1); } catch ($e) { $ok++; }
+    say($ok == 44 ? "ok" : "not ok " . $ok);
+    return 0;
+}

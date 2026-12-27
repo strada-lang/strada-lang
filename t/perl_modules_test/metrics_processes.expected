@@ -1,0 +1,53 @@
+700
+2
+-- 5 + 3 + 3, the children have ended
+c_total 11
+g_each{pid="P"} 5
+g_max 5
+g_min 5
+g_sum 5
+h_bucket{le="+Inf"} 6
+h_bucket{le="0.1"} 3
+h_bucket{le="2"} 3
+h_count 6
+h_sum 11.3
+l_total{a="held"} 102
+l_total{a="tab	here \"q\" \\ \né"} 11
+l_total{a="w3"} 2
+l_total{a="w5"} 1
+s_count 3
+s_sum 11
+# HELP c_total c \\ "help"\nsecond line
+files 1, dead 1
+the same again 1
+-- one more runs
+c_total 18
+g_each{pid="C"} 7
+g_each{pid="P"} 5
+g_max 7
+g_min 5
+g_sum 12
+h_bucket{le="+Inf"} 8
+h_bucket{le="0.1"} 4
+h_bucket{le="2"} 4
+h_count 8
+h_sum 18.4
+l_total{a="held"} 102
+l_total{a="tab	here \"q\" \\ \né"} 18
+l_total{a="w3"} 2
+l_total{a="w5"} 1
+l_total{a="w7"} 1
+s_count 4
+s_sum 18
+c_total 18 g_each{pid} 5 g_max 5 g_min 5 g_sum 5 s_sum 18 s_count 4
+saved 1 0
+c_total 1018
+c_total 1028, removed 1
+c_total 1028 metrics_unreadable_files 12
+metrics_merge_conflicts{metric="c_total"} 1 metrics_merge_conflicts{metric="h"} 1
+h_bucket{le="7"} 1 h_bucket{le="+Inf"} 1 h_sum 1 h_count 1 metrics_merge_conflicts{metric="h"} 2
+h_count 1 s_sum 13 s_count 3
+0 0
+4 series, sum 18 k_total{a="_other_",b="_other_"} 5 k_total{a="n1",b="x"} 11
+Metrics: cannot write in DIR
+--- stderr ---

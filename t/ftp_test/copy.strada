@@ -1,0 +1,25 @@
+# copy PORT FILE BACK: FILE to a server in a new directory and back, through a
+# file, a handle and a reference; prints "ok"
+use lib "../../lib";
+use Net::FTP;
+
+func main(int $argc, array @argv) int {
+    my $f = Net::FTP->new("127.0.0.1:" . $argv[1], Timeout => 20);
+    if (!defined($f)) { die(Net::FTP::errstr() . "\n"); }
+    $f->login("user", "secret") or die($f->errstr() . "\n");
+    $f->binary();
+    $f->mkdir("x/y", 1) or die($f->errstr() . "\n");
+    $f->put($argv[2], "x/y/1") or die($f->errstr() . "\n");
+    my str $text = "";
+    $f->get("x/y/1", \$text) or die($f->errstr() . "\n");
+    $f->passive(0);
+    $f->put(\$text, "x/2") or die($f->errstr() . "\n");
+    my $fh = core::open($argv[3], "w");
+    $f->get("x/2", $fh) or die($f->errstr() . "\n");
+    core::close($fh);
+    $f->rmdir("x", 1) or die($f->errstr() . "\n");
+    my @left = $f->ls();
+    say(scalar(@left) == 1 && $f->ok() ? "ok" : "left: " . join(" ", @left));
+    $f->quit();
+    return 0;
+}

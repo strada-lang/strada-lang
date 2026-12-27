@@ -11391,6 +11391,16 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             }
             break;
         }
+        case BUILTIN_KEYS_COUNT: {
+            VMValue kh = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            int64_t kn = 0;
+            if (VM_IS_PTR(kh) && VM_PTR_TYPE(kh) == VM_OBJ_HASH) {
+                VM_AS_HASH(kh)->iter_pos = 0;   /* as keys() does */
+                kn = VM_AS_HASH(kh)->size;
+            }
+            SP_PUSH(VM_MAKE_INT(kn));
+            break;
+        }
         case BUILTIN_SCALAR_OF: {
             VMValue sv0 = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_ARRAY && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_ARRAY(sv0)->size));
@@ -12797,8 +12807,9 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 char buf[512];
                 const char *path = vm_path_cstr(args[0], buf, 512);
                 DIR *d = opendir(path);
+                if (!d) { SP_PUSH(VM_UNDEF_VAL); break; }   /* undef, as compiled */
                 VMArray *entries = vm_array_new(32);
-                if (d) {
+                {
                     struct dirent *ent;
                     while ((ent = readdir(d)) != NULL) {
                         if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0)
@@ -13196,7 +13207,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 char pbuf[256], sbuf[1024];
                 const char *pat = vm_to_cstr(args[0], pbuf, 256);
                 const char *str = vm_to_cstr(args[1], sbuf, 1024);
-                SP_PUSH(VM_MAKE_INT(fnmatch(pat, str, 0) == 0 ? 1 : 0));
+                SP_PUSH(VM_MAKE_INT(fnmatch(pat, str, FNM_PATHNAME) == 0 ? 1 : 0));
             } else SP_PUSH(VM_MAKE_INT(0));
             break;
         }

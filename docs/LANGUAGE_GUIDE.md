@@ -2480,7 +2480,7 @@ if ("2024-01-15" =~ /(\d{4})-(\d{2})-(\d{2})/) {
 }
 ```
 
-`$1`-`$9` are syntactic sugar for `captures()[N]`. They return `undef` if the group does not exist. Use `captures()` when you need `$0` (the full match) or programmatic index access.
+`$1`, `$2`, ... are syntactic sugar for `captures()[N]`. They return `undef` if the group does not exist. Use `captures()` when you need `$0` (the full match) or programmatic index access.
 
 ### The `/e` Modifier (Evaluate Replacement)
 
@@ -2499,7 +2499,7 @@ $csv =~ s/([^,]+)/uc($1)/eg;
 say($csv);  # "ALICE,30,NYC"
 ```
 
-The `/e` modifier works with `/g` for global replacement. Both `$1`-`$9` and the `captures()` function are available within the replacement expression.
+The `/e` modifier works with `/g` for global replacement. Both `$1`, `$2`, ... and the `captures()` function are available within the replacement expression.
 
 ### Transliteration (`tr///` / `y///`)
 
@@ -3188,6 +3188,11 @@ Each file under `lib/` starts with its reference; `stradadoc Jobs` shows it.
 | Module | For |
 |---|---|
 | `HTTP::Tiny` | HTTP requests (the client for new programs); proxies, IPv6, TLS with `use IO::Socket::SSL;` |
+| `CLI`, `Term::UI` | command-line programs with subcommands, help and shell completion; progress bars, questions and menus on a terminal |
+| `Validate` | checking forms, JSON and settings against a schema, with all errors |
+| `Metrics` | counters, gauges and histograms for Prometheus, also from several processes |
+| `File::Watch` | telling which files were created, changed or removed |
+| `Net::FTP` | files on FTP servers, with TLS |
 | `MIME::Lite`, `IMAP` | sending mail (TLS, STARTTLS), reading mail |
 | `S3`, `SFTP` | files on S3-compatible storage, and over ssh |
 | `Crypto`, `JWT`, `TOTP`, `OAuth2` | encryption and signatures, signed tokens, one-time codes, login through a provider |
@@ -4431,7 +4436,7 @@ See `docs/PERL_INTEGRATION.md` for comprehensive documentation on:
 | `split($pat, $str [, $limit])` | Split string (regex; trailing empty fields dropped, `" "` = whitespace) |
 | `capture($str, $pat)` | Extract captures |
 | `captures()` | Get captures from last `=~` match |
-| `$1`-`$9` | Capture group variables (sugar for `captures()[N]`) |
+| `$1`, `$2`, ... | Capture group variables (sugar for `captures()[N]`) |
 
 ### Utility Functions
 

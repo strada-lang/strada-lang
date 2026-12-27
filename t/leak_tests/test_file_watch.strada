@@ -1,0 +1,49 @@
+# Leak test: File::Watch (looks, patterns, closures, events, errors, a
+# callback and a rule that throw)
+use lib "lib";
+use File::Watch;
+use File::Temp;
+use File::Path;
+
+func main() int {
+    my str $dir = File::Temp::tempdir();
+    my int $ok = 0;
+    core::mkdir($dir . "/sub");
+    core::mkdir($dir . "/closed");
+    core::spew($dir . "/closed/x", "1");
+    my $w = File::Watch->new(path => [$dir, $dir . "/later"], settle => 0, interval => 0.01, follow => 1,
+        include => ["*.{c,h}", "sub", func (str $p, str $k) { return $k eq "link" ? 1 : 0; }], exclude => "/no/**/*.c");
+    my int $round = 0;
+    while ($round < 5) {
+        core::spew($dir . "/a.c", "x" x ($round + 1));
+        core::spew($dir . "/sub/b.h", "x" x ($round + 1));
+        core::symlink("..", $dir . "/sub/up");
+        core::chmod($dir . "/closed", 0);
+        $ok += scalar(my @e = $w->wait(0)) > 1 ? 1 : 0;
+        core::chmod($dir . "/closed", 448);
+        core::rename($dir . "/sub/b.h", $dir . "/sub/c.h");
+        foreach my $e ($w->wait(0)) {
+            if (exists($e->{"from"})) { $ok++; }
+        }
+        core::unlink($dir . "/a.c");
+        core::spew($dir . "/later", "1");
+        try {
+            $w->run(func ($e, $watch) { die("stop here " . $e->{"path"} . "\n"); });
+        } catch ($x) {
+            $ok++;
+        }
+        $ok += $w->run(func ($e, $watch) { $watch->stop(); }) == 1 ? 1 : 0;
+        $w->wait(0);
+        core::unlink($dir . "/later");
+        core::unlink($dir . "/sub/c.h");
+        $w->wait(0);
+        foreach my $bad (["path", undef], ["path", $dir, "include", ["*.c", "[x"]], ["path", $dir, "max_entries", 1],
+                ["path", $dir, "exclude", func ($p, $k) { die("rule\n"); }], ["nope", 1]) {
+            try { File::Watch->new(@{$bad}); } catch ($x) { $ok++; }
+        }
+        $round++;
+    }
+    File::Path::remove_tree($dir);
+    say($ok == 45 ? "ok" : "not ok " . $ok);
+    return 0;
+}

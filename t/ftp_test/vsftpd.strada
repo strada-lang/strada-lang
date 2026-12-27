@@ -1,0 +1,27 @@
+# vsftpd PORT CERT: a file to vsftpd and back over TLS, passive and active;
+# prints "ok ok"
+use lib "../../lib";
+use Net::FTP;
+use IO::Socket::SSL;
+
+func main(int $argc, array @argv) int {
+    my str $data = "line\n\0" x 50000;
+    my array @r = ();
+    foreach my int $passive (1, 0) {
+        my $f = Net::FTP->new("127.0.0.1", Port => $argv[1], Timeout => 10, Passive => $passive,
+            SSL_hostname => "localhost", SSL_ca_file => $argv[2]) or die(Net::FTP::errstr() . "\n");
+        $f->starttls() or die($f->errstr() . "\n");
+        $f->login() or die($f->errstr() . "\n");
+        $f->binary();
+        $f->cwd("up") or die($f->errstr() . "\n");
+        my str $back = "";
+        $f->put(\$data, "new") or die($f->errstr() . "\n");
+        $f->get("new", \$back) or die($f->errstr() . "\n");
+        my @names = $f->ls();
+        $f->delete("new") or die($f->errstr() . "\n");
+        push(@r, $back eq $data && join(" ", @names) eq "new" ? "ok" : "differs");
+        $f->quit();
+    }
+    say(join(" ", @r));
+    return 0;
+}

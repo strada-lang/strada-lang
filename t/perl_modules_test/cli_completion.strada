@@ -1,0 +1,50 @@
+# CLI (lib/CLI.strada): the bash completion script, run by bash itself. Each
+# line shows the words before the cursor and what bash was offered; names,
+# help texts and choices contain quotes, $(...) and backticks, which must
+# neither break the scripts nor run. The scripts for zsh and fish are only
+# checked for their quoting here.
+use CLI;
+
+func main() int {
+    my array @nasty = ("json", "a b", "it's", "\$(echo RUN >&2)", "`echo RUN >&2`", "*");
+    my scalar $app = CLI->new(name => "my-tool", version => "2", options => [
+            { name => "format", short => "F", type => "str", choices => \@nasty, help => "it's \$(echo RUN >&2) `echo RUN >&2`: [x]\nline" },
+            { name => "file", type => "str" }, { name => "level", type => "int" }, { name => "color" }],
+        commands => [{ name => "remote", aliases => ["r"], about => "it's: remote", commands => [
+                { name => "add", options => [{ name => "force", short => "f" }],
+                  args => [{ name => "kind", choices => ["ssh", "http"] }, { name => "path", rest => 1 }] },
+                { name => "remove", aliases => ["rm"], args => [{ name => "n", type => "int" }] }] },
+            { name => "report" }, CLI::completion_command()]);
+
+    # bash splits --a=b into three words, so both forms are tried
+    my str $driver = $app->completion("bash") . <<'EOT';
+t() {
+    COMP_WORDS=(my-tool "$@"); COMP_CWORD=$#; COMPREPLY=()
+    _my_tool
+    printf '[%s] ->' "$*"
+    if ((${#COMPREPLY[@]})); then printf ' <%s>' "${COMPREPLY[@]}"; fi
+    echo
+}
+t ""; t r; t rem; t remote ""; t r a; t remote add ""; t remote add s
+t remote add ssh cli_completion.s; t remote add ssh x cli_completion.s; t r rm ""
+t --f; t -; t remote add -; t -- --f; t report ""; t nosuch ""; t completion ""
+t --format ""; t --format =; t --format = js; t --format=j; t --format=a; t -F i; t -F json r
+t --file cli_completion.s; t --file = cli_completion.s; t --file=cli_completion.s; t --level ""
+t --color --file x --level 3 -F json remote --force add --f; t --file = x remote ad
+complete -p my-tool
+EOT
+    core::flush(STDOUT);
+    say("status " . core::system_argv("bash", ["--norc", "--noprofile", "-c", $driver]));
+
+    foreach my str $l (split(/\n/, $app->completion("zsh") . "\n" . $app->completion("fish"))) {
+        if ($l =~ /RUN/) { say(trim($l)); }
+    }
+    # The ready-made command prints the same text
+    my str $out = "";
+    my scalar $fh = core::open(\$out, "w");
+    my scalar $two = CLI->new(name => "two", out => $fh, commands => [CLI::completion_command()]);
+    say($two->run(["completion", "fish"]));
+    core::flush($fh);
+    say($out eq $two->completion("fish") ? "same" : "different: " . $out);
+    return 0;
+}

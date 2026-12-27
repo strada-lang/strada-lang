@@ -1,10 +1,10 @@
 #!/bin/bash
-# t_network_clients.sh: proxies, mail over TLS, IMAP, S3, SFTP
+# t_network_clients.sh: proxies, mail over TLS, IMAP, S3, SFTP, FTP
 #
 # Each runner skips (and passes) what it needs and does not find, and counts
 # as one test.
 
-for sv_name in http_proxy smtp_tls imap s3 sftp; do
+for sv_name in http_proxy smtp_tls imap s3 sftp ftp; do
     TOTAL=$((TOTAL + 1))
     sv_script="$SCRIPT_DIR/${sv_name}_test/run.sh"
     if [ ! -x "$sv_script" ]; then

@@ -1,0 +1,12 @@
+# Sends 150001 bytes and closes at once, without reading (run.sh)
+use lib "../../lib";
+use IO::Socket::IP;
+use IO::Socket::SSL;
+
+func main(int $argc, array @argv) int {
+    my scalar $s = IO::Socket::IP->new(PeerHost => "127.0.0.1", PeerPort => $argv[1], Timeout => 10);
+    IO::Socket::SSL->start_SSL($s, SSL_verify_mode => 0) or die(IO::Socket::SSL::errstr());
+    $s->print("x" x 150001);
+    $s->close();
+    return 0;
+}

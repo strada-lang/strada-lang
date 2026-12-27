@@ -1,0 +1,95 @@
+-- the program
+CLI: 'name' is missing
+CLI: new() takes name => value pairs
+CLI: the name 'a b' needs letters, digits, '-', '_' and '.' only
+CLI: the name 'a
+' needs letters, digits, '-', '_' and '.' only
+CLI: unknown key 'colour' in 't' (known: about args commands err name notes options options_first out run version width)
+CLI: 'name' is given twice
+CLI: 'options' must be an array reference
+CLI: 'run' must be a function
+CLI: 'out' must be a file handle
+CLI: 'width' must be a number of columns, 20 or more
+CLI: 'about' must be a string or a number
+CLI: option --version is defined twice (the program has a 'version')
+CLI: a level has 'args' or 'commands', not both
+-- options
+CLI: a hash reference is needed
+CLI: 'name' is missing
+CLI: the name '--x' needs letters, digits, '-', '_' and '.' only
+CLI: unknown key 'kind' in 'x' (known: choices default help name required short type value)
+CLI: option 'x': unknown type 'float' (flag, str, int, num, count or list)
+CLI: option 'x': 'short' must be one letter or digit
+CLI: option 'x': 'short' must be one letter or digit
+CLI: option 'x': a flag cannot be required
+CLI: option 'x': a flag takes no value
+CLI: option 'x': the default of a flag is 0 or 1
+CLI: option 'x': a flag has no choices
+CLI: option 'x': 'default' is not possible here
+CLI: option 'x': the default '7x' is not a whole number
+CLI: option 'x': a default must be a string or a number
+CLI: option 'x': the choice 'b' is not a whole number
+CLI: option 'x': 'choices' is empty
+CLI: option 'x': the default 'b' is not one of the choices
+CLI: option 'x': a required value has no default
+CLI: option 'x': the default of a list must be an array reference
+CLI: option 'x': the default 'b' is not one of the choices
+CLI: option --help is defined twice
+CLI: option --x is defined twice
+CLI: option -x is defined twice
+CLI: option --no-x is defined twice
+-- arguments
+CLI: argument 'x': unknown type 'flag' (str, int or num)
+CLI: unknown key 'short' in 'x' (known: choices default help name required rest type)
+CLI: argument 'x': 'default' is not possible here
+CLI: required argument 'b' comes after an optional one
+CLI: argument 'b' comes after the one that takes the rest
+CLI: the name 'a' is defined twice
+CLI: the name 'a' is defined twice
+-- commands
+CLI: a command: a hash reference is needed
+CLI: a command: 'name' is missing
+CLI: a command: unknown key 'version' in 'x' (known: about aliases args commands name notes options options_first run)
+CLI: command 'x' is defined twice
+CLI: command 'x': option --v is defined twice
+CLI: command 'x y': the name 'v' is defined twice
+accepted
+-- run
+[] 0
+[--n=3] 3
+[--n=255] 255
+[--n=256] throws CLI: the function of 't' must return an exit status from 0 to 255
+[--n=-1] throws CLI: the function of 't' must return an exit status from 0 to 255
+[nothing] 0
+[text] throws CLI: the function of 'text' must return an exit status from 0 to 255
+[die] throws own error
+[fail] 2
+  err t fail: --from is after --to
+Usage: t fail [options]
+Try 't fail --help'.
+
+[deep down 9] 9
+[deep] 2
+  err t deep: a command is needed: down
+Usage: t deep [options] COMMAND ...
+Try 't deep --help'.
+
+[deep down x] 2
+  err t deep down: argument X: 'x' is not a whole number
+Usage: t deep down [options] [X]
+Try 't deep down --help'.
+
+[--version] 0
+  out 6
+[nothing --help] 0
+  out 119
+[nope] 2
+  err t: unknown command 'nope'
+Usage: t [options] [COMMAND ...]
+Try 't --help'.
+
+CLI: command 'y': there is no 'run' function
+0 1.0 t
+CLI: there is no command 'deep up'
+CLI: there is completion for bash, zsh and fish, not for 'tcsh'
+--- stderr ---

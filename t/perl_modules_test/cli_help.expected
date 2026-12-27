@@ -1,0 +1,151 @@
+==== 80 
+Usage: store [options] --root DIR COMMAND ...
+
+Keeps files in a store and finds them again.
+A second line, which starts on a line of its own.
+
+Commands:
+  put, add, p  Store files.
+  find         Find them.
+
+Options:
+  -v, --verbose    say more (may be repeated)
+      --no-colour  colours in the output (default: on)
+  -r, --root DIR   the directory of the store, which must exist and be writable
+                   by the user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+  -h, --help       show this help
+      --version    show the version
+
+Examples:
+
+store put a.txt
+==== 80 put
+Usage: store put [options] --root DIR FILE [MORE...]
+
+Store files.
+
+Arguments:
+  FILE  what to store; 漢字 and é count as they are shown (required)
+  MORE
+
+Options:
+  -l, --level N  how hard to compress (one of: 1, 6, 9; default: 6)
+      --tag TAG  a label (default: new; may be repeated)
+  -h, --quiet
+      --help     show this help
+
+Options of every command:
+  -v, --verbose    say more (may be repeated)
+      --no-colour  colours in the output (default: on)
+  -r, --root DIR   the directory of the store, which must exist and be writable
+                   by the user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+==== 80 find
+Usage: store find [options] --root DIR [PATTERN]
+
+Find them.
+
+Arguments:
+  PATTERN  (default: *)
+
+Options:
+  -h, --help  show this help
+
+Options of every command:
+  -v, --verbose    say more (may be repeated)
+      --no-colour  colours in the output (default: on)
+  -r, --root DIR   the directory of the store, which must exist and be writable
+                   by the user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+==== 44 
+Usage: store [options] --root DIR
+        COMMAND ...
+
+Keeps files in a store and finds them again.
+A second line, which starts on a line of its
+own.
+
+Commands:
+  put, add, p  Store files.
+  find         Find them.
+
+Options:
+  -v, --verbose    say more (may be
+                   repeated)
+      --no-colour  colours in the output
+                   (default: on)
+  -r, --root DIR   the directory of the
+                   store, which must exist
+                   and be writable by the
+                   user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+  -h, --help       show this help
+      --version    show the version
+
+Examples:
+
+store put a.txt
+==== 44 put
+Usage: store put [options] --root DIR FILE
+        [MORE...]
+
+Store files.
+
+Arguments:
+  FILE  what to store; 漢字 and é count as
+        they are shown (required)
+  MORE
+
+Options:
+  -l, --level N  how hard to compress (one
+                 of: 1, 6, 9; default: 6)
+      --tag TAG  a label (default: new; may
+                 be repeated)
+  -h, --quiet
+      --help     show this help
+
+Options of every command:
+  -v, --verbose    say more (may be
+                   repeated)
+      --no-colour  colours in the output
+                   (default: on)
+  -r, --root DIR   the directory of the
+                   store, which must exist
+                   and be writable by the
+                   user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+==== 44 find
+Usage: store find [options] --root DIR
+        [PATTERN]
+
+Find them.
+
+Arguments:
+  PATTERN  (default: *)
+
+Options:
+  -h, --help  show this help
+
+Options of every command:
+  -v, --verbose    say more (may be
+                   repeated)
+      --no-colour  colours in the output
+                   (default: on)
+  -r, --root DIR   the directory of the
+                   store, which must exist
+                   and be writable by the
+                   user (required)
+      --a-very-long-name-for-an-option SOMETHING
+                   does little
+Usage: plain [options]
+
+Options:
+  -h, --help  show this help
+Usage: both [options] [COMMAND ...]
+--- stderr ---

@@ -1,0 +1,322 @@
+== late
+hello
+221 no end
+ 220 neither
+nor this
+end
+
+5
+== busy
+undef: 127.0.0.1: 421 too many
+== not ftp
+undef: 127.0.0.1: 421 [Net::FTP] Not an FTP reply
+== bad code
+undef: 127.0.0.1: 421 [Net::FTP] Not an FTP reply
+== gone
+undef: 127.0.0.1: 421 [Net::FTP] Connection closed
+== half a line
+undef: 127.0.0.1: 421 [Net::FTP] Connection closed
+== silent
+undef: 127.0.0.1: 421 [Net::FTP] Timeout
+== long line
+undef: 127.0.0.1: 421 [Net::FTP] Reply line too long
+== many lines
+undef: 127.0.0.1: 421 [Net::FTP] Reply too long
+== dripping
+undef: 127.0.0.1: 421 [Net::FTP] Timeout
+== no answer
+noop = 0; ok 0, 421; 421 [Net::FTP] Timeout
+pwd = undef; ok 0, 421; 421 [Net::FTP] Connection closed
+quit = 0; ok 0, 421; 421 [Net::FTP] Connection closed
+  C: NOOP
+== login
+acct = 1; ok 1, 230; 230 in
+refused = 0; ok 0, 530; 530 no
+at once = 1; ok 1, 230; 230 no password
+wrong = 0; ok 0, 530; 530 wrong|really
+  C: USER me
+  C: PASS pw
+  C: ACCT ac
+  C: USER you
+  C: USER anonymous
+  C: USER anonymous
+  C: PASS -anonymous@
+== names
+pwd = /a "b" c; ok 1, 257; 257 "/a ""b"" c" is it
+pwd = undef; ok 1, 257; 257 none
+rename = 1; ok 1, 250; 250 z
+rename = 0; ok 0, 550; 550 n
+cwd = 1; ok 1, 250; 250 up
+cwd = 1; ok 1, 250; 250 root
+AAII
+  C: PWD
+  C: PWD
+  C: RNFR a b
+  C: RNTO c
+  C: RNFR a
+  C: CDUP
+  C: CWD /
+  C: TYPE I
+  C: TYPE A
+== size, mdtm
+12345,7,undef,undef
+1709208001,undef,undef,0,undef
+  C: FEAT
+  C: SIZE a
+  C: SIZE a
+  C: SIZE a
+  C: SIZE a
+  C: MDTM a
+  C: MDTM a
+  C: MDTM a
+  C: MDTM a
+  C: MDTM a
+== supported
+1110
+0
+  C: FEAT
+  C: HELP ALLO
+  C: HELP HELP
+  C: HELP ALLX
+== mkdir
+made = /a/b; ok 1, 257; 257 "/a/b" made
+is there = /a//b/; ok 0, 550; 550 is
+  C: MKD a/b
+  C: MKD a
+  C: MKD a/b
+  C: MKD /a//b/
+  C: MKD /a
+  C: MKD /a/b
+  C: PWD
+  C: CWD /a//b/
+  C: CWD /
+== bad PASV
+retr = undef; ok 0, 426; bad reply to PASV
+retr = undef; ok 0, 426; bad reply to PASV
+retr = undef; ok 0, 426; bad reply to PASV
+retr = undef; ok 0, 426; bad reply to PASV
+list = 0; ok 0, 421; 421 [Net::FTP] Not an FTP reply
+  C: PASV
+  C: PASV
+  C: PASV
+  C: PASV
+  C: PASV
+  C: EPSV
+== bad EPSV
+retr = undef; ok 0, 426; bad reply to EPSV
+retr = undef; ok 0, 426; bad reply to EPSV
+retr = undef; ok 0, 426; bad reply to EPSV
+retr = undef; ok 0, 500; 500 b
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: EPSV
+== port closed
+retr = undef; ok 0, 426; data connection: Connection refused
+noop = 1; ok 1, 200; 200 ok
+  C: PASV
+  C: NOOP
+== get
+text one<LF>two<CR>three<CR><LF>four<CR> = SCALAR; ok 1, 226; 226 ok
+cut = undef; ok 0, 426; 426 broke
+text half = 1; ok 1, 226; 226 a|fine
+text [half] = 1; ok 1, 226; 226 empty
+[]
+  C: PASV
+  C: RETR a
+  C: PASV
+  C: RETR a
+  C: PASV
+  C: RETR a
+  C: PASV
+  C: RETR a
+== the end is missing
+get = undef; ok 0, 421; 421 [Net::FTP] Connection closed
+== listing broke off
+ls = 0; ok 0, 451; 451 disk
+a|b c = 2; ok 1, 226; 226 k
+dir = undef; ok 0, 451; 451 disk
+  C: PASV
+  C: NLST
+  C: PASV
+  C: NLST d
+  C: PASV
+  C: LIST
+== no data
+get = undef; ok 0, 426; data connection: Timeout
+noop = 1; ok 1, 200; 200 ok
+  C: PASV
+  C: RETR a
+  C: ABOR
+  C: NOOP
+== no 150
+retr = undef; ok 0, 550; 550 no
+retr = undef; ok 0, 426; no transfer after RETR
+retr = undef; ok 0, 426; no transfer after RETR
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+== restart refused
+get = undef; ok 0, 502; the server cannot restart a transfer (502 no REST)
+kept 1
+  C: PASV
+  C: REST 10
+  C: NOOP
+== blocks
+11111111
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+  C: PASV
+  C: RETR x
+== rmdir ../x
+rmdir = 0; ok 0, 426; the server listed a name outside of d
+  C: RMD d
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: NLST d
+== rmdir /etc/passwd
+rmdir = 0; ok 0, 426; the server listed a name outside of d
+  C: RMD d
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: NLST d
+== rmdir d/../../x
+rmdir = 0; ok 0, 426; the server listed a name outside of d
+  C: RMD d
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: NLST d
+== rmdir ok
+rmdir = 0; ok 0, 426; the server listed a name outside of d
+  C: RMD d
+  C: PASV
+  C: EPSV
+  C: PASV
+  C: NLST d
+  C: DELE d/ok
+== rmdir with MLSD
+rmdir = 0; ok 0, 426; the server listed a name outside of d/
+  C: RMD d/
+  C: PASV
+  C: MLSD d/
+  C: DELE d/a b
+== bottomless
+0 directories too deep: d 232
+  401 commands
+== stou
+one.1 one.1
+  C: PASV
+  C: STOU
+  D: content<CR><LF>
+== stou
+two.2 two.2
+  C: PASV
+  C: STOU
+  D: content<CR><LF>
+== stou
+three three
+  C: PASV
+  C: STOU
+  D: content<CR><LF>
+== stou
+? undef
+  C: PASV
+  C: STOU
+  D: content<CR><LF>
+== upload broke off
+put = undef; ok 0, 552; the data connection broke off (552 disk full)
+  C: PASV
+  C: STOR big
+== upload broke off
+put = undef; ok 0, 426; the data connection broke off
+  C: PASV
+  C: STOR big
+== upload stalls
+put = undef; ok 0, 426; data connection: Timeout
+  C: PASV
+  C: STOR big
+  C: ABOR
+== local files
+get = undef; ok 0, 426; cannot write no/such/file: No such file or directory
+get = undef; ok 0, 426; cannot write /dev/full: No space left on device
+put = undef; ok 0, 426; cannot read missing: No such file or directory
+cannot read DIR: Is a directory
+  C: TYPE I
+  C: PASV
+  C: RETR x
+  C: ABOR
+  C: PASV
+  C: RETR x
+== misuse
+LF: Net::FTP: CR, LF or NUL in an argument
+CR: Net::FTP: CR, LF or NUL in an argument
+NUL: Net::FTP: CR, LF or NUL in an argument
+password: Net::FTP: CR, LF or NUL in an argument
+ls: Net::FTP: CR, LF or NUL in an argument
+quot: Net::FTP: CR, LF or NUL in an argument
+site: Net::FTP: CR, LF or NUL in an argument
+empty: Net::FTP: delete() needs a name
+undef: Net::FTP: rename() needs a name
+type: Net::FTP: type() knows A and I
+restart: Net::FTP: the offset must be a whole number
+put a string: Net::FTP: the remote name is missing
+put a list: Net::FTP: put() needs a path, a file handle or a reference to a scalar
+get: Net::FTP: no file name in 'a/..'
+prot: Net::FTP: prot() needs TLS: call starttls() first
+starttls: Net::FTP: IO::Socket::SSL must be loaded for TLS: add 'use IO::Socket::SSL;' to the program
+busy: Net::FTP: NOOP while a transfer is open: call close() or abort() first
+write: Net::FTP: write() on a connection for reading
+read: Net::FTP: read() needs a reference to the buffer
+1a
+abort = 1; ok 1, 226; 226 two
+closed: Net::FTP: the data connection is closed
+0
+  C: PASV
+  C: RETR x
+  C: ABOR
+Prot: Net::FTP: unknown option 'Prot'
+Firewall: Net::FTP: Firewall is not supported
+LocalAddr: Net::FTP: LocalAddr is not supported
+SSL: Net::FTP: IO::Socket::SSL must be loaded for TLS: add 'use IO::Socket::SSL;' to the program
+Timeout: Net::FTP: Timeout must be a number of seconds
+BlockSize: Net::FTP: BlockSize must be 1 to 16777216
+Port: Net::FTP: Port must be 1 to 65535
+Port: Net::FTP: Port must be 1 to 65535
+Hash: Net::FTP: Hash must be a file handle or 1
+no host: Net::FTP: Host needs a name
+no host: Net::FTP: no host
+== debug
+10
+  C: USER me
+  C: PASS secret
+  C: PASS secret
+--- stderr ---
+Net::FTP<<< 220 x	y?[1m
+Net::FTP>>> USER me
+Net::FTP<<< 331 p
+Net::FTP>>> PASS ....
+Net::FTP<<< 230 in
+Net::FTP>>> PASS ....
+Net::FTP<<< 200 ok

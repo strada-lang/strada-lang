@@ -1,0 +1,766 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+File::Watch - tells which files were created, changed or removed
+
+=head1 SYNOPSIS
+
+    use File::Watch;
+
+    my $w = File::Watch->new(path => "src", include => ["*.c", "*.h", "stop"], exclude => ".git");
+    foreach my $e ($w->wait(10)) {              # at most 10 seconds
+        say($e->{"type"} . " " . $e->{"path"});    # changed src/main.c
+    }
+
+    $w->run(func ($e, $watch) {
+        say($e->{"type"} . " " . $e->{"path"});
+        if ($e->{"path"} eq "src/stop") { $watch->stop(); }
+    });
+
+=head1 DESCRIPTION
+
+Looks at files and directories again and again and reports the differences.
+It is written in Strada alone and works on every system and file system,
+network ones included. (There is no Perl module of this name.)
+
+It does not use inotify or another service of the system. The price is a look
+at every watched entry each C<interval>: see L</COST>.
+
+=head2 File::Watch->new(NAME => VALUE, ...)
+
+=over 4
+
+=item path
+
+Required: a file or directory, or an array reference of them. What is there now
+is the starting point. A path that does not exist yet is waited for. A
+path given here is followed when it is a symbolic link. A relative path is
+looked up from the current directory each time, so do not change directory
+while watching one.
+
+=item recursive
+
+1 (the default): directories below the given ones too. 0: only what is
+directly in them.
+
+=item include
+
+Which entries are reported: a pattern, a closure, or an array reference of
+them, any of which may agree. Default: all. Directories are searched
+whether they are reported or not. The given paths themselves are always
+reported.
+
+=item exclude
+
+Entries to leave out, in the same form. An excluded directory is not entered.
+Exclusion wins over inclusion.
+
+=item follow
+
+1: symbolic links are followed. Every directory is visited once, by its real path if
+that is below the same given path, so links in a circle are harmless. 0 (the default): a link is an entry
+of its own, which changes when it points elsewhere.
+
+=item interval
+
+Seconds between two looks, default 1. Fractions are allowed here and below.
+
+=item settle
+
+A difference is reported when it has stayed the same for this many
+seconds, default 0.5: a file that is still being written is reported once, at the
+end, and a file that comes and goes in the meantime is not reported. 0 reports
+at once.
+
+=item settle_max
+
+A file that never comes to rest, such as a busy log, is reported after this many
+seconds all the same, default 30, and again after as many.
+
+=item existing
+
+1: everything that is there at the start is reported as created by the first
+wait(). Default 0.
+
+=item max_entries
+
+More entries than this throw, default 1000000.
+
+=back
+
+Any other name is an error.
+
+=head2 Patterns
+
+C<*> any characters, C<?> one character, C<[a-z]> one of them, C<[!a-z]> none
+of them, C<{c,h}> alternatives, C<\> takes the next character as it is. None
+of them matches a C</>.
+A pattern without a C</> is compared with the name of an entry, wherever it
+is. A pattern with a C</> is compared with the path below the watched
+directory: C<"/build"> is the one at the top, C<"doc/*.txt"> the texts directly in doc,
+and C<**> stands for any number of directories (C<"src/**/*.c">). Names that
+begin with a dot are not special.
+
+A closure is called with the path and the kind and returns true or false. It
+is asked once for each path, not at every look.
+
+=head2 wait([SECONDS])
+
+Waits until something is to be reported and returns the events. After SECONDS it returns the
+empty list; without SECONDS it waits for ever. C<wait(0)> looks at once and never
+sleeps; otherwise the files are looked at every C<interval>
+seconds, however often wait() is called. Nothing that happens between two calls
+is lost, except what was undone in the meantime.
+
+An event is a hash reference:
+
+    type      "created", "changed", "removed" or "error"
+    path      the path, beginning with the watched path as it was given
+    kind      "file", "dir", "link" or "other" (a device, socket, pipe)
+    size      bytes, of the last known state when removed
+    mtime_ns  modification time in nanoseconds since 1970, likewise
+    from      the earlier path, when a created entry was renamed
+    error     the reason, for type "error"
+
+Removals come first, the contents of a directory before it, then the rest in the
+order of the paths, a directory before its contents.
+
+A file has changed when its modification time, size, inode or permissions did. Replacing
+a file by renaming another over it is a change. A directory changes only with its permissions;
+what happens in it is reported by itself. When a file becomes a directory, or the
+like, that is a removal and a creation.
+
+A rename is a removal and a creation. The event of the creation names the old
+path in C<from> if inode, size and modification time show that it is the same file, and
+both paths are watched.
+
+A directory that cannot be read, or an entry whose state cannot be asked for, gives one
+event of type C<"error"> until it can be read again. What was known in it is kept
+and not reported as removed. Those found by new() are in the first wait().
+
+=head2 run(CALLBACK [, SECONDS])
+
+Calls CALLBACK with each event and the File::Watch object, for ever or for about
+SECONDS, until stop(). Returns the number of calls. After stop(), or when
+CALLBACK throws, the events not yet handed over stay for the next run() or wait().
+
+=head2 stop()
+
+Ends run() after the present call, or wait(), which returns the empty list. May be
+called from the callback or a signal handler. If neither is running, the next one ends at once.
+
+=head2 count()
+
+The number of entries watched, as of the last look.
+
+=head1 COST
+
+One look needs one system call for each entry and a few for each directory.
+Measured with 10,000 files in 100 directories (local disk, everything cached, a
+slow virtual machine): a look took about 0.035 seconds compiled with -O2, 0.045 with
+-O0 and 0.055 in strada-interp; the whole test program needed 28 MB of memory, 53 in
+strada-interp. With the default interval that is about 4 percent of one core. On a network
+file system each of these calls may be a request to the server. Exclude what is not
+needed, or raise C<interval>.
+
+=head1 LIMITS
+
+Two writes within the resolution of the file system's clock (4 ms on Linux, 1 or 2 seconds
+on some others) that leave the size as it was look like one. With C<settle> above that
+the report comes after both; with 0 the second can be missed.
+
+A file changed and changed back, or created and removed, between two looks is not
+seen. Contents are never read. An input error in the middle of
+reading a directory looks like its end.
+
+=head1 SEE ALSO
+
+L<File::Find>, L<File::stat>, L<File::Glob>
+
+=cut
+
+package File::Watch;
+version "1.0.0";
+
+# An entry of the tables "known" (as reported) and "seen" (last look) is
+#   [SIGNATURE, KIND, SIZE, MTIME_NS, IDENTITY, REPORTED?]
+# Two looks at an unchanged entry have the same signature; the identity is
+# what a rename leaves as it is.
+
+private func bad(str $msg) void {
+    die("File::Watch: " . $msg . "\n");
+}
+
+private func millis(scalar $v, str $name, int $zero_ok) int {
+    my str $t = defined($v) && ref($v) eq "" ? "" . $v : "";
+    if ($t !~ /^([0-9]{1,9}(\.[0-9]*)?|\.[0-9]+)$/) {
+        bad($name . " must be a number of seconds");
+    }
+    my num $x = num($t);
+    if ($x == 0) {
+        if ($zero_ok == 0) { bad($name . " must be more than 0"); }
+        return 0;
+    }
+    my int $ms = int($x * 1000);
+    return $ms > 0 ? $ms : 1;
+}
+
+private func flag(scalar $v, str $name) int {
+    my str $t = defined($v) && ref($v) eq "" ? "" . $v : "?";
+    if ($t ne "0" && $t ne "1") { bad($name . " must be 0 or 1"); }
+    return int($t);
+}
+
+# File names are bytes; patterns are compared by character
+private func text(str $s) str {
+    return $s !~ /^[\x00-\x7f]*$/ && utf8::valid($s) ? core::pack("U0a*", $s) : $s;
+}
+
+# ---- patterns ----------------------------------------------------------
+
+# The alternatives of {a,b}, nested ones too
+private func braces(str $p, scalar $out) void {
+    my int $n = length($p);
+    my int $open = -1;
+    my int $depth = 0;
+    my int $from = 0;
+    my int $i = 0;
+    my array @parts = ();
+    while ($i < $n) {
+        my str $c = substr($p, $i, 1);
+        if ($c eq "\\") {
+            $i += 2;
+            next;
+        }
+        if ($c eq "{") {
+            if ($depth == 0) {
+                $open = $i;
+                $from = $i + 1;
+            }
+            $depth++;
+        } elsif ($c eq "}" && $depth > 0) {
+            $depth--;
+            if ($depth == 0) {
+                push(@parts, substr($p, $from, $i - $from));
+                foreach my str $alt (@parts) {
+                    braces(substr($p, 0, $open) . $alt . substr($p, $i + 1), $out);
+                }
+                return;
+            }
+        } elsif ($c eq "," && $depth == 1) {
+            push(@parts, substr($p, $from, $i - $from));
+            $from = $i + 1;
+        }
+        $i++;
+    }
+    if ($depth > 0) { bad("pattern without a closing }: " . $p); }
+    push(@{$out}, $p);
+    if (scalar(@{$out}) > 1000) { bad("a pattern with more than 1000 alternatives"); }
+}
+
+# One path component as tokens: a character, 0 (any one), 1 (any number),
+# or [NEGATED, LOW, HIGH, ...]
+private func compile_part(str $part) scalar {
+    my array @toks = ();
+    my int $n = length($part);
+    my int $i = 0;
+    while ($i < $n) {
+        my str $c = substr($part, $i, 1);
+        if ($c eq "*") {
+            push(@toks, ["*"]);
+        } elsif ($c eq "?") {
+            push(@toks, ["?"]);
+        } elsif ($c eq "[") {
+            my array @set = ("[", 0);
+            $i++;
+            if ($i < $n && substr($part, $i, 1) =~ /^[!^]$/) {
+                $set[1] = 1;
+                $i++;
+            }
+            my int $first = 1;
+            while (1) {
+                if ($i >= $n) { bad("pattern without a closing ]: " . $part); }
+                my str $lo = substr($part, $i, 1);
+                if ($lo eq "]" && $first == 0) { last; }
+                $first = 0;
+                if ($lo eq "\\" && $i + 1 < $n) {
+                    $i++;
+                    $lo = substr($part, $i, 1);
+                }
+                my str $hi = $lo;
+                if ($i + 2 < $n && substr($part, $i + 1, 1) eq "-" && substr($part, $i + 2, 1) ne "]") {
+                    $i += 2;
+                    $hi = substr($part, $i, 1);
+                    if ($hi eq "\\" && $i + 1 < $n) {
+                        $i++;
+                        $hi = substr($part, $i, 1);
+                    }
+                }
+                push(@set, ord($lo), ord($hi));
+                $i++;
+            }
+            push(@toks, \@set);
+        } else {
+            if ($c eq "\\") {
+                $i++;
+                if ($i >= $n) { bad("pattern that ends in \\: " . $part); }
+                $c = substr($part, $i, 1);
+            }
+            push(@toks, ["c", $c]);
+        }
+        $i++;
+    }
+    return \@toks;
+}
+
+private func fits(scalar $t, str $c) int {
+    my str $k = $t->[0];
+    if ($k eq "c") { return $c eq $t->[1] ? 1 : 0; }
+    if ($k eq "?") { return 1; }
+    my int $code = ord($c);
+    my int $n = scalar(@{$t});
+    my int $i = 2;
+    while ($i < $n) {
+        if ($code >= $t->[$i] && $code <= $t->[$i + 1]) { return $t->[1] == 1 ? 0 : 1; }
+        $i += 2;
+    }
+    return $t->[1];
+}
+
+# A component against a name. After a mismatch only the last star is
+# retried, so the time is at most the product of the two lengths.
+private func part_match(scalar $toks, str $name) int {
+    my int $nt = scalar(@{$toks});
+    my int $nn = length($name);
+    my int $ti = 0;
+    my int $ni = 0;
+    my int $star = -1;
+    my int $mark = 0;
+    while ($ni < $nn) {
+        if ($ti < $nt && $toks->[$ti]->[0] eq "*") {
+            $star = $ti;
+            $mark = $ni;
+            $ti++;
+        } elsif ($ti < $nt && fits($toks->[$ti], substr($name, $ni, 1)) == 1) {
+            $ti++;
+            $ni++;
+        } elsif ($star >= 0) {
+            $mark++;
+            $ni = $mark;
+            $ti = $star + 1;
+        } else {
+            return 0;
+        }
+    }
+    while ($ti < $nt && $toks->[$ti]->[0] eq "*") { $ti++; }
+    return $ti == $nt ? 1 : 0;
+}
+
+# The same one level up: components against names, "**" is the star
+private func path_match(scalar $parts, scalar $names) int {
+    my int $np = scalar(@{$parts});
+    my int $nn = scalar(@{$names});
+    my int $pi = 0;
+    my int $ni = 0;
+    my int $star = -1;
+    my int $mark = 0;
+    while ($ni < $nn) {
+        if ($pi < $np && ref($parts->[$pi]) eq "") {
+            $star = $pi;
+            $mark = $ni;
+            $pi++;
+        } elsif ($pi < $np && part_match($parts->[$pi], $names->[$ni]) == 1) {
+            $pi++;
+            $ni++;
+        } elsif ($star >= 0) {
+            $mark++;
+            $ni = $mark;
+            $pi = $star + 1;
+        } else {
+            return 0;
+        }
+    }
+    while ($pi < $np && ref($parts->[$pi]) eq "") { $pi++; }
+    return $pi == $np ? 1 : 0;
+}
+
+# A list of rules: a closure, or { whole => 0/1, parts => [...] }
+private func rules(scalar $v, str $name) scalar {
+    my array @given = ref($v) eq "ARRAY" ? @{$v} : ($v);
+    my array @out = ();
+    if (scalar(@given) == 0) { bad($name . " is an empty list"); }
+    foreach my $g (@given) {
+        if (ref($g) eq "CODE") {
+            push(@out, $g);
+            next;
+        }
+        if (!defined($g) || ref($g) ne "" || "" . $g eq "") {
+            bad($name . " must be a pattern, a closure or an array reference of them");
+        }
+        my array @alts = ();
+        braces(text("" . $g), \@alts);
+        foreach my str $p (@alts) {
+            if ($p eq "" || $p =~ m{/$} || $p =~ m{//}) { bad("bad pattern for " . $name . ": " . $g); }
+            my int $whole = index($p, "/") >= 0 ? 1 : 0;
+            $p =~ s/^\///;
+            my array @parts = ();
+            foreach my str $part (split(/\//, $p)) {
+                push(@parts, $whole == 1 && $part eq "**" ? "**" : compile_part($part));
+            }
+            push(@out, { "whole" => $whole, "parts" => \@parts });
+        }
+    }
+    return \@out;
+}
+
+private func agrees(scalar $rules, str $path, str $rel, str $file, str $kind) int {
+    my str $name = text($file);
+    foreach my $r (@{$rules}) {
+        if (ref($r) eq "CODE") {
+            if ($r->($path, $kind)) { return 1; }
+        } elsif ($r->{"whole"} == 0) {
+            if (part_match($r->{"parts"}->[0], $name) == 1) { return 1; }
+        } else {
+            my array @names = split(/\//, text($rel));
+            if (path_match($r->{"parts"}, \@names) == 1) { return 1; }
+        }
+    }
+    return 0;
+}
+
+# ---- the object --------------------------------------------------------
+
+func new(scalar $class, scalar ...@args) scalar {
+    if (scalar(@args) % 2 == 1) { bad("new() takes NAME => VALUE pairs"); }
+    my hash %a = @args;
+    foreach my str $k (keys(%a)) {
+        if ($k !~ /^(path|recursive|include|exclude|follow|interval|settle|settle_max|existing|max_entries)$/) {
+            bad("unknown option '" . $k . "'");
+        }
+    }
+    my array @roots = ();
+    my scalar $p = exists($a{"path"}) ? $a{"path"} : undef;
+    foreach my $one (ref($p) eq "ARRAY" ? @{$p} : ($p)) {
+        if (!defined($one) || ref($one) ne "" || "" . $one eq "") {
+            bad("path must be a path or an array reference of paths");
+        }
+        my str $r = "" . $one;
+        if (index($r, core::byte(0)) >= 0) { bad("a path with a NUL byte"); }
+        $r =~ s/\/+$//;
+        push(@roots, $r eq "" ? "/" : $r);
+    }
+    if (scalar(@roots) == 0) { bad("path is an empty list"); }
+    my str $max = exists($a{"max_entries"}) && defined($a{"max_entries"}) ? "" . $a{"max_entries"} : (exists($a{"max_entries"}) ? "" : "1000000");
+    if ($max !~ /^[1-9][0-9]{0,11}$/) { bad("max_entries must be a whole number above 0"); }
+    my scalar $self = {
+        "roots" => \@roots,
+        "recursive" => exists($a{"recursive"}) ? flag($a{"recursive"}, "recursive") : 1,
+        "follow" => exists($a{"follow"}) ? flag($a{"follow"}, "follow") : 0,
+        "include" => exists($a{"include"}) ? rules($a{"include"}, "include") : undef,
+        "exclude" => exists($a{"exclude"}) ? rules($a{"exclude"}, "exclude") : undef,
+        "interval" => exists($a{"interval"}) ? millis($a{"interval"}, "interval", 0) : 1000,
+        "settle" => exists($a{"settle"}) ? millis($a{"settle"}, "settle", 1) : 500,
+        "settle_max" => exists($a{"settle_max"}) ? millis($a{"settle_max"}, "settle_max", 0) : 30000,
+        "max" => int($max),
+        "known" => {},          # what the caller has been told
+        "seen" => {},           # the last look
+        "left_out" => {},       # excluded paths, with their kind
+        "pending" => {},        # path => [SIGNATURE, SINCE, FIRST]
+        "unread" => {},         # path => reason
+        "queue" => [],
+        "next" => 0,
+        "stop" => 0,
+    };
+    if ($self->{"settle_max"} < $self->{"settle"}) { bad("settle_max must not be less than settle"); }
+    bless($self, ref($class) ne "" ? ref($class) : "" . $class);
+    my int $existing = exists($a{"existing"}) ? flag($a{"existing"}, "existing") : 0;
+    look($self);
+    if ($existing == 1) {
+        compare($self, 1);
+    } else {
+        $self->{"known"} = { %{$self->{"seen"}} };
+        $self->{"next"} = core::mono_ms() + $self->{"interval"};
+    }
+    return $self;
+}
+
+func count(scalar $self) int {
+    return scalar(keys(%{$self->{"seen"}}));
+}
+
+func stop(scalar $self) void {
+    $self->{"stop"} = 1;
+}
+
+private func entry(scalar $st) scalar {
+    my int $mode = $st->{"mode"};
+    my int $fmt = $mode & 61440;
+    my str $kind = $fmt == 32768 ? "file" : ($fmt == 16384 ? "dir" : ($fmt == 40960 ? "link" : "other"));
+    my str $id = $st->{"dev"} . ":" . $st->{"ino"} . ":" . $st->{"size"} . ":" . $st->{"mtime_ns"};
+    return [$fmt == 16384 ? "d" . $mode : $id . ":" . $mode, $kind, $st->{"size"}, $st->{"mtime_ns"}, $id, 1, $st->{"dev"} . ":" . $st->{"ino"}];
+}
+
+# One look at everything: fills "seen". Nothing in the object changes
+# before the end, so that a closure may throw.
+private func look(scalar $self) void {
+    my scalar $old = $self->{"seen"};
+    my scalar $old_out = $self->{"left_out"};
+    my scalar $include = $self->{"include"};
+    my scalar $exclude = $self->{"exclude"};
+    my int $follow = $self->{"follow"};
+    my int $max = $self->{"max"};
+    my int $n = 0;
+    my hash %now = ();
+    my hash %out = ();
+    my hash %unread = ();
+    my hash %walked = ();       # directories: by path, and with follow by inode
+    foreach my str $root (@{$self->{"roots"}}) {
+        my scalar $st = core::stat($root);
+        my int $en = defined($st) ? 0 : core::errno();
+        if (!defined($st)) {
+            $st = core::lstat($root);       # a link that leads nowhere
+        }
+        if (!defined($st)) {
+            if ($en != 2 && $en != 20) { $unread{$root} = core::strerror($en); }
+            next;
+        }
+        if (!exists($now{$root})) {
+            $n++;
+        }
+        my scalar $re = entry($st);
+        $now{$root} = $re;
+        my str $prefix = $root eq "/" ? "/" : $root . "/";
+        my int $plen = core::byte_length($prefix);
+        my array @todo = ();
+        my array @links = ();
+        if ($re->[1] eq "dir") { push(@todo, [$root, $re->[6]]); }
+        while (scalar(@todo) > 0 || scalar(@links) > 0) {
+            if (scalar(@todo) == 0) {
+                # directories behind links come last, in a fixed order
+                @todo = sort { $a->[0] cmp $b->[0]; } @links;
+                @links = ();
+                @todo = reverse(@todo);
+            }
+            my scalar $item = pop(@todo);
+            my str $dir = $item->[0];
+            if (exists($walked{$dir}) || ($follow == 1 && exists($walked{"\n" . $item->[1]}))) { next; }
+            $walked{$dir} = 1;
+            if ($follow == 1) { $walked{"\n" . $item->[1]} = 1; }
+            my scalar $dh = core::opendir($dir);
+            if (!defined($dh)) {
+                $en = core::errno();
+                if ($en != 2 && $en != 20) { $unread{$dir} = core::strerror($en); }
+                next;
+            }
+            my str $base = $dir eq "/" ? "/" : $dir . "/";
+            while (defined(my $nm = core::readdir_next($dh))) {
+                my str $name = "" . $nm;
+                if ($name eq "." || $name eq "..") { next; }
+                my str $path = $base . $name;
+                my int $is_link = 0;
+                $st = core::lstat($path);
+                if (!defined($st)) {
+                    $en = core::errno();
+                    if ($en != 2 && $en != 20) { $unread{$path} = core::strerror($en); }
+                    next;
+                }
+                if ($follow == 1 && ($st->{"mode"} & 61440) == 40960) {
+                    my scalar $behind = core::stat($path);
+                    if (defined($behind)) {
+                        $st = $behind;
+                        $is_link = 1;
+                    }
+                }
+                my scalar $e = entry($st);
+                my str $kind = $e->[1];
+                # the rules are asked once for a path, as long as it is of one kind
+                my scalar $was = exists($old->{$path}) ? $old->{$path} : undef;
+                if (defined($was) && $was->[1] eq $kind) {
+                    $e->[5] = $was->[5];
+                } elsif (exists($old_out->{$path}) && $old_out->{$path} eq $kind) {
+                    $out{$path} = $kind;
+                    next;
+                } elsif (defined($exclude) || defined($include)) {
+                    my str $rel = core::byte_substr($path, $plen, core::byte_length($path) - $plen);
+                    if (defined($exclude) && agrees($exclude, $path, $rel, $name, $kind) == 1) {
+                        $out{$path} = $kind;
+                        next;
+                    }
+                    if (defined($include)) { $e->[5] = agrees($include, $path, $rel, $name, $kind); }
+                }
+                if (!exists($now{$path})) {
+                    $now{$path} = $e;
+                    $n++;
+                    if ($n > $max) { bad("more than " . $max . " entries (max_entries)"); }
+                }
+                if ($kind eq "dir" && $self->{"recursive"} == 1) {
+                    if ($is_link == 1) {
+                        push(@links, [$path, $e->[6]]);
+                    } else {
+                        push(@todo, [$path, $e->[6]]);
+                    }
+                }
+            }
+            core::closedir($dh);
+        }
+    }
+    # what cannot be seen at present is as it was
+    if (scalar(keys(%unread)) > 0) {
+        foreach my str $path (keys(%{$old})) {
+            if (exists($now{$path})) { next; }
+            my str $up = $path;
+            while (1) {
+                if (exists($unread{$up})) {
+                    $now{$path} = $old->{$path};
+                    last;
+                }
+                my int $cut = rindex($up, "/");
+                if ($cut < 0 || $up eq "/") { last; }
+                $up = $cut == 0 ? "/" : substr($up, 0, $cut);
+            }
+        }
+    }
+    my scalar $before = $self->{"unread"};
+    foreach my str $path (sort(keys(%unread))) {
+        if (!exists($before->{$path})) {
+            my scalar $e = exists($now{$path}) ? $now{$path} : [undef, "other", 0, 0];
+            push(@{$self->{"queue"}}, { "type" => "error", "path" => $path, "kind" => $e->[1], "size" => $e->[2], "mtime_ns" => $e->[3], "error" => $unread{$path} });
+        }
+    }
+    $self->{"unread"} = \%unread;
+    $self->{"left_out"} = \%out;
+    $self->{"seen"} = \%now;
+}
+
+private func event(str $type, str $path, scalar $e) scalar {
+    return { "type" => $type, "path" => $path, "kind" => $e->[1], "size" => $e->[2], "mtime_ns" => $e->[3] };
+}
+
+# What differs between "known" and "seen" and has settled goes to the queue
+private func compare(scalar $self, int $at_once) void {
+    my scalar $known = $self->{"known"};
+    my scalar $seen = $self->{"seen"};
+    my scalar $was = $self->{"pending"};
+    my int $now = core::mono_ms();
+    my int $settle = $at_once == 1 ? 0 : $self->{"settle"};
+    my int $next = $now + $self->{"interval"};
+    my array @diff = ();
+    my int $same = 0;
+    foreach my str $path (keys(%{$seen})) {
+        if (exists($known->{$path})) {
+            $same++;
+            if ($known->{$path}->[0] eq $seen->{$path}->[0]) {
+                # (the time of a directory is not reported, but renames need it)
+                if ($seen->{$path}->[1] eq "dir") { $known->{$path} = $seen->{$path}; }
+                next;
+            }
+        }
+        push(@diff, $path);
+    }
+    if ($same < scalar(keys(%{$known}))) {
+        foreach my str $path (keys(%{$known})) {
+            if (!exists($seen->{$path})) { push(@diff, $path); }
+        }
+    }
+    my hash %pending = ();
+    my array @gone = ();
+    my array @new = ();
+    foreach my str $path (@diff) {
+        my str $sig = exists($seen->{$path}) ? $seen->{$path}->[0] : "";
+        my int $since = $now;
+        my int $first = $now;
+        if (exists($was->{$path})) {
+            $first = $was->{$path}->[2];
+            if ($was->{$path}->[0] eq $sig) { $since = $was->{$path}->[1]; }
+        }
+        my int $due = $since + $settle;
+        if ($first + $self->{"settle_max"} < $due) { $due = $first + $self->{"settle_max"}; }
+        if ($due > $now) {
+            $pending{$path} = [$sig, $since, $first];
+            if ($due < $next) { $next = $due; }
+            next;
+        }
+        if (exists($known->{$path}) && ($sig eq "" || $known->{$path}->[1] ne $seen->{$path}->[1])) { push(@gone, $path); }
+        if ($sig ne "") { push(@new, $path); }
+    }
+    my hash %by_id = ();
+    foreach my str $path (reverse(sort(@gone))) {
+        my scalar $e = $known->{$path};
+        $by_id{$e->[1] . $e->[4]} = $path;
+        if ($e->[5]) { push(@{$self->{"queue"}}, event("removed", $path, $e)); }
+        delete($known->{$path});
+    }
+    foreach my str $path (sort(@new)) {
+        my scalar $e = $seen->{$path};
+        my int $is_new = exists($known->{$path}) ? 0 : 1;
+        if ($e->[5]) {
+            my scalar $ev = event($is_new == 1 ? "created" : "changed", $path, $e);
+            if ($is_new == 1 && exists($by_id{$e->[1] . $e->[4]})) { $ev->{"from"} = $by_id{$e->[1] . $e->[4]}; }
+            push(@{$self->{"queue"}}, $ev);
+        }
+        $known->{$path} = $e;
+    }
+    $self->{"pending"} = \%pending;
+    $self->{"next"} = $next;
+}
+
+# Waits until the queue holds something, stop() was called (0) or the time
+# is up (0). $until: a time of core::mono_ms, -1 for never.
+private func fill(scalar $self, int $until, int $look_now) int {
+    while ($self->{"stop"} == 0) {
+        if (scalar(@{$self->{"queue"}}) > 0) { return 1; }
+        my int $now = core::mono_ms();
+        if ($look_now == 1 || $now >= $self->{"next"}) {
+            look($self);
+            compare($self, 0);
+            if ($look_now == 1) { return scalar(@{$self->{"queue"}}) > 0 ? 1 : 0; }
+            next;
+        }
+        if ($until >= 0 && $now >= $until) { return 0; }
+        my int $ms = $self->{"next"} - $now;
+        if ($until >= 0 && $until - $now < $ms) { $ms = $until - $now; }
+        core::usleep(($ms > 250 ? 250 : $ms) * 1000);
+    }
+    $self->{"stop"} = 0;
+    return 0;
+}
+
+func wait(scalar $self, scalar $seconds = undef) array {
+    my int $ms = defined($seconds) ? millis($seconds, "the time to wait", 1) : -1;
+    if (fill($self, $ms < 0 ? -1 : core::mono_ms() + $ms, $ms == 0 ? 1 : 0) == 0) { return (); }
+    my scalar $got = $self->{"queue"};
+    $self->{"queue"} = [];
+    return @{$got};
+}
+
+func run(scalar $self, scalar $callback, scalar $seconds = undef) int {
+    if (ref($callback) ne "CODE") { bad("run() needs a closure"); }
+    my int $ms = defined($seconds) ? millis($seconds, "the time to run", 1) : -1;
+    my int $until = $ms < 0 ? -1 : core::mono_ms() + $ms;
+    my int $calls = 0;
+    while (fill($self, $until, $ms == 0 && $calls == 0 ? 1 : 0) == 1) {
+        while (scalar(@{$self->{"queue"}}) > 0 && $self->{"stop"} == 0) {
+            my scalar $e = shift(@{$self->{"queue"}});
+            $calls++;
+            $callback->($e, $self);
+        }
+        if ($self->{"stop"} == 0 && $until >= 0 && core::mono_ms() >= $until) { last; }
+    }
+    return $calls;
+}

@@ -1,0 +1,1041 @@
+/*
+ This file is part of the Strada Language (https://github.com/strada-lang/strada-lang).
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Validate - check untrusted input against a schema
+
+=head1 SYNOPSIS
+
+    use Validate;
+    use JSON;
+
+    my scalar $order = Validate->new({
+        type => "hash",
+        fields => {
+            email => { type => "email", required => 1 },
+            note  => { type => "str", max => 200, default => "" },
+            items => { type => "array", required => 1, min => 1, max => 50, items => {
+                type => "hash",
+                fields => {
+                    sku   => { type => "str", required => 1, pattern => qr/\A[A-Z]{2}[0-9]+\z/ },
+                    price => { type => "num", required => 1, min => 0 }
+                }
+            } }
+        }
+    });
+
+    my scalar $r = $order->check(JSON::decode('{"email":"ann@example.com","items":[{"sku":"AB1","price":-2}]}'));
+    if ($r->ok()) {
+        my scalar $data = $r->value();       # a new structure: only what was checked
+    } else {
+        foreach my scalar $e (@{$r->errors()}) {
+            say($e->{"path"} . " " . $e->{"message"} . " (" . $e->{"code"} . ")");
+        }                                    # items[0].price must be at least 0 (min)
+    }
+
+    # a form: every value arrives as text
+    my scalar $signup = Validate->form({
+        name  => { type => "str", required => 1, max => 40 },
+        age   => { type => "int", min => 18 },
+        news  => { type => "bool", default => 0 },
+        pass  => { type => "str", required => 1, min => 8 },
+        again => { type => "str", required => 1, same_as => "pass" }
+    });
+    my scalar $f = $signup->check({ name => " Ann ", age => "42", pass => "correct horse", again => "correct horse" });
+    say($f->value()->{"age"} + 1);           # 43
+
+=head1 DESCRIPTION
+
+A schema is a hash that describes one value. C<new> reads it once and throws
+when anything in it is wrong; the validator can then be used any number of
+times, from any thread. C<check> goes through the input, collects every error,
+and never changes the input. The result is built anew and shares no array or
+hash with the input.
+
+Nothing is converted unless the schema says C<< convert => 1 >>: C<"42"> is not
+an C<int>, and 42 is not a C<str>.
+
+=head2 Calls
+
+    Validate->new(SCHEMA, NAME => VALUE, ...)
+    Validate->form(FIELDS, NAME => VALUE, ...)
+        the schema of a hash with these FIELDS and the settings for forms:
+        convert => 1, trim => 1, blank => "missing"
+
+    messages => {...}    other texts, see MESSAGES
+    types => {...}       schemas by name, see NAMED TYPES
+    max_errors => 100    stop after this many errors
+    max_depth => 32      arrays and hashes inside each other (at most 200)
+    max_values => 100000 values looked at in one check
+
+    $v->check(INPUT)          a result
+    $v->check_form(LISTS)     the same for a hash of name => [texts], as
+                              HTTP::Server::parse_pairs() returns: a field that
+                              is not an array and was sent twice is an error
+    $v->value(INPUT)          the checked value; throws a text with all errors
+    $v->with_messages(M)      a validator for the same schema with other texts
+
+    $r->ok()                  1 or 0
+    $r->value()               the checked value; throws when ok() is 0
+    $r->errors()              list of { path, code, message, ... }, in the order
+                              of the schema
+    $r->error(PATH)           the first message for this path, or undef
+    $r->messages()            { path => [messages] }
+    $r->text()                all errors in one line
+
+A path is written C<items[2].price>; the whole value is C<"">. A key that is not
+a plain name is quoted (C<headers["x y"]>), and cut after 60 characters. An
+error also holds the numbers of the rule that failed (C<min>, C<max>).
+
+=head2 Types
+
+    str        text
+    int        a whole number that fits 64 bits (2.0 is one)
+    num        a number, not infinite
+    bool       a JSON true or false. The result is one too: it counts as 1 or 0
+               in Strada and JSON::encode writes true or false.
+    array      items => SCHEMA is needed
+    hash       fields => { name => SCHEMA }, or values => SCHEMA for any key,
+               or both (values then describes the keys that fields does not name)
+    any        everything but objects, functions and other references
+    email      ann@example.com: no quoted names, ASCII only, a dot in the domain
+               (xn-- names pass; whether the top level exists is not checked)
+    url        absolute, http or https (schemes => ["ftp", ...] for others);
+               no user name or password in it, ASCII only. Also refused: a
+               host with "_" or a dot at the end or of numbers only that is no
+               IPv4 address, an empty port, an address with a zone (%eth0)
+    uuid       8-4-4-4-12 hexadecimal digits
+    date       2026-12-31, a day that exists
+    datetime   RFC 3339: 2026-12-31T23:59:59.5+01:00 or ...Z. No leap second.
+    ip         IPv4 or IPv6 address; version => 4 or 6 for one of them
+    host       a host name, one label is enough; ip => 1: an address too
+
+A type name alone is a short schema: C<< items => "int" >>.
+
+=head2 Rules
+
+    required => 1       the field must be there (without it a field that is
+                        missing is left out of the result)
+    default => VALUE    used for a missing field. A function is called for each
+                        use. VALUE must pass the field's own rules.
+    nullable => 1       undef (JSON null) is allowed
+    min, max            a number's value; the length of a str, email, url or
+                        host in characters; how many entries in an array or
+                        hash; the first and last date or datetime
+    pattern => REGEX    text must match. Write \A and \z around it: a pattern
+                        matches anywhere, and $ allows a newline at the end.
+    one_of => [...]     the allowed values (bool: 1 for true, 0 for false)
+    same_as => "FIELD"  equal to another field of the same hash and type
+    key_pattern => REGEX    with values: what a key must match
+    control => 1        str: allow control characters (without it only tab,
+                        newline and carriage return)
+    check => FUNC       FUNC(VALUE) is called when everything else about the
+                        value is right. It returns undef or "" when the value
+                        is good, or the message, or [CODE, MESSAGE], or for a
+                        hash [CODE, MESSAGE, FIELD].
+    message => TEXT     replaces every message about this value
+
+These settings hold for a value and everything inside it, until a schema further
+in says otherwise:
+
+    convert => 1        take text for int, num and bool. An int is digits with
+                        an optional "-"; a num is that with a fraction or an
+                        exponent; a bool is true, on, yes, 1 or false, off, no,
+                        0. Nothing may stand around them: "42abc" and "" fail.
+    trim => 1           remove spaces, tabs and newlines around a text first
+    blank => "missing"  an empty text counts as a field that is not there
+    unknown => ...      "error" (the default), "drop", or "keep": what to do
+                        with a key that fields does not name. A kept value is
+                        copied without a check.
+
+Text that arrives as UTF-8 bytes (a form, a file) becomes characters; bytes that
+are not UTF-8 are an error.
+
+=head2 Named types
+
+    my scalar $tree = Validate->new("node", types => {
+        node => { type => "hash", fields => {
+            name => { type => "str", required => 1 },
+            kids => { type => "array", items => "node" }
+        } }
+    });
+
+A named type may use itself. Where it is used, only C<required>, C<default>,
+C<nullable>, C<check> and C<message> can be added. Settings come from the schema
+given to C<new>, not from the place of use.
+
+=head2 Messages
+
+C<messages> is a hash of code to text, in which C<{min}> and the like are filled
+in, or a function that gets the error and returns a text, or undef for the
+built-in one. The codes, which will not change:
+
+    required null unknown repeated depth too_many_errors too_many_values
+    str int num bool array hash any email url uuid date datetime ip host
+    int_range utf8 control min max min_length max_length min_items max_items
+    pattern one_of same_as key check
+
+    my scalar $de = $signup->with_messages({ min => "muss mindestens {min} sein" });
+
+=head2 Single checks
+
+C<Validate::is_email(TEXT)>, C<is_url>, C<is_uuid>, C<is_date>, C<is_datetime>,
+C<is_host> and C<is_ip> return 1 or 0. C<is_ip> returns 4 or 6 for an address.
+
+=head1 LIMITS
+
+An email address that passes is well formed; whether it exists only a message to
+it can tell. A url that passes may point to an address inside your own network.
+C<trim> knows ASCII white space only. A pattern that needs too many steps for a text
+(PCRE2 stops it) counts as one that does not match. There is no "one of several schemas" and
+no export to JSON Schema.
+
+=head1 SEE ALSO
+
+L<JSON>, L<HTTP::Server>, L<Nesso> (rules for database records)
+
+=cut
+
+package Validate;
+
+# Only is_bool(), true() and false(): whether a 1 came from a JSON true cannot
+# be seen in plain Strada
+use JSON::PS ();
+
+const int DEEPEST = 200;
+
+our hash %text = (
+    "required" => "is required",
+    "null" => "must not be null",
+    "unknown" => "is not a known field",
+    "repeated" => "was given more than once",
+    "depth" => "is nested too deep",
+    "too_many_errors" => "has more errors than are listed",
+    "too_many_values" => "has too many values",
+    "str" => "must be text",
+    "int" => "must be a whole number",
+    "num" => "must be a number",
+    "bool" => "must be true or false",
+    "array" => "must be a list",
+    "hash" => "must be a set of named values",
+    "any" => "must be plain data",
+    "email" => "must be an email address",
+    "url" => "must be a URL",
+    "uuid" => "must be a UUID",
+    "date" => "must be a date (YYYY-MM-DD)",
+    "datetime" => "must be a date and time (YYYY-MM-DDTHH:MM:SSZ)",
+    "ip" => "must be an IP address",
+    "host" => "must be a host name",
+    "int_range" => "is too large for a whole number",
+    "utf8" => "is not valid UTF-8 text",
+    "control" => "must not contain control characters",
+    "min" => "must be at least {min}",
+    "max" => "must be at most {max}",
+    "min_length" => "must have at least {min} characters",
+    "max_length" => "must have at most {max} characters",
+    "min_items" => "must have at least {min} entries",
+    "max_items" => "must have at most {max} entries",
+    "pattern" => "has the wrong format",
+    "one_of" => "must be one of: {list}",
+    "same_as" => "must be the same as {field}",
+    "key" => "is not an allowed name",
+    "check" => "is not valid"
+);
+
+# What each type accepts besides the keys of every type
+our hash %rules = (
+    "str" => "min max pattern one_of same_as control trim blank",
+    "email" => "min max pattern one_of same_as trim blank",
+    "url" => "min max pattern one_of same_as trim blank schemes",
+    "host" => "min max pattern one_of same_as trim blank ip",
+    "uuid" => "one_of same_as trim blank",
+    "ip" => "one_of same_as trim blank version",
+    "date" => "min max one_of same_as trim blank",
+    "datetime" => "min max one_of same_as trim blank",
+    "int" => "min max one_of same_as trim blank",
+    "num" => "min max one_of same_as trim blank",
+    "bool" => "one_of same_as trim blank",
+    "array" => "items min max trim blank unknown control",
+    "hash" => "fields values key_pattern min max trim blank unknown control",
+    "any" => ""
+);
+
+# ---------------------------------------------------------------------------
+# Reading the schema
+# ---------------------------------------------------------------------------
+
+private func show(scalar $v) str {
+    if (!defined($v)) { return "undef"; }
+    if (ref($v) ne "") { return "a reference (" . ref($v) . ")"; }
+    if (typeof($v) ne "str") { return "" . $v; }
+    my str $s = "" . $v;
+    return "'" . (length($s) > 40 ? substr($s, 0, 40) . "..." : $s) . "'";
+}
+
+private func wrong(str $where, str $what) void { throw "Validate: " . $where . ": " . $what; }
+
+private func plain_number(scalar $v) int {
+    if (!defined($v) || ref($v) ne "") { return 0; }
+    my str $t = typeof($v);
+    return $t eq "int" || ($t eq "num" && $v - $v == 0) ? 1 : 0;
+}
+
+# A flag or a whole number of a schema or option list
+private func setting(str $where, str $name, scalar $v, int $least, int $most) int {
+    if (!plain_number($v) || typeof($v) ne "int" || $v < $least || $v > $most) {
+        wrong($where, $name . " must be " . ($most == 1 ? "1 or 0" : "a whole number from " . $least . " to " . $most) . ", not " . show($v));
+    }
+    return $v;
+}
+
+private func a_pattern(str $where, str $name, scalar $v) scalar {
+    if (defined($v) && ref($v) eq "Regexp") { return $v; }
+    if (!defined($v) || typeof($v) ne "str" || ref($v) ne "") { wrong($where, $name . " must be a regex, not " . show($v)); }
+    my scalar $re = undef;
+    try { $re = qr/$v/; } catch ($e) { wrong($where, $name . ": " . $e); }
+    return $re;
+}
+
+# Builds the form the checks use. $in says where the schema stands: "root",
+# "field", "item" or "type"; $names are the fields beside it.
+private func build(scalar $b, scalar $spec, scalar $set, str $where, str $in, int $depth) scalar {
+    if ($depth > Validate::DEEPEST) { wrong("schema", "is nested too deep (a type that contains itself needs a name, see types)"); }
+    if (defined($spec) && ref($spec) eq "" && typeof($spec) eq "str") { $spec = { "type" => $spec }; }
+    if (!defined($spec) || ref($spec) ne "HASH") { wrong($where, "a schema must be a hash or the name of a type, not " . show($spec)); }
+    my scalar $t = $spec->{"type"};
+    if (!defined($t) || ref($t) ne "") { wrong($where, exists($spec->{"type"}) ? "type must be a name, not " . show($t) : "has no type"); }
+    my int $named = exists($b->{"types"}->{$t}) ? 1 : 0;
+    if (!$named && !exists($rules{$t})) { wrong($where, "unknown type " . show($t)); }
+
+    my str $more = $named ? "" : $rules{$t} . ($t eq "any" ? "" : " convert");
+    my hash %allowed = map { $_ => 1; } split(" ", "type nullable check message " . $more);
+    if ($in eq "field") { $allowed{"required"} = 1; $allowed{"default"} = 1; }
+    else { delete($allowed{"same_as"}); }
+    foreach my str $k (keys(%{$spec})) {
+        if (exists($allowed{$k})) { next; }
+        if ($k eq "required" || $k eq "default" || $k eq "same_as") { wrong($where, $k . " has a meaning only for a field of a hash"); }
+        wrong($where, exists($b->{"known"}->{$k}) ? $k . " does not go with type " . $t : "unknown key '" . $k . "'");
+    }
+
+    my scalar $n = { "type" => "" . $t, "named" => $named, "where" => $where };
+    foreach my str $f ("required", "nullable") {
+        $n->{$f} = exists($spec->{$f}) ? setting($where, $f, $spec->{$f}, 0, 1) : 0;
+    }
+    # settings that are handed down
+    foreach my str $f ("convert", "trim", "control") {
+        $n->{$f} = exists($spec->{$f}) ? setting($where, $f, $spec->{$f}, 0, 1) : $set->{$f};
+    }
+    foreach my str $f ("blank", "unknown") {
+        $n->{$f} = $set->{$f};
+        if (!exists($spec->{$f})) { next; }
+        my str $v = defined($spec->{$f}) ? "" . $spec->{$f} : "";
+        my str $good = $f eq "blank" ? "value|missing" : "error|drop|keep";
+        if (index("|" . $good . "|", "|" . $v . "|") < 0 || $v eq "") {
+            wrong($where, $f . " must be one of " . join(", ", split(/\|/, $good)) . ", not " . show($spec->{$f}));
+        }
+        $n->{$f} = $v;
+    }
+    if (exists($spec->{"check"})) {
+        if (!defined($spec->{"check"}) || ref($spec->{"check"}) ne "CODE") { wrong($where, "check must be a function"); }
+        $n->{"check"} = $spec->{"check"};
+    }
+    if (exists($spec->{"message"})) {
+        if (!defined($spec->{"message"}) || typeof($spec->{"message"}) ne "str" || $spec->{"message"} eq "") { wrong($where, "message must be a text"); }
+        $n->{"message"} = $spec->{"message"};
+    }
+    if (exists($spec->{"same_as"})) {
+        if (!defined($spec->{"same_as"}) || ref($spec->{"same_as"}) ne "") { wrong($where, "same_as must be the name of a field"); }
+        $n->{"same_as"} = "" . $spec->{"same_as"};
+    }
+    if (!$named) {
+        build_rules($n, $spec, $where);
+        if ($t eq "array") {
+            if (!exists($spec->{"items"})) { wrong($where, "an array needs items"); }
+            $n->{"items"} = build($b, $spec->{"items"}, $n, $where . "[]", "item", $depth + 1);
+        }
+        if ($t eq "hash") { build_hash($b, $n, $spec, $where, $depth); }
+    }
+    if (exists($spec->{"default"})) {
+        if ($n->{"required"}) { wrong($where, "required and default exclude each other"); }
+        push(@{$b->{"defaults"}}, $n);       # tried when all names are known
+        $n->{"default"} = $spec->{"default"};
+        $n->{"has_default"} = 1;
+    }
+    return $n;
+}
+
+private func build_hash(scalar $b, scalar $n, scalar $spec, str $where, int $depth) void {
+    if (!exists($spec->{"fields"}) && !exists($spec->{"values"})) { wrong($where, "a hash needs fields or values (type any takes every hash)"); }
+    my scalar $fields = exists($spec->{"fields"}) ? $spec->{"fields"} : {};
+    if (!defined($fields) || ref($fields) ne "HASH") { wrong($where, "fields must be a hash, not " . show($fields)); }
+    my str $dot = $where eq "schema" ? "" : $where . ".";
+    my array @names = keys(%{$fields});
+    $n->{"names"} = \@names;
+    $n->{"fields"} = {};
+    foreach my str $k (@names) {
+        $n->{"fields"}->{$k} = build($b, $fields->{$k}, $n, $dot . $k, "field", $depth + 1);
+    }
+    my array @same = ();
+    foreach my str $k (@names) {
+        my scalar $o = $n->{"fields"}->{$k}->{"same_as"};
+        if (!defined($o)) { next; }
+        if ($o eq $k || !exists($n->{"fields"}->{$o})) { wrong($dot . $k, "same_as: there is no other field '" . $o . "'"); }
+        if ($n->{"fields"}->{$o}->{"type"} ne $n->{"fields"}->{$k}->{"type"}) { wrong($dot . $k, "same_as: '" . $o . "' has another type"); }
+        push(@same, $k);
+    }
+    $n->{"same"} = \@same;
+    if (exists($spec->{"values"})) {
+        if (exists($spec->{"unknown"})) { wrong($where, "unknown has no meaning beside values"); }
+        $n->{"values"} = build($b, $spec->{"values"}, $n, $dot . "*", "item", $depth + 1);
+    }
+    if (exists($spec->{"key_pattern"})) {
+        if (!exists($spec->{"values"})) { wrong($where, "key_pattern needs values"); }
+        $n->{"key_pattern"} = a_pattern($where, "key_pattern", $spec->{"key_pattern"});
+    }
+}
+
+private func build_rules(scalar $n, scalar $spec, str $where) void {
+    my str $t = $n->{"type"};
+    foreach my str $f ("min", "max") {
+        if (!exists($spec->{$f})) { next; }
+        my scalar $v = $spec->{$f};
+        if ($t eq "int" || $t eq "num") {
+            if (!plain_number($v)) { wrong($where, $f . " must be a number, not " . show($v)); }
+        } elsif ($t eq "date" || $t eq "datetime") {
+            if (!defined($v) || typeof($v) ne "str" || !($t eq "date" ? is_date($v) : is_datetime($v))) { wrong($where, $f . " must be a " . $t . ", not " . show($v)); }
+        } else { setting($where, $f, $v, 0, 9007199254740991); }
+        $n->{$f} = $v;
+    }
+    if (exists($n->{"min"}) && exists($n->{"max"})) {
+        my int $over = $t eq "date" ? ($n->{"min"} gt $n->{"max"} ? 1 : 0)
+            : ($t eq "datetime" ? (moment_cmp($n->{"min"}, $n->{"max"}) > 0 ? 1 : 0) : ($n->{"min"} > $n->{"max"} ? 1 : 0));
+        if ($over) { wrong($where, "min is larger than max"); }
+    }
+    if (exists($spec->{"pattern"})) { $n->{"pattern"} = a_pattern($where, "pattern", $spec->{"pattern"}); }
+    if (exists($spec->{"version"})) {
+        my scalar $v = $spec->{"version"};
+        if (!plain_number($v) || ($v != 4 && $v != 6)) { wrong($where, "version must be 4 or 6, not " . show($v)); }
+        $n->{"version"} = $v;
+    }
+    if ($t eq "host") { $n->{"ip"} = exists($spec->{"ip"}) ? setting($where, "ip", $spec->{"ip"}, 0, 1) : 0; }
+    if ($t eq "url") {
+        $n->{"schemes"} = ["http", "https"];
+        if (exists($spec->{"schemes"})) {
+            my scalar $l = $spec->{"schemes"};
+            if (!defined($l) || ref($l) ne "ARRAY" || scalar(@{$l}) == 0) { wrong($where, "schemes must be a list of names"); }
+            foreach my scalar $s (@{$l}) {
+                if (!defined($s) || !("" . $s =~ /\A[a-z][a-z0-9+.-]*\z/)) { wrong($where, "schemes: " . show($s) . " is not a scheme in lower case"); }
+            }
+            $n->{"schemes"} = [@{$l}];
+        }
+    }
+    if (exists($spec->{"one_of"})) {
+        my scalar $l = $spec->{"one_of"};
+        if (!defined($l) || ref($l) ne "ARRAY" || scalar(@{$l}) == 0) { wrong($where, "one_of must be a list with at least one value"); }
+        my hash %has = ();
+        my array @names = ();
+        foreach my scalar $v (@{$l}) {
+            my scalar $p = convert_own($n, $v);
+            if (!defined($p)) { wrong($where, "one_of: " . show($v) . " is not of type " . $t); }
+            $has{same_key($t, $p)} = 1;
+            push(@names, $t eq "bool" ? ($p ? "true" : "false") : "" . $p);
+        }
+        $n->{"one_of"} = \%has;
+        $n->{"list"} = scalar(@names) > 20 ? join(", ", @names[0 .. 19]) . ", ..." : join(", ", @names);
+    }
+}
+
+# Two values of one type are equal when these texts are
+private func same_key(str $t, scalar $v) str {
+    if ($t eq "bool") { return $v ? "1" : "0"; }
+    if ($t eq "num" && typeof($v) eq "num") { return $v == int($v) ? "" . int($v) : sprintf("%.17g", $v); }
+    return "" . $v;
+}
+
+# A value written in the schema: the type is checked, and 1 and 0 are booleans
+private func convert_own(scalar $n, scalar $v) scalar {
+    if (!defined($v) || ref($v) ne "") { return undef; }
+    my scalar $r = typed($n, $v, 0);
+    if ($n->{"type"} eq "bool" && $r->[0] ne "") { $r = typed($n, $v, typeof($v) eq "int" ? 1 : 0); }
+    return $r->[0] eq "" ? $r->[1] : undef;
+}
+
+private func check_messages(scalar $m) scalar {
+    if (defined($m) && ref($m) eq "CODE") { return $m; }
+    if (!defined($m) || ref($m) ne "HASH") { throw "Validate: messages must be a hash or a function"; }
+    foreach my str $k (keys(%{$m})) {
+        if (!exists($text{$k})) { throw "Validate: messages: there is no code '" . $k . "'"; }
+        if (!defined($m->{$k}) || ref($m->{$k}) ne "") { throw "Validate: messages: the text for '" . $k . "' must be a text"; }
+    }
+    return { %{$m} };
+}
+
+func new(scalar $class, scalar $schema, scalar ...@args) scalar {
+    my hash %o = ("messages" => {}, "types" => {}, "max_errors" => 100, "max_depth" => 32, "max_values" => 100000);
+    if (scalar(@args) % 2 == 1) { throw "Validate: new() takes a schema and name => value pairs"; }
+    for (my int $i = 0; $i < scalar(@args); $i += 2) {
+        my str $k = "" . $args[$i];
+        if (!exists($o{$k})) { throw "Validate: unknown option '" . $k . "'"; }
+        $o{$k} = $args[$i + 1];
+    }
+    if (!defined($o{"types"}) || ref($o{"types"}) ne "HASH") { throw "Validate: types must be a hash"; }
+    my hash %known = map { $_ => 1; } split(" ", join(" ", values(%rules)) . " convert");
+    my scalar $b = { "types" => $o{"types"}, "known" => \%known, "defaults" => [] };
+    my scalar $set = { "convert" => 0, "trim" => 0, "control" => 0, "blank" => "value", "unknown" => "error" };
+    my scalar $self = {
+        "messages" => check_messages($o{"messages"}),
+        "max_errors" => setting("options", "max_errors", $o{"max_errors"}, 1, 1000000),
+        "max_depth" => setting("options", "max_depth", $o{"max_depth"}, 1, Validate::DEEPEST),
+        "max_values" => setting("options", "max_values", $o{"max_values"}, 1, 1000000000),
+        "types" => {}
+    };
+    $self->{"root"} = build($b, $schema, $set, "schema", "root", 0);
+    foreach my str $k (keys(%{$o{"types"}})) {
+        if (exists($rules{$k})) { throw "Validate: types: '" . $k . "' is the name of a built-in type"; }
+        $self->{"types"}->{$k} = build($b, $o{"types"}->{$k}, $self->{"root"}, $k, "type", 0);
+    }
+    # a name that only leads to names never becomes a value
+    foreach my str $k (keys(%{$self->{"types"}})) {
+        my scalar $n = $self->{"types"}->{$k};
+        my int $steps = 0;
+        while ($n->{"named"}) {
+            if (++$steps > scalar(keys(%{$self->{"types"}}))) { throw "Validate: types: '" . $k . "' is defined by itself"; }
+            $n = $self->{"types"}->{$n->{"type"}};
+        }
+    }
+    foreach my scalar $n (@{$b->{"defaults"}}) {
+        if (defined($n->{"default"}) && ref($n->{"default"}) eq "CODE") { next; }
+        default_of($self, $n);
+    }
+    return bless($self, "Validate");
+}
+
+func form(scalar $class, scalar $fields, scalar ...@args) scalar {
+    return new($class, { "type" => "hash", "fields" => $fields, "convert" => 1, "trim" => 1, "blank" => "missing" }, @args);
+}
+
+func with_messages(scalar $self, scalar $messages) scalar {
+    my hash %o = %{$self};
+    $o{"messages"} = check_messages($messages);
+    return bless(\%o, "Validate");
+}
+
+# ---------------------------------------------------------------------------
+# Checking
+# ---------------------------------------------------------------------------
+
+# The state of one check: "at" is the way to the value being looked at
+private func state_for(scalar $self) scalar {
+    return { "v" => $self, "at" => [], "errors" => [], "stop" => 0, "left" => $self->{"max_values"}, "own" => 0, "form" => 0 };
+}
+
+private func path_text(scalar $at) str {
+    my str $p = "";
+    foreach my scalar $k (@{$at}) {
+        if (typeof($k) eq "int") { $p .= "[" . $k . "]"; }
+        elsif ($k =~ /\A[A-Za-z_][A-Za-z0-9_-]{0,59}\z/) { $p .= ($p eq "" ? "" : ".") . $k; }
+        else {
+            my str $q = length($k) > 60 ? substr($k, 0, 60) . "..." : $k;
+            $q =~ s/([\\"])/\\$1/g;
+            $q =~ s/[\x00-\x1f\x7f]/?/g;
+            $p .= "[\"" . $q . "\"]";
+        }
+    }
+    return $p;
+}
+
+private func fail_at(scalar $st, scalar $n, str $code, scalar $with, scalar $own_text) void {
+    if ($st->{"stop"}) { return; }
+    my scalar $list = $st->{"errors"};
+    my scalar $e = { "path" => path_text($st->{"at"}), "code" => $code };
+    if (defined($with)) { foreach my str $k (keys(%{$with})) { $e->{$k} = $with->{$k}; } }
+    if (scalar(@{$list}) >= $st->{"v"}->{"max_errors"} || $code eq "too_many_values") {
+        if ($code ne "too_many_values") { $e = { "code" => "too_many_errors" }; }
+        $e->{"path"} = "";
+        $st->{"stop"} = 1;
+        $n = undef;
+        $own_text = undef;
+    }
+    my scalar $m = $st->{"v"}->{"messages"};
+    my scalar $t = defined($n) && exists($n->{"message"}) ? $n->{"message"} : $own_text;
+    if (!defined($t)) { $t = ref($m) eq "CODE" ? $m->({ %{$e} }) : $m->{$e->{"code"}}; }
+    if (!defined($t)) { $t = $text{$e->{"code"}}; }
+    $t = "" . $t;
+    if (defined($with) && index($t, "{") >= 0) {
+        foreach my str $k (keys(%{$with})) { $t = str::replace($t, "{" . $k . "}", "" . $with->{$k}); }
+    }
+    $e->{"message"} = $t;
+    push(@{$list}, $e);
+}
+
+# [CODE, VALUE] for text and numbers: CODE is "" when the value has the type
+private func typed(scalar $n, scalar $v, int $convert) scalar {
+    my str $t = $n->{"type"};
+    my str $is = ref($v) ne "" ? "ref" : typeof($v);
+    if ($is eq "str" && $n->{"trim"}) { $v = trim($v); }
+    if ($t eq "bool") {
+        if ($is eq "int" && JSON::PS::is_bool($v)) { return ["", $v]; }
+        if ($convert && ($is eq "str" || $is eq "int") && length($v) <= 5) {
+            my str $w = lc("" . $v);
+            if ($w =~ /\A(?:true|on|yes|1)\z/) { return ["", JSON::PS::true()]; }
+            if ($w =~ /\A(?:false|off|no|0)\z/) { return ["", JSON::PS::false()]; }
+        }
+        return ["bool"];
+    }
+    if ($t eq "int" || $t eq "num") {
+        if ($is eq "str" && $convert) { return $t eq "int" ? int_from($v) : num_from($v); }
+        if ($is eq "int") {
+            if (JSON::PS::is_bool($v)) { return [$t]; }
+            return $t eq "int" && $v > 9223372036854775807 ? ["int_range"] : ["", $v];
+        }
+        if ($is ne "num" || $v - $v != 0) { return [$t]; }
+        if ($t eq "num") { return ["", $v]; }
+        if ($v < -9007199254740992 || $v > 9007199254740992) { return ["int_range"]; }
+        return $v == int($v) ? ["", int($v)] : ["int"];
+    }
+    if ($is ne "str") { return [$t eq "str" ? "str" : $t]; }
+    if (length($v) == core::byte_length($v) && $v =~ /[^\x00-\x7f]/) {
+        if (!utf8::valid($v)) { return ["utf8"]; }
+        $v = core::pack("U0a*", $v);
+    }
+    if ($t eq "str") { return !$n->{"control"} && $v =~ /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/ ? ["control"] : ["", $v]; }
+    my int $good = 0;
+    if ($t eq "email") { $good = is_email($v); }
+    elsif ($t eq "url") { $good = url_ok($v, $n->{"schemes"}); }
+    elsif ($t eq "uuid") { $good = is_uuid($v); }
+    elsif ($t eq "date") { $good = is_date($v); }
+    elsif ($t eq "datetime") { $good = is_datetime($v); }
+    elsif ($t eq "host") { $good = is_host($v) || ($n->{"ip"} && is_ip($v)) ? 1 : 0; }
+    elsif ($t eq "ip") {
+        my int $kind = is_ip($v);
+        $good = $kind > 0 && (!exists($n->{"version"}) || $kind == $n->{"version"}) ? 1 : 0;
+    }
+    return $good ? ["", $v] : [$t];
+}
+
+private func int_from(str $s) scalar {
+    if (!($s =~ /\A(-?)0*([0-9]+)\z/)) { return ["int"]; }
+    my str $sign = $1;
+    my str $d = $2;
+    my str $most = $sign eq "" ? "9223372036854775807" : "9223372036854775808";
+    if (length($d) > 19 || (length($d) == 19 && $d gt $most)) { return ["int_range"]; }
+    return ["", int($sign . $d)];
+}
+
+private func num_from(str $s) scalar {
+    if (length($s) > 400 || !($s =~ /\A-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z/)) { return ["num"]; }
+    my scalar $v = $s + 0;
+    return $v - $v == 0 ? ["", $v] : ["num"];
+}
+
+# The checked value; when something was wrong with it the error count has grown
+private func visit(scalar $st, scalar $n, scalar $v, int $depth) scalar {
+    $st->{"left"} -= 1;
+    if ($st->{"left"} < 0) { fail_at($st, undef, "too_many_values", undef, undef); }
+    if ($st->{"stop"}) { return undef; }
+    if (!defined($v)) {
+        if (!$n->{"nullable"}) { fail_at($st, $n, "null", undef, undef); }
+        return undef;
+    }
+    my scalar $list = $st->{"errors"};
+    my int $before = scalar(@{$list});
+    my scalar $out = undef;
+    if ($n->{"named"}) { $out = visit($st, $st->{"v"}->{"types"}->{$n->{"type"}}, $v, $depth); }
+    elsif ($n->{"type"} eq "hash") { $out = visit_hash($st, $n, $v, $depth + 1); }
+    elsif ($n->{"type"} eq "array") { $out = visit_array($st, $n, $v, $depth + 1); }
+    elsif ($n->{"type"} eq "any") { $out = copy_any($st, $n, $v, $depth); }
+    else { $out = visit_plain($st, $n, $v); }
+    if (exists($n->{"check"}) && scalar(@{$list}) == $before && !$st->{"stop"}) { own_check($st, $n, $out); }
+    return $out;
+}
+
+private func visit_plain(scalar $st, scalar $n, scalar $v) scalar {
+    my str $t = $n->{"type"};
+    my scalar $r = typed($n, $v, $n->{"convert"} || ($st->{"own"} && $t eq "bool" && typeof($v) eq "int") ? 1 : 0);
+    if ($r->[0] ne "") {
+        fail_at($st, $n, $r->[0], undef, undef);
+        return undef;
+    }
+    my scalar $x = $r->[1];
+    my int $long = 0;
+    if (exists($n->{"min"}) || exists($n->{"max"})) {
+        my str $unit = "";
+        my int $lo = 0;
+        my int $hi = 0;
+        if ($t eq "int" || $t eq "num") {
+            $lo = exists($n->{"min"}) && $x < $n->{"min"} ? 1 : 0;
+            $hi = exists($n->{"max"}) && $x > $n->{"max"} ? 1 : 0;
+        } elsif ($t eq "date") {
+            $lo = exists($n->{"min"}) && $x lt $n->{"min"} ? 1 : 0;
+            $hi = exists($n->{"max"}) && $x gt $n->{"max"} ? 1 : 0;
+        } elsif ($t eq "datetime") {
+            $lo = exists($n->{"min"}) && moment_cmp($x, $n->{"min"}) < 0 ? 1 : 0;
+            $hi = exists($n->{"max"}) && moment_cmp($x, $n->{"max"}) > 0 ? 1 : 0;
+        } else {
+            $unit = "_length";
+            my int $len = length($x);
+            $lo = exists($n->{"min"}) && $len < $n->{"min"} ? 1 : 0;
+            $hi = exists($n->{"max"}) && $len > $n->{"max"} ? 1 : 0;
+            $long = $hi;
+        }
+        if ($lo) { fail_at($st, $n, "min" . $unit, { "min" => $n->{"min"} }, undef); }
+        if ($hi) { fail_at($st, $n, "max" . $unit, { "max" => $n->{"max"} }, undef); }
+    }
+    if (exists($n->{"pattern"}) && !$long) {
+        my scalar $re = $n->{"pattern"};
+        if (!($x =~ $re)) { fail_at($st, $n, "pattern", undef, undef); }
+    }
+    if (exists($n->{"one_of"}) && !exists($n->{"one_of"}->{same_key($t, $x)})) {
+        fail_at($st, $n, "one_of", { "list" => $n->{"list"} }, undef);
+    }
+    return $x;
+}
+
+private func own_check(scalar $st, scalar $n, scalar $v) void {
+    my scalar $m = $n->{"check"}->($v);
+    if (!defined($m)) { return; }
+    my str $code = "check";
+    if (ref($m) eq "ARRAY") {
+        my int $c = scalar(@{$m});
+        if ($c < 2 || $c > 3 || !defined($m->[0]) || !defined($m->[1]) || ($c == 3 && (!defined($m->[2]) || ref($v) ne "HASH"))) {
+            throw "Validate: " . $n->{"where"} . ": check must return [code, message], or for a hash [code, message, field]";
+        }
+        if ($c == 3) { push(@{$st->{"at"}}, "" . $m->[2]); }
+        fail_at($st, $n, "" . $m->[0], undef, "" . $m->[1]);
+        if ($c == 3) { pop(@{$st->{"at"}}); }
+        return;
+    }
+    if (ref($m) ne "" || typeof($m) ne "str") {
+        throw "Validate: " . $n->{"where"} . ": check must return undef or a message, not " . show($m);
+    }
+    if ($m ne "") { fail_at($st, $n, "check", undef, $m); }
+}
+
+private func size_ok(scalar $st, scalar $n, int $count) int {
+    if (exists($n->{"min"}) && $count < $n->{"min"}) { fail_at($st, $n, "min_items", { "min" => $n->{"min"} }, undef); }
+    if (exists($n->{"max"}) && $count > $n->{"max"}) {
+        fail_at($st, $n, "max_items", { "max" => $n->{"max"} }, undef);
+        return 0;
+    }
+    return 1;
+}
+
+private func too_deep(scalar $st, scalar $n, int $depth) int {
+    if ($depth <= $st->{"v"}->{"max_depth"}) { return 0; }
+    fail_at($st, $n, "depth", undef, undef);
+    return 1;
+}
+
+private func visit_array(scalar $st, scalar $n, scalar $v, int $depth) scalar {
+    if (ref($v) ne "ARRAY") { fail_at($st, $n, "array", undef, undef); return undef; }
+    my int $count = scalar(@{$v});
+    if (too_deep($st, $n, $depth) || !size_ok($st, $n, $count)) { return undef; }
+    my array @out = ();
+    my scalar $at = $st->{"at"};
+    for (my int $i = 0; $i < $count && !$st->{"stop"}; $i++) {
+        push(@{$at}, $i);
+        push(@out, visit($st, $n->{"items"}, $v->[$i], $depth));
+        pop(@{$at});
+    }
+    return \@out;
+}
+
+# A default, checked with the field's own rules
+private func default_of(scalar $self, scalar $n) scalar {
+    my scalar $d = $n->{"default"};
+    if (defined($d) && ref($d) eq "CODE") { $d = $d->(); }
+    my scalar $st = state_for($self);
+    $st->{"own"} = 1;
+    my scalar $v = visit($st, $n, $d, 0);
+    if (scalar(@{$st->{"errors"}}) > 0) {
+        throw "Validate: " . $n->{"where"} . ": the default " . join("; ", map { ($_->{"path"} eq "" ? "" : $_->{"path"} . " ") . $_->{"message"}; } @{$st->{"errors"}});
+    }
+    return $v;
+}
+
+private func visit_hash(scalar $st, scalar $n, scalar $v, int $depth) scalar {
+    if (ref($v) ne "HASH") { fail_at($st, $n, "hash", undef, undef); return undef; }
+    if (too_deep($st, $n, $depth) || !size_ok($st, $n, scalar(keys(%{$v})))) { return undef; }
+    my int $form = $st->{"form"};
+    $st->{"form"} = 0;
+    my hash %out = ();
+    my hash %failed = ();
+    my scalar $at = $st->{"at"};
+    my scalar $list = $st->{"errors"};
+    my scalar $fields = $n->{"fields"};
+    foreach my str $k (@{$n->{"names"}}) {
+        if ($st->{"stop"}) { return undef; }
+        my scalar $f = $fields->{$k};
+        my int $there = exists($v->{$k}) ? 1 : 0;
+        my scalar $x = $there ? $v->{$k} : undef;
+        my int $before = scalar(@{$list});
+        push(@{$at}, $k);
+        if ($form && $there) {
+            my scalar $one = form_value($st, $f, $x);
+            $there = $one->[0];
+            $x = $one->[1];
+        }
+        if ($there && $f->{"blank"} eq "missing" && defined($x) && ref($x) eq "" && typeof($x) eq "str"
+                && ($f->{"trim"} ? trim($x) : $x) eq "") { $there = 0; }
+        if ($there) {
+            my scalar $y = visit($st, $f, $x, $depth);
+            if (scalar(@{$list}) == $before) { $out{$k} = $y; }
+        }
+        elsif (scalar(@{$list}) > $before) { }
+        elsif ($f->{"has_default"}) { $out{$k} = default_of($st->{"v"}, $f); }
+        elsif ($f->{"required"}) { fail_at($st, $f, "required", undef, undef); }
+        pop(@{$at});
+        if (scalar(@{$list}) > $before) { $failed{$k} = 1; }
+    }
+    foreach my str $k (@{$n->{"same"}}) {
+        my str $o = $fields->{$k}->{"same_as"};
+        if (exists($failed{$k}) || exists($failed{$o})) { next; }
+        my scalar $x = $out{$k};
+        my scalar $y = $out{$o};
+        if (defined($x) == defined($y) && (!defined($x) || same_key($fields->{$k}->{"type"}, $x) eq same_key($fields->{$k}->{"type"}, $y))) { next; }
+        push(@{$at}, $k);
+        fail_at($st, $fields->{$k}, "same_as", { "field" => $o }, undef);
+        pop(@{$at});
+    }
+    if (exists($n->{"values"}) || $n->{"unknown"} ne "drop") {
+        foreach my str $k (keys(%{$v})) {
+            if ($st->{"stop"}) { return undef; }
+            if (exists($fields->{$k})) { next; }
+            push(@{$at}, $k);
+            if (exists($n->{"values"})) {
+                my scalar $re = $n->{"key_pattern"};
+                if (defined($re) && !($k =~ $re)) { fail_at($st, $n, "key", undef, undef); }
+                else {
+                    my scalar $x = $v->{$k};
+                    if ($form) { $x = form_value($st, $n->{"values"}, $x)->[1]; }
+                    if (!$form || defined($x)) { $out{$k} = visit($st, $n->{"values"}, $x, $depth); }
+                }
+            }
+            elsif ($n->{"unknown"} eq "error") { fail_at($st, $n, "unknown", undef, undef); }
+            elsif ($n->{"unknown"} eq "keep") { $out{$k} = copy_any($st, $n, $v->{$k}, $depth); }
+            pop(@{$at});
+        }
+    }
+    return \%out;
+}
+
+# One field of check_form: [is it there, its value]
+private func form_value(scalar $st, scalar $f, scalar $x) scalar {
+    my scalar $target = $f;
+    while ($target->{"named"}) { $target = $st->{"v"}->{"types"}->{$target->{"type"}}; }
+    if ($target->{"type"} eq "array") { return [1, defined($x) && ref($x) eq "" ? [$x] : $x]; }
+    if (!defined($x) || ref($x) ne "ARRAY") { return [1, $x]; }
+    my int $count = scalar(@{$x});
+    if ($count > 1) { fail_at($st, $f, "repeated", undef, undef); }
+    return $count == 1 ? [1, $x->[0]] : [0, undef];
+}
+
+# A copy that shares nothing with the input
+private func copy_any(scalar $st, scalar $n, scalar $v, int $depth) scalar {
+    $st->{"left"} -= 1;
+    if ($st->{"left"} < 0) { fail_at($st, undef, "too_many_values", undef, undef); }
+    if ($st->{"stop"} || !defined($v)) { return undef; }
+    my str $r = ref($v);
+    if ($r eq "") { return $v; }
+    if ($r ne "ARRAY" && $r ne "HASH") { fail_at($st, $n, "any", undef, undef); return undef; }
+    if (too_deep($st, $n, $depth + 1)) { return undef; }
+    my scalar $at = $st->{"at"};
+    if ($r eq "ARRAY") {
+        my array @a = ();
+        for (my int $i = 0; $i < scalar(@{$v}) && !$st->{"stop"}; $i++) {
+            push(@{$at}, $i);
+            push(@a, copy_any($st, $n, $v->[$i], $depth + 1));
+            pop(@{$at});
+        }
+        return \@a;
+    }
+    my hash %h = ();
+    foreach my str $k (keys(%{$v})) {
+        if ($st->{"stop"}) { return undef; }
+        push(@{$at}, $k);
+        $h{$k} = copy_any($st, $n, $v->{$k}, $depth + 1);
+        pop(@{$at});
+    }
+    return \%h;
+}
+
+private func run(scalar $self, scalar $input, int $form) scalar {
+    my scalar $st = state_for($self);
+    $st->{"form"} = $form;
+    my scalar $v = visit($st, $self->{"root"}, $input, 0);
+    my int $ok = scalar(@{$st->{"errors"}}) == 0 ? 1 : 0;
+    return bless({ "ok" => $ok, "value" => $ok ? $v : undef, "errors" => $st->{"errors"} }, "Validate::Result");
+}
+
+func check(scalar $self, scalar $input) scalar { return run($self, $input, 0); }
+
+func check_form(scalar $self, scalar $lists) scalar {
+    my scalar $n = $self->{"root"};
+    while ($n->{"named"}) { $n = $self->{"types"}->{$n->{"type"}}; }
+    if ($n->{"type"} ne "hash") { throw "Validate: check_form() needs a schema of type hash"; }
+    return run($self, $lists, 1);
+}
+
+func value(scalar $self, scalar $input) scalar {
+    return $self->check($input)->value();
+}
+
+# ---------------------------------------------------------------------------
+# Formats
+# ---------------------------------------------------------------------------
+
+func is_uuid(str $s) int { return $s =~ /\A[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\z/ ? 1 : 0; }
+
+private func labels_ok(str $s) int {
+    if (length($s) > 253) { return 0; }
+    foreach my str $l (split(/\./, $s, -1)) {
+        if (!($l =~ /\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z/)) { return 0; }
+    }
+    return $s =~ /(?:\A|\.)[0-9]+\z/ || $s eq "" ? 0 : 1;      # 1.2.3 is no name
+}
+
+func is_host(str $s) int { return labels_ok($s); }
+
+func is_email(str $s) int {
+    if (length($s) > 254) { return 0; }
+    if (!($s =~ /\A([A-Za-z0-9!#%&'*+\/=?^_`{|}~\$.-]{1,64})\@([A-Za-z0-9.-]+)\z/)) { return 0; }
+    my str $name = $1;
+    my str $domain = $2;
+    if ($name =~ /\A\.|\.\.|\.\z/ || index($domain, ".") < 0) { return 0; }
+    return labels_ok($domain);
+}
+
+private func is_ip4(str $s) int {
+    if (!($s =~ /\A([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\z/)) { return 0; }
+    foreach my str $p ($1, $2, $3, $4) {
+        if ($p > 255 || (length($p) > 1 && substr($p, 0, 1) eq "0")) { return 0; }
+    }
+    return 1;
+}
+
+func is_ip(str $s) int {
+    if (length($s) > 45) { return 0; }
+    if (is_ip4($s)) { return 4; }
+    if (index($s, ":") < 0) { return 0; }
+    my int $gap = index($s, "::");
+    if ($gap >= 0 && index($s, "::", $gap + 1) >= 0) { return 0; }
+    my int $groups = 0;
+    my array @halves = $gap < 0 ? ($s) : (substr($s, 0, $gap), substr($s, $gap + 2));
+    for (my int $h = 0; $h < scalar(@halves); $h++) {
+        if ($halves[$h] eq "") { next; }
+        my array @g = split(/:/, $halves[$h], -1);
+        for (my int $i = 0; $i < scalar(@g); $i++) {
+            if ($g[$i] =~ /\A[0-9A-Fa-f]{1,4}\z/) { $groups += 1; }
+            elsif ($h == scalar(@halves) - 1 && $i == scalar(@g) - 1 && is_ip4($g[$i])) { $groups += 2; }
+            else { return 0; }
+        }
+    }
+    return ($gap < 0 ? $groups == 8 : $groups < 8) ? 6 : 0;
+}
+
+private func url_ok(str $s, scalar $schemes) int {
+    if ($s =~ /[^A-Za-z0-9._~:\/?#\[\]\@!\$&'()*+,;=%-]/ || $s =~ /%(?![0-9A-Fa-f]{2})/) { return 0; }
+    if (!($s =~ /\A([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\/?#]+)([^#]*)(?:#[^#]*)?\z/)) { return 0; }
+    my str $scheme = lc($1);
+    my str $place = $2;
+    my int $known = 0;
+    foreach my str $k (@{$schemes}) { if ($k eq $scheme) { $known = 1; } }
+    if (!$known) { return 0; }
+    my str $host = $place;
+    if ($place =~ /\A(.*):([0-9]{1,5})\z/) {
+        $host = $1;
+        if ($2 > 65535) { return 0; }
+    }
+    if ($host =~ /\A\[(.*)\]\z/) { return is_ip($1) == 6 ? 1 : 0; }
+    return is_ip4($host) || labels_ok($host) ? 1 : 0;
+}
+
+func is_url(str $s) int { return url_ok($s, ["http", "https"]); }
+
+private func day_ok(int $y, int $m, int $d) int {
+    if ($y < 1 || $m < 1 || $m > 12 || $d < 1) { return 0; }
+    my int $leap = $y % 4 == 0 && ($y % 100 != 0 || $y % 400 == 0) ? 1 : 0;
+    my int $last = $m == 2 ? 28 + $leap : ($m == 4 || $m == 6 || $m == 9 || $m == 11 ? 30 : 31);
+    return $d <= $last ? 1 : 0;
+}
+
+func is_date(str $s) int {
+    return $s =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/ ? day_ok(int($1), int($2), int($3)) : 0;
+}
+
+func is_datetime(str $s) int { return defined(moment($s)) ? 1 : 0; }
+
+# [seconds since 1970, digits of the fraction], or undef
+private func moment(str $s) scalar {
+    if (!($s =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,18}))?(?:Z|([+-][0-9]{2}:[0-9]{2}))\z/)) { return undef; }
+    my int $y = int($1);
+    my int $m = int($2);
+    my int $d = int($3);
+    my int $h = int($4);
+    my int $min = int($5);
+    my int $sec = int($6);
+    my str $part = $7 // "";
+    my str $zone = $8 // "+00:00";
+    my int $oh = int(substr($zone, 1, 2));
+    my int $om = int(substr($zone, 4, 2));
+    if (!day_ok($y, $m, $d) || $h > 23 || $min > 59 || $sec > 59 || $oh > 23 || $om > 59) { return undef; }
+    # days since 1970-01-01, counting years from March
+    if ($m <= 2) { $y -= 1; $m += 12; }
+    my int $days = 365 * $y + int($y / 4) - int($y / 100) + int($y / 400) + int((153 * ($m - 3) + 2) / 5) + $d - 719469;
+    my int $off = ($oh * 60 + $om) * 60;
+    $part =~ s/0+\z//;
+    return [$days * 86400 + $h * 3600 + $min * 60 + $sec - (substr($zone, 0, 1) eq "-" ? 0 - $off : $off), $part];
+}
+
+private func moment_cmp(str $a, str $b) int {
+    my scalar $x = moment($a);
+    my scalar $y = moment($b);
+    my int $c = $x->[0] <=> $y->[0];
+    return $c != 0 ? $c : $x->[1] cmp $y->[1];
+}
+
+# ---------------------------------------------------------------------------
+
+package Validate::Result;
+
+func ok(scalar $self) int { return $self->{"ok"}; }
+
+func value(scalar $self) scalar {
+    if (!$self->{"ok"}) { throw "Validate: " . $self->text(); }
+    return $self->{"value"};
+}
+
+func errors(scalar $self) scalar { return $self->{"errors"}; }
+
+func error(scalar $self, str $path) scalar {
+    foreach my scalar $e (@{$self->{"errors"}}) { if ($e->{"path"} eq $path) { return $e->{"message"}; } }
+    return undef;
+}
+
+func messages(scalar $self) scalar {
+    my hash %m = ();
+    foreach my scalar $e (@{$self->{"errors"}}) {
+        if (!exists($m{$e->{"path"}})) { $m{$e->{"path"}} = []; }
+        push(@{$m{$e->{"path"}}}, $e->{"message"});
+    }
+    return \%m;
+}
+
+func text(scalar $self) str {
+    return join("; ", map { ($_->{"path"} eq "" ? "the input" : $_->{"path"}) . " " . $_->{"message"}; } @{$self->{"errors"}});
+}

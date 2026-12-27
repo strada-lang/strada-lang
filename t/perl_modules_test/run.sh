@@ -21,6 +21,9 @@
 # compared with the Perl modules (2026-12-26; each file's first comment
 # says which lines are not Perl's), toml with Python's tomllib, random
 # with a C reference of xoshiro256**. yaml_load was compared with PyYAML.
+# cli_parse was compared with Python's argparse (cli_completion runs bash),
+# validate_* with jsonschema, ipaddress and email-validator, metrics_* with
+# prometheus_client.
 #
 # Usage: run.sh [--update] [NAME...]   (--update rewrites the .expected
 # files from the compiled output)

@@ -1,0 +1,184 @@
+# Validate (lib/Validate.strada): types, rules, forms, limits. A Strada module
+# without a Perl twin. The expected output was read line by line. The verdicts
+# and error paths of random schemas and inputs (28000) were compared with
+# Python's jsonschema, the formats (17000 texts per format) with
+# ipaddress, datetime, uuid and email-validator.
+use Validate;
+use JSON;
+
+func show(str $title, scalar $r) void {
+    if ($r->ok()) { say($title, ": ok ", JSON::encode($r->value())); return; }
+    say($title, ": ", join(" | ", map { $_->{"path"} . " [" . $_->{"code"} . "] " . $_->{"message"} } @{$r->errors()}));
+}
+
+# One type against many values
+func table(str $title, scalar $schema, scalar $values) void {
+    my scalar $v = Validate->new($schema);
+    my array @out = ();
+    foreach my scalar $x (@{$values}) {
+        my scalar $r = $v->check($x);
+        push(@out, $r->ok() ? "ok:" . JSON::encode($r->value()) : $r->errors()->[0]->{"code"});
+    }
+    say($title, ": ", join(" ", @out));
+}
+
+func formats() void {
+    my hash %t = (
+        "url" => ["http://a", "https://ex.com:8080/a%20b?x=1&y[]=2#f", "HTTP://EX.com", "http://[::1]:80/", "http://1.2.3.4/", "--",
+            "ftp://a/", "http://", "http:///x", "http://u:p\@h/", "http://a b/", "http://a/%zz", "http://a:99999/", "http://a:/", "http://1.2.3/",
+            "http://[1.2.3.4]/", "javascript:alert(1)", "http://a/#b#c", "http://a\\b/", "http://a/\n", "http://\x{e9}.com/", "//a/b", ""],
+        "email" => ["ann\@example.com", "a.b+c\@x-y.co", "--", "ann", "ann\@localhost", ".a\@b.co", "a..b\@c.co", "a\@b..co", "a\@-b.co", "a b\@c.co", "a\@b.co\n", "a\@b\@c.co", "a\@1.2.3.4"],
+        "host" => ["localhost", "a.b.c", "3com.com", "--", "a_b", "a.", ".a", "1.2.3.4", "-a", "a b", ""],
+        "ip" => ["1.2.3.4", "::", "::ffff:1.2.3.4", "fe80::1", "--", "1.2.3", "01.2.3.4", "256.1.1.1", ":::", "1::2::3", "fe80::1%eth0", "1:2:3:4:5:6:7", "::1.2.3.4:5"],
+        "date" => ["2024-02-29", "0001-01-01", "--", "2023-02-29", "2023-13-01", "2023-1-1", "0000-01-01", "2024-02-29\n"],
+        "datetime" => ["2024-02-29T23:59:59Z", "2024-01-01T00:00:00.123+05:30", "--", "2024-01-01T24:00:00Z", "2024-01-01T00:00:00", "2024-01-01 00:00:00Z", "2016-12-31T23:59:60Z", "2024-01-01T00:00:00+24:00"],
+        "uuid" => ["123e4567-e89b-12d3-a456-426614174000", "--", "123e4567e89b12d3a456426614174000", "{123e4567-e89b-12d3-a456-426614174000}"]
+    );
+    foreach my str $k ("url", "email", "host", "ip", "date", "datetime", "uuid") {
+        my scalar $v = Validate->new($k);
+        my int $want = 1;
+        my array @bad = ();
+        foreach my str $x (@{$t{$k}}) {
+            if ($x eq "--") { $want = 0; next; }
+            my scalar $r = $v->check($x);
+            if ($r->ok() != $want || (!$want && $r->errors()->[0]->{"code"} ne $k)) { push(@bad, $x); }
+        }
+        say($k, ": ", scalar(@bad) == 0 ? "as expected" : "WRONG " . join(" , ", @bad));
+    }
+    table("ip version", { type => "ip", version => 6 }, ["1.2.3.4", "::1"]);
+    table("host or ip", { type => "host", ip => 1 }, ["1.2.3.4", "::1", "a.b", "a b"]);
+    table("ftp only", { type => "url", schemes => ["ftp"] }, ["ftp://a/b", "http://a/b"]);
+    say(join(" ", Validate::is_ip("::1"), Validate::is_ip("1.1.1.1"), Validate::is_ip("x"), Validate::is_url("http://a"), Validate::is_host("a")));
+}
+
+func types() void {
+    my scalar $in = JSON::decode('[1, -5, 2.0, 2.5, true, false, "42", "", "x", null, [], {}, 9223372036854775807, 9223372036854775808, 1e400, 1e17]');
+    foreach my str $t ("str", "int", "num", "bool", "array", "any") { table($t, $t eq "array" ? { type => "array", items => "int" } : $t, $in); }
+    my scalar $text = ["42", "-7", "007", "+1", " 1", "42abc", "", "1.0", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "0x10", "1e3", ".5", "5.", "inf", "nan", "1_0", "12\n", "true", "On", "no", "0", "2", "\x{661}"];
+    foreach my str $t ("int", "num", "bool") { table($t . " from text", { type => $t, convert => 1 }, $text); }
+    table("trimmed", { type => "int", convert => 1, trim => 1 }, [" 1\n", "\t2", "1 2", ""]);
+    table("bytes", { type => "str", max => 1 }, [core::pack("C*", 195, 169), "\x{e9}", core::pack("C*", 255), "\x{e9}a", "\x{65e5}"]);
+    table("control", "str", ["a\0b", "a\tb\n", "\x{7f}"]);
+    table("control allowed", { type => "str", control => 1 }, ["a\0b"]);
+    my scalar $f = func () { return 1; };
+    table("not data", "any", [$f, bless({}, "Some::Class"), \"x", { "a" => [1, { "b" => $f }] }]);
+    table("objects", { type => "hash", values => "int" }, [bless({ "a" => 1 }, "Some::Class"), { "a" => 1 }]);
+    # a boolean of the result is still one for JSON, and a number for Strada
+    my scalar $b = Validate->form({ on => "bool" })->value({ "on" => "yes" });
+    say(JSON::encode($b), " ", $b->{"on"} + 1);
+}
+
+func ruling() void {
+    table("length", { type => "str", min => 2, max => 3 }, ["a", "ab", "abc", "abcd", "\x{e9}\x{e9}\x{e9}"]);
+    table("value", { type => "num", min => 0.5, max => 2 }, [0, 0.5, 2, 2.01]);
+    table("big", { type => "int", max => 9007199254740992 }, [9007199254740992, 9007199254740993]);
+    table("days", { type => "date", min => "2024-01-01", max => "2024-12-31" }, ["2023-12-31", "2024-01-01", "2024-12-31", "2025-01-01"]);
+    table("moments", { type => "datetime", min => "2024-01-01T00:00:00Z", max => "2024-01-01T00:00:00.5Z" },
+        ["2024-01-01T00:30:00+01:00", "2023-12-31T23:30:00-00:30", "2024-01-01T00:00:00.50Z", "2024-01-01T00:00:00.51Z", "2024-01-01T01:00:00.4+01:00"]);
+    table("pattern", { type => "str", pattern => '\A[a-z]+\z' }, ["abc", "abc\n", "Abc"]);
+    table("words", { type => "str", one_of => ["a", "b"] }, ["a", "c", ""]);
+    table("numbers", { type => "num", one_of => [1, 2.5] }, [1, 1.0, 2.5, 2]);
+    table("yes only", { type => "bool", one_of => [1] }, [JSON::true(), JSON::false()]);
+    table("null", { type => "int", nullable => 1 }, [undef, 0]);
+    table("count", { type => "array", items => "int", min => 1, max => 2 }, [[], [1], [1, 2], [1, 2, 3]]);
+    table("map", { type => "hash", values => "int", key_pattern => qr/\A[a-z]+\z/, max => 2 }, [{ "a" => 1 }, { "A" => 1 }, { "a" => "1" }, { "a" => 1, "b" => 2, "c" => 3 }]);
+    table("own", { type => "int", check => func (scalar $n) { return $n % 2 == 0 ? undef : ["odd", "must be even"]; } }, [2, 3, "x"]);
+}
+
+func whole() void {
+    my scalar $v = Validate->new({ type => "hash", fields => {
+        name => { type => "str", required => 1, min => 2 },
+        mail => { type => "email", message => "please check this address" },
+        tags => { type => "array", items => { type => "str", max => 3 }, default => ["new"] },
+        items => { type => "array", items => { type => "hash", fields => { price => { type => "num", required => 1, min => 0 }, n => { type => "int", default => 1 } } } },
+        from => "date",
+        to => "date",
+        when => { type => "int", default => func () { return 40 + 2; } }
+    }, check => func (scalar $h) {
+        return defined($h->{"from"}) && defined($h->{"to"}) && $h->{"to"} lt $h->{"from"} ? ["order", "is before the first day", "to"] : "";
+    } });
+    my str $text = '{"name":"x","mail":"no","items":[{"price":1},{"price":-1,"n":"2"},{},5],"extra":1,"a b\u0001":2}';
+    my scalar $in = JSON::decode($text);
+    my str $before = JSON::encode($in);
+    my scalar $r = $v->check($in);
+    show("many", $r);
+    say("untouched ", JSON::encode($in) eq $before ? 1 : 0);
+    say($r->error("name"), " / ", defined($r->error("nope")) ? 1 : 0, " / ", join(",", sort(keys(%{$r->messages()}))));
+    try { $r->value(); say("no error"); } catch ($e) { say(substr("" . $e, 0, 60)); }
+    show("cross", $v->check({ "name" => "Ann", "from" => "2024-02-02", "to" => "2024-02-01" }));
+    my scalar $one = $v->value({ "name" => "Ann" });
+    push(@{$one->{"tags"}}, "more");
+    say(JSON::encode($v->value({ "name" => "Bob", "items" => [{ "price" => 3 }] })));
+    # nothing is shared with the input
+    my scalar $any = Validate->new({ type => "hash", unknown => "keep", fields => { a => "any" } });
+    my scalar $src = { "a" => { "b" => [1] }, "z" => [2] };
+    my scalar $copy = $any->value($src);
+    push(@{$copy->{"a"}->{"b"}}, 9);
+    push(@{$copy->{"z"}}, 9);
+    say(JSON::encode($src->{"a"}), JSON::encode($src->{"z"}), JSON::encode($copy->{"z"}));
+    show("dropped", Validate->new({ type => "hash", unknown => "drop", fields => { a => { type => "hash", fields => {} } } })->check({ "x" => 1, "a" => { "y" => 1 } }));
+}
+
+func forms() void {
+    my scalar $v = Validate->form({
+        name => { type => "str", required => 1 },
+        age => { type => "int", min => 18 },
+        news => { type => "bool", default => 0 },
+        tags => { type => "array", items => "str" },
+        pass => { type => "str", min => 3 },
+        again => { type => "str", same_as => "pass" }
+    });
+    show("form", $v->check({ "name" => " Ann ", "age" => " 42 ", "news" => "on", "pass" => "abc", "again" => "abc" }));
+    show("empty", $v->check({ "name" => "  ", "age" => "", "news" => "" }));
+    show("differs", $v->check({ "name" => "A", "pass" => "abc", "again" => "abd" }));
+    show("no second", $v->check({ "name" => "A", "pass" => "abc" }));
+    show("first is wrong", $v->check({ "name" => "A", "pass" => "a", "again" => "b" }));
+    show("lists", $v->check_form({ "name" => ["A"], "tags" => ["x", "y"], "age" => ["20"] }));
+    show("twice", $v->check_form({ "name" => ["A", "B"], "tags" => ["x"], "age" => [], "zz" => ["1", "2"] }));
+    show("none", $v->check_form({}));
+}
+
+func limits() void {
+    my scalar $any = Validate->new("any", max_depth => 5, max_values => 1000);
+    my scalar $deep = [];
+    for (my int $i = 0; $i < 5000; $i++) { $deep = [$deep]; }
+    show("deep", $any->check($deep));
+    my hash %loop = ();
+    $loop{"a"} = \%loop;
+    show("loop", $any->check(\%loop));
+    $loop{"a"} = undef;
+    my scalar $wide = [1, 1];
+    for (my int $i = 0; $i < 60; $i++) { $wide = [$wide, $wide]; }       # 2 ** 60 values
+    show("bomb", Validate->new("any", max_depth => 200, max_values => 1000)->check($wide));
+    show("many errors", Validate->new({ type => "array", items => "int" }, max_errors => 2)->check(["a", "b", "c", "d"]));
+    my scalar $r = Validate->new({ type => "hash", fields => {} })->check({ "\"\n" . ("k" x 500) => 1 });
+    say(length($r->errors()->[0]->{"path"}), " ", index($r->text(), "\n"));
+    my scalar $tree = Validate->new("node", max_depth => 6, types => { node => { type => "hash", fields => {
+        v => { type => "int", required => 1 }, kids => { type => "array", items => "node" } } } });
+    show("tree", $tree->check({ "v" => 1, "kids" => [{ "v" => 2, "kids" => [] }, { "v" => "3" }] }));
+    show("tree too deep", $tree->check({ "v" => 1, "kids" => [{ "v" => 1, "kids" => [{ "v" => 1, "kids" => [{ "v" => 1 }] }] }] }));
+    # as deep as it goes
+    my scalar $n = { "v" => 1 };
+    for (my int $i = 0; $i < 99; $i++) { $n = { "v" => 1, "kids" => [$n] }; }
+    $tree = Validate->new("node", max_depth => 200, types => { node => { type => "hash", fields => { v => "int", kids => { type => "array", items => "node" } } } });
+    say("100 levels ", $tree->check($n)->ok(), $tree->check({ "kids" => [{ "kids" => [$n] }] })->ok());
+}
+
+func texts() void {
+    my scalar $v = Validate->new({ type => "hash", fields => { n => { type => "int", min => 3 }, s => "str" } });
+    my scalar $de = $v->with_messages({ "min" => "muss mindestens {min} sein", "str" => "muss Text sein" });
+    show("de", $de->check({ "n" => 1, "s" => 2, "x" => 1 }));
+    show("en", $v->check({ "n" => 1 }));
+    show("function", $v->with_messages(func (scalar $e) { return $e->{"code"} eq "min" ? $e->{"path"} . "<" . $e->{"min"} : undef; })->check({ "n" => 1, "s" => 2 }));
+}
+
+func main() int {
+    formats();
+    types();
+    ruling();
+    whole();
+    forms();
+    limits();
+    texts();
+    return 0;
+}

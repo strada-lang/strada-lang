@@ -1,0 +1,8 @@
+# COMPILE-ERROR: cannot call private function
+# VM-COMPILE-ERROR: cannot call private function
+# The VM ran another package's private function.
+package K;
+private func f() int { return 1; }
+func g() int { return f(); }
+package main;
+func main() int { say(K::g()); say(K::f()); return 0; }

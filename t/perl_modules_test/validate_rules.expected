@@ -1,0 +1,68 @@
+url: as expected
+email: as expected
+host: as expected
+ip: as expected
+date: as expected
+datetime: as expected
+uuid: as expected
+ip version: ip ok:"::1"
+host or ip: ok:"1.2.3.4" ok:"::1" ok:"a.b" host
+ftp only: ok:"ftp://a/b" url
+6 4 0 1 1
+str: str str str str str str ok:"42" ok:"" ok:"x" null str str str str str str
+int: ok:1 ok:-5 ok:2 int int int int int int null int int ok:9223372036854775807 int_range int int_range
+num: ok:1 ok:-5 ok:2 ok:2.5 num num num num num null num num ok:9223372036854775807 ok:9223372036854775808 num ok:1e+17
+bool: bool bool bool bool ok:true ok:false bool bool bool null bool bool bool bool bool bool
+array: array array array array array array array array array null ok:[] array array array array array
+any: ok:1 ok:-5 ok:2 ok:2.5 ok:true ok:false ok:"42" ok:"" ok:"x" null ok:[] ok:{} ok:9223372036854775807 ok:9223372036854775808 ok:null ok:1e+17
+int from text: ok:42 ok:-7 ok:7 int int int int int ok:9223372036854775807 int_range ok:-9223372036854775808 int int int int int int int int int int int ok:0 ok:2 int
+num from text: ok:42 ok:-7 ok:7 num num num num ok:1 ok:9223372036854775807 ok:9223372036854775808 ok:-9223372036854775808 num ok:1000 ok:0.5 num num num num num num num num ok:0 ok:2 num
+bool from text: bool bool bool bool bool bool bool bool bool bool bool bool bool bool bool bool bool bool bool ok:true ok:true ok:false ok:false bool bool
+trimmed: ok:1 ok:2 int int
+bytes: ok:"é" ok:"é" utf8 max_length ok:"日"
+control: control ok:"a\tb\n" control
+control allowed: ok:"a\u0000b"
+not data: any any any any
+objects: hash ok:{"a":1}
+{"on":true} 2
+length: min_length ok:"ab" ok:"abc" max_length ok:"ééé"
+value: min ok:0.5 ok:2 max
+big: ok:9007199254740992 max
+days: min ok:"2024-01-01" ok:"2024-12-31" max
+moments: min ok:"2023-12-31T23:30:00-00:30" ok:"2024-01-01T00:00:00.50Z" max ok:"2024-01-01T01:00:00.4+01:00"
+pattern: ok:"abc" pattern pattern
+words: ok:"a" one_of one_of
+numbers: ok:1 ok:1 ok:2.5 one_of
+yes only: ok:true one_of
+null: ok:null ok:0
+count: min_items ok:[1] ok:[1,2] max_items
+map: ok:{"a":1} key int max_items
+own: ok:2 odd int
+many: name [min_length] must have at least 2 characters | mail [email] please check this address | items[1].price [min] must be at least 0 | items[1].n [int] must be a whole number | items[2].price [required] is required | items[3] [hash] must be a set of named values | extra [unknown] is not a known field | ["a b?"] [unknown] is not a known field
+untouched 1
+must have at least 2 characters / 0 / ["a b?"],extra,items[1].n,items[1].price,items[2].price,items[3],mail,name
+Validate: name must have at least 2 characters; mail please 
+cross: to [order] is before the first day
+{"name":"Bob","tags":["new"],"items":[{"price":3,"n":1}],"when":42}
+{"b":[1]}[2][2,9]
+dropped: ok {"a":{}}
+form: ok {"name":"Ann","age":42,"news":true,"pass":"abc","again":"abc"}
+empty: name [required] is required
+differs: again [same_as] must be the same as pass
+no second: again [same_as] must be the same as pass
+first is wrong: pass [min_length] must have at least 3 characters
+lists: ok {"name":"A","age":20,"news":false,"tags":["x","y"]}
+twice: name [repeated] was given more than once | zz [unknown] is not a known field
+none: name [required] is required
+deep: [0][0][0][0][0] [depth] is nested too deep
+loop: a.a.a.a.a [depth] is nested too deep
+bomb:  [too_many_values] has too many values
+many errors: [0] [int] must be a whole number | [1] [int] must be a whole number |  [too_many_errors] has more errors than are listed
+68 -1
+tree: kids[1].v [int] must be a whole number
+tree too deep: kids[0].kids[0].kids[0] [depth] is nested too deep
+100 levels 10
+de: n [min] muss mindestens 3 sein | s [str] muss Text sein | x [unknown] is not a known field
+en: n [min] must be at least 3
+function: n [min] n<3 | s [str] must be text
+--- stderr ---

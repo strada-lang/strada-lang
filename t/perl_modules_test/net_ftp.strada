@@ -1,0 +1,383 @@
+# lib/Net/FTP.strada against scripted servers: replies that are hard to
+# provoke, and broken or hostile ones. Whole sessions against a real server,
+# compared with Perl's Net::FTP, are in t/ftp_test. The expected output here
+# follows from the scripts and RFC 959 / 2428 / 3659 and was read line by line.
+use lib "../../lib";
+use Net::FTP;
+use IO::Socket::IP;
+use File::Temp;
+use File::Path;
+
+our $c = undef;             # the server's control connection
+our str $seen = "";
+
+func say_to(str $text) void {
+    my str $t = $text;
+    $t =~ s/\n/\r\n/g;
+    $c->print($t . "\r\n");
+}
+
+func next_line() str {
+    my $l = $c->getline();
+    if (!defined($l)) { return ""; }
+    $l =~ s/\r?\n$//;
+    $seen .= "  C: " . $l . "\n";
+    return $l;
+}
+
+# Answers PASV and the command after it, sends DATA, then says END
+func give(str $data, str $end) void {
+    next_line();
+    my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+    my int $p = $l->sockport();
+    say_to("227 Entering (192,0,2,7," . ($p >> 8) . "," . ($p & 255) . ")");
+    next_line();
+    say_to("150 now");
+    my $d = $l->accept();
+    $d->print($data);
+    $d->close();
+    if ($end ne "") { say_to($end); }
+}
+
+# Replies, one for each command; the first is the greeting
+func replies(array @r) void {
+    my int $first = 1;
+    foreach my $x (@r) {
+        if ($first == 0) { next_line(); }
+        $first = 0;
+        say_to($x);
+    }
+}
+
+func run(str $name, scalar $server, scalar $client, array @opts) void {
+    say("== " . $name);
+    core::flush(STDOUT);
+    my $srv = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 2);
+    my $pair = core::socketpair();
+    my $pid = core::fork();
+    if ($pid == 0) {
+        core::close_fd($pair->[0]);
+        core::signal("PIPE", "IGNORE");
+        $srv->timeout(5);
+        $c = $srv->accept();
+        if (defined($c)) {
+            $c->timeout(10);
+            core::setsockopt($c->fileno(), 6, 1, 1);        # TCP_NODELAY
+            $server->();
+            while (next_line() ne "") { say_to("500 not in the script"); }
+        }
+        core::write_fd($pair->[1], $seen);
+        core::_exit(0);
+    }
+    core::close_fd($pair->[1]);
+    my $f = undef;
+    try {
+        $f = Net::FTP->new("127.0.0.1", Port => $srv->sockport(), Timeout => 5, @opts);
+        if (defined($f)) {
+            $client->($f);
+        } else {
+            my str $why = Net::FTP::errstr();
+            $why =~ s/\n/|/g;
+            say("undef: " . $why);
+        }
+    } catch ($e) {
+        print("threw " . $e);
+    }
+    if (defined($f)) { $f->close(); }
+    $srv->close();
+    my str $got = "";
+    while ((my $x = core::read_fd($pair->[0], 65536)) ne "") { $got .= $x; }
+    core::close_fd($pair->[0]);
+    core::waitpid($pid, 0);
+    print($got);
+}
+
+func show(scalar $f, str $what, scalar $v) void {
+    my str $m = $f->errstr();
+    if (length($m) > 120) { $m = substr($m, 0, 120) . "..."; }
+    $m =~ s/\n/|/g;
+    $m =~ s/\d+(?=: Conn)/N/;
+    say($what . " = " . (defined($v) ? $v : "undef") . "; ok " . $f->ok() . ", " . $f->code() . "; " . $m);
+}
+
+func quiet() void { core::usleep(900000); }
+func nothing(scalar $f) void { say("connected"); }
+
+func refused(str $what, scalar $code) void {
+    try {
+        $code->();
+        say($what . ": accepted");
+    } catch ($e) {
+        print($what . ": " . $e);
+    }
+}
+
+func main() int {
+    my str $dir = File::Temp::tempdir();
+
+    # ---- the greeting
+    run("late", func () { say_to("120 in a minute"); say_to("220-hello\n221 no end\n 220 neither\n220-nor this\n220 end"); },
+        func ($f) { say(join("", $f->message())); my @l = $f->message(); say(scalar(@l)); });
+    run("busy", func () { say_to("421 too many"); }, func ($f) { nothing($f); });
+    run("not ftp", func () { say_to("SSH-2.0-x"); }, func ($f) { nothing($f); });
+    run("bad code", func () { say_to("999 x"); }, func ($f) { nothing($f); });
+    run("gone", func () { $c->close(); $c = undef; core::write_fd(1, ""); core::_exit(0); }, func ($f) { nothing($f); });
+    run("half a line", func () { $c->print("220 hel"); $c->close(); core::_exit(0); }, func ($f) { nothing($f); });
+    run("silent", func () { quiet(); }, func ($f) { nothing($f); }, "Timeout", 0.3);
+
+    # ---- replies without end
+    run("long line", func () { $c->print("220 " . ("x" x 70000)); }, func ($f) { nothing($f); });
+    run("many lines", func () { $c->print("220-" . ("x" x 60000) . "\n"); for (my int $i = 0; $i < 80; $i++) { $c->print(("y" x 60000) . "\n"); } }, func ($f) { nothing($f); });
+    run("dripping", func () { $c->print("220-a\n"); for (my int $i = 0; $i < 12; $i++) { core::usleep(100000); $c->print("b\n"); } }, func ($f) { nothing($f); }, "Timeout", 0.4);
+    run("no answer", func () { say_to("220 x"); next_line(); quiet(); say_to("200 too late"); }, func ($f) {
+        show($f, "noop", $f->noop());
+        show($f, "pwd", $f->pwd());
+        show($f, "quit", $f->quit());
+    }, "Timeout", 0.3);
+
+    # ---- session
+    run("login", func () { replies("220 x", "331 p", "332 a", "230 in", "530 no", "230 no password", "331 p", "530-wrong\n530 really"); }, func ($f) {
+        show($f, "acct", $f->login("me", "pw", "ac"));
+        show($f, "refused", $f->login("you"));
+        show($f, "at once", $f->login());
+        show($f, "wrong", $f->login("anonymous"));
+    });
+    run("names", func () { replies("220 x", "257 \"/a \"\"b\"\" c\" is it", "257 none", "350 y", "250 z", "550 n", "250 up", "250 root", "200 t", "200 t"); }, func ($f) {
+        show($f, "pwd", $f->pwd());
+        show($f, "pwd", $f->pwd());
+        show($f, "rename", $f->rename("a b", "c"));
+        show($f, "rename", $f->rename("a", "c"));
+        show($f, "cwd", $f->cwd(".."));
+        show($f, "cwd", $f->cwd());
+        say($f->type() . $f->binary() . $f->type() . $f->ascii());
+    });
+    run("size, mdtm", func () { replies("220 x", "211-f\n SIZE\n MDTM\n211 e", "213 12345", "213 size 7 bytes", "213 99999999999999999999", "550 no",
+            "213 20240229120001", "213 19100010203040", "213 20241301000000", "213 19700101000000.123", "213 soon"); }, func ($f) {
+        say(join(",", map { defined($_) ? $_ : "undef"; } ($f->size("a"), $f->size("a"), $f->size("a"), $f->size("a"))));
+        say(join(",", map { defined($_) ? $_ : "undef"; } ($f->mdtm("a"), $f->mdtm("a"), $f->mdtm("a"), $f->mdtm("a"), $f->mdtm("a"))));
+    });
+    run("supported", func () { replies("220 x", "500 FEAT?", "214-The following commands are recognized\n A STOU* ALLO\n214 e", "214 x", "502 ALLX unimplemented"); }, func ($f) {
+        say($f->supported("allo") . $f->supported("ALLO") . $f->supported("HELP") . $f->supported("ALLX"));
+        say(scalar(my @x = $f->feature("REST")));
+    });
+    run("mkdir", func () { replies("220 x", "550 no", "550 is there", "257 \"/a/b\" made", "550 no", "550 is", "550 is", "257 \"/\" x", "250 x", "250 x"); }, func ($f) {
+        show($f, "made", $f->mkdir("a/b", 1));
+        show($f, "is there", $f->mkdir("/a//b/", 1));
+    });
+
+    # ---- data connections
+    run("bad PASV", func () { replies("220 x", "227 (1,2,3,4,0,0)", "227 (1,2,3,4,256,1)", "227 what", "227 (1,2,3,4,5)", "530 no"); say_to(""); }, func ($f) {
+        for (my int $i = 0; $i < 4; $i++) { show($f, "retr", $f->retr("x")); }
+        show($f, "list", scalar(my @l = $f->ls()));
+    });
+    run("bad EPSV", func () { replies("220 x", "502 a", "229 (|||0|)", "502 a", "229 (|||65536|)", "502 a", "229 (|1|2|3|)", "502 a", "500 b"); }, func ($f) {
+        for (my int $i = 0; $i < 4; $i++) { show($f, "retr", $f->retr("x")); }
+    });
+    run("port closed", func () { replies("220 x", "227 (127,0,0,1,0,1)", "200 ok"); }, func ($f) {
+        show($f, "retr", $f->retr("x"));
+        show($f, "noop", $f->noop());
+    });
+    run("get", func () { say_to("220 x"); give("one\r\ntwo\rthree\r\r\nfour\r", "226 ok"); give("half", "426 broke"); give("half", "226-a\n226 fine"); give("", "226 empty"); }, func ($f) {
+        my str $text = "";
+        my $ref = $f->get("a", \$text);
+        $text =~ s/\r/<CR>/g;
+        $text =~ s/\n/<LF>/g;
+        show($f, "text " . $text, ref($ref));
+        show($f, "cut", $f->get("a", \$text));
+        show($f, "text " . $text, $f->get("a", \$text) ? 1 : 0);
+        show($f, "text [" . $text . "]", $f->get("a", \$text) ? 1 : 0);
+        say("[" . $text . "]");
+    });
+    run("the end is missing", func () { say_to("220 x"); give("half", ""); $c->close(); core::_exit(0); }, func ($f) {
+        my str $t = "";
+        show($f, "get", $f->get("a", \$t));
+    });
+    run("listing broke off", func () { say_to("220 x"); give("a\r\nb\r\n", "451 disk"); give("a\r\nb c\r\n", "226 k"); give("a\r\n", "451 disk"); }, func ($f) {
+        my @l = $f->ls();
+        show($f, "ls", scalar(@l));
+        @l = $f->ls("d");
+        show($f, join("|", @l), scalar(@l));
+        my $l = $f->dir();
+        show($f, "dir", $l);
+    });
+    run("no data", func () {
+        say_to("220 x");
+        next_line();
+        my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+        say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+        next_line();
+        say_to("150 now");
+        my $d = $l->accept();
+        next_line();
+        say_to("426 stopped");
+        say_to("226 aborted");
+        next_line();
+        say_to("200 ok");
+    }, func ($f) {
+        my str $t = "";
+        show($f, "get", $f->get("a", \$t));
+        show($f, "noop", $f->noop());
+    }, "Timeout", 0.5);
+    run("no 150", func () {
+        say_to("220 x");
+        my @s = ();
+        foreach my str $r ("550 no", "226 done already", "350 what") {
+            next_line();
+            my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1);
+            push(@s, $l);
+            say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+            next_line();
+            say_to($r);
+        }
+        replies();
+    }, func ($f) {
+        for (my int $i = 0; $i < 3; $i++) { show($f, "retr", $f->retr("x")); }
+    });
+    run("restart refused", func () { say_to("220 x"); next_line();
+        my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1);
+        say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+        next_line(); say_to("502 no REST"); next_line(); say_to("200 ok"); }, func ($f) {
+        my str $t = "kept";
+        show($f, "get", $f->get("x", \$t, 10));
+        say($t . " " . $f->noop());
+    });
+
+    # line ends in blocks of every size
+    my str $raw = "a\r\n\r\nb\r\r\nc\n\r\rd\r\n";
+    run("blocks", func () { say_to("220 x"); for (my int $i = 1; $i < 9; $i++) { give($raw, "226 ok"); } }, func ($f) {
+        my str $want = str::replace($raw, "\r\n", "\n");
+        my str $r = "";
+        for (my int $i = 1; $i < 9; $i++) {
+            my $d = $f->retr("x");
+            my str $all = "";
+            my str $b = "";
+            while ($d->read(\$b, $i)) { $all .= $b; }
+            $r .= $d->close() && $all eq $want && $d->bytes_read() == length($raw) ? 1 : 0;
+        }
+        say($r);
+    });
+
+    # ---- hostile listings
+    foreach my $names (["../x"], ["/etc/passwd"], ["d/../../x"], ["ok", "a/b"]) {
+        run("rmdir " . $names->[0], func () { replies("220 x", "550 not empty", "500 PASV", "500 EPSV"); give(join("\r\n", @{$names}) . "\r\n", "226 ok"); next_line(); say_to("250 gone"); }, func ($f) {
+            show($f, "rmdir", $f->rmdir("d", 1));
+        });
+    }
+    run("rmdir with MLSD", func () { replies("220 x", "550 not empty"); give("type=cdir; .\r\ntype=file;size=1; a b\r\nType=dir; ../up\r\n", "226 ok"); next_line(); say_to("250 gone"); }, func ($f) {
+        show($f, "rmdir", $f->rmdir("d/", 1));
+    });
+    run("bottomless", func () { say_to("220 x"); for (my int $i = 0; $i < 100; $i++) { next_line(); say_to("550 no"); give("type=dir; d\r\n", "226 ok"); next_line(); say_to("550 no"); } next_line(); say_to("550 no"); my @n = split(/\n/, $seen); $seen = "  " . scalar(@n) . " commands\n"; }, func ($f) {
+        my int $r = $f->rmdir("d", 1);
+        my str $e = $f->errstr();
+        say($r . " " . substr($e, 0, 23) . " " . length($e));
+    });
+
+    # ---- STOU, uploads
+    foreach my str $said ("150 FILE: one.1", "150 x|226 Transfer complete (unique file name:two.2).", "150 x|226 \"/up/three\"", "150 x|226 ok") {
+        my @p = split(/\|/, $said);
+        run("stou", func () {
+            say_to("220 x");
+            next_line();
+            my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+            say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+            next_line();
+            say_to($p[0]);
+            my $d = $l->accept();
+            my str $data = $d->read_bytes(9);
+            $data =~ s/\r\n$/<CR><LF>/;
+            $seen .= "  D: " . $data . "\n";
+            say_to(scalar(@p) > 1 ? $p[1] : "226 ok");
+        }, func ($f) {
+            my str $t = "content\n";
+            say($f->put_unique(\$t) . " " . (defined($f->unique_name()) ? $f->unique_name() : "undef"));
+        });
+    }
+
+    foreach my str $end ("552 disk full", "226 all is well") {
+        run("upload broke off", func () {
+            say_to("220 x");
+            next_line();
+            my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+            say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+            next_line();
+            say_to("150 x");
+            $l->accept()->close();
+            say_to($end);
+        }, func ($f) {
+            my str $t = "x" x 20000000;
+            show($f, "put", $f->put(\$t, "big"));
+        });
+    }
+    run("upload stalls", func () {
+        say_to("220 x");
+        next_line();
+        my $l = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1, Timeout => 5);
+        say_to("227 (127,0,0,1," . ($l->sockport() >> 8) . "," . ($l->sockport() & 255) . ")");
+        next_line();
+        say_to("150 x");
+        my $d = $l->accept();
+        next_line();
+        say_to("426 stopped");
+        say_to("226 aborted");
+    }, func ($f) {
+        my str $t = "x" x 20000000;
+        show($f, "put", $f->put(\$t, "big"));
+    }, "Timeout", 0.5);
+
+    # ---- this side
+    core::spew($dir . "/file", "x");
+    run("local files", func () { say_to("220 x"); next_line(); say_to("200 b");
+        give("data", ""); next_line(); say_to("426 stopped"); say_to("226 aborted");
+        give("data", "226 sent"); }, func ($f) {
+        $f->binary();
+        my str $here = core::getcwd();
+        core::chdir($dir);
+        show($f, "get", $f->get("x", "no/such/file"));
+        show($f, "get", $f->get("x", "/dev/full"));
+        show($f, "put", $f->put("missing"));
+        my str $why = defined($f->put($dir, "x")) ? "?" : $f->errstr();
+        $why =~ s/read .*:/read DIR:/;
+        say($why);
+        core::chdir($here);
+    });
+    run("misuse", func () { say_to("220 x"); give("abc", ""); next_line(); say_to("226 one"); say_to("226 two"); }, func ($f) {
+        my str $t = "x";
+        refused("LF", func () { $f->cwd("a\nDELE b"); });
+        refused("CR", func () { $f->get("a\rb"); });
+        refused("NUL", func () { $f->delete("a" . core::byte(0)); });
+        refused("password", func () { $f->login("u", "p\r\nQUIT"); });
+        refused("ls", func () { $f->ls("a\n"); });
+        refused("quot", func () { $f->quot("NOOP\r\nQUIT"); });
+        refused("site", func () { $f->site("a", "b\n"); });
+        refused("empty", func () { $f->delete(""); });
+        refused("undef", func () { $f->rename("a", undef); });
+        refused("type", func () { $f->type("E"); });
+        refused("restart", func () { $f->restart("-1"); });
+        refused("put a string", func () { $f->put(\$t); });
+        refused("put a list", func () { $f->put(["a"], "b"); });
+        refused("get", func () { $f->get("a/.."); });
+        refused("prot", func () { $f->prot("P"); });
+        refused("starttls", func () { $f->starttls(); });
+        my $d = $f->retr("x");
+        refused("busy", func () { $f->noop(); });
+        refused("write", func () { $d->write("x"); });
+        refused("read", func () { $d->read($t, 1); });
+        say($d->read(\$t, 1) . $t);
+        show($f, "abort", $d->abort());
+        refused("closed", func () { $d->read(\$t, 1); });
+        say($d->close());
+    });
+    foreach my $o (["Prot", 1], ["Firewall", "x"], ["LocalAddr", "127.0.0.1"], ["SSL", 1], ["Timeout", "x"], ["BlockSize", 0], ["Port", 0], ["Port", "ftp"], ["Hash", "x"]) {
+        refused($o->[0], func () { Net::FTP->new("127.0.0.1", @{$o}); });
+    }
+    refused("no host", func () { Net::FTP->new(); });
+    refused("no host", func () { Net::FTP->new([]); });
+    run("debug", func () { replies("220 x\ty\x{1b}[1m", "331 p", "230 in", "200 ok"); }, func ($f) {
+        $f->login("me", "secret");
+        $f->quot("pass", "secret");
+        say($f->debug(0) . $f->debug());
+    }, "Debug", 1);
+
+    File::Path::remove_tree($dir);
+    return 0;
+}
