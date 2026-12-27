@@ -6005,7 +6005,7 @@ func resolve_call_never_list(scalar $cg, str $name) int {
 # bare array (strada_ucall_is_list); a builtin's or list temp's result is one
 # when it is an array or a reference to one.
 func flat_pred_name(scalar $cg, scalar $el) str {
-    if (($el->{"uc_ctx"} + 0) == 1 && cg_ucall_kind($cg, $el) == 1) { return "strada_ucall_is_list"; }
+    if (($el->{"uc_ctx"} + 0) == 1 && ($el->{"type"} == NODE_TERNARY() || cg_ucall_kind($cg, $el) == 1)) { return "strada_ucall_is_list"; }
     return "strada_sv_is_array_or_aref";
 }
 
@@ -6039,6 +6039,92 @@ func resolve_call_return_type(scalar $cg, str $name) int {
     return -1;
 }
 
+# 1 when a branch of a `?:` is a call that may return a list
+func tern_has_call(scalar $cg, scalar $n) int {
+    if (is_valid_node($n) == 0) { return 0; }
+    if ($n->{"type"} == NODE_TERNARY()) {
+        if (tern_has_call($cg, $n->{"true_expr"}) == 1) { return 1; }
+        return tern_has_call($cg, $n->{"false_expr"});
+    }
+    my int $k = cg_ucall_kind($cg, $n);
+    if ($k == 1 || $k == 2) { return 1; }
+    return 0;
+}
+
+# A `?:` whose branches are each one plain value or a call that may return
+# a list, with at least one such call (`$ok ? $o->name() : ""`). Its value
+# is read like a call's result: a list is recognized when it has run, and
+# one value needs no temporary list. Returns 0 no, 1 plain values only, 2 yes.
+func tern_light_part(scalar $cg, scalar $n) int {
+    if (is_valid_node($n) == 0) { return 0; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_TERNARY()) {
+        if ($n->{"list_tern"}) { return 0; }
+        my int $a = tern_light_part($cg, $n->{"true_expr"});
+        if ($a == 0) { return 0; }
+        my int $b = tern_light_part($cg, $n->{"false_expr"});
+        if ($b == 0) { return 0; }
+        if ($a == 2 || $b == 2) { return 2; }
+        return 1;
+    }
+    if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS()
+        || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH() || $t == NODE_ANON_FUNC()) { return 1; }
+    if ($t == NODE_STR_LITERAL()) {
+        if ($n->{"is_regex"}) { return 0; }
+        return 1;
+    }
+    if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+        if ($n->{"sigil"} eq "@" || $n->{"sigil"} eq "%") { return 0; }
+        return 1;
+    }
+    if ($t == NODE_BINARY_OP()) {
+        my str $o = "" . $n->{"op"};
+        if ($o eq "." || $o eq "+" || $o eq "-" || $o eq "*" || $o eq "/" || $o eq "%") { return 1; }
+        return 0;
+    }
+    if ($t == NODE_ANON_ARRAY()) {
+        if ($n->{"is_list"} == 1) { return 0; }
+        return 1;
+    }
+    if ($t == NODE_ANON_HASH()) {
+        if ($n->{"is_empty_list"}) { return 0; }
+        return 1;
+    }
+    my int $k = cg_ucall_kind($cg, $n);
+    if ($k == 3) { return 1; }
+    if ($k != 1) { return 0; }
+    if ($t == NODE_CALL()) {
+        if ($n->{"scalar_ctx"}) { return 0; }
+        if (resolve_call_return_type($cg, $n->{"name"}) == TYPE_DYNAMIC()) { return 0; }
+    }
+    return 2;
+}
+
+func tern_light(scalar $cg, scalar $n) int {
+    if ($n->{"type"} != NODE_TERNARY()) { return 0; }
+    if (tern_light_part($cg, $n) == 2) { return 1; }
+    return 0;
+}
+
+# The calls in such a `?:` are read as uc_ctx MODE says (gen_expression).
+func tern_light_mark(scalar $cg, scalar $n, int $mode) void {
+    if ($n->{"type"} == NODE_TERNARY()) {
+        tern_light_mark($cg, $n->{"true_expr"}, $mode);
+        tern_light_mark($cg, $n->{"false_expr"}, $mode);
+        return;
+    }
+    if (cg_ucall_kind($cg, $n) == 1) {
+        $n->{"uc_ctx"} = $mode;
+        $n->{"uc_list"} = 1;
+    }
+}
+
+# C ? f() : g() where a list is wanted: both branches as lists
+func tern_calls_as_lists(scalar $cg, scalar $n) void {
+    if (is_valid_node($n) == 0 || $n->{"type"} != NODE_TERNARY() || $n->{"list_tern"}) { return; }
+    if (tern_has_call($cg, $n) == 1) { sem_tern_as_lists($n); }
+}
+
 # How a list element flattens in list context (Perl semantics):
 #   0 = scalar/ref/unknown — push as ONE element (refs stay refs)
 #   1 = array value, BORROWED (an @array variable — its live elements)
@@ -6059,6 +6145,9 @@ func tern_branch_is_list(scalar $cg, scalar $branch) int {
     my int $bt = $branch->{"type"};
     if ($bt == NODE_TERNARY()) {
         if ($branch->{"list_tern"}) { return 1; }
+        # C ? f() : g(): what f returned decides (its list flattens). Only
+        # inside a ?: -- callers ask about plain calls themselves.
+        if (tern_has_call($cg, $branch) == 1) { return 1; }
         if (tern_branch_is_list($cg, $branch->{"true_expr"}) == 1) { return 1; }
         return tern_branch_is_list($cg, $branch->{"false_expr"});
     }
@@ -6104,6 +6193,9 @@ func method_cand_mask(scalar $cg, scalar $pargs, int $first, int $pcount) int {
         if (cg_ucall_kind($cg, $mcm_a) == 1) {
             $mcm_a->{"uc_ctx"} = 2;
             $mcm_bits = $mcm_bits + $mcm_bit;
+        } elsif (tern_light($cg, $mcm_a) == 1) {
+            tern_light_mark($cg, $mcm_a, 2);
+            $mcm_bits = $mcm_bits + $mcm_bit;
         }
         $mcm_bit = $mcm_bit * 2;
         $mcm_i = $mcm_i + 1;
@@ -6121,7 +6213,7 @@ func method_spread_mask(scalar $cg, scalar $pargs, int $first, int $pcount) int 
     while ($msm_i < $pcount) {
         my scalar $msm_a = $pargs->[$msm_i];
         if ($msm_a->{"type"} == NODE_SPREAD()) { return 0; }
-        if (tern_branch_is_list($cg, $msm_a) == 1) { $msm_bits = $msm_bits + $msm_bit; }
+        if (tern_light($cg, $msm_a) == 0 && tern_branch_is_list($cg, $msm_a) == 1) { $msm_bits = $msm_bits + $msm_bit; }
         $msm_bit = $msm_bit * 2;
         $msm_i = $msm_i + 1;
     }
@@ -6231,6 +6323,11 @@ func array_flatten_kind(scalar $cg, scalar $elem) int {
     }
     if ($t == NODE_TERNARY()) {
         if ($elem->{"list_tern"}) { return 2; }
+        if (tern_light($cg, $elem) == 1) {
+            tern_light_mark($cg, $elem, 1);
+            $elem->{"uc_ctx"} = 1;
+            return 2;
+        }
         if (tern_branch_is_list($cg, $elem) == 1) {
             sem_tern_as_lists($elem);
             return 2;
@@ -10496,6 +10593,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
     # reverse(...)) may be a call: it is read as a list, as a new array.
     if ($type == NODE_MAP() || $type == NODE_GREP() || $type == NODE_SORT()) {
         my scalar $li_src = $expr->{"array"};
+        tern_calls_as_lists($cg, $li_src);
         if ($li_src && !$li_src->{"uc_ctx"} && cg_ucall_kind($cg, $li_src) != 0) {
             $li_src->{"uc_ctx"} = 3;
             $li_src->{"uc_list"} = 1;
@@ -10510,6 +10608,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
             my int $lb_i = 0;
             while ($lb_args && $lb_i < $lb_n) {
                 my scalar $lb_a = $lb_args->[$lb_i];
+                tern_calls_as_lists($cg, $lb_a);
                 if ($lb_a && !$lb_a->{"uc_ctx"} && cg_ucall_kind($cg, $lb_a) != 0) {
                     $lb_a->{"uc_ctx"} = 3;
                     $lb_a->{"uc_list"} = 1;
@@ -10538,7 +10637,10 @@ func gen_expression(scalar $cg, scalar $expr) void {
             while ($uc_args && $uc_ai < $uc_argc) {
                 my scalar $uc_a = $uc_args->[$uc_ai];
                 # ...f(): the spread reads the call's list itself
-                if ($uc_a && $uc_a->{"type"} == NODE_SPREAD()) { $uc_a = $uc_a->{"target"}; }
+                my int $uc_sp = 0;
+                if ($uc_a && $uc_a->{"type"} == NODE_SPREAD()) { $uc_a = $uc_a->{"target"}; $uc_sp = 1; }
+                if ($uc_a && $uc_sp == 0 && tern_light($cg, $uc_a) == 1) { tern_light_mark($cg, $uc_a, 2); }
+                else { tern_calls_as_lists($cg, $uc_a); }
                 if ($uc_a && !$uc_a->{"uc_ctx"} && cg_ucall_kind($cg, $uc_a) != 0) {
                     $uc_a->{"uc_ctx"} = 2;
                     # an argument is in list context (wantarray is 1)

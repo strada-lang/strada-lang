@@ -1,5 +1,4 @@
 # EXPECT: 42 43 | kept kept | undef found | undef undef none
-# VM-SKIP: c::callback, c::memset and core::dl_sym are compiled-runtime entry points
 # Second security pass, FFI and raw memory (2026-12-18):
 # - a c::callback that frees itself while it runs (a one-shot callback) was
 #   released under its own handler, which then returned through the freed

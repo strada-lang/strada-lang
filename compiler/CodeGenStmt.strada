@@ -1651,6 +1651,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
     emit($cg, "StradaValue *" . $ds_src . " = ");
     # my ($a, $b) = f(): f is called in list context (wantarray was 0)
     if ($init->{"type"} == NODE_CALL()) { $init->{"want_list"} = 1; }
+    tern_calls_as_lists($cg, $init);
     if (cg_ucall_kind($cg, $init) != 0) {
         # my ($a, $b) = f(): the call's list (a reference is one item)
         $init->{"uc_ctx"} = 2;

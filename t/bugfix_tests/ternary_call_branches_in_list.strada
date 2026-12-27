@@ -1,0 +1,46 @@
+# EXPECT: 0,1,2,9 | 0,s,9 | a,b | 3 3 3 3 | 1 1 1 1 | 2,1 | k,v | 1 | 0 | ARRAY 2 | list one | 7,1,2,8
+# `C ? f() : g()` as an item of a list or an argument: the chosen call's
+# whole list, as a plain f() there gives (Perl). It was one value: the last
+# item or the count of f's list.
+our @g = (1, 2);
+our $said = "";
+func l() scalar { return @g; }
+func c3() scalar { return (4, 5, 6); }
+func r() scalar { return [1, 2]; }
+func none() scalar { return; }
+func ctx() scalar { $said = core::wantarray() ? "list" : "one"; return (1, 1); }
+func cnt(...@a) int { return scalar(@a); }
+package Obj;
+func new() scalar { return bless({}, "Obj"); }
+func names($self) scalar { return ("a", "b"); }
+func cnt { my $self = shift; return scalar(@_); }
+package main;
+func main() int {
+    my $t = 1;
+    my $f = 0;
+    my $o = Obj::new();
+    my $cl = func { return scalar(@_); };
+    my $m = "cnt";
+    my @out = ();
+    push(@out, join(",", (0, $t ? l() : "s", 9)));
+    push(@out, join(",", (0, $f ? l() : "s", 9)));
+    push(@out, join(",", $t ? $o->names() : ""));
+    push(@out, cnt($t ? c3() : "") . " " . $o->cnt($t ? c3() : "") . " " . $o->$m($t ? c3() : "") . " " . $cl->($t ? c3() : ""));
+    push(@out, cnt($t ? r() : "") . " " . $o->cnt($t ? r() : "") . " " . $o->$m($t ? r() : "") . " " . $cl->($t ? r() : ""));
+    push(@out, join(",", reverse($t ? l() : "s")));
+    my %h = ($t ? $o->names() : "x", "v", "k", "v");
+    my %h2 = ("k", $f ? $o->names() : "v");
+    push(@out, join(",", %h2));
+    my ($p, $q) = $t ? l() : "s";
+    push(@out, "" . ($q - $p));
+    push(@out, "" . scalar(@{[$t ? none() : 1]}));
+    my @refs = (1, $f ? "x" : r());
+    push(@out, ref($refs[1]) . " " . scalar(@refs));
+    my @x = (0, $t ? ctx() : 2);
+    my $w = $said;
+    my $y = $t ? ctx() : 2;
+    push(@out, $w . " " . $said);
+    push(@out, join(",", (7, $f ? "n" : ($t ? l() : 3), 8)));
+    say(join(" | ", @out));
+    return 0;
+}

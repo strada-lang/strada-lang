@@ -4,8 +4,8 @@
 #   corpus.sh BINARY "FLAGS" file.strada...
 # Typical use, from the repository root, once per binary with FLAGS "" and "--no-jit":
 #   interpreter/test/dz_check/corpus.sh BIN "" interpreter/test/*.strada examples/*.strada t/bugfix_tests/*.strada
-# Two programs crash with any interpreter and are not findings: t/bugfix_tests/
-# sec_ffi_lengths_and_callbacks.strada, and (with the JIT) stack_overflow.strada.
+# One program ends in a crash on purpose (with the JIT) and is not a finding:
+# t/bugfix_tests/stack_overflow.strada.
 bin=$1; flags=$2; shift 2
 n=0; bad=0
 for f in "$@"; do

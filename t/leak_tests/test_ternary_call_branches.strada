@@ -1,0 +1,33 @@
+# `C ? f() : g()` in lists and arguments, with references, lists, empty
+# returns and a throw from the chosen branch: nothing may leak.
+func l($n) scalar { return ([$n], "x" . $n); }
+func r($n) scalar { return { "n" => "v" . $n }; }
+func none() scalar { return; }
+func bad($n) scalar { if ($n % 3 == 0) { throw "bad" . $n; } return "ok" . $n; }
+func cnt(...@a) int { return scalar(@a); }
+func two($a, $b) int { return 2; }
+package Obj;
+func new() scalar { return bless({}, "Obj"); }
+func names($self) scalar { return ("a" . 1, "b" . 2); }
+func cnt { my $self = shift; return scalar(@_); }
+package main;
+func main() int {
+    my $o = Obj::new();
+    my $cl = func { return scalar(@_); };
+    my int $s = 0;
+    for (my int $i = 0; $i < 60; $i++) {
+        my $t = $i % 2;
+        my $v = "v" . $i;
+        my @a = ("p" . $i, $t ? l($i) : $v, $t ? r($i) : none());
+        push(@a, $t ? $v : r($i));
+        $s += scalar(@a);
+        $s += cnt($t ? l($i) : $v) + $o->cnt($t ? r($i) : l($i), $v) + $cl->($t ? $v : l($i));
+        $s += two("q" . $i, $t ? $v : r($i));
+        my @b = map { $_; } ($t ? $o->names() : $v);
+        my ($p, $q) = $t ? l($i) : $v;
+        try { my @c = ("z" . $i, $t ? bad($i) : "n" . $i, "y" . $i); $s += cnt($v . "w", $t ? bad($i) : ""); } catch ($e) { $s++; }
+        try { $s += $o->cnt("m" . $i, $t ? bad($i) : $v); two("k" . $i, $t ? l($i) : $v); } catch ($e) { $s++; }
+    }
+    say($s);
+    return 0;
+}

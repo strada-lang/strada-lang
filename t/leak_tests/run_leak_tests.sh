@@ -283,6 +283,7 @@ TESTS=(
     "test_operand_hold_throw"
     "test_hash_copy_substr_temp_extra_args"
     "test_mem_simplify"
+    "test_ternary_call_branches"
 )
 
 # c::callback needs libffi at build time — include only when configured in

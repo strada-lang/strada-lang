@@ -13668,13 +13668,13 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         }
         case BUILTIN_C_PTR_TO_STR: {
             char *p = (char*)(uintptr_t)vm_to_int(args[0]);
-            SP_PUSH(p ? vm_str(p) : VM_UNDEF_VAL);
+            SP_PUSH(vm_str(p ? p : ""));
             break;
         }
         case BUILTIN_C_PTR_TO_STR_N: {
             char *p = (char*)(uintptr_t)vm_to_int(args[0]);
-            size_t n = (size_t)vm_to_int(args[1]);
-            SP_PUSH(p ? VM_MAKE_STR_N(p, n) : VM_UNDEF_VAL);
+            int64_t n = vm_to_int(args[1]);
+            SP_PUSH(p && n > 0 ? VM_MAKE_STR_N(p, (size_t)n) : vm_str(""));
             break;
         }
         case BUILTIN_C_READ_INT8:  { int8_t  *p = (int8_t*)(uintptr_t)vm_to_int(args[0]); SP_PUSH(VM_MAKE_INT(p ? *p : 0)); break; }
@@ -13698,17 +13698,21 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_C_MEMCPY: {
             void *dst = (void*)(uintptr_t)vm_to_int(args[0]);
             void *src = (void*)(uintptr_t)vm_to_int(args[1]);
-            size_t n = (size_t)vm_to_int(args[2]);
-            if (dst && src) memcpy(dst, src, n);
-            SP_PUSH(VM_UNDEF_VAL);
+            /* as the runtime: a negative length does nothing (it was
+             * SIZE_MAX), and the result is DST, or 0 */
+            int64_t n = vm_to_int(args[2]);
+            int ok = dst && src && n >= 0;
+            if (ok) memcpy(dst, src, (size_t)n);
+            SP_PUSH(VM_MAKE_INT(ok ? (int64_t)(uintptr_t)dst : 0));
             break;
         }
         case BUILTIN_C_MEMSET: {
             void *dst = (void*)(uintptr_t)vm_to_int(args[0]);
             int val = (int)vm_to_int(args[1]);
-            size_t n = (size_t)vm_to_int(args[2]);
-            if (dst) memset(dst, val, n);
-            SP_PUSH(VM_UNDEF_VAL);
+            int64_t n = vm_to_int(args[2]);
+            int ok = dst && n >= 0;
+            if (ok) memset(dst, val, (size_t)n);
+            SP_PUSH(VM_MAKE_INT(ok ? (int64_t)(uintptr_t)dst : 0));
             break;
         }
 

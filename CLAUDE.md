@@ -5213,8 +5213,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     list (it was called in scalar context: the count), and in the VM a
     scalar, element or call holding an array reference is one element
     (`vm_map_value_kind`; `map { $_; } @refs` flattened the arrays).
-    Still not Perl, in any list: `C ? f() : g()` with calls as branches is
-    one value on both backends. `core::tcsetattr` leaves out what its hash
+    (`C ? f() : g()` in a list: fourteenth commit.) `core::tcsetattr` leaves out what its hash
     does not name (a missing key was 0, so writing back `tcgetattr`'s result
     set the speed to 0); `core::ioctl` passes the argument's whole word.
     Test: `t/bugfix_tests/map_block_value_is_list_item.strada`.
@@ -5287,6 +5286,21 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       did not see the old value; `local @l;` lost a later push and
       `local @l = @{$r}` shared the array; `local %h` did not parse. `local`
       of an array or hash is rewritten in the parser (`local_container_init`).
+  - **Fourteenth commit (2026-12-27): `C ? f() : g()` in a list**, on both
+    backends: a list item, an argument (function, method, closure),
+    `map` / `grep` / `sort` / `reverse` input, `my ($a, $b) = ...`. The
+    chosen call runs in list context and its list flattens; it was one
+    value. Two forms: `tern_light` (VM `vm_tern_light`; every branch one
+    plain value or a call that may return a list) keeps the `?:` as it is
+    and marks its calls (`uc_ctx`), so the result is checked when it has
+    run, as a plain call's is; anything else becomes list literals
+    (`sem_tern_as_lists`). A new kind of plain value belongs in both
+    `tern_light_part` functions. An `f(C ? g() : "")` costs the check a
+    plain `f(g())` has (compiled about 30 instructions; the VM packs the
+    arguments). VM: `c::memcpy` / `c::memset` / `c::ptr_to_str_n` with a
+    negative length crashed (it was SIZE_MAX); they follow the runtime
+    now, results included. Tests: `ternary_call_branches_in_list`,
+    `sec_ffi_lengths_and_callbacks` (now also in the VM).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

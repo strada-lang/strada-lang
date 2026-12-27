@@ -4345,7 +4345,10 @@ static int vm_call_returns_array(CompCtx *ctx, StradaValue *n) {
  * declared to return an array (vm_tern_branch_is_list's set). */
 static int vm_tern_branch_is_list(CompCtx *ctx, StradaValue *b);
 static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n);
+static int vm_tern_light(CompCtx *ctx, StradaValue *n);
+static void vm_tern_light_mark(CompCtx *ctx, StradaValue *n, int slot, int64_t bit);
 static int vm_method_arg_spreads(CompCtx *ctx, StradaValue *a) {
+    if (vm_tern_light(ctx, ast_deref(a))) return 0;   /* vm_method_dyn_args */
     return vm_tern_branch_is_list(ctx, a);
 }
 
@@ -4367,14 +4370,17 @@ static int vm_method_dyn_args(CompCtx *ctx, StradaValue *args, int first, int ar
     for (int i = first; i < argc; i++) {
         StradaValue *a = ast_deref(ast_arr_get(args, i));
         if (!a || STRADA_IS_TAGGED_INT(a) || a->type != STRADA_HASH) continue;
+        /* C ? f() : g(): both branches as lists (the static mask spreads it) */
+        int light = vm_tern_light(ctx, a);
+        if (!light && (int)ast_int(a, "type") == NI_TERNARY) { vm_array_flatten_kind(ctx, a); continue; }
         if (vm_ucall_kind(ctx, a) == 2 && ast_int(a, "uc_ctx") == 0) {
             /* a function declared `array`: its list (the static mask spreads it) */
             strada_hash_set(a->value.hv, "uc_ctx", STRADA_MAKE_TAGGED_INT(2));
             strada_hash_set(a->value.hv, "uc_list", STRADA_MAKE_TAGGED_INT(1));
             continue;
         }
-        if (vm_ucall_kind(ctx, a) != 1) continue;
-        if (ast_int(a, "uc_ctx") != 0 || ast_int(a, "uc_arg") != 0) continue;
+        if (!light && vm_ucall_kind(ctx, a) != 1) continue;
+        if (!light && (ast_int(a, "uc_ctx") != 0 || ast_int(a, "uc_arg") != 0)) continue;
         if (slot < 0) {
             char nm[48];
             snprintf(nm, sizeof(nm), "__mdm%d", mdm_serial++);
@@ -4383,6 +4389,10 @@ static int vm_method_dyn_args(CompCtx *ctx, StradaValue *args, int first, int ar
             vm_chunk_emit_i64(ctx->chunk, 0);
             vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+        }
+        if (light) {
+            vm_tern_light_mark(ctx, a, slot + 1, (int64_t)((uint64_t)1 << (i - first)));
+            continue;
         }
         strada_hash_set(a->value.hv, "uc_ctx", STRADA_MAKE_TAGGED_INT(2));
         strada_hash_set(a->value.hv, "uc_list", STRADA_MAKE_TAGGED_INT(1));
@@ -4433,12 +4443,24 @@ static void vm_assign_array_call_count(CompCtx *ctx, StradaValue *node) {
  * tern_branch_is_list): an array or hash by sigil, a list literal, `()`, a
  * range/slice, map/grep/sort, or a call declared to return an array. A
  * runtime builtin that is only checked at run time does not count. */
+/* 1 when a branch of a `?:` is a call that may return a list */
+static int vm_tern_has_call(CompCtx *ctx, StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    if ((int)ast_int(n, "type") == NI_TERNARY)
+        return vm_tern_has_call(ctx, ast_get(n, "true_expr")) || vm_tern_has_call(ctx, ast_get(n, "false_expr"));
+    int uk = vm_ucall_kind(ctx, n);
+    return uk == 1 || uk == 2;
+}
 static int vm_tern_branch_is_list(CompCtx *ctx, StradaValue *b) {
     b = ast_deref(b);
     if (!b || STRADA_IS_TAGGED_INT(b) || b->type != STRADA_HASH) return 0;
     int t = (int)ast_int(b, "type");
     if (t == NI_TERNARY) {
         if (ast_int(b, "list_tern") == 1) return 1;
+        /* C ? f() : g(): what f returned decides (its list flattens). Only
+         * inside a ?: -- callers ask about plain calls themselves. */
+        if (vm_tern_has_call(ctx, b)) return 1;
         return vm_tern_branch_is_list(ctx, ast_get(b, "true_expr")) ||
                vm_tern_branch_is_list(ctx, ast_get(b, "false_expr"));
     }
@@ -4494,6 +4516,69 @@ static int vm_ucall_kind(CompCtx *ctx, StradaValue *n) {
 /* Perl argument passing (compiled arg_list_cap): can this argument of a
  * user call be a list? 0 one value; 1 a list by its form; 2 the result of
  * a user call, a list only if its `return` was one. Looks only. */
+/* A `?:` whose branches are each one plain value or a call that may return
+ * a list, with at least one such call (compiled tern_light): its value is
+ * read like a call's result, without a temporary array. 0 no, 1 plain
+ * values only, 2 yes. */
+static int vm_tern_light_part(CompCtx *ctx, StradaValue *n) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH) return 0;
+    int t = (int)ast_int(n, "type");
+    if (t == NI_TERNARY) {
+        if (ast_int(n, "list_tern") == 1) return 0;
+        int a = vm_tern_light_part(ctx, ast_get(n, "true_expr"));
+        int b = a ? vm_tern_light_part(ctx, ast_get(n, "false_expr")) : 0;
+        return !b ? 0 : (a == 2 || b == 2) ? 2 : 1;
+    }
+    switch (t) {
+    case NI_INT_LITERAL: case NI_NUM_LITERAL: case NI_SUBSCRIPT: case NI_HASH_ACCESS:
+    case NI_DEREF_ARRAY: case NI_DEREF_HASH: case NI_ANON_FUNC:
+        return 1;
+    case NI_STR_LITERAL: return ast_int(n, "is_regex") ? 0 : 1;
+    case NI_VARIABLE: case NI_DEREF_SCALAR: {
+        const char *sig = ast_str(n, "sigil");
+        return (sig && (sig[0] == '@' || sig[0] == '%')) ? 0 : 1;
+    }
+    case NI_BINARY_OP: {
+        const char *op = ast_str(n, "op");
+        return (op && op[0] && !op[1] && strchr(".+-*/%", op[0])) ? 1 : 0;
+    }
+    case NI_ANON_ARRAY: return ast_int(n, "is_list") == 1 ? 0 : 1;
+    case NI_ANON_HASH: return vm_is_empty_list_node(n) ? 0 : 1;
+    default: break;
+    }
+    int k = vm_ucall_kind(ctx, n);
+    if (k == 3) return 1;
+    if (k != 1) return 0;
+    if (t == NI_CALL) {
+        if (ast_int(n, "scalar_ctx") == 1) return 0;
+        int fidx = resolve_vm_func_idx(ctx, ast_str(n, "name"));
+        if (fidx >= 0 && ctx->prog->funcs[fidx].return_type == 25) return 0;
+    }
+    return 2;
+}
+static int vm_tern_light(CompCtx *ctx, StradaValue *n) {
+    if (!n || STRADA_IS_TAGGED_INT(n) || n->type != STRADA_HASH || (int)ast_int(n, "type") != NI_TERNARY) return 0;
+    return vm_tern_light_part(ctx, n) == 2;
+}
+/* Its calls run in list context and hand back what they returned; SLOT
+ * (+1, or 0) and BIT as in vm_method_dyn_args. */
+static void vm_tern_light_mark(CompCtx *ctx, StradaValue *n, int slot, int64_t bit) {
+    n = ast_deref(n);
+    if ((int)ast_int(n, "type") == NI_TERNARY) {
+        vm_tern_light_mark(ctx, ast_get(n, "true_expr"), slot, bit);
+        vm_tern_light_mark(ctx, ast_get(n, "false_expr"), slot, bit);
+        return;
+    }
+    if (vm_ucall_kind(ctx, n) != 1) return;
+    strada_hash_set(n->value.hv, "uc_ctx", STRADA_MAKE_TAGGED_INT(2));
+    strada_hash_set(n->value.hv, "uc_list", STRADA_MAKE_TAGGED_INT(1));
+    if (slot > 0) {
+        strada_hash_set_take(n->value.hv, "rla_slot", strada_new_int(slot));
+        strada_hash_set_take(n->value.hv, "rla_bit", strada_new_int(bit));
+    }
+}
+
 static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
     a = ast_deref(a);
     if (!a || STRADA_IS_TAGGED_INT(a) || a->type != STRADA_HASH) return 0;
@@ -4630,7 +4715,7 @@ static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n) {
 static void compile_tern_list_branch(CompCtx *ctx, StradaValue *b) {
     StradaValue *d = ast_deref(b);
     if (d && !STRADA_IS_TAGGED_INT(d) && (int)ast_int(d, "type") == NI_TERNARY &&
-        vm_array_flatten_kind(ctx, d) != 0) {
+        vm_array_flatten_kind(ctx, d) != 0 && ast_int(d, "tern_item") != 1) {
         compile_expr(ctx, b);            /* a nested list ?: is an array already */
         return;
     }
@@ -4687,7 +4772,12 @@ static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem) {
         }
     }
     if (t == NI_TERNARY) {
-        if (ast_int(elem, "list_tern") == 1) return 2;
+        if (ast_int(elem, "list_tern") == 1 || ast_int(elem, "tern_item") == 1) return 2;
+        if (vm_tern_light(ctx, elem)) {
+            vm_tern_light_mark(ctx, elem, 0, 0);
+            strada_hash_set(elem->value.hv, "tern_item", STRADA_MAKE_TAGGED_INT(1));
+            return 2;
+        }
         if (elem->type == STRADA_HASH && vm_tern_branch_is_list(ctx, elem)) {
             strada_hash_set(elem->value.hv, "list_tern", STRADA_MAKE_TAGGED_INT(1));
             return 2;
@@ -5770,6 +5860,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         patch_u16(ctx, else_patch, (uint16_t)ctx->chunk->code_len);
         compile_expr_in_ctx(ctx, ast_get(node, "false_expr"), expr_call_ctx);
         patch_u16(ctx, end_patch, (uint16_t)ctx->chunk->code_len);
+        if (ast_int(node, "tern_item") == 1) {
+            /* flagged by vm_array_flatten_kind: read as a call's result is */
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_UCALL_ITEM);
+            vm_chunk_emit(ctx->chunk, 1);
+            vm_peep_item_chunk = ctx->chunk;
+            vm_peep_item_end = ctx->chunk->code_len;
+        }
         break;
     }
 
