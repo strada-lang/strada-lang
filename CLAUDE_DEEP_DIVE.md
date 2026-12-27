@@ -4486,3 +4486,19 @@ objects knows about attributes (last item).
 - VM: `OP_BIT_AND` .. `OP_BIT_NOT` are signed, `OP_BIT_UAND` .. `OP_BIT_UNOT`
   (`vm_bits_op`) unsigned. The constant folder leaves results with the top bit
   set to run time. Globals declared `int` are in `g_int_globals`.
+
+## Statement temporaries (2026-12-27)
+
+- `tk_walk` marks a call whose value no statement takes directly; the body
+  gets `has_tk`, an `if` with one in a condition `tk_if`.
+- Compiled: `gen_expression` wraps a marked call in `strada_tmp_keep` (one
+  test of `strada_any_destroy` while no class has a DESTROY). The entry on the
+  mortal stack has bits 0 (a hold) and 1 (for the whole statement).
+  `strada_tmps_free` drops both kinds, `strada_tmps_free_scope` compacts the
+  second kind down. A `tk_if` statement keeps its conditions' entries: the
+  mark taken after the condition (`cond_keep`, `__if_tm_N`) is the branches'
+  own, flagged `is_if` in `loop_tmps_marks`; jumps go to the nearest entry
+  without it (`loop_tmps_jump`).
+- VM: `ctx->tk_slot[]` / `tk_n` are the hidden locals of the open statements,
+  `LoopCtx.tk_base` what a jump must release down to, `tk_hi` what a catch
+  must clear.

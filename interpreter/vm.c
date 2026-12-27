@@ -11966,7 +11966,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             if (bid == BUILTIN_UCALL_IS) { SP_PUSH(VM_MAKE_INT(noted ? 1 : 0)); break; }
             if (bid == BUILTIN_UCALL_ARG) { SP_PUSH(nothing ? VM_UNDEF_VAL : vm_val_copy(rv)); break; }
             if (noted) { SP_PUSH(vm_val_copy(rv)); break; }
-            int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY && vm_obj_class_name(rv) == NULL;
+            int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY;   /* (an object too: what appends the result would spread it) */
             if (bid == BUILTIN_UCALL_ITEM && !is_arr && !VM_IS_UNDEF(rv)) { SP_PUSH(vm_val_copy(rv)); break; }
             VMArray *one = vm_array_new(1);
             vm_array_push(one, vm_val_copy(rv));

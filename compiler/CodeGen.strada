@@ -1480,7 +1480,7 @@ func resolve_inline_self_attr(scalar $cg, str $pkg, str $method) scalar {
         $mi = $mi + 1;
     }
     if (!$matched) { return 0; }
-    if (($matched->{"lazy"} + 0) != 0 || length("" . $matched->{"builder"}) > 0) {
+    if (($matched->{"lazy"} + 0) != 0 || sz_kind($matched->{"attr_type"} + 0) > 0 || length("" . $matched->{"builder"}) > 0) {
         return 0;
     }
 
@@ -1490,7 +1490,7 @@ func resolve_inline_self_attr(scalar $cg, str $pkg, str $method) scalar {
         if (("" . $a2->{"name"}) eq $method) {
             my str $ap2 = "" . $a2->{"package"};
             if ($ap2 ne $pkg && is_subclass_compile_time($cg, $ap2, $pkg, 0) == 1) {
-                if (($a2->{"lazy"} + 0) != 0 || length("" . $a2->{"builder"}) > 0) {
+                if (($a2->{"lazy"} + 0) != 0 || sz_kind($a2->{"attr_type"} + 0) > 0 || length("" . $a2->{"builder"}) > 0) {
                     return 0;
                 }
             }
@@ -3782,6 +3782,12 @@ func tm_mark(scalar $cg) str {
     return "strada_tmps_mark()";
 }
 
+# The end of a scope inside an expression (a call's own arguments): the
+# temporaries held for the statement (strada_tmp_keep) stay.
+func tm_scope_end(scalar $cg) str {
+    if (($cg->{"fn_tk"} + 0) == 1) { return "strada_tmps_free_scope"; }
+    return "strada_tmps_free";
+}
 func tm_free(scalar $cg) str {
     if (($cg->{"fn_holds"} + 0) == 1) { return "strada_tmps_free_il"; }
     return "strada_tmps_free";
@@ -4518,6 +4524,8 @@ func gen_assign_compound_held(scalar $cg, scalar $expr, scalar $target, int $tar
 # the function has the release mark (__fn_tmps_mark) and, outside hold_mode,
 # marks the reads to hold. Sets fn_holds.
 func fn_wants_tmps_mark(scalar $cg, scalar $body, int $is_anon) int {
+    $cg->{"fn_tk"} = 0;
+    if ($body->{"has_tk"} && !$cg->{"in_extern"}) { $cg->{"fn_tk"} = 1; }
     $cg->{"fn_holds"} = 0;
     if ($cg->{"in_extern"}) { return ast_has_expr_stmt_block($body); }
     $cg->{"hold_in_anon"} = $is_anon;
@@ -4526,7 +4534,7 @@ func fn_wants_tmps_mark(scalar $cg, scalar $body, int $is_anon) int {
         hold_collect_decls($body, \%hw_decls);
         $cg->{"hold_decls"} = \%hw_decls;
     }
-    if (hold_scan_block($cg, $body) > 0) {
+    if (hold_scan_block($cg, $body) > 0 || $body->{"has_tk"}) {
         $cg->{"fn_holds"} = 1;
         return 1;
     }
@@ -4547,12 +4555,13 @@ func ginit_hold_begin(scalar $cg, scalar $globals, int $count) int {
     while ($g < $count) {
         my scalar $gv = $globals->[$g];
         if (cg_skip_for_module($cg, $gv->{"from_use"}) == 0 && $gv->{"init"}) {
-            $marks = $marks + hold_scan_child($cg, $gv->{"init"});
+            $marks = $marks + hold_scan_child($cg, $gv->{"init"}) + $gv->{"has_tk"};
         }
         $g = $g + 1;
     }
     if ($marks == 0) { return 0; }
     $cg->{"fn_holds"} = 1;
+    $cg->{"fn_tk"} = 1;
     $cg->{"fn_has_tmps_mark"} = 1;
     $cg->{"loop_tmps_marks"} = [];
     emit($cg, "    { size_t __fn_tmps_mark = strada_tmps_mark_il(); (void)__fn_tmps_mark;\n");
@@ -4569,6 +4578,17 @@ func ginit_hold_end(scalar $cg, int $on) void {
     $cg->{"fn_has_tmps_mark"} = 0;
 }
 
+func loop_tmps_jump(scalar $cg) str {
+    my scalar $stk = $cg->{"loop_tmps_marks"};
+    if ($stk) {
+        my int $i = size($stk) - 1;
+        while ($i >= 0) {
+            if (!$stk->[$i]->{"is_if"}) { return "" . $stk->[$i]->{"var"}; }
+            $i = $i - 1;
+        }
+    }
+    return "__fn_tmps_mark";
+}
 func loop_tmps_current(scalar $cg) str {
     my scalar $stk = $cg->{"loop_tmps_marks"};
     if ($stk && size($stk) > 0) {
@@ -4585,7 +4605,7 @@ func loop_tmps_mark_for_depth(scalar $cg, int $target_depth) str {
         my int $n = size($stk);
         while ($i < $n) {
             my scalar $ent = $stk->[$i];
-            if (($ent->{"depth"} + 0) <= $target_depth) {
+            if (($ent->{"depth"} + 0) <= $target_depth && !$ent->{"is_if"}) {
                 $res = $ent->{"var"};
             }
             $i = $i + 1;
@@ -5467,6 +5487,7 @@ func inline_ctor_needs_coerce(scalar $cg, scalar $args, int $arg_count) int {
                 my int $aty = $at->{"attr_type"} + 0;
                 if ($aty == TYPE_INT() && expr_is_int_typed($cg, $val) == 0) { return 1; }
                 if ($aty == TYPE_NUM() && expr_is_numeric($cg, $val) == 0) { return 1; }
+                if (sz_kind($aty) > 0) { return 1; }
             }
             $hi = $hi + 1;
         }
@@ -9048,7 +9069,12 @@ func emit_condition_cse(scalar $cg, scalar $expr) void {
         emit_condition_cse_plain($cg, $expr);
         my str $hc_text = sb_to_string($cg->{"output_sb"});
         $cg->{"output_sb"} = $hc_saved_sb;
-        if (($cg->{"hold_count"} + 0) != $hc_before) {
+        my str $hc_keep = "" . $cg->{"cond_keep"};
+        if (length($hc_keep) > 0) {
+            # an if statement whose temporaries live until it is over: the
+            # branches release their own from here up
+            emit($cg, "({ int __hold_c = (" . $hc_text . "); " . $hc_keep . " = " . tm_mark($cg) . "; __hold_c; })");
+        } elsif (($cg->{"hold_count"} + 0) != $hc_before) {
             emit($cg, "({ int __hold_c = (" . $hc_text . "); " . tm_free($cg) . "(" . loop_tmps_current($cg) . "); __hold_c; })");
         } else {
             emit($cg, $hc_text);
@@ -9885,6 +9911,7 @@ func build_owned_call_builtins() scalar {
     $owned_set{"sys::mkfifo"} = 1;
     $owned_set{"sys::rewinddir"} = 1;
     $owned_set{"sys::getservbyname"} = 1;
+    $owned_set{"sys::int_fit"} = 1;
     $owned_set{"sys::qr_new"} = 1;
     $owned_set{"sys::crc32"} = 1;
     $owned_set{"sys::setgroups"} = 1;
@@ -10536,7 +10563,7 @@ func gen_call_with_arg_cleanup(scalar $cg, str $c_func_name, scalar $args, int $
     emit($cg, "); ");
 
     if ($has_mortal == 1) {
-        emit($cg, "strada_tmps_free(" . $tm_var . "); ");
+        emit($cg, tm_scope_end($cg) . "(" . $tm_var . "); ");
     }
 
     # Return the result

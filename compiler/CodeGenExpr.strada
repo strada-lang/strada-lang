@@ -2299,9 +2299,9 @@ func gen_assign_node_call(scalar $cg, scalar $expr, scalar $target, str $op, int
         emit($cg, "strada_cleanup_drain_to(__sa_av_mk); ");
     }
     if ($is_void == 1) {
-        emit($cg, "strada_tmps_free(" . $sa_tm . "); (StradaValue*)NULL; })");
+        emit($cg, tm_scope_end($cg) . "(" . $sa_tm . "); (StradaValue*)NULL; })");
     } else {
-        emit($cg, "strada_incref(__sa_val); strada_tmps_free(" . $sa_tm . "); __sa_val; })");
+        emit($cg, "strada_incref(__sa_val); " . tm_scope_end($cg) . "(" . $sa_tm . "); __sa_val; })");
     }
     return;
 }
@@ -5049,7 +5049,7 @@ func gen_method_call_node_arg_count(scalar $cg, str $mc_decl, str $mc_extra, str
             emit($cg, "({ size_t " . $m0_tm . " = strada_tmps_mark(); StradaValue *__meth_obj = strada_mortal(");
             gen_expression($cg, $meth_target);
             emit($cg, "); " . $mc_decl . "StradaValue *__meth_res = strada_method_call_cs0_il(__meth_obj, " . c_str_lit($method) . $mc_extra . "); ");
-            emit($cg, "strada_tmps_free(" . $m0_tm . "); __meth_res; })");
+            emit($cg, tm_scope_end($cg) . "(" . $m0_tm . "); __meth_res; })");
         } elsif (length($mc_decl) > 0) {
             emit($cg, "({ " . $mc_decl . "strada_method_call_cs0_il(");
             gen_expression($cg, $meth_target);
@@ -5064,7 +5064,7 @@ func gen_method_call_node_arg_count(scalar $cg, str $mc_decl, str $mc_extra, str
         emit($cg, "({ size_t " . $m0_tm . " = strada_tmps_mark(); StradaValue *__meth_obj = strada_mortal(");
         gen_expression($cg, $meth_target);
         emit($cg, "); " . $mc_decl . "StradaValue *__meth_res = " . $mc_fn . "__meth_obj, " . c_str_lit($method) . ", NULL" . $mc_extra . "); ");
-        emit($cg, "strada_tmps_free(" . $m0_tm . "); __meth_res; })");
+        emit($cg, tm_scope_end($cg) . "(" . $m0_tm . "); __meth_res; })");
     } elsif (length($mc_decl) > 0) {
         emit($cg, "({ " . $mc_decl . $mc_fn);
         gen_expression($cg, $meth_target);
@@ -5207,7 +5207,7 @@ func gen_method_call_node_can_direct_take_else(scalar $cg, str $mc_decl, str $mc
         gen_expression($cg, $meth_target);
     }
     emit($cg, ", " . c_str_lit($method) . ", __meth_pa" . $mc_extra . "); ");
-    emit($cg, "strada_tmps_free(" . $mc_tm . "); __meth_res; })");
+    emit($cg, tm_scope_end($cg) . "(" . $mc_tm . "); __meth_res; })");
 }
 
 # Split out of gen_method_call_node (keeps gcc's memory per function down).
@@ -5269,7 +5269,7 @@ func gen_method_call_node_meth_obj_cleanup_else(scalar $cg, int $no_tmp_pure, st
         emit($cg, "); ");
     }
     emit($cg, $mc_decl . "StradaValue *__meth_res = " . $mc_fn . "__meth_obj, " . c_str_lit($method) . ", __meth_pa" . $mc_extra . "); ");
-    emit($cg, "strada_tmps_free(" . $nt_tm . "); __meth_res; })");
+    emit($cg, tm_scope_end($cg) . "(" . $nt_tm . "); __meth_res; })");
 }
 
 # A method call records its line in the caller's frame, as a function call
@@ -5626,15 +5626,15 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                                 }
                                 if ($is_void == 1) {
                                     if ($pass_self == 1) {
-                                        emit($cg, $resolved_fn . "(__dv_obj); strada_tmps_free(" . $dv_tm0 . "); (StradaValue*)NULL; })");
+                                        emit($cg, $resolved_fn . "(__dv_obj); " . tm_scope_end($cg) . "(" . $dv_tm0 . "); (StradaValue*)NULL; })");
                                     } else {
-                                        emit($cg, $resolved_fn . "(); strada_tmps_free(" . $dv_tm0 . "); (StradaValue*)NULL; })");
+                                        emit($cg, $resolved_fn . "(); " . tm_scope_end($cg) . "(" . $dv_tm0 . "); (StradaValue*)NULL; })");
                                     }
                                 } else {
                                     if ($pass_self == 1) {
-                                        emit($cg, "StradaValue *__dv_res = " . $resolved_fn . "(__dv_obj); strada_tmps_free(" . $dv_tm0 . "); __dv_res; })");
+                                        emit($cg, "StradaValue *__dv_res = " . $resolved_fn . "(__dv_obj); " . tm_scope_end($cg) . "(" . $dv_tm0 . "); __dv_res; })");
                                     } else {
-                                        emit($cg, "StradaValue *__dv_res = " . $resolved_fn . "(); strada_tmps_free(" . $dv_tm0 . "); __dv_res; })");
+                                        emit($cg, "StradaValue *__dv_res = " . $resolved_fn . "(); " . tm_scope_end($cg) . "(" . $dv_tm0 . "); __dv_res; })");
                                     }
                                 }
                             } elsif ($pass_self == 0) {
@@ -5873,7 +5873,7 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                                 }
                             }
                             if ($any_dv_mortal == 1) {
-                                emit($cg, "); strada_tmps_free(" . $dv_tm . "); ");
+                                emit($cg, "); " . tm_scope_end($cg) . "(" . $dv_tm . "); ");
                             } else {
                                 emit($cg, "); ");
                             }
@@ -5962,7 +5962,7 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                     gen_expression($cg, $meth_target);
                 }
                 emit($cg, ", " . c_str_lit($method) . ", __method_args" . $mc_extra . "); ");
-                emit($cg, "strada_tmps_free(" . $ms_tm . "); __meth_res; })");
+                emit($cg, tm_scope_end($cg) . "(" . $ms_tm . "); __meth_res; })");
             } else {
                 # No spread - use strada_pack_args / strada_pack_args_take
                 my int $needs_arg_cleanup = 0;
@@ -8559,7 +8559,7 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
         if ($dm_push == 1 && $dm_clean == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "STRADA_PRIVATE_GUARD(__dm_obj, __dm_mname, " . cg_caller_pkg_c($cg) . ", __dm_pa); ");
         emit($cg, "StradaValue *__dm_res = strada_method_call(__dm_obj, __dm_mname, __dm_pa); ");
-        emit($cg, "strada_tmps_free(" . $dm_tm . "); __dm_res; })");
+        emit($cg, tm_scope_end($cg) . "(" . $dm_tm . "); __dm_res; })");
     } else {
         # No spread - evaluate arguments strictly LTR after receiver & method expr
         if ($dm_arg_count > 0) {
@@ -8605,7 +8605,7 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
         } else {
             emit($cg, "StradaValue *__dm_res = strada_method_call(__dm_obj, __dm_mname, __dm_pa); ");
         }
-        emit($cg, "strada_tmps_free(" . $dm_tm . "); __dm_res; })");
+        emit($cg, tm_scope_end($cg) . "(" . $dm_tm . "); __dm_res; })");
     }
     return;
 }
@@ -8693,7 +8693,7 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
     } else {
         emit($cg, "StradaValue *__super_res = strada_super_call(__super_self, " . c_str_lit($fn_pkg) . ", " . c_str_lit($method) . ", __super_pa); ");
     }
-    emit($cg, "strada_tmps_free(" . $sp_tm . "); __super_res; })");
+    emit($cg, tm_scope_end($cg) . "(" . $sp_tm . "); __super_res; })");
     return;
 }
 
@@ -10071,6 +10071,7 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     $cg->{"local_marks"} = [];
     $cg->{"c_ret_is_sv"} = 1;
     my int $saved_fn_holds = $cg->{"fn_holds"} + 0;
+    my int $saved_fn_holds_tk = $cg->{"fn_tk"} + 0;
     my int $saved_hold_in_anon = $cg->{"hold_in_anon"} + 0;
     my scalar $saved_hold_decls = $cg->{"hold_decls"};
     $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $anon_body, 1);
@@ -10277,6 +10278,7 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     $cg->{"c_ret_is_sv"} = $saved_c_ret_is_sv;
     $cg->{"fn_has_tmps_mark"} = $saved_fn_has_tmps_mark;
     $cg->{"fn_holds"} = $saved_fn_holds;
+    $cg->{"fn_tk"} = $saved_fn_holds_tk;
     $cg->{"hold_in_anon"} = $saved_hold_in_anon;
     $cg->{"hold_decls"} = $saved_hold_decls;
     $cg->{"loop_tmps_marks"} = $saved_loop_tmps_marks;
@@ -10453,7 +10455,7 @@ func gen_expression_closure_call(scalar $cg, scalar $expr) void {
         } else {
             emit($cg, "StradaValue *__cl_res2 = strada_closure_call_array(__cl_fn2, __cl_arr); ");
         }
-        emit($cg, "strada_tmps_free(" . $cl_tm . "); __cl_res2; })");
+        emit($cg, tm_scope_end($cg) . "(" . $cl_tm . "); __cl_res2; })");
     } elsif ($needs_arg_cleanup == 1 || $callee_cleanup == 1 || ($cg->{"cleanup_enabled"} == 1 && $arg_count > 0 && $cl_any_imp == 1)) {
         # Perl evaluates the arguments before the callee, so an argument
         # that reassigns the callee variable calls the NEW code ref; the
@@ -10511,7 +10513,7 @@ func gen_expression_closure_call(scalar $cg, scalar $expr) void {
         $cg->{"cl_call_pin"} = 0;
         emit($cg, "; ");
         if ($use_tmps == 1) {
-            emit($cg, "strada_tmps_free(" . $cl_tm2 . "); ");
+            emit($cg, tm_scope_end($cg) . "(" . $cl_tm2 . "); ");
         } else {
             $ca = 0;
             while ($ca < $arg_count) {
@@ -10720,6 +10722,9 @@ func gen_expression(scalar $cg, scalar $expr) void {
             my scalar $lb_args = $expr->{"args"};
             my int $lb_n = $expr->{"arg_count"} + 0;
             my int $lb_i = 0;
+            # several arguments of reverse are items of one list
+            # (array_flatten_kind marks them)
+            if ($lb_nm eq "reverse" && $lb_n > 1) { $lb_i = $lb_n; }
             while ($lb_args && $lb_i < $lb_n) {
                 my scalar $lb_a = $lb_args->[$lb_i];
                 tern_calls_as_lists($cg, $lb_a);
@@ -10795,6 +10800,16 @@ func gen_expression(scalar $cg, scalar $expr) void {
                 return;
             }
         }
+    }
+    # A call result nothing keeps lives until its statement ends (tk_walk)
+    if ($expr->{"tk"} && !$expr->{"tk_busy"} && ($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1 && !$in_extern) {
+        $expr->{"tk_busy"} = 1;
+        $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+        emit($cg, "strada_tmp_keep(");
+        gen_expression($cg, $expr);
+        emit($cg, ")");
+        $expr->{"tk_busy"} = 0;
+        return;
     }
 
     # Integer literal

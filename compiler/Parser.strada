@@ -56,6 +56,9 @@ func parser_bi(scalar $parser) scalar {
     $rec{"seen"} = \%seen;
     my hash %bare = ();
     $rec{"bare"} = \%bare;
+    # ranges, to report one used where a single value is wanted
+    my array @rg = ();
+    $rec{"rg"} = \@rg;
     # $Pkg::name variables the program names ("SIGIL:Pkg::name" => 1): the
     # VM registers them as globals before it compiles anything
     my hash %pq = ();
@@ -1002,10 +1005,12 @@ func parse_var_name(scalar $parser) str {
     # Explicit sized types for extern functions (C interop)
     if ($type_str eq "TYPE_INT32") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "int32";
     }
     if ($type_str eq "TYPE_INT64") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "int64";
     }
     if ($type_str eq "TYPE_FLOAT32") {
@@ -1018,30 +1023,37 @@ func parse_var_name(scalar $parser) str {
     }
     if ($type_str eq "TYPE_INT8") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "int8";
     }
     if ($type_str eq "TYPE_INT16") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "int16";
     }
     if ($type_str eq "TYPE_UINT8") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return $tok->{"value"};
     }
     if ($type_str eq "TYPE_UINT16") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "uint16";
     }
     if ($type_str eq "TYPE_UINT32") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "uint32";
     }
     if ($type_str eq "TYPE_UINT64") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "uint64";
     }
     if ($type_str eq "TYPE_SIZE_T") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return "size_t";
     }
     if ($type_str eq "TYPE_CHAR") {
@@ -1473,10 +1485,12 @@ func parse_type(scalar $parser) int {
     # Explicit sized types for extern functions (C interop)
     if ($type_str eq "TYPE_INT32") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_INT32();
     }
     if ($type_str eq "TYPE_INT64") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_INT64();
     }
     if ($type_str eq "TYPE_FLOAT32") {
@@ -1489,30 +1503,37 @@ func parse_type(scalar $parser) int {
     }
     if ($type_str eq "TYPE_INT8") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_INT8();
     }
     if ($type_str eq "TYPE_INT16") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_INT16();
     }
     if ($type_str eq "TYPE_UINT8") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_UINT8();
     }
     if ($type_str eq "TYPE_UINT16") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_UINT16();
     }
     if ($type_str eq "TYPE_UINT32") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_UINT32();
     }
     if ($type_str eq "TYPE_UINT64") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_UINT64();
     }
     if ($type_str eq "TYPE_SIZE_T") {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         return TYPE_SIZE_T();
     }
     if ($type_str eq "TYPE_CHAR") {
@@ -1782,9 +1803,11 @@ func parse_anon_func(scalar $parser, int $line) scalar {
         $anon->{"return_type"} = TYPE_VOID();
     } elsif (parser_check($parser, "TYPE_INT32")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_INT32();
     } elsif (parser_check($parser, "TYPE_INT64")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_INT64();
     } elsif (parser_check($parser, "TYPE_FLOAT32")) {
         parser_advance($parser);
@@ -1794,24 +1817,31 @@ func parse_anon_func(scalar $parser, int $line) scalar {
         $anon->{"return_type"} = TYPE_FLOAT64();
     } elsif (parser_check($parser, "TYPE_INT8")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_INT8();
     } elsif (parser_check($parser, "TYPE_INT16")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_INT16();
     } elsif (parser_check($parser, "TYPE_UINT8")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_UINT8();
     } elsif (parser_check($parser, "TYPE_UINT16")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_UINT16();
     } elsif (parser_check($parser, "TYPE_UINT32")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_UINT32();
     } elsif (parser_check($parser, "TYPE_UINT64")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_UINT64();
     } elsif (parser_check($parser, "TYPE_SIZE_T")) {
         parser_advance($parser);
+        parser_bi($parser)->{"sz"} = 1;
         $anon->{"return_type"} = TYPE_SIZE_T();
     } elsif (parser_check($parser, "TYPE_CHAR")) {
         parser_advance($parser);
@@ -4174,7 +4204,11 @@ func parse_range(scalar $parser) scalar {
     if (parser_check($parser, "RANGE")) {
         parser_advance($parser);
         my scalar $right = parse_logical_or($parser);
-        return ast_new_range($left, $right);
+        my scalar $rg_node = ast_new_range($left, $right);
+        $rg_node->{"line"} = parser_current_line($parser);
+        $rg_node->{"rg_file"} = "" . $parser->{"filename"};
+        push(parser_bi($parser)->{"rg"}, $rg_node);
+        return $rg_node;
     }
 
     return $left;
@@ -5500,6 +5534,147 @@ func parser_return_logic(scalar $parser, scalar $value, int $ret_line) scalar {
 # `if (C) { return A; } else { return B; }`, so each branch is returned in
 # its own form (Perl: the branch that runs is evaluated in the caller's
 # context).
+# return (A, LAST): to a scalar caller LAST is read as one value (Perl): the
+# count of a map, keys, @x; the text of a reverse. When LAST is not a
+# variable it goes into one first, `my @__rlN = LAST;`, after what stands in
+# front of it. Statements to run first are added to $blk. Returns the node
+# that computes the one value ($all: everything is put into variables), or 0 when it is simply the last element.
+func parser_ret_last(scalar $parser, scalar $list, scalar $blk, int $line, int $all) scalar {
+    if ($list->{"type"} != NODE_ANON_ARRAY()) { return 0; }
+    my scalar $els = $list->{"elements"};
+    my int $n = $list->{"element_count"} + 0;
+    if ($n == 0) { return 0; }
+    my scalar $e = $els->[$n - 1];
+    my int $t = $e->{"type"} + 0;
+    my str $sg = "" . $e->{"sigil"};
+    my int $kind = 0;
+    if ($t == NODE_VARIABLE() && ($sg eq "@" || $sg eq "%")) { $kind = 1; }
+    if ($t == NODE_DEREF_SCALAR() && ($sg eq "@" || $sg eq "%")) {
+        $kind = 2;
+        if ($e->{"ref"} && $e->{"ref"}->{"type"} == NODE_VARIABLE()) { $kind = 1; }
+    }
+    if ($t == NODE_MAP() || $t == NODE_GREP() || $t == NODE_SORT()) { $kind = 3; }
+    if ($t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) { $kind = 5; }
+    if ($t == NODE_CALL()) {
+        my str $nm = "" . $e->{"name"};
+        if ($nm eq "keys" || $nm eq "values" || $nm eq "split" || $nm eq "sort" || $nm eq "nsort") { $kind = 3; }
+        if ($nm eq "reverse") { $kind = 4; }
+        if ($nm eq "splice") { $kind = 5; }
+    }
+    if ($all == 1 && $kind < 3) { $kind = 6; }
+    if ($kind == 0) { return 0; }
+    if ($kind == 6 && ($sg eq "@" || $sg eq "%")) { $kind = 3; if ($sg eq "%") { $kind = 7; } }
+    my int $id = $parser->{"rl_serial"} + 0;
+    $parser->{"rl_serial"} = $id + 1;
+    if ($kind >= 2) {
+        my int $i = 0;
+        my int $plain = 1 - $all;
+        while ($i < $n - 1) {
+            my int $it = $els->[$i]->{"type"} + 0;
+            if ($it != NODE_VARIABLE() && $it != NODE_INT_LITERAL() && $it != NODE_NUM_LITERAL() && $it != NODE_STR_LITERAL()) { $plain = 0; }
+            $i = $i + 1;
+        }
+        if ($plain == 0 && $n > 1) {
+            # what stands in front runs first
+            my scalar $head = ast_new_anon_array();
+            $head->{"is_list"} = 1;
+            $i = 0;
+            while ($i < $n - 1) {
+                ast_add_array_elem($head, $els->[$i]);
+                $i = $i + 1;
+            }
+            my scalar $hd = ast_new_var_decl("__rh" . $id, TYPE_ARRAY(), "@");
+            $hd->{"init"} = $head;
+            ast_set_line($hd, $line);
+            ast_add_statement($blk, $hd);
+            my array @two = ();
+            push(@two, ast_new_variable("__rh" . $id, "@"));
+            push(@two, $e);
+            $list->{"elements"} = \@two;
+            $list->{"element_count"} = 2;
+            $els = $list->{"elements"};
+            $n = 2;
+        }
+    }
+    if ($kind == 2) {
+        # @{EXPR}: the reference is evaluated once
+        my scalar $rd = ast_new_var_decl("__rr" . $id, TYPE_SCALAR(), "$");
+        $rd->{"init"} = $e->{"ref"};
+        ast_set_line($rd, $line);
+        ast_add_statement($blk, $rd);
+        $e->{"ref"} = ast_new_variable("__rr" . $id, "$");
+    }
+    if ($kind == 7) {
+        my scalar $lh = ast_new_var_decl("__rl" . $id, TYPE_HASH(), "%");
+        $lh->{"init"} = $e;
+        ast_set_line($lh, $line);
+        ast_add_statement($blk, $lh);
+        $e = ast_new_variable("__rl" . $id, "%");
+        $els->[$n - 1] = $e;
+    } elsif ($kind >= 3) {
+        my scalar $ld = ast_new_var_decl("__rl" . $id, TYPE_ARRAY(), "@");
+        my scalar $li = ast_new_anon_array();
+        $li->{"is_list"} = 1;
+        ast_add_array_elem($li, $e);
+        $ld->{"init"} = $li;
+        ast_set_line($ld, $line);
+        ast_add_statement($blk, $ld);
+        $e = ast_new_variable("__rl" . $id, "@");
+        if ($kind == 4) { $e->{"rev_tail"} = 1; }
+        if ($kind == 5 || $kind == 6) { $e->{"last_tail"} = 1; }
+        $els->[$n - 1] = $e;
+    }
+    my scalar $one = ast_new_call("scalar");
+    if ($kind == 5 || $kind == 6) {
+        $one = ast_new_subscript(ast_new_variable("__rl" . $id, "@"), ast_new_int_literal(0 - 1));
+    } elsif ($kind == 4) {
+        my scalar $fwd = ast_new_call("reverse");
+        ast_add_arg($fwd, ast_new_variable("__rl" . $id, "@"));
+        $one = ast_new_call("reverse");
+        ast_add_arg($one, $fwd);
+        $one = ast_new_binary_op(".", ast_new_str_literal(""), $one);
+    } else {
+        ast_add_arg($one, $e);
+    }
+    return $one;
+}
+
+func parser_return_rep(scalar $parser, scalar $value, int $ret_line) scalar {
+    my scalar $rr_stmt = ast_new_return_stmt($value);
+    ast_set_line($rr_stmt, $ret_line);
+    $rr_stmt->{"ret_form"} = 10;
+    my scalar $rr_pre = ast_new_block();
+    # N is evaluated once, after LIST
+    my scalar $rr_times = $value->{"right"};
+    my int $rr_all = 1;
+    if ($rr_times->{"type"} == NODE_INT_LITERAL() || $rr_times->{"type"} == NODE_VARIABLE()) { $rr_all = 0; }
+    my scalar $rr_last = parser_ret_last($parser, $value->{"left"}, $rr_pre, $ret_line, $rr_all);
+    my scalar $rr_els = $value->{"left"}->{"elements"};
+    my int $rr_n = $value->{"left"}->{"element_count"} + 0;
+    if (!$rr_last) {
+        $rr_last = ast_new_str_literal("");
+        if ($rr_n > 0) { $rr_last = $rr_els->[$rr_n - 1]; }
+    }
+    if ($rr_all == 1) {
+        my int $rx_id = $parser->{"rl_serial"} + 0;
+        $parser->{"rl_serial"} = $rx_id + 1;
+        my scalar $rx_decl = ast_new_var_decl("__rx" . $rx_id, TYPE_SCALAR(), "$");
+        $rx_decl->{"init"} = $rr_times;
+        ast_set_line($rx_decl, $ret_line);
+        ast_add_statement($rr_pre, $rx_decl);
+        $value->{"right"} = ast_new_variable("__rx" . $rx_id, "$");
+    }
+    # what a scalar caller gets (the VM compiles it; compiled code repeats
+    # the list's last element: strada_ret_list_rep)
+    $rr_stmt->{"ret_one"} = ast_new_binary_op("x", $rr_last, $value->{"right"});
+    $parser->{"fn_ret_list"} = 1;
+    if (($rr_pre->{"statement_count"} + 0) > 0) {
+        ast_add_statement($rr_pre, $rr_stmt);
+        return $rr_pre;
+    }
+    return $rr_stmt;
+}
+
 func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
     if ($value && ($parser->{"fn_ret_dyn"} + 0) == 1 && ast_logic_capable($value) == 1) { return parser_return_logic($parser, $value, $ret_line); }
     my int $mr_form = ast_return_form($value);
@@ -5521,12 +5696,29 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
         if ("" . $value->{"name"} eq "reverse") { $mr_form = 9; }
         if ("" . $value->{"name"} eq "splice") { $mr_form = 2; }
     }
+    # return (LIST) x N: the repeated list to a list, the text of LIST's last
+    # item repeated to a scalar (10)
+    if (($parser->{"fn_ret_dyn"} + 0) == 1 && $value && $value->{"type"} == NODE_BINARY_OP() && "" . $value->{"op"} eq "x") {
+        my scalar $rx_l = ast_rep_left_list($value->{"left"});
+        if ($rx_l) {
+            $value->{"left"} = $rx_l;
+            return parser_return_rep($parser, $value, $ret_line);
+        }
+    }
+    my scalar $mr_pre = ast_new_block();
+    my scalar $mr_one = 0;
+    if ($mr_form == 2 && ($parser->{"fn_ret_dyn"} + 0) == 1) { $mr_one = parser_ret_last($parser, $value, $mr_pre, $ret_line, 0); }
     my scalar $mr_stmt = ast_new_return_stmt($value);
     ast_set_line($mr_stmt, $ret_line);
     $mr_stmt->{"ret_form"} = $mr_form;
+    if ($mr_one) { $mr_stmt->{"ret_tail"} = $mr_one; }
     # anything but one plain value: the function may hand back a list (or
     # nothing, or what another call yields); see ret_never_list
     if ($mr_form != 6 && $mr_form != 7) { $parser->{"fn_ret_list"} = 1; }
+    if (($mr_pre->{"statement_count"} + 0) > 0) {
+        ast_add_statement($mr_pre, $mr_stmt);
+        return $mr_pre;
+    }
     return $mr_stmt;
 }
 
@@ -7854,6 +8046,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
             my scalar $var = parse_var_decl($mod_parser);
             if (defined($var->{"low_tail"})) { parser_error($mod_parser, "a file-scope declaration cannot end in and/or/xor (put the test in a function)"); }
             $var->{"source_module"} = $current_mod_pkg;
+            $var->{"sz_pkg"} = $current_mod_pkg;
             ast_add_global($mod_program, $var);
         } elsif (parser_check($mod_parser, "CONST")) {
             my scalar $const_decl = parse_const_decl($mod_parser);
@@ -10760,6 +10953,7 @@ func parser_attr_coerce(int $attr_type, scalar $expr) scalar {
     if ($attr_type == TYPE_NUM()) {
         return ast_new_binary_op("+", ast_new_int_literal(0), $expr);
     }
+    if (sz_kind($attr_type) > 0) { return sz_fit($expr, sz_kind($attr_type)); }
     return $expr;
 }
 
@@ -10965,7 +11159,7 @@ func flush_has_constructor(scalar $program, str $pkg) void {
         # int / num attributes hold numbers: 2.5 into an `int` is 2, "3.25x"
         # into a `num` is 3.25 (undef stays undef)
         my int $a_ty = $attr->{"attr_type"} + 0;
-        if ($a_ty == TYPE_INT() || $a_ty == TYPE_NUM()) {
+        if ($a_ty == TYPE_INT() || $a_ty == TYPE_NUM() || sz_kind($a_ty) > 0) {
             my scalar $cv_def = ast_new_call("defined");
             ast_add_arg($cv_def, ast_new_hash_access(ast_new_variable("self", "%"), ast_new_str_literal($a_name)));
             my scalar $cv_block = ast_new_block();
@@ -11292,6 +11486,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
             my str $main_mod = $program->{"package"};
             if (length($main_mod) == 0) { $main_mod = "main"; }
             $var->{"source_module"} = $main_mod;
+            $var->{"sz_pkg"} = $program->{"package"};
             ast_add_global($program, $var);
         } elsif (parser_check($parser, "CONST")) {
             my scalar $const_decl = parse_const_decl($parser);
@@ -11403,7 +11598,9 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     package_names_fix($parser, $program);
     main_qualified_fix($parser, $program);
     field_access_fix($parser, $program);
+    if ((parser_bi($parser)->{"sz"} + 0) > 0) { sz_program($program); }
     ctx_mark_program($program, parser_bi($parser));
+    tk_mark_program($program);
 
     # Report every recovered parse error and fail the compile with a single
     # die (semantic analysis never runs on a partial AST).

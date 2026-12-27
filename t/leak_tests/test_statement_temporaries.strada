@@ -1,0 +1,29 @@
+# Objects held to the end of their statement, also when it is left early, and
+# `return (LIST) x N`: nothing is leaked, every object is destroyed.
+package N;
+our int $live = 0;
+func new(scalar $c, $n) scalar { $N::live = $N::live + 1; return bless({ "n" => $n . "-" . "x", "l" => [1, 2] }, "N"); }
+func n(scalar $s) scalar { return $s->{"n"}; }
+func kid(scalar $s, $x) scalar { return N::new("N", $s->{"n"} . $x); }
+func DESTROY(scalar $s) void { $N::live = $N::live - 1; }
+package main;
+func mk($x) scalar { return N::new("N", $x); }
+func two($x) scalar { return (mk($x), mk($x)); }
+func early($i) scalar { if (mk($i)->n() ne "") { return mk("r")->n(); } return ""; }
+func boom(scalar $o) scalar { throw "oops" . $o->n(); return 1; }
+func rep($n) { return ("ab" . $n, "cd" . $n) x 3; }
+func main() int {
+    my $t = 0;
+    for (my int $i = 0; $i < 300; $i++) {
+        $t += length(mk("a")->kid("b")->kid("c")->n());
+        if (mk($i)->n() eq "7-x") { next; } elsif (mk($i)->n() eq "290-x") { last; }
+        early($i);
+        try { my $x = mk("p")->n() . boom(mk("q")); } catch ($e) { $t += length($e); }
+        foreach my $o (two($i)) { $t += length($o->n()); }
+        my @m = map { mk($_)->n(); } (1, 2, 3); my $n = (two($i))[1]->n();
+        my $r = rep($i); my @r = rep($i); $t += length($r) + scalar(@r);
+    }
+    if ($N::live != 0) { say("FAIL: " . $N::live . " objects left"); return 1; }
+    say("ok");
+    return 0;
+}

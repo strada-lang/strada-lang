@@ -583,8 +583,12 @@ These follow Perl, and are the same compiled and under `strada-interp`.
   declared `int` the result is signed and `>>` keeps the sign: `my int $i =
   -8; $i >> 1` is -4. Storing an unsigned result in an `int` keeps its bits
   (`my int $m = ~0;` is -1). `%` takes unsigned operands too.
-- `uint8` to `uint64` can be written as types, but nothing keeps a variable
-  in their range: mask (`$x & 0xFF`).
+- A scalar variable, parameter, result or attribute declared `int8` to
+  `int64`, `uint8` (`byte`) to `uint64` or `size_t` keeps its range: what is
+  stored is converted as in C, by keeping the low bits. `my uint8 $b = 300;`
+  is 44, and 255 plus one is 0. Elements of arrays and hashes are not
+  converted, and neither is what `foreach` puts in its variable or what
+  is written through a reference. `float` does not round to 32 bits.
 - Comparisons (`== != < <= > >= <=>`) are exact for integers of any size
   (`9007199254740993 == 9007199254740992` is false). An integer against a
   floating-point number compares as two floating-point numbers.
@@ -3690,6 +3694,13 @@ func DESTROY(scalar $self) void {
 ```
 
 DESTROY is automatically called when the object's reference count reaches zero.
+
+An object that only an expression uses (`Lock::new()->name() . work()`) lives
+until its statement ends, as in Perl; one made in the condition of an `if`
+until the whole `if` is over, in the condition of a loop until the next pass
+begins. What a function's `return` expression used is destroyed when the
+function returns.
+
 To chain destructors in an inheritance hierarchy, call `SUPER::DESTROY($self)`:
 
 ```strada

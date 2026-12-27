@@ -1296,7 +1296,7 @@ depends on `vm.h` (its `__C__` blocks include it). VM stack-value convention: **
 - **Scans are bounded, by frames.** An object no heap slot ever held (`VM_DZ_OWNED` clear) reaches another frame only as an argument (up) or as a result or thrown value (down), and the downward moves are hooked. Each `dz_un` entry has `flo`, a frame start below which nothing holds the object: 0 unless the compiler said the object was allocated by the running call (`OP_DZ_FRESH` after `bless` of a literal or `\%local`), lowered when a frame ends. The poll scans upward from it, so a home is in the LOWEST frame holding the object and copies further up do not matter; when the home goes, only its frame is looked at, and when that frame returns, only the result. A child with one holder ever (`VM_DZ_MULTI` clear) is looked for from `fev`, the lowest `flo` its parent ever had. Without all this, 200 frames with one destructible local each ran 6.7x slower. Two wrong versions of the bound destroyed live objects (`c($o, ($o = undef))`: a frame that passes a value on and drops its own copy); read the deep-dive section before touching it.
 - **Statement temporaries.** The compiler clears each statement's hidden locals (`__asg_v0`, `__fe_arr`, ...) at the end of the statement (`CompCtx.stmt_hid`); they kept values alive until the block ended.
 - **Semantics matched to compiled code**: reverse declaration order at scope exit, depth-first teardown, `DESTROY` again after a resurrection, an exception from `DESTROY` reaches the code that dropped the object.
-- **Remaining differences.** Inside one statement the VM destroys at the end of the statement (compiled: at once; for temporaries the VM's timing is Perl's). Deaths inside nested runs (sort comparator, tie / overload handler, `DESTROY` body) wait for the statement outside. Cycles, pinned objects, weak scalar references, a holder that was not on the stack when its inner container first got a tracked object, a class that gains `DESTROY` by a later `inherit()`, and programs with threads / tasks / eval: the collector. `refcount()` means nothing in the VM.
+- **Remaining differences.** (Temporaries die at the end of their statement on both backends since 2026-12-27.) Deaths inside nested runs (sort comparator, tie / overload handler, `DESTROY` body) wait for the statement outside. Cycles, pinned objects, weak scalar references, a holder that was not on the stack when its inner container first got a tracked object, a class that gains `DESTROY` by a later `inherit()`, and programs with threads / tasks / eval: the collector. `refcount()` means nothing in the VM.
 - **Safety and the checking tools.** Nothing here frees memory (the collector still does), so a mistake cannot corrupt memory: a missed decrement is a late `DESTROY`, a missed increment or a wrongly bounded scan an early one. `interpreter/test/dz_check/`: `build.sh` makes a checking interpreter (`-DVM_DZ_VERIFY`: a mark pass before every death, every `d_own` against the heap's true in-degree; `-DVM_DZ_FORCE`: mode on for every program, every blessed object tracked), `corpus.sh` runs programs under it, `fuzz.sh` + `gen.py` run random programs that move objects between variables, parameters, results, containers, closures and exceptions. On 2026-12-20: 0 failures over 627 programs per run (forced / unforced, JIT on / off) and 600 random programs on the final code (1,550 seeds over its last revisions); AddressSanitizer clean over 114 runs. Rerun after touching a store path, the scans or frame handling in vm.c. A new store into container storage needs `vm_dz_put` / `vm_dz_dec`; new native JIT stores into heap objects must not be emitted when `prog->dtor_mode` is set; a header built without `vm_gc_init_hdr` must zero `d_own` / `d_flags`.
 - **Cost** (callgrind, scaled benchmarks, against 3eaab10). Programs without `DESTROY`: -2.0% to +0.5% on eight VM benchmarks measured by hand, and in `t/bench_gate.sh` nothing over 1% (up: bench_oop +0.91%, bench_strings +0.68%; down: binary_trees -1.97%, pipeline -1.81%): one flag test on the store paths the JIT does not specialize. With a `DESTROY` class defined and one live object in `main`, nothing dying: +4.6% to +12.6%, closures +35.1% (every closure is followed from birth). Each destroyed object adds about 750 instructions: bench_oop with an empty `DESTROY` on its hot class +28.6%; a function that only makes such an object and recurses, 200 deep, +51% (+570% before the scans were bounded).
 - Tests: `t/bugfix_tests/vm_destroy_at_last_reference.strada` (27 cases), `vm_destroy_nested_owners.strada` (20), `vm_destroy_across_frames.strada` (15), `vm_destroy_passed_on_and_dropped.strada` (3), `vm_destroy_child_outlives_parent.strada` (2), `vm_destroy_loop_scope.strada` (8), each one expected line for compiled, VM and VM without JIT; the same programs as `interpreter/test/test_vm_destroy_*.strada`. Three tests lost their `VM-SKIP` (`oop_weaken_destroy_overload`, `instance_pool_children_released`, `mem_simplify`).
@@ -5251,7 +5251,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     happens to infer. An unsigned result known to fit 63 bits (`$x & 0xFF`)
     is still a native int. `%` takes operands above INT64_MAX as unsigned
     (`strada_mod_u`, VM `vm_mod_big`). `unpack("Q")` / `"J"` are unsigned.
-    `uint8`..`uint64` declarations are still not enforced. Two bugs fixed on
+    `uint8`..`uint64` declarations are enforced since the twenty-first commit. Two bugs fixed on
     the way: `can("name")` could say 0 for a public method when some private
     method's name hashed alike (`is_private` was not initialized), and
     `return f();` in an `array` function kept only the count for a scalar
@@ -5404,9 +5404,47 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `str` for a string function. `return splice(...)` likewise. The suite
     prints a delegated script's failing lines. Tests:
     `one_reference_is_one_value`, `return_reverse_by_context`.
-  - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
-    so that function is missing from a trace unless the program calls
-    `caller` / `stack_trace` / `exception_trace`.
+  - **Twenty-first commit (2026-12-27).**
+    - **(f57c6cb carries the message of c180c45 by mistake: it is the
+      twentieth commit.)**
+    - **Temporaries live until their statement ends** (Perl; both backends):
+      an object only an expression uses. An `if` condition's live until the
+      whole `if` is over, a loop condition's until the body starts.
+      `tk_mark_program` (AST.strada, end of `parse_program`) marks such
+      calls (`tk`), only when the program has a DESTROY, links units, or has
+      no `main()`. Compiled: `strada_tmp_keep` puts the value on the hold
+      stack with bit 1 set; scopes inside the statement end with
+      `strada_tmps_free_scope` (`tm_scope_end`), which leaves those. A new
+      scope inside an expression must use `tm_scope_end`, not
+      `strada_tmps_free`. VM: hidden locals `__tkN` (`vm_tk_hold`,
+      `vm_tk_release`), in programs with a DESTROY. Kept differences: what a
+      `return` expression used goes when the function returns (Perl: when
+      the caller's statement ends); Perl's C-style `for` and `do ... while`
+      keep a condition's temporaries one step longer; the objects of one
+      returned list go first to last where Perl goes last to first.
+    - **Sized integers keep their range** (`sz_program`, AST.strada): stores
+      to a scalar declared `uint8` etc. are rewritten as
+      `core::int_fit(VALUE, KIND)`. Runs only when such a type is named.
+      A new way of storing to a variable must be added to `sz_walk`.
+    - **`return (LIST) x N`** by context (ret_form 10, `ret_one` on the node;
+      `strada_ret_list_rep`, `STRADA_TAIL_REP`).
+    - **`return (A, LAST)` read as one value** gives LAST read as one value:
+      the count of a map, grep, keys, values, split, sort, `@$r` or hash, the
+      text of a reverse (`parser_ret_last`: LAST goes into a variable of its
+      own, `ret_tail` on the return node is what the VM computes;
+      `STRADA_TAIL_REVN`). A call there still gives its last element.
+      `reverse(f(), g())` with several calls gave references (compiled), and
+      `my @a = (reverse(LIST)) x N` the reversed text (VM).
+    - **A range where one value is wanted is a compile error**
+      (`ast_range_one`). `sort` there is still the count (Perl: undefined).
+    - **VM**: in a program with `try` / `throw` only a function that calls
+      itself is a tail call, so traces have every function, as compiled.
+    - **Kept**: a builtin that returns an array reference is a list
+      (`my ($r, $w) = core::pipe()`), as Perl's own builtins are.
+    - Tests: `statement_temporaries_destroyed_late`, `sized_integers_wrap`,
+      `return_repeated_list`, `range_as_one_value`,
+      `vm_trace_keeps_returning_function`,
+      `return_list_last_item_as_scalar`, `reverse_of_calls`.
 
 ### Stack Traces and Introspection
 

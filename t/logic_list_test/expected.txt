@@ -1291,7 +1291,6 @@
 1291 two() && split(',', 'x,y') | sh(ret1291()); => 2:<x><y>
 1292 two() && split(',', 'x,y') | my At; At = two() && split(',', 'x,y'); sh(At); => 2:<x><y>
 1293 two() && split(',', 'x,y') | push(Aout, join('-', 'j', two() && split(',', 'x,y'))); => j-x-y
-1294 two() && (1 .. 3) | if (two() && (1 .. 3)) ( sh('T'); ) else ( sh('F'); ) => 1:<F>
 1295 two() && (1 .. 3) | sh(1, two() && (1 .. 3), 2); => 5:<1><1><2><3><2>
 1296 two() && (1 .. 3) | my (Sp, Sq) = (two() && (1 .. 3)); sh(Sp, Sq); => 2:<1><2>
 1297 two() && Aa[0, 1] | my At = two() && Aa[0, 1]; sh(At); => 2:<1><2>
@@ -2641,7 +2640,6 @@
 2641 two() || split(',', 'x,y') | sh(ret2641()); => 1:<2>
 2642 two() || split(',', 'x,y') | my At; At = two() || split(',', 'x,y'); sh(At); => 1:<2>
 2643 two() || split(',', 'x,y') | push(Aout, join('-', 'j', two() || split(',', 'x,y'))); => j-2
-2644 two() || (1 .. 3) | if (two() || (1 .. 3)) ( sh('T'); ) else ( sh('F'); ) => 1:<T>
 2645 two() || (1 .. 3) | sh(1, two() || (1 .. 3), 2); => 3:<1><2><2>
 2646 two() || (1 .. 3) | my (Sp, Sq) = (two() || (1 .. 3)); sh(Sp, Sq); => 2:<2>U
 2647 two() || Aa[0, 1] | my At = two() || Aa[0, 1]; sh(At); => 1:<2>
@@ -3811,7 +3809,6 @@
 3811 two() // split(',', 'x,y') | sh(ret3811()); => 1:<2>
 3812 two() // split(',', 'x,y') | my At; At = two() // split(',', 'x,y'); sh(At); => 1:<2>
 3813 two() // split(',', 'x,y') | push(Aout, join('-', 'j', two() // split(',', 'x,y'))); => j-2
-3814 two() // (1 .. 3) | if (two() // (1 .. 3)) ( sh('T'); ) else ( sh('F'); ) => 1:<T>
 3815 two() // (1 .. 3) | sh(1, two() // (1 .. 3), 2); => 3:<1><2><2>
 3816 two() // (1 .. 3) | my (Sp, Sq) = (two() // (1 .. 3)); sh(Sp, Sq); => 2:<2>U
 3817 two() // Aa[0, 1] | my At = two() // Aa[0, 1]; sh(At); => 1:<2>

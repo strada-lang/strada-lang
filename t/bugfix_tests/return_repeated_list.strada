@@ -1,0 +1,18 @@
+# EXPECT: 1,2,1,2 22|5,5,5 555|1,p,q,1,p,q 22|cd cdcd|0 []|7,7 77|9,9 99
+# `return (LIST) x N` gives a list caller the repeated list and a scalar
+# caller the last item's text repeated, as Perl does (it was "555" for both).
+package P; func new(scalar $c) scalar { return bless({}, "P"); } func seven(scalar $s) { return (7) x 2; }
+package main;
+func dbl($a, $b) { return ($a, $b) x 2; }
+func five() { return (5) x 3; }
+func arr(int $n) { my @b = ("p", "q"); return (1, @b) x $n; }
+func byc($r) { return ("ab", "cd") x scalar(@{$r}); }
+func none() { return (1, 2) x 0; }
+func main() int {
+    my $d = dbl(1, 2); my $f = five(); my $a = arr(2); my $b = byc([1, 2]); my $z = none();
+    my @b = byc([1, 2]); my @z = none(); my $o = P::new("P"); my $s = $o->seven();
+    my $c = func () { return (9) x 2; }; my $cs = $c->();
+    say(join(",", dbl(1, 2)) . " " . $d . "|" . join(",", five()) . " " . $f . "|" . join(",", arr(2)) . " " . $a . "|" . $b[3] . " " . $b
+        . "|" . scalar(@z) . " [" . $z . "]|" . join(",", $o->seven()) . " " . $s . "|" . join(",", $c->()) . " " . $cs);
+    return 0;
+}

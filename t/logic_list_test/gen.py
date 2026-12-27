@@ -13,6 +13,7 @@ for op in ['&&','||','//']:
         if l in('@a','@e') and op=='//': continue
         if '%s' in c and r=='()' and 'if (' in c: continue
         e=f'{l} {op} {r}'; n+=1
+        if r=='(1 .. 3)' and c.startswith('if ('): continue   # a range is a list: a compile error there
         if '%d' in c:
             rets.append((n,e)); c=c%n
         else: c=c%e

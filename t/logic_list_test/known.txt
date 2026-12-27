@@ -1,6 +1,5 @@
 > 744 Sa[0] && sort(Aa) | if (Sa[0] && sort(Aa)) ( sh('T'); ) else ( sh('F'); ) => 1:<T>
 > 754 Sa[0] && (1 .. 3) | my Sn = ret754(); sh(Sn); => 1:<3>
 > 1103 Aa && sort(Aa) | my Sn = ret1103(); sh(Sn); => 1:<3>
-> 1294 two() && (1 .. 3) | if (two() && (1 .. 3)) ( sh('T'); ) else ( sh('F'); ) => 1:<T>
 > 1643 Sestr || sort(Aa) | my Sn = ret1643(); sh(Sn); => 1:<3>
 > 2542 Ae || sort(Aa) | my Sn = ret2542(); sh(Sn); => 1:<3>

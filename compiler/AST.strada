@@ -627,8 +627,21 @@ func ast_cont_assign_list(scalar $node) scalar {
     return $cal_d;
 }
 
+# A range is a list; where one value is wanted Perl's `..` is another
+# operator (the flip-flop), which Strada does not have. The parser reports
+# the marked ranges (range_errors).
+func ast_range_one(scalar $n) void {
+    my scalar $ro_w = $n;
+    while ($ro_w && reftype($ro_w) eq "HASH" && $ro_w->{"type"} == NODE_BINARY_OP()
+           && ($ro_w->{"op"} eq "&&" || $ro_w->{"op"} eq "||" || $ro_w->{"op"} eq "//")) {
+        $ro_w = $ro_w->{"right"};
+    }
+    if ($ro_w && reftype($ro_w) eq "HASH" && $ro_w->{"type"} == NODE_RANGE()) { $ro_w->{"one_wanted"} = 1; }
+}
+
 func ast_scalar_ctx_value(scalar $val) scalar {
     if (!$val) { return $val; }
+    ast_range_one($val);
     if (length(ast_cont_assign_sigil($val)) > 0) { return ast_cont_assign_count($val); }
     my scalar $scv = ast_tern_scalar(ast_scalar_list_value($val), 1);
     if (!$scv) { return $scv; }
@@ -828,6 +841,7 @@ func ast_count_operand(scalar $n) scalar {
 # A condition: the right sides of its && and || are conditions too (as
 # values they have the context of the whole expression).
 func ast_count_cond(scalar $n) scalar {
+    if ($n) { ast_range_one($n); }
     my scalar $cc_w = $n;
     while ($cc_w && $cc_w->{"type"} == NODE_BINARY_OP() && ($cc_w->{"op"} eq "&&" || $cc_w->{"op"} eq "||")) {
         $cc_w->{"right"} = ast_count_cond($cc_w->{"right"});
@@ -838,6 +852,7 @@ func ast_count_cond(scalar $n) scalar {
 
 func ast_num_operand(scalar $operand) scalar {
     if (!$operand) { return $operand; }
+    if ($operand->{"type"} == NODE_RANGE()) { $operand->{"one_wanted"} = 1; }
     my int $no_t = $operand->{"type"};
     if ($no_t == NODE_CALL() || $no_t == NODE_MAP() || $no_t == NODE_GREP() || $no_t == NODE_SORT()) { return ast_count_operand($operand); }
     if ($no_t == NODE_ASSIGN() && length(ast_cont_assign_sigil($operand)) > 0) { return ast_cont_assign_count($operand); }
@@ -901,6 +916,7 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
     my scalar $node = ast_new_node(NODE_BINARY_OP());
     $node->{"op"} = $op;
     if ($op eq "&&" || $op eq "||") {
+        ast_range_one($left);
         $left = ast_regex_truth($left);
         $right = ast_regex_truth($right);
     }
@@ -1703,6 +1719,19 @@ func ast_add_case(scalar $switch_node, scalar $case_expr, scalar $block) void {
 }
 
 # Create range expression node (start..end)
+# The left side of (LIST) x N as a list literal, or 0 when it was not in
+# parentheses
+func ast_rep_left_list(scalar $l) scalar {
+    if (!$l) { return 0; }
+    if ($l->{"type"} == NODE_ANON_ARRAY() && $l->{"is_list"}) { return $l; }
+    if (($l->{"in_parens"} + 0) != 1) { return 0; }
+    my scalar $rll = ast_new_anon_array();
+    $rll->{"is_list"} = 1;
+    $l->{"in_parens"} = 0;
+    ast_add_array_elem($rll, $l);
+    return $rll;
+}
+
 func ast_new_range(scalar $start, scalar $end) scalar {
     my scalar $node = ast_new_node(NODE_RANGE());
     $node->{"start"} = ast_count_operand($start);
@@ -1753,6 +1782,7 @@ func ast_new_readline(str $varname) scalar {
 # my @a = [1, 2]: one element, the reference (Perl; it copied the items)
 func ast_array_one_value(scalar $v) scalar {
     if (!$v) { return $v; }
+    ast_rep_list($v);
     if ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"}) { return $v; }
     my scalar $aov = ast_new_anon_array();
     $aov->{"is_list"} = 1;
@@ -2360,6 +2390,432 @@ func ctx_units_want(scalar $units) int {
     return 0;
 }
 
+# ---- Temporaries of a statement (2026-12-27) ----
+# What a call returns and nothing keeps is destroyed when the statement ends
+# (Perl), not as soon as it was used: `Lock::new()->name() . work()` holds
+# the lock during work(). In a program with a DESTROY method (or a unit
+# that cannot see the program) each such call is marked `tk`, and both
+# backends hold its value to the end of the statement. The body of a
+# function with a marked call has `has_tk`, an if statement whose conditions
+# hold one `tk_if` (they live until the whole statement is over).
+func tk_is_call(scalar $n, int $t) int {
+    if ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) { return 1; }
+    if ($t != NODE_CALL()) { return 0; }
+    my str $cn = "" . $n->{"name"};
+    if ($cn eq "shift" || $cn eq "pop" || $cn eq "delete" || $cn eq "splice" || $cn eq "bless") { return 1; }
+    if ($n->{"bi_bare"} || ctx_builtin_ns($cn) == 1) { return 0; }
+    return 1;
+}
+
+func tk_body(scalar $body) void {
+    if (reftype($body) ne "HASH") { return; }
+    if (tk_walk($body, 0) > 0) { $body->{"has_tk"} = 1; }
+}
+
+# Marks the calls under $n; $direct: the value of $n itself is stored,
+# returned or dropped by the statement. Returns the number of marks.
+func tk_walk(scalar $n, int $direct) int {
+    my int $marks = 0;
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $i = 0;
+        my int $cnt = size($n);
+        while ($i < $cnt) {
+            $marks = $marks + tk_walk($n->[$i], 0);
+            $i = $i + 1;
+        }
+        return $marks;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if ($n->{"tk_seen"}) { return 0; }
+    my int $t = $n->{"type"} + 0;
+    if ($t == 0 || $t == NODE_INT_LITERAL() || $t == NODE_STR_LITERAL()) { return 0; }
+    my array @ks = keys(%{$n});
+    $n->{"tk_seen"} = 1;
+    if ($t == NODE_ANON_FUNC()) {
+        tk_body($n->{"body"});
+        return 0;
+    }
+    if ($direct == 0 && tk_is_call($n, $t) == 1) {
+        $n->{"tk"} = 1;
+        $marks = 1;
+    }
+    my str $dkey = "";
+    if ($t == NODE_EXPR_STMT()) { $dkey = "expr"; }
+    if ($t == NODE_RETURN_STMT() || $t == NODE_ASSIGN()) { $dkey = "value"; }
+    if ($t == NODE_VAR_DECL() || $t == NODE_OUR_DECL() || $t == NODE_DESTRUCTURE()) { $dkey = "init"; }
+    if ($t == NODE_FOREACH_STMT()) { $dkey = "array"; }
+    if ($t == NODE_IF_STMT()) {
+        my int $ic = tk_walk($n->{"condition"}, 0) + tk_walk($n->{"elsif_conditions"}, 0);
+        if ($ic > 0) { $n->{"tk_if"} = 1; }
+        $marks = $marks + $ic;
+    }
+    my int $k = 0;
+    my int $nk = size(@ks);
+    while ($k < $nk) {
+        my str $key = $ks[$k];
+        my scalar $v = $n->{$key};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") {
+            my int $dv = 0;
+            if ($key eq $dkey) { $dv = 1; }
+            $marks = $marks + tk_walk($v, $dv);
+        }
+        $k = $k + 1;
+    }
+    return $marks;
+}
+
+func tk_has_destroy(scalar $list) int {
+    if (reftype($list) ne "ARRAY") { return 0; }
+    my int $n = size($list);
+    my int $i = 0;
+    while ($i < $n) {
+        if (index("" . $list->[$i]->{"name"}, "DESTROY") >= 0) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+func tk_mark_program(scalar $program) void {
+    my scalar $list = $program->{"functions"};
+    my int $n = size($list);
+    my int $i = 0;
+    my int $on = tk_has_destroy($list);
+    if ($on == 0) {
+        # objects and libraries: their functions are in the unit's list
+        if (($program->{"import_object_count"} + 0) > 0 || ($program->{"import_archive_count"} + 0) > 0 || ($program->{"import_lib_count"} + 0) > 0) { $on = 1; }
+    }
+    if ($on == 0) {
+        $on = 1;
+        while ($i < $n) {
+            if ("" . $list->[$i]->{"name"} eq "main") { $on = 0; }
+            $i = $i + 1;
+        }
+    }
+    if ($on == 0) { return; }
+    $i = 0;
+    while ($i < $n) {
+        tk_body($list->[$i]->{"body"});
+        $i = $i + 1;
+    }
+    tk_bodies($program->{"begin_blocks"});
+    tk_bodies($program->{"end_blocks"});
+    tk_bodies($program->{"method_modifiers"});
+    my scalar $gl = $program->{"globals"};
+    my int $gn = size($gl);
+    $i = 0;
+    while ($i < $gn) {
+        if (tk_walk($gl->[$i], 0) > 0) { $gl->[$i]->{"has_tk"} = 1; }
+        $i = $i + 1;
+    }
+}
+
+func tk_bodies(scalar $list) void {
+    if (reftype($list) ne "ARRAY") { return; }
+    my int $n = size($list);
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $e = $list->[$i];
+        if (reftype($e) eq "HASH") {
+            if (reftype($e->{"body"}) eq "HASH") { tk_body($e->{"body"}); }
+            elsif (reftype($e->{"func"}) eq "HASH") { tk_body($e->{"func"}->{"body"}); }
+            else { tk_body($e); }
+        }
+        $i = $i + 1;
+    }
+}
+
+# ---- Sized integers (2026-12-27) ----
+# A variable, parameter or result declared int8 .. int64, uint8 .. uint64,
+# byte or size_t holds a value of that type: what is stored is converted as
+# C converts it (the low bits; 300 in a uint8 is 44). Written here as calls
+# of sys::int_fit(VALUE, KIND), KIND being the number of bits, plus 100 when
+# unsigned; only for programs that name such a type.
+func sz_kind(int $t) int {
+    if ($t == TYPE_INT8()) { return 8; }
+    if ($t == TYPE_INT16()) { return 16; }
+    if ($t == TYPE_INT32()) { return 32; }
+    if ($t == TYPE_INT64()) { return 64; }
+    if ($t == TYPE_UINT8()) { return 108; }
+    if ($t == TYPE_UINT16()) { return 116; }
+    if ($t == TYPE_UINT32()) { return 132; }
+    if ($t == TYPE_UINT64() || $t == TYPE_SIZE_T()) { return 164; }
+    return 0;
+}
+
+func sz_fit(scalar $v, int $kind) scalar {
+    my scalar $c = ast_new_call("core::int_fit");
+    $c->{"line"} = $v->{"line"};
+    # one value is wanted: an array is its count
+    ast_add_arg($c, ast_num_operand(ast_scalar_ctx_value($v)));
+    ast_add_arg($c, ast_new_int_literal($kind));
+    return $c;
+}
+
+func sz_push(scalar $st) void {
+    my hash %fresh = ();
+    push($st->{"scopes"}, \%fresh);
+}
+
+func sz_declare(scalar $st, str $name, int $kind) void {
+    my scalar $sc = $st->{"scopes"};
+    my scalar $top = $sc->[size($sc) - 1];
+    $top->{$name} = $kind + 1;
+}
+
+# the kind of the scalar variable $n names, 0 for anything else
+func sz_var(scalar $n, scalar $st) int {
+    if (reftype($n) ne "HASH") { return 0; }
+    if ($n->{"type"} != NODE_VARIABLE() || ("" . $n->{"sigil"}) ne "$") { return 0; }
+    my scalar $sc = $st->{"scopes"};
+    my str $name = "" . $n->{"name"};
+    my int $i = size($sc) - 1;
+    while ($i >= 0) {
+        my scalar $h = $sc->[$i];
+        if (defined($h->{$name})) { return $h->{$name} - 1; }
+        $i = $i - 1;
+    }
+    # a file-level variable: the one of this package first, then the only
+    # one of that name ($Pkg::name is found as written)
+    my scalar $g = $st->{"file_vars"};
+    my str $pn = "" . $st->{"pkg"} . "::" . $name;
+    if (defined($g->{$pn})) { return $g->{$pn} - 1; }
+    if (defined($g->{$name})) { return $g->{$name} - 1; }
+    return 0;
+}
+
+func sz_declare_file(scalar $st, scalar $d) void {
+    if (("" . $d->{"sigil"}) ne "$") { return; }
+    my scalar $g = $st->{"file_vars"};
+    my int $k = sz_kind($d->{"var_type"} + 0) + 1;
+    my str $nm = "" . $d->{"name"};
+    my str $pk = "" . $d->{"sz_pkg"};
+    if (length($pk) == 0) { $pk = "" . $d->{"package"}; }
+    if (length($pk) == 0) { $pk = "main"; }
+    $g->{$pk . "::" . $nm} = $k;
+    if (defined($g->{$nm}) && $g->{$nm} != $k) { $k = 1; }
+    $g->{$nm} = $k;
+}
+
+func sz_assign(str $name, int $kind, scalar $value, int $line) scalar {
+    my scalar $a = ast_new_assign("=", ast_new_variable($name, "$"), sz_fit($value, $kind));
+    $a->{"line"} = $line;
+    return $a;
+}
+
+func sz_func(scalar $fn, scalar $st) void {
+    if ($fn->{"is_extern"} || reftype($fn->{"body"}) ne "HASH") { return; }
+    sz_push($st);
+    my scalar $ps = $fn->{"params"};
+    my int $n = size($ps);
+    my int $i = 0;
+    my array @pre = ();
+    while ($i < $n) {
+        my scalar $p = $ps->[$i];
+        if (("" . $p->{"sigil"}) eq "$") {
+            my int $pk = sz_kind($p->{"param_type"} + 0);
+            sz_declare($st, "" . $p->{"name"}, $pk);
+            if ($pk > 0) { push(@pre, ast_new_expr_stmt(sz_assign("" . $p->{"name"}, $pk, ast_new_variable("" . $p->{"name"}, "$"), $fn->{"line"} + 0))); }
+        }
+        $i = $i + 1;
+    }
+    my int $saved = $st->{"ret"} + 0;
+    $st->{"ret"} = sz_kind($fn->{"return_type"} + 0);
+    sz_walk($fn->{"body"}, $st);
+    $st->{"ret"} = $saved;
+    if (size(@pre) > 0) {
+        my scalar $b = $fn->{"body"};
+        my scalar $old = $b->{"statements"};
+        my int $on = size($old);
+        $i = 0;
+        while ($i < $on) {
+            push(@pre, $old->[$i]);
+            $i = $i + 1;
+        }
+        $b->{"statements"} = \@pre;
+        $b->{"statement_count"} = size(@pre);
+    }
+    pop($st->{"scopes"});
+}
+
+# The conversions for the variables a list assignment has just set
+func sz_after_list(scalar $d, scalar $st, scalar $out) void {
+    my scalar $vs = $d->{"vars"};
+    my int $n = size($vs);
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $v = $vs->[$i];
+        if (("" . $v->{"sigil"}) eq "$") {
+            my str $vn = "" . $v->{"name"};
+            my int $vk = 0;
+            if (($d->{"is_decl"} + 0) == 1) {
+                $vk = sz_kind($v->{"var_type"} + 0);
+                sz_declare($st, $vn, $vk);
+            } else {
+                $vk = sz_var(ast_new_variable($vn, "$"), $st);
+            }
+            if ($vk > 0) { push($out, ast_new_expr_stmt(sz_assign($vn, $vk, ast_new_variable($vn, "$"), $d->{"line"} + 0))); }
+        }
+        $i = $i + 1;
+    }
+}
+
+func sz_block(scalar $b, scalar $st) void {
+    sz_push($st);
+    my scalar $old = $b->{"statements"};
+    my int $n = size($old);
+    my int $i = 0;
+    my array @out = ();
+    while ($i < $n) {
+        my scalar $s = sz_walk($old->[$i], $st);
+        push(@out, $s);
+        if (reftype($s) eq "HASH" && $s->{"type"} == NODE_DESTRUCTURE()) { sz_after_list($s, $st, \@out); }
+        $i = $i + 1;
+    }
+    $b->{"statements"} = \@out;
+    $b->{"statement_count"} = size(@out);
+    pop($st->{"scopes"});
+}
+
+func sz_generic(scalar $n, scalar $st) void {
+    my array @ks = keys(%{$n});
+    my int $k = 0;
+    my int $nk = size(@ks);
+    while ($k < $nk) {
+        my str $key = $ks[$k];
+        my scalar $v = $n->{$key};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH") { $n->{$key} = sz_walk($v, $st); }
+        if ($vt eq "ARRAY") { sz_list($v, $st); }
+        $k = $k + 1;
+    }
+}
+
+func sz_list(scalar $l, scalar $st) void {
+    my int $i = 0;
+    my int $n = size($l);
+    while ($i < $n) {
+        my scalar $e = $l->[$i];
+        if (reftype($e) eq "HASH") { $l->[$i] = sz_walk($e, $st); }
+        elsif (reftype($e) eq "ARRAY") { sz_list($e, $st); }
+        $i = $i + 1;
+    }
+}
+
+# Rewrites the stores under $n; returns the node to put in its place.
+func sz_walk(scalar $n, scalar $st) scalar {
+    if (reftype($n) ne "HASH") { return $n; }
+    if ($n->{"sz_seen"}) { return $n; }
+    my int $t = $n->{"type"} + 0;
+    if ($t == 0) { return $n; }
+    $n->{"sz_seen"} = 1;
+    if ($t == NODE_BLOCK()) { sz_block($n, $st); return $n; }
+    if ($t == NODE_ANON_FUNC()) { sz_func($n, $st); return $n; }
+    if (($t == NODE_VAR_DECL() || $t == NODE_OUR_DECL()) && ("" . $n->{"sigil"}) eq "$") {
+        if ($n->{"init"}) { $n->{"init"} = sz_walk($n->{"init"}, $st); }
+        my int $dk = sz_kind($n->{"var_type"} + 0);
+        sz_declare($st, "" . $n->{"name"}, $dk);
+        if ($dk > 0) {
+            if ($n->{"init"}) { $n->{"init"} = sz_fit($n->{"init"}, $dk); }
+            elsif ($t == NODE_VAR_DECL()) { $n->{"init"} = ast_new_int_literal(0); }
+        }
+        return $n;
+    }
+    if ($t == NODE_FOREACH_STMT() || $t == NODE_FOR_STMT()) {
+        sz_push($st);
+        if ($t == NODE_FOR_STMT()) {
+            if ($n->{"init"}) { $n->{"init"} = sz_walk($n->{"init"}, $st); }
+            my scalar $up = $n->{"update"};
+            if ($up && $up->{"type"} == NODE_INCREMENT()) { $up->{"is_prefix"} = 1; }
+        } else {
+            if ($n->{"array"}) { $n->{"array"} = sz_walk($n->{"array"}, $st); }
+            my scalar $fv = $n->{"var_decl"};
+            if ($fv) {
+                sz_declare($st, "" . $fv->{"name"}, sz_kind($fv->{"var_type"} + 0));
+                $fv->{"sz_seen"} = 1;
+            }
+        }
+        sz_generic($n, $st);
+        pop($st->{"scopes"});
+        return $n;
+    }
+    if ($t == NODE_EXPR_STMT() && $n->{"expr"} && $n->{"expr"}->{"type"} == NODE_INCREMENT()) { $n->{"expr"}->{"is_prefix"} = 1; }
+    sz_generic($n, $st);
+    if ($t == NODE_RETURN_STMT() && ($st->{"ret"} + 0) > 0 && $n->{"value"}) {
+        $n->{"value"} = sz_fit($n->{"value"}, $st->{"ret"} + 0);
+        $n->{"ret_form"} = 7;
+        return $n;
+    }
+    if ($t == NODE_ASSIGN()) {
+        my int $ak = sz_var($n->{"target"}, $st);
+        if ($ak > 0) {
+            my str $op = "" . $n->{"op"};
+            if ($op eq "=" || $op eq "||=" || $op eq "&&=" || $op eq "//=") {
+                $n->{"value"} = sz_fit($n->{"value"}, $ak);
+            } else {
+                my scalar $cp = ast_new_variable("" . $n->{"target"}->{"name"}, "$");
+                $cp->{"line"} = $n->{"line"};
+                $n->{"value"} = sz_fit(ast_new_binary_op(substr($op, 0, length($op) - 1), $cp, $n->{"value"}), $ak);
+                $n->{"op"} = "=";
+            }
+        }
+        return $n;
+    }
+    if ($t == NODE_INCREMENT()) {
+        my int $ik = sz_var($n->{"operand"}, $st);
+        if ($ik > 0) {
+            my str $iname = "" . $n->{"operand"}->{"name"};
+            my str $iop = "+";
+            if ("" . $n->{"op"} eq "--") { $iop = "-"; }
+            my int $il = $n->{"line"} + 0;
+            my scalar $set = sz_assign($iname, $ik, ast_new_binary_op($iop, ast_new_variable($iname, "$"), ast_new_int_literal(1)), $il);
+            if ($n->{"is_prefix"}) { return $set; }
+            # $x++ as a value: the old value
+            my scalar $pb = ast_new_block();
+            my scalar $pd = ast_new_var_decl("__szo", TYPE_SCALAR(), "$");
+            $pd->{"init"} = ast_new_variable($iname, "$");
+            ast_add_statement($pb, $pd);
+            ast_add_statement($pb, ast_new_expr_stmt($set));
+            ast_add_statement($pb, ast_new_expr_stmt(ast_new_variable("__szo", "$")));
+            return ast_new_do_expr($pb);
+        }
+    }
+    return $n;
+}
+
+func sz_program(scalar $program) void {
+    my array @scopes = ();
+    my hash %file_vars = ();
+    my scalar $st = { "scopes" => \@scopes, "ret" => 0, "file_vars" => \%file_vars, "pkg" => "main" };
+    sz_push($st);
+    my scalar $gl = $program->{"globals"};
+    my int $gn = size($gl);
+    my int $i = 0;
+    while ($i < $gn) {
+        sz_declare_file($st, $gl->[$i]);
+        $i = $i + 1;
+    }
+    $i = 0;
+    while ($i < $gn) {
+        sz_push($st);
+        sz_walk($gl->[$i], $st);
+        pop($st->{"scopes"});
+        $i = $i + 1;
+    }
+    my scalar $list = $program->{"functions"};
+    my int $n = size($list);
+    $i = 0;
+    while ($i < $n) {
+        $st->{"pkg"} = "" . $list->[$i]->{"package"};
+        if (length($st->{"pkg"}) == 0) { $st->{"pkg"} = "main"; }
+        sz_func($list->[$i], $st);
+        $i = $i + 1;
+    }
+    sz_list($program->{"begin_blocks"}, $st);
+    sz_list($program->{"end_blocks"}, $st);
+}
+
 func ctx_mark_program(scalar $program, scalar $bi) void {
     my int $on = $bi->{"wa"} + 0;
     if ($on == 0) { $on = ctx_units_want($program->{"import_objects"}); }
@@ -2750,6 +3206,15 @@ func builtin_args_check(scalar $program, str $filename) scalar {
     private_method_check($program, \@errs);
     my scalar $bi = $program->{"bi"};
     if (length(reftype($bi)) == 0) { return \@errs; }
+    my scalar $rg = $bi->{"rg"};
+    my int $rgn = size($rg);
+    my int $rgi = 0;
+    while ($rgi < $rgn) {
+        if ($rg->[$rgi]->{"one_wanted"}) {
+            push(@errs, "" . $rg->[$rgi]->{"rg_file"} . ":" . $rg->[$rgi]->{"line"} . ": error: a range (A .. B) is a list, and one value is wanted here (Perl's flip-flop operator is not supported)");
+        }
+        $rgi = $rgi + 1;
+    }
     my scalar $over = $bi->{"over"};
     my int $on = size($over);
     if ($on == 0) { return \@errs; }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# A && LIST, A || LIST, A // LIST in list positions: 3870 generated cases,
+# A && LIST, A || LIST, A // LIST in list positions: 3867 generated cases,
 # compiled and in the VM against expected.txt (Perl 5.38's output; the few
 # known differences are listed in known.txt). --update rewrites both from perl.
 # Usage: t/logic_list_test/run.sh [--update]

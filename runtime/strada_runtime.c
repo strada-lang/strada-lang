@@ -923,7 +923,6 @@ static StradaArena *cur_arena = NULL;
 static int arena_teardown = 0;
 /* Set once any class registers a DESTROY method: until then strada_arena_end
  * skips its destructor pass. */
-static int arena_any_destroy = 0;
 
 /* Reuse free-list of retired ArenaBlocks. arena_end returns blocks here
  * (neutralized, see strada_arena_end) instead of free()ing them: an arena
@@ -13960,13 +13959,45 @@ StradaValue *strada_hold(StradaValue *sv) {
     return sv;
 }
 
+/* A held value that outlives the scopes inside its statement: bit 1 set too */
+static StradaValue *strada_hold_stmt(StradaValue *sv) {
+    size_t at = strada_tmps_sp;
+    strada_hold(sv);
+    if (strada_tmps_sp > at) {
+        StradaValue **slot = &strada_tmps_base()[at];
+        *slot = (StradaValue *)((uintptr_t)*slot | (uintptr_t)2);
+    }
+    return sv;
+}
+
+/* Ends a scope inside an expression: strada_tmps_free, except that values
+ * held for the whole statement move down and stay. */
+void strada_tmps_free_scope(size_t mark) {
+    size_t end = strada_tmps_sp;
+    size_t kept = 0;
+    for (size_t i = mark; i < end; i++)
+        if (((uintptr_t)strada_tmps_base()[i] & 3) == 3) kept++;
+    if (kept == 0) { strada_tmps_free(mark); return; }
+    for (size_t i = end; i-- > mark; ) {
+        StradaValue *sv = strada_tmps_base()[i];
+        if (!sv || ((uintptr_t)sv & 3) == 3) continue;
+        strada_tmps_base()[i] = NULL;   /* releasing runs code that uses the stack above */
+        if ((uintptr_t)sv & 1) strada_param_release((StradaValue *)((uintptr_t)sv & ~(uintptr_t)3));
+        else strada_decref(sv);
+    }
+    StradaValue **b = strada_tmps_base();
+    size_t to = mark;
+    for (size_t i = mark; i < end; i++) if (b[i]) b[to++] = b[i];
+    strada_tmps_sp = to;
+}
+
 void strada_tmps_free(size_t mark) {
     while (strada_tmps_sp > mark) {
         StradaValue *sv = strada_tmps_base()[--strada_tmps_sp];
         if (!sv) continue;
         if (STRADA_IS_TAGGED_INT(sv)) {
             /* a strada_hold entry */
-            strada_param_release((StradaValue *)((uintptr_t)sv & ~(uintptr_t)1));
+            strada_param_release((StradaValue *)((uintptr_t)sv & ~(uintptr_t)3));
             continue;
         }
         strada_decref(sv);
@@ -20530,7 +20561,7 @@ static void arena_end_impl(int release) {
      * Skipped until some class has a DESTROY method. What a destructor
      * allocates is malloc'd (arena_teardown), so the walk below is over a
      * fixed set of slots. */
-    if (arena_any_destroy || strada_destroy_hook) {
+    if (strada_any_destroy || strada_destroy_hook) {
         for (ArenaBlock *b = a->blocks; b; b = b->next) {
             for (size_t i = 0; i < b->used; i++) {
                 StradaValue *sv = &b->slots[i];
@@ -34451,9 +34482,7 @@ void strada_method_register(const char *package, const char *name, StradaMethod 
 
     /* Invalidate method cache — method registration is rare, so full flush is fine */
     method_cache_invalidate();
-#ifdef STRADA_ARENA
-    if (name[0] == 'D' && strcmp(name, "DESTROY") == 0) arena_any_destroy = 1;
-#endif
+    if (name[0] == 'D' && strcmp(name, "DESTROY") == 0) strada_any_destroy = 1;
 
     OopPackage *pkg = oop_get_or_create_package(package);
 
@@ -35718,12 +35747,12 @@ StradaValue* strada_ret_hash(StradaValue *v) {
  * (Perl's comma operator), kept as a tagged integer in the slot after the
  * last element (STRADA_SVf_LIST_LAST then means "the value is there"; a
  * negative one says "use the last element"). */
-StradaValue* strada_ret_list_tail(StradaValue *v, StradaValue *tail) {
+/* -(16 + n): the item's text is that of the last n elements, a reversed list */
+#define STRADA_TAIL_REVN 16
+static int64_t ret_tail_count(StradaValue *tv);
+static StradaValue *ret_list_tail_n(StradaValue *v, int64_t n) {
     v = strada_ret_list(v, 1);
     if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_ARRAY && (v->flags & STRADA_SVf_LIST_LAST) && v->value.av) {
-        StradaValue *tv = tail;
-        if (tv && !STRADA_IS_TAGGED_INT(tv) && tv->type == STRADA_REF && !strada_is_slot_ref(tv)) tv = tv->value.rv;
-        int64_t n = (tv && !STRADA_IS_TAGGED_INT(tv) && tv->type == STRADA_ARRAY && tv->value.av) ? (int64_t)tv->value.av->size : 0;
         StradaArray *av = v->value.av;
         strada_array_reserve(av, av->head + av->size + 1);
         av->elements[av->head + av->size] = STRADA_MAKE_TAGGED_INT(n);
@@ -35731,11 +35760,61 @@ StradaValue* strada_ret_list_tail(StradaValue *v, StradaValue *tail) {
     }
     return v;
 }
+StradaValue* strada_ret_list_tail(StradaValue *v, StradaValue *tail) {
+    int64_t n = ret_tail_count(tail);
+    return ret_list_tail_n(v, n < 0 ? 0 : n);
+}
+/* return (A, reverse(LIST)): tail is the reversed list */
+StradaValue* strada_ret_list_tail_rev(StradaValue *v, StradaValue *tail) {
+    int64_t n = ret_tail_count(tail);
+    return ret_list_tail_n(v, -(STRADA_TAIL_REVN + (n > 0 ? n : 0)));
+}
 
 /* return reverse(LIST): the reversed list, and for a scalar caller the text
  * of LIST reversed (Perl), built only when a scalar caller asks: the slot
  * after the last element says so with STRADA_TAIL_REV. */
 #define STRADA_TAIL_REV STRADA_MAKE_TAGGED_INT(-2)
+/* return (LIST) x N: for a scalar caller the text of LIST's last item N
+ * times. Two more slots hold N and the item's value when it was an array
+ * (its count), or -1: the last element. */
+#define STRADA_TAIL_REP STRADA_MAKE_TAGGED_INT(-3)
+
+/* the number of values in an array or hash, or a reference to one */
+static int64_t ret_tail_count(StradaValue *tv) {
+    if (tv && !STRADA_IS_TAGGED_INT(tv) && tv->type == STRADA_REF && !strada_is_slot_ref(tv)) tv = tv->value.rv;
+    if (!tv || STRADA_IS_TAGGED_INT(tv)) return -1;
+    if (tv->type == STRADA_ARRAY && tv->value.av) return (int64_t)tv->value.av->size;
+    if (tv->type == STRADA_HASH && tv->value.hv) return (int64_t)tv->value.hv->num_entries;
+    return -1;
+}
+
+static StradaValue *ret_tail_rev_text(StradaArray *av, int64_t code) {
+    int64_t n = -code - STRADA_TAIL_REVN;
+    if (n > (int64_t)av->size) n = (int64_t)av->size;
+    StradaValue *fwd = strada_new_array();
+    for (int64_t i = 0; i < n; i++) strada_array_push(fwd->value.av, av->elements[av->head + av->size - 1 - (size_t)i]);
+    strada_cleanup_push(fwd);
+    StradaValue *t = strada_reverse_scalar(fwd);
+    strada_cleanup_pop_decref(fwd);
+    return t;
+}
+
+StradaValue* strada_ret_list_rep(StradaValue *v, int64_t times, StradaValue *last, int rev) {
+    v = strada_ret_list(v, 1);
+    if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_ARRAY && (v->flags & STRADA_SVf_LIST_LAST) && v->value.av) {
+        StradaArray *av = v->value.av;
+        int64_t cnt = ret_tail_count(last);
+        if (rev) cnt = -(STRADA_TAIL_REVN + (cnt > 0 ? cnt : 0));
+        strada_array_reserve(av, av->head + av->size + 3);
+        StradaValue **t = &av->elements[av->head + av->size];
+        t[0] = STRADA_TAIL_REP;
+        t[1] = STRADA_MAKE_TAGGED_INT(times);
+        t[2] = STRADA_MAKE_TAGGED_INT(cnt);
+        v->flags |= STRADA_SVf_LIST_TAIL;
+    }
+    return v;
+}
+
 StradaValue* strada_ret_list_rev(StradaValue *v) {
     v = strada_ret_list(v, 1);
     if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_ARRAY && (v->flags & STRADA_SVf_LIST_LAST) && v->value.av) {
@@ -35745,6 +35824,51 @@ StradaValue* strada_ret_list_rev(StradaValue *v) {
         v->flags |= STRADA_SVf_LIST_TAIL;
     }
     return v;
+}
+
+int strada_any_destroy = 0;
+
+static inline int tmp_keep_wanted(StradaValue *v) {
+    if (!v || STRADA_IS_TAGGED_INT(v) || (v->flags & STRADA_SVf_IMMORTAL)) return 0;
+    return v->type == STRADA_REF || v->type == STRADA_CLOSURE || SV_BLESSED(v);
+}
+
+StradaValue* strada_tmp_keep_slow(StradaValue *v) {
+    if (tmp_keep_wanted(v)) return strada_hold_stmt(v);
+    if (v->type == STRADA_ARRAY && v->value.av && !v->meta) {
+        /* a returned list: its items are the temporaries */
+        StradaArray *av = v->value.av;
+        for (size_t i = 0; i < av->size; i++) {
+            StradaValue *e = av->elements[av->head + i];
+            if (tmp_keep_wanted(e)) strada_hold_stmt(e);
+        }
+    }
+    return v;
+}
+
+/* What a sized integer variable stores (the parser's sz_fit): the value as
+ * C converts it, kept to its bits. kind: the width, plus 100 when unsigned. */
+StradaValue* strada_int_fit(StradaValue *v, StradaValue *kind) {
+    int64_t k = strada_to_int(kind);
+    int uns = k >= 100;
+    int bits = (int)(uns ? k - 100 : k);
+    uint64_t u;
+    StradaXN x = strada_xn_sv(v);
+    if (x.k == 2) {
+        double d = x.d;
+        if (d != d) u = 0;
+        else if (d >= 18446744073709551616.0) u = UINT64_MAX;
+        else if (d >= 9223372036854775808.0) u = (uint64_t)d;
+        else u = (uint64_t)strada_num_to_i64_sat(d);
+    } else {
+        u = (uint64_t)x.i;
+    }
+    if (bits < 64) {
+        u &= (((uint64_t)1) << bits) - 1;
+        if (!uns && (u >> (bits - 1))) u |= ~((((uint64_t)1) << bits) - 1);
+    }
+    if (uns && u > (uint64_t)INT64_MAX) return strada_new_uint(u);
+    return strada_new_int((int64_t)u);
 }
 
 /* A one-value return whose value turned out to be a bare container (a
@@ -35813,7 +35937,26 @@ StradaValue* strada_ucall_scalar_slow(StradaValue *v) {
     StradaValue *res;
     if ((v->flags & STRADA_SVf_LIST_LAST) && (v->flags & STRADA_SVf_LIST_TAIL)) {
         res = av->elements[av->head + av->size];   /* a tagged integer */
-        if (res == STRADA_TAIL_REV) {
+        if (res == STRADA_TAIL_REP) {
+            int64_t times = STRADA_TAGGED_INT_VAL(av->elements[av->head + av->size + 1]);
+            StradaValue *item = av->elements[av->head + av->size + 2];
+            int64_t code = STRADA_TAGGED_INT_VAL(item);
+            if (code < 0) item = av->size > 0 ? av->elements[av->head + av->size - 1] : NULL;
+            strada_cleanup_push(v);
+            if (code <= -STRADA_TAIL_REVN) {
+                item = ret_tail_rev_text(av, code);
+                strada_cleanup_push(item);
+                res = strada_repeat_sv(item, times);
+                strada_cleanup_pop_decref(item);
+            } else {
+                res = item ? strada_repeat_sv(item, times) : strada_new_str("");
+            }
+            strada_cleanup_pop();
+        } else if (STRADA_TAGGED_INT_VAL(res) <= -STRADA_TAIL_REVN) {
+            strada_cleanup_push(v);
+            res = ret_tail_rev_text(av, STRADA_TAGGED_INT_VAL(res));
+            strada_cleanup_pop();
+        } else if (res == STRADA_TAIL_REV) {
             strada_cleanup_push(v);   /* (an element's "" overload may throw) */
             StradaValue *fwd = strada_reverse_sv(v);
             strada_cleanup_push(fwd);

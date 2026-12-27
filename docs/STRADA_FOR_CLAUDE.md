@@ -86,7 +86,7 @@ our int $GLOBAL_COUNTER = 0;
 | `void` | No return value (functions only) |
 | `dynamic` | Context-sensitive return (see below) |
 
-Composite: `array`, `hash`. C-interop: `int8`, `int16`, `uint8`/`byte`, `uint16`, `uint32`, `uint64`, `size_t`, `char`, `float`, `double`.
+Composite: `array`, `hash`. C-interop: `int8`, `int16`, `uint8`/`byte`, `uint16`, `uint32`, `uint64`, `size_t`, `char`, `float`, `double`. A scalar declared with a sized integer type wraps like C (`my uint8 $b = 300;` is 44); array and hash elements do not.
 
 The `dynamic` return type lets a function react to whether its result is being assigned to a scalar, array, or hash — call `core::wantarray()`, `core::wantscalar()`, or `core::wanthash()` from inside.
 
@@ -1277,7 +1277,7 @@ func AUTOLOAD(scalar $self, str $method, scalar ...@args) scalar {
 $obj->isa("ClassName");                # is $obj this class or a subclass?
 $obj->can("method_name");              # does it have this method?
 
-func DESTROY(scalar $self) void { ... }   # called when refcount hits 0
+func DESTROY(scalar $self) void { ... }   # called when refcount hits 0; a temporary's at the end of its statement
 ```
 
 ---

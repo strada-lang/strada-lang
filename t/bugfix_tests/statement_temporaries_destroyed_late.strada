@@ -1,0 +1,46 @@
+# EXPECT: a ~a | mid ~b | t1 t2 ~c | t2 ~f ~d | e ~g | in ~e 5 | ~h1 b1 nx ~h2 ~h3 b3 | ~k1 b1 la ~k2 | ~w0 ~v1 ~w1 ~v2 wb ~w2 | boom ~th caught oops | in boom ~q caught oops | ~l12 ~l1 ~l l12 | z arg ~m | cond ~o | then ~r | ~s aft | two ~t one ~u | y ~y | z! ~z fin | aa blk ~aa | e1 ~x1 e2 ~x2 | ~y1 ~y2 | un ~ab | deep ~ad out ~ac | rhs ~ae | yes ~af | end
+# An object only an expression uses is destroyed when its statement ends, an
+# if condition's when the whole if is over (Perl; the expected line is Perl 5.38's).
+package N;
+func new(scalar $c, $n) scalar { return bless({ "n" => $n }, "N"); }
+func n(scalar $s) scalar { return $s->{"n"}; }
+func DESTROY(scalar $s) void { print("~" . $s->{"n"} . " "); }
+func kid(scalar $s, $x) scalar { return N::new("N", $s->{"n"} . $x); }
+package main;
+func p($x) scalar { print($x . " "); return 1; }
+func mk($x) scalar { return N::new("N", $x); }
+func early() scalar { if (mk("e")->n() eq "e") { p("in"); return 5; } return 6; }
+func thrower() scalar { my $x = mk("th")->n() . boom(); return $x; }
+func boom() scalar { p("boom"); throw "oops"; return 1; }
+func arg(scalar $a, scalar $b) scalar { p("arg"); return 1; }
+func main() int {
+my $i; my $r;
+p(mk("a")->n()); print("| ");
+$r = mk("b")->n() . p("mid"); print("| ");
+if (mk("c")->n() eq "c") { p("t1"); p("t2"); } print("| ");
+if (mk("d")->n() eq "x") { p("t1"); } elsif (mk("f")->n() eq "f") { p("t2"); } print("| ");
+if (mk("g")->n() eq "x") { p("t1"); } else { p("e"); } print("| ");
+$r = early(); print("${r} | ");
+foreach $i (1, 2, 3) { if (mk("h${i}")->n() eq "h2") { p("nx"); next; } p("b${i}"); } print("| ");
+foreach $i (1, 2, 3) { if (mk("k${i}")->n() eq "k2") { p("la"); last; } p("b${i}"); } print("| ");
+$i = 0; while (mk("w${i}")->n() ne "w2") { $i++; if (mk("v${i}")->n() eq "v1") { next; } p("wb"); } print("| ");
+try { thrower(); } catch ($e) { print("caught " . $e . " "); } print("| ");
+try { if (mk("q")->n() eq "q") { p("in"); boom(); } } catch ($e) { print("caught " . $e . " "); } print("| ");
+$r = mk("l")->kid("1")->kid("2")->n(); p($r); print("| ");
+$r = arg(mk("m"), p("z")); print("| ");
+$r = mk("o")->n() if p("cond"); print("| ");
+p("then") if mk("r")->n() eq "r"; print("| ");
+my $o = mk("s"); $o = undef; p("aft"); print("| ");
+my @l = (mk("t"), mk("u")); p("two"); shift(@l)->n(); p("one"); @l = (); print("| ");
+my %h = (k => mk("y")); p(delete($h{k})->n()); print("| ");
+my $f = func ($q) { p(mk("z")->n() . $q); p("fin"); return 1; }; $f->("!"); print("| ");
+{ my $keep = mk("aa"); p($keep->n()); p("blk"); } print("| ");
+my @m = map { mk("x${_}")->n() . (p("e${_}") ? "" : "") } (1, 2); print("| ");
+my @g = grep { mk("y${_}")->n() ne "y1" } (1, 2); print("| ");
+unless (mk("ab")->n() eq "x") { p("un"); } print("| ");
+if (mk("ac")->n() eq "ac") { if (mk("ad")->n() eq "ad") { p("deep"); } p("out"); } print("| ");
+$r = mk("ae")->n() eq "ae" && p("rhs"); print("| ");
+$r = mk("af")->n() eq "af" ? p("yes") : p("no"); print("| ");
+    print("end\n");
+    return 0;
+}

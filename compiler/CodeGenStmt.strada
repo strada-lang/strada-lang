@@ -833,20 +833,47 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         my int $rn_n = $rn_val->{"element_count"} + 0;
         if ($rn_elems && $rn_n > 0) {
             my scalar $rn_last = $rn_elems->[$rn_n - 1];
-            if (is_valid_node($rn_last) == 1 && $rn_last->{"type"} == NODE_VARIABLE() && ("" . $rn_last->{"sigil"}) eq "@") {
+            if (is_valid_node($rn_last) == 1 && ($ret_stmt->{"ret_tail"} || $rn_last->{"type"} == NODE_VARIABLE()) && !$rn_last->{"last_tail"} && ("" . $rn_last->{"sigil"}) ne "$" && length("" . $rn_last->{"sigil"}) > 0) {
+                my str $rn_tailf = "strada_ret_list_tail(";
+                if ($rn_last->{"rev_tail"}) { $rn_tailf = "strada_ret_list_tail_rev("; }
                 my scalar $rn_saved_sb = $cg->{"output_sb"};
                 $cg->{"output_sb"} = sb_new();
                 gen_expression($cg, $rn_last);
                 my str $rn_last_c = sb_to_string($cg->{"output_sb"});
                 $cg->{"output_sb"} = $rn_saved_sb;
                 if (needs_temp_cleanup($cg, $rn_last) == 1) {
-                    return "({ StradaValue *__rtl = " . $rn_last_c . "; StradaValue *__rtr = strada_ret_list_tail(" . $rv . ", __rtl); strada_decref(__rtl); __rtr; })";
+                    return "({ StradaValue *__rtl = " . $rn_last_c . "; StradaValue *__rtr = " . $rn_tailf . $rv . ", __rtl); strada_decref(__rtl); __rtr; })";
                 }
-                return "strada_ret_list_tail(" . $rv . ", " . $rn_last_c . ")";
+                return $rn_tailf . $rv . ", " . $rn_last_c . ")";
             }
         }
     }
     if ($rn_form == 9) { return "strada_ret_list_rev(" . $rv . ")"; }
+    if ($rn_form == 10) {
+        # return (LIST) x N (N: a literal or the parser's own variable)
+        my scalar $rp_saved_sb = $cg->{"output_sb"};
+        $cg->{"output_sb"} = sb_new();
+        emit_int_operand($cg, $rn_val->{"right"});
+        my str $rp_n = sb_to_string($cg->{"output_sb"});
+        my str $rp_last = "NULL";
+        my scalar $rp_l = $rn_val->{"left"};
+        my int $rp_c = $rp_l->{"element_count"} + 0;
+        my scalar $rp_e = 0;
+        if ($rp_c > 0) { $rp_e = $rp_l->{"elements"}->[$rp_c - 1]; }
+        my str $rp_rev = "0";
+        if ($rp_e && !$rp_e->{"last_tail"} && (("" . $rp_e->{"sigil"}) eq "@" || ("" . $rp_e->{"sigil"}) eq "%")) {
+            if ($rp_e->{"rev_tail"}) { $rp_rev = "1"; }
+            $cg->{"output_sb"} = sb_new();
+            gen_expression($cg, $rp_l->{"elements"}->[$rp_c - 1]);
+            $rp_last = sb_to_string($cg->{"output_sb"});
+            if (needs_temp_cleanup($cg, $rp_e) == 1) {
+                $cg->{"output_sb"} = $rp_saved_sb;
+                return "({ StradaValue *__rpl = " . $rp_last . "; StradaValue *__rpr = strada_ret_list_rep(" . $rv . ", " . $rp_n . ", __rpl, " . $rp_rev . "); strada_decref(__rpl); __rpr; })";
+            }
+        }
+        $cg->{"output_sb"} = $rp_saved_sb;
+        return "strada_ret_list_rep(" . $rv . ", " . $rp_n . ", " . $rp_last . ", " . $rp_rev . ")";
+    }
     if ($rn_form == 1 || $rn_form == 2 || $rn_form == 3) { return "strada_ret_list(" . $rv . ", " . $rn_comma . ")"; }
     if ($rn_form == 5 || ($rn_form == 4 && cg_ucall_kind($cg, $rn_val) == 0)) {
         # a builtin (a branch of ?: that is a user call was read as one value)
@@ -3535,7 +3562,7 @@ func gen_statement_last(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_jump($cg) . ");\n");
         }
         emit_indent($cg);
         emit($cg, "break;\n");
@@ -3580,7 +3607,7 @@ func gen_statement_next(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_jump($cg) . ");\n");
         }
         emit_indent($cg);
         emit($cg, "continue;\n");
@@ -3624,7 +3651,7 @@ func gen_statement_redo(scalar $cg, scalar $stmt) void {
         }
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit_indent($cg);
-            emit($cg, tm_free($cg) . "(" . loop_tmps_current($cg) . ");\n");
+            emit($cg, tm_free($cg) . "(" . loop_tmps_jump($cg) . ");\n");
         }
         my str $redo_lbl = $cg->{"current_redo_label"};
         emit_indent($cg);
@@ -4405,10 +4432,30 @@ func gen_statement_body(scalar $cg, scalar $stmt) void {
     if ($type == NODE_IF_STMT()) {
         my scalar $if_entry_kt = copy_type_map($cg->{"known_types"});
         my scalar $if_entry_sv = copy_type_map($cg->{"struct_vars"});
+        my str $if_keep = "";
+        my str $if_saved_keep = "" . $cg->{"cond_keep"};
+        if ($stmt->{"tk_if"} && ($cg->{"fn_holds"} + 0) == 1 && ($cg->{"fn_has_tmps_mark"} + 0) == 1 && !$cg->{"in_extern"}) {
+            my int $if_id = $cg->{"tmp_counter"} + 0;
+            $cg->{"tmp_counter"} = $if_id + 1;
+            $if_keep = "__if_tm_" . $if_id;
+            emit_indent($cg);
+            emit($cg, "{ size_t " . $if_keep . " = 0; (void)" . $if_keep . ";\n");
+            # (counted, so that the statement releases them when it ends)
+            $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+        }
         emit_indent($cg);
+        $cg->{"cond_keep"} = $if_keep;
         emit($cg, "if (");
         emit_condition_cse($cg, $stmt->{"condition"});
+        $cg->{"cond_keep"} = "";
         emit($cg, ") ");
+        if (length($if_keep) > 0) {
+            my hash %if_ent = ();
+            $if_ent{"depth"} = $cg->{"scope_depth"};
+            $if_ent{"var"} = $if_keep;
+            $if_ent{"is_if"} = 1;
+            push($cg->{"loop_tmps_marks"}, \%if_ent);
+        }
         gen_block_local_scoped($cg, $stmt->{"then_block"});
         my scalar $if_merged_kt = copy_type_map($cg->{"known_types"});
 
@@ -4420,7 +4467,9 @@ func gen_statement_body(scalar $cg, scalar $stmt) void {
             $cg->{"known_types"} = copy_type_map($if_entry_kt);
             $cg->{"struct_vars"} = copy_type_map($if_entry_sv);
             emit($cg, " else if (");
+            $cg->{"cond_keep"} = $if_keep;
             emit_condition_cse($cg, $elsif_conds->[$i]);
+            $cg->{"cond_keep"} = "";
             emit($cg, ") ");
             gen_block_local_scoped($cg, $elsif_blocks->[$i]);
             $if_merged_kt = intersect_type_maps($if_merged_kt, $cg->{"known_types"});
@@ -4440,6 +4489,11 @@ func gen_statement_body(scalar $cg, scalar $stmt) void {
 
         $cg->{"known_types"} = $if_merged_kt;
         $cg->{"struct_vars"} = $if_entry_sv;
+        if (length($if_keep) > 0) {
+            pop($cg->{"loop_tmps_marks"});
+            emit($cg, " }");
+        }
+        $cg->{"cond_keep"} = $if_saved_keep;
         emit($cg, "\n");
         return;
     }
@@ -5673,6 +5727,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     $cg->{"cand_boxed_vars"} = \%async_cand_boxed;
     $cg->{"active_boxed_vars"} = {};
     my int $saved_async_fn_holds = $cg->{"fn_holds"} + 0;
+    my int $saved_async_fn_holds_tk = $cg->{"fn_tk"} + 0;
     $cg->{"fn_has_tmps_mark"} = fn_wants_tmps_mark($cg, $async_body, 0);
     $cg->{"func_locals_seen"} = {};
     $cg->{"label_depths"} = {};
@@ -5820,6 +5875,7 @@ func gen_async_function(scalar $cg, scalar $fn) void {
     $cg->{"struct_vars"} = $saved_async_struct_vars;
     $cg->{"cand_boxed_vars"} = $saved_async_cand_boxed;
     $cg->{"fn_holds"} = $saved_async_fn_holds;
+    $cg->{"fn_tk"} = $saved_async_fn_holds_tk;
     $cg->{"active_boxed_vars"} = $saved_async_active_boxed;
     $cg->{"func_locals_seen"} = $saved_async_locals_seen;
     $cg->{"label_depths"} = $saved_async_label_depths;
@@ -6866,7 +6922,7 @@ func gen_program(scalar $cg, scalar $program) void {
     my int $ha = 0;
     while ($ha < $program->{"has_attr_count"}) {
         my scalar $attr = $program->{"has_attrs"}->[$ha];
-        if (($attr->{"lazy"} + 0) == 0 && length("" . $attr->{"builder"}) == 0) {
+        if (($attr->{"lazy"} + 0) == 0 && sz_kind($attr->{"attr_type"} + 0) == 0 && length("" . $attr->{"builder"}) == 0) {
             my str $akey = $attr->{"package"} . "\t" . $attr->{"name"};
             $accessor_lookup{$akey} = 1;
         }

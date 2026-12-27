@@ -1,0 +1,31 @@
+# EXPECT: 44 -56 4294967295 18446744073709551615|0 255 9 132 133|0 4294967294 -2147483648|44000 1 -25536 4464|1 7 132|255 -1|0 8|12 0 1000 133|44 0|3 250
+# A variable, parameter, result or attribute of a sized integer type keeps
+# its range, as in C (nothing held it before).
+package S; has rw uint8 $lvl = 300;
+package main;
+my uint8 $gb = 257;
+our int16 $gs = 40000;
+func u(uint8 $x) uint16 { return $x * 1000; }
+func opt(uint8 $x = 300) uint8 { if ($x > 40) { return $x; } return 1; }
+func main() int {
+    my uint8 $b = 300; my int8 $i8 = 200; my uint32 $w = -1; my uint64 $q = -1;
+    my @o = ("" . $b . " " . $i8 . " " . $w . " " . $q);
+    $b = 255; $b++; my @p = ($b); $b--; push(@p, $b); $b += 10; push(@p, $b); $b = $b * 100; push(@p, $b); $b++; push(@p, $b);
+    push(@o, join(" ", @p));
+    my uint16 $h = 65535; ++$h; $w = 4294967295; $w <<= 1; my int32 $m = 2147483647; $m += 1;
+    push(@o, "" . $h . " " . $w . " " . $m);
+    my $first = $gs; $gs = 70000;
+    push(@o, "" . u(300) . " " . $gb . " " . $first . " " . $gs);
+    my $s = S::new("lvl", 513); my $v = $s->lvl(); $s->set_lvl(256 + 7); my $v2 = $s->lvl(); $s->{"lvl"} = 900;
+    push(@o, "" . $v . " " . $v2 . " " . $s->lvl());
+    my (uint8 $x, int8 $y) = (511, 255); push(@o, "" . $x . " " . $y);
+    my $f = func (uint8 $k) { $k = $k + 1; return $k; };
+    my uint8 $t = 0; for (my uint8 $c = 250; $c != 2; $c++) { $t++; }
+    push(@o, "" . $f->(255) . " " . $t);
+    my uint8 $n = "12abc"; my uint8 $none; my $in = 0; { my $b = 1000; $in = $b; }
+    push(@o, "" . $n . " " . $none . " " . $in . " " . $b);
+    my $d = S::new(); my uint8 $u; $u = undef; push(@o, "" . $d->lvl() . " " . $u);
+    my @a = (1, 2, 3); my uint8 $cnt = @a; my uint8 $dn = 5; $dn -= 11; push(@o, "" . $cnt . " " . $dn);
+    say(join("|", @o));
+    return 0;
+}

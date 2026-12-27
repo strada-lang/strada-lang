@@ -804,6 +804,7 @@ func get_builtins() scalar {
     $b{"sys::mkfifo"} = 1;
     $b{"sys::rewinddir"} = 1;
     $b{"sys::getservbyname"} = 1;
+    $b{"sys::int_fit"} = 1;
     $b{"sys::qr_new"} = 1;
     $b{"sys::crc32"} = 1;
     $b{"sys::setgroups"} = 1;
@@ -2814,6 +2815,8 @@ func stage0_expr_type(scalar $ctx, scalar $expr) int {
     my int $t = $expr->{"type"};
     # a list-returning call read as one value (sem_scalar_of)
     if ($expr->{"sc_count"}) { return TYPE_SCALAR(); }
+    # a value stored in a sized integer (sz_fit): judged by what is stored
+    if ($t == NODE_CALL() && "" . $expr->{"name"} eq "sys::int_fit") { return stage0_expr_type($ctx, $expr->{"args"}->[0]); }
     if ($t == NODE_INT_LITERAL()) { return TYPE_INT(); }
     if ($t == NODE_NUM_LITERAL()) { return TYPE_NUM(); }
     if ($t == NODE_STR_LITERAL()) {

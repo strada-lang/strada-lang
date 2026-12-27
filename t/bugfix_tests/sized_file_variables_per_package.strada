@@ -1,0 +1,13 @@
+# EXPECT: 300 44 0 7 300 44
+# Two packages may have a file-level variable of one name with different
+# types; each keeps its own range.
+package A; our int $v = 0; func set(int $n) int { $v = $n; return $v; }
+package B; our uint8 $v = 0; func set(int $n) int { $v = $n; return $v; } func up() int { $v = 255; $v++; return $v; }
+package main;
+my uint8 $m = 263;
+func main() int {
+    my $a = A::set(300); my $b = B::set(300); my $u = B::up();
+    $A::v = 300; $B::v = 300;
+    say(join(" ", $a, $b, $u, $m, $A::v, $B::v));
+    return 0;
+}

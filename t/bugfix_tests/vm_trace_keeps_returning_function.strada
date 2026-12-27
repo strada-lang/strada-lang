@@ -1,0 +1,15 @@
+# EXPECT: inner outer main
+# A function that ends in `return f(...)` stays in the trace of an uncaught or
+# caught exception, also in the VM (it was replaced by f there).
+func inner(int $n) int { if ($n > 0) { throw "x"; } return $n; }
+func outer(int $n) int { return inner($n); }
+func main() int {
+    try { outer(1); } catch ($e) {
+        my @names = ();
+        foreach my $l (split("\n", core::exception_trace())) {
+            if ($l =~ /at (\w+) /) { push(@names, $1); }
+        }
+        say(join(" ", @names));
+    }
+    return 0;
+}

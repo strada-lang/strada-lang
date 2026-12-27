@@ -1823,7 +1823,7 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 } else {
                     gen_expression($cg, $ca_arg1);
                 }
-                emit($cg, "; StradaValue *__ca_res = strada_char_at(__ca_a0, __ca_a1); strada_tmps_free(" . $ca_tm . "); __ca_res; })");
+                emit($cg, "; StradaValue *__ca_res = strada_char_at(__ca_a0, __ca_a1); " . tm_scope_end($cg) . "(" . $ca_tm . "); __ca_res; })");
             } else {
                 ord_open2($cg, $ca_arg0, $ca_arg1);
                 emit($cg, "strada_char_at(");
@@ -1863,7 +1863,7 @@ func gen_builtin_g1(scalar $cg, scalar $expr, str $name) int {
                 } else {
                     gen_expression($cg, $ba_arg1);
                 }
-                emit($cg, "; StradaValue *__ba_res = strada_byte_at(__ba_a0, __ba_a1); strada_tmps_free(" . $ba_tm . "); __ba_res; })");
+                emit($cg, "; StradaValue *__ba_res = strada_byte_at(__ba_a0, __ba_a1); " . tm_scope_end($cg) . "(" . $ba_tm . "); __ba_res; })");
             } else {
                 ord_open2($cg, $ba_arg0, $ba_arg1);
                 emit($cg, "strada_byte_at(");
@@ -8963,6 +8963,10 @@ func gen_builtin_g8(scalar $cg, scalar $expr, str $name) int {
             gen_call_with_arg_cleanup($cg, "strada_rewinddir", $expr->{"args"}, 1);
             return 1;
         }
+        if ($name eq "sys::int_fit") {
+            gen_call_with_arg_cleanup($cg, "strada_int_fit", $expr->{"args"}, 2);
+            return 1;
+        }
         if ($name eq "sys::getservbyname") {
             gen_call_with_arg_cleanup($cg, "strada_getservbyname", $expr->{"args"}, 2);
             return 1;
@@ -10033,7 +10037,7 @@ func gen_user_call_cand(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_
     } else {
         gen_user_call_plain($cg, $expr, $dyn_ctx, $is_dynamic_call, $arg_count, \@cc_nodes, $func_info, $c_name);
     }
-    emit($cg, "; strada_tmps_free(" . $cc_tm . "); __cr" . $cc_uid . "; })");
+    emit($cg, "; " . tm_scope_end($cg) . "(" . $cc_tm . "); __cr" . $cc_uid . "; })");
 }
 
 func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int $is_dynamic_call, int $variadic_param_idx, int $is_variadic_call, int $arg_count, scalar $args, scalar $func_info, str $c_name, int $flat_all) void {
@@ -10231,7 +10235,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
             else { emit($cg, "__va_arr"); }
         }
         emit($cg, "); ");
-        emit($cg, "strada_tmps_free(" . $va_tm . "); ");
+        emit($cg, tm_scope_end($cg) . "(" . $va_tm . "); ");
         if ($is_dynamic_call == 1) {
             emit($cg, "strada_set_call_context(__prev_ctx); ");
         }
@@ -10269,7 +10273,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
     }
     emit($cg, "__va_arr); ");
 
-    emit($cg, "strada_tmps_free(" . $va_tm . "); ");
+    emit($cg, tm_scope_end($cg) . "(" . $va_tm . "); ");
 
     if ($is_dynamic_call == 1) {
         emit($cg, "strada_set_call_context(__prev_ctx); ");
@@ -10415,7 +10419,7 @@ func gen_user_call_needs_temps(scalar $cg, scalar $expr, int $returns_void, int 
     }
     emit($cg, "); ");
     if ($any_mortal == 1) {
-        emit($cg, "strada_tmps_free(" . $uc_tm . "); ");
+        emit($cg, tm_scope_end($cg) . "(" . $uc_tm . "); ");
     }
     if ($is_dynamic_call == 1) {
         emit($cg, "strada_set_call_context(__prev_ctx); ");

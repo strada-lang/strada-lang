@@ -1688,6 +1688,7 @@ StradaValue *strada_mortal_copy(StradaValue *sv);
 StradaValue *strada_hold(StradaValue *sv);
 size_t strada_tmps_mark(void);
 void strada_tmps_free(size_t mark);
+void strada_tmps_free_scope(size_t mark);
 /* Inline forms for the function, loop and block marks of a function that
  * holds operands (compiler: tm_mark / tm_free): the mark is one load, and a
  * release with nothing to release is one compare. tcc-compiled code has no
@@ -2318,6 +2319,18 @@ StradaValue* strada_foreach_list_take(StradaValue *v);
 StradaValue* strada_reverse_list1(StradaValue *sv);
 StradaValue* strada_destruct_src_take(StradaValue *sv);
 StradaValue* strada_ret_list_rev(StradaValue *v);
+StradaValue* strada_ret_list_rep(StradaValue *v, int64_t times, StradaValue *last, int rev);
+StradaValue* strada_ret_list_tail_rev(StradaValue *v, StradaValue *tail);
+StradaValue* strada_int_fit(StradaValue *v, StradaValue *kind);
+extern int strada_any_destroy;   /* some class has a DESTROY method */
+StradaValue* strada_tmp_keep_slow(StradaValue *v);
+/* The result of a call that no variable takes: an object lives until the
+ * statement ends (the hold is dropped by its strada_tmps_free), as in Perl.
+ * Nothing to do for plain values, or while no class has a DESTROY. */
+static inline StradaValue *strada_tmp_keep(StradaValue *v) {
+    if (!strada_any_destroy || !v || STRADA_IS_TAGGED_INT(v)) return v;
+    return strada_tmp_keep_slow(v);
+}
 StradaValue* strada_reverse_scalar(StradaValue *sv);
 StradaValue* strada_list_last_take(StradaValue *list);
 StradaValue* strada_list_result_take_slow(StradaValue *lr);

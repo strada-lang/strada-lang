@@ -896,6 +896,10 @@ for binary data.
 `int8`, `int16`, `uint8`, `byte`, `uint16`, `uint32`, `uint64`, `size_t`,
 `char`, `float`, `double`, `long`, `short`, `ssize_t`, `time_t`, `pid_t`, etc.
 
+A scalar declared `int8`..`int64`, `uint8`/`byte`..`uint64` or `size_t` keeps
+its range (low bits, as in C). `core::int_fit(VALUE, KIND)` is the conversion:
+KIND is the number of bits, plus 100 for unsigned (108 is `uint8`).
+
 ### Statement keywords (not functions)
 
 `if`, `unless`, `elsif`, `else`, `while`, `until`, `for`, `foreach`, `do`,

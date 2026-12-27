@@ -206,6 +206,7 @@ static int ast_op_code(StradaValue *node) {
 
 /* Loop context for last/next/redo */
 typedef struct LoopCtx {
+    int tk_base;              /* CompCtx.tk_n where the loop starts */
     size_t *break_patches;
     int break_count;
     int break_cap;
@@ -273,7 +274,7 @@ static int g_vm_ast_func_count = 0;
 static int g_vm_ctor_inline_off = 0;
 
 /* set per program by vm_compile_program (vm_ast_uses_introspect) */
-static int g_vm_no_tail_calls = 0;
+static int g_vm_no_tail_calls = 0;   /* 1 none, 2 only a function calling itself */
 
 /* Global name tracking for our variables */
 static char **g_our_vars = NULL;
@@ -591,6 +592,9 @@ typedef struct {
     size_t ucall_end;         /* code_len right after the last direct user-function call was emitted */
     const char *func_name;
     int is_synth_ctor;        /* compiling a generated constructor (Parser.strada's has/new) */
+    int tk_hi;                /* the most tk_n reached inside the innermost open try */
+    int tk_n;                 /* hidden locals __tkN holding the temporaries of the open statements */
+    int tk_slot[48];
     uint8_t stmt_hid[256];    /* hidden locals (__x) the statement being compiled has used (g_prog_dtor) */
     const char *cur_package;  /* enclosing package for unqualified-call fallback */
     int errors;
@@ -918,6 +922,8 @@ static int ctx_add_local(CompCtx *ctx, const char *name, char sigil) {
     return slot;
 }
 
+static void vm_tk_hold(CompCtx *ctx);
+static void vm_tk_release(CompCtx *ctx, int from);
 static int ctx_get_or_add_local(CompCtx *ctx, const char *name, char sigil) {
     for (int i = ctx->local_count - 1; i >= 0; i--) {
         if (ctx->local_sigils[i] == sigil && strcmp(ctx->local_names[i], name) == 0) {
@@ -5406,6 +5412,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         compile_expr(ctx, node);
         vm_chunk_emit(ctx->chunk, OP_CAST_ASSIGN_INT);
         strada_hash_set(node->value.hv, "int_wrap", STRADA_MAKE_TAGGED_INT(1));
+        return;
+    }
+    if (g_prog_dtor == 1 && node->type == STRADA_HASH && ast_int(node, "tk") == 1) {
+        strada_hash_set(node->value.hv, "tk", STRADA_MAKE_TAGGED_INT(2));
+        compile_expr(ctx, node);
+        strada_hash_set(node->value.hv, "tk", STRADA_MAKE_TAGGED_INT(1));
+        vm_tk_hold(ctx);
         return;
     }
     if (node->type == STRADA_HASH && ast_int(node, "uc_busy") == 0) {
@@ -10205,7 +10218,17 @@ static void compile_block_expr_inner(CompCtx *ctx, StradaValue *body, int fallba
     }
 }
 
-static void compile_block_expr(CompCtx *ctx, StradaValue *body, int fallback_slot) {
+static void compile_block_expr_1(CompCtx *ctx, StradaValue *block, int uslot);
+/* A block that yields a value: what its last expression made and nothing
+ * keeps goes when the block is over, once per element for map and grep. */
+static void compile_block_expr(CompCtx *ctx, StradaValue *block, int uslot) {
+    int from = ctx->tk_n;
+    compile_block_expr_1(ctx, block, uslot);
+    vm_tk_release(ctx, from);
+    ctx->tk_n = from;
+}
+
+static void compile_block_expr_1(CompCtx *ctx, StradaValue *body, int fallback_slot) {
     int saved_lrc = ctx->local_restore_count;
     int saved_lc = ctx->local_count;
     StradaValue *db = body ? ast_deref(body) : NULL;
@@ -10284,6 +10307,7 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
 
     LoopCtx lctx = {0};
     lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
     lctx.local_restore_depth = ctx->local_restore_count;
     lctx.break_local_count = ctx->local_count;
     lctx.next_local_count = ctx->local_count;
@@ -10444,6 +10468,7 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
 
     LoopCtx lctx = {0};
     lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
     lctx.local_restore_depth = ctx->local_restore_count;
     lctx.break_local_count = ctx->local_count;
     lctx.next_local_count = ctx->local_count;
@@ -11284,16 +11309,41 @@ static int vm_bless_arg_is_fresh(CompCtx *ctx, StradaValue *arg) {
     return 0;
 }
 
+/* The result of a call nothing keeps (`tk`, compiler/AST.strada tk_walk)
+ * stays in a hidden local until its statement ends, so that an object in it
+ * is destroyed then, as in Perl. */
+static void vm_tk_hold(CompCtx *ctx) {
+    if (ctx->tk_n >= 48 || ctx->local_count > 200) return;
+    char nm[16];
+    snprintf(nm, sizeof(nm), "__tk%d", ctx->tk_n);
+    int slot = ctx_get_or_add_local(ctx, nm, '$');
+    ctx->tk_slot[ctx->tk_n++] = slot;
+    if (ctx->tk_n > ctx->tk_hi) ctx->tk_hi = ctx->tk_n;
+    vm_chunk_emit(ctx->chunk, OP_DUP);
+    vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
+    vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+}
+/* Empties the held temporaries from number `from` on, the newest first. */
+static void vm_tk_release(CompCtx *ctx, int from) {
+    if (ctx->tk_n <= from) return;
+    for (int k = ctx->tk_n - 1; k >= from; k--)
+        if (ctx->tk_slot[k] < ctx->local_count)   /* (a scope that ended cleared its own) */
+        emit_clear_locals_range(ctx->chunk, ctx->tk_slot[k], ctx->tk_slot[k] + 1);
+    vm_chunk_emit(ctx->chunk, OP_DTOR_POLL);
+}
+
 static void compile_stmt_1(CompCtx *ctx, StradaValue *node);
 static void compile_stmt(CompCtx *ctx, StradaValue *node) {
     if (!g_prog_dtor || ctx->is_synth_ctor != 0) { compile_stmt_1(ctx, node); return; }
     uint8_t outer[256];
     memcpy(outer, ctx->stmt_hid, sizeof(outer));
     memset(ctx->stmt_hid, 0, sizeof(ctx->stmt_hid));
+    int tk_from = ctx->tk_n;
     compile_stmt_1(ctx, node);
     StradaValue *n = (node && !STRADA_IS_TAGGED_INT(node)) ? ast_deref(node) : NULL;
     if (n && !STRADA_IS_TAGGED_INT(n) && n->type == STRADA_HASH && (int)ast_int(n, "type") != NI_RETURN_STMT) {
         int st = (int)ast_int(n, "type");
+        vm_tk_release(ctx, tk_from);
         /* The statement's own temporaries (hidden locals named __x) would
          * keep what they hold alive until the block ends: empty them. Not
          * one an enclosing statement was already using, and not a variable
@@ -11315,6 +11365,7 @@ static void compile_stmt(CompCtx *ctx, StradaValue *node) {
         }
         vm_chunk_emit(ctx->chunk, OP_DTOR_POLL);
     }
+    ctx->tk_n = tk_from;
     memcpy(ctx->stmt_hid, outer, sizeof(outer));   /* what the enclosing statement itself is using */
 }
 static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
@@ -11631,7 +11682,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 break;
             }
             size_t rev_else = 0;
-            if (rform == 9) {
+            if (rform == 9 || rform == 10) {
                 /* return reverse(LIST): to a scalar caller the text reversed */
                 vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
                 emit_push_int(ctx->chunk, 10);
@@ -11640,9 +11691,13 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, 2);
                 vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
                 rev_else = emit_patch_u16(ctx);
+                if (rform == 10) {
+                    compile_expr(ctx, ast_get(node, "ret_one"));
+                } else {
                 strada_hash_set(rvd->value.hv, "scalar_ctx", STRADA_MAKE_TAGGED_INT(1));
                 compile_expr(ctx, val);
                 strada_hash_set(rvd->value.hv, "scalar_ctx", STRADA_MAKE_TAGGED_INT(0));
+                }
                 emit_try_unwind_for_return(ctx);
                 vm_chunk_emit(ctx->chunk, OP_RETURN);
                 patch_u16(ctx, rev_else, (uint16_t)ctx->chunk->code_len);
@@ -11656,13 +11711,10 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 emit_push_int(ctx->chunk, rform);
                 if (rform == 2) {
                     /* (a, b, @c): a scalar caller gets scalar(@c) */
-                    StradaValue *els = ast_get(rvd, "elements");
-                    int en = (int)ast_int(rvd, "element_count");
-                    StradaValue *last = en > 0 ? ast_deref(ast_arr_get(els, en - 1)) : NULL;
-                    if (last && !STRADA_IS_TAGGED_INT(last) && last->type == STRADA_HASH &&
-                        (int)ast_int(last, "type") == NI_VARIABLE && ast_str(last, "sigil")[0] == '@') {
-                        compile_expr(ctx, last);
-                        vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);
+                    /* (also a map, keys, reverse ...: parser_ret_last) */
+                    StradaValue *rtail = ast_get(node, "ret_tail");
+                    if (rtail && !STRADA_IS_TAGGED_INT(rtail)) {
+                        compile_expr(ctx, rtail);
                         rl_argc = 3;
                     }
                 }
@@ -11721,7 +11773,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             break;
         }
         if (val && !STRADA_IS_TAGGED_INT(val) && (val->type == STRADA_HASH || val->type == STRADA_REF)) {
-            int can_tc = (!ctx->try_ctx && ctx->local_restore_count == 0 && !g_vm_no_tail_calls);
+            int can_tc = (!ctx->try_ctx && ctx->local_restore_count == 0 && g_vm_no_tail_calls != 1);
             if (ret_type == AST_TYPE_ARRAY && rvd && !STRADA_IS_TAGGED_INT(rvd) && rvd->type == STRADA_HASH && vm_ucall_kind(ctx, rvd) != 0) {
                 /* return f() from an array function: f in this function's
                  * own context; what comes back is this function's list */
@@ -11738,7 +11790,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 uint16_t cfidx = (uint16_t)ctx->chunk->code[ctx->chunk->code_len - 3] |
                                  ((uint16_t)ctx->chunk->code[ctx->chunk->code_len - 2] << 8);
                 VMChunk *cc = (cfidx < ctx->prog->func_count) ? &ctx->prog->funcs[cfidx] : NULL;
-                if (cc && (ret_type == 0 || cc == ctx->chunk || cc->return_type == ret_type)) {
+                if (cc && (g_vm_no_tail_calls == 0 || cc == ctx->chunk) && (ret_type == 0 || cc == ctx->chunk || cc->return_type == ret_type)) {
                     ctx->chunk->code[ctx->chunk->code_len - 4] = OP_TAIL_CALL;
                     break;
                 }
@@ -11809,6 +11861,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
     case NI_WHILE_STMT: {
         LoopCtx lctx = {0};
         lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
         lctx.local_restore_depth = ctx->local_restore_count;
         lctx.break_local_count = ctx->local_count;
         lctx.next_local_count = ctx->local_count;
@@ -11854,6 +11907,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             exit_patch = emit_cond_jmp_false(ctx, ast_get(node, "condition"));
         }
 
+        vm_tk_release(ctx, lctx.tk_base);   /* the condition's, before the body (Perl) */
         /* redo jumps here — after condition check, at body start */
         lctx.redo_target = ctx->chunk->code_len;
 
@@ -11882,6 +11936,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
     case NI_DO_WHILE_STMT: {
         LoopCtx lctx = {0};
         lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
         lctx.local_restore_depth = ctx->local_restore_count;
         lctx.break_local_count = ctx->local_count;
         lctx.next_local_count = ctx->local_count;
@@ -11912,6 +11967,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         }
 
         compile_expr(ctx, ast_get(node, "condition"));
+        vm_tk_release(ctx, lctx.tk_base);
         vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)loop_top);
 
@@ -11944,6 +12000,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
 
         LoopCtx lctx = {0};
         lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
         lctx.local_restore_depth = ctx->local_restore_count;
         lctx.break_local_count = ctx->local_count;
         lctx.next_local_count = ctx->local_count;
@@ -11969,6 +12026,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             exit_patch = emit_patch_u16(ctx);
         }
 
+        if (cond && !STRADA_IS_TAGGED_INT(cond)) vm_tk_release(ctx, lctx.tk_base);
         /* redo jumps here — body start */
         size_t body_start = ctx->chunk->code_len;
         lctx.redo_target = body_start;
@@ -11994,7 +12052,9 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             }
         } else {
             if (step && !STRADA_IS_TAGGED_INT(step)) {
+                int step_tk = ctx->tk_n;
                 compile_void_expr(ctx, step);
+                vm_tk_release(ctx, step_tk);
             }
 
             vm_chunk_emit(ctx->chunk, OP_JMP);
@@ -12133,6 +12193,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
 
         LoopCtx lctx = {0};
         lctx.parent = ctx->loop_ctx;
+        lctx.tk_base = ctx->tk_n;
         lctx.local_restore_depth = ctx->local_restore_count;
         lctx.break_local_count = ctx->local_count;
         lctx.next_local_count = ctx->local_count;
@@ -12294,6 +12355,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         }
         if (target) {
             emit_try_unwind_for_loop(ctx, target);
+            vm_tk_release(ctx, target->tk_base);
             emit_clear_locals_range(ctx->chunk, target->break_local_count, ctx->local_count);
             vm_chunk_emit(ctx->chunk, OP_JMP);
             loop_add_break_patch(target, emit_patch_u16(ctx));
@@ -12311,6 +12373,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         }
         if (target) {
             emit_try_unwind_for_loop(ctx, target);
+            vm_tk_release(ctx, target->tk_base);
             emit_clear_locals_range(ctx->chunk, target->next_local_count, ctx->local_count);
             vm_chunk_emit(ctx->chunk, OP_JMP);
             loop_add_next_patch(target, emit_patch_u16(ctx));
@@ -12327,6 +12390,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         }
         if (target) {
             emit_try_unwind_for_loop(ctx, target);
+            vm_tk_release(ctx, target->tk_base);
             emit_clear_locals_range(ctx->chunk, target->redo_local_count, ctx->local_count);
             vm_chunk_emit(ctx->chunk, OP_JMP);
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)target->redo_target);
@@ -12508,7 +12572,11 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         int saved_try_max = ctx->max_local_count;
         ctx->max_local_count = try_saved_lc;
         ctx->try_ctx = &tctx;
+        int tk_hi_outer = ctx->tk_hi;
+        ctx->tk_hi = 0;
         compile_block(ctx, try_body);
+        int tk_hi_try = ctx->tk_hi;
+        ctx->tk_hi = tk_hi_outer > tk_hi_try ? tk_hi_outer : tk_hi_try;
         int try_max_lc = ctx->max_local_count;
 
         for (int h = 0; h < tctx.handlers_active; h++) {
@@ -12524,7 +12592,12 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
 
         if (catch_count > 0) {
             patch_u16(ctx, catch_patch, (uint16_t)ctx->chunk->code_len);
+            /* what the interrupted statements were holding, newest first */
+            for (int k = tk_hi_try - 1; k >= ctx->tk_n; k--)
+                if (ctx->tk_slot[k] < try_saved_lc)
+                    emit_clear_locals_range(ctx->chunk, ctx->tk_slot[k], ctx->tk_slot[k] + 1);
             emit_clear_locals_range(ctx->chunk, try_saved_lc, try_max_lc);
+            if (tk_hi_try > ctx->tk_n) vm_chunk_emit(ctx->chunk, OP_DTOR_POLL);
             /* Inside catch blocks: inner try handler was popped by OP_THROW;
              * outer finally_rethrow handler remains active when has_finally. */
             tctx.handlers_active = has_finally ? 1 : 0;
@@ -13774,18 +13847,23 @@ static int vm_is_redundant_extern_decl(StradaValue *funcs, int func_count, Strad
 }
 
 /* A program that inspects its call stack (caller, stack_trace, ...) keeps
- * every frame: no tail calls (the compiled backend never drops frames). */
-static int vm_ast_uses_introspect(StradaValue *v, int depth) {
+ * every frame: no tail calls (the compiled backend never drops frames).
+ * want_try: does it use try or throw? Then an exception's trace must name
+ * every function; one that calls itself may still reuse its frame (it is in
+ * the trace anyway, and deep recursion through `return f(...)` works). */
+static int vm_ast_uses_introspect(StradaValue *v, int depth, int want_try) {
     v = ast_deref(v);
     if (!v || STRADA_IS_TAGGED_INT(v) || depth > 4000) return 0;
     if (v->type == STRADA_ARRAY) {
         StradaArray *av = v->value.av;
         for (size_t i = 0; av && i < av->size; i++)
-            if (vm_ast_uses_introspect(av->elements[av->head + i], depth + 1)) return 1;
+            if (vm_ast_uses_introspect(av->elements[av->head + i], depth + 1, want_try)) return 1;
         return 0;
     }
     if (v->type != STRADA_HASH) return 0;
-    if (strada_hash_get(v->value.hv, "type") && (int)ast_int(v, "type") == NI_CALL) {
+    if (want_try) {
+        if (strada_hash_get(v->value.hv, "type") && ((int)ast_int(v, "type") == NI_TRY_CATCH || (int)ast_int(v, "type") == NI_THROW)) return 1;
+    } else if (strada_hash_get(v->value.hv, "type") && (int)ast_int(v, "type") == NI_CALL) {
         const char *n = ast_str(v, "name");
         if (n) {
             const char *b = strrchr(n, ':');
@@ -13799,7 +13877,7 @@ static int vm_ast_uses_introspect(StradaValue *v, int depth) {
         StradaValue *c = hv->entries[i].value;
         if (!hv->entries[i].key || !c || STRADA_IS_TAGGED_INT(c)) continue;
         if (c->type == STRADA_REF || c->type == STRADA_HASH || c->type == STRADA_ARRAY)
-            if (vm_ast_uses_introspect(c, depth + 1)) return 1;
+            if (vm_ast_uses_introspect(c, depth + 1, want_try)) return 1;
     }
     return 0;
 }
@@ -13867,7 +13945,8 @@ static void vm_register_qualified_vars(StradaValue *ast) {
 VMProgram *vm_compile_program(StradaValue *ast) {
     g_vm_structs = ast_get(ast, "structs");
     g_vm_src_file = ast_str(ast, "source_file");
-    g_vm_no_tail_calls = vm_ast_uses_introspect(ast_get(ast, "functions"), 0);
+    g_vm_no_tail_calls = vm_ast_uses_introspect(ast_get(ast, "functions"), 0, 0) ? 1
+                       : vm_ast_uses_introspect(ast_get(ast, "functions"), 0, 1) ? 2 : 0;
     /* link_lib "z"; ... : libraries the program's __C__ blocks need */
     {
         StradaValue *ll = ast_deref(ast_get(ast, "link_libs"));
