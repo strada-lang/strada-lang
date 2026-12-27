@@ -1291,6 +1291,9 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
             if (($asg_tt == NODE_VARIABLE() || $asg_tt == NODE_DEREF_SCALAR()) && $target->{"sigil"} eq "%") {
                 $node->{"value"} = ast_hash_one_value($node->{"value"});
             }
+            if (($asg_tt == NODE_VARIABLE() || $asg_tt == NODE_DEREF_SCALAR()) && $target->{"sigil"} eq "@") {
+                $node->{"value"} = ast_array_one_value($node->{"value"});
+            }
             ast_mark_self_cat($node);
         }
     }
@@ -1747,9 +1750,36 @@ func ast_new_readline(str $varname) scalar {
 # vars is array of hashes with: name, sigil, var_type
 # is_decl is 1 if this is a declaration (has 'my'), 0 for plain assignment
 # var_count is passed explicitly to avoid bootstrap compiler limitations
+# my @a = [1, 2]: one element, the reference (Perl; it copied the items)
+func ast_array_one_value(scalar $v) scalar {
+    if (!$v) { return $v; }
+    if ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"}) { return $v; }
+    my scalar $aov = ast_new_anon_array();
+    $aov->{"is_list"} = 1;
+    ast_add_array_elem($aov, $v);
+    return $aov;
+}
+
+# Must the right side of ($a, $b) = EXPR be put into a list of its own?
+# Not a list literal, an array, or what may return a list (a call, a match).
+func ast_destruct_one(scalar $n) int {
+    my int $t = $n->{"type"};
+    if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+        if (("" . $n->{"sigil"}) eq "@") { return 0; }
+        return 1;
+    }
+    if ($t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) { return 1; }
+    if ($t == NODE_REF() || $t == NODE_TERNARY() || $t == NODE_BINARY_OP() || $t == NODE_UNARY_OP() || $t == NODE_ANON_FUNC()) { return 1; }
+    if ($t == NODE_ANON_HASH() && !$n->{"is_empty_list"}) { return 1; }
+    if ($t == NODE_ANON_ARRAY() && !$n->{"is_list"} && !$n->{"is_pair"}) { return 1; }
+    return 0;
+}
+
 func ast_new_destructure(scalar $vars, int $var_count, scalar $init, int $is_decl) scalar {
-    # ($k, $v) = %h: the hash's keys and values, as a list
-    if ($init && ($init->{"type"} == NODE_VARIABLE() || $init->{"type"} == NODE_DEREF_SCALAR()) && ("" . $init->{"sigil"}) eq "%") {
+    # ($k, $v) = %h: the hash's keys and values, as a list. One value
+    # (($a, $b) = $ref) is a list of that one value (Perl; it unpacked the
+    # array $ref refers to)
+    if ($init && ast_destruct_one($init) == 1) {
         my scalar $hl = ast_new_anon_array();
         $hl->{"is_list"} = 1;
         ast_add_array_elem($hl, $init);

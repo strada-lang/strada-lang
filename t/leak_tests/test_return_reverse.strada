@@ -1,0 +1,22 @@
+# return reverse(LIST) / splice(...) read by both kinds of caller, an element
+# whose "" throws, and references as one value of a list assignment
+package Bad; func mk() { my %h = (k => "v"); return bless(\%h, "Bad"); }
+func str_($s) { throw "no text " . $s->{"k"}; }
+use overload '""' => "str_";
+package main;
+func rv(@l) { return reverse(@l); }
+func sp($r) { return splice(@{$r}, 0, 2); }
+func main() int {
+    my $n = 0;
+    for (my $i = 0; $i < 50; $i++) {
+        my @l = rv("a" . $i, "b" . $i, [$i]); $n += scalar(@l);
+        my $s = rv("a" . $i, "b" . $i); $n += length($s);
+        rv("x" . $i, "y");
+        my ($p, $q) = rv("p" . $i, "q" . $i); $n += length($p . $q);
+        my @src = ("k" . $i, "l" . $i, "m" . $i); $s = sp(\@src); $n += length($s);
+        try { my $t = rv("a" . $i, Bad::mk()); $n += length($t); } catch ($e) { $n += length($e); }
+        my $ref = ["r" . $i, "s"]; my ($a, $b) = $ref; ($a, $b) = $ref; my @o = ["t" . $i, $a]; @o = ["u" . $i]; $n += scalar(@o);
+        foreach my $v (rv("v" . $i, "w" . $i)) { $n += length($v); }
+    }
+    say($n); return 0;
+}

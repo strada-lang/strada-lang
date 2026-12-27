@@ -3775,7 +3775,7 @@ previous compiler.
 `@` declaration and on the value of `=` with an `@var` / `@{...}` target,
 before the value is analyzed. Each branch of the `?:` is replaced by an
 `is_list` NODE_ANON_ARRAY: empty for `()`, the branch itself when it already
-is a list or a bare `[...]` (the Strada idiom `my @a = [1, 2]` copies), a
+is a list (a bare `[...]` is one element since 2026-12-27), a
 one-item list otherwise (so `@m`, `@{$r}` and array-returning calls flatten
 through `array_flatten_kind`, and a scalar is one element). Nested `?:`
 branches are rewritten the same way. The node gets `list_tern` = 1; its value

@@ -5389,9 +5389,21 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     in a list, `sort(@a), 0` (sorted the 0 too), `C ? (5) x 3 : 0`,
     `{ ($c && %h), k => 1 }`; compiled: file-level `my @a = (f())`; VM:
     `@h{...}` of a package hash, `my @a = $x || [1, 2]` (copied the
-    array). Kept: `my ($a, $b) = $aref` reads the array (Perl: one item);
-    `return reverse(@a)` from a scalar function is the reversed string.
-    Tests: `t/logic_list_test/run.sh`, `logic_operator_list`.
+    array). Tests: `t/logic_list_test/run.sh`, `logic_operator_list`.
+  - **Twentieth commit (2026-12-27): a reference is one value everywhere.**
+    `my ($a, $b) = $ref` gives `$a` the reference, and `my @a = [1, 2]` /
+    `my ($a, $b) = [1, 2]` one element; both unpacked the array
+    (`ast_destruct_one`, `ast_array_one_value` in AST.strada; write
+    `@{$ref}` or `(1, 2)`). A builtin's array reference
+    (`my ($r, $w) = core::pipe()`) is still read as the list. `return
+    reverse(LIST)` (ret_form 9) gives a list caller the reversed list and a
+    scalar caller the text reversed: compiled the list travels with
+    `STRADA_TAIL_REV` behind its last element and `strada_ucall_scalar`
+    builds the text; the VM asks `BUILTIN_RET_LIST` kind 10 and runs one of
+    two forms. So `say(rev("abc"))` prints "abc", as in Perl: declare `rev`
+    `str` for a string function. `return splice(...)` likewise. The suite
+    prints a delegated script's failing lines. Tests:
+    `one_reference_is_one_value`, `return_reverse_by_context`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

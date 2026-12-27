@@ -11630,6 +11630,24 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_RETURN);
                 break;
             }
+            size_t rev_else = 0;
+            if (rform == 9) {
+                /* return reverse(LIST): to a scalar caller the text reversed */
+                vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                emit_push_int(ctx->chunk, 10);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_RET_LIST);   /* 10: does the caller want a list? */
+                vm_chunk_emit(ctx->chunk, 2);
+                vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                rev_else = emit_patch_u16(ctx);
+                strada_hash_set(rvd->value.hv, "scalar_ctx", STRADA_MAKE_TAGGED_INT(1));
+                compile_expr(ctx, val);
+                strada_hash_set(rvd->value.hv, "scalar_ctx", STRADA_MAKE_TAGGED_INT(0));
+                emit_try_unwind_for_return(ctx);
+                vm_chunk_emit(ctx->chunk, OP_RETURN);
+                patch_u16(ctx, rev_else, (uint16_t)ctx->chunk->code_len);
+                rform = 1;
+            }
             if (rform == 1 || rform == 2 || rform == 3) {
                 int rl_argc = 2;
                 if ((int)ast_int(rvd, "type") == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, rvd);   /* return (5) x 3 */
@@ -13636,7 +13654,7 @@ static void vm_rev_mark_returns(StradaValue *v, int depth) {
     if (strada_hash_get(v->value.hv, "type")) {
         int t = (int)ast_int(v, "type");
         if (t == NI_ANON_FUNC) return;
-        if (t == NI_RETURN_STMT) { if (ast_int(v, "ret_form") != 2) vm_rev_scalar(ast_get(v, "value")); return; }
+        if (t == NI_RETURN_STMT) { if (ast_int(v, "ret_form") != 2 && ast_int(v, "ret_form") != 9) vm_rev_scalar(ast_get(v, "value")); return; }
     }
     StradaHash *hv = v->value.hv;
     for (uint32_t i = 0; hv && i < hv->next_slot; i++) {

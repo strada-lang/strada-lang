@@ -21,9 +21,9 @@ func main() int {
     my (int $x, int $y, int $z) = @nums;
     say("  x=" . $x . " y=" . $y . " z=" . $z);
 
-    # Test 3: Destructuring from anonymous array
-    say("\nTest 3: Destructuring from anonymous array");
-    my ($p, $q) = [42, 99];
+    # Test 3: Destructuring from a list
+    say("\nTest 3: Destructuring from a list");
+    my ($p, $q) = (42, 99);
     say("  p=" . $p . " q=" . $q);
 
     # Test 4: Destructuring from function return

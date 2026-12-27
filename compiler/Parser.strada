@@ -4816,6 +4816,7 @@ func parse_var_decl(scalar $parser) scalar {
         $decl->{"init"} = ast_regex_value(parse_assignment($parser));
         if ($decl->{"sigil"} eq "$") { $decl->{"init"} = ast_scalar_ctx_value($decl->{"init"}); }
         if ($decl->{"sigil"} eq "%") { $decl->{"init"} = ast_hash_one_value($decl->{"init"}); }
+        if ($decl->{"sigil"} eq "@") { $decl->{"init"} = ast_array_one_value($decl->{"init"}); }
         if (parser_low_word($parser, "and") == 1 || parser_low_word($parser, "or") == 1 || parser_low_word($parser, "xor") == 1) {
             # `my $x = f() or die(...)`: the assignment happens first (Perl);
             # the `or ...` tail is a statement after the declaration
@@ -4918,6 +4919,7 @@ func parse_our_decl(scalar $parser) scalar {
         $decl->{"init"} = ast_regex_value(parse_assignment($parser));
         if ($decl->{"sigil"} eq "$") { $decl->{"init"} = ast_scalar_ctx_value($decl->{"init"}); }
         if ($decl->{"sigil"} eq "%") { $decl->{"init"} = ast_hash_one_value($decl->{"init"}); }
+        if ($decl->{"sigil"} eq "@") { $decl->{"init"} = ast_array_one_value($decl->{"init"}); }
         if (parser_low_word($parser, "and") == 1 || parser_low_word($parser, "or") == 1 || parser_low_word($parser, "xor") == 1) {
             # `my $x = f() or die(...)`: the assignment happens first (Perl);
             # the `or ...` tail is a statement after the declaration
@@ -5513,6 +5515,12 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
     }
     # a slice: its elements to a list, the last one to a scalar (as a comma list)
     if ($mr_form == 1 && ($parser->{"fn_ret_dyn"} + 0) == 1 && ($value->{"type"} == NODE_ARRAY_SLICE() || $value->{"type"} == NODE_HASH_SLICE())) { $mr_form = 2; }
+    # reverse(LIST): the list to a list, the joined text reversed to a scalar
+    # (9). splice(...): what it removed, or the last of it.
+    if (($parser->{"fn_ret_dyn"} + 0) == 1 && $value && $value->{"type"} == NODE_CALL()) {
+        if ("" . $value->{"name"} eq "reverse") { $mr_form = 9; }
+        if ("" . $value->{"name"} eq "splice") { $mr_form = 2; }
+    }
     my scalar $mr_stmt = ast_new_return_stmt($value);
     ast_set_line($mr_stmt, $ret_line);
     $mr_stmt->{"ret_form"} = $mr_form;
@@ -6117,7 +6125,7 @@ func list_assign_as_destructure(scalar $expr) scalar {
         my str $tmp_name = "__la_tmp";
         my scalar $blk = ast_new_block();
         my scalar $decl = ast_new_var_decl($tmp_name, TYPE_ARRAY(), "@");
-        $decl->{"init"} = ast_regex_value($expr->{"value"});
+        $decl->{"init"} = ast_array_one_value(ast_regex_value($expr->{"value"}));
         ast_add_statement($blk, $decl);
         my int $la_j = 0;
         while ($la_j < $la_n) {

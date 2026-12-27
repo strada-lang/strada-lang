@@ -1,0 +1,22 @@
+# EXPECT: ARRAY undef|ARRAY|ARRAY 0|ARRAY HASH|1 1 1 1 1|ARRAY undef|1,2|ARRAY|1 2|x undef|2 ARRAY
+# A reference is one value wherever a list is wanted (Perl): `my ($a, $b) =
+# $ref` unpacked the array, and so did `my @a = [1, 2]`, on both backends.
+our @g = [1, 2];
+my @fl = [1, 2];
+func rt($v) { return defined($v) ? ((ref($v) ne "") ? ref($v) : $v) : "undef"; }
+func main() int {
+    my @o; my $r = [6, 7]; my %h = (k => $r); my @n = ([1, 2], {a => 1});
+    my ($a, $b) = $r; push(@o, rt($a) . " " . rt($b));
+    ($a) = $h{"k"}; push(@o, rt($a));
+    my ($c, @rest) = $r; push(@o, rt($c) . " " . scalar(@rest));
+    my ($d) = $n[0]; my ($e) = $n[1]; push(@o, rt($d) . " " . rt($e));
+    my @l = [1, 2]; my @m; @m = [1, 2]; my $ar = []; @{$ar} = [1, 2];
+    push(@o, join(" ", scalar(@l), scalar(@m), scalar(@{$ar}), scalar(@g), scalar(@fl)));
+    my ($p, $q) = [4, 5]; push(@o, rt($p) . " " . rt($q));
+    ($p, $q) = @{[1, 2]}; push(@o, $p . "," . $q);
+    my %t; ($t{"x"}, $t{"y"}) = [1, 2]; push(@o, rt($t{"x"}));
+    my ($u, $v) = @$r[0, 1]; ($u, $v) = (1, 2); push(@o, $u . " " . $v);
+    ($u, $v) = "x"; push(@o, rt($u) . " " . rt($v));
+    my $on = 1; my @w = $on ? (1, 2) : 0; my @z = $on ? [1, 2] : 0; push(@o, scalar(@w) . " " . rt($z[0]));
+    say(join("|", @o)); return 0;
+}

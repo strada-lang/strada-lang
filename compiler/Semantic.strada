@@ -3169,7 +3169,7 @@ func sem_tern_branch_list(scalar $branch) scalar {
         sem_tern_as_lists($branch);
         return $branch;
     }
-    if ($bt == NODE_ANON_ARRAY() && ($branch->{"is_list"} || !$branch->{"in_parens"})) {
+    if ($bt == NODE_ANON_ARRAY() && $branch->{"is_list"}) {
         return $branch;
     }
     my scalar $lst = ast_new_anon_array();
@@ -5004,7 +5004,7 @@ func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
             if ($rrt != TYPE_ARRAY() && $rrt != TYPE_HASH() && $rrt != TYPE_DYNAMIC() && $rrt != TYPE_VOID()) {
                 # not in an anonymous function (as the VM): its caller's
                 # context decides what `return reverse(LIST)` gives
-                if ($rcur->{"type"} != NODE_ANON_FUNC() && ($stmt->{"ret_form"} + 0) != 2) { sem_rev_scalar($ret_val); }
+                if ($rcur->{"type"} != NODE_ANON_FUNC() && ($stmt->{"ret_form"} + 0) != 2 && ($stmt->{"ret_form"} + 0) != 9) { sem_rev_scalar($ret_val); }
                 # return C ? X : (): the `()` branch is undef, as a bare
                 # `return ()` is here; in an int/num function an array
                 # branch is its count, as a bare `return @a` is.

@@ -854,6 +854,7 @@ my hash %lookup = map { $_ => 1; } @keys;
 ```strada
 my ($a, $b, $c) = @arr;
 my (int $x, str $y) = @mixed;
+my ($r, $s) = @{$aref};         # a reference is one value: unpack it with @{...}
 ```
 
 ### Pre-allocation (perf)

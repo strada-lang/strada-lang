@@ -21,7 +21,7 @@ func hash_literal_ref(int $value) scalar {
 }
 
 func array_literal_ref(int $value) scalar {
-    my array @record = [$value, 2];
+    my array @record = ($value, 2);
     return \@record;
 }
 
@@ -92,7 +92,7 @@ func main() int {
     # Test 8: Temporary anonymous array stored in variable
     $i = 0;
     while ($i < 1000) {
-        my array @arr = [10, 20, 30];
+        my array @arr = (10, 20, 30);
         $i = $i + 1;
     }
 
@@ -106,7 +106,7 @@ func main() int {
     # Test 10: Nested anonymous arrays
     $i = 0;
     while ($i < 1000) {
-        my array @nested = [[1, 2], [3, 4]];
+        my array @nested = ([1, 2], [3, 4]);
         $i = $i + 1;
     }
 

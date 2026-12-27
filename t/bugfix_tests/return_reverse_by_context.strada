@@ -1,0 +1,29 @@
+# EXPECT: 3 3,2,1|cb a|321|3;2;1;|abc cba|cba|9 8|8|2 2|0 []|xo:cba|3,2,1 321|10 01
+# `return reverse(LIST)` gives a list caller the reversed list and a scalar
+# caller the text reversed (Perl); it was the text for both. The same for
+# `return splice(...)`: what was removed, or the last of it.
+package Ob; func new() { my %h = (); return bless(\%h, "Ob"); }
+func m($self, @l) { return reverse(@l); }
+package main;
+func f(@l) { return reverse(@l); }
+func one($x) { return reverse($x); }
+func st(str $x) str { return reverse($x); }
+func sp($r) { return splice(@{$r}, 0, 2); }
+func pass(@l) { return f(@l); }
+func cond($t, @l) { return $t ? reverse(@l) : "no"; }
+func main() int {
+    my @o; my @l = f(1, 2, 3); push(@o, scalar(@l) . " " . join(",", @l));
+    my ($p, $q) = f("a", "cb"); push(@o, $p . " " . $q);
+    my $s = f(1, 2, 3); push(@o, $s);
+    my $t = ""; foreach my $v (f(1, 2, 3)) { $t .= $v . ";"; } push(@o, $t);
+    @l = one("abc"); $s = one("abc"); push(@o, $l[0] . " " . $s); push(@o, st("abc"));
+    my @src = (9, 8, 7, 6); push(@o, join(" ", sp(\@src)));
+    @src = (9, 8, 7); $s = sp(\@src); push(@o, $s);
+    @l = pass("x", "y"); push(@o, scalar(@l) . " " . length(pass("x", "y")));
+    @l = f(); $s = f(); push(@o, scalar(@l) . " [" . $s . "]");
+    my $ob = Ob::new(); push(@o, join("", $ob->m("o", "x")) . ":" . $ob->m("a", "bc")) if 0;
+    $s = $ob->m("a", "bc"); push(@o, join("", $ob->m("o", "x")) . ":" . $s);
+    my $c = func (@a) { return reverse(@a); }; $s = $c->(1, 2, 3); push(@o, join(",", $c->(1, 2, 3)) . " " . $s);
+    @l = cond(1, 0, 1); $s = cond(1, 1, 0); push(@o, join("", @l) . " " . $s);
+    say(join("|", @o)); return 0;
+}

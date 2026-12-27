@@ -11609,6 +11609,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
              * says so: an array a `return $ref` hands back looks the same. */
             VMValue rv = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             int kind = argc >= 2 ? (int)vm_to_int(args[1]) : 1;
+            if (kind == 10) { SP_PUSH(VM_MAKE_INT(frame->call_context != 0)); break; }
             if (frame->call_context == 3) {   /* vm_foreign_call */
                 SP_PUSH(kind == 8 ? VM_UNDEF_VAL : vm_val_copy(rv));
                 break;

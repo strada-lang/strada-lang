@@ -846,6 +846,7 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
             }
         }
     }
+    if ($rn_form == 9) { return "strada_ret_list_rev(" . $rv . ")"; }
     if ($rn_form == 1 || $rn_form == 2 || $rn_form == 3) { return "strada_ret_list(" . $rv . ", " . $rn_comma . ")"; }
     if ($rn_form == 5 || ($rn_form == 4 && cg_ucall_kind($cg, $rn_val) == 0)) {
         # a builtin (a branch of ?: that is a user call was read as one value)

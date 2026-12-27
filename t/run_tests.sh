@@ -202,6 +202,12 @@ log_fail() {
         echo -e "${RED}[FAIL]${NC} $1"
         if [ -n "$2" ]; then
             echo -e "       ${RED}$2${NC}"
+            # a delegated script's log is deleted with the build directory:
+            # keep what failed in the suite's own output
+            local lf_log="${2#see }"
+            if [ "$lf_log" != "$2" ] && [ -f "$lf_log" ]; then
+                grep -E '^(FAIL|not ok|\[FAIL\])' -A 3 "$lf_log" | head -40 | cut -c1-600 | sed 's/^/         | /'
+            fi
         fi
     fi
 }

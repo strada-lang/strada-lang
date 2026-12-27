@@ -25040,8 +25040,9 @@ StradaValue* strada_list_last_take(StradaValue *list) {
 StradaValue* strada_reverse_scalar(StradaValue *sv) {
     if (sv && !STRADA_IS_TAGGED_INT(sv) && !SV_BLESSED(sv) && strada_sv_is_array_or_aref(sv)) {
         StradaValue *sep = strada_new_str("");
+        strada_cleanup_push(sep);   /* an element's "" overload may throw */
         StradaValue *joined = strada_join_sv(sep, strada_deref_array(sv));
-        strada_decref(sep);
+        strada_cleanup_pop_decref(sep);
         StradaValue *r = strada_reverse_sv(joined);
         strada_decref(joined);
         return r;
@@ -35731,6 +35732,21 @@ StradaValue* strada_ret_list_tail(StradaValue *v, StradaValue *tail) {
     return v;
 }
 
+/* return reverse(LIST): the reversed list, and for a scalar caller the text
+ * of LIST reversed (Perl), built only when a scalar caller asks: the slot
+ * after the last element says so with STRADA_TAIL_REV. */
+#define STRADA_TAIL_REV STRADA_MAKE_TAGGED_INT(-2)
+StradaValue* strada_ret_list_rev(StradaValue *v) {
+    v = strada_ret_list(v, 1);
+    if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_ARRAY && (v->flags & STRADA_SVf_LIST_LAST) && v->value.av) {
+        StradaArray *av = v->value.av;
+        strada_array_reserve(av, av->head + av->size + 1);
+        av->elements[av->head + av->size] = STRADA_TAIL_REV;
+        v->flags |= STRADA_SVf_LIST_TAIL;
+    }
+    return v;
+}
+
 /* A one-value return whose value turned out to be a bare container (a
  * scalar that holds an array made in a __C__ block, an array argument a
  * scalar parameter received): behind a reference it is one value again. */
@@ -35797,6 +35813,14 @@ StradaValue* strada_ucall_scalar_slow(StradaValue *v) {
     StradaValue *res;
     if ((v->flags & STRADA_SVf_LIST_LAST) && (v->flags & STRADA_SVf_LIST_TAIL)) {
         res = av->elements[av->head + av->size];   /* a tagged integer */
+        if (res == STRADA_TAIL_REV) {
+            strada_cleanup_push(v);   /* (an element's "" overload may throw) */
+            StradaValue *fwd = strada_reverse_sv(v);
+            strada_cleanup_push(fwd);
+            res = strada_reverse_scalar(fwd);
+            strada_cleanup_pop_decref(fwd);
+            strada_cleanup_pop();
+        }
         if (v->refcount > 1) v->flags &= (uint16_t)~(STRADA_SVf_LIST_LAST | STRADA_SVf_LIST_TAIL);
     } else if (v->flags & STRADA_SVf_LIST_LAST) {
         if (av->size > 0) { res = av->elements[av->head + av->size - 1]; strada_incref(res); }

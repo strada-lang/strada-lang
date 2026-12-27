@@ -21,14 +21,14 @@ func main() int {
         my ($a, $b, $c) = @arr;
 
         # Test 2: Destructuring from anonymous array
-        my ($x, $y, $z) = [10, 20, 30];
+        my ($x, $y, $z) = (10, 20, 30);
 
         # Test 3: Destructuring from function return
         my ($s1, $s2, $s3) = make_array();
 
         # Test 4: Repeated destructuring in same scope
-        my ($p, $q) = [100, 200];
-        my ($r, $s) = [300, 400];
+        my ($p, $q) = (100, 200);
+        my ($r, $s) = (300, 400);
 
         # Test 5: Destructuring with strings (to test string allocation)
         my array @strings = ("hello", "world", "test");
