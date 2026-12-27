@@ -31,6 +31,8 @@ GLOBALS = [
     ('gn2', '$gh2{"a"}{"b"}', 'SN', ''),
     ('gaa', '$gaa[1][0]',     'SN', ''),
     ('grr', '$grr->{"a"}[0]', 'SN', ''),
+    ('gsr', '$$gsr',          'SN', ''),
+    ('ger', '$$ger',          'SN', ''),
 ]
 # name, read expression, modes, kind, declaration (OLD is replaced)
 LOCALS = [
@@ -41,6 +43,7 @@ LOCALS = [
     ('lh',  '$lh{"k"}',     'SN', '',    'my hash %lh = ("k" => OLD, "j" => 1);'),
     ('lr',  '$lr->[0]',     'SN', '',    'my scalar $lr = [OLD, "e1"];'),
     ('lrh', '$lrh->{"k"}',  'SN', '',    'my scalar $lrh = {"k" => OLD};'),
+    ('lsr', '$$lsr',        'SN', '',    'my scalar $lsv = OLD; my scalar $lsr = \\$lsv;'),
 ]
 
 def vals(mode, kind):
@@ -159,6 +162,9 @@ my scalar $grh = 0;
 my hash %gh2 = ();
 my array @gaa = ();
 my scalar $grr = 0;
+my scalar $gsv = 0;
+my scalar $gsr = 0;
+my scalar $ger = 0;
 my scalar $gz = 0;
 my scalar $gkey = "k";
 
@@ -178,6 +184,7 @@ func rset(scalar $old) void {
     @gaa = ([0], [$old]);
     $grr = {"a" => [$old]};
     $gz = 0; $gkey = "k";
+    $gsv = $old; $gsr = \$gsv; $ger = \$ga[0];
 }
 
 package O;

@@ -1,0 +1,43 @@
+package K;
+func new() scalar { my %s = (n => 5); return bless(\%s, "K"); } func n($self) { return $self->{"n"}; }
+package main;
+our $s; our $t; our $r; our @a; our %h; our @o; our @all;
+func out(...@v) void { push(@o, join(",", @v)); } func rs() void { $s = "s"; $t = "t"; $r = \$s; }
+func ch() { $$r = "N"; return "+f"; } func sw() { $r = \$t; return "+w"; } func numb() { $$r = 100; return 2; } func two($p, $q) { return $p . $q; }
+func rl() { $r = \@a; return (8, 9); } func rh() { $r = \%h; return (k => 5); }
+func all_cases() void {
+@o = (); @all = (); @a = (); %h = ();
+ 
+  
+rs(); $$r = $$r . ch(); out($s); rs(); my $x = $$r . ch(); out($x); rs(); $x = $$r . sw(); out($x); rs(); $x = "[" . $$r . ch() . $$r; out($x);
+rs(); $$r .= ch(); out($s); rs(); $$r .= sw(); out($s,$t); rs(); $$r = "v" . sw(); out($s,$t); rs(); $x = ($$r .= sw()); out($s,$t,$x); rs(); $x = ($$r = "v" . sw()); out($s,$t,$x);
+rs(); $$r = 1; $$r += numb(); out($s); $$r = 1; $x = ($$r -= numb()); out($s,$x); $$r = 7; $$r *= numb(); out($s); $$r = 7; $$r /= numb(); out($s); $$r = 7; $$r %= numb(); out($s); $$r = 7; $$r **= numb(); out($s); $$r = 7; $$r |= numb(); out($s);
+$$r = 1; $x = $$r + numb(); out($x); $$r = 1; $x = $$r < numb() ? "lt" : "ge"; out($x); $$r = 1; $x = $$r == numb(); out($x ? 1 : 0); rs(); $x = $$r eq ch() ? 1 : 0; out($x); rs(); $x = $$r x numb(); out($x);
+rs(); my @l = ($$r, ch()); out(@l); rs(); $x = [$$r, ch(), $$r]; out(@$x); rs(); $x = { "a" => $$r, b => ch() }; out($x->{"a"}); rs(); $x = join("-", $$r, ch(), $$r); out($x); rs(); out(func { return $_[0] . $_[1]; }->($$r, ch())); rs(); @l = ($$r, sw(), $$r); out(@l);
+ rs(); out(two($$r, ch())); rs(); $x = sprintf("%s%s", $$r, ch()); out($x); rs(); push(@l, $$r, ch()); out($l[scalar(@l) - 2]);
+rs(); my $rr = \$r; $x = ${$$rr} . ch(); out($x); my %c = (r => \$s); $s = "s"; $r = \$s; $x = ${$c{"r"}} . ch(); out($x); $s = "s"; $x = ${$c{"r"}} . do { $c{"r"} = \$t; "z"; }; out($x);
+rs(); $x = uc($$r) . $s; out($x); rs(); { my $lr = \$s; $x = $$lr . do { $lr = \$t; "q"; }; out($x); $lr = \$s; $x = $$lr . do { $$lr = "in"; "q"; }; out($x); $$lr = "0"; $$lr += do { $lr = \$t; 5; }; out($s,$t); }
+@a = ("e1", "e2", "e3"); my ($e, $f, $g) = (\$a[0], \$a[0], \$a[1]); my $p = shift(@a); $$e .= "x"; out($$f, $p, $$g, @a); $$f = "y"; out($$e); $$g .= "g"; out(@a);
+@a = (1 .. 5); my @re = map { \$a[$_]; } (1, 2, 1, 2, 4); splice(@a, 1, 2); ${$re[0]} = "p"; ${$re[1]} = "q"; ${$re[4]} = "last"; out((map { $$_; } @re), @a);
+@a = ("k"); ($e, $f) = (\$a[0], \$a[0]); $p = pop(@a); $$e = "z"; out($$f, $p); @a = ("k", "l"); ($e, $f) = (\$a[1], \$a[1]); @a = (); $$e .= "z"; out($$f, scalar(@a)); @a = ("n", "m"); out($$f, @a);
+%h = (k => "v"); ($e, $f) = (\$h{"k"}, \$h{"k"}); $p = delete($h{"k"}); $$e .= "z"; out($$f, $p, scalar(keys(%h))); $h{"k"} = "new"; out($$e, $$f); $$f = "w"; out($$e, $h{"k"});
+%h = (k => "v"); ($e, $f) = (\$h{"k"}, \$h{"k"}); %h = (); $$e .= "z"; out($$f); %h = (k => "again"); out($$e, $$f); $$e = "own"; out($$f, $h{"k"});
+@a = ("s1"); $e = \$a[0]; my $q = shift(@a); $$e = "changed"; out($q); @a = ($q); $e = \$a[0]; my ($d) = splice(@a, 0, 1); $$e = "c2"; out($d); %h = (z => "zz"); $e = \$h{"z"}; $d = delete($h{"z"}); $$e = "c3"; out($d);
+push(@all, join("|", @o));
+@o=();
+@a=(1,2); my @z=(3); $r=\@z; @{$r} = rl(); out("z",@z,"a",@a); my %z=(q=>1); $r=\%z; %{$r} = rh(); out(join(",",%z),$h{"k"}); $r=\@z; @$r = (1, map { $_ + 1; } @z); out(@z);
+@a = ("s", "u"); my @cp = @a; $e = \$a[0]; shift(@a); $$e = "ch"; out(@cp, @a, $$e); @cp = @a; $e = \$a[0]; pop(@a); $$e .= "ch"; out(@cp, $$e);
+%h = (k => "v"); my %cp = %h; $e = \$h{"k"}; delete($h{"k"}); $$e .= "ch"; out($cp{"k"}, $$e); my %lh = (k => "v"); %cp = %lh; $e = \$lh{"k"}; $f = \$lh{"k"}; %lh = (); $$e .= "ch"; out($cp{"k"}, $$f, scalar(keys(%lh)));
+@a = (1, 2); $e = \$a[0]; $a[0] = 77; $p = shift(@a); out($$e, $p); $$e++; out($$e, $p); @a = ([1, 2]); $e = \$a[0]; $f = \$a[0]; $p = shift(@a); $$e = 5; out($$f, ref($p)); %h = (k => [1]); $e = \$h{"k"}; $p = delete($h{"k"}); $$e = 6; out(ref($p)); @a = (1.5); $e = \$a[0]; $p = shift(@a); $$e += 1; out($$e, $p);
+%h = (k => 1); my @many; foreach my $i (1 .. 12) { push(@many, \$h{"k"}); } delete($h{"k"}); ${$many[0]} = "m"; out(join("", map { $$_; } @many)); $r = \%h; %h = (k => 1); $e = \$h{"k"}; %$r = (k => 2); $$e = 3; out($h{"k"}, $$e);
+push(@all, join("|", @o));
+
+@o=();
+@a = (4, 5); $e = \$a[1]; $r = \@a; @$r = (6, 7); $$e = "own"; out(@a, $$e); @a = (K::new()); $e = \$a[0]; $p = shift(@a); out($$e->n(), $p->n(), ref($$e)); $$e = 9; out(ref($p), $p->n(), $$e);
+@a = (func { return "code"; }); $e = \$a[0]; $p = shift(@a); out($$e->()); $$e = 1; out($p->(), $$e); @a = ({ q => 1 }); $e = \$a[0]; $p = shift(@a); $$e->{"q"} = 2; out($p->{"q"}); $$e = [3]; out($p->{"q"}, $$e->[0]);
+%h = (k => "v"); $e = \$h{"k"}; $f = $e; $p = $h{"k"}; delete($h{"k"}); $$f = "both"; out($$e, $p); my ($m1, $m2) = (\$h{"n"}, \$h{"n"}); $$m1 = 4; delete($h{"n"}); $$m1++; out($$m2, exists($h{"n"}) ? 1 : 0);
+push(@all, join("|", @o));
+
+say(join("|", @all));
+}
+func main() int { for (my int $i = 0; $i < 20; $i++) { all_cases(); } return 0; }

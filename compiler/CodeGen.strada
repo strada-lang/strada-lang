@@ -10816,6 +10816,12 @@ func ord_is_late_form(scalar $cg, scalar $e) int {
         if (("" . $e->{"sigil"}) eq "$") { return 1; }
         return 0;
     }
+    if ($t == NODE_DEREF_SCALAR()) {
+        # $$r: the variable $r refers to (which one is decided where $r is
+        # written: ord_late_parts)
+        if (("" . $e->{"sigil"}) eq "$") { return 1; }
+        return 0;
+    }
     if ($t != NODE_SUBSCRIPT() && $t != NODE_HASH_ACCESS() && $t != NODE_DEREF_ARRAY() && $t != NODE_DEREF_HASH()) {
         return 0;
     }
@@ -10834,6 +10840,7 @@ func ord_late_parts(scalar $cg, scalar $e, int $oid, int $slot) void {
         elsif ($t == NODE_HASH_ACCESS()) { $sub = $e->{"key"}; $nxt = $e->{"hash"}; }
         elsif ($t == NODE_DEREF_ARRAY()) { $sub = $e->{"index"}; $nxt = $e->{"ref"}; }
         elsif ($t == NODE_DEREF_HASH()) { $sub = $e->{"key"}; $nxt = $e->{"ref"}; }
+        elsif ($t == NODE_DEREF_SCALAR() && $k == 1) { $sub = $e->{"ref"}; }
         else { return; }
         if ($sub && reftype($sub) eq "HASH" && ord_is_const($sub) == 0) {
             $sub->{"ord_id"} = $oid;

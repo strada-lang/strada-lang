@@ -1428,10 +1428,8 @@ func gen_assign_deref_scalar(scalar $cg, scalar $expr, scalar $target) void {
         } elsif ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $dc_rhs) == 1) {
             $dc_val_cl = 1;
         }
-        emit($cg, "({ StradaValue *__dc_ref = ");
-        gen_expression($cg, $target->{"ref"});
-        emit($cg, "; ");
-        if ($do_push == 1 && $dc_ref_cl == 1) { emit($cg, "strada_cleanup_push(__dc_ref); "); }
+        # the right side runs before the reference is read (Perl)
+        emit($cg, "({ ");
         emit($cg, "StradaValue *__dc_val = ");
         if ($dc_rhs->{"type"} == NODE_ANON_HASH() && ($dc_rhs->{"pair_count"} + 0) == 0) {
             if ($dsig eq "@") {
@@ -1444,17 +1442,21 @@ func gen_assign_deref_scalar(scalar $cg, scalar $expr, scalar $target) void {
         }
         emit($cg, "; ");
         if ($do_push == 1 && $dc_val_cl == 1) { emit($cg, "strada_cleanup_push(__dc_val); "); }
+        emit($cg, "StradaValue *__dc_ref = ");
+        gen_expression($cg, $target->{"ref"});
+        emit($cg, "; ");
+        if ($do_push == 1 && $dc_ref_cl == 1) { emit($cg, "strada_cleanup_push(__dc_ref); "); }
         emit($cg, "StradaValue *__dc_res = strada_deref_assign_container(__dc_ref, __dc_val, '" . $dsig . "'); ");
         if ($is_void == 0) {
             emit($cg, "strada_incref(__dc_res); ");
         }
-        if ($dc_val_cl == 1) {
-            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dc_val); "); }
-            else { emit($cg, "strada_decref(__dc_val); "); }
-        }
         if ($dc_ref_cl == 1) {
             if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dc_ref); "); }
             else { emit($cg, "strada_decref(__dc_ref); "); }
+        }
+        if ($dc_val_cl == 1) {
+            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__dc_val); "); }
+            else { emit($cg, "strada_decref(__dc_val); "); }
         }
         emit($cg, "__dc_res; })");
         return;
@@ -1467,17 +1469,18 @@ func gen_assign_deref_scalar(scalar $cg, scalar $expr, scalar $target) void {
     }
     if ($is_void == 0 || $ref_needs_cleanup == 1 || $val_needs_cleanup == 1) {
         emit($cg, "({ ");
-        if ($ref_needs_cleanup == 1) {
-            emit($cg, "StradaValue *__ds_ref = ");
-            gen_expression($cg, $target->{"ref"});
-            emit($cg, "; ");
-            if ($do_push == 1) { emit($cg, "strada_cleanup_push(__ds_ref); "); }
-        }
+        # the right side runs before the reference is read (Perl)
         if ($val_needs_cleanup == 1) {
             emit($cg, "StradaValue *__ds_val = ");
             gen_expression($cg, $expr->{"value"});
             emit($cg, "; ");
             if ($do_push == 1) { emit($cg, "strada_cleanup_push(__ds_val); "); }
+        }
+        if ($ref_needs_cleanup == 1) {
+            emit($cg, "StradaValue *__ds_ref = ");
+            gen_expression($cg, $target->{"ref"});
+            emit($cg, "; ");
+            if ($do_push == 1) { emit($cg, "strada_cleanup_push(__ds_ref); "); }
         }
         if ($is_void == 0) {
             emit($cg, "StradaValue *__ds_res = ");
@@ -1490,13 +1493,13 @@ func gen_assign_deref_scalar(scalar $cg, scalar $expr, scalar $target) void {
         if ($is_void == 0) {
             emit($cg, "strada_incref(__ds_res); ");
         }
-        if ($val_needs_cleanup == 1) {
-            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ds_val); "); }
-            else { emit($cg, "strada_decref(__ds_val); "); }
-        }
         if ($ref_needs_cleanup == 1) {
             if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ds_ref); "); }
             else { emit($cg, "strada_decref(__ds_ref); "); }
+        }
+        if ($val_needs_cleanup == 1) {
+            if ($do_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ds_val); "); }
+            else { emit($cg, "strada_decref(__ds_val); "); }
         }
         if ($is_void == 0) {
             emit($cg, "__ds_res; })");
@@ -2336,9 +2339,9 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     gen_expression($cg, $target->{"ref"});
     emit($cg, "; ");
     if ($dca_push == 1 && $dca_r_cl == 1) { emit($cg, "strada_cleanup_push(__dca_r); "); }
-    emit($cg, "StradaValue *__dca_old = strada_deref(__dca_r); ");
-    if ($dca_push == 1) { emit($cg, "strada_cleanup_push(__dca_old); "); }
     if ($op eq "//=" || $op eq "&&=" || $op eq "||=") {
+        emit($cg, "StradaValue *__dca_old = strada_deref(__dca_r); ");
+        if ($dca_push == 1) { emit($cg, "strada_cleanup_push(__dca_old); "); }
         my str $dca_cond = "strada_defined_bool(__dca_old)";
         if ($op eq "&&=") { $dca_cond = "!strada_to_bool(__dca_old)"; }
         elsif ($op eq "||=") { $dca_cond = "strada_to_bool(__dca_old)"; }
@@ -2363,6 +2366,9 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     gen_expression($cg, $expr->{"value"});
     emit($cg, "; ");
     if ($dca_push == 1 && $dca_v_cl == 1) { emit($cg, "strada_cleanup_push(__dca_rhs); "); }
+    # the right side has run: now the target is read (Perl)
+    emit($cg, "StradaValue *__dca_old = strada_deref(__dca_r); ");
+    if ($dca_push == 1) { emit($cg, "strada_cleanup_push(__dca_old); "); }
     my str $dca_ov_op = compound_overload_active($cg, $target, $expr->{"value"}, $op);
     emit($cg, "StradaValue *__dca_new = NULL; ");
     if (length($dca_ov_op) > 0) {
@@ -2371,12 +2377,12 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     emit($cg, "if (!__dca_new) { ");
     if ($op eq "%=") {
         emit($cg, "int64_t __dca_ml = strada_to_bits(__dca_old); int64_t __dca_mr = strada_to_bits(__dca_rhs); int __dca_mu = strada_mod_u(__dca_old, __dca_rhs, __dca_ml, __dca_mr); if (__dca_mr == 0) { ");
+        if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
+        emit($cg, "strada_decref(__dca_old); ");
         if ($dca_v_cl == 1) {
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_rhs); ");
         }
-        if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
-        emit($cg, "strada_decref(__dca_old); ");
         if ($dca_r_cl == 1) {
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_r); ");
@@ -2384,12 +2390,12 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
         emit($cg, "strada_safe_mod(__dca_ml, 0); } __dca_new = strada_mod_res(__dca_ml, __dca_mr, __dca_mu); ");
     } elsif ($op eq "/=") {
         emit($cg, "double __dca_dl = strada_to_num(__dca_old); double __dca_dr = strada_to_num(__dca_rhs); if (__dca_dr == 0.0) { ");
+        if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
+        emit($cg, "strada_decref(__dca_old); ");
         if ($dca_v_cl == 1) {
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_rhs); ");
         }
-        if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
-        emit($cg, "strada_decref(__dca_old); ");
         if ($dca_r_cl == 1) {
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_r); ");
@@ -2418,12 +2424,12 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     if ($dca_push == 1) { emit($cg, "strada_cleanup_push(__dca_new); "); }
     emit($cg, "strada_deref_set(__dca_r, __dca_new); ");
     if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
+    if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
+    emit($cg, "strada_decref(__dca_old); ");
     if ($dca_v_cl == 1) {
         if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "strada_decref(__dca_rhs); ");
     }
-    if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
-    emit($cg, "strada_decref(__dca_old); ");
     if ($dca_r_cl == 1) {
         if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
         emit($cg, "strada_decref(__dca_r); ");

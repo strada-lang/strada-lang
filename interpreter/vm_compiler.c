@@ -4984,6 +4984,10 @@ static int vm_lr_late_form(StradaValue *n) {
         const char *sg = ast_str(n, "sigil");
         return (!sg[0] || sg[0] == '$') ? 1 : 0;
     }
+    if (t == NI_DEREF_SCALAR) {   /* $$r: read late; $r itself where it is written */
+        const char *sg = ast_str(n, "sigil");
+        return (!sg[0] || sg[0] == '$') ? 2 : 0;
+    }
     if (t != NI_SUBSCRIPT && t != NI_HASH_ACCESS && t != NI_DEREF_ARRAY && t != NI_DEREF_HASH) return 0;
     return vm_lr_root(n) ? 2 : 0;
 }
@@ -5271,6 +5275,12 @@ static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node) {
         memset(&st->ops[0], 0, sizeof(st->ops[0]));
         st->ops[0].owner = node; st->ops[0].key = "value";
         st->n = 1; st->nsub = 0;
+        if (tt == NI_DEREF_SCALAR) {   /* which variable: decided before E runs */
+            memset(&st->subs[0], 0, sizeof(st->subs[0]));
+            st->subs[0].owner = tg; st->subs[0].key = ast_get(tg, "ref") ? "ref" : "target";
+            st->nsub = 1;
+            vm_lr_hoist(ctx, &st->subs[0]);
+        }
         vm_lr_hoist(ctx, &st->ops[0]);
         strada_hash_set(node->value.hv, "lr_busy", STRADA_MAKE_TAGGED_INT(1));
         return st;
@@ -5328,6 +5338,7 @@ static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node) {
                 else if (et == NI_HASH_ACCESS) { sk = "key"; nk = "hash"; }
                 else if (et == NI_DEREF_ARRAY) { sk = "index"; nk = "ref"; }
                 else if (et == NI_DEREF_HASH) { sk = "key"; nk = "ref"; }
+                else if (et == NI_DEREF_SCALAR && guard == 0) sk = ast_get(e, "ref") ? "ref" : "target";
                 else break;
                 StradaValue *sub = ast_deref(ast_get(e, sk));
                 if (sub && !vm_lr_is_const(sub) && st->nsub < VM_LR_MAX) {
@@ -5340,6 +5351,7 @@ static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node) {
                         vm_lr_hoist(ctx, so);
                     }
                 }
+                if (!nk) break;
                 e = ast_deref(ast_get(e, nk));
                 if (!e || STRADA_IS_TAGGED_INT(e) || e->type != STRADA_HASH) break;
             }
@@ -9122,9 +9134,23 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             if (dsig && (dsig[0] == '@' || dsig[0] == '%')) {
                 StradaValue *ref_node = ast_get(target, "ref");
                 if (!ref_node) ref_node = ast_get(target, "target");
-                compile_expr(ctx, target);
-                if (dsig[0] == '@') compile_array_init_expr(ctx, NULL, value, 0);
-                else compile_hash_init_expr(ctx, NULL, value, 0);
+                if (vm_node_has_effect(value, 0)) {
+                    /* the right side runs before the reference is read (Perl) */
+                    char lbuf[32];
+                    snprintf(lbuf, sizeof(lbuf), "__dc_v%d", ctx->assign_depth++);
+                    int l_slot = ctx_get_or_add_local(ctx, lbuf, '$');
+                    if (dsig[0] == '@') compile_array_init_expr(ctx, NULL, value, 0);
+                    else compile_hash_init_expr(ctx, NULL, value, 0);
+                    emit_reset_store_local(ctx, l_slot);
+                    compile_expr(ctx, target);
+                    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                    vm_chunk_emit_u16(ctx->chunk, (uint16_t)l_slot);
+                    ctx->assign_depth--;
+                } else {
+                    compile_expr(ctx, target);
+                    if (dsig[0] == '@') compile_array_init_expr(ctx, NULL, value, 0);
+                    else compile_hash_init_expr(ctx, NULL, value, 0);
+                }
                 vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                 vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONTAINER_REPLACE);
                 vm_chunk_emit(ctx->chunk, 2);
@@ -9147,6 +9173,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             int sr_app = g_void_assign && ast_deref(node) == g_void_assign && strcmp(op, ".=") == 0
                 && !g_vm_uses_tie && !g_prog_has_overloads;
             g_void_assign = NULL;
+            /* `$$r = E`: E runs before $r is read (Perl) */
+            int val_first = strcmp(op, "=") == 0 && vm_node_has_effect(value, 0);
+            if (val_first) {
+                compile_expr(ctx, value);
+                emit_reset_store_local(ctx, v_slot);
+            }
             compile_expr(ctx, ref_node);
             emit_reset_store_local(ctx, r_slot);
 
@@ -9215,7 +9247,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 } else {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
-                    compile_expr(ctx, value);
+                    if (val_first) {
+                        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                        vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
+                    } else {
+                        compile_expr(ctx, value);
+                    }
                 }
                 vm_chunk_emit(ctx->chunk, OP_STORE_SREF);
             }

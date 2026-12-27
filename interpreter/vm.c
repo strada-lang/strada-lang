@@ -918,14 +918,23 @@ static void vm_elem_ref_unlink(VMScalarRef *sr) {
     sr->er_prev = sr->er_next = NULL;
 }
 static void vm_sref_elem_readsync(VMScalarRef *sr);
+/* References to one element that leaves its container go on standing for one
+ * variable: the first one's cell becomes the cell of all of them. */
+static void vm_elem_ref_join(VMScalarRef *sr, VMValue *shared) {
+    if (!VM_IS_PTR(sr->cell) || VM_PTR_TYPE(sr->cell) != VM_OBJ_CELL) return;
+    if (VM_IS_UNDEF(*shared)) *shared = sr->cell;
+    else if (VM_TO_PTR(sr->cell) != VM_TO_PTR(*shared)) vm_dz_slot_set(sr, &sr->cell, *shared);
+}
 static void vm_elem_refs_key_gone(VMHash *h, const char *key, size_t keylen) {
     VMScalarRef *sr = g_elem_srefs;
+    VMValue shared = VM_UNDEF_VAL;
     while (sr) {
         VMScalarRef *nx = (VMScalarRef *)sr->er_next;
         if (sr->elem_mode == 2 && VM_IS_PTR(sr->elem_cont) && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH
             && VM_AS_HASH(sr->elem_cont) == h && sr->elem_key && sr->elem_klen == keylen
             && memcmp(sr->elem_key, key, keylen) == 0) {
             vm_sref_elem_readsync(sr);
+            vm_elem_ref_join(sr, &shared);
             vm_elem_ref_unlink(sr);
             sr->elem_mode = 0;
             sr->elem_cont = VM_UNDEF_VAL;
@@ -935,6 +944,7 @@ static void vm_elem_refs_key_gone(VMHash *h, const char *key, size_t keylen) {
 }
 static void vm_elem_refs_moved(VMArray *a, int off, int removed, int inserted) {
     VMScalarRef *sr = g_elem_srefs;
+    VMValue one = VM_UNDEF_VAL, *shared = &one;   /* by removed position */
     while (sr) {
         VMScalarRef *nx = (VMScalarRef *)sr->er_next;
         if (sr->elem_mode == 1 && VM_IS_PTR(sr->elem_cont) && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_ARRAY
@@ -952,6 +962,12 @@ static void vm_elem_refs_moved(VMArray *a, int off, int removed, int inserted) {
                         }
                     }
                 }
+                if (removed > 1 && shared == &one) {
+                    shared = malloc((size_t)removed * sizeof(VMValue));
+                    if (!shared) { fprintf(stderr, "VM: out of memory\n"); exit(1); }
+                    for (int i = 0; i < removed; i++) shared[i] = VM_UNDEF_VAL;
+                }
+                vm_elem_ref_join(sr, &shared[sr->elem_idx - off]);
                 vm_elem_ref_unlink(sr);
                 sr->elem_mode = 0;
                 sr->elem_cont = VM_UNDEF_VAL;
@@ -961,6 +977,7 @@ static void vm_elem_refs_moved(VMArray *a, int off, int removed, int inserted) {
         }
         sr = nx;
     }
+    if (shared != &one) free(shared);
 }
 
 static VMValue vm_array_pop(VMArray *a) {
@@ -1503,7 +1520,21 @@ static void vm_array_swap_storage(VMArray *a, VMArray *b) {
     a->assign_gen++;
     vm_dz_swapped(a, b);
 }
+/* every key of h goes: references to its elements keep the values */
+static void vm_elem_refs_hash_cleared(VMHash *h) {
+    VMScalarRef *sr = g_elem_srefs;
+    while (sr) {
+        if (sr->elem_mode == 2 && VM_IS_PTR(sr->elem_cont) && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH
+            && VM_AS_HASH(sr->elem_cont) == h && sr->elem_key) {
+            vm_elem_refs_key_gone(h, sr->elem_key, sr->elem_klen);
+            sr = g_elem_srefs;   /* the list changed */
+            continue;
+        }
+        sr = (VMScalarRef *)sr->er_next;
+    }
+}
 static void vm_hash_swap_storage(VMHash *a, VMHash *b) {
+    if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_hash_cleared(a);
     int ai = (a->entries == a->inline_entries), bi = (b->entries == b->inline_entries);
     VMHashEntry tmp[VM_HASH_INLINE_CAP];
     memcpy(tmp, a->inline_entries, sizeof(tmp));
@@ -14094,12 +14125,14 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             }
             if (r_arr) {
                 VMArray *ta = VM_AS_ARRAY(rt);
+                if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(ta, 0, ta->size, 0);
                 for (int i = 0; i < ta->size; i++) { vm_dz_dec(ta->items[i]); vm_val_free(&ta->items[i]); }
                 ta->size = 0;
                 if (ta->holes) { free(ta->holes); ta->holes = NULL; }
                 for (int i = 0; src && i < src->size; i++) vm_array_push(ta, vm_val_copy(src->items[i]));
             } else {
                 VMHash *th = VM_AS_HASH(rt);
+                if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_hash_cleared(th);
                 for (int i = 0; i < th->capacity; i++) {
                     if (th->entries[i].occupied == 1) {
                         key_free_entry(&th->entries[i]);

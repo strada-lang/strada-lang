@@ -29859,11 +29859,41 @@ static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, St
  * `inserted` there. A reference to a removed element is pointed at that
  * element's value one last time and forgotten (it keeps the value, as in
  * Perl); references to later elements get their new index. */
+/* a value equal to e that nothing else holds, owned by the caller; e itself
+ * when a copy would be seen (weak, tied, or its class has a DESTROY) */
+static StradaValue *elem_detached_value(StradaValue *e) {
+    StradaValue *v = elem_own_value(e);
+    if (v) return v;
+    int cont = (e->type == STRADA_ARRAY || e->type == STRADA_HASH);
+    if (SV_IS_TIED(e) && !cont) { strada_incref(e); return e; }
+    if (e->type == STRADA_REF && (SV_IS_WEAK(e) || (e->flags & STRADA_SVf_ELEM_REF))) { strada_incref(e); return e; }
+    if (!cont && SV_BLESSED(e)
+#ifdef STRADA_CYCLE_GC
+        && cc_sv_may_have_destroy(e)
+#endif
+        ) { strada_incref(e); return e; }
+    v = strada_value_alloc();
+    v->type = STRADA_UNDEF;
+    v->refcount = 1;
+    if (cont) {   /* an array or hash held directly: a reference to it */
+        strada_incref(e);
+        v->type = STRADA_REF;
+        v->value.rv = e;
+        strada_set_may_self_ref(e);
+    } else {
+        strada_copy_payload_into(v, e);
+    }
+    return v;
+}
 static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size_t off, size_t removed, size_t inserted) {
     StradaValue **gone = NULL;
     size_t ngone = 0, cgone = 0;
     StradaValue **drop = NULL;
     size_t ndrop = 0, cdrop = 0;
+    /* The references to an element that goes share a value of their own from
+     * here on: whoever takes the element (shift, splice, a copy of the array)
+     * must not see what is written through them. By removed position. */
+    StradaValue **own = NULL;
     pthread_mutex_lock(&elem_ref_mu);
     for (size_t i = 0; i < elem_ref_cap; i++) {
         ElemRefEnt *e = &elem_ref_tab[i];
@@ -29872,11 +29902,14 @@ static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size
         if ((size_t)e->idx < off + removed) {
             StradaValue *r = e->ref;
             StradaValue *cur = ((size_t)e->idx < av->size) ? av->elements[av->head + e->idx] : NULL;
-            if (cur && !STRADA_IS_TAGGED_INT(cur) && !STRADA_SV_IS_NONRC(cur) && cur != r->value.rv && !SV_IS_WEAK(r)) {
+            if (!SV_IS_WEAK(r)) {
+                size_t oi = (size_t)e->idx - off;
+                if (!own) own = (StradaValue **)calloc(removed, sizeof(*own));
+                if (!own[oi]) own[oi] = elem_detached_value(cur);
                 if (ndrop == cdrop) { cdrop = cdrop ? cdrop * 2 : 8; drop = (StradaValue **)realloc(drop, cdrop * sizeof(*drop)); }
                 drop[ndrop++] = r->value.rv;
-                strada_incref(cur);
-                r->value.rv = cur;
+                strada_incref(own[oi]);
+                r->value.rv = own[oi];
             }
             if (ngone == cgone) { cgone = cgone ? cgone * 2 : 8; gone = (StradaValue **)realloc(gone, cgone * sizeof(*gone)); }
             gone[ngone++] = r;
@@ -29895,29 +29928,45 @@ static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size
     }
     pthread_mutex_unlock(&elem_ref_mu);
     for (size_t i = 0; i < ndrop; i++) if (drop[i]) strada_decref(drop[i]);
+    if (own) {
+        for (size_t i = 0; i < removed; i++) if (own[i]) strada_decref(own[i]);
+        free(own);
+    }
     free(gone); free(drop);
 }
 static __attribute__((noinline, cold)) void elem_ref_sync(StradaValue *r);
 /* The key is about to be deleted: a reference to that element takes its
  * value one last time and stops following. */
 static __attribute__((noinline, cold)) void elem_ref_key_gone(StradaHash *hv, const char *key, size_t len) {
-    StradaValue *found[8];
-    size_t nf = 0;
+    StradaValue **found = NULL;
+    size_t nf = 0, cf = 0;
     pthread_mutex_lock(&elem_ref_mu);
-    for (size_t i = 0; i < elem_ref_cap && nf < 8; i++) {
+    for (size_t i = 0; i < elem_ref_cap; i++) {
         ElemRefEnt *e = &elem_ref_tab[i];
         if (!e->ref || !e->key || !e->cont || e->cont->type != STRADA_HASH || e->cont->value.hv != hv) continue;
         if (e->key->type != STRADA_STR || !e->key->value.pv || STRADA_STR_BYTELEN(e->key) != len
             || memcmp(e->key->value.pv, key, len) != 0) continue;
+        if (nf == cf) { cf = cf ? cf * 2 : 8; found = (StradaValue **)realloc(found, cf * sizeof(*found)); }
         strada_incref(e->ref);
         found[nf++] = e->ref;
     }
     pthread_mutex_unlock(&elem_ref_mu);
+    StradaValue *own = NULL;   /* what the references share from here on (elem_ref_moved) */
     for (size_t i = 0; i < nf; i++) {
-        elem_ref_sync(found[i]);
-        elem_ref_forget(found[i]);
-        strada_decref(found[i]);
+        StradaValue *r = found[i];
+        elem_ref_sync(r);
+        elem_ref_forget(r);
+        if (!SV_IS_WEAK(r)) {
+            StradaValue *old = r->value.rv;
+            if (!own) own = elem_detached_value(old);
+            strada_incref(own);
+            r->value.rv = own;
+            if (old) strada_decref(old);
+        }
+        strada_decref(r);
     }
+    if (own) strada_decref(own);
+    free(found);
 }
 /* take r's entry out; the caller releases *cont and *key */
 static __attribute__((noinline, cold)) int elem_ref_detach(StradaValue *r, StradaValue **cont, StradaValue **key) {
@@ -30596,6 +30645,11 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             return strada_finish_pinned_target(target);
         }
         StradaHash *old = target->value.hv;
+        if (__builtin_expect(elem_ref_n != 0, 0) && old) {
+            /* references to its elements keep the values they have */
+            for (size_t i = 0; i < old->next_slot; i++)
+                if (old->entries[i].key) elem_ref_key_gone(old, old->entries[i].key->data, old->entries[i].key->len);
+        }
         target->value.hv = fresh->value.hv;
         fresh->value.hv = old;
         strada_decref(fresh);          /* frees the old contents */
@@ -30625,6 +30679,7 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             return strada_finish_pinned_target(target);
         }
         StradaArray *old = target->value.av;
+        if (old && old->size > 0) ELEM_REF_MOVED(old, 0, old->size, 0);
         target->value.av = fresh->value.av;
         fresh->value.av = old;
         strada_decref(fresh);

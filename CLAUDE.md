@@ -4645,8 +4645,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - **Operand holding** is unchanged: a read that is at risk is still
     emitted as `strada_hold_il(V)`; it now happens after the other
     operands in the cases above.
-  - Tests: `t/late_read_matrix/run.sh` (3,264 generated one-statement
-    cases: 22 kinds of variable and element, each with a function, a
+  - Tests: `t/late_read_matrix/run.sh` (3,738 generated one-statement
+    cases: 25 kinds of variable and element, each with a function, a
     closure or an inline block that assigns it in a later operand, in 79
     operator, list, call and compound-assignment forms; the expected
     output is Perl 5.38's, from a generated twin program; compiled at
@@ -5342,6 +5342,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `g_vm_check_calls` is off for the functions of earlier inputs, which
       are compiled again each time and may call something redefined since.
       Tests: `eval_reports_call_errors`, `repl_call_errors`.
+  - **Seventeenth commit (2026-12-27): `$$r` and element references.** `$$r`
+    is a late operand like `$x` (`ord_is_late_form`, `vm_lr_late_form`): `$r`
+    is read where it is written, the variable it refers to when the operator
+    runs. `$$r OP= E` reads the target after E; `$$r = E` and `@{$r} = E` run
+    E before reading `$r`. References to an element that has left its
+    container (shift, pop, splice, delete, `@a = LIST`, `@$r = LIST`) share
+    one variable of their own: compiled `elem_detached_value` (writing through
+    the reference used to change the value `shift` had returned), VM
+    `vm_elem_ref_join` and `vm_elem_refs_hash_cleared`. A new way of emptying
+    a container must call `ELEM_REF_MOVED` / `ELEM_REF_KEY_GONE` or the VM's
+    twins first. Kept: a removed value whose class has a `DESTROY` and that is
+    not an array or hash is not copied. Tests:
+    `deref_operand_and_detached_refs`, `t/late_read_matrix` (`$$r` rows).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.
