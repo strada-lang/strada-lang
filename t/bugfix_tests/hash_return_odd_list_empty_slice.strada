@@ -1,0 +1,26 @@
+# EXPECT: 1 2;|2 3;|3 3|4 2|5 f|6 2|7 4|8 HASH;|9 2;|10 2|11 0|12 7;8;|13 1|14 8;U;|15 U;|16 0;9;|18 0|19 U;|20 2|21 k=1,z=U|22 2|23 2|24 21|25 2|26 2|27 2|28 2|29 1|30 2|31 2|32 2|33 5|34 2|35 2|36 HASH1|37 HASH|38 HASH|39 1|40 2|41 2|
+# Perl: `return %h` read as one value is the number of keys, a slice of an
+# empty list is empty, and the last key of an odd list gets undef
+our %h = (a => 5, b => 6); our @e = ();
+func hh() scalar { return %h; } func he() scalar { my %z; return %z; } func hd() hash { return %h; } func hr() scalar { return \%h; }
+func e() scalar { return; } func l() scalar { return (7, 8); } func hl() scalar { my %l = (x => 1); return %l; }
+func tod() { return core::gettimeofday(); } func tod2($x) { return $x ? core::gettimeofday() : undef; } func pass() { return hh(); }
+package O; func new() scalar { return bless({}, "O"); } func hh($self) scalar { my %q = (a => 1, b => 2, c => 3); return %q; }
+package main;
+our $o = "";
+func out($s) void { $o .= $s . "|"; }
+func show(...@a) str { my $s = ""; foreach my $v (@a) { $s .= (defined($v) ? (ref($v) ? ref($v) : $v) : "U") . ";"; } return $s; }
+func main() int {
+    my $ob = O::new(); my $n = hh(); out("1 " . show($n)); $n = $ob->hh(); out("2 " . show($n)); out("3 " . (hh() + 1)); out("4 " . scalar(hh()));
+    if (he()) { out("5 t"); } else { out("5 f"); } my %c = hh(); out("6 " . scalar(keys(%c))); my @a = hh(); out("7 " . scalar(@a));
+    my $r = hr(); out("8 " . show($r)); my %q; $q{"k"} = hh(); out("9 " . show($q{"k"})); my $str = "" . hh(); out("10 " . $str);
+    @a = (e())[0]; out("11 " . scalar(@a)); @a = (l())[0, 1]; out("12 " . show(@a)); @a = (l())[5]; out("13 " . scalar(@a)); @a = (l())[1, 5]; out("14 " . show(@a)); my $x = (e())[0]; out("15 " . show($x)); @a = (0, (e())[0], 9); out("16 " . show(@a)); @a = (@e)[0, 1]; out("18 " . scalar(@a)); my ($u) = (e())[0]; out("19 " . show($u)); @a = @e[0, 1]; out("20 " . scalar(@a));
+    my %t = (k => 1, "z"); out("21 " . join(",", map { $_ . "=" . (defined($t{$_}) ? $t{$_} : "U"); } sort(keys(%t)))); %t = ("a", 1, "b"); out("22 " . scalar(keys(%t))); my %u = (l(), 9); out("23 " . scalar(keys(%u))); my @odd = (1, 2, 3); my %v = @odd; out("24 " . scalar(keys(%v)) . exists($v{3})); %v = @odd; out("25 " . scalar(keys(%v))); my $hr = { l(), 5 }; out("26 " . scalar(keys(%{$hr}))); my %w = map { $_; } (1, 2, 3); out("27 " . scalar(keys(%w))); %{$hr} = (1, 2, 3); out("28 " . scalar(keys(%{$hr}))); my %one = ("z"); out("29 " . scalar(keys(%one))); our %g = (1, 2, 3); out("30 " . scalar(keys(%g)));
+    my %f = (l(), l(), "q"); out("31 " . scalar(keys(%f))); my %m = map { $_ => 1; } (1, 2); out("32 " . scalar(keys(%m)));
+    # a function declared `hash` gives the hash itself
+    my $d = hd(); out("33 " . $d->{"a"}); my $d2 = hh(); out("34 " . $d2); my %e = hd(); out("35 " . scalar(keys(%e)));
+    # a builtin's hash passed on is one value too
+    my $tv = tod(); out("36 " . ref($tv) . exists($tv->{"sec"})); my $tw = tod2(1); out("37 " . ref($tw)); my $cl = func () { return core::uname(); }; my $un = $cl->(); out("38 " . ref($un)); my %tm = tod(); out("39 " . exists($tm{"sec"})); my $cn = func () { return %h; }; $n = $cn->(); out("40 " . $n); $n = pass(); out("41 " . $n);
+    say($o);
+    return 0;
+}

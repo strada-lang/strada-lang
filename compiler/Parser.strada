@@ -3825,10 +3825,11 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
             }
             # Array slice: @arr[0, 2] or @{$ref}[0, 1]
             my int $is_array_slice = 0;
-            if ($left->{"type"} == NODE_VARIABLE() && $left->{"sigil"} eq "@") {
+            # ((@a)[0, 1] is a list slice: nothing when @a is empty)
+            if ($left->{"type"} == NODE_VARIABLE() && $left->{"sigil"} eq "@" && !$left->{"in_parens"}) {
                 $is_array_slice = 1;
             }
-            if ($left->{"type"} == NODE_DEREF_SCALAR() && $left->{"sigil"} eq "@") {
+            if ($left->{"type"} == NODE_DEREF_SCALAR() && $left->{"sigil"} eq "@" && !$left->{"in_parens"}) {
                 $is_array_slice = 1;
             }
             # A list slice, (LIST)[i, j] / (f())[0]: a slice of the list as
@@ -3876,6 +3877,8 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     $left = ast_new_deref_array($ls_ref, $indices[0]);
                 } else {
                     $left = ast_new_array_slice($left, \@indices, $idx_count);
+                    # a slice of an empty list is the empty list (Perl)
+                    if ($ls_slice == 1) { $left->{"list_slice"} = 1; }
                 }
             } else {
                 parser_advance($parser);
@@ -4796,6 +4799,7 @@ func parse_var_decl(scalar $parser) scalar {
         parser_advance($parser);
         $decl->{"init"} = ast_regex_value(parse_assignment($parser));
         if ($decl->{"sigil"} eq "$") { $decl->{"init"} = ast_scalar_ctx_value($decl->{"init"}); }
+        if ($decl->{"sigil"} eq "%") { $decl->{"init"} = ast_hash_one_value($decl->{"init"}); }
         if (parser_low_word($parser, "and") == 1 || parser_low_word($parser, "or") == 1 || parser_low_word($parser, "xor") == 1) {
             # `my $x = f() or die(...)`: the assignment happens first (Perl);
             # the `or ...` tail is a statement after the declaration
@@ -4897,6 +4901,7 @@ func parse_our_decl(scalar $parser) scalar {
         parser_advance($parser);
         $decl->{"init"} = ast_regex_value(parse_assignment($parser));
         if ($decl->{"sigil"} eq "$") { $decl->{"init"} = ast_scalar_ctx_value($decl->{"init"}); }
+        if ($decl->{"sigil"} eq "%") { $decl->{"init"} = ast_hash_one_value($decl->{"init"}); }
         if (parser_low_word($parser, "and") == 1 || parser_low_word($parser, "or") == 1 || parser_low_word($parser, "xor") == 1) {
             # `my $x = f() or die(...)`: the assignment happens first (Perl);
             # the `or ...` tail is a statement after the declaration

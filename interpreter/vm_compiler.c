@@ -255,9 +255,16 @@ typedef struct {
 } CaptureInfo;
 
 /* 1 when strada-interp runs a whole program file (Main.strada's
- * run_vm_program): the compiled backend's static call checks apply. Eval and
- * the REPL keep Perl's leniency (extra arguments are ignored). */
+ * run_vm_program). */
 int g_vm_whole_program = 0;
+/* The compiled backend's static call checks (too few arguments to a builtin,
+ * too many to a function): on for a program file, and in eval and the REPL
+ * for the code of this input. The functions of earlier inputs are compiled
+ * again with every input and stand before the function
+ * __strada_eval_top_start__; they are not checked, because a later input may
+ * redefine what they call. */
+int g_vm_eval_checks = 0;      /* set by eval_string_vm_ex */
+static int g_vm_check_calls = 0;
 #include "vm_builtin_min_args.inc"
 /* the program's functions, for try_inline_ctor */
 static StradaValue *g_vm_ast_funcs = NULL;
@@ -1599,6 +1606,25 @@ static void compile_assign_var_rhs(CompCtx *ctx, char sigil, StradaValue *value)
 /* set by compile_void_expr: an assignment whose value nobody reads, so an
  * append may be made in place (reading the value would mark it shared) */
 static StradaValue *g_void_assign = NULL;
+
+/* `X = X . A . B;` (self_cat: ast_mark_self_cat, AST.strada) becomes
+ * `X .= A . B;`, which appends in place. */
+static void vm_self_cat_to_append(StradaValue *as) {
+    StradaValue *up = NULL, *w = ast_deref(ast_get(as, "value"));
+    while (w && !STRADA_IS_TAGGED_INT(w) && w->type == STRADA_HASH && (int)ast_int(w, "type") == NI_BINARY_OP) {
+        StradaValue *l = ast_deref(ast_get(w, "left"));
+        if (!l || STRADA_IS_TAGGED_INT(l) || l->type != STRADA_HASH) return;
+        if ((int)ast_int(l, "type") != NI_BINARY_OP) {
+            StradaValue *a = ast_get(w, "right");
+            if (up) strada_hash_set(up->value.hv, "left", a);
+            else strada_hash_set(as->value.hv, "value", a);
+            strada_hash_set_take(as->value.hv, "op", strada_new_str(".="));
+            return;
+        }
+        up = w;
+        w = l;
+    }
+}
 
 /* the value of `$g = VALUE` for a typed global: as for a local variable */
 static void compile_typed_global_rhs(CompCtx *ctx, int type, StradaValue *value) {
@@ -3168,16 +3194,20 @@ static void compile_hash_init_expr_inner(CompCtx *ctx, StradaValue *node, Strada
                             vm_chunk_emit(ctx->chunk, OP_HASH_SET);
                         }
                     }
-                } else if (ei + 1 < elem_count) {
+                } else {
+                    /* (an odd list: the last key gets undef, as in Perl) */
+                    int has_v = ei + 1 < elem_count;
                     vm_chunk_emit(ctx->chunk, OP_DUP);
                     size_t kidx = 0;
                     if (try_const_str_key(ctx, elem, &kidx)) {
-                        compile_expr(ctx, ast_arr_get(elems, ei + 1));
+                        if (has_v) compile_expr(ctx, ast_arr_get(elems, ei + 1));
+                        else vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
                         vm_chunk_emit(ctx->chunk, OP_HASH_SET_CONST);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)kidx);
                     } else {
                         compile_expr(ctx, elem);
-                        compile_expr(ctx, ast_arr_get(elems, ei + 1));
+                        if (has_v) compile_expr(ctx, ast_arr_get(elems, ei + 1));
+                        else vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
                         vm_chunk_emit(ctx->chunk, OP_HASH_SET);
                     }
                     ei++;
@@ -6525,7 +6555,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
         /* a builtin with an argument missing, as compiled code reports it
          * (it was "Undefined function" when the call ran) */
-        if (g_vm_whole_program && name && (bare_bi || strchr(name, ':')) && argc < 8) {
+        if (g_vm_check_calls && name && (bare_bi || strchr(name, ':')) && argc < 8) {
             int bmin = vm_builtin_min_args(name);
             if (argc < bmin && resolve_vm_func_idx(ctx, bare_bi ? "" : name) < 0) {
                 int spread = 0;
@@ -8565,7 +8595,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
-        if (g_vm_whole_program && callee->arity_known && !callee->has_variadic && argc > callee->fixed_param_count && callee->name) {
+        if (g_vm_check_calls && callee->arity_known && !callee->has_variadic && argc > callee->fixed_param_count && callee->name) {
             /* compiled Semantic: "too many arguments" (the VM used to drop
              * the extras, so sum(1, 2, 3) into `array @n` returned 0) */
             fprintf(stderr, "VM compile error (line %d): too many arguments to '%s': expected %d, got %d\n",
@@ -9114,9 +9144,41 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             int r_slot = ctx_get_or_add_local(ctx, rbuf, '$');
             int v_slot = ctx_get_or_add_local(ctx, vbuf, '$');
 
+            int sr_app = g_void_assign && ast_deref(node) == g_void_assign && strcmp(op, ".=") == 0
+                && !g_vm_uses_tie && !g_prog_has_overloads;
+            g_void_assign = NULL;
             compile_expr(ctx, ref_node);
             emit_reset_store_local(ctx, r_slot);
 
+            if (sr_app) {
+                /* the text grows in place; the right side runs before the
+                 * target is read (Perl) */
+                compile_expr(ctx, value);
+                emit_reset_store_local(ctx, v_slot);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_SREF_APPEND);
+                vm_chunk_emit(ctx->chunk, 2);
+                vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                size_t sr_done = emit_patch_u16(ctx);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
+                vm_chunk_emit(ctx->chunk, OP_DEREF_SCALAR);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
+                vm_chunk_emit(ctx->chunk, OP_CONCAT);
+                vm_chunk_emit(ctx->chunk, OP_STORE_SREF);
+                vm_chunk_emit(ctx->chunk, OP_POP);
+                patch_u16(ctx, sr_done, (uint16_t)ctx->chunk->code_len);
+                vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+                ctx->assign_depth--;
+                break;
+            }
             if (is_shortcircuit_assign(op)) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
@@ -9795,6 +9857,19 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_ARRAY_GET);
                 vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
             }
+        }
+        if (ast_int(node, "list_slice") == 1) {
+            /* (LIST)[i]: nothing when the list is empty (Perl) */
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
+            vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);
+            vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+            size_t ls_some = emit_patch_u16(ctx);
+            vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
+            vm_chunk_emit_u32(ctx->chunk, 1);
+            vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
+            vm_chunk_emit_u16(ctx->chunk, (uint16_t)res_slot2);
+            patch_u16(ctx, ls_some, (uint16_t)ctx->chunk->code_len);
         }
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)res_slot2);
@@ -10619,6 +10694,10 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
             }
         } else if (etype == NI_ASSIGN) {
             StradaValue *t = ast_deref(ast_get(expr, "target"));
+            if (ast_int(expr, "self_cat") == 1 && !g_vm_uses_tie && !g_prog_has_overloads && t && !STRADA_IS_TAGGED_INT(t) &&
+                strcmp(ast_str(expr, "op"), "=") == 0 &&
+                !((int)ast_int(t, "type") == NI_VARIABLE && ctx_find_local_sigil(ctx, ast_str(t, "name"), '$') >= 0))
+                vm_self_cat_to_append(expr);
             const char *op = ast_str(expr, "op");
             if (t && !STRADA_IS_TAGGED_INT(t) && (int)ast_int(t, "type") == NI_VARIABLE &&
                 !is_shortcircuit_assign(op)) {
@@ -11581,8 +11660,9 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             else emit_scalar_type_coerce(ctx, ret_type);
             if (ret_type == AST_TYPE_ARRAY) emit_array_fn_ret(ctx, rform);
             if (ret_type == AST_TYPE_HASH_RET) {
-                /* a `hash` function called as a list item gives its pairs */
-                emit_push_int(ctx->chunk, 3);
+                /* a `hash` function called as a list item gives its pairs,
+                 * and the hash itself where one value is wanted */
+                emit_push_int(ctx->chunk, 9);
                 vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                 vm_chunk_emit_u16(ctx->chunk, BUILTIN_RET_LIST);
                 vm_chunk_emit(ctx->chunk, 2);
@@ -13740,6 +13820,10 @@ VMProgram *vm_compile_program(StradaValue *ast) {
 
     StradaValue *funcs = ast_get(ast, "functions");
     int func_count = (int)ast_int(ast, "function_count");
+    g_vm_check_calls = g_vm_whole_program || g_vm_eval_checks;
+    for (int i = 0; g_vm_eval_checks && i < func_count; i++) {
+        if (strstr(ast_str(ast_arr_get(funcs, i), "name"), "__strada_eval_top_start__")) g_vm_check_calls = 0;
+    }
     g_vm_ast_funcs = funcs;
     g_vm_ast_func_count = func_count;
     g_vm_ctor_inline_off = vm_ast_has_new_modifier(ast);
@@ -14106,6 +14190,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     for (int i = 0; i < func_count; i++) {
         StradaValue *func = ast_arr_get(funcs, i);
         const char *fname = ast_str(func, "name");
+        if (g_vm_eval_checks && strstr(fname, "__strada_eval_top_start__")) g_vm_check_calls = 1;
 
         if (strcmp(fname, "main") != 0 && !vm_is_redundant_extern_decl(funcs, func_count, func)) {
             total_errors += compile_function(prog, func);

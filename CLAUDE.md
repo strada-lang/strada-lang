@@ -3282,7 +3282,7 @@ compiler:
   - **Arguments.** A call as an argument of a user call is made in list context and passed as it came back: a variadic function flattens it; a method or closure that takes a list gets it spread (`method_cand_mask` + `strada_pack_args_cand`, which looks at the values; `strada_method_call_cs_sp` keeps the call-site cache when nothing turned out to be a list; closures: `strada_closure_call_lists`, also for `$f->(@a)`, which used to pass the array whole); a fixed parameter receives it whole (kept: Perl would flatten it into `@_`).
   - **VM: the callee decides by its frame's call context.** A list-form return compiles to `BUILTIN_RET_LIST(v, kind[, tail])`: a scalar caller gets the count / last item / undef; a list caller gets the list, noted in `VM.list_ret` (an array `return $ref` hands back looks the same). A call in a list position is compiled with `OP_SET_CALL_CTX 1` (`uc_ctx`/`uc_list`/`uc_arg` on the node, hook at the top of `compile_expr`; `uc_pass` = 255, inherit, for `return f()`) and its result goes through `BUILTIN_UCALL_ITEM` (list item; the peephole in `vm_chunk_emit` fuses `UCALL_ITEM` + `OP_ARRAY_EXTEND` into `BUILTIN_UCALL_APPEND`, which pushes a single value without a temporary array), `BUILTIN_UCALL_ARRAY` (`compile_ucall_as_list`: array initializers, foreach, destructuring, map/grep/sort input), `BUILTIN_UCALL_ARG` (an argument of a function) or `BUILTIN_UCALL_IS` (an argument of a method or closure: joins the spread mask; `BUILTIN_CLOSURE_ARGS_FLAT`). One-value returns emit nothing. Functions declared `array` / `hash` use `BUILTIN_RET_LIST` for every return. `vm_ucall_kind` mirrors `cg_ucall_kind`; a name that resolved to a function but compiled as a builtin is detected by `ucall_end`. Tied `SPLICE` is called in list context.
   - **Superseded 2026-12-12** for arguments: see "Perl argument passing" under Variadic Functions and Spread (every call flattens its arguments; `array @p` / `hash %p` are slurpy).
-  - **Kept, on purpose**: (the first item is no longer true, see the line above) a fixed parameter (`scalar $x`, `array @a`) receives a list argument whole; a function declared `array` that returns a reference still returns that array's list; `my %h = f()` accepts a hash reference; a bare hash from `return %h` read as a scalar stays the hash (Perl: a count); falling off the end of a function returns undef (one item in a list), not the value of the last statement; `return (a, f())` read as a scalar gives the last element, not f in scalar context.
+  - **Kept, on purpose**: (the first item is no longer true, see the line above) a fixed parameter (`scalar $x`, `array @a`) receives a list argument whole; a function declared `array` that returns a reference still returns that array's list; `my %h = f()` accepts a hash reference; a bare hash from `return %h` read as a scalar is its count since 2026-12-27, but stays the hash when the function is declared `hash`; falling off the end of a function returns undef (one item in a list), not the value of the last statement; `return (a, f())` read as a scalar gives the last element, not f in scalar context.
   - **Cost** (instruction counts against e718a46, the commit before this work): about 5 instructions per dynamic call in scalar context (the callee's and the caller's type checks); functions declared int/num/str, never-list functions and their callers are unchanged; bench_closures +2.6%, bench_oop +1.5%, every other benchmark within 0.3%. As first pushed (b942d9b) a call returning a reference into a list built a temporary one-item array: bench_binary_trees +131% compiled and 4x in the VM, fixed the same day. VM: a loop of nothing but `[ $o->m(), $o->m() ]` is about 1.35x slower than before. Run the benchmarks against a baseline worktree before pushing a change to call or return paths.
   - **Old objects**: the entry points the 70b665c..ae9f7ba compilers emitted (`strada_method_call_lst`, `strada_ret_list_arm`, ...) remain as plain-call stubs. An object built by an older compiler returns un-normalized values: its `return @x` arrives as a reference and is read as one value by a new caller. Rebuild libraries.
   - Tests: `t/return_rules_test/run.sh` (778 cases generated with their Perl twins; expected output is Perl 5.38's; compiled, VM, VM without JIT), `t/bugfix_tests/method_call_in_list_flattens.strada`, `method_call_scalar_and_args.strada`, `array_call_in_scalar_is_count.strada`, `list_result_is_copied.strada`, `examples/test_array_from_scalar_call.strada`.
@@ -5272,8 +5272,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `VMStrBuf` whose `shared` flag is clear; whatever reads the value sets
       the flag (`vm_val_copy`, the element loads). A new way of reading a
       string without either must set it:
-      `append_never_changes_a_copy` tries 339 ways. `$$r .= x` and
-      `$h{k} = $h{k} . x` still copy.
+      `append_never_changes_a_copy` tries 339 ways. (`$$r .= x` and
+      `$h{k} = $h{k} . x` too since the sixteenth commit.)
     - **VM**: a function defined twice is a compile error, and so is a
       builtin's missing argument (`interpreter/vm_builtin_min_args.inc`,
       written by `tools/gen_builtin_min_args.py`: run it after adding a
@@ -5312,6 +5312,36 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     does and packs them only when one came back as a list
     (`BUILTIN_ARGS_PACK`, functions with fixed parameters): about 1950 ->
     850 instructions. Test: `vm_call_argument_direct`.
+  - **Sixteenth commit (2026-12-27).**
+    - **Three Perl rules, both backends.** `return %h` read as one value is
+      the number of keys. A function DECLARED `hash` still gives the hash
+      (`my $res = LWP::get(...)`): compiled `strada_ret_hash` marks it
+      (`STRADA_SVf_HASH_DECL`, cleared by `strada_ret_list`), VM
+      `BUILTIN_RET_LIST` kind 9. A slice of an empty list is empty
+      (`list_slice` on the node, `(@a)[0]` included; `@a[0]` is not one).
+      The last key of an odd list gets undef in every hash initializer
+      (`ast_hash_one_value` for `my %h = ("z")`); `hash %p` parameters still
+      throw. Test: `hash_return_odd_list_empty_slice`.
+      A builtin's hash passed on (`return core::stat($p);`) is one value
+      (`strada_ret_builtin`). A closure run by a thread, a task or a host has
+      no caller context (VM `call_context` 3): its list comes back whole, as
+      compiled. Test: `await_returned_list`.
+    - **Appends in place everywhere.** Compiled: `our` variables
+      (`strada_global_append_cstr`) and `$$r` (`strada_deref_append`,
+      element references included). VM: `$$r` (`BUILTIN_SREF_APPEND`). Both:
+      `X = X . A . B;` on a package variable, element or `$$r` is
+      `X .= A . B;` (`ast_mark_self_cat` marks it, `self_cat_to_append` /
+      `vm_self_cat_to_append` rewrite it; quiet operands only, not with tie
+      or overloads). Only statements: `my $y = ($g .= "x")` copies. In the VM
+      an element and a reference to it hold one unshared text; whatever
+      takes the element out of its container must mark it shared
+      (`vm_elem_refs_moved`, `vm_sref_elem_readsync`). Test:
+      `append_through_refs_and_globals`.
+    - **REPL and eval check calls** as a program file does (wrong argument
+      counts, private methods, a function defined twice in one input).
+      `g_vm_check_calls` is off for the functions of earlier inputs, which
+      are compiled again each time and may call something redefined since.
+      Tests: `eval_reports_call_errors`, `repl_call_errors`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

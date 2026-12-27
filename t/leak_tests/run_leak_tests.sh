@@ -278,6 +278,7 @@ TESTS=(
     "test_pdf"
     "test_regex_objects"
     "test_net_markup_modules"
+    "test_append_and_hash_returns"
     "test_http_server_cannoli"
     "test_function_attributes"
     "test_operand_hold_throw"

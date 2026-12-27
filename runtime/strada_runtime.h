@@ -190,6 +190,7 @@ static inline int64_t strada_floored_mod(int64_t a, int64_t b) {
 #define STRADA_SVf_ELEM_REF     ((uint16_t)(1u << 14)) /* STRADA_REF (shares the bit of the ARRAY-only SPREAD_ARGS): made by \\$a[i] / \\$h{k}; the runtime knows its container and position (elem_ref_sync) */
 #define STRADA_SVf_SPREAD_ARGS  ((uint16_t)(1u << 14)) /* ARRAY: a method-argument pack; a spread mask (tagged int) sits after its last element */
 #define STRADA_SVf_LIST_LAST    ((uint16_t)(1u << 15)) /* ARRAY: the result of `return (a, b, c)`: a scalar caller takes its last item (strada_ucall_scalar) */
+#define STRADA_SVf_HASH_DECL    ((uint16_t)(1u << 15)) /* HASH (shares the bit of the ARRAY-only LIST_LAST): the result of a function declared `hash`: a scalar caller takes the hash, not its count */
 #define STRADA_SVf_LIST_TAIL    ((uint16_t)(1u << 5))  /* ARRAY (shares the bit of the INT-only STRADA_SVf_UV): with LIST_LAST, the scalar value is the tagged integer in the slot after the last element */
 #define STRADA_SVf_CC_COLOR_SHIFT 11
 #define STRADA_SVf_CC_COLOR_MASK ((uint16_t)(7u << 11))
@@ -1040,6 +1041,7 @@ void strada_print2(StradaValue *a, StradaValue *b, int newline);   /* print/say(
 void strada_print_list(StradaValue *first, StradaValue *rest, int newline);
 void strada_printf_list(StradaValue *all);  /* printf(LIST): optional leading filehandle */
 StradaHash *strada_hash_iter_reset(StradaHash *hv);  /* keys()/values(): reset each() */
+void strada_list_slice_end(StradaValue *res, StradaArray *src);
 StradaValue *strada_scalar_ctx(StradaValue *sv);   /* scalar(X): count of an array/aref, else X */
 int64_t strada_num_to_i64_sat(double d);  /* NaN -> 0, out of range saturates */
 /* `my int $n; $n += EXPR` with an untyped EXPR: an integer value is
@@ -1244,6 +1246,8 @@ char* strada_concat_free(char *a, char *b);  /* Concat and free inputs (avoids l
 StradaValue* strada_concat_sv(StradaValue *a, StradaValue *b);  /* Fast concat on StradaValues */
 StradaValue* strada_concat_inplace(StradaValue *a, StradaValue *b);  /* In-place concat: consumes a, borrows b */
 StradaValue* strada_concat_inplace_cstr(StradaValue *a, const char *str_b, size_t len_b);  /* In-place concat with C string literal */
+void strada_global_append_cstr(const char *name, StradaValue *b);   /* `our $x; $x .= b;` */
+void strada_deref_append(StradaValue *ref, StradaValue *b);          /* `$$ref .= b;` */
 StradaValue* strada_concat_slot_inplace(StradaValue **slot, StradaValue *b);  /* Slot-aware in-place concat: consumes *slot only after hook-safe eval */
 StradaValue* strada_concat_slot_inplace_cstr(StradaValue **slot, const char *str_b, size_t len_b);  /* Slot-aware in-place concat with C string literal */
 size_t strada_length(const char *s);      /* Returns character count (UTF-8 codepoints) */
@@ -2197,6 +2201,7 @@ void strada_args_mark_spread(StradaValue *args, uint64_t mask);
 StradaValue* strada_method_call_cs_sp(StradaValue *obj, const char *method, StradaValue *args, unsigned int method_hash, StradaCallSite *cs);
 StradaValue* strada_empty_ret(void);
 StradaValue* strada_ret_list(StradaValue *v, int comma);
+StradaValue* strada_ret_hash(StradaValue *v);
 StradaValue* strada_ret_array(StradaValue *v, int comma);
 StradaValue* strada_ret_list_tail(StradaValue *v, StradaValue *tail);
 StradaValue* strada_ret_scalar_slow(StradaValue *v);
@@ -3221,8 +3226,14 @@ static inline StradaValue* strada_ret_scalar(StradaValue *v) {
         return strada_ret_scalar_slow(v);
     return v;
 }
+/* `return core::stat($p);`: a builtin's hash is one value, the hash itself */
+static inline StradaValue* strada_ret_builtin(StradaValue *v) {
+    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_HASH, 0) && !(v->flags & STRADA_SVf_IMMORTAL))
+        v->flags |= STRADA_SVf_HASH_DECL;
+    return v;
+}
 static inline StradaValue* strada_ucall_scalar(StradaValue *v) {
-    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_ARRAY, 0))
+    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && (v->type == STRADA_ARRAY || v->type == STRADA_HASH), 0))
         return strada_ucall_scalar_slow(v);
     return v;
 }

@@ -1,0 +1,32 @@
+# EXPECT: 300 301|301 303|303 303 606|300 123 123 123|3P 3E q|78D 789|12D 129|b1 12 23|300 301 303|606|607 608|!LM|!!|300 125|xxk 301|57|z u|new+f|5|3|21|2121-21|01|Scdcd 5|1600000|
+# `.=` through a reference and on a package variable, and `X = X . Y`, append
+# in place; no copy of the text may change (checked against Perl)
+our $g = "g" x 300; our $h2 = "";
+our $o = "";
+func out($s) void { $o .= $s . "|"; }
+func ch($r) scalar { $$r = "new"; return "+f"; }
+func main() int {
+my $big = "b" x 300;
+my $s = $big; my $r = \$s; my $c = $s; $$r .= "x"; out(length($c) . " " . length($s));
+$c = $$r; $$r = $$r . "y" . "z"; out(length($c) . " " . length($s));
+my @k = ($s, $$r); $$r .= $$r; out(length($k[0]) . " " . length($k[1]) . " " . length($s));
+my @a = ($big, "q"); my $e = \$a[0]; my $e2 = \$a[0]; my $w = $a[0]; $$e .= "1"; $$e2 .= "2"; $$e = $$e . "3"; out(length($w) . " " . substr($a[0], -3) . " " . substr($$e, -3) . " " . substr($$e2, -3));
+my $p = shift(@a); $p .= "P"; $$e .= "E"; out(substr($p, -2) . " " . substr($$e, -2) . " " . $a[0]);
+my %h = (k => $big); my $he = \$h{"k"}; $$he .= "7"; $$he .= "8"; my $d = delete($h{"k"}); $d .= "D"; $$he .= "9"; out(substr($d, -3) . " " . substr($$he, -3));
+@a = ($big); $e = \$a[0]; $$e .= "1"; $$e .= "2"; my $po = pop(@a); $po .= "D"; $$e .= "9"; out(substr($po, -3) . " " . substr($$e, -3));
+@a = ($big); $e = \$a[0]; $$e .= "1"; my @cp = @a; $$e .= "2"; my ($v) = @a; $$e .= "3"; out(substr($cp[0], -2) . " " . substr($v, -2) . " " . substr($a[0], -2));
+$c = $g; $g .= "x"; my $c2 = $g; $g = $g . "y" . 5; out(length($c) . " " . length($c2) . " " . length($g)); $g .= $g; out(length($g));
+my $gr = \$g; $$gr .= "!"; $c = $g; $$gr .= "!"; out(length($c) . " " . length($g));
+{ local $g = $g . "L"; $g .= "M"; out(substr($g, -3)); } out(substr($g, -2));
+%h = (a => $big, n => 5); $c = $h{"a"}; $h{"a"} = $h{"a"} . "1"; my $hr = \%h; $hr->{"a"} = $hr->{"a"} . "2" . $hr->{"n"}; out(length($c) . " " . substr($h{"a"}, -3));
+@a = ("x", $big); my $i = 1; $a[$i] = $a[$i] . $a[0]; $a[$i - 1] = $a[$i - 1] . $a[$i - 1] . "k"; out($a[0] . " " . length($a[1]));
+$h{"n"} = $h{"n"} . 6; out($h{"n"} + 1); my $u; $h{"zz"} = $h{"zz"} . "z"; $r = \$u; $$r .= "u"; $h2 .= undef; out($h{"zz"} . " " . $u);
+$s = "old"; $r = \$s; $$r .= ch($r); out($s);
+$s = "caf\x{e9}"; $r = \$s; $$r .= "\x{263a}"; out(length($s)); $g = "a"; $g .= "\x{263a}"; $g .= "\x{e9}"; out(length($g));
+$h{"a"} = "1"; $h{"b"} = "2"; $h{"a"} = $h{"b"} . $h{"a"}; out($h{"a"}); $h{"a"} = $h{"a"} . $h{"a"} . "-" . $h{"a"}; out($h{"a"}); my %deep; $deep{"x"}{"y"} = "0"; $deep{"x"}{"y"} = $deep{"x"}{"y"} . "1"; out($deep{"x"}{"y"});
+my $cl = func () { $s .= "c"; $g .= "c"; $$r .= "d"; }; $s = "S"; $cl->(); $cl->(); out($s . " " . length($g));
+# 100000 appends to each: a copy per append would take minutes
+our @q = (""); my %t = (k => ""); my @l = (""); my $tr = \%t; my $el = \$l[0]; my $sc = ""; my $sr = \$sc; $g = "";
+for (my int $n = 0; $n < 100000; $n++) { $g .= "ab"; $g = $g . "cd"; $$sr .= "ab"; $$sr = $$sr . "c" . "d"; $t{"k"} = $t{"k"} . "ab"; $tr->{"k"} = $tr->{"k"} . "cd"; $l[0] = $l[0] . "ab"; $$el .= "cd"; }
+out(length($g) + length($sc) + length($t{"k"}) + length($l[0]));
+say($o); return 0; }

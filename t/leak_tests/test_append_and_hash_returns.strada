@@ -1,0 +1,28 @@
+# In-place appends on package variables, references and elements, the count
+# of a returned hash, odd lists and slices of empty lists; also with a throw
+# from the right side
+our $g = ""; our %cfg = (a => "1", b => "2");
+func boom($x) str { if ($x == 1) { throw "boom"; } return "t" . $x; }
+func all_h() scalar { return %cfg; }
+func fresh() scalar { my %l = (x => "1" . "2", y => [1, 2]); return %l; }
+func decl() hash { my %l = (x => "1" . "2", y => [1, 2]); return %l; }
+func none() scalar { return; }
+func round_trip(int $n) void {
+    my $s = "s" . $n; my $r = \$s; my %h = (k => "v" . $n); my @a = ("e" . $n); my $e = \$a[0]; my $hr = \%h;
+    my $keep = $s; my $k2 = $g;
+    $g .= "x" . $n; $g = $g . "y" . $n; $$r .= boom($n + 5); $$r = $$r . "z"; $$r .= $$r;
+    $$e .= "q" . $n; $$e = $$e . "w"; $h{"k"} = $h{"k"} . "a" . $n; $hr->{"k"} = $hr->{"k"} . $s;
+    try { $g .= boom(1); } catch ($x) { }
+    try { $$r .= boom(1); } catch ($x) { }
+    try { $$e .= boom(1); } catch ($x) { }
+    my $c = all_h() + fresh(); my $c2 = decl(); my %c3 = decl(); my %c4 = fresh();
+    my %o = ("a" . $n, 1, "b" . $n); my @odd = (1, "2" . $n, "3" . $n); %o = @odd; my $ho = { @odd };
+    my @sl = (none())[0]; @sl = (none())[0, 1]; @sl = (1, (none())[0], "x" . $n); my $one = (none())[0]; @sl = (@odd)[1, 7];
+    my %single = ("z" . $n);
+    $g = substr($g, 0, 10); $keep .= $k2;
+}
+func main() int {
+    for (my int $i = 0; $i < 50; $i++) { round_trip($i); }
+    say(length($g));
+    return 0;
+}

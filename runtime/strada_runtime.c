@@ -30145,6 +30145,60 @@ StradaValue* strada_deref(StradaValue *ref) {
     return ref;
 }
 
+/* The value a `\$a[i]` / `\$h{k}` reference stands for, when the reference
+ * and the element are its only holders. */
+static __attribute__((noinline, cold)) StradaValue *elem_ref_sole(StradaValue *r) {
+    elem_ref_sync(r);
+    StradaValue *v = r->value.rv;
+    if (!v || STRADA_IS_TAGGED_INT(v) || v->refcount != 2) return NULL;
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(r);
+    ElemRefEnt e;
+    if (ep) e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    if (!ep || !e.cont || STRADA_IS_TAGGED_INT(e.cont) || e.cont->meta) return NULL;
+    StradaValue *cur = NULL;
+    if (e.cont->type == STRADA_ARRAY && !e.key) {
+        StradaArray *av = e.cont->value.av;
+        if (!av || STRADA_AV_DYING(av) || e.idx < 0 || (size_t)e.idx >= av->size) return NULL;
+        cur = av->elements[av->head + e.idx];
+    } else if (e.cont->type == STRADA_HASH && e.key && e.cont->value.hv && strada_hash_exists_sv(e.cont->value.hv, e.key)) {
+        cur = strada_hash_get_sv(e.cont->value.hv, e.key);
+    }
+    return cur == v ? v : NULL;
+}
+
+/* `$$ref .= b;`: in place when the text belongs to the variable alone. */
+void strada_deref_append(StradaValue *ref, StradaValue *b) {
+    if (ref && !STRADA_IS_TAGGED_INT(ref) && ref->type == STRADA_REF && strada_sv_is_hookfree_str_src(b)) {
+        if (strada_is_slot_ref(ref)) {
+            StradaValue **slot = (StradaValue**)ref->value.ptr;
+            if (slot && strada_sv_is_exclusive_str(*slot)) { strada_concat_slot_inplace(slot, b); return; }
+        } else {
+            /* (strada_deref_set writes into the target too, whoever else
+             * refers to it; only a value shared as TEXT must be copied) */
+            StradaValue *t = (ref->flags & STRADA_SVf_ELEM_REF) ? elem_ref_sole(ref) : ref->value.rv;
+            if (t && !STRADA_IS_TAGGED_INT(t) && t->type == STRADA_STR && t->value.pv && !t->meta
+                && !STRADA_SV_IS_NONRC(t) && !ARENA_OWNS(t) && SS_FROM_PV(t->value.pv)->refcount == 1) {
+                char buf_b[32];
+                size_t len_b = 0;
+                int b_utf8 = 0;
+                const char *str_b = strada_extract_hookfree_bytes(b, buf_b, sizeof(buf_b), &len_b, &b_utf8);
+                uint16_t b_flags = STRADA_STR_IS_ASCII(t) ? strada_detect_ascii_flag(str_b, len_b) : 0;
+                strada_str_append_in_place(t, str_b, len_b, (t == b), b_flags, b_utf8);
+                return;
+            }
+        }
+    }
+    int cmark = strada_cleanup_mark();
+    StradaValue *old = strada_deref(ref);
+    strada_cleanup_push(old);
+    StradaValue *res = strada_concat_sv(old, b);
+    strada_cleanup_push(res);
+    strada_deref_set(ref, res);
+    strada_cleanup_drain_to(cmark);
+}
+
 StradaValue* strada_deref_set(StradaValue *ref, StradaValue *new_value) {
     /* Set value through a scalar reference: deref_set($ref, $value) */
     if (!ref || STRADA_IS_TAGGED_INT(ref) || ref->type != STRADA_REF)
@@ -31021,9 +31075,10 @@ StradaValue* strada_hash_from_flat_array(StradaValue *arr) {
     }
 
     /* Iterate in pairs: [0]=key, [1]=val, [2]=key, [3]=val, ... */
-    for (size_t i = 0; i + 1 < src->size; i += 2) {
+    /* (an odd list: the last key gets undef, as in Perl) */
+    for (size_t i = 0; i < src->size; i += 2) {
         StradaValue *key = src->elements[src->head + i];
-        StradaValue *val = src->elements[src->head + i + 1];
+        StradaValue *val = i + 1 < src->size ? src->elements[src->head + i + 1] : strada_undef_static();
 
         if (key) {
             /* strada_hash_set_sv already calls strada_incref on the value */
@@ -35528,7 +35583,18 @@ StradaValue* strada_ret_list(StradaValue *v, int comma) {
         if (comma == 2) return v;   /* `return f();`: what f's list is to a scalar caller stays */
         if (comma && v->refcount == 1) v->flags |= STRADA_SVf_LIST_LAST;
         else v->flags &= (uint16_t)~(STRADA_SVf_LIST_LAST | STRADA_SVf_LIST_TAIL);
+    } else if (v->type == STRADA_HASH && !(v->flags & STRADA_SVf_IMMORTAL)) {
+        v->flags &= (uint16_t)~STRADA_SVf_HASH_DECL;
     }
+    return v;
+}
+
+/* Every return of a function declared `hash`: as `return %h`, and marked,
+ * because that declaration means a scalar caller gets the hash itself
+ * (`my $res = LWP::get($url)`) where Perl's `return %h` gives a count. */
+StradaValue* strada_ret_hash(StradaValue *v) {
+    v = strada_ret_list(v, 0);
+    if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_HASH && !(v->flags & STRADA_SVf_IMMORTAL)) v->flags |= STRADA_SVf_HASH_DECL;
     return v;
 }
 
@@ -35592,8 +35658,25 @@ StradaValue* strada_ucall_item_slow(StradaValue *v) {
 }
 
 /* A call where one value is wanted: the count of a list, the last item of
- * a comma list. A hash stays a hash. */
+ * a comma list, the number of keys of a hash (a function declared `hash`
+ * gives the hash: strada_ret_hash). */
 StradaValue* strada_ucall_scalar_slow(StradaValue *v) {
+    if (v->type == STRADA_HASH) {
+        if (SV_BLESSED(v) || (v->flags & STRADA_SVf_IMMORTAL)) return v;
+        if (v->flags & STRADA_SVf_HASH_DECL) {
+            v->flags &= (uint16_t)~STRADA_SVf_HASH_DECL;
+            return v;
+        }
+        strada_cleanup_push(v);
+        int64_t n = v->value.hv ? (int64_t)v->value.hv->num_entries : 0;
+        if (v->meta && v->meta->is_tied) {
+            StradaValue *flat = strada_hash_to_flat_array(v);
+            n = (int64_t)(flat->value.av->size / 2);
+            strada_decref(flat);
+        }
+        strada_cleanup_pop_decref(v);
+        return strada_new_int(n);
+    }
     if (v->type != STRADA_ARRAY || SV_BLESSED(v) || !v->value.av) return v;
     StradaArray *av = v->value.av;
     StradaValue *res;
@@ -39851,6 +39934,29 @@ void strada_global_set_int_cstr(const char *name, StradaValue *val) {
 
 void strada_global_set_num_cstr(const char *name, StradaValue *val) {
     strada_global_set_cstr(name, strada_num_value_take(val));
+}
+
+/* `$x .= b;` on a package variable: in place when the registry is the only
+ * holder of the text. */
+void strada_global_append_cstr(const char *name, StradaValue *b) {
+    strada_global_init();
+    if (!name) name = "";
+    if (strada_sv_is_hookfree_str_src(b)) {
+        int _lk = strada_threading_active;
+        if (_lk) pthread_mutex_lock(&strada_global_registry_mutex);
+        StradaGlobalCellEntry *ce = global_cell_find_locked(name);
+        StradaValue *cur = ce ? *ce->cell_slot : strada_hash_get(strada_global_registry, name);
+        int done = strada_sv_is_exclusive_str(cur);
+        if (done) strada_concat_slot_inplace(&cur, b);   /* (the value stays the same one) */
+        if (_lk) pthread_mutex_unlock(&strada_global_registry_mutex);
+        if (done) return;
+    }
+    int cmark = strada_cleanup_mark();
+    StradaValue *old = strada_global_get_cstr(name);
+    strada_cleanup_push(old);
+    StradaValue *res = strada_concat_sv(old, b);
+    strada_cleanup_drain_to(cmark);
+    strada_global_set_cstr(name, res);
 }
 
 void strada_global_set_cstr(const char *name, StradaValue *val) {
@@ -44939,6 +45045,12 @@ StradaHash *strada_hash_iter_reset(StradaHash *hv) {
 /* scalar(EXPR) for a scalar-shaped operand: an array (or array reference --
  * the long-standing Strada idiom scalar($aref)) gives its element count,
  * anything else is its own value. Returns an owned value. */
+/* (LIST)[i]: a slice of an empty list is the empty list (Perl). */
+void strada_list_slice_end(StradaValue *res, StradaArray *src) {
+    if (src && src->size > 0) return;
+    while (res->value.av->size > 0) strada_decref(strada_array_pop(res->value.av));
+}
+
 StradaValue *strada_scalar_ctx(StradaValue *sv) {
     if (sv && !STRADA_IS_TAGGED_INT(sv) && strada_sv_is_array_or_aref(sv)) {
         StradaArray *av = strada_deref_array(sv);

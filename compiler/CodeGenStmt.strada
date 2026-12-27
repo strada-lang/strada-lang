@@ -821,7 +821,7 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
     }
     if ($rn_kind == 3) {
         # declared `hash`
-        return "strada_ret_list(" . $rv . ", 0)";
+        return "strada_ret_hash(" . $rv . ")";
     }
     # scalar (the default) or dynamic: by the form of the return
     if ($rn_form == 8) { return "(strada_decref(" . $rv . "), strada_empty_ret())"; }
@@ -845,7 +845,12 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         }
     }
     if ($rn_form == 1 || $rn_form == 2 || $rn_form == 3) { return "strada_ret_list(" . $rv . ", " . $rn_comma . ")"; }
-    if ($rn_form == 4 || $rn_form == 5 || $rn_form == 7) { return ""; }
+    if ($rn_form == 5 || ($rn_form == 4 && cg_ucall_kind($cg, $rn_val) == 0)) {
+        # a builtin (a branch of ?: that is a user call was read as one value)
+        if (expr_is_int_typed($cg, $rn_val) == 1 || expr_is_num_typed($cg, $rn_val) == 1) { return ""; }
+        return "strada_ret_builtin(" . $rv . ")";
+    }
+    if ($rn_form == 4 || $rn_form == 7) { return ""; }
     # one value: a literal, a number or a string cannot be a container
     if (is_valid_node($rn_val) == 1) {
         my int $rn_t = $rn_val->{"type"};

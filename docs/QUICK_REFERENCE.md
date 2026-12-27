@@ -633,6 +633,7 @@ my $lastv = (7, 8, 9);             # 9 (comma operator: last item)
 # What a call returns depends on the form of its `return` and on the context (Perl):
 #   return @list;      elements in a list, count in a scalar
 #   return (a, b, c);  elements in a list, the last item in a scalar
+#   return %h;         pairs in a list, the number of keys in a scalar (declared `hash`: the hash)
 #   return [..]; return \@x; return $ref;   ONE value everywhere
 #   return;            the empty list (undef in a scalar);  return undef; is one item
 my $np = pair();                   # count (or last item); [pair()] keeps the list

@@ -19,8 +19,7 @@ for sv_name in http_proxy smtp_tls imap s3 sftp ftp; do
     else
         FAILED=$((FAILED + 1))
         log_fail "$sv_name" "see $sv_log"
-        if [ $VERBOSE -eq 1 ]; then
-            cat "$sv_log"
-        fi
+        # (always: the log is removed with the build directory)
+        tail -n 40 "$sv_log"
     fi
 done

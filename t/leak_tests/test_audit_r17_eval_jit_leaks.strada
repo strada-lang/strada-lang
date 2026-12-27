@@ -34,7 +34,7 @@ func main() int {
         "func zf() int { return 7; }\n" .
         "if (1) { my str \$tmp = \"leakcheck\" . \"_\"; goto DONE_G; }\n" .
         "DONE_G:\n" .
-        "my int \$z = zf(1, 2);\n" .
+        "my int \$z = zf();\n" .
         "my hash %th = (); tie(%th, \"R17LkTieH\");\n" .
         "my array @ks = keys(%th);\n" .
         "my str \$ek = \"\";\n" .

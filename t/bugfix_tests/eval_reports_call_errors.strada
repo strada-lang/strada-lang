@@ -1,0 +1,21 @@
+# EXPECT: 1:few 2:many 3:twice 4:ok 3 5:ok 4 6:many 7:ok 5 8:ok 9 9:ok 5 10:ok STILL 11:many 12:ok 3
+# eval reports a wrong argument count and a function defined twice, as a
+# program does; redefining a function in a later input stays possible
+use lib "lib"; use Eval;
+our $o = ""; our int $n = 0;
+func t(str $c) void {
+    $n++; my $m = "";
+    try { $m = "ok " . Strada::Interpreter::eval($c); }
+    catch ($e) { $m = $e =~ /too few/ ? "few" : ($e =~ /too many/ ? "many" : ($e =~ /already defined/ ? "twice" : $e)); }
+    $o .= $n . ":" . $m . " ";
+}
+func main() int {
+    t('substr("abc");'); t('uc("a", "b");'); t('func f() int { return 1; } func f() int { return 2; } f();');
+    t('func f() int { return 3; } f();'); t('func f() int { return 4; } f();');
+    t('func g($a) int { return $a; } g(1, 2);');
+    t('func g($a) int { return $a; } func h() int { return g(5); } h();');
+    t('func g() int { return 9; } g();'); t('func g($a, $b) int { return $a; } h();');
+    t('uc("still");'); t('func j() int { return uc("a", "b"); }'); t('func k(...@r) int { return scalar(@r); } k(1, 2, 3);');
+    say(trim($o));
+    return 0;
+}

@@ -1,0 +1,14 @@
+Strada Interpreter v0.3
+Type expressions or statements. Enter .help for commands, .quit to exit.
+
+strada> func f($a) int { return $a; }
+strada> f(1, 2);
+Error: <repl>:1: too many arguments to 'f': expected 1, got 2
+strada> uc("a", "b");
+Error: <repl>:1: error: too many arguments to 'uc': expected at most 1, got 2
+strada> substr("a");
+Error: <repl>:1: too few arguments to 'substr' (got 1)
+strada> func f($a) int { return 7; }
+strada> f(1);
+7
+strada> 

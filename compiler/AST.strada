@@ -1140,6 +1140,86 @@ func ast_new_grep(scalar $block, scalar $array_expr) scalar {
 }
 
 # Create assignment
+# Can this expression be evaluated earlier, later or once instead of twice
+# without anyone noticing? A literal, `$x`, an element of a variable or
+# through a reference, and + - * . over those. (Not in a program with tie or
+# overloads: who uses the answer checks that.)
+func ast_quiet_value(scalar $n, int $depth) int {
+    if (!$n || $depth > 12) { return 0; }
+    my int $qt = $n->{"type"};
+    if ($qt == NODE_INT_LITERAL() || $qt == NODE_NUM_LITERAL()) { return 1; }
+    if ($qt == NODE_STR_LITERAL()) {
+        if ($n->{"is_regex"}) { return 0; }
+        return 1;
+    }
+    if ($qt == NODE_VARIABLE()) { return 1; }
+    if ($qt == NODE_SUBSCRIPT()) { return ast_quiet_value($n->{"array"}, $depth + 1) * ast_quiet_value($n->{"index"}, $depth + 1); }
+    if ($qt == NODE_HASH_ACCESS()) { return ast_quiet_value($n->{"hash"}, $depth + 1) * ast_quiet_value($n->{"key"}, $depth + 1); }
+    if ($qt == NODE_DEREF_HASH()) { return ast_quiet_value($n->{"ref"}, $depth + 1) * ast_quiet_value($n->{"key"}, $depth + 1); }
+    if ($qt == NODE_DEREF_ARRAY()) { return ast_quiet_value($n->{"ref"}, $depth + 1) * ast_quiet_value($n->{"index"}, $depth + 1); }
+    if ($qt == NODE_DEREF_SCALAR()) {
+        if (("" . $n->{"sigil"}) ne "$") { return 0; }
+        return ast_quiet_value($n->{"ref"}, $depth + 1);
+    }
+    if ($qt == NODE_BINARY_OP()) {
+        my str $qo = "" . $n->{"op"};
+        if ($qo eq "." || $qo eq "+" || $qo eq "-" || $qo eq "*") {
+            return ast_quiet_value($n->{"left"}, $depth + 1) * ast_quiet_value($n->{"right"}, $depth + 1);
+        }
+    }
+    return 0;
+}
+
+# The same variable or element, written twice (both are quiet values)
+func ast_same_place(scalar $a, scalar $b) int {
+    if (!$a || !$b) { return 0; }
+    my int $st = $a->{"type"};
+    if ($st != $b->{"type"}) { return 0; }
+    if ($st == NODE_INT_LITERAL() || $st == NODE_NUM_LITERAL() || $st == NODE_STR_LITERAL()) {
+        if (("" . $a->{"value"}) eq ("" . $b->{"value"})) { return 1; }
+        return 0;
+    }
+    if ($st == NODE_VARIABLE()) {
+        if (("" . $a->{"name"}) eq ("" . $b->{"name"}) && ("" . $a->{"sigil"}) eq ("" . $b->{"sigil"})) { return 1; }
+        return 0;
+    }
+    if ($st == NODE_SUBSCRIPT()) { return ast_same_place($a->{"array"}, $b->{"array"}) * ast_same_place($a->{"index"}, $b->{"index"}); }
+    if ($st == NODE_HASH_ACCESS()) { return ast_same_place($a->{"hash"}, $b->{"hash"}) * ast_same_place($a->{"key"}, $b->{"key"}); }
+    if ($st == NODE_DEREF_HASH()) { return ast_same_place($a->{"ref"}, $b->{"ref"}) * ast_same_place($a->{"key"}, $b->{"key"}); }
+    if ($st == NODE_DEREF_ARRAY()) { return ast_same_place($a->{"ref"}, $b->{"ref"}) * ast_same_place($a->{"index"}, $b->{"index"}); }
+    if ($st == NODE_DEREF_SCALAR()) {
+        if (("" . $a->{"sigil"}) ne ("" . $b->{"sigil"})) { return 0; }
+        return ast_same_place($a->{"ref"}, $b->{"ref"});
+    }
+    if ($st == NODE_BINARY_OP()) {
+        if (("" . $a->{"op"}) ne ("" . $b->{"op"})) { return 0; }
+        return ast_same_place($a->{"left"}, $b->{"left"}) * ast_same_place($a->{"right"}, $b->{"right"});
+    }
+    return 0;
+}
+
+# X = X . A . B; with quiet A, B: the assignment gets `self_cat`, and both
+# backends may make it X .= A . B; (self_cat_to_append in CodeGenExpr,
+# vm_self_cat_to_append in vm_compiler.c), which appends in place instead of
+# copying X every time.
+func ast_mark_self_cat(scalar $node) void {
+    my scalar $t = $node->{"target"};
+    my scalar $v = $node->{"value"};
+    if (!$t || !$v) { return; }
+    if ($v->{"type"} != NODE_BINARY_OP() || ("" . $v->{"op"}) ne ".") { return; }
+    if ($t->{"type"} == NODE_VARIABLE() && ("" . $t->{"sigil"}) ne "$") { return; }
+    my scalar $w = $v;
+    my int $n = 0;
+    while ($w && $w->{"type"} == NODE_BINARY_OP() && ("" . $w->{"op"}) eq "." && $n < 40) {
+        if (ast_quiet_value($w->{"right"}, 0) == 0) { return; }
+        $w = $w->{"left"};
+        $n = $n + 1;
+    }
+    if (!$w || $w->{"type"} != $t->{"type"}) { return; }
+    if (ast_quiet_value($t, 0) == 0) { return; }
+    if (ast_same_place($t, $w) == 1) { $node->{"self_cat"} = 1; }
+}
+
 func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
     my scalar $node = ast_new_node(NODE_ASSIGN());
     $node->{"op"} = $op;
@@ -1159,6 +1239,10 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
                 || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()) {
                 $node->{"value"} = ast_scalar_ctx_value($node->{"value"});
             }
+            if (($asg_tt == NODE_VARIABLE() || $asg_tt == NODE_DEREF_SCALAR()) && $target->{"sigil"} eq "%") {
+                $node->{"value"} = ast_hash_one_value($node->{"value"});
+            }
+            ast_mark_self_cat($node);
         }
     }
     return $node;
@@ -1806,6 +1890,16 @@ func c_ident_reserved(str $name) int {
 # concatenation. `return "a";` or `return ("a");` from an `array` function
 # returns a one-item list (the parentheses are gone by the time a return
 # statement sees its value). Both backends use the same rule.
+# my %h = ("z"): the parentheses are gone by now; one plain value is a
+# one-item list, and its key gets undef (Perl)
+func ast_hash_one_value(scalar $n) scalar {
+    if (ast_is_plain_value($n) == 0) { return $n; }
+    my scalar $ohl = ast_new_anon_array();
+    $ohl->{"is_list"} = 1;
+    ast_add_array_elem($ohl, $n);
+    return $ohl;
+}
+
 func ast_is_plain_value(scalar $n) int {
     # (no is_valid_node here: lib/Eval links this file without Semantic)
     if (!$n) { return 0; }

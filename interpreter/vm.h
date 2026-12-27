@@ -713,6 +713,7 @@ enum {
                            * the ordinary read, concatenate and store must run */
     BUILTIN_CAPTURE_APPEND, /* (text, capture index): `$x .= text` on a captured variable */
     BUILTIN_GLOBAL_APPEND,  /* (text, key): the same on a global */
+    BUILTIN_SREF_APPEND,    /* (reference, text): `$$r .= text` */
 };
 
 /* Heap object type tag */

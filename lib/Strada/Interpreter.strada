@@ -1424,6 +1424,12 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
         my array @empty = ();
         my scalar $program = parse_program($parser, \@lib_paths, \@empty, \@empty, \@empty);
         {
+            # too many arguments to a builtin, private methods (compiled code
+            # and program files report the same)
+            my scalar $ba_errs = builtin_args_check($program, length($filename) > 0 ? $filename : "<eval-vm>");
+            if (size($ba_errs) > 0) { throw(join("\n", @{$ba_errs})); }
+        }
+        {
             my scalar $ic_list = $program->{"import_calls"};
             my int $ic_n = defined($program->{"import_call_count"}) ? $program->{"import_call_count"} : 0;
             my array @ic_keep = ();
@@ -1485,6 +1491,7 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
         my str $eval_entry_name = "__eval__";
         my int $seen_top_start = (length($g_eval_vm_decls) == 0) ? 1 : 0;
         my int $has_new_main = 0;
+        my hash %input_funcs = ();
         my int $pfi = 0;
         while ($pfi < $pfcount) {
             my scalar $pfn = $pfuncs->[$pfi];
@@ -1512,6 +1519,14 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
             } else {
                 if ($seen_top_start == 1 && $fn_name eq "main") {
                     $has_new_main = 1;
+                }
+                # Redefining a function of an earlier input is fine; two
+                # definitions in one input are a mistake.
+                if (($seen_top_start == 1 || length($g_eval_vm_decls) == 0) && !($pfn->{"is_extern"} == 1 && $pfn->{"has_body"} != 1)) {
+                    if (exists($input_funcs{$fn_name})) {
+                        throw((length($filename) > 0 ? $filename : "<eval-vm>") . ":" . $pfn->{"line"} . ": error: function '" . $fn_name . "' already defined");
+                    }
+                    $input_funcs{$fn_name} = 1;
                 }
                 $new_funcs{$fn_name} = defined($pfn->{"param_count"}) ? $pfn->{"param_count"} : 0;
             }
@@ -1558,7 +1573,10 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                         saved_fd = -1;
                     }
                 }
+                extern int g_vm_eval_checks;
+                g_vm_eval_checks = 1;
                 vprog = vm_compile_program(program);
+                g_vm_eval_checks = 0;
                 if (saved_fd >= 0) {
                     fflush(stderr);
                     dup2(saved_fd, 2);

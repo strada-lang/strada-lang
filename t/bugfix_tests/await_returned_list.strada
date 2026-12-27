@@ -1,0 +1,18 @@
+# EXPECT: ARRAY 3 ARRAY 3 HASH 2 HASH undef 7 1,2 2,4
+# await of a function that returns a list or a hash gives the container
+our %h = (a => 1, b => 2);
+async func aa() { my @l = (4, 5, 6); return @l; }
+async func ac() { return (4, 5, 6); }
+async func ag() { return %h; }
+async func ad() hash { return %h; }
+async func an() { return; }
+async func a1() { return 7; }
+func main() int {
+    my @o; my $x = await aa(); push(@o, ref($x), scalar(@{$x})); $x = await ac(); push(@o, ref($x), scalar(@{$x}));
+    $x = await ag(); push(@o, ref($x), scalar(keys(%{$x}))); $x = await ad(); push(@o, ref($x));
+    $x = await an(); push(@o, defined($x) ? "def" : "undef"); $x = await a1(); push(@o, $x);
+    my $m = async::map(func ($v) { return [$v, $v * 1]; }, [1, 2]); push(@o, $m->[0]->[0] . "," . $m->[1]->[1]);
+    my $t = thread::create(func () { my @r = (2, 4); return @r; }); $x = thread::join($t); push(@o, join(",", @{$x}));
+    say(join(" ", @o));
+    return 0;
+}

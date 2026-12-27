@@ -1411,7 +1411,13 @@ my scalar $keep = [three()];        # keep the list in a scalar
 my array @e = nothing();            # empty
 my array @u = undef1();             # 1 element (undef)
 my ($first, $second) = (three())[0, 1];   # a list slice
+my array @none = (nothing())[0];    # empty: a slice of an empty list is empty
 ```
+
+`return %h;` gives the pairs to a list or a hash (`my %c = f();`) and the
+number of keys where one value is wanted. A function declared `hash` gives
+the hash itself there: `func f() hash { ... return %h; }` with
+`my $r = f(); $r->{"k"}`. In any other function return `\%h`.
 
 A call is in list context as an item of a list, in `push`/`join`/`sprintf`/
 `say`, inside `[...]` and `{ ... }`, when assigned to an array or hash, in

@@ -945,8 +945,8 @@ static void vm_elem_refs_moved(VMArray *a, int off, int removed, int inserted) {
                     VMValue cur = a->items[sr->elem_idx];
                     if (!(VM_IS_PTR(cur) && (VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR || VM_PTR_TYPE(cur) == VM_OBJ_WEAKREF))) {
                         VMValue old = VM_AS_CELL(sr->cell)->val;
+                        VMValue nv = vm_val_copy(cur);   /* (marks a text shared from now on) */
                         if (memcmp(&old, &cur, sizeof(VMValue)) != 0) {
-                            VMValue nv = vm_val_copy(cur);
                             vm_temp_free(&old);
                             vm_dz_cell_set(sr->cell, nv);
                         }
@@ -1557,7 +1557,7 @@ static void vm_sref_elem_readsync(VMScalarRef *sr) {
         return;
     }
     VMValue old = VM_AS_CELL(sr->cell)->val;
-    if (memcmp(&old, &cur, sizeof(VMValue)) == 0) return;
+    if (memcmp(&old, &cur, sizeof(VMValue)) == 0) { (void)vm_val_copy(cur); return; }
     if (VM_IS_PTR(cur) && (VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR || VM_PTR_TYPE(cur) == VM_OBJ_WEAKREF)) return;
     VMValue nv = vm_val_copy(cur);
     vm_temp_free(&old);
@@ -7710,6 +7710,9 @@ static StradaValue *vm_foreign_call(VM *vm, VMClosure *vcl, int func_idx, int ar
     }
     vm_conv_end();
     run_vm->gc_pause--;
+    /* a task, a thread body, a host: no caller whose context could decide
+     * what a returned list is, so it comes back whole (as compiled) */
+    run_vm->pending_call_context = 3;
     VMValue vres = vcl ? vm_invoke_closure(run_vm, vcl, vargs, argc)
                        : vm_execute_call(run_vm, func_idx, vargs, argc);
     if (vargs != vargs_buf) free(vargs);
@@ -10123,13 +10126,45 @@ static __attribute__((noinline)) int vm_append_op(VM *vm, int bid, VMValue *args
         if (!VM_IS_PTR(cv) || VM_PTR_TYPE(cv) != VM_OBJ_CELL) return 0;
         return vm_append_in_place(VM_AS_CELL(cv), &VM_AS_CELL(cv)->val, args[0]);
     }
-    if (vm->is_worker_vm || vm->workers_head) return 0;
     char kb[64];
     size_t kl = 0;
-    const char *ks = vm_bytes_view(args[1], kb, sizeof(kb), &kl);
+    const char *ks;
+    VMValue text = args[0];
+    if (bid == BUILTIN_SREF_APPEND) {
+        if (!VM_IS_PTR(args[0]) || VM_PTR_TYPE(args[0]) != VM_OBJ_SREF) return 0;
+        VMScalarRef *sr = VM_AS_SREF(args[0]);
+        text = args[1];
+        if (!sr->global_name) {
+            if (!VM_IS_PTR(sr->cell) || VM_PTR_TYPE(sr->cell) != VM_OBJ_CELL) return 0;
+            VMCell *cell = VM_AS_CELL(sr->cell);
+            if (!sr->elem_mode) return vm_append_in_place(cell, &cell->val, text);
+            /* an element: it grows, and the cell takes the same value (the
+             * two stand for one variable, so the text does not become
+             * shared; it does when the element leaves its container) */
+            VMValue *loc = NULL;
+            void *cont = NULL;
+            if (!VM_IS_PTR(sr->elem_cont)) return 0;
+            if (sr->elem_mode == 1 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_ARRAY) {
+                VMArray *ea = VM_AS_ARRAY(sr->elem_cont);
+                if (VM_IS_UNDEF(ea->tied_obj) && sr->elem_idx >= 0 && sr->elem_idx < (int64_t)ea->size
+                    && !(ea->holes && ea->holes[sr->elem_idx])) { loc = &ea->items[sr->elem_idx]; cont = ea; }
+            } else if (sr->elem_mode == 2 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH && sr->elem_key) {
+                VMHash *eh = VM_AS_HASH(sr->elem_cont);
+                if (VM_IS_UNDEF(eh->tied_obj)) { loc = vm_hash_slot_ptr_n(eh, sr->elem_key, sr->elem_klen); cont = eh; }
+            }
+            if (!loc || !vm_append_in_place(cont, loc, text)) return 0;
+            vm_dz_cell_set(sr->cell, *loc);
+            return 1;
+        }
+        ks = sr->global_name;
+        kl = strlen(ks);
+    } else {
+        ks = vm_bytes_view(args[1], kb, sizeof(kb), &kl);
+    }
+    if (vm->is_worker_vm || vm->workers_head) return 0;
     VMHash *gh = vm_gh_for(vm, ks);
     VMValue *slot = gh ? vm_hash_slot_ptr_n(gh, ks, kl) : NULL;
-    return slot ? vm_append_in_place(gh, slot, args[0]) : 0;
+    return slot ? vm_append_in_place(gh, slot, text) : 0;
 }
 
 static __attribute__((noinline)) int64_t vm_elem_state_op(VMValue *args, int argc, int keeps_q) {
@@ -11505,6 +11540,10 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
              * says so: an array a `return $ref` hands back looks the same. */
             VMValue rv = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             int kind = argc >= 2 ? (int)vm_to_int(args[1]) : 1;
+            if (frame->call_context == 3) {   /* vm_foreign_call */
+                SP_PUSH(kind == 8 ? VM_UNDEF_VAL : vm_val_copy(rv));
+                break;
+            }
             int want_list = (frame->call_context != 0);
             int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY && vm_obj_class_name(rv) == NULL;
             int is_hash = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_HASH && vm_obj_class_name(rv) == NULL;
@@ -11520,7 +11559,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 break;
             }
             if (want_list) {
-                if (kind == 3 && is_hash && frame->call_context == 1) {
+                if ((kind == 3 || kind == 9) && is_hash && frame->call_context == 1) {
                     vm->stack_top = sp;
                     vm->gc_pause++;
                     VMArray *kv = vm_hash_to_flat_kv(vm, VM_AS_HASH(rv));
@@ -11538,6 +11577,20 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 if (kind == 2 && argc >= 3 && !VM_IS_UNDEF(args[2])) SP_PUSH(vm_val_copy(args[2]));   /* (a, @b): scalar(@b) */
                 else if (kind == 2) SP_PUSH(ra->size > 0 ? vm_val_copy(ra->items[ra->size - 1]) : VM_UNDEF_VAL);
                 else SP_PUSH(VM_MAKE_INT(ra->size));
+            } else if (kind == 3 && is_hash) {
+                /* `return %h`: the number of keys (kind 9, a function
+                 * declared `hash`, gives the hash) */
+                VMHash *rh = VM_AS_HASH(rv);
+                int64_t rn = rh->size;
+                if (__builtin_expect(!VM_IS_UNDEF(rh->tied_obj), 0)) {
+                    vm->stack_top = sp;
+                    vm->gc_pause++;
+                    VMArray *kv = vm_hash_to_flat_kv(vm, rh);
+                    vm->gc_pause--;
+                    stack = vm->stack; RELOAD();
+                    rn = kv ? kv->size / 2 : 0;
+                }
+                SP_PUSH(VM_MAKE_INT(rn));
             } else {
                 SP_PUSH(vm_val_copy(rv));
             }
@@ -11940,6 +11993,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         case BUILTIN_ELEM_APPEND:
         case BUILTIN_CAPTURE_APPEND:
         case BUILTIN_GLOBAL_APPEND:
+        case BUILTIN_SREF_APPEND:
             SP_PUSH(VM_MAKE_INT(vm_append_op(vm, bid, args, argc)));
             break;
         case BUILTIN_ELEM_SREF: {
@@ -14710,11 +14764,12 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         }
                     }
                 } else {
-                    for (int i = 0; i + 1 < src->size; i += 2) {
+                    /* (an odd list: the last key gets undef, as in Perl) */
+                    for (int i = 0; i < src->size; i += 2) {
                         char kbuf[256];
                         size_t klen = 0;
                         const char *k = vm_bytes_view(src->items[i], kbuf, sizeof(kbuf), &klen);
-                        vm_hash_set_n(cp, k, klen, vm_val_copy(src->items[i + 1]));
+                        vm_hash_set_n(cp, k, klen, i + 1 < src->size ? vm_val_copy(src->items[i + 1]) : VM_UNDEF_VAL);
                     }
                 }
                 SP_PUSH(VM_MAKE_PTR(cp));
