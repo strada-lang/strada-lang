@@ -5296,11 +5296,22 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     run, as a plain call's is; anything else becomes list literals
     (`sem_tern_as_lists`). A new kind of plain value belongs in both
     `tern_light_part` functions. An `f(C ? g() : "")` costs the check a
-    plain `f(g())` has (compiled about 30 instructions; the VM packs the
-    arguments). VM: `c::memcpy` / `c::memset` / `c::ptr_to_str_n` with a
+    plain `f(g())` has (about 30 instructions compiled). VM: `c::memcpy` / `c::memset` / `c::ptr_to_str_n` with a
     negative length crashed (it was SIZE_MAX); they follow the runtime
     now, results included. Tests: `ternary_call_branches_in_list`,
     `sec_ffi_lengths_and_callbacks` (now also in the VM).
+  - **Fifteenth commit (2026-12-27).** (1) `wantarray` by position: a
+    function declared int / num / str, or whose every `return` is one
+    value, saw scalar context in most lists. The parser marks the calls
+    that stand where Perl gives list context (`list_pos`;
+    `ctx_mark_program` in AST.strada, end of `parse_program`), only in a
+    program that calls `wantarray` / `wanthash` or links a unit that does;
+    both backends read it for the calls no list consumer marks. A new list
+    form must be added to `ctx_mark_walk`. Test: `wantarray_by_position`.
+    (2) VM: `f(1, $o->m())` puts its arguments on the stack as any call
+    does and packs them only when one came back as a list
+    (`BUILTIN_ARGS_PACK`, functions with fixed parameters): about 1950 ->
+    850 instructions. Test: `vm_call_argument_direct`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

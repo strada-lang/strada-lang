@@ -1925,6 +1925,156 @@ func bare_builtin_name(str $name) int {
 }
 
 # The same for a name without "::" whose builtin_max_args is already known.
+# ===== Calls written where a list is wanted =====
+# In a program that asks for its calling context (wantarray / wanthash),
+# every call that stands where Perl gives it list context gets `list_pos`.
+# Both backends read it for calls that return one value whatever the
+# context is (declared int / num / str, or every `return` one value); for
+# the others the consumer of the list already states the context.
+
+# The first argument of a builtin that takes a list there, or -1.
+func ctx_builtin_list_from(str $name) int {
+    my str $k = " " . $name . " ";
+    if (index(" say print die warn reverse sort nsort core::path_join sys::path_join ", $k) >= 0) { return 0; }
+    if (index(" push unshift join sprintf printf core::pack sys::pack ", $k) >= 0) { return 1; }
+    if ($name eq "splice") { return 3; }
+    return -1;
+}
+
+func ctx_builtin_ns(str $name) int {
+    my int $at = index($name, "::");
+    if ($at <= 0) { return 0; }
+    my str $ns = " " . substr($name, 0, $at) . " ";
+    if (index(" core sys math c async thread utf8 ", $ns) >= 0) { return 1; }
+    return 0;
+}
+
+func ctx_mark_pos(scalar $n) void {
+    if (reftype($n) ne "HASH") { return; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_CALL() || $t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL()
+        || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) {
+        $n->{"list_pos"} = 1;
+        return;
+    }
+    if ($t == NODE_TERNARY()) {
+        ctx_mark_pos($n->{"true_expr"});
+        ctx_mark_pos($n->{"false_expr"});
+        return;
+    }
+    if ($t == NODE_BINARY_OP()) {
+        my str $o = "" . $n->{"op"};
+        if ($o eq "||" || $o eq "&&" || $o eq "//") { ctx_mark_pos($n->{"right"}); }
+        return;
+    }
+    if ($t == NODE_SPREAD()) { ctx_mark_pos($n->{"target"}); }
+}
+
+func ctx_mark_items(scalar $items, int $from) void {
+    if (reftype($items) ne "ARRAY") { return; }
+    my int $i = $from;
+    my int $n = size($items);
+    while ($i < $n) {
+        ctx_mark_pos($items->[$i]);
+        $i = $i + 1;
+    }
+}
+
+func ctx_is_list_target(scalar $t) int {
+    if (reftype($t) ne "HASH") { return 0; }
+    my int $tt = $t->{"type"};
+    if ($tt == NODE_ARRAY_SLICE() || $tt == NODE_HASH_SLICE()) { return 1; }
+    if ($tt == NODE_VARIABLE() || $tt == NODE_DEREF_SCALAR()) {
+        my str $sg = "" . $t->{"sigil"};
+        if ($sg eq "@" || $sg eq "%") { return 1; }
+    }
+    return 0;
+}
+
+func ctx_mark_walk(scalar $n) void {
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $i = 0;
+        my int $cnt = size($n);
+        while ($i < $cnt) {
+            ctx_mark_walk($n->[$i]);
+            $i = $i + 1;
+        }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    if ($n->{"ctx_seen"}) { return; }
+    if (defined($n->{"type"})) {
+        my int $t = $n->{"type"};
+        if ($t == NODE_ANON_ARRAY()) { ctx_mark_items($n->{"elements"}, 0); }
+        if ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) {
+            ctx_mark_items($n->{"args"}, 0);
+        }
+        if ($t == NODE_CALL()) {
+            my str $cn = "" . $n->{"name"};
+            my int $lf = ctx_builtin_list_from($cn);
+            if ($lf < 0 && !$n->{"bi_bare"} && ctx_builtin_ns($cn) == 0) { $lf = 0; }
+            if ($lf >= 0) { ctx_mark_items($n->{"args"}, $lf); }
+        }
+        if ($t == NODE_MAP() || $t == NODE_GREP() || $t == NODE_SORT() || $t == NODE_FOREACH_STMT()) { ctx_mark_pos($n->{"array"}); }
+        if ($t == NODE_MAP()) {
+            # the block's value is an item of the result
+            my scalar $mb = $n->{"block"};
+            if (reftype($mb) eq "HASH" && reftype($mb->{"statements"}) eq "ARRAY") {
+                my scalar $ms = $mb->{"statements"};
+                my int $mn = size($ms);
+                if ($mn > 0) {
+                    my scalar $ml = $ms->[$mn - 1];
+                    if (reftype($ml) eq "HASH" && $ml->{"type"} == NODE_EXPR_STMT()) { ctx_mark_pos($ml->{"expr"}); }
+                }
+            }
+        }
+        if ($t == NODE_DESTRUCTURE()) { ctx_mark_pos($n->{"init"}); }
+        elsif (defined($n->{"init"}) && defined($n->{"sigil"})) {
+            my str $sg = "" . $n->{"sigil"};
+            if ($sg eq "@" || $sg eq "%") { ctx_mark_pos($n->{"init"}); }
+        }
+        if ($t == NODE_ASSIGN() && ("" . $n->{"op"}) eq "=" && ctx_is_list_target($n->{"target"}) == 1) {
+            ctx_mark_pos($n->{"value"});
+        }
+    }
+    my array @ks = keys(%{$n});
+    $n->{"ctx_seen"} = 1;
+    my int $k = 0;
+    my int $nk = size(@ks);
+    while ($k < $nk) {
+        my str $key = $ks[$k];
+        my scalar $v = $n->{$key};
+        my str $vt = reftype($v);
+        if ($vt eq "HASH" || $vt eq "ARRAY") { ctx_mark_walk($v); }
+        $k = $k + 1;
+    }
+}
+
+func ctx_units_want(scalar $units) int {
+    if (reftype($units) ne "ARRAY") { return 0; }
+    my int $i = 0;
+    my int $n = size($units);
+    while ($i < $n) {
+        if (($units->[$i]->{"has_ctxm"} + 0) == 1) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+func ctx_mark_program(scalar $program, scalar $bi) void {
+    my int $on = $bi->{"wa"} + 0;
+    if ($on == 0) { $on = ctx_units_want($program->{"import_objects"}); }
+    if ($on == 0) { $on = ctx_units_want($program->{"import_archives"}); }
+    if ($on == 0) { $on = ctx_units_want($program->{"import_libs"}); }
+    if ($on == 0) { return; }
+    ctx_mark_walk($program->{"functions"});
+    ctx_mark_walk($program->{"globals"});
+    ctx_mark_walk($program->{"begin_blocks"});
+    ctx_mark_walk($program->{"end_blocks"});
+    ctx_mark_walk($program->{"method_modifiers"});
+}
+
 func bare_builtin_class(str $name, int $max_args) int {
     my str $k = " " . $name . " ";
     if (index(" hex oct abs wantarray wanthash weaken ", $k) >= 0) { return 0; }

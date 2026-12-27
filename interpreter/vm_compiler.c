@@ -4380,7 +4380,7 @@ static int vm_method_dyn_args(CompCtx *ctx, StradaValue *args, int first, int ar
             continue;
         }
         if (!light && vm_ucall_kind(ctx, a) != 1) continue;
-        if (!light && (ast_int(a, "uc_ctx") != 0 || ast_int(a, "uc_arg") != 0)) continue;
+        if (!light && ast_int(a, "rla_slot") == 0 && (ast_int(a, "uc_ctx") != 0 || ast_int(a, "uc_arg") != 0)) continue;
         if (slot < 0) {
             char nm[48];
             snprintf(nm, sizeof(nm), "__mdm%d", mdm_serial++);
@@ -4602,6 +4602,7 @@ static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
         if (oop && (strcmp(oop, "//") == 0 || strcmp(oop, "||") == 0) && vm_is_empty_list_node(ast_get(a, "right"))) return 1;
         return 0;
     }
+    if (t == NI_TERNARY && vm_tern_light(ctx, a)) return 2;
     if (t == NI_TERNARY) return (ast_int(a, "list_tern") == 1 || vm_tern_branch_is_list(ctx, a)) ? 1 : 0;
     if (t == NI_METHOD_CALL || t == NI_DYN_METHOD_CALL || t == NI_SUPER_CALL || t == NI_CLOSURE_CALL)
         return vm_ucall_kind(ctx, a) == 1 ? 2 : 0;
@@ -5422,6 +5423,12 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
     int type = (int)ast_int(node, "type");
     /* a `dynamic` call flagged as a list item (vm_array_flatten_kind) */
     if (type == NI_CALL && ast_int(node, "want_list") == 1) expr_call_ctx = 1;
+    /* written where a list is wanted (the parser's ctx_mark_program), by a
+     * function that gives one value in any context */
+    if (type == NI_CALL && expr_call_ctx == 0 && ast_int(node, "list_pos") == 1) {
+        int lpk = vm_ucall_kind(ctx, node);
+        if (lpk == 0 || lpk == 3) expr_call_ctx = 1;
+    }
 
     switch (type) {
     case NI_INT_LITERAL: {
@@ -8461,6 +8468,60 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         if (callee->arity_known) {
             for (int i = 0; i < argc && i < flat_zone; i++) {
                 if (vm_arg_list_cap(ctx, ast_arr_get(args, i)) != 0) { args_flat = 1; need_spread = 1; break; }
+            }
+        }
+
+        /* When the only possible lists are results of calls, the arguments
+         * go on the stack as for any call, and only if one of them did come
+         * back as a list (a bit in a hidden local, vm_method_dyn_args) are
+         * they packed. */
+        if (args_flat && !callee->has_variadic && argc <= 60 &&
+            argc >= callee->required_param_count && argc <= callee->fixed_param_count) {
+            int direct = 1;
+            for (int i = 0; i < argc && direct; i++) {
+                StradaValue *arg = ast_deref(ast_arr_get(args, i));
+                int cap = vm_arg_list_cap(ctx, arg);
+                if (cap == 1) direct = 0;
+                else if (cap == 2 && (int)ast_int(arg, "type") != NI_TERNARY &&
+                         (vm_ucall_kind(ctx, arg) != 1 ||
+                          (ast_int(arg, "uc_ctx") != 0 && ast_int(arg, "rla_slot") == 0))) direct = 0;
+            }
+            if (direct) {
+                for (int i = 0; i < argc; i++) {
+                    StradaValue *arg = ast_deref(ast_arr_get(args, i));
+                    if (vm_arg_list_cap(ctx, arg) == 2) strada_hash_set(arg->value.hv, "uc_arg", STRADA_MAKE_TAGGED_INT(0));
+                }
+                int mslot = vm_method_dyn_args(ctx, args, 0, argc);
+                for (int i = 0; i < argc; i++) compile_expr(ctx, ast_arr_get(args, i));
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)mslot);
+                vm_chunk_emit(ctx->chunk, OP_JMP_IF_TRUE);
+                size_t packed = emit_patch_u16(ctx);
+                emit_call_context(ctx, expr_call_ctx);
+                vm_chunk_emit(ctx->chunk, OP_CALL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)fidx);
+                vm_chunk_emit(ctx->chunk, (uint8_t)argc);
+                vm_chunk_emit(ctx->chunk, OP_JMP);
+                size_t done = emit_patch_u16(ctx);
+                patch_u16(ctx, packed, (uint16_t)ctx->chunk->code_len);
+                vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)mslot);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_ARGS_PACK);
+                vm_chunk_emit(ctx->chunk, (uint8_t)(argc + 1));
+                vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+                vm_chunk_emit_i64(ctx->chunk, fidx);
+                vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+                vm_chunk_emit_i64(ctx->chunk, 0);
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_ARGS_FIT);
+                vm_chunk_emit(ctx->chunk, 3);
+                emit_call_context(ctx, expr_call_ctx);
+                vm_chunk_emit(ctx->chunk, OP_CALL_SPREAD);
+                vm_chunk_emit_u16(ctx->chunk, (uint16_t)fidx);
+                patch_u16(ctx, done, (uint16_t)ctx->chunk->code_len);
+                ctx->ucall_end = ctx->chunk->code_len;
+                break;
             }
         }
 

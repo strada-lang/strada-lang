@@ -10655,6 +10655,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
         if (($cg->{"ctx_methods"} + 0) == 1 && $type != NODE_CALL() && !$expr->{"uc_pass"} && !$expr->{"uc_ctxset"}) {
             my int $uc_c = 0;
             if ($uc_want == 1 || $expr->{"uc_list"}) { $uc_c = 1; }
+            if ($uc_c == 0 && $expr->{"list_pos"} && cg_ucall_kind($cg, $expr) == 0) { $uc_c = 1; }
             # a hash target: hash context (wanthash), as a function call gets
             if ($uc_want == 4) { $uc_c = 2; }
             $expr->{"uc_ctxset"} = 1;

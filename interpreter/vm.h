@@ -694,6 +694,7 @@ enum {
                            * no stdio flush (a forked child that must not repeat the parent's) */
     BUILTIN_QR_NEW,       /* (pattern, flags): qr/pattern/flags: the string "(?^flags:pattern)"
                            * marked VM_STR_REGEX; throws when the pattern does not compile */
+    BUILTIN_ARGS_PACK,    /* (a1, ..., an, mask): the arguments as one array, those flagged in mask spread */
     BUILTIN_ARGS_FIT,     /* (args, fidx, skip): Perl argument passing: the flattened argument list
                            * must fit the function's parameters (SKIP of them are not in the list:
                            * 1 for a method's invocant); throws "Too many/few arguments"; yields args */

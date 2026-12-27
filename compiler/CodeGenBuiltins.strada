@@ -10639,6 +10639,13 @@ func gen_user_call(scalar $cg, scalar $expr, str $name) void {
         # an argument of a user call (uc_list): list context, unless the
         # consumer already asked for something (a hash target asks for 2)
         if ($dyn_ctx == 0 && $expr->{"uc_list"}) { $dyn_ctx = 1; }
+        # written where a list is wanted (ctx_mark_program), by a function
+        # that gives one value in any context, or is declared `array`: no
+        # list consumer marks it
+        if ($dyn_ctx == 0 && $is_dynamic_call == 1 && $expr->{"list_pos"}) {
+            my int $lp_kind = cg_ucall_kind($cg, $expr);
+            if ($lp_kind != 1) { $dyn_ctx = 1; }
+        }
 
         # Inline constructor optimization: Pkg::new("key", val, "key", val, ...)
         # When all odd-position args are string literals, emit direct hash construction

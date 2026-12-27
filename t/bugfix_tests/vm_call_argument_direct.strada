@@ -1,0 +1,32 @@
+# EXPECT: x-1 | x-p | p-q | many | few | R-1 | 3-3 | d7 | nested p-q | 0123456789
+# A function call whose arguments are calls: one value each, lists that
+# fill the parameters, lists that do not fit, references, defaults, and
+# the same call site alternating between the two in a loop.
+func two($a, $b) str { return (ref($a) ? "R" : $a) . "-" . (ref($b) ? "R" : $b); }
+func opt($a, $b = 7) str { return $a . $b; }
+func one($x) scalar { my $v = $x; return $v; }
+func l() scalar { return ("p", "q"); }
+func l3() scalar { return ("p", "q", "r"); }
+func none() scalar { return; }
+func r() scalar { return [3]; }
+func either($i) scalar { if ($i % 2 == 0) { return ($i, $i + 1); } return $i; }
+func pair($a, $b = "") str { return $a . $b; }
+func main() int {
+    my @o = ();
+    my $c = func ($v) { return $v; };
+    push(@o, two("x", one(1)));
+    push(@o, two("x", $c->("p")));
+    push(@o, two(l(), none()));
+    try { push(@o, two("x", l())); } catch ($e) { push(@o, index("" . $e, "Too many") >= 0 ? "many" : "?" . $e); }
+    try { push(@o, two("x", none())); } catch ($e) { push(@o, index("" . $e, "Too few") >= 0 ? "few" : "?" . $e); }
+    push(@o, two(r(), one(1)));
+    my $t = 1;
+    push(@o, two($t ? one(3) : "", $t ? $c->(3) : ""));
+    push(@o, opt(one("d")));
+    push(@o, "nested " . two(one(one("p")), $c->(one("q"))));
+    my $s = "";
+    for (my int $i = 0; $i < 10; $i += 2) { $s .= pair(either($i)); }
+    push(@o, $s);
+    say(join(" | ", @o));
+    return 0;
+}

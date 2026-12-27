@@ -11751,6 +11751,30 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(res);
             break;
         }
+        case BUILTIN_ARGS_PACK: {
+            /* (a1, ..., an, mask): the arguments as one array, those
+             * flagged in the mask (lists that calls returned) spread */
+            uint64_t mask = argc >= 1 ? (uint64_t)vm_to_int(args[argc - 1]) : 0;
+            vm->stack_top = sp;
+            vm->gc_pause++;
+            VMArray *out = vm_array_new(argc > 0 ? argc * 2 : 4);
+            for (int i = 0; i < argc - 1; i++) {
+                VMValue it = args[i];
+                if (((mask >> i) & 1) && VM_IS_PTR(it) && VM_PTR_TYPE(it) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(it)->tied_obj)) {
+                    VMArray *ea = VM_AS_ARRAY(it);
+                    for (int j = 0; j < ea->size; j++) vm_array_push(out, vm_val_copy(ea->items[j]));
+                } else if (((mask >> i) & 1) && VM_IS_PTR(it) && VM_PTR_TYPE(it) == VM_OBJ_HASH && vm_obj_class_name(it) == NULL) {
+                    VMArray *kv = vm_hash_to_flat_kv(vm, VM_AS_HASH(it));
+                    for (int j = 0; kv && j < kv->size; j++) vm_array_push(out, vm_val_copy(kv->items[j]));
+                } else {
+                    vm_array_push(out, vm_val_copy(it));
+                }
+            }
+            vm->gc_pause--;
+            stack = vm->stack; RELOAD();
+            SP_PUSH(VM_MAKE_PTR(out));
+            break;
+        }
         case BUILTIN_ARGS_FIT: {
             VMValue av = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             int64_t ffi = argc >= 2 ? vm_to_int(args[1]) : -1;

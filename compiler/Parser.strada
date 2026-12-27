@@ -354,6 +354,7 @@ func parser_note_call(scalar $parser, scalar $call) void {
     if ($bk == 0) {
         # a call that can make a file handle or socket (the VM then closes
         # handles at their last reference)
+        if (index($name, "wantarray") >= 0 || index($name, "wanthash") >= 0) { $bi->{"wa"} = 1; }
         if (index($name, "open") >= 0 || index($name, "socket") >= 0 || index($name, "accept") >= 0
             || index($name, "pipe") >= 0 || index($name, "unix_") >= 0) {
             $bi->{"hnd"} = 1;
@@ -11334,7 +11335,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     package_names_fix($parser, $program);
     main_qualified_fix($parser, $program);
     field_access_fix($parser, $program);
-
+    ctx_mark_program($program, parser_bi($parser));
 
     # Report every recovered parse error and fail the compile with a single
     # die (semantic analysis never runs on a partial AST).

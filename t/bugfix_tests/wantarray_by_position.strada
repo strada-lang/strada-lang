@@ -1,0 +1,34 @@
+# EXPECT: LLLL LLLL LLLL LLLLLLL LLLLL LLLLL SSSSSSS SSLLLLLL
+# wantarray() says "list" wherever Perl calls a function in list context,
+# also when the function is declared int / str or only ever returns one
+# value: list items, push, arguments, array targets, foreach, ?: branches,
+# map / sort / reverse; then scalar uses. The line is Perl 5.38's.
+our $s = "";
+func w() str { return core::wantarray() ? "L" : "S"; }
+func one() scalar { $s .= w0(core::wantarray()); return 1; }
+func w0($x) str { return $x ? "L" : "S"; }
+func in() int { $s .= w0(core::wantarray()); return 1; }
+func st() str { $s .= w0(core::wantarray()); return "a"; }
+func arr() array { $s .= w0(core::wantarray()); return (1, 2); }
+func cnt(...@a) int { return scalar(@a); }
+func fx($a) int { return 1; }
+package Obj;
+func new() scalar { return bless({}, "Obj"); }
+func one($self) scalar { $main::s .= core::wantarray() ? "L" : "S"; return 1; }
+func in($self) int { $main::s .= core::wantarray() ? "L" : "S"; return 1; }
+func cnt { my $self = shift; return scalar(@_); }
+package main;
+func main() int {
+    my $o = Obj::new(); my $c = func { $s .= w0(core::wantarray()); return 1; }; my $t = 1; my $m = "one";
+    my @x;
+    @x = (0, one()); @x = (0, in()); @x = (0, st()); @x = (0, arr()); $s .= " ";
+    @x = (0, $o->one()); @x = (0, $o->in()); @x = (0, $c->()); @x = (0, $o->$m()); $s .= " ";
+    push(@x, one()); push(@x, in()); push(@x, $o->one()); push(@x, $o->in()); $s .= " ";
+    cnt(one()); cnt(in()); fx(one()); fx(in()); $o->cnt(one()); $o->cnt(in()); $o->cnt($o->one()); $s .= " ";
+    my @y = one(); my @z = in(); @y = $o->one(); foreach my $i (one()) { } foreach my $i (in()) { } $s .= " ";
+    @x = (0, $t ? one() : 2); @x = (0, $t ? $o->one() : 2); my ($p, $q) = one(); join(",", one(), in()); $s .= " ";
+    my $n = one(); $n = in(); $n = $o->one(); $n = $c->(); $n = one() + in(); if (one()) { } $s .= " ";
+    one(); $o->one();
+    my @k = map { one(); } (1); my @g = sort(one()); my @r = reverse(one()); my @l = @{[one()]}; my %h = (one(), in());
+    say($s); return 0;
+}
