@@ -335,6 +335,14 @@ func package_names_fix(scalar $parser, scalar $program) void {
     $bi->{"pn"} = \@pn_done;
 }
 
+# A && LIST and the like are counted (ctx_mark_program looks only at the
+# functions that have one)
+func parser_note_logic(scalar $parser, scalar $node) void {
+    if (ast_logic_capable($node) == 0) { return; }
+    my scalar $bi = parser_bi($parser);
+    $bi->{"lg"} = $bi->{"lg"} + 1;
+}
+
 func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
     my scalar $bi = parser_bi($parser);
@@ -1941,14 +1949,18 @@ func parser_anon_hash_has_list_item(scalar $parser, int $pos) int {
     my int $piece_len = 0;
     my str $piece_first = "";
     my int $group_len = 0;
+    my int $group_expr = 0;
     while ($i < $n) {
         my str $tt = $toks->[$i]->{"type"};
         if ($tt eq "EOF") { return 0; }
+        # ($c && %h): the group is an expression, not pairs
+        if ($depth == 1 && $arrows == 0 && $piece_first eq "LPAREN" && ($tt eq "AND" || $tt eq "OR" || $tt eq "DEFINED_OR" || $tt eq "QUESTION")) { $group_expr = 1; }
         if ($depth == 0 && ($tt eq "COMMA" || $tt eq "RBRACE")) {
             # (a => 1, b => 2) alone is a group of pairs; anything after its
             # ")", as in ($t == 1) ? (...) : (), makes the item an expression
-            if ($piece_len > 0 && $arrows == 0 && ($piece_first ne "LPAREN" || $group_len != $piece_len)) { return 1; }
+            if ($piece_len > 0 && $arrows == 0 && ($piece_first ne "LPAREN" || $group_len != $piece_len || $group_expr == 1)) { return 1; }
             if ($tt eq "RBRACE") { return 0; }
+            $group_expr = 0;
             $arrows = 0;
             $piece_len = 0;
             $piece_first = "";
@@ -2611,9 +2623,9 @@ func parse_primary_grep(scalar $parser) scalar {
         my scalar $expr = parse_expression($parser);
         if (parser_check($parser, "SEMI")) {
             parser_advance($parser);
-            ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
+            ast_add_statement($block, ast_new_expr_stmt(ast_count_cond(ast_regex_truth($expr))));
         } elsif (parser_check($parser, "RBRACE")) {
-            ast_add_statement($block, ast_new_expr_stmt(ast_regex_truth($expr)));
+            ast_add_statement($block, ast_new_expr_stmt(ast_count_cond(ast_regex_truth($expr))));
         } else {
             parser_error($parser, "expected ; or } in grep block");
         }
@@ -3496,7 +3508,11 @@ func parse_primary(scalar $parser) scalar {
             return $sort_node;
         } else {
             # Default sort (no block) - use empty block
-            my scalar $array_expr = parse_list_op_operand($parser);
+            # sort(@a), 0: the parentheses hold all of its list (Perl)
+            my int $sort_paren = parser_check($parser, "LPAREN");
+            my scalar $array_expr = 0;
+            if ($sort_paren == 1) { $array_expr = parse_unary($parser); }
+            else { $array_expr = parse_list_op_operand($parser); }
             my scalar $sort_node = ast_new_sort(0, $array_expr);
             ast_set_line($sort_node, $sort_line);
             return $sort_node;
@@ -4280,7 +4296,7 @@ func parse_logical_and(scalar $parser) scalar {
     while (parser_check($parser, "AND")) {
         parser_advance($parser);
         my scalar $right = parse_bitwise_or($parser);
-        $left = ast_new_binary_op("&&", $left, $right);
+        $left = ast_new_binary_op("&&", $left, $right); parser_note_logic($parser, $left);
     }
 
     return $left;
@@ -4295,7 +4311,7 @@ func parse_logical_or(scalar $parser) scalar {
         my str $op = $tok->{"value"};
         parser_advance($parser);
         my scalar $right = parse_logical_and($parser);
-        $left = ast_new_binary_op($op, $left, $right);
+        $left = ast_new_binary_op($op, $left, $right); parser_note_logic($parser, $left);
     }
 
     return $left;
@@ -4444,7 +4460,7 @@ func parse_low_or(scalar $parser) scalar {
         if (parser_low_word($parser, "or") == 1) {
             parser_advance($parser);
             my scalar $right = parse_low_and($parser);
-            $left = ast_new_binary_op("||", $left, $right);
+            $left = ast_new_binary_op("||", $left, $right); parser_note_logic($parser, $left);
         } elsif (parser_low_word($parser, "xor") == 1) {
             parser_advance($parser);
             my scalar $xright = parse_low_and($parser);
@@ -4462,7 +4478,7 @@ func parse_low_and(scalar $parser) scalar {
     while (parser_low_word($parser, "and") == 1) {
         parser_advance($parser);
         my scalar $right = parse_low_not($parser);
-        $left = ast_new_binary_op("&&", $left, $right);
+        $left = ast_new_binary_op("&&", $left, $right); parser_note_logic($parser, $left);
     }
     return $left;
 }
@@ -4490,13 +4506,13 @@ func parse_low_tail(scalar $parser, scalar $first) scalar {
     while (parser_low_word($parser, "and") == 1) {
         parser_advance($parser);
         my scalar $ar = parse_low_not($parser);
-        $left = ast_new_binary_op("&&", $left, $ar);
+        $left = ast_new_binary_op("&&", $left, $ar); parser_note_logic($parser, $left);
     }
     while (1) {
         if (parser_low_word($parser, "or") == 1) {
             parser_advance($parser);
             my scalar $or_r = parse_low_and($parser);
-            $left = ast_new_binary_op("||", $left, $or_r);
+            $left = ast_new_binary_op("||", $left, $or_r); parser_note_logic($parser, $left);
         } elsif (parser_low_word($parser, "xor") == 1) {
             parser_advance($parser);
             my scalar $xr = parse_low_and($parser);
@@ -5442,6 +5458,40 @@ func parse_return_stmt(scalar $parser) scalar {
     return parser_make_return($parser, $value, $ret_line);
 }
 
+# return A && LIST; hands on A when it decides, else the list, in the
+# caller's own context (Perl):
+#   { my $v = A; if ($v) { return LIST; } else { return $v; } }
+func parser_return_logic(scalar $parser, scalar $value, int $ret_line) scalar {
+    my scalar $rl_bi = parser_bi($parser);
+    $rl_bi->{"lgr"} = $rl_bi->{"lgr"} + 1;
+    my str $rl_name = "__lgr" . $rl_bi->{"lgr"};
+    my str $rl_op = "" . $value->{"op"};
+    my scalar $rl_block = ast_new_block();
+    my scalar $rl_decl = ast_new_var_decl($rl_name, TYPE_SCALAR(), "$");
+    $rl_decl->{"init"} = $value->{"left"};
+    ast_set_line($rl_decl, $ret_line);
+    ast_add_statement($rl_block, $rl_decl);
+    my scalar $rl_list = ast_new_block();
+    ast_add_statement($rl_list, parser_make_return($parser, ast_logic_unwrap($value->{"right"}), $ret_line));
+    my scalar $rl_self = ast_new_block();
+    ast_add_statement($rl_self, parser_make_return($parser, ast_new_variable($rl_name, "$"), $ret_line));
+    my scalar $rl_cond = ast_new_variable($rl_name, "$");
+    if ($rl_op eq "//") {
+        $rl_cond = ast_new_call("defined");
+        ast_add_arg($rl_cond, ast_new_variable($rl_name, "$"));
+    }
+    my scalar $rl_if = ast_new_if_stmt($rl_cond, $rl_list);
+    $rl_if->{"else_block"} = $rl_self;
+    if ($rl_op ne "&&") {
+        $rl_if->{"then_block"} = $rl_self;
+        $rl_if->{"else_block"} = $rl_list;
+    }
+    ast_set_line($rl_if, $ret_line);
+    ast_add_statement($rl_block, $rl_if);
+    ast_set_line($rl_block, $ret_line);
+    return $rl_block;
+}
+
 # The return statement for $value, stamped with the form of the value
 # (ast_return_form). In a function whose return type is scalar or dynamic,
 # `return C ? A : B;` with a list branch becomes
@@ -5449,6 +5499,7 @@ func parse_return_stmt(scalar $parser) scalar {
 # its own form (Perl: the branch that runs is evaluated in the caller's
 # context).
 func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
+    if ($value && ($parser->{"fn_ret_dyn"} + 0) == 1 && ast_logic_capable($value) == 1) { return parser_return_logic($parser, $value, $ret_line); }
     my int $mr_form = ast_return_form($value);
     if ($mr_form == 5 && ($parser->{"fn_ret_dyn"} + 0) == 1) {
         my scalar $mr_then = ast_new_block();
@@ -5460,6 +5511,8 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
         ast_set_line($mr_if, $ret_line);
         return $mr_if;
     }
+    # a slice: its elements to a list, the last one to a scalar (as a comma list)
+    if ($mr_form == 1 && ($parser->{"fn_ret_dyn"} + 0) == 1 && ($value->{"type"} == NODE_ARRAY_SLICE() || $value->{"type"} == NODE_HASH_SLICE())) { $mr_form = 2; }
     my scalar $mr_stmt = ast_new_return_stmt($value);
     ast_set_line($mr_stmt, $ret_line);
     $mr_stmt->{"ret_form"} = $mr_form;
@@ -6260,6 +6313,7 @@ func attr_begin_block(scalar $parser, scalar $fn, str $pkg) scalar {
 
 func parse_function(scalar $parser) scalar {
     my int $bless_before = parser_bi($parser)->{"bless_seen"} + 0;
+    my int $lg_before = parser_bi($parser)->{"lg"} + 0;
     my int $func_line = parser_current_line($parser);
     my str $func_file = "" . parser_current($parser)->{"file"};
     parser_expect_func($parser);
@@ -6479,6 +6533,7 @@ func parse_function(scalar $parser) scalar {
     # call bless() at all?
     $fn->{"bless_known"} = 1;
     if ((parser_bi($parser)->{"bless_seen"} + 0) != $bless_before) { $fn->{"has_bless"} = 1; }
+    if ((parser_bi($parser)->{"lg"} + 0) != $lg_before) { $fn->{"has_lg"} = 1; }
     $parser->{"fn_ret_list"} = $outer_ret_list;
     if ($parser->{"c_ret_seen"}) { $fn->{"c_block_returns"} = 1; }
     $parser->{"c_ret_seen"} = $outer_c_ret;

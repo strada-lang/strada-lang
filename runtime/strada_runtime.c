@@ -1020,6 +1020,16 @@ static int arena_owns(StradaValue *sv) {
 #else
 #define ARENA_OWNS(sv) 0
 #endif
+/* The address a reference stands for in text and numbers. For a reference to
+ * an element it is the element's place in its container: a store gives the
+ * element another value, and two references to it must still be equal. */
+/* Reached through pointers that the first element reference sets
+ * (elem_ref_register): every program converts values to text, few have such
+ * references, and a direct call would link that code into all of them. */
+static void *(*elem_ref_place_fn)(StradaValue *r);
+static char *(*elem_ref_text_fn)(StradaValue *r);
+static int (*elem_ref_holds_ref_fn)(StradaValue *r);
+#define STRADA_REF_ADDR(sv) (__builtin_expect(((sv)->flags & STRADA_SVf_ELEM_REF) != 0, 0) ? elem_ref_place_fn(sv) : (void *)(sv)->value.rv)
 
 /* Fast allocator for StradaValue — pops from free-list or mallocs.
  * Cold fields (struct_name, blessed_package, is_tied, tied_obj, is_weak) are
@@ -3275,7 +3285,7 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
             }
             /* The address, as in numeric context (int($ref) was 0 while
              * $ref + 0 was the address, so `my int $id = $obj` lost it). */
-            return sv->value.rv ? (int64_t)(intptr_t)sv->value.rv : 0;
+            return sv->value.rv ? (int64_t)(intptr_t)STRADA_REF_ADDR(sv) : 0;
         case STRADA_HASH:
             if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
             return sv->value.hv ? (int64_t)sv->value.hv->num_entries : 0;
@@ -3512,7 +3522,7 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
              * Perl semantics — `$h1 == $h2` compares addresses, so two
              * distinct hashrefs must compare unequal. Previously returning
              * 1.0 meant ALL refs compared equal numerically. */
-            return sv->value.rv ? (double)(intptr_t)sv->value.rv : 0.0;
+            return sv->value.rv ? (double)(intptr_t)STRADA_REF_ADDR(sv) : 0.0;
         case STRADA_CLOSURE:
             /* Numeric context on a closure ref — Perl returns the address
              * of the underlying CV so `\\&fn1 == \\&fn2` is false for
@@ -3724,6 +3734,7 @@ char* strada_to_str(StradaValue *sv) {
             if (sv->value.rv) {
                 /* Perl-format: blessed → "Pkg=KIND(0x...)";
                  * unblessed → "KIND(0x...)" where KIND is HASH/ARRAY/CODE/REF/SCALAR. */
+                if (__builtin_expect((sv->flags & STRADA_SVf_ELEM_REF) != 0, 0)) return elem_ref_text_fn(sv);
                 StradaValue *target = sv->value.rv;
                 const char *bp = (sv->meta && sv->meta->blessed_package) ? sv->meta->blessed_package : NULL;
                 const char *kind = "REF";
@@ -24976,6 +24987,15 @@ static StradaValue* strada_reverse_utf8_sv(const char *str, size_t byte_len, int
 /* reverse(X) in list context with one argument: an array (or array ref,
  * the Strada idiom) reversed; any other value is a one-element list, so it
  * comes back as itself (Perl). Borrowed in, new array out. */
+/* The right side of my ($a, $b) = EXPR (owned): an array (or a reference to
+ * one) or a hash as it is, anything else a list of that one value. */
+StradaValue* strada_destruct_src_take(StradaValue *sv) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && !SV_BLESSED(sv)
+        && (sv->type == STRADA_HASH || strada_sv_is_array_or_aref(sv))) return sv;
+    StradaValue *out = strada_new_array();
+    if (sv) strada_array_push_take(out->value.av, sv);
+    return out;
+}
 StradaValue* strada_reverse_list1(StradaValue *sv) {
     if (sv && !STRADA_IS_TAGGED_INT(sv) && !SV_BLESSED(sv) && strada_sv_is_array_or_aref(sv)) {
         return strada_reverse_sv(sv);
@@ -29528,6 +29548,9 @@ const char* strada_reftype(StradaValue *ref) {
          * Without the mark it looks like the wrapper of a container
          * variable, which the chain below reads through. */
         if (ref->flags & STRADA_SVf_REF_TO_REF) return "REF";
+        if (__builtin_expect((ref->flags & STRADA_SVf_ELEM_REF) != 0, 0)) {   /* \\$a[i]: what the element holds */
+            return elem_ref_holds_ref_fn(ref) ? "REF" : "SCALAR";
+        }
 
         /* Follow reference chain until we reach non-REF value */
         /* This handles cases like \@arr where @arr is already a reference */
@@ -29823,7 +29846,11 @@ static ElemRefEnt elem_ref_take(StradaValue *r) {
     }
     return out;
 }
+static __attribute__((noinline, cold)) void *elem_ref_place(StradaValue *r);
+static __attribute__((noinline, cold)) char *elem_ref_text(StradaValue *r);
+static __attribute__((noinline, cold)) int elem_ref_holds_ref(StradaValue *r);
 static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, StradaValue *key) {
+    elem_ref_place_fn = elem_ref_place; elem_ref_text_fn = elem_ref_text; elem_ref_holds_ref_fn = elem_ref_holds_ref;
     if (!r || STRADA_IS_TAGGED_INT(r) || r->type != STRADA_REF || SV_IS_WEAK(r)
         || (r->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) return;
     StradaValue *kcopy = NULL;
@@ -30026,6 +30053,54 @@ static __attribute__((noinline, cold)) void elem_ref_sync(StradaValue *r) {
     r->value.rv = cur;
     if (old) strada_decref(old);
 }
+static __attribute__((noinline, cold)) void *elem_ref_place(StradaValue *r) {
+    elem_ref_sync(r);
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(r);
+    ElemRefEnt e = {0};
+    if (ep) e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    if (!ep || !e.cont || STRADA_IS_TAGGED_INT(e.cont)) return (void *)r->value.rv;
+    if (e.cont->type == STRADA_ARRAY && !e.key) {
+        StradaArray *av = e.cont->value.av;
+        if (av && e.idx >= 0 && (size_t)e.idx < av->size) return (void *)&av->elements[av->head + e.idx];
+    } else if (e.cont->type == STRADA_HASH && e.key && e.key->type == STRADA_STR && e.key->value.pv) {
+        StradaHash *hv = e.cont->value.hv;
+        uint32_t len = (uint32_t)STRADA_STR_BYTELEN(e.key);
+        if (hv && hv->num_entries > 0) {
+            unsigned int hash = strada_hash_bytes(e.key->value.pv, len);
+            uint32_t pos = HV_POS0(hv, hash, e.key->value.pv, len) & (hv->num_buckets - 1);
+            for (size_t n = 0; n < hv->num_buckets; n++, pos = (pos + 1) & (hv->num_buckets - 1)) {
+                uint32_t idx = hv->hash_index[pos];
+                if (idx == HASH_EMPTY) break;
+                if (idx == HASH_TOMBSTONE) continue;
+                StradaHashEntry *he = &hv->entries[idx];
+                if (he->key && he->key->hash == hash && he->key->len == len
+                    && memcmp(he->key->data, e.key->value.pv, len) == 0) return (void *)&he->value;
+            }
+            int32_t slot = hash_linear_find(hv, e.key->value.pv, len, hash);
+            if (slot >= 0) return (void *)&hv->entries[slot].value;
+        }
+    }
+    return (void *)r->value.rv;
+}
+/* does the element hold a reference? */
+static __attribute__((noinline, cold)) int elem_ref_holds_ref(StradaValue *r) {
+    elem_ref_sync(r);
+    StradaValue *t = r->value.rv;
+    if (!t || STRADA_IS_TAGGED_INT(t)) return 0;
+    return t->type == STRADA_REF || t->type == STRADA_ARRAY || t->type == STRADA_HASH
+        || t->type == STRADA_CLOSURE || strada_sv_is_qr_object(t);
+}
+/* CLASS=KIND(0x...) of a reference to an element */
+static __attribute__((noinline, cold)) char *elem_ref_text(StradaValue *r) {
+    char buf[320];
+    void *addr = elem_ref_place(r);   /* (brings value.rv up to date) */
+    const char *kind = elem_ref_holds_ref(r) ? "REF" : "SCALAR";
+    if (r->meta && r->meta->blessed_package) snprintf(buf, sizeof(buf), "%s=%s(%p)", r->meta->blessed_package, kind, addr);
+    else snprintf(buf, sizeof(buf), "%s(%p)", kind, addr);
+    return strdup(buf);
+}
 /* `$$r = v` through an element reference is `CONT[i] = v`: an ordinary
  * store into the position, after which the reference points at what the
  * slot holds. Writing v into the slot's current value in place (what a
@@ -30187,7 +30262,7 @@ static __attribute__((noinline, cold)) StradaValue *elem_ref_sole(StradaValue *r
     if (!v || STRADA_IS_TAGGED_INT(v) || v->refcount != 2) return NULL;
     pthread_mutex_lock(&elem_ref_mu);
     ElemRefEnt *ep = elem_ref_find(r);
-    ElemRefEnt e;
+    ElemRefEnt e = {0};
     if (ep) e = *ep;
     pthread_mutex_unlock(&elem_ref_mu);
     if (!ep || !e.cont || STRADA_IS_TAGGED_INT(e.cont) || e.cont->meta) return NULL;
@@ -45186,7 +45261,7 @@ static inline int ncmp_addr(StradaValue *sv, intptr_t *addr) {
         if (m && (m->has_iv_override || m->is_tied
                   || (m->blessed_package && (__atomic_load_n(&oop_any_numeric_overloads, __ATOMIC_ACQUIRE)
                                              || __atomic_load_n(&oop_any_stringify_overloads, __ATOMIC_ACQUIRE))))) return 0;
-        *addr = (intptr_t)sv->value.rv;
+        *addr = (intptr_t)STRADA_REF_ADDR(sv);
         return 1;
     }
     if ((sv->type == STRADA_HASH || sv->type == STRADA_ARRAY) && m && m->blessed_package) {

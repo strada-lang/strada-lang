@@ -2316,6 +2316,7 @@ void strada_method_arity(StradaMethod func, int min, int max);
 StradaValue* strada_closure_set_variadic(StradaValue *closure, int fixed_params);
 StradaValue* strada_foreach_list_take(StradaValue *v);
 StradaValue* strada_reverse_list1(StradaValue *sv);
+StradaValue* strada_destruct_src_take(StradaValue *sv);
 StradaValue* strada_reverse_scalar(StradaValue *sv);
 StradaValue* strada_list_last_take(StradaValue *list);
 StradaValue* strada_list_result_take_slow(StradaValue *lr);

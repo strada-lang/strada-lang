@@ -572,6 +572,7 @@ func ast_tern_scalar_branch(scalar $branch, int $with_hash) scalar {
     }
     if ($tsb_count == 1) {
         my scalar $tsb_cnt = ast_new_call("scalar");
+        $tsb_cnt->{"truth_cnt"} = 1;
         ast_add_arg($tsb_cnt, $branch);
         $tsb_cnt->{"line"} = $branch->{"line"};
         return $tsb_cnt;
@@ -654,6 +655,7 @@ func ast_regex_truth(scalar $cond) scalar {
     if ($ct == NODE_ASSIGN() && length(ast_cont_assign_sigil($cond)) > 0) { return ast_cont_assign_count($cond); }
     if (($ct == NODE_VARIABLE() || $ct == NODE_DEREF_SCALAR()) && (("" . $cond->{"sigil"}) eq "@" || ("" . $cond->{"sigil"}) eq "%")) {
         my scalar $cnt = ast_new_call("scalar");
+        $cnt->{"truth_cnt"} = 1;
         ast_add_arg($cnt, $cond);
         $cnt->{"line"} = $cond->{"line"};
         return $cnt;
@@ -678,7 +680,7 @@ func ast_new_if_stmt(scalar $condition, scalar $then_block) scalar {
     my scalar $node = ast_new_node(NODE_IF_STMT());
     my array @elsif_conds = ();
     my array @elsif_blocks = ();
-    $node->{"condition"} = ast_regex_truth($condition);
+    $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
     $node->{"then_block"} = $then_block;
     $node->{"elsif_conditions"} = \@elsif_conds;
     $node->{"elsif_blocks"} = \@elsif_blocks;
@@ -691,7 +693,7 @@ func ast_new_if_stmt(scalar $condition, scalar $then_block) scalar {
 func ast_add_elsif(scalar $if_stmt, scalar $condition, scalar $block) void {
     my scalar $conds = $if_stmt->{"elsif_conditions"};
     my scalar $blocks = $if_stmt->{"elsif_blocks"};
-    push($conds, ast_regex_truth($condition));
+    push($conds, ast_count_cond(ast_regex_truth($condition)));
     push($blocks, $block);
     $if_stmt->{"elsif_count"} = $if_stmt->{"elsif_count"} + 1;
 }
@@ -699,7 +701,7 @@ func ast_add_elsif(scalar $if_stmt, scalar $condition, scalar $block) void {
 # Create while statement
 func ast_new_while_stmt(scalar $condition, scalar $body, str $label) scalar {
     my scalar $node = ast_new_node(NODE_WHILE_STMT());
-    $node->{"condition"} = ast_regex_truth($condition);
+    $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
     $node->{"body"} = $body;
     $node->{"label"} = $label;
     return $node;
@@ -709,7 +711,7 @@ func ast_new_while_stmt(scalar $condition, scalar $body, str $label) scalar {
 func ast_new_do_while_stmt(scalar $body, scalar $condition, str $label) scalar {
     my scalar $node = ast_new_node(NODE_DO_WHILE_STMT());
     $node->{"body"} = $body;
-    $node->{"condition"} = ast_regex_truth($condition);
+    $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
     $node->{"label"} = $label;
     return $node;
 }
@@ -805,9 +807,39 @@ func ast_new_expr_stmt(scalar $expr) scalar {
 # depends on what the value looks like at run time: in the VM an array held
 # in a scalar is the same kind of value, and a reference in numeric context
 # must be its address ([1] == [2] was true there).
+# A list operator where one value is wanted is its count: keys(%h) == 2,
+# `if (keys(%h))`, (grep {...} @a) - 1. Written here for both backends: in
+# the VM the array it makes is a reference (its address, always true).
+func ast_count_operand(scalar $n) scalar {
+    if (!$n) { return $n; }
+    my int $co_t = $n->{"type"};
+    if ($co_t == NODE_CALL()) {
+        my str $co_nm = "" . $n->{"name"};
+        if ($co_nm ne "keys" && $co_nm ne "values" && $co_nm ne "split" && $co_nm ne "sys::split" && $co_nm ne "sort") { return $n; }
+    } elsif ($co_t != NODE_MAP() && $co_t != NODE_GREP() && $co_t != NODE_SORT()) {
+        return $n;
+    }
+    my scalar $co_c = ast_new_call("scalar");
+    ast_add_arg($co_c, $n);
+    $co_c->{"line"} = $n->{"line"};
+    return $co_c;
+}
+
+# A condition: the right sides of its && and || are conditions too (as
+# values they have the context of the whole expression).
+func ast_count_cond(scalar $n) scalar {
+    my scalar $cc_w = $n;
+    while ($cc_w && $cc_w->{"type"} == NODE_BINARY_OP() && ($cc_w->{"op"} eq "&&" || $cc_w->{"op"} eq "||")) {
+        $cc_w->{"right"} = ast_count_cond($cc_w->{"right"});
+        $cc_w = $cc_w->{"left"};
+    }
+    return ast_count_operand($n);
+}
+
 func ast_num_operand(scalar $operand) scalar {
     if (!$operand) { return $operand; }
     my int $no_t = $operand->{"type"};
+    if ($no_t == NODE_CALL() || $no_t == NODE_MAP() || $no_t == NODE_GREP() || $no_t == NODE_SORT()) { return ast_count_operand($operand); }
     if ($no_t == NODE_ASSIGN() && length(ast_cont_assign_sigil($operand)) > 0) { return ast_cont_assign_count($operand); }
     if ($no_t != NODE_VARIABLE() && $no_t != NODE_DEREF_SCALAR()) { return $operand; }
     if ("" . $operand->{"sigil"} ne "@") { return $operand; }
@@ -829,6 +861,13 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
         $left = ast_tern_scalar($left, 1);
         $right = ast_tern_scalar($right, 1);
     }
+    if ($op eq "." || $op eq "eq" || $op eq "ne" || $op eq "lt" || $op eq "gt" || $op eq "le" || $op eq "ge" || $op eq "cmp"
+        || $op eq "&" || $op eq "|" || $op eq "^" || $op eq "<<" || $op eq ">>") {
+        $left = ast_count_operand($left);
+        $right = ast_count_operand($right);
+    }
+    if ($op eq "x") { $right = ast_count_operand($right); }
+    if ($op eq "&&" || $op eq "||" || $op eq "//") { $left = ast_count_operand($left); }
     if ($op eq "==" || $op eq "!=" || $op eq "<" || $op eq "<=" || $op eq ">" || $op eq ">=" || $op eq "<=>") {
         my int $l_char = 0;
         my int $l_nonchar_lit = 0;
@@ -874,7 +913,8 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
 func ast_new_unary_op(str $op, scalar $operand) scalar {
     my scalar $node = ast_new_node(NODE_UNARY_OP());
     $node->{"op"} = $op;
-    if ($op eq "!") { $operand = ast_regex_truth($operand); }
+    if ($op eq "!") { $operand = ast_count_cond(ast_regex_truth($operand)); }
+    else { $operand = ast_count_operand($operand); }
     $node->{"operand"} = $operand;
     return $node;
 }
@@ -1048,6 +1088,11 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     if ($arg && ($arg->{"type"} == NODE_ARRAY_SLICE() || $arg->{"type"} == NODE_HASH_SLICE())
         && builtin_takes_values("" . $call->{"name"}) == 1) {
         $arg->{"scalar_ctx"} = 1;
+    }
+    if ($arg && ($arg->{"type"} == NODE_CALL() || $arg->{"type"} == NODE_MAP() || $arg->{"type"} == NODE_GREP())) {
+        my str $ca_name = "" . $call->{"name"};
+        if ($ca_name eq "int" || $ca_name eq "num" || $ca_name eq "abs" || $ca_name eq "chr" || substr($ca_name, 0, 6) eq "math::"
+            || (index(" substr substr_bytes index rindex ", " " . $ca_name . " ") >= 0 && ($call->{"arg_count"} + 0) > 0)) { $arg = ast_count_operand($arg); }
     }
     push($args, $arg);
     $call->{"arg_count"} = $call->{"arg_count"} + 1;
@@ -1225,6 +1270,10 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
     $node->{"op"} = $op;
     $node->{"target"} = $target;
     $node->{"value"} = $value;
+    if ($op ne "=" && $target && "" . $target->{"sigil"} ne "@" && "" . $target->{"sigil"} ne "%") {
+        $value = ast_count_operand($value);
+        $node->{"value"} = $value;
+    }
     if ($op eq "+=" || $op eq "-=" || $op eq "*=" || $op eq "/=" || $op eq "%=" || $op eq "**=") {
         $node->{"value"} = ast_num_operand($value);
     }
@@ -1251,6 +1300,7 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
 # Create array subscript
 func ast_new_subscript(scalar $arr, scalar $index) scalar {
     ast_slice_scalar($index);
+    $index = ast_count_operand($index);
     my scalar $node = ast_new_node(NODE_SUBSCRIPT());
     $node->{"array"} = $arr;
     $node->{"index"} = $index;
@@ -1302,6 +1352,7 @@ func ast_new_deref_hash(scalar $ref_expr, scalar $key) scalar {
 # Create array dereference ($ref->[index])
 func ast_new_deref_array(scalar $ref_expr, scalar $index) scalar {
     ast_slice_scalar($index);
+    $index = ast_count_operand($index);
     my scalar $node = ast_new_node(NODE_DEREF_ARRAY());
     $node->{"ref"} = $ref_expr;
     $node->{"index"} = $index;
@@ -1619,7 +1670,7 @@ func ast_new_closure_call(scalar $closure, scalar $args, int $arg_count) scalar 
 # Create ternary expression node ($cond ? $true_val : $false_val)
 func ast_new_ternary(scalar $condition, scalar $true_expr, scalar $false_expr) scalar {
     my scalar $node = ast_new_node(NODE_TERNARY());
-    $node->{"condition"} = ast_regex_truth($condition);
+    $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
     $node->{"true_expr"} = $true_expr;
     $node->{"false_expr"} = $false_expr;
     return $node;
@@ -1651,8 +1702,8 @@ func ast_add_case(scalar $switch_node, scalar $case_expr, scalar $block) void {
 # Create range expression node (start..end)
 func ast_new_range(scalar $start, scalar $end) scalar {
     my scalar $node = ast_new_node(NODE_RANGE());
-    $node->{"start"} = $start;
-    $node->{"end"} = $end;
+    $node->{"start"} = ast_count_operand($start);
+    $node->{"end"} = ast_count_operand($end);
     return $node;
 }
 
@@ -2043,33 +2094,156 @@ func ctx_builtin_ns(str $name) int {
     return 0;
 }
 
-func ctx_mark_pos(scalar $n) void {
+# ===== A && LIST, A || LIST, A // LIST where a list is wanted =====
+# Perl: the left side is one value, the right side has the context of the
+# whole expression. Where a list is wanted such a node becomes a ?: whose
+# condition is A (`lg_name`: evaluated once into that temporary; `lg_def`:
+# tested with defined) and whose other branch is the temporary, so what
+# holds for a ?: in a list (sem_tern_as_lists, tern_light) holds for it.
+
+# Can N give a list? By its form; a user call may (its declaration is
+# looked at in ast_logic_call_one).
+func ast_list_capable(scalar $n) int {
+    if (reftype($n) ne "HASH") { return 0; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_METHOD_CALL()) {
+        my str $lc_m = "" . $n->{"method"};
+        if ($lc_m eq "isa" || $lc_m eq "can") { return 0; }
+        return 1;
+    }
+    if ($t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) { return 1; }
+    if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+        my str $lc_s = "" . $n->{"sigil"};
+        if ($lc_s eq "@" || $lc_s eq "%") { return 1; }
+        return 0;
+    }
+    if ($t == NODE_ANON_ARRAY()) { return $n->{"is_list"} + 0; }
+    if ($t == NODE_ANON_HASH()) { return $n->{"is_empty_list"} + 0; }
+    if ($t == NODE_RANGE() || $t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) { return 1; }
+    if ($t == NODE_MAP() || $t == NODE_GREP() || $t == NODE_SORT()) { return 1; }
+    if ($t == NODE_TERNARY()) {
+        if (ast_list_capable($n->{"true_expr"}) == 1) { return 1; }
+        return ast_list_capable($n->{"false_expr"});
+    }
+    if ($t == NODE_BINARY_OP()) {
+        my str $lc_o = "" . $n->{"op"};
+        if ($lc_o eq "&&" || $lc_o eq "||" || $lc_o eq "//") { return ast_list_capable($n->{"right"}); }
+        if ($lc_o eq "x") {
+            my scalar $lc_l = $n->{"left"};
+            if (reftype($lc_l) eq "HASH" && (($lc_l->{"in_parens"} + 0) == 1 || ($lc_l->{"type"} == NODE_ANON_ARRAY() && $lc_l->{"is_list"}))) { return 1; }
+        }
+        return 0;
+    }
+    if ($t == NODE_CALL()) {
+        if ($n->{"truth_cnt"}) { return 1; }
+        my str $lc_n = " " . $n->{"name"} . " ";
+        if (index(" keys values split sys::split core::split reverse sort nsort splice captures glob sys::unpack core::unpack sys::glob core::glob ", $lc_n) >= 0) { return 1; }
+        if ($n->{"bi_bare"}) { return 0; }
+        if (ctx_builtin_ns("" . $n->{"name"}) == 1) { return 0; }
+        return 1;
+    }
+    return 0;
+}
+
+# A && LIST in the program? The parser counts them (ast_logic_seen).
+func ast_logic_capable(scalar $n) int {
+    if (reftype($n) ne "HASH") { return 0; }
+    if ($n->{"type"} != NODE_BINARY_OP()) { return 0; }
+    my str $op = "" . $n->{"op"};
+    if ($op ne "&&" && $op ne "||" && $op ne "//") { return 0; }
+    my scalar $r = $n->{"right"};
+    if (reftype($r) ne "HASH") { return 0; }
+    return ast_list_capable($r);
+}
+
+# The right side as it was written: a condition's operand had been made a
+# count, and an operand's slice or reverse a single value.
+func ast_logic_unwrap(scalar $n) scalar {
+    if (reftype($n) ne "HASH") { return $n; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_CALL() && $n->{"truth_cnt"}) {
+        my scalar $lu_a = $n->{"args"};
+        return $lu_a->[0];
+    }
+    if ($t == NODE_TERNARY()) {
+        $n->{"true_expr"} = ast_logic_unwrap($n->{"true_expr"});
+        $n->{"false_expr"} = ast_logic_unwrap($n->{"false_expr"});
+        return $n;
+    }
+    if ($t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) { $n->{"scalar_ctx"} = 0; }
+    ast_rep_list($n);
+    return $n;
+}
+
+func ast_logic_to_tern(scalar $n, str $name) void {
+    my str $op = "" . $n->{"op"};
+    my scalar $tmp = ast_new_node(NODE_C_TEMP());
+    $tmp->{"c_name"} = $name;
+    my scalar $list = ast_logic_unwrap($n->{"right"});
+    $n->{"type"} = NODE_TERNARY();
+    $n->{"condition"} = $n->{"left"};
+    $n->{"left"} = 0;
+    $n->{"right"} = 0;
+    $n->{"lg_name"} = $name;
+    if ($op eq "//") { $n->{"lg_def"} = 1; }
+    if ($op eq "&&") {
+        $n->{"true_expr"} = $list;
+        $n->{"false_expr"} = $tmp;
+    } else {
+        $n->{"true_expr"} = $tmp;
+        $n->{"false_expr"} = $list;
+    }
+}
+
+# Is the right side a call to a function that always returns one value?
+func ast_logic_call_one(scalar $n, scalar $st) int {
+    my scalar $r = $n->{"right"};
+    while (reftype($r) eq "HASH" && $r->{"type"} == NODE_BINARY_OP()) { $r = $r->{"right"}; }
+    if (reftype($r) ne "HASH") { return 0; }
+    if ($r->{"type"} != NODE_CALL() || $r->{"truth_cnt"}) { return 0; }
+    my str $nm = "" . $r->{"name"};
+    my scalar $f = $st->{"fns"}->{$nm};
+    if (!$f) { return 0; }
+    my int $rt = $f->{"return_type"};
+    if ($rt == TYPE_INT() || $rt == TYPE_NUM() || $rt == TYPE_STR() || $rt == TYPE_VOID()) { return 1; }
+    if ($f->{"ret_never_list"}) { return 1; }
+    return 0;
+}
+
+func ctx_mark_pos(scalar $n, scalar $st) void {
     if (reftype($n) ne "HASH") { return; }
     my int $t = $n->{"type"};
     if ($t == NODE_CALL() || $t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL()
         || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) {
-        $n->{"list_pos"} = 1;
+        if ($st->{"wa"}) { $n->{"list_pos"} = 1; }
         return;
     }
+    if ($t == NODE_BINARY_OP() && $st->{"lg"}) {
+        if (ast_logic_capable($n) == 1 && ast_logic_call_one($n, $st) == 0) {
+            $st->{"serial"} = $st->{"serial"} + 1;
+            ast_logic_to_tern($n, "__lgv" . $st->{"serial"});
+            $t = NODE_TERNARY();
+        }
+    }
     if ($t == NODE_TERNARY()) {
-        ctx_mark_pos($n->{"true_expr"});
-        ctx_mark_pos($n->{"false_expr"});
+        ctx_mark_pos($n->{"true_expr"}, $st);
+        ctx_mark_pos($n->{"false_expr"}, $st);
         return;
     }
     if ($t == NODE_BINARY_OP()) {
         my str $o = "" . $n->{"op"};
-        if ($o eq "||" || $o eq "&&" || $o eq "//") { ctx_mark_pos($n->{"right"}); }
+        if ($o eq "||" || $o eq "&&" || $o eq "//") { ctx_mark_pos($n->{"right"}, $st); }
         return;
     }
-    if ($t == NODE_SPREAD()) { ctx_mark_pos($n->{"target"}); }
+    if ($t == NODE_SPREAD()) { ctx_mark_pos($n->{"target"}, $st); }
 }
 
-func ctx_mark_items(scalar $items, int $from) void {
+func ctx_mark_items(scalar $items, int $from, scalar $st) void {
     if (reftype($items) ne "ARRAY") { return; }
     my int $i = $from;
     my int $n = size($items);
     while ($i < $n) {
-        ctx_mark_pos($items->[$i]);
+        ctx_mark_pos($items->[$i], $st);
         $i = $i + 1;
     }
 }
@@ -2085,13 +2259,13 @@ func ctx_is_list_target(scalar $t) int {
     return 0;
 }
 
-func ctx_mark_walk(scalar $n) void {
+func ctx_mark_walk(scalar $n, scalar $st) void {
     my str $rt = reftype($n);
     if ($rt eq "ARRAY") {
         my int $i = 0;
         my int $cnt = size($n);
         while ($i < $cnt) {
-            ctx_mark_walk($n->[$i]);
+            ctx_mark_walk($n->[$i], $st);
             $i = $i + 1;
         }
         return;
@@ -2100,17 +2274,17 @@ func ctx_mark_walk(scalar $n) void {
     if ($n->{"ctx_seen"}) { return; }
     if (defined($n->{"type"})) {
         my int $t = $n->{"type"};
-        if ($t == NODE_ANON_ARRAY()) { ctx_mark_items($n->{"elements"}, 0); }
+        if ($t == NODE_ANON_ARRAY()) { ctx_mark_items($n->{"elements"}, 0, $st); }
         if ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) {
-            ctx_mark_items($n->{"args"}, 0);
+            ctx_mark_items($n->{"args"}, 0, $st);
         }
         if ($t == NODE_CALL()) {
             my str $cn = "" . $n->{"name"};
             my int $lf = ctx_builtin_list_from($cn);
             if ($lf < 0 && !$n->{"bi_bare"} && ctx_builtin_ns($cn) == 0) { $lf = 0; }
-            if ($lf >= 0) { ctx_mark_items($n->{"args"}, $lf); }
+            if ($lf >= 0) { ctx_mark_items($n->{"args"}, $lf, $st); }
         }
-        if ($t == NODE_MAP() || $t == NODE_GREP() || $t == NODE_SORT() || $t == NODE_FOREACH_STMT()) { ctx_mark_pos($n->{"array"}); }
+        if ($t == NODE_MAP() || $t == NODE_GREP() || $t == NODE_SORT() || $t == NODE_FOREACH_STMT()) { ctx_mark_pos($n->{"array"}, $st); }
         if ($t == NODE_MAP()) {
             # the block's value is an item of the result
             my scalar $mb = $n->{"block"};
@@ -2119,17 +2293,17 @@ func ctx_mark_walk(scalar $n) void {
                 my int $mn = size($ms);
                 if ($mn > 0) {
                     my scalar $ml = $ms->[$mn - 1];
-                    if (reftype($ml) eq "HASH" && $ml->{"type"} == NODE_EXPR_STMT()) { ctx_mark_pos($ml->{"expr"}); }
+                    if (reftype($ml) eq "HASH" && $ml->{"type"} == NODE_EXPR_STMT()) { ctx_mark_pos($ml->{"expr"}, $st); }
                 }
             }
         }
-        if ($t == NODE_DESTRUCTURE()) { ctx_mark_pos($n->{"init"}); }
+        if ($t == NODE_DESTRUCTURE()) { ctx_mark_pos($n->{"init"}, $st); }
         elsif (defined($n->{"init"}) && defined($n->{"sigil"})) {
             my str $sg = "" . $n->{"sigil"};
-            if ($sg eq "@" || $sg eq "%") { ctx_mark_pos($n->{"init"}); }
+            if ($sg eq "@" || $sg eq "%") { ctx_mark_pos($n->{"init"}, $st); }
         }
         if ($t == NODE_ASSIGN() && ("" . $n->{"op"}) eq "=" && ctx_is_list_target($n->{"target"}) == 1) {
-            ctx_mark_pos($n->{"value"});
+            ctx_mark_pos($n->{"value"}, $st);
         }
     }
     my array @ks = keys(%{$n});
@@ -2140,7 +2314,7 @@ func ctx_mark_walk(scalar $n) void {
         my str $key = $ks[$k];
         my scalar $v = $n->{$key};
         my str $vt = reftype($v);
-        if ($vt eq "HASH" || $vt eq "ARRAY") { ctx_mark_walk($v); }
+        if ($vt eq "HASH" || $vt eq "ARRAY") { ctx_mark_walk($v, $st); }
         $k = $k + 1;
     }
 }
@@ -2161,12 +2335,31 @@ func ctx_mark_program(scalar $program, scalar $bi) void {
     if ($on == 0) { $on = ctx_units_want($program->{"import_objects"}); }
     if ($on == 0) { $on = ctx_units_want($program->{"import_archives"}); }
     if ($on == 0) { $on = ctx_units_want($program->{"import_libs"}); }
-    if ($on == 0) { return; }
-    ctx_mark_walk($program->{"functions"});
-    ctx_mark_walk($program->{"globals"});
-    ctx_mark_walk($program->{"begin_blocks"});
-    ctx_mark_walk($program->{"end_blocks"});
-    ctx_mark_walk($program->{"method_modifiers"});
+    my int $lg = $bi->{"lg"} + 0;
+    if ($on == 0 && $lg == 0) { return; }
+    my scalar $st = { "wa" => $on, "lg" => $lg, "serial" => 0 };
+    my hash %fns = ();
+    my scalar $list = $program->{"functions"};
+    my int $n = size($list);
+    my int $i = 0;
+    if ($lg > 0) {
+        while ($i < $n) {
+            my str $fname = "" . $list->[$i]->{"name"};
+            $fns{$fname} = $list->[$i];
+            $i = $i + 1;
+        }
+    }
+    $st->{"fns"} = \%fns;
+    $i = 0;
+    while ($i < $n) {
+        # without wantarray only the functions that have an A && LIST
+        if ($on != 0 || $list->[$i]->{"has_lg"}) { ctx_mark_walk($list->[$i], $st); }
+        $i = $i + 1;
+    }
+    ctx_mark_walk($program->{"globals"}, $st);
+    ctx_mark_walk($program->{"begin_blocks"}, $st);
+    ctx_mark_walk($program->{"end_blocks"}, $st);
+    ctx_mark_walk($program->{"method_modifiers"}, $st);
 }
 
 func bare_builtin_class(str $name, int $max_args) int {

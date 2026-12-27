@@ -557,6 +557,8 @@ static inline int64_t vm_d2i_sat(double d) {
     return (int64_t)d;
 }
 
+static void *vm_sref_addr(VMScalarRef *sr);
+static const char *vm_sref_kind(VMScalarRef *sr);
 static inline int64_t vm_to_int(VMValue v) {
     for (int depth = 0; depth < 16 && VM_IS_PTR(v); depth++) {
         enum VMObjType t = VM_PTR_TYPE(v);
@@ -581,7 +583,9 @@ static inline int64_t vm_to_int(VMValue v) {
         case VM_OBJ_STRBUF: return VM_AS_STRBUF(v)->data ? vm_cstr_to_int(VM_AS_STRBUF(v)->data) : 0;
         /* a reference's numeric value is its address (as compiled code) */
         case VM_OBJ_ARRAY: return (int64_t)(intptr_t)VM_TO_PTR(v);
-        case VM_OBJ_HASH: return (int64_t)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_HASH:
+        case VM_OBJ_CLOSURE: return (int64_t)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_SREF: return (int64_t)(intptr_t)vm_sref_addr(VM_AS_SREF(v));
         case VM_OBJ_NATIVE_SV: return strada_to_int(((VMNativeSV*)VM_TO_PTR(v))->sv);
         default: break;
         }
@@ -618,8 +622,7 @@ static inline double vm_to_num(VMValue v) {
             return (double)(intptr_t)nfh;
         }
         case VM_OBJ_SREF: {
-            VMScalarRef *sr = VM_AS_SREF(v);
-            return VM_IS_PTR(sr->cell) ? (double)(intptr_t)VM_TO_PTR(sr->cell) : (double)(intptr_t)sr;
+            return (double)(intptr_t)vm_sref_addr(VM_AS_SREF(v));
         }
         case VM_OBJ_NATIVE_SV: return strada_to_num(((VMNativeSV*)VM_TO_PTR(v))->sv);
         default: break;
@@ -761,9 +764,9 @@ static const char *vm_to_cstr(VMValue v, char *buf, size_t bufsz) {
     case VM_OBJ_SREF: {
         VMScalarRef *sr = VM_AS_SREF(v);
         if (sr->class_name) {
-            snprintf(buf, bufsz, "%s=SCALAR(0x%lx)", sr->class_name, (unsigned long)(uintptr_t)sr);
+            snprintf(buf, bufsz, "%s=%s(0x%lx)", sr->class_name, vm_sref_kind(sr), (unsigned long)(uintptr_t)vm_sref_addr(sr));
         } else {
-            snprintf(buf, bufsz, "SCALAR(0x%lx)", (unsigned long)(uintptr_t)sr);
+            snprintf(buf, bufsz, "%s(0x%lx)", vm_sref_kind(sr), (unsigned long)(uintptr_t)vm_sref_addr(sr));
         }
         return buf;
     }
@@ -2278,6 +2281,41 @@ static inline VMValue vm_globals_get_raw(VM *vm, const char *name) {
     VMValue r = slot ? *slot : VM_UNDEF_VAL;
     if (lk) pthread_mutex_unlock(lk);
     return r;
+}
+/* The slot a scalar reference stands for: the element's place in its array
+ * or hash, the package variable's, the variable's cell; NULL if there is none. */
+static VMValue *vm_sref_slot(VMScalarRef *sr) {
+    if (__builtin_expect(sr->elem_mode != 0, 0) && VM_IS_PTR(sr->elem_cont)) {
+        VMValue *slot = NULL;
+        if (sr->elem_mode == 1 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_ARRAY)
+            slot = vm_array_slot_ptr(VM_AS_ARRAY(sr->elem_cont), sr->elem_idx);
+        else if (sr->elem_mode == 2 && VM_PTR_TYPE(sr->elem_cont) == VM_OBJ_HASH && sr->elem_key)
+            slot = vm_hash_slot_ptr_n(VM_AS_HASH(sr->elem_cont), sr->elem_key, sr->elem_klen);
+        if (slot) return slot;
+    }
+    if (sr->global_name && g_active_vm) {
+        pthread_mutex_t *lk = vm_globals_lock_ptr(g_active_vm);
+        if (lk) pthread_mutex_lock(lk);
+        VMHash *gh = vm_gh_for(g_active_vm, sr->global_name);
+        VMValue *slot = gh ? vm_hash_slot_ptr(gh, sr->global_name) : NULL;
+        if (lk) pthread_mutex_unlock(lk);
+        if (slot) return slot;
+    }
+    return VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL ? &VM_AS_CELL(sr->cell)->val : NULL;
+}
+/* What a scalar reference is in text and numbers: the address of that slot,
+ * so that two references to one variable or element are equal. */
+static void *vm_sref_addr(VMScalarRef *sr) {
+    VMValue *slot = vm_sref_slot(sr);
+    return slot ? (void *)slot : VM_IS_PTR(sr->cell) ? VM_TO_PTR(sr->cell) : (void *)sr;
+}
+/* "REF" when the variable or element holds a reference, else "SCALAR" (Perl) */
+static const char *vm_sref_kind(VMScalarRef *sr) {
+    VMValue *slot = vm_sref_slot(sr);
+    if (!slot || !VM_IS_PTR(*slot)) return "SCALAR";
+    enum VMObjType t = VM_PTR_TYPE(*slot);
+    return (t == VM_OBJ_ARRAY || t == VM_OBJ_HASH || t == VM_OBJ_CLOSURE || t == VM_OBJ_SREF || t == VM_OBJ_WEAKREF
+            || (t == VM_OBJ_STR && (VM_AS_STR(*slot)->hdr.d_flags & VM_STR_REGEX))) ? "REF" : "SCALAR";
 }
 
 static inline void vm_globals_set(VM *vm, const char *name, VMValue v) {

@@ -1,0 +1,18 @@
+# EXPECT: FTFTFFT 7 5 10 3 2 2 2 xx -2 1,2 7 9 8 2 2 3 4 01 T [2] 440 2 bac / 1y111112411 1 11111111 0 2x / 3,4,5,a|okokok1|1n12|bc|1|a|xaa
+# keys, values, split, map, grep and sort where one value is wanted are counts;
+# the VM compared the address of the list, and `if (keys(%empty))` was true
+func t($v) { print($v ? 1 : 0); }
+func two() { my @l = (1, 2); return @l; }
+func one() { my %h = (a => 1, b => 2); my %e; my @a = (1, 2); my $n = 5; my int $i = 1;
+ if (keys(%e)) { print("T"); } else { print("F"); } print(!keys(%e) ? "T" : "F"); print(keys(%e) ? "T" : "F"); unless (keys(%e)) { print("T"); } print((keys(%e) && 1) ? "T" : "F"); print((keys(%e) || 0) ? "T" : "F"); if (values(%e)) { print("T"); } if (map { $_; } keys(%e)) { print("T"); } if (grep { $_ == 9; } @a) { print("T"); } if (keys(%h)) { print("T"); } if (split(",", "")) { print("T"); } while (keys(%e)) { print("T"); last; } print(" ");
+ $n += keys(%h); print($n . " "); $n -= values(%h); print($n . " "); $n *= grep { $_; } @a; print($n . " "); $i += keys(%h); print($i . " "); $i = keys(%h); print($i . " "); my int $j = keys(%h); print($j . " "); my num $f = keys(%h); print($f . " ");
+ print("x" x keys(%h)); print(" " . -keys(%h) . " "); print(join(",", 1 .. keys(%h)) . " "); print((7, 8, 9)[keys(%h)] . " "); my @z = (7, 8, 9); print($z[keys(%h)] . " " . $z[keys(%h) - 1] . " "); print(int(keys(%h)) . " " . abs(keys(%h)) . " "); print((keys(%h) | 1) . " " . (keys(%h) << 1) . " "); for (my $k = 0; $k < keys(%h); $k++) { print($k); } print(" " . (keys(%h) eq "2" ? "T" : "F")); print(" [" . keys(%h) . "] " . (5 - (grep { $_ > 1; } @a)) . (keys(%h) ** 2) . (keys(%h) % 2)); my $q = (sort(@a)) + 0; print(" " . $q); print(" " . (reverse("ab") . "c")); print(" / "); }
+func sec() { my %h = (a => 1, b => 2); my @a = (1, 2); my $r = \%h; my $n;
+ t(keys(%h) == 2); if (keys(%h) == 2) { print("y"); } else { print("n"); } t(scalar(keys(%h)) == 2); t(values(%h) == 2); t(keys(%$r) == 2); t(keys(%h) + 1 == 3); t(keys(%h) > 1); $n = keys(%h) + 0; print($n); $n = keys(%h) * 2; print($n); t(split(",", "a,b") == 2); t(2 == keys(%h)); print(" "); print(keys(%h) - 1); print(" ");
+ t((map { $_; } @a) == 2); t((grep { $_; } @a) == 2); t(two() == 2); t(two() + 1 == 3); t(@a == 2); t(%h == 2); t(sort(@a) == 2); t((keys(%h) <=> 2) == 0); print(" "); t(keys(%h) != 2); print(" "); print(keys(%h) . "x"); print(" / "); }
+func thr() {
+my %h = (a => 1); my %e; my @a = (3, 4, 5); my $c = 1;
+print(join(",", sort(@a), keys(%h)), "|"); if ($c && keys(%e)) { print("bad"); } if ($c && grep { $_ > 3; } @a) { print("ok"); } if (!($c && keys(%e))) { print("ok"); } unless ($c && (keys(%e) || values(%e))) { print("ok"); }
+my @hs = ({ a => 1 }, {}); print(scalar(grep { keys(%{$_}); } @hs), "|"); my $n = 0; $n ||= keys(%h); my $s = "n"; $s .= keys(%h); $s .= grep { $_ > 3; } @a; say($n, $s, "|", substr("abcdef", keys(%h), 2), "|", int((map { $_; } @a) / 2), "|", (keys(%h))[0], "|", "x" . join("", (keys(%h)) x 2));
+}
+func main() int { one(); sec(); thr(); return 0; }

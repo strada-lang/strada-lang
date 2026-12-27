@@ -1973,15 +1973,14 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
         emit($cg, "; ");
         emit_container_replace($cg, $target, "a");
     } elsif (is_scalar_expr($val)) {
-        emit($cg, "({ StradaValue *__new_a = strada_new_array(); ");
+        # (the value first: an exception from it must not leak the array)
+        emit($cg, "({ StradaValue *__new_v = ");
+        gen_expression($cg, $val);
+        emit($cg, "; StradaValue *__new_a = strada_new_array(); ");
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $val) == 1) {
-            emit($cg, "strada_array_push_take(__new_a->value.av, ");
-            gen_expression($cg, $val);
-            emit($cg, "); ");
+            emit($cg, "strada_array_push_take(__new_a->value.av, __new_v); ");
         } else {
-            emit($cg, "strada_array_push(__new_a->value.av, ");
-            gen_expression($cg, $val);
-            emit($cg, "); ");
+            emit($cg, "strada_array_push(__new_a->value.av, __new_v); ");
         }
         emit_container_replace($cg, $target, "a");
     } else {
@@ -6137,7 +6136,7 @@ func tern_light_part(scalar $cg, scalar $n) int {
         return 1;
     }
     if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS()
-        || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH() || $t == NODE_ANON_FUNC()) { return 1; }
+        || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH() || $t == NODE_ANON_FUNC() || $t == NODE_C_TEMP()) { return 1; }
     if ($t == NODE_STR_LITERAL()) {
         if ($n->{"is_regex"}) { return 0; }
         return 1;
@@ -6225,6 +6224,9 @@ func tern_branch_is_list(scalar $cg, scalar $branch) int {
     if ($bt == NODE_ANON_HASH() && $branch->{"is_empty_list"}) { return 1; }
     if ($bt == NODE_RANGE() || $bt == NODE_ARRAY_SLICE() || $bt == NODE_HASH_SLICE()) { return 1; }
     if ($bt == NODE_MAP() || $bt == NODE_GREP() || $bt == NODE_SORT()) { return 1; }
+    # C ? (5) x 3 : 0
+    if ($bt == NODE_BINARY_OP() && $branch->{"op"} eq "x" && is_valid_node($branch->{"left"}) == 1
+        && $branch->{"left"}->{"type"} == NODE_ANON_ARRAY() && $branch->{"left"}->{"is_list"}) { return 1; }
     if ($bt == NODE_CALL()) {
         my str $bnm = "" . $branch->{"name"};
         if ($bnm eq "reverse" && ($branch->{"scalar_ctx"} + 0) == 1) { return 0; }
@@ -10604,6 +10606,43 @@ func gen_expression_range(scalar $cg, scalar $expr) void {
     return;
 }
 
+# A && LIST as a ?: (ast_logic_to_tern): A is evaluated once, into the
+# temporary the condition and the other branch read.
+func gen_logic_tern(scalar $cg, scalar $expr) void {
+    my str $nm = "" . $expr->{"lg_name"};
+    my scalar $left = $expr->{"condition"};
+    my int $push = cleanup_push_useful($cg);
+    emit($cg, "({ StradaValue *" . $nm . " = ");
+    gen_expression($cg, $left);
+    emit($cg, "; ");
+    if (needs_temp_cleanup($cg, $left) == 0) { emit($cg, "strada_incref(" . $nm . "); "); }
+    if ($push == 1) { emit($cg, "strada_cleanup_push(" . $nm . "); "); }
+    if ($cg->{"uses_tie"} == 1) {
+        emit($cg, "if (strada_scalar_is_tied(" . $nm . ")) { StradaValue *" . $nm . "_f = strada_tied_scalar_fetch(" . $nm . "); ");
+        if ($push == 1) { emit($cg, "strada_cleanup_pop(); "); }
+        emit($cg, "strada_decref(" . $nm . "); " . $nm . " = " . $nm . "_f; ");
+        if ($push == 1) { emit($cg, "strada_cleanup_push(" . $nm . "); "); }
+        emit($cg, "} ");
+    }
+    my scalar $tmp = ast_new_node(NODE_C_TEMP());
+    $tmp->{"c_name"} = $nm;
+    if ($expr->{"lg_def"}) {
+        my scalar $dcall = ast_new_call("defined");
+        ast_add_arg($dcall, $tmp);
+        $expr->{"condition"} = $dcall;
+    } else {
+        $expr->{"condition"} = $tmp;
+    }
+    $expr->{"lg_open"} = 1;
+    emit($cg, "StradaValue *" . $nm . "_r = ");
+    gen_expression($cg, $expr);
+    $expr->{"lg_open"} = 0;
+    $expr->{"condition"} = $left;
+    if ($push == 1) { emit($cg, "; strada_cleanup_pop_decref(" . $nm . "); "); }
+    else { emit($cg, "; strada_decref(" . $nm . "); "); }
+    emit($cg, $nm . "_r; })");
+}
+
 func gen_expression(scalar $cg, scalar $expr) void {
     if (!$expr) { gen_missing_argument($cg); return; }
     my int $type = $expr->{"type"};
@@ -11195,6 +11234,10 @@ func gen_expression(scalar $cg, scalar $expr) void {
     #   defined($h->{"key"}) ? $h->{"key"} : ""
     # would cause memory corruption because the ternary result is a borrowed
     # reference that might be incorrectly decref'd by callers.
+    if ($type == NODE_TERNARY() && $expr->{"lg_name"} && !$expr->{"lg_open"}) {
+        gen_logic_tern($cg, $expr);
+        return;
+    }
     if ($type == NODE_TERNARY()) {
         my int $true_owned = needs_temp_cleanup($cg, $expr->{"true_expr"});
         my int $false_owned = needs_temp_cleanup($cg, $expr->{"false_expr"});

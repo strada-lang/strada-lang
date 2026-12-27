@@ -1,0 +1,18 @@
+# EXPECT: 11010111011111111011111011101111100 1110111111SCALAR=SCALAR=REF=SCALAR=10110111
+# Two references to one variable or element are equal as numbers, text and
+# hash keys, also after the element was assigned (output checked with Perl)
+our @o; our $g; func t($v) { push(@o, $v ? 1 : 0); }
+func main() int {
+my @a = (1, 2, 3); my %h = (k => 1, j => 2); my $s = 5;
+t(\$s == \$s); t(\$a[0] == \$a[0]); t(\$a[0] == \$a[1]); t(\$h{"k"} == \$h{"k"}); t(\$h{"k"} == \$h{"j"}); t("" . \$a[0] eq "" . \$a[0]); t("" . \$h{"k"} eq "" . \$h{"k"});
+my $x = \$a[0]; my $y = \$a[0]; t($x == $y); t($x != $y); t($x eq $y); my %seen; $seen{$x}++; $seen{$y}++; t(keys(%seen) == 1); t(int($x) == int($y)); t(($x <=> $y) == 0);
+$$x = 9; t($x == $y); $a[0] = 4; t($x == $y); t($$y == 4); t($x == \$a[0]); my $z = \$a[1]; t($x == $z);
+my $r = \@a; t(\$r->[2] == \$a[2]); t(\$a[-1] == \$a[2]); my $rh = \%h; t(\$rh->{"k"} == \$h{"k"});
+my $p = shift(@a); t($x == $y); $$x = 7; t($$y == 7); t($x == \$a[0]); t($z == \$a[0]); my $q = $z; t($q == \$a[0]);
+my ($m, $n) = (\$h{"k"}, \$h{"k"}); delete($h{"k"}); t($m == $n); $h{"k"} = 3; t($m == \$h{"k"}); my $f = \$h{"k"}; t($f == \$h{"k"});
+my @c = (1); my $e = \$c[0]; my $id = "" . $e; $$e = "x"; t($id eq "" . $e); my $e2 = \$c[0]; t("" . $e2 eq $id); $e = undef; t("" . $e2 eq $id); t("" . \$c[0] eq $id);
+my @v = (1, 2); my ($v0, $v1) = (\$v[0], \$v[1]); @v = (5, 6); t($v0 == \$v[0]); t($v1 == $v0);
+push(@o, " "); $g = 1; t("" . \$s eq "" . \$s); t(\$g == \$g); t("" . \$g eq "" . \$g); t(\$g == \$s); my $sr = \$s; t(int($sr) == int(\$s)); t(int($sr) != 0); $seen{\$s} = 1; t(exists($seen{$sr})); my $fn = func { return 1; }; t(int($fn) != 0); t(int($fn) == ($fn + 0));
+my @w = ("a", undef, [1], 2); my %u; foreach my $i (0 .. 3) { $u{\$w[$i]}++; $u{\$w[$i]}++; } t(keys(%u) == 4); push @o, (map { ref($_) . ((split(/\(/, "" . $_))[0] eq ref($_) ? "=" : "!"); } (\$w[0], \$w[1], \$w[2], \$w[3])); my $wr = \$w[1]; $w[1] = 5; t($wr == \$w[1]); t(\$w[1] <=> \$w[1]); t((\$w[1] < \$w[2]) != (\$w[2] < \$w[1])); my $big = {}; $big->{"k" . $_} = $_ foreach (1 .. 500); my $b1 = \$big->{"k77"}; my $b2 = \$big->{"k77"}; t($b1 == $b2); t($b1 == \$big->{"k78"}); $big->{"z" . $_} = 1 foreach (1 .. 900); t($b1 == $b2); t($b2 == \$big->{"k77"}); push(@w, 1) foreach (1 .. 100); t($wr == \$w[1]);
+say(join("", @o));
+return 0; }

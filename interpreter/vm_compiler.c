@@ -59,6 +59,7 @@
 #define NI_ANON_FUNC     111
 #define NI_CLOSURE_CALL  112
 #define NI_TERNARY       113
+#define NI_C_TEMP        139   /* the value of a `lg_name` ?: (ast_logic_to_tern) */
 #define NI_SWITCH        114
 #define NI_SUPER_CALL    116
 #define NI_INCREMENT     117
@@ -3075,6 +3076,8 @@ static void compile_array_init_expr_inner(CompCtx *ctx, StradaValue *node, Strad
                 strada_hash_set(ti->value.hv, "list_tern", STRADA_MAKE_TAGGED_INT(1));
             }
             one = (vm_array_flatten_kind(ctx, init) == 0);
+        } else if (init_type == NI_BINARY_OP) {
+            one = (vm_array_flatten_kind(ctx, init) == 0);   /* my @a = $x || [1, 2]: one element */
         } else if (init_type == NI_UNDEF) {
             one = 1;   /* my @a = (undef): one element (Perl) */
         }
@@ -4502,6 +4505,10 @@ static int vm_tern_branch_is_list(CompCtx *ctx, StradaValue *b) {
     if (vm_is_empty_list_node(b)) return 1;
     if (t == NI_RANGE || t == NI_ARRAY_SLICE || t == NI_HASH_SLICE) return 1;
     if (t == NI_MAP || t == NI_GREP || t == NI_SORT) return 1;
+    if (t == NI_BINARY_OP && ast_str(b, "op") && strcmp(ast_str(b, "op"), "x") == 0) {   /* C ? (5) x 3 : 0 */
+        StradaValue *xl = ast_deref(ast_get(b, "left"));
+        return xl && !STRADA_IS_TAGGED_INT(xl) && (int)ast_int(xl, "type") == NI_ANON_ARRAY && ast_int(xl, "is_list") == 1;
+    }
     if (t == NI_CALL) {
         const char *nm = ast_str(b, "name");
         if (!nm) return 0;
@@ -4562,7 +4569,7 @@ static int vm_tern_light_part(CompCtx *ctx, StradaValue *n) {
     }
     switch (t) {
     case NI_INT_LITERAL: case NI_NUM_LITERAL: case NI_SUBSCRIPT: case NI_HASH_ACCESS:
-    case NI_DEREF_ARRAY: case NI_DEREF_HASH: case NI_ANON_FUNC:
+    case NI_DEREF_ARRAY: case NI_DEREF_HASH: case NI_ANON_FUNC: case NI_C_TEMP:
         return 1;
     case NI_STR_LITERAL: return ast_int(n, "is_regex") ? 0 : 1;
     case NI_VARIABLE: case NI_DEREF_SCALAR: {
@@ -4743,6 +4750,18 @@ static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n) {
            vm_tern_has_builtin_branch(ctx, ast_get(n, "false_expr"));
 }
 
+/* The condition of a ?:. For A && LIST and the like (ast_logic_to_tern) A is
+ * evaluated once, into a hidden local that the other branch reads. */
+static void compile_tern_cond(CompCtx *ctx, StradaValue *node) {
+    compile_expr(ctx, ast_get(node, "condition"));
+    const char *nm = ast_str(node, "lg_name");
+    if (!nm || !nm[0]) return;
+    int slot = ctx_get_or_add_local(ctx, nm, '$');
+    emit_reset_store_local(ctx, slot);
+    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+    vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
+    if (ast_int(node, "lg_def") == 1) vm_chunk_emit(ctx->chunk, OP_DEFINED);
+}
 static void compile_tern_list_branch(CompCtx *ctx, StradaValue *b) {
     StradaValue *d = ast_deref(b);
     if (d && !STRADA_IS_TAGGED_INT(d) && (int)ast_int(d, "type") == NI_TERNARY &&
@@ -5886,10 +5905,15 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         break;
     }
 
+    case NI_C_TEMP:
+        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+        vm_chunk_emit_u16(ctx->chunk, (uint16_t)ctx_get_or_add_local(ctx, ast_str(node, "c_name"), '$'));
+        break;
+
     case NI_TERNARY: {
         if (ast_int(node, "list_tern") == 1) {
             /* flagged by vm_array_flatten_kind: the value is a new array */
-            compile_expr(ctx, ast_get(node, "condition"));
+            compile_tern_cond(ctx, node);
             vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
             size_t lt_else = emit_patch_u16(ctx);
             compile_tern_list_branch(ctx, ast_get(node, "true_expr"));
@@ -5900,7 +5924,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             patch_u16(ctx, lt_end, (uint16_t)ctx->chunk->code_len);
             break;
         }
-        compile_expr(ctx, ast_get(node, "condition"));
+        compile_tern_cond(ctx, node);
         vm_chunk_emit(ctx->chunk, OP_JMP_IF_FALSE);
         size_t else_patch = emit_patch_u16(ctx);
         compile_expr_in_ctx(ctx, ast_get(node, "true_expr"), expr_call_ctx);
@@ -9922,6 +9946,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_LIST_LAST); vm_chunk_emit(ctx->chunk, 1);
             break;
         }
+        {
+            /* @h{...} names the hash %h (a package hash was not found) */
+            StradaValue *hs = ast_deref(ast_get(node, "source"));
+            if (hs && !STRADA_IS_TAGGED_INT(hs) && hs->type == STRADA_HASH && (int)ast_int(hs, "type") == NI_VARIABLE
+                && ast_str(hs, "sigil")[0] == '@')
+                strada_hash_set_take(hs->value.hv, "sigil", strada_new_str("%"));
+        }
         compile_expr(ctx, ast_get(node, "source"));
         StradaValue *keys = ast_get(node, "items");
         int count = (int)ast_int(node, "item_count");
@@ -11601,6 +11632,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             }
             if (rform == 1 || rform == 2 || rform == 3) {
                 int rl_argc = 2;
+                if ((int)ast_int(rvd, "type") == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, rvd);   /* return (5) x 3 */
                 if (rform == 3) compile_expr(ctx, val);
                 else compile_expr_in_ctx(ctx, val, 1);
                 emit_push_int(ctx->chunk, rform);
@@ -12605,7 +12637,19 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         StradaValue *source = ast_get(node, "init");
 
         /* Compile source expression (a regex match is in list context) */
-        if (!compile_regex_list(ctx, source) && !compile_ucall_as_list(ctx, source)) compile_expr_in_ctx(ctx, source, 1);
+        if (!compile_regex_list(ctx, source) && !compile_ucall_as_list(ctx, source)) {
+            StradaValue *sd = ast_deref(source);
+            int st = sd && !STRADA_IS_TAGGED_INT(sd) ? (int)ast_int(sd, "type") : 0;
+            if (st == NI_TERNARY) (void)vm_array_flatten_kind(ctx, sd);   /* its branches as lists */
+            compile_expr_in_ctx(ctx, source, 1);
+            const char *ssg = (st == NI_VARIABLE || st == NI_DEREF_SCALAR) ? ast_str(sd, "sigil") : "";
+            if (st != NI_ANON_ARRAY && !(ssg && (ssg[0] == '@' || ssg[0] == '%'))) {
+                /* my ($x) = $s . "x": one value is a list of one */
+                vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+                vm_chunk_emit_u16(ctx->chunk, BUILTIN_REV_LISTIFY);
+                vm_chunk_emit(ctx->chunk, 1);
+            }
+        }
         int src_slot = ctx_add_local(ctx, "__destr_src", '$');
         vm_chunk_emit(ctx->chunk, OP_RESET_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
@@ -13592,7 +13636,7 @@ static void vm_rev_mark_returns(StradaValue *v, int depth) {
     if (strada_hash_get(v->value.hv, "type")) {
         int t = (int)ast_int(v, "type");
         if (t == NI_ANON_FUNC) return;
-        if (t == NI_RETURN_STMT) { vm_rev_scalar(ast_get(v, "value")); return; }
+        if (t == NI_RETURN_STMT) { if (ast_int(v, "ret_form") != 2) vm_rev_scalar(ast_get(v, "value")); return; }
     }
     StradaHash *hv = v->value.hv;
     for (uint32_t i = 0; hv && i < hv->next_slot; i++) {

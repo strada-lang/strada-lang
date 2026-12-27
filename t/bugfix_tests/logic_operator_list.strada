@@ -1,0 +1,22 @@
+# EXPECT: 3:1,2,3 1:0 3:9,1,2 2:4,5 4:1,2,3,8 2:k,1 3:5,5,5 0: 1:x 2:1,2 3 1:0 2:21,22 T F 4 4 1 svx|U 1:6 1:sv 9,1,3,0 6
+# A && LIST, A || LIST, A // LIST where a list is wanted: the right side is a
+# list, the left side one value (Perl); it was one item. Also: my ($x) = ONE
+# VALUE (it was undef), return of a slice, sort(LIST), X, @h{...} of a
+# package hash in the VM, a file-level @a = (f())
+our @a; our %h;
+func two() { my @l = (1, 2); return @l; }
+func sh(@l) { print(scalar(@l) . ":" . join(",", @l) . " "); }
+func ra($c) { return $c && @a; }
+func rs() { my @l = (5, 6); return @l[1, 1] ; }
+func rt($c) { return $c || two(); }
+my @f1 = (1 && two(), two()); my @f2 = (two(), two());
+func main() int {
+    @a = (1, 2, 3); %h = (k => 1); my $one = 1; my $zero = 0; my $u; my $r = [4, 5]; my $s = "sv";
+    my @m = ($one && @a); sh(@m); @m = ($zero && @a); sh(@m); @m = (9, $zero || two()); sh(@m); @m = $u // @{$r}; sh(@m);
+    sh($one && @a, 8); sh($one && %h); sh($one && (5) x 3); sh($u || ()); sh("x" || two()); sh(rt(0));
+    my $n = ra(1); print($n . " "); sh(ra(0)); sh($one && @{[21, 22]}); print(($one && @a) ? "T " : "F "); my @e; print(($one && @e) ? "T " : "F ");
+    print(scalar(@f1) . " " . scalar(@f2) . " "); foreach my $x ($one && @h{"k"}) { print($x . " "); }
+    my ($p, $q) = ($s . "x"); print($p . "|" . (defined($q) ? "D" : "U") . " "); my @l = rs(); print("1:" . rs() . " "); sh($one && $s);
+    my @w = (3, 1); print(join(",", 9, sort(@w), 0) . " "); my $c = $one && @a; my $k = 0; foreach my $x ($zero || ($one && @a)) { $k += $x; } say($k);
+    return 0;
+}

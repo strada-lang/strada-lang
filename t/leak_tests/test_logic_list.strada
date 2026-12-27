@@ -1,0 +1,21 @@
+# A && LIST, A || LIST, A // LIST: overloads, tie, exceptions, returns (valgrind)
+package Tk; func TIESCALAR($c) { my $s = { n => 0 }; return bless($s, "Tk"); } func FETCH($self) { $self->{"n"} = $self->{"n"} + 1; return $self->{"n"}; } func STORE($self, $v) { return 0; }
+package Ob; use overload "bool" => "bb"; func mk($v) { my $s = { v => $v }; return bless($s, "Ob"); } func bb($self) { return $self->{"v"}; } func DESTROY($self) { print("d" . $self->{"v"}); }
+package main;
+func boom() { throw "boom"; }
+func lst($n) { my @l = (1 .. $n); return @l; }
+func sh(@l) { print(scalar(@l) . " "); }
+func memo($h) { return $h->{"x"} || lst(3); }
+func early($h) { return $h->{"x"} // (); }
+my @g = (1 && lst(4));
+func main() int {
+  my $o = Ob::mk(1); my $n = Ob::mk(0); my @a = (7, 8);
+  my @m = ($o && @a); sh(@m); @m = ($n && @a); print(ref($m[0]) . " "); @m = ();
+  @m = (Ob::mk(1) && @a); sh(@m); @m = (Ob::mk(0) || lst(2)); sh(@m); sh(@g);
+  for (my $i = 0; $i < 3; $i++) { try { @m = ("k" . $i && lst(2), boom()); } catch ($e) { print($e . " "); } try { @m = (("x" . $i) && boom()); } catch ($e) { print("c "); } }
+  my $t; tie($t, "Tk"); @m = ($t && @a); sh(@m); @m = ($t || @a); print($m[0] . " ");
+  my %h = ($o && (p => 1, q => 2)); print(join(",", sort(keys(%h))) . " "); my %e = (0 || %h); print(scalar(keys(%e)) . " "); my $r = { ($o && %h), z => 1 }; print(scalar(keys(%$r)) . " ");
+  my $c = memo({}); print($c . " "); my @l = memo({}); sh(@l); @l = memo({ x => 5 }); sh(@l); @l = early({}); sh(@l); @l = early({ x => 0 }); sh(@l);
+  my scalar $f = func () { return $o && @a; }; @l = $f->(); sh(@l); my $cnt = $o && @a; print($cnt . " "); my @n = map { $_ > 1 && ($_, $_); } (1, 2, 3); sh(@n);
+  while (my @q = (@a && splice(@a, 0, 1))) { print("w"); last if $q[0] eq "0"; } my @d = ($m[5] || die_not() || 4); sh(@d); say(""); return 0; }
+func die_not() void { return; }

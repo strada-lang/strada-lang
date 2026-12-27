@@ -7,6 +7,8 @@
 # to be made here. Mirrors the non-`our` global path's special case.
 func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) void {
     my int $it = $init->{"type"};
+    # our @a = (C ? f() : @b): the chosen branch's list
+    if ($it == NODE_TERNARY() && $sigil eq "@" && !$init->{"list_tern"}) { sem_tern_as_lists($init); }
     # our @a = f() / our %h = f(): the call's list
     if (($sigil eq "@" || $sigil eq "%") && !$init->{"uc_ctx"}
         && (cg_ucall_kind($cg, $init) != 0 || ($sigil eq "%" && ucall_hash_source($cg, $init) == 1))) {
@@ -71,7 +73,7 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
         # @A = ("solo") / (42) / ($x) / (\$x): a one-element array (a single
         # scalar used to be stored as the array itself).
         if (is_scalar_expr($init) == 1 || $it == NODE_ANON_HASH()
-            || $it == NODE_CALL() && resolve_call_return_type($cg, $init->{"name"}) != TYPE_ARRAY() && resolve_call_return_type($cg, $init->{"name"}) > 0) {
+            || $it == NODE_CALL() && !$init->{"uc_ctx"} && resolve_call_return_type($cg, $init->{"name"}) != TYPE_ARRAY() && resolve_call_return_type($cg, $init->{"name"}) > 0) {
             emit($cg, "({ StradaValue *__o1 = strada_new_array(); ");
             if (needs_temp_cleanup($cg, $init) == 1) {
                 emit($cg, "strada_array_push_take(__o1->value.av, ");
@@ -1657,6 +1659,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
     # my ($a, $b) = f(): f is called in list context (wantarray was 0)
     if ($init->{"type"} == NODE_CALL()) { $init->{"want_list"} = 1; }
     tern_calls_as_lists($cg, $init);
+    if ($init->{"type"} == NODE_TERNARY() && !$init->{"list_tern"} && tern_branch_is_list($cg, $init) == 1) { sem_tern_as_lists($init); }
     if (cg_ucall_kind($cg, $init) != 0) {
         # my ($a, $b) = f(): the call's list (a reference is one item)
         $init->{"uc_ctx"} = 2;
@@ -1671,6 +1674,11 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
     if (needs_temp_cleanup($cg, $init) == 0) {
         emit_indent($cg);
         emit($cg, "strada_incref(" . $ds_src . ");\n");
+    }
+    # my ($x) = $s . "x": one value is a list of one (it was undef)
+    if (cg_ucall_kind($cg, $init) == 0 && $init->{"type"} != NODE_ANON_ARRAY() && ("" . $init->{"sigil"}) ne "@" && ("" . $init->{"sigil"}) ne "%") {
+        emit_indent($cg);
+        emit($cg, $ds_src . " = strada_destruct_src_take(" . $ds_src . ");\n");
     }
 
     # If declaration, now declare all variables at outer scope (boxing captured scalars if needed)

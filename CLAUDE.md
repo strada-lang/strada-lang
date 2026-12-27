@@ -5360,6 +5360,38 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     program does: the test recurses for ever with the limit off. Tests:
     `removed_element_object_and_ref`, `vm_destroy_while_jit_warms_up`,
     `deref_operand_and_detached_refs`, `t/late_read_matrix` (`$$r` rows).
+  - **Eighteenth commit (2026-12-27).** (1) `keys` / `values` / `split` /
+    `sort` / `map` / `grep` where one value is wanted are written as
+    `scalar(...)` by the parser (`ast_count_operand`, `ast_count_cond` in
+    AST.strada): operands, conditions, subscripts, range ends, compound
+    assignment. In the VM `keys(%h) == 2` compared an address and
+    `if (keys(%empty))` was true. The right side of `&&` / `||` is counted
+    only inside a condition. A new operator or condition form must call one
+    of the two. (2) A reference's
+    address, in text and numbers, is the slot it refers to: for `\$a[i]` the
+    element's place in the container, so a store does not change it (compiled
+    `STRADA_REF_ADDR`, VM `vm_sref_slot`); growing the container does.
+    `ref(\$a[i])` is REF when the element holds a reference. That code is
+    reached through pointers `elem_ref_register` sets: called directly from
+    `strada_to_str` it was linked into every program, and the extra 8 KB
+    changed gcc's inlining (bench_binary +1%). Tests:
+    `list_operator_as_count`, `reference_identity_elements`.
+  - **Nineteenth commit (2026-12-27): `A && LIST`, `A || LIST`, `A // LIST`
+    where a list is wanted** give the list when the right side decides, and
+    A as one item otherwise. The front end turns such a node into a `?:`
+    (`ast_logic_to_tern` in AST.strada, called from the list-position walk
+    `ctx_mark_pos`) whose condition is A, evaluated once into the temporary
+    `lg_name` that the other branch (a NODE_C_TEMP) reads; everything that
+    holds for a `?:` in a list then holds for it. The walk visits only
+    functions the parser marked (`has_lg`). `return A && LIST;` becomes an
+    `if` with two returns (`parser_return_logic`). Fixed with it, both
+    backends unless named: `my ($x) = ONE VALUE` (undef), `return @a[1, 2]`
+    in a list, `sort(@a), 0` (sorted the 0 too), `C ? (5) x 3 : 0`,
+    `{ ($c && %h), k => 1 }`; compiled: file-level `my @a = (f())`; VM:
+    `@h{...}` of a package hash, `my @a = $x || [1, 2]` (copied the
+    array). Kept: `my ($a, $b) = $aref` reads the array (Perl: one item);
+    `return reverse(@a)` from a scalar function is the reversed string.
+    Tests: `t/logic_list_test/run.sh`, `logic_operator_list`.
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

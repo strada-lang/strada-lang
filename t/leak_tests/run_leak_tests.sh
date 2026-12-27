@@ -260,6 +260,7 @@ TESTS=(
     "test_audit_r20_leaks"
     "test_audit_r19_eval_jit_leaks"
     "test_audit_r20_eval_jit_leaks"
+    "test_logic_list"
     "test_perl_staple_modules"
     "test_yaml_v2"
     "test_test_module"
