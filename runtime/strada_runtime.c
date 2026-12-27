@@ -3295,6 +3295,63 @@ int64_t strada_to_int(StradaValue *sv) {
     return strada_to_int_d(sv, 0);
 }
 
+int64_t strada_num_to_bits(double d) {
+    if (d >= 18446744073709551616.0) return -1;              /* all ones, as Perl's cast */
+    if (d >= 9223372036854775808.0) return (int64_t)(uint64_t)d;
+    return strada_num_to_i64_sat(d);
+}
+
+int64_t strada_to_bits_slow(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_to_int(sv);
+    if (!sv->meta) {
+        if (sv->type == STRADA_NUM) return strada_num_to_bits(sv->value.nv);
+        if (sv->type == STRADA_STR) {
+            int64_t v = strada_to_int(sv);
+            if (v != INT64_MAX) return v;
+            /* saturated, or exactly INT64_MAX */
+            const char *p = sv->value.pv;
+            while (p && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+            if (p && *p == '+') p++;
+            const char *q = p;
+            while (q && *q >= '0' && *q <= '9') q++;
+            if (q && *q != '.' && *q != 'e' && *q != 'E') return (int64_t)strtoull(p, NULL, 10);
+            return strada_num_to_bits(strada_to_num(sv));
+        }
+    }
+    return strada_to_int(sv);
+}
+
+static int mod_is_unsigned(StradaValue *sv, int64_t bits) {
+    if (bits >= 0 || !sv || STRADA_IS_TAGGED_INT(sv) || sv->meta) return 0;
+    if (sv->type == STRADA_INT) return (sv->flags & STRADA_SVf_UV) != 0;
+    if (sv->type == STRADA_NUM) return sv->value.nv > 0;
+    if (sv->type == STRADA_STR && sv->value.pv) return strada_to_num(sv) > 0;
+    return 0;
+}
+
+int strada_mod_u_slow(StradaValue *a, StradaValue *b, int64_t l, int64_t r) {
+    return mod_is_unsigned(a, l) | (mod_is_unsigned(b, r) << 1);
+}
+
+StradaValue *strada_mod_big(int64_t l, int64_t r, int u) {
+    int ln = !(u & 1) && l < 0, rn = !(u & 2) && r < 0;
+    uint64_t a = ln ? 0 - (uint64_t)l : (uint64_t)l;
+    uint64_t b = rn ? 0 - (uint64_t)r : (uint64_t)r;
+    if (b == 0) return strada_safe_mod(0, 0);
+    uint64_t m = a % b;
+    if (ln != rn && m) m = b - m;
+    if (rn) return strada_new_int((int64_t)(0 - m));   /* m < b <= 2**63 */
+    return strada_new_bits_il((int64_t)m);
+}
+
+int64_t strada_to_bits_take(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_to_int(sv);
+    strada_cleanup_push(sv);
+    int64_t r = strada_to_bits_slow(sv);
+    strada_cleanup_pop_decref(sv);
+    return r;
+}
+
 /* Perl-compatible looks_like_number(string).
  * Matches the same numbers as Perl's looks_like_number():
  *   - optional leading whitespace
@@ -21683,7 +21740,7 @@ StradaValue* strada_int_param_coerce_slow(StradaValue *p) {
     if (!p) return p;
     if (p->type == STRADA_UNDEF && !p->meta) return p;   /* an omitted argument stays undef */
     if (p->type == STRADA_INT && !p->meta && !(p->flags & STRADA_SVf_UV)) return p;
-    if (p->type == STRADA_INT && (p->flags & STRADA_SVf_UV)) return p;
+    /* (an unsigned value keeps its bits, as in every other `int` storage) */
     int64_t v = strada_to_int(p);
     if (v >= STRADA_TAGGED_INT_MIN && v <= STRADA_TAGGED_INT_MAX) return STRADA_MAKE_TAGGED_INT(v);
     return strada_mortal(strada_new_int(v));
@@ -27323,7 +27380,7 @@ StradaValue* strada_unpack(const char *fmt, StradaValue *data_sv) {
                         memcpy(&uv, data + pos, 8);
                     }
                     pos += 8;
-                    strada_array_push_take(result->value.av, strada_new_int((int64_t)uv));
+                    strada_array_push_take(result->value.av, c == 'Q' ? strada_new_uint(uv) : strada_new_int((int64_t)uv));
                 }
                 break;
             }
@@ -34238,6 +34295,7 @@ void strada_method_register(const char *package, const char *name, StradaMethod 
     strncpy(m->name, name, OOP_MAX_NAME_LEN - 1);
     m->name[OOP_MAX_NAME_LEN - 1] = '\0';
     m->func = func;
+    m->is_private = 0;   /* (the table's memory is not zeroed) */
 
     /* Keep the per-package method hash index current: insert just the new
      * entry while the table stays under half full, else rebuild (grow).
@@ -35448,6 +35506,7 @@ StradaValue* strada_ret_list(StradaValue *v, int comma) {
         }
     }
     if (v->type == STRADA_ARRAY && !(v->flags & STRADA_SVf_IMMORTAL)) {
+        if (comma == 2) return v;   /* `return f();`: what f's list is to a scalar caller stays */
         if (comma && v->refcount == 1) v->flags |= STRADA_SVf_LIST_LAST;
         else v->flags &= (uint16_t)~(STRADA_SVf_LIST_LAST | STRADA_SVf_LIST_TAIL);
     }

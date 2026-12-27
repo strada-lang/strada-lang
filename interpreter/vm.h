@@ -216,6 +216,12 @@ typedef enum {
     OP_BIT_SHL,         /* pop 2, push a << b */
     OP_BIT_SHR,         /* pop 2, push a >> b */
     OP_BIT_NOT,         /* pop 1, push ~a */
+    OP_BIT_UAND,        /* the same on untyped values: 64 unsigned bits, as in Perl */
+    OP_BIT_UOR,
+    OP_BIT_UXOR,
+    OP_BIT_USHL,
+    OP_BIT_USHR,
+    OP_BIT_UNOT,
 
     OP_APPEND_CONST,    /* u16 str_idx, u16 local_slot — append string const to local (no alloc) */
 

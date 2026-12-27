@@ -138,7 +138,8 @@ func main() int {
     my int $b2 = $big + 2;
     my int $negb = -$big - 5;
     my int $truth = ($big * 2) ? 1 : 0; # INT64_MIN != 0 -> 1
-    my int $sh63 = (1 << 63) < 0 ? 1 : 0;
+    my int $one = 1;   # (1 << 63 between literals is unsigned)
+    my int $sh63 = ($one << 63) < 0 ? 1 : 0;
     my int $sh64 = (1 << 64);
     my int $shneg = (1 << -1);
     my int $rsh64 = (100 >> 64);

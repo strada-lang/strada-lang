@@ -5235,6 +5235,23 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     these. `--split-main`: `$_` in a function outside shard_00 did not link.
     Tried and dropped: spreading `use`d modules' functions over the shards
     (Cannoli, `-O0`: 18 s to 20 s; less memory, 432 MB to 365 MB).
+  - **Twelfth commit (2026-12-27): unsigned bits** (the user's decision:
+    follow Perl). `& | ^ ~ << >>` give 64 unsigned bits unless every operand
+    is declared `int`; then they are signed as before (`>>` keeps the sign).
+    Literals alone are unsigned (`~0`). `bit_typed` / `bit_op_signed` /
+    `bit_width` (CodeGen.strada) and `vm_bit_typed` / `vm_bit_signed` /
+    `vm_bit_width` (vm_compiler.c) are one rule written twice: change both.
+    It goes by declarations only (`my` / `our` / file-level / captured
+    variables, functions, a few builtins), never by what the code generator
+    happens to infer. An unsigned result known to fit 63 bits (`$x & 0xFF`)
+    is still a native int. `%` takes operands above INT64_MAX as unsigned
+    (`strada_mod_u`, VM `vm_mod_big`). `unpack("Q")` / `"J"` are unsigned.
+    `uint8`..`uint64` declarations are still not enforced. Two bugs fixed on
+    the way: `can("name")` could say 0 for a public method when some private
+    method's name hashed alike (`is_private` was not initialized), and
+    `return f();` in an `array` function kept only the count for a scalar
+    caller when f returned one value. Test: `t/bits_test/run.sh` (expected
+    output from Perl 5.38).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

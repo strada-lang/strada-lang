@@ -113,7 +113,8 @@ func main() int {
 
     say("TR=" . test_tr_tied());
 
-    my int $sh = -8 >> 100;
+    my int $sh0 = -8;
+    my int $sh = $sh0 >> 100;
     my int $sh2 = -8;
     $sh2 >>= 100;
     say("SHR=" . $sh . ":" . $sh2 . ":" . (100 >> 64) . ":" . (100 >> -1));

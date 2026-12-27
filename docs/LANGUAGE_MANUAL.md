@@ -539,6 +539,14 @@ If the count is zero or negative, the result is an empty string.
 | `<<` | Left shift |
 | `>>` | Right shift |
 
+Without a declared type a value has 64 *unsigned* bits here, as in Perl:
+`~0` is 18446744073709551615, `-1 >> 60` is 15, and a negative number is
+its two's complement. When every operand is declared `int` (a variable, a
+function's result, arithmetic on those) the result is a signed 64-bit
+integer and `>>` keeps the sign: `my int $i = -8; $i >> 1` is -4. Storing
+an unsigned result in an `int` keeps its bits (`my int $m = ~0;` is -1). A
+shift by 64 or more gives 0.
+
 ### 4.7 Assignment Operators
 
 | Operator | Equivalent |
@@ -554,7 +562,7 @@ If the count is zero or negative, the result is an empty string.
 | `x=` | `$s = $s x $n` |
 | `//=` | `$x = $x // $y` (assign if undefined) |
 
-There are no bitwise compound assignments (`&=`, `|=`, `^=`, `<<=`, `>>=`); write `$x = $x & $y`.
+The bitwise operators have compound forms too: `&=`, `|=`, `^=`, `<<=`, `>>=`.
 
 ### 4.8 Other Operators
 

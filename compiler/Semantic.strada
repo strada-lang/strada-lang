@@ -4144,6 +4144,10 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
             scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
             $expr->{"orig_name"} = $name;
             $expr->{"name"} = sem_resolve_vinfo_cname($ctx, $lookup_result->{"info"}, $name, $line, $sigil);
+            # a file-level or `our` variable declared `int` (bit_typed)
+            if ($sigil eq "$" && $lookup_result->{"info"}->{"is_global"} == 1) {
+                if (sem_scalar_decl_type($ctx, $lookup_result->{"info"}, $name, $line) == TYPE_INT()) { $expr->{"g_int"} = 1; }
+            }
             # Pkg::CONST names that package's declaration (same-named consts
             # in several packages are separate C globals)
             my str $cpk = "" . $expr->{"const_pkg"};

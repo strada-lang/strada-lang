@@ -138,7 +138,8 @@ func main() int {
         $s_nul = regex_replace_all($s_nul, chr(0), "-");
 
         # S3-9 >> / >>= negative LHS
-        my int $sr1 = (-8 >> 100);
+        my int $sr0 = -8;
+        my int $sr1 = ($sr0 >> 100);
         my int $sr2 = -8;
         $sr2 >>= 100;
 

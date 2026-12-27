@@ -85,7 +85,8 @@ END_LK
     if ($hd ne "hello\n:a-b") { return 4; }
 
     # S3-9: negative shift
-    my int $sr = (-8 >> 100);
+    my int $sr0 = -8;
+    my int $sr = ($sr0 >> 100);
     if ($sr != -1) { return 5; }
 
     core::gc_collect();

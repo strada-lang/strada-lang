@@ -811,6 +811,7 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         # (a one-value return was made a one-item list: a scalar caller gets
         # that value, as from any comma list)
         if (is_valid_node($rn_val) == 1 && $rn_val->{"type"} == NODE_ANON_ARRAY() && $rn_val->{"is_list"}) { $rn_comma = 1; }
+        if ($rn_form == 4 && cg_ucall_kind($cg, $rn_val) > 0) { $rn_comma = 2; }
         # declared `array`: every return is its list
         return "strada_ret_array(" . $rv . ", " . $rn_comma . ")";
     }

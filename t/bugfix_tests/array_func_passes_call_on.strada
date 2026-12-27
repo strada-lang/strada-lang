@@ -1,0 +1,11 @@
+# EXPECT: x x 2 1 0 b
+# `return g();` in a function declared `array`: a scalar caller got the count
+# when g had returned one value or a comma list (compiled; the VM was right).
+func g(scalar $v) array { if (ref($v) eq "ARRAY") { return @{$v}; } if (!defined($v)) { return (); } return ("" . $v); }
+func f(scalar $v) array { return g($v); }
+func two() array { return ("a", "b"); }
+func pass() array { return two(); }
+func main() int {
+    say(scalar(g("x")) . " " . scalar(f("x")) . " " . scalar(f(["a", "b"])) . " " . scalar(f(["a"])) . " " . (defined(scalar(f(undef))) ? 0 + scalar(f(undef)) : 0) . " " . scalar(pass()));
+    return 0;
+}

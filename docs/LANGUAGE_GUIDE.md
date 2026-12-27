@@ -578,6 +578,13 @@ These follow Perl, and are the same compiled and under `strada-interp`.
 - `/` and `**` give an integer when the result is exact and too large for
   a double to hold exactly; otherwise a floating-point number.
   `num(EXPR)` forces floating point, `int(EXPR)` truncates.
+- Bit operators (`& | ^ ~ << >>`) work on 64 unsigned bits, as in Perl:
+  `~0` is 18446744073709551615 and `-1 >> 60` is 15. When every operand is
+  declared `int` the result is signed and `>>` keeps the sign: `my int $i =
+  -8; $i >> 1` is -4. Storing an unsigned result in an `int` keeps its bits
+  (`my int $m = ~0;` is -1). `%` takes unsigned operands too.
+- `uint8` to `uint64` can be written as types, but nothing keeps a variable
+  in their range: mask (`$x & 0xFF`).
 - Comparisons (`== != < <= > >= <=>`) are exact for integers of any size
   (`9007199254740993 == 9007199254740992` is false). An integer against a
   floating-point number compares as two floating-point numbers.

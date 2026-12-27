@@ -709,6 +709,33 @@ StradaValue* strada_inc_value(StradaValue *old, int64_t delta);
 StradaValue* strada_new_uint(uint64_t u);  /* UV: >INT64_MAX stored UV-flagged, else as signed int */
 StradaValue* strada_new_num(double n);
 StradaValue* strada_safe_div(double a, double b);      /* Throws on b==0 */
+/* Bit operators on untyped values work on 64 unsigned bits, as in Perl:
+ * the operand as its bits (a double or a string above INT64_MAX becomes the
+ * unsigned integer), and a result whose top bit is set is an unsigned
+ * integer. int-typed code uses strada_to_int / strada_new_int_il. */
+int64_t strada_to_bits_slow(StradaValue *sv);
+int64_t strada_num_to_bits(double d);
+static inline int64_t strada_to_bits(StradaValue *sv) {
+    if (__builtin_expect(STRADA_IS_TAGGED_INT(sv), 1)) return STRADA_TAGGED_INT_VAL(sv);
+    return sv ? strada_to_bits_slow(sv) : 0;
+}
+int64_t strada_to_bits_take(StradaValue *sv);
+static inline StradaValue *strada_new_bits_il(int64_t bits) {
+    if (__builtin_expect((uint64_t)bits <= (uint64_t)STRADA_TAGGED_INT_MAX, 1)) return STRADA_MAKE_TAGGED_INT(bits);
+    return strada_new_uint((uint64_t)bits);
+}
+/* `%` on untyped operands. l and r are their strada_to_bits; an operand above
+ * INT64_MAX is unsigned, as in Perl. strada_mod_u says which are (bit 0 the
+ * left, bit 1 the right one), while the values are still there. */
+int strada_mod_u_slow(StradaValue *a, StradaValue *b, int64_t l, int64_t r);
+StradaValue *strada_mod_big(int64_t l, int64_t r, int u);
+static inline int strada_mod_u(StradaValue *a, StradaValue *b, int64_t l, int64_t r) {
+    return __builtin_expect((l | r) < 0, 0) ? strada_mod_u_slow(a, b, l, r) : 0;
+}
+static inline StradaValue *strada_mod_res(int64_t l, int64_t r, int u) {
+    if (__builtin_expect(u, 0)) return strada_mod_big(l, r, u);
+    return strada_new_int_il(strada_floored_mod(l, r));
+}
 /* Division in a context that wants a double: same zero check as
  * strada_safe_div, no boxed result. */
 void strada_div_zero_throw(void) __attribute__((noreturn, cold));

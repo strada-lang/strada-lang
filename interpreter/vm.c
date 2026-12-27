@@ -8119,6 +8119,63 @@ static int vm_pair_to_int(VM *vm, VMValue a, VMValue b, int64_t *out_a, int64_t 
     return vm->has_pending_exc;
 }
 
+/* An operand of an untyped bit operator as its 64 bits (strada_to_bits) */
+static int64_t vm_to_bits(VM *vm, VMValue v) {
+    if (VM_IS_INT(v)) return VM_INT_VAL(v);
+    if (VM_IS_FLOAT(v)) return strada_num_to_bits(VM_FLOAT_VAL(v));
+    if (VM_IS_PTR(v) && (VM_PTR_TYPE(v) == VM_OBJ_STR || VM_PTR_TYPE(v) == VM_OBJ_STRBUF)) {
+        int64_t i = vm_to_int_vm(vm, v);
+        if (i != INT64_MAX) return i;
+        StradaValue *sv = vm_to_sv(v);
+        i = strada_to_bits(sv);
+        strada_decref(sv);
+        return i;
+    }
+    return vm_to_int_vm(vm, v);
+}
+
+/* OP_BIT_UAND .. OP_BIT_UNOT (a only). The caller checks has_pending_exc. */
+static __attribute__((noinline)) VMValue vm_bits_op(VM *vm, int op, VMValue a, VMValue b) {
+    static const char *const names[] = { "&", "|", "^", "<<", ">>", "~" };
+    int un = op == OP_BIT_UNOT;
+    if (vm_obj_class_name(a) || (!un && vm_obj_class_name(b))) {
+        VMValue ov = VM_UNDEF_VAL;
+        if (un ? vm_try_un_overload(vm, "~", a, &ov) : vm_try_bin_overload(vm, names[op - OP_BIT_UAND], a, b, &ov)) return ov;
+        if (vm->has_pending_exc) return VM_UNDEF_VAL;
+    }
+    vm->gc_pause++;
+    uint64_t x = (uint64_t)vm_to_bits(vm, a);
+    int64_t y = (un || vm->has_pending_exc) ? 0 : (op >= OP_BIT_USHL ? vm_to_int_vm(vm, b) : vm_to_bits(vm, b));
+    vm->gc_pause--;
+    if (vm->has_pending_exc) return VM_UNDEF_VAL;
+    switch (op) {
+        case OP_BIT_UAND: x &= (uint64_t)y; break;
+        case OP_BIT_UOR:  x |= (uint64_t)y; break;
+        case OP_BIT_UXOR: x ^= (uint64_t)y; break;
+        case OP_BIT_USHL: x = (y < 0 || y >= 64) ? 0 : x << (int)y; break;
+        case OP_BIT_USHR: x = (y < 0 || y >= 64) ? 0 : x >> (int)y; break;
+        default:          x = ~x; break;
+    }
+    return vm_box_uint64(x);
+}
+
+/* `%` where an operand is above INT64_MAX: 1 and the result when so.
+ * av and bv are what vm_pair_to_int made of the operands. */
+static __attribute__((noinline)) int vm_mod_big(VMValue a, VMValue b, int64_t av, int64_t bv, VMValue *out) {
+    if (av >= 0 && bv >= 0 && av != INT64_MAX && bv != INT64_MAX) return 0;
+    if (vm_obj_class_name(a) || vm_obj_class_name(b)) return 0;
+    StradaValue *x = vm_to_sv(a), *y = vm_to_sv(b);
+    int64_t l = strada_to_bits(x), r = strada_to_bits(y);
+    int u = strada_mod_u(x, y, l, r);
+    strada_decref(x); strada_decref(y);
+    if (!u || r == 0) return 0;
+    StradaValue *m = strada_mod_big(l, r, u);
+    *out = STRADA_IS_TAGGED_INT(m) ? VM_MAKE_INT(STRADA_TAGGED_INT_VAL(m))
+         : (m->flags & STRADA_SVf_UV) ? vm_box_uint64((uint64_t)m->value.iv) : VM_MAKE_INT(m->value.iv);
+    strada_decref(m);
+    return 1;
+}
+
 static VMValue vm_sref_fetch_val(VM *vm, VMValue ref) {
     if (__builtin_expect(vm->has_weakrefs && VM_IS_PTR(ref) && VM_PTR_TYPE(ref) == VM_OBJ_WEAKREF, 0)) {
         ref = vm_unwrap_weak_gc(vm, ref, NULL, 0);
@@ -9304,7 +9361,7 @@ static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
     }
     if (op_kind == 2) {
-        int64_t ia = vm_to_int_vm(vm, a);
+        int64_t ia = vm_to_bits(vm, a);
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
         return VM_MAKE_INT(ia & (int64_t)imm);
     }
@@ -9317,6 +9374,8 @@ static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue
         }
         int64_t av = vm_to_int_vm(vm, a);
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
+        VMValue mb;
+        if (vm_mod_big(a, VM_MAKE_INT(bv), av, bv, &mb)) return mb;
         int64_t r = 0;
         if (!(av == INT64_MIN && bv == -1)) {
             r = av % bv;
@@ -16795,6 +16854,8 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
             stack = vm->stack; sp = vm->stack_top;
             if (pexc) return VM_JIT_EXC;
             if (bv == 0) { vm->pending_exc = vm_str("Illegal modulus zero"); vm->has_pending_exc = 1; vm->stack_top = sp; return VM_JIT_EXC; }
+            VMValue mb;
+            if (vm_mod_big(a, b, av, bv, &mb)) { J_PUSH(mb); break; }
             int64_t r = 0;
             if (!(av == INT64_MIN && bv == -1)) {
                 r = av % bv;
@@ -16843,6 +16904,15 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
             }
         }
         J_PUSH(VM_MAKE_INT_FAST(res));
+        break;
+    }
+    case OP_BIT_UAND: case OP_BIT_UOR: case OP_BIT_UXOR: case OP_BIT_USHL: case OP_BIT_USHR: case OP_BIT_UNOT: {
+        VMValue b = op == OP_BIT_UNOT ? VM_UNDEF_VAL : J_POP(), a = J_POP();
+        vm->stack_top = sp;
+        VMValue res = vm_bits_op(vm, op, a, b);
+        stack = vm->stack; sp = vm->stack_top;
+        if (vm->has_pending_exc) return VM_JIT_EXC;
+        J_PUSH(res);
         break;
     }
     case OP_BIT_AND: case OP_BIT_OR: case OP_BIT_XOR: {
@@ -19883,6 +19953,8 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_BIT_AND:
         case OP_BIT_OR:
         case OP_BIT_XOR:
+        case OP_BIT_UAND: case OP_BIT_UOR: case OP_BIT_UXOR:
+        case OP_BIT_USHL: case OP_BIT_USHR: case OP_BIT_UNOT:
         case OP_NEGATE:
         case OP_ARRAY_SET:
         case OP_HASH_GET_CONCAT:
@@ -20730,6 +20802,8 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_C_BLOCK);
             DT(OP_BIT_AND); DT(OP_BIT_OR); DT(OP_BIT_XOR);
             DT(OP_BIT_SHL); DT(OP_BIT_SHR); DT(OP_BIT_NOT);
+            DT(OP_BIT_UAND); DT(OP_BIT_UOR); DT(OP_BIT_UXOR);
+            DT(OP_BIT_USHL); DT(OP_BIT_USHR); DT(OP_BIT_UNOT);
             DT(OP_APPEND_CONST);
             DT(OP_SLICE_IDXS);
             DT(OP_REGEX_FIND);
@@ -21856,6 +21930,12 @@ L_resume_frame_ready:;
             throw_exc = vm_str("Illegal modulus zero");
             goto L_vm_throw_exc;
         }
+        VMValue mb;
+        if (vm_mod_big(a, b, av, bv, &mb)) {
+            vm_temp_free(&a); vm_temp_free(&b);
+            SP_PUSH(mb);
+            DISPATCH();
+        }
         int64_t r = 0;
         if (!(av == INT64_MIN && bv == -1)) {
             r = av % bv;
@@ -21901,6 +21981,33 @@ L_resume_frame_ready:;
             (bv < 0 || bv >= 64) ? (av < 0 ? -1 : 0) : (av >> (int)bv));
     }
     #undef VM_BIT_BIN_OP
+    CASE(OP_BIT_UAND):
+    CASE(OP_BIT_UOR):
+    CASE(OP_BIT_UXOR):
+    CASE(OP_BIT_USHL):
+    CASE(OP_BIT_USHR): {
+        VMValue b = SP_POP(), a = SP_POP();
+        if (__builtin_expect(VM_BOTH_INT(a, b), 1) && VM_INT_VAL(a) >= 0 && VM_INT_VAL(b) >= 0 && di->op < OP_BIT_USHL) {
+            int64_t x = VM_INT_VAL(a), y = VM_INT_VAL(b);
+            SP_PUSH(VM_MAKE_INT_FAST(di->op == OP_BIT_UAND ? (x & y) : di->op == OP_BIT_UOR ? (x | y) : (x ^ y)));
+            DISPATCH();
+        }
+        frame->ip = ip; vm->stack_top = sp;
+        VMValue res = vm_bits_op(vm, di->op, a, b);
+        stack = vm->stack; RELOAD();
+        if (__builtin_expect(vm->has_pending_exc, 0)) { vm_temp_free(&a); vm_temp_free(&b); VM_CHECK_EXC(); }
+        vm_temp_free(&a); vm_temp_free(&b);
+        SP_PUSH(res); DISPATCH();
+    }
+    CASE(OP_BIT_UNOT): {
+        VMValue a = SP_POP();
+        frame->ip = ip; vm->stack_top = sp;
+        VMValue res = vm_bits_op(vm, OP_BIT_UNOT, a, VM_UNDEF_VAL);
+        stack = vm->stack; RELOAD();
+        if (__builtin_expect(vm->has_pending_exc, 0)) { vm_temp_free(&a); VM_CHECK_EXC(); }
+        vm_temp_free(&a);
+        SP_PUSH(res); DISPATCH();
+    }
     CASE(OP_BIT_NOT): {
         VMValue a = SP_POP();
         if (__builtin_expect(VM_IS_INT(a), 1)) {

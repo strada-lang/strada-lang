@@ -51,7 +51,8 @@ func main() int {
         $b_acc += $x + $y + $s2 + ((~$x) & 15);
     }
     if ((1 << 70) != 0) { say("FAIL shl overflow"); return 1; }
-    if (((-8) >> 1) != -4) { say("FAIL shr neg"); return 1; }
+    my int $neg8 = -8;
+    if (($neg8 >> 1) != -4) { say("FAIL shr neg"); return 1; }
     say("bit=" . $b_acc);
 
     # 2. OP_MOD_LOCAL_I32 with negative dividend / divisor parity

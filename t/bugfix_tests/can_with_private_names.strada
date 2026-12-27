@@ -1,0 +1,14 @@
+# EXPECT: 1 1 0
+# can() read an uninitialized field when the name of some private method of
+# the program hashed like the name asked for, and could answer 0.
+package Hider;
+private func finished(scalar $self) int { return 1; }
+func use_it(scalar $self) int { return $self->finished(); }
+package Maker;
+func new(scalar $c) scalar { my hash %h = (); return bless(\%h, "Maker"); }
+package main;
+func main() int {
+    my str $n = "new";
+    say((Maker->can($n) ? 1 : 0) . " " . (Hider->can("use_it") ? 1 : 0) . " " . (Hider->can("finished") ? 1 : 0));
+    return 0;
+}

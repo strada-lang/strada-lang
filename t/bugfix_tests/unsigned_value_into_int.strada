@@ -1,0 +1,17 @@
+# EXPECT: -13 -13 -13 -13 -13 -13 -13 -13 -13 -13 -13,neg,-12
+# An unsigned value stored in an `int` keeps its bits; an `int` parameter kept
+# the unsigned value (compiled; the VM converted it).
+package T; has rw int $n = 0; package main;
+func p(int $v) scalar { my %h = (v => $v); return $h{"v"}; }
+func pq(int $v) scalar { return $v; }
+func r(scalar $v) int { return $v; }
+func ps(int $v) int { return $v; }
+func u(int $v = 0) str { return "" . $v . "," . ($v > 0 ? "pos" : "neg") . "," . ($v + 1); }
+func main() int {
+    my $x = ~12; my $f = func (int $v) { return $v; };
+    my int $i = $x; my int $j = 0; $j = $x;
+    my $o = T::new("n", $x); my $o2 = T::new(); $o2->set_n($x);
+    my @a = ($x); my $k = 0; foreach my int $v (@a) { $k = $v; }
+    say(join(" ", p($x), pq($x), r($x), ps($x), $f->($x), $i, $j, $o->n(), $o2->n(), $k, u($x)));
+    return 0;
+}

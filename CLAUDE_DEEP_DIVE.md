@@ -4470,3 +4470,19 @@ objects knows about attributes (last item).
   int-typed operations of a value bound for int storage; `compile_expr`
   emits `OP_CAST_ASSIGN_INT` after a marked node, which is what the
   arithmetic slow paths look at (`VM_AR_WRAP_NEXT`).
+
+## Unsigned bit operators (2026-12-27)
+
+- Operands convert with `strada_to_bits` (strada_runtime.h: like
+  `strada_to_int`, but a double or numeric string above INT64_MAX is a
+  uint64), results with `strada_new_bits_il` (top bit set: a UV integer).
+  Signed ones use `strada_to_int` / `strada_new_int_il`. `bit_op_prepare`
+  decides per node and marks the operands `as_bits`; `bit_res_c` writes the C
+  of the operation, `bit_conv_c` the conversion.
+- `expr_is_int_typed` is 1 for a bit operator that is signed or whose
+  `bit_width` is at most 63.
+- Semantic stamps `g_int` on a reference to a file-level or `our` variable
+  declared `int`; only `bit_typed` reads it.
+- VM: `OP_BIT_AND` .. `OP_BIT_NOT` are signed, `OP_BIT_UAND` .. `OP_BIT_UNOT`
+  (`vm_bits_op`) unsigned. The constant folder leaves results with the top bit
+  set to run time. Globals declared `int` are in `g_int_globals`.

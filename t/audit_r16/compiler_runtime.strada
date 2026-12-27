@@ -163,7 +163,8 @@ HD4
 }
 
 func test_s3_9_shr() void {
-    my int $a = (-8 >> 100);
+    my int $a0 = -8;   # (between literals the shift is unsigned: 0, as in Perl)
+    my int $a = ($a0 >> 100);
     my int $b = -8;
     $b >>= 100;
     my int $c = (100 >> 64);

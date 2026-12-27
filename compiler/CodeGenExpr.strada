@@ -2204,16 +2204,11 @@ func gen_assign_node_call(scalar $cg, scalar $expr, scalar $target, str $op, int
         emit($cg, "; ");
         if ($sa_rhs_cl == 1) { emit($cg, "__sa_rhs = strada_mortal(__sa_rhs); "); }
         if ($op eq "%=") {
-            emit($cg, "int64_t __sml = strada_to_int(__sa_cur); int64_t __smr = strada_to_int(__sa_rhs); if (__smr == 0) { strada_safe_mod(__sml, 0); } StradaValue *__sa_val = strada_mortal(strada_new_int_il(strada_floored_mod(__sml, __smr))); ");
+            emit($cg, "int64_t __sml = strada_to_bits(__sa_cur); int64_t __smr = strada_to_bits(__sa_rhs); int __smu = strada_mod_u(__sa_cur, __sa_rhs, __sml, __smr); if (__smr == 0) { strada_safe_mod(__sml, 0); } StradaValue *__sa_val = strada_mortal(strada_mod_res(__sml, __smr, __smu)); ");
         } elsif ($op eq "/=") {
             emit($cg, "double __sdl = strada_to_num(__sa_cur); double __sdr = strada_to_num(__sa_rhs); if (__sdr == 0.0) { strada_throw(\"Illegal division by zero\"); } StradaValue *__sa_val = strada_mortal(strada_safe_div(__sdl, __sdr)); ");
         } elsif ($op eq "&=" || $op eq "|=" || $op eq "^=" || $op eq "<<=" || $op eq ">>=") {
-            emit($cg, "int64_t __sbl = strada_to_int(__sa_cur); int64_t __sbr = strada_to_int(__sa_rhs); StradaValue *__sa_val = strada_mortal(");
-            if ($op eq "&=") { emit($cg, "strada_new_int_il(__sbl & __sbr)"); }
-            elsif ($op eq "|=") { emit($cg, "strada_new_int_il(__sbl | __sbr)"); }
-            elsif ($op eq "^=") { emit($cg, "strada_new_int_il(__sbl ^ __sbr)"); }
-            elsif ($op eq "<<=") { emit($cg, "strada_new_int_il((__sbr < 0 || __sbr >= 64) ? 0 : (int64_t)((uint64_t)__sbl << __sbr))"); }
-            else { emit($cg, "strada_new_int_il((__sbr < 0 || __sbr >= 64) ? (__sbl < 0 ? -1 : 0) : (__sbl >> __sbr))"); }
+            emit($cg, "int64_t __sbl = strada_to_bits(__sa_cur); int64_t __sbr = strada_to_bits(__sa_rhs); StradaValue *__sa_val = strada_mortal(" . bit_res_c(0, $op, "__sbl", "__sbr"));
             emit($cg, "); ");
         } else {
             emit($cg, "StradaValue *__sa_val = strada_mortal(");
@@ -2325,7 +2320,7 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     }
     emit($cg, "if (!__dca_new) { ");
     if ($op eq "%=") {
-        emit($cg, "int64_t __dca_ml = strada_to_int(__dca_old); int64_t __dca_mr = strada_to_int(__dca_rhs); if (__dca_mr == 0) { ");
+        emit($cg, "int64_t __dca_ml = strada_to_bits(__dca_old); int64_t __dca_mr = strada_to_bits(__dca_rhs); int __dca_mu = strada_mod_u(__dca_old, __dca_rhs, __dca_ml, __dca_mr); if (__dca_mr == 0) { ");
         if ($dca_v_cl == 1) {
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_rhs); ");
@@ -2336,7 +2331,7 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
             if ($dca_push == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "strada_decref(__dca_r); ");
         }
-        emit($cg, "strada_safe_mod(__dca_ml, 0); } __dca_new = strada_new_int_il(strada_floored_mod(__dca_ml, __dca_mr)); ");
+        emit($cg, "strada_safe_mod(__dca_ml, 0); } __dca_new = strada_mod_res(__dca_ml, __dca_mr, __dca_mu); ");
     } elsif ($op eq "/=") {
         emit($cg, "double __dca_dl = strada_to_num(__dca_old); double __dca_dr = strada_to_num(__dca_rhs); if (__dca_dr == 0.0) { ");
         if ($dca_v_cl == 1) {
@@ -2351,18 +2346,7 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
         }
         emit($cg, "strada_throw(\"Illegal division by zero\"); } __dca_new = strada_div_sv(__dca_old, __dca_rhs); ");
     } elsif ($op eq "&=" || $op eq "|=" || $op eq "^=" || $op eq "<<=" || $op eq ">>=") {
-        emit($cg, "int64_t __dbl = strada_to_int(__dca_old); int64_t __dbr = strada_to_int(__dca_rhs); ");
-        if ($op eq "&=") {
-            emit($cg, "__dca_new = strada_new_int_il(__dbl & __dbr); ");
-        } elsif ($op eq "|=") {
-            emit($cg, "__dca_new = strada_new_int_il(__dbl | __dbr); ");
-        } elsif ($op eq "^=") {
-            emit($cg, "__dca_new = strada_new_int_il(__dbl ^ __dbr); ");
-        } elsif ($op eq "<<=") {
-            emit($cg, "__dca_new = strada_new_int_il((__dbr < 0 || __dbr >= 64) ? 0 : (int64_t)((uint64_t)__dbl << __dbr)); ");
-        } else {
-            emit($cg, "__dca_new = strada_new_int_il((__dbr < 0 || __dbr >= 64) ? (__dbl < 0 ? -1 : 0) : (__dbl >> __dbr)); ");
-        }
+        emit($cg, "int64_t __dbl = strada_to_bits(__dca_old); int64_t __dbr = strada_to_bits(__dca_rhs); __dca_new = " . bit_res_c(0, $op, "__dbl", "__dbr") . "; ");
     } else {
         emit($cg, "__dca_new = ");
         if ($op eq "+=") {
@@ -2473,7 +2457,7 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         if ($op eq "/=") {
             emit($cg, "double __our_da = strada_to_num(__our_old); double __our_db = strada_to_num(__our_rhs); ");
         } else {
-            emit($cg, "int64_t __oml = strada_to_int(__our_old); int64_t __omr = strada_to_int(__our_rhs); ");
+            emit($cg, "int64_t __oml = strada_to_bits(__our_old); int64_t __omr = strada_to_bits(__our_rhs); int __omu = strada_mod_u(__our_old, __our_rhs, __oml, __omr); ");
         }
         if ($our_rhs_cl == 1) {
             if ($our_push == 1) { emit($cg, "strada_cleanup_pop_decref(__our_rhs); "); }
@@ -2484,7 +2468,7 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         if ($op eq "/=") {
             emit($cg, "__our_new = strada_safe_div(__our_da, __our_db); ");
         } else {
-            emit($cg, "if (__omr == 0) { strada_safe_mod(__oml, 0); } __our_new = strada_new_int_il(strada_floored_mod(__oml, __omr)); ");
+            emit($cg, "if (__omr == 0) { strada_safe_mod(__oml, 0); } __our_new = strada_mod_res(__oml, __omr, __omu); ");
         }
         if (length($our_ov_op) > 0) { emit($cg, "} "); }
     } else {
@@ -2498,12 +2482,8 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
         } elsif ($op eq "x=") {
             emit($cg, "__our_new = strada_string_repeat(__our_old, (int64_t)strada_to_int(__our_rhs)); ");
         } elsif ($op eq "&=" || $op eq "|=" || $op eq "^=" || $op eq "<<=" || $op eq ">>=") {
-            emit($cg, "int64_t __obl = strada_to_int(__our_old); int64_t __obr = strada_to_int(__our_rhs); ");
-            if ($op eq "&=") { emit($cg, "__our_new = strada_new_int_il(__obl & __obr); "); }
-            elsif ($op eq "|=") { emit($cg, "__our_new = strada_new_int_il(__obl | __obr); "); }
-            elsif ($op eq "^=") { emit($cg, "__our_new = strada_new_int_il(__obl ^ __obr); "); }
-            elsif ($op eq "<<=") { emit($cg, "__our_new = strada_new_int_il((__obr < 0 || __obr >= 64) ? 0 : (int64_t)((uint64_t)__obl << __obr)); "); }
-            else { emit($cg, "__our_new = strada_new_int_il((__obr < 0 || __obr >= 64) ? (__obl < 0 ? -1 : 0) : (__obl >> __obr)); "); }
+            my int $our_sg = bit_typed($cg, $target);
+            emit($cg, "int64_t __obl = " . bit_conv_c($our_sg) . "__our_old); int64_t __obr = " . bit_conv_c($our_sg) . "__our_rhs); __our_new = " . bit_res_c($our_sg, $op, "__obl", "__obr") . "; ");
         } else {
             emit($cg, "__our_new = strada_sv_sub(__our_old, __our_rhs); ");
         }
@@ -2615,12 +2595,8 @@ func gen_assign_node_op_div_assign_else(scalar $cg, int $ca_push, int $ca_rhs_ow
     } elsif ($op eq "-=") {
         emit($cg, "__ca_res = strada_sv_sub(__ca_old, __ca_rhs); ");
     } elsif ($op eq "&=" || $op eq "|=" || $op eq "^=" || $op eq "<<=" || $op eq ">>=") {
-        emit($cg, "int64_t __cbl = strada_to_int(__ca_old); int64_t __cbr = strada_to_int(__ca_rhs); ");
-        if ($op eq "&=") { emit($cg, "__ca_res = strada_new_int_il(__cbl & __cbr); "); }
-        elsif ($op eq "|=") { emit($cg, "__ca_res = strada_new_int_il(__cbl | __cbr); "); }
-        elsif ($op eq "^=") { emit($cg, "__ca_res = strada_new_int_il(__cbl ^ __cbr); "); }
-        elsif ($op eq "<<=") { emit($cg, "__ca_res = strada_new_int_il((__cbr < 0 || __cbr >= 64) ? 0 : (int64_t)((uint64_t)__cbl << __cbr)); "); }
-        else { emit($cg, "__ca_res = strada_new_int_il((__cbr < 0 || __cbr >= 64) ? (__cbl < 0 ? -1 : 0) : (__cbl >> __cbr)); "); }
+        my int $ca_sg = bit_typed($cg, $target);
+        emit($cg, "int64_t __cbl = " . bit_conv_c($ca_sg) . "__ca_old); int64_t __cbr = " . bit_conv_c($ca_sg) . "__ca_rhs); __ca_res = " . bit_res_c($ca_sg, $op, "__cbl", "__cbr") . "; ");
     }
     emit($cg, "} ");
     if ($ca_rhs_owned == 1) {
@@ -2674,23 +2650,15 @@ func gen_assign_node_lb_tie(scalar $cg, scalar $expr, scalar $target, str $op) v
     gen_expression($cg, $target);
     emit($cg, "); ");
     if ($lb_push == 1) { emit($cg, "strada_cleanup_push(__lb_cur); "); }
-    emit($cg, "int64_t __lbl = strada_to_int(__lb_cur); ");
+    my int $lb_sg = bit_typed($cg, $target);
+    if ($lb_sg == 0) { $expr->{"value"}->{"as_bits"} = 1; }
+    emit($cg, "int64_t __lbl = " . bit_conv_c($lb_sg) . "__lb_cur); ");
     if ($lb_push == 1) { emit($cg, "strada_cleanup_pop_decref(__lb_cur); "); }
     else { emit($cg, "strada_decref(__lb_cur); "); }
     emit($cg, "int64_t __lbr = ");
     emit_int_operand($cg, $expr->{"value"});
     emit($cg, "; StradaValue *__lb_res = ");
-    if ($op eq "&=") {
-        emit($cg, "strada_new_int_il(__lbl & __lbr)");
-    } elsif ($op eq "|=") {
-        emit($cg, "strada_new_int_il(__lbl | __lbr)");
-    } elsif ($op eq "^=") {
-        emit($cg, "strada_new_int_il(__lbl ^ __lbr)");
-    } elsif ($op eq "<<=") {
-        emit($cg, "strada_new_int_il((__lbr < 0 || __lbr >= 64) ? 0 : (int64_t)((uint64_t)__lbl << __lbr))");
-    } else {
-        emit($cg, "strada_new_int_il((__lbr < 0 || __lbr >= 64) ? (__lbl < 0 ? -1 : 0) : (__lbl >> __lbr))");
-    }
+    emit($cg, bit_res_c($lb_sg, $op, "__lbl", "__lbr"));
     emit($cg, "; ");
     if ($lb_push == 1) { emit($cg, "strada_cleanup_push(__lb_res); "); }
     emit($cg, "StradaValue *__lb_ret = strada_tied_scalar_assign(");
@@ -3915,22 +3883,14 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 if ($lb_tie == 1) {
                     gen_assign_node_lb_tie($cg, $expr, $target, $op);
                 }
-                emit($cg, "({ int64_t __lbl = strada_to_int(");
+                my int $lb_sg = bit_typed($cg, $target);
+                if ($lb_sg == 0) { $expr->{"value"}->{"as_bits"} = 1; }
+                emit($cg, "({ int64_t __lbl = " . bit_conv_c($lb_sg));
                 gen_expression($cg, $target);
                 emit($cg, "); int64_t __lbr = ");
                 emit_int_operand($cg, $expr->{"value"});
                 emit($cg, "; StradaValue *__lb_res = ");
-                if ($op eq "&=") {
-                    emit($cg, "strada_new_int_il(__lbl & __lbr)");
-                } elsif ($op eq "|=") {
-                    emit($cg, "strada_new_int_il(__lbl | __lbr)");
-                } elsif ($op eq "^=") {
-                    emit($cg, "strada_new_int_il(__lbl ^ __lbr)");
-                } elsif ($op eq "<<=") {
-                    emit($cg, "strada_new_int_il((__lbr < 0 || __lbr >= 64) ? 0 : (int64_t)((uint64_t)__lbl << __lbr))");
-                } else {
-                    emit($cg, "strada_new_int_il((__lbr < 0 || __lbr >= 64) ? (__lbl < 0 ? -1 : 0) : (__lbl >> __lbr))");
-                }
+                emit($cg, bit_res_c($lb_sg, $op, "__lbl", "__lbr"));
                 emit($cg, "; ");
                 if ($cg->{"cleanup_enabled"} == 1) {
                     emit($cg, "StradaValue *__old = ");
@@ -4352,7 +4312,7 @@ func gen_binop_node_op_mod(scalar $cg, scalar $expr) void {
         gen_expression($cg, $expr->{"right"});
         emit($cg, "; ");
         if ($mod_push == 1 && $mod_r_cleanup == 1) { emit($cg, "strada_cleanup_push(__ar); "); }
-        emit($cg, "int64_t __am_l = strada_to_int(__al); int64_t __am_r = strada_to_int(__ar); ");
+        emit($cg, "int64_t __am_l = strada_to_bits(__al); int64_t __am_r = strada_to_bits(__ar); int __am_u = strada_mod_u(__al, __ar, __am_l, __am_r); ");
         if ($mod_r_cleanup == 1) {
             if ($mod_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ar); "); }
             else { emit($cg, "strada_decref(__ar); "); }
@@ -4361,7 +4321,7 @@ func gen_binop_node_op_mod(scalar $cg, scalar $expr) void {
             if ($mod_push == 1) { emit($cg, "strada_cleanup_pop_decref(__al); "); }
             else { emit($cg, "strada_decref(__al); "); }
         }
-        emit($cg, "__am_r != 0 ? strada_new_int_il(strada_floored_mod(__am_l, __am_r)) : strada_safe_mod(__am_l, __am_r); })");
+        emit($cg, "__am_r != 0 ? strada_mod_res(__am_l, __am_r, __am_u) : strada_safe_mod(__am_l, __am_r); })");
     }
 }
 
@@ -4836,41 +4796,46 @@ func gen_binop_node(scalar $cg, scalar $expr) void {
             # Defined-or - return left if defined, otherwise return right
             gen_short_circuit_or_op($cg, $expr, "strada_defined_bool", "dor");
         } elsif ($op eq "&") {
+            my str $bmk = bit_make_c($cg, $expr);
             ord_open2($cg, $expr->{"left"}, $expr->{"right"});
-            emit($cg, "strada_new_int_il(");
+            emit($cg, $bmk);
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, " & ");
             emit_int_operand($cg, $expr->{"right"});
             emit($cg, ")");
             ord_close($cg);
         } elsif ($op eq "|") {
+            my str $bmk = bit_make_c($cg, $expr);
             ord_open2($cg, $expr->{"left"}, $expr->{"right"});
-            emit($cg, "strada_new_int_il(");
+            emit($cg, $bmk);
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, " | ");
             emit_int_operand($cg, $expr->{"right"});
             emit($cg, ")");
             ord_close($cg);
         } elsif ($op eq "^") {
+            my str $bmk = bit_make_c($cg, $expr);
             ord_open2($cg, $expr->{"left"}, $expr->{"right"});
-            emit($cg, "strada_new_int_il(");
+            emit($cg, $bmk);
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, " ^ ");
             emit_int_operand($cg, $expr->{"right"});
             emit($cg, ")");
             ord_close($cg);
         } elsif ($op eq "<<") {
+            my str $bmk = bit_make_c($cg, $expr);
             emit($cg, "({ int64_t __shl_l = ");
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, "; int64_t __shl_r = ");
             emit_int_operand($cg, $expr->{"right"});
-            emit($cg, "; strada_new_int_il((__shl_r < 0 || __shl_r >= 64) ? 0 : (int64_t)((uint64_t)__shl_l << (int)__shl_r)); })");
+            emit($cg, "; " . $bmk . "(__shl_r < 0 || __shl_r >= 64) ? 0 : (int64_t)((uint64_t)__shl_l << (int)__shl_r)); })");
         } elsif ($op eq ">>") {
+            my int $bsg = bit_op_prepare($cg, $expr);
             emit($cg, "({ int64_t __shr_l = ");
             emit_int_operand($cg, $expr->{"left"});
             emit($cg, "; int64_t __shr_r = ");
             emit_int_operand($cg, $expr->{"right"});
-            emit($cg, "; strada_new_int_il((__shr_r < 0 || __shr_r >= 64) ? (__shr_l < 0 ? -1 : 0) : (__shr_l >> (int)__shr_r)); })");
+            emit($cg, "; " . bit_res_c($bsg, $op, "__shr_l", "__shr_r") . "; })");
         } elsif ($op eq "eq") {
             gen_str_cmp($cg, $expr, "eq");
         } elsif ($op eq "ne") {
@@ -7012,17 +6977,21 @@ func gen_expression_unary_op(scalar $cg, scalar $expr) void {
             emit($cg, "))");
         }
     } elsif ($op eq "~") {
+        my int $bsg = bit_op_signed($cg, $expr);
+        my str $bmk = "strada_new_bits_il(~";
+        if ($bsg == 1) { $bmk = "strada_new_int_il(~"; }
+        $bmk = $bmk . bit_conv_c($bsg);
         if ($needs_cleanup == 1) {
             emit($cg, "({ StradaValue *__unary_tmp = ");
             gen_expression($cg, $operand);
             emit($cg, "; ");
             if ($un_push == 1) { emit($cg, "strada_cleanup_push(__unary_tmp); "); }
-            emit($cg, "StradaValue *__unary_res = strada_new_int_il(~strada_to_int(__unary_tmp)); ");
+            emit($cg, "StradaValue *__unary_res = " . $bmk . "__unary_tmp)); ");
             if ($un_push == 1) { emit($cg, "strada_cleanup_pop_decref(__unary_tmp); "); }
             else { emit($cg, "strada_decref(__unary_tmp); "); }
             emit($cg, "__unary_res; })");
         } else {
-            emit($cg, "strada_new_int_il(~strada_to_int(");
+            emit($cg, $bmk);
             gen_expression($cg, $operand);
             emit($cg, "))");
         }
@@ -7370,6 +7339,13 @@ func gen_expression_increment(scalar $cg, scalar $expr) void {
 # The call whose arguments are being generated: gen_expression reports an
 # argument that is not there against it (a builtin's handler asks for each of
 # its arguments, whatever the program wrote).
+# The start of the call that makes the value of a bit operator, whose
+# operands are generated after it
+func bit_make_c(scalar $cg, scalar $expr) str {
+    if (bit_op_prepare($cg, $expr) == 1) { return "strada_new_int_il("; }
+    return "strada_new_bits_il(";
+}
+
 func gen_expression_call(scalar $cg, scalar $expr) void {
     my scalar $bi_outer = $cg->{"bi_call"};
     $cg->{"bi_call"} = $expr;
