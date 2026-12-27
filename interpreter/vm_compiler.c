@@ -4333,7 +4333,8 @@ static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
         const char *cn = nm;
         if (strncmp(nm, "core::", 6) == 0 || strncmp(nm, "sys::", 5) == 0) cn = strchr(nm, ':') + 2;
         if (strcmp(cn, "split") == 0 || strcmp(cn, "keys") == 0 || strcmp(cn, "values") == 0 || strcmp(cn, "reverse") == 0
-            || strcmp(nm, "splice") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0) return 1;
+            || strcmp(nm, "splice") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0
+            || strcmp(nm, "captures") == 0 || strcmp(nm, "glob") == 0 || (cn != nm && strcmp(cn, "unpack") == 0)) return 1;
         int uk = vm_ucall_kind(ctx, a);
         if (uk == 2) return 1;
         if (uk == 1) return 2;

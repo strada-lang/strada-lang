@@ -3349,7 +3349,7 @@ func get_output(scalar $cg) str {
             my scalar $anon_pmap = $cg->{"split_anon_proto_map"};
             my str $base_inc = "" . $cg->{"split_includes"}
                 . "extern StradaValue *ARGV;\nextern StradaValue *ARGC;\nextern StradaValue *v_STDIN;\nextern StradaValue *v_STDOUT;\nextern StradaValue *v_STDERR;\nextern StradaValue *__child_status;\n"
-                . "extern StradaValue *__program_name;\nextern StradaValue *_;\n"
+                . "extern StradaValue *__program_name;\n#define _ STRADA_TOPIC\n"
                 . $cg->{"split_common_decls"};
             if ($cg->{"full_profile"} == 1) {
                 $base_inc = $base_inc . "extern STRADA_SHARD_HIDDEN int __fp_file_id;\n";
@@ -6039,7 +6039,7 @@ func emit_num_operand(scalar $cg, scalar $expr) void {
         ord_auto_close($cg, $expr);
         return;
     }
-    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
+    if ($cg->{"bx_track"} && $expr) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         my str $val = $expr->{"value"};
@@ -6393,7 +6393,7 @@ func emit_xn_operand(scalar $cg, scalar $e) void {
         ord_auto_close($cg, $e);
         return;
     }
-    if ($cg->{"bx_track"}) { $e->{"gen_stamp"} = $cg->{"gen_ctr"}; }
+    if ($cg->{"bx_track"} && $e) { $e->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $k = ncmp_operand_kind($cg, $e);
     # int-typed arithmetic is exact step by step too: computed as native
     # int64 an intermediate result past 64 bits wrapped ($a * $b * 4)
@@ -6816,7 +6816,7 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
         ord_auto_close($cg, $expr);
         return;
     }
-    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
+    if ($cg->{"bx_track"} && $expr) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     my int $type = $expr->{"type"};
     if ($type == NODE_INT_LITERAL()) {
         # Emit with an explicit 64-bit cast so the surrounding C arithmetic /

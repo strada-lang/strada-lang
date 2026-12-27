@@ -1,0 +1,37 @@
+# EXPECT: 2 3 2 2 3 2 2 2 2 | a=1,b=2 z,b=2,a=1 | 1
+# `...%h` as an argument of a method, a method named by a variable, SUPER:: and
+# a closure gave nothing in compiled code: the arguments disappeared.
+package Base;
+func new(scalar $c) scalar { return bless({}, $c); }
+func n(scalar $self, hash %o) int { return scalar(keys(%o)); }
+func s(scalar $self, ...@l) str {
+    my array @out = ();
+    my int $i = 0;
+    while ($i < scalar(@l)) {
+        if ($l[$i] eq "z") { push(@out, "z"); $i = $i + 1; next; }
+        push(@out, $l[$i] . "=" . $l[$i + 1]);
+        $i = $i + 2;
+    }
+    return join(",", sort(@out));
+}
+package Kid;
+extends Base;
+func n2(scalar $self, hash %o) int { return SUPER::n($self, ...%o); }
+package main;
+func f(hash %o) int { return scalar(keys(%o)); }
+func made() hash { my hash %m = (p => 1, q => 2); return %m; }
+func main() int {
+    my hash %h = (a => 1, b => 2);
+    my scalar $r = \%h;
+    my scalar $k = Kid->new();
+    my scalar $c = func (hash %o) { return scalar(keys(%o)); };
+    my str $name = "n";
+    my array @got = (f(...%h), $k->n(...%h, "c", 3), $k->n(...%{$r}), $k->$name(...%h), $k->$name("c", 3, ...%$r),
+        $k->n2(%h), $c->(...%h), $c->(...%{$r}), $k->n(...%h));
+    my str $err = "";
+    # the odd item is still noticed
+    try { $k->n(...%h, "x"); } catch ($e) { $err = "" . $e; }
+    say(join(" ", @got) . " | " . $k->s(...%h) . " " .
+        join(",", reverse(split(",", $k->s("z", ...%h)))) . " | " . ($err =~ /^Odd name/ ? 1 : 0));
+    return 0;
+}

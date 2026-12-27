@@ -1,0 +1,11 @@
+# COMPILE-ERROR: 9: error: too few arguments to 'substr' (got 1)
+# A missing argument of a builtin is reported by Strada, at its line and against
+# the right call (it reached gcc as "too few arguments to function strada_to_int").
+func main() int {
+    my str $s = "abc";
+    say(substr($s, 1));
+    say(index($s, "b"));
+    # the inner call is complete, the outer one is not
+    say(substr(uc($s)));
+    return 0;
+}

@@ -5222,6 +5222,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `IO::Socket::SSL::close` after a write ends its half and reads until the
     peer closes (2 s at most): unread TLS 1.3 tickets made the system reset
     the connection and a slow peer lost data (`t/http_tls_test`).
+  - **Eleventh commit (2026-12-27)**, bugs found writing pacco packages.
+    `...%h` as an argument of a method, dynamic-name, SUPER or closure call
+    passed nothing compiled (the four spread sites now ask `hash_list_arg`,
+    as function calls did). VM: the list of `core::unpack`, `captures()` and
+    `glob` fills scalar parameters (`vm_arg_list_cap`). `=encoding` starts a
+    POD block. A builtin's missing argument is a located Strada error for
+    every builtin: a handler asks `gen_expression` for the node that is not
+    there, and `gen_missing_argument` reports it against the call being
+    generated (`bi_call`); checked by compiling 1,402 calls with too few
+    arguments, of which about 250 used to reach gcc. The VM does not report
+    these. `--split-main`: `$_` in a function outside shard_00 did not link.
+    Tried and dropped: spreading `use`d modules' functions over the shards
+    (Cannoli, `-O0`: 18 s to 20 s; less memory, 432 MB to 365 MB).
   - **Kept**: the VM reuses the frame for `return f(...)` (a tail call),
     so that function is missing from a trace unless the program calls
     `caller` / `stack_trace` / `exception_trace`.

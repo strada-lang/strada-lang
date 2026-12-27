@@ -1,0 +1,13 @@
+# EXPECT: |116|7 k|v | x1|2
+# The list of core::unpack and captures() fills the scalar parameters of a call.
+# In the VM the first parameter got the whole list.
+func two(scalar $x, scalar $y) str { return ref($x) . "|" . $x . "|" . $y; }
+func plain(scalar $x, scalar $y) str { return $x . "|" . $y; }
+func main() int {
+    my str $a = two(core::unpack("NN", core::pack("NN", 116, 7)));
+    "k=v" =~ /(\w)=(\w)/;
+    my str $b = plain((captures())[1, 2]);
+    my str $c = plain("x" . 1, core::unpack("C", core::pack("C", 2)));
+    say($a . " " . $b . " | " . $c);
+    return 0;
+}

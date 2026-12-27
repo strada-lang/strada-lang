@@ -38,6 +38,16 @@ fi
 grep -q -- "--split-main needs --split-dir" "$WORK/e.log" || fail "no error text: $(cat "$WORK/e.log")"
 echo "PASS stradac --split-main without --split-dir is an error"
 
+# --- $_ outside shard_00 ("undefined symbol: _" at the link)
+cat > "$WORK/topic.strada" <<'EOF'
+func show(array @l) int { my int $n = 0; foreach (@l) { $n = $n + length($_); } return $n; }
+func up(array @l) str { return join(",", map { uc($_); } @l); }
+func main() int { say(show("a", "bc") . up("x", "y")); return 0; }
+EOF
+"$STRADA" -O0 --split-main -o "$WORK/topic" "$WORK/topic.strada" > "$WORK/e.log" 2>&1 || fail "\$_ in a shard: $(tail -3 "$WORK/e.log")"
+[ "$("$WORK/topic")" = "3X,Y" ] || fail "\$_ in a shard: wrong output"
+echo "PASS \$_ in a function outside shard_00"
+
 # --- a program with classes, globals, closures, exceptions and many functions
 gen_prog() {  # $1 = value returned by f7 (edited between builds)
     cat <<'EOF'

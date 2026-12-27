@@ -1,0 +1,12 @@
+# EXPECT: ok
+# A documentation block may begin with =encoding, as pod2text writes them.
+
+=encoding utf8
+
+=head1 NAME
+
+func main() int { broken
+
+=cut
+
+func main() int { say("ok"); return 0; }

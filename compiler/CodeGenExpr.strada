@@ -5881,15 +5881,15 @@ func gen_method_call_node_body(scalar $cg, scalar $expr) void {
                 my int $a = 0;
                 while ($a < $arg_count) {
                     my scalar $arg = $args->[$a];
-                    if ($arg->{"type"} == NODE_SPREAD()) {
+                    if ($arg->{"type"} == NODE_SPREAD() && !hash_list_arg($arg)) {
                         my int $sp_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $arg->{"target"}) == 1 && expr_is_always_tagged_int($cg, $arg->{"target"}) == 0;
                         emit($cg, "{ StradaValue *__spread = ");
                         if ($sp_cl == 1) { emit($cg, "strada_mortal("); }
                         gen_expression($cg, $arg->{"target"});
                         if ($sp_cl == 1) { emit($cg, ")"); }
                         emit($cg, "; strada_av_append_all(strada_deref_array(__method_args), __spread); } ");
-                    } elsif (list_arg_flattens($cg, $arg) == 1) {
-                        # beside a ...spread the other arguments are items
+                    } elsif ($arg->{"type"} == NODE_SPREAD() || list_arg_flattens($cg, $arg) == 1) {
+                        # ...%h gives its pairs; beside a ...spread the other arguments are items
                         # of the same flat list
                         emit_list_elem_append($cg, "strada_deref_array(__method_args)", $arg, $ma_push);
                     } else {
@@ -7367,7 +7367,33 @@ func gen_expression_increment(scalar $cg, scalar $expr) void {
 }
 
 # Split out of gen_expression (keeps gcc's memory per function down).
+# The call whose arguments are being generated: gen_expression reports an
+# argument that is not there against it (a builtin's handler asks for each of
+# its arguments, whatever the program wrote).
 func gen_expression_call(scalar $cg, scalar $expr) void {
+    my scalar $bi_outer = $cg->{"bi_call"};
+    $cg->{"bi_call"} = $expr;
+    gen_expression_call_in($cg, $expr);
+    $cg->{"bi_call"} = $bi_outer;
+}
+
+# `substr($s)`: the C compiler was the first to notice
+func gen_missing_argument(scalar $cg) void {
+    my scalar $call = $cg->{"bi_call"};
+    if (!$call) { return; }
+    my str $name = "" . $call->{"name"};
+    my int $have = $call->{"arg_count"} + 0;
+    my int $most = builtin_max_args($name);
+    if ($most > 0) {
+        if ($have >= $most - 1) { return; }
+    } elsif (index(" push unshift splice join sprintf printf tie sys::pack sys::sprintf ", " " . $name . " ") < 0) {
+        return;
+    }
+    if (index($name, "sys::") == 0) { $name = "core::" . substr($name, 5, length($name) - 5); }
+    die(cg_diag_file($cg) . ":" . ast_get_line($call) . ": error: too few arguments to '" . $name . "' (got " . $have . ")");
+}
+
+func gen_expression_call_in(scalar $cg, scalar $expr) void {
     my str $name = $expr->{"name"};
 
     # Warn if user wrote sys:: directly (deprecated, use core:: instead)
@@ -8344,14 +8370,14 @@ func gen_expression_dyn_method_call(scalar $cg, scalar $expr) void {
         my int $dm_a = 0;
         while ($dm_a < $dm_arg_count) {
             my scalar $dm_arg = $dm_args->[$dm_a];
-            if ($dm_arg->{"type"} == NODE_SPREAD()) {
+            if ($dm_arg->{"type"} == NODE_SPREAD() && !hash_list_arg($dm_arg)) {
                 my int $dm_sp_cl = $dm_clean == 1 && needs_temp_cleanup($cg, $dm_arg->{"target"}) == 1 && expr_is_always_tagged_int($cg, $dm_arg->{"target"}) == 0;
                 emit($cg, "{ StradaValue *__dm_spread = ");
                 if ($dm_sp_cl == 1) { emit($cg, "strada_mortal("); }
                 gen_expression($cg, $dm_arg->{"target"});
                 if ($dm_sp_cl == 1) { emit($cg, ")"); }
                 emit($cg, "; strada_av_append_all(strada_deref_array(__dm_pa), __dm_spread); } ");
-            } elsif (list_arg_flattens($cg, $dm_arg) == 1) {
+            } elsif ($dm_arg->{"type"} == NODE_SPREAD() || list_arg_flattens($cg, $dm_arg) == 1) {
                 emit_list_elem_append($cg, "strada_deref_array(__dm_pa)", $dm_arg, $dm_push);
             } else {
                 if ($dm_clean == 1 && needs_temp_cleanup($cg, $dm_arg) == 1) {
@@ -8461,7 +8487,7 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
     my int $si = 1;
     while ($si < $arg_count) {
         my scalar $sarg = $args->[$si];
-        if ($sarg->{"type"} == NODE_SPREAD()) {
+        if ($sarg->{"type"} == NODE_SPREAD() && !hash_list_arg($sarg)) {
             my int $sp_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg->{"target"}) == 1 && expr_is_always_tagged_int($cg, $sarg->{"target"}) == 0;
             if ($sp_cl == 1) {
                 emit($cg, "{ StradaValue *__sp_v = strada_mortal(");
@@ -8472,7 +8498,7 @@ func gen_expression_super_call(scalar $cg, scalar $expr) void {
                 gen_expression($cg, $sarg->{"target"});
                 emit($cg, "; strada_av_append_all(__super_pa->value.av, __sp_v); } ");
             }
-        } elsif ($sp_exp == 1 && list_arg_flattens($cg, $sarg) == 1) {
+        } elsif ($sarg->{"type"} == NODE_SPREAD() || ($sp_exp == 1 && list_arg_flattens($cg, $sarg) == 1)) {
             emit_list_elem_append($cg, "__super_pa->value.av", $sarg, $sp_push);
         } else {
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg) == 1) {
@@ -10233,7 +10259,7 @@ func gen_expression_closure_call(scalar $cg, scalar $expr) void {
         my int $si = 0;
         while ($si < $arg_count) {
             my scalar $sarg = $args->[$si];
-            if ($sarg->{"type"} == NODE_SPREAD()) {
+            if ($sarg->{"type"} == NODE_SPREAD() && !hash_list_arg($sarg)) {
                 my int $sp_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg->{"target"}) == 1 && expr_is_always_tagged_int($cg, $sarg->{"target"}) == 0;
                 if ($sp_cl == 1) {
                     emit($cg, "{ StradaValue *__sp_sv = strada_mortal(");
@@ -10244,7 +10270,7 @@ func gen_expression_closure_call(scalar $cg, scalar $expr) void {
                     gen_expression($cg, $sarg->{"target"});
                     emit($cg, "; strada_av_append_all(strada_deref_array(__cl_arr), __sp_sv); } ");
                 }
-            } elsif ($expr->{"has_spread"} == 1 && list_arg_flattens($cg, $sarg) == 1) {
+            } elsif ($sarg->{"type"} == NODE_SPREAD() || ($expr->{"has_spread"} == 1 && list_arg_flattens($cg, $sarg) == 1)) {
                 emit_list_elem_append($cg, "strada_deref_array(__cl_arr)", $sarg, cleanup_push_useful($cg));
             } else {
                 if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $sarg) == 1) {
@@ -10416,6 +10442,7 @@ func gen_expression_range(scalar $cg, scalar $expr) void {
 }
 
 func gen_expression(scalar $cg, scalar $expr) void {
+    if (!$expr) { gen_missing_argument($cg); return; }
     my int $type = $expr->{"type"};
     my int $in_extern = $cg->{"in_extern"};
     if ($type == NODE_C_TEMP()) {
@@ -10429,7 +10456,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
         ord_auto_close($cg, $expr);
         return;
     }
-    if ($cg->{"bx_track"}) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
+    if ($cg->{"bx_track"} && $expr) { $expr->{"gen_stamp"} = $cg->{"gen_ctr"}; }
     # `$r->[k()]` / `$r->{k()}` read: the reference is read (and held) before
     # the subscript runs, so the element comes from the container $r named
     # then, as in Perl, when k() assigns $r. (C does not order the two.)

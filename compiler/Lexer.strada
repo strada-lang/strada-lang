@@ -1790,7 +1790,7 @@ func lex_skip_block_comment(scalar $lexer) void {
 }
 
 # Check if current position starts a POD directive
-# POD directives: =head1, =head2, =head3, =head4, =over, =item, =back, =pod, =cut, =begin, =end, =for
+# POD directives: =head1, =head2, =head3, =head4, =over, =item, =back, =pod, =cut, =begin, =end, =for, =encoding
 func lex_is_pod_start(scalar $lexer) int {
     my str $source = $lexer->{"source"};
     my int $pos = $lexer->{"pos"};
@@ -1821,6 +1821,7 @@ func lex_is_pod_start(scalar $lexer) int {
     if ($take >= 5 && substr_bytes($word, 0, 5) eq "begin") { return 1; }
     if ($take >= 3 && substr_bytes($word, 0, 3) eq "end") { return 1; }
     if ($take >= 3 && substr_bytes($word, 0, 3) eq "for") { return 1; }
+    if ($take >= 5 && $word eq "encod") { return 1; }
 
     return 0;
 }
