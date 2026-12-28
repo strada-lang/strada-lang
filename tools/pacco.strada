@@ -520,7 +520,8 @@ func scan_modules(scalar $content) scalar {
     my int $c = 0;
     my int $sources = 0;
     foreach my str $p (sort(keys(%{$content}))) {
-        if ($p !~ /\Alib\/.*\.strada\z/) { next; }
+        if ($p !~ /\Alib\/.*\.(strada|sm)\z/) { next; }
+        if ($p =~ /\A(.*)\.sm\z/ && exists($content->{$1 . ".strada"})) { fail($p . " and " . $1 . ".strada are the same module; remove one"); }
         $sources++;
         my scalar $toks = [];
         try { $toks = [Strada::Source::scan("" . $content->{$p})]; }
@@ -540,7 +541,7 @@ func scan_modules(scalar $content) scalar {
             if ($name ne "" && $name ne "main") { $mods{$name} = 1; }
         }
     }
-    if ($sources == 0) { fail("no modules: a package keeps them in lib/ (lib/Name.strada)"); }
+    if ($sources == 0) { fail("no modules: a package keeps them in lib/ (lib/Name.strada or lib/Name.sm)"); }
     if (scalar(keys(%mods)) == 0) { fail("no module in lib/ says which package it is (package Name;)"); }
     return { "modules" => [sort(keys(%mods))], "c" => $c };
 }
@@ -1181,7 +1182,7 @@ func std_clashes(scalar $content) array {
     my str $std = std_lib();
     if ($std eq "") { return @bad; }
     foreach my str $p (sort(keys(%{$content}))) {
-        if ($p =~ /\Alib\/(.+\.strada)\z/ && core::is_file($std . "/" . $1)) {
+        if ($p =~ /\Alib\/(.+)\.(strada|sm)\z/ && core::is_file($std . "/" . $1 . ".strada")) {
             push(@bad, $p . " has the name of a module of Strada itself");
         }
     }
@@ -1221,14 +1222,14 @@ func try_package(scalar $content, int $tests) void {
     if (core::is_dir(MODULES)) { push(@paths, "-L", MODULES); }
     my array @bad = ();
     foreach my str $p (sort(keys(%{$content}))) {
-        if ($p !~ /\Alib\/.*\.strada\z/) { next; }
+        if ($p !~ /\Alib\/.*\.(strada|sm)\z/) { next; }
         note("  compile " . $p);
         if (run([$strada, "--check", "--no-site", @paths, $p], "", 0)->[0] != 0) { push(@bad, $p . " does not compile"); }
     }
     if ($tests == 1 && scalar(@bad) == 0 && core::is_dir("t")) {
         my str $bin = cache_dir() . "/test-" . core::getpid();
         foreach my str $t (sort(core::readdir("t"))) {
-            if ($t !~ /\A[A-Za-z0-9_.-]+\.strada\z/) { next; }
+            if ($t !~ /\A[A-Za-z0-9_.-]+\.(strada|sa)\z/) { next; }
             note("  test    t/" . $t);
             my scalar $r = run([$strada, "-O0", "--no-site", @paths, "-o", $bin, "t/" . $t], "", 0);
             if ($r->[0] == 0) { $r = run([$bin], "", 0); }

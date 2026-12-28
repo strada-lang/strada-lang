@@ -24,6 +24,8 @@ Compile and run Strada programs
 
 Strada is a strongly-typed programming language inspired by Perl. It features Perl-like syntax with sigils ($, @, %), strong static typing, and compiles to efficient native executables via C.
 
+Source files are *NAME*.strada, or *NAME*.sa for a program and *NAME*.sm for a module. `use Foo;` finds `Foo.strada` or `Foo.sm`; both in one directory is an error.
+
 ## OPTIONS
 
 - **-c**
@@ -33,7 +35,7 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
   Run the program immediately after successful compilation.
 
 - **-o** *file*
-  Specify the output file name. By default, the output is named after the input file without the .strada extension.
+  Specify the output file name. By default, the output is named after the input file without its extension (.strada, .sa or .sm).
 
 - **-O** *level*
   Set gcc optimization level (0, 1, 2, 3, s, fast). Default is 2 (or the level named by **STRADA_DEFAULT_OPT**). At -O2 and above, -flto (link-time optimization) is automatically enabled for cross-function inlining. At -O3 and -Ofast, -march=native is also added.
@@ -134,7 +136,7 @@ Strada is a strongly-typed programming language inspired by Perl. It features Pe
   Compile to a `.o` that bundles all `use`d module code as well (the legacy pre-separate-compilation behaviour). Use this when you want a single drop-in `.o` for distribution.
 
 - **-M** *file_or_dir*
-  Precompile module(s). With a `.strada` file, produces a sibling `.o` containing only that file's own symbols. With a directory, walks recursively and produces a sibling `.o` for each `.strada` underneath. The resulting `.o`s are picked up automatically by `use Foo;` when sitting next to `Foo.strada` (mtime-fresh). A file compiled this way must name every module it calls with `use` (or declare the function with `extern func Pkg::name(...) TYPE;`); a call to a function it does not declare gets a warning, because its arguments are then passed without list or hash packing.
+  Precompile module(s). With a file, produces a sibling `.o` containing only that file's own symbols. With a directory, walks recursively and produces a sibling `.o` for each `.strada` and `.sm` file underneath. The resulting `.o`s are picked up automatically by `use Foo;` when sitting next to `Foo.strada` or `Foo.sm` (mtime-fresh). A file compiled this way must name every module it calls with `use` (or declare the function with `extern func Pkg::name(...) TYPE;`); a call to a function it does not declare gets a warning, because its arguments are then passed without list or hash packing.
 
 - **--use-artifacts**
   Prefer a fresh precompiled sibling `Foo.o`/`Foo.so` over re-parsing `Foo.strada` when resolving `use Foo;`. **This is the default.** A module's interface is read in-process from its `.strada_meta` section (no subprocess, no `dlopen`, no module code executed at compile time). Two freshness gates apply: the artifact must be at least as new as its source *and* as new as `stradac`; otherwise the source is recompiled. Note that the chosen `.o` is linked into your binary, so `--use-artifacts` trusts the sibling artifact in your tree over the source you can see.

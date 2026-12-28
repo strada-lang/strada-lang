@@ -84,7 +84,7 @@ share. **pacco check** and **strada --no-site** leave these packages out.
   Write a `pacco.toml` to fill in.
 - **check**
   Is this directory a good package? Compiles every module and runs the
-  programs `t/*.strada`, which must exit with 0. This runs the package's code.
+  programs `t/*.strada` and `t/*.sa`, which must exit with 0. This runs the package's code.
 - **publish**
   Check, tag the commit `vVERSION`, push the tag, and print (and open) the
   page on GitHub that proposes the version to the registry.

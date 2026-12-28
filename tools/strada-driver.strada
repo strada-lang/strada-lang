@@ -325,8 +325,10 @@ func dirname_of(str $p) str {
     return substr($p, 0, $slash);
 }
 
+# Source files: NAME.strada, NAME.sm (a module) or NAME.sa (a program)
 func strip_strada_ext(str $p) str {
     if (ew($p, ".strada")) { return substr($p, 0, length($p) - 7); }
+    if (ew($p, ".sm") || ew($p, ".sa")) { return substr($p, 0, length($p) - 3); }
     return $p;
 }
 
@@ -667,6 +669,7 @@ func usage() void {
     say("Usage: strada [options] input.strada [extra.c ...] [extra.o ...] [extra.a ...] [lib.so ...]");
     say("");
     say("Compile Strada programs to native executables or libraries (see strada(1)).");
+    say("Source files: NAME.strada, or NAME.sa for a program and NAME.sm for a module.");
     say("");
     say("Output:");
     say("  -o FILE             Output file name");
@@ -1464,9 +1467,9 @@ func main() int {
 
     my str $input = $POSITIONAL[0];
 
-    # -M with a directory: walk and produce a sibling .o per .strada file.
+    # -M with a directory: walk and produce a sibling .o per module file.
     if ($MODULE_ONLY_MODE == 1 && (-d $input)) {
-        my str $list = core::qx("find " . sq($input) . " -type f -name '*.strada'");
+        my str $list = core::qx("find " . sq($input) . " -type f '(' -name '*.strada' -o -name '*.sm' ')'");
         my array @files = split("\n", $list);
         my int $count = 0;
         my int $failc = 0;
@@ -1475,6 +1478,9 @@ func main() int {
             my str $f = trim($files[$fi]);
             if (length($f) > 0) {
                 my str $sibo = strip_strada_ext($f) . ".o";
+                if (ew($f, ".sm") && (-f strip_strada_ext($f) . ".strada")) {
+                    error($f . " and " . strip_strada_ext($f) . ".strada are the same module; remove one");
+                }
                 info("-M: compiling " . $f . " -> " . $sibo);
                 my array @cmd = ($SHIM, "-M", "--object", "-O", $OPT_LEVEL);
                 if ($GIL_POLLS == 1) { @cmd = (@cmd, "--gil-polls"); }
@@ -1508,7 +1514,7 @@ func main() int {
     if (-d $input) { error("Input is a directory: " . $input . " (-M compiles the modules of a directory)"); }
     if (!(-e $input)) { error("Input file not found: " . $input); }
     if (!(-f $input)) { error("Input is not a regular file: " . $input); }
-    if (!ew($input, ".strada")) { warn("Input file does not have .strada extension"); }
+    if (strip_strada_ext($input) eq $input) { warn("Input file does not end in .strada, .sa or .sm"); }
 
     # -M single file -> sibling .o (unless -o given), OBJECT_ONLY output path.
     if ($MODULE_ONLY_MODE == 1 && $SHARED_LIB == 0 && $STATIC_LIB == 0) {
@@ -1539,10 +1545,10 @@ func main() int {
             # C .so is just a link input (the linker accepts a .so path directly).
             if (is_strada_module($arg) == 1) { @IMPLICIT_IMPORT_LIBS = (@IMPLICIT_IMPORT_LIBS, $arg); }
             else { @EXTRA_O_FILES = (@EXTRA_O_FILES, $arg); }
-        } elsif (ew($arg, ".strada")) {
+        } elsif (strip_strada_ext($arg) ne $arg) {
             # A second positional used to become the OUTPUT name, so
             # `strada a.strada b.strada` silently overwrote b.strada.
-            error("only one .strada input file is supported (got also: " . $arg . "); use `use` for modules or -o for the output");
+            error("only one Strada input file is supported (got also: " . $arg . "); use `use` for modules or -o for the output");
         } elsif (sw($arg, "-l") || sw($arg, "-L")) {
             # `strada --shared x.strada -- -lz`: a link flag (it used to become
             # the output name, silently writing a file called `-lz`)

@@ -1,11 +1,12 @@
 ---
 name: strada
-description: Write, compile, run, test and debug programs in Strada, a strongly typed Perl-inspired language that compiles to C and native executables (.strada files, the strada/stradac compiler, strada-interp, __C__ blocks, Cannoli web apps). Use whenever the user mentions Strada or works with .strada files, even if they only say "write a script" inside a Strada project.
+description: Write, compile, run, test and debug programs in Strada, a strongly typed Perl-inspired language that compiles to C and native executables (.strada, .sa and .sm files, the strada/stradac compiler, strada-interp, __C__ blocks, Cannoli web apps). Use whenever the user mentions Strada or works with .strada files, even if they only say "write a script" inside a Strada project.
 ---
 
 # Programming in Strada
 
-Strada looks like Perl but is compiled: a `.strada` file goes through the `strada`
+Strada looks like Perl but is compiled: a source file (`.strada`; also `.sa` for a
+program, `.sm` for a module) goes through the `strada`
 driver to C, then gcc, then a native binary. Most Perl intuition carries over; the
 differences below are the ones that break generated code. When unsure, check
 `reference/language.md` (the full language) or `reference/builtins.md` (every

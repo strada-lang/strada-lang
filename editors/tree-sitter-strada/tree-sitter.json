@@ -5,7 +5,7 @@
       "camelcase": "Strada",
       "scope": "source.strada",
       "path": ".",
-      "file-types": ["strada"],
+      "file-types": ["strada", "sa", "sm"],
       "highlights": "queries/highlights.scm"
     }
   ],

@@ -10,7 +10,7 @@ Strada compiler - compile Strada source code to C
 
 ## DESCRIPTION
 
-**stradac** is the Strada compiler. It compiles Strada source code (.strada files) into C code, which can then be compiled with gcc to produce native executables.
+**stradac** is the Strada compiler. It compiles Strada source code (.strada, .sa and .sm files) into C code, which can then be compiled with gcc to produce native executables.
 
 Strada is a strongly-typed programming language inspired by Perl. It features Perl-like syntax with sigils ($, @, %), strong static typing, and compiles to efficient C code.
 

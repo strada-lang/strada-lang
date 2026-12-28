@@ -1116,7 +1116,7 @@ bound.
 
 ```strada
 # Using modules (compile-time source inclusion)
-use lib "lib";                # so Math/Utils.strada is found
+use lib "lib";                # so Math/Utils.strada (or Math/Utils.sm) is found
 use Math::Utils;              # then call Math::Utils::add(1, 2)
 use Math::Utils qw(add multiply);  # import list accepted; calls stay qualified
 

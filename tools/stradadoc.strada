@@ -189,12 +189,12 @@ func get_lib_paths() array {
     return @paths;
 }
 
-# Convert module name to file path
-# e.g., "Device::SerialPort" -> "Device/SerialPort.strada"
+# Convert module name to file path, without extension
+# e.g., "Device::SerialPort" -> "Device/SerialPort"
 func module_to_path(str $module) str {
     my str $path = $module;
     $path =~ s/::/\//g;
-    return $path . ".strada";
+    return $path;
 }
 
 # Find a module file by name
@@ -205,9 +205,8 @@ func find_module(str $module) str {
     my int $i = 0;
     while ($i < scalar(@lib_paths)) {
         my str $full_path = $lib_paths[$i] . "/" . $rel_path;
-        if (core::is_file($full_path)) {
-            return $full_path;
-        }
+        if (core::is_file($full_path . ".strada")) { return $full_path . ".strada"; }
+        if (core::is_file($full_path . ".sm")) { return $full_path . ".sm"; }
         $i = $i + 1;
     }
 
@@ -554,7 +553,7 @@ func list_modules_recursive(str $base_path, str $current_path) void {
 
         if (core::is_dir($full_path)) {
             list_modules_recursive($base_path, $full_path);
-        } elsif ($entry =~ /\.strada$/) {
+        } elsif ($entry =~ /\.(strada|sm)$/) {
             # Check if it has POD
             my str $pod = extract_pod($full_path);
             if (length($pod) > 10) {
@@ -565,8 +564,8 @@ func list_modules_recursive(str $base_path, str $current_path) void {
                 if (length($rel_path) > $base_len) {
                     $rel_path = substr($rel_path, $base_len + 1, length($rel_path) - $base_len - 1);
                 }
-                # Remove .strada extension
-                $rel_path =~ s/\.strada$//;
+                # Remove the extension
+                $rel_path =~ s/\.(strada|sm)$//;
                 # Convert / to ::
                 $rel_path =~ s/\//::/g;
                 say("  " . color_cyan() . $rel_path . color_reset());

@@ -8,7 +8,7 @@ A self-contained reference for writing Strada code. No links to other docs — e
 
 Strada is a strongly-typed, Perl-inspired language that **compiles to C, then to native executables via gcc**. Type annotations are optional; the sigil determines the default. The runtime uses a `StradaValue*` representation with **tagged-integer optimization** (small ints encoded directly in pointer bits, no heap allocation) and reference counting for everything else.
 
-**File extension:** `.strada` — runs of Strada source live in files with this extension.
+**File extensions:** `.strada` for any source file; also `.sa` for a program and `.sm` for a module. `use Foo;` finds `Foo.strada` or `Foo.sm` (both in one directory is an error), never `Foo.sa`. Follow the project's own choice.
 
 **Compile + run:**
 
@@ -1463,7 +1463,7 @@ Prefer channels to pass results, and `async::atomic` for counters.
 
 ```strada
 use lib "lib";          # add to module search path
-use MyModule;           # compile-time inclusion of MyModule.strada
+use MyModule;           # compile-time inclusion of MyModule.strada or MyModule.sm
 ```
 
 ### Runtime dynamic loading

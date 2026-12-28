@@ -8585,7 +8585,17 @@ func parse_inherit(scalar $parser, scalar $program) void {
     parser_expect($parser, "SEMI");
 }
 
-# Convert module name to file path (POSIX -> POSIX.strada, File::IO -> File/IO.strada)
+# Source files are NAME.strada, NAME.sm (a module) or NAME.sa (a program).
+# The path without that extension; a path with another one stays as it is.
+func strip_source_ext(str $path) str {
+    my int $n = length($path);
+    if ($n > 7 && substr($path, $n - 7, 7) eq ".strada") { return substr($path, 0, $n - 7); }
+    if ($n > 3 && substr($path, $n - 3, 3) eq ".sm") { return substr($path, 0, $n - 3); }
+    if ($n > 3 && substr($path, $n - 3, 3) eq ".sa") { return substr($path, 0, $n - 3); }
+    return $path;
+}
+
+# Convert module name to file path without extension (File::IO -> File/IO)
 func module_to_path(str $mod_name) str {
     my str $path = "";
     my int $i = 0;
@@ -8601,7 +8611,7 @@ func module_to_path(str $mod_name) str {
         }
         $i = $i + 1;
     }
-    return $path . ".strada";
+    return $path;
 }
 
 # Returns 1 if $artifact exists and its mtime is >= $source's mtime, i.e.
@@ -9022,6 +9032,17 @@ func iface_note_module(scalar $program, str $mod_name, str $file_path, scalar $m
     push(@{$program->{"hold_state"}->{"iface_recs"}}, \%rec);
 }
 
+# The module file DIR/REL.strada or DIR/REL.sm; "" when there is neither (an
+# empty file counts as none)
+func module_file_in(str $dir, str $rel_path) str {
+    my str $stem = $dir . "/" . $rel_path;
+    my str $text = slurp($stem . ".strada");
+    if (length($text) > 0) { return $stem . ".strada"; }
+    $text = slurp($stem . ".sm");
+    if (length($text) > 0) { return $stem . ".sm"; }
+    return "";
+}
+
 # Find module file in lib paths
 func find_module_file(scalar $program, str $mod_name) str {
     my str $rel_path = module_to_path($mod_name);
@@ -9031,10 +9052,8 @@ func find_module_file(scalar $program, str $mod_name) str {
 
     while ($i < $count) {
         my str $lib_path = $lib_paths->[$i];
-        my str $full_path = $lib_path . "/" . $rel_path;
-        # Try to read the file - if it works, file exists
-        my str $content = slurp($full_path);
-        if (length($content) > 0) {
+        my str $full_path = module_file_in($lib_path, $rel_path);
+        if (length($full_path) > 0) {
             return $full_path;
         }
         $i = $i + 1;
@@ -9050,9 +9069,8 @@ func find_module_file(scalar $program, str $mod_name) str {
         my int $fi = 0;
         while ($fi < $fcount) {
             my str $fb_path = $fallback->[$fi];
-            my str $fb_full = $fb_path . "/" . $rel_path;
-            my str $fb_content = slurp($fb_full);
-            if (length($fb_content) > 0) {
+            my str $fb_full = module_file_in($fb_path, $rel_path);
+            if (length($fb_full) > 0) {
                 return $fb_full;
             }
             $fi = $fi + 1;
@@ -10176,6 +10194,13 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
     # separate compilation (`strada -M Foo.strada` then later `use Foo;`)
     # actually skip recompilation.
     my str $file_path = find_module_file($program, $mod_name);
+    if (length($file_path) > 7 && substr($file_path, length($file_path) - 7, 7) eq ".strada") {
+        # NAME.sm beside NAME.strada: both would be built as NAME.o
+        my str $twin = strip_source_ext($file_path) . ".sm";
+        if (core::file_mtime($twin) >= 0) {
+            parser_error_at($parser, $parser->{"use_at"} + 0, "module " . $mod_name . " is there twice: " . $file_path . " and " . $twin . "; remove one");
+        }
+    }
     if (length($file_path) > 0) {
         # A use cycle back to the file being compiled: its declarations are
         # already in this compile. Loading it again as a module defined its
@@ -10194,11 +10219,7 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
             push(@{$dep_files}, $file_path);
         }
         # Derive sibling artifact paths: foo/Bar.strada -> foo/Bar.o, foo/Bar.so
-        my str $base = $file_path;
-        my int $blen = length($base);
-        if ($blen > 7 && substr($base, $blen - 7, 7) eq ".strada") {
-            $base = substr($base, 0, $blen - 7);
-        }
+        my str $base = strip_source_ext($file_path);
         my str $o_path = $base . ".o";
         my str $so_path = $base . ".so";
 
@@ -10326,7 +10347,7 @@ func resolve_use_module(scalar $parser, scalar $program, str $mod_name) void {
         # program then failed at link time with undefined references (or,
         # worse, compiled if nothing from the module was called).
         my str $rel = module_to_path($mod_name);
-        parser_error_at($parser, $parser->{"use_at"} + 0, "cannot find module " . $mod_name . " (looked for " . $rel . " in the `use lib` paths and the Strada library)");
+        parser_error_at($parser, $parser->{"use_at"} + 0, "cannot find module " . $mod_name . " (looked for " . $rel . ".strada and " . $rel . ".sm in the `use lib` paths and the Strada library)");
     }
 }
 
@@ -11541,6 +11562,8 @@ func unit_tag(str $path) str {
         }
         $ui = $ui - 1;
     }
+    # a program NAME.sa may use a module NAME.sm beside it
+    if ($path eq strip_source_ext($path) . ".sa") { $base = $base . "_sa"; }
     return sanitize_name($base);
 }
 

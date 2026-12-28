@@ -191,7 +191,7 @@ inside strings or block comments are left alone."
                         (shell-quote-argument buffer-file-name)))))
 
 ;;;###autoload
-(add-to-list 'auto-mode-alist '("\\.strada\\'" . strada-mode))
+(add-to-list 'auto-mode-alist '("\\.\\(strada\\|sa\\|sm\\)\\'" . strada-mode))
 
 (provide 'strada-mode)
 ;;; strada-mode.el ends here

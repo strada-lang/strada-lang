@@ -1,2 +1,2 @@
 " Filetype detection for Strada
-au BufRead,BufNewFile *.strada setfiletype strada
+au BufRead,BufNewFile *.strada,*.sa,*.sm setfiletype strada

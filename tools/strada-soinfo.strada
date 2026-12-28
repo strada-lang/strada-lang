@@ -615,10 +615,9 @@ func main(int $argc, array @argv) int {
         # Try to auto-detect source file if not provided
         if (length($source_file) == 0) {
             my str $base = $so_file;
-            $base =~ s/\.(so|o|a)$/.strada/;
-            if (core::is_file($base)) {
-                $source_file = $base;
-            }
+            $base =~ s/\.(so|o|a)$//;
+            if (core::is_file($base . ".strada")) { $source_file = $base . ".strada"; }
+            elsif (core::is_file($base . ".sm")) { $source_file = $base . ".sm"; }
         }
 
         if (length($source_file) > 0 && core::is_file($source_file)) {

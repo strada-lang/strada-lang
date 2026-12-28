@@ -59,7 +59,7 @@ func _deduce_lib_root_from_source(str $source, str $filename) str {
         $pkg_name = substr($source, $pstart, $j - $pstart);
     }
     if (length($pkg_name) == 0) { return ""; }
-    # Convert `X::Y::Z` to relative path `X/Y/Z.strada`.
+    # Convert `X::Y::Z` to relative path `X/Y/Z` plus the file's extension.
     my str $rel = "";
     my int $pi = 0;
     my int $plen = length($pkg_name);
@@ -73,7 +73,8 @@ func _deduce_lib_root_from_source(str $source, str $filename) str {
             $pi = $pi + 1;
         }
     }
-    $rel = $rel . ".strada";
+    my str $fn_stem = strip_source_ext($filename);
+    $rel = $rel . substr($filename, length($fn_stem), length($filename) - length($fn_stem));
     # Does $filename end with $rel (preceded by `/` so we don't match
     # a path that just happens to share a tail)?
     my int $fnlen = length($filename);
@@ -904,12 +905,7 @@ func main() int {
         if ($slash >= 0) {
             $base = substr($base, $slash + 1, length($base) - $slash - 1);
         }
-        # Strip .strada extension
-        my int $blen = length($base);
-        if ($blen > 7 && substr($base, $blen - 7, 7) eq ".strada") {
-            $base = substr($base, 0, $blen - 7);
-        }
-        $module_target = $base;
+        $module_target = strip_source_ext($base);
     }
 
     if ($verbose == 1 && $module_only_mode == 1) {

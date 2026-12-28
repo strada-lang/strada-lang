@@ -1716,6 +1716,20 @@ constructor + `all_func_names` lookup), closing most of the former
   `t/leak_tests/test_import_lib_devirt.strada` (valgrind, with companion
   .so pre-built by the leak runner).
 
+### Source file extensions (2026-12-28, the user's request)
+
+`.strada` for any source file, `.sa` for a program, `.sm` for a module; the
+compiler treats them the same. Strada's own library stays `.strada`.
+- `strip_source_ext` (Parser.strada) and `strip_strada_ext` (the driver) are
+  the only places that cut the extension off; `module_file_in` looks for
+  `NAME.strada`, then `NAME.sm`. A `.sa` file is never found by `use`.
+- `NAME.strada` and `NAME.sm` in one directory is an error (both would be
+  `NAME.o`): in `resolve_use_module`, `strada -M DIR` and pacco.
+- `unit_tag` adds `_sa`: a program `tool.sa` may use a module `tool.sm`.
+- Tools that look for modules by name (stradadoc, strada-lsp, strada-soinfo,
+  pacco) have their own lookup: change them too. Test:
+  `t/extensions_test/run.sh`.
+
 ### Module Caching (`--module-cache`, 2026-06)
 
 `strada --module-cache prog.strada` makes `use Foo;` link Foo's precompiled

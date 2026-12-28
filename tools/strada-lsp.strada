@@ -339,10 +339,10 @@ func find_definition(str $uri, str $text, str $word) scalar {
     # a module file: Pkg::Name::func -> Pkg/Name.strada, or the word itself as a module
     my str $path = uri_to_path($uri);
     my array @candidates = ();
-    if ($pkg ne "") { my str $rel = $pkg; $rel =~ s/::/\//g; push(@candidates, $rel . ".strada"); }
+    if ($pkg ne "") { my str $rel = $pkg; $rel =~ s/::/\//g; push(@candidates, $rel . ".strada", $rel . ".sm"); }
     my str $rel2 = $word;
     $rel2 =~ s/::/\//g;
-    push(@candidates, $rel2 . ".strada");
+    push(@candidates, $rel2 . ".strada", $rel2 . ".sm");
     foreach my $dir (lib_dirs($path, $text)) {
         foreach my $cand (@candidates) {
             my str $file = $dir . "/" . $cand;

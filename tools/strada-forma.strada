@@ -111,10 +111,10 @@ func main(int $argc, array @argv) int {
     $dir =~ s/(.)\/+$/$1/;
     if ($check == 0) {
         if ($out eq "") { stop("where to? Give -o FILE.strada, or --check"); }
-        if (!($out =~ /\.strada$/)) { stop("the output must be a .strada file: " . $out); }
+        if (!($out =~ /\.(strada|sm)$/)) { stop("the output must be a .strada or .sm file: " . $out); }
         if ($pkg eq "") {
             $pkg = core::basename($out);
-            $pkg =~ s/\.strada$//;
+            $pkg =~ s/\.(strada|sm)$//;
         }
         if (!($pkg =~ /^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$/)) { stop("'" . $pkg . "' cannot be a package name; give --package"); }
         if ($pkg eq "Forma" || $pkg eq "main") { stop("the package cannot be called " . $pkg); }

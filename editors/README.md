@@ -57,7 +57,7 @@ Or with `use-package`:
 
 What you get:
 
-- `strada-mode` on `.strada` files: font-lock (keywords, types, builtins,
+- `strada-mode` on `.strada`, `.sa` and `.sm` files: font-lock (keywords, types, builtins,
   variables, namespaced calls), `#` and `/* */` comments, brace-based
   indentation (`strada-indent-offset`, default 4).
 - `C-c C-c` — `strada-check`: run `strada --check` on the current file in

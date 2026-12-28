@@ -3355,10 +3355,24 @@ own rules: `"$name"` in a string (literal text in Strada; write
 finding is dropped with `# lint: ignore` at the end of its line. Editor
 setup for `strada-lsp` is in `editors/README.md`.
 
+### File Names
+
+| File | What it is |
+|------|------------|
+| `name.sa` | a program |
+| `Name.sm` | a module |
+| `name.strada` | either one |
+
+The compiler treats all three the same; the short names only say what a file
+is for. `strada hello.sa` builds `hello`. `use Math::Utils;` looks for
+`Math/Utils.strada` and `Math/Utils.sm`, never for a `.sa` file. Both in one
+directory is an error; in different directories the first directory on the
+search path wins.
+
 ### Declaring a Package
 
 ```strada
-# File: lib/Math/Utils.strada
+# File: lib/Math/Utils.strada (or lib/Math/Utils.sm)
 package Math::Utils;
 
 func add(int $a, int $b) int {
