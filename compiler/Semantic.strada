@@ -1328,7 +1328,16 @@ func sem_has_cblock(scalar $n, scalar $seen) int {
     return 0;
 }
 
+# The C name of a new local when it cannot be its own name ("" when it can):
+# another variable of that name is visible, or the name is a function's.
 func sem_alloc_local_cname(scalar $ctx, scalar $scope, str $name, scalar $init) str {
+    my str $shadow = sem_shadow_cname($ctx, $scope, $name, $init);
+    if (length($shadow) > 0) { return $shadow; }
+    if (sem_local_hides_func($ctx, $name) == 1) { return $name . "__fnv"; }
+    return "";
+}
+
+func sem_shadow_cname(scalar $ctx, scalar $scope, str $name, scalar $init) str {
     my scalar $p = $scope->{"parent"};
     while (is_valid_scope($p) == 1) {
         my scalar $pvars = $p->{"vars"};
@@ -4860,10 +4869,6 @@ func analyze_statement_var_decl(scalar $ctx, scalar $stmt, int $line) void {
     scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
 
     my str $c_alias = sem_alloc_local_cname($ctx, $current_scope, $name, $stmt->{"init"});
-    if (length($c_alias) == 0 && $other_sigil == 0 && sem_local_hides_func($ctx, $name) == 1) {
-        # `my $cnt = cnt();`: in C the local would hide the function
-        $c_alias = $name . "__fnv";
-    }
     if ($other_sigil == 1) {
         my str $sg_tag = "s";
         if ($sigil eq "@") { $sg_tag = "a"; }
@@ -4939,7 +4944,7 @@ func analyze_statement_our_decl(scalar $ctx, scalar $stmt, int $line) void {
     my str $our_cname = sem_our_cname($opkg, $sigil, $name);
 
     my scalar $current_scope = $ctx->{"scope"};
-    my str $our_shadow = sem_alloc_local_cname($ctx, $current_scope, $name, 0);
+    my str $our_shadow = sem_shadow_cname($ctx, $current_scope, $name, 0);
     if (length($our_shadow) > 0) {
         my int $sid = ($ctx->{"local_shadow_id"} + 0);
         $our_cname = $our_cname . "__lsh" . $sid;
@@ -5709,6 +5714,11 @@ func analyze_function(scalar $ctx, scalar $fn) void {
             scope_add_var($ctx->{"scope"}, $pname, $sigil, $ptype, $pline);
             if ($param->{"elem_type"} + 0 > 0) {
                 $ctx->{"scope"}->{"vars"}->{$pname}->{"elem_type"} = sem_node_et($ctx, $param, "elem_type", "elem_class");
+            }
+            if (($fn->{"is_extern"} + 0) != 1 && sem_local_hides_func($ctx, $pname) == 1) {
+                $param->{"orig_name"} = $pname;
+                $param->{"name"} = $pname . "__fnv";
+                $ctx->{"scope"}->{"vars"}->{$pname}->{"c_name"} = $pname . "__fnv";
             }
             if ($i == 0 && $pname eq "self" && $sigil eq "$" && $f_pkg ne "main") {
                 sem_note_obj_class($ctx, $ctx->{"scope"}, $pname, $f_pkg, 0);

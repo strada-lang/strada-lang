@@ -612,6 +612,12 @@ func ast_cont_assign_sigil(scalar $node) str {
     if ("" . $node->{"op"} ne "=") { return ""; }
     my scalar $cas_t = $node->{"target"};
     if (!$cas_t) { return ""; }
+    # (@{$r} = LIST) too, when naming $r a second time has no effect
+    if ($cas_t->{"type"} == NODE_DEREF_SCALAR() && $cas_t->{"ref"} && $cas_t->{"ref"}->{"type"} == NODE_VARIABLE()) {
+        my str $cas_d = "" . $cas_t->{"sigil"};
+        if ($cas_d eq "@" || $cas_d eq "%") { return $cas_d; }
+        return "";
+    }
     if ($cas_t->{"type"} != NODE_VARIABLE()) { return ""; }
     my str $cas_s = "" . $cas_t->{"sigil"};
     if ($cas_s eq "@" || $cas_s eq "%") { return $cas_s; }
@@ -643,11 +649,34 @@ func ast_cont_assign_count(scalar $node) scalar {
 }
 
 # @{ do { @a = LIST; \@a; } }
+# `(($i, $x) = LIST)`: @{ do { ($i, $x) = LIST; [$i, $x]; } }
 func ast_cont_assign_list(scalar $node) scalar {
+    if ($node && $node->{"type"} == NODE_ASSIGN() && "" . $node->{"op"} eq "=" && $node->{"target"}) {
+        my scalar $lt = $node->{"target"};
+        if ($lt->{"type"} == NODE_ANON_ARRAY() && $lt->{"is_list"} && ($lt->{"element_count"} + 0) > 0) {
+            my scalar $lres = ast_new_anon_array();
+            my scalar $lel = $lt->{"elements"};
+            my int $ln = $lt->{"element_count"} + 0;
+            my int $li = 0;
+            while ($li < $ln) {
+                if ($lel->[$li]->{"type"} != NODE_UNDEF()) { ast_add_array_elem($lres, al_copy($lel->[$li])); }
+                $li = $li + 1;
+            }
+            my scalar $lb = ast_new_block();
+            my scalar $ld = list_assign_as_destructure($node);
+            if ($ld) {
+                ast_add_statement($lb, $ld);
+                al_stmt($lb, $lres);
+                return ast_new_deref_scalar(ast_new_do_expr($lb), "@");
+            }
+        }
+    }
     my str $cal_s = ast_cont_assign_sigil($node);
     if (length($cal_s) == 0) { return $node; }
     my scalar $cal_t = $node->{"target"};
-    my scalar $cal_v = ast_new_variable("" . $cal_t->{"name"}, $cal_s);
+    my scalar $cal_v = 0;
+    if ($cal_t->{"type"} == NODE_VARIABLE()) { $cal_v = ast_new_variable("" . $cal_t->{"name"}, $cal_s); }
+    else { $cal_v = al_copy($cal_t); }
     $cal_v->{"line"} = $node->{"line"};
     my scalar $cal_blk = ast_new_block();
     ast_add_statement($cal_blk, ast_new_expr_stmt($node));
@@ -674,6 +703,7 @@ func ast_scalar_ctx_value(scalar $val) scalar {
     ast_range_one($val);
     $val = ast_push_value($val);
     if ($val->{"type"} == NODE_ASSIGN()) { return ast_cont_assign_count($val); }
+    if ($val->{"type"} == NODE_DO_EXPR() || $val->{"type"} == NODE_BINARY_OP()) { ast_one_value_in($val); }
     my scalar $scv = ast_tern_scalar(ast_scalar_list_value($val), 1);
     if (!$scv) { return $scv; }
     my int $scv_t = $scv->{"type"};
@@ -1456,7 +1486,11 @@ func ast_new_foreach_stmt(scalar $var_decl, str $var_name, scalar $array_expr, s
         if ($fe_kind == NODE_REGEX_MATCH()) { $fe_scalar = 1; }
         # undef, and a builtin that gives one value (which may be undef)
         if ($fe_kind == NODE_UNDEF()) { $fe_scalar = 1; }
-        if (ast_do_one_ref($array_expr) == 1) { $fe_scalar = 1; }
+        # -3, !$x, ~5, $i++, $x = 5, do { 5; }, $1, __LINE__, a s/// or tr///
+        # (what an assignment or a do block gives in a list is decided there)
+        if ($fe_kind == NODE_UNARY_OP() || $fe_kind == NODE_INCREMENT() || $fe_kind == NODE_ASSIGN() || $fe_kind == NODE_DO_EXPR()) { $fe_scalar = 1; }
+        if ($fe_kind == NODE_CAPTURE_VAR() || $fe_kind == NODE_REGEX_SUBST() || $fe_kind == NODE_TR()) { $fe_scalar = 1; }
+        if ($fe_kind == NODE_DUNDER_PACKAGE() || $fe_kind == NODE_DUNDER_FILE() || $fe_kind == NODE_DUNDER_LINE()) { $fe_scalar = 1; }
         if ($fe_kind == NODE_CALL() && builtin_max_args("" . $array_expr->{"name"}) > 0 && builtin_gives_list("" . $array_expr->{"name"}) == 0) { $fe_scalar = 1; }
         if ($fe_scalar == 1) {
             my scalar $fe_list = ast_new_anon_array();
@@ -1562,10 +1596,27 @@ func ast_push_value(scalar $n) scalar {
     $d->{"line"} = $n->{"line"};
     return $d;
 }
+# One value is wanted of $n: a do block hands that on to its last expression
+# (do { @a; } is the count), and (A, B) x N repeats B.
+func ast_one_value_in(scalar $n) void {
+    if ($n->{"type"} == NODE_BINARY_OP()) {
+        if ("" . $n->{"op"} eq "x" && $n->{"left"}) { $n->{"left"} = ast_scalar_list_value($n->{"left"}); }
+        return;
+    }
+    my scalar $ov_b = $n->{"block"};
+    if (!$ov_b) { return; }
+    my int $ov_c = $ov_b->{"statement_count"} + 0;
+    if ($ov_c == 0) { return; }
+    my scalar $ov_l = $ov_b->{"statements"}->[$ov_c - 1];
+    if (!$ov_l || $ov_l->{"type"} != NODE_EXPR_STMT() || !$ov_l->{"expr"}) { return; }
+    $ov_l->{"expr"} = ast_num_operand(ast_scalar_ctx_value($ov_l->{"expr"}));
+}
+
 func ast_count_operand(scalar $n) scalar {
     if (!$n) { return $n; }
     $n = ast_push_value($n);
     my int $co_t = $n->{"type"};
+    if ($co_t == NODE_DO_EXPR() || $co_t == NODE_BINARY_OP()) { ast_one_value_in($n); return $n; }
     if ($co_t == NODE_CALL()) {
         my str $co_nm = "" . $n->{"name"};
         if ($co_nm eq "sys::unpack" || $co_nm eq "core::unpack") {
@@ -1600,7 +1651,7 @@ func ast_num_operand(scalar $operand) scalar {
     if (!$operand) { return $operand; }
     if ($operand->{"type"} == NODE_RANGE()) { $operand->{"one_wanted"} = 1; }
     my int $no_t = $operand->{"type"};
-    if ($no_t == NODE_CALL() || $no_t == NODE_MAP() || $no_t == NODE_GREP() || $no_t == NODE_SORT()) { return ast_count_operand($operand); }
+    if ($no_t == NODE_DO_EXPR() || $no_t == NODE_BINARY_OP() || $no_t == NODE_CALL() || $no_t == NODE_MAP() || $no_t == NODE_GREP() || $no_t == NODE_SORT()) { return ast_count_operand($operand); }
     if ($no_t == NODE_ASSIGN()) { return ast_cont_assign_count($operand); }
     if ($no_t != NODE_VARIABLE() && $no_t != NODE_DEREF_SCALAR()) { return $operand; }
     if ("" . $operand->{"sigil"} ne "@") { return $operand; }
@@ -2016,8 +2067,9 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     # push(@a, ()) / f(1, (), 2): an empty list passes no argument.
     if ($arg && $arg->{"is_empty_list"}) { return; }
     # f(@a = LIST): the array's elements (scalar(@a = LIST) counts them)
-    if ($arg && $arg->{"type"} == NODE_ASSIGN() && "" . $call->{"name"} ne "scalar") {
-        $arg = ast_cont_assign_list($arg);
+    if ($arg && $arg->{"type"} == NODE_ASSIGN()) {
+        if ("" . $call->{"name"} eq "scalar" && $arg->{"target"} && $arg->{"target"}->{"type"} == NODE_ANON_ARRAY()) { $arg = ast_cont_assign_count($arg); }
+        else { $arg = ast_cont_assign_list($arg); }
     }
     # `f(key => value)`: the fat comma is a comma, so this is two arguments.
     # The expression parser builds a 2-element pair for `=>` (what
@@ -2026,8 +2078,11 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     if ($arg && $arg->{"is_pair"}) {
         my scalar $pair_elems = $arg->{"elements"};
         push($args, $pair_elems->[0]);
-        push($args, $pair_elems->[1]);
-        $call->{"arg_count"} = $call->{"arg_count"} + 2;
+        $call->{"arg_count"} = $call->{"arg_count"} + 1;
+        if (($arg->{"element_count"} + 0) > 1) {
+            push($args, $pair_elems->[1]);
+            $call->{"arg_count"} = $call->{"arg_count"} + 1;
+        }
         return;
     }
     # core::int_ptr($x): an int variable holds its value directly and has no
@@ -2527,7 +2582,8 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
     if ($elem && $elem->{"is_pair"}) {
         my scalar $pe = $elem->{"elements"};
         ast_add_array_elem($arr_node, $pe->[0]);
-        ast_add_array_elem($arr_node, $pe->[1]);
+        # (k => ()): the key alone
+        if (($elem->{"element_count"} + 0) > 1) { ast_add_array_elem($arr_node, $pe->[1]); }
         return;
     }
     ast_mark_container_undef($elem);
@@ -2846,7 +2902,9 @@ func ast_array_one_value(scalar $v) scalar {
     if (!$v) { return $v; }
     if ($v->{"type"} == NODE_READLINE()) { return $v; }
     $v = ast_list_item($v);
-    if ($v->{"type"} != NODE_UNDEF() && ast_is_item_builtin($v) == 0 && ast_do_one_ref($v) == 0 && ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"})) { return $v; }
+    my int $aov_t = $v->{"type"};
+    if ($aov_t != NODE_INCREMENT() && $aov_t != NODE_ASSIGN() && $aov_t != NODE_DO_EXPR() && $aov_t != NODE_CAPTURE_VAR() && $aov_t != NODE_REGEX_SUBST() && $aov_t != NODE_TR()
+        && $v->{"type"} != NODE_UNDEF() && ast_is_item_builtin($v) == 0 && ast_do_one_ref($v) == 0 && ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"})) { return $v; }
     my scalar $aov = ast_new_anon_array();
     $aov->{"is_list"} = 1;
     ast_add_array_elem($aov, $v);
@@ -3248,6 +3306,8 @@ func ast_return_form(scalar $v) int {
     }
     if ($rf_t == NODE_METHOD_CALL() || $rf_t == NODE_DYN_METHOD_CALL() || $rf_t == NODE_SUPER_CALL() || $rf_t == NODE_CLOSURE_CALL()) { return 4; }
     if ($rf_t == NODE_TERNARY()) {
+        # (a do block's list is seen when the branches are returns of their own)
+        if ($v->{"true_expr"}->{"type"} == NODE_DO_EXPR() || $v->{"false_expr"}->{"type"} == NODE_DO_EXPR()) { return 5; }
         my int $rf_a = ast_return_form($v->{"true_expr"});
         my int $rf_b = ast_return_form($v->{"false_expr"});
         if ($rf_a >= 6 && $rf_a <= 7 && $rf_b >= 6 && $rf_b <= 7) {

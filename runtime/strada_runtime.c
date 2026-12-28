@@ -4308,10 +4308,7 @@ int strada_to_bool(StradaValue *sv) {
                     strada_decref(sc);
                     return b;
                 }
-                StradaValue *fk = strada_tied_hash_firstkey(sv);
-                int b = strada_defined_bool(fk);
-                if (fk) strada_decref(fk);
-                return b;
+                return 0;
             }
             return sv->value.hv && sv->value.hv->num_entries > 0;
         case STRADA_REF: {
@@ -43478,10 +43475,8 @@ StradaValue* strada_tied_hash_delete_take_sv(StradaValue *sv, StradaValue *key) 
     return tied_hash_delete_take_ksv(sv, tied_key_arg(key));
 }
 
-/* Dispatch SCALAR on a tied hash. Perl semantics: scalar(%h) on a
- * tied hash calls SCALAR if the tying class defines it; otherwise
- * returns the default count. Returns NULL when the class has no
- * SCALAR method, so callers can fall back to the count. */
+/* scalar(%h) of a tied hash (Perl): what the class's SCALAR method gives;
+ * without one, 1 when FIRSTKEY gives a key, else 0. NULL: not tied. */
 StradaValue* strada_tied_hash_scalar(StradaValue *sv) {
     if (!sv || !SV_TIED_OBJ(sv)) return NULL;
     StradaValue *obj = sv->meta->tied_obj;
@@ -43489,7 +43484,12 @@ StradaValue* strada_tied_hash_scalar(StradaValue *sv) {
     int has;
     if (strada_method_can_hook) has = strada_method_can_hook(obj, "SCALAR");
     else                        has = strada_can(obj, "SCALAR");
-    if (!has) return NULL;
+    if (!has) {
+        StradaValue *fk = strada_tied_hash_firstkey(sv);
+        int any = strada_defined_bool(fk);
+        if (fk) strada_decref(fk);
+        return STRADA_MAKE_TAGGED_INT(any);
+    }
     return strada_tied_method_call(obj, "SCALAR", 0);
 }
 

@@ -3092,7 +3092,7 @@ print(STDERR, "debug info");
 
 ```strada
 if/elsif/else (elsif and else if are interchangeable), unless/elsif/else, while, until, for, foreach
-foreach (@arr) { say($_); }       # Implicit $_ when no variable specified
+foreach (@arr) { say($_); }       # Implicit $_ when no variable specified (for (@arr) too)
 LABEL: while (...) { next LABEL; last LABEL; redo LABEL; }
 do { ... } while (COND);
 
@@ -5641,6 +5641,39 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     it was wrapped twice.
   - `X if COND;` and the other statement modifiers work inside map / grep
     blocks. `local` has no limit of 256 values.
+
+- **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
+  kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
+  (2,603 one-line cases, 14 s; `cases.txt` is the place to add one; `known.txt`
+  lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
+  `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
+  - **A local named like a function** of the program (loop variable, parameter,
+    `my (...)`, catch, closure parameter) did not compile
+    (`sem_alloc_local_cname`: every new local takes its C name there).
+  - **Operand holding covers the value of an assignment**
+    (`($s .= "a", $s = "q")` read freed memory; `hold_assign_var`).
+  - **Order in programs with tie**: reads of tied elements beside each other ran
+    right to left (gcc). Late operands get temporaries of their own there
+    (`ord_hoist`, `L<slot>`). `__strong_copy(X)` (programs with `weaken` or tie)
+    is a late operand as X is.
+  - `scalar(%tied)` is what SCALAR gives, else 1 / 0 by FIRSTKEY (Perl);
+    compiled code counted the keys.
+  - **One value or a list**: `foreach (-3)`, `my @a = ($i++)`, `($1)`,
+    `(push(...))` are one item; a `do` block hands its context to its last
+    expression (`my $n = do { @a; }` is the count, `ast_one_value_in`);
+    `return do { ...; X; }` returns X; `return @a = LIST` / `($x, $y) = LIST`
+    gives the values to a list; `(A, B) x N` read as one value repeats B;
+    `(k => ())` is the key alone; `k => $x += 2` parses.
+  - **`for (LIST)`** without a variable is `foreach (LIST)`
+    (`parser_for_is_list`: no `;` of its own between the parentheses).
+  - **VM**: `chop` / 4-argument `substr` of `$$r` inside an expression replaced
+    the operand before it; `push(@{$r}, 1)` with `$r` a reference to a string
+    did nothing; `return each(%h)` / `core::pipe()` was one value; with the JIT
+    an object was destroyed at the end of the caller's statement when its
+    function ran through an interpreter / JIT switch (`VM_JIT_HANDLE_RC`,
+    `vm_jit_ran_call_poll`: a new way of returning into a caller must poll).
+  - **Not supported, on purpose or not yet**: `undef $x;`, `$#a = N`, `$$$rr`,
+    `EXPR, EXPR for LIST;`, the value of `do { if ... }`.
 
 ### Stack Traces and Introspection
 

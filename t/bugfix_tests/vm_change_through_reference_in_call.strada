@@ -1,0 +1,13 @@
+# EXPECT: A,hell,B|A,h,B|jello|n,3,z
+# VM: chop, chomp and 4-argument substr of $$r inside a larger expression
+# replaced the operand in front of them
+package main;
+func p($a, $b, $c) { return $a . "," . $b . "," . $c; }
+func main() int {
+    my $s = "hello"; my $r = \$s; my $o = "";
+    $o = $o . p("A", chop($$r), "B"); $s = "hello";
+    $o = $o . "|" . p("A", substr($$r, 0, 1, "j"), "B") . "|" . $s;
+    my $t = "x\n"; my $h = {"r" => \$t}; my @l = ("n", 1 + length(chomp(${$h->{"r"}})) + 1, "z"); $l[1] = 3; $o = $o . "|" . join(",", @l);
+    say($o);
+    return 0;
+}

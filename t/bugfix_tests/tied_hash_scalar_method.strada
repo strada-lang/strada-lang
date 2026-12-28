@@ -1,0 +1,23 @@
+# EXPECT: S7 S7 S7 0 0 nS7 3 S7 S7 3 y y f y y S7 S7 a,1,b,2 2 3 a 1 2 a b 4 
+# scalar(%tied) is what the class's SCALAR method gives (compiled: as a number)
+package TH;
+func TIEHASH($c) { return bless({d => {}}, "TH"); }
+func FETCH($s, $k) { return $s->{"d"}->{$k}; }
+func STORE($s, $k, $v) { $s->{"d"}->{$k} = $v; }
+func SCALAR($s) { return "S7"; }
+func CLEAR($s) { $s->{"d"} = {}; }
+func EXISTS($s, $k) { return exists($s->{"d"}->{$k}); }
+func FIRSTKEY($s) { my @k = sort(keys(%{$s->{"d"}})); return $k[0]; }
+func NEXTKEY($s, $p) { my @k = sort(keys(%{$s->{"d"}})); for my $i (0 .. $#k) { return $k[$i + 1] if $k[$i] eq $p; } return undef; }
+package main;
+func cnt($r) { return %{$r}; }
+my $out = "";
+func o($v) { $out = $out . $v . " "; }
+func main() int {
+    my %t; tie(%t, "TH"); %t = (a => 1, b => 2, c => 3); my $r = \%t;
+    o(scalar(%t)); o(scalar(%{$r})); o(scalar(%$r)); o(%t + 0); o(%{$r} + 0); o("n" . %t); o(scalar(keys(%{$r}))); my $n = %t; o($n); $n = %{$r}; o($n); $n = cnt($r); o($n);
+    if (%t) { o("y"); } if (%{$r}) { o("y"); } o(!%t ? "e" : "f"); %t = (); if (%t) { o("y"); } else { o("n"); } if (%{$r}) { o("y"); } else { o("n"); } o(scalar(%{$r}));
+    my $w = scalar(%t = (a => 1, b => 2)); o($w); o(join(",", %{$r})); my %c = %{$r}; o(scalar(%c)); my $c2 = {%{$r}, z => 1}; o(scalar(keys(%{$c2}))); my ($f) = %{$r}; o($f); foreach my $x (sort(%{$r})) { o($x); } my @l = map { $_ } %{$r}; o(scalar(@l));
+    say($out);
+    return 0;
+}

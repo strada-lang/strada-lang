@@ -328,7 +328,7 @@ module.exports = grammar({
 
     for_statement: $ => seq(
       'for', '(',
-      optional(choice($.variable_declaration, seq($._expression, ';'))),
+      choice($.variable_declaration, seq(optional($._expression), ';')),
       optional($._expression), ';',
       optional($._expression),
       ')', $.block,
@@ -349,6 +349,8 @@ module.exports = grammar({
         '(', $._expression_list, ')',
         $.block,
       ),
+      // for (LIST): over $_ (no semicolon inside the parentheses)
+      seq('for', '(', $._expression_list, ')', $.block),
     ),
 
     do_while_statement: $ => prec(1, seq(

@@ -1,0 +1,30 @@
+# Paths changed by the bug hunt of 2026-12-28: assignments held in a list, late
+# reads in weaken and tie programs, return of do blocks and list assignments,
+# scalar(%tied), with a throw from the middle of each.
+package TH;
+func TIEHASH($c) { return bless({d => {"a" => "one", "b" => [1, 2]}}, "TH"); }
+func FETCH($s, $k) { if ($k eq "bad") { throw "fetch " . $k; } return $s->{"d"}->{$k}; }
+func STORE($s, $k, $v) { $s->{"d"}->{$k} = $v; }
+func CLEAR($s) { $s->{"d"} = {}; }
+func EXISTS($s, $k) { return exists($s->{"d"}->{$k}); }
+func SCALAR($s) { return "sc" . scalar(keys(%{$s->{"d"}})); }
+func FIRSTKEY($s) { my @k = sort(keys(%{$s->{"d"}})); return $k[0]; }
+func NEXTKEY($s, $p) { my @k = sort(keys(%{$s->{"d"}})); foreach my $i (0 .. $#k) { return $k[$i + 1] if $k[$i] eq $p; } return undef; }
+package main;
+my %one = ("k" => "v");
+func boom() { throw "boom"; }
+func three($a, $b, $c) { return $a . $b . $c; }
+func ret($n) { my @q = ("x" . $n, "y"); if ($n == 0) { return do { my @z = @q; @z; }; } if ($n == 1) { my @w; return @w = @q; } if ($n == 2) { my ($a, $b); return ($a, $b) = @q; } return each(%one); }
+func round_() {
+    my $s = "x"; my @l = ($s .= "a", $s .= "b", $s = "q" . $s); my $h = {k => $s .= "z", j => $s .= "y"};
+    try { my @m = ($s .= "c", $s .= "d", boom()); } catch ($e) { $s .= $e; }
+    my $w = {}; my $keep = $w; core::weaken($w); my @a = ("p" . $s, "r"); my @m = ($a[0], $a[0] = "n" . $s, $w);
+    try { three($a[0], $a[0] = "t" . $s, boom()); } catch ($e) { }
+    my %t; tie(%t, "TH"); my @o = ($t{"a"}, $t{"b"}, $t{"a"} . $t{"a"}); my $j = $t{"a"} . $t{"b"}->[0] . three($t{"a"}, $t{"a"}, $t{"a"});
+    try { my @p = ($t{"a"}, $t{"b"}, $t{"bad"}); } catch ($e) { } try { my $c = $t{"a"} . $t{"a"} . $t{"bad"}; } catch ($e) { }
+    my $n = (%t = ("a" => "n" . $s)); my $sc = scalar(%t) . %t; if (%t) { $n = $n . "x"; }
+    foreach my $k (0 .. 3) { my @r = ret($k); my $v = ret($k); my ($x, $y) = ret($k); each(%one); }
+    my $str = "hello" . $s; my $r = \$str; my $q = three("A", chop($$r), "B") . three("A", substr($$r, 0, 1, "j"), "B");
+    foreach (do { "v" . $s; }) { $q .= $_; } for ("a" . $s, $s .= "k") { $q .= $_; } my @one = ($s .= "m"); my $two = do { my @z = ($s, $s); @z; };
+}
+func main() int { foreach my $i (1 .. 20) { round_(); } say("done"); return 0; }

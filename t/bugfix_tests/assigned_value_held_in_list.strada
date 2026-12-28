@@ -1,0 +1,14 @@
+# EXPECT: xa,xab,q|xa-xab|3,5,1|k1,k1k2|5
+# The value of an assignment used in a list or call was read after a later
+# assignment to the same variable had freed it (compiled; see --no-pool)
+package main;
+func j($a, $b) { return $a . "-" . $b; }
+func main() int {
+    my $s = "x"; my @l = ($s .= "a", $s .= "b", $s = "q"); my $o = join(",", @l);
+    $s = "x"; $o .= "|" . j($s .= "a", $s .= "b");
+    my $n = 1; @l = ($n += 2, $n += 2, $n = 1); $o .= "|" . join(",", @l);
+    my $k = ""; my $f = func () { my @m = ($k .= "k1", $k .= "k2"); return join(",", @m); }; $o .= "|" . $f->();
+    my $z = 0; foreach my $v (($z = 2), ($z = 3)) { $n = $n + $v; } $o .= "|" . ($n - 1);
+    say($o);
+    return 0;
+}

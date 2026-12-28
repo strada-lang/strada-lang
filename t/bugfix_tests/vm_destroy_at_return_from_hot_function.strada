@@ -1,0 +1,17 @@
+# EXPECT: D1 e,D2 e,D3 e,D4 e,D5 e,D6 e,D7 e,D8 e,|D1 e,D2 e,D3 e,D4 e,D5 e,D6 e,D7 e,D8 e,
+# VM with the JIT: once a function with a loop was hot, its objects were
+# destroyed at the end of the caller's statement, not when it returned
+package Res;
+func DESTROY($self) { main::out("D" . $self->{"n"} . " "); }
+package main;
+my $buf = "";
+func out($s) { $buf = $buf . $s; }
+func hot($m) { my $r = bless({"n" => $m}, "Res"); foreach my $i (1, 2) { $m++; } return "e,"; }
+func leaves($m) { my $r = bless({"n" => $m}, "Res"); foreach my $i (1, 2, 3) { try { if ($i == 2) { last; } } finally { $m++; } } return "e,"; }
+func main() int {
+    foreach my $n (1 .. 8) { out(hot($n)); }
+    out("|");
+    foreach my $n (1 .. 8) { out(leaves($n)); }
+    say($buf);
+    return 0;
+}

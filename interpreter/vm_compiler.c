@@ -3564,6 +3564,7 @@ static void compile_in_place_str_op(CompCtx *ctx, StradaValue *arg0, int is_chop
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
         vm_chunk_emit(ctx->chunk, OP_STORE_SREF);
+        vm_chunk_emit(ctx->chunk, OP_POP);   /* the store leaves the value: one too many here */
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)v_slot);
         ctx->assign_depth--;
@@ -6404,12 +6405,13 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         StradaValue *ref_node = ast_get(node, "ref");
         if (!ref_node) ref_node = ast_get(node, "target");
         compile_expr(ctx, ref_node);
-        vm_chunk_emit(ctx->chunk, OP_DEREF_SCALAR);
-        {   /* @{"text"} is an error (Perl), as compiled */
+        {   /* @{"text"} is an error (Perl), as compiled. (Before the value is
+             * followed: the message depends on whether it is a reference.) */
             const char *dsg = ast_str(node, "sigil");
             if (dsg && dsg[0] == '@') vm_chunk_emit(ctx->chunk, OP_CHECK_AV);
             else if (dsg && dsg[0] == '%') vm_chunk_emit(ctx->chunk, OP_CHECK_HV);
         }
+        vm_chunk_emit(ctx->chunk, OP_DEREF_SCALAR);
         break;
     }
 
@@ -9673,12 +9675,18 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     if (dsig[0] == '@') compile_array_init_expr(ctx, NULL, value, 0);
                     else compile_hash_init_expr(ctx, NULL, value, 0);
                     emit_reset_store_local(ctx, l_slot);
-                    if (viv) compile_viv_container(ctx, ref_node, 1, dsig[0] == '%'); else compile_expr(ctx, target);
+                    if (viv) {
+                        compile_viv_container(ctx, ref_node, 1, dsig[0] == '%');
+                        vm_chunk_emit(ctx->chunk, dsig[0] == '@' ? OP_CHECK_AV : OP_CHECK_HV);
+                    } else compile_expr(ctx, target);
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)l_slot);
                     ctx->assign_depth--;
                 } else {
-                    if (viv) compile_viv_container(ctx, ref_node, 1, dsig[0] == '%'); else compile_expr(ctx, target);
+                    if (viv) {
+                        compile_viv_container(ctx, ref_node, 1, dsig[0] == '%');
+                        vm_chunk_emit(ctx->chunk, dsig[0] == '@' ? OP_CHECK_AV : OP_CHECK_HV);
+                    } else compile_expr(ctx, target);
                     if (dsig[0] == '@') compile_array_init_expr(ctx, NULL, value, 0);
                     else compile_hash_init_expr(ctx, NULL, value, 0);
                 }
@@ -12300,6 +12308,8 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 patch_u16(ctx, rev_else, (uint16_t)ctx->chunk->code_len);
                 rform = 1;
             }
+            /* a builtin's array (core::pipe(), each(%h)) is its list */
+            if (rform == 4 && (int)ast_int(rvd, "type") == NI_CALL && vm_ucall_kind(ctx, rvd) == 0 && vm_array_flatten_kind(ctx, rvd) != 0) rform = 1;
             if (rform == 1 || rform == 2 || rform == 3) {
                 int rl_argc = 2;
                 if ((int)ast_int(rvd, "type") == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, rvd);   /* return (5) x 3 */

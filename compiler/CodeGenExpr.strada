@@ -10974,6 +10974,16 @@ func gen_expression(scalar $cg, scalar $expr) void {
         return;
     }
 
+    if ($type == NODE_ASSIGN() && $in_extern == 0 && hold_assign_emits($cg, $expr) == 1) {
+        $expr->{"hold_busy"} = 1;
+        $cg->{"hold_count"} = $cg->{"hold_count"} + 1;
+        emit($cg, "strada_hold_il(");
+        gen_expression($cg, $expr);
+        emit($cg, ")");
+        $expr->{"hold_busy"} = 0;
+        return;
+    }
+
     # The list a builtin works on (map/grep/sort input, sort(...),
     # reverse(...)) may be a call: it is read as a list, as a new array.
     if ($type == NODE_MAP() || $type == NODE_GREP() || $type == NODE_SORT()) {

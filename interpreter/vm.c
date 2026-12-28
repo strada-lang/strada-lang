@@ -7811,7 +7811,11 @@ static __attribute__((noinline, cold)) int vm_store_denied(VM *vm, VMValue *cp, 
     if (VM_IS_PTR(c)) {
         int t = VM_PTR_TYPE(c);
         if (t == (want_array ? VM_OBJ_ARRAY : VM_OBJ_HASH)) { *cp = c; return 0; }
-        if (t == VM_OBJ_WEAKREF || t == VM_OBJ_NATIVE_SV || t == VM_OBJ_CELL) return 0;
+        if (t == VM_OBJ_WEAKREF) {
+            VMValue wt = vm_unwrap_weak_gc(vm, c, NULL, 0);
+            if (!VM_IS_PTR(wt) || VM_PTR_TYPE(wt) != (want_array ? VM_OBJ_HASH : VM_OBJ_ARRAY)) return 0;
+        }
+        if (t == VM_OBJ_NATIVE_SV || t == VM_OBJ_CELL) return 0;
     }
     if (!through && (!VM_IS_PTR(c) || VM_PTR_TYPE(c) == VM_OBJ_STR || VM_PTR_TYPE(c) == VM_OBJ_STRBUF)) {
         char tb[64], m[160]; size_t n = 0;
@@ -11446,7 +11450,17 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             } else if (VM_IS_PTR(av) && VM_PTR_TYPE(av) == VM_OBJ_ARRAY) {
                 SP_PUSH(av);
             } else if (VM_IS_PTR(av) && VM_PTR_TYPE(av) == VM_OBJ_SREF) {
-                SP_PUSH(av);   /* leave scalar refs to the existing error path */
+                /* a reference to a variable that holds an array stands for
+                 * it (vm_store_denied); to anything else, undef too: an error */
+                if (vm_store_denied(vm, &av, 1)) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+                if (VM_IS_PTR(av) && VM_PTR_TYPE(av) == VM_OBJ_SREF) {
+                    throw_exc = vm_str("Not an ARRAY reference");
+                    goto L_builtin_throw_exc;
+                }
+                SP_PUSH(av);
             } else {
                 throw_exc = vm_str("Not an ARRAY reference");
                 goto L_builtin_throw_exc;
@@ -18393,6 +18407,13 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     #undef J_POP
 }
 
+/* Such a call has returned and its result is on the caller's stack: what the
+ * callee's variables held dies before the caller goes on. */
+static __attribute__((noinline)) int vm_jit_ran_call_poll(VM *vm) {
+    vm_dz_poll(vm);
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
+}
+
 static const void * const *g_vm_dt_table = NULL;
 
 static __attribute__((noinline)) int vm_jit_call_slow(VM *vm, const VMInsn *di) {
@@ -18438,7 +18459,7 @@ static __attribute__((noinline)) int vm_jit_call_slow(VM *vm, const VMInsn *di) 
     if (vm->has_pending_exc) return VM_JIT_EXC;
     if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
     vm->stack[vm->stack_top++] = ret;
-    return VM_JIT_OK;
+    return vm->dz_un_n ? vm_jit_ran_call_poll(vm) : VM_JIT_OK;
 }
 
 /* OP_CALL_CLOSURE from JIT code (stack: args..., closure). A plain VM
@@ -18468,7 +18489,7 @@ static __attribute__((noinline)) int vm_jit_call_closure_slow(VM *vm, const VMIn
     if (vm->has_pending_exc) return VM_JIT_EXC;
     if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
     vm->stack[vm->stack_top++] = ret;
-    return VM_JIT_OK;
+    return vm->dz_un_n ? vm_jit_ran_call_poll(vm) : VM_JIT_OK;
 bail:
     vm->frames[vm->frame_count - 1].ip = (VMInsn *)di;
     return VM_JIT_INTERP;
@@ -18733,7 +18754,7 @@ L_jit_mcall_fidx:
     if (vm->has_pending_exc) return VM_JIT_EXC;
     if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
     vm->stack[vm->stack_top++] = ret;
-    return VM_JIT_OK;
+    return vm->dz_un_n ? vm_jit_ran_call_poll(vm) : VM_JIT_OK;
 }
 
 static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
@@ -21737,7 +21758,10 @@ L_resume_frame_ready:;
             stack = vm->stack; \
             if (vm->stack_top >= vm->stack_cap) { vm_stack_grow(vm, vm->stack_top); stack = vm->stack; } \
             stack[vm->stack_top++] = vm->jit_ret_val; \
+            /* what the frame's variables held dies before the caller goes on */ \
+            if (__builtin_expect(vm->dz_un_n != 0, 0)) { vm_dz_poll(vm); stack = vm->stack; } \
             RELOAD(); \
+            VM_CHECK_EXC(); \
             DISPATCH(); \
         } else if ((_rc) == VM_JIT_EXC) { \
             stack = vm->stack; RELOAD(); VM_CHECK_EXC(); \

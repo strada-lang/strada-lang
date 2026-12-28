@@ -195,7 +195,7 @@ for my str $item (@array) {  # Same as foreach
 }
 
 # Foreach with implicit $_
-foreach (@array) {
+foreach (@array) {          # or: for (@array)
     say($_);
 }
 

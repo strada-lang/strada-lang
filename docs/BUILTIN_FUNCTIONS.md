@@ -820,7 +820,6 @@ for binary data.
 | `shift(@arr)` | Remove and return first element. |
 | `unshift(@arr, ...)` | Prepend; returns the new length. |
 | `splice(@arr, off [, len [, @repl]])` | In-place edit; returns removed. |
-| `each(@arr)` | Iterator: [index, value] tuples. |
 | `sort([{block,}] @arr)` | Sort. |
 | `nsort(@arr)` | Numeric sort. |
 | `reverse(@arr)` | Reverse list. |

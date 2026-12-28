@@ -1,0 +1,13 @@
+s=package O; func mk() { return bless({ "l" => [3, 4] }, "O"); } func list($s) { return @{$s->{"l"}}; } func one($s) { return 6; } func ds($s, ...@v) { return map { main::d($_) } @v; } package main;
+s=func d($v) { return defined($v) ? (ref($v) ne "" ? ref($v) : "" . $v) : "U"; }
+s=func q_(...@v) str { return "[" . join(",", @v) . "]"; }
+s=func ds(...@v) { return map { d($_) } @v; }
+s=func ds2(...@v) { return @v; }
+s=func one() { return 5; } func two() { return (5, 6); } func none() { return; } func aref() { return [1, 2]; } func wa() dynamic { return core::wantarray() ? "L" : "S"; }
+p=package O; sub mk { return bless({ "l" => [3, 4] }, "O"); } sub list { my $s = shift; return @{$s->{"l"}}; } sub one { return 6; } sub ds { my $s = shift; return map { main::d($_) } @_; } package main;
+p=sub d { my $v = $_[0]; return defined($v) ? (ref($v) ? ref($v) : "" . $v) : "U"; }
+p=sub q_ { return "[" . join(",", @_) . "]"; }
+p=sub ds { return map { d($_) } @_; }
+p=sub ds2 { return @_; }
+p=sub one { return 5; } sub two { return (5, 6); } sub none { return; } sub aref { return [1, 2]; } sub wa { return wantarray ? "L" : "S"; }
+!my $i = 4; my $x = 2; my $z = 0; my $s = "ab"; my %h = (a => 1); my %one = (k => 5); my @a = (1, 2, 3); my $r = [1, 2]; my $f = sub { return (5, 6); }; my $o = O::mk(); my $ds = sub { return map { d($_) } @_; }; "xy" =~ /(x)/;

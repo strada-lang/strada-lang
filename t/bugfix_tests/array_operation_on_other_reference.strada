@@ -1,0 +1,14 @@
+# EXPECT: Not an ARRAY reference;Not an ARRAY reference;Not an ARRAY reference;Not an ARRAY reference;abc
+# VM: push, unshift, splice and @{$r} = LIST did nothing when $r refers to a
+# string, a number or an undefined variable
+package main;
+func try_it($f) { try { $f->(); return "ok;"; } catch ($e) { return $e . ";"; } }
+func main() int {
+    my $s = "abc"; my $r = \$s; my $u; my $q = \$u; my $o = "";
+    $o .= try_it(func () { push(@{$r}, 1); });
+    $o .= try_it(func () { unshift(@{$q}, 1); });
+    $o .= try_it(func () { splice(@{$r}, 0, 1); });
+    $o .= try_it(func () { @{$r} = (1, 2); });
+    say($o . $s);
+    return 0;
+}

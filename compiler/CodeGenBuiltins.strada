@@ -5886,9 +5886,9 @@ func gen_builtin_g5_scalar(scalar $cg, scalar $expr) int {
         my int $sch_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $arg) == 1;
         emit($cg, "({ StradaValue *__sch = ");
         gen_expression($cg, $arg);
-        emit($cg, "; StradaValue *__schs = strada_tied_hash_scalar(__sch); int64_t __schn = __schs ? strada_to_int(__schs) : strada_size(__sch); if (__schs) strada_decref(__schs); ");
+        emit($cg, "; StradaValue *__schs = strada_tied_hash_scalar(__sch); if (!__schs) __schs = strada_new_int(strada_size(__sch)); ");
         if ($sch_cl == 1) { emit($cg, "strada_decref(__sch); "); }
-        emit($cg, "strada_new_int(__schn); })");
+        emit($cg, "__schs; })");
         return 1;
     }
     # scalar(reverse(...)): string reversal of the concatenated list.

@@ -5228,7 +5228,8 @@ func parse_ternary(scalar $parser) scalar {
     # Fat arrow creates a pair (2-element array) for map { $_ => 1 } idiom
     if (parser_check($parser, "FAT_ARROW")) {
         parser_advance($parser);
-        my scalar $value = parse_ternary($parser);
+        # (an assignment binds tighter than the comma `=>` is: k => $x += 2)
+        my scalar $value = parse_assignment($parser);
         # Create a 2-element anonymous array [key, value]
         my scalar $pair = ast_new_anon_array();
         ast_add_array_elem($pair, $cond);
@@ -6572,32 +6573,26 @@ func parse_for_array_style(scalar $parser, str $label, int $fas_line) scalar {
         $var_name = parse_var_name($parser);
     }
 
-    parser_expect($parser, "LPAREN");
-    my scalar $array_expr = parse_expression($parser);
-    if (parser_check($parser, "COMMA")) {
-        my scalar $arr = ast_new_anon_array();
-        $arr->{"is_list"} = 1;  # foreach (LIST): flattens like any list
-        ast_add_array_elem($arr, $array_expr);
-        while (parser_check($parser, "COMMA")) {
-            parser_advance($parser);
-            if (parser_check($parser, "RPAREN")) { last; }
-            my scalar $elem = parse_expression($parser);
-            ast_add_array_elem($arr, $elem);
-        }
-        $array_expr = $arr;
-    }
-    parser_expect($parser, "RPAREN");
+    return parse_foreach_tail($parser, $label, $fas_line, $var_decl, $var_name);
+}
 
-    my int $fe_refs = $parser->{"ref_ct"} + 0;
-    my scalar $body = parse_loop_block($parser);
-    my scalar $fe_al = al_foreach($var_decl, $var_name, $array_expr, $body, $label, ($parser->{"ref_ct"} + 0) - $fe_refs);
-    if ($fe_al) { ast_set_line($fe_al, $fas_line); return $fe_al; }
-    my int $fe_left = 1;
-    if ($array_expr && $body) { $fe_left = al_plain_sync($array_expr, $body, $var_name); }
-    my scalar $fas_stmt = ast_new_foreach_stmt($var_decl, $var_name, $array_expr, $body, $label);
-    if ($fe_left == 0) { $fas_stmt->{"fe_synced"} = 1; }
-    ast_set_line($fas_stmt, $fas_line);
-    return $fas_stmt;
+# At the "(" of a for: 1 when no ";" of its own stands inside the parentheses
+func parser_for_is_list(scalar $parser) int {
+    my scalar $toks = $parser->{"tokens"};
+    my int $n = size($toks);
+    my int $i = $parser->{"pos"} + 0;
+    my int $depth = 0;
+    while ($i < $n) {
+        my str $tt = "" . $toks->[$i]->{"type"};
+        if ($tt eq "LPAREN" || $tt eq "LBRACE" || $tt eq "LBRACKET") { $depth = $depth + 1; }
+        elsif ($tt eq "RPAREN" || $tt eq "RBRACE" || $tt eq "RBRACKET") {
+            $depth = $depth - 1;
+            if ($depth == 0) { return 1; }
+        }
+        elsif ($tt eq "SEMI" && $depth == 1) { return 0; }
+        $i = $i + 1;
+    }
+    return 0;
 }
 
 func parse_for_stmt(scalar $parser, str $label) scalar {
@@ -6611,6 +6606,10 @@ func parse_for_stmt(scalar $parser, str $label) scalar {
     if (parser_check($parser, "MY") || parser_check($parser, "DOLLAR")) {
         # Array-style for loop - delegate to foreach parsing logic
         return parse_for_array_style($parser, $label, $for_line);
+    }
+    # for (LIST): foreach over $_, as in Perl
+    if (parser_check($parser, "LPAREN") && parser_for_is_list($parser) == 1) {
+        return parse_foreach_tail($parser, $label, $for_line, ast_new_var_decl("_", TYPE_SCALAR(), "$"), "_");
     }
 
     parser_expect($parser, "LPAREN");
@@ -6703,6 +6702,36 @@ func parse_for_stmt(scalar $parser, str $label) scalar {
     return $for_stmt;
 }
 
+# (LIST) { BODY } of a foreach or a for over a list
+func parse_foreach_tail(scalar $parser, str $label, int $fe_line, scalar $var_decl, str $var_name) scalar {
+    parser_expect($parser, "LPAREN");
+    my scalar $array_expr = parse_expression($parser);
+    if (parser_check($parser, "COMMA")) {
+        my scalar $arr = ast_new_anon_array();
+        $arr->{"is_list"} = 1;  # foreach (LIST): flattens like any list
+        ast_add_array_elem($arr, $array_expr);
+        while (parser_check($parser, "COMMA")) {
+            parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) { last; }
+            my scalar $elem = parse_expression($parser);
+            ast_add_array_elem($arr, $elem);
+        }
+        $array_expr = $arr;
+    }
+    parser_expect($parser, "RPAREN");
+
+    my int $fe_refs = $parser->{"ref_ct"} + 0;
+    my scalar $body = parse_loop_block($parser);
+    my scalar $fe_al = al_foreach($var_decl, $var_name, $array_expr, $body, $label, ($parser->{"ref_ct"} + 0) - $fe_refs);
+    if ($fe_al) { ast_set_line($fe_al, $fe_line); return $fe_al; }
+    my int $fe_left = 1;
+    if ($array_expr && $body) { $fe_left = al_plain_sync($array_expr, $body, $var_name); }
+    my scalar $fe_stmt2 = ast_new_foreach_stmt($var_decl, $var_name, $array_expr, $body, $label);
+    if ($fe_left == 0) { $fe_stmt2->{"fe_synced"} = 1; }
+    ast_set_line($fe_stmt2, $fe_line);
+    return $fe_stmt2;
+}
+
 func parse_foreach_stmt(scalar $parser, str $label) scalar {
     my int $fe_line = parser_current_line($parser);
     parser_expect($parser, "FOREACH");
@@ -6742,32 +6771,7 @@ func parse_foreach_stmt(scalar $parser, str $label) scalar {
         $var_decl = ast_new_var_decl("_", TYPE_SCALAR(), "$");
     }
 
-    parser_expect($parser, "LPAREN");
-    my scalar $array_expr = parse_expression($parser);
-    if (parser_check($parser, "COMMA")) {
-        my scalar $arr = ast_new_anon_array();
-        $arr->{"is_list"} = 1;  # foreach (LIST): flattens like any list
-        ast_add_array_elem($arr, $array_expr);
-        while (parser_check($parser, "COMMA")) {
-            parser_advance($parser);
-            if (parser_check($parser, "RPAREN")) { last; }
-            my scalar $elem = parse_expression($parser);
-            ast_add_array_elem($arr, $elem);
-        }
-        $array_expr = $arr;
-    }
-    parser_expect($parser, "RPAREN");
-
-    my int $fe_refs = $parser->{"ref_ct"} + 0;
-    my scalar $body = parse_loop_block($parser);
-    my scalar $fe_al = al_foreach($var_decl, $var_name, $array_expr, $body, $label, ($parser->{"ref_ct"} + 0) - $fe_refs);
-    if ($fe_al) { ast_set_line($fe_al, $fe_line); return $fe_al; }
-    my int $fe_left = 1;
-    if ($array_expr && $body) { $fe_left = al_plain_sync($array_expr, $body, $var_name); }
-    my scalar $fe_stmt2 = ast_new_foreach_stmt($var_decl, $var_name, $array_expr, $body, $label);
-    if ($fe_left == 0) { $fe_stmt2->{"fe_synced"} = 1; }
-    ast_set_line($fe_stmt2, $fe_line);
-    return $fe_stmt2;
+    return parse_foreach_tail($parser, $label, $fe_line, $var_decl, $var_name);
 }
 
 func parse_return_stmt(scalar $parser) scalar {
@@ -6994,6 +6998,26 @@ func parser_return_rep(scalar $parser, scalar $value, int $ret_line) scalar {
 
 func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
     if ($value && ($parser->{"fn_ret_dyn"} + 0) == 1 && ast_logic_capable($value) == 1) { return parser_return_logic($parser, $value, $ret_line); }
+    # return do { ...; LAST }: { ...; return LAST; }
+    if ($value && $value->{"type"} == NODE_DO_EXPR() && !$value->{"was_list"} && $value->{"block"}) {
+        my scalar $mr_db = $value->{"block"};
+        my int $mr_dc = $mr_db->{"statement_count"} + 0;
+        if ($mr_dc > 0) {
+            my scalar $mr_dl = $mr_db->{"statements"}->[$mr_dc - 1];
+            if ($mr_dl && $mr_dl->{"type"} == NODE_EXPR_STMT() && $mr_dl->{"expr"}) {
+                $mr_db->{"statements"}->[$mr_dc - 1] = parser_make_return($parser, $mr_dl->{"expr"}, $ret_line);
+                return $mr_db;
+            }
+        }
+    }
+    # return ($a, $b) = LIST / return @a = LIST: the variables' values to a
+    # list, the count to a scalar
+    if ($value && $value->{"type"} == NODE_ASSIGN() && $value->{"target"}) {
+        if ($value->{"target"}->{"type"} == NODE_ANON_ARRAY() || length(ast_cont_assign_sigil($value)) > 0) {
+            if (($parser->{"fn_ret_one"} + 0) == 1 && ($parser->{"fn_ret_dyn"} + 0) != 1) { $value = ast_cont_assign_count($value); }
+            else { $value = ast_cont_assign_list($value); }
+        }
+    }
     my int $mr_form = ast_return_form($value);
     if ($mr_form == 5 && ($parser->{"fn_ret_dyn"} + 0) == 1) {
         my scalar $mr_then = ast_new_block();

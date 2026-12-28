@@ -1,0 +1,110 @@
+-3
+-$i
+!$i
+!!$i
+~$i & 255
+$i++
+++$i
+($x = 5)
+do { 5; }
+do { (5, 6); }
+do { my @z = (5, 6); @z; }
+$1
+5
+"a"
+"a" . $i
+$i + 1
+$i ? 7 : 8
+$i ? (7, 8) : 9
+$z ? 7 : ()
+$x
+undef
+\$i
+[1, 2]
+$r
+@$r
+@{$r}[0, 1]
+$r->[0]
+$h{"a"}
+%h
+@h{"a", "b"}
+@a
+(1, 2)
+()
+(1, (2, 3))
+1 .. 3
+one()
+two()
+none()
+aref()
+$f->()
+(two())[1]
+(sort(3, 1))
+reverse(1, 2)
+reverse(@a)
+map { $_ } @a
+grep { $_ > 1 } @a
+keys(%h)
+scalar(@a)
+length("abc")
+abs(-2)
+int(3.5)
+uc("a")
+sprintf("%d", 4)
+join(",", 1, 2)
+defined($x)
+exists($h{"a"})
+delete($h{"a"})
+shift(@a)
+pop(@a)
+splice(@a, 0, 2)
+push(@a, 4)
+split(/,/, "a,b")
+substr("abc", 1)
+"ab" =~ /(a)(b)/
+"ab" =~ /a/
+"ab" =~ /z/
+$s =~ s/a/b/
+$s =~ tr/a/b/
+$i && $x
+$z || @a
+$z || 5
+$i <=> 3
+"a" x 2
+("a") x 2
+("a", "b") x 2
+ref($r)
+wa()
+(my $n = 4)
+(my @n = (4, 5))
+$i > 3 && 9
+not($i)
+chr(65)
+ord("A")
+$#a
+$#{$r}
+@a > 2
+\@a
+"${s}"
+$x // 3
+lc("A") . uc("b")
+(@a, 9)[1, 2]
+@a[1]
+each(%one)
+$o->list()
+$o->one()
+$o->{"l"}
+@{$o->{"l"}}
+-$i + 1
+- (3)
+$i--
+$x .= "q"
+$x += 2
+($i, $x) = (8, 9)
+"0"
+""
+0
+0.5
+-0.5
+!1
+"a" eq "b"

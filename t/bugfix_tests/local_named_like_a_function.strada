@@ -1,0 +1,18 @@
+# EXPECT: 10 11 12 13 14 15 16 17 18
+# A foreach variable, parameter, list declaration, catch variable or closure
+# parameter named like a function of the program gave C that did not compile
+package main;
+func cnt() { return 1; }
+func item($cnt) { return $cnt + cnt(); }
+func two($item, $cnt) { $cnt = $cnt + 1; return $item + $cnt; }
+func main() int {
+    my @o = ();
+    foreach my $cnt (9) { push(@o, $cnt + cnt()); }
+    my ($item, $two) = (11, 12); push(@o, $item, $two);
+    push(@o, item(12)); push(@o, two(6, 7));
+    try { throw 15; } catch ($cnt) { push(@o, $cnt); }
+    my $f = func ($cnt) { return $cnt + cnt(); }; push(@o, $f->(15));
+    { my $cnt = 17; push(@o, $cnt); { my $cnt = 18; my $g = func () { return $cnt; }; push(@o, $g->()); } }
+    say(join(" ", @o));
+    return 0;
+}

@@ -4049,6 +4049,10 @@ func hold_mark(scalar $cg, scalar $n, int $avail) int {
             } elsif ($ti == NODE_VARIABLE()) {
                 $n->{"hold_need"} = 1;
                 if (hold_var_likely($cg, $n) == 1) { $marks = $marks + 1; }
+            } elsif ($ti == NODE_ASSIGN() && hold_assign_var($n)) {
+                # its value is the variable's, borrowed like a read of it
+                $n->{"hold_av"} = 1;
+                if (hold_var_likely($cg, $n->{"target"}) == 1) { $marks = $marks + 1; }
             }
         }
     }
@@ -4226,7 +4230,15 @@ func hold_lw_mark(scalar $n, scalar $names, scalar $wnodes, str $inside) int {
         if ($skip) {
             my str $sn = hold_lw_key($skip);
             if (($names->{$sn} + 0) == 1) { $in_here = $inside . "|" . $sn . "|"; }
+            elsif ($ti == NODE_ASSIGN() && !$n->{"hold_stmt"} && hold_assign_var($n)) {
+                # `($s .= "a"), ($s .= "b")`: the value of the first is $s,
+                # which the second changes or replaces
+                $n->{"hold_av"} = 1;
+                $n->{"hold_lw"} = 1;
+                $marks = $marks + 1;
+            }
         }
+        if ($ti == NODE_EXPR_STMT() && reftype($n->{"expr"}) eq "HASH") { $n->{"expr"}->{"hold_stmt"} = 1; }
     }
     $n->{"hn_w"} = 1;
     my array @lm_klist = keys(%{$n});
@@ -4252,6 +4264,7 @@ func hold_lw_mark(scalar $n, scalar $names, scalar $wnodes, str $inside) int {
 }
 
 func hold_lw_scan(scalar $cg, scalar $v) int {
+    if (reftype($v) eq "HASH") { $v->{"hold_stmt"} = 1; }   # nothing beside it
     my hash %names = ();
     my hash %wnodes = ();
     hold_lw_collect($v, \%names, \%wnodes);
@@ -4346,6 +4359,27 @@ func hold_collect_decls(scalar $n, scalar $out) void {
         }
         $k = $k + 1;
     }
+}
+
+# Is this `$x OP= ...`, whose value is the variable's own value?
+func hold_assign_var(scalar $n) int {
+    my scalar $t = $n->{"target"};
+    if (!$t || reftype($t) ne "HASH") { return 0; }
+    if (($t->{"type"} + 0) != NODE_VARIABLE()) { return 0; }
+    if (("" . $t->{"sigil"}) ne "$") { return 0; }
+    return 1;
+}
+
+# ... and must it be kept while the rest of the expression runs?
+func hold_assign_emits(scalar $cg, scalar $n) int {
+    if (!$n->{"hold_av"} || $n->{"hold_busy"} || $n->{"hold_stmt"}) { return 0; }
+    if (($cg->{"fn_holds"} + 0) != 1) { return 0; }
+    my str $name = "" . $n->{"target"}->{"name"};
+    if ($name eq "__program_name" || index($name, "::") >= 0) { return 0; }
+    my str $c_name = escape_c_keyword($name);
+    if (length("" . $cg->{"our_vars"}->{$c_name}) > 0) { return 0; }
+    if (($n->{"hold_lw"} + 0) == 1) { return 1; }
+    return hold_var_shared($cg, $c_name, scalar_var_c_ref($cg, $name, $c_name));
 }
 
 # 1 when generating $node as a container emits a hold (see hold_wanted).
@@ -10923,6 +10957,7 @@ func ord_close(scalar $cg) void {
         }
     }
     my str $pre = "";
+    my str $late_pre = "";
     my int $i = 0;
     while ($i <= $lim) {
         my scalar $m = $ops->[$i];
@@ -10931,8 +10966,10 @@ func ord_close(scalar $cg) void {
         }
         my str $key = "" . ($i + 1);
         if ($i <= $cut && exists($decls->{$key})) { $pre = $pre . $decls->{$key}; }
+        if ($i <= $cut && exists($decls->{"L" . $key})) { $late_pre = $late_pre . $decls->{"L" . $key}; }
         $i = $i + 1;
     }
+    $pre = $pre . $late_pre;
     if (length($pre) == 0) {
         emit($cg, $body);
         return;
@@ -10982,6 +11019,10 @@ func ord_late_root(scalar $e) scalar {
 func ord_is_late_form(scalar $cg, scalar $e) int {
     if (!$e || reftype($e) ne "HASH") { return 0; }
     my int $t = $e->{"type"} + 0;
+    if ($t == NODE_CALL() && "" . $e->{"name"} eq "__strong_copy") {
+        # the copy Semantic puts around a read (programs with weaken or tie)
+        return ord_is_late_form($cg, $e->{"args"}->[0]);
+    }
     if ($t == NODE_VARIABLE()) {
         if (("" . $e->{"sigil"}) eq "$") { return 1; }
         return 0;
@@ -11001,6 +11042,7 @@ func ord_is_late_form(scalar $cg, scalar $e) int {
 
 # Claim the subscripts of a late element operand for region $oid, slot $slot.
 func ord_late_parts(scalar $cg, scalar $e, int $oid, int $slot) void {
+    if ($e->{"type"} == NODE_CALL()) { $e = $e->{"args"}->[0]; }   # __strong_copy(READ)
     my int $k = 1;
     while ($e && reftype($e) eq "HASH" && $k < 64) {
         my int $t = $e->{"type"} + 0;
@@ -11326,9 +11368,16 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my int $sub = $expr->{"ord_sub"} + 0;
     $expr->{"ord_id"} = 0;
     $expr->{"ord_sub"} = 0;
-    if ($sub == 0 && $slot <= ($reg->{"last"} + 0) && ord_is_late_form($cg, $expr) == 1) {
+    my int $late = 0;
+    my int $late_max = $reg->{"last"} + 0;
+    if (($cg->{"uses_tie"} + 0) != 0) { $late_max = $late_max + 1; }
+    if ($sub == 0 && $slot <= $late_max && ord_is_late_form($cg, $expr) == 1) {
         ord_late_parts($cg, $expr, $oid, $slot);
-        return 0;
+        if (($cg->{"uses_tie"} + 0) == 0) { return 0; }
+        # Reading a tied variable or element runs its FETCH, and C does not
+        # order what is left in the final expression: such reads get
+        # temporaries too, declared behind all the others.
+        $late = 1;
     }
     my scalar $saved = $cg->{"output_sb"};
     $cg->{"output_sb"} = sb_new();
@@ -11356,8 +11405,10 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     }
     my str $name = "__o" . $oid . "_" . $slot;
     if ($sub > 0) { $name = $name . "s" . $sub; }
+    my str $dkey = "" . $slot;
+    if ($late == 1) { $dkey = "L" . $slot; }
     my str $dprev = "";
-    if (exists($reg->{"decls"}->{"" . $slot})) { $dprev = "" . $reg->{"decls"}->{"" . $slot}; }
+    if (exists($reg->{"decls"}->{$dkey})) { $dprev = "" . $reg->{"decls"}->{$dkey}; }
     my str $dpush = "";
     # an owned value that waits while another operand runs is on the
     # cleanup stack until the expression takes it (ord_close pops)
@@ -11366,7 +11417,7 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
         $dpush = "strada_cleanup_push(" . $name . "); ";
         $reg->{"pushes"} = $reg->{"pushes"} + 1;
     }
-    $reg->{"decls"}->{"" . $slot} = $dprev . $ctype . $name . " = " . $text . "; " . $dpush;
+    $reg->{"decls"}->{$dkey} = $dprev . $ctype . $name . " = " . $text . "; " . $dpush;
     # a site may write the operand out more than once (two alternative
     # branches of one C expression): every time it is this temporary
     $expr->{"ord_tmp"} = $name;

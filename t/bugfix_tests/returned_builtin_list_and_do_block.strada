@@ -1,0 +1,20 @@
+# EXPECT: k 5|2|3 1,2|2 3,4|3|2:4,5|8,9,7:3
+# return of each(%h) or core::pipe() (VM), of a do block and of a list
+# assignment gave one value, an array, to a caller that wanted the list
+package main;
+my %one = ("k" => 5);
+func ea() { return each(%one); }
+func pi() { return core::pipe(); }
+func br($c) { return $c ? do { 1; (1, 2); } : do { my @z = (3, 4); @z; }; }
+func bl() { return do { my @q = (1, 2, 3); @q; }; }
+func ty() int { my @q; return @q = (4, 5); }
+func la() { my @q; return @q = (8, 9, 7); }
+func main() int {
+    my @e = ea(); my ($r, $w) = pi(); my $o = join(" ", @e) . "|" . (defined($w) && $w > $r ? 2 : 0);
+    core::close_fd($r); core::close_fd($w);
+    my @t = br(1); my @f = br(0); my $n = br(0); $o .= "|3 " . join(",", @t) . "|" . $n . " " . join(",", @f);
+    $n = bl(); $o .= "|" . $n; my ($x, $y) = (4, 5); $o .= "|" . ty() . ":" . join(",", ($x, $y));
+    @t = la(); $n = la(); $o .= "|" . join(",", @t) . ":" . $n;
+    say($o);
+    return 0;
+}

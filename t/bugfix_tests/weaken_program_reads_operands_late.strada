@@ -1,0 +1,11 @@
+# EXPECT: 5,5 9,9 3,3 77,1,77
+# In a program that calls weaken, a variable or element in a list was read
+# where it is written, not after the items behind it (compiled)
+package main;
+func f($r) { $$r = 77; return 1; }
+func main() int {
+    my $w = {}; my $keep = $w; core::weaken($w); my $c = 7; my @a = (1, 2);
+    my @l = ($c, $c = 5); my @m = ($a[0], $a[0] = 9); my $r = [$c, $c = 3]; my @z = ($c, f(\$c), $c);
+    say(join(",", @l) . " " . join(",", @m) . " " . join(",", @{$r}) . " " . join(",", @z));
+    return 0;
+}
