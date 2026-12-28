@@ -1,0 +1,16 @@
+package main;
+func d($v) { if (!defined($v)) { return "u"; } my $r = ref($v); if ($r eq "ARRAY") { return "[" . join(",", map { d($_); } @{$v}) . "]"; } if ($r eq "HASH") { return "{" . join(",", map { $_ . "=" . d($v->{$_}); } sort(keys(%{$v}))) . "}"; } return "" . $v; }
+func aref(@x) { return [@x]; }
+func one($x) { return $x; }
+func lst(@x) { return @x; }
+func main() int {
+ my @b = (1); my $x = 4; my $c = 0;
+ foreach my $e ($x, ($c ? one(1) : aref(2, 3))) { say("1 " . d($e)); }
+ push(@b, $_) for ($x, ($c ? one(1) : aref(2, 3))); say("2 " . d(\@b));
+ my @l = ($x, ($c ? one(1) : aref(2, 3))); say("3 " . d(\@l));
+ @l = ($c ? one(1) : aref(2, 3)); say("4 " . d(\@l));
+ say("5 " . d([lst($c ? one(1) : aref(2, 3))])); @l = map { $c ? one(1) : aref($_); } (1, 2); say("6 " . d(\@l));
+ @l = ($x, ($c ? [1] : [2, 3])); say("7 " . d(\@l)); foreach my $e ($c ? one(1) : aref(2, 3)) { say("8 " . d($e)); }
+ @l = ($x, ($c ? aref(1) : 5)); say("9 " . d(\@l)); @l = ($x, ($c ? 5 : aref(1))); say("10 " . d(\@l)); @l = ($x, ($c ? (1, 2) : aref(1))); say("11 " . d(\@l));
+ @l = ($x, ($c ? uc("a") : aref(1))); say("12 " . d(\@l)); @l = ($x, (!(@b) ? 5 : aref(1))); say("13 " . d(\@l));
+ return 0; }

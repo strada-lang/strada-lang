@@ -1,0 +1,14 @@
+# EXPECT: 0 1500 7 3 left at 700 7
+# local() kept 256 values at most and threw "local() stack overflow" for a
+# deeper recursion.
+our $g = 7; our @l = (1, 2, 3);
+func deep(int $n) int { local $g = $n; if ($n == 0) { return $g; } my $r = deep($n - 1); return $r + ($g == $n ? 0 : 1); }
+func lists(int $n) int { local @l = (@l, $n); if ($n == 0) { return scalar(@l); } return lists($n - 1); }
+func stop(int $n) int { local $g = $n; if ($n == 700) { die("left at " . $g); } return stop($n - 1) + 1; }
+func main() int {
+    core::set_recursion_limit(5000);
+    my $out = deep(2000) . " " . (lists(1496)) . " " . $g . " " . scalar(@l);
+    try { stop(1500); } catch ($e) { $out .= " " . $e; }
+    say($out . " " . $g);
+    return 0;
+}

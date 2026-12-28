@@ -1,0 +1,20 @@
+package main;
+our %gh = (a => 1);
+func d($v) { if (!defined($v)) { return "u"; } my $r = ref($v); if ($r eq "ARRAY") { return "[" . join(",", map { d($_); } @{$v}) . "]"; } if ($r eq "HASH") { return "{" . join(",", map { $_ . "=" . d($v->{$_}); } sort(keys(%{$v}))) . "}"; } return "" . $v; }
+func cl() { %gh = (); return 5; }
+func cnt(@x) { return scalar(@x); }
+func main() int {
+ my %h = (a => 1, b => 2); my $r = { c => 3 };
+ my %v = (%h, "k" => delete($h{"b"})); say("1 " . d(\%v)); %h = (a => 1, b => 2);
+ %v = (%h, "k" => ($h{"z"} = 4)); say("2 " . d(\%v)); %h = (a => 1);
+ my @l = (%h, ($h{"y"} = 6)); say("3 " . scalar(@l)); %h = (a => 1);
+ say("4 " . cnt(%h, ($h{"y"} = 6))); %h = (a => 1);
+ say("5 " . join(",", %h, delete($h{"a"}))); %h = (a => 1);
+ @l = (%gh, cl()); say("6 " . d(\@l)); %gh = (a => 1);
+ my $x = { %gh, "q" => cl() }; say("7 " . d($x)); %gh = (a => 1);
+ @l = (%{$r}, delete($r->{"c"})); say("8 " . d(\@l)); $r = { c => 3 };
+ push(@l, %gh, cl()); say("9 " . d(\@l)); %gh = (a => 1);
+ say("10 " . cnt(%gh, cl(), 1)); my $f = func (@z) { return scalar(@z); }; %gh = (a => 1); say("11 " . $f->(%gh, cl()));
+ %h = (%h, "b" => scalar(keys(%h))); say("12 " . d(\%h)); $h{"c"} = { %h }; say("13 " . d(\%h));
+ @l = reverse(%gh, cl()); say("14 " . scalar(@l));
+ return 0; }

@@ -2668,6 +2668,7 @@ func link_shared_tcc(str $cfile, str $output, scalar $include_flags_ref,
     my str $tccobj = tcc_compile_obj($cfile, 1, @include_flags);
     my array @cmd = ();
     @cmd = (@cmd, @CC);
+    @cmd = (@cmd, "-fno-lto");
     @cmd = (@cmd, "-shared");
     @cmd = (@cmd, "-fPIC");
     @cmd = (@cmd, "-Wl,-z,noexecstack");
@@ -2695,6 +2696,9 @@ func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_
     my str $tccobj = tcc_compile_obj($cfile, 0, @include_flags);
     my array @cmd = ();
     @cmd = (@cmd, @CC);
+    # the runtime's native code: without this the linker compiles its LTO
+    # bitcode again (8 s for a small program)
+    @cmd = (@cmd, "-fno-lto");
     if (length($rdynamic) > 0) { @cmd = (@cmd, $rdynamic); }
     @cmd = (@cmd, "-Wl,-z,noexecstack");
     @cmd = (@cmd, "-o");

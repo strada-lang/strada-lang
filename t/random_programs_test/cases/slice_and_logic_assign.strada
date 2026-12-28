@@ -1,0 +1,27 @@
+package main;
+our %gh = (a => 1); our @ga = (3, 1, 2);
+func d($v) { if (!defined($v)) { return "u"; } my $r = ref($v); if ($r eq "ARRAY") { return "[" . join(",", map { d($_); } @{$v}) . "]"; } if ($r eq "HASH") { return "{" . join(",", map { $_ . "=" . d($v->{$_}); } sort(keys(%{$v}))) . "}"; } return "" . $v; }
+func l(@x) { return @x; }
+func main() int {
+ my $q = { a => 5 }; my $x = 4; my $c = 0; my @b = ("p", "q"); my @a = (1, 2, 3); my $r = [7, 8]; my %h = (a => 1);
+ @{$q}{"a", "b"} = l(4, 5); say("1 " . d($q));
+ @{$q}{"a", "b"} = (6, 7); say("2 " . d($q));
+ @gh{"a", "k"} = (8, 9); say("3 " . d(\%gh));
+ @ga[1, 0] = l(5, 6); say("4 " . d(\@ga));
+ @{$r}[0, 1] = (l(1), 2); say("5 " . d($r));
+ $a[3] //= ($c ? pop(@b) : (2, $x)[-1]); say("6 " . d(\@a));
+ my $y = $c ? 1 : (2, $x)[-1]; say("7 " . d($y));
+ $y = ($c || (2, $x)[-1]); say("8 " . d($y));
+ $a[1] ||= (2, $x)[-1]; say("9 " . d(\@a));
+ $a[4] ||= (2, $x)[-1]; say("10 " . d(\@a));
+ $y = undef; $y //= (l(2, 3))[1]; say("11 " . d($y));
+ $y = undef; $y //= @a; say("12 " . d($y));
+ $y = undef; $y //= l(7, 8, 9); say("13 " . d($y));
+ $h{"z"} //= ($c ? 1 : @b); say("14 " . d(\%h));
+ $h{"w"} //= reverse("ab", "cd"); say("15 " . d(\%h));
+ $h{"v"} ||= sort(l(3, 4)); $h{"u"} ||= $b[0] && @b; say("16 " . d(\%h));
+ @{$q->{"n"}}{"a", "b"} = (1, 2); say("17 " . d($q));
+ @{$q}{"a", "b"} = @{$q}{"b", "a"}; say("18 " . d($q));
+ { local @ga = (1); push(@ga, 2); say("19 " . d(\@ga)); } say("20 " . d(\@ga));
+ $y = 0; $y ||= (2, $x)[0]; $y .= (2, $x)[-1]; $y += (5, 6)[0]; say("21 " . d($y));
+ return 0; }

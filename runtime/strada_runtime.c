@@ -5131,6 +5131,14 @@ static void strada_bad_subscript(int64_t n) {
     snprintf(m, sizeof m, "Modification of non-creatable array value attempted, subscript %lld", (long long)n);
     strada_die("%s", m);
 }
+/* The position a store to $a[idx] goes to: a negative index counts from the
+ * end, and one before the start is Perl's error. */
+int64_t strada_av_norm_idx(StradaArray *av, int64_t idx) {
+    if (idx >= 0 || !av) return idx;
+    int64_t pos = idx + (int64_t)av->size;
+    if (pos < 0) strada_bad_subscript(idx);
+    return pos;
+}
 void strada_array_set(StradaArray *av, int64_t idx, StradaValue *sv) {
     if (!av || STRADA_AV_DYING(av)) return;
 
@@ -6786,10 +6794,8 @@ static StradaValue* autoviv_elem(StradaValue *arr_sv, int64_t idx, int want_arra
                           ? strada_deref_array(arr_sv) : NULL;
     if (!av) return strada_undef_static();
     /* Resolve negative indices here: an out-of-range negative index makes
-     * strada_array_set silently drop the store, which would leave the
-     * fresh container with refcount 0 after the decref below. */
-    if (idx < 0) idx += (int64_t)av->size;
-    if (idx < 0) return strada_undef_static();
+     * strada_array_set throw with the fresh container in hand. */
+    idx = strada_av_norm_idx(av, idx);
 
     StradaValue *val = strada_array_get(av, idx);
     if (autoviv_container_matches(val, want_array)) {
@@ -7472,8 +7478,7 @@ void strada_array_compound(StradaValue *arr_sv, int64_t idx, StradaValue *rhs, i
     }
     StradaArray *av = strada_deref_array(arr_sv);
     if (!av) return;
-    if (idx < 0) idx += (int64_t)av->size;
-    if (idx < 0) return;
+    idx = strada_av_norm_idx(av, idx);
     if ((size_t)idx >= av->size) {
         /* Past the end: combine against undef, store once (set extends
          * and fills the gap with NULL holes). */
@@ -25611,6 +25616,17 @@ StradaValue* strada_reverse_scalar(StradaValue *sv) {
     return strada_reverse_sv(sv);
 }
 
+/* scalar reverse(X), X one value: its text, a reference's too (Perl) */
+StradaValue* strada_reverse_scalar1(StradaValue *sv) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_REF) {
+        StradaValue *t = strada_to_str_sv(sv);
+        StradaValue *r = strada_reverse_sv(t);
+        strada_decref(t);
+        return r;
+    }
+    return strada_reverse_scalar(sv);
+}
+
 StradaValue* strada_reverse_sv(StradaValue *sv) {
     if (!sv) return strada_new_str("");
     if (STRADA_IS_TAGGED_INT(sv)) {
@@ -36674,6 +36690,12 @@ StradaValue* strada_ucall_item_last(StradaValue *v) {
     ret_last_code = code;   /* (last: the line above can run code) */
     return r;
 }
+/* return (A, @x[...]) / (A, splice(...)): tail is what the last item gave;
+ * nothing: undef to a scalar caller, not A */
+StradaValue* strada_ret_list_tail_last(StradaValue *v, StradaValue *tail) {
+    if (ret_tail_count(tail) > 0) return strada_ret_list(v, 1);
+    return ret_list_tail_n(v, STRADA_TAIL_ELEM);
+}
 StradaValue* strada_ret_list_lastcall(StradaValue *v) {
     int64_t code = ret_last_code;
     ret_last_code = -1;
@@ -36891,11 +36913,25 @@ StradaValue* strada_ucall_hash(StradaValue *v) {
     return h;
 }
 
-/* foreach (f()): the list to walk (the elements themselves, not copies). */
+/* A call's result that waits while other code runs: `return @{$r}` hands
+ * back the array itself, which that code could change (Perl returns copies).
+ * Consumes v. */
+StradaValue* strada_ucall_snap(StradaValue *v) {
+    if (!v || STRADA_IS_TAGGED_INT(v) || v == &__strada_empty_ret) return v;
+    if ((v->type != STRADA_ARRAY && v->type != STRADA_HASH) || v->refcount == 1 || SV_BLESSED(v) || (v->flags & STRADA_SVf_IMMORTAL)) return v;
+    strada_cleanup_push(v);
+    StradaValue *copy = v->type == STRADA_ARRAY ? strada_array_copy(v) : strada_hash_to_flat_array(v);
+    strada_cleanup_pop_decref(v);
+    return copy;
+}
+
+/* foreach (f()): the list to walk, the loop's own (a body that changes the
+ * array f returned, or the loop variable, does not reach it). */
 StradaValue* strada_ucall_foreach(StradaValue *v) {
     if (!v || v == &__strada_empty_ret) return strada_new_array();
     if (!STRADA_IS_TAGGED_INT(v)) {
         if (v->type == STRADA_ARRAY && !SV_BLESSED(v)) {
+            if (v->refcount != 1) return strada_ucall_snap(v);
             if (!(v->flags & STRADA_SVf_IMMORTAL)) v->flags &= (uint16_t)~(STRADA_SVf_LIST_LAST | STRADA_SVf_LIST_TAIL);
             return v;
         }
@@ -42222,8 +42258,10 @@ StradaValue* strada_array_splice_sv(StradaValue *arr_sv, int64_t offset, int64_t
     int64_t size = (int64_t)av->size;
 
     /* Handle negative offset */
-    if (offset < 0) offset = size + offset;
-    if (offset < 0) offset = 0;
+    if (offset < 0) {
+        if (size + offset < 0) strada_bad_subscript(offset);
+        offset = size + offset;
+    }
     if (offset > size) offset = size;
 
     if (length == INT64_MAX) {
@@ -42735,29 +42773,47 @@ StradaValue* strada_tr_global(const char *key, const char *search, const char *r
     return res;
 }
 
-/* strada_die takes its text as it is (only "%s" is a format) */
-static __attribute__((noinline, cold)) void strada_local_overflow(void) {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "local() stack overflow (max %d)", STRADA_LOCAL_STACK_MAX);
-    strada_die("%s", msg);
-}
-
 /* ============================================================
  * local() - Dynamic scoping for our variables
  * ============================================================ */
 #ifdef STRADA_NO_TLS
-static StradaLocalSave strada_local_stack[STRADA_LOCAL_STACK_MAX];
+static StradaLocalSave strada_local_first[STRADA_LOCAL_STACK_MAX];
+static StradaLocalSave *strada_local_heap = NULL;
+static int strada_local_cap = STRADA_LOCAL_STACK_MAX;
 static int strada_local_depth = 0;
 #else
-static __thread StradaLocalSave strada_local_stack[STRADA_LOCAL_STACK_MAX];
+static __thread StradaLocalSave strada_local_first[STRADA_LOCAL_STACK_MAX];
+static __thread StradaLocalSave *strada_local_heap = NULL;
+static __thread int strada_local_cap = STRADA_LOCAL_STACK_MAX;
 static __thread int strada_local_depth = 0;
 #endif
+/* The first STRADA_LOCAL_STACK_MAX saves need no allocation; a deeper stack
+ * (a recursive function with `local`) moves to the heap until it is empty. */
+#define strada_local_stack (strada_local_heap ? strada_local_heap : strada_local_first)
+static __attribute__((noinline, cold)) void strada_local_grow(int need) {
+    int cap = strada_local_cap;
+    while (cap < need) cap *= 2;
+    StradaLocalSave *p = malloc((size_t)cap * sizeof(StradaLocalSave));
+    if (!p) strada_die("%s", "Out of memory in local()");
+    memcpy(p, strada_local_stack, (size_t)strada_local_depth * sizeof(StradaLocalSave));
+    free(strada_local_heap);
+    strada_local_heap = p;
+    strada_local_cap = cap;
+}
+static inline void strada_local_need(int need) {
+    if (__builtin_expect(need > strada_local_cap, 0)) strada_local_grow(need);
+}
+static void strada_local_shrink(void) {
+    if (strada_local_heap && strada_local_depth == 0) {
+        free(strada_local_heap);
+        strada_local_heap = NULL;
+        strada_local_cap = STRADA_LOCAL_STACK_MAX;
+    }
+}
 
 
 void strada_local_save(const char *name) {
-    if (strada_local_depth >= STRADA_LOCAL_STACK_MAX) {
-        strada_local_overflow();
-    }
+    strada_local_need(strada_local_depth + 1);
     strada_global_init();
     StradaLocalSave *save = &strada_local_stack[strada_local_depth++];
     save->name = strdup(name);
@@ -42796,9 +42852,7 @@ void strada_local_save(const char *name) {
 
 /* `local $_`: save a C variable's value (owned) and leave undef in it */
 void strada_local_save_slot(StradaValue **slot) {
-    if (strada_local_depth >= STRADA_LOCAL_STACK_MAX) {
-        strada_local_overflow();
-    }
+    strada_local_need(strada_local_depth + 1);
     StradaLocalSave *save = &strada_local_stack[strada_local_depth++];
     memset(save, 0, sizeof(*save));
     save->slot = slot;
@@ -42808,9 +42862,7 @@ void strada_local_save_slot(StradaValue **slot) {
 
 /* Save a hash element for local() restore */
 void strada_local_save_hash_elem(StradaValue *hash, const char *key) {
-    if (strada_local_depth >= STRADA_LOCAL_STACK_MAX) {
-        strada_local_overflow();
-    }
+    strada_local_need(strada_local_depth + 1);
     const char *k = key ? key : "";
     StradaValue *msv = strada_hv_unwrap_meta_sv(hash);
     if (msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_hash_locked) {
@@ -42833,9 +42885,7 @@ void strada_local_save_hash_elem(StradaValue *hash, const char *key) {
 
 /* Save a hash element for local() restore (SV key, binary-safe & unwind-safe) */
 void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv) {
-    if (strada_local_depth >= STRADA_LOCAL_STACK_MAX) {
-        strada_local_overflow();
-    }
+    strada_local_need(strada_local_depth + 1);
     StradaValue *msv = strada_hv_unwrap_meta_sv(hash);
     if (msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_hash_locked) {
         strada_hv_check_lock_sv(msv, key_sv);
@@ -42874,7 +42924,10 @@ void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv) {
 void strada_local_restore(void) {
     if (strada_local_depth <= 0) return;
     strada_local_depth--;
-    StradaLocalSave *save = &strada_local_stack[strada_local_depth];
+    /* (a copy: releasing a value can run code that uses the stack) */
+    StradaLocalSave top = strada_local_stack[strada_local_depth];
+    StradaLocalSave *save = &top;
+    strada_local_shrink();
 
     if (save->slot) {
         StradaValue **slot = save->slot;
@@ -45203,6 +45256,7 @@ static int coro_ctx_install(StradaCoro *c, StradaValue **err_out) {
     strada_exception_trace = NULL;
     strada_exc_snapshot_depth = 0;
     if (c->local_saved > 0) {
+        strada_local_need(c->local_saved + STRADA_LOCAL_STACK_MAX);
         memcpy(strada_local_stack, c->local_save,
                (size_t)c->local_saved * sizeof(StradaLocalSave));
         if (coro_local_resume(strada_local_stack, c->local_saved, err_out) != 0) {
@@ -45240,6 +45294,7 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     int local_rc = 0;
     if (strada_local_depth > 0) {
         int saved_ld = strada_local_depth;
+        strada_local_need(saved_ld + STRADA_LOCAL_STACK_MAX);   /* room for a STORE that uses local */
         if (coro_local_suspend(strada_local_stack, saved_ld, err_out) != 0) {
             local_rc = -1;
         }
@@ -45487,6 +45542,7 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
     int host_ld = strada_local_depth;
     StradaLocalSave *host_lstash = host_ld > 0 ? malloc((size_t)host_ld * sizeof(StradaLocalSave)) : NULL;
     if (host_lstash) {
+        strada_local_need(host_ld + STRADA_LOCAL_STACK_MAX);
         if (coro_local_suspend(strada_local_stack, host_ld, &swap_err) != 0) {
             free(host_lstash);
             c->state = prev_state;
@@ -45645,6 +45701,7 @@ restore_host:
     }
     if (host_lstash) {
         StradaValue *resume_err = NULL;
+        strada_local_need(host_ld + STRADA_LOCAL_STACK_MAX);
         memcpy(strada_local_stack, host_lstash, (size_t)host_ld * sizeof(StradaLocalSave));
         if (coro_local_resume(strada_local_stack, host_ld, &resume_err) != 0) {
             if (!swap_err) swap_err = resume_err;

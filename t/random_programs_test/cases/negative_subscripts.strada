@@ -1,0 +1,9 @@
+package main;
+our @ga = (1, 2); our $g = 0;
+func one($x) { return $x; } func j(@x) { return join(",", map { ref($_) eq "ARRAY" ? "[" . join(",", @{$_}) . "]" : defined($_) ? $_ : "u"; } @x); }
+func up($s) { return $s . "!"; } func rec($n) { local $g = $g + 1; if ($n <= 0) { return $g; } return rec($n - 1); }
+func main() int { my %h = (k => [1, 2], m => [3]); my @l = ([1, 2], [3, 4], [5], [6], [7, 8]); my $r = { l => [[1, 2], [3]] };
+ my ($a) = delete($h{"k"}); say("1 " . j($a)); my ($b, @c) = (delete($h{"m"})); say("2 " . j($b, @c)); my ($d) = shift(@l); say("3 " . j($d)); my ($e, $f) = pop(@l); say("4 " . j($e, $f)); my ($m) = (shift(@{$r->{"l"}})); say("5 " . j($m)); my @n = shift(@l); say("6 " . j(@n)); my @o = (pop(@l)); say("7 " . j(@o)); ($a, $b) = shift(@l); say("8 " . j($a, $b)); ($a, $b) = (delete($r->{"l"}), 5); say("9 " . scalar(@{$a}) . " " . $b);
+ @ga = (shift(@{[[1, 2]]})); say("10 " . j(@ga)); foreach my $x (delete($h{"zz"}), 1) { say("11 " . j($x)); } my %p = (k => [1, 2]); foreach my $x (delete($p{"k"})) { say("12 " . j($x)); } my ($q) = one([1, 2]); say("13 " . j($q)); my ($s) = $l[0]; say("14 " . j($s)); my @w = (delete($p{"none"})); say("15 " . scalar(@w)); my ($i, $k) = splice(@ga, 0, 1); say("16 " . j($i, $k));
+ my $t = "a"; my %z; $z{$t} = ($t = "b"); say("17 " . join(",", sort(keys(%z)))); my @y = (0, 0, 0); my $n = 0; $y[$n] = ($n = 2); say("18 " . j(@y)); %z = (); $z{uc($t)} = ($t = "q"); say("19 " . join(",", sort(keys(%z)))); %z = (); $z{$t . "1"} = (1 ? ($t = "w") : 0); say("20 " . join(",", sort(keys(%z)))); say("21 " . rec(400) . " " . $g); $r = {}; $r->{$t} = [($t = "v")]; say("22 " . join(",", keys(%{$r})));
+ return 0; }

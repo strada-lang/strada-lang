@@ -288,6 +288,7 @@ TESTS=(
     "test_http_server_cannoli"
     "test_function_attributes"
     "test_operand_hold_throw"
+    "test_random_program_finds"
     "test_hash_copy_substr_temp_extra_args"
     "test_mem_simplify"
     "test_ternary_call_branches"

@@ -1,0 +1,10 @@
+package O; func new() { my $s = {}; return bless($s, "O"); } func c($s, @x) { return scalar(@x); } func f($s, $a, $b, $c) { return $a . $b . $c; }
+package main;
+our %gh = (a => 1); our @ga = (1, 2);
+func cl() { %gh = (); return 5; } func ca() { @ga = (); return 5; }
+func main() int {
+ my $o = O::new(); my $f = func (@z) { return scalar(@z); }; my $m = "c";
+ say("1 " . $f->(%gh, cl())); %gh = (a => 1); say("2 " . $o->c(%gh, cl())); %gh = (a => 1); say("3 " . $o->$m(%gh, cl())); %gh = (a => 1);
+ say("4 " . $f->(@ga, ca())); @ga = (1, 2); say("5 " . $o->c(@ga, ca())); @ga = (1, 2); say("6 " . $o->$m(@ga, ca())); @ga = (1, 2);
+ say("7 " . $o->f(@ga, ca())); @ga = (1, 2); my $r = [1, 2]; say("8 " . $o->c(@{$r}, shift(@{$r}))); say("9 " . $o->c(@ga, @ga, length("x")));
+ return 0; }

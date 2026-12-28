@@ -3897,7 +3897,7 @@ func hold_self_unit(scalar $cg, scalar $n, int $t) int {
     if ($t == NODE_ASSIGN()) { return 1; }
     if ($t == NODE_CALL()) {
         my str $dn = "" . $n->{"name"};
-        if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef"
+        if ($dn eq "delete" || $dn eq "pop" || $dn eq "shift" || $dn eq "splice" || $dn eq "undef" || $dn eq "push" || $dn eq "unshift"
             || $dn eq "untie" || $dn eq "sys::release" || $dn eq "sys::free" || $dn eq "release" || $dn eq "free") {
             return 1;
         }
@@ -4109,7 +4109,15 @@ func hold_lw_target(scalar $n, int $ti) scalar {
         if ($wcn eq "push" || $wcn eq "unshift" || $wcn eq "pop" || $wcn eq "shift" || $wcn eq "splice") {
             my scalar $wca = $n->{"args"};
             if (reftype($wca) eq "ARRAY" && size($wca) > 0) { $wr = $wca->[0]; $any_sigil = 1; }
+        } elsif ($wcn eq "delete") {
+            my scalar $wcd = $n->{"args"};
+            if (reftype($wcd) eq "ARRAY" && size($wcd) > 0) { $wr = $wcd->[0]; }
         }
+    }
+    # `$h{k} = v` and delete($h{k}) change %h
+    if ($wr && reftype($wr) eq "HASH" && ($wr->{"type"} + 0) == NODE_HASH_ACCESS()) {
+        $wr = $wr->{"hash"};
+        $any_sigil = 1;
     }
     if ($wr && reftype($wr) eq "HASH" && defined($wr->{"type"}) && ($wr->{"type"} + 0) == NODE_VARIABLE()) {
         if ($any_sigil == 1 || ("" . $wr->{"sigil"}) eq "$") { return $wr; }
@@ -4365,6 +4373,34 @@ func hold_emits(scalar $cg, scalar $node) int {
 # right side and the subscript before it looks the container up). They are
 # evaluated into C temporaries first; the assignment is then generated with
 # those in their place. Returns 1 when it generated the statement.
+func hold_in_key(scalar $cg, scalar $n) int {
+    my str $rt = reftype($n);
+    if ($rt eq "HASH") {
+        if (($n->{"hold_lw"} + 0) == 1) { return 1; }
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_ANON_FUNC()) { return 0; }
+        if ($n->{"hold_need"}) { if (hold_emits($cg, $n) == 1) { return 1; } }
+        if (ast_leaf_plain($n, $t) == 1) { return 0; }
+        my array @ks_l = keys(%{$n});
+        my scalar $ks = \@ks_l;
+        my int $i = 0;
+        my int $c = size($ks);
+        while ($i < $c) {
+            my scalar $v = $n->{$ks->[$i]};
+            if (is_ref($v) == 1) { if (hold_in_key($cg, $v) == 1) { return 1; } }
+            $i = $i + 1;
+        }
+    } elsif ($rt eq "ARRAY") {
+        my int $j = 0;
+        my int $m = size($n);
+        while ($j < $m) {
+            if (hold_in_key($cg, $n->[$j]) == 1) { return 1; }
+            $j = $j + 1;
+        }
+    }
+    return 0;
+}
+
 func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) int {
     if ($expr->{"pre_busy"}) { return 0; }
     if ($cg->{"in_extern"}) { return 0; }
@@ -4399,9 +4435,13 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     # `$h{next()} = next()`); the value is then evaluated first, into a C
     # temporary. Everything else is generated as before.
     if ($pre_v == 0 && $val && reftype($val) eq "HASH" && $key && reftype($key) eq "HASH"
-        && hca_rhs_pure($cg, $key, 0) == 0 && hca_rhs_pure($cg, $val, 0) == 0) {
-        $pre_v = 1;
+        && hca_rhs_pure($cg, $val, 0) == 0) {
+        # (or when the right side can change what the subscript reads)
+        if (hca_rhs_pure($cg, $key, 0) == 0 || hold_in_key($cg, $key) == 1) { $pre_v = 1; }
     }
+    # `$q->{"n"}{"m"} = exists($q->{"n"})`: the chain creates $q->{"n"}, so a
+    # right side that looks at a whole container runs first
+    if ($pre_v == 0 && $val && reftype($val) eq "HASH" && autoviv_link_type($cont) == 1 && ast_looks_at_container($val) == 1) { $pre_v = 1; }
     # `$h{a()}{b()} = v`: the chain that names the container runs before
     # the last subscript (a() before b()).
     my str $cf = "ref";
@@ -4856,6 +4896,18 @@ func ast_collect_anon_var_refs(scalar $n, scalar $out_hash, int $inside_anon) vo
             }
             if ($type == NODE_REGEX_SUBST() && defined($n->{"replacement"})) {
                 ast_collect_regex_var_refs("" . $n->{"replacement"}, $out_hash);
+            }
+        } elsif ($type == NODE_DESTRUCTURE() && ($n->{"is_decl"} + 0) == 0) {
+            # ($x, $y) = LIST names its targets by text
+            my scalar $dvs = $n->{"vars"};
+            my int $dvc = $n->{"var_count"} + 0;
+            my int $dvi = 0;
+            while ($dvi < $dvc) {
+                my scalar $dv = $dvs->[$dvi];
+                $dvi = $dvi + 1;
+                if (!$dv) { next; }
+                my str $dvn = "" . $dv->{"name"};
+                if (length($dvn) > 0 && index($dvn, "::") < 0) { $out_hash->{escape_c_keyword($dvn)} = 1; }
             }
         } elsif ($type == NODE_LOCAL_DECL() && ($n->{"is_hash_elem"} + 0) == 1) {
             my str $lhvn = "" . $n->{"name"};
@@ -7150,6 +7202,16 @@ func emit_int_wrap_binop(scalar $cg, scalar $e) void {
     ord_close($cg);
 }
 
+# -3: an integer as 3 is (it was taken for a double, so `$n * ($i - -3)`
+# rounded above 2**53)
+func is_neg_int_lit(scalar $e) int {
+    if ($e->{"type"} != NODE_UNARY_OP() || "" . $e->{"op"} ne "-") { return 0; }
+    my scalar $o = $e->{"operand"};
+    if (!$o || $o->{"type"} != NODE_INT_LITERAL()) { return 0; }
+    if (int_lit_kind("" . $o->{"value"}) != 0) { return 0; }
+    return 1;
+}
+
 func emit_int_operand(scalar $cg, scalar $expr) void {
     if ($expr->{"ord_id"}) { if (ord_hoist($cg, $expr, 1) == 1) { return; } }
     if ($expr->{"ord_tmp_id"}) { if (ord_reuse($cg, $expr, 1) == 1) { return; } }
@@ -7258,6 +7320,8 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
                 emit($cg, ")");
             }
         }
+    } elsif (is_neg_int_lit($expr) == 1 && !$expr->{"as_bits"} && !$expr->{"as_count"}) {
+        emit($cg, "(-(int64_t)" . c_int64_lit("" . $expr->{"operand"}->{"value"}) . ")");
     } elsif ($type == NODE_UNARY_OP() && $expr->{"op"} eq "~" && $cg->{"has_overloads"} == 0) {
         bit_op_prepare($cg, $expr);
         emit($cg, "((int64_t)(~(uint64_t)(");
@@ -7463,7 +7527,7 @@ func expr_is_int_typed(scalar $cg, scalar $expr) int {
             }
             return bit_op_signed($cg, $expr);
         }
-        return 0;
+        return is_neg_int_lit($expr);
     }
     # Method calls: check inline accessor or devirtualized method return type
     if ($type == NODE_METHOD_CALL()) {
@@ -11092,9 +11156,113 @@ func ord_auto_ops(scalar $cg, scalar $e) scalar {
 # Open a region around the generation of $e when it is an operator, call
 # or list literal. Returns 1 when one was opened (the caller generates $e
 # and then calls ord_auto_close).
+# Can evaluating the expression read an array or an element?
+# Does the expression ask about a container as a whole (its keys, its size,
+# whether it has an element)? A plain element read does not count.
+func ast_looks_at_container(scalar $n) int {
+    my str $rt = reftype($n);
+    if ($rt eq "HASH") {
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_ANON_FUNC()) { return 0; }
+        if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+            my str $sg = "" . $n->{"sigil"};
+            if ($sg eq "@" || $sg eq "%") { return 1; }
+        }
+        if ($t == NODE_CALL()) {
+            my str $nm = "" . $n->{"name"};
+            if ($nm eq "exists" || $nm eq "defined" || $nm eq "ref" || $nm eq "is_ref") { return 1; }
+        }
+        if (ast_leaf_plain($n, $t) == 1) { return 0; }
+        my array @ks_l = keys(%{$n});
+        my scalar $ks = \@ks_l;
+        my int $i = 0;
+        my int $c = size($ks);
+        while ($i < $c) {
+            my str $kn = "" . $ks->[$i];
+            my scalar $v = $n->{$kn};
+            # (the container an element is read from is not looked at whole)
+            my int $el_cont = 0;
+            if (($t == NODE_SUBSCRIPT() && $kn eq "array") || ($t == NODE_HASH_ACCESS() && $kn eq "hash")) { $el_cont = 1; }
+            if (is_ref($v) == 1 && $el_cont == 0) {
+                if (ast_looks_at_container($v) == 1) { return 1; }
+            }
+            $i = $i + 1;
+        }
+    } elsif ($rt eq "ARRAY") {
+        my int $j = 0;
+        my int $m = size($n);
+        while ($j < $m) {
+            if (ast_looks_at_container($n->[$j]) == 1) { return 1; }
+            $j = $j + 1;
+        }
+    }
+    return 0;
+}
+
+func ast_reads_container(scalar $n) int {
+    my str $rt = reftype($n);
+    if ($rt eq "HASH") {
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_ANON_FUNC()) { return 0; }
+        if ($t == NODE_SUBSCRIPT() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_SCALAR() || $t == NODE_ARRAY_SLICE()) { return 1; }
+        if ($t == NODE_VARIABLE() && "" . $n->{"sigil"} eq "@") { return 1; }
+        if (ast_leaf_plain($n, $t) == 1) { return 0; }
+        my array @ks_l = keys(%{$n});
+        my scalar $ks = \@ks_l;
+        my int $i = 0;
+        my int $c = size($ks);
+        while ($i < $c) {
+            my scalar $v = $n->{$ks->[$i]};
+            if (is_ref($v) == 1) { if (ast_reads_container($v) == 1) { return 1; } }
+            $i = $i + 1;
+        }
+    } elsif ($rt eq "ARRAY") {
+        my int $j = 0;
+        my int $m = size($n);
+        while ($j < $m) {
+            if (ast_reads_container($n->[$j]) == 1) { return 1; }
+            $j = $j + 1;
+        }
+    }
+    return 0;
+}
+
+# push(@a, X, Y): X must not be in @a yet when Y is evaluated (`push(@a, 1,
+# $a[-1])`, `push(@a, 1, shift(@a))`). The items become one list then.
+func push_items_as_list(scalar $cg, scalar $e) void {
+    my int $n = $e->{"arg_count"} + 0;
+    if ($n < 3 || length("" . $e->{"sem_fn_key"}) > 0) { return; }
+    my str $name = "" . $e->{"name"};
+    if ($name ne "push" && $name ne "unshift") { return; }
+    my scalar $args = $e->{"args"};
+    my int $need = 0;
+    my int $i = 2;
+    while ($i < $n && $need == 0) {
+        my scalar $a = $args->[$i];
+        if (ord_is_const($a) == 0 && ($a->{"type"} != NODE_VARIABLE() || "" . $a->{"sigil"} ne "$")) {
+            if (hca_rhs_pure($cg, $a, 0) == 0 || ast_reads_container($a) == 1) { $need = 1; }
+        }
+        $i = $i + 1;
+    }
+    if ($need == 0) { return; }
+    my scalar $list = ast_new_anon_array();
+    $list->{"is_list"} = 1;
+    $i = 1;
+    while ($i < $n) {
+        ast_add_array_elem($list, $args->[$i]);
+        $i = $i + 1;
+    }
+    my array @two = ();
+    push(@two, $args->[0]);
+    push(@two, $list);
+    $e->{"args"} = \@two;
+    $e->{"arg_count"} = 2;
+}
+
 func ord_auto_open(scalar $cg, scalar $e) int {
     if ($e->{"ord_auto"}) { return 0; }
     if ($cg->{"in_extern"}) { return 0; }
+    if ($e->{"type"} == NODE_CALL()) { push_items_as_list($cg, $e); }
     my scalar $ops = ord_auto_ops($cg, $e);
     if (!$ops) { return 0; }
     $e->{"ord_auto"} = 1;
@@ -11129,6 +11297,18 @@ func ord_reuse(scalar $cg, scalar $expr, int $kind) int {
     return 0;
 }
 
+func ord_may_be_list(scalar $cg, scalar $e) int {
+    if (!$e) { return 0; }
+    if ($e->{"type"} == NODE_TERNARY()) {
+        if ($e->{"list_tern"}) { return 0; }
+        if (ord_may_be_list($cg, $e->{"true_expr"}) == 1) { return 1; }
+        return ord_may_be_list($cg, $e->{"false_expr"});
+    }
+    if (($e->{"uc_ctx"} + 0) != 1 && ($e->{"uc_ctx"} + 0) != 2) { return 0; }
+    if (cg_ucall_kind($cg, $e) == 0) { return 0; }
+    return 1;
+}
+
 func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my int $oid = $expr->{"ord_id"} + 0;
     if ($oid == 0) { return 0; }
@@ -11153,6 +11333,8 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my scalar $saved = $cg->{"output_sb"};
     $cg->{"output_sb"} = sb_new();
     my str $ctype = "StradaValue *";
+    my int $may_list = 0;
+    if ($kind == 0 && $slot <= ($reg->{"last"} + 0)) { $may_list = ord_may_be_list($cg, $expr); }
     if ($kind == 1) {
         $ctype = "int64_t ";
         emit_int_operand($cg, $expr);
@@ -11167,6 +11349,11 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     }
     my str $text = sb_to_string($cg->{"output_sb"});
     $cg->{"output_sb"} = $saved;
+    # what a call returned waits while a later operand runs: a list of its
+    # own, not the live array `return @{$self->{"items"}}` hands back
+    if ($may_list == 1) {
+        $text = "strada_ucall_snap(" . $text . ")";
+    }
     my str $name = "__o" . $oid . "_" . $slot;
     if ($sub > 0) { $name = $name . "s" . $sub; }
     my str $dprev = "";

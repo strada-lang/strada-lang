@@ -1990,6 +1990,9 @@ func gen_assign_node_variable(scalar $cg, scalar $expr, scalar $target, int $is_
         if ($oa_rt == NODE_CALL() && cg_ucall_kind($cg, $oa_rhs) == 0) {
             # a builtin's one value is a one-item list (as for `my @a`)
             emit($cg, "; __oa_val = " . list_result_take_name($oa_rhs) . "(__oa_val)");
+        } elsif ($oa_rt == NODE_METHOD_CALL() && cg_ucall_kind($cg, $oa_rhs) == 0) {
+            # a method that returns one value: a one-item list
+            emit($cg, "; __oa_val = strada_ucall_array(__oa_val)");
         }
         if ($is_void == 0) {
             emit($cg, "; __oa_val = strada_global_assign_cont_cstr(" . c_str_lit($arr_our_key) . ", __oa_val); strada_incref(__oa_val); __oa_val; })");
@@ -6272,6 +6275,13 @@ func tern_calls_as_lists(scalar $cg, scalar $n) void {
     if (tern_has_call($cg, $n) == 1) { sem_tern_as_lists($n); }
 }
 
+# C ? A : B as the whole input of map, sort, reverse ...: a list, also when
+# the branch is one value (a reference would be taken for the list itself)
+func tern_as_list_input(scalar $n) void {
+    if (is_valid_node($n) == 0 || $n->{"type"} != NODE_TERNARY() || $n->{"list_tern"}) { return; }
+    sem_tern_as_lists($n);
+}
+
 # How a list element flattens in list context (Perl semantics):
 #   0 = scalar/ref/unknown — push as ONE element (refs stay refs)
 #   1 = array value, BORROWED (an @array variable — its live elements)
@@ -6444,6 +6454,7 @@ func cg_ucall_kind(scalar $cg, scalar $n) int {
 
 func array_flatten_kind(scalar $cg, scalar $elem) int {
     my int $t = $elem->{"type"};
+    if (("" . $elem->{"sigil"}) eq "%" && hash_item_snap($elem) == 1) { return 2; }
     # `@x` as a list item beside an operand that changes @x in the same
     # statement (hold_lw: `(@x, do { push(@x, 3); 7 })`): its elements are
     # taken where it is written (Perl, the VM), not when the list is built.
@@ -6460,6 +6471,26 @@ func array_flatten_kind(scalar $cg, scalar $elem) int {
         $elem->{"in_parens"} = 0;
         my array @sn_el = ($sn_var);
         $elem->{"elements"} = \@sn_el;
+        $elem->{"element_count"} = 1;
+        $elem->{"hold_lw"} = 0;
+        $elem->{"hold_need"} = 0;
+        return 2;
+    }
+    # @{$r} beside an operand that can change the array: the same
+    if ($t == NODE_DEREF_SCALAR() && ($elem->{"hold_lw"} || $elem->{"hold_need"}) && ("" . $elem->{"sigil"}) eq "@" && !$elem->{"snap_done"}) {
+        my scalar $sd_var = ast_new_node(NODE_DEREF_SCALAR());
+        $sd_var->{"ref"} = $elem->{"ref"};
+        $sd_var->{"sigil"} = "@";
+        $sd_var->{"hold_need"} = $elem->{"hold_need"};
+        $sd_var->{"hold_lw"} = $elem->{"hold_lw"};
+        $sd_var->{"snap_done"} = 1;
+        $sd_var->{"line"} = $elem->{"line"};
+        $elem->{"type"} = NODE_ANON_ARRAY();
+        $elem->{"is_list"} = 1;
+        $elem->{"in_parens"} = 0;
+        $elem->{"ref"} = 0;
+        my array @sd_el = ($sd_var);
+        $elem->{"elements"} = \@sd_el;
         $elem->{"element_count"} = 1;
         $elem->{"hold_lw"} = 0;
         $elem->{"hold_need"} = 0;
@@ -7450,7 +7481,7 @@ func gen_expression_increment(scalar $cg, scalar $expr) void {
             }
             emit($cg, "int64_t __ii_idx = ");
             emit_int_operand($cg, $operand->{"index"});
-            emit($cg, "; if (__ii_idx < 0 && __ii_av) __ii_idx += (int64_t)strada_array_length(__ii_av); ");
+            emit($cg, "; if (__ii_idx < 0) __ii_idx = strada_av_norm_idx(__ii_av, __ii_idx); ");
             emit($cg, "StradaValue *__ii_old = __ii_av ? strada_array_get(__ii_av, __ii_idx) : NULL; ");
             emit($cg, "if (__ii_old) { strada_incref(__ii_old); ");
             if ($ii_push == 1) { emit($cg, "strada_cleanup_push(__ii_old); "); }
@@ -7614,6 +7645,9 @@ func bit_make_c(scalar $cg, scalar $expr) str {
 func gen_expression_call(scalar $cg, scalar $expr) void {
     my scalar $bi_outer = $cg->{"bi_call"};
     $cg->{"bi_call"} = $expr;
+    # `my @a = (uc(f()));`: the context is the builtin's, not f's (what
+    # stands in a list position is marked list_pos)
+    if (length("" . $expr->{"sem_fn_key"}) == 0) { $cg->{"call_context"} = 0; }
     gen_expression_call_in($cg, $expr);
     $cg->{"bi_call"} = $bi_outer;
 }
@@ -10944,7 +10978,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
     # reverse(...)) may be a call: it is read as a list, as a new array.
     if ($type == NODE_MAP() || $type == NODE_GREP() || $type == NODE_SORT()) {
         my scalar $li_src = $expr->{"array"};
-        tern_calls_as_lists($cg, $li_src);
+        tern_as_list_input($li_src);
         if ($li_src && !$li_src->{"uc_ctx"} && cg_ucall_kind($cg, $li_src) != 0) {
             $li_src->{"uc_ctx"} = 3;
             $li_src->{"uc_list"} = 1;
@@ -10962,7 +10996,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
             if ($lb_nm eq "reverse" && $lb_n > 1) { $lb_i = $lb_n; }
             while ($lb_args && $lb_i < $lb_n) {
                 my scalar $lb_a = $lb_args->[$lb_i];
-                tern_calls_as_lists($cg, $lb_a);
+                tern_as_list_input($lb_a);
                 if ($lb_a && !$lb_a->{"uc_ctx"} && cg_ucall_kind($cg, $lb_a) != 0) {
                     $lb_a->{"uc_ctx"} = 3;
                     $lb_a->{"uc_list"} = 1;

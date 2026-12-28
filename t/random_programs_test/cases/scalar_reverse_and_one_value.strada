@@ -1,0 +1,6 @@
+package Obj; func new() { return bless({}, "Obj"); } func ctx($s) { return core::wantarray() ? "L" : "S"; } func one($s) { return 5; } func lst($s) { return (1, 2); }
+package main;
+our @ga; our %gh;
+func cc() { return core::wantarray() ? "L" : "S"; }
+func main() int { my $o = Obj::new(); @ga = ($o->ctx()); say("1 " . join(",", @ga)); @ga = $o->one(); say("2 " . join(",", @ga)); @ga = $o->lst(); say("3 " . join(",", @ga)); @ga = cc(); say("4 " . join(",", @ga)); my @l; @l = $o->ctx(); say("5 " . join(",", @l)); my $f = func () { return cc(); }; @ga = $f->(); say("6 " . join(",", @ga)); my @m = $o->ctx(); say("7 " . join(",", @m)); my $r = []; @{$r} = $o->ctx(); say("8 " . join(",", @{$r})); my $g = func () { @l = $o->ctx(); return 1; }; $g->(); say("9 " . join(",", @l)); my $n = "ctx"; @ga = $o->$n(); say("10 " . join(",", @ga)); push(@ga, $o->ctx()); say("11 " . join(",", @ga)); local @ga = $o->ctx(); say("12 " . join(",", @ga));
+ my @a = ([7]); my $s = reverse(@a); say(length($s) > 8 ? "13 ok" : "13 " . $s); $s = reverse($a[0]); say(length($s) > 8 ? "14 ok" : "14 " . $s); $s = reverse(1, $a[0]); say(length($s) > 8 ? "15 ok" : "15 " . $s); return 0; }

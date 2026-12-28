@@ -197,3 +197,30 @@ printf 'use lib ".";\nuse Cb;\nfunc main() int { say(Cb::fmt(7)); return 0; }\n'
     [ "$(./mc)" = "<7>" ] || { echo "FAIL: fallback object printed: $(./mc)"; exit 1; }
 ) || exit 1
 echo "PASS strada --tcc -M falls back to the C compiler when tcc warns"
+
+# the --tcc link steps use the runtime's native code: without -fno-lto the
+# linker compiled the runtime's LTO bitcode again on every build
+mkdir -p "$MD/ccw"
+cat > "$MD/ccw/cclog" <<'XEOF'
+#!/bin/sh
+echo "$*" >> "$CCLOG_FILE"
+exec cc "$@"
+XEOF
+chmod +x "$MD/ccw/cclog"
+printf 'package Lt; func f() int { return 5; }\n' > "$MD/Lt.strada"
+printf 'func main() int { say("lt"); return 0; }\n' > "$MD/ltmain.strada"
+(
+    cd "$MD" || exit 1
+    export CCLOG_FILE="$MD/ccw/log" CC="$MD/ccw/cclog"
+    for what in "ltmain.strada -o ltm" "--shared Lt.strada -o Lt.so"; do
+        : > "$CCLOG_FILE"
+        # shellcheck disable=SC2086
+        "$STRADA" --tcc $what > lt.log 2>&1 || { echo "FAIL: strada --tcc $what"; cat lt.log; exit 1; }
+        out="${what##* }"
+        link="$(grep -- "-o [^ ]*$out" "$CCLOG_FILE" | grep -v -- ' -c ' | tail -1)"
+        [ -n "$link" ] || { echo "FAIL: no link command logged for --tcc $what"; cat "$CCLOG_FILE"; exit 1; }
+        case " $link " in *" -fno-lto "*) ;; *) echo "FAIL: --tcc link without -fno-lto: $link"; exit 1;; esac
+    done
+    [ "$(./ltm)" = "lt" ] || { echo "FAIL: --tcc program printed: $(./ltm)"; exit 1; }
+) || exit 1
+echo "PASS strada --tcc links the runtime's native code"

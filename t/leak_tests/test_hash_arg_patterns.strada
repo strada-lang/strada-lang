@@ -211,9 +211,9 @@ func main() int {
     while ($i < $iterations) {
         my hash %f = ();
         $f{"arr"} = [1, 2, 3];
-        # list context: the array ref's elements reversed (scalar context
-        # would join them into a reversed string, as in Perl)
-        my array @rev = reverse($f{"arr"});
+        # (reverse($f{"arr"}) is a list of one reference, as in Perl)
+        my array @one = reverse($f{"arr"});
+        my array @rev = reverse(@{$one[0]});
         if ($rev[0] != 3 || $rev[2] != 1) {
             say("    FAIL: reverse");
             return 1;

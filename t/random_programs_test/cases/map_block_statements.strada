@@ -1,0 +1,4 @@
+package main;
+func ctx() { return core::wantarray() ? "L" : "S"; } func j(@x) { return join(",", @x); } func o($x) { return $x; }
+func main() int { my @b = (scalar(ctx())); say("1 " . j(@b)); @b = (scalar(ctx()), 1); say("2 " . j(@b)); say("3 " . j(scalar(ctx()))); my $r = [scalar(ctx())]; say("4 " . j(@{$r})); push(@b, scalar(ctx())); say("5 " . j(@b)); my @c = scalar(ctx()); say("6 " . j(@c)); foreach my $x (scalar(ctx())) { say("7 " . $x); } my ($p) = scalar(ctx()); say("8 " . $p); my @d = (o(scalar(ctx()))); say("9 " . j(@d)); my @e = (ctx() . "x"); say("10 " . j(@e)); my @f = (uc(ctx())); say("11 " . j(@f)); my @g = (1 ? scalar(ctx()) : 0); say("12 " . j(@g)); my @h = (length(ctx()) . ctx()); say("13 " . j(@h)); my %k = (a => scalar(ctx())); say("14 " . $k{"a"}); my @i = map { scalar(ctx()); } (1); say("15 " . j(@i)); my @m = (-e "/nonexist" || ctx()); say("16 " . j(@m)); my ($q, $s) = (scalar(ctx()), ctx()); say("17 " . $q . $s);
+ return 0; }

@@ -1,7 +1,6 @@
 # EXPECT: x3|cdab|dcba|5|qzyx|onm|eq|cd,ab|ba|3,2,1|12|abc
 # reverse() follows Perl's context: in list context it reverses the list (a
-# single string or object is a one-element list, returned as is; an array or
-# array ref is reversed), in scalar context it joins the list and reverses the
+# single string, object or reference is a one-element list, returned as is), in scalar context it joins the list and reverses the
 # string. Compiled code reversed a single argument as a string in every
 # context and did not join in scalar context; the VM returned an array ref
 # everywhere, and its say(@a) / say(LIST-call) printed the array ref.
@@ -29,7 +28,7 @@ func main() int {
     push(@out, join(",", reverse(@a)));
     push(@out, scalar(reverse("ab")));
     my $ar = [1, 2, 3];
-    push(@out, join(",", reverse($ar)));
+    push(@out, join(",", reverse(@{$ar})) . (ref((reverse($ar))[0]) eq "ARRAY" ? "" : "not one item"));
     my @two = (1, 2);
     push(@out, join("", @two));
     push(@out, first_arg(reverse("abc")));

@@ -7,7 +7,8 @@
 # Builds the runtime with ASan + UBSan (pools off in the programs:
 # `stradac --no-pool`, or the pools hide a freed value), generates the
 # programs, runs each one, and prints the cases that are not clean. A case is
-# clean when it exits 0 with no sanitizer report. The six *_h_each_* cases
+# clean when it exits 0 with no sanitizer report, or ends in the error for a
+# store into something that is no container. The six *_h_each_* cases
 # loop forever by construction (the handler refills the hash that `each`
 # walks) and are reported as RC124.
 #
@@ -41,6 +42,9 @@ one() {
     ASAN_OPTIONS=detect_leaks=0 timeout 20 "$b.bin" > "$b.out" 2> "$b.err"; rc=$?
     if grep -q "ERROR: AddressSanitizer\|runtime error" "$b.err"; then
         echo "$n ASAN $(grep -m1 'ERROR: Addr\|runtime error' "$b.err" | sed 's/.*AddressSanitizer: //' | cut -c1-40) @$(grep -m1 -o ' in [a-zA-Z_0-9]* ' "$b.err")"
+    elif [ $rc -eq 1 ] && grep -q "^Uncaught exception: \(Can't use string (.*) as an\? [A-Z]* ref\|Not an\? [A-Z]* reference\)" "$b.err"; then
+        # the operand left a string where the statement needs a container
+        echo "$n ok (not a container)"
     elif [ $rc -ne 0 ]; then
         echo "$n RC$rc $(tail -1 "$b.err" | cut -c1-80)"
     else

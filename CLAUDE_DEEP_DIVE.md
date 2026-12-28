@@ -4524,3 +4524,22 @@ CLAUDE.md "Twenty-second commit" lists the changes. What to keep in mind:
   `\%{$r}` is `$r`'s container, not a new variable.
 - **`finally` and leaving a try**: `emit_try_unwind_to` is the only place that
   unwinds; a new way of leaving a block must call it.
+
+## Lists and operands: rules from random-program testing (2026-12-28)
+
+CLAUDE.md "Random-program testing" lists the changes.
+
+- A list operand that stands before one with effects is copied where it is
+  written. Compiled: `ord_may_be_list` decides that a hoisted operand goes
+  through `strada_ucall_snap` (one type check; a copy only when the value is a
+  returned list somebody else also holds). `hold_lw_target` must know every
+  form that changes a container.
+- `ast_args_snap` copies `@a` / `%h` arguments only when a later argument may
+  change variables (`ast_may_change`). A new expression form with effects
+  belongs there and in `ast_looks_at_container`'s walk.
+- `ast_is_item_builtin` (AST.strada) and `vm_is_item_builtin` are one list: the
+  builtins whose result is one item even when it is an array (`shift`, `pop`,
+  `delete`, ...).
+- VM: ask `vm_array_flatten_kind` BEFORE compiling an expression; it marks the
+  node. Whoever asked reads the raw result (`BUILTIN_UCALL_ITEM` /
+  `_ARRAY`); `compile_expr_in_ctx` is for input that nobody else checks.

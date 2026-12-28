@@ -1,0 +1,42 @@
+# The code paths added for the finds of random-program testing, each with a
+# throw from every place that can throw.
+package Obj;
+func new($v) { my $s = { v => $v }; return bless($s, "Obj"); }
+func cnt($s, @x) { return scalar(@x); }
+package main;
+our %gh = (a => "x" . 1); our @ga = ("p" . 1, "q" . 2); our $gs = "s" . 1;
+func lst(@x) { return @x; }
+func one($x) { return $x; }
+func aref(@x) { return [@x]; }
+func boom($v) { if ($v > 0) { die("boom " . $v . "\n"); } return "b" . $v; }
+func clr() { @ga = ("n" . 1); %gh = (z => "n" . 2); return "c" . 1; }
+func deep(int $n) { local $gs = "d" . $n; if ($n == 0) { return $gs; } return deep($n - 1); }
+func stop(int $n) { local $gs = "d" . $n; if ($n == 0) { die("end " . $gs); } return stop($n - 1); }
+func round(int $t) void {
+    my $r = ["r" . 1, "r" . 2]; my $q = { a => "q" . 1 }; my %h = (a => "h" . 1, b => "h" . 2); my @a = ("a" . 1, "a" . 2); my $o = Obj::new("v" . 1);
+    try { my @l = (lst("i" . 1, "i" . 2), boom($t == 1 ? 1 : 0), one("j" . 1)); } catch ($e) { }
+    try { my @l = (@ga, clr(), boom($t == 2 ? 1 : 0)); } catch ($e) { }
+    try { my @l = (%gh, clr(), boom($t == 3 ? 1 : 0)); } catch ($e) { }
+    try { my %v = (%h, "k" => delete($h{"b"}), "m" => boom($t == 4 ? 1 : 0)); } catch ($e) { }
+    try { push(@a, @a, "x" . 1, boom($t == 5 ? 1 : 0), scalar(@a)); } catch ($e) { }
+    try { @{$r}[0, 1] = lst("n" . 1, boom($t == 6 ? 1 : 0)); } catch ($e) { }
+    try { @{$q->{"n"}}{"a", "b"} = (one("n" . 1), boom($t == 7 ? 1 : 0)); } catch ($e) { }
+    try { @gh{"a", "b"} = (aref("n" . 1), boom($t == 8 ? 1 : 0)); } catch ($e) { }
+    try { $q->{"m"}{"k"} = { %{$q}, "z" => boom($t == 9 ? 1 : 0) }; } catch ($e) { }
+    try { $q->{"w"} //= (one("n" . 1), boom($t == 10 ? 1 : 0))[-1]; } catch ($e) { }
+    try { my ($x, $y) = ("x" . 1, "y" . 1); my $f = func () { ($x, $y) = ("x" . 2, boom($t == 11 ? 1 : 0)); return 1; }; $f->(); } catch ($e) { }
+    try { my $n = $o->cnt(@ga, clr(), boom($t == 12 ? 1 : 0)); } catch ($e) { }
+    try { splice(@a, -20, 1, "x" . 1); } catch ($e) { }
+    try { $a[-20] = "x" . 1; } catch ($e) { }
+    try { $a[-20] .= "x" . 1; } catch ($e) { }
+    try { foreach my $z ({ %h, "k" => "v" . 1 }) { my @w = $z; my ($m) = { %h }; } } catch ($e) { }
+    try { my $s = reverse($r); my $s2 = scalar(reverse($r)); my $n = scalar(uc("abc")); my @l = lst($t ? (do { my @z = ("z" . 1); @z; }) : ()); } catch ($e) { }
+}
+func main() int {
+    core::set_recursion_limit(5000);
+    for (my int $t = 0; $t < 13; $t++) { round($t); }
+    my $d = deep(1000);
+    try { stop(900); } catch ($e) { }
+    say($gs);
+    return 0;
+}

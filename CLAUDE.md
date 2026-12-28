@@ -5570,6 +5570,38 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     errors.
   - Metadata: `func:` field 8 `w` says that a function uses `wantarray`.
 
+- **Random-program testing (2026-12-28)**. `t/random_programs_test/`
+  (README.md there): `gen.py` writes the same random program in Strada and in
+  Perl, `run.py` compares compiled code, the VM with and without the JIT, and
+  Perl, `reduce.py` cuts a find down. Run it over a seed range nobody used yet
+  after a change to operand order, contexts or list building. The suite runs
+  the reduced finds (`cases/`) and a small fixed sample. What it changed:
+  - **Operands that are lists keep the elements they had where they are
+    written**: `(lst(...), f())`, `(@{$r}, f())`, `(%h, delete($h{k}))`,
+    `$o->m(@a, f())`. `strada_ucall_snap` (a returned list),
+    `hash_item_snap`, `push_items_as_list`; `ast_args_snap` (AST.strada, both
+    backends) for method, closure and SUPER arguments.
+  - **The right side of a slice assignment is a list** (`al_as_list`): a call
+    runs in list context, one reference is one item. `@{$r}[..] = ` and
+    `@{$q->{n}}{..} = ` create the container.
+  - **The right side of `||=`, `//=`, `.=`, `+=` and `$$p =` is one value**
+    (`$x //= @a` stored the array).
+  - **`$q->{n}{m} = EXPR` runs EXPR before it creates `$q->{n}`** when EXPR
+    looks at a whole container (`ast_looks_at_container`, VM
+    `vm_looks_at_container`).
+  - **A closure that only assigns a captured variable through
+    `($x, $y) = LIST` shares it** (compiled: it had a copy).
+  - `scalar(BUILTIN(...))` of a builtin with one value was 0 compiled
+    (`scalar(length($s))`). `reverse(ONE VALUE)` in a list is that value; read
+    as one value, a reference's text reversed.
+  - `$a[-9] = v` and `splice` before the start of the array are errors on
+    every path ("Modification of non-creatable array value attempted").
+  - VM: a `?:` in a list compiles its branches raw (`compile_expr`, never
+    `compile_expr_in_ctx`) and the consumer looks at the result; claimed twice
+    it was wrapped twice.
+  - `X if COND;` and the other statement modifiers work inside map / grep
+    blocks. `local` has no limit of 256 values.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

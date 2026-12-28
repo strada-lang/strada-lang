@@ -12018,6 +12018,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
              * says so: an array a `return $ref` hands back looks the same. */
             VMValue rv = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             int kind = argc >= 2 ? (int)vm_to_int(args[1]) : 1;
+            int ret_live = kind & 32;   /* VM_RET_LIVE (vm_compiler.c) */
+            kind &= 31;
             if (kind == 10) { SP_PUSH(VM_MAKE_INT(frame->call_context != 0)); break; }
             if (frame->call_context == 3) {   /* vm_foreign_call */
                 SP_PUSH(kind == 8 ? VM_UNDEF_VAL : vm_val_copy(rv));
@@ -12047,13 +12049,19 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     rv = kv ? VM_MAKE_PTR(kv) : VM_MAKE_PTR(vm_array_new(1));
                     is_arr = 1;
                 }
+                if (is_arr && ret_live && VM_IS_UNDEF(VM_AS_ARRAY(rv)->tied_obj)) {
+                    VMArray *la = VM_AS_ARRAY(rv);
+                    VMArray *lc = vm_array_new(la->size > 0 ? la->size : 1);
+                    for (int li = 0; li < la->size; li++) vm_array_push(lc, vm_val_copy(la->items[li]));
+                    rv = VM_MAKE_PTR(lc);
+                }
                 if (is_arr) { vm->list_ret = rv; vm->list_ret_set = 1; }
                 SP_PUSH(vm_val_copy(rv));
                 break;
             }
             if (is_arr) {
                 VMArray *ra = VM_AS_ARRAY(rv);
-                if (kind == 2 && argc >= 3 && !VM_IS_UNDEF(args[2])) SP_PUSH(vm_val_copy(args[2]));   /* (a, @b): scalar(@b) */
+                if (kind == 2 && argc >= 3) SP_PUSH(vm_val_copy(args[2]));   /* (a, @b): scalar(@b) */
                 else if (kind == 2) SP_PUSH(ra->size > 0 ? vm_val_copy(ra->items[ra->size - 1]) : VM_UNDEF_VAL);
                 else SP_PUSH(VM_MAKE_INT(ra->size));
             } else if (kind == 3 && is_hash) {
@@ -12655,23 +12663,24 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_REV_JOINSTR: {
-            /* args[0]: the flattened argument list. A single unblessed array
-             * argument (the Strada `reverse($aref)` idiom) contributes its
-             * elements. Each element is stringified (honouring "" overloads),
+            /* args[0]: the flattened argument list. Each element is stringified (honouring "" overloads),
              * the pieces are joined, and the string is reversed by the
              * runtime (codepoint-aware, like the compiled backend). */
             VMArray *rl = (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) ? VM_AS_ARRAY(args[0]) : NULL;
-            if (rl && rl->size == 1 && VM_IS_PTR(rl->items[0]) && VM_PTR_TYPE(rl->items[0]) == VM_OBJ_ARRAY &&
-                vm_obj_class_name(rl->items[0]) == NULL) {
-                rl = VM_AS_ARRAY(rl->items[0]);
-            }
             StradaValue *acc = strada_new_str("");
             vm->stack_top = sp;
             vm->gc_pause++;
             for (int ri = 0; rl && ri < rl->size; ri++) {
                 VMValue piece = vm_stringify_ov(vm, rl->items[ri]);
                 if (vm->has_pending_exc) break;
-                StradaValue *psv = vm_to_sv(piece);
+                StradaValue *psv;
+                if (VM_IS_PTR(piece) && VM_PTR_TYPE(piece) != VM_OBJ_STR && VM_PTR_TYPE(piece) != VM_OBJ_STRBUF) {
+                    /* a reference is its text */
+                    char pb[512];
+                    psv = strada_new_str(vm_to_cstr(piece, pb, sizeof(pb)));
+                } else {
+                    psv = vm_to_sv(piece);
+                }
                 acc = strada_concat_inplace(acc, psv);
                 strada_decref(psv);
             }
@@ -13366,8 +13375,16 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     repl_count = argc - 3;
                     repl_items = &args[3];
                 }
-                if (offset < 0) offset = arr->size + offset;
-                if (offset < 0) offset = 0;
+                if (offset < 0) {
+                    if (arr->size + offset < 0) {
+                        char sm[128];
+                        snprintf(sm, sizeof(sm), "Modification of non-creatable array value attempted, subscript %lld", (long long)offset);
+                        if (snap && snap != snap_buf) free(snap);
+                        throw_exc = vm_str(sm);
+                        goto L_builtin_throw_exc;
+                    }
+                    offset = arr->size + offset;
+                }
                 if (offset > arr->size) offset = arr->size;
                 if (!has_len) length = arr->size - offset;
                 if (length < 0) {
@@ -17961,7 +17978,16 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                     break;
                 }
             }
-            vm_array_set(a, vm_to_int(idx), val);
+            int64_t si = vm_to_int(idx);
+            if (__builtin_expect(si < 0 && si + (int64_t)a->size < 0, 0)) {
+                char sm[128];
+                snprintf(sm, sizeof(sm), "Modification of non-creatable array value attempted, subscript %lld", (long long)si);
+                vm->stack_top = sp;
+                vm->pending_exc = vm_str(sm);
+                vm->has_pending_exc = 1;
+                return VM_JIT_EXC;
+            }
+            vm_array_set(a, si, val);
         }
         break;
     }

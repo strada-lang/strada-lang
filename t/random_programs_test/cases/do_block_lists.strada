@@ -1,0 +1,19 @@
+package main;
+func d($v) { if (!defined($v)) { return "u"; } my $r = ref($v); if ($r eq "ARRAY") { return "[" . join(",", map { d($_); } @{$v}) . "]"; } if ($r eq "HASH") { return "{" . join(",", map { $_ . "=" . d($v->{$_}); } sort(keys(%{$v}))) . "}"; } return "" . $v; }
+func aref(@x) { return [@x]; }
+func one($x) { return $x; }
+func lst(@x) { return @x; }
+func main() int {
+ my $x = 4; my $y; my @b; my $r = [7, 8]; my $c = 1;
+ $y = aref(lst(($c ? ((do { my @z = (0); push(@z, 9); @z; })) : ()), 7)); say("1 " . d($y));
+ $y = aref(($c ? (do { my @z = (0, 9); @z; }) : ()), 7); say("2 " . d($y));
+ $y = [($c ? (do { my @z = (0, 9); @z; }) : ()), 7]; say("3 " . d($y));
+ $y = [($c ? (do { 5; }) : ()), 7]; say("4 " . d($y));
+ { my $v2 = aref(1, 7); my $z = func () { push(@b, one($v2)); return $v2; }; $y = $z->(); $v2 = 3; } say("5 " . d($y) . d(\@b));
+ { my $v2 = aref(1, 7); my $z = func () { $r->[1] = one($v2); return $v2; }; $y = $z->(); $v2 = 3; say("6 " . d($y) . d($r)); $y = $z->(); say("7 " . d($y) . d($r)); }
+ { my $v2 = aref(1, 7); my $z = func () { $r->[1] = (func (@k) { return $k[0]; })->(one($v2)); return $v2; }; $y = $z->(); $v2 = 3; say("8 " . d($y) . d($r)); }
+ { my $v2 = aref(1, 7); my $z = func () { push(@b, $_) for (one(($r->[1] = (do { my $z = (func (@k) { return 1; })->(one($v2)); $z; }))), @{$r}); return $v2; }; $y = $z->(); $v2 = 3; say("9 " . d($y) . d($r)); }
+ { my $v2 = aref(1, 7); my $z = func () { my $z = 1; $z; $x = $z; return $v2; }; $y = $z->(); say("10 " . d($y) . d($x)); }
+ { my $v2 = aref(1, 7); my $z = func () { $x = do { my $z = 6; $z; }; return $v2; }; $y = $z->(); say("11 " . d($y) . d($x)); }
+ { my $v2 = aref(1, 7); my $z = func () { $x = (do { my $z = (func (@k) { return 1; })->(one($v2)); $z; }); return $v2; }; $y = $z->(); say("12 " . d($y) . d($x)); }
+ return 0; }

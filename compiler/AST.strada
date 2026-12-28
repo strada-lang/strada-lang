@@ -1281,6 +1281,16 @@ func al_map(scalar $block, scalar $list, int $is_grep) scalar {
     return al_block_list($blk, "__mr");
 }
 
+# The right side of a slice assignment is a list: a call is made in list
+# context, a reference is one item.
+func al_as_list(scalar $value) scalar {
+    if ($value->{"type"} == NODE_ANON_ARRAY() && $value->{"is_list"}) { return $value; }
+    my scalar $vl = ast_new_anon_array();
+    $vl->{"is_list"} = 1;
+    ast_add_array_elem($vl, $value);
+    return $vl;
+}
+
 # @a[LIST] = V, @h{LIST} = V where LIST is not all single values: the keys
 # are a list like any other (`@h{@k} = @v`). 0 for the other slices.
 func al_slice_assign(scalar $target, scalar $value) scalar {
@@ -1295,19 +1305,40 @@ func al_slice_assign(scalar $target, scalar $value) scalar {
         if (ast_one_item($items->[$i]) == 0 && ($hs == 1 || ($items->[$i]->{"type"} + 0) != NODE_RANGE())) { $listy = 1; }
         $i = $i + 1;
     }
+    my scalar $src = $target->{"source"};
+    # @{REF}[..]: through element stores, which create a missing container
+    if (($src->{"type"} + 0) == NODE_DEREF_SCALAR()) { $listy = 1; }
     if ($listy == 0 && !$value->{"is_empty_list"}) { return 0; }
     my scalar $blk = ast_new_block();
-    my scalar $vl = ast_new_anon_array();
-    $vl->{"is_list"} = 1;
-    ast_add_array_elem($vl, $value);
-    al_my($blk, "__sv", "@", $vl);
-    my scalar $src = $target->{"source"};
+    al_my($blk, "__sv", "@", al_as_list($value));
     my scalar $ref = 0;
     if (($src->{"type"} + 0) == NODE_DEREF_SCALAR()) {
         $ref = $src->{"ref"};
         if (al_pure_ref($ref) == 0) {
             al_my($blk, "__sc", "$", $ref);
             $ref = al_var("__sc");
+        }
+    }
+    if ($ref && $n > 0 && $n <= 8) {
+        my int $plain = 1;
+        $i = 0;
+        while ($i < $n) {
+            my int $pt = $items->[$i]->{"type"} + 0;
+            if ($pt != NODE_INT_LITERAL() && $pt != NODE_STR_LITERAL() && ($pt != NODE_VARIABLE() || "" . $items->[$i]->{"sigil"} ne "$")) { $plain = 0; }
+            $i = $i + 1;
+        }
+        if ($plain == 1) {
+            # one store per subscript
+            $i = 0;
+            while ($i < $n) {
+                my scalar $sv = ast_new_subscript(ast_new_variable("__sv", "@"), ast_new_int_literal($i));
+                my scalar $pe = 0;
+                if ($hs == 1) { $pe = ast_new_deref_hash(al_copy($ref), $items->[$i]); } else { $pe = ast_new_deref_array(al_copy($ref), $items->[$i]); }
+                al_stmt($blk, ast_new_assign("=", $pe, $sv));
+                $i = $i + 1;
+            }
+            al_stmt($blk, ast_new_int_literal($n));
+            return ast_new_do_expr($blk);
         }
     }
     my scalar $kl = ast_new_anon_array();
@@ -1425,6 +1456,7 @@ func ast_new_foreach_stmt(scalar $var_decl, str $var_name, scalar $array_expr, s
         if ($fe_kind == NODE_REGEX_MATCH()) { $fe_scalar = 1; }
         # undef, and a builtin that gives one value (which may be undef)
         if ($fe_kind == NODE_UNDEF()) { $fe_scalar = 1; }
+        if (ast_do_one_ref($array_expr) == 1) { $fe_scalar = 1; }
         if ($fe_kind == NODE_CALL() && builtin_max_args("" . $array_expr->{"name"}) > 0 && builtin_gives_list("" . $array_expr->{"name"}) == 0) { $fe_scalar = 1; }
         if ($fe_scalar == 1) {
             my scalar $fe_list = ast_new_anon_array();
@@ -1885,6 +1917,76 @@ func builtin_takes_values(str $name) int {
     return 1;
 }
 
+# f(C ? do { ...; @z } : ()): a do block in a branch gives its list
+func ast_tern_do_lists(scalar $n) void {
+    if (!$n || $n->{"type"} != NODE_TERNARY()) { return; }
+    my scalar $dt = $n->{"true_expr"};
+    my scalar $df = $n->{"false_expr"};
+    if ($dt && $dt->{"type"} == NODE_DO_EXPR()) { $n->{"true_expr"} = ast_list_item($dt); }
+    if ($df && $df->{"type"} == NODE_DO_EXPR()) { $n->{"false_expr"} = ast_list_item($df); }
+    ast_tern_do_lists($dt);
+    ast_tern_do_lists($df);
+}
+
+# Can evaluating the expression run code that changes a variable?
+func ast_may_change(scalar $n, int $depth) int {
+    my str $mt = reftype($n);
+    if ($mt eq "ARRAY") {
+        my int $ai = 0;
+        while ($ai < size($n)) {
+            if (ast_may_change($n->[$ai], $depth + 1) == 1) { return 1; }
+            $ai = $ai + 1;
+        }
+        return 0;
+    }
+    if ($mt ne "HASH" || !defined($n->{"type"})) { return 0; }
+    if ($depth > 200) { return 1; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_ANON_FUNC()) { return 0; }
+    if ($t == NODE_METHOD_CALL() || $t == NODE_CLOSURE_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL()
+        || $t == NODE_ASSIGN() || $t == NODE_INCREMENT() || $t == NODE_DO_EXPR()) { return 1; }
+    if ($t == NODE_CALL()) {
+        my str $cn = "" . $n->{"name"};
+        if ($cn eq "push" || $cn eq "pop" || $cn eq "shift" || $cn eq "unshift" || $cn eq "splice" || $cn eq "delete") { return 1; }
+        if (builtin_max_args($cn) == 0 && ctx_builtin_ns($cn) == 0) { return 1; }
+    }
+    my array @mk = keys(%{$n});
+    my int $i = 0;
+    my scalar $mks = \@mk;
+    my int $c = size($mks);
+    while ($i < $c) {
+        my scalar $v = $n->{$mks->[$i]};
+        if (is_ref($v) == 1) { if (ast_may_change($v, $depth + 1) == 1) { return 1; } }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+# $o->m(@a, f()): a method or closure call hands its containers over whole
+# and spreads them when it runs. When a later argument can change them, they
+# are read where they are written (Perl): `(@a)`, a list of its own.
+func ast_args_snap(scalar $call, scalar $arg) void {
+    my scalar $as = $call->{"args"};
+    my int $n = $call->{"arg_count"} + 0;
+    my int $i = 0;
+    my int $asked = 0;
+    while ($i < $n) {
+        my scalar $a = $as->[$i];
+        if ($a && ($a->{"type"} == NODE_VARIABLE() || $a->{"type"} == NODE_DEREF_SCALAR())
+            && ("" . $a->{"sigil"} eq "@" || "" . $a->{"sigil"} eq "%")) {
+            if ($asked == 0) {
+                $asked = 1;
+                if (ast_may_change($arg, 0) == 0) { return; }
+            }
+            my scalar $l = ast_new_anon_array();
+            $l->{"is_list"} = 1;
+            ast_add_array_elem($l, $a);
+            $as->[$i] = $l;
+        }
+        $i = $i + 1;
+    }
+}
+
 func ast_add_arg(scalar $call, scalar $arg) void {
     my scalar $args = $call->{"args"};
     # a list-taking builtin or a user function takes (X) x N as a list
@@ -1903,6 +2005,8 @@ func ast_add_arg(scalar $call, scalar $arg) void {
             } elsif ($la_from < 0 && $la_t == NODE_DO_EXPR() && builtin_max_args($la_n) == 0 && ctx_builtin_ns($la_n) == 0 && $la_n ne "scalar") {
                 # a user function's arguments are one flat list
                 $arg = ast_list_item($arg);
+            } elsif ($la_from < 0 && $la_t == NODE_TERNARY() && builtin_max_args($la_n) == 0 && ctx_builtin_ns($la_n) == 0 && $la_n ne "scalar") {
+                ast_tern_do_lists($arg);
             }
         }
     }
@@ -1948,6 +2052,10 @@ func ast_add_arg(scalar $call, scalar $arg) void {
         my str $ca_name = "" . $call->{"name"};
         if ($ca_name eq "int" || $ca_name eq "num" || $ca_name eq "abs" || $ca_name eq "chr" || substr($ca_name, 0, 6) eq "math::"
             || (index(" substr substr_bytes index rindex ", " " . $ca_name . " ") >= 0 && ($call->{"arg_count"} + 0) > 0)) { $arg = ast_count_operand($arg); }
+    }
+    if (($call->{"arg_count"} + 0) > 0) {
+        my int $sn_t = $call->{"type"};
+        if ($sn_t == NODE_METHOD_CALL() || $sn_t == NODE_CLOSURE_CALL() || $sn_t == NODE_DYN_METHOD_CALL() || $sn_t == NODE_SUPER_CALL()) { ast_args_snap($call, $arg); }
     }
     push($args, $arg);
     $call->{"arg_count"} = $call->{"arg_count"} + 1;
@@ -2161,6 +2269,9 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
         if ($op eq "=" && ($na_t == NODE_ARRAY_SLICE() || $na_t == NODE_HASH_SLICE())) {
             my scalar $na_s = al_slice_assign($target, $value);
             if ($na_s) { return $na_s; }
+            if (($value->{"type"} != NODE_VARIABLE() && $value->{"type"} != NODE_DEREF_SCALAR()) || "" . $value->{"sigil"} ne "@") {
+                $value = al_as_list($value);
+            }
         }
         if ($op ne "=" && $na_t == NODE_CALL() && "" . $target->{"name"} eq "substr" && ($target->{"arg_count"} + 0) >= 2) {
             return al_substr_op($target, $op, $value, 0);
@@ -2171,7 +2282,10 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
     $node->{"target"} = $target;
     $node->{"value"} = $value;
     if ($op ne "=" && $target && "" . $target->{"sigil"} ne "@" && "" . $target->{"sigil"} ne "%") {
-        $value = ast_count_operand($value);
+        # the right side is one value: of a list its last item, of an array
+        # its count
+        ast_slice_scalar($value);
+        $value = ast_num_operand(ast_scalar_ctx_value(ast_count_operand($value)));
         $node->{"value"} = $value;
     }
     if ($op eq "+=" || $op eq "-=" || $op eq "*=" || $op eq "/=" || $op eq "%=" || $op eq "**=") {
@@ -2185,8 +2299,15 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
                 ast_mark_container_undef($value);
             }
             if (($asg_tt == NODE_VARIABLE() && $target->{"sigil"} eq "$") || $asg_tt == NODE_SUBSCRIPT()
-                || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()) {
+                || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()
+                || ($asg_tt == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq "$")) {
                 $node->{"value"} = ast_scalar_ctx_value($node->{"value"});
+            }
+            if ($asg_tt == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq "$") {
+                # $$p = @a / keys(%h) / @a[0, 1] (Semantic and the VM do it
+                # for the other targets)
+                ast_slice_scalar($node->{"value"});
+                $node->{"value"} = ast_num_operand($node->{"value"});
             }
             if (($asg_tt == NODE_VARIABLE() || $asg_tt == NODE_DEREF_SCALAR()) && $target->{"sigil"} eq "%") {
                 $node->{"value"} = ast_hash_one_value($node->{"value"});
@@ -2720,15 +2841,43 @@ func ast_new_readline(str $varname) scalar {
 # is_decl is 1 if this is a declaration (has 'my'), 0 for plain assignment
 # var_count is passed explicitly to avoid bootstrap compiler limitations
 # my @a = [1, 2]: one element, the reference (Perl; it copied the items)
+# (and my @a = shift(@list): the item itself, a reference too)
 func ast_array_one_value(scalar $v) scalar {
     if (!$v) { return $v; }
     if ($v->{"type"} == NODE_READLINE()) { return $v; }
     $v = ast_list_item($v);
-    if ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"}) { return $v; }
+    if ($v->{"type"} != NODE_UNDEF() && ast_is_item_builtin($v) == 0 && ast_do_one_ref($v) == 0 && ($v->{"type"} != NODE_ANON_ARRAY() || $v->{"is_list"} || $v->{"is_pair"})) { return $v; }
     my scalar $aov = ast_new_anon_array();
     $aov->{"is_list"} = 1;
     ast_add_array_elem($aov, $v);
     return $aov;
+}
+
+# do { ...; \@x; } and the like (what `{ %h, k => 1 }` is parsed to): one
+# reference, one item
+func ast_do_one_ref(scalar $n) int {
+    if ($n->{"type"} != NODE_DO_EXPR() || !$n->{"block"}) { return 0; }
+    my scalar $db = $n->{"block"};
+    my int $dc = $db->{"statement_count"} + 0;
+    if ($dc == 0) { return 0; }
+    my scalar $dl = $db->{"statements"}->[$dc - 1];
+    if (!$dl || $dl->{"type"} != NODE_EXPR_STMT()) { return 0; }
+    my scalar $de = $dl->{"expr"};
+    if (!$de) { return 0; }
+    my int $dt = $de->{"type"};
+    if ($dt == NODE_REF() || $dt == NODE_ANON_FUNC() || $dt == NODE_FUNC_REF()) { return 1; }
+    if ($dt == NODE_ANON_ARRAY() && !$de->{"is_list"} && !$de->{"is_pair"}) { return 1; }
+    if ($dt == NODE_ANON_HASH() && !$de->{"is_empty_list"}) { return 1; }
+    return 0;
+}
+
+# A builtin that hands back one stored value: shift(@list), delete($h{k})
+func ast_is_item_builtin(scalar $n) int {
+    if ($n->{"type"} != NODE_CALL() || $n->{"del_slice"}) { return 0; }
+    my str $ib = "" . $n->{"name"};
+    if (length($ib) == 0) { return 0; }
+    if (index(" shift pop delete clone sys::clone bless tied deref hash_get async::recv async::try_recv thread::tls_get sys::global_get ", " " . $ib . " ") >= 0) { return 1; }
+    return 0;
 }
 
 # Must the right side of ($a, $b) = EXPR be put into a list of its own?
@@ -2743,7 +2892,8 @@ func ast_destruct_one(scalar $n) int {
     if ($t == NODE_REF() || $t == NODE_TERNARY() || $t == NODE_BINARY_OP() || $t == NODE_UNARY_OP() || $t == NODE_ANON_FUNC()) { return 1; }
     if ($t == NODE_ANON_HASH() && !$n->{"is_empty_list"}) { return 1; }
     if ($t == NODE_ANON_ARRAY() && !$n->{"is_list"} && !$n->{"is_pair"}) { return 1; }
-    return 0;
+    if (ast_do_one_ref($n) == 1) { return 1; }
+    return ast_is_item_builtin($n);
 }
 
 func ast_new_destructure(scalar $vars, int $var_count, scalar $init, int $is_decl) scalar {
@@ -3347,22 +3497,34 @@ func ctx_is_list_target(scalar $t) int {
     return 0;
 }
 
-# return (A, f()): the calls in the list have the context of the function
-# itself, so its callers have to state it.
+# The calls among the values a return can yield have the context of the
+# function itself, so its callers have to state it.
+func ctx_mark_ret_call(scalar $e, scalar $st) void {
+    if (reftype($e) ne "HASH") { return; }
+    my int $t = $e->{"type"} + 0;
+    if ($t == NODE_TERNARY()) {
+        ctx_mark_ret_call($e->{"true_expr"}, $st);
+        ctx_mark_ret_call($e->{"false_expr"}, $st);
+        return;
+    }
+    if (ast_return_form($e) == 4) {
+        $e->{"ret_ctx"} = 1;
+        my scalar $f = $st->{"fn"};
+        if (reftype($f) eq "HASH") { $f->{"uses_wantarray"} = 1; }
+    }
+}
+
+# return f(); return (A, f());
 func ctx_mark_return(scalar $v, scalar $st) void {
     if (reftype($v) ne "HASH") { return; }
+    ctx_mark_ret_call($v, $st);
     if ($v->{"type"} != NODE_ANON_ARRAY() || !$v->{"is_list"}) { return; }
     my scalar $els = $v->{"elements"};
     if (reftype($els) ne "ARRAY") { return; }
     my int $i = 0;
     my int $n = size($els);
     while ($i < $n) {
-        my scalar $e = $els->[$i];
-        if (ast_return_form($e) == 4) {
-            $e->{"ret_ctx"} = 1;
-            my scalar $f = $st->{"fn"};
-            if (reftype($f) eq "HASH") { $f->{"uses_wantarray"} = 1; }
-        }
+        ctx_mark_ret_call($els->[$i], $st);
         $i = $i + 1;
     }
 }

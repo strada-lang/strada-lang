@@ -122,6 +122,33 @@ func list_arg_flattens(scalar $cg, scalar $e) int {
     return 0;
 }
 
+# %h as a list item beside an operand that changes it: its pairs are taken
+# where it is written, as the elements of @x are (array_flatten_kind). The node
+# becomes the list `(%h)`, an owned copy.
+func hash_item_snap(scalar $e) int {
+    if (($e->{"hold_lw"} || $e->{"hold_need"}) && ("" . $e->{"sigil"}) eq "%" && !$e->{"snap_done"}
+        && ($e->{"type"} == NODE_VARIABLE() || $e->{"type"} == NODE_DEREF_SCALAR())) {
+        my scalar $sv = ast_new_node($e->{"type"} + 0);
+        if ($e->{"type"} == NODE_VARIABLE()) { $sv->{"name"} = $e->{"name"}; } else { $sv->{"ref"} = $e->{"ref"}; }
+        $sv->{"sigil"} = "%";
+        $sv->{"hold_need"} = $e->{"hold_need"};
+        $sv->{"hold_lw"} = $e->{"hold_lw"};
+        $sv->{"snap_done"} = 1;
+        $sv->{"line"} = $e->{"line"};
+        $e->{"type"} = NODE_ANON_ARRAY();
+        $e->{"is_list"} = 1;
+        $e->{"in_parens"} = 0;
+        $e->{"ref"} = 0;
+        my array @sv_el = ($sv);
+        $e->{"elements"} = \@sv_el;
+        $e->{"element_count"} = 1;
+        $e->{"hold_lw"} = 0;
+        $e->{"hold_need"} = 0;
+        return 1;
+    }
+    return 0;
+}
+
 # A whole hash in list context (`%h`, `%$r`, `%{...}`, or a spread of one):
 # its key/value pairs flatten into the list (Perl). Returns the hash node.
 func hash_list_arg(scalar $e) scalar {
@@ -129,6 +156,7 @@ func hash_list_arg(scalar $e) scalar {
     my scalar $t = $e;
     if ($t->{"type"} == NODE_SPREAD()) { $t = $t->{"target"}; }
     if (!defined($t)) { return 0; }
+    if (hash_item_snap($e) == 1) { return 0; }
     if (($t->{"type"} == NODE_VARIABLE() || $t->{"type"} == NODE_DEREF_SCALAR()) && ("" . $t->{"sigil"}) eq "%") { return $t; }
     return 0;
 }
@@ -5889,6 +5917,8 @@ func gen_builtin_g5_scalar(scalar $cg, scalar $expr) int {
         $sc_is_value = 1;
     } elsif (($arg->{"scalar_ctx"} + 0) == 1) {
         $sc_is_value = 1;       # a slice, splice(...): its last element
+    } elsif ($sc_t == NODE_CALL() && builtin_gives_list("" . $arg->{"name"}) == 0) {
+        $sc_is_value = 1;       # scalar(length($s)) (it was 0)
     } elsif (array_flatten_kind($cg, $arg) == 0) {
         if ($sc_t == NODE_CALL()) {
             my int $sc_rt = resolve_call_return_type($cg, $arg->{"name"});
@@ -7955,6 +7985,8 @@ func gen_builtin_g7_reverse(scalar $cg, scalar $expr) int {
         # reverse(@$obj): the elements, not the object's text
         $rv_all = 1;
     }
+    # reverse($ref) / reverse([1, 2]): a list of one reference
+    if ($expr->{"rev_one"} && ($expr->{"scalar_ctx"} + 0) == 0) { $rv_all = 1; }
     if ($rv_argc >= 2 || $rv_all == 1 || hash_list_arg($rv0)) {
         # reverse(LIST) / reverse(%h): reverse the flattened list
         # (it used to keep only the first argument; %h gave nothing).
@@ -7984,7 +8016,10 @@ func gen_builtin_g7_reverse(scalar $cg, scalar $expr) int {
     # One argument: a string reverse in scalar context; in list
     # context a one-element list (an array / array ref is reversed)
     my str $rv1_fn = "strada_reverse_list1";
-    if (($expr->{"scalar_ctx"} + 0) == 1) { $rv1_fn = "strada_reverse_scalar"; }
+    if (($expr->{"scalar_ctx"} + 0) == 1) {
+        $rv1_fn = "strada_reverse_scalar";
+        if ($expr->{"rev_one"}) { $rv1_fn = "strada_reverse_scalar1"; }
+    }
     if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $args->[0]) == 1) {
         emit($cg, "({ StradaValue *__rev_a = ");
         gen_expression($cg, $args->[0]);

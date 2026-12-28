@@ -880,9 +880,10 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         if ($rn_elems && $rn_n > 0) {
             my scalar $rn_last = $rn_elems->[$rn_n - 1];
             if (is_valid_node($rn_last) == 1 && $rn_last->{"ret_noted"}) { return "strada_ret_list_lastcall(" . $rv . ")"; }
-            if (is_valid_node($rn_last) == 1 && ($ret_stmt->{"ret_tail"} || $rn_last->{"type"} == NODE_VARIABLE()) && !$rn_last->{"last_tail"} && ("" . $rn_last->{"sigil"}) ne "$" && length("" . $rn_last->{"sigil"}) > 0) {
+            if (is_valid_node($rn_last) == 1 && ($ret_stmt->{"ret_tail"} || $rn_last->{"type"} == NODE_VARIABLE()) && ("" . $rn_last->{"sigil"}) ne "$" && length("" . $rn_last->{"sigil"}) > 0) {
                 my str $rn_tailf = "strada_ret_list_tail(";
                 if ($rn_last->{"rev_tail"}) { $rn_tailf = "strada_ret_list_tail_rev("; }
+                if ($rn_last->{"last_tail"}) { $rn_tailf = "strada_ret_list_tail_last("; }
                 my scalar $rn_saved_sb = $cg->{"output_sb"};
                 $cg->{"output_sb"} = sb_new();
                 gen_expression($cg, $rn_last);

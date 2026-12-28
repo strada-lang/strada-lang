@@ -1,0 +1,18 @@
+package main; 
+func two($x, $y) { return ($y, $x); }
+func one($x) { return $x; }
+func main() int {
+ my $x = 1; my $y = 2; my $i = 5; my $j = 6; my @b;
+ { my $z = func () { ($x, $y) = (7, 8); return 1; }; $z->(); say("1 " . $x . $y); }
+ { my $z = func () { ($x, $y) = two(3, 4); return 1; }; $z->(); say("2 " . $x . $y); }
+ { my $v = 9; my $z = func () { ($x, $y) = (one(5), one(6)); return $v; }; $y = $z->(); say("3 " . $x . $y); $x = $z->(); say("4 " . $x . $y); }
+ { my $v = 9; my $z = func () { $y = 6; return $v; }; $y = $z->(); say("5 " . $x . $y); $x = $z->(); say("6 " . $x . $y); }
+ { my $z = func () { ($i, @b) = (3, 4); return 5; }; $j = $z->(); say("7 " . $i . $j . join(",", @b)); }
+ { my $z = func () { ($i, $j) = (30, 40); return 5; }; $j = $z->(); say("8 " . $i . "," . $j); $x = $z->(); say("9 " . $i . "," . $j); }
+ { my $z = func () { ($i, $j) = (31, 41); return 5; }; $x = $z->(); say("10 " . $i . "," . $j); }
+ { my $z = func () { $i = 32; return 5; }; $x = $z->(); say("11 " . $i . "," . $j); }
+ my %h = (a => 1);
+ push(@b, $_) for ({ %h, "k" => 2 }); say("12 " . scalar(@b) . ref($b[1]));
+ my @c = { %h, "k" => 2 }; say("13 " . scalar(@c)); @c = { %h }; say("14 " . scalar(@c)); my ($m, $n) = { %h }; say("15 " . ref($m) . defined($n));
+ foreach my $e ({ %h }) { say("16 " . ref($e)); } my @e = map { ref($_); } { %h }, 1; say("17 " . join(",", @e));
+ return 0; }

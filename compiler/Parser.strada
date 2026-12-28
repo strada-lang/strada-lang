@@ -1130,6 +1130,11 @@ func parse_bare_list_call(scalar $parser, str $name, int $call_line) scalar {
 # (core::open(PATH, MODE), which returns the handle, is the Strada form.)
 func parser_finish_call(scalar $parser, scalar $call) scalar {
     my str $fc_n = "" . $call->{"name"};
+    if ($fc_n eq "reverse" && $call->{"arg_count"} == 1) {
+        my scalar $rv_a = $call->{"args"}->[0];
+        my int $rv_t = $rv_a->{"type"} + 0;
+        if (("" . $rv_a->{"sigil"}) ne "%" && ast_destruct_one($rv_a) == 1) { $call->{"rev_one"} = 1; }
+    }
     if ($call->{"arg_count"} == 1 && ($fc_n eq "keys" || $fc_n eq "values" || $fc_n eq "each" || $fc_n eq "delete" || $fc_n eq "chomp" || $fc_n eq "chop")) {
         my scalar $fc_a = $call->{"args"}->[0];
         my int $fc_t = $fc_a->{"type"} + 0;
@@ -3126,7 +3131,12 @@ func parse_primary_map(scalar $parser) scalar {
             ast_add_statement($block, parse_statement($parser));
             next;
         }
+        my int $mb_line = parser_current_line($parser);
         my scalar $expr = parse_expression($parser);
+        if (parser_at_modifier($parser) == 1) {
+            ast_add_statement($block, parse_stmt_tail($parser, $expr, $mb_line));
+            next;
+        }
         # Check if this is a full statement (with ;) or bare expression
         if (parser_check($parser, "SEMI")) {
             parser_advance($parser);
@@ -3171,7 +3181,12 @@ func parse_primary_grep(scalar $parser) scalar {
             ast_add_statement($block, parse_statement($parser));
             next;
         }
+        my int $gb_line = parser_current_line($parser);
         my scalar $expr = parse_expression($parser);
+        if (parser_at_modifier($parser) == 1) {
+            ast_add_statement($block, parse_stmt_tail($parser, $expr, $gb_line));
+            next;
+        }
         if (parser_check($parser, "SEMI")) {
             parser_advance($parser);
             ast_add_statement($block, ast_new_expr_stmt(ast_count_cond(ast_regex_truth($expr))));
@@ -7522,7 +7537,19 @@ func parse_statement(scalar $parser) scalar {
 
     # Expression statement (with optional statement modifiers)
     my scalar $expr = parse_expression($parser);
+    return parse_stmt_tail($parser, $expr, $stmt_line);
+}
 
+# Does a statement modifier (or `or next`) follow an expression?
+func parser_at_modifier(scalar $parser) int {
+    if (length(parser_ctl_op($parser)) > 0) { return 1; }
+    my str $mt = "" . parser_current($parser)->{"type"};
+    if ($mt eq "IF" || $mt eq "UNLESS" || $mt eq "WHILE" || $mt eq "UNTIL" || $mt eq "FOR" || $mt eq "FOREACH") { return 1; }
+    return 0;
+}
+
+# The rest of an expression statement: `or next`, a modifier, the `;`
+func parse_stmt_tail(scalar $parser, scalar $expr, int $stmt_line) scalar {
     # List assignment to existing variables: `($a, $b) = (1, 2);`,
     # `($p, $q) = ($q, $p);`. Compute before statement modifiers so
     # `($a, $b) = @arr if $cond;` lowers to NODE_DESTRUCTURE too.

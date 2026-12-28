@@ -1,0 +1,11 @@
+package Obj; func new() { return bless({}, "Obj"); } func ctx($s) { return core::wantarray() ? "L" : "S"; }
+package main;
+func ctx() { return core::wantarray() ? "L" : "S"; }
+func j(@x) { return join(",", @x); }
+func main() int { my $o = Obj::new();
+ my $f1 = func () { return $o->ctx(); }; my $f2 = func () { return ($o->ctx()); }; my $f3 = func () { return ctx(); }; my $f4 = func () { return core::wantarray() ? "L" : "S"; };
+ my @k = ("P", 1);
+ foreach my $f ($f1, $f2, $f3, $f4) {
+  my @a = $f->(); my @b = ($f->(), 1); my @m = map { $_; } $f->(); my @n = map { $_; } ($f->(), 1); my @s = (0); splice(@s, 0, 0, $f->()); my @g = grep { 1; } ($f->(), 2); my @o = map { $_; } ($o->ctx(), ctx()); splice(@s, 0, 0, $o->ctx()); splice(@s, 0, 0, ctx()); my @p; push(@p, $f->(), 1); my $r = [$f->()]; my @q = reverse($f->(), 1); my @t = sort { $a cmp $b; } ($f->(), 1);
+  say(j(@a) . " " . j(@b) . " m" . j(@m) . " " . j(@n) . " s" . j(@s) . " g" . j(@g) . " o" . j(@o) . " p" . j(@p) . " r" . j(@{$r}) . " q" . j(@q) . " t" . j(@t) . " j" . j($f->(), $f->()) . " " . join("", $f->()) . " " . scalar($f->()) . " " . $f->());
+ } return 0; }

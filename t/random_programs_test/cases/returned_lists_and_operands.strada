@@ -1,0 +1,18 @@
+package Obj; func new() { my $s = { l => [1, 2] }; return bless($s, "Obj"); } func l($s) { return @{$s->{"l"}}; } func add($s, @x) { push(@{$s->{"l"}}, @x); return scalar(@x); } func ctx($s) { return core::wantarray() ? "L" : "S"; }
+package main;
+our @ga = (1, 2);
+func ctx() { return core::wantarray() ? "L" : "S"; }
+func lst(@x) { return @x; }
+func gl() { return @ga; }
+func gp() { push(@ga, 9); return "p"; }
+func t1() { my $o = Obj::new(); my @b = ($o->l(), $o->add(7)); say("1 " . join(",", @b)); }
+func t2() { my @b = (gl(), gp()); say("2 " . join(",", @b)); say("3 " . join(",", gl(), gp())); say("4 " . join(",", lst(gl(), gp()))); my $r = [gl(), gp()]; say("5 " . join(",", @{$r})); }
+func t3() { my $x = 4; my $p = \$x; $$p = (5, 6)[0]; say("6 " . (ref($x) eq "" ? $x : "ref")); my @a = (1, 2, 3); $$p = @a[0, 1]; say("7 " . (ref($x) eq "" ? $x : "ref")); $$p = @a; say("8 " . (ref($x) eq "" ? $x : "ref")); $$p = (3, 8); say("9 " . (ref($x) eq "" ? $x : "ref")); my %h = (a => 1); $$p = %h; say("10 " . (ref($x) eq "" ? $x : "ref")); $$p = lst(5, 6, 7); say("11 " . (ref($x) eq "" ? $x : "ref")); $$p = map { $_; } @a; say("12 " . (ref($x) eq "" ? $x : "ref")); $$p = keys(%h); say("13 " . (ref($x) eq "" ? $x : "ref")); }
+func t4() { my $a = 1; my $b = 2; say("14 " . join(",", lst((($a, $b) x 2)))); say("15 " . join(",", lst(0, (($a, $b) x 2)))); my $o = Obj::new(); $o->add((($a, $b) x 2)); say("16 " . join(",", $o->l())); my $f = func (@r) { return join(",", @r); }; say("17 " . $f->((($a, $b) x 2))); say("18 " . $f->(($a, $b) x 2)); my @q = ((($a, $b) x 2), 5); say("19 " . join(",", @q)); }
+func t5() { my $o = Obj::new(); my $f = func () { return ($o->ctx()); }; my $g = func () { return (7, 8); }; my @a = (1); splice(@a, 0, 0, $f->(), 5); say("20 " . join(",", @a)); splice(@a, 0, 0, ctx(), $o->ctx()); say("21 " . join(",", @a)); splice(@a, 0, 0, $f->()); say("22 " . join(",", @a));
+ say("23 " . join(",", reverse(ctx(), $o->ctx()))); say("24 " . join(",", reverse($g->(), 1))); my $r = [reverse($g->(), 1)]; say("25 " . join(",", @{$r})); $r = [map { $_; } (reverse($g->(), 1, $f->()))]; say("26 " . join(",", @{$r})); $r = [map { ($_, 1); } ($f->(), 2)]; say("27 " . join(",", @{$r})); $r = [map { ($_, 1); } $f->()]; say("28 " . join(",", @{$r})); $r = [sort { $a cmp $b; } ($f->(), 1)]; say("29 " . join(",", @{$r})); $r = [grep { $_; } ($f->(), $g->())]; say("30 " . join(",", @{$r})); }
+func e($n, $c) { try { my @r = $c->(); say($n . " ok " . join(",", @r)); } catch ($x) { say($n . " " . $x); } }
+func t6() { my @a = (); e(31, func () { splice(@a, -1, 1); }); @a = (1, 2); e(32, func () { splice(@a, -3, 1); }); e(33, func () { return splice(@a, 5, 0, 3); }); say(join(",", @a)); e(34, func () { return splice(@a, -1); }); e(35, func () { return splice(@a, 0, -5); }); }
+func r1($a, $b) { return (1, (($a, $b) x 3)); } func r2($a, $b) { return (($a, $b) x 3); } func r3($a) { return (1, ($a x 3)); }
+func t7() { my $v = r1("a", "b"); say("36 " . $v); $v = r2("a", "b"); say("37 " . $v); my @v = r1("a", "b"); say("38 " . join(",", @v)); $v = r3("z"); say("39 " . $v); }
+func main() int { t1(); t2(); t3(); t4(); t5(); t6(); t7(); return 0; }

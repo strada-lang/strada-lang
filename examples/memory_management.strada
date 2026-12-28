@@ -81,13 +81,13 @@ func main() int {
     say("\n7. Array reverse():");
     my array @nums = (1, 2, 3, 4, 5);
     say("   Before: " . join(", ", @nums));
-    reverse(@nums);
+    @nums = reverse(@nums);
     say("   After reverse(): " . join(", ", @nums));
 
-    # Works with array refs too
+    # Through a reference: reverse(@{$ref})
     my scalar $ref = [10, 20, 30, 40];
     say("   Ref before: " . join(", ", @{$ref}));
-    reverse($ref);
+    @{$ref} = reverse(@{$ref});
     say("   Ref after: " . join(", ", @{$ref}));
 
     # 8. Hash with initial capacity syntax

@@ -1,0 +1,16 @@
+package main;
+func d($v) { if (!defined($v)) { return "u"; } my $r = ref($v); if ($r eq "ARRAY") { return "[" . join(",", map { d($_); } @{$v}) . "]"; } if ($r eq "HASH") { return "{" . join(",", map { $_ . "=" . d($v->{$_}); } sort(keys(%{$v}))) . "}"; } return "" . $v; }
+func one($x) { return $x; }
+func main() int {
+ my $q = { a => 5 }; my %h; my $t = 1; my @a = (1, 2);
+ $q->{"n"}{"m"} = join(",", sort(keys(%{$q}))); say("1 " . d($q));
+ $h{"a"}{"b"} = exists($h{"a"}) ? 1 : 0; say("2 " . d(\%h));
+ $h{"c"}{"b"} = defined($h{"c"}) ? 1 : 0; say("3 " . d(\%h));
+ $h{"d"}[2] = scalar(keys(%h)); say("4 " . d(\%h));
+ $h{"e"}{"f"}{"g"} = { %h }; say("5 " . d(\%h));
+ $a[3][1] = scalar(@a); say("6 " . d(\@a));
+ $a[5][1] = [@a]; say("7 " . d(\@a));
+ say("8 " . scalar($t ? 5 : 1)); say("9 " . scalar(abs(-5))); say("10 " . scalar(length("abc"))); say("11 " . scalar($t ? @a : 1));
+ say("12 " . scalar(do { my $z = 7; $z; })); say("13 " . scalar(uc("x"))); say("14 " . scalar(grep { $_; } (1, 0, 2))); say("15 " . scalar(one([1, 2]) ? 1 : 0));
+ say("16 " . scalar(sort(keys(%h)))) if 0; say("17 " . scalar(defined($t))); say("18 " . scalar(join("-", 1, 2)));
+ return 0; }

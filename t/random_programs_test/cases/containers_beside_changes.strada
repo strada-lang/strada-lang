@@ -1,0 +1,12 @@
+package main;
+our @ga = (1, 2); our %gh = (a => 1);
+func gl() { return @ga; } func gh() { return %gh; } func j(@x) { return join(",", @x); }
+func p2(@x) { push(@ga, 7); return j(@x); }
+func main() int { my $r = [1, 2]; my $n = 0;
+ foreach my $x (gl()) { $x = 5; } say("1 " . j(@ga)); foreach my $x (gl()) { $n++; if ($n < 5) { push(@ga, 9); } } say("2 " . $n . " " . j(@ga));
+ my @m = map { $_ = 8; $_; } gl(); say("3 " . j(@ga)); @m = map { if (scalar(@ga) < 9) { push(@ga, 3); } $_; } gl(); say("4 " . j(@m) . " " . j(@ga)); @m = grep { $_++; 1; } gl(); say("5 " . j(@ga)); @m = sort { $a <=> $b; } gl(); say("6 " . j(@ga));
+ say("7 " . p2(gl())); my @b = (@{$r}, do { push(@{$r}, 3); 4; }); say("8 " . j(@b)); @b = (@{$r}, splice(@{$r}, 0, 1)); say("9 " . j(@b)); say("10 " . j(@{$r}, pop(@{$r}))); my $f = func () { push(@{$r}, 6); return 0; }; @b = (@{$r}, $f->()); say("11 " . j(@b)); my $h = { l => [1, 2] }; @b = (@{$h->{"l"}}, do { push(@{$h->{"l"}}, 3); 4; }); say("12 " . j(@b));
+ my %h = (a => 1); @b = (%h, do { $h{"a"} = 2; 5; }); say("13 " . j(@b)); @b = (gh(), do { $gh{"a"} = 2; 5; }); say("14 " . j(@b)); my $q = { a => 1 }; @b = (%{$q}, do { $q->{"a"} = 2; 5; }); say("15 " . j(@b));
+ @{$r} = (undef); say("16 " . scalar(@{$r})); @{$h->{"l"}} = undef; say("17 " . scalar(@{$h->{"l"}})); my @z = gl(); push(@z, 1); say("18 " . (scalar(@z) - scalar(@ga))); my $c = [gl()]; push(@{$c}, 1); say("19 " . (scalar(@{$c}) - scalar(@ga)));
+  say("21 " . j(reverse(@{$r}, 1), 2)); push(@{$r}, @{$r}, do { $r->[0] = 4; 1; }); say("22 " . j(map { defined($_) ? $_ : "u"; } @{$r})); my ($k, @l) = (gl(), do { push(@ga, 77); 5; }); say("23 " . $k . " " . j(@l)); @b = (@{[1, 2]}, do { 3; }); say("24 " . j(@b));
+ return 0; }

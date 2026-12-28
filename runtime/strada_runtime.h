@@ -1160,6 +1160,7 @@ StradaValue* strada_array_get(StradaArray *av, int64_t idx);
  * with the temp's array. */
 StradaValue* strada_array_get_owned(StradaArray *av, int64_t idx);
 StradaValue* strada_array_get_safe(StradaValue *arr, int64_t idx);  /* For destructuring */
+int64_t strada_av_norm_idx(StradaArray *av, int64_t idx);
 void strada_array_set(StradaArray *av, int64_t idx, StradaValue *sv);
 int strada_array_exists_idx(StradaArray *av, int64_t idx);
 StradaValue* strada_array_delete_idx(StradaArray *av, int64_t idx);
@@ -2259,6 +2260,7 @@ StradaValue* strada_ucall_item_slow(StradaValue *v);
 StradaValue* strada_ucall_scalar_slow(StradaValue *v);
 StradaValue* strada_ucall_array(StradaValue *v);
 StradaValue* strada_ucall_foreach(StradaValue *v);
+StradaValue* strada_ucall_snap(StradaValue *v);
 StradaValue* strada_ucall_hash(StradaValue *v);
 StradaValue* strada_pack_args_cand(uint64_t cand, uint64_t mask, int count, ...);
 void strada_args_mark_dyn(StradaValue *args, uint64_t cand, uint64_t mask);
@@ -2374,6 +2376,7 @@ StradaValue* strada_ret_list_rev(StradaValue *v);
 StradaValue* strada_ret_list_first(StradaValue *v);   /* return unpack(...): the first value to a scalar */
 StradaValue* strada_ret_list_rep(StradaValue *v, int64_t times, StradaValue *last, int rev);
 StradaValue* strada_ret_list_tail_rev(StradaValue *v, StradaValue *tail);
+StradaValue* strada_ret_list_tail_last(StradaValue *v, StradaValue *tail);
 StradaValue* strada_int_fit(StradaValue *v, StradaValue *kind);
 /* An owned temporary about to be converted (CodeGenBuiltins guard_push /
  * guard_rel). What the test looks at does not change while it is held. */
@@ -2395,6 +2398,7 @@ static inline StradaValue *strada_tmp_keep(StradaValue *v) {
     return strada_tmp_keep_slow(v);
 }
 StradaValue* strada_reverse_scalar(StradaValue *sv);
+StradaValue* strada_reverse_scalar1(StradaValue *sv);
 StradaValue* strada_list_last_take(StradaValue *list);
 StradaValue* strada_list_result_take_slow(StradaValue *lr);
 StradaValue* strada_list_result_take1(StradaValue *lr);
