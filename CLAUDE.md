@@ -519,6 +519,26 @@ Located in `t/`:
 
 Test types: `test_compile`, `test_run`, `test_output`, `test_output_contains`, `test_exit_code`
 
+**Repeat runs: `--cached` (2026-12-28)**, off by default, taken by
+`t/run_tests.sh`, `t/leak_tests/run_leak_tests.sh`, `t/examples_parity.sh`
+and `interpreter/test/run_tests.sh`. A test that passed before is not run
+again while its fingerprint is the same (`t/pass_cache.sh`; store
+`~/.cache/strada/test-pass`, `STRADA_TEST_CACHE_DIR`; safe to delete). Do one
+run WITHOUT it before pushing.
+- The fingerprint covers the test, the expected result, the tools and flags,
+  the runtime, and either the compiler and all of `lib/` or the generated C.
+  Leak tests: the built program and valgrind's version. Failures are never
+  stored.
+- Always run: tests that name files, the clock, random numbers, processes,
+  threads or the network (`PC_WORDS`, matched broadly on purpose; leak tests
+  may use files), and the `t/*/run.sh` scripts, which are most of what is
+  left of a cached suite run.
+- A new thing a test's result can depend on belongs in `pc_init` / `pc_key`.
+  `t/t_pass_cache.sh` checks that a change is noticed.
+- Suite files start slowest first, by the times of the last complete run
+  (`~/.cache/strada/suite-times`). The bug-fix tests are four suite files
+  (`t_bugfixes.sh`, `t_bugfixes_1.sh` ... `_3.sh`; `BF_PARTS`).
+
 ## Memory Management and Leak Detection
 
 Strada uses reference counting with **tagged integer optimization**, plus two opt-in (default-on, compile-time) features: an automatic **cycle collector** and a **request arena**. Use valgrind to detect leaks:

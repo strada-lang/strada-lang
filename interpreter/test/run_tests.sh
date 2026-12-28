@@ -3,6 +3,7 @@
 # Usage: ./run_tests.sh [-v] [--no-jit] [--default] [pattern]
 #   --no-jit                  Run every test with strada-interp --no-jit
 #   -v                        Verbose output
+#   --cached                  Do not run unchanged tests that passed before
 #   --default, --default-opt  Build helper .so libs with compiler default params (instead of -O0)
 #   pattern                   Only run tests matching pattern
 
@@ -20,6 +21,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -v) VERBOSE=1; shift ;;
         --no-jit) INTERP="$INTERP --no-jit"; shift ;;
+        --cached) export STRADA_TEST_CACHED=1; shift ;;
         --default|--default-opt) DEFAULT_OPT=1; shift ;;
         *)  PATTERN="$1"; shift ;;
     esac
@@ -31,6 +33,11 @@ fi
 if [ "$DEFAULT_OPT" -eq 0 ]; then
     export STRADA_DEFAULT_OPT="${STRADA_DEFAULT_OPT:-0}"
 fi
+
+. "$TEST_DIR/../../t/pass_cache.sh"
+PC_HITS="$(mktemp)"
+trap 'rm -f "$PC_HITS"' EXIT
+pc_init "vm|$INTERP|$(pc_lib_id "$TEST_DIR/../../lib")" ${INTERP%% *}
 
 # Colors
 RED='\033[0;31m'
@@ -54,6 +61,13 @@ test_output() {
     local base="${file%.strada}"
     local stdin_file="/dev/null"
     [ -f "$base.stdin" ] && stdin_file="$base.stdin"
+    PC_KEY=""
+    if [ "$stdin_file" = /dev/null ] && pc_own_text "$file" && pc_pure_src "$file"; then pc_key "vm|$expected" "$file"; fi
+    if pc_hit; then
+        echo -e "  ${GREEN}PASS${NC}: $name"
+        PASS=$((PASS + 1))
+        return
+    fi
     local actual
     if [ -f "$base.stdout_only" ]; then
         actual=$($INTERP "$file" < "$stdin_file" 2>/dev/null)
@@ -63,6 +77,7 @@ test_output() {
     local exit_code=$?
 
     if [ "$actual" = "$expected" ]; then
+        pc_store
         echo -e "  ${GREEN}PASS${NC}: $name"
         PASS=$((PASS + 1))
     else
@@ -222,6 +237,7 @@ for repl_in in "$TEST_DIR"/repl_*.input; do
 done
 
 echo ""
+[ "$PC_ON" = 1 ] && echo "$(wc -l < "$PC_HITS") tests not run: unchanged since they passed"
 echo "=== Results: ${PASS} passed, ${FAIL} failed, ${SKIP} skipped ==="
 
 if [ $FAIL -gt 0 ]; then

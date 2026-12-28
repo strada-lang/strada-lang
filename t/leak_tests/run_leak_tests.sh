@@ -5,6 +5,7 @@
 #   -O LEVEL                   Use -OLEVEL (e.g. -O0, -O2)
 #   -j N, --jobs N             Parallel build+valgrind jobs (default: nproc)
 #   -v, --verbose              Show full per-test output even on pass
+#   --cached                   Do not run unchanged programs that passed before
 #   -h, --help                 Show this help
 
 set +e  # Errors handled per-test below
@@ -49,8 +50,12 @@ while [[ $# -gt 0 ]]; do
             VERBOSE=1
             shift
             ;;
+        --cached)
+            export STRADA_TEST_CACHED=1
+            shift
+            ;;
         -h|--help)
-            head -9 "$0" | tail -8
+            head -10 "$0" | tail -9
             exit 0
             ;;
         *)
@@ -334,6 +339,12 @@ for test in "${TESTS[@]}"; do
 done
 
 TOTAL_SEL=${#SELECTED[@]}
+. t/pass_cache.sh
+# (a leak test may use files of its own: the program decides what it leaks.
+# Threads, processes, sockets, the clock and random numbers still mean: always run)
+PC_WORDS='time|clock|rand|sock|fork|exec|system|qx|popen|thread|async|coro|poll|sleep|kill|signal|uuid|future|mutex|chan|epoll|usb|serial|crypt|perl|pool|actor|scope'
+PC_HITS="$TMP_LOG_DIR/cache_hits"
+pc_init "leak|$(valgrind --version)|$LEAK_OPT_FLAG|${STRADA_LEAK_FLAGS:-}"
 echo "========================================"
 echo "Running Leak Tests ($TOTAL_SEL tests, opt=${LEAK_OPT_FLAG:-default}, jobs=$JOBS)"
 echo "========================================"
@@ -410,6 +421,20 @@ run_one_leak() {
         return
     fi
 
+    # The built program decides the result: an unchanged one that passed is not
+    # run again with --cached (t/pass_cache.sh)
+    PC_KEY=""
+    if pc_pure_src "t/leak_tests/${test}.strada"; then
+        local pc_with=""
+        for pc_f in t/leak_tests/${test}_lib.so t/leak_tests/${test}_obj.o; do [ -f "$pc_f" ] && pc_with="$pc_with $pc_f"; done
+        pc_key "leak|$test" "t/leak_tests/${test}" $pc_with
+    fi
+    if pc_hit; then
+        echo "PASS: $test (unchanged)" > "$out_file"
+        echo 0 > "$rc_file"
+        return
+    fi
+
     local VALGRIND_OUT VALGRIND_EXIT DEFINITELY_LOST INDIRECTLY_LOST
     VALGRIND_OUT=$(valgrind --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99 "t/leak_tests/${test}" 2>&1)
     VALGRIND_EXIT=$?
@@ -418,6 +443,7 @@ run_one_leak() {
     INDIRECTLY_LOST=$(echo "$VALGRIND_OUT" | grep "indirectly lost:" | awk '{gsub(",", "", $4); n += $4; seen = 1} END {if (seen) print n}')
 
     if [[ "$VALGRIND_EXIT" -eq 0 ]] && [[ "$DEFINITELY_LOST" == "0" ]] && [[ "$INDIRECTLY_LOST" == "0" ]]; then
+        pc_store
         if [[ "$VERBOSE" -eq 1 ]]; then
             {
                 echo "----------------------------------------"
@@ -450,41 +476,17 @@ run_one_leak() {
     fi
 }
 
-PIDS=()
-PNAMES=()
+# The next test starts as soon as any one ends; the results are printed in order
+running=0
 for test in "${SELECTED[@]}"; do
-    if [[ "${JOBS:-1}" -le 1 ]]; then
-        run_one_leak "$test"
-        cat "$TMP_LOG_DIR/${test}.log"
-        if [[ "$(cat "$TMP_LOG_DIR/${test}.rc")" -eq 0 ]]; then
-            PASSED=$((PASSED + 1))
-        else
-            FAILED=$((FAILED + 1))
-        fi
-    else
-        run_one_leak "$test" &
-        PIDS+=("$!")
-        PNAMES+=("$test")
-        if [[ "${#PIDS[@]}" -ge "$JOBS" ]]; then
-            wait "${PIDS[0]}"
-            n0="${PNAMES[0]}"
-            cat "$TMP_LOG_DIR/${n0}.log"
-            if [[ "$(cat "$TMP_LOG_DIR/${n0}.rc")" -eq 0 ]]; then
-                PASSED=$((PASSED + 1))
-            else
-                FAILED=$((FAILED + 1))
-            fi
-            PIDS=("${PIDS[@]:1}")
-            PNAMES=("${PNAMES[@]:1}")
-        fi
-    fi
+    run_one_leak "$test" &
+    running=$((running + 1))
+    if [[ "$running" -ge "${JOBS:-1}" ]]; then wait -n; running=$((running - 1)); fi
 done
-
-for idx in "${!PIDS[@]}"; do
-    wait "${PIDS[$idx]}"
-    n="${PNAMES[$idx]}"
-    cat "$TMP_LOG_DIR/${n}.log"
-    if [[ "$(cat "$TMP_LOG_DIR/${n}.rc")" -eq 0 ]]; then
+wait
+for test in "${SELECTED[@]}"; do
+    cat "$TMP_LOG_DIR/${test}.log"
+    if [[ "$(cat "$TMP_LOG_DIR/${test}.rc" 2>/dev/null)" == 0 ]]; then
         PASSED=$((PASSED + 1))
     else
         FAILED=$((FAILED + 1))
@@ -494,6 +496,7 @@ done
 echo ""
 echo "========================================"
 echo "Summary: $PASSED passed, $FAILED failed"
+if [[ "$PC_ON" == 1 ]]; then echo "$(cat "$PC_HITS" 2>/dev/null | wc -l) not run under valgrind: unchanged since they passed"; fi
 echo "========================================"
 
 if [[ $FAILED -gt 0 ]]; then

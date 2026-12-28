@@ -13,7 +13,19 @@
 # and must print the same line, unless the file has a `# VM-SKIP: reason`
 # line among its first comment lines.
 
+# The tests are dealt out to BF_PARTS suite files that can run at the same time
+# (this one is part 0; t_bugfixes_1.sh ... set BF_PART). A test's compiled and
+# VM runs stay in one part: some use fixed paths in /tmp.
+BF_PARTS=4
+BF_FILES=()
+bf_i=0
 for bf_src in "$SCRIPT_DIR"/bugfix_tests/*.strada; do
+    if [ -f "$bf_src" ] && [ $((bf_i % BF_PARTS)) -eq "${BF_PART:-0}" ]; then BF_FILES+=("$bf_src"); fi
+    bf_i=$((bf_i + 1))
+done
+
+BF_OUTSIDE=""
+for bf_src in "${BF_FILES[@]}"; do
     [ -f "$bf_src" ] || continue
     bf_name="bugfix_$(basename "$bf_src" .strada)"
     bf_desc="bugfix: $(basename "$bf_src" .strada)"
@@ -36,7 +48,18 @@ for bf_src in "$SCRIPT_DIR"/bugfix_tests/*.strada; do
     # Optional `# FLAGS: ...` in the first five lines: compiler options for
     # this test (strada-interp gets the same ones below).
     STRADAC_TEST_FLAGS=$(head -5 "$bf_src" | sed -n 's/^# FLAGS: //p' | head -1)
-    if ! compile_strada "$bf_src" "$bf_name"; then
+    PC_WHAT="bugfix|$bf_head|$STRADAC_TEST_FLAGS"
+    compile_strada "$bf_src" "$bf_name"
+    bf_crc=$?
+    PC_WHAT=""
+    # (no fingerprint: it touches the outside, so its VM run is not cached either)
+    if [ -z "$PC_KEY" ]; then BF_OUTSIDE="$BF_OUTSIDE $bf_name "; fi
+    if [ $bf_crc -eq 0 ] && [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1)); log_pass "$bf_desc"
+        continue
+    fi
+    bf_failed0=$FAILED
+    if [ $bf_crc -ne 0 ]; then
         FAILED=$((FAILED + 1))
         log_fail "$bf_desc" "Compile failed: $(head -1 "$BUILD_DIR/${bf_name}_strada.log" 2>/dev/null) $(grep -m1 'error' "$BUILD_DIR/${bf_name}_gcc.log" 2>/dev/null)"
         continue
@@ -66,13 +89,16 @@ for bf_src in "$SCRIPT_DIR"/bugfix_tests/*.strada; do
             FAILED=$((FAILED + 1)); log_fail "$bf_desc" "no EXPECT line at the top of $bf_src"
             ;;
     esac
+    if [ $FAILED -eq $bf_failed0 ]; then pc_store; fi
 done
 STRADAC_TEST_FLAGS=""
 
 # Same EXPECT tests through the bytecode VM
 BF_INTERP="$PROJECT_DIR/interpreter/strada-interp"
 if [ -x "$BF_INTERP" ]; then
-    for bf_src in "$SCRIPT_DIR"/bugfix_tests/*.strada; do
+    # the interpreter and every module a test could load
+    bf_vm_id="$(sha256sum < "$BF_INTERP") $(pc_lib_id "$PROJECT_DIR/lib")"
+    for bf_src in "${BF_FILES[@]}"; do
         [ -f "$bf_src" ] || continue
         bf_head=$(head -1 "$bf_src")
         # `# VM-COMPILE-ERROR: text` (in the first 5 lines of a COMPILE-ERROR
@@ -96,9 +122,17 @@ if [ -x "$BF_INTERP" ]; then
         bf_want="${bf_head#\# EXPECT: }"
         TOTAL=$((TOTAL + 1))
         bf_flags=$(head -5 "$bf_src" | sed -n 's/^# FLAGS: //p' | head -1)
+        PC_KEY=""
+        PC_KEY2=""
+        case "$BF_OUTSIDE" in
+            *" bugfix_$(basename "$bf_src" .strada) "*) ;;
+            *) if pc_own_text "$bf_src"; then pc_key "bugfix-vm|$bf_vm_id" "$bf_src"; fi ;;
+        esac
+        if pc_hit; then PASSED=$((PASSED + 1)); log_pass "$bf_desc"; continue; fi
         bf_got=$(cd "$PROJECT_DIR" && timeout 30 "$BF_INTERP" $bf_flags "$bf_src" 2>&1)
         bf_rc=$?
         if [ $bf_rc -eq 0 ] && [ "$bf_got" == "$bf_want" ]; then
+            pc_store
             PASSED=$((PASSED + 1)); log_pass "$bf_desc"
         else
             FAILED=$((FAILED + 1)); log_fail "$bf_desc" "exit $bf_rc; got: $(echo "$bf_got" | head -2 | tr '\n' '|')"

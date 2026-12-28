@@ -10,6 +10,7 @@
 #   -t, --tap           Output in TAP format
 #   -c, --compile       Only run compile tests
 #   --default, --default-opt  Use compiler default params (-O2/LTO) instead of -O0
+#   --cached            Skip tests that passed before and cannot have changed (t/pass_cache.sh)
 #   -h, --help          Show this help
 #
 # Examples:
@@ -139,8 +140,12 @@ while [[ $# -gt 0 ]]; do
             DEFAULT_OPT=1
             shift
             ;;
+        --cached)
+            export STRADA_TEST_CACHED=1
+            shift
+            ;;
         -h|--help)
-            head -19 "$0" | tail -18
+            head -20 "$0" | tail -19
             exit 0
             ;;
         *)
@@ -166,6 +171,10 @@ fi
 
 # Create build directory
 mkdir -p "$BUILD_DIR"
+
+# Tests that passed before (see pass_cache.sh)
+. "$SCRIPT_DIR/pass_cache.sh"
+PC_HITS="$BUILD_DIR/cache_hits"
 
 # Cleanup function
 cleanup() {
@@ -231,11 +240,24 @@ check_compiler() {
 
 # Compile a Strada file
 # Returns: 0 on success, 1 on failure
+# PC_WHAT (set by the caller): what is checked about the program, with the
+# expected result; empty: always run
 compile_strada() {
     local src="$1"
     local name="$2"
     local c_file="$BUILD_DIR/${name}.c"
     local exe_file="$BUILD_DIR/${name}"
+
+    # Same compiler, test and library as when it passed: not even compiled to C
+    PC_SKIP=0
+    PC_KEY=""
+    PC_KEY2=""
+    if [ -n "$PC_WHAT" ] && pc_own_text "$src" && pc_pure_src "$src"; then
+        pc_key "source|$PC_COMPILER|$PC_WHAT|$STRADAC_TEST_FLAGS|$name" "$src"
+        if pc_hit; then PC_SKIP=1; return 0; fi
+        PC_KEY2="$PC_KEY"
+        PC_KEY=""
+    fi
 
     # Compile Strada to C (with memory limit to prevent OOM)
     if ! timeout 30 bash -c "ulimit -v $STRADAC_MEM_LIMIT_KB 2>/dev/null; exec \"\$@\"" _ "$STRADAC" $STRADAC_TEST_FLAGS "$src" "$c_file" > "$BUILD_DIR/${name}_strada.log" 2>&1; then
@@ -269,6 +291,16 @@ compile_strada() {
                 *) extra_link="$extra_link -lpthread" ;;
             esac
         fi
+    fi
+
+    # An unchanged test that passed: the caller sees PC_SKIP=1 and does not run it
+    # (the C holds every function of the modules it uses; a test whose own text
+    # does nothing outside does not call theirs that do)
+    if [ -n "$PC_WHAT" ] && { pc_pure "$c_file" || pc_pure_src "$src"; }; then
+        local link_files=""
+        for lf in $extra_link; do [ -f "$lf" ] && link_files="$link_files $lf"; done
+        pc_key "$PC_WHAT|$extra_link" "$c_file" $link_files
+        if pc_hit; then pc_store; PC_SKIP=1; return 0; fi
     fi
 
     # Fast path: compile with tcc (≈100x faster than gcc), link with gcc.
@@ -358,11 +390,15 @@ test_compile() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="compile"
     if compile_strada "$src" "$name"; then
+        PC_WHAT=""
+        pc_store
         PASSED=$((PASSED + 1))
         log_pass "compile: $desc"
         return 0
     else
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "compile: $desc" "$err"
@@ -379,15 +415,24 @@ test_run() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="run"
     if ! compile_strada "$src" "$name"; then
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "run: $desc" "Compile failed: $err"
         return 1
     fi
+    PC_WHAT=""
+    if [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1))
+        log_pass "run: $desc"
+        return 0
+    fi
 
     if run_program "$name" "$timeout"; then
         PASSED=$((PASSED + 1))
+        pc_store
         log_pass "run: $desc"
         return 0
     else
@@ -412,11 +457,19 @@ test_output() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="output|$( [ -f "$expected" ] && cat "$expected" || echo "$expected" )"
     if ! compile_strada "$src" "$name"; then
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "output: $desc" "Compile failed: $err"
         return 1
+    fi
+    PC_WHAT=""
+    if [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1))
+        log_pass "output: $desc"
+        return 0
     fi
 
     run_program "$name" "$timeout"
@@ -430,6 +483,7 @@ test_output() {
 
     if compare_output "$name" "$expected"; then
         PASSED=$((PASSED + 1))
+        pc_store
         log_pass "output: $desc"
         return 0
     else
@@ -454,11 +508,19 @@ test_exit_code() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="exit|$expected_code"
     if ! compile_strada "$src" "$name"; then
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "exit: $desc" "Compile failed: $err"
         return 1
+    fi
+    PC_WHAT=""
+    if [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1))
+        log_pass "exit: $desc (code=$expected_code)"
+        return 0
     fi
 
     run_program "$name" 5
@@ -466,6 +528,7 @@ test_exit_code() {
 
     if [ $actual_code -eq $expected_code ]; then
         PASSED=$((PASSED + 1))
+        pc_store
         log_pass "exit: $desc (code=$expected_code)"
         return 0
     else
@@ -484,17 +547,26 @@ test_output_contains() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="contains|$pattern"
     if ! compile_strada "$src" "$name"; then
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "contains: $desc" "Compile failed: $err"
         return 1
+    fi
+    PC_WHAT=""
+    if [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1))
+        log_pass "contains: $desc"
+        return 0
     fi
 
     run_program "$name" 5
 
     if grep -q "$pattern" "$BUILD_DIR/${name}.out" 2>/dev/null; then
         PASSED=$((PASSED + 1))
+        pc_store
         log_pass "contains: $desc"
         return 0
     else
@@ -513,11 +585,19 @@ test_exception_output() {
 
     TOTAL=$((TOTAL + 1))
 
+    PC_WHAT="exception|$pattern"
     if ! compile_strada "$src" "$name"; then
+        PC_WHAT=""
         FAILED=$((FAILED + 1))
         local err=$(cat "$BUILD_DIR/${name}_strada.log" 2>/dev/null | head -1)
         log_fail "exception: $desc" "Compile failed: $err"
         return 1
+    fi
+    PC_WHAT=""
+    if [ "$PC_SKIP" = 1 ]; then
+        PASSED=$((PASSED + 1))
+        log_pass "exception: $desc"
+        return 0
     fi
 
     run_program "$name" 5
@@ -533,6 +613,7 @@ test_exception_output() {
     # Check that output contains the expected pattern
     if grep -q "$pattern" "$BUILD_DIR/${name}.out" 2>/dev/null; then
         PASSED=$((PASSED + 1))
+        pc_store
         log_pass "exception: $desc"
         return 0
     else
@@ -776,6 +857,12 @@ if [ $TAP_FORMAT -eq 1 ]; then
     echo "TAP version 13"
 fi
 
+# what every compiled test depends on; the interpreter is added for the VM tests
+pc_init "suite|$GCC|$FASTLD|$EXTRA_LDFLAGS|${STRADA_TEST_TCC:-0}|$($GCC --version 2>/dev/null | head -1)" \
+    "$RUNTIME" "$RUNTIME_H/strada_runtime.h" "$RUNTIME_H/strada_runtime_tcc.h" "$PROJECT_DIR/runtime/vm.o" "$PROJECT_DIR/runtime/vm_compiler.o"
+
+PC_COMPILER="$(sha256sum < "$STRADAC") $(pc_lib_id "$PROJECT_DIR/lib")"
+
 log_info "Starting Strada test suite"
 log_info "Compiler: $STRADAC"
 log_info "Build dir: $BUILD_DIR"
@@ -792,19 +879,33 @@ for test_file in "$SCRIPT_DIR"/t_*.sh; do
     fi
 done
 
+# The slowest files first (times of the last run), so that no long one is left
+# for the end; files without a time go first
+SUITE_TIMES="$PC_DIR/../suite-times"
+if [ "${#TEST_FILES[@]}" -gt 1 ] && [ -f "$SUITE_TIMES" ]; then
+    mapfile -t TEST_ORDER < <(for tf in "${TEST_FILES[@]}"; do
+        t=$(awk -v n="$(basename "$tf" .sh)" '$2 == n {print $1; exit}' "$SUITE_TIMES")
+        echo "${t:-9999} $tf"
+    done | sort -rn | cut -d' ' -f2-)
+else
+    TEST_ORDER=("${TEST_FILES[@]}")
+fi
+
 run_suite_file() {   # $1 = test_file, $2 = result-counts file (stdout already redirected)
     PASSED=0; FAILED=0; SKIPPED=0; TOTAL=0
+    local rs_t0="$EPOCHREALTIME"
     BUILD_DIR="$BUILD_DIR/$(basename "$1" .sh)"
     mkdir -p "$BUILD_DIR"
     source "$1"
     echo "$PASSED $FAILED $SKIPPED $TOTAL" > "$2"
+    echo "$rs_t0 $EPOCHREALTIME $(basename "$1" .sh)" > "${2%.res}.time"
 }
 
 # Parallel only when not emitting TAP — parallel restarts per-file test
 # numbering, which a TAP consumer would mis-read; TAP runs stay sequential.
 if [ "${#TEST_FILES[@]}" -gt 0 ] && [ "$TEST_JOBS" -gt 1 ] && [ "${TAP_FORMAT:-0}" -ne 1 ]; then
     active=0
-    for tf in "${TEST_FILES[@]}"; do
+    for tf in "${TEST_ORDER[@]}"; do
         b=$(basename "$tf" .sh)
         run_suite_file "$tf" "$BUILD_DIR/$b.res" > "$BUILD_DIR/$b.out" 2>&1 &
         active=$((active + 1))
@@ -853,6 +954,15 @@ if [ $TOTAL -eq 0 ]; then
             test_run "$src" "$name" "$name" 3
         fi
     done
+fi
+
+if [ "$PC_ON" = 1 ]; then
+    log_info "$(cat "$PC_HITS" 2>/dev/null | wc -l) tests not run: unchanged since they passed"
+fi
+# Seconds per suite file, slowest first (complete runs only)
+if [ -z "$TEST_PATTERN" ] && ls "$BUILD_DIR"/*.time > /dev/null 2>&1; then
+    cat "$BUILD_DIR"/*.time | awk '{printf "%.1f %s\n", $2 - $1, $3}' | sort -rn > "$SUITE_TIMES.$$" && mv "$SUITE_TIMES.$$" "$SUITE_TIMES"
+    log_info "Slowest: $(head -8 "$SUITE_TIMES" | awk '{printf "%s%s %ss", (NR > 1 ? ", " : ""), $2, $1}')"
 fi
 
 # Print summary
