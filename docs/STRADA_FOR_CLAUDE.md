@@ -2060,6 +2060,8 @@ For Moose-style `rw` setters to support chaining you'd write a custom setter tha
 - **`scalar(keys(%h))` for size.** Just `keys %h` in scalar context gives the count, but the explicit form is clearer and the compiler optimizes it to a single hash-size call.
 - **`{ k => f() }` takes the whole list `f` returns.** `f` returning `(1, 2, 3)` gives `{ k => 1, 2 => 3 }`, and a bare `return;` shifts the pairs after it. Write `scalar(f())` or `[f()]`, or return a reference.
 - **Reading `$s->{k}` or `$s->[i]` from a string or a number throws** (`Can't use string ("abc") as a HASH ref`); from undef it is undef.
+- **`foreach $x (...)` over an existing `$x` restores it.** After the loop `$x` has its old value (Perl). Copy the element into another variable to keep the last one.
+- **`push` and `unshift` return the new length**, so `my $n = push(@a, 1);` is a count.
 - **Empty `@{$ref}` is `undef`-able.** If `$ref` is undef, `@{$ref}` is an empty list (autoviv'd in lvalue context, empty otherwise).
 - **`split` regex:** the first arg is a regex pattern; metacharacters need escaping. `split(/,/, $csv)` — yes; `split(/./, $s)` matches *any* character — usually you want `split(/\./, $s)`. Perl rules apply: trailing empty fields are dropped (`split(",", "a,b,,")` → 2 fields; empty input → empty list), `" "` is awk mode, and a negative limit keeps trailing empties.
 - **`"\xc3"` is a character, not a byte.** In a string literal `\xHH` is the code point U+00HH (two bytes of UTF-8 for 0x80-0xFF). Build binary data (protocol frames, sockets, files) with `core::byte(n)` / `core::pack`, not `"\x.."` or `chr()`.

@@ -199,11 +199,14 @@ foreach (@array) {
     say($_);
 }
 
-# Foreach with existing variable
+# Foreach with existing variable: $x has its old value again after the loop
 my scalar $x;
 foreach $x (@array) {
     say($x);
 }
+
+# Leave or skip from an expression
+foreach my $line (@lines) { length($line) or next; say($line); }
 
 # Unless (negated if) — supports elsif/else
 unless ($done) { say("still working"); }
@@ -603,7 +606,7 @@ async::atomic_cas($a, $exp, $new);     # Compare-and-swap (returns 1 if swapped)
 ```strada
 my array @arr = ();
 my array @big[1000];          # Pre-allocate for 1000 elements
-push(@arr, "item");           # Add to end
+push(@arr, "item");           # Add to end; returns the new length
 my scalar $last = pop(@arr);  # Remove from end (bare pop defaults to @_)
 my scalar $first = shift;     # Bare shift defaults to @_ (useful in no-parens funcs)
 my int $len = size(@arr);     # Length
@@ -693,6 +696,10 @@ say($person->{"name"});
 # Autovivification - intermediate hashes auto-created
 my hash %deep = ();
 $deep{"a"}{"b"}{"c"} = 42;
+# Only undef becomes a container: $s->{"k"} on a string or a number throws
+
+# A list as a value spreads (Perl): { k => \@list } or { k => [f()] } stores one reference
+my scalar $opts = { list => [1, 2], count => scalar(@arr) };
 
 # Tied hashes - bind a hash to a class with TIEHASH methods
 tie(%h, "MyTiedHash");        # Bind %h to class (calls TIEHASH)

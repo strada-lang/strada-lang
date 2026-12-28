@@ -815,10 +815,10 @@ for binary data.
 
 | Function | Description |
 |---|---|
-| `push(@arr, ...)` | Append. |
+| `push(@arr, ...)` | Append; returns the new length. |
 | `pop(@arr)` | Remove and return last element. |
 | `shift(@arr)` | Remove and return first element. |
-| `unshift(@arr, ...)` | Prepend. |
+| `unshift(@arr, ...)` | Prepend; returns the new length. |
 | `splice(@arr, off [, len [, @repl]])` | In-place edit; returns removed. |
 | `each(@arr)` | Iterator: [index, value] tuples. |
 | `sort([{block,}] @arr)` | Sort. |

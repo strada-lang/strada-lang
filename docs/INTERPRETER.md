@@ -207,7 +207,7 @@ All 53 Perla tests pass in VM mode, matching the compiled path. No C compiler is
 
 ## Limitations
 
-- **DESTROY timing.** A program run from a file that defines a `DESTROY` runs it when the object's last reference goes, as compiled code does (2026-12-20): scope and function exit, overwrite, removal from a container, a dying container's contents, exception unwinding. Three differences remain. (1) Inside one statement the VM waits for the end of the statement, where compiled code destroys at once (`G::new()->name()` and an element overwritten in the middle of an expression). (2) In the REPL, with `-e`, in eval sessions, and once a program starts a thread or task, `DESTROY` runs when the collector runs, as it always did there. (3) Objects in a reference cycle, the object behind a `tie`, and weakened scalar references are destroyed by the collector; an object dropped inside a sort comparator or a tie / overload handler is destroyed when the statement that called it ends. `refcount()` is not meaningful in the VM.
+- **DESTROY timing.** A program run from a file that defines a `DESTROY` runs it when the object's last reference goes, as compiled code does (2026-12-20): scope and function exit, overwrite, removal from a container, a dying container's contents, exception unwinding. An object only an expression uses lives until its statement ends, on both backends. Two differences remain. (1) In the REPL, with `-e`, in eval sessions, and once a program starts a thread or task, `DESTROY` runs when the collector runs, as it always did there. (2) Objects in a reference cycle, the object behind a `tie`, and weakened scalar references are destroyed by the collector; an object dropped inside a sort comparator or a tie / overload handler is destroyed when the statement that called it ends. `refcount()` is not meaningful in the VM.
 - **Builtin argument counts.** A builtin called with more arguments than it takes is a compile error for a program file and for `-e` code, as in the compiler. The REPL and eval sessions report it too, and so they do a missing argument of a builtin, too many arguments to a function with a fixed parameter list, and a function defined twice in one input; the session goes on. Redefining a function in a later input is allowed.
 - **Raw pointers into variables** (`core::int_ptr`, `core::num_ptr`) are compiled-only; the VM raises an error.
 - **`extern "C"` functions** cannot be called from the VM; the call raises an error. Use a `__C__` block.
@@ -218,7 +218,7 @@ All 53 Perla tests pass in VM mode, matching the compiled path. No C compiler is
 Two suites cover the interpreter:
 
 ```bash
-# Interpreter's own suite (61 tests, bytecode VM)
+# Interpreter's own suite (80 tests, bytecode VM)
 cd interpreter/test && bash run_tests.sh
 
 # Compiler test suite executed through the VM (parity check):

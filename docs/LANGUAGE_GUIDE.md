@@ -670,7 +670,7 @@ foreach my str $color (@colors) {
     say($color);
 }
 
-# With existing variable
+# With existing variable: it has its old value again after the loop
 my scalar $item;
 foreach $item (@colors) {
     say("Color: " . $item);
@@ -681,8 +681,8 @@ foreach (@colors) {
     say($_);
 }
 
-# With anonymous array
-foreach my str $fruit (["apple", "banana", "cherry"]) {
+# With a list
+foreach my str $fruit ("apple", "banana", "cherry") {
     say($fruit);
 }
 ```
@@ -1803,6 +1803,20 @@ my hash %config = ();
 $config{"db"}{"host"} = "localhost";
 $config{"db"}{"port"} = 5432;
 say($config{"db"}{"host"});  # "localhost"
+```
+
+Only `undef` becomes a container. Using a string, a number or a reference of
+another kind as one is an error, for reading and for storing, as under Perl's
+`use strict`:
+
+```strada
+my $s = "abc";
+$s->{"k"} = 1;        # throws: Can't use string ("abc") as a HASH ref
+my $v = $s->[0];      # throws: Can't use string ("abc") as an ARRAY ref
+my $r = [1, 2];
+my $w = $r->{"k"};    # throws: Not a HASH reference
+my $u;
+my $x = $u->{"k"};    # undef, and $u stays undef; @{$u} is an empty list
 ```
 
 ### Iterating with `each()`
