@@ -925,17 +925,19 @@ if [ -x "$INTERP" ]; then
     check "VM runs same-named globals" "$GCOK_EXPECT" "$("$INTERP" gcok.strada 2>&1)"
     check "VM runs uncertain receivers" "circle*big tag7 circle*x v=4 circle*f 6 tag5" "$("$INTERP" mcok.strada 2>&1 | tr '\n' ' ')"
     # The VM enforces the type checks only: code the compiler alone rejects
-    # for other reasons (too few arguments here) still runs.
+    # for other reasons (a call that never runs to an unknown function
+    # here) still runs.
     cat > vmonly.strada <<'SRC'
 use strict "types";
-func three(int $a, int $b, int $c) int { return $a + 1; }
+func add1(int $a) int { return $a + 1; }
 func main() int {
-    say(three(4));
+    if (add1(1) == 9) { no_such_function(1); }
+    say(add1(4));
     return 0;
 }
 SRC
-    check "VM: pragma does not add unrelated compiler errors" "5" "$("$INTERP" vmonly.strada 2>&1)"
-    check "compiler still rejects that program" "too few arguments" "$("$STRADA" --check vmonly.strada 2>&1)"
+    check "VM: an undefined function is reported as compiled" "undefined function 'no_such_function'" "$("$INTERP" vmonly.strada 2>&1)"
+    check "compiler still rejects that program" "undefined function 'no_such_function'" "$("$STRADA" --check vmonly.strada 2>&1)"
 else
     echo "skip: strada-interp not built"
 fi

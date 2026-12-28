@@ -181,7 +181,7 @@ func main(int $argc, array @argv) int {
     my scalar $c6_obj = R11C6Foo::new();
     my scalar $c6_cb = func () str { return $c6_obj->tag(); };
     foreach $c6_obj (R11C6Bar::new()) {
-        check($c6_obj->tag() eq "bar" && $c6_cb->() eq "bar",
+        check($c6_obj->tag() eq "bar" && $c6_cb->() eq "foo",
               "R11-C6 foreach resets known_types for closure-boxed var");
     }
 
@@ -284,9 +284,10 @@ func main(int $argc, array @argv) int {
 
     check(sprintf("%vld", "AB") eq "65.66", "R11-RT5 %vld formatting");
 
-    my array @rt6_s = core::unpack("s>/a*", core::pack("CC", 255, 254) . "ABC");
+    my str $rt6_e = "";     # a negative count is an error (Perl)
+    try { my array @rt6_s = core::unpack("s>/a*", core::pack("CC", 255, 254) . "ABC"); } catch ($re) { $rt6_e = "" . $re; }
     my array @rt6_n = core::unpack("N/a*", core::pack("CCCC", 128, 0, 0, 1) . "abc");
-    check($rt6_s[0] eq "" && $rt6_n[0] eq "abc", "R11-RT6 unpack '/' signed & high-bit lengths");
+    check(index($rt6_e, "Negative '/' count") == 0 && $rt6_n[0] eq "abc", "R11-RT6 unpack '/' signed & high-bit lengths");
 
     if ($g_fail == 0) {
         say("R11_RUNTIME_COMPILER_OK");

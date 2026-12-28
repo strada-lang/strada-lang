@@ -1,0 +1,5 @@
+# COMPILE-ERROR: $y
+# VM-COMPILE-ERROR: $y
+# Only one of the backends reported this.
+my $x = $y; my $y = 2;
+func main() int { say($x); return 0; }

@@ -1,0 +1,5 @@
+# COMPILE-ERROR: '.='
+# VM-COMPILE-ERROR: '.='
+# Not noticed under `use strict "types"`, although the types are known.
+use strict "types";
+func main() int { my int $x = 5; $x .= "a"; return 0; }

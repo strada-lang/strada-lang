@@ -1,0 +1,4 @@
+# COMPILE-ERROR: duplicate parameter
+# VM-COMPILE-ERROR: duplicate parameter
+# Only one of the backends reported this.
+func f($a, $a) { return $a; } func main() int { return f(1, 2); }

@@ -1,0 +1,17 @@
+# EXPECT: 5 2 1|2.4 3|v2
+# VM: `our $q; our @q;` (and file-level `my`) were one variable.
+our $q; our @q; our %q = (a => 7);
+my $z = 1; my @z = (4, 5); my %z = (k => "v");
+package P;
+our $q = 2; our @q = (5, 6, 7);
+func f() { $q += 1; push(@q, 1); return $q . "." . scalar(@q); }
+package main;
+func main() int {
+    $q = 5; @q = (1, 8);
+    my $a = $q . " " . scalar(@q) . " " . scalar(keys(%q));
+    $z{j} = 3; $z++; push(@z, 6);
+    my $b = $z . "." . $z[0];
+    my $f = func () { return scalar(@z) . "|" . $z{k} . scalar(keys(%z)); };
+    say($a . "|" . $b . " " . $f->());
+    return 0;
+}

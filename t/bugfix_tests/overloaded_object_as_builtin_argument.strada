@@ -1,0 +1,32 @@
+# EXPECT: cabc|abcabc|a,ca,c|a,cabca|2,3,4|b2|1|1|b|a5 b2|aa|7|73|72|O|O|2|hello
+# VM: an object with a "" or 0+ overload given to substr, split, a range,
+# pack, exists, a list-context match, sprintf("%*d"), chop, ++, abs, s///,
+# core::open ... was read as "O=HASH(0x..)" or 0.
+package O;
+func new($c, $v, $n) scalar { my %h = ("v" => $v, "n" => $n); return bless(\%h, "O"); }
+func to_s($s, $o, $r) str { return $s->{"v"}; }
+func nu($s, $o, $r) { return $s->{"n"}; }
+use overload '""' => "to_s", '0+' => "nu";
+package S;
+func new($c, $v) scalar { my %h = ("v" => $v); return bless(\%h, "S"); }
+func to_s($s, $o, $r) str { return $s->{"v"}; }
+use overload '""' => "to_s";
+package main;
+func main() int {
+    my @o = (); my $o = O::new("O", "b", 2); my $s = "abcabc";
+    push(@o, substr($s, $o)); push(@o, substr($s, 0, O::new("O", "b", 6)));
+    push(@o, join(",", split($o, $s))); push(@o, join(",", split("b", "abcabca", $o)));
+    push(@o, join(",", ($o .. 4)));
+    my @u = core::unpack("a1C", core::pack("A1C", $o, $o)); push(@o, $u[0] . $u[1]);
+    my @l = (1, 2, 3); push(@o, exists($l[$o]) ? 1 : 0);
+    my %h = ("b" => 1, "c" => 2); my @d = delete(@h{$o}); push(@o, scalar(keys(%h)));
+    my @m = ($o =~ /(b)/); push(@o, $m[0]);
+    push(@o, "a" . sprintf("%*d", 1, 5) . " " . sprintf("%s%d", $o, $o)); push(@o, "a" x $o);
+    my $q = S::new("S", "72"); chop($q); push(@o, $q);
+    my $i = S::new("S", "72"); $i++; push(@o, $i); push(@o, abs(S::new("S", "-72")));
+    my $w = S::new("S", "72"); $w =~ s/a/_/; push(@o, ref($w) eq "S" ? "O" : "text");
+    my $c = S::new("S", "72"); chomp($c); push(@o, ref($c) eq "S" ? "O" : "text");
+    my $c2 = S::new("S", "2\n"); chomp($c2); push(@o, $c2);
+    my $p = "/tmp/ovl_arg_" . core::getpid(); core::spew($p, "hello"); my $f = core::open(S::new("S", $p), "r"); push(@o, <$f>); core::close($f); core::unlink($p);
+    say(join("|", @o)); return 0;
+}

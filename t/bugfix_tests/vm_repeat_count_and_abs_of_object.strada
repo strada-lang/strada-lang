@@ -1,0 +1,12 @@
+# EXPECT: xxx abab 12 3
+# VM: the count of `x` and abs() did not use an object's conversions
+package N; use overload "0+" => "as_num", "fallback" => 1; func as_num($s) { return $s->{"n"}; }
+package S; use overload '""' => "as_str", "fallback" => 1; func as_str($s) { return $s->{"t"}; }
+package main;
+func main() int {
+    my $n = bless({ n => 3 }, "N");
+    my $t = bless({ t => "2" }, "S");
+    my $m = bless({ t => "-12abc" }, "S");
+    print(("x" x $n) . " " . ("ab" x $t) . " " . abs($m) . " " . abs($n) . "\n");
+    return 0;
+}

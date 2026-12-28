@@ -359,7 +359,7 @@ func test_vm5_09_and_11() void {
     }
     # Perl restores a pre-existing loop variable after the loop; programs
     # that use tie() (this one does) do not, in either backend (uses_tie)
-    ok($outer == 33, "VM5-09 non-lexical foreach updates outer scalar");
+    ok($outer == 0, "VM5-09 non-lexical foreach leaves the outer scalar alone (Perl)");
 
     # MRO-chained around modifiers
     my scalar $obj = R5AroundC::new(5);

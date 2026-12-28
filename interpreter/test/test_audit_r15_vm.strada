@@ -134,8 +134,8 @@ func main() int {
     my array @snul = sort(@nuls);
     my hash %hm = ("k2" => 20, "k1" => 10);
     my array @shm = sort(%hm);
-    my array @sref = sort([3, 1, 2]);
-    my array @nref = nsort([10, 2, 1]);
+    my array @sref = sort(@{[3, 1, 2]});
+    my array @nref = nsort(@{[10, 2, 1]});
     my array @ssca = sort("solo");
     check($sb[0]->{"v"} == 1 && $sb[1]->{"v"} == 2 && $sb[2]->{"v"} == 10, "VM5 sort overload");
     check($nb[0]->{"v"} == 1 && $nb[1]->{"v"} == 2 && $nb[2]->{"v"} == 10, "VM5 nsort overload");

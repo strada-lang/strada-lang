@@ -1,0 +1,6 @@
+# COMPILE-ERROR: #if
+# VM-COMPILE-ERROR: #if
+# `#if (1` and `#if 1 +` were accepted.
+#if (1
+func main() int { return 0; }
+#endif

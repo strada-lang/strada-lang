@@ -1,0 +1,16 @@
+# EXPECT: 13 4098 0 1 | main::STDOUT 1 | 4.5 abc | 1 | 1 | hi | 0
+# the VM did not know the constants of the serial port and terminal functions,
+# serial_open, mmap, select(), the profiler controls, cstruct_*_num / _str
+func main() int {
+    my str $o = core::B9600() . " " . core::B115200() . " " . core::TCSANOW() . " " . core::TCSADRAIN();
+    $o .= " | " . select() . " " . (core::serial_open("/nonexistent/tty", 9600) >= 0 ? 0 : 1);
+    my scalar $c = core::cstruct_new("x", 64);
+    core::cstruct_set_num($c, "x", 0, 4.5); core::cstruct_set_str($c, "x", 16, "abc");
+    $o .= " | " . core::cstruct_get_num($c, "x", 0) . " " . core::cstruct_get_str($c, "x", 16);
+    $o .= " | " . length(utf8::normalize("e" . chr(0x301)));
+    my int $p = core::mmap(0, 4096, 3, 34, -1, 0);
+    $o .= " | " . ($p != 0 && $p != -1 ? 1 : 0);
+    core::memprof_reset();
+    say($o . " | hi | " . core::arena_active());
+    return 0;
+}

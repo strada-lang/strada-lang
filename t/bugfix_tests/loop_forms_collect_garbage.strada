@@ -1,0 +1,18 @@
+# EXPECT: 40000 40000 40000 40000 bounded
+# VM: loops whose closing jump is one fused instruction (`for`, `do {} while`,
+# `next`) never let the collector run when they were interpreted (a sort
+# block keeps a function out of the JIT): a long loop used memory without
+# bound.
+func rss() int { my @f = split(" ", core::slurp("/proc/self/statm")); return int($f[1]) * 4; }
+func main() int {
+    my int $r0 = rss();
+    my int $n = 40000;
+    my int $a = 0; my int $b = 0; my int $c = 0; my $d = 0;
+    for (my int $i = 0; $i < $n; $i++) { my @l = sort { $a <=> $b } (3, 1, 9, 8, 7, 6, 5, $i); $a++; }
+    do { my @l = sort { $a <=> $b } (3, 1, 9, 8, 7, 6, 5, $b); $b = $b + 1; } while ($b < $n);
+    while ($c < $n) { $c++; my @l = sort { $a <=> $b } (3, 1, 9, 8, 7, 6, 5, $c); if ($c > 0) { next; } $a = 0; }
+    until ($d >= $n) { my @l = sort { $a <=> $b } (3, 1, 9, 8, 7, 6, 5, $d); $d++; }
+    my int $grew = rss() - $r0;
+    say(join(" ", ($a, $b, $c, $d)) . " " . ($grew < 25000 ? "bounded" : "grew by " . $grew . " KB"));
+    return 0;
+}

@@ -1,0 +1,17 @@
+# EXPECT: 1: hi1,blk,P,P,hi1,hi1,D | 2: ahi7,blk,A,A,ahi7,ahi7,DA | 3: P,u,hi5,D | 4: HASH,1,P,Q2 | 5: hi3,P,D,end | 6: P,P,P,D
+# bless(\%h, "P") blesses the hash (Perl; expected output is Perl 5.38's):
+# every reference to it has the class, and DESTROY runs when the hash goes.
+# Compiled code marked only the reference bless was given.
+package P; func hi($s) { return "hi" . $s->{"a"}; } func DESTROY($s) { push(@main::log, "D"); }
+package A; func hi($s) { return "ahi" . $s->[0]; } func DESTROY($s) { push(@main::log, "DA"); }
+package main; our @log = (); func p($n) { emit_l($n . ": " . join(",", @log)); @log = (); }
+func t1() { my %h = (a => 1); my $r0 = \%h; { my $b = bless(\%h, "P"); push(@log, $b->hi()); } push(@log, "blk"); my $r = \%h; push(@log, ref($r)); push(@log, ref($r0)); try { push(@log, $r->hi()); push(@log, $r0->hi()); } catch ($e) { push(@log, $e); } }
+func t2() { my @a = (7); my $r0 = \@a; { my $b = bless(\@a, "A"); push(@log, $b->hi()); } push(@log, "blk"); my $r = \@a; push(@log, ref($r)); push(@log, ref($r0)); try { push(@log, $r->hi()); push(@log, $r0->hi()); } catch ($e) { push(@log, $e); } }
+func t3() { my $o = bless({a => 5}, "P"); my $q = \%{$o}; push(@log, ref($q)); $o = undef; push(@log, "u"); try { push(@log, $q->hi()); } catch ($e) { push(@log, $e); } }
+func t4() { my %h = (a => 1); my $o = bless(\%h, "P"); my %c = %h; push(@log, ref(\%c)); push(@log, scalar(keys(%h))); push(@log, core::blessed(\%h)); bless(\%h, "Q2"); push(@log, ref($o)); }
+func mk() { my %h = (a => 3); my $s = \%h; bless($s, "P"); return $s; }
+func t5() { my $o = mk(); push(@log, $o->hi()); push(@log, ref($o)); $o = undef; push(@log, "end"); }
+func t6() { my $in = {a => 9}; my $h = {k => $in}; bless($h->{"k"}, "P"); push(@log, ref($in)); push(@log, ref($h->{"k"})); my $z = $h->{"k"}; push(@log, ref($z)); }
+our @emitted = ();
+func emit_l($x) { push(@main::emitted, "" . $x); }
+func main() int { t1(); p("1"); t2(); p("2"); t3(); p("3"); t4(); p("4"); t5(); p("5"); t6(); p("6"); say(join(" | ", @emitted)); return 0; }

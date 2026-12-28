@@ -1,0 +1,4 @@
+# COMPILE-ERROR: nope
+# VM-COMPILE-ERROR: nope
+# `\&nope` reached the C compiler; the VM failed when it was called.
+func main() int { my $r = \&nope; return 0; }

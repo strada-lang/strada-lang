@@ -1,0 +1,5 @@
+# COMPILE-ERROR: cannot assign to the result of a call
+# VM-COMPILE-ERROR: cannot assign to the result of a call
+# Not something that can be assigned: invalid C, or silently ignored by the VM.
+func f() { return 1; }
+func main() int { my $x = 1; my @z = (1); f()++; return $x + $z[0]; }

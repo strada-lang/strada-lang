@@ -49,7 +49,7 @@ func tail_sum(int $n, int $acc) int {
     return tail_sum($n - 1, $acc + ($n & 7));
 }
 
-func partial_args(int $a, int $b, int $c) int {
+func partial_args(int $a, int $b = undef, int $c = undef) int {
     return (defined($a) ? 10 : 0) + (defined($b) ? 20 : 0) + (defined($c) ? 40 : 0) + $a;
 }
 

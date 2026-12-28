@@ -1,0 +1,14 @@
+# EXPECT: 5+R 5-R 5*R 6&R +5 -5
+# VM: CONSTANT + $obj and CONSTANT & $obj called the overload as $obj OP CONSTANT
+package A;
+use overload "+" => "add", "-" => "sub_", "*" => "mul", "&" => "band";
+func add($self, $o, $rev) { return $rev ? $o . "+R" : "+" . $o; }
+func sub_($self, $o, $rev) { return $rev ? $o . "-R" : "-" . $o; }
+func mul($self, $o, $rev) { return $rev ? $o . "*R" : "*" . $o; }
+func band($self, $o, $rev) { return $rev ? $o . "&R" : "&" . $o; }
+package main;
+func main() int {
+    my $a = bless({}, "A");
+    print(join(" ", 5 + $a, 5 - $a, 5 * $a, 6 & $a, $a + 5, $a - 5) . "\n");
+    return 0;
+}

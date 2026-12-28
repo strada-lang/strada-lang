@@ -1,0 +1,11 @@
+# EXPECT: 3,2,1 b,a 2,1 c,b,a 5 7 a 3 ba
+# `reverse sort @z`, `reverse map {..} ..`, `foreach (reverse sort keys %h)`, `abs -5`, `lc f($a)`.
+func f($v) { return $v; }
+func main() int {
+    my @z = (3, 1, 2); my %h = (a => 1, b => 2); my $t = "";
+    foreach (reverse sort keys %h) { $t .= $_; }
+    my @o = (join(",", reverse sort @z), join(",", reverse qw(a b)), join(",", reverse map { $_ * 1; } (1, 2)),
+        join(",", sort { $b cmp $a } reverse qw(a b c)), abs -5, int 7.5, lc f("A"), length f("abc"), $t);
+    say(join(" ", @o));
+    return 0;
+}

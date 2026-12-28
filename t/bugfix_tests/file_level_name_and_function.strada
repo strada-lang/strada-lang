@@ -1,0 +1,15 @@
+# EXPECT: 6x 3 1 3 9 p 2 4 8 m 12 8
+# A file-level `my $cnt` and a function `cnt` (or a C function of that name) clashed in C.
+my $cnt = 5; const int lim = 3; my $main = 1; my @strada_to_str = (1, 2);
+const int NULL = 9; my $printf = "p"; my %free = (a => 1); const int unix = 4;
+func cnt() { return $cnt; }
+func lim() { return lim; }
+func main() int {
+    $cnt++; $cnt .= "x"; push(@strada_to_str, 3); $free{b} = 2;
+    my @o = (cnt(), lim(), $main, scalar(@strada_to_str), NULL, $printf, scalar(keys(%free)), unix);
+    my $f = func () { $cnt = 8; return $main; }; $f->(); push(@o, $cnt);
+    if ("8" =~ /$cnt/) { push(@o, "m"); }
+    my $t = ""; foreach $cnt (1, 2) { $t .= $cnt; }
+    say(join(" ", @o, $t, $cnt));
+    return 0;
+}

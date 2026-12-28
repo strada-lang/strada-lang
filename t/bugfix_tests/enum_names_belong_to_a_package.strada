@@ -1,0 +1,14 @@
+# EXPECT: 1 2 1 2 5 5
+# Two packages with an `enum E` shared one name space: the last E won everywhere.
+package A;
+enum E { X = 1 }
+func t() { return E::X; }
+package B;
+enum E { X = 2 }
+enum Only { ONE = 5 }
+func t() { return E::X; }
+package main;
+func main() int {
+    say(join(" ", A::t(), B::t(), A::E::X, B::E::X, Only::ONE, B::Only::ONE));
+    return 0;
+}

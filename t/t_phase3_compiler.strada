@@ -214,21 +214,21 @@ func main() int {
     foreach $fe_local (@farr) {
         $facc = $facc . $fe_local;
     }
-    check_ok($facc eq "pqr" && $fe_local eq "r", "non-decl array foreach");
+    check_ok($facc eq "pqr" && $fe_local eq "init", "non-decl array foreach");
 
     foreach $OUR_FE (@farr) {
         $facc = $facc . $OUR_FE;
     }
-    check_ok($facc eq "pqrpqr" && $OUR_FE eq "r", "non-decl our array foreach");
+    check_ok($facc eq "pqrpqr" && !defined($OUR_FE), "non-decl our array foreach");
 
     my int $fe_ri = 0;
     foreach $fe_ri (1..4) {
         $fe_ri = $fe_ri + 10;
     }
-    check_ok($fe_ri == 14, "non-decl range foreach");
+    check_ok($fe_ri == 0, "non-decl range foreach");
 
     foreach $OUR_FE_I (2..3) { }
-    check_ok($OUR_FE_I == 3, "non-decl our range foreach");
+    check_ok($OUR_FE_I == 0, "non-decl our range foreach");
 
     my int $tsum = 0;
     my array @num_strs = ("10", "20", "30");

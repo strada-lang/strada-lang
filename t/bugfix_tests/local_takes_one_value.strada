@@ -1,0 +1,23 @@
+# EXPECT: 9 9 3 2 1 x cba 5 R2 u 2 g/1
+# local $x = (LIST)[i] / @a / keys(%h) kept the whole list in the variable
+our $g = "g";
+our %conf = (a => 1);
+func lst($x) { return ($x, 8, 9); }
+func show() { return ref($g) . $g; }
+func main() int {
+    my @a = (1, 2, 3); my %h = (p => 1, q => 2); my @out; my $u;
+    { local $g = (lst(7))[2]; push(@out, show()); }
+    { local $g = @a[1, 2] + 6; push(@out, show()); }
+    { local $g = @a; push(@out, show()); }
+    { local $g = keys(%h); push(@out, show()); }
+    { local $g = grep { $_ > 2; } @a; push(@out, show()); }
+    { local $g = "x"; push(@out, show()); }
+    { local $g = reverse("abc"); push(@out, show()); }
+    { local $g = $u // 5; push(@out, show()); }
+    { local $g = [1, 2]; push(@out, "R" . scalar(@{$g})); }
+    { local $g = $u; push(@out, defined($g) ? "d" : "u"); }
+    { local $conf{"a"} = @a[0, 1]; push(@out, $conf{"a"}); }
+    push(@out, show() . "/" . $conf{"a"});
+    print(join(" ", @out) . "\n");
+    return 0;
+}

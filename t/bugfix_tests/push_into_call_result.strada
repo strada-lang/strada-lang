@@ -1,0 +1,20 @@
+# EXPECT: ~a~b~c3 2
+# Compiled: push / unshift / splice on @{CALL->{key}} kept the call's result
+# for ever, so an object in it was never destroyed
+package O; func new_o($n) { return bless({ n => $n, a => [1] }, "O"); }
+func me($self) { return $self; }
+func DESTROY($self) { print("~" . $self->{"n"}); }
+package main;
+our $keep = { a => [1] };
+func f() { return $main::keep; }
+func main() int {
+    { my $o = O::new_o("a"); push(@{$o->me()->{"a"}}, 2); }
+    { my $o = O::new_o("b"); unshift(@{$o->me()->{"a"}}, 2); }
+    { my $o = O::new_o("c"); splice(@{$o->me()->{"a"}}, 0, 0, 5, 6); }
+    push(@{f()->{"a"}}, 2);
+    unshift(@{f()->{"a"}}, 0);
+    print(scalar(@{f()->{"a"}}) . " ");
+    splice(@{f()->{"a"}}, 0, 1);
+    print(scalar(@{f()->{"a"}}) . "\n");
+    return 0;
+}

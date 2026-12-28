@@ -1,0 +1,5 @@
+# COMPILE-ERROR: array reference
+# VM-COMPILE-ERROR: array reference
+# Not noticed under `use strict "types"`, although the types are known.
+use strict "types";
+func main() int { my int $x = [1]; return 0; }

@@ -1,0 +1,31 @@
+# EXPECT: {20=30,k=10} {20=30,k=10,z=1} {20=30,k=10,z=1} {k=ARRAY} | {1=u,k=z} {1=u,k=p} {k=L} {k=S} | {20=30,k=10} {j=2,k=v} {k=u} {20=30,k=10} {6=u,k=5} | {20=30,k=10} {j=1,k=0} {20=30,k=10} {k=ARRAY} {20=30,ab=10} | {20=30,i=10,j=b,k=b} {20=30,k=10} {k=v} {k=v} | 6000 caught
+# { k => f() } takes the list f returns, as %h = (k => f()) does (Perl; the
+# expected output is Perl 5.38's). A reference is one value.
+package P;
+func new() { return bless({}, "P"); }
+func l($s) { return (10, 20, 30); }
+func one($s) { return "v"; }
+func none($s) { return; }
+package main;
+func l() { return (10, 20, 30); }
+func a() { my @x = (10, 20, 30); return @x; }
+func r() { return [1, 2]; }
+func none() { return; }
+func ctx() { return wantarray() ? "L" : "S"; }
+func h() { my %x = (p => 1); return %x; }
+my @out = ();
+func sh($h) { my @o = (); foreach my $k (sort(keys(%{$h}))) { my $v = $h->{$k}; push(@o, $k . "=" . (defined($v) ? (ref($v) ? ref($v) : "" . $v) : "u")); } return "{" . join(",", @o) . "}"; }
+func say2(@l) { push(@out, join(" ", @l)); }
+func main() int {
+    my $o = P::new(); my $c = func () { return (5, 6); }; my $m = "l"; my $t = 1; my $z = 0; my $x = "a";
+    say2(sh({ k => l() }), sh({ k => a(), z => 1 }), sh({ z => 1, k => a() }), sh({ k => r() }));
+    say2(sh({ k => none(), z => 1 }), sh({ k => h() }), sh({ k => ctx() }), sh({ k => scalar(ctx()) }));
+    say2(sh({ k => $o->l() }), sh({ k => $o->one(), j => 2 }), sh({ k => $o->none() }), sh({ k => $o->$m() }), sh({ k => $c->() }));
+    say2(sh({ k => ($t ? l() : 0) }), sh({ k => ($z ? l() : 0), j => 1 }), sh({ k => ($z || l()) }), sh({ k => [l()] }), sh({ ("a" . "b") => l() }));
+    say2(sh({ k => $x, j => ($x = "b") . "", i => l() }), sh(bless({ k => l() }, "P")), sh({ k => "" . $o->one() }), sh({ k => scalar($o->one()) }));
+    my $n = 0;
+    foreach my $i (1..2000) { my $q = { a => $o->l(), b => { c => l() } }; $n = $n + scalar(keys(%{$q})); }
+    try { my $d = { a => l(), b => die("x\n") }; } catch ($e) { say2($n, "caught"); }
+    say(join(" | ", @out));
+    return 0;
+}

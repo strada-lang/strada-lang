@@ -1,5 +1,6 @@
-# EXPECT: ok ok ok
+# EXPECT: ok ok ok 2.5
 # lib/Time/HiRes.strada did not compile (it called builtins by bare names).
+# core::tv_interval of a reference to a time hash was 0.
 use lib "lib";
 use Time::HiRes;
 func main() int {
@@ -9,6 +10,7 @@ func main() int {
     my scalar $t = Time::HiRes::timer_start();
     Time::HiRes::sleep_us(5000);
     my num $e = Time::HiRes::timer_elapsed($t);
-    say((($m2 - $m1) >= 0.015 ? "ok" : "bad") . " " . (Time::HiRes::clock_realtime() > 1000000 ? "ok" : "bad") . " " . (($e >= 0.004 && $e < 2) ? "ok" : "bad:" . $e));
+    say((($m2 - $m1) >= 0.015 ? "ok" : "bad") . " " . (Time::HiRes::clock_realtime() > 1000000 ? "ok" : "bad") . " " . (($e >= 0.004 && $e < 2) ? "ok" : "bad:" . $e)
+        . " " . core::tv_interval({ "sec" => 1, "usec" => 0 }, { "sec" => 3, "usec" => 500000 }));
     return 0;
 }

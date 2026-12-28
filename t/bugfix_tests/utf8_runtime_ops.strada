@@ -1,4 +1,4 @@
-# EXPECT: 5 5 1 é cafX 1 0 aXbXc 4 5 a,b 3:é,a,b 12 3 xy:2 2
+# EXPECT: 5 5 1 é cafX 1 0 aXbXc 4 5 a,b 3:é,a,b 12 3 xy:2 30
 # UTF-8 & NUL-safe runtime string operations:
 # - core::fwrite UTF-8 byte count
 # - 4-arg substr("café", 3, 1, "X") codepoint slicing & utf8::valid
@@ -7,7 +7,7 @@
 # - split(/\x{2603}/, "a☃b") and zero-width split(/(?=.)/, "éab")
 # - NUL-safe ("a\x00b") x 4 and s/z+/w/ on "a\x00b"
 # - core::deref_set shrinking string
-# - core::pack("aaa/", 1) trailing slash safety
+# - core::pack("aaa/", 1): "Code missing after '/' in pack" (30 bytes)
 
 func main() int {
     # 1. core::fwrite UTF-8 byte count
@@ -58,8 +58,9 @@ func main() int {
     core::deref_set($rsh, "xy");
     my str $sh_res = $shrink . ":" . length($shrink);
 
-    # 8. core::pack("aaa/", 1) trailing slash guard
-    my str $pk = core::pack("aaa/", 1);
+    # 8. core::pack("aaa/", 1): the slash needs an item after it
+    my str $pk = "";
+    try { $pk = core::pack("aaa/", 1); } catch ($e) { $pk = "" . $e; }
     my int $pk_len = core::byte_length($pk);
 
     say($wrote . " " . $raw_blen . " " . $raw_valid . " " .

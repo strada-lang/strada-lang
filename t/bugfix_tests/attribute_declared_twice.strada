@@ -1,0 +1,8 @@
+# COMPILE-ERROR: attribute_declared_twice.strada:6
+# VM-COMPILE-ERROR: attribute_declared_twice.strada:6
+# A second `has` of one name was reported without a line.
+package A;
+has rw int $x;
+has rw int $x;
+package main;
+func main() int { return 0; }

@@ -1050,6 +1050,24 @@ func emit_try_unwind_to(scalar $cg, int $target_td) void {
     my scalar $tf_blocks = $cg->{"try_finally_blocks"};
     my scalar $tl_marks = $cg->{"try_local_marks"};
     my int $saved_fc = $cg->{"finally_count"} + 0;
+    # A try inside a finally block registers itself in these slots while the
+    # block is generated here; the code after this exit still needs them (the
+    # second `return` of a body ran the nested finally, or none).
+    my scalar $fc_blocks = $cg->{"finally_blocks"};
+    my array @keep_tf = ();
+    my array @keep_tl = ();
+    my array @keep_fc = ();
+    my int $ki = 0;
+    while ($ki < $cur_td) {
+        push(@keep_tf, $tf_blocks->[$ki]);
+        push(@keep_tl, $tl_marks->[$ki]);
+        $ki = $ki + 1;
+    }
+    $ki = 0;
+    while ($ki < $saved_fc) {
+        push(@keep_fc, $fc_blocks->[$ki]);
+        $ki = $ki + 1;
+    }
     my int $ti = $cur_td - 1;
     while ($ti >= $target_td) {
         emit_indent($cg);
@@ -1076,6 +1094,17 @@ func emit_try_unwind_to(scalar $cg, int $target_td) void {
             emit($cg, "\n");
         }
         $ti = $ti - 1;
+    }
+    $ki = 0;
+    while ($ki < $cur_td) {
+        $tf_blocks->[$ki] = $keep_tf[$ki];
+        $tl_marks->[$ki] = $keep_tl[$ki];
+        $ki = $ki + 1;
+    }
+    $ki = 0;
+    while ($ki < $saved_fc) {
+        $fc_blocks->[$ki] = $keep_fc[$ki];
+        $ki = $ki + 1;
     }
     $cg->{"try_depth"} = $cur_td;
     $cg->{"finally_count"} = $saved_fc;
@@ -2360,6 +2389,7 @@ func gen_method_wrappers_for_pkg(scalar $cg, scalar $sb, str $pkg, scalar $pkg_i
             gen_overload_reg_if($sb, $pkg, $pkg_ol, "!");
             gen_overload_reg_if($sb, $pkg, $pkg_ol, "abs");
             gen_overload_reg_if($sb, $pkg, $pkg_ol, "0+");
+            gen_overload_reg_if($sb, $pkg, $pkg_ol, "fallback");
             # Stringify ("") overload - key in hash is two double-quote chars
             gen_overload_reg_stringify($sb, $pkg, $pkg_ol);
         }
@@ -2601,9 +2631,9 @@ func emit_overload_binary_fallback(scalar $cg, str $op) void {
     } elsif ($op eq "^") {
         emit($cg, "strada_new_bits_il(strada_to_bits(__ol_l) ^ strada_to_bits(__ol_r))");
     } elsif ($op eq "<<") {
-        emit($cg, "({ int64_t __shl_l = strada_to_bits(__ol_l); int64_t __shl_r = strada_to_int(__ol_r); " . bit_res_c(0, $op, "__shl_l", "__shl_r") . "; })");
+        emit($cg, "({ int64_t __shl_l = strada_to_bits(__ol_l); int64_t __shl_r = strada_shift_count(__ol_r); " . bit_res_c(0, $op, "__shl_l", "__shl_r") . "; })");
     } elsif ($op eq ">>") {
-        emit($cg, "({ int64_t __shr_l = strada_to_bits(__ol_l); int64_t __shr_r = strada_to_int(__ol_r); " . bit_res_c(0, $op, "__shr_l", "__shr_r") . "; })");
+        emit($cg, "({ int64_t __shr_l = strada_to_bits(__ol_l); int64_t __shr_r = strada_shift_count(__ol_r); " . bit_res_c(0, $op, "__shr_l", "__shr_r") . "; })");
     } elsif ($op eq "x") {
         emit($cg, "strada_string_repeat(__ol_l, (int64_t)strada_to_int(__ol_r))");
     } elsif ($op eq ".") {
@@ -5194,7 +5224,7 @@ func stmt_has_local(scalar $stmt) int {
         return 1;
     }
     # foreach over the global $_ saves it on the local() stack
-    if ($type == NODE_FOREACH_STMT() && !$stmt->{"var_decl"} && ("" . $stmt->{"var_name"}) eq "_") {
+    if ($type == NODE_FOREACH_STMT() && !$stmt->{"var_decl"} && (("" . $stmt->{"var_name"}) eq "_" || $stmt->{"fe_our"})) {
         return 1;
     }
     if ($type == NODE_ANON_FUNC()) {
@@ -5255,6 +5285,38 @@ func func_body_has_local(scalar $body) int {
 # Returns 1 if anything inside AST subtree $n invokes a function, method,
 # closure, or /e substitution (so unbounded recursion can only occur through
 # functions where stmt_has_call(body) == 1; leaf functions pay zero cost).
+# 1 when a map / grep block needs $_ in its global: it calls something, or
+# a pattern or replacement names $_ (its text is expanded from the global).
+func stmt_needs_topic(scalar $n) int {
+    if (stmt_has_call($n) == 1) { return 1; }
+    return stmt_rx_topic($n);
+}
+func stmt_rx_topic(scalar $n) int {
+    my str $rt = reftype($n);
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) {
+            if (stmt_rx_topic($n->[$i]) == 1) { return 1; }
+            $i = $i + 1;
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my str $tx = "";
+    my str $pt = reftype($n->{"pattern"});
+    if (length($pt) == 0) { $tx = "" . $n->{"pattern"} . "\n"; }
+    $pt = reftype($n->{"replacement"});
+    if (length($pt) == 0) { $tx = $tx . $n->{"replacement"}; }
+    if (index($tx, "$_") >= 0 || index($tx, "$" . "{_") >= 0) { return 1; }
+    if (ast_is_leaf_node_type($n->{"type"} + 0) == 1) { return 0; }
+    my array @ks_klist = keys(%{$n});
+    while ($i < size(@ks_klist)) {
+        my scalar $v = $n->{$ks_klist[$i]};
+        if (length(reftype($v)) > 0 && stmt_rx_topic($v) == 1) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
 func stmt_has_call(scalar $n) int {
     my str $rt = reftype($n);
     if ($rt eq "ARRAY") {
@@ -6505,6 +6567,7 @@ func bit_op_prepare(scalar $cg, scalar $e) int {
     if ($e->{"type"} + 0 == NODE_UNARY_OP()) { $e->{"operand"}->{"as_bits"} = 1; return 0; }
     $e->{"left"}->{"as_bits"} = 1;
     if ($e->{"op"} ne "<<" && $e->{"op"} ne ">>") { $e->{"right"}->{"as_bits"} = 1; }
+    else { $e->{"right"}->{"as_count"} = 1; }
     return 0;
 }
 
@@ -6523,6 +6586,13 @@ func bit_res_c(int $sgn, str $op, str $l, str $r) str {
         return $mk . "strada_shr64u(" . $l . ", " . $r . "))";
     }
     return $mk . $l . " " . $o . " " . $r . ")";
+}
+
+# ... and of the right operand of the compound operator $op: the count of an
+# unsigned shift is an ordinary integer, not bits
+func bit_conv_r(int $sgn, str $op) str {
+    if ($sgn == 0 && ($op eq "<<=" || $op eq ">>=")) { return "strada_shift_count("; }
+    return bit_conv_c($sgn);
 }
 
 func bit_conv_c(int $sgn) str {
@@ -7092,16 +7162,22 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
     my int $type = $expr->{"type"};
     my str $cv = "strada_to_int";
     if ($expr->{"as_bits"}) { $cv = "strada_to_bits"; }
+    if ($expr->{"as_count"}) { $cv = "strada_shift_count"; }
     if ($type == NODE_INT_LITERAL()) {
         # Emit with an explicit 64-bit cast so the surrounding C arithmetic /
         # shift is evaluated in int64, not 32-bit int. Without it `100000*100000`
         # and `1 << 40` overflowed before being boxed as a tagged int.
-        emit($cg, "(int64_t)" . c_int64_lit("" . $expr->{"value"}));
+        my str $ilv = "" . $expr->{"value"};
+        # a shift count above INT64_MAX is a large count, not a negative one
+        if ($expr->{"as_count"} && int_lit_kind($ilv) != 0) { $ilv = "9223372036854775807"; }
+        emit($cg, "(int64_t)" . c_int64_lit($ilv));
     } elsif ($type == NODE_STR_LITERAL() && ($expr->{"has_char_code"} + 0) == 1) {
         # '(' in int context is its character code
         emit($cg, "(int64_t)" . c_int64_lit("" . $expr->{"char_code"}));
     } elsif ($type == NODE_NUM_LITERAL()) {
-        emit($cg, "(int64_t)" . $expr->{"value"});
+        if ($expr->{"as_bits"}) { emit($cg, "strada_to_bits_take(strada_new_num(" . $expr->{"value"} . "))"); }
+        elsif ($expr->{"value"} + 0 >= 9000000000000000000.0) { emit($cg, "INT64_MAX"); }
+        else { emit($cg, "(int64_t)" . $expr->{"value"}); }
     } elsif ($type == NODE_BINARY_OP() && $cg->{"has_overloads"} == 0) {
         # Inline arithmetic & bitwise sub-expressions: emit C operations directly,
         # skipping intermediate StradaValue creation
@@ -7192,7 +7268,8 @@ func emit_int_operand(scalar $cg, scalar $expr) void {
         if (is_unboxed_int($cg, $unm) == 1) {
             emit($cg, $unm);
         } else {
-            if ($expr->{"as_bits"}) { emit($cg, "strada_num_to_bits(" . $unm . ")"); }
+            if ($expr->{"as_count"}) { emit($cg, "strada_num_to_i64_sat(" . $unm . ")"); }
+            elsif ($expr->{"as_bits"}) { emit($cg, "strada_num_to_bits(" . $unm . ")"); }
             else { emit($cg, "((int64_t)" . $unm . ")"); }
         }
     } elsif ($type == NODE_VARIABLE() && needs_temp_cleanup($cg, $expr) == 0) {
@@ -7520,6 +7597,7 @@ func expr_cannot_throw(scalar $cg, scalar $expr) int {
     if ($t == NODE_ANON_FUNC() || $t == NODE_FUNC_REF()) {
         return 1;
     }
+    if ($t == NODE_BINARY_OP() && $expr->{"ctor_dflt"}) { return expr_cannot_throw($cg, $expr->{"left"}); }
     if ($t == NODE_VARIABLE()) {
         if ($cg->{"uses_tie"} == 0) {
             return 1;
@@ -9644,6 +9722,7 @@ func build_owned_call_builtins() scalar {
     $owned_set{"strada_dl_call_export_info"} = 1;
     $owned_set{"strada_read_meta_section"} = 1;
     $owned_set{"strada_file_mtime_ns"} = 1;
+    $owned_set{"strada_regex_error"} = 1;
     $owned_set{"strada_call_named_guarded"} = 1;
     $owned_set{"sys::dl_call_version"} = 1;
     $owned_set{"sys::int_ptr"} = 1;
@@ -11469,9 +11548,9 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
         } elsif ($op eq "^=") {
             emit($cg, "strada_new_bits_il(strada_to_bits(__hca_old) ^ strada_to_bits(__hca_rhs))");
         } elsif ($op eq "<<=") {
-            emit($cg, "({ int64_t __bl = strada_to_bits(__hca_old); int64_t __br = strada_to_int(__hca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
+            emit($cg, "({ int64_t __bl = strada_to_bits(__hca_old); int64_t __br = strada_shift_count(__hca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
         } elsif ($op eq ">>=") {
-            emit($cg, "({ int64_t __bl = strada_to_bits(__hca_old); int64_t __br = strada_to_int(__hca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
+            emit($cg, "({ int64_t __bl = strada_to_bits(__hca_old); int64_t __br = strada_shift_count(__hca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
         } else {
             emit($cg, "strada_new_num(strada_to_num(__hca_old))");
         }
@@ -11738,9 +11817,9 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
         } elsif ($op eq "^=") {
             emit($cg, "strada_new_bits_il(strada_to_bits(__aca_old) ^ strada_to_bits(__aca_rhs))");
         } elsif ($op eq "<<=") {
-            emit($cg, "({ int64_t __bl = strada_to_bits(__aca_old); int64_t __br = strada_to_int(__aca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
+            emit($cg, "({ int64_t __bl = strada_to_bits(__aca_old); int64_t __br = strada_shift_count(__aca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
         } elsif ($op eq ">>=") {
-            emit($cg, "({ int64_t __bl = strada_to_bits(__aca_old); int64_t __br = strada_to_int(__aca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
+            emit($cg, "({ int64_t __bl = strada_to_bits(__aca_old); int64_t __br = strada_shift_count(__aca_rhs); " . bit_res_c(0, $op, "__bl", "__br") . "; })");
         } else {
             emit($cg, "strada_new_num(strada_to_num(__aca_old))");
         }

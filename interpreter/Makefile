@@ -21,7 +21,11 @@ endif
 endif
 endif
 UNAME_S := $(shell uname -s)
-CFLAGS = -O2 -I$(RUNTIME_DIR)
+# The VM and the runtime. `make INTERP_VM_OPT=-O0` is for a quick development
+# build only: the objects keep their names, so run `make clean` before going
+# back to an optimized one.
+INTERP_VM_OPT ?= -O2
+CFLAGS = $(INTERP_VM_OPT) -I$(RUNTIME_DIR)
 # macOS clang emits -Wunused-value noise on generated statement expressions.
 ifeq ($(UNAME_S),Darwin)
 CFLAGS += -Wno-unused-value -Wno-parentheses-equality
@@ -92,7 +96,7 @@ endif
 # front end peaked at 0.92 GB without these, 0.59 GB with them. GCC-only.
 INTERP_CC_IS_CLANG := $(shell $(CC) --version 2>&1 | grep -qi clang && echo 1)
 INTERP_LOWMEM = $(if $(INTERP_CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
-INTERP_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(INTERP_FRONT_OPT) $(INTERP_LOWMEM)
+INTERP_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(INTERP_FRONT_OPT) $(INTERP_LOWMEM) -DSTRADA_LENIENT_READS
 
 # Build the interpreter executable (bytecode VM). Each source is compiled to
 # its own object (interp_*.o) so `make -j` compiles them in parallel and ccache
@@ -110,7 +114,7 @@ $(INTERP_FRONT_OBJ): Combined.c $(RUNTIME_DIR)/strada_runtime.h vm.h vm_compiler
 interp_vm.o: vm.c vm.h vm_generic_builtins.inc $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm.c -o $@
 
-interp_vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_compiler.h vm.h $(RUNTIME_DIR)/strada_runtime.h
+interp_vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_const_builtins.inc vm_compiler.h vm.h $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm_compiler.c -o $@
 
 interp_runtime.o: $(RUNTIME_DIR)/strada_runtime.c $(RUNTIME_DIR)/strada_runtime.h $(wildcard ../config.mk)

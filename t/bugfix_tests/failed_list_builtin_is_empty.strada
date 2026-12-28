@@ -1,0 +1,18 @@
+# EXPECT: 0 0 1 0 1 0 2 1 0
+# A builtin that gives a list (readdir, glob) and has nothing to give is
+# the empty list; compiled, it was one undef inside a longer list
+func f(...@a) { return scalar(@a); }
+func main() int {
+    my @out; my %z = (); my $n = 0;
+    my @a = core::readdir("/nope/x"); push(@out, scalar(@a));
+    @a = (core::readdir("/nope/x")); push(@out, scalar(@a));
+    @a = (1, core::readdir("/nope/x")); push(@out, scalar(@a));
+    push(@out, f(core::readdir("/nope/x")));
+    push(@out, f(1, core::readdir("/nope/x")));
+    @a = each(%z); push(@out, scalar(@a));
+    my %one = (k => 1); @a = each(%one); push(@out, scalar(@a));
+    my @p = (core::pipe()); push(@out, scalar(@p) == 2 ? 1 : 0);
+    foreach my $x (core::readdir("/nope/x")) { $n++; } push(@out, $n);
+    print(join(" ", @out) . "\n");
+    return 0;
+}

@@ -1,0 +1,27 @@
+# EXPECT: 3 9 undef dcba x 2 one ARRAY 3 3 9 / 4 / 1 / 5 / 2 / 1,cd,ab / nan / 1 / 1 / k,v,1 / 12
+# return (A, f()) read as one value gives what f gives one (its count, last
+# item, text reversed ...), as in Perl; it was the last item of f's list. NaN %
+# 5 is NaN. foreach over undef or a builtin's undef runs once. each() in a list
+# gives its key and value.
+func l3() { my @l = (7, 8, 9); return @l; }
+func c3() { return (7, 8, 9); }
+func none() { return; }
+func rv() { return reverse("ab", "cd"); }
+func up() { return core::unpack("A1 A1", "xy"); }
+func hh() { my %h = (a => 1, b => 2); return %h; }
+func one() { return "one"; }
+func rf() { return [1, 2]; }
+func r1($x) { return ($x, l3()); } func r2($x) { return ($x, c3()); } func r3($x) { return ($x, none()); } func r4($x) { return ($x, rv()); }
+func r5($x) { return ($x, up()); } func r6($x) { return ($x, hh()); } func r7($x) { return ($x, one()); } func r8($x) { return ($x, rf()); } func r9($x) { return ($x . "a", r1(1)); }
+func ra($f) { return (0, $f->(5)); }
+func arr() array { return (1, l3()); }
+func main() int {
+  my @p = ();
+  my @o = ();
+  my $a = r1(1); push(@o, $a); $a = r2(1); push(@o, $a); $a = r3(1); push(@o, defined($a) ? "def" : "undef"); $a = r4(1); push(@o, $a); $a = r5(1); push(@o, $a); $a = r6(1); push(@o, $a);
+  $a = r7(1); push(@o, $a); $a = r8(1); push(@o, ref($a)); $a = r9(1); push(@o, $a); $a = ra(func ($z) { return l3(); }); push(@o, $a); $a = arr(); push(@o, $a);
+  push(@p, join(" ", @o));
+  @o = r1(1); push(@p, scalar(@o)); @o = r3(1); push(@p, scalar(@o)); @o = r6(1); push(@p, scalar(@o)); @o = r8(1); push(@p, scalar(@o)); @o = r4(1); push(@p, join(",", @o));
+  my $nan = 9**9**9 - 9**9**9; push(@p, ($nan % 5) == ($nan % 5) ? "num" : "nan"); my %e; my $n = 0; foreach my $x (core::getenv("UNSET_X")) { $n++; } foreach my $x (undef) { $n++; } foreach my $x (core::readdir("/nonexist")) { $n++; } push(@p, $n);
+  @o = (each(%e), 1); push(@p, scalar(@o)); %e = (k => "v"); @o = (each(%e), 1); push(@p, join(",", @o)); my %h; my @r; ($h{a}, @r) = (1, 2, 3); push(@p, $h{a} . scalar(@r));
+  say(join(" / ", @p)); return 0; }

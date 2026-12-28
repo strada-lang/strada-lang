@@ -5445,6 +5445,130 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       `return_repeated_list`, `range_as_one_value`,
       `vm_trace_keeps_returning_function`,
       `return_list_last_item_as_scalar`, `reverse_of_calls`.
+  - **Twenty-second commit (2026-12-28): the audit** (values and builtins,
+    OOP / closures / exceptions, front end, memory; about 130 findings).
+    Tests in `t/bugfix_tests/`, `t/perl_forms_test/run.sh` (93 forms, expected
+    output from Perl 5.38: add a case to `cases.txt` and run `gen.py`). The
+    front end's part is the entry "Front end audit" below.
+    - **`{ k => LIST }` spreads the list** (the user's decision: as Perl and as
+      `%h = (k => LIST)`): `ast_hash_value_is_list` decides by the form of the
+      value (`@a`, `%h`, a slice, range, `(1, 2)`, map / grep / sort, keys ...).
+      `\@a` or `[@a]` stores a reference. A CALL gives its list too
+      (2026-12-28, the user's decision): `{ k => f() }` with f returning
+      (1, 2, 3) is `{ k => 1, 2 => 3 }`, and `return;` leaves the key without
+      its value. Compiled: `anon_hash_lists` (CodeGenExpr) decides: a list by
+      its form builds the whole list (`strada_anon_hash_from_list`), a call is
+      looked at when it has run (`gen_anon_hash_cand`; the ordinary literal
+      when no list came back). VM: `vm_hash_lists`, `BUILTIN_HASH_LIT`. Cannoli's
+      `Proxy::streamed` (declared `hash`, used as `{"res" => ...}`) was the one
+      dependent in the user's projects.
+    - **Reading `$s->{k}` / `$s->[i]` from a string, a number or a wrong
+      reference is an error** (`exists`, `delete`, slices too); undef still
+      reads as undef. Compiled: the failing branch of the header inlines calls
+      `strada_read_denied` (`STRADA_RD_HV`, `strada_deref_array_rd_il`,
+      `strada_deref_hash_rd`); generated code that only PROBES a value keeps
+      `strada_deref_array`. C compiled with `-DSTRADA_LENIENT_READS` (the
+      runtime, the VM, stradac, the interpreter front end, lib/Eval.o: they
+      look at tree nodes of any kind) reads undef. VM: `vm_store_denied`, which
+      also follows a reference to a variable that holds a container, as the
+      compiled runtime does (`$r = \$h; $r->{x}`; Perl: an error).
+    - `scalar($o->m())` was 0 compiled when m returns one plain value.
+    - **Overloads**: an operator the class does not define is an error when the
+      class has no `""` / `0+` / `bool` and no `"fallback" => 1`
+      (`overload_denies`, VM `vm_overload_denies`; it worked on the address).
+      `overload_no_method_fix` (Parser) turns dispatch on for every operator
+      only in a program with such a class. With a conversion the value is used
+      (Perl: an error without `fallback`). An operator name nothing dispatches
+      (`"+="`) is a compile error. `abs` uses `neg`; `++` / `--` use `+` / `-`.
+    - **`return (A, f());` read as one value** gives what f gives one
+      (compiled: `strada_ucall_item_last` notes it, `strada_ret_list_lastcall`
+      uses it; VM: `ret_one`). `return core::unpack(...)`: the first value.
+    - **A `finally` that holds a `try`** was skipped, or its inner `finally` ran
+      in its place, at the second `return` / `next` / `last` of the body
+      (compiled, `emit_try_unwind_to`).
+    - **Expression forms**: `map({...} LIST)`, `my ($a, undef, $b) = LIST`,
+      `X or return / next / last`, bare `s///`, `\N{U+HEX}`, `$o->$code(ARGS)`,
+      `\@{$h{k}}` creates the array, `push` gives the new length.
+    - A `map` / `grep` / `sort` over ONE scalar has one item, whatever the
+      scalar holds; `last` / `next` outside a loop is a compile error.
+    - Array elements are destroyed last to first, as Perl does.
+    - **A store into something that is no container** (`$s->{x} = 1` with a
+      string in `$s`, `$h{k}[0] = 1`) throws `Can't use string ("abc") as a HASH
+      ref` / `Not a HASH reference` (`store_container_check`, VM
+      `vm_store_denied`). `deref_set` on an array or hash: "Not a SCALAR
+      reference".
+    - **Memory** (compiled): operands are released when their own `0+` / `""`
+      handler or FETCH throws; freeing a parked green task released a
+      temporary at a wrong address; an exception from a DESTROY no longer
+      replaces the one being unwound. VM: loops that run interpreted collect
+      garbage; parked tasks are freed with their loop.
+    - **Kept differences**: a match as a fixed argument or a
+      `{ k => ... }` value is one value; false comparisons are 0; `sort` read
+      as one value is the count; `grep(/re/, LIST)` and `map(EXPR, LIST)` are
+      parse errors; element types (`my uint8 @a`) are not enforced at run time;
+      `X % NaN` is "Illegal modulus zero"; `@{$undef}` is empty (Perl: an
+      error); `$r->{x}` with `$r = \$h` reads through; an object stored through
+      an element reference and then replaced lives until that reference is
+      used again or goes.
+    - **`bless` marks the array / hash** (compiled; the VM did). A reference
+      that is the only one keeps the class itself (`bless({...}, C)` is as
+      before); when a variable or another reference holds the container too,
+      `bless_container` marks it as well, and it runs DESTROY, once
+      (`destroy_left_to_referent`, `cc_sv_may_have_destroy`). Look a class up
+      with `SV_CLASS`, not `SV_BLESSED`, where an older reference may arrive.
+      `\%{$r}` / `\@{$r}` is `$r` itself (`strada_ref_same`).
+    - **`foreach $v (LIST)` over an existing variable** gives the loop its own
+      variable (Perl): `$v` has its old value afterwards, a closure made before
+      the loop keeps seeing that value, and a tied `$v` gets no STORE.
+    - **END blocks**: one that dies does not stop the others; the exit status
+      is 1 (VM: also from `core::exit()`, and the message is printed).
+    - An exception from one object's DESTROY was lost when the next object of
+      the same teardown had a `try` in its DESTROY (`waiting_exc`,
+      `strada_run_destroy_guarded`).
+    - The VM knows every builtin the code generator does: `core::B9600()` and
+      the other constants (`vm_const_builtins.inc`, `gen_builtin_min_args.py
+      --consts`), `serial_open`, `mmap`, `select()`, profiler controls (`vmg_*`
+      in vm.c, for C signatures that are not all `StradaValue*`).
+    - VM: a tied scalar's wrapper takes part in the last-reference counts
+      (`VM_DZ_TYPES`). `$x->isa("C")` checks its receiver in `OP_ISA_OBJ`.
+    - **`@{$s}` / `%{$s}`** with a string, a number or another kind of
+      reference throws (VM `OP_CHECK_AV` / `OP_CHECK_HV`).
+    - `return (A, f())` hands f the caller's context (`ret_ctx`, set by
+      `ctx_mark_return`). `$$r = v` with `$r = \"text"` leaves a variable that
+      shares the text alone. `core::strftime` takes an epoch or an object with
+      `0+`. The VM rejects a call to an unknown function before the program
+      starts. A failed link says where an `extern func` must come from.
+
+- **Front end audit (2026-12-28)**. Tests in `t/bugfix_tests/`, T42 in
+  `t/separate_compile_test/run.sh`.
+  - **Assignment targets** are checked in the parser: anything that is not a
+    variable, element, slice, dereference or lvalue `substr` is a located error
+    on both backends. `($x += 2) *= 3` and `($c ? $x : $y) = v` work.
+  - **Constants** cannot be assigned and hold their declared type. **Enums and
+    native structs belong to their package** (`E::X`: the current package's,
+    else the only one; ambiguous is an error); names are settled at the end of
+    `parse_program`, errors go to `parser_bi`'s `ferr`.
+  - **Operator levels as in Perl**: `|` and `^` are one level, `<=>` / `cmp`
+    stand with `==`, comparisons chain, `not(X)` is a term.
+  - **File-level names**: `my $cnt` beside `func cnt`, or beside a C or runtime
+    name, gets the C name `cnt__fv` (`sem_file_name_taken`); every file-level
+    `my` is `static` in C, libraries included. `tpos` (token position) on
+    declarations and functions tells two declarations on one line apart.
+  - **VM**: `our $q; our @q;` are two variables; END that dies sets the exit
+    status; `isa` / `can` on undef, a number or a plain reference throw; it
+    reports what the compiler does for `local` on a lexical, a duplicate or
+    redeclared parameter, `foreach` over an undeclared variable, a private
+    function of main, `new` of an unknown package. "VM compile error" names
+    the file (`vm_ce_at`).
+  - **Constant patterns are test-compiled** by the lexer (`lex_check_pattern`,
+    runtime builtin `strada_regex_error`).
+  - **`use strict "types"`** also checks `.=` on int / num, `my (int $a, ...) =
+    (...)`, a foreach list literal, `[...]` / `{...}` into a scalar type, and
+    each branch of `?:` (`sem_value_type`).
+  - `#if` with an incomplete or trailing expression is an error (lexer and
+    stradapp); a program without `main`, `-O7`, a directory as input are driver
+    errors.
+  - Metadata: `func:` field 8 `w` says that a function uses `wantarray`.
 
 ### Stack Traces and Introspection
 

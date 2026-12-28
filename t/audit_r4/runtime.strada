@@ -114,18 +114,18 @@ func main() int {
 
     # Tagged-int guard checks (hash/ref/keys/values/slot-ref on scalar/int values)
     my scalar $ti = 42;
-    $ti->{"k"} = 99;
-    $ti->{"k"} += 1;
+    try { $ti->{"k"} = 99; } catch ($nc) { }   # a number is no container: an error (Perl)
+    try { $ti->{"k"} += 1; } catch ($nc) { }   # a number is no container: an error (Perl)
     my str $sfx = "b";
-    my scalar $ck = $ti->{"a" . $sfx};
-    my array @tk = keys(%{$ti});
-    my array @tv = values(%{$ti});
+    my scalar $ck; try { $ck = $ti->{"a" . $sfx}; } catch ($nc) { }
+    my array @tk; try { @tk = keys(%{$ti}); } catch ($nc) { }
+    my array @tv; try { @tv = values(%{$ti}); } catch ($nc) { }
     $fail = $fail + check(!defined($ck) && scalar(@tk) == 0 && scalar(@tv) == 0 && $ti == 42, "tagged-int scalar hash/keys/values guards");
     my int $iv = 7;
     my scalar $tir = \$iv;
-    $tir->{"k"} = 1;
-    $tir->{"k"} += 1;
-    $fail = $fail + check(scalar(keys(%{$tir})) == 0 && $iv == 7, "tagged-int slot-ref hash guards");
+    try { $tir->{"k"} = 1; } catch ($nc) { }
+    try { $tir->{"k"} += 1; } catch ($nc) { }
+    $fail = $fail + check($iv == 7, "tagged-int slot-ref hash guards");
 
     # Embedded-NUL string literal fast-path guards (cmp, 2-arg index, switch/case)
     my str $nb = "a" . chr(0) . "b";

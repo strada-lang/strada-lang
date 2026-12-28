@@ -1,0 +1,24 @@
+# EXPECT: a 9 9x 2 a.b 1 HASH 9223372036854775807 9786 STRASSE-Ss 5
+# `return core::unpack(...)` read as one value is the first value (Perl);
+# compiled code gave the number of values and the VM a reference, in a
+# function declared int or str too. A builtin's hash passed on is one value in
+# a list. undef += a large integer is exact. "\N{U+HEX}". \U and \u in a
+# replacement know that the capital of a sharp s is two letters.
+# $obj->$code(ARGS) calls the code with the object in front.
+package O;
+func new($n) { my %s = (n => $n); return bless(\%s, "O"); }
+package main;
+func many() { return core::unpack("A1 A1", "ab"); }
+func one() { return core::unpack("N", core::pack("N", 9)); }
+func one_int() int { return core::unpack("N n", core::pack("N n", 9, 3)); }
+func one_str() str { return core::unpack("A1 A1", "xy"); }
+func info() { return core::stat("/"); }
+func main() int {
+    my $m = many(); my $n = one(); my @l = many(); my @i = info(); my $h = info();
+    my $u; $u += 9223372036854775807;
+    my $s = "stra\N{U+DF}e \N{U+DF}"; $s =~ s/(\w+) (.)/\U$1\E-\u$2/;
+    my $o = O::new(2); my $add = func ($self, $k) { return $self->{"n"} + $k; };
+    say(join(" ", $m, $n, one_int() . one_str(), scalar(@l), join(".", @l), scalar(@i), ref($h), $u,
+        ord("\N{U+263A}") . "", $s, $o->$add(3)));
+    return 0;
+}

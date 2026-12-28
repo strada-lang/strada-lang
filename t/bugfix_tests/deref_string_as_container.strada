@@ -1,0 +1,15 @@
+# EXPECT: arr=E:Can't use string ("abc") as an ARRAY ref | hash=E:Can't use string ("abc") as a HASH ref | cnt=E:Can't use string ("5") as an ARRAY ref | each=E:Can't use string ("abc") as an ARRAY ref | join=E:Can't use string ("abc") as an ARRAY ref | keys=E:Can't use string ("abc") as a HASH ref | map=E:Can't use string ("abc") as an ARRAY ref | wrong1=E:Not an ARRAY reference | wrong2=E:Not a HASH reference | code=E:Not an ARRAY reference | undef=0 | ok=21
+# @{$s} / %{$s} with a string, a number or a reference to something else is an
+# error (Perl); it was an empty list compiled and one item in the VM.
+func t($n, $f) { my $r = ""; try { $r = "" . $f->(); } catch ($e) { $r = "E:" . $e; } emit_l($n . "=" . $r); }
+our @emitted = ();
+func emit_l($x) { push(@main::emitted, "" . $x); }
+func main() int {
+  my $s = "abc"; my $n = 5; my $h = {a => 1}; my $a = [1, 2]; my $u; my $c = func () { return 1; };
+  t("arr", func () { my @k = @{$s}; return scalar(@k); }); t("hash", func () { my %k = %{$s}; return scalar(keys(%k)); });
+  t("cnt", func () { return scalar(@{$n}); }); t("each", func () { my $t = 0; foreach my $q (@{$s}) { $t++; } return $t; });
+  t("join", func () { return join(",", 1, @{$s}); }); t("keys", func () { return join(",", keys(%{$s})); });
+  t("map", func () { return join(",", map { $_; } @{$s}); }); t("wrong1", func () { my @k = @{$h}; return scalar(@k); });
+  t("wrong2", func () { my %k = %{$a}; return scalar(keys(%k)); }); t("code", func () { my @k = @{$c}; return scalar(@k); });
+  t("undef", func () { my @k = @{$u}; return scalar(@k); }); t("ok", func () { return scalar(@{$a}) . scalar(keys(%{$h})); });
+  say(join(" | ", @emitted)); return 0; }

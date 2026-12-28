@@ -1,0 +1,10 @@
+# EXPECT: 5 q 1.5
+# Two packages with a struct of one name and other fields: invalid C.
+package A;
+struct Pt { int a; str b; }
+func t() { my Pt $p; $p->a = 5; $p->b = "q"; return $p->a . " " . $p->b; }
+package B;
+struct Pt { num z; }
+func t() { my Pt $p; $p->z = 1.5; return $p->z; }
+package main;
+func main() int { say(A::t() . " " . B::t()); return 0; }

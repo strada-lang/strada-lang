@@ -1,0 +1,8 @@
+# COMPILE-ERROR: error_line_in_interpolation.strada:6
+# VM-COMPILE-ERROR: error_line_in_interpolation.strada:6
+# Errors without a line of their own name the line of the statement.
+func main() int {
+    my $x = 1;
+    say("a ${nope} b");
+    return $x;
+}

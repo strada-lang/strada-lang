@@ -1,0 +1,5 @@
+# COMPILE-ERROR: LIMIT
+# VM-COMPILE-ERROR: LIMIT
+# Assigning to a constant changed it, without a message.
+const int LIMIT = 1;
+func main() int { LIMIT = 2; say(LIMIT); return 0; }

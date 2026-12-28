@@ -20,7 +20,7 @@ func main() int {
         my scalar $bfn = func (int $x) int { return $x * 4; };
         bless($bfn, "EvR14Clos");
         my int $acc_ok = (core::access("Makefile", 0) == 0 && core::access("/no_such_r14_file_xyz", 0) == -1) ? 1 : 0;
-        my str $r_push = defined($pr) ? "BAD" : "undef";
+        my str $r_push = "" . $pr;
         my str $r_bl1 = defined(blessed($fn)) ? "BAD" : "undef";
         $r_push
             . "|" . join(",", @s)
@@ -29,7 +29,7 @@ func main() int {
             . "|" . ref($bfn) . "," . typeof($bfn) . "," . blessed($bfn) . "," . $bfn->(3)
             . "|" . $acc_ok;
     ');
-    check($tw eq "undef|1,2,3|c[a]t|Xab|CODE,code,undef,8|EvR14Clos,ref,EvR14Clos,12|1",
+    check($tw eq "2|1,2,3|c[a]t|Xab|CODE,code,undef,8|EvR14Clos,ref,EvR14Clos,12|1",
           "eval_string r14: " . $tw);
     Strada::Interpreter::reset();
 
@@ -49,12 +49,12 @@ func main() int {
         }
         my scalar $prev2 = core::signal("USR1", "DEFAULT");
         my int $acc_ok = (core::access("Makefile", 0) == 0 && core::access("/no_such_r14_file_xyz", 0) == -1) ? 1 : 0;
-        my str $vp = defined($pr) ? "BAD" : "undef";
+        my str $vp = "" . $pr;
         my str $ps1 = defined($prev) ? "BAD" : "undef";
         my str $ps2 = defined($prev2) ? "ok" : "BAD";
         $vp . "|" . join(",", @s) . "|" . $rm . "|" . $re . "|" . $sig_hit . "|" . $ps1 . "," . $ps2 . "|" . $acc_ok;
     ');
-    check($vm eq "undef|3,2,1|c[a]t|Xab|1|undef,ok|1", "eval_string_vm r14: " . $vm);
+    check($vm eq "2|3,2,1|c[a]t|Xab|1|undef,ok|1", "eval_string_vm r14: " . $vm);
     Strada::Interpreter::reset();
 
     # 3. Strada::JIT: R14 compiled-compatible behavior inside JIT eval

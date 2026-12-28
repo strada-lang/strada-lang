@@ -1,10 +1,11 @@
 # An unqualified call reaches only its own package's functions (and main's,
 # and qw imports): the VM called the unrelated Logger::log (compiled:
-# "undefined function 'log'").
+# "undefined function 'log'"; a program that writes log($m) there is rejected
+# when it is compiled, t/bugfix_tests/undefined_function_in_package.strada).
 package Logger;
 func log(str $m) void { say("LOGGER: " . $m); }
 package Audit;
-func record(str $m) void { log($m); }
+func record(str $m) void { my $f = "log"; main->$f($m); }
 package main;
 func main() int {
     try { Audit::record("hi"); } catch ($e) { say("caught: " . $e); }

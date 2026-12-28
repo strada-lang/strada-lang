@@ -1,0 +1,14 @@
+# EXPECT: outer|outer|outer|outer
+# VM: a finally block reached by return / next / last used the variables
+# declared at the place that jumped
+our $log = "";
+func note($t) { $log = $log . (length($log) > 0 ? "|" : "") . $t; }
+func r() { my $x = "outer"; try { my $x = "inner"; my $y = 1; return $y; } finally { note($x); } }
+func l() {
+    my $x = "outer";
+    foreach my $i (1, 2) {
+        try { my $x = "in" . $i; if ($i == 1) { next; } last; } finally { note($x); }
+    }
+}
+func n() { my $x = "outer"; try { my $x = 1; try { my $x = 2; return 5; } catch ($e) { } } finally { note($x); } }
+func main() int { r(); l(); n(); print($log . "\n"); return 0; }

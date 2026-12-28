@@ -1,0 +1,5 @@
+# COMPILE-ERROR: declared int
+# VM-COMPILE-ERROR: declared int
+# Not noticed under `use strict "types"`, although the types are known.
+use strict "types";
+func main() int { my $c = 1; my int $q = $c ? "a" : 2; return 0; }

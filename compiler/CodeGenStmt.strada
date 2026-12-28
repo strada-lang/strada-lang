@@ -84,6 +84,14 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
             emit($cg, "); __o1; })");
             return;
         }
+        if ($it == NODE_CALL() && cg_ucall_kind($cg, $init) == 0) {
+            # a builtin: its list, or its one value (undef too) as one item
+            emit($cg, "({ StradaValue *__o2 = ");
+            gen_expression($cg, $init);
+            if (needs_temp_cleanup($cg, $init) == 0) { emit($cg, "; strada_incref(__o2)"); }
+            emit($cg, "; " . list_result_take_name($init) . "(__o2); })");
+            return;
+        }
     }
     if ($is_array_target == 1 && ($it == NODE_VARIABLE() || $it == NODE_DEREF_SCALAR()) && $init->{"sigil"} eq "@") {
         my int $ogi_cl = needs_temp_cleanup($cg, $init);
@@ -523,6 +531,44 @@ func clear_var_type_metadata(scalar $cg, str $c_name) void {
 # codegen): store the loop variable back into its element first. Unlabeled
 # only when the innermost loop IS that foreach (an inner while/for has a
 # different loop_break_depth).
+# A finally body is generated once per way of leaving the try: its loop
+# labels get new names each time (they are C labels).
+func finally_relabel(scalar $cg, scalar $body) void {
+    my hash %own = ();
+    relabel_walk($body, \%own, "", 0);
+    if (scalar(keys(%own)) == 0) { return; }
+    my int $id = $cg->{"finally_relabels"} + 1;
+    $cg->{"finally_relabels"} = $id;
+    relabel_walk($body, \%own, "__f" . $id, 1);
+}
+func relabel_walk(scalar $n, scalar $own, str $sfx, int $pass) void {
+    my str $rt = reftype($n);
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) { relabel_walk($n->[$i], $own, $sfx, $pass); $i = $i + 1; }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    my int $t = 0 - 1;
+    if (defined($n->{"type"})) { $t = $n->{"type"} + 0; }
+    my str $lb = "" . $n->{"label"};
+    if ($t >= 0 && length($lb) > 0) {
+        if ($pass == 0) {
+            if ($t == NODE_WHILE_STMT() || $t == NODE_DO_WHILE_STMT() || $t == NODE_FOR_STMT() || $t == NODE_FOREACH_STMT()) { $own->{$lb} = 1; }
+        } elsif ($own->{$lb}) {
+            my int $cut = index($lb, "__f");
+            if ($cut > 0) { $lb = substr($lb, 0, $cut); }
+            $n->{"label"} = $lb . $sfx;
+        }
+    }
+    my array @ks = keys(%{$n});
+    while ($i < size(@ks)) {
+        my scalar $v = $n->{$ks[$i]};
+        if (length(reftype($v)) > 0) { relabel_walk($v, $own, $sfx, $pass); }
+        $i = $i + 1;
+    }
+}
+
 func emit_foreach_writeback(scalar $cg, str $label) void {
     my str $wb = "";
     if (length($label) > 0) {
@@ -833,6 +879,7 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         my int $rn_n = $rn_val->{"element_count"} + 0;
         if ($rn_elems && $rn_n > 0) {
             my scalar $rn_last = $rn_elems->[$rn_n - 1];
+            if (is_valid_node($rn_last) == 1 && $rn_last->{"ret_noted"}) { return "strada_ret_list_lastcall(" . $rv . ")"; }
             if (is_valid_node($rn_last) == 1 && ($ret_stmt->{"ret_tail"} || $rn_last->{"type"} == NODE_VARIABLE()) && !$rn_last->{"last_tail"} && ("" . $rn_last->{"sigil"}) ne "$" && length("" . $rn_last->{"sigil"}) > 0) {
                 my str $rn_tailf = "strada_ret_list_tail(";
                 if ($rn_last->{"rev_tail"}) { $rn_tailf = "strada_ret_list_tail_rev("; }
@@ -849,6 +896,7 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
         }
     }
     if ($rn_form == 9) { return "strada_ret_list_rev(" . $rv . ")"; }
+    if ($rn_form == 11) { return "strada_ret_list_first(" . $rv . ")"; }
     if ($rn_form == 10) {
         # return (LIST) x N (N: a literal or the parser's own variable)
         my scalar $rp_saved_sb = $cg->{"output_sb"};
@@ -954,9 +1002,10 @@ func gen_return_value(scalar $cg, scalar $value) int {
     if ($cg->{"ret_is_num"} == 1 && (expr_is_numeric($cg, $value) == 0 || $rv_is_param == 1)) {
         emit($cg, "({ StradaValue *__rcv = ");
         gen_expression($cg, $value);
-        emit($cg, "; StradaValue *__rcr = strada_new_num(strada_to_num(__rcv)); ");
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $value) == 1) {
-            emit($cg, "strada_decref(__rcv); ");
+            emit($cg, "; StradaValue *__rcr = strada_new_num(strada_to_num_take(__rcv)); ");
+        } else {
+            emit($cg, "; StradaValue *__rcr = strada_new_num(strada_to_num(__rcv)); ");
         }
         emit($cg, "__rcr; })");
         return 1;
@@ -964,9 +1013,10 @@ func gen_return_value(scalar $cg, scalar $value) int {
     if ($cg->{"ret_is_int"} == 1 && expr_is_int_typed($cg, $value) == 0) {
         emit($cg, "({ StradaValue *__rcv = ");
         gen_expression($cg, $value);
-        emit($cg, "; StradaValue *__rcr = strada_new_int(strada_to_int(__rcv)); ");
         if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $value) == 1) {
-            emit($cg, "strada_decref(__rcv); ");
+            emit($cg, "; StradaValue *__rcr = strada_new_int(strada_to_int_take(__rcv)); ");
+        } else {
+            emit($cg, "; StradaValue *__rcr = strada_new_int(strada_to_int(__rcv)); ");
         }
         emit($cg, "__rcr; })");
         return 1;
@@ -1221,11 +1271,12 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                     # A function, builtin (lc, trim, ...) or method may return a plain scalar:
                     # `my array @a = ($o->id())` is then a one-element list
                     # (it used to become an empty array). Arrays and refs
-                    # pass through; undef is an empty list.
+                    # pass through; undef is one item, but the empty
+                    # list from a builtin that gives a list (core::readdir).
                     if ($init_type == NODE_CALL()) { $cg->{"call_context"} = 1; }
                     emit($cg, "({ StradaValue *__lr = ");
                     gen_expression($cg, $init);
-                    emit($cg, "; strada_list_result_take(__lr); })");
+                    emit($cg, "; " . list_result_take_name($init) . "(__lr); })");
                     if ($init_type == NODE_CALL()) { $cg->{"call_context"} = 0; }
                 } else {
                     # Set array context for dynamic function calls
@@ -1305,9 +1356,10 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                 # strings/refs/unknowns (mirrors the int coercion below).
                 emit($cg, " = ({ StradaValue *__ncv = ");
                 gen_expression($cg, $init);
-                emit($cg, "; StradaValue *__ncr = strada_new_num(strada_to_num(__ncv)); ");
                 if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $init) == 1) {
-                    emit($cg, "strada_decref(__ncv); ");
+                    emit($cg, "; StradaValue *__ncr = strada_new_num(strada_to_num_take(__ncv)); ");
+                } else {
+                    emit($cg, "; StradaValue *__ncr = strada_new_num(strada_to_num(__ncv)); ");
                 }
                 emit($cg, "__ncr; })");
             } elsif ($var_type == TYPE_INT() && $init->{"type"} == NODE_STR_LITERAL() && ($init->{"has_char_code"} + 0) == 1) {
@@ -1325,9 +1377,10 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
                 # incref; owned init temps are released here.
                 emit($cg, " = ({ StradaValue *__icv = ");
                 gen_expression($cg, $init);
-                emit($cg, "; StradaValue *__icr = strada_new_int(strada_to_int(__icv)); ");
                 if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $init) == 1) {
-                    emit($cg, "strada_decref(__icv); ");
+                    emit($cg, "; StradaValue *__icr = strada_new_int(strada_to_int_take(__icv)); ");
+                } else {
+                    emit($cg, "; StradaValue *__icr = strada_new_int(strada_to_int(__icv)); ");
                 }
                 emit($cg, "__icr; })");
             } elsif ($var_type == TYPE_INT() && is_int_wrap_binop($cg, $init) == 1) {
@@ -2696,6 +2749,10 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
             $fr_restore = 3;
             emit_indent($cg);
             emit($cg, "int __fe_tmark_" . $foreach_id . " = strada_local_depth_get(); strada_local_save_slot(&_);\n");
+        } elsif (!$var_decl && $stmt->{"fe_our"} && length($fe_our_key) > 0) {
+            $fr_restore = 3;
+            emit_indent($cg);
+            emit($cg, "int __fe_tmark_" . $foreach_id . " = strada_local_depth_get(); strada_local_save(" . c_str_lit($fe_our_key) . ");\n");
         } elsif (!$var_decl && $fe_tie == 0 && (is_unboxed_int($cg, $var_cname) == 1 || is_unboxed_num($cg, $var_cname) == 1)) {
             $fr_restore = 2;
             emit_indent($cg);
@@ -3000,6 +3057,10 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         $fe_restore = 3;
         emit_indent($cg);
         emit($cg, "int __fe_tmark_" . $foreach_id . " = strada_local_depth_get(); strada_local_save_slot(&_);\n");
+    } elsif (!$var_decl && $stmt->{"fe_our"} && length($fe_our_key) > 0) {
+        $fe_restore = 3;
+        emit_indent($cg);
+        emit($cg, "int __fe_tmark_" . $foreach_id . " = strada_local_depth_get(); strada_local_save(" . c_str_lit($fe_our_key) . ");\n");
     } elsif (!$var_decl && $fe_tie == 0) {
         $fe_restore = 1;
         emit_indent($cg);
@@ -3075,14 +3136,43 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
     my int $fe_src_t = $array_expr->{"type"};
     my int $fe_aliasable = 0;
     if (($fe_src_t == NODE_VARIABLE() || $fe_src_t == NODE_DEREF_SCALAR()) && $array_expr->{"sigil"} eq "@") { $fe_aliasable = 1; }
-    if ($fe_tie == 0 && $fe_aliasable == 1 && node_writes_var($body, $stmt->{"var_name"}) == 1) {
+    if ($fe_aliasable == 1 && node_writes_var($body, $stmt->{"var_name"}) == 1) {
         my str $fe_wb_var = $var_name;
         if ($var_decl && $fe_box == 1) { $fe_wb_var = "(*__cell_" . $var_name . ")"; }
-        if (length($fe_our_key) > 0) {
+        if ($fe_tie == 1 && length($fe_our_key) == 0) {
+            $fe_wb = "strada_av_store_sv(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_wb_var . "); ";
+        } elsif ($fe_tie == 1) {
+            $fe_wb = "{ StradaValue *__fe_wbg = strada_global_get_cstr(" . c_str_lit($fe_our_key) . "); strada_av_store_sv(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", __fe_wbg); strada_decref(__fe_wbg); } ";
+        } elsif (length($fe_our_key) > 0) {
             $fe_wb = "{ StradaValue *__fe_wbg = strada_global_get_cstr(" . c_str_lit($fe_our_key) . "); strada_array_set(__foreach_av_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", __fe_wbg); strada_decref(__fe_wbg); } ";
         } else {
             $fe_wb = "strada_array_set(__foreach_av_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_wb_var . "); ";
         }
+    }
+    # a store after each write (al_sync), not one at the end of the body
+    my str $fe_sn = "" . $stmt->{"var_name"};
+    if (length("" . $stmt->{"orig_var_name"}) > 0) { $fe_sn = "" . $stmt->{"orig_var_name"}; }
+    if (!defined($cg->{"fe_sync_wb"})) { $cg->{"fe_sync_wb"} = {}; }
+    my str $saved_fe_swb = "" . $cg->{"fe_sync_wb"}->{$fe_sn};
+    $cg->{"fe_sync_wb"}->{$fe_sn} = $fe_wb;
+    if ($stmt->{"fe_synced"}) { $fe_wb = ""; }
+    if ($fe_tie == 1 && !$stmt->{"fe_synced"} && $fe_aliasable == 1 && node_writes_var($body, $stmt->{"var_name"}) == 1 && ($var_decl || length($fe_our_key) == 0)) {
+        # a program that uses tie: the element, or the tied array's STORE,
+        # when the variable no longer holds the value it was given
+        my str $fe_tw_var = $var_name;
+        if ($var_decl && $fe_box == 1) { $fe_tw_var = "(*__cell_" . $var_name . ")"; }
+        my str $fe_org = "__fe_org_" . $foreach_id;
+        emit_indent($cg);
+        emit_sv_ptr_decl($cg, $fe_org);
+        emit($cg, " = " . $fe_tw_var . "; strada_incref(" . $fe_org . ");\n");
+        scope_track_var($cg, $fe_org);
+        if (cleanup_push_useful($cg) == 1) {
+            emit_indent($cg);
+            emit($cg, "strada_cleanup_push_slot((StradaValue **)&" . $fe_org . ");\n");
+        } else {
+            scope_mark_no_push($cg, $fe_org);
+        }
+        $fe_wb = "strada_foreach_tie_wb(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_org . ", " . $fe_tw_var . "); ";
     }
     my str $saved_fe_wb = "" . $cg->{"fe_writeback"};
     my int $saved_fe_wb_depth = $cg->{"fe_writeback_depth"} + 0;
@@ -3126,6 +3216,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         emit_indent($cg);
         emit($cg, $fe_wb . "\n");
     }
+    $cg->{"fe_sync_wb"}->{$fe_sn} = $saved_fe_swb;
     $cg->{"fe_writeback"} = $saved_fe_wb;
     $cg->{"fe_writeback_depth"} = $saved_fe_wb_depth;
     if (length($label) > 0 && defined($cg->{"label_writeback"})) { $cg->{"label_writeback"}->{$label} = ""; }
@@ -3454,6 +3545,14 @@ func gen_statement_return_stmt(scalar $cg, scalar $stmt) void {
 
 # Split out of gen_statement (keeps gcc's memory per function down).
 func gen_statement_expr_stmt(scalar $cg, scalar $stmt) void {
+    if ($stmt->{"fe_sync"}) {
+        # al_sync: the loop variable into its element
+        if (defined($cg->{"fe_sync_wb"})) {
+            my str $fsw = "" . $cg->{"fe_sync_wb"}->{"" . $stmt->{"fe_sync"}};
+            if (length($fsw) > 0) { emit_indent($cg); emit($cg, $fsw . "\n"); }
+        }
+        return;
+    }
     my str $epkg = "" . $stmt->{"eval_package"};
     my str $saved_epkg = "";
     if (length($epkg) > 0) {
@@ -3751,8 +3850,10 @@ func gen_statement_try_catch(scalar $cg, scalar $stmt) void {
         # Normal completion path. Hide this entry while emitting its
         # own block (control flow inside finally sees only OUTER ones).
         $cg->{"finally_count"} = $fin_idx;
+        finally_relabel($cg, $finally_block);
         gen_block_local_scoped($cg, $finally_block);
         emit($cg, "\n");
+        $cg->{"finally_blocks"}->[$fin_idx] = $finally_block;   # (a try inside it took the slot)
         $cg->{"finally_count"} = $fin_idx + 1;
     }
     my scalar $try_post_kt = copy_type_map($cg->{"known_types"});
@@ -3958,6 +4059,7 @@ func gen_statement_try_catch(scalar $cg, scalar $stmt) void {
         $cg->{"known_types"} = copy_type_map($try_merged_kt);
         $cg->{"struct_vars"} = copy_type_map($try_saved_sv);
         $cg->{"finally_count"} = $fin_idx;
+        finally_relabel($cg, $finally_block);
         gen_block_local_scoped($cg, $finally_block);
         emit($cg, "\n");
         emit_indent($cg);
@@ -3986,6 +4088,7 @@ func gen_statement_try_catch(scalar $cg, scalar $stmt) void {
         $cg->{"known_types"} = copy_type_map($catch_entry_kt);
         $cg->{"struct_vars"} = copy_type_map($try_saved_sv);
         $cg->{"finally_count"} = $fin_idx;
+        finally_relabel($cg, $finally_block);
         gen_block_local_scoped($cg, $finally_block);
         emit($cg, "\n");
         if ($cg->{"cleanup_enabled"} == 1) {
@@ -4028,6 +4131,14 @@ func gen_statement_throw(scalar $cg, scalar $stmt) void {
     my int $ccc = $cg->{"catch_cleanup_count"} + 0;
     my scalar $throw_expr = $stmt->{"expr"};
     my int $throw_owned = needs_temp_cleanup($cg, $throw_expr);
+    # what the DESTROY of a variable released here throws is dropped: this
+    # exception is the one on its way (Perl)
+    my str $tr_on = "";
+    my str $tr_off = "";
+    if (($cg->{"prog_has_destroy"} + 0) == 1) {
+        $tr_on = " strada_throw_release(1);";
+        $tr_off = "strada_throw_release(0); ";
+    }
 
     if ($ccc > 0) {
         # We're in a catch block (possibly inside an outer try) - need to clean up
@@ -4043,7 +4154,7 @@ func gen_statement_throw(scalar $cg, scalar $stmt) void {
             emit($cg, "strada_incref(__throw_val);\n");
         }
         emit_indent($cg);
-        emit($cg, "strada_inflight_push(__throw_val);\n");
+        emit($cg, "strada_inflight_push(__throw_val);" . $tr_on . "\n");
         if ($td == 0) {
             # Not inside any outer try - clean up everything
             scope_emit_all_cleanup($cg);
@@ -4054,7 +4165,7 @@ func gen_statement_throw(scalar $cg, scalar $stmt) void {
             scope_emit_cleanup($cg);
         }
         emit_indent($cg);
-        emit($cg, "strada_inflight_pop();\n");
+        emit($cg, $tr_off . "strada_inflight_pop();\n");
         emit_indent($cg);
         emit($cg, "strada_throw_value(__throw_val); }\n");
         dedent($cg);
@@ -4075,10 +4186,10 @@ func gen_statement_throw(scalar $cg, scalar $stmt) void {
             emit($cg, "strada_incref(__throw_val);\n");
         }
         emit_indent($cg);
-        emit($cg, "strada_inflight_push(__throw_val);\n");
+        emit($cg, "strada_inflight_push(__throw_val);" . $tr_on . "\n");
         scope_emit_cleanup($cg);
         emit_indent($cg);
-        emit($cg, "strada_inflight_pop();\n");
+        emit($cg, $tr_off . "strada_inflight_pop();\n");
         emit_indent($cg);
         emit($cg, "strada_throw_value(__throw_val); }\n");
         dedent($cg);
@@ -4096,10 +4207,10 @@ func gen_statement_throw(scalar $cg, scalar $stmt) void {
         emit($cg, "strada_incref(__throw_val);\n");
     }
     emit_indent($cg);
-    emit($cg, "strada_inflight_push(__throw_val);\n");
+    emit($cg, "strada_inflight_push(__throw_val);" . $tr_on . "\n");
     scope_emit_all_cleanup($cg);
     emit_indent($cg);
-    emit($cg, "strada_inflight_pop();\n");
+    emit($cg, $tr_off . "strada_inflight_pop();\n");
     emit_indent($cg);
     emit($cg, "strada_throw_value(__throw_val); }\n");
     dedent($cg);
@@ -5074,12 +5185,18 @@ func gen_function(scalar $cg, scalar $fn) void {
             emit($cg, "    strada_attr_run_pending();\n\n");
         }
 
-        # Call BEGIN blocks (only if any exist)
+        # Call BEGIN blocks (only if any exist). An END block written in
+        # front of a BEGIN block is registered before that one runs.
         my int $main_begin_count = $cg->{"begin_block_count"};
+        my int $mei = 0;
         if ($main_begin_count > 0) {
             emit($cg, "    /* BEGIN blocks */\n");
             my int $mbi = 0;
             while ($mbi < $main_begin_count) {
+                while ($mei < $cg->{"end_block_count"} && $cg->{"end_blocks"}->[$mei]->{"after_begins"} <= $mbi) {
+                    emit($cg, "    strada_register_end_block(__end_" . $mei . ", 0);\n");
+                    $mei = $mei + 1;
+                }
                 emit($cg, "    __begin_" . $mbi . "();\n");
                 $mbi = $mbi + 1;
             }
@@ -5088,9 +5205,8 @@ func gen_function(scalar $cg, scalar $fn) void {
 
         # Register END blocks via atexit (LIFO - atexit calls in reverse registration order)
         my int $main_end_count = $cg->{"end_block_count"};
-        if ($main_end_count > 0) {
+        if ($main_end_count > $mei) {
             emit($cg, "    /* Register END blocks (run at exit in LIFO order) */\n");
-            my int $mei = 0;
             while ($mei < $main_end_count) {
                 emit($cg, "    strada_register_end_block(__end_" . $mei . ", 0);\n");
                 $mei = $mei + 1;
@@ -5458,7 +5574,7 @@ func gen_function(scalar $cg, scalar $fn) void {
                     if (($cg->{"tie_params"} + 0) == 1 && $is_int_param == 0 && $p_sigil eq "$") {
                         if ($cg->{"uses_tie"} == 1) {
                             $tie_take = 1;
-                            if ($skip_wrap == 1) { $skip_wrap = 2; }
+                            if ($skip_wrap == 1) { $skip_wrap = 2; if (cleanup_push_useful($cg) == 1) { $skip_wrap = 0; } }
                         } elsif ($skip_wrap == 0) {
                             # a unit built on its own (tie_params without
                             # uses_tie): only where the parameter is counted
@@ -5958,20 +6074,13 @@ func gen_program_global_count(scalar $cg, scalar $program, int $global_count, in
         }
         if (length("" . $cg->{"split_dir"}) > 0) {
             emit($cg, "STRADA_SHARD_HIDDEN StradaValue *" . $gdecl_cname . " = NULL;\n");
-        } elsif ($gvar_type == NODE_CONST_DECL()) {
-            emit($cg, "static __attribute__((used)) StradaValue *" . $gdecl_cname . " = NULL;\n");
-        } elsif ($has_main == 1 && $cg->{"module_only_mode"} == 0) {
-            emit($cg, "static __attribute__((used)) StradaValue *" . $gdecl_cname . " = NULL;\n");
-        } elsif ($cg->{"module_only_mode"} == 1) {
-            # A file-level `my` is lexical to its file, and a module-only
-            # object holds exactly one file: keep the C global out of the
-            # link. As an exported symbol named by the bare variable
-            # name, two modules that each declare `my $LIMIT` were a
-            # duplicate symbol (or not, when one compile happened to see
-            # the other and called its own `LIMIT__shadow1`).
-            emit($cg, "static __attribute__((used)) StradaValue *" . $gdecl_cname . " = NULL;\n");
         } else {
-            emit($cg, "StradaValue *" . $gdecl_cname . " = NULL;\n");
+            # A file-level `my` or const is lexical to its file: keep the C
+            # global out of the link. As an exported symbol named by the
+            # bare variable name it clashed with the same name in another
+            # module's object or archive, and a shared library's `$hidden`
+            # was the program's function `hidden`.
+            emit($cg, "static __attribute__((used)) StradaValue *" . $gdecl_cname . " = NULL;\n");
         }
         $g = $g + 1;
     }
@@ -6075,6 +6184,7 @@ func gen_program_import_lib_count(scalar $cg, scalar $program, int $import_lib_c
             $func_info{"is_import_lib"} = 1;
             $func_info{"is_variadic"} = $fn_info->{"is_variadic"};
             $func_info{"variadic_param_idx"} = $fn_info->{"variadic_param_idx"};
+            $func_info{"uses_wantarray"} = $fn_info->{"uses_wantarray"} + 0;
             $func_info{"ctor_own_class"} = $fn_info->{"ctor_own_class"} + 0;
             $cg->{"functions"}->{$fn_name} = \%func_info;
 
@@ -6193,6 +6303,7 @@ func gen_program_import_object_count(scalar $cg, scalar $program, int $import_ob
             $func_info{"is_import_object"} = 1;
             $func_info{"is_variadic"} = $fn_info->{"is_variadic"};
             $func_info{"variadic_param_idx"} = $fn_info->{"variadic_param_idx"};
+            $func_info{"uses_wantarray"} = $fn_info->{"uses_wantarray"} + 0;
             $func_info{"ctor_own_class"} = $fn_info->{"ctor_own_class"} + 0;
             $cg->{"functions"}->{$fn_name} = \%func_info;
 
@@ -6253,6 +6364,7 @@ func gen_program_import_archive_count(scalar $cg, scalar $program, int $import_a
             $func_info{"is_import_archive"} = 1;
             $func_info{"is_variadic"} = $fn_info->{"is_variadic"};
             $func_info{"variadic_param_idx"} = $fn_info->{"variadic_param_idx"};
+            $func_info{"uses_wantarray"} = $fn_info->{"uses_wantarray"} + 0;
             $func_info{"ctor_own_class"} = $fn_info->{"ctor_own_class"} + 0;
             $cg->{"functions"}->{$fn_name} = \%func_info;
 
@@ -8045,6 +8157,12 @@ func cg_meta_hex_encode(str $s) str {
     return sb_to_string($sb);
 }
 
+# (Semantic renames a constant that shares its name with an earlier one)
+func cg_const_export_name(scalar $gv) str {
+    if (length("" . $gv->{"orig_name"}) > 0) { return "" . $gv->{"orig_name"}; }
+    return "" . $gv->{"name"};
+}
+
 func cg_meta_lit_kind_val(scalar $node, scalar $out_kv) int {
     if ($node == 0) { return 0; }
     my int $nt = $node->{"type"};
@@ -8227,6 +8345,13 @@ func gen_export_body(scalar $cg, scalar $program) void {
             }
             if ($any_dflt == 1) {
                 emit($cg, ":" . c_str_escape($dflt_field));
+            }
+
+            # Field 8: "w" when the function asks for its call context
+            # (wantarray), so that callers in other units state it.
+            if (($fn->{"uses_wantarray"} + 0) == 1) {
+                if ($any_dflt == 0) { emit($cg, ":"); }
+                emit($cg, ":w");
             }
 
             emit($cg, "\\n");
@@ -8446,7 +8571,9 @@ func gen_export_body(scalar $cg, scalar $program) void {
     while ($mei < $meta_enum_n) {
         my scalar $men = $meta_enums->[$mei];
         if (export_skip($cg, $program, $men) == 0) {
-            emit($cg, "enum|" . c_str_escape($men->{"name"}) . "|");
+            my str $men_nm = "" . $men->{"oname"};
+            if (length($men_nm) == 0) { $men_nm = "" . $men->{"name"}; }
+            emit($cg, "enum|" . c_str_escape($men_nm) . "|");
             my scalar $mmems = $men->{"members"};
             my int $mmc = $men->{"member_count"} + 0;
             my int $mmi2 = 0;
@@ -8455,7 +8582,7 @@ func gen_export_body(scalar $cg, scalar $program) void {
                 emit($cg, c_str_escape($mmems->[$mmi2]->{"name"}) . "=" . ($mmems->[$mmi2]->{"value"} + 0));
                 $mmi2 = $mmi2 + 1;
             }
-            emit($cg, "\\n");
+            emit($cg, "|" . c_str_escape("" . $men->{"package"}) . "\\n");
         }
         $mei = $mei + 1;
     }
@@ -8471,7 +8598,7 @@ func gen_export_body(scalar $cg, scalar $program) void {
             $ckv{"kind"} = "";
             $ckv{"val"} = "";
             if (cg_meta_lit_kind_val($mgv->{"init"}, \%ckv) == 1) {
-                emit($cg, "const|" . c_str_escape($mgv->{"name"}) . "|" . ($mgv->{"var_type"} + 0) . "|" . $ckv{"kind"} . "|" . c_str_escape($ckv{"val"}) . "\\n");
+                emit($cg, "const|" . c_str_escape(cg_const_export_name($mgv)) . "|" . ($mgv->{"var_type"} + 0) . "|" . $ckv{"kind"} . "|" . c_str_escape($ckv{"val"}) . "|" . c_str_escape("" . $mgv->{"package"}) . "\\n");
             }
         }
         $mgi = $mgi + 1;

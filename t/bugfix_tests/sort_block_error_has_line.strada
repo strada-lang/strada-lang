@@ -1,0 +1,8 @@
+# COMPILE-ERROR: sort_block_error_has_line.strada:6: error: sort comparator block must be a single comparison expression
+# The message had no file and no line.
+func main() int {
+    my @a = (3, 1, 2);
+
+    my @b = sort { if ($a > $b) { 1; } } @a;
+    return 0;
+}

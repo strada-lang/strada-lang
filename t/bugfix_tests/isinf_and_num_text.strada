@@ -1,0 +1,10 @@
+# EXPECT: 1 1 0 0 1 1
+# math::isinf(-inf) was -1 compiled and 1 in the VM; the VM took "inf" for
+# text in int().
+func main() int {
+    my num $i = 9 ** 9 ** 9;
+    my scalar $m = "-inf";
+    say(math::isinf($i) . " " . math::isinf(0 - $i) . " " . math::isinf(1.5) . " " . math::isinf($i - $i)
+        . " " . math::isinf($m) . " " . (int("inf") == 9223372036854775807 ? 1 : 0));
+    return 0;
+}

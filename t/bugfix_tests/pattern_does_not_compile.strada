@@ -1,0 +1,4 @@
+# COMPILE-ERROR: invalid regular expression
+# VM-COMPILE-ERROR: invalid regular expression
+# A constant pattern that does not compile never matched, without a message.
+func main() int { my $x = "(a"; if ($x =~ /(a/) { say("m"); } return 0; }

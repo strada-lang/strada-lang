@@ -1,0 +1,19 @@
+# EXPECT: 1,2 1,2 1,2 3 2
+# VM: a returned list became one array reference when a finally block or a
+# DESTROY that ran during the return called a function returning a list
+package D; func DESTROY($self) { my @t = main::two(); return 0; }
+package main;
+func two() { return (7, 8); }
+func viafin() { try { return (1, 2); } finally { my @t = two(); } }
+func viafin2() { try { try { return (1, 2); } finally { my @t = two(); } } finally { my @u = two(); } }
+func viadtor() { my $d = bless({}, "D"); my @r = (1, 2); return @r; }
+func one() { try { return [1, 2, 3]; } finally { my @t = two(); } }
+func main() int {
+    my @a = viafin();
+    my @b = viafin2();
+    my @c = viadtor();
+    my @d = one();
+    my $n = viafin();
+    print(join(",", @a) . " " . join(",", @b) . " " . join(",", @c) . " " . scalar(@{$d[0]}) . " " . $n . "\n");
+    return 0;
+}

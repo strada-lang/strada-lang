@@ -102,6 +102,7 @@ typedef struct _IO_FILE FILE;
 extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
+extern int fprintf(FILE *, const char *, ...);
 #endif
 
 #if defined(__OPTIMIZE__) && !defined(STRADA_TCC_COMPAT) && !defined(__TINYC__)
@@ -495,6 +496,7 @@ typedef struct StradaMetadata {
                               * modifiable). locked_keys (below) holds
                               * the allowed-key set when populated. */
     uint8_t is_destroying;   /* 1 = DESTROY currently running on this SV */
+    uint8_t tied_each_started; /* 1 after tied FIRSTKEY called */
     int32_t regex_pos;       /* Perl pos() value for /g matches; -1 = unset.
                               * Updated by /g matches outside while loops,
                               * read by the pos() builtin and assignable via
@@ -512,7 +514,9 @@ typedef struct StradaMetadata {
                               * in this slot. NULL until first assigned. */
     StradaValue *tied_cache; /* Cached FETCH result for tied scalar exprs */
     StradaValue *tied_each_key; /* Tied hash each() iterator state (last key) */
-    uint8_t tied_each_started; /* 1 after tied FIRSTKEY called */
+    StradaValue *tied_last;  /* What the variable holds after untie: a scalar's last value fetched
+                              * or stored; an array's own elements, set aside while the array
+                              * caches the tied ones (strada_deref_array) */
     void (*ext_destroy)(StradaValue *obj, void *ud); /* External interpreter DESTROY hook */
     void *ext_destroy_ud;    /* Userdata passed to ext_destroy */
 } StradaMetadata;
@@ -721,17 +725,26 @@ static inline int64_t strada_to_bits(StradaValue *sv) {
     return sv ? strada_to_bits_slow(sv) : 0;
 }
 int64_t strada_to_bits_take(StradaValue *sv);
+/* The right operand of an untyped << or >> */
+int64_t strada_shift_count_slow(StradaValue *sv);
+int64_t strada_shift_count_take(StradaValue *sv);
+static inline int64_t strada_shift_count(StradaValue *sv) {
+    if (__builtin_expect(STRADA_IS_TAGGED_INT(sv), 1)) return STRADA_TAGGED_INT_VAL(sv);
+    return sv ? strada_shift_count_slow(sv) : 0;
+}
 static inline StradaValue *strada_new_bits_il(int64_t bits) {
     if (__builtin_expect((uint64_t)bits <= (uint64_t)STRADA_TAGGED_INT_MAX, 1)) return STRADA_MAKE_TAGGED_INT(bits);
     return strada_new_uint((uint64_t)bits);
 }
 /* `%` on untyped operands. l and r are their strada_to_bits; an operand above
  * INT64_MAX is unsigned, as in Perl. strada_mod_u says which are (bit 0 the
- * left, bit 1 the right one), while the values are still there. */
+ * left, bit 1 the right one), while the values are still there; 4 when an
+ * operand does not fit 64 bits: strada_mod_big then has the result. */
 int strada_mod_u_slow(StradaValue *a, StradaValue *b, int64_t l, int64_t r);
 StradaValue *strada_mod_big(int64_t l, int64_t r, int u);
 static inline int strada_mod_u(StradaValue *a, StradaValue *b, int64_t l, int64_t r) {
-    return __builtin_expect((l | r) < 0, 0) ? strada_mod_u_slow(a, b, l, r) : 0;
+    if (STRADA_IS_TAGGED_INT(a) && STRADA_IS_TAGGED_INT(b)) return 0;
+    return __builtin_expect((l | r) < 0 || l == 0, 0) ? strada_mod_u_slow(a, b, l, r) : 0;   /* (0: the left one may be NaN) */
 }
 static inline StradaValue *strada_mod_res(int64_t l, int64_t r, int u) {
     if (__builtin_expect(u, 0)) return strada_mod_big(l, r, u);
@@ -897,7 +910,7 @@ StradaValue *strada_int_arith_slow(StradaValue *l, StradaValue *r, int op);  /* 
  * string (an integer-looking string stays exact, e.g. "9223372036854775807"+0). */
 static inline int strada_sv_maybe_exact(StradaValue *sv) {
     if (STRADA_IS_TAGGED_INT(sv)) return 1;
-    return sv && (sv->type == STRADA_INT || sv->type == STRADA_STR);
+    return sv && (sv->type == STRADA_INT || sv->type == STRADA_STR || (sv->type == STRADA_UNDEF && !sv->meta));   /* (a plain undef is 0; a tied scalar has the type undef too) */
 }
 
 StradaValue *strada_int_arith_ii(int64_t a, int64_t b, int op);  /* exact int64 op int64 -> IV/UV/NV */
@@ -1036,7 +1049,9 @@ const char* strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen);  /* No
 const char* strada_path_buf(StradaValue *sv, char *buf, size_t buflen); /* "" if the path contains a NUL byte */
 const char* strada_path_pv(StradaValue *str_sv);
 StradaValue* strada_autoviv_slot_array(StradaValue **slot); /* push(@$v,..) with $v undef */
-StradaValue* strada_autoviv_slot_ref(StradaValue **slot, int want_array); /* $v->{k} = x with $v undef */
+StradaValue* strada_autoviv_slot_ref(StradaValue **slot, int want_array);
+StradaValue* strada_ref_same(StradaValue *r, char kind, int own); /* \\%{$r} */
+StradaValue* strada_autoviv_global(const char *name, int want_array); /* $v->{k} = x with $v undef */
 void strada_print2(StradaValue *a, StradaValue *b, int newline);   /* print/say(a, b): a may be a filehandle */
 void strada_print_list(StradaValue *first, StradaValue *rest, int newline);
 void strada_printf_list(StradaValue *all);  /* printf(LIST): optional leading filehandle */
@@ -1124,6 +1139,7 @@ int strada_str_le_lit(StradaValue *sv, const char *lit);
 int strada_str_ge_lit(StradaValue *sv, const char *lit);
 
 /* Increment/decrement operations */
+StradaValue* strada_chomp_array(StradaValue *arr);
 StradaValue* strada_postincr(StradaValue **pv);  /* $i++ */
 StradaValue* strada_postdecr(StradaValue **pv);  /* $i-- */
 StradaValue* strada_preincr(StradaValue **pv);   /* ++$i */
@@ -1301,8 +1317,8 @@ StradaValue* strada_chr_sv(int code);  /* Binary-safe version that handles NUL b
 StradaValue* strada_byte_chr(int code); /* core::byte(n): single raw byte, never UTF-8 */
 int strada_ord(const char *str);
 int strada_ord_byte(StradaValue *sv);  /* Binary-safe: returns raw byte value 0-255 */
-int strada_get_byte(StradaValue *sv, int pos);  /* Get byte at position, returns 0-255 or -1 */
-StradaValue* strada_set_byte(StradaValue *sv, int pos, int val);  /* Set byte, returns new string */
+int strada_get_byte(StradaValue *sv, int64_t pos);  /* Get byte at position, returns 0-255 or -1 */
+StradaValue* strada_set_byte(StradaValue *sv, int64_t pos, int val);  /* Set byte, returns new string */
 int strada_byte_length(StradaValue *sv);  /* Get byte length (not UTF-8 char count) */
 StradaValue* strada_byte_substr(StradaValue *sv, int64_t start, int64_t len);  /* Substring by byte positions */
 StradaValue* strada_pack(const char *fmt, StradaValue *args);  /* Pack values into binary string */
@@ -1314,6 +1330,8 @@ int64_t strada_vec_get(StradaValue *sv, int64_t offset, int bits);
 void strada_vec_set(StradaValue *sv, int64_t offset, int bits, int64_t value);
 void strada_vec_set_slot(StradaValue **slot, int64_t offset, int bits, int64_t value);
 StradaValue* strada_unpack(const char *fmt, StradaValue *data);  /* Unpack binary string to array */
+StradaValue* strada_pack_sv(StradaValue *fmt, StradaValue *args);    /* the same with the template as a value: */
+StradaValue* strada_unpack_sv(StradaValue *fmt, StradaValue *data);  /* nothing leaks when they throw */
 StradaValue* strada_base64_encode(StradaValue *sv);  /* Encode string to base64 */
 StradaValue* strada_base64_decode(StradaValue *sv);  /* Decode base64 to string */
 StradaValue* strada_oct(StradaValue *sv);  /* Perl oct(): 0x/0b/0o prefixes, octal default */
@@ -1321,6 +1339,7 @@ StradaValue* strada_hex(StradaValue *sv);  /* Convert hex string to integer: hex
 StradaValue* strada_array_copy(StradaValue *src);  /* Deep copy array: new array with incref'd elements */
 char* strada_chomp(const char *str);
 StradaValue* strada_chomp_sv(StradaValue *ssv);
+StradaValue* strada_chomp_keep(StradaValue *cur, StradaValue *text, StradaValue *chomped);
 int strada_sv_is_qr_object(StradaValue *sv);
 StradaValue* strada_chop_sv(StradaValue *ssv);
 char* strada_chop(const char *str);
@@ -1468,6 +1487,7 @@ extern void (*strada_die_location_hook)(char *out, size_t outlen);
 
 __attribute__((noreturn)) void strada_throw(const char *msg);
 __attribute__((noreturn)) void strada_throw_value(StradaValue *sv);
+void strada_throw_release(int on);
 StradaValue* strada_get_exception(void);
 void strada_clear_exception(void);
 int strada_in_try_block(void);
@@ -1666,8 +1686,12 @@ static inline int strada_ovf_mul(int64_t a, int64_t b, int64_t *r) {
  * value) decided here. */
 static inline StradaValue* strada_autoviv_slot_ref_il(StradaValue **slot, int want_array) {
     StradaValue *cur = *slot;
-    if (__builtin_expect(cur && (STRADA_IS_TAGGED_INT(cur) || cur->type != STRADA_UNDEF || cur->meta), 1)) return cur;
-    return strada_autoviv_slot_ref(slot, want_array);
+    if (cur && !STRADA_IS_TAGGED_INT(cur) && cur->type == (want_array ? STRADA_ARRAY : STRADA_HASH)) return cur;
+    if (__builtin_expect(cur && !STRADA_IS_TAGGED_INT(cur) && cur->type == STRADA_REF && !strada_is_slot_ref(cur), 1)) {
+        StradaValue *t = cur->value.rv;
+        if (__builtin_expect(t && !STRADA_IS_TAGGED_INT(t) && t->type == (want_array ? STRADA_ARRAY : STRADA_HASH), 1)) return cur;
+    }
+    return strada_autoviv_slot_ref(slot, want_array);   /* undef: a new one; no container: throws */
 }
 /* Literal at a call site as one immortal string value (made on first use).
  * Used for sprintf formats and literal sprintf arguments. */
@@ -2024,13 +2048,23 @@ static inline __attribute__((always_inline)) StradaValue *strada_container_assig
     if (old && !STRADA_IS_TAGGED_INT(old)) {
         /* shared: the variable's value, or the array / hash behind it */
         StradaValue *in = (old->type == STRADA_REF && !(old->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) ? old->value.rv : NULL;
-        if (__builtin_expect(old->refcount > 1 || (in && !STRADA_IS_TAGGED_INT(in) && in->refcount > 1), 0))
+        if (__builtin_expect(old->refcount > 1 || old->meta != NULL || (in && !STRADA_IS_TAGGED_INT(in) && in->refcount > 1), 0))
             return strada_container_assign_shared(slot, nv);
     }
     *slot = nv;
     if (old) strada_decref(old);
     return nv;
 }
+/* $s->{k} / $s->[i] read from a string, a number or a reference to something
+ * else is an error (undef reads as undef). C code that looks at values of
+ * unknown kind (the runtime, the VM, the compiler front end) is compiled with
+ * STRADA_LENIENT_READS and gets undef. */
+void strada_read_denied(StradaValue *v, int want_array);
+#ifdef STRADA_LENIENT_READS
+#define STRADA_RD_HV(sv) ((void)0)
+#else
+#define STRADA_RD_HV(sv) strada_read_denied((sv), 0)
+#endif
 StradaHash* strada_deref_hash(StradaValue *ref);      /* For $ref->{key} */
 StradaArray* strada_deref_array(StradaValue *ref);    /* For $ref->[index] */
 /* Fast path for $ref->[i]: a plain (not slot, not tied) reference to an
@@ -2048,8 +2082,23 @@ static inline StradaArray* strada_deref_array_il(StradaValue *ref) {
     return (strada_deref_array)(ref);
 }
 #define strada_deref_array(r) strada_deref_array_il(r)
+#ifndef STRADA_LENIENT_READS
+#define strada_deref_hash_rd(r) ({ StradaValue *__rd_v = (r); StradaHash *__rd_h = strada_deref_hash(__rd_v); if (__builtin_expect(__rd_h == NULL && __rd_v != NULL, 0)) strada_read_denied(__rd_v, 0); __rd_h; })
+#else
+#define strada_deref_hash_rd(r) strada_deref_hash(r)
+#endif
+/* The array of an element read ($s->[i]): a string or number is an error. */
+static inline StradaArray* strada_deref_array_rd_il(StradaValue *ref) {
+    StradaArray *av = strada_deref_array_il(ref);
+#ifndef STRADA_LENIENT_READS
+    if (__builtin_expect(av == NULL && ref != NULL, 0)) strada_read_denied(ref, 1);
+#endif
+    return av;
+}
 StradaValue* strada_deref_hash_value(StradaValue *ref);  /* deref_hash() builtin */
 StradaValue* strada_deref_array_value(StradaValue *ref); /* deref_array() builtin */
+StradaValue* strada_anon_hash_lists(int count, ...);   /* { k => f() } when a call gave a list: (key, value) values */
+StradaValue* strada_anon_hash_from_list(StradaValue *list);
 StradaValue* strada_anon_hash(int count, ...);        /* { key => val, ... } */
 StradaValue* strada_anon_array(int count, ...);       /* [ elem, ... ] */
 StradaValue* strada_anon_array_take(int count, uint32_t take_mask, ...);
@@ -2215,6 +2264,9 @@ StradaValue* strada_pack_args_cand(uint64_t cand, uint64_t mask, int count, ...)
 void strada_args_mark_dyn(StradaValue *args, uint64_t cand, uint64_t mask);
 void strada_method_mark_list(StradaMethod func);   /* this method wrapper takes a list (variadic / @_ form) */
 StradaValue* strada_method_call_spread(StradaValue *obj, const char *method, StradaValue *args);
+/* $obj->$code(ARGS): the code is called with the object in front of ARGS */
+#define STRADA_IS_CODE(V) ((V) && !STRADA_IS_TAGGED_INT(V) && (V)->type == STRADA_CLOSURE)
+StradaValue* strada_code_method_call(StradaValue *code, StradaValue *obj, StradaValue *args);
 StradaValue* strada_super_call_spread(StradaValue *obj, const char *from_package, const char *method, StradaValue *args);  /* flag an argument pack built by hand (SUPER::m) */
 StradaValue* strada_pack_args_take(int count, uint32_t take_mask, ...);
 
@@ -2319,9 +2371,20 @@ StradaValue* strada_foreach_list_take(StradaValue *v);
 StradaValue* strada_reverse_list1(StradaValue *sv);
 StradaValue* strada_destruct_src_take(StradaValue *sv);
 StradaValue* strada_ret_list_rev(StradaValue *v);
+StradaValue* strada_ret_list_first(StradaValue *v);   /* return unpack(...): the first value to a scalar */
 StradaValue* strada_ret_list_rep(StradaValue *v, int64_t times, StradaValue *last, int rev);
 StradaValue* strada_ret_list_tail_rev(StradaValue *v, StradaValue *tail);
 StradaValue* strada_int_fit(StradaValue *v, StradaValue *kind);
+/* An owned temporary about to be converted (CodeGenBuiltins guard_push /
+ * guard_rel). What the test looks at does not change while it is held. */
+static inline int strada_guard_wanted(StradaValue *v) {
+    return v && !STRADA_IS_TAGGED_INT(v) && (v->type > STRADA_STR || v->meta != NULL);
+}
+static inline void strada_guard_il(StradaValue *v) { if (__builtin_expect(strada_guard_wanted(v), 0)) strada_cleanup_push(v); }
+static inline void strada_unguard_il(StradaValue *v) {
+    if (__builtin_expect(strada_guard_wanted(v), 0)) strada_cleanup_pop_decref(v);
+    else strada_decref(v);
+}
 extern int strada_any_destroy;   /* some class has a DESTROY method */
 StradaValue* strada_tmp_keep_slow(StradaValue *v);
 /* The result of a call that no variable takes: an object lives until the
@@ -2334,6 +2397,7 @@ static inline StradaValue *strada_tmp_keep(StradaValue *v) {
 StradaValue* strada_reverse_scalar(StradaValue *sv);
 StradaValue* strada_list_last_take(StradaValue *list);
 StradaValue* strada_list_result_take_slow(StradaValue *lr);
+StradaValue* strada_list_result_take1(StradaValue *lr);
 char* strada_to_str_take(StradaValue *sv);   /* strada_to_str, then release sv (bootstrap-generated code) */
 /* An `int` parameter's value as an integer (borrowed in, borrowed out):
  * tagged / plain heap ints as is, anything else converted once at entry. */
@@ -2399,6 +2463,7 @@ StradaValue* strada_dl_open_raw(StradaValue *path);
 StradaValue* strada_dl_sym_raw(StradaValue *handle_sv, StradaValue *symbol);
 StradaValue* strada_dl_close_raw(StradaValue *handle_sv);
 StradaValue* strada_dl_call_export_info(StradaValue *fn_ptr_sv);
+StradaValue* strada_regex_error(StradaValue *pattern, StradaValue *flags);  /* "" or why the pattern does not compile (compiler-callable) */
 StradaValue* strada_file_mtime_ns(StradaValue *path_val);  /* mtime in ns, -1 if missing (compiler-callable) */
 StradaValue* strada_read_meta_section(StradaValue *path_sv);  /* read .strada_meta from an ELF .o/.so, no dlopen */
 StradaValue* strada_dl_call_version(StradaValue *fn_ptr_sv);
@@ -3056,6 +3121,12 @@ void strada_memprof_reset(void);
  * String Repetition (x operator)
  * ============================================================ */
 StradaValue* strada_string_repeat(StradaValue *sv, int64_t count);
+StradaValue* strada_list_repeat(StradaValue *src, int64_t count);
+/* @{$h{k}} as the target of push / unshift / splice: created when undef,
+ * "Not an ARRAY reference" for anything else that is not one */
+StradaValue* strada_autoviv_target(StradaValue *sv, const char *key);
+StradaValue* strada_autoviv_target_sv(StradaValue *sv, StradaValue *key_sv);
+StradaValue* strada_autoviv_elem_target(StradaValue *arr_sv, int64_t idx);
 
 /* ============================================================
  * Array splice
@@ -3161,6 +3232,7 @@ StradaValue* strada_tied_scalar_compound(StradaValue *sv, StradaValue *rhs, int 
  * Each helper no-ops or returns undef/0 on non-tied SVs. */
 StradaValue* strada_tied_array_fetch(StradaValue *sv, int64_t idx);
 void         strada_tied_array_store(StradaValue *sv, int64_t idx, StradaValue *val);
+void         strada_foreach_tie_wb(StradaValue *arr, int64_t idx, StradaValue *org, StradaValue *cur);
 int64_t      strada_tied_array_fetchsize(StradaValue *sv);
 void         strada_tied_array_storesize(StradaValue *sv, int64_t n);
 StradaValue* strada_tied_array_pop(StradaValue *sv);
@@ -3235,16 +3307,21 @@ static inline int strada_sv_is_array_or_aref(StradaValue *sv) {
     }
     return 0;
 }
+/* A list builtin's result (core::readdir): undef is the empty list. */
+static inline int strada_sv_is_list_or_undef(StradaValue *sv) {
+    return strada_sv_is_array_or_aref(sv) || !sv || (!STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_UNDEF);
+}
 /* The fast halves of the return rules: most values are not containers. */
 static inline StradaValue* strada_ret_scalar(StradaValue *v) {
     if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && (v->type == STRADA_ARRAY || v->type == STRADA_HASH), 0))
         return strada_ret_scalar_slow(v);
     return v;
 }
-/* `return core::stat($p);`: a builtin's hash is one value, the hash itself */
+/* `return core::stat($p);`: a builtin's hash is one value, a reference
+ * to the hash, in a list too (as `my @a = core::stat($p)`) */
 static inline StradaValue* strada_ret_builtin(StradaValue *v) {
-    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_HASH, 0) && !(v->flags & STRADA_SVf_IMMORTAL))
-        v->flags |= STRADA_SVf_HASH_DECL;
+    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_HASH, 0))
+        return strada_ret_scalar_slow(v);
     return v;
 }
 static inline StradaValue* strada_ucall_scalar(StradaValue *v) {
@@ -3272,6 +3349,10 @@ void strada_args_fit(StradaValue *args, int min, int max, const char *name);
 void strada_args_fit_n(int64_t got, int min, int max, const char *name);
 StradaValue* strada_array_tail(StradaValue *args, int from);
 StradaValue* strada_slurpy_hash(StradaValue *sl, const char *name, int ro);
+/* The last item of `return (A, f());`: notes what f gives a scalar caller,
+ * for strada_ret_list_lastcall. */
+StradaValue* strada_ucall_item_last(StradaValue *v);
+StradaValue* strada_ret_list_lastcall(StradaValue *v);
 static inline StradaValue* strada_ucall_item(StradaValue *v) {
     if (v == NULL || STRADA_IS_TAGGED_INT(v)) return v;
     if (__builtin_expect(v->type == STRADA_ARRAY || v->type == STRADA_HASH || v->type == STRADA_UNDEF, 0))
@@ -3309,7 +3390,9 @@ static inline void strada_av_append_all(StradaArray *dst, StradaValue *src) {
     }
     StradaArray *av = strada_deref_array(src);
     if (av) {
-        for (size_t i = 0; i < av->size; i++) {
+        /* the size as it was: push(@b, @b) appends to the array it reads */
+        size_t n = av->size;
+        for (size_t i = 0; i < n; i++) {
             StradaValue *el = av->elements[av->head + i];
             if (el) strada_array_push(dst, el);
             else strada_array_push_take(dst, strada_new_undef());   /* a hole flattens to undef */
@@ -3392,26 +3475,28 @@ static inline StradaValue* strada_hv_unwrap_meta_sv(StradaValue *sv) {
     return (cur && !STRADA_IS_TAGGED_INT(cur)) ? cur : NULL;
 }
 static inline StradaValue* strada_hv_fetch(StradaValue *sv, const char *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return strada_undef_static(); }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) return strada_tied_hash_fetch(msv, key);
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     return strada_hash_get(hv, key);
 }
 StradaValue* strada_hash_get_with_hash(StradaHash *hv, const char *key, unsigned int hash);
 StradaValue* strada_hash_get_with_hash_len_ext(StradaHash *hv, const char *key, uint32_t key_len, unsigned int hash);
 static inline StradaValue* strada_hv_fetch_owned(StradaValue *sv, const char *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return strada_undef_static(); }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) return strada_tied_hash_fetch(msv, key);
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     StradaValue *result = strada_hash_get(hv, key);
     strada_incref(result);
     return result;
 }
 /* Pre-hashed + length-known fetch: probes the primary bucket inline and avoids strlen */
 STRADA_HOT_INLINE StradaValue* strada_hv_fetch_owned_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return strada_undef_static(); }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) return strada_tied_hash_fetch_len(msv, key, key_len);
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
@@ -3427,6 +3512,7 @@ STRADA_HOT_INLINE StradaValue* strada_hv_fetch_owned_ph_len(StradaValue *sv, con
             }
         }
     }
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     StradaValue *result = strada_hash_get_with_hash_len_ext(hv, key, key_len, hash);
     strada_incref(result);
     return result;
@@ -3438,7 +3524,7 @@ static inline StradaValue* strada_hv_fetch_owned_ph(StradaValue *sv, const char 
 /* Pre-hashed int fetch with known key length: returns int64_t directly, skipping
  * StradaValue temp, incref/decref, and strlen. Used by inline int accessors. */
 STRADA_HOT_INLINE int64_t strada_hv_fetch_int_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return 0; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) {
         size_t tm = strada_tmps_mark();
@@ -3458,12 +3544,13 @@ STRADA_HOT_INLINE int64_t strada_hv_fetch_int_ph_len(StradaValue *sv, const char
             }
         }
     }
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     StradaValue *v = strada_hash_get_with_hash_len_ext(hv, key, key_len, hash);
     return strada_to_int(v);
 }
 /* The same for a num attribute: the slot's value as a double. */
 STRADA_HOT_INLINE double strada_hv_fetch_num_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0.0;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return 0.0; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) {
         size_t tm = strada_tmps_mark();
@@ -3485,6 +3572,7 @@ STRADA_HOT_INLINE double strada_hv_fetch_num_ph_len(StradaValue *sv, const char 
             }
         }
     }
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     StradaValue *v = strada_hash_get_with_hash_len_ext(hv, key, key_len, hash);
     return strada_to_num(v);
 }
@@ -3786,14 +3874,15 @@ STRADA_HOT_INLINE void strada_hv_store_take_ph_len(StradaValue *sv, const char *
     strada_hash_set_take_ph_len(hv, key, key_len, hash, val);
 }
 static inline int strada_hv_exists(StradaValue *sv, const char *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return 0; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) return strada_tied_hash_exists(msv, key);
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     return strada_hash_exists(hv, key);
 }
 STRADA_HOT_INLINE int strada_hv_exists_ph_len(StradaValue *sv, const char *key, uint32_t key_len, unsigned int hash) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return 0; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) return strada_tied_hash_exists_len(msv, key, key_len);
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
@@ -3807,13 +3896,15 @@ STRADA_HOT_INLINE int strada_hv_exists_ph_len(StradaValue *sv, const char *key, 
             }
         }
     }
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     return strada_hash_exists_with_hash_len(hv, key, key_len, hash);
 }
 static inline void strada_hv_delete(StradaValue *sv, const char *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { strada_tied_hash_delete(msv, key); return; }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     strada_hash_delete(hv, key);
 }
 /* _sv inline wrappers: accept StradaValue* key directly */
@@ -3828,38 +3919,42 @@ static inline void strada_hv_store_sv_nk(StradaValue *sv, StradaValue *key, Stra
     strada_hash_set_sv(hv, key, val);
 }
 static inline StradaValue* strada_hv_fetch_owned_sv_nk(StradaValue *sv, StradaValue *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return strada_undef_static(); }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { return strada_tied_hash_fetch_sv(msv, key); }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     StradaValue *result = strada_hash_get_sv(hv, key);
     strada_incref(result);
     return result;
 }
 static inline int strada_hv_exists_sv_nk(StradaValue *sv, StradaValue *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return 0;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return 0; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { return strada_tied_hash_exists_sv(msv, key); }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     return strada_hash_exists_sv(hv, key);
 }
 static inline void strada_hv_delete_sv_nk(StradaValue *sv, StradaValue *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return;
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return; }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) { strada_tied_hash_delete_sv(msv, key); return; }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     strada_hash_delete_sv(hv, key);
 }
 /* Tied-aware variant of strada_hash_delete_take_sv: returns the deleted
  * value (caller owns). For tied hashes, FETCH-then-DELETE through the
  * tied vtable so user-defined DELETE handlers still fire. */
 static inline StradaValue* strada_hv_delete_take_sv_nk(StradaValue *sv, StradaValue *key) {
-    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_undef_static();
+    if (__builtin_expect(!sv || STRADA_IS_TAGGED_INT(sv), 0)) { if (sv) STRADA_RD_HV(sv); return strada_undef_static(); }
     StradaValue *msv = strada_hv_unwrap_meta_sv(sv);
     if (__builtin_expect(msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_tied, 0)) {
         return strada_tied_hash_delete_take_sv(msv, key);
     }
     StradaHash *hv = (msv && !STRADA_IS_TAGGED_INT(msv) && msv->type == STRADA_HASH) ? msv->value.hv : NULL;
+    if (__builtin_expect(hv == NULL, 0)) STRADA_RD_HV(sv);
     return strada_hash_delete_take_sv(hv, key);
 }
 

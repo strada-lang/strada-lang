@@ -1,0 +1,16 @@
+# EXPECT: v v 2 3 0
+# scalar(METHOD CALL) of a method that returns one plain value is that value
+# (compiled code gave 0); a list is its count, an array reference its size.
+package O;
+func new() { return bless({}, "O"); }
+func one($s) { return "v"; }
+func ref2($s) { return [1, 2]; }
+func l($s) { my @x = (1, 2, 3); return @x; }
+func z($s) { return 0; }
+package main;
+func main() int {
+    my $o = O::new();
+    my $h = { k => scalar($o->one()) };
+    say(scalar($o->one()), " ", $h->{"k"}, " ", scalar($o->ref2()), " ", scalar($o->l()), " ", scalar($o->z()));
+    return 0;
+}

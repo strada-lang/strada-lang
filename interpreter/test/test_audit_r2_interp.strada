@@ -178,7 +178,7 @@ func main() int {
     # 6. multi-arg unshift & splice
     my array @ua = (3, 4);
     my scalar $uret = unshift(@ua, 1, 2);
-    if (defined($uret) || size(@ua) != 4 || join(",", @ua) ne "1,2,3,4") { say("FAIL: multi-arg unshift"); $fail++; }
+    if ($uret != 4 || size(@ua) != 4 || join(",", @ua) ne "1,2,3,4") { say("FAIL: multi-arg unshift"); $fail++; }
     my array @srem = splice(@ua, -2, 1, 88, 99);
     if (join(",", @srem) ne "3" || join(",", @ua) ne "1,2,88,99,4") {
         say("FAIL: splice got rem=" . join(",", @srem) . " ua=" . join(",", @ua));

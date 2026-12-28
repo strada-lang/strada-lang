@@ -343,6 +343,16 @@ func example() void {
 }
 ```
 
+A constant cannot be assigned (`MAX_SIZE = 5`, `MAX_SIZE++` are compile
+errors), and its value is converted to the declared type (`const int A = "12abc"`
+is 12). `Pkg::NAME` names another package's constant.
+
+An enum belongs to the package it is declared in. `Status::DONE` means the
+current package's enum `Status`, else the only other one of that name; when
+several packages have one, write `Pkg::Status::DONE`. An unknown member and a
+member named twice are compile errors. Native structs belong to their package
+in the same way.
+
 Global constants with literal values compile to C `#define` macros with zero runtime overhead. Local constants are regular variables that get initialized once.
 
 ### Sigils
@@ -582,7 +592,10 @@ These follow Perl, and are the same compiled and under `strada-interp`.
   `~0` is 18446744073709551615 and `-1 >> 60` is 15. When every operand is
   declared `int` the result is signed and `>>` keeps the sign: `my int $i =
   -8; $i >> 1` is -4. Storing an unsigned result in an `int` keeps its bits
-  (`my int $m = ~0;` is -1). `%` takes unsigned operands too.
+  (`my int $m = ~0;` is -1). `%` takes unsigned operands too, and an
+  operand of 2**64 or more is taken as a floating-point number (`1e20 % 7`
+  is 2, `5 % "inf"` is 5). A shift by 64 or more leaves 0 (or the sign);
+  a negative count shifts the other way.
 - A scalar variable, parameter, result or attribute declared `int8` to
   `int64`, `uint8` (`byte`) to `uint64` or `size_t` keeps its range: what is
   stored is converted as in C, by keeping the low bits. `my uint8 $b = 300;`
@@ -595,6 +608,10 @@ These follow Perl, and are the same compiled and under `strada-interp`.
 - A floating-point number prints with 15 significant digits (`%.15g`):
   `2 ** 53` is one and prints `9.00719925474099e+15`; the integer
   `9007199254740992` prints in full.
+- `++` on a string of letters and digits, or of digits with a leading
+  zero, counts in the string: `"az"` becomes `"ba"`, `"007"` becomes
+  `"008"`. A range between two strings does the same, so `"01" .. "10"`
+  keeps its zeros; `"1" .. "10"` counts numbers.
 - A range may end at the largest integer; `foreach my $i (A .. B)` stops
   there.
 
@@ -1730,6 +1747,18 @@ my scalar $person = {
     age => 25,
     email => "bob@example.com"
 };
+```
+
+**A list as a value spreads**, as in Perl: its first item goes with the key and
+the others are more keys and values. Write `\@list` or `[@list]` to store a
+reference, `scalar(@list)` to store the count.
+
+```strada
+my @a = (1, 2, 3);
+my $r = { k => @a };        # { k => 1, 2 => 3 }
+my $s = { k => \@a };       # { k => [1, 2, 3] }
+my $t = { k => f() };       # f returns (1, 2, 3): { k => 1, 2 => 3 }, as in Perl
+my $u = { k => scalar(f()) };   # one value; [f()] keeps the whole list
 ```
 
 ### Accessing Values
@@ -4141,7 +4170,9 @@ use overload '""' => "to_str";
 
 1. The **left** operand is checked first — if it's blessed and its package has the operator overloaded, that handler is called with `$reversed = 0`
 2. If the left operand isn't overloaded, the **right** operand is checked — if blessed with the operator overloaded, that handler is called with `$reversed = 1`
-3. If neither operand is overloaded, the default behavior applies
+3. If neither operand has the operator: when the object's class defines `""`, `0+` or `bool`, the operator works on that value. A class with none of these throws `Operation "*": no method found, ...` (as in Perl), unless it says `"fallback" => 1`; then the operator works on the object's address or text
+
+`$x += y` uses `"+"`. An operator name that cannot be overloaded, such as `"+="`, is a compile error.
 
 #### Zero Overhead
 

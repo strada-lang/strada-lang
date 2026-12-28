@@ -1,0 +1,5 @@
+# COMPILE-ERROR: has no member 'Z'
+# VM-COMPILE-ERROR: has no member 'Z'
+# An unknown member reached the C compiler; the VM failed when it ran.
+enum E { A, B }
+func main() int { say(E::Z); return 0; }

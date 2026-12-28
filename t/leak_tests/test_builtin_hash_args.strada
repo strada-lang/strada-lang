@@ -60,7 +60,7 @@ func main() int {
     while ($i < $iterations) {
         my hash %d = ();
         $d{"data"} = [5, 3, 1, 4, 2];
-        my scalar $sorted = sort($d{"data"});
+        my scalar $sorted = [sort(@{$d{"data"}})];
         if ($sorted->[0] != 1 || $sorted->[4] != 5) {
             say("    FAIL: sort");
             return 1;

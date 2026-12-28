@@ -1,0 +1,34 @@
+# EXPECT: d2 d1 A:boom2 d3 B:x d4 C:f4 d7 d6 d5 D:bad d8 fin E:y d10 d9 F:boom10 d11 G:sorted9 end
+# An exception from a DESTROY that runs while another exception is on its way
+# is dropped and the first one goes on (Perl). Compiled code replaced the
+# first one; in the VM the second one left the try and ended the program.
+package D;
+func new($c, $n) scalar { my %h = ("n" => $n); return bless(\%h, "D"); }
+func one($s) { return 1; }
+func bad($s) { throw "bad"; }
+func DESTROY($s) void { $main::log = $main::log . "d" . $s->{"n"} . " "; throw "boom" . $s->{"n"}; }
+package main;
+our $log = "";
+func f($x) { my $d = D::new("D", $x); throw "f" . $x; }
+func note($t) void { $log = $log . $t . " "; }
+func round() void {
+    try { my $z = D::new("D", 1)->one() . D::new("D", 2)->one(); note("no"); } catch ($e) { note("A:" . $e); }
+    try { my $a = D::new("D", 3); throw "x"; } catch ($e) { note("B:" . $e); }
+    try { f(4); } catch ($e) { note("C:" . $e); }
+    try { my $a = D::new("D", 5); my $b = D::new("D", 6); D::new("D", 7)->bad(); } catch ($e) { note("D:" . $e); }
+    try { try { my $a = D::new("D", 8); throw "y"; } finally { note("fin"); } } catch ($e) { note("E:" . $e); }
+    try { my $a = D::new("D", 9); my $b = D::new("D", 10); } catch ($e) { note("F:" . $e); }
+    try { my @s = sort { my_cmp($a, $b); } (2, 1); note("no"); } catch ($e) { note("G:" . $e); }
+}
+func my_cmp($p, $q) int { my $d = D::new("D", 11); throw "sorted9"; return 0; }
+func main() int {
+    my $first = "";
+    # often enough for the VM's compiled code to take over
+    for (my int $i = 0; $i < 40; $i++) {
+        $log = ""; round();
+        if ($i == 0) { $first = $log; }
+        if ($log ne $first) { say("round " . $i . ": " . $log); }
+    }
+    say($first . "end");
+    return 0;
+}

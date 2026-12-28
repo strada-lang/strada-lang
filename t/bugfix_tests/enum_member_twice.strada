@@ -1,0 +1,5 @@
+# COMPILE-ERROR: two members named 'A'
+# VM-COMPILE-ERROR: two members named 'A'
+# A member named twice was accepted, the last value won.
+enum E { A, B, A }
+func main() int { say(E::A); return 0; }

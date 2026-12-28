@@ -1,0 +1,5 @@
+# COMPILE-ERROR: '+=' cannot be applied to an array
+# VM-COMPILE-ERROR: '+=' cannot be applied to an array
+# Not something that can be assigned: invalid C, or silently ignored by the VM.
+func f() { return 1; }
+func main() int { my $x = 1; my @z = (1); @z += 5; return $x + $z[0]; }

@@ -1,0 +1,6 @@
+# COMPILE-ERROR: private
+# VM-COMPILE-ERROR: private
+# Only one of the backends reported this.
+private func g() { return 5; }
+package P; func t() { return main::g(); }
+package main; func main() int { return P::t(); }

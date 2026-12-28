@@ -247,7 +247,7 @@ module.exports = grammar({
         ),
         seq(
           '(',
-          sepBy(',', seq(optional($.type), $._any_variable)),
+          sepBy(',', choice(seq(optional($.type), $._any_variable), 'undef')),
           ')',
           '=',
           field('value', $._expression),
@@ -485,6 +485,13 @@ module.exports = grammar({
             field('block', alias($.brace_body, $.block)),
             optional(field('argument', $._expression)),
           ),
+          // map({ ... } LIST)
+          prec.dynamic(1, seq(
+            '(',
+            field('block', alias($.brace_body, $.block)),
+            field('argument', $._list_item), repeat(seq(',', $._list_item)), optional(','),
+            ')',
+          )),
           field('arguments', $.argument_list),
         ),
       ),
@@ -511,6 +518,7 @@ module.exports = grammar({
       field('left', $._expression),
       field('operator', choice(
         '=', '+=', '-=', '*=', '/=', '.=', '%=', '**=', '//=', 'x=',
+        '||=', '&&=', '|=', '&=', '^=', '<<=', '>>=',
       )),
       field('right', $._expression),
     )),
@@ -541,6 +549,12 @@ module.exports = grammar({
           field('operator', op),
           field('right', $._expression),
         ))),
+        // X or return / next / last / redo
+        ...[[PREC.LOW_OR, 'or'], [PREC.LOW_AND, 'and']].map(([p, op]) => prec.left(p, seq(
+          field('left', $._expression),
+          field('operator', op),
+          field('right', $.control_exit),
+        ))),
         prec.right(PREC.POWER, seq(
           field('left', $._expression),
           field('operator', '**'),
@@ -553,6 +567,11 @@ module.exports = grammar({
       field('left', $._expression),
       field('operator', choice('=~', '!~')),
       field('right', choice($.regex_m, $.regex, $.substitution, $.transliteration, $._expression)),
+    )),
+
+    control_exit: $ => prec.right(PREC.LOW_OR, choice(
+      seq('return', optional($._expression)),
+      seq(choice('next', 'last', 'redo'), optional(alias($.identifier, $.label))),
     )),
 
     unary_expression: $ => choice(
@@ -619,7 +638,7 @@ module.exports = grammar({
     )),
 
     slice_access: $ => prec(PREC.POSTFIX + 1, seq(
-      field('object', choice($.array_variable, $.hash_variable, $.dereference)),
+      field('object', choice($.array_variable, $.hash_variable, $.dereference, $.parenthesized)),
       choice(
         seq('[', $._expression_list, ']'),
         seq('{', $._expression_list, '}'),
@@ -628,7 +647,7 @@ module.exports = grammar({
 
     argument_list: $ => seq(
       '(',
-      optional(sepBy(',', choice(seq('...', $._expression), $._expression))),
+      optional(sepBy(',', choice(seq('...', $._expression), $._expression, alias($.empty_regex, $.regex)))),
       ')',
     ),
 
@@ -858,6 +877,9 @@ module.exports = grammar({
     )),
 
     // First char excludes '*' so '/*' always lexes as a block comment.
+    // split(//, $s)
+    empty_regex: $ => '//',
+
     regex: $ => token(seq('/', /[^*\/\\\n]|\\./, /([^\/\\\n]|\\.)*/, '/', /[gimsx]*/)),
 
     substitution: $ => token(choice(

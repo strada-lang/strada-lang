@@ -1,0 +1,8 @@
+# COMPILE-ERROR: error_line_shift_without_args.strada:5
+# VM-COMPILE-ERROR: error_line_shift_without_args.strada:5
+# shift() in a function with a parameter list: no line; the VM accepted it.
+func f($a) {
+    my $x = shift();
+    return $x;
+}
+func main() int { return f(1); }

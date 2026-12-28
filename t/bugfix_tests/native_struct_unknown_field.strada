@@ -1,0 +1,5 @@
+# COMPILE-ERROR: nope
+# VM-COMPILE-ERROR: nope
+# Assigning to a field no struct has was invalid C.
+struct Pt { int a; }
+func main() int { my Pt $p; $p->nope = 5; return 0; }

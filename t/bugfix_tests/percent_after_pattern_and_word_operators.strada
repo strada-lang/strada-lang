@@ -1,0 +1,12 @@
+# EXPECT: 1 1 ok A abab 9 0.5 3
+# `%` after a pattern was a sigil, `and /x/` no pattern; `.5`, `x2`, `lc f(x)`, `$h{-foo}`.
+func f($v) { return $v; }
+func main() int {
+    my $t = "abc"; my $s = "ab"; my @o = ();
+    push(@o, $t =~ /b/ % 3, 7 % 3);
+    if ($s =~ /a/ and /b/ or $t =~ /c/ and not $s =~ /z/) { push(@o, "ok"); }
+    my %h = (-foo => 3);
+    push(@o, ucfirst lc "A", $s x2, +(1 + 2) * 3, .5, $h{-foo});
+    say(join(" ", @o));
+    return 0;
+}

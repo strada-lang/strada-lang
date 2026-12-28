@@ -1,0 +1,39 @@
+# EXPECT: 1:in,F,3 2:in,F,8 3:in,F,7 4:F,F,done 5:c,in,F,2 6:in,F,G,6
+# Compiled: when a finally block holds a try of its own, the second return /
+# next / last of the body ran that inner finally, or no finally at all
+our @log;
+func note($t) { push(@log, $t); return 0; }
+func two($p) {
+    try { if ($p == 1) { return 9; } if ($p == 2) { return 8; } return 3; }
+    finally { try { note("in"); } catch ($e) { note("x"); } note("F"); }
+}
+func loop_exits() {
+    foreach my $i (1, 2, 3) {
+        try { if ($i == 1) { next; } if ($i == 2) { last; } note("no"); }
+        finally { try { my $n = 1; } finally { my $m = 2; } note("F"); }
+    }
+    return "done";
+}
+func in_catch($p) {
+    try { throw "z"; }
+    catch ($e) { note("c"); if ($p > 5) { return 1; } if ($p > 3) { return 2; } }
+    finally { try { note("in"); } finally { my $k = 1; } note("F"); }
+    return 7;
+}
+func nested($p) {
+    try { try { if ($p == 1) { return 5; } return 6; } finally { try { note("in"); } catch ($e) { } note("F"); } }
+    finally { note("G"); }
+}
+func show($n, $v) { my $r = $n . ":" . join(",", @log, $v); @log = (); return $r; }
+func third($p) { try { if ($p == 1) { return 9; } if ($p == 2) { return 8; } } finally { try { note("in"); } catch ($e) { } note("F"); } return 7; }
+func main() int {
+    my @out;
+    my $v = two(0); push(@out, show(1, $v));
+    $v = two(2); push(@out, show(2, $v));
+    $v = third(0); push(@out, show(3, $v));
+    $v = loop_exits(); push(@out, show(4, $v));
+    $v = in_catch(4); push(@out, show(5, $v));
+    $v = nested(0); push(@out, show(6, $v));
+    print(join(" ", @out) . "\n");
+    return 0;
+}

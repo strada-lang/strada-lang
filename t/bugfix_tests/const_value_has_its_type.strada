@@ -1,0 +1,11 @@
+# EXPECT: 12 2 5 7 -3
+# A constant kept the value as written: `const int A = "12abc"` was "12abc".
+const int A = "12abc";
+const num B = "2x";
+const str S = 5;
+const int N = -3.7;
+func main() int {
+    const int L = "7x";
+    say(A . " " . B . " " . S . " " . L . " " . N);
+    return 0;
+}

@@ -1,0 +1,7 @@
+# COMPILE-ERROR: operator "+=" cannot be overloaded
+# An operator nothing dispatches was accepted and its method never called.
+package P;
+func a($s, $o, $r) { return 1; }
+use overload "+=" => "a";
+package main;
+func main() int { return 0; }

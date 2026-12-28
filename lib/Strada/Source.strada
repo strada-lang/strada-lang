@@ -249,6 +249,11 @@ func scan(str $s) array {
                 $kind = "var";
                 $end = $i + 2;
             }
+        } elsif ($c eq "." && $i + 1 < $n && substr($s, $i + 1, 1) =~ /^[0-9]$/ && $pk ne "num" && Strada::Source::regex_may_start($pk, $pt) == 1) {
+            # .5
+            $kind = "num";
+            $end = $i + 1;
+            while ($end < $n && substr($s, $end, 1) =~ /^[0-9A-Za-z_]$/) { $end = $end + 1; }
         } elsif ($c =~ /^[0-9]$/) {
             $kind = "num";
             while ($end < $n && substr($s, $end, 1) =~ /^[0-9A-Za-z_]$/) { $end = $end + 1; }
@@ -269,6 +274,8 @@ func scan(str $s) array {
                     $quote_like = 1;
                 }
                 if ($after eq "=" || $after eq "," || $after eq ")" || $after eq ";") { $quote_like = 0; }
+                # s,a,b, / m,a, / tr,a,b, -- only after =~ or !~, as in the compiler
+                if ($after eq "," && ($pt eq "=~" || $pt eq "!~") && ($w eq "s" || $w eq "m" || $w eq "tr" || $w eq "y")) { $quote_like = 1; }
                 if (substr($s, $end, 2) eq "=>") { $quote_like = 0; }
                 if ($pk eq "var" || $pk eq "num") { $quote_like = 0; }
                 # a function or method named like one: func s(...), fn y(...)

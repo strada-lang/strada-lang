@@ -277,7 +277,7 @@ mismatches into compile errors instead, from that line to the end of the file:
 ```strada
 use strict "types";
 
-func total(array<int> @prices, num $tax) num {
+func total(num $tax, array<int> @prices) num {
     my int $sum = 0;
     foreach my int $p (@prices) { $sum += $p; }
     return $sum * (1 + $tax);
@@ -291,8 +291,8 @@ func main() int {
     push(@list, "forty");             # error: storing a str value in '@list' (declared array<int>)
     $age{"bob"} = "old";              # error
     my int $half = $list[0] / 2;      # error: `/` gives a num; write int($list[0] / 2)
-    say(total(@list, $in));           # error: argument 2 expected num, got str
-    say(total(@list, $in + 0));       # fine: explicit conversion
+    say(total($in, @list));           # error: argument 1 expected num, got str
+    say(total($in + 0, @list));       # fine: explicit conversion
     return 0;
 }
 ```
@@ -937,6 +937,7 @@ my scalar $href = \%h;
 # Anonymous constructors
 my scalar $anon_arr  = [10, 20, 30];        # arrayref
 my scalar $anon_hash = {name => "Alice"};   # hashref
+my scalar $with_list = {k => \@arr};         # {k => @arr} spreads: k => 1, 2 => 3 (Perl)
 
 # Dereferencing
 $$sref;                          # 10
@@ -1086,7 +1087,7 @@ value is wanted and the elements in a list, as in Perl.
 
 ### Default-target matching
 
-A bare `/PATTERN/` (or `m/PATTERN/`) used as a condition matches against `$_`. Write it directly after the opening `(` — `if (/a/)`, `!(/a/)`, `(/a/) && (/b/)`; after `!`, `&&`, `||` or a statement-modifier `if` without parentheses the `/` does not start a regex:
+A bare `/PATTERN/` (or `m/PATTERN/`) used as a condition matches against `$_`, also after `!`, `&&`, `||`, `and`, `or`, `not` and a statement modifier. A constant pattern that does not compile (`/(a/`) is a compile error:
 
 ```strada
 foreach (@lines) {
@@ -1962,6 +1963,16 @@ enum Status { PENDING = 0, ACTIVE = 10, DONE = 20 }
 my int $s = Status::ACTIVE;
 ```
 
+A constant cannot be assigned (`MAX_SIZE = 5`, `MAX_SIZE++` are compile
+errors), and its value is converted to the declared type (`const int A = "12abc"`
+is 12). `Pkg::NAME` names another package's constant.
+
+An enum belongs to the package it is declared in. `Status::DONE` means the
+current package's enum `Status`, else the only other one of that name; when
+several packages have one, write `Pkg::Status::DONE`. An unknown member and a
+member named twice are compile errors. Native structs belong to their package
+in the same way.
+
 ---
 
 ## `tie` / `untie` / `tied`
@@ -2047,6 +2058,8 @@ For Moose-style `rw` setters to support chaining you'd write a custom setter tha
 - **`bless` returns the same ref.** `return bless(\%self, "Pkg");` is the idiom — don't try to use the return value as a different reference.
 - **Strings are not arrays.** Use `substr`, `length`, `index` rather than indexing characters with `$s[0]`. `$s[0]` would treat `$s` as an array.
 - **`scalar(keys(%h))` for size.** Just `keys %h` in scalar context gives the count, but the explicit form is clearer and the compiler optimizes it to a single hash-size call.
+- **`{ k => f() }` takes the whole list `f` returns.** `f` returning `(1, 2, 3)` gives `{ k => 1, 2 => 3 }`, and a bare `return;` shifts the pairs after it. Write `scalar(f())` or `[f()]`, or return a reference.
+- **Reading `$s->{k}` or `$s->[i]` from a string or a number throws** (`Can't use string ("abc") as a HASH ref`); from undef it is undef.
 - **Empty `@{$ref}` is `undef`-able.** If `$ref` is undef, `@{$ref}` is an empty list (autoviv'd in lvalue context, empty otherwise).
 - **`split` regex:** the first arg is a regex pattern; metacharacters need escaping. `split(/,/, $csv)` — yes; `split(/./, $s)` matches *any* character — usually you want `split(/\./, $s)`. Perl rules apply: trailing empty fields are dropped (`split(",", "a,b,,")` → 2 fields; empty input → empty list), `" "` is awk mode, and a negative limit keeps trailing empties.
 - **`"\xc3"` is a character, not a byte.** In a string literal `\xHH` is the code point U+00HH (two bytes of UTF-8 for 0x80-0xFF). Build binary data (protocol frames, sockets, files) with `core::byte(n)` / `core::pack`, not `"\x.."` or `chr()`.

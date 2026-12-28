@@ -345,7 +345,7 @@ func test_vm5_09_and_11() void {
     my array @items = (11, 22, 33);
     foreach $outer (@items) {
     }
-    ok($outer == 33, "VM5-09 non-lexical foreach updates outer scalar");
+    ok($outer == 0, "VM5-09 non-lexical foreach leaves the outer scalar alone (Perl)");
 
     my scalar $obj = R5AroundC::new(5);
     ok($obj->calc(3) == 123, "VM5-09 MRO-chained around modifiers run child -> parent -> method");

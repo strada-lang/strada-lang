@@ -279,7 +279,7 @@ func main() int {
     my str $pk2 = core::pack("n/Z2", "ab");
     my str $pk0 = core::pack("n/Z0", "");
     my str $pkstar = core::pack("n/Z*", "ab");
-    check(core::byte_length($pk2) == 4 && core::get_byte($pk2, 0) == 0 && core::get_byte($pk2, 1) == 2 && core::byte_substr($pk2, 2, 2) eq "ab",
+    check(core::byte_length($pk2) == 4 && core::get_byte($pk2, 0) == 0 && core::get_byte($pk2, 1) == 2 && core::byte_substr($pk2, 2, 1) eq "a" && core::get_byte($pk2, 3) == 0,
           "R15-RT10 pack n/Z2");
     check(core::byte_length($pk0) == 2 && core::get_byte($pk0, 0) == 0 && core::get_byte($pk0, 1) == 0,
           "R15-RT10 pack n/Z0");

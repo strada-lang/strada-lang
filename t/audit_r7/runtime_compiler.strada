@@ -587,7 +587,9 @@ func main() int {
     } catch ($e) {
         $caught = 1;
     }
-    check($caught == 1 && reftype($avh{$avk}) eq "ARRAY" && size(@{$avh{$avk}}) == 0, "Bug #2 autoviv overwrite throwing DESTROY");
+    check($caught == 1 && reftype($avh{$avk}) eq "HASH", "Bug #2 an array store through a hash object is an error and keeps it");
+    try { delete($avh{$avk}); } catch ($e) { $caught = 2; }
+    check($caught == 2, "Bug #2 its DESTROY throws when it goes");
 
     test_runtime_bugs_1_to_14();
     test_compiler_bugs_15_to_20();

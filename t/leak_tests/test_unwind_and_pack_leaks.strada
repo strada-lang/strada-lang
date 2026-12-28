@@ -1,0 +1,32 @@
+# pack / unpack with a format built at run time, exceptions from DESTROY while
+# another exception unwinds, a green task freed in the middle of a statement,
+# push onto something that is not an array, (LIST) x N over the limit.
+use lib "lib";
+use Async::Loop;
+use Async::Task;
+package D;
+func new($c, $n) scalar { my %h = ("n" => "name " . $n); return bless(\%h, "D"); }
+func name($s) str { return $s->{"n"}; }
+func DESTROY($s) void { if ($s->{"n"} eq "name 3") { throw "boom " . $s->{"n"}; } }
+package main;
+func nap() str { Async::Task::sleep(100000); return "x"; }
+func fmt($i) str { return "N" . ($i % 2 == 0 ? "a*" : "A*"); }
+func thrower($i) void { my $d = D::new("D", $i); my $e = D::new("D", 3); throw "first " . $i; }
+func main() int {
+    my $t = 0;
+    for (my int $i = 0; $i < 200; $i++) {
+        my $p = core::pack(fmt($i), $i, "text" . $i); my @u = core::unpack(fmt($i), $p); $t += length($u[1]);
+        try { my $x = core::pack(fmt($i) . "!", $i, "text" . $i); } catch ($e) { $t += 1; }
+        try { thrower($i); } catch ($e) { $t += length($e); }
+        try { my $n = D::new("D", 3)->name() . D::new("D", 4)->name(); $t += length($n); } catch ($e) { $t += length($e); }
+        my $h = { "k" => "text" . $i }; try { push(@{$h->{"k"}}, "a" . $i); } catch ($e) { $t += length($e); }
+        try { my @z = ("a" . $i, "b") x (300000000 + $i); } catch ($e) { $t += length($e); }
+    }
+    for (my int $i = 0; $i < 5; $i++) {
+        my $l = Async::Loop::new();
+        $l->spawn(func () { my $r = D::new("D", "a" . $i)->name() . nap(); $t += length($r); });
+        $l->timer_after(0, func () { $l->stop(); });
+        $l->run(); $l->close();
+    }
+    say("done " . ($t > 0 ? 1 : 0)); return 0;
+}

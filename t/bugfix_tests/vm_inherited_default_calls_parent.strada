@@ -1,0 +1,12 @@
+# EXPECT: 4 5 6
+# VM: the default of an inherited attribute could not call a function of the
+# class that declares it
+package Base; our $n = 3; func nxt() { $n = $n + 1; return $n; } has ro $id = nxt();
+package Kid; extends Base; has ro $x = 1;
+package Kid2; extends Kid;
+package main;
+func main() int {
+    my $c = "Kid";
+    print(Kid::new()->id() . " " . Kid2::new(x => 2)->id() . " " . Base::new()->id() . "\n");
+    return 0;
+}

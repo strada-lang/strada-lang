@@ -21,10 +21,10 @@ func check(int $ok, str $msg) void {
 }
 
 func main() int {
-    # VM1: push returns undef
+    # VM1: push returns the new length
     my array @pa = (1, 2);
     my scalar $pr = push(@pa, 3);
-    check(!defined($pr) && join(",", @pa) eq "1,2,3", "VM1 push returns undef");
+    check($pr == 3 && join(",", @pa) eq "1,2,3", "VM1 push returns the length");
     say("VM1=ok");
 
     # VM2: core::access returns raw 0 / -1

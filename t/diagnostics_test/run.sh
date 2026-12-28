@@ -284,6 +284,27 @@ else
     FAILURES=$((FAILURES + 1))
 fi
 
+# --- 13. Driver and preprocessor errors ------------------------------------
+cd "$WORK"
+echo 'func f() { return 1; }' > nomain.strada
+check "a program without main" "nomain.strada: the program has no main function" "$("$STRADA" -O0 -o nm nomain.strada 2>&1)"
+check "unknown optimization level" "Unknown optimization level: -O7" "$("$STRADA" -O7 nomain.strada 2>&1)"
+mkdir -p adir
+check "a directory as input" "Input is a directory: adir" "$("$STRADA" adir 2>&1)"
+check "no input file" "no input file" "$("$STRADA" -DFOO 2>&1)"
+printf '#if 0\n#elif 1 +\n#endif\nfunc main() int { return 0; }\n' > ifbad.strada
+check "incomplete #elif" "ifbad.strada:2:1: invalid #if expression" "$("$STRADA" --check ifbad.strada 2>&1)"
+check "incomplete #elif through stradapp" "ifbad.strada:2: invalid #if expression" "$("$STRADA" -DX -O0 -o ib ifbad.strada 2>&1)"
+printf '#ifdef NOPE\nthis doesn'"'"'t compile\n#endif\nfunc main() int { say("apos"); return 0; }\n' > apos.strada
+check "an apostrophe in skipped text, through stradapp" "apos" "$("$STRADA" -DX -O0 -o ap apos.strada 2>&1 && ./ap)"
+printf '\xef\xbb\xbffunc main() int { say("bom"); return 0; }\n' > bom.strada
+check "a byte order mark" "bom" "$("$STRADA" -O0 -o bom bom.strada 2>&1 && ./bom)"
+if [ -x "$REPO_DIR/interpreter/strada-interp" ]; then
+    printf 'END { die("x\\n"); }\nfunc main() int { return 0; }\n' > enddie.strada
+    "$REPO_DIR/interpreter/strada-interp" enddie.strada >/dev/null 2>&1
+    check "VM: END that dies sets the exit status" "1" "$?"
+fi
+
 echo ""
 if [ $FAILURES -gt 0 ]; then
     echo "diagnostics: $FAILURES case(s) FAILED"

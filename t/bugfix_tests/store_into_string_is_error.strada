@@ -1,0 +1,14 @@
+# EXPECT: 1: E:Can't use string ("abc") as a HASH ref | 2: E:Can't use string ("abc") as an ARRAY ref | 3: E:Can't use string ("str") as a HASH ref | 4: E:Can't use string ("str") as an ARRAY ref | 5: E:Can't use string ("abc") as a HASH ref | 6: E:Can't use string ("abc") as a HASH ref | 7: E:Can't use string ("abc") as an ARRAY ref | 8: E:Can't use string ("5") as a HASH ref | 9: E:Can't use string ("") as a HASH ref | 10: E:Can't use string ("abc") as a HASH ref | 11: E:Can't use string ("abc") as a HASH ref | 12: E:Can't use string ("abc") as a HASH ref | 13: E:Not an ARRAY reference | 14: E:Can't use string ("abc") as a HASH ref | 15: E:Can't use string ("str") as a HASH ref | 16: E:Can't use string ("str") as an ARRAY ref | 17: E:Not a HASH reference | 18: E:Not a HASH reference | 19: E:Not a HASH reference | 20: E:Not an ARRAY reference | 21: E:Not a HASH reference | 22: E:Can't use string ("abc") as a HASH ref | 23: 2 | 24: E:Can't use string ("str") as a HASH ref
+# $h{k}{x} = 1 / $s->[1] = 1 where the value is a string, a number or a
+# reference to something else is an error (Perl). Compiled code replaced the
+# string or lost the store; the VM lost it. Reading one is an error too.
+my @out = ();
+func t($n, $f) { my $r = ""; try { $r = $f->(); } catch ($e) { $r = "E:" . $e; } push(@out, $n . ": " . $r); }
+func main() int { my %h = (k => "abc", n => 5, e => "", z => 0); my @a = ("abc"); my $s = "str"; my $r = { k => "abc" }; my $o = [1];
+ t(1, func () { $h{k}{x} = 1; return ref($h{k}) . $h{k}; }); t(2, func () { $h{k}[1] = 1; return ref($h{k}) . "" ; }); t(3, func () { $s->{x} = 1; return ref($s) . $s; }); t(4, func () { $s->[1] = 1; return ref($s) . $s; });
+ t(5, func () { $r->{k}{x} = 1; return ref($r->{k}); }); t(6, func () { $a[0]{x} = 1; return ref($a[0]); }); t(7, func () { $a[0][0] = 1; return ref($a[0]); }); t(8, func () { $h{n}{x} = 1; return ref($h{n}); });
+ t(9, func () { $h{e}{x} = 1; return ref($h{e}); }); t(10, func () { $h{k}{x}{y} = 1; return ref($h{k}); }); t(11, func () { $h{k}{x} .= "q"; return ref($h{k}); }); t(12, func () { $h{k}{x}++; return ref($h{k}); });
+ t(13, func () { push(@{$h{k}}, 1); return ref($h{k}); }); t(14, func () { return $h{k}{x} // "undef"; }); t(15, func () { return $s->{x} // "undef"; }); t(16, func () { return $s->[0] // "undef"; });
+ t(17, func () { $o->{x} = 1; return ref($o); }); t(18, func () { my $c = func () { return 1; }; $c->{x} = 1; return ref($c); }); t(19, func () { my %q; $q{a} = [1]; $q{a}{x} = 1; return ref($q{a}); }); t(20, func () { my %q; $q{a}{b} = 1; $q{a}[0] = 1; return ref($q{a}); });
+ t(21, func () { return $o->{x} // "undef"; }); t(22, func () { return exists($h{k}{x}) ? 1 : 0; }); t(23, func () { my $u; $u->{a}{b} = 2; return $u->{a}{b}; }); t(24, func () { my @k = keys(%{$s}); return scalar(@k); });
+ say(join(" | ", @out)); return 0; }

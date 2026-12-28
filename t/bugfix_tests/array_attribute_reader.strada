@@ -1,0 +1,20 @@
+# EXPECT: ARRAY3 ARRAY3 5,6,7 4 1 HASH a ARRAY2
+# A `has array` / `has hash` attribute read gave the reference or a count,
+# depending on the form of the call and the backend
+package H; has rw array $list; has rw hash $map;
+package main;
+func main() int {
+    my $k = H::new(list => [5, 6, 7], map => { a => 1 });
+    my $l = $k->list();
+    my $m = "list";
+    my $d = $k->$m();
+    print(ref($l) . scalar(@{$k->list()}) . " " . ref($d) . scalar(@{$k->$m()}));
+    print(" " . join(",", @{$k->$m()}));
+    push(@{$k->list()}, 8);
+    my @one = $k->list();
+    print(" " . scalar(@{$k->{"list"}}) . " " . scalar(@one));
+    print(" " . ref($k->map()) . " " . join(",", keys(%{$k->map()})));
+    $k->set_list([1, 2]);
+    print(" " . ref($k->{"list"}) . scalar(@{$k->$m()}) . "\n");
+    return 0;
+}

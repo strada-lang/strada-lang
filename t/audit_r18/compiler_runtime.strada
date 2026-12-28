@@ -196,9 +196,12 @@ func test_r2_pool_destroy_weaken() void {
 
 func test_r3_pack_x_counts() void {
     my str $p1 = core::pack("x0 X0 A2", "ab");
-    my str $p2 = core::pack("A2 x-4 X-2 A2", "hi", "yo");
+    my str $p2 = core::pack("A2 x0 X0 A2", "hi", "yo");
     my str $p3 = core::pack("x3 X2 A1", "Z");
-    check($p1 eq "ab" && $p2 eq "hiyo" && bytes($p3) == 2 && substr($p3, 1, 1) eq "Z", "R3 pack x/X zero and negative counts");
+    my str $neg = "";
+    try { $neg = core::pack("A2 x-4 A2", "hi", "yo"); } catch ($e) { $neg = "" . $e; }
+    check($neg eq "Invalid type '-' in pack", "R3 pack negative count");
+    check($p1 eq "ab" && $p2 eq "hiyo" && bytes($p3) == 2 && substr($p3, 1, 1) eq "Z", "R3 pack x/X zero counts");
 }
 
 func test_l4_l5_l6_stdlib() void {

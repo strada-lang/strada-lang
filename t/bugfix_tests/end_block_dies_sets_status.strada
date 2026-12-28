@@ -1,0 +1,4 @@
+# EXPECT-STDERR: end failed
+# VM: a program whose END block died left with status 0.
+END { die("end failed\n"); }
+func main() int { return 0; }

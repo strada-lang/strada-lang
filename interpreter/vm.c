@@ -3,6 +3,7 @@
  * Full language support: closures, try/catch, OOP, regex, I/O, etc. */
 
 #include "vm.h"
+#define STRADA_LENIENT_READS 1
 #include "../runtime/strada_runtime.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -22,6 +23,29 @@
 #include <sys/mman.h>
 #endif
 
+/* Runtime functions whose C signature is not all StradaValue*: named in the
+ * table below through these. */
+static StradaValue *vmg_serial_open(StradaValue *dev, StradaValue *baud, StradaValue *conf) {
+    char *d = strada_to_str(dev), *c = conf ? strada_to_str(conf) : NULL;
+    StradaValue *r = strada_serial_open(d, (int)strada_to_int(baud), c);
+    free(d); free(c);
+    return r;
+}
+static StradaValue *vmg_full_profile_start(StradaValue *file) {
+    char *f = file ? strada_to_str(file) : NULL;
+    strada_full_profile_start(f ? f : "strada-prof.out");
+    free(f);
+    return NULL;
+}
+static StradaValue *vmg_full_profile_stop(void) { strada_full_profile_stop(); return NULL; }
+static StradaValue *vmg_memprof_enable(void) { strada_memprof_enable(); return NULL; }
+static StradaValue *vmg_memprof_disable(void) { strada_memprof_disable(); return NULL; }
+static StradaValue *vmg_memprof_report(void) { strada_memprof_report(); return NULL; }
+static StradaValue *vmg_memprof_reset(void) { strada_memprof_reset(); return NULL; }
+static StradaValue *vmg_arena_active(void) { return strada_new_int(strada_arena_active()); }
+static StradaValue *vmg_mmap(StradaValue *addr, StradaValue *len, StradaValue *prot, StradaValue *flags, StradaValue *fd, StradaValue *off) {
+    return strada_mmap(addr, len, prot, flags, fd, off);
+}
 #include "vm_generic_builtins.inc"
 
 /* The JIT's call fast path compares frame_count against one bound: frame_cap, or
@@ -244,7 +268,7 @@ static int g_dz_dead = 0;        /* a worker VM was created: the collector decid
 static int g_vm_created = 0;
 #define VM_DZ_TYPES ((1u << VM_OBJ_ARRAY) | (1u << VM_OBJ_HASH) | (1u << VM_OBJ_CLOSURE) | \
                      (1u << VM_OBJ_SREF) | (1u << VM_OBJ_CELL) | \
-                     (1u << VM_OBJ_FILEHANDLE) | (1u << VM_OBJ_NATIVE_SV))
+                     (1u << VM_OBJ_FILEHANDLE) | (1u << VM_OBJ_NATIVE_SV) | (1u << VM_OBJ_TIED_SCALAR))
 /* dtor_mode 2: the program has no DESTROY, only file handles and sockets
  * are followed (closed at the last reference, as compiled code does).
  * Closures and scalar references are then not followed from birth: a
@@ -537,6 +561,10 @@ static int64_t vm_cstr_to_int(const char *s) {
     while (*p >= '0' && *p <= '9') {
         if (acc > (UINT64_MAX - 9) / 10) sat = 1; else acc = acc * 10 + (uint64_t)(*p - '0');
         p++;
+    }
+    if (p == d0 && (*p == 'i' || *p == 'I')) {   /* "inf", "infinity" */
+        double dv = strtod(d0, NULL);
+        return dv > 0 ? (neg ? INT64_MIN : INT64_MAX) : 0;
     }
     if ((*p == '.' && (p > d0 || (p[1] >= '0' && p[1] <= '9'))) || ((*p == 'e' || *p == 'E') && p > d0)) {
         double dv = strtod(s, NULL);
@@ -1931,6 +1959,7 @@ void vm_program_free(VMProgram *p) {
     for (int i = 0; i < p->attr_count; i++) { free(p->attrs[i].class_name); free(p->attrs[i].attr_name); free(p->attrs[i].attr_type); }
     free(p->attrs);
     free(p->begin_blocks);
+    free(p->end_after);
     free(p->end_blocks);
     if (p->natives) {
         for (int i = 0; i < p->native_count; i++) free(p->natives[i].name);
@@ -2253,7 +2282,7 @@ static inline pthread_mutex_t *vm_globals_lock_ptr(VM *vm) {
 /* $_ (main::_) is per VM -- each thread / green task runs in its own VM --
  * while every other global is shared through vm->globals. */
 static inline int vm_is_topic_name(const char *name) {
-    return name && name[0] == 'm' && memcmp(name, "main::_", 8) == 0;
+    return name && name[0] == 'm' && strcmp(name, "main::_") == 0;
 }
 static inline VMHash *vm_gh_for(VM *vm, const char *name) {
     if (!vm) return NULL;
@@ -2492,6 +2521,7 @@ static void vm_gc_mark_all(VM *vm) {
         case VM_OBJ_TIED_SCALAR: {
             VMTiedScalar *ts = (VMTiedScalar*)obj;
             vm_gc_mark_val(ts->tied_obj, &work, &wlen, &wcap);
+            vm_gc_mark_val(ts->last, &work, &wlen, &wcap);
             break;
         }
         case VM_OBJ_FILEHANDLE: {
@@ -2599,6 +2629,8 @@ static void vm_run_destroy_batch_ex(VM *vm, VMFinalizerItem *items, size_t count
     uint8_t saved_ctx = vm->pending_call_context;
     size_t saved_sp = vm->stack_top;
     int saved_exc_top = vm->exc_top;
+    VMValue saved_lr = vm->list_ret;
+    uint8_t saved_lrs = vm->list_ret_set;
     int has_first_p = 0;
     VMValue first_p = VM_UNDEF_VAL;
 
@@ -2626,6 +2658,8 @@ static void vm_run_destroy_batch_ex(VM *vm, VMFinalizerItem *items, size_t count
         vm->exc_top = saved_exc_top;
     }
 
+    vm->list_ret = saved_lr;
+    vm->list_ret_set = saved_lrs;
     vm->trap_uncaught = saved_trap;
     vm->has_exception = saved_has_exc;
     vm->current_exception = saved_exc;
@@ -2733,6 +2767,11 @@ static size_t vm_collect_finalizer_items(VM *vm, VMFinalizerItem **out_items, in
  * values no scan can see. */
 #define VM_DZ_NOHOME ((size_t)-1)
 
+/* The first g_dz_un_zn entries of dz_un are known to have flo and fev 0, so
+ * lowering the bounds when a frame ends can skip them. Deaths inside a
+ * nested run (a sort comparator's temporaries) stay on the list until the
+ * statement outside, and walking all of it at every return was quadratic. */
+static uint32_t g_dz_un_zn = 0;
 static void vm_dz_off(void);
 static void vm_dz_taint_up(VM *vm, VMObjHeader *c);
 static int vm_dz_on_stack_lo(VM *vm, VMObjHeader *h, size_t lo);
@@ -2825,7 +2864,7 @@ static __attribute__((noinline)) void vm_dz_frames_gone(VM *vm, size_t base) {
         h->d_flags &= (uint8_t)~VM_DZ_HOMED;
         if (!h->d_own && !(h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) vm_dz_un_push2(vm, h, VM_DZ_NOHOME, fb, fev);
     }
-    for (uint32_t i = 0; i < vm->dz_un_n; i++) {
+    for (uint32_t i = g_dz_un_zn; i < vm->dz_un_n; i++) {
         if (vm->dz_un[i].flo > fb) vm->dz_un[i].flo = fb;
         if (vm->dz_un[i].fev > fb) vm->dz_un[i].fev = fb;
     }
@@ -2840,7 +2879,8 @@ static __attribute__((noinline)) void vm_dz_frames_gone_c(VM *vm, size_t base) {
         h->d_flags &= (uint8_t)~VM_DZ_HOMED;
         if (!h->d_own && !(h->d_flags & (VM_DZ_INZ | VM_DZ_GONE))) vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0);
     }
-    for (uint32_t i = 0; i < vm->dz_un_n; i++) { vm->dz_un[i].flo = 0; vm->dz_un[i].fev = 0; }
+    for (uint32_t i = g_dz_un_zn; i < vm->dz_un_n; i++) { vm->dz_un[i].flo = 0; vm->dz_un[i].fev = 0; }
+    g_dz_un_zn = vm->dz_un_n;
     vm_dz_lim_update(vm);
 }
 
@@ -2927,6 +2967,7 @@ static void vm_dz_sweeping(VMObjHeader *dead) {
         }
         case VM_OBJ_CELL: VM_DZ_GIVE(((VMCell*)o)->val); break;
         case VM_OBJ_SREF: VM_DZ_GIVE(((VMScalarRef*)o)->cell); break;
+        case VM_OBJ_TIED_SCALAR: VM_DZ_GIVE(((VMTiedScalar*)o)->last); break;
         default: break;
         }
     }
@@ -2938,6 +2979,7 @@ static void vm_dz_forget(VMObjHeader *h) {
     VM *vm = g_dz_vm;
     if (!vm) return;
     uint32_t w = 0;
+    g_dz_un_zn = 0;
     for (uint32_t i = 0; i < vm->dz_un_n; i++) if (vm->dz_un[i].h != h) vm->dz_un[w++] = vm->dz_un[i];
     vm->dz_un_n = w;
     w = 0;
@@ -3090,7 +3132,8 @@ static void vm_dz_release(VMObjHeader *h) {
     switch (h->obj_type) {
     case VM_OBJ_ARRAY: {
         VMArray *a = (VMArray*)h;
-        for (int i = 0; i < a->size; i++) vm_dz_dec(a->items[i]);
+        /* last to first, as Perl and compiled code */
+        for (int i = a->size; i-- > 0; ) vm_dz_dec(a->items[i]);
         break;
     }
     case VM_OBJ_HASH: {
@@ -3107,7 +3150,16 @@ static void vm_dz_release(VMObjHeader *h) {
         break;
     }
     case VM_OBJ_CELL: vm_dz_dec(((VMCell*)h)->val); break;
-    case VM_OBJ_SREF: vm_dz_dec(((VMScalarRef*)h)->cell); break;
+    case VM_OBJ_TIED_SCALAR: vm_dz_dec(((VMTiedScalar*)h)->last); break;
+    case VM_OBJ_SREF:
+        /* it gave its cell back: it must not take part in what happens to
+         * the element any more (its memory waits for the collector) */
+        if (((VMScalarRef*)h)->elem_mode) {
+            vm_elem_ref_unlink((VMScalarRef*)h);
+            ((VMScalarRef*)h)->elem_mode = 0;
+        }
+        vm_dz_dec(((VMScalarRef*)h)->cell);
+        break;
     default: break;
     }
     g_dz_cascade--;
@@ -3181,7 +3233,7 @@ static void vm_dz_audit(VM *vm) {
             if (sr->elem_mode) vm_dz_aud_add(sr->elem_cont, 1);
             break;
         }
-        case VM_OBJ_TIED_SCALAR: vm_dz_aud_add(((VMTiedScalar*)o)->tied_obj, 1); break;
+        case VM_OBJ_TIED_SCALAR: vm_dz_aud_add(((VMTiedScalar*)o)->tied_obj, 1); vm_dz_aud_add(((VMTiedScalar*)o)->last, 1); break;
         case VM_OBJ_FILEHANDLE: vm_dz_aud_add(((VMFileHandle*)o)->mem_sref, 1); break;
         default: break;
         }
@@ -3326,6 +3378,8 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
                     uint8_t saved_ctx = vm->pending_call_context;
                     size_t saved_sp = vm->stack_top;
                     int saved_exc_top = vm->exc_top;
+                    VMValue saved_lr = vm->list_ret;        /* a list on its way to the caller */
+                    uint8_t saved_lrs = vm->list_ret_set;
                     VMValue self_val = VM_MAKE_PTR(h);
                     vm->gc_pause++;
                     vm->trap_uncaught = 1;
@@ -3336,6 +3390,8 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
                     vm->exc_top = saved_exc_top;
                     vm->trap_uncaught = saved_trap;
                     vm->pending_call_context = saved_ctx;
+                    vm->list_ret = saved_lr;
+                    vm->list_ret_set = saved_lrs;
                     vm->gc_pause--;
                 }
                 if (h->d_own) {
@@ -3408,6 +3464,39 @@ static int vm_dz_in_register(VM *vm, VMObjHeader *h) {
     return 0;
 }
 
+/* A long dz_un (what a nested run left behind): flag what the stack and the
+ * registers refer to once, and destroy, in list order, every entry that is
+ * not flagged. The rest stays for the ordinary rounds of vm_dz_poll. */
+static __attribute__((noinline)) void vm_dz_poll_many(VM *vm, int *stk_marked) {
+    uint32_t n = vm->dz_un_n, w = 0, nd = 0;
+    VMDzEnt *dead = malloc((size_t)n * sizeof(VMDzEnt));
+    if (!dead) return;
+    vm_dz_mark_stack(vm);
+    *stk_marked = 1;
+    for (uint32_t i = 0; i < n; i++) {
+        VMDzEnt e = vm->dz_un[i];
+        VMObjHeader *h = e.h;
+        if (h->d_own || (h->d_flags & VM_DZ_GONE) || h->gc_immortal ||
+            (h->obj_type == VM_OBJ_SREF && vm->has_weakrefs) ||
+            h == (VMObjHeader*)vm->globals || h == (VMObjHeader*)vm->topic_globals || h == (VMObjHeader*)vm->argv) {
+            h->d_flags &= (uint8_t)~VM_DZ_INZ;
+        } else if (h->d_flags & VM_DZ_STK) {
+            vm->dz_un[w++] = e;
+        } else {
+            dead[nd++] = e;      /* (stays VM_DZ_INZ until its turn) */
+        }
+    }
+    vm->dz_un_n = w;
+    for (uint32_t i = 0; i < nd; i++) {
+        VMObjHeader *h = dead[i].h;
+        h->d_flags &= (uint8_t)~VM_DZ_INZ;
+        if (h->d_own || (h->d_flags & VM_DZ_GONE)) continue;
+        if (vm->has_pending_exc) { vm_dz_un_push(vm, h, VM_DZ_NOHOME, 0); continue; }
+        vm_dz_kill(vm, h, stk_marked, (h->d_flags & VM_DZ_OWNED) ? VM_DZ_NOBOUND : dead[i].fev);
+    }
+    free(dead);
+}
+
 /* Destroy every tracked object that nothing refers to any more. The caller
  * has written vm->stack_top and the frame's ip, and must reload its cached
  * stack pointers and check has_pending_exc afterwards (a DESTROY ran).
@@ -3439,6 +3528,7 @@ static int vm_dz_in_register(VM *vm, VMObjHeader *h) {
 static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
     if (vm->dz_busy || vm->exec_base != vm->dz_base || vm->gc_pause != 0 || !vm->dz_on) return;
     if (__builtin_expect(g_dz_dead, 0)) { vm_dz_off(); return; }
+    g_dz_un_zn = 0;
     size_t top = vm->stack_top;        /* end of the live stack: operands, and the running frame's locals */
     size_t tlb = 0, tle = 0;           /* the running frame's local slots */
     if (vm->frame_count) {
@@ -3474,6 +3564,7 @@ static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
     vm->dz_stat_polls++;
     vm->dz_child_scans = 0;
     int stk_marked = 0;
+    if (__builtin_expect(vm->dz_un_n > 32, 0)) vm_dz_poll_many(vm, &stk_marked);
     while (vm->dz_un_n) {
         /* 1: drop the entries that are held again, keep the ones still in
          * the slot they were last seen in; up to VM_DZ_SMALL of the rest
@@ -3600,6 +3691,25 @@ static __attribute__((noinline)) void vm_dz_poll(VM *vm) {
     vm->dz_busy = 0;
 }
 
+/* The poll of an exception that has just reached its try: what a DESTROY
+ * throws now is dropped (compiled code and Perl do the same), the
+ * exception being handled and its trace stay. */
+static __attribute__((noinline)) void vm_dz_poll_unwinding(VM *vm) {
+    char *trace = vm->exc_trace;
+    vm->exc_trace = NULL;
+    int from_die = vm->exc_from_die;
+    for (;;) {
+        vm_dz_poll(vm);
+        if (!vm->has_pending_exc) break;
+        vm->has_pending_exc = 0;
+        vm->pending_exc = VM_UNDEF_VAL;
+    }
+    vm->exc_trace_keep = 0;
+    vm->exc_from_die = from_die;
+    free(vm->exc_trace);
+    vm->exc_trace = trace;
+}
+
 /* OP_CLEAR_LOCALS / OP_RESET_LOCAL in a dz VM: the end of a scope. An
  * object whose home is one of the slots, and that nothing above refers
  * to, is destroyed here, last declared first (as compiled code leaves a
@@ -3647,6 +3757,22 @@ static __attribute__((noinline)) void vm_dz_clear_locals(VM *vm, VMValue *locals
     if (direct && vm->dz_un_n && !vm->has_pending_exc) vm_dz_poll(vm);
 }
 
+/* OP_CLEAR_LOCALS on the way into a catch: the variables of the try block
+ * go, and what their DESTROY throws is dropped. */
+static __attribute__((noinline)) void vm_dz_clear_unwinding(VM *vm, VMValue *locals, int from, int lim) {
+    char *trace = vm->exc_trace;
+    vm->exc_trace = NULL;
+    int from_die = vm->exc_from_die;
+    vm_dz_clear_locals(vm, locals, from, lim);
+    vm->has_pending_exc = 0;
+    vm->pending_exc = VM_UNDEF_VAL;
+    vm_dz_poll_unwinding(vm);
+    vm->exc_trace_keep = 0;
+    vm->exc_from_die = from_die;
+    free(vm->exc_trace);
+    vm->exc_trace = trace;
+}
+
 /* A frame whose locals started at BASE has returned: it is popped and its
  * result is on the caller's stack (vm->stack_top is set). The objects that
  * had their home in it die here, last declared first, unless the result is
@@ -3661,7 +3787,7 @@ static __attribute__((noinline)) void vm_dz_return(VM *vm, size_t base) {
     VMValue res = vm->stack[ri];
     size_t cb = vm->frame_count ? vm->frames[vm->frame_count - 1].local_base : 0;   /* the caller's frame */
     /* whatever the frame held can now be in the caller's frame, not lower */
-    for (uint32_t i = 0; i < vm->dz_un_n; i++) {
+    for (uint32_t i = g_dz_un_zn; i < vm->dz_un_n; i++) {
         if (vm->dz_un[i].flo > cb) vm->dz_un[i].flo = cb;
         if (vm->dz_un[i].fev > cb) vm->dz_un[i].fev = cb;
     }
@@ -3723,7 +3849,7 @@ static void vm_dz_fresh(VM *vm, VMValue v) {
     if ((h->d_flags & (VM_DZ_INZ | VM_DZ_OWNED)) != VM_DZ_INZ) return;
     size_t fb = vm->frames[vm->frame_count - 1].local_base;
     for (uint32_t i = vm->dz_un_n; i-- > 0; )
-        if (vm->dz_un[i].h == h) { if (vm->dz_un[i].flo < fb) { vm->dz_un[i].flo = fb; vm->dz_un[i].fev = fb; } return; }
+        if (vm->dz_un[i].h == h) { if (vm->dz_un[i].flo < fb) { if (g_dz_un_zn > i) g_dz_un_zn = i; vm->dz_un[i].flo = fb; vm->dz_un[i].fev = fb; } return; }
 }
 
 /* A closure or scalar reference was just made by the running function.
@@ -3793,6 +3919,7 @@ static void vm_dz_off(void) {
         for (uint32_t i = 0; i < vm->dz_un_n; i++) vm->dz_un[i].h->d_flags &= (uint8_t)~VM_DZ_INZ;
         for (uint32_t i = 0; i < vm->dz_hm_n; i++) vm->dz_hm[i].h->d_flags &= (uint8_t)~VM_DZ_HOMED;
         vm->dz_un_n = 0;
+        g_dz_un_zn = 0;
         vm->dz_hm_n = 0;
         vm->dz_ret_lim = 0;
         g_dz_vm = NULL;
@@ -4961,77 +5088,6 @@ static VMArray *vm_split_parts_to_array(StradaArray *parts) {
     return res;
 }
 
-static void vm_sprintf_append_bin(char **result_p, size_t *rcap_p, size_t *rlen_p,
-                                  uint64_t val, const char *spec, char b_char) {
-    char bin_buf[65];
-    int bi = 64;
-    bin_buf[bi] = '\0';
-    if (val == 0) {
-        bin_buf[--bi] = '0';
-    } else {
-        while (val > 0) {
-            bin_buf[--bi] = (val & 1) ? '1' : '0';
-            val >>= 1;
-        }
-    }
-    const char *digits = bin_buf + bi;
-    size_t dlen = (size_t)(64 - bi);
-    const char *fp = spec;
-    if (*fp == '%') fp++;
-    int has_hash = 0, zero_pad = 0, left_align = 0;
-    while (*fp == '0' || *fp == '-' || *fp == '+' || *fp == ' ' || *fp == '#') {
-        if (*fp == '#') has_hash = 1;
-        if (*fp == '0') zero_pad = 1;
-        if (*fp == '-') left_align = 1;
-        fp++;
-    }
-    int width = 0;
-    while (*fp >= '0' && *fp <= '9') {
-        if (width > (INT_MAX - (*fp - '0')) / 10) {
-            width = INT_MAX;
-            while (*fp >= '0' && *fp <= '9') fp++;
-            break;
-        }
-        width = width * 10 + (*fp - '0');
-        fp++;
-    }
-    if (left_align) zero_pad = 0;
-    size_t prefix_len = has_hash ? 2 : 0;
-    size_t total = prefix_len + dlen;
-    size_t pad = (width > 0 && total < (size_t)width) ? ((size_t)width - total) : 0;
-    size_t need = total + pad;
-    char *result = *result_p;
-    size_t rcap = *rcap_p, rlen = *rlen_p;
-    if (need > VM_SPRINTF_MAX_OUT || rlen > VM_SPRINTF_MAX_OUT - need) return;
-    size_t _req = rlen + need + 1;
-    if (_req > rcap) {
-        size_t _ncap = rcap;
-        while (_ncap < _req) {
-            if (_ncap > SIZE_MAX / 2) { _ncap = _req; break; }
-            _ncap *= 2;
-        }
-        char *_nr = (char*)realloc(result, _ncap);
-        if (!_nr) return;
-        result = _nr;
-        rcap = _ncap;
-    }
-    if (pad > 0 && left_align) {
-        if (has_hash) { result[rlen++] = '0'; result[rlen++] = b_char; }
-        memcpy(result + rlen, digits, dlen); rlen += dlen;
-        memset(result + rlen, ' ', pad); rlen += pad;
-    } else if (pad > 0 && zero_pad) {
-        if (has_hash) { result[rlen++] = '0'; result[rlen++] = b_char; }
-        memset(result + rlen, '0', pad); rlen += pad;
-        memcpy(result + rlen, digits, dlen); rlen += dlen;
-    } else {
-        if (pad > 0) { memset(result + rlen, ' ', pad); rlen += pad; }
-        if (has_hash) { result[rlen++] = '0'; result[rlen++] = b_char; }
-        memcpy(result + rlen, digits, dlen); rlen += dlen;
-    }
-    *result_p = result;
-    *rcap_p = rcap;
-    *rlen_p = rlen;
-}
 
 static StradaValue *vm_to_sv(VMValue v);
 /* A filesystem path containing a NUL byte names no file (the compiled
@@ -5053,7 +5109,8 @@ static const char *vm_path_cstr(VMValue v, char *buf, size_t bufsz) {
 
 /* The runtime's sprintf under a try frame; NULL if it threw. Kept out of
  * vm_sprintf so that function has no setjmp (see vm_substr_replace_guarded). */
-static __attribute__((noinline)) StradaValue *vm_sprintf_runtime_guarded(StradaValue *fsv, StradaValue *arr) {
+static VMValue vm_capture_c_exception(void);
+static __attribute__((noinline)) StradaValue *vm_sprintf_runtime_guarded(VM *vm, StradaValue *fsv, StradaValue *arr) {
     StradaValue * volatile res = NULL;
     int cm = strada_cleanup_mark();
     if (setjmp(*STRADA_TRY_PUSH()) == 0) {
@@ -5062,7 +5119,8 @@ static __attribute__((noinline)) StradaValue *vm_sprintf_runtime_guarded(StradaV
     } else {
         STRADA_TRY_POP();
         strada_cleanup_drain_to(cm);
-        strada_clear_exception();
+        VMValue exc = vm_capture_c_exception();   /* "Cannot printf Inf with 'c'" */
+        if (vm) { vm->pending_exc = exc; vm->has_pending_exc = 1; }
         res = NULL;
     }
     return res;
@@ -5083,9 +5141,10 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
             StradaValue *fsv = vm_to_sv(args[0]);
             StradaValue *arr = strada_new_array();
             for (int i = 1; i < argc; i++) strada_array_push_take(arr->value.av, vm_to_sv(args[i]));
-            StradaValue *res = vm_sprintf_runtime_guarded(fsv, arr);
+            StradaValue *res = vm_sprintf_runtime_guarded(vm, fsv, arr);
             strada_decref(fsv);
             strada_decref(arr);
+            if (!res) return VM_UNDEF_VAL;
             if (res) {
                 VMValue out = sv_to_vm(res);
                 strada_decref(res);
@@ -5126,6 +5185,8 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 fi++;
                 continue;
             }
+            size_t spec0 = fi - 1;
+            int ai0 = ai;
             /* Optional POSIX/Perl positional index: %N$ */
             int positional = 0;
             int pos_idx = -1;
@@ -5142,6 +5203,10 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                     fi = pc + 1;
                 }
             }
+            char spec[96]; int si = 0;
+            spec[si++] = '%';
+            while (fi < flen && strchr("-+ #0", fmt[fi]) && fmt[fi] && si < 24) spec[si++] = fmt[fi++];
+            int flags_n = si;
             /* Optional Perl vector flag: v or *v */
             int vec_flag = 0;
             int has_vec_sep = 0;
@@ -5156,9 +5221,6 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 if (ai < argc) vec_sep_val = args[ai++];
             }
 
-            char spec[96]; int si = 0;
-            spec[si++] = '%';
-            while (fi < flen && strchr("-+ #0", fmt[fi]) && si < 24) spec[si++] = fmt[fi++];
             if (fi < flen && fmt[fi] == '*') {
                 fi++;
                 int wpos = -1;
@@ -5180,7 +5242,7 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 if (VM_IS_PTR(wval) && VM_PTR_TYPE(wval) == VM_OBJ_WEAKREF) {
                     wval = VM_AS_WEAKREF(wval)->target;
                 }
-                int star_w = (int)vm_to_int(wval);
+                int star_w = (int)vm_to_int_vm(vm, wval);
                 if (star_w < 0) {
                     int has_minus_flag = 0;
                     for (int k = 1; k < si; k++) {
@@ -5224,7 +5286,7 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                     if (VM_IS_PTR(pval) && VM_PTR_TYPE(pval) == VM_OBJ_WEAKREF) {
                         pval = VM_AS_WEAKREF(pval)->target;
                     }
-                    int star_p = (int)vm_to_int(pval);
+                    int star_p = (int)vm_to_int_vm(vm, pval);
                     if (star_p >= 0) {
                         spec[si++] = '.';
                         int avail = (int)sizeof(spec) - si - 4;
@@ -5238,30 +5300,24 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                     while (fi < flen && isdigit((unsigned char)fmt[fi]) && si < 84) spec[si++] = fmt[fi++];
                 }
             }
-            /* Strip C length modifiers only when followed by an integer-style
-             * conversion (d/i/u/o/x/X/n) so e.g. %j echoes verbatim. */
-            if (fi < flen && (fmt[fi] == 'h' || fmt[fi] == 'l' || fmt[fi] == 'z' ||
-                              fmt[fi] == 'j' || fmt[fi] == 't' || fmt[fi] == 'L')) {
-                size_t ml = 1;
-                if (fi + 1 < flen &&
-                    ((fmt[fi] == 'h' && fmt[fi + 1] == 'h') ||
-                     (fmt[fi] == 'l' && fmt[fi + 1] == 'l'))) {
-                    ml = 2;
-                }
-                if (fi + ml < flen) {
-                    char nxt = fmt[fi + ml];
-                    if (nxt == 'd' || nxt == 'i' || nxt == 'u' || nxt == 'o' ||
-                        nxt == 'x' || nxt == 'X' || nxt == 'n') {
-                        fi += ml;
-                    }
-                }
+            /* Length modifiers, and Perl's rule for the conversion letter:
+             * an unknown one is printed as it stands and takes no argument
+             * (the runtime's spf_conv_ok) */
+            char mod = 0;
+            int mod_n = 0;
+            if (fi < flen && fmt[fi] && strchr("hlqLVztj", fmt[fi])) {
+                mod = fmt[fi];
+                mod_n = ((mod == 'h' || mod == 'l') && fi + 1 < flen && fmt[fi + 1] == mod) ? 2 : 1;
+                fi += (size_t)mod_n;
             }
-            if (fi >= flen) break;
-            char conv = fmt[fi++];
-            if (conv == '\0') {
-                VM_SPRINTF_ENSURE(2);
-                result[rlen++] = '%';
-                result[rlen++] = '\0';
+            char conv = fi < flen ? fmt[fi] : 0;
+            if (fi < flen) fi++;
+            if (conv != '%' && (!conv || !(strchr("diuoxXbBDUO", conv) || (!vec_flag && (strchr("csp", conv) ||
+                (strchr("eEfFgGaA", conv) && (!mod || strchr("lqLV", mod)))))))) {
+                VM_SPRINTF_ENSURE(fi - spec0);
+                memcpy(result + rlen, fmt + spec0, fi - spec0);
+                rlen += fi - spec0;
+                ai = ai0;
                 continue;
             }
             spec[si] = conv;
@@ -5278,79 +5334,19 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
             }
 
             if (vec_flag) {
-                const char *sep_str = ".";
-                size_t sep_len = 1;
-                char sbuf[64];
-                if (has_vec_sep) {
-                    if (VM_IS_PTR(vec_sep_val) && VM_PTR_TYPE(vec_sep_val) == VM_OBJ_WEAKREF) {
-                        vec_sep_val = VM_AS_WEAKREF(vec_sep_val)->target;
-                    }
-                    if (vm && vm_has_stringify(vm->program, vec_sep_val)) {
-                        vec_sep_val = vm_stringify_ov(vm, vec_sep_val);
-                        if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
-                    }
-                    if (vm_is_utf8(vec_sep_val)) out_utf8 = 1;
-                    sep_str = vm_bytes_view(vec_sep_val, sbuf, sizeof(sbuf), &sep_len);
+                if (VM_IS_PTR(vec_sep_val) && VM_PTR_TYPE(vec_sep_val) == VM_OBJ_WEAKREF) {
+                    vec_sep_val = VM_AS_WEAKREF(vec_sep_val)->target;
+                }
+                if (vm && vm_has_stringify(vm->program, vec_sep_val)) {
+                    vec_sep_val = vm_stringify_ov(vm, vec_sep_val);
+                    if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
                 }
                 if (vm && vm_has_stringify(vm->program, arg)) {
                     arg = vm_stringify_ov(vm, arg);
                     if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
                 }
-                int vu8 = vm_is_utf8(arg);
-                if (vu8) out_utf8 = 1;
-                char vabuf[64];
-                size_t vlen = 0;
-                const char *vs = vm_bytes_view(arg, vabuf, sizeof(vabuf), &vlen);
-                for (size_t bi = 0; bi < vlen; ) {
-                    unsigned int byte_val;
-                    size_t adv = 1;
-                    if (vu8) {
-                        unsigned char c0 = (unsigned char)vs[bi];
-                        if (c0 < 0x80) { byte_val = c0; adv = 1; }
-                        else if ((c0 & 0xE0) == 0xC0 && bi + 1 < vlen) {
-                            byte_val = ((c0 & 0x1F) << 6) | ((unsigned char)vs[bi + 1] & 0x3F); adv = 2;
-                        } else if ((c0 & 0xF0) == 0xE0 && bi + 2 < vlen) {
-                            byte_val = ((c0 & 0x0F) << 12) | (((unsigned char)vs[bi + 1] & 0x3F) << 6)
-                                     | ((unsigned char)vs[bi + 2] & 0x3F); adv = 3;
-                        } else if ((c0 & 0xF8) == 0xF0 && bi + 3 < vlen) {
-                            byte_val = ((c0 & 0x07) << 18) | (((unsigned char)vs[bi + 1] & 0x3F) << 12)
-                                     | (((unsigned char)vs[bi + 2] & 0x3F) << 6) | ((unsigned char)vs[bi + 3] & 0x3F); adv = 4;
-                        } else { byte_val = c0; adv = 1; }
-                    } else {
-                        byte_val = (unsigned char)vs[bi];
-                        adv = 1;
-                    }
-                    if (conv == 'd' || conv == 'i' || conv == 'u' ||
-                        conv == 'o' || conv == 'x' || conv == 'X') {
-                        spec[si] = 0;
-                        char vfmt[104];
-                        snprintf(vfmt, sizeof(vfmt), "%sll%c", spec, conv);
-                        spec[si] = conv;
-                        int vn = snprintf(NULL, 0, vfmt, (long long)byte_val);
-                        if (vn > 0) {
-                            VM_SPRINTF_ENSURE((size_t)vn);
-                            rlen += (size_t)snprintf(result + rlen, rcap - rlen, vfmt, (long long)byte_val);
-                        }
-                    } else if (conv == 'b' || conv == 'B') {
-                        vm_sprintf_append_bin(&result, &rcap, &rlen, (uint64_t)byte_val, spec, conv);
-                    } else {
-                        int vn = snprintf(NULL, 0, "%u", byte_val);
-                        if (vn > 0) {
-                            VM_SPRINTF_ENSURE((size_t)vn);
-                            rlen += (size_t)snprintf(result + rlen, rcap - rlen, "%u", byte_val);
-                        }
-                    }
-                    bi += adv;
-                    if (bi < vlen && sep_len > 0) {
-                        VM_SPRINTF_ENSURE(sep_len);
-                        memcpy(result + rlen, sep_str, sep_len);
-                        rlen += sep_len;
-                    }
-                }
-                continue;
             }
-
-            if (conv != 's' && vm && vm->program && vm->program->overload_count > 0 &&
+            if (!vec_flag && conv != 's' && vm && vm->program && vm->program->overload_count > 0 &&
                 vm_obj_class_name(arg) != NULL) {
                 /* numeric conversion of an object: its 0+ value, else its "" string */
                 int nf = vm_resolve_overload_func(vm->program, vm_obj_class_name(arg), "0+");
@@ -5364,7 +5360,7 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 }
                 if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
             }
-            if (conv == 's') {
+            if (!vec_flag && conv == 's') {
                 if (vm && vm_has_stringify(vm->program, arg)) {
                     arg = vm_stringify_ov(vm, arg);
                     if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
@@ -5436,73 +5432,35 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 if (vm->has_pending_exc) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
                 arg = VM_MAKE_INT(tsz);
             }
-            if (conv == 'd' || conv == 'i') {
-                spec[si] = 0;
-                char tmp[104];
-                snprintf(tmp, sizeof(tmp), "%slld", spec);
-                long long val = (long long)vm_to_int(arg);
-                int n = snprintf(NULL, 0, tmp, val);
-                if (n > 0) { VM_SPRINTF_ENSURE((size_t)n); rlen += (size_t)snprintf(result + rlen, rcap - rlen, tmp, val); }
-            } else if (conv == 'u') {
-                spec[si] = 0;
-                char tmp[104];
-                snprintf(tmp, sizeof(tmp), "%sllu", spec);
-                unsigned long long val = (unsigned long long)vm_to_int(arg);
-                int n = snprintf(NULL, 0, tmp, val);
-                if (n > 0) { VM_SPRINTF_ENSURE((size_t)n); rlen += (size_t)snprintf(result + rlen, rcap - rlen, tmp, val); }
-            } else if (conv == 'b' || conv == 'B') {
-                uint64_t val = (uint64_t)vm_to_int(arg);
-                vm_sprintf_append_bin(&result, &rcap, &rlen, val, spec, conv);
-            } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
-                       conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') {
-                double val = vm_to_num(arg);
-                if (isnan(val)) {
-                    VM_SPRINTF_ENSURE(3);
-                    memcpy(result + rlen, "NaN", 3);
-                    rlen += 3;
-                } else if (isinf(val)) {
-                    const char *is = val < 0 ? "-Inf" : "Inf";
-                    size_t il = strlen(is);
-                    VM_SPRINTF_ENSURE(il);
-                    memcpy(result + rlen, is, il);
-                    rlen += il;
-                } else {
-                    int n = snprintf(NULL, 0, spec, val);
-                    if (n > 0) { VM_SPRINTF_ENSURE((size_t)n); rlen += (size_t)snprintf(result + rlen, rcap - rlen, spec, val); }
-                }
-            } else if (conv == 'c') {
-                int ch = (int)vm_to_int(arg);
-                char ub[8];
-                int ulen = 0;
-                if (ch >= 0x80) out_utf8 = 1;
-                if (ch < 0) {
-                    ub[ulen++] = (char)(unsigned char)ch;
-                } else if (ch < 0x80) {
-                    ub[ulen++] = (char)ch;
-                } else if (ch < 0x800) {
-                    ub[ulen++] = (char)(0xC0 | (ch >> 6));
-                    ub[ulen++] = (char)(0x80 | (ch & 0x3F));
-                } else if (ch < 0x10000) {
-                    ub[ulen++] = (char)(0xE0 | (ch >> 12));
-                    ub[ulen++] = (char)(0x80 | ((ch >> 6) & 0x3F));
-                    ub[ulen++] = (char)(0x80 | (ch & 0x3F));
-                } else {
-                    ub[ulen++] = (char)(0xF0 | (ch >> 18));
-                    ub[ulen++] = (char)(0x80 | ((ch >> 12) & 0x3F));
-                    ub[ulen++] = (char)(0x80 | ((ch >> 6) & 0x3F));
-                    ub[ulen++] = (char)(0x80 | (ch & 0x3F));
-                }
-                VM_SPRINTF_ENSURE((size_t)ulen);
-                memcpy(result + rlen, ub, (size_t)ulen);
-                rlen += (size_t)ulen;
-            } else if (conv == 'x' || conv == 'X' || conv == 'o') {
-                spec[si] = 0;
-                char tmp2[104];
-                snprintf(tmp2, sizeof(tmp2), "%sll%c", spec, conv);
-                long long val = (long long)vm_to_int(arg);
-                int n = snprintf(NULL, 0, tmp2, val);
-                if (n > 0) { VM_SPRINTF_ENSURE((size_t)n); rlen += (size_t)snprintf(result + rlen, rcap - rlen, tmp2, val); }
-            } else if (conv == 'p') {
+            if (vec_flag || conv != 'p') {
+                /* one number (or vector): the runtime formats it, as it does when no
+                 * argument is a reference */
+                if (!vec_flag && VM_IS_PTR(arg) && VM_PTR_TYPE(arg) != VM_OBJ_STR && VM_PTR_TYPE(arg) != VM_OBJ_STRBUF &&
+                    VM_PTR_TYPE(arg) != VM_OBJ_INT64 && VM_PTR_TYPE(arg) != VM_OBJ_UINT64) arg = VM_MAKE_INT(vm_to_int(arg));
+                char one[104];
+                int on = flags_n;
+                memcpy(one, spec, (size_t)flags_n);
+                if (has_vec_sep) one[on++] = '*';
+                if (vec_flag) one[on++] = 'v';
+                memcpy(one + on, spec + flags_n, (size_t)(si - flags_n));
+                on += si - flags_n;
+                for (int k = 0; k < mod_n; k++) one[on++] = mod;
+                one[on++] = conv;
+                StradaValue *fsv = strada_new_str_len(one, (size_t)on);
+                StradaValue *arr = strada_new_array();
+                if (has_vec_sep) strada_array_push_take(arr->value.av, vm_to_sv(vec_sep_val));
+                strada_array_push_take(arr->value.av, vm_to_sv(arg));
+                StradaValue *res = vm_sprintf_runtime_guarded(vm, fsv, arr);
+                strada_decref(fsv);
+                strada_decref(arr);
+                if (!res) { free(result); free(fmt_owned); return VM_UNDEF_VAL; }
+                size_t rn = STRADA_STR_BYTELEN(res);
+                if (STRADA_STR_IS_UTF8(res)) out_utf8 = 1;
+                VM_SPRINTF_ENSURE(rn);
+                if (rn) memcpy(result + rlen, res->value.pv, rn);
+                rlen += rn;
+                strada_decref(res);
+            } else {
                 void *ptr = VM_IS_UNDEF(arg) ? NULL : (void*)(uintptr_t)arg;
                 char hexbuf[64];
                 snprintf(hexbuf, sizeof(hexbuf), "%p", ptr);
@@ -5512,11 +5470,6 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 VM_SPRINTF_ENSURE(pl);
                 memcpy(result + rlen, src, pl);
                 rlen += pl;
-            } else {
-                size_t slen_raw = (size_t)(si + 1);
-                VM_SPRINTF_ENSURE(slen_raw);
-                memcpy(result + rlen, spec, slen_raw);
-                rlen += slen_raw;
             }
         } else {
             VM_SPRINTF_ENSURE(1);
@@ -5607,6 +5560,7 @@ static const char *vm_private_denied(VM *vm, const char *cls, const char *method
     int fi = vm_find_method_cached(vm, cls, method);
     if (fi < 0 || (size_t)fi >= vm->program->func_count) return NULL;
     const char *owner = vm->program->funcs[fi].priv_pkg;
+    if (owner && strcmp(owner, "main") == 0) return 0;
     if (!owner || strcmp(owner, caller) == 0) return NULL;
     if (vm_class_isa(vm->program, caller, owner, 0) || vm_class_isa(vm->program, owner, caller, 0)) return NULL;
     return owner;
@@ -6872,19 +6826,44 @@ static VMValue vm_capture_c_exception(void) {
     return vexc;
 }
 
-/* The runtime's pack/unpack under a try frame (they throw: negative BER
- * value, unterminated BER value, repeat count overflow). NULL if it threw,
+/* The runtime's pack/unpack under a try frame (they throw: mistakes in the
+ * template, positions outside the data). NULL if it threw,
  * with the exception in *out_exc. A separate function so vm_exec_builtin
  * has no setjmp. */
 __attribute__((noinline))
 static StradaValue *vm_pack_guarded(int is_unpack, const char *fmt, StradaValue *arg, VMValue *out_exc) {
-    /* pack/unpack throw only for `w`, a group, or a repeat count of ten or
-     * more digits: any other template needs no try frame (bench_binary). */
+    /* No try frame (bench_binary) for a template that cannot throw: plain
+     * letters, each with an optional count of up to eight digits or `*`. For
+     * pack, infinity and NaN among the arguments throw too. */
     {
-        int need = 0, run = 0;
-        for (const char *q = fmt; *q; q++) {
-            if (*q == 'w' || *q == '(') { need = 1; break; }
-            if (*q >= '0' && *q <= '9') { if (++run >= 9) { need = 1; break; } } else run = 0;
+        int need = 0;
+        for (const char *q = fmt; *q && !need; ) {
+            if (*q == ' ') { q++; continue; }
+            unsigned lt = (unsigned)(unsigned char)*q - 'A';
+            #define VM_PKL(c) (1ull << ((c) - 'A'))
+            static const uint64_t plain_letters =
+                VM_PKL('a')|VM_PKL('A')|VM_PKL('Z')|VM_PKL('b')|VM_PKL('B')|VM_PKL('h')|VM_PKL('H')|VM_PKL('c')|VM_PKL('C')|
+                VM_PKL('s')|VM_PKL('S')|VM_PKL('l')|VM_PKL('L')|VM_PKL('q')|VM_PKL('Q')|VM_PKL('n')|VM_PKL('N')|VM_PKL('v')|
+                VM_PKL('V')|VM_PKL('i')|VM_PKL('I')|VM_PKL('j')|VM_PKL('J')|VM_PKL('f')|VM_PKL('F')|VM_PKL('d')|VM_PKL('D')|
+                VM_PKL('u')|VM_PKL('U')|VM_PKL('W');
+            #undef VM_PKL
+            if (lt >= 64 || !((plain_letters >> lt) & 1)) { need = 1; break; }
+            if (*++q == '*') { q++; continue; }
+            int run = 0;
+            while (*q >= '0' && *q <= '9') { q++; run++; }
+            if (run > 8) need = 1;
+        }
+        if (!is_unpack && !need) {
+            StradaArray *pav = strada_deref_array(arg);
+            for (int64_t i = 0, n = pav ? strada_array_length(pav) : 0; i < n && !need; i++) {
+                StradaValue *e = strada_array_get(pav, i);
+                if (!e || STRADA_IS_TAGGED_INT(e)) continue;
+                if (e->type == STRADA_NUM) need = isnan(e->value.nv) || isinf(e->value.nv);
+                else if (e->type == STRADA_STR && e->value.pv) {
+                    const char *t = e->value.pv + strspn(e->value.pv, " \t\r\n\v\f+-");
+                    need = *t && strchr("iInN", *t) != NULL;
+                }
+            }
         }
         if (!need) return is_unpack ? strada_unpack(fmt, arg) : strada_pack(fmt, arg);
     }
@@ -7188,6 +7167,7 @@ static int vm_c_call_generic(VM *vm, const VMGenericBuiltin *gb, StradaValue **s
         case 2: r = ((VMGenericFn2)gb->fn)(sa[0], sa[1]); break;
         case 3: r = ((VMGenericFn3)gb->fn)(sa[0], sa[1], sa[2]); break;
         case 4: r = ((VMGenericFn4)gb->fn)(sa[0], sa[1], sa[2], sa[3]); break;
+        case 6: r = ((VMGenericFn6)gb->fn)(sa[0], sa[1], sa[2], sa[3], sa[4], sa[5]); break;
         }
         STRADA_TRY_POP();
         vm_worker_leave_safe(vm, _prev_safe);
@@ -7275,18 +7255,38 @@ static int vm_c_call_native_sym(VM *vm, VMNativeEntry *ne, StradaValue **call_ar
     }
 }
 
-void vm_run_end_blocks(VM *vm) {
-    if (!vm || vm->end_ran) return;
+int vm_run_end_blocks(VM *vm) {
+    if (!vm || vm->end_ran) return 0;
     vm->end_ran = 1;
-    if (!vm->program || vm->program->end_count <= 0) return;
+    if (!vm->program || vm->program->end_count <= 0) return 0;
+    int failed = 0;
     int ec = vm->program->end_count;
     int *blocks = vm->program->end_blocks;
     vm->program->end_count = 0;
     vm->program->end_blocks = NULL;
     for (int i = ec - 1; i >= 0; i--) {
+        /* a BEGIN block died or exited: the END blocks written after it do
+         * not exist yet (Perl; the compiled program registers them later) */
+        if (vm->program->begin_running > 0 && vm->program->end_after &&
+            vm->program->end_after[i] >= vm->program->begin_running) continue;
+        int had = vm->has_exception;
+        vm->has_exception = 0;
         vm_execute(vm, vm->program->func_names[blocks[i]]);
+        if (vm->has_pending_exc) {              /* run from core::exit(): nobody else reports it */
+            StradaValue *usv = vm_to_sv(vm->pending_exc);
+            char *umsg = strada_to_str(usv);
+            fprintf(stderr, vm->exc_from_die == 1 ? "%s\n" : "Uncaught exception: %s\n", umsg ? umsg : "");
+            free(umsg);
+            strada_decref(usv);
+            vm->pending_exc = VM_UNDEF_VAL;
+            vm->has_pending_exc = 0;
+            failed = 1;
+        }
+        if (vm->has_exception) failed = 1;      /* the other END blocks still run (Perl) */
+        if (had) vm->has_exception = 1;
     }
     free(blocks);
+    return failed;
 }
 
 static VMValue vm_invoke_native_entry(VM *vm, VMNativeEntry *ne, VMValue *raw_args, int argc, VMHash *sync_self_hash) {
@@ -7751,6 +7751,21 @@ static void vm_exported_closure_free(void *raw) {
  * VM's globals are synced with the session (V5-6). NULL outside lib/Eval. */
 void (*vm_foreign_vm_call_hook)(VM *target, int phase) = NULL;
 
+/* A green task's worker VM belongs to the task: it is on the coroutine's
+ * cleanup stack, so that a task freed while it is parked (its loop closed)
+ * frees the VM with it. */
+static void vm_coro_worker_drop(void *raw) {
+    VM *w = (VM *)raw;
+    if (!w) return;
+    vm_worker_enter_safe(w);
+    vm_suspend(w);
+    vm_free(w);
+}
+static StradaValue *vm_coro_worker_nocall(void *raw, int argc, StradaValue **argv) {
+    (void)raw; (void)argc; (void)argv;
+    return strada_new_undef();
+}
+
 /* Run VM code (closure VCL, or function FUNC_IDX when VCL is NULL) of VM
  * with host arguments; the result (or the thrown value) converts as a
  * scalar: a container comes back as a reference. */
@@ -7763,6 +7778,11 @@ static StradaValue *vm_foreign_call(VM *vm, VMClosure *vcl, int func_idx, int ar
     int coro_worker = 0;
     if (!use_worker && strada_coro_in_task()) { use_worker = 1; coro_worker = 1; }
     VM *run_vm = use_worker ? vm_new_worker(vm) : vm;
+    StradaValue *coro_own = NULL;
+    if (coro_worker) {
+        coro_own = strada_custom_closure_new(vm_coro_worker_nocall, vm_coro_worker_drop, run_vm);
+        strada_cleanup_push(coro_own);
+    }
     /* a coroutine worker shares this OS thread: hand back the VM that was
      * active when the task started */
     VM *prev_active = coro_worker ? g_active_vm : (use_worker ? run_vm->saved_active_vm : g_active_vm);
@@ -7806,7 +7826,9 @@ static StradaValue *vm_foreign_call(VM *vm, VMClosure *vcl, int func_idx, int ar
         vm_gc_collect(run_vm);
     }
     run_vm->trap_uncaught = prev_trap;
-    if (use_worker) {
+    if (coro_own) {
+        strada_cleanup_pop_decref(coro_own);
+    } else if (use_worker) {
         vm_worker_enter_safe(run_vm);
         vm_suspend(run_vm);
         vm_free(run_vm);
@@ -7889,7 +7911,55 @@ static int vm_resolve_overload_func(VMProgram *prog, const char *class_name, con
     return fidx;
 }
 
-static int vm_try_bin_overload(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out) {
+/* As overload_denies / overload_no_method in the runtime. */
+static int vm_overload_denies(VM *vm, VMValue v) {
+    const char *c = vm_obj_class_name(v);
+    if (!c || vm->program->overload_count == 0) return 0;
+    static const char *const conv[] = { "\"\"", "0+", "bool", "fallback" };
+    for (int i = 0; i < 4; i++) if (vm_find_overload(vm->program, c, conv[i])) return 0;
+    for (int i = 0; i < vm->program->overload_count; i++)
+        if (vm_find_overload(vm->program, c, vm->program->overloads[i].op)) return 1;
+    return 0;
+}
+static void vm_overload_no_method(VM *vm, VMValue v, const char *op) {
+    char msg[384];
+    snprintf(msg, sizeof(msg), "Operation \"%s\": no method found, argument in overloaded package %.200s", op, vm_obj_class_name(v));
+    vm->pending_exc = vm_str(msg);
+    vm->has_pending_exc = 1;
+}
+static VMValue vm_sref_fetch_val(VM *vm, VMValue ref);
+/* *cp is used as an array / a hash ($v->[i], $v->{k}, @{$v}) and is none. A
+ * reference to a variable that holds one stands for it (as in the runtime):
+ * *cp becomes the container, 0. Undef: 0. Anything else (runtime:
+ * store_container_check): 1, vm->pending_exc is set. */
+static __attribute__((noinline, cold)) int vm_store_denied(VM *vm, VMValue *cp, int want_array) {
+    VMValue c = *cp;
+    int through = 0;
+    if (VM_IS_UNDEF(c)) return 0;
+    for (int d = 0; d < 1024 && VM_IS_PTR(c) && VM_PTR_TYPE(c) == VM_OBJ_SREF; d++) {
+        c = vm_sref_fetch_val(vm, c);
+        if (vm->has_pending_exc) return 1;
+        through = 1;
+    }
+    if (VM_IS_UNDEF(c)) return 0;
+    if (VM_IS_PTR(c)) {
+        int t = VM_PTR_TYPE(c);
+        if (t == (want_array ? VM_OBJ_ARRAY : VM_OBJ_HASH)) { *cp = c; return 0; }
+        if (t == VM_OBJ_WEAKREF || t == VM_OBJ_NATIVE_SV || t == VM_OBJ_CELL) return 0;
+    }
+    if (!through && (!VM_IS_PTR(c) || VM_PTR_TYPE(c) == VM_OBJ_STR || VM_PTR_TYPE(c) == VM_OBJ_STRBUF)) {
+        char tb[64], m[160]; size_t n = 0;
+        const char *tx = vm_bytes_view(c, tb, sizeof(tb), &n);
+        snprintf(m, sizeof(m), "Can't use string (\"%.32s\"%s) as %s ref", tx, n > 32 ? "..." : "", want_array ? "an ARRAY" : "a HASH");
+        vm->pending_exc = vm_str(m);
+    } else {
+        vm->pending_exc = vm_str(want_array ? "Not an ARRAY reference" : "Not a HASH reference");
+    }
+    vm->has_pending_exc = 1;
+    return 1;
+}
+
+static int vm_try_bin_overload0(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out) {
     const char *acls = vm_obj_class_name(a);
     const char *bcls = vm_obj_class_name(b);
     if (!acls && !bcls) return 0;
@@ -7962,11 +8032,28 @@ static int vm_try_bin_overload(VM *vm, const char *op, VMValue a, VMValue b, VMV
     return 1;
 }
 
+static int vm_try_bin_overload(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out) {
+    if (vm_try_bin_overload0(vm, op, a, b, out)) return 1;
+    if (vm->has_pending_exc) return 0;
+    if (vm_overload_denies(vm, a)) vm_overload_no_method(vm, a, op);
+    else if (vm_overload_denies(vm, b)) vm_overload_no_method(vm, b, op);
+    else return 0;
+    *out = VM_UNDEF_VAL;
+    return 1;
+}
+
 static int vm_try_un_overload(VM *vm, const char *op, VMValue a, VMValue *out) {
     const char *acls = vm_obj_class_name(a);
     if (!acls) return 0;
     int fidx = vm_resolve_overload_func(vm->program, acls, op);
-    if (fidx < 0) return 0;
+    if (fidx < 0) {
+        if ((op[0] == '~' || (strcmp(op, "neg") == 0 && vm_resolve_overload_func(vm->program, acls, "-") < 0)) && vm_overload_denies(vm, a)) {
+            vm_overload_no_method(vm, a, op);
+            *out = VM_UNDEF_VAL;
+            return 1;
+        }
+        return 0;
+    }
     VMValue args[1] = { a };
     *out = vm_invoke_func(vm, fidx, args, 1);
     return 1;
@@ -8063,7 +8150,11 @@ static VMValue vm_tied_scalar_fetch(VM *vm, VMValue ts_val) {
     if (!(VM_IS_PTR(ts_val) && VM_PTR_TYPE(ts_val) == VM_OBJ_TIED_SCALAR)) return ts_val;
     VMTiedScalar *ts = VM_AS_TIED_SCALAR(ts_val);
     int fidx = vm_tied_array_find_method(vm, ts->tied_obj, "FETCH");
-    if (fidx >= 0) return vm_tied_array_call(vm, ts->tied_obj, fidx, NULL, 0);
+    if (fidx >= 0) {
+        VMValue fv = vm_tied_array_call(vm, ts->tied_obj, fidx, NULL, 0);
+        if (!vm->has_pending_exc) vm_dz_slot_set(ts, &ts->last, vm_val_copy(fv));
+        return fv;
+    }
     return VM_UNDEF_VAL;
 }
 
@@ -8071,6 +8162,7 @@ static void vm_tied_scalar_store(VM *vm, VMValue ts_val, VMValue newv) {
     if (!(VM_IS_PTR(ts_val) && VM_PTR_TYPE(ts_val) == VM_OBJ_TIED_SCALAR)) return;
     VMTiedScalar *ts = VM_AS_TIED_SCALAR(ts_val);
     int fidx = vm_tied_array_find_method(vm, ts->tied_obj, "STORE");
+    vm_dz_slot_set(ts, &ts->last, vm_val_copy(newv));
     if (fidx >= 0) vm_tied_array_call(vm, ts->tied_obj, fidx, &newv, 1);
 }
 
@@ -8191,6 +8283,8 @@ static int vm_pair_to_int(VM *vm, VMValue a, VMValue b, int64_t *out_a, int64_t 
     return vm->has_pending_exc;
 }
 
+static inline int vm_is_uint64(VMValue v) { return VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_UINT64; }
+
 /* An operand of an untyped bit operator as its 64 bits (strada_to_bits) */
 static int64_t vm_to_bits(VM *vm, VMValue v) {
     if (VM_IS_INT(v)) return VM_INT_VAL(v);
@@ -8218,6 +8312,7 @@ static __attribute__((noinline)) VMValue vm_bits_op(VM *vm, int op, VMValue a, V
     vm->gc_pause++;
     uint64_t x = (uint64_t)vm_to_bits(vm, a);
     int64_t y = (un || vm->has_pending_exc) ? 0 : (op >= OP_BIT_USHL ? vm_to_int_vm(vm, b) : vm_to_bits(vm, b));
+    if (op >= OP_BIT_USHL && y < 0 && vm_is_uint64(b)) y = INT64_MAX;   /* a large count, not a negative one */
     vm->gc_pause--;
     if (vm->has_pending_exc) return VM_UNDEF_VAL;
     switch (op) {
@@ -8234,6 +8329,7 @@ static __attribute__((noinline)) VMValue vm_bits_op(VM *vm, int op, VMValue a, V
 /* `%` where an operand is above INT64_MAX: 1 and the result when so.
  * av and bv are what vm_pair_to_int made of the operands. */
 static __attribute__((noinline)) int vm_mod_big(VMValue a, VMValue b, int64_t av, int64_t bv, VMValue *out) {
+    if (VM_IS_FLOAT(a) && isnan(VM_FLOAT_VAL(a)) && bv != 0) { *out = a; return 1; }
     if (av >= 0 && bv >= 0 && av != INT64_MAX && bv != INT64_MAX) return 0;
     if (vm_obj_class_name(a) || vm_obj_class_name(b)) return 0;
     StradaValue *x = vm_to_sv(a), *y = vm_to_sv(b);
@@ -8243,6 +8339,7 @@ static __attribute__((noinline)) int vm_mod_big(VMValue a, VMValue b, int64_t av
     if (!u || r == 0) return 0;
     StradaValue *m = strada_mod_big(l, r, u);
     *out = STRADA_IS_TAGGED_INT(m) ? VM_MAKE_INT(STRADA_TAGGED_INT_VAL(m))
+         : m->type == STRADA_NUM ? VM_MAKE_FLOAT(m->value.nv)
          : (m->flags & STRADA_SVf_UV) ? vm_box_uint64((uint64_t)m->value.iv) : VM_MAKE_INT(m->value.iv);
     strada_decref(m);
     return 1;
@@ -9033,6 +9130,7 @@ static VMValue vm_replace_literal(const char *s, size_t slen,
 }
 
 /* Evaluate abs() with tied-scalar FETCH and unary "abs"/"0+" overload dispatch. */
+static int vm_ov_number(VM *vm, VMValue v, VMValue *out);
 static int vm_eval_abs_slow(VM *vm, VMValue v, VMValue *out) {
     for (int depth = 0; depth < 16 && VM_IS_PTR(v); depth++) {
         enum VMObjType t = VM_PTR_TYPE(v);
@@ -9062,18 +9160,15 @@ static int vm_eval_abs_slow(VM *vm, VMValue v, VMValue *out) {
             *out = ov;
             return 0;
         }
-        vm->gc_pause++;
-        int has_num = vm_try_un_overload(vm, "0+", v, &ov);
-        vm->gc_pause--;
-        if (has_num) {
-            if (vm->has_pending_exc) return 1;
-            *out = vm_abs_val(ov);
-            return 0;
-        }
         /* autogenerated from "-" (perlovload): $x < 0 ? 0 - $x : $x, the
          * comparison through an overloaded "<" / "<=>" when there is one */
         const char *acls = vm_obj_class_name(v);
-        if (vm_resolve_overload_func(vm->program, acls, "-") >= 0) {
+        int abs_neg = vm_resolve_overload_func(vm->program, acls, "neg") >= 0;
+        if (!abs_neg && vm_resolve_overload_func(vm->program, acls, "-") < 0 && vm_overload_denies(vm, v)) {
+            vm_overload_no_method(vm, v, "abs");
+            return 1;
+        }
+        if (abs_neg || vm_resolve_overload_func(vm->program, acls, "-") >= 0) {
             VMValue cr = VM_UNDEF_VAL;
             int neg;
             vm->gc_pause++;
@@ -9084,7 +9179,8 @@ static int vm_eval_abs_slow(VM *vm, VMValue v, VMValue *out) {
             }
             if (!vm->has_pending_exc && neg) {
                 VMValue nr = VM_UNDEF_VAL;
-                vm_try_bin_overload(vm, "-", VM_MAKE_INT(0), v, &nr);
+                if (abs_neg) vm_try_un_overload(vm, "neg", v, &nr);
+                else vm_try_bin_overload(vm, "-", VM_MAKE_INT(0), v, &nr);
                 vm->gc_pause--;
                 if (vm->has_pending_exc) return 1;
                 *out = nr;
@@ -9094,6 +9190,29 @@ static int vm_eval_abs_slow(VM *vm, VMValue v, VMValue *out) {
             if (vm->has_pending_exc) return 1;
             *out = v;
             return 0;
+        }
+        vm->gc_pause++;
+        int has_num = vm_try_un_overload(vm, "0+", v, &ov);
+        vm->gc_pause--;
+        if (has_num) {
+            if (vm->has_pending_exc) return 1;
+            *out = vm_abs_val(ov);
+            return 0;
+        }
+        if (vm_has_stringify(vm->program, v)) {   /* the number its text gives */
+            vm->gc_pause++;
+            VMValue tv = vm_stringify_ov(vm, v);
+            vm->gc_pause--;
+            if (vm->has_pending_exc) return 1;
+            *out = vm_abs_val(tv);
+            return 0;
+        }
+    }
+    if (vm_obj_class_name(v) != NULL) {
+        VMValue nv = VM_UNDEF_VAL;
+        if (vm_ov_number(vm, v, &nv)) {
+            if (vm->has_pending_exc) return 1;
+            v = nv;
         }
     }
     *out = vm_abs_val(v);
@@ -9148,7 +9267,12 @@ VMValue vm_execute(VM *vm, const char *func_name) {
         vm->program->begin_count = 0; /* prevent re-entry */
         vm->program->begin_blocks = NULL;
         for (int i = 0; i < bc; i++) {
-            vm_execute(vm, vm->program->func_names[blocks[i]]);
+            const char *bnm = vm->program->func_names[blocks[i]];
+            int bidx = -1;
+            if (strncmp(bnm, "__begin_", 8) == 0) bidx = atoi(bnm + 8);
+            vm->program->begin_running = bidx + 1 > 0 ? bidx + 1 : 0;
+            vm_execute(vm, bnm);
+            vm->program->begin_running = 0;
             if (vm->has_exception) {
                 free(blocks);
                 return VM_MAKE_INT(1);
@@ -9276,7 +9400,9 @@ static int vm_exact_int_operand(VMValue v, __int128 *out) {
         unsigned __int128 acc = 0;
         size_t d0 = i;
         while (i < l && p[i] >= '0' && p[i] <= '9') { acc = acc * 10 + (unsigned)(p[i] - '0'); i++; }
-        if (i == d0 || i != l) return 0;
+        if (i == d0) return 0;
+        while (i < l && (p[i] == ' ' || (p[i] >= '\t' && p[i] <= '\r'))) i++;   /* white space may follow */
+        if (i != l) return 0;
         if (acc > (unsigned __int128)UINT64_MAX) return -1;   /* integer, but only a double holds it */
         *out = neg ? -(__int128)acc : (__int128)acc;
         return 1;
@@ -9385,6 +9511,21 @@ static int vm_exact_int_arith(int op_kind, VMValue a, VMValue b, VMValue *out) {
     return 1;
 }
 
+/* add, subtract or multiply where an operand is text that is not a plain
+ * integer ("3abc", ""): such text is a double (Perl, compiled code), which
+ * shows only when a value reaches 2**53. ia and ib are the operands' int64
+ * bits. */
+static __attribute__((noinline)) VMValue vm_text_int_arith(int op_kind, VMValue a, VMValue b, int64_t ia, int64_t ib) {
+    __int128 x = vm_is_uint64(a) ? (__int128)(uint64_t)ia : ia, y = vm_is_uint64(b) ? (__int128)(uint64_t)ib : ib, r = 0;
+    const __int128 lim = (__int128)1 << 53;
+    if (x < lim && x > -lim && y < lim && y > -lim) {
+        r = op_kind == 0 ? x + y : op_kind == 1 ? x - y : x * y;
+        if (r < lim && r > -lim) return VM_MAKE_INT((int64_t)r);
+    }
+    double dx = (double)x, dy = (double)y;
+    return VM_MAKE_FLOAT(op_kind == 0 ? dx + dy : op_kind == 1 ? dx - dy : dx * dy);
+}
+
 static __attribute__((noinline)) VMValue vm_slow_bin_arith(VM *vm, int op_kind, VMValue a, VMValue b) {
     int wrap = op_kind & VM_AR_WRAP;
     op_kind &= ~VM_AR_WRAP;
@@ -9412,8 +9553,7 @@ static __attribute__((noinline)) VMValue vm_slow_bin_arith(VM *vm, int op_kind, 
         int64_t ia = 0, ib = 0;
         if (vm_pair_to_int(vm, a, b, &ia, &ib)) return VM_UNDEF_VAL;
         if (wrap) return vm_int_wrap_op(op_kind, (uint64_t)ia, (uint64_t)ib);
-        __int128 r = (op_kind == 0) ? (__int128)ia + ib : (op_kind == 1) ? (__int128)ia - ib : (__int128)ia * ib;
-        return vm_from_int128(r);
+        return vm_text_int_arith(op_kind, a, b, ia, ib);
     }
     double da = 0.0, db = 0.0;
     if (vm_pair_to_num(vm, a, b, &da, &db)) return VM_UNDEF_VAL;
@@ -9463,8 +9603,7 @@ static __attribute__((noinline)) VMValue vm_slow_local_imm_arith(VM *vm, VMValue
         int64_t ia = vm_to_int_vm(vm, a);
         if (vm->has_pending_exc) return VM_UNDEF_VAL;
         if (wrap) return vm_int_wrap_op(op_kind == 0 ? 1 : 0, (uint64_t)ia, (uint64_t)(int64_t)imm);
-        __int128 r = (op_kind == 0) ? (__int128)ia - imm : (__int128)ia + imm;
-        return vm_from_int128(r);
+        return vm_text_int_arith(op_kind == 0 ? 1 : 0, a, VM_MAKE_INT((int64_t)imm), ia, (int64_t)imm);
     }
     double da = vm_to_num_vm(vm, a);
     if (vm->has_pending_exc) return VM_UNDEF_VAL;
@@ -9496,7 +9635,7 @@ static __attribute__((noinline)) VMValue vm_slow_add_locals(VM *vm, VMValue va, 
         int64_t ia = 0, ib = 0;
         if (vm_pair_to_int(vm, va, vb, &ia, &ib)) return VM_UNDEF_VAL;
         if (wrap) return vm_int_wrap_op(0, (uint64_t)ia, (uint64_t)ib);
-        return vm_from_int128((__int128)ia + ib);
+        return vm_text_int_arith(0, va, vb, ia, ib);
     }
     double da = 0.0, db = 0.0;
     if (vm_pair_to_num(vm, va, vb, &da, &db)) return VM_UNDEF_VAL;
@@ -9523,6 +9662,30 @@ static __attribute__((noinline)) int vm_int_step(VMValue v, int is_dec, int int_
     return 0;
 }
 
+/* ++ / -- of a local that holds an object with an overloaded + / -.
+ * 0: not such a value; 1: done, *oldp is what it held; 2: exception. */
+static __attribute__((noinline)) int vm_step_object(VM *vm, uint16_t slot, int is_dec, VMValue *oldp) {
+    VMValue cv = vm->stack[vm->frames[vm->frame_count - 1].local_base + slot];
+    VMValue o = (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_CELL) ? VM_AS_CELL(cv)->val : cv;
+    if (!vm_obj_class_name(o)) return 0;
+    VMValue r = VM_UNDEF_VAL;
+    if (!vm_try_bin_overload(vm, is_dec ? "-" : "+", o, VM_MAKE_INT(1), &r)) {
+        /* no operator of its own: its number (0+, or its text), stepped */
+        if (vm->has_pending_exc) return 2;
+        VMValue nv = VM_UNDEF_VAL;
+        if (!vm_ov_number(vm, o, &nv)) return vm->has_pending_exc ? 2 : 0;
+        if (vm->has_pending_exc) return 2;
+        if (!vm_int_step(nv, is_dec, 0, &r)) r = VM_MAKE_FLOAT(vm_to_num(nv) + (is_dec ? -1.0 : 1.0));
+        *oldp = nv;
+        vm_slow_store_local(vm, slot, vm->stack[vm->frames[vm->frame_count - 1].local_base + slot], r);
+        return vm->has_pending_exc ? 2 : 1;
+    }
+    if (vm->has_pending_exc) return 2;
+    vm_slow_store_local(vm, slot, vm->stack[vm->frames[vm->frame_count - 1].local_base + slot], r);
+    *oldp = o;
+    return vm->has_pending_exc ? 2 : 1;
+}
+
 /* Unary minus of a value that is not an inline int, a float or an object
  * with a usable overload (callers handle those): integers stay exact
  * (-(-2**63) is the unsigned 2**63, -(2**63) is the smallest integer, a
@@ -9545,6 +9708,14 @@ static __attribute__((noinline)) VMValue vm_slow_negate(VM *vm, VMValue v) {
         return nvv;
     }
     if (VM_IS_PTR(v)) {
+        if (vm_obj_class_name(v)) {
+            /* an object: minus its number, else minus its text (Perl) */
+            VMValue t = VM_UNDEF_VAL;
+            if (vm_try_un_overload(vm, "0+", v, &t) || vm_try_un_overload(vm, "\"\"", v, &t)) {
+                if (vm->has_pending_exc) return VM_UNDEF_VAL;
+                if (!vm_obj_class_name(t)) return vm_slow_negate(vm, t);
+            }
+        }
         vm->gc_pause++;
         double nv = vm_to_num_vm(vm, v);
         vm->gc_pause--;
@@ -9616,8 +9787,8 @@ static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, V
                         if (!vm_is_float_operand(lhs) && !vm_is_float_operand(cur_rhs)) {
                             int64_t ia = 0, ib = 0;
                             if (!vm_pair_to_int(vm, lhs, cur_rhs, &ia, &ib)) {
-                                uint64_t ua = (uint64_t)ia, ub = (uint64_t)ib;
-                                out = VM_MAKE_INT(is_sub ? (int64_t)(ua - ub) : (int64_t)(ua + ub));
+                                if (coerce == 1 || !vm_exact_int_arith(is_sub ? 1 : 0, lhs, cur_rhs, &out))
+                                    out = vm_text_int_arith(is_sub ? 1 : 0, lhs, cur_rhs, ia, ib);
                             }
                         } else {
                             double da = 0.0, db = 0.0;
@@ -9630,8 +9801,8 @@ static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, V
             } else if (!vm_is_float_operand(lhs) && !vm_is_float_operand(cur_rhs)) {
                 int64_t ia = 0, ib = 0;
                 if (!vm_pair_to_int(vm, lhs, cur_rhs, &ia, &ib)) {
-                    uint64_t ua = (uint64_t)ia, ub = (uint64_t)ib;
-                    out = VM_MAKE_INT(is_sub ? (int64_t)(ua - ub) : (int64_t)(ua + ub));
+                    if (coerce == 1 || !vm_exact_int_arith(is_sub ? 1 : 0, lhs, cur_rhs, &out))
+                        out = vm_text_int_arith(is_sub ? 1 : 0, lhs, cur_rhs, ia, ib);
                 }
             } else {
                 double da = 0.0, db = 0.0;
@@ -9718,7 +9889,8 @@ static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, V
         int64_t ia = 0, ib = 0;
         if (vm_pair_to_int(vm, lhs, rhs, &ia, &ib)) return;
         uint64_t ua = (uint64_t)ia, ub = (uint64_t)ib;
-        out = VM_MAKE_INT(is_sub ? (int64_t)(ua - ub) : (int64_t)(ua + ub));
+        out = coerce == 1 ? VM_MAKE_INT(is_sub ? (int64_t)(ua - ub) : (int64_t)(ua + ub))
+                          : vm_text_int_arith(is_sub ? 1 : 0, lhs, rhs, ia, ib);
     } else {
         double da = 0.0, db = 0.0;
         if (vm_pair_to_num(vm, lhs, rhs, &da, &db)) return;
@@ -9994,50 +10166,213 @@ static const char *vm_cmd_cstr(VMValue v, char **owned) {
     if (s == b) { *owned = strdup(b); return *owned ? *owned : ""; }
     return s ? s : "";
 }
-static int vm_builtin_ov_kind(uint16_t bid) {
+/* How a builtin reads its arguments when one of them is an object with
+ * overloads (compiled code gets this from the runtime's strada_to_str /
+ * strada_to_num): one letter per argument, the last one also for the rest.
+ *   s its text   n its number   - as it is   a abs()
+ *   r a range's end: the number if there is a 0+, else the text
+ *   p pack(): the format, then what each letter of the format reads
+ * NULL: nothing is converted. Only programs with overloads ask. */
+typedef struct { const char *name, *sig; } VMOvSig;
+static const VMOvSig vm_ov_generic_sigs[] = {   /* sorted; without sys:: / math:: / strada_ */
+        {"abs", "a"}, {"access", "sn"}, {"acos", "n"}, {"alarm", "n"}, {"asin", "n"}, {"atan", "n"},
+        {"atan2", "nn"}, {"atof", "s"}, {"atoi", "s"}, {"base64_decode", "s"},
+        {"base64_encode", "s"}, {"basename", "s"}, {"byte_at", "sn"}, {"c_alloc", "n"},
+        {"c_str_to_ptr", "s"}, {"cbrt", "n"}, {"ceil", "n"}, {"char_at", "sn"}, {"chdir", "s"},
+        {"chmod", "sn"}, {"chown", "snn"}, {"chroot", "s"}, {"close_fd", "n"}, {"copysign", "nn"},
+        {"cos", "n"}, {"cosh", "n"}, {"crc32", "s"}, {"ctime", "n"}, {"difftime", "nn"},
+        {"dir_exists", "s"}, {"dirname", "s"}, {"dl_call_int", "s-"}, {"dl_open", "s"},
+        {"dup", "n"}, {"dup2", "nn"}, {"exec", "s"}, {"exit_status", "n"}, {"exp", "n"},
+        {"fabs", "n"}, {"fchmod", "nn"}, {"fchown", "nnn"}, {"fdatasync", "n"},
+        {"fdopen_read", "n"}, {"fdopen_write", "n"}, {"fgets", "-n"}, {"file_ext", "s"},
+        {"file_is_binary", "s"}, {"file_is_text", "s"}, {"file_mtime", "s"}, {"file_mtime_ns", "s"},
+        {"file_size", "s"}, {"flock", "nn"}, {"floor", "n"}, {"fmax", "nn"}, {"fmin", "nn"},
+        {"fmod", "nn"}, {"fnmatch", "ss"}, {"fputc", "n-"}, {"fputs", "s-"}, {"frexp", "n"},
+        {"fstatvfs", "n"}, {"fsync", "n"}, {"ftruncate", "nn"}, {"getaddrinfo", "s-"},
+        {"getaddrinfo_first", "s-"}, {"getenv", "s"}, {"getgrgid", "n"}, {"getgrnam", "s"},
+        {"gethostbyname", "s"}, {"gethostbyname_all", "s"}, {"getpgid", "n"}, {"getpriority", "nn"},
+        {"getpwnam", "s"}, {"getpwuid", "n"}, {"getservbyname", "ss"}, {"getsid", "n"},
+        {"glob", "s"}, {"global_get", "s"}, {"gmtime", "n"}, {"hex", "s"}, {"htonl", "n"},
+        {"htons", "n"}, {"hypot", "nn"}, {"idiv", "nn"}, {"inet_addr", "s"}, {"inet_ntoa", "n"},
+        {"inet_pton", "ss"}, {"initgroups", "s-"}, {"int_fit", "nn"}, {"is_dir", "s"},
+        {"is_executable", "s"}, {"is_file", "s"}, {"is_readable", "s"}, {"is_symlink", "s"},
+        {"is_writable", "s"}, {"is_zero_size", "s"}, {"isatty", "n"}, {"isfinite", "n"},
+        {"isinf", "n"}, {"isnan", "n"}, {"kill", "n-"}, {"killpg", "nn"}, {"lc_sv", "s"},
+        {"lcfirst_sv", "s"}, {"lchown", "snn"}, {"ldexp", "nn"}, {"link", "ss"}, {"localtime", "n"},
+        {"log", "n"}, {"log10", "n"}, {"lstat", "s"}, {"mkdir", "sn"}, {"mkdtemp", "s"},
+        {"mkfifo", "sn"}, {"mkstemp", "s"}, {"modf", "n"}, {"nanosleep", "n"},
+        {"nanosleep_ns", "n"}, {"nice", "n"}, {"ntohl", "n"}, {"ntohs", "n"}, {"oct", "s"},
+        {"open_fd", "ssn"}, {"open_fd_mode", "ssn"}, {"open_str", "ss"}, {"open_str_sv", "ss"},
+        {"opendir", "s"}, {"popen", "ss"}, {"pow", "nn"}, {"quotemeta", "s"}, {"qx", "s"},
+        {"raise", "n"}, {"random_bytes", "n"}, {"random_bytes_hex", "n"}, {"read_all_fd", "n"},
+        {"read_fd", "nn"}, {"read_file", "s"}, {"readdir", "s"}, {"readdir_full", "s"},
+        {"readlink", "s"}, {"realpath", "s"}, {"remainder", "nn"}, {"rename", "ss"},
+        {"resolve_async", "s"}, {"reverse_sv", "s"}, {"rmdir", "s"}, {"round", "n"},
+        {"sb_new_cap", "n"}, {"scalbn", "nn"}, {"seek", "-nn"}, {"setegid", "n"}, {"setenv", "ss"},
+        {"seteuid", "n"}, {"setgid", "n"}, {"setpgid", "nn"}, {"setpriority", "nnn"},
+        {"setprocname", "s"}, {"setproctitle", "s"}, {"setregid", "nn"}, {"setreuid", "nn"},
+        {"setuid", "n"}, {"shutdown", "nn"}, {"signal", "n-"}, {"sin", "n"}, {"sinh", "n"},
+        {"sleep", "n"}, {"slurp_fd", "n"}, {"socket_try_connect", "sn"}, {"socket_try_recv", "-n"},
+        {"socket_try_send", "-s"}, {"sqrt", "n"}, {"srand", "n"}, {"srandom", "n"}, {"stat", "s"},
+        {"statvfs", "s"}, {"strerror", "n"}, {"strftime", "sn"}, {"strtod", "s"}, {"strtol", "sn"},
+        {"symlink", "ss"}, {"system", "s"}, {"tan", "n"}, {"tanh", "n"}, {"tls_delete", "s"},
+        {"tls_exists", "s"}, {"tls_get", "s"}, {"tls_set", "s-"}, {"trunc", "n"},
+        {"truncate", "sn"}, {"ttyname", "n"}, {"uc_sv", "s"}, {"ucfirst_sv", "s"}, {"umask", "n"},
+        {"unix_client", "s"}, {"unix_server", "sn"}, {"unlink", "s"}, {"unsetenv", "s"},
+        {"usleep", "n"}, {"utf8_decode", "s"}, {"utf8_encode", "s"}, {"utf8_is_utf8", "s"},
+        {"utf8_nfc", "s"}, {"utf8_nfd", "s"}, {"utf8_nfkc", "s"}, {"utf8_nfkd", "s"},
+        {"utf8_normalize", "ss"}, {"utf8_upgrade", "s"}, {"utf8_valid", "s"}, {"utime", "snn"},
+        {"utimes", "snn"}, {"waitpid", "nn"}, {"write_fd", "ns"},
+};
+static const char *vm_builtin_ov_sig(uint16_t bid) {
     if (bid >= VM_GENERIC_BID_BASE) {
         int gidx = bid - VM_GENERIC_BID_BASE;
-        if (gidx >= VM_GENERIC_BUILTIN_COUNT) return 0;
+        if (gidx >= VM_GENERIC_BUILTIN_COUNT) return NULL;
         const char *n = vm_generic_builtins[gidx].name;
-        if (strcmp(n, "math::abs") == 0 || strcmp(n, "strada_abs") == 0) return 3;
-        if (strncmp(n, "math::", 6) == 0) return 1;
-        static const char *const str_fns[] = {
-            "sys::quotemeta", "strada_quotemeta", "sys::base64_encode", "strada_base64_encode",
-            "sys::base64_decode", "strada_base64_decode", "sys::basename", "strada_basename",
-            "sys::dirname", "strada_dirname", "sys::file_ext", "strada_file_ext",
-            "strada_uc_sv", "strada_lc_sv", "strada_ucfirst_sv", "strada_lcfirst_sv",
-            "strada_reverse_sv", "sys::hex", "strada_hex", "sys::oct", "strada_oct", NULL };
-        for (int i = 0; str_fns[i]; i++) if (strcmp(n, str_fns[i]) == 0) return 2;
-        return 0;
+        if (strncmp(n, "sys::", 5) == 0) n += 5;
+        else if (strncmp(n, "math::", 6) == 0) n += 6;
+        else if (strncmp(n, "strada_", 7) == 0) n += 7;
+        int lo = 0, hi = (int)(sizeof(vm_ov_generic_sigs) / sizeof(vm_ov_generic_sigs[0])) - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2, c = strcmp(n, vm_ov_generic_sigs[mid].name);
+            if (c == 0) return vm_ov_generic_sigs[mid].sig;
+            if (c < 0) hi = mid - 1; else lo = mid + 1;
+        }
+        return NULL;
     }
     switch (bid) {
-    case BUILTIN_MATH_ABS:
-        return 3;
-    case BUILTIN_MATH_SQRT: case BUILTIN_MATH_FLOOR: case BUILTIN_MATH_CEIL: case BUILTIN_MATH_POW:
-    case BUILTIN_MATH_SIN: case BUILTIN_MATH_COS: case BUILTIN_MATH_TAN:
-    case BUILTIN_MATH_ASIN: case BUILTIN_MATH_ACOS: case BUILTIN_MATH_ATAN:
-    case BUILTIN_MATH_ATAN2: case BUILTIN_MATH_SINH: case BUILTIN_MATH_COSH:
-    case BUILTIN_MATH_TANH: case BUILTIN_MATH_LOG: case BUILTIN_MATH_LOG10:
-    case BUILTIN_MATH_EXP: case BUILTIN_MATH_ROUND: case BUILTIN_MATH_FMOD:
-    case BUILTIN_MATH_FABS: case BUILTIN_MATH_HYPOT: case BUILTIN_MATH_CBRT:
-        return 1;
-    case BUILTIN_UCFIRST: case BUILTIN_LCFIRST: case BUILTIN_REPLACE:
-    case BUILTIN_REPLACE_ALL: case BUILTIN_MATCH: case BUILTIN_TRIM:
-    case BUILTIN_HEX: case BUILTIN_OCT:
-    case BUILTIN_STR_RINDEX: case BUILTIN_STR_LTRIM: case BUILTIN_STR_RTRIM:
-    case BUILTIN_STR_REVERSE: case BUILTIN_CORE_DIRNAME: case BUILTIN_CORE_BASENAME:
-    case BUILTIN_CORE_ORD_BYTE: case BUILTIN_CORE_GET_BYTE: case BUILTIN_CORE_BYTE_LENGTH:
-    case BUILTIN_CORE_BASE64_ENCODE: case BUILTIN_CORE_BASE64_DECODE:
-    case BUILTIN_CORE_QUOTEMETA: case BUILTIN_CORE_FNMATCH: case BUILTIN_CORE_FILE_EXT:
-    case BUILTIN_STR_INDEX_3: case BUILTIN_STR_REPLACE_PLAIN: case BUILTIN_STR_REPLACE_FIRST:
-    case BUILTIN_REGEX_REPLACE: case BUILTIN_REGEX_REPLACE_ALL: case BUILTIN_REGEX_SUBST:
-    case BUILTIN_CORE_QX: case BUILTIN_CORE_SYSTEM: case BUILTIN_CORE_EXEC:
-    case BUILTIN_CORE_GETENV: case BUILTIN_CORE_SETENV:
+    case BUILTIN_CORE_SLURP: case BUILTIN_CORE_QX: case BUILTIN_CORE_SYSTEM: case BUILTIN_CORE_EXEC:
+    case BUILTIN_CORE_GETENV: case BUILTIN_CORE_FILE_EXISTS: case BUILTIN_FILE_TEST_D:
+    case BUILTIN_FILE_TEST_F: case BUILTIN_CORE_UNLINK: case BUILTIN_CORE_CHDIR: case BUILTIN_CORE_RMDIR:
+    case BUILTIN_CORE_STAT: case BUILTIN_CORE_LSTAT: case BUILTIN_CORE_REALPATH: case BUILTIN_CORE_READLINK:
+    case BUILTIN_CORE_GLOB: case BUILTIN_CORE_DIRNAME: case BUILTIN_CORE_BASENAME: case BUILTIN_CORE_FILE_EXT:
+    case BUILTIN_CORE_ORD_BYTE: case BUILTIN_CORE_BYTE_LENGTH: case BUILTIN_CORE_BASE64_ENCODE:
+    case BUILTIN_CORE_BASE64_DECODE: case BUILTIN_CORE_QUOTEMETA: case BUILTIN_TRIM: case BUILTIN_HEX:
+    case BUILTIN_OCT: case BUILTIN_UCFIRST: case BUILTIN_LCFIRST: case BUILTIN_STR_LTRIM:
+    case BUILTIN_STR_RTRIM: case BUILTIN_STR_CHOP: case BUILTIN_STR_REVERSE: case BUILTIN_CHOMP_INPLACE:
+    case BUILTIN_C_STR_TO_PTR: case BUILTIN_CORE_DL_OPEN: case BUILTIN_UTF8_NFC: case BUILTIN_UTF8_NFD:
+    case BUILTIN_UTF8_NFKC: case BUILTIN_UTF8_NFKD: case BUILTIN_UTF8_VALID: case BUILTIN_UTF8_ENCODE:
+    case BUILTIN_UTF8_DECODE: case BUILTIN_UTF8_IS_UTF8: case BUILTIN_CORE_PATH_JOIN:
+        return "s";
+    case BUILTIN_CORE_OPEN: case BUILTIN_CORE_OPEN_STR: case BUILTIN_CORE_SPEW: case BUILTIN_CORE_SETENV:
+    case BUILTIN_CORE_RENAME: case BUILTIN_CORE_LINK: case BUILTIN_CORE_SYMLINK: case BUILTIN_CORE_POPEN:
+    case BUILTIN_CORE_FNMATCH: case BUILTIN_CORE_UNPACK: case BUILTIN_MATCH:
+        return "ss";
+    case BUILTIN_REPLACE: case BUILTIN_REPLACE_ALL: case BUILTIN_STR_REPLACE_PLAIN:
+    case BUILTIN_STR_REPLACE_FIRST: case BUILTIN_REGEX_REPLACE: case BUILTIN_REGEX_REPLACE_ALL:
+        return "sss";
+    case BUILTIN_STR_INDEX_3: case BUILTIN_STR_RINDEX: case BUILTIN_BYTE_INDEX:
+        return "ssn";
+    case BUILTIN_CORE_MKDIR: case BUILTIN_CORE_CHMOD: case BUILTIN_CORE_TRUNCATE: case BUILTIN_CORE_ACCESS:
+    case BUILTIN_CORE_GET_BYTE: case BUILTIN_BYTE_AT: case BUILTIN_CORE_SOCKET_CLIENT:
+    case BUILTIN_CORE_SOCKET_SERVER_HOST:
+        return "sn";
+    case BUILTIN_CORE_SET_BYTE: case BUILTIN_CORE_BYTE_SUBSTR: case BUILTIN_SUBSTR_BYTES:
+    case BUILTIN_VEC_GET:
+        return "snn";
+    case BUILTIN_VEC_SET:
+        return "snnn";
     case BUILTIN_SUBSTR_REPL:
-        return 2;
+        return "snns";
+    case BUILTIN_CORE_SLEEP: case BUILTIN_CORE_USLEEP: case BUILTIN_CORE_NANOSLEEP:
+    case BUILTIN_CORE_STRERROR: case BUILTIN_CORE_UMASK: case BUILTIN_CORE_BYTE: case BUILTIN_CORE_EXIT:
+    case BUILTIN_CORE_ALARM: case BUILTIN_CORE_SRAND: case BUILTIN_MATH_SRAND: case BUILTIN_SB_NEW_CAP:
+    case BUILTIN_ASYNC_CHANNEL: case BUILTIN_CORE_SOCKET_SERVER: case BUILTIN_CORE_UDP_SERVER:
+    case BUILTIN_CORE_CLOSE_FD: case BUILTIN_CORE_ISATTY: case BUILTIN_MATH_SQRT: case BUILTIN_MATH_FLOOR:
+    case BUILTIN_MATH_CEIL: case BUILTIN_MATH_SIN: case BUILTIN_MATH_COS: case BUILTIN_MATH_TAN:
+    case BUILTIN_MATH_ASIN: case BUILTIN_MATH_ACOS: case BUILTIN_MATH_ATAN: case BUILTIN_MATH_SINH:
+    case BUILTIN_MATH_COSH: case BUILTIN_MATH_TANH: case BUILTIN_MATH_LOG: case BUILTIN_MATH_LOG10:
+    case BUILTIN_MATH_EXP: case BUILTIN_MATH_ROUND: case BUILTIN_MATH_FABS: case BUILTIN_MATH_CBRT:
+    case BUILTIN_MATH_ISNAN: case BUILTIN_MATH_ISINF: case BUILTIN_MATH_ISFINITE:
+        return "n";
+    case BUILTIN_MATH_POW: case BUILTIN_MATH_ATAN2: case BUILTIN_MATH_FMOD: case BUILTIN_MATH_HYPOT:
+    case BUILTIN_CORE_WAITPID: case BUILTIN_CORE_DUP2: case BUILTIN_CORE_SOCKET_SERVER_BACKLOG:
+        return "nn";
+    case BUILTIN_CORE_WRITE_FD:
+        return "ns";
+    case BUILTIN_CORE_FREAD: case BUILTIN_LIST_REPEAT: case BUILTIN_ARRAY_EXISTS: case BUILTIN_ARRAY_DELETE: case BUILTIN_CORE_UDP_BIND:
+        return "-n";
+    case BUILTIN_SB_APPEND: case BUILTIN_CORE_SOCKET_SEND: case BUILTIN_SPEW_FH:
+        return "-s";
+    case BUILTIN_CORE_FWRITE:
+        return "-sn";
+    case BUILTIN_ARRAY_SPLICE: case BUILTIN_CORE_SEEK:
+        return "-nn-";
+    case BUILTIN_CORE_UDP_SENDTO:
+        return "-ssn";
+    case BUILTIN_RANGE:
+        return "rr";
+    case BUILTIN_MATH_ABS:
+        return "a";
+    case BUILTIN_CORE_PACK:
+        return "p";
     default:
-        return 0;
+        return NULL;
     }
+}
+
+/* An object's number: its 0+, else its text as a number, integers exact.
+ * 0 when it has neither. Can leave a pending exception. */
+static int vm_ov_number(VM *vm, VMValue v, VMValue *out) {
+    VMValue r = VM_UNDEF_VAL;
+    vm->gc_pause++;
+    int has = vm_try_un_overload(vm, "0+", v, &r) || vm_try_un_overload(vm, "\"\"", v, &r);
+    vm->gc_pause--;
+    if (!has) return 0;
+    if (vm->has_pending_exc) return 1;
+    __int128 nx = 0;
+    if (VM_IS_ANY_INT(r) || VM_IS_FLOAT(r)) *out = r;
+    else if (vm_obj_class_name(r)) *out = VM_MAKE_FLOAT(vm_to_num_ov(vm, r, 1));
+    else if (vm_exact_int_operand(r, &nx) > 0) *out = vm_from_int128(nx);
+    else *out = VM_MAKE_FLOAT(vm_to_num(r));
+    return 1;
+}
+
+/* What a pack() letter reads: 's' for the ones that take text, 'n' for the
+ * others; IDX counts the arguments after the format. With groups in the
+ * format (rare) every argument is read as text, which numbers can be. */
+static char vm_pack_arg_kind(const char *f, int idx) {
+    if (!f || strchr(f, '(')) return 's';
+    while (*f) {
+        char c = *f++;
+        if (c == '#') { while (*f && *f != '\n') f++; continue; }
+        if (!isalpha((unsigned char)c)) continue;
+        while (*f == '!' || *f == '<' || *f == '>') f++;
+        int star = 0; long n = 1;
+        if (*f == '*') { star = 1; f++; }
+        else if (isdigit((unsigned char)*f)) { n = strtol(f, (char**)&f, 10); }
+        else if (*f == '[') { n = strtol(f + 1, (char**)&f, 10); if (*f == ']') f++; }
+        if (strchr("xX", c)) continue;
+        if (strchr("aAZbBhHu", c)) { if (idx-- == 0) return 's'; continue; }
+        if (star || idx < n) return 'n';
+        idx -= (int)n;
+    }
+    return 's';
+}
+
+/* Convert the overloaded objects among a builtin's arguments (see
+ * vm_builtin_ov_sig). 1: an exception is pending. */
+static __attribute__((noinline)) int vm_builtin_ov_args(VM *vm, const char *sig, VMValue *args, int argc) {
+    const char *k = sig;
+    char fbuf[256];
+    for (int i = 0; i < argc; i++) {
+        char c = *k;
+        if (k[1]) k++;
+        if (sig[0] == 'p') c = i == 0 ? 's' : 0;
+        if (c == '-' || vm_obj_class_name(args[i]) == NULL) continue;
+        if (c == 0) c = vm_pack_arg_kind(vm_to_cstr(args[0], fbuf, sizeof(fbuf)), i - 1);
+        VMValue nv = args[i];
+        if (c == 'n') {
+            vm_ov_number(vm, args[i], &nv);
+        } else if (c == 'r' && vm_resolve_overload_func(vm->program, vm_obj_class_name(args[i]), "0+") >= 0) {
+            vm_ov_number(vm, args[i], &nv);
+        } else if (vm_has_stringify(vm->program, args[i])) {
+            nv = vm_stringify_ov(vm, args[i]);
+        }
+        if (vm->has_pending_exc) return 1;
+        args[i] = nv;
+    }
+    return 0;
 }
 
 /* strada_substr_replace under a runtime try frame. Kept out of
@@ -10268,6 +10603,18 @@ static __attribute__((noinline)) int64_t vm_elem_state_op(VMValue *args, int arg
     return 1;
 }
 
+/* why V cannot be the receiver of ->isa / ->can; NULL when it can */
+static inline const char *vm_uni_receiver_error(VMValue v) {
+    if (VM_IS_UNDEF(v)) return "on an undefined value";
+    if (!VM_IS_PTR(v)) return "without a package or object reference";
+    int ut = VM_PTR_TYPE(v);
+    if (ut == VM_OBJ_ARRAY || ut == VM_OBJ_HASH || ut == VM_OBJ_CLOSURE || ut == VM_OBJ_SREF) {
+        const char *uc = vm_obj_class_name(v);
+        if (!uc || !uc[0]) return "on unblessed reference";
+    }
+    return NULL;
+}
+
 static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8_t argc, VMValue *out_throw) {
     VMValue *stack = vm->stack;
     size_t sp = vm->stack_top;
@@ -10303,36 +10650,24 @@ static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8
          * and strada_to_num honor "" and 0+): string builtins see the
          * object's string, numeric ones its number, abs() its abs. */
         if (__builtin_expect(vm->program && vm->program->overload_count > 0, 0)) {
-            int ovk = vm_builtin_ov_kind(bid);
-            if (ovk) {
-                for (int i = 0; i < argc; i++) {
-                    if (vm_obj_class_name(args[i]) == NULL) continue;
-                    vm->stack_top = sp; vm->gc_pause++;
-                    if (ovk == 3 && argc == 1) {
-                        VMValue ar = VM_UNDEF_VAL;
-                        int ath = vm_eval_abs_slow(vm, args[0], &ar);
-                        vm->gc_pause--;
-                        stack = vm->stack; RELOAD();
-                        if (ath || vm->has_pending_exc) {
-                            throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
-                            goto L_builtin_throw_exc;
-                        }
-                        if (args != args_stk) free(args);
-                        SP_PUSH(ar);
-                        vm->stack_top = sp; return 0;
-                    }
-                    if (ovk == 1) {
-                        double d = vm_to_num_ov(vm, args[i], 0);
-                        if (!vm->has_pending_exc) args[i] = VM_MAKE_FLOAT(d);
-                    } else if (vm_has_stringify(vm->program, args[i])) {
-                        args[i] = vm_stringify_ov(vm, args[i]);
-                    }
-                    vm->gc_pause--;
-                    stack = vm->stack; RELOAD();
-                    if (vm->has_pending_exc) {
-                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
-                        goto L_builtin_throw_exc;
-                    }
+            const char *ovs = vm_builtin_ov_sig(bid);
+            int ovany = 0;
+            if (ovs) for (int i = 0; i < argc; i++) if (vm_obj_class_name(args[i]) != NULL) { ovany = 1; break; }
+            if (ovany) {
+                VMValue ar = VM_UNDEF_VAL;
+                int is_abs = ovs[0] == 'a' && argc == 1;
+                vm->stack_top = sp; vm->gc_pause++;
+                int oth = is_abs ? vm_eval_abs_slow(vm, args[0], &ar) : vm_builtin_ov_args(vm, ovs, args, argc);
+                vm->gc_pause--;
+                stack = vm->stack; RELOAD();
+                if (oth || vm->has_pending_exc) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+                if (is_abs) {
+                    if (args != args_stk) free(args);
+                    SP_PUSH(ar);
+                    vm->stack_top = sp; return 0;
                 }
             }
         }
@@ -10346,7 +10681,7 @@ static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8
             if (gidx < VM_GENERIC_BUILTIN_COUNT &&
                 argc <= vm_generic_builtins[gidx].argc) {
                 const VMGenericBuiltin *gb = &vm_generic_builtins[gidx];
-StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
+StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 /* trailing parameters the call omits are NULL, as the
                  * compiled backend passes them (e.g. localtime() = now) */
                 for (int i = 0; i < argc; i++) sa[i] = vm_to_sv(args[i]);
@@ -11144,6 +11479,17 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 SP_PUSH(sres);
             } else {
                 char fbuf[256];
+                if (vm->program && vm->program->overload_count > 0) {
+                    /* (the list is the call's own) */
+                    vm->stack_top = sp; vm->gc_pause++;
+                    int pth = vm_builtin_ov_args(vm, "p", la->items, la->size);
+                    vm->gc_pause--;
+                    stack = vm->stack; RELOAD();
+                    if (pth || vm->has_pending_exc) {
+                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                        goto L_builtin_throw_exc;
+                    }
+                }
                 const char *fmt = vm_to_cstr(la->items[0], fbuf, sizeof(fbuf));
                 StradaValue *pk_arr = strada_new_array();
                 for (int i = 1; i < la->size; i++) strada_array_push_take(pk_arr->value.av, vm_to_sv(la->items[i]));
@@ -11248,10 +11594,38 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 VM_IS_PTR(args[1]) && VM_PTR_TYPE(args[1]) == VM_OBJ_ARRAY) {
                 VMHash *dh = VM_AS_HASH(args[0]);
                 VMArray *ka = VM_AS_ARRAY(args[1]);
+                int sdf = __builtin_expect(!VM_IS_UNDEF(dh->tied_obj), 0) ? vm_tied_array_find_method(vm, dh->tied_obj, "DELETE") : -1;
+                if (sdf >= 0) {
+                    vm->stack_top = sp; vm->gc_pause++;
+                    for (int i = 0; i < ka->size && !vm->has_pending_exc; i++) {
+                        VMValue dk = ka->items[i];
+                        VMValue dr = vm_tied_array_call(vm, dh->tied_obj, sdf, &dk, 1);
+                        if (!vm->has_pending_exc) vm_array_push(out, dr);
+                    }
+                    vm->gc_pause--;
+                    stack = vm->stack; RELOAD();
+                    if (vm->has_pending_exc) {
+                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                        goto L_builtin_throw_exc;
+                    }
+                    SP_PUSH(VM_MAKE_PTR(out));
+                    break;
+                }
                 for (int i = 0; i < ka->size; i++) {
                     char kb[256];
                     size_t kl = 0;
-                    const char *kp = vm_bytes_view(ka->items[i], kb, sizeof(kb), &kl);
+                    VMValue kv = ka->items[i];
+                    if (__builtin_expect(vm_obj_class_name(kv) != NULL && vm_has_stringify(vm->program, kv), 0)) {
+                        vm->stack_top = sp; vm->gc_pause++;
+                        kv = vm_stringify_ov(vm, kv);
+                        vm->gc_pause--;
+                        stack = vm->stack; RELOAD();
+                        if (vm->has_pending_exc) {
+                            throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                            goto L_builtin_throw_exc;
+                        }
+                    }
+                    const char *kp = vm_bytes_view(kv, kb, sizeof(kb), &kl);
                     VMValue old = vm_hash_delete_ret_n(dh, kp ? kp : "", kp ? kl : 0);
                     vm_array_push(out, old);
                 }
@@ -11294,7 +11668,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                     throw_exc = vm_str("List repeat result too large (more than 268435456 elements)");
                     goto L_builtin_throw_exc;
                 }
-                for (int64_t r = 0; r < n; r++)
+                if (la->size > 0) for (int64_t r = 0; r < n; r++)
                     for (int i = 0; i < la->size; i++) vm_array_push(out, vm_val_copy(la->items[i]));
             }
             SP_PUSH(VM_MAKE_PTR(out));
@@ -11371,9 +11745,25 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_FE_WRITEBACK: {
+            if (argc >= 4 && args[2] == args[3]) { SP_PUSH(VM_UNDEF_VAL); break; }   /* not assigned */
             if (argc >= 3 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) {
                 VMArray *wa = VM_AS_ARRAY(args[0]);
                 int64_t wi = vm_to_int(args[1]);
+                if (__builtin_expect(!VM_IS_UNDEF(wa->tied_obj), 0)) {
+                    int wsf = vm_tied_array_find_method(vm, wa->tied_obj, "STORE");
+                    if (wsf >= 0) {
+                        VMValue wargs[2] = { VM_MAKE_INT(wi), args[2] };
+                        vm->stack_top = sp;
+                        vm_tied_array_call(vm, wa->tied_obj, wsf, wargs, 2);
+                        stack = vm->stack; RELOAD();
+                        if (vm->has_pending_exc) {
+                            throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                            goto L_builtin_throw_exc;
+                        }
+                    }
+                    SP_PUSH(VM_UNDEF_VAL);
+                    break;
+                }
                 if (VM_IS_UNDEF(wa->tied_obj) && wi >= 0 && wi < wa->size) {
                     VMValue nv = vm_val_copy(args[2]);
                     vm_dz_put(wa, nv); vm_dz_dec(wa->items[wi]);
@@ -11385,9 +11775,28 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(VM_UNDEF_VAL);
             break;
         }
+        case BUILTIN_POST_OLD:
+            SP_PUSH(argc >= 1 && !VM_IS_UNDEF(args[0]) ? args[0] : VM_MAKE_INT(0));
+            break;
         case BUILTIN_INCR_VALUE: {
             VMValue iv0 = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             int64_t idelta = argc >= 2 ? vm_to_int(args[1]) : 1;
+            if (vm_obj_class_name(iv0)) {
+                VMValue ob_r = VM_UNDEF_VAL;
+                vm->stack_top = sp;
+                int ob = vm_try_bin_overload(vm, idelta < 0 ? "-" : "+", iv0, VM_MAKE_INT(1), &ob_r);
+                stack = vm->stack; RELOAD();
+                if (ob) { SP_PUSH(ob_r); break; }
+                if (!vm->has_pending_exc) {
+                    VMValue ob_n = VM_UNDEF_VAL;
+                    if (vm_ov_number(vm, iv0, &ob_n) && !vm->has_pending_exc) iv0 = ob_n;
+                    stack = vm->stack; RELOAD();
+                }
+                if (vm->has_pending_exc) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+            }
             if (VM_IS_ANY_INT(iv0)) {
                 SP_PUSH(vm_from_int128((__int128)VM_ANY_INT_VAL(iv0) + idelta));
             } else if (VM_IS_FLOAT(iv0)) {
@@ -11676,6 +12085,34 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(VM_MAKE_INT(kn));
             break;
         }
+        case BUILTIN_UNI_ISA_OBJ:
+        case BUILTIN_UNI_CAN_OBJ: {
+            /* the receiver of ->isa / ->can: a class name or an object */
+            VMValue ux = args[0];
+            const char *um = bid == BUILTIN_UNI_ISA_OBJ ? "isa" : "can";
+            const char *uwhy = vm_uni_receiver_error(ux);
+            if (uwhy) {
+                char ub[96];
+                snprintf(ub, sizeof(ub), "Can't call method \"%s\" %s", um, uwhy);
+                throw_exc = vm_str(ub);
+                goto L_builtin_throw_exc;
+            }
+            SP_PUSH(vm_val_copy(ux));
+            break;
+        }
+        case BUILTIN_SCALAR_VAL: {
+            VMValue sx = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            if (VM_IS_PTR(sx) && VM_PTR_TYPE(sx) == VM_OBJ_ARRAY) {
+                VMArray *sa = VM_AS_ARRAY(sx);
+                if (!VM_IS_UNDEF(sa->tied_obj)) {
+                    vm->stack_top = sp;
+                    int64_t fsn = vm_tied_array_fetchsize(vm, sa->tied_obj);
+                    stack = vm->stack; RELOAD();
+                    SP_PUSH(VM_MAKE_INT(fsn));
+                } else SP_PUSH(VM_MAKE_INT(sa->size));
+            } else SP_PUSH(vm_val_copy(sx));
+            break;
+        }
         case BUILTIN_SCALAR_OF: {
             VMValue sv0 = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_ARRAY && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_ARRAY(sv0)->size));
@@ -11874,6 +12311,64 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             SP_PUSH(res);
             break;
         }
+        case BUILTIN_SREF_ONLY: {
+            VMValue sv0 = args[0];
+            SP_PUSH(VM_IS_PTR(sv0) && (VM_PTR_TYPE(sv0) == VM_OBJ_SREF || VM_PTR_TYPE(sv0) == VM_OBJ_CELL || VM_PTR_TYPE(sv0) == VM_OBJ_NATIVE_SV) ? sv0 : VM_UNDEF_VAL);
+            break;
+        }
+        case BUILTIN_HASH_LIT: {
+            /* (LIST): { LIST }; (k1, v1, ..., kn, vn, mask): the literal
+             * { k1 => v1, ... }, values flagged in mask are lists calls returned */
+            vm->stack_top = sp;
+            vm->gc_pause++;
+            uint64_t mask = argc > 1 ? (uint64_t)vm_to_int(args[argc - 1]) : 0;
+            VMArray *flat = NULL;
+            if (argc == 1) {
+                if (VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) flat = VM_AS_ARRAY(args[0]);
+            } else if (mask) {
+                flat = vm_array_new(argc * 2);
+                for (int i = 0; i + 1 < argc - 1; i += 2) {
+                    vm_array_push(flat, vm_val_copy(args[i]));
+                    VMValue it = args[i + 1];
+                    if (((mask >> (i / 2)) & 1) && VM_IS_PTR(it) && VM_PTR_TYPE(it) == VM_OBJ_ARRAY && VM_IS_UNDEF(VM_AS_ARRAY(it)->tied_obj)) {
+                        VMArray *ea = VM_AS_ARRAY(it);
+                        for (int j = 0; j < ea->size; j++) vm_array_push(flat, vm_val_copy(ea->items[j]));
+                    } else if (((mask >> (i / 2)) & 1) && VM_IS_PTR(it) && VM_PTR_TYPE(it) == VM_OBJ_HASH && vm_obj_class_name(it) == NULL) {
+                        VMArray *kv = vm_hash_to_flat_kv(vm, VM_AS_HASH(it));
+                        for (int j = 0; kv && j < kv->size; j++) vm_array_push(flat, vm_val_copy(kv->items[j]));
+                    } else {
+                        vm_array_push(flat, vm_val_copy(it));
+                    }
+                }
+            }
+            int nit = flat ? flat->size : (argc > 1 ? argc - 1 : 0);
+            VMValue *its = flat ? flat->items : args;
+            VMHash *hl = vm_hash_new(nit < 6 ? 4 : (uint32_t)((nit * 2 + 2) / 3));
+            for (int i = 0; i < nit; i += 2) {
+                VMValue k = its[i];
+                char kb[64]; size_t kn = 0;
+                VMValue ks = VM_UNDEF_VAL;
+                if (__builtin_expect(vm->program->overload_count > 0 && vm_obj_class_name(k) != NULL, 0) && vm_has_stringify(vm->program, k)) {
+                    ks = vm_stringify_ov(vm, k);
+                    if (vm->has_pending_exc) {
+                        vm->gc_pause--; stack = vm->stack; RELOAD();
+                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                        goto L_builtin_throw_exc;
+                    }
+                    k = ks;
+                    args = &vm->stack[args - stack];
+                    if (!flat) its = args;
+                }
+                const char *kp = vm_bytes_view(k, kb, sizeof(kb), &kn);
+                g_vm_key_bytes_hint = (VM_IS_PTR(k) && VM_PTR_TYPE(k) == VM_OBJ_STR && !VM_AS_STR(k)->hdr.is_utf8) ? kp : NULL;
+                vm_hash_set_n(hl, kp, kn, i + 1 < nit ? vm_val_copy(its[i + 1]) : VM_UNDEF_VAL);
+                g_vm_key_bytes_hint = NULL;
+            }
+            vm->gc_pause--;
+            stack = vm->stack; RELOAD();
+            SP_PUSH(VM_MAKE_PTR(hl));
+            break;
+        }
         case BUILTIN_ARGS_PACK: {
             /* (a1, ..., an, mask): the arguments as one array, those
              * flagged in the mask (lists that calls returned) spread */
@@ -11971,6 +12466,27 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             VMArray *one = vm_array_new(1);
             vm_array_push(one, vm_val_copy(rv));
             SP_PUSH(VM_MAKE_PTR(one));
+            break;
+        }
+        case BUILTIN_UNDEF_ITEM: {
+            if (argc >= 1 && VM_IS_UNDEF(args[0])) {
+                VMArray *one = vm_array_new(1);
+                vm_array_push(one, VM_UNDEF_VAL);
+                SP_PUSH(VM_MAKE_PTR(one));
+            } else {
+                SP_PUSH(argc >= 1 ? vm_val_copy(args[0]) : VM_UNDEF_VAL);
+            }
+            break;
+        }
+        case BUILTIN_LIST_NOTE: {
+            VMValue rv = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            if (argc >= 2) {
+                int note = (int)vm_to_int(args[1]);
+                if (note) { vm->list_ret = rv; vm->list_ret_set = (uint8_t)note; }
+                SP_PUSH(vm_val_copy(rv));
+            } else {
+                SP_PUSH(VM_MAKE_INT(vm->list_ret_set != 0 && vm->list_ret == rv ? vm->list_ret_set : 0));
+            }
             break;
         }
         case BUILTIN_DYN_CALLER: {
@@ -12317,6 +12833,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             /* select($fh) — set default output filehandle, return old */
             VMValue old_fh = vm->default_fh;
             if (argc >= 1) vm->default_fh = args[0];
+            if (argc == 0 && VM_IS_UNDEF(old_fh)) old_fh = vm_str("main::STDOUT");   /* as compiled (Perl) */
             SP_PUSH(old_fh);
             break;
         }
@@ -12496,6 +13013,17 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         }
         case BUILTIN_REGEX_SUBST: {
             if (argc >= 4) {
+                VMValue subst_orig = args[0];
+                if (VM_IS_PTR(subst_orig) && VM_PTR_TYPE(subst_orig) != VM_OBJ_STR && vm_obj_class_name(subst_orig) != NULL && vm_has_stringify(vm->program, subst_orig)) {
+                    vm->stack_top = sp; vm->gc_pause++;
+                    args[0] = vm_stringify_ov(vm, subst_orig);
+                    vm->gc_pause--;
+                    stack = vm->stack; RELOAD();
+                    if (vm->has_pending_exc) {
+                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                        goto L_builtin_throw_exc;
+                    }
+                }
                 char sbuf[1024], pbuf[256], rbuf[256], fbuf[32];
                 size_t slen = 0, plen = 0, rlen = 0, flen = 0;
                 const char *s = vm_bytes_view(args[0], sbuf, sizeof(sbuf), &slen);
@@ -12523,6 +13051,10 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                 }
                 int out_u8 = (count > 0) ? (vm_is_utf8(args[0]) || vm_is_utf8(args[2])) : vm_is_utf8(args[0]);
                 VMArray *pair = vm_array_new(2);
+                if (count <= 0 && vm_obj_class_name(subst_orig) != NULL) {
+                    /* no match: an object stays one (Perl) */
+                    vm_array_push(pair, subst_orig);
+                } else
                 if (count <= 0 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_STR &&
                     (VM_AS_STR(args[0])->hdr.d_flags & VM_STR_REGEX)) {
                     /* no match: a regex object stays one (Perl) */
@@ -12582,8 +13114,9 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_RANGE: {
-            if (argc >= 2 && VM_IS_PTR(args[0]) &&
-                (VM_PTR_TYPE(args[0]) == VM_OBJ_STR || VM_PTR_TYPE(args[0]) == VM_OBJ_STRBUF)) {
+            if (argc >= 2 && ((VM_IS_PTR(args[0]) &&
+                (VM_PTR_TYPE(args[0]) == VM_OBJ_STR || VM_PTR_TYPE(args[0]) == VM_OBJ_STRBUF)) ||
+                (VM_IS_UNDEF(args[0]) && VM_IS_PTR(args[1]) && VM_PTR_TYPE(args[1]) == VM_OBJ_STR))) {
                 /* "a".."e" / "x".."ab": the runtime's string range (Perl);
                  * numeric strings still give numbers */
                 StradaValue *ra = vm_to_sv(args[0]);
@@ -12968,7 +13501,7 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
         /* === Core builtins === */
         case BUILTIN_CORE_EXIT: {
             int code = argc >= 1 ? (int)vm_to_int(args[0]) : 0;
-            vm_run_end_blocks(vm);
+            if (vm_run_end_blocks(vm)) code = 1;
             exit(code);
             break;
         }
@@ -14038,7 +14571,15 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         VMTiedScalar *ts = calloc(1, sizeof(VMTiedScalar));
                         vm_gc_init_hdr(&ts->hdr, VM_OBJ_TIED_SCALAR);
                         ts->tied_obj = obj;
+                        ts->last = VM_UNDEF_VAL;
                         vm_dz_pin(obj);
+                        {   /* the variable's own value comes back with untie */
+                            VMValue ov = VM_UNDEF_VAL;
+                            if (sr->global_name) ov = vm_globals_get(vm, sr->global_name);
+                            else if (VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL) ov = VM_AS_CELL(sr->cell)->val;
+                            if (VM_IS_PTR(ov) && VM_PTR_TYPE(ov) == VM_OBJ_TIED_SCALAR) ov = VM_AS_TIED_SCALAR(ov)->last;
+                            if (!VM_IS_UNDEF(ov)) vm_dz_slot_set(ts, &ts->last, vm_val_copy(ov));
+                        }
                         if (sr->global_name) {
                             vm_globals_set(vm, sr->global_name, VM_MAKE_PTR(ts));
                         } else if (VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL) {
@@ -14072,13 +14613,15 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         VMValue cur = vm_globals_get(vm, sr->global_name);
                         if (VM_IS_PTR(cur) && VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR) {
                             tobj = VM_AS_TIED_SCALAR(cur)->tied_obj;
-                            vm_globals_set(vm, sr->global_name, VM_UNDEF_VAL);
+                            vm_globals_set(vm, sr->global_name, vm_val_copy(VM_AS_TIED_SCALAR(cur)->last));
+                            vm_dz_slot_set(VM_TO_PTR(cur), &VM_AS_TIED_SCALAR(cur)->last, VM_UNDEF_VAL);
                         }
                     } else if (VM_IS_PTR(sr->cell) && VM_PTR_TYPE(sr->cell) == VM_OBJ_CELL) {
                         VMValue cur = VM_AS_CELL(sr->cell)->val;
                         if (VM_IS_PTR(cur) && VM_PTR_TYPE(cur) == VM_OBJ_TIED_SCALAR) {
                             tobj = VM_AS_TIED_SCALAR(cur)->tied_obj;
-                            vm_dz_cell_set(sr->cell, VM_UNDEF_VAL);
+                            vm_dz_cell_set(sr->cell, vm_val_copy(VM_AS_TIED_SCALAR(cur)->last));
+                            vm_dz_slot_set(VM_TO_PTR(cur), &VM_AS_TIED_SCALAR(cur)->last, VM_UNDEF_VAL);
                         }
                     }
                 }
@@ -15509,6 +16052,9 @@ StradaValue *sa[4] = { NULL, NULL, NULL, NULL };
                         (void)strada_deref_set(nsv, nv);
                         if (nv) strada_decref(nv);
                     }
+                } else if (VM_IS_PTR(refv) && (VM_PTR_TYPE(refv) == VM_OBJ_ARRAY || VM_PTR_TYPE(refv) == VM_OBJ_HASH) && !vm_obj_class_name(refv)) {
+                    throw_exc = vm_str("Not a SCALAR reference");
+                    goto L_builtin_throw_exc;
                 }
                 SP_PUSH(vm_val_copy(newv));
             } else {
@@ -15867,6 +16413,11 @@ static void vm_chunk_build_dt_locked(VMChunk *c, const void * const *dt) {
             if (pos + 3 <= clen) { ins->flags = code[pos]; ins->a = read_u16(p + 1); pos += 3; }
             break;
         case OP_CLEAR_LOCALS:
+            if (pos + 4 <= clen) {
+                ins->a = read_u16(p); ins->b = read_u16(p + 2); pos += 4;
+                if (ins->b & 0x8000) { ins->b &= 0x7FFF; ins->flags = 1; }   /* entering a catch */
+            }
+            break;
         case OP_APPEND_CONST:
         case OP_ADD_LOCALS:
         case OP_SUB_LOCALS:
@@ -16892,6 +17443,18 @@ static __attribute__((noinline)) int vm_jit_incr_decr_slow(VM *vm, const VMInsn 
         }
         return VM_JIT_OK;
     }
+    if (VM_IS_PTR(cur_v)) {
+        VMValue ob_old = VM_UNDEF_VAL;
+        int ob = vm_step_object(vm, s, is_dec, &ob_old);
+        if (ob == 2) return VM_JIT_EXC;
+        if (ob) {
+            if (is_post) {
+                if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
+                vm->stack[vm->stack_top++] = ob_old;
+            }
+            return VM_JIT_OK;
+        }
+    }
     VMValue old = *islot;
     VMValue stepped;
     if (vm_int_step(old, is_dec, di->flags, &stepped)) {
@@ -16920,7 +17483,7 @@ static __attribute__((noinline)) int vm_jit_incr_decr_slow(VM *vm, const VMInsn 
     }
     if (is_post) {
         if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
-        vm->stack[vm->stack_top++] = old;
+        vm->stack[vm->stack_top++] = (!is_dec && VM_IS_UNDEF(old)) ? VM_MAKE_INT(0) : old;
     }
     return VM_JIT_OK;
 }
@@ -16998,6 +17561,7 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
             break;
         case OP_ARRAY_SET:
             bail = (sp >= 2 && vm_obj_class_name(stack[sp - 2]) != NULL);
+            if (!bail && sp >= 2 && VM_IS_INT(stack[sp - 2]) && VM_INT_VAL(stack[sp - 2]) < 0) bail = 1;
             break;
         case OP_CONCAT:
             bail = (sp >= 2 && (vm_obj_class_name(stack[sp - 1]) != NULL ||
@@ -17350,6 +17914,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     }
     case OP_ARRAY_GET: {
         VMValue idx = J_POP(), arr = J_POP();
+        if (__builtin_expect(!(VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) && vm_store_denied(vm, &arr, 1), 0)) {
+            vm->stack_top = sp;
+            return VM_JIT_EXC;
+        }
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (!VM_IS_UNDEF(a->tied_obj)) {
@@ -17376,6 +17944,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     }
     case OP_ARRAY_SET: {
         VMValue val = J_POP(), idx = J_POP(), arr = J_POP();
+        if (__builtin_expect(!(VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) && vm_store_denied(vm, &arr, 1), 0)) {
+            vm->stack_top = sp;
+            return VM_JIT_EXC;
+        }
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (!VM_IS_UNDEF(a->tied_obj)) {
@@ -17396,6 +17968,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_HASH_GET_CONST: {
         uint16_t kidx = di->a;
         VMValue hash = J_POP();
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            vm->stack_top = sp;
+            return VM_JIT_EXC;
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (!VM_IS_UNDEF(h->tied_obj)) {
@@ -17446,6 +18022,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_HASH_SET_CONST: {
         uint16_t kidx = di->a;
         VMValue v = J_POP(), hash = J_POP();
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            vm->stack_top = sp;
+            return VM_JIT_EXC;
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (!VM_IS_UNDEF(h->tied_obj)) {
@@ -17512,7 +18092,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_HASH_GET_CONCAT: {
         uint16_t pfx_idx = di->a;
         VMValue suffix = J_POP(), hash = J_POP();
-        if (!VM_IS_PTR(hash) || VM_PTR_TYPE(hash) != VM_OBJ_HASH) { J_PUSH(VM_UNDEF_VAL); break; }
+        if (!VM_IS_PTR(hash) || VM_PTR_TYPE(hash) != VM_OBJ_HASH) {
+            if (vm_store_denied(vm, &hash, 0)) { vm->stack_top = sp; return VM_JIT_EXC; }
+            if (!VM_IS_PTR(hash) || VM_PTR_TYPE(hash) != VM_OBJ_HASH) { J_PUSH(VM_UNDEF_VAL); break; }
+        }
         if (!VM_IS_ANY_INT(suffix) && vm_has_stringify(vm->program, suffix)) {
             J_PUSH(hash); vm->stack_top = sp;
             suffix = vm_stringify_ov(vm, suffix);
@@ -18379,7 +18962,8 @@ static __attribute__((noinline)) int vm_jit_h_dz_clear(VM *vm, const VMInsn *di)
     int from = di->a, lim;
     if (di->op == OP_RESET_LOCAL) lim = from <= lc ? from + 1 : from;
     else { lim = lc; if (di->b < lim) lim = di->b; }
-    vm_dz_clear_locals(vm, vm->stack + f->local_base, from, lim);
+    if (di->op == OP_CLEAR_LOCALS && di->flags) vm_dz_clear_unwinding(vm, vm->stack + f->local_base, from, lim);
+    else vm_dz_clear_locals(vm, vm->stack + f->local_base, from, lim);
     return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
 }
 
@@ -18438,9 +19022,10 @@ static __attribute__((noinline)) int vm_jit_h_try(VM *vm, const VMInsn *di) {
     return VM_JIT_OK;
 }
 
+static __attribute__((noinline)) int vm_jit_bail_here(VM *vm, const VMInsn *di);
 static __attribute__((noinline)) int vm_jit_h_isa(VM *vm, const VMInsn *di) {
-    (void)di;
     size_t sp = vm->stack_top;
+    if (di->op == OP_ISA_OBJ && __builtin_expect(vm_uni_receiver_error(vm->stack[sp - 2]) != NULL, 0)) return vm_jit_bail_here(vm, di);
     VMValue r = vm_op_isa(vm, vm->stack[sp - 2], vm->stack[sp - 1]);
     vm->stack[sp - 2] = r;
     vm->stack_top = sp - 1;
@@ -19157,7 +19742,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 lim = (uint16_t)max_loc;
                 if (di->b < lim) lim = di->b;
             }
-            if (!prog->dtor_mode || lim <= from || lim - from > 64) {
+            if (!prog->dtor_mode || lim <= from || lim - from > 64 || (op == OP_CLEAR_LOCALS && di->flags)) {
                 if (prog->dtor_mode && lim > from) { jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_clear); break; }
                 for (uint16_t s = from; s < lim; s++) {
                     jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
@@ -20289,7 +20874,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_TRY_END:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_try);
             break;
-        case OP_ISA:
+        case OP_ISA: case OP_ISA_OBJ:
             jb_emit_op_helper(b, di, next_di, vm_jit_h_isa);
             break;
         case OP_MAKE_CLOSURE:
@@ -21040,7 +21625,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_HASH_DELETE); DT(OP_HASH_KEYS);
             DT(OP_STR_LEN); DT(OP_STR_SPLIT); DT(OP_STR_SPLIT_LIMIT); DT(OP_STR_REPLACE);
             DT(OP_HASH_BLESS); DT(OP_HASH_REF);
-            DT(OP_IS_UNDEF); DT(OP_ISA); DT(OP_APPEND_LOCAL);
+            DT(OP_IS_UNDEF); DT(OP_ISA); DT(OP_ISA_OBJ); DT(OP_APPEND_LOCAL);
             DT(OP_HASH_GET_CONCAT); DT(OP_HASH_SET_CONCAT); DT(OP_HASH_DEL_CONCAT);
             DT(OP_HALT);
             DT(OP_BUILTIN); DT(OP_MAKE_CLOSURE); DT(OP_LOAD_CAPTURE); DT(OP_STORE_CAPTURE);
@@ -21085,7 +21670,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_MAKE_SREF_LOCAL);
             DT(OP_MAKE_SREF_GLOBAL);
             DT(OP_MAKE_SREF_VAL);
-            DT(OP_DEREF_SCALAR);
+            DT(OP_DEREF_SCALAR); DT(OP_CHECK_AV); DT(OP_CHECK_HV);
             DT(OP_STORE_SREF);
             DT(OP_ARG_PRESENT);
             DT(OP_SQ_COERCE);
@@ -21218,6 +21803,18 @@ L_resume_frame_ready:;
         if (__builtin_expect(__atomic_load_n(&strada_gil_drop_request, __ATOMIC_RELAXED), 0)) { \
             frame->ip = (sync_ip); vm->stack_top = sp; \
             vm_gil_yield(vm); \
+            stack = vm->stack; RELOAD(); \
+        } \
+    } while (0)
+
+    /* Every other jump back is also a place where the collector may run: a
+     * loop whose body leaves its JIT code each time never reaches JIT code's
+     * own check (OP_JMP has the same test written out). */
+    #define VM_LOOP_SAFEPOINT(sync_ip) do { \
+        VM_WORKER_SAFEPOINT(sync_ip); \
+        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) { \
+            frame->ip = (sync_ip); vm->stack_top = sp; \
+            vm_gc_collect(vm); \
             stack = vm->stack; RELOAD(); \
         } \
     } while (0)
@@ -21559,7 +22156,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -21599,7 +22196,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -21635,7 +22232,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -21833,7 +22430,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -21871,7 +22468,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -21911,7 +22508,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target; vm->stack_top = sp;
                     int __th = vm_c_dispatch_signals(vm, &throw_exc);
@@ -22547,7 +23144,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target;
                     vm->stack_top = sp;
@@ -22575,7 +23172,7 @@ L_resume_frame_ready:;
             }
             VMInsn *target = chunk->dt_code + off;
             if (target <= ip) {
-                VM_WORKER_SAFEPOINT(target);
+                VM_LOOP_SAFEPOINT(target);
                 if (__builtin_expect((++sig_poll & 31) == 0 && strada_has_pending_signals(), 0)) {
                     frame->ip = target;
                     vm->stack_top = sp;
@@ -23131,6 +23728,14 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             DISPATCH();
         }
+        if (__builtin_expect(VM_IS_PTR(cur_v), 0)) {
+            VMValue ob_old = VM_UNDEF_VAL;
+            frame->ip = ip; vm->stack_top = sp;
+            int ob = vm_step_object(vm, s, 0, &ob_old);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            if (ob) { DISPATCH(); }
+        }
         VMValue stepped;
         if (vm_int_step(*islot, 0, di->flags, &stepped)) {
             *islot = stepped;
@@ -23191,6 +23796,14 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             DISPATCH();
         }
+        if (__builtin_expect(VM_IS_PTR(cur_v), 0)) {
+            VMValue ob_old = VM_UNDEF_VAL;
+            frame->ip = ip; vm->stack_top = sp;
+            int ob = vm_step_object(vm, s, 1, &ob_old);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            if (ob) { DISPATCH(); }
+        }
         VMValue stepped;
         if (vm_int_step(*dslot, 1, di->flags, &stepped)) {
             *dslot = stepped;
@@ -23243,6 +23856,14 @@ L_resume_frame_ready:;
             SP_PUSH(cur);
             DISPATCH();
         }
+        if (__builtin_expect(VM_IS_PTR(cur_v), 0)) {
+            VMValue ob_old = VM_UNDEF_VAL;
+            frame->ip = ip; vm->stack_top = sp;
+            int ob = vm_step_object(vm, s, 0, &ob_old);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            if (ob) { SP_PUSH(ob_old); DISPATCH(); }
+        }
         VMValue old = *islot;
         VMValue stepped;
         if (vm_int_step(old, 0, di->flags, &stepped)) {
@@ -23262,7 +23883,7 @@ L_resume_frame_ready:;
             else
                 *islot = VM_MAKE_FLOAT(n);
         }
-        SP_PUSH(old);
+        SP_PUSH(VM_IS_UNDEF(old) ? VM_MAKE_INT(0) : old);   /* $x++ of undef is 0 (Perl) */
         DISPATCH();
     }
     CASE(OP_POST_DECR): {
@@ -23301,6 +23922,14 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
             SP_PUSH(cur);
             DISPATCH();
+        }
+        if (__builtin_expect(VM_IS_PTR(cur_v), 0)) {
+            VMValue ob_old = VM_UNDEF_VAL;
+            frame->ip = ip; vm->stack_top = sp;
+            int ob = vm_step_object(vm, s, 1, &ob_old);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            if (ob) { SP_PUSH(ob_old); DISPATCH(); }
         }
         VMValue old = *dslot;
         VMValue stepped;
@@ -23530,6 +24159,10 @@ L_resume_frame_ready:;
     CASE(OP_ARRAY_GET): {
         VMValue idx = SP_POP(), arr = SP_POP();
         VM_IDX_OV(idx, SP_PUSH(arr), arr = SP_POP());
+        if (__builtin_expect(!(VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) && vm_store_denied(vm, &arr, 1), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (__builtin_expect(!VM_IS_UNDEF(a->tied_obj), 0)) {
@@ -23580,6 +24213,10 @@ L_resume_frame_ready:;
     CASE(OP_ARRAY_SET): {
         VMValue v = SP_POP(), idx = SP_POP(), arr = SP_POP();
         VM_IDX_OV(idx, { SP_PUSH(arr); SP_PUSH(v); }, { v = SP_POP(); arr = SP_POP(); });
+        if (__builtin_expect(!(VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) && vm_store_denied(vm, &arr, 1), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (__builtin_expect(!VM_IS_UNDEF(a->tied_obj), 0)) {
@@ -23597,7 +24234,16 @@ L_resume_frame_ready:;
                 stack = vm->stack; RELOAD();
                 VM_CHECK_EXC();
             } else {
-                vm_array_set(a, vm_to_int(idx), v);
+                int64_t si = vm_to_int(idx);
+                if (__builtin_expect(si < 0 && si + (int64_t)a->size < 0, 0)) {
+                    char sm[128];
+                    snprintf(sm, sizeof(sm), "Modification of non-creatable array value attempted, subscript %lld", (long long)si);
+                    frame->ip = ip; vm->stack_top = sp;
+                    vm->pending_exc = vm_str(sm);
+                    vm->has_pending_exc = 1;
+                    VM_CHECK_EXC();
+                }
+                vm_array_set(a, si, v);
             }
         }
         vm_temp_free(&idx);
@@ -24028,6 +24674,10 @@ L_resume_frame_ready:;
     CASE(OP_HASH_GET_CONST): {
         uint16_t kidx = di->a;
         VMValue hash = SP_POP();
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (__builtin_expect(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH, 1)) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24088,6 +24738,10 @@ L_resume_frame_ready:;
     CASE(OP_HASH_SET_CONST): {
         uint16_t kidx = di->a;
         VMValue v = SP_POP(), hash = SP_POP();
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (__builtin_expect(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH, 1)) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24180,6 +24834,10 @@ L_resume_frame_ready:;
     CASE(OP_HASH_GET): {
         VMValue key = SP_POP(), hash = SP_POP();
         VM_KEY_OV(key, SP_PUSH(hash), hash = SP_POP());
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24241,6 +24899,10 @@ L_resume_frame_ready:;
     CASE(OP_HASH_SET): {
         VMValue v = SP_POP(), key = SP_POP(), hash = SP_POP();
         VM_KEY_OV(key, { SP_PUSH(hash); SP_PUSH(v); }, { v = SP_POP(); hash = SP_POP(); });
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24282,6 +24944,10 @@ L_resume_frame_ready:;
         VMValue key = SP_POP(), hash = SP_POP();
         VM_KEY_OV(key, SP_PUSH(hash), hash = SP_POP());
         VMValue deleted = VM_UNDEF_VAL;
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24337,6 +25003,10 @@ L_resume_frame_ready:;
         VMValue key = SP_POP(), hash = SP_POP();
         VM_KEY_OV(key, SP_PUSH(hash), hash = SP_POP());
         int res = 0;
+        if (__builtin_expect(!(VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) && vm_store_denied(vm, &hash, 0), 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            VM_CHECK_EXC();
+        }
         if (VM_IS_PTR(hash) && VM_PTR_TYPE(hash) == VM_OBJ_HASH) {
             VMHash *h = VM_AS_HASH(hash);
             if (__builtin_expect(!VM_IS_UNDEF(h->tied_obj), 0)) {
@@ -24546,7 +25216,15 @@ L_resume_frame_ready:;
     }
 
     CASE(OP_CHOMP): {
-        VMValue v = SP_POP();
+        VMValue v = stack[sp - 1], ch_obj = VM_UNDEF_VAL;
+        if (__builtin_expect(vm_obj_class_name(v) != NULL && vm_has_stringify(vm->program, v), 0)) {
+            ch_obj = v;
+            frame->ip = ip; vm->stack_top = sp;
+            v = vm_stringify_ov(vm, v);
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+        }
+        sp--;
         char buf[64];
         size_t len = 0;
         const char *s = vm_bytes_view(v, buf, sizeof(buf), &len);
@@ -24556,6 +25234,10 @@ L_resume_frame_ready:;
                 len--;
                 if (len > 0 && s[len - 1] == '\r') len--;
             }
+        }
+        if (len == ch_len0 && !VM_IS_UNDEF(ch_obj)) {
+            SP_PUSH(ch_obj);      /* nothing removed: an object stays one (Perl) */
+            DISPATCH();
         }
         if (len == ch_len0 && VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STR &&
             (VM_AS_STR(v)->hdr.d_flags & VM_STR_REGEX)) {
@@ -24585,8 +25267,9 @@ L_resume_frame_ready:;
             vm_temp_free(&str);
             VM_CHECK_EXC();
         }
-        StradaValue *ret = strada_tr(subj, chunk->str_consts[from_idx],
-                                     chunk->str_consts[to_idx], tr_flags);
+        /* (the slot form: a number becomes text in place) */
+        StradaValue *ret = strada_tr_slot(&subj, chunk->str_consts[from_idx],
+                                          chunk->str_consts[to_idx], tr_flags);
         VMValue tr_ret = sv_to_vm(ret);
         if (ret) strada_decref(ret);
         if (store_kind != 0 && !strchr(tr_flags, 'r')) {
@@ -24645,6 +25328,15 @@ L_resume_frame_ready:;
     CASE(OP_STR_REPEAT): {
         VMValue b = SP_POP(), a = SP_POP();
         VM_TRY_BIN_OV("x");
+        if (__builtin_expect(vm_obj_class_name(b) != NULL, 0)) {   /* the count is a number: "0+", or the text of `""` */
+            frame->ip = ip; SP_PUSH(a); SP_PUSH(b); vm->stack_top = sp;
+            vm->gc_pause++;
+            int64_t rc = vm_to_int_ov(vm, b, 0);
+            vm->gc_pause--;
+            stack = vm->stack; RELOAD(); VM_CHECK_EXC();
+            b = VM_MAKE_INT(rc); (void)SP_POP();
+            a = SP_POP();
+        }
         VM_STR_OV_PAIR();
         VMValue str = a, count = b;
         VMValue rep = vm_str_repeat(str, count);
@@ -24788,6 +25480,22 @@ L_resume_frame_ready:;
         DISPATCH();
     }
 
+    CASE(OP_CHECK_AV): {
+        VMValue c = stack[sp - 1];
+        if (__builtin_expect(!(VM_IS_PTR(c) && VM_PTR_TYPE(c) == VM_OBJ_ARRAY), 0)) {
+            if (vm_store_denied(vm, &c, 1)) { frame->ip = ip; vm->stack_top = sp; VM_CHECK_EXC(); }
+            stack[sp - 1] = c;
+        }
+        DISPATCH();
+    }
+    CASE(OP_CHECK_HV): {
+        VMValue c = stack[sp - 1];
+        if (__builtin_expect(!(VM_IS_PTR(c) && VM_PTR_TYPE(c) == VM_OBJ_HASH), 0)) {
+            if (vm_store_denied(vm, &c, 0)) { frame->ip = ip; vm->stack_top = sp; VM_CHECK_EXC(); }
+            stack[sp - 1] = c;
+        }
+        DISPATCH();
+    }
     CASE(OP_DEREF_SCALAR): {
         VMValue r = SP_POP();
         if (__builtin_expect(vm->has_weakrefs && VM_IS_PTR(r) && VM_PTR_TYPE(r) == VM_OBJ_WEAKREF, 0)) {
@@ -24918,6 +25626,10 @@ L_resume_frame_ready:;
                 strada_deref_set(nsv->sv, nv);
                 strada_decref(nv);
             }
+        } else if (VM_IS_PTR(r) && (VM_PTR_TYPE(r) == VM_OBJ_ARRAY || VM_PTR_TYPE(r) == VM_OBJ_HASH) && !vm_obj_class_name(r)) {
+            frame->ip = ip; vm->stack_top = sp;     /* (it did nothing) */
+            throw_exc = vm_str("Not a SCALAR reference");
+            goto L_vm_throw_exc;
         }
         vm_temp_free(&r);
         SP_PUSH(newv);
@@ -24961,6 +25673,19 @@ L_resume_frame_ready:;
     }
 
     CASE(OP_IS_UNDEF): { VMValue v = SP_POP(); SP_PUSH(VM_MAKE_INT(VM_IS_UNDEF(v))); vm_temp_free(&v); DISPATCH(); }
+
+    CASE(OP_ISA_OBJ): {
+        VMValue tc = SP_POP(), obj = SP_POP();
+        const char *iwhy = vm_uni_receiver_error(obj);
+        if (__builtin_expect(iwhy != NULL, 0)) {
+            char ib[96];
+            snprintf(ib, sizeof(ib), "Can't call method \"isa\" %s", iwhy);
+            vm_val_free(&tc); vm_temp_free(&obj);
+            throw_exc = vm_str(ib);
+            goto L_vm_throw_exc;
+        }
+        SP_PUSH(vm_op_isa(vm, obj, tc)); DISPATCH();
+    }
 
     CASE(OP_ISA): {
         VMValue tc = SP_POP(), obj = SP_POP();
@@ -25131,6 +25856,16 @@ L_resume_frame_ready:;
             }
             VMValue self_v = SP_POP();
             int res = 0;
+            if (!(cls_name && cls_name[0]) && !(VM_IS_PTR(self_v) && VM_PTR_TYPE(self_v) == VM_OBJ_NATIVE_SV)) {
+                char ub[96];
+                snprintf(ub, sizeof(ub), "Can't call method \"%s\" %s", is_isa ? "isa" : "can",
+                         VM_IS_UNDEF(self_v) ? "on an undefined value"
+                         : !VM_IS_PTR(self_v) || VM_PTR_TYPE(self_v) == VM_OBJ_STR ? "without a package or object reference"
+                         : "on unblessed reference");
+                vm->stack_top = sp;
+                throw_exc = vm_str(ub);
+                goto L_vm_throw_exc;
+            }
             if (argc >= 1) {
                 char buf[128];
                 const char *arg_s = vm_to_cstr(arg0, buf, sizeof(buf));
@@ -25469,11 +26204,15 @@ L_resume_frame_ready:;
         mcall_argc = di->flags;
         mcall_ic_ip = di;
         VMValue method_name = SP_POP();
-        const char *mn = vm_to_cstr(method_name, mcall_dyn_buf, sizeof(mcall_dyn_buf));
+        /* $obj->$code(ARGS): the code gets the object in front of ARGS */
+        VMValue dcode = method_name;
+        int is_code = VM_IS_PTR(method_name) && VM_PTR_TYPE(method_name) == VM_OBJ_CLOSURE;
+        if (is_code) vm->dyn_caller = NULL;
+        const char *mn = is_code ? "__ANON__" : vm_to_cstr(method_name, mcall_dyn_buf, sizeof(mcall_dyn_buf));
         if (mn != mcall_dyn_buf) {
             snprintf(mcall_dyn_buf, sizeof(mcall_dyn_buf), "%s", mn);
         }
-        vm_val_free(&method_name);
+        if (!is_code) vm_val_free(&method_name);
         mcall_method_cstr = mcall_dyn_buf;
         mcall_is_dyn = 1;
         mcall_allow_field = 0;
@@ -25510,7 +26249,7 @@ L_resume_frame_ready:;
             if (dcls && dfi < 0) dfi = vm_find_method_cached(vm, dcls, "AUTOLOAD");
             /* Perl flattens the arguments of every call (2026-12-12); the
              * list must fit a method without a slurpy parameter. */
-            if (dargc > 0 && dargc <= 60 && dfi >= 0 && (size_t)dfi < vm->program->func_count) {
+            if (dargc > 0 && dargc <= 60 && (is_code || (dfi >= 0 && (size_t)dfi < vm->program->func_count))) {
                 VMValue dtmp[60];
                 VMArray *dkv[60];
                 /* the pairs of hash arguments are built while everything is
@@ -25539,16 +26278,22 @@ L_resume_frame_ready:;
                 }
                 vm->gc_pause--;
                 mcall_argc = dn;
-                VMChunk *dch = &vm->program->funcs[dfi];
+                VMChunk *dch = &vm->program->funcs[is_code ? VM_AS_CLOSURE(dcode)->func_idx : dfi];
                 if (dch->arity_known && dch->fixed_param_count >= 1) {
                     int dmin = dch->required_param_count - 1;
                     if (dmin < 0) dmin = 0;
                     char dfull[320];
-                    snprintf(dfull, sizeof(dfull), "%s::%s", dcls ? dcls : "?", mcall_dyn_buf);
+                    if (is_code) snprintf(dfull, sizeof(dfull), "__ANON__");
+                    else snprintf(dfull, sizeof(dfull), "%s::%s", dcls ? dcls : "?", mcall_dyn_buf);
                     const char *dwhy = vm_args_fit_msg(dn, dmin, dch->has_variadic ? -1 : dch->fixed_param_count - 1, dfull);
                     if (dwhy) { vm->stack_top = sp; throw_exc = vm_str(dwhy); goto L_vm_throw_exc; }
                 }
             }
+        }
+        if (is_code) {
+            clcall_argc = mcall_argc + 1;
+            clcall_val = dcode;
+            goto L_do_op_call_closure;
         }
         goto L_do_op_method_call;
     }
@@ -25799,9 +26544,12 @@ L_resume_frame_ready:;
         uint16_t pfx_idx = di->a;
         VMValue suffix = SP_POP(), hash = SP_POP();
         if (!VM_IS_PTR(hash) || VM_PTR_TYPE(hash) != VM_OBJ_HASH) {
-            vm_temp_free(&suffix);
-            SP_PUSH(VM_UNDEF_VAL);
-            DISPATCH();
+            if (vm_store_denied(vm, &hash, 0)) { vm_temp_free(&suffix); frame->ip = ip; vm->stack_top = sp; VM_CHECK_EXC(); }
+            if (!VM_IS_PTR(hash) || VM_PTR_TYPE(hash) != VM_OBJ_HASH) {
+                vm_temp_free(&suffix);
+                SP_PUSH(VM_UNDEF_VAL);
+                DISPATCH();
+            }
         }
         if (!VM_IS_ANY_INT(suffix) && __builtin_expect(vm_has_stringify(vm->program, suffix), 0)) {
             frame->ip = ip; SP_PUSH(hash); vm->stack_top = sp;
@@ -26367,10 +27115,9 @@ L_resume_frame_ready:;
                 /* the unwound frames' objects die before the catch block runs */
                 vm_dz_frames_gone(vm, eh_copy.stack_base);     /* (the thrown value is now at that slot) */
                 frame->ip = ip;
-                vm_dz_poll(vm);
+                vm_dz_poll_unwinding(vm);
                 stack = vm->stack;
                 RELOAD();
-                VM_CHECK_EXC();
             }
         } else if (vm->exec_base > 0) {
             size_t base_sp = vm->frames[vm->exec_base].stack_base;
@@ -27091,7 +27838,8 @@ L_resume_frame_ready:;
         if (to < lim) lim = to;
         if (__builtin_expect(vm->dz_on, 0)) {
             frame->ip = ip; vm->stack_top = sp;
-            vm_dz_clear_locals(vm, locals, (int)from, (int)lim);
+            if (di->flags) vm_dz_clear_unwinding(vm, locals, (int)from, (int)lim);
+            else vm_dz_clear_locals(vm, locals, (int)from, (int)lim);
             stack = vm->stack; RELOAD();
             VM_CHECK_EXC();
             DISPATCH();
@@ -27136,7 +27884,7 @@ L_resume_frame_ready:;
         uint16_t target = di->a;
         if (__builtin_expect(target < chunk->dt_len, 1)) {
             VMInsn *tgt = chunk->dt_code + target;
-            if (tgt <= ip) VM_WORKER_SAFEPOINT(tgt);
+            if (tgt <= ip) VM_LOOP_SAFEPOINT(tgt);
             ip = tgt;
         }
         DISPATCH();
@@ -27146,7 +27894,7 @@ L_resume_frame_ready:;
         uint16_t target = di->a;
         if (__builtin_expect(target < chunk->dt_len, 1)) {
             VMInsn *tgt = chunk->dt_code + target;
-            if (tgt <= ip) VM_WORKER_SAFEPOINT(tgt);
+            if (tgt <= ip) VM_LOOP_SAFEPOINT(tgt);
             ip = tgt;
         }
         DISPATCH();
@@ -27251,6 +27999,7 @@ L_resume_frame_ready:;
     #undef SP_POP
     #undef RELOAD
     #undef VM_CHECK_EXC
+    #undef VM_LOOP_SAFEPOINT
     #undef VM_WORKER_SAFEPOINT
     #undef VM_VALUE_IS_TRUTHY
     #undef DISPATCH

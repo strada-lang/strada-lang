@@ -1,0 +1,16 @@
+# EXPECT: 2=3,k=1 | 5=6,k=4 | 2=3,k=1 | 2=3,k=1 | 2=3,k=1 | 2=U,k=1 | k=1 | k=name,x=U | k=a | a=1,b=2,k=c | 2=3,k=1,z=9 | k=y,y=U | k=ARRAY,n=3 | 2=3,k=1 | 1=2,3=U,ab=0
+# { k => LIST }: the list's first value goes with k and the others are more
+# keys and values, as in Perl and as in %h = (k => LIST). It was one value: a
+# reference to the array, or a slice's last element. \@a and [@a] store a
+# reference, scalar(@a) the count.
+func d($r) { return join(",", map { $_ . "=" . (ref($r->{$_}) ? ref($r->{$_}) : $r->{$_} // "U"); } sort(keys(%{$r}))); }
+func main() int {
+    my @a = (1, 2, 3); my @two = (1, 2); my @one = (1); my @no = (); my %h = (a => 1, b => 2, c => 3); my $e = [4, 5, 6]; my %s = (a => 1, b => 2); my $yes = 1; my $dyn = "a" . "b";
+    my @o = ();
+    push(@o, d({ k => @a })); push(@o, d({ k => @{$e} })); push(@o, d({ k => @h{"a", "b", "c"} })); push(@o, d({ k => (1, 2, 3) }));
+    push(@o, d({ k => map { $_; } @a })); push(@o, d({ k => @two })); push(@o, d({ k => @one })); push(@o, d({ k => @no, name => "x" }));
+    push(@o, d({ k => $yes ? "a" : @a })); push(@o, d({ k => "c", %s })); push(@o, d({ k => @a, z => 9 })); push(@o, d({ k => ("y") x 2 }));
+    push(@o, d({ k => \@a, n => scalar(@a) })); push(@o, d({ k => 1..3 })); push(@o, d({ $dyn => 0, @a }));
+    say(join(" | ", @o));
+    return 0;
+}

@@ -210,10 +210,11 @@ func main() int {
     } catch ($e) {
         $caught = 1;
     }
-    if ($caught != 1 || reftype($avh{"slot"}) ne "ARRAY") {
+    if ($caught != 1 || reftype($avh{"slot"}) ne "HASH") {
         say("FAIL avh");
         return 1;
     }
+    try { delete($avh{"slot"}); } catch ($e) { }
 
     for (my int $i = 0; $i < 20; $i = $i + 1) {
         my int $rc = run_iter($i);

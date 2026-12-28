@@ -1,1 +1,1 @@
-caught: Undefined function: log
+caught: Can't locate method "log" via package "main" or its parents

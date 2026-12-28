@@ -1,0 +1,10 @@
+# EXPECT: ok
+# An apostrophe in text an #ifdef leaves out hid the #endif.
+#ifdef NOPE
+this doesn't compile
+#endif
+#if 0
+say "it's
+#else
+func main() int { say("ok"); return 0; }
+#endif

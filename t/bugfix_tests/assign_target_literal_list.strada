@@ -1,0 +1,5 @@
+# COMPILE-ERROR: cannot assign to a literal
+# VM-COMPILE-ERROR: cannot assign to a literal
+# Not something that can be assigned: invalid C, or silently ignored by the VM.
+func f() { return 1; }
+func main() int { my $x = 1; my @z = (1); (1, 2) = (3, 4); return $x + $z[0]; }

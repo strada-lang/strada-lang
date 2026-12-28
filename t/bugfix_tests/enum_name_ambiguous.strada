@@ -1,0 +1,9 @@
+# COMPILE-ERROR: E::X
+# VM-COMPILE-ERROR: E::X
+# `E::X` from a third package, when two packages have an `enum E`.
+package A;
+enum E { X = 1 }
+package B;
+enum E { X = 2 }
+package main;
+func main() int { say(E::X); return 0; }

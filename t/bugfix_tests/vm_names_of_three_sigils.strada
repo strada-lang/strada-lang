@@ -1,0 +1,17 @@
+# EXPECT: 31 1012 1081 1029 521 a2 b9 c2
+# VM: file-level (or our) $c, @c, %c were hidden by a local or a parameter of
+# the same name with another sigil, and by each other at file level
+my $c = 10; my %c = (a => 1); my @c = (1, 2);
+our @items = (1, 2, 3);
+func f() { my $c = 3; return $c . $c{"a"}; }
+func g() { return $c . $c{"a"} . $c[1]; }
+func h() { my @c = (7, 8); return $c . $c[1] . $c{"a"}; }
+func i() { my %c = (a => 9); return $c . $c[1] . $c{"a"}; }
+func j($c) { return $c . scalar(@c) . scalar(keys(%c)); }
+func u($items) { return $items . $items[1]; }
+func w($items) { my $k = func () { return $items . scalar(@items) * 3; }; return $k->(); }
+func z() { my @v = (1, 2); my $k = func ($v) { return $v . $v[1]; }; return $k->("c"); }
+func main() int {
+    print(join(" ", f(), g(), h(), i(), j(5), u("a"), w("b"), z()) . "\n");
+    return 0;
+}

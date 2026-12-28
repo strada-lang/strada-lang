@@ -1,0 +1,5 @@
+# EXPECT-STDERR: a after
+# the other END blocks run when one dies (Perl), and the program fails
+END { say("a after"); }
+END { throw "x"; }
+func main() int { core::exit(7); return 0; }

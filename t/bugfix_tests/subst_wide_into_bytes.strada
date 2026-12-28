@@ -1,0 +1,24 @@
+# EXPECT: 2 2 2 2 2 | 4 4 4 | 2 2
+# A wide replacement in a byte string: s/A/€/ gave 5 compiled and 2 in the VM.
+# The rule is the one of `.`: the result is a character string when it is
+# valid UTF-8 (the bytes c3 a9 become one character), else it stays bytes.
+# Perl takes each byte as a character (3 and 2).
+func main() int {
+    my str $w = "€";
+    my str $b = core::pack("C*", 0xc3, 0xa9, 65);
+    my str $s1 = $b; $s1 =~ s/A/€/;
+    my str $s2 = $b; $s2 =~ s/A/$w/;
+    my str $s3 = $b; $s3 =~ s/[A]/€/g;
+    my str $s4 = $b; $s4 =~ s/A/$w/e;
+    my str $s5 = core::pack("C*", 0xc3, 0xa9) . $w;
+    my str $r = length($s1) . " " . length($s2) . " " . length($s3) . " " . length($s4) . " " . length($s5);
+    my str $c = core::pack("C*", 0xe9, 65);
+    my str $t1 = $c; $t1 =~ s/A/€/;
+    my str $t2 = $c; $t2 =~ s/A/$w/;
+    my str $t3 = core::pack("C*", 0xe9) . $w;
+    $r .= " | " . length($t1) . " " . length($t2) . " " . length($t3);
+    my str $u1 = $b; $u1 =~ s/A/\x{20ac}/;
+    my str $u2 = "xA"; $u2 =~ s/A/\x{20ac}/;
+    say($r . " | " . length($u1) . " " . length($u2));
+    return 0;
+}

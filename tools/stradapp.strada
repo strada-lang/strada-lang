@@ -183,10 +183,29 @@ func pp_skip_ws(str $s, int $pos, int $len) int {
     return $pos;
 }
 
+# What the grammar of #if could not read (the first thing found).
+our str $g_expr_bad = "";
+func pp_bad(str $why) void {
+    if (length($g_expr_bad) == 0) { $g_expr_bad = $why; }
+}
+
+# The value of an #if / #elif line; an expression it cannot read is an error.
+func pp_if_value(str $expr, str $where) int {
+    $g_expr_bad = "";
+    if ($expr =~ /^\s*$/) { die("stradapp: " . $where . ": #if needs an expression"); }
+    my int $pos = 0;
+    my int $len = length($expr);
+    my int $res = pp_parse_or($expr, \$pos, $len);
+    my int $p = pp_skip_ws($expr, $pos, $len);
+    if ($p < $len) { pp_bad("unexpected '" . substr($expr, $p, $len - $p) . "'"); }
+    if (length($g_expr_bad) > 0) { die("stradapp: " . $where . ": invalid #if expression '" . $expr . "': " . $g_expr_bad); }
+    return $res;
+}
+
 func pp_parse_primary(str $s, scalar $pos_ref, int $len) int {
     my int $p = pp_skip_ws($s, $$pos_ref, $len);
     $$pos_ref = $p;
-    if ($p >= $len) { return 0; }
+    if ($p >= $len) { pp_bad("a value is missing at the end"); return 0; }
     my str $ch = substr($s, $p, 1);
     if ($ch eq "(") {
         $$pos_ref = $p + 1;
@@ -194,6 +213,8 @@ func pp_parse_primary(str $s, scalar $pos_ref, int $len) int {
         $p = pp_skip_ws($s, $$pos_ref, $len);
         if ($p < $len && substr($s, $p, 1) eq ")") {
             $p = $p + 1;
+        } else {
+            pp_bad("missing ')'");
         }
         $$pos_ref = $p;
         return $v;
@@ -250,7 +271,7 @@ func pp_parse_primary(str $s, scalar $pos_ref, int $len) int {
 func pp_parse_unary(str $s, scalar $pos_ref, int $len) int {
     my int $p = pp_skip_ws($s, $$pos_ref, $len);
     $$pos_ref = $p;
-    if ($p >= $len) { return 0; }
+    if ($p >= $len) { pp_bad("a value is missing at the end"); return 0; }
     my str $ch = substr($s, $p, 1);
     if ($ch eq "!" && ($p + 1 >= $len || substr($s, $p + 1, 1) ne "=")) {
         $$pos_ref = $p + 1;
@@ -1393,6 +1414,12 @@ func preprocess(str $filename) str {
             next;
         }
         my str $c_prefix = "";
+        # text that is not compiled may hold an apostrophe (this doesn't): the
+        # "string" it opened ends at the next directive of this conditional
+        if (!$active && ($in_ml_dq == 1 || $in_ml_sq == 1) && $trimmed =~ /^#\s*(else|elif|endif)\b/) {
+            $in_ml_dq = 0;
+            $in_ml_sq = 0;
+        }
         if ($in_ml_dq == 1 || $in_ml_sq == 1 || $in_block_cmt == 1 || $ml_q_depth > 0 || $ml_q_parts > 0) {
             my int $ml_end = pp_scan_strada_state($line, \$in_ml_dq, \$in_ml_sq, \$in_block_cmt, \$ml_q_open, \$ml_q_close, \$ml_q_depth, \$ml_q_parts, \$ml_q_is_rx, 1);
             if ($in_ml_dq == 1 || $in_ml_sq == 1 || $in_block_cmt == 1 || $ml_q_depth > 0 || $ml_q_parts > 0 || $ml_end < 0) {
@@ -1643,7 +1670,7 @@ func preprocess(str $filename) str {
                     push(@cond_stack, $active);
                     my int $taken = 0;
                     if ($active) {
-                        $active = (pp_eval_expr($expr) != 0) ? 1 : 0;
+                        $active = (pp_if_value($expr, $filename . ":" . ($i + 1)) != 0) ? 1 : 0;
                         $taken = $active;
                     } else {
                         $taken = 1;
@@ -1661,7 +1688,7 @@ func preprocess(str $filename) str {
                     }
                     my int $parent_active = $cond_stack[$top];
                     if ($parent_active && $cond_taken[$top] == 0) {
-                        $active = (pp_eval_expr($expr) != 0) ? 1 : 0;
+                        $active = (pp_if_value($expr, $filename . ":" . ($i + 1)) != 0) ? 1 : 0;
                         if ($active) {
                             $cond_taken[$top] = 1;
                         }

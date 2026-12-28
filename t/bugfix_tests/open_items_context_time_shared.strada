@@ -1,0 +1,19 @@
+# EXPECT: scalar,list,scalar,list v=2 | 1970-01-02 | 1970-01-01 | 1971 | PPP | Q | Can't locate method "hi" via package "P" or its parents | HASH | ref | abcabcx | 5 6 | abc
+# return ($x, f()): f sees the context the function was called in; strftime
+# takes a number or an object with 0+; blessed()/ref() through any reference;
+# writing through \"text" leaves a variable that was given the value alone.
+package N; use overload '0+' => "n", '""' => "s"; func new() { my %h = (a => 1); return bless(\%h, "N"); } func n($s, $o, $r) { return 86400; } func s($s, $o, $r) { return "86400"; }
+package main; our $lv = 0; our @ctx = ();
+func f() { push(@ctx, defined(wantarray()) ? (wantarray() ? "list" : "scalar") : "void"); return (1, 2); }
+func g($x) { return ($x, f()); } func h($x) { return (f(), $x); }
+our @emitted = ();
+func emit_l($x) { push(@main::emitted, "" . $x); }
+func main() int {
+  my $v = g(1); my @l = g(1); my $w = h(1); my ($q) = g(1); emit_l(join(",", @ctx) . " v=" . $v);
+  my $o = N::new(); try { emit_l(core::strftime("%Y-%m-%d", $o)); } catch ($e) { emit_l("E " . $e); }
+  my $s1 = core::gmtime(0); emit_l(core::strftime("%Y-%m-%d", $s1)); emit_l(core::strftime("%Y", 86400 * 400));
+  my %h = (a => 1); my $r1 = \%h; my $b = bless(\%h, "P"); emit_l(ref(\%h) . ref($r1) . ref($b)); my @a = (1); bless(\@a, "Q"); emit_l(ref(\@a)); try { my $z = \%h; $z->hi(); } catch ($e) { emit_l($e); }
+  my %c = %h; emit_l(ref(\%c)); emit_l(typeof(\%h)); 
+  my $lit = \"abc"; my $k = $$lit; try { $$lit .= "x"; } catch ($e) { emit_l($e); } emit_l($k . $$lit); my $n = \5; my $m = $$n; try { $$n++; } catch ($e) { emit_l($e); } emit_l($m . " " . $$n);
+  my $rt = \lc("ABC"); my $u = $$rt; $$rt = 9; emit_l($u);
+  say(join(" | ", @emitted)); return 0; }

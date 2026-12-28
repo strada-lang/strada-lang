@@ -76,7 +76,10 @@ func main() int {
     }
 
     # R3: pack x/X counts
-    my str $pk = core::pack("x0 X0 A2 x-3 X-1 A2", "ab", "cd");
+    my str $pk = core::pack("x0 X0 A2 x0 X0 A2", "ab", "cd");
+    my str $pk_err = "";
+    try { core::pack("A2 x-3 A2", "ab", "cd"); } catch ($e) { $pk_err = "" . $e; }
+    if ($pk_err ne "Invalid type '-' in pack") { return 5; }
     if ($pk ne "abcd") { return 5; }
 
     # L4-L6: JSON::is_bool tied, YAML -foo, Template try/catch/final block

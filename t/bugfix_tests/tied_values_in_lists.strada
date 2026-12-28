@@ -1,0 +1,25 @@
+# EXPECT: 5555555 6
+# Compiled: a tied scalar put into a list, a container or pushed stayed tied
+# there and followed later changes; after untie the variable was undef
+package T;
+func TIESCALAR($c, $v) { return bless({ v => $v }, $c); }
+func FETCH($s) { return $s->{"v"}; }
+func STORE($s, $v) { $s->{"v"} = $v; }
+package main;
+func main() int {
+    my $x = 1;
+    tie($x, "T", 5);
+    my @l = (1, $x);
+    my $r = [$x];
+    my %h = (k => $x);
+    my $hr = { k => $x };
+    my @p;
+    push(@p, $x);
+    my ($a, $b) = ($x, 2);
+    my @g = grep { $_ > 0; } ($x, 1);
+    $x = 6;
+    print($l[1] . $r->[0] . $h{"k"} . $hr->{"k"} . $p[0] . $a . $g[0]);
+    untie($x);
+    print(" " . (defined($x) ? $x : "U") . "\n");
+    return 0;
+}

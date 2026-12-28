@@ -1,0 +1,24 @@
+# EXPECT: arr:Not a SCALAR reference:2 d1|deref:Not a SCALAR reference:2 d0|hash:Not a SCALAR reference:1 d1|aref:Not a SCALAR reference:1 d0|var:D d1|text:D d1|refto:D d1|two:D d2|inner:SCALAR d0
+# deref_set(\@w, $obj) / $$r = $obj: compiled code overwrote the array with a
+# copy of the object, whose DESTROY then ran twice (also for a reference to a
+# plain value); the VM did nothing. Perl: "Not a SCALAR reference".
+package D;
+our $n = 0;
+func new($c) scalar { my %h = ("t" => 1); return bless(\%h, "D"); }
+func DESTROY($s) void { $D::n++; }
+package main;
+our @out;
+func t(str $name, scalar $code) void { $D::n = 0; my $r = $code->(); push(@out, $name . ":" . $r . " d" . $D::n); }
+func set($r) { deref_set($r, D::new("D")); return ref($$r); }
+func main() int {
+    t("arr", func () { my @w = (1, 2); try { deref_set(\@w, D::new("D")); } catch ($e) { return $e . ":" . scalar(@w); } return "none"; });
+    t("deref", func () { my @w = (1, 2); my $r = \@w; try { $$r = 5; } catch ($e) { return $e . ":" . scalar(@w); } return "none"; });
+    t("hash", func () { my %w = ("a" => 2); try { deref_set(\%w, D::new("D")); } catch ($e) { return $e . ":" . scalar(keys(%w)); } return "none"; });
+    t("aref", func () { my $r = [1]; try { $$r = 5; } catch ($e) { return $e . ":" . $r->[0]; } return "none"; });
+    t("var", func () { my $x = 1; return set(\$x); });
+    t("text", func () { return set(\"text"); });
+    t("refto", func () { return set(refto("text")); });
+    t("two", func () { return set(\D::new("D")); });
+    t("inner", func () { my $x = [1]; my $r = \$x; $$r = 5; return ref($r); });
+    say(join("|", @out)); return 0;
+}

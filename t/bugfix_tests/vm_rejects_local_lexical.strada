@@ -1,0 +1,4 @@
+# COMPILE-ERROR: localize
+# VM-COMPILE-ERROR: localize
+# Only one of the backends reported this.
+func main() int { my $x = 1; local $x = 2; return 0; }

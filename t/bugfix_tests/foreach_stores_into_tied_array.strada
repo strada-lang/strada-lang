@@ -1,0 +1,21 @@
+# EXPECT: S0S1 10,20 S1 10,21 2,4
+# foreach over a tied array did not STORE a changed loop variable; only an
+# element the body assigns is stored
+package TA;
+func TIEARRAY($c, ...@a) { return bless({ a => [@a] }, $c); }
+func FETCH($s, $i) { return $s->{"a"}->[$i]; }
+func STORE($s, $i, $v) { print("S" . $i); $s->{"a"}->[$i] = $v; }
+func FETCHSIZE($s) { return scalar(@{$s->{"a"}}); }
+package main;
+func main() int {
+    my @b;
+    tie(@b, "TA", 1, 2);
+    foreach my $x (@b) { $x *= 10; }
+    print(" " . join(",", @b) . " ");
+    foreach my $x (@b) { if ($x == 20) { $x++; next; } my $y = $x; }
+    print(" " . join(",", @b) . " ");
+    my @plain = (1, 2);
+    foreach my $x (@plain) { $x = $x * 2; }
+    print(join(",", @plain) . "\n");
+    return 0;
+}

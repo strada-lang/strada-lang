@@ -1,0 +1,18 @@
+# EXPECT: 1 outer xi | 2 outer ix | 3 outer | 4 bless({ | 1 1
+# An exception from one object's DESTROY was lost when another object of the
+# same teardown had a try in its DESTROY (compiled). dumper of an object named
+# the class twice (compiled); in /f$c{2}/ without a %c, {2} is a quantifier (VM).
+package I; func new() { return bless({}, "I"); } func DESTROY($s) { try { throw "in"; } catch ($e) { push(@main::log, "i"); } }
+package X; func new() { return bless({}, "X"); } func DESTROY($s) { push(@main::log, "x"); throw "outer"; }
+package main;
+our @log = ();
+func t($n) { my $c = ""; try { { my $x = $n == 1 ? [I::new(), X::new()] : [X::new(), I::new()]; } } catch ($e) { $c = "" . $e; } my $r = $n . " " . $c . " " . join("", @log); @log = (); return $r; }
+func main() int {
+    my @o = (t(1), t(2)); my %h = (a => I::new(), b => X::new(), c => I::new()); my $c = "";
+    try { %h = (); } catch ($e) { $c = "" . $e; }
+    push(@o, "3 " . $c);
+    my $d = dumper_str(I::new()); my $n = () = $d =~ /bless/g;
+    push(@o, "4 " . substr($d, 0, 7));
+    my $q = "o"; push(@o, $n . " " . ("foo" =~ /f$q{2}/ ? 1 : 0));
+    say(join(" | ", @o)); return 0;
+}

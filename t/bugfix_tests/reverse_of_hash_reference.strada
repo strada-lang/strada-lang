@@ -1,0 +1,11 @@
+# EXPECT: 2 1,x x 1x 4
+# Compiled: reverse(%{$r}) was one item
+func main() int {
+    my $r = { x => 1 };
+    my @v = reverse(%{$r});
+    my %inv = reverse(%$r);
+    my %two = (a => 1, b => 2);
+    my @w = reverse(%two);
+    print(scalar(@v) . " " . join(",", @v) . " " . $inv{"1"} . " " . scalar(reverse(%{$r})) . " " . scalar(@w) . "\n");
+    return 0;
+}

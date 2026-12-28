@@ -1,0 +1,11 @@
+# EXPECT: a|b|
+# A heredoc in a file with CRLF line ends was unterminated.
+func main() int {
+    my $s = <<EOT;
+a
+b
+EOT
+    $s =~ s/\r?\n/|/g;
+    say($s);
+    return 0;
+}

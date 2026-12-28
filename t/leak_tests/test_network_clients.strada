@@ -98,7 +98,7 @@ func main() int {
         # S3
         my $s3 = S3->new(AccessKey => "a", SecretKey => "b", Endpoint => "http://127.0.0.1:" . $h[0], Retries => 0, Timeout => 5);
         core::spew($file, "x" x 5300000);
-        $last .= "\nS3 " . $s3->put("bkt", "k \x{263a}", "data", metadata => { a => "b" }) . $s3->get("bkt", "k")->{"metadata"}->{"a"} . $s3->list("bkt", prefix => "a")[0]->{"key"} . $s3->exists("bkt", "missing") . length($s3->presign("GET", "bkt", "k"));
+        $last .= "\nS3 " . $s3->put("bkt", "k \x{263a}", "data", metadata => { a => "b" }) . $s3->get("bkt", "k")->{"metadata"}->{"a"} . ($s3->list("bkt", prefix => "a"))[0]->{"key"} . $s3->exists("bkt", "missing") . length($s3->presign("GET", "bkt", "k"));
         $last .= $s3->get_file("bkt", "k", $file) . attempt(func () { $s3->get_file("bkt", "broken", $file); }) . attempt(func () { $s3->get("bkt", "missing"); }) . attempt(func () { $s3->put("bkt", "", "x"); })
             . attempt(func () { $s3->put_file("bkt", "k", $file); }) . attempt(func () { $s3->delete_many("bkt", ["a", "b"]); }) . attempt(func () { S3->new(Nope => 1); })
             . attempt(func () { $s3->put_stream("bkt", "big", func () { return "y" x 3000000; }); });

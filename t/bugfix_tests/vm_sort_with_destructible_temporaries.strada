@@ -1,0 +1,15 @@
+# EXPECT: 1 4000 1
+# VM: a sort block that makes objects with a DESTROY took time that grew with
+# the square of their number (4000 elements: 20 seconds), because objects that
+# die inside the block wait for the statement around the sort and each step
+# looked at all of them.
+package K;
+our $n = 0;
+func new($c, $v) scalar { my %h = ("v" => $v); return bless(\%h, "K"); }
+func v($s) { return $s->{"v"}; }
+func DESTROY($s) void { $K::n++; }
+package main;
+func main() int {
+    my @s = sort { K::new("K", $a)->v() <=> K::new("K", $b)->v() } reverse(1 .. 4000);
+    say($s[0] . " " . $s[3999] . " " . ($K::n > 8000 ? 1 : 0)); return 0;
+}

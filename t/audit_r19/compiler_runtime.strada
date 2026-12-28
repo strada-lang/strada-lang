@@ -222,7 +222,7 @@ func test_c_fixes() void {
     foreach $tv (1..4) {
         $rsum = $rsum + $tv;
     }
-    check($rsum == 10 && tied($tv)->{"stores"} == 4, "C5 foreach range dispatches tied STORE");
+    check($rsum == 10 && tied($tv)->{"stores"} == 0, "C5 foreach range over a tied scalar uses a variable of its own");
 
     # C6: compound overloads on **=, x=, &=, |=, ^=, <<=, >>=, rhs-only, unboxed LHS, our, $$ref, tied
     my scalar $ov = R19Ov::new(3);

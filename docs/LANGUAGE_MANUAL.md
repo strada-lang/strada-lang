@@ -455,8 +455,8 @@ func verbose_operation() void {
 | 5 | `*` `/` `%` `x` | Left |
 | 6 | `+` `-` `.` | Left |
 | 7 | `<<` `>>` | Left |
-| 8 | `<` `>` `<=` `>=` `lt` `gt` `le` `ge` | Left |
-| 9 | `==` `!=` `<=>` `eq` `ne` | Left |
+| 8 | `<` `>` `<=` `>=` `lt` `gt` `le` `ge` | Chained: `1 < $x < 9` |
+| 9 | `==` `!=` `eq` `ne` (chained), `<=>` `cmp` (none) | see left |
 | 10 | `&` | Left |
 | 11 | `|` `^` | Left |
 | 12 | `&&` | Left |
@@ -1919,7 +1919,9 @@ func to_str(scalar $self) str {
 
 1. Left operand checked first — if blessed with the operator overloaded, called with `$reversed = 0`
 2. Right operand checked second — called with `$reversed = 1`
-3. If neither operand is overloaded, default behavior applies
+3. If neither operand has the operator: when the object's class defines `""`, `0+` or `bool`, the operator works on that value. A class with none of these throws `Operation "*": no method found, ...` (as in Perl), unless it says `"fallback" => 1`; then the operator works on the object's address or text
+
+`$x += y` uses `"+"`. An operator name that cannot be overloaded, such as `"+="`, is a compile error.
 
 #### 16.7.5 Zero Overhead
 

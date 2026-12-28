@@ -1,4 +1,4 @@
-# EXPECT: u=1|h=2,yes|r=1|a=1|other=0|caught=1|q=0
+# EXPECT: u=1|h=2,yes|r=1|a=1|other=x|caught=1|q=q
 # Audit 20 R4-2: push/unshift/splice through @{...} autovivify the target
 # (undef variable, missing hash/array element) like Perl, and a non-array
 # target throws instead of filling the shared static empty array that every
@@ -19,12 +19,12 @@ func main() int {
     push(@{$aoa[2]}, "z");
     push(@o, "a=" . scalar(@{$aoa[2]}));
     my $other = "x";
-    push(@o, "other=" . scalar(@$other));
+    push(@o, "other=" . $other);
     my int $caught = 0;
     try { push(@$other, 1); } catch ($e) { $caught = 1; }
     push(@o, "caught=" . $caught);
     my $q = "q";
-    push(@o, "q=" . scalar(@$q));
+    push(@o, "q=" . $q);
     say(join("|", @o));
     return 0;
 }

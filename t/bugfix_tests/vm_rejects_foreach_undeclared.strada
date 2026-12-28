@@ -1,0 +1,4 @@
+# COMPILE-ERROR: $q1
+# VM-COMPILE-ERROR: $q1
+# Only one of the backends reported this.
+func main() int { my @x = (1); foreach $q1 (@x) { say(1); } return 0; }

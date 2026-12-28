@@ -38,6 +38,8 @@ func semantic_error(scalar $ctx, str $msg, int $line) void {
     if ($ctx->{"types_only"} == 1 && $ctx->{"in_type_diag"} != 1) { return; }
     my str $fname = $ctx->{"cur_file"};
     my str $full = "";
+    # a node without a line of its own: the statement it is in
+    if ($line <= 0 && is_valid_node($ctx->{"current_func"}) == 1) { $line = $ctx->{"cur_stmt_line"} + 0; }
     if (length($fname) > 0 && $line > 0) {
         # Append the offending source line (no caret — AST nodes carry a
         # line but no column). Errors only; warnings stay single-line.
@@ -315,6 +317,7 @@ func scope_check_unused(scalar $ctx, scalar $scope) void {
             if (length($wname) > 2 && substr($wname, 1, 1) eq ":") {
                 $wname = substr($wname, 2, length($wname) - 2);
             }
+            if (index($wname, "__und") == 0) { next; }
             semantic_warn($ctx, "unused variable '" . $info->{"sigil"} . $wname . "'", $info->{"line"});
         }
     }
@@ -712,6 +715,7 @@ func get_builtins() scalar {
     $b{"strada_dl_close_raw"} = 1;       # Internal: close library
     $b{"strada_dl_call_export_info"} = 1; # Internal: call export info function
     $b{"strada_read_meta_section"} = 1;
+    $b{"strada_regex_error"} = 1;    # Internal: why a constant pattern does not compile
     $b{"strada_file_mtime_ns"} = 1;  # Internal: file mtime in ns (artifact freshness)  # Internal: read .strada_meta ELF section (no dlopen)
     $b{"strada_call_named_guarded"} = 1; # Internal: dlsym self + call under try frame (parse recovery)
     $b{"sys::dl_sym"} = 1;
@@ -1345,11 +1349,39 @@ func sem_alloc_local_cname(scalar $ctx, scalar $scope, str $name, scalar $init) 
     return "";
 }
 
+# A file-level `my` / const is a C global of its own name, so it must not
+# be the name of one of the program's functions, nor one the C headers,
+# the runtime or the compiler itself declare. $fnames: the C names of the
+# functions. A name a __C__ block uses is changed only when it cannot
+# compile as it is.
+func sem_file_name_taken(scalar $ast, scalar $fnames, str $name) int {
+    if (($fnames->{$name} + 0) == 1) { return 1; }
+    if ($name ne "main" && $name ne "NULL" && $name ne "unix" && $name ne "linux" && index(lc($name), "strada") != 0 && c_ident_reserved($name) == 0) { return 0; }
+    my scalar $cbl = $ast->{"c_blocks"};
+    my int $cn = $ast->{"c_block_count"} + 0;
+    my int $ci = 0;
+    while ($ci < $cn) {
+        if (index("" . $cbl->[$ci], $name) >= 0) { return 0; }
+        $ci = $ci + 1;
+    }
+    return 1;
+}
+
 # Register global variables in the global scope
 func register_globals(scalar $ctx, scalar $ast) void {
     my int $global_count = $ast->{"global_count"};
     if ($global_count == 0) {
         return;
+    }
+    my hash %fnames = ();
+    my scalar $rg_funcs = $ast->{"functions"};
+    my int $rg_n = $ast->{"function_count"} + 0;
+    my int $rg_i = 0;
+    while ($rg_i < $rg_n) {
+        my str $rg_nm = "" . $rg_funcs->[$rg_i]->{"name"};
+        if (index($rg_nm, "::") >= 0) { $rg_nm = parser_c_pkg($rg_nm); }
+        $fnames{$rg_nm} = 1;
+        $rg_i = $rg_i + 1;
     }
 
     my scalar $globals = $ast->{"globals"};
@@ -1407,6 +1439,9 @@ func register_globals(scalar $ctx, scalar $ast) void {
             next;
         }
 
+        if ($gvar_type != NODE_OUR_DECL() && sem_file_name_taken($ast, \%fnames, $name) == 1) {
+            $gvar->{"name"} = $name . "__fv";
+        }
         scope_add_var($scope, $name, $sigil, $var_type, $line);
         my scalar $ginfo = $root_vars->{$name};
         $ginfo->{"is_global"} = 1;
@@ -1445,6 +1480,10 @@ func resolve_global_decl_node(scalar $ctx, scalar $info, str $name, int $ref_lin
 
     my scalar $best_node = 0;
     my int $best_line = -1;
+    # the place in the file, when both sides have one: two declarations on
+    # one line are told apart (a line is all the others know)
+    my int $fpos = 0;
+    if (is_valid_node($fn) == 1) { $fpos = $fn->{"tpos"} + 0; }
     my scalar $pkg_our_node = 0;
     my scalar $file_fallback_node = 0;
     my int $i = 0;
@@ -1476,7 +1515,13 @@ func resolve_global_decl_node(scalar $ctx, scalar $info, str $name, int $ref_lin
             }
             if ($eligible == 1 && sem_file_key($d) eq $fkey && $fline > 0) {
                 my int $dl = ast_get_line($d);
-                if ($dl < $fline && $dl > $best_line) {
+                my int $fl2 = $fline;
+                if ($fpos > 0 && $d->{"tpos"} > 0 && ($dl == $fline || $dl == ast_get_line($fn))) {
+                    # same line: before the reference unless it stands after the function
+                    $fl2 = $dl;
+                    if ($d->{"tpos"} < $fpos) { $fl2 = $dl + 1; }
+                }
+                if ($dl < $fl2 && $dl >= $best_line) {
                     $best_line = $dl;
                     $best_node = $d;
                 }
@@ -1486,6 +1531,9 @@ func resolve_global_decl_node(scalar $ctx, scalar $info, str $name, int $ref_lin
     }
     if (is_valid_node($best_node) == 1) { return $best_node; }
     if (is_valid_node($pkg_our_node) == 1) { return $pkg_our_node; }
+    # `my $x = $y; my $y = 2;`: not declared yet where it is read (Perl)
+    if (is_valid_node($fn) == 0 && ($ctx->{"ginit_pos"} + 0) > 0 && is_valid_node($file_fallback_node) == 1
+        && $file_fallback_node->{"tpos"} > $ctx->{"ginit_pos"}) { return 0; }
     if (is_valid_node($file_fallback_node) == 1) { return $file_fallback_node; }
     return 0;
 }
@@ -1498,6 +1546,18 @@ func resolve_shadowed_global(scalar $ctx, scalar $info, str $name, int $ref_line
         return "" . $d->{"name"};
     }
     return $name;
+}
+
+# The constant package $pkg declares, among the declarations of a name.
+func sem_const_of_pkg(scalar $decls, str $pkg) scalar {
+    my int $i = 0;
+    my int $n = size($decls);
+    while ($i < $n) {
+        my scalar $d = $decls->[$i];
+        if ($d->{"type"} == NODE_CONST_DECL() && ("" . $d->{"package"}) eq $pkg) { return $d; }
+        $i = $i + 1;
+    }
+    return 0;
 }
 
 func sem_resolve_vinfo_cname(scalar $ctx, scalar $vinfo, str $orig_name, int $line, str $sigil) str {
@@ -1558,12 +1618,43 @@ func stage0_is_float(int $t) int {
 # stage0_types_compatible, plus the strict rule: a fractional value does not
 # silently become an integer (write int(...)). int -> num stays implicit.
 func sem_types_ok(scalar $ctx, int $expected, int $actual) int {
+    if ($actual > 9000) { return 0; }
     if (stage0_types_compatible($expected, $actual) == 0) { return 0; }
     if ($ctx->{"strict_err"} == 1 && stage0_is_numeric($expected) == 1
         && stage0_is_float($expected) == 0 && stage0_is_float($actual) == 1) {
         return 0;
     }
     return 1;
+}
+
+# The type of a value for a place declared $want: the first branch of a
+# `?:` that does not fit, a [...] / {...} literal or anonymous function as
+# the reference it is (9001 ...), else its static type.
+func sem_value_type(scalar $ctx, int $want, scalar $node) int {
+    if (is_valid_node($node) == 0) { return stage0_expr_type($ctx, $node); }
+    my int $t = $node->{"type"};
+    if ($t == NODE_TERNARY()) {
+        my int $a = sem_value_type($ctx, $want, $node->{"true_expr"});
+        if (sem_types_ok($ctx, $want, $a) == 0) { return $a; }
+        my int $b = sem_value_type($ctx, $want, $node->{"false_expr"});
+        if (sem_types_ok($ctx, $want, $b) == 0) { return $b; }
+        return stage0_expr_type($ctx, $node);
+    }
+    if ($want == TYPE_INT() || $want == TYPE_NUM() || $want == TYPE_STR()) {
+        if ($t == NODE_ANON_ARRAY() && ($node->{"is_list"} + 0) == 0) { return 9001; }
+        if ($t == NODE_ANON_HASH() && ($node->{"is_empty_list"} + 0) == 0) { return 9002; }
+        if ($t == NODE_ANON_FUNC()) { return 9003; }
+    }
+    return stage0_expr_type($ctx, $node);
+}
+
+# The plain values of a list literal against a type each (declared list
+# assignment, foreach over a literal list). Stops at the first item that
+# may stand for more than one value.
+func sem_list_literal(scalar $node) int {
+    if (is_valid_node($node) == 0) { return 0; }
+    if ($node->{"type"} == NODE_ANON_ARRAY() && ($node->{"is_list"} + 0) == 1) { return 1; }
+    return 0;
 }
 
 # Per-function / per-declaration switch for the type checks.
@@ -2100,7 +2191,7 @@ func sem_check_elem_value(scalar $ctx, int $etype, scalar $val, str $cname, str 
             return;
         }
     }
-    my int $atype = stage0_expr_type($ctx, $val);
+    my int $atype = sem_value_type($ctx, $etype, $val);
     if ($atype == TYPE_ARRAY() || $atype == TYPE_HASH()) { return; }
     my str $dest_cls = sem_et_class($ctx, $etype);
     if (length($dest_cls) > 0) {
@@ -2721,7 +2812,7 @@ func sem_check_method_args(scalar $ctx, str $fk, str $mname, scalar $args, int $
         if (($mparam->{"is_variadic"} + 0) == 1) { return; }
         if (("" . $mparam->{"sigil"}) eq "$" && sem_node_one_value($ctx, $args->[$ai], 0) == 1) {
             my int $ptype = $mparam->{"param_type"};
-            my int $atype = stage0_expr_type($ctx, $args->[$ai]);
+            my int $atype = sem_value_type($ctx, $ptype, $args->[$ai]);
             if (sem_types_ok($ctx, $ptype, $atype) == 0) {
                 my int $argno = $ai + 1;
                 sem_type_diag($ctx, "argument " . $argno . " to '" . $fn_info->{"package"} . "::" . $mname
@@ -2959,6 +3050,20 @@ func analyze_regex_interp(scalar $ctx, str $pattern, int $line) str {
 # integer or a $variable (anything else stays a character class, Perl's
 # heuristic). Returns the length of the element text after `$name` (0 = not
 # an element) and appends the parsed, analyzed node to $node->{"rx_elems"}.
+func regex_interp_add(scalar $ctx, str $src, int $line, scalar $node, int $n) int {
+    my array @toks_list = lex_tokenize($src);
+    my scalar $toks = \@toks_list;
+    my scalar $ep = parser_new($toks);
+    my scalar $enode = parse_expression($ep);
+    if (!parser_check($ep, "EOF")) { return 0; }
+    my int $et = $enode->{"type"} + 0;
+    if ($et != NODE_HASH_ACCESS() && $et != NODE_SUBSCRIPT() && $et != NODE_DEREF_HASH() && $et != NODE_DEREF_ARRAY()) { return 0; }
+    ast_set_line($enode, $line);
+    analyze_expression($ctx, $enode);
+    if (!$node->{"rx_elems"}) { $node->{"rx_elems"} = []; }
+    push($node->{"rx_elems"}, $enode);
+    return $n;
+}
 func regex_interp_elem(scalar $ctx, str $pattern, int $i, str $varname, int $line, scalar $node) int {
     if (!$node) { return 0; }
     my int $len = length($pattern);
@@ -2966,6 +3071,21 @@ func regex_interp_elem(scalar $ctx, str $pattern, int $i, str $varname, int $lin
     my str $open = substr($pattern, $i, 1);
     my str $close = "";
     my str $sig = "";
+    my int $rsl = rx_subs_len($pattern, $i);
+    if ($rsl > 0 && $node->{"rx_src"}) {
+        # $r->{k}, $h{a}{b} (rx_note_elems)
+        my scalar $rxs = $node->{"rx_src"}->{chr(36) . $varname . substr($pattern, $i, $rsl)};
+        my str $rsg = "$";
+        if ($open eq "{") { $rsg = "%"; }
+        if ($open eq "[") { $rsg = "@"; }
+        my scalar $rlk0 = scope_lookup_var_sigil($ctx->{"scope"}, $varname, $rsg);
+        if ($rxs && $rlk0->{"found"}) {
+            analyze_expression($ctx, $rxs);
+            if (!$node->{"rx_elems"}) { $node->{"rx_elems"} = []; }
+            push($node->{"rx_elems"}, $rxs);
+            return $rsl;
+        }
+    }
     if ($open eq "{") { $close = "}"; $sig = "%"; }
     elsif ($open eq "[") { $close = "]"; $sig = "@"; }
     else { return 0; }
@@ -3010,19 +3130,7 @@ func regex_interp_elem(scalar $ctx, str $pattern, int $i, str $varname, int $lin
         }
         if ($ok == 0) { return 0; }
     }
-    my str $src = chr(36) . $varname . substr($pattern, $i, $end - $i + 1);
-    my array @toks_list = lex_tokenize($src);
-    my scalar $toks = \@toks_list;
-    my scalar $ep = parser_new($toks);
-    my scalar $enode = parse_expression($ep);
-    if (!parser_check($ep, "EOF")) { return 0; }
-    my int $et = $enode->{"type"} + 0;
-    if ($et != NODE_HASH_ACCESS() && $et != NODE_SUBSCRIPT()) { return 0; }
-    ast_set_line($enode, $line);
-    analyze_expression($ctx, $enode);
-    if (!$node->{"rx_elems"}) { $node->{"rx_elems"} = []; }
-    push($node->{"rx_elems"}, $enode);
-    return $end - $i + 1;
+    return regex_interp_add($ctx, chr(36) . $varname . substr($pattern, $i, $end - $i + 1), $line, $node, $end - $i + 1);
 }
 
 func analyze_regex_interp_n(scalar $ctx, str $pattern, int $line, scalar $rx_node) str {
@@ -3325,6 +3433,53 @@ func sem_strong_copy_walk(scalar $n, scalar $seen) void {
     }
 }
 
+func sem_tied_item(scalar $list, int $from, int $count) void {
+    my int $ti_i = $from;
+    while ($ti_i < $count) {
+        my scalar $ti_e = $list->[$ti_i];
+        if (is_valid_node($ti_e) == 1 && $ti_e->{"type"} == NODE_VARIABLE() && ("" . $ti_e->{"sigil"}) eq "$") {
+            $list->[$ti_i] = sem_strong_copy_wrap($ti_e);
+        }
+        $ti_i = $ti_i + 1;
+    }
+}
+
+func sem_tied_item_walk(scalar $n, scalar $seen) void {
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $len = size($n);
+        for (my int $i = 0; $i < $len; $i = $i + 1) {
+            my scalar $e = $n->[$i];
+            if (length(reftype($e)) > 0) { sem_tied_item_walk($e, $seen); }
+        }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    my str $id = "" . $n;
+    if (exists($seen->{$id})) { return; }
+    $seen->{$id} = 1;
+    if (exists($n->{"type"})) {
+        my int $t = $n->{"type"} + 0;
+        # (the items of a foreach list are aliases)
+        if ($t == NODE_FOREACH_STMT()) {
+            my scalar $fe_a = $n->{"array"};
+            if (is_valid_node($fe_a) == 1 && $fe_a->{"type"} == NODE_ANON_ARRAY()) { $fe_a->{"fe_items"} = 1; }
+        }
+        if ($t == NODE_ANON_ARRAY() && !$n->{"fe_items"}) { sem_tied_item($n->{"elements"}, 0, $n->{"element_count"} + 0); }
+        if ($t == NODE_ANON_HASH()) { sem_tied_item($n->{"values"}, 0, $n->{"pair_count"} + 0); }
+        if ($t == NODE_CALL() && (("" . $n->{"name"}) eq "push" || ("" . $n->{"name"}) eq "unshift")) {
+            sem_tied_item($n->{"args"}, 1, $n->{"arg_count"} + 0);
+        }
+        if ($t == NODE_CALL() && ("" . $n->{"name"}) eq "splice") {
+            sem_tied_item($n->{"args"}, 3, $n->{"arg_count"} + 0);
+        }
+    }
+    foreach my str $k (keys(%{$n})) {
+        my scalar $v = $n->{$k};
+        if (length(reftype($v)) > 0) { sem_tied_item_walk($v, $seen); }
+    }
+}
+
 # Split out of analyze_expression (keeps gcc's memory per function down).
 func analyze_expression_anon_func(scalar $ctx, scalar $expr, int $line) void {
     my scalar $af_saved_func = $ctx->{"current_func"};
@@ -3443,6 +3598,7 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
     if (($name eq "sys::qr_new" || $name eq "core::qr_new") && $arg_count >= 1) {
         my scalar $qr_arg = $args->[0];
         if ($qr_arg->{"type"} == NODE_STR_LITERAL() && $qr_arg->{"is_regex"}) {
+            $qr_arg->{"rx_done"} = 1;
             $qr_arg->{"value"} = analyze_regex_interp_n($ctx, "" . $qr_arg->{"value"}, $line, $qr_arg);
         }
     }
@@ -3911,7 +4067,7 @@ func analyze_expression_call(scalar $ctx, scalar $expr, int $line) void {
             if ($in_range == 1 && $psigil eq "$" && $cparam->{"is_variadic"} != 1) {
                 if ($this_single == 1) {
                     my int $ptype = $cparam->{"param_type"};
-                    my int $atype = stage0_expr_type($ctx, $args->[$i]);
+                    my int $atype = sem_value_type($ctx, $ptype, $args->[$i]);
                     if (sem_types_ok($ctx, $ptype, $atype) == 0) {
                         my int $argno = $i + 1;
                         sem_type_diag($ctx, "argument " . $argno . " to '" . $name
@@ -4028,6 +4184,30 @@ func analyze_expression_assign(scalar $ctx, scalar $expr) void {
     if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
         sem_check_elem_assign($ctx, $expr);
     }
+    # `$MAX = 6` with `const int MAX`: the constant by its variable form
+    if ($expr->{"target"}->{"type"} == NODE_VARIABLE() && ("" . $expr->{"target"}->{"sigil"}) eq "$") {
+        my str $kc_n = "" . $expr->{"target"}->{"orig_name"};
+        if (length($kc_n) == 0) { $kc_n = "" . $expr->{"target"}->{"name"}; }
+        my scalar $kc_l = scope_lookup_var_sigil($ctx->{"scope"}, $kc_n, "$");
+        if ($kc_l->{"found"} == 1 && $kc_l->{"info"}->{"is_global"} == 1 && defined($kc_l->{"info"}->{"decls"})) {
+            my scalar $kc_d = resolve_global_decl_node($ctx, $kc_l->{"info"}, $kc_n, ast_get_line($expr->{"target"}), "$");
+            if (is_valid_node($kc_d) == 1 && $kc_d->{"type"} == NODE_CONST_DECL()) {
+                semantic_error($ctx, "cannot assign to the constant '" . $kc_n . "'", ast_get_line($expr->{"target"}));
+            }
+        }
+    }
+    if ($ctx->{"strict_types"} == 1 && ($expr->{"op"} eq ".=" || $expr->{"op"} eq "x=")) {
+        # a string operator on a place declared int or num
+        my int $cat_t = stage0_expr_type($ctx, $expr->{"target"});
+        if ($cat_t == TYPE_INT() || $cat_t == TYPE_NUM()) {
+            my int $cat_line = ast_get_line($expr);
+            if ($cat_line == 0) { $cat_line = ast_get_line($expr->{"target"}); }
+            if ($cat_line == 0) { $cat_line = $ctx->{"cur_stmt_line"} + 0; }
+            my str $cat_what = "an element";
+            if ($expr->{"target"}->{"type"} == NODE_VARIABLE()) { $cat_what = "'" . sem_var_display_name($expr->{"target"}) . "'"; }
+            sem_type_diag($ctx, "'" . $expr->{"op"} . "' makes a str value, and " . $cat_what . " is declared " . ast_data_type_name($cat_t), $cat_line);
+        }
+    }
     # Stage-0 type check: plain `=` to a declared scalar variable.
     # Compound ops (+=, .=, ...) keep their own operand semantics.
     if ($ctx->{"strict_types"} == 1 && $expr->{"op"} eq "=") {
@@ -4040,7 +4220,7 @@ func analyze_expression_assign(scalar $ctx, scalar $expr) void {
                 my scalar $lk = scope_lookup_var_sigil($ctx->{"scope"}, $t_orig, "$");
                 if ($lk->{"found"} == 1) {
                     my int $dtype = sem_scalar_decl_type($ctx, $lk->{"info"}, $t_orig, ast_get_line($tgt));
-                    my int $atype = stage0_expr_type($ctx, $expr->{"value"});
+                    my int $atype = sem_value_type($ctx, $dtype, $expr->{"value"});
                     if (sem_types_ok($ctx, $dtype, $atype) == 0) {
                         # Assign nodes don't always carry a line — fall
                         # back to the target, then the value expression.
@@ -4134,6 +4314,14 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
     }
     my int $node_type = $expr->{"type"};
     my int $line = ast_get_line($expr);
+    if ($node_type == NODE_STR_LITERAL()) {
+        # split(/$sep/, ...): a pattern's variables
+        if ($expr->{"is_regex"} && !$expr->{"rx_done"}) {
+            $expr->{"rx_done"} = 1;
+            $expr->{"value"} = analyze_regex_interp_n($ctx, "" . $expr->{"value"}, $line, $expr);
+        }
+        return;
+    }
 
     # Variable reference
     if ($node_type == NODE_VARIABLE()) {
@@ -4146,25 +4334,19 @@ func analyze_expression(scalar $ctx, scalar $expr) void {
         } else {
             scope_mark_used_sigil($ctx->{"scope"}, $name, $sigil);
             $expr->{"orig_name"} = $name;
+            my scalar $cp_decl = 0;
+            if (length("" . $expr->{"const_pkg"}) > 0 && defined($lookup_result->{"info"}->{"decls"})) {
+                $cp_decl = sem_const_of_pkg($lookup_result->{"info"}->{"decls"}, "" . $expr->{"const_pkg"});
+            }
+            if (is_valid_node($cp_decl) == 1) {
+                # Pkg::CONST is that package's, also one of a `use`d module
+                $expr->{"name"} = "" . $cp_decl->{"name"};
+                return;
+            }
             $expr->{"name"} = sem_resolve_vinfo_cname($ctx, $lookup_result->{"info"}, $name, $line, $sigil);
             # a file-level or `our` variable declared `int` (bit_typed)
             if ($sigil eq "$" && $lookup_result->{"info"}->{"is_global"} == 1) {
                 if (sem_scalar_decl_type($ctx, $lookup_result->{"info"}, $name, $line) == TYPE_INT()) { $expr->{"g_int"} = 1; }
-            }
-            # Pkg::CONST names that package's declaration (same-named consts
-            # in several packages are separate C globals)
-            my str $cpk = "" . $expr->{"const_pkg"};
-            my scalar $cdecls = $lookup_result->{"info"}->{"decls"};
-            if (length($cpk) > 0 && defined($cdecls)) {
-                my int $cdi = 0;
-                while ($cdi < size(@{$cdecls})) {
-                    my scalar $cd = $cdecls->[$cdi];
-                    if ($cd->{"type"} == NODE_CONST_DECL() && ("" . $cd->{"package"}) eq $cpk) {
-                        $expr->{"name"} = "" . $cd->{"name"};
-                        last;
-                    }
-                    $cdi = $cdi + 1;
-                }
             }
         }
         return;
@@ -4594,8 +4776,7 @@ func scope_check_param_redecl(scalar $ctx, scalar $current_scope, str $name, str
         my scalar $pvars = $parent_scope->{"vars"};
         if (exists($pvars->{$name})) {
             my scalar $prev_info = $pvars->{$name};
-            my int $prev_line = $prev_info->{"line"};
-            semantic_error($ctx, $kind . " '" . $sigil . $name . "' redeclares parameter '" . $prev_info->{"sigil"} . $name . "' (declared at line " . $prev_line . ")", $line);
+            semantic_error($ctx, $kind . " '" . $sigil . $name . "' redeclares parameter '" . $prev_info->{"sigil"} . $name . "'", $line);
         }
     }
 }
@@ -4730,7 +4911,7 @@ func analyze_statement_var_decl(scalar $ctx, scalar $stmt, int $line) void {
         # Stage-0 type check (scalar declarations only — array/hash
         # initializers are flattening lists with their own semantics).
         if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
-            my int $atype = stage0_expr_type($ctx, $init_expr);
+            my int $atype = sem_value_type($ctx, $var_type, $init_expr);
             if (sem_types_ok($ctx, $var_type, $atype) == 0) {
                 sem_type_diag($ctx, "initializing '" . $sigil . $name . "' (declared "
                     . ast_data_type_name($var_type) . ") with a "
@@ -4786,7 +4967,7 @@ func analyze_statement_our_decl(scalar $ctx, scalar $stmt, int $line) void {
     if (is_valid_node($init_expr) == 1) {
         analyze_expression($ctx, $init_expr);
         if ($ctx->{"strict_types"} == 1 && $sigil eq "$") {
-            my int $our_atype = stage0_expr_type($ctx, $init_expr);
+            my int $our_atype = sem_value_type($ctx, $var_type, $init_expr);
             if (sem_types_ok($ctx, $var_type, $our_atype) == 0) {
                 sem_type_diag($ctx, "initializing '$" . $name . "' (declared "
                     . ast_data_type_name($var_type) . ") with a "
@@ -5007,7 +5188,7 @@ func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
             if ($rrt != TYPE_ARRAY() && $rrt != TYPE_HASH() && $rrt != TYPE_DYNAMIC() && $rrt != TYPE_VOID()) {
                 # not in an anonymous function (as the VM): its caller's
                 # context decides what `return reverse(LIST)` gives
-                if ($rcur->{"type"} != NODE_ANON_FUNC() && ($stmt->{"ret_form"} + 0) != 2 && ($stmt->{"ret_form"} + 0) != 9) { sem_rev_scalar($ret_val); }
+                if ($rcur->{"type"} != NODE_ANON_FUNC() && ($stmt->{"ret_form"} + 0) != 2 && ($stmt->{"ret_form"} + 0) != 9 && ($stmt->{"ret_form"} + 0) != 11) { sem_rev_scalar($ret_val); }
                 # return C ? X : (): the `()` branch is undef, as a bare
                 # `return ()` is here; in an int/num function an array
                 # branch is its count, as a bare `return @a` is.
@@ -5032,7 +5213,7 @@ func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
                 semantic_error($ctx, "cannot return a value from void function '" . $cur->{"name"} . "'", $line);
             } elsif ($ctx->{"strict_types"} == 1 && $rtype != TYPE_DYNAMIC()) {
                 # Stage-0 type check: returned value vs declared return type.
-                my int $atype = stage0_expr_type($ctx, $ret_val);
+                my int $atype = sem_value_type($ctx, $rtype, $ret_val);
                 if (sem_types_ok($ctx, $rtype, $atype) == 0) {
                     sem_type_diag($ctx, "returning a " . ast_data_type_name($atype)
                         . " value from '" . sem_fn_display("" . $cur->{"package"}, "" . $cur->{"name"}) . "' (declared to return "
@@ -5058,6 +5239,24 @@ func analyze_statement_return_stmt(scalar $ctx, scalar $stmt, int $line) void {
 }
 
 # Split out of analyze_statement (keeps gcc's memory per function down).
+func sem_vinfo_decl(scalar $ctx, scalar $info, str $name, int $line) scalar {
+    if ($info->{"is_global"} == 1 && defined($info->{"decls"})) { return resolve_global_decl_node($ctx, $info, $name, $line, "$"); }
+    return 0;
+}
+func sem_vinfo_is_our(scalar $ctx, scalar $info, str $name, int $line) int {
+    my scalar $d = sem_vinfo_decl($ctx, $info, $name, $line);
+    if (is_valid_node($d) == 1) {
+        if ($d->{"type"} == NODE_OUR_DECL()) { return 1; }
+        return 0;
+    }
+    if ($info->{"is_our"} == 1) { return 1; }
+    return 0;
+}
+func sem_vinfo_type(scalar $ctx, scalar $info, str $name, int $line) int {
+    my scalar $d = sem_vinfo_decl($ctx, $info, $name, $line);
+    if (is_valid_node($d) == 1) { return $d->{"var_type"} + 0; }
+    return $info->{"type"} + 0;
+}
 func analyze_statement_foreach_stmt(scalar $ctx, scalar $stmt, int $line) void {
     # foreach (C ? LIST : LIST): the chosen branch's elements; a scalar
     # branch is one item (it iterated zero times).
@@ -5078,6 +5277,21 @@ func analyze_statement_foreach_stmt(scalar $ctx, scalar $stmt, int $line) void {
         $stmt->{"var_name"} = "_";
         $fe_decl = 0;
     }
+    if (is_valid_node($fe_decl) == 0 && "" . $stmt->{"var_name"} ne "_") {
+        # An existing `my` variable: the loop has one of its own (Perl), so
+        # the old value is back however the loop is left. A package's
+        # variable is localized (fe_our).
+        my str $fe_xn = "" . $stmt->{"var_name"};
+        my scalar $fe_xl = scope_lookup_var_sigil($ctx->{"scope"}, $fe_xn, "$");
+        if ($fe_xl->{"found"} == 1) {
+            if (sem_vinfo_is_our($ctx, $fe_xl->{"info"}, $fe_xn, $line) == 1) { $stmt->{"fe_our"} = 1; }
+            else {
+                scope_mark_used_sigil($ctx->{"scope"}, $fe_xn, "$");
+                $fe_decl = ast_new_var_decl($fe_xn, sem_vinfo_type($ctx, $fe_xl->{"info"}, $fe_xn, $line), "$");
+                $stmt->{"var_decl"} = $fe_decl;
+            }
+        }
+    }
     if (is_valid_node($fe_decl) == 1) {
         my str $fe_vname = $fe_decl->{"name"};
         my str $fe_sigil = $fe_decl->{"sigil"};
@@ -5085,6 +5299,21 @@ func analyze_statement_foreach_stmt(scalar $ctx, scalar $stmt, int $line) void {
         my str $fe_calias = sem_alloc_local_cname($ctx, $ctx->{"scope"}, $fe_vname, 0);
         scope_add_var($ctx->{"scope"}, $fe_vname, $fe_sigil, $fe_vtype, $line);
         scope_mark_used_sigil($ctx->{"scope"}, $fe_vname, $fe_sigil);
+        if ($ctx->{"strict_types"} == 1 && $fe_sigil eq "$" && sem_list_literal($stmt->{"array"}) == 1) {
+            my scalar $fl_el = $stmt->{"array"}->{"elements"};
+            my int $fl_n = $stmt->{"array"}->{"element_count"} + 0;
+            my int $fl_i = 0;
+            while ($fl_i < $fl_n) {
+                my int $fl_t = TYPE_SCALAR();
+                if (sem_node_one_value($ctx, $fl_el->[$fl_i], 1) == 1) { $fl_t = sem_value_type($ctx, $fe_vtype, $fl_el->[$fl_i]); }
+                if (sem_types_ok($ctx, $fe_vtype, $fl_t) == 0) {
+                    sem_type_diag($ctx, "loop variable '$" . $fe_vname . "' (declared " . ast_data_type_name($fe_vtype)
+                        . ") takes a " . ast_data_type_name($fl_t) . " value from the list", $line);
+                    last;
+                }
+                $fl_i = $fl_i + 1;
+            }
+        }
         if ($ctx->{"strict_types"} == 1) {
             my scalar $fe_src = $stmt->{"array"};
             if (is_valid_node($fe_src) == 1 && (($fe_src->{"type"} == NODE_VARIABLE() && ("" . $fe_src->{"sigil"}) eq "@") || $fe_src->{"type"} == NODE_CALL())) {
@@ -5130,6 +5359,21 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
     if ($line > 0) { $ctx->{"cur_stmt_line"} = $line; }
 
     # Variable declaration
+    if ($node_type == NODE_VAR_DECL() && $stmt->{"fe_exist"}) {
+        # `foreach $x (...)` over a list of references (al_foreach)
+        my str $xe_n = "" . $stmt->{"name"};
+        my scalar $xe_l = scope_lookup_var_sigil($ctx->{"scope"}, $xe_n, "$");
+        if ($xe_l->{"found"} == 0) {
+            semantic_error($ctx, "undefined variable '$" . $xe_n . "'", $line);
+        } elsif (sem_vinfo_is_our($ctx, $xe_l->{"info"}, $xe_n, $line) == 1) {
+            $stmt->{"type"} = NODE_LOCAL_DECL();
+            $node_type = NODE_LOCAL_DECL();
+        } else {
+            scope_mark_used_sigil($ctx->{"scope"}, $xe_n, "$");
+            $stmt->{"var_type"} = sem_vinfo_type($ctx, $xe_l->{"info"}, $xe_n, $line);
+        }
+        $stmt->{"fe_exist"} = 0;
+    }
     if ($node_type == NODE_VAR_DECL()) {
         analyze_statement_var_decl($ctx, $stmt, $line);
         return;
@@ -5188,6 +5432,23 @@ func analyze_statement(scalar $ctx, scalar $stmt) void {
     # Destructuring assignment: my ($a, $b, $c) = expr; or ($a, $b) = expr;
     if ($node_type == NODE_DESTRUCTURE()) {
         analyze_statement_destructure($ctx, $stmt, $line);
+        if ($ctx->{"strict_types"} == 1 && ($stmt->{"is_decl"} + 0) == 1 && sem_list_literal($stmt->{"init"}) == 1) {
+            my scalar $sd_el = $stmt->{"init"}->{"elements"};
+            my int $sd_n = $stmt->{"init"}->{"element_count"} + 0;
+            my int $sd_i = 0;
+            while ($sd_i < $sd_n && $sd_i < $stmt->{"var_count"}) {
+                my scalar $sd_v = $stmt->{"vars"}->[$sd_i];
+                if ("" . $sd_v->{"sigil"} ne "$" || sem_node_one_value($ctx, $sd_el->[$sd_i], 1) == 0) { last; }
+                my int $sd_t = sem_value_type($ctx, $sd_v->{"var_type"}, $sd_el->[$sd_i]);
+                if (sem_types_ok($ctx, $sd_v->{"var_type"}, $sd_t) == 0) {
+                    my str $sd_nm = "" . $sd_v->{"orig_name"};
+                    if (length($sd_nm) == 0) { $sd_nm = "" . $sd_v->{"name"}; }
+                    sem_type_diag($ctx, "initializing '$" . $sd_nm . "' (declared "
+                        . ast_data_type_name($sd_v->{"var_type"}) . ") with a " . ast_data_type_name($sd_t) . " value", $line);
+                }
+                $sd_i = $sd_i + 1;
+            }
+        }
         return;
     }
 
@@ -5391,6 +5652,7 @@ func analyze_block(scalar $ctx, scalar $block) void {
 func analyze_function(scalar $ctx, scalar $fn) void {
     # Set current function and package context
     $ctx->{"current_func"} = $fn;
+    $ctx->{"cur_stmt_line"} = ast_get_line($fn);
     my str $f_pkg = "" . $fn->{"package"};
     if (length($f_pkg) == 0) { $f_pkg = "main"; }
     $ctx->{"cur_pkg"} = $f_pkg;
@@ -5536,6 +5798,7 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
             if (length($gpkg) == 0) { $gpkg = "main"; }
             $ctx->{"cur_pkg"} = $gpkg;
             $ctx->{"cur_block_line"} = ast_get_line($gvar);
+            $ctx->{"ginit_pos"} = $gvar->{"tpos"} + 0;
             if (is_valid_node($gvar->{"initial_capacity"}) == 1) {
                 analyze_expression($ctx, $gvar->{"initial_capacity"});
             }
@@ -5543,7 +5806,7 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
                 analyze_expression($ctx, $gvar->{"init"});
                 if ($ctx->{"strict_types"} == 1 && ($gvar->{"type"} == NODE_VAR_DECL() || $gvar->{"type"} == NODE_OUR_DECL()) && $gvar->{"sigil"} eq "$") {
                     my int $gv_type = $gvar->{"var_type"};
-                    my int $ga_type = stage0_expr_type($ctx, $gvar->{"init"});
+                    my int $ga_type = sem_value_type($ctx, $gv_type, $gvar->{"init"});
                     if (sem_types_ok($ctx, $gv_type, $ga_type) == 0) {
                         my str $gv_oname = "" . $gvar->{"orig_name"};
                         if (length($gv_oname) == 0) { $gv_oname = "" . $gvar->{"name"}; }
@@ -5564,6 +5827,7 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
                 }
             }
             $ctx->{"cur_block_line"} = 0;
+            $ctx->{"ginit_pos"} = 0;
         }
     }
 
@@ -5641,6 +5905,12 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
     if ($ctx->{"uses_weaken"} == 1) {
         my hash %sc_seen = ();
         sem_strong_copy_walk($ast, \%sc_seen);
+    }
+    # A tied scalar as a list item, in [...] / {...} or pushed is read there
+    # (Perl); the list held the tied variable itself.
+    if ($ctx->{"uses_tie"} == 1) {
+        my hash %tc_seen = ();
+        sem_tied_item_walk($ast, \%tc_seen);
     }
 
     # Report every accumulated error (capped for readability) and fail the

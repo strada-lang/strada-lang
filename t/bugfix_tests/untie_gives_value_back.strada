@@ -1,0 +1,31 @@
+# EXPECT: 5 9 7 ab g8 1 K 8,9 8,9 2
+# A scalar holds the value last read or stored after untie (Perl), and a tied
+# array gets its own elements back; compiled list operations overwrote them
+package T;
+func TIESCALAR($c, $v) { return bless({ v => $v }, $c); }
+func FETCH($s) { return $s->{"v"}; }
+func STORE($s, $v) { $s->{"v"} = $v; }
+package TA;
+func TIEARRAY($c, ...@a) { return bless({ a => [@a] }, $c); }
+func FETCH($s, $i) { return $s->{"a"}->[$i]; }
+func STORE($s, $i, $v) { $s->{"a"}->[$i] = $v; }
+func FETCHSIZE($s) { return scalar(@{$s->{"a"}}); }
+func STORESIZE($s, $n) { }
+package main;
+our $glob = "g";
+func main() int {
+    my $a = 5; tie($a, "T", 1); untie($a); print($a);
+    my $b = 5; tie($b, "T", 9); my $t = $b; untie($b); print(" " . $b);
+    my $c; tie($c, "T", 1); $c = 7; untie($c); print(" " . $c);
+    my $d; tie($d, "T", 1); $d = "ab"; untie($d); print(" " . $d);
+    tie($main::glob, "T", 1); untie($main::glob); print(" " . $main::glob);
+    tie($main::glob, "T", 1); $main::glob = 8; untie($main::glob); print($main::glob);
+    my $e; tie($e, "T", 1); $e = [1]; untie($e); print(" " . $e->[0]);
+    my $f; tie($f, "T", 1); $f = bless({}, "K"); untie($f); print(" " . ref($f));
+    my @r = (8, 9); tie(@r, "TA", 1, 2, 3); my @rv = reverse(@r); my $j = join("", @r); untie(@r);
+    print(" " . join(",", @r));
+    my @q = (8, 9); tie(@q, "TA", 1, 2, 3); foreach my $i (@q) { $j = $i; } untie(@q);
+    print(" " . join(",", @q));
+    print(" " . scalar(@q) . "\n");
+    return 0;
+}

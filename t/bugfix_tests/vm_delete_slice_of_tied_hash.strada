@@ -1,0 +1,16 @@
+# EXPECT: a;p;2,1 1
+# VM: delete(@h{...}) on a tied hash did not call DELETE
+package TH;
+func TIEHASH($c) { return bless({ h => { a => 2, p => 1, z => 3 } }, $c); }
+func FETCH($s, $k) { return $s->{"h"}->{$k}; }
+func STORE($s, $k, $v) { $s->{"h"}->{$k} = $v; }
+func DELETE($s, $k) { print($k . ";"); return delete($s->{"h"}->{$k}); }
+func EXISTS($s, $k) { return exists($s->{"h"}->{$k}); }
+package main;
+func main() int {
+    my %h;
+    my $o = tie(%h, "TH");
+    my @d = delete(@h{"a", "p"});
+    print(join(",", @d) . " " . scalar(keys(%{$o->{"h"}})) . "\n");
+    return 0;
+}

@@ -1,0 +1,22 @@
+# EXPECT: undefined value|without a package|unblessed|1|0
+# VM: isa / can on undef, a number or a plain reference said 0; compiled code and Perl throw.
+package A;
+func new($c) { my %h = (); return bless(\%h, "A"); }
+func m($s) { return 1; }
+package main;
+func t($o, $m) {
+    my $r = "";
+    try { $r = $o->$m("A"); } catch ($e) {
+        if ($e =~ /(undefined value|without a package|unblessed)/) { $r = $1; } else { $r = $e; }
+    }
+    return $r;
+}
+func main() int {
+    my $u; my $o = A::new("A"); my @o = ();
+    try { $u->isa("A"); } catch ($e) { if ($e =~ /(undefined value)/) { push(@o, $1); } }
+    my $n = 5;
+    try { $n->can("m"); } catch ($e) { if ($e =~ /(without a package)/) { push(@o, $1); } else { push(@o, $e); } }
+    push(@o, t([1], "isa"), t($o, "isa"), $o->can("zz") ? 1 : 0);
+    say(join("|", @o));
+    return 0;
+}

@@ -24,7 +24,7 @@ func main() int {
     $h{$a} .= "x";
     if ($h{$a} ne "1x" || $h{$b} != 2) { say("FAIL compound assign"); $fail = 1; }
     $h{$a . "!"}{"deep"} = 5;
-    if ($h{$a . "!"}{"deep"} != 5 || exists($h{"Wile"}{"deep"})) { say("FAIL nested autoviv"); $fail = 1; }
+    if ($h{$a . "!"}{"deep"} != 5 || exists($h{"Wile!"})) { say("FAIL nested autoviv"); $fail = 1; }
     my scalar $gone = delete($h{$a});
     if ("" . $gone ne "1x" || exists($h{$a}) || !exists($h{$b})) { say("FAIL delete"); $fail = 1; }
 

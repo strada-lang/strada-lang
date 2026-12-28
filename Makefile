@@ -145,7 +145,10 @@ endif
 # it never needs optimization. The `quick` target uses this too. Forcing -O0 here
 # turns the ~3.5min -O2 gcc pass on the 60k-line monolith into ~35s, regardless of
 # whether DEV=1 is set. Strips any -O level already in CFLAGS, then appends -O0.
-FAST_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) -O0
+# The compiler looks at tree nodes of any kind: $n->{"type"} of a value that is
+# no node reads as undef there (user programs: an error).
+LENIENT = -DSTRADA_LENIENT_READS
+FAST_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) -O0 $(LENIENT)
 
 # Optimization level for the FINAL self-hosting compiler (stage 2 / ./stradac).
 # Default -O0 (2026-12-11). The compiler is now built from shards (see the
@@ -166,7 +169,7 @@ STRADAC_OPT ?= -O1
 # gcc collects its own garbage more often (same output, same time): -O1 on
 # Combined.c peaked at 4.4 GB without these, 2.5 GB with them. GCC-only.
 GCC_LOWMEM = $(if $(CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
-STRADAC_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)) $(GCC_LOWMEM)
+STRADAC_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT)) $(GCC_LOWMEM) $(LENIENT)
 
 # Compiler identity (stradac.id): a hash of what decides the compiler's
 # output (its source, the runtime header, the configure result). Module
@@ -202,7 +205,7 @@ HAVE_TCC := $(if $(shell command -v tcc 2>/dev/null),1,)
 # output above it names the prototype to add.
 define TCC_COMPILER
 @sed 's/^#include "strada_runtime\.h"/#include "strada_runtime_tcc.h"/' $(1) > $(1).tcc.c
-@if tcc -c $(1).tcc.c -I$(RUNTIME_DIR) -o $(1).tcc.o 2> $(1).tcc.log && \
+@if tcc $(LENIENT) -c $(1).tcc.c -I$(RUNTIME_DIR) -o $(1).tcc.o 2> $(1).tcc.log && \
     ! grep 'implicit declaration' $(1).tcc.log && \
     $(CC) -fno-lto -rdynamic -Wl,-z,noexecstack -o $(2) $(1).tcc.o $(RUNTIME_OBJ) $(LDFLAGS); then \
     rc=0; \
@@ -729,7 +732,7 @@ lib/Eval.strada: compiler/AST.strada compiler/Lexer.strada interpreter/Stubs.str
 
 lib/Eval.o: lib/Eval.strada stradac $(VM_RT_OBJ) $(VM_COMP_RT_OBJ)
 	@echo "Building Eval library (string eval)..."
-	./strada -M lib/Eval.strada
+	CC="$(CC) $(LENIENT)" ./strada -M lib/Eval.strada
 
 lib-eval: lib/Eval.o $(VM_RT_OBJ) $(VM_COMP_RT_OBJ)
 

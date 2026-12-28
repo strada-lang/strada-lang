@@ -625,27 +625,30 @@ static void test_r11_runtime(void) {
     strada_decref(fmt_eof2);
     strada_decref(val_one);
 
-    /* R11-RT6: strada_unpack '/' sign-extension for s>/s</l>/l< and size_t for N/Q */
-    StradaValue *up_sbe = strada_new_str_len("\xff\xfe" "ABCDE", 7);
-    StradaValue *ua1 = strada_unpack("s>/a*", up_sbe);
-    assert(ua1 && ua1->type == STRADA_ARRAY && ua1->value.av->size == 1);
-    StradaValue *u1e = strada_array_get(ua1->value.av, 0);
-    assert(u1e && u1e->type == STRADA_STR && u1e->value.pv[0] == '\0');
-    strada_decref(ua1); strada_decref(up_sbe);
-
-    StradaValue *up_sle = strada_new_str_len("\xfe\xff" "ABCDE", 7);
-    StradaValue *ua2 = strada_unpack("s</a*", up_sle);
-    assert(ua2 && ua2->type == STRADA_ARRAY && ua2->value.av->size == 1);
-    StradaValue *u2e = strada_array_get(ua2->value.av, 0);
-    assert(u2e && u2e->type == STRADA_STR && u2e->value.pv[0] == '\0');
-    strada_decref(ua2); strada_decref(up_sle);
-
-    StradaValue *up_lbe = strada_new_str_len("\xff\xff\xff\xfe" "ABCDE", 9);
-    StradaValue *ua3 = strada_unpack("l>/a*", up_lbe);
-    assert(ua3 && ua3->type == STRADA_ARRAY && ua3->value.av->size == 1);
-    StradaValue *u3e = strada_array_get_owned(ua3->value.av, 0);
-    assert(u3e && u3e->type == STRADA_STR && u3e->value.pv[0] == '\0');
-    strada_decref(u3e); strada_decref(ua3); strada_decref(up_lbe);
+    /* R11-RT6: strada_unpack '/' with a signed length: sign-extended, and a
+     * negative one is an error (Perl); size_t for N/Q */
+    {
+        static const struct { const char *fmt, *data; size_t n; } neg[] = {
+            { "s>/a*", "\xff\xfe" "ABCDE", 7 }, { "s</a*", "\xfe\xff" "ABCDE", 7 },
+            { "l>/a*", "\xff\xff\xff\xfe" "ABCDE", 9 },
+        };
+        for (size_t i = 0; i < sizeof(neg) / sizeof(neg[0]); i++) {
+            StradaValue *volatile nd = strada_new_str_len(neg[i].data, neg[i].n);
+            volatile int threw = 0;
+            if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+                strada_decref(strada_unpack(neg[i].fmt, nd));
+                STRADA_TRY_POP();
+            } else {
+                STRADA_TRY_POP();
+                StradaValue *ev = strada_get_exception();
+                threw = ev && ev->type == STRADA_STR && strcmp(ev->value.pv, "Negative '/' count in unpack") == 0;
+                strada_decref(ev);
+                strada_clear_exception();
+            }
+            assert(threw);
+            strada_decref(nd);
+        }
+    }
 
     StradaValue *up_n = strada_new_str_len("\x80\x00\x00\x01" "abc", 7);
     StradaValue *ua4 = strada_unpack("N/a*", up_n);

@@ -1,0 +1,77 @@
+# EXPECT: 41 of 41
+# uc / lc / ucfirst / lcfirst over the whole of Unicode, with the characters that
+# map to several (uc of the ligature U+FB01 is "FI") and title case.
+# Every expected value is Perl 5.38's. A failing case prints itself.
+
+our int $ok = 0;
+our int $n = 0;
+
+func sh(scalar $s) str {
+    if (!defined($s)) { return "undef"; }
+    my str $o = "";
+    my str $t = "" . $s;
+    for (my int $i = 0; $i < length($t); $i++) {
+        my int $c = ord(substr($t, $i, 1));
+        $o .= ($c < 33 || $c > 126) ? sprintf("{%x}", $c) : chr($c);
+    }
+    return $o;
+}
+
+func ck(str $want, scalar $f) void {
+    my str $got = "";
+    try {
+        my @r = $f->();
+        $got = join("|", map { sh($_); } @r);
+    } catch ($e) { $got = "!" . sh($e); }
+    $n++;
+    if ($got eq $want) { $ok++; }
+    else { say("case " . $n . ": got " . $got . ", want " . $want); }
+}
+
+func main() int {
+    my scalar $inf = 9 ** 9 ** 9;
+    my scalar $u = undef;
+    ck('{2bc}NBB{100}|{149}bb{101}|{2bc}NbB{100}|{149}bB{100}', func () { my $s = chr(329) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1c4}BB{100}|{1c6}bb{101}|{1c5}bB{100}|{1c6}bB{100}', func () { my $s = chr(452) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1c4}BB{100}|{1c6}bb{101}|{1c5}bB{100}|{1c6}bB{100}', func () { my $s = chr(453) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1c4}BB{100}|{1c6}bb{101}|{1c5}bB{100}|{1c6}bB{100}', func () { my $s = chr(454) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('J{30c}BB{100}|{1f0}bb{101}|J{30c}bB{100}|{1f0}bB{100}', func () { my $s = chr(496) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1f1}BB{100}|{1f3}bb{101}|{1f2}bB{100}|{1f3}bB{100}', func () { my $s = chr(497) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{399}{308}{301}BB{100}|{390}bb{101}|{399}{308}{301}bB{100}|{390}bB{100}', func () { my $s = chr(912) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{3a5}{308}{301}BB{100}|{3b0}bb{101}|{3a5}{308}{301}bB{100}|{3b0}bB{100}', func () { my $s = chr(944) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{535}{552}BB{100}|{587}bb{101}|{535}{582}bB{100}|{587}bB{100}', func () { my $s = chr(1415) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('H{331}BB{100}|{1e96}bb{101}|H{331}bB{100}|{1e96}bB{100}', func () { my $s = chr(7830) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1f08}{399}BB{100}|{1f80}bb{101}|{1f88}bB{100}|{1f80}bB{100}', func () { my $s = chr(8064) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1f08}{399}BB{100}|{1f80}bb{101}|{1f88}bB{100}|{1f80}bB{100}', func () { my $s = chr(8072) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{391}{399}BB{100}|{1fb3}bb{101}|{1fbc}bB{100}|{1fb3}bB{100}', func () { my $s = chr(8115) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{386}{399}BB{100}|{1fb4}bb{101}|{386}{345}bB{100}|{1fb4}bB{100}', func () { my $s = chr(8116) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{3a5}{308}{342}BB{100}|{1fe7}bb{101}|{3a5}{308}{342}bB{100}|{1fe7}bB{100}', func () { my $s = chr(8167) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('FIBB{100}|{fb01}bb{101}|FibB{100}|{fb01}bB{100}', func () { my $s = chr(64257) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('FFIBB{100}|{fb03}bb{101}|FfibB{100}|{fb03}bB{100}', func () { my $s = chr(64259) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{544}{546}BB{100}|{fb13}bb{101}|{544}{576}bB{100}|{fb13}bB{100}', func () { my $s = chr(64275) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{130}BB{100}|i{307}bb{101}|{130}bB{100}|i{307}bB{100}', func () { my $s = chr(304) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('IBB{100}|{131}bb{101}|IbB{100}|{131}bB{100}', func () { my $s = chr(305) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('SSBB{100}|{df}bb{101}|SsbB{100}|{df}bB{100}', func () { my $s = chr(223) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1e9e}BB{100}|{df}bb{101}|{1e9e}bB{100}|{df}bB{100}', func () { my $s = chr(7838) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{243}BB{100}|{180}bb{101}|{243}bB{100}|{180}bB{100}', func () { my $s = chr(384) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{243}BB{100}|{180}bb{101}|{243}bB{100}|{180}bB{100}', func () { my $s = chr(579) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{3a3}BB{100}|{3c2}bb{101}|{3a3}bB{100}|{3c2}bB{100}', func () { my $s = chr(962) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{3a3}BB{100}|{3c3}bb{101}|{3a3}bB{100}|{3c3}bB{100}', func () { my $s = chr(931) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{401}BB{100}|{451}bb{101}|{401}bB{100}|{451}bB{100}', func () { my $s = chr(1105) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{4d0}BB{100}|{4d1}bb{101}|{4d0}bB{100}|{4d1}bB{100}', func () { my $s = chr(1233) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1c90}BB{100}|{10d0}bb{101}|{10d0}bB{100}|{10d0}bB{100}', func () { my $s = chr(4304) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1c90}BB{100}|{10d0}bb{101}|{1c90}bB{100}|{10d0}bB{100}', func () { my $s = chr(7312) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{10400}BB{100}|{10428}bb{101}|{10400}bB{100}|{10428}bB{100}', func () { my $s = chr(66560) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{10400}BB{100}|{10428}bb{101}|{10400}bB{100}|{10428}bB{100}', func () { my $s = chr(66600) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{2c60}BB{100}|{2c61}bb{101}|{2c60}bB{100}|{2c61}bB{100}', func () { my $s = chr(11361) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{a640}BB{100}|{a641}bb{101}|{a640}bB{100}|{a641}bB{100}', func () { my $s = chr(42561) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{13a0}BB{100}|{ab70}bb{101}|{13a0}bB{100}|{ab70}bB{100}', func () { my $s = chr(43888) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{13a0}BB{100}|{ab70}bb{101}|{13a0}bB{100}|{ab70}bB{100}', func () { my $s = chr(5024) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{24b6}BB{100}|{24d0}bb{101}|{24b6}bB{100}|{24d0}bB{100}', func () { my $s = chr(9424) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{ff21}BB{100}|{ff41}bb{101}|{ff21}bB{100}|{ff41}bB{100}', func () { my $s = chr(65345) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{2160}BB{100}|{2170}bb{101}|{2160}bB{100}|{2170}bB{100}', func () { my $s = chr(8560) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{1e921}BB{100}|{1e943}bb{101}|{1e921}bB{100}|{1e943}bB{100}', func () { my $s = chr(125251) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    ck('{39c}BB{100}|{b5}bb{101}|{39c}bB{100}|{b5}bB{100}', func () { my $s = chr(181) . "bB" . chr(256); return (uc($s), lc($s), ucfirst($s), lcfirst($s)); });
+    say($ok . " of " . $n);
+    return 0;
+}

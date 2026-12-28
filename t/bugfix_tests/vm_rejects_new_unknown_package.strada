@@ -1,0 +1,4 @@
+# COMPILE-ERROR: Nope
+# VM-COMPILE-ERROR: Nope
+# Only one of the backends reported this.
+func main() int { my $o = Nope::new(); return 0; }

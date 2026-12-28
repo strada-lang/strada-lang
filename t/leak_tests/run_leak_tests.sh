@@ -283,6 +283,7 @@ TESTS=(
     "test_net_markup_modules"
     "test_append_and_hash_returns"
     "test_deref_operand_and_detached_refs"
+    "test_perl_forms"
     "test_removed_element_object_and_ref"
     "test_http_server_cannoli"
     "test_function_attributes"
@@ -290,6 +291,8 @@ TESTS=(
     "test_hash_copy_substr_temp_extra_args"
     "test_mem_simplify"
     "test_ternary_call_branches"
+    "test_throwing_conversion"
+    "test_unwind_and_pack_leaks"
 )
 
 # c::callback needs libffi at build time — include only when configured in

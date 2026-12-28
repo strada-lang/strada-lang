@@ -1,0 +1,8 @@
+# EXPECT: 4 6 3x 1
+# VM: `scalar @z + 1` was 0.
+func main() int {
+    my @z = (1, 2, 3); my $r = \@z;
+    my @o = (scalar @z + 1, scalar @{$r} * 2, scalar @z . "x", scalar @z == 3);
+    say(join(" ", @o));
+    return 0;
+}

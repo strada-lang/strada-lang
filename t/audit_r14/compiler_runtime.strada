@@ -147,7 +147,7 @@ func main() int {
     my str $qql = qq<val\t$half/1#tag>;
     check($half == 20 && $lt == 1 && $ql eq "x/y#z" && $cmp_sp == 1 && $m_ok == 1
           && $mstr eq "OMEGA/beta#1" && $qql eq "val\t$half/1#tag"
-          && ($mstr =~ /^OMEGA\/([a-z]+)#([0-9]+)$/),
+          && ($mstr =~ /^OMEGA\/([a-z]+)#([0-9]+)$/ ? 1 : 0),
           "lexer quoting & operator disambiguation");
 
     # R14-C6: LIFO local & parameter destruction order across return / try / goto

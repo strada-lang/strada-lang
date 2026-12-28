@@ -252,6 +252,13 @@ func warn(str $m) void {
 
 # Run a subprocess from a full argv array (element 0 is the program).
 # Returns the child's exit code (system_argv returns WEXITSTATUS directly).
+# The linker's message names a missing C function; say where one comes from.
+func link_failed() void {
+    say(STDERR, "note: if the linker names a function declared with `extern func`, nothing defines it:");
+    say(STDERR, "      write it in a __C__ block, or name its library with link_lib \"NAME\";");
+    error("link failed");
+}
+
 func run_argv(array @argv) int {
     if ($VERBOSE == 1) {
         say($CYAN . "$" . $NC . " " . join(" ", @argv));
@@ -509,6 +516,12 @@ func need_arg(int $i, int $n, str $a, array @av) str {
     return $av[$i + 1];
 }
 
+func check_opt(str $lv) str {
+    if ($lv eq "0" || $lv eq "1" || $lv eq "2" || $lv eq "3" || $lv eq "s" || $lv eq "z" || $lv eq "g" || $lv eq "fast") { return $lv; }
+    error("Unknown optimization level: -O" . $lv . " (0, 1, 2, 3, s or fast)");
+    return $lv;
+}
+
 func parse_args(array @av) void {
     # STRADA_DEFAULT_OPT=0|1|2|3|s|fast (a leading "-O" is accepted): the
     # optimization level when no -O flag is given. An explicit -O still wins.
@@ -547,8 +560,8 @@ func parse_args(array @av) void {
         } elsif ($a eq "-c") { $KEEP_C = 1; $i = $i + 1; }
         elsif ($a eq "-r" || $a eq "--run") { $RUN_AFTER = 1; $i = $i + 1; }
         elsif ($a eq "-o") { $OUTPUT_FILE = need_arg($i, $n, $a, @av); $i = $i + 2; }
-        elsif ($a eq "-O") { $OPT_LEVEL = need_arg($i, $n, $a, @av); $i = $i + 2; }
-        elsif (sw($a, "-O")) { $OPT_LEVEL = substr($a, 2, length($a) - 2); $i = $i + 1; }
+        elsif ($a eq "-O") { $OPT_LEVEL = check_opt(need_arg($i, $n, $a, @av)); $i = $i + 2; }
+        elsif (sw($a, "-O")) { $OPT_LEVEL = check_opt(substr($a, 2, length($a) - 2)); $i = $i + 1; }
         elsif ($a eq "-g") { $DEBUG_SYMBOLS = 1; $i = $i + 1; }
         elsif ($a eq "--c-debug") { $C_DEBUG_SYMBOLS = 1; $i = $i + 1; }
         elsif ($a eq "--shared") { $SHARED_LIB = 1; $i = $i + 1; }
@@ -1443,6 +1456,7 @@ func main() int {
     if ($DOC_MODE == 1) { handle_doc(); }
 
     if (size(@POSITIONAL) < 1) {
+        say(STDERR, "error: no input file");
         say("Usage: strada [options] input.strada [extra.c ...] [extra.o ...]");
         say("Try 'strada --help' for more information.");
         core::exit(1);
@@ -1491,7 +1505,9 @@ func main() int {
         core::exit(0);
     }
 
-    if (!(-f $input)) { error("Input file not found: " . $input); }
+    if (-d $input) { error("Input is a directory: " . $input . " (-M compiles the modules of a directory)"); }
+    if (!(-e $input)) { error("Input file not found: " . $input); }
+    if (!(-f $input)) { error("Input is not a regular file: " . $input); }
     if (!ew($input, ".strada")) { warn("Input file does not have .strada extension"); }
 
     # -M single file -> sibling .o (unless -o given), OBJECT_ONLY output path.
@@ -2062,6 +2078,8 @@ func scratch_path(str $input, str $suffix) str {
         . $SHARED_LIB . $STATIC_LIB . $OBJECT_ONLY . $MODULE_ONLY_MODE . "|" . $MODULE_TARGET . "|" . $OPT_LEVEL;
     my str $key = trim(core::qx("printf '%s' " . sq($keysrc) . " | cksum | cut -d' ' -f1"));
     my str $base = strip_strada_ext(basename_of($input));
+    # tcc puts the name of its input between quotes in a #define of its own
+    $base =~ s/["\\\n]/_/g;
     return $dir . "/" . $base . "-" . $key . $suffix;
 }
 
@@ -2104,6 +2122,14 @@ func shard_c_files() array {
 
 # The generated C contains NEEDLE: the C file, or any shard when sharded
 # (the C file is then only a stub with the link markers).
+# An executable needs a main; one can also come from a .c, .o or .a file
+# given on the command line.
+func need_main(str $cfile, str $input) void {
+    if (size(@EXTRA_C_FILES) > 0 || size(@EXTRA_O_FILES) > 0 || size(@EXTRA_A_FILES) > 0) { return; }
+    if (gen_c_contains($cfile, "int main(") == 1) { return; }
+    error($input . ": the program has no main function: add `func main() int { ... }` (-M builds a module object, --shared a library)");
+}
+
 func gen_c_contains(str $cfile, str $needle) int {
     if (file_contains($cfile, $needle) == 1) { return 1; }
     if (shards_active() == 1) {
@@ -2224,7 +2250,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c2 = (@c2, @DLOPEN_LIBS);
             @c2 = (@c2, "-lm", "-lpthread");
             @c2 = (@c2, @link_flags);
-            if (run_argv(@c2) != 0) { error("link failed"); }
+            if (run_argv(@c2) != 0) { link_failed(); }
         } else {
             # Split compile/link so ccache caches the generated-C compile.
             inject_c_defines($cfile);
@@ -2256,7 +2282,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c2 = (@c2, "-lm");
             @c2 = (@c2, "-lpthread");
             @c2 = (@c2, @link_flags);
-            if (run_argv(@c2) != 0) { error("link failed"); }
+            if (run_argv(@c2) != 0) { link_failed(); }
         }
     } elsif ($OBJECT_ONLY == 1) {
         if ($STATIC_LIB == 1) { error("Cannot use --object and --static-lib together"); }
@@ -2425,6 +2451,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
         }
         if (run_argv(@arcmd) != 0) { error("ar failed"); }
     } elsif ($STATIC_LINK == 1) {
+        need_main($cfile, $POSITIONAL[0]);
         if ($TCC_MODE == 1) { warn("--tcc is not supported with --static; compiling with the C compiler"); }
         info("Compiling " . $cfile . " -> " . $output . " (static binary)");
         warn("Static binaries cannot use FFI/dynamic library loading (sys::dl_open, import_lib)");
@@ -2449,6 +2476,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
         if (run_argv(@cmd) != 0) { error("C compilation failed"); }
     } else {
         # Executable
+        need_main($cfile, $POSITIONAL[0]);
         my str $rdynamic = "";
         my str $gcsec = $GC_SECTIONS_FLAG;
         my int $has_vm_obj = 0;
@@ -2490,7 +2518,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c2 = (@c2, @DLOPEN_LIBS);
             @c2 = (@c2, "-lm", "-lpthread");
             @c2 = (@c2, @link_flags);
-            if (run_argv(@c2) != 0) { error("link failed"); }
+            if (run_argv(@c2) != 0) { link_failed(); }
         } elsif ($skip_runtime == 1) {
             inject_c_defines($cfile);
             my array @cmd = ();
@@ -2539,7 +2567,7 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             @c2 = (@c2, "-lm");
             @c2 = (@c2, "-lpthread");
             @c2 = (@c2, @link_flags);
-            if (run_argv(@c2) != 0) { error("link failed"); }
+            if (run_argv(@c2) != 0) { link_failed(); }
         }
     }
 }
@@ -2655,7 +2683,7 @@ func link_shared_tcc(str $cfile, str $output, scalar $include_flags_ref,
     @cmd = (@cmd, "-lm");
     @cmd = (@cmd, "-lpthread");
     @cmd = (@cmd, @link_flags);
-    if (run_argv(@cmd) != 0) { error("link failed"); }
+    if (run_argv(@cmd) != 0) { link_failed(); }
 }
 
 func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_ref,
@@ -2680,7 +2708,7 @@ func link_exe_tcc(str $cfile, str $output, str $rdynamic, scalar $include_flags_
     @cmd = (@cmd, "-lm");
     @cmd = (@cmd, "-lpthread");
     @cmd = (@cmd, @link_flags);
-    if (run_argv(@cmd) != 0) { error("link failed"); }
+    if (run_argv(@cmd) != 0) { link_failed(); }
 }
 
 # ---------------------------------------------------------------------------

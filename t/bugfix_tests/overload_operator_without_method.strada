@@ -1,0 +1,23 @@
+# EXPECT: add: 7 | mul: Operation "*": no method found, argument in overloaded package P | rmul: Operation "*": no method found, argument in overloaded package K | eq: Operation "==": no method found, argument in overloaded package P | seq: Operation "eq": no method found, argument in overloaded package P | lt: Operation "<": no method found, argument in overloaded package P | cat: Operation ".": no method found, argument in overloaded package P | rep: Operation "x": no method found, argument in overloaded package P | neg: Operation "neg": no method found, argument in overloaded package P | not: Operation "~": no method found, argument in overloaded package P | abs: Operation "abs": no method found, argument in overloaded package P | nabs: 3 | nneg: 3 | comp: 7 | compm: Operation "*": no method found, argument in overloaded package P | fmul: addr | feq: 1 | smul: 10 | sseq: 1 | div: Operation "/": no method found, argument in overloaded package P | mod: Operation "%": no method found, argument in overloaded package P | pow: Operation "**": no method found, argument in overloaded package P | and: Operation "&": no method found, argument in overloaded package P | cmp: Operation "<=>": no method found, argument in overloaded package P | if: true | elem: Operation "-": no method found, argument in overloaded package P
+# An operator a class with `use overload` does not define is an error (Perl)
+# when the class has no "", 0+ or bool either and no "fallback" => 1. It
+# worked on the object's address without a word. abs() from "neg".
+package P; use overload "+" => "add"; func new($c) { my %s = (a => 1); return bless(\%s, "P"); } func add($a, $b, $r) { return 7; }
+package N; use overload "neg" => "ng", "<" => "lt0"; func new($c) { my %s = (a => 1); return bless(\%s, "N"); } func ng($s) { return 3; } func lt0($a, $b, $r) { return 1; }
+package F; use overload "+" => "add", "fallback" => 1; func new($c) { my %s = (a => 1); return bless(\%s, "F"); } func add($a, $b, $r) { return 7; }
+package S; use overload "+" => "add", '""' => "st"; func new($c) { my %s = (a => 1); return bless(\%s, "S"); } func add($a, $b, $r) { return 7; } func st($s) { return "5"; }
+package K; extends P; func new($c) { my %s = (a => 1); return bless(\%s, "K"); }
+package main;
+my @out = ();
+func t($n, $f) { my $r = ""; try { $r = $f->(); } catch ($e) { $r = $e; } push(@out, $n . ": " . $r); }
+func main() int {
+  my $p = P::new(1); my $n = N::new(1); my $f = F::new(1); my $s = S::new(1); my $k = K::new(1);
+  t("add", func () { return $p + 1; }); t("mul", func () { return $p * 2; }); t("rmul", func () { return 2 * $k; });
+  t("eq", func () { return $p == $p; }); t("seq", func () { return $p eq "x"; }); t("lt", func () { return $p < 1; });
+  t("cat", func () { return $p . "s"; }); t("rep", func () { return $p x 2; }); t("neg", func () { return -$p; }); t("not", func () { return ~$p; }); t("abs", func () { return abs($p); });
+  t("nabs", func () { return abs($n); }); t("nneg", func () { return -$n; });
+  t("comp", func () { my $z = $p; $z += 1; return $z; }); t("compm", func () { my $z = $p; $z *= 2; return $z; });
+  t("fmul", func () { return ($f * 2) > 1000 ? "addr" : "?"; }); t("feq", func () { return $f == $f; }); t("smul", func () { return $s * 2; }); t("sseq", func () { return $s eq "5"; });
+  t("div", func () { return $p / 2; }); t("mod", func () { return $p % 2; }); t("pow", func () { return $p ** 2; }); t("and", func () { return $p & 2; }); t("cmp", func () { return $p <=> 2; }); t("if", func () { return $p ? "true" : "false"; });
+  my %h = (o => $p); t("elem", func () { $h{o} -= 1; return $h{o}; });
+  say(join(" | ", @out)); return 0; }

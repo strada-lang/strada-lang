@@ -1,0 +1,36 @@
+# EXPECT: alive h;alive h;alive h;[h]alive a;[a]
+# Compiled: a strong copy of a weak reference is a second blessed reference to
+# the same object, and DESTROY ran each time one of them went, on a live object
+package N; func DESTROY($self) { print("[" . $self->{"name"} . "]"); }
+package main;
+func copies() {
+    my $x = bless({ name => "h" }, "N");
+    my $w = $x;
+    core::weaken($w);
+    my $copy = $w;
+    $x = undef;
+    print("alive " . $copy->{"name"} . ";");
+    my @l;
+    push(@l, $w);
+    $copy = undef;
+    print("alive " . $l[0]->{"name"} . ";");
+    my %h = (k => 1);
+    $h{"k"} = $w;
+    @l = ();
+    print("alive " . $h{"k"}->{"name"} . ";");
+    return 0;
+}
+func arr() {
+    my $x = bless({ name => "a" }, "N");
+    my $w = $x;
+    core::weaken($w);
+    { my $c1 = $w; my $c2 = $w; }
+    print("alive " . $x->{"name"} . ";");
+    return 0;
+}
+func main() int {
+    copies();
+    arr();
+    print("\n");
+    return 0;
+}

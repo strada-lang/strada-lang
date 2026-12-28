@@ -1,0 +1,4 @@
+# COMPILE-ERROR: constant
+# `$LIMIT = 2` with `const int LIMIT` changed the constant.
+const int LIMIT = 1;
+func main() int { $LIMIT = 2; return LIMIT; }

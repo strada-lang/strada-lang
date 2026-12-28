@@ -1,0 +1,18 @@
+# EXPECT: H H H A A H A H A H A H A u u 5 6 0 | HH AA HH
+# Reading $s->{k} / $s->[i] (exists, delete, slices too) from a string, a
+# number or a wrong reference is an error (Perl); undef reads as undef, and a
+# reference to a variable that holds a container stands for the container.
+my @out = ();
+func t($f) { try { my $x = $f->(); push(@out, defined($x) ? "" . $x : "u"); } catch ($e) { push(@out, $e =~ /HASH ref/ ? "H" : ($e =~ /ARRAY ref/ ? "A" : "?")); } }
+func rd($v, $n) { my $r = ""; my $i = 0; while ($i < $n) { try { my $q = $v->{"k"}; } catch ($e) { $r = $r . ($i % 500 == 0 ? "H" : ""); } $i++; } return $r; }
+func ra($v, $n) { my $r = ""; my $i = 0; while ($i < $n) { try { my $q = $v->[0]; } catch ($e) { $r = $r . ($i % 500 == 0 ? "A" : ""); } $i++; } return $r; }
+func main() int {
+    my $s = "abc"; my $n = 5; my $a = [6]; my $h = { x => 5 }; my $k = "x"; my $u; my $rh = \$h; my $ra = \$a; my %d = (q => "str");
+    t(func () { return $s->{x}; }); t(func () { return $s->{$k}; }); t(func () { return $n->{"a" . $k}; });
+    t(func () { return $s->[0]; }); t(func () { return $h->[0]; }); t(func () { return $a->{x}; }); t(func () { return $d{q}[1]; });
+    t(func () { return exists($s->{x}); }); t(func () { return exists($s->[0]); }); t(func () { return delete($s->{x}); });
+    t(func () { return join(",", @{$s}[0, 1]); }); t(func () { return join(",", @{$s}{"x", "y"}); }); t(func () { return $n->[0]; });
+    t(func () { return $u->{x}; }); t(func () { return $u->[0]; }); t(func () { return $rh->{x}; }); t(func () { return $ra->[0]; }); t(func () { return exists($u->{x}) ? 1 : 0; });
+    say(join(" ", @out), " | ", rd("str", 1000), " ", ra(7, 1000), " ", rd([1], 1000));
+    return 0;
+}

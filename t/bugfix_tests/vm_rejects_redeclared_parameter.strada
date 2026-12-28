@@ -1,0 +1,4 @@
+# COMPILE-ERROR: redeclares parameter
+# VM-COMPILE-ERROR: redeclares parameter
+# Only one of the backends reported this.
+func f($a) { my $a = 2; return $a; } func main() int { return f(1); }

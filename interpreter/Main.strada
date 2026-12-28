@@ -731,8 +731,9 @@ func run_vm_program(scalar $program, str $script_name, scalar $argv, str $restor
                 }
                 VMValue vresult = vm_execute(vvm, entry);
                 /* Run END blocks (LIFO order, mirroring the compiled backend) */
-                vm_run_end_blocks(vvm);
+                int end_died = vm_run_end_blocks(vvm);
                 int64_t rc = VM_IS_ANY_INT(vresult) ? VM_ANY_INT_VAL(vresult) : 0;
+                if (end_died) rc = 1;
                 strada_decref(result);
                 result = STRADA_MAKE_TAGGED_INT(rc);
                 vm_free(vvm);

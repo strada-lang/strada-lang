@@ -1,0 +1,28 @@
+# EXPECT: 2 8 1 ba 9 2 3 1 j1 3 2 <hi> no b0 b1 t11123132 o1 i2 o2 3 45 5 2 X,2X 5 6 end
+# local's value is one value; labels used twice and inside finally; defaults that
+# name an earlier parameter; around without a type; last / next in a bare block;
+# do/until; comma lists in for; statement modifiers after local, s/// and goto.
+package A; has rw str $n = "n"; func hi($s) { return "hi"; }
+around "hi" func(scalar $orig, scalar $self) { return "<" . $orig->($self) . ">"; }
+package main;
+our $g = 1; our @o = ();
+func p($x) { push(@o, $x); }
+func f() { return (7, 8, 9); }
+func df($a, $b = $a * 2) { return $a + $b; }
+func bare($c) { { last if $c; p("no"); } p("b" . $c); }
+func fin() { my $r = ""; try { $r = "t"; } finally { A: foreach my $i (1, 2, 3) { foreach my $k (1, 2) { next A if $i == 2; $r = $r . $i . $k; } } } return $r; }
+func main() int {
+  my @a = (4, 5);
+  { local $g = @a; p($g); } { local $g = (f())[1]; p($g); } { local $g = keys(%{{ a => 1 }}); p($g); } { local $g = reverse("ab"); p($g); }
+  { local $g = (7, 8, 9); p($g); } our %h = (b => 3); { local $h{"b"} = @a; p($h{"b"}); } p($h{"b"}); p($g);
+  L: foreach my $i (1, 2) { next L; } L: foreach my $j (1, 2) { p("j" . $j); last L; }
+  p(df(1)); p(df(1, 1)); p(A::new()->hi()); bare(0); bare(1); p(fin());
+  foreach my $i (1, 2) { { next if $i == 1; p("i" . $i); } p("o" . $i); }
+  my $i = 0; do { $i++; } until ($i >= 3); p($i);
+  for (my $x = 0, my $y = 9; $x < $y; $x++, $y--) { $i = $x . $y; } p($i);
+  my $an = func ($a, $b = 4) { return $a + $b; }; p($an->(1)); p($an->(1, 1));
+  my @s = (1, 21); s/1/X/ foreach @s; p(join(",", @s));
+  local ($g) = (5); p($g); { local $g = 6 if $i; p($g); } $i or return 1; goto END1 if $i; p("skipped"); END1: p("end");
+  say(join(" ", @o));
+  return 0;
+}

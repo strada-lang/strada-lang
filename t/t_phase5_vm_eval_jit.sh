@@ -118,7 +118,7 @@ for mode in "" --vm; do
         mode_out=$("$INTERP" "$p5_dir/parity.strada" 2>&1)
         mode_rc=$?
     fi
-    if [ "$mode_rc" -eq 7 ] \
+    if [ "$mode_rc" -eq 1 ] \
         && printf '%s\n' "$mode_out" | grep -qx "$p5_parity_line" \
         && printf '%s\n' "$mode_out" | grep -qx "end_second" \
         && printf '%s\n' "$mode_out" | grep -qx "end_first:40"; then
@@ -183,7 +183,7 @@ if command -v valgrind >/dev/null 2>&1; then
     vg_rc=$?
     def_lost=$(printf '%s\n' "$vg_out" | awk '/definitely lost:/ { gsub(/,/, "", $4); print $4 }')
     ind_lost=$(printf '%s\n' "$vg_out" | awk '/indirectly lost:/ { gsub(/,/, "", $4); print $4 }')
-    if [ "$vg_rc" -eq 7 ] && [ "${def_lost:-0}" = "0" ] && [ "${ind_lost:-0}" = "0" ]; then
+    if [ "$vg_rc" -eq 1 ] && [ "${def_lost:-0}" = "0" ] && [ "${ind_lost:-0}" = "0" ]; then
         PASSED=$((PASSED + 1))
         log_pass "phase5 valgrind 0-leak check (VM parity script)"
     else

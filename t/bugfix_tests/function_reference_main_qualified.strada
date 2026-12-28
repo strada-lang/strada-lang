@@ -1,0 +1,6 @@
+# EXPECT: 7 7 8
+# `\&main::f` was invalid C.
+func f() { return 7; }
+package P; func g() { return 8; } func r() { return \&g; }
+package main;
+func main() int { my $a = \&main::f; my $b = \&f; my $c = P::r(); say(join(" ", $a->(), $b->(), $c->())); return 0; }

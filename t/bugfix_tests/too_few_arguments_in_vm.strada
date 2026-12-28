@@ -1,0 +1,5 @@
+# COMPILE-ERROR: too few arguments to 'g': expected 2, got 1
+# VM-COMPILE-ERROR: too few arguments to 'g': expected 2, got 1
+# The VM ran such a call with the missing parameter undef
+func g($a, $b) { return $a . $b; }
+func main() int { say(g(1)); return 0; }

@@ -62,11 +62,11 @@ All math functions take and return scalars (int or num). Most are libm wrappers.
 | `math::frexp(x)` | `num → array` | Mantissa and exponent: returns `[m, e]` where x = m × 2^e. |
 | `math::hypot(x, y)` | `num, num → num` | sqrt(x² + y²) without overflow. |
 | `math::isfinite(x)` | `num → int` | 1 if x is finite, 0 otherwise. |
-| `math::isinf(x)` | `num → int` | 1 if x is infinity. |
+| `math::isinf(x)` | `num → int` | 1 if x is infinity or minus infinity. |
 | `math::isnan(x)` | `num → int` | 1 if x is NaN. |
 | `math::ldexp(x, e)` | `num, int → num` | x × 2^e. |
 | `math::log(x)` | `num → num` | Natural logarithm (base e). |
-| `math::modf(x)` | `num → array` | Splits into integer and fractional parts: `[ipart, fpart]`. |
+| `math::modf(x)` | `num → array` | Splits into fractional and integer parts: `[fpart, ipart]`, as POSIX::modf. |
 | `math::pow(x, y)` | `num, num → num` | x^y. |
 | `math::rand()` | `→ num` | Random float in [0, 1). Seed with `core::srand(seed)`. |
 | `math::atan2(y, x)` | `num, num → num` | Arc tangent of y/x, by quadrant. |
@@ -389,7 +389,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::localtime(epoch)` | `int → hash` | Local time (in `$TZ`): sec, min, hour, mday, mon (0-11), year (since 1900), wday (0 = Sunday), yday, isdst. |
 | `core::gmtime(epoch)` | `int → hash` | UTC time, same keys. |
 | `core::mktime(%parts)` | `hash or hashref → int` | Inverse of localtime. Leave out isdst to let the system work out daylight saving time. |
-| `core::strftime(fmt, %parts)` | `str, hash → str` | Format time. |
+| `core::strftime(fmt, %parts)` | `str, hash → str` | Format time. A number instead of the hash is an epoch (local time). |
 | `core::ctime(epoch)` | `int → str` | "Day Mon DD HH:MM:SS YYYY". |
 | `core::difftime(t2, t1)` | `int, int → num` | t2 - t1 in seconds. |
 | `core::clock()` | `→ int` | CPU clock ticks. |
@@ -520,7 +520,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::pack(fmt, @vals)` | `str, ... → str` | Binary pack (see format codes below). |
 | `core::unpack(fmt, data)` | `str, str → array` | Binary unpack (same format codes). |
 | `core::vec_get(s, off, bits)` | `str, int, int → int` | Perl `vec()` rvalue: read `bits`-wide field at `off`. |
-| `core::vec_set(s, off, bits, val)` | `str, int, int, int → str` | Perl `vec()` lvalue: set field, extending `s` as needed. |
+| `core::vec_set(s, off, bits, val)` | `str, int, int, int → void` | Perl `vec(s, off, bits) = val`: sets the field in the variable `s` itself, extending it as needed. |
 | `core::ord_byte(s)` | `str → int` | First byte ordinal. |
 | `core::byte_length(s)` | `str → int` | Length in bytes. |
 | `core::byte_substr(s, off, len)` | `str, int, int → str` | Byte-offset substring. |
@@ -541,26 +541,32 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 
 #### `pack` / `unpack` format codes
 
-A count suffix (`N`) or `*` (consume all remaining) follows each code. Endianness modifiers `<` (little) and `>` (big) apply to the native-width integer codes.
+The template follows Perl's rules (`perldoc -f pack`). A count follows a code: a number, `*` (all that remains), `[N]`, or `[TEMPLATE]` for the size of what the template describes (`x[N]` skips four bytes). White space, commas and `# comments` between items are skipped. `<` (little) and `>` (big) set the byte order of `s S i I l L q Q j J f F d D` and of a whole group; `!` after `l L` means a C `long` (8 bytes), after `n N v V` a signed value, after `x X` alignment.
+
+`(...)` groups items and takes a count. `LENGTH/ITEM` (`n/a*`, `w/a`, `C/(a n)`) packs the length of ITEM in front of it and reads it back.
+
+A mistake in a template is an error with Perl's message (`Invalid type 'y' in pack`, `No group ending character ')' found in template`, `Count after length/code in unpack`), and so is a position outside the data (`'x' outside of string in unpack`). Infinity and NaN cannot be packed as integers.
 
 | Code | Meaning |
 |---|---|
 | `c` / `C` | Signed / unsigned 8-bit char. |
 | `s` / `S` | Signed / unsigned 16-bit, native endian. |
-| `l` / `L` | Signed / unsigned 32-bit, native endian. |
+| `l` / `L` | Signed / unsigned 32-bit, native endian; `l!` / `L!` 64-bit. |
 | `i` / `I` | Signed / unsigned `int`, native endian. |
-| `q` / `Q` | Signed / unsigned 64-bit, native endian. |
+| `q` / `Q`, `j` / `J` | Signed / unsigned 64-bit, native endian. |
 | `n` / `N` | Unsigned 16- / 32-bit, **big-endian** (network order). |
 | `v` / `V` | Unsigned 16- / 32-bit, **little-endian**. |
-| `f` / `d` | Single- / double-precision float, native. |
-| `a` / `A` / `Z` | String: NUL-padded / space-padded / NUL-terminated. |
+| `f` / `d` / `D` | Single, double, long double, native (`F` is `d`). |
+| `a` / `A` / `Z` | String: NUL-padded / space-padded / NUL-terminated. `unpack("Z*")` stops after the first NUL. |
 | `H` / `h` | Hex string, high / low nibble first. |
 | `B` / `b` | Bit string, high / low bit first. |
-| `x` / `X` | Insert a NUL byte / back up one byte. |
+| `x` / `X` | A NUL byte (`unpack`: skip a byte) / back up one byte. |
+| `@` / `.` | Go to a position counted from the start of the innermost group; `.` takes it from an argument (`unpack`: returns it). |
 | `w` | BER-compressed unsigned integer (7-bit groups, MSB continuation). Any size: a string of digits packs exactly, and `unpack` returns a value above 2^64 as a decimal string. A negative number throws "Cannot compress negative numbers in pack"; a value cut off in the data throws "Unterminated compressed integer in unpack". |
 | `u` | uuencoded string (45-byte lines). |
 | `U` | Unicode codepoint → UTF-8 bytes (sets the UTF-8 flag). |
 | `W` | Same as `U`: one character per code point. |
+| `p` / `P` | Pointers: not supported (`Invalid type`). |
 | `%N` prefix | `unpack` only: the sum of the item's values modulo 2^N (default 16). Over `B`/`b` it is the number of 1 bits. |
 
 ### Errors / introspection
@@ -767,9 +773,9 @@ for binary data.
 |---|---|
 | `length(s)` | UTF-8 codepoint count. |
 | `lc(s)`, `lower(s)` | Lowercase (handles Latin-1 range). |
-| `uc(s)`, `upper(s)` | Uppercase (handles Latin-1 range). |
+| `uc(s)`, `upper(s)` | Uppercase, by Unicode's full mapping for character strings (`uc("\x{FB01}")` is `FI`); only `a`-`z` in byte strings. |
 | `lcfirst(s)` | Lowercase first character. |
-| `ucfirst(s)` | Uppercase first character. |
+| `ucfirst(s)` | First character to title case (`\x{1C6}` to `\x{1C5}`). |
 | `chomp(var)` | Remove trailing newline; mutates in place. |
 | `chop(var)` | Remove last character; mutates in place. |
 | `chr(n)` | Codepoint → string. 0-127 = single byte, ≥128 = UTF-8 multi-byte (use `core::byte(n)` for a raw byte). |
@@ -778,7 +784,7 @@ for binary data.
 | `substr(s, off [, len [, repl]])` | Substring extract (3-arg, codepoint offsets) or replace (4-arg lvalue). |
 | `index(s, needle [, off])` | First codepoint position of needle. |
 | `rindex(s, needle [, off])` | Last codepoint position. |
-| `sprintf(fmt, ...)` | Format string (printf-style). |
+| `sprintf(fmt, ...)` | Format string, with Perl's rules: `%b`, `%v`, `%*d`, `%2$s`, the length modifiers `h hh l ll q L V z t j`; an unknown conversion (`%y`) is printed as it stands and takes no argument; infinity and NaN print as `Inf`, `-Inf`, `NaN` in every numeric conversion, and are an error for `%c`. |
 | `printf(fh, fmt, ...)` | Print formatted to filehandle. |
 | `join(sep, @list)` | Join with separator. |
 | `split(pat, s [, limit])` | Split on regex pattern, Perl rules: trailing empty fields are dropped (empty input → empty list); `" "` is awk mode (skip leading whitespace, split on runs of whitespace); a positive limit caps the field count and keeps trailing empties; a negative limit keeps trailing empties. |

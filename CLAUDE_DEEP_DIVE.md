@@ -4502,3 +4502,25 @@ objects knows about attributes (last item).
 - VM: `ctx->tk_slot[]` / `tk_n` are the hidden locals of the open statements,
   `LoopCtx.tk_base` what a jump must release down to, `tk_hi` what a catch
   must clear.
+
+## Audit of 2026-12-28: rules for new code
+
+CLAUDE.md "Twenty-second commit" lists the changes. What to keep in mind:
+
+- **A value used as a container.** Element reads and stores through something
+  that is no container throw. In generated code use
+  `strada_deref_array_rd_il` / `strada_deref_hash_rd` for a read the program
+  wrote, and `strada_deref_array` / `strada_deref_hash` only to probe a value of
+  unknown kind. The check sits on the branch where no container was found, so
+  ordinary accesses do not pay for it. C that walks AST nodes is compiled with
+  `-DSTRADA_LENIENT_READS`. In the VM a new opcode that indexes a value calls
+  `vm_store_denied(vm, &v, want_array)` when `v` has the wrong type; it may
+  replace `v` by the container a scalar reference leads to.
+- **Hash literals** go through `anon_hash_lists` (CodeGenExpr) before any other
+  path. A new shortcut for NODE_ANON_HASH must ask it first (0: no value can be
+  a list). VM: `vm_hash_lists`.
+- **Classes live on the container.** `sv_class(v)` answers for a reference or
+  the container itself; do not read `v->meta->blessed_package` of a reference.
+  `\%{$r}` is `$r`'s container, not a new variable.
+- **`finally` and leaving a try**: `emit_try_unwind_to` is the only place that
+  unwinds; a new way of leaving a block must call it.

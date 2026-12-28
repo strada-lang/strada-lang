@@ -1,0 +1,45 @@
+# Leaks of the twenty-second batch: code called through $obj->$code(...), foreach
+# write-back, list assignment with skipped values, s/// replacements that name
+# variables, delete slices, defaults that name parameters, ++ on objects.
+package Num;
+use overload "+" => "plus", "-" => "minus", '""' => "text";
+func new($n) { my %s = (n => $n); return bless(\%s, "Num"); }
+func plus($a, $b, $r) { return Num::new($a->{"n"} + (ref($b) ? $b->{"n"} : $b)); }
+func minus($a, $b, $r) { return Num::new($a->{"n"} - (ref($b) ? $b->{"n"} : $b)); }
+func text($a, $b, $r) { return "<" . $a->{"n"} . ">"; }
+
+package main;
+func L(@x) { return join(",", map { defined($_) ? $_ : "U"; } @x); }
+func two() { return ("p" . "q", "r" . "s"); }
+func later($a, $b = $a . "x", $c = $b . "y") { return $c; }
+func fails() { throw "stop" . "ped"; }
+
+func round($i) {
+    my $o = Num::new($i);
+    my $code = func ($s, @r) { return $s->{"n"} . join("", @r); };
+    my @l = (1 . "a", 2 . "b");
+    L($o->$code(), $o->$code(@l), $o->$code("z" . $i, two()));
+    try { $o->$code(fails()); } catch ($e) { }
+    my $strict = func ($s, $x) { return $x; };
+    try { $o->$strict(@l, 3); } catch ($e) { }
+    $o++; ++$o; $o--; L("${o}", "a${o}b");
+    foreach my $x (@l) { $x = $x . "!"; }
+    $_ .= "?" foreach @l;
+    my ($p, undef, $q) = (two(), "t" . $i);
+    ($p, undef, $q) = (two(), "u" . $i);
+    my %h = ("a" => "x" . $i, "b" => "y" . $i, "c" => "z" . $i);
+    my $s = "abc"; $s =~ s/(b)/$h{$1}-${1}/; $s =~ s/(a)/$l[0]/; $s =~ s/c$/<$q>/;
+    my $d = delete(@h{"a", "b"}); L(1, delete(@h{"c"}), 2);
+    L($i ? (two()) x 2 : 9, later("k" . $i)); L(map({ $_ . "m"; } @l), sort({ $a cmp $b } @l));
+    my $k = { "v" => (two())[1] }; my ($f1, $f2); my $cnt = (($f1, $f2) = two());
+    { next if $i; L("no"); }
+    L($k->{"v"}, $cnt, $d, $p, $f1, $f2);
+    return $s;
+}
+
+func main() int {
+    my $r = "";
+    for (my $i = 1, my $j = 200; $i < $j; $i++, $j--) { $r = round($i); }
+    say($r);
+    return 0;
+}

@@ -1,0 +1,14 @@
+# EXPECT: pgp lg2l gg p7
+# VM: `our $v;` in a block did not uncover the package variable when a local,
+# a parameter or a captured variable of that name was in scope
+our $v = "g";
+our @arr = (1, 2);
+func p($v) { my $r = $v; { our $v; $r = $r . $v; } return $r . $v; }
+func l() { my $v = "l"; my @arr = (5); my $r = $v; { our $v; our @arr; $r = $r . $v . scalar(@arr); } return $r . $v; }
+func c() { my $v = "c"; my $k = func () { our $v; return $v . $v; }; return $k->(); }
+func s1($v) { { our $v; $v = 7; } return $v; }
+func main() int {
+    print(p("p") . " " . l() . " " . c() . " " . s1("p"));
+    print($v . "\n");
+    return 0;
+}

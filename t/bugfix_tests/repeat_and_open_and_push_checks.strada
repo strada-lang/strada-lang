@@ -1,0 +1,35 @@
+# EXPECT: List repeat result too large (more than 268435456 elements)|List repeat result too large (more than 268435456 elements)|0 6|x1|open x|slurp x|vo|32|3|Not an ARRAY reference text|Not an ARRAY reference 7|Not an ARRAY reference HASH|Not an ARRAY reference s|1 1|-1 abc
+# Compiled code: (LIST) x N had no limit and ran out of memory; `$obj x 0`
+# did not ask for the object's text; core::open took an object whose ""
+# throws for an in-memory file; reverse($obj) reversed the hash behind the
+# object; push onto an element that holds a string replaced the string; byte positions were cut to 32 bits.
+package T; our $n = 0;
+func new($c) scalar { my %h = ("a" => 1); return bless(\%h, "T"); }
+func s($s, $o, $r) str { $T::n++; throw "x"; }
+use overload '""' => "s";
+package V;
+func new($c) scalar { my %h = ("a" => 1); return bless(\%h, "V"); }
+func s($s, $o, $r) str { return "ov"; }
+use overload '""' => "s";
+package main;
+func rep($n) { return ("a", "b") x $n; }
+func pu($r) str { try { push(@{$r->{"k"}}, 1); return "ok " . ref($r->{"k"}); } catch ($e) { my $k = $r->{"k"}; return $e . " " . (ref($k) ? ref($k) : $k); } }
+func main() int {
+    my @o = ();
+    my $big = 600000000;
+    try { my @z = (1, 2) x $big; push(@o, "none"); } catch ($e) { push(@o, "" . $e); }
+    try { my @z = rep($big); push(@o, "none"); } catch ($e) { push(@o, "" . $e); }
+    my @none = (); my @z0 = (@none) x 9000000000000000; my @z3 = (1, 2) x 3; push(@o, scalar(@z0) . " " . scalar(@z3));
+    try { my $z = T::new("T") x 0; push(@o, "none"); } catch ($e) { push(@o, $e . $T::n); }
+    try { my $f = core::open(T::new("T"), "r"); push(@o, "got a handle"); } catch ($e) { push(@o, "open " . $e); }
+    try { my $f = core::slurp(T::new("T")); push(@o, "none"); } catch ($e) { push(@o, "slurp " . $e); }
+    my $v = V::new("V"); my $rv = reverse($v); push(@o, $rv);
+    my @l = (2, 3); my $rl = reverse(@l); push(@o, $rl);
+    my $sr = "text"; my $h = core::open(\$sr, "r"); push(@o, defined($h) ? "3" : "0");
+    push(@o, pu({ "k" => "text" })); push(@o, pu({ "k" => 7 })); push(@o, pu({ "k" => { "a" => 1 } }));
+    my @a = ("s"); try { push(@{$a[0]}, 1); push(@o, "none"); } catch ($e) { push(@o, $e . " " . $a[0]); }
+    my %h = (); push(@{$h{"new"}}, 1); $h{"u"} = undef; push(@{$h{"u"}}, 1); push(@o, scalar(@{$h{"new"}}) . " " . scalar(@{$h{"u"}}));
+    push(@o, core::get_byte("abc", 4294967296) . " " . core::set_byte("abc", 4294967296, 120));
+    say(join("|", @o));
+    return 0;
+}

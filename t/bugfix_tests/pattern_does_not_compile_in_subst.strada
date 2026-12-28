@@ -1,0 +1,4 @@
+# COMPILE-ERROR: invalid regular expression
+# VM-COMPILE-ERROR: invalid regular expression
+# The same in s///.
+func main() int { my $x = "(a"; $x =~ s/(a/x/; return 0; }

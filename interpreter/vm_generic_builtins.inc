@@ -9,6 +9,7 @@ typedef StradaValue* (*VMGenericFn1)(StradaValue*);
 typedef StradaValue* (*VMGenericFn2)(StradaValue*, StradaValue*);
 typedef StradaValue* (*VMGenericFn3)(StradaValue*, StradaValue*, StradaValue*);
 typedef StradaValue* (*VMGenericFn4)(StradaValue*, StradaValue*, StradaValue*, StradaValue*);
+typedef StradaValue* (*VMGenericFn6)(StradaValue*, StradaValue*, StradaValue*, StradaValue*, StradaValue*, StradaValue*);
 
 typedef struct { const char *name; void *fn; uint8_t argc; } VMGenericBuiltin;
 
@@ -399,6 +400,7 @@ static const VMGenericBuiltin vm_generic_builtins[] = {
     { "strada_ref_create_take", (void*)strada_ref_create_take, 1 },
     { "strada_ref_deref", (void*)strada_ref_deref, 1 },
     { "strada_ref_scalar", (void*)strada_ref_scalar, 1 },
+    { "strada_regex_error", (void*)strada_regex_error, 2 },
     { "strada_release", (void*)strada_release, 1 },
     { "strada_remainder", (void*)strada_remainder, 2 },
     { "strada_rename", (void*)strada_rename, 2 },
@@ -542,6 +544,7 @@ static const VMGenericBuiltin vm_generic_builtins[] = {
     { "strada_write_fd", (void*)strada_write_fd, 2 },
     { "sys::access", (void*)strada_access, 2 },
     { "sys::alarm", (void*)strada_alarm, 1 },
+    { "sys::arena_active", (void*)vmg_arena_active, 0 },
     { "sys::atof", (void*)strada_atof, 1 },
     { "sys::atoi", (void*)strada_atoi, 1 },
     { "sys::autoflush", (void*)strada_autoflush, 2 },
@@ -623,6 +626,8 @@ static const VMGenericBuiltin vm_generic_builtins[] = {
     { "sys::fstatvfs", (void*)strada_fstatvfs, 1 },
     { "sys::fsync", (void*)strada_fsync, 1 },
     { "sys::ftruncate", (void*)strada_ftruncate, 2 },
+    { "sys::full_profile_start", (void*)vmg_full_profile_start, 1 },
+    { "sys::full_profile_stop", (void*)vmg_full_profile_stop, 0 },
     { "sys::getaddrinfo", (void*)strada_getaddrinfo_first, 2 },
     { "sys::getcwd", (void*)strada_getcwd, 0 },
     { "sys::getegid", (void*)strada_getegid, 0 },
@@ -684,11 +689,16 @@ static const VMGenericBuiltin vm_generic_builtins[] = {
     { "sys::link", (void*)strada_link, 2 },
     { "sys::localtime", (void*)strada_localtime, 1 },
     { "sys::lstat", (void*)strada_lstat, 1 },
+    { "sys::memprof_disable", (void*)vmg_memprof_disable, 0 },
+    { "sys::memprof_enable", (void*)vmg_memprof_enable, 0 },
+    { "sys::memprof_report", (void*)vmg_memprof_report, 0 },
+    { "sys::memprof_reset", (void*)vmg_memprof_reset, 0 },
     { "sys::mkdtemp", (void*)strada_mkdtemp, 1 },
     { "sys::mkfifo", (void*)strada_mkfifo, 2 },
     { "sys::mkstemp", (void*)strada_mkstemp, 1 },
     { "sys::mktime", (void*)strada_mktime, 1 },
     { "sys::mlock", (void*)strada_mlock, 2 },
+    { "sys::mmap", (void*)vmg_mmap, 6 },
     { "sys::mono_ms", (void*)strada_mono_ms, 0 },
     { "sys::munlock", (void*)strada_munlock, 2 },
     { "sys::munmap", (void*)strada_munmap, 2 },
@@ -734,6 +744,7 @@ static const VMGenericBuiltin vm_generic_builtins[] = {
     { "sys::rewind", (void*)strada_rewind, 1 },
     { "sys::rewinddir", (void*)strada_rewinddir, 1 },
     { "sys::seek", (void*)strada_seek, 3 },
+    { "sys::serial_open", (void*)vmg_serial_open, 3 },
     { "sys::setegid", (void*)strada_setegid, 1 },
     { "sys::setenv", (void*)strada_setenv, 2 },
     { "sys::seteuid", (void*)strada_seteuid, 1 },

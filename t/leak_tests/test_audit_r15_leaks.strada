@@ -5,7 +5,7 @@ use DBI;
 package R15LkOv;
 use overload '""' => "to_s", "0+" => "to_n", "<=>" => "cmp_n", "cmp" => "cmp_s";
 func new(num $v, str $s) scalar { return bless({"v" => $v, "s" => $s}, "R15LkOv"); }
-func to_s(scalar $self) str { return $self->{"s"}; }
+func to_s(scalar $self) str { return reftype($self) eq "ARRAY" ? $self->[0] : $self->{"s"}; }
 func to_n(scalar $self) num { return $self->{"v"}; }
 func cmp_n(scalar $a, scalar $b, int $rev) num {
     my num $d = $a->{"v"} - $b->{"v"};

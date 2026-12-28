@@ -1,0 +1,116 @@
+# EXPECT: 89 forms, 0 leaked
+# An object that only an expression uses, and whose "" (or 0+) throws while a
+# builtin or operator converts it: compiled code never released it (it was in
+# no variable and not on the cleanup stack), so each such exception leaked the
+# object and its DESTROY never ran. Every form is counted here.
+package O;
+our $live = 0;
+func new($c) scalar { my %h = ("text" => "some text " . $O::live); $live++; return bless(\%h, "O"); }
+func text($s, $o, $r) str { throw "no text"; }
+func DESTROY($s) void { $live--; }
+use overload '""' => "text";
+package main;
+our int $forms = 0; our int $bad = 0;
+func f() scalar { return "1" . $O::live; }
+func fi(int $x) int { return $x; }
+func fnu(num $x) num { return $x; }
+func ri($x) int { return $x; }
+func rn($x) num { return $x; }
+func t(str $name, scalar $code) void {
+    $forms++;
+    for (my int $i = 0; $i < 3; $i++) { try { $code->(); } catch ($e) { } }
+    if ($O::live != 0) { say($name . ": " . $O::live . " left"); $bad++; $O::live = 0; }
+}
+func main() int {
+    my @a = (1, 2, 3); my %h = ("a" => 1); my $s = "abc"; my int $n = 1; my num $d = 1.5;
+    t('int(X)', func () { my $z = int(O::new("O")); });
+    t('num(X)', func () { my $z = num(O::new("O")); });
+    t('ord(X)', func () { my $z = ord(O::new("O")); });
+    t('length(X)', func () { my $z = length(O::new("O")); });
+    t('lc(X)', func () { my $z = lc(O::new("O")); });
+    t('uc(X)', func () { my $z = uc(O::new("O")); });
+    t('ucfirst(X)', func () { my $z = ucfirst(O::new("O")); });
+    t('abs(X)', func () { my $z = abs(O::new("O")); });
+    t('chr(X)', func () { my $z = chr(O::new("O")); });
+    t('hex(X)', func () { my $z = hex(O::new("O")); });
+    t('substr("abc", X, 1)', func () { my $z = substr("abc", O::new("O"), 1); });
+    t('substr(X, 1, 1)', func () { my $z = substr(O::new("O"), 1, 1); });
+    t('index("abc", X)', func () { my $z = index("abc", O::new("O")); });
+    t('rindex(X, "b")', func () { my $z = rindex(O::new("O"), "b"); });
+    t('join(X, 1, 2)', func () { my $z = join(O::new("O"), 1, 2); });
+    t('join(",", X, 2)', func () { my $z = join(",", O::new("O"), 2); });
+    t('split(X, "a,b")', func () { my @z = split(O::new("O"), "a,b"); });
+    t('split(",", X)', func () { my @z = split(",", O::new("O")); });
+    t('sprintf("%s %d", "a" . f(), X)', func () { my $z = sprintf("%s %d", "a" . f(), O::new("O")); });
+    t('sprintf(X, 1)', func () { my $z = sprintf(O::new("O"), 1); });
+    t('sprintf("%*d", X, 1)', func () { my $z = sprintf("%*d", O::new("O"), 1); });
+    t('reverse(X)', func () { my @z = reverse(O::new("O")); });
+    t('sort(X, "b", "a")', func () { my @z = sort(O::new("O"), "b", "a"); });
+    t('nsort([X, 2, 1])', func () { my @z = nsort([O::new("O"), 2, 1]); });
+    t('core::pack("a*N", "x", X)', func () { my $z = core::pack("a*N", "x", O::new("O")); });
+    t('core::pack(X, 1)', func () { my $z = core::pack(O::new("O"), 1); });
+    t('core::unpack(X, "abc")', func () { my @z = core::unpack(O::new("O"), "abc"); });
+    t('core::byte_length(X)', func () { my $z = core::byte_length(O::new("O")); });
+    t('core::ord_byte(X)', func () { my $z = core::ord_byte(O::new("O")); });
+    t('core::get_byte("abc", X)', func () { my $z = core::get_byte("abc", O::new("O")); });
+    t('core::set_byte("abc", X, 1)', func () { my $z = core::set_byte("abc", O::new("O"), 1); });
+    t('core::vec_get("abc", X, 1)', func () { my $z = core::vec_get("abc", O::new("O"), 1); });
+    t('core::path_join(X)', func () { my $z = core::path_join(O::new("O")); });
+    t('core::path_join("a", X)', func () { my $z = core::path_join("a", O::new("O")); });
+    t('core::basename(X)', func () { my $z = core::basename(O::new("O")); });
+    t('core::crc32(X)', func () { my $z = core::crc32(O::new("O")); });
+    t('core::strtol(X, 10)', func () { my $z = core::strtol(O::new("O"), 10); });
+    t('core::file_exists(X)', func () { my $z = core::file_exists(O::new("O")); });
+    t('utf8::normalize(X, "NFC")', func () { my $z = utf8::normalize(O::new("O"), "NFC"); });
+    t('math::pow(X, 2)', func () { my $z = math::pow(O::new("O"), 2); });
+    t('math::pow(2, X)', func () { my $z = math::pow(2, O::new("O")); });
+    t('trim(X)', func () { my $z = trim(O::new("O")); });
+    t('bless({}, X)', func () { my $z = bless({}, O::new("O")); });
+    t('{ X => f() }', func () { my $z = { O::new("O") => f() }; });
+    t('{ "a" => f(), X => 1 }', func () { my $z = { "a" => f(), O::new("O") => 1 }; });
+    t('[1 .. X]', func () { my $z = [1 .. O::new("O")]; });
+    t('[X .. 3]', func () { my $z = [O::new("O") .. 3]; });
+    t('(1, 2) x X', func () { my @z = (1, 2) x O::new("O"); });
+    t('"ab" x X', func () { my $z = "ab" x O::new("O"); });
+    t('X x 3', func () { my $z = O::new("O") x 3; });
+    t('X . "a"', func () { my $z = O::new("O") . "a"; });
+    t('f() . X', func () { my $z = f() . O::new("O"); });
+    t('X + 1', func () { my $z = O::new("O") + 1; });
+    t('f() + X', func () { my $z = f() + O::new("O"); });
+    t('X / 2', func () { my $z = O::new("O") / 2; });
+    t('X ** 2', func () { my $z = O::new("O") ** 2; });
+    t('X % 2', func () { my $z = O::new("O") % 2; });
+    t('1 << X', func () { my $z = 1 << O::new("O"); });
+    t('-X', func () { my $z = -O::new("O"); });
+    t('X == 1', func () { my $z = O::new("O") == 1; });
+    t('X eq "1"', func () { my $z = O::new("O") eq "1"; });
+    t('X <=> 1', func () { my $z = O::new("O") <=> 1; });
+    t('$a[X]', func () { my $z = $a[O::new("O")]; });
+    t('$a[X] = f()', func () { $a[O::new("O")] = f(); });
+    t('$a[X]++', func () { $a[O::new("O")]++; });
+    t('$h{X}', func () { my $z = $h{O::new("O")}; });
+    t('$h{X} = f()', func () { $h{O::new("O")} = f(); });
+    t('$h{X} .= "a"', func () { $h{O::new("O")} .= "a"; });
+    t('delete($h{X})', func () { my $z = delete($h{O::new("O")}); });
+    t('exists($h{X})', func () { my $z = exists($h{O::new("O")}); });
+    t('delete(@h{X, "k"})', func () { my @z = delete(@h{O::new("O"), "k"}); });
+    t('splice(@a, X, 1)', func () { splice(@a, O::new("O"), 1); });
+    t('push(@{$h{X}}, 1)', func () { push(@{$h{O::new("O")}}, 1); });
+    t('$n += X', func () { $n += O::new("O"); });
+    t('$n = X', func () { $n = O::new("O"); });
+    t('$d *= X', func () { $d *= O::new("O"); });
+    t('$s .= X', func () { $s .= O::new("O"); });
+    t('$s x= X', func () { $s x= O::new("O"); });
+    t('X =~ /(a)/', func () { my $z = O::new("O") =~ /(a)/; });
+    t('X =~ s/a/b/r', func () { my $z = O::new("O") =~ s/a/b/r; });
+    t('X =~ tr/a/b/r', func () { my $z = O::new("O") =~ tr/a/b/r; });
+    t('substr($s, X, 1) = "x"', func () { substr($s, O::new("O"), 1) = "x"; });
+    t('substr($s, 0, 1, X)', func () { substr($s, 0, 1, O::new("O")); });
+    t('fi(X)', func () { my $z = fi(O::new("O")); });
+    t('fnu(X)', func () { my $z = fnu(O::new("O")); });
+    t('ri(X)', func () { my $z = ri(O::new("O")); });
+    t('rn(X)', func () { my $z = rn(O::new("O")); });
+    t('-e X', func () { my $z = -e O::new("O"); });
+    t('core::open(X, "r")', func () { my $z = core::open(O::new("O"), "r"); });
+    say($forms . " forms, " . $bad . " leaked"); return 0;
+}

@@ -101,6 +101,8 @@ typedef enum {
 
     OP_ISA,             /* pop class_name(str), pop object(hash), push 1 if isa, 0 otherwise */
 
+    OP_ISA_OBJ,         /* the same for $x->isa(..): throws when x is no object or class name */
+
     OP_APPEND_LOCAL,    /* pop value, append to string in local[u16] in-place (StringBuilder) */
 
     /* Fused hash ops with concat key */
@@ -242,6 +244,8 @@ typedef enum {
     OP_MAKE_SREF_GLOBAL,/* u16 str_idx — create live scalar ref to global */
     OP_MAKE_SREF_VAL,   /* pop value or VMCell — wrap in VMScalarRef */
     OP_DEREF_SCALAR,    /* pop ref/val — deref VMScalarRef if SREF */
+    OP_CHECK_AV,        /* @{X}: X (top) must be an array, or undef */
+    OP_CHECK_HV,        /* %{X}: X (top) must be a hash, or undef */
     OP_STORE_SREF,      /* pop newv, pop ref — store newv through VMScalarRef, push newv */
     OP_ARG_PRESENT,     /* u16 param_idx — push 1 if param_idx < frame->passed_argc else 0 */
     OP_SQ_COERCE,       /* u8 side (0=left, 1=right), u16 str_idx — restore 'x' str when peer is float/str */
@@ -610,6 +614,9 @@ enum {
     BUILTIN_SAY_ARG,      /* say/print's single argument: an array -> its elements joined */
     BUILTIN_TYPEOF_TO_REF,
     BUILTIN_STACKTRACE_STR, /* stacktrace_str(): plain frame names */
+    BUILTIN_UNI_ISA_OBJ,    /* the receiver of ->isa: throws for what is no object or class name */
+    BUILTIN_UNI_CAN_OBJ,
+    BUILTIN_SCALAR_VAL,     /* scalar(EXPR): an array's size, else the value */
     BUILTIN_LIST_LAST,      /* a slice in scalar context: its last element */
     BUILTIN_DUMP_R,         /* dump of a scalar expression: an array/hash in it is a reference */
     BUILTIN_DUMPER_STR_R, /* typeof of a scalar expression: "array"/"hash" -> "ref" */    /* () -> call stack captured at the latest throw */
@@ -669,6 +676,7 @@ enum {
     BUILTIN_STACKTRACE,
     BUILTIN_CORE_GC_COLLECT,
     BUILTIN_CAPTURE,
+    BUILTIN_POST_OLD,          /* (v): what $x++ gives: v, or 0 for undef */
     BUILTIN_REGEX_GPOS_NEXT,   /* (subject, mstart, mend) -> next /g position (zero-width: +1 char) */
     BUILTIN_STD_HANDLE,        /* (n) -> filehandle for stdin (0) / stdout (1) / stderr (2) */
     BUILTIN_READ_ALL_LINES,    /* (fh) -> array of the remaining lines, newlines removed */
@@ -694,6 +702,11 @@ enum {
                            * no stdio flush (a forked child that must not repeat the parent's) */
     BUILTIN_QR_NEW,       /* (pattern, flags): qr/pattern/flags: the string "(?^flags:pattern)"
                            * marked VM_STR_REGEX; throws when the pattern does not compile */
+    BUILTIN_UNDEF_ITEM,   /* (v): a list of one undef for undef, else v (a builtin's value as a list item) */
+    BUILTIN_LIST_NOTE,    /* (rv): what VM.list_ret says about rv (0 = nothing); (rv, note): say it again
+                           * (a `finally` runs between a return's value and the return) */
+    BUILTIN_SREF_ONLY,    /* free($x): $x when it refers to a variable, else undef */
+    BUILTIN_HASH_LIT,     /* { LIST } / { k => f() }: see vm.c */
     BUILTIN_ARGS_PACK,    /* (a1, ..., an, mask): the arguments as one array, those flagged in mask spread */
     BUILTIN_ARGS_FIT,     /* (args, fidx, skip): Perl argument passing: the flattened argument list
                            * must fit the function's parameters (SKIP of them are not in the list:
@@ -914,6 +927,7 @@ static inline VMScalarRef *VM_AS_SREF(VMValue v) { return (VMScalarRef*)VM_TO_PT
 typedef struct {
     VMObjHeader hdr;
     VMValue tied_obj;
+    VMValue last;      /* the value last fetched or stored: what the variable holds after untie */
 } VMTiedScalar;
 static inline VMTiedScalar *VM_AS_TIED_SCALAR(VMValue v) { return (VMTiedScalar*)VM_TO_PTR(v); }
 
@@ -1121,7 +1135,7 @@ typedef struct {
     uint8_t acc_state;
     uint8_t acc_cast;      /* 0 none, 1 OP_CAST_INT, 2 OP_CAST_NUM */
     uint16_t acc_kidx;     /* str_const index of the key */
-    char *priv_pkg;        /* package of a `private func` (not main), else NULL */
+    char *priv_pkg;        /* package of a `private func`, else NULL */
     char *name;
     /* Closure info */
     int capture_count;
@@ -1253,6 +1267,8 @@ typedef struct {
     int begin_count;
     int *end_blocks;    /* func indices */
     int end_count;
+    int *end_after;     /* how many BEGIN blocks precede each END block */
+    int begin_running;  /* index + 1 of the BEGIN block that runs, else 0 */
     /* Native functions from import_lib */
     VMNativeEntry *natives;
     int native_count;
@@ -1514,7 +1530,7 @@ void vm_suspend(VM *vm);
 void vm_free(VM *vm);
 void vm_gc_collect(VM *vm);
 void vm_gc_set_compiling_prog(VMProgram *prog, VM **saved_vm);
-void vm_run_end_blocks(VM *vm);
+int vm_run_end_blocks(VM *vm);   /* 1: a block died */
 VMValue vm_execute(VM *vm, const char *func_name);
 
 /* VMArray API */

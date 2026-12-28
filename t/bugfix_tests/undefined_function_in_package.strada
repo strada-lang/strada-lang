@@ -1,0 +1,9 @@
+# COMPILE-ERROR: undefined function 'log'
+# VM-COMPILE-ERROR: undefined function 'log'
+# an unqualified call reaches its own package's functions only
+package Logger;
+func log(str $m) void { say("LOGGER: " . $m); }
+package Audit;
+func record(str $m) void { log($m); }
+package main;
+func main() int { Audit::record("hi"); return 0; }

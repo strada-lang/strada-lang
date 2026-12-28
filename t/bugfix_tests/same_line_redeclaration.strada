@@ -1,0 +1,5 @@
+# EXPECT: 2 1 2
+# A second declaration on the same line was resolved as if it were the first.
+package A; const int X = 1; package B; const int X = 2; func t() { return X; } package main;
+my $a1 = 1; func f() { return $a1; } my $a1 = 2; func g() { return $a1; }
+func main() int { say(join(" ", B::t(), f(), g())); return 0; }

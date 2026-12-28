@@ -1,0 +1,27 @@
+# EXPECT: 1 1 3 2 1 2 1 2 1 2 1 2 0 0 1-2 a,b 1
+# A builtin that gives undef (getenv of an unset name, slurp or stat of a
+# missing file) vanished from lists, arguments and hash pairs
+our @o;
+func f(...@a) { return scalar(@a); }
+func main() int {
+    my @r = ();
+    my @l = (core::getenv("NOPE_X")); push(@r, scalar(@l));
+    my @m = core::readlink("/nope/x"); push(@r, scalar(@m));
+    my @n = (1, core::getenv("NOPE_X"), 2); push(@r, scalar(@n));
+    push(@r, f(core::getenv("NOPE_X"), 2));
+    push(@r, f(core::getenv("NOPE_X")));
+    my @p = ("a"); push(@p, core::getenv("NOPE_X")); push(@r, scalar(@p));
+    @l = (core::stat("/nope/x")); push(@r, scalar(@l));
+    @l = ("a", core::stat("/nope/x")); push(@r, scalar(@l));
+    @o = (core::getenv("NOPE_X")); push(@r, scalar(@o));
+    push(@r, f(map { core::getenv($_); } ("NOPE_X", "NOPE_Y")));
+    my @empty = (); my @s = (shift(@empty)); push(@r, scalar(@s));
+    my ($p0, $p1) = core::pipe(); my @q = (core::pipe()); push(@r, defined($p1) ? scalar(@q) : -1);
+    my $none = ("abc" =~ /(z)/); my @g = core::glob("/nope*x"); push(@r, scalar(@g));
+    @g = (core::glob("/nope*x"), core::glob("/nope*y")); push(@r, scalar(@g));
+    push(@r, join("-", 1, 2));
+    my %h = (a => core::getenv("NOPE_X"), b => 2); push(@r, join(",", keys(%h)));
+    push(@r, defined($h{"a"}) ? 0 : 1);
+    print(join(" ", @r) . "\n");
+    return 0;
+}

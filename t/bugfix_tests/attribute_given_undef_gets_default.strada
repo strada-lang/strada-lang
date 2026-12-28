@@ -1,0 +1,29 @@
+# EXPECT: x7/ax7/ax7/ax7/a 9 0 p2 K:x U
+# Compiled: an attribute passed as undef kept undef when the constructor call
+# was inlined and got its default otherwise; the constructor's `//` decides
+package P;
+has rw str $s = "x";
+has rw $n = 7;
+has rw $l = ["a"];
+has rw $z;
+package K; extends P; has ro $own = "K:";
+package C; func two() { return 2; } has rw $c = two(); has rw str $t = "p";
+package main;
+func undefd() { return undef; }
+func show($p) { return $p->s() . $p->n() . "/" . $p->l()->[0]; }
+func main() int {
+    my $u;
+    my %args = (s => undef, n => undef, l => undef);
+    my $a = P::new(s => undef, n => undef, l => undef);
+    my $b = P::new("s", $u, "n", $u, "l", $u);
+    my $c = P::new(%args);
+    my $d = P::new(s => undefd(), n => undefd(), l => undefd());
+    print(show($a) . show($b) . show($c) . show($d));
+    print(" " . P::new(n => 9)->n() . " " . P::new(n => 0)->n());
+    my $k = C::new(c => $u, t => $u);
+    print(" " . $k->t() . $k->c());
+    my $kid = K::new(s => $u, own => $u);
+    print(" " . $kid->own() . $kid->s());
+    print(" " . (defined(P::new(z => $u)->z()) ? "D" : "U") . "\n");
+    return 0;
+}

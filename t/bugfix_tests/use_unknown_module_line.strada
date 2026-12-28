@@ -1,0 +1,5 @@
+# COMPILE-ERROR: use_unknown_module_line.strada:4:1
+# VM-COMPILE-ERROR: use_unknown_module_line.strada:4:1
+# The error named the line after the `use`.
+use NoSuchModule;
+func main() int { return 0; }

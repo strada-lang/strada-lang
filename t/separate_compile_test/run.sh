@@ -1298,6 +1298,51 @@ diff want gotobj > d.txt 2>&1 || { t41_ok=0; t41_why="$t41_why; through objects:
 [ $t41_ok -eq 1 ] && pass "main, C-named and bare names inside packages" || fail "names inside packages" "$t41_why: $(tail -3 "$WORK/t41.log")"
 cd "$WORK/proj"
 
+# --- T42: constants and enums of a `use`d module by their qualified names,
+# a file-level name of the module that is a function of the program, and
+# wantarray in a function of a module object / archive / shared library
+# (it always said scalar). From source, through each artifact, and in the VM.
+mkdir -p "$WORK/t42" && cd "$WORK/t42"
+cat > Cc.strada <<'EOT'
+package Cc;
+const int LIMIT = 42;
+const str NAME = "n";
+enum Color { RED = 3, GREEN }
+my $hidden = 6;
+func ctx() { return wantarray() ? "list" : "scalar"; }
+func hid() { return $hidden; }
+EOT
+cat > t42main.strada <<'EOT'
+use lib ".";
+use Cc;
+enum Color { RED = 8 }
+func hidden() { return 7; }
+func n { return $_[0]; }
+func main() int {
+    my @c = Cc::ctx(); my $s = Cc::ctx(); my $t = "";
+    foreach my $e (Cc::ctx()) { $t = $e; }
+    say(join(" ", Cc::LIMIT, Cc::NAME, Cc::Color::GREEN, Color::RED, $c[0], $s, $t, [Cc::ctx()]->[0], n(Cc::ctx()), hidden(), Cc::hid()));
+    return 0;
+}
+EOT
+t42_ok=1; t42_why=""; want="42 n 4 8 list scalar list list list 7 6"
+t42_try() { [ "$2" = "$want" ] || { t42_ok=0; t42_why="$t42_why; $1: '$(echo "$2" | head -2)'"; }; }
+t42_try "from source" "$("$STRADA" -O0 -o t42a t42main.strada 2>&1 && ./t42a 2>&1)"
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t42_try "VM" "$("$REPO_DIR/interpreter/strada-interp" t42main.strada 2>&1)"
+"$STRADA" -O0 -M Cc.strada > "$WORK/t42.log" 2>&1
+t42_try "object" "$("$STRADA" -O0 -o t42b t42main.strada 2>&1 && ./t42b 2>&1)"
+sed 's/^use Cc;/import_object "Cc.o";/' t42main.strada > t42o.strada
+t42_try "import_object" "$("$STRADA" -O0 -o t42c t42o.strada 2>&1 && ./t42c 2>&1)"
+rm -f Cc.o
+"$STRADA" -O0 --static-lib -o Cc.a Cc.strada >> "$WORK/t42.log" 2>&1
+sed 's/^use Cc;/import_archive "Cc.a";/' t42main.strada > t42r.strada
+t42_try "import_archive" "$("$STRADA" -O0 -o t42d t42r.strada 2>&1 && ./t42d 2>&1)"
+"$STRADA" -O0 --shared -o Cc.so Cc.strada >> "$WORK/t42.log" 2>&1
+sed 's/^use Cc;/import_lib "Cc.so";/' t42main.strada > t42l.strada
+t42_try "import_lib" "$("$STRADA" -O0 -o t42e t42l.strada 2>&1 && ./t42e 2>&1)"
+[ $t42_ok -eq 1 ] && pass "qualified constants of a module, wantarray in prebuilt units" || fail "module constants / wantarray" "$t42_why"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

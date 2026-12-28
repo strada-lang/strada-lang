@@ -196,7 +196,7 @@ func main() int {
     while ($i < $iterations) {
         my hash %e = ();
         $e{"data"} = [3, 1, 4, 1, 5, 9, 2, 6];
-        my scalar $sorted = sort($e{"data"});
+        my scalar $sorted = [sort(@{$e{"data"}})];
         if ($sorted->[0] != 1 || $sorted->[7] != 9) {
             say("    FAIL: sort");
             return 1;

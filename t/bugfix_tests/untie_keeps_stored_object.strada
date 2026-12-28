@@ -1,0 +1,26 @@
+# EXPECT: a D b[7]c ~8d
+# The object last stored through a tied scalar is held by the variable: it
+# lives past untie and is destroyed when the variable goes
+package D; func DESTROY($self) { print("[" . $self->{"n"} . "]"); }
+package E; func DESTROY($self) { print("~" . $self->{"n"}); }
+package T;
+func TIESCALAR($c) { return bless({}, $c); }
+func FETCH($s) { return 1; }
+func STORE($s, $v) { }
+package main;
+func one() {
+    my $x; tie($x, "T");
+    $x = bless({ n => 7 }, "D");
+    print("a ");
+    untie($x);
+    print(ref($x) . " b");
+    return 0;
+}
+func two() {
+    my $x; tie($x, "T");
+    $x = bless({ n => 8 }, "E");
+    print(" ");
+    $x = 5;
+    return 0;
+}
+func main() int { one(); print("c"); two(); print("d\n"); return 0; }
