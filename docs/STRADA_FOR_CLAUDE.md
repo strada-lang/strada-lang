@@ -983,7 +983,7 @@ core::weaken($parent{"child"});       # break the cycle (pass the ref itself, no
 
 ## Regular expressions
 
-Strada uses **PCRE2** when available (with a POSIX fallback for builds without PCRE2).
+Strada uses **PCRE2**.
 
 ### Match and capture
 

@@ -75,6 +75,9 @@ PCRE2_LIBS ?= -lpcre2-8
 STATIC_PCRE2 ?= 0
 PCRE2_STATIC_LIB ?=
 endif
+ifneq ($(HAVE_PCRE2),1)
+$(error PCRE2 is required and was not found (HAVE_PCRE2 is not 1). Run ./configure; it uses the copy in vendor/pcre2)
+endif
 # Runtime memory-management features (compile-time, default ON). Set to 0 via
 # ./configure --without-cycle-gc / --without-arena, or `make HAVE_CYCLE_GC=0`.
 HAVE_CYCLE_GC ?= 1

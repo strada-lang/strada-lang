@@ -2579,7 +2579,13 @@ parameters in order (missing ones 0 / undef, extra elements dropped; test
 `t/bugfix_tests/spread_into_fixed_params.strada`). An older note here said it
 reached gcc as "too few arguments"; that was no longer true by 2026-11-26.
 
-### Regex (PCRE2 with POSIX fallback)
+### Regex (PCRE2)
+
+PCRE2 is required (2026-12-28, the user's decision): `./configure` rejects
+`--without-pcre2` and stops when no PCRE2 is found, and so does the Makefile.
+The `#ifndef HAVE_PCRE2` code is still in the runtime and the VM but nothing
+builds it; it gives wrong results without an error (`s/x/y/i` in the VM, `$1`
+in a replacement).
 
 ```strada
 if ($text =~ /(\w+)\s+(\d+)/) {

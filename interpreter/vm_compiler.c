@@ -11909,9 +11909,10 @@ static void compile_stmt_p(CompCtx *ctx, StradaValue *node) {
 static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
     {
         StradaValue *ln_n = ast_deref(node);
-        if (ln_n && !STRADA_IS_TAGGED_INT(ln_n) && ln_n->type == STRADA_HASH)
+        if (ln_n && !STRADA_IS_TAGGED_INT(ln_n) && ln_n->type == STRADA_HASH) {
             vm_chunk_mark_line(ctx->chunk, (int)ast_int(ln_n, "line"));
             if (ast_int(ln_n, "line") > 0) g_vm_cur_line = (int)ast_int(ln_n, "line");
+        }
     }
     if (!node || STRADA_IS_TAGGED_INT(node)) return;
     node = ast_deref(node);

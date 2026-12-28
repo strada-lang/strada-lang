@@ -301,8 +301,6 @@ if ($log =~ /\[(?P<timestamp>[^\]]+)\]\s+(?P<level>\w+):\s+(?P<message>.*)/) {
 }
 ```
 
-> **Note:** Named captures require PCRE2. If Strada was built with POSIX regex fallback, `named_captures()` returns an empty hash.
-
 ## Substitution
 
 Use `s///` for search and replace:

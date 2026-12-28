@@ -82,11 +82,12 @@ while [ $# -gt 0 ]; do
         --without-postgres)
             SKIP_POSTGRES=1
             ;;
-        --with-pcre2)
-            FORCE_PCRE2=1
+        --with-pcre2)   # always the case
             ;;
         --without-pcre2)
-            SKIP_PCRE2=1
+            echo "Error: --without-pcre2 is no longer supported: Strada's regexes need PCRE2"
+            echo "The copy in vendor/pcre2/ is used by default; nothing has to be installed."
+            exit 1
             ;;
         --with-cycle-gc)
             HAVE_CYCLE_GC=1
@@ -123,19 +124,15 @@ while [ $# -gt 0 ]; do
             ;;
         --bundled-pcre2)
             BUNDLED_PCRE2=1
-            FORCE_PCRE2=1
             ;;
         --system-pcre2)
             SYSTEM_PCRE2=1
-            FORCE_PCRE2=1
             ;;
         --static-pcre2)
             STATIC_PCRE2=1
-            FORCE_PCRE2=1
             ;;
         --static-pcre2=*)
             STATIC_PCRE2=1
-            FORCE_PCRE2=1
             PCRE2_STATIC_LIB="${1#*=}"
             ;;
         --help|-h)
@@ -149,8 +146,6 @@ while [ $# -gt 0 ]; do
             echo "  --without-sqlite    Disable SQLite support"
             echo "  --with-postgres     Force PostgreSQL support (fail if not found)"
             echo "  --without-postgres  Disable PostgreSQL support"
-            echo "  --with-pcre2        Force PCRE2 support (fail if not found)"
-            echo "  --without-pcre2     Disable PCRE2 (use POSIX regex fallback)"
             echo "  --bundled-pcre2     Use bundled PCRE2 source (default when vendor/pcre2/ exists)"
             echo "  --system-pcre2      Use system-installed PCRE2 instead of bundled"
             echo "  --static-pcre2      Embed PCRE2 into the runtime (no -lpcre2-8 needed at link time)"
@@ -505,109 +500,103 @@ else
     echo -e "${RED}no${NC}"
 fi
 
-# Determine PCRE2 strategy: bundled (default), system, or disabled
+# Determine PCRE2 strategy: bundled (default) or system. PCRE2 is required.
 # Auto-detect bundled when vendor/pcre2/ exists and --system-pcre2 not given
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ "$SKIP_PCRE2" != "1" ] && [ "$SYSTEM_PCRE2" != "1" ] && [ "$STATIC_PCRE2" != "1" ] && [ -d "$SCRIPT_DIR/vendor/pcre2/src" ]; then
+if [ "$SYSTEM_PCRE2" != "1" ] && [ "$STATIC_PCRE2" != "1" ] && [ -d "$SCRIPT_DIR/vendor/pcre2/src" ]; then
     BUNDLED_PCRE2=1
 fi
 
 # Check PCRE2
-if [ "$SKIP_PCRE2" != "1" ]; then
-    if [ "$BUNDLED_PCRE2" = "1" ]; then
-        printf "  Checking for PCRE2... "
-        # Build bundled PCRE2 if the .a doesn't exist yet
-        VENDOR_PCRE2_DIR="$SCRIPT_DIR/vendor/pcre2"
-        if [ ! -f "$VENDOR_PCRE2_DIR/libpcre2-8.a" ]; then
-            echo ""
-            echo "  Building bundled PCRE2..."
-            if ! make -C "$VENDOR_PCRE2_DIR" CC="$CC" 2>&1 | sed 's/^/    /'; then
-                echo -e "${RED}failed${NC}"
-                echo "Error: failed to build bundled PCRE2"
-                exit 1
-            fi
+if [ "$BUNDLED_PCRE2" = "1" ]; then
+    printf "  Checking for PCRE2... "
+    # Build bundled PCRE2 if the .a doesn't exist yet
+    VENDOR_PCRE2_DIR="$SCRIPT_DIR/vendor/pcre2"
+    if [ ! -f "$VENDOR_PCRE2_DIR/libpcre2-8.a" ]; then
+        echo ""
+        echo "  Building bundled PCRE2..."
+        if ! make -C "$VENDOR_PCRE2_DIR" CC="$CC" 2>&1 | sed 's/^/    /'; then
+            echo -e "${RED}failed${NC}"
+            echo "Error: failed to build bundled PCRE2"
+            exit 1
         fi
+    fi
+    HAVE_PCRE2=1
+    STATIC_PCRE2=1
+    PCRE2_CFLAGS="-DPCRE2_STATIC -I$VENDOR_PCRE2_DIR/src"
+    PCRE2_STATIC_LIB="$VENDOR_PCRE2_DIR/libpcre2-8.a"
+    echo -e "${GREEN}yes${NC} (bundled, static)"
+else
+    # System PCRE2 detection
+    printf "  Checking for PCRE2... "
+    if [ "$HAS_PKGCONFIG" = "1" ] && check_pkg libpcre2-8; then
         HAVE_PCRE2=1
-        STATIC_PCRE2=1
-        PCRE2_CFLAGS="-DPCRE2_STATIC -I$VENDOR_PCRE2_DIR/src"
-        PCRE2_STATIC_LIB="$VENDOR_PCRE2_DIR/libpcre2-8.a"
-        echo -e "${GREEN}yes${NC} (bundled, static)"
+        PCRE2_CFLAGS="$(pkg-config --cflags libpcre2-8)"
+        echo -e "${GREEN}yes${NC} (pkg-config)"
     else
-        # System PCRE2 detection
-        printf "  Checking for PCRE2... "
-        if [ "$HAS_PKGCONFIG" = "1" ] && check_pkg libpcre2-8; then
-            HAVE_PCRE2=1
-            PCRE2_CFLAGS="$(pkg-config --cflags libpcre2-8)"
-            echo -e "${GREEN}yes${NC} (pkg-config)"
-        else
-            # Manual check: PCRE2 requires PCRE2_CODE_UNIT_WIDTH to be defined before including
-            tmpfile=$(mktemp "$CFG_TMPDIR/pcre2.XXXXXX")
-            tmpsrc="${tmpfile}.c"
-            mv "$tmpfile" "$tmpsrc"
-            cat > "$tmpsrc" << EOF
+        # Manual check: PCRE2 requires PCRE2_CODE_UNIT_WIDTH to be defined before including
+        tmpfile=$(mktemp "$CFG_TMPDIR/pcre2.XXXXXX")
+        tmpsrc="${tmpfile}.c"
+        mv "$tmpfile" "$tmpsrc"
+        cat > "$tmpsrc" << EOF
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 int main() { void *p = (void*)pcre2_compile_8; return p ? 0 : 1; }
 EOF
-            if $CC -o "${tmpfile}.out" "$tmpsrc" -lpcre2-8 2>/dev/null; then
-                HAVE_PCRE2=1
-                echo -e "${GREEN}yes${NC}"
-            else
-                echo -e "${YELLOW}no (using POSIX regex fallback)${NC}"
-                if [ "$FORCE_PCRE2" = "1" ]; then
-                    echo "Error: PCRE2 requested but not found"
-                    echo "Install with: apt install libpcre2-dev"
-                    exit 1
-                fi
-            fi
-            rm -f "$tmpsrc" "${tmpfile}.out"
+        if $CC -o "${tmpfile}.out" "$tmpsrc" -lpcre2-8 2>/dev/null; then
+            HAVE_PCRE2=1
+            echo -e "${GREEN}yes${NC}"
+        else
+            echo -e "${RED}no${NC}"
+            echo "Error: PCRE2 is required and was not found"
+            echo "Install with: apt install libpcre2-dev"
+            echo "Or use the bundled copy: --bundled-pcre2"
+            exit 1
         fi
+        rm -f "$tmpsrc" "${tmpfile}.out"
+    fi
 
-        # For system PCRE2, find the static library (all PCRE2 linking is static)
-        if [ "$HAVE_PCRE2" = "1" ]; then
-            printf "  Finding libpcre2-8.a... "
-            STATIC_PCRE2=1
-            # Check explicit path first (from --static-pcre2=/path)
-            if [ -n "$PCRE2_STATIC_LIB" ] && [ -f "$PCRE2_STATIC_LIB" ]; then
-                : # Already set and valid
-            elif [ -n "$PCRE2_STATIC_LIB" ]; then
-                echo -e "${RED}not found${NC}"
-                echo "Error: specified path does not exist: $PCRE2_STATIC_LIB"
-                exit 1
-            else
-                PCRE2_STATIC_LIB=""
-                # Try pkg-config first
-                if [ "$HAS_PKGCONFIG" = "1" ] && check_pkg libpcre2-8; then
-                    pcre2_libdir="$(pkg-config --variable=libdir libpcre2-8)"
-                    if [ -f "$pcre2_libdir/libpcre2-8.a" ]; then
-                        PCRE2_STATIC_LIB="$pcre2_libdir/libpcre2-8.a"
+    # For system PCRE2, find the static library (all PCRE2 linking is static)
+    if [ "$HAVE_PCRE2" = "1" ]; then
+        printf "  Finding libpcre2-8.a... "
+        STATIC_PCRE2=1
+        # Check explicit path first (from --static-pcre2=/path)
+        if [ -n "$PCRE2_STATIC_LIB" ] && [ -f "$PCRE2_STATIC_LIB" ]; then
+            : # Already set and valid
+        elif [ -n "$PCRE2_STATIC_LIB" ]; then
+            echo -e "${RED}not found${NC}"
+            echo "Error: specified path does not exist: $PCRE2_STATIC_LIB"
+            exit 1
+        else
+            PCRE2_STATIC_LIB=""
+            # Try pkg-config first
+            if [ "$HAS_PKGCONFIG" = "1" ] && check_pkg libpcre2-8; then
+                pcre2_libdir="$(pkg-config --variable=libdir libpcre2-8)"
+                if [ -f "$pcre2_libdir/libpcre2-8.a" ]; then
+                    PCRE2_STATIC_LIB="$pcre2_libdir/libpcre2-8.a"
+                fi
+            fi
+            # Search common paths if pkg-config didn't find it
+            if [ -z "$PCRE2_STATIC_LIB" ]; then
+                for dir in "$HOME/.local/lib" /usr/local/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu; do
+                    if [ -f "$dir/libpcre2-8.a" ]; then
+                        PCRE2_STATIC_LIB="$dir/libpcre2-8.a"
+                        break
                     fi
-                fi
-                # Search common paths if pkg-config didn't find it
-                if [ -z "$PCRE2_STATIC_LIB" ]; then
-                    for dir in "$HOME/.local/lib" /usr/local/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu; do
-                        if [ -f "$dir/libpcre2-8.a" ]; then
-                            PCRE2_STATIC_LIB="$dir/libpcre2-8.a"
-                            break
-                        fi
-                    done
-                fi
+                done
             fi
-            if [ -n "$PCRE2_STATIC_LIB" ]; then
-                echo -e "${GREEN}yes${NC} ($PCRE2_STATIC_LIB)"
-            else
-                echo -e "${RED}not found${NC}"
-                echo "Error: system libpcre2-8.a not found"
-                echo "Install with: apt install libpcre2-dev"
-                echo "Or use bundled PCRE2: --bundled-pcre2"
-                echo "Or specify path: --static-pcre2=/path/to/libpcre2-8.a"
-                exit 1
-            fi
+        fi
+        if [ -n "$PCRE2_STATIC_LIB" ]; then
+            echo -e "${GREEN}yes${NC} ($PCRE2_STATIC_LIB)"
+        else
+            echo -e "${RED}not found${NC}"
+            echo "Error: system libpcre2-8.a not found"
+            echo "Install with: apt install libpcre2-dev"
+            echo "Or use bundled PCRE2: --bundled-pcre2"
+            echo "Or specify path: --static-pcre2=/path/to/libpcre2-8.a"
+            exit 1
         fi
     fi
-else
-    printf "  Checking for PCRE2... "
-    echo -e "${YELLOW}disabled${NC}"
 fi
 
 
@@ -798,12 +787,8 @@ echo "  Other libraries:"
 [ "$HAVE_LIBUSB" = "1" ] && echo -e "    libusb:     ${GREEN}yes${NC}" || echo -e "    libusb:     ${RED}no${NC}"
 if [ "$HAVE_PCRE2" = "1" ] && [ "$BUNDLED_PCRE2" = "1" ]; then
     echo -e "    PCRE2:      ${GREEN}yes${NC} (bundled, static)"
-elif [ "$HAVE_PCRE2" = "1" ] && [ "$STATIC_PCRE2" = "1" ]; then
-    echo -e "    PCRE2:      ${GREEN}yes${NC} (system, static)"
-elif [ "$HAVE_PCRE2" = "1" ]; then
-    echo -e "    PCRE2:      ${GREEN}yes${NC} (Perl-compatible regex)"
 else
-    echo -e "    PCRE2:      ${YELLOW}no${NC} (using POSIX regex fallback)"
+    echo -e "    PCRE2:      ${GREEN}yes${NC} (system, static)"
 fi
 echo ""
 echo "  Memory management:"

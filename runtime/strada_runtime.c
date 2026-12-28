@@ -5628,6 +5628,23 @@ StradaValue* strada_sort(StradaValue *arr) {
     return result;
 }
 
+/* Read the numbers to sort by; 0 when reading one threw. Its own function:
+ * no local of the caller is live across the setjmp. */
+static __attribute__((noinline)) int nsort_read(StradaNumSortDecor *d, StradaArray *av, size_t n) {
+    if (setjmp(*STRADA_TRY_PUSH()) == 0) {
+        for (size_t i = 0; i < n; i++) {
+            StradaValue *el = av->elements[av->head + i];
+            d[i].sv = el;
+            d[i].num = strada_to_num(el);
+            d[i].orig_idx = i;
+        }
+        STRADA_TRY_POP();
+        return 1;
+    }
+    STRADA_TRY_POP();
+    return 0;
+}
+
 /* Sort array numerically */
 StradaValue* strada_nsort(StradaValue *arr) {
     if (!arr || STRADA_IS_TAGGED_INT(arr)) {
@@ -5683,16 +5700,7 @@ StradaValue* strada_nsort(StradaValue *arr) {
     size_t n = av->size;
     StradaNumSortDecor *d = (StradaNumSortDecor *)sr_xmalloc(n * sizeof(StradaNumSortDecor));
     if (flat_owner) strada_cleanup_push(flat_owner);
-    if (setjmp(*STRADA_TRY_PUSH()) == 0) {
-        for (size_t i = 0; i < n; i++) {
-            StradaValue *el = av->elements[av->head + i];
-            d[i].sv = el;
-            d[i].num = strada_to_num(el);
-            d[i].orig_idx = i;
-        }
-        STRADA_TRY_POP();
-    } else {
-        STRADA_TRY_POP();
+    if (!nsort_read(d, av, n)) {
         free(d);
         if (flat_owner) strada_cleanup_pop_decref(flat_owner);
         strada_throw_value(strada_get_exception());
@@ -27002,7 +27010,7 @@ static inline int pk_next(const char **pp, const char *end, PkItem *it, int inhe
             count = 0;
             while (p < lim && *p >= '0' && *p <= '9') count = count * 10 + (*p++ - '0');
         }
-        if (p >= end || (*p < 0 ? 0 : (pk_class[(unsigned char)*p] & PK_VALID))) {
+        if (p >= end || ((unsigned char)*p < 128 && (pk_class[(unsigned char)*p] & PK_VALID))) {
             it->raw = c;
             it->c = pk_alias(c);
             it->count = count;

@@ -16,7 +16,7 @@ This guide covers building Strada from source on Unix-like systems (Linux, macOS
 - **libdl** - For dynamic loading/FFI (usually included)
 - **libm** - Math library (usually included)
 - **OpenSSL** - For SSL/TLS support in networking
-- **PCRE2** - Regex engine (a bundled copy in `vendor/pcre2/` is used by default; POSIX regex is the fallback)
+- **PCRE2** - Regex engine (required; a bundled copy in `vendor/pcre2/` is used by default)
 - **libffi** headers - For `c::callback` trampolines
 - **tcc** - Optional: speeds up the compiler's own build and enables `strada --tcc`
 - **Perl 5** development headers - For Perl integration (`libperl-dev`)
@@ -93,7 +93,6 @@ Configure options:
 ./configure --with-mysql        # Require MySQL (fail if not found)
 ./configure --without-postgres  # Skip PostgreSQL detection
 ./configure --prefix=/opt/strada # Set installation prefix
-./configure --without-pcre2     # Use the POSIX regex fallback
 ./configure --without-cycle-gc  # Compile out the cycle collector (default on)
 ./configure --without-arena     # Compile out the request arena (default on)
 ./configure --without-libffi    # Disable c::callback trampolines

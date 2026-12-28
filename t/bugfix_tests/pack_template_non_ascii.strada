@@ -1,0 +1,11 @@
+# EXPECT: Invalid type|Invalid type|ok
+# A template byte above 127 behind a letter read past a 128-entry table where
+# plain char is unsigned (ARM).
+func main() int {
+    my @o;
+    try { my $x = core::pack("Né", 1, 2); push(@o, "none"); } catch ($e) { push(@o, substr("" . $e, 0, 12)); }
+    try { my @x = core::unpack("Né", "abcdefgh"); push(@o, "none"); } catch ($e) { push(@o, substr("" . $e, 0, 12)); }
+    push(@o, core::unpack("a2", "okay"));
+    say(join("|", @o));
+    return 0;
+}

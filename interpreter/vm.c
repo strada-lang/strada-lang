@@ -4680,14 +4680,6 @@ static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_ut
 #endif
 }
 
-static int vm_regex_match_len(VM *vm, const char *str, size_t slen, const char *pattern) {
-    return vm_regex_match_len_u8(vm, str, slen, 0, pattern, pattern ? strlen(pattern) : 0);
-}
-
-static int vm_regex_match(VM *vm, const char *str, const char *pattern) {
-    return vm_regex_match_len_u8(vm, str, str ? strlen(str) : 0, 0, pattern, pattern ? strlen(pattern) : 0);
-}
-
 static void vm_sync_runtime_captures(VM *vm) {
     vm_clear_regex_captures(vm);
     StradaValue *caps = strada_captures();
@@ -4842,6 +4834,9 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
     *out_len = 0;
     for (size_t i = 0; i < rlen; i++) if (repl[i] == '$' || repl[i] == '\\') return -1;
     uint32_t opts = 0;
+#ifndef HAVE_PCRE2
+    if (flags && *flags) return -1;   /* the runtime's POSIX path handles flags */
+#else
     for (const char *f = flags; f && *f; f++) {
         if (*f == 'i') opts |= PCRE2_CASELESS;
         else if (*f == 'm') opts |= PCRE2_MULTILINE;
@@ -4849,6 +4844,7 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
         else if (*f == 'x') opts |= PCRE2_EXTENDED;
         else return -1;
     }
+#endif
     VMSubstBuf out = {0};
     int count = 0;
     if (plen > 0 && opts == 0 && !vm_rx_has_meta(pat, plen)) {
@@ -4919,94 +4915,6 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
     free(out.buf);
     return -1;
 #endif
-}
-
-static VMValue vm_regex_replace(const char *str, const char *pattern, const char *replacement) {
-#ifdef HAVE_PCRE2
-    pcre2_match_data *md;
-    int need_free = 0;
-    pcre2_code *re = regex_cache_get(g_active_vm, pattern, pattern ? strlen(pattern) : 0, 0, &md, &need_free);
-    if (!re) return vm_str(str);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, strlen(str), 0, 0, md, NULL);
-    if (rc > 0) {
-        PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
-        size_t sl = strlen(str), rl = strlen(replacement);
-        size_t before = ov[0], mlen = ov[1] - ov[0];
-        size_t nl = sl - mlen + rl;
-        VMString *vs = malloc(sizeof(VMString) + nl + 1);
-        vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR); vs->len = nl;
-        memcpy(vs->data, str, before);
-        memcpy(vs->data + before, replacement, rl);
-        memcpy(vs->data + before + rl, str + ov[1], sl - ov[1]);
-        vs->data[nl] = 0;
-        if (need_free) { pcre2_match_data_free(md); pcre2_code_free(re); }
-        return VM_MAKE_PTR(vs);
-    }
-    if (need_free) { pcre2_match_data_free(md); pcre2_code_free(re); }
-    return vm_str(str);
-#else
-    regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return vm_str(str);
-    regmatch_t match;
-    if (regexec(&re, str, 1, &match, 0) == 0) {
-        size_t sl = strlen(str), rl = strlen(replacement);
-        size_t before = match.rm_so, mlen = match.rm_eo - match.rm_so;
-        size_t nl = sl - mlen + rl;
-        VMString *vs = malloc(sizeof(VMString) + nl + 1);
-        vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR); vs->len = nl;
-        memcpy(vs->data, str, before);
-        memcpy(vs->data + before, replacement, rl);
-        memcpy(vs->data + before + rl, str + match.rm_eo, sl - match.rm_eo);
-        vs->data[nl] = 0;
-        regfree(&re);
-        return VM_MAKE_PTR(vs);
-    }
-    regfree(&re);
-    return vm_str(str);
-#endif
-}
-
-/* ===== Transliteration ===== */
-
-static VMValue vm_transliterate(const char *str, const char *from, const char *to) {
-    /* Expand ranges like a-z with unsigned bounds so bytes >= 0x7f never wrap */
-    unsigned char from_exp[1024], to_exp[1024];
-    int from_len = 0, to_len = 0;
-
-    for (int i = 0; from[i] && from_len < 1024; i++) {
-        if (from[i+1] == '-' && from[i+2]) {
-            int start = (unsigned char)from[i], end = (unsigned char)from[i+2];
-            for (int c = start; c <= end && from_len < 1024; c++) from_exp[from_len++] = (unsigned char)c;
-            i += 2;
-        } else {
-            from_exp[from_len++] = (unsigned char)from[i];
-        }
-    }
-
-    for (int i = 0; to[i] && to_len < 1024; i++) {
-        if (to[i+1] == '-' && to[i+2]) {
-            int start = (unsigned char)to[i], end = (unsigned char)to[i+2];
-            for (int c = start; c <= end && to_len < 1024; c++) to_exp[to_len++] = (unsigned char)c;
-            i += 2;
-        } else {
-            to_exp[to_len++] = (unsigned char)to[i];
-        }
-    }
-
-    /* Build translation table */
-    unsigned char table[256];
-    for (int i = 0; i < 256; i++) table[i] = (unsigned char)i;
-    for (int i = 0; i < from_len; i++) {
-        unsigned char fc = from_exp[i];
-        table[fc] = (i < to_len) ? to_exp[i] : (to_len > 0 ? to_exp[to_len - 1] : '\0');
-    }
-
-    size_t slen = strlen(str);
-    VMString *vs = malloc(sizeof(VMString) + slen + 1);
-    vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR); vs->len = (uint32_t)slen;
-    for (size_t i = 0; i < slen; i++) vs->data[i] = (char)table[(unsigned char)str[i]];
-    vs->data[slen] = 0;
-    return VM_MAKE_PTR(vs);
 }
 
 /* ===== sprintf helper ===== */
@@ -6241,48 +6149,6 @@ static VMValue vm_abs_val(VMValue v) {
         }
     }
     return VM_MAKE_FLOAT(fabs(vm_to_num(v)));
-}
-
-static int64_t vm_parse_hex_str(const char *s, size_t len) {
-    size_t i = 0;
-    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f' || s[i] == '\v')) i++;
-    if (i + 1 < len && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i += 2;
-    uint64_t acc = 0;
-    while (i < len) {
-        unsigned char c = (unsigned char)s[i++];
-        if (c == '_') continue;
-        unsigned int d;
-        if (c >= '0' && c <= '9') d = (unsigned int)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (unsigned int)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (unsigned int)(c - 'A' + 10);
-        else break;
-        acc = (acc << 4) | d;
-    }
-    return (int64_t)acc;
-}
-
-static int64_t vm_parse_oct_str(const char *s, size_t len) {
-    size_t i = 0;
-    int base = 8;
-    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f' || s[i] == '\v')) i++;
-    if (i + 1 < len && s[i] == '0') {
-        char c = s[i + 1];
-        if (c == 'x' || c == 'X') { base = 16; i += 2; }
-        else if (c == 'b' || c == 'B') { base = 2; i += 2; }
-        else if (c == 'o' || c == 'O') { base = 8; i += 2; }
-    }
-    uint64_t acc = 0;
-    while (i < len) {
-        unsigned char c = (unsigned char)s[i++];
-        if (c == '_') continue;
-        unsigned int d = 99;
-        if (c >= '0' && c <= '9') d = (unsigned int)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (unsigned int)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (unsigned int)(c - 'A' + 10);
-        if (d >= (unsigned int)base) break;
-        acc = acc * (uint64_t)base + d;
-    }
-    return (int64_t)acc;
 }
 
 typedef struct {
@@ -17208,29 +17074,9 @@ static uint32_t jb_j_not_both_int(JitBuf *b, int rA, int rB) {
     return jb_jcc_placeholder(b, 0x85); /* jne slow */
 }
 
-/* Ensure [r15] < vm->stack_cap, else call vm_jit_stack_grow(vm, r15) and reload r14/r13 */
+/* A push in JIT code calls this when [r15] >= vm->stack_cap, then reloads r14/r13 */
 static void vm_jit_stack_grow(VM *vm, size_t need) {
     vm_stack_grow(vm, need);
-}
-
-static void jb_ensure_stack_slot(JitBuf *b) {
-    jb_mem(b, 1, 0x3B, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_cap)); /* cmp r15, [rbx+stack_cap] */
-    uint32_t j_ok = jb_jcc_placeholder(b, 0x82); /* jb ok */
-    jb_mov_rr(b, JR_RDI, JR_RBX);
-    jb_mov_rr(b, JR_RSI, JR_R15);
-    jb_call_c(b, (void *)vm_jit_stack_grow);
-    jb_mem(b, 1, 0x8B, JR_R14, JR_RBX, (int32_t)offsetof(VM, stack));
-    jb_mem(b, 1, 0x8B, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-    jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_RAX, 0);
-    jb_patch_here(b, j_ok);
-}
-
-static void jb_sp_push_reg(JitBuf *b, int reg) {
-    jb_push(b, reg);
-    jb_ensure_stack_slot(b);
-    jb_pop(b, reg);
-    jb_sib8(b, 1, 0x89, reg, JR_R14, JR_R15, 0); /* mov [r14 + r15*8], reg */
-    jb_alu_ri32(b, 0, JR_R15, 1); /* inc r15 */
 }
 
 static void jb_sp_push_rax(JitBuf *b) {
