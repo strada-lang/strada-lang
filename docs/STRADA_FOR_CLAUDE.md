@@ -554,7 +554,7 @@ print($_) for @arr;              # $_ is each element; foreach works too
 
 The modifiers are `if`, `unless`, `while`, `until`, `for`, `foreach`. `throw EXPR if COND;` and `die(...) unless COND;` both work.
 
-A condition of `if`/`unless`/`elsif`/`while`/`until` may declare a variable with `my` anywhere inside it, scoped to that statement: `while (defined(my str $line = <$fh>)) { ... }`, `if ((my $n = f()) > 0) { ... }`. `my @a` and `my %h` work there too: `while (my @row = next_row()) { ... }` runs while the list is non-empty. A `my` inside any other statement's expression declares the variable in the enclosing block.
+A condition of `if`/`unless`/`elsif`/`while`/`until` may declare a variable with `my` anywhere inside it, scoped to that statement: `while (defined(my str $line = <$fh>)) { ... }`, `if ((my $n = f()) > 0) { ... }`. `my @a` and `my %h` work there too: `while (my @row = next_row()) { ... }` runs while the list is non-empty, and `if (my ($k, $v) = $s =~ /(\w+)=(\w+)/) { ... }` declares several (also `for (my ($i, $j) = (0, 9); $i < $j; $i++, $j--)`). Such a variable is a new one for each round of a loop, so `push(@rows, \@row)` and closures keep their own. A loop condition that only reads a line (`while ($line = <$fh>)`, with or without `my`) tests `defined`, so an empty line or `0` does not end the loop. A `my` inside any other statement's expression declares the variable in the enclosing block.
 
 ---
 

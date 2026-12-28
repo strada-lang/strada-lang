@@ -1892,7 +1892,28 @@ static int vm_node_writes_var(StradaValue *n, const char *name, int depth) {
     if (n->type != STRADA_HASH) return 0;
     int t = (int)ast_int(n, "type");
     StradaValue *tg = NULL;
-    if (t == NI_ASSIGN) tg = ast_get(n, "target");
+    if (t == NI_ASSIGN) {
+        tg = ast_get(n, "target");
+        StradaValue *sd = ast_deref(tg);
+        if (sd && !STRADA_IS_TAGGED_INT(sd) && sd->type == STRADA_HASH && (int)ast_int(sd, "type") == NI_CALL) {
+            const char *sn = ast_str(sd, "name");      /* substr($v, ...) = X */
+            if (sn && strcmp(sn, "substr") == 0) tg = ast_arr_get(ast_get(sd, "args"), 0);
+        }
+    }
+    else if (t == NI_TR) {
+        const char *tf = ast_str(n, "flags");
+        if (!tf || !strchr(tf, 'r')) tg = ast_get(n, "target");
+    }
+    else if (t == NI_DESTRUCTURE && ast_int(n, "is_decl") == 0) {   /* ($v, $x) = LIST */
+        StradaValue *dv = ast_get(n, "vars");
+        int dn = (int)ast_int(n, "var_count");
+        for (int i = 0; i < dn; i++) {
+            StradaValue *d1 = ast_deref(ast_arr_get(dv, i));
+            if (!d1 || STRADA_IS_TAGGED_INT(d1) || d1->type != STRADA_HASH) continue;
+            const char *vn = ast_str(d1, "name");
+            if (vn && strcmp(vn, name) == 0) return 1;
+        }
+    }
     else if (t == NI_INCREMENT) tg = ast_get(n, "operand");
     else if (t == NI_REGEX_SUBST) tg = ast_get(n, "target");
     else if (t == NI_CALL) {
@@ -1900,6 +1921,8 @@ static int vm_node_writes_var(StradaValue *n, const char *name, int depth) {
         if (cn && (strcmp(cn, "chomp") == 0 || strcmp(cn, "chop") == 0)) {
             StradaValue *ca = ast_get(n, "args");
             tg = ast_arr_get(ca, 0);
+        } else if (cn && strcmp(cn, "substr") == 0 && ast_int(n, "arg_count") >= 4) {
+            tg = ast_arr_get(ast_get(n, "args"), 0);
         }
     }
     if (tg) {
@@ -7327,7 +7350,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             if (strcmp(name, "scalar") == 0 && sc0 && !STRADA_IS_TAGGED_INT(sc0)) {
                 int st0 = (int)ast_int(sc0, "type");
                 const char *ssg = (st0 == NI_VARIABLE || st0 == NI_DEREF_SCALAR) ? ast_str(sc0, "sigil") : NULL;
-                if ((ssg && ssg[0] == '$') || st0 == NI_BINARY_OP || st0 == NI_UNARY_OP || st0 == NI_INT_LITERAL ||
+                if ((ssg && ssg[0] == '$') || st0 == NI_BINARY_OP || st0 == NI_UNARY_OP || st0 == NI_INT_LITERAL || st0 == NI_UNDEF ||
                     st0 == NI_NUM_LITERAL || st0 == NI_STR_LITERAL || st0 == NI_SUBSCRIPT || st0 == NI_HASH_ACCESS ||
                     st0 == NI_DEREF_HASH || st0 == NI_DEREF_ARRAY || st0 == NI_INCREMENT || st0 == NI_ASSIGN ||
                     st0 == NI_TERNARY || st0 == NI_DO_EXPR || (st0 == NI_CALL && vm_builtin_one_value(ctx, sc0, 1))) {

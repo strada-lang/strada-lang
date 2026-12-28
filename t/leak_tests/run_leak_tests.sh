@@ -267,6 +267,7 @@ TESTS=(
     "test_audit_r20_eval_jit_leaks"
     "test_logic_list"
     "test_bug_hunt_1228"
+    "test_bug_hunt_1228b"
     "test_return_reverse"
     "test_statement_temporaries"
     "test_perl_staple_modules"

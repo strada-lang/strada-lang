@@ -59,6 +59,9 @@ module.exports = grammar({
 
   // say ("a") . "b": the parentheses are the call's (as in Perl)
   conflicts: $ => [
+    // `my (undef, $x) = LIST;` or a `my (...)` inside an expression
+    [$.variable_declaration, $._my_list_item],
+    [$._any_variable, $._my_list_item],
     [$.argument_list, $.parenthesized],
     [$.argument_list, $._list_item],
   ],
@@ -330,7 +333,7 @@ module.exports = grammar({
       'for', '(',
       choice($.variable_declaration, seq(optional($._expression), ';')),
       optional($._expression), ';',
-      optional($._expression),
+      optional($._expression_list),
       ')', $.block,
     ),
 
@@ -664,7 +667,12 @@ module.exports = grammar({
 
     // `my $x` inside an if/while condition: `while (defined(my $l = <$fh>))`
     my_expression: $ => prec(-1, seq('my', optional(field('type', $.type)),
-      field('name', choice($.scalar_variable, $.array_variable, $.hash_variable)))),
+      field('name', choice($.scalar_variable, $.array_variable, $.hash_variable, $.my_list)))),
+
+    // `if (my ($k, $v) = $s =~ /(..)=(..)/)`
+    my_list: $ => seq('(', $._my_list_item, repeat(seq(',', $._my_list_item)), optional(','), ')'),
+    _my_list_item: $ => choice('undef',
+      seq(optional($.type), choice($.scalar_variable, $.array_variable, $.hash_variable))),
 
     _primary_expression: $ => choice(
       $.my_expression,

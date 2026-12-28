@@ -1,0 +1,16 @@
+# EXPECT: 05 14 23 | 05 14 23 | 3 1 | 1,2,3 1 | a1 | z 9
+# `($a, $b) = LIST;` as a statement of a map or sort block, or as the init or
+# step of a C-style for, was invalid C; `for (my ($i, $j) = ...)`,
+# `if (my ($k, $v) = $s =~ /.../)` and `EXPR if COND;` in a sort block were
+# parse errors.
+func main() int {
+    my $o = "";
+    for (my ($i, $j) = (0, 5); $i < $j; $i++, $j--) { $o .= $i . $j . " "; }
+    $o .= "| "; my ($i, $j);
+    for (($i, $j) = (0, 5); $i < $j; ($i, $j) = ($i + 1, $j - 1)) { $o .= $i . $j . " "; }
+    my $x = 9; my @t = map { my $q = $_; ($q, $x) = ($x, $q); $q; } (1, 3); $o .= "| " . $x . " " . $t[1];
+    my $n = 0; my @s = sort { $n = 1 if ($a > 0); ($x, my $y) = ($a, $b); $x <=> $y } (3, 1, 2); $o .= " | " . join(",", @s) . " " . $n;
+    if (my ($k, $v) = "a=1" =~ /(\w)=(\d)/) { $o .= " | " . $k . $v; }
+    my $c = "z\n"; chomp(my $d = $c); my %h; chomp($h{"k"} = "9\n"); $o .= " | " . $d . " " . $h{"k"};
+    say($o); return 0;
+}

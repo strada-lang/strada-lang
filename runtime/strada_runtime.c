@@ -28653,7 +28653,12 @@ StradaValue* strada_hex(StradaValue *sv) {
  * result keeps the source's UTF-8 flag. chomp removes one trailing "\n"
  * (or "\r\n"), never a lone "\r"; chop removes the last character of a
  * UTF-8 string, else the last byte. */
+StradaValue* strada_chomp_text(StradaValue *sv) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_UNDEF && !SV_IS_TIED(sv)) return strada_new_undef();
+    return strada_to_str_sv(sv);
+}
 StradaValue* strada_chomp_sv(StradaValue *ssv) {
+    if (strada_is_undef_sv(ssv)) return strada_new_undef();
     const char *p = "";
     size_t n = 0;
     int u8 = 0;
@@ -28688,6 +28693,7 @@ StradaValue* strada_chomp_keep(StradaValue *cur, StradaValue *text, StradaValue 
 }
 
 StradaValue* strada_chop_sv(StradaValue *ssv) {
+    if (strada_is_undef_sv(ssv)) return strada_new_undef();
     const char *p = "";
     size_t n = 0;
     int u8 = 0;
@@ -36798,6 +36804,9 @@ StradaValue* strada_ucall_item_slow(StradaValue *v) {
  * a comma list, the number of keys of a hash (a function declared `hash`
  * gives the hash: strada_ret_hash). */
 StradaValue* strada_ucall_scalar_slow(StradaValue *v) {
+    /* `return;` read as one value is a plain undef: the marker must not get
+     * into a variable (it would be no item at all in a later list). */
+    if (v == &__strada_empty_ret) return strada_new_undef();
     if (v->type == STRADA_HASH) {
         if (SV_BLESSED(v) || (v->flags & STRADA_SVf_IMMORTAL)) return v;
         if (v->flags & STRADA_SVf_HASH_DECL) {
@@ -42741,6 +42750,8 @@ StradaValue* strada_tr_slot(StradaValue **slot, const char *search, const char *
         && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY) {
         return strada_tr(sv, search, replace, flags);
     }
+    /* undef stays undef (Perl) */
+    if (!sv || (!STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_UNDEF)) return strada_new_int(0);
     /* Ensure *slot holds a unique, mutable STRADA_STR before in-place tr/// */
     if (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_STR || !sv->value.pv
         || sv->refcount > 1 || ARENA_OWNS(sv) || SS_FROM_PV(sv->value.pv)->refcount > 1) {

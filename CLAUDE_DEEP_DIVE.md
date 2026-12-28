@@ -4545,3 +4545,10 @@ CLAUDE.md "Random-program testing" lists the changes.
 - VM: ask `vm_array_flatten_kind` BEFORE compiling an expression; it marks the
   node. Whoever asked reads the raw result (`BUILTIN_UCALL_ITEM` /
   `_ARRAY`); `compile_expr_in_ctx` is for input that nobody else checks.
+- One value wanted (2026-12-28): call `ast_one_value` on the operand where the
+  node is built. An operator or builtin that takes one value and does not call it
+  gets an array's address. `strada_empty_ret()` must never be stored: read a
+  call's result through `strada_ucall_scalar` / `_item` / `_array`.
+- A foreach list that hands out existing elements belongs in `al_list_kind` (2)
+  and `al_ref_items`; a new way of writing a variable in `al_scan`,
+  `node_writes_var` (CodeGen) and `vm_node_writes_var` (all three).

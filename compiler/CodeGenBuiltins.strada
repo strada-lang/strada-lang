@@ -487,7 +487,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
         if (length($our_key) > 0) {
             emit($cg, "({ StradaValue *__ch_cur = strada_global_get_cstr(" . c_str_lit($our_key) . "); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_cur); "); }
-            emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_cur); ");
+            emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_cur); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
             emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . "__ch_cur" . ", __ch_ssv, __ch_new); "); }
@@ -505,7 +505,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
         if ($cg->{"uses_tie"} == 1) {
             emit($cg, "({ int __ch_tied = strada_scalar_is_tied(" . $vname . "); StradaValue *__ch_cur = __ch_tied ? strada_tied_scalar_fetch(" . $vname . ") : " . $vname . "; ");
             if ($sp == 1) { emit($cg, "if (__ch_tied) strada_cleanup_push(__ch_cur); "); }
-            emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_cur); ");
+            emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_cur); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
             emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . "__ch_cur" . ", __ch_ssv, __ch_new); "); }
@@ -519,7 +519,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
             if ($sp == 1) { emit($cg, "strada_cleanup_pop(); "); }
             emit($cg, "} else { strada_decref(" . $vname . "); " . $vname . " = __ch_new; strada_incref(" . $vname . "); } __ch_new; })");
         } else {
-            emit($cg, "({ StradaValue *__ch_ssv = strada_to_str_sv(" . $vname . "); ");
+            emit($cg, "({ StradaValue *__ch_ssv = strada_chomp_text(" . $vname . "); ");
             if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
             emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . $vname . ", __ch_ssv, __ch_new); "); }
@@ -550,7 +550,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
         emit_int_operand($cg, $arg0->{"index"});
         emit($cg, "; StradaValue *__ch_cur = strada_av_fetch_sv(__ch_a, __ch_idx); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_cur); "); }
-        emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_cur); ");
+        emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_cur); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
         emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . "__ch_cur" . ", __ch_ssv, __ch_new); "); }
@@ -592,7 +592,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
         if ($sp == 1 && $k_cl == 1) { emit($cg, "strada_cleanup_push(__ch_k); "); }
         emit($cg, "StradaValue *__ch_cur = strada_hv_fetch_owned_sv(__ch_h, __ch_k); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_cur); "); }
-        emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_cur); ");
+        emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_cur); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
         emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . "__ch_cur" . ", __ch_ssv, __ch_new); "); }
@@ -620,7 +620,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
         emit_slot_retain_push($cg, "__ch_ref", $r_retain, $r_cl, $sp);
         emit($cg, "StradaValue *__ch_cur = strada_deref(__ch_ref); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_cur); "); }
-        emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_cur); ");
+        emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_cur); ");
         if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
         emit($cg, "StradaValue *__ch_new = " . $rt_fn . "_sv(__ch_ssv); ");
             if ($keep == 1) { emit($cg, "__ch_new = strada_chomp_keep(" . "__ch_cur" . ", __ch_ssv, __ch_new); "); }
@@ -638,7 +638,7 @@ func gen_chomp_chop(scalar $cg, scalar $arg0, str $rt_fn) void {
     gen_expression($cg, $arg0);
     emit($cg, "; ");
     if ($sp == 1 && $needs_cl == 1) { emit($cg, "strada_cleanup_push(__ch_tmp); "); }
-    emit($cg, "StradaValue *__ch_ssv = strada_to_str_sv(__ch_tmp); ");
+    emit($cg, "StradaValue *__ch_ssv = strada_chomp_text(__ch_tmp); ");
     if ($sp == 1) { emit($cg, "strada_cleanup_push(__ch_ssv); "); }
     emit($cg, "StradaValue *__ch_res = " . $rt_fn . "_sv(__ch_ssv); ");
     emit($cg, "if (__ch_tmp && !STRADA_IS_TAGGED_INT(__ch_tmp) && __ch_tmp->type == STRADA_STR && !STRADA_STR_IS_UTF8(__ch_tmp)) STRADA_CLEAR_UTF8_FLAG(__ch_res); ");

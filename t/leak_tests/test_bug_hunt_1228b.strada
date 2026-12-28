@@ -1,0 +1,17 @@
+# Paths added in the third bug hunt (2026-12-28): valgrind clean
+func f0() { return; }
+func one($i) {
+    my @f; my %h = ("a" => "x" . $i, "b" => "y" . $i); my $s = "k" . $i . "=v\n"; my @l = ("p" . $i, "q" . $i, "r" . $i);
+    chomp(my $c = $s); chomp($h{"c"}{"d"} = $s); ($h{"e"} = $s) =~ s/k/K/; (my $t = $s) =~ tr/a-z/A-Z/;
+    my $u; $u =~ s/a/b/; $u =~ tr/a/b/; chomp($u); chop($h{"none"}); my $w = $u =~ s/a/b/r;
+    my @q = ("m" . $i, "n" . $i); while (my $z = shift(@q)) { push(@f, func () { return $z; }); }
+    @q = ("m" . $i, "n" . $i); while (my @y = splice(@q, 0, 1)) { push(@f, \@y); }
+    foreach my $e (@l[0, 2]) { $e .= "S"; } foreach my $e (@h{"a", "b"}) { $e =~ s/$/T/; }
+    foreach my $e (grep { $_ ne "q" } @l) { $e .= "G"; } foreach (reverse(@l)) { $_ .= "V"; }
+    if (my ($k, $v) = $s =~ /(\w+)=(\w)/) { push(@f, $k . $v); }
+    for (my ($a1, $b1) = ("a" . $i, "b" . $i); length($a1) < 6; ($a1, $b1) = ($b1 . "x", $a1 . "y")) { push(@f, $a1); }
+    my @v = (@{$h{"new"}} = ("s" . $i, "t" . $i)); my $n = (@{$h{"new"}} = ("s" . $i, "t" . $i)); my $e0 = f0(); push(@f, $e0);
+    try { foreach my $e (@l[0, 1]) { $e .= "Z"; if (length($e) > 3) { throw "T" . $e; } } } catch ($x) { push(@f, $x); }
+    return scalar(@f) + scalar(@v) + $n + length("ab" x @l) + length(("a" . $i, "bc" . $i));
+}
+func main() int { my int $t = 0; my int $i = 0; while ($i < 20) { $t += one($i); $i++; } say($t); return 0; }

@@ -1,0 +1,21 @@
+# EXPECT: 5 5 5 5 5 5 6 1
+# `while ($line = <$fh>)` without `my` (and `for (; ... ;)`, `... while (<$fh>)`,
+# core::readdir_next) stopped at an empty line or at "0": <$fh> gives the line
+# without its newline, and that is false. Perl tests defined() there.
+func lines_of($p) { return core::open($p, "r"); }
+func main() int {
+    my str $p = "/tmp/loop_cond_" . core::getpid() . ".txt"; core::spew($p, "a\n\n0\n\nb\n");
+    my @c; my $l; my %h; my $n = 0;
+    my $fh = lines_of($p); while ($l = <$fh>) { $n++; } push(@c, $n);
+    $n = 0; $fh = lines_of($p); while (my $q = <$fh>) { $n++; } push(@c, $n);
+    $n = 0; $fh = lines_of($p); while ($h{"l"} = <$fh>) { $n++; } push(@c, $n);
+    $n = 0; $fh = lines_of($p); $n++ while (<$fh>); push(@c, $n);
+    $n = 0; $fh = lines_of($p); for (; my $z = <$fh>; ) { $n++; } push(@c, $n);
+    $n = 0; $fh = lines_of($p); while (<$fh>) { $n++; } push(@c, $n);
+    $n = 0; $fh = lines_of($p); do { $n++; } while ($l = <$fh>); push(@c, $n);
+    core::close($fh); core::unlink($p);
+    my str $d = "/tmp/loop_cond_d" . core::getpid(); core::mkdir($d, 493); core::spew($d . "/0", "");
+    my $dh = core::opendir($d); $n = 0; while (my $f = core::readdir_next($dh)) { if ($f eq "0") { $n++; } } push(@c, $n);
+    core::closedir($dh); core::unlink($d . "/0"); core::rmdir($d);
+    say(join(" ", @c)); return 0;
+}

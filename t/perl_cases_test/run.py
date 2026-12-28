@@ -3,6 +3,9 @@
 
 cases.txt      one case per line, valid as Perl and (after `sub` -> `func`,
                "$x" -> "${x}") as Strada; prints with p(...)
+more.txt       the same, sampled from generated grids: every way of changing
+               a variable or element, one-value contexts, variables declared
+               in loops and kept, loop aliases, container functions, formats
 grid_*.txt     every kind of value (grid_kinds.txt) in every place a list is
                taken (grid_places.txt, @@ is the value)
 expected.txt   Perl's output; known.txt: where Strada differs, and how
@@ -20,7 +23,7 @@ for l in lines('grid_head.txt'):
     if l[:2] == 's=': sh_.append(l[2:])
     elif l[:2] == 'p=': ph_.append(l[2:])
     else: pre = l[1:] + ' '
-cases = lines('cases.txt') + [pre + p.replace('@@', k) for p in lines('grid_places.txt') for k in lines('grid_kinds.txt')
+cases = lines('cases.txt') + lines('more.txt') + [pre + p.replace('@@', k) for p in lines('grid_places.txt') for k in lines('grid_kinds.txt')
                               if not ('..' in k and p.startswith('my $t = (@@)'))]   # a range as one value is an error
 
 def strada(c):

@@ -556,7 +556,8 @@ func emit_subst_r_begin(scalar $cg, scalar $tgt) void {
         gen_expression($cg, $tgt);
         emit($cg, "); ");
     }
-    emit($cg, "if (!__subst_tv || STRADA_IS_TAGGED_INT(__subst_tv) || __subst_tv->type != STRADA_STR || !__subst_tv->value.pv) { ");
+    emit($cg, "int __subst_ud = 0; if (!__subst_tv || STRADA_IS_TAGGED_INT(__subst_tv) || __subst_tv->type != STRADA_STR || !__subst_tv->value.pv) { ");
+    emit($cg, "__subst_ud = strada_is_undef_sv(__subst_tv); ");
     if ($sr_push == 1) { emit($cg, "strada_cleanup_push(__subst_tv); "); }
     emit($cg, "StradaValue *__re_s0 = strada_to_str_sv(__subst_tv); ");
     if ($sr_push == 1) { emit($cg, "strada_cleanup_pop_decref(__subst_tv); "); }
@@ -565,7 +566,7 @@ func emit_subst_r_begin(scalar $cg, scalar $tgt) void {
 }
 
 func emit_subst_r_end(scalar $cg) void {
-    emit($cg, "if (__subst_cnt == 0) { StradaValue *__subst_cp = strada_clone(__subst_tv); strada_decref(__subst_tv); __subst_tv = __subst_cp; } __subst_tv; })");
+    emit($cg, "if (__subst_cnt == 0) { StradaValue *__subst_cp = __subst_ud ? strada_new_undef() : strada_clone(__subst_tv); strada_decref(__subst_tv); __subst_tv = __subst_cp; } __subst_tv; })");
 }
 
 # \$a[i], \$r->[i] (1) and \$h{k}, \$r->{k} (2): a reference that aliases

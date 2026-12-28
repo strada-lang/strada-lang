@@ -612,8 +612,7 @@ func ast_cont_assign_sigil(scalar $node) str {
     if ("" . $node->{"op"} ne "=") { return ""; }
     my scalar $cas_t = $node->{"target"};
     if (!$cas_t) { return ""; }
-    # (@{$r} = LIST) too, when naming $r a second time has no effect
-    if ($cas_t->{"type"} == NODE_DEREF_SCALAR() && $cas_t->{"ref"} && $cas_t->{"ref"}->{"type"} == NODE_VARIABLE()) {
+    if ($cas_t->{"type"} == NODE_DEREF_SCALAR() && $cas_t->{"ref"}) {
         my str $cas_d = "" . $cas_t->{"sigil"};
         if ($cas_d eq "@" || $cas_d eq "%") { return $cas_d; }
         return "";
@@ -679,6 +678,12 @@ func ast_cont_assign_list(scalar $node) scalar {
     else { $cal_v = al_copy($cal_t); }
     $cal_v->{"line"} = $node->{"line"};
     my scalar $cal_blk = ast_new_block();
+    if ($cal_t->{"type"} == NODE_DEREF_SCALAR() && $cal_t->{"ref"}->{"type"} != NODE_VARIABLE()) {
+        # @{EXPR} = LIST: EXPR is evaluated once
+        al_my($cal_blk, "__car", "$", ast_container_ref($cal_t, $cal_s, 0));
+        $node->{"target"} = ast_new_deref_scalar(al_var("__car"), $cal_s);
+        $cal_v = ast_new_deref_scalar(al_var("__car"), $cal_s);
+    }
     ast_add_statement($cal_blk, ast_new_expr_stmt($node));
     ast_add_statement($cal_blk, ast_new_expr_stmt(ast_new_ref($cal_v, $cal_s)));
     my scalar $cal_d = ast_new_deref_scalar(ast_new_do_expr($cal_blk), $cal_s);
@@ -776,7 +781,31 @@ func ast_add_elsif(scalar $if_stmt, scalar $condition, scalar $block) void {
 }
 
 # Create while statement
+# A loop condition that only reads (Perl): `<$fh>` is defined($_ = <$fh>),
+# `$x = <$fh>` and `$x = core::readdir_next($d)` are defined(...), so an empty line
+# or a file named "0" does not end the loop.
+func ast_loop_cond(scalar $c) scalar {
+    if (!$c || reftype($c) ne "HASH") { return $c; }
+    if (($c->{"type"} + 0) == NODE_READLINE()) { $c = ast_new_assign("=", ast_new_variable("_", "$"), $c); }
+    if (($c->{"type"} + 0) != NODE_ASSIGN() || "" . $c->{"op"} ne "=") { return $c; }
+    my scalar $lc_t = $c->{"target"};
+    if (!$lc_t || (($lc_t->{"type"} + 0) == NODE_VARIABLE() && "" . $lc_t->{"sigil"} ne "$")) { return $c; }
+    my scalar $lc_v = $c->{"value"};
+    if (!$lc_v || reftype($lc_v) ne "HASH") { return $c; }
+    my int $lc_ok = 0;
+    if (($lc_v->{"type"} + 0) == NODE_READLINE()) { $lc_ok = 1; }
+    if (($lc_v->{"type"} + 0) == NODE_CALL()) {
+        my str $lc_n = "" . $lc_v->{"name"};
+        if ($lc_n eq "sys::readdir_next" || $lc_n eq "core::readdir_next") { $lc_ok = 1; }
+    }
+    if ($lc_ok == 0) { return $c; }
+    my scalar $lc_d = ast_new_call("defined");
+    ast_add_arg($lc_d, $c);
+    return $lc_d;
+}
+
 func ast_new_while_stmt(scalar $condition, scalar $body, str $label) scalar {
+    $condition = ast_loop_cond($condition);
     my scalar $node = ast_new_node(NODE_WHILE_STMT());
     $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
     $node->{"body"} = $body;
@@ -786,6 +815,7 @@ func ast_new_while_stmt(scalar $condition, scalar $body, str $label) scalar {
 
 # Create do-while statement
 func ast_new_do_while_stmt(scalar $body, scalar $condition, str $label) scalar {
+    $condition = ast_loop_cond($condition);
     my scalar $node = ast_new_node(NODE_DO_WHILE_STMT());
     $node->{"body"} = $body;
     $node->{"condition"} = ast_count_cond(ast_regex_truth($condition));
@@ -797,7 +827,7 @@ func ast_new_do_while_stmt(scalar $body, scalar $condition, str $label) scalar {
 func ast_new_for_stmt(scalar $init, scalar $cond, scalar $update, scalar $body, str $label) scalar {
     my scalar $node = ast_new_node(NODE_FOR_STMT());
     $node->{"init"} = $init;
-    $node->{"condition"} = $cond;
+    $node->{"condition"} = ast_loop_cond($cond);
     $node->{"update"} = $update;
     $node->{"body"} = $body;
     $node->{"label"} = $label;
@@ -920,6 +950,13 @@ func al_scan(scalar $n, str $name, scalar $out) void {
         }
         if (reftype($tg) eq "HASH") {
             if (al_is_var($tg, $name) == 1) { $out->{"w"} = 1; }
+            if ($t == NODE_ASSIGN() && ($tg->{"type"} + 0) == NODE_ANON_ARRAY()) {   # ($v, $x) = LIST as a value
+                my int $lti = 0;
+                while ($lti < $tg->{"element_count"} + 0) {
+                    if (al_is_var($tg->{"elements"}->[$lti], $name) == 1) { $out->{"w"} = 1; }
+                    $lti = $lti + 1;
+                }
+            }
             if (($tg->{"type"} + 0) == NODE_CALL() && "" . $tg->{"name"} eq "substr") {
                 if (al_is_var($tg->{"args"}->[0], $name) == 1) { $out->{"w"} = 1; }
             }
@@ -1053,6 +1090,23 @@ func al_list_kind(scalar $l) int {
     }
     if ($t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) { return 2; }
     if ($t == NODE_CALL() && "" . $l->{"name"} eq "values") { return 2; }
+    if ($t == NODE_ARRAY_SLICE()) {
+        # (not of a list literal or a call's result: those are temporaries)
+        my scalar $sls = $l->{"source"};
+        if (($sls->{"type"} + 0) == NODE_DEREF_SCALAR() && ($sls->{"ref"}->{"type"} + 0) == NODE_ANON_ARRAY()) { return 0; }
+        return 2;
+    }
+    if ($t == NODE_HASH_SLICE()) { return 2; }
+    # grep and reverse hand out the elements of their list
+    if ($t == NODE_GREP()) { if (al_list_kind($l->{"array"}) > 0) { return 2; } return 0; }
+    if ($t == NODE_CALL() && "" . $l->{"name"} eq "reverse") {
+        my int $rvi = 0;
+        while ($rvi < $l->{"arg_count"} + 0) {
+            if (al_list_kind($l->{"args"}->[$rvi]) > 0) { return 2; }
+            $rvi = $rvi + 1;
+        }
+        return 0;
+    }
     if ($t == NODE_ANON_ARRAY() && $l->{"is_list"}) {
         my scalar $e = $l->{"elements"};
         my int $c = $l->{"element_count"} + 0;
@@ -1102,6 +1156,55 @@ func al_ref_items(scalar $l, scalar $out) void {
         return;
     }
     my scalar $blk = ast_new_block();
+    if ($t == NODE_GREP()) {
+        # map { my $__gr = $_; (grep BLOCK ($$__gr)) ? ($__gr) : (); } REFS
+        my scalar $gl = ast_new_anon_array();
+        $gl->{"is_list"} = 1;
+        al_ref_items($l->{"array"}, $gl);
+        al_my($blk, "__gr", "$", al_var("_"));
+        my scalar $gi = ast_new_anon_array();
+        $gi->{"is_list"} = 1;
+        ast_add_array_elem($gi, ast_new_deref_scalar(al_var("__gr"), "$"));
+        $l->{"array"} = $gi;
+        my scalar $gc = al_call("scalar");
+        ast_add_arg($gc, $l);
+        my scalar $gy = ast_new_anon_array();
+        $gy->{"is_list"} = 1;
+        ast_add_array_elem($gy, al_var("__gr"));
+        al_stmt($blk, ast_new_ternary($gc, $gy, ast_empty_list()));
+        ast_add_array_elem($out, ast_new_map($blk, $gl));
+        return;
+    }
+    if ($t == NODE_CALL() && "" . $l->{"name"} eq "reverse") {
+        my scalar $rl = ast_new_anon_array();
+        $rl->{"is_list"} = 1;
+        my int $ri = 0;
+        while ($ri < $l->{"arg_count"} + 0) { al_ref_items($l->{"args"}->[$ri], $rl); $ri = $ri + 1; }
+        my scalar $rc = al_call("reverse");
+        ast_add_arg($rc, $rl);
+        ast_add_array_elem($out, $rc);
+        return;
+    }
+    if ($t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) {
+        # map { \$__fa->[$_] } INDEXES
+        my scalar $ss = $l->{"source"};
+        my str $ssg = "@";
+        if ($t == NODE_HASH_SLICE()) { $ssg = "%"; }
+        if (($ss->{"type"} + 0) == NODE_DEREF_SCALAR()) { al_my($blk, "__fa", "$", $ss->{"ref"}); }
+        else { al_my($blk, "__fa", "$", ast_new_ref(ast_new_variable("" . $ss->{"name"}, $ssg), $ssg)); }
+        my scalar $sk = ast_new_anon_array();
+        $sk->{"is_list"} = 1;
+        my int $ski = 0;
+        while ($ski < $l->{"item_count"} + 0) { ast_add_array_elem($sk, $l->{"items"}->[$ski]); $ski = $ski + 1; }
+        my scalar $se = 0;
+        if ($t == NODE_HASH_SLICE()) { $se = ast_new_deref_hash(al_var("__fa"), al_var("_")); }
+        else { $se = ast_new_deref_array(al_var("__fa"), al_var("_")); }
+        my scalar $smb = ast_new_block();
+        al_stmt($smb, ast_new_ref($se, "$"));
+        al_stmt($blk, ast_new_map($smb, $sk));
+        ast_add_array_elem($out, ast_list_item(ast_new_do_expr($blk)));
+        return;
+    }
     my scalar $src = $l;
     my int $is_h = 0;
     if ($t == NODE_CALL() && "" . $l->{"name"} eq "values") {
@@ -1673,6 +1776,11 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
         ast_logic_empty_undef($left);
         ast_logic_empty_undef($right);
     }
+    if ($op ne "&&" && $op ne "||" && $op ne "//" && $op ne "x") {
+        # (A, B) as an operand is B
+        if ($left && $left->{"type"} == NODE_ANON_ARRAY() && $left->{"is_list"}) { $left = ast_scalar_list_value($left); }
+        if ($right && $right->{"type"} == NODE_ANON_ARRAY() && $right->{"is_list"}) { $right = ast_scalar_list_value($right); }
+    }
     if ($op eq "+" || $op eq "-" || $op eq "*" || $op eq "/" || $op eq "%" || $op eq "**" || $op eq "=="
         || $op eq "!=" || $op eq "<" || $op eq "<=" || $op eq ">" || $op eq ">=" || $op eq "<=>") {
         $left = ast_num_operand($left);
@@ -1689,8 +1797,12 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
         $left = ast_count_operand($left);
         $right = ast_count_operand($right);
     }
-    if ($op eq "x") { $right = ast_count_operand($right); }
-    if ($op eq "&&" || $op eq "||" || $op eq "//") { $left = ast_count_operand($left); }
+    if ($op eq "x") { $right = ast_one_value($right); }
+    if ($op eq "//") { $left = ast_one_value($left); }
+    if ($op eq "&&" || $op eq "||") {
+        if ($left && $left->{"type"} == NODE_ANON_ARRAY() && $left->{"is_list"}) { $left = ast_scalar_list_value($left); }
+        $left = ast_count_operand($left);
+    }
     if ($op eq "==" || $op eq "!=" || $op eq "<" || $op eq "<=" || $op eq ">" || $op eq ">=" || $op eq "<=>") {
         my int $l_char = 0;
         my int $l_nonchar_lit = 0;
@@ -1942,6 +2054,25 @@ func ast_rep_list(scalar $e) void {
 # A slice where one value is wanted is its last element (Perl): int((f())[2]),
 # $a[(0, 2)[1]]. (Operands, conditions and assignments: sem_rev_scalar and
 # the VM's vm_rev_scalar.)
+# $n where one value is wanted, by Perl's rules: the count of an array, hash,
+# map, keys ..., the last item of a comma list, a slice or splice, the text
+# of a reverse, undef for ().
+func ast_one_value(scalar $n) scalar {
+    if (!$n) { return $n; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_INT_LITERAL() || $t == NODE_STR_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS()) { return $n; }
+    if ($t == NODE_VARIABLE() && "" . $n->{"sigil"} eq "$") { return $n; }
+    $n = ast_scalar_ctx_value($n);
+    if ($n->{"is_empty_list"}) { return ast_new_undef(); }
+    ast_slice_scalar($n);
+    if ($n->{"type"} == NODE_CALL()) {
+        my str $nm = "" . $n->{"name"};
+        if ($nm eq "splice") { return ast_list_pick($n, 0 - 1); }
+        if ($nm eq "reverse") { return ast_new_binary_op(".", ast_new_str_literal(""), $n); }
+    }
+    return ast_num_operand($n);
+}
+
 func ast_slice_scalar(scalar $n) void {
     if ($n && ($n->{"type"} == NODE_ARRAY_SLICE() || $n->{"type"} == NODE_HASH_SLICE())) { $n->{"scalar_ctx"} = 1; }
 }
@@ -2105,8 +2236,12 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     }
     if ($arg && ($arg->{"type"} == NODE_CALL() || $arg->{"type"} == NODE_MAP() || $arg->{"type"} == NODE_GREP())) {
         my str $ca_name = "" . $call->{"name"};
-        if ($ca_name eq "int" || $ca_name eq "num" || $ca_name eq "abs" || $ca_name eq "chr" || substr($ca_name, 0, 6) eq "math::"
-            || (index(" substr substr_bytes index rindex ", " " . $ca_name . " ") >= 0 && ($call->{"arg_count"} + 0) > 0)) { $arg = ast_count_operand($arg); }
+        if ($ca_name eq "chr") { $arg = ast_count_operand($arg); }
+    }
+    if ($arg && ($call->{"type"} + 0) == NODE_CALL()) {
+        my str $ov_nm = "" . $call->{"name"};
+        if (index(" int num abs length uc lc ucfirst lcfirst trim ltrim rtrim ord hex oct index rindex ", " " . $ov_nm . " ") >= 0 || substr($ov_nm, 0, 6) eq "math::"
+            || (($ov_nm eq "substr" || $ov_nm eq "substr_bytes") && ($call->{"arg_count"} + 0) > 0)) { $arg = ast_one_value($arg); }
     }
     if (($call->{"arg_count"} + 0) > 0) {
         my int $sn_t = $call->{"type"};
@@ -2357,6 +2492,8 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
                 || $asg_tt == NODE_HASH_ACCESS() || $asg_tt == NODE_DEREF_HASH() || $asg_tt == NODE_DEREF_ARRAY()
                 || ($asg_tt == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq "$")) {
                 $node->{"value"} = ast_scalar_ctx_value($node->{"value"});
+                my int $asg_vt = $node->{"value"}->{"type"};
+                if ($asg_vt == NODE_MAP() || $asg_vt == NODE_GREP()) { $node->{"value"} = ast_count_operand($node->{"value"}); }
             }
             if ($asg_tt == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq "$") {
                 # $$p = @a / keys(%h) / @a[0, 1] (Semantic and the VM do it
@@ -2378,8 +2515,7 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
 
 # Create array subscript
 func ast_new_subscript(scalar $arr, scalar $index) scalar {
-    ast_slice_scalar($index);
-    $index = ast_count_operand($index);
+    $index = ast_one_value($index);
     my scalar $node = ast_new_node(NODE_SUBSCRIPT());
     $node->{"array"} = $arr;
     $node->{"index"} = $index;
@@ -2388,8 +2524,7 @@ func ast_new_subscript(scalar $arr, scalar $index) scalar {
 
 # Create hash access
 func ast_new_hash_access(scalar $hash_var, scalar $key) scalar {
-    ast_slice_scalar($key);
-    $key = ast_count_operand($key);
+    $key = ast_one_value($key);
     my scalar $node = ast_new_node(NODE_HASH_ACCESS());
     $node->{"hash"} = $hash_var;
     $node->{"key"} = $key;
@@ -2416,6 +2551,10 @@ func ast_new_hash_slice(scalar $source, scalar $keys, int $count) scalar {
 
 # Create reference
 func ast_new_ref(scalar $target, str $ref_type) scalar {
+    # \$$r is $r (it was a reference to a copy)
+    if ($ref_type eq "$" && reftype($target) eq "HASH" && $target->{"type"} == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq "$" && $target->{"ref"}) {
+        return $target->{"ref"};
+    }
     # \%{$r} / \@{$r}: a reference to that container, not to a scalar
     if ($ref_type eq "$" && reftype($target) eq "HASH" && $target->{"type"} == NODE_DEREF_SCALAR()) {
         my str $nr_sg = "" . $target->{"sigil"};
@@ -2429,8 +2568,7 @@ func ast_new_ref(scalar $target, str $ref_type) scalar {
 
 # Create hash dereference ($ref->{key})
 func ast_new_deref_hash(scalar $ref_expr, scalar $key) scalar {
-    ast_slice_scalar($key);
-    $key = ast_count_operand($key);
+    $key = ast_one_value($key);
     my scalar $node = ast_new_node(NODE_DEREF_HASH());
     $node->{"ref"} = $ref_expr;
     $node->{"key"} = $key;
@@ -2439,8 +2577,7 @@ func ast_new_deref_hash(scalar $ref_expr, scalar $key) scalar {
 
 # Create array dereference ($ref->[index])
 func ast_new_deref_array(scalar $ref_expr, scalar $index) scalar {
-    ast_slice_scalar($index);
-    $index = ast_count_operand($index);
+    $index = ast_one_value($index);
     my scalar $node = ast_new_node(NODE_DEREF_ARRAY());
     $node->{"ref"} = $ref_expr;
     $node->{"index"} = $index;
@@ -2991,21 +3128,51 @@ func ast_new_tr(scalar $target, str $search, str $replace, str $flags) scalar {
 # substitution or transliteration node whose target it is: the node gets a
 # new reference to the variable and the result is `do { ASSIGN; OP; }`.
 # Anything else is returned unchanged.
+# (TARGET = VALUE) changed in place by `=~ s///`, tr/// or chomp: the
+# assignment as the first statement(s) of $blk, and a node for the target.
+func al_assigned_target(scalar $blk, scalar $asg) scalar {
+    my scalar $t = $asg->{"target"};
+    if (($t->{"type"} + 0) == NODE_VARIABLE()) {
+        ast_add_statement($blk, ast_new_expr_stmt($asg));
+        my scalar $nv = ast_new_variable("" . $t->{"name"}, "$");
+        $nv->{"line"} = $t->{"line"};
+        return $nv;
+    }
+    al_my($blk, "__atr", "$", ast_new_ref($t, "$"));
+    $asg->{"target"} = ast_new_deref_scalar(al_var("__atr"), "$");
+    ast_add_statement($blk, ast_new_expr_stmt($asg));
+    return ast_new_deref_scalar(al_var("__atr"), "$");
+}
+
+# Is $n an assignment to one scalar variable or element?
+func al_is_scalar_assign(scalar $n) int {
+    if (!$n || reftype($n) ne "HASH" || ($n->{"type"} + 0) != NODE_ASSIGN()) { return 0; }
+    my scalar $t = $n->{"target"};
+    if (!$t || reftype($t) ne "HASH") { return 0; }
+    my int $tt = $t->{"type"} + 0;
+    if ($tt == NODE_VARIABLE()) { return ("" . $t->{"sigil"}) eq "$"; }
+    return $tt == NODE_SUBSCRIPT() || $tt == NODE_HASH_ACCESS() || $tt == NODE_DEREF_HASH() || $tt == NODE_DEREF_ARRAY();
+}
+
+# chomp(my $c = $x), chop($h{k} = $x): the variable assigned to is changed.
+func al_chomp_assigned(scalar $call) scalar {
+    my scalar $blk = ast_new_block();
+    my scalar $nc = al_call("" . $call->{"name"});
+    $nc->{"line"} = $call->{"line"};
+    ast_add_arg($nc, al_assigned_target($blk, $call->{"args"}->[0]));
+    ast_add_statement($blk, ast_new_expr_stmt($nc));
+    return ast_new_do_expr($blk);
+}
+
 func ast_bind_assigned(scalar $bind, scalar $op) scalar {
     if (!$bind || reftype($bind) ne "HASH") { return $op; }
     if (($bind->{"type"} + 0) == NODE_CALL() && "" . $bind->{"name"} eq "substr" && ($bind->{"arg_count"} + 0) >= 2
         && index("" . $op->{"flags"}, "r") < 0) {
         return al_substr_op($bind, "", 0, $op);
     }
-    if (($bind->{"type"} + 0) != NODE_ASSIGN()) { return $op; }
-    my scalar $bt = $bind->{"target"};
-    if (!$bt || reftype($bt) ne "HASH" || ($bt->{"type"} + 0) != NODE_VARIABLE()) { return $op; }
-    if (("" . $bt->{"sigil"}) ne "$") { return $op; }
-    my scalar $nv = ast_new_variable("" . $bt->{"name"}, "$");
-    $nv->{"line"} = $bt->{"line"};
-    $op->{"target"} = $nv;
+    if (al_is_scalar_assign($bind) == 0) { return $op; }
     my scalar $bblk = ast_new_block();
-    ast_add_statement($bblk, ast_new_expr_stmt($bind));
+    $op->{"target"} = al_assigned_target($bblk, $bind);
     ast_add_statement($bblk, ast_new_expr_stmt($op));
     return ast_new_do_expr($bblk);
 }

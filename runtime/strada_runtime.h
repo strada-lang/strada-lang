@@ -1340,6 +1340,11 @@ StradaValue* strada_hex(StradaValue *sv);  /* Convert hex string to integer: hex
 StradaValue* strada_array_copy(StradaValue *src);  /* Deep copy array: new array with incref'd elements */
 char* strada_chomp(const char *str);
 StradaValue* strada_chomp_sv(StradaValue *ssv);
+/* The text chomp / chop work on; undef stays undef. */
+StradaValue* strada_chomp_text(StradaValue *sv);
+static inline int strada_is_undef_sv(StradaValue *sv) {
+    return sv == NULL || (!STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_UNDEF);
+}
 StradaValue* strada_chomp_keep(StradaValue *cur, StradaValue *text, StradaValue *chomped);
 int strada_sv_is_qr_object(StradaValue *sv);
 StradaValue* strada_chop_sv(StradaValue *ssv);
@@ -3329,7 +3334,7 @@ static inline StradaValue* strada_ret_builtin(StradaValue *v) {
     return v;
 }
 static inline StradaValue* strada_ucall_scalar(StradaValue *v) {
-    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && (v->type == STRADA_ARRAY || v->type == STRADA_HASH), 0))
+    if (__builtin_expect(v != NULL && !STRADA_IS_TAGGED_INT(v) && (v->type == STRADA_ARRAY || v->type == STRADA_HASH || v->type == STRADA_UNDEF), 0))
         return strada_ucall_scalar_slow(v);
     return v;
 }

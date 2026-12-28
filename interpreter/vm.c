@@ -12772,6 +12772,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CHOMP_INPLACE: {
+            if (argc >= 1 && VM_IS_UNDEF(args[0])) { SP_PUSH(VM_UNDEF_VAL); break; }
             /* chomp modifies variable in place — but since we use value semantics,
              * we just return the chomp'd string */
             if (argc >= 1) {
@@ -12940,8 +12941,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 }
                 int out_u8 = (count > 0) ? (vm_is_utf8(args[0]) || vm_is_utf8(args[2])) : vm_is_utf8(args[0]);
                 VMArray *pair = vm_array_new(2);
-                if (count <= 0 && vm_obj_class_name(subst_orig) != NULL) {
-                    /* no match: an object stays one (Perl) */
+                if (count <= 0 && (VM_IS_UNDEF(subst_orig) || vm_obj_class_name(subst_orig) != NULL)) {
+                    /* no match: an object stays one, undef stays undef (Perl) */
                     vm_array_push(pair, subst_orig);
                 } else
                 if (count <= 0 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_STR &&
@@ -13085,6 +13086,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_STR_CHOP: {
+            if (argc >= 1 && VM_IS_UNDEF(args[0])) { SP_PUSH(VM_UNDEF_VAL); break; }
             if (argc >= 1) {
                 char buf[1024];
                 size_t len = 0;
@@ -25113,6 +25115,7 @@ L_resume_frame_ready:;
 
     CASE(OP_CHOMP): {
         VMValue v = stack[sp - 1], ch_obj = VM_UNDEF_VAL;
+        if (VM_IS_UNDEF(v)) { DISPATCH(); }   /* undef stays undef (Perl) */
         if (__builtin_expect(vm_obj_class_name(v) != NULL && vm_has_stringify(vm->program, v), 0)) {
             ch_obj = v;
             frame->ip = ip; vm->stack_top = sp;

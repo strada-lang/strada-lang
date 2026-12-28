@@ -5644,7 +5644,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
   kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
-  (2,603 one-line cases, 14 s; `cases.txt` is the place to add one; `known.txt`
+  (4,898 one-line cases with the third hunt's, 22 s; `cases.txt` is the place to add one; `known.txt`
   lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
   `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
   - **A local named like a function** of the program (loop variable, parameter,
@@ -5672,8 +5672,44 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     an object was destroyed at the end of the caller's statement when its
     function ran through an interpreter / JIT switch (`VM_JIT_HANDLE_RC`,
     `vm_jit_ran_call_poll`: a new way of returning into a caller must poll).
-  - **Not supported, on purpose or not yet**: `undef $x;`, `$#a = N`, `$$$rr`,
+  - **Not supported, on purpose or not yet**: `undef $x;`, bare `quotemeta` (`core::quotemeta`), `$#a = N`, `$$$rr`,
     `EXPR, EXPR for LIST;`, the value of `do { if ... }`.
+
+- **Third bug hunt (2026-12-28)**: generated grids (every way of changing a
+  variable or element, one-value contexts, loops and exits, variables declared
+  in loops and kept, loop aliases, container functions, formats, operators on
+  odd values, `try` / `finally`), about 11,000 cases; every fourth or so is in
+  `t/perl_cases_test/more.txt`. Leak test `test_bug_hunt_1228b`. The generated C
+  of Cannoli, Gelato, bz-strada, sysync-strada and the evilcrm modules compared
+  is unchanged.
+  - **One value wanted**: `ast_one_value` (AST.strada) is the helper: the count
+    of an array, the last item of a list / slice / splice, the text of a
+    reverse. Used for subscripts, keys, `x N`, the left of `//`, and the
+    arguments of int / abs / length / substr / index / uc ... (`"ab" x @a`,
+    `length(@a)`, `$l[(4, 5)]`, `(4, 5) + 1` worked on an address or on the
+    reference's text). `$h{k} = map {...}` / `= grep {...}` is the count, as for
+    `$x`. `scalar((4, 5, 6))` stays 3.
+  - **`return;` read as one value** is a plain undef: the marker got into
+    variables (`strada_ucall_scalar_slow`) and vanished from later lists.
+  - **undef stays undef** after `s///`, `tr///`, `chomp`, `chop`.
+  - **`chomp(my $c = $x)`** (also `chop`, and `($h{k} = $x) =~ s///`) changed
+    nothing (`al_assigned_target`).
+  - **Loop conditions that read** (`ast_loop_cond`): `while ($l = <$fh>)`,
+    `for (; $l = <$fh>; )`, `... while (<$fh>)`, `core::readdir_next` test
+    `defined`; only `while (my $l = <$fh>)` did, the others stopped at the first
+    empty line. A variable declared in a loop's condition
+    is a new one for each round (`cond_decls_fresh`; made only when the body has
+    a closure or takes a reference to it).
+  - **`my (...)` in a condition**: `if (my ($k, $v) = $s =~ /.../)`,
+    `for (my ($i, $j) = (0, 9); ...)` (they were parse errors). A list
+    assignment as a statement of a map / sort block or as init / step of a `for`
+    was invalid C.
+  - **Loop aliases** (`al_list_kind`, `al_ref_items`): slices, `grep` and
+    `reverse` hand out the elements, as `values` and `($x, $y)` did. Not `sort`
+    (kept difference). VM: `vm_node_writes_var` knows `tr///`, `substr` as a
+    target and list assignment.
+  - `\$$r` is `$r`. `@{$h{k}} = LIST` as a list item or a value gives the
+    elements / the count.
 
 ### Stack Traces and Introspection
 

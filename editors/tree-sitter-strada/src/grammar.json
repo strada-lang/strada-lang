@@ -1957,7 +1957,7 @@
           "members": [
             {
               "type": "SYMBOL",
-              "name": "_expression"
+              "name": "_expression_list"
             },
             {
               "type": "BLANK"
@@ -4817,12 +4817,104 @@
                 {
                   "type": "SYMBOL",
                   "name": "hash_variable"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "my_list"
                 }
               ]
             }
           }
         ]
       }
+    },
+    "my_list": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_my_list_item"
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": ","
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_my_list_item"
+              }
+            ]
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": ","
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
+        }
+      ]
+    },
+    "_my_list_item": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "undef"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "type"
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "scalar_variable"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "array_variable"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "hash_variable"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     "_primary_expression": {
       "type": "CHOICE",
@@ -7234,6 +7326,14 @@
     }
   ],
   "conflicts": [
+    [
+      "variable_declaration",
+      "_my_list_item"
+    ],
+    [
+      "_any_variable",
+      "_my_list_item"
+    ],
     [
       "argument_list",
       "parenthesized"

@@ -1,0 +1,16 @@
+# EXPECT: 1,2,3,4,5,a1,b2,3,R2,7,R2,A1,A2,6,7
+# A variable declared in a loop's condition is a new one for each round: a
+# closure or reference made in the body kept the loop's one variable, so all
+# of them saw the last value (`while (my @row = ...) { push(@rows, \@row); }`
+# gave the same row every time).
+func main() int {
+    my @f; my @w = (1, 2, 3);
+    while (my $x = shift(@w)) { push(@f, func () { return $x; }); }
+    @w = (4, 5); while ((my $x = shift(@w)) > 0) { push(@f, func () { return $x; }); }
+    my %h = ("a" => 1, "b" => 2); while (my ($k, $v) = each(%h)) { push(@f, func () { return $k . $v; }); }
+    @w = ([1, 2], [3, 4]); while (my $r = shift(@w)) { my ($p, $q) = @{$r}; push(@f, func () { return $p + $q; }); push(@f, \$r); }
+    my @z = (1, 2); while (my @y = splice(@z, 0, 1)) { push(@f, \@y); }
+    @w = (6, 7); until (!defined(my $u = shift(@w))) { push(@f, func () { return $u; }); }
+    say(join(",", map { ref($_) eq "CODE" ? $_->() : ref($_) eq "ARRAY" ? "A" . join("", @{$_}) : "R" . scalar(@{$$_}) } @f));
+    return 0;
+}

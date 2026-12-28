@@ -7414,6 +7414,10 @@
             "named": true
           },
           {
+            "type": "my_list",
+            "named": true
+          },
+          {
             "type": "scalar_variable",
             "named": true
           }
@@ -7429,6 +7433,33 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "my_list",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "array_variable",
+          "named": true
+        },
+        {
+          "type": "hash_variable",
+          "named": true
+        },
+        {
+          "type": "scalar_variable",
+          "named": true
+        },
+        {
+          "type": "type",
+          "named": true
+        }
+      ]
     }
   },
   {
