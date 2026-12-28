@@ -4770,7 +4770,6 @@ func subst_repl_expr(scalar $parser, str $r, int $line) scalar {
         } elsif ($c eq "$") {
             my str $n = substr($r, $i + 1, 1);
             if ($n eq "{" || $n eq "$" || rx_word_len($r, $i + 1) > 0) { $any = 1; }
-            if ($n ge "0" && $n le "9" && (substr($r, $i + 2, 1) eq "[" || substr($r, $i + 2, 1) eq "{")) { $any = $any; }
         }
         $i = $i + 1;
     }
