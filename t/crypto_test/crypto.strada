@@ -218,6 +218,16 @@ func keys_and_signatures() void {
         . Crypto::looks_like_key(Crypto::new_key()) . Crypto::looks_like_key("0" x 64), "11100", "looks_like_key");
 }
 
+# A PSS signature that starts with a zero byte: without that byte it is the
+# same number, and OpenSSL accepts it. One text per signature (RFC 8017 8.1.2).
+func signature_length() void {
+    my scalar $pub = Crypto::public_key("-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzrs9nRFTUdXIaywY0kqM\nT7Uiz1DrtNlFCxT3ze9fzUqqmGmx6qUBhQGZ9TJkyfVcZv5jRmvoVCa3BNuw2nL9\nSkfU3PWarGRS07mCq3UNSWtbCH8hYruL9V2KEoHkUajwTPAwj0BPFUZiOnx6DlFZ\nR+LEd42wMWKj0U7YHwDCfV9+az8JHKmljBil08vTuqJnCiUiqf2X+fMircSy/D1z\nLADL3J/tNhynK5QRiZWE8wdlqG5zmjSKrI0FXKmZrRXIwiLKX4iECgk7bKCctMzO\nXVTR+6pJXbg7UMujPXrOIBaqLaAvnlAveC1lxCFYG0T9n61efQcDG+fgiLutNZoG\nlwIDAQAB\n-----END PUBLIC KEY-----\n");
+    my str $sig = core::base64_decode("ALGqEz9dSca8whxYDOGH81lgS6Z4yEhI/FrI1BMjmflQ7i6FBpFcjs8RegMU70JqYCQmxB4K/MQi5ufJYDPYI70wH85S5RhakWoGfIoYtMeLZ2eocfmdQs3LwMj/xW+0fcaAyPJymuR/1NjbmqwfRKQJhjrtAxgkTYV97jZa2r+Su82B3Ix4DIgkksi7NynZ5RYAAqKNHe3/dYLzINV/x+LqjS+PtbR4qWZaE6RZ7f4j1aqysOpa31uMfybDEFMrl4Rw5OGPPH8AntN94YcGbyZwehdolQq4xuJKEU9qW/sTIxeG761+piIyNy3cEINK+vzze6kDI0pwwXM8Xb4Qyw==");
+    ok(Crypto::verify($pub, "msg261", $sig, padding => "pss"), "PSS vector with a leading zero byte");
+    ok(!Crypto::verify($pub, "msg261", core::byte_substr($sig, 1, 255), padding => "pss"), "PSS without its leading zero byte");
+    ok(!Crypto::verify($pub, "msg261", "\0" . $sig, padding => "pss"), "PSS with a zero byte more");
+}
+
 func nul_bytes() void {
     my str $k = Crypto::new_key();
     my str $p = Crypto::encrypt_password("a\0b", "text", "c\0d", 14);
@@ -233,6 +243,7 @@ func nul_bytes() void {
 }
 
 func main() int {
+    signature_length();
     nul_bytes();
     vectors();
     boxes();

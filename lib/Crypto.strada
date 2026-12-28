@@ -886,6 +886,10 @@ static int scry_verify(StradaValue *der, int priv, StradaValue *dsv, StradaValue
                 ECDSA_SIG_free(es);
             }
         }
+        /* an RSA signature is exactly as long as the modulus (RFC 8017 8.1.2);
+         * OpenSSL does not check it for PSS, and one whose leading zero byte
+         * was dropped passed: the same signature written two ways */
+        if (kind == 1 && sn != (size_t)EVP_PKEY_size(k)) usable = 0;
         if (usable && EVP_DigestVerify(ctx, sp, sn, d.p, d.n) == 1) rc = 1;
         ERR_clear_error();
     } else {
