@@ -204,6 +204,36 @@ check "parse recovery: second error reported" \
 check "parse recovery: summary count" \
     "compilation failed: 2 parse errors" "$out"
 
+# --- 9b. Recovery stays inside the broken function -------------------------
+# An `our` or `const` further down in it was taken for a new top-level item:
+# "unexpected 'say' at top level". A missing } must not hide later errors.
+cat > "$WORK/recover_inside.strada" <<'EOF'
+our $n = 0;
+func broken() int {
+    my %h = ("k" => { "a" => 1 });
+    if ($n) { my @l = map { my $q = ; $q } (1, 2); }
+    { our ($la, @lb) = (1, 2); say($la); }
+    our $x = 1; say($x);
+    const int TWO = 2; say(TWO);
+    my $f = func ($v) { return $v; };
+    return 1;
+}
+func broken_two() int { my int $y = ; our $z = 1; say($z); return $y; }
+func open_brace() int {
+    if ($n) { my $w = ;
+    return 1;
+}
+func broken_last() int {
+    return ( ;
+}
+func main() int { return 0; }
+EOF
+out="$("$STRADA" --check "$WORK/recover_inside.strada" 2>&1)"
+check "recovery: error in the function" "recover_inside.strada:4:" "$out"
+check "recovery: next broken function" "recover_inside.strada:11:" "$out"
+check "recovery: after a missing brace" "recover_inside.strada:17:" "$out"
+check "recovery: no misleading errors" "compilation failed: 4 parse errors" "$out"
+
 # --- 10. --check: clean file exits 0 and produces no artifacts ------------
 cat > "$WORK/check_clean.strada" <<'EOF'
 func main() int {

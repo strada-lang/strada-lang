@@ -759,12 +759,38 @@ func parse_function_guarded(scalar $parser) scalar {
     return parse_function($parser);
 }
 
-# After a recovered parse error: skip tokens until the next plausible
-# top-level item start. Brace depth is clamped at 0 so unmatched closing
-# braces from nested blocks inside the broken function don't drive $depth
-# negative and cause inner braces of subsequent constructs to look top-level.
-func parser_resync_toplevel(scalar $parser) void {
+# A token that only stands at top level, wherever the braces seem to be: a
+# named function or a package line. Finds the next item after a function
+# that lacks a closing brace.
+func parser_is_named_item(scalar $parser) int {
+    my scalar $tok = parser_current($parser);
+    my str $t = "" . $tok->{"type"};
+    my str $ahead = "" . parser_peek($parser)->{"type"};
+    if ($t eq "FUNC" || ($t eq "IDENT" && $tok->{"value"} eq "fn")) {
+        if ($ahead eq "IDENT") { return 1; }
+        return 0;
+    }
+    if ($t eq "PACKAGE" && $ahead eq "IDENT") { return 1; }
+    if (($t eq "PRIVATE" || $t eq "ASYNC") && $ahead eq "FUNC") { return 1; }
+    return 0;
+}
+
+# After a recovered parse error in the function that starts at token $start:
+# skip tokens until the next plausible top-level item start. The count begins
+# at the depth the error was at, so `our` or `const` further down in the same
+# function is not taken for a new item. Brace depth is clamped at 0 so
+# unmatched closing braces from nested blocks inside the broken function don't
+# drive $depth negative and cause inner braces of subsequent constructs to look
+# top-level.
+func parser_resync_toplevel(scalar $parser, int $start) void {
     my int $depth = 0;
+    my int $at = $start;
+    while ($at < $parser->{"pos"}) {
+        my str $seen = "" . $parser->{"tokens"}->[$at]->{"type"};
+        if ($seen eq "LBRACE") { $depth = $depth + 1; }
+        elsif ($seen eq "RBRACE" && $depth > 0) { $depth = $depth - 1; }
+        $at = $at + 1;
+    }
     while (!parser_check($parser, "EOF")) {
         my scalar $tok = parser_current($parser);
         my str $ttype = $tok->{"type"};
@@ -774,7 +800,9 @@ func parser_resync_toplevel(scalar $parser) void {
             if ($depth > 0) {
                 $depth = $depth - 1;
             }
-        } elsif ($depth == 0) {
+        } elsif ($depth > 0) {
+            if (parser_is_named_item($parser) == 1) { return; }
+        } else {
             if ($ttype eq "FUNC" && ("" . parser_peek($parser)->{"type"} eq "LPAREN" || "" . parser_peek($parser)->{"type"} eq "LBRACE")) {
                 # an anonymous function, not the next top-level one
                 parser_advance($parser);
@@ -13240,6 +13268,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
 
         if (parser_check_func($parser)) {
             my int $perr_before = size(@{$parser->{"errors"}});
+            my int $perr_start = $parser->{"pos"};
             my scalar $fn = parse_function_guarded($parser);
             if (size(@{$parser->{"errors"}}) > $perr_before) {
                 # Error recorded: skip to the next top-level item and keep
@@ -13247,7 +13276,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
                 if (size(@{$parser->{"errors"}}) >= 20) {
                     last;
                 }
-                parser_resync_toplevel($parser);
+                parser_resync_toplevel($parser, $perr_start);
                 next;
             }
             $fn->{"is_private"} = $is_private;

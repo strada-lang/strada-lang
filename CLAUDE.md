@@ -6024,8 +6024,9 @@ just the first.
   `-rdynamic` binary) and calls it under a hand-rolled try frame, returning
   `[1, result]` / `[0, errmsg]` / `[-1]` (symbol unavailable → caller falls
   back to a direct fatal call). On error: recorded, `parser_resync_toplevel`
-  skips to the next top-level keyword at relative brace depth <= 0, parsing
-  continues (capped at 20). All recovered errors print at end of
+  skips to the next top-level keyword at brace depth 0, counted from the start
+  of the broken function (or to a named function or `package` line at any depth,
+  for a missing `}`), parsing continues (capped at 20). All recovered errors print at end of
   `parse_program`, then one die — semantic analysis never runs on a partial
   AST. Config-level items (`use`/`import_*`) stay fatal-on-first by design.
   This runtime-assisted shape exists because the frozen bootstrap compiles
