@@ -2850,6 +2850,7 @@ func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
             }
             if (($asg_tt == NODE_VARIABLE() || $asg_tt == NODE_DEREF_SCALAR()) && $target->{"sigil"} eq "@") {
                 $node->{"value"} = ast_array_one_value($node->{"value"});
+                if ($asg_tt == NODE_DEREF_SCALAR()) { $node->{"value"} = ast_deref_one_value($node->{"value"}); }
             }
             ast_mark_self_cat($node);
         }
@@ -3413,6 +3414,29 @@ func ast_array_one_value(scalar $v) scalar {
     $aov->{"is_list"} = 1;
     ast_add_array_elem($aov, $v);
     return $aov;
+}
+
+# @{$r} = $x; one element, whatever $x holds, undef and a reference too
+# (`@a = $x` is told apart by the code generators)
+func ast_deref_one_value(scalar $v) scalar {
+    if (!$v) { return $v; }
+    my int $t = $v->{"type"};
+    my int $one = 0;
+    if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+        if ("" . $v->{"sigil"} ne "@" && "" . $v->{"sigil"} ne "%") { $one = 1; }
+    } elsif ($t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()) {
+        $one = 1;
+    } elsif ($t == NODE_ANON_HASH()) {
+        if (!$v->{"is_empty_list"}) { $one = 1; }
+    } elsif ($t == NODE_BINARY_OP()) {
+        my str $op = "" . $v->{"op"};
+        if ($op eq "&&" || $op eq "||" || $op eq "//") { $one = 1; }   # (a list on either side flattens)
+    }
+    if ($one == 0) { return $v; }
+    my scalar $l = ast_new_anon_array();
+    $l->{"is_list"} = 1;
+    ast_add_array_elem($l, $v);
+    return $l;
 }
 
 # do { ...; \@x; } and the like (what `{ %h, k => 1 }` is parsed to): one

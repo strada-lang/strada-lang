@@ -5884,6 +5884,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - **`@{$r} = LIST` / `%{$r} = LIST` refill the same storage**, as `@a = LIST`
     does (`container_refill`): they swapped it, and a loop or slice over it read
     freed memory.
+  - **`@{$r} = ($x)` stores one element** (`ast_deref_one_value`): compiled code
+    dropped an undef and copied the elements of a reference; `@{$r} = {...}` was
+    the hash's pairs in the VM. Test `deref_assign_one_value`.
   - `$r->[i] = f()` with a package variable `$r` stores into what `$r` holds
     after f (compiled).
   - **A foreach variable written after the elements moved or were replaced** in

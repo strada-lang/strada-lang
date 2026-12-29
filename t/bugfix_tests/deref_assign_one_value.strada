@@ -1,0 +1,27 @@
+# EXPECT: ALL RIGHT
+# @{$r} = ($x) stores one element: an undef was dropped (compiled), a reference
+# was replaced by a copy of its elements (compiled) and @{$r} = {...} stored the
+# hash's pairs (VM). The expected values are Perl 5.38's.
+my @got = ();
+func f { return; } func one { my ($v) = @_; return $v; }
+func main() int { my $x; my $n = 1; my $r = [7, 8]; my %h = ("k" => [7, 8]); my @a = ([7, 8]); my %u = (); my $hr = {"z" => 1};
+@{$r} = ($x); p("var", $r); $r = [7, 8]; @$r = $x; p("noparen", $r); $r = [7, 8]; @{$r} = (undef); p("lit", $r); $r = [7, 8]; @{$r} = undef; p("lit2", $r);
+@{$h{"k"}} = ($x); p("elem", $h{"k"}); @{$a[0]} = ($u{"q"}); p("arr elem", $a[0]); $r = [7, 8]; @{$r} = ($u{"q"}); p("hash val", $r); $r = [7, 8]; @{$r} = ($a[5]); p("arr val", $r);
+$r = [7, 8]; @{$r} = one($x); p("call undef", $r); $r = [7, 8]; @{$r} = f(); p("call none", $r); $r = [7, 8]; @{$r} = (f()); p("call none2", $r); $r = [7, 8]; @{$r} = (); p("empty", $r);
+$r = [7, 8]; @{$r} = ($n ? $x : 1); p("tern", $r); $r = [7, 8]; @{$r} = ($n ? one($x) : 1); p("tern call", $r); $r = [7, 8]; @{$r} = ($n ? f() : 1); p("tern none", $r); $r = [7, 8]; @{$r} = ($x // $u{"b"}); p("or", $r); $r = [7, 8]; @{$r} = ($x && 1); p("and", $r);
+$r = [7, 8]; @{$r} = ($x, $x); p("two", $r); $r = [7, 8]; @{$r} = (5); p("five", $r); $r = [7, 8]; @{$r} = "s"; p("str", $r); $r = [7, 8]; @{$r} = shift(@{$u{"l"}}); p("shift", $r); $r = [7, 8]; @{$r} = ([1, 2]); p("aref", $r); $r = [7, 8]; @{$r} = {"a" => 1}; p("href", $r); $r = [7, 8]; my $e = [4, 5]; @{$r} = $e; p("ref", $r); $r = [7, 8]; my $eh = {"a" => 1}; @{$r} = $eh; p("ref h", $r);
+my $cnt = (@{$r} = ($x)); p("count " . $cnt, $r); $r = undef; @{$r} = ($x); p("viv", $r); my $s = $x; $r = [1]; @{$r} = ($s = undef); p("asg", $r);
+my @z = ($x); p("my", \@z); @z = $x; p("arr", \@z); @z = ($u{"q"}); p("arr2", \@z); push(@z, $x); p("push", \@z); my @y = @{$r}; p("copy", \@y);
+    my @want = ("var: U", "noparen: U", "lit: U", "lit2: U", "elem: U", "arr elem: U", "hash val: U", "arr val: U",
+        "call undef: U", "call none: ", "call none2: ", "empty: ", "tern: U", "tern call: U", "tern none: ", "or: U",
+        "and: U", "two: U,U", "five: v5", "str: vs", "shift: U", "aref: ARRAY", "href: HASH", "ref: ARRAY",
+        "ref h: HASH", "count 1: U", "viv: U", "asg: U", "my: U", "arr: U", "arr2: U", "push: U,U",
+        "copy: U");
+    my $bad = 0;
+    for (my int $i = 0; $i < scalar(@want); $i++) {
+        if ($got[$i] ne $want[$i]) { say("got " . $got[$i] . ", expected " . $want[$i]); $bad++; }
+    }
+    say($bad == 0 && scalar(@got) == scalar(@want) ? "ALL RIGHT" : $bad . " wrong");
+    return 0;
+}
+ func p { my ($n, $r) = @_; push(@got, $n . ": " . join(",", map { defined($_) ? (ref($_) ? ref($_) : "v" . $_) : "U" } @{$r})); }
