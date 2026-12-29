@@ -935,6 +935,8 @@ func parser_advance(scalar $parser) void {
 func parser_expect(scalar $parser, str $expected_type) void {
     my scalar $tok = parser_current($parser);
     if ($tok->{"type"} ne $expected_type) {
+        # the last statement of a block needs no ; (Perl)
+        if ($expected_type eq "SEMI" && $tok->{"type"} eq "RBRACE") { return; }
         # Common stumble: using a type keyword (int, num, double, str, ...) as
         # an identifier. Give a targeted hint instead of the generic message.
         if ($expected_type eq "IDENT" && index($tok->{"type"}, "TYPE_") == 0) {
@@ -1046,7 +1048,7 @@ func parser_at_term_start(scalar $parser) int {
         $tt eq "NUM_LITERAL" || $tt eq "QW_LITERAL" || $tt eq "QR_LITERAL" ||
         $tt eq "REGEX_LITERAL" || $tt eq "LBRACKET" || $tt eq "MY" || $tt eq "ELLIPSIS" ||
         $tt eq "TYPE_SCALAR" || $tt eq "TYPE_INT" || $tt eq "TYPE_NUM" || $tt eq "MINUS" || $tt eq "NOT" ||
-        $tt eq "DOLLAR_HASH" || $tt eq "DIAMOND" || $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
+        $tt eq "DOLLAR_HASH" || $tt eq "MATCH_VAR" || $tt eq "DIAMOND" || $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
         return 1;
     }
     # say +(1 + 2) * 3
@@ -1092,7 +1094,7 @@ func parse_bare_handle(scalar $parser) scalar {
         my str $nt2 = "" . $parser->{"tokens"}->[$hpos + 2]->{"type"};
         # `print $fh join(...)`, `say $fh @list`: a word that is no operator
         if ($nt2 ne "STR_LITERAL" && $nt2 ne "INTERP_STRING" && $nt2 ne "DOLLAR" && $nt2 ne "AT" && $nt2 ne "IDENT" && $nt2 ne "HEREDOC"
-            && $nt2 ne "DOLLAR_HASH" && $nt2 ne "INT_LITERAL" && $nt2 ne "NUM_LITERAL" && $nt2 ne "MAP" && $nt2 ne "SORT") { return 0; }
+            && $nt2 ne "DOLLAR_HASH" && $nt2 ne "MATCH_VAR" && $nt2 ne "INT_LITERAL" && $nt2 ne "NUM_LITERAL" && $nt2 ne "MAP" && $nt2 ne "SORT") { return 0; }
         parser_advance($parser);
         parser_advance($parser);
         if (parser_at_term_start($parser) == 0) { $parser->{"pos"} = $hpos; return 0; }
@@ -2407,7 +2409,7 @@ func parser_next_is_named_unary(scalar $parser) int {
     while ($nu_p + 1 < $parser->{"token_count"} && "" . $parser->{"tokens"}->[$nu_p]->{"type"} eq "IDENT"
            && parser_is_named_unary("" . $parser->{"tokens"}->[$nu_p]->{"value"}) == 1) { $nu_p = $nu_p + 1; }
     my str $t2 = "" . $parser->{"tokens"}->[$nu_p]->{"type"};
-    if ($t2 eq "DOLLAR" || $t2 eq "DOLLAR_HASH" || $t2 eq "AT" || $t2 eq "PERCENT" || $t2 eq "BACKSLASH" || $t2 eq "LPAREN") { return 1; }
+    if ($t2 eq "DOLLAR" || $t2 eq "DOLLAR_HASH" || $t2 eq "MATCH_VAR" || $t2 eq "AT" || $t2 eq "PERCENT" || $t2 eq "BACKSLASH" || $t2 eq "LPAREN") { return 1; }
     if ($t2 eq "STR_LITERAL" || $t2 eq "INTERP_STRING" || $t2 eq "INT_LITERAL" || $t2 eq "NUM_LITERAL") { return 1; }
     return 0;
 }
@@ -3120,7 +3122,7 @@ func parse_primary_backslash(scalar $parser) scalar {
 
     $parser->{"ref_ct"} = $parser->{"ref_ct"} + 1;
     if ($target->{"type"} == NODE_DEREF_SCALAR()) {
-        my scalar $viv = ast_container_ref($target, "" . $target->{"sigil"}, 0);
+        my scalar $viv = ast_container_ref($target, "" . $target->{"sigil"}, 1);
         if ($viv->{"type"} == NODE_ASSIGN()) { return $viv; }
     }
     if ($target && ($target->{"type"} + 0) == NODE_VARIABLE()) {
@@ -3743,6 +3745,13 @@ func parse_primary(scalar $parser) scalar {
     if ($type eq "DOLLAR") {
         return parse_primary_dollar($parser);
     }
+    # $&: the text of the last match, group 0
+    if ($type eq "MATCH_VAR") {
+        my scalar $mv_node = ast_new_capture_var(0);
+        ast_set_line($mv_node, parser_current_line($parser));
+        parser_advance($parser);
+        return $mv_node;
+    }
 
     # Array variable or @{expr} dereference
     if ($type eq "AT") {
@@ -3933,7 +3942,7 @@ func parse_primary(scalar $parser) scalar {
     if ($type eq "TYPE_INT") {
         my int $int_line = parser_current_line($parser);
         my str $int_nt = "" . parser_peek($parser)->{"type"};
-        if ($int_nt eq "DOLLAR" || $int_nt eq "DOLLAR_HASH" || $int_nt eq "TYPE_SCALAR" || $int_nt eq "TYPE_NUM" || $int_nt eq "INT_LITERAL" || $int_nt eq "NUM_LITERAL" || $int_nt eq "STR_LITERAL"
+        if ($int_nt eq "DOLLAR" || $int_nt eq "MATCH_VAR" || $int_nt eq "DOLLAR_HASH" || $int_nt eq "TYPE_SCALAR" || $int_nt eq "TYPE_NUM" || $int_nt eq "INT_LITERAL" || $int_nt eq "NUM_LITERAL" || $int_nt eq "STR_LITERAL"
             || $int_nt eq "INTERP_STRING" || $int_nt eq "MINUS" || $int_nt eq "IDENT") {
             parser_advance($parser);
             my scalar $int_call = ast_new_call("int");
@@ -3988,7 +3997,7 @@ func parse_primary(scalar $parser) scalar {
         # `ref $r . "x"` is ref($r . "x").
         if (parser_is_named_unary($name) == 1 &&
             (parser_check($parser, "DOLLAR") || parser_check($parser, "AT") || parser_check($parser, "PERCENT") ||
-             parser_check($parser, "DOLLAR_HASH") || parser_check($parser, "DIAMOND") || parser_at_type_operator($parser) == 1 ||
+             parser_check($parser, "DOLLAR_HASH") || parser_check($parser, "MATCH_VAR") || parser_check($parser, "DIAMOND") || parser_at_type_operator($parser) == 1 ||
              parser_check($parser, "BACKSLASH") || parser_check($parser, "STR_LITERAL") ||
              parser_check($parser, "INTERP_STRING") || parser_check($parser, "INT_LITERAL") ||
              parser_check($parser, "NUM_LITERAL") || parser_next_is_named_unary($parser) == 1 ||
@@ -6289,6 +6298,9 @@ func parse_local_list(scalar $parser, int $line) scalar {
         parser_expect($parser, "DOLLAR");
         my str $n = parse_var_name($parser);
         while (parser_match($parser, "DOUBLE_COLON") == 1) { $n = $n . "::" . parse_var_name($parser); }
+        if (parser_check($parser, "ARROW") || parser_check($parser, "LBRACE") || parser_check($parser, "LBRACKET")) {
+            parser_error($parser, "local (...) takes variables only; write one 'local ELEMENT = VALUE;' for each element");
+        }
         push(@names, $n);
         if (parser_match($parser, "COMMA") == 0) { last; }
     }
@@ -6314,6 +6326,51 @@ func parse_local_list(scalar $parser, int $line) scalar {
     }
     return $d;
 }
+# local on an element of an array, or of anything reached through a reference:
+#   my $__lcN = \CONTAINER; my $__lkN = KEY; local $__lcN->{$__lkN} = VALUE;
+# (the container is made when it does not exist yet, as for a store)
+func parse_local_elem(scalar $parser, int $line) scalar {
+    my scalar $e = parse_postfix($parser, parse_primary($parser));
+    my int $et = 0;
+    if (length(reftype($e)) > 0) { $et = $e->{"type"}; }
+    my scalar $cont = 0;
+    my scalar $key = 0;
+    my int $arr = 0;
+    if ($et == NODE_SUBSCRIPT()) { $cont = $e->{"array"}; $key = $e->{"index"}; $arr = 1; }
+    elsif ($et == NODE_HASH_ACCESS()) { $cont = $e->{"hash"}; $key = $e->{"key"}; }
+    elsif ($et == NODE_DEREF_ARRAY()) { $cont = ast_new_deref_scalar($e->{"ref"}, "@"); $key = $e->{"index"}; $arr = 1; }
+    elsif ($et == NODE_DEREF_HASH()) { $cont = ast_new_deref_scalar($e->{"ref"}, "%"); $key = $e->{"key"}; }
+    else { parser_error($parser, "local takes a package variable or an element of an array or hash"); }
+    my str $sg = "%";
+    if ($arr == 1) { $sg = "@"; }
+    # $a[0][1] / $h{a}{b}: the inner element holds a reference
+    my int $ct = $cont->{"type"};
+    if ($ct != NODE_VARIABLE() && $ct != NODE_DEREF_SCALAR()) { $cont = ast_new_deref_scalar($cont, $sg); }
+    $parser->{"ah_seq"} = $parser->{"ah_seq"} + 1;
+    my str $cn = "__lc" . $parser->{"ah_seq"};
+    my str $kn = "__lk" . $parser->{"ah_seq"};
+    my scalar $cd = ast_new_var_decl($cn, TYPE_SCALAR(), "$");
+    $cd->{"init"} = ast_container_ref($cont, $sg, 1);
+    ast_set_line($cd, $line);
+    my scalar $kd = ast_new_var_decl($kn, TYPE_SCALAR(), "$");
+    $kd->{"init"} = $key;
+    ast_set_line($kd, $line);
+    push(@{$parser->{"stmt_decls"}}, $cd);
+    push(@{$parser->{"stmt_decls"}}, $kd);
+    my scalar $d = ast_new_local_decl($cn, "$", 0);
+    ast_set_line($d, $line);
+    $d->{"is_hash_elem"} = 1;
+    $d->{"elem_ref"} = 1;
+    $d->{"is_arr_elem"} = $arr;
+    $d->{"hash_key"} = ast_new_variable($kn, "$");
+    if (parser_match($parser, "ASSIGN") == 1) { $d->{"init"} = local_one_value(parse_expression($parser)); }
+    my scalar $old = 0;
+    if ($arr == 1) { $old = ast_new_deref_array(ast_new_variable($cn, "$"), ast_new_variable($kn, "$")); }
+    else { $old = ast_new_deref_hash(ast_new_variable($cn, "$"), ast_new_variable($kn, "$")); }
+    local_modifier($parser, $d, $old);
+    parser_expect($parser, "SEMI");
+    return $d;
+}
 func parse_local_decl(scalar $parser) scalar {
     my int $decl_line = parser_current_line($parser);
     # Consume the "local" IDENT token
@@ -6321,6 +6378,12 @@ func parse_local_decl(scalar $parser) scalar {
 
     if (parser_check($parser, "LPAREN")) { return parse_local_list($parser, $decl_line); }
 
+    my int $lc_start = $parser->{"pos"};
+    # local $$r{k}, ${$r}[i], $h{a}{b}, $r->{k}, $a[i]
+    if (parser_check($parser, "DOLLAR")) {
+        my str $lc_t2 = "" . parser_peek($parser)->{"type"};
+        if ($lc_t2 eq "DOLLAR" || $lc_t2 eq "LBRACE") { return parse_local_elem($parser, $decl_line); }
+    }
     # Get sigil
     my scalar $sigil_tok = parser_current($parser);
     my str $sigil = "$";
@@ -6346,10 +6409,18 @@ func parse_local_decl(scalar $parser) scalar {
     }
 
     # Check for local $hash{key} — hash element localization
+    if (parser_check($parser, "ARROW") || parser_check($parser, "LBRACKET")) {
+        $parser->{"pos"} = $lc_start;
+        return parse_local_elem($parser, $decl_line);
+    }
     if (parser_check($parser, "LBRACE")) {
         parser_advance($parser);
         my scalar $key_expr = parse_hash_key_expr($parser, 0);
         parser_expect($parser, "RBRACE");
+        if (parser_check($parser, "ARROW") || parser_check($parser, "LBRACKET") || parser_check($parser, "LBRACE")) {
+            $parser->{"pos"} = $lc_start;
+            return parse_local_elem($parser, $decl_line);
+        }
 
         my scalar $decl = ast_new_local_decl($name, $sigil, 0);
         ast_set_line($decl, $decl_line);
@@ -6369,8 +6440,6 @@ func parse_local_decl(scalar $parser) scalar {
         parser_expect($parser, "SEMI");
         return $decl;
     }
-    if (parser_check($parser, "LBRACKET")) { parser_error($parser, "local on an array element is not supported (local on a hash element or a whole variable is)"); }
-    if (parser_check($parser, "ARROW")) { parser_error($parser, "local on an element reached through a reference is not supported (local on an element of a named hash or on a whole variable is)"); }
 
     my scalar $decl = ast_new_local_decl($name, $sigil, 0);
     ast_set_line($decl, $decl_line);
@@ -6914,7 +6983,7 @@ func parse_return_stmt(scalar $parser) scalar {
     parser_expect($parser, "RETURN");
 
     my scalar $value = 0;
-    if (!parser_check($parser, "SEMI") && !parser_check($parser, "IF") && !parser_check($parser, "UNLESS")) {
+    if (!parser_check($parser, "SEMI") && !parser_check($parser, "RBRACE") && !parser_check($parser, "IF") && !parser_check($parser, "UNLESS")) {
         $value = parse_expression($parser);
     }
 

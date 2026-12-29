@@ -45,6 +45,7 @@ module.exports = grammar({
     $.heredoc_body,
     $.c_block_body,
     $.pod,
+    $._block_end,   // zero width, in front of the `}` that ends a statement without `;`
   ],
 
   extras: $ => [
@@ -62,6 +63,8 @@ module.exports = grammar({
     // `my (undef, $x) = LIST;` or a `my (...)` inside an expression
     [$.variable_declaration, $._my_list_item],
     [$._any_variable, $._my_list_item],
+    [$._any_variable, $._sigil_variable],   // local $h{k} / local $h{a}{b}
+    [$.variable_declaration, $._primary_expression],
     [$.argument_list, $.parenthesized],
     [$.argument_list, $._list_item],
   ],
@@ -81,6 +84,7 @@ module.exports = grammar({
       $.has_declaration,
       $.method_modifier,
       $.variable_declaration,
+      $.local_element,
       $.destructuring_declaration,
       $.const_declaration,
       $.struct_definition,
@@ -256,8 +260,17 @@ module.exports = grammar({
           field('value', $._expression),
         ),
       ),
-      ';',
+      optional($.statement_modifier),
+      $._semi,
     ),
+
+    // local $a[1] = V;   local $r->{a}{b} = V;
+    local_element: $ => prec.dynamic(-1, seq(
+      'local',
+      $._expression,
+      optional($.statement_modifier),
+      $._semi,
+    )),
 
     destructuring_declaration: $ => seq(
       '(',
@@ -266,7 +279,7 @@ module.exports = grammar({
       ')',
       '=',
       field('value', $._expression),
-      ';',
+      $._semi,
     ),
 
     const_declaration: $ => seq(
@@ -359,7 +372,7 @@ module.exports = grammar({
     do_while_statement: $ => prec(1, seq(
       'do', $.block,
       choice('while', 'until'),
-      '(', $._expression, ')', ';',
+      '(', $._expression, ')', $._semi,
     )),
 
     try_statement: $ => seq(
@@ -383,26 +396,29 @@ module.exports = grammar({
       'return',
       optional($._expression),
       optional($.statement_modifier),
-      ';',
+      $._semi,
     ),
 
-    throw_statement: $ => seq('throw', $._expression, ';'),
+    throw_statement: $ => seq('throw', $._expression, $._semi),
 
     next_statement: $ => seq(
       'next', optional(alias($.identifier, $.label)),
-      optional($.statement_modifier), ';',
+      optional($.statement_modifier), $._semi,
     ),
 
     last_statement: $ => seq(
       'last', optional(alias($.identifier, $.label)),
-      optional($.statement_modifier), ';',
+      optional($.statement_modifier), $._semi,
     ),
 
     redo_statement: $ => seq(
-      'redo', optional(alias($.identifier, $.label)), ';',
+      'redo', optional(alias($.identifier, $.label)), $._semi,
     ),
 
-    goto_statement: $ => seq('goto', alias($.identifier, $.label), ';'),
+    goto_statement: $ => seq('goto', alias($.identifier, $.label), $._semi),
+
+    // the last statement of a block may leave the `;` out
+    _semi: $ => choice(';', $._block_end),
 
     begin_block: $ => seq('BEGIN', $.block),
     end_block: $ => seq('END', $.block),
@@ -424,7 +440,7 @@ module.exports = grammar({
     expression_statement: $ => seq(
       $._expression,
       optional($.statement_modifier),
-      ';',
+      $._semi,
     ),
 
     statement_modifier: $ => seq(
@@ -515,7 +531,6 @@ module.exports = grammar({
     brace_body: $ => prec(1, seq(
       '{',
       repeat($._statement),
-      optional($._expression),
       '}',
     )),
 

@@ -42845,6 +42845,7 @@ void strada_local_save(const char *name) {
     save->hash_ref = NULL;
     save->hash_key = NULL;
     save->hash_key_len = 0;
+    save->arr_len = 0;
     int _lk = strada_threading_active;
     if (_lk) pthread_mutex_lock(&strada_global_registry_mutex);
     StradaGlobalCellEntry *ce = global_cell_find_locked(name);
@@ -42886,6 +42887,7 @@ void strada_local_save_slot(StradaValue **slot) {
 
 /* Save a hash element for local() restore */
 void strada_local_save_hash_elem(StradaValue *hash, const char *key) {
+    strada_read_denied(hash, 0);
     strada_local_need(strada_local_depth + 1);
     const char *k = key ? key : "";
     StradaValue *msv = strada_hv_unwrap_meta_sv(hash);
@@ -42904,11 +42906,13 @@ void strada_local_save_hash_elem(StradaValue *hash, const char *key) {
     strada_incref(hash);
     save->hash_key = strdup(k);
     save->hash_key_len = strlen(k);
+    save->arr_len = 0;
     save->saved_value = old_val;
 }
 
 /* Save a hash element for local() restore (SV key, binary-safe & unwind-safe) */
 void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv) {
+    strada_read_denied(hash, 0);
     strada_local_need(strada_local_depth + 1);
     StradaValue *msv = strada_hv_unwrap_meta_sv(hash);
     if (msv && !STRADA_IS_TAGGED_INT(msv) && msv->meta && msv->meta->is_hash_locked) {
@@ -42942,7 +42946,44 @@ void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv) {
     strada_incref(hash);
     save->hash_key = saved_key;
     save->hash_key_len = klen;
+    save->arr_len = 0;
     save->saved_value = old_val;
+}
+
+/* local $a[i] / local $r->[i]: returns the index counted from the front */
+int64_t strada_local_save_array_elem(StradaValue *arr, int64_t idx) {
+    strada_read_denied(arr, 1);
+    strada_local_need(strada_local_depth + 1);
+    int64_t len = strada_av_fetchsize_sv(arr);
+    int64_t i = idx < 0 ? idx + len : idx;
+    if (i < 0) {
+        char m[96];
+        snprintf(m, sizeof m, "Modification of non-creatable array value attempted, subscript %lld", (long long)idx);
+        strada_die(m);
+    }
+    StradaValue *old_val = i < len ? strada_av_fetch_sv(arr, i) : NULL;
+    StradaLocalSave *save = &strada_local_stack[strada_local_depth++];
+    memset(save, 0, sizeof(*save));
+    strada_incref(arr);
+    save->hash_ref = arr;
+    save->arr_len = len + 1;
+    save->arr_idx = i;
+    save->saved_value = old_val;
+    return i;
+}
+
+/* Put an element back (val), or take away one that was not there: the array
+ * gets the length it had when nothing was added behind the element. */
+static void local_array_elem_put(StradaValue *arr, int64_t idx, int64_t len, StradaValue *val) {
+    if (val) { strada_av_store_sv(arr, idx, val); return; }
+    if (strada_av_unwrap_tied(arr)) { strada_av_delete_sv(arr, idx); return; }
+    StradaArray *av = strada_deref_array(arr);
+    if (!av || (int64_t)av->size <= idx) return;
+    if ((int64_t)av->size > idx + 1) { strada_array_set(av, idx, strada_undef_static()); return; }
+    while ((int64_t)av->size > len) {
+        StradaValue *v = strada_array_pop(av);
+        if (v) strada_decref(v);
+    }
 }
 
 void strada_local_restore(void) {
@@ -42960,6 +43001,15 @@ void strada_local_restore(void) {
         save->slot = NULL;
         save->saved_value = NULL;
         strada_decref(cur);
+        return;
+    }
+    if (save->arr_len) {
+        StradaValue *aref = save->hash_ref, *aval = save->saved_value;
+        strada_cleanup_push(aref);
+        if (aval) strada_cleanup_push(aval);
+        local_array_elem_put(aref, save->arr_idx, save->arr_len - 1, aval);
+        if (aval) strada_cleanup_pop_decref(aval);
+        strada_cleanup_pop_decref(aref);
         return;
     }
     if (save->hash_ref) {
@@ -45131,6 +45181,15 @@ static void coro_local_swap_one(StradaLocalSave *save) {
     if (save->slot) {
         StradaValue *cur = *save->slot;
         *save->slot = save->saved_value;
+        save->saved_value = cur;
+        return;
+    }
+    if (save->arr_len) {   /* array element */
+        StradaValue *cur = save->arr_idx < strada_av_fetchsize_sv(save->hash_ref) ? strada_av_fetch_sv(save->hash_ref, save->arr_idx) : NULL;
+        if (cur) strada_cleanup_push(cur);
+        local_array_elem_put(save->hash_ref, save->arr_idx, save->arr_len - 1, save->saved_value);
+        if (save->saved_value) strada_decref(save->saved_value);
+        if (cur) strada_cleanup_pop();
         save->saved_value = cur;
         return;
     }

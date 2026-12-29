@@ -51,6 +51,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "local_element"
+        },
+        {
+          "type": "SYMBOL",
           "name": "destructuring_declaration"
         },
         {
@@ -1328,10 +1332,55 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "statement_modifier"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
+    },
+    "local_element": {
+      "type": "PREC_DYNAMIC",
+      "value": -1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "local"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "_expression"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "statement_modifier"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
+            "type": "SYMBOL",
+            "name": "_semi"
+          }
+        ]
+      }
     },
     "destructuring_declaration": {
       "type": "SEQ",
@@ -1417,8 +1466,8 @@
           }
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2168,8 +2217,8 @@
             "value": ")"
           },
           {
-            "type": "STRING",
-            "value": ";"
+            "type": "SYMBOL",
+            "name": "_semi"
           }
         ]
       }
@@ -2296,8 +2345,8 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2313,8 +2362,8 @@
           "name": "_expression"
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2355,8 +2404,8 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2397,8 +2446,8 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2427,8 +2476,8 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -2449,8 +2498,21 @@
           "value": "label"
         },
         {
+          "type": "SYMBOL",
+          "name": "_semi"
+        }
+      ]
+    },
+    "_semi": {
+      "type": "CHOICE",
+      "members": [
+        {
           "type": "STRING",
           "value": ";"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_block_end"
         }
       ]
     },
@@ -2612,8 +2674,8 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": ";"
+          "type": "SYMBOL",
+          "name": "_semi"
         }
       ]
     },
@@ -3285,18 +3347,6 @@
               "type": "SYMBOL",
               "name": "_statement"
             }
-          },
-          {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "_expression"
-              },
-              {
-                "type": "BLANK"
-              }
-            ]
           },
           {
             "type": "STRING",
@@ -7371,6 +7421,14 @@
       "_my_list_item"
     ],
     [
+      "_any_variable",
+      "_sigil_variable"
+    ],
+    [
+      "variable_declaration",
+      "_primary_expression"
+    ],
+    [
       "argument_list",
       "parenthesized"
     ],
@@ -7396,6 +7454,10 @@
     {
       "type": "SYMBOL",
       "name": "pod"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_block_end"
     }
   ],
   "inline": [],

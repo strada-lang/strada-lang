@@ -1,0 +1,17 @@
+# EXPECT: t1:A1a t2:B1b t1:A2a t2:B2b |1,1|5
+# `local` on an element belongs to the green task that did it, on both
+# backends (the VM left a localized hash element in place for other tasks).
+use lib "lib";
+use Async::Loop;
+use Async::Task;
+our $st = { deep => { l => [1, 1] } };
+our %gh = (k => 5);
+func main() int {
+    my $loop = Async::Loop::new();
+    foreach my $n ("A", "B") {
+        my $id = $n eq "A" ? "t1" : "t2";
+        $loop->spawn(func () { foreach my $i (1, 2) { local $st->{"deep"}{"l"}[0] = $n . $i; local $gh{"k"} = lc($n); Async::Task::sleep(20); print($id . ":" . $st->{"deep"}{"l"}[0] . $gh{"k"} . " ") } });
+    }
+    $loop->run(); print("|", join(",", @{$st->{"deep"}{"l"}}), "|", $gh{"k"}, "\n");
+    return 0;
+}

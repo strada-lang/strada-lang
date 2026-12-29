@@ -1,0 +1,34 @@
+# EXPECT: 9|1,2,3;u|1;5|2;F0S0=xF0S0=a=a|a,b;7+8|1,2;D(new) back:old;D(old)x71;3;k|5;err Modification of non-creatable array value attempted, subscript -5;z1
+# local on an array element and on anything reached through a reference, $&,
+# and a block's last statement without its `;` (all were parse errors).
+package TA;
+func TIEARRAY($c, ...@v) { return bless({ v => [@v] }, "TA"); }
+func FETCH($s, $i) { print("F" . $i); return $s->{"v"}->[$i]; }
+func STORE($s, $i, $v) { print("S" . $i . "=" . $v); $s->{"v"}->[$i] = $v; }
+func FETCHSIZE($s) { return scalar(@{$s->{"v"}}); }
+package Ob;
+func mk($n) { return bless({ n => $n }, "Ob"); }
+func DESTROY($s) { print("D(" . $s->{"n"} . ")"); }
+package main;
+our @ga = (1, 2, 3);
+our $st = { who => "x", deep => { l => [1, 1] } };
+func peek() str { return join(",", @ga); }
+func ret() int { local $ga[0] = 7; local $st->{"deep"}{"l"}[1] = 8; return $ga[0] + 0 }
+func main() int {
+    { local $ga[0] = 9; print($ga[0], "|") } print(peek(), ";");
+    { local $ga[1]; print(defined($ga[1]) ? "d" : "u", "|") } print($ga[0], ";");
+    my @x = (1, 2); { local $x[4] = 0; print(scalar(@x), "|"); } print(scalar(@x), ";");
+    my @t = (0); tie(@t, "TA", "a", "b");
+    { local $t[0] = "x"; print("" . $t[0] eq "x" ? "" : "bad") } print("=", "");
+    untie(@t); print("a|a,b;");
+    print(ret(), "+", 8, "|", join(",", @ga[0, 1]), ";");
+    my $h = { o => Ob::mk("old") };
+    { local $h->{"o"} = Ob::mk("new") } print(" back:", $h->{"o"}->{"n"}, ";"); delete($h->{"o"});
+    my $f = func ($r) { try { local $r->{"k"} = 7; print("x", $r->{"k"}); throw "e" } catch ($e) { print($r->{"k"}) } };
+    $f->({ k => 1 }); print(";");
+    my $k = do { my $q = 1; $q + 2 }; print($k, ";");
+    if ("a k5" =~ /k/) { print($&, "|") } if ("a k5" =~ /\d/) { print($&, ";") }
+    try { local $ga[-5] = 1; print("no") } catch ($e) { print("err ", $e, ";") }
+    my $u; { local $u->{"a"}[1] = "z"; print($u->{"a"}[1]) } say(scalar(keys(%{$u})));
+    return 0
+}

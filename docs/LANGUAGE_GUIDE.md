@@ -134,7 +134,7 @@ func main() int {
 
 ### Statements
 
-Statements end with semicolons:
+Statements end with semicolons (the last one in a block may leave it out: `if ($ok) { say("yes") }`):
 
 ```strada
 my int $x = 10;
@@ -434,7 +434,12 @@ func main() int {
 ```
 
 Key points about `local`:
-- Only works with `our` variables (not `my` variables)
+- Only works with `our` variables (not `my` variables), and on elements
+- An element of an array or hash can be localized wherever the container lives,
+  also a `my` one or one reached through a reference: `local $h{"k"} = 1;`,
+  `local $a[2] = 1;`, `local $self->{"opts"}{"debug"} = 1;`. The rest of the
+  container is untouched, and an element that was not there is gone again
+  afterwards
 - The original value is restored on scope exit, even if the scope exits via exception (`throw`/`die`)
 - Works correctly with `try`/`catch` blocks
 - Useful for temporarily changing global configuration (e.g., debug flags, output settings)
@@ -2540,7 +2545,7 @@ if ("2024-01-15" =~ /(\d{4})-(\d{2})-(\d{2})/) {
 }
 ```
 
-`$1`, `$2`, ... are syntactic sugar for `captures()[N]`. They return `undef` if the group does not exist. Use `captures()` when you need `$0` (the full match) or programmatic index access.
+`$1`, `$2`, ... are syntactic sugar for `captures()[N]`. They return `undef` if the group does not exist. `$&` is the whole match (`captures()[0]`). Use `captures()` for programmatic index access.
 
 ### The `/e` Modifier (Evaluate Replacement)
 

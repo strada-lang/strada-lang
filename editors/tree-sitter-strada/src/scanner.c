@@ -21,6 +21,7 @@ enum TokenType {
   HEREDOC_BODY,
   C_BLOCK_BODY,
   POD,
+  BLOCK_END,
 };
 
 #define MAX_HEREDOCS 8
@@ -281,6 +282,17 @@ bool tree_sitter_strada_external_scanner_scan(void *payload, TSLexer *lexer,
 
   if (valid_symbols[HEREDOC_BODY] && s->count > 0) {
     if (scan_heredoc_body(s, lexer)) return true;
+  }
+  if (valid_symbols[BLOCK_END]) {
+    while (lexer->lookahead == ' ' || lexer->lookahead == '\t' ||
+           lexer->lookahead == '\n' || lexer->lookahead == '\r') {
+      lexer->advance(lexer, true);
+    }
+    if (lexer->lookahead == '}') {
+      lexer->mark_end(lexer);
+      lexer->result_symbol = BLOCK_END;
+      return true;
+    }
   }
   if (valid_symbols[C_BLOCK_BODY]) {
     return scan_c_block_body(lexer);

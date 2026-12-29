@@ -1571,6 +1571,30 @@ func gen_statement_our_decl(scalar $cg, scalar $stmt) void {
 }
 
 # Split out of gen_statement (keeps gcc's memory per function down).
+# local $a[i] = V: $c_ref is a C variable holding a reference to the array
+func gen_local_array_elem(scalar $cg, scalar $stmt, str $c_ref) void {
+    my int $la_lp = cleanup_push_useful($cg);
+    emit_indent($cg);
+    emit($cg, "{ int64_t __li = strada_local_save_array_elem(" . $c_ref . ", ");
+    emit_int_operand($cg, $stmt->{"hash_key"});
+    emit($cg, "); ");
+    if (!$stmt->{"init"}) {
+        emit($cg, "strada_av_store_sv(" . $c_ref . ", __li, strada_undef_static()); }\n");
+        return;
+    }
+    my int $la_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $stmt->{"init"}) == 1;
+    emit($cg, "StradaValue *__lv = ");
+    gen_expression($cg, $stmt->{"init"});
+    emit($cg, "; ");
+    if ($la_lp == 1 && $la_cl == 1) { emit($cg, "strada_cleanup_push(__lv); "); }
+    emit($cg, "strada_av_store_sv(" . $c_ref . ", __li, __lv);");
+    if ($la_cl == 1) {
+        if ($la_lp == 1) { emit($cg, " strada_cleanup_pop_decref(__lv);"); }
+        else { emit($cg, " strada_decref(__lv);"); }
+    }
+    emit($cg, " }\n");
+}
+
 func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
     my str $var_name = $stmt->{"name"};
     my str $c_name = escape_c_keyword($var_name);
@@ -1628,6 +1652,7 @@ func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
         emit($cg, "int __local_saved_depth = strada_local_depth_get();\n");
     }
 
+    if ($stmt->{"is_arr_elem"} == 1) { gen_local_array_elem($cg, $stmt, scalar_var_c_ref($cg, $var_name, $c_name)); return; }
     # Check for hash element localization: local $hash{key}
     if ($stmt->{"is_hash_elem"} == 1) {
         my scalar $key_expr = $stmt->{"hash_key"};

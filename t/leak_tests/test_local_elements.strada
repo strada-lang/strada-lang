@@ -1,0 +1,21 @@
+# local on array elements and through references: every way out of the block
+package TL; func TIEARRAY($c) { return bless({ l => ["a1", "b2"] }, "TL"); } func FETCHSIZE($s) { return scalar(@{$s->{"l"}}); } func FETCH($s, $i) { return $s->{"l"}->[$i]; } func STORE($s, $i, $v) { $s->{"l"}->[$i] = $v; }
+package main;
+func leave($r, $a, $how) {
+    foreach my $i (1, 2) {
+        local $r->{"k"}{"n" . $i} = ["v" . $i, { x => "y" . $i }]; local $a->[$i] = "new" . $i; local $a->[7] = { z => "q" . $i }; local $a->[0];
+        if ($how == 1) { return $a->[$i] . $r->{"k"}{"n1"}[0] }
+        if ($how == 2) { throw "out" . $i }
+        next if ($how == 3);
+    }
+    return join(",", map { defined($_) ? $_ : "u" } @{$a}) . join(",", sort(keys(%{$r->{"k"}})))
+}
+func one($i) {
+    my $r = { k => { n1 => "old" . $i } }; my @a = ("a" . $i, "b" . $i, "c" . $i); my $o = "";
+    foreach my $h (0, 1, 2, 3) { try { $o .= leave($r, \@a, $h) } catch ($e) { $o .= $e } $o .= "|" }
+    try { local $r->{"k"}[0] = "bad" . $i; } catch ($e) { $o .= $e } try { local $a[-9] = "bad" . $i } catch ($e) { $o .= $e }
+    my $u; { local $u->{"p"}[1]{"q"} = "deep" . $i; $o .= $u->{"p"}[1]{"q"} } my $w; my $v = \@{$w}; push(@{$v}, "w" . $i); $o .= $w->[0];
+    my @t = (); tie(@t, "TL"); { local $t[1] = "tied" . $i; $o .= $t[1] } $o .= $t[1]; untie(@t);
+    if ("xx" . $i =~ /x+/) { $o .= $& . uc($&) } if (("yy" . $i) =~ /y\d/) { $o .= $& } return $o
+}
+func main() int { my $o = ""; for (my int $i = 0; $i < 40; $i++) { $o = one($i) } say($o); return 0 }

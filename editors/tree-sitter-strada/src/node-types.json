@@ -2048,39 +2048,7 @@
       "required": false,
       "types": [
         {
-          "type": "anonymous_array",
-          "named": true
-        },
-        {
-          "type": "anonymous_function",
-          "named": true
-        },
-        {
-          "type": "anonymous_hash",
-          "named": true
-        },
-        {
-          "type": "array_variable",
-          "named": true
-        },
-        {
-          "type": "arrow_index",
-          "named": true
-        },
-        {
-          "type": "assignment_expression",
-          "named": true
-        },
-        {
-          "type": "await_expression",
-          "named": true
-        },
-        {
           "type": "begin_block",
-          "named": true
-        },
-        {
-          "type": "binary_expression",
           "named": true
         },
         {
@@ -2088,15 +2056,7 @@
           "named": true
         },
         {
-          "type": "block_call",
-          "named": true
-        },
-        {
           "type": "c_block",
-          "named": true
-        },
-        {
-          "type": "call_expression",
           "named": true
         },
         {
@@ -2104,27 +2064,11 @@
           "named": true
         },
         {
-          "type": "dereference",
-          "named": true
-        },
-        {
           "type": "destructuring_declaration",
           "named": true
         },
         {
-          "type": "diamond",
-          "named": true
-        },
-        {
-          "type": "do_block",
-          "named": true
-        },
-        {
           "type": "do_while_statement",
-          "named": true
-        },
-        {
-          "type": "element_access",
           "named": true
         },
         {
@@ -2148,14 +2092,6 @@
           "named": true
         },
         {
-          "type": "fat_comma_pair",
-          "named": true
-        },
-        {
-          "type": "file_test_expression",
-          "named": true
-        },
-        {
           "type": "for_statement",
           "named": true
         },
@@ -2168,27 +2104,11 @@
           "named": true
         },
         {
-          "type": "function_ref",
-          "named": true
-        },
-        {
           "type": "goto_statement",
           "named": true
         },
         {
           "type": "has_declaration",
-          "named": true
-        },
-        {
-          "type": "hash_variable",
-          "named": true
-        },
-        {
-          "type": "heredoc",
-          "named": true
-        },
-        {
-          "type": "identifier",
           "named": true
         },
         {
@@ -2212,15 +2132,7 @@
           "named": true
         },
         {
-          "type": "list_operator_call",
-          "named": true
-        },
-        {
-          "type": "match_expression",
-          "named": true
-        },
-        {
-          "type": "method_call",
+          "type": "local_element",
           "named": true
         },
         {
@@ -2228,19 +2140,7 @@
           "named": true
         },
         {
-          "type": "my_expression",
-          "named": true
-        },
-        {
-          "type": "namespaced_identifier",
-          "named": true
-        },
-        {
           "type": "next_statement",
-          "named": true
-        },
-        {
-          "type": "number",
           "named": true
         },
         {
@@ -2248,31 +2148,7 @@
           "named": true
         },
         {
-          "type": "parenthesized",
-          "named": true
-        },
-        {
-          "type": "q_string",
-          "named": true
-        },
-        {
-          "type": "qw_list",
-          "named": true
-        },
-        {
           "type": "redo_statement",
-          "named": true
-        },
-        {
-          "type": "regex",
-          "named": true
-        },
-        {
-          "type": "regex_m",
-          "named": true
-        },
-        {
-          "type": "regex_qr",
           "named": true
         },
         {
@@ -2280,27 +2156,7 @@
           "named": true
         },
         {
-          "type": "scalar_variable",
-          "named": true
-        },
-        {
-          "type": "slice_access",
-          "named": true
-        },
-        {
-          "type": "special_variable",
-          "named": true
-        },
-        {
-          "type": "string",
-          "named": true
-        },
-        {
           "type": "struct_definition",
-          "named": true
-        },
-        {
-          "type": "substitution",
           "named": true
         },
         {
@@ -2308,23 +2164,11 @@
           "named": true
         },
         {
-          "type": "ternary_expression",
-          "named": true
-        },
-        {
           "type": "throw_statement",
           "named": true
         },
         {
-          "type": "transliteration",
-          "named": true
-        },
-        {
           "type": "try_statement",
-          "named": true
-        },
-        {
-          "type": "unary_expression",
           "named": true
         },
         {
@@ -2333,10 +2177,6 @@
         },
         {
           "type": "until_statement",
-          "named": true
-        },
-        {
-          "type": "update_expression",
           "named": true
         },
         {
@@ -6424,6 +6264,10 @@
           "named": true
         },
         {
+          "type": "local_element",
+          "named": true
+        },
+        {
           "type": "method_modifier",
           "named": true
         },
@@ -6781,6 +6625,185 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "local_element",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "anonymous_array",
+          "named": true
+        },
+        {
+          "type": "anonymous_function",
+          "named": true
+        },
+        {
+          "type": "anonymous_hash",
+          "named": true
+        },
+        {
+          "type": "array_variable",
+          "named": true
+        },
+        {
+          "type": "arrow_index",
+          "named": true
+        },
+        {
+          "type": "assignment_expression",
+          "named": true
+        },
+        {
+          "type": "await_expression",
+          "named": true
+        },
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "block_call",
+          "named": true
+        },
+        {
+          "type": "call_expression",
+          "named": true
+        },
+        {
+          "type": "dereference",
+          "named": true
+        },
+        {
+          "type": "diamond",
+          "named": true
+        },
+        {
+          "type": "do_block",
+          "named": true
+        },
+        {
+          "type": "element_access",
+          "named": true
+        },
+        {
+          "type": "fat_comma_pair",
+          "named": true
+        },
+        {
+          "type": "file_test_expression",
+          "named": true
+        },
+        {
+          "type": "function_ref",
+          "named": true
+        },
+        {
+          "type": "hash_variable",
+          "named": true
+        },
+        {
+          "type": "heredoc",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "list_operator_call",
+          "named": true
+        },
+        {
+          "type": "match_expression",
+          "named": true
+        },
+        {
+          "type": "method_call",
+          "named": true
+        },
+        {
+          "type": "my_expression",
+          "named": true
+        },
+        {
+          "type": "namespaced_identifier",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "parenthesized",
+          "named": true
+        },
+        {
+          "type": "q_string",
+          "named": true
+        },
+        {
+          "type": "qw_list",
+          "named": true
+        },
+        {
+          "type": "regex",
+          "named": true
+        },
+        {
+          "type": "regex_m",
+          "named": true
+        },
+        {
+          "type": "regex_qr",
+          "named": true
+        },
+        {
+          "type": "scalar_variable",
+          "named": true
+        },
+        {
+          "type": "slice_access",
+          "named": true
+        },
+        {
+          "type": "special_variable",
+          "named": true
+        },
+        {
+          "type": "statement_modifier",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "substitution",
+          "named": true
+        },
+        {
+          "type": "ternary_expression",
+          "named": true
+        },
+        {
+          "type": "transliteration",
+          "named": true
+        },
+        {
+          "type": "unary_expression",
+          "named": true
+        },
+        {
+          "type": "update_expression",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -8414,6 +8437,10 @@
         },
         {
           "type": "last_statement",
+          "named": true
+        },
+        {
+          "type": "local_element",
           "named": true
         },
         {
@@ -11107,6 +11134,10 @@
         },
         {
           "type": "special_variable",
+          "named": true
+        },
+        {
+          "type": "statement_modifier",
           "named": true
         },
         {

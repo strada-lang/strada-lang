@@ -4998,7 +4998,13 @@ func analyze_statement_local_decl(scalar $ctx, scalar $stmt, int $line) void {
         if (is_valid_node($hk) == 1) {
             analyze_expression($ctx, $hk);
         }
-        if (index($name, "::") < 0) {
+        if ($stmt->{"elem_ref"} == 1) {
+            # local $r->{k}, $a[i] ...: a hidden scalar holds the container
+            my scalar $erk = scope_lookup_var_sigil($ctx->{"scope"}, $name, "$");
+            scope_mark_used_sigil($ctx->{"scope"}, $name, "$");
+            my scalar $eri = $erk->{"info"};
+            if ($erk->{"found"} == 1 && length("" . $eri->{"c_name"}) > 0) { $stmt->{"name"} = $eri->{"c_name"}; }
+        } elsif (index($name, "::") < 0) {
             my scalar $hlk = scope_lookup_var_sigil($ctx->{"scope"}, $name, "%");
             if ($hlk->{"found"} == 0) {
                 semantic_error($ctx, "undefined variable '%" . $name . "'", $line);

@@ -42,6 +42,6 @@ v:bench_regex 944791280
 v:bench_round5 10344344482
 v:bench_sort 917921971
 v:bench_sprintf 1347067838
-v:bench_startup 2776828
+v:bench_startup 2810686
 v:bench_strings 197169358
 v:bench_utf8 471740597

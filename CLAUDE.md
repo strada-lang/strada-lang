@@ -11,6 +11,46 @@ Strada is a strongly-typed programming language inspired by Perl. It compiles to
 - **Cannoli** - Preforking web server and framework for Strada
   - Repository: https://github.com/strada-lang/cannoli
 
+## Working Rules
+
+- **Fix real bugs**, on both compiled code and the VM, even when other code may
+  depend on them: Strada is not in production yet. Then check the projects
+  built on Strada (comparing the C the old and new compiler generate for them
+  finds dependents quickly).
+- **Follow Perl** for lists and scalars; check against a real `perl`. Do not
+  accept Perl syntax that would do nothing (bare `use strict;` is the one
+  exception).
+- **Every fix gets a regression test** in `t/bugfix_tests/`, and a leak test
+  when it touches memory. A syntax change also needs the docs, the tree-sitter
+  grammar and the editor files looked at.
+- **Propose performance and VM changes before making them.** Bug fixes need no
+  proposal.
+- **Test at `-O0`**: `STRADAC_OPT=-O0` on every `make` call,
+  `STRADA_DEFAULT_OPT=0` for the suites. Only `t/bench_gate.sh` uses `-O2`.
+
+### The full gate
+
+Before every push, with nothing skipped (no `--cached`, no `QUICK`):
+
+1. `make STRADAC_OPT=-O0 && make interpreter STRADAC_OPT=-O0`, then
+   `STRADA_DEFAULT_OPT=0 make lib/Eval.o tools libs STRADAC_OPT=-O0`
+2. `t/bench_gate.sh` (for changes in `compiler/`, `runtime/`, `interpreter/`)
+3. `STRADA_DEFAULT_OPT=0 ./t/run_tests.sh`
+4. `./interpreter/test/run_tests.sh`, then again with `--no-jit` (not at the
+   same time: tests share fixed `/tmp` paths)
+5. `./t/leak_tests/run_leak_tests.sh`
+6. `./t/examples_parity.sh --jit-both`
+7. `make test-selfhost STRADAC_OPT=-O0`
+
+Slower checks, only when a change touches their area:
+
+| Check | Run it after changing |
+|-------|-----------------------|
+| `t/late_read_matrix/run.sh`, `t/operand_order_matrix/run.sh` | how operands are parsed or generated |
+| `t/operand_hold_matrix/run.sh` | how generated code holds values, or the runtime's memory handling |
+| `t/random_programs_test/run.py`, unused seeds | operand order, contexts, list building |
+| `interpreter/test/dz_check/` | object destruction in the VM |
+
 ## Build Commands
 
 ```bash
@@ -5644,7 +5684,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
   kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
-  (6,494 one-line cases with those of the later hunts, 28 s; `set_*.txt` are
+  (6,573 one-line cases with those of the later hunts, 28 s; `set_*.txt` are
   cases with helper classes of their own; `cases.txt` is the place to add one; `known.txt`
   lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
   `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
@@ -5732,10 +5772,26 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     (`parse_bare_handle`), `print $fh <<EOT` / `say <<EOT` / `say <$fh>` (lexer
     `list_word`, `print_state`), `say $#a`, `lc scalar(@a)`, `1 + int $#a`,
     `my $x = not $y`, a trailing comma in call arguments.
-  - Not supported, with an error that says so: `local` on an array element or on
-    an element reached through a reference. Also not: `$&` outside a
-    replacement, `do { ...; X }` without the last `;`. `a+` handles start
-    reading at the beginning (C), Perl's at the end.
+  - `a+` handles start reading at the beginning (C), Perl's at the end.
+
+- **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
+  Tests `local_on_elements`, `local_elements_per_task`; leak test
+  `test_local_elements`.
+  - `local $a[i]`, `local $r->{k}`, `local $h{a}{b}` with any chain, any
+    container (`my` too): `parse_local_elem` (Parser.strada) writes
+    `my $__lcN = \CONTAINER; my $__lkN = KEY; local $__lcN->{$__lkN} = V;`
+    (`elem_ref`, `is_arr_elem` on the node). A missing container is made and
+    stays; a missing element goes again. Runtime
+    `strada_local_save_array_elem` (`StradaLocalSave.arr_len` / `arr_idx`), VM
+    `OP_SAVE_HASH_ELEM` on an array, `vm_restore_array_elem`. Not in a list:
+    `local ($r->{k}) = ...` is an error that says so.
+  - VM: a localized hash element was not taken out while its green task was
+    suspended (`vm_task_locals_swap`); a tied container's still is not.
+  - `$&` is the token MATCH_VAR, capture number 0.
+  - `parser_expect("SEMI")` accepts a `}` as the end of a block's last
+    statement: use it for every statement end. A function without `return`
+    still gives undef (Perl: its last value).
+  - `\%{$u}` / `\@{$u}` with `$u` undef creates the container, as an element did.
 
 ### Stack Traces and Introspection
 

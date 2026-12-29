@@ -88,7 +88,7 @@ our int $port = 8080;        # Key: "Config::port"
 our str $mode = "normal";
 func risky() void {
     local $mode = "safe";    # Temporarily "safe", restored on scope exit
-                             # (no parens: local($mode) = ... is a parse error)
+    local $cfg->{"db"}{"debug"} = 1;   # an element, also through a reference
 }
 ```
 
@@ -908,7 +908,7 @@ if ($str =~ /^start/) { ... }        # Start anchor
 if ($str =~ /end$/) { ... }          # End anchor
 if ($str =~ /\d+/) { ... }           # Digits
 
-# Capture groups: $1, $2, ... or captures()
+# Capture groups: $1, $2, ... or captures(); $& is the whole match
 if ($str =~ /(\w+)\s+(\w+)/) {
     say($1);                         # First capture group
     say($2);                         # Second capture group

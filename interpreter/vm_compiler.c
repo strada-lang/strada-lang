@@ -12180,12 +12180,14 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             int h_slot = ctx_get_or_add_local(ctx, hbuf, '$');
             int k_slot = ctx_get_or_add_local(ctx, kbuf, '$');
 
-            int h_local = ctx_find_local_sigil(ctx, name, '%');
+            /* local $r->{k}, $a[i], ...: name is a scalar holding the container's reference */
+            char h_sg = ast_int(node, "elem_ref") == 1 ? '$' : '%';
+            int h_local = ctx_find_local_sigil(ctx, name, h_sg);
             if (h_local >= 0) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)h_local);
             } else {
-                int h_cap = ctx_resolve_capture(ctx, name, '%');
+                int h_cap = ctx_resolve_capture(ctx, name, h_sg);
                 if (h_cap >= 0) {
                     vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)h_cap);
@@ -12219,7 +12221,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             } else {
                 vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
             }
-            vm_chunk_emit(ctx->chunk, OP_HASH_SET);
+            vm_chunk_emit(ctx->chunk, ast_int(node, "is_arr_elem") == 1 ? OP_ARRAY_SET : OP_HASH_SET);
 
             ctx_push_local_restore(ctx, "__HASH_ELEM__");
             ctx->assign_depth--;

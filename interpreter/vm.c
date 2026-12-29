@@ -6623,6 +6623,30 @@ static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots
     return wr->target;
 }
 
+/* local $a[i]: the element back as it was, or gone when it was not there
+ * (local_array_elem_put in the runtime) */
+static void vm_restore_array_elem(VM *vm, VMArray *a, int64_t idx, int64_t len, int existed, VMValue saved, int propagate_exc) {
+    if (!VM_IS_UNDEF(a->tied_obj)) {
+        vm->gc_pause++;
+        int saved_p = vm->has_pending_exc;
+        VMValue saved_pe = vm->pending_exc;
+        if (!propagate_exc) { vm->has_pending_exc = 0; vm->pending_exc = VM_UNDEF_VAL; }
+        int fidx = vm_tied_array_find_method(vm, a->tied_obj, existed ? "STORE" : "DELETE");
+        if (fidx >= 0) {
+            VMValue ex[2] = { VM_MAKE_INT(idx), saved };
+            VMValue r = vm_tied_array_call(vm, a->tied_obj, fidx, ex, existed ? 2 : 1);
+            vm_temp_free(&r);
+        }
+        if (!propagate_exc) { vm->has_pending_exc = saved_p; vm->pending_exc = saved_pe; }
+        vm->gc_pause--;
+        return;
+    }
+    if (existed) { vm_array_set(a, idx, saved); return; }
+    if ((int64_t)a->size <= idx) return;
+    if ((int64_t)a->size > idx + 1) { vm_array_set(a, idx, VM_UNDEF_VAL); return; }
+    while ((int64_t)a->size > len) { VMValue v = vm_array_pop(a); vm_temp_free(&v); }
+}
+
 static void vm_restore_one_hash_elem(VM *vm, VMHash *h, char *hkey, size_t hkeylen, int existed, VMValue saved_value, int propagate_exc) {
     if (h && hkey) {
         const char *tcls = !VM_IS_UNDEF(h->tied_obj) ? vm_obj_class_name(h->tied_obj) : NULL;
@@ -6669,7 +6693,11 @@ static void vm_unwind_global_saves(VM *vm, int target_depth) {
     if (!vm || target_depth < 0) return;
     while (vm->global_save_count > target_depth) {
         VMGlobalSave *gs = &vm->global_saves[--vm->global_save_count];
-        if (gs->is_hash_elem) {
+        if (gs->arr_len) {
+            VMGlobalSave as = *gs;
+            gs->arr_len = 0; gs->hash = NULL; gs->saved_value = VM_UNDEF_VAL;
+            vm_restore_array_elem(vm, (VMArray *)as.hash, as.arr_idx, as.arr_len - 1, as.existed, as.saved_value, 0);
+        } else if (gs->is_hash_elem) {
             VMHash *h = gs->hash;
             char *hkey = gs->hash_key;
             size_t hkeylen = gs->hash_keylen;
@@ -7757,6 +7785,27 @@ static void vm_task_locals_swap(VM *vm, int dir) {
     for (int k = 0; k < n; k++) {
         int i = dir == 0 ? (n - 1 - k) : k;
         VMGlobalSave *gs = &vm->global_saves[i];
+        if (gs->is_hash_elem && gs->hash) {     /* an element (a tied container's keeps its value) */
+            int had;
+            VMValue now = VM_UNDEF_VAL;
+            if (gs->arr_len) {
+                VMArray *a = (VMArray *)gs->hash;
+                if (!VM_IS_UNDEF(a->tied_obj)) continue;
+                had = gs->arr_idx < (int64_t)a->size;
+                if (had) now = vm_val_copy(vm_array_get(a, gs->arr_idx));
+                vm_restore_array_elem(vm, a, gs->arr_idx, gs->arr_len - 1, gs->existed, gs->saved_value, 0);
+            } else {
+                VMHash *h = gs->hash;
+                if (!VM_IS_UNDEF(h->tied_obj)) continue;
+                had = vm_hash_exists_n(h, gs->hash_key, gs->hash_keylen);
+                if (had) now = vm_val_copy(vm_hash_get_n(h, gs->hash_key, gs->hash_keylen));
+                if (gs->existed) vm_hash_set_n(h, gs->hash_key, gs->hash_keylen, gs->saved_value);
+                else vm_hash_delete_n(h, gs->hash_key, gs->hash_keylen);
+            }
+            gs->existed = had;
+            gs->saved_value = now;
+            continue;
+        }
         if (gs->is_hash_elem || !gs->name) continue;
         VMHash *gsh = vm_gh_for(vm, gs->name);
         VMValue cur = vm_val_copy(vm_hash_get(gsh, gs->name));
@@ -27266,6 +27315,42 @@ L_resume_frame_ready:;
         size_t hkeylen = 0;
         int existed = 0;
         VMValue saved_val = VM_UNDEF_VAL;
+        if (VM_IS_PTR(hval) && VM_PTR_TYPE(hval) == VM_OBJ_ARRAY) {   /* local $a[i] */
+            VMArray *la = VM_AS_ARRAY(hval);
+            int64_t oi = vm_to_int(key), li = oi;
+            frame->ip = ip; vm->stack_top = sp;
+            int64_t ln = VM_IS_UNDEF(la->tied_obj) ? (int64_t)la->size : vm_tied_array_fetchsize(vm, la->tied_obj);
+            if (li < 0) li += ln;
+            if (li < 0 && !vm->has_pending_exc) {
+                char sm[96];
+                snprintf(sm, sizeof(sm), "Modification of non-creatable array value attempted, subscript %lld", (long long)oi);
+                vm->pending_exc = vm_str(sm); vm->has_pending_exc = 1;
+            }
+            existed = li >= 0 && li < ln;
+            if (existed && !vm->has_pending_exc) {
+                if (VM_IS_UNDEF(la->tied_obj)) saved_val = vm_val_copy(vm_array_get(la, li));
+                else {
+                    int ff = vm_tied_array_find_method(vm, la->tied_obj, "FETCH");
+                    VMValue ex[1] = { VM_MAKE_INT(li) };
+                    vm->gc_pause++;
+                    if (ff >= 0) saved_val = vm_tied_array_call(vm, la->tied_obj, ff, ex, 1);
+                    vm->gc_pause--;
+                }
+            }
+            stack = vm->stack; RELOAD();
+            VM_CHECK_EXC();
+            if (vm->global_save_count >= vm->global_save_cap) vm_global_saves_grow(vm);
+            VMGlobalSave *as = &vm->global_saves[vm->global_save_count++];
+            memset(as, 0, sizeof(*as));
+            as->is_hash_elem = 1;
+            as->hash = (VMHash *)la;
+            as->existed = existed;
+            as->arr_len = ln + 1;
+            as->arr_idx = li;
+            as->saved_value = saved_val;
+            vm_temp_free(&key);
+            DISPATCH();
+        }
         if (VM_IS_PTR(hval) && VM_PTR_TYPE(hval) == VM_OBJ_HASH) {
             h = VM_AS_HASH(hval);
             char kbuf[256];
@@ -27343,6 +27428,7 @@ L_resume_frame_ready:;
         size_t rhkeylen = 0;
         int rexisted = 0;
         VMValue rsaved = VM_UNDEF_VAL;
+        int64_t ralen = 0, raidx = 0;
         int found = 0;
         for (int i = vm->global_save_count - 1; i >= 0; i--) {
             if (vm->global_saves[i].is_hash_elem) {
@@ -27351,6 +27437,8 @@ L_resume_frame_ready:;
                 rhkeylen = vm->global_saves[i].hash_keylen;
                 rexisted = vm->global_saves[i].existed;
                 rsaved = vm->global_saves[i].saved_value;
+                ralen = vm->global_saves[i].arr_len;
+                raidx = vm->global_saves[i].arr_idx;
                 for (int j = i; j < vm->global_save_count - 1; j++)
                     vm->global_saves[j] = vm->global_saves[j + 1];
                 vm->global_save_count--;
@@ -27361,7 +27449,8 @@ L_resume_frame_ready:;
         if (found) {
             frame->ip = ip;
             vm->stack_top = sp;
-            vm_restore_one_hash_elem(vm, rh, rhkey, rhkeylen, rexisted, rsaved, 1);
+            if (ralen) vm_restore_array_elem(vm, (VMArray *)rh, raidx, ralen - 1, rexisted, rsaved, 1);
+            else vm_restore_one_hash_elem(vm, rh, rhkey, rhkeylen, rexisted, rsaved, 1);
             stack = vm->stack;
             RELOAD();
             if (__builtin_expect(vm->has_pending_exc, 0)) {

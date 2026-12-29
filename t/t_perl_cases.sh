@@ -1,7 +1,7 @@
 #!/bin/bash
 # t_perl_cases.sh — short Perl cases and the value/place grid
 #
-# Delegates to t/perl_cases_test/run.sh: 6,494 cases against Perl's output,
+# Delegates to t/perl_cases_test/run.sh: 6,573 cases against Perl's output,
 # compiled and through the VM.
 #
 # Counts the runner as a single test that either passes or fails.
@@ -15,7 +15,7 @@ else
     pc_t_log="$BUILD_DIR/perl_cases.log"
     if "$pc_t_script" > "$pc_t_log" 2>&1; then
         PASSED=$((PASSED + 1))
-        log_pass "perl-cases (6,494 short cases give what Perl gives, compiled and VM)"
+        log_pass "perl-cases (6,573 short cases give what Perl gives, compiled and VM)"
     else
         FAILED=$((FAILED + 1))
         log_fail "perl-cases" "see $pc_t_log"

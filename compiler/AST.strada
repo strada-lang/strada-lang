@@ -1661,14 +1661,14 @@ func ast_list_pick(scalar $n, int $at) scalar {
 }
 # \@{ELEMENT} / \%{ELEMENT}: a missing element becomes a new container first
 # (Perl), so the reference is `ELEMENT //= []`. VARS 1: also for a scalar
-# variable.
+# variable (not $self: a written $self is no longer known to be of its class).
 func ast_container_ref(scalar $target, str $sigil, int $vars) scalar {
     if ($target && ($sigil eq "@" || $sigil eq "%") && $target->{"type"} == NODE_DEREF_SCALAR() && "" . $target->{"sigil"} eq $sigil) {
         my scalar $el = $target->{"ref"};
         my int $t = 0;
         if ($el) { $t = $el->{"type"}; }
         if ($t == NODE_HASH_ACCESS() || $t == NODE_SUBSCRIPT() || $t == NODE_DEREF_HASH() || $t == NODE_DEREF_ARRAY()
-            || ($vars == 1 && $t == NODE_VARIABLE() && "" . $el->{"sigil"} eq "$")) {
+            || ($vars == 1 && $t == NODE_VARIABLE() && "" . $el->{"sigil"} eq "$" && "" . $el->{"name"} ne "self")) {
             my scalar $fresh = ast_new_anon_array();
             if ($sigil eq "%") { $fresh = ast_new_anon_hash(); }
             my scalar $as = ast_new_assign("//=", $el, $fresh);

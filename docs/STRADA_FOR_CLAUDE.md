@@ -73,7 +73,7 @@ my hash %config = ("port" => 8080, "host" => "localhost");
 our int $GLOBAL_COUNTER = 0;
 ```
 
-`local $var = expr;` does dynamic scoping on an `our` variable — the old value is restored at the end of the enclosing block (function body, bare `{ }`, `if`/`elsif`/`else` or loop block; a `local` directly inside a `try` block lasts until the function returns). `local($var) = ...` with parens is not accepted. `local @list = LIST;` and `local %opts = LIST;` work the same way (a new container; empty without `= LIST`), and `EXPR` may use the old value (`local $path = $path . "/x";`).
+`local $var = expr;` does dynamic scoping on an `our` variable — the old value is restored at the end of the enclosing block (function body, bare `{ }`, `if`/`elsif`/`else` or loop block; `try` block). An element can be localized too, of any array or hash, also through a reference: `local $h{"k"} = v;`, `local $a[1] = v;`, `local $r->{"a"}{"b"} = v;`. `local @list = LIST;` and `local %opts = LIST;` work the same way (a new container; empty without `= LIST`), and `EXPR` may use the old value (`local $path = $path . "/x";`).
 
 ### Primitive types
 
@@ -990,6 +990,7 @@ Strada uses **PCRE2**.
 ```strada
 if ($text =~ /(\w+)\s+(\d+)/) {
     say($1);                    # first capture group
+    say($&);                    # the whole match
     say($2);                    # second capture group
     my array @caps = captures();
     my hash %nc = named_captures();

@@ -1213,6 +1213,8 @@ typedef struct {
     char *hash_key;
     size_t hash_keylen;
     int existed;
+    int64_t arr_len;   /* array element (hash is the array): its length then, plus 1; else 0 */
+    int64_t arr_idx;
 } VMGlobalSave;
 
 /* Native function pointer (for import_lib) */

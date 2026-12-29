@@ -5399,6 +5399,13 @@ func lex_next_token(scalar $lexer) scalar {
                 return \%token;
             }
         }
+        # $& (not `$&{`, `$&name`: nothing of that kind exists)
+        if (lex_peek_char($lexer, 0) eq "&" && lex_is_ident_char(lex_peek_code($lexer, 1)) == 0) {
+            lex_advance($lexer);
+            $token{"type"} = "MATCH_VAR";
+            $token{"value"} = "$&";
+            return \%token;
+        }
         $token{"type"} = "DOLLAR"; $lexer->{"after_sigil"} = 1; return \%token;
     }
     if ($code == '@') { $token{"type"} = "AT"; $lexer->{"after_sigil"} = 1; return \%token; }
@@ -5627,6 +5634,7 @@ func lex_is_value_ending_token(str $type) int {
     if ($type eq "SUBST_LITERAL") { return 1; }
     if ($type eq "TR_LITERAL") { return 1; }
     if ($type eq "DIAMOND") { return 1; }
+    if ($type eq "MATCH_VAR") { return 1; }
     if ($type eq "UNDEF") { return 1; }
     if ($type eq "DUNDER_LINE") { return 1; }
     if ($type eq "DUNDER_FILE") { return 1; }

@@ -3172,6 +3172,8 @@ typedef struct {
     char *hash_key;        /* Hash key for element saves */
     size_t hash_key_len;   /* Byte length of hash_key (binary-safe) */
     StradaValue **slot;    /* For C-variable saves (`local $_`): NULL otherwise */
+    int64_t arr_len;       /* array element saves: the array's length then, plus 1; else 0 */
+    int64_t arr_idx;
 } StradaLocalSave;
 
 void strada_local_save(const char *name);
@@ -3186,6 +3188,7 @@ extern __thread StradaValue *strada_topic_tls;
 #endif
 void strada_local_save_hash_elem(StradaValue *hash, const char *key);
 void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv);
+int64_t strada_local_save_array_elem(StradaValue *arr, int64_t idx);
 void strada_local_restore(void);
 void strada_local_restore_n(int n);
 int strada_local_depth_get(void);
