@@ -19,13 +19,95 @@ version "1.0.0";
 #   cluck(MSG)     warn with the location and a stack trace
 #   longmess(MSG) / shortmess(MSG)   the message text, for your own use
 #
-# A croak from a function called directly by main reports the call in
-# main; a croak at the top of main reports its own line.
+# The location is the first call that came from another package. Packages
+# that inherit from each other, or that are named in "our @CARP_NOT", count as
+# one. Inside one package it is the call to the function that croaks (Perl
+# adds a stack trace there); a croak at the top of main reports its own line.
 
+# The package of the function in a frame. The frame has the function's C name
+# (A_B_f; A::B::f for a module in the VM): the longest front part that is a package with that function.
+private func frame_pkg(scalar $c) str {
+    my str $f = "" . $c->{"function"};
+    if ($f =~ /^(.+)::[^:]+$/) {
+        return $1;
+    }
+    if ($f !~ /_/) {
+        return "main";
+    }
+    my str $front = $f;
+    while ($front =~ s/_([^_]*)$//) {
+        my str $name = substr($f, length($front) + 1);
+        if (length($front) == 0 || length($name) == 0) {
+            next;
+        }
+        my str $pkg = $front;
+        $pkg =~ s/_/::/g;
+        if ($pkg->can($name)) {
+            return $pkg;
+        }
+        if ($front->can($name)) {
+            return $front;
+        }
+    }
+    return "main";
+}
+
+private func is_anon(scalar $c) int {
+    return $c->{"function"} =~ /^(?:<anon>|__closure_|__anon)/ ? 1 : 0;
+}
+
+# A and B are one side: the same package, one inherits from the other, or one
+# names the other in @CARP_NOT.
+private func trusts(str $a, str $b) int {
+    if ($a eq $b || ($a ne "main" && $a->isa($b)) || ($b ne "main" && $b->isa($a))) {
+        return 1;
+    }
+    foreach my $x ([$a, $b], [$b, $a]) {
+        my scalar $not = core::global_get($x->[0] . "::@CARP_NOT");
+        if (defined($not) && scalar(grep { $_ eq $x->[1] } @{$not}) > 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+# " at FILE line N.": the call that came from another package. LEVEL is the
+# frame of the function that reports the error. When everything on the way is
+# one package, the call to that function (Perl adds a stack trace there).
 private func where(int $level) str {
-    my scalar $c = core::caller($level + 1);
-    if (!defined($c)) {
-        $c = core::caller($level);
+    my scalar $first = core::caller($level);
+    my scalar $c = undef;
+    if (defined($first)) {
+        my array @frames = ($first);
+        my int $i = $level + 1;
+        while (defined(my $n = core::caller($i))) {
+            push(@frames, $n);
+            $i++;
+        }
+        my scalar $top = $frames[-1];
+        my str $side = is_anon($first) ? "" : frame_pkg($first);
+        my int $k = 1;
+        while ($k < scalar(@frames) && $side ne "main") {
+            my scalar $f = $frames[$k];
+            if (is_anon($f)) {
+                # a closure is on the side of the file it is written in
+                if ($side ne "" && ($f->{"file"} ne $frames[$k - 1]->{"file"} || $f->{"file"} eq $top->{"file"})) {
+                    $c = $f;
+                    last;
+                }
+            } else {
+                my str $p = frame_pkg($f);
+                if ($side ne "" && trusts($side, $p) == 0) {
+                    $c = $f;
+                    last;
+                }
+                $side = $p;
+            }
+            $k++;
+        }
+        if (!defined($c)) {
+            $c = scalar(@frames) > 1 ? $frames[1] : $first;
+        }
     }
     if (!defined($c)) {
         return "";
@@ -46,15 +128,12 @@ private func join_msg(scalar $args) str {
     foreach my $a (@{$args}) {
         $m = $m . (defined($a) ? "" . $a : "");
     }
-    if (length($m) == 0) {
-        $m = "Died";
-    }
     return $m;
 }
 
 # shortmess(MSG) - MSG plus " at FILE line N." of the caller's caller
 func shortmess(scalar ...@msg) str {
-    return Carp::join_msg(\@msg) . Carp::where(2) . "\n";
+    return Carp::join_msg(\@msg) . Carp::where(1) . "\n";
 }
 
 # longmess(MSG) - shortmess plus a stack trace

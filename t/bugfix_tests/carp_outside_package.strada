@@ -1,0 +1,33 @@
+# EXPECT: 26 27 28 29 10 30
+# croak names the first call that came from another package (Perl), looking
+# through inheritance and @CARP_NOT; it named the call one level up.
+use lib "lib"; use Carp;
+package A;
+func f() { return g(); }
+func g() { return Carp::croak("inner"); }
+func text() { return Carp::shortmess("m"); }
+package Other;
+func k() { return A::f(); }
+package Kid;
+extends A;
+func k() { return A::f(); }
+package N_x;
+our @CARP_NOT = ("A");
+func k() { return A::f(); }
+package Two::Parts;
+func my_fn() { return in_ner(); }
+func in_ner() { return Carp::croak("nested"); }
+package main;
+func ln($e) { return $e =~ /line (\d+)\.\n$/ ? $1 : "none: " . $e; }
+func at_line($f) { try { $f->(); } catch ($e) { return ln($e); } return "no error"; }
+func main() int {
+    my @r;
+    try {
+        A::f(); } catch ($e) { push(@r, ln($e)); } try {
+        Kid::k(); } catch ($e) { push(@r, ln($e)); } try {
+        N_x::k(); } catch ($e) { push(@r, ln($e)); } try {
+        Two::Parts::my_fn(); } catch ($e) { push(@r, ln($e)); } try {
+        Other::k(); } catch ($e) { push(@r, ln($e)); } push(@r, ln(A::text()));
+    say(join(" ", @r));
+    return 0;
+}

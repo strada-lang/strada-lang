@@ -1140,6 +1140,9 @@ typedef struct {
     uint8_t acc_cast;      /* 0 none, 1 OP_CAST_INT, 2 OP_CAST_NUM */
     uint16_t acc_kidx;     /* str_const index of the key */
     char *priv_pkg;        /* package of a `private func`, else NULL */
+    int pkg_len;           /* NAME starts with this many characters of package (A_B of A_B_f);
+                            * -1 a function of package main, 0 not known */
+    int pkg_colons;        /* how many "::" that package's name has */
     char *name;
     /* Closure info */
     int capture_count;

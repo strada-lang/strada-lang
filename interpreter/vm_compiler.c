@@ -6921,6 +6921,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
         /* Restore outer chunk pointer (may have been invalidated by realloc) */
         if (outer_func_idx >= 0) ctx->chunk = &ctx->prog->funcs[outer_func_idx];
+        {
+            const char *clf = ctx->chunk->src_file ? ctx->chunk->src_file : g_vm_src_file;
+            if (clf && clf[0]) inner.chunk->src_file = strdup(clf);
+        }
 
         inner.prog = ctx->prog;
         inner.func_name = closurename;
@@ -13885,9 +13889,12 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
         free(chunk->capture_names);
         free(chunk->dt_pc); free(chunk->ln_pc); free(chunk->ln_line); free(chunk->src_file);
         char *saved_priv = chunk->priv_pkg;   /* set when the names were registered */
+        int saved_pkg_len = chunk->pkg_len, saved_pkg_colons = chunk->pkg_colons;
         memset(chunk, 0, sizeof(VMChunk));
         chunk->name = saved_name;
         chunk->priv_pkg = saved_priv;
+        chunk->pkg_len = saved_pkg_len;
+        chunk->pkg_colons = saved_pkg_colons;
         chunk->code_cap = 256;
         chunk->code = malloc(chunk->code_cap);
     } else {
@@ -14783,6 +14790,20 @@ static void vm_register_qualified_vars(StradaValue *ast) {
     strada_free_array(keys);
 }
 
+/* The length of the package part of function NAME (A_B_f of package A::B: 3),
+ * -1 for package main, 0 when NAME does not start with it. */
+static int vm_func_pkg_len(const char *name, const char *pkg) {
+    if (!pkg || !pkg[0] || strcmp(pkg, "main") == 0) return -1;
+    int n = 0;
+    for (const char *p = pkg; *p; p++) {
+        char want = *p;
+        if (p[0] == ':' && p[1] == ':') { want = '_'; p++; }
+        if (!name || name[n] != want) return 0;
+        n++;
+    }
+    return name[n] == '_' ? n : 0;
+}
+
 VMProgram *vm_compile_program(StradaValue *ast) {
     g_vm_structs = ast_get(ast, "structs");
     g_vm_src_file = ast_str(ast, "source_file");
@@ -14934,6 +14955,9 @@ VMProgram *vm_compile_program(StradaValue *ast) {
         }
         if ((int)ast_int(func, "is_private") == 1 && !fc->priv_pkg)
             fc->priv_pkg = strdup((fpkg && fpkg[0]) ? fpkg : "main");
+        fc->pkg_len = (int)ast_int(func, "is_extern") == 1 ? 0 : vm_func_pkg_len(fname, fpkg);
+        fc->pkg_colons = 0;
+        for (const char *pc = fpkg; pc && (pc = strstr(pc, "::")); pc += 2) fc->pkg_colons++;
         fc->return_type = (int)ast_int(func, "return_type");
         fc->ret_never_list = (int)ast_int(func, "ret_never_list") == 1;
         fc->is_async = ((int)ast_int(func, "type") == NI_ASYNC_FUNC);

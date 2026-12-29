@@ -4426,6 +4426,7 @@ func parse_closure_args(scalar $parser, scalar $left) scalar {
     parser_advance($parser);
     my array @args = ();
     my scalar $ccall = ast_new_closure_call($left, \@args, 0);
+    ast_set_line($ccall, parser_current_line($parser));
 
     # Parse arguments (with spread operator and => pair unpacking via ast_add_arg)
     my int $has_closure_spread = 0;
@@ -4493,6 +4494,7 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                 my str $dyn_var_name = parse_var_name($parser);
                 my scalar $dyn_method_expr = ast_new_variable($dyn_var_name, "$");
                 my scalar $dyn_call = ast_new_dyn_method_call($left, $dyn_method_expr);
+                ast_set_line($dyn_call, parser_current_line($parser));
 
                 if (parser_check($parser, "LPAREN")) {
                     parser_advance($parser);

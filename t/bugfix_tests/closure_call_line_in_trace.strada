@@ -1,0 +1,29 @@
+# EXPECT: 23 24 13
+# The frame of a function that is inside a closure call, $o->$name() or
+# SUPER::m() knows the call's line (compiled: 0 or the line of an earlier
+# call).
+package K;
+func new($c) { return bless({}, $c); }
+func where($self) { my $c = core::caller(); return $c->{"line"}; }
+package L;
+extends K;
+func up($self) {
+
+
+    return SUPER::where($self);
+}
+package main;
+func line_here() { my $c = core::caller(1); return $c->{"line"}; }
+func main() int {
+    my $o = L->new();
+    my $f = func () { my $x = line_here(); return $x; };
+    my $w = "where";
+    my @r;
+    try {
+        push(@r, $f->());
+        push(@r, $o->$w());
+        push(@r, $o->up());
+    } catch ($e) { say($e); }
+    say(join(" ", @r));
+    return 0;
+}

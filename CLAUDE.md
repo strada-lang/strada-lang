@@ -6013,6 +6013,16 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `Digest->new("SHA-256")` picks one by name. The package was `Digest_SHA` (the
     C names are the same). Kept: `hmac_sha256(KEY, DATA)`, Perl has the data
     first. Test `t/perl_modules_test/digest_objects`.
+  - `Carp` names the first call that came from another package, through
+    inheritance and `@CARP_NOT` (`where` in lib/Carp.strada; it named the call one
+    level up). Kept: inside one package no stack trace is added, and a closure
+    called in the file of `main` counts as its own side. Test
+    `carp_outside_package`.
+  - A closure call, `$o->$name()` and `SUPER::m()` record their line in the
+    caller's frame (compiled; `emit_call_line`). Test `closure_call_line_in_trace`.
+  - VM: a method is looked up by its package (`VMChunk.pkg_len`), not only by the
+    flattened name `A_B_m`; a closure's frame names its file. Test
+    `vm_can_by_package`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

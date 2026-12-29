@@ -5352,14 +5352,20 @@ func gen_method_call_node_meth_obj_cleanup_else(scalar $cg, int $no_tmp_pure, st
 # does: a trace or core::caller named no line for a frame that was inside
 # a method call.
 func gen_method_call_node(scalar $cg, scalar $expr) void {
-    my int $mc_line = $expr->{"line"} + 0;
-    if ($cg->{"enable_stack_trace"} == 1 && $mc_line > 0 && $cg->{"func_tracks_depth"} == 1) {
-        emit($cg, "(strada_stack_line_il(" . $mc_line . "), ");
-        gen_method_call_node_body($cg, $expr);
-        emit($cg, ")");
-        return;
-    }
+    my int $mc_ln = emit_call_line($cg, $expr);
     gen_method_call_node_body($cg, $expr);
+    if ($mc_ln == 1) { emit($cg, ")"); }
+}
+
+# "(record the line, " in front of a call; 1 when the caller must close it.
+# Closure calls, $o->$name() and SUPER::m() too.
+func emit_call_line(scalar $cg, scalar $expr) int {
+    my int $cl_line = $expr->{"line"} + 0;
+    if ($cg->{"enable_stack_trace"} == 1 && $cl_line > 0 && $cg->{"func_tracks_depth"} == 1) {
+        emit($cg, "(strada_stack_line_il(" . $cl_line . "), ");
+        return 1;
+    }
+    return 0;
 }
 
 func gen_method_call_node_body(scalar $cg, scalar $expr) void {
@@ -11482,13 +11488,17 @@ func gen_expression(scalar $cg, scalar $expr) void {
 
     # Dynamic method call: $obj->$method(args)
     if ($type == NODE_DYN_METHOD_CALL()) {
+        my int $dm_ln = emit_call_line($cg, $expr);
         gen_expression_dyn_method_call($cg, $expr);
+        if ($dm_ln == 1) { emit($cg, ")"); }
         return;
     }
 
     # SUPER::method($self, args...) - calls parent method
     if ($type == NODE_SUPER_CALL()) {
+        my int $su_ln = emit_call_line($cg, $expr);
         gen_expression_super_call($cg, $expr);
+        if ($su_ln == 1) { emit($cg, ")"); }
         return;
     }
 
@@ -11576,7 +11586,9 @@ func gen_expression(scalar $cg, scalar $expr) void {
 
     # Closure call
     if ($type == NODE_CLOSURE_CALL()) {
+        my int $cc_ln = emit_call_line($cg, $expr);
         gen_expression_closure_call($cg, $expr);
+        if ($cc_ln == 1) { emit($cg, ")"); }
         return;
     }
 

@@ -1,0 +1,25 @@
+# EXPECT: 0 1 0 1 0 0 | gone gone ok
+# VM: "A::B"->can("m") asked for a function named A_B_m, so a function n_m of
+# package A, or a function A_B_m of package main, was a method of A::B.
+package A;
+func B_m($s) { return "wrong"; }
+package Deep::Er;
+func in_ner($s) { return "ok"; }
+package U_x;
+func k($s) { return "k"; }
+package main;
+func Main_fn($s) { return "wrong"; }
+func call($c, $m) {
+    my $r = "gone";
+    try { $r = $c->$m(); } catch ($e) { }
+    return $r;
+}
+func main() int {
+    my @r;
+    foreach my $p (["A::B", "m"], ["Deep::Er", "in_ner"], ["Deep::Er::in", "ner"], ["U_x", "k"], ["U::x", "k"], ["Main", "fn"]) {
+        my $c = $p->[0];
+        push(@r, $c->can($p->[1]) ? 1 : 0);
+    }
+    say(join(" ", @r), " | ", join(" ", call(bless({}, "A::B"), "m"), call(bless({}, "Main"), "fn"), call(bless({}, "Deep::Er"), "in_ner")));
+    return 0;
+}

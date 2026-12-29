@@ -5443,7 +5443,16 @@ static int vm_find_direct_named(VMProgram *prog, const char *cls, const char *me
 }
 
 static int vm_find_direct_method(VMProgram *prog, const char *cls, const char *method) {
-    return vm_find_direct_named(prog, cls, method, "", 1);
+    int idx = vm_find_direct_named(prog, cls, method, "", 1);
+    if (idx >= 0 && prog->funcs[idx].pkg_len != 0) {
+        /* A_B_f is f of A::B, not B_f of A, nor a function A_B_f of main;
+         * a package written A_B is not the class A::B */
+        int n = 0, cn = 0;
+        for (const char *p = cls; *p; p++) { if (p[0] == ':' && p[1] == ':') { p++; cn++; } n++; }
+        int pl = prog->funcs[idx].pkg_len;
+        if (pl > 0 ? (pl != n || cn > prog->funcs[idx].pkg_colons) : strcmp(cls, "main") != 0) return -1;
+    }
+    return idx;
 }
 
 static int vm_find_direct_modwrap(VMProgram *prog, const char *cls, const char *method) {
