@@ -1681,7 +1681,8 @@ func gen_builtin_g1_join(scalar $cg, scalar $expr) int {
     emit($cg, "; ");
     if ($jn_sp == 1 && $jn_s_cl == 1) { emit($cg, "strada_cleanup_push(__join_sep); "); }
     if ($argc == 2) { $args->[1]->{"snap_done"} = 1; }   # nothing runs behind it: read in place
-    if ($argc == 2 && $join_has_spread == 0 && array_flatten_kind($cg, $args->[1]) > 0 && cg_ucall_kind($cg, $args->[1]) != 1) {
+    if ($argc == 2 && $join_has_spread == 0 && array_flatten_kind($cg, $args->[1]) > 0 && cg_ucall_kind($cg, $args->[1]) != 1
+        && flat_pred_name($cg, $args->[1]) ne "strada_ucall_is_list") {   # (C ? f() : 0: looked at when it has run)
         my int $arr_needs_cleanup = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $args->[1]) == 1;
         if ($arr_needs_cleanup == 1) {
             emit($cg, "StradaValue *__join_arr = ");

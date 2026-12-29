@@ -4464,6 +4464,12 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
             elsif ($pre_v == 1 && arg_is_trivially_pure($cg, $key) == 0) { $pre_k = 1; }
         }
     }
+    # `$r->[i] = f()` / `$r->{k} = f()` on a package variable $r: f() may
+    # assign $r, and the store belongs in what $r holds afterwards (Perl).
+    if ($pre_v == 0 && ($target_type == NODE_DEREF_ARRAY() || $target_type == NODE_DEREF_HASH())
+        && ($cont->{"type"} + 0) == NODE_VARIABLE() && ("" . $cont->{"sigil"}) eq "$"
+        && length("" . $cg->{"our_vars"}->{escape_c_keyword("" . $cont->{"name"})}) > 0
+        && $val && reftype($val) eq "HASH" && hold_calls($cg, $val) > 0) { $pre_v = 1; }
     # Order (Perl): the right side runs before the subscript. It matters
     # only when both have effects (`$b[$n++] = substr($s, $n, 1)`,
     # `$h{next()} = next()`); the value is then evaluated first, into a C

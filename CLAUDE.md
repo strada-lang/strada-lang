@@ -5728,7 +5728,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
   kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
-  (7,667 one-line cases with those of the later hunts; `set_*.txt` are
+  (8,567 one-line cases with those of the later hunts; `set_*.txt` are
   cases with helper classes of their own; `cases.txt` is the place to add one; `known.txt`
   lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
   `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
@@ -5863,6 +5863,39 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `($x, $y)`, slices) are rewritten to run over references (`tp_loops`,
     `$wide`). Not covered: those lists when the function is in another
     separately compiled unit, or in a program that uses tie; `sort`.
+
+- **Sixth bug hunt (2026-12-29)**: random hash and array programs
+  (hashes also with every hash keyed), code called in the middle of a
+  statement or loop that changes the container it works on, and calls that may
+  return a list in every place one is taken. Tests
+  `container_replaced_through_reference`, `container_replaced_in_tie_program`,
+  `slice_subscript_call_one_value`,
+  `ternary_call_read_as_list_or_value`, `t/perl_cases_test/set_callkinds.txt`;
+  leak test `test_container_replaced_in_statement`.
+  - **A call that may return a list and returned one value** (closure,
+    `$o->$name()`, a function that passes a call on): as a subscript of a slice
+    it was left out (`@h{"a", $f->()}` compiled, `@a[0, $f->()]` in the VM too);
+    `join(SEP, C ? f() : X)` was "", `my %h = (C ? f() : X)` empty and
+    `scalar(C ? f() : X)` a count compiled. Code that takes a list from
+    `array_flatten_kind` 2 must ask `flat_pred_name` about the value; in the VM
+    ask `vm_array_flatten_kind` BEFORE compiling the node.
+  - All subscripts of a slice run before the first element is read, when a later
+    one calls code (`items_first`).
+  - **`@{$r} = LIST` / `%{$r} = LIST` refill the same storage**, as `@a = LIST`
+    does (`container_refill`): they swapped it, and a loop or slice over it read
+    freed memory.
+  - `$r->[i] = f()` with a package variable `$r` stores into what `$r` holds
+    after f (compiled).
+  - **A foreach variable written after the elements moved or were replaced** in
+    that round is not stored into the array (`fe_mv`, `al_may_move`: only loops
+    whose body can do that have the check). Perl would change the element at its
+    new place.
+  - In a program that uses tie, a compiled foreach over an ordinary array read its
+    length once, before the loop; it reads the live length now (`__fe_lav_N`).
+  - VM: the element `$_` stands for (`topic_home`) counts as a holder
+    (`vm_dz_*`).
+  - **Kept**: `exists` / `delete` on `$n->{"a"}{"b"}` do not create `$n->{"a"}`;
+    `my %h = f()` with one plain value is empty; `scalar($ref)` is a count.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

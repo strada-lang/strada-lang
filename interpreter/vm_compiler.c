@@ -226,6 +226,7 @@ typedef struct LoopCtx {
     const char *fe_name;
     int fe_arr, fe_idx, fe_slot, fe_cap;
     int fe_org;          /* slot of the value the variable was given, or -1 */
+    int fe_gen;          /* slot of the array's stamp then (BUILTIN_CONT_STAMP), or -1 */
     const char *fe_gkey;
 } LoopCtx;
 
@@ -4654,7 +4655,8 @@ static void compile_list_src(CompCtx *ctx, StradaValue *e) {
         int t = (int)ast_int(d, "type");
         /* a list ?: is flagged by the question, which some callers ask
          * only after compiling the source */
-        if (t == NI_TERNARY || t == NI_CALL || t == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, d);
+        if (t == NI_TERNARY || t == NI_CALL || t == NI_BINARY_OP || t == NI_CLOSURE_CALL || t == NI_METHOD_CALL
+            || t == NI_DYN_METHOD_CALL || t == NI_SUPER_CALL) (void)vm_array_flatten_kind(ctx, d);
         if (t == NI_VARIABLE || t == NI_DEREF_SCALAR) {
             const char *sig = ast_str(d, "sigil");
             if (sig && sig[0] == '%') {
@@ -7575,7 +7577,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             const char *ja1_sig = (ja1 && (((int)ast_int(ja1, "type")) == NI_VARIABLE || ((int)ast_int(ja1, "type")) == NI_DEREF_SCALAR)) ? ast_str(ja1, "sigil") : NULL;
             if (argc == 2 && compile_ucall_as_list(ctx, ja1)) {
                 /* join(SEP, f()): f's list, or its one value */
-            } else if (argc == 2 && vm_array_flatten_kind(ctx, ja1) != 0 && !(ja1_sig && ja1_sig[0] == '%')) {
+            } else if (argc == 2 && vm_array_flatten_kind(ctx, ja1) != 0 && !(ja1_sig && ja1_sig[0] == '%')
+                       && (int)ast_int(ast_deref(ja1), "type") != NI_TERNARY) {   /* (C ? f() : 0 may give one value) */
                 compile_expr(ctx, ja1);
             } else {
                 vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
@@ -10488,6 +10491,21 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)res_slot2);
 
+        if (ast_int(node, "items_first")) {
+            /* a later subscript runs code: all of them before the first read */
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)res_slot2);
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
+            vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY); vm_chunk_emit_u32(ctx->chunk, (uint32_t)count);
+            for (int i = 0; i < count; i++) {
+                StradaValue *ix = ast_arr_get(indices, i);
+                if (vm_is_empty_list_node(ix)) continue;
+                vm_chunk_emit(ctx->chunk, OP_DUP);
+                compile_list_src(ctx, ix);
+                vm_chunk_emit(ctx->chunk, vm_array_flatten_kind(ctx, ix) != 0 ? OP_ARRAY_EXTEND : OP_ARRAY_PUSH);
+            }
+            vm_chunk_emit(ctx->chunk, OP_SLICE_IDXS);
+            count = 0;
+        }
         for (int i = 0; i < count; i++) {
             StradaValue *idx_expr = ast_arr_get(indices, i);
             int idx_type = (idx_expr && !STRADA_IS_TAGGED_INT(idx_expr))
@@ -10498,7 +10516,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
             if (idx_type == NI_RANGE || vm_array_flatten_kind(ctx, idx_expr) != 0) {
                 /* @arr[A..B] / @arr[@idx]: an index array */
-                compile_expr(ctx, idx_expr);
+                compile_list_src(ctx, idx_expr);
                 vm_chunk_emit(ctx->chunk, OP_SLICE_IDXS);
             } else {
                 compile_expr(ctx, idx_expr);
@@ -10555,7 +10573,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)hres_slot);
 
-        int hs_flat = 0;
+        int hs_flat = ast_int(node, "items_first") ? 1 : 0;
         for (int i = 0; i < count; i++)
             if (vm_array_flatten_kind(ctx, ast_arr_get(keys, i)) != 0 || vm_is_empty_list_node(ast_arr_get(keys, i))) hs_flat = 1;
         if (hs_flat) {
@@ -11931,7 +11949,15 @@ static void emit_fe_writeback(CompCtx *ctx, LoopCtx *fl) {
     else if (fl->fe_cap >= 0) { vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE); vm_chunk_emit_u16(ctx->chunk, (uint16_t)fl->fe_cap); }
     else { size_t gkw = vm_chunk_add_str_const(ctx->chunk, fl->fe_gkey); vm_chunk_emit(ctx->chunk, OP_LOAD_GLOBAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)gkw); }
     if (fl->fe_org >= 0) { vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)fl->fe_org); }
-    vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_FE_WRITEBACK); vm_chunk_emit(ctx->chunk, fl->fe_org >= 0 ? 4 : 3);
+    int nargs = fl->fe_org >= 0 ? 4 : 3;
+    if (fl->fe_gen >= 0) {
+        /* (array, idx, value, org or undef, stamp[, undef when there is an org]) */
+        if (fl->fe_org < 0) vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)fl->fe_gen);
+        nargs = 5;
+        if (fl->fe_org >= 0) { vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF); nargs = 6; }
+    }
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_FE_WRITEBACK); vm_chunk_emit(ctx->chunk, (uint8_t)nargs);
     vm_chunk_emit(ctx->chunk, OP_POP);
 }
 /* 1 when a name that is no local or capture is a file-level `my`. */
@@ -12873,6 +12899,9 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         /* a program that uses tie: the value the variable was given, so that
          * only an assigned one is STOREd */
         int org_slot = (fe_alias && g_vm_uses_tie) ? ctx_add_local(ctx, "__fe_org", '$') : -1;
+        /* a body that may move the array's elements: their stamp, taken when
+         * the variable got its element */
+        int gen_slot = (fe_alias && !fe_range && ast_int(node, "fe_mv")) ? ctx_add_local(ctx, "__fe_gen", '$') : -1;
 
         /* Lexical loop variable shadows outer declarations and stays loop-scoped */
         if (is_lex_var) {
@@ -12893,7 +12922,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         lctx.redo_local_count = ctx->local_count;
         if (fe_alias) {
             lctx.fe_name = vname;
-            lctx.fe_arr = arr_slot; lctx.fe_idx = idx_slot; lctx.fe_org = -1;
+            lctx.fe_arr = arr_slot; lctx.fe_idx = idx_slot; lctx.fe_org = -1; lctx.fe_gen = gen_slot;
             lctx.fe_slot = var_slot; lctx.fe_cap = var_cap; lctx.fe_gkey = var_gkey;
         }
         const char *felabel = ast_str(node, "label");
@@ -12972,6 +13001,11 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             emit_reset_store_local(ctx, org_slot);
         }
 
+        if (gen_slot >= 0) {
+            vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)arr_slot);
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_CONT_STAMP); vm_chunk_emit(ctx->chunk, 1);
+            emit_reset_store_local(ctx, gen_slot);
+        }
         if (ast_int(node, "tp_home")) emit_topic_home(ctx, arr_slot, idx_slot);
 
         /* redo jumps here — body start */

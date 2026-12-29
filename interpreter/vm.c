@@ -6691,10 +6691,15 @@ static void vm_restore_one_hash_elem(VM *vm, VMHash *h, char *hkey, size_t hkeyl
     free(hkey);
 }
 
+/* The home counts as a holder of what it names (vm_dz_*): the loop's own
+ * local with the reference is cleared before the home is replaced. */
 static inline void vm_topic_home_back(VM *vm, VMGlobalSave *gs) {
+    VMValue old = vm->topic_home;
     vm->topic_home = gs->home;
     vm->topic_home_idx = gs->arr_idx;
     vm->topic_home_gen = gs->home_gen;
+    gs->home = 0;
+    if (old) vm_dz_dec(old);
 }
 static void vm_unwind_global_saves(VM *vm, int target_depth) {
     if (!vm || target_depth < 0) return;
@@ -11721,7 +11726,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_TOPIC_HOME:
-            vm->topic_home = argc >= 1 && VM_IS_PTR(args[0]) ? args[0] : 0;
+            if (argc >= 1 && args[0] != vm->topic_home) {
+                VMValue oldh = vm->topic_home;
+                vm->topic_home = VM_IS_PTR(args[0]) ? args[0] : 0;
+                if (vm->topic_home) vm_dz_inc(vm->topic_home);
+                if (oldh) vm_dz_dec(oldh);
+            }
             vm->topic_home_idx = argc >= 2 ? vm_to_int(args[1]) : -1;
             vm->topic_home_gen = argc >= 2 && vm->topic_home && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY ? VM_AS_ARRAY(args[0])->assign_gen : 0;
             SP_PUSH(VM_UNDEF_VAL);
@@ -11762,9 +11772,11 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_FE_WRITEBACK: {
-            if (argc >= 4 && args[2] == args[3]) { SP_PUSH(VM_UNDEF_VAL); break; }   /* not assigned */
+            if ((argc == 4 || argc == 6) && args[2] == args[3]) { SP_PUSH(VM_UNDEF_VAL); break; }   /* not assigned */
             if (argc >= 3 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) {
                 VMArray *wa = VM_AS_ARRAY(args[0]);
+                /* the elements moved or were replaced since: not this one any more */
+                if (argc >= 5 && VM_IS_INT(args[4]) && vm_to_int(args[4]) != (int64_t)wa->assign_gen) { SP_PUSH(VM_UNDEF_VAL); break; }
                 int64_t wi = vm_to_int(args[1]);
                 if (__builtin_expect(!VM_IS_UNDEF(wa->tied_obj), 0)) {
                     int wsf = vm_tied_array_find_method(vm, wa->tied_obj, "STORE");
@@ -14744,6 +14756,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             }
             if (r_arr) {
                 VMArray *ta = VM_AS_ARRAY(rt);
+                ta->assign_gen++;   /* its elements are new ones, as after @a = LIST */
                 if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_moved(ta, 0, ta->size, 0);
                 for (int i = 0; i < ta->size; i++) { vm_dz_dec(ta->items[i]); vm_val_free(&ta->items[i]); }
                 ta->size = 0;
@@ -14751,6 +14764,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 for (int i = 0; src && i < src->size; i++) vm_array_push(ta, vm_val_copy(src->items[i]));
             } else {
                 VMHash *th = VM_AS_HASH(rt);
+                th->assign_gen++;
                 if (__builtin_expect(g_elem_srefs != NULL, 0)) vm_elem_refs_hash_cleared(th);
                 for (int i = 0; i < th->capacity; i++) {
                     if (th->entries[i].occupied == 1) {
@@ -24128,6 +24142,12 @@ L_resume_frame_ready:;
     CASE(OP_SLICE_IDXS): {
         /* Range/array-of-indices slice: append src[i] for each index i */
         VMValue idxs = SP_POP(), src = SP_POP(), res = SP_POP();
+        if (!(VM_IS_PTR(idxs) && VM_PTR_TYPE(idxs) == VM_OBJ_ARRAY)) {
+            /* a call that gave one value: one index (`()` is an empty hash) */
+            VMArray *one = vm_array_new(1);
+            if (!(VM_IS_PTR(idxs) && VM_PTR_TYPE(idxs) == VM_OBJ_HASH)) vm_array_push(one, idxs);
+            idxs = VM_MAKE_PTR(one);
+        }
         if (VM_IS_PTR(idxs) && VM_PTR_TYPE(idxs) == VM_OBJ_ARRAY &&
             VM_IS_PTR(src) && VM_PTR_TYPE(src) == VM_OBJ_ARRAY &&
             VM_IS_PTR(res) && VM_PTR_TYPE(res) == VM_OBJ_ARRAY) {

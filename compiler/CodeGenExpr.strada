@@ -6402,6 +6402,20 @@ func ucall_hash_source(scalar $cg, scalar $value) int {
     return 0;
 }
 
+# `my %h = C ? f() : g()`: each call as `my %h = f()` reads it.
+func ucall_mark_hash_tern(scalar $cg, scalar $n) void {
+    if (!$n || $n->{"uc_ctx"}) { return; }
+    if ($n->{"type"} == NODE_TERNARY()) {
+        ucall_mark_hash_tern($cg, $n->{"true_expr"});
+        ucall_mark_hash_tern($cg, $n->{"false_expr"});
+        return;
+    }
+    if (ucall_hash_source($cg, $n) == 1) {
+        $n->{"uc_list"} = 1;
+        $n->{"uc_ctx"} = 4;
+    }
+}
+
 func ucall_mark_list_source(scalar $cg, scalar $target, scalar $value) void {
     if (!$target || !$value) { return; }
     my int $ml_t = $target->{"type"};
@@ -6409,6 +6423,7 @@ func ucall_mark_list_source(scalar $cg, scalar $target, scalar $value) void {
     my str $ml_sig = "" . $target->{"sigil"};
     if ($ml_sig ne "@" && $ml_sig ne "%") { return; }
     if ($value->{"uc_ctx"}) { return; }
+    if ($ml_sig eq "%" && $value->{"type"} == NODE_TERNARY() && !$value->{"list_tern"}) { ucall_mark_hash_tern($cg, $value); return; }
     if (cg_ucall_kind($cg, $value) == 0) {
         if ($ml_sig ne "%" || ucall_hash_source($cg, $value) == 0) { return; }
     }
@@ -8068,6 +8083,7 @@ func gen_expression_array_slice(scalar $cg, scalar $expr) void {
     my scalar $source = $expr->{"source"};
     my scalar $items = $expr->{"items"};
     my int $item_count = $expr->{"item_count"};
+    if ($expr->{"items_first"}) { $items = slice_items_list($items, $item_count); $item_count = 1; }
 
     # Determine the actual source SV expression (peel one DEREF_SCALAR)
     # and whether it returns an owned ref that needs decref after we
@@ -8119,7 +8135,8 @@ func gen_expression_array_slice(scalar $cg, scalar $expr) void {
             gen_expression($cg, $item);
             emit($cg, "; ");
             if ($ix_cl == 1 && $sl_push == 1) { emit($cg, "strada_cleanup_push(__sl_l); "); }
-            emit($cg, "StradaArray *__sl_la = strada_deref_array(__sl_l); for (size_t __sl_j = 0; __sl_la && __sl_j < __sl_la->size; __sl_j++) { int64_t __sl_x = strada_to_int(__sl_la->elements[__sl_la->head + __sl_j]); ");
+            emit_slice_items_open($cg, $item);
+            emit($cg, "int64_t __sl_x = strada_to_int(__sl_kk); ");
             if ($cg->{"uses_tie"} == 1) {
                 emit($cg, "strada_array_push_take(__slice_res->value.av, strada_av_fetch_sv(__slice_src_sv, __sl_x)); ");
             } else {
@@ -8159,11 +8176,24 @@ func gen_expression_array_slice(scalar $cg, scalar $expr) void {
     return;
 }
 
+# The loop over the subscripts one item of a slice gives, each in __sl_kk. An
+# item that only may be a list (a closure or method call, a function that
+# passes a call's result on) is looked at: one value is one subscript.
+func emit_slice_items_open(scalar $cg, scalar $item) void {
+    if (array_flatten_kind($cg, $item) == 1) {
+        emit($cg, "StradaArray *__sl_la = strada_deref_array(__sl_l); size_t __sl_n = __sl_la ? __sl_la->size : 0; ");
+    } else {
+        emit($cg, "int __sl_is = " . flat_pred_name($cg, $item) . "(__sl_l); StradaArray *__sl_la = __sl_is ? strada_deref_array(__sl_l) : NULL; size_t __sl_n = __sl_la ? __sl_la->size : (__sl_is ? 0 : 1); ");
+    }
+    emit($cg, "for (size_t __sl_j = 0; __sl_j < __sl_n && (!__sl_la || __sl_j < __sl_la->size); __sl_j++) { StradaValue *__sl_kk = __sl_la ? __sl_la->elements[__sl_la->head + __sl_j] : __sl_l; ");
+}
+
 # Split out of gen_expression (keeps gcc's memory per function down).
 func gen_expression_hash_slice(scalar $cg, scalar $expr) void {
     my scalar $source = $expr->{"source"};
     my scalar $items = $expr->{"items"};
     my int $item_count = $expr->{"item_count"};
+    if ($expr->{"items_first"}) { $items = slice_items_list($items, $item_count); $item_count = 1; }
 
     my scalar $hsrc_expr = $source;
     if ($source->{"type"} == NODE_DEREF_SCALAR()) {
@@ -8204,7 +8234,7 @@ func gen_expression_hash_slice(scalar $cg, scalar $expr) void {
             gen_expression($cg, $item);
             emit($cg, "; ");
             if ($hk_cl == 1 && $hsl_push == 1) { emit($cg, "strada_cleanup_push(__sl_l); "); }
-            emit($cg, "StradaArray *__sl_la = strada_deref_array(__sl_l); for (size_t __sl_j = 0; __sl_la && __sl_j < __sl_la->size; __sl_j++) { StradaValue *__sl_kk = __sl_la->elements[__sl_la->head + __sl_j]; ");
+            emit_slice_items_open($cg, $item);
             if ($cg->{"uses_tie"} == 1) {
                 emit($cg, "strada_array_push_take(__slice_res->value.av, strada_hv_fetch_owned_sv(__slice_src_sv, __sl_kk)); ");
             } else {

@@ -31474,6 +31474,9 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             strada_cleanup_pop_decref(fresh);
             return strada_finish_pinned_target(target);
         }
+        /* As `%h = LIST`: a slice or a loop over the hash holds a pointer
+         * to its storage while another operand assigns %{$r}. */
+        if (container_refill(target, fresh)) return strada_finish_pinned_target(target);
         StradaHash *old = target->value.hv;
         if (__builtin_expect(elem_ref_n != 0, 0) && old) {
             /* references to its elements keep the values they have */
@@ -31508,6 +31511,9 @@ StradaValue* strada_deref_assign_container(StradaValue *ref, StradaValue *value,
             strada_cleanup_pop_decref(fresh);
             return strada_finish_pinned_target(target);
         }
+        /* As `@a = LIST`: a loop over the array, or a call in the same
+         * statement, holds a pointer to its storage. */
+        if (container_refill(target, fresh)) return strada_finish_pinned_target(target);
         StradaArray *old = target->value.av;
         if (old && old->size > 0) ELEM_REF_MOVED(old, 0, old->size, 0);
         target->value.av = fresh->value.av;

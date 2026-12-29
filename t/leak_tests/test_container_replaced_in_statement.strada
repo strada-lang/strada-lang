@@ -1,0 +1,39 @@
+# Containers replaced through a reference while a loop, a slice or an
+# assignment works on them, with and without an exception.
+our $ra;
+our $rh;
+our $f;
+func w() scalar { return $f->(); }
+func round(int $i) void {
+    $ra = ["a" . $i, "b" . $i, [$i]];
+    $f = func { @{$ra} = ("n" . $i, {"k" => "v" . $i}); return 1; };
+    foreach my $v (@{$ra}) { w(); $v .= "x"; }
+    $rh = {"a" => "h" . $i, "b" => [$i]};
+    $f = func { %{$rh} = ("a" => "N" . $i, "c" => ["z" . $i]); return "b"; };
+    my @s = @{$rh}{"a", w()};
+    $f = func { $ra = undef; return "C" . $i; };
+    $ra->[1] = w();
+    $f = func { $rh = {"n" => "q" . $i}; return "C" . $i; };
+    $rh->{"a"} = w();
+    # subscripts of a slice that are calls: one value, a list, a throw
+    my %h = ("k" . $i => "v" . $i, "b" => [$i]);
+    my $g = func { return "k" . $i; };
+    my $g1 = func { return 1; };
+    my $g2 = func { return ("b", "k" . $i); };
+    my @t1 = @h{"b", $g->(), $g2->()};
+    my @t2 = @t1[0, $g1->()];
+    my $gd = func { die("sl " . $i . "\n"); };
+    try { my @t3 = @h{$g->(), $gd->()}; } catch ($e) { }
+    $ra = ["a" . $i, "b" . $i];
+    $f = func { @{$ra} = ("t" . $i); %{$rh} = (); die("stop " . $i . "\n"); };
+    try { foreach my $v (@{$ra}) { $v .= "y"; w(); } } catch ($e) { }
+    try { my @t = @{$rh}{"a", w()}; } catch ($e) { }
+    try { $ra->[0] = w(); } catch ($e) { }
+    try { $rh->{"k" . $i} = w(); } catch ($e) { }
+}
+func main() int {
+    for (my int $i = 0; $i < 60; $i++) { round($i); }
+    $ra = undef; $rh = undef; $f = undef;
+    say("done");
+    return 0;
+}

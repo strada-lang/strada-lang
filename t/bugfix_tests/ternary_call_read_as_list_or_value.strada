@@ -1,0 +1,24 @@
+# EXPECT: ALL RIGHT
+# C ? f() : X (and C && f()) where f may return a list and returned one value:
+# join(SEP, C ? f() : X) gave "", my %h = (C ? f() : X) an empty hash and
+# scalar(C ? f() : X) a count. The expected values are Perl 5.38's.
+my @got = ();
+func p { push(@got, join("|", map { defined($_) ? $_ : "U" } @_)); } func hs($h) str { return join(",", map { $_ . "=" . (defined($h->{$_}) ? $h->{$_} : "U") } sort(keys(%{$h}))); }
+func main() int { my @a = (7, 8, 9); my %h = ("a" => 1, "b" => 2); my $o = func { return "b"; }; my $l = func { return ("b", "c"); }; my $e = func { return; }; my $z = func { my %q = ("x" => 1, "y" => 2); return %q; };
+foreach my $n (0, 1) {
+ p(scalar($n ? @a : 5)); p(scalar($n ? 5 : @a)); p(scalar($n ? %h : 0)); p(scalar($n ? $o->() : 0)); p(scalar($n ? $l->() : 0)); p(scalar($n ? $e->() : "x")); p(scalar($n ? () : 3)); p(scalar($n ? "s" : ($n ? 1 : @a))); p(scalar($n ? keys(%h) : 0)); p(scalar($n ? $a[1] : -1)); p(1 + scalar($n ? @a : 0)); p(scalar($n ? @a[0, 1] : 0));
+ p(join("-", $n ? $o->() : 0)); p(join("-", $n ? $l->() : 0)); p(join("-", $n ? $e->() : 0)); p(join("-", $n ? @a : 0)); p(join("-", $n && $o->())); p(join("-", $n || $l->())); p(join("-", $n ? undef : "u")); p(join("-", $n ? "one" : ())); p(join("-", $n ? $o->() : $l->()));
+ my %t = ($n ? $l->() : ()); p(hs(\%t)); my %u = $n ? $z->() : (); p(hs(\%u)); my %v = ($n ? %h : $l->()); p(hs(\%v)); my %w; %w = ($n ? $l->() : $z->()); p(hs(\%w)); my %x = ("k" => 1, ($n ? $l->() : ())); p(hs(\%x)); my %y = $n ? ($n ? $l->() : ()) : $z->(); p(hs(\%y));
+}     my @want = ("5", "3", "0", "0", "0", "x", "3", "3", "0", "-1",
+        "1", "0", "0", "0", "0", "0", "0", "b-c", "u", "",
+        "b-c", "", "", "b=c", "x=1,y=2", "k=1", "x=1,y=2", "3", "5", "2",
+        "b", "c", "U", "U", "s", "2", "8", "4", "8", "b",
+        "b-c", "", "7-8-9", "b", "1", "", "one", "b", "b=c", "x=1,y=2",
+        "a=1,b=2", "b=c", "b=c,k=1", "b=c");
+    my $bad = 0;
+    for (my int $i = 0; $i < scalar(@want); $i++) {
+        if ($got[$i] ne $want[$i]) { say("line " . ($i + 1) . ": got " . $got[$i] . ", expected " . $want[$i]); $bad++; }
+    }
+    say($bad == 0 && scalar(@got) == scalar(@want) ? "ALL RIGHT" : $bad . " wrong");
+    return 0;
+}

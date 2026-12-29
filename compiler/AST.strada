@@ -851,6 +851,39 @@ func al_array_keys(scalar $arr) scalar {
     ast_add_array_elem($l, ast_new_range(ast_new_int_literal(0), ast_new_binary_op("-", $c, ast_new_int_literal(1))));
     return ast_new_deref_scalar($l, "@");
 }
+# 1 when code in N may take elements out of an array or replace them all: a
+# shift, unshift or splice, an assignment to a whole array, or a call of
+# code of the program. A foreach whose body does checks, before it stores its
+# variable, that the element is still where it was (pop only shortens).
+func al_may_move(scalar $n) int {
+    my str $rt = reftype($n);
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) {
+            if (length(reftype($n->[$i])) > 0 && al_may_move($n->[$i]) == 1) { return 1; }
+            $i = $i + 1;
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my int $t = 0 - 1;
+    if (defined($n->{"type"})) { $t = $n->{"type"} + 0; }
+    if ($t == NODE_CALL()) {
+        my str $cn = "" . $n->{"name"};
+        if ($cn eq "shift" || $cn eq "unshift" || $cn eq "splice" || $cn eq "pop") { return 1; }
+        if (builtin_max_args($cn) == 0 && index(" push print say printf sprintf join die warn sort reverse __strong_copy ", " " . $cn . " ") < 0) { return 1; }
+    }
+    if ($t == NODE_METHOD_CALL() || $t == NODE_CLOSURE_CALL() || $t == NODE_DESTRUCTURE()
+        || $t == NODE_SUPER_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_AWAIT()) { return 1; }
+    if ($t == NODE_ASSIGN() && $n->{"target"} && "" . $n->{"target"}->{"sigil"} eq "@") { return 1; }
+    my array @ks = keys(%{$n});
+    while ($i < size(@ks)) {
+        my scalar $v = $n->{$ks[$i]};
+        if (length(reftype($v)) > 0 && al_may_move($v) == 1) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
 # chop(@a), chop(%h), chomp(%h): each element or value. chomp gives the
 # number of characters removed, chop what it gives for the last one.
 func al_chomp(str $fn, scalar $cont) scalar {
@@ -1865,6 +1898,7 @@ func ast_new_foreach_stmt(scalar $var_decl, str $var_name, scalar $array_expr, s
     }
     $node->{"array"} = $array_expr;       # Array expression to iterate
     $node->{"body"} = $body;              # Loop body
+    if ($body && al_may_move($body) == 1) { $node->{"fe_mv"} = 1; }
     $node->{"label"} = $label;            # Optional label for last/next
     return $node;
 }
@@ -2430,8 +2464,25 @@ func ast_args_snap(scalar $call, scalar $arg) void {
     }
 }
 
+# scalar(C ? A : B) is C ? scalar(A) : scalar(B). (`()`: undef)
+func ast_scalar_branch(scalar $n) scalar {
+    if (!$n) { return $n; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_TERNARY()) {
+        $n->{"true_expr"} = ast_scalar_branch($n->{"true_expr"});
+        $n->{"false_expr"} = ast_scalar_branch($n->{"false_expr"});
+        return $n;
+    }
+    if ($t == NODE_INT_LITERAL() || $t == NODE_STR_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_UNDEF()) { return $n; }
+    if ($n->{"is_empty_list"}) { return ast_new_undef(); }
+    my scalar $sb = ast_new_call("scalar");
+    ast_add_arg($sb, $n);
+    $sb->{"line"} = $n->{"line"};
+    return $sb;
+}
 func ast_add_arg(scalar $call, scalar $arg) void {
     my scalar $args = $call->{"args"};
+    if ($arg && $arg->{"type"} == NODE_TERNARY() && !$arg->{"list_tern"} && "" . $call->{"name"} eq "scalar") { ast_scalar_branch($arg); }
     # a list-taking builtin or a user function takes (X) x N as a list
     if ($arg && ($arg->{"type"} == NODE_BINARY_OP() || $arg->{"type"} == NODE_TERNARY()) && builtin_max_args("" . $call->{"name"}) == 0
         && "" . $call->{"name"} ne "scalar") {
@@ -2824,12 +2875,34 @@ func ast_new_hash_access(scalar $hash_var, scalar $key) scalar {
     return $node;
 }
 
+# 1 when a subscript of a slice after the first calls code of the program:
+# all subscripts are then evaluated before any element is read (Perl; the
+# code may change the elements).
+func slice_items_first(scalar $items, int $count) int {
+    my int $i = 1;
+    while ($i < $count) {
+        if (al_may_move($items->[$i]) == 1) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+# The subscripts of a slice as one list literal.
+func slice_items_list(scalar $items, int $count) scalar {
+    my scalar $l = ast_new_anon_array();
+    $l->{"is_list"} = 1;
+    my int $i = 0;
+    while ($i < $count) { ast_add_array_elem($l, $items->[$i]); $i = $i + 1; }
+    my array @one = ();
+    push(@one, $l);
+    return \@one;
+}
 # Create array slice (@arr[0, 2, 4])
 func ast_new_array_slice(scalar $source, scalar $indices, int $count) scalar {
     my scalar $node = ast_new_node(NODE_ARRAY_SLICE());
     $node->{"source"} = $source;
     $node->{"items"} = $indices;
     $node->{"item_count"} = $count;
+    if (slice_items_first($indices, $count) == 1) { $node->{"items_first"} = 1; }
     return $node;
 }
 
@@ -2839,6 +2912,7 @@ func ast_new_hash_slice(scalar $source, scalar $keys, int $count) scalar {
     $node->{"source"} = $source;
     $node->{"items"} = $keys;
     $node->{"item_count"} = $count;
+    if (slice_items_first($keys, $count) == 1) { $node->{"items_first"} = 1; }
     return $node;
 }
 

@@ -1,0 +1,88 @@
+# EXPECT: ALL RIGHT
+# container_replaced_through_reference in a program that uses tie.
+# Code called in the middle of a statement or a loop replaces the container the
+# statement works on (expected values: Perl 5.38). `@{$r} = LIST` and
+# `%{$r} = LIST` freed the storage a loop or slice was using (a crash);
+# `$r->[1] = f()` on a package variable stored into the old array when f
+# assigned $r; a foreach stored its variable at a position whose element had
+# been replaced or moved.
+package TS;
+func TIESCALAR($c, $v) { return bless({"v" => $v}, $c); }
+func FETCH($s) { return $s->{"v"}; }
+func STORE($s, $v) { $s->{"v"} = $v; return 1; }
+package main;
+our @ga = ();
+our $ra;
+our $rh;
+our $f;
+my int $bad = 0;
+func w() scalar { return $f->(); }
+func j { return join("|", map { defined($_) ? $_ : "U" } @_); }
+func hs($h) str { return join(",", map { $_ . "=" . $h->{$_} } sort(keys(%{$h}))); }
+func is(str $what, str $got, str $want) void {
+    if ($got ne $want) { say($what . ": got " . $got . ", expected " . $want); $bad++; }
+}
+func main() int {
+    my $ts; tie($ts, "TS", 5); is("tied", "" . $ts, "5");
+    # the loop's array is replaced through the reference
+    $ra = ["a", "b"]; $f = func { @{$ra} = (); return 1; };
+    my int $n = 0;
+    foreach my $v (@{$ra}) { w(); $n++; }
+    is("emptied", $n . ":" . scalar(@{$ra}), "1:0");
+    $ra = ["a", "b"];
+    foreach my $v (@{$ra}) { w(); $v .= "al"; }
+    is("emptied, then written", j(@{$ra}), "");
+    $ra = ["a", "b", "c"]; $f = func { @{$ra} = ("n1", "n2", "n3"); return 1; };
+    foreach my $v (@{$ra}) { w(); $v .= "al"; }
+    is("replaced by reference", j(@{$ra}), "n1|n2|n3");
+    @ga = ("a", "b", "c"); $f = func { @ga = ("n1", "n2", "n3"); return 1; };
+    foreach my $v (@ga) { w(); $v .= "al"; }
+    is("replaced by name", j(@ga), "n1|n2|n3");
+    @ga = ("a", "b", "c"); $f = func { @ga = (); return 1; };
+    foreach my $v (@ga) { w(); $v .= "al"; }
+    is("emptied by name", j(@ga), "");
+    my @la = ("a", "b", "c");
+    foreach my $v (@la) { @la = ("z", "y"); $v .= "al"; }
+    is("replaced in the body", j(@la), "z|y");
+    @la = ("a", "b", "c");
+    foreach (@la) { @la = ("z", "y"); $_ .= "al"; }
+    is("replaced in the body, \$_", j(@la), "z|y");
+    @la = ("a", "b");
+    foreach my $v (@la) { pop(@la); pop(@la); $v .= "al"; }
+    is("popped under the loop", j(@la), "");
+
+    # written first, moved afterwards: the write stays with its element
+    @ga = ("a", "b", "c", "d"); $f = func { shift(@ga); return 1; };
+    foreach my $v (@ga) { $v .= "al"; w(); }
+    is("write, then shift", j(@ga), "cal|d");
+    @ga = ("a", "b", "c", "d"); $f = func { splice(@ga, 1, 1); return 1; };
+    foreach my $v (@ga) { $v .= "al"; w(); }
+    is("write, then splice", j(@ga), "aal|d");
+    @ga = ("a", "b"); $f = func { push(@ga, "p") if scalar(@ga) < 4; return 1; };
+    foreach my $v (@ga) { w(); $v .= "al"; }
+    is("push, then write", j(@ga), "aal|bal|pal|pal");
+
+    # a slice of a hash that another operand replaces
+    $rh = {"a" => "1", "b" => "2"}; $f = func { %{$rh} = ("a" => "N"); return "b"; };
+    my @s = @{$rh}{"a", w()};
+    is("hash slice", scalar(@s) . ":" . hs($rh), "2:a=N");
+    $rh = {"a" => "1", "b" => "2"}; $f = func { %{$rh} = (); return "b"; };
+    @s = @{$rh}{"a", w()};
+    is("hash slice, emptied", scalar(@s) . ":" . hs($rh), "2:");
+
+    # the store belongs in what the variable holds after the right side ran
+    $ra = ["a", "b"]; $f = func { $ra = undef; return "C"; };
+    $ra->[1] = w();
+    is("undef, array", j(@{$ra}), "U|C");
+    $ra = ["a", "b"]; $f = func { $ra = ["n"]; return "C"; };
+    $ra->[1] = w();
+    is("new array", j(@{$ra}), "n|C");
+    $rh = {"a" => 1}; $f = func { $rh = undef; return "C"; };
+    $rh->{"a"} = w();
+    is("undef, hash", hs($rh), "a=C");
+    $rh = {"a" => 1}; $f = func { $rh = {"n" => 1}; return "C"; };
+    $rh->{"a"} = w();
+    is("new hash", hs($rh), "a=C,n=1");
+    say($bad == 0 ? "ALL RIGHT" : $bad . " wrong");
+    return 0;
+}

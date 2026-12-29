@@ -105,6 +105,7 @@ func emit_our_global_init(scalar $cg, scalar $init, str $sigil, int $var_type) v
     if ($is_hash_target == 1) {
         # a hash from any other value: copied (strada_ucall_hash), see the
         # `my hash` declaration path
+        if ($init->{"type"} == NODE_TERNARY() && !$init->{"list_tern"}) { ucall_mark_hash_tern($cg, $init); }
         emit($cg, "strada_ucall_hash(({ StradaValue *__hfv = ");
         gen_expression($cg, $init);
         if (needs_temp_cleanup($cg, $init) == 0) { emit($cg, "; strada_incref(__hfv)"); }
@@ -1058,6 +1059,7 @@ func gen_statement_var_decl(scalar $cg, scalar $stmt) void {
     my str $sigil = $stmt->{"sigil"};
     my int $var_type = $stmt->{"var_type"};
     # my %h = f(): the call's pairs as a new hash (strada_ucall_hash)
+    if ($sigil eq "%" && $stmt->{"init"} && $stmt->{"init"}->{"type"} == NODE_TERNARY() && !$stmt->{"init"}->{"list_tern"}) { ucall_mark_hash_tern($cg, $stmt->{"init"}); }
     if ($sigil eq "%" && $stmt->{"init"} && !$stmt->{"init"}->{"uc_ctx"} && ucall_hash_source($cg, $stmt->{"init"}) == 1) {
         $stmt->{"init"}->{"uc_ctx"} = 4;
         $stmt->{"init"}->{"uc_list"} = 1;
@@ -3136,7 +3138,11 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
 
     emit_indent($cg);
     if ($fe_tie == 1) {
-        emit($cg, "for (int64_t __foreach_i_" . $foreach_id . " = 0; (" . $fe_gilp . "__foreach_i_" . $foreach_id . " < __foreach_len_" . $foreach_id . "); __foreach_i_" . $foreach_id . "++) {\n");
+        # the live length of an array that is not tied, as below
+        my str $fe_lav = "__fe_lav_" . $foreach_id;
+        emit($cg, "StradaArray *" . $fe_lav . " = strada_av_unwrap_tied(__foreach_arr_" . $foreach_id . ") ? NULL : strada_deref_array(__foreach_arr_" . $foreach_id . ");\n");
+        emit_indent($cg);
+        emit($cg, "for (int64_t __foreach_i_" . $foreach_id . " = 0; (" . $fe_gilp . "__foreach_i_" . $foreach_id . " < (" . $fe_lav . " ? (int64_t)" . $fe_lav . "->size : __foreach_len_" . $foreach_id . ")); __foreach_i_" . $foreach_id . "++) {\n");
     } else {
         # The live length: elements removed in the body end the loop early
         # (the cached length gave extra undef iterations).
@@ -3197,6 +3203,20 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
             $fe_wb = "strada_array_set(__foreach_av_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_wb_var . "); ";
         }
     }
+    # A write after the elements moved or were replaced (shift(@a), @a =
+    # LIST, in the body or in code it calls) is a write to an element the
+    # array no longer has there: it is dropped, not stored at the position.
+    my str $fe_guard = "";
+    if (length($fe_wb) > 0 && $stmt->{"fe_mv"}) {
+        # (__fe_lav_N: NULL for a tied array)
+        my str $fe_gav = "__foreach_av_" . $foreach_id;
+        if ($fe_tie == 1) { $fe_gav = "__fe_lav_" . $foreach_id; }
+        emit_indent($cg);
+        emit($cg, "uint32_t __fe_gen_" . $foreach_id . " = " . $fe_gav . " ? " . $fe_gav . "->move_gen : 0; (void)__fe_gen_" . $foreach_id . ";\n");
+        $fe_guard = "if (!" . $fe_gav . " || (" . $fe_gav . "->move_gen == __fe_gen_" . $foreach_id;
+        $fe_guard = $fe_guard . " && __foreach_i_" . $foreach_id . " < (int64_t)" . $fe_gav . "->size)) ";
+        $fe_wb = $fe_guard . $fe_wb;
+    }
     # a store after each write (al_sync), not one at the end of the body
     my str $fe_sn = "" . $stmt->{"var_name"};
     if (length("" . $stmt->{"orig_var_name"}) > 0) { $fe_sn = "" . $stmt->{"orig_var_name"}; }
@@ -3220,7 +3240,7 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         } else {
             scope_mark_no_push($cg, $fe_org);
         }
-        $fe_wb = "strada_foreach_tie_wb(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_org . ", " . $fe_tw_var . "); ";
+        $fe_wb = $fe_guard . "strada_foreach_tie_wb(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ", " . $fe_org . ", " . $fe_tw_var . "); ";
     }
     my str $saved_fe_wb = "" . $cg->{"fe_writeback"};
     my int $saved_fe_wb_depth = $cg->{"fe_writeback_depth"} + 0;

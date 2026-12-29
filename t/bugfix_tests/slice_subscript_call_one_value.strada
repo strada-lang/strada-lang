@@ -1,0 +1,54 @@
+# EXPECT: ALL RIGHT
+# A subscript of a slice that is a call which may return a list (a closure, a
+# method by name, a function that passes another call on) and returned one value
+# was left out: @h{"a", $f->()} had one element compiled, @a[0, $f->()] one in
+# both. All subscripts run before the first element is read. Expected: Perl's.
+my int $bad = 0;
+func one { return "b"; }
+func pass($f) { return $f->(); }
+func j { return join("|", map { defined($_) ? $_ : "U" } @_); }
+func is(str $what, str $got, str $want) void {
+    if ($got ne $want) { say($what . ": got " . $got . ", expected " . $want); $bad++; }
+}
+package K;
+func k($s) { return "b"; }
+func i($s) { return 2; }
+package main;
+func main() int {
+    my %h = ("a" => 1, "b" => 2, "c" => 3);
+    my $r = {%h};
+    my @a = (4, 5, 6);
+    my $o = bless({}, "K");
+    my $m = "k";
+    my $mi = "i";
+    my $key = func { return "b"; };
+    my $idx = func { return 1; };
+    my $two = func { return ("b", "c"); };
+    my $none = func { return; };
+    my @s = @h{"a", $key->()};
+    is("closure", j(@s), "1|2");
+    is("closure first", j(@{$r}{$key->(), "a"}), "2|1");
+    is("alone", j(@h{$key->()}), "2");
+    is("two", j(@h{"a", $two->()}), "1|2|3");
+    is("none", j(@h{"a", $none->()}), "1");
+    is("by name", j(@h{"a", $o->$m()}), "1|2");
+    is("method", j(@h{"a", $o->k()}), "1|2");
+    is("passed on", j(@h{"a", pass($key)}), "1|2");
+    is("function", j(@h{"a", one()}), "1|2");
+    is("array", j(@a[0, $idx->()]), "4|5");
+    is("array first", j(@a[$idx->(), 0]), "5|4");
+    is("array ref", j(@{[4, 5, 6]}[$o->$mi(), 0]), "6|4");
+    is("list", j((7, 8, 9)[$idx->(), 0]), "8|7");
+    my ($x, $y) = @h{"a", $key->()};
+    is("two variables", j($x, $y), "1|2");
+    @s = delete(@h{"a", $key->()});
+    is("delete", j(@s) . ":" . j(sort(keys(%h))), "1|2:c");
+    # the code changes an element that stands in front of it
+    my $chg = func { $r->{"a"} = "new"; $a[0] = "new"; return "b"; };
+    is("changed", j(@{$r}{"a", $chg->()}), "new|2");
+    $a[0] = 4;
+    my $chi = func { $a[0] = "new"; return 1; };
+    is("array changed", j(@a[0, $chi->()]), "new|5");
+    say($bad == 0 ? "ALL RIGHT" : $bad . " wrong");
+    return 0;
+}
