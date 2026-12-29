@@ -5644,7 +5644,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
   kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
-  (4,898 one-line cases with the third hunt's, 22 s; `cases.txt` is the place to add one; `known.txt`
+  (6,494 one-line cases with those of the later hunts, 28 s; `set_*.txt` are
+  cases with helper classes of their own; `cases.txt` is the place to add one; `known.txt`
   lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
   `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
   - **A local named like a function** of the program (loop variable, parameter,
@@ -5710,6 +5711,31 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     target and list assignment.
   - `\$$r` is `$r`. `@{$h{k}} = LIST` as a list item or a value gives the
     elements / the count.
+
+- **Fourth bug hunt (2026-12-28)**: grids for regexes (5,040 cases), string
+  functions (2,576), operator precedence without parentheses (2,593 random
+  expressions), overloads, method dispatch, `local`, tie and file handles. No
+  difference in the first three beyond the kept ones. Tests in
+  `t/bugfix_tests/`; leak test `test_bug_hunt_1229`.
+  - **Counting an array copied it** (compiled, since the operand snapshots of
+    2026-12-26): `$i < scalar(@a)`, `$i < @a` and `join(X, @a)`
+    beside other code, in a program with overloads or tie and in EVERY unit
+    without `main()`: a loop over an array was quadratic. `snap_done` is set on
+    an operand whose elements nothing behind it can change (`gen_builtin`'s
+    scalar, join). A new builtin that only looks at a whole array must set it.
+  - **`""`, `0+`, `bool` stand in for each other** (`strada_overload_lookup`, VM
+    `vm_find_overload` / `vm_resolve_overload_func`, both truth tests): text
+    from `0+`, then `bool`; truth from `0+`, then `""`.
+  - `local $h{k};` without a value is undef (compiled kept the old one).
+  - VM: `$obj++` as a value is the object; a tied `++` past int64 under the JIT.
+  - **Parser**: `print $fh join(...)`, `print STDERR f()`, `print STDOUT (...)`
+    (`parse_bare_handle`), `print $fh <<EOT` / `say <<EOT` / `say <$fh>` (lexer
+    `list_word`, `print_state`), `say $#a`, `lc scalar(@a)`, `1 + int $#a`,
+    `my $x = not $y`, a trailing comma in call arguments.
+  - Not supported, with an error that says so: `local` on an array element or on
+    an element reached through a reference. Also not: `$&` outside a
+    replacement, `do { ...; X }` without the last `;`. `a+` handles start
+    reading at the beginning (C), Perl's at the end.
 
 ### Stack Traces and Introspection
 

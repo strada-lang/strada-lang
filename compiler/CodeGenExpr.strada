@@ -1328,7 +1328,8 @@ func gen_assign_array_slice(scalar $cg, scalar $expr, scalar $target) void {
                     gen_expression($cg, $sl_se);
                     emit($cg, "; ");
                     if ($sl_src_cl == 1 && $sl_push == 1) { emit($cg, "strada_cleanup_push(__sas_src); "); }
-                    emit($cg, "StradaArray *__sas_tav = strada_deref_array(__sas_src); ");
+                    # (only for its address: a tied array's elements are not fetched)
+                    emit($cg, "StradaArray *__sas_tav = (__sas_src && !STRADA_IS_TAGGED_INT(__sas_src) && __sas_src->meta && __sas_src->meta->is_tied) ? NULL : strada_deref_array(__sas_src); ");
                 } else {
                     emit($cg, "StradaArray *__sas_tav = strada_deref_array(");
                     gen_expression($cg, $sl_se);

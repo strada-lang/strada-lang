@@ -2895,6 +2895,30 @@
                                 {
                                   "type": "SYMBOL",
                                   "name": "scalar_variable"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "array_variable"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "number"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "heredoc"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "call_expression"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "list_operator_call"
+                                },
+                                {
+                                  "type": "SYMBOL",
+                                  "name": "parenthesized"
                                 }
                               ]
                             }
@@ -4706,6 +4730,18 @@
           ]
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": ","
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "STRING",
           "value": ")"
         }
@@ -5306,7 +5342,7 @@
       "type": "TOKEN",
       "content": {
         "type": "PATTERN",
-        "value": "\\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\\$[0-9]+|\\$_|\\$&"
+        "value": "\\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\\$[0-9]+|\\$_|\\$&|\\$#\\$?[A-Za-z_][A-Za-z0-9_]*"
       }
     },
     "array_variable": {
@@ -5357,7 +5393,7 @@
                 "type": "TOKEN",
                 "content": {
                   "type": "PATTERN",
-                  "value": "[$@%]\\{"
+                  "value": "([$@%]|\\$#)\\{"
                 }
               },
               {

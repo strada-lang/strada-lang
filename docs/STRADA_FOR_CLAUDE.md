@@ -1062,7 +1062,10 @@ push @list, $x;                          # list operators without parentheses:
 say "total: ", $n;                       # print say printf sprintf join push
 my str $csv = join ",", @fields;         # unshift splice die warn split reverse
 die "cannot continue\n" unless $ok;
-say $fh "to a handle";  print STDERR "to stderr\n";
+say $fh "to a handle";  print STDERR join(", ", @fields), "\n";
+print $fh <<EOT;                         # a heredoc to a handle
+text
+EOT
 
 open(my $fh, "<", $path) or die "cannot open\n";   # Perl's open: sets $fh,
 my str $line = <$fh>;                               # true when it opened
@@ -1260,7 +1263,7 @@ use overload
     "fallback" => 1;
 ```
 
-Supported operators: `+`, `-`, `*`, `/`, `%`, `**`, `.`, `""`, `==`, `!=`, `<`, `>`, `<=`, `>=`, `<=>`, `eq`, `ne`, `cmp`, `neg`, `!`, `~`, `bool`. Zero overhead when not used.
+Supported operators: `+`, `-`, `*`, `/`, `%`, `**`, `.`, `""`, `==`, `!=`, `<`, `>`, `<=`, `>=`, `<=>`, `eq`, `ne`, `cmp`, `neg`, `!`, `~`, `bool`. Zero overhead when not used. `""`, `0+` and `bool` stand in for each other (Perl): with only `0+`, that number is the object's text; without `bool`, the object is true or false by its `0+` or `""`.
 
 ### `AUTOLOAD`
 

@@ -1,0 +1,23 @@
+# EXPECT: 1,2|15|f3|5007q;1!5!h3|e|1-2|ab|2|2|3|1|1|6|L1l2|k=U|k=5|ok
+# Forms that were parse errors: `print $fh join(...)`, `print STDOUT f(...)`,
+# `print STDOUT (LIST)`, `print $fh <<EOT`, `say <<EOT`, `say $#a`, `uc $#a`,
+# `lc scalar(@a)`, `1 + int $#a`, `my $x = not $y`, `f(1, 2,)`, `say <$fh>`.
+# `local $h{k};` left the old value in place (compiled); it is undef.
+our %gh = (k => 5);
+func f($x) { return "f" . $x; }
+func main() int {
+    my $y = 0; my $x = not $y; my @l = (not($y), 5); my @a = (4, 5, 6);
+    my $p = "/tmp/print_forms." . core::getpid(); my $fh = core::open($p, "w");
+    print $fh join(",", 1, 2,), "|"; print $fh @l; print $fh "|"; print $fh f(3), "|"; print $fh 5; print $fh sprintf("%03d", 7);
+    printf $fh "%s;", "q"; print $fh map { $_ . "!" } @l; print $fh <<E1; print $fh "e|"; core::close($fh);
+h3|
+E1
+    my $t = core::slurp($p); $t =~ s/\n//g; print $t;
+    print STDOUT join("-", 1, 2), "|"; print STDOUT ("a", "b"); print "|"; print $#a; print "|"; print uc $#a; print "|"; print lc scalar(@a), "|"; print $x, "|", length scalar(@a), "|";
+    print int $#a * 3; print "|"; core::spew($p, "l1\nl2\n"); $fh = core::open($p, "r"); print uc <$fh>; print <$fh>; core::close($fh); core::unlink($p);
+    { local $gh{"k"}; print "|", join(",", map { $_ . "=" . ($gh{$_} // "U") } keys(%gh)); } print "|k=", $gh{"k"}, "|";
+    print <<A . "";
+ok
+A
+    return 0;
+}

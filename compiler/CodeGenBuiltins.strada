@@ -1680,6 +1680,7 @@ func gen_builtin_g1_join(scalar $cg, scalar $expr) int {
     gen_expression($cg, $sep_arg);
     emit($cg, "; ");
     if ($jn_sp == 1 && $jn_s_cl == 1) { emit($cg, "strada_cleanup_push(__join_sep); "); }
+    if ($argc == 2) { $args->[1]->{"snap_done"} = 1; }   # nothing runs behind it: read in place
     if ($argc == 2 && $join_has_spread == 0 && array_flatten_kind($cg, $args->[1]) > 0 && cg_ucall_kind($cg, $args->[1]) != 1) {
         my int $arr_needs_cleanup = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $args->[1]) == 1;
         if ($arr_needs_cleanup == 1) {
@@ -5909,6 +5910,9 @@ func gen_builtin_g5_scalar(scalar $cg, scalar $expr) int {
     # A plain scalar (variable, literal, expression, scalar-returning
     # call) is its own scalar value; only array values give a count.
     my int $sc_is_value = 0;
+    # counting reads no element: no copy of the array for what a later operand
+    # may do to it (a loop condition `$i < @a` copied @a at every pass)
+    $arg->{"snap_done"} = 1;
     # scalar(f()): f in scalar context (the count of its list, the
     # last item of a comma list); a reference it returns as one
     # value is counted as scalar($ref) always was.

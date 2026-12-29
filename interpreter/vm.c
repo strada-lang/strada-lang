@@ -5581,7 +5581,11 @@ static const char *vm_find_overload_cls(VMProgram *prog, const char *class_name,
 }
 
 static const char *vm_find_overload(VMProgram *prog, const char *class_name, const char *op) {
-    return vm_find_overload_cls(prog, class_name, op, 0, NULL);
+    const char *m = vm_find_overload_cls(prog, class_name, op, 0, NULL);
+    /* text comes from 0+ or bool when there is no "" (as strada_overload_lookup) */
+    if (!m && op[0] == '"') m = vm_find_overload_cls(prog, class_name, "0+", 0, NULL);
+    if (!m && op[0] == '"') m = vm_find_overload_cls(prog, class_name, "bool", 0, NULL);
+    return m;
 }
 
 /* Check if a value has a stringify overload ("") or tied array length stringification */
@@ -7770,6 +7774,8 @@ static StradaValue *vm_channel_send_rt(StradaValue *ch, StradaValue *v) {
 static int vm_resolve_overload_func(VMProgram *prog, const char *class_name, const char *op) {
     const char *owner = NULL;
     const char *method = vm_find_overload_cls(prog, class_name, op, 0, &owner);
+    if (!method && op[0] == '"') method = vm_find_overload_cls(prog, class_name, "0+", 0, &owner);
+    if (!method && op[0] == '"') method = vm_find_overload_cls(prog, class_name, "bool", 0, &owner);
     if (!method) return -1;
     int fidx = vm_find_method_only(prog, class_name, method, 0);
     if (fidx < 0 && owner) fidx = vm_find_method_only(prog, owner, method, 0);
@@ -8876,6 +8882,8 @@ static int vm_eval_bool_slow(VM *vm, VMValue v) {
     const char *cname = vm_obj_class_name(v);
     if (cname != NULL) {
         int fidx = vm_resolve_overload_func(vm->program, cname, "bool");
+        if (fidx < 0) fidx = vm_resolve_overload_func(vm->program, cname, "0+");
+        if (fidx < 0) fidx = vm_resolve_overload_func(vm->program, cname, "\"\"");
         if (fidx >= 0) {
             vm->gc_pause++;
             VMValue args[1] = { v };
@@ -9546,7 +9554,7 @@ static __attribute__((noinline)) int vm_step_object(VM *vm, uint16_t slot, int i
         if (!vm_ov_number(vm, o, &nv)) return vm->has_pending_exc ? 2 : 0;
         if (vm->has_pending_exc) return 2;
         if (!vm_int_step(nv, is_dec, 0, &r)) r = VM_MAKE_FLOAT(vm_to_num(nv) + (is_dec ? -1.0 : 1.0));
-        *oldp = nv;
+        *oldp = o;   /* $x++ gives the object itself (Perl, compiled) */
         vm_slow_store_local(vm, slot, vm->stack[vm->frames[vm->frame_count - 1].local_base + slot], r);
         return vm->has_pending_exc ? 2 : 1;
     }
@@ -17304,8 +17312,8 @@ static __attribute__((noinline)) int vm_jit_incr_decr_slow(VM *vm, const VMInsn 
         VMValue cur = vm_tied_scalar_fetch(vm, ts);
         if (!vm->has_pending_exc) {
             VMValue nxt;
-            if (VM_IS_ANY_INT(cur)) {
-                nxt = VM_MAKE_INT((int64_t)((uint64_t)VM_ANY_INT_VAL(cur) + (is_dec ? -1ULL : 1ULL)));
+            if (vm_int_step(cur, is_dec, 0, &nxt)) {
+                /* exact, as the interpreter's own opcode */
             } else {
                 double n = vm_to_num(cur) + (is_dec ? -1.0 : 1.0);
                 int was_float = VM_IS_FLOAT(cur);

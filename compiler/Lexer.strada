@@ -37,6 +37,8 @@ func lex_new(str $source) scalar {
     $lexer{"after_arrow"} = 0;
     $lexer{"after_member_arrow"} = 0;
     $lexer{"after_value"} = 0;
+    $lexer{"list_word"} = 0;
+    $lexer{"print_state"} = 0;
     $lexer{"tok_col"} = 1;
     return \%lexer;
 }
@@ -4447,7 +4449,10 @@ func lex_next_token_code2(scalar $lexer, str $source, int $token_col, int $token
     my int $is_heredoc = 0;
     my int $hd_quoted = 0;
     my int $hd_indent = 0;
-    if ($lexer->{"after_value"} == 0) {
+    # `say <<EOT;`: the word is an operator that takes a list, not a value
+    my int $hd_ok = 0;
+    if ($lexer->{"after_value"} == 0 || $lexer->{"list_word"} > 0) { $hd_ok = 1; }
+    if ($hd_ok == 1) {
         my int $hp = $lexer->{"pos"};
         my int $hsrc_len = $lexer->{"length"};
         if ($hd_code == '~') { $hd_indent = 1; $hp = $hp + 1; }
@@ -4934,7 +4939,7 @@ func lex_next_token(scalar $lexer) scalar {
     }
 
     # Diamond operator <STDIN> — bareword filehandle (only when NOT after a value)
-    if ($code == '<' && $lexer->{"after_value"} == 0 && (($code2 >= 'A' && $code2 <= 'Z') || ($code2 >= 'a' && $code2 <= 'z'))) {
+    if ($code == '<' && ($lexer->{"after_value"} == 0 || $lexer->{"list_word"} == 1) && (($code2 >= 'A' && $code2 <= 'Z') || ($code2 >= 'a' && $code2 <= 'z'))) {
         # Check if it's a bareword followed by > (e.g., <STDIN>)
         my int $save_pos = $lexer->{"pos"};
         my int $save_line = $lexer->{"line"};
@@ -4959,7 +4964,7 @@ func lex_next_token(scalar $lexer) scalar {
     }
 
     # Diamond operator <$fh> for reading from filehandle (only when NOT after a value)
-    if ($code == '<' && $code2 == '$' && $lexer->{"after_value"} == 0) {
+    if ($code == '<' && $code2 == '$' && ($lexer->{"after_value"} == 0 || $lexer->{"list_word"} == 1)) {
         my int $save_pos = $lexer->{"pos"};
         my int $save_line = $lexer->{"line"};
         my int $save_col = $lexer->{"column"};
@@ -5549,6 +5554,17 @@ func lex_tokenize_file_defs(str $source, str $filename, scalar $cli_defs) array 
         $lexer->{"after_word"} = 0;
         if ($cur_type eq "IDENT" && $prev_type ne "DOLLAR" && $prev_type ne "AT" && $prev_type ne "PERCENT" && $prev_type ne "AMPERSAND"
             && $prev_type ne "DOLLAR_HASH" && $prev_type ne "ARROW" && $prev_type ne "DOUBLE_COLON") { $lexer->{"after_word"} = 1; }
+        # `say <<EOT;`, `print <$fh>;`, `lc <$fh>`: `<` right after one of these
+        # words starts an operand
+        $lexer->{"list_word"} = 0;
+        if ($lexer->{"after_word"} == 1 && index(" say print printf die warn reverse defined lc uc length ", " " . $token->{"value"} . " ") >= 0) { $lexer->{"list_word"} = 1; }
+        # `print $fh <<EOT;`, `print STDERR <<EOT;`: a handle in front (2: only
+        # a heredoc, `print $x <$y` compares)
+        my int $lx_pr = $lexer->{"print_state"};
+        $lexer->{"print_state"} = 0;
+        if ($lexer->{"list_word"} == 1 && index(" say print printf ", " " . $token->{"value"} . " ") >= 0) { $lexer->{"print_state"} = 1; }
+        elsif ($lx_pr == 1 && $cur_type eq "DOLLAR") { $lexer->{"print_state"} = 2; }
+        elsif (($lx_pr == 2 && $cur_type eq "IDENT") || ($lx_pr == 1 && ("" . $token->{"value"} eq "STDERR" || "" . $token->{"value"} eq "STDOUT"))) { $lexer->{"list_word"} = 2; }
         # `split /re/, $s` without parentheses: the `/` starts a pattern
         # (and after and / or / xor / not)
         if ($cur_type eq "IDENT" && index(" split and or xor not ", " " . $token->{"value"} . " ") >= 0 && $prev_type ne "DOLLAR" && $prev_type ne "AT" &&

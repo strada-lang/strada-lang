@@ -1,0 +1,20 @@
+# EXPECT: 3s 3 h3 1 3-3 | FnOa0[] FnOa0[0] Ty1oA1[5] FnOa0[0] Ty1oA1[7] | Q5 6 9
+# An object with only `0+` or `bool` overloaded has that as its text (it was
+# Class=HASH(0x..)), and one without `bool` is true or false by its `0+` or
+# `""` (it was always true). `$obj++` as a value is the object (VM: a number).
+package N; func new($v) { return bless({ v => $v }, "N"); } func n($s, $o = undef, $r = 0) { return $s->{"v"}; } use overload "0+" => "n", "fallback" => 1;
+package Q; func new($v) { return bless({ v => $v }, "Q"); } func s($s, $o = undef, $r = 0) { return $s->{"v"}; } use overload '""' => "s", "fallback" => 1;
+package Z; func new($v) { return bless({ v => $v }, "Z"); } func s($s, $o = undef, $r = 0) { return $s->{"v"}; } use overload "bool" => "s", "fallback" => 1;
+package main;
+func t($o) {
+    my $r = $o ? "T" : "F"; $r .= !$o ? "n" : "y"; if ($o) { $r .= "1"; }
+    $r .= ($o || "or") eq "or" ? "O" : "o"; $r .= ($o && "and") eq "and" ? "A" : "a";
+    my $n = 0; while ($o) { $n++; last; } return $r . $n . "[" . $o . "]";
+}
+func main() int {
+    my $n = N::new(3); my %h = ("3" => "h3");
+    print $n . "s ", "" . $n, " ", $h{$n}, " ", $n eq "3" ? 1 : 0, " ", join("-", $n, $n), " | ";
+    print t(Q::new("")), " ", t(Q::new("0")), " ", t(Q::new("5")), " ", t(Z::new(0)), " ", t(Z::new(7));
+    my $q = Q::new(5); my $old = $q++; my $m = N::new(8); $m++;
+    say " | ", ref($old), $old, " ", $q, " ", $m; return 0;
+}

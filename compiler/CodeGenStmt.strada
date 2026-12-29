@@ -1649,6 +1649,13 @@ func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
             emit($cg, "strada_local_save_hash_elem(__lh, ");
             gen_str_literal_c($cg, $key_expr->{"value"});
             emit($cg, ");\n");
+            if (!$stmt->{"init"}) {   # local $h{k}; is undef
+                emit_indent($cg);
+                emit_hv_store_open($cg, $key_expr->{"value"});
+                emit($cg, "__lh, ");
+                emit_hv_store_key_s($cg, $key_expr->{"value"});
+                emit($cg, ", strada_undef_static());\n");
+            }
             if ($stmt->{"init"}) {
                 my int $lv_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $stmt->{"init"}) == 1;
                 emit_indent($cg);
@@ -1673,6 +1680,7 @@ func gen_statement_local_decl(scalar $cg, scalar $stmt) void {
             emit($cg, "; ");
             if ($lp == 1 && $k_cln == 1) { emit($cg, "strada_cleanup_push(__lk_sv); "); }
             emit($cg, "strada_local_save_hash_elem_sv(__lh, __lk_sv);");
+            if (!$stmt->{"init"}) { emit($cg, " strada_hv_store_sv(__lh, __lk_sv, strada_undef_static());"); }
             if ($stmt->{"init"}) {
                 my int $lv_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $stmt->{"init"}) == 1;
                 emit($cg, " { StradaValue *__lv = ");

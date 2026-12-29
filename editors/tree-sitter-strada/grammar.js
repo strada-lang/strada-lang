@@ -462,7 +462,7 @@ module.exports = grammar({
           // print STDERR "x" / say $fh "x": a handle in front, no comma
           seq(
             field('handle', choice($.special_variable, $.scalar_variable)),
-            field('argument', choice($.string, $.scalar_variable)),
+            field('argument', choice($.string, $.scalar_variable, $.array_variable, $.number, $.heredoc, $.call_expression, $.list_operator_call, $.parenthesized)),
             repeat(seq(',', field('argument', $._list_item))),
           ),
           seq(
@@ -653,6 +653,7 @@ module.exports = grammar({
     argument_list: $ => seq(
       '(',
       optional(sepBy(',', choice(seq('...', $._expression), $._expression, alias($.empty_regex, $.regex)))),
+      optional(','),
       ')',
     ),
 
@@ -751,7 +752,7 @@ module.exports = grammar({
     ),
 
     // $name, and a package's variable named from outside: $Pkg::name
-    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\$[0-9]+|\$_|\$&/),
+    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\$[0-9]+|\$_|\$&|\$#\$?[A-Za-z_][A-Za-z0-9_]*/),
     array_variable: $ => token(/@[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|@_/),
     hash_variable: $ => token(/%[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*/),
 
@@ -759,7 +760,7 @@ module.exports = grammar({
       token(/\$\$[A-Za-z_][A-Za-z0-9_]*/),
       token(/@\$[A-Za-z_][A-Za-z0-9_]*/),
       token(/%\$[A-Za-z_][A-Za-z0-9_]*/),
-      seq(token(/[$@%]\{/), $._expression, '}'),
+      seq(token(/([$@%]|\$#)\{/), $._expression, '}'),
       seq(token(/\$\$\{/), $._expression, '}'),
     )),
 

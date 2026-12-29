@@ -4271,13 +4271,15 @@ int strada_to_bool(StradaValue *sv) {
             int b = strada_overload_bool_hook(sv);
             if (b >= 0) return b;
         }
-        if (strada_overload_lookup(bp, "bool")) {
-            StradaValue *r = strada_overload_unary(sv, "bool");
+        const char *bop = strada_overload_lookup(bp, "bool") ? "bool" : strada_overload_lookup(bp, "0+") ? "0+"
+                        : strada_overload_lookup(bp, "\"\"") ? "\"\"" : NULL;
+        if (bop) {
+            StradaValue *r = strada_overload_unary(sv, bop);
             int b = (r == sv) ? 1 : strada_to_bool(r);
             if (r) strada_decref(r);
             return b;
         }
-        /* Blessed objects without a `bool` overload are always truthy, even if empty {} / [] */
+        /* Objects without a conversion overload are always true, even if empty {} / [] */
         return 1;
     }
     switch (sv->type) {
@@ -35438,9 +35440,9 @@ static void overload_register_entry(const char *package, const char *op,
     }
 
     sv_code_values_exist = 1;
-    if (op[0] == '"' && op[1] == '"' && op[2] == '\0') {
-        __atomic_store_n(&oop_any_stringify_overloads, 1, __ATOMIC_RELEASE);
-    } else if (op[0] == '0' && op[1] == '+' && op[2] == '\0') {
+    if ((op[0] == '"' && op[1] == '"' && op[2] == '\0') || strcmp(op, "0+") == 0 || strcmp(op, "bool") == 0)
+        __atomic_store_n(&oop_any_stringify_overloads, 1, __ATOMIC_RELEASE);   /* each gives a text */
+    if (op[0] == '0' && op[1] == '+' && op[2] == '\0') {
         __atomic_store_n(&oop_any_numeric_overloads, 1, __ATOMIC_RELEASE);
     }
     if (method_name && method_name[0] != '\0') {
@@ -35491,6 +35493,12 @@ static StradaMethod strada_overload_lookup(const char *package, const char *op) 
         }
     }
     oop_unlock();
+    /* the conversions stand in for each other (Perl): text from 0+ or bool,
+     * a number from "" (the callers do that) or bool, truth from 0+ or "" */
+    if (op[0] == '"') {
+        StradaMethod f = strada_overload_lookup(package, "0+");
+        return f ? f : strada_overload_lookup(package, "bool");
+    }
     return NULL;
 }
 

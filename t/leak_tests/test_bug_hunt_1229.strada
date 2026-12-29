@@ -1,0 +1,18 @@
+# Paths added in the fourth bug hunt (2026-12-28): conversions that stand in
+# for each other, print forms, local without a value, counting a tied array
+package N; func new($v) { return bless({ v => $v }, "N"); } func n($s, $o = undef, $r = 0) { if ($s->{"v"} eq "bad") { throw "n " . $s->{"v"}; } return $s->{"v"} . "x"; } use overload "0+" => "n", "fallback" => 1;
+package T; func TIEARRAY($c) { return bless({ l => ["a1", "b2"] }, $c); } func FETCHSIZE($s) { return scalar(@{$s->{"l"}}); } func FETCH($s, $i) { return $s->{"l"}->[$i]; } func STORE($s, $i, $v) { $s->{"l"}->[$i] = $v; }
+package main;
+our %gh = (k => "v1");
+func one($i) {
+    my $n = N::new("7" . $i); my $s = $n . "a"; my %h = ("7" . $i . "x" => "hit"); $s .= $h{$n} . join("-", $n, $n, ); if ($n) { $s .= "T"; } $s .= !$n ? "f" : "t";
+    my $old = $n++; $s .= ref($old) . $n;
+    { local $gh{"k"}; my $k = "z" . $i; local $gh{$k}; $s .= join(",", keys(%gh)); }
+    my @a; tie(@a, "T"); for (my $j = 0; $j < @a; $j++) { $s .= $a[$j]; } @a[0, 1] = ("q" . $i, "r" . $i); $s .= scalar(@a) . length($a[0]);
+    try { $s .= "x" . N::new("bad"); } catch ($e) { $s .= $e; } try { if (N::new("bad")) { $s .= "no"; } } catch ($e) { $s .= $e; }
+    my $fh = core::open("/dev/null", "w"); print $fh join(",", $s, $i,), "\n"; print $fh <<E; core::close($fh);
+text ${s}
+E
+    return length($s);
+}
+func main() int { my int $t = 0; my int $i = 10; while ($i < 30) { $t += one($i); $i++; } say($t); return 0; }

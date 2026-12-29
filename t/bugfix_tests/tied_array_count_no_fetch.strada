@@ -1,0 +1,15 @@
+# EXPECT: 3 2 3 0 S0 S1 0
+# In a program that uses tie or overloads, `scalar(@a)` beside other code
+# (`$i < @a` in a loop condition too) copied the array to count it: every
+# element of a tied one was fetched, and an ordinary loop took quadratic time.
+package T; our $f = 0; our $log = "";
+func TIEARRAY($c) { return bless({}, $c); } func FETCHSIZE($s) { return 3; }
+func FETCH($s, $i) { $T::f = $T::f + 1; return $i; } func STORE($s, $i, $v) { $T::log = $T::log . "S" . $i . " "; }
+package main;
+func p(...@v) { return join(" ", @v); }
+func main() int {
+    my @a; tie(@a, "T"); my $o = p(scalar(@a), $#a); my $n = 0;
+    for (my $i = 0; $i < @a; $i++) { $n++; }
+    $o .= " " . $n . " " . $T::f; @a[0, 1] = (5, 6);
+    say($o . " " . $T::log . $T::f); return 0;
+}

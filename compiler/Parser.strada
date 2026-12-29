@@ -1046,7 +1046,7 @@ func parser_at_term_start(scalar $parser) int {
         $tt eq "NUM_LITERAL" || $tt eq "QW_LITERAL" || $tt eq "QR_LITERAL" ||
         $tt eq "REGEX_LITERAL" || $tt eq "LBRACKET" || $tt eq "MY" || $tt eq "ELLIPSIS" ||
         $tt eq "TYPE_SCALAR" || $tt eq "TYPE_INT" || $tt eq "TYPE_NUM" || $tt eq "MINUS" || $tt eq "NOT" ||
-        $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
+        $tt eq "DOLLAR_HASH" || $tt eq "DIAMOND" || $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
         return 1;
     }
     # say +(1 + 2) * 3
@@ -1079,8 +1079,10 @@ func parse_bare_handle(scalar $parser) scalar {
         if ($hw ne "STDERR" && $hw ne "STDOUT") { return 0; }
         if ($hpos + 1 >= $count) { return 0; }
         my str $nt = "" . $parser->{"tokens"}->[$hpos + 1]->{"type"};
-        if ($nt ne "STR_LITERAL" && $nt ne "INTERP_STRING" && $nt ne "DOLLAR" && $nt ne "AT" && $nt ne "INT_LITERAL" && $nt ne "NUM_LITERAL") { return 0; }
+        # `print STDERR join(...)`, `print STDOUT (...)`: not `STDERR x 3`
+        if ($nt eq "MINUS" || $nt eq "LBRACKET" || $nt eq "PLUS") { return 0; }
         parser_advance($parser);
+        if ($nt ne "LPAREN" && parser_at_term_start($parser) == 0) { $parser->{"pos"} = $hpos; return 0; }
         return ast_new_variable($hw, "$");
     }
     if ($ct eq "DOLLAR") {
@@ -1088,9 +1090,12 @@ func parse_bare_handle(scalar $parser) scalar {
         my scalar $name_tok = $parser->{"tokens"}->[$hpos + 1];
         if ("" . $name_tok->{"type"} ne "IDENT") { return 0; }
         my str $nt2 = "" . $parser->{"tokens"}->[$hpos + 2]->{"type"};
-        if ($nt2 ne "STR_LITERAL" && $nt2 ne "INTERP_STRING" && $nt2 ne "DOLLAR") { return 0; }
+        # `print $fh join(...)`, `say $fh @list`: a word that is no operator
+        if ($nt2 ne "STR_LITERAL" && $nt2 ne "INTERP_STRING" && $nt2 ne "DOLLAR" && $nt2 ne "AT" && $nt2 ne "IDENT" && $nt2 ne "HEREDOC"
+            && $nt2 ne "DOLLAR_HASH" && $nt2 ne "INT_LITERAL" && $nt2 ne "NUM_LITERAL" && $nt2 ne "MAP" && $nt2 ne "SORT") { return 0; }
         parser_advance($parser);
         parser_advance($parser);
+        if (parser_at_term_start($parser) == 0) { $parser->{"pos"} = $hpos; return 0; }
         return ast_new_variable("" . $name_tok->{"value"}, "$");
     }
     return 0;
@@ -2402,8 +2407,14 @@ func parser_next_is_named_unary(scalar $parser) int {
     while ($nu_p + 1 < $parser->{"token_count"} && "" . $parser->{"tokens"}->[$nu_p]->{"type"} eq "IDENT"
            && parser_is_named_unary("" . $parser->{"tokens"}->[$nu_p]->{"value"}) == 1) { $nu_p = $nu_p + 1; }
     my str $t2 = "" . $parser->{"tokens"}->[$nu_p]->{"type"};
-    if ($t2 eq "DOLLAR" || $t2 eq "AT" || $t2 eq "PERCENT" || $t2 eq "BACKSLASH" || $t2 eq "LPAREN") { return 1; }
+    if ($t2 eq "DOLLAR" || $t2 eq "DOLLAR_HASH" || $t2 eq "AT" || $t2 eq "PERCENT" || $t2 eq "BACKSLASH" || $t2 eq "LPAREN") { return 1; }
     if ($t2 eq "STR_LITERAL" || $t2 eq "INTERP_STRING" || $t2 eq "INT_LITERAL" || $t2 eq "NUM_LITERAL") { return 1; }
+    return 0;
+}
+
+# `lc scalar(@a)`, `length int $x`: these words are type names to the lexer
+func parser_at_type_operator(scalar $parser) int {
+    if (parser_check($parser, "TYPE_SCALAR") || parser_check($parser, "TYPE_INT") || parser_check($parser, "TYPE_NUM")) { return 1; }
     return 0;
 }
 
@@ -2675,6 +2686,7 @@ func parse_primary_dunder_package(scalar $parser) scalar {
 
             while (parser_check($parser, "COMMA")) {
                 parser_advance($parser);
+                if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                 if (parser_check($parser, "ELLIPSIS")) {
                     parser_advance($parser);
                     my scalar $spread_target = parse_expression($parser);
@@ -2758,6 +2770,7 @@ func parse_primary_double_colon(scalar $parser) scalar {
 
         while (parser_check($parser, "COMMA")) {
             parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
             if (parser_check($parser, "ELLIPSIS")) {
                 parser_advance($parser);
                 my scalar $spread_target = parse_expression($parser);
@@ -3271,6 +3284,7 @@ func parse_primary_double_colon2(scalar $parser) scalar {
 
         while (parser_check($parser, "COMMA")) {
             parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
             if (parser_check($parser, "ELLIPSIS")) {
                 parser_advance($parser);
                 my scalar $spread_target = parse_expression($parser);
@@ -3321,6 +3335,7 @@ func parse_primary_next_tok(scalar $parser, scalar $tok) scalar {
 
             while (parser_check($parser, "COMMA")) {
                 parser_advance($parser);
+                if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                 if (parser_check($parser, "ELLIPSIS")) {
                     parser_advance($parser);
                     my scalar $spread_target = parse_expression($parser);
@@ -3367,6 +3382,7 @@ func parse_primary_lparen2(scalar $parser, int $call_line, str $name) scalar {
 
         while (parser_check($parser, "COMMA")) {
             parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
             # Check for spread operator
             if (parser_check($parser, "ELLIPSIS")) {
                 parser_advance($parser);
@@ -3436,6 +3452,7 @@ func parse_primary_super(scalar $parser, int $call_line) scalar {
 
         while (parser_check($parser, "COMMA")) {
             parser_advance($parser);
+            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
             # Check for spread operator
             if (parser_check($parser, "ELLIPSIS")) {
                 parser_advance($parser);
@@ -3483,6 +3500,7 @@ func parse_primary_double_colon3(scalar $parser, int $call_line, str $name) scal
 
             while (parser_check($parser, "COMMA")) {
                 parser_advance($parser);
+                if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                 # Check for spread operator
                 if (parser_check($parser, "ELLIPSIS")) {
                     parser_advance($parser);
@@ -3903,12 +3921,19 @@ func parse_primary(scalar $parser) scalar {
         parser_advance($parser);
         return ast_new_unary_op("!", parse_primary($parser));
     }
+    # `my $x = not $y;`: everything up to the next `and` / `or` / `,`
+    if ($type eq "IDENT" && $tok->{"value"} eq "not") {
+        my int $not_pos = $parser->{"pos"};
+        parser_advance($parser);
+        if (parser_at_term_start($parser) == 1) { return ast_new_unary_op("!", parse_assignment($parser)); }
+        $parser->{"pos"} = $not_pos;
+    }
 
     # `int $x`, `int 7.5`: named unary, as the others below
     if ($type eq "TYPE_INT") {
         my int $int_line = parser_current_line($parser);
         my str $int_nt = "" . parser_peek($parser)->{"type"};
-        if ($int_nt eq "DOLLAR" || $int_nt eq "INT_LITERAL" || $int_nt eq "NUM_LITERAL" || $int_nt eq "STR_LITERAL"
+        if ($int_nt eq "DOLLAR" || $int_nt eq "DOLLAR_HASH" || $int_nt eq "TYPE_SCALAR" || $int_nt eq "TYPE_NUM" || $int_nt eq "INT_LITERAL" || $int_nt eq "NUM_LITERAL" || $int_nt eq "STR_LITERAL"
             || $int_nt eq "INTERP_STRING" || $int_nt eq "MINUS" || $int_nt eq "IDENT") {
             parser_advance($parser);
             my scalar $int_call = ast_new_call("int");
@@ -3963,6 +3988,7 @@ func parse_primary(scalar $parser) scalar {
         # `ref $r . "x"` is ref($r . "x").
         if (parser_is_named_unary($name) == 1 &&
             (parser_check($parser, "DOLLAR") || parser_check($parser, "AT") || parser_check($parser, "PERCENT") ||
+             parser_check($parser, "DOLLAR_HASH") || parser_check($parser, "DIAMOND") || parser_at_type_operator($parser) == 1 ||
              parser_check($parser, "BACKSLASH") || parser_check($parser, "STR_LITERAL") ||
              parser_check($parser, "INTERP_STRING") || parser_check($parser, "INT_LITERAL") ||
              parser_check($parser, "NUM_LITERAL") || parser_next_is_named_unary($parser) == 1 ||
@@ -4302,6 +4328,7 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
 
                     while (parser_check($parser, "COMMA")) {
                         parser_advance($parser);
+                        if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                         if (parser_check($parser, "ELLIPSIS")) {
                             parser_advance($parser);
                             my scalar $spread_target = parse_expression($parser);
@@ -4357,6 +4384,7 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
 
                         while (parser_check($parser, "COMMA")) {
                             parser_advance($parser);
+                            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                             if (parser_check($parser, "ELLIPSIS")) {
                                 parser_advance($parser);
                                 my scalar $dyn_spread_target2 = parse_expression($parser);
@@ -4414,6 +4442,7 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
 
                         while (parser_check($parser, "COMMA")) {
                             parser_advance($parser);
+                            if (parser_check($parser, "RPAREN")) { last; }   # f(1, 2,)
                             # Check for spread operator
                             if (parser_check($parser, "ELLIPSIS")) {
                                 parser_advance($parser);
@@ -6341,6 +6370,7 @@ func parse_local_decl(scalar $parser) scalar {
         return $decl;
     }
     if (parser_check($parser, "LBRACKET")) { parser_error($parser, "local on an array element is not supported (local on a hash element or a whole variable is)"); }
+    if (parser_check($parser, "ARROW")) { parser_error($parser, "local on an element reached through a reference is not supported (local on an element of a named hash or on a whole variable is)"); }
 
     my scalar $decl = ast_new_local_decl($name, $sigil, 0);
     ast_set_line($decl, $decl_line);
