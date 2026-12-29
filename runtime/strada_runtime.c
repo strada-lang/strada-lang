@@ -30899,7 +30899,9 @@ StradaValue* strada_elem_ref_av(StradaValue *c, int64_t idx) {
     StradaValue *csv = elem_ref_container(c, STRADA_ARRAY);
     if (!csv) return strada_new_ref_take(strada_new_undef(), '$');
     StradaArray *av = csv->value.av;
-    if (!av || STRADA_AV_DYING(av) || (csv->meta && csv->meta->is_tied))
+    if (csv->meta && csv->meta->is_tied)
+        return strada_new_ref_take(strada_av_fetch_sv(csv, idx), '$');
+    if (!av || STRADA_AV_DYING(av))
         return strada_new_ref(strada_array_get(av, idx), '$');
     int64_t orig = idx;
     if (idx < 0) {

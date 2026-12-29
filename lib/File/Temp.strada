@@ -158,6 +158,17 @@ func tempfile(scalar ...@args) array {
     return @res;
 }
 
+# tmpnam() - the name of a file that does not exist (another program can
+# create it before you do: prefer tempfile). In a list, (filehandle, name) of
+# a file made here.
+func tmpnam() dynamic {
+    my ($fh, $path) = tempfile();
+    if (core::wantarray()) { return ($fh, $path); }
+    core::close($fh);
+    core::unlink($path);
+    return $path;
+}
+
 # tempdir([TEMPLATE], DIR => d, CLEANUP => 0|1, TMPDIR => 0|1) - returns
 # the new directory's name
 func tempdir(scalar ...@args) str {

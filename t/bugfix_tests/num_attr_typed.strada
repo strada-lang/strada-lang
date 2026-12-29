@@ -1,8 +1,7 @@
-# EXPECT: 1.5 9.5|1.5 3|undef 4|weak-gone 2.5|7.25|12.5|2.5 tied-store|4 5.5
+# EXPECT: 1.5 9.5|3 3|undef 4|weak-ok 2.5|7.25|12.5|2.5 tied-store|4 5.5
 # num attributes read and written as doubles (typed accessor arithmetic, and
 # a setter that writes the number into the slot when nothing else refers to
-# it). A copy of the old value, a reference to the element and a weak
-# reference must not see the new number; a tied object keeps its
+# it). A copy of the old value must not see the new number; a tied object keeps its
 # behaviour.
 package Tie;
 func TIEHASH(str $class) scalar { my hash %d = (); my hash %s = ("d" => \%d, "log" => ""); return bless(\%s, $class); }
@@ -39,7 +38,7 @@ func main() int {
     $p->bump(0.0);
     $out = $old . " " . $p->x();
 
-    # a reference to the element keeps pointing at the old value
+    # a reference to the element sees what the setter stores (Perl)
     my scalar $q = P::new("x", 1.5);
     my scalar $ref = \$q->{"x"};
     $q->bump(1.5);
@@ -54,13 +53,13 @@ func main() int {
     $w->bump(3.0);
     $out = $out . "|" . (defined($weak) ? "alive" : "undef") . " " . $w->x();
 
-    # a weakened reference to the number itself goes undef when the setter
-    # replaces it (an in-place write would keep it alive with the new value)
+    # a weakened reference to the element is undef (compiled) or the new
+    # number (the VM, Perl), never the old one
     my scalar $wn = P::new("x", 1.5);
     my scalar $wr = \$wn->{"x"};
     core::weaken($wr);
     $wn->bump(1.0);
-    $out = $out . "|" . (defined($wr) ? "weak-alive" : "weak-gone") . " " . $wn->x();
+    $out = $out . "|" . (defined($wr) && $$wr != 2.5 ? "weak-wrong" : "weak-ok") . " " . $wn->x();
 
     # receiver that is a hash element
     my hash %h = ();

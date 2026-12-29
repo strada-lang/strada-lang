@@ -18,7 +18,7 @@
 
 =head1 NAME
 
-Digest::SHA - SHA-1 and SHA-256 hash functions
+Digest::SHA - SHA-1 and SHA-2 hash functions
 
 =head1 SYNOPSIS
 
@@ -65,6 +65,22 @@ Compute SHA-1 hash. Returns 20 bytes of raw binary data.
 
 Compute SHA-1 hash. Returns 40-character lowercase hex string.
 
+=head2 sha224, sha384, sha512 (and _hex)
+
+The other members of the SHA-2 family.
+
+=head2 sha1_base64, sha224_base64, sha256_base64, sha384_base64, sha512_base64
+
+The digest in base64, without the "=" at the end (as in Perl).
+
+=head2 Digest::SHA->new(ALG)
+
+An object for ALG 1 (the default), 224, 256, 384 or 512 ("sha256" and
+"SHA-256" too); undef for anything else. C<add(DATA, ...)>,
+C<addfile(FILENAME or HANDLE)>, C<digest>, C<hexdigest>, C<b64digest> (these
+three empty the object), C<reset>, C<clone>, C<algorithm>, C<hashsize>.
+The object keeps the data until the digest is asked for.
+
 =head1 EXAMPLE
 
     use lib "lib";
@@ -79,7 +95,7 @@ Compute SHA-1 hash. Returns 40-character lowercase hex string.
 
 =cut
 
-package Digest_SHA;
+package Digest::SHA;
 version "1.0.0";
 
 __C__ {
@@ -342,6 +358,115 @@ static const uint8_t *sha_get_bytes_impl(StradaValue *sv, size_t *out_len, Strad
     *out_len = (ev && !STRADA_IS_TAGGED_INT(ev)) ? STRADA_STR_BYTELEN(ev) : 0;
     return (const uint8_t *)((ev && !STRADA_IS_TAGGED_INT(ev) && ev->value.pv) ? ev->value.pv : "");
 }
+
+/* ============================================================
+ * SHA-512 (and SHA-384, the same with other start values)
+ * ============================================================ */
+#define SHA512_ROTR(x, n) (((x) >> (n)) | ((x) << (64 - (n))))
+
+static const uint64_t sha512_k[80] = {
+    0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL,
+    0xe9b5dba58189dbbcULL, 0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL,
+    0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL, 0xd807aa98a3030242ULL,
+    0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+    0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL,
+    0xc19bf174cf692694ULL, 0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL,
+    0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL, 0x2de92c6f592b0275ULL,
+    0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+    0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL,
+    0xbf597fc7beef0ee4ULL, 0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL,
+    0x06ca6351e003826fULL, 0x142929670a0e6e70ULL, 0x27b70a8546d22ffcULL,
+    0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+    0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL,
+    0x92722c851482353bULL, 0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL,
+    0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL, 0xd192e819d6ef5218ULL,
+    0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+    0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL,
+    0x34b0bcb5e19b48a8ULL, 0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL,
+    0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL, 0x748f82ee5defb2fcULL,
+    0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+    0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL,
+    0xc67178f2e372532bULL, 0xca273eceea26619cULL, 0xd186b8c721c0c207ULL,
+    0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL, 0x06f067aa72176fbaULL,
+    0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+    0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL,
+    0x431d67c49c100d4cULL, 0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL,
+    0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL
+};
+static const uint64_t sha512_h0[8] = {
+    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL,
+    0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
+    0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL
+};
+static const uint64_t sha384_h0[8] = {
+    0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL, 0x9159015a3070dd17ULL,
+    0x152fecd8f70e5939ULL, 0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL,
+    0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL
+};
+static const uint32_t sha224_h0[8] = {
+    0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
+    0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
+};
+
+static void sha512_transform_impl(uint64_t st[8], const uint8_t *data) {
+    uint64_t w[80], v[8];
+    int i, j;
+    for (i = 0; i < 16; i++) {
+        w[i] = 0;
+        for (j = 0; j < 8; j++) w[i] = (w[i] << 8) | data[i * 8 + j];
+    }
+    for (; i < 80; i++) {
+        uint64_t s0 = SHA512_ROTR(w[i-15], 1) ^ SHA512_ROTR(w[i-15], 8) ^ (w[i-15] >> 7);
+        uint64_t s1 = SHA512_ROTR(w[i-2], 19) ^ SHA512_ROTR(w[i-2], 61) ^ (w[i-2] >> 6);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    for (i = 0; i < 8; i++) v[i] = st[i];
+    for (i = 0; i < 80; i++) {
+        uint64_t s1 = SHA512_ROTR(v[4], 14) ^ SHA512_ROTR(v[4], 18) ^ SHA512_ROTR(v[4], 41);
+        uint64_t t1 = v[7] + s1 + ((v[4] & v[5]) ^ (~v[4] & v[6])) + sha512_k[i] + w[i];
+        uint64_t s0 = SHA512_ROTR(v[0], 28) ^ SHA512_ROTR(v[0], 34) ^ SHA512_ROTR(v[0], 39);
+        uint64_t t2 = s0 + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+        for (j = 7; j > 0; j--) v[j] = v[j-1];
+        v[4] += t1;
+        v[0] = t1 + t2;
+    }
+    for (i = 0; i < 8; i++) st[i] += v[i];
+}
+
+static void sha512_impl(const uint64_t h0[8], const uint8_t *data, size_t len, uint8_t *out, int outlen) {
+    uint64_t st[8];
+    uint8_t last[256];
+    size_t full = len / 128, rest = len % 128, total = rest < 112 ? 128 : 256, i;
+    memcpy(st, h0, sizeof(st));
+    for (i = 0; i < full; i++) sha512_transform_impl(st, data + i * 128);
+    memset(last, 0, sizeof(last));
+    if (rest) memcpy(last, data + full * 128, rest);
+    last[rest] = 0x80;
+    last[total - 9] = (uint8_t)((uint64_t)len >> 61);
+    for (i = 0; i < 8; i++) last[total - 1 - i] = (uint8_t)(((uint64_t)len << 3) >> (8 * i));
+    sha512_transform_impl(st, last);
+    if (total == 256) sha512_transform_impl(st, last + 128);
+    for (i = 0; i < (size_t)outlen; i++) out[i] = (uint8_t)(st[i / 8] >> (56 - 8 * (i % 8)));
+}
+
+/* the digest of DATA under algorithm ALG (1, 224, 256, 384, 512); its length */
+static int sha_any_impl(int64_t alg, const uint8_t *data, size_t len, uint8_t out[64]) {
+    if (alg == 384) { sha512_impl(sha384_h0, data, len, out, 48); return 48; }
+    if (alg == 512) { sha512_impl(sha512_h0, data, len, out, 64); return 64; }
+    if (alg == 1) {
+        SHA1_CTX_IMPL c1;
+        sha1_init_impl(&c1);
+        sha1_update_impl(&c1, data, len);
+        sha1_final_impl(&c1, out);
+        return 20;
+    }
+    SHA256_CTX_IMPL c2;
+    sha256_init_impl(&c2);
+    if (alg == 224) memcpy(c2.state, sha224_h0, sizeof(sha224_h0));
+    sha256_update_impl(&c2, data, len);
+    sha256_final_impl(&c2, out);
+    return alg == 224 ? 28 : 32;
+}
 }
 
 # ============================================================
@@ -504,3 +629,94 @@ func sha1_hex(array @parts) str {
     }
     return $result;
 }
+
+# ============================================================
+# The other SHA-2 functions, and base64 (without "=", as in Perl)
+# ============================================================
+
+private func sha_raw(int $alg, scalar $data) str {
+    my str $result = "";
+    __C__ {
+        size_t len = 0;
+        StradaValue *owned = NULL;
+        const uint8_t *input = sha_get_bytes_impl(data, &len, &owned);
+        uint8_t hash[64];
+        int n = sha_any_impl(strada_to_int(alg), input, len, hash);
+        if (owned) strada_decref(owned);
+        strada_decref(result);
+        result = strada_new_str_len((char *)hash, n);
+    }
+    return $result;
+}
+
+private func to_b64(str $bytes) str {
+    my str $b = core::base64_encode($bytes);
+    $b =~ s/[\n=]+//g;
+    return $b;
+}
+
+func sha224(array @parts) str { return sha_raw(224, scalar(@parts) == 1 ? $parts[0] : join("", @parts)); }
+func sha224_hex(array @parts) str { return core::unpack("H*", sha224(@parts)); }
+func sha384(array @parts) str { return sha_raw(384, scalar(@parts) == 1 ? $parts[0] : join("", @parts)); }
+func sha384_hex(array @parts) str { return core::unpack("H*", sha384(@parts)); }
+func sha512(array @parts) str { return sha_raw(512, scalar(@parts) == 1 ? $parts[0] : join("", @parts)); }
+func sha512_hex(array @parts) str { return core::unpack("H*", sha512(@parts)); }
+func sha1_base64(array @parts) str { return to_b64(sha1(@parts)); }
+func sha224_base64(array @parts) str { return to_b64(sha224(@parts)); }
+func sha256_base64(array @parts) str { return to_b64(sha256(@parts)); }
+func sha384_base64(array @parts) str { return to_b64(sha384(@parts)); }
+func sha512_base64(array @parts) str { return to_b64(sha512(@parts)); }
+
+# ============================================================
+# Objects
+# ============================================================
+
+func new(scalar $class, scalar $alg = 1) scalar {
+    my str $a = "" . $alg;
+    $a =~ s/^sha-?//i;
+    if ($a !~ /^(?:1|224|256|384|512)$/) {
+        return undef;
+    }
+    if (ref($class) ne "") {
+        $class = ref($class);
+    }
+    return bless({ "alg" => int($a), "buf" => "" }, $class);
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    foreach my $p (@parts) {
+        $self->{"buf"} .= $p;
+    }
+    return $self;
+}
+
+func addfile(scalar $self, scalar $file, str $mode = "") scalar {
+    my scalar $fh = $file;
+    if (ref($file) eq "" && typeof($file) eq "str") {
+        $fh = core::open($file, "r");
+        if (!defined($fh)) {
+            die("Open failed: " . core::strerror(core::errno()));
+        }
+    }
+    while (1) {
+        my scalar $chunk = core::fread($fh, 65536);
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            last;
+        }
+        $self->{"buf"} .= $chunk;
+    }
+    return $self;
+}
+
+func digest(scalar $self) str {
+    my str $d = sha_raw($self->{"alg"}, $self->{"buf"});
+    $self->{"buf"} = "";
+    return $d;
+}
+
+func hexdigest(scalar $self) str { return core::unpack("H*", $self->digest()); }
+func b64digest(scalar $self) str { return to_b64($self->digest()); }
+func reset(scalar $self) scalar { $self->{"buf"} = ""; return $self; }
+func clone(scalar $self) scalar { return bless({ "alg" => $self->{"alg"}, "buf" => $self->{"buf"} }, ref($self)); }
+func algorithm(scalar $self) int { return $self->{"alg"}; }
+func hashsize(scalar $self) int { return $self->{"alg"} == 1 ? 160 : $self->{"alg"}; }

@@ -3092,11 +3092,11 @@ static void compile_live_scalar_ref(CompCtx *ctx, StradaValue *target) {
     }
     /* \$a[i], \$r->[i], \$h{k}, \$r->{k}: writes through the reference
      * reach the element (BUILTIN_ELEM_SREF); the container autovivifies as
-     * for an element store. Programs that use tie keep the copy. */
+     * for an element store. A tied container gives a reference to a copy. */
     {
         int eh = 0;
         StradaValue *ec = NULL, *ei = NULL;
-        if (!g_vm_uses_tie && t && !STRADA_IS_TAGGED_INT(t) && extract_cont_idx(t, &eh, &ec, &ei)) {
+        if (t && !STRADA_IS_TAGGED_INT(t) && extract_cont_idx(t, &eh, &ec, &ei)) {
             int ent = (int)ast_int(t, "type");
             compile_viv_container(ctx, ec, ent == NI_DEREF_HASH || ent == NI_DEREF_ARRAY, eh);
             compile_idx_expr(ctx, ei, eh);

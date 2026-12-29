@@ -7182,6 +7182,31 @@ static int vm_c_call_native_sym(VM *vm, VMNativeEntry *ne, StradaValue **call_ar
     }
 }
 
+static VMValue vm_stringify_ov(VM *vm, VMValue v);
+/* The text of an exception nobody caught: an object's "" overload is asked,
+ * as in compiled code. The caller frees it. */
+static char *vm_uncaught_text(VM *vm, VMValue exc) {
+    if (vm_has_stringify(vm->program, exc)) {
+        int had = vm->has_exception, from_die = vm->exc_from_die;
+        char *trace = vm->exc_trace ? strdup(vm->exc_trace) : NULL;
+        vm->has_exception = 0;
+        VMValue s = vm_stringify_ov(vm, exc);
+        if (vm->has_pending_exc) {
+            vm->pending_exc = VM_UNDEF_VAL;
+            vm->has_pending_exc = 0;
+        } else {
+            exc = s;
+        }
+        vm->has_exception = had;
+        vm->exc_from_die = from_die;
+        if (trace) { free(vm->exc_trace); vm->exc_trace = trace; }
+    }
+    StradaValue *usv = vm_to_sv(exc);
+    char *t = strada_to_str(usv);
+    strada_decref(usv);
+    return t;
+}
+
 int vm_run_end_blocks(VM *vm) {
     if (!vm || vm->end_ran) return 0;
     vm->end_ran = 1;
@@ -7200,11 +7225,13 @@ int vm_run_end_blocks(VM *vm) {
         vm->has_exception = 0;
         vm_execute(vm, vm->program->func_names[blocks[i]]);
         if (vm->has_pending_exc) {              /* run from core::exit(): nobody else reports it */
-            StradaValue *usv = vm_to_sv(vm->pending_exc);
-            char *umsg = strada_to_str(usv);
+            VMValue uexc = vm->pending_exc;
+            vm->current_exception = uexc;
+            vm->pending_exc = VM_UNDEF_VAL;
+            vm->has_pending_exc = 0;
+            char *umsg = vm_uncaught_text(vm, uexc);
             fprintf(stderr, vm->exc_from_die == 1 ? "%s\n" : "Uncaught exception: %s\n", umsg ? umsg : "");
             free(umsg);
-            strada_decref(usv);
             vm->pending_exc = VM_UNDEF_VAL;
             vm->has_pending_exc = 0;
             failed = 1;
@@ -12646,7 +12673,29 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             int64_t eidx = 0;
             char *ekey = NULL;
             size_t eklen = 0;
-            if (argc >= 2 && VM_IS_PTR(ec) && VM_PTR_TYPE(ec) == VM_OBJ_ARRAY) {
+            int etied = argc >= 2 && VM_IS_PTR(ec)
+                && ((VM_PTR_TYPE(ec) == VM_OBJ_ARRAY && !VM_IS_UNDEF(VM_AS_ARRAY(ec)->tied_obj))
+                    || (VM_PTR_TYPE(ec) == VM_OBJ_HASH && !VM_IS_UNDEF(VM_AS_HASH(ec)->tied_obj)));
+            if (etied) {
+                /* a tied container: a reference to what FETCH gives */
+                vm->stack_top = sp;
+                vm->gc_pause++;
+                VMValue tobj = VM_PTR_TYPE(ec) == VM_OBJ_ARRAY ? VM_AS_ARRAY(ec)->tied_obj : VM_AS_HASH(ec)->tied_obj;
+                VMValue tkey = args[1];
+                if (VM_PTR_TYPE(ec) == VM_OBJ_ARRAY) {
+                    int64_t ti = vm_to_int(tkey);
+                    if (ti < 0) ti += vm_tied_array_fetchsize(vm, tobj);
+                    tkey = VM_MAKE_INT(ti);
+                }
+                int tf = vm->has_pending_exc ? -1 : vm_tied_array_find_method(vm, tobj, "FETCH");
+                if (tf >= 0) cur = vm_tied_array_call(vm, tobj, tf, &tkey, 1);
+                vm->gc_pause--;
+                stack = vm->stack; RELOAD();
+                if (__builtin_expect(vm->has_pending_exc, 0)) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+            } else if (argc >= 2 && VM_IS_PTR(ec) && VM_PTR_TYPE(ec) == VM_OBJ_ARRAY) {
                 VMArray *ea = VM_AS_ARRAY(ec);
                 eidx = vm_to_int(args[1]);
                 if (eidx < 0) {
@@ -27041,8 +27090,8 @@ L_resume_frame_ready:;
             if (!vm->trap_uncaught) {
                 /* as the compiled backend: die() prints its message; a throw
                  * prints "Uncaught exception: MSG" and the stack trace */
-                StradaValue *usv = vm_to_sv(throw_exc);
-                char *umsg = strada_to_str(usv);
+                char *umsg = vm_uncaught_text(vm, throw_exc);
+                stack = vm->stack;
                 if (vm->exc_from_die == 1) {
                     fprintf(stderr, "%s\n", umsg ? umsg : "");
                 } else {
@@ -27050,7 +27099,6 @@ L_resume_frame_ready:;
                     if (vm->exc_trace && vm->exc_trace[0]) fprintf(stderr, "Stack trace:\n%s", vm->exc_trace);
                 }
                 free(umsg);
-                strada_decref(usv);
                 vm->stack_top = 0;
                 vm_run_end_blocks(vm);
             }

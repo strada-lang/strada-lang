@@ -59,10 +59,10 @@ private func run_hash(scalar $hasher, str $data) str {
         return Digest::MD5::md5($data);
     }
     if ($n eq "SHA1" || $n eq "SHA") {
-        return Digest_SHA::sha1($data);
+        return Digest::SHA::sha1($data);
     }
     if ($n eq "SHA256") {
-        return Digest_SHA::sha256($data);
+        return Digest::SHA::sha256($data);
     }
     die("Digest::HMAC: unknown hash '" . $hasher . "'\n");
 }

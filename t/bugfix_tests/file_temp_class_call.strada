@@ -1,13 +1,22 @@
-# EXPECT: .x 1 fooD 1 1
+# EXPECT: .x 1 fooD 1 1 free 1
 # File::Temp->new(...) and File::Temp->newdir(...): the class name was taken
 # for an option.
 use lib "lib";
 use File::Temp;
+func tmp_names() {
+    my $n = File::Temp::tmpnam();
+    my ($fh, $m) = File::Temp::tmpnam();
+    my $made = -e $m ? 1 : 0;
+    core::close($fh);
+    core::unlink($m);
+    return (-e $n ? "exists" : "free") . " " . $made;
+}
+
 func main() int {
     my $t = File::Temp->new(TMPDIR => 1, SUFFIX => ".x");
     my $d = File::Temp->newdir("fooDXXXXXX", TMPDIR => 1);
     my $e = File::Temp->newdir();
     my $n = $t->filename();
-    say(substr($n, -2), " ", -e $n ? 1 : 0, " ", $d->dirname() =~ m{/(fooD)} ? $1 : $d->dirname(), " ", -d $d->dirname() ? 1 : 0, " ", -d $e->dirname() ? 1 : 0);
+    say(substr($n, -2), " ", -e $n ? 1 : 0, " ", $d->dirname() =~ m{/(fooD)} ? $1 : $d->dirname(), " ", -d $d->dirname() ? 1 : 0, " ", -d $e->dirname() ? 1 : 0, " ", tmp_names());
     return 0;
 }

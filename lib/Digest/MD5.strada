@@ -81,6 +81,11 @@ convention of NOT including trailing "==" padding.
     my str $b64 = Digest::MD5::md5_base64("test");
     # "CY9rzUYh03PK3k6DJie09g"
 
+=head2 Digest::MD5->new()
+
+An object: C<add(DATA, ...)>, C<addfile(HANDLE)>, C<digest>, C<hexdigest>,
+C<b64digest> (these three empty the object), C<reset>, C<clone>.
+
 =head1 EXAMPLE
 
     use lib "lib";
@@ -461,3 +466,37 @@ func md5_base64(array @parts) str {
     }
     return $result;
 }
+
+# Objects: Digest::MD5->new(). The object keeps the data until the digest is
+# asked for.
+func new(scalar $class) scalar {
+    if (ref($class) ne "") {
+        $class->{"buf"} = "";
+        return $class;
+    }
+    return bless({ "buf" => "" }, $class);
+}
+
+func add(scalar $self, scalar ...@parts) scalar {
+    foreach my $p (@parts) {
+        $self->{"buf"} .= $p;
+    }
+    return $self;
+}
+
+func addfile(scalar $self, scalar $fh) scalar {
+    while (1) {
+        my scalar $chunk = core::fread($fh, 65536);
+        if (!defined($chunk) || core::byte_length($chunk) == 0) {
+            last;
+        }
+        $self->{"buf"} .= $chunk;
+    }
+    return $self;
+}
+
+func digest(scalar $self) str { my str $d = md5($self->{"buf"}); $self->{"buf"} = ""; return $d; }
+func hexdigest(scalar $self) str { my str $d = md5_hex($self->{"buf"}); $self->{"buf"} = ""; return $d; }
+func b64digest(scalar $self) str { my str $d = md5_base64($self->{"buf"}); $self->{"buf"} = ""; return $d; }
+func reset(scalar $self) scalar { $self->{"buf"} = ""; return $self; }
+func clone(scalar $self) scalar { return bless({ "buf" => $self->{"buf"} }, ref($self)); }

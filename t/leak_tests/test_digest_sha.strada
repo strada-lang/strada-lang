@@ -81,6 +81,18 @@ func main() int {
     }
     say("    PASS");
 
+    my int $j = 0;
+    while ($j < 50) {
+        my scalar $o = Digest::SHA->new($j % 2 == 0 ? 512 : 224);
+        $o->add("part", $j)->add("x" x 200);
+        my scalar $c = $o->clone();
+        if ($o->hexdigest() ne $c->hexdigest() || length($o->b64digest()) == 0) {
+            say("    FAIL: objects");
+            return 1;
+        }
+        $j++;
+    }
+
     say("All Digest::SHA tests passed!");
     return 0;
 }

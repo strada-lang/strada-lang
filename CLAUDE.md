@@ -6001,6 +6001,18 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     and `substr` count bytes): `strada_ord_sv`. Test `ord_of_a_byte_string`.
   - `\(my $x = V)`, `\($h{k} = V)` refer to the variable or element, not to a copy
     (`parse_primary_backslash`). Test `ref_of_an_assignment`.
+  - `\$h{k}` / `\$a[i]` refer to the element in programs that use `tie` too (they
+    were copies there, on both backends); of a tied container it is a reference
+    to what FETCH gives. Test `elem_ref_in_a_tie_program`.
+    Known: a WEAKENED element reference goes undef compiled when the element is
+    assigned (Perl, the VM: it follows).
+  - VM: an uncaught exception object is printed through its `""` overload
+    (`vm_uncaught_text`). Test `uncaught_object_text`. `File::Temp::tmpnam`.
+  - `Digest::SHA` has SHA-224 / 384 / 512, the `_base64` forms and Perl's objects
+    (`Digest::SHA->new(256)->add(...)->hexdigest`), `Digest::MD5` the objects, and
+    `Digest->new("SHA-256")` picks one by name. The package was `Digest_SHA` (the
+    C names are the same). Kept: `hmac_sha256(KEY, DATA)`, Perl has the data
+    first. Test `t/perl_modules_test/digest_objects`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

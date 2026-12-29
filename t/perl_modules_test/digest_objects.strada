@@ -1,0 +1,52 @@
+# Digest::SHA, Digest::MD5 and Digest as objects, SHA-224/384/512 and base64.
+# Expected output: Perl 5.38.
+use Digest::SHA; use Digest::MD5; use Digest;
+
+func main() int {
+    my @lens = (0, 1, 3, 55, 56, 63, 64, 111, 112, 127, 128, 129, 1000);
+    for my $n (@lens) {
+        my $d = core::pack("C*", map { ($_ * 7) % 256 } 1 .. $n);
+        print "${n} ", Digest::SHA::sha224_hex($d), " ", Digest::SHA::sha384_hex($d), " ", Digest::SHA::sha512_hex($d), "\n";
+        print Digest::SHA::sha1_base64($d), " ", Digest::SHA::sha224_base64($d), " ", Digest::SHA::sha256_base64($d), " ", Digest::SHA::sha512_base64($d), "\n";
+    }
+    for my $a (1, 224, 256, "SHA-384", "sha512") {
+        my $o = Digest::SHA->new($a);
+        $o->add("ab", "c")->add("d");
+        my $c = $o->clone();
+        print $o->algorithm(), " ", $o->hashsize(), " ", $o->b64digest(), " ", $c->hexdigest(), " ", length($c->digest()), "\n";
+    }
+    print defined(Digest::SHA->new(77)) ? "bad" : "undef", " ", Digest::SHA->new()->algorithm(), "\n";
+    my $f = "/tmp/strada_digest_objects_${core::getpid()}";
+    open(my $w, ">", $f) or P5::die(); print($w, "x" x 100000, "\n"); close($w);
+    print Digest::SHA->new(256)->addfile($f)->hexdigest(), "\n";
+    open(my $r, "<", $f) or P5::die(); print Digest::SHA->new(512)->addfile($r)->hexdigest(), "\n"; close($r);
+    open($r, "<", $f) or P5::die(); my $m = Digest::MD5->new(); print $m->addfile($r)->hexdigest(), " ", $m->hexdigest(), "\n"; close($r); P5::unlink($f);
+    $m->add("a", "b"); my $k = $m->clone(); $m->add("c"); print $m->hexdigest(), " ", $k->b64digest(), " ", length($k->digest()), "\n";
+    $m->add("junk"); $m->reset(); print $m->add("abc")->hexdigest(), "\n";
+    for my $n ("MD5", "SHA-1", "SHA-256", "SHA-512") { my $o = Digest->new($n); $o->add("hello"); print "${n} ", $o->hexdigest(), "\n"; }
+    print Digest->new("SHA", 224)->add("hello")->hexdigest(), "\n";
+    return 0;
+}
+
+
+# ---- added by perl2strada: Perl behaviour the program above relies on ----
+
+package P5;
+
+our $on_die;
+
+# "... at FILE line N.", as Perl adds to a message without a line end
+func at_line($text, $c) {
+    if ($text =~ /\n$/) { return $text; }
+    return $text . " at " . $c->{"file"} . " line " . $c->{"line"} . ".\n";
+}
+
+func die {
+    my $c = core::caller(0);
+    if (scalar(@_) == 1 && ref($_[0]) ne "") { die($_[0]); }
+    my $t = P5::at_line(scalar(@_) && join("", @_) ne "" ? join("", @_) : "Died", $c);
+    if ($P5::on_die) { $P5::on_die->($t); }
+    die($t);
+}
+
+func unlink { my $n = 0; foreach my $f (@_) { if (core::unlink($f) == 0) { $n++; } } return $n; }

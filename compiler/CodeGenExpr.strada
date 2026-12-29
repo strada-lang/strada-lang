@@ -8342,7 +8342,7 @@ func gen_expression_ref(scalar $cg, scalar $expr) void {
             gen_lvalue_expr($cg, $expr->{"target"});
             emit($cg, ")");
         }
-    } elsif ($ref_type eq "$" && ($cg->{"uses_tie"} + 0) == 0 && elem_ref_node_kind($expr->{"target"}) > 0) {
+    } elsif ($ref_type eq "$" && elem_ref_node_kind($expr->{"target"}) > 0) {
         gen_elem_ref($cg, $expr->{"target"});
     } else {
         # \[...], \{...}, \\X, \func: a reference to a reference (ref() is

@@ -1,0 +1,11 @@
+# EXPECT-STDERR: boo it
+# An uncaught exception object with a "" overload: the VM printed its address
+# (E=HASH(0x...)).
+package E;
+use overload '""' => "text", "fallback" => 1;
+func text($s, $o, $w) { return "boo " . $s->{"m"}; }
+package main;
+func main() int {
+    die(bless({ "m" => "it" }, "E"));
+    return 0;
+}

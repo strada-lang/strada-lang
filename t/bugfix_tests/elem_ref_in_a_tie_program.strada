@@ -1,0 +1,39 @@
+# EXPECT: 5 new z zy 1 q | 7 8 9 | K k
+# In a program that uses tie anywhere, \$h{k} and \$a[i] referred to a copy:
+# a store through the reference did not reach the element.
+package K;
+func TIEHASH($c) { return bless({ "n" => 0 }, $c); }
+func FETCH($s, $k) { return uc($k); }
+func STORE($s, $k, $v) { $s->{"n"}++; }
+package A;
+func TIEARRAY($c) { return bless({}, $c); }
+func FETCH($s, $i) { return $i + 7; }
+func FETCHSIZE($s) { return 3; }
+package main;
+func rd($buf, $x) { ${$buf} = $x; return 1; }
+func main() int {
+    my %t; tie(%t, "K");
+    my @ta; tie(@ta, "A");
+    my $s = { "t" => "" };
+    my @o;
+    rd(\$s->{"t"}, "12345");
+    push(@o, length($s->{"t"}));
+    my @a = ("");
+    rd(\$a[0], "new");
+    push(@o, $a[0]);
+    my $r = \$a[0];
+    $$r = "z";
+    push(@o, "" . $a[0]);
+    $$r .= "y";
+    push(@o, "" . $a[0]);
+    my %h;
+    my $q = \$h{"x"}{"y"};
+    push(@o, scalar(keys(%{$h{"x"}})));
+    $$q = "q";
+    push(@o, $h{"x"}{"y"});
+    push(@o, "|", ${\$ta[0]}, ${\$ta[1]}, ${\$ta[-1]}, "|", ${\$t{"k"}});
+    my $k = \$t{"k"};
+    push(@o, lc($$k));
+    say(join(" ", @o));
+    return 0;
+}

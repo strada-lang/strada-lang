@@ -1,0 +1,31 @@
+package Digest;
+version "1.0.0";
+
+# Digest - one constructor for the digest modules, as Perl's Digest.
+#
+#   use Digest;
+#   my $d = Digest->new("SHA-256");
+#   $d->add("data");
+#   say($d->hexdigest());
+#
+# Names: "MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512",
+# "SHA3-224" to "SHA3-512", "CRC-16", "CRC-32", "CRC-CCITT", and
+# Digest->new("SHA", 256) as in Perl. Another name dies: Perl would look for a
+# module Digest::NAME.
+
+use Digest::MD5 ();
+use Digest::SHA ();
+use Digest::SHA3 ();
+use Digest::CRC ();
+
+func new(scalar $class, str $name, scalar ...@args) scalar {
+    if ($name eq "MD5") { return Digest::MD5->new(); }
+    if ($name eq "SHA") { return Digest::SHA->new(...@args); }
+    if ($name eq "SHA3") { return Digest::SHA3->new(...@args); }
+    if ($name =~ /^SHA-(1|224|256|384|512)$/) { return Digest::SHA->new($1); }
+    if ($name =~ /^SHA3-(224|256|384|512)$/) { return Digest::SHA3->new($1); }
+    if ($name eq "CRC-16") { return Digest::CRC->new("type" => "crc16"); }
+    if ($name eq "CRC-32") { return Digest::CRC->new("type" => "crc32"); }
+    if ($name eq "CRC-CCITT") { return Digest::CRC->new("type" => "crcccitt"); }
+    die("Digest: unknown algorithm '" . $name . "'\n");
+}
