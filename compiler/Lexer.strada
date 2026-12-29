@@ -4774,6 +4774,14 @@ func lex_next_token(scalar $lexer) scalar {
         $lexer->{"after_value"} = 0;
         $lexer->{"expect_regex"} = 1;
     }
+    if ($code == 'm' && $saved_after_arrow == 0 && $saved_after_sigil == 0 && "" . $lexer->{"prev_tt"} eq "RBRACE") {
+        # } m{a} and ...;   and   map { ... } m/a/g
+        my int $mb = char_at($lexer->{"source"}, $lexer->{"pos"} + 1);
+        if ($mb == '{' || $mb == '/') {
+            $lexer->{"after_value"} = 0;
+            $lexer->{"expect_regex"} = 1;
+        }
+    }
     if ($lexer->{"expect_regex"} == 1 && $saved_after_arrow == 0 && $saved_after_sigil == 0 && $lexer->{"after_value"} == 0) {
         if ($code == '/') {
             $lexer->{"expect_regex"} = 0;
@@ -4873,6 +4881,20 @@ func lex_next_token(scalar $lexer) scalar {
     # Identifiers and keywords
     if (($code >= 'a' && $code <= 'z') || ($code >= 'A' && $code <= 'Z') || $code == '_') {
         return lex_next_token_ident_start($lexer, $token_line, $saved_after_member_arrow, $saved_after_arrow, $saved_after_sigil);
+    }
+
+    # $1.$2: the number of a capture is digits only ("1." is no number here)
+    if ($saved_after_sigil == 1 && $code >= '0' && $code <= '9') {
+        my scalar $dsb = sb_new();
+        while (lex_at_end($lexer) == 0 && lex_current_code($lexer) >= '0' && lex_current_code($lexer) <= '9') {
+            sb_append($dsb, chr(lex_current_code($lexer)));
+            lex_advance($lexer);
+        }
+        my hash %dtok = ();
+        $dtok{"type"} = "INT_LITERAL";
+        $dtok{"value"} = sb_to_string($dsb);
+        $dtok{"line"} = $token_line;
+        return \%dtok;
     }
 
     # Numbers; `.5` where an operand is wanted

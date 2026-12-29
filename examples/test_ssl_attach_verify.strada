@@ -12,7 +12,7 @@ func ok(int $c, str $m) void {
 func main() int {
     ssl::init();
     # A real fd to wrap (attach_fd does no handshake, so a listening socket fd works).
-    my scalar $srv = core::socket_server(38947);
+    my scalar $srv = core::socket_server(38961);
     if (!defined($srv)) { say("FAIL: could not create test socket"); return 1; }
     my int $fd = core::socket_fd($srv);
     ok($fd >= 0, "got a valid fd to wrap");

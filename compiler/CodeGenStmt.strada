@@ -1902,12 +1902,18 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
         emit($cg, "strada_cleanup_push(" . $ds_src . ");\n");
     }
 
-    # Assign each variable
+    # Assign each variable. The first array or hash takes every value that is
+    # left; the variables behind it get nothing (Perl).
+    my int $ds_from = 0;
+    my int $ds_taken = 0;
     my int $i = 0;
     while ($i < $var_count) {
         my scalar $var = $vars->[$i];
         my str $name = escape_c_keyword($var->{"name"});
         my str $var_sigil = "" . $var->{"sigil"};
+        $ds_from = $i;
+        if ($ds_taken == 1) { $ds_from = 1073741824; }
+        if ($var_sigil eq "@" || $var_sigil eq "%") { $ds_taken = 1; }
         my str $ds_our_key = "";
         if ($is_decl == 0) {
             my scalar $ds_our = $cg->{"our_vars"};
@@ -1917,7 +1923,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
         # Hash or array slurp: build into a fresh container first so self-referential
         # RHS expressions stay safe, handle binary keys via strada_hv_store_sv, and
         # assign via strada_global_set_cstr when targeting an `our` global.
-        if (($var_sigil eq "%" && $i == $var_count - 1) || $var_sigil eq "@") {
+        if ($var_sigil eq "%" || $var_sigil eq "@") {
             emit_indent($cg);
             emit($cg, "{\n");
             indent($cg);
@@ -1937,7 +1943,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
             emit($cg, "int __ds_len = __ds_arr ? strada_array_length(__ds_arr) : 0;\n");
             if ($var_sigil eq "%") {
                 emit_indent($cg);
-                emit($cg, "for (int __ds_j = " . $i . "; __ds_j < __ds_len; __ds_j += 2) {\n");
+                emit($cg, "for (int __ds_j = " . $ds_from . "; __ds_j < __ds_len; __ds_j += 2) {\n");
                 emit_indent($cg);
                 emit($cg, "  StradaValue *__ds_k = strada_array_get(__ds_arr, __ds_j);\n");
                 emit_indent($cg);
@@ -1948,7 +1954,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
                 emit($cg, "}\n");
             } else {
                 emit_indent($cg);
-                emit($cg, "for (int __ds_j = " . $i . "; __ds_j < __ds_len; __ds_j++)\n");
+                emit($cg, "for (int __ds_j = " . $ds_from . "; __ds_j < __ds_len; __ds_j++)\n");
                 emit_indent($cg);
                 emit($cg, "  strada_array_push_take(strada_deref_array(__ds_slurp), strada_array_get_safe(" . $ds_src . ", __ds_j));\n");
             }
@@ -1978,7 +1984,7 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
                 if (length("" . $cg->{"int_vars"}->{$name}) > 0) { $ds_is_int = 1; }
                 elsif (length("" . $cg->{"num_vars"}->{$name}) > 0) { $ds_is_num = 1; }
             }
-            my str $ds_el_expr = "strada_array_get_safe(" . $ds_src . ", " . $i . ")";
+            my str $ds_el_expr = "strada_array_get_safe(" . $ds_src . ", " . $ds_from . ")";
             if ($ds_is_int == 1) {
                 $ds_el_expr = "({ StradaValue *__ds_el = " . $ds_el_expr . "; StradaValue *__ds_ci = strada_new_int(strada_to_int(__ds_el)); strada_decref(__ds_el); __ds_ci; })";
             } elsif ($ds_is_num == 1) {
@@ -8103,11 +8109,8 @@ func gen_program(scalar $cg, scalar $program) void {
     # Closures written inside BEGIN / END blocks: their bodies were collected
     # after the definitions above went out, and were never emitted (the
     # program did not link: "undefined reference to __anon_func_N").
-    my str $anon_late = "" . $cg->{"anon_func_defs"};
-    if (length($anon_late) > $anon_emitted_len) {
-        emit($cg, "\n/* Anonymous functions of BEGIN and END blocks */\n");
-        emit($cg, substr($anon_late, $anon_emitted_len, length($anon_late) - $anon_emitted_len));
-    }
+    $cg->{"anon_emitted"} = $anon_emitted_len;
+    emit_late_anon_funcs($cg, "BEGIN and END blocks");
 
     # Save funcs content and start fresh for remaining code
     $cg->{"funcs_content"} = sb_to_string($cg->{"output_sb"});
@@ -8206,6 +8209,7 @@ func gen_program(scalar $cg, scalar $program) void {
     if ($has_main_fn == 0) {
         gen_archive_keep($cg, $program);
         gen_global_constructor($cg);
+        emit_late_anon_funcs($cg, "file-level initializers");
     }
 }
 
@@ -8983,6 +8987,17 @@ func gen_export_attrd(scalar $cg, scalar $program, str $if_target) void {
         if (($program->{"hold_state"}->{"attrd"} + 0) == 1 && ($cg->{"tu_has_main"} + 0) != 1 && ($cg->{"module_only_mode"} + 0) != 1) { $gea_hit = 1; }
     }
     if ($gea_hit == 1) { emit($cg, "attrd:1\\n"); }
+}
+
+# Anonymous functions generated since the last time they were emitted.
+func emit_late_anon_funcs(scalar $cg, str $where) void {
+    my str $la_all = "" . $cg->{"anon_func_defs"};
+    my int $la_done = $cg->{"anon_emitted"} + 0;
+    if (length($la_all) > $la_done) {
+        emit($cg, "\n/* Anonymous functions of " . $where . " */\n");
+        emit($cg, substr($la_all, $la_done, length($la_all) - $la_done));
+        $cg->{"anon_emitted"} = length($la_all);
+    }
 }
 
 # Generate global variable initialization constructor for shared libraries

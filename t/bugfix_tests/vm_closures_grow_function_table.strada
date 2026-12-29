@@ -1,0 +1,273 @@
+# EXPECT: 260 ok
+# VM: a call keeps its callee while its arguments are compiled; a closure there
+# can move the table of functions (it was read after that: a list argument
+# behind the closure arrived as one value). Generated: enough closures to pass
+# several table sizes inside a call.
+func lst(@x) { return @x; }
+func one($x) { return $x; }
+func opt($a, $b = 7) { return $a + $b; }
+func main() int {
+    my %h = ("a" => 1, "b" => 2); my $n = 0; my $bad = 0;
+    $n++; if (scalar(my @r0 = lst((func { return 0; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 0; })->()) != 7) { $bad++; }
+    $n++; if (scalar(my @r1 = lst((func { return 1; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 1; })->()) != 8) { $bad++; }
+    $n++; if (scalar(my @r2 = lst((func { return 2; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 2; })->()) != 9) { $bad++; }
+    $n++; if (scalar(my @r3 = lst((func { return 3; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 3; })->()) != 10) { $bad++; }
+    $n++; if (scalar(my @r4 = lst((func { return 4; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 4; })->()) != 11) { $bad++; }
+    $n++; if (scalar(my @r5 = lst((func { return 5; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 5; })->()) != 12) { $bad++; }
+    $n++; if (scalar(my @r6 = lst((func { return 6; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 6; })->()) != 13) { $bad++; }
+    $n++; if (scalar(my @r7 = lst((func { return 7; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 7; })->()) != 14) { $bad++; }
+    $n++; if (scalar(my @r8 = lst((func { return 8; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 8; })->()) != 15) { $bad++; }
+    $n++; if (scalar(my @r9 = lst((func { return 9; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 9; })->()) != 16) { $bad++; }
+    $n++; if (scalar(my @r10 = lst((func { return 10; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 10; })->()) != 17) { $bad++; }
+    $n++; if (scalar(my @r11 = lst((func { return 11; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 11; })->()) != 18) { $bad++; }
+    $n++; if (scalar(my @r12 = lst((func { return 12; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 12; })->()) != 19) { $bad++; }
+    $n++; if (scalar(my @r13 = lst((func { return 13; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 13; })->()) != 20) { $bad++; }
+    $n++; if (scalar(my @r14 = lst((func { return 14; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 14; })->()) != 21) { $bad++; }
+    $n++; if (scalar(my @r15 = lst((func { return 15; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 15; })->()) != 22) { $bad++; }
+    $n++; if (scalar(my @r16 = lst((func { return 16; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 16; })->()) != 23) { $bad++; }
+    $n++; if (scalar(my @r17 = lst((func { return 17; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 17; })->()) != 24) { $bad++; }
+    $n++; if (scalar(my @r18 = lst((func { return 18; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 18; })->()) != 25) { $bad++; }
+    $n++; if (scalar(my @r19 = lst((func { return 19; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 19; })->()) != 26) { $bad++; }
+    $n++; if (scalar(my @r20 = lst((func { return 20; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 20; })->()) != 27) { $bad++; }
+    $n++; if (scalar(my @r21 = lst((func { return 21; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 21; })->()) != 28) { $bad++; }
+    $n++; if (scalar(my @r22 = lst((func { return 22; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 22; })->()) != 29) { $bad++; }
+    $n++; if (scalar(my @r23 = lst((func { return 23; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 23; })->()) != 30) { $bad++; }
+    $n++; if (scalar(my @r24 = lst((func { return 24; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 24; })->()) != 31) { $bad++; }
+    $n++; if (scalar(my @r25 = lst((func { return 25; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 25; })->()) != 32) { $bad++; }
+    $n++; if (scalar(my @r26 = lst((func { return 26; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 26; })->()) != 33) { $bad++; }
+    $n++; if (scalar(my @r27 = lst((func { return 27; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 27; })->()) != 34) { $bad++; }
+    $n++; if (scalar(my @r28 = lst((func { return 28; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 28; })->()) != 35) { $bad++; }
+    $n++; if (scalar(my @r29 = lst((func { return 29; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 29; })->()) != 36) { $bad++; }
+    $n++; if (scalar(my @r30 = lst((func { return 30; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 30; })->()) != 37) { $bad++; }
+    $n++; if (scalar(my @r31 = lst((func { return 31; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 31; })->()) != 38) { $bad++; }
+    $n++; if (scalar(my @r32 = lst((func { return 32; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 32; })->()) != 39) { $bad++; }
+    $n++; if (scalar(my @r33 = lst((func { return 33; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 33; })->()) != 40) { $bad++; }
+    $n++; if (scalar(my @r34 = lst((func { return 34; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 34; })->()) != 41) { $bad++; }
+    $n++; if (scalar(my @r35 = lst((func { return 35; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 35; })->()) != 42) { $bad++; }
+    $n++; if (scalar(my @r36 = lst((func { return 36; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 36; })->()) != 43) { $bad++; }
+    $n++; if (scalar(my @r37 = lst((func { return 37; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 37; })->()) != 44) { $bad++; }
+    $n++; if (scalar(my @r38 = lst((func { return 38; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 38; })->()) != 45) { $bad++; }
+    $n++; if (scalar(my @r39 = lst((func { return 39; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 39; })->()) != 46) { $bad++; }
+    $n++; if (scalar(my @r40 = lst((func { return 40; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 40; })->()) != 47) { $bad++; }
+    $n++; if (scalar(my @r41 = lst((func { return 41; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 41; })->()) != 48) { $bad++; }
+    $n++; if (scalar(my @r42 = lst((func { return 42; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 42; })->()) != 49) { $bad++; }
+    $n++; if (scalar(my @r43 = lst((func { return 43; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 43; })->()) != 50) { $bad++; }
+    $n++; if (scalar(my @r44 = lst((func { return 44; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 44; })->()) != 51) { $bad++; }
+    $n++; if (scalar(my @r45 = lst((func { return 45; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 45; })->()) != 52) { $bad++; }
+    $n++; if (scalar(my @r46 = lst((func { return 46; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 46; })->()) != 53) { $bad++; }
+    $n++; if (scalar(my @r47 = lst((func { return 47; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 47; })->()) != 54) { $bad++; }
+    $n++; if (scalar(my @r48 = lst((func { return 48; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 48; })->()) != 55) { $bad++; }
+    $n++; if (scalar(my @r49 = lst((func { return 49; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 49; })->()) != 56) { $bad++; }
+    $n++; if (scalar(my @r50 = lst((func { return 50; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 50; })->()) != 57) { $bad++; }
+    $n++; if (scalar(my @r51 = lst((func { return 51; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 51; })->()) != 58) { $bad++; }
+    $n++; if (scalar(my @r52 = lst((func { return 52; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 52; })->()) != 59) { $bad++; }
+    $n++; if (scalar(my @r53 = lst((func { return 53; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 53; })->()) != 60) { $bad++; }
+    $n++; if (scalar(my @r54 = lst((func { return 54; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 54; })->()) != 61) { $bad++; }
+    $n++; if (scalar(my @r55 = lst((func { return 55; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 55; })->()) != 62) { $bad++; }
+    $n++; if (scalar(my @r56 = lst((func { return 56; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 56; })->()) != 63) { $bad++; }
+    $n++; if (scalar(my @r57 = lst((func { return 57; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 57; })->()) != 64) { $bad++; }
+    $n++; if (scalar(my @r58 = lst((func { return 58; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 58; })->()) != 65) { $bad++; }
+    $n++; if (scalar(my @r59 = lst((func { return 59; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 59; })->()) != 66) { $bad++; }
+    $n++; if (scalar(my @r60 = lst((func { return 60; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 60; })->()) != 67) { $bad++; }
+    $n++; if (scalar(my @r61 = lst((func { return 61; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 61; })->()) != 68) { $bad++; }
+    $n++; if (scalar(my @r62 = lst((func { return 62; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 62; })->()) != 69) { $bad++; }
+    $n++; if (scalar(my @r63 = lst((func { return 63; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 63; })->()) != 70) { $bad++; }
+    $n++; if (scalar(my @r64 = lst((func { return 64; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 64; })->()) != 71) { $bad++; }
+    $n++; if (scalar(my @r65 = lst((func { return 65; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 65; })->()) != 72) { $bad++; }
+    $n++; if (scalar(my @r66 = lst((func { return 66; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 66; })->()) != 73) { $bad++; }
+    $n++; if (scalar(my @r67 = lst((func { return 67; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 67; })->()) != 74) { $bad++; }
+    $n++; if (scalar(my @r68 = lst((func { return 68; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 68; })->()) != 75) { $bad++; }
+    $n++; if (scalar(my @r69 = lst((func { return 69; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 69; })->()) != 76) { $bad++; }
+    $n++; if (scalar(my @r70 = lst((func { return 70; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 70; })->()) != 77) { $bad++; }
+    $n++; if (scalar(my @r71 = lst((func { return 71; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 71; })->()) != 78) { $bad++; }
+    $n++; if (scalar(my @r72 = lst((func { return 72; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 72; })->()) != 79) { $bad++; }
+    $n++; if (scalar(my @r73 = lst((func { return 73; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 73; })->()) != 80) { $bad++; }
+    $n++; if (scalar(my @r74 = lst((func { return 74; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 74; })->()) != 81) { $bad++; }
+    $n++; if (scalar(my @r75 = lst((func { return 75; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 75; })->()) != 82) { $bad++; }
+    $n++; if (scalar(my @r76 = lst((func { return 76; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 76; })->()) != 83) { $bad++; }
+    $n++; if (scalar(my @r77 = lst((func { return 77; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 77; })->()) != 84) { $bad++; }
+    $n++; if (scalar(my @r78 = lst((func { return 78; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 78; })->()) != 85) { $bad++; }
+    $n++; if (scalar(my @r79 = lst((func { return 79; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 79; })->()) != 86) { $bad++; }
+    $n++; if (scalar(my @r80 = lst((func { return 80; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 80; })->()) != 87) { $bad++; }
+    $n++; if (scalar(my @r81 = lst((func { return 81; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 81; })->()) != 88) { $bad++; }
+    $n++; if (scalar(my @r82 = lst((func { return 82; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 82; })->()) != 89) { $bad++; }
+    $n++; if (scalar(my @r83 = lst((func { return 83; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 83; })->()) != 90) { $bad++; }
+    $n++; if (scalar(my @r84 = lst((func { return 84; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 84; })->()) != 91) { $bad++; }
+    $n++; if (scalar(my @r85 = lst((func { return 85; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 85; })->()) != 92) { $bad++; }
+    $n++; if (scalar(my @r86 = lst((func { return 86; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 86; })->()) != 93) { $bad++; }
+    $n++; if (scalar(my @r87 = lst((func { return 87; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 87; })->()) != 94) { $bad++; }
+    $n++; if (scalar(my @r88 = lst((func { return 88; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 88; })->()) != 95) { $bad++; }
+    $n++; if (scalar(my @r89 = lst((func { return 89; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 89; })->()) != 96) { $bad++; }
+    $n++; if (scalar(my @r90 = lst((func { return 90; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 90; })->()) != 97) { $bad++; }
+    $n++; if (scalar(my @r91 = lst((func { return 91; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 91; })->()) != 98) { $bad++; }
+    $n++; if (scalar(my @r92 = lst((func { return 92; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 92; })->()) != 99) { $bad++; }
+    $n++; if (scalar(my @r93 = lst((func { return 93; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 93; })->()) != 100) { $bad++; }
+    $n++; if (scalar(my @r94 = lst((func { return 94; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 94; })->()) != 101) { $bad++; }
+    $n++; if (scalar(my @r95 = lst((func { return 95; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 95; })->()) != 102) { $bad++; }
+    $n++; if (scalar(my @r96 = lst((func { return 96; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 96; })->()) != 103) { $bad++; }
+    $n++; if (scalar(my @r97 = lst((func { return 97; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 97; })->()) != 104) { $bad++; }
+    $n++; if (scalar(my @r98 = lst((func { return 98; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 98; })->()) != 105) { $bad++; }
+    $n++; if (scalar(my @r99 = lst((func { return 99; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 99; })->()) != 106) { $bad++; }
+    $n++; if (scalar(my @r100 = lst((func { return 100; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 100; })->()) != 107) { $bad++; }
+    $n++; if (scalar(my @r101 = lst((func { return 101; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 101; })->()) != 108) { $bad++; }
+    $n++; if (scalar(my @r102 = lst((func { return 102; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 102; })->()) != 109) { $bad++; }
+    $n++; if (scalar(my @r103 = lst((func { return 103; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 103; })->()) != 110) { $bad++; }
+    $n++; if (scalar(my @r104 = lst((func { return 104; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 104; })->()) != 111) { $bad++; }
+    $n++; if (scalar(my @r105 = lst((func { return 105; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 105; })->()) != 112) { $bad++; }
+    $n++; if (scalar(my @r106 = lst((func { return 106; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 106; })->()) != 113) { $bad++; }
+    $n++; if (scalar(my @r107 = lst((func { return 107; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 107; })->()) != 114) { $bad++; }
+    $n++; if (scalar(my @r108 = lst((func { return 108; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 108; })->()) != 115) { $bad++; }
+    $n++; if (scalar(my @r109 = lst((func { return 109; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 109; })->()) != 116) { $bad++; }
+    $n++; if (scalar(my @r110 = lst((func { return 110; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 110; })->()) != 117) { $bad++; }
+    $n++; if (scalar(my @r111 = lst((func { return 111; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 111; })->()) != 118) { $bad++; }
+    $n++; if (scalar(my @r112 = lst((func { return 112; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 112; })->()) != 119) { $bad++; }
+    $n++; if (scalar(my @r113 = lst((func { return 113; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 113; })->()) != 120) { $bad++; }
+    $n++; if (scalar(my @r114 = lst((func { return 114; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 114; })->()) != 121) { $bad++; }
+    $n++; if (scalar(my @r115 = lst((func { return 115; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 115; })->()) != 122) { $bad++; }
+    $n++; if (scalar(my @r116 = lst((func { return 116; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 116; })->()) != 123) { $bad++; }
+    $n++; if (scalar(my @r117 = lst((func { return 117; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 117; })->()) != 124) { $bad++; }
+    $n++; if (scalar(my @r118 = lst((func { return 118; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 118; })->()) != 125) { $bad++; }
+    $n++; if (scalar(my @r119 = lst((func { return 119; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 119; })->()) != 126) { $bad++; }
+    $n++; if (scalar(my @r120 = lst((func { return 120; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 120; })->()) != 127) { $bad++; }
+    $n++; if (scalar(my @r121 = lst((func { return 121; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 121; })->()) != 128) { $bad++; }
+    $n++; if (scalar(my @r122 = lst((func { return 122; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 122; })->()) != 129) { $bad++; }
+    $n++; if (scalar(my @r123 = lst((func { return 123; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 123; })->()) != 130) { $bad++; }
+    $n++; if (scalar(my @r124 = lst((func { return 124; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 124; })->()) != 131) { $bad++; }
+    $n++; if (scalar(my @r125 = lst((func { return 125; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 125; })->()) != 132) { $bad++; }
+    $n++; if (scalar(my @r126 = lst((func { return 126; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 126; })->()) != 133) { $bad++; }
+    $n++; if (scalar(my @r127 = lst((func { return 127; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 127; })->()) != 134) { $bad++; }
+    $n++; if (scalar(my @r128 = lst((func { return 128; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 128; })->()) != 135) { $bad++; }
+    $n++; if (scalar(my @r129 = lst((func { return 129; })->(), @h{"a", "b"}, (func ($q) { return $q; })->(5))) != 4) { $bad++; }
+    $n++; if (opt((func { return 129; })->()) != 136) { $bad++; }
+    say($n . ($bad ? " bad " . $bad : " ok"));
+    return 0;
+}

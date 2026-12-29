@@ -1,0 +1,18 @@
+# EXPECT: 5 0 98 | 3 abc 3 de. | 3 undef
+# core::fgets() dropped what followed a NUL byte on a line.
+func main() int {
+    my $p = "/tmp/strada_fgets_nul_" . core::getpid();
+    core::spew($p, "a\0bc\n" . "abcde\n" . "end");
+    my $f = core::open($p, "r");
+    my $l = core::fgets($f, 100);
+    my $o = length($l) . " " . ord(substr($l, 1, 1)) . " " . ord(substr($l, 2, 1));
+    my $a = core::fgets($f, 4);
+    my $b = core::fgets($f, 100);
+    $o .= " | " . length($a) . " " . $a . " " . length($b) . " " . substr($b, 0, 2) . ".";
+    $a = core::fgets($f, 100);
+    $b = core::fgets($f, 100);
+    say($o . " | " . length($a) . " " . (defined($b) ? "more" : "undef"));
+    core::close($f);
+    core::unlink($p);
+    return 0;
+}

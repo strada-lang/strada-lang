@@ -344,7 +344,7 @@ module.exports = grammar({
     ),
 
     for_statement: $ => seq(
-      'for', '(',
+      choice('for', 'foreach'), '(',
       choice($.variable_declaration, seq(optional($._expression), ';')),
       optional($._expression), ';',
       optional($._expression_list),

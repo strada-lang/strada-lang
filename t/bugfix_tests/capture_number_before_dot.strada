@@ -1,0 +1,9 @@
+# EXPECT: ab|a-b|b5|1.5|a.b
+# `$1.$2` was a syntax error: "1." was read as a number.
+func main() int {
+    "ab" =~ /(a)(b)/;
+    say($1.$2 . "|" . $1."-".$2 . "|" . $2.5 . "|" . 1.5 . "|" . $1.'.'.$2);
+    my $p = $0."x";
+    if (length($p) != length($0) + 1) { say("program name"); }
+    return 0;
+}

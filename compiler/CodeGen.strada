@@ -4435,6 +4435,26 @@ func hold_in_key(scalar $cg, scalar $n) int {
     return 0;
 }
 
+# The value of `CONT[SUB] = VALUE`: 1 a variable, an element or a constant,
+# 2 a `.` chain of nothing else (an interpolated string too). Perl reads the
+# variables of both when the store runs, after SUB; 0 is any other value, which
+# is computed before SUB. vm_asg_value_late in vm_compiler.c: change both.
+func asg_value_late(scalar $cg, scalar $v, int $depth) int {
+    if (!$v || reftype($v) ne "HASH" || $depth > 60) { return 0; }
+    my int $t = $v->{"type"} + 0;
+    if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_STR_LITERAL()) { return 1; }
+    if ($t == NODE_BINARY_OP() && "" . $v->{"op"} eq ".") {
+        # "$x" alone is the text of $x, computed
+        if ($depth == 0 && $v->{"left"}->{"type"} == NODE_STR_LITERAL() && "" . $v->{"left"}->{"value"} eq "") { return 0; }
+        if (asg_value_late($cg, $v->{"left"}, $depth + 1) == 0) { return 0; }
+        if (asg_value_late($cg, $v->{"right"}, $depth + 1) == 0) { return 0; }
+        return 2;
+    }
+    # ($y[f()]: f runs before SUB)
+    if (ord_is_late_form($cg, $v) == 0 || bx_has_effect($v, 0) == 1) { return 0; }
+    return 1;
+}
+
 func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) int {
     if ($expr->{"pre_busy"}) { return 0; }
     if ($cg->{"in_extern"}) { return 0; }
@@ -4474,7 +4494,16 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     # only when both have effects (`$b[$n++] = substr($s, $n, 1)`,
     # `$h{next()} = next()`); the value is then evaluated first, into a C
     # temporary. Everything else is generated as before.
-    if ($pre_v == 0 && $val && reftype($val) eq "HASH" && $key && reftype($key) eq "HASH"
+    # A value that does nothing itself is still computed before a subscript
+    # that does (`$a[$i++] = $i + 1`); see asg_value_late for the others.
+    my int $k_eff = bx_has_effect($key, 0);
+    my int $c_eff = bx_has_effect($cont, 0);
+    my int $v_late = 0;
+    if ($k_eff == 1 || $c_eff == 1) {
+        $v_late = asg_value_late($cg, $val, 0);
+        if ($v_late == 0) { $pre_v = 1; }
+    }
+    if ($pre_v == 0 && $v_late == 0 && $val && reftype($val) eq "HASH" && $key && reftype($key) eq "HASH"
         && hca_rhs_pure($cg, $val, 0) == 0) {
         # (or when the right side can change what the subscript reads)
         if (hca_rhs_pure($cg, $key, 0) == 0 || hold_in_key($cg, $key) == 1) { $pre_v = 1; }
@@ -4494,7 +4523,11 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
         $chain_c = 1;
         $pre_k = 1;
     }
-    if ($pre_v == 0 && $pre_k == 0) { return 0; }
+    if ($v_late > 0 && $pre_v == 0) {
+        if ($k_eff == 1) { $pre_k = 1; }
+        if ($c_eff == 1 && autoviv_link_type($cont) == 1 && autoviv_chain_needs_cleanup($cg, $cont) == 0) { $chain_c = 1; }
+    }
+    if ($pre_v == 0 && $pre_k == 0 && $chain_c == 0) { return 0; }
     my int $uid = $cg->{"tmp_counter"} + 0;
     $cg->{"tmp_counter"} = $uid + 1;
     my int $do_push = cleanup_push_useful($cg);

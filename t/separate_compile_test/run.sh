@@ -1346,6 +1346,33 @@ t42_try "import_archive" "$("$STRADA" -O0 -o t42d t42r.strada 2>&1 && ./t42d 2>&
 sed 's/^use Cc;/import_lib "Cc.so";/' t42main.strada > t42l.strada
 t42_try "import_lib" "$("$STRADA" -O0 -o t42e t42l.strada 2>&1 && ./t42e 2>&1)"
 [ $t42_ok -eq 1 ] && pass "qualified constants of a module, wantarray in prebuilt units" || fail "module constants / wantarray" "$t42_why"
+
+# --- T43: closures of a `use`d module outside its functions (BEGIN, END, a
+# file-level initializer) see the module's file-level `my` variables. It was
+# "undefined variable" when compiled from source.
+mkdir -p "$WORK/t43" && cd "$WORK/t43"
+cat > Clo.strada <<'EOT'
+package Clo;
+my $spec = 5;
+my $tab;
+my $init = func { return $spec . "i"; };
+BEGIN { $tab = { "f" => func { return $spec . "b"; } }; }
+END { my $e = func { say("end " . $spec); }; $e->(); }
+func get() { $spec = 6; return $tab->{"f"}->() . $init->(); }
+EOT
+cat > t43main.strada <<'EOT'
+use lib ".";
+use Clo;
+my $spec = "main's";
+func main() int { say(Clo::get() . " " . $spec); return 0; }
+EOT
+t43_ok=1; t43_why=""; want="$(printf "6b6i main's\nend 6")"
+t43_try() { [ "$2" = "$want" ] || { t43_ok=0; t43_why="$t43_why; $1: '$(echo "$2" | head -2)'"; }; }
+t43_try "from source" "$("$STRADA" -O0 -o t43a t43main.strada 2>&1 && ./t43a 2>&1)"
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t43_try "VM" "$("$REPO_DIR/interpreter/strada-interp" t43main.strada 2>&1)"
+"$STRADA" -O0 -M Clo.strada > "$WORK/t43.log" 2>&1
+t43_try "object" "$("$STRADA" -O0 -o t43b t43main.strada 2>&1 && ./t43b 2>&1)"
+[ $t43_ok -eq 1 ] && pass "closures in a module's BEGIN / END / initializers see its variables" || fail "closures outside a module's functions" "$t43_why"
 cd "$WORK/proj"
 
 # --- Summary --------------------------------------------------------------

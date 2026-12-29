@@ -1,0 +1,15 @@
+# EXPECT: y n y (?^i:\Qa+b\E) y n y
+# /\Q.../ without \E was "missing closing parenthesis": the quoting took in
+# the parenthesis Strada adds around a pattern.
+func main() int {
+    my $s = "x-Wc++-compat";
+    my $o = $s =~ /\Q-Wc++-compat/ ? "y" : "n";
+    $o .= $s =~ /^\Q-Wc++/ ? " y" : " n";
+    my $re = qr/\Qa+b/i;
+    $o .= ("xA+Bx" =~ $re ? " y " : " n ") . $re;
+    $o .= "1A+B2" =~ /^\d${re}\d$/ ? " y" : " n";
+    $o .= "aab" =~ $re ? " y" : " n";
+    $o .= "a\\Q" =~ /a\\Q/ ? " y" : " n";
+    say($o);
+    return 0;
+}

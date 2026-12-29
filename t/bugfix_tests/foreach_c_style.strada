@@ -1,0 +1,13 @@
+# EXPECT: 012 | 02 | 2-1-0
+# foreach (INIT; COND; STEP) is the C-style loop, as in Perl.
+func main() int {
+    my $o = "";
+    foreach (my $i = 0; $i < 3; $i++) { $o .= $i; }
+    $o .= " | ";
+    LOOP: foreach (my int $i = 0; $i < 3; $i++) { next LOOP if $i == 1; $o .= $i; }
+    my @l;
+    my $n = 3;
+    foreach (; $n > 0; ) { $n--; push(@l, $n); }
+    say($o . " | " . join("-", @l));
+    return 0;
+}

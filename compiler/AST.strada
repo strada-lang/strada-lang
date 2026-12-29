@@ -747,6 +747,11 @@ func ast_regex_truth(scalar $cond) scalar {
 # Value context: a bare /re/ is a match against $_ (it was the pattern text).
 func ast_regex_value(scalar $cond) scalar {
     if (!$cond) { return $cond; }
+    if ($cond->{"type"} == NODE_TERNARY()) {
+        $cond->{"true_expr"} = ast_regex_value($cond->{"true_expr"});
+        $cond->{"false_expr"} = ast_regex_value($cond->{"false_expr"});
+        return $cond;
+    }
     if ($cond->{"type"} != NODE_STR_LITERAL()) { return $cond; }
     if (!$cond->{"is_regex"}) { return $cond; }
     my scalar $topic = ast_new_variable("_", "$");
@@ -1855,6 +1860,7 @@ func ast_new_foreach_stmt(scalar $var_decl, str $var_name, scalar $array_expr, s
     my scalar $node = ast_new_node(NODE_FOREACH_STMT());
     $node->{"var_decl"} = $var_decl;      # Variable declaration node (or undef if using existing var)
     $node->{"var_name"} = $var_name;      # Variable name (for existing var case)
+    $array_expr = ast_regex_value($array_expr);   # foreach (/(\w)/g): a match on $_
     # A single literal in the parentheses, `foreach ("a")` / `foreach my $n (7)`,
     # is a one-element list. The parser hands it over as the bare literal (the
     # parentheses are just grouping), and iterating a non-array iterated zero
@@ -2489,6 +2495,13 @@ func ast_add_arg(scalar $call, scalar $arg) void {
         ast_rep_branches($arg);
     }
     $arg = ast_push_value($arg);
+    if ($arg && $arg->{"is_regex"}) {
+        # join(",", /(\w)/g): a match on $_ (split and the others that take a
+        # pattern are not in that list)
+        my int $rx_from = ctx_builtin_list_from("" . $call->{"name"});
+        if ("" . $call->{"name"} eq "scalar") { $rx_from = 0; }
+        if ($rx_from >= 0 && ($call->{"arg_count"} + 0) >= $rx_from) { $arg = ast_regex_value($arg); }
+    }
     if ($arg) {
         my int $la_t = $arg->{"type"};
         if ($la_t == NODE_REGEX_MATCH() || $la_t == NODE_DO_EXPR() || $la_t == NODE_TERNARY() || $la_t == NODE_CALL() || $la_t == NODE_READLINE()) {
@@ -2641,7 +2654,7 @@ func ast_hash_list_input(scalar $e) scalar {
 }
 
 func ast_new_map(scalar $block, scalar $array_expr) scalar {
-    $array_expr = ast_hash_list_input($array_expr);
+    $array_expr = ast_hash_list_input(ast_regex_value($array_expr));
     # the block's value is an item of the result list
     if ($block && ($block->{"statement_count"} + 0) > 0) {
         my scalar $mb_st = $block->{"statements"};
@@ -2656,7 +2669,7 @@ func ast_new_map(scalar $block, scalar $array_expr) scalar {
 
 # Create sort expression: sort { $a <=> $b } @array
 func ast_new_sort(scalar $block, scalar $array_expr) scalar {
-    $array_expr = ast_list_item($array_expr);
+    $array_expr = ast_list_item(ast_regex_value($array_expr));
     if (ast_input_wrap($array_expr) == 1) {
         my scalar $sl = ast_new_anon_array();
         $sl->{"is_list"} = 1;
@@ -2677,7 +2690,7 @@ func ast_new_sort(scalar $block, scalar $array_expr) scalar {
 
 # Create grep expression: grep { block } @array
 func ast_new_grep(scalar $block, scalar $array_expr) scalar {
-    $array_expr = ast_hash_list_input($array_expr);
+    $array_expr = ast_hash_list_input(ast_regex_value($array_expr));
     my scalar $node = ast_new_node(NODE_GREP());
     $node->{"block"} = $block;
     $node->{"array"} = $array_expr;
@@ -3080,7 +3093,7 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
     # An empty list `()` inside a list contributes nothing: (1, (), 2) has
     # two elements and [()] is empty, as in Perl.
     if ($elem && $elem->{"is_empty_list"}) { return; }
-    $elem = ast_list_item($elem);
+    $elem = ast_list_item(ast_regex_value($elem));   # (1, /re/): a match on $_
     if ($elem && $elem->{"is_empty_list"}) { return; }
     # `k => v` in a list is two elements (Perl: => is a comma), so
     # (a => 1, b => 2) and [a => 1] are flat 4- and 2-element lists.

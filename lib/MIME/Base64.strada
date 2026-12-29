@@ -94,6 +94,10 @@ func decode_base64(scalar $text) str {
     return core::base64_decode($t);
 }
 
+# MIME::Base64::encode / decode: the older names, not exported (Perl)
+func encode(scalar $data, scalar ...@opt) str { return encode_base64($data, ...@opt); }
+func decode(scalar $text) str { return decode_base64($text); }
+
 func encode_base64url(scalar $data) str {
     my str $e = MIME::Base64::encode_base64($data, "");
     $e =~ s/=+\z//;

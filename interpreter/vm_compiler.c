@@ -1907,6 +1907,31 @@ static int vm_node_has_effect(StradaValue *n, int depth) {
     return 0;
 }
 
+static int vm_lr_late_form(StradaValue *n);
+/* CONT[SUB] = VALUE: does VALUE run before the target (Perl's order)? Only
+ * asked for when it can be seen: VALUE does something, or the target does
+ * (`$a[f()] = $n + 1`) and VALUE is computed. A plain variable or element is
+ * read when the store runs, after f, and so are the variables of a `.` chain
+ * (asg_value_late in CodeGen.strada: change both). */
+static int vm_asg_value_late(StradaValue *value, int depth) {
+    StradaValue *v = ast_deref(value);
+    if (!v || STRADA_IS_TAGGED_INT(v) || v->type != STRADA_HASH || depth > 60) return 0;
+    int t = (int)ast_int(v, "type");
+    if (t == NI_INT_LITERAL || t == NI_NUM_LITERAL || t == NI_STR_LITERAL) return 1;
+    if (t == NI_BINARY_OP && depth == 0 && strcmp(ast_str(v, "op"), ".") == 0) {
+        /* "$x" alone is the text of $x, computed */
+        StradaValue *lf = ast_deref(ast_get(v, "left"));
+        if (lf && !STRADA_IS_TAGGED_INT(lf) && lf->type == STRADA_HASH && (int)ast_int(lf, "type") == NI_STR_LITERAL && !ast_str(lf, "value")[0]) return 0;
+    }
+    if (t == NI_BINARY_OP && strcmp(ast_str(v, "op"), ".") == 0)
+        return vm_asg_value_late(ast_get(v, "left"), depth + 1) && vm_asg_value_late(ast_get(v, "right"), depth + 1);
+    return vm_lr_late_form(v) != 0;
+}
+static int vm_rhs_before_target(StradaValue *cont, StradaValue *sub, StradaValue *value) {
+    if (vm_node_has_effect(value, 0) || vm_chain_after_rhs(cont, value)) return 1;
+    if (vm_asg_value_late(value, 0)) return 0;
+    return vm_node_has_effect(sub, 0) || vm_node_has_effect(cont, 0);
+}
 static int vm_node_writes_var(StradaValue *n, const char *name, int depth) {
     n = ast_deref(n);
     if (!n || STRADA_IS_TAGGED_INT(n) || depth > 3000) return 0;
@@ -7391,7 +7416,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 if ((ssg && ssg[0] == '$') || st0 == NI_BINARY_OP || st0 == NI_UNARY_OP || st0 == NI_INT_LITERAL || st0 == NI_UNDEF ||
                     st0 == NI_NUM_LITERAL || st0 == NI_STR_LITERAL || st0 == NI_SUBSCRIPT || st0 == NI_HASH_ACCESS ||
                     st0 == NI_DEREF_HASH || st0 == NI_DEREF_ARRAY || st0 == NI_INCREMENT || st0 == NI_ASSIGN ||
-                    st0 == NI_TERNARY || st0 == NI_DO_EXPR || (st0 == NI_CALL && vm_builtin_one_value(ctx, sc0, 1))) {
+                    st0 == NI_TERNARY || st0 == NI_DO_EXPR || st0 == NI_METHOD_CALL || st0 == NI_REGEX_MATCH ||
+                    (st0 == NI_CALL && (vm_builtin_one_value(ctx, sc0, 1) ||
+                     /* a function declared int, num or str (it was the size of a "list") */
+                     ((int)ast_int(sc0, "bi_bare") == 0 && ast_str(sc0, "name") && resolve_vm_func_idx(ctx, ast_str(sc0, "name")) >= 0)))) {
                     compile_expr(ctx, sc0);
                     vm_chunk_emit(ctx->chunk, OP_BUILTIN);
                     vm_chunk_emit_u16(ctx->chunk, BUILTIN_SCALAR_VAL);
@@ -9042,7 +9070,9 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
 
         if (try_inline_ctor(ctx, fidx, args, argc)) break;
-        VMChunk *callee = &ctx->prog->funcs[fidx];
+        /* (looked up each time: a closure among the arguments adds a function,
+         * which can move the table) */
+#define callee (&ctx->prog->funcs[fidx])
         vm_ucall_args_mark(ctx, node);   /* arguments that are calls: list context */
         if (callee->is_async) {
             /* calling an async func returns a future: the call runs on the
@@ -9218,6 +9248,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit(ctx->chunk, OP_CALL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)fidx);
         vm_chunk_emit(ctx->chunk, (uint8_t)argc);
+#undef callee
         ctx->tail_call_end = ctx->chunk->code_len;
         ctx->ucall_end = ctx->chunk->code_len;
         break;
@@ -9503,8 +9534,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                  * the store belongs in the one the variable holds afterwards
                  * (Perl evaluates the right side before the left; compiled
                  * code does the same, gen_assign_pre). */
-                int rhs_first = vm_node_has_effect(value, 0);
-                if (!rhs_first) rhs_first = vm_chain_after_rhs(cont_node, value);
+                int rhs_first = vm_rhs_before_target(cont_node, idx_node, value);
                 int key_kind = 2;   /* 0 concat key, 1 constant key, 2 computed */
                 if (target_type == NI_HASH_ACCESS && is_concat_key(idx_node, &prefix, &suffix)) key_kind = 0;
                 else if (is_hash && try_const_str_key(ctx, idx_node, &kidx)) key_kind = 1;
@@ -11595,9 +11625,8 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                 StradaValue *cont_node = NULL, *idx_node = NULL;
                 /* a right side that calls something takes the general path
                  * below, which evaluates it before the container */
-                if (!vm_node_has_effect(ast_get(expr, "value"), 0)
-                    && extract_cont_idx(t, &is_hash, &cont_node, &idx_node)
-                    && !vm_chain_after_rhs(cont_node, ast_get(expr, "value"))) {
+                if (extract_cont_idx(t, &is_hash, &cont_node, &idx_node)
+                    && !vm_rhs_before_target(cont_node, idx_node, ast_get(expr, "value"))) {
                     StradaValue *value = ast_get(expr, "value");
                     const char *prefix; StradaValue *suffix;
                     size_t kidx = 0;
@@ -13475,14 +13504,18 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
 
-        /* Extract each variable */
+        /* Extract each variable. The first array or hash takes every value
+         * that is left; the variables behind it get nothing (Perl). */
+        int taken = 0;
         for (int i = 0; i < var_count; i++) {
             StradaValue *var = ast_arr_get(vars, i);
             const char *vname = ast_str(var, "name");
             const char *vsigil_s = ast_str(var, "sigil");
             char vsigil = (vsigil_s && vsigil_s[0]) ? vsigil_s[0] : '$';
+            int from = taken ? 1 << 30 : i;
+            if (vsigil != '$') taken = 1;
 
-            if (vsigil == '%' && i == var_count - 1) {
+            if (vsigil == '%') {
                 int tmp_lc = ctx->local_count;
                 vm_chunk_emit(ctx->chunk, OP_NEW_HASH);
                 vm_chunk_emit_u32(ctx->chunk, 16);
@@ -13493,7 +13526,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)slurp_slot);
 
                 vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
-                vm_chunk_emit_i64(ctx->chunk, i);
+                vm_chunk_emit_i64(ctx->chunk, from);
                 int j_slot = ctx_add_local(ctx, "__destr_j", '$');
                 vm_chunk_emit(ctx->chunk, OP_RESET_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)j_slot);
@@ -13558,7 +13591,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)slurp_slot);
 
                 vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
-                vm_chunk_emit_i64(ctx->chunk, i);
+                vm_chunk_emit_i64(ctx->chunk, from);
                 int j_slot = ctx_add_local(ctx, "__destr_j", '$');
                 vm_chunk_emit(ctx->chunk, OP_RESET_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)j_slot);
@@ -13602,7 +13635,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
                 vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
-                vm_chunk_emit_i64(ctx->chunk, i);
+                vm_chunk_emit_i64(ctx->chunk, from);
                 vm_chunk_emit(ctx->chunk, OP_ARRAY_GET);
             }
 

@@ -16531,7 +16531,14 @@ char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf
             else if (c == '#') has_x = 1;
         }
     }
-    size_t len = 3 + (size_t)nf + 1 + pat_len + (size_t)has_x + 1;
+    /* a \Q that runs to the end of the pattern must not quote the ")" */
+    int open_q = 0;
+    for (size_t i = 0; i + 1 < pat_len; i++) {
+        if (pat[i] != '\\') continue;
+        if (open_q) { if (pat[i + 1] == 'E') { open_q = 0; i++; } }
+        else { if (pat[i + 1] == 'Q') open_q = 2; i++; }
+    }
+    size_t len = 3 + (size_t)nf + 1 + pat_len + (size_t)open_q + (size_t)has_x + 1;
     char *text = malloc(len + 1);
     if (!text) {
         if (err && errsz) snprintf(err, errsz, "Out of memory in qr//");
@@ -16543,6 +16550,7 @@ char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf
     *w++ = ':';
     if (pat_len) memcpy(w, pat, pat_len);
     w += pat_len;
+    if (open_q) { *w++ = '\\'; *w++ = 'E'; }
     if (has_x) *w++ = '\n';
     *w++ = ')';
     *w = '\0';
@@ -36414,7 +36422,8 @@ StradaValue* strada_super_call(StradaValue *obj, const char *from_package,
         strada_cleanup_push(args);
     }
 
-    if (!SV_CLASS(obj)) {   /* obj guaranteed heap by the guard above */
+    /* (a class name is an invocant too: SUPER::new($class, ...)) */
+    if (!SV_CLASS(obj) && obj->type != STRADA_STR) {   /* obj guaranteed heap by the guard above */
         char _m[512];
         snprintf(_m, sizeof(_m), "Can't call SUPER::%s on unblessed reference", method);
         strada_throw(_m);
@@ -38378,20 +38387,35 @@ StradaValue* strada_fgets(StradaValue *fh, StradaValue *size) {
     if (sz64 > INT_MAX) sz64 = INT_MAX;  /* fgets takes int */
     int sz = (int)sz64;
 
-    char *buf = malloc((size_t)sz);
+    size_t cap = sz < 256 ? (size_t)sz : 256, len = 0;
+    char *buf = malloc(cap);
     if (!buf) return strada_new_undef();
 
     FILE *gsf = fh->value.fh;
     int gs_blk = fh_may_block(gsf);
     if (gs_blk) io_block_enter(fh);
-    char *result = fgets(buf, sz, gsf);
+    /* at most sz - 1 bytes, up to and with the newline. Not C's fgets: it
+     * does not say how much it read, so a line lost what followed a NUL. */
+    flockfile(gsf);
+    int ch = 0;
+    while (len < (size_t)sz - 1 && (ch = getc_unlocked(gsf)) != EOF) {
+        if (len + 1 >= cap) {
+            char *nb = realloc(buf, cap * 2);
+            if (!nb) { ungetc(ch, gsf); break; }
+            buf = nb;
+            cap *= 2;
+        }
+        buf[len++] = (char)ch;
+        if (ch == '\n') break;
+    }
+    funlockfile(gsf);
     if (gs_blk) io_block_leave(fh);
-    if (!result) {
+    if (len == 0 && ch == EOF) {
         free(buf);
         return strada_new_undef();
     }
 
-    StradaValue *sv = strada_new_str(buf);
+    StradaValue *sv = strada_new_str_len(buf, len);
     free(buf);
     return sv;
 }

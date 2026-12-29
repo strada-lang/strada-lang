@@ -1,0 +1,17 @@
+# EXPECT: Foo::Bar: 1|Foo::Bar-|Foo::Bar!
+# print with __PACKAGE__ as the first argument, without parentheses, with and
+# without a handle: was a parse error.
+package Foo::Bar;
+func show() {
+    my $p = "/tmp/strada_print_pkg_" . core::getpid();
+    my $fh = core::open($p, "w");
+    print $fh __PACKAGE__, "!\n";
+    core::close($fh);
+    print STDOUT __PACKAGE__.": 1|";
+    print __PACKAGE__ . "-|";
+    print core::slurp($p);
+    core::unlink($p);
+}
+
+package main;
+func main() int { Foo::Bar::show(); return 0; }

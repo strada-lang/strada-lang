@@ -275,6 +275,7 @@ TESTS=(
     "test_bug_hunt_1230"
     "test_callee_assigns_topic"
     "test_container_replaced_in_statement"
+    "test_perl2strada_finds"
     "test_local_elements"
     "test_return_reverse"
     "test_statement_temporaries"

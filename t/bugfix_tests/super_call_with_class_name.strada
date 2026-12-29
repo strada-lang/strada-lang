@@ -1,0 +1,18 @@
+# EXPECT: B Rex hi A | B hi B
+# SUPER::m($class, ...) with a class name as the invocant threw
+# "Can't call SUPER::new on unblessed reference" in compiled code.
+package A;
+func new { my ($c, %a) = @_; return bless({ name => $a{"name"} }, $c); }
+func hi { my $x = shift; return "hi " . (ref($x) ne "" ? "A" : $x); }
+
+package B;
+extends A;
+func new { my $c = shift; return SUPER::new($c, @_); }
+func hi { my $x = shift; return SUPER::hi($x); }
+
+package main;
+func main() int {
+    my $o = B->new(name => "Rex");
+    say(ref($o) . " " . $o->{"name"} . " " . $o->hi() . " | B " . B->hi());
+    return 0;
+}

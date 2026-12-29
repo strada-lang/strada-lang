@@ -1,0 +1,47 @@
+# Declarations with a container that is not last, SUPER:: with a class name,
+# core::fgets, quoted patterns: with and without an exception.
+package A;
+func make($class, $n) { return bless({"n" => $n . "x"}, $class); }
+func name($class) { return "A" . $class; }
+
+package B;
+extends A;
+func make($class, $n) { my $o = SUPER::make($class, $n . "b"); return $o; }
+func name($class) { return SUPER::name($class) . "!"; }
+
+package main;
+func lists(int $i, int $bad) {
+    my (%h, $x, @l);
+    $h{"k" . $i} = ["v" . $i];
+    $x = "x" . $i;
+    push(@l, $x . "y");
+    my ($p, %g, $q, @r) = ("p" . $i, "a" . $i, {"z" => $x}, "b" . $i, [$x]);
+    my ($f, @all, $rest) = ("f" . $i, "g" . $i, [$i . "h"]);
+    if ($bad) { throw "bad " . $i . scalar(@all) . scalar(keys(%g)); }
+    return scalar(keys(%h)) + scalar(@l) + (defined($rest) || defined($q) ? 100 : 0) + scalar(@r);
+}
+func pairs_of(int $i) {
+    local $_ = "k" . $i . "=v" . $i;
+    my ($p, $q) = /(\w+)=(\w+)/;
+    my $re = qr/\Qk$i=/;
+    return $p.$q . ($_ =~ $re ? "y" : "n") . ($_ =~ /\Q=v/ ? "y" : "n");
+}
+func main() int {
+    my $sum = 0;
+    my $file = "/tmp/strada_leak_finds_" . core::getpid();
+    core::spew($file, "ab\0cd\n" . ("long" x 200) . "\nend");
+    for (my int $i = 0; $i < 60; $i++) {
+        $sum += lists($i, 0);
+        try { lists($i, 1); } catch ($e) { $sum += length($e); }
+        $sum += length(pairs_of($i));
+        my $o = B->make("n" . $i);
+        $sum += length($o->{"n"}) + length(B->name());
+        try { my $u; $u = B::make(undef, "q"); } catch ($e) { $sum++; }
+        my $fh = core::open($file, "r");
+        while (defined(my $l = core::fgets($fh, $i % 2 ? 100 : 5000))) { $sum += length($l); }
+        core::close($fh);
+    }
+    core::unlink($file);
+    say("done " . ($sum > 0 ? 1 : 0));
+    return 0;
+}

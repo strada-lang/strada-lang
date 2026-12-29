@@ -1,0 +1,39 @@
+# EXPECT: 1 1 | 2 undef 0 | 3 1 | undef | c3 | a! 6 1
+# my (%h, $x); -- a hash that is not the last variable lost what was stored
+# in it; my ($p, $q) = /re/; gave the pattern's text; scalar() of a function
+# declared str or int was 0 in the VM.
+package Q;
+func one(str $x) str { return $x . "!"; }
+func nn(int $x) int { return $x; }
+
+package main;
+
+func plain() {
+    my (%c, $s, @l);
+    $s = "x";
+    $c{$s}{"k"} = 1;
+    push(@l, 5);
+    return scalar(keys(%c)) . " " . scalar(@l);
+}
+
+func swallow() {
+    my (%h, $rest, @more) = (a => 1, b => 2);
+    return scalar(keys(%h)) . " " . (defined($rest) ? $rest : "undef") . " " . scalar(@more);
+}
+
+func swallow_array() {
+    my ($first, @all, $rest) = (1, 2, 3, 4);
+    return scalar(@all) . " " . $first . " | " . (defined($rest) ? $rest : "undef");
+}
+
+func bare_match() {
+    $_ = "c=3";
+    my ($p, $q) = /(\w)=(\w)/;
+    return $p . $q;
+}
+
+func main() int {
+    say(plain() . " | " . swallow() . " | " . swallow_array() . " | " . bare_match() . " | "
+        . scalar(Q::one("a")) . " " . (scalar(Q::nn(5)) + 1) . " " . scalar("abc" =~ /b/));
+    return 0;
+}

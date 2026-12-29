@@ -1,0 +1,19 @@
+# EXPECT: 1xy|xy2|[x][y]|yx|y|x,y|y,x|xy|x|<x><y>|xy|2|1
+# A bare /re/ in a list is a match on $_ (it was the pattern's text).
+func main() int {
+    $_ = "x-y";
+    my @a = (1, /(\w)/g);
+    my $r = [/(\w)/g, 2];
+    my $o = join("", @a) . "|" . join("", @{$r}) . "|";
+    foreach my $q (/(\w)/g) { $o .= "[" . $q . "]"; }
+    $o .= "|" . join("", sort { $b cmp $a } m/(\w)/g) . "|" . join("", grep { $_ ne "x" } m/(\w)/g);
+    $o .= "|" . join(",", /(\w)/g) . "|" . join(",", reverse(/(\w)/g));
+    my @p;
+    push(@p, /(\w)/g);
+    my %h = ("k" => /(x)/);
+    $o .= "|" . join("", @p) . "|" . $h{"k"} . "|" . join("", map { "<" . $_ . ">"; } m/(\w)/g);
+    my @z = @p ? /(\w)/g : ();
+    $o .= "|" . join("", @z) . "|" . scalar(split(/-/, $_)) . "|" . scalar(/x/);
+    say($o);
+    return 0;
+}

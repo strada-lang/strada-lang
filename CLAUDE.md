@@ -5906,6 +5906,46 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - **Kept**: `exists` / `delete` on `$n->{"a"}{"b"}` do not create `$n->{"a"}`;
     `my %h = f()` with one plain value is empty; `scalar($ref)` is a count.
 
+- **Found writing the Perl converter (2026-12-29)**. Tests in
+  `t/bugfix_tests/`; leak test `test_perl2strada_finds`.
+  - `my (%h, $x);` / `my ($a, @all, $x) = LIST;`: the first array or hash takes
+    everything that is left, what follows is undef or empty; stores to a hash
+    that was not the last variable were lost. `list_decl_container_not_last`.
+  - `my ($p, $q) = /re/;` matches `$_` (it gave the pattern's text). VM:
+    `scalar(f())` of a function declared int / num / str was 0.
+  - `SUPER::m($class)` works with a class name as the invocant (compiled).
+  - `core::fgets` keeps what follows a NUL byte.
+  - `$1.$2` / `$0."x"`: the number after a `$` is digits only (lexer).
+  - `/\Q.../` without `\E`: `strada_qr_text` closes the quoting before the `)`
+    it adds. The text of such a regex object shows the `\E`.
+  - A bare `/re/` as a list item, as map / grep / sort / foreach input, as a
+    list argument of a builtin (`join(",", /(\w)/g)`) and in a branch of `?:`
+    is a match on `$_`; it was the pattern's text. An argument of your own
+    function is still the text (kept: `Test::like($x, /re/)`).
+  - A closure in a BEGIN / END block or a file-level initializer of a `use`d
+    module sees that module's file-level `my` variables (compiled: "undefined
+    variable"). A closure in a file-level initializer of a module object or
+    library links (its body was never written out: `emit_late_anon_funcs`).
+    `t/separate_compile_test/run.sh` T43.
+  - **`CONT[SUB] = VALUE` where SUB (or CONT) does something**: VALUE is
+    computed first (`$a[$i++] = $i + 1`, `$g[f()] = [@g]`), as in Perl; the VM
+    did that only when VALUE did something too, compiled code not for
+    int-typed or known-pure values. A plain variable or element, and a `.`
+    chain of them (`"x$i"`), is read when the store runs, after SUB
+    (`asg_value_late` in CodeGen.strada, `vm_asg_value_late`: change both).
+    Kept: `$i . uc($i)` and `C ? $i : 0` are computed first.
+  - VM: a call kept a pointer to its callee's `VMChunk` while its arguments were
+    compiled; a closure there adds a function, which can move `prog->funcs`
+    (use after free: a list argument arrived as one value). Keep an index into
+    `funcs`, never a pointer, across anything that compiles an expression.
+    Test: `vm_closures_grow_function_table`.
+  - `foreach (INIT; COND; STEP)` is `for`.
+  - `my @x` / `my %x` beside a parameter `$x` is another variable (compiled
+    code called it a redeclaration; the VM did not).
+  - `m{...}` / `m/.../` starts a pattern after a `}`, as `s/a/b/` does.
+  - `print STDERR __PACKAGE__ . "x"` (also `__FILE__`, `__LINE__`) without
+    parentheses.
+
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
   `test_local_elements`.

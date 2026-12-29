@@ -3503,6 +3503,11 @@ func analyze_expression_anon_func(scalar $ctx, scalar $expr, int $line) void {
         if (length("" . $expr->{"package"}) == 0) {
             $expr->{"package"} = $af_saved_func->{"package"};
         }
+    } else {
+        # in a BEGIN / END block or a file-level initializer of a module:
+        # that module's file-level `my` variables are the ones it sees
+        if (length("" . $expr->{"file"}) == 0) { $expr->{"file"} = $ctx->{"cur_file"}; }
+        $expr->{"from_use"} = $ctx->{"cur_from_use"} + 0;
     }
     if (length("" . $expr->{"package"}) > 0) {
         $ctx->{"cur_pkg"} = "" . $expr->{"package"};
@@ -4787,6 +4792,7 @@ func scope_check_param_redecl(scalar $ctx, scalar $current_scope, str $name, str
         my scalar $pvars = $parent_scope->{"vars"};
         if (exists($pvars->{$name})) {
             my scalar $prev_info = $pvars->{$name};
+            if ("" . $prev_info->{"sigil"} ne $sigil) { return; }   # $x and @x are two variables
             semantic_error($ctx, $kind . " '" . $sigil . $name . "' redeclares parameter '" . $prev_info->{"sigil"} . $name . "'", $line);
         }
     }

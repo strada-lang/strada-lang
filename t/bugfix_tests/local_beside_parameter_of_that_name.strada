@@ -1,0 +1,19 @@
+# EXPECT: 2712312|1-1 2|b2|x,y
+# my @x next to a parameter $x was "redeclares parameter"; m{...} right after
+# a block was read as a word.
+func f($tmp, @l) {
+    my @tmp = ($tmp, 2);
+    my %tmp = ("a" => 1);
+    my %l = ("z" => 3);
+    return scalar(@tmp) . $tmp . $tmp{"a"} . $tmp[1] . $l{"z"} . $l[0] . scalar(@l);
+}
+func main() int {
+    my $g = func ($q) { my @q = ($q, $q); return join("-", @q) . " " . scalar(@q); };
+    my $o = f(7, 1, 5) . "|" . $g->(1) . "|";
+    $_ = "ab";
+    if ($o ne "") { $o .= "b"; }
+    m{ ^a }x and $o .= "2";
+    $_ = "x-y";
+    say($o . "|" . join(",", map { $_; } m/(\w)/g));
+    return 0;
+}

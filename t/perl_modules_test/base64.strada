@@ -12,6 +12,7 @@ func main() int {
     say(show(encode_base64($bin)) . " " . hexs(decode_base64(encode_base64($bin))));
     say(show(encode_base64url($bin)) . " " . hexs(decode_base64url(encode_base64url($bin))) . " " . hexs(decode_base64url("__7-")));
     say(hexs(decode_base64("YW Jj\nZA=\n=ignored")) . "|" . hexs(decode_base64("YWJ")) . "|" . hexs(decode_base64("YWJjZ")) . "|" . hexs(decode_base64("!!")) . "|" . hexs(decode_base64("YQ==YWJj")));
+    say(MIME::Base64::encode("ab" . chr(1), "") . " " . MIME::Base64::decode("YWJj"));
     say(show(encode_base64("caf" . chr(233))) . " " . show(encode_base64(chr(255) . chr(128))));
     try { say(encode_base64("smile " . chr(9786))); } catch ($e) { my str $m = "" . $e; $m =~ s/ at .*//s; say("error: " . $m); }
     return 0;

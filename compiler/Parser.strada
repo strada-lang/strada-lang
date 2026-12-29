@@ -1076,7 +1076,7 @@ func parser_at_term_start(scalar $parser) int {
         $tt eq "NUM_LITERAL" || $tt eq "QW_LITERAL" || $tt eq "QR_LITERAL" ||
         $tt eq "REGEX_LITERAL" || $tt eq "LBRACKET" || $tt eq "MY" || $tt eq "ELLIPSIS" ||
         $tt eq "TYPE_SCALAR" || $tt eq "TYPE_INT" || $tt eq "TYPE_NUM" || $tt eq "MINUS" || $tt eq "NOT" ||
-        $tt eq "DOLLAR_HASH" || $tt eq "MATCH_VAR" || $tt eq "DIAMOND" || $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
+        $tt eq "DOLLAR_HASH" || $tt eq "MATCH_VAR" || $tt eq "DUNDER_PACKAGE" || $tt eq "DUNDER_FILE" || $tt eq "DUNDER_LINE" || $tt eq "DIAMOND" || $tt eq "HEREDOC" || $tt eq "MAP" || $tt eq "GREP" || $tt eq "SORT" || $tt eq "TILDE") {
         return 1;
     }
     # say +(1 + 2) * 3
@@ -1122,7 +1122,7 @@ func parse_bare_handle(scalar $parser) scalar {
         my str $nt2 = "" . $parser->{"tokens"}->[$hpos + 2]->{"type"};
         # `print $fh join(...)`, `say $fh @list`: a word that is no operator
         if ($nt2 ne "STR_LITERAL" && $nt2 ne "INTERP_STRING" && $nt2 ne "DOLLAR" && $nt2 ne "AT" && $nt2 ne "IDENT" && $nt2 ne "HEREDOC"
-            && $nt2 ne "DOLLAR_HASH" && $nt2 ne "MATCH_VAR" && $nt2 ne "INT_LITERAL" && $nt2 ne "NUM_LITERAL" && $nt2 ne "MAP" && $nt2 ne "SORT") { return 0; }
+            && $nt2 ne "DOLLAR_HASH" && $nt2 ne "MATCH_VAR" && $nt2 ne "INT_LITERAL" && $nt2 ne "NUM_LITERAL" && $nt2 ne "MAP" && $nt2 ne "SORT" && $nt2 ne "DUNDER_PACKAGE" && $nt2 ne "DUNDER_FILE" && $nt2 ne "DUNDER_LINE") { return 0; }
         parser_advance($parser);
         parser_advance($parser);
         if (parser_at_term_start($parser) == 0) { $parser->{"pos"} = $hpos; return 0; }
@@ -6129,7 +6129,8 @@ func parse_destructure_core(scalar $parser, int $decl_line) scalar {
     }
     parser_expect($parser, "ASSIGN");
 
-    my scalar $init = parse_assignment($parser);
+    # a bare /re/ is a match against $_ (it was the pattern's text)
+    my scalar $init = ast_regex_value(parse_assignment($parser));
     ast_split_limit($init, \@vars);
     # my ($x) = LIST or die ...;   the test is how many values LIST had
     my str $dt_n = "";
@@ -7170,6 +7171,12 @@ func parse_foreach_tail(scalar $parser, str $label, int $fe_line, scalar $var_de
 
 func parse_foreach_stmt(scalar $parser, str $label) scalar {
     my int $fe_line = parser_current_line($parser);
+    # foreach (INIT; COND; STEP): the same loop as with `for` (Perl)
+    if (parser_peek($parser)->{"type"} eq "LPAREN" && parser_for_is_list($parser) == 0) {
+        my scalar $fe_tok = parser_current($parser);
+        $fe_tok->{"type"} = "FOR";
+        return parse_for_stmt($parser, $label);
+    }
     parser_expect($parser, "FOREACH");
 
     my scalar $var_decl = 0;

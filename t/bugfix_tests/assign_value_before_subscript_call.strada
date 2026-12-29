@@ -1,0 +1,30 @@
+# EXPECT: 1,2 3|2|v5|5|1|-1|2|2|1 2|12|2,3|2 4:5|ba
+# CONT[f()] = EXPR: EXPR is computed before f runs, as in Perl; the VM ran f
+# first when EXPR itself did nothing, compiled code for some of them. A plain
+# variable, and those of a `.` chain, are read at the store.
+our @ga = (1, 2);
+func gp($x) { push(@ga, $x); return 0; }
+func main() int {
+    $ga[gp(5)] = [@ga];
+    my $o = join(",", @{$ga[0]}) . " " . scalar(@ga);
+    my $n = 1; my @l; my %h; my @g = (1);
+    my $q = func { $n = 5; return 0; };
+    my $p = func { push(@g, 7); return 0; };
+    $l[$q->()] = $n + 1;          $o .= "|" . $l[0];
+    $n = 1; $l[$q->()] = "v" . $n; $o .= "|" . $l[0];
+    $n = 1; $l[$q->()] = $n;      $o .= "|" . $l[0];
+    $l[$p->()] = [@g];            $o .= "|" . join(",", @{$l[0]});
+    $n = 1; $h{$q->()}{"x"} = -$n; $o .= "|" . $h{0}{"x"};
+    $n = 1; $h{"x"}{$q->()} = $n * 2; $o .= "|" . $h{"x"}{0};
+    $l[$p->()] = scalar(@g);      $o .= "|" . $l[0];
+    my int $i = 1; my @m = (0, 0, 0, 0);
+    $m[$i++] = $i + 0;            $o .= "|" . $m[1] . " " . $i;
+    $n = 1; $h{"y"}{$q->()} = 2; $n = 1; $h{"y"}{$q->()} += $n * 2; $o .= "|" . $h{"y"}{0};
+    my $j = 1; my @s = (0, 0, 0);
+    $s[$j++] = join(",", $j + 1, $j + 2); $o .= "|" . $s[1];
+    $s[$j++] = "${j}"; $s[$j++] = "${j}:${n}"; $o .= "|" . $s[2] . " " . $s[3];
+    my $t = ""; my @y = (1, 2, 3); my $z = func ($c) { $t .= $c; return 1; };
+    $y[$z->("a")] = $y[$z->("b")]; $o .= "|" . $t;
+    say($o);
+    return 0;
+}
