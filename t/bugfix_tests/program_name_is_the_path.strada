@@ -1,0 +1,11 @@
+# EXPECT: 1 1 a name longer than fifteen bytes, and more
+# $0 was the kernel's process name in compiled code: no directory, 15 bytes.
+func main() int {
+    my $p = $0;
+    my $here = -e $p ? 1 : 0;
+    my $q = $0 eq $p ? 1 : 0;
+    $0 = "a name longer than fifteen bytes";
+    $0 .= ", and more";
+    say($here, " ", $q, " ", $0);
+    return 0;
+}

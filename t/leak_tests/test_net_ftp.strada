@@ -87,7 +87,7 @@ func main() int {
         if ($f->site("x") == 5 && $f->code() eq "421" && $f->noop() == 0) { $ok++; }
         $f->close();
     }
-    core::kill($pid, 15);
+    core::kill($pid, 9);      # not 15: valgrind reports the buffer of a recv() it interrupts
     core::waitpid($pid, 0);
     if (!defined(Net::FTP->new("127.0.0.1", Port => 1, Timeout => 1)) && Net::FTP::errstr() ne "") { $ok++; }
     try { Net::FTP->new("x", Nope => 1); } catch ($e) { $ok++; }

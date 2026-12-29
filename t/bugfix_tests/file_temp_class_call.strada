@@ -1,0 +1,13 @@
+# EXPECT: .x 1 fooD 1 1
+# File::Temp->new(...) and File::Temp->newdir(...): the class name was taken
+# for an option.
+use lib "lib";
+use File::Temp;
+func main() int {
+    my $t = File::Temp->new(TMPDIR => 1, SUFFIX => ".x");
+    my $d = File::Temp->newdir("fooDXXXXXX", TMPDIR => 1);
+    my $e = File::Temp->newdir();
+    my $n = $t->filename();
+    say(substr($n, -2), " ", -e $n ? 1 : 0, " ", $d->dirname() =~ m{/(fooD)} ? $1 : $d->dirname(), " ", -d $d->dirname() ? 1 : 0, " ", -d $e->dirname() ? 1 : 0);
+    return 0;
+}

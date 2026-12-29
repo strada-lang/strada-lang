@@ -1,0 +1,25 @@
+# EXPECT: 4 3 3 1,2,3,a b,2,a,1 6 3 3 5:x,b,1,2,3 4:k,1,j,2 z,y,x k=v
+# => is a comma: every item of a => b => c counts. Those after the second
+# were dropped.
+func c { return scalar(@_); }
+func j { return scalar(@_) . ":" . join(",", @_); }
+func main() int {
+    my $l = ["a" => "b" => "c" => "d"];
+    my @l = ("a" => "b" => "c");
+    my @o = (scalar(@$l), scalar(@l), c("a" => "b" => "c"));
+    my %h = (a => 1 => 2 => 3);
+    push(@o, join(",", sort(%h)));
+    my $h = { a => 1 => b => 2 };
+    push(@o, join(",", map { $_, $h->{$_}; } reverse(sort(keys(%$h)))));
+    push(@l, x => y => 1);
+    push(@o, scalar(@l));
+    my @n = (["a" => "b" => "c"], q => ["x" => "y" => "z"]);
+    push(@o, scalar(@{$n[0]}), scalar(@n));
+    my $t = 0;
+    push(@o, j($t ? "w" : "x" => "b", 1 => 2 => 3), j(k => 1 => j => 2));
+    push(@o, join(",", reverse(x => y => "z")));
+    my %m = map { $_ => "v"; } ("k");
+    push(@o, "k=" . $m{"k"});
+    say(join(" ", @o));
+    return 0;
+}

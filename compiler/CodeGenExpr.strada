@@ -4071,7 +4071,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 if (($expr->{"is_void_stmt"} + 0) == 1) { $pn_is_void = 1; }
                 my int $pn_dot_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $rhs_val) == 1 && expr_is_always_tagged_int($cg, $rhs_val) == 0;
                 my int $pn_dot_push = cleanup_push_useful($cg);
-                emit($cg, "({ StradaValue *__pn_l = strada_getprocname(); ");
+                emit($cg, "({ StradaValue *__pn_l = strada_program_name(); ");
                 if ($pn_dot_push == 1) { emit($cg, "strada_cleanup_push(__pn_l); "); }
                 emit($cg, "StradaValue *__pn_r = ");
                 gen_expression($cg, $rhs_val);
@@ -11223,9 +11223,9 @@ func gen_expression(scalar $cg, scalar $expr) void {
     # Variable
     if ($type == NODE_VARIABLE()) {
         my str $var_name = $expr->{"name"};
-        # $0 (__program_name) — always read fresh from getprocname
+        # $0 (__program_name)
         if ($var_name eq "__program_name") {
-            emit($cg, "strada_getprocname()");
+            emit($cg, "strada_program_name()");
             return;
         }
         # Escape C keywords in variable names

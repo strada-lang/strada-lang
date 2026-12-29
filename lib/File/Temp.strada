@@ -241,10 +241,16 @@ END {
 
 # ---- object form ----
 
+# File::Temp->new(...) and File::Temp->newdir(...) pass the class name first
+private func drop_class(scalar $args) void {
+    if (scalar(@{$args}) && ref($args->[0]) eq "" && defined($args->[0]) && $args->[0] eq "File::Temp") { shift(@{$args}); }
+}
+
 # File::Temp::new(TEMPLATE => t, DIR => d, SUFFIX => s, UNLINK => 0|1,
 #                 TMPDIR => 0|1) - a temporary file removed when the object
 #                 is destroyed (UNLINK defaults to 1)
 func new(scalar ...@args) scalar {
+    File::Temp::drop_class(\@args);
     my array @pass = ();
     my scalar $tmpl = undef;
     my int $unlink = 1;
@@ -286,6 +292,7 @@ func new(scalar ...@args) scalar {
 # File::Temp::newdir(TEMPLATE?, DIR => d, CLEANUP => 0|1) - a temporary
 # directory object removed when it is destroyed (CLEANUP defaults to 1)
 func newdir(scalar ...@args) scalar {
+    File::Temp::drop_class(\@args);
     my array @call = ();
     my int $cleanup = 1;
     my int $i = 0;

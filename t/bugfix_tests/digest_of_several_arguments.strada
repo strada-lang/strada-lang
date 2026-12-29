@@ -1,0 +1,16 @@
+# EXPECT: 1 1 1 1 1 1 1
+# As in Perl, the arguments of the digest functions are one text.
+use lib "lib";
+use Digest::MD5;
+use Digest::SHA;
+func main() int {
+    my @p = ("a", "bc", "", "d");
+    say(join(" ", Digest::MD5::md5_hex(@p) eq Digest::MD5::md5_hex("abcd") ? 1 : 0,
+        Digest::MD5::md5("ab", "cd") eq Digest::MD5::md5("abcd") ? 1 : 0,
+        Digest::MD5::md5_base64(@p) eq Digest::MD5::md5_base64("abcd") ? 1 : 0,
+        Digest::SHA::sha1_hex(@p) eq "81fe8bfe87576c3ecb22426f8e57847382917acf" ? 1 : 0,
+        Digest::SHA::sha1("ab", "cd") eq Digest::SHA::sha1("abcd") ? 1 : 0,
+        Digest::SHA::sha256_hex(@p) eq Digest::SHA::sha256_hex("abcd") ? 1 : 0,
+        Digest::SHA::sha256("ab", "cd") eq Digest::SHA::sha256("abcd") ? 1 : 0));
+    return 0;
+}

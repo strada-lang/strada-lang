@@ -1,0 +1,14 @@
+# EXPECT: 1 255 Q::close
+# VM: in a program without a package line in front, close($fh) and hex($x)
+# called another package's close() and hex().
+func id($x) { return $x; }
+func main() int {
+    my $fh = core::open($0, "r");
+    my $c = close(id($fh));
+    say($c, " ", hex("ff"), " ", Q::new("Q")->close());
+    return 0;
+}
+package Q;
+func new($c) { return bless({}, $c); }
+func close { return "Q::close"; }
+func hex($x) { return "Q::hex"; }

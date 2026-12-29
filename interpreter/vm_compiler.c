@@ -837,6 +837,14 @@ static int resolve_func_in_pkg(VMProgram *prog, const char *pkg, const char *nam
     return fidx;
 }
 
+/* Builtins that a function of the program replaces, in the package that
+ * defines it: another package's close() is not what close($fh) calls. */
+static int vm_overridable_builtin(const char *name) {
+    static const char *const t[] = { "close", "hex", "oct", "abs", "wantarray", "wanthash", "weaken" };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (strcmp(name, t[i]) == 0) return 1;
+    return 0;
+}
+
 static int resolve_func_idx_for_ctx(CompCtx *ctx, const char *name, char *norm_buf, size_t norm_sz) {
     if (norm_buf && norm_sz > 0) norm_buf[0] = '\0';
     if (!ctx || !ctx->prog || !name || !name[0]) return -1;
@@ -893,7 +901,7 @@ static int resolve_func_idx_for_ctx(CompCtx *ctx, const char *name, char *norm_b
         const char *tgt = ast_str(g_qw_imports, qk);
         if (tgt && tgt[0] && strchr(tgt, ':')) fidx = resolve_func_idx_for_ctx(ctx, tgt, NULL, 0);
     }
-    if (fidx < 0 && !strchr(name, ':')) {
+    if (fidx < 0 && !strchr(name, ':') && !vm_overridable_builtin(name)) {
         fidx = find_pkg_func_alias(name, ctx->cur_package);
     }
     return fidx;
@@ -1132,6 +1140,7 @@ static int ctx_expr_is_int(CompCtx *ctx, StradaValue *node) {
  * compiler/CodeGen.strada; keep the two in step. */
 static int resolve_vm_func_idx(CompCtx *ctx, const char *name);
 static int vm_bit_signed(CompCtx *ctx, StradaValue *n);
+static int vm_progname_assign(CompCtx *ctx, StradaValue *node);
 static const char *resolve_global_var_key_sig(CompCtx *ctx, const char *name, char sigil);
 static int vm_bit_capture_or_global_int(CompCtx *ctx, StradaValue *n) {
     const char *nm = ast_str(n, "name"), *sg = ast_str(n, "sigil");
@@ -6071,6 +6080,9 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             size_t pidx = vm_chunk_add_str_const(ctx->chunk, pf);
             vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
             vm_chunk_emit_u16(ctx->chunk, (uint16_t)pidx);
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, BUILTIN_PROGNAME);
+            vm_chunk_emit(ctx->chunk, 1);
             break;
         }
 
@@ -9367,6 +9379,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
     case NI_ASSIGN: {
         StradaValue *target = ast_get(node, "target");
+        if (vm_progname_assign(ctx, node)) break;
         vm_assign_array_call_count(ctx, node);
         StradaValue *value = ast_get(node, "value");
         /* $struct->field = VALUE (paren-less field on a C-struct value,
@@ -11418,6 +11431,26 @@ static int is_self_unit_step(StradaValue *value, const char *vname, char vsigil,
     return 1;
 }
 
+/* $0 = TEXT and $0 .= TEXT; leaves the new value on the stack */
+static int vm_progname_assign(CompCtx *ctx, StradaValue *node) {
+    StradaValue *t = ast_deref(ast_get(node, "target"));
+    if (!t || STRADA_IS_TAGGED_INT(t) || (int)ast_int(t, "type") != NI_VARIABLE) return 0;
+    if (strcmp(ast_str(t, "name"), "__program_name") != 0 || ast_str(t, "sigil")[0] != '$') return 0;
+    const char *op = ast_str(node, "op");
+    int cat = strcmp(op, ".=") == 0;
+    if (!cat && strcmp(op, "=") != 0) return 0;
+    size_t e = vm_chunk_add_str_const(ctx->chunk, "");
+    vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
+    vm_chunk_emit_u16(ctx->chunk, (uint16_t)e);
+    if (cat) compile_expr(ctx, t);
+    compile_expr(ctx, ast_get(node, "value"));
+    if (cat) vm_chunk_emit(ctx->chunk, OP_CONCAT);
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+    vm_chunk_emit_u16(ctx->chunk, BUILTIN_PROGNAME);
+    vm_chunk_emit(ctx->chunk, 2);
+    return 1;
+}
+
 static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
     {
         /* (late operand reads: see vm_lr_begin) */
@@ -11438,6 +11471,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
             compile_stmt(ctx, expr);
             return;
         }
+        if (etype == NI_ASSIGN && vm_progname_assign(ctx, expr)) { vm_chunk_emit(ctx->chunk, OP_POP); return; }
         if (etype == NI_ASSIGN) vm_assign_array_call_count(ctx, expr);
         if (etype == NI_INCREMENT) {
             StradaValue *operand = ast_deref(ast_get(expr, "operand"));

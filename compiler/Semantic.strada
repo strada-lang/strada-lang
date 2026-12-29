@@ -5121,8 +5121,14 @@ func analyze_statement_destructure(scalar $ctx, scalar $stmt, int $line) void {
             my str $sigil = $var->{"sigil"};
             my int $var_type = $var->{"var_type"};
 
-            # Check for redeclaration in current scope
-            if (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name})) {
+            # Check for redeclaration in current scope (another sigil: another
+            # variable, as in analyze_statement_var_decl)
+            my int $d_other = 0;
+            if (exists($scope_vars->{$name}) && !exists($scope_vars->{$sigil . ":" . $name})
+                && ("" . $scope_vars->{$name}->{"sigil"}) ne $sigil && $scope_vars->{$name}->{"is_global"} != 1) {
+                $d_other = 1;
+            }
+            if ($d_other == 0 && (exists($scope_vars->{$name}) || exists($scope_vars->{$sigil . ":" . $name}))) {
                 my scalar $prev_info = $scope_vars->{$name};
                 if (!defined($prev_info)) {
                     $prev_info = $scope_vars->{$sigil . ":" . $name};
@@ -5133,12 +5139,19 @@ func analyze_statement_destructure(scalar $ctx, scalar $stmt, int $line) void {
             scope_check_param_redecl($ctx, $current_scope, $name, $sigil, "variable", $line);
 
             my str $d_calias = sem_alloc_local_cname($ctx, $current_scope, $name, 0);
+            my str $d_key = $name;
+            if ($d_other == 1) {
+                $d_key = $sigil . ":" . $name;
+                if ($sigil eq "@") { $d_calias = $name . "__sga"; }
+                elsif ($sigil eq "%") { $d_calias = $name . "__sgh"; }
+                else { $d_calias = $name . "__sgs"; }
+            }
             # Add variable to scope
-            scope_add_var($current_scope, $name, $sigil, $var_type, $line);
+            scope_add_var($current_scope, $d_key, $sigil, $var_type, $line);
             if (length($d_calias) > 0) {
                 $var->{"orig_name"} = $name;
                 $var->{"name"} = $d_calias;
-                $current_scope->{"vars"}->{$name}->{"c_name"} = $d_calias;
+                $current_scope->{"vars"}->{$d_key}->{"c_name"} = $d_calias;
             }
             $i = $i + 1;
         }

@@ -1,0 +1,17 @@
+# EXPECT: 1 No such file or directory 2 1 2 | 0 [] 0 ok [] 0
+# $! is "" (false) when there is no error, and errno where a number is
+# wanted, as in Perl. It was "Success", and 0 as a number.
+func main() int {
+    core::open("/nonexistent/x", "r");
+    my $n = $! + 0;
+    core::open("/nonexistent/x", "r");
+    my $is = $! == 2;
+    core::open("/nonexistent/x", "r");
+    print($! ? 1 : 0, " ", $!, " ", $n, " ", $is, " ", 0 + $!, " | ");
+    core::nice(0);      # sets errno to 0
+    print($! ? 1 : 0, " [", $!, "] ", $! + 0, " ");
+    if ($!) { print("error"); } else { print("ok"); }
+    my $e = $!;
+    say(" [", $e, "] ", $e + 0);
+    return 0;
+}

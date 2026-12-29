@@ -381,7 +381,9 @@ static const uint8_t *strada_md5_get_bytes(StradaValue *sv, size_t *out_len, Str
 # Example:
 #   my str $raw = Digest::MD5::md5("test");
 #   my int $len = core::byte_length($raw);  # Returns 16
-func md5(str $data) str {
+func md5(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;
@@ -404,7 +406,9 @@ func md5(str $data) str {
 # Example:
 #   my str $hex = Digest::MD5::md5_hex("Hello, World!");
 #   say($hex);  # "65a8e27d8879283831b664bd8b7f0ad4"
-func md5_hex(str $data) str {
+func md5_hex(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;
@@ -437,7 +441,9 @@ func md5_hex(str $data) str {
 # Example:
 #   my str $b64 = Digest::MD5::md5_base64("Hello, World!");
 #   say($b64);  # "ZajifYh5KDgxtmS9i38K1A"
-func md5_base64(str $data) str {
+func md5_base64(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;

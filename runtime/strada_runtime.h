@@ -2758,6 +2758,7 @@ StradaValue* strada_fdatasync(StradaValue *fd);
 /* Process name functions */
 StradaValue* strada_setprocname(StradaValue *name);
 StradaValue* strada_getprocname(void);
+StradaValue* strada_program_name(void);  /* $0 */
 void strada_init_proctitle(int argc, char **argv);
 StradaValue* strada_setproctitle(StradaValue *title);
 StradaValue* strada_getproctitle(void);

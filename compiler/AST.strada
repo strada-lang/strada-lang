@@ -2054,6 +2054,8 @@ func ast_count_cond(scalar $n) scalar {
 func ast_num_operand(scalar $operand) scalar {
     if (!$operand) { return $operand; }
     if ($operand->{"type"} == NODE_RANGE()) { $operand->{"one_wanted"} = 1; }
+    # $! as a number is errno
+    if ($operand->{"is_errno"}) { return $operand->{"args"}->[0]; }
     my int $no_t = $operand->{"type"};
     if ($no_t == NODE_DO_EXPR() || $no_t == NODE_BINARY_OP() || $no_t == NODE_CALL() || $no_t == NODE_MAP() || $no_t == NODE_GREP() || $no_t == NODE_SORT()) { return ast_count_operand($operand); }
     if ($no_t == NODE_ASSIGN()) { return ast_cont_assign_count($operand); }
@@ -2097,6 +2099,10 @@ func ast_new_binary_op(str $op, scalar $left, scalar $right) scalar {
         || $op eq "&" || $op eq "|" || $op eq "^" || $op eq "<<" || $op eq ">>") {
         $left = ast_count_operand($left);
         $right = ast_count_operand($right);
+    }
+    if ($op eq "&" || $op eq "|" || $op eq "^" || $op eq "<<" || $op eq ">>") {
+        $left = ast_num_operand($left);
+        $right = ast_num_operand($right);
     }
     if ($op eq "x") { $right = ast_one_value($right); }
     if ($op eq "//") { $left = ast_one_value($left); }
@@ -2152,7 +2158,7 @@ func ast_new_unary_op(str $op, scalar $operand) scalar {
     my scalar $node = ast_new_node(NODE_UNARY_OP());
     $node->{"op"} = $op;
     if ($op eq "!") { $operand = ast_count_cond(ast_regex_truth($operand)); }
-    else { $operand = ast_count_operand($operand); }
+    else { $operand = ast_num_operand(ast_count_operand($operand)); }
     $node->{"operand"} = $operand;
     return $node;
 }
@@ -2533,11 +2539,12 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     # `Pkg::new(name => "x")` silently ignore every named argument.
     if ($arg && $arg->{"is_pair"}) {
         my scalar $pair_elems = $arg->{"elements"};
-        push($args, $pair_elems->[0]);
-        $call->{"arg_count"} = $call->{"arg_count"} + 1;
-        if (($arg->{"element_count"} + 0) > 1) {
-            push($args, $pair_elems->[1]);
+        my int $pair_n = $arg->{"element_count"} + 0;
+        my int $pair_i = 0;
+        while ($pair_i < $pair_n) {
+            push($args, $pair_elems->[$pair_i]);
             $call->{"arg_count"} = $call->{"arg_count"} + 1;
+            $pair_i = $pair_i + 1;
         }
         return;
     }
@@ -3099,9 +3106,13 @@ func ast_add_array_elem(scalar $arr_node, scalar $elem) void {
     # (a => 1, b => 2) and [a => 1] are flat 4- and 2-element lists.
     if ($elem && $elem->{"is_pair"}) {
         my scalar $pe = $elem->{"elements"};
-        ast_add_array_elem($arr_node, $pe->[0]);
-        # (k => ()): the key alone
-        if (($elem->{"element_count"} + 0) > 1) { ast_add_array_elem($arr_node, $pe->[1]); }
+        # (k => ()) is the key alone, a => b => c three elements
+        my int $pe_n = $elem->{"element_count"} + 0;
+        my int $pe_i = 0;
+        while ($pe_i < $pe_n) {
+            ast_add_array_elem($arr_node, $pe->[$pe_i]);
+            $pe_i = $pe_i + 1;
+        }
         return;
     }
     ast_mark_container_undef($elem);
@@ -3369,8 +3380,8 @@ func ast_rep_left_list(scalar $l) scalar {
 
 func ast_new_range(scalar $start, scalar $end) scalar {
     my scalar $node = ast_new_node(NODE_RANGE());
-    $node->{"start"} = ast_count_operand($start);
-    $node->{"end"} = ast_count_operand($end);
+    $node->{"start"} = ast_one_value(ast_count_operand($start));
+    $node->{"end"} = ast_one_value(ast_count_operand($end));
     return $node;
 }
 

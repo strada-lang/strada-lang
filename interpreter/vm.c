@@ -12702,6 +12702,22 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             SP_PUSH(VM_MAKE_PTR(esr));
             break;
         }
+        case BUILTIN_PROGNAME: {
+            /* $0: the program's file until the program assigns it */
+            static int pn_set = 0;
+            if (argc >= 2) {
+                StradaValue *pn = vm_to_sv(args[1]);
+                strada_decref(strada_setprocname(pn));
+                strada_decref(pn);
+                pn_set = 1;
+            }
+            if (!pn_set) { SP_PUSH(vm_val_copy(args[0])); break; }
+            StradaValue *pn = strada_program_name();
+            VMValue pv = sv_to_vm(pn);
+            strada_decref(pn);
+            SP_PUSH(pv);
+            break;
+        }
         case BUILTIN_LIST_LAST: {
             VMArray *ll = (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY) ? VM_AS_ARRAY(args[0]) : NULL;
             if (ll) SP_PUSH(ll->size > 0 ? vm_val_copy(vm_array_get(ll, (int64_t)ll->size - 1)) : VM_UNDEF_VAL);
@@ -13785,7 +13801,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         }
         case BUILTIN_CORE_STRERROR: {
             int errnum = argc >= 1 ? (int)vm_to_int(args[0]) : errno;
-            SP_PUSH(vm_str(strerror(errnum)));
+            SP_PUSH(vm_str(errnum == 0 ? "" : strerror(errnum)));
             break;
         }
         case BUILTIN_CORE_ISATTY: {

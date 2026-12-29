@@ -5961,6 +5961,28 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     END`, `x = INCLUDE f`, `x = IF ...`): `parse_directive` / `capture_node`
     in lib/Template/Parser.strada. A `BLOCK` without a name prints in place.
 
+- **Found converting CPAN modules, second batch (2026-12-29)**. Tests in
+  `t/bugfix_tests/`.
+  - **`1 .. @a` in the VM** used the array's address ("Range too large");
+    `-@a`, `@a << 1`, `@a & 1` did so on both backends. Range ends go through
+    `ast_one_value`, unary and bit operands through `ast_num_operand`.
+  - **`a => b => c`** is three items in lists, arguments and hash literals (what
+    followed the second was dropped); `C ? x : y => z` is `(C ? x : y), z`.
+  - **`$!`** is "" (false) without an error, and errno where a number is wanted
+    (`$! == 2`, `$! + 0`; the node's `is_errno`). `core::strerror(0)` is "".
+    `$!` cannot be assigned; `core::nice(0)` sets errno to 0.
+  - **`$0`** compiled is the path the program was started with (it was the
+    kernel's 15-character name) and can be assigned in the VM
+    (`BUILTIN_PROGNAME`).
+  - `my ($n) = ...` beside `my @n` is another variable (compiled).
+  - A bare `/re/` as the last value of a `do` block is a match on `$_`.
+  - A NUL byte inside `\Q...\E` of a run-time pattern matches (compiled).
+  - VM: `close`, `hex`, `oct`, `abs`, `wantarray`, `weaken` never call a function
+    of that name in another package (`vm_overridable_builtin`).
+  - `func q {...}`: `q`, `qq`, `qw` after `func` / `fn` are names.
+  - `File::Temp->new(...)` and `->newdir(...)` take a class name;
+    `Digest::MD5` / `Digest::SHA` functions join several arguments, as Perl's.
+
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
   `test_local_elements`.

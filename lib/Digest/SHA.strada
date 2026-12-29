@@ -349,7 +349,9 @@ static const uint8_t *sha_get_bytes_impl(StradaValue *sv, size_t *out_len, Strad
 # ============================================================
 
 # Compute SHA-256 hash, return as raw 32 bytes
-func sha256(str $data) str {
+func sha256(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;
@@ -370,7 +372,9 @@ func sha256(str $data) str {
 }
 
 # Compute SHA-256 hash, return as 64-char hex string
-func sha256_hex(str $data) str {
+func sha256_hex(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;
@@ -454,7 +458,9 @@ func hmac_sha256_hex(str $key, str $data) str {
 # ============================================================
 
 # Compute SHA-1 hash, return as raw 20 bytes
-func sha1(str $data) str {
+func sha1(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;
@@ -475,7 +481,9 @@ func sha1(str $data) str {
 }
 
 # Compute SHA-1 hash, return as 40-char hex string
-func sha1_hex(str $data) str {
+func sha1_hex(array @parts) str {
+    # several arguments are one text (Perl)
+    my str $data = scalar(@parts) == 1 ? $parts[0] : join("", @parts);
     my str $result = "";
     __C__ {
         size_t len = 0;

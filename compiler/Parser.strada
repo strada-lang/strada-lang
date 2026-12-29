@@ -2534,7 +2534,10 @@ func parser_anon_hash_has_list_item(scalar $parser, int $pos) int {
                 $depth = $depth - 1;
                 if ($depth == 0 && $group_len == 0) { $group_len = $piece_len; }
             }
-            elsif ($tt eq "FAT_ARROW" && $depth == 0) { $arrows = $arrows + 1; }
+            elsif ($tt eq "FAT_ARROW" && $depth == 0) {
+                $arrows = $arrows + 1;
+                if ($arrows > 1) { return 1; }      # a => 1 => b => 2
+            }
         }
         $i = $i + 1;
     }
@@ -2879,6 +2882,7 @@ func parse_primary_dollar(scalar $parser) scalar {
         my scalar $errno_arg = ast_new_call("core::errno");
         ast_add_arg($errno_call, $errno_arg);
         ast_set_line($errno_call, $var_line);
+        $errno_call->{"is_errno"} = 1;
         return $errno_call;
     }
     if (parser_check($parser, "QUESTION")) {
@@ -3751,6 +3755,12 @@ func parse_primary(scalar $parser) scalar {
     if ($type eq "DO") {
         parser_advance($parser);
         my scalar $do_block = parse_block($parser);
+        # a bare /re/ as its value is a match against $_
+        my int $do_n = $do_block->{"statement_count"} + 0;
+        if ($do_n > 0) {
+            my scalar $do_l = $do_block->{"statements"}->[$do_n - 1];
+            if ($do_l && $do_l->{"type"} == NODE_EXPR_STMT() && $do_l->{"expr"}) { $do_l->{"expr"} = ast_regex_value($do_l->{"expr"}); }
+        }
         my scalar $do_node = ast_new_do_expr($do_block);
         return $do_node;
     }
@@ -5402,23 +5412,28 @@ func parse_logical_or(scalar $parser) scalar {
 }
 
 # Ternary expression: cond ? true_expr : false_expr
-func parse_ternary(scalar $parser) scalar {
+func parse_ternary_only(scalar $parser) scalar {
     my scalar $cond = parse_range($parser);
 
     if (parser_check($parser, "QUESTION")) {
         parser_advance($parser);
         my scalar $true_expr = parse_expression($parser);
         parser_expect($parser, "COLON");
-        my scalar $false_expr = parse_ternary($parser);
+        my scalar $false_expr = parse_ternary_only($parser);
         return ast_new_ternary($cond, $true_expr, $false_expr);
     }
+    return $cond;
+}
+
+func parse_ternary(scalar $parser) scalar {
+    my scalar $cond = parse_ternary_only($parser);
 
     # Fat arrow creates a pair (2-element array) for map { $_ => 1 } idiom
     if (parser_check($parser, "FAT_ARROW")) {
         parser_advance($parser);
         # (an assignment binds tighter than the comma `=>` is: k => $x += 2)
         my scalar $value = parse_assignment($parser);
-        # Create a 2-element anonymous array [key, value]
+        # Create an anonymous array [key, value]; `a => b => c` has three
         my scalar $pair = ast_new_anon_array();
         ast_add_array_elem($pair, $cond);
         ast_add_array_elem($pair, $value);

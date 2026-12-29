@@ -34113,6 +34113,7 @@ StradaValue* strada_isatty(StradaValue *fd_val) {
 StradaValue* strada_strerror(StradaValue *errnum_val) {
     /* Get error string for errno value (thread-safe across glibc GNU / POSIX XSI) */
     int errnum = (int)strada_to_int(errnum_val);
+    if (errnum == 0) return strada_new_str("");      /* no error: $! is false (Perl) */
     char ebuf[256];
     const char *emsg = NULL;
 #if defined(__GLIBC__) && defined(__USE_GNU)
@@ -34637,11 +34638,33 @@ StradaValue* strada_fdopen_write(StradaValue *fd_val) {
 
 /* ===== PROCESS NAME FUNCTIONS ===== */
 
+/* $0: the program as it was invoked, or the last name it was given. (The
+ * kernel's process name holds 15 bytes and no directory.) */
+static char *strada_prog_text = NULL;
+static size_t strada_prog_len = 0;
+
+static void strada_prog_set(const char *s, size_t n) {
+    char *c = (char *)malloc(n + 1);
+    if (!c) return;
+    memcpy(c, s, n);
+    c[n] = 0;
+    char *old = strada_prog_text;
+    strada_prog_text = c;
+    strada_prog_len = n;
+    free(old);
+}
+
+StradaValue* strada_program_name(void) {
+    if (strada_prog_text) return strada_new_str_len(strada_prog_text, strada_prog_len);
+    return strada_getprocname();
+}
+
 StradaValue* strada_setprocname(StradaValue *name_val) {
     /* Set the process name (shown in ps, top, /proc/self/comm) */
     /* On Linux, uses prctl(PR_SET_NAME). Max 15 chars + null. */
     char _tb[256];
     const char *name = strada_to_str_buf(name_val, _tb, sizeof(_tb));
+    strada_prog_set(name, strlen(name));
 #ifdef __linux__
     int result = prctl(PR_SET_NAME, name, 0, 0, 0);
 #else
@@ -34671,6 +34694,7 @@ void strada_init_proctitle(int argc, char **argv) {
     /* Call this from main() to enable setproctitle */
     strada_orig_argc = argc;
     strada_orig_argv = argv;
+    if (argc > 0 && argv[0]) strada_prog_set(argv[0], strlen(argv[0]));
     if (argc > 0) {
         /* Find end of argv/environ area */
         strada_argv_end = argv[0];
@@ -46488,11 +46512,25 @@ StradaValue *strada_split_pat_sv(StradaValue *pat) {
     if (n == 0 || memchr(p, 0, n) == NULL) return t;
     size_t nuls = 0;
     for (size_t i = 0; i < n; i++) if (p[i] == 0) nuls++;
-    char *buf = (char *)sr_xmalloc(n + nuls * 3 + 1);
+    char *buf = (char *)sr_xmalloc(n + nuls * 7 + 1);
     size_t o = 0;
+    int esc = 0;                /* after a backslash that is not itself escaped */
+    int quo = 0;                /* between \Q and \E, where \x00 is text */
     for (size_t i = 0; i < n; i++) {
-        if (p[i] == 0) { memcpy(buf + o, "\\x00", 4); o += 4; }
-        else buf[o++] = p[i];
+        if (quo) {
+            if (p[i] == 0) { memcpy(buf + o, "\\E\\x00\\Q", 8); o += 8; }
+            else {
+                if (p[i] == 'E' && i > 0 && p[i - 1] == '\\') quo = 0;
+                buf[o++] = p[i];
+            }
+        }
+        else if (p[i] == 0 && esc) { memcpy(buf + o, "x00", 3); o += 3; esc = 0; }   /* \Q wrote "\\" NUL */
+        else if (p[i] == 0) { memcpy(buf + o, "\\x00", 4); o += 4; }
+        else {
+            if (esc && p[i] == 'Q') quo = 1;
+            esc = p[i] == '\\' && !esc;
+            buf[o++] = p[i];
+        }
     }
     buf[o] = 0;
     StradaValue *r = strada_new_str_len_utf8_flag(buf, o, STRADA_STR_IS_UTF8(t) ? 1 : 0);

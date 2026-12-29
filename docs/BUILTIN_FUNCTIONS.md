@@ -533,7 +533,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::random_bytes_hex(n)` | `int → str` | Random bytes as hex (2n characters), up to 1048576 bytes; more is an error. |
 | `core::uuid()` | `→ str` | Random (version 4) UUID, lower-case. |
 | `core::crc32(data)` | `str → int` | CRC-32 of the bytes (the zlib/PNG polynomial), 0 to 4294967295. |
-| `core::strerror(errno)` | `int → str` | Errno → message. |
+| `core::strerror(errno)` | `int → str` | Errno → message, "" for 0. `$!` is `core::strerror(core::errno())`, and errno itself where a number is wanted. |
 | `core::strtod(s)` | `str → array` | strtod(3); returns `[value, chars_consumed]`. |
 | `core::strtol(s, base)` | `str, int → array` | strtol(3); returns `[value, chars_consumed]`. |
 | `core::atof(s)` | `str → num` | atof(3). |

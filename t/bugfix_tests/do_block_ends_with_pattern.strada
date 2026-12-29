@@ -1,0 +1,13 @@
+# EXPECT: 0 1 yes no
+# A bare /re/ as the value of a do block is a match against $_; it was the
+# pattern's text, which is true.
+func main() int {
+    my @o;
+    foreach (("aaa", "xay")) {
+        push(@o, (do { my $c = "a"; /[^$c]/; }) ? 1 : 0);
+    }
+    $_ = "abc";
+    push(@o, do { /^a/; } ? "yes" : "no", do { my $n = 1; /^b/; } ? "yes" : "no");
+    say(join(" ", @o));
+    return 0;
+}

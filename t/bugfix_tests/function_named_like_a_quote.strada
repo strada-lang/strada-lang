@@ -1,0 +1,14 @@
+# EXPECT: q1 qq0 qw a-b x 1
+# func q { ... } was read as a quoted text.
+package K;
+func new($c) { return bless({}, $c); }
+func q { return "q" . (scalar(@_) - 1); }
+func qq { return "qq" . (scalar(@_) - 1); }
+fn qw ($self) { return "qw"; }
+package main;
+func main() int {
+    my $k = K->new();
+    my $n = "q";
+    say(join(" ", $k->$n(1), $k->qq(), $k->qw, join("-", qw(a b)), q{x}, $k->can("q")));
+    return 0;
+}

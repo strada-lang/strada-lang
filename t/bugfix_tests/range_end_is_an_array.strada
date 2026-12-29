@@ -1,0 +1,17 @@
+# EXPECT: 123 0123 0123 123345 012312378 abc abc 2 12 567 23
+# A whole array as the end or start of a range is its count. The VM used
+# the array's address: "Range too large for a list".
+our @g = (1, 2);
+func r1($l) { my $o = ""; for my $i (1 .. @$l) { $o .= $i; } return $o; }
+func r2($l) { my $o = ""; for my $i (0, 1 .. @$l) { $o .= $i; } return $o; }
+func r3($l) { my @x = (0, 1 .. @{$l}); return join("", @x); }
+func r4(@l) { my @x = (0, 1 .. @l); return join("", @x) . join("", map { $_; } 1 .. @l) . join("", @l[0 .. @l - 2]); }
+func r5($l) { my %h = (a => $l); return join("", 1 .. @{$h{a}}) . join("", (@$l .. 5)); }
+func main() int {
+    my $l = [7, 8, 9];
+    my ($a, $z) = ("a", "c");
+    my %h = (x => 1, y => 2);
+    say(join(" ", r1($l), r2($l), r3($l), r5($l), r4(@{$l}), join("", 'a' .. 'c'), join("", $a .. $z),
+        join("", 2 .. %h), join("", 1 .. @g), join("", (4, 5) .. 7), join("", 2 .. @{[1, 3]}[0, 1])));
+    return 0;
+}

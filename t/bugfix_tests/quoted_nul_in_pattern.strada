@@ -1,0 +1,15 @@
+# EXPECT: 1 1 1 1 1 1 0 xx|E
+# \Q$text\E with a NUL byte in $text never matched in compiled code: the NUL
+# was written as \x00, which is plain text between \Q and \E.
+func main() int {
+    my $c = "\0";
+    my $s = "\0\0";
+    my $q = core::quotemeta($c);
+    my $b = "\\\0E";
+    my $r = qr/^\Q$c\E+$/;
+    my @o = ($s =~ /^\Q$c\E+$/ ? 1 : 0, $s =~ /^[\Q$c\E]+$/ ? 1 : 0, $s =~ /^(?:$q)+$/ ? 1 : 0, $s =~ $r ? 1 : 0,
+             $b =~ /^\Q$b\E$/ ? 1 : 0, "a\0b" =~ /a${c}b/ ? 1 : 0, "\0x" =~ /^\Q$c\E$/ ? 1 : 0);
+    $s =~ s/\Q$c\E/x/g;
+    say(join(" ", @o), " ", $s, "|", "\0E" =~ /\Q$c\E(E)/ ? $1 : "no");
+    return 0;
+}
