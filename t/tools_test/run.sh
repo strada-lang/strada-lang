@@ -81,6 +81,8 @@ expect lint.expected "$WORK/lint.out" "lint: the sample, with the compiler's dia
 printf 'func main() int {  \n\tmy int $n = 1;\n    sys::exit($n);\n    return 0;\n}\n' > "$WORK/style.strada"
 ( cd "$WORK" && "$LINT" --no-compiler style.strada > style1.out 2>&1; echo "exit $?" >> style1.out; "$LINT" --no-compiler --style --max-line 10 style.strada > style2.out 2>&1 )
 [ "$(cat "$WORK/style1.out")" = "exit 0" ] && [ "$(grep -c 'style:' "$WORK/style2.out")" -eq 7 ] && pass "lint: style rules only with --style" || fail "lint: --style" "$(cat "$WORK/style1.out" "$WORK/style2.out")"
+"$LINT" --no-compiler "$SCRIPT_DIR/lint_lost_write.strada" > "$WORK/lost.out" 2>&1
+[ "$(grep -n 'BAD$' "$SCRIPT_DIR/lint_lost_write.strada" | cut -d: -f1)" = "$(grep 'lost-loop-write' "$WORK/lost.out" | cut -d: -f2 | uniq)" ] && [ "$(grep -c 'BAD$' "$SCRIPT_DIR/lint_lost_write.strada")" -eq 14 ] && pass "lint: lost-loop-write" || fail "lint: lost-loop-write" "$(cat "$WORK/lost.out")"
 "$LINT" --list-rules | grep -q '^bare-interpolation' && pass "lint: --list-rules" || fail "lint: --list-rules"
 "$LINT" -q --no-compiler "$WORK/lint_input.strada" > "$WORK/q.out" 2>&1; rc=$?
 [ $rc -eq 1 ] && [ ! -s "$WORK/q.out" ] && pass "lint: --quiet prints nothing, exit 1" || fail "lint: --quiet" "rc=$rc"

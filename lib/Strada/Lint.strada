@@ -25,6 +25,10 @@ use Strada::Source;
 #                            use strict "types";)
 #   duplicate-hash-key       the same literal key twice in one ( ... ) or { ... }
 #   self-assignment          $x = $x;
+#   lost-loop-write          foreach my $x (@a) { shift(@a); $x = 1; }: a
+#                            write to the loop variable after shift, unshift
+#                            or splice of the same array, in the same round,
+#                            is not stored in the array
 # Style rules, off unless "style" is set:
 #   trailing-whitespace  tab-indent  line-length (max_line, default 120)
 #   legacy-sys-namespace (sys::name is the old spelling of core::name)
@@ -43,6 +47,7 @@ func rules() array {
         ["bare-strict", "warning", "use strict; does nothing (use strict \"types\"; checks types)"],
         ["duplicate-hash-key", "warning", "the same literal key twice in one list"],
         ["self-assignment", "warning", "a variable assigned to itself"],
+        ["lost-loop-write", "warning", "a foreach variable changed after its array was shifted or spliced: the change is lost"],
         ["legacy-sys-namespace", "style", "sys:: is the old spelling of core::"],
         ["trailing-whitespace", "style", "white space at the end of a line"],
         ["tab-indent", "style", "a tab in the indentation"],
@@ -74,6 +79,300 @@ private func bare_vars(str $body) array {
         $i = $i + 1;
     }
     return @hits;
+}
+
+# ---- lost-loop-write -----------------------------------------------------
+# lw_walk follows the body of a foreach the way it runs. $m is the line of
+# the shift / unshift / splice that has run in this round (0: none). State:
+#   t, close     the code tokens; per opening bracket its closing one
+#   var, arr     the loop variable; the texts of the array's tokens
+#   shadow       1 where another variable of that name hides one of them
+#   dead         1 when the end of the walked part is not reached
+#   jm           the largest $m at a next / last of the loop being walked
+#   out, seen    the findings; token indexes already reported
+
+private func lw_max(int $a, int $b) int {
+    return $a > $b ? $a : $b;
+}
+
+private func lw_report(scalar $st, int $i, int $m) void {
+    if ($m == 0 || exists($st->{"seen"}->{"" . $i})) { return; }
+    $st->{"seen"}->{"" . $i} = 1;
+    my scalar $tk = $st->{"t"}->[$i];
+    my str $var = $st->{"var"};
+    Strada::Lint::add($st->{"out"}, $tk->[2], $tk->[3], "warning", "lost-loop-write",
+        "this change to " . $var . " is not stored in the array, whose elements were moved on line " . $m . "; to change the array, do it before that");
+}
+
+# 1 when the string token changes the text it is bound to (s///, tr///, y///)
+private func lw_edits(str $tx) int {
+    if ($tx !~ /^(?:s|tr|y)[^A-Za-z0-9_\s]/) { return 0; }
+    return $tx =~ /r[a-z]*$/ ? 0 : 1;
+}
+
+# Is the array of the loop named at token $i (and not one of its elements)?
+private func lw_is_array(scalar $st, int $i, int $end) int {
+    my scalar $t = $st->{"t"};
+    foreach my $want (@{$st->{"arr"}}) {
+        if ($i >= $end || $t->[$i]->[1] ne $want) { return 0; }
+        $i = $i + 1;
+    }
+    if ($i < $end && ($t->[$i]->[1] eq "[" || $t->[$i]->[1] eq "{" || $t->[$i]->[1] eq "->")) { return 0; }
+    return 1;
+}
+
+private func lw_text(scalar $st, int $i) str {
+    my scalar $t = $st->{"t"};
+    return $i >= 0 && $i < scalar(@{$t}) ? $t->[$i]->[1] : "";
+}
+
+# A block of its own scope, tokens $i .. $end - 1
+private func lw_block(scalar $st, int $i, int $end, int $m) int {
+    my int $old = $st->{"shadow"};
+    my int $r = Strada::Lint::lw_walk($st, $i, $end, $m);
+    $st->{"shadow"} = $old;
+    return $r;
+}
+
+private func lw_walk(scalar $st, int $i, int $end, int $m) int {
+    my scalar $t = $st->{"t"};
+    my scalar $close = $st->{"close"};
+    my str $var = $st->{"var"};
+    my int $depth = 0;
+    my int $leaves = 0;          # the statement being read leaves the block
+    my array @wait = ();         # assignments whose right side is still running: [token, depth]
+    $st->{"dead"} = 0;
+    while ($i < $end) {
+        my str $kind = $t->[$i]->[0];
+        my str $tx = $t->[$i]->[1];
+        my str $pt = Strada::Lint::lw_text($st, $i - 1);
+        my str $nt = Strada::Lint::lw_text($st, $i + 1);
+        my int $first = $pt eq ";" || $pt eq "{" || $pt eq "}" || $pt eq ":" ? 1 : 0;
+
+        # an assignment is made when its right side has run
+        if (scalar(@wait) > 0) {
+            my int $ends = 0;
+            if ($kind eq "op" && ($tx eq ";" || $tx eq "," || $tx eq ")" || $tx eq "]")) { $ends = 1; }
+            if ($kind eq "word" && $tx =~ /^(?:and|or|xor|if|unless|while|until|for|foreach)$/) { $ends = 1; }
+            while ($ends == 1 && scalar(@wait) > 0 && $wait[scalar(@wait) - 1]->[1] >= $depth) {
+                my scalar $w = pop(@wait);
+                Strada::Lint::lw_report($st, $w->[0], $m);
+            }
+        }
+
+        if ($kind eq "op") {
+            if ($tx eq "(" || $tx eq "[") {
+                # ($x, $y) = LIST
+                if ($tx eq "(" && $first == 1 && $st->{"shadow"} == 0 && exists($close->{"" . $i})) {
+                    my int $e = $close->{"" . $i};
+                    if (Strada::Lint::lw_text($st, $e + 1) eq "=") {
+                        my int $k = $i + 1;
+                        while ($k < $e) {
+                            my str $a = Strada::Lint::lw_text($st, $k + 1);
+                            if ($t->[$k]->[1] eq $var && ($a eq "," || $a eq ")")) {
+                                my array @w = ($k, $depth);
+                                push(@wait, \@w);
+                            }
+                            $k = $k + 1;
+                        }
+                        $i = $e + 1;
+                        next;
+                    }
+                }
+                $depth = $depth + 1;
+            } elsif ($tx eq ")" || $tx eq "]") {
+                $depth = $depth - 1;
+            } elsif ($tx eq ";") {
+                if ($leaves == 1) { $st->{"dead"} = 1; return $m; }
+            } elsif ($tx eq "{" && exists($close->{"" . $i})) {
+                my int $e = $close->{"" . $i};
+                my int $old = $st->{"shadow"};
+                if ($var eq "\$_" && ($pt eq "map" || $pt eq "grep")) { $st->{"shadow"} = 1; }
+                my int $r = Strada::Lint::lw_block($st, $i + 1, $e, $m);
+                $st->{"shadow"} = $old;
+                if ($st->{"dead"} == 1) { return $r; }
+                $m = Strada::Lint::lw_max($m, $r);
+                $i = $e + 1;
+                next;
+            }
+        } elsif ($kind eq "word" && $pt ne "->" && $pt ne "::" && $nt ne "=>" && $nt ne "::") {
+            my int $e = $nt eq "(" && exists($close->{"" . ($i + 1)}) ? int($close->{"" . ($i + 1)}) : 0;
+            if (($tx eq "func" || $tx eq "fn") && ($nt eq "(" || $nt eq "{")) {
+                # a closure's body does not run here
+                my int $k = $e > 0 ? $e + 1 : $i + 1;
+                while ($k < $end && $t->[$k]->[1] ne "{") { $k = $k + 1; }
+                if ($k < $end && exists($close->{"" . $k})) { $i = $close->{"" . $k} + 1; next; }
+            } elsif (($tx eq "if" || $tx eq "unless") && $e > 0 && Strada::Lint::lw_text($st, $e + 1) eq "{") {
+                my int $old = $st->{"shadow"};
+                my int $res = 0;
+                my int $alive = 0;
+                my int $more = 1;
+                my int $b = $i;
+                while ($more == 1) {
+                    # $b: if / unless / elsif, or the "{" of an else
+                    my int $brace = $b;
+                    if ($t->[$b]->[1] ne "{") {
+                        my int $ce = $close->{"" . ($b + 1)};
+                        $m = Strada::Lint::lw_max($m, Strada::Lint::lw_walk($st, $b + 2, $ce, $m));
+                        $brace = $ce + 1;
+                    } else {
+                        $more = 0;
+                    }
+                    if (!exists($close->{"" . $brace})) { return $m; }
+                    my int $be = $close->{"" . $brace};
+                    my int $r = Strada::Lint::lw_block($st, $brace + 1, $be, $m);
+                    if ($st->{"dead"} == 0) { $alive = 1; $res = Strada::Lint::lw_max($res, $r); }
+                    $i = $be + 1;
+                    if ($more == 0) { last; }
+                    my str $w1 = $i < $end ? Strada::Lint::lw_text($st, $i) : "";
+                    my str $w2 = Strada::Lint::lw_text($st, $i + 1);
+                    if ($w1 eq "elsif" && $w2 eq "(") {
+                        $b = $i;
+                    } elsif ($w1 eq "else" && $w2 eq "if") {
+                        $b = $i + 1;
+                    } elsif ($w1 eq "else" && $w2 eq "{") {
+                        $b = $i + 1;
+                    } else {
+                        $more = 0;
+                        $alive = 1;
+                        $res = Strada::Lint::lw_max($res, $m);
+                    }
+                }
+                $st->{"shadow"} = $old;
+                $st->{"dead"} = $alive == 1 ? 0 : 1;
+                if ($alive == 0) { return $m; }
+                $m = $res;
+                next;
+            } elsif ($tx eq "while" || $tx eq "until" || $tx eq "for" || $tx eq "foreach") {
+                my int $k = $i + 1;
+                my int $hides = $tx =~ /^for/ && $nt eq "(" && $var eq "\$_" ? 1 : 0;
+                while ($k < $end && $t->[$k]->[1] ne "(" && $t->[$k]->[1] ne ";") {
+                    if ($t->[$k]->[1] eq $var) { $hides = 1; }
+                    $k = $k + 1;
+                }
+                my int $he = $k < $end && exists($close->{"" . $k}) ? int($close->{"" . $k}) : 0;
+                if ($he > 0 && Strada::Lint::lw_text($st, $he + 1) eq "{" && exists($close->{"" . ($he + 1)})) {
+                    my int $be = $close->{"" . ($he + 1)};
+                    my int $old = $st->{"shadow"};
+                    my int $jm = $st->{"jm"};
+                    $m = Strada::Lint::lw_max($m, Strada::Lint::lw_walk($st, $k + 1, $he, $m));
+                    if ($hides == 1) { $st->{"shadow"} = 1; }
+                    # twice: what the first round moved holds for the second
+                    my int $round = 0;
+                    while ($round < 2) {
+                        $st->{"jm"} = 0;
+                        my int $r = Strada::Lint::lw_block($st, $he + 2, $be, $m);
+                        if ($st->{"dead"} == 0) { $m = Strada::Lint::lw_max($m, $r); }
+                        $m = Strada::Lint::lw_max($m, $st->{"jm"});
+                        $round = $round + 1;
+                    }
+                    $st->{"dead"} = 0;
+                    $st->{"jm"} = $jm;
+                    $st->{"shadow"} = $old;
+                    $i = $be + 1;
+                    next;
+                }
+            } elsif ($tx eq "try" && $nt eq "{" && exists($close->{"" . ($i + 1)})) {
+                my int $be = $close->{"" . ($i + 1)};
+                my int $res = Strada::Lint::lw_block($st, $i + 2, $be, $m);
+                my int $alive = $st->{"dead"} == 1 ? 0 : 1;
+                if ($alive == 0) { $res = 0; }
+                $i = $be + 1;
+                while ($i < $end && $t->[$i]->[1] eq "catch") {
+                    my int $k = $i + 1;
+                    my int $old = $st->{"shadow"};
+                    while ($k < $end && $t->[$k]->[1] ne "{") {
+                        if ($t->[$k]->[1] eq $var) { $st->{"shadow"} = 1; }
+                        $k = $k + 1;
+                    }
+                    if ($k >= $end || !exists($close->{"" . $k})) { return $m; }
+                    my int $ce = $close->{"" . $k};
+                    my int $r = Strada::Lint::lw_block($st, $k + 1, $ce, $m);
+                    $st->{"shadow"} = $old;
+                    if ($st->{"dead"} == 0) { $alive = 1; $res = Strada::Lint::lw_max($res, $r); }
+                    $i = $ce + 1;
+                }
+                $st->{"dead"} = $alive == 1 ? 0 : 1;
+                if ($alive == 0) { return $m; }
+                $m = $res;
+                next;
+            } elsif ($tx eq "my") {
+                # another variable of the name, to the end of this block
+                my int $k = $i + 1;
+                while ($k < $end && ($t->[$k]->[0] eq "word" || $t->[$k]->[1] eq "<" || $t->[$k]->[1] eq ">")) { $k = $k + 1; }
+                my int $ke = $k + 1;
+                if ($k < $end && $t->[$k]->[1] eq "(" && exists($close->{"" . $k})) { $ke = $close->{"" . $k}; }
+                while ($k < $ke && $k < $end) {
+                    if ($t->[$k]->[1] eq $var || (scalar(@{$st->{"arr"}}) == 1 && $t->[$k]->[1] eq $st->{"arr"}->[0])) { $st->{"shadow"} = 1; }
+                    $k = $k + 1;
+                }
+            } elsif ($first == 1 && $tx =~ /^(?:next|last|redo|return|throw|die)$/) {
+                if (($tx eq "next" || $tx eq "last" || $tx eq "redo") && $st->{"jm"} < $m) { $st->{"jm"} = $m; }
+                $leaves = 1;
+                my int $k = $i + 1;
+                my int $d = 0;
+                while ($k < $end) {
+                    my str $kt = $t->[$k]->[1];
+                    if ($t->[$k]->[0] eq "op") {
+                        if ($kt eq "(" || $kt eq "[" || $kt eq "{") { $d = $d + 1; }
+                        elsif ($kt eq ")" || $kt eq "]" || $kt eq "}") { $d = $d - 1; }
+                        elsif ($kt eq ";" && $d == 0) { last; }
+                    } elsif ($t->[$k]->[0] eq "word" && $d == 0 && $kt =~ /^(?:if|unless|while|until|for|foreach)$/) {
+                        $leaves = 0;
+                    }
+                    $k = $k + 1;
+                }
+            } elsif (($tx eq "shift" || $tx eq "unshift" || $tx eq "splice") && $st->{"shadow"} == 0) {
+                if (Strada::Lint::lw_is_array($st, $nt eq "(" ? $i + 2 : $i + 1, $end) == 1) { $m = $t->[$i]->[2]; }
+            }
+        } elsif ($kind eq "var" && $tx eq $var && $st->{"shadow"} == 0) {
+            if ($nt eq "++" || $nt eq "--" || $pt eq "++" || $pt eq "--"
+                || ($nt eq "=~" && Strada::Lint::lw_edits(Strada::Lint::lw_text($st, $i + 2)) == 1)) {
+                Strada::Lint::lw_report($st, $i, $m);
+            } elsif ($nt =~ /^(?:[-+*\/%.&|^]|\*\*|\/\/|\|\||&&|<<|>>)?=$/ || ($nt eq "x" && Strada::Lint::lw_text($st, $i + 2) eq "=")) {
+                my array @w = ($i, $depth);
+                push(@wait, \@w);
+            } else {
+                my str $fn = $pt eq "(" ? Strada::Lint::lw_text($st, $i - 2) : $pt;
+                if (($fn eq "chomp" || $fn eq "chop") && $nt ne "[" && $nt ne "{" && $nt ne "->") { Strada::Lint::lw_report($st, $i, $m); }
+            }
+        } elsif ($kind eq "str" && $var eq "\$_" && $first == 1 && $st->{"shadow"} == 0 && Strada::Lint::lw_edits($tx) == 1) {
+            Strada::Lint::lw_report($st, $i, $m);
+        }
+        $i = $i + 1;
+    }
+    foreach my $w (@wait) { Strada::Lint::lw_report($st, $w->[0], $m); }
+    if ($leaves == 1) { $st->{"dead"} = 1; }
+    return $m;
+}
+
+# Token $i is a for / foreach: when it runs over one whole array, follow its body.
+private func lost_writes(scalar $t, scalar $close, int $i, scalar $out) void {
+    my int $n = scalar(@{$t});
+    my str $var = "\$_";
+    my int $k = $i + 1;
+    while ($k < $n && $t->[$k]->[1] ne "(") {
+        if ($t->[$k]->[0] eq "var") { $var = $t->[$k]->[1]; }
+        elsif ($t->[$k]->[0] ne "word") { return; }
+        $k = $k + 1;
+    }
+    if (!exists($close->{"" . $k})) { return; }
+    my int $e = $close->{"" . $k};
+    if ($e + 1 >= $n || $t->[$e + 1]->[1] ne "{" || !exists($close->{"" . ($e + 1)})) { return; }
+    # @a, @$r or @{ ... }
+    my str $f = $t->[$k + 1]->[1];
+    my int $whole = 0;
+    if ($e == $k + 2 && $t->[$k + 1]->[0] eq "var" && substr($f, 0, 1) eq "@") { $whole = 1; }
+    if ($f eq "@" && $e == $k + 3 && $t->[$k + 2]->[0] eq "var") { $whole = 1; }
+    if ($f eq "@" && exists($close->{"" . ($k + 2)}) && $close->{"" . ($k + 2)} == $e - 1) { $whole = 1; }
+    if ($whole == 0) { return; }
+    my array @arr = ();
+    $k = $k + 1;
+    while ($k < $e) { push(@arr, $t->[$k]->[1]); $k = $k + 1; }
+    my hash %seen = ();
+    my hash %st = ("t" => $t, "close" => $close, "var" => $var, "arr" => \@arr, "shadow" => 0,
+        "dead" => 0, "jm" => 0, "out" => $out, "seen" => \%seen);
+    Strada::Lint::lw_walk(\%st, $e + 2, $close->{"" . ($e + 1)}, 0);
 }
 
 func check(str $text, scalar ...@opt) array {
@@ -118,6 +417,20 @@ func check(str $text, scalar ...@opt) array {
     my int $n = scalar(@t);
 
     my int $i = 0;
+    my hash %close = ();         # index of "(", "[", "{" -> index of its closing bracket
+    my array @open = ();
+    my int $moves = 0;           # is there a shift / unshift / splice at all?
+    while ($i < $n) {
+        my str $x = $t[$i]->[1];
+        if ($t[$i]->[0] eq "op") {
+            if ($x eq "(" || $x eq "[" || $x eq "{") { push(@open, $i); }
+            elsif (($x eq ")" || $x eq "]" || $x eq "}") && scalar(@open) > 0) { $close{"" . pop(@open)} = $i; }
+        } elsif ($x eq "shift" || $x eq "unshift" || $x eq "splice") {
+            $moves = 1;
+        }
+        $i = $i + 1;
+    }
+    $i = 0;
     my array @blocks = ();       # per open bracket: [char, dead (after return), keys hash]
     while ($i < $n) {
         my str $kind = $t[$i]->[0];
@@ -190,6 +503,9 @@ func check(str $text, scalar ...@opt) array {
         }
 
         if ($kind eq "word") {
+            if ($moves == 1 && ($tx eq "foreach" || $tx eq "for") && $pt ne "->" && $nt ne "=>") {
+                Strada::Lint::lost_writes(\@t, \%close, $i, \@out);
+            }
             if ($style == 1 && $tx eq "sys" && $nk eq "op" && $nt eq "::" && $pt ne "::" && $pt ne "->") {
                 Strada::Lint::add(\@out, $line, $c, "style", "legacy-sys-namespace", "sys:: is the old spelling; write core::");
             }

@@ -3046,7 +3046,11 @@ changed only for the last four items.
   programs really make (`"$name"` in a string is literal text, `@a[0]`,
   `==` against a string, `if ($x = 5)`, empty `catch`, code after
   `return`, bare `use strict;`, duplicate literal keys, `$x = $x`) and
-  four style rules behind an option (eleven rules with `file-test-precedence`); `# lint: ignore [RULE]` on the line.
+  four style rules behind an option; `# lint: ignore [RULE]` on the line.
+  `lost-loop-write` (2026-12-29): a foreach variable changed after `shift` /
+  `unshift` / `splice` of the loop's array in the same round (that change is
+  not stored, a kept difference from Perl). `lw_walk` follows the body's
+  control flow, so `if (C) { shift(@a); next; } $x = 1;` is not reported.
 - **Tools** (`make tools` builds them, `make install` installs them):
   `strada-fmt` (`-w`, `--check`, `--diff`, `-`), `strada-lint` (adds the
   compiler's diagnostics from `strada --check -w`; gcc-style lines; exit 1

@@ -27,6 +27,11 @@ rule `compiler`) and the linter's own rules, which need no compile:
 - **bare-strict**: `use strict;` does nothing (`use strict "types";` checks types).
 - **duplicate-hash-key**: the same literal key twice in one list.
 - **self-assignment**: `$x = $x;`.
+- **lost-loop-write**: `foreach my $x (@a) { shift(@a); $x = 1; }`. A change
+  to the loop variable is stored in the array, but not when `shift`,
+  `unshift` or `splice` moved the array's elements earlier in the same round.
+  Change the variable first. (Not seen: a change of the array made by a
+  function the loop calls.)
 
 With **--style**: **trailing-whitespace**, **tab-indent**, **line-length**,
 **legacy-sys-namespace** (`sys::` is the old spelling of `core::`).

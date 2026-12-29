@@ -1,0 +1,41 @@
+# lost-loop-write: a line marked BAD must be reported, no other line may be.
+func main() int {
+    my @a = (1, 2, 3);
+    my $r = \@a;
+    # ---- lost
+    foreach my $x (@a) { shift(@a); $x = 1; }  # BAD
+    foreach my $x (@a) { $x = shift(@a); }  # BAD
+    foreach my $x (@a) { if ($x) { splice(@a, 0, 1); } $x .= "a"; }  # BAD
+    foreach my $x (@a) { if ($x) { say(1); } elsif (shift(@a)) { $x++; } }  # BAD
+    foreach my $x (@{$r}) { unshift(@{$r}, 1); last if @a > 5; $x =~ s/a/b/; }  # BAD
+    foreach my $x (@$r) { shift @$r; if ($x) { $x x= 3; } else { say(2); } }  # BAD
+    foreach (@a) { shift(@a); s/a/b/; }  # BAD
+    foreach (@a) { shift(@a); $_ = 5; }  # BAD
+    foreach my str $x (@a) { while (@a > 1) { if ($x) { shift(@a); last; } } chomp($x); }  # BAD
+    foreach my $x (@a) { foreach my $y (1, 2) { $x = $y; shift(@a); } }  # BAD
+    foreach my $x (@a) { try { shift(@a); } catch ($e) { next; } ($x, $r) = (1, 2); }  # BAD
+    foreach my $x (@a) { shift(@a); if ($x == 1) { $x = 2; next; } }  # BAD
+    foreach my $x (@{$r->{"k"}}) { splice(@{$r->{"k"}}, 1, 1); $x //= 3; }  # BAD
+    for my $x (@a) { shift(@a) if $x; $x **= 2; }  # BAD
+    # ---- fine
+    foreach my $x (@a) { $x = 1; shift(@a); }
+    foreach my $x (@a) { if ($x) { shift(@a); next; } $x = 1; }
+    foreach my $x (@a) { if ($x) { shift(@a); return 1; } else { $x = 1; } }
+    foreach my $x (@a) { if ($x) { shift(@a); } else { $x = 1; } }
+    foreach my $x (@a) { push(@a, 1) if @a < 9; $x = 1; }
+    foreach my $x (@a) { my @b = (1); shift(@b); $x = 1; }
+    foreach my $x (@a) { shift(@a); my $x = 4; $x = 1; }
+    foreach my $x (@a) { shift(@a); foreach my $x (1, 2) { $x = 1; } }
+    foreach my $x (@a) { shift(@a); $x->{"k"} = 1; $a[0] = 2; if ($x == 1 && $x =~ /a/) { say($x); } }
+    foreach my $x (@a) { shift(@a); my $f = func () { $x = 1; }; $f->(); }
+    foreach my $x (@{$a[0]}) { shift(@{$a[1]}); $x = 1; }
+    foreach my $x (@a) { shift(@{$a[0]}); $x = 1; }
+    foreach my $x (@a) { shift @$x; $x = 1; }
+    foreach (@a) { shift(@a); my @z = map { $_ = 1; $_; } (1, 2); }
+    foreach my $x (@a) { shift(@a); my $y = $x =~ s/a/b/r; }
+    foreach my $x (@a) { shift(@a); $x = 1; }  # lint: ignore lost-loop-write
+    foreach my $x (@a, 1) { shift(@a); $x = 1; }
+    for (my int $i = 0; $i < 3; $i++) { shift(@a); $i = 2; }
+    foreach my $x (@a) { while (1) { if ($x) { shift(@a); throw "x"; } $x = 1; last; } }
+    return 0;
+}
