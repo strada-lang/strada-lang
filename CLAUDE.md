@@ -610,7 +610,7 @@ run WITHOUT it before pushing.
   1 s, bench gate 55 s, `t/operand_hold_matrix` 3.5 minutes. Its programs link one shared
   ASan runtime with a precompiled header; it is still one program per case.
 - Needed besides the build's own packages: valgrind and libc6-dbg, libperl-dev,
-  unzip, python3. Tests of a missing server or tool skip.
+  zip, unzip, python3. Tests of a missing server or tool skip.
 
 ## Memory Management and Leak Detection
 
@@ -5837,8 +5837,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - `($k, $v) = split(...)` splits into one field more than there are variables
     (`ast_split_limit`): `"key="` gives "" and not undef.
   - New forms: `return A, B;`, a map block ending in `A, B`, `wantarray` and
-    `split` without parentheses, `&$f(ARGS)`, `before "x" func { ... }`. The
-    tree-sitter grammar does not know them yet (no generator on this machine).
+    `split` without parentheses, `&$f(ARGS)`, `before "x" func { ... }`.
+    Tree-sitter: `comma_list`, `code_call`.
   - An anonymous function's `return f();` hands its context on (compiled).
   - **Kept differences**: a function that assigns the caller's `$_` changes the
     `$_` the loop or block sees, not the array element; a match returned to a list
@@ -6087,7 +6087,7 @@ queries. Parses the ENTIRE repo corpus with zero error nodes (245
 examples, 66 lib modules, compiler sources) — keep it that way: after
 language syntax changes, re-run the corpus sweep (`npx tree-sitter-cli
 parse --quiet` over examples/ + lib/). `src/parser.c` is generated
-(`npx tree-sitter-cli generate` from grammar.js) but committed. Scanner
+(`tree-sitter generate --js-runtime native`, version 0.27.2, no Node needed, from grammar.js) but committed. Scanner
 gotchas learned the hard way: external scanners run BEFORE internal
 whitespace skipping (skip leading ws yourself, with skip=true); error
 recovery marks ALL external tokens valid (bail or c_block_body eats the

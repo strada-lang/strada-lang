@@ -67,6 +67,7 @@ module.exports = grammar({
     [$.variable_declaration, $._primary_expression],
     [$.argument_list, $.parenthesized],
     [$.argument_list, $._list_item],
+    [$.comma_list, $._list_item],           // map { $a, 1 } @l: a block or a hash
   ],
 
   rules: {
@@ -394,9 +395,15 @@ module.exports = grammar({
 
     return_statement: $ => seq(
       'return',
-      optional($._expression),
+      optional(choice($._expression, $.comma_list)),
       optional($.statement_modifier),
       $._semi,
+    ),
+
+    // return $a, $b;   map { $_, 1 } @l   the list needs no parentheses
+    comma_list: $ => seq(
+      $._expression, ',',
+      optional(seq($._list_item, repeat(seq(',', $._list_item)), optional(','))),
     ),
 
     throw_statement: $ => seq('throw', $._expression, $._semi),
@@ -531,6 +538,7 @@ module.exports = grammar({
     brace_body: $ => prec(1, seq(
       '{',
       repeat($._statement),
+      optional(seq($.comma_list, optional(';'))),
       '}',
     )),
 
@@ -612,6 +620,7 @@ module.exports = grammar({
 
     _postfix_expression: $ => choice(
       $.call_expression,
+      $.code_call,
       $.method_call,
       $.arrow_index,
       $.element_access,
@@ -627,6 +636,16 @@ module.exports = grammar({
         alias(token(/::[A-Za-z_][A-Za-z0-9_]*/), $.namespaced_identifier),
       )),
       field('arguments', $.argument_list),
+    )),
+
+    // &$f(ARGS), &{EXPR}(ARGS), &f(ARGS); without (ARGS) it passes @_ on
+    code_call: $ => prec.right(PREC.POSTFIX, seq(
+      field('function', choice(
+        token(/&\$[A-Za-z_][A-Za-z0-9_]*/),
+        token(/&[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*/),
+        seq(token(/&\{/), $._expression, '}'),
+      )),
+      optional(field('arguments', $.argument_list)),
     )),
 
     method_call: $ => prec.left(PREC.POSTFIX, seq(
