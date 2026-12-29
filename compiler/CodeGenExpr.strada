@@ -9640,6 +9640,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
 
     my scalar $map_saved_st = save_block_type_state($cg, $block);
     clear_var_type_metadata($cg, "_");
+    my int $saved_map_in_gr = $cg->{"in_grep_block"} + 0;
     my int $saved_in_map = $cg->{"in_map_block"} + 0;
     my str $saved_map_elem = "" . $cg->{"current_elem_var"};
     $cg->{"in_map_block"} = 1;
@@ -9668,8 +9669,13 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         local_mark_push($cg, $cg->{"scope_depth"}, $m_lmark);
         $cg->{"loop_local_var"} = $m_lmark;
     }
+    # in front of the publishing: redo restores the globals, $_ too
+    my str $map_redo_lbl = "__map_redo_" . $map_id;
+    $cg->{"current_redo_label"} = $map_redo_lbl;
+    emit($cg, $map_redo_lbl . ": STRADA_LBL_UNUSED; ");
     if ($map_pub_topic == 1) {
         emit($cg, "strada_local_save_slot(&_); _ = " . $map_el_var . "; strada_incref(_); ");
+        mg_topic_off($cg);
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         my int $mt_id = $cg->{"tmp_counter"} + 0;
@@ -9681,9 +9687,6 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
         $mt_ent{"var"} = $m_tmark;
         push($cg->{"loop_tmps_marks"}, \%mt_ent);
     }
-    my str $map_redo_lbl = "__map_redo_" . $map_id;
-    $cg->{"current_redo_label"} = $map_redo_lbl;
-    emit($cg, $map_redo_lbl . ": STRADA_LBL_UNUSED; ");
     scope_push($cg);
 
     my scalar $stmts = $block->{"statements"};
@@ -9753,6 +9756,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
     scope_pop($cg);
     restore_block_type_state($cg, $map_saved_st);
 
+    $cg->{"in_grep_block"} = $saved_map_in_gr;
     $cg->{"in_map_block"} = $saved_in_map;
     $cg->{"current_elem_var"} = $saved_map_elem;
     $cg->{"loop_break_depth"} = $saved_map_brk;
@@ -10014,6 +10018,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
 
     my scalar $grep_saved_st = save_block_type_state($cg, $block);
     clear_var_type_metadata($cg, "_");
+    my int $saved_gr_in_map = $cg->{"in_map_block"} + 0;
     my int $saved_in_grep = $cg->{"in_grep_block"} + 0;
     my str $saved_grep_elem = "" . $cg->{"current_elem_var"};
     $cg->{"in_grep_block"} = 1;
@@ -10042,8 +10047,13 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
         local_mark_push($cg, $cg->{"scope_depth"}, $g_lmark);
         $cg->{"loop_local_var"} = $g_lmark;
     }
+    # in front of the publishing: redo restores the globals, $_ too
+    my str $grep_redo_lbl = "__grep_redo_" . $grep_id;
+    $cg->{"current_redo_label"} = $grep_redo_lbl;
+    emit($cg, $grep_redo_lbl . ": STRADA_LBL_UNUSED; ");
     if ($grep_pub_topic == 1) {
         emit($cg, "strada_local_save_slot(&_); _ = " . $grep_el_var . "; strada_incref(_); ");
+        mg_topic_off($cg);
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         my int $gt_id = $cg->{"tmp_counter"} + 0;
@@ -10055,9 +10065,6 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
         $gt_ent{"var"} = $g_tmark;
         push($cg->{"loop_tmps_marks"}, \%gt_ent);
     }
-    my str $grep_redo_lbl = "__grep_redo_" . $grep_id;
-    $cg->{"current_redo_label"} = $grep_redo_lbl;
-    emit($cg, $grep_redo_lbl . ": STRADA_LBL_UNUSED; ");
     scope_push($cg);
 
     my scalar $stmts = $block->{"statements"};
@@ -10098,6 +10105,7 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
     scope_pop($cg);
     restore_block_type_state($cg, $grep_saved_st);
 
+    $cg->{"in_map_block"} = $saved_gr_in_map;
     $cg->{"in_grep_block"} = $saved_in_grep;
     $cg->{"current_elem_var"} = $saved_grep_elem;
     $cg->{"loop_break_depth"} = $saved_grep_brk;
@@ -10152,6 +10160,9 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     my int $saved_ret_is_num = $cg->{"ret_is_num"};
 
     my int $saved_gets_ctx = $cg->{"fn_gets_ctx"} + 0;
+    my int $mg_map = $cg->{"in_map_block"} + 0;
+    my int $mg_grep = $cg->{"in_grep_block"} + 0;
+    mg_topic_off($cg);
     $cg->{"fn_gets_ctx"} = $cg->{"ctx_methods"} + 0;
     # Set up capture context for this closure
     $cg->{"in_anon_func"} = 1;
@@ -10518,6 +10529,8 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
 
     $cg->{"in_anon_func"} = $saved_in_anon;
     $cg->{"fn_gets_ctx"} = $saved_gets_ctx;
+    $cg->{"in_map_block"} = $mg_map;
+    $cg->{"in_grep_block"} = $mg_grep;
     $cg->{"anon_param_str"} = $saved_param_str;
     $cg->{"anon_local_str"} = $saved_local_str;
     $cg->{"anon_capture_str"} = $saved_capture_str;

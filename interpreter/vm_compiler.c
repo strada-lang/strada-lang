@@ -1811,6 +1811,32 @@ static int vm_node_has_call(StradaValue *n, int depth) {
     return 0;
 }
 
+/* foreach (LIST) over $_, or `local $_`, somewhere under n */
+static int vm_node_has_topic(StradaValue *n, int depth) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || depth > 2000) return 0;
+    if (n->type == STRADA_ARRAY) {
+        StradaArray *av = n->value.av;
+        for (size_t i = 0; av && i < av->size; i++)
+            if (vm_node_has_topic(av->elements[av->head + i], depth + 1)) return 1;
+        return 0;
+    }
+    if (n->type != STRADA_HASH) return 0;
+    if (strada_hash_get(n->value.hv, "type")) {
+        int t = (int)ast_int(n, "type");
+        const char *nm = t == NI_FOREACH_STMT ? ast_str(n, "var_name") : t == NI_LOCAL_DECL ? ast_str(n, "name") : NULL;
+        if (nm && strcmp(nm, "_") == 0) return 1;
+    }
+    StradaHash *hv = n->value.hv;
+    for (uint32_t i = 0; hv && i < hv->next_slot; i++) {
+        StradaValue *c = hv->entries[i].value;
+        if (!hv->entries[i].key || !c || STRADA_IS_TAGGED_INT(c)) continue;
+        if (c->type == STRADA_REF || c->type == STRADA_HASH || c->type == STRADA_ARRAY)
+            if (vm_node_has_topic(c, depth + 1)) return 1;
+    }
+    return 0;
+}
+
 /* a call, an assignment or ++/-- somewhere under n */
 /* Does the expression ask about a container as a whole (its keys, its size,
  * whether it has an element)? ast_looks_at_container in CodeGen.strada:
@@ -4582,8 +4608,10 @@ static void compile_flat_arg_list(CompCtx *ctx, StradaValue *args, int argc) {
             compile_list_src(ctx, ast_get(d, "target"));
             vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
         } else {
+            /* asked first: the answer marks a call as made in list context */
+            int k = vm_array_flatten_kind(ctx, a);
             compile_list_src(ctx, a);
-            vm_chunk_emit(ctx->chunk, vm_array_flatten_kind(ctx, a) != 0 ? OP_ARRAY_EXTEND : OP_ARRAY_PUSH);
+            vm_chunk_emit(ctx->chunk, k != 0 ? OP_ARRAY_EXTEND : OP_ARRAY_PUSH);
         }
     }
 }
@@ -10818,7 +10846,10 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
         saved_u_name = ctx->local_names[prev_u];
         ctx->local_names[prev_u] = strdup("__shadow_u");
     }
-    int underscore_slot = ctx_add_local(ctx, "_", '$');
+    /* a block that publishes its element reads the global $_ (what it
+     * calls may change it) */
+    int mg_pub = vm_node_has_call(body, 0) || vm_node_has_topic(body, 0);
+    int underscore_slot = ctx_add_local(ctx, mg_pub ? "__mg_e" : "_", '$');
     vm_chunk_emit(ctx->chunk, OP_RESET_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
 
@@ -10830,7 +10861,7 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
      * (Perl aliases $_); saved like `local $_` around the loop */
     int mg_topic_lr = -1;
     size_t mg_topic_k = 0;
-    if (vm_node_has_call(body, 0)) {
+    if (mg_pub) {
         mg_topic_k = vm_chunk_add_str_const(ctx->chunk, "main::_");
         vm_chunk_emit(ctx->chunk, OP_SAVE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
@@ -10867,14 +10898,13 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
     vm_chunk_emit(ctx->chunk, OP_ARRAY_GET);
     vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
+    lctx.redo_target = ctx->chunk->code_len;   /* redo gives the global $_ its element again */
     if (mg_topic_lr >= 0) {
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
     }
-
-    lctx.redo_target = ctx->chunk->code_len;
 
     /* Compile body block */
     int iter_lc = ctx->local_count;
@@ -10983,7 +11013,10 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
         saved_u_name = ctx->local_names[prev_u];
         ctx->local_names[prev_u] = strdup("__shadow_u");
     }
-    int underscore_slot = ctx_add_local(ctx, "_", '$');
+    /* a block that publishes its element reads the global $_ (what it
+     * calls may change it) */
+    int mg_pub = vm_node_has_call(body, 0) || vm_node_has_topic(body, 0);
+    int underscore_slot = ctx_add_local(ctx, mg_pub ? "__mg_e" : "_", '$');
     vm_chunk_emit(ctx->chunk, OP_RESET_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
 
@@ -10991,7 +11024,7 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
      * (Perl aliases $_); saved like `local $_` around the loop */
     int mg_topic_lr = -1;
     size_t mg_topic_k = 0;
-    if (vm_node_has_call(body, 0)) {
+    if (mg_pub) {
         mg_topic_k = vm_chunk_add_str_const(ctx->chunk, "main::_");
         vm_chunk_emit(ctx->chunk, OP_SAVE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
@@ -11028,14 +11061,13 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
     vm_chunk_emit(ctx->chunk, OP_ARRAY_GET);
     vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
+    lctx.redo_target = ctx->chunk->code_len;   /* redo gives the global $_ its element again */
     if (mg_topic_lr >= 0) {
         vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
     }
-
-    lctx.redo_target = ctx->chunk->code_len;
 
     /* Compile condition block */
     int iter_lc = ctx->local_count;
@@ -13410,11 +13442,9 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)j_slot);
 
                 size_t loop_top = ctx->chunk->code_len;
+                /* a last key without a value has undef */
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)j_slot);
-                vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
-                vm_chunk_emit_i64(ctx->chunk, 1);
-                vm_chunk_emit(ctx->chunk, OP_ADD);
                 vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                 vm_chunk_emit_u16(ctx->chunk, (uint16_t)src_slot);
                 vm_chunk_emit(ctx->chunk, OP_ARRAY_SIZE);

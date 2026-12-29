@@ -1,0 +1,16 @@
+# EXPECT: [key] [] [] [] [] 3 [b] 1 [] 1 undef
+# ($k, $v) = split(/=/, "key="): Perl splits into one field more than there
+# are variables, so $v is "" (it was undef). A last key without a value in
+# my ($x, %h) = LIST was dropped.
+func t($v) str { return defined($v) ? "[" . $v . "]" : "undef"; }
+func main() int {
+    my ($k, $v) = split(/=/, "key=");
+    my ($a1, $b1, $c1) = split(/,/, "a,,");
+    my @e; ($e[0], $e[1]) = split(/,/, "a,");
+    my $n = (my ($p, $q) = split(/,/, "a,b,c,d"));
+    my ($s, @r) = split(/,/, "a,b,,");
+    my ($x, $y) = split(/,/, "a,", 0);
+    my ($h1, %h) = (1, "one", 2, "last");
+    say(join(" ", t($k), t($v), t($b1), t($c1), t($e[1]), $n, t($q), scalar(@r), t($y), exists($h{"last"}) ? 1 : 0, t($h{"last"})));
+    return 0;
+}

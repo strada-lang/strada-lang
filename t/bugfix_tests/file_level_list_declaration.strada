@@ -1,0 +1,18 @@
+# EXPECT: 1 2 3 8 end s! v undef 0 pkg4 4 a b c
+# my ($a, @b) = LIST; at file level was accepted, but the variables were
+# undefined in functions. our (...) = LIST was a parse error everywhere.
+my ($first, @rest) = (1, 2, 3);
+my (int $n, undef, $t) = split(/,/, "7,skipped,end");
+our ($shared, %opt) = ("s", "k", "v");
+my ($none, @empty);
+package Other;
+our ($name, $size) = ("pkg", 4);
+func show() str { return $name . $size; }
+package main;
+func bump() int { $n += 1; $shared = $shared . "!"; return $n; }
+func main() int {
+    our ($in, @more) = ("a", "b", "c");
+    bump();
+    say(join(" ", $first, @rest, $n, $t, $shared, $opt{"k"}, defined($none) ? "def" : "undef", scalar(@empty), Other::show(), $Other::size, $in, @more));
+    return 0;
+}

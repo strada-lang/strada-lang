@@ -1,0 +1,16 @@
+# EXPECT: 4 5 5 a b c d e 1 10 2 20 list one 5 9 13
+# return A, B; and a map block that ends in A, B were parse errors, as were
+# wantarray without parentheses and &$f(ARGS).
+func pair($x) { return $x, $x + 1; }
+func some($x) { return "a", "b" if $x; return "c", "d", "e"; }
+func ctx() { return wantarray ? "list" : "one"; }
+func add($p, $q) int { return $p + $q; }
+func again { my $f = \&add; return &$f; }
+func main() int {
+    my @p = pair(4); my $last = pair(4);
+    my @m = map { my $x = $_; $x, $x * 10 } (1, 2);
+    my @c = ctx(); my $c = ctx();
+    my $f = \&add; my %h = ("f" => $f);
+    say(join(" ", @p, $last, some(1), some(0), @m, @c, $c, &$f(2, 3), &{$h{"f"}}(4, 5), again(6, 7)));
+    return 0;
+}

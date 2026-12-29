@@ -5388,6 +5388,10 @@ func stmt_rx_topic(scalar $n) int {
         return 0;
     }
     if ($rt ne "HASH") { return 0; }
+    # a $_ of the block's own: foreach (LIST), local $_
+    my int $tt = $n->{"type"} + 0;
+    if ($tt == NODE_FOREACH_STMT() && "" . $n->{"var_name"} eq "_") { return 1; }
+    if ($tt == NODE_LOCAL_DECL() && "" . $n->{"name"} eq "_" && "" . $n->{"sigil"} eq "$") { return 1; }
     my str $tx = "";
     my str $pt = reftype($n->{"pattern"});
     if (length($pt) == 0) { $tx = "" . $n->{"pattern"} . "\n"; }

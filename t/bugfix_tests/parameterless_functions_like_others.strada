@@ -1,0 +1,32 @@
+# EXPECT: 3 none 4 5 0 before7,hit7,gone7 xf yf 9 after
+# A function without a parameter list missed the steps the parser takes for
+# the others: return C ? LIST : X and return A && LIST gave one value, a C
+# return in a __C__ block left the cleanup stack wrong. Method hooks could
+# not be written without a parameter list, and in the VM a DESTROY or tie
+# handler without one got no arguments.
+package P;
+func new { my ($c, $n) = @_; return bless({ "n" => $n }, "P"); }
+func hit { my $self = shift; push(@main::log, "hit" . $self->{"n"}); return 1; }
+before "hit" func { my $self = shift; push(@main::log, "before" . $self->{"n"}); }
+func DESTROY { my $self = shift; push(@main::log, "gone" . $self->{"n"}); }
+package T;
+func TIESCALAR { my ($c, $v) = @_; return bless({ "v" => $v }, "T"); }
+func FETCH { my $self = shift; return $self->{"v"} . "f"; }
+func STORE { my ($self, $v) = @_; $self->{"v"} = $v; }
+package main;
+our @log;
+func tern { my @l = (1, 2, 3); return $_[0] ? @l : "none"; }
+func logic { my @l = (4, 5); return $_[0] && @l; }
+func cret {
+    my $s = "kept";
+    __C__ { if (1) { return strada_new_int(9); } }
+    return $s;
+}
+func main() int {
+    my @a = tern(1); my @b = tern(0); my @c = logic(1); my @d = logic(0);
+    { my $p = P::new("P", 7); $p->hit(); }
+    my $t; tie($t, "T", "x"); my $r1 = $t; $t = "y"; my $r2 = $t;
+    my $e = ""; try { cret(); throw "after"; } catch ($x) { $e = $x; }
+    say(join(" ", scalar(@a), @b, @c, @d, join(",", @log), $r1, $r2, cret(), $e));
+    return 0;
+}

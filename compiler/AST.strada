@@ -2453,9 +2453,41 @@ func ast_mark_self_cat(scalar $node) void {
     if (ast_same_place($t, $w) == 1) { $node->{"self_cat"} = 1; }
 }
 
+# ($a, $b) = split(/,/, $s): split stops after one field more than there are
+# variables (Perl), so an empty last field is "" and not undef. $targets: the
+# variables, as nodes or as the records of `my (...)`.
+func ast_split_limit(scalar $value, scalar $targets) void {
+    if (reftype($value) ne "HASH") { return; }
+    if (($value->{"type"} + 0) == NODE_ANON_ARRAY() && $value->{"is_list"} && ($value->{"element_count"} + 0) == 1) {
+        $value = $value->{"elements"}->[0];
+        if (reftype($value) ne "HASH") { return; }
+    }
+    if (($value->{"type"} + 0) != NODE_CALL() || "" . $value->{"name"} ne "split") { return; }
+    my int $args = $value->{"arg_count"} + 0;
+    my int $zero = 0;
+    if ($args == 3) {   # a LIMIT of 0 is no limit
+        my scalar $lim = $value->{"args"}->[2];
+        if (reftype($lim) eq "HASH" && ($lim->{"type"} + 0) == NODE_INT_LITERAL() && "" . $lim->{"value"} eq "0") { $zero = 1; }
+    }
+    if ($args < 1 || ($args > 2 && $zero == 0)) { return; }
+    my int $n = size($targets);
+    my int $i = 0;
+    while ($i < $n) {
+        my scalar $t = $targets->[$i];
+        my str $sg = "" . $t->{"sigil"};
+        if ($sg eq "@" || $sg eq "%") { return; }
+        if (defined($t->{"type"}) && (($t->{"type"} + 0) == NODE_ARRAY_SLICE() || ($t->{"type"} + 0) == NODE_HASH_SLICE())) { return; }
+        $i = $i + 1;
+    }
+    if ($args == 1) { ast_add_arg($value, ast_new_variable("_", "$")); }
+    if ($zero == 1) { $value->{"args"}->[2] = ast_new_int_literal($n + 1); return; }
+    ast_add_arg($value, ast_new_int_literal($n + 1));
+}
+
 func ast_new_assign(str $op, scalar $target, scalar $value) scalar {
     if ($target) {
         my int $na_t = $target->{"type"};
+        if ($op eq "=" && $na_t == NODE_ANON_ARRAY() && $target->{"is_list"}) { ast_split_limit($value, $target->{"elements"}); }
         if ($op eq "=" && ($na_t == NODE_ARRAY_SLICE() || $na_t == NODE_HASH_SLICE())) {
             my scalar $na_s = al_slice_assign($target, $value);
             if ($na_s) { return $na_s; }
@@ -3737,7 +3769,12 @@ func ctx_mark_ret_call(scalar $e, scalar $st) void {
     if (ast_return_form($e) == 4) {
         $e->{"ret_ctx"} = 1;
         my scalar $f = $st->{"fn"};
-        if (reftype($f) eq "HASH") { $f->{"uses_wantarray"} = 1; }
+        if (reftype($f) eq "HASH") {
+            $f->{"uses_wantarray"} = 1;
+            # `return f();` in an anonymous function: the calls of closures
+            # have to state their context
+            if (($f->{"type"} + 0) == NODE_ANON_FUNC()) { $st->{"anon"} = 1; }
+        }
     }
 }
 
@@ -4288,6 +4325,7 @@ func ctx_mark_program(scalar $program, scalar $bi) void {
     ctx_mark_walk($program->{"begin_blocks"}, $st);
     ctx_mark_walk($program->{"end_blocks"}, $st);
     ctx_mark_walk($program->{"method_modifiers"}, $st);
+    if ($st->{"anon"}) { $program->{"anon_wants_ctx"} = 1; }
 }
 
 func bare_builtin_class(str $name, int $max_args) int {

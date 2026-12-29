@@ -1935,11 +1935,11 @@ func gen_statement_destructure(scalar $cg, scalar $stmt) void {
             emit($cg, "int __ds_len = __ds_arr ? strada_array_length(__ds_arr) : 0;\n");
             if ($var_sigil eq "%") {
                 emit_indent($cg);
-                emit($cg, "for (int __ds_j = " . $i . "; __ds_j + 1 < __ds_len; __ds_j += 2) {\n");
+                emit($cg, "for (int __ds_j = " . $i . "; __ds_j < __ds_len; __ds_j += 2) {\n");
                 emit_indent($cg);
                 emit($cg, "  StradaValue *__ds_k = strada_array_get(__ds_arr, __ds_j);\n");
                 emit_indent($cg);
-                emit($cg, "  StradaValue *__ds_v = strada_array_get(__ds_arr, __ds_j + 1);\n");
+                emit($cg, "  StradaValue *__ds_v = __ds_j + 1 < __ds_len ? strada_array_get(__ds_arr, __ds_j + 1) : strada_undef_static();\n");
                 emit_indent($cg);
                 emit($cg, "  strada_hv_store_sv(__ds_slurp, __ds_k, __ds_v);\n");
                 emit_indent($cg);
@@ -2699,6 +2699,14 @@ func gen_statement_foreach_stmt_var_decl_else(scalar $cg, int $fe_sp, int $fe_ti
             emit($cg, "strada_decref(" . $var_name . "); " . $var_name . " = __fe_v; }\n");
         }
     }
+}
+
+# Inside a map / grep block $_ is a C variable of the block. A block that
+# publishes the element as the global $_ (stmt_needs_topic) reads the global,
+# and so does an anonymous function.
+func mg_topic_off(scalar $cg) void {
+    $cg->{"in_map_block"} = 0;
+    $cg->{"in_grep_block"} = 0;
 }
 
 func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {

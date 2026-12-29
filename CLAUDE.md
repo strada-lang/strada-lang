@@ -831,7 +831,7 @@ with a `strcmp` fallback for copied names. Free `struct_name` only through
 
 ### Leak Test Suite
 
-Run leak tests with: `./t/leak_tests/run_leak_tests.sh` (117 tests, incl. `test_threads_cycles` — multithreaded cycle collection)
+Run leak tests with: `./t/leak_tests/run_leak_tests.sh` (incl. `test_threads_cycles` — multithreaded cycle collection)
 
 ## IMPORTANT: Documentation Updates
 
@@ -5728,7 +5728,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - **Second bug hunt (2026-12-28)**: hand-written programs and a grid of 110
   kinds of value in 22 places that take a list. `t/perl_cases_test/` keeps both
-  (6,573 one-line cases with those of the later hunts, 28 s; `set_*.txt` are
+  (7,667 one-line cases with those of the later hunts; `set_*.txt` are
   cases with helper classes of their own; `cases.txt` is the place to add one; `known.txt`
   lists the kept differences, `run.py --update` rewrites it from Perl). Tests in
   `t/bugfix_tests/`; leak test `test_bug_hunt_1228`.
@@ -5817,6 +5817,34 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `list_word`, `print_state`), `say $#a`, `lc scalar(@a)`, `1 + int $#a`,
     `my $x = not $y`, a trailing comma in call arguments.
   - `a+` handles start reading at the beginning (C), Perl's at the end.
+
+- **Fifth bug hunt (2026-12-29)**: grids for forms of `return` in every context,
+  sprintf, pack, loops and odd operands (about 7,200 cases, sampled in
+  `t/perl_cases_test`), programs for overloads, threads and green tasks. Leak
+  test `test_bug_hunt_1230`.
+  - **`$_` in `map` / `grep`**: a block that calls something, or has a `$_` of its
+    own (`foreach (LIST)`, `local $_`), publishes its element as the global `$_`
+    AND reads it from there (`stmt_needs_topic`, `mg_topic_off`; VM `mg_pub`). A
+    `foreach` in the block read the block's element on both backends, and a
+    closure in it did not compile. Test `topic_inside_map_block`.
+  - **One path for every named function** (`parse_named_body`): functions without
+    a parameter list, hooks and `extern` bodies missed the marks other functions
+    get (return forms, C `return`, `&&` lists). New bookkeeping belongs there. VM:
+    DESTROY and tie handlers without a parameter list got no arguments
+    (`vm_execute_call`). Test `parameterless_functions_like_others`.
+  - `my (...) = LIST` at file level defined nothing; `our (...) = LIST` works
+    everywhere (`parse_file_list_decl`, `parse_our_list`).
+  - `($k, $v) = split(...)` splits into one field more than there are variables
+    (`ast_split_limit`): `"key="` gives "" and not undef.
+  - New forms: `return A, B;`, a map block ending in `A, B`, `wantarray` and
+    `split` without parentheses, `&$f(ARGS)`, `before "x" func { ... }`. The
+    tree-sitter grammar does not know them yet (no generator on this machine).
+  - An anonymous function's `return f();` hands its context on (compiled).
+  - **Kept differences**: a function that assigns the caller's `$_` changes the
+    `$_` the loop or block sees, not the array element; a match returned to a list
+    is 1 / 0, not its captures; `5 <=> NaN` is 0; string bit operators are
+    numeric; `can` gives 1 / 0; pack's `a` / `A` / `Z` count UTF-8 bytes. Not
+    supported: `pos()`, `%+`, `$$$r`, `%ENV`, `no warnings`, `->@*`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

@@ -325,6 +325,9 @@ my array @vals = (10, 20, 30);
 sum(...@vals);                   # 60
 sum(1, ...@vals, 99);            # Mixed: 160
 
+# Lists: a function may end in `return $a, $b;` (parentheses optional)
+# my (...) and our (...) = LIST also work at file level
+# &$f(ARGS) is $f->(ARGS); &$f alone passes the caller's @_
 # Dynamic return type - context-sensitive (like Perl's wantarray)
 func flexible() dynamic {
     if (core::wantarray()) { my array @r = (1, 2, 3); return @r; }

@@ -1177,7 +1177,7 @@ If you write your own `new`, the auto-generated one is suppressed.
 ### Method modifiers
 
 ```strada
-before "method" func(scalar $self, ...) { ... }
+before "method" func(scalar $self, ...) { ... }   # or: before "method" func { my $self = shift; ... }
 after  "method" func(scalar $self, ...) { ... }
 around "method" func(scalar $orig, scalar $self, ...) { ... }
 ```

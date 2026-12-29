@@ -7570,6 +7570,16 @@ static VMValue vm_ucfirst_val(VMValue v, int to_upper) {
 
 static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc);
 
+/* The @_ made for a call from C is a holder nobody can name once the call is
+ * over: give its objects back, unless the callee kept the array itself. */
+static int vm_dz_on_stack_lo(VM *vm, VMObjHeader *h, size_t lo);
+static void vm_drop_call_args(VM *vm, VMArray *va, VMValue res) {
+    if (__builtin_expect(!g_vm_dz || vm != g_dz_vm, 1)) return;
+    if (!(va->hdr.d_flags & VM_DZ_TRACK) || va->hdr.d_own || res == VM_MAKE_PTR(va)) return;
+    if (vm_dz_on_stack_lo(vm, &va->hdr, 0)) return;
+    while (va->size > 0) vm_array_pop(va);
+}
+
 static VMValue vm_invoke_func(VM *vm, int fidx, VMValue *args, int argc) {
     VMChunk *callee = &vm->program->funcs[fidx];
     if (callee->has_variadic) {
@@ -7587,6 +7597,7 @@ static VMValue vm_invoke_func(VM *vm, int fidx, VMValue *args, int argc) {
         pargs[fixed] = VM_MAKE_PTR(va);
         VMValue res = vm_execute_call_cl(vm, fidx, NULL, pargs, pargc, argc);
         if (pargs != pbuf) free(pargs);
+        vm_drop_call_args(vm, va, res);
         return res;
     }
     return vm_execute_call_cl(vm, fidx, NULL, args, argc, argc);
@@ -7621,6 +7632,7 @@ static VMValue vm_invoke_closure(VM *vm, VMClosure *vcl, VMValue *args, int argc
         pargs[fixed] = VM_MAKE_PTR(va);
         res = vm_execute_call_cl(vm, vcl->func_idx, vcl, pargs, pargc, eff_argc);
         if (pargs != pbuf) free(pargs);
+        vm_drop_call_args(vm, va, res);
     } else {
         res = vm_execute_call_cl(vm, vcl->func_idx, vcl, call_args, eff_argc, eff_argc);
     }
@@ -12080,7 +12092,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         case BUILTIN_SCALAR_OF: {
             VMValue sv0 = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_ARRAY && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_ARRAY(sv0)->size));
-            else if (VM_IS_PTR(sv0) && VM_PTR_TYPE(sv0) == VM_OBJ_HASH && vm_obj_class_name(sv0) == NULL) SP_PUSH(VM_MAKE_INT(VM_AS_HASH(sv0)->size));
+            /* a hash is a reference, or what a function declared `hash`
+             * gives: itself, as compiled (`return %h` made it a count) */
             else SP_PUSH(vm_val_copy(sv0));
             break;
         }
@@ -21224,6 +21237,9 @@ static __attribute__((noinline)) void vm_jit_try_compile(VMProgram *prog, VMChun
 #endif /* VM_JIT_X64 */
 
 VMValue vm_execute_call(VM *vm, int func_idx, VMValue *cargs, int cargc) {
+    /* DESTROY, a tie handler, ... written without a parameter list takes
+     * its arguments in @_ */
+    if (__builtin_expect(vm->program->funcs[func_idx].has_variadic, 0)) return vm_invoke_func(vm, func_idx, cargs, cargc);
     return vm_execute_call_cl(vm, func_idx, NULL, cargs, cargc, cargc);
 }
 

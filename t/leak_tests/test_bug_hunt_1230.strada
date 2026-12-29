@@ -1,0 +1,33 @@
+# Paths added in the fifth bug hunt (2026-12-29): $_ published by map / grep
+# blocks, list declarations at file level, split into variables, functions
+# without a parameter list, &$f(ARGS), hooks without a parameter list
+my ($fa, @fb) = split(/,/, "a,b" . ",c");
+our ($oa, %ob) = ("o" . 1, "k", "v" . 2);
+package P;
+func new { my ($c, $n) = @_; return bless({ "n" => $n . "x" }, "P"); }
+func hit { my $self = shift; $main::log .= "h" . $self->{"n"}; return 1; }
+before "hit" func { my $self = shift; $main::log .= "b" . $self->{"n"}; }
+func DESTROY { my $self = shift; $main::log .= "d" . $self->{"n"}; }
+package main;
+our $log = "";
+func tp() str { return "<" . $_ . ">"; }
+func change() void { $_ = $_ . "+"; }
+func pair($x) { return $x . "a", $x . "b"; }
+func tern { my @l = ($_[0] . "1", $_[0] . "2"); return length($_[0]) > 2 ? @l : "none" . $_[0]; }
+func logic { my @l = ($_[0], "z" . $_[0]); return $_[0] && @l; }
+func one($i) int {
+    my $s = "";
+    my @t = map { my $q = $_ . "k"; func { my $r = ""; $r .= $_ foreach ($q, "z" . $q); return $r . $q; } } ("a" . $i, "b" . $i);
+    $s .= join("|", map { $_->() } @t);
+    $s .= join("|", grep { change(); local $_ = $_ . "z"; length(tp()) > 5 } ("q" . $i, "qq" . $i));
+    try { my @e = map { { local $_ = "in" . $_; } if ($_ eq "x" . $i) { throw "no " . $_; } tp() . $_ } ("w" . $i, "x" . $i); } catch ($e) { $s .= $e; }
+    my ($k, $v) = split(/=/, "key" . $i . "="); my ($r, %h) = split(/,/, "a" . $i . ",b,c,d,"); $s .= $k . $v . $r . join("", map { $_ . $h{$_} } sort(keys(%h)));
+    our ($la, @lb) = pair("m" . $i); $s .= $la . join("", @lb) . pair("p" . $i);
+    my $f = \&pair; my %fh = ("f" => $f); $s .= join("", &$f("q" . $i), &{$fh{"f"}}("w" . $i));
+    $s .= join("", tern("t" . $i), tern("t"), logic("l" . $i), logic(""));
+    { my $p = P::new("P", $i); $p->hit(); } $s .= length($log); $log = "";
+    try { throw "t" . $i; } catch ($e) { $s .= $e; }
+    $s .= sprintf("%s%s%s%.0c", "k", pair("s" . $i), 65);
+    return length($s);
+}
+func main() int { my int $t = 0; my int $i = 10; while ($i < 30) { $t += one($i); $i++; } say($t . $fa . join("", @fb) . $oa . $ob{"k"}); return 0; }

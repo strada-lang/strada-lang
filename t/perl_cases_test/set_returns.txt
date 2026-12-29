@@ -1,0 +1,625 @@
+## Forms of return read in every context (every 6th of a grid, 2026-12-29)
+s=our @g = (1, 2, 3); our %h1 = (k => 1);
+s=func inner { return core::wantarray() ? @_ : "in"; }
+s=func fa0 { my ($x) = @_; return core::wantarray() ? (1, 2) : "s"; }
+s=func fb0($x) { return core::wantarray() ? (1, 2) : "s"; }
+s=func fa1 { my ($x) = @_; return $x && @g; }
+s=func fb1($x) { return $x && @g; }
+s=func fa2 { my ($x) = @_; return $x || (7, 8); }
+s=func fb2($x) { return $x || (7, 8); }
+s=func fa3 { my ($x) = @_; return !$x || @g; }
+s=func fb3($x) { return !$x || @g; }
+s=func fa4 { my ($x) = @_; return (3, @g); }
+s=func fb4($x) { return (3, @g); }
+s=func fa5 { my ($x) = @_; return @g; }
+s=func fb5($x) { return @g; }
+s=func fa6 { my ($x) = @_; return $x ? @g : (); }
+s=func fb6($x) { return $x ? @g : (); }
+s=func fa7 { my ($x) = @_; return @g[0, 1]; }
+s=func fb7($x) { return @g[0, 1]; }
+s=func fa8 { my ($x) = @_; return reverse(@g); }
+s=func fb8($x) { return reverse(@g); }
+s=func fa9 { my ($x) = @_; return ("a", "b") x 2; }
+s=func fb9($x) { return ("a", "b") x 2; }
+s=func fa10 { my ($x) = @_; return do { my $t = 1; ($t, 2); }; }
+s=func fb10($x) { return do { my $t = 1; ($t, 2); }; }
+s=func fa11 { my ($x) = @_; return map { $_ * 2 } @g; }
+s=func fb11($x) { return map { $_ * 2 } @g; }
+s=func fa12 { my ($x) = @_; return sort { $b <=> $a } @g; }
+s=func fb12($x) { return sort { $b <=> $a } @g; }
+s=func fa13 { my ($x) = @_; return ($x, $x ? (1, 2) : 3); }
+s=func fb13($x) { return ($x, $x ? (1, 2) : 3); }
+s=func fa14 { my ($x) = @_; return $x // @g; }
+s=func fb14($x) { return $x // @g; }
+s=func fa15 { my ($x) = @_; return; }
+s=func fb15($x) { return; }
+s=func fa16 { my ($x) = @_; return (); }
+s=func fb16($x) { return (); }
+s=func fa17 { my ($x) = @_; return %h1; }
+s=func fb17($x) { return %h1; }
+s=func fa18 { my ($x) = @_; return [@g]; }
+s=func fb18($x) { return [@g]; }
+s=func fa19 { my ($x) = @_; return $g[1]; }
+s=func fb19($x) { return $g[1]; }
+s=func fa20 { my ($x) = @_; return splice(@{[1, 2, 3]}, 0, 2); }
+s=func fb20($x) { return splice(@{[1, 2, 3]}, 0, 2); }
+s=func fa21 { my ($x) = @_; if ($x) { return @g; } return 5; }
+s=func fb21($x) { if ($x) { return @g; } return 5; }
+s=func fa22 { my ($x) = @_; return $x ? $x ? (4, 5, 6) : 1 : 2; }
+s=func fb22($x) { return $x ? $x ? (4, 5, 6) : 1 : 2; }
+s=func fa23 { my ($x) = @_; return my @t = (6, 7); }
+s=func fb23($x) { return my @t = (6, 7); }
+s=func fb24($x) { return my ($t, $u) = (6, 7, 8); }
+s=func fa25 { my ($x) = @_; return scalar(@g); }
+s=func fb25($x) { return scalar(@g); }
+s=func fa26 { my ($x) = @_; return keys(%h1); }
+s=func fb26($x) { return keys(%h1); }
+s=func fa27 { my ($x) = @_; return "$x" . "z"; }
+s=func fb27($x) { return "$x" . "z"; }
+s=func fa28 { my ($x) = @_; return ($x) x 3; }
+s=func fb28($x) { return ($x) x 3; }
+s=func fa29 { my ($x) = @_; return core::wantarray(); }
+s=func fb29($x) { return core::wantarray(); }
+s=func fa30 { my ($x) = @_; return inner(1, 2); }
+s=func fb30($x) { return inner(1, 2); }
+s=func fa31 { my ($x) = @_; return (inner(1), 9); }
+s=func fb31($x) { return (inner(1), 9); }
+s=func fa32 { my ($x) = @_; return $x ? inner(3, 4) : 0; }
+s=func fb32($x) { return $x ? inner(3, 4) : 0; }
+s=func fa33 { my ($x) = @_; return grep { $_ > 1 } @g; }
+s=func fb33($x) { return grep { $_ > 1 } @g; }
+s=func fa34 { my ($x) = @_; return (1 .. 3); }
+s=func fb34($x) { return (1 .. 3); }
+s=func fa35 { my ($x) = @_; return split(/,/, "a,b,c"); }
+s=func fb35($x) { return split(/,/, "a,b,c"); }
+s=func fa36 { my ($x) = @_; return @g ? "t" : "f"; }
+s=func fb36($x) { return @g ? "t" : "f"; }
+s=func fa37 { my ($x) = @_; return ($x == 1 and @g); }
+s=func fb37($x) { return ($x == 1 and @g); }
+s=func fa38 { my ($x) = @_; return "abc" =~ /(a)(b)/; }
+s=func fb38($x) { return "abc" =~ /(a)(b)/; }
+s=func fa39 { my ($x) = @_; return { a => 1 }; }
+s=func fb39($x) { return { a => 1 }; }
+p=our @g = (1, 2, 3); our %h1 = (k => 1);
+p=sub inner { return wantarray() ? @_ : "in"; }
+p=sub fa0 { my ($x) = @_; return wantarray() ? (1, 2) : "s"; }
+p=sub fb0 { my ($x) = @_; return wantarray() ? (1, 2) : "s"; }
+p=sub fa1 { my ($x) = @_; return $x && @g; }
+p=sub fb1 { my ($x) = @_; return $x && @g; }
+p=sub fa2 { my ($x) = @_; return $x || (7, 8); }
+p=sub fb2 { my ($x) = @_; return $x || (7, 8); }
+p=sub fa3 { my ($x) = @_; return !$x || @g; }
+p=sub fb3 { my ($x) = @_; return !$x || @g; }
+p=sub fa4 { my ($x) = @_; return (3, @g); }
+p=sub fb4 { my ($x) = @_; return (3, @g); }
+p=sub fa5 { my ($x) = @_; return @g; }
+p=sub fb5 { my ($x) = @_; return @g; }
+p=sub fa6 { my ($x) = @_; return $x ? @g : (); }
+p=sub fb6 { my ($x) = @_; return $x ? @g : (); }
+p=sub fa7 { my ($x) = @_; return @g[0, 1]; }
+p=sub fb7 { my ($x) = @_; return @g[0, 1]; }
+p=sub fa8 { my ($x) = @_; return reverse(@g); }
+p=sub fb8 { my ($x) = @_; return reverse(@g); }
+p=sub fa9 { my ($x) = @_; return ("a", "b") x 2; }
+p=sub fb9 { my ($x) = @_; return ("a", "b") x 2; }
+p=sub fa10 { my ($x) = @_; return do { my $t = 1; ($t, 2); }; }
+p=sub fb10 { my ($x) = @_; return do { my $t = 1; ($t, 2); }; }
+p=sub fa11 { my ($x) = @_; return map { $_ * 2 } @g; }
+p=sub fb11 { my ($x) = @_; return map { $_ * 2 } @g; }
+p=sub fa12 { my ($x) = @_; return sort { $b <=> $a } @g; }
+p=sub fb12 { my ($x) = @_; return sort { $b <=> $a } @g; }
+p=sub fa13 { my ($x) = @_; return ($x, $x ? (1, 2) : 3); }
+p=sub fb13 { my ($x) = @_; return ($x, $x ? (1, 2) : 3); }
+p=sub fa14 { my ($x) = @_; return $x // @g; }
+p=sub fb14 { my ($x) = @_; return $x // @g; }
+p=sub fa15 { my ($x) = @_; return; }
+p=sub fb15 { my ($x) = @_; return; }
+p=sub fa16 { my ($x) = @_; return (); }
+p=sub fb16 { my ($x) = @_; return (); }
+p=sub fa17 { my ($x) = @_; return %h1; }
+p=sub fb17 { my ($x) = @_; return %h1; }
+p=sub fa18 { my ($x) = @_; return [@g]; }
+p=sub fb18 { my ($x) = @_; return [@g]; }
+p=sub fa19 { my ($x) = @_; return $g[1]; }
+p=sub fb19 { my ($x) = @_; return $g[1]; }
+p=sub fa20 { my ($x) = @_; return splice(@{[1, 2, 3]}, 0, 2); }
+p=sub fb20 { my ($x) = @_; return splice(@{[1, 2, 3]}, 0, 2); }
+p=sub fa21 { my ($x) = @_; if ($x) { return @g; } return 5; }
+p=sub fb21 { my ($x) = @_; if ($x) { return @g; } return 5; }
+p=sub fa22 { my ($x) = @_; return $x ? $x ? (4, 5, 6) : 1 : 2; }
+p=sub fb22 { my ($x) = @_; return $x ? $x ? (4, 5, 6) : 1 : 2; }
+p=sub fa23 { my ($x) = @_; return my @t = (6, 7); }
+p=sub fb23 { my ($x) = @_; return my @t = (6, 7); }
+p=sub fb24 { my ($x) = @_; return my ($t, $u) = (6, 7, 8); }
+p=sub fa25 { my ($x) = @_; return scalar(@g); }
+p=sub fb25 { my ($x) = @_; return scalar(@g); }
+p=sub fa26 { my ($x) = @_; return keys(%h1); }
+p=sub fb26 { my ($x) = @_; return keys(%h1); }
+p=sub fa27 { my ($x) = @_; return "$x" . "z"; }
+p=sub fb27 { my ($x) = @_; return "$x" . "z"; }
+p=sub fa28 { my ($x) = @_; return ($x) x 3; }
+p=sub fb28 { my ($x) = @_; return ($x) x 3; }
+p=sub fa29 { my ($x) = @_; return wantarray(); }
+p=sub fb29 { my ($x) = @_; return wantarray(); }
+p=sub fa30 { my ($x) = @_; return inner(1, 2); }
+p=sub fb30 { my ($x) = @_; return inner(1, 2); }
+p=sub fa31 { my ($x) = @_; return (inner(1), 9); }
+p=sub fb31 { my ($x) = @_; return (inner(1), 9); }
+p=sub fa32 { my ($x) = @_; return $x ? inner(3, 4) : 0; }
+p=sub fb32 { my ($x) = @_; return $x ? inner(3, 4) : 0; }
+p=sub fa33 { my ($x) = @_; return grep { $_ > 1 } @g; }
+p=sub fb33 { my ($x) = @_; return grep { $_ > 1 } @g; }
+p=sub fa34 { my ($x) = @_; return (1 .. 3); }
+p=sub fb34 { my ($x) = @_; return (1 .. 3); }
+p=sub fa35 { my ($x) = @_; return split(/,/, "a,b,c"); }
+p=sub fb35 { my ($x) = @_; return split(/,/, "a,b,c"); }
+p=sub fa36 { my ($x) = @_; return @g ? "t" : "f"; }
+p=sub fb36 { my ($x) = @_; return @g ? "t" : "f"; }
+p=sub fa37 { my ($x) = @_; return ($x == 1 and @g); }
+p=sub fb37 { my ($x) = @_; return ($x == 1 and @g); }
+p=sub fa38 { my ($x) = @_; return "abc" =~ /(a)(b)/; }
+p=sub fb38 { my ($x) = @_; return "abc" =~ /(a)(b)/; }
+p=sub fa39 { my ($x) = @_; return { a => 1 }; }
+p=sub fb39 { my ($x) = @_; return { a => 1 }; }
+my @r = fa0(1); p(scalar(@r), @r);
+my ($r) = fa0(1); p(ref($r) ? ref($r) : $r);
+p("" . (fa0(1) // "u"));
+p(scalar(@{[fa0(1)]}));
+p(join("-", fa0(1)));
+my $n = () = fa0(1); p($n);
+p(map { "<" . $_ . ">" } fa0(1));
+my @r; push(@r, fa0(1)); p(@r); $r[0] = fa0(1); p(ref($r[0]) ? 1 : $r[0]);
+my $f = sub { return fa0(1); }; p($f->()); p(scalar($f->()));
+my @r = fa1(1); p(scalar(@r), @r);
+my $r = fa1(0); p(ref($r) ? ref($r) : $r);
+p(0, fa1(1), 9);
+p("" . (fa1(0) // "u"));
+p(scalar(@{[fa1(1)]}));
+for my $v (fa1(0)) { p($v); }
+if (fa1(1)) { p("t"); } else { p("f"); }
+my $n = () = fa1(0); p($n);
+p(map { "<" . $_ . ">" } fa1(1));
+p((fa1(0), fa1(0)));
+my @r = 1 ? fa1(1) : (); p(@r);
+my $f = sub { return fa1(0); }; p($f->()); p(scalar($f->()));
+my @r = fa2(1); p(scalar(@r), @r);
+my $r = fa2(0); p(ref($r) ? ref($r) : $r);
+p(0, fa2(1), 9);
+p("" . (fa2(0) // "u"));
+p(scalar(@{[fa2(1)]}));
+for my $v (fa2(0)) { p($v); }
+if (fa2(1)) { p("t"); } else { p("f"); }
+my $n = () = fa2(0); p($n);
+p(map { "<" . $_ . ">" } fa2(1));
+p((fa2(0), fa2(0)));
+my @r = 1 ? fa2(1) : (); p(@r);
+my $f = sub { return fa2(0); }; p($f->()); p(scalar($f->()));
+my @r = fa3(1); p(scalar(@r), @r);
+my $r = fa3(0); p(ref($r) ? ref($r) : $r);
+p(0, fa3(1), 9);
+p("" . (fa3(0) // "u"));
+p(scalar(@{[fa3(1)]}));
+for my $v (fa3(0)) { p($v); }
+if (fa3(1)) { p("t"); } else { p("f"); }
+my $n = () = fa3(0); p($n);
+p(map { "<" . $_ . ">" } fa3(1));
+p((fa3(0), fa3(0)));
+my @r = 1 ? fa3(1) : (); p(@r);
+my $f = sub { return fa3(0); }; p($f->()); p(scalar($f->()));
+my @r = fa4(1); p(scalar(@r), @r);
+my $r = fa4(0); p(ref($r) ? ref($r) : $r);
+p(0, fa4(1), 9);
+p("" . (fa4(0) // "u"));
+p(scalar(@{[fa4(1)]}));
+for my $v (fa4(0)) { p($v); }
+if (fa4(1)) { p("t"); } else { p("f"); }
+my $n = () = fa4(0); p($n);
+p(map { "<" . $_ . ">" } fa4(1));
+p((fa4(0), fa4(0)));
+my @r = 1 ? fa4(1) : (); p(@r);
+my $f = sub { return fa4(0); }; p($f->()); p(scalar($f->()));
+my @r = fa5(1); p(scalar(@r), @r);
+my $r = fa5(0); p(ref($r) ? ref($r) : $r);
+p(0, fa5(1), 9);
+p("" . (fa5(0) // "u"));
+p(scalar(@{[fa5(1)]}));
+for my $v (fa5(0)) { p($v); }
+if (fa5(1)) { p("t"); } else { p("f"); }
+my $n = () = fa5(0); p($n);
+p(map { "<" . $_ . ">" } fa5(1));
+p((fa5(0), fa5(0)));
+my @r = 1 ? fa5(1) : (); p(@r);
+my $f = sub { return fa5(0); }; p($f->()); p(scalar($f->()));
+my @r = fa6(1); p(scalar(@r), @r);
+my $r = fa6(0); p(ref($r) ? ref($r) : $r);
+p(0, fa6(1), 9);
+p("" . (fa6(0) // "u"));
+p(scalar(@{[fa6(1)]}));
+for my $v (fa6(0)) { p($v); }
+if (fa6(1)) { p("t"); } else { p("f"); }
+my $n = () = fa6(0); p($n);
+p(map { "<" . $_ . ">" } fa6(1));
+p((fa6(0), fa6(0)));
+my @r = 1 ? fa6(1) : (); p(@r);
+my $f = sub { return fa6(0); }; p($f->()); p(scalar($f->()));
+my @r = fa7(1); p(scalar(@r), @r);
+my $r = fa7(0); p(ref($r) ? ref($r) : $r);
+p(0, fa7(1), 9);
+p("" . (fa7(0) // "u"));
+p(scalar(@{[fa7(1)]}));
+for my $v (fa7(0)) { p($v); }
+if (fa7(1)) { p("t"); } else { p("f"); }
+my $n = () = fa7(0); p($n);
+p(map { "<" . $_ . ">" } fa7(1));
+p((fa7(0), fa7(0)));
+my @r = 1 ? fa7(1) : (); p(@r);
+my $f = sub { return fa7(0); }; p($f->()); p(scalar($f->()));
+my @r = fa8(1); p(scalar(@r), @r);
+my $r = fa8(0); p(ref($r) ? ref($r) : $r);
+p(0, fa8(1), 9);
+p("" . (fa8(0) // "u"));
+p(scalar(@{[fa8(1)]}));
+for my $v (fa8(0)) { p($v); }
+if (fa8(1)) { p("t"); } else { p("f"); }
+my $n = () = fa8(0); p($n);
+p(map { "<" . $_ . ">" } fa8(1));
+p((fa8(0), fa8(0)));
+my @r = 1 ? fa8(1) : (); p(@r);
+my $f = sub { return fa8(0); }; p($f->()); p(scalar($f->()));
+my @r = fa9(1); p(scalar(@r), @r);
+my $r = fa9(0); p(ref($r) ? ref($r) : $r);
+p(0, fa9(1), 9);
+p("" . (fa9(0) // "u"));
+p(scalar(@{[fa9(1)]}));
+for my $v (fa9(0)) { p($v); }
+if (fa9(1)) { p("t"); } else { p("f"); }
+my $n = () = fa9(0); p($n);
+p(map { "<" . $_ . ">" } fa9(1));
+p((fa9(0), fa9(0)));
+my @r = 1 ? fa9(1) : (); p(@r);
+my $f = sub { return fa9(0); }; p($f->()); p(scalar($f->()));
+my @r = fa10(1); p(scalar(@r), @r);
+my $r = fa10(0); p(ref($r) ? ref($r) : $r);
+p(0, fa10(1), 9);
+p("" . (fa10(0) // "u"));
+p(scalar(@{[fa10(1)]}));
+for my $v (fa10(0)) { p($v); }
+if (fa10(1)) { p("t"); } else { p("f"); }
+my $n = () = fa10(0); p($n);
+p(map { "<" . $_ . ">" } fa10(1));
+p((fa10(0), fa10(0)));
+my @r = 1 ? fa10(1) : (); p(@r);
+my $f = sub { return fa10(0); }; p($f->()); p(scalar($f->()));
+my @r = fa11(1); p(scalar(@r), @r);
+my $r = fa11(0); p(ref($r) ? ref($r) : $r);
+p(0, fa11(1), 9);
+p("" . (fa11(0) // "u"));
+p(scalar(@{[fa11(1)]}));
+for my $v (fa11(0)) { p($v); }
+if (fa11(1)) { p("t"); } else { p("f"); }
+my $n = () = fa11(0); p($n);
+p(map { "<" . $_ . ">" } fa11(1));
+p((fa11(0), fa11(0)));
+my @r = 1 ? fa11(1) : (); p(@r);
+my $f = sub { return fa11(0); }; p($f->()); p(scalar($f->()));
+my @r = fa12(1); p(scalar(@r), @r);
+my $r = fa12(0); p(ref($r) ? ref($r) : $r);
+p(0, fa12(1), 9);
+p("" . (fa12(0) // "u"));
+p(scalar(@{[fa12(1)]}));
+for my $v (fa12(0)) { p($v); }
+if (fa12(1)) { p("t"); } else { p("f"); }
+my $n = () = fa12(0); p($n);
+p(map { "<" . $_ . ">" } fa12(1));
+p((fa12(0), fa12(0)));
+my @r = 1 ? fa12(1) : (); p(@r);
+my $f = sub { return fa12(0); }; p($f->()); p(scalar($f->()));
+my @r = fa13(1); p(scalar(@r), @r);
+my $r = fa13(0); p(ref($r) ? ref($r) : $r);
+p(0, fa13(1), 9);
+p("" . (fa13(0) // "u"));
+p(scalar(@{[fa13(1)]}));
+for my $v (fa13(0)) { p($v); }
+if (fa13(1)) { p("t"); } else { p("f"); }
+my $n = () = fa13(0); p($n);
+p(map { "<" . $_ . ">" } fa13(1));
+p((fa13(0), fa13(0)));
+my @r = 1 ? fa13(1) : (); p(@r);
+my $f = sub { return fa13(0); }; p($f->()); p(scalar($f->()));
+my @r = fa14(1); p(scalar(@r), @r);
+my $r = fa14(0); p(ref($r) ? ref($r) : $r);
+p(0, fa14(1), 9);
+p("" . (fa14(0) // "u"));
+p(scalar(@{[fa14(1)]}));
+for my $v (fa14(0)) { p($v); }
+if (fa14(1)) { p("t"); } else { p("f"); }
+my $n = () = fa14(0); p($n);
+p(map { "<" . $_ . ">" } fa14(1));
+p((fa14(0), fa14(0)));
+my @r = 1 ? fa14(1) : (); p(@r);
+my $f = sub { return fa14(0); }; p($f->()); p(scalar($f->()));
+my @r = fa15(1); p(scalar(@r), @r);
+my $r = fa15(0); p(ref($r) ? ref($r) : $r);
+p(0, fa15(1), 9);
+p("" . (fa15(0) // "u"));
+p(scalar(@{[fa15(1)]}));
+for my $v (fa15(0)) { p($v); }
+if (fa15(1)) { p("t"); } else { p("f"); }
+my $n = () = fa15(0); p($n);
+p(map { "<" . $_ . ">" } fa15(1));
+p((fa15(0), fa15(0)));
+my @r = 1 ? fa15(1) : (); p(@r);
+my $f = sub { return fa15(0); }; p($f->()); p(scalar($f->()));
+my @r = fa16(1); p(scalar(@r), @r);
+my $r = fa16(0); p(ref($r) ? ref($r) : $r);
+p(0, fa16(1), 9);
+p("" . (fa16(0) // "u"));
+p(scalar(@{[fa16(1)]}));
+for my $v (fa16(0)) { p($v); }
+if (fa16(1)) { p("t"); } else { p("f"); }
+my $n = () = fa16(0); p($n);
+p(map { "<" . $_ . ">" } fa16(1));
+p((fa16(0), fa16(0)));
+my @r = 1 ? fa16(1) : (); p(@r);
+my $f = sub { return fa16(0); }; p($f->()); p(scalar($f->()));
+my @r = fa17(1); p(scalar(@r), @r);
+my $r = fa17(0); p(ref($r) ? ref($r) : $r);
+p(0, fa17(1), 9);
+p("" . (fa17(0) // "u"));
+p(scalar(@{[fa17(1)]}));
+for my $v (fa17(0)) { p($v); }
+if (fa17(1)) { p("t"); } else { p("f"); }
+my $n = () = fa17(0); p($n);
+p(map { "<" . $_ . ">" } fa17(1));
+p((fa17(0), fa17(0)));
+my @r = 1 ? fa17(1) : (); p(@r);
+my $f = sub { return fa17(0); }; p($f->()); p(scalar($f->()));
+my @r = fa18(1); p(scalar(@r), @r);
+my $r = fa18(0); p(ref($r) ? ref($r) : $r);
+p(0, fa18(1), 9);
+p("" . (fa18(0) // "u"));
+p(scalar(@{[fa18(1)]}));
+for my $v (fa18(0)) { p($v); }
+if (fa18(1)) { p("t"); } else { p("f"); }
+my $n = () = fa18(0); p($n);
+p(map { "<" . $_ . ">" } fa18(1));
+p((fa18(0), fa18(0)));
+my @r = 1 ? fa18(1) : (); p(@r);
+my $f = sub { return fa18(0); }; p($f->()); p(scalar($f->()));
+my @r = fa19(1); p(scalar(@r), @r);
+my $r = fa19(0); p(ref($r) ? ref($r) : $r);
+p(0, fa19(1), 9);
+p("" . (fa19(0) // "u"));
+p(scalar(@{[fa19(1)]}));
+for my $v (fa19(0)) { p($v); }
+if (fa19(1)) { p("t"); } else { p("f"); }
+my $n = () = fa19(0); p($n);
+p(map { "<" . $_ . ">" } fa19(1));
+p((fa19(0), fa19(0)));
+my @r = 1 ? fa19(1) : (); p(@r);
+my $f = sub { return fa19(0); }; p($f->()); p(scalar($f->()));
+my @r = fa20(1); p(scalar(@r), @r);
+my $r = fa20(0); p(ref($r) ? ref($r) : $r);
+p(0, fa20(1), 9);
+p("" . (fa20(0) // "u"));
+p(scalar(@{[fa20(1)]}));
+for my $v (fa20(0)) { p($v); }
+if (fa20(1)) { p("t"); } else { p("f"); }
+my $n = () = fa20(0); p($n);
+p(map { "<" . $_ . ">" } fa20(1));
+p((fa20(0), fa20(0)));
+my @r = 1 ? fa20(1) : (); p(@r);
+my $f = sub { return fa20(0); }; p($f->()); p(scalar($f->()));
+my @r = fa21(1); p(scalar(@r), @r);
+my $r = fa21(0); p(ref($r) ? ref($r) : $r);
+p(0, fa21(1), 9);
+p("" . (fa21(0) // "u"));
+p(scalar(@{[fa21(1)]}));
+for my $v (fa21(0)) { p($v); }
+if (fa21(1)) { p("t"); } else { p("f"); }
+my $n = () = fa21(0); p($n);
+p(map { "<" . $_ . ">" } fa21(1));
+p((fa21(0), fa21(0)));
+my @r = 1 ? fa21(1) : (); p(@r);
+my $f = sub { return fa21(0); }; p($f->()); p(scalar($f->()));
+my @r = fa22(1); p(scalar(@r), @r);
+my $r = fa22(0); p(ref($r) ? ref($r) : $r);
+p(0, fa22(1), 9);
+p("" . (fa22(0) // "u"));
+p(scalar(@{[fa22(1)]}));
+for my $v (fa22(0)) { p($v); }
+if (fa22(1)) { p("t"); } else { p("f"); }
+my $n = () = fa22(0); p($n);
+p(map { "<" . $_ . ">" } fa22(1));
+p((fa22(0), fa22(0)));
+my @r = 1 ? fa22(1) : (); p(@r);
+my $f = sub { return fa22(0); }; p($f->()); p(scalar($f->()));
+my @r = fa23(1); p(scalar(@r), @r);
+my $r = fa23(0); p(ref($r) ? ref($r) : $r);
+p(0, fa23(1), 9);
+p("" . (fa23(0) // "u"));
+p(scalar(@{[fa23(1)]}));
+for my $v (fa23(0)) { p($v); }
+if (fa23(1)) { p("t"); } else { p("f"); }
+my $n = () = fa23(0); p($n);
+p(map { "<" . $_ . ">" } fa23(1));
+p((fa23(0), fa23(0)));
+my @r = 1 ? fa23(1) : (); p(@r);
+my $f = sub { return fa23(0); }; p($f->()); p(scalar($f->()));
+my @r = fa25(1); p(scalar(@r), @r);
+my $r = fa25(0); p(ref($r) ? ref($r) : $r);
+p(0, fa25(1), 9);
+p("" . (fa25(0) // "u"));
+p(scalar(@{[fa25(1)]}));
+for my $v (fa25(0)) { p($v); }
+if (fa25(1)) { p("t"); } else { p("f"); }
+my $n = () = fa25(0); p($n);
+p(map { "<" . $_ . ">" } fa25(1));
+p((fa25(0), fa25(0)));
+my @r = 1 ? fa25(1) : (); p(@r);
+my $f = sub { return fa25(0); }; p($f->()); p(scalar($f->()));
+my @r = fa26(1); p(scalar(@r), @r);
+my $r = fa26(0); p(ref($r) ? ref($r) : $r);
+p(0, fa26(1), 9);
+p("" . (fa26(0) // "u"));
+p(scalar(@{[fa26(1)]}));
+for my $v (fa26(0)) { p($v); }
+if (fa26(1)) { p("t"); } else { p("f"); }
+my $n = () = fa26(0); p($n);
+p(map { "<" . $_ . ">" } fa26(1));
+p((fa26(0), fa26(0)));
+my @r = 1 ? fa26(1) : (); p(@r);
+my $f = sub { return fa26(0); }; p($f->()); p(scalar($f->()));
+my @r = fa27(1); p(scalar(@r), @r);
+my $r = fa27(0); p(ref($r) ? ref($r) : $r);
+p(0, fa27(1), 9);
+p("" . (fa27(0) // "u"));
+p(scalar(@{[fa27(1)]}));
+for my $v (fa27(0)) { p($v); }
+if (fa27(1)) { p("t"); } else { p("f"); }
+my $n = () = fa27(0); p($n);
+p(map { "<" . $_ . ">" } fa27(1));
+p((fa27(0), fa27(0)));
+my @r = 1 ? fa27(1) : (); p(@r);
+my $f = sub { return fa27(0); }; p($f->()); p(scalar($f->()));
+my @r = fa28(1); p(scalar(@r), @r);
+my $r = fa28(0); p(ref($r) ? ref($r) : $r);
+p(0, fa28(1), 9);
+p("" . (fa28(0) // "u"));
+p(scalar(@{[fa28(1)]}));
+for my $v (fa28(0)) { p($v); }
+if (fa28(1)) { p("t"); } else { p("f"); }
+my $n = () = fa28(0); p($n);
+p(map { "<" . $_ . ">" } fa28(1));
+p((fa28(0), fa28(0)));
+my @r = 1 ? fa28(1) : (); p(@r);
+my $f = sub { return fa28(0); }; p($f->()); p(scalar($f->()));
+my @r = fa29(1); p(scalar(@r), @r);
+my ($r) = fa29(1); p(ref($r) ? ref($r) : $r);
+p("" . (fa29(1) // "u"));
+p(scalar(@{[fa29(1)]}));
+p(join("-", fa29(1)));
+my $n = () = fa29(1); p($n);
+p(map { "<" . $_ . ">" } fa29(1));
+my @r; push(@r, fa29(1)); p(@r); $r[0] = fa29(1); p(ref($r[0]) ? 1 : $r[0]);
+my $f = sub { return fa29(1); }; p($f->()); p(scalar($f->()));
+my @r = fa30(1); p(scalar(@r), @r);
+my $r = fa30(0); p(ref($r) ? ref($r) : $r);
+p(0, fa30(1), 9);
+p("" . (fa30(0) // "u"));
+p(scalar(@{[fa30(1)]}));
+for my $v (fa30(0)) { p($v); }
+if (fa30(1)) { p("t"); } else { p("f"); }
+my $n = () = fa30(0); p($n);
+p(map { "<" . $_ . ">" } fa30(1));
+p((fa30(0), fa30(0)));
+my @r = 1 ? fa30(1) : (); p(@r);
+my $f = sub { return fa30(0); }; p($f->()); p(scalar($f->()));
+my @r = fa31(1); p(scalar(@r), @r);
+my $r = fa31(0); p(ref($r) ? ref($r) : $r);
+p(0, fa31(1), 9);
+p("" . (fa31(0) // "u"));
+p(scalar(@{[fa31(1)]}));
+for my $v (fa31(0)) { p($v); }
+if (fa31(1)) { p("t"); } else { p("f"); }
+my $n = () = fa31(0); p($n);
+p(map { "<" . $_ . ">" } fa31(1));
+p((fa31(0), fa31(0)));
+my @r = 1 ? fa31(1) : (); p(@r);
+my $f = sub { return fa31(0); }; p($f->()); p(scalar($f->()));
+my @r = fa32(1); p(scalar(@r), @r);
+my $r = fa32(0); p(ref($r) ? ref($r) : $r);
+p(0, fa32(1), 9);
+p("" . (fa32(0) // "u"));
+p(scalar(@{[fa32(1)]}));
+for my $v (fa32(0)) { p($v); }
+if (fa32(1)) { p("t"); } else { p("f"); }
+my $n = () = fa32(0); p($n);
+p(map { "<" . $_ . ">" } fa32(1));
+p((fa32(0), fa32(0)));
+my @r = 1 ? fa32(1) : (); p(@r);
+my $f = sub { return fa32(0); }; p($f->()); p(scalar($f->()));
+my @r = fa33(1); p(scalar(@r), @r);
+my $r = fa33(0); p(ref($r) ? ref($r) : $r);
+p(0, fa33(1), 9);
+p("" . (fa33(0) // "u"));
+p(scalar(@{[fa33(1)]}));
+for my $v (fa33(0)) { p($v); }
+if (fa33(1)) { p("t"); } else { p("f"); }
+my $n = () = fa33(0); p($n);
+p(map { "<" . $_ . ">" } fa33(1));
+p((fa33(0), fa33(0)));
+my @r = 1 ? fa33(1) : (); p(@r);
+my $f = sub { return fa33(0); }; p($f->()); p(scalar($f->()));
+my @r = fa34(1); p(scalar(@r), @r);
+my $r = fa34(0); p(ref($r) ? ref($r) : $r);
+p(0, fa34(1), 9);
+p("" . (fa34(0) // "u"));
+p(scalar(@{[fa34(1)]}));
+for my $v (fa34(0)) { p($v); }
+if (fa34(1)) { p("t"); } else { p("f"); }
+my $n = () = fa34(0); p($n);
+p(map { "<" . $_ . ">" } fa34(1));
+p((fa34(0), fa34(0)));
+my @r = 1 ? fa34(1) : (); p(@r);
+my $f = sub { return fa34(0); }; p($f->()); p(scalar($f->()));
+my @r = fa35(1); p(scalar(@r), @r);
+my $r = fa35(0); p(ref($r) ? ref($r) : $r);
+p(0, fa35(1), 9);
+p("" . (fa35(0) // "u"));
+p(scalar(@{[fa35(1)]}));
+for my $v (fa35(0)) { p($v); }
+if (fa35(1)) { p("t"); } else { p("f"); }
+my $n = () = fa35(0); p($n);
+p(map { "<" . $_ . ">" } fa35(1));
+p((fa35(0), fa35(0)));
+my @r = 1 ? fa35(1) : (); p(@r);
+my $f = sub { return fa35(0); }; p($f->()); p(scalar($f->()));
+my @r = fa36(1); p(scalar(@r), @r);
+my $r = fa36(0); p(ref($r) ? ref($r) : $r);
+p(0, fa36(1), 9);
+p("" . (fa36(0) // "u"));
+p(scalar(@{[fa36(1)]}));
+for my $v (fa36(0)) { p($v); }
+if (fa36(1)) { p("t"); } else { p("f"); }
+my $n = () = fa36(0); p($n);
+p(map { "<" . $_ . ">" } fa36(1));
+p((fa36(0), fa36(0)));
+my @r = 1 ? fa36(1) : (); p(@r);
+my $f = sub { return fa36(0); }; p($f->()); p(scalar($f->()));
+my @r = fa37(1); p(scalar(@r), @r);
+my $r = fa37(0); p(ref($r) ? ref($r) : $r);
+p(0, fa37(1), 9);
+p("" . (fa37(0) // "u"));
+p(scalar(@{[fa37(1)]}));
+for my $v (fa37(0)) { p($v); }
+if (fa37(1)) { p("t"); } else { p("f"); }
+my $n = () = fa37(0); p($n);
+p(map { "<" . $_ . ">" } fa37(1));
+p((fa37(0), fa37(0)));
+my @r = 1 ? fa37(1) : (); p(@r);
+my $f = sub { return fa37(0); }; p($f->()); p(scalar($f->()));
+my @r = fa38(1); p(scalar(@r), @r);
+my $r = fa38(0); p(ref($r) ? ref($r) : $r);
+p(0, fa38(1), 9);
+p("" . (fa38(0) // "u"));
+p(scalar(@{[fa38(1)]}));
+for my $v (fa38(0)) { p($v); }
+if (fa38(1)) { p("t"); } else { p("f"); }
+my $n = () = fa38(0); p($n);
+p(map { "<" . $_ . ">" } fa38(1));
+p((fa38(0), fa38(0)));
+my @r = 1 ? fa38(1) : (); p(@r);
+my $f = sub { return fa38(0); }; p($f->()); p(scalar($f->()));
+my @r = fa39(1); p(scalar(@r), @r);
+my $r = fa39(0); p(ref($r) ? ref($r) : $r);
+p(0, fa39(1), 9);
+p("" . (fa39(0) // "u"));
+p(scalar(@{[fa39(1)]}));
+for my $v (fa39(0)) { p($v); }
+if (fa39(1)) { p("t"); } else { p("f"); }
+my $n = () = fa39(0); p($n);
+p(map { "<" . $_ . ">" } fa39(1));
+p((fa39(0), fa39(0)));
+my @r = 1 ? fa39(1) : (); p(@r);
+my $f = sub { return fa39(0); }; p($f->()); p(scalar($f->()));

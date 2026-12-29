@@ -11907,6 +11907,8 @@ static StradaValue* strada_sprintf_sv_args_site__g(StradaValue *format_sv,
                     ub[ulen++] = (char)(0x80 | ((val >> 6) & 0x3F));
                     ub[ulen++] = (char)(0x80 | (val & 0x3F));
                 }
+                /* %.0c prints no character (Perl), %.3c the character */
+                int c_none = 0;
                 /* Width and the - / 0 flags apply to %c as to %s (they were
                  * ignored). */
                 int c_left = 0, c_zero = 0, c_width = 0;
@@ -11922,7 +11924,12 @@ static StradaValue* strada_sprintf_sv_args_site__g(StradaValue *format_sv,
                     if (width_star) { c_width = width_star_val; if (c_width < 0) { c_left = 1; c_width = -c_width; } }
                     if (c_width > 1000000) c_width = 1000000;
                 }
-                size_t c_pad = (c_width > 1) ? (size_t)(c_width - 1) : 0;
+                {
+                    const char *dot = strchr(spec_buf, '.');
+                    if (dot) c_none = prec_star ? prec_star_val == 0 : atoi(dot + 1) == 0;
+                }
+                if (c_none) ulen = 0;
+                size_t c_pad = c_none ? (size_t)c_width : (c_width > 1) ? (size_t)(c_width - 1) : 0;
                 SPRINTF_GROW((size_t)ulen + c_pad);
                 if (!c_left) { for (size_t q = 0; q < c_pad; q++) *out++ = c_zero ? '0' : ' '; }
                 memcpy(out, ub, ulen);
