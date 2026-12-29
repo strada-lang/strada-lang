@@ -13,15 +13,13 @@
 # and must print the same line, unless the file has a `# VM-SKIP: reason`
 # line among its first comment lines.
 
-# The tests are dealt out to BF_PARTS suite files that can run at the same time
-# (this one is part 0; t_bugfixes_1.sh ... set BF_PART). A test's compiled and
-# VM runs stay in one part: some use fixed paths in /tmp.
-BF_PARTS=4
+# The tests are dealt out to jobs that run at the same time (suite_turn in
+# run_tests.sh). A test's compiled and VM runs stay in one job: some use fixed
+# paths in /tmp.
+# PARTS: 16
 BF_FILES=()
-bf_i=0
 for bf_src in "$SCRIPT_DIR"/bugfix_tests/*.strada; do
-    if [ -f "$bf_src" ] && [ $((bf_i % BF_PARTS)) -eq "${BF_PART:-0}" ]; then BF_FILES+=("$bf_src"); fi
-    bf_i=$((bf_i + 1))
+    if [ -f "$bf_src" ] && suite_turn; then BF_FILES+=("$bf_src"); fi
 done
 
 BF_OUTSIDE=""

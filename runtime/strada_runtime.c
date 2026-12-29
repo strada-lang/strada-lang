@@ -19915,7 +19915,8 @@ static void cc_run_one_destroy(StradaValue *obj) {
     }
 }
 
-static StradaValue* cc_drain_followup_collect(StradaValue *pending_exc, StradaValue **extra_exc_out) {
+static StradaValue* cc_drain_followup_collect(StradaValue *pending_in, StradaValue **extra_exc_out) {
+    StradaValue * volatile pending_exc = pending_in;   /* read after longjmp */
     if (strada_in_try_block()) {
         jmp_buf * volatile jb = STRADA_TRY_PUSH();
         if (jb && setjmp(*jb) == 0) {
@@ -23087,8 +23088,8 @@ static void* strada_pool_worker(void *arg) {
             StradaValue * volatile error = NULL;
 
             strada_current_future = f;   /* async::sleep / async::cancelled */
-            int cm = strada_cleanup_mark();
-            int lm = strada_local_depth_get();
+            volatile int cm = strada_cleanup_mark();   /* read after longjmp */
+            volatile int lm = strada_local_depth_get();
             if (setjmp(*STRADA_TRY_PUSH()) == 0) {
                 result = strada_closure_call(f->closure, 0);
                 STRADA_TRY_POP();
@@ -24119,8 +24120,8 @@ static void strada_map_work_loop(StradaMapJob *job) {
         int64_t i = __sync_fetch_and_add(&job->next, 1);
         if (i >= job->count) break;
         StradaValue * volatile result = NULL;
-        int cm = strada_cleanup_mark();
-        int lm = strada_local_depth_get();
+        volatile int cm = strada_cleanup_mark();   /* read after longjmp */
+        volatile int lm = strada_local_depth_get();
         if (setjmp(*STRADA_TRY_PUSH()) == 0) {
             result = strada_closure_call(job->fn, 1, job->elems[i]);
             STRADA_TRY_POP();
@@ -34236,6 +34237,91 @@ StradaValue* strada_exec_argv(StradaValue *program, StradaValue *args_arr) {
     return strada_new_int(-1);
 }
 
+#ifdef STRADA_HAVE_SUBPROCESS
+/* system, system_argv and qx, compiled and in the VM. A signal handler of the
+ * program runs while the child does, as in Perl; only SIGINT and SIGQUIT wait
+ * until it has ended (a ^C on the terminal is meant for the child; Perl
+ * ignores both while it waits). The caller holds the blocking brackets. */
+
+/* 1: a handler should run now */
+static int strada_child_signal_due(void) {
+    int due = 0;
+    for (int sig = 1; sig < STRADA_MAX_SIGNALS; sig++) {
+        if (__atomic_load_n(&strada_sig_pending[sig], __ATOMIC_ACQUIRE) == 0) continue;
+        if (sig == SIGINT || sig == SIGQUIT) return 0;
+        due = 1;
+    }
+    return due;
+}
+
+/* The pid when the child has ended, -1 on an error, 0 when a handler should
+ * run first (then call again). */
+pid_t strada_child_wait(pid_t pid, int *status) {
+    pid_t r;
+    while ((r = waitpid(pid, status, 0)) == -1 && errno == EINTR) {
+        if (strada_child_signal_due()) return 0;
+    }
+    return r;
+}
+
+/* Start `sh -c cmd`; with out_fd, its output is read from there. -1: failed */
+pid_t strada_child_shell(const char *cmd, int *out_fd) {
+    int p[2] = {-1, -1};
+    if (out_fd && pipe(p) != 0) return -1;
+    if (out_fd) {
+        /* also keeps other threads' children from holding the pipe open */
+        strada_cloexec_fd(p[0]);
+        strada_cloexec_fd(p[1]);
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (out_fd) {
+            if (p[1] == 1) fcntl(1, F_SETFD, 0);
+            else dup2(p[1], 1);
+        }
+        execlp("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    if (out_fd) {
+        int e = errno;
+        close(p[1]);
+        if (pid < 0) close(p[0]); else *out_fd = p[0];
+        errno = e;
+    }
+    return pid;
+}
+
+/* Read a child's output into *buf (malloc'd, NUL-terminated). 1: all read,
+ * -1: out of memory, 0: a handler should run first (then call again). */
+int strada_child_read(int fd, char **buf, size_t *len, size_t *cap) {
+    for (;;) {
+        if (*cap - *len < 4097) {
+            size_t ncap = *cap ? *cap * 2 : 8192;
+            char *nb = realloc(*buf, ncap);
+            if (!nb) return -1;
+            *buf = nb;
+            *cap = ncap;
+        }
+        ssize_t n = read(fd, *buf + *len, *cap - *len - 1);
+        if (n > 0) { *len += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) return 0;
+        (*buf)[*len] = '\0';
+        return 1;
+    }
+}
+
+static pid_t strada_wait_child(pid_t pid, int *status) {
+    for (;;) {
+        cc_blocking_enter();
+        pid_t r = strada_child_wait(pid, status);
+        int e = errno;
+        cc_blocking_leave();
+        if (r != 0) { errno = e; return r; }
+        strada_dispatch_signals();
+    }
+}
+#endif
+
 static StradaValue* strada_system__n(StradaValue *cmd_val) {
 #ifdef STRADA_HAVE_SUBPROCESS
     /* Run command via shell and wait for completion (like Perl's system()) */
@@ -34243,27 +34329,11 @@ static StradaValue* strada_system__n(StradaValue *cmd_val) {
     char *cmd = strada_to_str(cmd_val);
 
     fflush(NULL);  /* flush pending output before the child writes to the same handles */
-    pid_t pid = fork();
-    if (pid == -1) {
-        free(cmd);
-        return strada_new_int(-1);
-    }
-
-    if (pid == 0) {
-        /* Child process - cmd will be cleaned up by OS on exec/exit */
-        execlp("/bin/sh", "sh", "-c", cmd, (char*)NULL);
-        _exit(127);  /* exec failed */
-    }
-
-    /* Parent: wait for child and clean up */
+    pid_t pid = strada_child_shell(cmd, NULL);
     free(cmd);
+    if (pid == -1) return strada_new_int(-1);
     int status = 0;
-    pid_t wrc;
-    cc_blocking_enter();
-    do {
-        wrc = waitpid(pid, &status, 0);
-    } while (wrc == -1 && errno == EINTR);
-    cc_blocking_leave();
+    pid_t wrc = strada_wait_child(pid, &status);
     if (__builtin_expect(strada_sig_pending_any != 0, 0)) strada_dispatch_signals();
     if (wrc < 0) {
         return strada_new_int(-1);
@@ -34317,12 +34387,7 @@ StradaValue* strada_system_argv(StradaValue *program, StradaValue *args_arr) {
     /* Parent: wait for child and clean up */
     strada_argv_free(argv, prog);
     int status = 0;
-    pid_t wrc;
-    cc_blocking_enter();
-    do {
-        wrc = waitpid(pid, &status, 0);
-    } while (wrc == -1 && errno == EINTR);
-    cc_blocking_leave();
+    pid_t wrc = strada_wait_child(pid, &status);
     if (__builtin_expect(strada_sig_pending_any != 0, 0)) strada_dispatch_signals();
     if (wrc < 0) {
         return strada_new_int(-1);
@@ -38482,55 +38547,53 @@ StradaValue* strada_pclose(StradaValue *fh) {
  * have produced for the child, so Perl's `\$? >> 8` works on it. */
 int strada_last_qx_status = 0;
 
+#ifdef STRADA_HAVE_SUBPROCESS
+/* Run the handlers; when one throws, close and free what qx holds first. */
+static __attribute__((noinline)) void strada_qx_dispatch(int fd, char *buf) {
+    jmp_buf *jb = STRADA_TRY_PUSH();
+    if (jb && setjmp(*jb) != 0) {
+        STRADA_TRY_POP();
+        close(fd);
+        free(buf);
+        strada_throw_value(strada_get_exception());
+        return;
+    }
+    strada_dispatch_signals();
+    if (jb) STRADA_TRY_POP();
+}
+#endif
+
 static StradaValue* strada_qx__n(StradaValue *cmd) {
 #ifdef STRADA_HAVE_SUBPROCESS
     char _tb[256];
     const char *c = strada_to_str_buf(cmd, _tb, sizeof(_tb));
-    FILE *fp = popen(c, "r"); strada_cloexec_fp(fp);
-    if (!fp) {
-        strada_last_qx_status = -1;
-        return strada_new_str("");
+    int fd = -1;
+    strada_last_qx_status = -1;
+    pid_t pid = strada_child_shell(c, &fd);
+    if (pid < 0) return strada_new_str("");
+
+    /* Reading the output takes as long as the command runs; only C buffers
+     * are touched meanwhile. */
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int rd;
+    for (;;) {
+        cc_blocking_enter();
+        rd = strada_child_read(fd, &buf, &len, &cap);
+        cc_blocking_leave();
+        if (rd != 0) break;
+        strada_qx_dispatch(fd, buf);
     }
-
-    /* Read all output into a buffer */
-    size_t capacity = 4096;
-    size_t len = 0;
-    char *buf = malloc(capacity);
-    if (!buf) {
-        pclose(fp);
-        strada_last_qx_status = -1;
-        return strada_new_str("");
-    }
-
-    /* Reading the child's output and waiting for it to exit can take as long
-     * as the command runs; only C buffers are touched meanwhile. */
-    char temp[1024];
-    size_t chunk_len;
-    cc_blocking_enter();
-    while ((chunk_len = fread(temp, 1, sizeof(temp), fp)) > 0) {
-        if (len + chunk_len + 1 > capacity) {
-            capacity = (len + chunk_len + 1) * 2;
-            char *newbuf = realloc(buf, capacity);
-            if (!newbuf) {
-                free(buf);
-                pclose(fp);
-                cc_blocking_leave();
-                strada_last_qx_status = -1;
-                return strada_new_str("");
-            }
-            buf = newbuf;
-        }
-        memcpy(buf + len, temp, chunk_len);
-        len += chunk_len;
-    }
-    buf[len] = '\0';
-
-    int qx_status = pclose(fp);
-    cc_blocking_leave();
-    strada_last_qx_status = qx_status;
-
-    StradaValue *result = strada_new_str_len(buf, len);
+    close(fd);
+    StradaValue *result = rd < 0 ? strada_new_str("") : strada_new_str_len(buf, len);
     free(buf);
+
+    int status = 0;
+    strada_cleanup_push(result);
+    pid_t wrc = strada_wait_child(pid, &status);
+    strada_last_qx_status = wrc < 0 ? -1 : status;
+    if (__builtin_expect(strada_sig_pending_any != 0, 0)) strada_dispatch_signals();
+    strada_cleanup_pop();
     return result;
 #else
     (void)cmd;

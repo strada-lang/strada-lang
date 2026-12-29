@@ -515,7 +515,7 @@ if [ "$BUNDLED_PCRE2" = "1" ]; then
     if [ ! -f "$VENDOR_PCRE2_DIR/libpcre2-8.a" ]; then
         echo ""
         echo "  Building bundled PCRE2..."
-        if ! make -C "$VENDOR_PCRE2_DIR" CC="$CC" 2>&1 | sed 's/^/    /'; then
+        if ! make -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)" -C "$VENDOR_PCRE2_DIR" CC="$CC" 2>&1 | sed 's/^/    /'; then
             echo -e "${RED}failed${NC}"
             echo "Error: failed to build bundled PCRE2"
             exit 1

@@ -2,6 +2,7 @@
 # t_core.sh - Core functionality tests
 #
 # Tests for basic Strada features with output verification
+# PARTS: 6
 
 # Test: Basic arithmetic and functions
 test_output "$EXAMPLES_DIR/test_simple.strada" "test_simple" "30" "Basic arithmetic"
@@ -539,6 +540,7 @@ test_output_contains "$EXAMPLES_DIR/checked_types.strada" "checked_types" "accou
 # Test: --strict-types stage-0 type warnings (warning-only, gradual).
 # Expects exactly 5 warnings from the fixture's flagged lines, zero
 # without the flag, and successful compilation either way.
+if suite_turn; then
 TOTAL=$((TOTAL + 1))
 STRICT_OUT=$("$STRADAC" --strict-types "$EXAMPLES_DIR/test_strict_types.strada" "$BUILD_DIR/test_strict_types.c" 2>&1)
 STRICT_RC=$?
@@ -550,4 +552,5 @@ if [ "$STRICT_RC" -eq 0 ] && [ "$STRICT_WARNS" -eq 5 ] && [ "$NOFLAG_WARNS" -eq 
 else
     log_fail "compile: --strict-types warnings" "rc=$STRICT_RC warns=$STRICT_WARNS noflag=$NOFLAG_WARNS"
     FAILED=$((FAILED + 1))
+fi
 fi

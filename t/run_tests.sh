@@ -30,6 +30,9 @@ export STRADA_USE_ARTIFACTS=1
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+# Strada::JIT and some scripts run the first stradac / strada on PATH: this
+# tree's, not an installed one
+export PATH="$PROJECT_DIR:$PATH"
 STRADAC="$PROJECT_DIR/stradac"
 RUNTIME="$PROJECT_DIR/runtime/strada_runtime.o"
 RUNTIME_H="$PROJECT_DIR/runtime"
@@ -187,6 +190,17 @@ cleanup() {
 trap cleanup EXIT
 
 # Logging functions
+# A suite file with a line "# PARTS: N" runs as N jobs at the same time, each
+# taking every N-th test. The test_* helpers ask here whose turn it is; tests
+# written out in such a file must ask too (if suite_turn; then ...).
+SUITE_PART=0
+SUITE_PARTS=1
+SUITE_COUNT=0
+suite_turn() {
+    SUITE_COUNT=$((SUITE_COUNT + 1))
+    [ $(((SUITE_COUNT - 1) % SUITE_PARTS)) -eq "$SUITE_PART" ]
+}
+
 log_info() {
     if [ $TAP_FORMAT -eq 0 ]; then
         echo -e "${BLUE}[INFO]${NC} $1"
@@ -384,6 +398,7 @@ compare_output() {
 
 # Test: Compile only (no execution)
 test_compile() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local desc="${3:-$name}"
@@ -408,6 +423,7 @@ test_compile() {
 
 # Test: Compile and run (expect exit 0)
 test_run() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local desc="${3:-$name}"
@@ -449,6 +465,7 @@ test_run() {
 
 # Test: Compile, run, and check output
 test_output() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local expected="$3"
@@ -501,6 +518,7 @@ test_output() {
 
 # Test: Check specific exit code
 test_exit_code() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local expected_code="$3"
@@ -540,6 +558,7 @@ test_exit_code() {
 
 # Test: Check output contains pattern
 test_output_contains() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local pattern="$3"
@@ -578,6 +597,7 @@ test_output_contains() {
 
 # Test: Check that program fails with expected stderr pattern (for exception tests)
 test_exception_output() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local pattern="$3"
@@ -629,6 +649,7 @@ test_exception_output() {
 
 # Skip a test
 test_skip() {
+    suite_turn || return 0
     local name="$1"
     local reason="$2"
 
@@ -639,6 +660,7 @@ test_skip() {
 
 # Test: import_lib test (requires compiling a library to .so first)
 test_import_lib() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local lib_src="$3"
@@ -702,6 +724,7 @@ test_import_lib() {
 
 # Test: import_object test (requires compiling a library to .o first)
 test_import_object() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local lib_src="$3"
@@ -769,6 +792,7 @@ test_import_object() {
 
 # Test: import_archive test (requires compiling a library to .a first)
 test_import_archive() {
+    suite_turn || return 0
     local src="$1"
     local name="$2"
     local lib_src="$3"
@@ -879,45 +903,59 @@ for test_file in "$SCRIPT_DIR"/t_*.sh; do
     fi
 done
 
-# The slowest files first (times of the last run), so that no long one is left
-# for the end; files without a time go first
+# A job is "NAME" or "NAME~PART~PARTS" (see suite_turn)
+declare -a SUITE_JOBS=()
+for tf in "${TEST_FILES[@]}"; do
+    b=$(basename "$tf" .sh)
+    parts=$(sed -n 's/^# PARTS: \([0-9][0-9]*\)$/\1/p' "$tf" | head -1)
+    if [ -z "$parts" ]; then SUITE_JOBS+=("$b"); continue; fi
+    for ((k = 0; k < parts; k++)); do SUITE_JOBS+=("$b~$k~$parts"); done
+done
+
+# The slowest jobs first (times of the last run), so that no long one is left
+# for the end; jobs without a time go first
 SUITE_TIMES="$PC_DIR/../suite-times"
-if [ "${#TEST_FILES[@]}" -gt 1 ] && [ -f "$SUITE_TIMES" ]; then
-    mapfile -t TEST_ORDER < <(for tf in "${TEST_FILES[@]}"; do
-        t=$(awk -v n="$(basename "$tf" .sh)" '$2 == n {print $1; exit}' "$SUITE_TIMES")
-        echo "${t:-9999} $tf"
+if [ "${#SUITE_JOBS[@]}" -gt 1 ] && [ -f "$SUITE_TIMES" ]; then
+    mapfile -t JOB_ORDER < <(for b in "${SUITE_JOBS[@]}"; do
+        t=$(awk -v n="$b" '$2 == n {print $1; exit}' "$SUITE_TIMES")
+        echo "${t:-9999} $b"
     done | sort -rn | cut -d' ' -f2-)
 else
-    TEST_ORDER=("${TEST_FILES[@]}")
+    JOB_ORDER=("${SUITE_JOBS[@]}")
 fi
 
-run_suite_file() {   # $1 = test_file, $2 = result-counts file (stdout already redirected)
+run_suite_job() {   # $1 = job, $2 = result-counts file (stdout already redirected)
     PASSED=0; FAILED=0; SKIPPED=0; TOTAL=0
-    local rs_t0="$EPOCHREALTIME"
-    BUILD_DIR="$BUILD_DIR/$(basename "$1" .sh)"
+    local rs_t0="$EPOCHREALTIME" rs_file="${1%%~*}"
+    if [ "$rs_file" != "$1" ]; then
+        SUITE_PARTS="${1##*~}"
+        SUITE_PART="${1#*~}"; SUITE_PART="${SUITE_PART%~*}"
+    fi
+    BUILD_DIR="$BUILD_DIR/$1"
     mkdir -p "$BUILD_DIR"
-    source "$1"
+    source "$SCRIPT_DIR/$rs_file.sh"
     echo "$PASSED $FAILED $SKIPPED $TOTAL" > "$2"
-    echo "$rs_t0 $EPOCHREALTIME $(basename "$1" .sh)" > "${2%.res}.time"
+    echo "$rs_t0 $EPOCHREALTIME $1" > "${2%.res}.time"
 }
 
 # Parallel only when not emitting TAP — parallel restarts per-file test
 # numbering, which a TAP consumer would mis-read; TAP runs stay sequential.
 if [ "${#TEST_FILES[@]}" -gt 0 ] && [ "$TEST_JOBS" -gt 1 ] && [ "${TAP_FORMAT:-0}" -ne 1 ]; then
     active=0
-    for tf in "${TEST_ORDER[@]}"; do
-        b=$(basename "$tf" .sh)
-        run_suite_file "$tf" "$BUILD_DIR/$b.res" > "$BUILD_DIR/$b.out" 2>&1 &
+    for b in "${JOB_ORDER[@]}"; do
+        run_suite_job "$b" "$BUILD_DIR/$b.res" > "$BUILD_DIR/$b.out" 2>&1 &
         active=$((active + 1))
         if [ "$active" -ge "$TEST_JOBS" ]; then wait -n 2>/dev/null || wait; active=$((active - 1)); fi
     done
     wait
-    for tf in "${TEST_FILES[@]}"; do
-        b=$(basename "$tf" .sh)
+    for b in "${SUITE_JOBS[@]}"; do
         [ -f "$BUILD_DIR/$b.out" ] && cat "$BUILD_DIR/$b.out"
         if [ -f "$BUILD_DIR/$b.res" ]; then
             read p f s t < "$BUILD_DIR/$b.res"
             PASSED=$((PASSED + p)); FAILED=$((FAILED + f)); SKIPPED=$((SKIPPED + s)); TOTAL=$((TOTAL + t))
+        else
+            log_fail "$b" "ended without a result"
+            FAILED=$((FAILED + 1)); TOTAL=$((TOTAL + 1))
         fi
     done
 else

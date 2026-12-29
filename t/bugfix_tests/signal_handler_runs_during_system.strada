@@ -1,0 +1,25 @@
+# EXPECT: TERM ran before the child ended; INT after; status 7
+# core::system_argv went back to waiting when a signal arrived, so a handler
+# ran only when the child had ended: `kill PID` on a program that waits for a
+# compiler did nothing until the compiler was done. SIGINT still waits for the
+# child (a ^C on the terminal is the child's; Perl ignores it meanwhile).
+our str $marker = "";
+our str $seen_term = "never";
+our str $seen_int = "never";
+
+func on_term(int $sig) void { $seen_term = (-e $marker) ? "after" : "before"; }
+func on_int(int $sig) void { $seen_int = (-e $marker) ? "after" : "before"; }
+
+func main() int {
+    $marker = "/tmp/strada_sig_system_" . core::getpid() . ".done";
+    core::unlink($marker);
+    core::signal("TERM", \&on_term);
+    core::signal("INT", \&on_int);
+    my str $me = "" . core::getpid();
+    core::system_argv("sh", ["sh", "-c", "sleep 0.2; kill -TERM " . $me . "; sleep 0.5; touch " . $marker]);
+    core::unlink($marker);
+    my int $rc = core::system_argv("sh", ["sh", "-c", "sleep 0.2; kill -INT " . $me . "; sleep 0.5; touch " . $marker . "; exit 7"]);
+    core::unlink($marker);
+    say("TERM ran " . $seen_term . " the child ended; INT " . $seen_int . "; status " . $rc);
+    return 0;
+}

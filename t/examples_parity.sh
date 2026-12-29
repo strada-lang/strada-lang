@@ -16,6 +16,9 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Strada::JIT and some scripts run the first stradac / strada on PATH: this
+# tree's, not an installed one
+export PATH="$PROJECT_DIR:$PATH"
 VERBOSE=0
 FILTER=""
 JIT_MODES="0"
@@ -48,7 +51,7 @@ if [ -f "$SCRIPT_DIR/examples_parity_skip.txt" ]; then
 fi
 
 total=0; same=0; diff=0; skipped=0
-failed=()
+JOBS="${PARITY_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 cd "$PROJECT_DIR" || exit 1
 . t/pass_cache.sh
 PC_HITS="$WORK/cache_hits"
@@ -56,7 +59,8 @@ pc_init "parity|$JIT_MODES|$(pc_lib_id lib)" "$INTERP"
 
 # Compile every example first, in parallel (PARITY_JOBS, default nproc):
 # compiles write only their own output dir and per-source scratch files.
-# The programs then run one at a time, since many use fixed /tmp paths.
+# The programs then run JOBS at a time too: no two examples use the same /tmp
+# path. The runs of ONE example share theirs, so those stay in sequence.
 compile_one() {
     local f="$1" b
     b="$(basename "$f" .strada)"
@@ -72,19 +76,19 @@ for f in examples/*.strada; do
     if [ -n "$FILTER" ] && [[ "$b" != *"$FILTER"* ]]; then continue; fi
     if [ -n "${SKIP[$b]}" ]; then continue; fi
     printf '%s\0' "$f"
-done | xargs -0 -r -n 1 -P "${PARITY_JOBS:-$(nproc 2>/dev/null || echo 2)}" bash -c 'compile_one "$1"' _
+done | xargs -0 -r -n 1 -P "$JOBS" bash -c 'compile_one "$1"' _
 
-for f in examples/*.strada; do
-    b="$(basename "$f" .strada)"
-    if [ -n "$FILTER" ] && [[ "$b" != *"$FILTER"* ]]; then continue; fi
-    if [ -n "${SKIP[$b]}" ]; then skipped=$((skipped + 1)); continue; fi
+# compare_one FILE NAME: the compiled run, then the VM runs, one after another
+# (they use the same files). Prints the differences; counts go to NAME/counts.
+compare_one() {
+    local f="$1" b="$2" total=0 same=0 diff=0 crc vrc m tag jflag
     PC_KEY=""
     if [ -e "$WORK/$b/compiled" ] && pc_own_text "$f" && pc_pure_src "$f"; then pc_key "parity|$b" "$WORK/$b/bin" "$f"; fi
     if pc_hit; then
         for m in $JIT_MODES; do total=$((total + 1)); same=$((same + 1)); done
-        continue
+        echo "$total $same $diff" > "$WORK/$b/counts"
+        return
     fi
-    diff0=$diff
     if [ -e "$WORK/$b/compiled" ]; then
         (cd "$WORK/$b" && timeout 20 ./bin < /dev/null > c.out 2>&1); crc=$?
     else
@@ -103,14 +107,33 @@ for f in examples/*.strada; do
             same=$((same + 1))
         else
             diff=$((diff + 1))
-            failed+=("$b")
             echo "[DIFF] $b (compiled exit $crc, VM exit $vrc$tag)"
             if [ $VERBOSE -eq 1 ]; then
                 diff "$WORK/$b/c.out" "$WORK/$b/v.out" | head -8 | sed 's/^/       /'
             fi
         fi
     done
-    if [ $diff -eq $diff0 ] && [ -e "$WORK/$b/compiled" ]; then pc_store; fi
+    if [ $diff -eq 0 ] && [ -e "$WORK/$b/compiled" ]; then pc_store; fi
+    echo "$total $same $diff" > "$WORK/$b/counts"
+}
+
+names=()
+for f in examples/*.strada; do
+    b="$(basename "$f" .strada)"
+    if [ -n "$FILTER" ] && [[ "$b" != *"$FILTER"* ]]; then continue; fi
+    if [ -n "${SKIP[$b]}" ]; then skipped=$((skipped + 1)); continue; fi
+    names+=("$b")
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    compare_one "$f" "$b" > "$WORK/$b/report" 2>&1 &
+done
+wait
+for b in "${names[@]}"; do
+    cat "$WORK/$b/report"
+    if read -r n_t n_s n_d < "$WORK/$b/counts"; then
+        total=$((total + n_t)); same=$((same + n_s)); diff=$((diff + n_d))
+    else
+        echo "[DIFF] $b: no result"; total=$((total + 1)); diff=$((diff + 1))
+    fi
 done
 
 if [ "$PC_ON" = 1 ]; then echo "$(cat "$PC_HITS" 2>/dev/null | wc -l) examples not run: unchanged since they matched"; fi

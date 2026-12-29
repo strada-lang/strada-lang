@@ -10542,6 +10542,54 @@ static inline const char *vm_uni_receiver_error(VMValue v) {
     return NULL;
 }
 
+/* core::system (want_out 0: *result is the wait status) and core::qx (1: the
+ * output). Signal handlers run while the command does; 1 when one threw. */
+static __attribute__((noinline)) int vm_shell_cmd(VM *vm, VMValue cmdv, int want_out, VMValue *result, VMValue *exc) {
+    char *cmd_owned = NULL, *buf = NULL;
+    size_t len = 0, cap = 0;
+    int fd = -1, status = 0, reading = want_out;
+    if (!want_out) fflush(NULL);   /* pending output comes before the command's */
+    pid_t pid = strada_child_shell(vm_cmd_cstr(cmdv, &cmd_owned), want_out ? &fd : NULL);
+    free(cmd_owned);
+    if (pid < 0) {
+        *result = want_out ? vm_str("") : VM_MAKE_INT(-1);
+        return 0;
+    }
+    pid_t w = 0;
+    while (w == 0) {
+        int due = 0;
+        int prev_safe = vm_worker_enter_safe(vm);
+        strada_gil_release();   /* runs as long as the command does */
+        if (reading) {
+            int r = strada_child_read(fd, &buf, &len, &cap);
+            if (r == 0) due = 1;
+            else {
+                close(fd);
+                reading = 0;
+                if (r < 0) len = 0;
+            }
+        }
+        if (!due) {
+            w = strada_child_wait(pid, &status);
+            due = (w == 0);
+        }
+        strada_gil_acquire();
+        vm_worker_leave_safe(vm, prev_safe);
+        if ((due || w != 0) && strada_has_pending_signals() && vm_c_dispatch_signals(vm, exc)) {
+            if (reading) close(fd);
+            free(buf);
+            return 1;
+        }
+    }
+    if (want_out) {
+        *result = VM_MAKE_STR_N(buf ? buf : "", len);
+        free(buf);
+    } else {
+        *result = VM_MAKE_INT(w < 0 ? -1 : status);
+    }
+    return 0;
+}
+
 static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8_t argc, VMValue *out_throw) {
     VMValue *stack = vm->stack;
     size_t sp = vm->stack_top;
@@ -11187,38 +11235,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 errno = EINVAL;
                 SP_PUSH(vm_str(""));
             } else if (argc >= 1) {
-                char *cmd_owned = NULL;
-                const char *cmd = vm_cmd_cstr(args[0], &cmd_owned);
-                int _prev_safe = vm_worker_enter_safe(vm);
-                strada_gil_release();   /* runs as long as the command does */
-                FILE *fp = popen(cmd, "r");
-                char *out = NULL;
-                size_t total = 0;
-                if (fp) {
-                    size_t cap = 4096;
-                    out = malloc(cap);
-                    size_t n;
-                    for (;;) {
-                        if (total + 1024 >= cap) {
-                            cap *= 2;
-                            out = realloc(out, cap);
-                        }
-                        n = fread(out + total, 1, cap - total - 1, fp);
-                        if (n == 0) break;
-                        total += n;
-                    }
-                    out[total] = 0;
-                    pclose(fp);
-                }
-                strada_gil_acquire();
-                vm_worker_leave_safe(vm, _prev_safe);
-                free(cmd_owned);
-                if (out) {
-                    SP_PUSH(VM_MAKE_STR_N(out, total));
-                    free(out);
-                } else {
-                    SP_PUSH(vm_str(""));
-                }
+                VMValue qx_out = VM_UNDEF_VAL;
+                vm->stack_top = sp;
+                int __th = vm_shell_cmd(vm, args[0], 1, &qx_out, &throw_exc);
+                stack = vm->stack; RELOAD();
+                if (__th) goto L_builtin_throw_exc;
+                SP_PUSH(qx_out);
             } else SP_PUSH(vm_str(""));
             break;
         }
@@ -11227,15 +11249,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 errno = EINVAL;
                 SP_PUSH(VM_MAKE_INT(-1));
             } else if (argc >= 1) {
-                char *cmd_owned = NULL;
-                const char *cmd = vm_cmd_cstr(args[0], &cmd_owned);
-                int _prev_safe = vm_worker_enter_safe(vm);
-                strada_gil_release();
-                int rc = system(cmd);
-                strada_gil_acquire();
-                vm_worker_leave_safe(vm, _prev_safe);
-                free(cmd_owned);
-                SP_PUSH(VM_MAKE_INT(WEXITSTATUS(rc)));
+                VMValue sys_rc = VM_UNDEF_VAL;
+                vm->stack_top = sp;
+                int __th = vm_shell_cmd(vm, args[0], 0, &sys_rc, &throw_exc);
+                stack = vm->stack; RELOAD();
+                if (__th) goto L_builtin_throw_exc;
+                SP_PUSH(sys_rc);
             } else SP_PUSH(VM_MAKE_INT(-1));
             break;
         }

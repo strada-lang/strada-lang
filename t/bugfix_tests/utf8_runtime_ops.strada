@@ -11,7 +11,7 @@
 
 func main() int {
     # 1. core::fwrite UTF-8 byte count
-    my str $path = "/tmp/opencode/utf8_fwrite_" . core::getpid() . ".bin";
+    my str $path = "/tmp/strada_utf8_fwrite_" . core::getpid() . ".bin";
     my scalar $fh = core::open($path, "w");
     my int $wrote = core::fwrite($fh, "café");
     core::close($fh);

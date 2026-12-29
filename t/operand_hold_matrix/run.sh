@@ -1,6 +1,6 @@
 #!/bin/bash
-# Operand-hold matrix (see gen.py). Not part of the test suite: about 3,800
-# programs, each built with AddressSanitizer; about 20 minutes on two idle cores.
+# Operand-hold matrix (see gen.py). Not part of the test suite: about 9,750
+# programs, each built with AddressSanitizer; about 0.2 s of one core each.
 #
 #   t/operand_hold_matrix/run.sh [OUTDIR] [GLOB]
 #
@@ -22,12 +22,20 @@ OUT="${1:-$(mktemp -d /tmp/strada-hold-matrix.XXXXXX)}"
 GLOB="${2:-*}"
 JOBS="${MATRIX_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 DEFS="${MATRIX_DEFS:--DSTRADA_CYCLE_GC -DSTRADA_ARENA -DSTRADA_HAVE_EPOLL -DHAVE_PCRE2 -DPCRE2_STATIC -I$ROOT/vendor/pcre2/src}"
-SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -g -w -std=gnu99"
+SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -w -std=gnu99"
+CASE_OPT="-O0"
 mkdir -p "$OUT/cases" || exit 2
 echo "matrix: output in $OUT"
 python3 "$HERE/gen.py" "$OUT/cases" > /dev/null || exit 2
+# The runtime is one shared library and its header is precompiled: linking and
+# reading them again for every program took more than half of the time.
+mkdir -p "$OUT/pch"
 # shellcheck disable=SC2086
-gcc $SAN -O1 $DEFS -c "$ROOT/runtime/strada_runtime.c" -I"$ROOT/runtime" -o "$OUT/rt_asan.o" || exit 2
+gcc $SAN $CASE_OPT -x c-header "$ROOT/runtime/strada_runtime.h" -I"$ROOT/runtime" -o "$OUT/pch/strada_runtime.h.gch" &
+# shellcheck disable=SC2086
+gcc $SAN -g -O1 -fPIC -shared $DEFS "$ROOT/runtime/strada_runtime.c" -I"$ROOT/runtime" "$ROOT/vendor/pcre2/libpcre2-8.a" \
+    -ldl -lm -lpthread -o "$OUT/libstrada_asan.so" || exit 2
+wait
 
 one() {
     f="$1"; b="${f%.strada}"; n="$(basename "$b")"
@@ -35,7 +43,7 @@ one() {
         echo "$n COMPILE $(head -1 "$b.cerr" | cut -c1-100)"; return
     fi
     # shellcheck disable=SC2086
-    if ! gcc $SAN -O0 "$b.c" "$OUT/rt_asan.o" -I"$ROOT/runtime" "$ROOT/vendor/pcre2/libpcre2-8.a" \
+    if ! gcc $SAN $CASE_OPT "$b.c" -I"$OUT/pch" -I"$ROOT/runtime" -L"$OUT" -lstrada_asan -Wl,-rpath,"$OUT" \
             -rdynamic -ldl -lm -lpthread -o "$b.bin" 2> "$b.lerr"; then
         echo "$n CC $(grep -m1 error "$b.lerr" | cut -c1-100)"; return
     fi
@@ -55,9 +63,9 @@ one() {
 export -f one
 # MATRIX_STRADAC: another compiler binary (to compare with an older one)
 STRADAC="${MATRIX_STRADAC:-$ROOT/stradac}"
-export ROOT OUT SAN STRADAC
+export ROOT OUT SAN CASE_OPT STRADAC
 # shellcheck disable=SC2086
-ls "$OUT"/cases/$GLOB.strada | xargs -P "$JOBS" -I{} bash -c 'one {}' > "$OUT/results.txt"
+(cd "$OUT/cases" && printf '%s\n' $GLOB.strada) | sed "s|^|$OUT/cases/|" | xargs -P "$JOBS" -I{} bash -c 'one {}' > "$OUT/results.txt"
 total=$(wc -l < "$OUT/results.txt")
 clean=$(grep -c " ok " "$OUT/results.txt")
 bad=$(grep -v " ok " "$OUT/results.txt" | grep -vc "_h_each_.* RC124")

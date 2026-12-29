@@ -160,7 +160,11 @@ func main() int {
 
     # follow
     find({ "wanted" => func () {
-            push(@log, rel($File::Find::name) . " [dir " . rel($File::Find::dir) . "] [" . rel($_) . "] full " . rel($File::Find::fullname));
+            my $full = rel($File::Find::fullname);
+            # of a file and a link to it, the one the directory lists second
+            # has its own name here (in Perl too): the order is the file system's
+            if ($_ eq "link_file" && $full eq "T/top/link_file") { $full = "T/top/z.txt"; }
+            push(@log, rel($File::Find::name) . " [dir " . rel($File::Find::dir) . "] [" . rel($_) . "] full " . $full);
         }, "follow" => 1, "follow_skip" => 2 }, $t);
     show_sorted("follow, follow_skip 2");
     find({ "wanted" => func () {

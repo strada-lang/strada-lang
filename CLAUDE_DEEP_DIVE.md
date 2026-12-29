@@ -4552,3 +4552,19 @@ CLAUDE.md "Random-program testing" lists the changes.
 - A foreach list that hands out existing elements belongs in `al_list_kind` (2)
   and `al_ref_items`; a new way of writing a variable in `al_scan`,
   `node_writes_var` (CodeGen) and `vm_node_writes_var` (all three).
+
+## Parallel builds (2026-12-29)
+
+- `MAKEFLAGS += -jN` in the Makefiles, only when `MAKELEVEL` is 0: a sub-make
+  gets the job server of its parent. `$(MAKEFLAGS)` does not show `-j` while
+  the file is read, so that cannot be tested for.
+- `tools/parallel-cc.sh` (`$PARALLEL_CC` is the real compiler). Symbols gcc
+  makes while it splits a file (`x.lto_priv.0`, `x.constprop.0`) are made
+  local again with `objcopy`, or two such objects would clash. It unsets
+  `MAKEFLAGS`: gcc's LTO step otherwise talks to make's job server through
+  file descriptors ccache has reused. `--parallel-cc-id` prints what ccache
+  should hash as the compiler (its version and this script).
+- Stage 1 of the bootstrap links the tcc-mode runtime object, which starts
+  first, so generating the compiler's C does not wait for the full runtime.
+- `vendor/pcre2/Makefile`: `config.h`, `pcre2.h` and the character tables are
+  real targets that every object waits for.

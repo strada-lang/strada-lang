@@ -209,7 +209,7 @@ func main() int {
     }
 
     # 7. await compute(), <$fh>, core::fread, clone, str::replace_first, stacktrace_str()
-    my str $tmpfile = "/tmp/opencode/leak_audit_io_" . core::getpid() . ".txt";
+    my str $tmpfile = "/tmp/strada_leak_audit_io_" . core::getpid() . ".txt";
     core::spew($tmpfile, "line_one\nline_two\n0123456789abcdef");
     $i = 0;
     while ($i < 20) {

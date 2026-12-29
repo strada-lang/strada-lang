@@ -47,15 +47,21 @@ SRCS = src/pcre2_auto_possess.c \
 
 OBJS = $(SRCS:.c=.o)
 
-all: setup libpcre2-8.a
+all: libpcre2-8.a
 
-# Copy generic headers/tables if not already present
-setup:
-	@if [ ! -f config.h ]; then cp src/config.h.generic config.h; fi
-	@if [ ! -f src/pcre2.h ]; then cp src/pcre2.h.generic src/pcre2.h; fi
-	@if [ ! -f src/pcre2_chartables.c ]; then cp src/pcre2_chartables.c.dist src/pcre2_chartables.c; fi
+# Copy generic headers/tables if not already present. Every object waits for
+# them (order-only), so that `make -j` works in a fresh checkout.
+SETUP = config.h src/pcre2.h src/pcre2_chartables.c
+setup: $(SETUP)
+config.h:
+	cp src/config.h.generic $@
+src/pcre2.h:
+	cp src/pcre2.h.generic $@
+src/pcre2_chartables.c:
+	cp src/pcre2_chartables.c.dist $@
+$(OBJS): | $(SETUP)
 
-libpcre2-8.a: setup $(OBJS)
+libpcre2-8.a: $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
 # Rebuild every object when the compiler or flags change (a different CC, a

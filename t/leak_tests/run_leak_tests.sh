@@ -13,6 +13,9 @@ set +e  # Errors handled per-test below
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STRADA_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$STRADA_DIR"
+# Strada::JIT and some scripts run the first stradac / strada on PATH: this
+# tree's, not an installed one
+export PATH="$STRADA_DIR:$PATH"
 
 DEFAULT_OPT=0
 OPT_LEVEL="0"

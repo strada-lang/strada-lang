@@ -35,6 +35,21 @@ endif
 endif
 endif
 endif
+
+# Parallel by default: plain `make` runs one job per core. `make -jN` on the
+# command line wins (-j1 is a serial build), and so does BUILD_JOBS=N. Not in a
+# make started by another make: that one's job slots are used.
+BUILD_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+ifeq ($(MAKELEVEL),0)
+MAKEFLAGS += -j$(BUILD_JOBS)
+endif
+# `make clean all`: the goals must run in the order they were written.
+ifneq ($(filter clean uninstall,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+.NOTPARALLEL:
+endif
+endif
+
 PREFIX ?= /usr/local
 HAVE_MYSQL ?= 0
 # Without ./configure, use SQLite only if its headers are actually installed.
@@ -99,6 +114,17 @@ UNAME_S := $(shell uname -s)
 # native code and bitcode — native-only links correctly at every opt level,
 # at the cost of no runtime cross-inlining on clang/macOS.
 CC_IS_CLANG := $(shell $(CC) --version 2>&1 | grep -qi clang && echo 1)
+
+# The compiler for a few very large C files that would keep one gcc busy for
+# minutes: tools/parallel-cc.sh optimizes such a file on all cores (same -O
+# level, one ordinary object). clang: the plain compiler.
+ifeq ($(CC_IS_CLANG),1)
+PAR_CC = $(CC)
+PAR_CC_ENV =
+else
+PAR_CC = $(filter ccache %/ccache,$(CC)) $(CURDIR)/tools/parallel-cc.sh
+PAR_CC_ENV = PARALLEL_CC="$(filter-out ccache %/ccache,$(CC))" PARALLEL_CC_JOBS=$(BUILD_JOBS) CCACHE_COMPILERTYPE=gcc CCACHE_COMPILERCHECK='%compiler% --parallel-cc-id'
+endif
 
 # Optimization flags. DEV=1 switches to -O0 and disables LTO on the runtime.
 ifeq ($(DEV),1)
@@ -200,7 +226,7 @@ endef
 # is always gcc at $(STRADAC_CFLAGS).
 HAVE_TCC := $(if $(shell command -v tcc 2>/dev/null),1,)
 
-# $(call TCC_COMPILER,<generated.c>,<output exe>)
+# $(call TCC_COMPILER,<generated.c>,<output exe>,<runtime object>)
 # A runtime function missing from strada_runtime_tcc.h is only a tcc WARNING
 # (implicit int declaration => truncated pointer => a compiler that crashes at
 # run time), so that warning is treated as a failure. Any tcc or link failure
@@ -210,12 +236,12 @@ define TCC_COMPILER
 @sed 's/^#include "strada_runtime\.h"/#include "strada_runtime_tcc.h"/' $(1) > $(1).tcc.c
 @if tcc $(LENIENT) -c $(1).tcc.c -I$(RUNTIME_DIR) -o $(1).tcc.o 2> $(1).tcc.log && \
     ! grep 'implicit declaration' $(1).tcc.log && \
-    $(CC) -fno-lto -rdynamic -Wl,-z,noexecstack -o $(2) $(1).tcc.o $(RUNTIME_OBJ) $(LDFLAGS); then \
+    $(CC) -fno-lto -rdynamic -Wl,-z,noexecstack -o $(2) $(1).tcc.o $(3) $(LDFLAGS); then \
     rc=0; \
 else \
     grep -v 'implicit declaration' $(1).tcc.log | head -20; \
     echo "tcc build failed -- falling back to $(CC) -O0"; \
-    $(CC) $(FAST_CFLAGS) -Wno-unused-function -rdynamic -o $(2) $(1) $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS); rc=$$?; \
+    $(CC) $(FAST_CFLAGS) -Wno-unused-function -rdynamic -o $(2) $(1) $(3) -I$(RUNTIME_DIR) $(LDFLAGS); rc=$$?; \
 fi; rm -f $(1).tcc.c $(1).tcc.o $(1).tcc.log; exit $$rc
 endef
 
@@ -318,18 +344,22 @@ $(VM_COMP_RT_OBJ): interpreter/vm_compiler.c interpreter/vm_compiler.h interpret
 	@echo "=== Building pre-compiled VM compiler ==="
 	$(CC) $(CFLAGS) -fPIC $(MM_DEFINES) -I$(RUNTIME_DIR) -Iinterpreter -c interpreter/vm_compiler.c -o $(VM_COMP_RT_OBJ)
 
-# TCC-compatible runtime object (for REPL with TCC backend)
-# -Wa,-mrelax-relocations=no avoids R_X86_64_REX_GOTPCRELX relocations that TCC can't handle
-# Some assemblers don't support this flag, so try with it first, fall back without
-$(RUNTIME_TCC_OBJ): $(RUNTIME_SRC) $(RUNTIME_HDR) $(RUNTIME_DIR)/strada_runtime_tcc.h
+# TCC-compatible runtime object (for REPL with TCC backend; stage 1 links it
+# too, because it is ready long before $(RUNTIME_OBJ), whose LTO bitcode rules
+# out the parallel compile).
+# -Wa,-mrelax-relocations=no avoids R_X86_64_REX_GOTPCRELX relocations that TCC can't handle.
+# Some assemblers don't know this flag. Ask first: gcc finds out only after it
+# has compiled the whole file, which then had to be compiled a second time.
+TCC_RT_CFLAGS = $(CFLAGS) -fPIC -DSTRADA_NO_TLS $(MM_DEFINES) $(if $(filter 1,$(HAVE_PCRE2)),-DHAVE_PCRE2 $(PCRE2_CFLAGS)) $(if $(filter 1,$(HAVE_LIBFFI)),-DHAVE_LIBFFI $(FFI_CFLAGS))
+$(RUNTIME_TCC_OBJ): $(RUNTIME_SRC) $(RUNTIME_HDR) $(RUNTIME_DIR)/strada_runtime_tcc.h $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
 	@echo "=== Building TCC runtime ==="
-	$(CC) $(CFLAGS) -fPIC -DSTRADA_NO_TLS $(MM_DEFINES) $(if $(filter 1,$(HAVE_PCRE2)),-DHAVE_PCRE2 $(PCRE2_CFLAGS)) $(if $(filter 1,$(HAVE_LIBFFI)),-DHAVE_LIBFFI $(FFI_CFLAGS)) -Wa,-mrelax-relocations=no -c $(RUNTIME_SRC) -I$(RUNTIME_DIR) -o $(RUNTIME_TCC_OBJ) 2>/dev/null || \
-	$(CC) $(CFLAGS) -fPIC -DSTRADA_NO_TLS $(MM_DEFINES) $(if $(filter 1,$(HAVE_PCRE2)),-DHAVE_PCRE2 $(PCRE2_CFLAGS)) $(if $(filter 1,$(HAVE_LIBFFI)),-DHAVE_LIBFFI $(FFI_CFLAGS)) -c $(RUNTIME_SRC) -I$(RUNTIME_DIR) -o $(RUNTIME_TCC_OBJ)
+	@as=; if echo 'int x;' | $(CC) -Wa,-mrelax-relocations=no -x c -c - -o $@.probe 2>/dev/null; then as=-Wa,-mrelax-relocations=no; fi; rm -f $@.probe; \
+	set -x; $(PAR_CC_ENV) $(PAR_CC) $(TCC_RT_CFLAGS) $$as -c $(RUNTIME_SRC) -I$(RUNTIME_DIR) -o $@
 
 # Build the runtime test
 runtime: $(RUNTIME_DIR)/test_runtime
 
-$(RUNTIME_DIR)/test_runtime: $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(RUNTIME_HDR)
+$(RUNTIME_DIR)/test_runtime: $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
 	$(CC) $(CFLAGS) -o $@ $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(LDFLAGS)
 
 # Test the runtime
@@ -360,12 +390,12 @@ $(BOOTSTRAP_STRADAC): $(BOOTSTRAP_DIR)/main.c $(BOOTSTRAP_DIR)/lexer.c $(BOOTSTR
 # Build the stage 1 compiler executable
 # Note: -rdynamic exports symbols so that shared libraries loaded at compile time
 # (via import_lib) can access runtime functions
-stradac_stage1: $(COMPILER_DIR)/Combined_stage1.c $(RUNTIME_OBJ)
+stradac_stage1: $(COMPILER_DIR)/Combined_stage1.c $(RUNTIME_TCC_OBJ)
 	@echo "=== Building stage 1 compiler ($(if $(HAVE_TCC),tcc,-O0): throwaway, only regenerates Combined.c) ==="
 ifneq ($(HAVE_TCC),)
-	$(call TCC_COMPILER,$(COMPILER_DIR)/Combined_stage1.c,stradac_stage1)
+	$(call TCC_COMPILER,$(COMPILER_DIR)/Combined_stage1.c,stradac_stage1,$(RUNTIME_TCC_OBJ))
 else
-	$(CC) $(FAST_CFLAGS) -rdynamic -o stradac_stage1 $(COMPILER_DIR)/Combined_stage1.c $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS)
+	$(CC) $(FAST_CFLAGS) -rdynamic -o stradac_stage1 $(COMPILER_DIR)/Combined_stage1.c $(RUNTIME_TCC_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS)
 endif
 
 stage1: stradac_stage1
@@ -382,7 +412,7 @@ STRADAC_LEVEL = $(if $(filter -O0,$(OPT_FLAGS)),-O0,$(STRADAC_OPT))
 # Objects live in a directory named by the opt level, so switching
 # STRADAC_OPT never reuses objects built at another level.
 STRADAC_OBJ_DIR = $(STRADAC_SHARD_DIR)/obj$(STRADAC_LEVEL)
-STRADAC_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+STRADAC_JOBS ?= $(BUILD_JOBS)
 
 $(STRADAC_SHARD_DIR)/shards.txt: $(COMPILER_DIR)/Combined.strada stradac_stage1
 	@echo "=== Stage 2: Self-hosting compiler recompiles itself (sharded C) ==="
@@ -407,7 +437,7 @@ stradac: stradac-level-changed
 endif
 stradac: $(STRADAC_SHARD_DIR)/shards.txt $(RUNTIME_OBJ)
 	@echo "=== Building self-hosting compiler executable ($(STRADAC_LEVEL), $(STRADAC_JOBS) jobs) ==="
-	@$(MAKE) --no-print-directory -j$(STRADAC_JOBS) stradac-shard-objs
+	@$(MAKE) --no-print-directory $(if $(findstring jobserver,$(MAKEFLAGS)),,-j$(STRADAC_JOBS)) stradac-shard-objs
 	$(CC) $(STRADAC_CFLAGS) -rdynamic -o stradac $$(sed 's|.*/\(shard_[0-9]*\)\.c$$|$(STRADAC_OBJ_DIR)/\1.o|' $(STRADAC_SHARD_DIR)/shards.txt) $(RUNTIME_OBJ) $(LDFLAGS)
 	$(WRITE_STRADAC_ID)
 	@printf '%s\n' '$(STRADAC_LEVEL)' > $(STRADAC_LEVEL_FILE)
@@ -427,8 +457,9 @@ $(STRADAC_OBJ_DIR)/%.o: $(STRADAC_SHARD_DIR)/%.c $(RUNTIME_DIR)/strada_runtime.h
 strada-driver: stradac $(RUNTIME_OBJ) tools/strada-driver.strada
 	@echo "=== Building strada-driver (compiled wrapper behind the shim) ==="
 	@STRADA_DIR=$(CURDIR) ./stradac tools/strada-driver.strada strada-driver.tmp.c
-	$(CC) $(CFLAGS) -Wno-unused-function -o strada-driver strada-driver.tmp.c $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS)
-	@rm -f strada-driver.tmp.c
+	$(PAR_CC_ENV) $(PAR_CC) $(CFLAGS) -Wno-unused-function -c strada-driver.tmp.c -o strada-driver.tmp.o -I$(RUNTIME_DIR)
+	$(CC) $(CFLAGS) -fno-lto -o strada-driver strada-driver.tmp.o $(RUNTIME_OBJ) $(LDFLAGS)
+	@rm -f strada-driver.tmp.c strada-driver.tmp.o
 	@echo "OK strada-driver built (the bash strada is now a thin shim)"
 
 # Fast iteration target: use the EXISTING ./stradac to recompile the compiler in
@@ -448,7 +479,7 @@ quick: $(COMPILER_DIR)/Combined.strada $(RUNTIME_OBJ)
 	./stradac --no-gc $(COMPILER_DIR)/Combined.strada $(COMPILER_DIR)/Combined.c
 ifneq ($(HAVE_TCC),)
 	@echo "=== quick: building ./stradac with tcc ==="
-	$(call TCC_COMPILER,$(COMPILER_DIR)/Combined.c,stradac.quick.tmp)
+	$(call TCC_COMPILER,$(COMPILER_DIR)/Combined.c,stradac.quick.tmp,$(RUNTIME_OBJ))
 	@mv -f stradac.quick.tmp stradac
 	$(WRITE_STRADAC_ID)
 	@echo "✓ quick rebuild done (./stradac, tcc; not bootstrap-verified)"
@@ -496,13 +527,11 @@ run-bootstrap: bootstrap $(RUNTIME_OBJ)
 # Build all example programs using self-hosting compiler
 examples: stradac $(RUNTIME_OBJ)
 	@echo "=== Building example programs with self-hosting compiler ==="
-	@for f in $(EXAMPLES_DIR)/*.strada; do \
-	    name=$$(basename $$f .strada); \
-	    echo "Compiling $$name..."; \
-	    $(STRADAC) $$f $(EXAMPLES_DIR)/$$name.c 2>/dev/null && \
-	    $(CC) $(CFLAGS) -o $(EXAMPLES_DIR)/$$name $(EXAMPLES_DIR)/$$name.c $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS) 2>/dev/null || \
-	    echo "  (skipped - compile error)"; \
-	done
+	@ls $(EXAMPLES_DIR)/*.strada | xargs -n 1 -P $(BUILD_JOBS) sh -c '\
+	    name=$$(basename $$0 .strada); \
+	    if $(STRADAC) $$0 $(EXAMPLES_DIR)/$$name.c >/dev/null 2>&1 && \
+	        $(CC) $(CFLAGS) -o $(EXAMPLES_DIR)/$$name $(EXAMPLES_DIR)/$$name.c $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS) 2>/dev/null; \
+	    then echo "Compiled $$name"; else echo "$$name: skipped (compile error)"; fi'
 	@echo "✓ Examples built"
 
 # Test that self-hosting compiler can compile itself (stage 2)
@@ -522,23 +551,16 @@ test-examples: stradac $(RUNTIME_OBJ)
 	if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD="timeout 5"; \
 	elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD="gtimeout 5"; \
 	fi; \
-	passed=0; failed=0; \
-	for f in $(EXAMPLES_DIR)/*.strada; do \
-	    name=$$(basename $$f .strada); \
-	    printf "Testing $$name... "; \
-	    if $$TIMEOUT_CMD $(STRADAC) $$f "$$tmpdir/$$name.c" >/dev/null 2>&1; then \
-	        if $(CC) -o "$$tmpdir/$$name" "$$tmpdir/$$name.c" $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS) 2>/dev/null; then \
-	            echo "OK"; \
-	            passed=$$((passed + 1)); \
-	        else \
-	            echo "COMPILE FAIL"; \
-	            failed=$$((failed + 1)); \
-	        fi; \
-	    else \
-	        echo "STRADA FAIL"; \
-	        failed=$$((failed + 1)); \
-	    fi; \
-	done; \
+	export tmpdir TIMEOUT_CMD; \
+	ls $(EXAMPLES_DIR)/*.strada | xargs -n 1 -P $(BUILD_JOBS) sh -c '\
+	    name=$$(basename $$0 .strada); \
+	    if ! $$TIMEOUT_CMD $(STRADAC) $$0 "$$tmpdir/$$name.c" >/dev/null 2>&1; then res="STRADA FAIL"; \
+	    elif $(CC) -o "$$tmpdir/$$name" "$$tmpdir/$$name.c" $(RUNTIME_OBJ) -I$(RUNTIME_DIR) $(LDFLAGS) 2>/dev/null; then res=OK; \
+	    else res="COMPILE FAIL"; fi; \
+	    rm -f "$$tmpdir/$$name" "$$tmpdir/$$name.c"; \
+	    echo "Testing $$name... $$res"' | tee "$$tmpdir/results"; \
+	passed=$$(grep -c "\.\.\. OK$$" "$$tmpdir/results"); \
+	failed=$$(grep -c "FAIL$$" "$$tmpdir/results"); \
 	echo ""; \
 	echo "Results: $$passed passed, $$failed failed"; \
 	if [ $$failed -eq 0 ]; then \
@@ -559,7 +581,7 @@ test-all: test test-selfhost test-examples
 # Parallel by default (its four objects are independent); an outer `make -jN`
 # jobserver is inherited instead.
 interpreter: stradac
-	@cd interpreter && $(MAKE) $(if $(findstring jobserver,$(MAKEFLAGS)),,-j$(shell nproc 2>/dev/null || echo 2))
+	@cd interpreter && $(MAKE) $(if $(findstring jobserver,$(MAKEFLAGS)),,-j$(BUILD_JOBS))
 
 # Run interpreter compatibility tests against compiler test suite
 test-interp: interpreter
@@ -576,7 +598,7 @@ test-suite: stradac $(RUNTIME_OBJ)
 	if [ "$(V)" = "1" ]; then OPTS="$$OPTS -v"; fi; \
 	if [ "$(TAP)" = "1" ]; then OPTS="$$OPTS -t"; fi; \
 	if [ -n "$(FILTER)" ]; then OPTS="$$OPTS $(FILTER)"; fi; \
-	./t/run_tests.sh $$OPTS
+	unset MAKEFLAGS MFLAGS MAKELEVEL; ./t/run_tests.sh $$OPTS
 
 # Build tools (stradadoc, strada-soinfo, strada-md2man, strada-md2html, strada-jit, stradapp).
 # DEV=1 skips the profile-report tools (strada-proftext, strada-profhtml) since
@@ -735,7 +757,7 @@ lib/Eval.strada: compiler/AST.strada compiler/Lexer.strada interpreter/Stubs.str
 
 lib/Eval.o: lib/Eval.strada stradac $(VM_RT_OBJ) $(VM_COMP_RT_OBJ)
 	@echo "Building Eval library (string eval)..."
-	CC="$(CC) $(LENIENT)" ./strada -M lib/Eval.strada
+	$(PAR_CC_ENV) CC="$(strip $(PAR_CC)) $(LENIENT)" ./strada -M lib/Eval.strada
 
 lib-eval: lib/Eval.o $(VM_RT_OBJ) $(VM_COMP_RT_OBJ)
 
@@ -950,7 +972,7 @@ clean:
 	find $(EXAMPLES_DIR) -maxdepth 1 -type f -perm -u+x -delete
 	rm -rf build/*
 	rm -f stradac stradac.id
-	rm -f strada-driver strada-driver.tmp.c
+	rm -f strada-driver strada-driver.tmp.c strada-driver.tmp.o
 	rm -f $(TOOL_BINS)
 	rm -f lib/readline.so lib/readline/readline.o
 	rm -f lib/DBI.o lib/DBI.so lib/crypt.o lib/crypt.so

@@ -970,8 +970,13 @@ for t33_sig in TERM INT; do
     while [ ! -f fakecc.pid ] && [ $t33_i -lt 100 ]; do perl -e 'select(undef, undef, undef, 0.1)'; t33_i=$((t33_i + 1)); done
     if [ ! -f fakecc.pid ]; then t33_ok=0; t33_why="$t33_why; $t33_sig: the compile never started"; kill "$t33_pid" 2>/dev/null; continue; fi
     [ -n "$(ls ./*.tmp 2>/dev/null)" ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: no temporary object while compiling"; }
+    # ^C on a terminal reaches the compiler too (the driver waits for it);
+    # `kill` reaches the driver alone, which must not wait
     kill -"$t33_sig" "$t33_pid" 2>/dev/null
+    [ "$t33_sig" = INT ] && kill -INT "$(cat fakecc.pid)" 2>/dev/null
+    t33_t=$SECONDS
     wait "$t33_pid" 2>/dev/null
+    [ $((SECONDS - t33_t)) -lt 30 ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: the driver waited for the compiler"; }
     kill "$(cat fakecc.pid)" 2>/dev/null
     [ -z "$(ls ./*.tmp 2>/dev/null)" ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: temporary object left: $(ls ./*.tmp)"; }
     [ ! -e Slow.o ] || { t33_ok=0; t33_why="$t33_why; $t33_sig: an object appeared"; }

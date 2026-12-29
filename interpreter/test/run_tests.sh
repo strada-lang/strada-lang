@@ -4,6 +4,7 @@
 #   --no-jit                  Run every test with strada-interp --no-jit
 #   -v                        Verbose output
 #   --cached                  Do not run unchanged tests that passed before
+#   -j N                      Tests at a time (default: STRADA_TEST_JOBS, else the cores)
 #   --default, --default-opt  Build helper .so libs with compiler default params (instead of -O0)
 #   pattern                   Only run tests matching pattern
 
@@ -15,6 +16,7 @@ SKIP=0
 VERBOSE=0
 DEFAULT_OPT=0
 PATTERN=""
+JOBS="${STRADA_TEST_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 
 # Parse args
 while [ $# -gt 0 ]; do
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
         --no-jit) INTERP="$INTERP --no-jit"; shift ;;
         --cached) export STRADA_TEST_CACHED=1; shift ;;
         --default|--default-opt) DEFAULT_OPT=1; shift ;;
+        -j) JOBS="$2"; shift 2 ;;
         *)  PATTERN="$1"; shift ;;
     esac
 done
@@ -35,8 +38,10 @@ if [ "$DEFAULT_OPT" -eq 0 ]; then
 fi
 
 . "$TEST_DIR/../../t/pass_cache.sh"
-PC_HITS="$(mktemp)"
-trap 'rm -f "$PC_HITS"' EXIT
+OUT_DIR="$(mktemp -d)"
+PC_HITS="$OUT_DIR/hits"
+: > "$PC_HITS"
+trap 'rm -rf "$OUT_DIR"' EXIT
 pc_init "vm|$INTERP|$(pc_lib_id "$TEST_DIR/../../lib")" ${INTERP%% *}
 
 # Colors
@@ -44,6 +49,35 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
+
+# Run one test in the background, JOBS at a time. What it prints and its counts
+# go to files; collect_tests shows them in the order the tests were started.
+# (Two different tests never use the same /tmp file; two runs of one test do,
+# so the runs with and without --no-jit must not overlap.)
+N_STARTED=0
+start_test() {
+    N_STARTED=$((N_STARTED + 1))
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    (
+        PASS=0; FAIL=0; SKIP=0
+        "$@"
+        echo "$PASS $FAIL $SKIP" > "$OUT_DIR/$N_STARTED.res"
+    ) > "$OUT_DIR/$N_STARTED.out" 2>&1 &
+}
+
+collect_tests() {
+    local i p f s
+    wait
+    for ((i = 1; i <= N_STARTED; i++)); do
+        cat "$OUT_DIR/$i.out"
+        if read -r p f s < "$OUT_DIR/$i.res"; then
+            PASS=$((PASS + p)); FAIL=$((FAIL + f)); SKIP=$((SKIP + s))
+        else
+            echo "  FAIL: test number $i ended without a result"
+            FAIL=$((FAIL + 1))
+        fi
+    done
+}
 
 # Run a test that checks output
 # test_output <name> <file> <expected_output>
@@ -172,17 +206,27 @@ test_run() {
 echo "=== Strada Interpreter Test Suite ==="
 echo ""
 
-# Build shared libraries needed by import_lib tests
+# The import_lib tests use libraries built here from source (the .so files next
+# to the sources are for one processor type). They run in a directory of their
+# own that holds them where the tests look: interpreter/test/lib.
 STRADA_ROOT="$(cd "$TEST_DIR/../.." && pwd)"
-if [ -x "$STRADA_ROOT/strada" ]; then
-    for lib_src in "$TEST_DIR"/lib/*.strada; do
-        [ -f "$lib_src" ] || continue
-        lib_so="${lib_src%.strada}.so"
-        if [ ! -f "$lib_so" ] || [ "$lib_src" -nt "$lib_so" ]; then
-            "$STRADA_ROOT/strada" --shared "$lib_src" -o "$lib_so" 2>/dev/null || true
-        fi
+# Strada::JIT and some scripts run the first stradac / strada on PATH: this
+# tree's, not an installed one
+export PATH="$STRADA_ROOT:$PATH"
+case "$INTERP" in /*) ;; *) INTERP="$PWD/$INTERP" ;; esac
+IL_DIR="$OUT_DIR/import_lib"
+mkdir -p "$IL_DIR/interpreter/test/lib"
+if [ -x "$STRADA_ROOT/strada" ] && { [ -z "$PATTERN" ] || echo "test_import_lib_oop" | grep -q "$PATTERN"; }; then
+    for lib_src in "$STRADA_ROOT/lib/MathLib.strada" "$TEST_DIR/lib/CounterLib.strada"; do
+        "$STRADA_ROOT/strada" -O0 --shared "$lib_src" -o "$IL_DIR/interpreter/test/lib/$(basename "$lib_src" .strada).so" > /dev/null 2>&1 &
     done
+    wait
 fi
+test_output_in() {   # DIR NAME FILE EXPECTED
+    cd "$1" || return
+    shift
+    test_output "$@"
+}
 
 # Known skip list (tests requiring features not yet available in the VM)
 SKIP_TESTS=""
@@ -207,21 +251,22 @@ for test_file in "$TEST_DIR"/test_*.strada; do
     expected_file="${test_file%.strada}.expected"
     if [ -f "$expected_file" ]; then
         expected=$(cat "$expected_file")
-        test_output "$test_name" "$test_file" "$expected"
+        case "$test_name" in
+            test_import_lib*)
+                cp "$test_file" "$IL_DIR/"
+                start_test test_output_in "$IL_DIR" "$test_name" "$IL_DIR/$test_name.strada" "$expected" ;;
+            *) start_test test_output "$test_name" "$test_file" "$expected" ;;
+        esac
     else
         # Just test that it runs
-        test_run "$test_name" "$test_file"
+        start_test test_run "$test_name" "$test_file"
     fi
 done
 
 # REPL sessions: repl_X.input is typed into the interpreter (no file
 # argument); the transcript must equal repl_X.expected
-for repl_in in "$TEST_DIR"/repl_*.input; do
-    [ -f "$repl_in" ] || continue
-    repl_name=$(basename "$repl_in" .input)
-    if [ -n "$PATTERN" ] && ! echo "$repl_name" | grep -q "$PATTERN"; then
-        continue
-    fi
+test_repl() {
+    local repl_name="$1" repl_in="$2" repl_expected repl_actual
     repl_expected="${repl_in%.input}.expected"
     repl_actual=$($INTERP < "$repl_in" 2>&1)
     if [ -f "$repl_expected" ] && [ "$repl_actual" = "$(cat "$repl_expected")" ]; then
@@ -234,7 +279,16 @@ for repl_in in "$TEST_DIR"/repl_*.input; do
         fi
         FAIL=$((FAIL + 1))
     fi
+}
+for repl_in in "$TEST_DIR"/repl_*.input; do
+    [ -f "$repl_in" ] || continue
+    repl_name=$(basename "$repl_in" .input)
+    if [ -n "$PATTERN" ] && ! echo "$repl_name" | grep -q "$PATTERN"; then
+        continue
+    fi
+    start_test test_repl "$repl_name" "$repl_in"
 done
+collect_tests
 
 echo ""
 [ "$PC_ON" = 1 ] && echo "$(wc -l < "$PC_HITS") tests not run: unchanged since they passed"

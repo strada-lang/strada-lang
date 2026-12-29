@@ -153,6 +153,21 @@ link decisions (`dlopen`, tie) read the shards too (`gen_c_contains`). Test:
 passes `split`'s pattern and string to the runtime swapped, so
 `shard_c_idents` (CodeGen.strada) probes the order once (`split(",", "a,b")`).
 
+**Builds use every core (2026-12-29)**: a plain `make` runs with `-j` of the
+number of cores (`BUILD_JOBS`; an explicit `make -jN` wins; `make clean all`
+stays in order), in the top directory, `interpreter/` and `vendor/pcre2/`.
+Three steps are one large C file each (the runtime, the interpreter's front
+end, `lib/Eval.o`): `tools/parallel-cc.sh` stands in for the compiler there
+and has gcc optimize the file in parts (`-flto` to an intermediate file, then
+`-flto=N -r` to one ordinary object). It compiles the plain way for clang,
+`-O0`, `-g`, small files, fat LTO objects or when the parallel step fails
+(with a message). Those objects are not byte-identical to a one-piece compile,
+only equivalent; the compiler's shards and the runtime object user programs
+link (`runtime/strada_runtime.o`) are compiled as before. A new target that
+generates a file must be the prerequisite of whoever reads it: order in a
+prerequisite list means nothing any more. Without ccache, 16 cores,
+`STRADAC_OPT=-O0`: `make` 689 s -> 133 s, `make interpreter` 216 s -> 50 s.
+
 **`QUICK` environment variable (opt-in; unset/empty/`0` = off)** — test-suite
 shortcuts that change *what gets exercised*, so they are never the default:
 
@@ -513,7 +528,7 @@ Part of the gate before every commit that touches `compiler/`, `runtime/` or
 bench_binary_trees reached `main` on 2026-11-26 with every test green).
 
 ```bash
-t/bench_gate.sh            # compare with benchmarks/gate_baseline.txt; exit 1 on a regression
+t/bench_gate.sh            # compare with benchmarks/gate_baseline-ARCH.txt; exit 1 on a regression
 t/bench_gate.sh --update   # rewrite the baseline from this build
 ```
 
@@ -521,20 +536,21 @@ Counts are cached by what was measured (2026-12-26): a compiled benchmark
 by the hash of its binary, a VM benchmark by the hash of `strada-interp`,
 the scaled program and the modules it uses, in `~/.cache/strada/bench-gate`
 (`STRADA_BENCH_CACHE_DIR`; `--no-cache` measures everything). A change that
-leaves a benchmark's binary byte-identical costs its build and no callgrind
+leaves a benchmark's binary byte-identical costs its build and no valgrind
 run: 13.5 minutes fell to 5.8 when only the interpreter had changed.
 
-It counts instructions (callgrind) for every `benchmarks/bench_*.strada`,
+It counts instructions (cachegrind; callgrind until 2026-12-29) for every `benchmarks/bench_*.strada`,
 compiled at `-O2` and in the VM (the VM on scaled copies: literals >= 10000
 divided by 10), and fails when any needs more than 1% more than the baseline.
 Counts do not depend on machine load; two identical runs differ by under
-0.1%. About 25 minutes on two cores; needs a full `make` and
+0.1%. One benchmark per core at a time (`BENCH_GATE_JOBS`): 55 seconds
+on 16 cores; needs a full `make` and
 `make interpreter` first (optimized builds, not `QUICK`/`DEV`). Left out:
 bench_async (thread timing) and bench_oop_so (companion library). For an
 intended cost, run `--update` and commit the baseline with the change, with
 the reason in the commit message; tell the user about any increase. The
 baseline belongs to the machine that wrote it (compiler and libc are in its
-header).
+header; one file per processor type, `uname -m`).
 
 ### Testing Changes
 
@@ -575,9 +591,26 @@ run WITHOUT it before pushing.
   left of a cached suite run.
 - A new thing a test's result can depend on belongs in `pc_init` / `pc_key`.
   `t/t_pass_cache.sh` checks that a change is noticed.
-- Suite files start slowest first, by the times of the last complete run
-  (`~/.cache/strada/suite-times`). The bug-fix tests are four suite files
-  (`t_bugfixes.sh`, `t_bugfixes_1.sh` ... `_3.sh`; `BF_PARTS`).
+- Suite jobs start slowest first, by the times of the last complete run
+  (`~/.cache/strada/suite-times`).
+
+**The gate uses every core (2026-12-29)**: every runner takes one job per core
+(`STRADA_TEST_JOBS`, `PARITY_JOBS`, `STRADA_LEAK_JOBS`, `BENCH_GATE_JOBS`,
+`MATRIX_JOBS`; 1 = one at a time).
+- A suite file with a line `# PARTS: N` (`t_bugfixes.sh`, `t_core.sh`) runs as
+  N jobs that share out its tests; the `test_*` helpers ask `suite_turn`, and a
+  test written out in such a file must ask too.
+- Two tests that can run together must not share a `/tmp` name or a port. The
+  two modes of one interpreter test or example do share theirs: the runs with
+  and without `--no-jit` stay one after the other.
+- The runners put this tree first on `PATH`: Strada::JIT takes the first
+  `stradac` there, and tested an installed one.
+- Times on 16 cores, `-O0`: suite 75 s (its floor is `t/jobs_test`, 55 s of
+  real waiting), leak tests 95 s, parity `--jit-both` 12 s, interpreter tests
+  1 s, bench gate 55 s, `t/operand_hold_matrix` 3.5 minutes. Its programs link one shared
+  ASan runtime with a precompiled header; it is still one program per case.
+- Needed besides the build's own packages: valgrind and libc6-dbg, libperl-dev,
+  unzip, python3. Tests of a missing server or tool skip.
 
 ## Memory Management and Leak Detection
 
@@ -5618,6 +5651,17 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
       shares the text alone. `core::strftime` takes an epoch or an object with
       `0+`. The VM rejects a call to an unknown function before the program
       starts. A failed link says where an `extern func` must come from.
+
+- **Signals while a command runs (2026-12-29)**: `core::system`,
+  `system_argv` and `qx` run a program's signal handler while the child runs,
+  as Perl does; SIGINT and SIGQUIT wait until it has ended (a ^C is the
+  child's), except while `qx` reads. Before, handlers waited for the child
+  (`kill` on a driver that waited for a compiler did nothing), `qx` lost the
+  output when a handled signal came, and the VM's `core::system` returned the
+  exit status in place of the wait status (`>> 8`). A handler that throws
+  leaves `qx` at once. Both backends use `strada_child_shell` / `_read` /
+  `_wait` (runtime); VM: `vm_shell_cmd`. Tests:
+  `signal_handler_runs_during_system`, `qx_output_survives_signal`.
 
 - **Front end audit (2026-12-28)**. Tests in `t/bugfix_tests/`, T42 in
   `t/separate_compile_test/run.sh`.

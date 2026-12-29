@@ -20,6 +20,17 @@ CC := ccache $(CC)
 endif
 endif
 endif
+# One job per core, like the top-level Makefile (`-jN` on the command line
+# wins). Not when that make started this one: its job slots are used.
+BUILD_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+ifeq ($(MAKELEVEL),0)
+MAKEFLAGS += -j$(BUILD_JOBS)
+endif
+ifneq ($(filter clean,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+.NOTPARALLEL:
+endif
+endif
 UNAME_S := $(shell uname -s)
 # The VM and the runtime. `make INTERP_VM_OPT=-O0` is for a quick development
 # build only: the objects keep their names, so run `make clean` before going
@@ -82,7 +93,8 @@ Combined.c: Combined.strada $(STRADAC)
 	$(STRADAC) Combined.strada Combined.c
 
 # Opt level for the generated front end (Combined.c = lexer/parser/driver).
-# gcc -O2 on it takes ~70s (the dominant cost of this build); -O1 ~37s, -O0 ~2s.
+# It is compiled on all cores (../tools/parallel-cc.sh; not with clang or at
+# -O0): one gcc needs over two minutes for it at -O1.
 # Same trade the top-level makes for ./stradac (STRADAC_CFLAGS): the front end
 # is allocation-bound, so -O1 costs little. The VM (vm.c, vm_compiler.c) and the
 # runtime stay at -O2 — bytecode execution speed is unchanged.
@@ -96,6 +108,13 @@ endif
 # front end peaked at 0.92 GB without these, 0.59 GB with them. GCC-only.
 INTERP_CC_IS_CLANG := $(shell $(CC) --version 2>&1 | grep -qi clang && echo 1)
 INTERP_LOWMEM = $(if $(INTERP_CC_IS_CLANG),,--param ggc-min-expand=20 --param ggc-min-heapsize=32768)
+ifeq ($(INTERP_CC_IS_CLANG),1)
+PAR_CC = $(CC)
+PAR_CC_ENV =
+else
+PAR_CC = $(filter ccache %/ccache,$(CC)) $(abspath ../tools/parallel-cc.sh)
+PAR_CC_ENV = PARALLEL_CC="$(filter-out ccache %/ccache,$(CC))" PARALLEL_CC_JOBS=$(BUILD_JOBS) CCACHE_COMPILERTYPE=gcc CCACHE_COMPILERCHECK='%compiler% --parallel-cc-id'
+endif
 INTERP_CFLAGS = $(filter-out -O0 -O1 -O2 -O3 -Ofast,$(CFLAGS)) $(INTERP_FRONT_OPT) $(INTERP_LOWMEM) -DSTRADA_LENIENT_READS
 
 # Build the interpreter executable (bytecode VM). Each source is compiled to
@@ -109,7 +128,7 @@ INTERP_OBJS = $(INTERP_FRONT_OBJ) interp_vm.o interp_vm_compiler.o interp_runtim
 # Combined.c's __C__ blocks (Main.strada) include vm.h / vm_compiler.h, so a
 # VM struct change must rebuild this object too (layout mismatch otherwise).
 $(INTERP_FRONT_OBJ): Combined.c $(RUNTIME_DIR)/strada_runtime.h vm.h vm_compiler.h
-	$(CC) $(INTERP_CFLAGS) -I. -c Combined.c -o $@
+	$(PAR_CC_ENV) $(PAR_CC) $(INTERP_CFLAGS) -I. -c Combined.c -o $@
 
 interp_vm.o: vm.c vm.h vm_generic_builtins.inc $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm.c -o $@

@@ -1838,6 +1838,10 @@ void strada_stack_restore(int mark);  /* reset it (exception unwound to a try fr
 #include <signal.h>
 extern volatile sig_atomic_t strada_sig_pending_any;
 void strada_dispatch_signals(void);
+/* child processes of system / qx, shared with the VM (strada_runtime.c) */
+pid_t strada_child_wait(pid_t pid, int *status);
+pid_t strada_child_shell(const char *cmd, int *out_fd);
+int strada_child_read(int fd, char **buf, size_t *len, size_t *cap);
 /* Inline fast paths — emitted by the codegen at every function entry/exit
  * and call site, so they must not be out-of-line calls (profiled at ~4.5%
  * of a call-heavy workload). The out-of-line versions above remain the

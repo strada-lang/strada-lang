@@ -131,9 +131,17 @@ for mode in "" --vm; do
 done
 
 # 3. Out-of-tree /tmp cwd import_lib & import_lib_oop under bytecode VM
+# (the libraries are built here: the .so files in the tree are for one
+# processor type)
+oot_dir="$BUILD_DIR/oot/interpreter/test"
+mkdir -p "$oot_dir/lib" "$BUILD_DIR/oot/lib/Strada"
+: > "$BUILD_DIR/oot/lib/Strada/Interpreter.strada"   # marks the top of a source tree
+"$PROJECT_DIR/strada" -O0 --shared -o "$oot_dir/lib/MathLib.so" "$PROJECT_DIR/lib/MathLib.strada" > /dev/null 2>&1
+"$PROJECT_DIR/strada" -O0 --shared -o "$oot_dir/lib/CounterLib.so" "$PROJECT_DIR/interpreter/test/lib/CounterLib.strada" > /dev/null 2>&1
+cp "$PROJECT_DIR"/interpreter/test/test_import_lib*.strada "$oot_dir/"
 for tst in test_import_lib test_import_lib_oop; do
     TOTAL=$((TOTAL + 1))
-    oot_out=$(cd /tmp && "$INTERP" "$PROJECT_DIR/interpreter/test/${tst}.strada" 2>&1)
+    oot_out=$(cd /tmp && "$INTERP" "$oot_dir/${tst}.strada" 2>&1)
     oot_rc=$?
     oot_exp=$(cat "$PROJECT_DIR/interpreter/test/${tst}.expected")
     if [ "$oot_rc" -eq 0 ] && [ "$oot_out" = "$oot_exp" ]; then

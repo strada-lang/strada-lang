@@ -1,0 +1,29 @@
+# EXPECT: [ab] handled 1; caught timeout, quick 1; status 3 9
+# A handled signal during core::qx lost the command's output (a read that was
+# interrupted looked like its end). An exception from the handler now leaves
+# qx at once, without waiting for the command. In the VM core::system returned
+# the exit status, where compiled code (and Perl) return the wait status.
+our int $handled = 0;
+our int $die_now = 0;
+func on_term(int $sig) void {
+    $handled = $handled + 1;
+    if ($die_now == 1) { throw "timeout"; }
+}
+
+func main() int {
+    my str $me = "" . core::getpid();
+    core::signal("TERM", \&on_term);
+    my str $out = core::qx("printf a; (sleep 0.2; kill -TERM " . $me . ") >/dev/null & sleep 0.5; printf b");
+    my str $first = "[" . $out . "] handled " . $handled;
+    $die_now = 1;
+    my int $t0 = core::time();
+    my str $why = "nothing";
+    try {
+        $out = core::qx("(sleep 0.2; kill -TERM " . $me . ") >/dev/null & sleep 8; printf b");
+    } catch ($e) { $why = $e; }
+    my int $quick = (core::time() - $t0 < 6) ? 1 : 0;
+    my int $rc = core::system("exit 3");
+    my int $sig = core::system("kill -9 $$") & 127;
+    say($first . "; caught " . $why . ", quick " . $quick . "; status " . ($rc >> 8) . " " . $sig);
+    return 0;
+}
