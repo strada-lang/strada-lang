@@ -5123,12 +5123,16 @@ func list_assign_as_destructure(scalar $expr) scalar {
         my int $lct = $lc->{"type"};
         if ($lct == NODE_SUBSCRIPT() || $lct == NODE_HASH_ACCESS() || $lct == NODE_DEREF_HASH() || $lct == NODE_DEREF_ARRAY()) {
             $la_elem_targets = 1;
-        } elsif ($lct == NODE_DEREF_SCALAR() && ("" . $lc->{"sigil"} eq "$" || $la_chk == $la_n - 1)) {
+        } elsif ($lct == NODE_DEREF_SCALAR()) {
             $la_elem_targets = 1;
         } elsif ($lct == NODE_UNDEF()) {
             $la_elem_targets = 1;
         } elsif ($lct == NODE_VARIABLE() && $la_chk == $la_n - 1) {
             # an array or hash at the end takes the rest
+        } elsif ($lct == NODE_VARIABLE() && ("" . $lc->{"sigil"} eq "@" || "" . $lc->{"sigil"} eq "%")) {
+            # one further in front does too: what follows it gets nothing
+            # (the splice below leaves nothing in the temporary)
+            $la_elem_targets = 1;
         } elsif (!($lct == NODE_VARIABLE() && $lc->{"sigil"} eq "$")) {
             $la_all_scalar_lv = 0;
         }

@@ -1317,6 +1317,7 @@ char* strada_chr(int code);
 StradaValue* strada_chr_sv(int code);  /* Binary-safe version that handles NUL bytes */
 StradaValue* strada_byte_chr(int code); /* core::byte(n): single raw byte, never UTF-8 */
 int strada_ord(const char *str);
+int strada_ord_sv(StradaValue *sv);
 int strada_ord_byte(StradaValue *sv);  /* Binary-safe: returns raw byte value 0-255 */
 int strada_get_byte(StradaValue *sv, int64_t pos);  /* Get byte at position, returns 0-255 or -1 */
 StradaValue* strada_set_byte(StradaValue *sv, int64_t pos, int val);  /* Set byte, returns new string */

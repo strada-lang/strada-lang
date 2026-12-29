@@ -3152,6 +3152,19 @@ func parse_primary_backslash(scalar $parser) scalar {
     # \($h{a}{b}), not (\$h{a})->{b}
     my scalar $target = parse_postfix($parser, parse_primary($parser));
 
+    # \(my $x = V), \($h{k} = V): a reference to what was assigned to, not to
+    # a copy of the value
+    if (reftype($target) eq "HASH" && al_is_scalar_assign($target) == 1) {
+        my scalar $ra_blk = ast_new_block();
+        my scalar $ra_t = al_assigned_target($ra_blk, $target);
+        $parser->{"ref_ct"} = $parser->{"ref_ct"} + 1;
+        if (($ra_t->{"type"} + 0) == NODE_VARIABLE()) {
+            $parser->{"cap_names"} = "" . $parser->{"cap_names"} . " " . $ra_t->{"sigil"} . $ra_t->{"name"} . " ";
+        }
+        ast_add_statement($ra_blk, ast_new_expr_stmt(ast_new_ref($ra_t, "$")));
+        return ast_new_do_expr($ra_blk);
+    }
+
     # Determine reference type from target
     my str $ref_type = "$";
     if ($target->{"type"} == NODE_VARIABLE()) {
@@ -10965,18 +10978,20 @@ func parse_import_lib(scalar $parser, scalar $program) void {
     use_import_block($parser, $program, $lib_name, \@il_noargs, \@il_noargs);
 }
 
-# Find .so file in lib paths (lib_file is the full filename, e.g., "MyLib.so")
-# Returns the path to the .so file (may be relative)
-# Note: The test harness creates the necessary directory structure so relative paths work
-func find_so_file(scalar $program, str $lib_file) str {
-    my scalar $lib_paths = $program->{"lib_paths"};
-    my int $i = 0;
-    my int $count = $program->{"lib_path_count"};
+# A file in the library directories: "" when no directory has it. The
+# low-priority directories (-LL) are looked at last, as for `use`.
+func find_in_lib_paths(scalar $program, str $file) str {
+    my str $r = find_in_dir_list($program->{"lib_paths"}, $program->{"lib_path_count"}, $file);
+    if (length($r) > 0) { return $r; }
+    my scalar $low = $program->{"lib_paths_fallback"};
+    if (!defined($low)) { return ""; }
+    return find_in_dir_list($low, size(@{$low}), $file);
+}
 
+func find_in_dir_list(scalar $dirs, int $count, str $file) str {
+    my int $i = 0;
     while ($i < $count) {
-        my str $lib_path = $lib_paths->[$i];
-        my str $full_path = $lib_path . "/" . $lib_file;
-        # Try to open the file to check if it exists
+        my str $full_path = $dirs->[$i] . "/" . $file;
         my int $fd = core::open_fd($full_path, "r");
         if ($fd > 0) {
             close_fd($fd);
@@ -10984,8 +10999,14 @@ func find_so_file(scalar $program, str $lib_file) str {
         }
         $i = $i + 1;
     }
-
     return "";
+}
+
+# Find .so file in lib paths (lib_file is the full filename, e.g., "MyLib.so")
+# Returns the path to the .so file (may be relative)
+# Note: The test harness creates the necessary directory structure so relative paths work
+func find_so_file(scalar $program, str $lib_file) str {
+    return find_in_lib_paths($program, $lib_file);
 }
 
 # 32-bit additive djb2 (h*33 + c, mod 2^32) over an export-metadata
@@ -11852,23 +11873,7 @@ func export_str_to_type(str $type_str) int {
 
 # Find .o file in lib paths (obj_file is the full filename, e.g., "MyLib.o")
 func find_o_file(scalar $program, str $obj_file) str {
-    my scalar $lib_paths = $program->{"lib_paths"};
-    my int $i = 0;
-    my int $count = $program->{"lib_path_count"};
-
-    while ($i < $count) {
-        my str $lib_path = $lib_paths->[$i];
-        my str $full_path = $lib_path . "/" . $obj_file;
-        # Try to open the file to check if it exists
-        my int $fd = core::open_fd($full_path, "r");
-        if ($fd > 0) {
-            close_fd($fd);
-            return $full_path;
-        }
-        $i = $i + 1;
-    }
-
-    return "";
+    return find_in_lib_paths($program, $obj_file);
 }
 
 # Single-quote a string so it is safe as ONE shell argument: wrap in single
@@ -12394,23 +12399,7 @@ func merge_link_libs(scalar $program, scalar $source_libs) void {
 
 # Find .a file in lib paths (arch_file is the full filename, e.g., "MyLib.a")
 func find_a_file(scalar $program, str $arch_file) str {
-    my scalar $lib_paths = $program->{"lib_paths"};
-    my int $i = 0;
-    my int $count = $program->{"lib_path_count"};
-
-    while ($i < $count) {
-        my str $lib_path = $lib_paths->[$i];
-        my str $full_path = $lib_path . "/" . $arch_file;
-        # Try to open the file to check if it exists
-        my int $fd = core::open_fd($full_path, "r");
-        if ($fd > 0) {
-            close_fd($fd);
-            return $full_path;
-        }
-        $i = $i + 1;
-    }
-
-    return "";
+    return find_in_lib_paths($program, $arch_file);
 }
 
 # Extract export metadata from archive file by compiling and running a temp program

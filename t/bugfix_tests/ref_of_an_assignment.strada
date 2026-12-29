@@ -1,0 +1,23 @@
+# EXPECT: new new new new 6 7 3 x1 5
+# \(my $x = V) and \($h{k} = V) referred to a copy: a store through the
+# reference did not reach the variable.
+our $g;
+func set($r) { $$r = "new"; return 1; }
+func main() int {
+    my $o = 1;
+    my %h;
+    set(\(my $q = "old"));
+    set(\($o = "o2"));
+    set(\($h{"a"} = 1));
+    set(\($g = 1));
+    my $r = \(my $z = 5);
+    $$r = 6;
+    my $n = \(my int $i = 2);
+    $$n = 7;
+    my @l = (\(my $p = 1), \($p = 3));
+    my $s = "x";
+    my $t = \($s .= "1");
+    my $f = func { my $c = \(my $in = 4); $$c++; return $in; };
+    say(join(" ", $q, $o, $h{"a"}, $g, $z, $i, ${$l[0]}, $$t, $f->()));
+    return 0;
+}

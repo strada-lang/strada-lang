@@ -1,0 +1,34 @@
+# EXPECT: all(3) 1 all(4) d(1,9) d(1,2) n0 t:x v|main all(7) 5
+# \&main::f of a function that takes its arguments in @_ (or a list) dropped
+# them in compiled code; \&f was right.
+package P;
+func all { return "wrong"; }
+func get { return \&main::all; }
+package main;
+our %codes;
+BEGIN { $codes{"b"} = \&main::all; }
+func all { return "all(" . join(" ", @_) . ")"; }
+func count(array @p) int { return scalar(@p); }
+func d($a, $b = 9) { return "d(" . $a . "," . $b . ")"; }
+func n() str { return "n0"; }
+func trim($x) { return "t:" . $x; }
+our str $seen = "";
+func v($x) void { $seen = "v|" . $x; }
+func main() int {
+    my @o;
+    push(@o, $codes{"b"}->(3));
+    my $c = \&main::count;
+    push(@o, $c->("z"));
+    push(@o, (\&main::all)->(4));
+    my $d = \&main::d;
+    push(@o, $d->(1), $d->(1, 2));
+    my $n = \&main::n;
+    push(@o, $n->());
+    my $t = \&main::trim;
+    push(@o, $t->("x"));
+    my $v = \&main::v;
+    $v->("main");
+    push(@o, $seen, P::get()->(7), $c->(1, 2, 3, 4, 5));
+    say(join(" ", @o));
+    return 0;
+}

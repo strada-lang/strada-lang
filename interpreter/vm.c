@@ -25085,6 +25085,10 @@ L_resume_frame_ready:;
         VMValue v = SP_POP();
         if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STR && VM_AS_STR(v)->len > 0 && VM_AS_STR(v)->data[0] == '\0') {
             SP_PUSH(VM_MAKE_INT(0));
+        } else if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_STR && VM_AS_STR(v)->len > 0
+                   && !vm_str_is_utf8_chars(v, VM_AS_STR(v)->data, VM_AS_STR(v)->len)) {
+            /* a byte string: its first byte, as length and substr see it */
+            SP_PUSH(VM_MAKE_INT((unsigned char)VM_AS_STR(v)->data[0]));
         } else {
             char buf[64];
             const char *s = vm_to_cstr(v, buf, 64);

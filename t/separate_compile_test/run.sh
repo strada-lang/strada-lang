@@ -1375,6 +1375,16 @@ t43_try "object" "$("$STRADA" -O0 -o t43b t43main.strada 2>&1 && ./t43b 2>&1)"
 [ $t43_ok -eq 1 ] && pass "closures in a module's BEGIN / END / initializers see its variables" || fail "closures outside a module's functions" "$t43_why"
 cd "$WORK/proj"
 
+# --- T44: a module under `use lib` wins over the standard library's module of
+# the same name, on both backends (the VM took the standard one).
+mkdir -p "$WORK/t44/mine/Text" && cd "$WORK/t44"
+printf 'package Text::Abbrev;\nfunc who() str { return "mine"; }\n' > mine/Text/Abbrev.strada
+printf 'use lib "%s";\nuse Text::Abbrev;\nuse Text::Tabs qw(expand);\nfunc main() int { say(Text::Abbrev::who() . length(expand("\\t"))); return 0; }\n' "$WORK/t44/mine" > t44main.strada
+t44c="$("$STRADA" -O0 -o t44a t44main.strada 2>&1 && ./t44a 2>&1)"; t44v=mine8
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t44v="$("$REPO_DIR/interpreter/strada-interp" t44main.strada 2>&1)"
+[ "$t44c" = mine8 ] && [ "$t44v" = mine8 ] && pass "\`use lib\` comes before the standard library" || fail "use lib order" "compiled: $t44c, VM: $t44v"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

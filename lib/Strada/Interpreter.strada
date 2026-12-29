@@ -1408,13 +1408,6 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                 $eli = $eli + 1;
             }
         }
-        my int $gli = 0;
-        my int $glcnt = size(@g_eval_vm_lib_paths);
-        while ($gli < $glcnt) {
-            push(@lib_paths, $g_eval_vm_lib_paths[$gli]);
-            $gli = $gli + 1;
-        }
-
         # Parse
         my array @tokens_list = lex_tokenize($source);
         my scalar $tokens = \@tokens_list;
@@ -1422,7 +1415,7 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
         my scalar $parser = parser_new($tokens);
         parser_set_filename($parser, length($filename) > 0 ? $filename : "<eval-vm>");
         my array @empty = ();
-        my scalar $program = parse_program($parser, \@lib_paths, \@empty, \@empty, \@empty);
+        my scalar $program = parse_program($parser, \@lib_paths, \@g_eval_vm_lib_paths, \@empty, \@empty);
         {
             # too many arguments to a builtin, private methods (compiled code
             # and program files report the same)

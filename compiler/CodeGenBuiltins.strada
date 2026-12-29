@@ -5460,9 +5460,7 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
             gen_expression($cg, $arg0);
             my str $ord_g = "";
             if ($needs_cleanup == 1) { $ord_g = guard_push($cg, "__ord_tmp"); }
-            emit($cg, "; " . $ord_g . "char *__ord_str = strada_to_str_ss(__ord_tmp); ");
-            emit($cg, "StradaValue *__ord_res = strada_new_int(strada_ord(__ord_str)); ");
-            emit($cg, "strada_cstr_free(__ord_str); ");
+            emit($cg, "; " . $ord_g . "StradaValue *__ord_res = strada_new_int(strada_ord_sv(__ord_tmp)); ");
             if ($needs_cleanup == 1) {
                 emit($cg, guard_rel($cg, "__ord_tmp"));
             }

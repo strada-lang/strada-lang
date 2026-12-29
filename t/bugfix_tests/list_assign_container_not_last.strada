@@ -1,0 +1,28 @@
+# EXPECT: 1,2,3 undef | 2 undef 0 | 1 2,3 undef 0 | 4,5 undef | x 1 undef | 2,1 u
+# (@a, $b) = LIST; on variables that exist: a C error compiled, and the VM
+# assigned nothing. An array or hash takes the rest, what follows it nothing.
+our @g;
+our $rs = "x";
+func u($v) { return defined($v) ? $v : "undef"; }
+func main() int {
+    my @a; my $b = 7; my %h; my @c = (9); my $x;
+    (@a, $b) = (1, 2, 3);
+    my $o = join(",", @a) . " " . u($b);
+    $b = 1;
+    (%h, $b, @c) = (k => 1, l => 2);
+    $o .= " | " . scalar(keys(%h)) . " " . u($b) . " " . scalar(@c);
+    @c = (1);
+    ($x, @a, $b, @c) = (1, 2, 3);
+    $o .= " | " . $x . " " . join(",", @a) . " " . u($b) . " " . scalar(@c);
+    my $r = [];
+    (@{$r}, $h{"q"}) = (4, 5);
+    $o .= " | " . join(",", @{$r}) . " " . u($h{"q"});
+    $o .= " | " . $rs;
+    (@g, $rs) = (1);
+    $o .= " " . join(",", @g) . " " . u($rs);
+    @a = (1, 2);
+    (@a, $b) = ($a[1], $a[0]);
+    $o .= " | " . join(",", @a) . " " . (defined($b) ? "d" : "u");
+    say($o);
+    return 0;
+}

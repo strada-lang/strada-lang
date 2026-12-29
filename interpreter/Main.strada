@@ -459,14 +459,11 @@ func site_dirs(str $home_lib) array {
     return @r;
 }
 
-# Build module search path list (-L paths, project root + lib/, optional extra dir).
-func build_lib_paths(str $extra_dir) array {
+# The directories searched after those of `use lib` and -L: the project root
+# and its lib/, an extra directory, the standard library, installed packages.
+# (`use lib` comes first, as in compiled code.)
+func build_low_paths(str $extra_dir) array {
     my array @lib_paths = ();
-    my int $li = 0;
-    while ($li < size(@g_lib_paths)) {
-        push(@lib_paths, $g_lib_paths[$li]);
-        $li = $li + 1;
-    }
     my str $project_root = (length($extra_dir) > 0) ? find_project_root($extra_dir) : "";
     my str $exe_root = get_exe_root();
     if (length($project_root) > 0) {
@@ -527,7 +524,7 @@ func load_file(str $filename) void {
 
 # Interactive REPL
 func run_repl() void {
-    my array @repl_libs = build_lib_paths(".");
+    my array @repl_libs = (@g_lib_paths, build_low_paths("."));
     Strada::Interpreter::set_eval_lib_paths(\@repl_libs);
     # The VM runs source: a module resolved to a prebuilt object next to
     # its source (lib/Digest/SHA.o) has functions the VM cannot call. So
@@ -754,7 +751,8 @@ func run_file_vm(str $filename, scalar $argv) int {
     my str $source = $source_raw;
     my str $source_dir = get_dirname($filename);
     my str $project_root = find_project_root($source_dir);
-    my array @lib_paths = build_lib_paths($source_dir);
+    my array @lib_paths = @g_lib_paths;
+    my array @low_paths = build_low_paths($source_dir);
 
     my str $saved_cwd = core::getcwd();
     # the lexer resolves `#include "x"` next to the including file, so it
@@ -777,7 +775,7 @@ func run_file_vm(str $filename, scalar $argv) int {
     my scalar $parser = parser_new($tokens);
     parser_set_filename($parser, $filename);
     my array @empty = ();
-    my scalar $program = parse_program($parser, \@lib_paths, \@empty, \@empty, \@empty);
+    my scalar $program = parse_program($parser, \@lib_paths, \@low_paths, \@empty, \@empty);
     if (defined($program)) {
         $program->{"source_file"} = $filename;
     }
@@ -800,7 +798,7 @@ func run_file_vm(str $filename, scalar $argv) int {
         my scalar $chk_tokens = \@chk_tokens_list;
         my scalar $chk_parser = parser_new($chk_tokens);
         parser_set_filename($chk_parser, $filename);
-        my scalar $chk_program = parse_program($chk_parser, \@lib_paths, \@empty, \@empty, \@empty);
+        my scalar $chk_program = parse_program($chk_parser, \@lib_paths, \@low_paths, \@empty, \@empty);
         try {
             semantic_analyze($chk_program, 0, 2);
         } catch ($chk_err) {
@@ -942,7 +940,8 @@ func parse_eval_program(str $code) scalar {
         $source = $pfx . "func main() int {\n" . $body_src . "\nreturn 0;\n}\n";
     }
 
-    my array @lib_paths = build_lib_paths("");
+    my array @lib_paths = @g_lib_paths;
+    my array @low_paths = build_low_paths("");
     # The VM runs source: a module resolved to a prebuilt object next to
     # its source (lib/Digest/SHA.o) has functions the VM cannot call. So
     # this is set whatever the environment says (a test runner or build
@@ -955,7 +954,7 @@ func parse_eval_program(str $code) scalar {
     my scalar $parser = parser_new($tokens);
     parser_set_filename($parser, "<eval>");
     my array @empty = ();
-    return parse_program($parser, \@lib_paths, \@empty, \@empty, \@empty);
+    return parse_program($parser, \@lib_paths, \@low_paths, \@empty, \@empty);
 }
 
 # Execute a code string using the bytecode VM (-e)

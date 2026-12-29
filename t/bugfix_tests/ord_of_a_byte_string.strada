@@ -1,0 +1,16 @@
+# EXPECT: 226 226 4 | 9786 9786 1 | 233 97 0 0 53 | 255 9786
+# ord() of a byte string decoded its bytes as UTF-8 (9786), where length() and
+# substr() count bytes.
+func main() int {
+    my $b = core::pack("C*", 0xe2, 0x98, 0xba, 0x78);
+    my @o = (ord($b), ord(substr($b, 0, 1)), length($b), "|");
+    my $c = "\x{263a}";
+    push(@o, ord($c), ord(substr($c . "x", 0, 1)), length($c), "|");
+    push(@o, ord(chr(233)), ord("abc"), ord(""), ord("\0x"), ord(5), "|");
+    my $f = core::byte(255);
+    my $d = $b;
+    utf8::decode($d);
+    push(@o, ord($f), ord($d));
+    say(join(" ", @o));
+    return 0;
+}

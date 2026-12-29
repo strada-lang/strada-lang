@@ -1948,6 +1948,11 @@ func sem_call_fn_info(scalar $ctx, scalar $node) scalar {
     my scalar $direct = $ctx->{"functions"}->{$cn};
     if ($direct->{"is_registered"} == 1) { return $direct; }
     my int $qcol = rindex($cn, "::");
+    if ($qcol == 4 && substr($cn, 0, 4) eq "main") {
+        # main's functions are known by their bare name
+        my scalar $mfn = $ctx->{"functions"}->{substr($cn, 6, length($cn) - 6)};
+        if (($mfn->{"is_registered"} + 0) == 1) { return $mfn; }
+    }
     if ($qcol > 0) {
         return $ctx->{"functions"}->{sem_pkg_fn_key($ctx, substr($cn, 0, $qcol), substr($cn, $qcol + 2, length($cn) - $qcol - 2))};
     }

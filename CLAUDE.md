@@ -5983,6 +5983,25 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - `File::Temp->new(...)` and `->newdir(...)` take a class name;
     `Digest::MD5` / `Digest::SHA` functions join several arguments, as Perl's.
 
+- **Found converting CPAN modules, third batch (2026-12-29)**.
+  - `core::localtime` / `mktime` follow a changed `TZ` (`tzset()` first). Test
+    `localtime_follows_tz`.
+  - VM: a module under `use lib` wins over the standard library's of the same
+    name, as compiled: only `-L` goes into `parse_program`'s first list, all
+    other directories into the low one (`build_low_paths`; REPL and lib/Eval
+    too). `import_lib` / `import_object` / `import_archive` look in the low
+    list as well (`find_in_lib_paths`). `t/separate_compile_test/run.sh` T44.
+  - Compiled: `\&main::f` lost the arguments of a function that takes them in
+    `@_` or a list, and f's default values: main's functions are registered by
+    their bare name (`resolve_callee_func_info`, `sem_call_fn_info`). Test
+    `funcref_to_main_function`.
+  - `(@a, $b) = LIST` on existing variables: the array takes everything (a C
+    error compiled, nothing assigned in the VM). `list_assign_container_not_last`.
+  - `ord` of a byte string is its first byte (it decoded UTF-8, where `length`
+    and `substr` count bytes): `strada_ord_sv`. Test `ord_of_a_byte_string`.
+  - `\(my $x = V)`, `\($h{k} = V)` refer to the variable or element, not to a copy
+    (`parse_primary_backslash`). Test `ref_of_an_assignment`.
+
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
   `test_local_elements`.

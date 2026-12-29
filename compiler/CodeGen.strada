@@ -5540,6 +5540,10 @@ func resolve_callee_func_info(scalar $cg, str $raw_name) scalar {
     my str $cname = sanitize_name($raw_name);
     my scalar $finfo = $funcs->{$cname};
     if ($finfo) { return $finfo; }
+    # main's functions are known by their bare name
+    if (length($raw_name) > 6 && substr($raw_name, 0, 6) eq "main::") {
+        return $funcs->{sanitize_name(substr($raw_name, 6, length($raw_name) - 6))};
+    }
     if (index($raw_name, "::") < 0) {
         my str $fn_pkg = "" . $cg->{"current_fn_package"};
         if (length($fn_pkg) > 0 && $fn_pkg ne "main") {

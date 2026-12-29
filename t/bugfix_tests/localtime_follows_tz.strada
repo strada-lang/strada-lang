@@ -1,0 +1,12 @@
+# EXPECT: 21 6 5 14 21
+# localtime() used the old time zone after TZ was changed.
+func main() int {
+    my @o;
+    foreach my $z ("PST8PDT", "CET-1", "UTC", "JST-9", "PST8PDT") {
+        core::setenv("TZ", $z);
+        my $t = core::localtime(785307957);
+        push(@o, $t->{"hour"});
+    }
+    say(join(" ", @o));
+    return 0;
+}

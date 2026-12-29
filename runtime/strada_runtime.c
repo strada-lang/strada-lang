@@ -25856,6 +25856,20 @@ int strada_ord(const char *str) {
     return (int)utf8_decode(str, NULL);
 }
 
+/* ord(V): the first character. In a byte string (no UTF-8 flag) that is its
+ * first byte, as it is for length and substr. */
+int strada_ord_sv(StradaValue *sv) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_STR && sv->value.pv
+        && !SV_NEEDS_STR_DISPATCH(sv) && !(sv->meta && sv->meta->is_tied)
+        && !STRADA_STR_IS_UTF8(sv)) {
+        return STRADA_STR_BYTELEN(sv) > 0 ? (unsigned char)sv->value.pv[0] : 0;
+    }
+    char *s = strada_to_str(sv);
+    int c = strada_ord(s);
+    free(s);
+    return c;
+}
+
 /* ===== UTF-8 NAMESPACE FUNCTIONS ===== */
 
 /* utf8::is_utf8 / utf8::valid - validate if string is well-formed UTF-8 */
@@ -32515,6 +32529,7 @@ StradaValue* strada_localtime(StradaValue *timestamp) {
     }
 
     struct tm tm_buf;
+    tzset();      /* localtime_r may ignore a changed TZ */
     if (!localtime_r(&t, &tm_buf)) return strada_new_undef();
     return strada_tm_to_hash(&tm_buf);
 }
@@ -32629,6 +32644,7 @@ StradaValue* strada_strftime(StradaValue *format, StradaValue *time_hash) {
                     || time_hash->type == STRADA_NUM || (time_hash->type == STRADA_STR && time_hash->value.pv && time_hash->value.pv[0])))
                    ? (time_t)strada_to_int(time_hash) : time(NULL);
         struct tm now_buf;
+        tzset();      /* localtime_r may ignore a changed TZ */
         if (localtime_r(&t, &now_buf)) tm = now_buf;
     }
 
