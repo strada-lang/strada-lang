@@ -80,7 +80,7 @@ endif
 COMPILER_SRCS = $(COMPILER_DIR)/AST.strada $(COMPILER_DIR)/Lexer.strada Stubs.strada $(COMPILER_DIR)/Parser.strada $(COMPILER_DIR)/Semantic.strada
 INTERP_SRCS = Main.strada
 
-.PHONY: all clean test test-compiler-compat vm
+.PHONY: jit-ops-test all clean test test-compiler-compat vm
 
 all: strada-interp
 
@@ -130,7 +130,7 @@ INTERP_OBJS = $(INTERP_FRONT_OBJ) interp_vm.o interp_vm_compiler.o interp_runtim
 $(INTERP_FRONT_OBJ): Combined.c $(RUNTIME_DIR)/strada_runtime.h vm.h vm_compiler.h
 	$(PAR_CC_ENV) $(PAR_CC) $(INTERP_CFLAGS) -I. -c Combined.c -o $@
 
-interp_vm.o: vm.c vm.h vm_generic_builtins.inc $(RUNTIME_DIR)/strada_runtime.h
+interp_vm.o: vm.c vm.h vm_generic_builtins.inc vm_jit_x64.inc vm_jit_arm64.inc $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm.c -o $@
 
 interp_vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_const_builtins.inc vm_compiler.h vm.h $(RUNTIME_DIR)/strada_runtime.h
@@ -142,6 +142,13 @@ interp_runtime.o: $(RUNTIME_DIR)/strada_runtime.c $(RUNTIME_DIR)/strada_runtime.
 strada-interp: $(INTERP_OBJS)
 	$(CC) -o strada-interp $(INTERP_OBJS) $(LDFLAGS)
 
+# The JIT's instruction layer against C (t/t_jit_ops.sh). It includes vm.c and
+# uses the other objects as they are.
+JIT_OPS_OUT ?= /tmp/strada_jit_ops_test
+jit-ops-test:
+	$(CC) $(filter-out -O%,$(CFLAGS)) -O0 -w -I. -c test/jit_ops_test.c -o $(JIT_OPS_OUT).o
+	$(CC) -o $(JIT_OPS_OUT) $(JIT_OPS_OUT).o interp_vm_compiler.o interp_runtime.o $(LDFLAGS)
+
 # Bytecode VM runner — compiles .strada source to bytecode and executes
 # Uses -O0 for Combined.c (35k lines) to avoid excessive memory during compilation
 # VM components are compiled separately with -O2 for performance
@@ -150,7 +157,7 @@ vm: vm_run
 Combined.o: Combined.c
 	$(CC) -O0 -I$(RUNTIME_DIR) -c Combined.c -o Combined.o -Dmain=interpreter_main
 
-vm.o: vm.c vm.h
+vm.o: vm.c vm.h vm_jit_x64.inc vm_jit_arm64.inc
 	$(CC) $(CFLAGS) -c vm.c -o vm.o
 
 vm_compiler.o: vm_compiler.c vm_compiler.h vm.h

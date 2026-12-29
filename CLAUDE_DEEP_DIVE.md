@@ -2729,7 +2729,7 @@ Runtime pieces added alongside the compiler changes listed in CLAUDE.md:
   policy, so `keys` orders agree. Stale index slots are counted in
   `index_fill`; the index is rebuilt before it passes 3/4. Fast paths use
   `vm_hash_probe_first` (NULL = the key is absent) and
-  `vm_hash_append_slot`; the x86 JIT first probe reads `index[hash & mask]`.
+  `vm_hash_append_slot`; the JIT first probe reads `index[hash & mask]`.
 
 ## Runtime eval: lib/Eval and Strada::JIT (Audit 20 V5, 2026-11)
 
@@ -2806,6 +2806,23 @@ while making it pass:
 - **VM stdout**: `OP_SAY` / `OP_SAY_FH` flush after writing to `stdout`
   (compiled `strada_say` does). `print` stays buffered in both.
 
+
+### VM: the JIT's two instruction layers (2026-12-29)
+
+The JIT in `interpreter/vm.c` describes each opcode ONCE, in terms of `jb_*` operations ("load 64 bits", "compare and jump"). `interpreter/vm_jit_x64.inc` and `vm_jit_arm64.inc` give those operations in machine code; vm.c includes the one for the machine (`VM_JIT` is defined with either; `VM_JIT_X64` / `VM_JIT_ARM64` name it).
+
+- **Names are x86's on both.** `JR_RAX`, `JC_B` ... are used in vm.c everywhere. On ARM64 rax is x8 (not x0: `jb_call_c` moves a C result there), rdi/rsi/rdx/rcx are x0..x3, rbx and r12..r15 are x19..x23, x24 holds `VM_TAG_INT_BASE`. x9, x16 and x17 are scratch inside the layer; x18 is never used.
+- **Flags.** Compare, test, and add / sub / and on registers set them on both (ARM: SUBS, ANDS, ADDS); loads, stores and moves keep them. ARM shifts set none and its AND clears carry and overflow, so branch only on a compare, a test, or the overflow of an add / sub. `jb_cmp_rc` compares an `int` a C function returned (ARM leaves the upper half undefined).
+- **What differs between the layers and is therefore one operation**: multiplying with an overflow jump (`jb_mul_rax_rdx`), remainder (`jb_rem_rdx`), the tagged-integer tests, `jb_untag`, `jb_tag_rax`, reloads that keep rax, enter / leave, the trampoline. No raw bytes in vm.c.
+- **Memory order.** `jb_cmp8i_acq` reads `jit_state` with acquire order (`ldarb`) before `jit_code` is loaded. New code that reads something another thread publishes needs the same.
+- **Reach.** An ARM conditional branch reaches 1 MB. `jb_patch_to` sets `need_far` when one does not, and the chunk is compiled again with `far` (an inverted branch over a plain one).
+- **After copying code** both sites call `__builtin___clear_cache`.
+- **Adding an operation**: to both files and to `interpreter/test/jit_ops_test.c`, which runs every operation on edge values against C (`t/t_jit_ops.sh`; 270,758 checks).
+- **How it was checked.** The x86 layer writes byte for byte what the JIT wrote before the split (8,232 functions of 599 programs). The same programs give the same output with the JIT forced on from the first call as without it: ARM64 natively, also with far branches and under AddressSanitizer with frequent collections; x86-64 under qemu (static build: programs with `__C__` blocks and shared libraries were not covered there). Not tried: Apple processors (off by default; pages would need `MAP_JIT`).
+
+Bugs this found in the C code both processors share, for functions the JIT had compiled (test `vm_jit_negate_tied_index_weak`, `vm_jit_nested_call_collects`):
+- **No garbage collection in a function first called from JIT code**, until it returned (a loop of 1.5 million small hashes: 550 MB, now 12). Such a call is a run of its own, and collections were allowed only in the outermost run. `VM_GC_MAY_RUN(vm)` is the test now (`exec_base == dz_base`); use it for every such decision.
+- `-$obj` with only `-` overloaded gave the negated text; `$tied[-1]` (read and store) passed -1 without asking FETCHSIZE; an object that only a weak reference named could still look alive.
 
 ## VM performance, tier 1 (2026-11-18)
 

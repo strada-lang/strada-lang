@@ -20,8 +20,9 @@ PC_BASE=""
 pc_init() {   # (pc_lib_id adds every module a test could load)
     local text="$1"; shift
     if ! command -v sha256sum > /dev/null 2>&1 || ! mkdir -p "$PC_DIR" 2>/dev/null; then PC_BASE=""; return; fi
+    # (< /dev/null: cat without a file name would wait for standard input)
     find "$PC_DIR" -type f -mtime +30 -delete 2>/dev/null
-    PC_BASE=$( { printf '%s\n' "v1 $text" "$(uname -srm)"; cat "$@" 2>/dev/null; } | sha256sum | cut -c1-40)
+    PC_BASE=$( { printf '%s\n' "v1 $text" "$(uname -srm)"; cat "$@" 2>/dev/null < /dev/null; } | sha256sum | cut -c1-40)
 }
 
 # Words in the name of a called function that mean the outside world
@@ -50,7 +51,7 @@ pc_key() {
     local text="$1"; shift
     PC_KEY=""
     [ -n "$PC_BASE" ] || return 0
-    PC_KEY=$( { printf '%s\n' "$PC_BASE" "$text" "$#"; cat "$@" || echo "unreadable $RANDOM$RANDOM"; } 2>/dev/null | sha256sum | cut -c1-40)
+    PC_KEY=$( { printf '%s\n' "$PC_BASE" "$text" "$#"; cat "$@" < /dev/null || echo "unreadable $RANDOM$RANDOM"; } 2>/dev/null | sha256sum | cut -c1-40)
 }
 
 # pc_hit: this fingerprint passed before, and stored passes are to be used

@@ -242,6 +242,19 @@ Strada offers three execution modes:
 | Interactive use | Persistent VM REPL | eval() | No |
 | Best for | Scripts, file execution, REPL, embedded `eval` | Plugin systems, runtime eval | Production, performance |
 
+## Machine Code
+
+The VM turns functions and loops that run often into machine code while the program runs:
+
+| Processor | System | |
+|-----------|--------|---|
+| x86-64 | Linux, macOS, FreeBSD | on |
+| 64-bit ARM | Linux | on |
+| 64-bit ARM (Apple) | macOS | off: never tried there. Build with `-DVM_JIT_TRY_ARM64` in `CFLAGS` to try it |
+| anything else | | off: the bytecode is interpreted |
+
+Programs behave the same either way. `strada-interp --no-jit` turns it off.
+
 ## Build
 
 ```bash

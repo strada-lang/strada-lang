@@ -18,8 +18,18 @@
 #include <sys/stat.h>
 #include <libgen.h>
 
-#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)) && !defined(VM_NO_JIT)
+/* The JIT: x86-64, and 64-bit ARM on Linux. (Not on by default on a Mac with
+ * an Apple processor, where nobody has run it: -DVM_JIT_TRY_ARM64 turns it on.) */
+#if !defined(VM_NO_JIT)
+#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
+#define VM_JIT 1
 #define VM_JIT_X64 1
+#elif defined(__aarch64__) && defined(__LP64__) && !defined(__AARCH64EB__) && (defined(__linux__) || defined(VM_JIT_TRY_ARM64))
+#define VM_JIT 1
+#define VM_JIT_ARM64 1
+#endif
+#endif
+#ifdef VM_JIT
 #include <sys/mman.h>
 #endif
 
@@ -1905,9 +1915,15 @@ void vm_program_retain(VMProgram *p) {
     if (p) __sync_add_and_fetch(&p->refcount, 1);
 }
 
+/* May a collection run here? Not in a run that C code started and that keeps
+ * values where the collector does not look (a sort comparator, a tie handler).
+ * A call JIT code makes through a run of its own (vm_jit_execute_call) keeps
+ * everything on the VM stack: there dz_base equals exec_base. */
+#define VM_GC_MAY_RUN(vm) ((vm)->exec_base == (vm)->dz_base && (vm)->gc_pause == 0)
+
 void vm_chunk_free_jit(VMChunk *c) {
     if (!c) return;
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
     if (c->jit_code && c->jit_size > 0) {
         munmap(c->jit_code, c->jit_size);
     }
@@ -4034,7 +4050,7 @@ static void vm_gc_stw_end(VM *vm, int was_stw) {
 }
 
 static void vm_gc_collect_ex(VM *vm, int propagate_try) {
-    if (!vm || vm->is_worker_vm || vm->gc_pause > 0 || vm->exec_base > 0) return;
+    if (!vm || vm->is_worker_vm || !VM_GC_MAY_RUN(vm)) return;
 
     int stw = vm_gc_stw_begin(vm);
     if (stw < 0) {
@@ -6608,7 +6624,7 @@ static void vm_stack_grow(VM *vm, size_t need) {
 static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots) {
     if (!VM_IS_PTR(raw) || VM_PTR_TYPE(raw) != VM_OBJ_WEAKREF) return raw;
     VMWeakRef *wr = VM_AS_WEAKREF(raw);
-    if (!VM_IS_UNDEF(wr->target) && vm && vm->exec_base == 0 && vm->gc_pause == 0) {
+    if (!VM_IS_UNDEF(wr->target) && vm && VM_GC_MAY_RUN(vm)) {
         size_t saved_sp = vm->stack_top;
         if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
         vm->stack[vm->stack_top++] = raw;
@@ -8483,7 +8499,7 @@ static VMArray *vm_tied_hash_collect_keys(VM *vm, VMValue tied_obj, int *has_fir
 }
 
 static void vm_unwrap_container_weak_gc(VM *vm, VMValue cont, const VMValue *roots, int nroots) {
-    if (!vm || !vm->has_weakrefs || vm->exec_base > 0 || vm->gc_pause > 0 || !VM_IS_PTR(cont)) return;
+    if (!vm || !vm->has_weakrefs || !VM_GC_MAY_RUN(vm) || !VM_IS_PTR(cont)) return;
     int has_live_wr = 0;
     enum VMObjType ct = VM_PTR_TYPE(cont);
     if (ct == VM_OBJ_ARRAY) {
@@ -17019,8 +17035,11 @@ static VMValue vm_op_sprintf(VM *vm, int argc) {
     return res;
 }
 
-#ifdef VM_JIT_X64
-/* ===== Baseline x86_64 Native JIT (strict W^X: mmap RW -> mprotect RX) ===== */
+#ifdef VM_JIT
+/* ===== Baseline native JIT (strict W^X: mmap RW -> mprotect RX) =====
+ * Each opcode is described once, below, in terms of the jb_* operations. What
+ * those are in machine code is in vm_jit_x64.inc and vm_jit_arm64.inc; an
+ * operation added to one belongs in both. */
 enum {
     VM_JIT_OK = 0,
     VM_JIT_INTERP = 1,
@@ -17045,13 +17064,14 @@ typedef struct {
     size_t patch_count;
     size_t patch_cap;
     int oom;
+    int far;        /* arm64: conditional jumps that reach any target ... */
+    int need_far;   /* ... wanted: one did not reach its target */
 } JitBuf;
 
+/* Jump conditions, by their x86 names (JC_x ^ 1 is the opposite one) */
 enum {
-    JR_RAX = 0, JR_RCX = 1, JR_RDX = 2, JR_RBX = 3,
-    JR_RSP = 4, JR_RBP = 5, JR_RSI = 6, JR_RDI = 7,
-    JR_R8  = 8, JR_R9  = 9, JR_R10 = 10, JR_R11 = 11,
-    JR_R12 = 12, JR_R13 = 13, JR_R14 = 14, JR_R15 = 15
+    JC_O = 0x80, JC_B = 0x82, JC_AE = 0x83, JC_E = 0x84, JC_NE = 0x85, JC_S = 0x88,
+    JC_NS = 0x89, JC_L = 0x8C, JC_GE = 0x8D, JC_LE = 0x8E, JC_G = 0x8F
 };
 
 static inline void jb_reserve(JitBuf *b, size_t n) {
@@ -17065,123 +17085,13 @@ static inline void jb_reserve(JitBuf *b, size_t n) {
     b->cap = ncap;
 }
 
-static inline void jb_u8(JitBuf *b, uint8_t v) {
-    jb_reserve(b, 1);
-    if (!b->oom) b->buf[b->len++] = v;
-}
+#ifdef VM_JIT_X64
+#include "vm_jit_x64.inc"
+#else
+#include "vm_jit_arm64.inc"
+#endif
 
-static inline void jb_u16(JitBuf *b, uint16_t v) {
-    jb_reserve(b, 2);
-    if (!b->oom) { memcpy(b->buf + b->len, &v, 2); b->len += 2; }
-}
-
-static inline void jb_u32(JitBuf *b, uint32_t v) {
-    jb_reserve(b, 4);
-    if (!b->oom) { memcpy(b->buf + b->len, &v, 4); b->len += 4; }
-}
-
-static inline void jb_u64(JitBuf *b, uint64_t v) {
-    jb_reserve(b, 8);
-    if (!b->oom) { memcpy(b->buf + b->len, &v, 8); b->len += 8; }
-}
-
-static inline void jb_rex(JitBuf *b, int w, int reg, int idx, int rm) {
-    uint8_t rex = 0x40 | (w ? 8 : 0) | ((reg >= 8) ? 4 : 0) | ((idx >= 8) ? 2 : 0) | ((rm >= 8) ? 1 : 0);
-    if (rex != 0x40) jb_u8(b, rex);
-}
-
-static inline void jb_rr(JitBuf *b, int w, uint8_t op, int reg, int rm) {
-    jb_rex(b, w, reg, 0, rm);
-    jb_u8(b, op);
-    jb_u8(b, (uint8_t)(0xC0 | ((reg & 7) << 3) | (rm & 7)));
-}
-
-static inline void jb_mem(JitBuf *b, int w, uint8_t op, int reg, int base, int32_t disp) {
-    int mod = (disp == 0 && (base & 7) != 5) ? 0 : (disp >= -128 && disp <= 127) ? 1 : 2;
-    jb_rex(b, w, reg, 0, base);
-    jb_u8(b, op);
-    jb_u8(b, (uint8_t)((mod << 6) | ((reg & 7) << 3) | (base & 7)));
-    if ((base & 7) == 4) jb_u8(b, 0x24);
-    if (mod == 1) jb_u8(b, (uint8_t)(int8_t)disp);
-    else if (mod == 2) jb_u32(b, (uint32_t)disp);
-}
-
-static inline void jb_sib8(JitBuf *b, int w, uint8_t op, int reg, int base, int idx, int32_t disp) {
-    int mod = (disp == 0 && (base & 7) != 5) ? 0 : (disp >= -128 && disp <= 127) ? 1 : 2;
-    jb_rex(b, w, reg, idx, base);
-    jb_u8(b, op);
-    jb_u8(b, (uint8_t)((mod << 6) | ((reg & 7) << 3) | 4));
-    jb_u8(b, (uint8_t)((3 << 6) | ((idx & 7) << 3) | (base & 7)));
-    if (mod == 1) jb_u8(b, (uint8_t)(int8_t)disp);
-    else if (mod == 2) jb_u32(b, (uint32_t)disp);
-}
-
-static inline void jb_push(JitBuf *b, int r) {
-    if (r >= 8) jb_u8(b, 0x41);
-    jb_u8(b, (uint8_t)(0x50 + (r & 7)));
-}
-
-static inline void jb_pop(JitBuf *b, int r) {
-    if (r >= 8) jb_u8(b, 0x41);
-    jb_u8(b, (uint8_t)(0x58 + (r & 7)));
-}
-
-static inline void jb_mov_rr(JitBuf *b, int dst, int src) {
-    if (dst != src) jb_rr(b, 1, 0x89, src, dst);
-}
-
-static inline void jb_mov_imm64(JitBuf *b, int r, uint64_t imm) {
-    jb_rex(b, 1, 0, 0, r);
-    jb_u8(b, (uint8_t)(0xB8 + (r & 7)));
-    jb_u64(b, imm);
-}
-
-static inline void jb_mov_imm32(JitBuf *b, int r, uint32_t imm) {
-    if (r >= 8) jb_u8(b, 0x41);
-    jb_u8(b, (uint8_t)(0xB8 + (r & 7)));
-    jb_u32(b, imm);
-}
-
-static inline void jb_alu_ri32(JitBuf *b, int subop, int r, int32_t imm) {
-    jb_rex(b, 1, 0, 0, r);
-    if (imm >= -128 && imm <= 127) {
-        jb_u8(b, 0x83);
-        jb_u8(b, (uint8_t)(0xC0 | (subop << 3) | (r & 7)));
-        jb_u8(b, (uint8_t)(int8_t)imm);
-    } else {
-        jb_u8(b, 0x81);
-        jb_u8(b, (uint8_t)(0xC0 | (subop << 3) | (r & 7)));
-        jb_u32(b, (uint32_t)imm);
-    }
-}
-
-static inline void jb_shift_ri8(JitBuf *b, int w, int subop, int r, uint8_t imm8) {
-    jb_rex(b, w, 0, 0, r);
-    jb_u8(b, 0xC1);
-    jb_u8(b, (uint8_t)(0xC0 | (subop << 3) | (r & 7)));
-    jb_u8(b, imm8);
-}
-
-static inline uint32_t jb_jmp_placeholder(JitBuf *b) {
-    jb_u8(b, 0xE9);
-    uint32_t off = (uint32_t)b->len;
-    jb_u32(b, 0);
-    return off;
-}
-
-static inline uint32_t jb_jcc_placeholder(JitBuf *b, uint8_t cc) {
-    jb_u8(b, 0x0F);
-    jb_u8(b, cc);
-    uint32_t off = (uint32_t)b->len;
-    jb_u32(b, 0);
-    return off;
-}
-
-static inline void jb_patch_here(JitBuf *b, uint32_t patch_off) {
-    if (b->oom || (size_t)patch_off + 4 > b->len) return;
-    int32_t rel = (int32_t)b->len - (int32_t)(patch_off + 4);
-    memcpy(b->buf + patch_off, &rel, 4);
-}
+static inline void jb_patch_here(JitBuf *b, uint32_t patch_off) { jb_patch_to(b, patch_off, (uint32_t)b->len); }
 
 static inline void jb_add_target_patch(JitBuf *b, uint32_t patch_off, uint16_t target_idx) {
     if (b->oom) return;
@@ -17197,49 +17107,27 @@ static inline void jb_add_target_patch(JitBuf *b, uint32_t patch_off, uint16_t t
     b->patch_count++;
 }
 
-static inline void jb_call_c(JitBuf *b, void *fn) {
-    jb_mov_imm64(b, JR_RAX, (uint64_t)(uintptr_t)fn);
-    jb_u8(b, 0xFF); jb_u8(b, 0xD0); /* call rax */
-}
-
 /* Reload r12 (frame), r14 (stack), r15 (stack_top), r13 (locals = stack + local_base) from rbx (vm) */
 static void jb_reload_all(JitBuf *b) {
-    jb_mem(b, 1, 0x8B, JR_R14, JR_RBX, (int32_t)offsetof(VM, stack));
-    jb_mem(b, 1, 0x8B, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
-    jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-    jb_rr(b, 1, 0x85, JR_RCX, JR_RCX); /* test rcx, rcx */
-    uint32_t j_no_frame = jb_jcc_placeholder(b, 0x84);
-    jb_mem(b, 1, 0x8B, JR_R12, JR_RBX, (int32_t)offsetof(VM, frames));
-    jb_alu_ri32(b, 5, JR_RCX, 1); /* dec rcx */
-    jb_rr(b, 1, 0x69, JR_RCX, JR_RCX); jb_u32(b, (uint32_t)sizeof(VMFrame));
-    jb_rr(b, 1, 0x01, JR_RCX, JR_R12); /* add r12, rcx */
-    jb_mem(b, 1, 0x8B, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-    jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_RAX, 0); /* lea r13, [r14 + rax*8] */
+    jb_ld64(b, JR_R14, JR_RBX, (int32_t)offsetof(VM, stack));
+    jb_ld64(b, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
+    jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+    jb_tst(b, JR_RCX); /* test rcx, rcx */
+    uint32_t j_no_frame = jb_jcc(b, JC_E);
+    jb_ld64(b, JR_R12, JR_RBX, (int32_t)offsetof(VM, frames));
+    jb_sub_ri(b, JR_RCX, 1); /* dec rcx */
+    jb_mul_ri(b, JR_RCX, (uint32_t)sizeof(VMFrame));
+    jb_add_rr(b, JR_R12, JR_RCX); /* add r12, rcx */
+    jb_ld64(b, JR_TMP, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+    jb_leax64(b, JR_R13, JR_R14, JR_TMP, 0); /* lea r13, [r14 + rax*8] */
     jb_patch_here(b, j_no_frame);
 }
 
 /* Sync frame->ip = next_di and vm->stack_top = r15 */
 static void jb_sync_state(JitBuf *b, const VMInsn *next_di) {
     jb_mov_imm64(b, JR_RAX, (uint64_t)(uintptr_t)next_di);
-    jb_mem(b, 1, 0x89, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, ip));
-    jb_mem(b, 1, 0x89, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
-}
-
-/* Emit VM_IS_INT(reg): fails (jumps to rel32) if reg < VM_TAG_INT_BASE */
-static uint32_t jb_j_not_int(JitBuf *b, int reg) {
-    jb_mov_rr(b, JR_RCX, reg);
-    jb_shift_ri8(b, 1, 7, JR_RCX, 50); /* sar rcx, 50 */
-    jb_alu_ri32(b, 7, JR_RCX, -1);     /* cmp rcx, -1 */
-    return jb_jcc_placeholder(b, 0x85); /* jne slow */
-}
-
-/* Emit VM_BOTH_INT(rA, rB): jumps if !(both are tagged int) */
-static uint32_t jb_j_not_both_int(JitBuf *b, int rA, int rB) {
-    jb_mov_rr(b, JR_RCX, rA);
-    jb_rr(b, 1, 0x21, rB, JR_RCX);     /* and rcx, rB */
-    jb_shift_ri8(b, 1, 7, JR_RCX, 50); /* sar rcx, 50 */
-    jb_alu_ri32(b, 7, JR_RCX, -1);     /* cmp rcx, -1 */
-    return jb_jcc_placeholder(b, 0x85); /* jne slow */
+    jb_st64(b, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, ip));
+    jb_st64(b, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
 }
 
 /* A push in JIT code calls this when [r15] >= vm->stack_cap, then reloads r14/r13 */
@@ -17248,19 +17136,19 @@ static void vm_jit_stack_grow(VM *vm, size_t need) {
 }
 
 static void jb_sp_push_rax(JitBuf *b) {
-    jb_mem(b, 1, 0x3B, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_cap));
-    uint32_t j_ok = jb_jcc_placeholder(b, 0x82);
-    jb_push(b, JR_RAX);
+    jb_cmp64_rm(b, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_cap));
+    uint32_t j_ok = jb_jcc(b, JC_B);
+    jb_save_rax(b);
     jb_mov_rr(b, JR_RDI, JR_RBX);
     jb_mov_rr(b, JR_RSI, JR_R15);
     jb_call_c(b, (void *)vm_jit_stack_grow);
-    jb_mem(b, 1, 0x8B, JR_R14, JR_RBX, (int32_t)offsetof(VM, stack));
-    jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-    jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_RCX, 0);
-    jb_pop(b, JR_RAX);
+    jb_ld64(b, JR_R14, JR_RBX, (int32_t)offsetof(VM, stack));
+    jb_ld64(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+    jb_leax64(b, JR_R13, JR_R14, JR_RCX, 0);
+    jb_restore_rax(b);
     jb_patch_here(b, j_ok);
-    jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, 0);
-    jb_alu_ri32(b, 0, JR_R15, 1);
+    jb_stx64(b, JR_RAX, JR_R14, JR_R15, 0);
+    jb_add_ri(b, JR_R15, 1);
 }
 
 /* Shared JIT trampoline (one 2-page RX mapping, cleaned on process exit) */
@@ -17283,52 +17171,13 @@ static VMJitTrampolineFn vm_jit_get_trampoline(void) {
     if (!g_jit_trampoline) {
         JitBuf jb = {0};
         JitBuf *b = &jb;
-        /* rdi = vm, rsi = entry, edx = is_entry0 */
-        jb_push(b, JR_RBX);
-        jb_push(b, JR_RBP);
-        jb_push(b, JR_R12);
-        jb_push(b, JR_R13);
-        jb_push(b, JR_R14);
-        jb_push(b, JR_R15);
-        jb_alu_ri32(b, 5, JR_RSP, 8); /* 16-byte stack alignment */
-
-        jb_mov_rr(b, JR_RBX, JR_RDI);
-        jb_reload_all(b);
-
-        /* test edx, edx; jz L_osr */
-        jb_rr(b, 0, 0x85, JR_RDX, JR_RDX);
-        uint32_t j_osr = jb_jcc_placeholder(b, 0x84);
-        /* call rsi */
-        jb_u8(b, 0xFF); jb_u8(b, 0xD6);
-        uint32_t j_done = jb_jmp_placeholder(b);
-
-        jb_patch_here(b, j_osr);
-        /* call L_osr_stub */
-        jb_u8(b, 0xE8);
-        uint32_t p_stub = (uint32_t)b->len;
-        jb_u32(b, 0);
-        uint32_t j_done2 = jb_jmp_placeholder(b);
-
-        /* L_osr_stub: push rbp; jmp rsi (matches target's `pop rbp; ret`) */
-        jb_patch_here(b, p_stub);
-        jb_push(b, JR_RBP);
-        jb_u8(b, 0xFF); jb_u8(b, 0xE6);
-
-        jb_patch_here(b, j_done);
-        jb_patch_here(b, j_done2);
-        jb_alu_ri32(b, 0, JR_RSP, 8);
-        jb_pop(b, JR_R15);
-        jb_pop(b, JR_R14);
-        jb_pop(b, JR_R13);
-        jb_pop(b, JR_R12);
-        jb_pop(b, JR_RBP);
-        jb_pop(b, JR_RBX);
-        jb_u8(b, 0xC3);
+        jb_build_trampoline(b);
 
         size_t alloc_sz = (b->len + 4095) & ~(size_t)4095;
         void *mem = mmap(NULL, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem != MAP_FAILED) {
             memcpy(mem, b->buf, b->len);
+            __builtin___clear_cache((char *)mem, (char *)mem + b->len);
             if (mprotect(mem, alloc_sz, PROT_READ | PROT_EXEC) == 0) {
                 g_jit_trampoline_size = alloc_sz;
                 __atomic_store_n(&g_jit_trampoline, mem, __ATOMIC_RELEASE);
@@ -17366,7 +17215,7 @@ static __attribute__((noinline)) int vm_jit_poll_sig_and_gc(VM *vm) {
         vm_worker_poll_gc(vm);
         return vm_jit_poll_signals(vm);
     }
-    if (vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0) {
+    if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
         vm_gc_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
@@ -17799,19 +17648,11 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         break;
     }
     case OP_NEGATE: {
+        if (vm_obj_class_name(stack[sp - 1])) goto jit_step_bail;   /* "neg", or 0 - $obj through "-" */
         VMValue a = J_POP();
         if (VM_IS_INT(a)) J_PUSH(VM_MAKE_INT(-VM_INT_VAL(a)));
         else if (VM_IS_FLOAT(a)) J_PUSH(VM_MAKE_FLOAT(-VM_FLOAT_VAL(a)));
         else {
-            if (vm_obj_class_name(a)) {
-                VMValue ov = VM_UNDEF_VAL; vm->stack_top = sp;
-                if (vm_try_un_overload(vm, "neg", a, &ov)) {
-                    stack = vm->stack; sp = vm->stack_top;
-                    if (vm->has_pending_exc) return VM_JIT_EXC;
-                    J_PUSH(ov); break;
-                }
-                stack = vm->stack; sp = vm->stack_top;
-            }
             {
                 /* the interpreter's rules (exact integers, string negation) */
                 vm->stack_top = sp;
@@ -17952,15 +17793,20 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (!VM_IS_UNDEF(a->tied_obj)) {
-                int ff = vm_tied_array_find_method(vm, a->tied_obj, "FETCH");
-                if (ff >= 0) {
-                    vm->stack_top = sp;
-                    VMValue cargs[2] = { a->tied_obj, idx };
-                    VMValue r = vm_execute_call(vm, ff, cargs, 2);
-                    stack = vm->stack; sp = vm->stack_top;
-                    if (vm->has_pending_exc) return VM_JIT_EXC;
-                    J_PUSH(r); break;
+                /* as the interpreter's handler: a negative index counts from FETCHSIZE */
+                vm->stack_top = sp; vm->gc_pause++;
+                int64_t ii = vm_to_int(idx);
+                if (ii < 0) ii += vm_tied_array_fetchsize(vm, a->tied_obj);
+                VMValue r = VM_UNDEF_VAL;
+                if (!vm->has_pending_exc) {
+                    int ff = vm_tied_array_find_method(vm, a->tied_obj, "FETCH");
+                    VMValue iv = VM_MAKE_INT(ii);
+                    if (ff >= 0) r = vm_tied_array_call(vm, a->tied_obj, ff, &iv, 1);
                 }
+                vm->gc_pause--;
+                stack = vm->stack; sp = vm->stack_top;
+                if (vm->has_pending_exc) return VM_JIT_EXC;
+                J_PUSH(r); break;
             }
             VMValue r = vm_array_get(a, vm_to_int(idx));
             if (vm->has_weakrefs && VM_IS_PTR(r) && VM_PTR_TYPE(r) == VM_OBJ_WEAKREF) {
@@ -17982,15 +17828,18 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
         if (VM_IS_PTR(arr) && VM_PTR_TYPE(arr) == VM_OBJ_ARRAY) {
             VMArray *a = VM_AS_ARRAY(arr);
             if (!VM_IS_UNDEF(a->tied_obj)) {
-                int sf = vm_tied_array_find_method(vm, a->tied_obj, "STORE");
-                if (sf >= 0) {
-                    vm->stack_top = sp;
-                    VMValue cargs[3] = { a->tied_obj, idx, val };
-                    vm_execute_call(vm, sf, cargs, 3);
-                    stack = vm->stack; sp = vm->stack_top;
-                    if (vm->has_pending_exc) return VM_JIT_EXC;
-                    break;
+                vm->stack_top = sp; vm->gc_pause++;
+                int64_t ii = vm_to_int(idx);
+                if (ii < 0) ii += vm_tied_array_fetchsize(vm, a->tied_obj);
+                if (!vm->has_pending_exc) {
+                    int sf = vm_tied_array_find_method(vm, a->tied_obj, "STORE");
+                    VMValue sargs[2] = { VM_MAKE_INT(ii), val };
+                    if (sf >= 0) (void)vm_tied_array_call(vm, a->tied_obj, sf, sargs, 2);
                 }
+                vm->gc_pause--;
+                stack = vm->stack; sp = vm->stack_top;
+                if (vm->has_pending_exc) return VM_JIT_EXC;
+                break;
             }
             int64_t si = vm_to_int(idx);
             if (__builtin_expect(si < 0 && si + (int64_t)a->size < 0, 0)) {
@@ -18939,7 +18788,7 @@ static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
         vm_dz_return(vm, dz_base);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
-    if (vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0) {
+    if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
         vm_gc_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
@@ -18951,7 +18800,7 @@ static __attribute__((noinline)) int vm_jit_return_gc_only(VM *vm) {
         vm_worker_poll_gc(vm);
         return VM_JIT_OK;
     }
-    if (vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0) {
+    if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
         vm_gc_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
@@ -18960,14 +18809,11 @@ static __attribute__((noinline)) int vm_jit_return_gc_only(VM *vm) {
 
 /* Emit a call to vm_jit_op_step(vm, di), syncing state & checking exc/interp */
 static void jb_emit_reload_and_ret_check(JitBuf *b) {
-    jb_push(b, JR_RAX);
-    jb_reload_all(b);
-    jb_pop(b, JR_RAX);
-    jb_rr(b, 0, 0x85, JR_RAX, JR_RAX); /* test eax, eax */
-    uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
+    jb_reload_keep_rax(b);
+    jb_tst32(b, JR_RAX); /* test eax, eax */
+    uint32_t j_ok = jb_jcc(b, JC_E);
     /* Return eax (1 = INTERP, 2 = EXC) cleanly */
-    jb_pop(b, JR_RBP);
-    jb_u8(b, 0xC3);
+    jb_leave_ret(b);
     jb_patch_here(b, j_ok);
 }
 
@@ -19365,12 +19211,11 @@ static __attribute__((noinline)) int vm_jit_add_local_helper(VM *vm, const VMIns
 /* Emit 50-bit int check on RAX; if fits, tag & push to RAX. Else fall back via helper */
 static uint32_t jb_tag_rax_int50_or_jump(JitBuf *b) {
     jb_mov_rr(b, JR_RCX, JR_RAX);
-    jb_shift_ri8(b, 1, 4, JR_RCX, 14); /* shl rcx, 14 */
-    jb_shift_ri8(b, 1, 7, JR_RCX, 14); /* sar rcx, 14 */
-    jb_rr(b, 1, 0x39, JR_RAX, JR_RCX); /* cmp rcx, rax */
-    uint32_t j_fail = jb_jcc_placeholder(b, 0x85);
-    jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-    jb_rr(b, 1, 0x09, JR_RDX, JR_RAX); /* or rax, rdx */
+    jb_shl_ri(b, JR_RCX, 14); /* shl rcx, 14 */
+    jb_sar_ri(b, JR_RCX, 14); /* sar rcx, 14 */
+    jb_cmp_rr(b, JR_RCX, JR_RAX); /* cmp rcx, rax */
+    uint32_t j_fail = jb_jcc(b, JC_NE);
+    jb_tag_rax(b);
     return j_fail;
 }
 
@@ -19379,46 +19224,45 @@ static uint32_t jb_tag_rax_int50_or_jump(JitBuf *b) {
  * CPU overflow flag is the 50-bit overflow check; then shift back and tag.
  * rax = rax OP rdx (or rax OP imm). Clobbers rdx. Returns the overflow jump. */
 static uint32_t jb_int_tag_after_hi(JitBuf *b) {
-    uint32_t j_ov = jb_jcc_placeholder(b, 0x80);     /* jo */
-    jb_shift_ri8(b, 1, 7, JR_RAX, 14);                /* sar rax, 14 */
-    jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-    jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);                /* or rax, rdx */
+    uint32_t j_ov = jb_jcc(b, JC_O);     /* jo */
+    jb_sar_ri(b, JR_RAX, 14);                /* sar rax, 14 */
+    jb_tag_rax(b);
     return j_ov;
 }
 static uint32_t jb_int_addsub_rr(JitBuf *b, int is_sub) {
-    jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-    jb_shift_ri8(b, 1, 4, JR_RDX, 14);
-    jb_rr(b, 1, is_sub ? 0x29 : 0x01, JR_RDX, JR_RAX);
+    jb_shl_ri(b, JR_RAX, 14);
+    jb_shl_ri(b, JR_RDX, 14);
+    if (is_sub) jb_sub_rr(b, JR_RAX, JR_RDX); else jb_add_rr(b, JR_RAX, JR_RDX);
     return jb_int_tag_after_hi(b);
 }
 static uint32_t jb_int_addsub_imm(JitBuf *b, int is_sub, int64_t imm) {
-    jb_shift_ri8(b, 1, 4, JR_RAX, 14);
+    jb_shl_ri(b, JR_RAX, 14);
     int64_t sh = imm * 16384;
     if (sh >= INT32_MIN && sh <= INT32_MAX) {
-        jb_alu_ri32(b, is_sub ? 5 : 0, JR_RAX, (int32_t)sh);
+        if (is_sub) jb_sub_ri(b, JR_RAX, (int32_t)sh); else jb_add_ri(b, JR_RAX, (int32_t)sh);
     } else {
         jb_mov_imm64(b, JR_RDX, (uint64_t)sh);
-        jb_rr(b, 1, is_sub ? 0x29 : 0x01, JR_RDX, JR_RAX);
+        if (is_sub) jb_sub_rr(b, JR_RAX, JR_RDX); else jb_add_rr(b, JR_RAX, JR_RDX);
     }
     return jb_int_tag_after_hi(b);
 }
 
 /* Shared backedge signal + GC poll helper (polls when gc_count >= gc_threshold or (sig_poll & 255) == 0) */
 static void jb_emit_backedge_poll(JitBuf *b, const VMInsn *sync_di) {
-    jb_mem(b, 1, 0x8B, JR_RAX, JR_RBX, (int32_t)offsetof(VM, gc_count));
-    jb_mem(b, 1, 0x3B, JR_RAX, JR_RBX, (int32_t)offsetof(VM, gc_threshold));
-    uint32_t j_gc = jb_jcc_placeholder(b, 0x83); /* jae slow */
-    jb_mem(b, 0, 0xFF, 0, JR_RBX, (int32_t)offsetof(VM, jit_sig_poll)); /* inc dword */
-    jb_mem(b, 0, 0xF7, 0, JR_RBX, (int32_t)offsetof(VM, jit_sig_poll)); jb_u32(b, 255);
-    uint32_t j_no_poll = jb_jcc_placeholder(b, 0x85); /* jnz fast */
+    jb_ld64(b, JR_RAX, JR_RBX, (int32_t)offsetof(VM, gc_count));
+    jb_cmp64_rm(b, JR_RAX, JR_RBX, (int32_t)offsetof(VM, gc_threshold));
+    uint32_t j_gc = jb_jcc(b, JC_AE); /* jae slow */
+    jb_inc32(b, JR_RBX, (int32_t)offsetof(VM, jit_sig_poll)); /* inc dword */
+    jb_tst32i(b, JR_RBX, (int32_t)offsetof(VM, jit_sig_poll), 255);
+    uint32_t j_no_poll = jb_jcc(b, JC_NE); /* jnz fast */
     jb_patch_here(b, j_gc);
     jb_sync_state(b, sync_di);
     jb_mov_rr(b, JR_RDI, JR_RBX);
     jb_call_c(b, (void *)vm_jit_poll_sig_and_gc);
-    jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-    jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-    uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
-    jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+    jb_reload_keep_rax(b);
+    jb_tst32(b, JR_RAX);
+    uint32_t j_ok = jb_jcc(b, JC_E);
+    jb_leave_ret(b);
     jb_patch_here(b, j_ok);
     jb_patch_here(b, j_no_poll);
 }
@@ -19435,80 +19279,78 @@ static int jb_emit_hash_primary_probe(JitBuf *b, const VMInsn *di, VMChunk *c, i
     const uint8_t *kd = (const uint8_t *)kstr->data;
 
     int nf = 0;
-    jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, hash_stack_off);
-    jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-    fails[nf++] = jb_jcc_placeholder(b, 0x84);
-    jb_mov_rr(b, JR_RCX, JR_RAX);
-    jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
-    jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08); /* movzx ecx, byte [rax] */
-    jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_HASH);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
-    jb_mem(b, 1, 0x83, 7, JR_RAX, (int32_t)offsetof(VMHash, tied_obj)); jb_u8(b, 0);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
+    jb_ldx64(b, JR_RAX, JR_R14, JR_R15, hash_stack_off);
+    jb_tst(b, JR_RAX);
+    fails[nf++] = jb_jcc(b, JC_E);
+    fails[nf++] = jb_j_tagged(b);
+    jb_ld_objtype(b); /* movzx ecx, byte [rax] */
+    jb_cmp_ri(b, JR_RCX, VM_OBJ_HASH);
+    fails[nf++] = jb_jcc(b, JC_NE);
+    jb_cmp64i(b, JR_RAX, (int32_t)offsetof(VMHash, tied_obj), 0);
+    fails[nf++] = jb_jcc(b, JC_NE);
     /* slot = index ? index[khash & index_mask] : 0 (inline hashes are
      * scanned linearly; slot 0 is the first-probe guess) */
-    jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMHash, index)); /* mov rdx, [rax+index] */
-    jb_rr(b, 1, 0x85, JR_RDX, JR_RDX);
-    uint32_t j_small = jb_jcc_placeholder(b, 0x84); /* jz small */
-    jb_mem(b, 0, 0x8B, JR_RCX, JR_RAX, (int32_t)offsetof(VMHash, index_mask)); /* mov ecx, [rax+mask] */
+    jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMHash, index)); /* mov rdx, [rax+index] */
+    jb_tst(b, JR_RDX);
+    uint32_t j_small = jb_jcc(b, JC_E); /* jz small */
+    jb_ld32(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMHash, index_mask)); /* mov ecx, [rax+mask] */
     jb_mov_imm32(b, JR_RSI, khash);
-    jb_rr(b, 0, 0x21, JR_RSI, JR_RCX); /* and ecx, esi */
-    jb_shift_ri8(b, 1, 4, JR_RCX, 2); /* shl rcx, 2 */
-    jb_rr(b, 1, 0x01, JR_RDX, JR_RCX); /* add rcx, rdx */
-    jb_mem(b, 1, 0x63, JR_RCX, JR_RCX, 0); /* movsxd rcx, dword [rcx] */
-    jb_rr(b, 1, 0x85, JR_RCX, JR_RCX);
-    fails[nf++] = jb_jcc_placeholder(b, 0x88); /* js: empty index slot */
-    uint32_t j_have = jb_jmp_placeholder(b);
+    jb_and32_rr(b, JR_RCX, JR_RSI); /* and ecx, esi */
+    jb_shl_ri(b, JR_RCX, 2); /* shl rcx, 2 */
+    jb_add_rr(b, JR_RCX, JR_RDX); /* add rcx, rdx */
+    jb_lds32(b, JR_RCX, JR_RCX, 0); /* movsxd rcx, dword [rcx] */
+    jb_tst(b, JR_RCX);
+    fails[nf++] = jb_jcc(b, JC_S); /* js: empty index slot */
+    uint32_t j_have = jb_jmp(b);
     jb_patch_here(b, j_small);
     /* inline hash: scan dense slots [0, used) for an occupied entry with this hash */
-    jb_mem(b, 1, 0x63, JR_R8, JR_RAX, (int32_t)offsetof(VMHash, used)); /* movsxd r8, [rax+used] */
-    jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMHash, entries));
-    jb_rr(b, 0, 0x31, JR_RCX, JR_RCX); /* xor ecx, ecx */
+    jb_lds32(b, JR_R8, JR_RAX, (int32_t)offsetof(VMHash, used)); /* movsxd r8, [rax+used] */
+    jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMHash, entries));
+    jb_zero32(b, JR_RCX); /* xor ecx, ecx */
     uint32_t scan_top = (uint32_t)b->len;
-    jb_rr(b, 1, 0x39, JR_R8, JR_RCX); /* cmp rcx, r8 */
-    fails[nf++] = jb_jcc_placeholder(b, 0x8D); /* jge: not found */
+    jb_cmp_rr(b, JR_RCX, JR_R8); /* cmp rcx, r8 */
+    fails[nf++] = jb_jcc(b, JC_GE); /* jge: not found */
     jb_mov_rr(b, JR_RSI, JR_RCX);
-    jb_shift_ri8(b, 1, 4, JR_RSI, 5); /* shl rsi, 5 */
-    jb_rr(b, 1, 0x01, JR_RDX, JR_RSI); /* add rsi, rdx */
-    jb_mem(b, 0, 0x81, 7, JR_RSI, (int32_t)offsetof(VMHashEntry, hash)); jb_u32(b, khash);
-    uint32_t j_next = jb_jcc_placeholder(b, 0x85);
-    jb_mem(b, 0, 0x80, 7, JR_RSI, (int32_t)offsetof(VMHashEntry, occupied)); jb_u8(b, 1);
-    uint32_t j_found = jb_jcc_placeholder(b, 0x84);
+    jb_shl_ri(b, JR_RSI, 5); /* shl rsi, 5 */
+    jb_add_rr(b, JR_RSI, JR_RDX); /* add rsi, rdx */
+    jb_cmp32w(b, JR_RSI, (int32_t)offsetof(VMHashEntry, hash), khash);
+    uint32_t j_next = jb_jcc(b, JC_NE);
+    jb_cmp8i(b, JR_RSI, (int32_t)offsetof(VMHashEntry, occupied), 1);
+    uint32_t j_found = jb_jcc(b, JC_E);
     jb_patch_here(b, j_next);
-    jb_alu_ri32(b, 0, JR_RCX, 1);
-    jb_u8(b, 0xE9); jb_u32(b, (uint32_t)(int32_t)(scan_top - (b->len + 4)));
+    jb_add_ri(b, JR_RCX, 1);
+    jb_jmp_back(b, scan_top);
     jb_patch_here(b, j_found);
     jb_patch_here(b, j_have);
-    jb_shift_ri8(b, 1, 4, JR_RCX, 5); /* shl rcx, 5 */
-    jb_mem(b, 1, 0x8B, JR_RAX, JR_RAX, (int32_t)offsetof(VMHash, entries));
-    jb_rr(b, 1, 0x01, JR_RAX, JR_RCX); /* add rcx, rax -> VMHashEntry* e */
+    jb_shl_ri(b, JR_RCX, 5); /* shl rcx, 5 */
+    jb_ld64(b, JR_RAX, JR_RAX, (int32_t)offsetof(VMHash, entries));
+    jb_add_rr(b, JR_RCX, JR_RAX); /* add rcx, rax -> VMHashEntry* e */
 
-    jb_mem(b, 0, 0x80, 7, JR_RCX, (int32_t)offsetof(VMHashEntry, occupied)); jb_u8(b, 1);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
-    jb_mem(b, 0, 0x81, 7, JR_RCX, (int32_t)offsetof(VMHashEntry, hash)); jb_u32(b, khash);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
-    jb_mem(b, 0, 0x81, 7, JR_RCX, (int32_t)offsetof(VMHashEntry, keylen)); jb_u32(b, klen);
-    fails[nf++] = jb_jcc_placeholder(b, 0x85);
+    jb_cmp8i(b, JR_RCX, (int32_t)offsetof(VMHashEntry, occupied), 1);
+    fails[nf++] = jb_jcc(b, JC_NE);
+    jb_cmp32w(b, JR_RCX, (int32_t)offsetof(VMHashEntry, hash), khash);
+    fails[nf++] = jb_jcc(b, JC_NE);
+    jb_cmp32w(b, JR_RCX, (int32_t)offsetof(VMHashEntry, keylen), klen);
+    fails[nf++] = jb_jcc(b, JC_NE);
 
     if (klen > 0) {
-        jb_mem(b, 1, 0x8B, JR_RSI, JR_RCX, (int32_t)offsetof(VMHashEntry, key));
+        jb_ld64(b, JR_RSI, JR_RCX, (int32_t)offsetof(VMHashEntry, key));
         uint32_t off = 0;
         while (off + 4 <= klen) {
             uint32_t v32; memcpy(&v32, kd + off, 4);
-            jb_mem(b, 0, 0x81, 7, JR_RSI, (int32_t)off); jb_u32(b, v32);
-            fails[nf++] = jb_jcc_placeholder(b, 0x85);
+            jb_cmp32w(b, JR_RSI, (int32_t)off, v32);
+            fails[nf++] = jb_jcc(b, JC_NE);
             off += 4;
         }
         if (off + 2 <= klen) {
             uint16_t v16; memcpy(&v16, kd + off, 2);
-            jb_u8(b, 0x66); jb_mem(b, 0, 0x81, 7, JR_RSI, (int32_t)off); jb_u16(b, v16);
-            fails[nf++] = jb_jcc_placeholder(b, 0x85);
+            jb_cmp16i(b, JR_RSI, (int32_t)off, v16);
+            fails[nf++] = jb_jcc(b, JC_NE);
             off += 2;
         }
         if (off < klen) {
-            jb_mem(b, 0, 0x80, 7, JR_RSI, (int32_t)off); jb_u8(b, kd[off]);
-            fails[nf++] = jb_jcc_placeholder(b, 0x85);
+            jb_cmp8i(b, JR_RSI, (int32_t)off, kd[off]);
+            fails[nf++] = jb_jcc(b, JC_NE);
         }
     }
     return nf;
@@ -19538,11 +19380,12 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
     JitBuf jb = {0};
     JitBuf *b = &jb;
+L_again:
     b->offs = calloc(c->dt_len + 1, sizeof(uint32_t));
     if (!b->offs) { c->jit_state = 3; return; }
 
     /* Prologue: rsp % 16 == 8 -> push rbp -> rsp % 16 == 0 */
-    jb_push(b, JR_RBP);
+    jb_enter(b);
 
     int max_loc = c->local_count;
     int bail_ok = 1;
@@ -19612,22 +19455,20 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         }
 
         case OP_POP:
-            jb_alu_ri32(b, 5, JR_R15, 1); /* dec r15 */
+            jb_sub_ri(b, JR_R15, 1); /* dec r15 */
             break;
 
         case OP_DUP: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
             /* Fast check: if (rax >> 50) != 0 || rax == 0, not ptr -> direct push! */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_zero = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_notptr = jb_jcc_placeholder(b, 0x85);
+            jb_tst(b, JR_RAX);
+            uint32_t j_zero = jb_jcc(b, JC_E);
+            uint32_t j_notptr = jb_j_tagged(b);
             /* Is ptr: check obj_type == VM_OBJ_STRBUF */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08); /* movzx ecx, byte [rax] */
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_STRBUF);
-            uint32_t j_not_sb = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0xC6, 0, JR_RAX, (int32_t)offsetof(VMStrBuf, shared)); jb_u8(b, 1); /* mov byte [rax+shared], 1 */
+            jb_ld_objtype(b); /* movzx ecx, byte [rax] */
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_STRBUF);
+            uint32_t j_not_sb = jb_jcc(b, JC_NE);
+            jb_st8i(b, JR_RAX, (int32_t)offsetof(VMStrBuf, shared), 1); /* mov byte [rax+shared], 1 */
             jb_patch_here(b, j_zero);
             jb_patch_here(b, j_notptr);
             jb_patch_here(b, j_not_sb);
@@ -19653,53 +19494,50 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                               d1[2].a < c->dt_len && (size_t)d1[2].a > idx + 3;
                     if ((imm_ok || loc_ok) && fwd) {
                         switch (o2) {
-                        case OP_EQ: jcc_true = 0x84; break;
-                        case OP_NE: jcc_true = 0x85; break;
-                        case OP_LT: jcc_true = 0x8C; break;
-                        case OP_LE: jcc_true = 0x8E; break;
-                        case OP_GT: jcc_true = 0x8F; break;
-                        case OP_GE: jcc_true = 0x8D; break;
+                        case OP_EQ: jcc_true = JC_E; break;
+                        case OP_NE: jcc_true = JC_NE; break;
+                        case OP_LT: jcc_true = JC_L; break;
+                        case OP_LE: jcc_true = JC_LE; break;
+                        case OP_GT: jcc_true = JC_G; break;
+                        case OP_GE: jcc_true = JC_GE; break;
                         default: break;
                         }
                     }
                     if (jcc_true >= 0) {
-                        jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8);
+                        jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
                         uint32_t j_gen;
                         if (loc_ok) {
-                            jb_mem(b, 1, 0x8B, JR_RDX, JR_R13, (int32_t)d1->a * 8);
+                            jb_ld64(b, JR_RDX, JR_R13, (int32_t)d1->a * 8);
                             j_gen = jb_j_not_both_int(b, JR_RAX, JR_RDX);
-                            jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-                            jb_shift_ri8(b, 1, 4, JR_RDX, 14);
-                            jb_rr(b, 1, 0x39, JR_RDX, JR_RAX); /* cmp rax, rdx */
+                            jb_shl_ri(b, JR_RAX, 14);
+                            jb_shl_ri(b, JR_RDX, 14);
+                            jb_cmp_rr(b, JR_RAX, JR_RDX); /* cmp rax, rdx */
                         } else {
                             j_gen = jb_j_not_int(b, JR_RAX);
-                            jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-                            jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-                            jb_alu_ri32(b, 7, JR_RAX, (int32_t)d1->imm.i64); /* cmp rax, imm */
+                            jb_untag(b, JR_RAX);
+                            jb_cmp_ri(b, JR_RAX, (int32_t)d1->imm.i64); /* cmp rax, imm */
                         }
                         /* JMP_IF_FALSE jumps when the comparison is false (jcc ^ 1 inverts it) */
                         uint8_t jcc_jump = (uint8_t)(o3 == OP_JMP_IF_FALSE ? (jcc_true ^ 1) : jcc_true);
-                        uint32_t p_t = jb_jcc_placeholder(b, jcc_jump);
+                        uint32_t p_t = jb_jcc(b, jcc_jump);
                         jb_add_target_patch(b, p_t, d1[2].a);
-                        uint32_t p_n = jb_jmp_placeholder(b);
+                        uint32_t p_n = jb_jmp(b);
                         jb_add_target_patch(b, p_n, (uint16_t)(idx + 4));
                         jb_patch_here(b, j_gen);
                     }
                 }
             }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
             /* Fast check: rax == 0 || (rax >> 50) != 0 => not ptr */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_fast0 = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_fast1 = jb_jcc_placeholder(b, 0x85);
+            jb_tst(b, JR_RAX);
+            uint32_t j_fast0 = jb_jcc(b, JC_E);
+            uint32_t j_fast1 = jb_j_tagged(b);
             /* Heap ptr: read obj_type byte [rax] */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_CELL);        uint32_t j_slow0 = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_STRBUF);      uint32_t j_slow1 = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_TIED_SCALAR); uint32_t j_slow2 = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_WEAKREF);     uint32_t j_slow3 = jb_jcc_placeholder(b, 0x84);
+            jb_ld_objtype(b);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_CELL);        uint32_t j_slow0 = jb_jcc(b, JC_E);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_STRBUF);      uint32_t j_slow1 = jb_jcc(b, JC_E);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_TIED_SCALAR); uint32_t j_slow2 = jb_jcc(b, JC_E);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_WEAKREF);     uint32_t j_slow3 = jb_jcc(b, JC_E);
             jb_patch_here(b, j_fast0);
             jb_patch_here(b, j_fast1);
             {
@@ -19707,18 +19545,18 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 long ri = jb_return_after(c, idx, 1);
                 if (ri >= 0 && ret_fuse_idx < 0) {
                     if (ri == (long)idx + 1) {
-                        ret_fuse_patch[ret_fuse_n++] = jb_jmp_placeholder(b);
+                        ret_fuse_patch[ret_fuse_n++] = jb_jmp(b);
                     } else {
                         jb_mov_rr(b, JR_RCX, JR_RAX);
-                        jb_shift_ri8(b, 1, 7, JR_RCX, 50); /* sar rcx, 50 */
-                        jb_alu_ri32(b, 7, JR_RCX, -1);     /* cmp rcx, -1 */
-                        ret_fuse_patch[ret_fuse_n++] = jb_jcc_placeholder(b, 0x84); /* je: int */
+                        jb_sar_ri(b, JR_RCX, 50); /* sar rcx, 50 */
+                        jb_cmp_ri(b, JR_RCX, -1);     /* cmp rcx, -1 */
+                        ret_fuse_patch[ret_fuse_n++] = jb_jcc(b, JC_E); /* je: int */
                     }
                     ret_fuse_idx = ri;
                 }
             }
             jb_sp_push_rax(b);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_slow0); jb_patch_here(b, j_slow1);
             jb_patch_here(b, j_slow2); jb_patch_here(b, j_slow3);
@@ -19726,12 +19564,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_load_local_slow);
-            jb_push(b, JR_RAX);
-            jb_reload_all(b);
-            jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_ok);
             jb_patch_here(b, j_done);
             break;
@@ -19740,30 +19576,28 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_STORE_LOCAL: {
             uint16_t slot = di->a;
             if (slot > (uint16_t)max_loc) { bail_ok = 0; break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8); /* old */
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8); /* old */
             /* Fast: if !vm->has_weakrefs && (!old || (old>>50)!=0), direct write! */
-            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, has_weakrefs)); jb_u8(b, 0); /* cmp dword [rbx+has_weakrefs], 0 */
-            uint32_t j_weak = jb_jcc_placeholder(b, 0x85);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_ok0 = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_ok1 = jb_jcc_placeholder(b, 0x85);
+            jb_cmp32i(b, JR_RBX, (int32_t)offsetof(VM, has_weakrefs), 0); /* cmp dword [rbx+has_weakrefs], 0 */
+            uint32_t j_weak = jb_jcc(b, JC_NE);
+            jb_tst(b, JR_RAX);
+            uint32_t j_ok0 = jb_jcc(b, JC_E);
+            uint32_t j_ok1 = jb_j_tagged(b);
             /* old is heap ptr: still fast unless CELL or TIED_SCALAR */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_CELL);        uint32_t j_cell = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_TIED_SCALAR); uint32_t j_tied = jb_jcc_placeholder(b, 0x84);
+            jb_ld_objtype(b);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_CELL);        uint32_t j_cell = jb_jcc(b, JC_E);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_TIED_SCALAR); uint32_t j_tied = jb_jcc(b, JC_E);
             uint32_t j_dzh = 0;
             if (prog->dtor_mode) {
                 /* an object known to sit in this slot: the store is an event */
-                jb_mem(b, 0, 0xF6, 0, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags)); jb_u8(b, VM_DZ_HOMED);
-                j_dzh = jb_jcc_placeholder(b, 0x85);
+                jb_tst8i(b, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags), VM_DZ_HOMED);
+                j_dzh = jb_jcc(b, JC_NE);
             }
             jb_patch_here(b, j_ok0); jb_patch_here(b, j_ok1);
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, 0);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R13, (int32_t)slot * 8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_sub_ri(b, JR_R15, 1);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, 0);
+            jb_st64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_weak); jb_patch_here(b, j_cell); jb_patch_here(b, j_tied);
             if (prog->dtor_mode) jb_patch_here(b, j_dzh);
@@ -19771,10 +19605,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, prog->dtor_mode ? (void *)vm_jit_store_local_slow : (void *)vm_jit_store_local_slow_nd);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_ok);
             jb_patch_here(b, j_done);
             break;
@@ -19792,7 +19626,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (!prog->dtor_mode || lim <= from || lim - from > 64 || (op == OP_CLEAR_LOCALS && di->flags)) {
                 if (prog->dtor_mode && lim > from) { jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_clear); break; }
                 for (uint16_t s = from; s < lim; s++) {
-                    jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
+                    jb_st64i(b, JR_R13, (int32_t)s * 8, 0);
                 }
                 break;
             }
@@ -19801,19 +19635,17 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint32_t j_ev[64];
             int n_ev = 0;
             for (uint16_t s = from; s < lim; s++) {
-                jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)s * 8);
-                jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-                uint32_t j_zero = jb_jcc_placeholder(b, 0x84);
-                jb_mov_rr(b, JR_RCX, JR_RAX);
-                jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-                uint32_t j_np = jb_jcc_placeholder(b, 0x85);
-                jb_mem(b, 0, 0xF6, 0, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags)); jb_u8(b, VM_DZ_HOMED);
-                j_ev[n_ev++] = jb_jcc_placeholder(b, 0x85);
+                jb_ld64(b, JR_RAX, JR_R13, (int32_t)s * 8);
+                jb_tst(b, JR_RAX);
+                uint32_t j_zero = jb_jcc(b, JC_E);
+                uint32_t j_np = jb_j_tagged(b);
+                jb_tst8i(b, JR_RAX, (int32_t)offsetof(VMObjHeader, d_flags), VM_DZ_HOMED);
+                j_ev[n_ev++] = jb_jcc(b, JC_NE);
                 jb_patch_here(b, j_np);
-                jb_mem(b, 1, 0xC7, 0, JR_R13, (int32_t)s * 8); jb_u32(b, 0);
+                jb_st64i(b, JR_R13, (int32_t)s * 8, 0);
                 jb_patch_here(b, j_zero);
             }
-            uint32_t j_cdone = jb_jmp_placeholder(b);
+            uint32_t j_cdone = jb_jmp(b);
             for (int ei = 0; ei < n_ev; ei++) jb_patch_here(b, j_ev[ei]);
             jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_clear);
             jb_patch_here(b, j_cdone);
@@ -19825,8 +19657,8 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             break;
 
         case OP_DTOR_POLL: {
-            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, dz_un_n)); jb_u8(b, 0);
-            uint32_t j_nopoll = jb_jcc_placeholder(b, 0x84);
+            jb_cmp32i(b, JR_RBX, (int32_t)offsetof(VM, dz_un_n), 0);
+            uint32_t j_nopoll = jb_jcc(b, JC_E);
             jb_emit_op_helper(b, di, next_di, vm_jit_h_dz_poll);
             jb_patch_here(b, j_nopoll);
             break;
@@ -19836,10 +19668,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_CAST_NUM:
         case OP_CAST_ASSIGN_INT:
         case OP_CAST_ASSIGN_NUM: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
             if (op == OP_CAST_INT || op == OP_CAST_ASSIGN_INT) {
                 uint32_t j_not = jb_j_not_int(b, JR_RAX);
-                uint32_t j_done = jb_jmp_placeholder(b);
+                uint32_t j_done = jb_jmp(b);
                 jb_patch_here(b, j_not);
                 jb_sync_state(b, next_di);
                 jb_mov_rr(b, JR_RDI, JR_RBX);
@@ -19854,10 +19686,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             } else {
                 jb_mov_rr(b, JR_RCX, JR_RAX);
                 jb_mov_imm64(b, JR_RDX, VM_DOUBLE_BIAS);
-                jb_rr(b, 1, 0x29, JR_RDX, JR_RCX); /* sub rcx, VM_DOUBLE_BIAS */
+                jb_sub_rr(b, JR_RCX, JR_RDX); /* sub rcx, VM_DOUBLE_BIAS */
                 jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE - VM_DOUBLE_BIAS);
-                jb_rr(b, 1, 0x39, JR_RDX, JR_RCX); /* cmp rcx, rdx */
-                uint32_t j_ok = jb_jcc_placeholder(b, 0x82); /* jb ok */
+                jb_cmp_rr(b, JR_RCX, JR_RDX); /* cmp rcx, rdx */
+                uint32_t j_ok = jb_jcc(b, JC_B); /* jb ok */
                 jb_sync_state(b, next_di);
                 jb_mov_rr(b, JR_RDI, JR_RBX);
                 jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
@@ -19876,16 +19708,16 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (slot > (uint16_t)max_loc) { bail_ok = 0; break; }
             int is_dec = (op == OP_DECR || op == OP_POST_DECR);
             int is_post = (op == OP_POST_INCR || op == OP_POST_DECR);
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
             uint32_t j_notint = jb_j_not_int(b, JR_RAX);
             jb_mov_rr(b, JR_R8, JR_RAX); /* save old tagged value */
             uint32_t j_ov = jb_int_addsub_imm(b, is_dec, 1);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R13, (int32_t)slot * 8);
+            jb_st64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
             if (is_post) {
                 jb_mov_rr(b, JR_RAX, JR_R8);
                 jb_sp_push_rax(b);
             }
-            uint32_t j_done = jb_jmp_placeholder(b);
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_patch_here(b, j_ov);
@@ -19893,10 +19725,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_incr_decr_slow);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_ok);
             jb_patch_here(b, j_done);
             break;
@@ -19908,30 +19740,29 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_BIT_AND_ADD_I32: {
             uint16_t slot = di->a;
             if (slot > (uint16_t)max_loc) { bail_ok = 0; break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
             uint32_t j_notint = jb_j_not_int(b, JR_RAX);
             uint32_t j_ov;
             if (op == OP_SUB_LOCAL_I32 || op == OP_ADD_LOCAL_I32) {
                 j_ov = jb_int_addsub_imm(b, op == OP_SUB_LOCAL_I32, di->imm.i32.i0);
             } else {
-                jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-                jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-                if (op == OP_BIT_AND_LOCAL_I32) jb_alu_ri32(b, 4, JR_RAX, di->imm.i32.i0);
+                jb_untag(b, JR_RAX);
+                if (op == OP_BIT_AND_LOCAL_I32) jb_and_ri(b, JR_RAX, di->imm.i32.i0);
                 else {
-                    jb_alu_ri32(b, 4, JR_RAX, di->imm.i32.i0);
-                    jb_alu_ri32(b, 0, JR_RAX, di->imm.i32.i1);
+                    jb_and_ri(b, JR_RAX, di->imm.i32.i0);
+                    jb_add_ri(b, JR_RAX, di->imm.i32.i1);
                 }
                 j_ov = jb_tag_rax_int50_or_jump(b);
             }
             long ri = ret_fuse_idx < 0 ? jb_return_after(c, idx, 1) : -1;
             if (ri >= 0) {
                 /* return <int expr>: hand the result to RETURN in rax */
-                ret_fuse_patch[ret_fuse_n++] = jb_jmp_placeholder(b);
+                ret_fuse_patch[ret_fuse_n++] = jb_jmp(b);
                 ret_fuse_idx = ri;
             } else {
                 jb_sp_push_rax(b);
             }
-            uint32_t j_done = ri >= 0 ? 0 : jb_jmp_placeholder(b);
+            uint32_t j_done = ri >= 0 ? 0 : jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_patch_here(b, j_ov);
@@ -19945,8 +19776,8 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_MUL_LOCALS: {
             uint16_t sa = di->a, sb = di->b;
             if (sa > (uint16_t)max_loc || sb > (uint16_t)max_loc) { bail_ok = 0; break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)sa * 8);
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_R13, (int32_t)sb * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)sa * 8);
+            jb_ld64(b, JR_RDX, JR_R13, (int32_t)sb * 8);
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
             uint32_t j_mulov = 0;
             int has_mulov = 0;
@@ -19954,22 +19785,21 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (op != OP_MUL_LOCALS) {
                 j_ov = jb_int_addsub_rr(b, op == OP_SUB_LOCALS);
             } else {
-                jb_shift_ri8(b, 1, 4, JR_RAX, 14); jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-                jb_shift_ri8(b, 1, 4, JR_RDX, 14); jb_shift_ri8(b, 1, 7, JR_RDX, 14);
-                jb_rex(b, 1, JR_RAX, 0, JR_RDX); jb_u8(b, 0x0F); jb_u8(b, 0xAF); jb_u8(b, 0xC2); /* imul rax, rdx */
-                j_mulov = jb_jcc_placeholder(b, 0x80); /* jo slow */
+                jb_untag(b, JR_RAX);
+                jb_untag(b, JR_RDX);
+                j_mulov = jb_mul_rax_rdx(b); /* jo slow */
                 has_mulov = 1;
                 j_ov = jb_tag_rax_int50_or_jump(b);
             }
             long ri = ret_fuse_idx < 0 ? jb_return_after(c, idx, 1) : -1;
             if (ri >= 0) {
                 /* return <int expr>: hand the result to RETURN in rax */
-                ret_fuse_patch[ret_fuse_n++] = jb_jmp_placeholder(b);
+                ret_fuse_patch[ret_fuse_n++] = jb_jmp(b);
                 ret_fuse_idx = ri;
             } else {
                 jb_sp_push_rax(b);
             }
-            uint32_t j_done = ri >= 0 ? 0 : jb_jmp_placeholder(b);
+            uint32_t j_done = ri >= 0 ? 0 : jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             if (has_mulov) jb_patch_here(b, j_mulov);
@@ -19983,12 +19813,12 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint16_t d = di->a, s = di->b;
             if (d > (uint16_t)max_loc || s > (uint16_t)max_loc) { bail_ok = 0; break; }
             if (di->flags == 2) { jb_emit_step_helper(b, di, next_di, 0); break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)d * 8);
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_R13, (int32_t)s * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)d * 8);
+            jb_ld64(b, JR_RDX, JR_R13, (int32_t)s * 8);
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
             uint32_t j_ov = jb_int_addsub_rr(b, 0);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R13, (int32_t)d * 8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_st64(b, JR_RAX, JR_R13, (int32_t)d * 8);
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_patch_here(b, j_ov);
@@ -20002,13 +19832,13 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint16_t d = di->a;
             if (d > (uint16_t)max_loc) { bail_ok = 0; break; }
             if (di->flags == 2) { jb_emit_step_helper(b, di, next_di, 0); break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)d * 8);
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)d * 8);
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8);
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
             uint32_t j_ov = jb_int_addsub_rr(b, op != OP_ADD_TO_LOCAL_VAL);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R13, (int32_t)d * 8);
-            jb_alu_ri32(b, 5, JR_R15, 1); /* pop rhs */
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_st64(b, JR_RAX, JR_R13, (int32_t)d * 8);
+            jb_sub_ri(b, JR_R15, 1); /* pop rhs */
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_patch_here(b, j_ov);
@@ -20020,18 +19850,17 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_ADD:
         case OP_SUB:
         case OP_MUL: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -16); /* a */
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8);  /* b */
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -16); /* a */
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8);  /* b */
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
             uint32_t j_mulov = 0; int has_mulov = 0;
             uint32_t j_ov;
             if (op != OP_MUL) {
                 j_ov = jb_int_addsub_rr(b, op == OP_SUB);
             } else {
-                jb_shift_ri8(b, 1, 4, JR_RAX, 14); jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-                jb_shift_ri8(b, 1, 4, JR_RDX, 14); jb_shift_ri8(b, 1, 7, JR_RDX, 14);
-                jb_rex(b, 1, JR_RAX, 0, JR_RDX); jb_u8(b, 0x0F); jb_u8(b, 0xAF); jb_u8(b, 0xC2);
-                j_mulov = jb_jcc_placeholder(b, 0x80);
+                jb_untag(b, JR_RAX);
+                jb_untag(b, JR_RDX);
+                j_mulov = jb_mul_rax_rdx(b);
                 has_mulov = 1;
                 j_ov = jb_tag_rax_int50_or_jump(b);
             }
@@ -20039,14 +19868,14 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint32_t j_done;
             if (ri >= 0) {
                 /* return A op B: the int result goes to RETURN in rax */
-                jb_alu_ri32(b, 5, JR_R15, 2);
-                ret_fuse_patch[ret_fuse_n++] = jb_jmp_placeholder(b);
+                jb_sub_ri(b, JR_R15, 2);
+                ret_fuse_patch[ret_fuse_n++] = jb_jmp(b);
                 ret_fuse_idx = ri;
                 j_done = 0;
             } else {
-                jb_alu_ri32(b, 5, JR_R15, 1);
-                jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-                j_done = jb_jmp_placeholder(b);
+                jb_sub_ri(b, JR_R15, 1);
+                jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+                j_done = jb_jmp(b);
             }
 
             jb_patch_here(b, j_notint);
@@ -20065,22 +19894,20 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         }
 
         case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_EQ: case OP_NE: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -16); /* a */
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8);  /* b */
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -16); /* a */
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8);  /* b */
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
             /* Put 50-bit sign bit (bit 49) into bit 63 so signed cmp works across negative/0! */
-            jb_shift_ri8(b, 1, 4, JR_RAX, 14); /* shl rax, 14 */
-            jb_shift_ri8(b, 1, 4, JR_RDX, 14); /* shl rdx, 14 */
-            jb_rr(b, 1, 0x39, JR_RDX, JR_RAX); /* cmp rax, rdx */
-            uint8_t setcc = (op == OP_LT) ? 0x9C : (op == OP_LE) ? 0x9E : (op == OP_GT) ? 0x9F
-                          : (op == OP_GE) ? 0x9D : (op == OP_EQ) ? 0x94 : 0x95;
-            jb_u8(b, 0x0F); jb_u8(b, setcc); jb_u8(b, 0xC0);
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0); /* movzx eax, al */
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_shl_ri(b, JR_RAX, 14); /* shl rax, 14 */
+            jb_shl_ri(b, JR_RDX, 14); /* shl rdx, 14 */
+            jb_cmp_rr(b, JR_RAX, JR_RDX); /* cmp rax, rdx */
+            uint8_t setcc = (op == OP_LT) ? JC_L : (op == OP_LE) ? JC_LE : (op == OP_GT) ? JC_G
+                          : (op == OP_GE) ? JC_GE : (op == OP_EQ) ? JC_E : JC_NE;
+            jb_setcc_rax(b, setcc);
+            jb_tag_rax(b);
+            jb_sub_ri(b, JR_R15, 1);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_done = jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_emit_step_helper(b, di, next_di, 0);
@@ -20089,13 +19916,11 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         }
 
         case OP_IS_UNDEF: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            jb_u8(b, 0x0F); jb_u8(b, 0x94); jb_u8(b, 0xC0); /* sete al */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0);
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            jb_tst(b, JR_RAX);
+            jb_setcc_rax(b, JC_E);
+            jb_tag_rax(b);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
             break;
         }
 
@@ -20103,7 +19928,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint16_t off = di->a;
             if (off >= c->dt_len) { bail_ok = 0; break; }
             if ((size_t)off <= idx) jb_emit_backedge_poll(b, &c->dt_code[off]);
-            uint32_t p = jb_jmp_placeholder(b);
+            uint32_t p = jb_jmp(b);
             jb_add_target_patch(b, p, off);
             break;
         }
@@ -20114,7 +19939,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             uint16_t off = di->a;
             if (off >= c->dt_len) { bail_ok = 0; break; }
             if ((size_t)off <= idx) jb_emit_backedge_poll(b, &c->dt_code[off]);
-            uint32_t p = jb_jmp_placeholder(b);
+            uint32_t p = jb_jmp(b);
             jb_add_target_patch(b, p, off);
             break;
         }
@@ -20123,42 +19948,41 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         case OP_JMP_IF_TRUE: {
             uint16_t off = di->a;
             if (off >= c->dt_len) { bail_ok = 0; break; }
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_undef = jb_jcc_placeholder(b, 0x84); /* falsy (eax=0) */
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            jb_tst(b, JR_RAX);
+            uint32_t j_undef = jb_jcc(b, JC_E); /* falsy (eax=0) */
             jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 7, JR_RCX, 50);
-            jb_alu_ri32(b, 7, JR_RCX, -1);
-            uint32_t j_notint = jb_jcc_placeholder(b, 0x85);
+            jb_sar_ri(b, JR_RCX, 50);
+            jb_cmp_ri(b, JR_RCX, -1);
+            uint32_t j_notint = jb_jcc(b, JC_NE);
             jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x39, JR_RDX, JR_RAX);
-            jb_u8(b, 0x0F); jb_u8(b, 0x95); jb_u8(b, 0xC0); /* setne al */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0);
-            jb_alu_ri32(b, 5, JR_R15, 1); /* pop fast */
-            uint32_t j_have_fast = jb_jmp_placeholder(b);
+            jb_cmp_rr(b, JR_RAX, JR_RDX);
+            jb_setcc_rax(b, JC_NE);
+            jb_sub_ri(b, JR_R15, 1); /* pop fast */
+            uint32_t j_have_fast = jb_jmp(b);
 
             jb_patch_here(b, j_undef);
             jb_mov_imm32(b, JR_RAX, 0);
-            jb_alu_ri32(b, 5, JR_R15, 1); /* pop undef */
-            uint32_t j_have_fast2 = jb_jmp_placeholder(b);
+            jb_sub_ri(b, JR_R15, 1); /* pop undef */
+            uint32_t j_have_fast2 = jb_jmp(b);
 
             jb_patch_here(b, j_notint);
             jb_sync_state(b, next_di);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_call_c(b, (void *)vm_jit_is_truthy);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_noexc = jb_jcc_placeholder(b, 0x89); /* jns noexc */
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_noexc = jb_jcc(b, JC_NS); /* jns noexc */
             jb_mov_imm32(b, JR_RAX, VM_JIT_EXC);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             jb_patch_here(b, j_noexc);
 
             jb_patch_here(b, j_have_fast);
             jb_patch_here(b, j_have_fast2);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_skip = jb_jcc_placeholder(b, (op == OP_JMP_IF_FALSE) ? 0x85 : 0x84);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_skip = jb_jcc(b, (op == OP_JMP_IF_FALSE) ? JC_NE : JC_E);
             if ((size_t)off <= idx) jb_emit_backedge_poll(b, &c->dt_code[off]);
-            uint32_t p = jb_jmp_placeholder(b);
+            uint32_t p = jb_jmp(b);
             jb_add_target_patch(b, p, off);
             jb_patch_here(b, j_skip);
             break;
@@ -20168,14 +19992,14 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             /* forward jump when locals[a] is an integer or undef (0) */
             uint16_t sa = di->a, off = di->b;
             if (sa > (uint16_t)max_loc || off >= c->dt_len || (size_t)off <= idx) { bail_ok = 0; break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)sa * 8);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t p_undef = jb_jcc_placeholder(b, 0x84); /* je target */
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)sa * 8);
+            jb_tst(b, JR_RAX);
+            uint32_t p_undef = jb_jcc(b, JC_E); /* je target */
             jb_add_target_patch(b, p_undef, off);
             jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 7, JR_RCX, 50); /* sar rcx, 50 */
-            jb_alu_ri32(b, 7, JR_RCX, -1);     /* cmp rcx, -1 */
-            uint32_t p_int = jb_jcc_placeholder(b, 0x84); /* je target: an integer */
+            jb_sar_ri(b, JR_RCX, 50); /* sar rcx, 50 */
+            jb_cmp_ri(b, JR_RCX, -1);     /* cmp rcx, -1 */
+            uint32_t p_int = jb_jcc(b, JC_E); /* je target: an integer */
             jb_add_target_patch(b, p_int, off);
             break;
         }
@@ -20188,30 +20012,29 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (sa > (uint16_t)max_loc || off >= c->dt_len) { bail_ok = 0; break; }
             if (op == OP_LT_LOCAL_LOCAL_JMP_F && di->b > (uint16_t)max_loc) { bail_ok = 0; break; }
 
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)sa * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)sa * 8);
             uint32_t j_slow;
             if (op == OP_LT_LOCAL_LOCAL_JMP_F) {
-                jb_mem(b, 1, 0x8B, JR_RDX, JR_R13, (int32_t)di->b * 8);
+                jb_ld64(b, JR_RDX, JR_R13, (int32_t)di->b * 8);
                 j_slow = jb_j_not_both_int(b, JR_RAX, JR_RDX);
-                jb_shift_ri8(b, 1, 4, JR_RAX, 14); /* put 50-bit sign bit into bit 63 */
-                jb_shift_ri8(b, 1, 4, JR_RDX, 14);
-                jb_rr(b, 1, 0x39, JR_RDX, JR_RAX); /* cmp rax, rdx */
+                jb_shl_ri(b, JR_RAX, 14); /* put 50-bit sign bit into bit 63 */
+                jb_shl_ri(b, JR_RDX, 14);
+                jb_cmp_rr(b, JR_RAX, JR_RDX); /* cmp rax, rdx */
             } else {
                 j_slow = jb_j_not_int(b, JR_RAX);
-                jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-                jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-                jb_alu_ri32(b, 7, JR_RAX, di->imm.i32.i0); /* cmp rax, imm */
+                jb_untag(b, JR_RAX);
+                jb_cmp_ri(b, JR_RAX, di->imm.i32.i0); /* cmp rax, imm */
             }
             /* Note if condition is true, fall through; if false, jump to off */
-            uint32_t j_true = jb_jcc_placeholder(b, (op == OP_LE_LOCAL_I32_JMP_F) ? 0x8E : 0x8C); /* jle/jl */
+            uint32_t j_true = jb_jcc(b, (op == OP_LE_LOCAL_I32_JMP_F) ? JC_LE : JC_L); /* jle/jl */
             uint32_t j_take_jmp;
             if ((size_t)off > idx) {
                 /* forward: no poll, so jump straight to the target */
-                j_take_jmp = jb_jmp_placeholder(b);
+                j_take_jmp = jb_jmp(b);
                 jb_add_target_patch(b, j_take_jmp, off);
                 j_take_jmp = 0;
             } else {
-                j_take_jmp = jb_jmp_placeholder(b);
+                j_take_jmp = jb_jmp(b);
             }
 
             jb_patch_here(b, j_slow);
@@ -20219,18 +20042,18 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_slow_cmp_jmp);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_noexc = jb_jcc_placeholder(b, 0x89);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_noexc = jb_jcc(b, JC_NS);
             jb_mov_imm32(b, JR_RAX, VM_JIT_EXC);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             jb_patch_here(b, j_noexc);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_true2 = jb_jcc_placeholder(b, 0x85); /* jnz -> true -> fallthrough */
+            jb_tst32(b, JR_RAX);
+            uint32_t j_true2 = jb_jcc(b, JC_NE); /* jnz -> true -> fallthrough */
 
             if (j_take_jmp) jb_patch_here(b, j_take_jmp);
             if ((size_t)off <= idx) jb_emit_backedge_poll(b, &c->dt_code[off]);
-            uint32_t p = jb_jmp_placeholder(b);
+            uint32_t p = jb_jmp(b);
             jb_add_target_patch(b, p, off);
 
             jb_patch_here(b, j_true);
@@ -20246,30 +20069,28 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (sa > (uint16_t)max_loc || off >= c->dt_len) { bail_ok = 0; break; }
             if (op == OP_INCR_LT_LOCAL_JMP_T && di->b > (uint16_t)max_loc) { bail_ok = 0; break; }
 
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)sa * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)sa * 8);
             uint32_t j_slow = 0;
             if (op == OP_INCR_LT_LOCAL_JMP_T) {
-                jb_mem(b, 1, 0x8B, JR_R8, JR_R13, (int32_t)di->b * 8); /* b in r8 */
+                jb_ld64(b, JR_R8, JR_R13, (int32_t)di->b * 8); /* b in r8 */
                 j_slow = jb_j_not_both_int(b, JR_RAX, JR_R8);
             } else {
                 j_slow = jb_j_not_int(b, JR_RAX);
             }
-            jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-            jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-            jb_alu_ri32(b, 0, JR_RAX, 1); /* nv = val + 1 in rax */
+            jb_untag(b, JR_RAX);
+            jb_add_ri(b, JR_RAX, 1); /* nv = val + 1 in rax */
             jb_mov_rr(b, JR_R9, JR_RAX);
             uint32_t j_ov = jb_tag_rax_int50_or_jump(b);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R13, (int32_t)sa * 8); /* locals[sa] = tagged(nv) */
+            jb_st64(b, JR_RAX, JR_R13, (int32_t)sa * 8); /* locals[sa] = tagged(nv) */
 
             if (op == OP_INCR_LT_LOCAL_JMP_T) {
-                jb_shift_ri8(b, 1, 4, JR_R8, 14);
-                jb_shift_ri8(b, 1, 7, JR_R8, 14);
-                jb_rr(b, 1, 0x39, JR_R8, JR_R9); /* cmp nv, b */
+                jb_untag(b, JR_R8);
+                jb_cmp_rr(b, JR_R9, JR_R8); /* cmp nv, b */
             } else {
-                jb_alu_ri32(b, 7, JR_R9, di->imm.i32.i0); /* cmp nv, imm */
+                jb_cmp_ri(b, JR_R9, di->imm.i32.i0); /* cmp nv, imm */
             }
-            uint32_t j_exit = jb_jcc_placeholder(b, (op == OP_INCR_LE_I32_JMP_T) ? 0x8F : 0x8D); /* jg/jge -> fallthrough */
-            uint32_t j_jump = jb_jmp_placeholder(b);
+            uint32_t j_exit = jb_jcc(b, (op == OP_INCR_LE_I32_JMP_T) ? JC_G : JC_GE); /* jg/jge -> fallthrough */
+            uint32_t j_jump = jb_jmp(b);
 
             jb_patch_here(b, j_slow);
             jb_patch_here(b, j_ov);
@@ -20277,18 +20098,18 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_slow_incr_cmp_jmp);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_noexc = jb_jcc_placeholder(b, 0x89);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_noexc = jb_jcc(b, JC_NS);
             jb_mov_imm32(b, JR_RAX, VM_JIT_EXC);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             jb_patch_here(b, j_noexc);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_exit2 = jb_jcc_placeholder(b, 0x84); /* jz -> false -> exit */
+            jb_tst32(b, JR_RAX);
+            uint32_t j_exit2 = jb_jcc(b, JC_E); /* jz -> false -> exit */
 
             jb_patch_here(b, j_jump);
             if ((size_t)off <= idx) jb_emit_backedge_poll(b, &c->dt_code[off]);
-            uint32_t p = jb_jmp_placeholder(b);
+            uint32_t p = jb_jmp(b);
             jb_add_target_patch(b, p, off);
 
             jb_patch_here(b, j_exit);
@@ -20298,21 +20119,19 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_SET_CALL_CTX: {
             if (di->flags == 255) {
-                jb_mem(b, 0, 0x8A, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, call_context));
+                jb_ld8(b, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, call_context));
             } else {
                 jb_mov_imm32(b, JR_RAX, di->flags);
             }
-            jb_mem(b, 0, 0x88, JR_RAX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
+            jb_st8(b, JR_RAX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
             break;
         }
 
         case OP_ARG_PRESENT: {
             jb_mov_imm32(b, JR_RCX, di->a);
-            jb_mem(b, 0, 0x39, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, passed_argc)); /* cmp [r12+passed_argc], ecx -> setg */
-            jb_u8(b, 0x0F); jb_u8(b, 0x9F); jb_u8(b, 0xC0); /* setg al */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0);
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
+            jb_cmp32_mr(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, passed_argc)); /* cmp [r12+passed_argc], ecx -> setg */
+            jb_setcc_rax(b, JC_G);
+            jb_tag_rax(b);
             jb_sp_push_rax(b);
             break;
         }
@@ -20331,41 +20150,41 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 __atomic_load_n(&callee->jit_state, __ATOMIC_ACQUIRE) == 2;
             uint32_t j_slow0 = 0;
             if (!callee_ready) {
-                jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, jit_state)); jb_u8(b, 2); /* cmp byte [rax+jit_state], 2 */
-                j_slow0 = jb_jcc_placeholder(b, 0x85);
+                jb_cmp8i_acq(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_state), 2); /* cmp byte [rax+jit_state], 2 */
+                j_slow0 = jb_jcc(b, JC_NE);
             }
-            uint32_t j_slow1 = callee->has_variadic ? jb_jmp_placeholder(b) : 0;
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
-            uint32_t j_slow2 = jb_jcc_placeholder(b, 0x83); /* jae */
+            uint32_t j_slow1 = callee->has_variadic ? jb_jmp(b) : 0;
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
+            uint32_t j_slow2 = jb_jcc(b, JC_AE); /* jae */
 
             /* arg_base = r15 - argc in r9, r10 = arg_base + local_count + 1 */
             jb_mov_rr(b, JR_R9, JR_R15);
-            if (argc > 0) jb_alu_ri32(b, 5, JR_R9, argc); /* arg_base */
+            if (argc > 0) jb_sub_ri(b, JR_R9, argc); /* arg_base */
             jb_mov_rr(b, JR_R10, JR_R9);
-            jb_alu_ri32(b, 0, JR_R10, callee->local_count + 1);
-            jb_mem(b, 1, 0x3B, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
-            uint32_t j_slow4 = jb_jcc_placeholder(b, 0x83); /* jae */
+            jb_add_ri(b, JR_R10, callee->local_count + 1);
+            jb_cmp64_rm(b, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
+            uint32_t j_slow4 = jb_jcc(b, JC_AE); /* jae */
 
             /* Save caller resume IP in frame->ip */
             jb_mov_imm64(b, JR_RDX, (uint64_t)(uintptr_t)next_di);
-            jb_mem(b, 1, 0x89, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0xFF, 0, JR_RBX, (int32_t)offsetof(VM, frame_count)); /* inc frame_count */
+            jb_st64(b, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
+            jb_inc64(b, JR_RBX, (int32_t)offsetof(VM, frame_count)); /* inc frame_count */
 
             /* nf = r12 + sizeof(VMFrame) */
-            jb_mem(b, 1, 0x8D, JR_RDI, JR_R12, (int32_t)sizeof(VMFrame)); /* lea rdi, [r12+sizeof] */
-            jb_mem(b, 1, 0x89, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
-            jb_mem(b, 1, 0x89, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
-            jb_mem(b, 1, 0xC7, 0,      JR_RDI, (int32_t)offsetof(VMFrame, closure)); jb_u32(b, 0);
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
-            jb_mem(b, 0, 0x89, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
-            jb_mem(b, 0, 0xC7, 0,      JR_RDI, (int32_t)offsetof(VMFrame, passed_argc)); jb_u32(b, (uint32_t)argc);
-            jb_mem(b, 0, 0x8A, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
-            jb_mem(b, 0, 0x88, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
-            jb_mem(b, 0, 0xC6, 0,      JR_RBX, (int32_t)offsetof(VM, pending_call_context)); jb_u8(b, 0);
+            jb_lea64(b, JR_RDI, JR_R12, (int32_t)sizeof(VMFrame)); /* lea rdi, [r12+sizeof] */
+            jb_st64(b, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
+            jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
+            jb_st64(b, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
+            jb_st64i(b, JR_RDI, (int32_t)offsetof(VMFrame, closure), 0);
+            jb_ld32(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
+            jb_st32(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
+            jb_st32i(b, JR_RDI, (int32_t)offsetof(VMFrame, passed_argc), argc);
+            jb_ld8(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
+            jb_st8(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
+            jb_st8i(b, JR_RBX, (int32_t)offsetof(VM, pending_call_context), 0);
 
             /* Compute zf at JIT compile time? Callee fixed_param_count & local_count ARE constant!
              * (Wait: callee->local_count and fixed_param_count never change after compile!) */
@@ -20375,23 +20194,22 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             int zf = argc < pmax ? argc : pmax;
             for (int zi = zf; zi < clcnt; zi++) {
                 /* mov qword [r14 + (r9 + zi)*8], 0 -> r10 holds byte offset or loop; if clcnt-zf <= 6, unroll cleanly! */
-                if (zi == zf) { jb_sib8(b, 1, 0x8D, JR_RCX, JR_R14, JR_R9, zf * 8); }
-                jb_mem(b, 1, 0xC7, 0, JR_RCX, (zi - zf) * 8); jb_u32(b, 0);
+                if (zi == zf) { jb_leax64(b, JR_RCX, JR_R14, JR_R9, zf * 8); }
+                jb_st64i(b, JR_RCX, (zi - zf) * 8, 0);
             }
             jb_mov_rr(b, JR_R12, JR_RDI);
-            jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_R9, 0);
+            jb_leax64(b, JR_R13, JR_R14, JR_R9, 0);
             jb_mov_rr(b, JR_R15, JR_R10); /* arg_base + lcnt */
             if (callee == c) {
                 /* self-call: call rel32 to this code's entry (offset 0) */
-                jb_reserve(b, 5);
-                jb_u8(b, 0xE8); jb_u32(b, (uint32_t)(-(int32_t)(b->len + 4)));
+                jb_call_start(b);
             } else {
                 /* call qword [rax + jit_code] */
-                jb_mem(b, 1, 0xFF, 2, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
+                jb_call_m(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
             }
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_call_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3); /* propagate INTERP/EXC up C stack */
+            jb_tst32(b, JR_RAX);
+            uint32_t j_call_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b); /* propagate INTERP/EXC up C stack */
 
             if (j_slow0) jb_patch_here(b, j_slow0);
             if (j_slow1) jb_patch_here(b, j_slow1);
@@ -20401,21 +20219,21 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_call_prep);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_prep_none = jb_jcc_placeholder(b, 0x84);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_u8(b, 0xFF); jb_u8(b, 0xD0);                 /* call rax */
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_prep_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_tst(b, JR_RAX);
+            uint32_t j_prep_none = jb_jcc(b, JC_E);
+            jb_reload_keep_rax(b);
+            jb_call_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_prep_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_prep_none);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_call_slow);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_slow_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_slow_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_slow_ok);
             jb_patch_here(b, j_call_ok);
             jb_patch_here(b, j_prep_ok);
@@ -20428,66 +20246,66 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             if (fidx >= prog->func_count) { bail_ok = 0; break; }
             VMChunk *callee = &prog->funcs[fidx];
             jb_mov_imm64(b, JR_RAX, (uint64_t)(uintptr_t)callee);
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, jit_state)); jb_u8(b, 2);
-            uint32_t j_tslow0 = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x83, 7, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic)); jb_u8(b, 0);
-            uint32_t j_tslow1 = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
-            jb_mem(b, 0, 0x3B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
-            uint32_t j_tslow2 = jb_jcc_placeholder(b, 0x8F); /* jg */
+            jb_cmp8i_acq(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_state), 2);
+            uint32_t j_tslow0 = jb_jcc(b, JC_NE);
+            jb_cmp32i(b, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic), 0);
+            uint32_t j_tslow1 = jb_jcc(b, JC_NE);
+            jb_ld32(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
+            jb_cmp32_rm(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
+            uint32_t j_tslow2 = jb_jcc(b, JC_G); /* jg */
             uint32_t j_tslow_dz = 0;
             if (prog->dtor_mode) {
-                jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-                jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
-                j_tslow_dz = jb_jcc_placeholder(b, 0x82);
+                jb_ld64(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+                jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
+                j_tslow_dz = jb_jcc(b, JC_B);
             }
 
             int clcnt = callee->local_count + 1;
             int pmax = clcnt;
             if (callee->fixed_param_count >= 0 && callee->fixed_param_count < pmax) pmax = callee->fixed_param_count;
             int zf = argc < pmax ? argc : pmax;
-            jb_mem(b, 1, 0x8B, JR_R9, JR_R12, (int32_t)offsetof(VMFrame, stack_base)); /* base */
+            jb_ld64(b, JR_R9, JR_R12, (int32_t)offsetof(VMFrame, stack_base)); /* base */
             jb_mov_rr(b, JR_R10, JR_R9);
-            jb_alu_ri32(b, 0, JR_R10, clcnt); /* base + lcnt */
-            jb_mem(b, 1, 0x3B, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
-            uint32_t j_tslow3 = jb_jcc_placeholder(b, 0x83); /* jae */
+            jb_add_ri(b, JR_R10, clcnt); /* base + lcnt */
+            jb_cmp64_rm(b, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
+            uint32_t j_tslow3 = jb_jcc(b, JC_AE); /* jae */
 
             /* Poll signals + GC on tail calls while staying inside JIT */
             jb_emit_backedge_poll(b, di);
             jb_mov_imm64(b, JR_RAX, (uint64_t)(uintptr_t)callee);
-            jb_mem(b, 1, 0x8B, JR_R9, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
+            jb_ld64(b, JR_R9, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
             jb_mov_rr(b, JR_R10, JR_R9);
-            jb_alu_ri32(b, 0, JR_R10, clcnt);
+            jb_add_ri(b, JR_R10, clcnt);
 
             /* Copy zf args forward: r8 = r15 - argc (arg_src), forward copy stack[r9+i] = stack[r8+i] */
             jb_mov_rr(b, JR_R8, JR_R15);
-            if (argc > 0) jb_alu_ri32(b, 5, JR_R8, argc);
+            if (argc > 0) jb_sub_ri(b, JR_R8, argc);
             if (zf > 0) {
-                jb_sib8(b, 1, 0x8D, JR_RSI, JR_R14, JR_R8, 0);
-                jb_sib8(b, 1, 0x8D, JR_RDI, JR_R14, JR_R9, 0);
+                jb_leax64(b, JR_RSI, JR_R14, JR_R8, 0);
+                jb_leax64(b, JR_RDI, JR_R14, JR_R9, 0);
                 for (int ai = 0; ai < zf; ai++) {
-                    jb_mem(b, 1, 0x8B, JR_RDX, JR_RSI, ai * 8);
-                    jb_mem(b, 1, 0x89, JR_RDX, JR_RDI, ai * 8);
+                    jb_ld64(b, JR_RDX, JR_RSI, ai * 8);
+                    jb_st64(b, JR_RDX, JR_RDI, ai * 8);
                 }
             }
             for (int zi = zf; zi < clcnt; zi++) {
-                if (zi == zf) { jb_sib8(b, 1, 0x8D, JR_RCX, JR_R14, JR_R9, zf * 8); }
-                jb_mem(b, 1, 0xC7, 0, JR_RCX, (zi - zf) * 8); jb_u32(b, 0);
+                if (zi == zf) { jb_leax64(b, JR_RCX, JR_R14, JR_R9, zf * 8); }
+                jb_st64i(b, JR_RCX, (zi - zf) * 8, 0);
             }
-            jb_mem(b, 1, 0x89, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, chunk));
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
-            jb_mem(b, 1, 0x89, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_R12, (int32_t)offsetof(VMFrame, local_base));
-            jb_mem(b, 1, 0xC7, 0,      JR_R12, (int32_t)offsetof(VMFrame, closure)); jb_u32(b, 0);
-            jb_mem(b, 0, 0xC7, 0,      JR_R12, (int32_t)offsetof(VMFrame, passed_argc)); jb_u32(b, (uint32_t)argc);
-            jb_mem(b, 0, 0x8A, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
-            jb_mem(b, 0, 0x88, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, call_context));
-            jb_mem(b, 0, 0xC6, 0,      JR_RBX, (int32_t)offsetof(VM, pending_call_context)); jb_u8(b, 0);
+            jb_st64(b, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, chunk));
+            jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
+            jb_st64(b, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
+            jb_st64(b, JR_R9,  JR_R12, (int32_t)offsetof(VMFrame, local_base));
+            jb_st64i(b, JR_R12, (int32_t)offsetof(VMFrame, closure), 0);
+            jb_st32i(b, JR_R12, (int32_t)offsetof(VMFrame, passed_argc), argc);
+            jb_ld8(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
+            jb_st8(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, call_context));
+            jb_st8i(b, JR_RBX, (int32_t)offsetof(VM, pending_call_context), 0);
 
-            jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_R9, 0);
+            jb_leax64(b, JR_R13, JR_R14, JR_R9, 0);
             jb_mov_rr(b, JR_R15, JR_R10);
-            jb_pop(b, JR_RBP);
-            jb_mem(b, 1, 0xFF, 4, JR_RAX, (int32_t)offsetof(VMChunk, jit_code)); /* jmp qword [rax+jit_code] */
+            jb_leave(b);
+            jb_jmp_m(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_code)); /* jmp qword [rax+jit_code] */
 
             jb_patch_here(b, j_tslow0); jb_patch_here(b, j_tslow1);
             jb_patch_here(b, j_tslow2); jb_patch_here(b, j_tslow3);
@@ -20496,95 +20314,93 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_tail_call_slow);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             break;
         }
 
         case OP_RETURN: {
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, 0); /* result in rax */
+            jb_sub_ri(b, JR_R15, 1);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, 0); /* result in rax */
             if (ret_fuse_idx == (long)idx) {
                 for (int fi = 0; fi < ret_fuse_n; fi++) jb_patch_here(b, ret_fuse_patch[fi]);
                 ret_fuse_idx = -1; ret_fuse_n = 0;
             }
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
-            jb_mem(b, 0, 0x3B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
-            uint32_t j_slow0 = jb_jcc_placeholder(b, 0x8F); /* jg */
+            jb_ld32(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
+            jb_cmp32_rm(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, global_save_depth));
+            uint32_t j_slow0 = jb_jcc(b, JC_G); /* jg */
             uint32_t j_slow_dz = 0;
             if (prog->dtor_mode) {
                 /* a tracked object may sit in this frame (or is being looked for) */
-                jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-                jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
-                j_slow_dz = jb_jcc_placeholder(b, 0x82); /* jb */
+                jb_ld64(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+                jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, dz_ret_lim));
+                j_slow_dz = jb_jcc(b, JC_B); /* jb */
             }
             /* A try handler matters only if it belongs to this frame
              * (handler.frame_count >= frame_count, as vm_jit_return_slow pops). */
-            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, exc_top)); jb_u8(b, 0);
-            uint32_t j_no_exc = jb_jcc_placeholder(b, 0x8E); /* jle */
-            jb_rex(b, 1, JR_RCX, 0, JR_RBX); jb_u8(b, 0x63); jb_u8(b, 0x8B); jb_u32(b, (uint32_t)offsetof(VM, exc_top)); /* movsxd rcx, [rbx+exc_top] */
-            jb_rr(b, 1, 0x69, JR_RCX, JR_RCX); jb_u32(b, (uint32_t)sizeof(VMExcHandler));
-            jb_mem(b, 1, 0x03, JR_RCX, JR_RBX, (int32_t)offsetof(VM, exc_stack)); /* rcx = &exc_stack[exc_top] */
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RCX, (int32_t)offsetof(VMExcHandler, frame_count) - (int32_t)sizeof(VMExcHandler));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            uint32_t j_slow1 = jb_jcc_placeholder(b, 0x83); /* jae */
+            jb_cmp32i(b, JR_RBX, (int32_t)offsetof(VM, exc_top), 0);
+            uint32_t j_no_exc = jb_jcc(b, JC_LE); /* jle */
+            jb_lds32_far(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, exc_top)); /* movsxd rcx, [rbx+exc_top] */
+            jb_mul_ri(b, JR_RCX, (uint32_t)sizeof(VMExcHandler));
+            jb_add64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, exc_stack)); /* rcx = &exc_stack[exc_top] */
+            jb_ld64(b, JR_RCX, JR_RCX, (int32_t)offsetof(VMExcHandler, frame_count) - (int32_t)sizeof(VMExcHandler));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            uint32_t j_slow1 = jb_jcc(b, JC_AE); /* jae */
             jb_patch_here(b, j_no_exc);
 
-            jb_mem(b, 1, 0xFF, 1, JR_RBX, (int32_t)offsetof(VM, frame_count)); /* dec frame_count */
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_stop_base));
-            uint32_t j_stop = jb_jcc_placeholder(b, 0x84); /* je stop */
+            jb_dec64(b, JR_RBX, (int32_t)offsetof(VM, frame_count)); /* dec frame_count */
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_stop_base));
+            uint32_t j_stop = jb_jcc(b, JC_E); /* je stop */
 
             /* Return to JIT caller frame */
-            jb_mem(b, 1, 0x8B, JR_R15, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, 0);
-            jb_alu_ri32(b, 0, JR_R15, 1);
-            jb_alu_ri32(b, 5, JR_R12, (int32_t)sizeof(VMFrame));
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
-            jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_RCX, 0);
+            jb_ld64(b, JR_R15, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, 0);
+            jb_add_ri(b, JR_R15, 1);
+            jb_sub_ri(b, JR_R12, (int32_t)sizeof(VMFrame));
+            jb_ld64(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, local_base));
+            jb_leax64(b, JR_R13, JR_R14, JR_RCX, 0);
             /* GC check */
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, gc_count));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, gc_threshold));
-            uint32_t j_gc_skip = jb_jcc_placeholder(b, 0x82); /* jb: no GC due */
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, gc_count));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, gc_threshold));
+            uint32_t j_gc_skip = jb_jcc(b, JC_B); /* jb: no GC due */
 
-            jb_mem(b, 1, 0x89, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
+            jb_st64(b, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_call_c(b, (void *)vm_jit_return_gc_only);
-            jb_push(b, JR_RAX);
-            jb_reload_all(b);
-            jb_pop(b, JR_RAX);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3); /* returns VM_JIT_OK (0) or VM_JIT_EXC (2) */
+            jb_reload_keep_rax(b);
+            jb_leave_ret(b); /* returns VM_JIT_OK (0) or VM_JIT_EXC (2) */
 
             jb_patch_here(b, j_gc_skip);
-            jb_u8(b, 0x31); jb_u8(b, 0xC0); /* xor eax, eax */
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_zero_rax(b); /* xor eax, eax */
+            jb_leave_ret(b);
 
             jb_patch_here(b, j_stop);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_RBX, (int32_t)offsetof(VM, jit_ret_val));
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
-            jb_mem(b, 1, 0x89, JR_RCX, JR_RBX, (int32_t)offsetof(VM, stack_top));
-            jb_u8(b, 0x31); jb_u8(b, 0xC0);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_st64(b, JR_RAX, JR_RBX, (int32_t)offsetof(VM, jit_ret_val));
+            jb_ld64(b, JR_RCX, JR_R12, (int32_t)offsetof(VMFrame, stack_base));
+            jb_st64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, stack_top));
+            jb_zero_rax(b);
+            jb_leave_ret(b);
 
             jb_patch_here(b, j_slow0);
             jb_patch_here(b, j_slow1);
             if (prog->dtor_mode) jb_patch_here(b, j_slow_dz);
-            jb_mem(b, 1, 0x89, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
+            jb_st64(b, JR_R15, JR_RBX, (int32_t)offsetof(VM, stack_top));
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_rr(b, JR_RSI, JR_RAX);
             jb_call_c(b, (void *)vm_jit_return_slow);
             /* vm_jit_return_slow returns 1 (stop->0), 0 (continue->0), or 2 (VM_JIT_EXC->2) */
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX); /* test eax, eax */
-            uint32_t j_slow_cont = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RAX, VM_JIT_EXC);
-            uint32_t j_ret_exc = jb_jcc_placeholder(b, 0x84);
-            jb_u8(b, 0x31); jb_u8(b, 0xC0); /* xor eax, eax */
+            jb_tst32(b, JR_RAX); /* test eax, eax */
+            uint32_t j_slow_cont = jb_jcc(b, JC_E);
+            jb_cmp_rc(b, VM_JIT_EXC);
+            uint32_t j_ret_exc = jb_jcc(b, JC_E);
+            jb_zero_rax(b); /* xor eax, eax */
             jb_patch_here(b, j_ret_exc);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
 
             jb_patch_here(b, j_slow_cont);
             jb_reload_all(b);
-            jb_u8(b, 0x31); jb_u8(b, 0xC0); /* xor eax, eax */
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_zero_rax(b); /* xor eax, eax */
+            jb_leave_ret(b);
             break;
         }
 
@@ -20600,140 +20416,136 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
             /* Fast mono-IC native dispatch when self is blessed VMHash matching method_ic[ic_slot][0] */
             jb_mov_rr(b, JR_R9, JR_R15);
-            jb_alu_ri32(b, 5, JR_R9, total); /* arg_base */
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R9, 0); /* self */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08); /* movzx ecx, byte [rax] */
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_HASH);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RAX, (int32_t)offsetof(VMHash, class_id));
-            jb_rr(b, 0, 0x85, JR_RCX, JR_RCX);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x84);
-            jb_mem(b, 0, 0x81, 7, JR_RAX, (int32_t)offsetof(VMHash, class_prog_id)); jb_u32(b, cur_pid);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
+            jb_sub_ri(b, JR_R9, total); /* arg_base */
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R9, 0); /* self */
+            jb_tst(b, JR_RAX);
+            j_mslow[nm++] = jb_jcc(b, JC_E);
+            j_mslow[nm++] = jb_j_tagged(b);
+            jb_ld_objtype(b); /* movzx ecx, byte [rax] */
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_HASH);
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_ld32(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMHash, class_id));
+            jb_tst32(b, JR_RCX);
+            j_mslow[nm++] = jb_jcc(b, JC_E);
+            jb_cmp32w(b, JR_RAX, (int32_t)offsetof(VMHash, class_prog_id), cur_pid);
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
 
-            jb_mem(b, 1, 0x8D, JR_RDX, JR_RBX, ic0_off); /* &method_ic[ic_slot][0] */
+            jb_lea64(b, JR_RDX, JR_RBX, ic0_off); /* &method_ic[ic_slot][0] */
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
-            jb_mem(b, 1, 0x39, JR_RSI, JR_RDX, 0); /* cmp [rdx + ip], rsi */
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x81, 7, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].prog_id) - offsetof(VM, method_ic[0][0]))); jb_u32(b, cur_pid);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x39, JR_RCX, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].class_id) - offsetof(VM, method_ic[0][0])));
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x63, JR_RAX, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].func_idx) - offsetof(VM, method_ic[0][0])));
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, program));
-            jb_mem(b, 1, 0x3B, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, func_count));
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x83); /* jae */
-            jb_rr(b, 1, 0x69, JR_RAX, JR_RAX); jb_u32(b, (uint32_t)sizeof(VMChunk));
-            jb_mem(b, 1, 0x03, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, funcs)); /* rax = callee */
+            jb_cmp64_mr(b, JR_RSI, JR_RDX, 0); /* cmp [rdx + ip], rsi */
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_cmp32w(b, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].prog_id) - offsetof(VM, method_ic[0][0])), cur_pid);
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_cmp32_mr(b, JR_RCX, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].class_id) - offsetof(VM, method_ic[0][0])));
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_lds32(b, JR_RAX, JR_RDX, (int32_t)(offsetof(VM, method_ic[0][0].func_idx) - offsetof(VM, method_ic[0][0])));
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, program));
+            jb_cmp64_rm(b, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, func_count));
+            j_mslow[nm++] = jb_jcc(b, JC_AE); /* jae */
+            jb_mul_ri(b, JR_RAX, (uint32_t)sizeof(VMChunk));
+            jb_add64_rm(b, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, funcs)); /* rax = callee */
 
             uint32_t j_acc_done = 0;
             if (argc == 0) {
                 /* a plain accessor (VMChunk.acc_state): read the slot in C,
                  * no frame; anything unusual takes the step helper */
-                jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, acc_state)); jb_u8(b, 1);
-                uint32_t j_not_acc = jb_jcc_placeholder(b, 0x85);
+                jb_cmp8i(b, JR_RAX, (int32_t)offsetof(VMChunk, acc_state), 1);
+                uint32_t j_not_acc = jb_jcc(b, JC_NE);
                 jb_mov_rr(b, JR_RSI, JR_RAX);
                 jb_mov_rr(b, JR_RDI, JR_RBX);
                 jb_mov_rr(b, JR_RDX, JR_R15);
                 jb_call_c(b, (void *)vm_jit_acc_read);
-                jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-                j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-                j_acc_done = jb_jmp_placeholder(b);
+                jb_tst32(b, JR_RAX);
+                j_mslow[nm++] = jb_jcc(b, JC_NE);
+                j_acc_done = jb_jmp(b);
                 jb_patch_here(b, j_not_acc);
             }
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, jit_state)); jb_u8(b, 2);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x83, 7, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic)); jb_u8(b, 0);
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x83);
+            jb_cmp8i_acq(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_state), 2);
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_cmp32i(b, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic), 0);
+            j_mslow[nm++] = jb_jcc(b, JC_NE);
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
+            j_mslow[nm++] = jb_jcc(b, JC_AE);
 
-            jb_mem(b, 1, 0x63, JR_R8, JR_RAX, (int32_t)offsetof(VMChunk, local_count));
-            jb_alu_ri32(b, 0, JR_R8, 1); /* lcnt */
+            jb_lds32(b, JR_R8, JR_RAX, (int32_t)offsetof(VMChunk, local_count));
+            jb_add_ri(b, JR_R8, 1); /* lcnt */
             jb_mov_rr(b, JR_R10, JR_R9);
-            jb_rr(b, 1, 0x01, JR_R8, JR_R10); /* arg_base + lcnt */
-            jb_mem(b, 1, 0x3B, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
-            j_mslow[nm++] = jb_jcc_placeholder(b, 0x83); /* jae */
+            jb_add_rr(b, JR_R10, JR_R8); /* arg_base + lcnt */
+            jb_cmp64_rm(b, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
+            j_mslow[nm++] = jb_jcc(b, JC_AE); /* jae */
 
             /* Commit frame push and zero [zf .. lcnt) */
             jb_mov_imm64(b, JR_RDX, (uint64_t)(uintptr_t)next_di);
-            jb_mem(b, 1, 0x89, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0xFF, 0, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_st64(b, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
+            jb_inc64(b, JR_RBX, (int32_t)offsetof(VM, frame_count));
             jb_mov_rr(b, JR_RDI, JR_R12);
-            jb_alu_ri32(b, 0, JR_RDI, (int32_t)sizeof(VMFrame));
-            jb_mem(b, 1, 0x89, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
-            jb_mem(b, 1, 0x89, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
-            jb_mem(b, 1, 0xC7, 0,      JR_RDI, (int32_t)offsetof(VMFrame, closure)); jb_u32(b, 0);
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
-            jb_mem(b, 0, 0x89, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
-            jb_mem(b, 0, 0xC7, 0,      JR_RDI, (int32_t)offsetof(VMFrame, passed_argc)); jb_u32(b, (uint32_t)total);
-            jb_mem(b, 0, 0x8A, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
-            jb_mem(b, 0, 0x88, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
-            jb_mem(b, 0, 0xC6, 0,      JR_RBX, (int32_t)offsetof(VM, pending_call_context)); jb_u8(b, 0);
+            jb_add_ri(b, JR_RDI, (int32_t)sizeof(VMFrame));
+            jb_st64(b, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
+            jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
+            jb_st64(b, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
+            jb_st64i(b, JR_RDI, (int32_t)offsetof(VMFrame, closure), 0);
+            jb_ld32(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
+            jb_st32(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
+            jb_st32i(b, JR_RDI, (int32_t)offsetof(VMFrame, passed_argc), total);
+            jb_ld8(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
+            jb_st8(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
+            jb_st8i(b, JR_RBX, (int32_t)offsetof(VM, pending_call_context), 0);
 
-            jb_mem(b, 1, 0x63, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, fixed_param_count));
-            jb_rr(b, 1, 0x85, JR_RCX, JR_RCX);
-            uint32_t j_neg_p = jb_jcc_placeholder(b, 0x88); /* js */
-            jb_rr(b, 1, 0x39, JR_R8, JR_RCX); /* cmp rcx, r8 */
-            uint32_t j_pmax_ok = jb_jcc_placeholder(b, 0x8E); /* jle */
+            jb_lds32(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, fixed_param_count));
+            jb_tst(b, JR_RCX);
+            uint32_t j_neg_p = jb_jcc(b, JC_S); /* js */
+            jb_cmp_rr(b, JR_RCX, JR_R8); /* cmp rcx, r8 */
+            uint32_t j_pmax_ok = jb_jcc(b, JC_LE); /* jle */
             jb_patch_here(b, j_neg_p);
             jb_mov_rr(b, JR_RCX, JR_R8);
             jb_patch_here(b, j_pmax_ok);
-            jb_alu_ri32(b, 7, JR_RCX, total); /* cmp rcx, total */
-            uint32_t j_zf_ok = jb_jcc_placeholder(b, 0x8E); /* jle */
+            jb_cmp_ri(b, JR_RCX, total); /* cmp rcx, total */
+            uint32_t j_zf_ok = jb_jcc(b, JC_LE); /* jle */
             jb_mov_imm32(b, JR_RCX, (uint32_t)total);
             jb_patch_here(b, j_zf_ok);
-            jb_sib8(b, 1, 0x8D, JR_RDX, JR_R14, JR_R9, 0); /* &stack[arg_base] */
+            jb_leax64(b, JR_RDX, JR_R14, JR_R9, 0); /* &stack[arg_base] */
             uint32_t loop_top = (uint32_t)b->len;
-            jb_rr(b, 1, 0x39, JR_R8, JR_RCX); /* cmp rcx, r8 */
-            uint32_t j_zdone = jb_jcc_placeholder(b, 0x8D); /* jge */
-            jb_sib8(b, 1, 0xC7, 0, JR_RDX, JR_RCX, 0); jb_u32(b, 0);
-            jb_alu_ri32(b, 0, JR_RCX, 1);
-            jb_u8(b, 0xE9); jb_u32(b, (uint32_t)(int32_t)(loop_top - (b->len + 4)));
+            jb_cmp_rr(b, JR_RCX, JR_R8); /* cmp rcx, r8 */
+            uint32_t j_zdone = jb_jcc(b, JC_GE); /* jge */
+            jb_stx64_zero(b, JR_RDX, JR_RCX);
+            jb_add_ri(b, JR_RCX, 1);
+            jb_jmp_back(b, loop_top);
             jb_patch_here(b, j_zdone);
 
             jb_mov_rr(b, JR_R12, JR_RDI);
-            jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_R9, 0);
+            jb_leax64(b, JR_R13, JR_R14, JR_R9, 0);
             jb_mov_rr(b, JR_R15, JR_R10);
-            jb_mem(b, 1, 0xFF, 2, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_fast_done = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_call_m(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
+            jb_tst32(b, JR_RAX);
+            uint32_t j_fast_done = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
 
             for (int fi = 0; fi < nm; fi++) jb_patch_here(b, j_mslow[fi]);
             jb_sync_state(b, next_di);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_mov_imm32(b, JR_RDX, (op == OP_FIELD_ACCESS) ? 1 : 0);
-            jb_alu_ri32(b, 5, JR_RSP, 16);
+            jb_sub_ri(b, JR_RSP, 16);
             jb_mov_rr(b, JR_RCX, JR_RSP);
             jb_call_c(b, (void *)vm_jit_mcall_step);
-            jb_mem(b, 1, 0x8B, JR_R8, JR_RSP, 0); /* out_callee */
-            jb_alu_ri32(b, 0, JR_RSP, 16);
-            jb_alu_ri32(b, 7, JR_RAX, 3);
-            uint32_t j_native = jb_jcc_placeholder(b, 0x84);
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_done_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_ld64(b, JR_R8, JR_RSP, 0); /* out_callee */
+            jb_add_ri(b, JR_RSP, 16);
+            jb_cmp_rc(b, 3);
+            uint32_t j_native = jb_jcc(b, JC_E);
+            jb_reload_keep_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_done_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
 
             jb_patch_here(b, j_native);
-            jb_push(b, JR_R8);
-            jb_reload_all(b);
-            jb_pop(b, JR_RAX);
-            jb_mem(b, 1, 0xFF, 2, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_native_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_reload_rax_from_r8(b);
+            jb_call_m(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
+            jb_tst32(b, JR_RAX);
+            uint32_t j_native_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
             jb_patch_here(b, j_native_ok);
             jb_patch_here(b, j_done_ok);
             jb_patch_here(b, j_fast_done);
@@ -20743,41 +20555,36 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_ARRAY_GET: {
             uint32_t afails[8]; int na = 0;
-            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, has_weakrefs)); jb_u8(b, 0);
-            afails[na++] = jb_jcc_placeholder(b, 0x85);
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -16); /* arr */
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8);  /* idx */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            afails[na++] = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            afails[na++] = jb_jcc_placeholder(b, 0x85);
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_ARRAY);
-            afails[na++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x83, 7, JR_RAX, (int32_t)offsetof(VMArray, tied_obj)); jb_u8(b, 0);
-            afails[na++] = jb_jcc_placeholder(b, 0x85);
+            jb_cmp32i(b, JR_RBX, (int32_t)offsetof(VM, has_weakrefs), 0);
+            afails[na++] = jb_jcc(b, JC_NE);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -16); /* arr */
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8);  /* idx */
+            jb_tst(b, JR_RAX);
+            afails[na++] = jb_jcc(b, JC_E);
+            afails[na++] = jb_j_tagged(b);
+            jb_ld_objtype(b);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_ARRAY);
+            afails[na++] = jb_jcc(b, JC_NE);
+            jb_cmp64i(b, JR_RAX, (int32_t)offsetof(VMArray, tied_obj), 0);
+            afails[na++] = jb_jcc(b, JC_NE);
             afails[na++] = jb_j_not_int(b, JR_RDX);
-            jb_shift_ri8(b, 1, 4, JR_RDX, 14);
-            jb_shift_ri8(b, 1, 7, JR_RDX, 14);
-            jb_mem(b, 1, 0x63, JR_RCX, JR_RAX, (int32_t)offsetof(VMArray, size));
-            jb_rr(b, 1, 0x39, JR_RCX, JR_RDX); /* cmp rdx, rcx */
-            afails[na++] = jb_jcc_placeholder(b, 0x83); /* jae (rejects < 0 or >= size) */
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RAX, (int32_t)offsetof(VMArray, items));
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_RCX, JR_RDX, 0); /* items[ii] */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_aok0 = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_aok1 = jb_jcc_placeholder(b, 0x85);
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_STRBUF);
-            uint32_t j_aok2 = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0xC6, 0, JR_RAX, (int32_t)offsetof(VMStrBuf, shared)); jb_u8(b, 1);
+            jb_untag(b, JR_RDX);
+            jb_lds32(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMArray, size));
+            jb_cmp_rr(b, JR_RDX, JR_RCX); /* cmp rdx, rcx */
+            afails[na++] = jb_jcc(b, JC_AE); /* jae (rejects < 0 or >= size) */
+            jb_ld64(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMArray, items));
+            jb_ldx64(b, JR_RAX, JR_RCX, JR_RDX, 0); /* items[ii] */
+            jb_tst(b, JR_RAX);
+            uint32_t j_aok0 = jb_jcc(b, JC_E);
+            uint32_t j_aok1 = jb_j_tagged(b);
+            jb_ld_objtype(b);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_STRBUF);
+            uint32_t j_aok2 = jb_jcc(b, JC_NE);
+            jb_st8i(b, JR_RAX, (int32_t)offsetof(VMStrBuf, shared), 1);
             jb_patch_here(b, j_aok0); jb_patch_here(b, j_aok1); jb_patch_here(b, j_aok2);
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_adone = jb_jmp_placeholder(b);
+            jb_sub_ri(b, JR_R15, 1);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_adone = jb_jmp(b);
 
             for (int fi = 0; fi < na; fi++) jb_patch_here(b, afails[fi]);
             jb_emit_step_helper(b, di, next_di, 1);
@@ -20792,21 +20599,19 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 jb_emit_step_helper(b, di, next_di, 1);
                 break;
             }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_RCX, (int32_t)offsetof(VMHashEntry, value));
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_hok0 = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_hok1 = jb_jcc_placeholder(b, 0x85);
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0x08);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_WEAKREF);
-            hfails[nh++] = jb_jcc_placeholder(b, 0x84);
-            jb_alu_ri32(b, 7, JR_RCX, VM_OBJ_STRBUF);
-            uint32_t j_hok2 = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0xC6, 0, JR_RAX, (int32_t)offsetof(VMStrBuf, shared)); jb_u8(b, 1);
+            jb_ld64(b, JR_RAX, JR_RCX, (int32_t)offsetof(VMHashEntry, value));
+            jb_tst(b, JR_RAX);
+            uint32_t j_hok0 = jb_jcc(b, JC_E);
+            uint32_t j_hok1 = jb_j_tagged(b);
+            jb_ld_objtype(b);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_WEAKREF);
+            hfails[nh++] = jb_jcc(b, JC_E);
+            jb_cmp_ri(b, JR_RCX, VM_OBJ_STRBUF);
+            uint32_t j_hok2 = jb_jcc(b, JC_NE);
+            jb_st8i(b, JR_RAX, (int32_t)offsetof(VMStrBuf, shared), 1);
             jb_patch_here(b, j_hok0); jb_patch_here(b, j_hok1); jb_patch_here(b, j_hok2);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_hdone = jb_jmp_placeholder(b);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_hdone = jb_jmp(b);
 
             for (int fi = 0; fi < nh; fi++) jb_patch_here(b, hfails[fi]);
             jb_emit_step_helper(b, di, next_di, 1);
@@ -20823,10 +20628,10 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 jb_emit_step_helper(b, di, next_di, 1);
                 break;
             }
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8); /* v */
-            jb_mem(b, 1, 0x89, JR_RDX, JR_RCX, (int32_t)offsetof(VMHashEntry, value));
-            jb_alu_ri32(b, 5, JR_R15, 2);
-            uint32_t j_hsdone = jb_jmp_placeholder(b);
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8); /* v */
+            jb_st64(b, JR_RDX, JR_RCX, (int32_t)offsetof(VMHashEntry, value));
+            jb_sub_ri(b, JR_R15, 2);
+            uint32_t j_hsdone = jb_jmp(b);
 
             for (int fi = 0; fi < nh; fi++) jb_patch_here(b, hfails[fi]);
             jb_emit_step_helper(b, di, next_di, 1);
@@ -20835,13 +20640,13 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         }
 
         case OP_THROW: {
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, 0);
-            jb_mem(b, 1, 0x89, JR_RAX, JR_RBX, (int32_t)offsetof(VM, pending_exc));
-            jb_mem(b, 0, 0xC7, 0, JR_RBX, (int32_t)offsetof(VM, has_pending_exc)); jb_u32(b, 1);
+            jb_sub_ri(b, JR_R15, 1);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, 0);
+            jb_st64(b, JR_RAX, JR_RBX, (int32_t)offsetof(VM, pending_exc));
+            jb_st32i(b, JR_RBX, (int32_t)offsetof(VM, has_pending_exc), 1);
             jb_sync_state(b, next_di);
             jb_mov_imm32(b, JR_RAX, VM_JIT_EXC);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             break;
         }
 
@@ -20934,21 +20739,17 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_SPACESHIP: {
             /* two ints inline: (a > b) - (a < b); floats in the helper */
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -16);
-            jb_sib8(b, 1, 0x8B, JR_RDX, JR_R14, JR_R15, -8);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -16);
+            jb_ldx64(b, JR_RDX, JR_R14, JR_R15, -8);
             uint32_t j_notint = jb_j_not_both_int(b, JR_RAX, JR_RDX);
-            jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-            jb_shift_ri8(b, 1, 4, JR_RDX, 14);
-            jb_rr(b, 1, 0x39, JR_RDX, JR_RAX);              /* cmp rax, rdx */
-            jb_u8(b, 0x0F); jb_u8(b, 0x9F); jb_u8(b, 0xC0); /* setg al */
-            jb_u8(b, 0x0F); jb_u8(b, 0x9C); jb_u8(b, 0xC1); /* setl cl */
-            jb_u8(b, 0x28); jb_u8(b, 0xC8);                 /* sub al, cl */
-            jb_u8(b, 0x48); jb_u8(b, 0x0F); jb_u8(b, 0xBE); jb_u8(b, 0xC0); /* movsx rax, al */
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_alu_ri32(b, 5, JR_R15, 1);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_shl_ri(b, JR_RAX, 14);
+            jb_shl_ri(b, JR_RDX, 14);
+            jb_cmp_rr(b, JR_RAX, JR_RDX);              /* cmp rax, rdx */
+            jb_set_cmp3_rax(b);                              /* rax = greater - less */
+            jb_tag_rax(b);
+            jb_sub_ri(b, JR_R15, 1);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_notint);
             jb_emit_op_helper(b, di, next_di, vm_jit_h_spaceship);
             jb_patch_here(b, j_done);
@@ -20960,22 +20761,18 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_ARRAY_SIZE: {
             /* untied array: its size; everything else (hashes, tied) in the helper */
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            uint32_t j_s0 = jb_jcc_placeholder(b, 0x85);    /* not a pointer */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_s1 = jb_jcc_placeholder(b, 0x84);    /* undef */
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type)); jb_u8(b, (uint8_t)VM_OBJ_ARRAY);
-            uint32_t j_s2 = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x83, 7, JR_RAX, (int32_t)offsetof(VMArray, tied_obj)); jb_u8(b, 0);
-            uint32_t j_s3 = jb_jcc_placeholder(b, 0x85);    /* tied */
-            jb_rex(b, 1, JR_RAX, 0, JR_RAX); jb_u8(b, 0x63);  /* movsxd rax, dword [rax+size] */
-            jb_u8(b, 0x80); jb_u32(b, (uint32_t)offsetof(VMArray, size));
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_s0 = jb_j_tagged(b);    /* not a pointer */
+            jb_tst(b, JR_RAX);
+            uint32_t j_s1 = jb_jcc(b, JC_E);    /* undef */
+            jb_cmp8i(b, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type), VM_OBJ_ARRAY);
+            uint32_t j_s2 = jb_jcc(b, JC_NE);
+            jb_cmp64i(b, JR_RAX, (int32_t)offsetof(VMArray, tied_obj), 0);
+            uint32_t j_s3 = jb_jcc(b, JC_NE);    /* tied */
+            jb_lds32_far(b, JR_RAX, JR_RAX, (int32_t)offsetof(VMArray, size));
+            jb_tag_rax(b);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_s0); jb_patch_here(b, j_s1); jb_patch_here(b, j_s2); jb_patch_here(b, j_s3);
             jb_emit_step_helper(b, di, next_di, 0);
             jb_patch_here(b, j_done);
@@ -20983,15 +20780,14 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         }
 
         case OP_NOT: {
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8);
             uint32_t j_s0 = jb_j_not_int(b, JR_RAX);
             jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x39, JR_RDX, JR_RAX);              /* cmp rax, TAG|0 */
-            jb_u8(b, 0x0F); jb_u8(b, 0x94); jb_u8(b, 0xC0); /* sete al */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0); /* movzx eax, al */
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_cmp_rr(b, JR_RAX, JR_RDX);              /* cmp rax, TAG|0 */
+            jb_setcc_rax(b, JC_E);
+            jb_or_rr(b, JR_RAX, JR_RDX);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_s0);
             jb_emit_step_helper(b, di, next_di, 0);
             jb_patch_here(b, j_done);
@@ -21000,27 +20796,25 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_MOD: {
             /* int % positive int inline (Perl sign rule); else the helper */
-            jb_sib8(b, 1, 0x8B, JR_RCX, JR_R14, JR_R15, -8);  /* rcx = divisor */
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -16); /* rax = dividend */
+            jb_ldx64(b, JR_RCX, JR_R14, JR_R15, -8);  /* rcx = divisor */
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -16); /* rax = dividend */
             jb_mov_rr(b, JR_RDX, JR_RCX);
             uint32_t j_s0 = jb_j_not_both_int(b, JR_RAX, JR_RDX); /* clobbers rcx */
             jb_mov_rr(b, JR_RCX, JR_RDX);
-            jb_shift_ri8(b, 1, 4, JR_RAX, 14); jb_shift_ri8(b, 1, 7, JR_RAX, 14);
-            jb_shift_ri8(b, 1, 4, JR_RCX, 14); jb_shift_ri8(b, 1, 7, JR_RCX, 14);
-            jb_rr(b, 1, 0x85, JR_RCX, JR_RCX);
-            uint32_t j_s1 = jb_jcc_placeholder(b, 0x8E);    /* jle: divisor <= 0 */
-            jb_u8(b, 0x48); jb_u8(b, 0x99);                 /* cqo */
-            jb_rr(b, 1, 0xF7, 7, JR_RCX);                   /* idiv rcx */
-            jb_rr(b, 1, 0x85, JR_RDX, JR_RDX);
-            uint32_t j_nonneg = jb_jcc_placeholder(b, 0x89);
-            jb_rr(b, 1, 0x01, JR_RCX, JR_RDX);              /* add rdx, rcx */
+            jb_untag(b, JR_RAX);
+            jb_untag(b, JR_RCX);
+            jb_tst(b, JR_RCX);
+            uint32_t j_s1 = jb_jcc(b, JC_LE);    /* jle: divisor <= 0 */
+            jb_rem_rdx(b);                                  /* rdx = rax % rcx */
+            jb_tst(b, JR_RDX);
+            uint32_t j_nonneg = jb_jcc(b, JC_NS);
+            jb_add_rr(b, JR_RDX, JR_RCX);              /* add rdx, rcx */
             jb_patch_here(b, j_nonneg);
             jb_mov_rr(b, JR_RAX, JR_RDX);
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_alu_ri32(b, 5, JR_R15, 1);                   /* pop the divisor */
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_tag_rax(b);
+            jb_sub_ri(b, JR_R15, 1);                   /* pop the divisor */
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_s0); jb_patch_here(b, j_s1);
             jb_emit_step_helper(b, di, next_di, 0);
             jb_patch_here(b, j_done);
@@ -21034,22 +20828,19 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             int32_t mimm = di->imm.i32.i0;
             if (slot > (uint16_t)max_loc) { bail_ok = 0; break; }
             if (mimm <= 0) { jb_emit_step_helper(b, di, next_di, 0); break; }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R13, (int32_t)slot * 8);
+            jb_ld64(b, JR_RAX, JR_R13, (int32_t)slot * 8);
             uint32_t j_notint = jb_j_not_int(b, JR_RAX);
-            jb_shift_ri8(b, 1, 4, JR_RAX, 14);
-            jb_shift_ri8(b, 1, 7, JR_RAX, 14);
+            jb_untag(b, JR_RAX);
             jb_mov_imm32(b, JR_RCX, (uint32_t)mimm);
-            jb_u8(b, 0x48); jb_u8(b, 0x99);                 /* cqo */
-            jb_rr(b, 1, 0xF7, 7, JR_RCX);                   /* idiv rcx */
-            jb_rr(b, 1, 0x85, JR_RDX, JR_RDX);              /* test rdx, rdx */
-            uint32_t j_nonneg = jb_jcc_placeholder(b, 0x89); /* jns */
-            jb_alu_ri32(b, 0, JR_RDX, mimm);                /* add rdx, imm */
+            jb_rem_rdx(b);                                  /* rdx = rax % rcx */
+            jb_tst(b, JR_RDX);              /* test rdx, rdx */
+            uint32_t j_nonneg = jb_jcc(b, JC_NS); /* jns */
+            jb_add_ri(b, JR_RDX, mimm);                /* add rdx, imm */
             jb_patch_here(b, j_nonneg);
             jb_mov_rr(b, JR_RAX, JR_RDX);
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);              /* or rax, rdx */
+            jb_tag_rax(b);
             jb_sp_push_rax(b);
-            uint32_t j_done = jb_jmp_placeholder(b);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_notint);
             jb_emit_step_helper(b, di, next_di, 0);
             jb_patch_here(b, j_done);
@@ -21058,16 +20849,14 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
 
         case OP_DEFINED: {
             /* weak refs (vm->has_weakrefs) go through the step helper */
-            jb_mem(b, 0, 0x83, 7, JR_RBX, (int32_t)offsetof(VM, has_weakrefs)); jb_u8(b, 0);
-            uint32_t j_slow = jb_jcc_placeholder(b, 0x85);
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8); /* rax = top */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            jb_u8(b, 0x0F); jb_u8(b, 0x95); jb_u8(b, 0xC0); /* setne al */
-            jb_u8(b, 0x0F); jb_u8(b, 0xB6); jb_u8(b, 0xC0); /* movzx eax, al */
-            jb_mov_imm64(b, JR_RDX, VM_TAG_INT_BASE);
-            jb_rr(b, 1, 0x09, JR_RDX, JR_RAX);
-            jb_sib8(b, 1, 0x89, JR_RAX, JR_R14, JR_R15, -8); /* top = defined */
-            uint32_t j_done = jb_jmp_placeholder(b);
+            jb_cmp32i(b, JR_RBX, (int32_t)offsetof(VM, has_weakrefs), 0);
+            uint32_t j_slow = jb_jcc(b, JC_NE);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8); /* rax = top */
+            jb_tst(b, JR_RAX);
+            jb_setcc_rax(b, JC_NE);
+            jb_tag_rax(b);
+            jb_stx64(b, JR_RAX, JR_R14, JR_R15, -8); /* top = defined */
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_slow);
             jb_emit_step_helper(b, di, next_di, 0);
             jb_patch_here(b, j_done);
@@ -21087,34 +20876,32 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
                 jb_emit_step_helper(b, di, next_di, 0);
                 break;
             }
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, closure));
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_s0 = jb_jcc_placeholder(b, 0x84);
-            jb_mem(b, 0, 0x81, 7, JR_RAX, (int32_t)offsetof(VMClosure, capture_count)); jb_u32(b, (uint32_t)cidx);
-            uint32_t j_s1 = jb_jcc_placeholder(b, 0x8E);    /* jle: count <= idx */
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_RAX, (int32_t)offsetof(VMClosure, captures));
-            jb_mem(b, 1, 0x8D, JR_RDX, JR_RAX, (int32_t)cidx * 8); /* rdx = &captures[idx] */
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_RDX, 0);          /* rax = capture */
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);              /* shr rcx, 50: 0 for pointers/undef */
-            uint32_t j_notptr = jb_jcc_placeholder(b, 0x85);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_s2 = jb_jcc_placeholder(b, 0x84);    /* undef capture */
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type)); jb_u8(b, (uint8_t)VM_OBJ_CELL);
-            uint32_t j_s3 = jb_jcc_placeholder(b, 0x85);    /* other pointer */
-            jb_mem(b, 1, 0x8D, JR_RDX, JR_RAX, (int32_t)offsetof(VMCell, val)); /* rdx = &cell->val */
-            jb_mem(b, 1, 0x8B, JR_RAX, JR_RDX, 0);
+            jb_ld64(b, JR_RAX, JR_R12, (int32_t)offsetof(VMFrame, closure));
+            jb_tst(b, JR_RAX);
+            uint32_t j_s0 = jb_jcc(b, JC_E);
+            jb_cmp32w(b, JR_RAX, (int32_t)offsetof(VMClosure, capture_count), cidx);
+            uint32_t j_s1 = jb_jcc(b, JC_LE);    /* jle: count <= idx */
+            jb_ld64(b, JR_RAX, JR_RAX, (int32_t)offsetof(VMClosure, captures));
+            jb_lea64(b, JR_RDX, JR_RAX, (int32_t)cidx * 8); /* rdx = &captures[idx] */
+            jb_ld64(b, JR_RAX, JR_RDX, 0);          /* rax = capture */
+            uint32_t j_notptr = jb_j_tagged(b);
+            jb_tst(b, JR_RAX);
+            uint32_t j_s2 = jb_jcc(b, JC_E);    /* undef capture */
+            jb_cmp8i(b, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type), VM_OBJ_CELL);
+            uint32_t j_s3 = jb_jcc(b, JC_NE);    /* other pointer */
+            jb_lea64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMCell, val)); /* rdx = &cell->val */
+            jb_ld64(b, JR_RAX, JR_RDX, 0);
             jb_patch_here(b, j_notptr);
             /* rax: the value now in the slot at [rdx]; must be an integer */
             uint32_t j_s4 = jb_j_not_int(b, JR_RAX);
             if (op == OP_LOAD_CAPTURE) {
                 jb_sp_push_rax(b);
             } else {
-                jb_alu_ri32(b, 5, JR_R15, 1);               /* pop the new value */
-                jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, 0);
-                jb_mem(b, 1, 0x89, JR_RAX, JR_RDX, 0);
+                jb_sub_ri(b, JR_R15, 1);               /* pop the new value */
+                jb_ldx64(b, JR_RAX, JR_R14, JR_R15, 0);
+                jb_st64(b, JR_RAX, JR_RDX, 0);
             }
-            uint32_t j_done = jb_jmp_placeholder(b);
+            uint32_t j_done = jb_jmp(b);
             jb_patch_here(b, j_s0); jb_patch_here(b, j_s1); jb_patch_here(b, j_s2);
             jb_patch_here(b, j_s3); jb_patch_here(b, j_s4);
             jb_emit_step_helper(b, di, next_di, 0);
@@ -21128,102 +20915,100 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             int argc = di->flags;
             uint32_t j_cslow[16];
             int ncs = 0;
-            jb_sib8(b, 1, 0x8B, JR_RAX, JR_R14, JR_R15, -8); /* closure value */
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x84);
-            jb_mov_rr(b, JR_RCX, JR_RAX);
-            jb_shift_ri8(b, 1, 5, JR_RCX, 50);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type)); jb_u8(b, VM_OBJ_CLOSURE);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x83, 7, JR_RAX, (int32_t)offsetof(VMClosure, has_bound_arg)); jb_u8(b, 0);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
+            jb_ldx64(b, JR_RAX, JR_R14, JR_R15, -8); /* closure value */
+            jb_tst(b, JR_RAX);
+            j_cslow[ncs++] = jb_jcc(b, JC_E);
+            j_cslow[ncs++] = jb_j_tagged(b);
+            jb_cmp8i(b, JR_RAX, (int32_t)offsetof(VMObjHeader, obj_type), VM_OBJ_CLOSURE);
+            j_cslow[ncs++] = jb_jcc(b, JC_NE);
+            jb_cmp32i(b, JR_RAX, (int32_t)offsetof(VMClosure, has_bound_arg), 0);
+            j_cslow[ncs++] = jb_jcc(b, JC_NE);
             jb_mov_rr(b, JR_R11, JR_RAX); /* r11 = closure */
-            jb_mem(b, 1, 0x63, JR_RAX, JR_R11, (int32_t)offsetof(VMClosure, func_idx));
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, program));
-            jb_mem(b, 1, 0x3B, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, func_count));
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x83); /* jae */
-            jb_rr(b, 1, 0x69, JR_RAX, JR_RAX); jb_u32(b, (uint32_t)sizeof(VMChunk));
-            jb_mem(b, 1, 0x03, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, funcs)); /* rax = callee */
-            jb_mem(b, 0, 0x80, 7, JR_RAX, (int32_t)offsetof(VMChunk, jit_state)); jb_u8(b, 2);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 0, 0x83, 7, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic)); jb_u8(b, 0);
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, code_len));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code_len_src));
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x85);
-            jb_mem(b, 1, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            jb_mem(b, 1, 0x3B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x83);
+            jb_lds32(b, JR_RAX, JR_R11, (int32_t)offsetof(VMClosure, func_idx));
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, program));
+            jb_cmp64_rm(b, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, func_count));
+            j_cslow[ncs++] = jb_jcc(b, JC_AE); /* jae */
+            jb_mul_ri(b, JR_RAX, (uint32_t)sizeof(VMChunk));
+            jb_add64_rm(b, JR_RAX, JR_RCX, (int32_t)offsetof(VMProgram, funcs)); /* rax = callee */
+            jb_cmp8i_acq(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_state), 2);
+            j_cslow[ncs++] = jb_jcc(b, JC_NE);
+            jb_cmp32i(b, JR_RAX, (int32_t)offsetof(VMChunk, has_variadic), 0);
+            j_cslow[ncs++] = jb_jcc(b, JC_NE);
+            jb_ld64(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, code_len));
+            jb_cmp64_rm(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code_len_src));
+            j_cslow[ncs++] = jb_jcc(b, JC_NE);
+            jb_ld64(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_cmp64_rm(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, jit_frame_limit));
+            j_cslow[ncs++] = jb_jcc(b, JC_AE);
 
             jb_mov_rr(b, JR_R9, JR_R15);
-            jb_alu_ri32(b, 5, JR_R9, argc + 1); /* arg_base */
-            jb_mem(b, 1, 0x63, JR_R8, JR_RAX, (int32_t)offsetof(VMChunk, local_count));
-            jb_alu_ri32(b, 0, JR_R8, 1); /* lcnt */
+            jb_sub_ri(b, JR_R9, argc + 1); /* arg_base */
+            jb_lds32(b, JR_R8, JR_RAX, (int32_t)offsetof(VMChunk, local_count));
+            jb_add_ri(b, JR_R8, 1); /* lcnt */
             jb_mov_rr(b, JR_R10, JR_R9);
-            jb_rr(b, 1, 0x01, JR_R8, JR_R10); /* arg_base + lcnt */
-            jb_mem(b, 1, 0x3B, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
-            j_cslow[ncs++] = jb_jcc_placeholder(b, 0x83); /* jae */
+            jb_add_rr(b, JR_R10, JR_R8); /* arg_base + lcnt */
+            jb_cmp64_rm(b, JR_R10, JR_RBX, (int32_t)offsetof(VM, stack_cap));
+            j_cslow[ncs++] = jb_jcc(b, JC_AE); /* jae */
 
             jb_mov_imm64(b, JR_RDX, (uint64_t)(uintptr_t)next_di);
-            jb_mem(b, 1, 0x89, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0xFF, 0, JR_RBX, (int32_t)offsetof(VM, frame_count));
-            jb_mem(b, 1, 0x8D, JR_RDI, JR_R12, (int32_t)sizeof(VMFrame));
-            jb_mem(b, 1, 0x89, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
-            jb_mem(b, 1, 0x8B, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
-            jb_mem(b, 1, 0x89, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
-            jb_mem(b, 1, 0x89, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
-            jb_mem(b, 1, 0x89, JR_R11, JR_RDI, (int32_t)offsetof(VMFrame, closure)); /* keeps it alive for the GC */
-            jb_mem(b, 0, 0x8B, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
-            jb_mem(b, 0, 0x89, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
-            jb_mem(b, 0, 0xC7, 0,      JR_RDI, (int32_t)offsetof(VMFrame, passed_argc)); jb_u32(b, (uint32_t)argc);
-            jb_mem(b, 0, 0x8A, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
-            jb_mem(b, 0, 0x88, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
-            jb_mem(b, 0, 0xC6, 0,      JR_RBX, (int32_t)offsetof(VM, pending_call_context)); jb_u8(b, 0);
+            jb_st64(b, JR_RDX, JR_R12, (int32_t)offsetof(VMFrame, ip));
+            jb_inc64(b, JR_RBX, (int32_t)offsetof(VM, frame_count));
+            jb_lea64(b, JR_RDI, JR_R12, (int32_t)sizeof(VMFrame));
+            jb_st64(b, JR_RAX, JR_RDI, (int32_t)offsetof(VMFrame, chunk));
+            jb_ld64(b, JR_RDX, JR_RAX, (int32_t)offsetof(VMChunk, dt_code));
+            jb_st64(b, JR_RDX, JR_RDI, (int32_t)offsetof(VMFrame, ip));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, stack_base));
+            jb_st64(b, JR_R9,  JR_RDI, (int32_t)offsetof(VMFrame, local_base));
+            jb_st64(b, JR_R11, JR_RDI, (int32_t)offsetof(VMFrame, closure)); /* keeps it alive for the GC */
+            jb_ld32(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, global_save_count));
+            jb_st32(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, global_save_depth));
+            jb_st32i(b, JR_RDI, (int32_t)offsetof(VMFrame, passed_argc), argc);
+            jb_ld8(b, JR_RCX, JR_RBX, (int32_t)offsetof(VM, pending_call_context));
+            jb_st8(b, JR_RCX, JR_RDI, (int32_t)offsetof(VMFrame, call_context));
+            jb_st8i(b, JR_RBX, (int32_t)offsetof(VM, pending_call_context), 0);
 
             /* zero locals [zf, lcnt), zf = min(argc, lcnt, fixed_param_count if >= 0) */
-            jb_mem(b, 1, 0x63, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, fixed_param_count));
-            jb_rr(b, 1, 0x85, JR_RCX, JR_RCX);
-            uint32_t j_neg_p = jb_jcc_placeholder(b, 0x88); /* js */
-            jb_rr(b, 1, 0x39, JR_R8, JR_RCX); /* cmp rcx, r8 */
-            uint32_t j_pmax_ok = jb_jcc_placeholder(b, 0x8E); /* jle */
+            jb_lds32(b, JR_RCX, JR_RAX, (int32_t)offsetof(VMChunk, fixed_param_count));
+            jb_tst(b, JR_RCX);
+            uint32_t j_neg_p = jb_jcc(b, JC_S); /* js */
+            jb_cmp_rr(b, JR_RCX, JR_R8); /* cmp rcx, r8 */
+            uint32_t j_pmax_ok = jb_jcc(b, JC_LE); /* jle */
             jb_patch_here(b, j_neg_p);
             jb_mov_rr(b, JR_RCX, JR_R8);
             jb_patch_here(b, j_pmax_ok);
-            jb_alu_ri32(b, 7, JR_RCX, argc);
-            uint32_t j_zf_ok = jb_jcc_placeholder(b, 0x8E); /* jle */
+            jb_cmp_ri(b, JR_RCX, argc);
+            uint32_t j_zf_ok = jb_jcc(b, JC_LE); /* jle */
             jb_mov_imm32(b, JR_RCX, (uint32_t)argc);
             jb_patch_here(b, j_zf_ok);
-            jb_sib8(b, 1, 0x8D, JR_RDX, JR_R14, JR_R9, 0); /* &stack[arg_base] */
+            jb_leax64(b, JR_RDX, JR_R14, JR_R9, 0); /* &stack[arg_base] */
             uint32_t loop_top = (uint32_t)b->len;
-            jb_rr(b, 1, 0x39, JR_R8, JR_RCX); /* cmp rcx, r8 */
-            uint32_t j_zdone = jb_jcc_placeholder(b, 0x8D); /* jge */
-            jb_sib8(b, 1, 0xC7, 0, JR_RDX, JR_RCX, 0); jb_u32(b, 0);
-            jb_alu_ri32(b, 0, JR_RCX, 1);
-            jb_u8(b, 0xE9); jb_u32(b, (uint32_t)(int32_t)(loop_top - (b->len + 4)));
+            jb_cmp_rr(b, JR_RCX, JR_R8); /* cmp rcx, r8 */
+            uint32_t j_zdone = jb_jcc(b, JC_GE); /* jge */
+            jb_stx64_zero(b, JR_RDX, JR_RCX);
+            jb_add_ri(b, JR_RCX, 1);
+            jb_jmp_back(b, loop_top);
             jb_patch_here(b, j_zdone);
 
             jb_mov_rr(b, JR_R12, JR_RDI);
-            jb_sib8(b, 1, 0x8D, JR_R13, JR_R14, JR_R9, 0);
+            jb_leax64(b, JR_R13, JR_R14, JR_R9, 0);
             jb_mov_rr(b, JR_R15, JR_R10);
-            jb_mem(b, 1, 0xFF, 2, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_cfast_done = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+            jb_call_m(b, JR_RAX, (int32_t)offsetof(VMChunk, jit_code));
+            jb_tst32(b, JR_RAX);
+            uint32_t j_cfast_done = jb_jcc(b, JC_E);
+            jb_leave_ret(b);
 
             for (int fi = 0; fi < ncs; fi++) jb_patch_here(b, j_cslow[fi]);
             jb_sync_state(b, next_di);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
             jb_call_c(b, (void *)vm_jit_closure_prep);
-            jb_rr(b, 1, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_cl_slow = jb_jcc_placeholder(b, 0x84); /* jz slow */
-            jb_push(b, JR_RAX); jb_reload_all(b); jb_pop(b, JR_RAX);
-            jb_u8(b, 0xFF); jb_u8(b, 0xD0);                 /* call rax */
-            jb_rr(b, 0, 0x85, JR_RAX, JR_RAX);
-            uint32_t j_cl_ok = jb_jcc_placeholder(b, 0x84);
-            jb_pop(b, JR_RBP); jb_u8(b, 0xC3);              /* propagate INTERP/EXC */
+            jb_tst(b, JR_RAX);
+            uint32_t j_cl_slow = jb_jcc(b, JC_E); /* jz slow */
+            jb_reload_keep_rax(b);
+            jb_call_rax(b);
+            jb_tst32(b, JR_RAX);
+            uint32_t j_cl_ok = jb_jcc(b, JC_E);
+            jb_leave_ret(b);              /* propagate INTERP/EXC */
             jb_patch_here(b, j_cl_slow);
             jb_mov_rr(b, JR_RDI, JR_RBX);
             jb_mov_imm64(b, JR_RSI, (uint64_t)(uintptr_t)di);
@@ -21238,8 +21023,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
             /* Clean bailout to direct-threaded C interpreter at this exact instruction */
             jb_sync_state(b, di);
             jb_mov_imm32(b, JR_RAX, VM_JIT_INTERP);
-            jb_pop(b, JR_RBP);
-            jb_u8(b, 0xC3);
+            jb_leave_ret(b);
             break;
         }
         if (!bail_ok || b->oom) break;
@@ -21251,15 +21035,21 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         /* Trailing safety return */
         jb_sync_state(b, &c->dt_code[c->dt_len]);
         jb_mov_imm32(b, JR_RAX, VM_JIT_INTERP);
-        jb_pop(b, JR_RBP); jb_u8(b, 0xC3);
+        jb_leave_ret(b);
 
         for (size_t pi = 0; pi < b->patch_count; pi++) {
             uint16_t tidx = b->patches[pi].target_idx;
             if (tidx >= c->dt_len) { bail_ok = 0; break; }
             uint32_t poff = b->patches[pi].patch_off;
-            int32_t rel = (int32_t)b->offs[tidx] - (int32_t)(poff + 4);
-            memcpy(b->buf + poff, &rel, 4);
+            jb_patch_to(b, poff, b->offs[tidx]);
         }
+    }
+
+    if (b->need_far && !b->far && bail_ok && !b->oom) {
+        free(b->buf); free(b->offs); free(b->patches);
+        memset(b, 0, sizeof(*b));
+        b->far = 1;
+        goto L_again;
     }
 
     if (bail_ok && !b->oom && b->len > 0) {
@@ -21267,6 +21057,7 @@ static void vm_jit_compile_chunk_locked(VMProgram *prog, VMChunk *c) {
         void *mem = mmap(NULL, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem != MAP_FAILED) {
             memcpy(mem, b->buf, b->len);
+            __builtin___clear_cache((char *)mem, (char *)mem + b->len);
             if (mprotect(mem, alloc_sz, PROT_READ | PROT_EXEC) == 0) {
                 c->jit_size = alloc_sz;
                 c->jit_offs = b->offs;
@@ -21297,7 +21088,7 @@ static __attribute__((noinline)) void vm_jit_try_compile(VMProgram *prog, VMChun
     }
     if (prog) pthread_mutex_unlock(&prog->class_mutex);
 }
-#endif /* VM_JIT_X64 */
+#endif /* VM_JIT */
 
 VMValue vm_execute_call(VM *vm, int func_idx, VMValue *cargs, int cargc) {
     /* DESTROY, a tie handler, ... written without a parameter list takes
@@ -21313,7 +21104,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
  * frame and run the JIT code directly; vm_execute_call_full (the whole
  * interpreter) takes over only if that code bails out or throws. */
 static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc) {
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
     VMChunk *chunk = &vm->program->funcs[func_idx];
     uint8_t *jc;
     VMJitTrampolineFn tramp;
@@ -21761,7 +21552,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
             DT(OP_BIT_AND_ADD_I32);
             DT(OP_TAIL_CALL);
             #undef DT
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
             __atomic_store_n(&g_vm_dt_table, dispatch_table, __ATOMIC_RELEASE);
 #endif
             __atomic_store_n(&dt_init, 1, __ATOMIC_RELEASE);
@@ -21862,7 +21653,7 @@ L_resume_frame_ready:;
      * own check (OP_JMP has the same test written out). */
     #define VM_LOOP_SAFEPOINT(sync_ip) do { \
         VM_WORKER_SAFEPOINT(sync_ip); \
-        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) { \
+        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) { \
             frame->ip = (sync_ip); vm->stack_top = sp; \
             vm_gc_collect(vm); \
             stack = vm->stack; RELOAD(); \
@@ -21905,7 +21696,7 @@ L_resume_frame_ready:;
     VMValue clcall_val = VM_UNDEF_VAL;
     int clcall_argc = 0;
 
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
     #define VM_JIT_HANDLE_RC(_rc, _is_entry) do { \
         if ((_rc) == VM_JIT_OK) { \
             if (vm->frame_count == vm->exec_base) { \
@@ -21977,7 +21768,7 @@ L_resume_frame_ready:;
     #define CASE(op) case op
 #endif
 
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
     /* the frame is complete here (variadic arguments already packed), so
      * any compiled function, closure or variadic, can start in its JIT code */
     if (resume_rc >= 0) {
@@ -23164,7 +22955,7 @@ L_resume_frame_ready:;
         VMInsn *target = chunk->dt_code + off;
         if (target <= ip) {
             VM_WORKER_SAFEPOINT(target);
-            if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) {
+            if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
                 frame->ip = target;
                 vm->stack_top = sp;
                 vm_gc_collect(vm);
@@ -23405,7 +23196,7 @@ L_resume_frame_ready:;
             stack = vm->stack; RELOAD();
             if (__th) goto L_vm_throw_exc;
         }
-        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) {
+        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
             frame->ip = ip; vm->stack_top = sp;
             vm_gc_collect(vm);
             stack = vm->stack; RELOAD();
@@ -23455,7 +23246,7 @@ L_resume_frame_ready:;
             VM_CHECK_EXC();
         }
         VM_WORKER_SAFEPOINT(ip);
-        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && vm->exec_base == 0 && vm->gc_pause == 0, 0)) {
+        if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
             frame->ip = ip;
             vm->stack_top = sp;
             vm_gc_collect(vm);
@@ -27851,7 +27642,7 @@ L_resume_frame_ready:;
         }
         if (glk) pthread_mutex_unlock(glk);
         if (has_tmp) vm_temp_free(&key_tmp);
-        if (did_weaken && vm->exec_base == 0 && vm->gc_pause == 0) {
+        if (did_weaken && VM_GC_MAY_RUN(vm)) {
             frame->ip = ip;
             vm->stack_top = sp;
             size_t saved_top = vm->stack_top;
@@ -28113,7 +27904,7 @@ L_resume_frame_ready:;
     #undef CASE
     #undef VM_EXEC_RETURN
     #undef VM_TRY_BIN_OV
-#ifdef VM_JIT_X64
+#ifdef VM_JIT
     #undef VM_JIT_HANDLE_RC
 #endif
     #undef VM_TRY_JIT_OSR

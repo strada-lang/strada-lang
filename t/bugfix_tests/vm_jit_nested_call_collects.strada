@@ -1,0 +1,18 @@
+# EXPECT: 600087 small
+# VM: a function whose first call came from compiled code ran without garbage
+# collection until it returned (this one needed over 200 MB).
+func work($n) {
+    my $s = 0;
+    for (my $i = 0; $i < $n; $i++) { my $r = {"a" => $i, "b" => [1, 2]}; $s += $r->{"a"} % 3; }
+    return $s;
+}
+func main() int {
+    my $t = 0;
+    for (my $i = 0; $i < 15; $i++) { $t += $i == 12 ? work(600000) : $i; }
+    my $kb = 0;
+    if (-e "/proc/self/status") {
+        foreach my $l (split("\n", core::slurp("/proc/self/status"))) { if ($l =~ /VmHWM:\s+(\d+)/) { $kb = $1; } }
+    }
+    say($t - 6 . " " . ($kb > 100000 ? "large" : "small"));
+    return 0;
+}

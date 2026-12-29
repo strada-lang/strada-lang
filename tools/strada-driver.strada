@@ -1281,7 +1281,7 @@ func obj_needs_rebuild(str $obj, array @deps) int {
 
 func ensure_vm_objects() void {
     my array @vm_flags = ("-fPIC", "-Wno-unused-function", "-I" . $INTERP_DIR);
-    my array @vm_deps = ($VM_SRC, $INTERP_DIR . "/vm.h", $INTERP_DIR . "/vm_generic_builtins.inc", $RUNTIME_DIR . "/strada_runtime.h");
+    my array @vm_deps = ($VM_SRC, $INTERP_DIR . "/vm.h", $INTERP_DIR . "/vm_generic_builtins.inc", $INTERP_DIR . "/vm_jit_x64.inc", $INTERP_DIR . "/vm_jit_arm64.inc", $RUNTIME_DIR . "/strada_runtime.h");
     if (obj_needs_rebuild($VM_OBJ, @vm_deps) == 1) {
         compile_c_obj_atomic($VM_SRC, $VM_OBJ, "VM runtime", 0, @vm_flags);
     }

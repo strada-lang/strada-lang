@@ -1,0 +1,35 @@
+# EXPECT: V(-5) 10 ZF2=9 ZS2
+# Functions called often enough for the VM to compile them: -$obj with only
+# "-" overloaded was the number of its text, $tied[-1] skipped FETCHSIZE, and
+# an object only a weak reference named could still look alive.
+package V;
+func new($n) { my %h = ("n" => $n); return bless(\%h, "V"); }
+func sub_($a, $b, $r) { my $x = ref($a) ? $a->{"n"} : $a; my $y = ref($b) ? $b->{"n"} : $b; if ($r) { my $t = $x; $x = $y; $y = $t; } return V::new($x - $y); }
+func str_($s) { return "V(" . $s->{"n"} . ")"; }
+use overload "-" => "sub_", '""' => "str_";
+package TA;
+our $log = "";
+func TIEARRAY($c) { return bless({ "a" => [1, 2, 9] }, "TA"); }
+func FETCH($s, $i) { $log .= "F" . $i; return $s->{"a"}->[$i]; }
+func STORE($s, $i, $v) { $log .= "S" . $i; $s->{"a"}->[$i] = $v; }
+func FETCHSIZE($s) { $log .= "Z"; return scalar(@{$s->{"a"}}); }
+package main;
+func neg($v) { my $r = -$v; return "" . $r; }
+func last_($r) { return $r->[-1]; }
+func put($r, $v) { $r->[-1] = $v; return 1; }
+func wk() {
+    my $h = {k => 1}; my $w = $h; core::weaken($w);
+    my $f = fn () { return defined($w) ? 1 : 0; };
+    my $a = $f->(); $h = undef; return $a . $f->();
+}
+func main() int {
+    my $v = V::new(5); my @a; tie(@a, "TA"); my %seen;
+    for (my $i = 0; $i < 30; $i++) {
+        $seen{neg($v)} = 1;
+        $TA::log = ""; my $l = last_(\@a); $seen{$TA::log . "=" . $l} = 1;
+        $TA::log = ""; put(\@a, 9); $seen{$TA::log} = 1;
+        $seen{wk()} = 1;
+    }
+    say(join(" ", reverse(sort(keys(%seen)))) eq "ZS2 ZF2=9 V(-5) 10" ? "V(-5) 10 ZF2=9 ZS2" : join(" ", sort(keys(%seen))));
+    return 0;
+}

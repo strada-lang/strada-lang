@@ -336,7 +336,7 @@ $(RUNTIME_OBJ): $(RUNTIME_SRC) $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),
 	@rm -f $(RUNTIME_NATIVE_OBJ)
 	-$(if $(RUNTIME_LTO_FLAGS),objcopy --wildcard -R '.gnu.lto_*' $(RUNTIME_OBJ) $(RUNTIME_NATIVE_OBJ))
 
-$(VM_RT_OBJ): interpreter/vm.c interpreter/vm.h interpreter/vm_generic_builtins.inc $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
+$(VM_RT_OBJ): interpreter/vm.c interpreter/vm.h interpreter/vm_generic_builtins.inc interpreter/vm_jit_x64.inc interpreter/vm_jit_arm64.inc $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
 	@echo "=== Building pre-compiled VM runtime ==="
 	$(CC) $(CFLAGS) -fPIC -Wno-unused-function $(MM_DEFINES) $(if $(filter 1,$(HAVE_PCRE2)),-DHAVE_PCRE2 $(PCRE2_CFLAGS)) -I$(RUNTIME_DIR) -Iinterpreter -c interpreter/vm.c -o $(VM_RT_OBJ)
 
@@ -838,7 +838,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	install -m 644 interpreter/vm_compiler.h $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm.c $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm_compiler.c $(INSTALL_LIB)/interpreter/
-	install -m 644 interpreter/vm_generic_builtins.inc interpreter/vm_builtin_min_args.inc $(INSTALL_LIB)/interpreter/
+	install -m 644 interpreter/vm_generic_builtins.inc interpreter/vm_builtin_min_args.inc interpreter/vm_jit_x64.inc interpreter/vm_jit_arm64.inc $(INSTALL_LIB)/interpreter/
 	@# Auxiliary headers #include'd by strada_runtime.c — required to compile
 	@# strada_runtime.c from the install (e.g. by perla's runtime archive / TCC path).
 	@for h in runtime/*.h; do install -m 644 "$$h" $(INSTALL_LIB)/runtime/; done
