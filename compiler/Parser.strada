@@ -2240,7 +2240,10 @@ func parse_anon_func_args(scalar $parser, int $line) scalar {
     my int $na_outer_cret = $parser->{"c_ret_seen"} + 0;
     $parser->{"c_ret_seen"} = 0;
     $parser->{"fn_ret_dyn"} = 1;
+    my int $outer_main = $parser->{"in_main"} + 0;
+    $parser->{"in_main"} = 0;
     $na->{"body"} = parse_fn_block($parser);
+    $parser->{"in_main"} = $outer_main;
     $parser->{"fn_ret_dyn"} = $na_outer_dyn;
     if ($parser->{"c_ret_seen"}) { $na->{"c_block_returns"} = 1; }
     $parser->{"c_ret_seen"} = $na_outer_cret;
@@ -2356,7 +2359,10 @@ func parse_anon_func(scalar $parser, int $line) scalar {
     if ($anon->{"return_type"} == TYPE_SCALAR() || $anon->{"return_type"} == TYPE_DYNAMIC()) { $parser->{"fn_ret_dyn"} = 1; }
     $parser->{"fn_ret_one"} = 0;
     if ($anon->{"return_type"} != TYPE_ARRAY() && $anon->{"return_type"} != TYPE_HASH() && $anon->{"return_type"} != TYPE_VOID()) { $parser->{"fn_ret_one"} = 1; }
+    my int $outer_main = $parser->{"in_main"} + 0;
+    $parser->{"in_main"} = 0;
     $anon->{"body"} = parse_fn_block($parser);
+    $parser->{"in_main"} = $outer_main;
     parser_param_defaults($parser, $anon, "__ANON__", 0);
     parser_slurpy_params($anon, "__ANON__");
     $parser->{"fn_ret_dyn"} = $anon_outer_dyn;
@@ -3227,7 +3233,7 @@ func parse_primary_map(scalar $parser) scalar {
 
     # Parse the array expression
     my scalar $array_expr = parse_list_op_operand($parser);
-    my scalar $map_alias = al_map($block, $array_expr, 0);
+    my scalar $map_alias = al_map($block, $array_expr, 0, 0);
     if ($map_alias) { ast_set_line($map_alias, $map_line); return $map_alias; }
     my scalar $map_node = ast_new_map($block, $array_expr);
     ast_set_line($map_node, $map_line);
@@ -3270,7 +3276,7 @@ func parse_primary_grep(scalar $parser) scalar {
 
     # Parse the array expression
     my scalar $array_expr = parse_list_op_operand($parser);
-    my scalar $grep_alias = al_map($block, $array_expr, 1);
+    my scalar $grep_alias = al_map($block, $array_expr, 1, 0);
     if ($grep_alias) { ast_set_line($grep_alias, $grep_line); return $grep_alias; }
     my scalar $grep_node = ast_new_grep($block, $array_expr);
     ast_set_line($grep_node, $grep_line);
@@ -5908,9 +5914,31 @@ func parse_fn_block(scalar $parser) scalar {
     my array @l0 = ();
     $parser->{"lps"} = \@l0;
     if (!$saved) { my hash %u0 = (); $parser->{"lb_used"} = \%u0; }
+    my int $from = $parser->{"pos"};
     my scalar $b = parse_block($parser);
     $parser->{"lps"} = $saved;
+    if (!$parser->{"in_main"} && parser_may_write_topic($parser, $from) == 1) {
+        my int $tw = tp_writes($b);
+        if ($tw > 0) { parser_bi($parser)->{"tw"} = parser_bi($parser)->{"tw"} + $tw; }
+    }
     return $b;
+}
+
+# Is there anything in the tokens since $from that can change $_?
+func parser_may_write_topic(scalar $parser, int $from) int {
+    my int $to = $parser->{"pos"};
+    my scalar $toks = $parser->{"tokens"};
+    while ($from < $to) {
+        my scalar $tk = $toks->[$from];
+        my str $ty = "" . $tk->{"type"};
+        if ($ty eq "SUBST_LITERAL" || $ty eq "TR_LITERAL" || $ty eq "DIAMOND") { return 1; }
+        if ($ty eq "IDENT") {
+            my str $v = "" . $tk->{"value"};
+            if ($v eq "_" || $v eq "chomp" || $v eq "chop") { return 1; }
+        }
+        $from = $from + 1;
+    }
+    return 0;
 }
 
 # The body of a function with a name (a method hook and an extern function
@@ -5929,7 +5957,11 @@ func parse_named_body(scalar $parser, scalar $fn, int $params) void {
     if ($ret_type == TYPE_SCALAR() || $ret_type == TYPE_DYNAMIC()) { $parser->{"fn_ret_dyn"} = 1; }
     $parser->{"fn_ret_one"} = 0;
     if ($ret_type != TYPE_ARRAY() && $ret_type != TYPE_HASH() && $ret_type != TYPE_VOID()) { $parser->{"fn_ret_one"} = 1; }
+    my int $outer_main = $parser->{"in_main"} + 0;
+    $parser->{"in_main"} = 0;
+    if ("" . $fn->{"name"} eq "main") { $parser->{"in_main"} = 1; }     # nobody's callee
     $fn->{"body"} = parse_fn_block($parser);
+    $parser->{"in_main"} = $outer_main;
     if ($params == 1) {
         parser_param_defaults($parser, $fn, "" . $fn->{"name"}, 1);
         parser_slurpy_params($fn, "" . $fn->{"name"});
@@ -13508,6 +13540,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     field_access_fix($parser, $program);
     interp_text_fix(parser_bi($parser), $program);
     if ((parser_bi($parser)->{"sz"} + 0) > 0) { sz_program($program); }
+    tp_program($program, parser_bi($parser)->{"tw"} + 0);
     ctx_mark_program($program, parser_bi($parser));
     tk_mark_program($program);
 

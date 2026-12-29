@@ -578,6 +578,10 @@ These follow Perl, and are the same compiled and under `strada-interp`.
   `%h = $ref`, `my %h = $obj->config()`, `my %h = $r // {}`). Changing
   `%h` does not change the caller's hash; write `$ref->{"k"} = ...` for
   that.
+- **`$_` in a loop is the element**, also for the functions the loop calls:
+  `foreach (@a) { trim_it(); }` changes `@a` when `trim_it` assigns `$_`. A
+  function that uses `$_` for itself (`while (<$fh>)`, `$_ = ...`) must say
+  `local $_;` first, or it overwrites its caller's element.
 - **`\$a[0]` and `\$h{"k"}` alias the element**: assigning to the element
   afterwards is visible through the reference, and a store through the
   reference changes the element. After `shift` / `splice` the reference

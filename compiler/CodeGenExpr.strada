@@ -9675,6 +9675,7 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
     emit($cg, $map_redo_lbl . ": STRADA_LBL_UNUSED; ");
     if ($map_pub_topic == 1) {
         emit($cg, "strada_local_save_slot(&_); _ = " . $map_el_var . "; strada_incref(_); ");
+        if ($expr->{"tp_home"} && $map_arr_cleanup == 1) { emit($cg, "strada_topic_home(__map_sv_" . $map_id . ", __map_i_" . $map_id . "); "); }
         mg_topic_off($cg);
     }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
@@ -10053,8 +10054,11 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
     emit($cg, $grep_redo_lbl . ": STRADA_LBL_UNUSED; ");
     if ($grep_pub_topic == 1) {
         emit($cg, "strada_local_save_slot(&_); _ = " . $grep_el_var . "; strada_incref(_); ");
+        if ($expr->{"tp_home"} && $grep_arr_cleanup == 1) { emit($cg, "strada_topic_home(__grep_sv_" . $grep_id . ", __grep_i_" . $grep_id . "); "); }
         mg_topic_off($cg);
     }
+    my str $grep_item = $grep_el_var;       # what the block called may have changed it
+    if ($expr->{"tp_home"} && $grep_pub_topic == 1) { $grep_item = "_"; }
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         my int $gt_id = $cg->{"tmp_counter"} + 0;
         $cg->{"tmp_counter"} = $gt_id + 1;
@@ -10081,11 +10085,11 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
             if ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $last_stmt->{"expr"}) == 1) {
                 emit($cg, "if (({ StradaValue *__grep_cond = ");
                 gen_expression($cg, $last_stmt->{"expr"});
-                emit($cg, "; int __grep_bool = strada_to_bool(__grep_cond); strada_decref(__grep_cond); __grep_bool; })) { strada_array_push(strada_deref_array(__grep_result_" . $grep_id . "), " . $grep_el_var . "); } ");
+                emit($cg, "; int __grep_bool = strada_to_bool(__grep_cond); strada_decref(__grep_cond); __grep_bool; })) { strada_array_push(strada_deref_array(__grep_result_" . $grep_id . "), " . $grep_item . "); } ");
             } else {
                 emit($cg, "if (strada_to_bool(");
                 gen_expression($cg, $last_stmt->{"expr"});
-                emit($cg, ")) { strada_array_push(strada_deref_array(__grep_result_" . $grep_id . "), " . $grep_el_var . "); } ");
+                emit($cg, ")) { strada_array_push(strada_deref_array(__grep_result_" . $grep_id . "), " . $grep_item . "); } ");
             }
         } else {
             gen_statement($cg, $last_stmt);

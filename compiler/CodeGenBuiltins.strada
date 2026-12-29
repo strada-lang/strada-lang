@@ -6037,6 +6037,23 @@ func gen_builtin_g5_fwrite(scalar $cg, scalar $expr) int {
 
 func gen_builtin_g5(scalar $cg, scalar $expr, str $name) int {
 
+        if ($name eq "__topic_home") {
+            emit($cg, "(strada_topic_home(");
+            gen_expression($cg, $expr->{"args"}->[0]);
+            emit($cg, ", -1), strada_undef_static())");
+            return 1;
+        }
+        if ($name eq "__topic_put") {
+            if (($expr->{"arg_count"} + 0) == 0) { emit($cg, "(strada_topic_put(), strada_undef_static())"); return 1; }
+            my scalar $tpa = $expr->{"args"}->[0];
+            emit($cg, "({ StradaValue *__tpv = ");
+            gen_expression($cg, $tpa);
+            emit($cg, "; ");
+            if (!($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $tpa) == 1)) { emit($cg, "strada_incref(__tpv); "); }
+            emit($cg, "strada_cleanup_push(__tpv); strada_topic_put(); strada_cleanup_pop(); __tpv; })");
+            return 1;
+        }
+
         if ($name eq "__strong_copy") {
             # Inserted by Semantic in programs that weaken (see
             # sem_strong_copy_walk): an owned strong copy of the value.

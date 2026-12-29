@@ -2016,6 +2016,14 @@ static int vm_is_splice_call(StradaValue *v) {
     return n && strcmp(n, "splice") == 0;
 }
 
+/* $_ stands for element idx_slot of arr_slot (tp_loops in AST.strada). */
+static void emit_topic_home(CompCtx *ctx, int arr_slot, int idx_slot) {
+    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)arr_slot);
+    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)idx_slot);
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_TOPIC_HOME); vm_chunk_emit(ctx->chunk, 2);
+    vm_chunk_emit(ctx->chunk, OP_POP);
+}
+
 static int g_prog_dtor;
 static void emit_local_restore(VMChunk *chunk, const char *lr_name) {
     if (strcmp(lr_name, "__HASH_ELEM__") == 0) {
@@ -7910,6 +7918,14 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
 
+        /* $_ and the element it stands for (tp_program in AST.strada) */
+        if (name[0] == '_' && strncmp(name, "__topic_", 8) == 0) {
+            if (argc >= 1) compile_expr(ctx, ast_arr_get(ast_get(node, "args"), 0));
+            vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+            vm_chunk_emit_u16(ctx->chunk, strcmp(name, "__topic_put") == 0 ? BUILTIN_TOPIC_PUT : BUILTIN_TOPIC_HOME);
+            vm_chunk_emit(ctx->chunk, (uint8_t)argc);
+            break;
+        }
         /* Built-in: abs(), unless the program defines one (as compiled) */
         if (strcmp(name, "abs") == 0 && argc == 1 && VM_CALL_USERFN(ctx, name) < 0) {
             compile_expr(ctx, ast_arr_get(args, 0));
@@ -10904,6 +10920,7 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
+        if (ast_int(node, "tp_home")) emit_topic_home(ctx, arr_slot, idx_slot);
     }
 
     /* Compile body block */
@@ -11067,6 +11084,7 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
         vm_chunk_emit(ctx->chunk, OP_STORE_GLOBAL);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
+        if (ast_int(node, "tp_home")) emit_topic_home(ctx, arr_slot, idx_slot);
     }
 
     /* Compile condition block */
@@ -11083,8 +11101,13 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
 
     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)res_slot);
-    vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
-    vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
+    if (mg_topic_lr >= 0 && ast_int(node, "tp_home")) {     /* what the block called may have changed it */
+        vm_chunk_emit(ctx->chunk, OP_LOAD_GLOBAL);
+        vm_chunk_emit_u16(ctx->chunk, (uint16_t)mg_topic_k);
+    } else {
+        vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
+        vm_chunk_emit_u16(ctx->chunk, (uint16_t)underscore_slot);
+    }
     vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
 
     patch_u16(ctx, skip_patch, (uint16_t)ctx->chunk->code_len);
@@ -12948,6 +12971,8 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
             else { size_t gko = vm_chunk_add_str_const(ctx->chunk, var_gkey); vm_chunk_emit(ctx->chunk, OP_LOAD_GLOBAL); vm_chunk_emit_u16(ctx->chunk, (uint16_t)gko); }
             emit_reset_store_local(ctx, org_slot);
         }
+
+        if (ast_int(node, "tp_home")) emit_topic_home(ctx, arr_slot, idx_slot);
 
         /* redo jumps here — body start */
         lctx.redo_target = ctx->chunk->code_len;

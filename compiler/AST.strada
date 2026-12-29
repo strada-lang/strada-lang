@@ -1343,11 +1343,11 @@ func al_plain_sync(scalar $list, scalar $body, str $name) int {
 
 func al_foreach(scalar $decl, str $name, scalar $list, scalar $body, str $label, int $has_ref) scalar {
     my int $kind = al_list_kind($list);
-    if ($kind < 2 && $has_ref == 0) { return 0; }
+    if ($kind < 2 && $has_ref == 0) { return 0; }   # ($has_ref -1: made in any case, tp_loop)
     my hash %usev = ();
     al_scan($body, $name, \%usev);
     if ($usev{"d"}) { return 0; }
-    if (!$usev{"r"} && (!$usev{"w"} || $kind < 2)) { return 0; }
+    if ($has_ref >= 0 && !$usev{"r"} && (!$usev{"w"} || $kind < 2)) { return 0; }
     my scalar $refs = ast_new_anon_array();
     $refs->{"is_list"} = 1;
     al_ref_items($list, $refs);
@@ -1385,10 +1385,11 @@ func al_foreach(scalar $decl, str $name, scalar $list, scalar $body, str $label,
 
 # map / grep whose block writes $_ (or takes \$_): the loop it stands for,
 # as a list. 0 when the block does neither.
-func al_map(scalar $block, scalar $list, int $is_grep) scalar {
+# $force: made in any case (tp_loops).
+func al_map(scalar $block, scalar $list, int $is_grep, int $force) scalar {
     my hash %usev = ();
     al_scan($block, "_", \%usev);
-    if (!$usev{"w"} && !$usev{"r"}) { return 0; }
+    if ($force == 0 && !$usev{"w"} && !$usev{"r"}) { return 0; }
     my int $n = $block->{"statement_count"} + 0;
     if ($n == 0) { return 0; }
     my scalar $st = $block->{"statements"};
@@ -1406,12 +1407,272 @@ func al_map(scalar $block, scalar $list, int $is_grep) scalar {
         $ls->{"expr"} = $pc;
     }
     $list = ast_hash_list_input($list);
-    my scalar $loop = al_foreach(0, "_", $list, $block, "", 1);
+    my int $how = 1;
+    if ($force == 1) { $how = 0 - 1; }
+    my scalar $loop = al_foreach(0, "_", $list, $block, "", $how);
+    if ($loop && $force == 1) { tp_add_home($loop->{"statements"}->[1]); }
     if (!$loop) { $loop = ast_new_foreach_stmt(ast_new_var_decl("_", TYPE_SCALAR(), "$"), "_", $list, $block, ""); }
     my scalar $blk = ast_new_block();
     al_my($blk, "__mr", "@", ast_empty_list());
     ast_add_statement($blk, $loop);
     return al_block_list($blk, "__mr");
+}
+
+# ===== A function that assigns its caller's $_ =====
+# Perl's $_ in a loop IS the element, also for the functions the loop calls.
+# The loop tells the runtime which element $_ stands for (its "home":
+# __topic_home, or tp_home on a loop over one whole array), and a function
+# that assigns a $_ that is not its own stores it there (__topic_put). The
+# home belongs to the binding of $_: `local $_` and an inner loop have one of
+# their own, and it goes back wherever the old $_ does.
+
+# 1 when $n itself changes $_
+func tp_is_write(scalar $n) int {
+    my int $t = $n->{"type"} + 0;
+    my scalar $tg = 0;
+    if ($t == NODE_ASSIGN()) {
+        $tg = $n->{"target"};
+        if (reftype($tg) eq "HASH" && ($tg->{"type"} + 0) == NODE_CALL() && "" . $tg->{"name"} eq "substr") { $tg = $tg->{"args"}->[0]; }
+    }
+    if (($t == NODE_REGEX_SUBST() || $t == NODE_TR()) && index("" . $n->{"flags"}, "r") < 0) { $tg = $n->{"target"}; }
+    if ($t == NODE_INCREMENT()) { $tg = $n->{"operand"}; }
+    if ($t == NODE_CALL()) {
+        my str $cn = "" . $n->{"name"};
+        my int $ac = $n->{"arg_count"} + 0;
+        if ($cn eq "chomp" || $cn eq "chop") {
+            if ($ac == 0) { return 1; }
+            $tg = $n->{"args"}->[0];
+        }
+        if ($cn eq "substr" && $ac == 4) { $tg = $n->{"args"}->[0]; }
+    }
+    if ($t == NODE_DESTRUCTURE() && ($n->{"is_decl"} + 0) == 0) {
+        my int $i = 0;
+        while ($i < $n->{"var_count"} + 0) {
+            my scalar $v = $n->{"vars"}->[$i];
+            if (reftype($v) eq "HASH" && "" . $v->{"name"} eq "_" && "" . $v->{"sigil"} eq "$") { return 1; }
+            $i = $i + 1;
+        }
+    }
+    return al_is_var($tg, "_");
+}
+
+# The writes of $_ in a function's body, each followed by its store into the
+# home. Returns how many there are.
+func tp_writes(scalar $n) int {
+    my str $rt = reftype($n);
+    my int $c = 0;
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) { $c = $c + tp_writes($n->[$i]); $i = $i + 1; }
+        return $c;
+    }
+    if ($rt ne "HASH") { return 0; }
+    my int $t = 0 - 1;
+    if (defined($n->{"type"})) { $t = $n->{"type"} + 0; }
+    if ($t == NODE_ANON_FUNC()) { return 0; }
+    if ($t == NODE_MAP() || $t == NODE_GREP()) { return tp_writes($n->{"array"}); }
+    if ($t == NODE_FOREACH_STMT() && "" . $n->{"var_name"} eq "_") { return tp_writes($n->{"array"}); }
+    if ($t == NODE_BLOCK()) {
+        my array @nst = ();
+        my int $sc = $n->{"statement_count"} + 0;
+        my int $own = 0;
+        while ($i < $sc) {
+            my scalar $s = $n->{"statements"}->[$i];
+            $i = $i + 1;
+            push(@nst, $s);
+            if ($own == 1 || reftype($s) ne "HASH") { next; }
+            my int $s_t = $s->{"type"} + 0;
+            if ($s_t == NODE_LOCAL_DECL() && "" . $s->{"name"} eq "_" && "" . $s->{"sigil"} eq "$") {
+                $own = 1;       # the rest of the block has a $_ of its own
+                next;
+            }
+            my int $w = 0;
+            if ($s_t == NODE_DESTRUCTURE()) { $w = tp_is_write($s); }
+            if ($s_t == NODE_EXPR_STMT() && $i < $sc && reftype($s->{"expr"}) eq "HASH") {
+                $w = tp_is_write($s->{"expr"});
+                if ($w == 1) { $c = $c + tp_children($s->{"expr"}); }
+            }
+            if ($w == 1) {
+                push(@nst, ast_new_expr_stmt(al_call("__topic_put")));
+                $c = $c + 1;
+            } else {
+                $c = $c + tp_writes($s);
+            }
+        }
+        $n->{"statements"} = \@nst;
+        $n->{"statement_count"} = size(@nst);
+        return $c;
+    }
+    $c = tp_children($n);
+    if ($t >= 0 && $t != NODE_DESTRUCTURE() && tp_is_write($n) == 1) {
+        # as a value: __topic_put(WRITE) gives what WRITE gave
+        my scalar $w2 = ast_new_node($t);
+        my array @ks = keys(%{$n});
+        $i = 0;
+        while ($i < size(@ks)) {
+            my str $key = $ks[$i];
+            $w2->{$key} = $n->{$key};
+            if ($key ne "line") { $n->{$key} = 0; }
+            $i = $i + 1;
+        }
+        my scalar $pc = al_call("__topic_put");
+        ast_add_arg($pc, $w2);
+        my array @pks = keys(%{$pc});
+        $i = 0;
+        while ($i < size(@pks)) {
+            my str $pk = $pks[$i];
+            if ($pk ne "line") { $n->{$pk} = $pc->{$pk}; }
+            $i = $i + 1;
+        }
+        $c = $c + 1;
+    }
+    return $c;
+}
+func tp_children(scalar $n) int {
+    my array @ks = keys(%{$n});
+    my int $c = 0;
+    my int $i = 0;
+    while ($i < size(@ks)) {
+        my str $key = $ks[$i];
+        $i = $i + 1;
+        if ($key eq "base_object") { next; }
+        if (length(reftype($n->{$key})) > 0) { $c = $c + tp_writes($n->{$key}); }
+    }
+    return $c;
+}
+
+# 1 when $n calls something that is not a builtin
+func tp_calls(scalar $n) int {
+    my str $rt = reftype($n);
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) {
+            if (tp_calls($n->[$i]) == 1) { return 1; }
+            $i = $i + 1;
+        }
+        return 0;
+    }
+    if ($rt ne "HASH") { return 0; }
+    if (defined($n->{"type"})) {
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_CLOSURE_CALL() || $t == NODE_SUPER_CALL()) { return 1; }
+        if ($t == NODE_CALL()) {
+            my str $cn = "" . $n->{"name"};
+            if (index($cn, "sys::") != 0 && index($cn, "math::") != 0 && index($cn, "__") != 0 && bare_builtin_name($cn) == 0) { return 1; }
+        }
+    }
+    my array @ks = keys(%{$n});
+    while ($i < size(@ks)) {
+        my scalar $v = $n->{$ks[$i]};
+        $i = $i + 1;
+        if (length(reftype($v)) > 0 && tp_calls($v) == 1) { return 1; }
+    }
+    return 0;
+}
+
+# The loops over $_ whose body calls something get a home. $wide: loops over
+# other lists of elements too (values %h, $x, $y), which then run over
+# references: only when the program is known to have a function that writes $_.
+func tp_loops(scalar $n, int $wide) void {
+    my str $rt = reftype($n);
+    my int $i = 0;
+    if ($rt eq "ARRAY") {
+        while ($i < size($n)) { tp_loops($n->[$i], $wide); $i = $i + 1; }
+        return;
+    }
+    if ($rt ne "HASH") { return; }
+    my int $t = 0 - 1;
+    if (defined($n->{"type"})) { $t = $n->{"type"} + 0; }
+    my array @ks = keys(%{$n});
+    while ($i < size(@ks)) {
+        my str $key = $ks[$i];
+        $i = $i + 1;
+        if ($key eq "base_object") { next; }
+        if (length(reftype($n->{$key})) > 0) { tp_loops($n->{$key}, $wide); }
+    }
+    if ($t == NODE_MAP() || $t == NODE_GREP()) {
+        if (tp_calls($n->{"block"}) == 0) { return; }
+        my int $mk = al_list_kind($n->{"array"});
+        if ($mk == 1) { $n->{"tp_home"} = 1; }
+        if ($mk != 2 || $wide == 0) { return; }
+        my int $isg = 0;
+        if ($t == NODE_GREP()) { $isg = 1; }
+        my scalar $mo = al_map($n->{"block"}, $n->{"array"}, $isg, 1);
+        if ($mo) { tp_replace($n, $mo); }
+        return;
+    }
+    if ($t != NODE_FOREACH_STMT()) { return; }
+    my str $vn = "" . $n->{"var_name"};
+    if ($vn eq "__fr__") {              # made by al_foreach
+        if (tp_calls($n->{"body"}) == 1) { tp_add_home($n); }
+        return;
+    }
+    if ($vn ne "_" || tp_calls($n->{"body"}) == 0) { return; }
+    my int $kind = al_list_kind($n->{"array"});
+    if ($kind == 1) { $n->{"tp_home"} = 1; return; }
+    if ($kind != 2 || $wide == 0) { return; }
+    my scalar $o = al_foreach(0, "_", $n->{"array"}, $n->{"body"}, "" . $n->{"label"}, 0 - 1);
+    if (!$o) { return; }
+    tp_add_home($o->{"statements"}->[1]);
+    ast_set_line($o->{"statements"}->[1], $n->{"line"} + 0);
+    tp_replace($n, $o);
+}
+# The node $n becomes $o (its parent keeps it).
+func tp_replace(scalar $n, scalar $o) void {
+    my array @ks = keys(%{$n});
+    my int $i = 0;
+    while ($i < size(@ks)) {
+        if ($ks[$i] ne "line") { $n->{$ks[$i]} = 0; }
+        $i = $i + 1;
+    }
+    my array @oks = keys(%{$o});
+    $i = 0;
+    while ($i < size(@oks)) {
+        if ($oks[$i] ne "line") { $n->{$oks[$i]} = $o->{$oks[$i]}; }
+        $i = $i + 1;
+    }
+}
+# { $_ = $$__fr__; BODY }: the home after the first statement
+func tp_add_home(scalar $loop) void {
+    my scalar $b = $loop->{"body"};
+    my scalar $hc = al_call("__topic_home");
+    ast_add_arg($hc, al_var("__fr__"));
+    my array @l = ();
+    my int $i = 0;
+    while ($i < $b->{"statement_count"} + 0) {
+        push(@l, $b->{"statements"}->[$i]);
+        if ($i == 0) { push(@l, ast_new_expr_stmt($hc)); }
+        $i = $i + 1;
+    }
+    $b->{"statements"} = \@l;
+    $b->{"statement_count"} = size(@l);
+}
+
+# $writers: how many writes tp_writes found. A program whose functions never
+# assign a $_ of their caller is left as it is; a unit that is not a whole
+# program cannot know.
+func tp_program(scalar $program, int $writers) void {
+    my scalar $list = $program->{"functions"};
+    my int $n = size($list);
+    my int $i = 0;
+    my int $wide = 0;
+    if ($writers > 0) { $wide = 1; }
+    my int $on = $wide;
+    if (($program->{"import_object_count"} + 0) > 0 || ($program->{"import_archive_count"} + 0) > 0 || ($program->{"import_lib_count"} + 0) > 0) { $on = 1; }
+    if ($on == 0) {
+        $on = 1;
+        while ($i < $n) {
+            if ("" . $list->[$i]->{"name"} eq "main") { $on = 0; }
+            $i = $i + 1;
+        }
+    }
+    if ($on == 0) { return; }
+    $i = 0;
+    while ($i < $n) { tp_loops($list->[$i]->{"body"}, $wide); $i = $i + 1; }
+    tp_loops($program->{"begin_blocks"}, $wide);
+    tp_loops($program->{"end_blocks"}, $wide);
+    tp_loops($program->{"method_modifiers"}, $wide);
+    tp_loops($program->{"globals"}, $wide);
 }
 
 # The right side of a slice assignment is a list: a call is made in list

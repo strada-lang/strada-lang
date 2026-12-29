@@ -1,0 +1,35 @@
+# EXPECT: ALL RIGHT
+# map / grep over values(%h), slices, ($x, $y), (@a, @b), reverse, grep: a
+# function the block calls that assigns $_ changes the elements, as it does
+# over one whole array. The expected lines are Perl 5.38's.
+func j { return join(" ", @_); }
+func inc { $_++; } func up { tr/a-z/A-Z/; return 1; } func two { inc(); return ($_, "t"); } func th { $_ = 9; die "x\n"; }
+func cnt($r) { my $n = grep { inc(); $_ > 2 } @{$r}[0, 1]; return $n; }
+func lst($r) { return map { inc(); $_ } @{$r}[0, 1]; }
+my @got = ();
+func out($s) void { push(@got, "" . $s); }
+func run_all() void {
+  my %h = ("a" => 1, "b" => 2); my @r = map { inc(); $_ * 10 } @h{"a","b"}; out(j($h{"a"}, $h{"b"}, @r));
+  @r = map { inc(); $_ } values(%h); out(j($h{"a"}, $h{"b"}, join(",", sort(@r))));
+  my ($x, $y) = (1, 5); @r = grep { inc(); $_ > 3 } ($x, $y); out(j($x, $y, @r));
+  my @a = ("a","b","c"); my @b = ("d"); @r = map { up(); $_ } (@a, @b, $x); out(j(@a, @b, $x, @r));
+  @r = map { two() } ($x, $y); out(j(@r, $x, $y)); @r = map { ($_ => inc()) } @a[0,1]; out(scalar(@r));
+  my @n = (1,2,3); out(j(cnt(\@n), @n)); out(j(join(",", lst(\@n)), @n)); my $k0 = 3; my $c = map { inc(); 1 } ($x, $k0, $y); out(j($c, $x, $y));
+  if (grep { inc(); $_ == 100 } ($x, $y)) { out("hit"); } else { out(j("none", $x, $y)); }
+  my $k = 0; foreach (@n) { my @z = map { inc(); $_ } ($x, $k); inc(); } out(j($x, $k, @n));
+  my @m = map { my $o = $_; map { inc(); $o . $_ } ($x, $y) } (1, 2); out(j(@m, $x, $y));
+  try { my @q = map { th() } ($x, $y); } catch ($e) { } out(j($x, $y)); $_ = "s"; my %g = map { inc(); $_ => 1 } ($x, $y); out(j(join(",", sort(keys(%g))), $_));
+  my @e = map { inc(); $_ } (); out(scalar(@e)); @r = map { inc(); $_ } reverse(@n); out(j(@r, @n)); @r = map { inc(); $_ } grep { $_ > 1 } @n; out(j(@r, @n));
+}
+func main() int {
+    run_all();
+    my @want = ("2 3 20 30", "3 4 3,4", "2 6 6", "A B C D 2 A B C D 2", "3 t 7 t 3 7", "4", "1 2 3 3", "3,4 3 4 3", "3 4 8", "none 5 9", "8 3 4 5 4", "19 110 210 211 10 11", "9 11", "10,12 s", "0", "5 6 5 5 6 5", "6 7 6 6 7 6");
+    my int $bad = 0;
+    my int $i = 0;
+    while ($i < scalar(@want) || $i < scalar(@got)) {
+        if ("" . $got[$i] ne "" . $want[$i]) { $bad++; say("line " . ($i + 1) . ": " . $got[$i] . " (want " . $want[$i] . ")"); }
+        $i++;
+    }
+    if ($bad == 0) { say("ALL RIGHT"); }
+    return 0;
+}

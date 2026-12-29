@@ -2416,6 +2416,7 @@ typedef struct {
 static void vm_gc_mark_vm_roots(VM *tvm, VMObjHeader ***work, size_t *wlen, size_t *wcap) {
     if (!tvm) return;
     if (tvm->topic_globals) vm_gc_mark_val(VM_MAKE_PTR(tvm->topic_globals), work, wlen, wcap);
+    if (tvm->topic_home) vm_gc_mark_val(tvm->topic_home, work, wlen, wcap);
     for (size_t i = 0; i < tvm->stack_top; i++) {
         vm_gc_mark_val(tvm->stack[i], work, wlen, wcap);
     }
@@ -2436,6 +2437,7 @@ static void vm_gc_mark_vm_roots(VM *tvm, VMObjHeader ***work, size_t *wlen, size
     }
     for (int i = 0; i < tvm->global_save_count; i++) {
         vm_gc_mark_val(tvm->global_saves[i].saved_value, work, wlen, wcap);
+        if (tvm->global_saves[i].home) vm_gc_mark_val(tvm->global_saves[i].home, work, wlen, wcap);
         if (tvm->global_saves[i].is_hash_elem && tvm->global_saves[i].hash) {
             vm_gc_mark_val(VM_MAKE_PTR(tvm->global_saves[i].hash), work, wlen, wcap);
         }
@@ -6689,6 +6691,11 @@ static void vm_restore_one_hash_elem(VM *vm, VMHash *h, char *hkey, size_t hkeyl
     free(hkey);
 }
 
+static inline void vm_topic_home_back(VM *vm, VMGlobalSave *gs) {
+    vm->topic_home = gs->home;
+    vm->topic_home_idx = gs->arr_idx;
+    vm->topic_home_gen = gs->home_gen;
+}
 static void vm_unwind_global_saves(VM *vm, int target_depth) {
     if (!vm || target_depth < 0) return;
     while (vm->global_save_count > target_depth) {
@@ -6709,6 +6716,7 @@ static void vm_unwind_global_saves(VM *vm, int target_depth) {
             gs->saved_value = VM_UNDEF_VAL;
             vm_restore_one_hash_elem(vm, h, hkey, hkeylen, existed, saved_value, 0);
         } else if (gs->name) {
+            if (vm_is_topic_name(gs->name)) vm_topic_home_back(vm, gs);
             vm_globals_set(vm, gs->name, gs->saved_value);
             free(gs->name);
             gs->name = NULL;
@@ -11710,6 +11718,47 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             } else {
                 SP_PUSH(vm_val_copy(sv0));
             }
+            break;
+        }
+        case BUILTIN_TOPIC_HOME:
+            vm->topic_home = argc >= 1 && VM_IS_PTR(args[0]) ? args[0] : 0;
+            vm->topic_home_idx = argc >= 2 ? vm_to_int(args[1]) : -1;
+            vm->topic_home_gen = argc >= 2 && vm->topic_home && VM_PTR_TYPE(args[0]) == VM_OBJ_ARRAY ? VM_AS_ARRAY(args[0])->assign_gen : 0;
+            SP_PUSH(VM_UNDEF_VAL);
+            break;
+        case BUILTIN_TOPIC_PUT: {
+            VMValue hv = vm->topic_home, tres = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            if (hv) {
+                int64_t hi = vm->topic_home_idx;
+                VMValue tcur = vm_globals_get(vm, "main::_");
+                if (hi < 0) {
+                    vm->stack_top = sp;
+                    vm_sref_store_val(vm, hv, tcur);
+                    stack = vm->stack; RELOAD();
+                } else if (VM_PTR_TYPE(hv) == VM_OBJ_ARRAY) {
+                    VMArray *wa = VM_AS_ARRAY(hv);
+                    if (!VM_IS_UNDEF(wa->tied_obj)) {
+                        int wsf = vm_tied_array_find_method(vm, wa->tied_obj, "STORE");
+                        if (wsf >= 0) {
+                            VMValue wargs[2] = { VM_MAKE_INT(hi), tcur };
+                            vm->stack_top = sp;
+                            vm_tied_array_call(vm, wa->tied_obj, wsf, wargs, 2);
+                            stack = vm->stack; RELOAD();
+                        }
+                    } else if (wa->assign_gen == vm->topic_home_gen && hi < wa->size) {
+                        VMValue nv = vm_val_copy(tcur);
+                        vm_dz_put(wa, nv); vm_dz_dec(wa->items[hi]);
+                        vm_val_free(&wa->items[hi]);
+                        wa->items[hi] = nv;
+                        if (wa->holes) wa->holes[hi] = 0;
+                    }
+                }
+                if (vm->has_pending_exc) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+            }
+            SP_PUSH(tres);
             break;
         }
         case BUILTIN_FE_WRITEBACK: {
@@ -27314,6 +27363,12 @@ L_resume_frame_ready:;
         VMGlobalSave *gs = &vm->global_saves[vm->global_save_count++];
         memset(gs, 0, sizeof(*gs));
         gs->name = strdup(name);
+        if (vm_is_topic_name(name)) {
+            gs->home = vm->topic_home;
+            gs->arr_idx = vm->topic_home_idx;
+            gs->home_gen = vm->topic_home_gen;
+            vm->topic_home = 0;
+        }
         pthread_mutex_t *glk = vm_globals_lock_ptr(vm);
         if (glk) pthread_mutex_lock(glk);
         VMHash *sgh = vm_gh_for(vm, name);
@@ -27331,6 +27386,7 @@ L_resume_frame_ready:;
         for (int i = vm->global_save_count - 1; i >= 0; i--) {
             if (!vm->global_saves[i].is_hash_elem && vm->global_saves[i].name &&
                 strcmp(vm->global_saves[i].name, name) == 0) {
+                if (vm_is_topic_name(name)) vm_topic_home_back(vm, &vm->global_saves[i]);
                 vm_globals_set(vm, name, vm->global_saves[i].saved_value);
                 free(vm->global_saves[i].name);
                 /* Remove this entry */

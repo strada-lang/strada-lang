@@ -273,6 +273,7 @@ TESTS=(
     "test_bug_hunt_1228b"
     "test_bug_hunt_1229"
     "test_bug_hunt_1230"
+    "test_callee_assigns_topic"
     "test_local_elements"
     "test_return_reverse"
     "test_statement_temporaries"

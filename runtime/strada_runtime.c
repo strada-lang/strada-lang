@@ -54,6 +54,8 @@
 /* $_ : one per OS thread (and per green task, swapped in coro_ctx_*) */
 STRADA_TLS StradaValue *strada_topic_tls = NULL;
 StradaValue **strada_topic_slot(void) { return &strada_topic_tls; }
+/* The element $_ stands for in the loop that bound it (strada_topic_home). */
+STRADA_TLS StradaTopicHome strada_topic_home_tls;
 
 /* Compatibility: O_NDELAY is O_NONBLOCK on most systems */
 #ifndef O_NDELAY
@@ -22702,6 +22704,7 @@ static void strada_thread_state_cleanup(void) {
     strada_regex_thread_cleanup();
     strada_tls_thread_cleanup();
     if (strada_topic_tls) { StradaValue *tv = strada_topic_tls; strada_topic_tls = NULL; strada_decref(tv); }
+    if (strada_topic_home_tls.arr) { StradaValue *th = strada_topic_home_tls.arr; strada_topic_home_tls.arr = NULL; strada_decref(th); }
     /* The exception slots are thread-local: a worker that threw (and had
      * the exception consumed) still holds the strdup'd message — and any
      * UNCONSUMED exception value — in its TLS at exit. */
@@ -42953,6 +42956,51 @@ void strada_local_save_slot(StradaValue **slot) {
     save->slot = slot;
     save->saved_value = *slot;      /* ownership moves to the save */
     *slot = NULL;
+    save->home = strada_topic_home_tls.arr;
+    save->arr_idx = strada_topic_home_tls.idx;
+    save->home_gen = strada_topic_home_tls.gen;
+    strada_topic_home_tls.arr = NULL;
+}
+
+/* The array value behind a variable or a reference; NULL for anything else. */
+static StradaValue *topic_home_array(StradaValue *arr) {
+    int depth = 0;
+    while (arr && !STRADA_IS_TAGGED_INT(arr) && arr->type == STRADA_REF && depth++ < 16)
+        arr = strada_is_slot_ref(arr) ? (arr->value.ptr ? *(StradaValue**)arr->value.ptr : NULL) : arr->value.rv;
+    if (!arr || STRADA_IS_TAGGED_INT(arr) || arr->type != STRADA_ARRAY) return NULL;
+    return arr;
+}
+
+void strada_topic_home(StradaValue *arr, int64_t idx) {
+    if (idx >= 0) arr = topic_home_array(arr);
+    StradaValue *old = strada_topic_home_tls.arr;
+    if (arr != old) {
+        if (arr) strada_incref(arr);
+        strada_topic_home_tls.arr = arr;
+        if (old) strada_decref(old);
+    }
+    strada_topic_home_tls.idx = idx;
+    strada_topic_home_tls.gen = idx >= 0 && arr ? arr->value.av->move_gen : 0;
+}
+
+/* A function that is not the loop itself assigned $_. The home is left alone
+ * when the elements of the array have moved since: no position is right. */
+void strada_topic_put(void) {
+    StradaValue *arr = strada_topic_home_tls.arr;
+    if (__builtin_expect(!arr, 1)) return;
+    int64_t idx = strada_topic_home_tls.idx;
+    StradaValue *cur = strada_topic_tls ? strada_topic_tls : strada_undef_static();
+    strada_incref(arr);
+    strada_incref(cur);
+    strada_cleanup_push(arr);
+    strada_cleanup_push(cur);
+    if (idx < 0) strada_deref_set(arr, cur);
+    else if (SV_IS_TIED(arr)) strada_tied_array_store(arr, idx, cur);
+    else if (arr->value.av->move_gen == strada_topic_home_tls.gen && idx < (int64_t)arr->value.av->size
+             && strada_array_get(arr->value.av, idx) != cur)
+        strada_array_set(arr->value.av, idx, cur);
+    strada_cleanup_pop_decref(cur);
+    strada_cleanup_pop_decref(arr);
 }
 
 /* Save a hash element for local() restore */
@@ -43070,7 +43118,12 @@ void strada_local_restore(void) {
         *slot = save->saved_value;
         save->slot = NULL;
         save->saved_value = NULL;
+        StradaValue *home = strada_topic_home_tls.arr;
+        strada_topic_home_tls.arr = save->home;
+        strada_topic_home_tls.idx = save->arr_idx;
+        strada_topic_home_tls.gen = save->home_gen;
         strada_decref(cur);
+        if (home) strada_decref(home);
         return;
     }
     if (save->arr_len) {
@@ -45227,6 +45280,7 @@ typedef struct StradaCoro {
     StradaValue *error;             /* set when the task body threw */
     StradaValue *topic_saved;       /* the task's $_ while it is not running */
     StradaValue *host_topic;        /* the resumer's $_ while the task runs */
+    StradaTopicHome topic_home_saved, host_topic_home;      /* what each stands for */
 } StradaCoro;
 
 static void try_stack_copy_out(StradaTryContext *dst, int count) {
@@ -45380,6 +45434,9 @@ static int coro_ctx_install(StradaCoro *c, StradaValue **err_out) {
     c->host_topic = strada_topic_tls;
     strada_topic_tls = c->topic_saved;
     c->topic_saved = NULL;
+    c->host_topic_home = strada_topic_home_tls;
+    strada_topic_home_tls = c->topic_home_saved;
+    c->topic_home_saved.arr = NULL;
     strada_pc_reserve(c->cleanup_saved);
     memcpy(strada_pending_cleanup, c->cleanup_save,
            (size_t)c->cleanup_saved * sizeof(StradaValue *));
@@ -45469,6 +45526,9 @@ static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     c->topic_saved = strada_topic_tls;
     strada_topic_tls = c->host_topic;
     c->host_topic = NULL;
+    c->topic_home_saved = strada_topic_home_tls;
+    strada_topic_home_tls = c->host_topic_home;
+    c->host_topic_home.arr = NULL;
     if (strada_pending_cleanup_count > c->cleanup_save_cap) {
         c->cleanup_save_cap = strada_pending_cleanup_count;
         c->cleanup_save = realloc(c->cleanup_save,
@@ -45751,6 +45811,9 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
         c->topic_saved = strada_topic_tls;      /* hand the host its $_ back */
         strada_topic_tls = c->host_topic;
         c->host_topic = NULL;
+        c->topic_home_saved = strada_topic_home_tls;
+        strada_topic_home_tls = c->host_topic_home;
+        c->host_topic_home.arr = NULL;
         goto restore_host;
     }
 
@@ -45810,9 +45873,13 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
         c->tmps_saved = 0;
         {   /* the task's $_ dies with it; the host gets its own back */
             StradaValue *task_topic = strada_topic_tls;
+            StradaValue *task_home = strada_topic_home_tls.arr;
             strada_topic_tls = c->host_topic;
             c->host_topic = NULL;
+            strada_topic_home_tls = c->host_topic_home;
+            c->host_topic_home.arr = NULL;
             if (task_topic) strada_decref(task_topic);
+            if (task_home) strada_decref(task_home);
         }
         strada_clear_exception();
         if (strada_exception_trace) { free(strada_exception_trace); strada_exception_trace = NULL; }
@@ -45999,9 +46066,11 @@ StradaValue* strada_coro_free(StradaValue *handle) {
             if (ls->hash_ref) strada_decref(ls->hash_ref);
             free(ls->name);
             free(ls->hash_key);
+            if (ls->home) strada_decref(ls->home);
         }
         free(c->local_save);
         if (c->topic_saved) strada_decref(c->topic_saved);
+        if (c->topic_home_saved.arr) strada_decref(c->topic_home_saved.arr);
         free(c->cleanup_save);
         free(c->frames_save);
         free(c->try_save);

@@ -727,6 +727,8 @@ enum {
     BUILTIN_CAPTURE_APPEND, /* (text, capture index): `$x .= text` on a captured variable */
     BUILTIN_GLOBAL_APPEND,  /* (text, key): the same on a global */
     BUILTIN_SREF_APPEND,    /* (reference, text): `$$r .= text` */
+    BUILTIN_TOPIC_HOME,     /* (array, index) or (reference): what $_ stands for in this loop */
+    BUILTIN_TOPIC_PUT,      /* ([value]): $_ into its home; the value */
 };
 
 /* Heap object type tag */
@@ -1214,7 +1216,9 @@ typedef struct {
     size_t hash_keylen;
     int existed;
     int64_t arr_len;   /* array element (hash is the array): its length then, plus 1; else 0 */
-    int64_t arr_idx;
+    int64_t arr_idx;   /* main::_: with home, the element $_ stood for */
+    VMValue home;
+    uint32_t home_gen;
 } VMGlobalSave;
 
 /* Native function pointer (for import_lib) */
@@ -1344,6 +1348,9 @@ typedef struct VM {
     /* Globals for our/local */
     VMHash *globals;
     VMHash *topic_globals;   /* this VM's own main::_ ($_ is per thread / task) */
+    VMValue topic_home;      /* what $_ stands for: an array (element topic_home_idx) or a reference (-1) */
+    int64_t topic_home_idx;
+    uint32_t topic_home_gen; /* the array's assign_gen then */
     VMGlobalSave *global_saves;
     int global_save_count;
     int global_save_cap;

@@ -1,0 +1,64 @@
+# EXPECT: ALL RIGHT
+# A function that assigns its caller's $_ changes the loop's element (Perl):
+# plain functions, methods, code references, s///, tr///, chomp, ++, through a
+# return, next, last or an exception, in foreach, map and grep. The expected
+# lines are Perl 5.38's.
+my @got = ();
+func out($s) void { push(@got, "" . $s); }
+func eval_it { try { put_die(); } catch ($e) { } }
+func while_it { my $k = 2; while ($k > 0) { $k--; $_ = $k; } }
+func dbl { $_ = $_ * 2; }
+func trimit { s/^\s+//; s/\s+$//; }
+func up { tr/a-z/A-Z/; }
+func addx { $_ .= "x"; }
+func inc { $_++; }
+func chompit { chomp; }
+func put_die { $_ = "set"; die("stop\n"); }
+func early { if ($_ > 1) { $_ = 0; return 5; } $_ = 9; return 6; }
+func deep { inc(); inc(); }
+func own { local $_ = "q"; $_ .= "z"; return $_; }
+func inner { my @i = (1, 2); foreach (@i) { inc(); } return join("", @i); }
+func asval { my $n = s/a/b/g; return $n; }
+func incond { if (s/a/c/) { return "y"; } return "n"; }
+func ret_assign { return $_ = "r"; }
+func show { out(join("|", @_)); }
+func find_it { my @l = @_; foreach (@l) { inc(); if ($_ == 3) { return join(",", @l); } } return "none"; }
+func run_all() void {
+    my @a = (1, 2, 3);
+    foreach (@a) { dbl(); } show(@a);
+    my @s = (" a ", "b  "); foreach (@s) { trimit(); up(); } show(@s);
+    addx() foreach @s; show(@s);
+    my @l = ("p\n", "q\n"); for (@l) { chompit(); addx(); } show(@l);
+    foreach (@a) { deep(); out("elem " . $a[0] . " now " . $_); } show(@a);
+    foreach (@a) { my $r = early(); out($r); } show(@a);
+    my @w = ("k", "l"); foreach (@w) { out(own() . $_); } show(@w);
+    foreach (@w) { out(inner() . $_); } show(@w);
+    my @m = ("aa", "xa", "z"); foreach (@m) { out(asval() + 0); out(incond()); } show(@m);
+    my @t = (1, 2); foreach (@t) { eval_it(); } show(@t);
+    my @v = (1, 2, 3); my @r = map { inc(); $_ * 10 } @v; show(@v); show(@r);
+    my @g = grep { inc(); $_ > 3 } @v; show(@v); show(@g);
+    my ($x, $y) = (1, 2); foreach ($x, $y) { inc(); } show($x, $y);
+    my %h = (a => 1, b => 2); foreach (values(%h)) { dbl(); } show($h{a}, $h{b});
+    my $r2 = [4, 5]; foreach (@{$r2}) { inc(); next if $_ == 5; inc(); } show(@{$r2});
+    show(find_it(1, 2, 3));
+    my $cb = func { $_ .= "!"; }; foreach (@w) { $cb->(); } show(@w);
+    my @q = (1, 2, 3); foreach (@q) { inc(); last if $_ == 3; } show(@q);
+    foreach (@q) { my $z = ret_assign(); out($z); } show(@q);
+    foreach (@q) { foreach (@w) { addx(); } addx(); } show(@q); show(@w);
+    my @n = (1, 2); foreach (@n) { $_ = $_ + 10; inc(); $_ = $_ + 100; } show(@n);
+    $_ = "top"; addx(); out($_);
+    foreach (@n) { while_it(); } show(map { defined($_) ? $_ : "undef" } @n);
+    }
+
+func main() int {
+    run_all();
+    my @want = ("2|4|6","A|B","Ax|Bx","px|qx","elem 4 now 4","elem 4 now 6","elem 4 now 8","4|6|8","5","5","5","0|0|0","qzk","qzl","k|l","23k","23l","k|l","2","n","1","n","0","n","bb|xb|z","set|set","2|3|4","20|30|40","3|4|5","4|5","2|3","2|4","5|7","2,3,3","k!|l!","2|3|3","r","r","r","r|r|r","rx|rx|rx","k!xxx|l!xxx","112|113","topx","0|0");
+    my int $bad = 0;
+    my int $i = 0;
+    while ($i < scalar(@want) || $i < scalar(@got)) {
+        if ("" . $got[$i] ne "" . $want[$i]) { $bad++; say("line " . ($i + 1) . ": " . $got[$i] . " (want " . $want[$i] . ")"); }
+        $i++;
+    }
+    if ($bad == 0) { say("ALL RIGHT"); }
+    return 0;
+}

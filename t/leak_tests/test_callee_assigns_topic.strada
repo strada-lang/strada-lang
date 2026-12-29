@@ -1,0 +1,32 @@
+# A function that assigns its caller's $_: the element, the old values, an
+# exception, a nested loop, a reference made of the element.
+package K; func new { return bless({ n => 0 }, $_[0]); } func m { $_ .= "m"; return 1; } func DESTROY($s) void { $s->{"n"} = 1; }
+package main;
+func inc { $_++; }
+func shiftq($r) { my $x = shift(@{$r}); return $x; }
+func swap { my $z; ($_, $z) = ("L", 2); return $z; }
+func thrower { $_ = "t"; die "x\n"; }
+func nested($d) { $_ .= $d; if ($d > 0) { my @k = ("k"); for (@k) { nested($d - 1); } $_ .= $k[0]; } }
+func hd { $_ = [ $_ ]; }
+func rd($p) { open(my $fh, "<", $p) or die("no"); while (<$fh>) { chomp; } close($fh); }
+func j { return join(" ", @_); }
+func main() int {
+  core::spew("/tmp/strada_topic_lines_test", "l1\nl2\n");
+  
+  my $o = K::new("K"); my @b = ("a","b"); foreach (@b) { $o->m(); my $n = "m"; $o->$n(); } say(j(@b));
+  my %h = (x => "1", y => "2"); OUTER: foreach (@h{"x","y"}) { my $i = 0; while ($i < 3) { inc(); $i++; next OUTER if $i == 2; } } say(j($h{"x"}, $h{"y"}));
+  my @q = (1,2,3,4); my @seen = (); foreach (@q) { push @seen, $_; shiftq(\@q); } say(j(@seen) . " / " . j(@q));
+  my @s = (1,2); foreach (@s) { say swap(); } say(j(@s));
+  my @e = (1,2); try { foreach (@e) { thrower(); } } catch ($x) { } say(j(@e)); $_ = "after"; inc(); say $_ ;
+  my @n = ("a","b"); foreach (@n) { nested(2); } say(j(@n));
+  my @r = (1,2); foreach (@r) { hd(); } say(ref($r[0]) . $r[1]->[0]);
+  my @f = ("/tmp/strada_topic_lines_test"); foreach (@f) { rd("/tmp/strada_topic_lines_test"); } say(defined($f[0]) ? $f[0] : "undef");
+  my @c = (1,2,3); my $sum = 0; foreach (grep { $_ > 1 } @c) { inc(); $sum += $_; } say(j($sum, @c));
+  my ($p, $w) = (5, 6); foreach ($p, 7, $w) { try { inc(); } catch ($x) { } } say(j($p, $w));
+  my @o = (3,1,2); foreach (reverse(@o)) { inc(); } say(j(@o));
+  my @mm = map { my $v = $_; inc(); inc(); $v . $_ } @o; say(j(@mm, @o));
+  my %mh = ("a" => "x", "b" => "y"); my @mr = map { $o->m(); $_ . "z" } values(%mh); my @mg = grep { inc(); 1 } ($mh{"a"}, $mr[0]); say(j(@mr, @mg));
+  try { my @mt = map { thrower(); $_ } @mh{"a", "b"}; } catch ($x) { } say(j($mh{"a"}));
+  core::unlink("/tmp/strada_topic_lines_test");
+  return 0;
+}

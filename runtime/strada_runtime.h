@@ -3177,18 +3177,36 @@ typedef struct {
     size_t hash_key_len;   /* Byte length of hash_key (binary-safe) */
     StradaValue **slot;    /* For C-variable saves (`local $_`): NULL otherwise */
     int64_t arr_len;       /* array element saves: the array's length then, plus 1; else 0 */
-    int64_t arr_idx;
+    int64_t arr_idx;       /* `$_` saves: with home, the element $_ stood for (strada_topic_home) */
+    StradaValue *home;
+    uint32_t home_gen;
 } StradaLocalSave;
 
 void strada_local_save(const char *name);
 void strada_local_save_slot(StradaValue **slot);
 /* $_ (per thread / green task). STRADA_TOPIC is what generated code uses. */
 StradaValue **strada_topic_slot(void);
+/* $_ stands for element idx of the array arr (idx -1: for what the reference
+ * arr refers to); strada_topic_put stores $_ there. */
+void strada_topic_home(StradaValue *arr, int64_t idx);
+void strada_topic_put(void);
 #if defined(__TINYC__) || defined(STRADA_NO_TLS)
 #define STRADA_TOPIC (*strada_topic_slot())
 #else
 extern __thread StradaValue *strada_topic_tls;
 #define STRADA_TOPIC strada_topic_tls
+#endif
+typedef struct { StradaValue *arr; int64_t idx; uint32_t gen; } StradaTopicHome;
+/* The same for a loop over the array av (the value arr), once per element. */
+#if defined(__TINYC__) || defined(STRADA_NO_TLS)
+#define strada_topic_home_av(arr, av, idx) strada_topic_home(arr, idx)
+#else
+extern __thread StradaTopicHome strada_topic_home_tls;
+static inline void strada_topic_home_av(StradaValue *arr, StradaArray *av, int64_t idx) {
+    StradaTopicHome *h = &strada_topic_home_tls;
+    if (__builtin_expect(h->arr && av && h->arr->value.av == av, 1)) { h->idx = idx; h->gen = av->move_gen; }
+    else strada_topic_home(arr, idx);
+}
 #endif
 void strada_local_save_hash_elem(StradaValue *hash, const char *key);
 void strada_local_save_hash_elem_sv(StradaValue *hash, StradaValue *key_sv);

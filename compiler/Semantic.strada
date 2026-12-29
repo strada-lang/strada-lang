@@ -715,6 +715,8 @@ func get_builtins() scalar {
     $b{"strada_dl_close_raw"} = 1;       # Internal: close library
     $b{"strada_dl_call_export_info"} = 1; # Internal: call export info function
     $b{"strada_read_meta_section"} = 1;
+    $b{"__topic_put"} = 1;           # Internal: $_ into the element it stands for (tp_writes)
+    $b{"__topic_home"} = 1;          # Internal: the element $_ stands for (tp_loops)
     $b{"strada_regex_error"} = 1;    # Internal: why a constant pattern does not compile
     $b{"strada_file_mtime_ns"} = 1;  # Internal: file mtime in ns (artifact freshness)  # Internal: read .strada_meta ELF section (no dlopen)
     $b{"strada_call_named_guarded"} = 1; # Internal: dlsym self + call under try frame (parse recovery)

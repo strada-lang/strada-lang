@@ -5840,11 +5840,29 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `split` without parentheses, `&$f(ARGS)`, `before "x" func { ... }`.
     Tree-sitter: `comma_list`, `code_call`.
   - An anonymous function's `return f();` hands its context on (compiled).
-  - **Kept differences**: a function that assigns the caller's `$_` changes the
-    `$_` the loop or block sees, not the array element; a match returned to a list
+  - **Kept differences**: a match returned to a list
     is 1 / 0, not its captures; `5 <=> NaN` is 0; string bit operators are
     numeric; `can` gives 1 / 0; pack's `a` / `A` / `Z` count UTF-8 bytes. Not
     supported: `pos()`, `%+`, `$$$r`, `%ENV`, `no warnings`, `->@*`.
+
+- **A function that assigns its caller's `$_` changes the element (2026-12-29,
+  the user's request)**, as in Perl, at once (also when it throws). Tests
+  `callee_assigns_topic`, `callee_assigns_topic_in_map`, leak test `test_callee_assigns_topic`.
+  - The loop says which element `$_` stands for, its "home"
+    (`strada_topic_home`; VM `VM.topic_home`); the function that writes `$_`
+    stores it there (`strada_topic_put`). The home is saved and restored with
+    `$_` on the local stack, and a green task has its own.
+  - Front end (AST.strada): `tp_writes` puts `__topic_put` after each write of a
+    `$_` that is not the function's own (a new way of writing `$_` belongs in
+    `tp_is_write`); `tp_program` marks the loops (`tp_home`). Loops get a home
+    only in a program that has such a function, or in a unit that is not a
+    whole program or links others: other programs' C is unchanged.
+  - As in Perl, `while (<$fh>)` in a called function overwrites the caller's
+    element; `local $_;` in front of it prevents that.
+  - `foreach`, `map` and `grep` over other lists of elements (`values(%h)`,
+    `($x, $y)`, slices) are rewritten to run over references (`tp_loops`,
+    `$wide`). Not covered: those lists when the function is in another
+    separately compiled unit, or in a program that uses tie; `sort`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

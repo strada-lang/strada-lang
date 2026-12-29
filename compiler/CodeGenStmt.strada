@@ -3166,6 +3166,12 @@ func gen_statement_foreach_stmt(scalar $cg, scalar $stmt) void {
         gen_statement_foreach_stmt_var_decl_else($cg, $fe_sp, $fe_tie, $foreach_id, $fe_is_num, $fe_is_int, $fe_our_key, $var_name);
     }
 
+    if ($stmt->{"tp_home"}) {
+        emit_indent($cg);
+        if ($fe_tie == 1) { emit($cg, "strada_topic_home(__foreach_arr_" . $foreach_id . ", __foreach_i_" . $foreach_id . ");\n"); }
+        else { emit($cg, "strada_topic_home_av(__foreach_arr_" . $foreach_id . ", __foreach_av_" . $foreach_id . ", __foreach_i_" . $foreach_id . ");\n"); }
+    }
+
     $cg->{"loop_redo_depth"} = $cg->{"scope_depth"};
     if (length($label) > 0) {
         $cg->{"label_redo_depths"}->{$label} = $cg->{"scope_depth"};

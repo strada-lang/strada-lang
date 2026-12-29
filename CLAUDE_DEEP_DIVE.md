@@ -4568,3 +4568,24 @@ CLAUDE.md "Random-program testing" lists the changes.
   first, so generating the compiler's C does not wait for the full runtime.
 - `vendor/pcre2/Makefile`: `config.h`, `pcre2.h` and the character tables are
   real targets that every object waits for.
+
+## A function that assigns its caller's `$_` (2026-12-29)
+
+`foreach (@a) { f(); }` with `f` assigning `$_` stores into the element. The
+storing is done by the writer, not by the loop, so it is right however the
+function is left and across compile units.
+
+- `StradaTopicHome` (runtime, thread-local): the array value, the index and the
+  array's `move_gen`, or a reference with index -1. `strada_local_save_slot(&_)`
+  moves it into the save and leaves none, `strada_local_restore` puts it back.
+  `coro_ctx_install` / `_stash` swap it. It owns a reference to the array.
+- `strada_topic_put()` stores nothing when the array's elements have moved since
+  the iteration began (`move_gen`): the position is another element's.
+- `strada_topic_home_av` (header inline) is the per-iteration form: about 11
+  instructions; only `idx` and `gen` change while the array is the same.
+- VM: the same with `VM.topic_home*`, `VMGlobalSave.home` and `assign_gen`;
+  both are collector roots.
+- `tp_writes` runs when a function's body has been parsed, and only when its
+  tokens can change `$_` (`parser_may_write_topic`); `main` is left out. A
+  write as a statement gets `__topic_put();` behind it, any other becomes
+  `__topic_put(WRITE)`. `tp_program` runs before `ctx_mark_program`.
