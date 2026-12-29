@@ -1,0 +1,11 @@
+# EXPECT: 71|72|21|3|2 9
+# @_ of a function without a parameter list, used in a map or grep block:
+# "undeclared variable '@_'" in the VM.
+func a { return map { $_[0] . $_; } (1, 2); }
+func b { return map { scalar(@_) . $_; } (1); }
+func c { my @r; push(@r, map { my @z = @_; join(",", @z); } (1)); return @r; }
+func d { my @g = grep { $_ == $_[0]; } (1, 2, 3); return $g[0] . " " . join(",", map { join("+", @_[1 .. scalar(@_) - 1]); } (0)); }
+func main() int {
+    say(join("|", a(7), b(1, 2), c(3), d(2, 9)));
+    return 0;
+}

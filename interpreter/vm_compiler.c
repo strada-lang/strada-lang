@@ -2267,6 +2267,25 @@ static const char *g_vm_src_file = NULL;
 static void compile_list_src(CompCtx *ctx, StradaValue *e);
 static int vm_is_hash_sigil_node(StradaValue *e);
 static int vm_array_flatten_kind(CompCtx *ctx, StradaValue *elem);
+
+/* The slot of the lexical $_ (a map / grep block's element); not the @_ of a
+ * function without a parameter list, which the block can use. */
+static int ctx_find_topic_local(CompCtx *ctx) {
+    for (int i = ctx->local_count - 1; i >= 0; i--)
+        if (ctx->local_sigils[i] == '$' && strcmp(ctx->local_names[i], "_") == 0) return i;
+    return -1;
+}
+/* @h{...} and @{$r}{...} name a hash: the source node of a hash slice is
+ * written with '@' (compiled as the array it is not, a package hash was not
+ * found and a reference was "Not an ARRAY reference"). */
+static void vm_hash_slice_source(StradaValue *slice) {
+    StradaValue *hs = ast_deref(ast_get(slice, "source"));
+    if (!hs || STRADA_IS_TAGGED_INT(hs) || hs->type != STRADA_HASH) return;
+    int t = (int)ast_int(hs, "type");
+    if (t != NI_VARIABLE && t != NI_DEREF_SCALAR) return;
+    if (ast_str(hs, "sigil") && ast_str(hs, "sigil")[0] == '@')
+        strada_hash_set_take(hs->value.hv, "sigil", strada_new_str("%"));
+}
 static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n);
 static int vm_ucall_kind(CompCtx *ctx, StradaValue *n);
 
@@ -4177,6 +4196,20 @@ static int rx_var_declared(CompCtx *ctx, const char *name, size_t nlen, char sig
     if (gk) return sigil == '$' || strchr(gk, sigil) != NULL;
     return 0;
 }
+/* The length of a quoted key at p[k], the first thing after a bracket: the
+ * brackets in {"}"} are text (rx_quoted_key_len in Parser.strada). */
+static size_t rx_quoted_key(const char *p, size_t len, size_t k) {
+    if (k < 1 || (p[k] != '"' && p[k] != '\'') || (p[k - 1] != '{' && p[k - 1] != '[')) return 0;
+    for (size_t j = k + 1; j < len; j++) {
+        if (p[j] == '\\') j++;
+        else if (p[j] == p[k]) {
+            size_t n = j + 1;
+            while (n < len && p[n] == ' ') n++;
+            return n < len && p[n] == (p[k - 1] == '{' ? '}' : ']') ? j + 1 - k : 0;
+        }
+    }
+    return 0;
+}
 /* Element form at pattern[i] ('{' or '['); returns its length (0 = not one)
  * and sets *out to the element-access node. */
 static size_t rx_elem(CompCtx *ctx, const char *p, size_t len, size_t i, const char *vn, size_t vnl, StradaValue **out) {
@@ -4187,6 +4220,8 @@ static size_t rx_elem(CompCtx *ctx, const char *p, size_t len, size_t i, const c
     if (!rx_var_declared(ctx, vn, vnl, open == '{' ? '%' : '@')) return 0;
     int depth = 0; size_t j = i, end = (size_t)-1;
     while (j < len && end == (size_t)-1) {
+        size_t qk = rx_quoted_key(p, len, j);
+        if (qk) { j += qk; continue; }
         if (p[j] == '\\') j++;
         else if (p[j] == open) depth++;
         else if (p[j] == close) { if (--depth == 0) end = j; }
@@ -7520,6 +7555,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     /* delete @h{LIST} */
                     StradaValue *keys = ast_get(arg0, "items");
                     int kc = (int)ast_int(arg0, "item_count");
+                    vm_hash_slice_source(arg0);
                     compile_expr(ctx, ast_get(arg0, "source"));
                     vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
                     vm_chunk_emit_u32(ctx->chunk, (uint32_t)(kc > 0 ? kc : 4));
@@ -8835,6 +8871,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
         if (strcmp(name, "refto") == 0 && argc == 1) { compile_live_scalar_ref(ctx, ast_arr_get(args, 0)); break; }
+        if ((strcmp(name, "sys::refaddr") == 0 || strcmp(name, "core::refaddr") == 0) && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_REFADDR); vm_chunk_emit(ctx->chunk, 1); break; }
         if (strcmp(name, "reftype") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_REFTYPE); vm_chunk_emit(ctx->chunk, 1); break; }
         if ((strcmp(name, "deref") == 0 || strcmp(name, "derefto") == 0) && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_DEREF); vm_chunk_emit(ctx->chunk, 1); break; }
         if (strcmp(name, "is_ref") == 0 && argc == 1) {
@@ -10581,13 +10618,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_LIST_LAST); vm_chunk_emit(ctx->chunk, 1);
             break;
         }
-        {
-            /* @h{...} names the hash %h (a package hash was not found) */
-            StradaValue *hs = ast_deref(ast_get(node, "source"));
-            if (hs && !STRADA_IS_TAGGED_INT(hs) && hs->type == STRADA_HASH && ((int)ast_int(hs, "type") == NI_VARIABLE || (int)ast_int(hs, "type") == NI_DEREF_SCALAR)
-                && ast_str(hs, "sigil") && ast_str(hs, "sigil")[0] == '@')
-                strada_hash_set_take(hs->value.hv, "sigil", strada_new_str("%"));
-        }
+        vm_hash_slice_source(node);
         compile_expr(ctx, ast_get(node, "source"));
         vm_chunk_emit(ctx->chunk, OP_CHECK_HV);
         StradaValue *keys = ast_get(node, "items");
@@ -10904,7 +10935,7 @@ static void compile_map_expr(CompCtx *ctx, StradaValue *node) {
     vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)idx_slot);
 
-    int prev_u = ctx_find_local(ctx, "_");
+    int prev_u = ctx_find_topic_local(ctx);
     char *saved_u_name = NULL;
     if (prev_u >= 0) {
         saved_u_name = ctx->local_names[prev_u];
@@ -11072,7 +11103,7 @@ static void compile_grep_expr(CompCtx *ctx, StradaValue *node) {
     vm_chunk_emit(ctx->chunk, OP_STORE_LOCAL);
     vm_chunk_emit_u16(ctx->chunk, (uint16_t)idx_slot);
 
-    int prev_u = ctx_find_local(ctx, "_");
+    int prev_u = ctx_find_topic_local(ctx);
     char *saved_u_name = NULL;
     if (prev_u >= 0) {
         saved_u_name = ctx->local_names[prev_u];

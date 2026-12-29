@@ -1,0 +1,27 @@
+# EXPECT: 1 1 1 0 undef 1 0
+# Scalar::Util::refaddr read the address from the object's text, so it ran the
+# object's own "" (undef, or endless recursion when that called refaddr).
+use lib "lib";
+use Scalar::Util;
+package P;
+use overload '""' => "text", "0+" => "number", "fallback" => 1;
+our $ran = 0;
+func text($self) { $P::ran++; return "P" . Scalar::Util::refaddr($self); }
+func number($self) { $P::ran++; return 5; }
+package main;
+func main() int {
+    my $o = bless({}, "P");
+    my $q = bless({}, "P");
+    my $a = Scalar::Util::refaddr($o);
+    my $r = [1];
+    my @out;
+    push(@out, $a > 5 ? 1 : 0);
+    push(@out, "$r" . "" ne "" && index("" . $r, sprintf("%x", core::refaddr($r))) > 0 ? 1 : 0);
+    push(@out, $a == Scalar::Util::refaddr($o) && $a != Scalar::Util::refaddr($q) ? 1 : 0);
+    push(@out, $P::ran);
+    push(@out, Scalar::Util::refaddr("x") // "undef");
+    push(@out, "$o" eq "\$o" && ("" . $o) eq "P" . $a ? 1 : 0);
+    push(@out, core::refaddr(\$a) == core::refaddr(\$a) ? 0 : 1);
+    say(join(" ", @out));
+    return 0;
+}

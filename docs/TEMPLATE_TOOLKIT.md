@@ -61,6 +61,7 @@ it against a stash, accumulating output in a `sb::` StringBuilder.
 [% directive IF cond %]                postfix IF / UNLESS modifiers
 [% FILTER name %]…[% END %]            filter a block
 [% BLOCK name %]…[% END %]             define a reusable fragment (hoisted)
+[% x = BLOCK %]…[% END %]              store the output (any directive: x = INCLUDE f, x = IF …)
 [% INCLUDE name [k=v] %]               process (localized scope)
 [% PROCESS name [k=v] %]               process (shared scope)
 [% WRAPPER name [k=v] %]…[% END %]     wrap body as `content`

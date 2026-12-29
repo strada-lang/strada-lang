@@ -273,6 +273,7 @@ static const struct { const char *name; int min; } vm_builtin_min[] = {
     {"core::readlink", 1},
     {"core::realloc", 2},
     {"core::realpath", 1},
+    {"core::refaddr", 1},
     {"core::release", 1},
     {"core::rename", 2},
     {"core::rewind", 1},

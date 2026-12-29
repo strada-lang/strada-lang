@@ -67,11 +67,8 @@ func refaddr(scalar $r) scalar {
     if (ref($r) eq "") {
         return undef;
     }
-    my str $text = core::sprintf("%s", $r);
-    if ($text =~ /\(0x([0-9a-fA-F]+)\)$/) {
-        return hex($1);
-    }
-    return undef;
+    # (not from the text: an object can have a "" of its own)
+    return core::refaddr($r);
 }
 
 func openhandle(scalar $fh) scalar {

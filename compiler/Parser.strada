@@ -4908,6 +4908,29 @@ func rx_word_len(str $s, int $i) int {
     }
     return $n;
 }
+# The length of a quoted key at $k, the first thing after a bracket: the
+# brackets in {"}"} and {'{'} are text. 0: no such key there.
+func rx_quoted_key_len(str $s, int $k) int {
+    my str $q = substr($s, $k, 1);
+    if ($k < 1 || ($q ne "\"" && $q ne "'")) { return 0; }
+    my str $before = substr($s, $k - 1, 1);
+    if ($before ne "{" && $before ne "[") { return 0; }
+    my int $len = length($s);
+    my int $j = $k + 1;
+    while ($j < $len) {
+        my str $x = substr($s, $j, 1);
+        if ($x eq "\\") { $j = $j + 1; }
+        elsif ($x eq $q) {
+            my int $n = $j + 1;
+            while ($n < $len && substr($s, $n, 1) eq " ") { $n = $n + 1; }
+            my str $after = substr($s, $n, 1);
+            if (($before eq "{" && $after eq "}") || ($before eq "[" && $after eq "]")) { return $j + 1 - $k; }
+            return 0;
+        }
+        $j = $j + 1;
+    }
+    return 0;
+}
 # The length of the subscripts ([..], {..}, ->[..], ->{..}, repeated) at $i
 func rx_subs_len(str $s, int $i) int {
     my int $p = $i;
@@ -4924,7 +4947,9 @@ func rx_subs_len(str $s, int $i) int {
         my int $end = 0 - 1;
         while ($k < $len && $end < 0) {
             my str $x = substr($s, $k, 1);
-            if ($x eq "\\") { $k = $k + 1; }
+            my int $qk = rx_quoted_key_len($s, $k);
+            if ($qk > 0) { $k = $k + $qk - 1; }
+            elsif ($x eq "\\") { $k = $k + 1; }
             elsif ($x eq $c) { $d = $d + 1; }
             elsif ($x eq $e) { $d = $d - 1; if ($d == 0) { $end = $k; } }
             $k = $k + 1;
@@ -7479,7 +7504,7 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
     # (9). splice(...): what it removed, or the last of it.
     if (($parser->{"fn_ret_dyn"} + 0) == 1 && $value && $value->{"type"} == NODE_CALL()) {
         if ("" . $value->{"name"} eq "reverse") { $mr_form = 9; }
-        if ("" . $value->{"name"} eq "splice") { $mr_form = 2; }
+        if ("" . $value->{"name"} eq "splice" || $value->{"del_slice"} == 1) { $mr_form = 2; }
     }
     # return (LIST) x N: the repeated list to a list, the text of LIST's last
     # item repeated to a scalar (10)

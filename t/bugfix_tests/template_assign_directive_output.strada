@@ -1,0 +1,32 @@
+# EXPECT: [<a>A</a>] [n0n1] [1-2-3-] [yes] [&lt;] [in:x] [c2] [x] [err] [v] [ab] [5] [d] [] [k=v]
+# Template: "x = DIRECTIVE" stores what the directive prints (TT). x = BLOCK
+# printed the text and left x empty, and so did the other block directives.
+use lib "lib";
+use Template;
+func r(str $tpl, scalar $vars = undef) str {
+    my scalar $tt = Template::new({});
+    my str $o = "";
+    try { $o = $tt->process_string($tpl, $vars); }
+    catch ($e) { $o = "ERR " . (Template::Exception::is_exception($e) ? Template::Exception::as_string($e) : ("" . $e)); }
+    return $o;
+}
+func main() int {
+    my array @out = ();
+    push(@out, r("[% nav = BLOCK %]<a>[% n %]</a>[% END %][[% nav %]]", {"n" => "A"}));
+    push(@out, r("[% x = BLOCK; FOREACH i IN [0, 1]; 'n'; i; END; END %][[% x %]]"));
+    push(@out, r("[% x = FOREACH i IN [1, 2, 3] %][% i %]-[% END %][[% x %]]"));
+    push(@out, r("[% SET x = IF 1 %]yes[% ELSE %]no[% END %][[% x %]]"));
+    push(@out, r("[% x = FILTER html %]<[% END %][[% x %]]"));
+    push(@out, r("[% BLOCK b %]in:[% p %][% END %][% x = INCLUDE b p='x' %][[% x %]]"));
+    push(@out, r("[% h = {}; h.a = SWITCH 2 %][% CASE 1 %]c1[% CASE 2 %]c2[% END %][[% h.a %]]"));
+    push(@out, r("[[% BLOCK %]x[% END %]]"));
+    push(@out, r("[% x = TRY %][% THROW a 'b' %][% CATCH %]err[% END %][[% x %]]"));
+    push(@out, r("[% BLOCK w %][% content %][% END %][% x = WRAPPER w %]v[% END %][[% x %]]"));
+    push(@out, r("[% x = BLOCK %]a[% y = BLOCK %]b[% END %][% y %][% END %][[% x %]]"));
+    push(@out, r("[% x = 5 %][[% x %]]"));
+    push(@out, r("[% x = BLOCK %][% BLOCK later %]d[% END %][% END %][[% INCLUDE later %]]"));
+    push(@out, r("[% x = INCLUDE b IF 0 %][% BLOCK b %]z[% END %][[% x %]]"));
+    push(@out, r("[% x = { k => 'v' } %][[% FOREACH e IN x.pairs %][% e.key %]=[% e.value %][% END %]]"));
+    say(join(" ", @out));
+    return 0;
+}

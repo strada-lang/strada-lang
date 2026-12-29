@@ -78,23 +78,57 @@ func parse_block(scalar $st, scalar $terminators) scalar {
             return \%r;
         }
         $st->{"pos"} = $st->{"pos"} + 1;       # consume this statement
-        my scalar $node = undef;
-        if ($kw eq "IF")       { $node = parse_if($st, strip_keyword($src, "IF"), 0); }
-        elsif ($kw eq "UNLESS"){ $node = parse_if($st, strip_keyword($src, "UNLESS"), 1); }
-        elsif ($kw eq "FOREACH"){ $node = parse_foreach($st, strip_keyword($src, "FOREACH")); }
-        elsif ($kw eq "FOR")   { $node = parse_foreach($st, strip_keyword($src, "FOR")); }
-        elsif ($kw eq "WHILE") { $node = parse_while($st, strip_keyword($src, "WHILE")); }
-        elsif ($kw eq "SWITCH"){ $node = parse_switch($st, strip_keyword($src, "SWITCH")); }
-        elsif ($kw eq "FILTER"){ $node = parse_filter_block($st, strip_keyword($src, "FILTER")); }
-        elsif ($kw eq "BLOCK") { $node = parse_block_def($st, strip_keyword($src, "BLOCK")); }
-        elsif ($kw eq "WRAPPER"){ $node = parse_wrapper($st, strip_keyword($src, "WRAPPER")); }
-        elsif ($kw eq "MACRO") { $node = parse_macro($st, strip_keyword($src, "MACRO")); }
-        elsif ($kw eq "TRY")   { $node = parse_try($st); }
-        else                   { $node = parse_statement($src); }
+        my scalar $node = parse_directive($st, $src);
         if (defined($node)) { push(@nodes, $node); }
     }
     my hash %r = (); $r{"nodes"} = \@nodes; $r{"end"} = ""; $r{"src"} = "";
     return \%r;
+}
+
+# Parse one directive whose statement has been consumed; a block directive also
+# consumes everything up to its END. undef: nothing to run.
+func parse_directive(scalar $st, str $src) scalar {
+    my str $kw = leading_keyword($src);
+    if ($kw eq "IF")       { return parse_if($st, strip_keyword($src, "IF"), 0); }
+    if ($kw eq "UNLESS")   { return parse_if($st, strip_keyword($src, "UNLESS"), 1); }
+    if ($kw eq "FOREACH")  { return parse_foreach($st, strip_keyword($src, "FOREACH")); }
+    if ($kw eq "FOR")      { return parse_foreach($st, strip_keyword($src, "FOR")); }
+    if ($kw eq "WHILE")    { return parse_while($st, strip_keyword($src, "WHILE")); }
+    if ($kw eq "SWITCH")   { return parse_switch($st, strip_keyword($src, "SWITCH")); }
+    if ($kw eq "FILTER")   { return parse_filter_block($st, strip_keyword($src, "FILTER")); }
+    if ($kw eq "BLOCK")    { return parse_block_def($st, strip_keyword($src, "BLOCK")); }
+    if ($kw eq "WRAPPER")  { return parse_wrapper($st, strip_keyword($src, "WRAPPER")); }
+    if ($kw eq "MACRO")    { return parse_macro($st, strip_keyword($src, "MACRO")); }
+    if ($kw eq "TRY")      { return parse_try($st); }
+    if ($kw eq "" || $kw eq "SET") {
+        # lval = DIRECTIVE: the directive's output is stored, not printed
+        my str $body = ($kw eq "SET") ? strip_keyword($src, "SET") : $src;
+        my int $eq = top_assign_pos($body);
+        if ($eq > 0) {
+            my str $rhs = trim(substr($body, $eq + 1, length($body) - $eq - 1));
+            my array @blocks = ("IF", "UNLESS", "FOREACH", "FOR", "WHILE", "SWITCH", "FILTER", "BLOCK", "WRAPPER", "TRY");
+            my array @plain = ("INCLUDE", "PROCESS", "INSERT", "GET");
+            my str $rkw = leading_keyword($rhs);
+            if (in_list(\@blocks, $rkw) == 1) {
+                return capture_node(substr($body, 0, $eq), parse_directive($st, $rhs));
+            }
+            if (in_list(\@plain, $rkw) == 1 && !defined(find_postfix($body))) {
+                return capture_node(substr($body, 0, $eq), parse_statement_base($rhs));
+            }
+        }
+    }
+    return parse_statement($src);
+}
+
+# "lval = <directive>": store the output of $node in lval.
+func capture_node(str $lval, scalar $node) scalar {
+    if (!defined($node)) { return undef; }
+    my array @body = ();
+    push(@body, $node);
+    my hash %c = (); $c{"t"} = "capture";
+    $c{"assigns"} = Template::Expr::parse_assignments($lval . " = 0");
+    $c{"body"} = \@body;
+    return \%c;
 }
 
 # ---- block directives ------------------------------------------------------
@@ -136,7 +170,8 @@ func parse_block_def(scalar $st, str $name_src) scalar {
     my str $name = unquote(trim($name_src));
     my array @e = ("END");
     my scalar $res = parse_block($st, \@e);
-    my hash %h = (); $h{"t"} = "blockdef"; $h{"name"} = $name; $h{"body"} = $res->{"nodes"};
+    # without a name: its content, in place (x = BLOCK ... END stores it)
+    my hash %h = (); $h{"t"} = $name eq "" ? "group" : "blockdef"; $h{"name"} = $name; $h{"body"} = $res->{"nodes"};
     return \%h;
 }
 
@@ -445,12 +480,7 @@ func parse_statement(str $s) scalar {
         if ($eq > 0) {
             my scalar $rbase = parse_statement_base(trim(substr($hbody, $eq + 1, length($hbody) - $eq - 1)));
             if (!defined($rbase)) { return undef; }
-            my array @cbody = ();
-            push(@cbody, postfix_node($rbase, $pm));
-            my hash %c = (); $c{"t"} = "capture";
-            $c{"assigns"} = Template::Expr::parse_assignments(substr($hbody, 0, $eq) . " = 0");
-            $c{"body"} = \@cbody;
-            return \%c;
+            return capture_node(substr($hbody, 0, $eq), postfix_node($rbase, $pm));
         }
         my scalar $base = parse_statement_base($head);
         if (!defined($base)) { return undef; }

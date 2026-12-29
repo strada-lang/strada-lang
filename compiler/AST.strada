@@ -4788,7 +4788,7 @@ func builtin_max_args(str $name) int {
         if (index(" async::mutex sys::environ sys::eventfd sys::getegid sys::geteuid sys::getpgrp sys::getppid sys::mono_ms ", $k) >= 0) { return 1; }
         if (index(" sys::setpgrp sys::tmpfile thread::self ", $k) >= 0) { return 1; }
         if (index(" async::close async::sleep async::spawn c::read_int8 sb_to_string sys::dirname sys::dl_open sys::getpgid ", $k) >= 0) { return 2; }
-        if (index(" sys::int_ptr sys::is_file sys::mkdtemp sys::mkstemp sys::num_ptr sys::opendir sys::readdir sys::release ", $k) >= 0) { return 2; }
+        if (index(" sys::int_ptr sys::is_file sys::mkdtemp sys::mkstemp sys::num_ptr sys::opendir sys::readdir sys::refaddr sys::release ", $k) >= 0) { return 2; }
         if (index(" sys::setegid sys::seteuid sys::srandom sys::statvfs sys::str_ptr sys::tcdrain sys::ttyname thread::join ", $k) >= 0) { return 2; }
         if (index(" utf8::decode utf8::encode ", $k) >= 0) { return 2; }
         if (index(" c::write_ptr math::scalbn sys::fnmatch sys::munlock sys::read_fd sys::realloc sys::setpgid sys::spew_fd ", $k) >= 0) { return 3; }

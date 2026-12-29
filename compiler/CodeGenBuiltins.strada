@@ -9099,6 +9099,7 @@ func gen_builtin_g8(scalar $cg, scalar $expr, str $name) int {
             emit($cg, "strada_uname()");
             return 1;
         }
+        if ($name eq "sys::refaddr") { gen_call_with_arg_cleanup($cg, "strada_refaddr", $expr->{"args"}, 1); return 1; }
         if ($name eq "sys::nproc") {
             emit($cg, "strada_nproc()");
             return 1;

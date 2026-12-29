@@ -10127,6 +10127,7 @@ func build_owned_call_builtins() scalar {
     $owned_set{"sys::gil_info"} = 1;
     $owned_set{"sys::uname"} = 1;
     $owned_set{"sys::nproc"} = 1;
+    $owned_set{"sys::refaddr"} = 1;
     $owned_set{"sys::socketpair"} = 1;
     $owned_set{"sys::uuid"} = 1;
     $owned_set{"sys::mkfifo"} = 1;

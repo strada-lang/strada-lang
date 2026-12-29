@@ -5946,6 +5946,21 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - `print STDERR __PACKAGE__ . "x"` (also `__FILE__`, `__LINE__`) without
     parentheses.
 
+- **Found converting CPAN modules and writing two web applications
+  (2026-12-29)**. Tests in `t/bugfix_tests/`.
+  - `core::refaddr($r)`: the address of what a reference refers to (undef for
+    anything else), whatever the object overloads. `Scalar::Util::refaddr`
+    uses it; numeric context runs `0+` / `""`.
+  - `$h{"}"}` / `$h{'{'}` in a pattern or a replacement: a quoted key may hold a
+    brace (`rx_quoted_key_len`, VM `rx_quoted_key`: change both).
+  - VM: `delete @{$r}{...}` / `delete @$r{...}` deletes from the hash the
+    reference names (`vm_hash_slice_source`); `@_` inside a map / grep block
+    of a function without a parameter list is the function's
+    (`ctx_find_topic_local`).
+  - Template: `x = DIRECTIVE` stores what the directive prints (`x = BLOCK ...
+    END`, `x = INCLUDE f`, `x = IF ...`): `parse_directive` / `capture_node`
+    in lib/Template/Parser.strada. A `BLOCK` without a name prints in place.
+
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
   `test_local_elements`.

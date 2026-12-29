@@ -805,6 +805,7 @@ func get_builtins() scalar {
     $b{"sys::gil_info"} = 1;
     $b{"sys::uname"} = 1;
     $b{"sys::nproc"} = 1;
+    $b{"sys::refaddr"} = 1;
     $b{"sys::socketpair"} = 1;
     $b{"sys::uuid"} = 1;
     $b{"sys::mkfifo"} = 1;
@@ -3107,7 +3108,9 @@ func regex_interp_elem(scalar $ctx, str $pattern, int $i, str $varname, int $lin
     my int $end = -1;
     while ($j < $len && $end < 0) {
         my str $c = substr($pattern, $j, 1);
-        if ($c eq "\\") { $j = $j + 1; }
+        my int $qk = rx_quoted_key_len($pattern, $j);
+        if ($qk > 0) { $j = $j + $qk - 1; }
+        elsif ($c eq "\\") { $j = $j + 1; }
         elsif ($c eq $open) { $depth = $depth + 1; }
         elsif ($c eq $close) {
             $depth = $depth - 1;

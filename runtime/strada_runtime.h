@@ -2606,6 +2606,7 @@ StradaValue* strada_setgroups(StradaValue *gids);
 StradaValue* strada_environ(void);
 StradaValue* strada_uname(void);
 StradaValue* strada_nproc(void);
+StradaValue* strada_refaddr(StradaValue *sv);
 StradaValue* strada_socketpair(void);
 StradaValue* strada_mkfifo(StradaValue *path, StradaValue *mode);
 StradaValue* strada_rewinddir(StradaValue *dh);

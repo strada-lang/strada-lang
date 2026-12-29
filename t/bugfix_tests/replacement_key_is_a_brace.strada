@@ -1,0 +1,15 @@
+# EXPECT: aLbR|aLbR|aRb|1|x[y|B0
+# A brace in quotes as a key: $h{"}"} in a replacement or a pattern.
+our %esc = ("{" => "L", "}" => "R", "[" => "x[y", "B" => "B0");
+func main() int {
+    my %p = ("}" => "b+", "{" => "c");
+    my @o;
+    my $s = 'a{b}'; $s =~ s!\{!${$esc{"{"}}!g; $s =~ s!\}!${$esc{"}"}}!g; push(@o, $s);
+    $s = 'a{b}'; $s =~ s!\{!$esc{'{'}!g; $s =~ s!\}!$esc{'}'}!g; push(@o, $s);
+    $s = 'a}b'; $s =~ s/(.)b/$esc{$1}b/; push(@o, $s);
+    push(@o, "xbbx" =~ /x$p{"}"}x/ ? 1 : 0);
+    $s = "q"; $s =~ s/q/$esc{"["}/; push(@o, $s);
+    $s = "q"; $s =~ s/q/$esc{B}/; push(@o, $s);
+    say(join("|", @o));
+    return 0;
+}

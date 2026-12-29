@@ -15460,6 +15460,19 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             }
             break;
         }
+        case BUILTIN_REFADDR: {
+            VMValue ra = argc >= 1 ? args[0] : VM_UNDEF_VAL;
+            for (int rd = 0; rd < 16 && VM_IS_PTR(ra); rd++) {
+                if (VM_PTR_TYPE(ra) == VM_OBJ_CELL) ra = VM_AS_CELL(ra)->val;
+                else if (VM_PTR_TYPE(ra) == VM_OBJ_WEAKREF) ra = VM_AS_WEAKREF(ra)->target;
+                else break;
+            }
+            enum VMObjType rat = VM_IS_PTR(ra) ? VM_PTR_TYPE(ra) : VM_OBJ_STR;
+            if (rat == VM_OBJ_ARRAY || rat == VM_OBJ_HASH || rat == VM_OBJ_CLOSURE || rat == VM_OBJ_SREF)
+                SP_PUSH(vm_box_int64(vm_to_int(ra)));
+            else SP_PUSH(VM_UNDEF_VAL);
+            break;
+        }
         case BUILTIN_REFTYPE: {
             if (argc >= 1 && VM_IS_PTR(args[0])) {
                 if (VM_PTR_TYPE(args[0]) == VM_OBJ_WEAKREF) {

@@ -46834,6 +46834,16 @@ static inline int ncmp_addr(StradaValue *sv, intptr_t *addr) {
     }
     return 0;
 }
+/* core::refaddr: the address in a reference's text, without calling the
+ * object's own "" or 0+ (Scalar::Util::refaddr read it from the text). undef
+ * for a value that is no reference. */
+StradaValue *strada_refaddr(StradaValue *sv) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_new_undef();
+    if (sv->type == STRADA_REF) return strada_new_int((int64_t)(intptr_t)STRADA_REF_ADDR(sv));
+    if (sv->type == STRADA_HASH || sv->type == STRADA_ARRAY || sv->type == STRADA_CLOSURE)
+        return strada_new_int((int64_t)(intptr_t)sv);
+    return strada_new_undef();
+}
 /* 1 (and the value) for a plain signed integer or undef */
 static inline int ncmp_i64(StradaValue *sv, int64_t *out) {
     if (STRADA_IS_TAGGED_INT(sv)) { *out = STRADA_TAGGED_INT_VAL(sv); return 1; }
