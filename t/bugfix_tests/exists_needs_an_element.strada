@@ -1,0 +1,5 @@
+# COMPILE-ERROR: exists needs an element of a hash or array
+# VM-COMPILE-ERROR: exists needs an element of a hash or array
+# The VM answered 1; the compiler said "too few arguments".
+func f() { return 1; }
+func main() int { say(exists(f()) ? "y" : "n"); return 0; }

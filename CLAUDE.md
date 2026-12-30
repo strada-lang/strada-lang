@@ -6180,6 +6180,18 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - Cost: a call whose match fails or is not reached 15-18 instructions
     compiled, none in the VM; one whose match succeeds about 130-165 compiled,
     195 in the VM.
+- **A module's file-level `my $x = f();` calls the module's own `f` (2026-12-30)**:
+  compiled it was looked up in package main ("undefined function", or main's f);
+  the VM refused the module's private functions there, also in closures.
+  `t/separate_compile_test/run.sh` T46. `exists` / `delete` of something that is no
+  element is an error on both backends (`exists_needs_an_element`; the VM
+  answered 1).
+- **Long expressions (2026-12-30)**: 400 terms of a sum were past the recursion
+  limit of the compiler. `strada_deep_stack(1)` (runtime, Linux) gives stradac and
+  strada-interp's front end 120 MB of stack and a limit of 10000; strada-interp
+  puts both back before the program runs. A predicate that walks an expression must
+  not start another walk at every level (`expr_is_num_typed` did: 800 terms, 19 s).
+  Test `long_expressions`.
 - **Overloads and assignment operators (2026-12-30)**: `$x -= 1` through an
   overloaded `-` passes undef as the third argument (it was 0). The runtime takes
   the operator as "-=" (`strada_overload_binary`); an operator node that stands for

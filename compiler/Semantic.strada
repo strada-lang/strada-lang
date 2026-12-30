@@ -717,6 +717,7 @@ func get_builtins() scalar {
     $b{"strada_read_meta_section"} = 1;
     $b{"__topic_put"} = 1;           # Internal: $_ into the element it stands for (tp_writes)
     $b{"__topic_home"} = 1;          # Internal: the element $_ stands for (tp_loops)
+    $b{"strada_deep_stack"} = 1;     # Internal: room for deeply nested expressions
     $b{"strada_regex_error"} = 1;    # Internal: why a constant pattern does not compile
     $b{"strada_file_mtime_ns"} = 1;  # Internal: file mtime in ns (artifact freshness)  # Internal: read .strada_meta ELF section (no dlopen)
     $b{"strada_call_named_guarded"} = 1; # Internal: dlsym self + call under try frame (parse recovery)
@@ -3517,6 +3518,7 @@ func analyze_expression_anon_func(scalar $ctx, scalar $expr, int $line) void {
         # that module's file-level `my` variables are the ones it sees
         if (length("" . $expr->{"file"}) == 0) { $expr->{"file"} = $ctx->{"cur_file"}; }
         $expr->{"from_use"} = $ctx->{"cur_from_use"} + 0;
+        if (length("" . $expr->{"package"}) == 0) { $expr->{"package"} = "" . $ctx->{"cur_pkg"}; }
     }
     if (length("" . $expr->{"package"}) > 0) {
         $ctx->{"cur_pkg"} = "" . $expr->{"package"};
@@ -5844,6 +5846,8 @@ func semantic_analyze(scalar $ast, int $show_warnings, int $strict_types) void {
             $ctx->{"cur_from_use"} = $gvar->{"from_use"} + 0;
             $ctx->{"current_func"} = 0;
             my str $gpkg = "" . $gvar->{"package"};
+            # (a file-level `my` carries the package it is written in as source_module)
+            if (length($gpkg) == 0) { $gpkg = "" . $gvar->{"source_module"}; }
             if (length($gpkg) == 0) { $gpkg = "main"; }
             $ctx->{"cur_pkg"} = $gpkg;
             $ctx->{"cur_block_line"} = ast_get_line($gvar);

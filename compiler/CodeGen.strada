@@ -1380,6 +1380,9 @@ func expr_is_num_typed(scalar $cg, scalar $expr) int {
         if ($nop ne "+" && $nop ne "-" && $nop ne "*" && $nop ne "/") { return 0; }
         my int $ln = expr_is_num_typed($cg, $expr->{"left"});
         my int $rn = expr_is_num_typed($cg, $expr->{"right"});
+        # (before the int tests: with them at every level a sum of 800 terms
+        # took 19 seconds)
+        if ($ln == 0 && $rn == 0) { return 0; }
         my int $li = 0;
         my int $ri = 0;
         if ($ln == 0) { $li = expr_is_int_typed($cg, $expr->{"left"}); }
@@ -9903,6 +9906,7 @@ func build_owned_call_builtins() scalar {
     $owned_set{"strada_read_meta_section"} = 1;
     $owned_set{"strada_file_mtime_ns"} = 1;
     $owned_set{"strada_regex_error"} = 1;
+    $owned_set{"strada_deep_stack"} = 1;
     $owned_set{"strada_call_named_guarded"} = 1;
     $owned_set{"sys::dl_call_version"} = 1;
     $owned_set{"sys::int_ptr"} = 1;

@@ -13738,6 +13738,39 @@ void strada_set_recursion_limit(int limit) {
     strada_recursion_limit = limit;
 }
 
+/* The compiler and the interpreter's front end follow a program's expressions
+ * down, several calls a level: 400 terms of a sum were past the limit of 1000.
+ * ON raises the soft limit of the stack (Linux lets the main thread's stack
+ * grow up to it at once; 128 MB below it are kept free) and the recursion
+ * limit; 0 puts both back. */
+StradaValue *strada_deep_stack(StradaValue *on) {
+#ifdef __linux__
+    static struct rlimit old;
+    static int raised = 0;
+    if (strada_to_bool(on)) {
+        struct rlimit rl;
+        rlim_t want = (rlim_t)120 << 20;
+        if (raised || getrlimit(RLIMIT_STACK, &rl) != 0) return strada_new_int(0);
+        old = rl;
+        if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < want) {
+            if (rl.rlim_max != RLIM_INFINITY && rl.rlim_max < want) return strada_new_int(0);
+            rl.rlim_cur = want;
+            if (setrlimit(RLIMIT_STACK, &rl) != 0) return strada_new_int(0);
+        }
+        raised = 1;
+        strada_recursion_limit = 10000;
+    } else if (raised) {
+        raised = 0;
+        setrlimit(RLIMIT_STACK, &old);
+        strada_recursion_limit = 1000;
+    }
+    return strada_new_int(1);
+#else
+    (void)on;
+    return strada_new_int(0);
+#endif
+}
+
 int strada_get_recursion_limit(void) {
     return strada_recursion_limit;
 }

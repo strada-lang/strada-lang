@@ -5170,6 +5170,7 @@ func gen_function(scalar $cg, scalar $fn) void {
                 }
 
                 my str $gvar_pkg = "" . $gvar->{"package"};
+                if (length($gvar_pkg) == 0) { $gvar_pkg = "" . $gvar->{"source_module"}; }
                 if (length($gvar_pkg) == 0) { $gvar_pkg = "main"; }
                 $cg->{"current_fn_package"} = $gvar_pkg;
 
@@ -9114,6 +9115,7 @@ func gen_global_constructor(scalar $cg) void {
             }
 
             my str $gctor_pkg = "" . $gvar->{"package"};
+            if (length($gctor_pkg) == 0) { $gctor_pkg = "" . $gvar->{"source_module"}; }
             if (length($gctor_pkg) == 0) { $gctor_pkg = "main"; }
             $cg->{"current_fn_package"} = $gctor_pkg;
 

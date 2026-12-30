@@ -2503,6 +2503,7 @@ StradaValue* strada_dl_open_raw(StradaValue *path);
 StradaValue* strada_dl_sym_raw(StradaValue *handle_sv, StradaValue *symbol);
 StradaValue* strada_dl_close_raw(StradaValue *handle_sv);
 StradaValue* strada_dl_call_export_info(StradaValue *fn_ptr_sv);
+StradaValue* strada_deep_stack(StradaValue *on);  /* room for deep expressions (compiler-callable) */
 StradaValue* strada_regex_error(StradaValue *pattern, StradaValue *flags);  /* "" or why the pattern does not compile (compiler-callable) */
 StradaValue* strada_file_mtime_ns(StradaValue *path_val);  /* mtime in ns, -1 if missing (compiler-callable) */
 StradaValue* strada_read_meta_section(StradaValue *path_sv);  /* read .strada_meta from an ELF .o/.so, no dlopen */

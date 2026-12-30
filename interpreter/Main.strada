@@ -524,6 +524,7 @@ func load_file(str $filename) void {
 
 # Interactive REPL
 func run_repl() void {
+    strada_deep_stack(0);
     my array @repl_libs = (@g_lib_paths, build_low_paths("."));
     Strada::Interpreter::set_eval_lib_paths(\@repl_libs);
     # The VM runs source: a module resolved to a prebuilt object next to
@@ -657,6 +658,7 @@ func run_vm_program(scalar $program, str $script_name, scalar $argv, str $restor
         g_vm_whole_program = 1;
         VMProgram *vprog = vm_compile_program(program);
         g_vm_whole_program = 0;
+        strada_decref(strada_deep_stack(STRADA_MAKE_TAGGED_INT(0)));    /* the program runs with the usual limits */
         {
             char *__scwd = strada_to_str(restore_cwd);
             if (__scwd && __scwd[0]) { int __rc = chdir(__scwd); (void)__rc; }
@@ -967,6 +969,7 @@ func run_eval_vm(str $code, scalar $argv) int {
 
 func main() int {
     my int $argc = size(@ARGV);
+    my int $deep = strada_deep_stack(1);     # until the program has been compiled
 
     # Parse options
     my str $script = "";

@@ -23,4 +23,30 @@ func require_ok { my $m = shift; return Test::ok(1, "require " . $m . ";"); }
 
 func new_ok($c, $args = undef, $name = undef) { my $o = $c->new(@{$args // []}); Test::isa_ok($o, $c); return $o; }
 
+# eq_array, eq_hash, eq_set: the comparison of is_deeply as a truth value
+func same($a, $b) {
+    if (!defined($a) || !defined($b)) { return !defined($a) && !defined($b) ? 1 : 0; }
+    my $t = reftype($a) // "";
+    if ($t ne (reftype($b) // "")) { return 0; }
+    if ($t eq "ARRAY") {
+        if (scalar(@{$a}) != scalar(@{$b})) { return 0; }
+        for (my $i = 0; $i < scalar(@{$a}); $i++) { if (!P5::Test::same($a->[$i], $b->[$i])) { return 0; } }
+        return 1;
+    }
+    if ($t eq "HASH") {
+        if (scalar(keys(%{$a})) != scalar(keys(%{$b}))) { return 0; }
+        foreach my $k (keys(%{$a})) { if (!exists($b->{$k}) || !P5::Test::same($a->{$k}, $b->{$k})) { return 0; } }
+        return 1;
+    }
+    if ($t eq "SCALAR" || $t eq "REF") { return P5::Test::same($$a, $$b); }
+    return $a eq $b ? 1 : 0;
+}
+func eq_array($a, $b) { return P5::Test::same($a, $b); }
+func eq_hash($a, $b) { return P5::Test::same($a, $b); }
+func eq_set($a, $b) {
+    my @x = sort(map { ref($_) ne "" ? dumper_str($_) : $_ // "" } @{$a});
+    my @y = sort(map { ref($_) ne "" ? dumper_str($_) : $_ // "" } @{$b});
+    return P5::Test::same(\@x, \@y);
+}
+
 func explain { return map { ref($_) ne "" ? dumper($_) : $_ } @_; }

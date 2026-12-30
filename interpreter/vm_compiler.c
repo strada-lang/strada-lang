@@ -15116,6 +15116,8 @@ VMProgram *vm_compile_program(StradaValue *ast) {
                                      strada_new_int(NI_OUR_DECL));
             }
             ictx.chunk = &prog->funcs[ifunc_idx];
+            /* the package it is written in, for its calls */
+            ictx.cur_package = gnode && !STRADA_IS_TAGGED_INT(gnode) && gnode->type == STRADA_HASH ? ast_str(gnode, "source_module") : NULL;
             compile_stmt(&ictx, gdecl);
         }
         ichunk = &prog->funcs[ifunc_idx]; /* refresh after potential realloc */

@@ -1231,6 +1231,12 @@ func parser_finish_call(scalar $parser, scalar $call) scalar {
         my int $rv_t = $rv_a->{"type"} + 0;
         if (("" . $rv_a->{"sigil"}) ne "%" && ast_destruct_one($rv_a) == 1) { $call->{"rev_one"} = 1; }
     }
+    if ($call->{"arg_count"} == 1 && ($fc_n eq "exists" || $fc_n eq "delete")) {
+        my int $fx_t = $call->{"args"}->[0]->{"type"} + 0;
+        if ($fx_t == NODE_CALL() || $fx_t == NODE_METHOD_CALL() || $fx_t == NODE_VARIABLE() || $fx_t == NODE_INT_LITERAL() || $fx_t == NODE_NUM_LITERAL() || $fx_t == NODE_STR_LITERAL()) {
+            parser_error($parser, $fc_n . " needs an element of a hash or array, as in " . $fc_n . "($h{KEY})");
+        }
+    }
     if ($call->{"arg_count"} == 1 && ($fc_n eq "keys" || $fc_n eq "values" || $fc_n eq "each" || $fc_n eq "delete" || $fc_n eq "chomp" || $fc_n eq "chop")) {
         my scalar $fc_a = $call->{"args"}->[0];
         my int $fc_t = $fc_a->{"type"} + 0;

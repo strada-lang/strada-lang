@@ -1398,6 +1398,20 @@ t45o="$("$STRADA" -O0 -o t45b t45main.strada 2>&1 && ./t45b 2>&1)"
 [ "$t45s" = "$t45w" ] && [ "$t45v" = "$t45w" ] && [ "$t45o" = "$t45w" ] && pass "__FILE__ names the file it is written in" || fail "__FILE__ in a module" "source: $t45s, object: $t45o, VM: $t45v"
 cd "$WORK/proj"
 
+# --- T46: a file-level `my` of a module calls the module's own function
+# ("undefined function" when compiled; with a function of that name in the
+# program, that one was called).
+mkdir -p "$WORK/t46/lib" && cd "$WORK/t46"
+printf 'package Dur;\nfunc hour { return 3600; }\nprivate func two() int { return 2; }\nmy $day = 24 * hour();\nmy @l = (hour(), two());\nmy $f = func () { return hour() + two(); };\nfunc show() { return join(",", $day, @l, $f->()); }\n' > lib/Dur.strada
+printf 'use lib "lib";\nuse Dur;\nfunc hour { return 1; }\nfunc main() int { say(Dur::show()); return 0; }\n' > t46main.strada
+t46w="86400,3600,2,3602"; t46v="$t46w"
+t46s="$("$STRADA" -O0 -o t46a t46main.strada 2>&1 && ./t46a 2>&1)"
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t46v="$("$REPO_DIR/interpreter/strada-interp" t46main.strada 2>&1)"
+"$STRADA" -O0 -M lib/Dur.strada > "$WORK/t46.log" 2>&1
+t46o="$("$STRADA" -O0 -o t46b t46main.strada 2>&1 && ./t46b 2>&1)"
+[ "$t46s" = "$t46w" ] && [ "$t46v" = "$t46w" ] && [ "$t46o" = "$t46w" ] && pass "a module's file-level initializer calls the module's functions" || fail "functions in a module's file-level initializer" "source: $t46s, object: $t46o, VM: $t46v"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="
