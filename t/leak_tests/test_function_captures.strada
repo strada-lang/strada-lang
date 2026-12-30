@@ -24,6 +24,11 @@ func main() int {
     $l->timer_after(40, func () { $l->stop(); });
     $l->run();
     my @w = async::map(func ($x) { ("n" . $x) =~ /(\d+)/; deep(3); return $1; }, [1, 2, 3, 4], 2);
+    my $h = func ($s) { if ($s =~ /(\w)(\d)/) { core::pass_captures(); return 1; } return 0; };
+    my $all = "";
+    foreach my $n (1, 2, 3) { if ($h->("h" . $n)) { $all = $all . $1 . $2; } }
+    try { my $t = func () { "u8" =~ /(u)/; core::pass_captures(); die("x"); }; $t->(); } catch ($e) { $all .= $1; }
+    "outer1" =~ /([a-z]+)(\d)/;
     say($1 . $2);
     return 0;
 }

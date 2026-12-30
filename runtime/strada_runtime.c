@@ -1489,7 +1489,7 @@ StradaValue *strada_inc_value(StradaValue *old, int64_t delta) {
     if (SV_BLESSED(old)) {
         /* ++ / -- of an object: its + / - (Perl) */
         StradaValue *step = strada_new_int(delta < 0 ? -delta : delta);
-        StradaValue *ov = strada_overload_binary(old, step, delta < 0 ? "-" : "+");
+        StradaValue *ov = strada_overload_binary(old, step, delta < 0 ? "-=" : "+=");
         if (ov) return ov;
     }
     if (old->type == STRADA_INT && !(old->meta && old->meta->has_iv_override)) {
@@ -7250,7 +7250,7 @@ static StradaValue* hv_compound_try_overload(StradaValue *old, StradaValue *rhs,
     int old_blessed = (old && SV_BLESSED(old) != NULL);
     int rhs_blessed = (rhs && SV_BLESSED(rhs) != NULL);
     if (!old_blessed && !rhs_blessed) return NULL;
-    char op_str[2] = { (char)op, '\0' };
+    char op_str[3] = { (char)op, '=', '\0' };
     return strada_overload_binary(old, rhs, op_str);
 }
 
@@ -16059,6 +16059,17 @@ void strada_pm_pop_to(int depth) {
     strada_pm_owner = n ? n->owner : -1;
 }
 
+/* core::pass_captures(): the match of the running function is handed to its
+ * caller, for library functions that match on somebody's behalf. */
+StradaValue *strada_pass_captures(void) {
+    int d = strada_pm_depth;
+    if (d <= 0 || !pm_cur || pm_cur->owner != d) return strada_new_int(0);
+    PmState *p = pm_cur->prev;
+    if (p && p->owner == d - 1) { pm_cur->prev = p->prev; pm_rec_free(p); }
+    pm_cur->owner = strada_pm_owner = d - 1;
+    return strada_new_int(1);
+}
+
 /* A green task has levels and match state of its own. */
 typedef struct { PmState *cur; int depth; } PmCtx;
 static void pm_ctx_swap(PmCtx *in, PmCtx *out) {
@@ -19019,6 +19030,7 @@ typedef struct { int depth; } PmCtx;
 static void pm_ctx_swap(PmCtx *in, PmCtx *out) { out->depth = strada_pm_depth; strada_pm_depth = in->depth; in->depth = 0; }
 static void pm_ctx_drop(PmCtx *c) { c->depth = 0; }
 void strada_pm_pop_to(int depth) { (void)depth; }
+StradaValue *strada_pass_captures(void) { return strada_new_int(0); }
 #endif /* HAVE_PCRE2 */
 
 /* String split - literal string delimiter (no regex) */
@@ -35738,13 +35750,15 @@ static void overload_no_method(StradaValue *sv, const char *op) {
     strada_throw(msg);
 }
 
-static StradaValue* overload_binary_try(StradaValue *left, StradaValue *right, const char *op) {
+/* asg: the operator is that of an assignment (`$x += 1` with "+"): the third
+ * argument is undef then, as in Perl */
+static StradaValue* overload_binary_try(StradaValue *left, StradaValue *right, const char *op, int asg) {
     /* Check left operand first */
     const char *lbp = (!left || STRADA_IS_TAGGED_INT(left)) ? NULL : SV_BLESSED(left);
     if (left && lbp) {
         StradaMethod func = strada_overload_lookup(lbp, op);
         if (func) {
-            StradaValue *reversed = strada_new_int(0);
+            StradaValue *reversed = asg ? strada_new_undef() : strada_new_int(0);
             StradaValue *args = strada_pack_args(2, right, reversed);
             strada_decref(reversed); /* balance: pack_args incref'd it */
             /* Push args before calling the user handler — a throwing
@@ -35787,7 +35801,7 @@ static StradaValue* overload_binary_try(StradaValue *left, StradaValue *right, c
             src = "cmp";
         }
         if (src) {
-            StradaValue *sp = overload_binary_try(left, right, src);
+            StradaValue *sp = overload_binary_try(left, right, src, 0);
             if (sp) {
                 double r = strada_to_num(sp);
                 strada_decref(sp);   /* owned return from the user handler */
@@ -35810,7 +35824,18 @@ static StradaValue* overload_binary_try(StradaValue *left, StradaValue *right, c
 }
 
 StradaValue* strada_overload_binary(StradaValue *left, StradaValue *right, const char *op) {
-    StradaValue *r = overload_binary_try(left, right, op);
+    if (!(left && SV_BLESSED(left)) && !(right && SV_BLESSED(right))) return NULL;
+    /* "+=", ".=", "**=": the operator of an assignment */
+    char base[4];
+    int asg = 0;
+    size_t on = strlen(op);
+    if (on >= 2 && on <= sizeof(base) && op[on - 1] == '=' && op[0] != '=' && op[0] != '!' && (on > 2 || (op[0] != '<' && op[0] != '>'))) {
+        memcpy(base, op, on - 1);
+        base[on - 1] = '\0';
+        op = base;
+        asg = 1;
+    }
+    StradaValue *r = overload_binary_try(left, right, op, asg);
     if (!r) {
         if (overload_denies(left)) overload_no_method(left, op);
         if (overload_denies(right)) overload_no_method(right, op);
@@ -43702,12 +43727,12 @@ StradaValue* strada_tied_scalar_compound(StradaValue *sv, StradaValue *rhs, int 
     strada_cleanup_push(cur);
     const char *op_str = NULL;
     switch (op) {
-        case '+': op_str = "+"; break;
-        case '-': op_str = "-"; break;
-        case '*': op_str = "*"; break;
-        case '/': op_str = "/"; break;
-        case '%': op_str = "%"; break;
-        case '.': op_str = "."; break;
+        case '+': op_str = "+="; break;
+        case '-': op_str = "-="; break;
+        case '*': op_str = "*="; break;
+        case '/': op_str = "/="; break;
+        case '%': op_str = "%="; break;
+        case '.': op_str = ".="; break;
         default: break;
     }
     StradaValue *next = op_str ? strada_overload_binary(cur, rhs, op_str) : NULL;

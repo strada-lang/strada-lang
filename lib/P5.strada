@@ -131,6 +131,7 @@ func match_g($r, $re, $at, $keep, $front) {
         my $start = $n - length($g[-1]) - $len;
         if ($len == 0 && $was_empty && $start == $p) { if ($at) { last; } $p++; $was_empty = 0; next; }
         $P5::pos_of{$id} = [$start + $len, $s, $len == 0 ? 1 : 0];
+        core::pass_captures();      # $1 is read by the caller
         return 1;
     }
     if (!$keep) { delete($P5::pos_of{$id}); }
@@ -259,7 +260,8 @@ func load($m) {
     if ($P5::subs_mod{$n}) { return 1; }
     my $p = $n;
     $p =~ s/::/\//g;
-    die("Can't locate " . $p . ".pm (it is not part of this program)\n");
+    # (without a newline: programs look for the " at FILE line N." of Perl)
+    P5::die("Can't locate " . $p . ".pm (it is not part of this program)");
 }
 
 package P5::Dynamic;

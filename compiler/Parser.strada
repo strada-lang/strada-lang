@@ -722,7 +722,7 @@ func parser_note_call(scalar $parser, scalar $call) void {
     if ($name eq "bless") {
         $bi->{"bless_seen"} = $bi->{"bless_seen"} + 1;
     }
-    if ($name eq "match" || $name eq "replace" || $name eq "replace_all") { parser_note_rx($parser); }
+    if ($name eq "match" || $name eq "replace" || $name eq "replace_all" || $name eq "sys::pass_captures") { parser_note_rx($parser); }
     # A bare builtin name is the builtin whatever the program defines: the
     # node says so (`bi_bare`; the VM then never looks for a function of
     # the program). `main::NAME` of such a name is noted: it goes back to
@@ -2940,6 +2940,9 @@ func parse_primary_dollar(scalar $parser) scalar {
         # $1, $2, ... $255: capture variables
         if ($cap_num >= 1 && $cap_num <= 255) {
             parser_advance($parser);
+            # a function that reads them may call one that sets them for it
+            # (core::pass_captures)
+            parser_note_rx($parser);
             my scalar $cap_node = ast_new_capture_var($cap_num);
             ast_set_line($cap_node, $var_line);
             return $cap_node;
@@ -4036,6 +4039,7 @@ func parse_primary(scalar $parser) scalar {
     }
     # $&: the text of the last match, group 0
     if ($type eq "MATCH_VAR") {
+        parser_note_rx($parser);
         my scalar $mv_node = ast_new_capture_var(0);
         ast_set_line($mv_node, parser_current_line($parser));
         parser_advance($parser);
@@ -5831,6 +5835,7 @@ func parse_assignment_rest(scalar $parser, scalar $left) scalar {
             my scalar $dcopy = ast_new_variable($left->{"name"}, $left->{"sigil"});
             $dcopy->{"line"} = $left->{"line"};
             $dcopy->{"column"} = $left->{"column"};
+            $dcopy->{"ov_asg"} = 1;
             return ast_new_assign("=", $left, ast_new_binary_op("/", $dcopy, $right));
         }
         return ast_new_assign($op, $left, $right);
@@ -5851,6 +5856,7 @@ func parse_assignment_rest(scalar $parser, scalar $left) scalar {
             my scalar $lcopy = ast_new_variable($left->{"name"}, $left->{"sigil"});
             $lcopy->{"line"} = $left->{"line"};
             $lcopy->{"column"} = $left->{"column"};
+            $lcopy->{"ov_asg"} = 1;
             return ast_new_assign("=", $left, ast_new_binary_op($bop, $lcopy, $right));
         }
         return ast_new_assign($bop . "=", $left, $right);
@@ -5867,6 +5873,7 @@ func parse_assignment_rest(scalar $parser, scalar $left) scalar {
             my scalar $lcopy = ast_new_variable($left->{"name"}, $left->{"sigil"});
             $lcopy->{"line"} = $left->{"line"};
             $lcopy->{"column"} = $left->{"column"};
+            $lcopy->{"ov_asg"} = 1;
             return ast_new_assign("=", $left, ast_new_binary_op("x", $lcopy, $right));
         }
         return ast_new_assign("x=", $left, $right);

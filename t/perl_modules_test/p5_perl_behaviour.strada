@@ -16,5 +16,9 @@ func main() int {
     my $c = "x\r\n"; show(P5::chomp(\$c), $c); my $d = "abc"; show(P5::chop(\$d), $d);
     show(P5::sum(1, 2, 3), P5::first(func { return $_ > 1; }, 1, 2, 3)); show(1 == 1, P5::looks_like_number("1e3") ? 1 : 0, lc("ABC"));
     { my $got = ""; local $P5::on_warn = func ($t) { $got .= "[" . substr($t, 0, 7) . "]"; }; Carp::carp("one"); Carp::cluck("two"); show($got); }
+    my $ms = "a1b22";
+    my $mo = "";
+    while (P5::match_g(\$ms, qr/([a-z])(\d+)/, 0, 0, 0)) { $mo .= $1 . "-" . $2 . "@" . P5::pos(\$ms) . " "; }
+    say("match_g leaves $1 to its caller: " . $mo);
     return 0;
 }

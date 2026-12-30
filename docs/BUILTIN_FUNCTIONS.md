@@ -731,6 +731,7 @@ working as legacy aliases, but new code should use the qualified forms:
 | `re::capture(s, pat)` | `capture` | Match and return capture-group array. |
 | `re::captures()` | `captures` | Capture groups of the last match. |
 | `re::named_captures()` | `named_captures` | Named groups of the last match. |
+| `core::pass_captures()` | | A function's matches are its own; this hands its last one to its caller, who then sees `$1`, `$&` and `captures()` of it. For library functions that match for somebody else. |
 | `str::replace(s, from, to)` | `str_replace`, `replace_all` | **Literal** (non-regex) replace, all occurrences. |
 | `str::replace_first(s, from, to)` | `str_replace_first` | Literal replace, first occurrence only. |
 | `sb::new()` | `sb_new` | StringBuilder constructor. |

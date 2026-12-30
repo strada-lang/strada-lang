@@ -5081,7 +5081,7 @@ func builtin_max_args(str $name) int {
         if (index(" async::atomic_cas regex_replace_all str_replace_first ", $k) >= 0) { return 4; }
     }
     elsif ($n == 18) {
-        if (index(" sys::memprof_reset ", $k) >= 0) { return 1; }
+        if (index(" sys::memprof_reset sys::pass_captures ", $k) >= 0) { return 1; }
         if (index(" async::atomic_load strada_dl_open_raw sys::base64_decode sys::base64_encode sys::clock_gettime sys::eventfd_drain sys::gethostbyname sys::global_delete ", $k) >= 0) { return 2; }
         if (index(" sys::global_exists sys::is_executable sys::ptr_deref_int sys::ptr_deref_num sys::ptr_deref_str sys::socket_accept sys::socket_server thread::mutex_lock ", $k) >= 0) { return 2; }
         if (index(" thread::tls_delete thread::tls_exists ", $k) >= 0) { return 2; }

@@ -4236,6 +4236,8 @@ use overload '""' => "to_str";
 
 1. The **left** operand is checked first — if it's blessed and its package has the operator overloaded, that handler is called with `$reversed = 0`
 2. If the left operand isn't overloaded, the **right** operand is checked — if blessed with the operator overloaded, that handler is called with `$reversed = 1`
+
+For an assignment operator (`$x += 1`, `$x .= "a"`, also `$x++`) the third argument is undef, as in Perl: 0 for a parameter declared `int`, but `defined($reversed)` is false for an undeclared one. The result is stored in `$x`.
 3. If neither operand has the operator: when the object's class defines `""`, `0+` or `bool`, the operator works on that value. A class with none of these throws `Operation "*": no method found, ...` (as in Perl), unless it says `"fallback" => 1`; then the operator works on the object's address or text
 4. `""`, `0+` and `bool` stand in for each other, as in Perl: an object with only `0+` has that number as its text, and one without `bool` is true or false by its `0+` or `""` value. An object whose class has none of the three is always true
 

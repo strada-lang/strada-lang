@@ -2726,6 +2726,9 @@ func gen_overloaded_binary(scalar $cg, scalar $left, scalar $right, str $op) voi
         }
     }
     my int $use_push = cleanup_push_useful($cg);
+    # `$x /= E` written as `$x = $x / E`
+    my str $ov_nm = $op;
+    if ($left->{"ov_asg"}) { $ov_nm = $op . "="; }
     emit($cg, "({ StradaValue *__ol_l = ");
     if ($op eq ".") { gen_concat_operand($cg, $left); } else { gen_expression($cg, $left); }
     emit($cg, "; ");
@@ -2734,7 +2737,7 @@ func gen_overloaded_binary(scalar $cg, scalar $left, scalar $right, str $op) voi
     if ($op eq ".") { gen_concat_operand($cg, $right); } else { gen_expression($cg, $right); }
     emit($cg, "; ");
     if ($right_tmp == 1 && $use_push == 1) { emit($cg, "strada_cleanup_push(__ol_r); "); }
-    emit($cg, "StradaValue *__ol_res = strada_overload_binary(__ol_l, __ol_r, " . c_str_lit($op) . "); if (!__ol_res) { __ol_res = ");
+    emit($cg, "StradaValue *__ol_res = strada_overload_binary(__ol_l, __ol_r, " . c_str_lit($ov_nm) . "); if (!__ol_res) { __ol_res = ");
 
     # Generate the fallback - dispatch to appropriate helper
     if ($op eq "eq" || $op eq "ne" || $op eq "lt" || $op eq "gt" || $op eq "le" || $op eq "ge" || $op eq "cmp" || $op eq "<=>") {
@@ -4668,6 +4671,7 @@ func gen_assign_compound_held(scalar $cg, scalar $expr, scalar $target, int $tar
     # the old value is an operand now: held when the right side can run code
     # (the pre-pass marked the target then)
     if ($target->{"hold_need"}) { $lcopy->{"hold_need"} = 1; }
+    $lcopy->{"ov_asg"} = 1;
     my scalar $bin = ast_new_node(NODE_BINARY_OP());
     $bin->{"op"} = substr($op, 0, $ol - 1);
     $bin->{"left"} = $lcopy;
@@ -11804,7 +11808,7 @@ func gen_hash_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op, 
     if ($cg->{"has_overloads"} == 1) {
         my str $hca_ov_op = compound_overload_base_op($op);
         if (length($hca_ov_op) > 0) {
-            emit($cg, "__hca_new = strada_overload_binary(__hca_old, __hca_rhs, \"" . $hca_ov_op . "\"); ");
+            emit($cg, "__hca_new = strada_overload_binary(__hca_old, __hca_rhs, \"" . $hca_ov_op . "=\"); ");
         }
     }
     emit($cg, "if (!__hca_new) { ");
@@ -12081,7 +12085,7 @@ func gen_array_compound_assign(scalar $cg, scalar $target, scalar $rhs, str $op,
     if ($cg->{"has_overloads"} == 1) {
         my str $aca_ov_op = compound_overload_base_op($op);
         if (length($aca_ov_op) > 0) {
-            emit($cg, "__aca_new = strada_overload_binary(__aca_old, __aca_rhs, \"" . $aca_ov_op . "\"); ");
+            emit($cg, "__aca_new = strada_overload_binary(__aca_old, __aca_rhs, \"" . $aca_ov_op . "=\"); ");
         }
     }
     emit($cg, "if (!__aca_new) { ");

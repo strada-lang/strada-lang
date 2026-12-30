@@ -725,10 +725,16 @@ enum {
     BUILTIN_ELEM_APPEND,  /* (container, key, text): `$h{k} .= text` in place; 1 when done, 0 when
                            * the ordinary read, concatenate and store must run */
     BUILTIN_REFADDR,        /* (value): core::refaddr */
+    BUILTIN_PASS_CAPTURES,  /* (): core::pass_captures */
     BUILTIN_PROGNAME,       /* (file): $0; (file, text): $0 = text */
     BUILTIN_CAPTURE_APPEND, /* (text, capture index): `$x .= text` on a captured variable */
     BUILTIN_GLOBAL_APPEND,  /* (text, key): the same on a global */
     BUILTIN_SREF_APPEND,    /* (reference, text): `$$r .= text` */
+    BUILTIN_OV_ASSIGN,      /* (): the operator that follows is that of an assignment
+                             * (`$x += E`): an overload of `+` gets undef as its
+                             * third argument. Only in programs with overloads.
+                             * (slot [, 1]): the append that follows is `$x = $x . E`
+                             * and not `$x .= E` */
     BUILTIN_TOPIC_HOME,     /* (array, index) or (reference): what $_ stands for in this loop */
     BUILTIN_TOPIC_PUT,      /* ([value]): $_ into its home; the value */
 };
@@ -1351,6 +1357,7 @@ typedef struct VM {
     int has_exception;
     VMValue pending_exc;
     int has_pending_exc;
+    int ov_assign;               /* set by BUILTIN_OV_ASSIGN for the next operator */
     /* Globals for our/local */
     VMHash *globals;
     VMHash *topic_globals;   /* this VM's own main::_ ($_ is per thread / task) */

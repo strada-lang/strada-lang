@@ -806,6 +806,7 @@ func get_builtins() scalar {
     $b{"sys::uname"} = 1;
     $b{"sys::nproc"} = 1;
     $b{"sys::refaddr"} = 1;
+    $b{"sys::pass_captures"} = 1;
     $b{"sys::socketpair"} = 1;
     $b{"sys::uuid"} = 1;
     $b{"sys::mkfifo"} = 1;

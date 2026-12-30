@@ -6173,10 +6173,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     of saved locals (`VMGlobalSave.rx`, `vm_rx_scope`), at the bottom, so that a
     catch or the end of a `local` does not undo the function's own match.
   - A green task has its own state (`pm_ctx_swap`).
+  - `core::pass_captures()` hands a function's match to its caller: for library
+    functions that match for somebody else (`P5::match_g`; converted programs read
+    `$1` after it). Test `pass_captures_to_caller`.
   - Kept: the end of a block inside a function restores nothing (Perl does).
   - Cost: a call whose match fails or is not reached 15-18 instructions
     compiled, none in the VM; one whose match succeeds about 130-165 compiled,
     195 in the VM.
+- **Overloads and assignment operators (2026-12-30)**: `$x -= 1` through an
+  overloaded `-` passes undef as the third argument (it was 0). The runtime takes
+  the operator as "-=" (`strada_overload_binary`); an operator node that stands for
+  an assignment has `ov_asg` on its left side; VM: `emit_assign_op`,
+  `BUILTIN_OV_ASSIGN`. Compiled: `$x = $x . "b"` skipped an overloaded `.`. Test
+  `overload_assignment_operators`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

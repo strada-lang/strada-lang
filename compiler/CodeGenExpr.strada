@@ -321,7 +321,7 @@ func gen_unboxed_compound_overload(scalar $cg, scalar $target, scalar $rhs, str 
     gen_expression($cg, $rhs);
     emit($cg, "; ");
     if ($push == 1 && $rhs_cl == 1) { emit($cg, "strada_cleanup_push(__uco_rhs); "); }
-    emit($cg, "StradaValue *__uco_res = strada_overload_binary(__uco_l, __uco_rhs, \"" . $ov_op . "\"); ");
+    emit($cg, "StradaValue *__uco_res = strada_overload_binary(__uco_l, __uco_rhs, \"" . $ov_op . "=\"); ");
     emit($cg, "if (__uco_res) { ");
     if ($rhs_cl == 1) {
         if ($push == 1) { emit($cg, "strada_cleanup_pop_decref(__uco_rhs); "); }
@@ -2437,7 +2437,7 @@ func gen_assign_node_deref_scalar(scalar $cg, scalar $expr, scalar $target, str 
     my str $dca_ov_op = compound_overload_active($cg, $target, $expr->{"value"}, $op);
     emit($cg, "StradaValue *__dca_new = NULL; ");
     if (length($dca_ov_op) > 0) {
-        emit($cg, "__dca_new = strada_overload_binary(__dca_old, __dca_rhs, \"" . $dca_ov_op . "\"); ");
+        emit($cg, "__dca_new = strada_overload_binary(__dca_old, __dca_rhs, \"" . $dca_ov_op . "=\"); ");
     }
     emit($cg, "if (!__dca_new) { ");
     if ($op eq "%=") {
@@ -2553,7 +2553,7 @@ func gen_assign_node_our_ca_key(scalar $cg, scalar $expr, str $our_ca_key, scala
     if ($our_push == 1) { emit($cg, "strada_cleanup_push(__our_old); "); }
     emit($cg, "StradaValue *__our_new = NULL; ");
     if (length($our_ov_op) > 0) {
-        emit($cg, "__our_new = strada_overload_binary(__our_old, __our_rhs, \"" . $our_ov_op . "\"); ");
+        emit($cg, "__our_new = strada_overload_binary(__our_old, __our_rhs, \"" . $our_ov_op . "=\"); ");
     }
     if ($op eq ".=") {
         if (length($our_ov_op) > 0) {
@@ -2710,7 +2710,7 @@ func gen_assign_node_target_else(scalar $cg, scalar $target, int $is_void) void 
 
 # Split out of gen_assign_node (keeps gcc's memory per function down).
 func gen_assign_node_op_div_assign_else(scalar $cg, int $ca_push, int $ca_rhs_owned, str $ca_ov_op, scalar $target, str $op) void {
-    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \"" . $ca_ov_op . "\"); ");
+    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \"" . $ca_ov_op . "=\"); ");
     emit($cg, "if (!__ca_res) { ");
     my int $ca_int_tgt = 0;
     if ($target->{"sigil"} eq "$" && length("" . $cg->{"int_vars"}->{escape_c_keyword($target->{"name"})}) > 0) { $ca_int_tgt = 1; }
@@ -3230,6 +3230,42 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                         $sk = $sk + 1;
                     }
                 }
+                # a class overloads `.`: in place only when no part is an object
+                my str $sa_objs = "";
+                if ($sa_ok == 1 && $cg->{"has_overloads"} != 0 && length("" . $cg->{"overloaded_ops"}->{"."}) > 0) {
+                    if ($expr->{"sa_off"}) { $sa_ok = 0; }
+                    my int $so = 0;
+                    while ($so < $sa_n && $sa_ok == 1) {
+                        my scalar $sl2 = $sa_nodes[$so];
+                        if (could_be_blessed($sl2) == 1) {
+                            if ($sl2->{"type"} != NODE_VARIABLE() || needs_temp_cleanup($cg, $sl2) == 1 || is_unboxed_var_node($cg, $sl2) == 1) { $sa_ok = 0; }
+                            elsif (length($sa_objs) == 0) { $sa_objs = "1"; }
+                        }
+                        $so = $so + 1;
+                    }
+                }
+                if ($sa_ok == 1 && length($sa_objs) > 0) {
+                    emit($cg, "((");
+                    my int $so2 = 0;
+                    my str $so_or = "";
+                    while ($so2 < $sa_n) {
+                        my scalar $sl3 = $sa_nodes[$so2];
+                        if (could_be_blessed($sl3) == 1) {
+                            emit($cg, $so_or . "strada_blessed_name_cstr(");
+                            gen_expression($cg, $sl3);
+                            emit($cg, ")");
+                            $so_or = " || ";
+                        }
+                        $so2 = $so2 + 1;
+                    }
+                    emit($cg, ") ? ({ ");
+                    $expr->{"sa_off"} = 1;
+                    gen_expression($cg, $expr);
+                    $expr->{"sa_off"} = 0;
+                    emit($cg, "; ");
+                    gen_expression($cg, $target);
+                    emit($cg, "; }) : ");
+                }
                 if ($sa_ok == 1) {
                     my int $sa_push = cleanup_push_useful($cg);
                     emit($cg, "({ ");
@@ -3264,6 +3300,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     }
                     gen_expression($cg, $target);
                     emit($cg, "; })");
+                    if (length($sa_objs) > 0) { emit($cg, ")"); }
                     return;
                 }
             }
@@ -3541,7 +3578,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                 emit($cg, "StradaValue *__ca_res = ");
                 if ($op eq ".=") {
                     # For .= try both . overload and "" stringify
-                    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \".\"); ");
+                    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \".=\"); ");
                     emit($cg, "if (!__ca_res) { ");
                     emit($cg, "StradaValue *__ca_sl = strada_overload_stringify(__ca_old); ");
                     if ($ca_push == 1) { emit($cg, "if (__ca_sl) strada_cleanup_push(__ca_sl); "); }
@@ -3562,7 +3599,7 @@ func gen_assign_node(scalar $cg, scalar $expr) void {
                     if ($ca_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ca_old); "); }
                     else { emit($cg, "strada_decref(__ca_old); "); }
                 } elsif ($op eq "/=") {
-                    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \"/\"); ");
+                    emit($cg, "strada_overload_binary(__ca_old, __ca_rhs, \"/=\"); ");
                     emit($cg, "if (__ca_res) { ");
                     if ($ca_rhs_owned == 1) {
                         if ($ca_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ca_rhs); "); }

@@ -1019,6 +1019,8 @@ static int ctx_get_or_add_local(CompCtx *ctx, const char *name, char sigil) {
     return ctx_add_local(ctx, name, sigil);
 }
 
+static int g_prog_has_overloads;
+
 static int compound_op_to_opcode(const char *op) {
     if (strcmp(op, "+=") == 0)  return OP_ADD;
     if (strcmp(op, "-=") == 0)  return OP_SUB;
@@ -1282,6 +1284,29 @@ static int vm_bit_cop(int cop, int target_int) {
         case OP_BIT_SHR: return OP_BIT_USHR;
     }
     return cop;
+}
+
+/* The operator of `$x OP= E`: both operands are on the stack. */
+static void emit_assign_op(CompCtx *ctx, int opcode) {
+    if (g_prog_has_overloads) {
+        vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+        vm_chunk_emit_u16(ctx->chunk, BUILTIN_OV_ASSIGN);
+        vm_chunk_emit(ctx->chunk, 0);
+        vm_chunk_emit(ctx->chunk, OP_POP);
+    }
+    vm_chunk_emit(ctx->chunk, (uint8_t)opcode);
+}
+
+/* In front of the append that `$x = $x . E` is compiled to. */
+static void emit_plain_append_mark(CompCtx *ctx, int slot, int on_stack) {
+    if (!g_prog_has_overloads) return;
+    vm_chunk_emit(ctx->chunk, OP_PUSH_INT);
+    vm_chunk_emit_i64(ctx->chunk, slot);
+    if (on_stack) { vm_chunk_emit(ctx->chunk, OP_PUSH_INT); vm_chunk_emit_i64(ctx->chunk, 1); }
+    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
+    vm_chunk_emit_u16(ctx->chunk, BUILTIN_OV_ASSIGN);
+    vm_chunk_emit(ctx->chunk, on_stack ? 2 : 1);
+    vm_chunk_emit(ctx->chunk, OP_POP);
 }
 
 /* An `int` parameter read as an operand of int arithmetic: its integer
@@ -2158,7 +2183,7 @@ static void compile_viv_target_container(CompCtx *ctx, StradaValue *target, Stra
 /* Set per program: does any package declare `use overload`? String builtins
  * then emit OP_STR_OV after their string operands so an object with a ""
  * overload is seen as its string (programs without overloads pay nothing). */
-static int g_prog_has_overloads = 0;
+static int g_prog_has_overloads;
 static int g_prog_has_private = 0;   /* a `private func` outside package main */
 /* The program defines a DESTROY: statements end with OP_DTOR_POLL, so the VM
  * destroys an object when its last reference goes (vm_dz_* in vm.c). */
@@ -6195,6 +6220,20 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         }
         int op = ast_op_code(node);
 
+        if (g_prog_has_overloads && ast_int(ast_get(node, "left"), "ov_asg") == 1) {
+            /* `$x /= E` (also %= **= x=), which the parser writes as
+             * `$x = $x / E` */
+            char aop[8];
+            snprintf(aop, sizeof(aop), "%s=", ast_str(node, "op"));
+            int acop = compound_op_to_opcode(aop);
+            if (acop >= 0) {
+                compile_expr(ctx, ast_get(node, "left"));
+                compile_expr(ctx, ast_get(node, "right"));
+                emit_assign_op(ctx, acop);
+                break;
+            }
+        }
+
         /* `$s =~ $pattern` / `$s !~ EXPR`: the right side is a pattern
          * string (compiled: strada_regex_match_with_capture). It used to
          * fall to the unknown-operator default and yield undef. */
@@ -8903,6 +8942,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             break;
         }
         if (strcmp(name, "refto") == 0 && argc == 1) { compile_live_scalar_ref(ctx, ast_arr_get(args, 0)); break; }
+        if (strcmp(name, "sys::pass_captures") == 0 || strcmp(name, "core::pass_captures") == 0) { vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_PASS_CAPTURES); vm_chunk_emit(ctx->chunk, 0); break; }
         if ((strcmp(name, "sys::refaddr") == 0 || strcmp(name, "core::refaddr") == 0) && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_REFADDR); vm_chunk_emit(ctx->chunk, 1); break; }
         if (strcmp(name, "reftype") == 0 && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_REFTYPE); vm_chunk_emit(ctx->chunk, 1); break; }
         if ((strcmp(name, "deref") == 0 || strcmp(name, "derefto") == 0) && argc == 1) { compile_expr(ctx, ast_arr_get(args, 0)); vm_chunk_emit(ctx->chunk, OP_BUILTIN); vm_chunk_emit_u16(ctx->chunk, BUILTIN_DEREF); vm_chunk_emit(ctx->chunk, 1); break; }
@@ -9424,7 +9464,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)fk);
                     vm_chunk_emit(ctx->chunk, OP_HASH_GET);
                     compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, (uint8_t)fa_cop);
+                    emit_assign_op(ctx, fa_cop);
                 } else {
                     compile_expr(ctx, value);
                 }
@@ -9785,7 +9825,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     compile_expr(ctx, value);
                 }
                 int cop = compound_op_to_opcode(op);
-                if (cop >= 0) vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, 0));
+                if (cop >= 0) emit_assign_op(ctx, vm_bit_cop(cop, 0));
 
                 emit_reset_store_local(ctx, v_slot);
 
@@ -9947,7 +9987,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
                     vm_chunk_emit(ctx->chunk, OP_DEREF_SCALAR);
                     compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, 0));
+                    emit_assign_op(ctx, vm_bit_cop(cop, 0));
                     emit_reset_store_local(ctx, v_slot);
                     vm_chunk_emit(ctx->chunk, OP_LOAD_LOCAL);
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)r_slot);
@@ -10005,7 +10045,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)cap);
                         compile_expr(ctx, value);
-                        vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, ctx->captures[cap].var_type == 1));
+                        emit_assign_op(ctx, vm_bit_cop(cop, ctx->captures[cap].var_type == 1));
                     } else if (strcmp(op, "=") == 0 && (vsigil[0] == '@' || vsigil[0] == '%')) {
                         /* a captured container is refilled like any other */
                         vm_chunk_emit(ctx->chunk, OP_LOAD_CAPTURE);
@@ -10056,7 +10096,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                         vm_chunk_emit(ctx->chunk, OP_LOAD_GLOBAL);
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)key_idx);
                         compile_expr(ctx, value);
-                        vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, vm_bit_typed(ctx, target)));
+                        emit_assign_op(ctx, vm_bit_cop(cop, vm_bit_typed(ctx, target)));
                     } else if (strcmp(op, "=") == 0 && (vsigil[0] == '@' || vsigil[0] == '%')) {
                         /* refill the global's container (BUILTIN_TIE_ASSIGN
                          * yields the container to store back) */
@@ -10155,7 +10195,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                     vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                     if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                     compile_expr(ctx, value);
-                    vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, ctx->local_types[slot] == 1));
+                    emit_assign_op(ctx, vm_bit_cop(cop, ctx->local_types[slot] == 1));
                 } else if (!(strcmp(op, "=") == 0 && ctx->local_types[slot] == 1 && vm_try_char_code(ctx, value))) {
                     if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                     compile_expr(ctx, value);
@@ -11546,11 +11586,13 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                             size_t slen = 0;
                             const char *sval = ast_str_len(append_rhs, "value", &slen);
                             size_t si = vm_chunk_add_str_const_len(ctx->chunk, sval, slen);
+                            emit_plain_append_mark(ctx, slot, 0);
                             vm_chunk_emit(ctx->chunk, OP_APPEND_CONST);
                             vm_chunk_emit_u16(ctx->chunk, (uint16_t)si);
                             vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                         } else {
                             compile_expr(ctx, append_rhs);
+                            emit_plain_append_mark(ctx, slot, 1);
                             vm_chunk_emit(ctx->chunk, OP_APPEND_LOCAL);
                             vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                         }
@@ -11585,7 +11627,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                         vm_chunk_emit_u16(ctx->chunk, ctx_step_slot(ctx, slot));
                         return;
                     }
-                    if (strcmp(op, "=") == 0) {
+                    if (strcmp(op, "=") == 0 && !g_prog_has_overloads) {
                         StradaValue *vn = ast_deref(value);
                         if (vn && !STRADA_IS_TAGGED_INT(vn) && (int)ast_int(vn, "type") == NI_BINARY_OP &&
                             ast_op_code(vn) == OP_AST_ADD) {
@@ -11643,7 +11685,7 @@ static void compile_void_expr(CompCtx *ctx, StradaValue *expr) {
                         vm_chunk_emit_u16(ctx->chunk, (uint16_t)slot);
                         if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                         compile_expr(ctx, value);
-                        vm_chunk_emit(ctx->chunk, (uint8_t)vm_bit_cop(cop, ctx->local_types[slot] == 1));
+                        emit_assign_op(ctx, vm_bit_cop(cop, ctx->local_types[slot] == 1));
                     } else {
                         if (ctx->local_types[slot] == 1 && strcmp(op, "=") == 0) vm_int_wrap_prep(ctx, value);
                         compile_expr(ctx, value);

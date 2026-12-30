@@ -1,0 +1,31 @@
+# EXPECT: b|ab|b.c|x:q|3|in|b|a1b2c3|q|b|z7|undef|ok
+# core::pass_captures(): a library function that matches for somebody else
+# hands its match to its caller, and only to that one.
+package Lib;
+func hit($s, $re) { if ($s =~ $re) { core::pass_captures(); return 1; } return 0; }
+func twice($s) { $s =~ /(.)/; $s =~ /.(.)/; core::pass_captures(); $s =~ /zz(z)/; return 1; }
+func deep($s, $re) { if (Lib::hit($s, $re)) { core::pass_captures(); return 1; } return 0; }
+func fails($s) { try { if ($s =~ /(.)$/) { core::pass_captures(); } die("no\n"); } catch ($e) { return 0; } }
+package main;
+# reads what the library matched, and has no match of its own
+func reads($s) { if (Lib::hit($s, qr/(\d)/)) { return $1; } return "none"; }
+func nothing($s) { Lib::hit($s, qr/(\w)$/); return 1; }
+func main() int {
+    my @o;
+    Lib::hit("ab", qr/a(b)/); push(@o, $1, $&);
+    "b.c" =~ /(.*)/;                       # the caller has a match of its own already
+    push(@o, $1);
+    "x:y" =~ /(x)/; my $k = $1; Lib::twice("pq"); push(@o, $k . ":" . $1);
+    "in" =~ /(in)/; my $r = reads("a3"); push(@o, $r, $1);
+    Lib::deep("ab", qr/(b)/); push(@o, $1);
+    my $l = ""; foreach my $w ("a1", "b2", "c3") { if (Lib::hit($w, qr/(\w)(\d)/)) { $l .= $1 . $2; } } push(@o, $l);
+    Lib::fails("pq"); push(@o, $1);
+    my $f = func ($s) { Lib::hit($s, qr/(b)/); return $1; }; push(@o, $f->("abc"));
+    "z7" =~ /(z\d)/; nothing("k"); 
+    try { "t" =~ /(t)/; my $t = func () { "u" =~ /(u)/; core::pass_captures(); die("x\n"); }; "z7" =~ /(z7)/; try { $f->("b"); die("y\n"); } catch ($e) { push(@o, $1); } } catch ($e) { }
+    my $g = func () { return defined($2) ? "def" : "undef"; }; push(@o, $g->());
+    my $n = 0; while ($n < 3000) { if (!Lib::hit("k" . $n, qr/k(\d+)/) || $1 != $n) { die("lost\n"); } reads("a" . $n); if ($1 != $n) { die("changed\n"); } $n++; }
+    push(@o, "ok");
+    say(join("|", @o));
+    return 0;
+}

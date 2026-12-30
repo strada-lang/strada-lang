@@ -1,0 +1,52 @@
+# EXPECT: +p -s +a -a *a /a **a %a .a xa|+p .p +p +a -a +a|+a -a .a /a xa|+s -s +a .a .p *a .s|+a .p|[D+b][s+D][D+b]c[pq+D]rab[pq+D]r|[D+b][s+D]
+# `$x -= 1` through an overloaded `-` gives the handler undef as its third
+# argument (it was 0), and `$x = $x . "b"` is no assignment operator: on a
+# captured variable, compiled, it skipped an overloaded `.`.
+package N;
+use overload "+" => "add", "-" => "sub_", "*" => "mul", "." => "cat", "x" => "rep", "/" => "div", "**" => "pw", "%" => "md", '""' => "text";
+our $log = "";
+func new($c, $v) { return bless({ v => $v }, "N"); }
+func t($s, $n, $w) { $log .= $n . (defined($w) ? ($w ? "s" : "p") : "a") . " "; return N::new("N", $s->{"v"}); }
+func add($s, $o, $w) { return t($s, "+", $w); }
+func sub_($s, $o, $w) { return t($s, "-", $w); }
+func mul($s, $o, $w) { return t($s, "*", $w); }
+func div($s, $o, $w) { return t($s, "/", $w); }
+func pw($s, $o, $w) { return t($s, "**", $w); }
+func md($s, $o, $w) { return t($s, "%", $w); }
+func cat($s, $o, $w) { return t($s, ".", $w); }
+func rep($s, $o, $w) { return t($s, "x", $w); }
+func text($s, $o, $w) { return "t"; }
+func seen() str { my $l = $log; chop($l); $log = ""; return $l; }
+package D;
+use overload "." => "cat";
+func new($c) { return bless({}, "D"); }
+func cat($s, $o, $w) { return $w ? "[" . $o . "+D]" : "[D+" . $o . "]"; }
+package main;
+our $g;
+func f($t, $u) str {
+    my $x = $t; $x = $x . "b";
+    my $y = "s"; $y = $y . $u;
+    my $z = $t; $z = $z . "b" . "c";
+    my $w = "p"; $w = $w . "q" . $u . "r";
+    my $p = "a"; $p = $p . "b"; $p = $p . $w;
+    my $k = func () { return $x . $y . $z . $w . $p; };
+    return $k->();
+}
+func plain($t) str { my $x = $t; $x = $x . "b"; my $y = "s"; $y = $y . $t; return $x . $y; }
+func main() int {
+    my $x = N->new(1);
+    my $y = $x + 1; $y = 1 - $x; $x += 1; $x -= 1; $x *= 2; $x /= 2; $x **= 2; $x %= 2; $x .= "a"; $x x= 2;
+    my $o = N::seen();
+    $x = $x + 1; $x = $x . "b"; $x = $x + $y; $x++; $x--; ++$x;
+    $o .= "|" . N::seen();
+    my %h = (k => $x); my @a = ($x);
+    $h{"k"} += 1; $a[0] -= 1; $h{"k"} .= "z"; $h{"k"} /= 2; $a[0] x= 3;
+    $o .= "|" . N::seen();
+    my $n = 5; $n += $x; $n = 5; $n -= $x; $g = $x; $g += 2; $g .= "q"; $g = $g . "r";
+    my $r = \$x; $$r *= 3; my $s = "a"; $s .= $x;
+    $o .= "|" . N::seen();
+    my $c = func () { $x += 1; $x = $x . "c"; }; $c->();
+    $o .= "|" . N::seen();
+    say($o . "|" . f(D->new(), D->new()) . "|" . plain(D->new()));
+    return 0;
+}

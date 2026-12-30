@@ -4652,6 +4652,32 @@ static inline void vm_rx_scope(VM *vm) {
     vm_rx_scope_push(vm, d);
 }
 
+/* core::pass_captures(): the match of the running function is handed to its
+ * caller. What that function had put aside, its caller's captures, becomes the
+ * caller's to put back (it is what the caller was called with), unless the
+ * caller has matched already: then it was the caller's own, and goes. */
+static __attribute__((noinline)) int vm_rx_pass(VM *vm) {
+    if (vm->frame_count < 2) return 0;
+    size_t t = vm->frame_count - 1;
+    int d = vm->frames[t].global_save_depth;
+    if (d >= vm->global_save_count || !vm->global_saves[d].rx) return 0;
+    VMGlobalSave gs = vm->global_saves[d];
+    int cd = vm->frames[t - 1].global_save_depth;
+    if (t >= 2 && (cd >= d || !vm->global_saves[cd].rx)) {
+        memmove(&vm->global_saves[cd + 1], &vm->global_saves[cd], (size_t)(d - cd) * sizeof(VMGlobalSave));
+        vm->global_saves[cd] = gs;
+        vm->frames[t].global_save_depth = d + 1;
+        for (size_t i = vm->exc_top; i-- > 0 && vm->exc_stack[i].frame_count >= t; )
+            if (vm->exc_stack[i].frame_count == t) vm->exc_stack[i].global_save_depth++;
+        return 1;
+    }
+    memmove(&vm->global_saves[d], &vm->global_saves[d + 1], (size_t)(vm->global_save_count - d - 1) * sizeof(VMGlobalSave));
+    vm->global_save_count--;
+    for (size_t i = vm->exc_top; i-- > 0 && vm->exc_stack[i].frame_count > t; ) vm->exc_stack[i].global_save_depth--;
+    vm_rx_save_node_free(gs.rx);
+    return 1;
+}
+
 /* Before a match is recorded */
 static void vm_clear_regex_captures(VM *vm) {
     vm_rx_scope(vm);
@@ -8112,7 +8138,7 @@ static __attribute__((noinline, cold)) int vm_store_denied(VM *vm, VMValue *cp, 
     return 1;
 }
 
-static int vm_try_bin_overload0(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out) {
+static int vm_try_bin_overload0(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out, int asg) {
     const char *acls = vm_obj_class_name(a);
     const char *bcls = vm_obj_class_name(b);
     if (!acls && !bcls) return 0;
@@ -8120,7 +8146,7 @@ static int vm_try_bin_overload0(VM *vm, const char *op, VMValue a, VMValue b, VM
     if (acls) {
         int fidx = vm_resolve_overload_func(vm->program, acls, op);
         if (fidx >= 0) {
-            VMValue args[3] = { a, b, VM_MAKE_INT(0) };
+            VMValue args[3] = { a, b, asg ? VM_UNDEF_VAL : VM_MAKE_INT(0) };
             *out = vm_invoke_func(vm, fidx, args, 3);
             return 1;
         }
@@ -8186,7 +8212,17 @@ static int vm_try_bin_overload0(VM *vm, const char *op, VMValue a, VMValue b, VM
 }
 
 static int vm_try_bin_overload(VM *vm, const char *op, VMValue a, VMValue b, VMValue *out) {
-    if (vm_try_bin_overload0(vm, op, a, b, out)) return 1;
+    /* "+=", "-=", ".=" (or the mark of BUILTIN_OV_ASSIGN): the operator of an
+     * assignment, whose handler gets undef as its third argument (Perl) */
+    char base[3];
+    int asg = vm->ov_assign;
+    vm->ov_assign = 0;
+    if (op[0] && op[1] == '=' && !op[2] && (op[0] == '+' || op[0] == '-' || op[0] == '.')) {
+        base[0] = op[0]; base[1] = '\0';
+        op = base;
+        asg = asg >= 0;
+    }
+    if (vm_try_bin_overload0(vm, op, a, b, out, asg)) return 1;
     if (vm->has_pending_exc) return 0;
     if (vm_overload_denies(vm, a)) vm_overload_no_method(vm, a, op);
     else if (vm_overload_denies(vm, b)) vm_overload_no_method(vm, b, op);
@@ -9824,7 +9860,7 @@ static __attribute__((noinline)) int vm_step_object(VM *vm, uint16_t slot, int i
     VMValue o = (VM_IS_PTR(cv) && VM_PTR_TYPE(cv) == VM_OBJ_CELL) ? VM_AS_CELL(cv)->val : cv;
     if (!vm_obj_class_name(o)) return 0;
     VMValue r = VM_UNDEF_VAL;
-    if (!vm_try_bin_overload(vm, is_dec ? "-" : "+", o, VM_MAKE_INT(1), &r)) {
+    if (!vm_try_bin_overload(vm, is_dec ? "-=" : "+=", o, VM_MAKE_INT(1), &r)) {
         /* no operator of its own: its number (0+, or its text), stepped */
         if (vm->has_pending_exc) return 2;
         VMValue nv = VM_UNDEF_VAL;
@@ -9937,7 +9973,7 @@ static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, V
         VMValue out = VM_UNDEF_VAL;
         if (!vm->has_pending_exc) {
             if (vm_obj_class_name(lhs) || vm_obj_class_name(cur_rhs)) {
-                if (!vm_try_bin_overload(vm, is_sub ? "-" : "+", lhs, cur_rhs, &out)) {
+                if (!vm_try_bin_overload(vm, is_sub ? "-=" : "+=", lhs, cur_rhs, &out)) {
                     if (!vm->has_pending_exc) {
                         if (!vm_is_float_operand(lhs) && !vm_is_float_operand(cur_rhs)) {
                             int64_t ia = 0, ib = 0;
@@ -10016,7 +10052,7 @@ static __attribute__((noinline)) void vm_slow_add_to_local(VM *vm, uint16_t d, V
     }
     VMValue out = VM_UNDEF_VAL;
     if (__builtin_expect(vm_obj_class_name(lhs) != NULL || vm_obj_class_name(rhs) != NULL, 0)) {
-        if (vm_try_bin_overload(vm, is_sub ? "-" : "+", lhs, rhs, &out)) {
+        if (vm_try_bin_overload(vm, is_sub ? "-=" : "+=", lhs, rhs, &out)) {
             if (vm->has_pending_exc) return;
             cur_locals = vm->stack + vm->frames[vm->frame_count - 1].local_base;
             dstp = &cur_locals[d];
@@ -12049,7 +12085,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (vm_obj_class_name(iv0)) {
                 VMValue ob_r = VM_UNDEF_VAL;
                 vm->stack_top = sp;
-                int ob = vm_try_bin_overload(vm, idelta < 0 ? "-" : "+", iv0, VM_MAKE_INT(1), &ob_r);
+                int ob = vm_try_bin_overload(vm, idelta < 0 ? "-=" : "+=", iv0, VM_MAKE_INT(1), &ob_r);
                 stack = vm->stack; RELOAD();
                 if (ob) { SP_PUSH(ob_r); break; }
                 if (!vm->has_pending_exc) {
@@ -12844,6 +12880,19 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             SP_PUSH(VM_MAKE_INT((sa == sb || (VM_IS_UNDEF(sa) && VM_IS_UNDEF(sb))) ? 1 : 0));
             break;
         }
+        case BUILTIN_OV_ASSIGN:
+            if (argc == 0) {
+                /* the two operands are on the stack */
+                vm->ov_assign = sp >= 2 && (vm_obj_class_name(stack[sp - 1]) != NULL || vm_obj_class_name(stack[sp - 2]) != NULL);
+            } else {
+                /* `$x = $x . E` done as an append: not an assignment's operator */
+                VMValue ol = vm->stack[vm->frames[vm->frame_count - 1].local_base + (int)vm_to_int(args[0])];
+                if (VM_IS_PTR(ol) && VM_PTR_TYPE(ol) == VM_OBJ_CELL) ol = VM_AS_CELL(ol)->val;
+                int ot = VM_IS_PTR(ol) && VM_PTR_TYPE(ol) == VM_OBJ_TIED_SCALAR;
+                vm->ov_assign = !ot && (vm_obj_class_name(ol) != NULL || (argc == 2 && sp >= 1 && vm_obj_class_name(stack[sp - 1]) != NULL)) ? -1 : 0;
+            }
+            SP_PUSH(VM_UNDEF_VAL);
+            break;
         case BUILTIN_ELEM_STATE:
         case BUILTIN_ELEM_KEEPS:
             /* a compound assignment whose right side runs code (out of
@@ -15704,6 +15753,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             }
             break;
         }
+        case BUILTIN_PASS_CAPTURES: SP_PUSH(VM_MAKE_INT(vm_rx_pass(vm))); break;
         case BUILTIN_REFADDR: {
             VMValue ra = argc >= 1 ? args[0] : VM_UNDEF_VAL;
             for (int rd = 0; rd < 16 && VM_IS_PTR(ra); rd++) {
@@ -26429,7 +26479,7 @@ L_resume_frame_ready:;
                 (vm_obj_class_name(*lp) != NULL || vm_obj_class_name(rhs) != NULL)) {
                 VMValue ovr = VM_UNDEF_VAL;
                 frame->ip = ip; SP_PUSH(rhs); vm->stack_top = sp; vm->gc_pause++;
-                int done = vm_try_bin_overload(vm, ".", *lp, rhs, &ovr);
+                int done = vm_try_bin_overload(vm, ".=", *lp, rhs, &ovr);
                 vm->gc_pause--;
                 stack = vm->stack; RELOAD();
                 VM_CHECK_EXC();
@@ -26547,7 +26597,7 @@ L_resume_frame_ready:;
             VMValue rcv = (chunk->str_const_vals && VM_IS_PTR(chunk->str_const_vals[str_idx]))
                           ? chunk->str_const_vals[str_idx] : vm_make_str_flag(as, al, rhs_u8);
             frame->ip = ip; SP_PUSH(rcv); vm->stack_top = sp; vm->gc_pause++;
-            int done = vm_try_bin_overload(vm, ".", *loc, rcv, &ovr);
+            int done = vm_try_bin_overload(vm, ".=", *loc, rcv, &ovr);
             vm->gc_pause--;
             stack = vm->stack; RELOAD();
             VM_CHECK_EXC();
