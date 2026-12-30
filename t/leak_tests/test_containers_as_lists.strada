@@ -1,0 +1,43 @@
+# Objects and tied containers whose items are arguments or a returned list,
+# tie with a list of arguments, conversion handlers that give objects,
+# patterns with the flags u and d; each path also left by an exception.
+use List::MoreUtils;
+package TA;
+func TIEARRAY { my $c = shift; my @d = @_; return bless(\@d, "TA"); }
+func FETCH { if ($_[0]->[$_[1]] eq "bad") { die("bad item\n"); } return $_[0]->[$_[1]] . ""; }
+func FETCHSIZE { return scalar(@{$_[0]}); }
+package TH;
+func TIEHASH { my $c = shift; my %d = @_; return bless(\%d, "TH"); }
+func FETCH { return $_[0]->{$_[1]} . ""; }
+func FIRSTKEY { my @k = sort(keys(%{$_[0]})); return $k[0]; }
+func NEXTKEY { my $f = 0; foreach my $x (sort(keys(%{$_[0]}))) { if ($f) { return $x; } if ($x eq $_[1]) { $f = 1; } } return undef; }
+package Ob;
+func new { my $c = shift; my @i = @_; my $s = \@i; bless($s, $c); return $s; }
+func newh { my %i = ("k" . "1" => "v" . "1"); my $s = \%i; bless($s, "Ob"); return $s; }
+func all { return @{$_[0]}; }
+func pairs { return %{$_[0]}; }
+func count { my $s = shift; return scalar(@_) . ":" . join(",", map { "" . $_ } @_); }
+package In; func t { if ($_[0]->{n} == 9) { die("nine\n"); } return "in" . $_[0]->{n}; } func new { return bless({ n => $_[1] }, $_[0]); } use overload '""' => "t";
+package Out; func t { return In->new($_[0]->{n}); } func new { return bless({ n => $_[1] }, $_[0]); } use overload '""' => "t";
+package Me; func t { return $_[0]; } func new { return bless({}, $_[0]); } use overload '""' => "t";
+package main;
+func cnt { return scalar(@_); }
+func round(int $i) int {
+    my $n = 0;
+    my @args = ("a" . $i, "b" . $i);
+    my @t; tie(@t, "TA", @args, "c"); my %h; tie(%h, "TH", "x" . $i => 1, map { $_ => 2 } @args);
+    my $o = Ob->new(@args, "z"); my $oh = Ob->newh(); my $f = func { return scalar(@_); };
+    $n += cnt(@t) + cnt(%h) + cnt(@$o) + cnt(%$oh) + $f->(@$o, 1) + $f->(%h);
+    $n += length($o->count(@$o, @t, %$oh)) + length($o->count($o->all(), $oh->pairs()));
+    my @c = $o->all(); push(@c, 1); my %c = $oh->pairs(); my $k = $o->all(); $n += scalar(@c) + scalar(keys(%c)) + $k;
+    my @bad; tie(@bad, "TA", "x", "bad", "y");
+    try { $n += $o->count(@bad); } catch ($e) { $n += length($e); }
+    try { $n += $f->(1, @bad); } catch ($e) { $n += length($e); }
+    my $u = Out->new($i % 9); $n += length("$i" . $u) + length($u) + ord($u) + length(join(",", $u, $u));
+    my $m = Me->new(); $n += length("" . $m) > 5 ? 1 : 0; $n += ord($m); my @s = sort($u, $m); $n += scalar(@s);
+    my $x = Out->new(9); try { $n += length($x); } catch ($e) { $n += length($e); } try { $n += ord($x); } catch ($e) { $n += length($e); } try { my $z = "a" . $x; } catch ($e) { $n += length($e); }
+    $n += List::MoreUtils::firstidx(func { return $_ eq "z"; }, @$o);
+    my $re = "(?^u:b)" . $i; $n += "ab$i" =~ /$re/ ? 1 : 0; my $q = qr/(?d:a)$i/; $n += "a$i" =~ $q ? 1 : 0;
+    return $n;
+}
+func main() int { my int $s = 0; for (my int $i = 0; $i < 40; $i++) { $s += round($i); } say($s > 0 ? "ok" : "not ok"); return 0; }

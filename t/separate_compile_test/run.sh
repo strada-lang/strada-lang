@@ -1412,6 +1412,20 @@ t46o="$("$STRADA" -O0 -o t46b t46main.strada 2>&1 && ./t46b 2>&1)"
 [ "$t46s" = "$t46w" ] && [ "$t46v" = "$t46w" ] && [ "$t46o" = "$t46w" ] && pass "a module's file-level initializer calls the module's functions" || fail "functions in a module's file-level initializer" "source: $t46s, object: $t46o, VM: $t46v"
 cd "$WORK/proj"
 
+# --- T47: two modules with file-level variables of the same name: a BEGIN or
+# END block, or an initializer, sees those of its own file (the VM took the
+# other module's).
+mkdir -p "$WORK/t47/lib" && cd "$WORK/t47"
+printf 'package Aa;\nmy %%c;\nmy @l;\nmy $n = 1;\nmy $m = $n + 1;\nfunc put($k) { $c{$k} = 1; push(@l, $k); $n++; return; }\nfunc show() { return join(",", sort(keys(%%c))) . "|" . join(",", @l) . "|$n|" . $m; }\nuse Bb ();\n' | sed 's/|$n|" . $m/|" . $n . "|" . $m/' > lib/Aa.strada
+printf 'package Bb;\nmy %%c;\nmy @l = (7);\nmy $n = 5;\nmy $m = $n + 1;\nuse Aa;\nfunc show() { return join(",", sort(keys(%%c))) . "|" . join(",", @l) . "|" . $n . "|" . $m; }\nBEGIN { Aa::put("x"); $c{"b"} = 1; %%c = (); $c{"d"} = 1; push(@l, 8); $n += 2; my $f = func { push(@l, 9); $n++; }; $f->(); Aa::put("y"); }\nEND { $n = 0; @l = (); say(Aa::show(), " ", Bb::show()); }\n' > lib/Bb.strada
+printf 'use lib "lib";\nuse Aa;\nuse Bb;\nfunc main() int { say(Aa::show(), " ", Bb::show()); return 0; }\n' > t47main.strada
+t47w="x,y|x,y|3|2 d|7,8,9|8|6
+x,y|x,y|3|2 d||0|6"; t47v="$t47w"
+t47s="$("$STRADA" -O0 -o t47a t47main.strada 2>&1 && ./t47a 2>&1)"
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t47v="$("$REPO_DIR/interpreter/strada-interp" t47main.strada 2>&1)"
+[ "$t47s" = "$t47w" ] && [ "$t47v" = "$t47w" ] && pass "BEGIN and END blocks see their own file's variables" || fail "file-level names in BEGIN / END blocks" "compiled: $t47s, VM: $t47v"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

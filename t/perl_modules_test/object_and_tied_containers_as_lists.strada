@@ -1,0 +1,43 @@
+# An object made of an array or hash, and a tied one, give their items where a
+# list is taken: arguments of functions, methods and closures, `return @$self`,
+# print. Expected output: Perl 5.38, from the twin of this program.
+package TA; func TIEARRAY($c, @d) { return bless(\@d, "TA"); } func FETCH { return $_[0]->[$_[1]]; } func FETCHSIZE { return scalar(@{$_[0]}); }
+package TH; func TIEHASH { my $c = shift; my %d = @_; return bless(\%d, "TH"); } func FETCH { return $_[0]->{$_[1]}; } func EXISTS { return exists($_[0]->{$_[1]}); } func FIRSTKEY { my @k = sort(keys(%{$_[0]})); return $k[0]; } func NEXTKEY { my @k = sort(keys(%{$_[0]})); my $f = 0; foreach my $x (@k) { if ($f) { return $x; } if ($x eq $_[1]) { $f = 1; } } return undef; }
+package B; func new { return bless({}, $_[0]); } func mm { my $s = shift; return scalar(@_) . "<" . join(",", map { ref($_) ne "" ? "REF" : $_ } @_) . ">"; }
+package K; extends B; 
+func sup { my $s = shift; my $x = $_[0]; if ($_[1] eq "a") { return SUPER::mm($s, 0, @{$x}, 9); } return SUPER::mm($s, 0, %{$x}, 9); }
+package main;
+
+my @t;
+my %t;
+my $ob;
+my $oh;
+
+func f { return B::mm("x", @_); }
+func all($n, $k, $x = undef) { my $o = K->new(); my $dm = "mm"; my $c = func { return f(@_); };
+  if ($k eq "a") { my @cp = (0, @{$x}, 9); print($n, " ", f(0, @{$x}, 9), " ", $o->mm(0, @{$x}, 9), " ", $o->$dm(0, @{$x}, 9), " ", $c->(0, @{$x}, 9), " ", $o->sup($x, $k), " ", K->mm(@{$x}), " ", scalar(@cp), join("-", @{$x}), "\n"); print("  ", 1, @{$x}, 2, "\n"); }
+  else { my @cp = (0, %{$x}, 9); print($n, " ", f(0, %{$x}, 9), " ", $o->mm(0, %{$x}, 9), " ", $o->$dm(0, %{$x}, 9), " ", $c->(0, %{$x}, 9), " ", $o->sup($x, $k), " ", K->mm(%{$x}), " ", scalar(@cp), join("-", %{$x}), "\n"); print("  ", 1, %{$x}, 2, "\n"); }
+  return; }
+func obja { return bless([4, 5], "B"); }
+func objh { return bless({ k => 4 }, "B"); }
+package O; func new { my @d = (4, 5); my $s = bless(\@d, "O"); return $s; } func all { return @{$_[0]}; } func hand($self) { return B->mm(@$self, 6); } func cnt { return scalar(@_); }
+package OH; func new { my %d = (k => 4); return bless(\%d, "OH"); } func all { return %{$_[0]}; }
+package main;
+func gta { return @t; } func gha { return %t; }
+func obl { return @$ob; } func ohl { return %$oh; } func cona { return wantarray() ? "L" : "S"; }
+
+func main() int {
+    all("plain", "a", [4, 5]); all("plain", "h", { k => 4 });
+    all("bless", "a", obja()); all("bless", "h", objh()); tie(@t, "TA", 4, 5); tie(%t, "TH", "k", 4);
+    all("tied", "a", \@t); all("tied", "h", \%t);
+    my $o = K->new(); 
+    print("vars ", $o->mm(@t), $o->mm(%t), f(@t), f(%t), "\n");
+    print("calls ", $o->mm(obja()), $o->mm(objh()), $o->mm(@{obja()}), $o->mm(%{objh()}), f(obja()), f(@{obja()}), "\n");
+    print("print ", @{obja()}, " ", %{objh()}, " ", @{obja()}[0, 1], "\n");
+    $ob = O->new(); $oh = OH->new(); my $dn = "mm"; my $cr = func { return f(@_); };
+    print("own ", $ob->hand(), $o->mm(@$ob), $o->$dn(1, @$ob), $cr->(@$ob), $o->mm(%$oh), $o->$dn(%$oh), $cr->(%$oh), f($ob->all()), $o->mm($ob->all()), $cr->($oh->all(), 1), $o->mm($ob, $oh), "\n");
+    print("one ", @$ob, "\n"); print(@$ob); print("\n"); print(%$oh); print("\n"); print(@t); print(%t); print("\n");
+    print("ret ", f(gta()), $o->mm(gta()), $cr->(gha()), scalar(my @q = gta()), join(",", gha()), join(",", $ob->all(), 1), "\n");
+    { my $n1 = $ob->all(); my $n2 = obl(); my $n3 = gta(); my $n4 = scalar(my @z = $oh->all()); my ($a1, $b1) = obl(); my %cp = ohl(); my @c2 = $ob->all(); push(@c2, 9); print("count ${n1} ${n2} ${n3} ${n4} ${a1}${b1} ${$cp{k}} ", scalar(@$ob), ref($ob), " ", join(",", map { $_ } $ob->all()), " ", join(",", sort(gta())), "\n"); foreach my $x ($ob->all()) { print($x); } foreach my $x (gta()) { print($x); } print("\n"); }
+    return 0;
+}

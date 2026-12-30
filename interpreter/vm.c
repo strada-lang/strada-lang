@@ -5137,6 +5137,7 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
 } while (0)
 
 static int vm_has_stringify(VMProgram *prog, VMValue v);
+static VMValue vm_convert_ov(VM *vm, VMValue v, const char *op);
 static VMValue vm_stringify_ov(VM *vm, VMValue v);
 static int vm_resolve_overload_func(VMProgram *prog, const char *class_name, const char *op);
 static VMValue vm_invoke_func(VM *vm, int fidx, VMValue *args, int argc);
@@ -5450,10 +5451,7 @@ static VMValue vm_sprintf(VM *vm, int argc, VMValue *args) {
                 /* numeric conversion of an object: its 0+ value, else its "" string */
                 int nf = vm_resolve_overload_func(vm->program, vm_obj_class_name(arg), "0+");
                 if (nf >= 0) {
-                    VMValue nargs[1] = { arg };
-                    vm->gc_pause++;
-                    arg = vm_invoke_func(vm, nf, nargs, 1);
-                    vm->gc_pause--;
+                    arg = vm_convert_ov(vm, arg, "0+");
                 } else if (vm_has_stringify(vm->program, arg)) {
                     arg = vm_stringify_ov(vm, arg);
                 }
@@ -8248,6 +8246,24 @@ static int vm_try_un_overload(VM *vm, const char *op, VMValue a, VMValue *out) {
     return 1;
 }
 
+/* The value the conversion OP ("\"\"", "0+") of the object V gives. A handler
+ * may give another object with such a handler, which is asked in turn (Perl,
+ * compiled code); one that gives itself is taken as it is. */
+static VMValue vm_convert_ov(VM *vm, VMValue v, const char *op) {
+    for (int depth = 0; depth < 1000; depth++) {
+        const char *cname = vm_obj_class_name(v);
+        int fidx = cname ? vm_resolve_overload_func(vm->program, cname, op) : -1;
+        if (fidx < 0) return v;
+        VMValue args[1] = { v };
+        vm->gc_pause++;
+        VMValue res = vm_invoke_func(vm, fidx, args, 1);
+        vm->gc_pause--;
+        if (vm->has_pending_exc || (VM_IS_PTR(res) && VM_IS_PTR(v) && VM_TO_PTR(res) == VM_TO_PTR(v))) return res;
+        v = res;
+    }
+    return v;
+}
+
 static VMValue vm_stringify_ov(VM *vm, VMValue v) {
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_ARRAY) {
         VMArray *a = VM_AS_ARRAY(v);
@@ -8258,13 +8274,7 @@ static VMValue vm_stringify_ov(VM *vm, VMValue v) {
     if (vm_has_stringify(vm->program, v)) {
         const char *cname = vm_obj_class_name(v);
         int fidx = cname ? vm_resolve_overload_func(vm->program, cname, "\"\"") : -1;
-        if (fidx >= 0) {
-            vm->gc_pause++;
-            VMValue args[1] = { v };
-            VMValue res = vm_invoke_func(vm, fidx, args, 1);
-            vm->gc_pause--;
-            return res;
-        }
+        if (fidx >= 0) return vm_convert_ov(vm, v, "\"\"");
     }
     return v;
 }
@@ -8363,6 +8373,22 @@ static int64_t vm_tied_array_fetchsize(VM *vm, VMValue tied_obj) {
     return vm_to_int(r);
 }
 
+/* The elements of a tied array in a plain one; NULL when its code threw
+ * (vm->pending_exc). The caller holds gc_pause. */
+static VMArray *vm_tied_array_copy(VM *vm, VMArray *ta) {
+    int64_t n = vm_tied_array_fetchsize(vm, ta->tied_obj);
+    if (vm->has_pending_exc) return NULL;
+    VMArray *out = vm_array_new(n > 0 && n < 65536 ? (int)n : 4);
+    int f = vm_tied_array_find_method(vm, ta->tied_obj, "FETCH");
+    for (int64_t i = 0; i < n; i++) {
+        VMValue iv = VM_MAKE_INT(i);
+        VMValue v = f >= 0 ? vm_tied_array_call(vm, ta->tied_obj, f, &iv, 1) : VM_UNDEF_VAL;
+        if (vm->has_pending_exc) return NULL;
+        vm_array_push(out, vm_val_copy(v));
+    }
+    return out;
+}
+
 static int64_t vm_to_int_vm(VM *vm, VMValue v) {
     if (VM_IS_INT(v)) return VM_INT_VAL(v);
     if (VM_IS_PTR(v) && VM_PTR_TYPE(v) == VM_OBJ_INT64) return VM_AS_INT64(v)->val;
@@ -8379,10 +8405,7 @@ static int64_t vm_to_int_vm(VM *vm, VMValue v) {
     if (vm && vm->program && vm->program->overload_count > 0 && vm_obj_class_name(v) != NULL) {
         int nf = vm_resolve_overload_func(vm->program, vm_obj_class_name(v), "0+");
         if (nf >= 0) {
-            VMValue nargs[1] = { v };
-            vm->gc_pause++;
-            VMValue nr = vm_invoke_func(vm, nf, nargs, 1);
-            vm->gc_pause--;
+            VMValue nr = vm_convert_ov(vm, v, "0+");
             if (vm->has_pending_exc) return 0;
             return (vm_obj_class_name(nr) == NULL) ? vm_to_int_vm(vm, nr) : vm_to_int(nr);
         }
@@ -8421,10 +8444,7 @@ static double vm_to_num_vm(VM *vm, VMValue v) {
     if (vm && vm->program && vm->program->overload_count > 0 && vm_obj_class_name(v) != NULL) {
         int nf = vm_resolve_overload_func(vm->program, vm_obj_class_name(v), "0+");
         if (nf >= 0) {
-            VMValue nargs[1] = { v };
-            vm->gc_pause++;
-            VMValue nr = vm_invoke_func(vm, nf, nargs, 1);
-            vm->gc_pause--;
+            VMValue nr = vm_convert_ov(vm, v, "0+");
             if (vm->has_pending_exc) return 0.0;
             return (vm_obj_class_name(nr) == NULL) ? vm_to_num_vm(vm, nr) : vm_to_num(nr);
         }
@@ -9193,7 +9213,7 @@ static int vm_eval_bool_slow(VM *vm, VMValue v) {
     }
     if (!VM_IS_PTR(v)) return vm_to_bool(v);
     const char *cname = vm_obj_class_name(v);
-    if (cname != NULL) {
+    for (int depth = 0; cname != NULL; depth++) {
         int fidx = vm_resolve_overload_func(vm->program, cname, "bool");
         if (fidx < 0) fidx = vm_resolve_overload_func(vm->program, cname, "0+");
         if (fidx < 0) fidx = vm_resolve_overload_func(vm->program, cname, "\"\"");
@@ -9203,7 +9223,12 @@ static int vm_eval_bool_slow(VM *vm, VMValue v) {
             VMValue res = vm_invoke_func(vm, fidx, args, 1);
             vm->gc_pause--;
             if (vm->has_pending_exc) return 0;
-            return vm_to_bool(res);
+            /* an object: it is asked in turn (vm_convert_ov) */
+            cname = vm_obj_class_name(res);
+            if (cname == NULL) return vm_to_bool(res);
+            if (depth >= 1000 || VM_TO_PTR(res) == VM_TO_PTR(v)) return 1;
+            v = res;
+            continue;
         }
         return 1;
     }
@@ -12327,8 +12352,23 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 break;
             }
             int want_list = (frame->call_context != 0 && frame->call_context != 4);
-            int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY && vm_obj_class_name(rv) == NULL;
-            int is_hash = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_HASH && vm_obj_class_name(rv) == NULL;
+            /* `return @$self` / `return %$self` (ret_live, kind 3: a list by its
+             * form) gives the elements of an object's array or hash too */
+            int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY && (ret_live || vm_obj_class_name(rv) == NULL);
+            int is_hash = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_HASH && (kind == 3 || vm_obj_class_name(rv) == NULL);
+            if (is_arr && __builtin_expect(!VM_IS_UNDEF(VM_AS_ARRAY(rv)->tied_obj), 0)) {
+                vm->stack_top = sp;
+                vm->gc_pause++;
+                VMArray *tc = vm_tied_array_copy(vm, VM_AS_ARRAY(rv));
+                vm->gc_pause--;
+                stack = vm->stack; RELOAD();
+                if (!tc) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
+                rv = VM_MAKE_PTR(tc);
+                ret_live = 0;
+            }
             if (kind == 8) {
                 if (want_list) {
                     VMArray *none = vm_array_new(1);
@@ -14915,11 +14955,13 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (tie_m) {
                 int tfidx = vm_find_method(vm->program, cls, tie_m);
                 if (tfidx >= 0) {
-                    int cargc = argc - 1;
+                    /* what follows the class is one array (al_tie_list) */
+                    VMArray *tl = argc > 2 && VM_IS_PTR(args[2]) && VM_PTR_TYPE(args[2]) == VM_OBJ_ARRAY ? VM_AS_ARRAY(args[2]) : NULL;
+                    int cargc = 1 + (tl ? (int)tl->size : 0);
                     VMValue cbuf_args[16];
                     VMValue *cargs = (cargc > 16) ? malloc((size_t)cargc * sizeof(VMValue)) : cbuf_args;
                     cargs[0] = vm_str(cls);
-                    for (int ai = 2; ai < argc; ai++) cargs[ai - 1] = vm_val_copy(args[ai]);
+                    for (int ai = 1; ai < cargc; ai++) cargs[ai] = vm_val_copy(tl->items[ai - 1]);
                     vm->stack_top = sp; vm->gc_pause++;
                     VMValue obj = vm_invoke_func(vm, tfidx, cargs, cargc);
                     vm->gc_pause--;

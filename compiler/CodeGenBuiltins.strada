@@ -1388,6 +1388,8 @@ func gen_builtin_g1_tie(scalar $cg, scalar $expr) int {
             $tci = $tci + 1;
         }
     }
+    # (al_tie_list made one list of what follows the class: -1 says so)
+    if ($extra > 0) { $extra = -1; }
     if ($tie_has_temps == 1 || $tie_dyn_cls == 1) {
         my int $tie_sp = cleanup_push_useful($cg);
         emit($cg, "({ ");

@@ -18,4 +18,5 @@ c|ab
 1|1|abc
 [one at ][two at ]
 match_g leaves $1 to its caller: a-1@2 b-22@5 
+can on an object whose text asks can: its name
 --- stderr ---

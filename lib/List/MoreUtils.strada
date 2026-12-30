@@ -27,10 +27,10 @@ version "1.0.0";
 #   upper_bound equal_range binsert bremove, samples.
 #
 # Differences from Perl's module:
-# - Where Perl takes a block, the first argument is a closure, and the
-#   element is its ARGUMENT (the convention of lib/List.strada). $_ is not
-#   set. So `firstidx { $_ eq "b" } @l` is
-#   `firstidx(func ($x) { return $x eq "b"; }, @l)`.
+# - Where Perl takes a block, the first argument is a closure. The element is
+#   its argument and in $_ as well: `firstidx { $_ eq "b" } @l` is
+#   `firstidx(func ($x) { return $x eq "b"; }, @l)` or
+#   `firstidx(func { return $_ eq "b"; }, @l)`.
 # - pairwise, slide and the reduce_* functions pass the two values as the
 #   closure's two arguments, where Perl sets $a and $b.
 # - bsearch, bsearchidx, lower_bound, upper_bound, equal_range, binsert and
@@ -57,6 +57,9 @@ version "1.0.0";
 # - samples uses math::rand(). qsort is not there (nor is it in Perl's
 #   pure-Perl version).
 
+# the closure gets the element as its argument and in $_
+private func lmu_call(scalar $f, scalar $x) scalar { local $_ = $x; return $f->($x); }
+
 private func lmu_undef() scalar {
     my scalar $u;
     return $u;
@@ -65,29 +68,29 @@ private func lmu_undef() scalar {
 # ---- tests over a list ----------------------------------------------------
 
 func any(scalar $f, array @list) int {
-    foreach my $x (@list) { if ($f->($x)) { return 1; } }
+    foreach my $x (@list) { if (lmu_call($f, $x)) { return 1; } }
     return 0;
 }
 
 func all(scalar $f, array @list) int {
-    foreach my $x (@list) { if (!$f->($x)) { return 0; } }
+    foreach my $x (@list) { if (!lmu_call($f, $x)) { return 0; } }
     return 1;
 }
 
 func none(scalar $f, array @list) int {
-    foreach my $x (@list) { if ($f->($x)) { return 0; } }
+    foreach my $x (@list) { if (lmu_call($f, $x)) { return 0; } }
     return 1;
 }
 
 func notall(scalar $f, array @list) int {
-    foreach my $x (@list) { if (!$f->($x)) { return 1; } }
+    foreach my $x (@list) { if (!lmu_call($f, $x)) { return 1; } }
     return 0;
 }
 
 func one(scalar $f, array @list) int {
     my int $found = 0;
     foreach my $x (@list) {
-        if ($f->($x)) {
+        if (lmu_call($f, $x)) {
             if ($found) { return 0; }
             $found = 1;
         }
@@ -122,13 +125,13 @@ func one_u(scalar $f, array @list) scalar {
 
 func true(scalar $f, array @list) int {
     my int $n = 0;
-    foreach my $x (@list) { if ($f->($x)) { $n++; } }
+    foreach my $x (@list) { if (lmu_call($f, $x)) { $n++; } }
     return $n;
 }
 
 func false(scalar $f, array @list) int {
     my int $n = 0;
-    foreach my $x (@list) { if (!$f->($x)) { $n++; } }
+    foreach my $x (@list) { if (!lmu_call($f, $x)) { $n++; } }
     return $n;
 }
 
@@ -137,7 +140,7 @@ func false(scalar $f, array @list) int {
 func firstidx(scalar $f, array @list) int {
     my int $n = scalar(@list);
     for (my int $i = 0; $i < $n; $i++) {
-        if ($f->($list[$i])) { return $i; }
+        if (lmu_call($f, $list[$i])) { return $i; }
     }
     return -1;
 }
@@ -146,7 +149,7 @@ func first_index(scalar $f, array @list) int { return firstidx($f, @list); }
 
 func lastidx(scalar $f, array @list) int {
     for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
-        if ($f->($list[$i])) { return $i; }
+        if (lmu_call($f, $list[$i])) { return $i; }
     }
     return -1;
 }
@@ -157,7 +160,7 @@ func onlyidx(scalar $f, array @list) int {
     my int $found = -1;
     my int $n = scalar(@list);
     for (my int $i = 0; $i < $n; $i++) {
-        if ($f->($list[$i])) {
+        if (lmu_call($f, $list[$i])) {
             if ($found >= 0) { return -1; }
             $found = $i;
         }
@@ -168,7 +171,7 @@ func onlyidx(scalar $f, array @list) int {
 func only_index(scalar $f, array @list) int { return onlyidx($f, @list); }
 
 func firstval(scalar $f, array @list) scalar {
-    foreach my $x (@list) { if ($f->($x)) { return $x; } }
+    foreach my $x (@list) { if (lmu_call($f, $x)) { return $x; } }
     return lmu_undef();
 }
 
@@ -176,7 +179,7 @@ func first_value(scalar $f, array @list) scalar { return firstval($f, @list); }
 
 func lastval(scalar $f, array @list) scalar {
     for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
-        if ($f->($list[$i])) { return $list[$i]; }
+        if (lmu_call($f, $list[$i])) { return $list[$i]; }
     }
     return lmu_undef();
 }
@@ -187,7 +190,7 @@ func onlyval(scalar $f, array @list) scalar {
     my scalar $result;
     my int $found = 0;
     foreach my $x (@list) {
-        if ($f->($x)) {
+        if (lmu_call($f, $x)) {
             if ($found) { return lmu_undef(); }
             $result = $x;
             $found = 1;
@@ -200,7 +203,7 @@ func only_value(scalar $f, array @list) scalar { return onlyval($f, @list); }
 
 func firstres(scalar $f, array @list) scalar {
     foreach my $x (@list) {
-        my scalar $r = $f->($x);
+        my scalar $r = lmu_call($f, $x);
         if ($r) { return $r; }
     }
     return lmu_undef();
@@ -210,7 +213,7 @@ func first_result(scalar $f, array @list) scalar { return firstres($f, @list); }
 
 func lastres(scalar $f, array @list) scalar {
     for (my int $i = scalar(@list) - 1; $i >= 0; $i--) {
-        my scalar $r = $f->($list[$i]);
+        my scalar $r = lmu_call($f, $list[$i]);
         if ($r) { return $r; }
     }
     return lmu_undef();
@@ -222,7 +225,7 @@ func onlyres(scalar $f, array @list) scalar {
     my scalar $result;
     my int $found = 0;
     foreach my $x (@list) {
-        my scalar $r = $f->($x);
+        my scalar $r = lmu_call($f, $x);
         if ($r) {
             if ($found) { return lmu_undef(); }
             $result = $r;
@@ -238,7 +241,7 @@ func indexes(scalar $f, array @list) array {
     my array @out = ();
     my int $n = scalar(@list);
     for (my int $i = 0; $i < $n; $i++) {
-        if ($f->($list[$i])) { push(@out, $i); }
+        if (lmu_call($f, $list[$i])) { push(@out, $i); }
     }
     return @out;
 }
@@ -248,7 +251,7 @@ func indexes(scalar $f, array @list) array {
 func apply(scalar $f, array @list) array {
     my array @out = ();
     foreach my $x (@list) {
-        my scalar $v = $f->($x);
+        my scalar $v = lmu_call($f, $x);
         push(@out, $v);
     }
     return @out;
@@ -259,7 +262,7 @@ func after(scalar $f, array @list) array {
     my int $started = 0;
     foreach my $x (@list) {
         if ($started) { push(@out, $x); }
-        elsif ($f->($x)) { $started = 1; }
+        elsif (lmu_call($f, $x)) { $started = 1; }
     }
     return @out;
 }
@@ -268,7 +271,7 @@ func after_incl(scalar $f, array @list) array {
     my array @out = ();
     my int $started = 0;
     foreach my $x (@list) {
-        if (!$started && $f->($x)) { $started = 1; }
+        if (!$started && lmu_call($f, $x)) { $started = 1; }
         if ($started) { push(@out, $x); }
     }
     return @out;
@@ -277,7 +280,7 @@ func after_incl(scalar $f, array @list) array {
 func before(scalar $f, array @list) array {
     my array @out = ();
     foreach my $x (@list) {
-        if ($f->($x)) { last; }
+        if (lmu_call($f, $x)) { last; }
         push(@out, $x);
     }
     return @out;
@@ -287,7 +290,7 @@ func before_incl(scalar $f, array @list) array {
     my array @out = ();
     foreach my $x (@list) {
         push(@out, $x);
-        if ($f->($x)) { last; }
+        if (lmu_call($f, $x)) { last; }
     }
     return @out;
 }
@@ -295,7 +298,7 @@ func before_incl(scalar $f, array @list) array {
 func part(scalar $f, array @list) array {
     my array @parts = ();
     foreach my $x (@list) {
-        my int $i = int($f->($x));
+        my int $i = int(lmu_call($f, $x));
         if (!defined($parts[$i])) { $parts[$i] = []; }
         push(@{$parts[$i]}, $x);
     }
@@ -627,7 +630,7 @@ func reduce_u(scalar $f, array @list) scalar {
 func sort_by(scalar $f, array @list) array {
     my array @keyed = ();
     foreach my $x (@list) {
-        my scalar $k = $f->($x);
+        my scalar $k = lmu_call($f, $x);
         push(@keyed, [$x, $k]);
     }
     my array @sorted = sort { $a->[1] cmp $b->[1] } @keyed;
@@ -639,7 +642,7 @@ func sort_by(scalar $f, array @list) array {
 func nsort_by(scalar $f, array @list) array {
     my array @keyed = ();
     foreach my $x (@list) {
-        my scalar $k = $f->($x);
+        my scalar $k = lmu_call($f, $x);
         push(@keyed, [$x, $k]);
     }
     my array @sorted = sort { $a->[1] <=> $b->[1] } @keyed;
@@ -657,7 +660,7 @@ func bsearchidx(scalar $f, array @list) int {
     while (1) {
         my int $k = int(($i + $j) / 2);
         if ($k >= $n) { return -1; }
-        my scalar $rc = $f->($list[$k]);
+        my scalar $rc = lmu_call($f, $list[$k]);
         if ($rc == 0) { return $k; }
         if ($rc < 0) { $i = $k + 1; }
         else { $j = $k - 1; }
@@ -682,7 +685,7 @@ private func lmu_bound(scalar $f, scalar $list, int $upper) int {
     while ($count > 0) {
         my int $step = $count >> 1;
         my int $it = $first + $step;
-        my scalar $rc = $f->($list->[$it]);
+        my scalar $rc = lmu_call($f, $list->[$it]);
         if ($rc < 0 || ($upper && $rc == 0)) {
             $first = $it + 1;
             $count = $count - $step - 1;

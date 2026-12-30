@@ -17,7 +17,13 @@ func plan { my %a = @_; return Test::plan($a{"tests"}); }
 func skip { my $w = shift; if ($w) { return Test::skip($w eq "1" ? "" : $w, 1); } return scalar(@_) > 1 ? Test::is($_[0], $_[1]) : Test::ok($_[0]); }
 
 # ok(GOT, EXPECTED, NAME) of the module Test
-func eq { my ($g, $e, $n) = @_; if (ref($e) eq "Regexp") { return Test::like($g, $e, $n // ""); } return Test::is($g, $e, $n // ""); }
+func eq {
+    my ($g, $e, $n) = @_;
+    # a function stands for what it returns
+    if (ref($g) eq "CODE") { $g = $g->(); }
+    if (ref($e) eq "CODE") { $e = $e->(); }
+    if (ref($e) eq "Regexp") { return Test::like($g, $e, $n // ""); } return Test::is($g, $e, $n // "");
+}
 
 func require_ok { my $m = shift; return Test::ok(1, "require " . $m . ";"); }
 

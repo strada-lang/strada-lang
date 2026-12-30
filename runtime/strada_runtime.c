@@ -3721,6 +3721,16 @@ void strada_cstr_free(char *s) {
 
 /* strada_to_str — returns strdup'd char* for backward compatibility.
  * Caller MUST free() the result. Used by __C__ blocks and bootstrap. */
+static char *to_str_plain(StradaValue *sv);
+/* A conversion handler gave the object it was called for: Perl then takes the
+ * object's plain text (asking the handler again would never end). */
+static int ov_same_object(StradaValue *a, StradaValue *b) {
+    if (a == b) return 1;
+    if (STRADA_IS_TAGGED_INT(a) || STRADA_IS_TAGGED_INT(b)) return 0;
+    if (a->type == STRADA_REF && !strada_is_slot_ref(a)) a = a->value.rv;
+    if (b->type == STRADA_REF && !strada_is_slot_ref(b)) b = b->value.rv;
+    return a == b;
+}
 char* strada_to_str(StradaValue *sv) {
     /* Stack scratch, NOT static: the buffer is formatted then strdup'd, and
      * a shared static raced under threads (two threads stringifying ints
@@ -3773,7 +3783,15 @@ char* strada_to_str(StradaValue *sv) {
                         strada_format_double(result->value.nv, buf, sizeof(buf));
                         out = strdup(buf);
                     } else {
-                        out = strdup("");
+                        /* another object (its handler runs in turn), or a
+                         * plain reference: its text */
+                        if (ov_same_object(result, sv)) {
+                            out = to_str_plain(sv);
+                        } else {
+                            strada_cleanup_push(result);
+                            out = strada_to_str(result);
+                            strada_cleanup_pop();
+                        }
                     }
                     strada_decref(result);
                 } else {
@@ -3784,6 +3802,12 @@ char* strada_to_str(StradaValue *sv) {
         }
     }
 
+    return to_str_plain(sv);
+}
+
+/* The text of a value without its "\"\"" handler. */
+static char *to_str_plain(StradaValue *sv) {
+    char buf[128];
     switch (sv->type) {
         case STRADA_INT:
             if (sv->flags & STRADA_SVf_UV)
@@ -4215,6 +4239,13 @@ static const char* strada_sv_raw_bytes_impl(StradaValue *sv, char *tb, size_t tb
                     *owned_out = copy;
                     *len_out = bl;
                     return copy;
+                }
+                if (ov_same_object(result, sv)) {
+                    strada_decref(result);
+                    char *own = to_str_plain(sv);
+                    *owned_out = own;
+                    *len_out = own ? strlen(own) : 0;
+                    return own ? own : "";
                 }
                 strada_cleanup_push(result);
                 const char *sub = strada_sv_raw_bytes_impl(result, tb, tbsz, len_out, owned_out, is_utf8_out, depth + 1);
@@ -16397,6 +16428,42 @@ static int qr_whole_wrapper(const char *p, size_t len, size_t *in_off, size_t *i
     return 1;
 }
 
+/* Perl's flags u and d in a group ("(?u:..)", "(?^u:..)", which is how Perl
+ * writes a qr// of a character string) say which character rules hold; the
+ * subject decides that here, so they are left out. PCRE2 rejects them, and
+ * this runs only for a pattern that did not compile. NULL: nothing to do. */
+static char *drop_charset_flags(const char *p, size_t len, size_t *out_len) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    int in_class = 0, dropped = 0;
+    for (size_t i = 0; i < len; i++) {
+        out[o++] = p[i];
+        if (p[i] == '\\' && i + 1 < len) { out[o++] = p[++i]; continue; }
+        if (in_class) { if (p[i] == ']') in_class = 0; continue; }
+        if (p[i] == '[') {
+            in_class = 1;
+            if (i + 1 < len && p[i + 1] == '^') out[o++] = p[++i];
+            if (i + 1 < len && p[i + 1] == ']') out[o++] = p[++i];
+            continue;
+        }
+        if (p[i] != '(' || i + 2 >= len || p[i + 1] != '?') continue;
+        size_t e = i + 2;
+        if (p[e] == '^') e++;
+        while (e < len && ((p[e] >= 'a' && p[e] <= 'z') || p[e] == '-')) e++;
+        if (e >= len || (p[e] != ':' && p[e] != ')')) continue;
+        for (size_t k = i + 1; k < e; k++) {
+            if (p[k] == 'u' || p[k] == 'd') dropped = 1;
+            else out[o++] = p[k];
+        }
+        i = e - 1;
+    }
+    out[o] = '\0';
+    if (!dropped) { free(out); return NULL; }
+    *out_len = o;
+    return out;
+}
+
 pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint32_t options,
                                       int *errcode, PCRE2_SIZE *erroffset) {
     {
@@ -16420,6 +16487,14 @@ pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint3
     size_t compile_len = translated ? trans_len : prop_in_len;
     pcre2_code *re = pcre2_compile((PCRE2_SPTR)to_compile, (PCRE2_SIZE)compile_len,
                                    options, errcode, erroffset, NULL);
+    if (__builtin_expect(!re, 0)) {
+        size_t dl = 0;
+        char *d = drop_charset_flags(to_compile, compile_len, &dl);
+        if (d) {
+            re = pcre2_compile((PCRE2_SPTR)d, (PCRE2_SIZE)dl, options, errcode, erroffset, NULL);
+            free(d);
+        }
+    }
     if (expanded) free(expanded);
     if (translated) free(translated);
     return re;
@@ -32290,29 +32365,34 @@ StradaValue* strada_args_spread(StradaValue *args) {
     StradaValue *mv = av->elements[av->head + av->size];
     uint64_t mask = STRADA_IS_TAGGED_INT(mv) ? (uint64_t)STRADA_TAGGED_INT_VAL(mv) : 0;
     StradaValue *out = strada_new_array();
+    int guard = 0;   /* reading a tied container runs code, which may throw */
     for (size_t i = 0; i < av->size; i++) {
         StradaValue *el = av->elements[av->head + i];
         int spread = (i < 60) && ((mask >> i) & 1);
         if (spread && el == &__strada_empty_ret) continue;   /* a call that returned nothing */
-        /* an array or hash variable arrives as a reference to its container */
+        /* an array or hash variable arrives as a reference to its container.
+         * A marked argument is a list by its form, so an object's array
+         * (`@$self`) and a tied one give their elements too. */
         StradaValue *ct = el;
-        if (spread && ct && !STRADA_IS_TAGGED_INT(ct) && ct->type == STRADA_REF && !SV_BLESSED(ct) && ct->value.rv)
+        if (spread && ct && !STRADA_IS_TAGGED_INT(ct) && ct->type == STRADA_REF && ct->value.rv && !strada_is_slot_ref(ct))
             ct = ct->value.rv;
-        int plain = spread && ct && !STRADA_IS_TAGGED_INT(ct) && !SV_BLESSED(ct) && !(ct->meta && ct->meta->is_tied);
-        if (plain && ct->type == STRADA_ARRAY && ct->value.av) {
-            StradaArray *ea = ct->value.av;
-            for (size_t j = 0; j < ea->size; j++) strada_array_push(out->value.av, ea->elements[ea->head + j]);
-        } else if (plain && ct->type == STRADA_HASH) {
+        int list = spread && ct && !STRADA_IS_TAGGED_INT(ct);
+        if (list && !guard && ct->meta && ct->meta->is_tied) {
+            strada_cleanup_push(args);
+            strada_cleanup_push(out);
+            guard = 1;
+        }
+        if (list && ct->type == STRADA_ARRAY && ct->value.av) {
+            strada_av_append_all(out->value.av, ct);
+        } else if (list && ct->type == STRADA_HASH) {
             StradaValue *kv = strada_hash_to_flat_array(ct);
-            if (kv && !STRADA_IS_TAGGED_INT(kv) && kv->type == STRADA_ARRAY && kv->value.av) {
-                StradaArray *ka = kv->value.av;
-                for (size_t j = 0; j < ka->size; j++) strada_array_push(out->value.av, ka->elements[ka->head + j]);
-            }
-            if (kv) strada_decref(kv);
+            strada_av_append_all(out->value.av, kv);
+            strada_decref(kv);
         } else {
             strada_array_push(out->value.av, el);
         }
     }
+    if (guard) { strada_cleanup_pop(); strada_cleanup_pop(); }
     return out;
 }
 
@@ -36821,10 +36901,7 @@ static inline int ret_bare_container(StradaValue *v) {
     return v && !STRADA_IS_TAGGED_INT(v) && (v->type == STRADA_ARRAY || v->type == STRADA_HASH) && !SV_BLESSED(v);
 }
 
-/* A list-form return. v is owned; the result is owned. `return @x` holds a
- * reference to the array (how array variables and list literals travel):
- * the array itself goes back, not a copy. */
-StradaValue* strada_ret_list(StradaValue *v, int comma) {
+static StradaValue *ret_list_in(StradaValue *v, int comma) {
     if (!v || STRADA_IS_TAGGED_INT(v)) return v;
     if (v->type == STRADA_REF && !strada_is_slot_ref(v) && !SV_BLESSED(v)) {
         StradaValue *t = v->value.rv;
@@ -36853,11 +36930,41 @@ StradaValue* strada_ret_list(StradaValue *v, int comma) {
     return v;
 }
 
+/* A list-form return. v is owned; the result is owned. `return @x` holds a
+ * reference to the array (how array variables and list literals travel):
+ * the array itself goes back, not a copy. */
+static __attribute__((noinline)) StradaValue *ret_list_plain(StradaValue *v, StradaValue *t) {
+    /* `return @$self`, `return @tied`: the elements in a plain container, so
+     * that the caller does not take them for the object */
+    strada_cleanup_push(v);
+    StradaValue *out = t->type == STRADA_HASH ? strada_hash_to_flat_array(t) : strada_new_array();
+    if (t->type == STRADA_ARRAY) {
+        strada_cleanup_push(out);
+        strada_av_append_all(out->value.av, t);
+        strada_cleanup_pop();
+    } else {
+        StradaValue *h = strada_hash_from_flat_array(out);
+        strada_decref(out);
+        out = h;
+    }
+    strada_cleanup_pop_decref(v);
+    return out;
+}
+StradaValue* strada_ret_list(StradaValue *v, int comma) {
+    if (!v || STRADA_IS_TAGGED_INT(v)) return v;
+    if (comma != 2) {
+        StradaValue *t = v->type == STRADA_REF && !strada_is_slot_ref(v) ? v->value.rv : v;
+        if (t && !STRADA_IS_TAGGED_INT(t) && t->meta && (t->type == STRADA_ARRAY || t->type == STRADA_HASH) && (SV_BLESSED(t) || t->meta->is_tied))
+            return ret_list_plain(v, t);
+    }
+    return ret_list_in(v, comma);
+}
+
 /* Every return of a function declared `hash`: as `return %h`, and marked,
  * because that declaration means a scalar caller gets the hash itself
  * (`my $res = LWP::get($url)`) where Perl's `return %h` gives a count. */
 StradaValue* strada_ret_hash(StradaValue *v) {
-    v = strada_ret_list(v, 0);
+    v = ret_list_in(v, 0);
     if (v && !STRADA_IS_TAGGED_INT(v) && v->type == STRADA_HASH && !(v->flags & STRADA_SVf_IMMORTAL)) v->flags |= STRADA_SVf_HASH_DECL;
     return v;
 }
@@ -44388,6 +44495,20 @@ static StradaValue *strada_tie_invoke(const char *classname, const char *method,
     return result;
 }
 
+/* The arguments behind the class: argc values, or (argc -1, what the
+ * compiler writes) one array with all of them. */
+static void tie_take_args(StradaArray *av, int argc, va_list ap) {
+    if (argc < 0) {
+        StradaValue *list = strada_unwrap_ref_safe(va_arg(ap, StradaValue*));
+        if (list && !STRADA_IS_TAGGED_INT(list) && list->type == STRADA_ARRAY && list->value.av) {
+            StradaArray *l = list->value.av;
+            for (size_t i = 0; i < l->size; i++) strada_array_push(av, l->elements[l->head + i]);
+        }
+        return;
+    }
+    for (int i = 0; i < argc; i++) strada_array_push(av, va_arg(ap, StradaValue*));
+}
+
 /* tie(%hash, "ClassName", @args) */
 StradaValue* strada_tie_hash(StradaValue *ref, const char *classname, int argc, ...) {
     if (!ref) return strada_new_undef();
@@ -44395,10 +44516,7 @@ StradaValue* strada_tie_hash(StradaValue *ref, const char *classname, int argc, 
     StradaArray *av = args_arr->value.av;
     va_list ap;
     va_start(ap, argc);
-    for (int i = 0; i < argc; i++) {
-        StradaValue *arg = va_arg(ap, StradaValue*);
-        strada_array_push(av, arg);
-    }
+    tie_take_args(av, argc, ap);
     va_end(ap);
 
     StradaValue *tied_obj = strada_tie_invoke(classname, "TIEHASH", args_arr);
@@ -44430,10 +44548,7 @@ StradaValue* strada_tie_array(StradaValue *ref, const char *classname, int argc,
     StradaArray *av = args_arr->value.av;
     va_list ap;
     va_start(ap, argc);
-    for (int i = 0; i < argc; i++) {
-        StradaValue *arg = va_arg(ap, StradaValue*);
-        strada_array_push(av, arg);
-    }
+    tie_take_args(av, argc, ap);
     va_end(ap);
 
     StradaValue *tied_obj = strada_tie_invoke(classname, "TIEARRAY", args_arr);
@@ -44463,10 +44578,7 @@ StradaValue* strada_tie_scalar(StradaValue *ref, const char *classname, int argc
     StradaArray *av = args_arr->value.av;
     va_list ap;
     va_start(ap, argc);
-    for (int i = 0; i < argc; i++) {
-        StradaValue *arg = va_arg(ap, StradaValue*);
-        strada_array_push(av, arg);
-    }
+    tie_take_args(av, argc, ap);
     va_end(ap);
 
     StradaValue *tied_obj = strada_tie_invoke(classname, "TIESCALAR", args_arr);
@@ -44538,10 +44650,7 @@ StradaValue* strada_tie_scalar_slot(StradaValue **slot, const char *classname, i
     StradaArray *av = args_arr->value.av;
     va_list ap;
     va_start(ap, argc);
-    for (int i = 0; i < argc; i++) {
-        StradaValue *arg = va_arg(ap, StradaValue*);
-        strada_array_push(av, arg);
-    }
+    tie_take_args(av, argc, ap);
     va_end(ap);
 
     StradaValue *tied_obj = strada_tie_invoke(classname, "TIESCALAR", args_arr);
@@ -44593,10 +44702,7 @@ StradaValue* strada_tie_global_scalar(const char *global_name, const char *pkg, 
     StradaArray *av = args_arr->value.av;
     va_list ap;
     va_start(ap, argc);
-    for (int i = 0; i < argc; i++) {
-        StradaValue *arg = va_arg(ap, StradaValue*);
-        strada_array_push(av, arg);
-    }
+    tie_take_args(av, argc, ap);
     va_end(ap);
 
     StradaValue *tied_obj = strada_tie_invoke(pkg, "TIESCALAR", args_arr);

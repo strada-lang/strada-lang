@@ -226,6 +226,9 @@ func code($f) {
 
 func has_code($f) { if (!defined($f)) { return ""; } if (ref($f) ne "") { return 1; } if ($f !~ /::/) { $f = "main::" . $f; } return $P5::subs_code{$f} ? 1 : ""; }
 
+# charnames::string_vianame: there is no table of the names here
+func char_named($n) { return undef; }
+
 # ${"PACKAGE::NAME"}
 func sym_get($f) { $f =~ s/^(?:main)?::/main::/; return core::global_get($f =~ /::/ ? $f : "main::" . $f); }
 
@@ -250,6 +253,9 @@ func sym_hash($f) {
     if (!defined(core::global_get($k))) { core::global_set($k, {}); }
     return core::global_get($k);
 }
+
+# These modules are part of the program; their own code may run later
+func late { foreach my $m (@_) { $P5::subs_mod{$m} = 1; } }
 
 # require of a module whose name is made while the program runs: it is there
 # when the program was built with it
@@ -332,7 +338,12 @@ our $ORS_loop;
 # one line with its line end, as Perl's <$fh>; undef at the end
 our %empty_read;
 func line($fh) {
-    if (blessed($fh)) { my $l = $fh->getline(); if (defined($l)) { $P5::NR++; } return $l; }
+    if (blessed($fh)) {
+        my $h = P5::op_handler($fh, "<>");
+        if ($h) { return $h->($fh, undef, ""); }
+        my $l = $fh->getline(); if (defined($l)) { $P5::NR++; }
+        return $l;
+    }
     if (!defined($P5::RS)) {
         if (!core::eof($fh)) { return P5::slurp($fh); }
         # an empty file is "" once, then undef
@@ -773,7 +784,7 @@ func temp_fh($h) { return defined($h) && defined(blessed($h)) && $h->isa("File::
 
 # Perl's can() gives the method as a code reference
 func can($o, $m) {
-    if (!defined($o) || (ref($o) ne "" && !defined(blessed($o))) || $o eq "") { return undef; }
+    if (!defined($o) || (ref($o) ne "" && !defined(blessed($o))) || ref($o) eq "" && $o eq "") { return undef; }     # (eq would call an overloaded "")
     my $d = P5::dyn_method(ref($o) ne "" ? ref($o) : $o, $m);
     if ($d) { return $d; }
     if (!$o->can($m)) { if ($m =~ /^\w+$/ && $o->can($m . "_") && $m =~ /^(?:bool|str|int|num|scalar|array|hash|void|dynamic|char|byte|float|double|q|qq|qw|qr|m|s|y|tr)$/) { $m .= "_"; } else { return undef; } }
@@ -876,6 +887,9 @@ func openhandle($h) { return defined($h) && core::fileno($h) >= 0 ? $h : undef; 
 
 func unweaken($r) { return $r; }
 
+# List::MoreUtils::apply: copies of the items, as the block left them in $_
+func apply { my $f = shift; my @l = @_; foreach (@l) { $f->($_); } return wantarray() ? @l : $l[scalar(@l) - 1]; }
+
 func first { my $f = shift; foreach (@_) { if ($f->($_)) { return $_; } } return undef; }
 
 func any { my $f = shift; foreach (@_) { if ($f->($_)) { return 1; } } return ""; }
@@ -949,7 +963,35 @@ func strval($r) {
     return defined(blessed($r)) ? ref($r) . "=" . $a : $a;
 }
 
-func overloaded($o, $op = "") { return defined($o) && defined(blessed($o)) && "" . $o ne P5::strval($o) ? 1 : ""; }
+# overload::Method: the handler of an operator that Strada does not dispatch;
+# for the others only whether the object has a text of its own
+func overloaded($o, $op = "") {
+    if (!defined($o) || !defined(blessed($o))) { return ""; }
+    my $h = P5::op_handler($o, $op);
+    if ($h) { return $h; }
+    if ($op =~ /^(?:<>|-X|[&\@%\$*]\{\})$/) { return ""; }
+    return "" . $o ne P5::strval($o) ? 1 : "";
+}
+
+# use overload '<>' => ... of a class (P5::line asks for it)
+our %ops;
+func op($pk, $op, $f) { $P5::ops{$op}{$pk} = $f; return 1; }
+func op_handler($o, $op) {
+    my $h = $P5::ops{$op};
+    if (!$h) { return undef; }
+    my $k = blessed($o);
+    if ($h->{$k}) { return $h->{$k}; }
+    foreach my $p (sort(keys(%$h))) { if ($o->isa($p)) { return $h->{$p}; } }
+    return undef;
+}
+
+# Scalar::Util::reftype: a file handle is a GLOB
+func reftype($r) {
+    if (ref($r) eq "" && typeof($r) !~ /^(?:filehandle|socket)$/) { return undef; }
+    if (ref($r) eq "Regexp" && is_ref($r) == 0) { return "REGEXP"; }
+    my $t = reftype($r);
+    return $t =~ /^(?:|FILEHANDLE|SOCKET)$/ ? "GLOB" : $t;
+}
 
 # (a comparison gives an ordinary 1 or 0 in Strada)
 func is_bool($v = undef) { return ""; }

@@ -1,0 +1,14 @@
+# EXPECT: 1 a|2|1|3,x|4
+# A list operator without parentheses takes an operand that starts with ++ or
+# -- (it was "bareword 'print' not allowed").
+func main() int {
+    my $n = 0;
+    my %h = (k => 2);
+    print ++ $n, " a|";
+    print ++$n;
+    print "|", --$n, "|";
+    my $s = join ",", ++$h{k}, "x";
+    print $s, "|";
+    say ++$h{k};
+    return 0;
+}

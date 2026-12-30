@@ -6198,6 +6198,26 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   an assignment has `ov_asg` on its left side; VM: `emit_assign_op`,
   `BUILTIN_OV_ASSIGN`. Compiled: `$x = $x . "b"` skipped an overloaded `.`. Test
   `overload_assignment_operators`.
+- **An object's or a tied variable's items as a list (2026-12-30)**: `f(@$self)`,
+  `$o->m(%$self)`, `return @$self;`, `return @tied;`, `print(@$self)` gave the
+  container itself where the object was made by blessing a reference to a
+  variable, or was tied (compiled: `strada_args_spread`, `strada_ret_list`; VM:
+  `compile_container_items`, `BUILTIN_RET_LIST`). `tie(@a, CLASS, LIST)`: LIST is a
+  list (`al_tie_list`; an array arrived as one reference). Tests
+  `tie_arguments_are_a_list`,
+  `t/perl_modules_test/object_and_tied_containers_as_lists`.
+- **A conversion handler that gives another object (2026-12-30)**: that object's
+  handler runs in turn; VM: it did not (`vm_convert_ov`), compiled: `ord`, `sort`
+  and others gave "". One that gives its own object: the plain text (compiled
+  code recursed for ever; `ov_same_object`). Test
+  `t/perl_modules_test/overload_conversion_chain`.
+- **VM: a BEGIN or END block, or a file-level initializer, of a module (2026-12-30)**
+  used the file-level variables of another module that have the same name
+  (`g_cur_func_node` must be set for whatever is compiled).
+  `t/separate_compile_test/run.sh` T47.
+- `(?u:..)`, `(?^u:..)`, `(?d:..)` in patterns compile (`drop_charset_flags`, only
+  after PCRE2 has refused the pattern). Test `regex_charset_flags`.
+- `print ++$n` parses. `List::MoreUtils` sets `$_` for its closures too.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

@@ -4720,6 +4720,26 @@ static void compile_flat_arg_list(CompCtx *ctx, StradaValue *args, int argc) {
     }
 }
 
+static int vm_is_hash_sigil_node(StradaValue *e);
+
+/* `%h`, `%$r` and, with COPY, `@a`, `@$r` as a new plain array of the items:
+ * what an object's or a tied container gives where a list is taken. 0 = the
+ * node is something else, nothing was compiled. */
+static int compile_container_items(CompCtx *ctx, StradaValue *a, int copy) {
+    StradaValue *d = ast_deref(a);
+    if (!d || STRADA_IS_TAGGED_INT(d) || d->type != STRADA_HASH) return 0;
+    if (vm_is_hash_sigil_node(d)) { compile_list_src(ctx, d); return 1; }
+    int t = (int)ast_int(d, "type");
+    const char *sig = ast_str(d, "sigil");
+    if (!copy || (t != NI_VARIABLE && t != NI_DEREF_SCALAR) || !sig || sig[0] != '@') return 0;
+    vm_chunk_emit(ctx->chunk, OP_NEW_ARRAY);
+    vm_chunk_emit_u32(ctx->chunk, 4);
+    vm_chunk_emit(ctx->chunk, OP_DUP);
+    compile_list_src(ctx, d);
+    vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
+    return 1;
+}
+
 /* One argument onto the list under it (OP_DUP already emitted). Beside a
  * ...spread (flat) every argument is an item of the same flat list. */
 static void compile_arg_onto_list(CompCtx *ctx, StradaValue *arg, int flat) {
@@ -4730,7 +4750,7 @@ static void compile_arg_onto_list(CompCtx *ctx, StradaValue *arg, int flat) {
         compile_list_src(ctx, arg);
         vm_chunk_emit(ctx->chunk, OP_ARRAY_EXTEND);
     } else {
-        compile_expr(ctx, arg);
+        if (!compile_container_items(ctx, arg, g_vm_uses_tie)) compile_expr(ctx, arg);
         vm_chunk_emit(ctx->chunk, OP_ARRAY_PUSH);
     }
 }
@@ -4776,7 +4796,8 @@ static void compile_list_src(CompCtx *ctx, StradaValue *e) {
  * elements, as it does alone and in compiled code (it printed ARRAY(0x..)). */
 static void compile_say_arg(CompCtx *ctx, StradaValue *a) {
     int flat = vm_array_flatten_kind(ctx, a) >= 1;   /* before compiling: it flags a list ?: */
-    compile_expr(ctx, a);
+    if (compile_container_items(ctx, a, 1)) flat = 1;
+    else compile_expr(ctx, a);
     if (flat) {
         vm_chunk_emit(ctx->chunk, OP_BUILTIN);
         vm_chunk_emit_u16(ctx->chunk, BUILTIN_SAY_ARG);
@@ -6838,7 +6859,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         for (int i = 0; i < argc; i++) {
             StradaValue *darg = ast_deref(ast_arr_get(args, i));
             if (darg && (int)ast_int(darg, "type") == NI_SPREAD) compile_list_src(ctx, ast_get(darg, "target"));
-            else compile_expr(ctx, darg);
+            else if (!compile_container_items(ctx, darg, g_vm_uses_tie)) compile_expr(ctx, darg);
         }
         compile_expr(ctx, method_expr);
         {
@@ -7262,17 +7283,10 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
                 }
             } else if (argc == 1) {
                 StradaValue *sa0 = ast_arr_get(args, 0);
-                if (vm_array_flatten_kind(ctx, sa0) >= 1) {
-                    /* say(@a) / say(LIST-call): the elements if it is an
-                     * array at run time (a call guessed to return a list may
-                     * return a string, e.g. utf8::nfc) */
-                    compile_expr(ctx, sa0);
-                    vm_chunk_emit(ctx->chunk, OP_BUILTIN);
-                    vm_chunk_emit_u16(ctx->chunk, BUILTIN_SAY_ARG);
-                    vm_chunk_emit(ctx->chunk, 1);
-                } else {
-                    compile_expr(ctx, sa0);
-                }
+                /* say(@a) / say(LIST-call): the elements if it is an array
+                 * at run time (a call guessed to return a list may return a
+                 * string, e.g. utf8::nfc) */
+                compile_say_arg(ctx, sa0);
                 vm_chunk_emit(ctx->chunk, is_say ? OP_SAY : OP_PRINT);
             } else if (argc == 2) {
                 /* say($fh, $str) / print($fh, $str) */
@@ -15118,6 +15132,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
             ictx.chunk = &prog->funcs[ifunc_idx];
             /* the package it is written in, for its calls */
             ictx.cur_package = gnode && !STRADA_IS_TAGGED_INT(gnode) && gnode->type == STRADA_HASH ? ast_str(gnode, "source_module") : NULL;
+            g_cur_func_node = gnode;
             compile_stmt(&ictx, gdecl);
         }
         ichunk = &prog->funcs[ifunc_idx]; /* refresh after potential realloc */
@@ -15150,6 +15165,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     int begin_count = (int)ast_int(ast, "begin_block_count");
     for (int i = 0; i < begin_count; i++) {
         StradaValue *block = ast_arr_get(begin_blocks, i);
+        g_cur_func_node = ast_deref(block);     /* whose file-level names it sees */
         char bname[64];
         snprintf(bname, sizeof(bname), "__begin_%d", i);
         VMChunk *bchunk = vm_program_add_func(prog, bname);
@@ -15259,6 +15275,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
     int end_count = (int)ast_int(ast, "end_block_count");
     for (int i = 0; i < end_count; i++) {
         StradaValue *block = ast_arr_get(end_blocks_arr, i);
+        g_cur_func_node = ast_deref(block);
         char ename[64];
         snprintf(ename, sizeof(ename), "__end_%d", i);
         VMChunk *echunk = vm_program_add_func(prog, ename);

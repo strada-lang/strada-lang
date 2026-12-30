@@ -1,0 +1,35 @@
+# A conversion handler that gives another object: that object's handler runs in
+# turn; one that gives its own object: the plain text. Expected output: Perl 5.38.
+use P5;
+
+package In; func overload_1 { return "in" . $_[0]->{n}; }
+func overload_2 { return $_[0]->{n}; }
+func overload_3 { return $_[0]->{n}; }
+use overload '""' => "overload_1", "0+" => "overload_2", "bool" => "overload_3", "fallback" => 1;
+func new { return bless({ n => $_[1] }, $_[0]); }
+package Mid; func overload_4 { return In->new($_[0]->{n}); }
+func overload_5 { return In->new($_[0]->{n}); }
+func overload_6 { return In->new($_[0]->{n}); }
+use overload '""' => "overload_4", "0+" => "overload_5", "bool" => "overload_6", "fallback" => 1;
+func new { return bless({ n => $_[1] }, $_[0]); }
+package Out; func overload_7 { return Mid->new($_[0]->{n}); }
+use overload '""' => "overload_7", "fallback" => 1;
+func new { return bless({ n => $_[1] }, $_[0]); }
+package main;
+package Me; func overload_8 { return $_[0]; }
+use overload '""' => "overload_8", "fallback" => 1; func new { return bless({}, $_[0]); }
+package Rf; my @arr = (1); func overload_9 { return \@arr; }
+use overload '""' => "overload_9", "fallback" => 1; func new { return bless({}, $_[0]); }
+package main;
+
+func main() int {
+    my $o = Out->new(5); my $m = Mid->new(7); my $z = Mid->new(0); my %h = (in5 => "found");
+    print("1 ${o}\n"); print("2 " . $o . "\n"); print($o, "\n"); print("3 ", join("-", $o, $m), "\n"); print("4 ", length($o), uc($o), lc($m), "\n");
+    print("5 ", ($o eq "in5" ? "y" : "n"), ($m eq "in7" ? "y" : "n"), "\n"); print("6 ${$h{$o}}\n"); print("7 ", ("in5" =~ qr/^$o$/ ? "y" : "n"), ($o =~ /^in5$/ ? "y" : "n"), ("in5" =~ P5::pattern($o) ? "y" : "n"), "\n");
+    print("8 ", $m + 1, " ", $m * 2, " ", int($m), " ", ($m == 7 ? "y" : "n"), "\n"); print("9 ", ($z ? "true" : "false"), ($m ? "true" : "false"), (!$z ? "t" : "f"), "\n");
+    print("10 ", sprintf("%s %d", $m, $m), "\n"); my $s = "x"; $s .= $o; print("11 ${s}\n"); print("12 ", substr($o, 1), index($o, "5"), "\n"); print("13 ", ($o x 2), "\n"); my @s = sort($m, $o); print("14 ${join(" ", @s)}\n"); my %k = ($o => 1); print("15 ", keys(%k), "\n"); print("16 ", join(",", split(/n/, $o)), "\n");
+    for (1 .. 3) { print("17 ${m}${o}\n"); } my $q = "abc in5 in5"; (qr/$o/ && $q =~ s/$o/<${m}>/g); print("18 ${q}\n"); print("19 ", reverse("a", "${o}"), ucfirst($o), ord($o), "\n"); my $me = Me->new(); my $rf = Rf->new();
+    print("20 ", ("${me}" =~ /^Me=HASH\(0x[0-9a-f]+\)$/ ? "y" : "n:${me}"), (ord($me) == 77 ? "y" : "n"), ("" . $me eq "${me}" ? "y" : "n"), "\n");
+    print("21 ", ("${rf}" =~ /^ARRAY\(0x[0-9a-f]+\)$/ ? "y" : "n:${rf}"), (ord($rf) == 65 ? "y" : "n"), (length($rf) > 8 ? "y" : "n"), "\n");
+    return 0;
+}

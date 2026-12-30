@@ -3253,6 +3253,41 @@ func ast_add_hash_pair_expr(scalar $hash_node, scalar $key_expr, scalar $value) 
     $hash_node->{"pair_count"} = $hash_node->{"pair_count"} + 1;
 }
 
+# `...EXPR` as an item of a list: an array, a hash or a call gives its items
+# anyway, anything else is a reference to an array
+func ast_spread_item(scalar $e) scalar {
+    my int $t = $e->{"type"};
+    if ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) {
+        my str $sg = "" . $e->{"sigil"};
+        if ($sg eq "@" || $sg eq "%") { return $e; }
+    }
+    if ($t == NODE_CALL() || $t == NODE_METHOD_CALL() || $t == NODE_CLOSURE_CALL()) { return $e; }
+    return ast_new_deref_scalar($e, "@");
+}
+
+# tie(VARIABLE, CLASS, LIST): what follows the class is one list argument, whose
+# items reach TIEHASH / TIEARRAY / TIESCALAR one by one (both backends take a
+# third argument of `tie` for that list).
+func al_tie_list(scalar $call) scalar {
+    my scalar $args = $call->{"args"};
+    my scalar $list = ast_new_anon_array();
+    $list->{"is_list"} = 1;
+    my int $i = 2;
+    while ($i < $call->{"arg_count"}) {
+        my scalar $a = $args->[$i];
+        if ($a->{"type"} == NODE_SPREAD()) { $a = ast_spread_item($a->{"target"}); }
+        ast_add_array_elem($list, $a);
+        $i = $i + 1;
+    }
+    my array @na = ();
+    push(@na, $args->[0]);
+    push(@na, $args->[1]);
+    push(@na, $list);
+    $call->{"args"} = \@na;
+    $call->{"arg_count"} = 3;
+    return $call;
+}
+
 # Create anonymous array ([ elem, ... ])
 func ast_new_anon_array() scalar {
     my scalar $node = ast_new_node(NODE_ANON_ARRAY());

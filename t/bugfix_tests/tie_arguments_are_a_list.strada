@@ -1,0 +1,45 @@
+# EXPECT: T,1,2,3|T,0,1,2,3,9|T,4,7,8|T,k,1|T|T|T,1,2,4|T,2,4,6|T,1,1,2,3|T,1,2,3|T,n:1:2:3:x:y
+# What follows the class in tie(VARIABLE, CLASS, LIST) is a list: an array, a
+# hash or a call that returns one gives its items (each arrived as one
+# reference, on both backends).
+package T;
+our @log;
+func note { push(@T::log, join(",", @_)); return bless({}, $_[0]); }
+func TIEHASH { return note(@_); }
+func TIEARRAY { return note(@_); }
+func TIESCALAR { return note(@_); }
+func f { return (7, 8); }
+func one($c) { return $c; }
+
+# an object made of an array that ties a new hash for each step (Regexp::Common)
+package Chain;
+func new { my ($class, @data) = @_; my %self; tie(%self, $class, @data); return \%self; }
+func TIEHASH { my ($class, @data) = @_; return bless(\@data, $class); }
+func FETCH { my ($self, $extra) = @_; return bless(ref($self)->new(@$self, $extra), ref($self)); }
+func show { return "T,n:" . join(":", @{tied(%{$_[0]})}); }
+use overload '""' => "show";
+
+package main;
+func main() int {
+    my @d = (1, 2, 3);
+    my %o = (k => 1);
+    my @e;
+    my $r = [4];
+    my %h; my @a; my $s;
+    tie(%h, "T", @d);
+    tie(%h, "T", 0, @d, 9);
+    tie(@a, "T", @{$r}, T::f());
+    tie($s, "T", %o);
+    tie(%h, "T", @e);
+    tie(%h, "T");
+    tie(%h, "T", (1, 2), $r->[0]);
+    tie(%h, "T", map { $_ * 2 } @d);
+    tie(%h, T::one("T"), $d[0], 1 .. 3);
+    my $dr = \@d;
+    tie(%h, "T", ...$dr);
+    print(join("|", @T::log), "|");
+    my %re;
+    tie(%re, "Chain", 1, 2, 3);
+    say("" . $re{x}{y});
+    return 0;
+}
