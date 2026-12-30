@@ -1385,6 +1385,19 @@ t44c="$("$STRADA" -O0 -o t44a t44main.strada 2>&1 && ./t44a 2>&1)"; t44v=mine8
 [ "$t44c" = mine8 ] && [ "$t44v" = mine8 ] && pass "\`use lib\` comes before the standard library" || fail "use lib order" "compiled: $t44c, VM: $t44v"
 cd "$WORK/proj"
 
+# --- T45: __FILE__ in a module is the module's file, from source, through its
+# object and in the VM (from source it was the program's).
+mkdir -p "$WORK/t45/lib/A" && cd "$WORK/t45"
+printf 'package A::B;\nour $here = __FILE__;\nfunc f() str { return __FILE__ . "+" . $here; }\n' > lib/A/B.strada
+printf 'use lib "lib";\nuse A::B;\nfunc main() int { say(A::B::f() . "+" . __FILE__); return 0; }\n' > t45main.strada
+t45w="lib/A/B.strada+lib/A/B.strada+t45main.strada"; t45v="$t45w"
+t45s="$("$STRADA" -O0 -o t45a t45main.strada 2>&1 && ./t45a 2>&1)"
+[ -x "$REPO_DIR/interpreter/strada-interp" ] && t45v="$("$REPO_DIR/interpreter/strada-interp" t45main.strada 2>&1)"
+"$STRADA" -O0 -M lib/A/B.strada > "$WORK/t45.log" 2>&1
+t45o="$("$STRADA" -O0 -o t45b t45main.strada 2>&1 && ./t45b 2>&1)"
+[ "$t45s" = "$t45w" ] && [ "$t45v" = "$t45w" ] && [ "$t45o" = "$t45w" ] && pass "__FILE__ names the file it is written in" || fail "__FILE__ in a module" "source: $t45s, object: $t45o, VM: $t45v"
+cd "$WORK/proj"
+
 # --- Summary --------------------------------------------------------------
 echo
 echo "===== $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ====="

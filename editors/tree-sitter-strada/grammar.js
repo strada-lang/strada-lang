@@ -374,7 +374,7 @@ module.exports = grammar({
     do_while_statement: $ => prec(1, seq(
       'do', $.block,
       choice('while', 'until'),
-      '(', $._expression, ')', $._semi,
+      $._expression, $._semi,
     )),
 
     try_statement: $ => seq(

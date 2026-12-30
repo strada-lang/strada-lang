@@ -1,0 +1,21 @@
+# EXPECT: 1|2|ab|CD||2|ab|abx|AB|3|2|cd|ab-CD
+# `length shift`, `defined shift`, `lc pop` ... (shift and pop without an
+# operand behind another named unary operator) were parse errors.
+func a { return defined shift; }
+func b { return length shift; }
+func c { return lc shift; }
+func d { return uc pop; }
+func e { return ref shift; }
+func f { return length shift // 1; }
+func g { return lc shift || "z"; }
+func h { return lc shift . "X"; }
+func i { return uc lc shift; }
+func j { return (length shift) + 1; }
+func k { return length pop(@_); }
+func l { my $x = shift; return lc shift; }
+func mm { return join("-", lc shift, uc shift); }
+func main() int {
+    my @p = ("Ab", "cD");
+    say(join("|", a(@p), b(@p), c(@p), d(@p), e(@p), f(@p), g(@p), h(@p), i(@p), j(@p), k(@p), l(@p), mm(@p)));
+    return 0;
+}

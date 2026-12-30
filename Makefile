@@ -838,7 +838,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	install -m 644 interpreter/vm_compiler.h $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm.c $(INSTALL_LIB)/interpreter/
 	install -m 644 interpreter/vm_compiler.c $(INSTALL_LIB)/interpreter/
-	install -m 644 interpreter/vm_generic_builtins.inc interpreter/vm_builtin_min_args.inc interpreter/vm_jit_x64.inc interpreter/vm_jit_arm64.inc $(INSTALL_LIB)/interpreter/
+	install -m 644 interpreter/vm_generic_builtins.inc interpreter/vm_builtin_min_args.inc interpreter/vm_const_builtins.inc interpreter/vm_unknown_builtins.inc interpreter/vm_jit_x64.inc interpreter/vm_jit_arm64.inc $(INSTALL_LIB)/interpreter/
 	@# Auxiliary headers #include'd by strada_runtime.c — required to compile
 	@# strada_runtime.c from the install (e.g. by perla's runtime archive / TCC path).
 	@for h in runtime/*.h; do install -m 644 "$$h" $(INSTALL_LIB)/runtime/; done

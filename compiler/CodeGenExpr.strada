@@ -11551,7 +11551,8 @@ func gen_expression(scalar $cg, scalar $expr) void {
 
     # __FILE__ - returns current file name
     if ($type == NODE_DUNDER_FILE()) {
-        my str $filename = $cg->{"filename"};
+        my str $filename = "" . $expr->{"file_value"};
+        if (length($filename) == 0) { $filename = $cg->{"filename"}; }
         # Escape the filename — a source path may contain `"`/`\`/newline,
         # which raw-concatenated would break out of the C literal (CWE-94).
         emit($cg, "strada_new_str(");

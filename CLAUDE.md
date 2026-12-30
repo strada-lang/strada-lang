@@ -6141,6 +6141,21 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   that ends in `X or return / next / last` (also `||`, `//`, `and`) has the value
   X, as in Perl; it gave nothing (`block_tail_if`, `ctl_op` on the `if` that
   `parse_ctl_tail` makes). Test `block_value_or_return`.
+- **`do { ... } if C;` (2026-12-30)**, `unless C`, `for LIST;`, `do { ... } or
+  ...;` were parse errors: `do_goes_on` (Parser.strada) looks behind the block.
+  Test `do_block_with_modifier`.
+- **VM: `core::NAME` that is no builtin (2026-12-30)** is a compile error, as
+  compiled: 229 functions of the runtime could be called that way
+  (`core::select($h)` did nothing useful). `interpreter/vm_unknown_builtins.inc`
+  is written by `tools/gen_builtin_min_args.py`: run it after adding a builtin or
+  a bridge entry. Test `unknown_core_name`.
+- `Test::is_deeply` takes two objects with a `""` overload and the same text for
+  equal (Test::More). Test `is_deeply_two_objects_as_text`.
+- **`__FILE__` is the file it is written in (2026-12-30)**, on both backends; in
+  a module read from source it was the program's (`file_value` on the node).
+  `t/separate_compile_test/run.sh` T45.
+- `length shift`, `defined shift`, `lc pop` parse. Test
+  `named_unary_before_shift`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

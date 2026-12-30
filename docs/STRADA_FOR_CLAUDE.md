@@ -529,6 +529,7 @@ for (my int $i = 0; $i < 10; $i = $i + 1) { ... }
 foreach my scalar $item (@arr) { ... }
 foreach (@arr) { say($_); }       # $_ is the implicit element; for (@arr) is the same
 do { ... } while ($cond);
+do { ... } if $cond;            # also unless, for LIST, or ...
 ```
 
 `elsif` and `else if` are interchangeable.

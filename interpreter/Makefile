@@ -133,7 +133,7 @@ $(INTERP_FRONT_OBJ): Combined.c $(RUNTIME_DIR)/strada_runtime.h vm.h vm_compiler
 interp_vm.o: vm.c vm.h vm_generic_builtins.inc vm_jit_x64.inc vm_jit_arm64.inc $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm.c -o $@
 
-interp_vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_const_builtins.inc vm_compiler.h vm.h $(RUNTIME_DIR)/strada_runtime.h
+interp_vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_const_builtins.inc vm_unknown_builtins.inc vm_compiler.h vm.h $(RUNTIME_DIR)/strada_runtime.h
 	$(CC) $(CFLAGS) -I. -c vm_compiler.c -o $@
 
 interp_runtime.o: $(RUNTIME_DIR)/strada_runtime.c $(RUNTIME_DIR)/strada_runtime.h $(wildcard ../config.mk)
@@ -157,10 +157,10 @@ vm: vm_run
 Combined.o: Combined.c
 	$(CC) -O0 -I$(RUNTIME_DIR) -c Combined.c -o Combined.o -Dmain=interpreter_main
 
-vm.o: vm.c vm.h vm_jit_x64.inc vm_jit_arm64.inc
+vm.o: vm.c vm.h vm_generic_builtins.inc vm_jit_x64.inc vm_jit_arm64.inc
 	$(CC) $(CFLAGS) -c vm.c -o vm.o
 
-vm_compiler.o: vm_compiler.c vm_compiler.h vm.h
+vm_compiler.o: vm_compiler.c vm_builtin_min_args.inc vm_const_builtins.inc vm_unknown_builtins.inc vm_compiler.h vm.h
 	$(CC) $(CFLAGS) -c vm_compiler.c -o vm_compiler.o
 
 vm_run.o: vm_run.c vm.h vm_compiler.h

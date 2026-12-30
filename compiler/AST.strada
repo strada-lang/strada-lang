@@ -5051,7 +5051,7 @@ func builtin_max_args(str $name) int {
         if (index(" async::channel async::is_done async::resolve c::read_double math::isfinite sys::coro_free sys::fdatasync sys::file_size ", $k) >= 0) { return 2; }
         if (index(" sys::getrlimit sys::getrusage sys::inet_addr sys::inet_ntoa sys::localtime sys::nanosleep sys::quotemeta sys::read_byte ", $k) >= 0) { return 2; }
         if (index(" sys::rewinddir sys::setgroups sys::socket_fd sys::tcgetattr thread::create thread::detach ", $k) >= 0) { return 2; }
-        if (index(" UNIVERSAL::can UNIVERSAL::isa async::timeout c::write_float c::write_int16 c::write_int32 c::write_int64 math::copysign ", $k) >= 0) { return 3; }
+        if (index(" sys::exec_argv UNIVERSAL::can UNIVERSAL::isa async::timeout c::write_float c::write_int16 c::write_int32 c::write_int64 math::copysign ", $k) >= 0) { return 3; }
         if (index(" sys::autoflush sys::epoll_del sys::ftruncate sys::inet_ntop sys::inet_pton sys::setrlimit ", $k) >= 0) { return 3; }
         if (index(" async::io_wait sys::epoll_add sys::epoll_mod sys::tcsetattr ", $k) >= 0) { return 4; }
     }

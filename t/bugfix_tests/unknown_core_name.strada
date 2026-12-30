@@ -1,0 +1,5 @@
+# COMPILE-ERROR: unknown builtin function 'core::select'
+# VM-COMPILE-ERROR: unknown builtin function 'core::select'
+# The VM took core::NAME for any function of the runtime called strada_NAME
+# (this one is the builtin select()): it ran and did something else.
+func main() int { my $h = core::open("/dev/null", "w"); core::select($h); say("x"); return 0; }

@@ -1,0 +1,15 @@
+# EXPECT: ok 1 - same text
+# Test::is_deeply takes two objects with a "" overload that give the same text
+# for equal, whatever they hold, as Test::More does.
+use lib "lib"; use Test;
+package O;
+use overload '""' => "text", "fallback" => 1;
+func new($c, %a) { return bless({ %a }, $c); }
+func text($o) { return "t" . ($o->{"h"} // 0) . $o->{"s"}; }
+package P;
+func new($c, %a) { return bless({ %a }, $c); }
+package main;
+func main() int {
+    Test::is_deeply([O->new(s => "a"), P->new(s => [1])], [O->new(s => "a", h => 0), P->new(s => [1])], "same text");
+    return 0;
+}

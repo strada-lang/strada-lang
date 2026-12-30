@@ -150,6 +150,7 @@ static const struct { const char *name; int min; } vm_builtin_min[] = {
     {"core::eventfd_drain", 1},
     {"core::eventfd_signal", 1},
     {"core::exec", 1},
+    {"core::exec_argv", 2},
     {"core::exit", 1},
     {"core::exit_status", 1},
     {"core::fchmod", 2},

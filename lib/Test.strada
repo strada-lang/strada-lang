@@ -71,7 +71,8 @@ PATTERN is the text of a regular expression or a C<qr//> value.
 
 Compares two structures of hashes, arrays and scalars through all levels and
 shows the first place where they differ. Scalars are compared as text, as
-C<is> does. The class of an object does not count.
+C<is> does. The class of an object does not count. Two objects whose
+class has a C<""> overload are the same when their texts are.
 
 =item throws(CODE, PATTERN, NAME)
 
@@ -291,10 +292,19 @@ func unlike(scalar $s, scalar $pattern, str $name = "") int {
 
 # ---- structures ----
 
+# 1 for an object whose class has a "" overload
+private func _has_text(scalar $v) int {
+    my scalar $c = blessed($v);
+    if (!defined($c)) { return 0; }
+    return ("" . $v =~ /^\Q${c}\E=[A-Z]+\(0x[0-9a-f]+\)$/) ? 0 : 1;
+}
+
 # undef when the two are the same, else [path, got, expected] as text
 private func _deep(scalar $a, scalar $b, str $path, scalar $seen) scalar {
     my str $ta = defined($a) ? (reftype($a) // "") : "";
     my str $tb = defined($b) ? (reftype($b) // "") : "";
+    # two objects with a "" overload that give the same text (Test::More)
+    if ($ta ne "" && $tb ne "" && _has_text($a) == 1 && _has_text($b) == 1 && "" . $a eq "" . $b) { return undef; }
     if ($ta ne $tb) {
         # an object with a "" overload against plain text: as text (Test::More)
         if (defined($a) && defined($b) && (defined(blessed($a)) && ref($b) eq "" || defined(blessed($b)) && ref($a) eq "") && "" . $a eq "" . $b) { return undef; }

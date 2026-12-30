@@ -2496,6 +2496,9 @@ func parser_next_is_named_unary(scalar $parser) int {
     my str $t2 = "" . $parser->{"tokens"}->[$nu_p]->{"type"};
     if ($t2 eq "DOLLAR" || $t2 eq "DOLLAR_HASH" || $t2 eq "MATCH_VAR" || $t2 eq "AT" || $t2 eq "PERCENT" || $t2 eq "BACKSLASH" || $t2 eq "LPAREN") { return 1; }
     if ($t2 eq "STR_LITERAL" || $t2 eq "INTERP_STRING" || $t2 eq "INT_LITERAL" || $t2 eq "NUM_LITERAL") { return 1; }
+    # `length shift`, `defined shift`: shift and pop need no operand
+    my str $lw = "" . $parser->{"tokens"}->[$nu_p - 1]->{"value"};
+    if (($lw eq "shift" || $lw eq "pop") && $t2 ne "FAT_ARROW" && $t2 ne "DOUBLE_COLON") { return 1; }
     return 0;
 }
 
@@ -3993,7 +3996,10 @@ func parse_primary(scalar $parser) scalar {
     # __FILE__ - returns current file name
     if ($type eq "DUNDER_FILE") {
         parser_advance($parser);
-        return ast_new_dunder_file();
+        # the file it is written in: a module's own, not the program's
+        my scalar $df_n = ast_new_dunder_file();
+        $df_n->{"file_value"} = "" . $parser->{"filename"};
+        return $df_n;
     }
 
     # __LINE__ - returns current line number
@@ -7185,6 +7191,28 @@ func parse_until_stmt(scalar $parser, str $label) scalar {
 }
 
 # Parse do-while loop (`do { body } while (condition);`) or standalone `do { body };` block
+# 1 when what follows the block of `do { ... }` makes it an expression:
+# do { ... } if C;  do { ... } for LIST;  do { ... } or die(...);
+func do_goes_on(scalar $parser) int {
+    my scalar $toks = $parser->{"tokens"};
+    my int $n = $parser->{"token_count"} + 0;
+    my int $i = $parser->{"pos"} + 1;
+    my int $d = 0;
+    while ($i < $n) {
+        my str $t = "" . $toks->[$i]->{"type"};
+        $i = $i + 1;
+        if ($t eq "LBRACE") { $d = $d + 1; }
+        if ($t eq "RBRACE") { $d = $d - 1; }
+        if ($d <= 0) { last; }
+    }
+    if ($i >= $n) { return 0; }
+    my scalar $k = $toks->[$i];
+    my str $kt = "" . $k->{"type"};
+    if ($kt eq "IF" || $kt eq "UNLESS" || $kt eq "FOR" || $kt eq "FOREACH" || $kt eq "OR" || $kt eq "AND" || $kt eq "DEFINED_OR") { return 1; }
+    my str $kv = "" . $k->{"value"};
+    if ($kt eq "IDENT" && ($kv eq "or" || $kv eq "and" || $kv eq "xor")) { return 1; }
+    return 0;
+}
 func parse_do_while_stmt(scalar $parser, str $label) scalar {
     my int $do_line = parser_current_line($parser);
     parser_expect($parser, "DO");
@@ -8118,7 +8146,7 @@ func parse_statement(scalar $parser) scalar {
         return parse_until_stmt($parser, "");
     }
 
-    if ($type eq "DO") {
+    if ($type eq "DO" && do_goes_on($parser) == 0) {
         return parse_do_while_stmt($parser, "");
     }
 

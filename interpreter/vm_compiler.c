@@ -275,6 +275,7 @@ int g_vm_whole_program = 0;
 int g_vm_eval_checks = 0;      /* set by eval_string_vm_ex */
 static int g_vm_check_calls = 0;
 #include "vm_builtin_min_args.inc"
+#include "vm_unknown_builtins.inc"
 #include "vm_const_builtins.inc"
 /* the program's functions, for try_inline_ctor */
 static StradaValue *g_vm_ast_funcs = NULL;
@@ -7093,6 +7094,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
 
     case NI_DUNDER_FILE: {
         const char *dfile = (g_source_file && g_source_file[0]) ? g_source_file : "(eval)";
+        const char *nfile = ast_str(node, "file_value");    /* a module's own file */
+        if (g_source_file && nfile && nfile[0]) dfile = nfile;
         size_t sidx = vm_chunk_add_str_const(ctx->chunk, dfile);
         vm_chunk_emit(ctx->chunk, OP_PUSH_STR);
         vm_chunk_emit_u16(ctx->chunk, (uint16_t)sidx);
@@ -7178,6 +7181,15 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
             name = "sprintf";
         StradaValue *args = ast_get(node, "args");
         int argc = (int)ast_int(node, "arg_count");
+
+        /* a function of the runtime that is no builtin: core::mortal(...) */
+        if (g_vm_check_calls && name && vm_unknown_core_builtin(name) && resolve_vm_func_idx(ctx, name) < 0) {
+            fprintf(stderr, "VM compile error (%s): unknown builtin function 'core::%s'\n",
+                    vm_ce_at((int)ast_int(node, "line")), strchr(name, ':') + 2);
+            ctx->errors++;
+            vm_chunk_emit(ctx->chunk, OP_PUSH_UNDEF);
+            break;
+        }
 
         /* a builtin with an argument missing, as compiled code reports it
          * (it was "Undefined function" when the call ran) */
