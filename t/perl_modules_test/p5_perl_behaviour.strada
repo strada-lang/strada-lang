@@ -32,6 +32,10 @@ func main() int {
     show($dd->{"a"}[1], defined($dd->{"a"}[2]) ? 1 : 0, ref($dd->{"b"}), $dd->{"b"}{"n"});
     my $ev = P5::eval_string("1 + 2 * 3"); my @el = P5::eval_string("(1, 'b', 0x10)"); show($ev, @el);
     show(P5::binop("<=", 3, 4) ? 1 : 0, P5::binop(".", 3, 4), P5::op_text("> 5", 6) ? 1 : 0, P5::eval_one("'q'"));
+    my @hb = P5::gethostbyname("127.0.0.1"); show(scalar(@hb), join(".", core::unpack("C4", $hb[4])), length(P5::gethostbyname("127.0.0.1")));
+    show(P5::isa([], "ARRAY"), P5::isa(bless({}, "Txt"), "Txt"), P5::isa("x", "ARRAY"));
+    my @tt = P5::try_tiny(func { return (1, 2); }); my $tc = P5::try_tiny(func { die("bad\n"); }, func { return "got " . $_; }, func { print("last " . $_[0]); });
+    show(@tt, $tc);
     foreach my $code ("system('ls')", "1 + 2", "\$x") { try { show(P5::eval_one($code)); } catch ($e) { show($e =~ /^Not converted from Perl: eval of a string at /  ? "refused" : $e); } }
     return 0;
 }

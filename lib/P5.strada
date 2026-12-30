@@ -338,6 +338,34 @@ func set_pos($r, $p) {
     return $p;
 }
 
+# (name, aliases, address type, length, addresses); as one value the first
+# address, packed in four bytes
+func gethostbyname($h) {
+    my @a = map { core::pack("C4", split(/\./, $_)); } grep { $_ =~ /^\d+(?:\.\d+){3}$/ } core::gethostbyname_all($h);
+    if (!scalar(@a)) { return; }
+    return wantarray() ? ($h, "", 2, 4, @a) : $a[0];
+}
+
+# UNIVERSAL::isa(VALUE, CLASS): CLASS may be what a reference refers to
+func isa($x, $c) { return UNIVERSAL::isa($x, $c) || ref($x) && (P5::reftype($x) // "") eq $c ? 1 : P5::truth(0); }
+
+# try BLOCK catch BLOCK finally BLOCK; of Try::Tiny, whose blocks are functions:
+# a return leaves the block only, and the value is that of try or catch
+func try_tiny($f, $c = undef, $fin = undef) {
+    my $want = wantarray();
+    my @r;
+    my @e;
+    try {
+        try { if ($want) { @r = $f->(); } else { my $x = $f->(); @r = ($x); } }
+        catch ($x) {
+            @e = ($x);
+            @r = ();
+            if ($c) { local $_ = $x; if ($want) { @r = $c->($x); } else { my $y = $c->($x); @r = ($y); } }
+        }
+    } finally { if ($fin) { $fin->(@e); } }
+    return $want ? @r : $r[0];
+}
+
 func undefined { my $f = shift; if ($P5::subs_code{$f}) { return $P5::subs_code{$f}->(@_); } my $c = core::caller(0); die(P5::at_line("Undefined subroutine &" . $f . " called", $c)); }
 
 # the functions of a package by name, for programs that make or look up

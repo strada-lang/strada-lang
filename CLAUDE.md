@@ -6248,6 +6248,14 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 - `P5::eval_string` / `eval_text` / `eval_one` read data from a text (numbers,
   lists, Data::Dumper's output) and throw for code; `P5::binop`, `P5::op_text`.
   perl2strada writes them for `eval STRING`.
+- `func break` in a package defined `last` (one token for both words).
+  `local $x = f() or return ...;` and `local ($a, $b) = LIST if COND;` parse. Tests
+  `function_named_break`, `local_with_or_and_modifier`.
+- **Methods of package main (2026-12-30)**: `bless({}, "main")->f()`, `main->f()`
+  and `main->can("f")` threw or said 0 compiled. The functions of package main are
+  registered as methods when the program blesses into main or names it as a class
+  (`main_cls`, `parser_note_main_class`); other programs' C is unchanged. Not in a
+  unit without `main()`. Test `main_package_methods`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

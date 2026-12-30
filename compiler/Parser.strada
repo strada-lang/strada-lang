@@ -713,6 +713,13 @@ func parser_stamp_rx(scalar $parser, scalar $fn, int $before) void {
     $bi->{"rx_seen"} = $before;
 }
 
+# Is package main used as a class (bless(..., "main"), main->f())? Its
+# functions are then registered as methods (codegen_track_method).
+func parser_note_main_class(scalar $bi, scalar $cls) void {
+    if (length(reftype($cls)) == 0) { return; }
+    if ($cls->{"type"} == NODE_STR_LITERAL() && ("" . $cls->{"value"}) eq "main") { $bi->{"main_cls"} = 1; }
+}
+
 func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
     my scalar $bi = parser_bi($parser);
@@ -721,7 +728,12 @@ func parser_note_call(scalar $parser, scalar $call) void {
     # none, which cannot be a constructor (fn_ctor_own_class)
     if ($name eq "bless") {
         $bi->{"bless_seen"} = $bi->{"bless_seen"} + 1;
+        if ($got == 1) {
+            my str $bl_pkg = "" . $parser->{"current_package"};
+            if (length($bl_pkg) == 0 || $bl_pkg eq "main") { $bi->{"main_cls"} = 1; }
+        } elsif ($got > 1) { parser_note_main_class($bi, $call->{"args"}->[1]); }
     }
+    if ($got > 0 && ($name eq "UNIVERSAL::can" || $name eq "UNIVERSAL::isa")) { parser_note_main_class($bi, $call->{"args"}->[0]); }
     if ($name eq "match" || $name eq "replace" || $name eq "replace_all" || $name eq "sys::pass_captures") { parser_note_rx($parser); }
     # A bare builtin name is the builtin whatever the program defines: the
     # node says so (`bi_bare`; the VM then never looks for a function of
@@ -4760,6 +4772,7 @@ func parse_postfix(scalar $parser, scalar $left) scalar {
                     # - field: the FIELD_ACCESS node (needed for struct funcptr detection)
                     # - base_object: the original object (needed for OOP method calls)
                     my scalar $call = ast_new_method_call($field, $field_tok->{"value"});
+                    parser_note_main_class(parser_bi($parser), $left);
                     $call->{"base_object"} = $left;
                     # the call's line, for traces and core::caller
                     $call->{"line"} = $field_tok->{"line"};
@@ -6849,9 +6862,24 @@ func parse_local_list(scalar $parser, int $line) scalar {
     my scalar $l = ast_new_anon_array();
     $l->{"is_list"} = 1;
     if (parser_match($parser, "ASSIGN") == 1) { ast_add_array_elem($l, parse_expression($parser)); }
-    parser_expect($parser, "SEMI");
     $parser->{"ah_seq"} = $parser->{"ah_seq"} + 1;
     my str $t = "__ll" . $parser->{"ah_seq"};
+    # ... if COND;   LIST is computed and the variables change only when it holds
+    my str $cv = "";
+    my int $un = parser_check($parser, "UNLESS");
+    if ($un == 1 || parser_check($parser, "IF") == 1) {
+        parser_advance($parser);
+        my scalar $c = ast_new_unary_op("!", parse_expression($parser));
+        if ($un == 0) { $c = ast_new_unary_op("!", $c); }
+        $cv = "__lm" . $parser->{"ah_seq"};
+        my scalar $cd = ast_new_var_decl($cv, TYPE_SCALAR(), "$");
+        $cd->{"init"} = $c;
+        push(@{$parser->{"stmt_decls"}}, $cd);
+        my scalar $none = ast_new_anon_array();
+        $none->{"is_list"} = 1;
+        $l = ast_new_ternary(ast_new_variable($cv, "$"), $l, $none);
+    }
+    parser_expect($parser, "SEMI");
     my scalar $td = ast_new_var_decl($t, TYPE_ARRAY(), "@");
     $td->{"init"} = $l;
     push(@{$parser->{"stmt_decls"}}, $td);
@@ -6859,7 +6887,9 @@ func parse_local_list(scalar $parser, int $line) scalar {
     my scalar $d = 0;
     while ($i < size(@names)) {
         if ($d) { push(@{$parser->{"stmt_decls"}}, $d); }
-        $d = ast_new_local_decl($names[$i], "$", ast_new_subscript(ast_new_variable($t, "@"), ast_new_int_literal($i)));
+        my scalar $iv = ast_new_subscript(ast_new_variable($t, "@"), ast_new_int_literal($i));
+        if (length($cv) > 0) { $iv = ast_new_ternary(ast_new_variable($cv, "$"), $iv, ast_new_variable($names[$i], "$")); }
+        $d = ast_new_local_decl($names[$i], "$", $iv);
         ast_set_line($d, $line);
         if (index($names[$i], "::") >= 0) { $d->{"our_key"} = qual_our_key($names[$i], "$"); }
         $i = $i + 1;
@@ -6996,8 +7026,19 @@ func parse_local_decl(scalar $parser) scalar {
     # Optional initialization
     if (parser_check($parser, "ASSIGN")) {
         parser_advance($parser);
-        $decl->{"init"} = ast_regex_value(parse_expression($parser));
+        $decl->{"init"} = ast_regex_value(parse_assignment($parser));
         if ($sigil eq "$") { $decl->{"init"} = local_one_value($decl->{"init"}); }
+        # `local $x = f() or return;`: as for `my`, a statement of its own
+        my int $lw = 0;
+        if (parser_low_word($parser, "and") == 1 || parser_low_word($parser, "or") == 1 || parser_low_word($parser, "xor") == 1) { $lw = 1; }
+        if ($lw == 1 || length(parser_ctl_op($parser)) > 0) {
+            if ($sigil ne "$") { $decl->{"init"} = local_container_init($parser, $decl->{"init"}, $sigil); $decl->{"init_list"} = $parser->{"local_list"}; }
+            my scalar $lt_e = ast_new_variable($name, $sigil);
+            if ($lw == 1 && parser_ctl_op($parser) eq "") { $lt_e = parse_low_tail($parser, $lt_e); }
+            if (parser_ctl_op($parser) eq "") { $decl->{"low_tail"} = ast_new_expr_stmt($lt_e); parser_expect($parser, "SEMI"); }
+            else { $decl->{"low_tail"} = parse_ctl_tail($parser, $lt_e, parser_ctl_op($parser), $decl_line); }
+            return $decl;
+        }
     }
     if ($sigil eq "$") { local_modifier($parser, $decl, ast_new_variable($name, "$")); }
     if ($sigil ne "$") { $decl->{"init"} = local_container_init($parser, $decl->{"init"}, $sigil); $decl->{"init_list"} = $parser->{"local_list"}; }
@@ -8663,7 +8704,7 @@ func parse_function(scalar $parser) scalar {
         $func_name = "next";
         parser_advance($parser);
     } elsif (parser_check($parser, "LAST")) {
-        $func_name = "last";
+        $func_name = $name_tok->{"value"};
         parser_advance($parser);
     } elsif (parser_check($parser, "GOTO")) {
         $func_name = "goto";

@@ -1,0 +1,9 @@
+# EXPECT: hi2d hi2z sl 3 1 0 main 1 gone end
+# functions of package main are methods of the objects blessed into it
+func new { my $c = shift; return bless({ n => 1, @_ }, $c); }
+func hi($s, $x = "d") { return "hi" . $s->{"n"} . $x; }
+func printf2($s) { return "p"; }
+func strlen($s) { return "sl"; }
+func all($s, @r) { return scalar(@r); }
+func DESTROY($s) { print("gone "); }
+func main() int { my $o = main->new(n => 2); my $m = "strlen"; print(join(" ", $o->hi(), $o->hi("z"), $o->$m(), $o->all(1, 2, 3), main->can("hi") ? 1 : 0, $o->can("nope") ? 1 : 0, ref($o), UNIVERSAL::can("main", "hi") ? 1 : 0), " "); $o = undef; say("end"); return 0; }

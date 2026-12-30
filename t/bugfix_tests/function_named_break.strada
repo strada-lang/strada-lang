@@ -1,0 +1,18 @@
+# EXPECT: b1 b2 b3 b4 l5 l6 b7
+# `break` is another spelling of `last`: func break defined a function "last"
+package Q;
+func new { return bless({}, "Q"); }
+func break($s) { return "b" . $s; }
+func last($s) { return "l" . $s; }
+func m($self, $s) { return $self->t($s); }
+func t($self, $s) { return "b" . $s; }
+package R;
+func break($self, $s) { return "b" . $s; }
+package main;
+func main() int {
+    my $r = \&Q::break;
+    my $o = bless({}, "R");
+    my $n = "break";
+    say(join(" ", Q::break(1), $r->(2), $o->break(3), $o->$n(4), Q::last(5), (\&Q::last)->(6), Q::new()->m(7)));
+    return 0;
+}

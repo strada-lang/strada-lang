@@ -7899,10 +7899,15 @@ func gen_program(scalar $cg, scalar $program) void {
     # Track every package method first: main() (generated in this loop)
     # registers the methods of all packages, including ones defined later in
     # the file.
+    my int $main_cls = 0;
+    if ($program->{"bi"} && ($program->{"bi"}->{"main_cls"} + 0) == 1 && $cg->{"functions"}->{"main"}) { $main_cls = 1; }
     $i = 0;
     while ($i < $program->{"function_count"}) {
         my scalar $tfn = $funcs->[$i];
         my str $tfn_pkg = $tfn->{"package"};
+        if ($main_cls == 1 && (length($tfn_pkg) == 0 || $tfn_pkg eq "main") && ($tfn->{"param_count"} + 0) > 0) {
+            codegen_track_method($cg, $tfn, "main");
+        }
         if (cg_skip_for_module($program, $tfn->{"from_use"}) == 0 && length($tfn_pkg) > 0 && $tfn_pkg ne "main") {
             codegen_track_method($cg, $tfn, $tfn_pkg);
         }

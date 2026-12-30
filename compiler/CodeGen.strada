@@ -1847,11 +1847,19 @@ func codegen_track_method(scalar $cg, scalar $fn, str $pkg) void {
     # Check if function name starts with package prefix (e.g., Cannoli_)
     # Sanitize package name for packages with :: (e.g., Nesso::Record -> Nesso_Record)
     my int $prefix_len = length($prefix);
-    if (length($name) <= $prefix_len) { return; }
-    if (substr($name, 0, $prefix_len) ne $prefix) { return; }
+    my str $method = "";
+    if ($pkg eq "main") {
+        # functions of package main have no prefix
+        $method = "" . $fn->{"name"};
+        my scalar $mc_info = $cg->{"functions"}->{$name};
+        if ($mc_info && length("" . $mc_info->{"c_name"}) > 0) { $name = "" . $mc_info->{"c_name"}; }
+    } else {
+        if (length($name) <= $prefix_len) { return; }
+        if (substr($name, 0, $prefix_len) ne $prefix) { return; }
 
-    # Get method name without prefix
-    my str $method = substr($name, $prefix_len, length($name) - $prefix_len);
+        # Get method name without prefix
+        $method = substr($name, $prefix_len, length($name) - $prefix_len);
+    }
 
     # Track method info
     my hash %minfo = ();
