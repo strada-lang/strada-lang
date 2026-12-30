@@ -1,0 +1,13 @@
+# EXPECT: x,x 2 x 0
+# A match in list context with an element in its pattern ($h{k}, $a[i]) was
+# invalid C, or used the elements of the pattern compiled before it.
+func main() int {
+    my %h = ("k" => "[z]", "n" => "q");
+    my @a = ("z");
+    my @l = "xzxz" =~ /(x)$h{k}/g;
+    my $f = func () { my @q = "xzxz" =~ /x$h{k}/g; return scalar(@q); };
+    my ($one) = "xz" =~ /(.)$a[0]/;
+    my @none = "xzxz" =~ /x$h{"n"}/g;
+    say(join(",", @l), " ", $f->(), " ", $one, " ", scalar(@none));
+    return 0;
+}

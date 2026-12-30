@@ -1,0 +1,19 @@
+# $s =~ $re and $s =~ /x$h{k}/ in list context, captures read afterwards.
+func pat($p) { return qr/([a-z])$p/; }
+func main() int {
+    my %h = ("k" => "[0-9]", "re" => pat("(\\d)"));
+    my $n = 0;
+    my $i = 0;
+    while ($i < 200) {
+        my $s = "xa" . ($i % 10) . "b2";
+        my @m = $s =~ $h{"re"};
+        my ($c, $d) = $s =~ pat("(\\d)");
+        my @g = $s =~ /([a-z])$h{"k"}/g;
+        my @e = $s =~ /(?<l>[a-z])$h{k}/;
+        try { my @t = $s =~ pat("("); } catch ($e) { $n++; }
+        $n += scalar(@m) + scalar(@g) + scalar(@e) + length($1) + length($c . $d);
+        $i++;
+    }
+    say($n);
+    return 0;
+}

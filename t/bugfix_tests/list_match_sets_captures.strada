@@ -1,0 +1,13 @@
+# EXPECT: a a1 [a1]|a,1,b,2 b2 b2|0 b|c
+# A match in list context sets $1, $& and the named captures as any match
+# does (they kept the values of the match before); //g leaves the last match.
+func main() int {
+    my $s = "xa1b2"; "q9" =~ /(q)(9)/;
+    my @o;
+    my ($q) = $s =~ /([a-z])(\d)/; push(@o, $q . " " . $1 . $2 . " [" . $& . "]");
+    my @g = $s =~ /([a-z])(\d)/g; push(@o, join(",", @g) . " " . $1 . $2 . " " . $&);
+    my @n = $s =~ /(zz)/; push(@o, scalar(@n) . " " . $1);
+    my ($nm) = "c3" =~ /(?<l>[a-z])\d/; my %nc = named_captures(); push(@o, $nc{"l"});
+    say(join("|", @o));
+    return 0;
+}

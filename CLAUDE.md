@@ -6023,6 +6023,12 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - VM: a method is looked up by its package (`VMChunk.pkg_len`), not only by the
     flattened name `A_B_m`; a closure's frame names its file. Test
     `vm_can_by_package`.
+  - `X =~ $re` / `X =~ EXPR` gives its captures where a list is wanted, as
+    `X =~ /re/` does (it gave 1): `ast_match_list` rewrites it to a match with the
+    pattern `/${re}/`. A match in list context sets `$1`, `$&` and the named
+    captures (`find_all_records`). A match in a branch of `?:` as an argument is a
+    list. Tests `match_with_pattern_value_in_list`, `list_match_sets_captures`.
+  - `X =~ /a$h{k}/` in list context was invalid C. Test `regex_list_match_element`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test

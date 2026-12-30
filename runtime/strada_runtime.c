@@ -207,6 +207,8 @@ static inline void utf8_cache_invalidate_pv(const char *pv) {
     if (strada_threading_active) __sync_add_and_fetch(&utf8_free_epoch, 1);
 }
 
+static STRADA_TLS int find_all_records = 0;   /* strada_regex_list: the last match sets $1, $&, %+ */
+
 void ss_decref_slow(StradaString *ss) {
     if (ss->len >= 64) {
         utf8_cache_invalidate_pv(ss->data);
@@ -17437,6 +17439,8 @@ StradaValue* strada_regex_find_all(const char *str, const char *pattern, const c
     size_t len = strada_regex_subject_length(str);
     size_t offset = 0;
     uint32_t match_opts = 0;
+    PCRE2_SIZE *last_ov = NULL;
+    uint32_t last_n = 0;
 
     while (offset <= len) {
         int rc = pcre2_match_8(code, (PCRE2_SPTR)str, len, offset, match_opts, md, NULL);
@@ -17451,6 +17455,10 @@ StradaValue* strada_regex_find_all(const char *str, const char *pattern, const c
 
         PCRE2_SIZE *ov = pcre2_get_ovector_pointer_8(md);
         uint32_t count = strada_md_valid_pairs((const pcre2_code *)code, md);
+        if (find_all_records) {
+            if (!last_ov) last_ov = malloc(sizeof(PCRE2_SIZE) * 2 * (count ? count : 1));
+            if (last_ov) { memcpy(last_ov, ov, sizeof(PCRE2_SIZE) * 2 * count); last_n = count; }
+        }
         StradaValue *match = strada_new_array();
 
         /* [0] = start offset, [1] = end offset */
@@ -17479,6 +17487,11 @@ StradaValue* strada_regex_find_all(const char *str, const char *pattern, const c
         }
     }
 
+    if (last_ov) {
+        pm_record(str, len, strada_regex_subject_utf8, last_ov, last_n);
+        pm_named_eager((pcre2_code *)code, str, last_ov, last_n);
+        free(last_ov);
+    }
     pcre2_match_data_free_8(md);
     /* code is owned by the cache — do NOT free */
     return result;
@@ -47172,7 +47185,9 @@ StradaValue *strada_int_arith_ii(int64_t a, int64_t b, int op) {
  * every match's groups, or every whole match. */
 StradaValue *strada_regex_list(const char *str, const char *pattern, const char *flags, int global) {
     StradaValue *out = strada_new_array();
+    find_all_records = 1;
     StradaValue *all = strada_regex_find_all(str ? str : "", pattern ? pattern : "", flags, global);
+    find_all_records = 0;
     StradaArray *mv = (all && !STRADA_IS_TAGGED_INT(all)) ? strada_deref_array(all) : NULL;
     size_t nm = mv ? strada_array_length(mv) : 0;
     for (size_t i = 0; i < nm; i++) {

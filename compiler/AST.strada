@@ -2281,7 +2281,11 @@ func ast_list_item(scalar $n) scalar {
         $rl_d->{"line"} = $n->{"line"};
         return $rl_d;
     }
-    if ($li_t == NODE_BINARY_OP()) { ast_rep_list($n); return $n; }
+    if ($li_t == NODE_BINARY_OP()) {
+        if ("" . $n->{"op"} eq "=~") { return ast_match_list($n); }
+        ast_rep_list($n);
+        return $n;
+    }
     if ($li_t == NODE_ASSIGN()) { return ast_cont_assign_list($n); }
     if ($li_t == NODE_TERNARY()) {
         $n->{"true_expr"} = ast_list_item($n->{"true_expr"});
@@ -2309,6 +2313,52 @@ func ast_list_item(scalar $n) scalar {
     my scalar $li_d = ast_new_deref_scalar($n, "@");
     $li_d->{"line"} = $n->{"line"};
     return $li_d;
+}
+
+# 1 for X =~ /re/ and X =~ EXPR
+func ast_is_match(scalar $n) int {
+    if (!$n) { return 0; }
+    my int $t = $n->{"type"};
+    if ($t == NODE_REGEX_MATCH()) { return 1; }
+    if ($t == NODE_BINARY_OP() && "" . $n->{"op"} eq "=~") { return 1; }
+    return 0;
+}
+
+# ... or a ?: with such a branch
+func ast_has_match(scalar $n) int {
+    if (ast_is_match($n) == 1) { return 1; }
+    if (!$n || $n->{"type"} != NODE_TERNARY()) { return 0; }
+    if (ast_has_match($n->{"true_expr"}) == 1) { return 1; }
+    return ast_has_match($n->{"false_expr"});
+}
+
+# X =~ EXPR where a list is wanted: its captures, as X =~ /re/ gives (it was
+# 1 or 0). $re becomes the pattern /${re}/; another expression goes into a
+# variable first.
+func ast_match_list(scalar $n) scalar {
+    my scalar $r = $n->{"right"};
+    if ($r->{"type"} == NODE_VARIABLE() && "" . $r->{"sigil"} eq "$" && "" . $r->{"name"} ne "_" && index("" . $r->{"name"}, ":") < 0) {
+        my scalar $l = $n->{"left"};
+        ast_slice_scalar($l);
+        $n->{"type"} = NODE_REGEX_MATCH();
+        $n->{"target"} = $l;
+        $n->{"pattern"} = "$" . "{" . $r->{"name"} . "}";
+        $n->{"flags"} = "";
+        $n->{"list_ctx"} = 1;
+        return $n;
+    }
+    my scalar $b = ast_new_block();
+    my scalar $t = $n->{"left"};
+    if ($t->{"type"} != NODE_VARIABLE()) {
+        ast_slice_scalar($t);
+        al_my($b, "__lmt", "$", $t);
+        $t = ast_new_variable("__lmt", "$");
+    }
+    al_my($b, "__lmp", "$", $r);
+    ast_add_statement($b, ast_new_expr_stmt(ast_new_regex_match("=~", $t, "$" . "{__lmp}", "")));
+    my scalar $d = ast_new_do_expr($b);
+    $d->{"line"} = $n->{"line"};
+    return ast_list_item($d);
 }
 
 func ast_empty_list() scalar {
@@ -2510,7 +2560,7 @@ func ast_add_arg(scalar $call, scalar $arg) void {
     }
     if ($arg) {
         my int $la_t = $arg->{"type"};
-        if ($la_t == NODE_REGEX_MATCH() || $la_t == NODE_DO_EXPR() || $la_t == NODE_TERNARY() || $la_t == NODE_CALL() || $la_t == NODE_READLINE()) {
+        if (ast_is_match($arg) == 1 || $la_t == NODE_DO_EXPR() || $la_t == NODE_TERNARY() || $la_t == NODE_CALL() || $la_t == NODE_READLINE()) {
             my str $la_n = "" . $call->{"name"};
             my int $la_from = ctx_builtin_list_from($la_n);
             if ($la_from >= 0 && ($call->{"arg_count"} + 0) >= $la_from) {

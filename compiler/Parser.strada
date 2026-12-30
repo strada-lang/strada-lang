@@ -371,7 +371,7 @@ func match_args_fix(scalar $parser, scalar $program) void {
         my int $k = $from - 1;
         while ($k < $call->{"arg_count"}) {
             my scalar $a = $args->[$k];
-            if ($a->{"type"} == NODE_REGEX_MATCH()) { ast_list_item($a); }
+            if (ast_has_match($a) == 1) { $args->[$k] = ast_list_item($a); }
             $k = $k + 1;
         }
     }
@@ -703,7 +703,7 @@ func parser_note_call(scalar $parser, scalar $call) void {
         my scalar $mx_a = $call->{"args"};
         my int $mx_i = 0;
         while ($mx_i < $got) {
-            if ($mx_a->[$mx_i]->{"type"} == NODE_REGEX_MATCH()) {
+            if (ast_has_match($mx_a->[$mx_i]) == 1) {
                 my array @mx_r = ();
                 push(@mx_r, $call);
                 push(@mx_r, "" . $parser->{"current_package"});

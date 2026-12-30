@@ -11591,6 +11591,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             StradaValue *rl = strada_regex_list(subj ? subj : "", rpat ? rpat : "", (rfl && rfl[0]) ? rfl : NULL, rglob);
             strada_regex_clear_subject_len();
             strada_decref(subj_sv);
+            if (rl && !STRADA_IS_TAGGED_INT(rl) && rl->type == STRADA_ARRAY && rl->value.av->size > 0) vm_sync_runtime_captures(vm);
             VMValue rv = rl ? sv_to_vm(rl) : VM_MAKE_PTR(vm_array_new(0));
             if (rl) strada_decref(rl);
             SP_PUSH(rv);

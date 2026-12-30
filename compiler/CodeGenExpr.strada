@@ -11317,6 +11317,7 @@ func gen_expression(scalar $cg, scalar $expr) void {
         emit($cg, "const char *__rl_c = (__rl_s && !STRADA_IS_TAGGED_INT(__rl_s) && __rl_s->value.pv) ? __rl_s->value.pv : \"\"; ");
         my int $rl_interp = regex_pattern_has_interp($rl_pat);
         if ($rl_interp == 1) {
+            $cg->{"rx_elems"} = $expr->{"rx_elems"};
             gen_subst_pattern_prelude($cg, $rl_pat);
         }
         emit($cg, "strada_regex_set_subject_for_sv(__rl_s); StradaValue *__rl = strada_regex_list(__rl_c, ");

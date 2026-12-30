@@ -1,0 +1,24 @@
+# EXPECT: a,1 a a,1 b,2 1,b 0,a,1,9 a-1 0 1 1 a1 a,1 a,1 k5
+# $s =~ $re (a pattern in a value) gives its captures where a list is wanted,
+# as $s =~ /re/ does; it gave 1.
+func pat() { return qr/([a-z])(\d)/; }
+func all(...@a) { return join(",", @a); }
+func main() int {
+    my $s = "xa1b2"; my $re = pat(); my %h = ("re" => $re, "t" => '(b)(.)');
+    my @o;
+    my @m = $s =~ $re; push(@o, join(",", @m));
+    my ($c) = $s =~ $h{"re"}; push(@o, $c);
+    @m = $s =~ pat(); push(@o, join(",", @m));
+    @m = ($s =~ $h{"t"}); push(@o, join(",", @m));
+    my ($x, $y) = $s =~ qr/(1)(b)/; push(@o, $x . "," . $y);
+    push(@o, all(0, $s =~ $re, 9));
+    push(@o, join("-", $s =~ $re));
+    @m = "zz" =~ $re; push(@o, scalar(@m));
+    @m = $s =~ qr/a1/; push(@o, join(",", @m));
+    my $n = $s =~ $re; push(@o, $n);
+    if (my ($k, $v) = $s =~ $re) { push(@o, $k . $v); }
+    push(@o, all(1 ? $s =~ $re : ()), all(1 ? $s =~ /(.)(1)/ : 0));
+    my ($q) = "k5" =~ $re; push(@o, $1 . $2);
+    say(join(" ", @o));
+    return 0;
+}
