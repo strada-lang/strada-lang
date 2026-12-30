@@ -727,7 +727,7 @@ lib/strada_config.inc: $(wildcard config.mk) Makefile
 	   for d in $(DBI_DEFINES); do echo "#define $${d#-D}"; done; } > $@
 
 # DBI library (database interface)
-lib/DBI.o: lib/DBI.strada lib/strada_config.inc stradac tools/stradapp configure-check
+lib/DBI.o: lib/DBI.strada lib/strada_config.inc stradac tools/stradapp | configure-check
 	@echo "Building DBI library..."
 	@if [ "$(HAVE_MYSQL)" != "1" ] && [ "$(HAVE_POSTGRES)" != "1" ] && [ "$(HAVE_SQLITE)" != "1" ]; then \
 	    echo "  No database drivers detected: building DBI without drivers"; \

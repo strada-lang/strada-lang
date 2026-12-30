@@ -9164,7 +9164,7 @@ func gen_expression_anon_hash(scalar $cg, scalar $expr) void {
         while ($t < $pair_count) {
             if (needs_temp_cleanup($cg, $values->[$t]) == 1) {
                 my scalar $val = $values->[$t];
-                if ($val->{"type"} == NODE_ANON_ARRAY() && anon_array_no_flatten($cg, $val) == 1) {
+                if ($val->{"type"} == NODE_ANON_ARRAY() && anon_items_quiet($cg, $val->{"elements"}, $val->{"element_count"}) == 1 && anon_array_no_flatten($cg, $val) == 1) {
                     # Anonymous array: create explicit array + ref pattern
                     # This avoids the strada_ref_create_take issue that can cause heap corruption
                     my scalar $elems = $val->{"elements"};
@@ -9187,7 +9187,7 @@ func gen_expression_anon_hash(scalar $cg, scalar $expr) void {
                     emit($cg, "StradaValue *__ah_val" . $t . " = strada_new_ref(__ah_arr" . $t . ", '@'); ");
                     if ($ah_push == 1) { emit($cg, "strada_cleanup_pop_decref(__ah_arr" . $t . "); "); }
                     else { emit($cg, "strada_decref(__ah_arr" . $t . "); "); }
-                } elsif ($val->{"type"} == NODE_ANON_HASH() && anon_hash_has_expr_keys($val) == 0 && anon_hash_lists($cg, $val) == 0) {
+                } elsif ($val->{"type"} == NODE_ANON_HASH() && anon_items_quiet($cg, $val->{"values"}, $val->{"pair_count"}) == 1 && anon_hash_has_expr_keys($val) == 0 && anon_hash_lists($cg, $val) == 0) {
                     # Anonymous hash: create explicit hash + ref pattern
                     # This avoids the strada_ref_create_take issue that can cause heap corruption
                     my scalar $inner_keys = $val->{"keys"};
@@ -9293,6 +9293,18 @@ func anon_array_no_flatten(scalar $cg, scalar $lit) int {
     while ($i < $n) {
         if (array_flatten_kind($cg, $els->[$i]) != 0) { return 0; }
         if (hash_list_arg($els->[$i])) { return 0; }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+# Those paths also read each element where it is written. When a later one can
+# change an earlier one (`{ k => [$x, f()] }`), the general generator is needed:
+# it reads variables and elements last.
+func anon_items_quiet(scalar $cg, scalar $items, int $n) int {
+    my int $i = 1;
+    while ($i < $n) {
+        if (hca_rhs_pure($cg, $items->[$i], 0) == 0) { return 0; }
         $i = $i + 1;
     }
     return 1;
@@ -9451,7 +9463,7 @@ func gen_expression_anon_array(scalar $cg, scalar $expr) void {
         while ($t < $elem_count) {
             if (needs_temp_cleanup($cg, $elems->[$t]) == 1) {
                 my scalar $elem = $elems->[$t];
-                if ($elem->{"type"} == NODE_ANON_ARRAY() && anon_array_no_flatten($cg, $elem) == 1) {
+                if ($elem->{"type"} == NODE_ANON_ARRAY() && anon_items_quiet($cg, $elem->{"elements"}, $elem->{"element_count"}) == 1 && anon_array_no_flatten($cg, $elem) == 1) {
                     # Anonymous array: create explicit array + ref pattern
                     my scalar $inner_elems = $elem->{"elements"};
                     my int $inner_elem_count = $elem->{"element_count"};
@@ -9476,7 +9488,7 @@ func gen_expression_anon_array(scalar $cg, scalar $expr) void {
                     }
                     if ($aa_in_try == 1) { emit($cg, "strada_cleanup_pop(); "); }
                     emit($cg, "StradaValue *__aa_el" . $t . " = strada_new_ref_take(__aa_arr" . $t . ", '@'); ");
-                } elsif ($elem->{"type"} == NODE_ANON_HASH() && anon_hash_has_expr_keys($elem) == 0 && anon_hash_lists($cg, $elem) == 0) {
+                } elsif ($elem->{"type"} == NODE_ANON_HASH() && anon_items_quiet($cg, $elem->{"values"}, $elem->{"pair_count"}) == 1 && anon_hash_has_expr_keys($elem) == 0 && anon_hash_lists($cg, $elem) == 0) {
                     # Anonymous hash: create explicit hash + ref pattern
                     # (computed-key hashes take the generic path below)
                     my scalar $inner_keys = $elem->{"keys"};

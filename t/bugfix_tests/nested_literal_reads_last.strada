@@ -1,0 +1,27 @@
+# EXPECT: 2 2 2 2 | 2 2 2 2
+# In a program with `try`, a literal inside a literal read a variable where it
+# was written, not after the items behind it had run (as every other list, the
+# VM and Perl do).
+our $g = 1;
+func set() { $g = 2; return 9; }
+func plain() {
+    my @o;
+    $g = 1; my $a = { k => { x => $g, y => set() } }; push(@o, $a->{"k"}{"x"});
+    $g = 1; my $b = { k => [$g, set()] }; push(@o, $b->{"k"}[0]);
+    $g = 1; my $c = [[$g, set()]]; push(@o, $c->[0][0]);
+    $g = 1; my $d = [{ x => $g, y => set() }]; push(@o, $d->[0]{"x"});
+    return join(" ", @o);
+}
+func main() int {
+    my @o = (plain());
+    try {
+        my @p;
+        $g = 1; my $a = { k => { x => $g, y => set() } }; push(@p, $a->{"k"}{"x"});
+        $g = 1; my $b = { k => [$g, set()] }; push(@p, $b->{"k"}[0]);
+        $g = 1; my $c = [[$g, set()]]; push(@p, $c->[0][0]);
+        $g = 1; my $d = [{ x => $g, y => set() }]; push(@p, $d->[0]{"x"});
+        push(@o, join(" ", @p));
+    } catch ($e) { say($e); }
+    say(join(" | ", @o));
+    return 0;
+}

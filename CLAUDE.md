@@ -6091,6 +6091,12 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 - **`<$fh>` removes the newline, on purpose** (the user's decision,
   2026-12-30, after weighing Perl's behaviour): do not change it to follow Perl.
   `docs/KNOWN_ISSUES.md` lists what differs.
+- **A literal inside a literal reads its variables last (2026-12-30)**: in a
+  program with `try`, `{ k => [$x, f()] }` read `$x` before f ran (compiled; the
+  hand-written paths of the literal generators skip the ordering region). They
+  are used only when `anon_items_quiet` says that no later item has an effect.
+  Test `nested_literal_reads_last`. Makefile: `make install` rebuilt `lib/DBI.o`
+  as root (`configure-check` is phony: order-only now).
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs
